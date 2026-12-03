@@ -3914,9 +3914,17 @@ fn fx_usage_summary() -> Json {
 /// What the core's `usage` view says (views/usage.ts) of a made-up workspace: its days split by the list `split`
 /// asks for, of the one person, account or model `only` names (its key) alone; as it is sent (client/core-ts
 /// schema.ts UsageView: not its accounts' allowances, its scale's lines, a day's calls and parts, an item's calls).
-fn fx_usage(days : Int, split? : String = "people", only? : String = "", day? : String = "", details_pending? : Bool = false) -> Json {
+fn fx_usage(
+  days : Int,
+  split? : String = "people",
+  only? : String = "",
+  day? : String = "",
+  details_pending? : Bool = false,
+  all_workspaces? : Bool = false,
+) -> Json {
+  let split = if split == "" { if all_workspaces { "workspaces" } else { "people" } } else { split }
   // (the one alone: a part of everything)
-  let part = if only == "" { 1.0 } else { 0.42 }
+  let part = (if only == "" { 1.0 } else { 0.42 }) * (if all_workspaces { 1.58 } else { 1.0 })
   let daily : Array[Json] = []
   for i in 0..<days {
     let cost = (((i * 37 + 11) % 23).to_double() + 4.0) * part
@@ -3925,11 +3933,20 @@ fn fx_usage(days : Int, split? : String = "people", only? : String = "", day? : 
       let p0 = (cost * 0.7).round().to_int()
       let p1 = if cost_i > p0 { cost_i - p0 } else { 0 }
       [str("$" + p0.to_string()), str("$" + p1.to_string())]
+    } else if split == "workspaces" {
+      let p0 = (cost * 0.64).round().to_int()
+      let p1 = if cost_i > p0 { cost_i - p0 } else { 0 }
+      [str("$" + p0.to_string()), str("$" + p1.to_string())]
     } else {
       let p0 = (cost * 0.6).round().to_int()
       let p1 = (cost * 0.3).round().to_int()
       let p2 = if cost_i > p0 + p1 { cost_i - p0 - p1 } else { 0 }
       [str("$" + p0.to_string()), str("$" + p1.to_string()), str("$" + p2.to_string())]
+    }
+    let shares : Array[Json] = if split == "workspaces" {
+      [Json::number(0.64), Json::number(0.36)]
+    } else {
+      [Json::number(0.6), Json::number(0.3), Json::number(0.1)]
     }
     daily.push(
       obj([
@@ -3940,7 +3957,7 @@ fn fx_usage(days : Int, split? : String = "people", only? : String = "", day? : 
         // (what the core says of it: views/usage.ts)
         ("name", str(if i == days - 1 { "今天" } else { "10/" + (i + 1).to_string() })),
         ("tick", str(if i == days - 1 { "今天" } else if days <= 10 || (days - 1 - i) % 7 == 0 { "10/" + (i + 1).to_string() } else { "" })),
-        ("shares", [Json::number(0.6), Json::number(0.3), Json::number(0.1)]),
+        ("shares", Json::array(shares)),
         ("partsText", Json::array(parts_text)),
       ]),
     )
@@ -3957,10 +3974,26 @@ fn fx_usage(days : Int, split? : String = "people", only? : String = "", day? : 
     ])
   }
   let series = match split {
-    "models" => [("claude-opus-5-5", "Opus 5.5", "$84"), ("gpt-6", "GPT-6", "$28"), ("", "其他", "$6.10")]
-    "profiles" => [("Willow/cc", "公司 Claude", "$84"), ("Willow/codex", "Codex 团队", "$34")]
+    "workspaces" => [("ws1", "星火工作室", "$118"), ("ws2", "个人", "$68")]
+    "models" =>
+      if all_workspaces {
+        [("claude-opus-5-5", "Opus 5.5", "$132"), ("gpt-6", "GPT-6", "$44"), ("", "其他", "$10")]
+      } else {
+        [("claude-opus-5-5", "Opus 5.5", "$84"), ("gpt-6", "GPT-6", "$28"), ("", "其他", "$6.10")]
+      }
+    "profiles" =>
+      if all_workspaces {
+        [("Willow/cc", "公司 Claude", "$132"), ("Willow/codex", "Codex 团队", "$54")]
+      } else {
+        [("Willow/cc", "公司 Claude", "$84"), ("Willow/codex", "Codex 团队", "$34")]
+      }
     "chats" => [("Willow/1", "整理发布清单", "$31"), ("Willow/4", "给设置页加一个深色模式开关", "$22"), ("", "其他", "$65")]
-    _ => [("lin@example.com", "林", "$80"), ("ana@example.com", "Ana", "$31"), ("", "其他", "$7.20")]
+    _ =>
+      if all_workspaces {
+        [("lin@example.com", "林", "$148"), ("ana@example.com", "Ana", "$31"), ("", "其他", "$7.20")]
+      } else {
+        [("lin@example.com", "林", "$80"), ("ana@example.com", "Ana", "$31"), ("", "其他", "$7.20")]
+      }
   }
   // The core ranks the filtered rows too: the selected split then contains only the chosen part.
   let mut has_only = false
@@ -3974,6 +4007,20 @@ fn fx_usage(days : Int, split? : String = "people", only? : String = "", day? : 
   }
   let series = if has_only { series.filter(fn(s) { s.0 == only }) } else { series }
   let lists = [
+    ..if all_workspaces {
+      [
+        (
+          "workspaces",
+          "按 Workspace",
+          [
+            ("ws1", "星火工作室", "Willow、Maple · 1,416 次调用 · 最多 Opus 5.5", "$118", 0.634),
+            ("ws2", "个人", "Air · 720 次调用 · 最多 Opus 5.5", "$68", 0.366),
+          ],
+        ),
+      ]
+    } else {
+      []
+    },
     (
       "people",
       "按人",
@@ -4054,24 +4101,24 @@ fn fx_usage(days : Int, split? : String = "people", only? : String = "", day? : 
       [
         obj([
           ("label", str("折合费用")),
-          ("value", str(if details_pending { "$0" } else if day_cost != "" { day_cost } else if only != "" { "$50" } else if days == 7 { "$118" } else { "$486" })),
+          ("value", str(if details_pending { "$0" } else if day_cost != "" { day_cost } else if only != "" { "$50" } else if all_workspaces { if days == 7 { "$186" } else { "$742" } } else if days == 7 { "$118" } else { "$486" })),
           // (a day picked: against nothing)
           ("change", if details_pending || day != "" { Json::null() } else { str(if days == 7 { "↑18%" } else { "↓6.4%" }) }),
         ]),
         obj([
           ("label", str("模型调用")),
-          ("value", str(if only != "" { "595 次" } else if days == 7 { "1,416 次" } else { "5,830 次" })),
+          ("value", str(if only != "" { "595 次" } else if all_workspaces { if days == 7 { "2,136 次" } else { "8,910 次" } } else if days == 7 { "1,416 次" } else { "5,830 次" })),
           ("change", str(if days == 7 { "↑9.2%" } else { "↓3.1%" })),
         ]),
         obj([
           ("label", str("输入 token")),
-          ("value", str(if only != "" { "970 万" } else if days == 7 { "2,310 万" } else { "9,870 万" })),
+          ("value", str(if only != "" { "970 万" } else if all_workspaces { if days == 7 { "3,560 万" } else { "1.5 亿" } } else if days == 7 { "2,310 万" } else { "9,870 万" })),
           ("sub", str("缓存命中 84%")),
           ("change", str(if days == 7 { "↑21%" } else { "↑2.5%" })),
         ]),
         obj([
           ("label", str("输出 token")),
-          ("value", str(if only != "" { "18 万" } else if days == 7 { "43 万" } else { "1.8 亿" })),
+          ("value", str(if only != "" { "18 万" } else if all_workspaces { if days == 7 { "68 万" } else { "2.8 亿" } } else if days == 7 { "43 万" } else { "1.8 亿" })),
           ("change", str(if days == 7 { "↓4.0%" } else { "持平" })),
         ]),
       ],
@@ -4083,8 +4130,15 @@ fn fx_usage(days : Int, split? : String = "people", only? : String = "", day? : 
     ("daily", Json::array(daily)),
     ("many", Json::boolean(days > 10)),
     // (the scale the core works out for it: views/usage.ts scale)
-    ("top", Json::number(30.0)),
-    ("ticks", [obj([("value", Json::number(15.0)), ("label", str("$15"))]), obj([("value", Json::number(30.0)), ("label", str("$30"))])]),
+    ("top", Json::number(if all_workspaces { 45.0 } else { 30.0 })),
+    (
+      "ticks",
+      if all_workspaces {
+        [obj([("value", Json::number(15.0)), ("label", str("$15"))]), obj([("value", Json::number(30.0)), ("label", str("$30"))]), obj([("value", Json::number(45.0)), ("label", str("$45"))])]
+      } else {
+        [obj([("value", Json::number(15.0)), ("label", str("$15"))]), obj([("value", Json::number(30.0)), ("label", str("$30"))])]
+      },
+    ),
     (
       "lists",
       Json::array(
@@ -5674,7 +5728,8 @@ pub fn fixture_topic(mode : String, name : String, params : Map[String, Json]) -
           _ => ""
         },
       )
-    "usage" =>
+    "usage" => {
+      let all_ws = params.get("scope") == Some(Json::string("*"))
       Some(
         fx_usage(
           match params.get("days") {
@@ -5683,7 +5738,7 @@ pub fn fixture_topic(mode : String, name : String, params : Map[String, Json]) -
           },
           split=match params.get("split") {
             Some(String(l)) => l
-            _ => "people"
+            _ => if all_ws { "workspaces" } else { "people" }
           },
           only=match params.get("only") {
             Some(Object(o)) =>
@@ -5698,8 +5753,10 @@ pub fn fixture_topic(mode : String, name : String, params : Map[String, Json]) -
             _ => ""
           },
           details_pending=mode == "settings-usage-details-pending",
+          all_workspaces=all_ws,
         ),
       )
+    }
     "usageWorkload" =>
       Some(
         fx_usage_workload(

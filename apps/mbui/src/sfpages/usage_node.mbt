@@ -83,17 +83,39 @@ fn ug_row_corner() -> Double {
 /// ranked list with cost, subtitle, share, and progress bar, as the core lists them (the chats no station names any
 /// more one row of the core's, `deleted/all`).
 fn usage_ranks_node(parent : @view.View, core : Core, v : () -> Json?, press : UsagePress) -> Unit {
-  let rank_keys = ["chats", "people", "models", "profiles"]
+  let has_ws = fn() { items(v(), "lists").iter().any(fn(l) { text(Some(l), "key") == "workspaces" }) }
+  let rank_keys = fn() {
+    if has_ws() {
+      ["workspaces", "chats", "people", "models", "profiles"]
+    } else {
+      ["chats", "people", "models", "profiles"]
+    }
+  }
   let rank_labels = fn() {
-    [
-      @sf.t("web-main.usage.rank.chats"),
-      @sf.t("web-main.usage.rank.people"),
-      @sf.t("web-main.usage.rank.models"),
-      @sf.t("web-main.usage.rank.profiles"),
-    ]
+    if has_ws() {
+      [
+        @sf.t("web-main.usage.rank.workspaces"),
+        @sf.t("web-main.usage.rank.chats"),
+        @sf.t("web-main.usage.rank.people"),
+        @sf.t("web-main.usage.rank.models"),
+        @sf.t("web-main.usage.rank.profiles"),
+      ]
+    } else {
+      [
+        @sf.t("web-main.usage.rank.chats"),
+        @sf.t("web-main.usage.rank.people"),
+        @sf.t("web-main.usage.rank.models"),
+        @sf.t("web-main.usage.rank.profiles"),
+      ]
+    }
+  }
+  let active_rank = fn() {
+    let rk = usage_pick.rank.get()
+    let ks = rank_keys()
+    if ks.contains(rk) { rk } else { ks[0] }
   }
   let all_items = fn() {
-    let rk = usage_pick.rank.get()
+    let rk = active_rank()
     match items(v(), "lists").search_by(fn(l) { text(Some(l), "key") == rk }) {
       Some(i) => items(Some(items(v(), "lists")[i]), "items")
       None => []
@@ -109,9 +131,9 @@ fn usage_ranks_node(parent : @view.View, core : Core, v : () -> Json?, press : U
           @sf.segmented_node(
             bar,
             rank_labels,
-            fn() { rank_keys.search(usage_pick.rank.get()).unwrap_or(0) },
+            fn() { rank_keys().search(active_rank()).unwrap_or(0) },
             fn(i) {
-              match rank_keys.get(i) {
+              match @signals.untracked(rank_keys).get(i) {
                 Some(rk) => {
                   usage_pick.rank.set(rk)
                   usage_pick.all.set(false)
@@ -127,7 +149,7 @@ fn usage_ranks_node(parent : @view.View, core : Core, v : () -> Json?, press : U
       // (out across its room to @sf.corner_inset from its edges, their words in line with its title: ug_rows)
       // (a breakdown in another's place, as a tab's: one pick by the breakdown, its rows going as one with it, never
       // each row of one going as the other's come, which a press saw change twice: switches_still's settings-usage)
-      k.pick(fn() { usage_pick.rank.get() }, fn(rows, rk) {
+      k.pick(active_rank, fn(rows, rk) {
         let out = @sf.corner_inset - @sf.card_pad
         rows.margin(Is((out, 0.0, out, 0.0))) |> ignore
         rows.each(
@@ -418,7 +440,7 @@ fn usage_split_node(
   let lists_c = @signals.computed(fn(_) { items(choices_v(), "lists") })
   let choices_c = @signals.computed(fn(_) {
     let ls = lists_c.get()
-    ["people", "models", "profiles"].filter(fn(k) {
+    ["workspaces", "people", "models", "profiles"].filter(fn(k) {
       ls.iter().any(fn(l) { text(Some(l), "key") == k && items(Some(l), "parts").length() > 0 })
     })
   })
@@ -557,14 +579,14 @@ fn usage_split_node(
         split_labels,
         fn() {
           let shown = match press.pressed.get() {
-            Some((_, k)) if k != "" => k
+            Some((_, k, _)) if k != "" => k
             _ => text(v(), "split")
           }
           choices().search(shown).unwrap_or(0)
         },
         fn(i) {
           match @signals.untracked(choices).get(i) {
-            Some(k) => (press.press)(usage_pick.days.untracked(), k)
+            Some(k) => (press.press)(usage_pick.days.untracked(), k, usage_pick.all_workspaces.untracked())
             None => ()
           }
         },
@@ -1825,8 +1847,8 @@ fn ug_grid_row_node(parent : @view.View, make : (@view.View) -> Unit) -> Unit {
 /// A choice of the page's pressed, its days or its split (usage_node's): what was pressed, `pressed` (its days and split;
 /// None none), shown by the choices from the press till what the page reads for it is answered; `press` presses one.
 priv struct UsagePress {
-  pressed : @signals.Signal[(Int, String)?]
-  press : (Int, String) -> Unit
+  pressed : @signals.Signal[(Int, String, Bool)?]
+  press : (Int, String, Bool) -> Unit
   /// one of 花费明细's rows pressed to see the days by it alone (its list and key; ("", "") none): what the page reads
   /// for it switched to whole once answered, as its days and split are, so the overview's figures and, for another
   /// dimension than the bars are split by, the bars and their legend change in one frame, never stepped in the press's own
@@ -1877,12 +1899,27 @@ pub fn usage_node(
     @sfbase.shown_read(usage_shown_at)
     r
   }
+  let has_multiple_workspaces = fn() {
+    let (all, _, _) = @sfbase.workspaces_of((core.topic)("workspaces", Map([])).get().value)
+    all.length() > 1 || usage_pick.all_workspaces.get()
+  }
   let read = fn() {
-    read_of(usage_ask(here(), usage_pick.days.get(), usage_pick.split.get(), only=usage_pick.only.get(), day=usage_pick.day.get()))
+    read_of(
+      usage_ask(
+        here(),
+        usage_pick.days.get(),
+        usage_pick.split.get(),
+        only=usage_pick.only.get(),
+        day=usage_pick.day.get(),
+        all_workspaces=usage_pick.all_workspaces.get(),
+      ),
+    )
   }
   let value = fn() { read().value }
   // Keep the chart's unfiltered view subscribed while the selected totals and chats are read.
-  let chart_ask = fn() { usage_ask(here(), usage_pick.days.get(), usage_pick.split.get()) }
+  let chart_ask = fn() {
+    usage_ask(here(), usage_pick.days.get(), usage_pick.split.get(), all_workspaces=usage_pick.all_workspaces.get())
+  }
   let chart_read = fn() { read_of(chart_ask()) }
   let chart = fn() { chart_read().value }
   // When `only` picks a dimension other than the chart's current split (or an item rolled into 其他),
@@ -1900,7 +1937,7 @@ pub fn usage_node(
     if in_base_series {
       return base
     }
-    match read_of(usage_ask(here(), usage_pick.days.get(), usage_pick.split.get(), only~)).value {
+    match read_of(usage_ask(here(), usage_pick.days.get(), usage_pick.split.get(), only~, all_workspaces=usage_pick.all_workspaces.get())).value {
       Some(_) as filtered_period => filtered_period
       None => base
     }
@@ -1908,7 +1945,7 @@ pub fn usage_node(
   // A separate live topic keeps fast rate updates from rebuilding the historical usage view.
   let rates = fn() {
     if (src.asks_agent_rates)() {
-      (core.topic)("agentRates", { "scope": str(here().workspace) }).get().value
+      (core.topic)("agentRates", { "scope": str(usage_scope(here(), usage_pick.all_workspaces.get())) }).get().value
     } else {
       None
     }
@@ -1918,13 +1955,14 @@ pub fn usage_node(
     if !(@sfbase.usage_workload_enabled.val)() {
       return None
     }
-    let ws = here().workspace
+    let all_ws = usage_pick.all_workspaces.get()
+    let ws = usage_scope(here(), all_ws)
     let days = usage_pick.days.get()
     let day = usage_pick.day.get()
     let station = usage_pick.station.get()
     let key = (ws, days, day, station)
     let st = read_of(
-      usage_workload_ask(here(), days, day~, station~),
+      usage_workload_ask(here(), days, day~, station~, all_workspaces=all_ws),
     )
     match st.value {
       Some(_) as cur => {
@@ -1940,11 +1978,11 @@ pub fn usage_node(
     }
   }
   // (a choice pressed and what waits for what it reads: one at a time)
-  let pressed : @signals.Signal[(Int, String)?] = @signals.signal(None)
+  let pressed : @signals.Signal[(Int, String, Bool)?] = @signals.signal(None)
   let waiting : Ref[@sfbase.PressWait?] = Ref(None)
-  let press = fn(days : Int, split : String) {
+  let press = fn(days : Int, split : String, all_ws : Bool) {
     @signals.untracked(fn() {
-      guard pressed.get() != Some((days, split)) else { return }
+      guard pressed.get() != Some((days, split, all_ws)) else { return }
       // (the one pressed before: waited for no more, the choice back on what is shown)
       match waiting.val {
         Some(w) => {
@@ -1955,32 +1993,46 @@ pub fn usage_node(
       }
       let shown_days = usage_pick.days.get()
       let shown_split = usage_pick.split.get()
+      let shown_all = usage_pick.all_workspaces.get()
       // (what the page shows pressed: nothing to ask; the core's choice of split pressed as it says it)
-      if days == shown_days && (split == shown_split || (shown_split == "" && split == text(chart_shown(), "split"))) {
+      if days == shown_days &&
+        all_ws == shown_all &&
+        (split == shown_split || (shown_split == "" && split == text(chart_shown(), "split"))) {
         pressed.set(None)
         return
       }
-      // (another day's span lets the day seen alone go; another split the part seen alone)
-      let day = if days == shown_days { usage_pick.day.get() } else { "" }
-      let only = if split == shown_split { usage_pick.only.get() } else { ("", "") }
-      let station = usage_pick.station.get()
-      pressed.set(Some((days, split)))
+      let scope_changed = all_ws != shown_all
+      // (another day's span or scope lets the day seen alone go; another split or scope the part seen alone)
+      let day = if days == shown_days && !scope_changed { usage_pick.day.get() } else { "" }
+      let only = if split == shown_split && !scope_changed { usage_pick.only.get() } else { ("", "") }
+      let station = if scope_changed { "" } else { usage_pick.station.get() }
+      pressed.set(Some((days, split, all_ws)))
       let w = @sfbase.switch_answered(
         src,
-        usage_reads(here(), days, split, only, day, station),
+        usage_reads(here(), days, split, only, day, station, all_workspaces=all_ws),
         usage_shown_at,
         fn() {
           usage_pick.days.set(days)
           usage_pick.split.set(split)
           usage_pick.only.set(only)
           usage_pick.day.set(day)
-          if days != shown_days {
+          usage_pick.all_workspaces.set(all_ws)
+          if scope_changed {
+            usage_pick.station.set("")
+            usage_pick.all.set(false)
+            usage_pick.scrub.set(-1.0)
+            if all_ws {
+              usage_pick.rank.set("workspaces")
+            } else if usage_pick.rank.untracked() == "workspaces" {
+              usage_pick.rank.set("chats")
+            }
+          } else if days != shown_days {
             usage_pick.scrub.set(-1.0)
           }
           pressed.set(None)
         },
         let_go=fn() {
-          if pressed.untracked() == Some((days, split)) {
+          if pressed.untracked() == Some((days, split, all_ws)) {
             pressed.set(None)
           }
         },
@@ -2001,10 +2053,11 @@ pub fn usage_node(
       }
       let days = usage_pick.days.get()
       let split = usage_pick.split.get()
-      let asks = usage_reads(here(), days, split, only, usage_pick.day.get(), usage_pick.station.get())
+      let all_ws = usage_pick.all_workspaces.get()
+      let asks = usage_reads(here(), days, split, only, usage_pick.day.get(), usage_pick.station.get(), all_workspaces=all_ws)
       // (the bars' own where it is of another dimension than theirs: chart_shown's, the days whole)
       if only.0 != "" {
-        asks.push(usage_ask(here(), days, split, only~))
+        asks.push(usage_ask(here(), days, split, only~, all_workspaces=all_ws))
       }
       let w = @sfbase.switch_answered(src, asks, usage_shown_at, fn() { usage_pick.only.set(only) })
       if w.waiting() {
@@ -2025,7 +2078,7 @@ pub fn usage_node(
       2
     } else {
       let days = match pressed.get() {
-        Some((d, _)) => d
+        Some((d, _, _)) => d
         None => usage_pick.days.get()
       }
       if days == 30 { 1 } else { 0 }
@@ -2037,14 +2090,27 @@ pub fn usage_node(
       usage_pick.summary.set(true)
     } else {
       usage_pick.summary.set(false)
-      press(usage_days_choices[k], usage_pick.split.untracked())
+      press(usage_days_choices[k], usage_pick.split.untracked(), usage_pick.all_workspaces.untracked())
     }
+  }
+  let scope_labels = fn() {
+    [@sf.t("web-main.usage.scope.current"), @sf.t("web-main.usage.scope.all")]
+  }
+  let scope_chosen = fn() {
+    let all_ws = match pressed.get() {
+      Some((_, _, a)) => a
+      None => usage_pick.all_workspaces.get()
+    }
+    if all_ws { 1 } else { 0 }
+  }
+  let scope_choose = fn(k : Int) {
+    press(usage_pick.days.untracked(), "", k == 1)
   }
   // (at its title's line's end; where a frame's bar names it, in that bar, as tall as its days' choice stands there;
   // on a pushed narrow sub-page, the floating glass top bar holds share alone and the range selector sits full-width above the cards)
   let actions = fn(l : @view.View) {
     // (the card to share of the agents' week, once something was spent, before the days)
-    l.show(fn() { value() is Some(_) && !flag(value(), "empty") }, fn(s) {
+    l.show(fn() { !usage_pick.all_workspaces.get() && value() is Some(_) && !flag(value(), "empty") }, fn(s) {
       @sf.icon_button_node(s, "share", fn() { @sf.t("web-main.stations.shareCard") }, fn() { (core.share_card)() }, tips~) |> ignore
     })
     @sf.segmented_node(l, head=true, range_labels, range_chosen, range_choose)
@@ -2113,6 +2179,10 @@ pub fn usage_node(
         return
       }
       @sf.narrow_bar_choice_node(b, range_labels, range_chosen, range_choose)
+      b.show(has_multiple_workspaces, fn(sc) {
+        sc.row(Is(true)).padding(Is((0.0, 0.0, 0.0, ug_body_gap))) |> ignore
+        @sf.segmented_node(sc, scope_labels, scope_chosen, scope_choose)
+      })
       b.pick(
         fn() {
           match (chart(), chart_read().error) {
@@ -2191,7 +2261,7 @@ pub fn usage_prices_node(
   said? : (@sf.PageSaid) -> Unit,
   width? : () -> Double,
 ) -> Unit {
-  let topic = fn() { (core.topic)("usage", { "scope": str(here().workspace), "days": Json::number(days.to_double()) }).get() }
+  let topic = fn() { (core.topic)("usage", { "scope": str(usage_scope(here(), usage_pick.all_workspaces.get())), "days": Json::number(days.to_double()) }).get() }
   let tables = fn() { items(topic().value, "prices") }
   let merged_table = fn() -> Json? {
     let ts = tables()

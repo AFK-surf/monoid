@@ -29,6 +29,7 @@ priv struct UsagePick {
   only : @signals.Signal[(String, String)]
   station : @signals.Signal[String]
   scrub : @signals.Signal[Double]
+  all_workspaces : @signals.Signal[Bool]
 }
 
 ///|
@@ -44,6 +45,7 @@ let usage_pick : UsagePick = {
   only: @signals.signal(("", ""), same=fn(a, b) { a == b }),
   station: @signals.signal("", same=fn(a, b) { a == b }),
   scrub: @signals.signal(-1.0, same=fn(a, b) { a == b }),
+  all_workspaces: @signals.signal(false, same=fn(a, b) { a == b }),
 }
 
 ///|
@@ -58,6 +60,16 @@ fn usage_reset() -> Unit {
   usage_pick.only.set(("", ""))
   usage_pick.station.set("")
   usage_pick.scrub.set(-1.0)
+  usage_pick.all_workspaces.set(false)
+}
+
+///|
+/// Scope sentinel matching `ALL_WORKSPACES_SCOPE` in `client/core-ts/src/views/usage.ts`.
+let usage_all_scope : String = "*"
+
+///|
+fn usage_scope(here : Here, all_workspaces : Bool) -> String {
+  if all_workspaces { usage_all_scope } else { here.workspace }
 }
 
 ///|
@@ -75,8 +87,9 @@ fn usage_ask(
   split : String,
   only? : (String, String) = ("", ""),
   day? : String = "",
+  all_workspaces? : Bool = false,
 ) -> (String, Map[String, Json]) {
-  let args : Map[String, Json] = { "scope": str(here.workspace), "days": Json::number(days.to_double()) }
+  let args : Map[String, Json] = { "scope": str(usage_scope(here, all_workspaces)), "days": Json::number(days.to_double()) }
   if only.0 != "" {
     args["only"] = { "list": str(only.0), "key": str(only.1) }
   }
@@ -96,8 +109,9 @@ fn usage_workload_ask(
   days : Int,
   day? : String = "",
   station? : String = "",
+  all_workspaces? : Bool = false,
 ) -> (String, Map[String, Json]) {
-  let args : Map[String, Json] = { "scope": str(here.workspace), "days": Json::number(days.to_double()) }
+  let args : Map[String, Json] = { "scope": str(usage_scope(here, all_workspaces)), "days": Json::number(days.to_double()) }
   if day != "" {
     args["day"] = str(day)
   }
@@ -116,10 +130,11 @@ fn usage_reads(
   only : (String, String),
   day : String,
   station : String,
+  all_workspaces? : Bool = false,
 ) -> Array[(String, Map[String, Json])] {
-  let out = [usage_ask(here, days, split, only~, day~), usage_ask(here, days, split)]
+  let out = [usage_ask(here, days, split, only~, day~, all_workspaces~), usage_ask(here, days, split, all_workspaces~)]
   if (@sfbase.usage_workload_enabled.val)() {
-    out.push(usage_workload_ask(here, days, day~, station~))
+    out.push(usage_workload_ask(here, days, day~, station~, all_workspaces~))
   }
   out
 }

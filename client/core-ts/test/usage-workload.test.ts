@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { holdLanguage, setCurrent } from "../src/i18n.ts";
+import { AuthGenTracker, isWorkspaceAggregateTopic } from "../src/auth-gen.ts";
+import { ALL_WORKSPACES_SCOPE } from "../src/views/usage.ts";
 import { usageWorkloadView, workloadWindow } from "../src/views/usage-workload.ts";
 import { apply, subscribe, v } from "./helpers.ts";
 import { base, session, started, stationReplies } from "./station-fixture.ts";
@@ -495,5 +497,116 @@ test("usageWorkload refreshes only on initial show, workload SSE, or window chan
     assert.equal(workloadGets, 3, "switching workload window fetches the new range once");
   } finally {
     core.close();
+  }
+});
+
+test("scope '*' aggregates usage, deduplicates joined physical host CPU/mem in usageWorkload, sums agentRates, and tracks aggregate authGen", async () => {
+  const tracker = new AuthGenTracker();
+  tracker.syncWorkspace("ws1", "d1");
+  tracker.syncWorkspace("ws2", "d2");
+  const allUsageTopic = { topic: "usage", scope: ALL_WORKSPACES_SCOPE, days: 7 };
+  const allWorkloadTopic = { topic: "usageWorkload", scope: ALL_WORKSPACES_SCOPE, days: 7 };
+  const allRatesTopic = { topic: "agentRates", scope: ALL_WORKSPACES_SCOPE };
+  const singleUsageTopic = { topic: "usage", scope: "ws1", days: 7 };
+  assert.equal(isWorkspaceAggregateTopic(allUsageTopic), true);
+  assert.equal(isWorkspaceAggregateTopic(allWorkloadTopic), true);
+  assert.equal(isWorkspaceAggregateTopic(allRatesTopic), true);
+  assert.equal(isWorkspaceAggregateTopic(singleUsageTopic), false);
+  const beforeGen = tracker.authGenOf(allUsageTopic);
+  tracker.syncWorkspace("ws2", "d2-changed");
+  assert.ok(tracker.authGenOf(allUsageTopic) > beforeGen, "aggregate usage authGen must advance when any workspace changes");
+  assert.equal(tracker.authGenOf(singleUsageTopic), beforeGen, "unrelated single-workspace usage authGen must stay unchanged");
+
+  const t = setup({
+    all: true,
+    env: () => ({
+      places: () => [
+        { id: "ws1", name: "星火", role: "owner", emoji: null, icon: null },
+        { id: "ws2", name: "个人", role: "owner", emoji: null, icon: null },
+      ],
+    }),
+  });
+  try {
+    const now = t.host.nowMs();
+    const win = workloadWindow(7, undefined, now, () => 0);
+    t.set({ topic: "workspaces" }, [{ id: "ws1", name: "星火" }, { id: "ws2", name: "个人" }]);
+    t.set({ topic: "prefs" }, { otherWorkspaces: "off" });
+    t.set({ topic: "workspace", workspace: "ws1" }, {
+      id: "ws1",
+      name: "星火",
+      role: "owner",
+      stations: [{ id: "shared-1", name: "Mac", last_seen: Math.trunc(now / 1000) - 2 }],
+      members: [{ sub: "s1", email: "me@x.com", name: "Me", role: "owner" }],
+    });
+    t.set({ topic: "workspace", workspace: "ws2" }, {
+      id: "ws2",
+      name: "个人",
+      role: "owner",
+      stations: [
+        { id: "shared-1", name: "Mac", joined: true, last_seen: Math.trunc(now / 1000) - 2 },
+        { id: "solo-2", name: "Linux", last_seen: Math.trunc(now / 1000) - 2 },
+      ],
+      members: [{ sub: "s1", email: "me@x.com", name: "Me", role: "owner" }],
+    });
+    t.set(link("ws1/shared-1"), { state: "online" });
+    t.set(link("ws2/shared-1"), { state: "online" });
+    t.set(link("ws2/solo-2"), { state: "online" });
+
+    const today = new Date(now).toISOString().slice(0, 10);
+    const makeUsageDoc = (cost: number, title: string) => ({
+      since: 0,
+      reading: false,
+      rows: [{ day: today, session: "chat:c-1", thread: 1, person: "me@x.com", profile: "cc", runtime: "claude", model: "claude-opus-5-5", calls: 2, input: 100, cacheRead: 200, cacheWrite: 0, output: 50, cost }],
+      threads: { "1": { title, surface: "ember", home: "chat:c-1", archived: false } },
+      people: { "me@x.com": { id: "me@x.com", name: "Me", email: "me@x.com", via: "cloud" } },
+      profiles: { cc: { name: "Claude", runtime: "claude" } },
+      history: { days: [{ day: today, tokens: 350, calls: 2 }], archived: 1, remoteRuns: 0, cards: 0, picked: 0, places: { ember: 1 } },
+    });
+    t.set({ topic: "stationUsage", station: "ws1/shared-1" }, makeUsageDoc(10, "星火对话"));
+    t.set({ topic: "stationUsage", station: "ws2/shared-1" }, makeUsageDoc(5, "个人对话1"));
+    t.set({ topic: "stationUsage", station: "ws2/solo-2" }, makeUsageDoc(3, "个人对话2"));
+
+    const usageUi = ui();
+    const wlUi = ui();
+    const ratesUi = ui();
+    t.subscribe(1, allUsageTopic);
+    t.subscribe(2, allWorkloadTopic);
+    t.subscribe(3, allRatesTopic);
+    await t.readAll([[usageUi, 1], [wlUi, 2], [ratesUi, 3]]);
+
+    // Same physical machine (`shared-1`) reports identical whole-machine CPU (4 cores) & RAM (32 GB) to both workspaces,
+    // while concurrency is workspace-scoped (2 in ws1, 1 in ws2). `solo-2` adds 2 cores, 16 GB, concurrency 1.
+    t.set(
+      { topic: "stationWorkload", station: "ws1/shared-1", from: win.from, to: win.to, stepMs: win.stepMs },
+      makeStationWorkload(win, now, { cpus: 10, memGb: 64, agentMilli: 2000, jobMilli: 0, taskMilli: 0, peak: 2, cpuMilli: 4000, memGbUsed: 32, complete: true }),
+    );
+    t.set(
+      { topic: "stationWorkload", station: "ws2/shared-1", from: win.from, to: win.to, stepMs: win.stepMs },
+      makeStationWorkload(win, now, { cpus: 10, memGb: 64, agentMilli: 1000, jobMilli: 0, taskMilli: 0, peak: 1, cpuMilli: 4000, memGbUsed: 32, complete: true }),
+    );
+    t.set(
+      { topic: "stationWorkload", station: "ws2/solo-2", from: win.from, to: win.to, stepMs: win.stepMs },
+      makeStationWorkload(win, now, { cpus: 8, memGb: 32, agentMilli: 1000, jobMilli: 0, taskMilli: 0, peak: 1, cpuMilli: 2000, memGbUsed: 16, complete: true }),
+    );
+
+    t.set({ topic: "stationRates", station: "ws1/shared-1" }, { online: true, supported: true, items: [{ key: "s1", rate: 120 }] });
+    t.set({ topic: "stationRates", station: "ws2/solo-2" }, { online: true, supported: true, items: [{ key: "s2", rate: 80 }] });
+    await t.readAll([[usageUi, 1], [wlUi, 2], [ratesUi, 3]]);
+
+    assert.equal(usageUi.value.tiles[0].value, "$18.00");
+    assert.equal(usageUi.value.split, "workspaces");
+    assert.equal(usageUi.value.summary.title, "全部 workspace");
+    assert.equal(usageUi.value.summary.figures[4].value, "2");
+    assert.ok(usageUi.value.notes.some((n: string) => n.includes("同步所有 workspace")));
+
+    // Concurrency sums all 3 workspace-station sources (2 + 1 + 1 = 4), while CPU (4 + 2 = 6, NOT 10) and RAM (32 + 16 = 48 GB, NOT 80 GB) deduplicate `shared-1`.
+    assert.equal(wlUi.value.concurrent.peakValue, "4");
+    assert.equal(wlUi.value.cpu.peakValue, "6 核");
+    assert.equal(wlUi.value.memory.peakValue, "48 GB");
+
+    assert.equal(ratesUi.value.rows.length, 2);
+    assert.ok(ratesUi.value.total.includes("200"));
+  } finally {
+    t.store.runner.shutdown();
   }
 });

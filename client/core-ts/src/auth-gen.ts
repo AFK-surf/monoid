@@ -24,8 +24,16 @@ export type TopicScope =
   | { readonly kind: "vaultWorkspace"; readonly workspace: string }
   | { readonly kind: "vault"; readonly workspace: string; readonly vault: string };
 
+export const ALL_WORKSPACES_SCOPE = "*";
 const ACCOUNT_PARAM_TOPICS = new Set(["loginSessions", "admin", "adminList", "adminItem", "adminOverview", "adminRelays"]);
 const WORKSPACE_AGGREGATE_TOPICS = new Set(["workspaces", "lockPrompts", "downloads"]);
+const SCOPE_AGGREGATE_TOPICS = new Set(["usage", "usageWorkload", "agentRates"]);
+
+/// Whether `topic` aggregates across all signed-in workspaces and must track `aggregateAuthGen`.
+export function isWorkspaceAggregateTopic(topic: Topic): boolean {
+  if (WORKSPACE_AGGREGATE_TOPICS.has(topic.topic)) return true;
+  return SCOPE_AGGREGATE_TOPICS.has(topic.topic) && topic.scope === ALL_WORKSPACES_SCOPE;
+}
 
 /// Classifies a topic into its isolation scope for `authGen` / `vaultGen` enforcement.
 export function topicScopeOf(topic: Topic): TopicScope {
@@ -41,6 +49,9 @@ export function topicScopeOf(topic: Topic): TopicScope {
   }
   if (DEVICE_GLOBAL_TOPIC_SET.has(name)) {
     return { kind: "device" };
+  }
+  if (isWorkspaceAggregateTopic(topic)) {
+    return { kind: "global" };
   }
   if (typeof topic.workspace === "string" && topic.workspace.length > 0) {
     return { kind: "workspace", workspace: topic.workspace };
@@ -396,7 +407,7 @@ export class AuthGenTracker {
 
   /// Effective `authGen` for a topic. Device-global preferences return 0.
   authGenOf(topic: Topic): number {
-    if (WORKSPACE_AGGREGATE_TOPICS.has(topic.topic)) {
+    if (isWorkspaceAggregateTopic(topic)) {
       return this.#aggregateAuthGen;
     }
     const scope = topicScopeOf(topic);
@@ -433,7 +444,7 @@ export class AuthGenTracker {
       case "global":
         return scope.kind !== "device";
       case "workspace":
-        if (topic.topic === "workspaces" || topic.topic === "lockPrompts" || topic.topic === "downloads") {
+        if (isWorkspaceAggregateTopic(topic)) {
           return true;
         }
         if (scope.kind === "vaultWorkspace" && event.dependentWorkspaces?.includes(scope.workspace)) {

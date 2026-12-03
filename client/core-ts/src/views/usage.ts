@@ -24,8 +24,23 @@ const DAY_MS = 86_400_000;
 /// How many people the days are split by; the rest are 其他.
 const SERIES = 4;
 
+/// Scope sentinel for aggregating usage across all currently signed-in workspaces.
+export const ALL_WORKSPACES_SCOPE = "*";
+
 /// A station's usage as read, for the view: `value` as last read, held while the station is offline.
-export type Source = { address: string; name: string; online: boolean; value: Value | undefined };
+export type Source = {
+  address: string;
+  name: string;
+  online: boolean;
+  value: Value | undefined;
+  workspace?: string;
+  workspaceName?: string;
+  me?: J;
+  members?: J[];
+};
+
+const isMultiWorkspace = (sources: Source[]): boolean => sources.some((s) => typeof s.workspace === "string" && s.workspace !== "");
+const stationLabel = (s: Source, multiWorkspace: boolean): string => (multiWorkspace && typeof s.workspaceName === "string" && s.workspaceName !== "" ? `${s.workspaceName} · ${s.name}` : s.name);
 
 const okOf = (v: Value | undefined): J => (v !== undefined && "ok" in v ? v.ok : undefined);
 
@@ -188,6 +203,7 @@ function itemsShown(listed: Item[], total: Sum): J[] {
 
 /// Each station's prices for the models counted in the period, apart.
 export function priceTables(sources: Source[], first: string, last: string): J[] {
+  const multiWorkspace = isMultiWorkspace(sources);
   return sources.map((s) => {
     const value = okOf(s.value);
     const table = get(value, "prices");
@@ -225,7 +241,7 @@ export function priceTables(sources: Source[], first: string, last: string): J[]
           rates: columns.map(([key, label]) => ({ label, value: typeof get(r, key) === "number" ? `$${r[key]}` : "—" })),
         }))
       : [];
-    return { station: s.name, note, rows };
+    return { station: stationLabel(s, multiWorkspace), note, rows };
   });
 }
 
@@ -264,7 +280,10 @@ function change(now: number, before: number): { change: string | null; trend: st
 /// The view: `days` local days to `now`, the viewer `me` among the workspace's `members`, as `pick` asks; `accounts` the
 /// workspace's accounts as the profiles page lists them (views/profiles.ts workspaceProfiles), for each subscription's
 /// allowance beside what it spent.
-export function usageView(sources: Source[], daysAsked: number, now: number, offset: number, me: J, members: J[], pick: UsagePick = {}, accounts: J[] = []): J {
+export function usageView(sources: Source[], daysAsked: number, now: number, offset: number, me: J, members: J[], pick: UsagePick = {}, accounts: J[] = [], extraNotes: string[] = []): J {
+  const multiWorkspace = isMultiWorkspace(sources);
+  const allowedSplits = multiWorkspace ? ["workspaces", ...SPLITS] : SPLITS;
+  const allowedOnly = multiWorkspace ? ["workspaces", ...ONLY] : ONLY;
   const days = Math.min(Math.max(daysAsked, 1), 30);
   const dayList: string[] = [];
   for (let i = days - 1; i >= 0; i--) dayList.push(localDay(now - i * DAY_MS, offset));
@@ -279,10 +298,17 @@ export function usageView(sources: Source[], daysAsked: number, now: number, off
   const beforeFirst = localDay(now - (2 * days - 1) * DAY_MS, offset);
   const onlyList = get(pick.only, "list");
   const onlyKey = get(pick.only, "key");
-  const only: { list: string; key: string } | null = typeof onlyList === "string" && ONLY.includes(onlyList) && typeof onlyKey === "string" ? { list: onlyList, key: onlyKey } : null;
+  const only: { list: string; key: string } | null = typeof onlyList === "string" && allowedOnly.includes(onlyList) && typeof onlyKey === "string" ? { list: onlyList, key: onlyKey } : null;
   // the one day everything but the days' bars is of, where one is picked (one of the days)
   const dayOnly = typeof pick.day === "string" && dayList.includes(pick.day) ? pick.day : null;
   const several = sources.filter(counted).length > 1;
+  const distinctMeEmails = new Set<string>();
+  for (const s of sources) {
+    const m = s.me ?? me;
+    const e = typeof get(m, "email") === "string" ? (m.email as string).toLowerCase() : "";
+    if (e !== "") distinctMeEmails.add(e);
+  }
+  const multiMe = multiWorkspace && distinctMeEmails.size > 1;
   let reading = false;
   let detailsPreparing = false;
   const waiting: string[] = [];
@@ -307,7 +333,9 @@ export function usageView(sources: Source[], daysAsked: number, now: number, off
     at.set(name, (at.get(name) ?? 0) + by);
   };
   // each day's sum and its cost by each list's keys
-  const byDay = new Map<string, [Sum, Record<string, Map<string, number>>]>(dayList.map((d) => [d, [new Sum(), { people: new Map(), chats: new Map(), profiles: new Map(), models: new Map() }]]));
+  const byDay = new Map<string, [Sum, Record<string, Map<string, number>>]>(dayList.map((d) => [d, [new Sum(), { workspaces: new Map(), people: new Map(), chats: new Map(), profiles: new Map(), models: new Map() }]]));
+  const workspacesMap = new Map<string, Item>();
+  const workspacePlaces = new Map<string, string[]>();
   const people = new Map<string, Item>();
   const chats = new Map<string, Item>();
   const profiles = new Map<string, Item>();
@@ -357,20 +385,21 @@ export function usageView(sources: Source[], daysAsked: number, now: number, off
   // the chats no station names any more, counted in DELETED_CHATS
   const deletedChats = new Set<string>();
   for (const s of sources) {
+    const sLabel = stationLabel(s, multiWorkspace);
     if (!s.online) {
       // (what it said last is counted while it is away: a link that drops for a moment takes nothing out)
       const held = heldOffline(s) !== undefined;
-      notes.push(t(held ? "core-views.usage.note.offline_held" : "core-views.usage.note.offline", { name: s.name }));
+      notes.push(t(held ? "core-views.usage.note.offline_held" : "core-views.usage.note.offline", { name: sLabel }));
       if (!held) continue;
     }
     if (s.value === undefined) {
-      waiting.push(s.name);
+      waiting.push(sLabel);
       continue;
     }
     if ("err" in s.value) {
       const e: CoreError = s.value.err;
-      if (e.status !== 404) failing.push({ station: s.address, name: s.name, message: e.message });
-      notes.push(e.status === 404 ? t("core-views.usage.note.outdated", { name: s.name }) : t("core-views.named_error", { name: s.name, error: e.message }));
+      if (e.status !== 404) failing.push({ station: s.address, name: sLabel, message: e.message });
+      notes.push(e.status === 404 ? t("core-views.usage.note.outdated", { name: sLabel }) : t("core-views.named_error", { name: sLabel, error: e.message }));
       continue;
     }
     const value = s.value.ok as J;
@@ -378,14 +407,18 @@ export function usageView(sources: Source[], daysAsked: number, now: number, off
       // Its history can already be shown, but no recent totals have been read yet. Do not count an empty row set as
       // zero, including when another station has already answered.
       detailsPreparing = true;
-      waiting.push(s.name);
+      waiting.push(sLabel);
       continue;
     }
     reading ||= get(value, "reading") === true;
     const from = get(value, "from");
     if (typeof from !== "number" || localDay(from, offset) > beforeFirst) compared = false;
     if (typeof get(value, "since") === "number") since = since === null ? value.since : Math.min(since, value.since);
-    const place = several ? s.name : null;
+    const place = multiWorkspace ? sLabel : several ? s.name : null;
+    const sMe = s.me ?? me;
+    const sMembers = s.members ?? members;
+    const wsKey = typeof s.workspace === "string" ? s.workspace : "";
+    const wsName = typeof s.workspaceName === "string" && s.workspaceName !== "" ? s.workspaceName : wsKey;
     const threads = get(value, "threads") ?? null;
     const stationPeople = get(value, "people") ?? null;
     const stationProfiles = get(value, "profiles") ?? null;
@@ -393,7 +426,7 @@ export function usageView(sources: Source[], daysAsked: number, now: number, off
     const firstDetailDay = typeof detailSince === "number" && Number.isFinite(detailSince) ? localDay(detailSince, offset) : null;
     if (firstDetailDay !== null && firstDetailDay > first) {
       const [month, day] = dayLabel(firstDetailDay).split("/");
-      notes.push(t("core-views.usage.note.partial", { name: s.name, month, day }));
+      notes.push(t("core-views.usage.note.partial", { name: sLabel, month, day }));
     }
     for (const row of arr(get(value, "rows"))) {
       const day = typeof get(row, "day") === "string" ? row.day : "";
@@ -403,7 +436,7 @@ export function usageView(sources: Source[], daysAsked: number, now: number, off
       const text = (k: string): string | null => (typeof get(row, k) === "string" ? row[k] : null);
       const reference = text("person");
       const knownPerson = personOf(stationPeople, reference);
-      const person = present.person(knownPerson !== undefined ? knownPerson : { id: reference ?? "", name: t("core-views.usage.unknown_person"), email: null }, me, members);
+      const person = present.person(knownPerson !== undefined ? knownPerson : { id: reference ?? "", name: t("core-views.usage.unknown_person"), email: null }, sMe, sMembers);
       // (by their email, else as every station says them: personRef)
       const personKey = (typeof person.email === "string" && person.email !== "" ? person.email : reference !== null ? personRef(reference) : typeof person.id === "string" ? person.id : "").toLowerCase();
       const name = typeof person.shown?.display === "string" ? person.shown.display : "";
@@ -418,7 +451,7 @@ export function usageView(sources: Source[], daysAsked: number, now: number, off
       // (an account of several stations' one: its key on the accounts' page)
       const profileKey = account !== undefined && typeof get(account, "key") === "string" && account.key !== "" ? (account.key as string) : `${s.address}/${profile}`;
       const m = text("model") ?? "";
-      const keys: Record<string, string> = { people: personKey, chats: chatKey, profiles: profileKey, models: model.key(m) };
+      const keys: Record<string, string> = { workspaces: wsKey, people: personKey, chats: chatKey, profiles: profileKey, models: model.key(m) };
       if (only !== null && keys[only.list] !== only.key) continue;
       if (!at) {
         earlier.add(row);
@@ -427,7 +460,7 @@ export function usageView(sources: Source[], daysAsked: number, now: number, off
       const [daySum, dayParts] = at;
       daySum.add(row);
       const cost = typeof get(row, "cost") === "number" ? row.cost : 0;
-      for (const list of SPLITS) dayParts[list].set(keys[list], (dayParts[list].get(keys[list]) ?? 0) + cost);
+      for (const list of allowedSplits) dayParts[list].set(keys[list], (dayParts[list].get(keys[list]) ?? 0) + cost);
       // (a day picked: the days' bars all of them, the rest of it alone)
       if (dayOnly !== null && day !== dayOnly) continue;
       total.add(row);
@@ -435,7 +468,14 @@ export function usageView(sources: Source[], daysAsked: number, now: number, off
       const weight = cost > 0 ? cost : (typeof get(row, "calls") === "number" ? row.calls : 0) * 1e-9;
       bump(chatWho, chatKey, name, weight);
       if (m !== "") bump(chatModel, chatKey, model.name(m), weight);
-      entry(people, personKey, () => ({ key: personKey, title: name, sub: null, extra: { person: knownPerson !== undefined ? person : null }, sum: new Sum() })).sum.add(row);
+      if (multiWorkspace && wsKey !== "") {
+        entry(workspacesMap, wsKey, () => ({ key: wsKey, title: wsName, sub: null, extra: {}, sum: new Sum() })).sum.add(row);
+        const wsStations = workspacePlaces.get(wsKey) ?? [];
+        if (!wsStations.includes(s.name)) wsStations.push(s.name);
+        workspacePlaces.set(wsKey, wsStations);
+      }
+      const personSub = multiMe && person.shown?.mine === true && typeof person.email === "string" && person.email !== "" ? person.email : null;
+      entry(people, personKey, () => ({ key: personKey, title: name, sub: personSub, extra: { person: knownPerson !== undefined ? person : null }, sum: new Sum() })).sum.add(row);
 
       if (chatKey === DELETED_CHATS) deletedChats.add(ownChatKey);
       entry(chats, chatKey, () => {
@@ -462,7 +502,7 @@ export function usageView(sources: Source[], daysAsked: number, now: number, off
         return { key: profileKey, title, sub: place, plan: typeof plan === "string" ? plan : undefined, extra: {}, sum: new Sum() };
       }).sum.add(row);
       const placesOf = accountPlaces.get(profileKey) ?? [];
-      if (!placesOf.includes(s.name)) placesOf.push(s.name);
+      if (!placesOf.includes(sLabel)) placesOf.push(sLabel);
       accountPlaces.set(profileKey, placesOf);
       if (m !== "") {
         const used = profileModels.get(profileKey) ?? new Map<string, [string, number]>();
@@ -498,9 +538,13 @@ export function usageView(sources: Source[], daysAsked: number, now: number, off
     const place = placesOf.length > 1 ? placesOf.join(t("core-views.list_separator")) : item.sub;
     item.sub = [item.plan, place].filter(Boolean).join(" · ") || null;
   }
-  const lists_: Record<string, Map<string, Item>> = { people, chats, profiles, models };
-  const splitAsked = typeof pick.split === "string" && SPLITS.includes(pick.split) ? pick.split : null;
-  const split = splitAsked ?? (people.size > 1 ? "people" : "models");
+  for (const [key, item] of workspacesMap) {
+    const placesOf = workspacePlaces.get(key) ?? [];
+    item.sub = placesOf.length > 0 ? placesOf.join(t("core-views.list_separator")) : null;
+  }
+  const lists_: Record<string, Map<string, Item>> = { ...(multiWorkspace ? { workspaces: workspacesMap } : {}), people, chats, profiles, models };
+  const splitAsked = typeof pick.split === "string" && allowedSplits.includes(pick.split) ? pick.split : null;
+  const split = splitAsked ?? (multiWorkspace && workspacesMap.size > 1 ? "workspaces" : people.size > 1 ? "people" : "models");
   const ranked = [...lists_[split]].sort((a, b) => b[1].sum.cost - a[1].sum.cost || (a[1].title < b[1].title ? -1 : a[1].title > b[1].title ? 1 : 0));
   const top = ranked.slice(0, ranked.length > SERIES + 1 ? SERIES : SERIES + 1).map(([k, i]) => [k, itemLabel(i)] as [string, string]);
   const rest = ranked.length > top.length;
@@ -558,6 +602,7 @@ export function usageView(sources: Source[], daysAsked: number, now: number, off
     if (item !== undefined && most !== undefined && most[1] > 0) item.extra.topModel = t("core-views.usage.top_model", { model: most[0] });
   }
   const lists = [
+    ...(multiWorkspace ? [{ key: "workspaces", title: t("core-views.usage.by.workspaces"), items: itemsShown([...workspacesMap.values()], total) }] : []),
     { key: "people", title: t("core-views.usage.by.people"), items: itemsShown([...people.values()], total) },
     { key: "chats", title: t("core-views.usage.by.chats"), items: itemsShown([...chats.values()], total) },
     { key: "profiles", title: t("core-views.usage.by.profiles"), items: itemsShown([...profiles.values()], total) },
@@ -596,6 +641,7 @@ export function usageView(sources: Source[], daysAsked: number, now: number, off
     notes.push(t("core-views.usage.note.since", { month, day }));
   }
   if (total.unpriced > 0) notes.push(t("core-views.usage.note.unpriced", { n: count(total.unpriced) }));
+  for (const n of extraNotes) if (n !== "" && !notes.includes(n)) notes.push(n);
   const { top: scaleTop, ticks } = scale(max);
   // the one seen alone, by its name in its list (none spent in the days: its key)
   const onlyItem = only !== null ? lists_[only.list].get(only.key) : undefined;

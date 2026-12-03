@@ -60,9 +60,11 @@ function weekday(day: string): number {
 /// The summary of `sources`' histories, `now` on a clock `offset` minutes east of UTC; `title` whose it is (the
 /// workspace's name). Null where no station has a history to say.
 export function usageSummary(sources: Source[], now: number, offset: number, title: string): J | null {
+  const multiWorkspace = sources.some((s) => typeof s.workspace === "string" && s.workspace !== "");
   const today = localDay(now, offset);
   const byDay = new Map<string, number>();
   const byStation: [string, number][] = [];
+  const stationIds = new Set<string>();
   const places = new Map<string, number>();
   let total = 0;
   let archived = 0;
@@ -132,7 +134,12 @@ export function usageSummary(sources: Source[], now: number, offset: number, tit
     const boundedTotal = get(history, "tokens");
     if (typeof boundedTotal === "number" && Number.isFinite(boundedTotal)) mine = boundedTotal;
     total += mine;
-    if (mine > 0) byStation.push([s.name, mine]);
+    if (mine > 0) {
+      const label = multiWorkspace && typeof s.workspaceName === "string" && s.workspaceName !== "" ? `${s.workspaceName} · ${s.name}` : s.name;
+      byStation.push([label, mine]);
+      const slash = s.address.indexOf("/");
+      stationIds.add(multiWorkspace && slash >= 0 ? s.address.slice(slash + 1) : s.address);
+    }
   }
   if (read === 0) return null;
   const share = (part: number, whole: number) => (whole > 0 ? `${Math.round((part / whole) * 100)}%` : "—");
@@ -141,7 +148,7 @@ export function usageSummary(sources: Source[], now: number, offset: number, tit
     { label: t("core-views.usage.summary.archived"), value: archivedUnknown ? "—" : count(archived) },
     { label: t("core-views.usage.summary.remote"), value: remoteUnknown ? "—" : count(remote) },
     { label: t("core-views.usage.summary.picked"), value: incompleteCards || missing > 0 ? "—" : share(picked, cards) },
-    { label: t("core-views.usage.summary.stations"), value: String(byStation.length) },
+    { label: t("core-views.usage.summary.stations"), value: String(stationIds.size) },
   ];
   // the year: 52 weeks of days, Sunday first, the last week today's (Codex's chart_start); a day after today none
   const start = plus(today, -weekday(today) - (WEEKS - 1) * WEEK_DAYS);

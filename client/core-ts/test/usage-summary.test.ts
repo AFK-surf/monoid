@@ -161,3 +161,39 @@ test("a station still filling its chat or task statistics leaves those figures u
   const s = usageSummary([source("studio", filling), source("mba", history([], { archived: 3, remoteRuns: 2 }))], NOW, 480, "")!;
   assert.deepEqual(s.figures.slice(1, 4).map((f: J) => f.value), ["—", "—", "—"]);
 });
+
+test("all workspaces summary sums histories, prefixes stations by workspace, and deduplicates physical station count", () => {
+  const s1: Source = {
+    address: "ws1/st1",
+    name: "Willow",
+    online: true,
+    workspace: "ws1",
+    workspaceName: "星火工作室",
+    value: { ok: { history: history([day("2026-10-02", 600)], { archived: 3, remoteRuns: 2, cards: 4, picked: 3, places: { ember: 3 } }) } },
+  };
+  const s2Joined: Source = {
+    address: "ws2/st1",
+    name: "Willow",
+    online: true,
+    workspace: "ws2",
+    workspaceName: "个人项目",
+    value: { ok: { history: history([day("2026-10-02", 400)], { archived: 2, remoteRuns: 1, cards: 6, picked: 3, places: { ember: 2 } }) } },
+  };
+  const s3: Source = {
+    address: "ws2/st2",
+    name: "Birch",
+    online: true,
+    workspace: "ws2",
+    workspaceName: "个人项目",
+    value: { ok: { history: history([day("2026-10-01", 1000)], { archived: 1, remoteRuns: 0, cards: 0, picked: 0, places: { slack: 1 } }) } },
+  };
+  const out = usageSummary([s1, s2Joined, s3], NOW, 480, "全部 workspace")!;
+  assert.equal(out.title, "全部 workspace");
+  assert.equal(out.figures[0].value, "2,000");
+  assert.equal(out.figures[1].value, "6");
+  assert.equal(out.figures[2].value, "3");
+  assert.equal(out.figures[3].value, "60%");
+  // Physical station `st1` joined to both ws1 and ws2 counts once -> 2 unique devices (`st1`, `st2`).
+  assert.equal(out.figures[4].value, "2");
+  assert.deepEqual(out.stations.items.map((i: J) => i.name), ["个人项目 · Birch", "星火工作室 · Willow", "个人项目 · Willow"]);
+});

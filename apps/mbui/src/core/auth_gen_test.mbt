@@ -711,3 +711,39 @@ test "native shell-tapped screen.view progress frames are accepted without wire 
   )
   assert_eq(got6.length(), 0, msg="late tapped frame after stream completion must be dropped")
 }
+
+///|
+test "scope '*' usage topics follow aggregate_auth_gen and invalidate on any workspace auth boundary" {
+  let (c, _) = auth_client()
+  assert_true(
+    c.receive(
+      "{\"auth\":{\"conn\":20,\"global\":1,\"aggregate\":2,\"vaultGlobal\":1,\"scopes\":{\"wsA\":1,\"wsB\":2},\"vaults\":{}}}",
+    ),
+  )
+  let s_all = c.subscribe("usage", params={ "scope": Json::string("*"), "days": Json::number(7.0) })
+  let s_ws_a = c.subscribe("usage", params={ "scope": Json::string("wsA"), "days": Json::number(7.0) })
+  // Accepts values at aggregate_auth_gen (2) for scope '*', and at wsA auth_gen (1) for scope 'wsA'.
+  assert_true(
+    c.receive("{\"id\":" + s_all.id.to_string() + ",\"value\":{\"empty\":false},\"conn\":20,\"authGen\":2}"),
+  )
+  assert_true(
+    c.receive("{\"id\":" + s_ws_a.id.to_string() + ",\"value\":{\"empty\":false},\"conn\":20,\"authGen\":1}"),
+  )
+  assert_true(s_all.value is Some(_))
+  assert_true(s_ws_a.value is Some(_))
+  // Workspace B boundary advances aggregate to 3 -> scope '*' clears, while wsA stays intact!
+  assert_true(
+    c.receive("{\"auth\":{\"conn\":20,\"global\":1,\"aggregate\":3,\"workspace\":\"wsB\",\"authGen\":3}}"),
+  )
+  assert_true(s_all.value is None, msg="scope '*' usage must clear when any workspace auth boundary fires")
+  assert_true(s_ws_a.value is Some(_), msg="unrelated wsA usage must remain intact on wsB boundary")
+  // Stale authGen=2 value for scope '*' is dropped; fresh authGen=3 is accepted.
+  assert_true(
+    c.receive("{\"id\":" + s_all.id.to_string() + ",\"value\":{\"stale\":true},\"conn\":20,\"authGen\":2}"),
+  )
+  assert_true(s_all.value is None)
+  assert_true(
+    c.receive("{\"id\":" + s_all.id.to_string() + ",\"value\":{\"fresh\":true},\"conn\":20,\"authGen\":3}"),
+  )
+  assert_true(s_all.value is Some(_))
+}

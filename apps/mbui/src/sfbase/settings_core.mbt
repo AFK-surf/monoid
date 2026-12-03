@@ -80,7 +80,8 @@ fn settings_core_of(
     home,
     open_chat: fn(station, session, title) {
       // its station's name, as the chats' rows have it
-      let stations = station_rows(src, w.id)
+      let ws = workspace_of(station)
+      let stations = station_rows(src, if ws != "" { ws } else { w.id })
       let mut name = ""
       match stations.value {
         Some(Array(a)) =>

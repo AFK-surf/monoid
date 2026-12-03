@@ -436,3 +436,82 @@ test("an_offline_station_counts_as_last_read_so_a_dropped_link_never_moves_the_t
     assert.notEqual(v.detailsPreparing, true);
   }
 });
+
+test("all_workspaces_sums_usage_splits_by_workspace_and_merges_shared_people_and_accounts", () => {
+  const ws1Source: Source = {
+    address: "ws1/willow",
+    name: "Willow",
+    online: true,
+    workspace: "ws1",
+    workspaceName: "星火工作室",
+    me: { id: "a@x", email: "a@x" },
+    members: [{ email: "a@x", name: "阿一" }],
+    value: ok(station([row("2026-10-02", "a@x", 7, "cc", "claude-opus-5-5", 10, 6.0)])),
+  };
+  const ws2Source: Source = {
+    address: "ws2/birch",
+    name: "Birch",
+    online: true,
+    workspace: "ws2",
+    workspaceName: "个人项目",
+    me: { id: "a@x", email: "a@x" },
+    members: [{ email: "a@x", name: "阿一" }, { email: "b@x", name: "小二" }],
+    value: ok(station([
+      row("2026-10-02", "a@x", 7, "cc2", "claude-opus-5-5", 5, 4.0),
+      row("2026-10-01", "b@x", 8, "cc2", "gpt-6", 2, 2.0),
+    ])),
+  };
+  const accounts = [
+    {
+      key: "sub:claude:team@x",
+      title: "team@x",
+      profile: {},
+      members: [
+        { station: "ws1/willow", profileId: "cc" },
+        { station: "ws2/birch", profileId: "cc2" },
+      ],
+    },
+  ];
+  const v = usageView([ws1Source, ws2Source], 7, NOW, 480, null, [], {}, accounts, ["未开启「同步所有 workspace」，其他 workspace 仅计入上次缓存的用量"]);
+  assert.equal(v.tiles[0].value, "$12.00");
+  assert.equal(v.tiles[1].value, "17 次");
+  assert.equal(v.split, "workspaces");
+  assert.deepEqual(v.series.map((s: J) => [s.key, s.name, s.costText]), [
+    ["ws2", "个人项目", "$6.00"],
+    ["ws1", "星火工作室", "$6.00"],
+  ]);
+  assert.deepEqual(v.lists.map((l: J) => l.key), ["workspaces", "people", "chats", "profiles", "models"]);
+  assert.deepEqual(v.lists[0].items.map((i: J) => [i.key, i.title, i.sub, i.costText]), [
+    ["ws1", "星火工作室", "Willow", "$6.00"],
+    ["ws2", "个人项目", "Birch", "$6.00"],
+  ]);
+  // Shared person email across workspaces merges into one row.
+  assert.deepEqual(v.lists[1].items.map((i: J) => [i.key, i.title, i.costText]), [
+    ["a@x", "你", "$10.00"],
+    ["b@x", "小二", "$2.00"],
+  ]);
+  // Chats show workspace + station in subtitle.
+  assert.ok(v.lists[2].items.some((i: J) => i.key === "ws1/willow/7" && i.sub.includes("星火工作室 · Willow")));
+  assert.ok(v.lists[2].items.some((i: J) => i.key === "ws2/birch/7" && i.sub.includes("个人项目 · Birch")));
+  // Shared subscription account across workspaces merges into one row.
+  assert.deepEqual(v.lists[3].items.map((i: J) => [i.key, i.title, i.costText, i.sub]), [
+    ["sub:claude:team@x", "team@x", "$12.00", "星火工作室 · Willow、个人项目 · Birch"],
+  ]);
+  assert.ok(v.notes.includes("未开启「同步所有 workspace」，其他 workspace 仅计入上次缓存的用量"));
+  assert.ok("ok" in conform("UsageView", v));
+
+  // Filtering `only` by a single workspace narrows totals to that workspace alone.
+  const onlyWs1 = usageView([ws1Source, ws2Source], 7, NOW, 480, null, [], { only: { list: "workspaces", key: "ws1" } }, accounts);
+  assert.equal(onlyWs1.tiles[0].value, "$6.00");
+  assert.equal(onlyWs1.only.title, "星火工作室");
+  assert.ok("ok" in conform("UsageView", onlyWs1));
+
+  // Multi-account distinct signed-in emails keep each account distinguishable by email in `sub`.
+  const multiMe = usageView([
+    ws1Source,
+    { ...ws2Source, me: { id: "b@x", email: "b@x" } },
+  ], 7, NOW, 480, null, [], {}, accounts);
+  const peopleByKey = new Map(multiMe.lists[1].items.map((i: J) => [i.key, i]));
+  assert.equal((peopleByKey.get("a@x") as J).sub, "a@x");
+  assert.equal((peopleByKey.get("b@x") as J).sub, "b@x");
+});

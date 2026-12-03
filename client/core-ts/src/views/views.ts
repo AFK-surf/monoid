@@ -61,7 +61,7 @@ import { relayHost, type PeerDiag } from "../mesh.ts";
 import { type StationSafeGuard, safeModeBlockFor, stationsGuard } from "./lock.ts";
 import * as marks from "./marks.ts";
 import { lineForViewer, noTurnBegun, stageFields } from "../chat-stage.ts";
-import { usageView, type Source } from "./usage.ts";
+import { ALL_WORKSPACES_SCOPE, usageView, type Source } from "./usage.ts";
 import { usageSummary } from "./usage-summary.ts";
 import { usageWorkloadView, workloadWindow } from "./usage-workload.ts";
 import { agentRates } from "./agent-rates.ts";
@@ -2017,6 +2017,18 @@ export class Views implements Owner {
         if (view.topic.startsWith("admin")) return adminSources(view);
         return topics;
     }
+    if (scope === ALL_WORKSPACES_SCOPE && (view.topic === "usage" || view.topic === "agentRates")) {
+      topics.push({ topic: "workspaces" });
+      if (view.topic === "usage") topics.push({ topic: "prefs" });
+      for (const place of this.#core.places?.() ?? []) {
+        topics.push({ topic: "workspace", workspace: place.id });
+        for (const s of this.stations(place.id) ?? []) {
+          topics.push({ topic: "link", station: s.address });
+          if (s.online) topics.push(...perStation(s.address));
+        }
+      }
+      return topics;
+    }
     if (view.topic === "chats" || view.topic === "longJobs") topics.push({ topic: "prefs" });
     topics.push({ topic: "workspace", workspace: scope });
     // (a station another workspace lent: its home's name)
@@ -2670,24 +2682,120 @@ export class Views implements Owner {
       }
       case "usage": {
         const scope = view.scope as string;
+        const now = this.#core.host.nowMs();
+        const offset = this.#core.host.utcOffsetMin(now);
+        const days = typeof view.days === "number" ? view.days : 7;
+        if (scope === ALL_WORKSPACES_SCOPE) {
+          const wsList = this.value({ topic: "workspaces" });
+          const places = this.#core.places?.() ?? [];
+          if (places.length === 0) {
+            if (wsList === undefined) return undefined;
+            if ("err" in wsList) return wsList;
+          }
+          const sources: Source[] = [];
+          const accounts: J[] = [];
+          const seenAccounts = new Set<string>();
+          let anyReady = places.length === 0;
+          for (const place of places) {
+            const wsVal = this.value({ topic: "workspace", workspace: place.id });
+            if (wsVal === undefined || "err" in wsVal) continue;
+            anyReady = true;
+            const stations = this.stations(place.id) ?? [];
+            const members_ = arr(get(wsVal.ok, "members"));
+            const me = this.me(place.id);
+            for (const s of stations) {
+              sources.push({
+                address: s.address,
+                name: s.name,
+                online: s.online,
+                value: this.value({ topic: "stationUsage", station: s.address }),
+                workspace: place.id,
+                workspaceName: place.name,
+                me,
+                members: members_,
+              });
+            }
+            const listed = this.#profilesView(place.id);
+            if (listed !== undefined && "ok" in listed) {
+              for (const a of arr(get(listed.ok, "items"))) {
+                const key = str(get(a, "key"));
+                if (key !== null && key !== "" && seenAccounts.has(key)) {
+                  const existing = accounts.find((x) => str(get(x, "key")) === key);
+                  if (existing !== undefined) {
+                    const idx = accounts.indexOf(existing);
+                    accounts[idx] = { ...existing, members: [...arr(get(existing, "members")), ...arr(get(a, "members"))] };
+                  }
+                  continue;
+                }
+                if (key !== null && key !== "") seenAccounts.add(key);
+                accounts.push(a);
+              }
+            }
+          }
+          if (!anyReady) return undefined;
+          const otherOff = this.prefsPart((v) => v !== undefined && "ok" in v && get(v.ok, "otherWorkspaces") === "off");
+          const extraNotes = otherOff && places.length > 1 ? [t("core-views.usage.note.other_workspaces_off")] : [];
+          const summary = usageSummary(sources, now, offset, t("core-views.usage.all_workspaces"));
+          return { ok: { ...usageView(sources, days, now, offset, null, [], { split: view.split, only: view.only, day: view.day }, accounts, extraNotes), ...(summary !== null ? { summary } : {}) } };
+        }
         const stations = this.#stationsOr(scope);
         if (stations === undefined || !Array.isArray(stations)) return stations as Value | undefined;
         const sources = this.#usageSources(stations);
         const members_ = arr(get(this.ok({ topic: "workspace", workspace: scope }), "members"));
-        const now = this.#core.host.nowMs();
         const listed = this.#profilesView(scope);
         const accounts = listed !== undefined && "ok" in listed ? arr(get(listed.ok, "items")) : [];
-        const offset = this.#core.host.utcOffsetMin(now);
         const summary = usageSummary(sources, now, offset, String(get(this.ok({ topic: "workspace", workspace: scope }), "name") ?? ""));
-        return { ok: { ...usageView(sources, typeof view.days === "number" ? view.days : 7, now, offset, this.me(scope), members_, { split: view.split, only: view.only, day: view.day }, accounts), ...(summary !== null ? { summary } : {}) } };
+        return { ok: { ...usageView(sources, days, now, offset, this.me(scope), members_, { split: view.split, only: view.only, day: view.day }, accounts), ...(summary !== null ? { summary } : {}) } };
       }
       case "usageWorkload": {
         const scope = view.scope as string;
-        const stations = this.#stationsOr(scope);
-        if (stations === undefined || !Array.isArray(stations)) return stations as Value | undefined;
         const now = this.#core.host.nowMs();
         const offsetAt = (ms: number) => this.#core.host.utcOffsetMin(ms);
         const win = workloadWindow(view.days, view.day, now, offsetAt);
+        if (scope === ALL_WORKSPACES_SCOPE) {
+          const wsList = this.value({ topic: "workspaces" });
+          const places = this.#core.places?.() ?? [];
+          if (places.length === 0) {
+            if (wsList === undefined) return undefined;
+            if ("err" in wsList) return wsList;
+          }
+          const entries: { s: StationInfo; workspaceName: string }[] = [];
+          let anyReady = places.length === 0;
+          for (const place of places) {
+            const wsVal = this.value({ topic: "workspace", workspace: place.id });
+            if (wsVal === undefined || "err" in wsVal) continue;
+            anyReady = true;
+            for (const s of this.stations(place.id) ?? []) entries.push({ s, workspaceName: place.name });
+          }
+          if (!anyReady) return undefined;
+          // Prefer a station's home workspace entry so whole-machine CPU/memory is counted once per physical machine.
+          const ordered = [...entries].sort((a, b) => (a.s.joined ? 1 : 0) - (b.s.joined ? 1 : 0));
+          const seenPhysical = new Set<string>();
+          const sources = ordered.map(({ s, workspaceName }) => {
+            const raw = this.value({ topic: "stationWorkload", station: s.address, from: win.from, to: win.to, stepMs: win.stepMs });
+            const duplicateHost = seenPhysical.has(s.id);
+            seenPhysical.add(s.id);
+            let value = raw;
+            if (duplicateHost && raw !== undefined && "ok" in raw && isObject(raw.ok)) {
+              const { cpus: _c, memTotalKib: _m, hostSince: _h, ...restOk } = raw.ok as Record<string, unknown>;
+              const buckets = arr(get(raw.ok, "buckets")).map((b) => {
+                if (!isObject(b)) return b;
+                const { cpuAvgMilli: _ca, cpuPeakMilli: _cp, memAvgKib: _ma, memPeakKib: _mp, ...restB } = b as Record<string, unknown>;
+                return restB;
+              });
+              value = { ok: { ...restOk, buckets } };
+            }
+            return {
+              address: s.address,
+              name: `${workspaceName} · ${s.name}`,
+              online: s.online,
+              value,
+            };
+          });
+          return { ok: usageWorkloadView(sources, win, view.station, now, offsetAt) };
+        }
+        const stations = this.#stationsOr(scope);
+        if (stations === undefined || !Array.isArray(stations)) return stations as Value | undefined;
         const sources = stations.map((s) => ({
           address: s.address,
           name: s.name,
@@ -2697,7 +2805,33 @@ export class Views implements Owner {
         return { ok: usageWorkloadView(sources, win, view.station, now, offsetAt) };
       }
       case "agentRates": {
-        const stations = this.#stationsOr(view.scope as string);
+        const scope = view.scope as string;
+        if (scope === ALL_WORKSPACES_SCOPE) {
+          const wsList = this.value({ topic: "workspaces" });
+          const places = this.#core.places?.() ?? [];
+          if (places.length === 0) {
+            if (wsList === undefined) return undefined;
+            if ("err" in wsList) return wsList;
+          }
+          const sources: { address: string; name: string; value: unknown; named: (key: string) => { title: string | null; model: string | null; chat: string | null } }[] = [];
+          let anyReady = places.length === 0;
+          for (const place of places) {
+            const wsVal = this.value({ topic: "workspace", workspace: place.id });
+            if (wsVal === undefined || "err" in wsVal) continue;
+            anyReady = true;
+            for (const s of this.stations(place.id) ?? []) {
+              sources.push({
+                address: s.address,
+                name: `${place.name} · ${s.name}`,
+                value: this.ok({ topic: "stationRates", station: s.address }),
+                named: (key: string) => this.#rateName(s.address, key),
+              });
+            }
+          }
+          if (!anyReady) return undefined;
+          return { ok: agentRates(sources) };
+        }
+        const stations = this.#stationsOr(scope);
         if (stations === undefined || !Array.isArray(stations)) return stations as Value | undefined;
         return { ok: agentRates(stations.map((s) => ({
           address: s.address, name: s.name, value: this.ok({ topic: "stationRates", station: s.address }),

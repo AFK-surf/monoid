@@ -1077,3 +1077,137 @@ test "usage: non-phone window warms usageWorkload before scroll while phone keep
   t_phone.run_for(@ui.move_most_ms)
   assert_eq(phone_asks.val, 0, msg="phone cold open must keep usageWorkload lazy")
 }
+
+///|
+test "usage: scope switcher shows only with multiple workspaces, switches to scope '*', shows workspace breakdown, and passes layout audit" {
+  let all_ws_usage : Json = {
+    "split": "workspaces",
+    "only": Json::null(),
+    "wait": { "reading": false, "failing": [], "empty": false },
+    "empty": false,
+    "tiles": [
+      { "label": "折合费用", "value": "$320", "change": "↑15%", "sub": "按 API 标准单价估算" },
+      { "label": "模型调用", "value": "1,200 次", "change": "↑10%", "sub": "日均 171 次" },
+      { "label": "输入 token", "value": "1800 万", "change": "↑12%", "sub": "缓存命中 89%" },
+      { "label": "输出 token", "value": "62 万", "change": "↑8%", "sub": "平均每次 517" },
+    ],
+    "versus": "比前 7 天",
+    "period": "近 7 天",
+    "series": [
+      { "key": "ws1", "name": "星火工作室", "costText": "$200" },
+      { "key": "ws2", "name": "个人项目", "costText": "$120" },
+    ],
+    "daily": [
+      { "day": "2026-10-01", "label": "10/1", "cost": 140.0, "costText": "$140", "name": "10/1", "tick": "10/1", "shares": [0.6, 0.4], "partsText": ["$84", "$56"] },
+      { "day": "2026-10-02", "label": "10/2", "cost": 180.0, "costText": "$180", "name": "今天", "tick": "今天", "shares": [0.64, 0.36], "partsText": ["$116", "$64"] },
+    ],
+    "many": false,
+    "top": 250.0,
+    "lists": [
+      {
+        "key": "workspaces",
+        "title": "按 Workspace",
+        "items": [
+          { "key": "ws1", "title": "星火工作室", "sub": "Willow", "costText": "$200", "share": 0.625, "shareText": "63%", "tokensText": "1150 万" },
+          { "key": "ws2", "title": "个人项目", "sub": "Birch", "costText": "$120", "share": 0.375, "shareText": "38%", "tokensText": "712 万" },
+        ],
+        "parts": [{ "key": "ws1" }, { "key": "ws2" }],
+      },
+      {
+        "key": "people",
+        "title": "按人",
+        "items": [
+          { "key": "lin@example.com", "title": "你", "costText": "$320", "share": 1.0, "shareText": "100%", "tokensText": "1862 万" },
+        ],
+        "parts": [],
+      },
+      {
+        "key": "chats",
+        "title": "按对话",
+        "items": [
+          { "key": "ws2/st2/1", "title": "个人项目重构", "sub": "个人项目 · Birch", "costText": "$120", "share": 0.375, "shareText": "38%", "tokensText": "712 万", "chat": { "station": "ws2/st2", "session": "chat:c-9" } },
+        ],
+        "parts": [],
+      },
+      {
+        "key": "profiles",
+        "title": "按账号",
+        "items": [
+          { "key": "sub:claude:team@x", "title": "team@x", "sub": "星火工作室 · Willow、个人项目 · Birch", "costText": "$320", "share": 1.0, "shareText": "100%", "tokensText": "1862 万" },
+        ],
+        "parts": [],
+      },
+      {
+        "key": "models",
+        "title": "按模型",
+        "items": [
+          { "key": "claude-opus-5-5", "title": "Opus 5.5", "costText": "$320", "share": 1.0, "shareText": "100%", "tokensText": "1862 万" },
+        ],
+        "parts": [],
+      },
+    ],
+    "notes": [],
+    "basis": "按各服务商公开的 API 价格折算，不是实际账单。",
+  }
+  let one_ws : Json = [
+    { "loaded": true, "account": { "email": "me@x.com" }, "workspaces": [{ "id": "ws1", "name": "星火工作室" }] },
+  ]
+  let two_ws : Json = [
+    {
+      "loaded": true,
+      "account": { "email": "me@x.com" },
+      "workspaces": [{ "id": "ws1", "name": "星火工作室" }, { "id": "ws2", "name": "个人项目" }],
+    },
+  ]
+
+  // 1. Single logged-in workspace: scope switcher must NOT appear.
+  usage_reset()
+  let single_t = setting_tester(Usage, 390.0, platform=2, h=1400.0, over=fn(base) {
+    {
+      ..base,
+      topic_read: fn(name, params) {
+        if name == "workspaces" {
+          { value: Some(one_ws), error: None, version: 1 }
+        } else {
+          base.topic(name, params).get().snapshot()
+        }
+      },
+    }
+  })
+  single_t.draw()
+  assert_true(single_t.find("全部 workspace") is None, msg="single-workspace user must not see scope switcher")
+
+  // 2. Multiple logged-in workspaces on both phone (390) and wide (1280): switcher appears, toggles to scope '*', and audits clean.
+  for screen in [(390.0, 2, 1600.0), (1280.0, 0, 1600.0)] {
+    let (w, platform, h) = screen
+    usage_reset()
+    let t = setting_tester(Usage, w, platform~, h~, over=fn(base) {
+      {
+        ..base,
+        topic_read: fn(name, params) {
+          if name == "workspaces" {
+            { value: Some(two_ws), error: None, version: 1 }
+          } else if name == "usage" && params.get("scope") == Some(Json::string("*")) {
+            { value: Some(all_ws_usage), error: None, version: 2 }
+          } else {
+            base.topic(name, params).get().snapshot()
+          }
+        },
+      }
+    })
+    t.draw()
+    assert_true(t.find("当前 workspace") is Some(_) && t.find("全部 workspace") is Some(_))
+    assert_true(t.find("$118") is Some(_))
+    t.click(Radio, label="全部 workspace")
+    t.run_for(@ui.move_most_ms)
+    assert_eq(usage_pick.all_workspaces.get(), true)
+    assert_true(t.find("$320") is Some(_), msg="all-workspaces total must render")
+    assert_true(t.find("星火工作室") is Some(_) && t.find("个人项目") is Some(_), msg="workspace breakdown rows must render")
+    assert_true(t.find("Workspace") is Some(_), msg="Workspace breakdown tab must render")
+    assert_eq(t.audit(), [])
+    t.click(Radio, label="当前 workspace")
+    t.run_for(@ui.move_most_ms)
+    assert_eq(usage_pick.all_workspaces.get(), false)
+    assert_true(t.find("$118") is Some(_))
+  }
+}

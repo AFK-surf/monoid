@@ -196,6 +196,26 @@ pub fn topic_matches_scope_params(name : String, params : Map[String, Json], sco
 }
 
 ///|
+fn is_workspace_aggregate_topic(topic : Json) -> Bool {
+  let name = topic_name(topic)
+  if name == "workspaces" || name == "lockPrompts" || name == "downloads" {
+    return true
+  }
+  if name == "usage" || name == "usageWorkload" || name == "agentRates" {
+    match topic {
+      Object(m) =>
+        match m.get("scope") {
+          Some(String("*")) => true
+          _ => false
+        }
+      _ => false
+    }
+  } else {
+    false
+  }
+}
+
+///|
 fn topic_matches_scope_with(topic : Json, scope : AuthScope, is_device_global : (String) -> Bool) -> Bool {
   let name = topic_name(topic)
   match scope {
@@ -203,7 +223,7 @@ fn topic_matches_scope_with(topic : Json, scope : AuthScope, is_device_global : 
     Workspace(ws) =>
       if is_device_global(name) {
         false
-      } else if name == "workspaces" || name == "lockPrompts" || name == "downloads" {
+      } else if is_workspace_aggregate_topic(topic) {
         true
       } else {
         match topic_workspace(topic) {
@@ -643,7 +663,7 @@ fn Client::current_auth_gen(self : Client, topic : Json) -> Int {
   if (self.device_global_policy)(name) {
     return 0
   }
-  if name == "workspaces" || name == "lockPrompts" || name == "downloads" {
+  if is_workspace_aggregate_topic(topic) {
     return if self.aggregate_auth_gen > self.global_auth_gen { self.aggregate_auth_gen } else { self.global_auth_gen }
   }
   match topic_workspace(topic) {
