@@ -3,6 +3,8 @@
 
 pub fn catalog_entries_2(key : String) -> Option[LangEntries] {
   match key {
+    "core-views.usage.by.people" => Some(LangEntries::{ zh: CatalogEntry::Plain("按人"), zh_tw: CatalogEntry::Plain("按人"), en: CatalogEntry::Plain("By person"), ja: CatalogEntry::Plain("メンバー別"), ko: CatalogEntry::Plain("사용자별") })
+    "core-views.usage.by.profiles" => Some(LangEntries::{ zh: CatalogEntry::Plain("按账号"), zh_tw: CatalogEntry::Plain("按帳號"), en: CatalogEntry::Plain("By account"), ja: CatalogEntry::Plain("アカウント別"), ko: CatalogEntry::Plain("계정별") })
     "core-views.usage.note.offline" => Some(LangEntries::{ zh: CatalogEntry::Plain("{name} 离线，其用量未计入"), zh_tw: CatalogEntry::Plain("{name} 離線，其用量未計入"), en: CatalogEntry::Plain("{name} offline; its usage isn't included"), ja: CatalogEntry::Plain("{name} はオフラインのため、使用量は含まれていません"), ko: CatalogEntry::Plain("{name} 오프라인, 사용량 집계 제외") })
     "core-views.usage.period" => Some(LangEntries::{ zh: CatalogEntry::Plain("近 {n} 天"), zh_tw: CatalogEntry::Plain("近 {n} 天"), en: CatalogEntry::Plain("Last {n} days"), ja: CatalogEntry::Plain("過去 {n} 日間"), ko: CatalogEntry::Plain("최근 {n}일") })
     "core-views.usage.tile.calls" => Some(LangEntries::{ zh: CatalogEntry::Plain("模型调用"), zh_tw: CatalogEntry::Plain("模型呼叫"), en: CatalogEntry::Plain("Model calls"), ja: CatalogEntry::Plain("モデル呼び出し"), ko: CatalogEntry::Plain("모델 호출") })
