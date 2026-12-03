@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [5ed845d66](https://github.com/AFK-surf/monoid/commit/5ed845d66809a1975a91d2e66be9709d01a6dbbe) docs(releases): 0.1.12655 stable notes (#10071) | 0 | 0 | 0 | 31.98 |  | 30.79 | 59.07 | 125.73 | 134.39 |
 | [32fe8f885](https://github.com/AFK-surf/monoid/commit/32fe8f885c1cedabb6eb14e5a5fa853f69edb984) fix(ui): lock chooser_button_node chevron to words | 0 | 0 | 0 | 31.98 |  | 30.79 | 59.07 | 125.73 | 134.39 |
 | [e3eccaf44](https://github.com/AFK-surf/monoid/commit/e3eccaf440f94d7e5512fed43a0fe5016817eb93) feat(pion-ui): ship the pure-Pion UI on every beta | 0 | 0 | 0 | 31.98 |  | 30.79 | 59.07 | 125.73 | 134.39 |
 | [739dda84d](https://github.com/AFK-surf/monoid/commit/739dda84d3ae445d2d384f9d1af093e3c98c5045) feat(composer): recall sent messages with up and d | 0 | 0 | 0 | 31.97 |  | 36.16 | 73.23 | 124.88 | 134.3 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [b7a39b8d7](https://github.com/AFK-surf/monoid/commit/b7a39b8d76005e8c4f8c811649e8d2270093aff8) fix(telemetry): unwind Windows x64-under-Prism (AR | 0 | 0 | 0 | 31.9 |  | 36.05 | 72.78 | 124.83 | 128.76 |
 | [b126c0891](https://github.com/AFK-surf/monoid/commit/b126c0891cdedb8ddfcf6f60bd1d5661c11f4809) feat(pion/station-host): wire multi-stream stillfa | 0 | 0 | 0 | 31.9 |  | 36.05 | 72.78 | 124.83 | 128.76 |
 | [ae061f581](https://github.com/AFK-surf/monoid/commit/ae061f581b1456b0892b756a6ddf8012a752b478) chore(pion-station): bump station-host and station | 0 | 0 | 0 | 31.89 |  | 36.04 | 72.77 | 124.83 | 120.4 |
-| [7c02b03ba](https://github.com/AFK-surf/monoid/commit/7c02b03ba57d2a34183c4d3a7901caf92d7e9e53) perf(station): isolate memory disk walks on places | 0 | 0 | 0 | 31.89 |  | 36.04 | 72.77 | 124.83 | 120.4 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [5ed845d66](https://github.com/AFK-surf/monoid/commit/5ed845d66809a1975a91d2e66be9709d01a6dbbe) docs(releases): 0.1.12655 stable notes (#10071) | 0.63 | 0.82 | 3.17 | 4.17 | 7.75 | 2.34 | 6.54 | 58.9 |
 | [32fe8f885](https://github.com/AFK-surf/monoid/commit/32fe8f885c1cedabb6eb14e5a5fa853f69edb984) fix(ui): lock chooser_button_node chevron to words | 0.63 | 0.82 | 3.17 | 4.17 | 7.75 | 2.34 | 6.54 | 59.23 |
 | [e3eccaf44](https://github.com/AFK-surf/monoid/commit/e3eccaf440f94d7e5512fed43a0fe5016817eb93) feat(pion-ui): ship the pure-Pion UI on every beta | 0.62 | 0.82 | 3.17 | 4.17 | 7.74 | 2.34 | 6.54 | 59.18 |
 | [739dda84d](https://github.com/AFK-surf/monoid/commit/739dda84d3ae445d2d384f9d1af093e3c98c5045) feat(composer): recall sent messages with up and d | 0.63 | 0.82 | 3.17 | 4.17 | 7.75 | 2.34 | 6.54 | 59 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [b7a39b8d7](https://github.com/AFK-surf/monoid/commit/b7a39b8d76005e8c4f8c811649e8d2270093aff8) fix(telemetry): unwind Windows x64-under-Prism (AR | 0.62 | 0.82 | 3.15 | 4.16 | 7.71 | 2.33 | 6.51 | 59.08 |
 | [b126c0891](https://github.com/AFK-surf/monoid/commit/b126c0891cdedb8ddfcf6f60bd1d5661c11f4809) feat(pion/station-host): wire multi-stream stillfa | 0.62 | 0.82 | 3.15 | 4.16 | 7.71 | 2.33 | 6.51 | 58.89 |
 | [ae061f581](https://github.com/AFK-surf/monoid/commit/ae061f581b1456b0892b756a6ddf8012a752b478) chore(pion-station): bump station-host and station | 0.62 | 0.82 | 3.15 | 4.16 | 7.71 | 2.33 | 6.51 | 59.15 |
-| [7c02b03ba](https://github.com/AFK-surf/monoid/commit/7c02b03ba57d2a34183c4d3a7901caf92d7e9e53) perf(station): isolate memory disk walks on places | 0.62 | 0.82 | 3.15 | 4.16 | 7.71 | 2.33 | 6.51 | 59.23 |
