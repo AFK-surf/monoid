@@ -3,9 +3,9 @@
 // how far across they are moved; up and down is the list's as ever. What zooms is what zooms a picture: two fingers
 // (the list's hand: View::zooms), a finger's double tap, the wheel with ⌃ or ⌘ or a trackpad's pinch (Viewer::wheeled),
 // + − 0 (viewer_zoom_key); one finger zoomed moves them both ways, the list down and the zoom across, each flung on by
-// its own. Each command keeps what was under its point there: the list laid out at the scale it goes to and scrolled
-// to it (pdf_spot); a glide drawn on its way as the zoom has it, each page drawn larger or smaller than laid out round
-// that point (pdf_zoom_drawn), its layout the one it rests in from the input on.
+// its own. Each command is there at once, what was under its point kept there: the list laid out at the scale it goes
+// to and brought to it (pdf_spot). No glide is drawn: a list's rows laid out at one scale and drawn at another show
+// what it laid out round its sight alone.
 
 ///|
 /// A PDF's zoom: its picture a page and the gap each side of it, fitted at 1 (never enlarged to the stage), up to
@@ -31,11 +31,14 @@ fn pdf_zoom_goes(z : @motion.Zoom) -> Double {
 }
 
 ///|
-/// How many pixels a PDF's page `w` by `h` as laid out (points, `ps` pixels a point) is asked at on its longer side (as
-/// a picture is decoded): as drawn; zoomed, at most pdf_page_px_most.
+/// How many pixels a PDF's page `w` by `h` as laid out (points, `ps` pixels a point) is asked at: fitted, as wide as it
+/// is drawn (as before zooming came); zoomed, its longer side (as a picture is decoded), at most pdf_page_px_most.
 fn pdf_page_px(w : Double, h : Double, ps : Double, zoomed : Bool) -> Int {
+  if !zoomed {
+    return (w * ps).ceil().to_int()
+  }
   let px = (dmax(w, h) * ps).ceil().to_int()
-  if zoomed && px > pdf_page_px_most {
+  if px > pdf_page_px_most {
     pdf_page_px_most
   } else {
     px
@@ -75,17 +78,6 @@ fn pdf_spot_now(y : Double, was : Double, now : Double) -> Double {
     }
   } else {
     now + (y - was)
-  }
-}
-
-///|
-/// How much larger than laid out (`laid` times fitted) zoom `z` has the pages drawn at `t` (a binding's moment:
-/// View::drawn_while; an event's).
-fn pdf_zoom_drawn(z : @motion.Zoom, laid : Double, t : Double) -> Double {
-  if laid > 0.0 {
-    z.scale_at(t) / z.fit() / laid
-  } else {
-    1.0
   }
 }
 

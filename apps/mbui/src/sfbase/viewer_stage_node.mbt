@@ -255,15 +255,9 @@ fn pdf_stage_node(parent : @view.View, src : Source, vw : Viewer, width : () -> 
   let gap = fn() { if small() { pdf_small_in } else { desk_pdf_gap } }
   let keys = Array::makei(pdf.pages, fn(i) { i })
   // Zoomed (viewer_pdf_zoom.mbt): the pages laid out `laid` times as large, the list and its fling as ever up and down;
-  // across, each page where the zoom has it (its picture the row's width, its x the way across); on a glide, each page
-  // drawn as much larger than laid out as the zoom has it then, round the point the glide keeps, the list's own box as it
-  // is.
+  // across, each page where the zoom has it (its picture a page and its gaps, its x the way across, flung on by it).
   let z = vw.pdf_zoom
   let laid = @signals.signal(pdf_zoom_goes(z), same=fn(a, b) { a == b })
-  let grows_at = @signals.signal((0.0, 0.0))
-  // (the row the list was last brought to by a zoom and where its top is then: what each page's place on a glide is
-  // counted from, the rows between it and those that show measured, never what the list guesses of others)
-  let brought = @signals.signal((0, 0.0))
   let room_w = fn() { width() - side_room() }
   let tall_at = fn(i : Int, k : Double) {
     let (pw, ph) = pdf.sizes[i]
@@ -273,25 +267,7 @@ fn pdf_stage_node(parent : @view.View, src : Source, vw : Viewer, width : () -> 
   let zoomed_w = fn() { page_w() * laid.get() }
   let place : @view.ListPlace[Int] = @view.ListPlace::new()
   let down = @view.Scroll::list()
-  // (as drawn at the moment a node is: how much larger than laid out, round where)
-  let drawn = fn(n : @view.View) -> (Double, (Double, Double), Double) {
-    z.told()
-    let t = n.drawn_while(fn(at) { z.goes_at(at) })
-    (pdf_zoom_drawn(z, laid.get(), t), grows_at.get(), t)
-  }
   let head_h = fn() { vw.stage_top_node(if small() { page_small_top } else { desk_page_top }, gap()) }
-  // (where page `i`'s top is laid out on the stage, from the row the list was brought to)
-  let top_of = fn(i : Int) {
-    let (j, top) = brought.get()
-    let mut y = top
-    for m in j..<i {
-      y = y + tall_of(m) + gap()
-    }
-    for m in i..<j {
-      y = y - tall_of(m) - gap()
-    }
-    y
-  }
   parent.scrolls_window(
     down,
     fn() { keys },
@@ -302,17 +278,29 @@ fn pdf_stage_node(parent : @view.View, src : Source, vw : Viewer, width : () -> 
       .padding(By(fn() { (0.0, 0.0, side_room(), 0.0) }))
       .height(By(fn() { Some(tall() + (if i < pdf.pages - 1 { gap() } else { 0.0 })) }))
       |> ignore
+      // (the row's room round the page a finger's too: one down there and a second beside it pinch, one tapped there
+      // shows or hides the bars as the ground under it would, two zoom)
+      row.box(fn(g) {
+        g
+        .over(Is(true))
+        .gesture(@ui.touch_slop(), tap=fn(d) {
+          if @sf.drags_once_held(d) && g.twice(d) {
+            (m.twice)(d.wx, d.wy, d.at)
+          } else if @sf.viewer_bar_floats(width()) {
+            vw.toggle()
+          }
+        })
+        |> ignore
+      })
+      |> ignore
       row.box(fn(page) {
         page
         .width(By(fn() { Some(zoomed_w()) }))
         .height(By(fn() { Some(tall()) }))
-        // (across, where the zoom has it: in the middle of the row, fitted; on a glide, as large as it has it then, round
-        // the point it keeps)
-        .scale(By(fn() { drawn(page).0 }), about=At(0.0, 0.0))
+        // (across, where the zoom has it, as it flings on: in the middle of the row, fitted)
         .offset(By(fn() {
-          let (r, a, t) = drawn(page)
-          let y = if r == 1.0 { 0.0 } else { (r - 1.0) * (top_of(i) - a.1) }
-          (pdf_page_left(z, room_w(), page_w(), t), y)
+          z.told()
+          (pdf_page_left(z, room_w(), page_w(), page.drawn_while(fn(at) { z.goes_at(at) })), 0.0)
         }))
         .ground(Is(0xFFFFFFFFL))
         .shadow(Is((@sf.page_raised.sigma, @sf.page_raised.dy, @sf.page_raised.color)))
@@ -374,41 +362,41 @@ fn pdf_stage_node(parent : @view.View, src : Source, vw : Viewer, width : () -> 
   // as far down its page (or the gap under it, or the head) as it was. Where the list is asked to be and not there yet
   // (a command before the layout that does the last), from there.
   let asked : Ref[(Int, Double)?] = Ref(None)
-  let laid_again = fn(k0 : Double, k1 : Double, m : Double, to : Double) {
+  let laid_again = fn(k0 : Double, k1 : Double, m : Double, to : Double, at : Double) {
+    // (what the list is on by itself (a fling, a notch easing in) stopped where it shows)
+    if !place.asking() {
+      down.put(down.at(parent.tree))
+    }
     let sight = match asked.val {
       Some(a) if place.asking() => Some(a)
       _ => place.sight_live().map(fn(st) { (st.first, st.into) })
     }
     guard sight is Some((first, into)) else { return }
+    ignore(at)
     // (what it has in sight counted from under what covers its top)
     let edge = @signals.untracked(fn() { down.top_covered() })
     let (j, y) = pdf_spot(first, into + m - edge, pdf.pages, fn(j) { tall_at(j, k0) }, gap())
     let into = pdf_spot_now(y, tall_at(j, k0), tall_at(j, k1)) - (to - edge)
+    // (brought by a block no further from its top than the block was tall: past that, the one under it, from under the
+    // edge, as the list counts them till it lays them out again)
+    let (j, into) = if into > tall_at(j, k0) + gap() && j < pdf.pages - 1 {
+      (j + 1, into - tall_at(j, k1) - gap())
+    } else {
+      (j, into)
+    }
     place.bring(j, offset=into)
     asked.val = Some((j, into))
-    brought.set((j, edge - into))
     laid.set(k1)
   }
-  // A zoom told by `say` at `at` (whether it said one), what is drawn at `from` on the stage kept at `to`: laid out at
-  // once at the scale it goes to, a glide drawn on its way round `to`; across, the zoom's own.
+  // A zoom told by `say` at `at` (whether it said one), what was at `from` on the stage brought to `to`, at once (a zoom
+  // said with a glide brought to its end: instant); across, the zoom's own.
   let zoom_from = fn(from : (Double, Double), to : (Double, Double), at : Double, say : () -> Bool) {
     let k0 = laid.untracked()
-    let r = pdf_zoom_drawn(z, k0, at)
-    let a = grows_at.untracked()
-    let m = a.1 + (from.1 - a.1) / r
     guard say() else { return }
-    grows_at.set(to)
-    laid_again(k0, pdf_zoom_goes(z), m, to.1)
-  }
-  // (a hand on the pages as a glide goes: it stops where it is drawn, laid out there)
-  let glide_stopped = fn(at : Double) {
     if z.gliding && z.goes_at(at) {
-      let a = grows_at.untracked()
-      zoom_from(a, a, at, fn() {
-        z.stop_glide(at~)
-        true
-      })
+      z.zoom_to(z.g_to[0], to.0, to.1, false, at~)
     }
+    laid_again(k0, pdf_zoom_goes(z), from.1, to.1, at)
   }
   // (zoomed, or on its way there: where it goes)
   let zoomed = fn() {
@@ -425,12 +413,16 @@ fn pdf_stage_node(parent : @view.View, src : Source, vw : Viewer, width : () -> 
   let pinch : Ref[(Double, Double, Double)] = Ref((0.0, 0.0, 0.0))
   parent.zooms(down, fn() { zoomed() }, fn(h) {
     match h {
-      HandDown(at) => {
-        glide_stopped(at)
-        z.stop_fling(at~) |> ignore
-      }
+      HandDown(at) => z.stop_fling(at~) |> ignore
       HandAcross(dx, at) => if zoomed() { z.pan(dx, 0.0, at~) }
-      HandLetGo(vx, at) => if zoomed() { z.fling(vx, 0.0, at~) }
+      HandLetGo(vx, at) =>
+        if zoomed() {
+          // (flung no further than its edges: as fast as it would come to rest there, never stopped dead at one)
+          let (x, k) = pdf_zoom_across(z, at)
+          let edge = dmax(0.0, (z.nw * k - z.bw) / 2.0)
+          let ms = @motion.zoom_fling_ms
+          z.fling(dclamp(vx, (-edge - x) / ms, (edge - x) / ms), 0.0, at~)
+        }
       HandPinch(kind, wx, wy, apart, at) => {
         let (x, y) = on_stage(wx, wy)
         match kind {
@@ -451,11 +443,15 @@ fn pdf_stage_node(parent : @view.View, src : Source, vw : Viewer, width : () -> 
     }
   })
   |> ignore
-  // a finger's double tap on a page: in to 2.5 times fitted round it, or back (the image's: Zoom::double_tap)
+  // a finger's double tap on a page: in to 2.5 times fitted round it, or back (the image's Zoom::double_tap, at once)
   m.twice = fn(wx, wy, at) {
     let p = on_stage(wx, wy)
     zoom_from(p, p, at, fn() {
-      z.double_tap(p.0, p.1, at~)
+      if zoomed() {
+        z.zoom_to(z.fit(), p.0, p.1, false, at~)
+      } else {
+        z.zoom_to(dmax(z.fit() * 2.5, 1.0), p.0, p.1, false, at~)
+      }
       true
     })
   }
@@ -503,7 +499,6 @@ fn pdf_stage_node(parent : @view.View, src : Source, vw : Viewer, width : () -> 
         })
         return true
       }
-      glide_stopped(w.at)
       let across = if (w.mods & @ui.wheel_mod_shift) != 0 && w.dx == 0.0 { w.dy } else { w.dx }
       guard zoomed() && across != 0.0 && across.abs() >= (if across == w.dx { w.dy.abs() } else { 0.0 }) else {
         return false
