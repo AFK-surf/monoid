@@ -551,6 +551,78 @@ test("P1-5: what a sandbox's program made comes back with its executable bit and
   assert.equal(statSync(join(here, "plain.txt")).mode & 0o777, 0o600);
 });
 
+/// The turn over (the store says it no longer runs): a stream following it told to clear, and one that comes after
+/// told nothing in flight (no `steps` of it, no phase).
+async function afterTurn(port: number, key: string, thread: number, following: ReturnType<typeof eventStream>) {
+  const cleared = await following.next("told the turn is over", (f) => f.event === "live" && JSON.parse(f.data).type === "clear");
+  assert.equal(JSON.parse(cleared.data).key, key, cleared.data);
+  await within("the session no longer running", 10_000, async () => {
+    const ov = JSON.parse((await ask(port, "/admin-api/overview")).body);
+    return ov.counts?.running === 0 ? true : null;
+  });
+  const after = eventStream(port, `/admin-api/events?live=${encodeURIComponent(key)}`);
+  try {
+    await after.next("the stream's start", (f) => f.id !== null);
+    // (a thread changed after it opened: on one stream in order, so all it was told first came before it)
+    assert.equal((await ask(port, `/admin-api/threads/${thread}/title`, { method: "PUT", body: JSON.stringify({ title: "after" }) })).status, 200);
+    await after.next("a change told after its start", (f) => f.event === "chat-changed");
+    assert.equal(after.frames.filter((f) => f.event === "live").length, 0, JSON.stringify(after.frames));
+  } finally {
+    after.close();
+  }
+}
+
+test("R4: a turn whose CLI exits mid-step clears its followers, and one that comes after hears nothing in flight", { skip }, async () => {
+  const data = fresh("die-data");
+  const app = fresh("die-app");
+  const home = fresh("die-home");
+  const ws = fresh("die-ws");
+  const gate = join(fresh("die-gate"), "go");
+  const path = toolsPath({
+    // A fake Claude Code that begins a step, then dies before ending it (when the test lets it).
+    claude: `#!/bin/sh
+sid=""
+while [ $# -gt 0 ]; do
+  case "$1" in --session-id|--resume) sid="$2"; shift ;; esac
+  shift
+done
+while IFS= read -r line; do
+  case "$line" in *'"type":"user"'*) ;; *) continue ;; esac
+  printf '%s\\n' '{"type":"system","subtype":"init","session_id":"'"$sid"'","model":"default","tools":[],"mcp_servers":[]}'
+  printf '%s\\n' '{"type":"stream_event","event":{"type":"message_start","message":{"id":"m1"}}}'
+  printf '%s\\n' '{"type":"stream_event","event":{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}}'
+  while [ ! -e "${gate}" ]; do sleep 0.05; done
+  exit 3
+done
+`,
+  });
+  writeFileSync(join(data, "config.json"), JSON.stringify({ profiles: [{ id: "cc", name: "cc", runtime: "claude", access: { kind: "api", key: "k" }, home: "homes/cc", env: {} }] }));
+  mkdirSync(join(data, "homes/cc"), { recursive: true });
+  inWorkspace(data);
+  const s = await launch(data, app, { HOME: home, PATH: path });
+  try {
+    await s.next("ready", (m) => m.ready === true);
+    const port = (await s.next("mcp", (m) => m.serving === "mcp")).port as number;
+    const opened = await ask(port, "/admin-api/sessions", { body: JSON.stringify({ runtime: "claude", profile: "cc", workspace: ws }) });
+    assert.equal(opened.status, 200, opened.body);
+    const { key, thread: { id: thread } } = JSON.parse(opened.body);
+    const stream = eventStream(port, `/admin-api/events?live=${encodeURIComponent(key)}`);
+    try {
+      await stream.next("the stream's start", (f) => f.id !== null);
+      assert.equal((await ask(port, `/admin-api/threads/${thread}/messages`, { body: JSON.stringify({ text: "hello" }) })).status, 200);
+      await stream.next("the step begun", (f) => f.event === "live" && JSON.parse(f.data).event?.kind === "start");
+      writeFileSync(gate, "");
+      await afterTurn(port, key, thread, stream);
+    } finally {
+      stream.close();
+    }
+  } finally {
+    writeFileSync(gate, "");
+    s.tell({ op: "stop" });
+    await s.ended;
+  }
+});
+
 test("R3: a stream that comes to follow a session mid-step is told the steps in flight first, never a bare end", { skip }, async () => {
   const data = fresh("late-data");
   const app = fresh("late-app");
@@ -603,6 +675,7 @@ done
       writeFileSync(gate, "");
       const ended = await late.next("the step's end", (f) => f.event === "live" && JSON.parse(f.data).event?.kind === "end");
       assert.equal(JSON.parse(ended.data).event.id, told.steps[0].id, "the end of the step it was told of");
+      await afterTurn(port, key, thread, late);
     } finally {
       late.close();
       early.close();

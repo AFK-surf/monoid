@@ -513,6 +513,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
               continue
             }
             match run.pending { Some(p) if error.is_some() => owner.failed_input.set(key,p.newest); _ => () }
+            remoting.events.end_live(key)
             counter.changed(key)
             match finish(w,engine,db,key,turn,error,comma_bridge=Some(owner.comma_bridge.clone()),group_bridge=Some(owner.group_bridge.clone()),data=data,s_opt=Some(s)) { Err(e) => io_eprintln(w,e); _ => () }
             match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () }

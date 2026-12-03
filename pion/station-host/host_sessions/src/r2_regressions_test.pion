@@ -351,9 +351,18 @@ test "r3: a stream that comes to follow a session at work is told its steps in f
   match m.try_recv() { Ok(Some(c)) => panic("told a session it does not see: " + c); _ => () }
   ev.tell_live("here", step("here", "{\"kind\":\"end\",\"id\":\"a\"}"))
   match m.try_recv() { Ok(Some(c)) => debug_assert(c.contains("\"kind\":\"end\""), "its own told"); _ => panic("missed its own step") }
-  // The turn over: nothing in flight is kept for it.
-  ev.tell_live("here", step("here", "{\"kind\":\"completed\"}"))
+  // The turn over as the sessions actor ends it (whatever the runtime said last): its followers told to clear, nothing
+  // of it in flight for one that comes after.
+  ev.tell_live("here", step("here", "{\"kind\":\"start\",\"id\":\"d\",\"step\":\"text\"}"))
+  let _ = m.try_recv()
+  ev.end_live("here")
+  match m.try_recv() { Ok(Some(c)) => debug_assert(c == "event: live\ndata: {\"type\":\"clear\",\"key\":\"here\"}\n\n", "told to clear: " + c); _ => panic("not told the turn ended") }
   debug_assert(!ev.live_now.contains("here"), "forgotten once its turn is over")
+  let m2_r : Result[host_runtime::Mailbox[String], String] = host_runtime::Mailbox::new(8)
+  let m2 = match m2_r { Ok(x) => x; Err(e) => panic(e) }
+  let t2 = ev.open_local("live=here", None, m2)
+  match m2.try_recv() { Ok(Some(c)) => debug_assert(!c.contains("\"type\":\"steps\""), "nothing in flight told after the turn"); _ => panic("no first chunk") }
+  ev.gone_local(t2)
   ev.gone_local(t)
   db.close()
   let _ = (station_jobs::sys_fs().remove_dir_all)(root)

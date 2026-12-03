@@ -243,6 +243,13 @@ fn MemberEvents::tell_live(self : MemberEvents, session : String, message : Stri
   self.to_local(follows, chunk)
 }
 
+// A session's turn over (the sessions actor's `Ended`, whatever its runtime said last): nothing of it in flight any more,
+// and its followers told so (`#live`'s `live_turn_end_k`: `{type:"clear"}`, its `key` beside it).
+fn MemberEvents::end_live(self : MemberEvents, session : String) -> Unit {
+  let _ = self.live_now.remove(session)
+  self.tell_live(session, "{\"type\":\"clear\",\"key\":" + base_codec::json_stringify(base_codec::json_str(session)) + "}")
+}
+
 // A stream gone (the plane told it).
 fn MemberEvents::gone(self : MemberEvents, token : Int64) -> Unit {
   if self.clients.contains(token) { let _ = self.clients.remove(token); self.listened = events_now() }
