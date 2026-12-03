@@ -211,13 +211,14 @@ fn wide_bar_of(b : @view.View, src : Source, r : ChatRef, ends : ChatBarEnds, ti
       .presses(Is(true))
       .moves_window(By(fn() { @ui.window_inset() }))
       |> ignore
-      // (as tall as the bar and 16 more, faded out over all of it: the chat under it never cut off at a line; where glass
-      // is drawn solid (no blur: less see-through asked for), whole under the bar and faded out over its 16 past it, no
-      // words under it showing through the title)
+      // (as tall as the bar and 16 more: hold a full veil+blur plateau across the bar's title band down to high()-8,
+      // then feather smoothly over 24pt past it so scrolled headers dissolve into the bar without bleeding through the
+      // bare title or splitting visually above the sticky avatar, while the +16pt tail stays click-through under
+      // covers_at (`8/24 < 0.38`); where glass is drawn solid, hold all of high() and fade over the 16 past it)
       wide_bar_scrim_node(
         bar,
         fn(_) { high() + 16.0 },
-        fn(s) { if s.glass_solid() { 16.0 } else { high() + 16.0 } },
+        fn(s) { if s.glass_solid() { 16.0 } else { 24.0 } },
         ends.ground,
       )
       // (the title's words, chat_bar_title_in into its row, where the column's words start: chat_row_side of the width

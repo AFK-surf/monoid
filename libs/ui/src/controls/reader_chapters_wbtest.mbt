@@ -41,6 +41,7 @@ fn chapters_tester(key : String, w : Double, h : Double) -> (@ui.Tester, Reading
   r.chrome.set(true)
   let file = blob_file(@utf8.encode(book.text), "长篇小说.txt", book.length.to_double(), save=fn() {  })
   @ui.set_view_app(fn(root) {
+    @ui.set_tree_theme(ui_theme_now)
     reader_node(root, key, file, markdown=false, back_label=fn() { "返回" }, on_back=fn() {  }) |> ignore
   })
   t.draw()
@@ -141,4 +142,30 @@ test "a desktop's window made narrow to 小屏 and wide again keeps its reader's
   t.run_for(@ui.move_most_ms)
   assert_eq(t.get(Button, label=next).id, phone, msg="the phone's bars the ones made first")
   reader_let_go("chapters-resized")
+}
+
+///|
+test "小屏阅读器顶栏渐进模糊在标题与副标题区间保持完整遮罩平台，避免正文穿行叠住副标题" {
+  let (t, _, _) = chapters_tester("chapters-top-edge", 390.0, 844.0)
+  let mut top_scrim : (Double, Double)? = None
+  for f in t.drawn_fades() {
+    if f.0 == 5 && f.1 < 0.5 && f.6 > 0.0 {
+      let bot = f.1 + f.2
+      match top_scrim {
+        Some((b, _)) if b >= bot => ()
+        _ => top_scrim = Some((bot, f.6))
+      }
+    }
+  }
+  guard top_scrim is Some((bot, fade)) else { fail("expected reader top scroll-edge scrim: \{Repr(t.drawn_fades())}") }
+  let want_bot = narrow_bar_off + @ui.Space::px(S12) + 20.0
+  assert_true((bot - want_bot).abs() < 0.5, msg="top scrim foot \{bot} vs \{want_bot}")
+  assert_true(fade <= 28.01, msg="top scrim fade \{fade} should leave a full-strength plateau behind the top bar")
+  let plateau = bot - fade
+  assert_true(
+    plateau >= narrow_bar_off + 39.5,
+    msg="top scrim plateau \{plateau} must cover title and subtitle inside the floating top pill",
+  )
+  assert_eq(t.audit(), [], msg="reader top bar audit: \{Repr(t.audit())}")
+  reader_let_go("chapters-top-edge")
 }

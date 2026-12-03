@@ -1387,8 +1387,9 @@ fn reader_narrow_chrome(
   // the top bar (made as they come, let go once they are gone)
   parent.show(fn() { r.chrome.get() }, leave=reader_bars_ms, fn(o) {
     o.over(Is(true)) |> ignore
-    let top_edge_h = fn(_ : @view.View) { room().0 + narrow_bar_off + @ui.Space::px(S12) + 12.0 }
-    @glass.liquid_scroll_edge_node(o, top_edge_h, top_edge_h, side=Top, bg=fn() { paper().ground }, shield=false)
+    let top_edge_h = fn(_ : @view.View) { room().0 + narrow_bar_off + @ui.Space::px(S12) + 20.0 }
+    let top_edge_fade = fn(_ : @view.View) { 28.0 }
+    @glass.liquid_scroll_edge_node(o, top_edge_h, top_edge_fade, side=Top, bg=fn() { paper().ground }, shield=false)
     .alpha(By(fn() { shown(o) }))
     |> ignore
     o.box(fn(top) { top.height(By(fn() { Some(room().0 + narrow_bar_off) })) |> ignore }) |> ignore

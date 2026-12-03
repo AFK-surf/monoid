@@ -1963,3 +1963,30 @@ test "大屏侧栏底部状态带: 空白处拦截点击，不穿透到下方聊
   assert_true(app.nav.top() == top_before, msg="blank area of lists_foot_node must shield clicks from rows behind it")
   assert_eq(calls.length(), calls_before, msg="blank area of lists_foot_node must not trigger navigation calls")
 }
+
+///|
+test "大屏对话顶栏: 渐进模糊在标题带内保持完整遮罩平台，避免滚动消息穿透裸标题并与粘性头像错位" {
+  let calls : Array[Made] = []
+  let t = wide_bar_at(calls)
+  @sfdesk.sidebar_toggle()
+  t.run_for(@ui.move_most_ms)
+  guard wide_bar_edge(t) is Some((_, ey, _, eh)) else { fail("no edge under the wide chat bar") }
+  guard wide_bar_title_at(t, wide_bar_title_words) is Some((_, ty, _, th)) else { fail("no title") }
+  let mut chat_scrim : (Double, Double)? = None
+  for f in t.drawn_fades() {
+    if f.0 == 5 && (f.1 - ey).abs() < 0.5 && (f.2 - eh).abs() < 0.5 && f.6 > 0.0 {
+      chat_scrim = Some((f.1 + f.2, f.6))
+    }
+  }
+  guard chat_scrim is Some((bot, fade)) else {
+    fail("expected wide chat bar top scroll-edge scrim matching eh=\{eh}: \{Repr(t.drawn_fades())}")
+  }
+  assert_true(fade <= 24.01, msg="wide chat bar scrim fade \{fade} should keep a full plateau behind the title")
+  let plateau = bot - fade
+  assert_true(
+    plateau >= ty + th + 4.0,
+    msg="wide chat bar scrim plateau \{plateau} must cover title bottom \{ty + th}",
+  )
+  let audit = t.audit().filter(fn(f) { f.contains("chat_bar_wide_node") })
+  assert_eq(audit, [], msg="wide chat bar audit: \{Repr(audit)}")
+}
