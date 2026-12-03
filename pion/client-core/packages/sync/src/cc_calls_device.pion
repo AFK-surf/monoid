@@ -196,6 +196,10 @@ fn ClientCore::call_client_device(self : ClientCore, req : protocol::CoreRequest
     Some(hook) => { let _ = hook(next_prefs) }
     None => ()
   }
+  // (an app of its own names itself: its builds are not the product's beta feed, `brand.setOwnApp`; and the changelog
+  // takes what the device is, `hooks.device`)
+  self.asks.own_app = client_name.length() == 0
+  self.changelog_device(params)
   return Some(protocol::CoreEvent::Ok(id, base_codec::json_null(), None))
   self.router.handle(req)
 }

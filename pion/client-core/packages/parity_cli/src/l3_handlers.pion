@@ -8,6 +8,7 @@ import "base_codec"
 import "effect"
 import "form"
 import "lock"
+import "present"
 import "protocol"
 import "sql"
 import "store"
@@ -926,11 +927,11 @@ pub fn handle_l3_op(
       sql::SqlResult::Ok(v) => out.push(("chatSearch", v))
       sql::SqlResult::Err(e) => return Some(err_resp("chatSearch: " + e.to_string()))
     }
-    match views::project_profiles(fresh.db, ws) {
+    match views::project_profiles(fresh.db, ws, present::fm_served) {
       sql::SqlResult::Ok(v) => out.push(("profiles", v))
       sql::SqlResult::Err(e) => return Some(err_resp("profiles: " + e.to_string()))
     }
-    match views::project_profiles_overview(fresh.db, ws, now_ms) {
+    match views::project_profiles_overview(fresh.db, ws, now_ms, present::fm_served) {
       sql::SqlResult::Ok(v) => out.push(("profilesOverview", v))
       sql::SqlResult::Err(e) => return Some(err_resp("profilesOverview: " + e.to_string()))
     }

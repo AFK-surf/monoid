@@ -13,7 +13,7 @@ import "sync"
 import "views"
 
 /// Start the Pion `ClientCore` + real Rust `stillfail-shell` on `dir`; `1` when started, `0` after a fatal frame.
-fn start_runtime(dir : String, origin : String) -> Int {
+fn start_runtime(dir : String, origin : String, beta : Bool = false) -> Int {
   if dir.length() == 0 {
     emit_fatal("missing data_dir")
     return 0
@@ -122,6 +122,7 @@ fn start_runtime(dir : String, origin : String) -> Int {
   wire_drive_kept(core, sh)
   wire_adb_kept(core, sh)
   wire_cap_revs(core, sh)
+  wire_asks_host(core, sh, beta)
   if origin.length() > 0 {
     core.set_cloud_origin(origin)
   }
@@ -176,6 +177,9 @@ fn start_runtime(dir : String, origin : String) -> Int {
   let _ = reconcile_station_autodial(sess)
   // (the person's own lock read as the account is known, `adb.ts` `accountsKnown`)
   sess.core.personal_read_soon(None)
+  // (the accounts' pictures followed from here, `asks.follow`; what changed in still.fail read now, `changelog.read`)
+  sess.core.asks_accounts_said(runtime_account_pictures(sess))
+  sess.core.changelog_start()
   1
 }
 
