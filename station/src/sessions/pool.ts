@@ -14,7 +14,7 @@
 import { agyBaseModel } from "../agents/agy.ts";
 import { splitDevinFusion } from "../agents/devin.ts";
 import { type Profile, refusesModel, runs, sameModel } from "./config.ts";
-import { billedPerUse } from "../agents/profiles.ts";
+import { billedPerUse, servedBy } from "../agents/profiles.ts";
 import { COMPACTED_FROM } from "../store/rows.ts";
 
 type Json = any;
@@ -183,7 +183,11 @@ export function usable(health: ProfileHealth, now?: number): boolean {
 /// A chosen model needs the profile to run it; no model means the profile's own default (unless every model on the
 /// profile is disabled).
 export const serves = (profile: Profile, model: string | null | undefined): boolean =>
-  model === null || model === undefined || model === "" ? !refusesModel(profile, null) : runs(profile, model);
+  model === null || model === undefined || model === "" ? !refusesModel(profile, null) && !namesNoModel(profile) : runs(profile, model);
+
+/// A profile on a model server the station starts itself (Portato) that names no model: it has no default to run a
+/// chat that names none on (the server answers only for a model it is asked by name).
+const namesNoModel = (profile: Profile): boolean => servedBy(profile) !== undefined && (typeof profile.model !== "string" || profile.model === "");
 
 /// Whether `profile` can serve `model` among `candidates`, including the `strict = false` fallback (a connect bound
 /// before models were enabled). A profile that explicitly disabled `model` (or disabled every model when none was

@@ -1106,6 +1106,13 @@ function profileView(station: string, draft: J, overview: J, manages = false, re
     out.submitLabel = t("core-views.flow.add");
     return out;
   }
+  // A model server the station starts itself (Portato): nothing to fill in, no address and no key.
+  if (providers.find(str(tile.id))?.served === true) {
+    out.usesLine = t("core-views.flow.uses_served", { uses: usesTextOf(arr(tile.uses)) });
+    out.canSubmit = draft.pending !== true;
+    out.submitLabel = t("core-views.flow.add");
+    return out;
+  }
   const regions: string[] = arr(tile.regions).flatMap((r) => (typeof r.id === "string" ? [r.id] : []));
   const region = regions.length > 0 ? (typeof draft.region === "string" && regions.includes(draft.region) ? draft.region : regions[0]) : null;
   if (region !== null) {
