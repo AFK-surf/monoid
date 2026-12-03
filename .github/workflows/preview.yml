@@ -1809,10 +1809,11 @@ jobs:
       - run: bash scripts/download-artifact.sh "$GITHUB_RUN_ID" "mbui-windows-arm64-${{ github.sha }}" "$RUNNER_TEMP/setup"
       - name: Installed, updated and taken away (e2e/win/setup.sh), on ARM64 Windows
         run: |
-          # (the system's own, not Git Bash's: its bash is x64's, which Windows runs emulated and tells AMD64)
-          os=$(powershell.exe -NoProfile -Command "[Runtime.InteropServices.RuntimeInformation]::OSArchitecture" | tr -d '\r')
+          # (the system's own, as its registry keeps it: Git Bash is x64's, which Windows runs emulated, and every program
+          # it starts, PowerShell's .NET too, is told x64)
+          os=$(reg.exe query 'HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Environment' //v PROCESSOR_ARCHITECTURE | tr -d '\r' | awk '/PROCESSOR_ARCHITECTURE/ { print $NF }')
           echo "Windows on $os"
-          [ "$os" = Arm64 ] || { echo "::error::not an ARM64 Windows: $os"; exit 1; }
+          [ "$os" = ARM64 ] || { echo "::error::not an ARM64 Windows: $os"; exit 1; }
           exe=$(ls "$RUNNER_TEMP"/setup/stillfail-setup-*.exe)
           bash apps/mbui/e2e/win/setup.sh "$exe"
       - if: always()
