@@ -279,6 +279,13 @@ export class Link {
   history: HistoryRead[] = [];
   /// What is left of the rest of it, brought only while the lane has nothing else to do (#history `idle`).
   idleHistory: HistoryRead[] = [];
+  /// The rest of the sweep not looked for yet: its workspace was out of view as the sweep was prepared (sync.ts
+  /// `#workspaceInView`). Looked for, and brought, once it is in view.
+  idleHistoryOwed = false;
+  /// The sweep whose first is all asked (sync.ts `#historyRest`): from then on its rest may go while in view.
+  historyFirstDone = 0;
+  /// Done as its workspace goes out of view: a batch of the rest under way gives way, what did not come put back.
+  idleLeft: Deferred.Deferred<void> | null = null;
   readonly historyAsked = new Set<string>();
   /// Which preparation of a history sweep is newest (an older one may still be yielding).
   historySweep = 0;
@@ -291,6 +298,8 @@ export class Link {
   /// Whether its open jobs' list was answered on this link (sync.ts `#read` of `jobs`): only then is a job it has not
   /// one it has none of (topics.ts `job`: gone), not one still to come.
   jobsRead = false;
+  /// Jobs whose cards are being read, none of them held (sync.ts `jobUnheld`).
+  readonly jobsAsked = new Set<string>();
   /// What no log of the station's events keeps (its screens, terminals, logins) and was not read as the stream opened,
   /// nothing showing it then: read once something does (sync.ts `owedShown`). `wanted`: asked for before its stream
   /// opened (a login card made before it): read as it opens.
