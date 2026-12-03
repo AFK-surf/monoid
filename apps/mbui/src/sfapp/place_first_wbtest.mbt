@@ -208,7 +208,7 @@ fn usage_coming_in(rebuilt : Bool) -> Array[(Double, Double)] {
   let at = t.time()
   let duration = @ui.move_ms(switch_slide)
   let name = fn() {
-    match t.words().filter(fn(w) { w.0 == place_label("usage") }) {
+    match t.words().filter(fn(w) { w.0 == place_label("usage") && w.2 < 100.0 }) {
       [w] => (w.1, w.5)
       _ => (-1.0, -1.0)
     }
@@ -248,7 +248,7 @@ test "a place made once, its place tapped again on the bar (no switch), then mad
   t.frame()
   t.resize(390.0, 844.0)
   t.frame()
-  let name = t.words().filter(fn(w) { w.0 == place_label("usage") })
+  let name = t.words().filter(fn(w) { w.0 == place_label("usage") && w.2 < 100.0 })
   assert_true(name.length() == 1 && name[0].1 == 16.0 && name[0].5 == 1.0, msg="\{Repr(name)}")
 }
 

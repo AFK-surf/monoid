@@ -712,25 +712,22 @@ fn rail_nav(src : Source, w : Workspace, _all : Array[Workspace], card : Array[@
     }
   }
   // the bar's places as the phone's own bar lays them out (native_slots: 对话, Profile, Station by default, a tab each;
-  // the rest the last tab's menu, that tab the menu's place it stands for), 待处理 (the chats that want the viewer),
-  // 我的 (the settings, the other places' pages in them)
+  // the rest plus 设置 in the 4th tab's overflow menu so the bar stays at 4 tabs total), and 待处理 (the chats that
+  // want the viewer) as a separate bar button.
   let tabs : Array[@hostapi.NavItem] = []
   for p in slots.fixed {
     tabs.push(place_item(p))
   }
-  if !slots.menu.is_empty() {
-    // (the host knows the tab by its menu: every place of the menu a row, in their order, the one shown ticked)
-    tabs.push({
-      ..place_item(slots.more),
-      menu: slots.menu.map(fn(p) {
-        let row = place_item(p)
-        (row.id, row.title, shown == p, row.icon, row.dot)
-      }),
-    })
-  }
-  // Workspace selection lives at the list heading; settings remains a separate action.
+  let settings_item = item("settings", @sf.t("android-settings.title"), "settings")
+  let more_rows : Array[(String, String, Bool, String, Bool)] = slots.menu.map(fn(p) {
+    let row = place_item(p)
+    (row.id, row.title, shown == p, row.icon, row.dot)
+  })
+  more_rows.push((settings_item.id, settings_item.title, lit == "settings", settings_item.icon, settings_item.dot))
+  let more_item = if lit == "settings" || slots.menu.is_empty() { settings_item } else { place_item(slots.more) }
+  // (the host knows the overflow tab by its menu: every overflow place plus 设置 a row, the one shown ticked)
+  tabs.push({ ..more_item, menu: more_rows })
   let at = if @sf.native_side() { "act/" } else { "lead/" }
-  tabs.push(item("settings", @sf.t("android-settings.title"), "settings"))
   // (待处理 a popover over the page, as the bell's: pressed, never chosen; in the column down the side, upright at the
   // bar's lead, left of the top, on the status bar's row: the user 2026-10-27)
   tabs.push({ ..item(at + "attention", rail_label(src, "attention"), "bell"), dot: bell_lit(src, w) })
