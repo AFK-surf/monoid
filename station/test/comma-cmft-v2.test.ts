@@ -1161,6 +1161,24 @@ test("CmftConnectRuntime.dispatch keeps an effort the account it runs on offers,
   }
 });
 
+test("CmftConnectRuntime.dispatch: a session bound to one account that is off borrows another unpinned, free to move on", async () => {
+  const r = cmftOver(() => ({
+    connects: [{ id: "comma-9", kind: "comma", enabled: true, bind: { runtime: "claude", model: "claude-opus-5-5", profiles: ["A"] } }],
+    profiles: [acct("C", true, ["claude-opus-5-5"]), acct("A", false, ["claude-opus-5-5"]), acct("B", true, ["claude-opus-5-5"])],
+  }));
+  try {
+    const key = cmftConnectSessionKey("comma-9", "cmft:router:p1");
+    await r.send("cmft:router:p1");
+    const row = r.store.getSession(key)!;
+    assert.equal(row.profile, "C");
+    assert.deepEqual(row.profiles, ["A"]);
+    // not pinned to C: `Accounts.spend` moves it on (to B) once C is spent
+    assert.equal(row.profilePinned, false);
+  } finally {
+    await r.close();
+  }
+});
+
 test("CMFT display/sender separation stores clean entries, keeps <cmft-event> prompt_text, and cleans legacy rows", async () => {
   // 1. Sender resolution & display formatting across Router IM, Worker task, and non-user events
   const routerMsg = parseCmftInbound({

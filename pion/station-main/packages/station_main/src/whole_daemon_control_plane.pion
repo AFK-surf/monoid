@@ -1276,7 +1276,6 @@ fn cp_handle_cmft_inbound_unified(
   }
   let want_model = target.model
   let want_effort = target.effort
-  let want_profile = if target.profiles.length() == 1 { target.profiles[0] } else { "" }
   let mut tid : Int64 = 0L
   let mut existed_before = false
   let mut session_cfg_changed = false
@@ -1342,7 +1341,9 @@ fn cp_handle_cmft_inbound_unified(
       let title_opt = Some(if msg.title.length() > 0 { msg.title } else { msg.thread_key })
       let namespaced_sender = Some("channel:" + station_connects::resolve_cloud_channel_sender(msg))
       let mut used_fallback = false
-      let created_res = match st.core.agents.create_session(st.core.store, chat_key, "channel", title_opt, namespaced_sender, rt, want_profile, want_model, "", Some(target_ws), wall_ms, among=target.profiles) {
+      // Its accounts are a pool to pick among (`among`), one of them too: never named outright, which would put it on an
+      // account turned off or gone without looking (`pick_profile_id_from_config`'s named path).
+      let created_res = match st.core.agents.create_session(st.core.store, chat_key, "channel", title_opt, namespaced_sender, rt, "", want_model, "", Some(target_ws), wall_ms, among=target.profiles) {
         Ok(v) => Ok(v)
         Err(first_err) => {
           if target.profiles.length() > 0 || want_model.is_some() || want_rt.is_some() {

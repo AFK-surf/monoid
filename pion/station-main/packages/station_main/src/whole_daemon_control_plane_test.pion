@@ -596,3 +596,22 @@ test "cmft_v2: a Worker that borrowed C for an unavailable pool goes straight ba
   // a model the target names that the session landed without is short of it too
   cp_t_assert(!cp_matches_target(CmftSessionRun::{ ..on_d, model: None }, t_d), "model dropped: not applied")
 }
+
+test "cmft_v2: a new session bound to one account that is off or gone is made on another, never on it" {
+  for a in ["{\"id\":\"A\",\"runtime\":\"claude\",\"enabled\":false,\"models\":[\"claude-opus-5-5\"]},", ""] {
+    let cfg = cp_t_json(
+      "{\"profiles\":[" + a + "{\"id\":\"C\",\"runtime\":\"claude\",\"models\":[\"claude-opus-5-5\"]}]," +
+      "\"connects\":[{\"id\":\"comma-9\",\"kind\":\"comma\",\"bind\":{\"runtime\":\"claude\",\"model\":\"claude-opus-5-5\",\"profiles\":[\"A\"]}}]}",
+    )
+    let t = cp_resolve_cmft_connect_target("", "", "", cp_connect_bind_from_config(cfg, "comma-9", worker=true))
+    // as `cp_handle_cmft_inbound_unified` makes it: no account named, its pool to pick among
+    match station_whole::pick_profile_id_from_config(cfg, "", "claude", [], None, None, Some("claude-opus-5-5"), "/data", "/", 1000L, strict=true, among=t.profiles) {
+      Ok(p) => {
+        cp_t_assert(p == "C", "made on " + p)
+        let landed = CmftSessionRun::{ runtime: "claude", profile: p, profiles: t.profiles, model: Some("claude-opus-5-5"), effort: None }
+        cp_t_assert(!cp_matches_target(landed, t), "borrowed: not applied, so A back moves it there")
+      }
+      Err(e) => panic("no account: " + e)
+    }
+  }
+}
