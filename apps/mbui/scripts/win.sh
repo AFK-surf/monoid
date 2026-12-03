@@ -415,7 +415,10 @@ case ${STILLFAIL_UI:-mbui} in
         # (Windows paths for clang's -I and -L: Git Bash turns a bare /c/… argument into one, not one after -I)
         ${CC:-clang} -O2 -D_CRT_SECURE_NO_WARNINGS -c "$A/src/host/win_core.c" -I"$(cygpath -m "$A/engine")" \
           -I"$(cygpath -m "$MBUI_DIR/src/host")" -o "$dir/win_core.obj" || exit 1
-        sh "$SF_SRC/pion/app/scripts/link-stillfail-ts.sh" windows "$dir/stillfail.exe" "$dir/win_core.obj" "$MBUI_WIN_RES" \
+        # (linked with no LIB: given MSVC's environment's LIB, lld-link found none of the system's libraries under clang
+        # for either machine; without it clang finds Visual Studio's and the SDK's for the target itself, as pion-ui.yml's
+        # Windows jobs link. The engine's and the shell's import libraries are the -L below.)
+        env -u LIB -u LIBPATH sh "$SF_SRC/pion/app/scripts/link-stillfail-ts.sh" windows "$dir/stillfail.exe" "$dir/win_core.obj" "$MBUI_WIN_RES" \
           -L"$(cygpath -m "$engine")" -L"$(cygpath -m "$shell")" || exit 1
         cp "$engine/stillfail_engine.dll" "$shell/stillfail_shell.dll" "$dir/" || exit 1
         [ "${MBUI_WIN_CORE:-1}" = 0 ] || cp "$A/out/core/core.hbc" "$dir/" || exit 1
