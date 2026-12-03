@@ -66,7 +66,7 @@ let proj_info_title : @ui.TextStyle = @ui.text_style(size=Ui, color=Fg, wrap=fal
 
 ///|
 // kept across runs: a value (no field of it changes)
-let proj_proposal_title_style : @ui.TextStyle = @ui.text_style(size=Ui, weight=Medium, color=Fg, wrap=true)
+let proj_proposal_title_style : @ui.TextStyle = @ui.text_style(size=Ui, weight=Semibold, color=Fg, wrap=true)
 
 ///|
 // kept across runs: a value (no field of it changes)
@@ -1070,120 +1070,129 @@ pub fn agent_proposal_node(
       m,
       ask_room_under,
       fn(room, open_m) {
-        @sf.ask_card_node(
+        @sf.ask_glass_card_node(
           room,
           fn(card) {
-            // Head row: icon aligned to first line of title (natural width, matching signin_ask_node / rig_ask_node)
-            card.box(fn(head) {
-              head.row(Is(true)).gap(Is(proj_s2)).lines_up(Is(Some(Start))) |> ignore
-              head.box(fn(ic) {
-                ic
-                .height(By(fn() { Some(@sf.node_sp(ic, @sf.theme().t.ui_line)) }))
-                .lines_up(Is(Some(Middle)))
-                .lies_along(Is(Middle))
-                .shrink(Is(0.0))
+            card.box(fn(what) {
+              @sf.style_node(what, fn() { @sf.ask_what })
+              what.padding(Is((@sf.card_pad, 18.0, @sf.card_pad, 12.0))) |> ignore
+              // Head row: icon aligned to first line of title
+              what.box(fn(head) {
+                head.row(Is(true)).gap(Is(proj_s2)).lines_up(Is(Some(Start))) |> ignore
+                head.box(fn(ic) {
+                  ic
+                  .height(By(fn() { Some(@sf.node_sp(ic, @sf.theme().t.ui_line)) }))
+                  .lines_up(Is(Some(Middle)))
+                  .lies_along(Is(Middle))
+                  .shrink(Is(0.0))
+                  |> ignore
+                  @sf.icon_node(ic, "folder-plus", 14.0, By(fn() { @sf.theme().p.muted })) |> ignore
+                })
                 |> ignore
-                @sf.icon_node(ic, "folder-plus", 14.0, By(fn() { @sf.theme().p.muted })) |> ignore
-              })
-              |> ignore
-              head.box(fn(tw) {
-                tw.shrink(Is(1.0)).min_width(Is(Some(0.0))) |> ignore
-                @sf.words_node(
-                  tw,
-                  fn() {
-                    let pname = open_m().proposal.map_or("", fn(p) { p.name })
-                    proj_t("web-main.projects.proposal_title", args=[("name", pname)])
-                  },
-                  fn() { proj_proposal_title_style },
-                )
-                |> ignore
-              })
-              |> ignore
-            })
-            |> ignore
-            // Optional wrapping note (never single-line truncated)
-            card.show(
-              fn() { open_m().proposal.map_or(false, fn(p) { p.note != "" }) },
-              at_once=true,
-              fn(nw) {
-                @sf.words_node(
-                  nw,
-                  fn() { open_m().proposal.map_or("", fn(p) { p.note }) },
-                  fn() { proj_proposal_note_style },
-                )
-                |> ignore
-              },
-            )
-            // Optional wrapping refs (never single-line truncated, never middle-dot joined)
-            card.show(
-              fn() { open_m().proposal.map_or(false, fn(p) { !p.refs.is_empty() }) },
-              at_once=true,
-              fn(rw) {
-                @sf.words_node(
-                  rw,
-                  fn() {
-                    open_m().proposal.map_or("", fn(p) {
-                      p.refs.map(fn(u) { u.replace_all(old="/", new="/\u{200B}") }).join("\n")
-                    })
-                  },
-                  fn() { proj_proposal_ref_style },
-                )
-                |> ignore
-              },
-            )
-            // Footer: strictly 2 buttons (`创建` Primary + `编辑` Default), staying on one line even at 320x568 @ 1.3x
-            @sf.ask_buttons_node(card, fn(foot) {
-              let is_busy = fn() {
-                @sfbase.proposal_is_pending(here.station, thread_now(), open_m().seq)
-              }
-              let can_edit = fn() {
-                chat_project_can_edit(src, (here.view)())
-              }
-              @sf.button_node(
-                foot,
-                fn() { proj_t("web-main.projects.proposal_create") },
-                fn() {
-                  guard @signals.untracked(can_edit) else { return }
-                  let msg = @signals.untracked(open_m)
-                  guard @signals.untracked(here.view).thread is Some(th) else { return }
-                  let displayed_name = msg.proposal.map(fn(p) { p.name })
-                  @sfbase.proposal_resolve(
-                    src,
-                    here.station,
-                    th,
-                    msg.seq,
-                    "accept",
-                    name=displayed_name,
-                    on_done=fn(res) {
-                      if !res.ok {
-                        @sfbase.toast_later(res.error)
-                      }
+                head.box(fn(tw) {
+                  tw.shrink(Is(1.0)).min_width(Is(Some(0.0))) |> ignore
+                  @sf.words_node(
+                    tw,
+                    fn() {
+                      let pname = open_m().proposal.map_or("", fn(p) { p.name })
+                      proj_t("web-main.projects.proposal_title", args=[("name", pname)])
                     },
+                    fn() { proj_proposal_title_style },
                   )
-                },
-                tone=Primary,
-                busy=is_busy,
-                disabled=fn() { !can_edit() },
-                card_words=true,
-              )
+                  |> ignore
+                })
+                |> ignore
+              })
               |> ignore
-              @sf.button_opens_node(
-                foot,
-                fn() { proj_t("web-main.projects.proposal_edit") },
-                fn(btn) {
-                  guard @signals.untracked(can_edit) && !@signals.untracked(is_busy) else { return }
-                  let msg = @signals.untracked(open_m)
-                  guard @signals.untracked(here.view).thread is Some(th) else { return }
-                  match msg.proposal {
-                    Some(p) => open_proposal_edit_panel(src, here.station, th, msg.seq, p, can_edit, from=Node(btn))
-                    None => ()
-                  }
+              // Optional wrapping note (never single-line truncated)
+              what.show(
+                fn() { open_m().proposal.map_or(false, fn(p) { p.note != "" }) },
+                at_once=true,
+                fn(nw) {
+                  @sf.words_node(
+                    nw,
+                    fn() { open_m().proposal.map_or("", fn(p) { p.note }) },
+                    fn() { proj_proposal_note_style },
+                  )
+                  |> ignore
                 },
-                tone=Plain,
               )
-              |> ignore
+              // Optional wrapping refs (never single-line truncated, never middle-dot joined)
+              what.show(
+                fn() { open_m().proposal.map_or(false, fn(p) { !p.refs.is_empty() }) },
+                at_once=true,
+                fn(rw) {
+                  @sf.words_node(
+                    rw,
+                    fn() {
+                      open_m().proposal.map_or("", fn(p) {
+                        p.refs.map(fn(u) { u.replace_all(old="/", new="/\u{200B}") }).join("\n")
+                      })
+                    },
+                    fn() { proj_proposal_ref_style },
+                  )
+                  |> ignore
+                },
+              )
             })
             |> ignore
+            // Footer tray: strictly 2 buttons (`创建` Primary + `编辑` Plain), staying on one line even at 320x568 @ 1.3x
+            @settings.ask_tray_node(card, fn(tray) {
+              tray.box(fn(foot) {
+                @sf.style_node(foot, fn() { @sf.ask_foot.then(@ui.css("w=Full")) })
+                foot.wraps(By(fn() { Some(@sf.ask_foot_lines()) }), reverse=true) |> ignore
+                let is_busy = fn() {
+                  @sfbase.proposal_is_pending(here.station, thread_now(), open_m().seq)
+                }
+                let can_edit = fn() {
+                  chat_project_can_edit(src, (here.view)())
+                }
+                @sf.button_node(
+                  foot,
+                  fn() { proj_t("web-main.projects.proposal_create") },
+                  fn() {
+                    guard @signals.untracked(can_edit) else { return }
+                    let msg = @signals.untracked(open_m)
+                    guard @signals.untracked(here.view).thread is Some(th) else { return }
+                    let displayed_name = msg.proposal.map(fn(p) { p.name })
+                    @sfbase.proposal_resolve(
+                      src,
+                      here.station,
+                      th,
+                      msg.seq,
+                      "accept",
+                      name=displayed_name,
+                      on_done=fn(res) {
+                        if !res.ok {
+                          @sfbase.toast_later(res.error)
+                        }
+                      },
+                    )
+                  },
+                  tone=Primary,
+                  busy=is_busy,
+                  disabled=fn() { !can_edit() },
+                  card_words=true,
+                )
+                |> ignore
+                @sf.button_opens_node(
+                  foot,
+                  fn() { proj_t("web-main.projects.proposal_edit") },
+                  fn(btn) {
+                    guard @signals.untracked(can_edit) && !@signals.untracked(is_busy) else { return }
+                    let msg = @signals.untracked(open_m)
+                    guard @signals.untracked(here.view).thread is Some(th) else { return }
+                    match msg.proposal {
+                      Some(p) => open_proposal_edit_panel(src, here.station, th, msg.seq, p, can_edit, from=Node(btn))
+                      None => ()
+                    }
+                  },
+                  tone=Plain,
+                )
+                |> ignore
+              })
+              |> ignore
+            })
           },
         )
         |> ignore

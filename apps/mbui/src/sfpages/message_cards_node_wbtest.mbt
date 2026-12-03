@@ -198,7 +198,10 @@ fn card_rig_run(
   t.set_font_scale(scale)
   t.run_for(@ui.move_most_ms)
   if over != "" {
-    let (x, y, ww, h) = t.rect_of(over).unwrap()
+    let (x, y, ww, h) = match t.rect_of(over) {
+      Some(r) => r
+      None => t.get(Button, label=over).rect
+    }
     t.move_to(x + ww / 2.0, y + h / 2.0)
     t.run_for(@ui.move_most_ms)
   }
@@ -219,6 +222,20 @@ test "a rig's request in place of its post's words, made once as nodes: waiting,
       // (each state drawn as it is, not as the one it starts from)
       if c.0 == "waiting" {
         waiting = now
+        // Two-zone liquid glass card shell (kind==6) + 0.5pt hairline divider + top-right dismiss × + 24pt left-rail alignment
+        let glass = t.drawn_glass().filter(fn(g) { g.4 == 6 && g.2 >= 200.0 })
+        assert_eq(glass.length(), 1, msg=at + ": expected 1 liquid glass rig card")
+        let card = glass[0]
+        let has_rule = t.drawn_rects().iter().any(fn(r) {
+          (r.0 - card.0).abs() < 0.5 && (r.2 - card.2).abs() < 0.5 && (r.3 - 0.5).abs() < 0.1
+        })
+        assert_true(has_rule, msg=at + ": expected full-bleed 0.5pt ask_tray hairline")
+        let deny = t.get(Button, label="拒绝").rect
+        assert_true((deny.0 + deny.2 - (card.0 + card.2 - 12.0)).abs() < 0.5, msg=at + ": top-right × right inset")
+        assert_true((deny.1 - (card.1 + 12.0)).abs() < 0.5, msg=at + ": top-right × top inset")
+        let (title_x, _, _, _) = t.rect_of("允许这个对话的 agent 使用 station「build-box」？").unwrap()
+        let (allow_x, _, _, _) = t.rect_of("允许").unwrap()
+        assert_true((allow_x - title_x).abs() < 0.5, msg=at + ": allow label aligns to title left rail")
       } else {
         assert_true(now != waiting, msg=at + ": drawn as waiting")
       }
@@ -617,11 +634,24 @@ test "a phone's request in place of its post's words, made once as nodes: waitin
       let (now, t) = card_phone_run(c.1, c.2, w)
       if c.0 == "waiting" || c.0 == "under way" {
         assert_true(card_has(t, "允许"), msg=at)
-        assert_true(card_has(t, "拒绝"), msg=at)
+        assert_true(t.query(Button, label="拒绝") is Some(_), msg=at + ": top-right dismiss button 拒绝")
         assert_true(card_has(t, @sf.t("android-settings.vault.scope.idle")), msg=at)
       }
       if c.0 == "waiting" {
         waiting = now
+        let glass = t.drawn_glass().filter(fn(g) { g.4 == 6 && g.2 >= 200.0 })
+        assert_eq(glass.length(), 1, msg=at + ": expected 1 liquid glass phone card")
+        let card = glass[0]
+        let has_rule = t.drawn_rects().iter().any(fn(r) {
+          (r.0 - card.0).abs() < 0.5 && (r.2 - card.2).abs() < 0.5 && (r.3 - 0.5).abs() < 0.1
+        })
+        assert_true(has_rule, msg=at + ": expected full-bleed 0.5pt ask_tray hairline")
+        let deny = t.get(Button, label="拒绝").rect
+        assert_true((deny.0 + deny.2 - (card.0 + card.2 - 12.0)).abs() < 0.5, msg=at + ": top-right × right inset")
+        assert_true((deny.1 - (card.1 + 12.0)).abs() < 0.5, msg=at + ": top-right × top inset")
+        let (title_x, _, _, _) = t.rect_of(@sf.t("android-misc.adb.ask.chat.title")).unwrap()
+        let (allow_x, _, _, _) = t.rect_of("允许").unwrap()
+        assert_true((allow_x - title_x).abs() < 0.5, msg=at + ": allow label aligns to title left rail")
       } else {
         assert_true(now != waiting, msg=at + ": drawn as waiting")
       }
