@@ -80,6 +80,17 @@ fn off_eligible(store : station_cloud::CloudStore, self_id : String, ws : String
   None
 }
 
+fn peer_has_off_eligible(store : station_cloud::CloudStore, self_id : String, id : String) -> Bool {
+  match store.state {
+    Some(st) => {
+      if off_eligible(store, self_id, st.workspace, id).is_some() { return true }
+      for j in st.joined { if off_eligible(store, self_id, j.workspace, id).is_some() { return true } }
+      false
+    }
+    None => false
+  }
+}
+
 // Single source of truth for peer admission across dial (`ask_start`), response (`answer_head`),
 // inbound (`request_head`), and in-flight revalidation (`peer_exchanges_check`).
 fn peer_exchange_eligible(
@@ -616,9 +627,14 @@ fn Plane::drain_lock_sync_replies(self : Plane, now : Int64, secs : Int64) -> Un
             }
           }
           LockSyncPhase::OffGet => {
-            // P1-3: Only swallow the lock-rule refusal (disable still wins); disk/I/O errors MUST retry.
+            // P1-2 & P1-3: Distinguish `.off` read I/O failure from absence, and only swallow
+            // the lock-rule refusal (`LOCK_OFF_NOT_REENABLED`); disk/I/O errors MUST retry.
             let mut persist_ok = true
-            match (base_codec::json_get(j, "entries"), store.lock_off(ws=ws_opt)) {
+            let off_opt = match store.lock_off_checked(ws=ws_opt) {
+              Ok(v) => v
+              Err(_) => { persist_ok = false; None }
+            }
+            match (base_codec::json_get(j, "entries"), off_opt) {
               (Some(Arr(arr)), Some(off)) if arr.length() > 0 && off.entries.length() > 0 => {
                 let combined : Array[form::Json] = [off.entries[0]]
                 for r in arr {

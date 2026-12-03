@@ -618,28 +618,32 @@ fn pin_moved_lock_in_store(
   let prev_heard = store.person_chains_heard
   let prev_room = store.person_chains_room
   let pc_path = station_cloud::person_chains_path(store.data, sep=store.sep)
-  let prev_pc_text = match (store.fs.read_text)(pc_path) { Ok(v) => v; Err(_) => None }
+  let prev_pc_text = match (store.fs.read_text)(pc_path) { Ok(v) => v; Err(e) => return Err((500, "not kept on this station, try again: " + e)) }
   let b_path = store.bodies(ws=ws_opt).path
-  let prev_b_text = match b_path { Some(p) => match (store.fs.read_text)(p) { Ok(v) => v; Err(_) => None }; None => None }
-  let rollback_pc = fn() -> Unit {
+  let prev_b_text = match b_path { Some(p) => match (store.fs.read_text)(p) { Ok(v) => v; Err(e) => return Err((500, "not kept on this station, try again: " + e)) }; None => None }
+  let rb_err = fn(base : String, r1 : Option[String], r2 : Option[String]) -> String {
+    match (r1, r2) {
+      (Some(a), Some(b)) => base + " (rollback failed: " + a + "; " + b + ")"
+      (Some(a), None) => base + " (rollback failed: " + a + ")"
+      (None, Some(b)) => base + " (rollback failed: " + b + ")"
+      (None, None) => base
+    }
+  }
+  let rollback_pc = fn() -> Option[String] {
     store.set_person_chains(prev_chains)
     store.person_chains_aside = prev_aside
     store.person_chains_heard = prev_heard
     store.person_chains_room = prev_room
-    match prev_pc_text {
-      Some(t) => { let _ = (store.fs.write_private_text)(pc_path, t) }
-      None => { let _ = (store.fs.remove_file)(pc_path) }
-    }
+    let res = match prev_pc_text { Some(t) => (store.fs.write_private_text)(pc_path, t); None => (store.fs.remove_file)(pc_path) }
+    match res { Ok(_) => None; Err(re) => Some(re) }
   }
-  let rollback_bodies = fn() -> Unit {
-    match b_path {
-      Some(p) => match prev_b_text {
-        Some(t) => { let _ = (store.fs.write_private_text)(p, t) }
-        None => { let _ = (store.fs.remove_file)(p) }
-      }
-      None => ()
+  let rollback_bodies = fn() -> Option[String] {
+    let rb = match b_path {
+      Some(p) => match (match prev_b_text { Some(t) => (store.fs.write_private_text)(p, t); None => (store.fs.remove_file)(p) }) { Ok(_) => None; Err(re) => Some(re) }
+      None => None
     }
     store.bodies(ws=ws_opt).restore_from_json(prev_b_text)
+    rb
   }
   if any_pc_changed {
     for sub_k in spent_room.keys() {
@@ -651,26 +655,18 @@ fn pin_moved_lock_in_store(
     store.person_chains_heard = cand_heard
     match store.save_person_chains() {
       Ok(_) => ()
-      Err(e) => { rollback_pc(); return Err((500, "not kept on this station, try again: " + e)) }
+      Err(e) => return Err((500, rb_err("not kept on this station, try again: " + e, rollback_pc(), None)))
     }
   }
   match store.bodies(ws=ws_opt).take(eff_ws, bodies_arr, fn(h : String) -> Array[lock::Commit] { commits_to_body(store.person_chains, store.person_chains_aside, h) }, fs=Some(store.fs), verify_fn=store.verify_fn, sep=store.sep) {
-    Err(e) => {
-      if any_pc_changed { rollback_pc() }
-      return Err((500, "not kept on this station, try again: " + e))
-    }
+    Err(e) => return Err((500, rb_err("not kept on this station, try again: " + e, if any_pc_changed { rollback_pc() } else { None }, None)))
     Ok(res) => if res.refused.length() > 0 {
-      if any_pc_changed { rollback_pc() }
-      return Err((403, "required moved-lock statement body refused: " + res.refused[0].why))
+      return Err((403, rb_err("required moved-lock statement body refused: " + res.refused[0].why, if any_pc_changed { rollback_pc() } else { None }, None)))
     }
   }
   match store.keep_lock(entries, Some(now_d), ws=ws_opt, fork=false) {
     Ok(_) => ()
-    Err(e) => {
-      rollback_bodies()
-      if any_pc_changed { rollback_pc() }
-      return Err((403, e))
-    }
+    Err(e) => return Err((403, rb_err(e, rollback_bodies(), if any_pc_changed { rollback_pc() } else { None })))
   }
   store.refilter(now_d)
   Ok(entries.length())

@@ -14,15 +14,22 @@ import "station_rules_bridge"
 struct FaultFs {
   files : Map[String, String]
   mut fail_suffix : String
+  mut fail_read_suffix : String
+  mut fail_remove_suffix : String
 }
 
 fn FaultFs::new() -> FaultFs {
-  FaultFs::{ files: Map::new(), fail_suffix: "" }
+  FaultFs::{ files: Map::new(), fail_suffix: "", fail_read_suffix: "", fail_remove_suffix: "" }
 }
 
 fn FaultFs::as_fs(self : FaultFs) -> station_cloud::CloudFs {
   station_cloud::CloudFs::{
-    read_text: fn(p : String) -> Result[Option[String], String] { Ok(self.files.get(p)) },
+    read_text: fn(p : String) -> Result[Option[String], String] {
+      if self.fail_read_suffix.length() > 0 && p.ends_with(self.fail_read_suffix) {
+        return Err("injected read failure on " + p)
+      }
+      Ok(self.files.get(p))
+    },
     write_private_text: fn(p : String, text : String) -> Result[Unit, String] {
       if self.fail_suffix.length() > 0 && p.ends_with(self.fail_suffix) {
         return Err("injected disk failure on " + p)
@@ -30,7 +37,13 @@ fn FaultFs::as_fs(self : FaultFs) -> station_cloud::CloudFs {
       self.files.set(p, text)
       Ok(())
     },
-    remove_file: fn(p : String) -> Result[Unit, String] { let _ = self.files.remove(p); Ok(()) },
+    remove_file: fn(p : String) -> Result[Unit, String] {
+      if self.fail_remove_suffix.length() > 0 && p.ends_with(self.fail_remove_suffix) {
+        return Err("injected remove failure on " + p)
+      }
+      let _ = self.files.remove(p)
+      Ok(())
+    },
     rename_file: fn(from : String, to : String) -> Result[Unit, String] {
       match self.files.get(from) {
         Some(v) => { self.files.set(to, v); let _ = self.files.remove(from) }
@@ -607,4 +620,80 @@ test "R4 P1-2, P1-3, P2-1: joined lock_off full Plane admission (check+answer_he
   plane.mark_lock_sync_dirty()
   plane.sync_locks_look(30000L, 1700000042L)
   debug_assert(!plane.lock_sync.retries.contains(stale_key), "R4 P2-1: departed peer retry pruned")
+  // R5 P2-1: inbound accepted gate allows peer sharing only a disabled joined workspace, rejects unknown peer.
+  debug_assert(peer_has_off_eligible(store, st_a, st_b), "R5 P2-1: accepted gate allows joined lock_off peer")
+  debug_assert(!peer_has_off_eligible(store, st_a, lp_pub_hex(lp_seed(198))), "R5 P2-1: accepted gate rejects unknown peer")
+  // R5 P1-2: read_off I/O failure during OffGet MUST arm retry and NOT call lock_sync_done!
+  let _ = plane.lock_sync.level.remove(key)
+  let _ = plane.lock_sync.retries.remove(key)
+  fs.fail_read_suffix = ".off"
+  plane.lock_sync.inflight.set(key, true)
+  plane.lock_sync.pending.set(45L, LockSyncPending::{ ws: ws_joined, peer: st_b, kept_fp: off_fp, phase: LockSyncPhase::OffGet })
+  let _ = plane.lock_sync.replies.send(PeerReply::{ token: 45L, result: Ok(PeerAnswer::of(off_get_ans, None)), unreached: false })
+  plane.drain_lock_sync_replies(40000L, 1700000052L)
+  debug_assert(plane.lock_sync.level.get(key) is None && plane.lock_sync.retries.contains(key), "R5 P1-2: OffGet read_off I/O failure arms retry")
+  fs.fail_read_suffix = ""
+}
+
+test "R5 P1-1 & P1-3: disable writes .off before removing lock.json, and moved-pin read failure preserves existing files" {
+  let fs = FaultFs::new()
+  let st_a = lp_pub_hex(lp_seed(210))
+  let ws = "ws-r5-disable"
+  fs.files.set("/d/mesh/cloud.json", "{\"origin\":\"http://127.0.0.1\",\"station\":\"" + st_a + "\",\"workspace\":\"" + ws + "\",\"workspace_name\":\"T\",\"name\":\"alpha\",\"relay_url\":\"\",\"relay_urls\":[],\"grant_keys\":{\"keys\":[]},\"peers\":[],\"revocations\":[]}")
+  let store = station_cloud::CloudStore::open("/d", fs.as_fs())
+  let owner_seed = lp_seed(211)
+  let owner_pk = lp_pub_hex(owner_seed)
+  let gen = match make_signed_genesis(ws, "alice", "alice@x", [st_a], owner_seed) { Ok(g) => g; Err(_) => { debug_assert(false, "gen"); return } }
+  let gen_f = match form::parse_json(gen.raw_json) { Ok(j) => j; Err(_) => form::Json::Null }
+  let dis_raw = match sign_lock_entry_json(ws, 1L, Some(gen.hash), "disable", "{}", owner_seed) { Ok((_, r)) => r; Err(_) => "{}" }
+  let dis_f = match form::parse_json(dis_raw) { Ok(j) => j; Err(_) => form::Json::Null }
+  debug_assert(store.keep_lock([gen_f], Some(1700000010.0), ws=None, fork=false).is_ok(), "pin active lock")
+  // 1) Inject .off write failure -> disable fails, lock.json untouched, both memory and reopen keep active lock!
+  fs.fail_suffix = ".off"
+  debug_assert(store.keep_lock([dis_f], Some(1700000011.0), ws=None, fork=false).is_err(), "R5 P1-1: disable fails when .off write fails")
+  fs.fail_suffix = ""
+  debug_assert(store.chain(ws=None) is Some(_), "R5 P1-1: memory keeps active lock after .off write failure")
+  let reopen1 = station_cloud::CloudStore::open("/d", fs.as_fs())
+  debug_assert(reopen1.chain(ws=None) is Some(_), "R5 P1-1: restart recovers active lock after .off write failure")
+  // 2) Inject lock.json remove failure -> .off written first, both memory and restart see disabled + lock_off (never both None)!
+  fs.fail_remove_suffix = "lock.json"
+  debug_assert(reopen1.keep_lock([dis_f], Some(1700000012.0), ws=None, fork=false).is_err(), "R5 P1-1: remove_file failure reported")
+  fs.fail_remove_suffix = ""
+  debug_assert(reopen1.chain(ws=None) is None && reopen1.lock_off(ws=None) is Some(_), "R5 P1-1: memory is disabled with lock_off")
+  let reopen2 = station_cloud::CloudStore::open("/d", fs.as_fs())
+  debug_assert(reopen2.chain(ws=None) is None && reopen2.lock_off(ws=None) is Some(_), "R5 P1-1: restart recovers disabled state with lock_off even if lock.json remove failed")
+  // 3) R5 P1-3: moved-pin snapshot read failure aborts immediately without deleting existing person-chains.json!
+  let fs2 = FaultFs::new()
+  let ws2 = "ws-r5-read"
+  fs2.files.set("/m/mesh/cloud.json", "{\"origin\":\"http://127.0.0.1\",\"station\":\"" + st_a + "\",\"workspace\":\"" + ws2 + "\",\"workspace_name\":\"T\",\"name\":\"alpha\",\"relay_url\":\"\",\"relay_urls\":[],\"grant_keys\":{\"keys\":[]},\"peers\":[],\"revocations\":[]}")
+  let store2 = station_cloud::CloudStore::open("/m", fs2.as_fs())
+  let ep = lp_pub_hex(lp_seed(212))
+  let p_gen = lp_person_genesis("alice", owner_seed, "alice-app")
+  let p_gen_h = station_cloud::hash_of_entry(p_gen)
+  let (e_open, b_open) = lp_person_say("alice", owner_seed, p_gen, p_gen, 1L, ws2, "open", [
+    ("origins", form::Json::Arr([form::Json::Str("https://still.fail")])),
+    ("rp_id", form::Json::Str("still.fail")),
+    ("cloud_keys", form::Json::Obj([("keys", form::Json::Arr([]))])),
+    ("email", form::Json::Str("alice@x")),
+  ], None, "cc000000000000000000000000000001")
+  let open_h = station_rules_bridge::body_hash(b_open).unwrap_or("")
+  let (e_st, b_st) = lp_person_say("alice", owner_seed, p_gen, e_open, 2L, ws2, "station", [("key", form::Json::Str(st_a))], Some(open_h), "cc000000000000000000000000000002")
+  let gen2 = match make_signed_genesis(ws2, "alice", "alice@x", [st_a], owner_seed) { Ok(g) => g; Err(_) => { debug_assert(false, "gen2"); return } }
+  let moved2 = match make_signed_moved(ws2, 1L, gen2.hash, p_gen_h, owner_seed) { Ok(m) => m; Err(_) => { debug_assert(false, "moved2"); return } }
+  let ws2_entries = [
+    match form::parse_json(gen2.raw_json) { Ok(j) => j; Err(_) => form::Json::Null },
+    match form::parse_json(moved2.raw_json) { Ok(j) => j; Err(_) => form::Json::Null },
+  ]
+  let said2 = form::Json::Obj([("entries", form::Json::Arr(ws2_entries)), ("logs", form::Json::Arr([form::Json::Arr([p_gen, e_open, e_st])])), ("bodies", form::Json::Arr([b_open, b_st]))])
+  let viewer2 = Viewer::{ sub: "alice", email: "alice@x", name: "alice", role: "owner", workspace: ws2, device: ep, home: true, lock_base: Some(owner_pk), lock_proof: Some(lp_proof(ws2, owner_seed, ep)) }
+  let pc_path2 = station_cloud::person_chains_path("/m")
+  fs2.files.set(pc_path2, "{\"existing\":true}")
+  fs2.fail_read_suffix = "person-chains.json"
+  match pin_moved_lock_in_store(store2, st_a, viewer2, None, ws2_entries, said2, 1700000020.0) {
+    Err((500, _)) => ()
+    _ => debug_assert(false, "R5 P1-3: snapshot read error must abort moved pin with 500")
+  }
+  fs2.fail_read_suffix = ""
+  debug_assert(fs2.files.get(pc_path2) == Some("{\"existing\":true}"), "R5 P1-3: existing person-chains.json preserved on snapshot read error")
+  debug_assert(store2.chain(ws=None) is None, "R5 P1-3: lock.json stays unpinned on snapshot read error")
 }

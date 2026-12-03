@@ -515,6 +515,7 @@ fn Plane::accepted(self : Plane,handle : Int64,now : Int64,secs : Int64) -> Unit
     for m in self.client.store.full_memberships(secs.to_double()) {
       if eligible(self.client.store,m.workspace,id,secs).is_some() { allowed=true; break }
     }
+    if !allowed { allowed=peer_has_off_eligible(self.client.store,self.client.key.id,id) }
   }
   if !allowed || n.busy()>=MAX_EXCHANGES {
     let _=self.issue(mesh_door::direct_conn_close(handle,1,"peer unavailable"))
