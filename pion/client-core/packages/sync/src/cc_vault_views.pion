@@ -286,7 +286,9 @@ fn ClientCore::vault_items_view(self : ClientCore, ws : String, id : String) -> 
     Err(_) => return Ok(none)
   }
   let sub = self.membership.effective_sub()
-  if !vault_trusted(lock, v) || vj_true(v, "deleted") || !vault_members(v).contains(sub) {
+  // (one waiting to be keyed anew too, where this device holds a key of it: `readAs`)
+  let me = match self.vault_me(ws, lock) { Some((d, _)) => Some(d); None => None }
+  if self.vault_read_as(ws, lock, v, me).is_none() || !vault_members(v).contains(sub) {
     return Ok(none)
   }
   let last : Array[(String, base_codec::Json)] = []
@@ -564,7 +566,8 @@ fn ClientCore::vaults_view(self : ClientCore, ws : String) -> Result[base_codec:
   let rows : Array[(String, String, base_codec::Json)] = []
   for f in h.map("vaults") {
     let v = f.1
-    if sub.length() == 0 || !vault_members(v).contains(sub) || vj_true(v, "deleted") || !vault_trusted(lock, v) {
+    // (one waiting to be keyed anew too, where this device holds a key of it: `readAs`)
+    if sub.length() == 0 || !vault_members(v).contains(sub) || self.vault_read_as(ws, lock, v, match here.me { Some((d, _)) => Some(d); None => None }).is_none() {
       continue
     }
     rows.push((vj_text(v, "name"), f.0, self.vault_row(ws, h, lock, here, vouched, v)))

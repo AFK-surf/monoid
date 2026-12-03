@@ -25,7 +25,7 @@ pub fn branded_products() -> Array[BrandedProduct] {
   ]
 }
 
-pub let CATALOG_COUNT : Int = 1617
+pub let CATALOG_COUNT : Int = 1618
 
 pub fn catalog_entries(key : String) -> Option[LangEntries] {
   match key {
@@ -864,6 +864,7 @@ pub fn catalog_entries(key : String) -> Option[LangEntries] {
     "core-misc.vault.reason.delete" => Some(LangEntries::{ zh: CatalogEntry::Plain("删除密钥库「{name}」"), zh_tw: CatalogEntry::Plain("刪除金鑰庫「{name}」"), en: CatalogEntry::Plain("Delete the vault “{name}”"), ja: CatalogEntry::Plain("キー保管庫「{name}」を削除"), ko: CatalogEntry::Plain("키 보관함 '{name}' 삭제") })
     "core-misc.vault.reason.join" => Some(LangEntries::{ zh: CatalogEntry::Plain("准备本机密钥以申请加入团队密钥库"), zh_tw: CatalogEntry::Plain("準備本機金鑰以申請加入團隊金鑰庫"), en: CatalogEntry::Plain("prepare this device key to request joining the workspace vault"), ja: CatalogEntry::Plain("ワークスペースのキー保管庫への参加リクエスト用にデバイスキーを準備"), ko: CatalogEntry::Plain("워크스페이스 키 보관함 참여 요청을 위한 기기 키 준비") })
     "core-misc.vault.reason.open" => Some(LangEntries::{ zh: CatalogEntry::Plain("查看「{name}」"), zh_tw: CatalogEntry::Plain("查看「{name}」"), en: CatalogEntry::Plain("Open “{name}”"), ja: CatalogEntry::Plain("「{name}」を表示"), ko: CatalogEntry::Plain("'{name}' 열기") })
+    "core-misc.vault.reason.rekey" => Some(LangEntries::{ zh: CatalogEntry::Plain("移除设备后为密钥库「{name}」换新密钥"), zh_tw: CatalogEntry::Plain("移除裝置後為金鑰庫「{name}」換新金鑰"), en: CatalogEntry::Plain("Change the key of the vault “{name}” after a device was removed"), ja: CatalogEntry::Plain("デバイス削除後にキー保管庫「{name}」のキーを更新"), ko: CatalogEntry::Plain("기기 제거 후 키 보관함 '{name}'의 키 교체") })
     "core-misc.vault.reason.save" => Some(LangEntries::{ zh: CatalogEntry::Plain("将「{name}」存入密钥库"), zh_tw: CatalogEntry::Plain("將「{name}」存入金鑰庫"), en: CatalogEntry::Plain("Save “{name}” to Secrets"), ja: CatalogEntry::Plain("「{name}」をキー保管庫に保存"), ko: CatalogEntry::Plain("'{name}' 시크릿을 키 보관함에 저장") })
     "core-misc.vault.reason.unlock" => Some(LangEntries::{ zh: CatalogEntry::Plain("解锁密钥库「{name}」"), zh_tw: CatalogEntry::Plain("解鎖金鑰庫「{name}」"), en: CatalogEntry::Plain("Unlock the vault “{name}”"), ja: CatalogEntry::Plain("キー保管庫「{name}」のロックを解除"), ko: CatalogEntry::Plain("키 보관함 '{name}' 잠금 해제") })
     "core-misc.vault.removeOffline" => Some(LangEntries::{ zh: CatalogEntry::Plain("团队密钥库主 station 当前离线，暂不能移除成员，请待 station 在线后重试"), zh_tw: CatalogEntry::Plain("團隊金鑰庫主 station 目前離線，暫不能移除成員，請待 station 上線後重試"), en: CatalogEntry::Plain("The workspace vault's primary station is offline, so members cannot be removed right now"), ja: CatalogEntry::Plain("ワークスペースのキー保管庫のプライマリ station がオフラインのため、現在メンバーを削除できません。station がオンラインになってからやり直してください"), ko: CatalogEntry::Plain("워크스페이스 키 보관함의 기본 station이 오프라인 상태여서 지금 멤버를 제거할 수 없습니다. station이 온라인 상태가 되면 다시 시도하세요") })
@@ -1428,7 +1429,6 @@ pub fn catalog_entries(key : String) -> Option[LangEntries] {
     "core-views.usage.by.chats" => Some(LangEntries::{ zh: CatalogEntry::Plain("按对话"), zh_tw: CatalogEntry::Plain("按對話"), en: CatalogEntry::Plain("By chat"), ja: CatalogEntry::Plain("チャット別"), ko: CatalogEntry::Plain("대화별") })
     "core-views.usage.by.models" => Some(LangEntries::{ zh: CatalogEntry::Plain("按模型"), zh_tw: CatalogEntry::Plain("按模型"), en: CatalogEntry::Plain("By model"), ja: CatalogEntry::Plain("モデル別"), ko: CatalogEntry::Plain("모델별") })
     "core-views.usage.by.people" => Some(LangEntries::{ zh: CatalogEntry::Plain("按人"), zh_tw: CatalogEntry::Plain("按人"), en: CatalogEntry::Plain("By person"), ja: CatalogEntry::Plain("メンバー別"), ko: CatalogEntry::Plain("사용자별") })
-    "core-views.usage.by.profiles" => Some(LangEntries::{ zh: CatalogEntry::Plain("按账号"), zh_tw: CatalogEntry::Plain("按帳號"), en: CatalogEntry::Plain("By account"), ja: CatalogEntry::Plain("アカウント別"), ko: CatalogEntry::Plain("계정별") })
     _ => catalog_entries_2(key)
   }
 }

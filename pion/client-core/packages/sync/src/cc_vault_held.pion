@@ -10,6 +10,7 @@ import "i18n"
 import "protocol"
 import "sql"
 import "store"
+import "vault"
 import "vault_core"
 
 /// How long a vault's key stays unsealed here once the person opened it (`UNLOCK_MS`, 5 minutes).
@@ -84,10 +85,20 @@ struct VaultMem {
   cancelled_cursors : Map[String, (String, Int64, String)]
   /// The requests decided here and how (`vaultDecided`), shown on their cards before their stations say so.
   decided : Array[(String, base_codec::Json)]
+  /// Who this device took out of each workspace's lock at the person's asking (`out`, `tookOut`): the vaults waiting
+  /// for them may read the box key to be keyed anew (`rekeyGone`).
+  out : Map[String, Array[String]]
+  /// The lock just before a removal this device made, with whom it took out (`beforeOut`, `keepBefore`).
+  before_out : Map[String, (vault::LockView, Array[String])]
+  /// What a prefix of a chain took (`prefixTook`'s `took`), by the chain and the version.
+  took_cache : Map[String, Option[vault::LockView]]
+  /// `device/vault-oauth`'s turns, the device's (`vault_oauth_turn_k`): one under way, and those waiting.
+  mut oauth_busy : Bool
+  oauth_waiting : Array[(() -> Unit) -> Unit]
 }
 
 fn VaultMem::new() -> VaultMem {
-  VaultMem::{ keys: Map::new(), box: None, box_making: false, box_waiters: [], dead_boxes: [], refused: Map::new(), settled: [], came_read: Map::new(), host: None, spreads: Map::new(), chats_touched: false, turns: Map::new(), call_start: None, dismiss_cursors: Map::new(), cancelled_cursors: Map::new(), decided: [] }
+  VaultMem::{ keys: Map::new(), box: None, box_making: false, box_waiters: [], dead_boxes: [], refused: Map::new(), settled: [], came_read: Map::new(), host: None, spreads: Map::new(), chats_touched: false, turns: Map::new(), call_start: None, dismiss_cursors: Map::new(), cancelled_cursors: Map::new(), decided: [], out: Map::new(), before_out: Map::new(), took_cache: Map::new(), oauth_busy: false, oauth_waiting: [] }
 }
 
 /// Give the core its host for the vault (once, as the session starts): this app keeps keys from then on.
@@ -155,6 +166,7 @@ fn ClientCore::vault_change(self : ClientCore, ws : String, f : (VaultHeldEdit) 
   }
   match store::put_workspace_pref(self.db, ws, "vault", text) {
     sql::SqlResult::Ok(_) => {
+      self.vault_keep_took(ws)
       self.vault_touched(ws)
       true
     }
@@ -544,6 +556,9 @@ fn ClientCore::vault_let_go_account(self : ClientCore) -> Unit {
   self.vault.dismiss_cursors.clear()
   self.vault.cancelled_cursors.clear()
   self.vault.decided.clear()
+  self.vault.out.clear()
+  self.vault.before_out.clear()
+  self.vault.took_cache.clear()
   // (spreads waiting let go of, each told it ran: what it was asked under went)
   let waiting : Array[() -> Unit] = []
   let ks = self.vault.spreads.keys()
@@ -573,6 +588,9 @@ fn ClientCore::vault_let_go_workspace(self : ClientCore, ws : String) -> Unit {
     }
   }
   self.vault.came_read.remove(ws)
+  self.vault.out.remove(ws)
+  self.vault.before_out.remove(ws)
+  self.vault.took_cache.clear()
 }
 
 // ── the box key ──

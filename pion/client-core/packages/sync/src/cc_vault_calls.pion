@@ -453,6 +453,8 @@ fn ClientCore::vault_key_k(
         vault_core::zero_bytes(key)
         k(Err(self.vault_stale()))
       } else {
+        // (in hand for what the person does: a vault of theirs waiting to be keyed anew is keyed anew with it now)
+        self.vault_rekey_gone_soon(ws)
         k(Ok(key))
       }
     }
@@ -1084,7 +1086,8 @@ fn ClientCore::vault_delete_item_k(self : ClientCore, ws : String, vault_id : St
 }
 
 /// The item, found in its vault (`declared` alone where said), that vault taken by the lock (`#find`).
-fn ClientCore::vault_find(self : ClientCore, ws : String, lock : vault::LockView, item : String, declared : Option[String]) -> Result[(base_codec::Json, base_codec::Json), protocol::CoreError] {
+/// The lock it is read by is the third (`readAs`: one waiting to be keyed anew, as the lock that took it took it).
+fn ClientCore::vault_find(self : ClientCore, ws : String, lock : vault::LockView, item : String, declared : Option[String]) -> Result[(base_codec::Json, base_codec::Json, vault::LockView), protocol::CoreError] {
   let unknown = vault_err("vault_unknown", i18n::tr(self.lang, "core-misc.vault.unknownItem", []))
   let h = match self.vault_held(ws) {
     Ok(x) => VaultHeldEdit::of(x)
@@ -1095,15 +1098,16 @@ fn ClientCore::vault_find(self : ClientCore, ws : String, lock : vault::LockView
       Some(d) => if d != f.0 { continue }
       None => ()
     }
-    if vj_true(f.1, "deleted") || !vault_trusted(lock, f.1) {
-      continue
+    let as_ = match self.vault_read_as(ws, lock, f.1, match self.vault_me(ws, lock) { Some((d, _)) => Some(d); None => None }) {
+      Some(l) => l
+      None => continue
     }
     let all = match self.vault_items(ws, f.0) {
       Ok(xs) => xs
       Err(e) => return Err(e)
     }
     match base_codec::json_obj_get(all, item) {
-      Some(i) => if !vj_true(i, "deleted") { return Ok((f.1, i)) }
+      Some(i) => if !vj_true(i, "deleted") { return Ok((f.1, i, as_)) }
       None => ()
     }
   }
@@ -1121,7 +1125,7 @@ fn ClientCore::vault_open_k(self : ClientCore, ws : String, item : String, decla
       return
     }
   }
-  let (v, i) = match self.vault_find(ws, lock, item, declared) {
+  let (v, i, read_by) = match self.vault_find(ws, lock, item, declared) {
     Ok(x) => x
     Err(e) => {
       k(Err(e))
@@ -1159,7 +1163,7 @@ fn ClientCore::vault_open_k(self : ClientCore, ws : String, item : String, decla
     })
     return
   }
-  self.vault_open_found_k(ws, lock, v, i, device, reason, cap, epoch, k)
+  self.vault_open_found_k(ws, read_by, v, i, device, reason, cap, epoch, k)
 }
 
 /// `open` of an item found under an earlier key: found again, and, still under it, carried on first, then found again
@@ -1173,13 +1177,13 @@ fn ClientCore::vault_open_carried_k(self : ClientCore, ws : String, item : Strin
     }
   }
   match self.vault_find(ws, lock0, item, declared) {
-    Ok((v0, i0)) => {
+    Ok((v0, i0, as0)) => {
       if vj_text(v0, "id") != vid {
         k(Err(self.vault_stale()))
         return
       }
       if vj_num(i0, "epoch") >= vj_num(v0, "epoch") {
-        self.vault_open_found_k(ws, lock0, v0, i0, device, reason, cap, epoch, k)
+        self.vault_open_found_k(ws, as0, v0, i0, device, reason, cap, epoch, k)
         return
       }
     }
@@ -1209,11 +1213,11 @@ fn ClientCore::vault_open_carried_k(self : ClientCore, ws : String, item : Strin
         }
       }
       match self.vault_find(ws, lock2, item, declared) {
-        Ok((v2, i2)) =>
+        Ok((v2, i2, as2)) =>
         if vj_text(v2, "id") != vid {
           k(Err(self.vault_stale()))
         } else {
-          self.vault_open_found_k(ws, lock2, v2, i2, device, reason, cap, epoch, k)
+          self.vault_open_found_k(ws, as2, v2, i2, device, reason, cap, epoch, k)
         }
         Err(e) => k(Err(e))
       }

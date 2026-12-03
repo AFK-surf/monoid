@@ -712,14 +712,7 @@ fn ClientCore::adb_personal_call_k(self : ClientCore, name : String, params : ba
           k(Err(self.adb_missing("key")))
           return
         }
-        match self.personal_remove_refused(key) {
-          Some(e) => {
-            k(Err(e))
-            return
-          }
-          None => ()
-        }
-        self.personal_remove_device_k(fence, key, done)
+        self.personal_remove_leveled_k(fence, key, done)
       }
       "adb.personalNotMine" => {
         let roots : Array[String] = []

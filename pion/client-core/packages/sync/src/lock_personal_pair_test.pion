@@ -175,7 +175,7 @@ test "personal pair: a lock brought is pinned only with this device's key on it,
   pp_must(out.length() == 3 && out[2].is_ok() && w.fresh.person_lock_kept_entries().length() == 2, "by the device on it: pinned")
 }
 
-test "personal pair: adb.personalRemove of another device is refused until the vaults are keyed anew; nothing signed" {
+test "personal pair: adb.personalRemove of another device: the vaults read first, the person asked once, committed to the cloud first" {
   let k = pt_keys()
   let tp = lw_seed(311)
   let other = lw_seed(312)
@@ -185,24 +185,9 @@ test "personal pair: adb.personalRemove of another device is refused until the v
   pp_must(w.trusted.personal_standing() == "member", "on her own lock")
   pt_call(w.trusted, 1, "adb.personalRemove", "{\"sub\":\"u-alice\",\"key\":\"" + ed25519_key_id(other) + "\"}")
   pt_settle(w.rt)
-  pp_must(pt_err(pt_answer(w.trusted, 1)) == "unknown_call", "refused: " + pt_err(pt_answer(w.trusted, 1)))
-  pp_must(th.asked.length() == 0 && w.t_cloud.waiting() == 0, "the person not asked, the cloud not asked")
-  pp_must(w.trusted.person_lock_kept_entries().length() == 2, "her lock as it was")
-  // (a key the lock names no device for: refused all the same, only this device's own goes)
-  pt_call(w.trusted, 3, "adb.personalRemove", "{\"sub\":\"u-alice\",\"key\":\"" + ed25519_key_id(lw_seed(319)) + "\"}")
-  pt_settle(w.rt)
-  pp_must(pt_err(pt_answer(w.trusted, 3)) == "unknown_call", "an unknown key refused")
-  // (looked at again in its turn, after the person was asked: another device's key never signed off)
-  let got : Array[String] = []
-  w.trusted.personal_remove_device_k(w.trusted.personal_fence(), ed25519_key_id(other), fn(r : Result[Unit, protocol::CoreError]) -> Unit {
-    got.push(match r { Ok(_) => "ok"; Err(e) => e.code })
-  })
-  pt_settle(w.rt)
-  pp_must(got == ["unknown_call"] && w.t_cloud.waiting() == 0, "refused in its turn: " + got.join(","))
-  // (this device taking itself off: nothing of the vaults' left for it to hold, so it goes on, the person asked)
-  pt_call(w.trusted, 2, "adb.personalRemove", "{\"sub\":\"u-alice\",\"key\":\"" + ed25519_key_id(tp) + "\"}")
-  pt_settle(w.rt)
-  pp_must(th.asked.length() == 2 && w.t_cloud.waiting() == 1, "itself: asked, committed to the cloud first")
+  pp_must(th.asked.length() == 1, "the person asked once: " + th.asked.length().to_string())
+  pp_must(w.t_cloud.waiting() == 1 && w.t_cloud.asked[0].3.contains("device.remove") && w.t_cloud.asked[0].3.contains(ed25519_key_id(other)), "committed to the cloud first")
+  pp_must(w.trusted.person_lock_kept_entries().length() == 2, "pinned only after the cloud took it")
 }
 
 test "personal pair: a line gone after the confirmation: the person's lock read again, with a backoff, finds it put on" {

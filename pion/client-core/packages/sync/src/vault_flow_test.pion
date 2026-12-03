@@ -309,10 +309,12 @@ struct VtHost {
   // (the storage's reads and the net's answers held in `held` while set)
   mut hold_get : Bool
   mut hold_fetch : Bool
+  // (the storage's writes held in `held` while set, written as let go of)
+  mut hold_set : Bool
 }
 
 fn VtHost::new() -> VtHost {
-  VtHost::{ storage: Map::new(), secure: Map::new(), asked: [], refuse: None, hold: false, held: [], drawn: 0, fail_set: None, fetched: [], answers: Map::new(), hold_get: false, hold_fetch: false }
+  VtHost::{ storage: Map::new(), secure: Map::new(), asked: [], refuse: None, hold: false, held: [], drawn: 0, fail_set: None, fetched: [], answers: Map::new(), hold_get: false, hold_fetch: false, hold_set: false }
 }
 
 fn VtHost::host(self : VtHost) -> VaultHost {
@@ -333,6 +335,13 @@ fn VtHost::host(self : VtHost) -> VaultHost {
           return
         }
         None => ()
+      }
+      if self.hold_set {
+        self.held.push(fn() -> Unit {
+          self.storage.set(key, v)
+          k(Ok(()))
+        })
+        return
       }
       self.storage.set(key, v)
       k(Ok(()))

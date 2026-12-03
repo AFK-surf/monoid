@@ -827,6 +827,8 @@ fn ClientCore::refresh_moved_effective(self : ClientCore, ws : String) -> Unit {
   }))
   if full_changed {
     self.wake_paused_stations_on_lock_change(ws)
+    // (the vaults go by the state in force: what of it took each version kept, one waiting keyed anew, `vaultCome`)
+    self.vault_come(ws)
   }
 }
 
