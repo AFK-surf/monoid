@@ -233,6 +233,9 @@ fn drain_and_emit(sess : RuntimeSession) -> Option[Int64] {
       emit_topic_refresh(sess, "settings")
       // (a shared thing's sheet lists the stations up: `share-in.ts` `#stations`)
       emit_topic_refresh(sess, "shareIn")
+      // (the connects' list is made of each station's overview; a typed path finds a station's drive: `views.ts`
+      // `#connects`, `browse.ts` `stations`)
+      emit_topic_refresh(sess, "connects")
       // (the forms read their station's overview: `forms.ts` `overviewOf`)
       emit_form_topics_refresh(sess)
     }

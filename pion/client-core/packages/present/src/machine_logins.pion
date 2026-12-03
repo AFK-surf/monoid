@@ -205,12 +205,64 @@ fn ml_person(by : Option[base_codec::Json]) -> String {
   }
 }
 
-/// Only an https page is opened (`https`).
+/// Only an https page is opened here, and none on a loopback host (`devicePage`: its station's browser opens that).
 fn ml_https(url : Option[base_codec::Json]) -> Option[String] {
   match ml_str(url) {
-    Some(u) => if u.starts_with("https://") { Some(u) } else { None }
+    Some(u) => if u.starts_with("https://") && !ml_loopback_page(u) { Some(u) } else { None }
     None => None
   }
+}
+
+/// `LOOPBACK_PAGE`: a page on a loopback host (`localhost`, `127.0.0.1`, `[::1]`, any case, after what names a user and
+/// before a port of digits), a login command's own on its station, never this device's to open.
+pub fn ml_loopback_page(url : String) -> Bool {
+  let low = mn_lower(url)
+  let rest = if low.starts_with("https://") {
+    url.slice(8, url.length())
+  } else if low.starts_with("http://") {
+    url.slice(7, url.length())
+  } else {
+    return false
+  }
+  if ml_loopback_at(rest, 0) {
+    return true
+  }
+  // (`(?:[^/?#@]*@)?`: what names a user runs to the first `@` before any `/`, `?` or `#`)
+  for i in 0..<rest.length() {
+    let u = rest.code_unit_at(i)
+    if u == 47 || u == 63 || u == 35 {
+      return false
+    }
+    if u == 64 {
+      return ml_loopback_at(rest, i + 1)
+    }
+  }
+  false
+}
+
+fn ml_loopback_at(rest : String, at : Int) -> Bool {
+  let tail = mn_lower(rest.slice(at, rest.length()))
+  let mut i = -1
+  for h in ["localhost", "127.0.0.1", "[::1]"] {
+    if tail.starts_with(h) {
+      i = h.length()
+      break
+    }
+  }
+  if i < 0 {
+    return false
+  }
+  if i < tail.length() && tail.code_unit_at(i) == 58 {
+    i += 1
+    while i < tail.length() && tail.code_unit_at(i) >= 48 && tail.code_unit_at(i) <= 57 {
+      i += 1
+    }
+  }
+  if i == tail.length() {
+    return true
+  }
+  let u = tail.code_unit_at(i)
+  u == 47 || u == 63 || u == 35
 }
 
 let g_ml_said_error : regex::Regex = ts_re("(?i)(?-u:\\b)(?:error|failed|failure|denied|expired|invalid|unauthori[sz]ed)(?-u:\\b)")
@@ -288,6 +340,10 @@ pub fn login_shown(lang : String, l : base_codec::Json, station : String, statio
   // Waiting for what its page gives (a code): the person's to enter, from the card, not its agent's to answer.
   let paste = ml_true(ml_get(l, "paste")) && active && step == Some("open") && url.is_some()
   let waiting = ml_true(ml_get(l, "waiting")) && active && !paste
+  let browser = ml_true(ml_get(l, "browser")) && active
+  // A page to open that is not one to open here (a login command's own page on the station's loopback, rclone's start
+  // page, or an http one): only the station's browser opens it; with none, the person is told what to ask for instead.
+  let station_only = active && step == Some("open") && ml_str(ml_get(l, "url")).is_some() && url.is_none()
   let listening = false
   let status_text = if !active {
     if state == "done" {
@@ -308,7 +364,17 @@ pub fn login_shown(lang : String, l : base_codec::Json, station : String, statio
   } else if step == Some("loopback") {
     i18n::tr(lang, "core-logic.machineLogin.openBrowser")
   } else if step == Some("open") {
-    if paste { i18n::tr(lang, "core-logic.machineLogin.paste") } else { i18n::tr(lang, "core-logic.machineLogin.finishInBrowser") }
+    if paste {
+      i18n::tr(lang, "core-logic.machineLogin.paste")
+    } else if station_only {
+      if browser {
+        i18n::tr(lang, "core-logic.machineLogin.stationOnly", [("station", station_name)])
+      } else {
+        i18n::tr(lang, "core-logic.machineLogin.stationOnlyAsk", [("station", station_name)])
+      }
+    } else {
+      i18n::tr(lang, "core-logic.machineLogin.finishInBrowser")
+    }
   } else {
     i18n::tr(lang, "core-logic.machineLogin.starting")
   }
@@ -380,7 +446,7 @@ pub fn login_shown(lang : String, l : base_codec::Json, station : String, statio
     None => ()
   }
   // Its page in the station's own browser: offered while it can be, back to its tab while that is open.
-  if ml_true(ml_get(l, "browser")) && active {
+  if browser {
     f.push(("browser", base_codec::json_bool(true)))
     let screen = ml_str(ml_get(l, "screen"))
     match screen {
@@ -396,6 +462,9 @@ pub fn login_shown(lang : String, l : base_codec::Json, station : String, statio
   f.push(("waiting", base_codec::json_bool(waiting)))
   if paste {
     f.push(("paste", base_codec::json_bool(true)))
+  }
+  if station_only {
+    f.push(("stationOnly", base_codec::json_bool(true)))
   }
   f.push(("listening", base_codec::json_bool(listening && active)))
   if ml_true(ml_get(l, "byCode")) && active && step == Some("loopback") {

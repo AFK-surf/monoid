@@ -906,6 +906,10 @@ pub fn ops_request(op : String, params : base_codec::Json) -> OpResult {
   if !op.contains(".") {
     return OpResult::Unknown
   }
+  match ops_more_request(op, params) {
+    OpResult::Unknown => ()
+    r => return r
+  }
   if op.starts_with("session.") {
     return ops_session_request(op, params)
   }

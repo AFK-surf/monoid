@@ -161,7 +161,7 @@ fn ClientCore::station_display_name(self : ClientCore, st : String) -> String {
 
 /// The error a station's refusal is said by (`station/requests.ts` `httpError`): its `code` when it is a
 /// word, else `http_<status>`; its `error` words, or that the request failed with the status.
-fn station_http_error(lang : String, status : Int, body : Bytes) -> protocol::CoreError {
+pub fn station_http_error(lang : String, status : Int, body : Bytes) -> protocol::CoreError {
   let data = match base_codec::json_parse(bytes_to_str(body)) {
     base_codec::JsonParseResult::Ok(j) => j
     base_codec::JsonParseResult::Err(_) => base_codec::json_obj([])

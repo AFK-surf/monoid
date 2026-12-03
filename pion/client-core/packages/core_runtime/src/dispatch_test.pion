@@ -18,7 +18,7 @@ test "dispatch: refresh cascades keep their order" {
   must_hold(call_refresh_followers("chats") == ["workspaceMarks", "chatRow"], "chats")
   must_hold(call_refresh_followers("chat") == ["workspaceMarks", "chatRow"], "chat")
   must_hold(
-    call_refresh_followers("prefs") == ["chats", "workspaceMarks", "newChat", "pick", "adbShare", "adbCard", "station", "stationPart", "filesTabs", "decisionForm", "policyForm", "agentEnvForm", "profileFlow", "connectFlow", "slackTokens"],
+    call_refresh_followers("prefs") == ["chats", "workspaceMarks", "newChat", "pick", "adbShare", "adbCard", "station", "stationPart", "filesTabs", "driveBrowse", "connects", "decisionForm", "policyForm", "agentEnvForm", "profileFlow", "connectFlow", "slackTokens"],
     "prefs",
   )
   must_hold(call_refresh_followers("presets") == ["preset"], "presets")
