@@ -544,7 +544,7 @@ fn handle_l5_real_op(op : String, args : base_codec::Json, world : World) -> Opt
   if op == "l5real.initPionDb" {
     let rt = effect::Runtime::new()
     let sh = make_real_sqlite_shell(rt, world)
-    match store::open_account_db(sh, "real") {
+    match store::open_account_db(sh, "real", slack_read=Some(sync::slack_read_item)) {
       sql::SqlResult::Err(e) => return Some(err_resp("open_account_db failed: " + e.to_string()))
       sql::SqlResult::Ok(h) =>
       return Some(ok_resp(base_codec::json_obj([
