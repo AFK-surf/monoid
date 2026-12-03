@@ -158,7 +158,8 @@ if command -v node >/dev/null 2>&1 && [ -f "$ROOT/scripts/release-sign.ts" ]; th
   [ -f "$T3/releases/301/.updater-slot-verified" ]
 else
   cp -a "$T3/src-301" "$T3/releases/301"
-  printf '{"schemaVersion":1,"phase":"staged","currentBuild":300,"previousBuild":298,"pendingBuild":301,"trialBuild":0,"trialNonce":"","trialPid":0,"trialAttempts":0,"maxTrialAttempts":2,"stagedPath":"","stagedSha256":"test","backupPath":"","targetPath":"","badBuilds":[],"lastError":"","updatedAt":1}\n' > "$T3/state/state.json"
+  printf 'build=301\nsha256=test\n' > "$T3/releases/301/.updater-slot-verified"
+  printf '{"schemaVersion":1,"phase":"staged","currentBuild":300,"previousBuild":298,"pendingBuild":301,"trialBuild":0,"trialNonce":"","trialPid":0,"trialAttempts":0,"maxTrialAttempts":2,"stagedPath":"%s","stagedSha256":"test","backupPath":"","targetPath":"","badBuilds":[],"lastError":"","updatedAt":1}\n' "$T3/releases/301" > "$T3/state/state.json"
 fi
 "$BIN" launch-slot --root "$T3" --state-dir "$T3/state" --exe app --health-timeout-ms 4000
 touch "$T3/done"
@@ -399,7 +400,86 @@ rm -f "$T14/booted.txt"
 for _ in 1 2 3 4 5 6 7 8 9 10; do [ -f "$T14/booted.txt" ] && break; sleep 0.05; done
 [ "$(cat "$T14/booted.txt")" = "booted-lkg-1100" ]
 grep -q '"phase":"idle"' "$T14/state/state.json"
-echo "E2E 4l PASS: quit-time recover guard, ambiguous missing-target refusal, missing-state LKG fallback, and unverified slot rejection verified"
+# Cold-launch quit-time update watchdog: process exits before commit-health -> rolls back & relaunches old!
+T12B="$work/e2e-cold-watch"
+mkdir -p "$T12B/target" "$T12B/staged" "$T12B/state"
+printf 'OLD-1020' > "$T12B/target/version.txt"
+printf 'BAD-1021' > "$T12B/staged/version.txt"
+"$BIN" apply-mac --target "$T12B/target" --staged "$T12B/staged" --state-dir "$T12B/state" \
+  --build 1021 --prev-build 1020 --reopen 0 --skip-mac-bundle-check 1
+cat > "$T12B/relaunch.sh" <<EOF
+#!/bin/sh
+cat "$T12B/target/version.txt" > "$T12B/relaunched.txt"
+EOF
+chmod +x "$T12B/relaunch.sh"
+sh -c 'exit 1' &
+COLD_PID=$!
+wait "$COLD_PID" || true
+"$BIN" recover --state-dir "$T12B/state" --watch-cold-pid "$COLD_PID" --health-timeout-ms 3000 --launch-cmd "$T12B/relaunch.sh"
+[ "$(cat "$T12B/target/version.txt")" = "OLD-1020" ]
+grep -q '"currentBuild":1020' "$T12B/state/state.json"
+grep -q '"badBuilds":\[1021\]' "$T12B/state/state.json"
+for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do [ -f "$T12B/relaunched.txt" ] && break; sleep 0.05; done
+[ "$(cat "$T12B/relaunched.txt")" = "OLD-1020" ]
+
+echo "E2E 4l PASS: quit-time recover guard, cold-launch watchdog, ambiguous missing-target refusal, missing-state LKG fallback, and unverified slot rejection verified"
+
+# 4n. Preflight --accept-file handshake, badBuilds rejection, commit-health --bundle-path binding, and recover caller handoff + reopen
+T16="$work/e2e-handshake-recover"
+mkdir -p "$T16/apps/target" "$T16/staged" "$T16/state"
+printf 'OLD-1300' > "$T16/apps/target/version.txt"
+printf 'NEW-1301' > "$T16/staged/version.txt"
+printf '{"schemaVersion":1,"phase":"idle","currentBuild":1300,"previousBuild":0,"pendingBuild":0,"trialBuild":0,"trialNonce":"","trialPid":0,"trialAttempts":0,"maxTrialAttempts":2,"stagedPath":"","backupPath":"","targetPath":"","badBuilds":[1301],"lastError":"","updatedAt":1}\n' > "$T16/state/state.json"
+# Quarantined build MUST NOT create --accept-file and must fail preflight cleanly!
+if "$BIN" apply-mac --target "$T16/apps/target" --staged "$T16/staged" --state-dir "$T16/state" \
+  --build 1301 --prev-build 1300 --reopen 1 --skip-mac-bundle-check 1 --accept-file "$T16/accept-bad" 2>/dev/null; then
+  echo "FAIL: apply-mac must reject quarantined build 1301" >&2
+  exit 1
+fi
+[ ! -f "$T16/accept-bad" ]
+# Build 1302 passes preflight -> writes --accept-file BEFORE waiting on --wait-pid, swaps, commits!
+cat > "$T16/launch1302.sh" <<EOF
+#!/bin/sh
+"$BIN" commit-health --state-dir "$T16/state" --build 1302 --bundle-path "$T16/apps/target" --skip-mac-bundle-check 1
+sleep 1
+EOF
+chmod +x "$T16/launch1302.sh"
+"$BIN" apply-mac --target "$T16/apps/target" --staged "$T16/staged" --state-dir "$T16/state" \
+  --build 1302 --prev-build 1300 --reopen 1 --skip-mac-bundle-check 1 \
+  --accept-file "$T16/accept-ok" --launch-cmd "$T16/launch1302.sh"
+[ -f "$T16/accept-ok" ]
+grep -q '"phase":"committed"' "$T16/state/state.json"
+# Mismatched --bundle-path MUST be rejected by commit-health during Trial!
+printf '{"schemaVersion":1,"phase":"trial","currentBuild":1302,"previousBuild":1302,"pendingBuild":0,"trialBuild":1303,"trialNonce":"n-1303","trialPid":0,"trialAttempts":1,"maxTrialAttempts":2,"stagedPath":"","backupPath":"","targetPath":"%s","badBuilds":[],"lastError":"","updatedAt":1}\n' \
+  "$T16/apps/target" > "$T16/state/state.json"
+if "$BIN" commit-health --state-dir "$T16/state" --build 1303 --nonce "n-1303" --bundle-path "$T16/other-copy" --skip-mac-bundle-check 1 2>/dev/null; then
+  echo "FAIL: commit-health must reject mismatched --bundle-path" >&2
+  exit 1
+fi
+# Interrupted Swapping with candidate on disk + caller-pid handoff -> writes accept-file, restores OLD, relaunches OLD!
+T16R="$work/e2e-recover-handoff"
+mkdir -p "$T16R/target" "$T16R/staged" "$T16R/state"
+printf 'CAND-1401' > "$T16R/target/version.txt"
+printf '1401\n' > "$T16R/target/.updater-build"
+printf 'GOOD-1400' > "$T16R/staged/version.txt"
+printf '1400\n' > "$T16R/staged/.updater-build"
+printf '{"schemaVersion":1,"phase":"swapping","currentBuild":1400,"previousBuild":1400,"pendingBuild":1401,"trialBuild":1401,"trialNonce":"","trialPid":0,"trialAttempts":0,"maxTrialAttempts":2,"stagedPath":"%s","backupPath":"%s","targetPath":"%s","badBuilds":[],"lastError":"","updatedAt":1}\n' \
+  "$T16R/staged" "$T16R/state/backup/1400/backup.app" "$T16R/target" > "$T16R/state/state.json"
+cat > "$T16R/reopen.sh" <<EOF
+#!/bin/sh
+cat "$T16R/target/version.txt" > "$T16R/reopened.txt"
+EOF
+chmod +x "$T16R/reopen.sh"
+sh -c 'while [ ! -f "'"$T16R"'/rec-accept" ]; do sleep 0.02; done; exit 0' &
+CALLER_PID=$!
+"$BIN" recover --state-dir "$T16R/state" --caller-pid "$CALLER_PID" --reopen 1 \
+  --accept-file "$T16R/rec-accept" --skip-mac-bundle-check 1 --launch-cmd "$T16R/reopen.sh"
+wait "$CALLER_PID" || true
+[ -f "$T16R/rec-accept" ]
+[ "$(cat "$T16R/target/version.txt")" = "GOOD-1400" ]
+for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do [ -f "$T16R/reopened.txt" ] && break; sleep 0.05; done
+[ "$(cat "$T16R/reopened.txt")" = "GOOD-1400" ]
+echo "E2E 4n PASS: accept-file preflight handshake, bundle-path binding, and recover caller handoff + reopen verified"
 
 # 4m. macOS real NSWorkspace production path (no --launch-cmd): pre-check-in commit AND pre-check-in hang termination + rollback
 if [ "$(uname -s)" = "Darwin" ] && [ "$(launchctl managername 2>/dev/null || true)" = "Aqua" ]; then
@@ -495,6 +575,71 @@ EOF
   done
   grep -q 'old-1200' "$T15/old_ran.txt"
   echo "E2E 4m PASS: macOS NSWorkspace pre-check-in commit & pre-check-in hang termination + rollback + old relaunch verified"
+
+  echo "=== [4p] macOS E2E: post-accept running-bundle grace window (transient child vs persistent Dock reopen) ==="
+  T17="$work/e2e-mac-grace"
+  mkdir -p "$T17"
+  cp -a "$T15/Old.app" "$T17/TargetGraceOk.app"
+  cp -a "$T15/Target1.app" "$T17/NewGraceOk.app"
+  # Spawn a transient process inside TargetGraceOk.app that exits after ~0.4s (simulating MBUI_WINDOW_OF child)
+  cat > "$T17/transient.c" <<EOF
+#include <unistd.h>
+int main(void) { usleep(800000); return 0; }
+EOF
+  cc -O2 "$T17/transient.c" -o "$T17/TargetGraceOk.app/Contents/MacOS/child_win"
+  "$T17/TargetGraceOk.app/Contents/MacOS/child_win" &
+  CHILD_PID=$!
+  "$BIN" apply-mac --target "$T17/TargetGraceOk.app" --staged "$T17/NewGraceOk.app" --state-dir "$T17/state_ok" \
+    --build 1201 --prev-build 1200 --reopen 1 --health-timeout-ms 4000 --require-signed 0
+  wait "$CHILD_PID" 2>/dev/null || true
+  grep -q '"phase":"committed"' "$T17/state_ok/state.json"
+  grep -q '"currentBuild":1201' "$T17/state_ok/state.json"
+
+  # Persistent process inside TargetGraceBusy.app outlives 3s grace -> apply-mac aborts safely, target untouched
+  cp -a "$T15/Old.app" "$T17/TargetGraceBusy.app"
+  cp -a "$T15/Target1.app" "$T17/NewGraceBusy.app"
+  cat > "$T17/busy.c" <<EOF
+#include <unistd.h>
+int main(void) { sleep(20); return 0; }
+EOF
+  cc -O2 "$T17/busy.c" -o "$T17/TargetGraceBusy.app/Contents/MacOS/reopened"
+  "$T17/TargetGraceBusy.app/Contents/MacOS/reopened" &
+  BUSY_PID=$!
+  ACCEPT_BUSY="$T17/accept-busy"
+  if "$BIN" apply-mac --target "$T17/TargetGraceBusy.app" --staged "$T17/NewGraceBusy.app" --state-dir "$T17/state_busy" \
+    --build 1201 --prev-build 1200 --reopen 1 --health-timeout-ms 3000 --require-signed 0 --accept-file "$ACCEPT_BUSY"; then
+    kill "$BUSY_PID" 2>/dev/null || true
+    echo "FAIL: apply-mac should abort when another process remains running inside target after 3s grace" >&2
+    exit 1
+  fi
+  kill "$BUSY_PID" 2>/dev/null || true
+  wait "$BUSY_PID" 2>/dev/null || true
+  [ -f "$ACCEPT_BUSY" ]
+  grep -q '1200' "$T17/TargetGraceBusy.app/Contents/Info.plist"
+  echo "E2E 4p PASS: post-accept 3s grace window waits for transient child windows and aborts safely on persistent bundle processes"
 fi
+
+echo "=== [4o] E2E: post-swap Trial WAL write failure rolls back immediately and relaunches old build ==="
+T16="$work/e2e-post-swap-wal-fail"
+mkdir -p "$T16/Target.app" "$T16/Staged.app" "$T16/state"
+echo "1400" > "$T16/Target.app/.updater-build"
+echo "1401" > "$T16/Staged.app/.updater-build"
+cat > "$T16/launch1400.sh" <<EOF
+#!/bin/sh
+echo "relaunched-\$(cat "$T16/Target.app/.updater-build")" > "$T16/relaunched.txt"
+EOF
+chmod +x "$T16/launch1400.sh"
+if STILLFAIL_UPDATER_TEST_FAIL_TRIAL_SAVE=1 "$BIN" apply-mac \
+  --target "$T16/Target.app" --staged "$T16/Staged.app" --state-dir "$T16/state" \
+  --build 1401 --prev-build 1400 --reopen 1 --skip-mac-bundle-check 1 --require-signed 0 \
+  --launch-cmd "$T16/launch1400.sh"; then
+  echo "FAIL: apply-mac should return non-zero on post-swap Trial WAL write failure" >&2
+  exit 1
+fi
+[ "$(cat "$T16/Target.app/.updater-build")" = "1400" ]
+for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do [ -f "$T16/relaunched.txt" ] && break; sleep 0.05; done
+grep -q 'relaunched-1400' "$T16/relaunched.txt"
+grep -q '"currentBuild":1400' "$T16/state/state.json"
+echo "E2E 4o PASS: post-swap Trial WAL failure rolled back to 1400 and relaunched previous build"
 
 echo "ALL pion/updater TESTS PASSED"

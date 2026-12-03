@@ -1373,6 +1373,13 @@ int32_t mb_stillfail_tell(moonbit_string_t what_, moonbit_string_t a_, moonbit_s
   NSString *what = sf_ns_string(what_);
   // whether this host takes them: a build with PostHog's key
   if ([what isEqual:@"hello"]) return sf_has_key() ? 1 : 0;
+  // app confirmed core started and normal first frame rendered (unblocks updater health commit on macOS)
+  if ([what isEqual:@"boot_ready"]) {
+#ifdef MB_SF_ON_BOOT_READY
+    MB_SF_ON_BOOT_READY();
+#endif
+    return 1;
+  }
   // whether usage statistics and error reports go out from this device: 1 yes, 0 turned off, -1 a build without
   // PostHog's key (no settings row)
   if ([what isEqual:@"reporting"]) {

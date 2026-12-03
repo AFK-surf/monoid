@@ -355,7 +355,7 @@ fn new_frame_node(src : Source, w : Workspace, width : () -> Double) -> @sfpages
     bar: fn(b) {
       @sf.nav_bar_node(b, fn() { tr("common.cancel") }, fn() { tr("android-chat.new.title") }, fn() {
         @sfbase.close_page(NewChat) |> ignore
-      }, top=fn() { status_top_now(b.window_w()) })
+      }, top=fn() { status_top_now(b.window_w()) }, dismiss=true)
     },
     foot: fn() { nav_foot() },
     over: fn(_, _) {  },

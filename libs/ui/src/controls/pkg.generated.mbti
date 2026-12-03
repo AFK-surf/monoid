@@ -1698,7 +1698,7 @@ pub fn native_over_up(String, alive~ : () -> Bool, owner? : String, over? : Int3
 pub fn native_side() -> Bool
 
 #callsite(autofill(loc))
-pub fn nav_bar_node(@view.View, () -> String, () -> String, () -> Unit, sub? : () -> String, top? : () -> Double, trailing? : (@view.View) -> Unit, trailing_shown? : () -> Bool, trailing_pill? : Bool, trailing_pad? : Double, back_most? : () -> Double, loc~ : SourceLoc) -> Unit
+pub fn nav_bar_node(@view.View, () -> String, () -> String, () -> Unit, sub? : () -> String, top? : () -> Double, trailing? : (@view.View) -> Unit, trailing_shown? : () -> Bool, trailing_pill? : Bool, trailing_pad? : Double, dismiss? : Bool, loc~ : SourceLoc) -> Unit
 
 pub let nav_fade : @motion.Spec
 
@@ -2476,6 +2476,9 @@ pub fn room_of(Double) -> @ui.Space
 
 #callsite(autofill(loc))
 pub fn round_key_node(@view.View, String, () -> String, () -> Unit, side? : Double, icon_size? : Double, ink? : () -> Int64, opener? : Opener, icon_now? : () -> String, loc~ : SourceLoc) -> Unit
+
+#callsite(autofill(loc))
+pub fn round_key_opens_node(@view.View, String, () -> String, (@view.View) -> Unit, side? : Double, icon_size? : Double, ink? : () -> Int64, opener? : Opener, loc~ : SourceLoc) -> @view.View
 
 pub let rove_lent : @view.Lent[RovingHover]
 

@@ -310,7 +310,7 @@ fn home_top_bar_node(
               None => false
             }
           }
-          @sf.round_key_node(
+          let filter_btn = @sf.round_key_opens_node(
             f,
             "filter",
             fn() {
@@ -340,20 +340,29 @@ fn home_top_bar_node(
                 ])
               }
             },
-            fn() {
+            fn(btn) {
               if @signals.untracked(@sfpages.filter_menu_accepting) {
                 @sfpages.close_filter_menu()
                 return
               }
               guard @signals.untracked(workspace) is Some(w) else { return }
               let board = @sfbase.board_on_now(src)
-              @sfpages.filter_menu(Node(f), shown(w), fn(f) { home_filter_go(src, w, f, board~) }, in_board=board, along=Start, src=Some(src), ws=w.id)
+              @sfpages.filter_menu(Node(btn), shown(w), fn(f) { home_filter_go(src, w, f, board~) }, in_board=board, along=Start, src=Some(src), ws=w.id)
               opener.mark()
             },
             icon_size=20.0,
             ink=fn() { if narrowed() { @sf.theme().p.accent } else { @sf.theme().p.text } },
             opener~,
           )
+          @sf.menu_drag_button(
+            filter_btn,
+            count=fn() { 5 },
+            can=fn() {
+              !@signals.untracked(@sfpages.filter_menu_accepting) &&
+              @signals.untracked(workspace).map(fn(w) { !@sfbase.workspace_projects_on(src, w.id) }).unwrap_or(false)
+            },
+          )
+          |> ignore
           @sfpages.filter_dot_bind(f, narrowed, 23.0, home_bell_dot_at)
         })
         // 列表 | 看板, its own key beside the filter: 看板 on the list, 列表 on the board; 看板 the second to leave where

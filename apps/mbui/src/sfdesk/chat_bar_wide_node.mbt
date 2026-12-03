@@ -1423,20 +1423,7 @@ fn wide_composer_bar_node(
             }
           })
           |> ignore
-          btn.show(at_once=true, fn() { subchats_tone() != "" }, fn(d) {
-            d
-            .width(Is(Some(6.0)))
-            .height(Is(Some(6.0)))
-            .radius(Is(3.0))
-            .ground(By(fn() {
-              match subchats_tone() {
-                "fail" => @sf.theme().p.red
-                "need" => @ui.tree_theme().color(Warn)
-                _ => @sf.theme().p.online
-              }
-            }))
-            |> ignore
-          })
+          @sfpages.subchats_summary_mark_node(btn, subchats_tone)
           @sf.tip_node(tips, btn, label) |> ignore
         })
         chat_subchats_pop_node(b, src, r, view, Some(button))

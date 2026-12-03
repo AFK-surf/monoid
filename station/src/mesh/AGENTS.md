@@ -15,7 +15,7 @@
 - A workspace's custom relays and disabled routes live on its stations (`station/src/mesh/ways.ts`): one newest record per workspace, synced across its stations, read by devices via `GET /ways`, and pushed via `ways`.
 - An agent adds a relay with the `relays` tool without human approval because relays carry only end-to-end encrypted packets and slow relays are ignored. Probe relay reachability before adding, and record who added it.
 - Each station reports its kept record to still.fail cloud on the presence socket (`station/src/cloud/presence.ts` `waysTeller`) without waiting on it, so browsers and new devices learn workspace relays from `/v1/me`.
-- Disabled relays apply to stations too (`station/src/mesh/relays.ts`): keep each station on its workspaces' enabled relays (`wantedRelays`, falling back to still.fail's when in none) and dial peers only through relays enabled by shared workspaces (`stationAddr`, `disabledRelays`, overriding Address Lookup).
+- Disabled relays apply to stations too (`station/src/mesh/relays.ts`): keep each station on its workspaces' enabled relays (`wantedRelays`, falling back to still.fail's when in none) and dial peers only through relays enabled by shared workspaces (`stationAddr`, `disabledRelays`, overriding Address Lookup). `stationAddr` also forwards up to 8 valid literal `ip:port` hints from shared-workspace `peer.ips` (parity with Pion's peer dialers); those are dial hints only, and peer identity is still authenticated by Ed25519 `EndpointId`.
 - `station/src/mesh/peer-relays.ts` holds the live per-peer policy shared by RPC, HTTP, and existing backup paths across all shared workspaces. Await it before use, and restore it on front reconnect before routing or dialing.
 
 ## Lock routes on the wire

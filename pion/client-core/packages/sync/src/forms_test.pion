@@ -8,6 +8,7 @@ import "base_codec"
 import "effect"
 import "i18n"
 import "store"
+import "present"
 
 fn fm_ov_env() -> String {
   "{\"counts\":{\"sessions\":0,\"running\":0,\"warm\":0},\"agentEnv\":[{\"key\":\"A\",\"value\":\"1\"},{\"key\":\"TOKEN\",\"value\":\"••••\"}],\"profiles\":[{\"id\":\"p1\",\"name\":\"Work\",\"runtimes\":[\"claude\"],\"models\":[\"claude-opus-5-5\"],\"access\":{\"kind\":\"subscription\"},\"check\":{\"state\":\"ok\"}}]," +
@@ -322,7 +323,7 @@ test "stations: each row takes chats assigned automatically as its overview says
   let core = ch_core(rt, st1)
   ch_overview(core, "st2", "{\"autoChats\":{\"enabled\":true},\"counts\":{\"sessions\":3,\"running\":1,\"warm\":0},\"features\":[\"projects\"],\"profiles\":[]}")
   let rows = ch_topic(core, 1, "{\"topic\":\"stations\",\"scope\":\"" + CH_WS + "\"}")
-  let xs = cj_arr_of(rows)
+  let xs = present::cj_arr_of(rows)
   let mut elm = base_codec::Json::Null
   let mut oak = base_codec::Json::Null
   for i in 0..<xs.length() {

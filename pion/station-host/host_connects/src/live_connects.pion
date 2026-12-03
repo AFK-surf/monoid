@@ -336,6 +336,8 @@ fn run_feishu_worker(
 pub enum ConnectsCtl {
   // Run as config.json says now: one added started, one gone stopped and no longer listed.
   Reload
+  // Synchronous reload: waits for removed Slack/Feishu workers to exit before replying.
+  ReloadSync(Channel[Bool])
   // These connects (\n-joined ids) stopped taking what their platforms say, each worker ended (bounded), then
   // `inbound` told so after what they took before it: an event of kind "drained" naming the token given ("undrained"
   // where one did not end in time).
@@ -360,6 +362,8 @@ pub fn start_live_connects(
   ctl : Channel[ConnectsCtl],
   comma_bridge : Option[CommaBridge] = None,
   comma_host : Option[CommaHostInfo] = None,
+  group_bridge : Option[GroupBridge] = None,
+  group_shell : Option[GroupShellTransport] = None,
 ) -> Unit {
   let running : Map[String, Worker] = Map::new()
   let paused : Map[String, Bool] = Map::new()
@@ -409,33 +413,125 @@ pub fn start_live_connects(
     }
     None => ()
   }
+  match (group_bridge, group_shell) {
+    (Some(gbridge), Some(gshell)) => {
+      let sup_h = handle.clone()
+      let sup_gb = gbridge.clone()
+      let sup_gs = gshell.clone()
+      spawn(s, fn() -> Unit {
+        // Start with seen_ver = -1 so initial connects are reconciled immediately on startup,
+        // and track per-connect `(enabled, sig)` so unchanged connects keep their live state (P2-1).
+        let mut seen_ver = -1
+        let seen_state : Map[String, String] = Map::new()
+        scope(w, fn(inner : Scope) -> Unit {
+          while !host_runtime::cancelled(stop) {
+            let cur_ver = sup_gb.reconcile_ver.load()
+            if cur_ver != seen_ver {
+              seen_ver = cur_ver
+              let latest = read_connects_config(w, data)
+              let present : Map[String, Bool] = Map::new()
+              for c in latest {
+                if c.kind != "group" { continue }
+                present.set(c.id, true)
+                let sig = group_scope_signature(data, c)
+                let state_key = (if c.enabled { "1:" } else { "0:" }) + sig
+                let changed = seen_state.get(c.id) != Some(state_key)
+                if !c.enabled {
+                  if changed {
+                    sup_gb.clear_auth_failed(c.id)
+                    sup_gb.disconnect_worker(c.id, "connect disabled")
+                    sup_h.register_channel(c.id, connects_proto::ConnectKind::Group, false, c.group_key, c.group_server)
+                    seen_state.set(c.id, state_key)
+                  }
+                  continue
+                }
+                if !group_has_credentials(c) {
+                  if changed {
+                    sup_h.register_channel(c.id, connects_proto::ConnectKind::Group, true, "", c.group_server)
+                    seen_state.set(c.id, state_key)
+                  }
+                  continue
+                }
+                if sup_gb.is_auth_failed(c.id, sig) {
+                  if changed { seen_state.set(c.id, state_key) }
+                  continue
+                }
+                if changed {
+                  sup_gb.clear_auth_failed(c.id)
+                  sup_h.register_channel(c.id, connects_proto::ConnectKind::Group, true, c.group_key, c.group_server)
+                  seen_state.set(c.id, state_key)
+                }
+                if !sup_gb.has_worker(c.id) {
+                  let wh = sup_h.clone()
+                  let wb = sup_gb.clone()
+                  let wtr = sup_gs.clone()
+                  let wc = c
+                  spawn(inner, fn() -> Unit {
+                    run_group_worker(w, data, move wc, move wh, move wb, move wtr, on_change, stop)
+                  })
+                }
+              }
+              for old_id in seen_state.keys() {
+                if present.get(old_id).is_none() {
+                  sup_gb.clear_auth_failed(old_id)
+                  sup_gb.disconnect_worker(old_id, "connect removed")
+                  sup_h.unregister_channel(old_id)
+                  let _ = seen_state.remove(old_id)
+                }
+              }
+            }
+            sleep_cancellable(w, stop, 100L)
+          }
+        })
+      })
+    }
+    _ => ()
+  }
   spawn(s, fn() -> Unit {
     let kept = move running
     let held = move paused
     // (config.json read again: one gone from it stopped and no longer listed, one new started; those paused stay so)
-    let reload = fn() -> Unit {
+    let reload = fn(wait_removed : Bool) -> Bool {
+      let mut all_stopped = true
       let now : Array[String] = []
       for cfg in read_connects_config(w, data) { now.push(cfg.id) }
       for id in kept.keys() {
         if !now.contains(id) {
-          match kept.get(id) { Some(wk) => host_runtime::cancel(wk.stop); None => () }
+          match kept.get(id) {
+            Some(wk) => {
+              host_runtime::cancel(wk.stop)
+              if wait_removed {
+                match wk.ended {
+                  Some(ch) => match ch.recv_timeout(5000L) { Ok(Some(_)) => (); _ => { all_stopped = false } }
+                  None => ()
+                }
+              }
+            }
+            None => ()
+          }
           let _ = kept.remove(id)
         }
       }
       // (every one the registry lists that config.json no longer has let go, whether a worker ran it or not)
       for id in registered(handle) { if !now.contains(id) { handle.unregister_channel(id) } }
-      // (a Comma connect not among them: the Comma supervisor alone starts one added since)
+      // (Comma and Group connects are not among them: their supervisors alone start/reconcile them)
       run_connects(w, s, data, handle, inbound, on_change, kept, held, None)
+      match group_bridge { Some(gb) => gb.reconcile_connects(); None => () }
       let _ = on_change.send(true)
+      all_stopped
     }
     while !host_runtime::cancelled(stop) {
       match ctl.recv() {
-        Some(Reload) => if !host_runtime::cancelled(stop) { reload() }
+        Some(Reload) => if !host_runtime::cancelled(stop) { let _ = reload(false) }
+        Some(ReloadSync(done)) => {
+          let ok = if !host_runtime::cancelled(stop) { reload(true) } else { true }
+          let _ = done.send(ok)
+        }
         Some(Resume) => if !host_runtime::cancelled(stop) {
           // (those paused started again where config.json still has them, as new)
           for id in held.keys() { let _ = kept.remove(id) }
           held.clear()
-          reload()
+          let _ = reload(false)
         }
         Some(Pause(ids, token)) => {
           let mut all = true
@@ -500,7 +596,7 @@ fn moving_away(w : World, data : String) -> Array[String] {
 }
 
 // The connects of config.json not run yet (`running`) nor paused registered, and a worker started for each enabled one;
-// Comma's only as the station starts (`comma`), those added after started by the Comma supervisor alone.
+// Comma's only as the station starts (`comma`); Group's are owned exclusively by the Group supervisor.
 fn run_connects(
   w : World,
   s : Scope,
@@ -517,6 +613,7 @@ fn run_connects(
   for cfg in configs {
     // (one whose move to another station is not settled yet takes nothing here: that one may hold it already)
     if running.contains(cfg.id) || paused.contains(cfg.id) || away.contains(cfg.id) { continue }
+    if cfg.kind == "group" { continue }
     if cfg.kind == "comma" && comma is None { continue }
     let kind_enum = match cfg.kind {
       "slack" => connects_proto::ConnectKind::Slack

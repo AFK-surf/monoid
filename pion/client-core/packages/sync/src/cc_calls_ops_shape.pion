@@ -7,6 +7,7 @@ import "base_codec"
 import "i18n"
 import "protocol"
 import "views"
+import "present"
 
 /// The answer of `GET <path>` as it goes out (`handlers.op`), `now_ms` and `offset_min` the device's.
 pub fn shape_station_answer(
@@ -34,7 +35,7 @@ pub fn shape_station_answer(
           Some(v) => v
           None => base_codec::json_null()
         }
-        let built = match build_fusion(raw, lang) {
+        let built = match present::build_fusion(raw, lang) {
           Some(f) => f
           None => base_codec::json_null()
         }
@@ -106,23 +107,6 @@ fn machine_sessions_shaped(answer : base_codec::Json, now_ms : Int64, offset_min
   out
 }
 
-/// `format.ts` `runtimeLabel`.
-fn runtime_label(runtime : String) -> String {
-  match runtime {
-    "codex" => "Codex"
-    "dsh" => "DeepSeek Harness"
-    "grok" => "Grok Build"
-    "cursor" => "Cursor"
-    "devin" => "Devin"
-    "hermes" => "Hermes Agent"
-    "agy" => "Antigravity CLI"
-    "pi" => "Pi"
-    "copilot" => "GitHub Copilot"
-    "kiro" => "Kiro"
-    _ => "Claude Code"
-  }
-}
-
 /// `format.ts` `round`: half away from zero.
 fn js_round(v : Double) -> Int64 {
   if v < 0.0 {
@@ -190,7 +174,7 @@ pub fn machine_meta(session : base_codec::Json, now_ms : Int64, offset_min : Int
     base_codec::Json::Obj(_) => ()
     _ => return session
   }
-  let runtime = runtime_label(shape_str(session, "runtime"))
+  let runtime = present::runtime_label(shape_str(session, "runtime"))
   let cwd = shape_str(session, "cwd")
   let rest : Option[String] = if cwd.starts_with("/Users/") {
     Some(cwd.slice(7, cwd.length()))

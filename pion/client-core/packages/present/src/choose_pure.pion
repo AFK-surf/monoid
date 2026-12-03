@@ -11,13 +11,13 @@ import "i18n"
 let CHOOSE_NEAR : Int = 4
 
 /// What a chat runs on, as it is kept (`FIELDS`).
-let CHOOSE_FIELDS : Array[String] = ["runtime", "model", "effort", "profile", "profiles", "fast", "speed", "tui", "context"]
+pub let CHOOSE_FIELDS : Array[String] = ["runtime", "model", "effort", "profile", "profiles", "fast", "speed", "tui", "context"]
 
 /// How a model runs, apart from who runs it (`HOW`): what is set by hand in a control's panel.
-let CHOOSE_HOW : Array[String] = ["runtime", "effort", "fast", "speed", "tui", "context"]
+pub let CHOOSE_HOW : Array[String] = ["runtime", "effort", "fast", "speed", "tui", "context"]
 
 /// Sentinel kept in `ws:<scope>:last` when new chats are assigned across allowlisted stations (`AUTO_STATION`).
-let AUTO_STATION : String = "__auto__"
+pub let AUTO_STATION : String = "__auto__"
 
 /// Relative glyph advance widths for printable ASCII (32..126) measured in SF Pro 11pt, scaled to CJK = 100.
 let ASCII_WIDTHS : Array[Int] = [
@@ -29,7 +29,7 @@ let ASCII_WIDTHS : Array[Int] = [
 
 /// `usualTextSpan`: a proportional width estimate for comparing candidate `usualText` strings (CJK = 100, `·` = 30,
 /// ASCII per glyph), of its UTF-16 code units as JavaScript counts them.
-fn usual_text_span(s : String) -> Int {
+pub fn usual_text_span(s : String) -> Int {
   let mut w = 0
   let mut i = 0
   while i < s.length() {
@@ -61,7 +61,7 @@ fn usual_text_span(s : String) -> Int {
 }
 
 /// The JavaScript length of `s` (its UTF-16 code units).
-fn js_length(s : String) -> Int {
+pub fn js_length(s : String) -> Int {
   let mut n = 0
   let mut i = 0
   while i < s.length() {
@@ -84,7 +84,7 @@ fn js_length(s : String) -> Int {
 }
 
 /// `normProfiles`: the accounts named, each once; `None` for none.
-fn norm_profiles(v : Option[base_codec::Json]) -> Option[Array[String]] {
+pub fn norm_profiles(v : Option[base_codec::Json]) -> Option[Array[String]] {
   match v {
     Some(base_codec::Json::Arr(xs)) => {
       let ids = sorted_set_keep(ch_strings(xs, empty=false))
@@ -99,7 +99,7 @@ fn norm_profiles(v : Option[base_codec::Json]) -> Option[Array[String]] {
 }
 
 /// `sessionPickAccounts`: the account a chat is kept to, or the accounts when several.
-fn session_pick_accounts(out : Array[(String, base_codec::Json)], session : base_codec::Json) -> Unit {
+pub fn session_pick_accounts(out : Array[(String, base_codec::Json)], session : base_codec::Json) -> Unit {
   let ids = norm_profiles(cj_get(session, "profiles"))
   let profile = if cj_true(session, "profilePinned") {
     cj_text(session, "profile")
@@ -117,7 +117,7 @@ fn session_pick_accounts(out : Array[(String, base_codec::Json)], session : base
 }
 
 /// `contextOf`: the most context picked, as a client says it (tokens, as a number or its digits).
-fn context_of(v : Option[base_codec::Json]) -> Option[Double] {
+pub fn context_of(v : Option[base_codec::Json]) -> Option[Double] {
   let n = match v {
     Some(base_codec::Json::Str(s)) => {
       if s.length() == 0 || !mn_digits(s) {
@@ -139,7 +139,7 @@ fn context_of(v : Option[base_codec::Json]) -> Option[Double] {
 }
 
 /// Which control a `pick` is of (`Of`).
-enum ChooseOf {
+pub enum ChooseOf {
   New
   Board(String)
   Session(String)
@@ -148,7 +148,7 @@ enum ChooseOf {
 }
 
 /// `of`: a control's name read, or why it names none.
-fn choose_of(o : String, lang : String) -> Result[ChooseOf, String] {
+pub fn choose_of(o : String, lang : String) -> Result[ChooseOf, String] {
   let at = o.index_of(":")
   if at < 0 {
     if o == "new" {
@@ -177,7 +177,7 @@ fn choose_of(o : String, lang : String) -> Result[ChooseOf, String] {
 }
 
 /// `stationId`: an address's station id.
-fn choose_station_id(address : String) -> String {
+pub fn choose_station_id(address : String) -> String {
   let mut at = -1
   for i in 0..<address.length() {
     if address.code_unit_at(i) == 47 {
@@ -188,7 +188,7 @@ fn choose_station_id(address : String) -> String {
 }
 
 /// `ofAddress`: an address's workspace.
-fn choose_scope_of(address : String) -> String {
+pub fn choose_scope_of(address : String) -> String {
   let at = address.index_of("/")
   if at < 0 {
     ""
@@ -198,7 +198,7 @@ fn choose_scope_of(address : String) -> String {
 }
 
 /// `presetMeta`: a preset's summary, model mark and first folder, for the preset picker's rows.
-fn preset_meta(out : Array[(String, base_codec::Json)], p : base_codec::Json, station_names : Map[String, String], lang : String) -> Unit {
+pub fn preset_meta(out : Array[(String, base_codec::Json)], p : base_codec::Json, station_names : Map[String, String], lang : String) -> Unit {
   let parts : Array[String] = []
   let pm = cj_at(p, "model")
   let model_id = if cj_is_obj(pm) { cj_text(pm, "model") } else { None }
@@ -296,7 +296,7 @@ fn preset_meta(out : Array[(String, base_codec::Json)], p : base_codec::Json, st
 }
 
 /// A folder's last part (`path.split(/[/\\]/).filter(x => x !== "").pop() ?? path`).
-fn dir_basename(path : String) -> String {
+pub fn dir_basename(path : String) -> String {
   let mut last = ""
   let mut start = 0
   for i in 0..<(path.length() + 1) {
@@ -315,7 +315,7 @@ fn dir_basename(path : String) -> String {
 }
 
 /// `recordPresetUsage`: preset `id` used once more (`weight`), the history at most 50, the most recent first.
-fn record_preset_usage(history : Array[base_codec::Json], id : String, weight : Int, now : Int64) -> base_codec::Json {
+pub fn record_preset_usage(history : Array[base_codec::Json], id : String, weight : Int, now : Int64) -> base_codec::Json {
   let mut count = 0.0
   for i in 0..<history.length() {
     if cj_string(history[i], "id") == Some(id) {
@@ -369,7 +369,7 @@ fn record_preset_usage(history : Array[base_codec::Json], id : String, weight : 
 
 /// `presetBinds`: what preset `p` binds a new chat to: the model's configuration it names (`None`: any), and the ids
 /// of the stations its chats may start on (`None`: any up).
-fn preset_binds(p : base_codec::Json) -> (Option[base_codec::Json], Option[Array[String]]) {
+pub fn preset_binds(p : base_codec::Json) -> (Option[base_codec::Json], Option[Array[String]]) {
   let pm = cj_at(p, "model")
   let model = if cj_is_obj(pm) && cj_text(pm, "model").is_some() { Some(pm) } else { None }
   let one = cj_text(p, "station")
@@ -386,7 +386,7 @@ fn preset_binds(p : base_codec::Json) -> (Option[base_codec::Json], Option[Array
 }
 
 /// `boundChoice`: a station's choice `base` as a preset's model configuration `pm` makes it.
-fn bound_choice(pm : base_codec::Json, base : base_codec::Json) -> base_codec::Json {
+pub fn bound_choice(pm : base_codec::Json, base : base_codec::Json) -> base_codec::Json {
   let m = cj_at(pm, "model")
   let runtime = match cj_text(pm, "runtime") {
     Some(r) => base_codec::json_str(r)
@@ -424,7 +424,7 @@ fn bound_choice(pm : base_codec::Json, base : base_codec::Json) -> base_codec::J
 }
 
 /// `wholeWindow`: a model's whole window as a model control offers it (完整 · 1M; 完整 where not known).
-fn whole_window(option : Option[base_codec::Json], lang : String) -> String {
+pub fn whole_window(option : Option[base_codec::Json], lang : String) -> String {
   match option {
     Some(o) =>
     match cj_num(o, "contextWindow") {
@@ -438,7 +438,7 @@ fn whole_window(option : Option[base_codec::Json], lang : String) -> String {
 
 /// `runtimeInstalled`: whether a runtime is installed on a station as its overview's `updates` say (none said:
 /// installed).
-fn runtime_installed(overview : base_codec::Json, runtime : Option[String]) -> Bool {
+pub fn runtime_installed(overview : base_codec::Json, runtime : Option[String]) -> Bool {
   let r = match runtime {
     Some(x) => if x.length() > 0 { x } else { return true }
     None => return true
@@ -453,7 +453,7 @@ fn runtime_installed(overview : base_codec::Json, runtime : Option[String]) -> B
 }
 
 /// `runsOn`: whether model option `o` runs on `runtime`.
-fn runs_on(o : Option[base_codec::Json], runtime : Option[String]) -> Bool {
+pub fn runs_on(o : Option[base_codec::Json], runtime : Option[String]) -> Bool {
   match (o, runtime) {
     (Some(x), Some(r)) => ch_has(ch_strings(cj_arr(x, "runtimes")), r)
     _ => false
@@ -466,7 +466,7 @@ fn option_model(o : base_codec::Json) -> Option[String] {
 }
 
 /// `optionOf`: the option of model `m` (by its spelling, its key, or a Devin Fusion pairing of a lead it lists).
-fn option_of(options : Array[base_codec::Json], m : Option[String], lang : String) -> Option[base_codec::Json] {
+pub fn option_of(options : Array[base_codec::Json], m : Option[String], lang : String) -> Option[base_codec::Json] {
   let id = match m {
     Some(x) => if x.length() > 0 { x } else { return None }
     None => return None
@@ -523,7 +523,7 @@ fn option_of(options : Array[base_codec::Json], m : Option[String], lang : Strin
 
 /// `matchTiered`: an Antigravity tiered id or a Devin Fusion effort-baked id matched against a station's options
 /// where the id itself is no longer listed: `(entry, effort, runtime)`.
-fn match_tiered(options : Array[base_codec::Json], m : Option[String], lang : String) -> Option[(base_codec::Json, String, String)] {
+pub fn match_tiered(options : Array[base_codec::Json], m : Option[String], lang : String) -> Option[(base_codec::Json, String, String)] {
   let id = match m {
     Some(x) => if x.length() > 0 { x } else { return None }
     None => return None
@@ -570,7 +570,7 @@ fn match_tiered(options : Array[base_codec::Json], m : Option[String], lang : St
 }
 
 /// `normalizeTieredValue`: a value whose model is a tiered id of one listed, as that model at that level.
-fn normalize_tiered_value(options : Array[base_codec::Json], value : base_codec::Json, lang : String) -> base_codec::Json {
+pub fn normalize_tiered_value(options : Array[base_codec::Json], value : base_codec::Json, lang : String) -> base_codec::Json {
   let rt = cj_string(value, "runtime")
   if (rt != Some("agy") && rt != Some("devin")) || cj_string(value, "model").is_none() {
     return value
@@ -594,12 +594,12 @@ fn normalize_tiered_value(options : Array[base_codec::Json], value : base_codec:
 }
 
 /// `fastRuntime`: the runtimes a chat can be set to Fast on.
-fn fast_runtime(runtime : Option[String]) -> Bool {
+pub fn fast_runtime(runtime : Option[String]) -> Bool {
   runtime == Some("codex") || runtime == Some("claude")
 }
 
 /// `choiceAccounts`: the accounts a choice asks for, and whether as several.
-fn choice_accounts(choice : base_codec::Json) -> (Array[String], Bool) {
+pub fn choice_accounts(choice : base_codec::Json) -> (Array[String], Bool) {
   if cj_is_obj(choice) && cj_in(choice, "profiles") {
     match norm_profiles(cj_get(choice, "profiles")) {
       Some(ps) => return (ps, true)
@@ -616,7 +616,7 @@ fn choice_accounts(choice : base_codec::Json) -> (Array[String], Bool) {
 }
 
 /// `resolveAccounts`: those asked for that run it: one, several, or none (`dropped` where none asked for does).
-fn resolve_accounts(accounts : Array[base_codec::Json], asked : Array[String], multi : Bool) -> (Option[String], Option[Array[String]], Bool) {
+pub fn resolve_accounts(accounts : Array[base_codec::Json], asked : Array[String], multi : Bool) -> (Option[String], Option[Array[String]], Bool) {
   if asked.length() == 0 {
     return (None, None, false)
   }
@@ -640,7 +640,7 @@ fn resolve_accounts(accounts : Array[base_codec::Json], asked : Array[String], m
 }
 
 /// A choice as the station has it now (`Resolved`).
-struct Resolved {
+pub struct Resolved {
   entry : Option[base_codec::Json]
   runtime : Option[String]
   effort : Option[String]
@@ -656,7 +656,7 @@ struct Resolved {
 }
 
 /// The numbers of a list (`filter((n): n is number => ...)`).
-fn ch_numbers(xs : Array[base_codec::Json]) -> Array[Double] {
+pub fn ch_numbers(xs : Array[base_codec::Json]) -> Array[Double] {
   let out : Array[Double] = []
   for i in 0..<xs.length() {
     match xs[i] {
@@ -667,7 +667,7 @@ fn ch_numbers(xs : Array[base_codec::Json]) -> Array[Double] {
   out
 }
 
-fn ch_has_num(xs : Array[Double], x : Double) -> Bool {
+pub fn ch_has_num(xs : Array[Double], x : Double) -> Bool {
   for i in 0..<xs.length() {
     if xs[i] == x {
       return true
@@ -678,7 +678,7 @@ fn ch_has_num(xs : Array[Double], x : Double) -> Bool {
 
 /// `resolve`: a choice as the station's options have it now: its model (the first where it names none they run),
 /// runtime, levels, accounts, how fast, how much context.
-fn resolve_choice(options : Array[base_codec::Json], choice : base_codec::Json, lang : String, subsets : Bool = true) -> Resolved {
+pub fn resolve_choice(options : Array[base_codec::Json], choice : base_codec::Json, lang : String, subsets : Bool = true) -> Resolved {
   let raw_model = cj_string(choice, "model")
   let raw_rt = cj_get(choice, "runtime")
   let rt_unsaid = match raw_rt {
@@ -797,7 +797,7 @@ fn resolve_choice(options : Array[base_codec::Json], choice : base_codec::Json, 
 }
 
 /// `picked`: what a resolved choice runs on, as a control's `value`.
-fn picked_value(r : Resolved) -> base_codec::Json {
+pub fn picked_value(r : Resolved) -> base_codec::Json {
   let out : Array[(String, base_codec::Json)] = [
     ("model", match r.entry { Some(e) => cj_at(e, "model"); None => base_codec::Json::Null }),
     ("runtime", base_codec::json_str(match r.runtime { Some(x) => x; None => "claude" })),
@@ -818,7 +818,7 @@ fn picked_value(r : Resolved) -> base_codec::Json {
 }
 
 /// `withAccountPlan`: an account's words with its tier after them.
-fn with_account_plan(label : String, profile : base_codec::Json) -> String {
+pub fn with_account_plan(label : String, profile : base_codec::Json) -> String {
   match cj_text(profile, "planText") {
     None => label
     Some(plan) => if label.length() == 0 { plan } else { label + " · " + plan }
@@ -826,7 +826,7 @@ fn with_account_plan(label : String, profile : base_codec::Json) -> String {
 }
 
 /// `quotaLine(get(a, "quota"))`'s `level`.
-fn account_low_level(a : base_codec::Json, lang : String) -> base_codec::Json {
+pub fn account_low_level(a : base_codec::Json, lang : String) -> base_codec::Json {
   match cj_get(quota_line(cj_at(a, "quota"), lang), "level") {
     Some(l) => l
     None => base_codec::Json::Null
@@ -834,7 +834,7 @@ fn account_low_level(a : base_codec::Json, lang : String) -> base_codec::Json {
 }
 
 /// `named`: the account a control on `value` names, and what it is made of: `(kept, keptProfiles, low, account)`.
-fn named_account(value : base_codec::Json, option : Option[base_codec::Json], current : base_codec::Json, quiet : Bool, lang : String) -> (Option[String], Option[Array[String]], base_codec::Json, base_codec::Json) {
+pub fn named_account(value : base_codec::Json, option : Option[base_codec::Json], current : base_codec::Json, quiet : Bool, lang : String) -> (Option[String], Option[Array[String]], base_codec::Json, base_codec::Json) {
   let raw_profiles = norm_profiles(cj_get(value, "profiles"))
   let kept = match cj_text(value, "profile") {
     Some(p) => Some(p)
@@ -949,7 +949,7 @@ fn session_speed_mark_text(session : base_codec::Json, current : base_codec::Jso
 }
 
 /// `speedMarkText`: Fast or Ultrafast where a control on `value` runs so (as set, else as its account does).
-fn speed_mark_text(value : base_codec::Json, current : base_codec::Json, profile_by_id : (String) -> base_codec::Json, accounts : Array[base_codec::Json] = []) -> Option[String] {
+pub fn speed_mark_text(value : base_codec::Json, current : base_codec::Json, profile_by_id : (String) -> base_codec::Json, accounts : Array[base_codec::Json] = []) -> Option[String] {
   let runtime = cj_string(value, "runtime")
   if !fast_runtime(runtime) {
     return None
@@ -1033,7 +1033,7 @@ fn speed_mark_text(value : base_codec::Json, current : base_codec::Json, profile
 }
 
 /// `comboFast`: the Fast switch of a combination, where its runtime has one and a speed is said.
-fn combo_fast(v : base_codec::Json) -> Option[Bool] {
+pub fn combo_fast(v : base_codec::Json) -> Option[Bool] {
   if fast_runtime(cj_string(v, "runtime")) {
     match chosen_speed(v) {
       Some(s) => Some(s != "standard")
@@ -1045,7 +1045,7 @@ fn combo_fast(v : base_codec::Json) -> Option[Bool] {
 }
 
 /// `sameCombo`: whether `a` and `b` are the same combination used here.
-fn same_combo(a : base_codec::Json, b : base_codec::Json) -> Bool {
+pub fn same_combo(a : base_codec::Json, b : base_codec::Json) -> Bool {
   if cj_text(a, "model") != cj_text(b, "model") || cj_text(a, "runtime") != cj_text(b, "runtime") || cj_text(a, "effort") != cj_text(b, "effort") {
     return false
   }
@@ -1055,7 +1055,7 @@ fn same_combo(a : base_codec::Json, b : base_codec::Json) -> Bool {
 }
 
 /// `recordCombo`: a combination used here, once more; at most 64, the most recent first.
-fn record_combo(history : Array[base_codec::Json], choice : base_codec::Json, now : Int64) -> base_codec::Json {
+pub fn record_combo(history : Array[base_codec::Json], choice : base_codec::Json, now : Int64) -> base_codec::Json {
   let mut count = 1.0
   for i in 0..<history.length() {
     if same_combo(history[i], choice) {
@@ -1116,7 +1116,7 @@ fn record_combo(history : Array[base_codec::Json], choice : base_codec::Json, no
 
 /// `frequentCombos`: the combinations used most here, the most first, then the most recent, at most `CHOOSE_NEAR`,
 /// only those still runnable; `fixed` the runtime the control cannot leave.
-fn frequent_combos(
+pub fn frequent_combos(
   history : Array[base_codec::Json],
   options : Array[base_codec::Json],
   current : Resolved,
@@ -1326,7 +1326,7 @@ fn frequent_combos(
 
 /// `offersUltrafast`: whether one of `accounts` (those `allowed`) is a Codex subscription that reported Ultrafast for
 /// model `model_id`, on a station that tells model speeds. Per account: an empty list reported means none.
-fn offers_ultrafast(overview : base_codec::Json, model_id : Option[String], accounts : Array[base_codec::Json], allowed : Option[Array[String]] = None) -> Bool {
+pub fn offers_ultrafast(overview : base_codec::Json, model_id : Option[String], accounts : Array[base_codec::Json], allowed : Option[Array[String]] = None) -> Bool {
   if !cj_true(overview, "modelSpeeds") {
     return false
   }
@@ -1360,7 +1360,7 @@ fn offers_ultrafast(overview : base_codec::Json, model_id : Option[String], acco
 }
 
 /// `busyOf`: how busy a station row is: its agents running and its CPU meter.
-fn busy_of(s : base_codec::Json) -> (Double, Option[Double]) {
+pub fn busy_of(s : base_codec::Json) -> (Double, Option[Double]) {
   let running = match cj_num(cj_at(cj_at(s, "overview"), "counts"), "running") {
     Some(n) => n
     None => 0.0
@@ -1377,4 +1377,15 @@ fn busy_of(s : base_codec::Json) -> (Double, Option[Double]) {
     }
   }
   (running, cpu)
+}
+
+/// A profile of a station's overview by its id (null where none).
+pub fn overview_profile(overview : base_codec::Json, id : String) -> base_codec::Json {
+  let ps = cj_arr(overview, "profiles")
+  for i in 0..<ps.length() {
+    if cj_string(ps[i], "id") == Some(id) {
+      return ps[i]
+    }
+  }
+  base_codec::Json::Null
 }

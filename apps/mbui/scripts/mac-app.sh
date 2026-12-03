@@ -129,6 +129,8 @@ sign() {
   codesign --force --sign "${MAC_SIGN_IDENTITY:--}" "${how[@]}" "$APPDIR/Contents/Frameworks/hermes.framework"
   [ ! -d "$APPDIR/Contents/Frameworks/Squirrel.framework" ] ||
     codesign --force --sign "${MAC_SIGN_IDENTITY:--}" "${how[@]}" "$APPDIR/Contents/Frameworks/Squirrel.framework"
+  [ ! -x "$APPDIR/Contents/Helpers/stillfail-updater" ] ||
+    codesign --force --sign "${MAC_SIGN_IDENTITY:--}" "${how[@]}" "$APPDIR/Contents/Helpers/stillfail-updater"
   # (the hardened runtime keeps the microphone from the app unless it says it takes it: a screen's 麦克风, apple_core.mm)
   local app=("${how[@]}")
   case "${MAC_SIGN_IDENTITY:-}" in "Developer ID Application:"*)
@@ -185,6 +187,7 @@ if [ -n "${MBUI_MAC_FROM:-}" ]; then
     [ -z "$OWN" ] || { echo "mac-app.sh: $MBUI_MAC_FROM has no updater (Squirrel.framework)" >&2; exit 1; }
     rm -rf "$SQUIRREL"
   fi
+  [ -x "$APPDIR/Contents/Helpers/stillfail-updater" ] || { echo "mac-app.sh: $MBUI_MAC_FROM has no Contents/Helpers/stillfail-updater" >&2; exit 1; }
   echo "mac-app.sh: $NAME.app from $their_id's ($(basename "$MBUI_MAC_FROM"))"
 else
   # the app with the core's parts: its Rust shell and its engine (linked in), Hermes and its bytecode (carried), which
@@ -248,10 +251,48 @@ else
   fi
 
   rm -rf "$APPDIR" "$ZIP"
-  mkdir -p "$APPDIR/Contents/MacOS" "$APPDIR/Contents/Resources" "$APPDIR/Contents/Frameworks"
+  mkdir -p "$APPDIR/Contents/MacOS" "$APPDIR/Contents/Resources" "$APPDIR/Contents/Frameworks" "$APPDIR/Contents/Helpers"
   cp "$BIN" "$APPDIR/Contents/MacOS/$EXE"
   # Only the copies in the app are trimmed, before signing: the build keeps its symbols for diagnostics.
   strip -S -x "$APPDIR/Contents/MacOS/$EXE"
+  # Bundled crash-safe Pion updater helper (pion/updater -> Contents/Helpers/stillfail-updater), cached by input hash.
+  # CI can prebuild the helper in a dedicated parallel job (`desktop-updater-mac`) and pass `MBUI_UPDATER_BIN` so
+  # `desktop-build` stays well within its 5-minute budget even on cold cache misses.
+  if [ -n "${MBUI_UPDATER_BIN:-}" ] && [ -x "$MBUI_UPDATER_BIN" ]; then
+    UPDATER_BIN="$MBUI_UPDATER_BIN"
+  else
+    UPDATER_HASH=$({
+      printf '%s\n' "$MACOSX_DEPLOYMENT_TARGET"
+      cat "$SF_SRC/pion/station/TOOLCHAIN" \
+        "$SF_SRC/pion/updater/pion.toml" "$SF_SRC/pion/updater/pion.lock" \
+        "$SF_SRC/pion/updater/scripts/build.sh" \
+        "$SF_SRC/pion/updater/packages/updater_core/pion.toml" \
+        "$SF_SRC/pion/updater/packages/updater_sys/pion.toml" \
+        "$SF_SRC/pion/updater/packages/updater_cli/pion.toml" \
+        "$SF_SRC/pion/base/packages/base_codec/pion.toml" \
+        "$SF_SRC/pion/base/packages/base_codec/src"/*.pion \
+        "$SF_SRC/pion/updater/packages/updater_core/src"/*.pion \
+        "$SF_SRC/pion/updater/packages/updater_sys/src"/*.pion \
+        "$SF_SRC/pion/updater/packages/updater_sys/native"/*.h \
+        "$SF_SRC/pion/updater/packages/updater_sys/native"/*.c \
+        "$SF_SRC/pion/updater/packages/updater_sys/native"/*.m \
+        "$SF_SRC/pion/updater/packages/updater_cli/src"/*.pion
+    } | shasum -a 256 | cut -c1-12)
+    UPDATER_BIN="$OUT/stillfail-updater-$UPDATER_HASH"
+    if [ ! -x "$UPDATER_BIN" ]; then
+      bash "$SF_SRC/pion/updater/scripts/build.sh" darwin-arm64 "$UPDATER_BIN.tmp" > "$OUT/updater-build.log" 2>&1 \
+        || { tail -40 "$OUT/updater-build.log" >&2; rm -f "$UPDATER_BIN.tmp"; exit 1; }
+      strip -S -x "$UPDATER_BIN.tmp"
+      mv "$UPDATER_BIN.tmp" "$UPDATER_BIN"
+    fi
+  fi
+  UPDATER_MINOS=$(otool -l "$UPDATER_BIN" | awk '/LC_BUILD_VERSION/ { b = 1 } b && $1 == "minos" && m == "" { m = $2 } END { print m }')
+  [ "$UPDATER_MINOS" = "$MACOSX_DEPLOYMENT_TARGET" ] || {
+    echo "mac-app.sh: stillfail-updater linked for macOS $UPDATER_MINOS, not $MACOSX_DEPLOYMENT_TARGET" >&2
+    exit 1
+  }
+  cp "$UPDATER_BIN" "$APPDIR/Contents/Helpers/stillfail-updater"
+  chmod 0755 "$APPDIR/Contents/Helpers/stillfail-updater"
   # Hermes from the app's Frameworks (@executable_path/../Frameworks), not from the build's tree (the other rpath, gone)
   # (the pure-Pion UI's link names only the app's own: STILLFAIL_UI=pion)
   [ "$UI" = pion ] ||
@@ -333,6 +374,7 @@ p = {
     "LSMinimumSystemVersion": e["MINOS"] or "13.0",
     "LSApplicationCategoryType": "public.app-category.developer-tools",
     "NSPrincipalClass": "NSApplication",
+    "MBUIUpdaterHelper": "Contents/Helpers/stillfail-updater",
     "NSHighResolutionCapable": True,
     "NSSupportsAutomaticGraphicsSwitching": True,
     # the core reaches stations on the local network directly when it can (as still.fail's desktop app says it)
@@ -368,6 +410,8 @@ plutil -lint "$PLIST" > /dev/null
 if [ "${MBUI_SIGN_AFTER_BUILD:-}" != 1 ]; then
   codesign --force --sign - --timestamp=none "$APPDIR/Contents/Frameworks/hermes.framework"
   [ -z "$OWN" ] || codesign --force --sign - --timestamp=none "$SQUIRREL"
+  [ ! -x "$APPDIR/Contents/Helpers/stillfail-updater" ] ||
+    codesign --force --sign - --timestamp=none "$APPDIR/Contents/Helpers/stillfail-updater"
   codesign --force --sign - --timestamp=none "$APPDIR"
 fi
 echo "mac-app.sh: $NAME.app 0.1.$N in $(secs $t0) s: the app and the core's parts $(python3 -c "print(f'{$t2-$t0:.1f}')") s," \

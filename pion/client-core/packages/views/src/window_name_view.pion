@@ -229,3 +229,93 @@ pub fn window_mark_for(w : base_codec::Json, lang : String) -> (String, Int) {
     }
   }
 }
+
+/// Whose a window is (`format.ts` `windowGroupOf`): what its station said, else, where it did not say what the window
+/// is, what its label says after ` · `; "" the account's own.
+fn fv_window_group_of(w : base_codec::Json, lang : String) -> String {
+  match base_codec::json_get(w, "group") {
+    Some(base_codec::Json::Str(g)) => if g.trim().length() > 0 { return g.trim() }
+    _ => ()
+  }
+  if fv_window_base_mark(w, lang).is_some() {
+    return ""
+  }
+  let label = match base_codec::json_get(w, "label") {
+    Some(base_codec::Json::Str(l)) => l
+    _ => ""
+  }
+  let of = label.index_of(" · ")
+  if of >= 0 { label.slice(of + " · ".length(), label.length()).trim() } else { "" }
+}
+
+/// A window's mark by its length alone, whosever it is (`format.ts` `windowLengthMark`).
+fn fv_window_length_mark(w : base_codec::Json, lang : String) -> (String, Int) {
+  match fv_window_base_mark(w, lang) {
+    Some(m) => m
+    None => {
+      let label = match base_codec::json_get(w, "label") {
+        Some(base_codec::Json::Str(l)) => l
+        _ => ""
+      }
+      let of = label.index_of(" · ")
+      window_mark(if of >= 0 { label.slice(0, of) } else { label })
+    }
+  }
+}
+
+/// The marks of an allowance's windows (`format.ts` `windowMarksFor`): two of one group told apart by their length,
+/// and on an allowance whose every window is a group's, each group's windows together in the order the groups appear.
+pub fn window_marks_for(windows : Array[base_codec::Json], lang : String) -> Array[(String, Int)] {
+  let raw : Array[(String, Int)] = []
+  for i in 0..<windows.length() {
+    raw.push(window_mark_for(windows[i], lang))
+  }
+  let counts : Map[String, Int] = Map::new()
+  for i in 0..<raw.length() {
+    let m = raw[i].0
+    counts.set(m, match counts.get(m) { Some(n) => n + 1; None => 1 })
+  }
+  let groups : Map[String, Int] = Map::new()
+  let mut size = 0
+  for i in 0..<raw.length() {
+    let m = raw[i].0
+    if match counts.get(m) { Some(n) => n > 1; None => false } && groups.get(m).is_none() {
+      groups.set(m, size)
+      size += 1
+    }
+  }
+  let mut every = true
+  for i in 0..<windows.length() {
+    if fv_window_group_of(windows[i], lang).length() == 0 {
+      every = false
+    }
+  }
+  let all : Map[String, Int] = Map::new()
+  let mut all_size = 0
+  let regrouped = size > 0 && every
+  if regrouped {
+    for i in 0..<raw.length() {
+      let m = raw[i].0
+      if all.get(m).is_none() {
+        all.set(m, all_size)
+        all_size += 1
+      }
+    }
+  }
+  let out : Array[(String, Int)] = []
+  for i in 0..<windows.length() {
+    let (m, order) = raw[i]
+    let at = if regrouped { all.get(m) } else { groups.get(m) }
+    match at {
+      Some(g) =>
+      if fv_window_group_of(windows[i], lang).length() == 0 {
+        out.push((m, order))
+      } else {
+        let (len, _) = fv_window_length_mark(windows[i], lang)
+        out.push((m + " " + len, g * 10 + order))
+      }
+      None => out.push((m, order))
+    }
+  }
+  out
+}

@@ -39,7 +39,8 @@ export type McpClientEvents = {
 export type McpClient = {
   connect(signal?: AbortSignal): Promise<UpstreamTool[]>;
   listTools(signal?: AbortSignal): Promise<UpstreamTool[]>;
-  callTool(name: string, args: Record<string, unknown>, signal?: AbortSignal): Promise<ToolReply>;
+  callTool(name: string, args: Record<string, unknown>, signal?: AbortSignal, meta?: Record<string, unknown>): Promise<ToolReply>;
+  updateHeaders?(headers: Record<string, string>): void;
   close(): Promise<void>;
 };
 
@@ -253,8 +254,8 @@ export class StdioMcpClient implements McpClient {
     return all;
   }
 
-  async callTool(name: string, args: Record<string, unknown>, signal?: AbortSignal): Promise<ToolReply> {
-    const result = await this.request("tools/call", { name, arguments: args }, CALL_TIMEOUT_MS, signal);
+  async callTool(name: string, args: Record<string, unknown>, signal?: AbortSignal, meta?: Record<string, unknown>): Promise<ToolReply> {
+    const result = await this.request("tools/call", { name, arguments: args, ...(meta ? { _meta: meta } : {}) }, CALL_TIMEOUT_MS, signal);
     return parseCallResult(result);
   }
 
@@ -393,6 +394,7 @@ export class StdioMcpClient implements McpClient {
 export class RemoteMcpClient implements McpClient {
   private readonly name: string;
   private readonly cfg: RemoteMcpServerConfig;
+  private headers: Record<string, string>;
   private readonly events: McpClientEvents;
   private readonly fetchImpl: FetchLike;
   private readonly closeTimeoutMs: number;
@@ -412,9 +414,14 @@ export class RemoteMcpClient implements McpClient {
   ) {
     this.name = name;
     this.cfg = cfg;
+    this.headers = { ...(cfg.headers ?? {}) };
     this.events = events;
     this.fetchImpl = fetchImpl;
     this.closeTimeoutMs = closeTimeoutMs;
+  }
+
+  updateHeaders(headers: Record<string, string>): void {
+    this.headers = { ...headers };
   }
 
   async connect(signal?: AbortSignal): Promise<UpstreamTool[]> {
@@ -446,8 +453,8 @@ export class RemoteMcpClient implements McpClient {
     return all;
   }
 
-  async callTool(name: string, args: Record<string, unknown>, signal?: AbortSignal): Promise<ToolReply> {
-    const result = await this.request("tools/call", { name, arguments: args }, CALL_TIMEOUT_MS, signal);
+  async callTool(name: string, args: Record<string, unknown>, signal?: AbortSignal, meta?: Record<string, unknown>): Promise<ToolReply> {
+    const result = await this.request("tools/call", { name, arguments: args, ...(meta ? { _meta: meta } : {}) }, CALL_TIMEOUT_MS, signal);
     return parseCallResult(result);
   }
 
@@ -461,7 +468,7 @@ export class RemoteMcpClient implements McpClient {
     }
     this.ssePending.clear();
     if (this.cfg.type === "http" && this.sessionId) {
-      const headers: Record<string, string> = { ...(this.cfg.headers ?? {}), "mcp-session-id": this.sessionId };
+      const headers: Record<string, string> = { ...this.headers, "mcp-session-id": this.sessionId };
       await this.fetchImpl(this.cfg.url, { method: "DELETE", headers, signal: AbortSignal.timeout(this.closeTimeoutMs) }).catch(() => {});
     }
   }
@@ -470,7 +477,7 @@ export class RemoteMcpClient implements McpClient {
     const h: Record<string, string> = {
       accept: "application/json, text/event-stream",
       "content-type": "application/json",
-      ...(this.cfg.headers ?? {}),
+      ...this.headers,
     };
     if (this.sessionId) h["mcp-session-id"] = this.sessionId;
     return h;
@@ -485,7 +492,7 @@ export class RemoteMcpClient implements McpClient {
 
     const headers: Record<string, string> = {
       accept: "text/event-stream",
-      ...(this.cfg.headers ?? {}),
+      ...this.headers,
     };
     let res: Response;
     try {

@@ -11,7 +11,7 @@ let MN_LOWER : String = "abcdefghijklmnopqrstuvwxyz"
 let MN_UPPER : String = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
 let SIDE_EFFORTS : Array[String] = ["low", "medium", "high", "xhigh", "max"]
 
-fn mn_lower(s : String) -> String {
+pub fn mn_lower(s : String) -> String {
   let sb = StringBuilder::new()
   let mut start = 0
   for i in 0..<s.length() {
@@ -42,7 +42,7 @@ fn mn_upper(s : String) -> String {
 }
 
 /// `isDigits`: `/^[0-9]+$/`.
-fn mn_digits(s : String) -> Bool {
+pub fn mn_digits(s : String) -> Bool {
   if s.length() == 0 {
     return false
   }
@@ -69,7 +69,7 @@ fn mn_alpha(s : String) -> Bool {
   true
 }
 
-fn mn_split(s : String, sep : Int) -> Array[String] {
+pub fn mn_split(s : String, sep : Int) -> Array[String] {
   let out : Array[String] = []
   let mut start = 0
   for i in 0..<s.length() {
@@ -82,7 +82,7 @@ fn mn_split(s : String, sep : Int) -> Array[String] {
   out
 }
 
-fn mn_join(xs : Array[String], sep : String) -> String {
+pub fn mn_join(xs : Array[String], sep : String) -> String {
   let sb = StringBuilder::new()
   for i in 0..<xs.length() {
     if i > 0 {
@@ -194,7 +194,7 @@ fn mn_stamp(s : String) -> Bool {
 }
 
 /// `splitDevinFusion`: `fusion-<lead>[-<effort>]-sidekick-<side>` as `(model, lead, side)`.
-fn split_devin_fusion(id : String) -> Option[(String, String, String)] {
+pub fn split_devin_fusion(id : String) -> Option[(String, String, String)] {
   let trimmed = id.trim()
   if !trimmed.starts_with("fusion-") {
     return None

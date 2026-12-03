@@ -8,6 +8,7 @@
 // after still.fail's, as they are added or taken away; and a relay every workspace of the station's turns off (`off`:
 // one's URL, `ours` for still.fail's) is not kept, nor dialed to another station (`stationAddr`).
 import { mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
+import { isIPv4, isIPv6 } from "node:net";
 import { dirname } from "node:path";
 import { Clock, Effect, Option, Schedule, Stream } from "effect";
 import type { Net } from "../jobs/load.ts";
@@ -36,22 +37,69 @@ export function wantedRelays(state: Cloud): string[] {
   return out.length > 0 ? out : state.relays();
 }
 
+/// Maximum direct socket address hints forwarded from a peer's roster entry (matches `MAX_UNDERLAY_ADDRS`).
+const MAX_PEER_IPS = 8;
+
+function validPort(portStr: string): boolean {
+  return /^[1-9]\d{0,4}$/.test(portStr) && Number(portStr) <= 65535;
+}
+
+/// Whether `raw` is a literal, dialable `IPv4:port` or `[IPv6]:port` socket address (matching Rust's
+/// `std::net::SocketAddr::from_str` in `station/native/mesh/src/lib.rs`, so invalid hints in a roster are ignored
+/// instead of failing `endpoint_addr`). Kept separate from `rescue/trust.ts` `validateDirectDialCandidates`, which
+/// caps at 4 entries and rejects loopback, link-local, and v4-mapped addresses by default.
+function validSocketAddr(raw: unknown): raw is string {
+  if (typeof raw !== "string" || raw.length === 0 || raw.length > 64) return false;
+  if (raw.startsWith("[")) {
+    const close = raw.indexOf("]:");
+    if (close <= 1) return false;
+    const host = raw.slice(1, close);
+    const portStr = raw.slice(close + 2);
+    if (host.includes("%") || !isIPv6(host)) return false;
+    if (host.replace(/[:0.]/g, "") === "" || /^[:0]*ffff:0\.0\.0\.0$/i.test(host)) return false;
+    return validPort(portStr);
+  }
+  const colon = raw.indexOf(":");
+  if (colon <= 0 || raw.lastIndexOf(":") !== colon) return false;
+  const host = raw.slice(0, colon);
+  const portStr = raw.slice(colon + 1);
+  if (!isIPv4(host) || host === "0.0.0.0") return false;
+  return validPort(portStr);
+}
+
 /// Where station `id` is dialed (peer.ts, peer-http.ts): through the relays of the workspace it is asked in, or, where
 /// none is said (or it is another workspace's, sharing chats), of every workspace of this station's it is in too; and
 /// not through those all of them turn off (`disabledRelays`: iroh drops them where Address Lookup names them, the
-/// other station kept on them for a workspace of its own that keeps them on). One of none of them: as this station is
+/// other station kept on them for a workspace of its own that keeps them on). Any valid direct `ip:port` hints carried
+/// on matching peer entries in those shared workspaces are forwarded as `ips` (parity with Pion's peer dialers; dial
+/// hints only, peer identity is still authenticated by Ed25519 EndpointId). One of none of them: as this station is
 /// kept (`wantedRelays`).
 export function stationAddr(cloud: Cloud, id: string, workspace: string | null = null): Addr & { disabledRelays: string[] } {
   const ways = waysOf(cloud);
-  const shared = workspace !== null && cloud.membership(workspace) !== null
-    ? [workspace]
-    : cloud.memberships().filter((m) => m.peers.some((p) => p?.id === id) || cloud.rigs(m.workspace).some((r) => r.id === id)).map((m) => m.workspace);
+  const memberships = cloud.memberships();
+  const scoped = workspace !== null ? cloud.membership(workspace) : null;
+  const shared = scoped !== null
+    ? [workspace!]
+    : memberships.filter((m) => m.peers.some((p) => p?.id === id) || cloud.rigs(m.workspace).some((r) => r.id === id)).map((m) => m.workspace);
   if (shared.length === 0) return { id, relays: wantedRelays(cloud), disabledRelays: [] };
   const relays: string[] = [];
   for (const ws of shared) for (const u of workspaceRelays(ways, ws)) if (!relays.some((r) => sameUrl(r) === sameUrl(u))) relays.push(u);
   const offs = shared.map((ws) => offRelays(ways, ws));
   const disabledRelays = offs[0]!.filter((u) => offs.every((o) => o.some((x) => sameUrl(x) === sameUrl(u))) && !relays.some((r) => sameUrl(r) === sameUrl(u)));
-  return { id, relays, disabledRelays };
+  const ips: string[] = [];
+  for (const m of memberships) {
+    if (!shared.includes(m.workspace)) continue;
+    for (const p of m.peers) {
+      if (p?.id !== id || !Array.isArray(p.ips)) continue;
+      for (const ip of p.ips) {
+        if (ips.length >= MAX_PEER_IPS) break;
+        if (validSocketAddr(ip) && !ips.includes(ip)) ips.push(ip);
+      }
+      if (ips.length >= MAX_PEER_IPS) break;
+    }
+    if (ips.length >= MAX_PEER_IPS) break;
+  }
+  return { id, relays, disabledRelays, ...(ips.length > 0 ? { ips } : {}) };
 }
 
 const among = (urls: string[], url: string) => urls.some((u) => sameUrl(u) === sameUrl(url));

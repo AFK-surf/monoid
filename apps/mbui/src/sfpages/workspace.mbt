@@ -104,7 +104,16 @@ pub fn workspace_pull_node(button : @view.View, src : Source) -> Unit {
         active.val = Some(drag)
         workspace_panel(src, @sf.Anchor::Node(button), false, End, Some(drag))
       }
-      Moved => if active.val is Some(drag) { drag.over.set(drag.row_at(d.wx, d.wy)) }
+      Moved =>
+        if active.val is Some(drag) {
+          let next = drag.row_at(d.wx, d.wy)
+          if drag.over.untracked() != next {
+            drag.over.set(next)
+            if next is Some(_) {
+              @ui.haptic(TextHandleMove)
+            }
+          }
+        }
       // (let go over a row of the list still open: that row's; anywhere else: the list closed. Called off (another
       // finger, something presented over it, the system's cancel) or let go once the list was closed meanwhile: nothing
       // done, what is open left as it is, never closing what was presented over it)

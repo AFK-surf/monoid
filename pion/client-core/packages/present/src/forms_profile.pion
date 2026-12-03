@@ -7,7 +7,7 @@ import "i18n"
 import "protocol"
 
 /// A draft of the add-profile pages (`ProfileDraft`).
-struct FormProfile {
+pub struct FormProfile {
   mut value : base_codec::Json
   mut pending : Bool
   mut rev : Int
@@ -307,7 +307,7 @@ fn fm_ways_of(tile : base_codec::Json) -> Int {
 }
 
 /// `blank`: a draft with nothing picked.
-fn fm_profile_blank() -> base_codec::Json {
+pub fn fm_profile_blank() -> base_codec::Json {
   base_codec::json_obj([
     ("provider", base_codec::json_str("")),
     ("method", base_codec::json_str("")),
@@ -396,7 +396,7 @@ fn fm_plan_of(runtime : String) -> String {
 }
 
 /// `profileView`: the add-profile pages as drawn of a draft.
-fn fm_profile_view(station : String, draft : base_codec::Json, overview : base_codec::Json, manages : Bool, rev : Int, lang : String) -> base_codec::Json {
+pub fn fm_profile_view(station : String, draft : base_codec::Json, overview : base_codec::Json, manages : Bool, rev : Int, lang : String) -> base_codec::Json {
   let runtimes = fm_station_runtimes(overview)
   let gs = fm_groups(fm_supported_of(overview), runtimes, fm_console_of(overview), fm_services_of(overview), lang)
   let tile = match cj_string(draft, "provider") {
@@ -639,7 +639,7 @@ fn fm_profile_view(station : String, draft : base_codec::Json, overview : base_c
 
 /// `ProfileFlows.change`'s edit: a provider picked (the way it is connected by, where it has but one), a way picked,
 /// back, or what is typed; a revision more.
-fn fm_profile_edit(d : FormProfile, overview : base_codec::Json, patch : base_codec::Json, lang : String) -> Result[Option[base_codec::Json], protocol::CoreError] {
+pub fn fm_profile_edit(d : FormProfile, overview : base_codec::Json, patch : base_codec::Json, lang : String) -> Result[Option[base_codec::Json], protocol::CoreError] {
   if d.pending {
     return Err(fm_invalid(i18n::tr(lang, "core-views.flow.wait")))
   }
@@ -721,7 +721,7 @@ fn fm_profile_edit(d : FormProfile, overview : base_codec::Json, patch : base_co
 }
 
 /// `ProfileFlows.begin`: the `profile.add` input of a draft ready to be submitted; the page waits meanwhile.
-fn fm_profile_begin(d : FormProfile, station : String, overview : base_codec::Json, lang : String) -> Result[base_codec::Json, protocol::CoreError] {
+pub fn fm_profile_begin(d : FormProfile, station : String, overview : base_codec::Json, lang : String) -> Result[base_codec::Json, protocol::CoreError] {
   if d.pending {
     return Err(fm_invalid(i18n::tr(lang, "core-views.flow.wait")))
   }
@@ -776,7 +776,7 @@ fn fm_profile_begin(d : FormProfile, station : String, overview : base_codec::Js
 }
 
 /// `ProfileFlows.finish`: why adding it failed, where it did.
-fn fm_profile_finish(d : FormProfile, error : Option[protocol::CoreError]) -> Unit {
+pub fn fm_profile_finish(d : FormProfile, error : Option[protocol::CoreError]) -> Unit {
   d.pending = false
   d.value = cj_with(d.value, "pending", base_codec::json_bool(false))
   match error {

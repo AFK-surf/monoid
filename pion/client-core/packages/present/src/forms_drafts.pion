@@ -9,7 +9,7 @@ import "i18n"
 import "protocol"
 
 /// A draft of an automatic-decision rule (`DecisionDraft`).
-struct FormDecision {
+pub struct FormDecision {
   mut value : base_codec::Json
   mut picked_model : Option[String]
   mut pending : Bool
@@ -27,7 +27,7 @@ struct FormPolicyOption {
 }
 
 /// A draft of the archive policy (`PolicyDraft`).
-struct FormPolicy {
+pub struct FormPolicy {
   mut policy : String
   mut options : Array[FormPolicyOption]
   mut next : Int
@@ -36,7 +36,7 @@ struct FormPolicy {
 }
 
 /// A draft of a station's variables (`agent-env.ts` `Draft`); `saving`: the station's text when a save began.
-struct FormEnv {
+pub struct FormEnv {
   mut text : String
   mut dirty : Bool
   mut pending : Bool
@@ -44,7 +44,7 @@ struct FormEnv {
 }
 
 /// A Slack token form (`TokenDraft`).
-struct FormTokens {
+pub struct FormTokens {
   mut revision : Int
   mut checking : Bool
   mut input : base_codec::Json
@@ -52,12 +52,12 @@ struct FormTokens {
   mut errors : Array[String]
 }
 
-fn fm_invalid(message : String) -> protocol::CoreError {
+pub fn fm_invalid(message : String) -> protocol::CoreError {
   protocol::CoreError::{ code: "invalid_params", message }
 }
 
 /// `str(v, or)`.
-fn fm_str(v : base_codec::Json, k : String) -> String {
+pub fn fm_str(v : base_codec::Json, k : String) -> String {
   match cj_string(v, k) {
     Some(s) => s
     None => ""
@@ -158,7 +158,7 @@ fn fm_decision_saved(overview : base_codec::Json) -> base_codec::Json {
 }
 
 /// `DecisionForms.value`: a draft as the page shows it, following the station's while not edited.
-fn fm_decision_value(d : FormDecision, overview : base_codec::Json, lang : String) -> base_codec::Json {
+pub fn fm_decision_value(d : FormDecision, overview : base_codec::Json, lang : String) -> base_codec::Json {
   if !d.pending && !cj_true(d.value, "dirty") {
     let saved = fm_decision_saved(overview)
     if cj_is_obj(saved) {
@@ -170,7 +170,7 @@ fn fm_decision_value(d : FormDecision, overview : base_codec::Json, lang : Strin
 }
 
 /// A new draft of the station's rule as saved.
-fn fm_decision_new(overview : base_codec::Json) -> FormDecision {
+pub fn fm_decision_new(overview : base_codec::Json) -> FormDecision {
   let saved = fm_decision_saved(overview)
   FormDecision::{
     value: base_codec::json_obj([
@@ -185,7 +185,7 @@ fn fm_decision_new(overview : base_codec::Json) -> FormDecision {
 }
 
 /// `DecisionForms.change`'s edit: a patch taken (`pickOpen`, `pickModel`, `pickConfirm`, `enabled`, `model`).
-fn fm_decision_edit(d : FormDecision, overview : base_codec::Json, patch : base_codec::Json, lang : String) -> Result[Unit, protocol::CoreError] {
+pub fn fm_decision_edit(d : FormDecision, overview : base_codec::Json, patch : base_codec::Json, lang : String) -> Result[Unit, protocol::CoreError] {
   if d.pending {
     return Err(fm_invalid(i18n::tr(lang, "core-misc.decisionForm.wait")))
   }
@@ -234,7 +234,7 @@ fn fm_decision_edit(d : FormDecision, overview : base_codec::Json, patch : base_
 }
 
 /// `DecisionForms.begin`: what is saved (`{ completion: { enabled, model } }`); the page waits meanwhile.
-fn fm_decision_begin(d : FormDecision, lang : String) -> Result[base_codec::Json, protocol::CoreError] {
+pub fn fm_decision_begin(d : FormDecision, lang : String) -> Result[base_codec::Json, protocol::CoreError] {
   if d.pending {
     return Err(fm_invalid(i18n::tr(lang, "core-misc.policy.saving")))
   }
@@ -252,7 +252,7 @@ fn fm_decision_begin(d : FormDecision, lang : String) -> Result[base_codec::Json
 }
 
 /// `DecisionForms.finish`.
-fn fm_decision_finish(d : FormDecision, ok : Bool) -> Unit {
+pub fn fm_decision_finish(d : FormDecision, ok : Bool) -> Unit {
   d.pending = false
   d.value = cj_with(d.value, "pending", base_codec::json_bool(false))
   if ok {
@@ -333,7 +333,7 @@ fn fm_policy_option_json(o : FormPolicyOption) -> base_codec::Json {
 }
 
 /// `PolicyForms.value`: not edited, it follows the station's.
-fn fm_policy_value(d : FormPolicy, overview : base_codec::Json) -> base_codec::Json {
+pub fn fm_policy_value(d : FormPolicy, overview : base_codec::Json) -> base_codec::Json {
   if !d.dirty && !d.pending {
     fm_policy_reset(d, overview)
   }
@@ -349,7 +349,7 @@ fn fm_policy_value(d : FormPolicy, overview : base_codec::Json) -> base_codec::J
   ])
 }
 
-fn fm_policy_new(overview : base_codec::Json) -> FormPolicy {
+pub fn fm_policy_new(overview : base_codec::Json) -> FormPolicy {
   let d = FormPolicy::{ policy: "", options: [], next: 0, dirty: false, pending: false }
   fm_policy_reset(d, overview)
   d
@@ -422,7 +422,7 @@ fn fm_policy_patch(d : FormPolicy, patch : base_codec::Json, lang : String) -> R
 }
 
 /// `PolicyForms.change`'s edit.
-fn fm_policy_edit(d : FormPolicy, overview : base_codec::Json, patch : base_codec::Json, lang : String) -> Result[Unit, protocol::CoreError] {
+pub fn fm_policy_edit(d : FormPolicy, overview : base_codec::Json, patch : base_codec::Json, lang : String) -> Result[Unit, protocol::CoreError] {
   if !cj_is_obj(patch) {
     return Ok(())
   }
@@ -443,7 +443,7 @@ fn fm_policy_edit(d : FormPolicy, overview : base_codec::Json, patch : base_code
 }
 
 /// `PolicyForms.begin`: what is saved (`automaticDecisions.policy`'s input).
-fn fm_policy_begin(d : FormPolicy, lang : String) -> Result[base_codec::Json, protocol::CoreError] {
+pub fn fm_policy_begin(d : FormPolicy, lang : String) -> Result[base_codec::Json, protocol::CoreError] {
   if d.pending {
     return Err(fm_invalid(i18n::tr(lang, "core-misc.policy.saving")))
   }
@@ -464,7 +464,7 @@ fn fm_policy_begin(d : FormPolicy, lang : String) -> Result[base_codec::Json, pr
   Ok(base_codec::json_obj([("policy", base_codec::json_str(d.policy)), ("options", base_codec::json_arr(options))]))
 }
 
-fn fm_policy_finish(d : FormPolicy, ok : Bool) -> Unit {
+pub fn fm_policy_finish(d : FormPolicy, ok : Bool) -> Unit {
   d.pending = false
   if ok {
     d.dirty = false
@@ -632,7 +632,7 @@ fn fm_read_env(text : String, lang : String) -> (Array[base_codec::Json], Int) {
 
 /// `savedText`: the station's variables as written (its overview's, a secret masked), `NAME=value` a line; none where
 /// its overview lists none.
-fn fm_env_saved(overview : Option[base_codec::Json]) -> Option[String] {
+pub fn fm_env_saved(overview : Option[base_codec::Json]) -> Option[String] {
   let v = match overview {
     Some(o) => o
     None => return None
@@ -666,7 +666,7 @@ fn fm_js_text(v : base_codec::Json) -> String {
 }
 
 /// `AgentEnvForms.value`: not edited, it follows the station's, once it has told what was just saved.
-fn fm_env_value(d : FormEnv, overview : Option[base_codec::Json], lang : String) -> base_codec::Json {
+pub fn fm_env_value(d : FormEnv, overview : Option[base_codec::Json], lang : String) -> base_codec::Json {
   if !d.dirty && !d.pending {
     let saved = fm_env_saved(overview)
     if d.saving.is_none() || saved != d.saving {
@@ -688,7 +688,7 @@ fn fm_env_value(d : FormEnv, overview : Option[base_codec::Json], lang : String)
 }
 
 /// `AgentEnvForms.change`'s edit: the text as typed, or as the station has it (`reset`).
-fn fm_env_edit(d : FormEnv, overview : Option[base_codec::Json], patch : base_codec::Json, lang : String) -> Result[Unit, protocol::CoreError] {
+pub fn fm_env_edit(d : FormEnv, overview : Option[base_codec::Json], patch : base_codec::Json, lang : String) -> Result[Unit, protocol::CoreError] {
   if !cj_is_obj(patch) {
     return Ok(())
   }
@@ -715,7 +715,7 @@ fn fm_env_edit(d : FormEnv, overview : Option[base_codec::Json], patch : base_co
 }
 
 /// `AgentEnvForms.begin`: what is saved, once every line reads.
-fn fm_env_begin(d : FormEnv, overview : Option[base_codec::Json], lang : String) -> Result[String, protocol::CoreError] {
+pub fn fm_env_begin(d : FormEnv, overview : Option[base_codec::Json], lang : String) -> Result[String, protocol::CoreError] {
   if d.pending {
     return Err(fm_invalid(i18n::tr(lang, "core-misc.agentEnv.saving")))
   }
@@ -728,7 +728,7 @@ fn fm_env_begin(d : FormEnv, overview : Option[base_codec::Json], lang : String)
   Ok(d.text)
 }
 
-fn fm_env_finish(d : FormEnv, ok : Bool) -> Unit {
+pub fn fm_env_finish(d : FormEnv, ok : Bool) -> Unit {
   d.pending = false
   if ok {
     d.dirty = false
@@ -748,7 +748,7 @@ fn fm_has_text(input : base_codec::Json, f : String) -> Bool {
 }
 
 /// `tokensShown`.
-fn fm_tokens_shown(d : FormTokens) -> base_codec::Json {
+pub fn fm_tokens_shown(d : FormTokens) -> base_codec::Json {
   let errors : Array[base_codec::Json] = []
   for i in 0..<d.errors.length() {
     errors.push(base_codec::json_str(d.errors[i]))
@@ -764,7 +764,7 @@ fn fm_tokens_shown(d : FormTokens) -> base_codec::Json {
 }
 
 /// `Tokens.value` of a form none holds.
-fn fm_tokens_blank() -> base_codec::Json {
+pub fn fm_tokens_blank() -> base_codec::Json {
   base_codec::json_obj([
     ("appToken", base_codec::json_str("")),
     ("botToken", base_codec::json_str("")),
@@ -774,7 +774,7 @@ fn fm_tokens_blank() -> base_codec::Json {
   ])
 }
 
-fn fm_tokens_new() -> FormTokens {
+pub fn fm_tokens_new() -> FormTokens {
   FormTokens::{
     revision: 0,
     checking: false,
@@ -791,7 +791,7 @@ fn fm_tokens_new() -> FormTokens {
 
 /// `Tokens.edit`: the fields given (text or none) taken; a change (or `clear`) begins a new revision, checked anew.
 /// `next`: the revision drawn last, of all forms.
-fn fm_tokens_edit(d : FormTokens, patch : base_codec::Json, next : () -> Int, lang : String) -> Result[base_codec::Json, protocol::CoreError] {
+pub fn fm_tokens_edit(d : FormTokens, patch : base_codec::Json, next : () -> Int, lang : String) -> Result[base_codec::Json, protocol::CoreError] {
   let old = d.input
   let mut input = old
   let fields = ["appToken", "botToken", "connect", "install"]
@@ -814,7 +814,7 @@ fn fm_tokens_edit(d : FormTokens, patch : base_codec::Json, next : () -> Int, la
 }
 
 /// `Tokens.begin`: the revision checked, what is checked and whether it was verified already.
-fn fm_tokens_begin(d : FormTokens, lang : String) -> Result[(Int, base_codec::Json, Bool), protocol::CoreError] {
+pub fn fm_tokens_begin(d : FormTokens, lang : String) -> Result[(Int, base_codec::Json, Bool), protocol::CoreError] {
   if d.checking {
     return Err(fm_invalid(i18n::tr(lang, "core-misc.token.checking")))
   }
@@ -824,7 +824,7 @@ fn fm_tokens_begin(d : FormTokens, lang : String) -> Result[(Int, base_codec::Js
 }
 
 /// `Tokens.finish`: a check's answer, taken only for the revision it checked; whether it verified the tokens.
-fn fm_tokens_finish(d : FormTokens, revision : Int, answer : Result[base_codec::Json, protocol::CoreError]) -> Bool {
+pub fn fm_tokens_finish(d : FormTokens, revision : Int, answer : Result[base_codec::Json, protocol::CoreError]) -> Bool {
   if d.revision != revision {
     return false
   }

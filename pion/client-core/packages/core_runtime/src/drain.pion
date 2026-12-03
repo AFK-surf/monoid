@@ -198,11 +198,20 @@ fn drain_and_emit(sess : RuntimeSession) -> Option[Int64] {
       emit_topic_refresh(sess, "project")
       emit_topic_refresh(sess, "tags")
     }
+    // (an agent's card reads its chat's row and its station's overview: `views.ts` `agentCard`)
+    if refresh_chats || refresh_stations {
+      emit_topic_refresh(sess, "agentCard")
+    }
     if refresh_stations {
       emit_topic_refresh(sess, "stations")
       emit_topic_refresh(sess, "settings")
       // (the forms read their station's overview: `forms.ts` `overviewOf`)
       emit_form_topics_refresh(sess)
+    }
+    // (a station's page and its parts read its overview, its link and the lock: `views.ts` `#stationsOf`)
+    if refresh_stations || refresh_lock {
+      emit_topic_refresh(sess, "station")
+      emit_topic_refresh(sess, "stationPart")
     }
     // (a new chat's page and a model control read the stations, their overviews and the lock: `choose.ts`)
     if refresh_stations || refresh_lock || all_chats_dirty {
@@ -258,6 +267,12 @@ fn drain_and_emit(sess : RuntimeSession) -> Option[Int64] {
   // this phone's adb (`adb.ts` `touched`): the grants a station said, the switch, the person's own lock under it
   if pair_lock {
     sess.core.adb_lock_changed()
+  }
+  // a station's machine said, how it is reached read anew, or one gone silent (`cc_station_host.pion`)
+  if sess.core.take_host_touched() {
+    emit_topic_refresh(sess, "host")
+    emit_topic_refresh(sess, "way")
+    emit_topic_refresh(sess, "station")
   }
   if sess.core.take_adb_touched() {
     emit_topic_refresh(sess, "adbShare")
