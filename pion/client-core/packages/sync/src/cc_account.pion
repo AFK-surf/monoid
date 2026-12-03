@@ -118,6 +118,7 @@ pub fn ClientCore::clear_account_scoped_runtime_state(self : ClientCore) -> Unit
   self.station_host.clear()
   self.transcripts.clear()
   self.history.clear()
+  self.jobs_kept.clear()
   self.agy_texts.clear()
   self.memory_docs.clear()
   self.projects_info.clear()
@@ -335,6 +336,8 @@ pub fn ClientCore::switch_account_db(
     Ok(_) => ()
   }
   let _ = self.retry_pending_purges(emit_boundary=emit_auth_boundary)
+  // (a database of before may hold hundreds of thousands of jobs over: let go of past what is kept, `#pruneClosedJobs`)
+  self.jobs_prune()
   let next_ws = match target_workspace {
     Some(w) => if w.length() > 0 { w } else { "ws-default" }
     None => self.workspace

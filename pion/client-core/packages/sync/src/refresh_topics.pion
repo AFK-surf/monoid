@@ -56,6 +56,8 @@ pub fn topics_for_refresh(cause : RefreshCause) -> Array[String] {
       out.push("notify")
       out.push("lock")
       out.push("machineLoginScreen")
+      // (a job's card is read of its station, under the account's authorization)
+      out.push("job")
       // (the person's own lock and the grants of their phone are the account's)
       out.push("adbShare")
       out
@@ -79,7 +81,7 @@ pub fn transcript_topic_names() -> Array[String] {
 fn station_read_topic_names() -> Array[String] {
   [
     "stationSearch", "screens", "terminals", "drive", "driveTransfers", "presets", "memory", "memberships", "machineLogins",
-    "machineLogin", "machineLoginScreen",
+    "machineLogin", "machineLoginScreen", "job",
   ]
 }
 
