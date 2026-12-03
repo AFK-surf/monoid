@@ -66,7 +66,7 @@ try {
   assert.equal(await a.next("ready"), true);
   assert.equal(await a.next("serving"), "admin");
   assert.match(await cli("status"), /0\.1\.0/);
-  const snapshot = await cli("heap");
+  const snapshot = JSON.parse(await cli("heap", "--json")).path;
   assert.equal(JSON.parse(await readFile(snapshot)).pid, a.child.pid);
   assert.equal((await stat(snapshot)).mode & 0o777, 0o600);
   assert.equal(await cli("channel", "beta"), "beta");

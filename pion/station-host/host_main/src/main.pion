@@ -73,7 +73,7 @@ pub fn main(w : World) -> Int {
       }
       let _ = host_local_mode()
       let env = collect_full_env()
-      let data = station_ops::data_dir(cli_args, env.get("STILLFAIL_DATA"), env.get("HOME").unwrap_or(""), sep="/")
+      let data = opt(args, "--data-dir").unwrap_or(station_ops::data_dir(cli_args, env.get("STILLFAIL_DATA"), env.get("HOME").unwrap_or(""), sep="/"))
       let dir = data + "/run"
       if !fs_mkdir_p(w, dir) { return error(w, "cannot create run directory") }
       match run(w, args, data, dir) {
