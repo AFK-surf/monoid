@@ -1068,6 +1068,8 @@ static int install(int silent, int run_after, const wchar_t *dir_given, DWORD wa
   // the existing working install into `releases\<legacy_build>\` BEFORE calling `stage-slot --prev-build <lb>` so
   // (1) if `stage-slot` fails, the original root install stays 100% untouched and runnable, and (2) if the first
   // slot build crashes on launch, `launch-slot` automatically rolls back and relaunches the preserved legacy app.
+  // Fail closed: if a runnable legacy install is present and backing it up into an executable rollback slot fails,
+  // abort immediately without calling `stage-slot` or touching the working legacy files.
   uint64_t legacy_prev_build = 0;
   int created_legacy_slot = 0;
   wchar_t legacy_prev_slot[MAX_PATH * 2] = L"";
@@ -1086,17 +1088,27 @@ static int install(int silent, int run_after, const wchar_t *dir_given, DWORD wa
       if (GetFileAttributesW(prev_exe) == INVALID_FILE_ATTRIBUTES) {
         remove_tree(prev_stage);
         if (copy_legacy_flat_tree(install_dir, prev_stage, 1)) {
+          // Clear any partial/empty leftover directory at `legacy_prev_slot` (verified without exe above).
+          if (GetFileAttributesW(legacy_prev_slot) != INVALID_FILE_ATTRIBUTES) {
+            remove_tree(legacy_prev_slot);
+          }
           if (MoveFileExW(prev_stage, legacy_prev_slot, 0)) {
             created_legacy_slot = 1;
           } else {
+            say(L"failed to promote legacy rollback slot %llu (%lu); preserving existing install", (unsigned long long)lb, GetLastError());
             remove_tree(prev_stage);
           }
         } else {
-          say(L"warning: failed to copy legacy build %llu into rollback slot", (unsigned long long)lb);
+          say(L"failed to copy legacy build %llu into rollback slot (%lu); preserving existing install", (unsigned long long)lb, GetLastError());
           remove_tree(prev_stage);
         }
       }
       if (GetFileAttributesW(prev_exe) != INVALID_FILE_ATTRIBUTES) legacy_prev_build = lb;
+    }
+    if (legacy_prev_build == 0) {
+      say(L"refusing destructive migration without a verified rollback slot; preserving existing install");
+      remove_tree(slot_stage);
+      goto done;
     }
   }
 

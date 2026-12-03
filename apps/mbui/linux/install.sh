@@ -55,31 +55,52 @@ fi
 
 # Preserve a working legacy flat `$root/app` install as an immutable rollback slot BEFORE staging the first
 # versioned slot so a crashing first migration rolls back cleanly instead of deleting the only working build.
+# Fail closed: if a working flat install is present and cannot be backed up into an executable rollback slot,
+# abort before mutating state or touching `$root/app`.
 prev_build_args=""
-if [ -d "$app" ] && [ ! -f "$app/.updater-wrapper" ] && [ -x "$app/stillfail" ] && [ -f "$app/VERSION" ]; then
-  legacy_ver=$(tr -d ' \t\r\n' < "$app/VERSION" 2>/dev/null || true)
+if [ -d "$app" ] && [ ! -f "$app/.updater-wrapper" ] && [ -x "$app/stillfail" ]; then
+  legacy_ver=""
+  [ -f "$app/VERSION" ] && legacy_ver=$(tr -d ' \t\r\n' < "$app/VERSION" 2>/dev/null || true)
   legacy_build=${legacy_ver##*.}
   case "$legacy_build" in
     ''|*[!0-9]*|0) legacy_build="" ;;
   esac
-  if [ -n "$legacy_build" ] && [ "$legacy_build" -lt "$build" ]; then
-    legacy_slot="$releases/$legacy_build"
-    if [ ! -x "$legacy_slot/stillfail" ]; then
-      legacy_stage="$releases/$legacy_build.staging.$$"
-      rm -rf "$legacy_stage"
-      mkdir -p "$legacy_stage"
-      cp -a "$app"/. "$legacy_stage/"
-      chmod +x "$legacy_stage/stillfail"
-      if [ ! -e "$legacy_slot" ]; then
-        mv "$legacy_stage" "$legacy_slot"
-      else
-        rm -rf "$legacy_stage"
-      fi
-    fi
-    if [ -x "$legacy_slot/stillfail" ]; then
-      prev_build_args="--prev-build $legacy_build"
+  if [ -z "$legacy_build" ] || [ "$legacy_build" -ge "$build" ]; then
+    if [ "$build" -gt 1 ]; then
+      legacy_build=1
+    else
+      legacy_build=""
     fi
   fi
+  if [ -z "$legacy_build" ]; then
+    echo "install.sh: cannot choose rollback slot for existing flat install (target build=$build); refusing destructive migration" >&2
+    exit 1
+  fi
+  legacy_slot="$releases/$legacy_build"
+  if [ ! -x "$legacy_slot/stillfail" ]; then
+    legacy_stage="$releases/$legacy_build.staging.$$"
+    rm -rf "$legacy_stage"
+    mkdir -p "$legacy_stage"
+    if ! cp -a "$app"/. "$legacy_stage/" || ! chmod +x "$legacy_stage/stillfail"; then
+      rm -rf "$legacy_stage"
+      echo "install.sh: failed to copy existing flat install into rollback slot $legacy_build; preserving $app" >&2
+      exit 1
+    fi
+    # Replace any partial/empty leftover directory at `$legacy_slot` (verified non-executable above).
+    if [ -e "$legacy_slot" ]; then
+      rm -rf "$legacy_slot"
+    fi
+    if ! mv "$legacy_stage" "$legacy_slot"; then
+      rm -rf "$legacy_stage"
+      echo "install.sh: failed to promote rollback slot $legacy_build; preserving $app" >&2
+      exit 1
+    fi
+  fi
+  if [ ! -x "$legacy_slot/stillfail" ]; then
+    echo "install.sh: rollback slot $legacy_build is not executable; refusing destructive migration" >&2
+    exit 1
+  fi
+  prev_build_args="--prev-build $legacy_build"
 fi
 
 # Stage into a brand-new immutable slot directory (never touching any running slot!).

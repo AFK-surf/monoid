@@ -875,9 +875,10 @@ fn cmd_stage_slot(args : Array[String]) -> Int {
           let backup = join_path(releases_dir, build.to_string() + ".replaced-" + updater_sys::pid().to_string())
           let _ = updater_sys::rm_rf(backup)
           if !updater_sys::rename(slot_dir, backup) {
-            // Existing slot is active/locked on Windows; keep existing slot intact and drop staging dir.
+            // Existing slot could not be replaced (e.g. locked by a running process); fail closed rather than
+            // claiming a same-build repair succeeded while leaving missing/corrupt sibling files untouched.
             let _ = updater_sys::rm_rf(pf)
-            return updater_sys::is_exec(join_path(slot_dir, rel_exe))
+            return false
           }
           if !updater_sys::rename(pf, slot_dir) {
             let _ = updater_sys::rename(backup, slot_dir)
@@ -1661,6 +1662,7 @@ fn slot_exe_path(root : String, build : Int64, rel_exe : String) -> String {
 
 fn gc_old_slots(root : String, st : updater_core::UpdaterState, state_dir : String) -> Unit {
   let releases_dir = join_path(root, "releases")
+  recover_interrupted_replacements(releases_dir, state_dir)
   let installed = find_installed_builds(releases_dir)
   let deletable = updater_core::gc_deletable_builds(st, installed)
   for i in 0..<deletable.length() {
@@ -1703,6 +1705,39 @@ fn gc_old_slots(root : String, st : updater_core::UpdaterState, state_dir : Stri
           }
         }
         None => ()
+      }
+    }
+  }
+}
+
+// Recover any slot whose in-place repair (`<build>` -> `<build>.replaced-<pid>`) was interrupted by crash/power loss
+// before `<staging>` could be renamed into `<build>`. Must be called while holding `updater.lock`.
+fn recover_interrupted_replacements(releases_dir : String, state_dir : String) -> Unit {
+  let entries = updater_sys::list_dir(releases_dir)
+  for i in 0..<entries.length() {
+    let name = entries[i]
+    let n = name.length()
+    let mut build_str = ""
+    let mut pid_str = ""
+    for j in 0..<n {
+      if j + 10 < n && (name.slice(j, j + 10) == ".replaced-" || name.slice(j, j + 10) == ".replaced.") {
+        build_str = name.slice(0, j)
+        pid_str = name.slice(j + 10, n)
+        break
+      }
+    }
+    if build_str.length() > 0 && pid_str.length() > 0 {
+      match (updater_core::parse_nonneg_i64(build_str), updater_core::parse_nonneg_i64(pid_str)) {
+        (Some(b), Some(owner_pid)) => if b > 0L && owner_pid > 0L && !updater_sys::pid_alive(owner_pid) {
+          let target = join_path(releases_dir, build_str)
+          if !updater_sys::exists(target) {
+            let backup = join_path(releases_dir, name)
+            if updater_sys::rename(backup, target) {
+              log_msg(state_dir, "launch-slot: restored interrupted replacement slot build=" + build_str + " from " + name)
+            }
+          }
+        }
+        _ => ()
       }
     }
   }
@@ -1759,6 +1794,7 @@ fn cmd_launch_slot(args : Array[String]) -> Int {
     }
   }
 
+  recover_interrupted_replacements(releases_dir, state_dir)
   let installed = find_installed_builds(releases_dir)
   let mut st = match load_state_strict(state_dir) {
     StateLoad::Loaded(s) => s

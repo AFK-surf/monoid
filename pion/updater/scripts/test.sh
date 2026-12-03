@@ -794,7 +794,31 @@ if [ "$(uname -s)" = "Linux" ] && [ -f "$ROOT/apps/mbui/linux/install.sh" ]; the
     --state-dir "$T19B/xdg/fail.still.mbui/updater" --exe stillfail --health-timeout-ms 2000
   grep -q '"currentBuild":199' "$T19B/xdg/fail.still.mbui/updater/state.json"
   grep -q '"badBuilds":\[202\]' "$T19B/xdg/fail.still.mbui/updater/state.json"
-  echo "E2E 4r PASS: Linux install.sh rollbackable legacy migration, autostart wrapper env, same-build repair, stale-state reset over prev, rollback, and quarantine verified"
+
+  # 6. Pre-existing partial/empty `releases/199` dir during legacy flat 199 migration must be replaced cleanly
+  # (never dropping `--prev-build 199` and deleting the only working build), and interrupted `.replaced-<dead_pid>`
+  # recovery in `launch-slot` must restore the missing slot before boot.
+  T19C="$work/e2e-linux-partial-prev"
+  mkdir -p "$T19C/xdg/fail.still.mbui/app" "$T19C/xdg/fail.still.mbui/releases/199"
+  printf '#!/bin/sh\necho ran-199-partial >> "%s/ran.log"\n' "$T19C" > "$T19C/xdg/fail.still.mbui/app/stillfail"
+  chmod +x "$T19C/xdg/fail.still.mbui/app/stillfail"
+  printf '0.1.199\n' > "$T19C/xdg/fail.still.mbui/app/VERSION"
+  XDG_DATA_HOME="$T19C/xdg" sh "$T19/pkg202/install.sh" >/dev/null
+  grep -q '"phase":"staged"' "$T19C/xdg/fail.still.mbui/updater/state.json"
+  grep -q '"currentBuild":199' "$T19C/xdg/fail.still.mbui/updater/state.json"
+  "$T19C/xdg/fail.still.mbui/stillfail-updater" launch-slot --root "$T19C/xdg/fail.still.mbui" \
+    --state-dir "$T19C/xdg/fail.still.mbui/updater" --exe stillfail --health-timeout-ms 2000
+  grep -q '"currentBuild":199' "$T19C/xdg/fail.still.mbui/updater/state.json"
+  grep -q '"badBuilds":\[202\]' "$T19C/xdg/fail.still.mbui/updater/state.json"
+  grep -q 'ran-199-partial' "$T19C/ran.log"
+  # Simulate interrupted same-build repair (`releases/199` renamed to `releases/199.replaced-999999`)
+  mv "$T19C/xdg/fail.still.mbui/releases/199" "$T19C/xdg/fail.still.mbui/releases/199.replaced-999999"
+  : > "$T19C/ran.log"
+  "$T19C/xdg/fail.still.mbui/stillfail-updater" launch-slot --root "$T19C/xdg/fail.still.mbui" \
+    --state-dir "$T19C/xdg/fail.still.mbui/updater" --exe stillfail --health-timeout-ms 2000
+  [ -x "$T19C/xdg/fail.still.mbui/releases/199/stillfail" ]
+  grep -q 'ran-199-partial' "$T19C/ran.log"
+  echo "E2E 4r PASS: Linux install.sh rollbackable legacy migration, autostart wrapper env, same-build repair, stale-state & partial-prev fail-closed recovery, interrupted-replace recovery, rollback, and quarantine verified"
 fi
 
 echo "ALL pion/updater TESTS PASSED"

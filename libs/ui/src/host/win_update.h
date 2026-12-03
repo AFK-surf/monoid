@@ -734,12 +734,37 @@ static DWORD WINAPI update_thread(void *arg) {
   return 0;
 }
 
+// Derive the installation root (`<install_dir>`) from the running binary, stripping `\releases\<build>` when
+// running inside an immutable release slot so self-updates pass `/D=<install_dir>` and stay in custom `/D=` dirs.
+static int update_install_root(WCHAR *out, size_t cap) {
+  WCHAR dir[MAX_PATH * 2];
+  DWORD n = GetModuleFileNameW(NULL, dir, MAX_PATH * 2);
+  if (!n || n >= MAX_PATH * 2) return 0;
+  WCHAR *leaf = wcsrchr(dir, L'\\');
+  if (!leaf) return 0;
+  *leaf = 0;
+  WCHAR parent[MAX_PATH * 2];
+  lstrcpynW(parent, dir, MAX_PATH * 2);
+  WCHAR *s1 = wcsrchr(parent, L'\\');
+  if (s1) {
+    *s1 = 0;
+    WCHAR *s2 = wcsrchr(parent, L'\\');
+    if (s2 && !_wcsicmp(s2 + 1, L"releases")) {
+      *s2 = 0;
+      lstrcpynW(out, parent, (int)cap);
+      return out[0] != 0;
+    }
+  }
+  lstrcpynW(out, dir, (int)cap);
+  return out[0] != 0;
+}
+
 // Clean quit-time staging (called explicitly on clean WM_QUIT, NEVER from `atexit()` or during OS shutdown/logoff).
-// Runs `setup.exe --updated /S` (without `--force-run`) to stage the immutable slot `releases\<build>\` and register
-// it in WAL `state.json` without touching the currently-running slot; next launch activates it under watchdog.
+// Runs `setup.exe --updated /S "/D=<install_dir>"` (without `--force-run`) to stage the immutable slot
+// `releases\<build>\` and register it in WAL `state.json` without touching the currently-running slot.
 static void update_on_quit(void) {
   if (update_powering_off_now() || InterlockedCompareExchange(&update_applying_now, 0, 0) != 0 || window_run()) return;
-  WCHAR file[MAX_PATH * 2], dir[MAX_PATH], command[MAX_PATH * 3];
+  WCHAR file[MAX_PATH * 2], dir[MAX_PATH], root[MAX_PATH * 2], command[MAX_PATH * 5];
   char want_sha[65] = "";
   AcquireSRWLockExclusive(&update_lock);
   int ready = !strcmp(update_phase, "ready") && update_ready[0];
@@ -757,7 +782,10 @@ static void update_on_quit(void) {
     update_log(L"refusing quit-time stage of %ls: SHA-256 mismatch before exec", file);
     return;
   }
-  if (!update_fmt_path(command, MAX_PATH * 3, L"\"%ls\" --updated /S", file)) {
+  int has_root = update_install_root(root, MAX_PATH * 2);
+  int ok = has_root ? update_fmt_path(command, MAX_PATH * 5, L"\"%ls\" --updated /S \"/D=%ls\"", file, root)
+                    : update_fmt_path(command, MAX_PATH * 5, L"\"%ls\" --updated /S", file);
+  if (!ok) {
     update_log(L"not run as this one quits: update path too long");
     return;
   }
@@ -871,11 +899,16 @@ void mb_host_update_apply(moonbit_string_t said) {
     return;
   }
   update_say("installing", -1, NULL);
-  // Run the slot installer with `--wait-pid` so it stages the immutable slot, waits for this process to exit,
-  // and launches the thin stub -> slot launcher watchdog.
-  WCHAR command[MAX_PATH * 3], why[300];
-  if (!update_fmt_path(command, MAX_PATH * 3, L"\"%ls\" --updated /S --force-run --wait-pid %lu", file,
-                       (unsigned long)GetCurrentProcessId())) {
+  // Run the slot installer with `--wait-pid` and `/D=<install_dir>` so custom install directories stay intact,
+  // it stages the immutable slot, waits for this process to exit, and launches the thin stub -> slot launcher watchdog.
+  WCHAR root[MAX_PATH * 2], command[MAX_PATH * 5], why[300];
+  int has_root = update_install_root(root, MAX_PATH * 2);
+  int ok = has_root
+               ? update_fmt_path(command, MAX_PATH * 5, L"\"%ls\" --updated /S --force-run --wait-pid %lu \"/D=%ls\"",
+                                 file, (unsigned long)GetCurrentProcessId(), root)
+               : update_fmt_path(command, MAX_PATH * 5, L"\"%ls\" --updated /S --force-run --wait-pid %lu", file,
+                                 (unsigned long)GetCurrentProcessId());
+  if (!ok) {
     update_log(L"failed: update path too long");
     update_say("failed", -1, L"update path too long");
     return;
