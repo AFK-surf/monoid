@@ -1670,13 +1670,15 @@ export class Accounts {
     if (profile && accessKind(profile) === "subscription" && !borrowed(profile)) this.deps.shared?.loginUpdated?.(id);
     this.background.spawn(async () => {
       const profile = this.profile(id);
-      // A running `agy` never reads its sign-in's file again (agents/agy.ts AGY_LENT_RENEW_MS): its sessions' processes
-      // start again on the new one.
-      if (profile?.runtime === "agy") {
+      // A running `agy` never reads its sign-in's file again (agents/agy.ts AGY_LENT_RENEW_MS); a Kiro re-login
+      // replaces `data.sqlite3` via rename + unlink (`login.ts` `kiroSetAside` / `kiroDropAside`), so running
+      // `kiro-cli acp` processes keep their SQLite pool file descriptors on the deleted old database. Restart their
+      // sessions' processes on the new sign-in.
+      if (profile?.runtime === "agy" || profile?.runtime === "kiro") {
         try {
           await this.deps.hub?.profileLoginChanged?.(id);
         } catch (e) {
-          log.warn("accounts", "could not restart the Antigravity CLI's sessions after sign-in", { profile: id, error: (e as Error).message });
+          log.warn("accounts", "could not restart the profile's sessions after sign-in", { profile: id, runtime: profile.runtime, error: (e as Error).message });
         }
       }
       if (profile?.runtime === "codex") {

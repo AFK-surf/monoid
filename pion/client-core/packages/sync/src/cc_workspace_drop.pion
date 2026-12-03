@@ -66,6 +66,7 @@ fn ClientCore::purge_workspace_memory(self : ClientCore, ws : String, stations :
   self.station_memory_forget_kept(Some(ws))
   self.agy_texts_drop_stations(ws, stations)
   self.ways_drop_stations(stations)
+  self.composer_uploads.drop_stations(stations)
   self.station_host.drop_stations(stations)
   self.transcripts.drop_stations(stations)
   self.history.drop_stations(stations)
@@ -73,6 +74,7 @@ fn ClientCore::purge_workspace_memory(self : ClientCore, ws : String, stations :
     self.ws_settings_read.remove(stations[i])
     self.screens.held.remove(screens_key("screens", stations[i]))
     self.screens.held.remove(screens_key("terminals", stations[i]))
+    self.screens.let_go_link(stations[i])
     self.station_presets.remove(stations[i])
     self.station_presets_refused.remove(stations[i])
     self.station_presets_seqs.remove(stations[i])
@@ -116,7 +118,7 @@ fn ClientCore::purge_workspace_memory(self : ClientCore, ws : String, stations :
     let st = stations[i]
     self.local_outbox.clear_station(st)
     self.composers.clear_station(st)
-    self.marks_wanted.remove(st)
+    self.marks_let_go(st)
     let spref = st + ":"
     let rks = self.viewer_marks.reads.keys()
     for k in 0..<rks.length() { if rks[k].starts_with(spref) { self.viewer_marks.reads.remove(rks[k]) } }

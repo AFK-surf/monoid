@@ -9,6 +9,15 @@ import { createHash } from "node:crypto";
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
+import {
+  channelDisplayName,
+  cmftChannelAuthorName,
+  extractLegacyCmftDisplay,
+  isGenericCmftSender,
+  parseProviderMessageHeader,
+  sanitizeCmftSenderLabel,
+  stripLeadingSystemReminders,
+} from "../../../client/core-ts/src/cmft-display.ts";
 import { latest as latestNote } from "../agents/migrations.ts";
 import { wall } from "../ops/fibers.ts";
 import { log } from "../ops/log.ts";
@@ -60,6 +69,7 @@ CREATE TABLE IF NOT EXISTS cloud_channel_inbound (
   chat_key TEXT NOT NULL,
   thread_key TEXT NOT NULL,
   metadata_json TEXT NOT NULL,
+  prompt_text TEXT NOT NULL DEFAULT '',
   at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS cloud_channel_inbound_chat ON cloud_channel_inbound (chat_key, at DESC);
@@ -502,6 +512,82 @@ export function formatCmftInboundText(msg: CmftInbound): string {
   return parts.join("\n");
 }
 
+export {
+  channelDisplayName,
+  cmftChannelAuthorName,
+  extractLegacyCmftDisplay,
+  parseProviderMessageHeader,
+  stripLeadingSystemReminders,
+};
+
+/// Resolves a human-readable sender name for a CMFT inbound frame so `entries.author` / UI headers
+/// never fall back to raw `channel:user`.
+export function resolveCmftSender(msg: CmftInbound): string {
+  if (!isGenericCmftSender(msg.sender)) return sanitizeCmftSenderLabel(msg.sender);
+  const metaSender = isPlainObject(msg.metadata.sender) ? msg.metadata.sender : null;
+  if (metaSender) {
+    for (const key of ["name", "sender_name", "id"]) {
+      const v = strField(metaSender, key);
+      if (!isGenericCmftSender(v)) return sanitizeCmftSenderLabel(v);
+    }
+  }
+  const origin = isPlainObject(msg.metadata.trusted_origin) ? msg.metadata.trusted_origin : null;
+  const pctx = origin && isPlainObject(origin.provider_context) ? origin.provider_context : null;
+  if (pctx) {
+    for (const key of ["sender_name", "from_username", "api_key_name"]) {
+      const v = strField(pctx, key);
+      if (!isGenericCmftSender(v)) return sanitizeCmftSenderLabel(v);
+    }
+  }
+  const parsed = parseProviderMessageHeader(stripLeadingSystemReminders(msg.text));
+  if (parsed?.sender && !isGenericCmftSender(parsed.sender)) {
+    return sanitizeCmftSenderLabel(parsed.sender);
+  }
+  const actorType = origin ? strField(origin, "source_actor_type").trim() : "";
+  if (actorType === "agent") return "Router";
+  const eventKind = strField(msg.metadata, "event_kind").trim();
+  if (eventKind !== "" && eventKind !== "user_message") return "Comma";
+  const provider = msg.channel || (origin ? strField(origin, "provider") : "");
+  return channelDisplayName(provider) ?? "Comma";
+}
+
+/// Formats the human-facing message text stored in `entries.text` (chat body & sidebar preview),
+/// keeping the `<cmft-event>` envelope and `<system-reminder>` blocks strictly in `cloud_channel_inbound.prompt_text`.
+export function formatCmftDisplayText(msg: CmftInbound): string {
+  const stripped = stripLeadingSystemReminders(msg.text);
+  const parsed = parseProviderMessageHeader(stripped);
+  let body = parsed !== null ? parsed.body : stripped;
+  if (body === "") {
+    const origin = isPlainObject(msg.metadata.trusted_origin) ? msg.metadata.trusted_origin : null;
+    const srcText = origin ? strField(origin, "source_text").trim() : "";
+    if (srcText !== "") body = srcText;
+  }
+  const parts: string[] = [];
+  if (body !== "") parts.push(body);
+  for (const a of msg.attachments) {
+    if (!isPlainObject(a)) continue;
+    const name = typeof a.name === "string" && a.name.trim() !== "" ? a.name.trim() : "attachment";
+    const url = strField(a, "url").trim();
+    parts.push(url !== "" ? `[attachment: ${name}](${url})` : `[attachment: ${name}]`);
+  }
+  if (parts.length > 0) return parts.join("\n");
+  const eventKind = strField(msg.metadata, "event_kind").trim();
+  return eventKind !== "" ? `[${eventKind}]` : "";
+}
+
+/// Looks up the full `<cmft-event>` agent prompt for a `channel:*` inbound message (fail-open to null).
+export function readCmftInboundPromptText(db: DatabaseSync, chatKey: string, msgId: string): string | null {
+  if (!chatKey.startsWith(CLOUD_CHANNEL_PREFIX) || msgId === "") return null;
+  try {
+    const row = db
+      .prepare("SELECT prompt_text FROM cloud_channel_inbound WHERE id = ?1 AND chat_key = ?2 LIMIT 1")
+      .get(msgId, chatKey) as { prompt_text?: string } | undefined;
+    return typeof row?.prompt_text === "string" && row.prompt_text !== "" ? row.prompt_text : null;
+  } catch {
+    return null;
+  }
+}
+
 export function resolveChannelInstructions(
   existing: { contextRev: number; systemInstructions: string } | null,
   incomingRev: number,
@@ -928,6 +1014,10 @@ export class CmftConnectRuntime {
       const cols = new Set((db.prepare("PRAGMA table_info(cloud_channel_sessions)").all() as { name: string }[]).map((r) => r.name));
       if (!cols.has("thread_key")) {
         db.exec("ALTER TABLE cloud_channel_sessions ADD COLUMN thread_key TEXT NOT NULL DEFAULT ''");
+      }
+      const inCols = new Set((db.prepare("PRAGMA table_info(cloud_channel_inbound)").all() as { name: string }[]).map((r) => r.name));
+      if (!inCols.has("prompt_text")) {
+        db.exec("ALTER TABLE cloud_channel_inbound ADD COLUMN prompt_text TEXT NOT NULL DEFAULT ''");
       }
       db.exec("COMMIT");
       this.tablesPresent = true;
@@ -1416,7 +1506,8 @@ export class CmftConnectRuntime {
       }
     }
 
-    const formattedText = formatCmftInboundText(msg);
+    const promptText = formatCmftInboundText(msg);
+    const displayText = formatCmftDisplayText(msg);
 
     // Fast pre-check dedupe: replayed frames NEVER mutate session config, instructions, or session_mcp.
     // If a prior commit succeeded but the station crashed/failed before waking the actor, retry the pending wake.
@@ -1425,7 +1516,7 @@ export class CmftConnectRuntime {
       .get(msg.id) as { chat_key?: string } | undefined;
     if (dupRow !== undefined) {
       if (dupRow.chat_key === chatKey) {
-        await this.wakePendingOnReplay(chatKey, msg.id, formattedText, targetWs, validatedMcp);
+        await this.wakePendingOnReplay(chatKey, msg.id, displayText, targetWs, validatedMcp);
         return { ok: true, chat_key: chatKey };
       }
       throw new Error("channel_inbound: duplicate id belongs to another session");
@@ -1440,7 +1531,7 @@ export class CmftConnectRuntime {
     const targetSigChanged = prevTargetSig !== nextTargetSig;
     const now = this.deps.store.now();
     const title = msg.title !== "" ? msg.title : msg.threadKey;
-    const author = `channel:${msg.sender !== "" ? msg.sender : "unknown"}`;
+    const author = `${CLOUD_CHANNEL_PREFIX}${resolveCmftSender(msg)}`;
 
     let existedBefore = false;
     let sessionCfgChanged = false;
@@ -1648,7 +1739,7 @@ export class CmftConnectRuntime {
           ts: msg.id,
           authorKind: "person",
           author,
-          text: formattedText,
+          text: displayText,
           attachments: [],
           quotes: [],
           declared: null,
@@ -1701,8 +1792,8 @@ export class CmftConnectRuntime {
             now,
           );
           db.prepare(
-            "INSERT INTO cloud_channel_inbound (id, chat_key, thread_key, metadata_json, at) VALUES (?1, ?2, ?3, ?4, ?5)",
-          ).run(msg.id, chatKey, msg.threadKey, metaJson, now);
+            "INSERT INTO cloud_channel_inbound (id, chat_key, thread_key, metadata_json, prompt_text, at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+          ).run(msg.id, chatKey, msg.threadKey, metaJson, promptText, now);
         },
         (n) => {
           // Persist the pending delivery row in the EXACT SAME `BEGIN IMMEDIATE` transaction as the message
@@ -1717,7 +1808,7 @@ export class CmftConnectRuntime {
     } catch (error) {
       if (error instanceof DuplicateInboundError) {
         if (error.sameSession) {
-          await this.wakePendingOnReplay(chatKey, msg.id, formattedText, targetWs, validatedMcp);
+          await this.wakePendingOnReplay(chatKey, msg.id, displayText, targetWs, validatedMcp);
           return { ok: true, chat_key: chatKey };
         }
         throw new Error("channel_inbound: duplicate id belongs to another session");
@@ -1726,7 +1817,7 @@ export class CmftConnectRuntime {
     }
 
     if (!inserted) {
-      await this.wakePendingOnReplay(chatKey, msg.id, formattedText, targetWs, validatedMcp);
+      await this.wakePendingOnReplay(chatKey, msg.id, displayText, targetWs, validatedMcp);
       return { ok: true, chat_key: chatKey };
     }
     this.instructionsCache.set(chatKey, nextInstructions);
@@ -1743,7 +1834,7 @@ export class CmftConnectRuntime {
     }
 
     // Wake the actor for the atomically persisted pending delivery (`retryPending: true`).
-    this.deps.hub.deliver(threadId, entryN, [chatKey], formattedText, {
+    this.deps.hub.deliver(threadId, entryN, [chatKey], displayText, {
       retryPending: true,
       workspace: targetWs || null,
     });

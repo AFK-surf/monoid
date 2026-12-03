@@ -11,6 +11,11 @@
 # (.m: a core host's) takes its win_engine.c in their place where it has one (still.fail's: the core in Hermes on
 # Windows), else is left out. MBUI_WIN_RES=<a .res>: the app's resources (its icon, its version, its own environment:
 # still.fail's scripts/win.sh makes them), linked into APP's program.
+# MBUI_WIN_ARCH=arm64: the program for Windows on ARM64, built here on x64 Windows (x64, the default, as before): the
+# same moon build, its C compiled by clang-cl for aarch64-pc-windows-msvc (moon's MSVC build compiles MoonBit's runtime
+# from its source, with the system's allocator: nothing of x64's prebuilt is linked) and linked against MSVC's, the
+# SDK's and WebView2's ARM64 libraries, in copies of its own (out/win-arm64: moon goes by mtimes and commands, which the
+# target, given in CL, is not in, so an x64 build's objects would pass for ARM64's in out/win).
 set -e
 D="$(cd "$(dirname "$0")" && pwd)"
 . "$D/env.sh"
@@ -18,20 +23,26 @@ cd "$D/.."
 MODE=${MODE:-release}
 FLAG=""; [ "$MODE" = release ] && FLAG=--release
 PKG=${APP:-demo}
-M=out/win/mod
+ARCH=${MBUI_WIN_ARCH:-x64}
+case $ARCH in
+  x64) W=out/win ;;
+  arm64) W=out/win-arm64 ;;
+  *) echo "win.sh: MBUI_WIN_ARCH is x64 or arm64, not $ARCH" >&2; exit 1 ;;
+esac
+M=$W/mod
 EXE=$M/_build/native/$MODE/build/$PKG/$PKG.exe
 # an app of another module: built in its copy, beside mbui's
 APPMOD=${MBUI_APP_MOD:+$(cd "$MBUI_APP_MOD" && pwd)}
-AM=out/win/app
-SM=out/win/stage/mod
-SA=out/win/stage/app
+AM=$W/app
+SM=$W/stage/mod
+SA=$W/stage/app
 PY=$(command -v python || command -v python3)
 if [ -n "$APPMOD" ]; then
   EXE=$AM/_build/native/$MODE/build/$(sed -n 's/^name *= *"\(.*\)"/\1/p' "$APPMOD/moon.mod")/$PKG/$PKG.exe
 fi
 [ -z "${MBUI_WIN_HOOK:-}" ] || . "$MBUI_WIN_HOOK"
 
-# Each build's copies made afresh in out/win/stage, then mirrored into out/win/mod and out/win/app (scripts/mbc
+# Each build's copies made afresh in out/win/stage, then mirrored into out/win/mod and out/win/app (out/win-arm64's for ARM64; scripts/mbc
 # mirror: a file only written when its content changed), so that moon, which goes by mtimes, builds anew only what
 # changed: a build of the same sources (a cache of out/win, as still.fail's CI has) compiles nothing.
 sync() {
@@ -104,6 +115,30 @@ webview2_sdk() {
   rm -f $WV2.nupkg
 }
 
+# ARM64's compiler and libraries, in this x64 Windows's MSVC environment (a Developer Command Prompt's, or
+# ilammy/msvc-dev-cmd's): clang-cl for aarch64 (MBC_REAL_CC, which win_compiler sets to Visual Studio's; MSVC's own cl
+# makes only x64 here), told so in CL; LIB's x64 directories (MSVC's, the SDK's um and ucrt) each its arm64 one beside it,
+# none left for x64 (a library found there first is the wrong machine's: one with no arm64 beside it, .NET's, is left out)
+arm64_env() {
+  case "${MBC_REAL_CC:-}" in
+    *clang-cl|*clang-cl.exe) ;;
+    *) echo "win.sh: MBUI_WIN_ARCH=arm64 builds with clang-cl (MBC_REAL_CC: Visual Studio's LLVM, as win_compiler picks it), not ${MBC_REAL_CC:-cl}" >&2; exit 1 ;;
+  esac
+  local d out="" IFS=';'
+  for d in ${LIB:-}; do
+    case "$d" in
+      *\\x64|*\\X64)
+        d="${d%[xX]64}arm64"
+        [ -d "$(cygpath -u "$d")" ] || continue ;;
+    esac
+    out="${out:+$out;}$d"
+  done
+  case "$out" in *\\[Mm][Ss][Vv][Cc]\\*\\lib\\arm64*) ;; *) echo "win.sh: no MSVC ARM64 libraries in LIB ($out): Visual Studio's ARM64 build tools" >&2; exit 1 ;; esac
+  export LIB="$out"
+  case " ${CL:-} " in *" --target=aarch64-pc-windows-msvc "*) ;; *) export CL="--target=aarch64-pc-windows-msvc ${CL:-}" ;; esac
+  echo "win.sh: ARM64 (clang-cl --target=aarch64-pc-windows-msvc), LIB $LIB"
+}
+
 shot_dir() {
   rm -rf "$1"; mkdir -p "$1"
   cygpath -w "$PWD/$1"
@@ -113,14 +148,16 @@ case "${1:-build}" in
   build)
     if type app_prebuild >/dev/null 2>&1; then app_prebuild; fi
     webview2_sdk
-    export LIB="$(cygpath -w "$PWD/$WV2/build/native/x64");$LIB"
     echo "win.sh: staging $PKG"
     sync
     # moon's build, with the C that moonc generates split and compiled by cl in parallel, moonbit_init at /O1
     # (scripts/mbc: a cl.exe first on PATH, every other command passed to the real one; MBC_SPLIT=0 compiles it
     # whole)
     win_compiler
-    SHIM=$(cygpath -u "$("$D/mbc" shim "$(cygpath -w "$PWD/out/mbc/win")" | tr -d '\r')")
+    SHIM=$(cygpath -u "$("$D/mbc" shim "$(cygpath -w "$PWD/out/mbc/${W#out/}")" | tr -d '\r')")
+    # (ARM64's compiler and libraries only now: the shim and mbc are this machine's own programs, made above)
+    [ "$ARCH" = x64 ] || arm64_env
+    export LIB="$(cygpath -w "$PWD/$WV2/build/native/$ARCH");$LIB"
     # cl's and link's outputs reproducible (-Brepro: no time stamps in them; lib's is mbc shim's), so that the same C
     # makes the same objects and mbc's link, finding its inputs as they were, is not run again (an LTCG link is run
     # without it, by scripts/mbc: /LTCG:INCREMENTAL takes nothing of the last link's otherwise). (-, not /: Git Bash
