@@ -195,3 +195,67 @@ test "member duplex: draining read-half reset/error via real front_link sock_giv
   debug_assert(sock.eof_delivered, "sock_give must set eof_delivered on failed read")
   debug_assert(!fl.socks.contains(sid), "front_link must automatically reclaim f.socks[sid] on draining reset/error")
 }
+
+test "peer rig duplex: forbidden on member door, single-stream reclaim preserves control conn, and peer_duplex_check cuts on ws exit" {
+  let rw = Viewer::{ sub: "u1", email: "lin@example.com", name: "Lin", role: "owner", workspace: "ws-1", device: "dev-1", home: true, lock_base: None, lock_proof: None }
+  match authorize_member_duplex(MemberDuplexKind::PeerRig, rw, "POST", "/admin/api/terminals/new/view") {
+    Err((404, _)) => ()
+    _ => debug_assert(false, "PeerRig must never be authorized on member door")
+  }
+  let store = station_cloud::CloudStore::open("/tmp/empty-peer-rig-test", MemFs::{ files: Map::new() }.as_fs())
+  let plane = Plane::{
+    net: PeerTransport::new(),
+    front: None,
+    forwards: Forwards::new(),
+    members: Members::new(),
+    gate: Gate::new(),
+    own: [],
+    inbox: PlaneInbox::new(),
+    client: station_cloud::PresenceClient::new(store, station_cloud::StationKey::{ seed: test_seed(2), id: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" }),
+    version: "test",
+    serial: 0L,
+    stale_open: false,
+    opening: 0L,
+    reading: 0L,
+    sending: 0L,
+    queued: [],
+    next: 0L,
+    last: "",
+    said: [],
+    watchers: [],
+    said_watchers: [],
+  }
+  let q : DuplexQueue[MemberDuplexOpen] = DuplexQueue::new(4, 4)
+  plane.members.duplex_sink = Some(q)
+  let conn = 77L
+  let peer_id = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+  plane.forwards.conns.set(conn, peer_id)
+  let f1 = Frame::new()
+  let _ = f1.feed("{\"workspace\":\"ws-1\",\"device\":\"0123456789abcdef\",\"session\":\"s1\",\"tcp\":true}\n".to_bytes())
+  let s1 = Served::{ peer: peer_id, conn: conn, stream: 101L, tcp: -1L, stage: SRead, deadline: 1000L, frame: f1, gone: false }
+  plane.peer_device_duplex_open(s1, "ws-1", "0123456789abcdef", true)
+  let f2 = Frame::new()
+  let _ = f2.feed("{\"workspace\":\"ws-1\",\"device\":\"0123456789abcdef\",\"session\":\"s2\",\"tcp\":true}\n".to_bytes())
+  let s2 = Served::{ peer: peer_id, conn: conn, stream: 102L, tcp: -1L, stage: SRead, deadline: 1000L, frame: f2, gone: false }
+  plane.peer_device_duplex_open(s2, "ws-1", "0123456789abcdef", true)
+  debug_assert(plane.members.duplex.length() == 2, "two concurrent peer rig streams tracked on one conn")
+  let o1 = match q.recv() { Some(o) => o; None => { debug_assert(false, "expected open 1"); return } }
+  let o2 = match q.recv() { Some(o) => o; None => { debug_assert(false, "expected open 2"); return } }
+  debug_assert(o1.kind is MemberDuplexKind::PeerRig && o1.viewer.device == peer_id && o1.viewer.workspace == "ws-1", "authenticated peer identity preserved")
+  // Reclaim stream 1 cleanly -> control connection `conn` and stream 2 MUST stay alive!
+  match plane.members.duplex.get(o1.token) {
+    Some(d1) => { d1.out_finished = true }
+    None => debug_assert(false, "stream 1 present")
+  }
+  plane.duplex_closed_from_app(o1.token)
+  debug_assert(!plane.members.duplex.contains(o1.token), "stream 1 reclaimed")
+  debug_assert(plane.members.duplex.contains(o2.token), "stream 2 unaffected by stream 1 reclaim")
+  debug_assert(plane.forwards.conns.contains(conn), "control conn stays open after single-stream reclaim")
+  // Workspace gone -> peer_duplex_check immediately cuts stream 2 and cancels its token!
+  plane.peer_duplex_check(1000L)
+  debug_assert(!plane.members.duplex.contains(o2.token), "peer_duplex_check cuts stream 2 on missing workspace")
+  debug_assert(host_runtime::cancelled(o2.cancel), "stream 2 CancelToken cancelled immediately")
+  q.done_worker()
+  q.done_worker()
+  q.close()
+}

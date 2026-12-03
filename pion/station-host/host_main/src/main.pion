@@ -200,7 +200,10 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
       let duplex_queue : host_mesh::DuplexQueue[host_mesh::MemberDuplexOpen] = host_mesh::DuplexQueue::new(64, 32)
       let _ = plane.member_duplex(duplex_queue)
       let duplex_connects = connects.clone()
-      spawn(owners, fn() -> Unit { run_member_duplex_dispatcher(w, data, app, move duplex_connects, duplex_queue) })
+      let duplex_devices = devices.clone()
+      let rig_sync_devices = devices.clone()
+      spawn(owners, fn() -> Unit { run_member_duplex_dispatcher(w, data, app, station_id, move duplex_devices, move duplex_connects, duplex_queue) })
+      spawn(owners, fn() -> Unit { run_rig_cloud_sync_watcher(data, move rig_sync_devices, plane, token) })
       let _ = plane.own_ports([tcp_local_port(w,mcp),tcp_local_port(w,api)])
       spawn(owners,fn() -> Unit { host_mesh::run_presence(w,data,ver,host_native::cloud_files(w),move key,plane) })
       scope(w, fn(s : Scope) -> Unit {

@@ -196,35 +196,29 @@ fn handle_command(
       }
     }
     DeviceCommand::RegisterRig(rig_id, workspace, owner, person, mode, held, reply) => {
-      rigs.set(rig_id, RigState::new(rig_id, workspace, owner, person, mode, held))
+      rigs.set(rig_map_key(workspace, rig_id), RigState::new(rig_id, workspace, owner, person, mode, held))
       let _ = reply.send(Ok(()))
     }
-    DeviceCommand::SetRigPersonChain(rig_id, chain_json, reply) => {
-      match rigs.get(rig_id) {
-        None => { let _ = reply.send(Err("unknown rig: " + rig_id)) }
-        Some(rig) => {
-          // P0: Single authoritative monotonic store keyed by `rig.person` (genesis).
-          match store.advance_person_chain(rig.person, rig.owner, chain_json, now_secs) {
-            Err(e) => { let _ = reply.send(Err(e)) }
-            Ok(_) => {
-              rig.rev = rig.rev + 1L
-              let _ = reply.send(Ok(()))
-            }
-          }
-        }
-      }
+    DeviceCommand::SetRigPersonChain(ws_opt, rig_id, chain_json, reply) => {
+      handle_set_rig_person_chain(store, rigs, now_secs, ws_opt, rig_id, chain_json, reply)
     }
-    DeviceCommand::AttachRigDevice(rig_id, spec, reply) => {
-      handle_attach_rig_device(rigs, rig_tunnels, now_secs, rig_id, spec, reply)
+    DeviceCommand::AttachRigDevice(ws_opt, rig_id, spec, reply) => {
+      handle_attach_rig_device(rigs, rig_tunnels, now_secs, ws_opt, rig_id, spec, reply)
     }
-    DeviceCommand::DetachRigDevice(rig_id, device_id, reply) => {
-      handle_detach_rig_device(rigs, rig_tunnels, rig_id, device_id, reply)
+    DeviceCommand::DetachRigDevice(ws_opt, rig_id, device_id, reply) => {
+      handle_detach_rig_device(rigs, rig_tunnels, ws_opt, rig_id, device_id, reply)
     }
-    DeviceCommand::SetRigHeld(rig_id, held, reply) => {
-      handle_set_rig_held(rigs, rig_tunnels, rig_id, held, reply)
+    DeviceCommand::SetRigHeld(ws_opt, rig_id, held, reply) => {
+      handle_set_rig_held(rigs, rig_tunnels, ws_opt, rig_id, held, reply)
     }
-    DeviceCommand::ReloadRigGrants(rig_id, reply) => {
-      handle_reload_rig_grants(w, cfg, store, rigs, rig_tunnels, now_secs, rig_id, reply)
+    DeviceCommand::ReloadRigGrants(ws_opt, rig_id, reply) => {
+      handle_reload_rig_grants(w, cfg, store, rigs, rig_tunnels, now_secs, ws_opt, rig_id, reply)
+    }
+    DeviceCommand::SyncRigsFromCloud(data_dir, reply) => {
+      handle_sync_rigs_from_cloud(w, cfg, store, rigs, rig_tunnels, now_secs, data_dir, reply)
+    }
+    DeviceCommand::ClearRigWorkspace(workspace, reply) => {
+      handle_clear_rig_workspace(rigs, rig_tunnels, workspace, reply)
     }
     DeviceCommand::GetRigs(workspace, reply) => {
       handle_get_rigs(rigs, now_secs, workspace, reply)
@@ -243,6 +237,9 @@ fn handle_command(
     }
     DeviceCommand::RevokeStationUse(request_id, workspace, owner, reply) => {
       handle_revoke_station_use(store, rigs, rig_tunnels, now_secs, request_id, workspace, owner, reply)
+    }
+    DeviceCommand::ProbeRigTunnel(workspace, rig_id, station, session, device_id, reply) => {
+      handle_probe_rig_tunnel(rigs, now_secs, workspace, rig_id, station, session, device_id, reply)
     }
     DeviceCommand::PrepareRigTunnel(workspace, rig_id, station, session, device_id, reply) => {
       handle_prepare_rig_tunnel(store, rigs, now_secs, workspace, rig_id, station, session, device_id, reply)

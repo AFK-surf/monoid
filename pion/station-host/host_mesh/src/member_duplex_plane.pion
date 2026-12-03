@@ -258,9 +258,8 @@ fn Plane::duplex_finish_drain(self : Plane, token : Int64, d : MemberDuplex) -> 
   if d.closed { return }
   d.closed = true
   let _ = self.members.duplex.remove(token)
-  if d.is_peer {
-    let _ = self.issue(mesh_door::direct_conn_close(d.conn, 0, "device tunnel done"))
-  } else {
+  // For `is_peer` (stillfail/http/1 multi-stream), single-stream reclamation MUST NEVER close `d.conn`.
+  if !d.is_peer {
     match self.members.doors.get(d.conn) {
       Some(door) => door.state.finish_request_stream(d.sid)
       None => ()
@@ -287,9 +286,7 @@ fn Plane::duplex_closed_from_app(self : Plane, token : Int64) -> Unit {
   if !d.out_finished {
     let _ = self.issue(mesh_door::direct_istream_reset(d.sid, 0))
   }
-  if d.is_peer {
-    let _ = self.issue(mesh_door::direct_conn_close(d.conn, 0, "device tunnel done"))
-  } else {
+  if !d.is_peer {
     match self.members.doors.get(d.conn) {
       Some(door) => door.state.finish_request_stream(d.sid)
       None => ()
@@ -308,9 +305,7 @@ fn Plane::duplex_cut(self : Plane, token : Int64, d : MemberDuplex) -> Unit {
   let _ = self.members.duplex.remove(token)
   host_runtime::cancel(d.cancel)
   let _ = self.issue(mesh_door::direct_istream_reset(d.sid, 0))
-  if d.is_peer {
-    let _ = self.issue(mesh_door::direct_conn_close(d.conn, 0, "device tunnel cut"))
-  } else {
+  if !d.is_peer {
     match self.members.doors.get(d.conn) {
       Some(door) => door.state.finish_request_stream(d.sid)
       None => ()
@@ -320,5 +315,146 @@ fn Plane::duplex_cut(self : Plane, token : Int64, d : MemberDuplex) -> Unit {
     d.app_released = true
     d.in_box.stop()
     let _ = d.plane_done.send(true)
+  }
+}
+
+// Hands an admitted `stillfail/http/1` `head.device` + `tcp: true` bi-stream to the non-blocking
+// duplex dispatcher without ever blocking `Plane` or closing the parent control connection `s.conn`.
+fn Plane::peer_device_duplex_open(
+  self : Plane,
+  s : Served,
+  ws : String,
+  device : String,
+  client_fin : Bool,
+) -> Unit {
+  let sink = match self.members.duplex_sink {
+    Some(q) => q
+    None => {
+      self.refuse_served(s, 404, "that station has no devices: it may need an update")
+      return
+    }
+  }
+  if !sink.try_reserve() {
+    self.refuse_served(s, 503, "device tunnel dispatcher is busy")
+    return
+  }
+  let opened_box : Result[host_runtime::Mailbox[DuplexIn], String] = host_runtime::Mailbox::new(32)
+  let in_box = match opened_box {
+    Ok(b) => b
+    Err(_) => {
+      sink.cancel_reserve()
+      self.refuse_served(s, 503, "cannot open duplex mailbox")
+      return
+    }
+  }
+  let head_json = station_common::bytes_concat_all(s.frame.head_parts).to_string()
+  let carry = s.frame.body().to_string()
+  let cancel = host_runtime::CancelToken::new()
+  let plane_done : Channel[Bool] = Channel::new(1)
+  let pkey = ws + "\u{0}" + s.peer
+  self.serial -= 1L
+  let token = self.serial
+  let d = MemberDuplex::{
+    conn: s.conn,
+    sid: s.stream,
+    key: pkey,
+    is_peer: true,
+    in_box: in_box,
+    cancel: cancel,
+    plane_done: plane_done,
+    in_inflight: 0,
+    in_reading: false,
+    in_eof: client_fin,
+    out_queue: [],
+    out_queued: 0,
+    out_writing: false,
+    out_finishing: false,
+    out_finished: false,
+    draining: false,
+    drain_bytes: 0,
+    app_released: false,
+    closed: false,
+  }
+  self.members.duplex.set(token, d)
+  let peer_viewer = Viewer::{
+    sub: "",
+    email: "",
+    name: "",
+    role: "peer",
+    workspace: ws,
+    device: s.peer,
+    home: false,
+    lock_base: None,
+    lock_proof: None,
+  }
+  let open_msg = MemberDuplexOpen::{
+    kind: MemberDuplexKind::PeerRig,
+    viewer: peer_viewer,
+    viewer_key: pkey,
+    conn: s.conn,
+    method: "PEER_RIG",
+    path: device,
+    headers: "{}",
+    head_json: head_json,
+    carry: carry,
+    client_fin: client_fin,
+    token: token,
+    cancel: cancel,
+    in_box: in_box,
+    plane_done: plane_done,
+    inbox: self.inbox,
+  }
+  sink.push_reserved(move open_msg)
+  if self.members.duplex.contains(token) && !client_fin {
+    self.duplex_maybe_read(token)
+  }
+}
+
+// Tears down all active `is_peer` duplex streams belonging to a closed `stillfail/http/1` connection.
+fn Plane::peer_duplex_conn_closed(self : Plane, conn : Int64) -> Unit {
+  for token in self.members.duplex.keys() {
+    let d = match self.members.duplex.get(token) { Some(x) => x; None => continue }
+    if d.is_peer && d.conn == conn {
+      self.duplex_cut(token, d)
+    }
+  }
+}
+
+// Re-checks active `stillfail/http/1` peer device tunnels and connections when `cloud.json`, rosters,
+// or workspace memberships change: immediately cuts tunnels for left/removed workspaces or evicted peers.
+fn Plane::peer_duplex_check(self : Plane, secs : Int64) -> Unit {
+  let store = self.client.store
+  for token in self.members.duplex.keys() {
+    let d = match self.members.duplex.get(token) { Some(x) => x; None => continue }
+    if !d.is_peer { continue }
+    let sep = d.key.index_of("\u{0}")
+    let ws = if sep >= 0 { d.key.slice(0, sep) } else { "" }
+    let peer = if sep >= 0 { d.key.slice(sep + 1, d.key.length()) } else { "" }
+    let ws_gone = store.removed() || (store.rig_in(ws).is_none() && store.membership(ws, secs.to_double()).is_none())
+    let peer_gone = store.peers_current && eligible_peer_http(store, ws, peer, secs).is_none()
+    if ws_gone || peer_gone {
+      self.duplex_cut(token, d)
+    }
+  }
+  for conn in self.forwards.conns.keys() {
+    let peer = match self.forwards.conns.get(conn) { Some(p) => p; None => continue }
+    let mut still_member = false
+    if !store.removed() {
+      if !store.peers_current {
+        still_member = true
+      } else {
+        for m in store.memberships(secs.to_double()) {
+          if eligible_peer_http(store, m.workspace, peer, secs).is_some() {
+            still_member = true
+            break
+          }
+        }
+      }
+    }
+    if !still_member {
+      let _ = self.forwards.conns.remove(conn)
+      self.peer_duplex_conn_closed(conn)
+      let _ = self.issue(mesh_door::direct_conn_close(conn, 3, "not in the workspace"))
+    }
   }
 }

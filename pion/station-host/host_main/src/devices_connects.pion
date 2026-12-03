@@ -62,8 +62,13 @@ fn register_devices_connects(
   connects : host_connects::ConnectsHandle,
   _local_admin : Bool,
 ) -> Unit {
-  routes.get("/rigs", host_http::Route::Handle(fn(_req : host_http::Request) -> host_http::Handler {
-    let ws = home_workspace_id(w, data)
+  routes.get("/rigs", host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
+    let raw_q = if req.query.starts_with("?") { req.query.slice(1, req.query.length()) } else { req.query }
+    let mut qws = ""
+    for part in raw_q.split("&") {
+      if part.starts_with("workspace=") { qws = part.slice(10, part.length()) }
+    }
+    let ws = if qws != "" { qws } else { home_workspace_id(w, data) }
     if ws == "" {
       return host_http::Handler::Respond(json_err(403, "workspace not enrolled"))
     }
@@ -143,14 +148,121 @@ test "resolve_session_chat_dir reads cwd ?? workspace from SQLite sessions table
   let _ = rmdir(dir.as_cstr())
 }
 
+fn handle_peer_rig_duplex_open(
+  w : World,
+  station_id : String,
+  devices : host_devices::DevicesService,
+  open : host_mesh::MemberDuplexOpen,
+) -> Unit {
+  if host_runtime::cancelled(open.cancel) {
+    open.release_aborted(w)
+    return
+  }
+  let ws = open.viewer.workspace
+  let peer = open.viewer.device
+  let head = match base_codec::json_parse(open.head_json) {
+    base_codec::JsonParseResult::Ok(j) => j
+    base_codec::JsonParseResult::Err(_) => {
+      open.reply_peer_text(w, 400, "invalid device tunnel head")
+      return
+    }
+  }
+  let dev_id = match base_codec::json_get(head, "device") {
+    Some(base_codec::Json::Str(s)) => s
+    _ => ""
+  }
+  let session = match base_codec::json_get(head, "session") {
+    Some(base_codec::Json::Str(s)) => s
+    _ => ""
+  }
+  let probe = match base_codec::json_get(head, "probe") {
+    Some(base_codec::Json::Bool(b)) => b
+    _ => false
+  }
+  if dev_id == "" {
+    open.reply_peer_text(w, 400, "missing device id")
+    return
+  }
+  if probe {
+    // Probe checks authorization ONLY (`touch = false`, zero dial, zero `last-used` renewal).
+    match devices.probe_rig_tunnel(ws, station_id, peer, session, dev_id) {
+      Ok(_) => open.reply_raw(w, "{\"status\":200}\n")
+      Err(e) => open.reply_peer_text(w, e.status, "that machine refused: " + e.message)
+    }
+    return
+  }
+  let (target_host, target_port, spec_ver) = match devices.prepare_rig_tunnel(ws, station_id, peer, session, dev_id) {
+    Ok(triple) => triple
+    Err(e) => {
+      open.reply_peer_text(w, e.status, "that machine refused: " + e.message)
+      return
+    }
+  }
+  let cfd = host_runtime::subscribe(open.cancel)
+  let target_fd = host_tcp_connect_host(target_host.as_cstr(), target_port, cfd, 10000)
+  let _ = target_host.length()
+  host_runtime::unsubscribe(w, open.cancel, cfd)
+  if target_fd < 0 {
+    if host_runtime::cancelled(open.cancel) {
+      open.release_aborted(w)
+    } else {
+      open.reply_peer_text(w, 502, "the device could not be reached there: connect failed to " + target_host + ":" + target_port.to_string())
+    }
+    return
+  }
+  let (mesh_fd, app_fd) = match host_mesh::open_duplex_socketpair() {
+    Ok(pair) => pair
+    Err(e) => {
+      tcp_close(w, target_fd)
+      open.reply_peer_text(w, 503, e)
+      return
+    }
+  }
+  match devices.attach_rig_tunnel_cancellable(
+    w,
+    ws,
+    station_id,
+    peer,
+    session,
+    dev_id,
+    target_host,
+    target_port,
+    spec_ver,
+    app_fd,
+    target_fd,
+    0,
+    Some(open.cancel),
+  ) {
+    Err(e) => {
+      tcp_close(w, mesh_fd)
+      open.reply_peer_text(w, e.status, "that machine refused: " + e.message)
+      return
+    }
+    Ok(_) => ()
+  }
+  let _ = open.pump_socket(
+    w,
+    mesh_fd,
+    prefix_to_app=open.carry,
+    prefix_to_client="{\"status\":200}\n",
+    close_on_app_eof=false,
+  )
+  host_runtime::cancel(open.cancel)
+}
+
 fn handle_member_duplex_open(
   w : World,
   data : String,
   app : String,
+  station_id : String,
+  devices : host_devices::DevicesService,
   connects : host_connects::ConnectsHandle,
   open : host_mesh::MemberDuplexOpen,
 ) -> Unit {
   match open.kind {
+    host_mesh::MemberDuplexKind::PeerRig => {
+      handle_peer_rig_duplex_open(w, station_id, devices, move open)
+    }
     host_mesh::MemberDuplexKind::Terminal => {
       if host_runtime::cancelled(open.cancel) {
         open.release_aborted(w)
@@ -199,6 +311,8 @@ fn run_member_duplex_dispatcher(
   w : World,
   data : String,
   app : String,
+  station_id : String,
+  devices : host_devices::DevicesService,
   connects : host_connects::ConnectsHandle,
   queue : host_mesh::DuplexQueue[host_mesh::MemberDuplexOpen],
 ) -> Unit {
@@ -208,13 +322,36 @@ fn run_member_duplex_dispatcher(
         None => break
         Some(open) => {
           let c = connects.clone()
+          let d = devices.clone()
           let q = queue
           spawn(s, fn() -> Unit {
-            handle_member_duplex_open(w, data, app, move c, move open)
+            handle_member_duplex_open(w, data, app, station_id, move d, move c, move open)
             q.done_worker()
           })
         }
       }
     }
   })
+}
+
+fn run_rig_cloud_sync_watcher(
+  data : String,
+  devices : host_devices::DevicesService,
+  plane : host_mesh::PlaneInbox,
+  stop : host_runtime::CancelToken,
+) -> Unit {
+  let _ = devices.sync_rigs_from_cloud_json(data)
+  let ch : Channel[host_mesh::PeerReply] = Channel::new(32)
+  if !plane.watch_rosters(host_mesh::Reply::{ queue: ch, token: 0L, wake: 0L }) { return }
+  while !host_runtime::cancelled(stop) {
+    match ch.recv_timeout(250L) {
+      Ok(None) => break
+      Err(_) => ()
+      Ok(Some(_)) => {
+        while ch.try_recv().unwrap_or(None).is_some() {}
+        if host_runtime::cancelled(stop) { break }
+        let _ = devices.sync_rigs_from_cloud_json(data)
+      }
+    }
+  }
 }

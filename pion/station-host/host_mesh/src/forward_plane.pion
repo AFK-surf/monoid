@@ -81,14 +81,17 @@ struct Pump {
   mut failed : String
 }
 
-enum ForwardCall { Listening(Forward,Reply,String); Accepting(Int); Tunneling(Tunnel); Serving(Served); UpRead(Pump); UpWrite(Pump); DownRead(Pump); DownWrite(Pump); Drained(Int64) }
+enum ForwardCall { Listening(Forward,Reply,String); Accepting(Int); AcceptingPeer(Int64); Tunneling(Tunnel); Serving(Served); UpRead(Pump); UpWrite(Pump); DownRead(Pump); DownWrite(Pump); Drained(Int64) }
 
 struct Forwards {
   by_local : Map[Int,Forward]
   calls : Map[Int64,ForwardCall]
+  // Active inbound `stillfail/http/1` control connections (`conn -> peer station id`),
+  // kept alive across multiple concurrent bi-streams until the peer closes or leaves the workspace.
+  conns : Map[Int64,String]
 }
 
-fn Forwards::new() -> Forwards { Forwards::{by_local:Map::new(),calls:Map::new()} }
+fn Forwards::new() -> Forwards { Forwards::{by_local:Map::new(),calls:Map::new(),conns:Map::new()} }
 
 fn shell_op(op : String, fields : Array[(String,base_codec::Json)], bytes : Option[Bytes]) -> mesh_door::ShellEnvelope {
   mesh_door::ShellEnvelope::{op:op,args:base_codec::json_obj(fields),bytes:bytes}
@@ -266,7 +269,9 @@ fn Plane::pumped(self : Plane, call : ForwardCall, d : host_shim::ShellDone) -> 
     p.failed=d.error
     let _=self.issue(mesh_door::direct_istream_reset(p.stream,0))
     let _=self.issue(shell_op("tcp.close",id_arg(p.tcp),None))
-    let _=self.issue(mesh_door::direct_conn_close(p.conn,0,"forward failed"))
+    if !p.served {
+      let _=self.issue(mesh_door::direct_conn_close(p.conn,0,"forward failed"))
+    }
     if p.local!=0 { self.forward_ended(p.local,d.error) }
     return
   }
@@ -295,21 +300,24 @@ fn Plane::pumped(self : Plane, call : ForwardCall, d : host_shim::ShellDone) -> 
 fn Plane::pump_over(self : Plane, p : Pump) -> Unit {
   if !p.up || !p.down { return }
   let _=self.issue(shell_op("tcp.close",id_arg(p.tcp),None))
-  // (closing the connection at once could drop what its stream finished with, not read there yet: the station
-  // that opened it closes it once it read the end)
-  if p.served { self.fwd_issue(Drained(p.conn),shell_op("conn.closed",id_arg(p.conn),None)) } else { let _=self.issue(mesh_door::direct_conn_close(p.conn,0,"forward done")) }
+  // For served multi-stream `stillfail/http/1` connections, single-stream dual-FIN
+  // reclaims only this stream; the control connection stays open for other streams.
+  if !p.served {
+    let _=self.issue(mesh_door::direct_conn_close(p.conn,0,"forward done"))
+  }
   if p.local!=0 { self.forward_ended(p.local,"") }
 }
 
 fn Plane::end_served(self : Plane, s : Served) -> Unit {
   if s.tcp>=0L { let _=self.issue(shell_op("tcp.close",id_arg(s.tcp),None)) }
-  let _=self.issue(mesh_door::direct_conn_close(s.conn,0,"forward done"))
+  if s.stream>=0L { let _=self.issue(mesh_door::direct_istream_reset(s.stream,0)) }
 }
 
-// A connection on `stillfail/http/1` another station opened: its stream, its head read.
-fn Plane::serve_forwarded(self : Plane, conn : Int64, peer : String, now : Int64) -> Unit {
-  let s=Served::{peer:peer,conn:conn,stream:-1L,tcp:-1L,stage:SAccept,deadline:now+TUNNEL_MS,frame:Frame::new(),gone:false}
-  self.fwd_issue(Serving(s),mesh_door::direct_conn_accept_bi(conn))
+// A connection on `stillfail/http/1` another station opened: keep an acceptBi loop so multiple
+// concurrent device/port streams share one control connection (`station/src/mesh/peer-http.ts:475`).
+fn Plane::serve_forwarded(self : Plane, conn : Int64, peer : String, _now : Int64) -> Unit {
+  self.forwards.conns.set(conn,peer)
+  self.fwd_issue(AcceptingPeer(conn),mesh_door::direct_conn_accept_bi(conn))
 }
 
 fn head_line(v : base_codec::Json) -> Bytes { (base_codec::json_stringify(v)+"\n").to_bytes() }
@@ -343,6 +351,19 @@ fn Plane::forward_completed(self : Plane, d : host_shim::ShellDone, now : Int64,
       f.connections+=1
       self.tunnel(f.workspace,f.station,f.port,local,handle,None,now,secs)
       self.fwd_issue(Accepting(local),shell_op("tcp.accept",id_arg(f.listener),None))
+    }
+    AcceptingPeer(conn) => {
+      let peer=match self.forwards.conns.get(conn) { Some(p) => p; None => return true }
+      if d.error!="" || handle<0L {
+        let _=self.forwards.conns.remove(conn)
+        self.peer_duplex_conn_closed(conn)
+        let _=self.issue(mesh_door::direct_conn_close(conn,0,"http served"))
+        return true
+      }
+      // Keep the control-connection accept loop running concurrently with this stream.
+      self.fwd_issue(AcceptingPeer(conn),mesh_door::direct_conn_accept_bi(conn))
+      let s=Served::{peer:peer,conn:conn,stream:handle,tcp:-1L,stage:SRead,deadline:now+TUNNEL_MS,frame:Frame::new(),gone:false}
+      self.fwd_issue(Serving(s),mesh_door::direct_istream_read(handle))
     }
     Tunneling(t) => self.tunnel_step(t,d,handle,now),
     Drained(conn) => { let _=self.issue(mesh_door::direct_conn_close(conn,0,"forward done")) }
@@ -396,11 +417,10 @@ fn Plane::tunnel_step(self : Plane, t : Tunnel, d : host_shim::ShellDone, handle
 fn Plane::served_step(self : Plane, s : Served, d : host_shim::ShellDone, handle : Int64, secs : Int64) -> Unit {
   if s.gone { if handle>=0L { let _=self.issue(shell_op("tcp.close",id_arg(handle),None)) }; return }
   match s.stage {
-    SWait => { self.end_served(s); return }
-    // An answer's end written, the connection left to the asking station to close (closing it here could drop
-    // what was not read yet).
+    SWait => { return }
+    // Single-stream finish: flush outbound FIN and let dual-FIN reclaim only this stream (never close `s.conn`).
     SEnd => { s.stage=SFinish; self.fwd_issue(Serving(s),mesh_door::direct_istream_finish(s.stream)); return }
-    SFinish => { s.stage=SWait; self.fwd_issue(Serving(s),shell_op("conn.closed",id_arg(s.conn),None)); return }
+    SFinish => { return }
     _ => ()
   }
   if d.error!="" && !(s.stage is SOpen) { self.end_served(s); return }
@@ -413,9 +433,21 @@ fn Plane::served_step(self : Plane, s : Served, d : host_shim::ShellDone, handle
       }
       let head=match s.frame.head { Some(h) => h; None => { if s.frame.eof { self.end_served(s) } else { self.fwd_issue(Serving(s),mesh_door::direct_istream_read(s.stream)) }; return } }
       let ws=station_common::json_str_field(head,"workspace").unwrap_or("")
-      let port=station_common::json_int_field(head,"port").unwrap_or(0)
+      let tcp=station_common::json_bool_field(head,"tcp").unwrap_or(false)
+      match station_common::json_str_field(head,"device") {
+        Some(dev) if dev!="" && tcp => {
+          if eligible_peer_http(self.client.store,ws,s.peer,secs).is_none() {
+            self.refuse_served(s,403,"that station is not admitted to this workspace here")
+            return
+          }
+          self.peer_device_duplex_open(s,ws,dev,s.frame.eof)
+          return
+        }
+        _ => ()
+      }
       if eligible(self.client.store,ws,s.peer,secs).is_none() { self.refuse_served(s,403,"that station is not admitted to this workspace here"); return }
-      if !station_common::json_bool_field(head,"tcp").unwrap_or(false) || port<1 || port>65535 { self.refuse_served(s,400,"only forwarded TCP connections are served here"); return }
+      let port=station_common::json_int_field(head,"port").unwrap_or(0)
+      if !tcp || port<1 || port>65535 { self.refuse_served(s,400,"only forwarded TCP connections are served here"); return }
       match self.reserved(port) { Some(why) => { self.refuse_served(s,403,why); return }; None => () }
       if station_common::json_bool_field(head,"probe").unwrap_or(false) {
         s.stage=SEnd
@@ -447,6 +479,19 @@ fn Plane::reserved(self : Plane, port : Int) -> Option[String] {
 fn reserved_port(port : Int, own : Array[Int], forwarded : Bool) -> Option[String] {
   if own.contains(port) { return Some("port "+port.to_string()+" is the station's own there, not a service's") }
   if forwarded { return Some("port "+port.to_string()+" there is a port that station forwards from another (peer_forward), not a service's: reach that one directly") }
+  None
+}
+
+// Admits a peer station on `stillfail/http/1` across BOTH full and rig workspaces
+// (unlike `eligible` in `peer_rpc.pion`, which filters to `full_memberships` only).
+fn eligible_peer_http(store : station_cloud::CloudStore, ws : String, id : String, secs : Int64) -> Option[base_codec::Json] {
+  if !store.reached || !store.peers_current || store.removed() { return None }
+  for m in store.memberships(secs.to_double()) {
+    if m.workspace != ws || waiting_for_lock(store, ws, secs) || (m.locked && store.chain(ws=Some(ws)).is_none()) { continue }
+    for peer in m.peers {
+      if station_common::json_str_field(peer, "id") == Some(id) { return Some(peer) }
+    }
+  }
   None
 }
 

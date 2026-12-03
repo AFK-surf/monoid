@@ -5,6 +5,7 @@ import "crypto"
 import "form"
 import "lock"
 import "base_codec"
+import "rig_proto"
 import "rig_signed_proto"
 
 pub let RIG_TIMEOUT_MIN : Int64 = 60L
@@ -369,4 +370,160 @@ pub fn verify_signed_rig_grant(
   } else {
     Err("the signature does not hold")
   }
+}
+
+fn verify_form_rig_sig(
+  kind : String,
+  body_val : form::Json,
+  sig_val : form::Json,
+  owner_keys : Array[String],
+) -> Result[Unit, String] {
+  let key_id = match form::json_field(Some(sig_val), "key") {
+    Some(form::Json::Str(s)) => s
+    _ => return Err("missing signature key")
+  }
+  let sig_hex = match form::json_field(Some(sig_val), "sig") {
+    Some(form::Json::Str(s)) => s
+    _ => return Err("missing signature hex")
+  }
+  if !str_array_contains(owner_keys, key_id) {
+    return Err("signed by a key that is not on this rig's person's own lock")
+  }
+  let pubkey = match ed25519_pubkey_from_key_id(key_id) {
+    Some(pk) => pk
+    None => return Err("invalid ed25519 key id")
+  }
+  if !is_hex_lower(sig_hex, 128) {
+    return Err("invalid signature hex")
+  }
+  let sig_bytes = match hex_decode(sig_hex) {
+    Some(sb) => sb
+    None => return Err("invalid signature bytes")
+  }
+  let canon = match form::canonical(body_val) {
+    Ok(s) => s
+    Err(e) => return Err("canonical error: " + e)
+  }
+  let digest = crypto::sha256(canon.to_bytes())
+  let prefix = str_to_bytes_with_nul("stillfail-rig-" + kind + "/1")
+  let msg = concat_bytes(prefix, digest)
+  if crypto::ed25519_verify(pubkey, msg, sig_bytes) {
+    Ok(())
+  } else {
+    Err("the signature does not hold")
+  }
+}
+
+fn form_safe_int64(v : Option[form::Json]) -> Option[Int64] {
+  match v {
+    Some(form::Json::Num(n)) => {
+      let i = n.to_int64()
+      if i.to_double() == n && i >= 0L { Some(i) } else { None }
+    }
+    _ => None
+  }
+}
+
+// Cryptographically verifies `Signed<DeviceBody>` matching `client/core-ts/src/rig-form.ts`.
+// Attached devices ALWAYS default to `open: false` (never open without a separate signed SettingsBody).
+pub fn verify_signed_rig_device(
+  signed_val : form::Json,
+  expected_ws : String,
+  expected_rig : String,
+  expected_owner_sub : String,
+  owner_keys : Array[String],
+) -> Result[(rig_proto::RigDeviceSpec, Bool), String] {
+  let body_val = match form::json_field(Some(signed_val), "body") {
+    Some(form::Json::Obj(m)) => form::Json::Obj(m)
+    _ => return Err("not a rig device statement: missing body")
+  }
+  let sig_val = match form::json_field(Some(signed_val), "sig") {
+    Some(form::Json::Obj(m)) => form::Json::Obj(m)
+    _ => return Err("not a rig device statement: missing sig")
+  }
+  if form_safe_int64(form::json_field(Some(body_val), "v")) != Some(1L) {
+    return Err("not a rig device statement: unsupported version")
+  }
+  let sub = match form::json_field(Some(body_val), "sub") { Some(form::Json::Str(s)) => s; _ => return Err("missing sub") }
+  let ws = match form::json_field(Some(body_val), "ws") { Some(form::Json::Str(s)) => s; _ => return Err("missing ws") }
+  let rig = match form::json_field(Some(body_val), "rig") { Some(form::Json::Str(s)) => s; _ => return Err("missing rig") }
+  let removed = match form::json_field(Some(body_val), "removed") { Some(form::Json::Bool(b)) => b; _ => return Err("missing removed") }
+  if form_safe_int64(form::json_field(Some(body_val), "at")).is_none() {
+    return Err("missing at")
+  }
+  if ws != expected_ws || rig != expected_rig {
+    return Err("signed for another rig or workspace")
+  }
+  if sub != expected_owner_sub {
+    return Err("not signed by this rig's person")
+  }
+  let dev_val = match form::json_field(Some(body_val), "device") {
+    Some(form::Json::Obj(m)) => form::Json::Obj(m)
+    _ => return Err("missing device object")
+  }
+  let id = match form::json_field(Some(dev_val), "id") { Some(form::Json::Str(s)) => s; _ => return Err("missing device.id") }
+  let name = match form::json_field(Some(dev_val), "name") { Some(form::Json::Str(s)) => s; _ => return Err("missing device.name") }
+  let kind = match form::json_field(Some(dev_val), "kind") { Some(form::Json::Str(s)) => s; _ => return Err("missing device.kind") }
+  let target = match form::json_field(Some(dev_val), "target") { Some(form::Json::Str(s)) => s; _ => return Err("missing device.target") }
+  if !is_hex_lower(id, 16) || name.trim().length() == 0 || name.length() > 80 {
+    return Err("invalid device id or name")
+  }
+  if kind != "adb" && kind != "tcp" && kind != "serial" && kind != "airplay" && kind != "android_tv" {
+    return Err("invalid device kind: " + kind)
+  }
+  if target.trim().length() == 0 || target.length() > 256 {
+    return Err("invalid device target")
+  }
+  verify_form_rig_sig("device", body_val, sig_val, owner_keys)?
+  Ok((rig_proto::RigDeviceSpec::{ id: id, name: name, kind: kind, target: target, open: false, settings: 0L }, removed))
+}
+
+// Cryptographically verifies `Signed<SettingsBody>` (rig-wide when `expected_device == None`,
+// per-device when `expected_device == Some(dev_id)`).
+pub fn verify_signed_rig_settings(
+  signed_val : form::Json,
+  expected_ws : String,
+  expected_rig : String,
+  expected_owner_sub : String,
+  expected_device : Option[String],
+  owner_keys : Array[String],
+) -> Result[(Bool, Int64), String] {
+  let body_val = match form::json_field(Some(signed_val), "body") {
+    Some(form::Json::Obj(m)) => form::Json::Obj(m)
+    _ => return Err("not a rig settings statement: missing body")
+  }
+  let sig_val = match form::json_field(Some(signed_val), "sig") {
+    Some(form::Json::Obj(m)) => form::Json::Obj(m)
+    _ => return Err("not a rig settings statement: missing sig")
+  }
+  if form_safe_int64(form::json_field(Some(body_val), "v")) != Some(1L) {
+    return Err("not a rig settings statement: unsupported version")
+  }
+  let sub = match form::json_field(Some(body_val), "sub") { Some(form::Json::Str(s)) => s; _ => return Err("missing sub") }
+  let ws = match form::json_field(Some(body_val), "ws") { Some(form::Json::Str(s)) => s; _ => return Err("missing ws") }
+  let rig = match form::json_field(Some(body_val), "rig") { Some(form::Json::Str(s)) => s; _ => return Err("missing rig") }
+  let open = match form::json_field(Some(body_val), "open") { Some(form::Json::Bool(b)) => b; _ => return Err("missing open") }
+  let seq = match form_safe_int64(form::json_field(Some(body_val), "seq")) {
+    Some(n) if n >= 1L => n
+    _ => return Err("invalid settings seq")
+  }
+  if form_safe_int64(form::json_field(Some(body_val), "at")).is_none() {
+    return Err("missing at")
+  }
+  if ws != expected_ws || rig != expected_rig {
+    return Err("signed for another rig or workspace")
+  }
+  if sub != expected_owner_sub {
+    return Err("not signed by this rig's person")
+  }
+  let dev_field : Option[String] = match form::json_field(Some(body_val), "device") {
+    None | Some(form::Json::Null) => None
+    Some(form::Json::Str(s)) => Some(s)
+    _ => return Err("invalid settings device field")
+  }
+  if dev_field != expected_device {
+    return Err("settings device scope mismatch")
+  }
+  verify_form_rig_sig("settings", body_val, sig_val, owner_keys)?
+  Ok((open, seq))
 }
