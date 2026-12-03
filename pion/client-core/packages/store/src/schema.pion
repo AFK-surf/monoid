@@ -312,12 +312,15 @@ pub struct AccountDbHandle {
   pub name : String
   pub found_version : Int
   pub read_only : Bool
+  /// What it keeps of what agents said in Slack (`slack_said.pion`): whether either table is there.
+  pub slack : SlackTables
 }
 
 /// Open an account database (`databases/<name>.db`), running forward migrations when needed.
 /// If the database was written by a newer core (`user_version > VERSION`), opens read-only
 /// and executes zero write statements.
-pub fn open_account_db(sh : shell::Shell, name : String) -> sql::SqlResult[AccountDbHandle] {
+/// `slack_read`: what a transcript item says of Slack (`present`'s `read_item`), to fill `slack_said` where it is made now.
+pub fn open_account_db(sh : shell::Shell, name : String, slack_read : Option[(Int, base_codec::Json) -> SlackRead] = None) -> sql::SqlResult[AccountDbHandle] {
   let db = match sql::Sql::open(sh, name) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(d) => d
@@ -357,10 +360,13 @@ pub fn open_account_db(sh : shell::Shell, name : String) -> sql::SqlResult[Accou
       sql::SqlResult::Ok(_) => ()
     }
   }
+  // (what agents said in Slack, made where missing and filled where made now: `SlackSaidStore.open`)
+  let slack = if writable { open_slack(db, slack_read) } else { SlackTables::{ said: has_slack_said(db), who: has_slack_who(db) } }
   sql::SqlResult::Ok(AccountDbHandle::{
     db: db,
     name: name,
     found_version: found,
     read_only: !writable,
+    slack: slack,
   })
 }

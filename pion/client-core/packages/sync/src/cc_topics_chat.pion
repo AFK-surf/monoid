@@ -217,10 +217,12 @@ pub fn ClientCore::answer_chat_topic(self : ClientCore, id : Int64, topic : prot
     online=online,
     station_name=if online { "" } else { self.station_name_of(final_st, host) },
     notices=Some(self.notice_context(final_st)),
-    reads=self.chat_reads(final_st, host),
+    reads=with_elsewhere(self.chat_reads(final_st, host), self.elsewhere_reads(final_st, chat_ident(topic), host.lang)),
   ) {
     // (its sharing with the viewer's other workspaces, as asked here meanwhile: `views.ts` `xshare.shown`)
-    sql::SqlResult::Ok(j) => {
+    sql::SqlResult::Ok(j0) => {
+      // (what its agents said elsewhere put under the messages they followed, the viewer's close together: `drawn`)
+      let j = present::chat_drawn(j0)
       // (the chats its agent opened, each where it stands: `views.ts` `#opened`)
       let shown = self.with_opened(j, final_st, eff_th, final_sess, host.lang)
       return Some(protocol::CoreEvent::Value(id, self.with_xshare(shown, final_st, host.viewer_email, host.lang), None))
@@ -250,6 +252,7 @@ pub fn chat_agent_reads(overview : base_codec::Json, c : present::PresentClock) 
     },
     agy_text: fn(_ : String) -> Option[String] { None },
     agy_wanted: fn(_ : String, _ : Option[String]) -> Unit { () },
+    elsewhere: views::no_elsewhere,
   }
 }
 
@@ -263,6 +266,7 @@ fn ClientCore::chat_reads(self : ClientCore, station : String, host : TopicHost)
     overview_parts: agents.overview_parts,
     agy_text: fn(path : String) -> Option[String] { self.agy_text_of(station, path) },
     agy_wanted: fn(path : String, key : Option[String]) -> Unit { self.agy_text_wanted(station, path, key) },
+    elsewhere: views::no_elsewhere,
   }
 }
 

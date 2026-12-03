@@ -491,7 +491,8 @@ fn notice_of_msg(m : base_codec::Json) -> base_codec::Json {
 /// still.fail's failures said in the same words one after another, folded into one: the first's `seq` and `ts`, how
 /// many (`count`), the last's `seq` (`lastSeq`, what is acted on and read up to), its time, the last failure's own
 /// words (`detail`) and the last of what may be done of them (`foldNotices`).
-pub fn fold_notices(messages : Array[base_codec::Json]) -> Array[base_codec::Json] {
+/// `after`: the seqs something sent elsewhere follows; a run is not folded across one (`foldNotices`' `after`).
+pub fn fold_notices(messages : Array[base_codec::Json], after : Array[Int64] = []) -> Array[base_codec::Json] {
   let out : Array[base_codec::Json] = []
   let mut i = 0
   while i < messages.length() {
@@ -500,7 +501,7 @@ pub fn fold_notices(messages : Array[base_codec::Json]) -> Array[base_codec::Jso
     if foldable(first) {
       let words = j_str(notice_of_msg(first), "words")
       let profile = j_str(first, "profile")
-      while j < messages.length() && foldable(messages[j]) && j_str(notice_of_msg(messages[j]), "words") == words && j_str(messages[j], "profile") == profile {
+      while j < messages.length() && foldable(messages[j]) && j_str(notice_of_msg(messages[j]), "words") == words && j_str(messages[j], "profile") == profile && !(match nv_int(messages[j - 1], "seq") { Some(q) => after.contains(q); None => after.contains(-1L) }) {
         j += 1
       }
     }

@@ -76,13 +76,22 @@ pub fn transcript_range(db : sql::Sql, st : String, key : String, from : Int, to
 
 /// Items into a transcript by number, in place of those held under the same numbers (those held the same not
 /// written); `cut_after`: nothing past it is kept (`putLog`). Whether anything changed; an error leaves it as it was.
-pub fn transcript_put(db : sql::Sql, st : String, key : String, items : Array[(Int, base_codec::Json)], cut_after : Option[Int]) -> sql::SqlResult[Bool] {
+/// `slack`: given in the same transaction what was written (and the cut), as `putLog` keeps `slack_said` with it.
+pub fn transcript_put(
+  db : sql::Sql,
+  st : String,
+  key : String,
+  items : Array[(Int, base_codec::Json)],
+  cut_after : Option[Int],
+  slack : Option[(sql::Burst, Array[(Int, base_codec::Json)], Option[Int]) -> sql::SqlResult[Bool]] = None,
+) -> sql::SqlResult[Bool] {
   if items.length() == 0 && cut_after.is_none() {
     return sql::SqlResult::Ok(false)
   }
   let b = sql::Burst::new(db)
   let r = b.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Bool] {
     let mut changed = false
+    let written : Array[(Int, base_codec::Json)] = []
     if items.length() > 0 {
       let mut lo = items[0].0
       let mut hi = items[0].0
@@ -117,7 +126,10 @@ pub fn transcript_put(db : sql::Sql, st : String, key : String, items : Array[(I
           base_codec::json_int(it.0),
           base_codec::json_str(json),
         ]) {
-          sql::SqlResult::Ok(_) => changed = true
+          sql::SqlResult::Ok(_) => {
+            changed = true
+            written.push(it)
+          }
           sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
         }
       }
@@ -131,6 +143,14 @@ pub fn transcript_put(db : sql::Sql, st : String, key : String, items : Array[(I
       ]) {
         sql::SqlResult::Ok(n) => if n > 0 { changed = true }
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      }
+      None => ()
+    }
+    match slack {
+      Some(f) =>
+      match f(b, written, cut_after) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(_) => ()
       }
       None => ()
     }

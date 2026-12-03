@@ -998,7 +998,17 @@ pub fn project_chat(
   // `foldNotices`, `drawn`'s `notice.md`).
   let under = blocked_under(messages)
   mark_turn_notices(under, chat_agents_raw, thread, j_bool(notice_ctx.overview, "continueFailed"))
-  let shown_messages = notice_md(fold_notices(under), md_store, thread, now_ms)
+  // What its agents said in Slack and were given from it, each after the message it followed (`#sentElsewhere`); a
+  // run of notices is not folded across one.
+  let own_thread = match thread_rec {
+    Some(tr) => {
+      let tj = parse_json_or_null(tr.json)
+      Some(j_str(tj, "channel") + "/" + j_str(tj, "threadTs"))
+    }
+    None => Some("/")
+  }
+  let elsewhere = elsewhere_timed((reads.elsewhere)(chat_agents_out, chat_agents_raw, own_thread, under, has_more, false), now_ms, utc_offset_min, lang)
+  let shown_messages = notice_md(fold_notices(under, after=elsewhere_after_seqs(elsewhere)), md_store, thread, now_ms)
   let chat_people_out = j_arr(chat_doc, "people")
   let title = match j_opt_str(chat_doc, "title") {
     Some(t) => t
@@ -1023,7 +1033,7 @@ pub fn project_chat(
     ("people", base_codec::json_arr(chat_people_out)),
     ("agents", base_codec::json_arr(chat_agents_out)),
     ("messages", base_codec::json_arr(shown_messages)),
-    ("elsewhere", base_codec::json_arr([])),
+    ("elsewhere", base_codec::json_arr(elsewhere)),
     ("outbox", base_codec::json_arr(outbox_out)),
     ("screens", base_codec::json_arr([])),
     ("asks", base_codec::json_arr(asks)),
@@ -1285,7 +1295,7 @@ pub fn project_chat_by_params(
         ("people", base_codec::json_arr(j_arr(chat_doc, "people"))),
         ("agents", base_codec::json_arr(chat_agents_out)),
         ("messages", base_codec::json_arr([])),
-        ("elsewhere", base_codec::json_arr([])),
+        ("elsewhere", base_codec::json_arr(elsewhere_timed((reads.elsewhere)(chat_agents_out, chat_agents_raw, None, [], false, false), now_ms, utc_offset_min, lang))),
         ("outbox", base_codec::json_arr([])),
         ("screens", base_codec::json_arr([])),
         ("asks", base_codec::json_arr([])),
