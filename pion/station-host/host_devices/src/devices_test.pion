@@ -293,20 +293,31 @@ test "6a. Legacy bare rig_grant_usage migration: unique owner migrates, unowned 
   }
   // Seed legacy bare request_id rows directly via SQLite (simulating pre-scoped DB).
   debug_assert(st0.db.exec("INSERT INTO rig_requests (id, ws, session, rig, owner, status, body) VALUES ('req-owned', 'ws-a', 's1', 'rig-1', 'u1', 'granted', '{}')").is_ok(), "seed rig_requests")
+  debug_assert(st0.db.exec("INSERT INTO rig_requests (id, ws, session, rig, owner, status, body) VALUES ('req-newer', 'ws-a', 's1', 'rig-1', 'u1', 'granted', '{}')").is_ok(), "seed rig_requests newer")
   debug_assert(st0.db.exec("INSERT INTO rig_grant_usage (request_id, last_used_at) VALUES ('req-owned', 5000)").is_ok(), "seed owned bare")
+  debug_assert(st0.db.exec("INSERT INTO rig_grant_usage (request_id, last_used_at) VALUES ('req-newer', 4000)").is_ok(), "seed older bare")
+  debug_assert(st0.save_rig_grant_last_used("ws-a", "req-newer", 7000L).is_ok(), "seed newer scoped")
   debug_assert(st0.db.exec("INSERT INTO rig_grant_usage (request_id, last_used_at) VALUES ('req-unowned', 6000)").is_ok(), "seed unowned bare")
   st0.close()
 
-  // Reopen triggers one-time migration on `init_schema`.
+  // Reopen triggers one-time atomic BEGIN IMMEDIATE migration on `init_schema`.
   let st1 = match DevicesStore::open(db_path, "ws-a") {
     Ok(s) => s
     Err(e) => { debug_assert(false, e); return }
   }
   debug_assert(st1.load_rig_grant_last_used("ws-a", "req-owned") == Ok(Some(5000L)), "ws-a keeps migrated owned usage")
+  debug_assert(st1.load_rig_grant_last_used("ws-a", "req-newer") == Ok(Some(7000L)), "migration preserves newer scoped timestamp")
   debug_assert(st1.load_rig_grant_last_used("ws-b", "req-owned") == Ok(None), "ws-b MUST NOT read ws-a owned usage")
   debug_assert(st1.load_rig_grant_last_used("ws-a", "req-unowned") == Ok(None), "ws-a MUST NOT fall back to unowned bare row")
   debug_assert(st1.load_rig_grant_last_used("ws-b", "req-unowned") == Ok(None), "ws-b MUST NOT fall back to unowned bare row")
+  // Second reopen is an idempotent no-op.
   st1.close()
+  let st2 = match DevicesStore::open(db_path, "ws-a") {
+    Ok(s) => s
+    Err(e) => { debug_assert(false, e); return }
+  }
+  debug_assert(st2.load_rig_grant_last_used("ws-a", "req-owned") == Ok(Some(5000L)), "reopen preserves migrated usage")
+  st2.close()
 }
 
 test "6. adb_revokes 1:1 Node format, 256-cap eviction, read-only revokes_of_owner, and restart persistence" {

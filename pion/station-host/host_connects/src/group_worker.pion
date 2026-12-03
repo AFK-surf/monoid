@@ -197,7 +197,7 @@ fn execute_post_with_refs(
                 Ok(Taken(ev_id, aseq)) => {
                   let ts_s = aseq.to_string()
                   if wlabels.length() > 0 { st.asked.set(stream, GroupAsked::{ ts: ts_s, id: ev_id, options: wlabels }) }
-                  accepted.push((ts_s, words, None))
+                  accepted.push((ts_s, words, card_raw))
                   if first_ts == "" { first_ts = ts_s }
                   continue
                 }
