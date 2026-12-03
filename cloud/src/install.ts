@@ -717,7 +717,7 @@ fi
 swapped=""
 swap_app() {
   mkdir -p "$data"
-  rm -rf "$app.new"
+  rm -rf "$app.old" "$app.new"
   # Stage on $data's filesystem before moving $app aside: when $tmp is on another mount (e.g.
   # tmpfs /tmp vs btrfs /data), mv falls back to a multi-second recursive copy; staging into
   # $app.new first keeps $app live until both same-filesystem renames complete immediately.
@@ -725,26 +725,6 @@ swap_app() {
     rm -rf "$app.new"
     return 1
   fi
-  # If a container upgrade is still awaiting startup verification (\`run/rollback-pending\` + \`$app.old\`),
-  # preserve the last verified release in \`$app.old\` instead of overwriting it with an unverified intermediate build.
-  if [ -n "\${STILLFAIL_CONTAINER:-}" ] && [ -f "$cur/run/rollback-pending" ] && [ -d "$app.old" ]; then
-    rm -rf "$app.failed"
-    if [ -d "$app" ]; then
-      if ! mv "$app" "$app.failed"; then
-        rm -rf "$app.new"
-        return 1
-      fi
-    fi
-    if ! mv "$app.new" "$app"; then
-      [ -d "$app.failed" ] && [ ! -e "$app" ] && mv "$app.failed" "$app"
-      rm -rf "$app.new"
-      return 1
-    fi
-    rm -rf "$app.failed"
-    swapped=yes
-    return 0
-  fi
-  rm -rf "$app.old"
   if [ -d "$app" ]; then
     if ! mv "$app" "$app.old"; then
       rm -rf "$app.new"
@@ -784,7 +764,7 @@ if [ -n "$pid" ] && [ -n "$(said handoff)" ] && [ -n "$(said renew)" ] && same_s
   cur_started=$(said startedAt)
   cur_pid=$(said pid)
   if [ -n "$handed" ]; then
-    rm -rf "$app.old" "$data/app.before-replace" "$cur/run/rollback-pending"
+    rm -rf "$app.old" "$data/app.before-replace"
     prune_node
   elif [ -f "$data/run/handoff-failed" ] && kill -0 "$pid" 2>/dev/null && [ "$cur_started" = "$started" ]; then
     # The new release did not come up or take over, and the station is the launcher it was: the release before goes
@@ -826,7 +806,7 @@ rollback_restart() {
     rb_restored=""
     if mv "$app" "$app.failed"; then
       if mv "$app.old" "$app"; then
-        rm -rf "$app.failed" "$cur/run/rollback-pending"
+        rm -rf "$app.failed"
         rb_restored=yes
       else
         mv "$app.failed" "$app" 2>/dev/null || true
@@ -1037,19 +1017,8 @@ else
     # Also with no one logged in (a server): the user's services start with the machine.
     loginctl enable-linger "$(id -un)" 2>/dev/null || lingering="no"
   elif [ -n "\${STILLFAIL_CONTAINER:-}" ]; then
+    # (the container's entrypoint starts it once install.lock is released; container trial rollback is out of scope here)
     in_container="yes"
-    if [ -n "\${STILLFAIL_CONTAINER_ROLLBACK:-}" ]; then
-      # New container entrypoint holds install.lock across its startup trial and commits or rolls back \`$app.old\`.
-      if [ -d "$app.old" ] && [ ! -f "$cur/run/rollback-pending" ]; then
-        mkdir -p "$cur/run"
-        printf '%s\\n' "\${prev_started:-}" > "$cur/run/rollback-pending"
-      fi
-    else
-      # Older container image without entrypoint-supervised rollback: clean up while still holding install.lock
-      # so neither $app.old nor old Node leaks (avoiding unlocked-window races against an old entrypoint).
-      rm -rf "$app.old" "$data/app.before-replace" "$cur/run/rollback-pending"
-      prune_node
-    fi
   else
     nohup env PATH="$agent_path" STILLFAIL_DATA="$data" "$app/bin/stillfail" start >> "$data/stillfail.log" 2>&1 &
     new_pid=$!
@@ -1062,7 +1031,7 @@ else
     no_service="yes"
   fi
 fi
-if [ -z "$handed" ] && [ -z "\${in_container:-}" ]; then
+if [ -z "$handed" ]; then
   rm -rf "$app.old" "$data/app.before-replace"
   prune_node
 fi

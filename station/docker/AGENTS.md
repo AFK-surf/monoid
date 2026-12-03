@@ -8,13 +8,7 @@
   logins and what they installed there. What goes in through `sudo apt-get` lasts only as long as the container.
 - The installer knows it runs here by `STILLFAIL_CONTAINER` (`cloud/src/install.ts`): it starts nothing, and a restart
   only ends the running station. The entrypoint starts it again once the installer lets go of its lock in the data
-  (run/install.lock). Images carrying `STILLFAIL_CONTAINER_ROLLBACK=1` also hold run/install.lock during startup
-  verification of non-handoff updates (reclaiming stale locks on boot) so no concurrent installer can interleave,
-  cleaning `<data>/app.old` and `<data>/run/rollback-pending` after a fresh `startedAt` receipt, or atomically restoring
-  `<data>/app.old` if the new release is missing, exits prematurely, or times out. On older images without
-  `STILLFAIL_CONTAINER_ROLLBACK`, the installer cleans `<data>/app.old` and old Node before releasing run/install.lock
-  so nothing leaks on disk. The entrypoint also supervises
-  `<data>/rescue/bin/current/stillfail-rescue` in an independent loop that never
+  (run/install.lock). It also supervises `<data>/rescue/bin/current/stillfail-rescue` in an independent loop that never
   waits on run/install.lock and rolls `<data>/rescue/bin/prev/stillfail-rescue` back after two exits within 60 s.
 - `.github/workflows/station-docker.yml` builds it for x64 and arm64, runs `smoke.sh` and, on main, pushes it to
   `ghcr.io/afk-surf/stillfail-station`.

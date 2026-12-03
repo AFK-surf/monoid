@@ -32,8 +32,7 @@ WORKDIR /home/stillfail
 ENV HOME=/home/stillfail \
     LANG=en_US.UTF-8 \
     PATH=/home/stillfail/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
-    STILLFAIL_CONTAINER=1 \
-    STILLFAIL_CONTAINER_ROLLBACK=1
+    STILLFAIL_CONTAINER=1
 VOLUME ["/home/stillfail"]
 
 # (tini passes a stop to the entrypoint, which ends the station as its SIGTERM says, then whatever is left with it)
