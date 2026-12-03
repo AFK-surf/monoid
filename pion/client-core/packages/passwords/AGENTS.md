@@ -20,8 +20,9 @@ sits between a `*_request` and its `*_answer`.
 - `site_match.pion` runs no expression a server gives (Regular expression URIs are skipped, as the TypeScript core skips
   them) and reads every input in linear time. `psl_data.pion` is `pion/station-main/packages/station_browser/src/psl_data.pion`
   (`tldts@7.5.4`'s list) as it is: refresh both together.
-- Letters' case is folded in ASCII alone where the TypeScript core folds every script's (`toLowerCase`): an email with a
-  capital past ASCII derives another master key (its sign-in is refused, never let in), a name or folder so written
-  matches only as written.
+- Letters' case is folded as V8's `toLowerCase` folds it (`js_lower.pion`, its tables `pion/station/packages/jscase`'s
+  as they are, as `pion/station` is not checked out by this workspace's CI): refresh both together.
+- A server's JSON is refused past `JSON_DEPTH_MOST` levels of nesting, looked at in one pass before `base_codec` parses
+  it (its parser recurses).
 - Verify with `pionc test pion/client-core/packages/passwords` (and `--release`) and
   `pionc build --target wasm32 pion/client-core/packages/passwords`.

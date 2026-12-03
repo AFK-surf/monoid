@@ -4,11 +4,7 @@
 // `iv ‖ ct` checked in constant time before anything is decrypted), the user key, an item's own key and the PIN's
 // wrapping of the user key. No IO: a host's native PBKDF2 or Argon2id is handed in where it has one, else this package's
 // own. Every key derived on the way (a PIN's master key, a stretched key, a MAC) is wiped once done with; what the caller
-// hands in or gets back is the caller's to wipe.
-//
-// Where it is not the TypeScript core's: `normalize_email` folds letters' case in ASCII alone (`toLowerCase` folds every
-// script's; this workspace has no V8 case tables), so an email with a capital past ASCII derives another master key and
-// its sign-in is refused by the server, never let in.
+// hands in or gets back is the caller's to wipe. An email is folded as V8 folds it (`js_lower`).
 
 import "base_codec"
 import "crypto"
@@ -48,7 +44,7 @@ pub fn ascii_lower(s : String) -> String {
 
 /// An account's email as Bitwarden salts with it (`normalizeEmail`: trimmed as JavaScript trims, lower case).
 pub fn normalize_email(email : String) -> String {
-  ascii_lower(vault_core::js_trim(email))
+  js_lower(vault_core::js_trim(email))
 }
 
 /// Whether `config` is one Bitwarden's KDF takes (`deriveMasterKey`'s bounds): PBKDF2 of 5,000 to 2,000,000
@@ -87,6 +83,18 @@ pub fn derive_master_key(
 ) -> Result[Bytes, String] {
   let pw = password.to_bytes()
   let salt_text = normalize_email(email).to_bytes()
+  let out = derive_from(pw, salt_text, config, argon2, pbkdf2_native)
+  vault_core::zero_bytes(pw)
+  out
+}
+
+fn derive_from(
+  pw : Bytes,
+  salt_text : Bytes,
+  config : KdfConfig,
+  argon2 : Option[(Bytes, Bytes, Int, Int, Int, Int) -> Option[Bytes]],
+  pbkdf2_native : Option[(Bytes, Bytes, Int, Int) -> Option[Bytes]],
+) -> Result[Bytes, String] {
   match config {
     KdfConfig::Pbkdf2(n) => {
       if !kdf_ok(config) {
@@ -119,7 +127,10 @@ pub fn derive_master_password_hash(master_key : Bytes, password : String) -> Res
   if master_key.length() != 32 {
     return Err("master key must be 32 bytes")
   }
-  match crypto::pbkdf2_hmac_sha256(master_key, password.to_bytes(), 1, 32) {
+  let pw = password.to_bytes()
+  let hashed = crypto::pbkdf2_hmac_sha256(master_key, pw, 1, 32)
+  vault_core::zero_bytes(pw)
+  match hashed {
     Ok(h) => {
       let out = base_codec::base64_encode(h)
       vault_core::zero_bytes(h)
@@ -254,7 +265,10 @@ fn decrypt_raw_key(enc : String, key : SymmetricKey) -> Result[SymmetricKey, Str
 }
 
 fn pin_key(pin : String, salt : Bytes, pbkdf2_native : Option[(Bytes, Bytes, Int, Int) -> Option[Bytes]]) -> Result[SymmetricKey, String] {
-  let master = match pbkdf2_sha256(pin.to_bytes(), salt, PIN_ITERATIONS, pbkdf2_native) {
+  let pin_bytes = pin.to_bytes()
+  let derived = pbkdf2_sha256(pin_bytes, salt, PIN_ITERATIONS, pbkdf2_native)
+  vault_core::zero_bytes(pin_bytes)
+  let master = match derived {
     Ok(m) => m
     Err(e) => return Err(e)
   }
@@ -272,6 +286,9 @@ pub fn wrap_user_key_with_pin(
   iv : Bytes,
   pbkdf2_native : Option[(Bytes, Bytes, Int, Int) -> Option[Bytes]] = None,
 ) -> Result[String, String] {
+  if !key_ok(user_key) {
+    return Err("key must be 32 + 32 bytes")
+  }
   let k = match pin_key(pin, salt, pbkdf2_native) {
     Ok(k) => k
     Err(e) => return Err(e)

@@ -66,6 +66,9 @@ const es = (text, key = userKey) => bwc.encryptEncString(typeof text === "string
     ["alice@example.com", "correct horse", { kdf: 0, kdfIterations: 5000 }],
     ["  Bob.Smith@Example.COM \n", "pässwörd 🔑", { kdf: 0, kdfIterations: 6000 }],
     ["carol@example.com", "", { kdf: 0, kdfIterations: 5000 }],
+    ["Élodie@Example.com", "pw", { kdf: 0, kdfIterations: 5000 }],
+    [" ΣΊΣΥΦΟΣ@ΕΛΛΆΣ.GR ", "pw", { kdf: 0, kdfIterations: 5000 }],
+    ["İSTANBUL@Örnek.com.tr", "pw", { kdf: 0, kdfIterations: 5000 }],
     ["dave@example.com", "argon pw", { kdf: 1, kdfIterations: 2, kdfMemory: 16, kdfParallelism: 1 }],
     ["Eve@Example.com", "argon pw 2", { kdf: 1, kdfIterations: 3, kdfMemory: 16, kdfParallelism: 2 }],
     ["x@example.com", "p", { kdf: 0, kdfIterations: 4999 }],
@@ -177,6 +180,9 @@ const es = (text, key = userKey) => bwc.encryptEncString(typeof text === "string
     "ftp://example.com", "bw.example.com", "https://", "https:///path", "https://h?x=1", "https://h#frag", "https://h/p?q",
     " https://h.example/ ", "https://user@h.example", "https://h.example/a b", "https://bücher.de", "https://localhost.evil.com",
     "http://localhost.evil.com", "http://127.0.0.1.evil.com", "https://h//", "https://h/./x",
+    "http://localhost@evil.example", "http://localhost:80@evil.example", "http://127.0.0.1@evil.example", "http://user:pw@localhost",
+    "http://localhost:8080/bw", "http://[::1]:8080", "http://[::1]", "http://[::1]x", "http://localhost:", "http://localhost:123456",
+    "http://localhost:80a", "http://localhost12", "http://127.0.0.123", "http://127.0.0.1:", "https://localhost@evil.example", "http://LOCALHOST:8080/", "https://BÜCHER.de/BW",
   ]) {
     rows.push([raw, errOf(() => {
       const u = bw.normalizeBitwardenUrls(raw);
@@ -325,11 +331,13 @@ const ciphers = [
   { id: 17, type: 1, name: es("Numeric id"), login: { password: es("x") } },
   { id: "i18", type: 1, name: es("Org zero"), organizationId: 0, login: { password: es("x") } },
   { id: "i19", type: 1, name: es("github.com"), login: { password: es("p19") } },
+  { id: "i20", type: 1, name: es("Ünïcode Bank ΣΟΦΟΣ"), folderId: "f6", login: { username: es("ü"), password: es("p20") } },
+  { id: "i21", type: 1, name: es("İzmir"), folderId: "f6", login: { password: es("p21") } },
   "not an object",
 ];
 const folders = [
   { id: "f1", name: es("Work") }, { id: "f2", name: es(" work ") }, { id: "f3", name: es("Personal") }, { id: "", name: es("NoId") },
-  { id: "f4", name: es("") }, { id: "f5", name: "2.bad|bad|bad" }, 7,
+  { id: "f4", name: es("") }, { id: "f5", name: "2.bad|bad|bad" }, { id: "f6", name: es(" ÉQUIPE Ω ") }, 7,
 ];
 const policies = [
   { type: 16, enabled: false, data: { uriMatchDetection: 3 } },
@@ -361,13 +369,13 @@ let synced;
     { name: "github" }, { name: " GitHub " }, { uri: "https://github.com/x" }, { uri: "github.com" }, { uri: "http://GIST.github.com:443/a?b#c" },
     { name: "git", uri: "github.com" }, { name: "token", kind: "token" }, { name: "a", kind: "login" }, { name: "key", kind: "ssh_key" },
     { name: "" }, {}, { uri: "" }, { uri: "example.com" }, { uri: "api.example.com" }, { uri: "ik.example.com", kind: "login" },
-    { name: "i", kind: "token" }, { uri: "gitlab.com" }, { name: "deploy", kind: "token" }, { name: "github.com", uri: "github.com" },
+    { name: "i", kind: "token" }, { uri: "gitlab.com" }, { name: "deploy", kind: "token" }, { name: "github.com", uri: "github.com" }, { name: "ÜNÏCODE" }, { name: "σοφος" }, { name: "i̇zmir" }, { name: "İZMIR" },
   ]) {
     rows.push([q.name ?? "\u0001", q.uri ?? "\u0001", q.kind ?? "", bw.matchBitwardenItems(synced.items, q).map((i) => i.id).join(",")]);
   }
   table("pp_matches", rows);
   const rows2 = [];
-  for (const f of [undefined, "", "  ", "work", " WORK ", "Personal", "nope"]) {
+  for (const f of [undefined, "", "  ", "work", " WORK ", "Personal", "nope", "équipe ω", "ÉQUIPE Ω"]) {
     rows2.push([f ?? "\u0001", bw.filterItemsByFolder(synced.items, synced.folders, f).map((i) => i.id).join(",")]);
   }
   table("pp_folders", rows2);
@@ -391,6 +399,20 @@ let synced;
     rows2.push([to, errOf(() => `ok ${pc.sealPasswordSecret(to, enc("p"), "ctx", seq(32, 1, 1))}`)]);
   }
   table("pp_seal_refusals", rows2);
+  // A secret made, written as JSON, sealed and opened: what the station takes is what was made.
+  const secrets = [];
+  for (const [kind, name, provider, fields] of [
+    ["login", "GitHub \"main\" ✓", "bitwarden", [["username", "alice"], ["password", "p\\w\n\u0001\u2028end"]]],
+    ["token", "", "typed", [["value", "tok/+=🔑"]]],
+    ["ssh_key", "deploy", "1password", [["private_key", "-----BEGIN-----\r\nabc\u007f"]]],
+  ]) {
+    const secret = { kind, name, provider, fields: Object.fromEntries(fields) };
+    const text = JSON.stringify(secret);
+    const toSeed = seq(32, 13, 5);
+    const sealed = pc.sealPasswordSecret(`x25519:${hex(x25519.getPublicKey(toSeed))}`, enc(text), pc.passwordGrantContext("ws9", name), seq(32, 17, 3));
+    secrets.push([kind, name, provider, fields.map(([k, v]) => `${k}=${v}`).join("\u0000"), text, hex(toSeed), sealed]);
+  }
+  table("pp_secrets", secrets);
   const rows3 = [];
   const grant = { v: 1, ws: "ws1", request: "req-1", provider: "bitwarden", matchedName: "GitHub ✓", mode: "env", hosts: ["api.github.com", "*.github.com"], scope: "once", exp: 1767225900, secret: "AAAA", at: 1767225600 };
   rows3.push(["grant", hex(pc.signedPasswordBytes(grant, pc.PASSWORD_TAG.grant))]);

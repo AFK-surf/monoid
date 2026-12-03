@@ -229,7 +229,7 @@ fn digits_then_end(text : String, at : Int) -> Bool {
 
 /// A host as compared (`normal`): trimmed, lower case, no trailing dot.
 fn normal_host(host : String) -> String {
-  let s = ascii_lower(vault_core::js_trim(host))
+  let s = js_lower(vault_core::js_trim(host))
   let mut end = s.length()
   while end > 0 && s.code_unit_at(end - 1) == 46 {
     end -= 1
@@ -279,11 +279,15 @@ pub fn host_of(uri : String) -> Option[String] {
 /// Whether Base domain matching on `base_domain` is barred for `target_host` (`isBitwardenDomainExcluded`:
 /// `script.google.com` on `google.com`).
 pub fn is_bitwarden_domain_excluded(base_domain : String, target_host : String) -> Bool {
-  ascii_lower(base_domain) == "google.com" && ascii_lower(target_host) == "script.google.com"
+  js_lower(base_domain) == "google.com" && js_lower(target_host) == "script.google.com"
 }
 
 /// Whether `uri` under `match_` (0 or 1) may fill the card's canonical origin `site` (`ruleMayFill`).
 pub fn rule_may_fill(uri : String, match_ : Int, site : String) -> Bool {
+  // (a card fills by Base domain or Host alone: any other detection, Never among them, fills nothing)
+  if match_ != 0 && match_ != 1 {
+    return false
+  }
   let target = match parse_canonical_origin(site) {
     Some(t) => t
     None => return false
@@ -311,9 +315,7 @@ pub fn match_site_uri(site : String, rules : Array[UriRule], fallback : Int = DE
       continue
     }
     let m = r.match_.unwrap_or(fallback)
-    if m != 0 && m != 1 {
-      continue
-    }
+    // (another detection than Base domain or Host fills nothing: `rule_may_fill` refuses it)
     if rule_may_fill(uri, m, site) {
       return Some((uri, m))
     }
@@ -374,7 +376,8 @@ fn psl_tables() -> PslTables {
 /// `host`'s registrable domain, private suffixes included (`alice.github.io`); itself where it has none (an IPv4
 /// address, `localhost`, a public suffix). `host` is canonical (`is_canonical_ascii_host`).
 pub fn domain_of(host : String) -> String {
-  if canonical_ipv4_shape(host) {
+  // (no canonical host is longer: one that is, handed in directly, is its own and read no further)
+  if host.length() > 253 || canonical_ipv4_shape(host) {
     return host
   }
   let labels = split_bytes(host, 46)

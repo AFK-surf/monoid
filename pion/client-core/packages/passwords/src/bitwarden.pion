@@ -5,9 +5,9 @@
 // matched to an agent's `password_use` and filtered to a folder. Every refusal is a `BitwardenError` with the TypeScript
 // core's `CoreError` code and words.
 //
-// Where it is not the TypeScript core's: letters' case is folded in ASCII alone (`toLowerCase` folds every script's), so
-// a name or a folder with capitals past ASCII matches only as written; `String(x)` of a two-step provider that is a
-// number past 2^53 or not whole is written as Pion writes a `Double`.
+// Where it is not the TypeScript core's: `String(x)` of a two-step provider that is a number past 2^53 or not whole is
+// written as Pion writes a `Double`. Every JSON answer is refused past `JSON_DEPTH_MOST` levels before it is parsed (a
+// server's nesting never runs the parser's stack out), where `JSON.parse` would read it.
 
 import "base_codec"
 import "vault_core"
@@ -140,12 +140,9 @@ pub fn normalize_bitwarden_urls(raw : String) -> Result[BitwardenUrls, Bitwarden
     }
   }
   let scheme = lower.slice(0, scheme_len)
-  let host_port = ascii_lower(effective.slice(host_from, host_end))
+  let host_port = js_lower(effective.slice(host_from, host_end))
   let path = strip_trailing_slashes(effective.slice(host_end, n))
-  let is_local = host_port == "localhost" ||
-  host_port.starts_with("localhost:") ||
-  host_port == "127.0.0.1" ||
-  host_port.starts_with("127.0.0.1:")
+  let is_local = loopback_host_port(host_port)
   if scheme != "https" && !is_local {
     return Err(bw_err("invalid_params", "Bitwarden server URL must use https://"))
   }
@@ -165,6 +162,35 @@ pub fn normalize_bitwarden_urls(raw : String) -> Result[BitwardenUrls, Bitwarden
   }
   let base = scheme + "://" + host_port + path
   Ok(BitwardenUrls::{ base: base, identity: base + "/identity", api: base + "/api" })
+}
+
+/// `/^(?:localhost|127\.0\.0\.1|\[::1\])(?::\d{1,5})?$/`: a loopback host alone, a port of up to five digits or none;
+/// never a user before an `@`.
+fn loopback_host_port(hp : String) -> Bool {
+  let host = if hp.starts_with("localhost") {
+    9
+  } else if hp.starts_with("127.0.0.1") {
+    9
+  } else if hp.starts_with("[::1]") {
+    5
+  } else {
+    return false
+  }
+  if host == hp.length() {
+    return true
+  }
+  let port = hp.length() - host - 1
+  hp.code_unit_at(host) == 58 && port >= 1 && port <= 5 && all_ascii_digits(hp.slice(host + 1, hp.length()))
+}
+
+fn all_ascii_digits(s : String) -> Bool {
+  for i in 0..<s.length() {
+    let c = s.code_unit_at(i)
+    if c < 48 || c > 57 {
+      return false
+    }
+  }
+  true
 }
 
 // ── Wire helpers ──
@@ -197,10 +223,46 @@ fn form_body(fields : Array[(String, String)]) -> Bytes {
 
 /// `JSON.parse(fromUtf8(bytes))`, none where it is not JSON.
 fn parse_json(bytes : Bytes) -> Option[base_codec::Json] {
-  match base_codec::json_parse(utf8_text(bytes)) {
+  let text = utf8_text(bytes)
+  if !json_depth_ok(text) {
+    return None
+  }
+  match base_codec::json_parse(text) {
     base_codec::JsonParseResult::Ok(v) => Some(v)
     base_codec::JsonParseResult::Err(_) => None
   }
+}
+
+/// The most levels of `{` / `[` a server's answer may nest (Bitwarden's go a few deep).
+pub let JSON_DEPTH_MOST : Int = 128
+
+/// Whether `text` nests no deeper than `JSON_DEPTH_MOST`, read once (strings and their escapes skipped).
+fn json_depth_ok(text : String) -> Bool {
+  let mut depth = 0
+  let mut in_string = false
+  let mut i = 0
+  let n = text.length()
+  while i < n {
+    let c = text.code_unit_at(i)
+    if in_string {
+      if c == 92 {
+        i += 1
+      } else if c == 34 {
+        in_string = false
+      }
+    } else if c == 34 {
+      in_string = true
+    } else if c == 123 || c == 91 {
+      depth += 1
+      if depth > JSON_DEPTH_MOST {
+        return false
+      }
+    } else if c == 125 || c == 93 {
+      depth -= 1
+    }
+    i += 1
+  }
+  true
 }
 
 fn obj_of(j : Option[base_codec::Json]) -> Option[Array[(String, base_codec::Json)]] {
@@ -480,25 +542,44 @@ fn object_keys(fs : Array[(String, base_codec::Json)]) -> Array[String] {
   let rest : Array[String] = []
   for f in fs {
     match array_index(f.0) {
-      Some(n) => {
-        // (an insertion sort: few keys)
-        idx.push((n, f.0))
-        let mut at = idx.length() - 1
-        while at > 0 && idx[at - 1].0 > n {
-          idx[at] = idx[at - 1]
-          at -= 1
-        }
-        idx[at] = (n, f.0)
-      }
+      Some(n) => idx.push((n, f.0))
       None => rest.push(f.0)
     }
   }
   let out : Array[String] = []
-  for i in idx {
+  for i in sort_indices(idx) {
     out.push(i.1)
   }
   for r in rest {
     out.push(r)
+  }
+  out
+}
+
+/// `xs` ascending by their number (a merge sort; the numbers are distinct keys).
+fn sort_indices(xs : Array[(Int64, String)]) -> Array[(Int64, String)] {
+  if xs.length() <= 1 {
+    return xs
+  }
+  let mid = xs.length() / 2
+  let left : Array[(Int64, String)] = []
+  let right : Array[(Int64, String)] = []
+  for i in 0..<xs.length() {
+    if i < mid { left.push(xs[i]) } else { right.push(xs[i]) }
+  }
+  let l = sort_indices(left)
+  let r = sort_indices(right)
+  let out : Array[(Int64, String)] = []
+  let mut i = 0
+  let mut j = 0
+  while i < l.length() || j < r.length() {
+    if j >= r.length() || (i < l.length() && l[i].0 <= r[j].0) {
+      out.push(l[i])
+      i += 1
+    } else {
+      out.push(r[j])
+      j += 1
+    }
   }
   out
 }
@@ -858,7 +939,7 @@ fn policy_default_match_of(policies : Option[base_codec::Json]) -> Option[Int] {
 
 /// A URI's host as matching reads it (`normalizeHost`): lower case, no scheme, no path, no port.
 fn normalize_host(raw : String) -> String {
-  let s = ascii_lower(vault_core::js_trim(raw))
+  let s = js_lower(vault_core::js_trim(raw))
   let from = if s.starts_with("https://") { 8 } else if s.starts_with("http://") { 7 } else { 0 }
   let mut end = from
   while end < s.length() {
@@ -889,7 +970,7 @@ pub fn match_bitwarden_items(
   uri : Option[String],
   kind : Option[String],
 ) -> Array[BitwardenItem] {
-  let q_name = ascii_lower(vault_core::js_trim(name.unwrap_or("")))
+  let q_name = js_lower(vault_core::js_trim(name.unwrap_or("")))
   let q_host = match nonempty(uri) {
     Some(u) => normalize_host(u)
     None => ""
@@ -910,7 +991,7 @@ pub fn match_bitwarden_items(
       continue
     }
     let mut score = 0
-    let item_name = ascii_lower(item.name)
+    let item_name = js_lower(item.name)
     if q_name != "" {
       if item_name == q_name {
         score += 100
@@ -1014,23 +1095,29 @@ pub fn filter_items_by_folder(
   folders : Array[BitwardenFolder],
   folder_name : Option[String],
 ) -> Array[BitwardenItem] {
-  let target = ascii_lower(vault_core::js_trim(folder_name.unwrap_or("")))
+  let target = js_lower(vault_core::js_trim(folder_name.unwrap_or("")))
   if target == "" {
     return items.copy()
   }
-  let ids : Array[String] = []
+  let ids : Map[String, Bool] = Map::new()
+  let mut any = false
   for f in folders {
-    if ascii_lower(vault_core::js_trim(f.name)) == target {
-      ids.push(f.id)
+    if js_lower(vault_core::js_trim(f.name)) == target {
+      ids.set(f.id, true)
+      any = true
     }
   }
   let out : Array[BitwardenItem] = []
-  if ids.length() == 0 {
+  if !any {
     return out
   }
   for it in items {
     match it.folder_id {
-      Some(fid) => if ids.contains(fid) { out.push(it) }
+      Some(fid) =>
+      match ids.get(fid) {
+        Some(_) => out.push(it)
+        None => ()
+      }
       None => ()
     }
   }

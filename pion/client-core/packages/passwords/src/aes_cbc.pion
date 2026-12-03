@@ -271,6 +271,9 @@ fn aes_sub_word_ct(w : UInt) -> UInt {
   let o1 = (q[1] & 0xFFUL).to_int().to_uint()
   let o2 = (q[2] & 0xFFUL).to_int().to_uint()
   let o3 = (q[3] & 0xFFUL).to_int().to_uint()
+  for i in 0..<8 {
+    q[i] = 0UL
+  }
   o0 | (o1 << 8U) | (o2 << 16U) | (o3 << 24U)
 }
 
@@ -323,6 +326,9 @@ fn aes_pack_round_key(
     out[base + b] = acc
     b = b + 1
   }
+  for i in 0..<4 {
+    cols[i] = 0U
+  }
 }
 
 ///| Expand a 16-byte (AES-128) or 32-byte (AES-256) key into bitsliced round keys.
@@ -354,6 +360,9 @@ fn aes_key_expand(key : Bytes) -> AesKeySchedule {
   while r <= rounds {
     aes_pack_round_key(w[r * 4], w[r * 4 + 1], w[r * 4 + 2], w[r * 4 + 3], rk, r * 8)
     r = r + 1
+  }
+  for k in 0..<total_words {
+    w[k] = 0U
   }
   AesKeySchedule::{ rounds: rounds, rk: rk }
 }
