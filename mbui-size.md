@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [690893ed1](https://github.com/AFK-surf/monoid/commit/690893ed11fefd5014946f39f7b5a8af2d5c85c7) fix(pion/station-host): initialize Plane ways/ways | 0 | 0 | 0 | 31.99 |  | 30.79 | 59.07 | 126.09 | 120.16 |
 | [071f9fb5a](https://github.com/AFK-surf/monoid/commit/071f9fb5af8e6f0f813bc078e5881389429cdfe5) feat(pion-core): driveBrowse, connects, the last U | 0 | 0 | 0 | 31.99 |  | 30.79 | 59.07 | 126.09 | 120.16 |
 | [7e612487f](https://github.com/AFK-surf/monoid/commit/7e612487fabb729507f2e5a561f78145aaa011ab) fix(pion/station): read a lock's .off record in th | 0 | 0 | 0 | 31.99 |  | 30.79 | 59.07 | 126.09 | 120.16 |
 | [3cbfecd80](https://github.com/AFK-surf/monoid/commit/3cbfecd80bd6acab17433823f1269239137e4f5f) fix(ci): exclude Defender and refresh source-keyed | 0 | 0 | 0 | 31.99 |  | 30.79 | 59.07 | 126.03 | 130.25 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [ae2bc0efc](https://github.com/AFK-surf/monoid/commit/ae2bc0efc2fb42754aeb908f83b4ee2a462ade6d) fix(ios): implement P0 memory fixes (Picked.held,  | 0 | 0 | 0 | 31.96 |  | 36.11 | 73.15 | 124.6 | 124.57 |
 | [57c9b5117](https://github.com/AFK-surf/monoid/commit/57c9b5117e0505c29353aece3aa31eb6d16d8180) perf(station): use covering index entries_said in  | 0 | 0 | 0 | 31.96 |  | 36.11 | 73.13 | 110.56 | 126.53 |
 | [5f4b3c2ad](https://github.com/AFK-surf/monoid/commit/5f4b3c2ad9d870c5691bf3601f650073ee1cd82a) feat(pion-ui): pin invar@c111c59ae1 + pion@f8da5c5 | 0 | 0 | 0 | 31.96 |  | 36.11 | 73.13 | 124.65 | 114.97 |
-| [a0f1f04a3](https://github.com/AFK-surf/monoid/commit/a0f1f04a3873f69a42a3ed1c9f55f19ca0e05b29) perf(ui,mbui): eliminate idle UI wakeups on Duo (L | 0 | 0 | 0 | 31.94 |  | 36.11 | 73.13 | 124.65 | 118.88 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [690893ed1](https://github.com/AFK-surf/monoid/commit/690893ed11fefd5014946f39f7b5a8af2d5c85c7) fix(pion/station-host): initialize Plane ways/ways | 0.63 | 0.82 | 3.17 | 4.17 | 7.75 | 2.34 | 6.54 | 59.16 |
 | [071f9fb5a](https://github.com/AFK-surf/monoid/commit/071f9fb5af8e6f0f813bc078e5881389429cdfe5) feat(pion-core): driveBrowse, connects, the last U | 0.63 | 0.82 | 3.17 | 4.17 | 7.75 | 2.34 | 6.54 | 59.02 |
 | [7e612487f](https://github.com/AFK-surf/monoid/commit/7e612487fabb729507f2e5a561f78145aaa011ab) fix(pion/station): read a lock's .off record in th | 0.63 | 0.82 | 3.17 | 4.17 | 7.75 | 2.34 | 6.54 | 58.89 |
 | [3cbfecd80](https://github.com/AFK-surf/monoid/commit/3cbfecd80bd6acab17433823f1269239137e4f5f) fix(ci): exclude Defender and refresh source-keyed | 0.63 | 0.82 | 3.17 | 4.17 | 7.75 | 2.34 | 6.54 | 59.31 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [ae2bc0efc](https://github.com/AFK-surf/monoid/commit/ae2bc0efc2fb42754aeb908f83b4ee2a462ade6d) fix(ios): implement P0 memory fixes (Picked.held,  | 0.62 | 0.82 | 3.16 | 4.16 | 7.73 | 2.34 | 6.53 | 59.15 |
 | [57c9b5117](https://github.com/AFK-surf/monoid/commit/57c9b5117e0505c29353aece3aa31eb6d16d8180) perf(station): use covering index entries_said in  | 0.62 | 0.82 | 3.16 | 4.16 | 7.72 | 2.34 | 6.53 | 59.39 |
 | [5f4b3c2ad](https://github.com/AFK-surf/monoid/commit/5f4b3c2ad9d870c5691bf3601f650073ee1cd82a) feat(pion-ui): pin invar@c111c59ae1 + pion@f8da5c5 | 0.62 | 0.82 | 3.15 | 4.16 | 7.71 | 2.33 | 6.51 | 59.34 |
-| [a0f1f04a3](https://github.com/AFK-surf/monoid/commit/a0f1f04a3873f69a42a3ed1c9f55f19ca0e05b29) perf(ui,mbui): eliminate idle UI wakeups on Duo (L | 0.62 | 0.82 | 3.16 | 4.16 | 7.72 | 2.34 | 6.53 | 59.02 |
