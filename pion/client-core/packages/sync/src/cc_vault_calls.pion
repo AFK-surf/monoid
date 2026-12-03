@@ -66,7 +66,12 @@ fn ClientCore::call_vault(self : ClientCore, id : Int64, call_name : String, par
   }
   // (nothing of the workspace's vaults is read or written while its permissions are confirmed again, as its topics
   // wait (`cc_topics_vault_lock.pion`); locking, which only takes keys away, never waits)
-  if call_name != "vault.lock" && self.membership.has_pending_auth_confirm(ws) {
+  let read_call = call_name == "vault.state" || call_name == "vault.prompts" || call_name == "vault.browseCandidates"
+  if read_call {
+    if !self.vault_ws_shown(ws) {
+      return Some(protocol::CoreEvent::Err(id, ClientCore::pending_confirm_err()))
+    }
+  } else if call_name != "vault.lock" && self.membership.has_pending_auth_confirm(ws) {
     return Some(protocol::CoreEvent::Err(id, ClientCore::pending_confirm_err()))
   }
   let gen = self.vault_answer_gen(t)
@@ -140,8 +145,18 @@ fn ClientCore::vault_run(
       self.vault_lock_all(ws)
       ok(base_codec::json_null())
     }
-    "vault.prompts" => ok(base_codec::json_obj([("asks", base_codec::json_arr(self.vault_asks_rows()))]))
-    "vault.browseCandidates" => ok(vault_browse_json(self.vault_browse(ws)))
+    // (asked for themselves, a record of theirs that cannot be read is their error; what a chat's cards or a page show
+    // of them leaves that workspace out, the others shown)
+    "vault.prompts" =>
+    match self.vault_disk_refusal(None) {
+      Some(e) => Some(protocol::CoreEvent::Err(id, e))
+      None => ok(base_codec::json_obj([("asks", base_codec::json_arr(self.vault_asks_rows()))]))
+    }
+    "vault.browseCandidates" =>
+    match self.vault_disk_refusal(Some(ws)) {
+      Some(e) => Some(protocol::CoreEvent::Err(id, e))
+      None => ok(vault_browse_json(self.vault_browse(ws)))
+    }
     "vault.create" => {
       let scope_said = vp_str(params, "scope")
       match scope_said {
@@ -224,6 +239,21 @@ fn ClientCore::vault_run(
     // (not taken up by this core yet: refused as a call it does not know, never answered as if done)
     _ => Some(protocol::CoreEvent::Err(id, vault_err("unknown_call", call_name)))
   }
+}
+
+/// Why what is kept of the account's workspaces shown cannot be read, the first found (`browse`: the workspace a browse
+/// is asked from left out, as its candidates are the others'); none where all of it reads.
+fn ClientCore::vault_disk_refusal(self : ClientCore, browse : Option[String]) -> Option[protocol::CoreError] {
+  for w in self.membership.known_workspaces() {
+    if browse == Some(w) || !self.vault_ws_shown(w) {
+      continue
+    }
+    match self.vault_held(w) {
+      Err(e) => return Some(e)
+      Ok(_) => ()
+    }
+  }
+  None
 }
 
 fn ClientCore::vault_stale(self : ClientCore) -> protocol::CoreError {

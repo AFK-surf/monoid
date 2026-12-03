@@ -191,7 +191,9 @@ test "vault r3: a workspace not the account's own and one being confirmed again:
   vt_must(core.vault.keys.length() == 1, "kept")
   let other = vt_call(core, 2, "vault.lock", "{\"workspace\":\"01ARZ3NDEKTSV4RRFFQ69G5ZZZ\"}")
   vt_must(vt_code(other) != "" && core.vault.keys.length() == 1, "another's workspace locks nothing: " + base_codec::json_stringify(other))
-  let _ = core.membership.install_pending_auth_confirm(LW_WS, 2L, 2L)
+  let next = core.auth.workspace_auth_gen(LW_WS).to_int64() + 1L
+  let _ = core.membership.install_pending_auth_confirm(LW_WS, next, 2L)
+  let _ = core.auth.bump_workspace(LW_WS)
   let state = vt_call(core, 4, "vault.state", "{" + vt_ws() + "}")
   vt_must(vt_code(state) == "auth_confirm_pending", "the state waits: " + base_codec::json_stringify(state))
   let prompts = vt_call(core, 5, "vault.prompts", "{" + vt_ws() + "}")

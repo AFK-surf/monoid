@@ -297,7 +297,10 @@ fn ClientCore::vault_put_item_k(
               match raw {
                 Some(r) =>
                 if vj_field(r, "ws") == Some(ws) && vj_field(r, "vault") == Some(vid) && vj_field(r, "id") == Some(iid) {
-                  if vault_core::item_record_shape_ok(ws, vid, r) { Some(r) } else { None }
+                  // (of the shape kept and holding the version sent or a later one: an older one held there is no
+                  // taking of this write)
+                  let current = vj_true(r, "deleted") || (vj_num(r, "version") >= vj_num(next, "version") && vj_num(r, "epoch") >= vj_num(next, "epoch"))
+                  if vault_core::item_record_shape_ok(ws, vid, r) && current { Some(r) } else { None }
                 } else {
                   Some(next)
                 }
@@ -306,7 +309,7 @@ fn ClientCore::vault_put_item_k(
             }
             match item {
               Some(it) => {
-                if !keep(it, s) || !self.vault_item_kept(ws, vid, it) {
+                if !keep(it, s) || !self.vault_item_kept(ws, vid, next) {
                   k(Err(self.vault_unwritten()))
                   return
                 }

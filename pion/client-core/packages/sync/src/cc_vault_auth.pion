@@ -57,10 +57,11 @@ fn ClientCore::vault_ws_owned(self : ClientCore, ws : String) -> Bool {
   ws.length() > 0 && self.can_read_workspace(ws) && self.membership.known_workspaces().contains(ws)
 }
 
-/// Whether what is kept of workspace `ws`'s vaults may be read for a page or a call now: the account's to read, its
-/// permissions not being confirmed again (`PendingAuthConfirm`, as its topics wait).
+/// Whether what is kept of workspace `ws`'s vaults may be read for a page or a call now: one of the account's own,
+/// its `workspace:<ws>` key confirmed (as its topics wait, `cc_topics_vault_lock.pion`), so it reads again the moment
+/// that key is confirmed.
 fn ClientCore::vault_ws_shown(self : ClientCore, ws : String) -> Bool {
-  self.can_read_workspace(ws) && !self.membership.has_pending_auth_confirm(ws)
+  self.vault_ws_owned(ws) && self.can_read_confirmed_key(ws, "workspace:" + ws)
 }
 
 /// The vault's generation a call goes by (`vaultGen` of its workspace and vault, else of its workspace).

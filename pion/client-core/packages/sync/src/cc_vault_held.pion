@@ -678,37 +678,39 @@ fn ClientCore::vault_box_key_k(self : ClientCore, reason : String, k : (Result[B
       return
     }
   }
-  host.secure_get(VAULT_BOX_KEY, reason, fn(r : Result[Option[Bytes], String]) -> Unit {
-    match r {
-      // (one the system can no longer open is made anew, never sealed to again, and the person told the way back)
-      Err("key_invalidated") =>
-      host.storage_get(VAULT_BOX_PUB, fn(kept : Result[Option[Bytes], String]) -> Unit {
-        match kept {
-          Err(e) => k(Err(vault_err("vault_refused", e)))
-          Ok(was) => {
-            let dead = match was {
-              Some(b) => Some(bytes_to_str(b))
-              None => None
-            }
-            self.vault_box_made_k(Some(dead), fn(m : Result[String, protocol::CoreError]) -> Unit {
-              match m {
-                Err(e) => k(Err(e))
-                Ok(_) => k(Err(vault_err("key_invalidated", self.vault_word("core-misc.vault.keyRenewed"))))
-              }
-            })
-          }
-        }
-      })
-      Err(e) => k(Err(secure_refused(self.lang, self.cloud_origin, e, "vault_refused")))
-      Ok(Some(b)) =>
-      if b.length() == 32 {
-        k(Ok(b))
-      } else {
-        vault_core::zero_bytes(b)
-        k(Err(vault_err("vault_not_set_up", self.vault_word("core-misc.vault.notSetUp"))))
-      }
-      Ok(None) => k(Err(vault_err("vault_not_set_up", self.vault_word("core-misc.vault.notSetUp"))))
+  // (the public half kept as the private one is asked for, taken before: a key that fails is the key it was then,
+  // never one made since by another that failed alongside it, `#boxKey`'s `kept`)
+  host.storage_get(VAULT_BOX_PUB, fn(kept : Result[Option[Bytes], String]) -> Unit {
+    let dead : Result[Option[String], String] = match kept {
+      Ok(Some(b)) => Ok(Some(bytes_to_str(b)))
+      Ok(None) => Ok(None)
+      Err(e) => Err(e)
     }
+    host.secure_get(VAULT_BOX_KEY, reason, fn(r : Result[Option[Bytes], String]) -> Unit {
+      match r {
+        // (one the system can no longer open is made anew, never sealed to again, and the person told the way back)
+        Err("key_invalidated") =>
+        match dead {
+          Err(e) => k(Err(vault_err("vault_refused", e)))
+          Ok(d) =>
+          self.vault_box_made_k(Some(d), fn(m : Result[String, protocol::CoreError]) -> Unit {
+            match m {
+              Err(e) => k(Err(e))
+              Ok(_) => k(Err(vault_err("key_invalidated", self.vault_word("core-misc.vault.keyRenewed"))))
+            }
+          })
+        }
+        Err(e) => k(Err(secure_refused(self.lang, self.cloud_origin, e, "vault_refused")))
+        Ok(Some(b)) =>
+        if b.length() == 32 {
+          k(Ok(b))
+        } else {
+          vault_core::zero_bytes(b)
+          k(Err(vault_err("vault_not_set_up", self.vault_word("core-misc.vault.notSetUp"))))
+        }
+        Ok(None) => k(Err(vault_err("vault_not_set_up", self.vault_word("core-misc.vault.notSetUp"))))
+      }
+    })
   })
 }
 

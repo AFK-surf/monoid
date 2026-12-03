@@ -38,6 +38,9 @@ struct VtStation {
   mut plain_no_item : Bool
   mut items_no_receipt : Bool
   mut broken_receipt : Bool
+  // (an item's write answered with a later tombstone of it, signed by what this hands back; an older one it holds)
+  tomb : Array[(base_codec::Json) -> base_codec::Json]
+  mut stale_receipt : Bool
 }
 
 fn VtStation::new() -> VtStation {
@@ -56,6 +59,8 @@ fn VtStation::new() -> VtStation {
     plain_no_item: false,
     items_no_receipt: false,
     broken_receipt: false,
+    tomb: [],
+    stale_receipt: false,
   }
 }
 
@@ -174,6 +179,17 @@ fn VtStation::answer(self : VtStation, m : String, p : String, body : base_codec
       }
       if self.items_no_receipt {
         return vt_reply(200, base_codec::json_obj([]))
+      }
+      if self.tomb.length() > 0 {
+        let t = (self.tomb[0])(body)
+        self.items.set(key, t)
+        return vt_reply(200, base_codec::json_obj([("item", t)]))
+      }
+      if self.stale_receipt {
+        match self.items.get(key) {
+          Some(had) => return vt_reply(200, base_codec::json_obj([("item", had)]))
+          None => ()
+        }
       }
       if self.broken_receipt {
         return vt_reply(200, base_codec::json_obj([("item", base_codec::json_obj([("v", base_codec::json_int(1)), ("ws", base_codec::json_str(vj_text(body, "ws"))), ("vault", base_codec::json_str(vj_text(body, "vault"))), ("id", base_codec::json_str(vj_text(body, "id"))), ("version", base_codec::json_int64(vj_num(body, "version"))), ("epoch", base_codec::json_int64(vj_num(body, "epoch")))]))]))
