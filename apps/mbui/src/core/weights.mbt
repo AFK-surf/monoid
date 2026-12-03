@@ -25,23 +25,9 @@ fn field_name(k : String) -> Bool {
 }
 
 ///|
-/// How many bytes `s` is in UTF-8, by its UTF-16 units (a pair of surrogates four).
+/// How many bytes `s` is in UTF-8 (O(1) `s.length()` on Pion; UTF-16 byte count on MoonBit).
 fn utf8_bytes(s : String) -> Int {
-  let mut n = 0
-  for i in 0..<s.length() {
-    let u = s.unsafe_get(i).to_int()
-    n += if u < 0x80 {
-      1
-    } else if u < 0x800 {
-      2
-    } else if u >= 0xD800 && u <= 0xDFFF {
-      // (half of a pair: four bytes the two)
-      2
-    } else {
-      3
-    }
-  }
-  n
+  utf8_byte_len(s)
 }
 
 ///|
@@ -52,7 +38,7 @@ fn weigh(j : Json, path : String, deep : Int, by : Map[String, Int], own? : Bool
     Null => 4
     True => 4
     False => 5
-    Number(_, ..) => j.stringify().length()
+    Number(_, ..) => wire_byte_len(j.stringify())
     String(s) => utf8_bytes(s) + 2
     Array(a) => {
       let mut n = 2

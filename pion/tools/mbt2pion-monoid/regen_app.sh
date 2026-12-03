@@ -453,6 +453,7 @@ fn auth_redirect() -> String { auth_scheme() + "://auth/callback" }
 fn auth_return_to() -> String { "/" }
 fn wire_byte_len(s : String) -> Int { s.length() }
 fn wire_byte_at(s : String, i : Int) -> Int { s.unsafe_get(i).to_int() }
+fn utf8_byte_len(s : String) -> Int { s.length() }
 """,
         ),
     },
