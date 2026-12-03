@@ -27,22 +27,23 @@ pub fn ask_card_node(
 }
 
 ///|
-/// Decorate `node` with the unified iOS 27 Liquid Glass card surface (`card_corner = 26pt` by
-/// default, outside elevation shadow `glass_control_shadow()`, clipped, and a 0.5pt hairline
-/// fallback on `p.card` under `MBUI_GLASS=solid`). Shared by `ask_glass_card_node`,
+/// Decorate `node` with the unified iOS 27 dense Liquid Glass card surface (`liquid_sheet_glass`,
+/// `card_corner = 26pt` by default, outside elevation shadow `glass_control_shadow()`, clipped, and a
+/// 0.5pt hairline fallback on `p.card` under `MBUI_GLASS=solid`). Using the 80% dense reading-surface
+/// glass recipe keeps dark cards grounded near `p.card` so floating sheets above them preserve WCAG AA
+/// contrast without altering the global dark palette. Shared by `ask_glass_card_node`,
 /// `options_card_node` (`!history`), `login_step_card_node` (`glass && !in_sheet`), and `step_card_node`.
 pub fn ask_glass_surface_decorate(
   node : @view.View,
   radius? : Double = card_corner,
 ) -> @view.View {
-  @glass.liquid_panel_surface_decorate(
+  @glass.liquid_sheet_surface_decorate(
     node,
     radius~,
     solid=fn() { theme().p.card },
     shadow=glass_control_shadow,
     solid_edge=fn() { (0.5, rule_color()) },
-    clips=true,
-  )
+  ).clips(Is(true))
 }
 
 ///|

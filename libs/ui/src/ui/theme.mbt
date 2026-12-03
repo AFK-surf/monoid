@@ -384,7 +384,7 @@ pub fn Theme::narrow_dark() -> Theme {
     line: 0xECECED1FL,
     accent: 0xE8734FFFL,
     positive: 0x5CC08AFFL,
-    danger: 0xFFA898FFL,
+    danger: 0xFE9D8CFFL,
     warn_ink: 0xEEAA44FFL,
     hover: 0xECECED14L,
     font: 15.0,
@@ -394,7 +394,7 @@ pub fn Theme::narrow_dark() -> Theme {
     card: 0x26272BFFL,
     accent_text: 0xF6A383FFL,
     accent_bg: 0xF6A38329L,
-    danger_bg: 0xFFA89829L,
+    danger_bg: 0xFE9D8C29L,
     neutral: 0xECECED1BL,
   }
 }
