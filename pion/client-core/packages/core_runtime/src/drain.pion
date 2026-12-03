@@ -120,6 +120,8 @@ fn drain_and_emit(sess : RuntimeSession) -> Option[Int64] {
           refresh_marks = true
         }
         sync::CoreEvent::EntryAdded(st, th, _, _) | sync::CoreEvent::OutboxResolved(st, th, _, _) => {
+          // (a thread caught up on whose latest came, by a page shown or its stream: one less left to bring)
+          sess.core.history_caught_up(st, th, false)
           refresh_chat = true
           refresh_chats = true
           refresh_marks = true

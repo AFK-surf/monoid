@@ -281,7 +281,7 @@ fn ClientCore::history_thread_behind(self : ClientCore, st : String, id : Int) -
 }
 
 /// `#caughtUp`: a thread caught up on that has its latest now (or will not have it while catching up: `gone`).
-fn ClientCore::history_caught_up(self : ClientCore, st : String, id : Int, gone : Bool) -> Unit {
+pub fn ClientCore::history_caught_up(self : ClientCore, st : String, id : Int, gone : Bool) -> Unit {
   let link = match self.history.links.get(st) {
     Some(l) => l
     None => return
@@ -356,7 +356,7 @@ pub fn ClientCore::history_stream_opened(self : ClientCore, st : String) -> Unit
       }
       StationGot::NotAnswered(_) => listed(false)
     }
-  })
+  }, on_drop=fn() -> Unit { listed(false) })
   if !sent {
     listed(false)
   }
@@ -500,13 +500,19 @@ fn ClientCore::history_apply(self : ClientCore, st : String, read : HistoryRead,
         self.history_caught_up(st, id, true)
         return None
       }
-      let came = match self.station_events(st) {
+      // (an answer not put in, malformed or refused by the database, says nothing of how far it goes: not waited on)
+      let put = match self.station_events(st) {
         Some(ev) => match ev.apply_thread_entries(id, body) {
-          sql::SqlResult::Ok(_) => present::hw_arr(body, "entries").length()
-          sql::SqlResult::Err(_) => 0
+          sql::SqlResult::Ok(_) => true
+          sql::SqlResult::Err(_) => false
         }
-        None => 0
+        None => false
       }
+      if !put {
+        self.history_caught_up(st, id, true)
+        return None
+      }
+      let came = present::hw_arr(body, "entries").length()
       match base_codec::json_get(body, "last") {
         Some(base_codec::Json::Num(n, _)) => store::history_raise_last(self.db, st, id, n.to_int())
         _ => ()
@@ -607,6 +613,8 @@ fn ClientCore::history_batch(self : ClientCore, st : String, sweep : Int, attemp
   let bad : Array[Bool] = [false]
   let ended : Array[Bool] = [false]
   let received : Array[Int64] = [0L]
+  // (the read in a task of its own: cut as the batch ends before it, so the station stops sending what is not taken)
+  let reading : Array[Option[effect::Fiber[Unit]]] = [None]
   let take = fn(item : base_codec::Json) -> Unit {
     let at = applied[0]
     if at >= batch.length() || !self.history_stands(st, f) {
@@ -629,6 +637,10 @@ fn ClientCore::history_batch(self : ClientCore, st : String, sweep : Int, attemp
       return
     }
     ended[0] = true
+    match reading[0] {
+      Some(fiber) => if !fiber.is_done() { fiber.interrupt() }
+      None => ()
+    }
     self.status_end(waiting, received[0])
     if !self.history_stands(st, f) {
       done()
@@ -694,83 +706,96 @@ fn ClientCore::history_batch(self : ClientCore, st : String, sweep : Int, attemp
       }
     })
   }
-  (streams.read_k)("POST", "/batch", headers, body, fn(status : Int, hs : Array[(String, String)]) -> Unit {
-    status_box[0] = status
-    for h in hs {
-      if se_ascii_lower(h.0) == "content-type" {
-        let media = se_ascii_lower(media_type_of(h.1))
-        lines_box[0] = media == BATCH_LINES || media == NDJSON
+  let fiber = self.rt.fork_quiet_named("history-batch:" + st, fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+    (streams.read_k)("POST", "/batch", headers, body, fn(status : Int, hs : Array[(String, String)]) -> Unit {
+      status_box[0] = status
+      for h in hs {
+        if se_ascii_lower(h.0) == "content-type" {
+          let media = se_ascii_lower(media_type_of(h.1))
+          lines_box[0] = media == BATCH_LINES || media == NDJSON
+        }
       }
-    }
-  }, fn(piece : Bytes) -> Unit {
-    if ended[0] || bad[0] {
-      return
-    }
-    received[0] = received[0] + piece.length().to_int64()
-    if status_box[0] < 200 || status_box[0] >= 300 || !lines_box[0] {
-      whole.push(piece)
-      return
-    }
-    // (a line at a time as it comes: every line the station makes ends with '\n')
-    carry.push(piece)
-    while true {
-      match carry.line() {
-        Some(line) => {
-          if line.length() == 0 {
-            bad[0] = true
+    }, fn(piece : Bytes) -> Unit {
+      if ended[0] || bad[0] {
+        return
+      }
+      received[0] = received[0] + piece.length().to_int64()
+      if status_box[0] < 200 || status_box[0] >= 300 || !lines_box[0] {
+        whole.push(piece)
+        return
+      }
+      // (a line at a time as it comes: every line the station makes ends with '\n')
+      carry.push(piece)
+      while true {
+        match carry.line() {
+          Some(line) => {
+            if line.length() == 0 {
+              bad[0] = true
+              return
+            }
+            match base_codec::json_parse(line) {
+              base_codec::JsonParseResult::Ok(base_codec::Json::Obj(fs)) => take(base_codec::Json::Obj(fs))
+              _ => bad[0] = true
+            }
+            if ended[0] {
+              return
+            }
+            if bad[0] {
+              // (a line not of the batch, or what it was asked under gone: the rest not read)
+              finish(Err((Some(500), "bad batch")))
+              return
+            }
+          }
+          None => break
+        }
+      }
+    }, fn(ex : effect::Exit[Unit]) -> Unit {
+      if ended[0] {
+        return
+      }
+      match ex {
+        effect::Exit::Succeeded(_) => {
+          let code = status_box[0]
+          if code < 200 || code >= 300 {
+            finish(Err((Some(code), bytes_to_str(whole.take()))))
             return
           }
-          match base_codec::json_parse(line) {
-            base_codec::JsonParseResult::Ok(base_codec::Json::Obj(fs)) => take(base_codec::Json::Obj(fs))
-            _ => bad[0] = true
-          }
-          if bad[0] || ended[0] {
-            return
-          }
-        }
-        None => break
-      }
-    }
-  }, fn(ex : effect::Exit[Unit]) -> Unit {
-    if ended[0] {
-      return
-    }
-    match ex {
-      effect::Exit::Succeeded(_) => {
-        let code = status_box[0]
-        if code < 200 || code >= 300 {
-          finish(Err((Some(code), bytes_to_str(whole.take()))))
-          return
-        }
-        if !lines_box[0] && !bad[0] {
-          // (a station from before streams: all of them in one `{ answers }`)
-          match base_codec::json_parse(bytes_to_str(whole.take())) {
-            base_codec::JsonParseResult::Ok(j) => {
-              let answers = present::hw_arr(j, "answers")
-              if answers.length() != batch.length() {
-                bad[0] = true
-              } else {
-                for a in answers {
-                  take(a)
-                  if bad[0] {
-                    break
+          if !lines_box[0] && !bad[0] {
+            // (a station from before streams: all of them in one `{ answers }`)
+            match base_codec::json_parse(bytes_to_str(whole.take())) {
+              base_codec::JsonParseResult::Ok(j) => {
+                let answers = present::hw_arr(j, "answers")
+                if answers.length() != batch.length() {
+                  bad[0] = true
+                } else {
+                  for a in answers {
+                    take(a)
+                    if bad[0] {
+                      break
+                    }
                   }
                 }
               }
+              _ => bad[0] = true
             }
-            _ => bad[0] = true
+          }
+          if bad[0] || carry.length() > 0 || applied[0] != batch.length() {
+            finish(Err((Some(500), "bad batch")))
+          } else {
+            finish(Ok(()))
           }
         }
-        if bad[0] || carry.length() > 0 || applied[0] != batch.length() {
-          finish(Err((Some(500), "bad batch")))
-        } else {
-          finish(Ok(()))
-        }
+        effect::Exit::Failed(e) => finish(Err((None, effect_error_text(e))))
+        effect::Exit::Interrupted => finish(Err((None, "interrupted")))
       }
-      effect::Exit::Failed(e) => finish(Err((None, effect_error_text(e))))
-      effect::Exit::Interrupted => finish(Err((None, "interrupted")))
-    }
+      fk(effect::Exit::Succeeded(()))
+    })
   })
+  if ended[0] {
+    fiber.interrupt()
+  } else {
+    reading[0] = Some(fiber)
+  }
 }
 
 /// `#historyEach`: a station from before batches: its history a read a task, each its own request, what is caught up
@@ -811,8 +836,19 @@ fn ClientCore::history_one(self : ClientCore, st : String, sweep : Int, read : H
   let f = self.history_fence(st, sweep)
   let key = st + ":history/" + read.path()
   let lane = sy.lane
+  // (counted as the lane would count it from now, as `history_enqueue` counts a batch)
+  let link = self.history_link(st)
+  link.queued += 1
+  let started : Array[Bool] = [false]
+  let begun = fn() -> Unit {
+    if !started[0] {
+      started[0] = true
+      link.queued -= 1
+    }
+  }
   let _ = self.rt.fork_quiet_named(key, fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
     lane.run_k(key, priority, fn(_p : effect::Preempt, tk : (effect::Exit[Unit]) -> Unit) -> Unit {
+      begun()
       if !self.history_stands(st, f) {
         tk(effect::Exit::Succeeded(()))
         return
@@ -823,7 +859,11 @@ fn ClientCore::history_one(self : ClientCore, st : String, sweep : Int, read : H
           match got {
             StationGot::Answered(status, body) =>
             match self.history_apply(st, read, status, body) {
-              Some(after) => self.history_one(st, sweep, after, priority)
+              // (each read once a sweep: a station saying the same again is not asked again)
+              Some(after) => if link.asked.get(after.path()).is_none() {
+                link.asked.set(after.path(), true)
+                self.history_one(st, sweep, after, priority)
+              }
               None => ()
             }
             StationGot::NotAnswered(_) => match read {
@@ -837,7 +877,10 @@ fn ClientCore::history_one(self : ClientCore, st : String, sweep : Int, read : H
       if !sent {
         tk(effect::Exit::Succeeded(()))
       }
-    }, fn(_ex : effect::Exit[Unit]) -> Unit { fk(effect::Exit::Succeeded(())) })
+    }, fn(_ex : effect::Exit[Unit]) -> Unit {
+      begun()
+      fk(effect::Exit::Succeeded(()))
+    })
   })
 }
 

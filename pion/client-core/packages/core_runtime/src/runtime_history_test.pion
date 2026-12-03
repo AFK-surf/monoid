@@ -21,6 +21,8 @@ fn rh_must(cond : Bool, msg : String) -> Unit {
 struct RhStation {
   asked : Array[(String, String, String, (effect::Exit[sync::HttpReply]) -> Unit)]
   answered : Array[Bool]
+  // (what its stream says next, as a test tells it)
+  says : Array[(Bytes) -> Unit]
 }
 
 fn rh_text(b : Bytes) -> String {
@@ -32,7 +34,7 @@ fn rh_text(b : Bytes) -> String {
 }
 
 fn rh_station() -> RhStation {
-  RhStation::{ asked: [], answered: [] }
+  RhStation::{ asked: [], answered: [], says: [] }
 }
 
 fn RhStation::transport(self : RhStation) -> sync::StationTransport {
@@ -47,6 +49,7 @@ fn RhStation::transport(self : RhStation) -> sync::StationTransport {
       self.answered.push(false)
     },
     stream_k: fn(_p : String, _h : Array[(String, String)], c : (Bytes) -> Unit, k : (effect::Exit[Unit]) -> Unit) -> Unit {
+      self.says.push(c)
       c(": open\n\n".to_bytes())
       let d : effect::Deferred[Unit] = effect::Deferred::new()
       d.wait_k(fn(ex : effect::Exit[Unit]) -> Unit { k(ex) })
@@ -124,10 +127,12 @@ struct RhDb {
   sessions_older : Array[String]
   entries : Map[String, Array[Int]]
   mut last : Int
+  // (each thread whose summary's `last` was raised, and to what)
+  raised : Map[Int, Int]
 }
 
 fn rh_db(h : Harness) -> RhDb {
-  let d = RhDb::{ first: [11, 12], older: [21, 22], sessions_first: ["s1"], sessions_older: ["s9"], entries: Map::new(), last: 3 }
+  let d = RhDb::{ first: [11, 12], older: [21, 22], sessions_first: ["s1"], sessions_older: ["s9"], entries: Map::new(), last: 3, raised: Map::new() }
   let held = fn(st : String, th : Int) -> Array[Int] { d.entries.get(st + "\n" + th.to_string()).unwrap_or([]) }
   let ints = fn(xs : Array[Int]) -> Array[base_codec::Json] {
     let rows : Array[base_codec::Json] = []
@@ -153,6 +158,10 @@ fn rh_db(h : Harness) -> RhDb {
         return Some(ints(behind))
       }
       return Some(ints(d.first))
+    }
+    if stmt.starts_with("UPDATE thread SET last = ?") {
+      d.raised.set(sql::col_int(p, 2), sql::col_int(p, 0))
+      return Some([base_codec::Json::Null])
     }
     if stmt == "SELECT last FROM thread WHERE station = ? AND id = ?" {
       return Some([base_codec::json_arr([base_codec::json_int(d.last)])])
@@ -212,7 +221,7 @@ let RH_THREADS : String = "[{\"id\":11,\"last\":3},{\"id\":12,\"last\":3},{\"id\
 let RH_SESSIONS : String = "[{\"key\":\"s1\",\"turns\":0},{\"key\":\"s9\",\"turns\":0}]"
 
 /// A session whose station's stream opened, its lists asked.
-fn rh_session(h : Harness) -> (RuntimeSession, RhStation, RhDb, String) {
+fn rh_session(h : Harness, streams : Option[sync::StationStreams] = None) -> (RuntimeSession, RhStation, RhDb, String) {
   let d = rh_db(h)
   let sess = signed_in_session(h)
   read_me(h, sess)
@@ -221,7 +230,7 @@ fn rh_session(h : Harness) -> (RuntimeSession, RhStation, RhDb, String) {
   sess.core.set_viewer("alice@example.com", sub="u-a", role="owner")
   let station = IT_WS1 + "/" + IT_ST1
   let st = rh_station()
-  sess.core.attach_station_transport(station, st.transport(), workspace=IT_WS1)
+  sess.core.attach_station_transport(station, st.transport(), workspace=IT_WS1, streams=streams)
   let _ = h.rt.run_ready()
   let _ = drain_and_emit(sess)
   let _ = h.rt.run_ready()
@@ -390,4 +399,177 @@ test "runtime: what the history kept let go of, a batch asked before it takes no
   let _ = h.rt.run_ready()
   rh_must(rh_held(d, station, 11).length() == 0, "nothing of the batch asked before")
   rh_must(st.batches().length() == 2, "the new sweep's own batch asked once the old one ended")
+}
+
+/// A station reading `POST /batch` as it comes: each read held, its head and pieces given by the test, and whether the
+/// task reading it was cut.
+struct RhStreams {
+  reads : Array[(String, (Int, Array[(String, String)]) -> Unit, (Bytes) -> Unit, effect::Deferred[Unit])]
+  cut : Array[Bool]
+}
+
+fn rh_streams() -> RhStreams {
+  RhStreams::{ reads: [], cut: [] }
+}
+
+fn RhStreams::streams(self : RhStreams) -> sync::StationStreams {
+  sync::StationStreams::{
+    read_k: fn(_m : String, p : String, _h : Array[(String, String)], _b : Bytes, on_head : (Int, Array[(String, String)]) -> Unit, on_piece : (Bytes) -> Unit, k : (effect::Exit[Unit]) -> Unit) -> Unit {
+      let d : effect::Deferred[Unit] = effect::Deferred::new()
+      let at = self.reads.length()
+      self.reads.push((p, on_head, on_piece, d))
+      self.cut.push(false)
+      d.wait_k(fn(ex : effect::Exit[Unit]) -> Unit {
+        match ex {
+          effect::Exit::Interrupted => self.cut[at] = true
+          _ => ()
+        }
+        k(ex)
+      })
+    },
+    duplex_k: None,
+  }
+}
+
+/// The `nth` read given its head and `lines`, ended where `end` says.
+fn RhStreams::give(self : RhStreams, nth : Int, lines : Array[String], end : Bool) -> Unit {
+  let (_, on_head, on_piece, d) = self.reads[nth]
+  on_head(200, [("content-type", "application/vnd.stillfail.batch-lines+json; charset=utf-8")])
+  if lines.length() > 0 {
+    on_piece((lines.join("\n") + "\n").to_bytes())
+  }
+  if end {
+    let _ = d.succeed(())
+  }
+}
+
+test "runtime: the rest given way to mid-answer cuts its read: the station stops sending, and what did not come is asked again" {
+  let h = Harness::new()
+  let rs = rh_streams()
+  let (sess, st, d, station) = rh_session(h, streams=Some(rs.streams()))
+  rh_lists(h, st)
+  rh_must(rs.reads.length() == 1, "the first layer read as it comes")
+  rs.give(0, [rh_entries_line(11, 3), rh_entries_line(12, 3), rh_detail_line("s1")], true)
+  let _ = h.rt.run_ready()
+  rh_must(rs.reads.length() == 2, "the rest asked as the lane is idle")
+  // half of the rest came, then something is asked of the lane
+  rs.give(1, [rh_entries_line(21, 3)], false)
+  let _ = h.rt.run_ready()
+  rh_must(rh_held(d, station, 21) == [1, 2, 3], "what came put in")
+  let lane = match sess.core.station_sync(station) {
+    Some(sy) => sy.lane
+    None => panic("no lane")
+  }
+  let end = lane.foreground_begin()
+  let _ = h.rt.run_ready()
+  rh_must(rs.cut[1], "its read cut: the station is told to stop")
+  rh_must(!rs.cut[0], "the one that ended was not")
+  end()
+  let _ = h.rt.run_ready()
+  rh_must(rs.reads.length() == 3, "asked again as the lane is idle")
+  let b = st.batches()
+  rh_must(b.length() == 0, "every batch read as it comes")
+  let log = sess.core.history_asked_log()
+  rh_must(log[2] == "batch:/threads/22/entries?limit=50|/sessions/s9?turns=0&jobs=now", "what did not come, alone: " + log.join(" ; "))
+}
+
+test "runtime: a batch line not of it cuts the read at once, and a page not put in raises nothing and is not waited on" {
+  let h = Harness::new()
+  let rs = rh_streams()
+  let (sess, st, d, station) = rh_session(h, streams=Some(rs.streams()))
+  rh_lists(h, st)
+  rh_must(sess.core.history_catching(station) == Some(2), "two behind")
+  // 11's page malformed (an entry of another thread): nothing of it put in, its `last` not raised
+  rs.give(0, ["{\"status\":200,\"body\":{\"last\":9,\"entries\":[{\"thread\":99,\"n\":1}]}}", "not json"], false)
+  let _ = h.rt.run_ready()
+  rh_must(rh_held(d, station, 11).length() == 0 && d.raised.get(11).is_none(), "nothing put in or raised of a page not put in")
+  rh_must(rs.cut[0], "a line not of the batch cuts its read")
+  rh_must(sess.core.history_catching(station).is_none(), "nothing caught up on while its batch waits to be asked again: the lane is idle")
+}
+
+test "runtime: a station's sessions read before its turn ended tells nothing to the lists read since" {
+  let h = Harness::new()
+  let (sess, st, _d, station) = rh_session(h)
+  // the station let go of and its stream opened again while its first sessions read is out
+  sess.core.transcripts.drop_stations([station])
+  sess.core.history.drop_stations([station])
+  sess.core.history_stream_opened(station)
+  let _ = h.rt.run_ready()
+  rh_must(st.count("GET", "/sessions") == 2, "its sessions asked again")
+  // the old read lands first: it says nothing to the new lists
+  st.answer("GET", "/sessions", 200, RH_SESSIONS)
+  let _ = h.rt.run_ready()
+  st.answer("GET", "/threads", 500, "{}")
+  st.answer("GET", "/threads", 500, "{}")
+  let _ = h.rt.run_ready()
+  rh_must(st.batches().length() == 0, "nothing swept before the new sessions read came")
+  st.answer("GET", "/sessions", 200, RH_SESSIONS)
+  let _ = h.rt.run_ready()
+  rh_must(st.batches().length() == 1, "swept once the new sessions came: " + st.batches().length().to_string())
+}
+
+test "runtime: a station from before batches is caught up on as its reads go, and a page said again is not asked again" {
+  let h = Harness::new()
+  let (sess, st, d, station) = rh_session(h)
+  d.last = 10
+  rh_lists(h, st)
+  st.answer("POST", "/batch", 404, "{\"error\":\"no route POST /batch\"}")
+  let _ = h.rt.run_ready()
+  rh_must(sess.core.history_catching(station) == Some(2), "still catching up while its reads are queued: " + sess.core.history_catching(station).unwrap_or(-9).to_string())
+  // the station answers 11 with the same lone entry whatever is asked: asked once more, then no more
+  st.answer("GET", "/threads/11/entries?limit=50", 200, "{\"last\":10,\"entries\":[{\"thread\":11,\"n\":5}]}")
+  let _ = h.rt.run_ready()
+  rh_must(sess.core.history_catching(station) == Some(2), "11 still behind its summary")
+  // (one read at a time in the background: 12's before 11's next)
+  st.answer("GET", "/threads/12/entries?limit=50", 404, "{}")
+  let _ = h.rt.run_ready()
+  rh_must(sess.core.history_catching(station) == Some(1), "12 gone: not waited on")
+  rh_must(st.count("GET", "/threads/11/entries?after=5&limit=50") == 1, "what came after asked")
+  st.answer("GET", "/threads/11/entries?after=5&limit=50", 200, "{\"last\":10,\"entries\":[{\"thread\":11,\"n\":5}]}")
+  let _ = h.rt.run_ready()
+  // (its session's detail, read between, let go so whatever is asked next is asked)
+  st.answer("GET", "/sessions/s1?turns=0&jobs=now", 200, "{\"key\":\"s1\",\"turns\":[],\"threads\":[]}")
+  let _ = h.rt.run_ready()
+  rh_must(st.count("GET", "/threads/11/entries?after=5&limit=50") == 1, "the same read not asked again " + st.count("GET", "/threads/11/entries?after=5&limit=50").to_string() + " " + sess.core.history_asked_log().join(";"))
+}
+
+test "runtime: a thread's latest coming by its page or its stream is one less to catch up on" {
+  let h = Harness::new()
+  let rs = rh_streams()
+  let (sess, st, _d, station) = rh_session(h, streams=Some(rs.streams()))
+  rh_lists(h, st)
+  rh_must(sess.core.history_catching(station) == Some(2), "two behind")
+  let ev = match sess.core.station_events(station) {
+    Some(e) => e
+    None => panic("no events")
+  }
+  let _ = ev.apply_thread_entries(11, rh_json("{\"last\":3,\"entries\":[{\"thread\":11,\"n\":1},{\"thread\":11,\"n\":2},{\"thread\":11,\"n\":3}]}"))
+  let _ = drain_and_emit(sess)
+  rh_must(sess.core.history_catching(station) == Some(1), "one less as its entries came: " + sess.core.history_catching(station).unwrap_or(-9).to_string())
+}
+
+fn rh_json(t : String) -> base_codec::Json {
+  match base_codec::json_parse(t) {
+    base_codec::JsonParseResult::Ok(j) => j
+    _ => panic("bad json")
+  }
+}
+
+test "runtime: a stream that missed what changed has the station's lists and history read again" {
+  let h = Harness::new()
+  let (sess, st, d, station) = rh_session(h)
+  rh_lists(h, st)
+  st.answer_batch(0, [rh_entries_line(11, 3), rh_entries_line(12, 3), rh_detail_line("s1")])
+  let _ = h.rt.run_ready()
+  st.answer_batch(1, [rh_entries_line(21, 3), rh_entries_line(22, 3), rh_detail_line("s9")])
+  let _ = h.rt.run_ready()
+  rh_must(sess.core.history_catching(station).is_none(), "caught up")
+  d.last = 5
+  let say = st.says[st.says.length() - 1]
+  say("event: missed\ndata: {}\n\n".to_bytes())
+  let _ = h.rt.run_ready()
+  rh_must(st.count("GET", "/threads") == 2 && st.count("GET", "/sessions") == 2, "its lists read again")
+  rh_must(sess.core.history_catching(station) == Some(-1), "caught up on again")
+  rh_lists(h, st)
+  rh_must(st.batches().length() == 3, "its history swept again")
 }

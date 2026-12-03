@@ -263,8 +263,13 @@ pub fn ClientCore::ensure_confirmed_station_refresh(
   }
   if resource_key == "chats:" + station {
     let _ = self.rt.fork_quiet_named("confirm-snapshot:" + station, fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
-      sy.fetch_snapshot_k(effect::priority_shown(), fn(_ : effect::Exit[Int]) -> Unit {
+      sy.fetch_snapshot_k(effect::priority_shown(), fn(ex : effect::Exit[Int]) -> Unit {
         clear_flag()
+        // (its chats confirmed: its history, held back while they were confirmed again, swept now)
+        match ex {
+          effect::Exit::Succeeded(_) => self.history_stream_opened(station)
+          _ => ()
+        }
         k(effect::Exit::Succeeded(()))
       })
     })
