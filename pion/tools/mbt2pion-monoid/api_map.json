@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
-  "monoid_source_commit": "f4e9f33d7d08a0be3eac0f1cb641727129f7869c",
-  "invar_target_commit": "c111c59ae1da17e6599a9cd3c0c427ec22234cad",
+  "monoid_source_commit": "fd92f58d671720eb494dbe5028c7ba82718c785f",
+  "invar_target_commit": "34702623d114e74b3114e8e84f0f42dc832ede75",
   "scope": "libs/ui/src/controls (263 production files)",
   "pkg_aliases": {
     "glass": "lg",
@@ -22,9 +22,9 @@
   },
   "denominators": {
     "production_files": 263,
-    "production_loc": 75585,
+    "production_loc": 75695,
     "source_reachable_symbols": 540,
-    "source_reachable_calls": 7622,
+    "source_reachable_calls": 7628,
     "target_signature_exact_matched": 334,
     "target_signature_diff": 154,
     "target_missing_source_sig": 7,
@@ -2457,9 +2457,8 @@
         "param_labels: mbui=[radius?, solid?, merge?, active?, shadow?, solid_edge?, clips?] vs invar=[radius?, solid?, merge?, active~, shadow~, solid_edge~, clips~]"
       ],
       "ordered_map_boundary": false,
-      "call_count": 4,
+      "call_count": 3,
       "sample_locations": [
-        "libs/ui/src/controls/ask_card_node.mbt:40",
         "libs/ui/src/controls/glass.mbt:217",
         "libs/ui/src/controls/offers_node.mbt:337",
         "libs/ui/src/controls/small_panel_node.mbt:13"
@@ -3563,8 +3562,9 @@
         "param_type[5]: mbui=() -> (Double, Double, Int64) vs invar=() -> (Double, Int64)"
       ],
       "ordered_map_boundary": false,
-      "call_count": 1,
+      "call_count": 2,
       "sample_locations": [
+        "libs/ui/src/controls/ask_card_node.mbt:40",
         "libs/ui/src/controls/sheet_node.mbt:1041"
       ]
     },
@@ -5323,7 +5323,7 @@
       "ordered_map_boundary": false,
       "call_count": 4,
       "sample_locations": [
-        "libs/ui/src/controls/button_node.mbt:353",
+        "libs/ui/src/controls/button_node.mbt:358",
         "libs/ui/src/controls/page_node.mbt:285",
         "libs/ui/src/controls/reader_node.mbt:1079",
         "libs/ui/src/controls/reader_node.mbt:1100"
@@ -7612,7 +7612,7 @@
       "ordered_map_boundary": false,
       "call_count": 12,
       "sample_locations": [
-        "libs/ui/src/controls/bar_menu_node.mbt:62",
+        "libs/ui/src/controls/bar_menu_node.mbt:89",
         "libs/ui/src/controls/button_while_node.mbt:63",
         "libs/ui/src/controls/chooser_button_node.mbt:30",
         "libs/ui/src/controls/chooser_node.mbt:83",
@@ -8093,7 +8093,7 @@
       "call_count": 3,
       "sample_locations": [
         "libs/ui/src/controls/action_sheet_node.mbt:122",
-        "libs/ui/src/controls/bar_menu_node.mbt:139",
+        "libs/ui/src/controls/bar_menu_node.mbt:182",
         "libs/ui/src/controls/menu_node.mbt:460"
       ]
     },
@@ -10453,7 +10453,7 @@
       "ordered_map_boundary": false,
       "call_count": 7,
       "sample_locations": [
-        "libs/ui/src/controls/button_node.mbt:353",
+        "libs/ui/src/controls/button_node.mbt:358",
         "libs/ui/src/controls/hover_card_node.mbt:93",
         "libs/ui/src/controls/hover_card_node.mbt:581",
         "libs/ui/src/controls/panel_node.mbt:499",
@@ -10634,7 +10634,7 @@
       "ordered_map_boundary": false,
       "call_count": 8,
       "sample_locations": [
-        "libs/ui/src/controls/button_node.mbt:367",
+        "libs/ui/src/controls/button_node.mbt:372",
         "libs/ui/src/controls/chat_list.mbt:98",
         "libs/ui/src/controls/chat_list.mbt:99",
         "libs/ui/src/controls/check_node.mbt:135",
@@ -11536,11 +11536,11 @@
       "ordered_map_boundary": false,
       "call_count": 5,
       "sample_locations": [
-        "libs/ui/src/controls/button_node.mbt:315",
+        "libs/ui/src/controls/button_node.mbt:262",
         "libs/ui/src/controls/chooser_button_node.mbt:75",
         "libs/ui/src/controls/hold_button_node.mbt:136",
         "libs/ui/src/controls/small_panel_node.mbt:61",
-        "libs/ui/src/controls/way_in_node.mbt:259"
+        "libs/ui/src/controls/way_in_node.mbt:265"
       ]
     },
     {
@@ -12251,9 +12251,8 @@
       "status": "matched",
       "diffs": [],
       "ordered_map_boundary": false,
-      "call_count": 4,
+      "call_count": 3,
       "sample_locations": [
-        "libs/ui/src/controls/glyph.mbt:273",
         "libs/ui/src/controls/glyph.mbt:292",
         "libs/ui/src/controls/marks_node.mbt:60",
         "libs/ui/src/controls/segments_node.mbt:41"
@@ -12319,7 +12318,7 @@
       "ordered_map_boundary": false,
       "call_count": 1,
       "sample_locations": [
-        "libs/ui/src/controls/way_in_node.mbt:312"
+        "libs/ui/src/controls/way_in_node.mbt:318"
       ]
     },
     {
@@ -12886,7 +12885,7 @@
       "call_count": 21,
       "sample_locations": [
         "libs/ui/src/controls/ask_outcome_node.mbt:23",
-        "libs/ui/src/controls/button_node.mbt:367",
+        "libs/ui/src/controls/button_node.mbt:372",
         "libs/ui/src/controls/check_node.mbt:135",
         "libs/ui/src/controls/motion.mbt:30",
         "libs/ui/src/controls/motion.mbt:37"
@@ -12915,8 +12914,8 @@
       "ordered_map_boundary": false,
       "call_count": 2,
       "sample_locations": [
-        "libs/ui/src/controls/bar_menu_node.mbt:194",
-        "libs/ui/src/controls/bar_menu_node.mbt:206"
+        "libs/ui/src/controls/bar_menu_node.mbt:237",
+        "libs/ui/src/controls/bar_menu_node.mbt:249"
       ]
     },
     {
@@ -12944,8 +12943,8 @@
       "ordered_map_boundary": false,
       "call_count": 2,
       "sample_locations": [
-        "libs/ui/src/controls/bar_menu_node.mbt:196",
-        "libs/ui/src/controls/bar_menu_node.mbt:209"
+        "libs/ui/src/controls/bar_menu_node.mbt:239",
+        "libs/ui/src/controls/bar_menu_node.mbt:252"
       ]
     },
     {
@@ -13118,7 +13117,7 @@
       "ordered_map_boundary": false,
       "call_count": 3,
       "sample_locations": [
-        "libs/ui/src/controls/button_node.mbt:256",
+        "libs/ui/src/controls/button_node.mbt:257",
         "libs/ui/src/controls/check_node.mbt:120",
         "libs/ui/src/controls/markdown_node.mbt:1502"
       ]
@@ -22303,7 +22302,7 @@
       "ordered_map_boundary": false,
       "call_count": 2,
       "sample_locations": [
-        "libs/ui/src/controls/button_node.mbt:281",
+        "libs/ui/src/controls/button_node.mbt:288",
         "libs/ui/src/controls/chooser_button_node.mbt:69"
       ]
     },
@@ -22640,7 +22639,7 @@
       "ordered_map_boundary": false,
       "call_count": 53,
       "sample_locations": [
-        "libs/ui/src/controls/ask_card_node.mbt:68",
+        "libs/ui/src/controls/ask_card_node.mbt:80",
         "libs/ui/src/controls/change_node.mbt:154",
         "libs/ui/src/controls/chat_notice_pill_node.mbt:239",
         "libs/ui/src/controls/code_display_node.mbt:54",
@@ -23190,7 +23189,7 @@
       "ordered_map_boundary": false,
       "call_count": 21,
       "sample_locations": [
-        "libs/ui/src/controls/ask_card_node.mbt:70",
+        "libs/ui/src/controls/ask_card_node.mbt:82",
         "libs/ui/src/controls/ask_line_node.mbt:132",
         "libs/ui/src/controls/ask_outcome_node.mbt:53",
         "libs/ui/src/controls/ask_outcome_node.mbt:99",
@@ -23268,7 +23267,7 @@
       "ordered_map_boundary": false,
       "call_count": 36,
       "sample_locations": [
-        "libs/ui/src/controls/ask_card_node.mbt:69",
+        "libs/ui/src/controls/ask_card_node.mbt:81",
         "libs/ui/src/controls/ask_line_node.mbt:89",
         "libs/ui/src/controls/ask_line_node.mbt:131",
         "libs/ui/src/controls/ask_outcome_node.mbt:52",
@@ -25341,7 +25340,7 @@
       "ordered_map_boundary": false,
       "call_count": 36,
       "sample_locations": [
-        "libs/ui/src/controls/button_node.mbt:326",
+        "libs/ui/src/controls/button_node.mbt:331",
         "libs/ui/src/controls/markdown_node.mbt:1958",
         "libs/ui/src/controls/menu_drag_node.mbt:10",
         "libs/ui/src/controls/offers_node.mbt:23",
@@ -25373,7 +25372,7 @@
       "ordered_map_boundary": false,
       "call_count": 36,
       "sample_locations": [
-        "libs/ui/src/controls/button_node.mbt:326",
+        "libs/ui/src/controls/button_node.mbt:331",
         "libs/ui/src/controls/markdown_node.mbt:1958",
         "libs/ui/src/controls/menu_drag_node.mbt:10",
         "libs/ui/src/controls/offers_node.mbt:23",
@@ -25626,8 +25625,8 @@
       "ordered_map_boundary": false,
       "call_count": 2,
       "sample_locations": [
-        "libs/ui/src/controls/button_node.mbt:248",
-        "libs/ui/src/controls/button_node.mbt:344"
+        "libs/ui/src/controls/button_node.mbt:249",
+        "libs/ui/src/controls/button_node.mbt:349"
       ]
     },
     {
@@ -25653,9 +25652,9 @@
       "ordered_map_boundary": false,
       "call_count": 12,
       "sample_locations": [
-        "libs/ui/src/controls/button_node.mbt:267",
-        "libs/ui/src/controls/button_node.mbt:290",
-        "libs/ui/src/controls/button_node.mbt:296",
+        "libs/ui/src/controls/button_node.mbt:274",
+        "libs/ui/src/controls/button_node.mbt:297",
+        "libs/ui/src/controls/button_node.mbt:303",
         "libs/ui/src/controls/float_button_node.mbt:64",
         "libs/ui/src/controls/float_button_node.mbt:219"
       ]
@@ -27285,7 +27284,7 @@
         "struct_fields: mbui=[tree:Tree, at:Int32, gen:Int32] vs invar=[tree:Tree, at:Int, gen:Int]"
       ],
       "ordered_map_boundary": false,
-      "call_count": 1750,
+      "call_count": 1755,
       "sample_locations": [
         "libs/ui/src/controls/about_mark_node.mbt:10",
         "libs/ui/src/controls/about_mark_node.mbt:15",
@@ -27336,13 +27335,13 @@
         "struct_fields: mbui=[size:Double, weight:Int32, line:Double, wrap:Bool, tracking:Spacing, balance:Bool, max_lines:Int32] vs invar=[size:Double, weight:Int, line:Double, wrap:Bool, tracking:Spacing, balance:Bool, max_lines:Int, tabular:Option[Bool], diagonal_fractions:Bool]"
       ],
       "ordered_map_boundary": false,
-      "call_count": 22,
+      "call_count": 23,
       "sample_locations": [
+        "libs/ui/src/controls/bar_place_node.mbt:8",
         "libs/ui/src/controls/code_display_node.mbt:73",
         "libs/ui/src/controls/hold_button_node.mbt:107",
         "libs/ui/src/controls/markdown_node.mbt:1089",
-        "libs/ui/src/controls/markdown_node.mbt:1572",
-        "libs/ui/src/controls/markdown_node.mbt:1818"
+        "libs/ui/src/controls/markdown_node.mbt:1572"
       ]
     },
     {
@@ -27615,13 +27614,13 @@
       "status": "matched",
       "diffs": [],
       "ordered_map_boundary": false,
-      "call_count": 50,
+      "call_count": 51,
       "sample_locations": [
         "libs/ui/src/controls/action_sheet_node.mbt:149",
         "libs/ui/src/controls/action_sheet_node.mbt:166",
         "libs/ui/src/controls/action_sheet_node.mbt:237",
-        "libs/ui/src/controls/bar_menu_node.mbt:176",
-        "libs/ui/src/controls/button_node.mbt:308"
+        "libs/ui/src/controls/bar_menu_node.mbt:219",
+        "libs/ui/src/controls/bar_place_node.mbt:13"
       ]
     },
     {
@@ -27802,7 +27801,7 @@
         "libs/ui/src/controls/ask_node.mbt:62",
         "libs/ui/src/controls/avatar_stack_node.mbt:104",
         "libs/ui/src/controls/avatar_stack_node.mbt:107",
-        "libs/ui/src/controls/bar_place_node.mbt:25",
+        "libs/ui/src/controls/bar_place_node.mbt:54",
         "libs/ui/src/controls/confirm_node.mbt:260"
       ]
     },
@@ -27942,9 +27941,9 @@
       "ordered_map_boundary": false,
       "call_count": 3,
       "sample_locations": [
-        "libs/ui/src/controls/options_card_node.mbt:135",
-        "libs/ui/src/controls/options_card_node.mbt:162",
-        "libs/ui/src/controls/options_card_node.mbt:173"
+        "libs/ui/src/controls/options_card_node.mbt:128",
+        "libs/ui/src/controls/options_card_node.mbt:155",
+        "libs/ui/src/controls/options_card_node.mbt:166"
       ]
     },
     {

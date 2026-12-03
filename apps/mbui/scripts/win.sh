@@ -61,8 +61,20 @@ if [ -z "${MBUI_IN_WIN_SH:-}" ] && [ "$APP" = stillfail ]; then
   export engine shell ghostty_vt hermesc
 fi
 core() { HERMESC=$(cygpath -m "$hermesc/hermesc.exe") bash "$AD/core.sh" hermes; }
-# the app as mbui's win.sh built it, for this machine (its directory)
-built_dir() { echo "$MBUI_DIR/$WIN_OUT/app/$(cd "$MBUI_DIR/$WIN_OUT/app" && pkg_build $APP native ${MODE:-release})"; }
+# the app as mbui's win.sh built it, for this machine (its directory); STILLFAIL_UI=pion's, below, where it links it
+built_dir() {
+  if [ "${STILLFAIL_UI:-mbui}" = pion ]; then
+    if [ "$ARCH" = x64 ]; then echo "$A/out/pion-ui/windows"; else echo "$A/out/pion-ui/windows-$ARCH"; fi
+    return 0
+  fi
+  echo "$MBUI_DIR/$WIN_OUT/app/$(cd "$MBUI_DIR/$WIN_OUT/app" && pkg_build $APP native ${MODE:-release})"
+}
+# the libraries put beside the app: the engine and the shell, and libghostty-vt where the app links it (mbui's
+# src/stillfail/terminal_ghostty.c; the pure-Pion UI has no terminal of its own over it)
+app_dlls() {
+  echo stillfail_engine.dll stillfail_shell.dll
+  [ "${STILLFAIL_UI:-mbui}" = pion ] || echo ghostty-vt.dll
+}
 # variant: what MBUI_VARIANT builds the app as (from apps/mbui/mbui.json): its id, its name, its program's name where
 # it is put (the desktop app's own program's in its place; preview uses stillfail.exe on Windows), the folder it is put
 # in (%LOCALAPPDATA%\Programs\<dir>: the desktop app's installer's, its package name), its company, and its own
@@ -171,7 +183,7 @@ RC
   local res=$r/app.linked.res
   . "$MBUI_DIR/scripts/env.sh"
   # (a build before this one's: none, nothing linked yet)
-  if [ -f "$MBUI_DIR/$WIN_OUT/app/moon.work" ]; then
+  if [ "${STILLFAIL_UI:-mbui}" != pion ] && [ -f "$MBUI_DIR/$WIN_OUT/app/moon.work" ]; then
     local built; built=$(built_dir)
     if ! cmp -s "$r/app.res" "$built/app.res"; then
       rm -f "$built/stillfail.exe"
@@ -187,7 +199,8 @@ put() {
   . "$MBUI_DIR/scripts/env.sh"
   # (mbui's win.sh builds this module in its copy, out/win/app beside mbui's own; ARM64's out/win-arm64/app)
   dir=$(built_dir)
-  cp "$engine/stillfail_engine.dll" "$shell/stillfail_shell.dll" "$ghostty_vt/bin/ghostty-vt.dll" "$dir/" || return 1
+  cp "$engine/stillfail_engine.dll" "$shell/stillfail_shell.dll" "$dir/" || return 1
+  [ "${STILLFAIL_UI:-mbui}" = pion ] || cp "$ghostty_vt/bin/ghostty-vt.dll" "$dir/" || return 1
   [ "${1:-}" != core ] || cp "$A/out/core/core.hbc" "$dir/" || return 1
   ls -la "$dir"
 }
@@ -321,11 +334,13 @@ setup() {
   setup_bare || return 1
   # (ARM64's installer: its own program, packed by x64's, which runs here)
   [ "$ARCH" = x64 ] || { bare=$A/out/setup-bare-$ARCH/setup-bare.exe; stub=(--stub "$(cygpath -w "$bare")"); }
-  check_crt "$bare" "$built/stillfail.exe" "$built/stillfail_engine.dll" "$built/stillfail_shell.dll" "$built/ghostty-vt.dll" || return 1
-  check_machine "$bare" "$built/stillfail.exe" "$built/stillfail_engine.dll" "$built/stillfail_shell.dll" "$built/ghostty-vt.dll" || return 1
+  local dlls=() d
+  for d in $(app_dlls); do dlls+=("$built/$d"); done
+  check_crt "$bare" "$built/stillfail.exe" "${dlls[@]}" || return 1
+  check_machine "$bare" "$built/stillfail.exe" "${dlls[@]}" || return 1
   cp "$bare" "$out/setup-bare.exe"
   cp "$built/stillfail.exe" "$out/files/$exe.exe"
-  cp "$built/stillfail_engine.dll" "$built/stillfail_shell.dll" "$built/ghostty-vt.dll" "$built/core.hbc" "$out/files/"
+  cp "${dlls[@]}" "$built/core.hbc" "$out/files/"
   printf 'APP_NAME=%s\nAPP_ID=%s\nEXE=%s\nDIR=%s\nSCHEMES=%s\nVERSION=0.1.%s\n' "$name" "$id" "$exe" "$dir" "$schemes" "$n" > "$out/setup.env"
   local to=$out/${MBUI_SETUP_NAME:-stillfail-setup-0.1.$n.exe}
   local w=(); for f in "$out/files/"*; do w+=("$(cygpath -w "$f")"); done
@@ -366,8 +381,10 @@ app_cmd() {
 # src/host/win_core.c (its #pragma names the engine's and the shell's import libraries, found on -L as on LIB above)
 # and the app's resources (res: its icon, version and RCDATA MBUI_ENV), linked by pion/app/scripts/link-stillfail-ts.sh
 # with clang for x86_64-pc-windows-msvc and lld (CC, CXX; invar's host needs WebView2's SDK, fetched into its checkout
-# by its tools/fetch-webview2.sh) into out/pion-ui/windows/stillfail.exe, the engine, the shell and the core's bytecode
-# beside it (build | run | core). MBUI_WIN_ARCH=arm64 is the same for aarch64-pc-windows-msvc (pionc's arm64_win) into
+# by its tools/fetch-webview2.sh, run here) into out/pion-ui/windows/stillfail.exe, the engine, the shell and the core's
+# bytecode beside it (build | run | core | put), and packed by setup (setup-bare | setup) as mbui's is: what the beta's
+# release (pipeline.yml desktop-win, desktop-win-arm64: release.sh's MBUI_WIN_BUILT) and monoid's, relinked with its own
+# resources, run. No libghostty-vt beside it: the UI links none. MBUI_WIN_ARCH=arm64 is the same for aarch64-pc-windows-msvc (pionc's arm64_win) into
 # out/pion-ui/windows-arm64 with win32-arm64's engine and shell: CC and CXX a clang that targets it by itself (pionc
 # passes them no target), Visual Studio's ARM64 LLVM on ARM64 Windows, else aarch64-pc-windows-msvc-clang(++) on PATH
 # (a copy of x64's clang under that name, beside it: clang takes its target from the prefix).
@@ -387,19 +404,33 @@ case ${STILLFAIL_UI:-mbui} in
         [ "${MBUI_WIN_CORE:-1}" = 0 ] || core || exit 1
         res || exit 1
         mkdir -p "$dir"
+        # invar's Windows host includes WebView2's SDK and links its static loader from its own checkout at the pin
+        # (pionc fetch puts it in the git cache): fetched there once, as check-native-host.sh does
+        fetched=$(cd "$SF_SRC" && "${PIONC:-pionc}" fetch pion/app) || exit 1
+        invar_rev=$(sed -n '/AFK-surf\/invar\.git/,/^subdir/ s/^rev = "\([0-9a-f]\{40\}\)"/\1/p' "$SF_SRC/pion/app/pion.lock" | head -n 1)
+        host_tools=$(printf '%s\n' "$fetched" | tr -d '\r' | grep -o "[^\"]*$invar_rev[^\"]*/packages/host" | head -n 1)
+        [ -n "$host_tools" ] || host_tools="${PION_CACHE_DIR:-$HOME/.cache/pion}/git/checkouts/$invar_rev/packages/host"
+        [ -f "$host_tools/tools/fetch-webview2.sh" ] || { echo "win.sh: no invar host at $host_tools (pionc fetch pion/app)" >&2; exit 1; }
+        ls "$host_tools"/native/webview2/*/build/native/*/WebView2LoaderStatic.lib > /dev/null 2>&1 || sh "$host_tools/tools/fetch-webview2.sh" || exit 1
         # (Windows paths for clang's -I and -L: Git Bash turns a bare /c/… argument into one, not one after -I)
         ${CC:-clang} -O2 -D_CRT_SECURE_NO_WARNINGS -c "$A/src/host/win_core.c" -I"$(cygpath -m "$A/engine")" \
           -I"$(cygpath -m "$MBUI_DIR/src/host")" -o "$dir/win_core.obj" || exit 1
-        sh "$SF_SRC/pion/app/scripts/link-stillfail-ts.sh" windows "$dir/stillfail.exe" "$dir/win_core.obj" "$MBUI_WIN_RES" \
+        # (linked with no LIB: given MSVC's environment's LIB, lld-link found none of the system's libraries under clang
+        # for either machine; without it clang finds Visual Studio's and the SDK's for the target itself, as pion-ui.yml's
+        # Windows jobs link. The engine's and the shell's import libraries are the -L below.)
+        env -u LIB -u LIBPATH sh "$SF_SRC/pion/app/scripts/link-stillfail-ts.sh" windows "$dir/stillfail.exe" "$dir/win_core.obj" "$MBUI_WIN_RES" \
           -L"$(cygpath -m "$engine")" -L"$(cygpath -m "$shell")" || exit 1
         cp "$engine/stillfail_engine.dll" "$shell/stillfail_shell.dll" "$dir/" || exit 1
         [ "${MBUI_WIN_CORE:-1}" = 0 ] || cp "$A/out/core/core.hbc" "$dir/" || exit 1
         ls -la "$dir" ;;
       run) cd "$dir" && exec ./stillfail.exe ;;
-      core) core ;;
-      *) echo "win.sh: STILLFAIL_UI=pion has build, run and core, not $1" >&2; exit 1 ;;
+      core) core; exit ;;
+      # (as mbui's: through mbui's win.sh, whose environment ARM64's installer program is compiled in (arm64_env); what
+      # they put and pack is built_dir's, this UI's)
+      put | setup | setup-bare) ;;
+      *) echo "win.sh: STILLFAIL_UI=pion has build, run, core, put, setup and setup-bare, not $1" >&2; exit 1 ;;
     esac
-    exit 0 ;;
+    [ "${1:-build}" != build ] || exit 0 ;;
   *) echo "win.sh: STILLFAIL_UI is mbui or pion, not $STILLFAIL_UI" >&2; exit 1 ;;
 esac
 export MBUI_IN_WIN_SH=1 MBUI_WIN_HOOK="$AD/win.sh"

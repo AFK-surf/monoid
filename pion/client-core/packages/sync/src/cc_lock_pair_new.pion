@@ -129,6 +129,8 @@ struct PairTry {
   mut active : Int
   credentialed : Array[String]
   mut hello : Option[base_codec::Json]
+  // this device's box key and its certificate for each workspace asked into (`pairBoxCerts`), said with the hello
+  mut boxed : Option[(String, Array[(String, base_codec::Json)])]
   mut oversized : Bool
   mut on_signed : Option[(String) -> Unit]
   // a try into the person's own lock (`personalBegin`), None for one into workspaces' locks
@@ -294,6 +296,7 @@ fn ClientCore::pair_begin_k(self : ClientCore, requested : String, k : (Result[b
     active: 0,
     credentialed: [],
     hello: None,
+    boxed: None,
     oversized: false,
     on_signed: None,
     personal: None,
@@ -317,7 +320,19 @@ fn ClientCore::pair_begin_k(self : ClientCore, requested : String, k : (Result[b
       return
     }
     k(Ok(base_codec::json_null()))
-    self.pair_credentials_k(y, host, 0, sign_key)
+    if self.device_kind == "app" && self.vault_able() {
+      self.vault_pair_box_certs_k(base, [], workspaces, fn(b : Result[(String, Array[(String, base_codec::Json)]), protocol::CoreError]) -> Unit {
+        match b {
+          Ok(x) => y.boxed = Some(x)
+          Err(_) => ()
+        }
+        if self.pair_current(y) {
+          self.pair_credentials_k(y, host, 0, sign_key)
+        }
+      })
+    } else {
+      self.pair_credentials_k(y, host, 0, sign_key)
+    }
   }
   if self.device_kind == "app" {
     self.lock_signer_made_k(fn(r : Result[String, protocol::CoreError]) -> Unit {
@@ -446,6 +461,10 @@ fn ClientCore::pair_hello_of(self : ClientCore, y : PairTry, got : Map[String, S
     ("sign_key", match sign_key { Some(s) => base_codec::json_str(s); None => base_codec::json_null() }),
     ("build", base_codec::json_str(build)),
   ])
+  // (its box certificates, of the workspaces it says, so a vault is handed over as it is let in)
+  let hello = self.vault_hello_boxed(hello, y.boxed, fn(ws : String) -> Bool {
+    got.get(ws).is_some() && (match only { Some(id) => match y.approvers.get(ws) { Some(ids) => ids.contains(id); None => false }; None => true })
+  })
   if creds.length() > 0 && base_codec::json_stringify(hello).to_bytes().length() <= PAIR_MAX_HELLO_BYTES {
     Some(hello)
   } else {
@@ -1254,7 +1273,11 @@ fn ClientCore::pair_conclude_k(
                   }
                 }
               }
-              self.pair_read_all_k(y.sub, affected, fn() -> Unit { settle(Ok(())) })
+              self.pair_read_all_k(y.sub, affected, fn() -> Unit {
+                // (the vaults handed over taken as the rules take them, the locks read first: `takeHanded`)
+                self.vault_take_handed(base_codec::json_get(a, "vaults"))
+                settle(Ok(()))
+              })
             }
           }
         })

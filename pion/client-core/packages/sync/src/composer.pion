@@ -832,6 +832,46 @@ pub fn ComposerManager::append(self : ComposerManager, key : String, words : Str
   self.changed(key, s, count=true)
 }
 
+/// `offer`: words put after what is written, as `append`, unless it has them already (shared into the chat once more).
+pub fn ComposerManager::offer(self : ComposerManager, key : String, words : String) -> Int {
+  let s = self.state_for(key)
+  if s.text.contains(trim_ws_cm(words)) {
+    return s.version
+  }
+  self.append(key, words)
+}
+
+/// `link`: a link as an attachment of what is written (`linkFile`: its title or its address its name), once.
+pub fn ComposerManager::link(self : ComposerManager, key : String, url : String, title : Option[String], site : Option[String]) -> Int {
+  let s = self.state_for(key)
+  for f in s.files {
+    match f.link {
+      Some(l) => if l.url == url { return s.version }
+      None => ()
+    }
+  }
+  let name = match title {
+    Some(t) => if t.length() > 0 { t } else { url }
+    None => url
+  }
+  s.files.push(ComposerFile::{
+    id: self.local_id("link"),
+    name: name,
+    size: 0L,
+    sent: None,
+    width: None,
+    height: None,
+    done: None,
+    error: None,
+    waits: false,
+    pasted: None,
+    ref_: None,
+    link: Some(ComposerLink::{ url: url, title: title, site: site }),
+    quote: None,
+  })
+  self.changed(key, s)
+}
+
 /// `composer.quote`
 pub fn ComposerManager::quote(
   self : ComposerManager,

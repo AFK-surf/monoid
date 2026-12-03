@@ -74,7 +74,8 @@ if [ -n "${MBUI_IN_LINUX_SH:-}" ]; then
 fi
 # STILLFAIL_UI=pion: the pure-Pion UI (pion/app/packages/stillfail_host_ts) on this app's core instead of mbui's
 # build: src/host/linux_core.c over the engine and the shell as above, linked by pion/app/scripts/link-stillfail-ts.sh
-# into out/pion-ui/linux/stillfail with them and the core's bytecode beside it (build | run | core).
+# into out/pion-ui/linux/stillfail with them and the core's bytecode beside it (build | run | core | put): what preview.yml's
+# linux job tars with its installer (beta.sh linux). No libghostty-vt beside it: the UI links none.
 case ${STILLFAIL_UI:-mbui} in
   mbui) ;;
   pion)
@@ -101,7 +102,10 @@ case ${STILLFAIL_UI:-mbui} in
         ls -la "$dir" ;;
       run) cd "$dir" && exec ./stillfail ;;
       core) core ;;
-      *) echo "linux.sh: STILLFAIL_UI=pion has build, run and core, not $1" >&2; exit 1 ;;
+      put)
+        cp "$engine"/lib*.so* "$shell/libstillfail_shell.so" "$A/out/core/core.hbc" "$dir/" || exit 1
+        ls -la "$dir" ;;
+      *) echo "linux.sh: STILLFAIL_UI=pion has build, run, core and put, not $1" >&2; exit 1 ;;
     esac
     exit 0 ;;
   *) echo "linux.sh: STILLFAIL_UI is mbui or pion, not $STILLFAIL_UI" >&2; exit 1 ;;

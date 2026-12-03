@@ -84,6 +84,7 @@ pub fn project_prefs(
   device_app : String = "desktop",
   device_locale : String = "",
   device_phone : Bool = false,
+  font_origin_of : String = "",
 ) -> sql::SqlResult[base_codec::Json] {
   let stored = match store::get_device_prefs(db) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
@@ -134,16 +135,6 @@ pub fn project_prefs(
       }
       base_codec::json_obj(dev_fields)
     }
-  }
-  let empty_face = fn(mono : Bool) -> base_codec::Json {
-    base_codec::json_obj([
-      ("id", base_codec::json_str("")),
-      ("name", base_codec::json_str("")),
-      ("mono", base_codec::json_bool(mono)),
-      ("family", base_codec::json_str("")),
-      ("files", base_codec::json_arr([])),
-      ("bytes", base_codec::json_int(0)),
-    ])
   }
   let appearance_val = match prefs_m.get("appearance") {
     Some(base_codec::Json::Str(s)) => s
@@ -212,17 +203,9 @@ pub fn project_prefs(
     ("rails", base_codec::json_obj([])),
     ("bars", bars_norm),
     ("barsBy", base_codec::json_obj([])),
-    ("fonts", base_codec::json_obj([])),
+    ("fonts", store::font_chosen(fonts_kept)),
     ("typography", store::typography_of(typography_kept, fonts_kept)),
-    (
-      "faces",
-      base_codec::json_obj([
-        ("ui", empty_face(false)),
-        ("text", empty_face(false)),
-        ("code", empty_face(true)),
-        ("list", base_codec::json_arr([])),
-      ]),
-    ),
+    ("faces", fonts_shown(fonts_kept, font_origin(font_origin_of), lang_val)),
     ("railView", build_rail_view(lang_val)),
     ("experimental", base_codec::json_obj([])),
     ("features", base_codec::json_obj([])),
@@ -251,7 +234,7 @@ pub fn project_prefs(
   let pkeys = prefs_m.keys()
   for i in 0..<pkeys.length() {
     let k = pkeys[i]
-    if k == "workspace" || k == "reader" || k == "bars" || k == "badgeKinds" || k == "lang" || k == "device" || k == "typography" {
+    if k == "workspace" || k == "reader" || k == "bars" || k == "badgeKinds" || k == "lang" || k == "device" || k == "typography" || k == "fonts" || k == "faces" {
       continue
     }
     match prefs_m.get(k) {
