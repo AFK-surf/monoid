@@ -2373,8 +2373,10 @@ fn profile_station_rows_node(
     )
   })
   let targets = fn() { stations().filter(fn(x) { text(Some(x), "id") != sid() }) }
+  // A model server its station starts runs on that machine alone: it neither moves nor is lent.
+  let runs_here = fn() { text(p(), "group") == "local" }
   let movable = fn() {
-    has_sharing() && !user() && !flag(p(), "machine") && ((shared() && subscription()) || targets().iter().any(fn(x) { flag(Some(x), "online") }))
+    !runs_here() && has_sharing() && !user() && !flag(p(), "machine") && ((shared() && subscription()) || targets().iter().any(fn(x) { flag(Some(x), "online") }))
   }
   let station_name_c = @signals.computed(fn(_) { text(s(), "name") })
   let has_station_row_c = @signals.computed(fn(_) { !user() && !flag(p(), "machine") && station_name_c.get() != "" })
@@ -2405,7 +2407,7 @@ fn profile_station_rows_node(
       fn() { @sf.t("web-pages.profiles.share.switch") },
       fn() {  },
       value=fn() { @sf.t("web-pages.profiles.share.unsupported") },
-      note=fn() { @sf.t("web-pages.profiles.share.unsupportedNote") },
+      note=fn() { if runs_here() { @sf.t("web-pages.profiles.share.localNote") } else { @sf.t("web-pages.profiles.share.unsupportedNote") } },
       goes=false,
     )
   })
