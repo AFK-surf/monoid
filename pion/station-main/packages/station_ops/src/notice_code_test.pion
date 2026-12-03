@@ -30,7 +30,13 @@ test "valid_code: keys, members and arguments as the declaration says" {
     valid_code(nc_parse("{\"key\":\"station.notice.cannotStartWhy\",\"args\":{\"why\":\"x\"},\"failed\":true,\"restAt\":3}")),
     "every top-level member",
   )
-  assert_true(valid_code(nc_parse("{\"key\":\"station.notice.stopped\",\"restAt\":\"bad\"}")), "restAt is not checked")
+  assert_true(valid_code(nc_parse("{\"key\":\"station.notice.stopped\",\"restAt\":3}")), "restAt an integer")
+  assert_true(valid_code(nc_parse("{\"key\":\"station.notice.stopped\",\"restAt\":2.5}")), "restAt a float")
+  assert_true(valid_code(nc_parse("{\"key\":\"station.notice.stopped\",\"restAt\":-1}")), "restAt negative")
+  assert_true(valid_code(nc_parse("{\"key\":\"station.notice.stopped\"}")), "restAt missing")
+  assert_true(!valid_code(nc_parse("{\"key\":\"station.notice.stopped\",\"restAt\":1e999}")), "restAt not infinite")
+  assert_true(!valid_code(nc_parse("{\"key\":\"station.notice.stopped\",\"restAt\":\"bad\"}")), "restAt only a number")
+  assert_true(!valid_code(nc_parse("{\"key\":\"station.notice.stopped\",\"restAt\":null}")), "restAt not null")
   assert_true(!valid_code(nc_parse("{\"key\":\"station.notice.noSuchKey\"}")), "unknown key")
   assert_true(!valid_code(nc_parse("{\"key\":\"station.notice\"}")), "one segment after station.")
   assert_true(!valid_code(nc_parse("{\"key\":\"station..stopped\"}")), "empty segment")

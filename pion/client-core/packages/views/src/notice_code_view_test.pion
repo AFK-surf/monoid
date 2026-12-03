@@ -133,6 +133,19 @@ test "a failure's notice: its nested reason said first, what failed said under i
   let s = ncc_notice(ncc_chat([ncc_msg(1, "⚠️ Couldn't start the agent: …", code=start)], "zh")[0])
   // (Codex's to repair: the pill's own words of its reason, `notice-codes.json`)
   ncc_same(j_str(s, "words"), "无法启动 agent：Codex 缺少执行组件，无法使用工具", "a nested reason's pill") // non-ui: the catalog's zh words, expected
+  // (only a start failure takes its reason's pill: a compact's with the same reason keeps its own words, no software)
+  let compact = "{\"key\":\"station.notice.compactFailed\",\"args\":{\"why\":{\"key\":\"station.updates.codexMissingHostChat\"}},\"failed\":true}"
+  let c = ncc_notice(ncc_chat([ncc_msg(1, "⚠️ 无法压缩上下文：…", code=compact)], "en")[0])
+  ncc_same(
+    j_str(c, "words"),
+    "Couldn't compact the context: Codex is missing a component its tools need. Check and repair its installation in this station's software settings.",
+    "a compact's own words",
+  )
+  ncc_must(base_codec::json_get(c, "software").is_none(), "a compact's failure is not Codex's to repair: " + base_codec::json_stringify(c))
+  match notice_code_says(ncc_parse(compact), false) {
+    Some(says) => ncc_must(says.software.is_none(), "no software of a compact's failure")
+    None => panic("valid")
+  }
 }
 
 test "the words a notice quotes after its own (restAt) come from its text as they are" {

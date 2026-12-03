@@ -295,6 +295,8 @@ test("a code from elsewhere is taken only when valid, as a client takes it; rend
   assert.ok(validCode(deep(4)), "four codes deep");
   assert.ok(!validCode(deep(5)), "five codes deep");
   assert.ok(validCode({ key: "station.notice.stopped", failed: true, restAt: 3 }));
+  assert.ok(validCode({ key: "station.notice.stopped", restAt: 2.5 }));
+  assert.ok(validCode({ key: "station.notice.stopped", restAt: -1 }));
   for (const bad of [
     null, "station.notice.stopped", [], { key: "station.nope.never" }, { key: "Station.notice.stopped" }, { key: "station.notice.stopped", args: {} },
     { key: "station.notice.stopped", extra: 1 }, { key: "station.notice.stopped", failed: false },
@@ -304,6 +306,8 @@ test("a code from elsewhere is taken only when valid, as a client takes it; rend
     { key: "station.notice.failedWhy", args: { why: { list: ["a"], more: 1 } } },
     { key: "station.notice.compactFailed", args: { why: { key: "station.context.tooShort", failed: true } } },
     { key: "station.notice.compactFailed", args: { why: { key: "station.context.tooShort", restAt: 1 } } },
+    // (restAt only a finite number, as Pion station_ops `valid_code` has it)
+    { key: "station.notice.stopped", restAt: "3" }, { key: "station.notice.stopped", restAt: null }, { key: "station.notice.stopped", restAt: Infinity },
   ]) assert.ok(!validCode(bad), JSON.stringify(bad));
   for (const odd of [{ key: "station.notice.failedWhy", args: { why: null } }, { key: "station.notice.failedWhy", args: { why: { list: "abc" } } }, { key: "station.notice.failedWhy", args: null }])
     assert.equal(typeof render(odd as unknown as NoticeCode), "string");

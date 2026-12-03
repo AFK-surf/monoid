@@ -112,7 +112,8 @@ fn notice_placeholders(key : String) -> Array[String] {
   names
 }
 
-/// Whether `j` is a valid code (client/i18n/notice-code.ts): its key the station catalog's, `failed` only `true`, its
+/// Whether `j` is a valid code (client/i18n/notice-code.ts): its key the station catalog's, `failed` only `true`,
+/// `restAt` only a finite number (Node `validCode`: a client checks it against the text, dropping it where it is no place), its
 /// `args` exactly the names its en words take, each a string of at most 4,000 UTF-16 units, a finite number, a `{list}`
 /// of at most 100 such strings, or a code with only `key` and `args`, at most 4 codes deep.
 pub fn valid_code(j : base_codec::Json) -> Bool {
@@ -157,7 +158,13 @@ fn notice_valid_at(j : base_codec::Json, depth : Int) -> Bool {
         base_codec::Json::Bool(true) => ()
         _ => return false
       }
-    } else if name != "restAt" {
+    } else if name == "restAt" {
+      match v {
+        // finite, as `n - n == 0.0` below and Node's `Number.isFinite`
+        base_codec::Json::Num(n, _) if n - n == 0.0 => ()
+        _ => return false
+      }
+    } else {
       return false
     }
   }

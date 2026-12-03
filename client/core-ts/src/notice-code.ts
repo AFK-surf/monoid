@@ -136,12 +136,14 @@ function pillSaid(pill: string, code: NoticeCode, lang: Lang): string {
   return tr(lang, pill, args);
 }
 
-/// What notice-codes.json says of a code as a notice, its `why`'s where that has software or a pill and the code's own
-/// has neither (station.updates.codexMissingHostChat makes `station.notice.cannotStartWhy` Codex's to repair).
+/// What notice-codes.json says of a code as a notice; of a `station.notice.cannotStartWhy`, its `why`'s software and
+/// pill where that has either (station.updates.codexMissingHostChat makes it Codex's to repair). Only a start failure
+/// takes its reason's: a pill says "Couldn't start the agent", and the text path (notice.ts `softwareNoticeTarget`)
+/// knows Codex's missing part only after that, so another failure with the same reason (a compact's) keeps its own.
 function entryOf(code: NoticeCode): { entry: Entry; of: NoticeCode } {
   const entry = TABLE[code.key] ?? {};
   const why = code.args?.why;
-  if (entry.software === undefined && entry.pill === undefined && isCode(why)) {
+  if (code.key === "station.notice.cannotStartWhy" && entry.software === undefined && entry.pill === undefined && isCode(why)) {
     const inner = TABLE[why.key];
     if (inner !== undefined && (inner.software !== undefined || inner.pill !== undefined)) return { entry: { ...entry, software: inner.software, pill: inner.pill }, of: why };
   }

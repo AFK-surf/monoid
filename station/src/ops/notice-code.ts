@@ -95,11 +95,13 @@ const MAX_DEPTH = 4;
 const TOP = new Set(["key", "args", "failed", "restAt"]);
 const NESTED = new Set(["key", "args"]);
 
-/// Whether `v` is a code a client takes (client/i18n/notice-code.ts; the rule of client/core-ts/src/notice-code.ts
-/// `validCode` and Pion station_ops `valid_code`): its key the station catalog's, its values exactly the names its en
+/// Whether `v` is a code a client takes (client/i18n/notice-code.ts; Pion station_ops `valid_code` is the same rule; the
+/// core's `validCode` in client/core-ts/src/notice-code.ts is looser on `restAt`: stations take only a finite number,
+/// a core drops a bad one at render): its key the station catalog's, its values exactly the names its en
 /// words take (none: no `args`), each a string of at most 4,000 units, a finite number, a list of at most 100 such
-/// strings or a code by the same rule, at most four codes deep; `failed` (true) and `restAt` only on the outermost.
-/// What another station or the program sends is taken only so; else it is words of no code.
+/// strings or a code by the same rule, at most four codes deep; `failed` (true) and `restAt` (a finite number: a client
+/// checks it against the text and drops it where it is not a place in it) only on the outermost. What another station or the
+/// program sends is taken only so; else it is words of no code.
 export function validCode(v: unknown, depth = 1): v is NoticeCode {
   if (depth > MAX_DEPTH || v === null || typeof v !== "object" || Array.isArray(v)) return false;
   const c = v as Record<string, unknown>;
@@ -107,6 +109,7 @@ export function validCode(v: unknown, depth = 1): v is NoticeCode {
   const members = depth === 1 ? TOP : NESTED;
   if (Object.keys(c).some((m) => !members.has(m))) return false;
   if (c.failed !== undefined && c.failed !== true) return false;
+  if (c.restAt !== undefined && !(typeof c.restAt === "number" && Number.isFinite(c.restAt))) return false;
   const names = placeholdersOf(c.key);
   if (c.args === undefined) return names.length === 0;
   if (c.args === null || typeof c.args !== "object" || Array.isArray(c.args)) return false;

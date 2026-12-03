@@ -45,8 +45,9 @@ fn nc_none() -> i18n::NoticeCodeClass {
   i18n::NoticeCodeClass::{ external: "", profile_action: "", software: "", prefer_repair: false, pill: "", short: "", mark: "" }
 }
 
-/// What `notice-codes.json` says of a code as a notice, its `why`'s where that has software or a pill and the code's own
-/// has neither (`entryOf`): the entry, the code it is of, and whether that is the code itself.
+/// What `notice-codes.json` says of a code as a notice; of a `station.notice.cannotStartWhy`, its `why`'s software and
+/// pill where that has either (`entryOf`; only a start failure: another with the same reason keeps its own): the entry,
+/// the code it is of, and whether that is the code itself.
 fn nc_entry_of(code : base_codec::Json) -> (i18n::NoticeCodeClass, base_codec::Json, Bool) {
   let entry = match nc_key(code) {
     Some(k) =>
@@ -56,7 +57,7 @@ fn nc_entry_of(code : base_codec::Json) -> (i18n::NoticeCodeClass, base_codec::J
     }
     None => nc_none()
   }
-  if entry.software == "" && entry.pill == "" {
+  if nc_key(code) == Some("station.notice.cannotStartWhy") && entry.software == "" && entry.pill == "" {
     match nc_why(code) {
       Some(why) =>
       match nc_key(why) {

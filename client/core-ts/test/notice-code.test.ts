@@ -129,6 +129,13 @@ test("each family says its words, its nested reasons first, in en", () => {
   // software: the pill's words
   assert.deepEqual(en({ key: "station.notice.cannotStartWhy", args: { why: { key: "station.updates.codexMissingHostChat" } }, failed: true }), { failed: true, words: "Couldn't start the agent: Codex is missing a component its tools need" });
   assert.deepEqual(noticeClassOf({ key: "station.notice.cannotStartWhy", args: { why: { key: "station.updates.codexMissingHostChat" } }, failed: true }, false), { external: false, software: { runtime: "codex", preferRepair: true } });
+  // (only a start failure takes its reason's pill: a compact's with the same reason reads as main's text path does)
+  const compact: NoticeCode = { key: "station.notice.compactFailed", args: { why: { key: "station.updates.codexMissingHostChat" } }, failed: true };
+  const compactEn = `⚠️ ${render(compact, "en")}`;
+  assert.deepEqual(en(compact), noticeOf(compactEn, false));
+  assert.match(en(compact)!.words, /^Couldn't compact the context: Codex is missing a component its tools need/u);
+  assert.equal(softwareNoticeTarget(en(compact)!.words), null);
+  assert.deepEqual(noticeClassOf(compact, false), { external: false, software: null });
   assert.equal(en({ key: "station.notice.codexUpdateFailed", args: { why: "npm ERR! EACCES" }, failed: true })!.words, "Couldn't update Codex: npm ERR! EACCES");
   assert.equal(en({ key: "station.notice.codexUpdateFailed", args: { why: "" }, failed: true })!.words, "Couldn't update Codex");
   assert.deepEqual(noticeClassOf({ key: "station.notice.codexUpdateFailed", args: { why: { key: "station.notice.codexDifferentPath" } }, failed: true }, false)!.external, true);

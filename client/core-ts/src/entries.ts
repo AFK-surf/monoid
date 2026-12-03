@@ -66,8 +66,9 @@ function mergeNow(entries: unknown[], source?: (seq: number, entry: object) => v
         out.card = edit.card;
         if ((edit.text ?? "") === out.text) continue;
       }
-      // (an edit with no words, none given or null, changes neither the words nor their code: the Pion core's
-      // `chat_view`, `client/i18n/notice-edit-vectors.json`)
+      // (an edit with no words, none given or null, still applies its `card` (above) but nothing else: words, code,
+      // attachments and quotes stay as they were, as the Pion core's `chat_view` has it, `client/i18n/notice-edit-vectors.json`. Before codes one emptied
+      // the words; no writer sends one, every edit a station or a person makes carries its text.)
       if (typeof edit.text !== "string") continue;
       const text = edit.text;
       const textChanged = text !== out.text;

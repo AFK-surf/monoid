@@ -9,8 +9,9 @@
 // same rules). A client given one that is not says the station's text as before.
 //
 // How a client shows a notice of a key (external or reportable, the profile it opens, the software it updates, its
-// pill's own words) is client/i18n/notice-codes.json; a nested reason's entry there is its notice's when it is the
-// `why` (station.updates.codexMissingHostChat makes `station.notice.cannotStartWhy` Codex's to repair).
+// pill's own words) is client/i18n/notice-codes.json; a nested reason's software and pill there are its notice's only
+// when it is the `why` of a `station.notice.cannotStartWhy` (station.updates.codexMissingHostChat makes that Codex's to
+// repair).
 
 /// A value a code's words take: a language-neutral one (a name, a path, a URL, a quote of a third party's words), a
 /// number (said in the reader's number form), a code (the station's own words, said first in the reader's language),
