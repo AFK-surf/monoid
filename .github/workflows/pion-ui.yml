@@ -1653,13 +1653,12 @@ jobs:
         with:
           path: ~/.cache/pion/cas
           key: pion-ui-cas-host-win-x64-v2-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}-${{ steps.pin.outputs.src_hash }}
+          # Only restore v2 prefixes: GitHub Actions matches exact restore-keys before prefix restore-keys, so keeping
+          # a legacy exact v1 key here caused every new src_hash to discard fresh v2 caches and restore stale v1.
           restore-keys: |
             pion-ui-cas-host-win-x64-v2-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}-
             pion-ui-cas-host-win-x64-v2-${{ steps.pin.outputs.pion_sha }}-
             pion-ui-cas-host-win-x64-v2-
-            pion-ui-cas-host-win-x64-v1-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
-            pion-ui-cas-host-win-x64-v1-${{ steps.pin.outputs.pion_sha }}-
-            pion-ui-cas-host-win-x64-v1-
 
       - name: Build pinned Pion toolchain (MinGW-w64) and check out git dependencies, on cache misses
         env:
@@ -1998,9 +1997,6 @@ jobs:
             pion-ui-cas-host-win-arm64-v2-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}-
             pion-ui-cas-host-win-arm64-v2-${{ steps.pin.outputs.pion_sha }}-
             pion-ui-cas-host-win-arm64-v2-
-            pion-ui-cas-host-win-arm64-v1-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
-            pion-ui-cas-host-win-arm64-v1-${{ steps.pin.outputs.pion_sha }}-
-            pion-ui-cas-host-win-arm64-v1-
 
       - name: Build pinned Pion toolchain (MinGW-w64) and check out git dependencies, on cache misses
         env:
@@ -2276,9 +2272,6 @@ jobs:
             pion-ui-cas-ui-win-arm64-v2-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}-
             pion-ui-cas-ui-win-arm64-v2-${{ steps.pin.outputs.pion_sha }}-
             pion-ui-cas-ui-win-arm64-v2-
-            pion-ui-cas-ui-win-arm64-v1-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
-            pion-ui-cas-ui-win-arm64-v1-${{ steps.pin.outputs.pion_sha }}-
-            pion-ui-cas-ui-win-arm64-v1-
 
       - name: Build pinned Pion toolchain (MinGW-w64) and check out git dependencies, on cache misses
         env:
