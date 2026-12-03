@@ -362,11 +362,8 @@ pub fn effort_label(effort : String, lang : String) -> String {
 
 /// `format.ts` `fixed1` then the unit, its `.0` cut (`compactNumber`'s `cut`).
 fn ch_cut(v : Double, unit : String) -> String {
-  let tenths = ch_round(v * 10.0)
-  let whole = tenths / 10L
-  let frac = tenths - whole * 10L
-  let s = if frac == 0L { whole.to_string() } else { whole.to_string() + "." + frac.to_string() }
-  s + unit
+  let s = js_fixed1(v)
+  (if s.ends_with(".0") { s.slice(0, s.length() - 2) } else { s }) + unit
 }
 
 /// `format.ts` `compactNumber`: 950, 1.2K, 3.4M, 2.4B.

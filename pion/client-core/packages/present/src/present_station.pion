@@ -243,6 +243,8 @@ pub struct StationInfo {
   name : String
   emoji : Option[String]
   icon : Option[String]
+  /// Its icon is its system's (`station-os.ts`), none of its own given it.
+  os_icon : Bool
   online : Bool
   last_seen : Option[Double]
   version : base_codec::Json

@@ -134,6 +134,7 @@ fn pst_info(online : Bool) -> StationInfo {
     id: "st",
     name: "studio",
     emoji: None,
+    os_icon: false,
     icon: None,
     online,
     last_seen: None,
@@ -156,6 +157,10 @@ fn pst_page(overview : Option[base_codec::Json], online : Bool, block : base_cod
       mine: false,
       in_beta: false,
       home: None,
+      host: base_codec::Json::Null,
+      host_unreadable: false,
+      way: base_codec::Json::Null,
+      silent: fn(_u : Bool) -> Bool { false },
     },
     pst_clock(),
   )

@@ -1,6 +1,7 @@
 // The `station` and `stationPart` topics (`client/core-ts/src/views/views.ts` `#stationsOf(…, "page", station)` and
 // its `stationPart` case): one station's page and one part of its overview, of the workspace's view as the cloud
-// lists its stations and of what the station's overview said, as `station_page.pion` makes them. Said only of a
+// lists its stations and of what the station's overview said, its machine's reading, how it is reached and whether it
+// went silent (`cc_station_host.pion`), as `station_page.pion` makes them. Said only of a
 // workspace the account may read and a station of it it may read; waiting while the workspace's stations are confirmed
 // again or its view is not here yet; none (`null`) of a station its workspace does not list.
 
@@ -37,6 +38,7 @@ fn ClientCore::station_infos(self : ClientCore, ws : String) -> Option[Array[pre
     _ => return None
   }
   let out : Array[present::StationInfo] = []
+  let systems = self.kept_os(ws)
   let listed = present::cj_arr(view, "stations")
   for i in 0..<listed.length() {
     let s = listed[i]
@@ -46,12 +48,24 @@ fn ClientCore::station_infos(self : ClientCore, ws : String) -> Option[Array[pre
     }
     let address = ws + "/" + id
     let (state, last, cause) = self.station_link_of(address)
+    let emoji = present::cj_text(s, "emoji")
+    let own = present::cj_text(s, "icon")
+    // (none given it: its system's, where that is known, `station-os.ts`)
+    let os : Option[String] = if emoji.is_none() && own.is_none() {
+      match systems.get(id) {
+        Some(kind) => present::os_icon(kind)
+        None => None
+      }
+    } else {
+      None
+    }
     out.push(present::StationInfo::{
       address,
       id,
       name: match cj_string(s, "name") { Some(n) => n; None => id },
-      emoji: present::cj_text(s, "emoji"),
-      icon: present::cj_text(s, "icon"),
+      emoji,
+      icon: match own { Some(i) => Some(i); None => os },
+      os_icon: os.is_some(),
       online: !present::link_down(state, last, cause),
       last_seen: present::pt_u64(present::cj_get(s, "last_seen")),
       version: match present::cj_get(s, "version") { Some(v) => v; None => base_codec::Json::Null },
@@ -156,6 +170,11 @@ fn ClientCore::evaluate_station_topic(self : ClientCore, id : Int64, topic : pro
         at => s.address.slice(0, at)
       }
       let (state, last, cause) = self.station_link_of(s.address)
+      let (host, host_unreadable, way) = self.host_page_parts(s.address)
+      let now = self.choose_now()
+      let address = s.address
+      let online = s.online
+      let host_none = present::cj_none(host)
       let input = present::StationPageIn::{
         ws,
         station: s,
@@ -168,6 +187,10 @@ fn ClientCore::evaluate_station_topic(self : ClientCore, id : Int64, topic : pro
         mine: self.station_mine(ws, s.id),
         in_beta: self.station_in_beta(),
         home: if s.joined { self.station_home_name(ws, s.id) } else { None },
+        host,
+        host_unreadable,
+        way,
+        silent: fn(unreadable : Bool) -> Bool { self.host_silent(address, online, host_none, unreadable, now) },
       }
       Some(protocol::CoreEvent::Value(id, present::station_page_view(input, self.station_clock()), None))
     }

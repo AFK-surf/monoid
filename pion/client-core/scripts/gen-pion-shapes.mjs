@@ -12,7 +12,7 @@ const check = process.argv.includes("--check");
 const { SHAPES } = await import(path.join(root, "client/core-ts/src/shapes/schema.ts"));
 
 /// The shapes the Pion core sends through `conform`, and every shape they reach.
-const ROOTS = ["Overview", "StationView", "ChatAgent"];
+const ROOTS = ["Overview", "StationView", "ChatAgent", "HostRow", "AgentCardView"];
 
 const reached = new Map();
 const reach = (ty) => {
