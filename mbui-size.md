@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [3e6c1a116](https://github.com/AFK-surf/monoid/commit/3e6c1a116eea65a7391c6e7a27478ff1129a48b8) ci(pion-station-main): run the host's two-station  | 0 | 0 | 0 | 31.88 |  | 36.04 | 72.77 | 124.8 | 123.37 |
 | [1905667c4](https://github.com/AFK-surf/monoid/commit/1905667c44eafc4d320d3030951bf8dd7457d29d) fix(cmft): separate human display text from <cmft- | 0 | 0 | 0 | 31.88 |  | 36.04 | 72.77 | 124.42 | 106.94 |
 | [cf8787787](https://github.com/AFK-surf/monoid/commit/cf87877877d7ccc4a20c006e674834633ebc150c) feat(pion-core): cut cold-start fan-out, send comp | 0 | 0 | 0 | 31.87 |  | 36.03 | 72.77 | 124.83 | 118.15 |
 | [3da64fc31](https://github.com/AFK-surf/monoid/commit/3da64fc3109e7b28624f4d0526e6dfbfc8de9dab) feat(desktop): build, release and update the Windo | 0 | 0 | 0 | 31.87 |  | 36.03 | 72.77 | 124.83 | 118.15 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [515f51b3a](https://github.com/AFK-surf/monoid/commit/515f51b3a5dcf7089f12ab9fa61589a92e6b7098) perf(pion-app): keep STILLFAIL_CORE=ts single-thre | 0 | 0 | 0 | 31.87 |  | 35.95 | 72.67 | 124.6 | 115.16 |
 | [e63960ccb](https://github.com/AFK-surf/monoid/commit/e63960ccb62d039888f5a03d01c2976d226cc8fa) fix(ci): avoid unretried promisor checkouts in pip | 0 | 0 | 0 | 31.88 |  | 35.95 | 72.67 | 124.6 | 128.62 |
 | [d1dc48e44](https://github.com/AFK-surf/monoid/commit/d1dc48e448d37a1709eca3b7bd17140a99d47ffd) feat(ui): unify touch menu drag-to-select across A | 0 | 0 | 0 | 31.88 |  | 35.95 | 72.67 | 124.6 | 128.62 |
-| [12bd135dd](https://github.com/AFK-surf/monoid/commit/12bd135dde1eaf9d968c63342fee6f112a5d5c59) feat(mbui/mac): integrate Pion stillfail-updater w | 0 | 0 | 0 | 31.88 |  | 35.95 | 72.67 | 124.6 | 128.11 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [3e6c1a116](https://github.com/AFK-surf/monoid/commit/3e6c1a116eea65a7391c6e7a27478ff1129a48b8) ci(pion-station-main): run the host's two-station  | 0.62 | 0.82 | 3.15 | 4.16 | 7.71 | 2.33 | 6.51 | 59.13 |
 | [1905667c4](https://github.com/AFK-surf/monoid/commit/1905667c44eafc4d320d3030951bf8dd7457d29d) fix(cmft): separate human display text from <cmft- | 0.62 | 0.82 | 3.15 | 4.16 | 7.71 | 2.33 | 6.51 | 59 |
 | [cf8787787](https://github.com/AFK-surf/monoid/commit/cf87877877d7ccc4a20c006e674834633ebc150c) feat(pion-core): cut cold-start fan-out, send comp | 0.62 | 0.82 | 3.15 | 4.16 | 7.71 | 2.33 | 6.51 | 58.87 |
 | [3da64fc31](https://github.com/AFK-surf/monoid/commit/3da64fc3109e7b28624f4d0526e6dfbfc8de9dab) feat(desktop): build, release and update the Windo | 0.62 | 0.82 | 3.15 | 4.16 | 7.71 | 2.33 | 6.51 | 59.21 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [515f51b3a](https://github.com/AFK-surf/monoid/commit/515f51b3a5dcf7089f12ab9fa61589a92e6b7098) perf(pion-app): keep STILLFAIL_CORE=ts single-thre | 0.62 | 0.82 | 3.15 | 4.15 | 7.7 | 2.33 | 6.51 | 59.38 |
 | [e63960ccb](https://github.com/AFK-surf/monoid/commit/e63960ccb62d039888f5a03d01c2976d226cc8fa) fix(ci): avoid unretried promisor checkouts in pip | 0.62 | 0.82 | 3.15 | 4.15 | 7.7 | 2.33 | 6.51 | 59.07 |
 | [d1dc48e44](https://github.com/AFK-surf/monoid/commit/d1dc48e448d37a1709eca3b7bd17140a99d47ffd) feat(ui): unify touch menu drag-to-select across A | 0.62 | 0.82 | 3.15 | 4.15 | 7.7 | 2.33 | 6.51 | 59.15 |
-| [12bd135dd](https://github.com/AFK-surf/monoid/commit/12bd135dde1eaf9d968c63342fee6f112a5d5c59) feat(mbui/mac): integrate Pion stillfail-updater w | 0.62 | 0.82 | 3.15 | 4.15 | 7.7 | 2.33 | 6.51 | 59.18 |
