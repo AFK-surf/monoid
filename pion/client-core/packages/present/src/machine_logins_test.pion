@@ -64,7 +64,19 @@ test "machine logins: each step in words, its page only if https, a code only wh
   mlt_must(mlt_f(paste, "paste") == "true" && mlt_f(paste, "waiting") == "false" && mlt_f(paste, "statusText") == "\"在浏览器里登录，再把页面给出的码贴回来\"", "a code to paste: " + base_codec::json_stringify(paste))
   mlt_must(mlt_f(paste, "browserText") == "\"回到 willow 的浏览器\"" && mlt_f(paste, "screen") == "\"browser:2\"", "back to its tab: " + base_codec::json_stringify(paste))
   let plain_page = mlt_shown("{\"id\":\"l5\",\"name\":\"x\",\"state\":\"browser\",\"step\":\"open\",\"paste\":true,\"url\":\"http://example.com\"}")
-  mlt_must(mlt_f(plain_page, "paste") == "absent" && mlt_f(plain_page, "url") == "absent" && mlt_f(plain_page, "statusText") == "\"在浏览器里完成登录\"", "a page not https is none to paste from: " + base_codec::json_stringify(plain_page))
+  mlt_must(mlt_f(plain_page, "paste") == "absent" && mlt_f(plain_page, "url") == "absent" && mlt_f(plain_page, "stationOnly") == "true" && mlt_f(plain_page, "statusText") == "\"这个登录的页面只能在 willow 上打开：让 agent 换一种会给出登录链接或验证码的方式登录\"", "a page not https is none to paste from, its station's alone: " + base_codec::json_stringify(plain_page))
+  // (#9987: a login command's own start page on its station's loopback, https or not, any case, after a user: the
+  // station's browser's alone, offered where it has one; a host that only starts so is no loopback)
+  let local = mlt_shown("{\"id\":\"l6\",\"name\":\"rclone\",\"state\":\"browser\",\"step\":\"open\",\"url\":\"https://U@LocalHost:53682/auth?state=S\",\"browser\":true}")
+  mlt_must(mlt_f(local, "url") == "absent" && mlt_f(local, "stationOnly") == "true" && mlt_f(local, "statusText") == "\"这个登录的页面只能在 willow 上打开\"", "a loopback page: " + base_codec::json_stringify(local))
+  for u in ["https://[::1]", "https://127.0.0.1#x", "https://localhost?x", "http://localhost:/"] {
+    mlt_must(ml_loopback_page(u), "loopback: " + u)
+  }
+  for u in ["https://localhost.evil.com/", "https://127.0.0.1.nip.io", "https://localhost:8x/", "https://a/localhost", "ftp://localhost"] {
+    mlt_must(!ml_loopback_page(u), "not loopback: " + u)
+  }
+  let ended = mlt_shown("{\"id\":\"l7\",\"name\":\"x\",\"state\":\"browser\",\"step\":\"open\",\"url\":\"http://127.0.0.1:1/\",\"endedAt\":5}")
+  mlt_must(mlt_f(ended, "stationOnly") == "absent", "none once ended: " + base_codec::json_stringify(ended))
   let wait = mlt_shown("{\"id\":\"l4\",\"name\":\"az\",\"state\":\"input\",\"waiting\":true,\"step\":\"terminal\"}")
   mlt_must(mlt_f(wait, "statusText") == "\"等 agent 回答命令的问题\"" && mlt_f(wait, "waiting") == "true" && mlt_f(wait, "startedAt") == "0", "waits on its agent: " + base_codec::json_stringify(wait))
 }

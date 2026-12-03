@@ -59,6 +59,8 @@ fn ClientCore::purge_workspace_memory(self : ClientCore, ws : String, stations :
   self.adb_workspace_dropped(ws)
   self.memory_docs.drop_stations(stations)
   self.projects_info.remove(ws)
+  self.browse_held.forget_stations(stations)
+  self.drive_folders.forget_stations(stations)
   self.drive_folders.stop_watches(fn(w : DriveWatch) -> Bool {
     let st = topic_text(w.topic, "station")
     stations.contains(st) || adb_ws_of(st) == Some(ws)

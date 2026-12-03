@@ -3,6 +3,14 @@
 
 pub fn catalog_entries_2(key : String) -> Option[LangEntries] {
   match key {
+    "core-views.usage.note.offline" => Some(LangEntries::{ zh: CatalogEntry::Plain("{name} 离线，其用量未计入"), zh_tw: CatalogEntry::Plain("{name} 離線，其用量未計入"), en: CatalogEntry::Plain("{name} offline; its usage isn't included"), ja: CatalogEntry::Plain("{name} はオフラインのため、使用量は含まれていません"), ko: CatalogEntry::Plain("{name} 오프라인, 사용량 집계 제외") })
+    "core-views.usage.period" => Some(LangEntries::{ zh: CatalogEntry::Plain("近 {n} 天"), zh_tw: CatalogEntry::Plain("近 {n} 天"), en: CatalogEntry::Plain("Last {n} days"), ja: CatalogEntry::Plain("過去 {n} 日間"), ko: CatalogEntry::Plain("최근 {n}일") })
+    "core-views.usage.tile.calls" => Some(LangEntries::{ zh: CatalogEntry::Plain("模型调用"), zh_tw: CatalogEntry::Plain("模型呼叫"), en: CatalogEntry::Plain("Model calls"), ja: CatalogEntry::Plain("モデル呼び出し"), ko: CatalogEntry::Plain("모델 호출") })
+    "core-views.usage.tile.calls_sub" => Some(LangEntries::{ zh: CatalogEntry::Plain("日均 {n} 次"), zh_tw: CatalogEntry::Plain("日均 {n} 次"), en: CatalogEntry::Plain("{n}/day avg"), ja: CatalogEntry::Plain("1 日平均 {n} 回"), ko: CatalogEntry::Plain("일평균 {n}회") })
+    "core-views.usage.tile.calls_value" => Some(LangEntries::{ zh: CatalogEntry::Plain("{n} 次"), zh_tw: CatalogEntry::Plain("{n} 次"), en: CatalogEntry::Plural(Some("1 call"), "{n} calls"), ja: CatalogEntry::Plain("{n} 回"), ko: CatalogEntry::Plain("{n}회") })
+    "core-views.usage.tile.cost" => Some(LangEntries::{ zh: CatalogEntry::Plain("折合费用"), zh_tw: CatalogEntry::Plain("折合費用"), en: CatalogEntry::Plain("Est. cost"), ja: CatalogEntry::Plain("推定費用"), ko: CatalogEntry::Plain("추정 비용") })
+    "core-views.usage.tile.cost_sub" => Some(LangEntries::{ zh: CatalogEntry::Plain("按 API 标准单价估算"), zh_tw: CatalogEntry::Plain("依 API 標準單價估算"), en: CatalogEntry::Plain("At standard API prices"), ja: CatalogEntry::Plain("標準 API 単価で試算"), ko: CatalogEntry::Plain("표준 API 단가 기준") })
+    "core-views.usage.tile.input" => Some(LangEntries::{ zh: CatalogEntry::Plain("输入 token"), zh_tw: CatalogEntry::Plain("輸入 token"), en: CatalogEntry::Plain("Input tokens"), ja: CatalogEntry::Plain("入力トークン"), ko: CatalogEntry::Plain("입력 토큰") })
     "core-views.usage.tile.input_sub" => Some(LangEntries::{ zh: CatalogEntry::Plain("缓存命中 {percent}"), zh_tw: CatalogEntry::Plain("快取命中 {percent}"), en: CatalogEntry::Plain("{percent} from cache"), ja: CatalogEntry::Plain("キャッシュヒット {percent}"), ko: CatalogEntry::Plain("캐시 적중 {percent}") })
     "core-views.usage.tile.output" => Some(LangEntries::{ zh: CatalogEntry::Plain("输出 token"), zh_tw: CatalogEntry::Plain("輸出 token"), en: CatalogEntry::Plain("Output tokens"), ja: CatalogEntry::Plain("出力トークン"), ko: CatalogEntry::Plain("출력 토큰") })
     "core-views.usage.tile.output_sub" => Some(LangEntries::{ zh: CatalogEntry::Plain("平均每次 {n}"), zh_tw: CatalogEntry::Plain("平均每次 {n}"), en: CatalogEntry::Plain("{n}/call avg"), ja: CatalogEntry::Plain("平均 {n}/回"), ko: CatalogEntry::Plain("호출당 평균 {n}") })
