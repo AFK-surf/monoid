@@ -7,6 +7,7 @@
 // `took.pion`.
 
 import "base_codec"
+import "crypto"
 import "form"
 import "lock"
 import "store"
@@ -87,10 +88,12 @@ fn ClientCore::vault_prefix_took(self : ClientCore, ws : String, v : base_codec:
   }
   let c = if own { native_person_crypto() } else { native_lock_crypto() }
   let at = (if own { "own\n" } else { "chain\n" }) + ws + "\n" + lock_entry_hash(entries[0], c) + "\n" +
-  entries.length().to_string() + "\n" + lock_entry_hash(entries[entries.length() - 1], c) + "\n" + vj_text(v, "id") + "/" +
-  vj_num(v, "seq").to_string() + "/" + vj_sig(v)
+  entries.length().to_string() + "\n" + lock_entry_hash(entries[entries.length() - 1], c) + "\n" +
+  crypto::sha256_hex(base_codec::json_stringify(v).to_bytes())
+  // (by the whole record asked of, not its signature alone, and what was found checked again against it)
   match self.vault.took_cache.get(at) {
-    Some(x) => return x
+    Some(Some(l)) => if vault_trusted(l, v) { return Some(l) }
+    Some(None) => return None
     None => ()
   }
   let now = self.rt.now().to_double() / 1000.0

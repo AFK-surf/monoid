@@ -257,7 +257,20 @@ test "vault 6C (#9868): a device id two members share: alice's key under it take
       None => panic(order + ": kept state unreadable")
     }
     // (a version signed by bob's key under the shared id is never taken as signed by the one taken out of hers)
-    vt_must(!vault_core::signed_by_out(kept, sv, ["u-bob"]), order + ": signed by alice's Mac, not by bob")
+    vt_must(!vault_core::signed_by_out(kept, sv, [("", "u-bob")]), order + ": signed by alice's Mac, not by bob")
+    // (`takeBefore`: a version signed by bob's key under the shared id is not one alice's device taken out wrote, and
+    // one signed by alice's is not bob's)
+    let by_bob = match vault_core::sign_record(bob, vault_core::tag_vault, v) {
+      Ok(x) => x
+      Err(e) => panic("bob: " + e)
+    }
+    let by_alice_x = match vault_core::sign_record(alice_old, vault_core::tag_vault, v) {
+      Ok(x) => x
+      Err(e) => panic("alice: " + e)
+    }
+    vt_must(!vault_core::signed_by_out(kept, by_bob, [(vk_shared_id(), "u-alice")]), order + ": bob's signature never stands for alice's device taken out")
+    vt_must(vault_core::signed_by_out(kept, by_alice_x, [(vk_shared_id(), "u-alice")]), order + ": alice's device taken out signed it")
+    vt_must(!vault_core::signed_by_out(kept, by_alice_x, [(vk_shared_id(), "u-bob")]), order + ": bob's device taken out did not")
   }
 }
 
@@ -515,4 +528,197 @@ test "vault 6C: a sign-in's nonce used as the account is switched: the next acco
     base_codec::JsonParseResult::Err(_) => -1
   }
   vt_must(n == 1 && a_state.length() > 0 && !kept.contains(a_state), "B's alone kept, A's used nonce never brought back: " + kept)
+}
+
+/// Alice's core outside safe mode, her phone on her own lock and keyed to her vault, an item in it: `(core, cloud, id,
+/// her lock's entries, the phone's key on it)`.
+fn vk_personal(rt : effect::Runtime, name : String, st : VtStation, h : VtHost, ph : PlHost) -> (ClientCore, LwCloud, String, Array[form::Json], Bytes) {
+  let k = lw_keys()
+  let core = vt_core_personal(rt, name, st, h, ph)
+  let cloud = LwCloud::new(rt)
+  cloud.wire(core)
+  core.set_on_person_lock_pinned(fn(_sub : String, _es : Array[base_codec::Json], done : (Bool) -> Unit) -> Unit { done(true) })
+  let _ = store::put_account_doc(core.db, "me", "{\"user\":{\"sub\":\"u-alice\"},\"workspaces\":[{\"id\":\"" + LW_WS + "\"}]}")
+  let phone_key = lw_seed(215)
+  let g = pl_genesis(ph.seed, Some(ed25519_key_id(k.a1_sign)))
+  let d = lw_entry(ph.seed, "person:u-alice", 1, Some(lw_hash(g)), 1.0, "device", form::Json::Obj([
+    ("key", lw_s(ed25519_key_id(phone_key))), ("id", lw_s(vs_phone_device())), ("label", lw_s("Alice Phone")), ("sign_key", lw_s(ed25519_key_id(k.a2_sign))),
+  ]))
+  vt_must(core.load_person_lock_json(lw_codec([g, d]), "u-alice"), "pinned")
+  let _ = vt_topic(core, 1, "vaults", "")
+  let _ = rt.run_ready()
+  let id = vt_made(core, st)
+  st.boxes.push(vs_cert(k.a2_sign, vs_phone_device(), 63, 300))
+  let _ = vt_topic(core, 2, "vaults", "")
+  let _ = rt.run_ready()
+  let added = vt_ok(vt_call(core, 3, "vault.addDevice", "{" + vt_ws() + ",\"vault\":\"" + id + "\",\"device\":\"" + vs_phone_device() + "\"}"))
+  vt_must(vj_num(added, "added") == 1L, "given to the phone: " + base_codec::json_stringify(added))
+  let _ = vs_item(core, id, "sk-own")
+  (core, cloud, id, [g, d], phone_key)
+}
+
+test "vault 6C R2: outside safe mode, her own lock taking the phone off as it comes (another device's doing): the vault keyed anew with the key in hand" {
+  let rt = effect::Runtime::new()
+  let st = VtStation::new()
+  let h = VtHost::new()
+  let ph = PlHost::new(lw_seed(211))
+  let (core, _cloud, id, chain, phone_key) = vk_personal(rt, "vk-personal-come", st, h, ph)
+  let asked = h.asked.length()
+  let rm = lw_entry(ph.seed, "person:u-alice", 2, Some(lw_hash(chain[1])), 2.0, "device.remove", form::Json::Obj([("key", lw_s(ed25519_key_id(phone_key)))]))
+  vt_must(core.load_person_lock_json(lw_codec([chain[0], chain[1], rm]), "u-alice"), "her lock moved on")
+  let _ = rt.run_ready()
+  let after = vk_station_vault(st, id)
+  vt_must(vj_num(after, "epoch") == 1L && !vk_devices(after).contains(vs_phone_device()), "keyed anew as her lock came: " + base_codec::json_stringify(after))
+  vt_must(h.asked.length() == asked, "nobody asked: " + h.asked.join(" | "))
+}
+
+test "vault 6C R2: a removal whose account went while the vaults were read takes nothing out and signs nothing" {
+  let rt = effect::Runtime::new()
+  let st = VtStation::new()
+  let h = VtHost::new()
+  let (core, cloud, _id) = vk_world(rt, "vk-fence-level", st, h)
+  st.hold = true
+  let _ = vt_call(core, 90, "lock.removeDevice", "{" + vt_ws() + ",\"device\":\"" + vs_phone_device() + "\"}")
+  let _ = rt.run_ready()
+  vt_must(st.held.length() > 0, "the vaults being read: " + st.held.length().to_string())
+  core.clear_account_scoped_runtime_state()
+  st.hold = false
+  vr_release(rt, st.held)
+  vt_must(cloud.asked.length() == 0, "nothing signed: " + cloud.asked.length().to_string())
+  vt_must(core.vault.out.get(LW_WS).is_none(), "nobody noted taken out")
+}
+
+test "vault 6C R2: a member's removal whose account went while the vaults were read takes nothing out and signs nothing" {
+  let rt = effect::Runtime::new()
+  let st = VtStation::new()
+  let h = VtHost::new()
+  let (core, cloud, _id) = vk_world(rt, "vk-fence-member", st, h)
+  let ops = LrOps::new(rt)
+  ops.wire(core)
+  core.auth_store.register_account(views::StoredAccount::{ sub: "u-alice", email: "alice@example.com", name: "Alice", picture: "", access: "acc-1", refresh: "ref-1", access_expires: 0L })
+  st.hold = true
+  let _ = vt_call(core, 91, "workspace.removeMember", "{\"account\":\"u-alice\"," + vt_ws() + ",\"member\":\"u-bob\"}")
+  let _ = rt.run_ready()
+  vt_must(st.held.length() > 0, "the vaults being read")
+  core.clear_account_scoped_runtime_state()
+  st.hold = false
+  vr_release(rt, st.held)
+  vt_must(cloud.asked.length() == 0 && ops.asked.length() == 0, "nothing signed, the cloud not asked")
+  vt_must(core.vault.out.get(LW_WS).is_none(), "nobody noted taken out")
+}
+
+test "vault 6C R2: adb.personalRemove whose account went while the vaults were read asks nobody and signs nothing" {
+  let rt = effect::Runtime::new()
+  let st = VtStation::new()
+  let h = VtHost::new()
+  let ph = PlHost::new(lw_seed(211))
+  let (core, cloud, _id, _chain, phone_key) = vk_personal(rt, "vk-fence-personal", st, h, ph)
+  st.hold = true
+  let _ = vt_call(core, 92, "adb.personalRemove", "{\"sub\":\"u-alice\",\"key\":\"" + ed25519_key_id(phone_key) + "\"}")
+  let _ = rt.run_ready()
+  vt_must(st.held.length() > 0, "the vaults being read")
+  let asked = ph.asked.length()
+  core.clear_account_scoped_runtime_state()
+  st.hold = false
+  vr_release(rt, st.held)
+  vt_must(cloud.asked.length() == 0 && ph.asked.length() == asked, "nobody asked, nothing signed")
+}
+
+test "vault 6C R2: a waiting vault's items listed as the lock that took it took them; a change to it refused as waiting, naming its station" {
+  let rt = effect::Runtime::new()
+  let st = VtStation::new()
+  let h = VtHost::new()
+  let (core, _cloud, id) = vk_world(rt, "vk-waiting-views", st, h)
+  let k = lw_keys()
+  let g = lw_genesis(k, LW_WS)
+  let rm = lw_entry(k.a1_sign, LW_WS, 1, Some(lw_hash(g)), 1.0, "device.remove", form::Json::Obj([("id", lw_s(vs_phone_device()))]))
+  let _ = vt_call(core, 89, "vault.lock", "{" + vt_ws() + "}")
+  // (an item the phone wrote while it was in, its station read before it went)
+  let had = vk_station_item(st, id)
+  let fs : Array[(String, form::Json)] = []
+  for f in vj_fields(Some(had)) {
+    if f.0 != "sig" {
+      fs.push((f.0, codec_to_form(f.1)))
+    }
+  }
+  form::json_obj_set(fs, "id", lw_s("i_01ARZ3NDEKTSV4RRFFQ69G5FAV"))
+  form::json_obj_set(fs, "version", form::Json::Num(0.0))
+  let by_phone = match vault_core::sign_record(k.a2_sign, vault_core::tag_item, form::Json::Obj(fs)) {
+    Ok(r) => form_to_codec(r)
+    Err(e) => panic("sign: " + e)
+  }
+  st.items.set(id + "/i_01ARZ3NDEKTSV4RRFFQ69G5FAV", by_phone)
+  core.vault_read_station(vt_addr(), true)
+  let _ = rt.run_ready()
+  let held_n = match core.vault_items(LW_WS, id) { Ok(xs) => xs.length(); Err(_) => -1 }
+  vt_must(held_n == 2, "the phone's item held while it is in: " + held_n.to_string() + " " + st.seen.join(" | "))
+  match core.apply_lock_chain([g, rm], lw_hash(g)) {
+    Ok(_) => ()
+    Err(e) => panic("held: " + e)
+  }
+  let _ = rt.run_ready()
+  let item = vj_text(had, "id")
+  let shown = vt_topic(core, 5, "vaultItems", ",\"vault\":\"" + id + "\"")
+  vt_must(shown.contains(item) && shown.contains("i_01ARZ3NDEKTSV4RRFFQ69G5FAV"), "its items listed, the phone's among them: " + shown)
+  let put = vt_call(core, 93, "vault.putItem", "{" + vt_ws() + ",\"vault\":\"" + id + "\",\"plain\":{\"kind\":\"token\",\"name\":\"X\",\"fields\":{\"value\":\"v\"}}}")
+  vt_must(vt_code(put) == "vault_waiting" && base_codec::json_stringify(put).contains("Station One"), "refused as waiting: " + base_codec::json_stringify(put))
+}
+
+test "vault 6C R2: a forged copy of a version a prefix took is never taken from what was found for the genuine one" {
+  let rt = effect::Runtime::new()
+  let st = VtStation::new()
+  let h = VtHost::new()
+  let (core, _cloud, id) = vk_world(rt, "vk-cache", st, h)
+  let k = lw_keys()
+  let g = lw_genesis(k, LW_WS)
+  let rm = lw_entry(k.a1_sign, LW_WS, 1, Some(lw_hash(g)), 1.0, "device.remove", form::Json::Obj([("id", lw_s(vs_phone_device()))]))
+  let _ = vt_call(core, 89, "vault.lock", "{" + vt_ws() + "}")
+  match core.apply_lock_chain([g, rm], lw_hash(g)) {
+    Ok(_) => ()
+    Err(e) => panic("held: " + e)
+  }
+  let v = vk_station_vault(st, id)
+  vt_must(core.vault_took_as(LW_WS, v).is_some(), "the genuine one taken by the chain before")
+  let fs = vj_fields(Some(v)).copy()
+  base_codec::json_obj_set(fs, "name", base_codec::json_str("Forged"))
+  vt_must(core.vault_took_as(LW_WS, base_codec::json_obj(fs)).is_none(), "its forged copy by nothing")
+}
+
+test "vault 6C R2: a service's sign-in begun by another account on this device is neither completed nor used up" {
+  let rt = effect::Runtime::new()
+  let st = VtStation::new()
+  let h = VtHost::new()
+  let core = vt_core(rt, "vk-oauth-sub", st, h)
+  let _ = vt_topic(core, 1, "vaults", "")
+  let _ = rt.run_ready()
+  let id = vt_made(core, st)
+  let url = vj_text(vt_ok(vt_call(core, 100, "vault.oauthBegin", "{" + vt_ws() + ",\"vault\":\"" + id + "\",\"provider\":\"slack\",\"back\":\"web\"}")), "url")
+  let state = match url.index_of("state=") {
+    i if i >= 0 => {
+      let rest = url.slice(i + 6, url.length())
+      match rest.index_of("&") { j if j >= 0 => rest.slice(0, j); _ => rest }
+    }
+    _ => ""
+  }
+  let kept = match h.storage.get("device/vault-oauth") { Some(b) => bytes_to_str(b); None => "" }
+  vt_must(kept.contains("u-alice"), "kept as alice's: " + kept)
+  // (another account of the same workspace mounted)
+  core.membership.account_sub = "u-bob"
+  let c = vt_call(core, 101, "vault.oauthComplete", "{" + vt_ws() + ",\"query\":\"code=c1&state=" + state + "\"}")
+  vt_must(vt_code(c) == "vault_oauth_stale", "not bob's to complete: " + base_codec::json_stringify(c))
+  vt_must(h.fetched.length() == 0, "nothing exchanged")
+  let after = match h.storage.get("device/vault-oauth") { Some(b) => bytes_to_str(b); None => "" }
+  vt_must(after.contains(state.slice(0, 20)) || after == kept, "alice's kept: " + after)
+}
+
+test "vault 6C R2: an old personal vault's recovery key the record shows not is kept by the one this device made it with" {
+  let lock = vk_shared_lock(true, ed25519_key_id(lw_seed(201)), ed25519_key_id(lw_seed(202)))
+  let pub_ = vs_box_of(70)
+  let v = form::Json::Obj([
+    ("v", form::Json::Num(1.0)), ("ws", lw_s(LW_WS)), ("id", lw_s("v_old")), ("owner", lw_s("u-alice")), ("members", form::Json::Arr([lw_s("u-alice")])),
+    ("epoch", form::Json::Num(0.0)), ("seq", form::Json::Num(3.0)), ("keys", form::Json::Arr([])), ("recovery", lw_s("sealed")),
+  ])
+  vt_must(vault_core::resolve_vault_recovery(v, [], [v], lock, []).is_none(), "nothing shows it: none")
+  vt_must(vault_core::resolve_vault_recovery(v, [], [v], lock, [("v_old", pub_)]) == Some(pub_), "this device's own map: kept")
+  vt_must(vault_core::resolve_vault_recovery(v, [], [v], lock, [("v_old", pub_), ("v_other", vs_box_of(71))]).is_none() == false, "its own entry wins at epoch 0")
 }

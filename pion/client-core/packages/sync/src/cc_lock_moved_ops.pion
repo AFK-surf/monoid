@@ -557,7 +557,19 @@ fn ClientCore::roster_moved_k(self : ClientCore, ws : String, act : RosterAct, k
         None => self.unnote(ws, m)
       }
       let n = self.moved_what_of(ws, "member", "sub", m)
-      self.vault_level_k(ws, Some(m), fn() -> Unit {
+      let mf = match self.held_lock_of(ws) {
+        Some((g, _, _, _)) => self.moved_read_fence(ws, g)
+        None => {
+          k(Err(self.moved_not_trusted_err()))
+          return
+        }
+      }
+      self.vault_level_k(ws, Some(("", m)), fn() -> Unit {
+        // (the account, the workspace being theirs or the root held gone while the vaults were read: nothing said)
+        if !self.moved_read_stands(mf) {
+          k(Err(self.moved_not_trusted_err()))
+          return
+        }
         self.say_moved_k(ws, [MovedSaid::MemberRemove(m)], "removeMember", n, "", self.moved_act_text("removeMember", n, ""), k)
       })
     }
@@ -742,7 +754,6 @@ fn ClientCore::call_lock_moved(self : ClientCore, id : Int64, call_name : String
     "lock.switchToMonoid" => self.switch_to_monoid_moved_k(ws, answer)
     "lock.joinStation" => self.station_moved_k(ws, param("station"), answer)
     "lock.renew" => self.web_moved_k(ws, param("device"), "web", answer)
-    "lock.removeDevice" => self.web_moved_k(ws, param("device"), "web.remove", answer)
     _ => return Some(protocol::CoreEvent::Err(id, lock_moved_err()))
   }
   None

@@ -391,15 +391,22 @@ pub fn signed_by_current(lock : vault::LockView, v : form::Json) -> Option[vault
   if vault_trusted_by(aug, v) { Some(aug) } else { None }
 }
 
-/// Whether `v` was signed by a device of `lock` whose id or person is among `out` (`takeBefore`'s signer).
-pub fn signed_by_out(lock : vault::LockView, v : form::Json, out : Array[String]) -> Bool {
+/// Whether `v` was signed by a device of `lock` taken out since (`takeBefore`'s signer): `out` names each one taken out
+/// as `(device id, its person)` (a member taken out whole as `("", sub)`), so a device another member's shares the id
+/// of never stands for the one taken out (#9868).
+pub fn signed_by_out(lock : vault::LockView, v : form::Json, out : Array[(String, String)]) -> Bool {
   let key = match tk_sig_of(v, "key") {
     Some(k) => k
     None => ""
   }
   for e in lock_entries(lock) {
-    if (e.1.sign_key == Some(key) || e.2.contains(key)) && (out.contains(e.0) || out.contains(e.1.sub)) {
-      return true
+    if e.1.sign_key != Some(key) && !e.2.contains(key) {
+      continue
+    }
+    for o in out {
+      if e.1.sub == o.1 && (o.0.length() == 0 || o.0 == e.0) {
+        return true
+      }
     }
   }
   false
@@ -493,8 +500,15 @@ pub fn owner_signed_in(lock : vault::LockView, v : form::Json, owner : String) -
 /// A personal vault's recovery key as the signed record itself shows it (`resolveVaultRecovery`, without the device's
 /// own recovery map, which is the set-up's): its own `recoveryPub` of its epoch; else one its keys' certificates, the
 /// owner's certificates held and the owner's other vaults all agree on alone; else none (`recoveryLost`). `boxes`:
-/// every certificate held (`allBoxes`); `vaults`: every vault held.
-pub fn resolve_vault_recovery(v : form::Json, boxes : Array[form::Json], vaults : Array[form::Json], lock : vault::LockView) -> Option[String] {
+/// every certificate held (`allBoxes`); `vaults`: every vault held; `local`: the recovery key each vault made or
+/// reconciled on this device is sealed to (`localByVault`).
+pub fn resolve_vault_recovery(
+  v : form::Json,
+  boxes : Array[form::Json],
+  vaults : Array[form::Json],
+  lock : vault::LockView,
+  local : Array[(String, String)],
+) -> Option[String] {
   let vv = Some(v)
   if tk_text(vv, "scope") == Some("workspace") || tk_text(vv, "recovery").is_none() {
     return None
@@ -544,6 +558,11 @@ pub fn resolve_vault_recovery(v : form::Json, boxes : Array[form::Json], vaults 
         }
       }
     }
+    for l in local {
+      if Some(l.0) != id && l.1 != candidate {
+        return true
+      }
+    }
     false
   }
   let pub_said = form::json_field(vv, "recoveryPub")
@@ -560,6 +579,13 @@ pub fn resolve_vault_recovery(v : form::Json, boxes : Array[form::Json], vaults 
       return Some(p)
     }
     return None
+  }
+  if tk_num(vv, "epoch") == Some(0.0) {
+    for l in local {
+      if Some(l.0) == id && usable_box_key(l.1) {
+        return Some(l.1)
+      }
+    }
   }
   if key_pubs.length() == 1 {
     let only = key_pubs[0]

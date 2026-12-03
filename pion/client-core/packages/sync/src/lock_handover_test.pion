@@ -173,3 +173,70 @@ test "handover: a hand over by itself set going for an account let go of in the 
   let _ = rt.run_ready()
   ho_must(cloud.asked.length() == 1, "signed for the account mounted: " + cloud.asked.length().to_string())
 }
+
+test "remove (6C R2): her phone taken off her own lock, the bound workspace's lock refusing to take it out too: the call fails, never said done" {
+  let (rt, core, _st, cloud) = ho_world("ho-takeoff", 10.0)
+  let k = lw_keys()
+  let pseed = lw_seed(401)
+  let pg = ho_person(k, pseed)
+  let phone = lw_pub_hex(lw_seed(29))
+  let phone_key = lw_seed(402)
+  let d = lw_entry(pseed, "person:u-alice", 1, Some(lw_hash(pg)), 1.0, "device", form::Json::Obj([
+    ("key", lw_s(ed25519_key_id(phone_key))), ("id", lw_s(phone)), ("label", lw_s("Alice Phone")), ("sign_key", lw_s(ed25519_key_id(k.a2_sign))),
+  ]))
+  ho_must(core.load_person_lock_json(lw_codec([pg, d]), "u-alice"), "her phone on her lock")
+  let _ = lw_call(core, 7, "lock.removeDevice", "{\"workspace\":\"" + LW_WS + "\",\"device\":\"" + phone + "\"}")
+  let _ = rt.run_ready()
+  // (taken off her own lock first, the cloud's CAS first)
+  let mut n = 0
+  while cloud.waiting() > 0 && n < 6 && !cloud.asked[cloud.asked.length() - 1].1.contains("/v1/workspaces/") && !cloud.asked[cloud.asked.length() - 1].2.contains("/v1/workspaces/") {
+    cloud.reply(200, base_codec::json_obj([]))
+    rt.advance(LOCK_ASKED_MS * 2)
+    let _ = rt.run_ready()
+    n += 1
+  }
+  let last = cloud.asked[cloud.asked.length() - 1]
+  ho_must(last.3.contains("device.remove") && last.3.contains(phone), "then out of the bound workspace's lock: " + last.2 + " " + last.3)
+  // (the workspace's lock refusing it)
+  cloud.fail("network")
+  rt.advance(LOCK_ASKED_MS * 4)
+  let _ = rt.run_ready()
+  let f = lw_frame(lw_frames(core), 7)
+  ho_must(lw_err(f).length() > 0, "the call fails: " + match f { Some(x) => base_codec::json_stringify(x); None => "none" })
+}
+
+test "remove (6C R2): a cold start's lock.removeDevice of a bound device waits for what is kept beside her own lock, then takes it off there" {
+  let rt = effect::Runtime::new()
+  let k = lw_keys()
+  let st = LwStation::new(rt)
+  let core = lw_core(rt, "ho-cold-remove", k, Some(k.a1_sign), st)
+  let pseed = lw_seed(401)
+  let h = PlHost::new(pseed)
+  h.id = Some(ed25519_key_id(pseed))
+  let pkey = pr_hex_key("personal-lock-pending-")
+  h.hold_reads.push(pkey)
+  core.set_personal_host(h.host())
+  let pg = ho_person(k, pseed)
+  let phone = lw_pub_hex(lw_seed(29))
+  let d = lw_entry(pseed, "person:u-alice", 1, Some(lw_hash(pg)), 1.0, "device", form::Json::Obj([
+    ("key", lw_s(ed25519_key_id(lw_seed(402)))), ("id", lw_s(phone)), ("label", lw_s("Alice Phone")), ("sign_key", lw_s(ed25519_key_id(k.a2_sign))),
+  ]))
+  let g = lw_genesis(k, LW_WS)
+  let bind = lw_entry(k.a1_sign, LW_WS, 1, Some(lw_hash(g)), 1.0, "person", form::Json::Obj([("sub", lw_s("u-alice")), ("person", lw_s(lw_hash(pg)))]))
+  match core.apply_lock_chain([g, bind], lw_hash(g)) {
+    Ok(_) => ()
+    Err(e) => panic("chain: " + e)
+  }
+  ho_must(core.load_person_lock_json(lw_codec([pg, d]), "u-alice"), "her lock pinned")
+  let me = "{\"user\":{\"sub\":\"u-alice\",\"email\":\"alice@example.com\"},\"workspaces\":[{\"id\":\"" + LW_WS + "\",\"name\":\"W\",\"role\":\"owner\"}]}"
+  let _ = core.db.run(sql_account_doc_put(), params=[base_codec::json_str("me"), base_codec::json_str(me), base_codec::json_int64(1000L)])
+  core.set_on_person_lock_pinned(fn(_s : String, _e : Array[base_codec::Json], done : (Bool) -> Unit) -> Unit { done(true) })
+  let cloud = LwCloud::new(rt)
+  cloud.wire(core)
+  let _ = lw_call(core, 8, "lock.removeDevice", "{\"workspace\":\"" + LW_WS + "\",\"device\":\"" + phone + "\"}")
+  let _ = rt.run_ready()
+  ho_must(cloud.asked.length() == 0, "nothing signed before what is kept beside her lock is read: " + cloud.asked.length().to_string())
+  h.release()
+  let _ = rt.run_ready()
+  ho_must(cloud.asked.length() >= 1 && cloud.asked[0].2.contains("personal-lock"), "then off her own lock first: " + (if cloud.asked.length() > 0 { cloud.asked[0].2 } else { "nothing" }))
+}

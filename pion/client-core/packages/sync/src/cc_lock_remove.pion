@@ -101,17 +101,32 @@ fn ClientCore::call_lock_remove_device(self : ClientCore, id : Int64, ws : Strin
       Err(e) => self.reply_later(protocol::CoreEvent::Err(id, e))
     }
   }
+  // (what is kept beside the person's own lock read first: which lock lets the device in is decided only on it, a
+  // device bound there never taken for one of the chain alone)
+  if self.lock_writes.personal_host.is_none() || self.lock_writes.personal.loaded {
+    return self.lock_remove_routed(id, ws, device, answer)
+  }
+  let fence = self.personal_fence()
+  self.personal_loaded_k(fence, fn() -> Unit {
+    match self.personal_unloaded(fence) {
+      Some(e) => answer(Err(e))
+      None =>
+      match self.lock_remove_routed(id, ws, device, answer) {
+        Some(ev) => self.reply_later(ev)
+        None => ()
+      }
+    }
+  })
+  None
+}
+
+/// `lock.removeDevice` once what is kept beside the person's own lock is read: by which lock lets the device in.
+fn ClientCore::lock_remove_routed(self : ClientCore, id : Int64, ws : String, device : String, answer : (Result[Unit, protocol::CoreError]) -> Unit) -> Option[protocol::CoreEvent] {
   // Their own app device, where they bound a lock of their own: that lock is what lets it in, so it is taken off that
   // one, and out of this one after it (`takeOffBound`).
   match self.lock_on_own_lock(ws, device) {
     Some(key) => {
-      let fence = self.personal_fence()
-      self.personal_loaded_k(fence, fn() -> Unit {
-        match self.personal_unloaded(fence) {
-          Some(e) => answer(Err(e))
-          None => self.personal_remove_leveled_k(fence, key, answer)
-        }
-      })
+      self.personal_remove_leveled_k(self.personal_fence(), key, answer)
       return None
     }
     None => ()
@@ -127,6 +142,14 @@ fn ClientCore::call_lock_remove_device(self : ClientCore, id : Int64, ws : Strin
         let fence = self.personal_fence()
         let name = self.lock_device_text("app", label, false)
         self.vault_level_of_k(device, fn() -> Unit {
+          // (the account gone while the vaults were read: nothing asked, nothing signed)
+          match self.personal_fence_broken(fence) {
+            Some(e) => {
+              answer(Err(e))
+              return
+            }
+            None => ()
+          }
           self.personal_remove_carried_k(fence, device, label, self.moved_act_text("removeDevice", name, ""), fn(r : Result[Unit, protocol::CoreError]) -> Unit {
             match r {
               Ok(_) => self.lock_took_out_moved_all(device)
@@ -152,6 +175,14 @@ fn ClientCore::call_lock_remove_device(self : ClientCore, id : Int64, ws : Strin
   // key for it keyed anew as part of it)
   let fence = self.lock_fence(ws, self.membership.effective_sub())
   self.vault_level_k(ws, None, fn() -> Unit {
+    // (the account or the workspace's access gone while the vaults were read: nothing taken out, nothing signed)
+    match self.fence_broken(fence) {
+      Some(e) => {
+        self.lock_call_done(id, fence, Err(e))
+        return
+      }
+      None => ()
+    }
     self.vault_took_out(ws, device)
     self.lock_append_k(fence, "device.remove", fn(_s : lock::LockState) -> Result[form::Json, protocol::CoreError] { Ok(form::Json::Obj([("id", form::Json::Str(device))])) }, [], fn(r : Result[base_codec::Json, protocol::CoreError]) -> Unit {
       self.lock_call_done(id, fence, r)
@@ -183,7 +214,13 @@ fn ClientCore::personal_remove_leveled_k(self : ClientCore, fence : PersonalFenc
   }
   match target {
     Some(id) => if self.personal_key() != Some(key) {
-      self.vault_level_of_k(id, fn() -> Unit { self.personal_remove_device_k(fence, key, k) })
+      self.vault_level_of_k(id, fn() -> Unit {
+        // (the account gone while the vaults were read: nobody asked, nothing signed)
+        match self.personal_fence_broken(fence) {
+          Some(e) => k(Err(e))
+          None => self.personal_remove_device_k(fence, key, k)
+        }
+      })
       return
     }
     None => ()
@@ -193,20 +230,37 @@ fn ClientCore::personal_remove_leveled_k(self : ClientCore, fence : PersonalFenc
 
 /// A device this one just took off its person's own lock taken out of each workspace's lock where the person bound it
 /// and this device signs for them (`takeOffBound`): where the chain moved or no safe mode is on, the vaults of theirs
-/// that held a key for it keyed anew there now (`tookOutMoved`); never this device.
-fn ClientCore::personal_take_off_bound_k(self : ClientCore, fence : PersonalFence, id : String, k : () -> Unit) -> Unit {
-  self.personal_take_off_each(fence, id, self.personal_owned_workspaces(), 0, k)
+/// that held a key for it keyed anew there now (`tookOutMoved`); never this device. `k` with the first workspace's
+/// refusal where one did not take it out (it still lets the device in there: said, never answered as done; taken out
+/// there by `lock.removeDevice`), none where all did.
+fn ClientCore::personal_take_off_bound_k(self : ClientCore, fence : PersonalFence, id : String, k : (Option[protocol::CoreError]) -> Unit) -> Unit {
+  self.personal_take_off_each(fence, id, self.personal_owned_workspaces(), 0, None, k)
 }
 
-fn ClientCore::personal_take_off_each(self : ClientCore, fence : PersonalFence, id : String, wss : Array[String], i : Int, k : () -> Unit) -> Unit {
-  if i >= wss.length() || self.personal_fence_broken(fence).is_some() {
-    k()
+fn ClientCore::personal_take_off_each(
+  self : ClientCore,
+  fence : PersonalFence,
+  id : String,
+  wss : Array[String],
+  i : Int,
+  failed : Option[protocol::CoreError],
+  k : (Option[protocol::CoreError]) -> Unit,
+) -> Unit {
+  match self.personal_fence_broken(fence) {
+    Some(e) => {
+      k(Some(e))
+      return
+    }
+    None => ()
+  }
+  if i >= wss.length() {
+    k(failed)
     return
   }
   let ws = wss[i]
   if self.vault_moved_here(ws) || !self.vault_safe(ws) {
     self.vault_took_out_moved(ws, id)
-    self.personal_take_off_each(fence, id, wss, i + 1, k)
+    self.personal_take_off_each(fence, id, wss, i + 1, failed, k)
     return
   }
   let theirs = match self.personal_signs_bound(ws) {
@@ -217,13 +271,17 @@ fn ClientCore::personal_take_off_each(self : ClientCore, fence : PersonalFence, 
     None => false
   }
   if !theirs {
-    self.personal_take_off_each(fence, id, wss, i + 1, k)
+    self.personal_take_off_each(fence, id, wss, i + 1, failed, k)
     return
   }
   let lf = self.lock_fence(ws, fence.sub)
   self.vault_took_out(ws, id)
-  self.lock_append_k(lf, "device.remove", fn(_st : lock::LockState) -> Result[form::Json, protocol::CoreError] { Ok(form::Json::Obj([("id", form::Json::Str(id))])) }, [], fn(_ : Result[base_codec::Json, protocol::CoreError]) -> Unit {
-    self.personal_take_off_each(fence, id, wss, i + 1, k)
+  self.lock_append_k(lf, "device.remove", fn(_st : lock::LockState) -> Result[form::Json, protocol::CoreError] { Ok(form::Json::Obj([("id", form::Json::Str(id))])) }, [], fn(r : Result[base_codec::Json, protocol::CoreError]) -> Unit {
+    let next = match (failed, r) {
+      (None, Err(e)) => Some(e)
+      _ => failed
+    }
+    self.personal_take_off_each(fence, id, wss, i + 1, next, k)
   })
 }
 

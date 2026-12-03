@@ -161,7 +161,8 @@ fn ClientCore::vault_oauth_begin_k(self : ClientCore, ws : String, vault_id : St
       verifier,
       state,
       at: self.rt.now(),
-      extra: [],
+      // (whose sign-in it is: another account's on this device never completes it, `vault_oauth_mine`)
+      extra: [("sub", base_codec::json_str(self.membership.effective_sub()))],
     }))
     (Some(next), ())
   }, fn(r : Result[Unit, protocol::CoreError]) -> Unit {
@@ -175,6 +176,19 @@ fn ClientCore::vault_oauth_begin_k(self : ClientCore, ws : String, vault_id : St
       }
     }
   })
+}
+
+/// Whether what began is this account's: begun by it, or kept by a core from before that said nobody.
+fn ClientCore::vault_oauth_mine(self : ClientCore, p : vault_core::OauthPending) -> Bool {
+  for e in p.extra {
+    if e.0 == "sub" {
+      return match e.1 {
+        base_codec::Json::Str(s) => s == self.membership.effective_sub()
+        _ => false
+      }
+    }
+  }
+  true
 }
 
 /// One form's `POST` to a service through the host (`host.fetch`): its status and body, or why it went nowhere.
@@ -199,10 +213,23 @@ fn ClientCore::vault_oauth_complete_k(self : ClientCore, ws : String, query : St
     if !ok() {
       return (None, vault_core::OauthCame::Refused("auth_stale", None))
     }
-    let came = vault_core::oauth_came(query, ws, all, self.rt.now())
+    // (another account's begun here is neither completed nor used up by this one: kept as it was)
+    let mine : Array[(String, vault_core::OauthPending)] = []
+    let others : Array[(String, vault_core::OauthPending)] = []
+    for p in all {
+      if self.vault_oauth_mine(p.1) { mine.push(p) } else { others.push(p) }
+    }
+    let with_others = fn(left : Array[(String, vault_core::OauthPending)]) -> Array[(String, vault_core::OauthPending)] {
+      let out = left.copy()
+      for o in others {
+        out.push(o)
+      }
+      out
+    }
+    let came = vault_core::oauth_came(query, ws, mine, self.rt.now())
     match came {
-      vault_core::OauthCame::Refused(_, left) => (left, came)
-      vault_core::OauthCame::Exchange(_, _, left) => (Some(left), came)
+      vault_core::OauthCame::Refused(_, left) => (match left { Some(l) => Some(with_others(l)); None => None }, came)
+      vault_core::OauthCame::Exchange(_, _, left) => (Some(with_others(left)), came)
     }
   }, fn(r : Result[vault_core::OauthCame, protocol::CoreError]) -> Unit {
     let came = match r {

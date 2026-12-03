@@ -387,7 +387,14 @@ fn ClientCore::personal_remove_device_k(self : ClientCore, fence : PersonalFence
               finish(Ok(()))
             } else {
               // (another of theirs taken off: the devices approved in workspaces' locks put on after, `#addApproved`)
-              self.personal_add_approved_k(fence, handle, fn() -> Unit { self.personal_take_off_bound_k(fence, id, fn() -> Unit { finish(Ok(())) }) })
+              self.personal_add_approved_k(fence, handle, fn() -> Unit {
+                self.personal_take_off_bound_k(fence, id, fn(failed : Option[protocol::CoreError]) -> Unit {
+                  finish(match failed {
+                    Some(e) => Err(e)
+                    None => Ok(())
+                  })
+                })
+              })
             }
             _ => finish(r)
           }

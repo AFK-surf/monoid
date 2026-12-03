@@ -89,7 +89,7 @@ struct VaultMem {
   /// for them may read the box key to be keyed anew (`rekeyGone`).
   out : Map[String, Array[String]]
   /// The lock just before a removal this device made, with whom it took out (`beforeOut`, `keepBefore`).
-  before_out : Map[String, (vault::LockView, Array[String])]
+  before_out : Map[String, (vault::LockView, Array[(String, String)])]
   /// What a prefix of a chain took (`prefixTook`'s `took`), by the chain and the version.
   took_cache : Map[String, Option[vault::LockView]]
   /// `device/vault-oauth`'s turns, the device's (`vault_oauth_turn_k`): one under way, and those waiting.
@@ -166,6 +166,8 @@ fn ClientCore::vault_change(self : ClientCore, ws : String, f : (VaultHeldEdit) 
   }
   match store::put_workspace_pref(self.db, ws, "vault", text) {
     sql::SqlResult::Ok(_) => {
+      // (the teammates' chains and roles a person's own lock is read with may have moved: nothing found before kept)
+      self.vault.took_cache.clear()
       self.vault_keep_took(ws)
       self.vault_touched(ws)
       true

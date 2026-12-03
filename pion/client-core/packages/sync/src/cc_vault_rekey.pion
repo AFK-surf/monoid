@@ -59,8 +59,9 @@ struct VaultLevel {
 
 /// The vaults held of `ws` brought level with the stations holding them, before this device takes a device or a
 /// member out at the person's asking (`levelVaults`): each read again, `VAULT_LEVEL_MS` at most, asking nothing; then,
-/// where the chain moved or no safe mode is on, the state just before kept for `out` (`keepBefore`).
-fn ClientCore::vault_level_k(self : ClientCore, ws : String, out : Option[String], k : () -> Unit) -> Unit {
+/// where the chain moved or no safe mode is on, the state just before kept for `out` (`keepBefore`): a device as
+/// `(its id, its person)`, a member as `("", their sub)`.
+fn ClientCore::vault_level_k(self : ClientCore, ws : String, out : Option[(String, String)], k : () -> Unit) -> Unit {
   if !self.vault_able() {
     k()
     return
@@ -117,6 +118,7 @@ fn ClientCore::vault_level_k(self : ClientCore, ws : String, out : Option[String
 /// `levelVaults` of every workspace of the person's here, as one of their devices (`out`) is taken off their own lock
 /// (`levelVaultsOf`): all at once, `k` once all ended.
 fn ClientCore::vault_level_of_k(self : ClientCore, out : String, k : () -> Unit) -> Unit {
+  let me = self.membership.effective_sub()
   let wss = self.personal_owned_workspaces()
   if wss.length() == 0 {
     k()
@@ -124,7 +126,7 @@ fn ClientCore::vault_level_of_k(self : ClientCore, out : String, k : () -> Unit)
   }
   let st = VaultLevel::{ left: wss.length(), over: false }
   for ws in wss {
-    self.vault_level_k(ws, Some(out), fn() -> Unit {
+    self.vault_level_k(ws, Some((out, me)), fn() -> Unit {
       st.left -= 1
       if st.left <= 0 && !st.over {
         st.over = true
@@ -135,8 +137,9 @@ fn ClientCore::vault_level_of_k(self : ClientCore, out : String, k : () -> Unit)
 }
 
 /// The lock just before a removal this device makes where the chain moved or no safe mode is on, kept for this run with
-/// whom it takes out (`keepBefore`): never let go for the rest of the run, as a chain not moved takes any prefix.
-fn ClientCore::vault_keep_before(self : ClientCore, ws : String, out : String) -> Unit {
+/// whom it takes out (`keepBefore`), each as `(device id, person)` or `("", member)` so that another member's device of
+/// the same id never stands for it (#9868): never let go for the rest of the run, as a chain not moved takes any prefix.
+fn ClientCore::vault_keep_before(self : ClientCore, ws : String, out : (String, String)) -> Unit {
   let lock = match self.vault_lock_of(ws) {
     Ok(l) => l
     Err(_) => return
@@ -145,7 +148,13 @@ fn ClientCore::vault_keep_before(self : ClientCore, ws : String, out : String) -
     Some((_, xs)) => xs.copy()
     None => []
   }
-  if !outs.contains(out) {
+  let mut had = false
+  for o in outs {
+    if o.0 == out.0 && o.1 == out.1 {
+      had = true
+    }
+  }
+  if !had {
     outs.push(out)
   }
   self.vault.before_out.set(ws, (lock, outs))
@@ -170,13 +179,7 @@ fn ClientCore::vault_take_before(self : ClientCore, ws : String, id : String) ->
   if !vault_trusted(lock, theirs) || !vault_core::signed_by_out(lock, ft, outs) {
     return false
   }
-  let took = self.vault_change(ws, fn(h : VaultHeldEdit) -> Unit {
-    h.set_in("vaults", id, Some(theirs))
-    h.set_in("later", id, None)
-  })
-  if !took {
-    return false
-  }
+  // (what of that state took it written first: where it cannot be, the version stays aside, never held unvouched)
   let was = self.vault_took_held(ws)
   let epoch = vj_num(theirs, "epoch").to_string()
   let next : Array[(String, base_codec::Json)] = []
@@ -195,8 +198,13 @@ fn ClientCore::vault_take_before(self : ClientCore, ws : String, id : String) ->
   if !put {
     next.push((id, base_codec::json_obj([(epoch, slice)])))
   }
-  let _ = store_put_vault_took(self, ws, next)
-  true
+  if !store_put_vault_took(self, ws, next) {
+    return false
+  }
+  self.vault_change(ws, fn(h : VaultHeldEdit) -> Unit {
+    h.set_in("vaults", id, Some(theirs))
+    h.set_in("later", id, None)
+  })
 }
 
 fn store_put_vault_took(self : ClientCore, ws : String, took : Array[(String, base_codec::Json)]) -> Bool {
@@ -263,7 +271,7 @@ fn ClientCore::vault_rekey_gone(self : ClientCore, ws : String) -> Unit {
     ids.push((vj_text(v, "id"), vj_num(v, "seq")))
   }
   if asked.length() == 0 {
-    self.vault_rekey_each(ws, ids, 0)
+    self.vault_rekey_each(ws, ids, 0, self.account_epoch)
     return
   }
   // (what they wait for asked for no more, and every capability taken before the person is asked)
@@ -297,7 +305,9 @@ fn ClientCore::vault_rekey_gone(self : ClientCore, ws : String) -> Unit {
       let mut wrapped = ""
       for key in vault_keys(v) {
         match base_codec::json_get(key, "cert") {
-          Some(c) => if wrapped.length() == 0 && vj_field(c, "device") == Some(device) { wrapped = vj_text(key, "wrapped") }
+          Some(c) => if wrapped.length() == 0 && vj_field(c, "device") == Some(device) && vault_cert_owners(lock, c, true).contains(sub) {
+            wrapped = vj_text(key, "wrapped")
+          }
           None => ()
         }
       }
@@ -307,18 +317,19 @@ fn ClientCore::vault_rekey_gone(self : ClientCore, ws : String) -> Unit {
       }
     }
     vault_core::zero_bytes(priv_key)
-    self.vault_rekey_each(ws, ids, 0)
+    self.vault_rekey_each(ws, ids, 0, epoch)
   })
 }
 
 /// Each of `ids` keyed anew in turn (`rekeyGone`'s loop), a failure stopping none of the rest.
-fn ClientCore::vault_rekey_each(self : ClientCore, ws : String, ids : Array[(String, Int64)], i : Int) -> Unit {
-  if i >= ids.length() {
+/// None run under another account than `epoch`'s.
+fn ClientCore::vault_rekey_each(self : ClientCore, ws : String, ids : Array[(String, Int64)], i : Int, epoch : Int64) -> Unit {
+  if i >= ids.length() || self.account_epoch != epoch {
     return
   }
   let (id, seq) = ids[i]
   self.vault_rekey_k(ws, id, seq, self.vault_cap(ws, id), fn(_r : Result[Unit, protocol::CoreError]) -> Unit {
-    self.vault_rekey_each(ws, ids, i + 1)
+    self.vault_rekey_each(ws, ids, i + 1, epoch)
   })
 }
 
@@ -394,6 +405,85 @@ fn ClientCore::vault_rekey_k(self : ClientCore, ws : String, id : String, seq : 
       done(Ok(()))
       return
     }
+    // (a personal vault of this person's: the recovery key it was made with on this device, `localByVault`; one that
+    // cannot be read takes nothing of it, the revocation going first)
+    if vault_is_ws(v) || vj_text(v, "owner") != me {
+      self.vault_rekey_write_k(RekeyAt::{ ws, id, seq, cap, epoch, v, old, lock, me, h, to, members }, [], done)
+      return
+    }
+    let host_ = match self.vault.host {
+      Some(x) => x
+      None => {
+        done(Ok(()))
+        return
+      }
+    }
+    (host_.storage_get)(vault_core::pending_recovery_cert_key(me, ws), fn(r : Result[Option[Bytes], String]) -> Unit {
+      if !self.vault_cap_ok(cap, epoch) {
+        done(Err(self.vault_stale()))
+        return
+      }
+      let local = match r {
+        Ok(raw) => match vault_core::recovery_state_of(me, ws, raw) {
+          Ok(Some(st)) => st.by_vault
+          _ => []
+        }
+        Err(_) => []
+      }
+      // (written anew while it was read: nothing left to do here)
+      match self.vault_held(ws) {
+        Ok(x) => match VaultHeldEdit::of(x).get_in("vaults", id) {
+          Some(now) => if vj_num(now, "seq") != seq {
+            done(Ok(()))
+            return
+          }
+          None => {
+            done(Ok(()))
+            return
+          }
+        }
+        Err(e) => {
+          done(Err(e))
+          return
+        }
+      }
+      self.vault_rekey_write_k(RekeyAt::{ ws, id, seq, cap, epoch, v, old, lock, me, h, to, members }, local, done)
+    })
+  }, fn() -> Unit { k(Err(self.vault_stale())) })
+}
+
+/// What a keying anew of one vault goes by once its key, its lock and whom it is sealed to are known (`#rekey`'s).
+struct RekeyAt {
+  ws : String
+  id : String
+  seq : Int64
+  cap : VaultCapability
+  epoch : Int64
+  v : base_codec::Json
+  old : Bytes
+  lock : vault::LockView
+  me : String
+  h : VaultHeldEdit
+  to : Array[(base_codec::Json, String)]
+  members : Array[String]
+}
+
+/// The version keyed anew made, signed and written (`#rekey`'s `made` and `#putVault`), `local` the recovery keys this
+/// device made each vault with.
+fn ClientCore::vault_rekey_write_k(self : ClientCore, a : RekeyAt, local : Array[(String, String)], done : (Result[Unit, protocol::CoreError]) -> Unit) -> Unit {
+  let ws = a.ws
+  let id = a.id
+  let seq = a.seq
+  let cap = a.cap
+  let epoch = a.epoch
+  let v = a.v
+  let old = a.old
+  let lock = a.lock
+  let me = a.me
+  let h = a.h
+  let to = a.to
+  let members = a.members
+  {
     let key = self.vault_random(32)
     let is_ws = vault_is_ws(v)
     let vaults : Array[form::Json] = []
@@ -404,7 +494,7 @@ fn ClientCore::vault_rekey_k(self : ClientCore, ws : String, id : String, seq : 
     for c in vault_all_boxes(h) {
       boxes.push(codec_to_form(c))
     }
-    let recovery = if is_ws { None } else { vault_core::resolve_vault_recovery(codec_to_form(v), boxes, vaults, lock) }
+    let recovery = if is_ws { None } else { vault_core::resolve_vault_recovery(codec_to_form(v), boxes, vaults, lock, local) }
     let next_epoch = vj_num(v, "epoch") + 1L
     let context = vault_core::key_context(ws, id, next_epoch)
     let (keys, _) = self.vault_seal_to(to, key, context)
@@ -455,6 +545,10 @@ fn ClientCore::vault_rekey_k(self : ClientCore, ws : String, id : String, seq : 
           // Another version there: read again; one that came meanwhile, or one the device just taken out wrote checked
           // by the state just before that removal (`takeBefore`), keyed anew from as the lock comes. Else it waits.
           self.vault_read_station_k(ws + "/" + host, true, fn() -> Unit {
+            if !self.vault_cap_ok(cap, epoch) {
+              done(Err(self.vault_stale()))
+              return
+            }
             let moved_on = match self.vault_held(ws) {
               Ok(x) => match VaultHeldEdit::of(x).get_in("vaults", id) {
                 Some(now) => vj_num(now, "seq") != seq
@@ -482,5 +576,5 @@ fn ClientCore::vault_rekey_k(self : ClientCore, ws : String, id : String, seq : 
         }
       }
     })
-  }, fn() -> Unit { k(Err(self.vault_stale())) })
+  }
 }

@@ -864,4 +864,10 @@ fn ClientCore::refresh_all_moved_effective(self : ClientCore) -> Unit {
   for i in 0..<wss.length() {
     self.refresh_moved_effective(wss[i])
   }
+  // (no safe mode: the vaults go by this very lock, what it takes held as a workspace's lock coming does, `vaultCome`)
+  for ws in self.personal_owned_workspaces() {
+    if !self.vault_moved_here(ws) && !self.vault_safe(ws) {
+      self.vault_come(ws)
+    }
+  }
 }

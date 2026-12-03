@@ -457,9 +457,38 @@ fn ClientCore::vault_to_change(self : ClientCore, ws : String, lock : vault::Loc
     Err(e) => return Err(e)
   }
   match h.get_in("vaults", id) {
-    Some(v) => if vj_true(v, "deleted") || !vault_trusted(lock, v) { Err(unknown) } else { Ok(v) }
+    Some(v) =>
+    if vj_true(v, "deleted") {
+      Err(unknown)
+    } else if vault_trusted(lock, v) {
+      Ok(v)
+    } else if self.vault_waiting_as(ws, lock, v).is_some() {
+      // (waiting to be keyed anew: refused, saying the station it waits for, `waitingError`)
+      Err(vault_err("vault_waiting", i18n::tr(self.lang, "core-misc.vault.waiting", [("name", vj_text(v, "name")), ("station", self.vault_waits_on(ws, id))])))
+    } else {
+      Err(unknown)
+    }
     None => Err(unknown)
   }
+}
+
+/// The name of the station vault `id` waits on to be keyed anew, the one it lives on (`waitsOn`): its id's first
+/// characters where the workspace names none.
+fn ClientCore::vault_waits_on(self : ClientCore, ws : String, id : String) -> String {
+  let at = self.vault_host_of(ws, id)
+  let stations = match self.vault_ws_view(ws) {
+    Some(view) => vj_arr(base_codec::json_get(view, "stations"))
+    None => []
+  }
+  for st in stations {
+    if vj_field(st, "id") == Some(at) {
+      let n = vj_text(st, "name")
+      if n.length() > 0 {
+        return n
+      }
+    }
+  }
+  if at.length() > 8 { at.slice(0, 8) } else { at }
 }
 
 /// A vault's version signed with this app's key through the host (`sign(…, TAG.vault, signer)`): the host's signature
