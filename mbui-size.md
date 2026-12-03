@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [0dcdf058b](https://github.com/AFK-surf/monoid/commit/0dcdf058bfcfd95602a14da596055e5ca13f4d34) feat(core,ui): add unread-only filter to chat list | 0 | 0 | 0 | 32.09 |  | 30.91 | 59.35 | 125.31 | 117.54 |
 | [766bc7a2d](https://github.com/AFK-surf/monoid/commit/766bc7a2dda523e1015ddb892a80fe82970cb2ce) fix(ci): restore same-toolchain pion-ui seed CAS b | 0 | 0 | 0 | 32.08 |  | 30.9 | 59.35 | 124.9 | 122.49 |
 | [1899f9f8c](https://github.com/AFK-surf/monoid/commit/1899f9f8c9606909ab66adae7d4b8ce5f999bd72) feat(pion-core): a first vault set-up trusting the | 0 | 0 | 0 | 32.08 |  | 30.9 | 59.35 | 124.98 | 122.49 |
 | [23ba9c2af](https://github.com/AFK-surf/monoid/commit/23ba9c2af0916f5e041ecf24ec9087ab5a692045) fix(ui,mbui,pion): add View::clip_out rounded excl | 0 | 0 | 0 | 32.08 |  | 30.9 | 59.35 | 124.98 | 122.49 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [5ed845d66](https://github.com/AFK-surf/monoid/commit/5ed845d66809a1975a91d2e66be9709d01a6dbbe) docs(releases): 0.1.12655 stable notes (#10071) | 0 | 0 | 0 | 31.98 |  | 30.79 | 59.07 | 125.73 | 134.39 |
 | [32fe8f885](https://github.com/AFK-surf/monoid/commit/32fe8f885c1cedabb6eb14e5a5fa853f69edb984) fix(ui): lock chooser_button_node chevron to words | 0 | 0 | 0 | 31.98 |  | 30.79 | 59.07 | 125.73 | 134.39 |
 | [e3eccaf44](https://github.com/AFK-surf/monoid/commit/e3eccaf440f94d7e5512fed43a0fe5016817eb93) feat(pion-ui): ship the pure-Pion UI on every beta | 0 | 0 | 0 | 31.98 |  | 30.79 | 59.07 | 125.73 | 134.39 |
-| [739dda84d](https://github.com/AFK-surf/monoid/commit/739dda84d3ae445d2d384f9d1af093e3c98c5045) feat(composer): recall sent messages with up and d | 0 | 0 | 0 | 31.97 |  | 36.16 | 73.23 | 124.88 | 134.3 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [0dcdf058b](https://github.com/AFK-surf/monoid/commit/0dcdf058bfcfd95602a14da596055e5ca13f4d34) feat(core,ui): add unread-only filter to chat list | 0.63 | 0.82 | 3.18 | 4.18 | 7.79 | 2.36 | 6.58 | 57.74 |
 | [766bc7a2d](https://github.com/AFK-surf/monoid/commit/766bc7a2dda523e1015ddb892a80fe82970cb2ce) fix(ci): restore same-toolchain pion-ui seed CAS b | 0.63 | 0.82 | 3.18 | 4.18 | 7.79 | 2.36 | 6.58 | 58.1 |
 | [1899f9f8c](https://github.com/AFK-surf/monoid/commit/1899f9f8c9606909ab66adae7d4b8ce5f999bd72) feat(pion-core): a first vault set-up trusting the | 0.63 | 0.82 | 3.18 | 4.18 | 7.79 | 2.36 | 6.58 | 57.75 |
 | [23ba9c2af](https://github.com/AFK-surf/monoid/commit/23ba9c2af0916f5e041ecf24ec9087ab5a692045) fix(ui,mbui,pion): add View::clip_out rounded excl | 0.63 | 0.82 | 3.18 | 4.18 | 7.79 | 2.36 | 6.58 | 57.82 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [5ed845d66](https://github.com/AFK-surf/monoid/commit/5ed845d66809a1975a91d2e66be9709d01a6dbbe) docs(releases): 0.1.12655 stable notes (#10071) | 0.63 | 0.82 | 3.17 | 4.17 | 7.75 | 2.34 | 6.54 | 58.9 |
 | [32fe8f885](https://github.com/AFK-surf/monoid/commit/32fe8f885c1cedabb6eb14e5a5fa853f69edb984) fix(ui): lock chooser_button_node chevron to words | 0.63 | 0.82 | 3.17 | 4.17 | 7.75 | 2.34 | 6.54 | 59.23 |
 | [e3eccaf44](https://github.com/AFK-surf/monoid/commit/e3eccaf440f94d7e5512fed43a0fe5016817eb93) feat(pion-ui): ship the pure-Pion UI on every beta | 0.62 | 0.82 | 3.17 | 4.17 | 7.74 | 2.34 | 6.54 | 59.18 |
-| [739dda84d](https://github.com/AFK-surf/monoid/commit/739dda84d3ae445d2d384f9d1af093e3c98c5045) feat(composer): recall sent messages with up and d | 0.63 | 0.82 | 3.17 | 4.17 | 7.75 | 2.34 | 6.54 | 59 |
