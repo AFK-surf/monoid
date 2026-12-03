@@ -92,6 +92,23 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         }
       }
     })
+    match connects {
+      Some(c) => {
+        let term_ev : Channel[(String, String)] = Channel::new(64)
+        c.subscribe_terminal_events(term_ev)
+        spawn(s, fn() -> Unit {
+          while true {
+            match term_ev.recv() {
+              None => break
+              Some((ws, body)) => {
+                if box.send(Request::TerminalsChanged(ws, body)) { wake() }
+              }
+            }
+          }
+        })
+      }
+      None => ()
+    }
     let comma_rpc_in = comma_bridge.rpc_in
     spawn(s, fn() -> Unit {
       while true {
@@ -221,6 +238,14 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
           Some(PublishOverview) => {
             publish_overview(w, db, data, connects, owner, admin, events)
             owner.comma_bridge.push_metadata_all()
+          }
+          Some(TerminalsChanged(ws, body)) => {
+            let data_j = match base_codec::json_parse(body) {
+              Ok(v) => v
+              Err(_) => base_codec::json_obj([("terminals", base_codec::json_arr([]))])
+            }
+            let to_j = base_codec::json_obj([("workspace", base_codec::json_str(ws))])
+            remoting.events.tell("terminals", data_j, to_j, Some("terminals\u{0}" + ws))
           }
           Some(DeleteConnectFinish(done)) => {
             publish_overview(w, db, data, connects, owner, admin, events)

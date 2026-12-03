@@ -67,6 +67,10 @@ struct TermView {
 struct ManagedTerminal {
   id : String
   workspace : String
+  by : String
+  by_email : String
+  at : Int64
+  chat : Option[String]
   cwd : String
   tx_box : host_runtime::Mailbox[RunnerTx]
   reader_stop : host_runtime::CancelToken
@@ -95,6 +99,8 @@ pub enum HubCmd {
   Resize(String, Int, Int, Int, Channel[Bool])
   Control(String, Int, Bool, Bool, Int, Int, Bool, Channel[Bool])
   EndTerminal(String, String, Channel[Bool])
+  ListTerminals(String, Channel[String])
+  SetEventsSink(Channel[(String, String)])
   KillAll(Channel[Int])
   LiveCount(Channel[Int])
   PendingInBytes(String, Channel[Int])
@@ -133,8 +139,7 @@ fn past_screen(at : Int64, data : String, shown_at : Int64) -> Option[String] {
   Some(data)
 }
 
-fn state_frame_for(t : ManagedTerminal, view_id : Int) -> String {
-  let types = t.typing_view != 0 && t.typing_view == view_id
+fn view_names_of(t : ManagedTerminal) -> (base_codec::Json, Array[base_codec::Json]) {
   let mut typing_name : Option[String] = None
   let looking_json : Array[base_codec::Json] = []
   for v in t.views {
@@ -148,6 +153,12 @@ fn state_frame_for(t : ManagedTerminal, view_id : Int) -> String {
     Some(n) => base_codec::json_str(n)
     None => base_codec::json_null()
   }
+  (typing_val, looking_json)
+}
+
+fn state_frame_for(t : ManagedTerminal, view_id : Int) -> String {
+  let types = t.typing_view != 0 && t.typing_view == view_id
+  let (typing_val, looking_json) = view_names_of(t)
   let fields : Array[(String, base_codec::Json)] = [
     ("id", base_codec::json_str(t.id)),
     ("types", base_codec::json_bool(types)),
@@ -163,6 +174,36 @@ fn state_frame_for(t : ManagedTerminal, view_id : Int) -> String {
     fields.push(("ended", ended.to_json_value()))
   }
   encode_terminal_frame(TERM_KIND_STATE, base_codec::json_stringify(base_codec::json_obj(fields)))
+}
+
+// Single source of truth for GET /admin/api/terminals and SSE `terminals` events
+// (1:1 with `station/src/terminals/terminals.ts:105-109` & `client/core-ts/src/terminals.ts:221-225`).
+fn terminal_shown_json(t : ManagedTerminal) -> base_codec::Json {
+  let (typing_val, looking_json) = view_names_of(t)
+  let fields : Array[(String, base_codec::Json)] = [
+    ("id", base_codec::json_str(t.id)), ("by", base_codec::json_str(t.by)), ("at", base_codec::json_int64(t.at)),
+    ("cwd", base_codec::json_str(t.cwd)), ("cols", base_codec::json_int(t.cols)), ("rows", base_codec::json_int(t.rows)),
+    ("typing", typing_val), ("looking", base_codec::json_arr(looking_json)), ("active", base_codec::json_bool(!t.ended && !t.detached)),
+  ]
+  if t.by_email != "" { fields.push(("byEmail", base_codec::json_str(t.by_email))) }
+  match t.chat { Some(c) if c != "" => fields.push(("chat", base_codec::json_str(c))), _ => () }
+  if t.ended { fields.push(("ended", terminals_proto::TerminalEnded::{ code: t.ended_code, signal: t.ended_signal }.to_json_value())) }
+  base_codec::json_obj(fields)
+}
+
+fn terminals_list_json_for_ws(terms : Map[String, ManagedTerminal], workspace : String) -> String {
+  let arr : Array[base_codec::Json] = []
+  for k in terms.keys() {
+    match terms.get(k) { Some(t) if !t.detached && t.workspace == workspace => arr.push(terminal_shown_json(t)), _ => () }
+  }
+  base_codec::json_stringify(base_codec::json_obj([("terminals", base_codec::json_arr(arr))]))
+}
+
+fn notify_terminals_changed(terms : Map[String, ManagedTerminal], events_sink : Option[Channel[(String, String)]], workspace : String) -> Unit {
+  match events_sink {
+    Some(ch) if workspace != "" => { let _ = ch.send((own_str(workspace), own_str(terminals_list_json_for_ws(terms, workspace)))) }
+    _ => ()
+  }
 }
 
 // Non-blocking delivery: if a slow viewer's bounded mailbox is full, immediately cancel its
@@ -240,25 +281,13 @@ fn refresh_other_screens(t : ManagedTerminal, skip_view : Int) -> Unit {
   }
 }
 
-fn close_terminal_record_in_connects(
-  connects_box : host_runtime::Mailbox[ConnectsCmd],
-  term_id : String,
-) -> Unit {
-  let rch : Channel[Unit] = Channel::new(1)
-  if connects_box.send(ConnectsCmd::CloseTerminalRecord(own_str(term_id), rch)) {
-    let _ = rch.recv_timeout(1000L)
-  }
-}
-
 fn drop_terminal_entry(
   data_dir : String,
-  connects_box : host_runtime::Mailbox[ConnectsCmd],
   terms : Map[String, ManagedTerminal],
   term_id : String,
 ) -> Unit {
   let _ = terms.remove(term_id)
   remove_terminal_meta(data_dir, term_id)
-  close_terminal_record_in_connects(connects_box, term_id)
 }
 
 fn count_live_terminals(terms : Map[String, ManagedTerminal]) -> Int {
@@ -294,11 +323,12 @@ fn run_terminals_hub_pump(
   w : World,
   hub_cmds : Channel[HubCmd],
   data_dir : String,
-  connects_box : host_runtime::Mailbox[ConnectsCmd],
+  _connects_box : host_runtime::Mailbox[ConnectsCmd],
   hub_ready : Channel[Unit],
 ) -> Unit {
   let terms : Map[String, ManagedTerminal] = Map::new()
   let reserved : Map[String, Bool] = Map::new()
+  let mut events_sink : Option[Channel[(String, String)]] = None
   let mut next_view = 1
   scope(w, fn(s : Scope) -> Unit {
     // Re-adopt live runners that survived a station restart / handover.
@@ -318,6 +348,10 @@ fn run_terminals_hub_pump(
       let t = ManagedTerminal::{
         id: own_str(ar.id),
         workspace: own_str(ar.workspace),
+        by: own_str(ar.by),
+        by_email: own_str(ar.by_email),
+        at: ar.at,
+        chat: match ar.chat { Some(c) => Some(own_str(c)); None => None },
         cwd: own_str(ar.cwd),
         tx_box: tx_box,
         reader_stop: r_stop,
@@ -336,12 +370,6 @@ fn run_terminals_hub_pump(
         views: [],
       }
       terms.set(ar.id, t)
-      let reg_ch : Channel[Unit] = Channel::new(1)
-      if connects_box.send(ConnectsCmd::RegisterTerminalRecord(
-        own_str(ar.id), own_str(ar.workspace), own_str(ar.by), own_str(ar.cwd), ar.cols, ar.rows, reg_ch,
-      )) {
-        let _ = reg_ch.recv_timeout(1000L)
-      }
       spawn_runner_io(w, s, hub_cmds, r_stop, abort_flag, pending_in, ar.id, ar.sock_fd, ar.runner_pid, tx_box)
     }
     let _ = hub_ready.send(())
@@ -394,7 +422,8 @@ fn run_terminals_hub_pump(
           }
           HubCmd::CommitNew(id, workspace, by, by_email, cwd, chat, cols, rows, ask_control, read_only, sock_fd, runner_pid, pty_pgid, out_box, queued_bytes, evict_tok, reply) => {
             let _ = reserved.remove(id)
-            match save_terminal_meta(data_dir, id, workspace, by, by_email, cwd, chat, hc_wall_ms()) {
+            let created_at = hc_wall_ms()
+            match save_terminal_meta(data_dir, id, workspace, by, by_email, cwd, chat, created_at) {
               Err(e) => {
                 let sent_kill = runner_send_kill(sock_fd)
                 let _ = hc_fs_close_root(sock_fd)
@@ -432,6 +461,10 @@ fn run_terminals_hub_pump(
                     let t = ManagedTerminal::{
                       id: own_str(id),
                       workspace: own_str(workspace),
+                      by: own_str(by),
+                      by_email: own_str(by_email),
+                      at: created_at,
+                      chat: match chat { Some(c) => Some(own_str(c)); None => None },
                       cwd: own_str(cwd),
                       tx_box: tx_box,
                       reader_stop: r_stop,
@@ -450,15 +483,9 @@ fn run_terminals_hub_pump(
                       views: [view],
                     }
                     let init_state = state_frame_for(t, view_id)
+                    let ws_key = own_str(workspace)
                     terms.set(id, t)
-                    // Register in Connects BEFORE spawning runner IO so RegisterTerminalRecord
-                    // strictly precedes any RunnerDetached -> CloseTerminalRecord on connects_box.
-                    let reg_ch : Channel[Unit] = Channel::new(1)
-                    if connects_box.send(ConnectsCmd::RegisterTerminalRecord(
-                      own_str(id), own_str(workspace), own_str(by), own_str(cwd), cols, rows, reg_ch,
-                    )) {
-                      let _ = reg_ch.recv_timeout(1000L)
-                    }
+                    notify_terminals_changed(terms, events_sink, ws_key)
                     let _ = reply.send(Ok((view_id, init_state, pending_in)))
                     spawn_runner_io(w, s, hub_cmds, r_stop, abort_flag, pending_in, id, sock_fd, runner_pid, tx_box)
                   }
@@ -496,6 +523,7 @@ fn run_terminals_hub_pump(
                   refresh_other_screens(t, view_id)
                 }
                 request_screen_for(t, new_view)
+                notify_terminals_changed(terms, events_sink, t.workspace)
                 let _ = reply.send(Ok((view_id, init_state, t.pending_in)))
               }
               _ => {
@@ -511,8 +539,9 @@ fn run_terminals_hub_pump(
                 t.views.clear()
                 for v in kept { t.views.push(v) }
                 if t.typing_view == view_id { t.typing_view = 0 }
+                let ws_key = t.workspace
                 if t.ended && t.views.length() == 0 {
-                  drop_terminal_entry(data_dir, connects_box, terms, term_id)
+                  drop_terminal_entry(data_dir, terms, term_id)
                 } else if t.detached && t.views.length() == 0 {
                   // Control socket detached while runner stays alive: drop in-memory entry
                   // without deleting `<data>/run/terminals/<id>.json` so re-adoption works.
@@ -520,6 +549,7 @@ fn run_terminals_hub_pump(
                 } else {
                   broadcast_state(t)
                 }
+                notify_terminals_changed(terms, events_sink, ws_key)
               }
               None => ()
             }
@@ -543,6 +573,7 @@ fn run_terminals_hub_pump(
                 broadcast_state(t)
                 if changed {
                   refresh_other_screens(t, view_id)
+                  notify_terminals_changed(terms, events_sink, t.workspace)
                 }
                 ok
               }
@@ -557,6 +588,7 @@ fn run_terminals_hub_pump(
                 if !want_ctrl && t.typing_view == view_id {
                   t.typing_view = 0
                   broadcast_state(t)
+                  notify_terminals_changed(terms, events_sink, t.workspace)
                 } else if want_ctrl && !read_only && (want_taken || t.typing_view == 0 || t.typing_view == view_id) {
                   t.typing_view = view_id
                   let mut resized = false
@@ -568,6 +600,7 @@ fn run_terminals_hub_pump(
                   if resized {
                     refresh_other_screens(t, view_id)
                   }
+                  notify_terminals_changed(terms, events_sink, t.workspace)
                 }
               }
               None => ()
@@ -579,9 +612,20 @@ fn run_terminals_hub_pump(
               Some(t) if t.workspace == workspace && !t.ended && !t.detached => {
                 send_runner_tx(t, RunnerTx::Kill)
               }
+              Some(t) if t.workspace == workspace && t.ended => {
+                drop_terminal_entry(data_dir, terms, term_id)
+                notify_terminals_changed(terms, events_sink, workspace)
+                true
+              }
               _ => false
             }
             let _ = reply.send(ok)
+          }
+          HubCmd::ListTerminals(workspace, reply) => {
+            let _ = reply.send(terminals_list_json_for_ws(terms, workspace))
+          }
+          HubCmd::SetEventsSink(sink) => {
+            events_sink = Some(sink)
           }
           HubCmd::KillAll(reply) => {
             let mut killed = 0
@@ -697,14 +741,13 @@ fn run_terminals_hub_pump(
           HubCmd::RunnerDetached(term_id, ack) => {
             match terms.get(term_id) {
               Some(t) => {
+                let ws_key = t.workspace
                 t.detached = true
                 for v in t.views { send_view_nb(v, "") }
                 if t.views.length() == 0 {
                   let _ = terms.remove(term_id)
                 }
-                // Deregister from this Hub's Connects active list while preserving
-                // `<data>/run/terminals/<id>.json` on disk for takeover by another Hub.
-                close_terminal_record_in_connects(connects_box, term_id)
+                notify_terminals_changed(terms, events_sink, ws_key)
               }
               None => ()
             }
@@ -713,6 +756,7 @@ fn run_terminals_hub_pump(
           HubCmd::PtyEnded(term_id, exit_code, exit_signal, ack) => {
             match terms.get(term_id) {
               Some(t) => {
+                let ws_key = t.workspace
                 t.ended = true
                 t.ended_code = exit_code
                 t.ended_signal = exit_signal
@@ -720,8 +764,9 @@ fn run_terminals_hub_pump(
                 broadcast_state(t)
                 for v in t.views { send_view_nb(v, "") }
                 if t.views.length() == 0 {
-                  drop_terminal_entry(data_dir, connects_box, terms, term_id)
+                  drop_terminal_entry(data_dir, terms, term_id)
                 }
+                notify_terminals_changed(terms, events_sink, ws_key)
               }
               None => ()
             }

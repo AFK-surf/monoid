@@ -66,7 +66,7 @@ fn test_terminal_hub_r5_env_writer_adopt_resize_and_cwd(w : World, base : String
 
   let head_rw = terminals_proto::TerminalHead::{
     terminal: terminals_proto::TerminalHeadInner::{
-      cols: 80, rows: 24, control: Some(true), taken: Some(true), cwd: Some("/tmp"), chat: None,
+      cols: 80, rows: 24, control: Some(true), taken: Some(true), cwd: Some("/tmp"), chat: Some("c-r12-chat"),
     },
   }.to_json()
   let head_ro = terminals_proto::TerminalHead::{
@@ -107,6 +107,9 @@ fn test_terminal_hub_r5_env_writer_adopt_resize_and_cwd(w : World, base : String
         host_runtime::cancel(http_tok)
         return
       }
+      // R12: Subscribe workspace-scoped `terminals` SSE event stream before opening any terminal.
+      let term_events : Channel[(String, String)] = Channel::new(128)
+      h.subscribe_terminal_events(term_events)
       // R11 P1: Empty list (200 {"terminals":[]}) BEFORE creating any terminal.
       let req_list = "GET /admin-api/terminals HTTP/1.1\r\nHost: 127.0.0.1:" + port.to_string() + "\r\nX-Test-Role: rw\r\n\r\n"
       match http_req_all(w, port, req_list) {
@@ -129,13 +132,31 @@ fn test_terminal_hub_r5_env_writer_adopt_resize_and_cwd(w : World, base : String
         err_msg = Some("r5 did not get live_term_id: " + rx_a0)
         tcp_close(w, fd_a); host_runtime::cancel(http_tok); return
       }
-      // R11 P1: After creating terminal, list endpoint returns 200 containing `live_term_id`.
+      // R11/R12: After creating terminal, BOTH GET list and `terminals` SSE event contain
+      // live single-source-of-truth fields (`id`, `cols`, `rows`, `typing`, `looking`, `at`, `chat`).
       match http_req_all(w, port, req_list) {
-        Ok(resp) => if !resp.contains("200") || !resp.contains(live_term_id) {
-          err_msg = Some("R11 P1: terminals list missing newly opened " + live_term_id + ": " + resp)
+        Ok(resp) => if !resp.contains("200") || !resp.contains(live_term_id) || !resp.contains("\"chat\":\"c-r12-chat\"") || !resp.contains("\"typing\":\"alice-r5\"") || !resp.contains("\"looking\":[]") || !resp.contains("\"at\":") {
+          err_msg = Some("R12: terminals list missing live fields for " + live_term_id + ": " + resp)
           tcp_close(w, fd_a); host_runtime::cancel(http_tok); return
         }
         Err(e) => { err_msg = Some("R11 P1: list after open failed: " + e); tcp_close(w, fd_a); host_runtime::cancel(http_tok); return }
+      }
+      if h.list_terminals("ws-other").terminals.length() != 0 || h.list_terminals("").terminals.length() != 0 {
+        err_msg = Some("R12: workspace isolation violated in TerminalsHub list_terminals")
+        tcp_close(w, fd_a); host_runtime::cancel(http_tok); return
+      }
+      let mut saw_create_ev = false
+      while true {
+        match term_events.try_recv() {
+          Ok(Some((ws, body))) => if ws == "ws-r5" && body.contains(live_term_id) && body.contains("\"chat\":\"c-r12-chat\"") && body.contains("\"typing\":\"alice-r5\"") && body.contains("\"at\":") {
+            saw_create_ev = true
+          }
+          _ => break
+        }
+      }
+      if !saw_create_ev {
+        err_msg = Some("R12: missing workspace-scoped terminals event on create")
+        tcp_close(w, fd_a); host_runtime::cancel(http_tok); return
       }
       let _ = tcp_write(w, fd_a, host_connects::encode_terminal_frame(host_connects::TERM_KIND_INPUT, "printf '%s%s=[%s]\\n' MF _VAL \"$STILLFAIL_MESH_FRONT\"\n"))
       let env_out = hub_read_until(w, fd_a, "MF_VAL=[", 30)
@@ -361,6 +382,27 @@ fn test_terminal_hub_r5_env_writer_adopt_resize_and_cwd(w : World, base : String
         err_msg = Some("P1-4: back-to-back RESIZE did not deliver latest 112x34 STATE+SCREEN")
         tcp_close(w, fd_spec); tcp_close(w, fd_a); host_runtime::cancel(http_tok); return
       }
+      // R12: Both GET list and `terminals` SSE events must reflect live 112x34 + typing/looking + chat + at.
+      match http_req_all(w, port, req_list) {
+        Ok(resp) => if !resp.contains("\"cols\":112") || !resp.contains("\"rows\":34") || !resp.contains("\"typing\":\"alice-r5\"") || !resp.contains("\"looking\":[\"viewer-ro\"]") || !resp.contains("\"chat\":\"c-r12-chat\"") || !resp.contains("\"at\":") {
+          err_msg = Some("R12: GET list did not reflect live 112x34/typing/looking/chat/at: " + resp)
+          tcp_close(w, fd_spec); tcp_close(w, fd_a); host_runtime::cancel(http_tok); return
+        }
+        Err(e) => { err_msg = Some("R12: list after resize failed: " + e); tcp_close(w, fd_spec); tcp_close(w, fd_a); host_runtime::cancel(http_tok); return }
+      }
+      let mut saw_live_ev = false
+      while true {
+        match term_events.try_recv() {
+          Ok(Some((ws, body))) => if ws == "ws-r5" && body.contains("\"cols\":112") && body.contains("\"rows\":34") && body.contains("\"typing\":\"alice-r5\"") && body.contains("\"looking\":[\"viewer-ro\"]") && body.contains("\"chat\":\"c-r12-chat\"") {
+            saw_live_ev = true
+          }
+          _ => break
+        }
+      }
+      if !saw_live_ev {
+        err_msg = Some("R12: missing live 112x34+typing/looking terminals event")
+        tcp_close(w, fd_spec); tcp_close(w, fd_a); host_runtime::cancel(http_tok); return
+      }
       tcp_close(w, fd_spec)
       // ── (3b) R7 P1-2: Control socket replacement/EOF while runner stays alive must preserve metadata! ──
       let live_manifest = fs_read(w, data_dir + "/run/runners/" + live_term_id + ".json").unwrap_or("")
@@ -390,6 +432,17 @@ fn test_terminal_hub_r5_env_writer_adopt_resize_and_cwd(w : World, base : String
       }
       if h.list_terminals("ws-r5").to_json().contains(live_term_id) {
         err_msg = Some("R9 P2-1: Hub 1 list_terminals still contains detached " + live_term_id)
+        host_runtime::cancel(http_tok); return
+      }
+      let mut saw_empty_ev = false
+      while true {
+        match term_events.try_recv() {
+          Ok(Some((ws, body))) => if ws == "ws-r5" && body == "{\"terminals\":[]}" { saw_empty_ev = true }
+          _ => break
+        }
+      }
+      if !saw_empty_ev {
+        err_msg = Some("R12: missing empty terminals event after detach")
         host_runtime::cancel(http_tok); return
       }
 

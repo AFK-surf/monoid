@@ -389,8 +389,12 @@ pub fn ConnectsHandle::register_screen(self : ConnectsHandle, info : screens_pro
 
 pub fn ConnectsHandle::list_terminals_json(self : ConnectsHandle, workspace : String) -> String {
   let ch : Channel[String] = Channel::new(1)
-  if !self.box.send(ConnectsCmd::ListTerminals(workspace, ch)) { return "{\"terminals\":[]}" }
+  if !self.hub_cmds.send(HubCmd::ListTerminals(own_str(workspace), ch)) { return "{\"terminals\":[]}" }
   ch.recv().unwrap_or("{\"terminals\":[]}")
+}
+
+pub fn ConnectsHandle::subscribe_terminal_events(self : ConnectsHandle, sink : Channel[(String, String)]) -> Unit {
+  let _ = self.hub_cmds.send(HubCmd::SetEventsSink(sink))
 }
 
 pub fn ConnectsHandle::list_terminals(self : ConnectsHandle, workspace : String) -> terminals_proto::TerminalsListResponse {

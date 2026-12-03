@@ -44,6 +44,9 @@ struct AdoptedRunner {
   id : String
   workspace : String
   by : String
+  by_email : String
+  at : Int64
+  chat : Option[String]
   cwd : String
   cols : Int
   rows : Int
@@ -216,10 +219,15 @@ fn adopt_live_runners(data_dir : String) -> Array[AdoptedRunner] {
       Err(_) => continue
     }
     let by = station_common::json_str_field(meta, "by").unwrap_or("")
+    let by_email = station_common::json_str_field(meta, "byEmail").unwrap_or("")
     let cwd = station_common::json_str_field(meta, "cwd").unwrap_or("")
     let workspace = station_common::json_str_field(meta, "workspace").unwrap_or("")
-    let has_at = station_common::json_int64_field(meta, "at").is_some()
-    if by == "" || cwd == "" || workspace == "" || !has_at { continue }
+    let at_opt = station_common::json_int64_field(meta, "at")
+    let chat = match station_common::json_str_field(meta, "chat") {
+      Some(c) if c != "" => Some(c)
+      _ => None
+    }
+    if by == "" || cwd == "" || workspace == "" || at_opt.is_none() { continue }
     let sock_fd = hc_runner_connect(socket_path.as_cstr(), runner_pid)
     if sock_fd < 0 {
       if hc_pid_gone(runner_pid) == 1 {
@@ -235,6 +243,9 @@ fn adopt_live_runners(data_dir : String) -> Array[AdoptedRunner] {
       id: id,
       workspace: workspace,
       by: by,
+      by_email: by_email,
+      at: at_opt.unwrap_or(0L),
+      chat: chat,
       cwd: cwd,
       cols: cols,
       rows: rows,
