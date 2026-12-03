@@ -1,5 +1,5 @@
 #!/bin/sh
-# Native build gate for `pion/app/packages/stillfail_host` on Android arm64 and Windows x64: builds the staticlib
+# Native build gate for `pion/app/packages/stillfail_host` on Android arm64 and Windows x64 / ARM64: builds the staticlib
 # with `build-stillfail.sh`, checks the host / core / JNI symbols it must define, and links it whole (with a
 # target-built `libpionrt`, a stand-in `sf_shell_*` and the platform's system libraries) so that no symbol is left
 # unresolved.
@@ -11,7 +11,8 @@
 #   PIONC          pionc (as build-stillfail.sh)
 #   PION_RT_SRC    pion_rt.c to build the target's libpionrt from (default: <pionc>/../share/pion/runtime/pion_rt.c)
 #   android: ANDROID_NDK_HOME / ANDROID_NDK_LATEST_HOME / ANDROID_NDK_ROOT (or an NDK under ~/Library/Android/sdk/ndk)
-#   windows: CC / CXX clang for x86_64-pc-windows-msvc (Windows SDK + MSVC headers; default clang / clang++)
+#   windows: MBUI_WIN_ARCH x64 (default) or arm64; CC / CXX clang for x86_64-pc-windows-msvc, or aarch64-pc-windows-msvc
+#            for arm64 (Windows SDK + MSVC headers and that machine's libraries; default clang / clang++)
 set -eu
 
 SCRIPT_DIR="$(CDPATH= cd -- "$(dirname "$0")" && pwd)"
@@ -112,16 +113,21 @@ case "$PLATFORM" in
   windows)
     export CC="${CC:-clang}"
     export CXX="${CXX:-clang++}"
-    case "$("$CC" -dumpmachine)" in
-      *msvc*) ;;
-      *) echo "check-native-host.sh: $CC targets $("$CC" -dumpmachine), not x86_64-pc-windows-msvc" >&2; exit 1 ;;
+    case "${MBUI_WIN_ARCH:-x64}" in
+      x64) WIN_ARCH=x64 WIN_TRIPLE=x86_64 ;;
+      arm64) WIN_ARCH=arm64 WIN_TRIPLE=aarch64 ;;
+      *) echo "check-native-host.sh: MBUI_WIN_ARCH is x64 or arm64, not $MBUI_WIN_ARCH" >&2; exit 2 ;;
+    esac
+    case "$("$CC" -dumpmachine | tr -d '\r')" in
+      "$WIN_TRIPLE"-*-windows-msvc) ;;
+      *) echo "check-native-host.sh: $CC targets $("$CC" -dumpmachine | tr -d '\r'), not $WIN_TRIPLE-pc-windows-msvc" >&2; exit 1 ;;
     esac
     # invar's Windows host includes WebView2's SDK from its own checkout (packages/host/tools/fetch-webview2.sh).
     HOST_DIR="$(cd "$REPO_ROOT" && "$PIONC_BIN" fetch pion/app | python3 -c '
 import json, sys
 print(next(p["dir"] for p in json.load(sys.stdin)["packages"] if p["name"] == "host"))')"
     sh "$HOST_DIR/tools/fetch-webview2.sh"
-    LIB="$OUT_DIR/libstillfail_win_x64.a"
+    LIB="$OUT_DIR/libstillfail_win_$WIN_ARCH.a"
 
     sh "$SCRIPT_DIR/build-stillfail.sh" windows "$LIB"
     check_syms llvm-nm "$LIB" \
@@ -133,7 +139,7 @@ print(next(p["dir"] for p in json.load(sys.stdin)["packages"] if p["name"] == "h
     "$CC" -O2 -c "$RT_SRC" -o "$OUT_DIR/pion_rt.obj"
     write_shell_stub "$OUT_DIR/sf_shell_stub.c"
     "$CC" -O2 -c "$OUT_DIR/sf_shell_stub.c" -o "$OUT_DIR/sf_shell_stub.obj"
-    WV2_LIB="$(ls "$HOST_DIR"/native/webview2/*/build/native/x64/WebView2LoaderStatic.lib | head -n 1)"
+    WV2_LIB="$(ls "$HOST_DIR"/native/webview2/*/build/native/$WIN_ARCH/WebView2LoaderStatic.lib | head -n 1)"
     # `main` comes from the archive; lld-link pulls the rest by reference and fails on any unresolved symbol.
     "$CXX" -fuse-ld=lld -o "$OUT_DIR/stillfail.exe" \
       "$OUT_DIR/pion_rt.obj" "$OUT_DIR/sf_shell_stub.obj" "$LIB" "$WV2_LIB" \
@@ -141,7 +147,11 @@ print(next(p["dir"] for p in json.load(sys.stdin)["packages"] if p["name"] == "h
       -lshell32 -ldwmapi -lshlwapi -lws2_32 -lwinhttp -lbcrypt -lwebauthn -luiautomationcore -lmfplat \
       -lmfreadwrite -lmfuuid -lxinput -lkernel32 -ladvapi32 -luserenv -lntdll -ltaskschd -lruntimeobject -lcrypt32 \
       -Wl,/STACK:16777216
-    echo "OK: Windows x64 staticlib $(size_of "$LIB") B; stillfail.exe linked with no unresolved symbols: $(size_of "$OUT_DIR/stillfail.exe") B"
+    # (the program is the machine's asked for: an x64 object or library linked in would have failed above)
+    llvm-readobj --file-headers "$OUT_DIR/stillfail.exe" | tr -d '\r' | grep -E '^ *Machine: ' | tee "$OUT_DIR/machine.txt"
+    grep -qi "IMAGE_FILE_MACHINE_$(echo "$WIN_ARCH" | sed 's/x64/AMD64/' | tr a-z A-Z)" "$OUT_DIR/machine.txt" ||
+      { echo "check-native-host.sh: stillfail.exe is not $WIN_ARCH" >&2; exit 1; }
+    echo "OK: Windows $WIN_ARCH staticlib $(size_of "$LIB") B; stillfail.exe linked with no unresolved symbols: $(size_of "$OUT_DIR/stillfail.exe") B"
     ;;
 
   *)
