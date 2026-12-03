@@ -54,8 +54,9 @@ pub(all) struct PdfMarks {
   /// a pick dragged at a point across the window at its moment (or let go: -1): the stage's, moving the pages across
   /// near its sides where they are zoomed; how far it moved them (window points, to the right)
   mut across_edge : (Double, Double) -> Double
-  /// a finger or the pointer down on a page at its moment: the stage's (what moves the pages across by itself stopped)
-  mut pressed : (Double) -> Unit
+  /// a finger or the pointer down on a page at its moment: the stage's (what moves the pages across by itself stopped);
+  /// whether it stopped them (that press caught them, no tap)
+  mut pressed : (Double) -> Bool
 }
 
 ///|
@@ -74,7 +75,7 @@ fn PdfMarks::new() -> PdfMarks {
     locate: fn(_, _, _) {  },
     twice: fn(_, _, _) {  },
     across_edge: fn(_, _) { 0.0 },
-    pressed: fn(_) {  },
+    pressed: fn(_) { false },
   }
 }
 
@@ -754,13 +755,16 @@ fn pdf_page_marks_node(
         None => m.let_go()
       }
     }
+    // (a press that caught the pages flung across: that alone, no tap, as one catching the list's fling)
+    let caught = Ref(false)
     o
     .over(Is(true))
     .cursor(Is(Some(IBeam)))
     .gesture(
       @ui.touch_slop(),
-      press=fn(d) { (m.pressed)(d.at) },
+      press=fn(d) { caught.val = (m.pressed)(d.at) },
       tap=fn(d) {
+        guard !caught.val else { return }
         // (a finger's second tap of two: the stage zoomed round it; a mouse's clicks each as one, as before)
         if @sf.drags_once_held(d) && o.twice(d) {
           (m.twice)(d.wx, d.wy, d.at)

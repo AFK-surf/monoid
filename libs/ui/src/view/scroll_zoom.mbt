@@ -4,7 +4,11 @@
 // as it is let go). Two fingers on it are a pinch told, not a scroll: the point between them and how far apart, till one
 // is let go, the one left scrolling on from where it is; a second finger down on a gesture over it still waiting on a
 // tap or a hold hands both to it (Tree::zoom_hand), so a pinch never has to move first to be the list's. The fingers are
-// the tree's hold's (Tree::held, Tree::downs): what the list keeps of them is where each is.
+// the tree's hold's (Tree::held, Tree::downs): what the list keeps of them is where each is. Where the tree and a list
+// take a hand it is asked in a line of theirs already there (Tree::drag_at: the hold's node, Tree::handed_to; a second
+// finger over what takes one, Tree::zoom_hand; Tree::max_fingers; View::scrolls: its claim, Scroll::zoom_claims, and
+// its on_drag, Scroll::zoom_hand), nothing after it in those files moved: what is made of them made again for those
+// alone.
 
 ///|
 /// What the hand does on a list that zooms (View::zooms), each at its event's moment `at`: a finger down on it (what
@@ -20,15 +24,16 @@ pub(all) enum ScrollHand {
 
 ///|
 /// A list's zoom: whether a finger's move across is its now, what it tells, the fingers on it where each is in the
-/// window, the two that pinch it (none: not pinched), how its one finger goes across since it was alone, and the node a
-/// second finger handed the hold from (Tree::zoom_hand: the one the host still tells its events to), while it is the
-/// list's.
+/// window, the two that pinch it (none: not pinched), how its one finger goes across since it was alone, whether its
+/// first move is still to come, and the node a second finger handed the hold from (Tree::zoom_hand: the one the host
+/// still tells its events to), while it is the list's.
 priv struct ScrollZoom {
   across : () -> Bool
   told : (ScrollHand) -> Unit
   fingers : Map[Int, (Double, Double)]
   mut pair : (Int, Int)?
   across_track : Tracker
+  mut first_move : Bool
   mut handed : NodeId?
 }
 
@@ -43,7 +48,7 @@ let scroll_zooms : Map[Int, ScrollZoom] = Map([])
 pub fn View::zooms(self : View, s : Scroll, across : () -> Bool, told : (ScrollHand) -> Unit) -> View {
   guard self.alive() else { return self }
   let serial = s.serial
-  scroll_zooms[serial] = { across, told, fingers: Map([]), pair: None, across_track: Tracker::new(), handed: None }
+  scroll_zooms[serial] = { across, told, fingers: Map([]), pair: None, across_track: Tracker::new(), first_move: false, handed: None }
   self.owns(fn() { scroll_zooms.remove(serial) })
 }
 
@@ -57,9 +62,10 @@ fn Scroll::zoom_claims(self : Scroll, dx : Double, dy : Double, slop : Double) -
 ///|
 /// Finger event `d` on a list that zooms (`first`: the hold's first finger down), before the list moves by it (its
 /// hand's `fingers` its own: (finger, along, in the window), the last the leading one): whether it was the zoom's (a
-/// pinch's), the list kept where its fingers are and moved by none of it. One finger across told as it goes; let go,
-/// how fast across since it was alone.
-fn Scroll::zoom_hand(self : Scroll, d : Drag, first : Bool) -> Bool {
+/// pinch's), the list kept where its fingers are and moved by none of it. One finger across told as it goes (the move
+/// that took it over past the `slop` alone, as the list's own first one is); let go, how fast across since it was
+/// alone.
+fn Scroll::zoom_hand(self : Scroll, d : Drag, first : Bool, slop : Double) -> Bool {
   guard scroll_zooms.get(self.serial) is Some(z) else { return false }
   let pinch = fn(kind : DragIs) {
     guard z.pair is Some((a, b)) && z.fingers.get(a) is Some((ax, ay)) && z.fingers.get(b) is Some((bx, by)) else {
@@ -72,6 +78,7 @@ fn Scroll::zoom_hand(self : Scroll, d : Drag, first : Bool) -> Bool {
     let on = z.fingers.keys().to_array()
     if on.length() >= 2 {
       z.pair = Some((on[0], on[1]))
+      z.first_move = false
       pinch(Down)
     }
   }
@@ -83,6 +90,7 @@ fn Scroll::zoom_hand(self : Scroll, d : Drag, first : Bool) -> Bool {
         z.pair = None
         z.across_track.reset()
         z.across_track.add(d.at, d.wx)
+        z.first_move = true
         (z.told)(HandDown(d.at))
       }
       z.fingers[d.finger] = (d.wx, d.wy)
@@ -112,8 +120,19 @@ fn Scroll::zoom_hand(self : Scroll, d : Drag, first : Bool) -> Bool {
         None => {
           if z.fingers.length() == 1 {
             z.across_track.add(d.at, d.wx)
-            if d.wx != px {
-              (z.told)(HandAcross(d.wx - px, d.at))
+            // (the hold's first move, it taken over by it (`claimed`: the list's own first move comes after this))
+            let dx = d.wx - px
+            let taken = z.first_move && self.claimed
+            z.first_move = false
+            let dx = if !taken {
+              dx
+            } else if dx > 0.0 {
+              dmax(dx - slop, 0.0)
+            } else {
+              dmin(dx + slop, 0.0)
+            }
+            if dx != 0.0 {
+              (z.told)(HandAcross(dx, d.at))
             }
           }
           false

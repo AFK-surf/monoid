@@ -906,3 +906,94 @@ test "a pinch: a third finger already down takes the place of one of the two let
     assert_true(w1 > w0 * 1.6, msg="lifted \{lifted}: the third pinched on with the one left: \{w1} of \{w0}")
   }
 }
+
+///|
+/// The pages' left and right edges drawn once moved across as far as they go each way by the wheel (`at`: where).
+fn pdf_across_most(t : @ui.Tester, at : (Double, Double)) -> (Double, Double) {
+  t.wheel_with(at.0, at.1, -6000.0, 0.0, 0)
+  let l = t.drawn_images()[0][0]
+  t.wheel_with(at.0, at.1, 6000.0, 0.0, 0)
+  let p = t.drawn_images()[0]
+  (l, p[0] + p[2])
+}
+
+///|
+test "zoomed, the window narrowed or a note's column come: the pages go across to their own edges, as large as they were" {
+  // (narrowed: 2 times, to 1000 wide)
+  let (t, _, x0, y0, w0, h0) = pdf_marks_tester(w=1280.0)
+  let k = 2.0
+  t.wheel_with(x0 + 0.5 * w0, y0 + 0.3 * h0, 0.0, -@dmath.ln(k) / @sfbase.desk_wheel_rate, @ui.wheel_mod_ctrl)
+  t.resize(1000.0, 844.0)
+  t.draw()
+  let w1 = @sfbase.desk_pdf_width(1000.0)
+  assert_true((t.drawn_images()[0][2] - k * w1).abs() < 1.5, msg="as large as it was: \{t.drawn_images()[0][2]} of \{w1}")
+  let (l, r) = pdf_across_most(t, (500.0, 400.0))
+  let g = @sfbase.desk_pdf_gap * k
+  assert_true((l - g).abs() < 0.5 && (r - (1000.0 - g)).abs() < 0.5, msg="narrowed: to its edges: \{l} … \{r}")
+  // (widened back, then a note's column come: 1.3 times)
+  let (t, _, x, y, w, h) = pdf_marks_tester(w=1280.0)
+  pdf_note_made(t, x, y, w, h, said="改短一点")
+  t.draw()
+  let p = t.drawn_images()[0]
+  let k = 1.3
+  t.wheel_with(p[0] + 0.5 * p[2], p[1] + 0.3 * p[3], 0.0, -@dmath.ln(k) / @sfbase.desk_wheel_rate, @ui.wheel_mod_ctrl)
+  let room = 1280.0 - @sfbase.doc_notes_side_room
+  let (l, r) = pdf_across_most(t, (room / 2.0, 400.0))
+  let g = @sfbase.desk_pdf_gap * k
+  assert_true((l - g).abs() < 0.5 && (r - (room - g)).abs() < 0.5, msg="beside the notes: to its edges: \{l} … \{r} in \{room}")
+}
+
+///|
+test "zoomed in, a window narrowed past the phone's width keeps the pages as much larger than fitted, the zoom with them" {
+  let (t, _, _, _, _, _) = pdf_marks_tester(platform=2, w=844.0)
+  t.tap(300.0, 300.0)
+  t.advance(pdf_taps_apart_ms)
+  t.tap(300.0, 300.0)
+  t.run_for(@ui.move_most_ms)
+  t.resize(390.0, 844.0)
+  t.draw()
+  let w1 = 390.0 - 2.0 * @sfbase.pdf_small_in
+  assert_true((t.drawn_images()[0][2] - 2.5 * w1).abs() < 1.5, msg="2.5 times still: \{t.drawn_images()[0][2]} of \{w1}")
+  let (l, r) = pdf_across_most(t, (195.0, 400.0))
+  let g = @sfbase.pdf_small_in * 2.5
+  assert_true((l - g).abs() < 0.5 && (r - (390.0 - g)).abs() < 0.5, msg="to its edges at that scale: \{l} … \{r}")
+}
+
+///|
+test "zoomed, a tap that catches the pages flung across is no tap: the bars stay, and the next tap is a first" {
+  let (t, v, _, _, w0, _) = pdf_marks_tester(platform=2)
+  t.tap(120.0, 300.0)
+  t.advance(pdf_taps_apart_ms)
+  t.tap(120.0, 300.0)
+  t.run_for(@ui.move_most_ms)
+  t.drag(300.0, 500.0, 200.0, 500.0, steps=4)
+  t.run_for(pdf_flick_look_ms)
+  let awake = v.awake
+  t.tap(200.0, 500.0)
+  assert_eq(v.awake, awake, msg="the bars as they were")
+  t.advance(pdf_taps_apart_ms)
+  t.tap(200.0, 500.0)
+  t.run_for(@ui.move_most_ms)
+  assert_true((t.drawn_images()[0][2] - 2.5 * w0).abs() < 1.5, msg="no double tap: still zoomed: \{t.drawn_images()[0][2]}")
+}
+
+///|
+test "zoomed, a finger moved across moves the pages by what it moved past the slop, as up and down" {
+  let (t, _, _, _, _, _) = pdf_marks_tester(platform=2)
+  t.tap(120.0, 300.0)
+  t.advance(pdf_taps_apart_ms)
+  t.tap(120.0, 300.0)
+  t.run_for(@ui.move_most_ms)
+  let x1 = t.drawn_images()[0][0]
+  t.touch(0, 200.0, 500.0)
+  t.draw()
+  for i in 1..=6 {
+    t.advance(@ui.input_step_ms)
+    t.touch(1, 200.0 - 3.0 * i.to_double(), 500.0)
+    t.draw()
+  }
+  let moved = x1 - t.drawn_images()[0][0]
+  assert_true((moved - (18.0 - @ui.touch_slop())).abs() < 0.5, msg="past the slop alone: \{moved}")
+  t.touch(2, 182.0, 500.0)
+  t.draw()
+}

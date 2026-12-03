@@ -279,12 +279,16 @@ fn pdf_stage_node(parent : @view.View, src : Source, vw : Viewer, width : () -> 
       .height(By(fn() { Some(tall() + (if i < pdf.pages - 1 { gap() } else { 0.0 })) }))
       |> ignore
       // (the row's room round the page a finger's too: one down there and a second beside it pinch, one tapped there
-      // shows or hides the bars as the ground under it would, two zoom)
+      // shows or hides the bars as the ground under it would, two zoom; one that caught the pages flung across, that
+      // alone)
+      let caught = Ref(false)
       row.box(fn(g) {
         g
         .over(Is(true))
-        .gesture(@ui.touch_slop(), press=fn(d) { (m.pressed)(d.at) }, tap=fn(d) {
-          if @sf.drags_once_held(d) && g.twice(d) {
+        .gesture(@ui.touch_slop(), press=fn(d) { caught.val = (m.pressed)(d.at) }, tap=fn(d) {
+          if caught.val {
+            ()
+          } else if @sf.drags_once_held(d) && g.twice(d) {
             (m.twice)(d.wx, d.wy, d.at)
           } else if @sf.viewer_bar_floats(width()) {
             vw.toggle()
@@ -348,24 +352,20 @@ fn pdf_stage_node(parent : @view.View, src : Source, vw : Viewer, width : () -> 
     },
   )
   |> ignore
-  // (the zoom told the stage's size as it is laid out: its picture a page and the gap each side of it)
-  parent.box(fn(o) {
-    o
-    .over(Is(true))
-    .presses(Is(false))
-    .grow(Is(1.0))
-    .by_room(fn(held, room) {
-      held.reacts(fn() { (room_w(), room.height().unwrap_or(held.window_h()), page_w() + 2.0 * gap()) }, fn(told) {
-        let (w, h, _) = told
-        if w > 0.0 && h > 0.0 {
-          z.boxed(w, h, at=held.cause_at())
-          z.natural(page_w() + 2.0 * gap(), 1.0, at=held.cause_at())
-        }
-      })
-    })
-    |> ignore
+  // The zoom told the stage's size as it changes, and its picture's: a page and the gap each side of it, a point tall
+  // (only across is the zoom's), so the window's height holds it. Zoomed, kept as much larger than fitted as the pages
+  // are laid out (a stage's new size, a page's width a tier's, is no zoom).
+  parent.reacts(fn() { (room_w(), parent.window_h(), page_w() + 2.0 * gap()) }, fn(told) {
+    let (w, h, nw) = told
+    guard w > 0.0 && h > 0.0 && nw > 0.0 else { return }
+    let at = parent.cause_at()
+    let k = laid.untracked()
+    z.natural(nw, 1.0, at~)
+    z.boxed(w, h, at~)
+    if k > 1.0 && pdf_zoom_goes(z) != k {
+      z.zoom_to(k * z.fit(), w / 2.0, h / 2.0, false, at~)
+    }
   })
-  |> ignore
   // The list laid out at `k1` from `k0`, scrolled so what was laid out at `m` (a point of the stage, its y) is at `to`:
   // as far down its page (or the gap under it, or the head) as it was. Where the list is asked to be and not there yet
   // (a command before the layout that does the last), from there.
@@ -385,12 +385,13 @@ fn pdf_stage_node(parent : @view.View, src : Source, vw : Viewer, width : () -> 
     let edge = @signals.untracked(fn() { down.top_covered() })
     let (j, y) = pdf_spot(first, into + m - edge, pdf.pages, fn(j) { tall_at(j, k0) }, gap())
     let into = pdf_spot_now(y, tall_at(j, k0), tall_at(j, k1)) - (to - edge)
-    // (brought by a block no further from its top than the block was tall: past that, the one under it, from under the
-    // edge, as the list counts them till it lays them out again)
-    let (j, into) = if into > tall_at(j, k0) + gap() && j < pdf.pages - 1 {
-      (j + 1, into - tall_at(j, k1) - gap())
-    } else {
-      (j, into)
+    // (the list brings a block no further down it than the block was tall as the list last laid it out: past that, the
+    // block is out of its sight there and the one in sight is brought instead. So a block laid out larger and brought
+    // further down than it was tall is brought as far as it was tall, laid out larger there, then the rest of the way)
+    if into > tall_at(j, k0) + gap() {
+      place.bring(j, offset=tall_at(j, k0))
+      laid.set(k1)
+      parent.laid_place_now() |> ignore
     }
     place.bring(j, offset=into)
     asked.val = Some((j, into))
@@ -500,7 +501,25 @@ fn pdf_stage_node(parent : @view.View, src : Source, vw : Viewer, width : () -> 
     moved
   }
   // a finger or the pointer down on a page: what moves the pages across by itself stopped there (as the list's fling is)
-  m.pressed = fn(at) { z.stop_fling(at~) |> ignore }
+  m.pressed = fn(at) { z.stop_fling(at~) }
+  // (what the stage told the notes of itself let go as it goes, the viewer holding none of it (a stage made since left
+  // its own))
+  let told = (m.locate, m.twice, m.across_edge, m.pressed)
+  parent.owns(fn() {
+    if physical_equal(m.locate, told.0) {
+      m.locate = fn(_, _, _) {  }
+    }
+    if physical_equal(m.twice, told.1) {
+      m.twice = fn(_, _, _) {  }
+    }
+    if physical_equal(m.across_edge, told.2) {
+      m.across_edge = fn(_, _) { 0.0 }
+    }
+    if physical_equal(m.pressed, told.3) {
+      m.pressed = fn(_) { false }
+    }
+  })
+  |> ignore
   // the wheel with ⌃ or ⌘, or a trackpad's pinch: zoomed round the pointer (the image's: Viewer::wheeled); zoomed, one
   // across (or with ⇧) moves the pages across; any other the list's
   parent.box(fn(o) {
@@ -529,7 +548,8 @@ fn pdf_stage_node(parent : @view.View, src : Source, vw : Viewer, width : () -> 
   // + − 0: zoomed round the stage's middle (the image's: viewer_zoom_key), not while a note is written
   let zoom_key = fn(k : @view.Key) {
     guard m.writing.untracked() == "" else { return false }
-    let mid = (z.bw / 2.0, z.bh / 2.0)
+    let (_, _, _, stage_h) = parent.placed_window_now()
+    let mid = (z.bw / 2.0, stage_h / 2.0)
     let took = Ref(false)
     zoom_from(mid, mid, k.at, fn() {
       took.val = @sf.viewer_zoom_key(z, k.code, k.mods, k.at)
@@ -1139,3 +1159,4 @@ let md_side_top : Double = desk_page_top
 
 ///|
 let md_side_foot : Double = 12.0
+

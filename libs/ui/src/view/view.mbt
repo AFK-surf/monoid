@@ -10305,9 +10305,7 @@ pub fn Tree::drag_at(
     if !self.moves_unlaid {
       self.laid_now(via=9) |> ignore
     }
-    // (a hold handed to what zooms by a second finger: its, whoever the host still tells it of: View::zooms)
-    let id = self.handed_to(id)
-    let holding = match self.held {
+    let id = self.handed_to(id); let holding = match self.held {
       Some(h) => h == id
       None => false
     }
@@ -10378,10 +10376,7 @@ pub fn Tree::drag_at(
               self.downs.push(finger)
               took.val = true
               told(Down, finger, track_now(true))
-            } else if self.zoom_hand(id, finger, x, y, t) {
-              // (a second on a gesture still waiting: both handed to the list that zooms round it)
-              took.val = true
-            } else {
+            } else if self.zoom_hand(id, finger, x, y, t) { took.val = true } else {
               // (one more than it takes: the hold called off)
               off()
             }
@@ -10463,10 +10458,8 @@ fn bound_still(n : Node, id : NodeId, said : Int) -> Bool {
 ///|
 /// Maximum number of simultaneous fingers accepted by node `id`'s `on_drag` (0 if not live).
 pub fn Tree::max_fingers(self : Tree, id : NodeId) -> Int {
-  // (a hold handed to what zooms by a second finger: its, as its events are: View::zooms)
-  let id = self.handed_to(id)
-  if self.alive_id(id) {
-    self.nodes[id.at].fingers
+  if self.alive_id(self.handed_to(id)) {
+    self.nodes[self.handed_to(id).at].fingers
   } else {
     0
   }
