@@ -295,6 +295,19 @@ fn ClientCore::vault_keep_took(self : ClientCore, ws : String) -> Unit {
   if text != had && (next.length() > 0 || was.length() > 0) {
     let _ = store::put_workspace_pref(self.db, ws, "vaultTook", text)
   }
+  // (an ask of one approver that fell back to all is let go of once its vault is deleted or keyed here, #9990)
+  match lock {
+    Some(l) => if self.vault.ask_fallback.length() > 0 {
+      let here = self.vault_here(ws, h, l)
+      for f in h.map("vaults") {
+        let key = ws + "/" + f.0
+        if self.vault.ask_fallback.contains(key) && (vj_true(f.1, "deleted") || here.keyed(f.1)) {
+          let _ = self.vault_ask_fallback_drop(key)
+        }
+      }
+    }
+    None => ()
+  }
 }
 
 /// The lock vault `v` is read by on this device (`readAs`): the lock as it is, where it takes it; the lock as it stood,
