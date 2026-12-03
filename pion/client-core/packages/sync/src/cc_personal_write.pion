@@ -1098,8 +1098,9 @@ fn ClientCore::personal_bring_k(self : ClientCore, fence : PersonalFence, chain 
           })
         })
         let _ = self.rt.fork_quiet_named("personal-bring:" + id, fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
-          // (looked at again as its task runs: what it was asked under gone, or the bringing ended, nothing sent)
-          if done[0] || self.personal_fence_broken(fence).is_some() {
+          // (looked at again as its task runs: what it was asked under gone, nothing sent; the bringing ended
+          // for its caller still sends it, `answersOf`)
+          if self.personal_fence_broken(fence).is_some() {
             deadline.interrupt()
             fk(effect::Exit::Succeeded(()))
             once(false, fn() -> Unit { () })

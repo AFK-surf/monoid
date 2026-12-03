@@ -1519,3 +1519,35 @@ test "personal lock R18: a restart forgotten, its own lock pinned again by a sta
   let _ = rt.run_ready()
   lw_must(lw_err(lw_frame(lw_frames(core), 1841)) == "personal_begun", "the forgotten restart never told it was begun")
 }
+
+test "personal lock R19: a bringing over for its caller still sends to a station gone silent before that is back" {
+  let rt = effect::Runtime::new()
+  let h = PlHost::new(lw_seed(1922))
+  let kept : Array[(String, Int)] = []
+  let st = LwStation::new(rt)
+  let (core, o0) = r13_forget_core(rt, "pl-r19-bring", h, st, kept)
+  // (station A first, waited on and not reached; station One, gone silent on a read before, reached now)
+  let raw = "{\"id\":\"" + LW_WS + "\",\"name\":\"W\",\"stations\":[{\"id\":\"st-a\",\"name\":\"A\"},{\"id\":\"" + LW_ST + "\",\"name\":\"Station One\"}]}"
+  let _ = core.db.run(sql_workspace_put(), params=[base_codec::json_str(LW_WS), base_codec::json_str(raw), base_codec::json_int64(1000L)])
+  lw_must(core.personal_stations().length() == 2, "two stations: " + core.personal_stations().length().to_string())
+  core.lock_writes.silent.set(LW_WS + "/" + LW_ST, true)
+  let got : Array[Int] = []
+  core.personal_bring_k(core.personal_fence(), [o0], fn(b : PersonalBrought) -> Unit { got.push(b.took) })
+  let _ = rt.run_ready()
+  lw_must(got == [0], "its caller answered once A came back: " + got.length().to_string())
+  let mut posts = 0
+  let mut at = -1
+  for i in 0..<st.seen.length() {
+    if st.seen[i].contains("POST /lock/person") {
+      posts += 1
+      at = i
+    }
+  }
+  lw_must(posts == 1, "station One brought it all the same: " + posts.to_string())
+  (st.held[at])(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: "{}".to_bytes() }))
+  let _ = rt.run_ready()
+  lw_must(core.lock_writes.silent.get(LW_WS + "/" + LW_ST).is_none(), "station One, answering, waited on again")
+  rt.advance(LOCK_ASKED_MS + 1)
+  let _ = rt.run_ready()
+  lw_must(got == [0], "answered once")
+}

@@ -225,7 +225,8 @@ test "pair moved r2: an admission for an account let go of meanwhile is told sig
   pm_must(a2.build == long.slice(0, 64), "its build, 64 at most: " + a2.build)
 }
 
-test "pair moved r2: a carried member with no log of their own lets their web page in by an act that begins it, never outside" {
+/// A carried member with no log of his own, in a moved workspace whose act would begin it (`beginsFor`).
+fn pm_begins_world(name : String) -> (effect::Runtime, ClientCore, PlHost, LwCloud) {
   let rt = effect::Runtime::new()
   let k = lw_keys()
   let c = native_lock_crypto()
@@ -256,7 +257,7 @@ test "pair moved r2: a carried member with no log of their own lets their web pa
     ("gateways", form::Json::Arr([])),
   ]))
   let mv = lw_entry(k.a2_sign, LW_WS, 1, Some(lw_hash(g)), 2.0, "moved", form::Json::Obj([("root", lw_s(root))]))
-  let db = mv_db(rt, "pm-begins")
+  let db = mv_db(rt, name)
   match store::put_workspace_pref(db, LW_WS, "lockLogs", base_codec::json_stringify(base_codec::json_obj([("logs", base_codec::json_arr([mv_log_json(root, [pg, we])]))]))) { _ => () }
   match store::put_workspace_pref(db, LW_WS, "lockBodies", base_codec::json_stringify(base_codec::json_obj([("bodies", base_codec::json_arr([form_to_codec(open)]))]))) { _ => () }
   let st = MvStation::new(rt)
@@ -285,6 +286,11 @@ test "pair moved r2: a carried member with no log of their own lets their web pa
   let _ = rt.run_ready()
   pm_must(core.personal_standing() == "none", "no log of his own: " + core.personal_standing())
   pm_must(core.personal_begins_for(), "an act of his begins it")
+  (rt, core, h, cloud)
+}
+
+test "pair moved r2: a carried member with no log of their own lets their web page in by an act that begins it, never outside" {
+  let (rt, core, _h, cloud) = pm_begins_world("pm-begins")
   let out : Array[Result[Unit, protocol::CoreError]] = []
   core.personal_web_k(core.personal_fence(), "web", form::Json::Obj([("id", lw_s(lw_pub_hex(lw_seed(83)))), ("label", lw_s("Web")), ("exp", form::Json::Num(99.0))]), "add", fn(r : Result[Unit, protocol::CoreError]) -> Unit { out.push(r) })
   let _ = rt.run_ready()
@@ -312,4 +318,35 @@ test "pair moved r2: a carried member with no log of their own lets their web pa
     }
   }
   pm_must(web, "the web page's entry committed")
+}
+
+test "pair moved R19: an act's seed whose quiet begin was forgotten as its genesis went to the cloud unseals nothing" {
+  let (rt, core, h, cloud) = pm_begins_world("pm-r19-seed")
+  core.set_lock_ask_person(fn(_r : String, k : (Result[Unit, String]) -> Unit) -> Unit { k(Ok(())) })
+  let out : Array[Result[Int, protocol::CoreError]] = []
+  core.personal_seed_for_k(core.personal_fence(), "the act", fn(r : Result[Int, protocol::CoreError]) -> Unit { out.push(r) })
+  let _ = rt.run_ready()
+  let mut n = 0
+  while cloud.waiting() == 0 && out.length() == 0 && n < 4 {
+    rt.advance(LOCK_OTHERS_MS + 1)
+    let _ = rt.run_ready()
+    n += 1
+  }
+  pm_must(cloud.waiting() == 1 && cloud.asked[0].3.contains("\"kind\":\"genesis\""), "the quiet genesis to the cloud")
+  // (forgotten as it is with the cloud, which then takes it)
+  core.personal_forget_k(core.personal_fence(), "forget", fn(_r : Result[Unit, protocol::CoreError]) -> Unit { () })
+  let _ = rt.run_ready()
+  let mut m = 0
+  while out.length() == 0 && m < 8 {
+    if cloud.waiting() > 0 {
+      cloud.reply(200, base_codec::json_obj([]))
+    } else {
+      rt.advance(LOCK_OTHERS_MS + 1)
+    }
+    let _ = rt.run_ready()
+    m += 1
+  }
+  pm_must(out.length() == 1 && (match out[0] { Err(e) => e.code == "personal_begun"; Ok(_) => false }), "the forget's own word: " + out.length().to_string())
+  pm_must(!h.asked.contains("the act"), "never unsealed nor begun with the person asked: " + h.asked.join(","))
+  pm_must(core.person_lock_entries.length() == 0, "nothing pinned")
 }

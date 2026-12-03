@@ -255,14 +255,17 @@ fn ClientCore::personal_seed_for_k(self : ClientCore, fence : PersonalFence, rea
         return
       }
       self.personal_begin_quietly_k(fence, true, read, fn(q : Result[Bool, protocol::CoreError]) -> Unit {
+        // (forgotten meanwhile: nothing unsealed, no begin with the person asked in its place)
+        match self.personal_fence_broken(fence) {
+          Some(e) => {
+            k(Err(e))
+            return
+          }
+          None => ()
+        }
         match q {
           Ok(true) => unseal()
-          // (forgotten meanwhile: no begin with the person asked in its place)
-          Ok(false) =>
-          match self.personal_fence_broken(fence) {
-            Some(e) => k(Err(e))
-            None => self.personal_begin_with_k(fence, reason, decided, k)
-          }
+          Ok(false) => self.personal_begin_with_k(fence, reason, decided, k)
           Err(e) => k(Err(e))
         }
       })

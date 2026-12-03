@@ -695,7 +695,11 @@ fn ClientCore::personal_begin_quietly_k(self : ClientCore, fence : PersonalFence
           Some(h) =>
           self.personal_add_approved_k(fence, h, fn() -> Unit {
             (host.release)(h)
-            k(Ok(true))
+            // (forgotten meanwhile: its own word, never begun)
+            match self.personal_fence_broken(fence) {
+              Some(e) => k(Err(e))
+              None => k(Ok(true))
+            }
           })
           None => k(Ok(true))
         }

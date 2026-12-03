@@ -618,3 +618,50 @@ test "own lock R17: a quiet begin whose genesis is with the cloud as the lock is
   ol_must(w.core.person_lock_entries.length() == 0, "nothing pinned")
   ol_must(w.s1.count("POST /lock/person") + w.s2.count("POST /lock/person") == brought, "nothing brought to the stations")
 }
+
+/// R19: a quiet begin taken by the cloud, its approved device's entry with the cloud as the lock is forgotten.
+fn ol_r19_forget_while_approving(w : PrWorld, begin : ((Result[Bool, protocol::CoreError]) -> Unit) -> Unit) -> Array[Result[Bool, protocol::CoreError]] {
+  // (her phone, put in by this device, says the key it would be on her lock with: one to approve as the begin lands)
+  let k = lw_keys()
+  let g = lw_genesis(k, LW_WS)
+  let phone = lw_entry(k.a2_sign, LW_WS, 1, Some(lw_hash(g)), 1.0, "device", form::Json::Obj([
+    ("id", lw_s(lw_pub_hex(lw_seed(29)))),
+    ("sub", lw_s("u-alice")),
+    ("kind", lw_s("app")),
+    ("label", lw_s("Alice Phone")),
+    ("sign_key", lw_s(ed25519_key_id(k.a2_sign))),
+    ("person_key", lw_s(ed25519_key_id(lw_seed(77)))),
+  ]))
+  match w.core.apply_lock_chain([g, phone], lw_hash(g)) {
+    Ok(_) => ()
+    Err(e) => panic("the phone's entry: " + e)
+  }
+  let _ = w.read()
+  w.core.set_lock_ask_person(fn(_r : String, k : (Result[Unit, String]) -> Unit) -> Unit { k(Ok(())) })
+  let got : Array[Result[Bool, protocol::CoreError]] = []
+  begin(fn(r : Result[Bool, protocol::CoreError]) -> Unit { got.push(r) })
+  let _ = w.rt.run_ready()
+  ol_must(w.cloud.waiting() == 1, "the genesis to the cloud")
+  w.cloud.reply(200, base_codec::json_obj([]))
+  let _ = w.rt.run_ready()
+  ol_must(w.core.person_lock_entries.length() == 1, "the genesis pinned")
+  ol_must(got.length() == 0 && w.cloud.waiting() == 1, "the approved device's entry with the cloud: " + w.cloud.waiting().to_string())
+  let forgot : Array[Bool] = []
+  w.core.personal_forget_k(w.core.personal_fence(), "forget", fn(r : Result[Unit, protocol::CoreError]) -> Unit { forgot.push(r is Ok(_)) })
+  let _ = w.rt.run_ready()
+  let mut n = 0
+  while w.cloud.waiting() > 0 && n < 6 {
+    w.cloud.reply(200, base_codec::json_obj([]))
+    n += 1
+    let _ = w.rt.run_ready()
+  }
+  got
+}
+
+test "own lock R19: a quiet begin forgotten as it puts the approved on is told so, never begun" {
+  let w = ol_world("ol-r19-approve", false)
+  let got = ol_r19_forget_while_approving(w, fn(k : (Result[Bool, protocol::CoreError]) -> Unit) -> Unit {
+    w.core.personal_begin_quietly_k(w.core.personal_fence(), true, None, k)
+  })
+  ol_must(got.length() == 1 && (match got[0] { Err(e) => e.code == "personal_begun"; Ok(_) => false }), "the forget's own word, never begun")
+}
