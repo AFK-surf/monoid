@@ -360,6 +360,7 @@ pub fn run_group_worker(
     let file_stale_iv = match env_get(w, "STILLFAIL_GROUP_STALE_MS") { Some(_) => stale_iv; None => GROUP_FILE_TIMEOUT_MS }
     let mut auth_refused = false
     let mut permanent_stop = false
+    let mut scope_changed = false
     let mut opened_ev_stream = -1L
 
     scope(w, fn(cs : Scope) -> Unit {
@@ -427,9 +428,8 @@ pub fn run_group_worker(
       arr0[0] = 0L
       inflight_since.unlock()
 
-      // P1-2: never `return` inside `scope(...)` (Pion returns from the enclosing function!);
-      // branch with `if init_ok` so both failure and normal exit run cleanup + drain + reconnect.
-      if init_ok {
+      // Never `return` inside `scope(...)`: branch with `if` so cleanup + drain + reconnect always run.
+      if init_ok && !host_runtime::cancelled(stop) && !host_runtime::cancelled(worker_stop) && group_cfg_matches(data, cfg.id, sig) {
         backoff = INITIAL_BACKOFF_MS
         let _ = handle.apply_socket_event(cfg.id, SocketEvent::Opened(st.bot_user_id))
         let _ = on_change.send(true)
@@ -761,7 +761,7 @@ pub fn run_group_worker(
               Some(latest) => {
                 if !latest.enabled { permanent_stop = true; host_runtime::cancel(conn_stop); break }
                 let new_sig = group_scope_signature(data, latest)
-                if new_sig != sig { host_runtime::cancel(conn_stop); break }
+                if new_sig != sig { scope_changed = true; host_runtime::cancel(conn_stop); break }
                 let (cur_in_scope, _) = comma_workspace_in_scope(data, latest.workspace)
                 if !cur_in_scope { host_runtime::cancel(conn_stop); break }
               }
@@ -783,14 +783,15 @@ pub fn run_group_worker(
     if auth_refused || permanent_stop || host_runtime::cancelled(stop) || host_runtime::cancelled(worker_stop) { break }
     let _ = handle.apply_socket_event(cfg.id, SocketEvent::Closed("disconnected"))
     let _ = on_change.send(true)
+    if scope_changed { backoff = INITIAL_BACKOFF_MS; continue }
     sleep_worker_cancellable(w, stop, worker_stop, backoff)
     backoff = if backoff * 2L < MAX_BACKOFF_MS { backoff * 2L } else { MAX_BACKOFF_MS }
   }
-  // P1-2/P1-6: atomic unregister + close channel -> drain all queued callers -> clean pending delete -> signal worker ended.
   bridge.close_and_unregister_worker(initial_cfg.id)
   drain_fail_group_out(out_ch, "group worker stopped")
   if bridge.take_pending_delete(initial_cfg.id) {
     drop_group_threads_for(bridge, data, initial_cfg.id)
   }
-  bridge.signal_worker_ended(initial_cfg.id)
+  let _ = worker_ended.send(true)
+  bridge.reconcile_connects()
 }

@@ -611,6 +611,12 @@ setTimeout(main, 120);
       body: JSON.stringify({ workspace: "ws_second" }),
     });
     assert.equal(moveSingleRes.status, 200);
+    const moveSingleBody = await moveSingleRes.json();
+    assert.notEqual(
+      moveSingleBody.connects?.find((x: Json) => x.id === "grp-single")?.connection?.state,
+      "connected",
+      "workspace switch PUT must immediately clear stale connected state",
+    );
     await waitFor("grp-single reconnected in ws_second", async () => {
       const cfg = JSON.parse(readFileSync(join(data, "config.json"), "utf8"));
       const cg = cfg.connects?.find((x: Json) => x.id === "grp-single");
@@ -620,7 +626,11 @@ setTimeout(main, 120);
       return ov.connects?.find((x: Json) => x.id === "grp-single")?.connection?.state === "connected";
     });
     const spSingleWs2 = server.group("SingleWs2", ada, [ada, singleMemberId]);
-    await new Promise((r) => setTimeout(r, 150));
+    await waitFor("grp-single recorded SingleWs2 space cursor", () => {
+      if (!existsSync(join(data, "group-threads.json"))) return false;
+      const gt = JSON.parse(readFileSync(join(data, "group-threads.json"), "utf8"));
+      return (gt["grp-single"]?.spaces?.[spSingleWs2]?.aseq ?? 0) > 0;
+    });
     server.say(spSingleWs2, ada, "hello after workspace switch");
     await waitFor("grp-single created new bound session in ws_second and recorded message", () => {
       const db = new DatabaseSync(join(data, "stillfail.db"), { readOnly: true });
@@ -680,6 +690,12 @@ setTimeout(main, 120);
       body: JSON.stringify({ workspace: "ws_second" }),
     });
     assert.equal(moveGrpRes.status, 200);
+    const moveGrpBody = await moveGrpRes.json();
+    assert.notEqual(
+      moveGrpBody.connects?.find((x: Json) => x.id === "grp")?.connection?.state,
+      "connected",
+      "workspace switch PUT for grp must immediately clear stale connected state",
+    );
     await waitFor("grp reconnected in ws_second", async () => {
       const cfg = JSON.parse(readFileSync(join(data, "config.json"), "utf8"));
       if (cfg.connects?.find((x: Json) => x.id === "grp")?.workspace !== "ws_second") return false;
