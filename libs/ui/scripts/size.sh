@@ -1,7 +1,8 @@
 #!/bin/bash
 # What an app's builds weigh, in bytes, printed as JSON (the trend's: .github/workflows/mbui-size.yml):
 #   web DIR      the browser build (scripts/web.sh bundle): app.js (or demo.js) and host.js as they are, gzip -9'd and
-#                brotli -q 11'd (what a browser downloads), the assets beside them
+#                brotli -q 11'd (what a browser downloads), the pure-Pion build's stillfail_web.wasm the same way where
+#                the directory has one (null where not), the assets beside them
 #   apk APK      the Android app: the file, and its largest parts as they are and as packed
 #   mac APP|ZIP  the Mac app: the zip (when given one), the .app's files, its program and its bundle bytecode
 #   scripts/size.sh web out/web    scripts/size.sh apk app-release.apk    scripts/size.sh mac out/mac/demo-mac.zip
@@ -28,8 +29,10 @@ files() {
 case ${1:-} in
   web)
     js="$2/app.js"; [ -f "$js" ] || js="$2/demo.js"
-    printf '{"%sweb":{"app_js":%s,"host_js":%s,"assets":%s}}\n' "$P" "$(packed "$js")" "$(packed "$2/host.js")" \
-      "$(files "$2/assets")"
+    wasm=null
+    [ ! -f "$2/stillfail_web.wasm" ] || wasm=$(packed "$2/stillfail_web.wasm")
+    printf '{"%sweb":{"app_js":%s,"host_js":%s,"stillfail_web_wasm":%s,"assets":%s}}\n' "$P" "$(packed "$js")" \
+      "$(packed "$2/host.js")" "$wasm" "$(files "$2/assets")"
     ;;
   apk)
     # (unzip -lv: length, method, size as packed, ..., name)

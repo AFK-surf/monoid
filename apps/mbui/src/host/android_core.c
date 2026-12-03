@@ -55,6 +55,7 @@ static struct {
   int ready;
   jclass core_host, string, adb_core;
   jmethodID adb_says;
+  jfieldID adb_bound;  // AdbCore.bound, set by adb_bind once the core runs (NULL: the app has no AdbCore)
   jmethodID data_dir, asset, init, started, closing, string_init, secure_test, on_app, get_bytes, sync;
   jstring utf8_name;
   jobject listener;  // this core's CoreHost
@@ -418,14 +419,16 @@ static int core_init(JNIEnv *env) {
   jclass adb = (*env)->FindClass(env, MB_CORE_CLASS("AdbCore"));
   if (!cleared(env) && adb) {
     JNINativeMethod sends[] = {{"send", "(Ljava/lang/String;)V", (void *)java_send}};
-    // (AdbCore sends nothing till `bound`: before, a call of its native finds nothing registered)
-    if ((*env)->RegisterNatives(env, adb, sends, 1) == JNI_OK) {
-      jfieldID bound = (*env)->GetStaticFieldID(env, adb, "bound", "Z");
-      if (!cleared(env) && bound) (*env)->SetStaticBooleanField(env, adb, bound, JNI_TRUE);
-    }
+    // (AdbCore sends nothing till `bound`, set by adb_bind once the core runs: before, a call of its native finds
+    // nothing registered, or no engine to take it and no AdbCore.says for its answer)
+    int registered = (*env)->RegisterNatives(env, adb, sends, 1) == JNI_OK;
     cleared(env);
     A.adb_says = (*env)->GetStaticMethodID(env, adb, "says", "([B[B)V");
-    if (!cleared(env)) A.adb_core = (*env)->NewGlobalRef(env, adb);
+    if (!cleared(env) && A.adb_says) {
+      A.adb_core = (*env)->NewGlobalRef(env, adb);
+      jfieldID bound = registered ? (*env)->GetStaticFieldID(env, adb, "bound", "Z") : NULL;
+      if (!cleared(env)) A.adb_bound = bound;
+    }
     (*env)->DeleteLocalRef(env, adb);
   }
   // the core's JS sampled, and what the shell was asked (the engine's):
@@ -442,6 +445,14 @@ static int core_init(JNIEnv *env) {
   }
   A.ready = 1;
   return 1;
+}
+
+// AdbCore.bound: true only while an engine runs to take what AdbCore sends and AdbCore.says is there for its answers
+// (core_init found both), so a call made as the app starts is told the core is not running instead of being lost.
+static void adb_bind(JNIEnv *env, jboolean on) {
+  if (!A.adb_core || !A.adb_bound) return;
+  (*env)->SetStaticBooleanField(env, A.adb_core, A.adb_bound, on);
+  cleared(env);
 }
 
 static void say_fatal(const char *why) {
@@ -504,6 +515,7 @@ static void core_start(const char *data_dir, const char *cloud_origin, int beta,
     tap_open = 1;
     pthread_mutex_unlock(&T_lock);
     sf_engine_tap(A.engine, shell_say, shell_media, NULL);
+    adb_bind(env, JNI_TRUE);
     (*env)->CallVoidMethod(env, A.listener, A.started, (jlong)(intptr_t)A.engine);
     cleared(env);
     CORE_LOG("core: started in Hermes (%d bytes of bytecode), its files in %s, cloud %s%s", (int)size, data_dir,
@@ -557,6 +569,7 @@ static void core_stop(void) {
   tap_open = 0;
   pthread_mutex_unlock(&T_lock);
   JNIEnv *env = core_env();
+  adb_bind(env, JNI_FALSE);
   (*env)->CallVoidMethod(env, A.listener, A.closing);
   cleared(env);
   sf_engine_stop(A.engine);  // joins the core's thread
