@@ -820,6 +820,10 @@ pub struct StationEvents {
   mut reopening : Bool
   // when the stream last brought anything, on the runtime's clock (none: never)
   mut heard_at : Int64
+  // the same on the wall clock (`station_events_wake.pion`: a freeze the runtime's clock may not show)
+  mut heard_wall_at : Int64
+  // the wakes heard and what they let the stream do (`station_events_wake.pion`, `link.ts` `#noteWake`)
+  woke : StreamWoke
   // where the device is in the station's log, written down with what its events changed (`station_events_heard.pion`)
   mut cursor : store::EventCursor
   // the readings afresh under way, by their epoch: the lists each has yet to read
@@ -899,6 +903,8 @@ pub fn StationEvents::new(
     handing_over: false,
     reopening: false,
     heard_at: -1L,
+    heard_wall_at: -1L,
+    woke: StreamWoke::new(),
     cursor: store::EventCursor::new(None),
     heard_readings: Map::new(),
     job_shown: fn(_st : String, _id : String) -> Bool { false },
@@ -1213,6 +1219,7 @@ fn StationEvents::cancel_active_stream(self : StationEvents) -> Unit {
     }
     None => ()
   }
+  self.stop_idle_watch()
 }
 
 pub fn StationEvents::resync_count(self : StationEvents) -> Int {

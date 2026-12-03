@@ -1,0 +1,247 @@
+// The `/events` stream across wakes and freezes, 1:1 with `client/core-ts/src/station/link.ts` (#9819): a stream silent
+// `STREAM_IDLE_MS` is let go (`idle`), but on a racing (mesh) wire one whose silence came of a frozen process or a wake
+// just before is given `POST_FREEZE_IDLE_MS` more first, as the connection under it may still be alive; a stream (or an
+// open) from before a wake that breaks within `POST_WAKE_HURRY_MS` of it is opened again at once, once a wake; and a
+// wake takes a reconnect out of its wait (`#noteWake`, `#wakeAge`, `#mayPostWakeHurry`, `#followBacks`).
+
+import "effect"
+
+/// A station's streams carry a keepalive every 25 s; one silent this long is on a link that is gone.
+pub let STREAM_IDLE_MS : Int = 40000
+/// Overshoot past `STREAM_IDLE_MS` on an idle wait that shows the process was frozen rather than the stream silent.
+pub let STREAM_FREEZE_SLACK_MS : Int = 3000
+/// How much longer a silent stream on a racing wire is waited on after a freeze or a wake just before.
+pub let POST_FREEZE_IDLE_MS : Int = 8000
+/// How long after a wake a stream from before it that breaks is opened again at once instead of after `RECONNECT_MS`.
+pub let POST_WAKE_HURRY_MS : Int = 10000
+
+/// How a stream ended, as the next is opened after it.
+let ENDED_PLAIN : Int = 0
+let ENDED_IDLE : Int = 1
+let ENDED_IDLE_FROZEN : Int = 2
+let ENDED_REPLACED : Int = 3
+
+/// The wakes a station's stream heard (`Link.lastWake`, `wakeGen`, `wakeAt`, `wakeMonoAt`).
+struct StreamWoke {
+  // the last wake taken (by the runtime's count of wakes), so one wake told twice counts once
+  mut last : Int
+  // the wakes that checked or suspected connections, counted
+  mut gen : Int
+  // when the last came, on the runtime's clock and on the wall clock
+  mut at : Option[Int64]
+  mut wall_at : Option[Int64]
+  // the last wake a stream was opened again at once for (at most once a wake, so a broken link still backs off)
+  mut hurried : Int
+  // the wall clock beside the runtime's (`host.nowMs` beside `monotonicMs`): a freeze the runtime's does not show
+  mut wall_now : Option[() -> Int64]
+  // a reconnect waiting: a wake takes it out of its wait
+  mut waiting : Option[effect::Deferred[Unit]]
+  // the running stream's watch for silence
+  mut idle : Option[effect::Fiber[Unit]]
+}
+
+fn StreamWoke::new() -> StreamWoke {
+  StreamWoke::{ last: -1, gen: 0, at: None, wall_at: None, hurried: 0, wall_now: None, waiting: None, idle: None }
+}
+
+/// The wall clock to measure freezes by (`host.nowMs`); none: the runtime's alone.
+pub fn StationEvents::set_wall_clock(self : StationEvents, now : () -> Int64) -> Unit {
+  self.woke.wall_now = Some(now)
+}
+
+fn StationEvents::wall(self : StationEvents, rt : effect::Runtime) -> Int64 {
+  match self.woke.wall_now {
+    Some(f) => f()
+    None => rt.now()
+  }
+}
+
+/// How many wakes that checked or suspected connections this station's stream heard.
+pub fn StationEvents::wake_gen(self : StationEvents) -> Int {
+  self.woke.gen
+}
+
+/// Whether the stream goes over a racing wire (the mesh's, whose links are raced and replaced under it: `races`).
+fn StationEvents::races(self : StationEvents) -> Bool {
+  self.serving_link_getter.is_some()
+}
+
+/// A wake (`client.wake`), the `id`-th the runtime heard (`#noteWake`): one that checks or suspects connections
+/// (`counts`) is noted once, whichever way it is told; any takes a reconnect out of its wait (`#followBacks`' `woken`).
+pub fn StationEvents::note_wake(self : StationEvents, rt : effect::Runtime, id : Int, counts : Bool) -> Unit {
+  if counts && self.woke.last != id {
+    self.woke.last = id
+    self.woke.gen += 1
+    self.woke.at = Some(rt.now())
+    self.woke.wall_at = Some(self.wall(rt))
+  }
+  match self.woke.waiting {
+    Some(d) => {
+      self.woke.waiting = None
+      let _ = d.succeed(())
+    }
+    None => ()
+  }
+}
+
+/// How long since the last wake noted, by the runtime's clock where it went forward, else the wall clock's (`#wakeAge`).
+fn StationEvents::wake_age(self : StationEvents, rt : effect::Runtime) -> Option[Int64] {
+  match (self.woke.at, self.woke.wall_at) {
+    (Some(at), Some(wall_at)) => {
+      let mono = rt.now() - at
+      if mono >= 0L {
+        Some(mono)
+      } else {
+        let wall = self.wall(rt) - wall_at
+        Some(if wall >= 0L { wall } else { 0L })
+      }
+    }
+    _ => None
+  }
+}
+
+/// Whether a stream opened before a wake (`start_gen`) may be opened again at once, once a wake (`#mayPostWakeHurry`).
+fn StationEvents::may_post_wake_hurry(self : StationEvents, rt : effect::Runtime, start_gen : Int) -> Bool {
+  if self.woke.gen <= start_gen || self.woke.gen <= self.woke.hurried {
+    return false
+  }
+  match self.wake_age(rt) {
+    Some(age) => age <= POST_WAKE_HURRY_MS.to_int64()
+    None => false
+  }
+}
+
+/// Whether a stream that ended so (`ended`, `err` the failure it ended with, if any) is opened again at once rather
+/// than after the backoff: one replaced, one let go after a freeze's grace, or, from before a wake, one ended within
+/// `POST_WAKE_HURRY_MS` of it but by a refusal with a status (`link.ts` `again`).
+fn StationEvents::again_at_once(
+  self : StationEvents,
+  rt : effect::Runtime,
+  start_gen : Int,
+  ended : Int,
+  err : Option[effect::EffectError],
+) -> Bool {
+  if ended == ENDED_REPLACED || ended == ENDED_IDLE_FROZEN {
+    return true
+  }
+  let refused = match err {
+    Some(effect::EffectError::Custom(m)) => m.starts_with("events stream status ")
+    _ => false
+  }
+  if refused || !self.may_post_wake_hurry(rt, start_gen) {
+    return false
+  }
+  self.woke.hurried = self.woke.gen
+  true
+}
+
+/// Waits for the stream (begun on the runtime's clock at `began`, the wall clock's at `began_wall`) to go silent
+/// `STREAM_IDLE_MS` (`idle`): answered `true` where it was let go after a freeze's grace, `false` where after its plain
+/// silence. On a racing wire a wait that overshot by `STREAM_FREEZE_SLACK_MS` (the process frozen) waits
+/// `POST_FREEZE_IDLE_MS` more, and one a wake came in waits what is left of `POST_FREEZE_IDLE_MS` since it; anything heard
+/// meanwhile starts the wait over.
+fn StationEvents::idle_wait_k(
+  self : StationEvents,
+  rt : effect::Runtime,
+  began : Int64,
+  began_wall : Int64,
+  k : (effect::Exit[Bool]) -> Unit,
+) -> Unit {
+  let last = if self.heard_at > began { self.heard_at } else { began }
+  let last_wall = if self.heard_wall_at > began_wall { self.heard_wall_at } else { began_wall }
+  let due = last + STREAM_IDLE_MS.to_int64()
+  let now = rt.now()
+  if now < due {
+    // timer: a timeout
+    effect::sleep_k((due - now).to_int(), fn(ex : effect::Exit[Unit]) -> Unit {
+      match ex {
+        effect::Exit::Interrupted => k(effect::Exit::Interrupted)
+        _ => self.idle_wait_k(rt, began, began_wall, k)
+      }
+    })
+    return
+  }
+  if !self.races() {
+    k(effect::Exit::Succeeded(false))
+    return
+  }
+  let mono_elapsed = now - last
+  let wall_elapsed = self.wall(rt) - last_wall
+  let elapsed = if wall_elapsed > mono_elapsed { wall_elapsed } else { mono_elapsed }
+  let frozen = elapsed > (STREAM_IDLE_MS + STREAM_FREEZE_SLACK_MS).to_int64()
+  let age = self.wake_age(rt)
+  let woke_since = match self.woke.at {
+    Some(at) => at >= last
+    None => false
+  }
+  let recent = match age {
+    Some(a) => woke_since && a < POST_FREEZE_IDLE_MS.to_int64()
+    None => false
+  }
+  if !frozen && !recent {
+    k(effect::Exit::Succeeded(false))
+    return
+  }
+  let grace = if frozen {
+    POST_FREEZE_IDLE_MS
+  } else {
+    match age {
+      Some(a) => POST_FREEZE_IDLE_MS - a.to_int()
+      None => POST_FREEZE_IDLE_MS
+    }
+  }
+  // timer: a timeout
+  effect::sleep_k(grace, fn(ex : effect::Exit[Unit]) -> Unit {
+    match ex {
+      effect::Exit::Interrupted => k(effect::Exit::Interrupted)
+      _ =>
+      if self.heard_at > last {
+        // (it spoke in the grace: the connection under it lives, its silence counted anew)
+        self.idle_wait_k(rt, began, began_wall, k)
+      } else {
+        k(effect::Exit::Succeeded(true))
+      }
+    }
+  })
+}
+
+/// The running stream's watch for silence let go of (a stop, a pause, a new stream, its end).
+fn StationEvents::stop_idle_watch(self : StationEvents) -> Unit {
+  match self.woke.idle {
+    Some(f) => {
+      self.woke.idle = None
+      f.interrupt()
+    }
+    None => ()
+  }
+}
+
+/// A reconnect's wait (`delay` ms), cut short by a wake (`#followBacks`' `woken`): `true` where a wake ended it.
+fn StationEvents::wait_or_wake_k(self : StationEvents, delay : Int, k : (effect::Exit[Bool]) -> Unit) -> Unit {
+  let woken : effect::Deferred[Unit] = effect::Deferred::new()
+  self.woke.waiting = Some(woken)
+  effect::race_first_k(
+    fn(rk : (effect::Exit[Bool]) -> Unit) -> Unit {
+      // timer: failure retry backoff on dropped or failed SSE stream (never periodic polling).
+      effect::sleep_k(delay, fn(sex : effect::Exit[Unit]) -> Unit {
+        match sex {
+          effect::Exit::Interrupted => rk(effect::Exit::Interrupted)
+          _ => rk(effect::Exit::Succeeded(false))
+        }
+      })
+    },
+    fn(rk : (effect::Exit[Bool]) -> Unit) -> Unit {
+      woken.wait_k(fn(wex : effect::Exit[Unit]) -> Unit {
+        match wex {
+          effect::Exit::Interrupted => rk(effect::Exit::Interrupted)
+          _ => rk(effect::Exit::Succeeded(true))
+        }
+      })
+    },
+    fn(ex : effect::Exit[Bool]) -> Unit {
+      // (one wait at a time: whichever ended it, it is let go of before the next)
+      self.woke.waiting = None
+      k(ex)
+    },
+  )
+}

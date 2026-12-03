@@ -195,6 +195,8 @@ pub struct Mesh {
   mut dht_kept : Bool
   mut dht_at : Int64
   rebound_for : Map[String, Bool]
+  // what the last wakes did (`woke.pion`)
+  woke : Woke
   mut closed : Bool
 }
 
@@ -352,6 +354,7 @@ pub fn Mesh::make_k(
                       dht_kept: false,
                       dht_at: 0.to_int64(),
                       rebound_for: Map::new(),
+                      woke: Woke::new(),
                       closed: false,
                     },
                   ),

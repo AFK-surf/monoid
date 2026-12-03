@@ -79,6 +79,8 @@ struct RuntimeSession {
   pair_mesh : PairMesh
   // this device's base key, made once for every mesh of the session (pair_mesh.pion `device_seed_k`)
   device_seed : DeviceSeed
+  // the wakes heard (`client.wake`, wake.pion): each told to the stations by its count
+  mut wakes : Int
 }
 
 let g_session : Array[Option[RuntimeSession]] = [None]
@@ -335,6 +337,7 @@ fn new_runtime_session(
     identity: None,
     pair_mesh: PairMesh::new(),
     device_seed: DeviceSeed::new(),
+    wakes: 0,
   }
 }
 

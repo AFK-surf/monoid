@@ -461,11 +461,11 @@ fn StationEvents::schedule_reconnect_k(self : StationEvents, rt : effect::Runtim
   }
   // (a stream that took over and did not open is opened as any other: what it may have missed is read)
   self.clear_handover()
-  // timer: failure retry backoff on dropped or failed SSE stream (never periodic polling).
+  // (a wake takes it out of its wait: `station_events_wake.pion`)
   let delay = reconnect_backoff_ms(self.attempts)
   self.attempts += 1
   self.set_state(ConnectionState::Reconnecting(delay))
-  effect::sleep_k(delay, fn(sex : effect::Exit[Unit]) -> Unit {
+  self.wait_or_wake_k(delay, fn(sex : effect::Exit[Bool]) -> Unit {
     if self.stopped || effect::is_interrupted() {
       self.set_state(ConnectionState::Disconnected("stopped"))
       k(effect::Exit::Interrupted)
@@ -634,6 +634,12 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
   let mut marked_connected = false
   let aborted : Array[Bool] = [false]
   let done_sig : effect::Deferred[Bool] = effect::Deferred::new()
+  // (how it ended and what it failed with, for whether the next opens at once: `station_events_wake.pion`)
+  let start_wake_gen = self.woke.gen
+  let ended : Array[Int] = [ENDED_PLAIN]
+  let ended_err : Array[Option[effect::EffectError]] = [None]
+  let began = rt.now()
+  let began_wall = self.wall(rt)
   let stream_fn = self.transport.stream_k
   let child = rt.fork_quiet_named("sse-stream:" + self.station, fn(ck : (effect::Exit[Unit]) -> Unit) -> Unit {
     stream_fn(
@@ -653,11 +659,13 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
           return
         }
         self.heard_at = rt.now()
+        self.heard_wall_at = self.wall(rt)
         let cur_uid = self.current_serving_link_uid()
         if stream_link_uid_box[0] == 0 && cur_uid != 0 {
           stream_link_uid_box[0] = cur_uid
         }
         if stream_link_uid_box[0] != 0 && cur_uid != stream_link_uid_box[0] {
+          ended[0] = ENDED_REPLACED
           aborted[0] = true
           self.cancel_active_stream()
           let _ = done_sig.succeed(true)
@@ -705,6 +713,10 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
             ck(effect::Exit::Interrupted)
           }
           effect::Exit::Succeeded(_) | effect::Exit::Failed(_) => {
+            match ex {
+              effect::Exit::Failed(e) => ended_err[0] = Some(e)
+              _ => ()
+            }
             let reconnect = !self.paused_for_admission && self.is_admitted_for_current_auth()
             let _ = done_sig.succeed(reconnect)
             ck(effect::Exit::Succeeded(()))
@@ -717,12 +729,37 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
     child.interrupt()
   } else {
     self.active_stream_fiber = Some(child)
+    // (silent `STREAM_IDLE_MS`, it is let go and opened again: `idle`)
+    self.stop_idle_watch()
+    self.woke.idle = Some(
+      rt.fork_quiet_named("sse-idle:" + self.station, fn(ik : (effect::Exit[Unit]) -> Unit) -> Unit {
+        self.idle_wait_k(rt, began, began_wall, fn(iex : effect::Exit[Bool]) -> Unit {
+          match iex {
+            effect::Exit::Succeeded(frozen) =>
+            if !aborted[0] && !self.stopped && self.stream_epoch == my_epoch {
+              // (its own end: let go of before the stream it watched, never interrupted from inside)
+              self.woke.idle = None
+              ended[0] = if frozen { ENDED_IDLE_FROZEN } else { ENDED_IDLE }
+              aborted[0] = true
+              self.cancel_active_stream()
+              let _ = done_sig.succeed(true)
+            }
+            _ => ()
+          }
+          match iex {
+            effect::Exit::Interrupted => ik(effect::Exit::Interrupted)
+            _ => ik(effect::Exit::Succeeded(()))
+          }
+        })
+      }),
+    )
   }
   done_sig.wait_k(fn(wex : effect::Exit[Bool]) -> Unit {
     if self.stream_epoch != my_epoch || self.current_account_epoch() != stream_account_epoch {
       k(effect::Exit::Interrupted)
       return
     }
+    self.stop_idle_watch()
     self.active_stream_fiber = None
     self.active_cancel = None
     if self.stopped || effect::is_interrupted() {
@@ -747,7 +784,13 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
       }
       effect::Exit::Succeeded(should_reconnect) => {
         if should_reconnect || (!self.paused_for_admission && self.is_admitted_for_current_auth()) {
-          self.schedule_reconnect_k(rt, k)
+          if self.again_at_once(rt, start_wake_gen, ended[0], ended_err[0]) {
+            // (`link.ts` `again`: opened again now, its backoff neither waited nor counted)
+            self.clear_handover()
+            self.stream_loop_k(rt, k)
+          } else {
+            self.schedule_reconnect_k(rt, k)
+          }
         } else {
           self.set_state(ConnectionState::Disconnected("stopped"))
           k(effect::Exit::Interrupted)
@@ -959,6 +1002,8 @@ pub fn StationEvents::start(self : StationEvents, rt : effect::Runtime) -> Unit 
     None => ()
   }
   self.stopped = false
+  // (only a wake after this one hurries a stream opened again: `hurriedWakeGen`)
+  self.woke.hurried = self.woke.gen
   // (a stream taking over from one open keeps its link said as it was: up)
   if !self.handing_over {
     self.state = ConnectionState::Connecting
@@ -973,6 +1018,7 @@ pub fn StationEvents::start(self : StationEvents, rt : effect::Runtime) -> Unit 
 pub fn StationEvents::stop(self : StationEvents) -> Unit {
   self.stopped = true
   self.clear_handover()
+  self.woke.waiting = None
   self.stream_epoch += 1L
   self.cancel_active_stream()
   match self.stream_fiber {
