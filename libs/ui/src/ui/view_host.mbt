@@ -735,8 +735,7 @@ fn view_forget() -> Unit {
   view_point_owed.val = false
   cmd_hover_clear()
   select_all_scopes.clear()
-  select_all_pressed.val = None
-  select_all_pointed.val = None
+  select_all_pressed.val = NotYet
   select_all_owed.val.set(None)
   view_fingers[0] = -1
   view_fingers[1] = -1
@@ -6324,14 +6323,14 @@ fn view_pointer_now(tree : @view.Tree, kind : Int, x : Double, y : Double, butto
   // (a tap of the tree's, as what took it says it was one: a node's press run, a gesture's tap, a press on nothing let go
   // where it went down; told the tree once that is done, after what it landed on: Tree::tapped)
   let tapped = Ref(false)
-  // (the words' scope a press goes down in, not on a control: the document ⌘A picks whole, tree_select_all_target;
-  // looked for only where a document says so, words_select_all)
-  if kind == 0 && button != 2 {
+  // (where a press goes down, in a document or not: what ⌘A picks whole, tree_select_all_target; a document picked
+  // whole let go of by any press, the secondary button's too, but on what keeps what is picked, as ever by the
+  // primary's: Ctx::select_press)
+  if kind == 0 {
     select_all_owed.val.set(None)
-    select_all_pressed.val = if !select_all_scopes.is_empty() && tree.target_at(x, y) is Nothing {
-      tree_press_scope(tree, x, y).map(fn(s) { (s, g().focus) })
-    } else {
-      None
+    select_all_press_at(tree, x, y)
+    if button == 2 && picked.all is Some(_) && !tree_keeps_picked_at(tree, x, y) {
+      select_none()
     }
   }
   let took = match (kind, view_held.val) {
@@ -8488,12 +8487,6 @@ fn view_point_said(kind : Int, x : Double, y : Double) -> Unit {
 
 ///|
 fn view_pointed_laid(tree : @view.Tree, laid~ : Bool) -> Unit {
-  // (the words' scope the mouse is over, while a document says it is one: what ⌘A picks nothing over, a chat's,
-  // tree_select_all_target)
-  select_all_pointed.val = match view_point.val {
-    Some((x, y)) if !select_all_scopes.is_empty() => tree_scope_hit(tree, x, y)
-    _ => None
-  }
   // (over words of the tree's picked with the pointer, a press held nowhere: the pointer's shape over them,
   // view_cursor_tell)
   view_over_words.val = match (view_point.val, view_held.val) {

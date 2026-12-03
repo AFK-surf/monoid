@@ -1149,7 +1149,7 @@ test "words_select_all: a document not all there (read in parts) offers no Selec
 }
 
 ///|
-test "words_select_all: of two documents, ⌘A picks the one the last press went down in, else the frontmost (the later), wherever the mouse is" {
+test "words_select_all: of two documents, ⌘A picks the one the last press went down in, else the one the mouse is over, else the frontmost (the later)" {
   let t = Tester::new(fn(_c) {  }, w=800.0, h=140.0)
   t.check_looks(false)
   let lp : @view.ListPlace[Int] = @view.ListPlace::new()
@@ -1175,7 +1175,7 @@ test "words_select_all: of two documents, ⌘A picks the one the last press went
   t.draw()
   t.key(key_code_select_all, mods=mod_cmd)
   t.draw()
-  assert_eq(t.ctx().selected_text(), right, msg="the mouse over the other, nothing pressed: still the frontmost")
+  assert_eq(t.ctx().selected_text(), left, msg="nothing pressed: the one the mouse is over")
   t.key(key_escape)
   t.tap(100.0, 120.0)
   t.move_to(700.0, 120.0)
@@ -1384,7 +1384,7 @@ test "words_select_all: picked whole, a Shift+click in it picks anew from where 
 }
 
 ///|
-test "words_select_all: a press in a document with a field outside it focused gives it ⌘A and the menu's Select All, the field keeping its focus; written in or pressed, the field's again" {
+test "words_select_all: a focused text field outside a document owns ⌘A, Copy and the menu's Select All, a press in the document or not (as before); let go of, the document's" {
   let f = Field::new(text="composer draft")
   let t = Tester::new(fn(_c) {  }, w=500.0, h=200.0)
   t.check_looks(false)
@@ -1414,27 +1414,19 @@ test "words_select_all: a press in a document with a field outside it focused gi
   t.tap(480.0, 180.0)
   t.draw()
   assert_true(t.ctx().field_focused(), msg="the field keeps its focus")
-  assert_true((t.edit_can() & @hostapi.text_menu_select_all) != 0)
+  t.key(key_code_select_all, mods=mod_cmd)
+  t.draw()
+  assert_false(picked_is_all(), msg="the document not picked over a focused field")
+  assert_eq(f.selection(), (0, 14), msg="the field's own ⌘A")
+  t.key(key_code_copy, mods=mod_cmd)
+  assert_eq(t.clipboard(), "composer draft", msg="⌘C the field's")
+  // let go of: the document's
+  t.ctx().blur()
+  t.draw()
   t.key(key_code_select_all, mods=mod_cmd)
   t.draw()
   assert_true(picked_is_all())
   assert_eq(t.ctx().selected_text(), "alpha line\nbeta line")
-  t.key(key_code_copy, mods=mod_cmd)
-  assert_eq(t.clipboard(), "alpha line\nbeta line", msg="⌘C the document's, the field having none picked")
-  // written in: ⌘A the field's again
-  t.type_text("!")
-  t.key(key_code_select_all, mods=mod_cmd)
-  t.draw()
-  assert_eq(f.selection(), (0, f.text().length()), msg="written in: the field's")
-  // a press in the document again, then on the field: the field's
-  t.tap(480.0, 180.0)
-  t.draw()
-  let (fx, fy, fw, fh) = t.rect_of("draft").unwrap()
-  t.tap(fx + fw / 2.0, fy + fh / 2.0)
-  t.draw()
-  t.key(key_code_select_all, mods=mod_cmd)
-  t.draw()
-  assert_eq(f.selection(), (0, f.text().length()), msg="pressed: the field's")
 }
 
 ///|
@@ -1558,4 +1550,44 @@ test "words_select_all: a field given the keys after a press in a document (by a
   t.draw()
   assert_false(picked_is_all(), msg="the document not picked")
   assert_eq(f.selection(), (0, 7), msg="the field's own ⌘A")
+}
+
+///|
+test "words_select_all: a secondary click lets go of a document picked whole, as any press does" {
+  let t = Tester::new(fn(_c) {  }, w=400.0, h=140.0)
+  t.check_looks(false)
+  let place : @view.ListPlace[Int] = @view.ListPlace::new()
+  let nodes : Map[Int, @view.View] = Map([])
+  let whole = select_all_doc_text()
+  set_view_app(fn(root) { select_all_doc(root, place, nodes, all=Some(fn() { (whole, "") })) })
+  t.draw()
+  t.key(key_code_select_all, mods=mod_cmd)
+  t.draw()
+  assert_true(picked_is_all())
+  t.right_click(390.0, 130.0)
+  t.draw()
+  assert_false(picked_is_all(), msg="let go of by a secondary click")
+  assert_eq(t.ctx().selected_text(), "")
+}
+
+///|
+test "words_select_all: a finger's select all in a document not all there picks nothing more, never the paragraphs laid out for all of it" {
+  let t = Tester::new(fn(_c) {  }, w=400.0, h=140.0, platform=2, pointing=Finger)
+  t.check_looks(false)
+  let place : @view.ListPlace[Int] = @view.ListPlace::new()
+  let nodes : Map[Int, @view.View] = Map([])
+  let whole = select_all_doc_text()
+  set_view_app(fn(root) { select_all_doc(root, place, nodes, all=Some(fn() { (whole, "") }), has=fn() { false }) })
+  t.draw()
+  let (x, y, _, h) = t.rect_of("line 1 payload").unwrap()
+  t.press_at(x + 4.0, y + h / 2.0)
+  t.draw()
+  t.run_for(long_press_ms)
+  t.release(x + 4.0, y + h / 2.0)
+  t.draw()
+  assert_eq(t.ctx().selected_text(), "line")
+  t.key(key_select_all)
+  t.draw()
+  assert_false(picked_is_all())
+  assert_eq(t.ctx().selected_text(), "line", msg="what the finger picked, nothing more")
 }

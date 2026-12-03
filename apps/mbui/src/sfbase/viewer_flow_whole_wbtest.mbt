@@ -33,3 +33,16 @@ test "a text read in parts bigger than show_limit is never picked whole, and kee
   assert_false(f.whole_pickable())
   assert_eq(f.whole_text(), "")
 }
+
+///|
+test "a text read in parts whose size was said bigger than show_limit at first is never picked whole, though said smaller later" {
+  let f = Flow::new()
+  f.total = (show_limit + 1).to_double()
+  f.got = 6.0
+  f.take(@utf8.encode("first\n"))
+  f.total = 11.0
+  f.got = 11.0
+  f.take(@utf8.encode("last\n"))
+  assert_true(f.whole())
+  assert_false(f.whole_pickable(), msg="its first part not kept: never all of it")
+}

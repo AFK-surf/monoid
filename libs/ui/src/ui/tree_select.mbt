@@ -183,6 +183,8 @@ pub fn words_select_all(
   let scope_id = v.lent(words_picks).unwrap_or_else(fn() { v.id() })
   let owner = v.id()
   select_all_scopes[scope_id] = { owner, all, has_text, read_on }
+  // (a document newly shown: what was pressed before it is no press in it, a press on what opened it among them)
+  select_all_pressed.val = NotYet
   v.owns(fn() {
     match select_all_scopes.get(scope_id) {
       Some(d) if d.owner == owner => select_all_scopes.remove(scope_id)
@@ -195,6 +197,8 @@ pub fn words_select_all(
     Some(r) =>
       v.reacts(fn() { (r.come)() }, at_start=false, fn(_) {
         match select_all_owed.val.untracked() {
+          // (a text field given the keys meanwhile: its own, nothing picked)
+          Some(_) if g().editors.contains(g().focus_allowed()) => select_all_owed.val.set(None)
           Some((s, finger)) if s == scope_id => tree_select_all(scope_id, finger~) |> ignore
           _ => ()
         }
@@ -415,25 +419,29 @@ fn words_picked_span(v : @view.View) -> @view.Live[(Int, Int)] {
 }
 
 ///|
-/// Where a mouse's press went down last of the window's tree, as it went down: the selection scope (words_picked) of
-/// the words or the room round them it went down on (tree_press_scope), and what had the keys as it went down (the
-/// field a press in a document leaves its focus to, Ctx::focus; 0 none); none on a control or outside any scope.
-// kept across runs: put back as a run begins (view_forget)
-let select_all_pressed : Ref[(@view.NodeId, Int)?] = Ref(None)
+/// Where a press went down last, as far as ⌘A is concerned (select_all_pressed).
+priv enum SelectAllPress {
+  /// none since the documents shown now were said (words_select_all)
+  NotYet
+  /// in what of document `scope` is seen (its scope's root's box)
+  InDoc(@view.NodeId)
+  /// outside every document (a chat's words, a control beside them)
+  Outside
+}
 
 ///|
-/// The selection scope (words_picked) of what a mouse is over (tree_scope_hit), found as it is told where it is
-/// (view_pointed_laid), only while some document says it is one (words_select_all).
+/// Where a press went down last of the window's tree, as ⌘A asks it (tree_select_all_target): in a document or outside
+/// all of them, found only while one is said (words_select_all), by what of each is seen, no walk of the tree.
 // kept across runs: put back as a run begins (view_forget)
-let select_all_pointed : Ref[@view.NodeId?] = Ref(None)
+let select_all_pressed : Ref[SelectAllPress] = Ref(NotYet)
 
 ///|
-/// The selection scope (words_picked) at window point (x, y): of what is there (Tree::drop_at), else of the frontmost
-/// document picked whole by ⌘A whose room holds it (words_select_all); none outside any.
-fn tree_press_scope(tree : @view.Tree, x : Double, y : Double) -> @view.NodeId? {
-  match tree_scope_hit(tree, x, y) {
-    Some(s) => Some(s)
-    None => tree_front_document(tree, at=Some((x, y)))
+/// A press going down at window point (x, y): where it went for ⌘A (select_all_pressed), only while a document is said.
+fn select_all_press_at(tree : @view.Tree, x : Double, y : Double) -> Unit {
+  guard !select_all_scopes.is_empty() else { return }
+  select_all_pressed.val = match tree_front_document(tree, at=Some((x, y))) {
+    Some(s) => InDoc(s)
+    None => Outside
   }
 }
 
@@ -460,65 +468,27 @@ fn tree_front_document(tree : @view.Tree, at? : (Double, Double)? = None) -> @vi
 }
 
 ///|
-/// The document ⌘A (Edit › Select All) picks whole where no field has the keys: the one the last press went down in
-/// (select_all_pressed), else the frontmost (tree_front_document); none where that press went down in words that are
-/// no document's (a chat's: picked whole by none, as before), or where, nothing pressed, the mouse is over such words
-/// (select_all_pointed), or where it takes no input now.
+/// The document ⌘A (Edit › Select All) picks whole, no text field having the keys: the one the last press went down
+/// in; none where it went down outside every document (a chat's words: picked whole by none, as before); nothing
+/// pressed since the documents were said, the one the mouse is over (none over anything else), or with no mouse the
+/// frontmost (tree_front_document); none where it takes no input now.
 fn tree_select_all_target(tree : @view.Tree) -> @view.NodeId? {
-  let within = match select_all_pressed.val {
-    Some((s, _)) if tree_scope_live(s) => Some(s)
-    // (no press: over words that are no document's, as a chat's, none; else the frontmost)
+  match select_all_pressed.val {
+    InDoc(s) if tree_scope_live(s) => if select_all_scopes.contains(s) && tree.allows(s) { Some(s) } else { None }
+    Outside => None
     _ =>
-      match select_all_pointed.val {
-        Some(s) if tree_scope_live(s) && !select_all_scopes.contains(s) => Some(s)
-        _ => None
+      match view_point.val {
+        Some((x, y)) => tree_front_document(tree, at=Some((x, y)))
+        None => tree_front_document(tree)
       }
   }
-  match within {
-    Some(s) => if select_all_scopes.contains(s) && tree.allows(s) { Some(s) } else { None }
-    None => tree_front_document(tree)
-  }
 }
 
 ///|
-/// The document ⌘A (Edit › Select All) picks whole over field `focus` that has the keys: the one the last press went
-/// down in (select_all_pressed), where that press left this very field its focus (a chat's composer beside a file, as
-/// a press in the file leaves it, Ctx::select_press) and the field is not in the document; none once the field is
-/// written in or pressed, where the keys came to it after the press (a find field opened by its key), or where the
-/// document takes no input now.
-fn tree_select_all_over(tree : @view.Tree, focus : Int) -> @view.NodeId? {
-  guard select_all_pressed.val is Some((s, kept)) &&
-    kept == focus &&
-    select_all_scopes.contains(s) &&
-    tree_scope_live(s) &&
-    tree.allows(s) else {
-    return None
-  }
-  let field_scope = tree_said_ids.get(focus).bind(fn(id) { tree.view_of(id) }).bind(fn(v) { v.lent(words_picks) })
-  if field_scope == Some(s) {
-    None
-  } else {
-    Some(s)
-  }
-}
-
-///|
-/// The document ⌘A (Edit › Select All) picks whole now: over field `focus` where one has the keys
-/// (tree_select_all_over), else tree_select_all_target's.
-fn tree_select_all_now(c : Ctx, focus : Int) -> @view.NodeId? {
-  guard view_app.val is Some(tree) else { return None }
-  if c.editors.contains(focus) {
-    tree_select_all_over(tree, focus)
-  } else {
-    tree_select_all_target(tree)
-  }
-}
-
-///|
-/// Whether ⌘A picks a document whole now (Edit › Select All's item offered, field `focus` having the keys or none):
-/// there is one to pick, and all of it is there (words_select_all's `has_text`) or it reads on till it is (`read_on`).
-fn tree_select_all_can(c : Ctx, focus : Int) -> Bool {
-  guard tree_select_all_now(c, focus) is Some(sid) else { return false }
+/// Whether ⌘A picks a document whole now (Edit › Select All's item offered where no text field has the keys): there is
+/// one to pick, and all of it is there (words_select_all's `has_text`) or it reads on till it is (`read_on`).
+fn tree_select_all_can() -> Bool {
+  guard view_app.val is Some(tree) && tree_select_all_target(tree) is Some(sid) else { return false }
   match select_all_scopes.get(sid) {
     Some(d) =>
       @signals.untracked(d.has_text) ||

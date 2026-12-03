@@ -326,3 +326,21 @@ test "a phone: all of the file picked by Cmd+A has its bar above the notes' foot
   assert_true(by + bh <= fy, msg="the bar (\{by}..\{by + bh}) above the notes' foot (\{fy})")
   assert_true(t.find("1 条标注") is Some(_), msg="the foot still there")
 }
+
+///|
+test "a phone: all of the file picked by Cmd+A has its bar above the reader's own controls at its foot while they show" {
+  let t = preview_tester("md", platform=2)
+  t.run_for(@ui.move_most_ms)
+  // (a tap on the text: the reader's bars, its controls at its foot)
+  let (sx, sy, _, _) = md_words_at(t, "会把新截图和旧的比一遍")
+  t.tap(sx + 4.0, sy + 120.0)
+  t.run_for(@ui.move_most_ms)
+  guard t.query(Button, label="上一章") is Some(layout) else { fail("the reader's controls not shown") }
+  t.key(@ui.key_code_select_all, mods=@ui.mod_cmd)
+  t.run_for(@ui.move_most_ms)
+  assert_true(@ui.picked_is_all())
+  guard t.query(Button, label="复制") is Some(copy) else { fail("no bar over all of it") }
+  let (_, cy, _, ch) = copy.rect
+  let (_, ly, _, _) = layout.rect
+  assert_true(cy + ch <= ly, msg="the bar (\{cy}..\{cy + ch}) above the reader's controls (\{ly})")
+}

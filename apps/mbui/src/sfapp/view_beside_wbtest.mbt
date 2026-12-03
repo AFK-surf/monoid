@@ -1767,7 +1767,7 @@ test "大屏: beside tab copy and mark on previewed image trigger whole fetch an
 }
 
 ///|
-test "大屏: a file's tab beside the chat: a press in it keeps the composer's focus, and ⌘A then picks the file whole; the composer written in, ⌘A its own again" {
+test "大屏: a file's tab beside the chat: a press in it keeps the composer's focus and ⌘A stays the composer's (as before); the composer let go of, ⌘A picks the file whole" {
   let t = beside_tester(mode="chat-view-side")
   let src = beside_src.val.unwrap()
   assert_true(t.ctx().field_focused(), msg="the composer focused as the chat opens")
@@ -1777,14 +1777,18 @@ test "大屏: a file's tab beside the chat: a press in it keeps the composer's f
   t.tap(x + 4.0, y + h / 2.0)
   t.draw()
   assert_true(t.ctx().field_focused(), msg="the press keeps the composer's focus, as ever")
+  t.type_text(".")
+  t.key(@ui.key_code_select_all, mods=@ui.mod_cmd)
+  t.draw()
+  assert_false(@ui.picked_is_all(), msg="the composer focused: the file not picked, ⌘A as before")
+  assert_eq(@sfbase.writing(src, "ws1/st1:s-c1").field.text(), ".", msg="written in the composer")
+  t.ctx().blur()
+  t.draw()
+  t.tap(x + 4.0, y + h / 2.0)
+  t.draw()
   assert_true((t.edit_can() & @hostapi.text_menu_select_all) != 0, msg="Select All offered for the file")
   t.key(@ui.key_code_select_all, mods=@ui.mod_cmd)
   t.draw()
   assert_true(@ui.picked_is_all(), msg="⌘A picked the file whole")
   assert_true(t.ctx().selected_text().has_prefix("发布前要做的"), msg="\{t.ctx().selected_text()}")
-  let composer = @sfbase.writing(src, "ws1/st1:s-c1").field
-  t.type_text(".")
-  t.key(@ui.key_code_select_all, mods=@ui.mod_cmd)
-  t.draw()
-  assert_eq(composer.selection(), (0, composer.text().length()), msg="written in: ⌘A the composer's")
 }

@@ -2740,14 +2740,13 @@ fn Ctx::sync_edit_can(self : Ctx) -> Unit {
     Some(st) =>
       st.can() |
       pointer |
-      (if tree_select_all_can(self, self.focus) { @hostapi.text_menu_select_all } else { 0 }) |
       (if st.undos.length() > 0 && st.marked == "" { @hostapi.text_menu_undo } else { 0 }) |
       (if st.redos.length() > 0 && st.marked == "" { @hostapi.text_menu_redo } else { 0 })
     None =>
       pointer |
       (if self.dev.catchers.contains(self.typing_allowed()) {
         @hostapi.text_menu_paste
-      } else if tree_select_all_can(self, self.focus) {
+      } else if tree_select_all_can() {
         @hostapi.text_menu_select_all
       } else {
         0

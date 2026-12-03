@@ -706,8 +706,7 @@ fn flow_stage_node(parent : @view.View, stage : @view.View, src : Source, vw : V
     fn() {
       match f.failed.get() {
         Some(e) => Some(@sf.t("web-main.preview.loadFailed", args=[("error", e)]))
-        // (⌘A reading on to its end to pick all of it: said so till it is)
-        None => if @ui.picked_all_waits(stage) { Some(@sf.t("web-main.preview.loadingLabel")) } else { None }
+        None => None
       }
     },
     told,
@@ -723,6 +722,16 @@ fn flow_stage_node(parent : @view.View, stage : @view.View, src : Source, vw : V
       !f.reading && !f.whole() && f.failed.get() is None
     }, fn() { vw.read_on(src) }),
   )
+  // (⌘A reading on to its end to pick all of it: said so at the stage's foot, where it is read, till it is)
+  parent.show(fn() { @ui.picked_all_waits(stage) }, fn(l) {
+    l.over(Is(true)).lines_up(Is(Some(Middle))) |> ignore
+    l.box(fn(g) { g.grow(Is(1.0)) |> ignore }) |> ignore
+    l.box(fn(r) {
+      r.padding(Is((12.0, 0.0, 12.0, 16.0))) |> ignore
+      cut_line_node(r, fn() { @sf.t("web-main.preview.loadingLabel") })
+    })
+    |> ignore
+  })
 }
 
 ///|

@@ -1511,6 +1511,8 @@ fn reader_narrow_chrome(
       style_node(row, fn() { narrow_bar_row })
       row.box(fn(card) {
         let w = fn() { dmin(width() - narrow_bar_side, narrow_foot_most) }
+        r.foot_card = Some(card.id())
+        card.owns(fn() { if r.foot_card == Some(card.id()) { r.foot_card = None } }) |> ignore
         style_node(card, fn() { narrow_foot_box })
         card.width(By(fn() { Some(w()) })) |> ignore
         @glass.liquid_capsule_decorate(

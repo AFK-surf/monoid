@@ -37,8 +37,10 @@ pub(all) struct Flow {
   colored : Array[Array[@ui.Run]?]
   mut colored_dark : Bool
   /// its words as they were read, every character as it came (line ends and all), while all of it is no bigger than
-  /// show_limit: what is copied of all of it picked whole (Flow::whole_text); none past that
+  /// show_limit: what is copied of all of it picked whole (Flow::whole_text); none past that; and whether every part
+  /// that came was kept so (a part that came while its size was said to be more, or not said, never kept)
   read_words : StringBuilder
+  mut read_kept : Bool
 }
 
 ///|
@@ -56,13 +58,15 @@ pub fn Flow::new() -> Flow {
     colored: [],
     colored_dark: false,
     read_words: StringBuilder(),
+    read_kept: true,
   }
 }
 
 ///|
-/// Whether all of it can be picked whole (⌘A): its size known and no bigger than show_limit, and reading it not failed.
+/// Whether all of it can be picked whole (⌘A): its size known and no bigger than show_limit, as it was said for every
+/// part that came (Flow::read_words kept all of them), and reading it not failed.
 pub fn Flow::whole_pickable(self : Flow) -> Bool {
-  self.total >= 0.0 && self.total <= show_limit.to_double() && self.failed.get() is None
+  self.read_kept && self.total >= 0.0 && self.total <= show_limit.to_double() && self.failed.get() is None
 }
 
 ///|
@@ -188,8 +192,11 @@ pub fn Flow::take(self : Flow, bytes : Bytes) -> Unit {
   let end = if self.whole() { all.length() } else { utf8_whole(all) }
   self.carry = all[end:].to_owned()
   let read = @codec.utf8_text(all[:end].to_owned(), end)
-  if self.total >= 0.0 && self.total <= show_limit.to_double() {
+  if self.read_kept && self.total >= 0.0 && self.total <= show_limit.to_double() {
     self.read_words.write_string(read)
+  } else {
+    self.read_kept = false
+    self.read_words.reset()
   }
   let words = self.tail + read
   let parts = words.split("\n").map(fn(s) { s.to_owned() }).to_array()
