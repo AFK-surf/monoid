@@ -81,6 +81,10 @@ void *sth_read_file_slice(
     int64_t length,
     int64_t *out_len);
 
+// SHA-256 of `len` bytes at `data` as 64 lowercase hex characters into `out_hex` (65 bytes with NUL):
+// CommonCrypto on Apple platforms, a portable FIPS 180-4 implementation elsewhere.
+void sth_sha256_hex(const uint8_t *data, int64_t len, char *out_hex);
+
 // Process & runtime utilities.
 void *sth_args(int64_t *out_len);
 int32_t sth_pid(void);

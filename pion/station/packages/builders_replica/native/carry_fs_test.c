@@ -1,7 +1,7 @@
 // Unit tests for `carry_fs.c` (plain -Wall -Wextra -Werror, -DNDEBUG, ASan+UBSan, TSan).
 // Verifies sfc_open/sfc_write/sfc_close (trunc + append + binary NUL + empty),
 // sfc_utimes (sub-second precision), sfc_nlink, sfc_link (0/2 error codes),
-// sfc_denied vs sfc_missing (follow=0/1, dangling symlink), sfc_dir_missing, sfc_dir_readable.
+// sfc_denied vs sfc_missing (follow=0/1, dangling symlink), sfc_dir_missing, sfc_dir_readable, sfc_lstat, sfc_listing.
 
 #if !defined(_WIN32) && !defined(__APPLE__)
 #define _POSIX_C_SOURCE 200809L
@@ -317,6 +317,61 @@ int main(void) {
     REQUIRE(sfc_missing(NULL, 0) == 0);
     REQUIRE(sfc_dir_missing(NULL) == 0);
     REQUIRE(sfc_dir_readable(NULL) == 0);
+
+    // 11. sfc_lstat: kinds, size, whole mode and mtime in ms as the shell's fs.lstat says them.
+    {
+        double out[3];
+        REQUIRE(sfc_lstat(NULL, out) == 0);
+        REQUIRE(sfc_lstat(p_missing, out) == 0);
+        REQUIRE(sfc_lstat(p_file, out) == 1);
+        struct stat fst;
+        REQUIRE(lstat(p_file, &fst) == 0);
+        REQUIRE(out[0] == (double)fst.st_size);
+        REQUIRE(out[1] == (double)(uint32_t)fst.st_mode);
+#ifdef __APPLE__
+        REQUIRE(out[2] == (double)fst.st_mtimespec.tv_sec * 1e3 + (double)fst.st_mtimespec.tv_nsec / 1e6);
+#else
+        REQUIRE(out[2] == (double)fst.st_mtim.tv_sec * 1e3 + (double)fst.st_mtim.tv_nsec / 1e6);
+#endif
+        REQUIRE(sfc_lstat(p_link, out) == 1); // a hard link
+        REQUIRE(sfc_lstat(p_dangling, out) == 3);
+        REQUIRE(sfc_lstat(p_sub, out) == 2);
+    }
+
+    // 12. sfc_listing: every entry once with its kind (links not followed), none of "." and "..", NULL for no dir.
+    {
+        int64_t n = 0;
+        REQUIRE(sfc_listing(p_missing, &n) == NULL && n == -1);
+        REQUIRE(sfc_listing(p_file, &n) == NULL && n == -1);
+        REQUIRE(sfc_listing(NULL, &n) == NULL && n == -1);
+        uint8_t *buf = sfc_listing(root, &n);
+        REQUIRE(buf != NULL && n > 0);
+        int seen_file = 0, seen_link = 0, seen_dangling = 0, seen_sub = 0, entries = 0;
+        int64_t i = 0;
+        while (i < n) {
+            char kind = (char)buf[i];
+            const char *name = (const char *)buf + i + 1;
+            REQUIRE(strcmp(name, ".") != 0 && strcmp(name, "..") != 0);
+            if (strcmp(name, "data.bin") == 0) seen_file += kind == 'f';
+            if (strcmp(name, "data.link") == 0) seen_link += kind == 'f';
+            if (strcmp(name, "dangling") == 0) seen_dangling += kind == 'l';
+            if (strcmp(name, "sub") == 0) seen_sub += kind == 'd';
+            entries++;
+            i += 1 + (int64_t)strlen(name) + 1;
+        }
+        REQUIRE(i == n);
+        REQUIRE(seen_file == 1 && seen_link == 1 && seen_dangling == 1 && seen_sub == 1 && entries >= 4);
+        sfc_free(buf);
+        char p_bad[512];
+        snprintf(p_bad, sizeof(p_bad), "%s/sub/bad\xff", root);
+        int32_t bfd = sfc_open(p_bad, 0);
+        REQUIRE(bfd >= 0 && sfc_close(bfd) == 0);
+        REQUIRE(sfc_listing(p_sub, &n) == NULL && n == -2);
+        REQUIRE(unlink(p_bad) == 0);
+        buf = sfc_listing(p_sub, &n);
+        REQUIRE(buf != NULL && n == 0);
+        sfc_free(buf);
+    }
 
     // Cleanup.
     REQUIRE(unlink(p_file) == 0);
