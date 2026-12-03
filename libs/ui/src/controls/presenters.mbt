@@ -266,8 +266,9 @@ priv struct Presented {
   /// presented as a sheet closed whose going was not yet seen: how tall that one stood. As a sheet too, this one comes
   /// in its place (sheet_node: there at once that tall, on to its own height, the scrim as it was), not from below as
   /// that one sinks across it
-  /// (never a bare sheet (floating_sheet_nodes) nor one in a bare sheet's place: no glass to stand in the place of, nor
-  /// scrim to hand on; each comes and goes as it would alone, the scrim fading in or out with the one with glass)
+  /// (or a bare sheet (floating_sheet_nodes) closed so, or this one bare with any closed so: from none tall at the
+  /// window's foot, that one going as it goes, no glass to stand in the place of; and no scrim to take on, a bare
+  /// sheet drawing none, so the one with glass fades its own in or out: sheet_node's)
   in_place : Double?
   /// the serial of the one presented in its place (`in_place`'s; 0 none): drawn no more once that one is a sheet in it
   mut taken_by : Int
@@ -638,7 +639,15 @@ fn present(shows : Shows, from : Anchor, line? : String = "", gone? : () -> Unit
     stands_now: None,
     closed_now: false,
     held,
-    in_place: closed_sheet.map(fn(old) { old.stands }),
+    in_place: match closed_sheet {
+      Some(old) => Some(old.stands)
+      None =>
+        if presented_now.val.iter().any(fn(q) { q.closed_now && q.taken_by == 0 && (presented_bare(q) || bare_new) }) {
+          Some(0.0)
+        } else {
+          None
+        }
+    },
     taken_by: 0,
     chosen: false,
     confirm_said: false,
@@ -2321,6 +2330,12 @@ fn panel_foot_room(footed : Bool, ruled : Bool) -> Double {
 ///|
 // kept across runs: a value (no field of it changes)
 let panel_grows : @ui.Style = @ui.style(w=Full, h=grow)
+
+///|
+/// Whether `p` is a bare sheet's (floating_sheet_nodes).
+fn presented_bare(p : Presented) -> Bool {
+  shows_bare(p.shows)
+}
 
 ///|
 /// Whether `shows` is a bare sheet (floating_sheet_nodes).

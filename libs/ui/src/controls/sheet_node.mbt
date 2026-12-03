@@ -185,8 +185,17 @@ fn sheet_node(
       // (what its fields offer made in it: offers_layer_lent)
       offers_layer_lend(layer)
       // (how far its scrim is in; how far below its place it is, in its own heights; how far a finger has its top down)
-      // (in another's place: its scrim whole from the first, where that one stood, not below)
-      let dim = @motion.NodeWay::new(if in_place is Some(_) { 1.0 } else { 0.0 })
+      // (in another's place: its scrim whole from the first, where that one stood, not below; in a bare sheet's, or
+      // bare in another's (none tall: presenters' present), no scrim was there to take on, so its own fades in)
+      let dim = @motion.NodeWay::new(
+        match in_place {
+          Some(stood) if stood > 0.0 => 1.0
+          _ => 0.0
+        },
+      )
+      // (in another's place, the page's foot hidden from the first, as it was under that one, till it closes: what the
+      // page's foot is hidden by is the more of this and its scrim, sheet_foot_covers)
+      let foot_held = @motion.NodeWay::new(if in_place is Some(_) { 1.0 } else { 0.0 })
       let below = SheetRise::new()
       // (bare: where it is laid out from the first, nothing of it rising)
       below.risen = bare
@@ -329,7 +338,7 @@ fn sheet_node(
         if vanished() {
           0.0
         } else {
-          dim.shown(v) * drag_dim_factor_on(v)
+          dmax(dim.shown(v), foot_held.shown(v)) * drag_dim_factor_on(v)
         }
       }
       sheet_foot_ver.val.set(sheet_foot_ver.val.untracked() + 1)
@@ -602,14 +611,18 @@ fn sheet_node(
       layer.reacts(fn() { layer.leaving() }, fn(going) {
         if going {
           gate.stop()
+          // (its scrim's way out, what the page's foot comes back by (sheet_foot_covers); bare, it draws no scrim, but the
+          // page's foot still comes back as what it holds goes: floating_sheet_leave_ms)
+          let leave_ms = if bare { floating_sheet_leave_ms } else { @motion.sheet_scrim_ms }
+          dim.go_ms(layer, 0.0, leave_ms, ease=Out)
+          foot_held.go_ms(layer, 0.0, leave_ms, ease=Out)
           floating.risen.set(false)
           // (closed on its way from as tall as it stood: it sinks away from where it is seen then, as fast as it went;
-          // bare, it has no scrim and nothing of it sinks: what it holds goes back by itself, floating_sheet_leave_ms)
+          // bare, nothing of it sinks: what it holds goes back by itself)
           let carried_off = carried()
           let inset = if had_ime.val { @signals.untracked(fn() { layer.keyboard_inset() }) } else { 0.0 }
           let off = (carried_off.0 - inset, carried_off.1)
           if !bare {
-            dim.go_ms(layer, 0.0, @motion.sheet_scrim_ms, ease=Out)
             below.go(sheet_box, layer, 1.0, reach.untracked(), speed?=let_go_speed.val, off~)
           }
           let_go_speed.val = None
@@ -621,9 +634,10 @@ fn sheet_node(
             }
             // (how tall it rises, for a sheet under it to step back out of its way: covered_by's there)
             rises(own_now())
-            // (bare: no scrim, nothing of it rising; what it holds comes in by itself, floating.risen)
+            // (its scrim's way in, what the page's foot fades out by (sheet_foot_covers), bare too though it draws no
+            // scrim; bare, nothing of it rising: what it holds comes in by itself, floating.risen)
+            dim.go_ms(layer, 1.0, @motion.sheet_scrim_ms, ease=Out)
             if !bare {
-              dim.go_ms(layer, 1.0, @motion.sheet_scrim_ms, ease=Out)
               below.go(sheet_box, layer, 0.0, reach.untracked(), late=false)
             }
             floating.risen.set(true)
@@ -952,7 +966,7 @@ fn sheet_node(
             let v = way.untracked()
             e = dmax(e, v.2 + v.3)
           }
-          for x in [dim, back, tall, recede, float_way] {
+          for x in [dim, foot_held, back, tall, recede, float_way] {
             e = dmax(e, x.end())
           }
           // (bare, closed: each of what it holds on its own way out, floating_sheet_moves; on their way in they are

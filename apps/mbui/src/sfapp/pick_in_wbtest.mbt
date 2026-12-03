@@ -541,11 +541,16 @@ fn attach_scrim(t : @ui.Tester) -> Int64 {
 let attach_scrim_step_ms : Double = 25.0
 
 ///|
-test "small touch ＋: no scrim under its parts; Station 文件's own fades in from none as it opens and out to none back" {
+test "small touch ＋: no scrim under its parts, the composer gone under them; Station 文件's own scrim fades in from none as it opens and out to none back, the composer gone all along" {
   let (t, plus) = attach_sheet_tester(390.0, 4)
   let whole = @sf.sheet_scrim & 0xFFL
-  // (its parts over the chat as it is)
+  // (the composer's field, found by its hint: drawn while it is seen at all)
+  let composer = fn() {
+    t.drawn_words_found().iter().any(fn(e) { e.3.contains(attach_composer_words) && e.0.alpha > 0.01 })
+  }
+  // (its parts over the chat as it is, the composer faded out under them: none of it seen behind × and the photos' two)
   assert_eq(attach_scrim(t), 0L)
+  assert_true(!composer(), msg="the composer seen under ＋'s parts")
   let (sx, sy) = rect_mid(t.get(Button, label=@sf.t("web-pages.chat.files")).rect)
   t.tap(sx, sy)
   // Station 文件's scrim from none to whole, never more than a step's share darker from one moment to the next (not
@@ -557,6 +562,7 @@ test "small touch ＋: no scrim under its parts; Station 文件's own fades in f
     let now = attach_scrim(t)
     ins.push(now)
     assert_true(now >= last && now - last <= whole / 2L, msg="in: \{Repr(ins)}")
+    assert_true(!composer(), msg="the composer seen \{at} ms into Station 文件's way in")
     last = now
   }
   assert_eq(last, whole, msg="in: \{Repr(ins)}")
@@ -568,6 +574,7 @@ test "small touch ＋: no scrim under its parts; Station 文件's own fades in f
     let now = attach_scrim(t)
     outs.push(now)
     assert_true(now <= last && last - now <= whole / 2L, msg="out: \{Repr(outs)}")
+    assert_true(!composer(), msg="the composer seen \{at} ms into the way back")
     last = now
   }
   assert_eq(last, 0L, msg="out: \{Repr(outs)}")
@@ -576,7 +583,16 @@ test "small touch ＋: no scrim under its parts; Station 文件's own fades in f
   let (xx, xy) = rect_mid(x)
   assert_true((px - xx).abs() <= 0.5 && (py - xy).abs() <= 0.5, msg="× at \{Repr(x)}, ＋ at \{Repr(plus)}")
   assert_eq(t.audit(), [])
+  // closed: the composer back
+  let (cx, cy) = rect_mid(x)
+  t.tap(cx, cy)
+  t.run_for(@ui.move_most_ms)
+  assert_true(composer(), msg="the composer not back once ＋'s parts are gone")
 }
+
+///|
+/// The composer's field's hint while it is empty.
+let attach_composer_words : String = "发消息"
 
 ///|
 test "small touch ＋: 文件 over Station 文件 in one card as wide whatever the station is called, cut short where it is long" {
