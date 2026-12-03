@@ -1,0 +1,118 @@
+// What a page asks of what is written and what it tells of itself: `ref.at`, `skill.at`, `ref.before`, `ref.marks`,
+// `ref.words`, `ref.styles`, `ref.enter`, `ref.pasted`, `paste.info` and `drive.check` (`client/core-ts/src/core/calls.ts`'s
+// `words` call, answered by `views`' `words_answer`, 1:1 with `client/core-ts/src/words.ts`), `client.shown` (the page's
+// kind counted as `client/core-ts/src/use-counts.ts` counts it, for the host to send: this core sends nothing itself)
+// and `client.network` (taken and let be, as `execute.ts` takes it).
+
+import "base_codec"
+import "protocol"
+import "regex"
+import "views"
+
+/// At most this many names counted between sends (`NAMES_MOST`): the rest let go.
+pub let USE_NAMES_MOST : Int = 500
+
+/// What people use, counted since the host last took it (`UseCounts`' `#counts`): `page\0<kind>` → how many times.
+struct UseCounts {
+  counts : Map[String, Int]
+  order : Array[String]
+}
+
+fn UseCounts::new() -> UseCounts {
+  UseCounts::{ counts: Map::new(), order: [] }
+}
+
+fn UseCounts::clear(self : UseCounts) -> Unit {
+  self.counts.clear()
+  self.order.clear()
+}
+
+/// A page's kind as the app says it (`KIND`: letters and spaces alone, a letter first, at most 60).
+let g_use_kind : regex::Regex = use_kind_re()
+
+fn use_kind_re() -> regex::Regex {
+  match regex::compile("^[A-Za-z][A-Za-z ]{0,59}$") {
+    Ok(r) => r
+    Err(_) => panic("invalid static regex: KIND")
+  }
+}
+
+/// `#count`: counted only while the app says to (`client.reports` on), a name past `USE_NAMES_MOST` let go.
+fn ClientCore::use_count(self : ClientCore, key : String) -> Unit {
+  if self.client_reports.on != Some(true) {
+    return
+  }
+  let u = self.use_counts
+  match u.counts.get(key) {
+    Some(n) => u.counts.set(key, n + 1)
+    None => {
+      if u.order.length() >= USE_NAMES_MOST {
+        return
+      }
+      u.counts.set(key, 1)
+      u.order.push(key)
+    }
+  }
+}
+
+/// What was counted, taken by the host to send (`flush`'s batch: `page_shown {page, count}`), in the order first
+/// counted; what it takes is let go here.
+pub fn ClientCore::take_use_counts(self : ClientCore) -> Array[(String, String, Int)] {
+  let u = self.use_counts
+  let out : Array[(String, String, Int)] = []
+  for key in u.order {
+    let cut = key.index_of("\u{0}")
+    let n = match u.counts.get(key) {
+      Some(n) => n
+      None => 0
+    }
+    out.push((key.slice(0, cut), key.slice(cut + 1, key.length()), n))
+  }
+  u.clear()
+  out
+}
+
+/// `client.shown {page}`: a page the UI shows, by its kind (`useCounts.shown`).
+fn ClientCore::call_client_shown(self : ClientCore, id : Int64, params : base_codec::Json) -> Option[protocol::CoreEvent] {
+  let p = match read_params(self.lang, params, [param("page", ParamKind::Str, ParamMode::Req)]) {
+    Ok(p) => p
+    Err(e) => return Some(protocol::CoreEvent::Err(id, e))
+  }
+  let page = param_str(p, "page")
+  if g_use_kind.is_match(page) {
+    self.use_count("page\u{0}" + page)
+  }
+  Some(protocol::CoreEvent::Ok(id, base_codec::json_obj([]), None))
+}
+
+/// `client.network {cellular}`: whether the device's default network is cellular, taken and let be (no transcript is
+/// read but those shown, on any network).
+fn ClientCore::call_client_network(self : ClientCore, id : Int64, params : base_codec::Json) -> Option[protocol::CoreEvent] {
+  match read_params(self.lang, params, [param("cellular", ParamKind::Bool, ParamMode::Req)]) {
+    Ok(_) => Some(protocol::CoreEvent::Ok(id, base_codec::json_obj([]), None))
+    Err(e) => Some(protocol::CoreEvent::Err(id, e))
+  }
+}
+
+/// A question of `words.ts` (`wordsAnswer`): `text`, `caret` (UTF-16 units, none: the text's end; floored and kept
+/// within it) and `here`, the station a pasted link is read for.
+fn ClientCore::call_words(self : ClientCore, id : Int64, name : String, params : base_codec::Json) -> Option[protocol::CoreEvent] {
+  let p = match read_params(self.lang, params, [
+    param("text", ParamKind::Str, ParamMode::Default),
+    param("caret", ParamKind::F64, ParamMode::Opt),
+    param("here", ParamKind::Str, ParamMode::Default),
+  ]) {
+    Ok(p) => p
+    Err(e) => return Some(protocol::CoreEvent::Err(id, e))
+  }
+  let text = param_str(p, "text")
+  let len = views::utf16_len(text)
+  let caret = match p.get("caret") {
+    Some(base_codec::Json::Num(n, _)) => {
+      let f = n.floor()
+      if f <= 0.0 { 0 } else if f >= len.to_double() { len } else { f.to_int() }
+    }
+    _ => len
+  }
+  Some(protocol::CoreEvent::Ok(id, views::words_answer(name, text, caret, param_str(p, "here"), self.lang), None))
+}

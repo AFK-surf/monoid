@@ -1,0 +1,267 @@
+// What this device keeps, from its page of what it keeps, and its pushes let go: `cache.usage`, `cache.clear`,
+// `cache.file.clear`, `drive.kept.clear` (`client/core-ts/src/station/calls.ts` `handlers.cacheUsage`, `cacheClear`,
+// `cacheFileClear`, `driveKeptClear`; `client/core-ts/src/db/kept-cache.ts` `cacheUsage`, `forgetChat`;
+// `client/core-ts/src/drive-kept.ts`, `drive_kept_cache.pion`) and `push.unregister` (`client/core-ts/src/attention.ts`
+// `handlers.pushUnregister`). Each only of an account signed in, a chat's only of a station it may read; what is counted
+// first goes a step a task, and is answered only while the account it was asked under stands.
+
+import "base_codec"
+import "effect"
+import "i18n"
+import "protocol"
+import "store"
+import "views"
+
+/// Where the host keeps this device's push registration (`PUSH_KEY`).
+pub let PUSH_KEY : String = "push"
+
+/// A chat as `cache.usage` shows it: what the account's database keeps of it and its sessions' files kept here.
+struct CacheShown {
+  chat : store::CacheChat
+  files : Array[ChatKept]
+}
+
+/// The answer of `cache.usage` (`handlers.cacheUsage`): each chat of a station this account may read with the files of
+/// its sessions kept, the one keeping most first; those of no chat known apart (`loose`); what the drives' files take.
+fn ClientCore::cache_usage_answer(self : ClientCore) -> base_codec::Json {
+  let chats : Array[CacheShown] = []
+  for c in store::cache_usage(self.db) {
+    if self.can_read_station(c.station) {
+      chats.push(CacheShown::{ chat: c, files: [] })
+    }
+  }
+  let by_session : Map[String, CacheShown] = Map::new()
+  for c in chats {
+    for s in c.chat.sessions {
+      let k = c.chat.station + "\u{0}" + s
+      if by_session.get(k).is_none() {
+        by_session.set(k, c)
+      }
+    }
+  }
+  let loose : Array[base_codec::Json] = []
+  for f in self.drive_kept.chat_files() {
+    match by_session.get(f.station + "\u{0}" + f.key) {
+      Some(c) => c.files.push(f)
+      None => if self.can_read_station(f.station) { loose.push(chat_kept_json(f, true)) }
+    }
+  }
+  let all = fn(c : CacheShown) -> Int64 {
+    let mut n = c.chat.bytes
+    for f in c.files {
+      n = n + f.bytes
+    }
+    n
+  }
+  // (the one keeping most first, those keeping as much in the order they came: a stable sort)
+  let sorted : Array[CacheShown] = []
+  for c in chats {
+    sorted.push(c)
+    let mut at = sorted.length() - 1
+    while at > 0 && all(sorted[at - 1]) < all(c) {
+      sorted[at] = sorted[at - 1]
+      at -= 1
+    }
+    sorted[at] = c
+  }
+  let out : Array[base_codec::Json] = []
+  for c in sorted {
+    let sessions : Array[base_codec::Json] = []
+    for s in c.chat.sessions {
+      sessions.push(base_codec::json_str(s))
+    }
+    let files : Array[base_codec::Json] = []
+    for f in c.files {
+      files.push(chat_kept_json(f, false))
+    }
+    out.push(base_codec::json_obj([
+      ("station", base_codec::json_str(c.chat.station)),
+      ("thread", base_codec::json_int64(c.chat.thread)),
+      ("sessions", base_codec::json_arr(sessions)),
+      ("bytes", base_codec::json_int64(c.chat.bytes)),
+      ("title", match c.chat.view {
+        Some(v) => base_codec::json_str(views::chat_title_of(v, self.lang))
+        None => base_codec::json_null()
+      }),
+      ("files", base_codec::json_arr(files)),
+    ]))
+  }
+  base_codec::json_obj([
+    ("chats", base_codec::json_arr(out)),
+    ("drive", base_codec::json_int64(self.drive_kept.usage())),
+    ("loose", base_codec::json_arr(loose)),
+  ])
+}
+
+/// Whether the account is signed in for a call of what it keeps.
+fn ClientCore::cache_signed_in(self : ClientCore) -> Bool {
+  !self.membership.is_unauthenticated() && !self.membership.is_session_invalidated()
+}
+
+/// `cache.usage`: what is not counted yet counted a step a task (`countLogs`), then answered, only while the account
+/// it was asked under stands.
+fn ClientCore::call_cache_usage(self : ClientCore, id : Int64) -> Option[protocol::CoreEvent] {
+  if !self.cache_signed_in() {
+    return Some(protocol::CoreEvent::Err(id, self.gate_err()))
+  }
+  self.cache_count_then_answer(id, self.account_epoch)
+  None
+}
+
+fn ClientCore::cache_count_then_answer(self : ClientCore, id : Int64, epoch : Int64) -> Unit {
+  let _ = self.rt.fork_quiet_named("cache-usage", fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+    if self.account_epoch != epoch || !self.cache_signed_in() {
+      self.reply_later(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "auth_stale", message: i18n::tr(self.lang, "core-misc.auth.stale") }))
+    } else if store::count_logs_step(self.db) {
+      self.cache_count_then_answer(id, epoch)
+    } else {
+      self.reply_later(protocol::CoreEvent::Ok(id, self.cache_usage_answer(), None))
+    }
+    fk(effect::Exit::Succeeded(()))
+  })
+}
+
+/// `cache.clear {station, thread}` (`cacheClear`, `forgetChat`): what is kept of a chat forgotten, its entries, its
+/// sessions' transcripts and what it shows small (read again from its station when it is opened), in one transaction;
+/// then its sessions' files kept. What waits to be sent, drafts and the chat's row stay.
+fn ClientCore::call_cache_clear(self : ClientCore, id : Int64, params : base_codec::Json) -> Option[protocol::CoreEvent] {
+  let p = match read_params(self.lang, params, [param("station", ParamKind::Str, ParamMode::Req), param("thread", ParamKind::U64, ParamMode::Req)]) {
+    Ok(p) => p
+    Err(e) => return Some(protocol::CoreEvent::Err(id, e))
+  }
+  let station = param_str(p, "station")
+  let thread = match param_opt_int(p, "thread") {
+    Some(t) => t
+    None => 0L
+  }
+  if !self.cache_signed_in() || !self.can_read_station(station) {
+    return Some(protocol::CoreEvent::Err(id, self.gate_err()))
+  }
+  let sessions = match store::forget_chat_kept(self.db, station, thread) {
+    Ok(s) => s
+    Err(e) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "storage_error", message: e }))
+  }
+  self.chat_pages.remove(chat_page_key(station, thread.to_int()))
+  self.push_subs_where(fn(t : protocol::Topic) -> Bool { topic_text(t, "station") == station })
+  let epoch = self.account_epoch
+  self.drive_kept.forget_chat_k(station, sessions, fn() -> Unit {
+    if self.account_epoch == epoch {
+      self.reply_later(protocol::CoreEvent::Ok(id, base_codec::json_null(), None))
+    }
+  })
+  None
+}
+
+/// `cache.file.clear {station, key, name}` (`cacheFileClear`): a chat's file kept let go, unless it is being written.
+fn ClientCore::call_cache_file_clear(self : ClientCore, id : Int64, params : base_codec::Json) -> Option[protocol::CoreEvent] {
+  let p = match read_params(self.lang, params, [
+    param("station", ParamKind::Str, ParamMode::Req),
+    param("key", ParamKind::Str, ParamMode::Req),
+    param("name", ParamKind::Str, ParamMode::Req),
+  ]) {
+    Ok(p) => p
+    Err(e) => return Some(protocol::CoreEvent::Err(id, e))
+  }
+  let station = param_str(p, "station")
+  if !self.cache_signed_in() || !self.can_read_station(station) {
+    return Some(protocol::CoreEvent::Err(id, self.gate_err()))
+  }
+  let epoch = self.account_epoch
+  self.drive_kept.forget_k(chat_kept_id(station, param_str(p, "key"), param_str(p, "name")), fn() -> Unit {
+    if self.account_epoch == epoch {
+      self.reply_later(protocol::CoreEvent::Ok(id, base_codec::json_null(), None))
+    }
+  })
+  None
+}
+
+/// `drive.kept.clear` (`driveKeptClear`): the drives' files kept and those sent from here let go, but what is being
+/// written.
+fn ClientCore::call_drive_kept_clear(self : ClientCore, id : Int64) -> Option[protocol::CoreEvent] {
+  if !self.cache_signed_in() {
+    return Some(protocol::CoreEvent::Err(id, self.gate_err()))
+  }
+  let epoch = self.account_epoch
+  self.drive_kept.clear_k(fn() -> Unit {
+    if self.account_epoch == epoch {
+      self.reply_later(protocol::CoreEvent::Ok(id, base_codec::json_null(), None))
+    }
+  })
+  None
+}
+
+/// `push.unregister` (`handlers.pushUnregister`): the registration the host keeps read and let go, then said gone to
+/// still.fail cloud as each account signed in here (`DELETE /v1/push` with its `endpoint` or `token`), whatever each
+/// answers; answered once all were asked.
+fn ClientCore::call_push_unregister(self : ClientCore, id : Int64) -> Option[protocol::CoreEvent] {
+  let host = match self.asks.host {
+    Some(h) => h
+    None => return Some(protocol::CoreEvent::Ok(id, base_codec::json_null(), None))
+  }
+  (host.kept.get_k)(PUSH_KEY, fn(got : Result[Option[Bytes], String]) -> Unit {
+    let kept = match got {
+      Ok(Some(b)) =>
+      match base_codec::json_parse(bytes_to_str(b)) {
+        base_codec::JsonParseResult::Ok(j) => j
+        base_codec::JsonParseResult::Err(_) => base_codec::json_null()
+      }
+      _ => base_codec::json_null()
+    }
+    (host.kept.delete_k)(PUSH_KEY, fn(_r : Result[Unit, String]) -> Unit {
+      let reg = match base_codec::json_get(kept, "registration") {
+        Some(base_codec::Json::Obj(fs)) => Some(fs)
+        _ => None
+      }
+      match (reg, self.cloud_op_exec) {
+        (Some(fs), Some(exec)) => {
+          let gone : Array[(String, base_codec::Json)] = []
+          for k in ["endpoint", "token"] {
+            match base_codec::json_obj_get(fs, k) {
+              Some(v) => gone.push((k, v))
+              None => ()
+            }
+          }
+          let subs : Array[String] = []
+          for a in self.auth_store.accounts {
+            subs.push(a.sub)
+          }
+          self.push_gone_k(id, exec, subs, 0, base_codec::json_obj(gone))
+        }
+        _ => self.reply_later(protocol::CoreEvent::Ok(id, base_codec::json_null(), None))
+      }
+    })
+  })
+  None
+}
+
+/// One account told the registration is gone, then the next (`for (const account of core.accounts.list())`), each only
+/// while it is still signed in here.
+fn ClientCore::push_gone_k(
+  self : ClientCore,
+  id : Int64,
+  exec : (String, String, String, Option[base_codec::Json], () -> Bool, (Result[base_codec::Json, protocol::CoreError]) -> Unit) -> Unit,
+  subs : Array[String],
+  i : Int,
+  gone : base_codec::Json,
+) -> Unit {
+  if i >= subs.length() {
+    self.reply_later(protocol::CoreEvent::Ok(id, base_codec::json_null(), None))
+    return
+  }
+  let sub = subs[i]
+  let still = fn() -> Bool {
+    for a in self.auth_store.accounts {
+      if a.sub == sub {
+        return true
+      }
+    }
+    false
+  }
+  if !still() {
+    self.push_gone_k(id, exec, subs, i + 1, gone)
+    return
+  }
+  exec(sub, "DELETE", "/v1/push", Some(gone), still, fn(_r : Result[base_codec::Json, protocol::CoreError]) -> Unit {
+    self.push_gone_k(id, exec, subs, i + 1, gone)
+  })
+}
