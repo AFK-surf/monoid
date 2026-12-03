@@ -530,3 +530,115 @@ test "8. P1-1 workspace-isolated link notify + P1-2 grant_chat_title fallback + 
   }
   store.close()
 }
+
+test "settle_phone_request_atomic commits or rolls back adb_revokes with adb_requests and enforces 256 cap" {
+  let store = match DevicesStore::open(":memory:", "ws-a", station_id="st-atomic") {
+    Ok(s) => s
+    Err(e) => { debug_assert(false, e); return }
+  }
+  debug_assert(store.db.exec(
+    "CREATE TABLE threads (id INTEGER PRIMARY KEY, connect TEXT, channel TEXT, thread_ts TEXT, title TEXT, archived_at INTEGER);"
+    + "CREATE TABLE entries (thread INTEGER NOT NULL, n INTEGER NOT NULL, kind TEXT NOT NULL, target INTEGER, ts TEXT, author_kind TEXT, author TEXT, text TEXT, at INTEGER, card TEXT, PRIMARY KEY(thread, n));"
+    + "INSERT INTO threads VALUES(11, 'chat', 'CHAT', '11.0', 'Atomic Revoke', NULL);"
+    + "INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at,card) VALUES(11, 301, 'message', '11.1', 'agent', 'sess-a', 'ask', 1800000000000, '{\"type\":\"options\",\"adb\":{\"request\":\"g-atom-1\"}}');"
+  ).is_ok(), "create tables")
+  let now_secs = 1800000000L
+  let now_ms = now_secs * 1000L
+  let granted = grant_proto::PhoneRequestRecord::{
+    id: "g-atom-1",
+    session: "sess-a",
+    chat: "sess-a",
+    owner: "lin@example.com",
+    reason: "atomic revoke test",
+    at: now_secs,
+    status: grant_proto::GrantStatus::Granted,
+    grant_scope: Some(grant_proto::GrantScope::Hour),
+    exp: Some(now_secs + 3600L),
+    why: None,
+    thread: Some(11L),
+    card_ts: Some("11.1"),
+    link: Some("connected"),
+    last_used_at: Some(now_ms),
+    signed: None,
+    told_link: None,
+  }
+  debug_assert(store.create_phone_request(granted).is_ok(), "seed row")
+  debug_assert(store.with_immediate_tx(fn() -> Result[Unit, String] { save_phone_request_in_tx(store.db, granted) }).is_ok(), "set granted")
+
+  // Seed 256 existing revokes (with lower exp) + 1 expired revoke for lin@example.com
+  for i in 0..<256 {
+    let rid = "old-" + i.to_string()
+    let rev = base_codec::json_obj([
+      ("body", base_codec::json_obj([
+        ("v", base_codec::json_int(1)),
+        ("station", base_codec::json_str("st-atomic")),
+        ("request", base_codec::json_str(rid)),
+        ("exp", base_codec::json_int64(now_secs + 100L + i.to_int64())),
+      ])),
+      ("sig", base_codec::json_obj([("key", base_codec::json_str("k")), ("sig", base_codec::json_str("s"))])),
+    ])
+    debug_assert(store.keep_phone_revoke("lin@example.com", rev, now_secs).is_ok(), "seed revoke " + rid)
+  }
+
+  let ended = grant_proto::PhoneRequestRecord::{
+    ..granted,
+    status: grant_proto::GrantStatus::Ended,
+    why: Some("revoked"),
+    last_used_at: None,
+  }
+  let signed_rev_json = base_codec::json_obj([
+    ("body", base_codec::json_obj([
+      ("v", base_codec::json_int(1)),
+      ("station", base_codec::json_str("st-atomic")),
+      ("request", base_codec::json_str("g-atom-1")),
+      ("exp", base_codec::json_int64(now_secs + 9999L)),
+    ])),
+    ("sig", base_codec::json_obj([("key", base_codec::json_str("k")), ("sig", base_codec::json_str("sig-atom"))])),
+  ])
+  let signed_tuple = match validate_signed_revoke(signed_rev_json) {
+    Ok(t) => t
+    Err(e) => { debug_assert(false, e); return }
+  }
+
+  // Trigger failure on adb_revokes MUST roll back adb_requests + closed_cards + card_outbox atomically!
+  debug_assert(store.db.exec("CREATE TRIGGER fail_adb_revokes BEFORE INSERT ON adb_revokes BEGIN SELECT RAISE(ABORT, 'revoke table blocked'); END;").is_ok(), "create adb_revokes fail trigger")
+  debug_assert(
+    store.settle_phone_request_atomic(ended, false, true, "lin@example.com", now_ms, None, signed_revoke=Some(signed_tuple)).is_err(),
+    "adb_revokes failure aborts entire atomic tx",
+  )
+  match store.get_phone_request("g-atom-1") {
+    Ok(Some(r)) => debug_assert(status_to_sql(r.status) == "granted", "adb_requests rolled back to granted")
+    _ => debug_assert(false, "missing g-atom-1 after rollback")
+  }
+  debug_assert(store.is_card_closed(11L, 301L) == Ok(false), "closed_cards rolled back")
+  debug_assert(store.card_outcome_heads_count() == Ok(0), "card_outbox rolled back")
+  debug_assert(store.is_phone_grant_revoked("lin@example.com", "g-atom-1", now_secs) == Ok(false), "adb_revokes not written on rollback")
+
+  // Drop trigger -> retry succeeds atomically, persists adb_requests + adb_revokes, and enforces 256 cap (evicting old-0)!
+  debug_assert(store.db.exec("DROP TRIGGER fail_adb_revokes;").is_ok(), "drop trigger")
+  debug_assert(
+    store.settle_phone_request_atomic(ended, false, true, "lin@example.com", now_ms, None, signed_revoke=Some(signed_tuple)).is_ok(),
+    "retry after trigger drop commits atomically",
+  )
+  match store.get_phone_request("g-atom-1") {
+    Ok(Some(r)) => debug_assert(status_to_sql(r.status) == "ended" && r.why == Some("revoked"), "adb_requests committed as ended")
+    _ => debug_assert(false, "missing g-atom-1 after commit")
+  }
+  debug_assert(store.is_card_closed(11L, 301L) == Ok(true), "closed_cards committed")
+  debug_assert(store.card_outcome_heads_count() == Ok(1), "card_outbox committed")
+  debug_assert(store.is_phone_grant_revoked("lin@example.com", "g-atom-1", now_secs) == Ok(true), "adb_revokes committed in same tx")
+  match store.revokes_of_owner("lin@example.com", now_secs) {
+    Ok(rows) => {
+      debug_assert(rows.length() == 256, "256-row cap enforced, got " + rows.length().to_string())
+      let mut has_new = false
+      let mut has_evicted = false
+      for row in rows {
+        if row.contains("\"g-atom-1\"") { has_new = true }
+        if row.contains("\"old-0\"") { has_evicted = true }
+      }
+      debug_assert(has_new && !has_evicted, "newest revoke kept and oldest old-0 evicted under 256 cap")
+    }
+    Err(e) => debug_assert(false, e)
+  }
+  store.close()
+}

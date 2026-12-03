@@ -573,16 +573,16 @@ fn handle_phone_control_op(
         return
       }
     }
-    let signed_val : Option[base_codec::Json] = match base_codec::json_get(ask, "signed") {
+    let signed_val : Option[(String, Int64, String)] = match base_codec::json_get(ask, "signed") {
       Some(Null) | None => None
       Some(v) => {
         match validate_signed_revoke(v) {
-          Ok((s_req_id, _, _)) => {
+          Ok((s_req_id, s_exp, s_text)) => {
             if s_req_id != id {
               let _ = reply.send(PhoneControlReply::{ status: 422, body: phone_msg_json("signed revoke does not match request") })
               return
             }
-            Some(v)
+            Some((s_req_id, s_exp, s_text))
           }
           Err(why) => {
             let _ = reply.send(PhoneControlReply::{ status: 422, body: phone_msg_json(why) })
@@ -601,25 +601,20 @@ fn handle_phone_control_op(
       why: Some("revoked"),
       last_used_at: None,
     }
-    match store.settle_phone_request_atomic(ended, false, true, email_lc, now_ms, None) {
+    match store.settle_phone_request_atomic(ended, false, true, email_lc, now_ms, None, signed_revoke=signed_val) {
       Err(e) => { let _ = reply.send(PhoneControlReply::{ status: 422, body: phone_msg_json(e) }) }
       Ok(_) => {
         match signed_val {
-          Some(v) => {
-            match store.keep_phone_revoke(email_lc, v, now_secs) {
-              Ok(Some((req_id, kept_json))) => {
-                emit_device_event(event_subs, DeviceEvent::{
-                  name: "adb-revoke",
-                  data_json: kept_json,
-                  workspace: workspace,
-                  email: email_lc,
-                  key: "adb-revoke\u{0}" + email_lc + "\u{0}" + req_id,
-                })
-              }
-              _ => ()
-            }
+          Some((req_id, rev_exp, kept_json)) if rev_exp > now_secs => {
+            emit_device_event(event_subs, DeviceEvent::{
+              name: "adb-revoke",
+              data_json: kept_json,
+              workspace: workspace,
+              email: email_lc,
+              key: "adb-revoke\u{0}" + email_lc + "\u{0}" + req_id,
+            })
           }
-          None => ()
+          _ => ()
         }
         let _ = store.replay_card_outcomes(now_ms)
         cut_phone_grant_tunnels(doors, phones, id, email_lc, workspace)

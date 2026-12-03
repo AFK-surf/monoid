@@ -157,6 +157,55 @@ pub fn validate_signed_revoke(v : base_codec::Json) -> Result[(String, Int64, St
   Ok((request, exp, text))
 }
 
+fn keep_phone_revoke_in_tx(
+  db : sqlite_ffi::Db,
+  owner : String,
+  request : String,
+  exp : Int64,
+  text : String,
+  now_secs : Int64,
+) -> Result[Unit, String] {
+  let row_id = owner + " " + request
+  let del_exp = match db.prepare("DELETE FROM adb_revokes WHERE owner = ?1 AND exp <= ?2") {
+    Ok(s) => s
+    Err(e) => return Err(sql_err(e))
+  }
+  let _ = del_exp.bind_text(1, owner)
+  let _ = del_exp.bind_int64(2, now_secs)
+  let rc1 = del_exp.step()
+  let _ = del_exp.finalize()
+  if rc1 != sqlite_ffi::SQLITE_DONE {
+    return Err("prune expired adb_revokes failed: " + db.errmsg())
+  }
+  let ins = match db.prepare("INSERT OR REPLACE INTO adb_revokes (id, owner, exp, body) VALUES (?1, ?2, ?3, ?4)") {
+    Ok(s) => s
+    Err(e) => return Err(sql_err(e))
+  }
+  let _ = ins.bind_text(1, row_id)
+  let _ = ins.bind_text(2, owner)
+  let _ = ins.bind_int64(3, exp)
+  let _ = ins.bind_text(4, text)
+  let rc2 = ins.step()
+  let _ = ins.finalize()
+  if rc2 != sqlite_ffi::SQLITE_DONE {
+    return Err("insert adb_revokes failed: " + db.errmsg())
+  }
+  let cap_stmt = match db.prepare(
+    "DELETE FROM adb_revokes WHERE id IN (SELECT id FROM adb_revokes WHERE owner = ?1 ORDER BY exp DESC LIMIT -1 OFFSET ?2)",
+  ) {
+    Ok(s) => s
+    Err(e) => return Err(sql_err(e))
+  }
+  let _ = cap_stmt.bind_text(1, owner)
+  let _ = cap_stmt.bind_int64(2, REVOKES_PER_OWNER_MAX.to_int64())
+  let rc3 = cap_stmt.step()
+  let _ = cap_stmt.finalize()
+  if rc3 != sqlite_ffi::SQLITE_DONE {
+    return Err("cap adb_revokes failed: " + db.errmsg())
+  }
+  Ok(())
+}
+
 // Persists a signed revoke in `adb_revokes` matching Node `PhoneGrants::keepRevoke` (1:1 format & cap).
 // Returns `Ok(None)` if already expired (`exp <= now_secs`), or `Ok(Some((request_id, kept_json)))`.
 pub fn DevicesStore::keep_phone_revoke(
@@ -170,46 +219,8 @@ pub fn DevicesStore::keep_phone_revoke(
     return Ok(None)
   }
   let owner = ascii_lower(email)
-  let row_id = owner + " " + request
   self.with_immediate_tx(fn() -> Result[Unit, String] {
-    let del_exp = match self.db.prepare("DELETE FROM adb_revokes WHERE owner = ?1 AND exp <= ?2") {
-      Ok(s) => s
-      Err(e) => return Err(sql_err(e))
-    }
-    let _ = del_exp.bind_text(1, owner)
-    let _ = del_exp.bind_int64(2, now_secs)
-    let rc1 = del_exp.step()
-    let _ = del_exp.finalize()
-    if rc1 != sqlite_ffi::SQLITE_DONE {
-      return Err("prune expired adb_revokes failed: " + self.db.errmsg())
-    }
-    let ins = match self.db.prepare("INSERT OR REPLACE INTO adb_revokes (id, owner, exp, body) VALUES (?1, ?2, ?3, ?4)") {
-      Ok(s) => s
-      Err(e) => return Err(sql_err(e))
-    }
-    let _ = ins.bind_text(1, row_id)
-    let _ = ins.bind_text(2, owner)
-    let _ = ins.bind_int64(3, exp)
-    let _ = ins.bind_text(4, text)
-    let rc2 = ins.step()
-    let _ = ins.finalize()
-    if rc2 != sqlite_ffi::SQLITE_DONE {
-      return Err("insert adb_revokes failed: " + self.db.errmsg())
-    }
-    let cap_stmt = match self.db.prepare(
-      "DELETE FROM adb_revokes WHERE id IN (SELECT id FROM adb_revokes WHERE owner = ?1 ORDER BY exp DESC LIMIT -1 OFFSET ?2)",
-    ) {
-      Ok(s) => s
-      Err(e) => return Err(sql_err(e))
-    }
-    let _ = cap_stmt.bind_text(1, owner)
-    let _ = cap_stmt.bind_int64(2, REVOKES_PER_OWNER_MAX.to_int64())
-    let rc3 = cap_stmt.step()
-    let _ = cap_stmt.finalize()
-    if rc3 != sqlite_ffi::SQLITE_DONE {
-      return Err("cap adb_revokes failed: " + self.db.errmsg())
-    }
-    Ok(())
+    keep_phone_revoke_in_tx(self.db, owner, request, exp, text, now_secs)
   })?
   Ok(Some((request, text)))
 }

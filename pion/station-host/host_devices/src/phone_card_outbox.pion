@@ -140,7 +140,7 @@ pub fn enqueue_card_outcome_in_tx(
 }
 
 // Atomically persists `adb_requests` + closes `closed_cards` (when `close_card`) + enqueues `card_outbox`
-// in the same `BEGIN IMMEDIATE` transaction, matching Node `PhoneGrants::#saveAndRestate` (`grants.ts:444`).
+// + optional `adb_revokes` keep/prune/cap in the same `BEGIN IMMEDIATE` transaction, matching Node `PhoneGrants::#saveAndRestate` (`grants.ts:444`).
 pub fn DevicesStore::settle_phone_request_atomic(
   self : DevicesStore,
   req : grant_proto::PhoneRequestRecord,
@@ -149,6 +149,7 @@ pub fn DevicesStore::settle_phone_request_atomic(
   viewer : String,
   now_ms : Int64,
   explicit_card : Option[ClosedCard],
+  signed_revoke : Option[(String, Int64, String)] = None,
 ) -> Result[Unit, String] {
   self.with_immediate_tx(fn() -> Result[Unit, String] {
     if require_pending {
@@ -183,6 +184,15 @@ pub fn DevicesStore::settle_phone_request_atomic(
         let _ = enqueue_card_outcome_in_tx(self.db, th, ts, req.session, close_card, outcome)?
       }
       _ => ()
+    }
+    match signed_revoke {
+      Some((rev_req, rev_exp, rev_text)) => {
+        let now_secs = now_ms / 1000L
+        if rev_exp > now_secs {
+          keep_phone_revoke_in_tx(self.db, ascii_lower(viewer), rev_req, rev_exp, rev_text, now_secs)?
+        }
+      }
+      None => ()
     }
     Ok(())
   })
