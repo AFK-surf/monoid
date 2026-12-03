@@ -255,7 +255,7 @@ fn admin_put_connect(
   match next_group_opt {
     Some(ng) => {
       let next_group_sig = host_connects::group_scope_signature(data, ng)
-      let disabled_now = !ng.enabled
+      let disabled_now = prev_is_group && prev_group_enabled && !ng.enabled
       let enabled_now = prev_is_group && !prev_group_enabled && ng.enabled
       let sig_changed = next_group_sig != prev_group_sig
       if disabled_now || sig_changed {

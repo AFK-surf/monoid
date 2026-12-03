@@ -319,6 +319,7 @@ pub fn run_group_worker(
       Admitted(m) => m
       Refused(why, err_msg) => {
         link.close()
+        if host_runtime::cancelled(stop) || host_runtime::cancelled(worker_stop) { break }
         bridge.set_auth_failed(cfg.id, sig)
         let _ = handle.apply_socket_event(cfg.id, SocketEvent::AuthFailed(why))
         let _ = on_change.send(true)
@@ -327,6 +328,7 @@ pub fn run_group_worker(
       }
       Unreached(err_msg) => {
         link.close()
+        if host_runtime::cancelled(stop) || host_runtime::cancelled(worker_stop) { break }
         let _ = handle.apply_socket_event(cfg.id, SocketEvent::TransientError(err_msg))
         let _ = on_change.send(true)
         drain_fail_group_out(out_ch, "group server unreachable: " + err_msg)
@@ -428,8 +430,9 @@ pub fn run_group_worker(
       arr0[0] = 0L
       inflight_since.unlock()
 
-      // Never `return` inside `scope(...)`: branch with `if` so cleanup + drain + reconnect always run.
-      if init_ok && !host_runtime::cancelled(stop) && !host_runtime::cancelled(worker_stop) && group_cfg_matches(data, cfg.id, sig) {
+      let cfg_ok = group_cfg_matches(data, cfg.id, sig)
+      if !cfg_ok { scope_changed = true }
+      if init_ok && cfg_ok && !host_runtime::cancelled(stop) && !host_runtime::cancelled(worker_stop) {
         backoff = INITIAL_BACKOFF_MS
         let _ = handle.apply_socket_event(cfg.id, SocketEvent::Opened(st.bot_user_id))
         let _ = on_change.send(true)
