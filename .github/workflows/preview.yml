@@ -524,6 +524,7 @@ jobs:
 
   # DEBUG (to revert before merge): WIN_UI=pion's packaging on a branch, as desktop-win(-arm64) runs it on main
   # (win.sh build, core, setup-bare, put, setup), signing and putting left out.
+  # (run 2: the Windows pionc bootstrapped through its SSA)
   windows-pion-smoke:
     if: github.repository_owner == 'AFK-surf' && github.ref != 'refs/heads/main' && github.event_name == 'push'
     strategy:
