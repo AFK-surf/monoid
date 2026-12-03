@@ -661,7 +661,7 @@ test "R5 P1-1 & P1-3: disable writes .off before removing lock.json, and moved-p
   debug_assert(reopen1.chain(ws=None) is Some(_), "R5 P1-1: restart recovers active lock after .off write failure")
   // 2) Inject lock.json remove failure -> .off written first, both memory and restart see disabled + lock_off (never both None)!
   fs.fail_remove_suffix = "lock.json"
-  debug_assert(reopen1.keep_lock([dis_f], Some(1700000012.0), ws=None, fork=false).is_err(), "R5 P1-1: remove_file failure reported")
+  debug_assert(reopen1.keep_lock([dis_f], Some(1700000012.0), ws=None, fork=false).is_ok(), "R5 P1-1: disable committed by .off even when lock.json removal fails")
   fs.fail_remove_suffix = ""
   debug_assert(reopen1.chain(ws=None) is None && reopen1.lock_off(ws=None) is Some(_), "R5 P1-1: memory is disabled with lock_off")
   let reopen2 = station_cloud::CloudStore::open("/d", fs.as_fs())
