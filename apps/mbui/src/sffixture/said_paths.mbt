@@ -1207,6 +1207,9 @@ pub let said_paths : Map[String, Array[String]] = {
     "machineLogins.*.logins.*.email",
     "machineLogins.*.logins.*.quota.detail",
   ],
+  "profilesOverview": [
+    "pools.*.neededPlan",
+  ],
   "rigs": [
     "rigs.*.name",
     "rigs.*.ownerName",

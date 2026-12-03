@@ -360,6 +360,7 @@ export const PROFILE_SHAPES: Record<string, Shape> = {
     ["starveSpans", vec("i64"), { client: vec("I54"), doc: "The hours on it goes without, in pairs: the first (0: the next hour) and the one after the last." }],
     ["hourlyNet", vec("f64"), { doc: "Each hour's pace against what it could keep up (%/h, to a tenth): the last 24 (0..23) as spent, the next 24 (24..47) as\nforeseen; an hour going without negative." }],
     ["neededAccounts", opt("i64"), { client: opt("I54"), doc: "How many more accounts of the pool's usual plan are needed to keep up with its pace without going without; none\nwhen it keeps up (left out: a pool's change as a station goes holds to its bar)." }],
+    ["neededPlan", opt("String"), { said: true, doc: "The subscription tier `neededAccounts` counts in (most common `planText` among active accounts of that tier's\nweight); omitted when `neededAccounts` is none or no single tier name is known." }],
     ["speed", opt("PoolSpeed"), { doc: "How fast its models wrote (Claude, Fable, Codex and Gemini alone); none where none of their calls was timed." }],
   ], { doc: "A model's pool of the Profile overview." }),
   PoolSpeed: struct([

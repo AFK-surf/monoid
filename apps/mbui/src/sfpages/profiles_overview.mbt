@@ -30,6 +30,8 @@ priv struct ModelPool {
   hourly_net : Array[Double]
   /// how many more accounts of its usual plan it would take to keep up with its pace (0: it keeps up)
   needed_accounts : Int
+  /// the subscription tier `needed_accounts` counts in (empty: unknown, fall back to 同档 / this plan)
+  needed_plan : String
   /// its models' tokens a second (-1: none timed then), over each span `ov_speed_span` chooses (the core's `speed`:
   /// quarters, hours, days); empty where none of its calls was timed
   speed : Array[Array[Double]]
@@ -78,6 +80,7 @@ fn ov_pool_of(j : Json) -> ModelPool {
     },
     hourly_net: nums("hourlyNet"),
     needed_accounts: count(v, "neededAccounts"),
+    needed_plan: text(v, "neededPlan"),
     speed: match field(v, "speed") {
       Some(Object(_)) as sp =>
         ["quarters", "hours", "days"].map(k => {
@@ -298,15 +301,26 @@ fn ov_speed_hours() -> Array[String] {
 }
 
 ///|
-/// What a pool short of accounts says under its charts: how many more of its usual plan would keep it going.
-fn ov_needed_words(n : Int) -> String {
+/// What a pool short of accounts says under its charts: how many more of its usual plan would keep it going, naming the
+/// tier when known (`plan`) and falling back to a generic phrasing otherwise.
+fn ov_needed_words(n : Int, plan : String) -> String {
   let s = n.to_string()
-  match @sf.language() {
-    "zh" => "按当前消耗速度，还需约 " + s + " 个同档账号才能不断档"
-    "zh-TW" => "依目前消耗速度，還需約 " + s + " 個同級帳號才能不斷檔"
-    "ja" => "現在の消費ペースでは同プランのアカウントがあと約 " + s + " 件必要です"
-    "ko" => "현재 소모 속도 기준 동일 요금제 계정이 약 " + s + "개 더 필요합니다"
-    _ => "Needs ~" + s + (if n == 1 { " more account" } else { " more accounts" }) + " of this plan at current pace"
+  if plan != "" {
+    match @sf.language() {
+      "zh" => "按当前消耗速度，还需约 " + s + " 个 " + plan + " 账号才能不断档"
+      "zh-TW" => "依目前消耗速度，還需約 " + s + " 個 " + plan + " 帳號才能不斷檔"
+      "ja" => "現在の消費ペースでは " + plan + " アカウントがあと約 " + s + " 件必要です"
+      "ko" => "현재 소모 속도 기준 " + plan + " 계정이 약 " + s + "개 더 필요합니다"
+      _ => "Needs ~" + s + " more " + plan + (if n == 1 { " account" } else { " accounts" }) + " at current pace"
+    }
+  } else {
+    match @sf.language() {
+      "zh" => "按当前消耗速度，还需约 " + s + " 个同档账号才能不断档"
+      "zh-TW" => "依目前消耗速度，還需約 " + s + " 個同級帳號才能不斷檔"
+      "ja" => "現在の消費ペースでは同プランのアカウントがあと約 " + s + " 件必要です"
+      "ko" => "현재 소모 속도 기준 동일 요금제 계정이 약 " + s + "개 더 필요합니다"
+      _ => "Needs ~" + s + (if n == 1 { " more account" } else { " more accounts" }) + " of this plan at current pace"
+    }
   }
 }
 
@@ -1264,9 +1278,16 @@ fn ov_charts_body_node(
   // as another pool is picked, as the charts over it are)
   body.show(fn() { active_pool().map(fn(p) { p.needed_accounts > 0 }).unwrap_or(false) }, at_once=true, fn(hint) {
     hint.padding(Is((0.0, 8.0, 0.0, 0.0))) |> ignore
-    @sf.words_node(hint, fn() { ov_needed_words(active_pool().map(fn(p) { p.needed_accounts }).unwrap_or(0)) }, fn() {
-      @ui.text_style(size=Meta, leading=L5, wrap=true, w=Full, color=Data(@sf.theme().p.red))
-    })
+    @sf.words_node(
+      hint,
+      fn() {
+        match active_pool() {
+          Some(p) => ov_needed_words(p.needed_accounts, p.needed_plan)
+          None => ""
+        }
+      },
+      fn() { @ui.text_style(size=Meta, leading=L5, wrap=true, w=Full, color=Data(@sf.theme().p.red)) },
+    )
     |> ignore
   })
   if show_speed {
