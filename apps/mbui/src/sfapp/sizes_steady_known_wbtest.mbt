@@ -5,7 +5,6 @@
 ///|
 fn init {
   @ui.sizes_steady_known([
-    ("src/sfapp/daily_paths_wbtest.mbt", 1),
     ("src/sfapp/home_wbtest.mbt", 1),
     ("src/sfapp/menu_node_wbtest.mbt", 1),
     ("src/sfapp/settings_wbtest.mbt", 1),

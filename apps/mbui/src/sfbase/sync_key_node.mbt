@@ -95,7 +95,7 @@ pub fn sync_key_node(
       off_there.val = fn() {  }
       if on {
         there.set(true)
-        fade.go_ms(k, 1.0, @motion.presence_in_ms)
+        fade.go_ms(k, 1.0, @motion.presence_in_ms, ease=InOut)
       } else if @signals.untracked(fn() { there.get() }) {
         // (fading out only from where it showed: nothing waited for where it never did)
         fade.go(k, 0.0, @motion.tween(sync_out_ms, ease=Leave))
@@ -109,10 +109,11 @@ pub fn sync_key_node(
     })
     |> ignore
     k
-    .width(Is(Some(side)))
+    .width(By(fn() { Some(side * @sf.dclamp(fade.shown(k), 0.0, 1.0)) }))
     .height(Is(Some(side)))
     .shrink(Is(0.0))
     .radius(Is(side / 2.0))
+    .clips(Is(true))
     .lines_up(Is(Some(Middle)))
     .lies_along(Is(Middle))
     .alpha(By(fn() { @sf.dmin(1.0, fade.shown(k)) }))
