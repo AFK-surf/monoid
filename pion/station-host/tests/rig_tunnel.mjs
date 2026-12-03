@@ -355,3 +355,151 @@ test("stillfail/http/1 multi-stream rig tunnel, cloud.json persistence, probe no
     await rm(root, { recursive: true, force: true });
   }
 });
+
+test("pure rig-only station (0 full workspaces): allows stillfail/http/1 device tunnel, rejects port-forward and PEER_BYTES_ALPN", async () => {
+  assert.ok(binary, "pass compiled host binary as argv[2]");
+  assert.ok(meshNative, "set STILLFAIL_MESH_NATIVE to mesh.node");
+
+  const root = await mkdtemp(join(tmpdir(), "n3-rig-only-"));
+  const rigDir = join(root, "rig");
+  const rigId = execFileSync(binary, ["id", "--data", rigDir], { encoding: "utf8" }).trim();
+  const rigAddr = await freeUdpAddr();
+  await writeFile(join(rigDir, "BUILD"), "99");
+  await mkdir(join(rigDir, "homes/local"), { recursive: true });
+  await mkdir(join(rigDir, "rig"), { recursive: true });
+  await writeFile(join(rigDir, "config.json"), JSON.stringify({ profiles: [{ id: "local", runtime: "claude", home: "homes/local" }] }));
+
+  const echo = createNetServer((s) => {
+    s.on("data", (d) => s.write(d));
+    s.on("end", () => s.end());
+    s.on("error", () => {});
+  });
+  echo.listen(0, "127.0.0.1");
+  await once(echo, "listening");
+  const echoPort = echo.address().port;
+
+  const addon = require(meshNative);
+  const peerEp = await addon.bind({
+    secretKey: randomBytes(32),
+    relayUrls: [],
+    alpns: [],
+    discovery: false,
+    dht: false,
+    bindAddr: "127.0.0.1:0",
+  });
+  const peerId = peerEp.id();
+
+  const owner = makeOwner("user-lin");
+  const nowSecs = Math.floor(Date.now() / 1000);
+  const devId = "3333333333333333";
+  const dSigned = owner.signRig("device", {
+    v: 1, sub: "user-lin", ws: "ws-rig-only", rig: rigId, at: nowSecs - 200, removed: false,
+    device: { id: devId, name: "Pure Rig Box", kind: "tcp", target: `127.0.0.1:${echoPort}` },
+  });
+  const gSigned = owner.signRig("grant", {
+    v: 1, sub: "user-lin", ws: "ws-rig-only", rig: rigId, station: peerId, session: "s-only", chat: "CHAT/s-only",
+    request: "req-only-1", title: "Rig Only Chat", by: "lin@example.com",
+    timeout: { kind: "idle", seconds: 3600 }, at: nowSecs - 300, exp: nowSecs + 7200, device: devId,
+  });
+  await writeFile(join(rigDir, "rig/grants.json"), JSON.stringify({
+    chains: { [owner.genesis]: owner.chain },
+    devices: { "ws-rig-only": { [devId]: dSigned } },
+    scopedGrants: { "ws-rig-only": { "req-only-1": { signed: gSigned, usedAt: (nowSecs - 60) * 1000 } } },
+  }));
+
+  // Pure rig-only state: top-level workspace has `rig` object, 0 full workspaces!
+  const rigSelf = { owner: "user-lin", owner_email: "lin@example.com", owner_name: "Lin", person: owner.genesis };
+  const peersList = [{ id: rigId, name: "pure-rig", ips: [rigAddr] }, { id: peerId, name: "peer-box", ips: [] }];
+  const state = {
+    workspace: "ws-rig-only",
+    workspace_name: "Pure Rig",
+    name: "pure-rig",
+    peers: peersList,
+    relay_urls: [],
+    relay_url: "",
+    revocations: [],
+    grant_keys: null,
+    rig: rigSelf,
+    joined: [],
+  };
+
+  const httpServer = createHttpServer((_req, res) => { res.statusCode = 404; res.end(); });
+  const wss = new WebSocketServer({ server: httpServer });
+  wss.on("connection", (ws) => {
+    ws.send(JSON.stringify({ type: "state", ...state, workspaces: [] }));
+    ws.on("message", (m) => { if (String(m) === "ping") ws.send("pong"); });
+  });
+  httpServer.listen(0, "127.0.0.1");
+  await once(httpServer, "listening");
+  const origin = "http://127.0.0.1:" + httpServer.address().port;
+
+  await writeFile(join(rigDir, "mesh/cloud.json"), JSON.stringify({ origin, station: rigId, ...state }));
+  const child = spawn(binary, ["run", "--data", rigDir, "--app", rigDir], {
+    env: { ...process.env, STILLFAIL_LOCAL_ADMIN: "1", STILLFAIL_NO_DISCOVERY: "1", STILLFAIL_MESH_BIND_ADDR: rigAddr },
+    stdio: ["ignore", "ignore", "inherit"],
+  });
+  const ended = once(child, "exit");
+
+  try {
+    const mcpPort = await until(async () => JSON.parse(await readFile(join(rigDir, "run/mcp.json"), "utf8")).port);
+    await until(async () => assert.equal(JSON.parse(await readFile(join(rigDir, "run/presence.json"), "utf8")).online, true));
+    await until(async () => {
+      const r = await fetch(`http://127.0.0.1:${mcpPort}/rigs?workspace=ws-rig-only`);
+      assert.equal(r.status, 200);
+      const doc = await r.json();
+      assert.equal(doc.rigs.length, 1);
+      assert.equal(doc.rigs[0].devices.length, 1);
+    });
+
+    // 1. `stillfail/http/1` device tunnel MUST succeed on a pure rig-only station.
+    const httpConn = await peerEp.connect({ id: rigId, ips: [rigAddr] }, Buffer.from("stillfail/http/1"), []);
+    const devStream = await httpConn.openBi();
+    await devStream.write(Buffer.from(JSON.stringify({ workspace: "ws-rig-only", device: devId, session: "s-only", tcp: true }) + "\n"));
+    const devHead = await readHead(devStream);
+    assert.equal(devHead.head.status, 200, "pure rig-only station must accept stillfail/http/1 device tunnel");
+    await devStream.write(Buffer.from("PURE-RIG-OK"));
+    await devStream.finish();
+    assert.equal(await readAll(devStream, devHead.carry), "PURE-RIG-OK");
+
+    // 2. Non-device TCP port forward on `stillfail/http/1` MUST still be rejected with 403 (requires full membership).
+    const portStream = await httpConn.openBi();
+    await portStream.write(Buffer.from(JSON.stringify({ workspace: "ws-rig-only", port: echoPort, tcp: true, probe: true }) + "\n"));
+    await portStream.finish();
+    const portHead = await readHead(portStream);
+    await readAll(portStream, portHead.carry);
+    assert.equal(portHead.head.status, 403, "pure rig-only station must reject non-device port forwards");
+    httpConn.close(0, "done");
+
+    // 3. `stillfail/station/2` (PEER_BYTES_ALPN) MUST be strictly rejected (closed with "peer unavailable").
+    let rpcRejected = false;
+    try {
+      const rpcConn = await peerEp.connect({ id: rigId, ips: [rigAddr] }, Buffer.from("stillfail/station/2"), []);
+      try {
+        const st = await rpcConn.openBi();
+        await st.write(Buffer.from(JSON.stringify({ workspace: "ws-rig-only", method: "describe", params: {} }) + "\n"));
+        await st.finish();
+        const chunk = await Promise.race([st.read(), delay(2000).then(() => "TIMEOUT")]);
+        assert.notEqual(chunk, "TIMEOUT", "PEER_BYTES_ALPN must be closed promptly, not hung");
+        assert.equal(chunk, null, "PEER_BYTES_ALPN must not return any RPC payload");
+        rpcRejected = true;
+      } catch (e) {
+        assert.ok(!String(e).includes("TIMEOUT"), `unexpected timeout: ${e}`);
+        rpcRejected = true;
+      } finally {
+        try { rpcConn.close(0, "done"); } catch {}
+      }
+    } catch {
+      rpcRejected = true;
+    }
+    assert.equal(rpcRejected, true, "pure rig-only station must reject PEER_BYTES_ALPN");
+  } finally {
+    child.kill("SIGTERM");
+    assert.deepEqual(await ended, [0, null]);
+    await peerEp.close();
+    for (const c of wss.clients) c.terminate();
+    wss.close();
+    httpServer.close();
+    echo.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});
