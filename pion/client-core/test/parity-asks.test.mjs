@@ -159,7 +159,7 @@ function feedOf(rng) {
   if (m === 19) signed.release = signed.release.replace(/=*$/, "") + rng.pick(["", "=", "A=", "%"]);
   if (m === 20) signed.signature = rng.pick(["", "AAAA", null]);
   const outer = { versionCode: build, versionName: `0.1.${build}`, file: `desktop/${file}`, sha256: sha, size, signed };
-  if (m === 21) outer.versionCode = rng.pick([build + 1, `${build}`]);
+  if (m === 21) outer.versionCode = rng.pick([build + 1, `${build}`, 2 ** 63, 1e20, -(2 ** 60)]);
   if (m === 22) outer.file = rng.pick([file, null, undefined, 7, [`a/${file}`]]);
   if (rng.chance(0.08)) delete outer.signed;
   if (rng.chance(0.3)) outer.raw = rng.chance(0.5) ? rawPkg : { sha256: hex(sha256(rng.bytes(4))), size: size * 3 };
@@ -287,6 +287,8 @@ function changelogOf(rng) {
     if (odd === 5) e.parts = "web";
     if (odd === 6) delete e.at;
     if (odd === 7) e.at = 1.5;
+    // (whole numbers past 2^53 and 2^63: written whole, as JavaScript writes them)
+    if (odd === 8) e.version = rng.pick([2 ** 53 + 2, 2 ** 60, 2 ** 62 + 2 ** 40, 9007199254740993, 4611686018427387904]);
     entries.push(e);
   }
   const released = {};
@@ -343,6 +345,22 @@ test("changelog.ts: a change as each tab shows it, and the changelog as the page
     const pion = await rpc.ok("cl.brings", { feed: record.feed, device: record.device, from, to, lang });
     assert.deepEqual(pion.lines, lines, `brings ${i}`);
     counts.brings++;
+  }
+  // a version past 2^53 named as JavaScript writes it: its shortest digits that read back, the rest zeros
+  setCurrent("en");
+  const big = makeRng(10007);
+  for (let i = 0; i < 2000; i++) {
+    const version = Math.floor(big.next() * 2 ** big.int(53, 70)) + big.pick([0, 1, 2 ** 40]);
+    const entry = { version, text: ["a"], parts: ["web"] };
+    assert.deepEqual(await rpc.ok("cl.item", { entry, app: "web", released: {}, lang: "en" }), wire(item(entry, "web", null, {})), `version ${version}`);
+    counts.item++;
+  }
+  // a feed whose tabs would all list the same (none of its entries a change): this app's tab alone
+  for (const feed of [{ entries: [] }, { entries: [{ version: "x", text: ["a"], parts: ["web"] }], released: {} }]) {
+    setCurrent("zh");
+    const cl = tsChangelog({ device: { app: "android", build: 5, platform: null }, feed }, 0, 0);
+    assert.deepEqual(await rpc.ok("cl.value", { device: { app: "android", build: 5, platform: null }, feed, now: 0, offset: 0, lang: "zh" }), wire(conform("ChangelogView", cl.value()).ok));
+    counts.value++;
   }
   // nothing read yet, and its read failed
   setCurrent("zh");

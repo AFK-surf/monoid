@@ -114,11 +114,7 @@ fn strict_eq(a : Option[base_codec::Json], b : Option[base_codec::Json]) -> Bool
 
 fn js_number_text(d : Double) -> String {
   if d == d.floor() && d < 1.0e21 && d > -1.0e21 {
-    if d == 0.0 {
-      "0"
-    } else {
-      d.to_int64().to_string()
-    }
+    whole_number_text(d)
   } else {
     base_codec::json_stringify(base_codec::Json::Num(d, ""))
   }
@@ -521,4 +517,103 @@ pub fn verdict_expires_ms(v : ReleaseVerdict) -> Option[Int64] {
     }
     _ => None
   }
+}
+
+/// A whole number of a double as JavaScript writes it below 1e21 (`String(n)`): a safe integer's digits; past 2^53 the
+/// fewest leading digits that read back as the same double, the rest zeros (2^60 is `1152921504606847000`).
+fn whole_number_text(d : Double) -> String {
+  if d <= 9007199254740991.0 && d >= -9007199254740991.0 {
+    return if d == 0.0 { "0" } else { d.to_int64().to_string() }
+  }
+  let neg = d < 0.0
+  let a = if neg { 0.0 - d } else { d }
+  // (a whole double past 2^53 is even: halved exactly down to a safe integer, its digits doubled back as many times)
+  let mut m = a
+  let mut e = 0
+  while m > 9007199254740991.0 {
+    m = m / 2.0
+    e += 1
+  }
+  let text = m.to_int64().to_string()
+  let digits : Array[Int] = []
+  for i in 0..<text.length() {
+    digits.push(text.code_unit_at(text.length() - 1 - i) - 48)
+  }
+  for _ in 0..<e {
+    let mut carry = 0
+    for i in 0..<digits.length() {
+      let v = digits[i] * 2 + carry
+      digits[i] = v % 10
+      carry = v / 10
+    }
+    if carry > 0 {
+      digits.push(carry)
+    }
+  }
+  // (most significant first)
+  let exact : Array[Int] = []
+  for i in 0..<digits.length() {
+    exact.push(digits[digits.length() - 1 - i])
+  }
+  let n = exact.length()
+  let sign = if neg { "-" } else { "" }
+  for k in 1..<(n + 1) {
+    // the exact digits cut to `k`, and one more in its last place: the nearer of the two first (the rest past half)
+    let mut past_half = false
+    let mut decided = false
+    for i in k..<n {
+      if !decided {
+        let want = if i == k { 5 } else { 0 }
+        if exact[i] != want {
+          past_half = exact[i] > want
+          decided = true
+        }
+      }
+    }
+    if !decided && k < n {
+      past_half = true
+    }
+    for up in (if past_half { [true, false] } else { [false, true] }) {
+      let kept : Array[Int] = []
+      for i in 0..<k {
+        kept.push(exact[i])
+      }
+      let mut longer = false
+      if up {
+        let mut i = k - 1
+        let mut carry = 1
+        while carry > 0 && i >= 0 {
+          let v = kept[i] + carry
+          kept[i] = v % 10
+          carry = v / 10
+          i -= 1
+        }
+        if carry > 0 {
+          longer = true
+        }
+      }
+      let sb = StringBuilder::new()
+      if longer {
+        sb.write_string("1")
+      }
+      for x in kept {
+        sb.write_byte((x + 48) as Byte)
+      }
+      for _ in k..<n {
+        sb.write_string("0")
+      }
+      let candidate = sb.to_string()
+      match candidate.to_double() {
+        Some(back) => if back == a {
+          return sign + candidate
+        }
+        None => ()
+      }
+    }
+  }
+  let all = StringBuilder::new()
+  for x in exact {
+    all.write_byte((x + 48) as Byte)
+  }
+  sign + all.to_string()
 }

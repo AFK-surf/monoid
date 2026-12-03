@@ -168,3 +168,52 @@ fn rat_tab() -> String {
   b[0] = 9 as Byte
   bytes_to_str(b)
 }
+
+/// One message as the host sends it, nothing run after it but what the runtime runs itself.
+fn rat_send_bare(sess : RuntimeSession, json : String) -> Unit {
+  g_session[0] = Some(sess)
+  let b = json.to_bytes()
+  let none = Bytes::new(0)
+  pion_core_runtime_send(bytes_data_ptr(b), b.length().to_int64(), bytes_data_ptr(none), 0L)
+  let _ = b.length()
+}
+
+fn rat_accounts(sess : RuntimeSession) -> String {
+  match read_accounts_file_state(sess.dir) {
+    sync::HostStorageRead::Found(j) => base_codec::json_stringify(j)
+    _ => ""
+  }
+}
+
+test "runtime: dev.signIn of a dev cloud asks at once, takes the account as accounts.ts migrate does, and nothing once the sign-ins moved on" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  sess.origin = "http://127.0.0.1:8787"
+  wire_asks_host(sess.core, h.sh, false)
+  pion_rt_test_emitted_clear()
+  let url = "http://127.0.0.1:8787/__dev/account?user=bob%40x"
+  rat_send_bare(sess, "{\"id\":95,\"call\":\"dev.signIn\",\"params\":{\"user\":\"bob@x\"}}")
+  rat_must(h.fetches_of(url) == 1, "asked as it is asked, nothing else run")
+  h.reply(match h.take_fetch(url) { Some(c) => c; None => panic("held") }, 200, "{\"sub\":\"u-b\",\"email\":\"bob@example.com\",\"access\":\"acc-b\",\"refresh\":\"ref-b\",\"accessExpires\":100}")
+  rat_must(emitted("\"id\":95,\"ok\":null") == 1, "answered null: " + emitted_text())
+  let after = rat_accounts(sess)
+  rat_must(after.contains("\"sub\":\"u-a\"") && after.contains("\"sub\":\"u-b\"") && after.index_of("u-a") >= 0 && after.index_of("u-a") < after.index_of("u-b"), "put after the others: " + after)
+  rat_must(sess.core.db_account_sub == Some("u-a") && sess.accounts.length() == 2, "the one mounted stays mounted")
+  // the same account with tokens that last longer: taken, its session kept; with tokens that do not, left as it was
+  rat_send_bare(sess, "{\"id\":96,\"call\":\"dev.signIn\",\"params\":{\"user\":\"a\"}}")
+  h.reply(match h.take_fetch("http://127.0.0.1:8787/__dev/account?user=a") { Some(c) => c; None => panic("held") }, 200, "{\"sub\":\"u-a\",\"email\":\"alice@example.com\",\"access\":\"acc-a2\",\"refresh\":\"ref-a2\",\"accessExpires\":500}")
+  let renewed = rat_accounts(sess)
+  rat_must(renewed.contains("acc-a2") && renewed.contains("s-a"), "newer tokens, session kept: " + renewed)
+  rat_send_bare(sess, "{\"id\":97,\"call\":\"dev.signIn\",\"params\":{\"user\":\"a\"}}")
+  h.reply(match h.take_fetch("http://127.0.0.1:8787/__dev/account?user=a") { Some(c) => c; None => panic("held") }, 200, "{\"sub\":\"u-a\",\"email\":\"alice@example.com\",\"access\":\"acc-old\",\"refresh\":\"ref-old\",\"accessExpires\":1}")
+  rat_must(!rat_accounts(sess).contains("acc-old") && emitted("\"id\":97,\"ok\":null") == 1, "older tokens left out")
+  // the sign-ins moved on while it was asked: nothing taken
+  rat_send_bare(sess, "{\"id\":98,\"call\":\"dev.signIn\",\"params\":{\"user\":\"c\"}}")
+  sess.login_gen += 1L
+  h.reply(match h.take_fetch("http://127.0.0.1:8787/__dev/account?user=c") { Some(c) => c; None => panic("held") }, 200, "{\"sub\":\"u-c\",\"email\":\"c@example.com\",\"access\":\"acc-c\",\"refresh\":\"ref-c\",\"accessExpires\":100}")
+  rat_must(emitted("\"id\":98,\"error\":{\"code\":\"login_expired\"") == 1 && !rat_accounts(sess).contains("u-c"), "expired: " + emitted_text())
+  // what is no account: nothing done, answered null
+  rat_send_bare(sess, "{\"id\":99,\"call\":\"dev.signIn\",\"params\":{\"user\":\"d\"}}")
+  h.reply(match h.take_fetch("http://127.0.0.1:8787/__dev/account?user=d") { Some(c) => c; None => panic("held") }, 200, "{\"sub\":\"u-d\"}")
+  rat_must(emitted("\"id\":99,\"ok\":null") == 1 && !rat_accounts(sess).contains("u-d"), "skipped")
+}

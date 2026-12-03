@@ -45,6 +45,8 @@ pub struct AsksHost {
   pub kept : KeptHost
   pub now_ms : () -> Int64
   pub beta : Bool
+  /// Where a picture is fetched from in place of its own address (`host.pictureVia`, the web's relay); none: its own.
+  pub picture_via : Option[(String) -> String]
 }
 
 /// The newest release of a feed as read: when, the release (conformed, none where none was taken), its deltas, and when
@@ -73,6 +75,8 @@ struct AsksState {
   /// beta feed (`brand.testApp`).
   mut own_app : Bool
   releases : Map[String, ReleaseKept]
+  /// How many times a release was said to be out: a read begun before keeps nothing (`release_out`).
+  mut release_gen : Int
   pictures : Array[PictureEntry]
   mut picture_gen : Int
   mut picture_bytes : Int64
@@ -92,6 +96,7 @@ fn AsksState::new() -> AsksState {
     host: None,
     own_app: true,
     releases: Map::new(),
+    release_gen: 0,
     pictures: [],
     picture_gen: 0,
     picture_bytes: 0L,
@@ -199,6 +204,13 @@ fn ClientCore::call_ask(self : ClientCore, id : Int64, call_name : String, param
 /// still.fail cloud says a release is out: the newest of each feed is read again when next asked (`released`).
 fn ClientCore::asks_released(self : ClientCore) -> Unit {
   self.asks.releases.clear()
+  self.asks.release_gen += 1
+}
+
+/// Whether the product's own app (no `client` named): as the device last said it is, at start (`prefs.followApp`),
+/// until `client.device` says so again.
+pub fn ClientCore::asks_follow_app(self : ClientCore, own_app : Bool) -> Unit {
+  self.asks.own_app = own_app
 }
 
 // ── app.update ──
@@ -216,16 +228,24 @@ fn release_version_code(release : Option[base_codec::Json]) -> Option[Double] {
 /// The newest build of `platform`'s feed (its beta feed, `<platform>/beta`, where `beta`) when newer than `version`,
 /// with what it brings this app (`news`) and the delta from `version` where the feed offers one (`update`).
 pub fn ClientCore::app_update_k(self : ClientCore, platform : String, version : Double, now : Bool, beta : Bool, keys : Array[String], k : (Result[base_codec::Json, protocol::CoreError]) -> Unit) -> Unit {
-  self.newest_k(platform, version, now, beta, keys, fn(r : Result[Option[(base_codec::Json, Option[vault_core::Deltas])], protocol::CoreError]) -> Unit {
+  self.newest_k(platform, version, now, beta, keys, fn(r : Result[Option[(base_codec::Json, Option[vault_core::Deltas], Option[Int64])], protocol::CoreError]) -> Unit {
     match r {
       Err(e) => k(Err(e))
       Ok(None) => k(Ok(base_codec::Json::Null))
-      Ok(Some((release, deltas))) => {
+      Ok(Some((release, deltas, expires))) => {
         let to = match release_version_code(Some(release)) {
           Some(d) => d
           None => 0.0
         }
         self.changelog_brings_k(version, to, fn(news : Array[String]) -> Unit {
+          // (its signed words past their time while what it brings was read: none offered)
+          match expires {
+            Some(e) => if self.asks_now() > e {
+              k(Ok(base_codec::Json::Null))
+              return
+            }
+            None => ()
+          }
           let lines : Array[base_codec::Json] = []
           for l in news {
             lines.push(base_codec::json_str(l))
@@ -266,8 +286,33 @@ pub fn ClientCore::app_update_k(self : ClientCore, platform : String, version : 
   })
 }
 
+/// Where a feed's newest release is kept: by the feed and the keys taken beside the release keys (in order, each once).
+fn release_slot(feed : String, keys : Array[String]) -> String {
+  let sorted : Array[String] = []
+  for k in keys {
+    if !sorted.contains(k) {
+      sorted.push(k)
+      // (put in its place: each before it smaller)
+      let mut i = sorted.length() - 1
+      while i > 0 && sorted[i] < sorted[i - 1] {
+        let t = sorted[i - 1]
+        sorted[i - 1] = sorted[i]
+        sorted[i] = t
+        i -= 1
+      }
+    }
+  }
+  let sb = StringBuilder::new()
+  sb.write_string(feed)
+  for k in sorted {
+    sb.write_string("\n")
+    sb.write_string(k)
+  }
+  sb.to_string()
+}
+
 /// What was kept of a feed, when newer than `version` and not past its words' time (`#newest`'s `newer`).
-fn newer_of(kept : Option[ReleaseKept], version : Double, time : Int64) -> Option[(base_codec::Json, Option[vault_core::Deltas])] {
+fn newer_of(kept : Option[ReleaseKept], version : Double, time : Int64) -> Option[(base_codec::Json, Option[vault_core::Deltas], Option[Int64])] {
   match kept {
     None => None
     Some(r) => {
@@ -279,7 +324,7 @@ fn newer_of(kept : Option[ReleaseKept], version : Double, time : Int64) -> Optio
       }
       match r.release {
         Some(rel) => match release_version_code(Some(rel)) {
-          Some(code) => if code > version { Some((rel, r.deltas)) } else { None }
+          Some(code) => if code > version { Some((rel, r.deltas, r.expires)) } else { None }
           None => None
         }
         None => None
@@ -288,10 +333,13 @@ fn newer_of(kept : Option[ReleaseKept], version : Double, time : Int64) -> Optio
   }
 }
 
-fn ClientCore::newest_k(self : ClientCore, platform : String, version : Double, now : Bool, beta : Bool, keys : Array[String], k : (Result[Option[(base_codec::Json, Option[vault_core::Deltas])], protocol::CoreError]) -> Unit) -> Unit {
+fn ClientCore::newest_k(self : ClientCore, platform : String, version : Double, now : Bool, beta : Bool, keys : Array[String], k : (Result[Option[(base_codec::Json, Option[vault_core::Deltas], Option[Int64])], protocol::CoreError]) -> Unit) -> Unit {
   let feed = if beta { platform + "/beta" } else { platform }
+  // (kept by the keys taken beside the release keys too: a build taken by a key one asking adds is never another's)
+  let slot = release_slot(feed, keys)
   let time = self.asks_now()
-  let kept = self.asks.releases.get(feed)
+  let gen = self.asks.release_gen
+  let kept = self.asks.releases.get(slot)
   // (what was read is kept until still.fail cloud says a release is out, or its signed `expires` passes; the person's
   // own check always asks anew)
   match kept {
@@ -312,7 +360,7 @@ fn ClientCore::newest_k(self : ClientCore, platform : String, version : Double, 
       return
     }
   }
-  self.asks.releases.set(feed, match kept {
+  self.asks.releases.set(slot, match kept {
     Some(r) => ReleaseKept::{ at: time, release: r.release, deltas: r.deltas, expires: r.expires }
     None => ReleaseKept::{ at: time, release: None, deltas: None, expires: None }
   })
@@ -321,10 +369,12 @@ fn ClientCore::newest_k(self : ClientCore, platform : String, version : Double, 
   (host.fetch_k)("GET", url, [("cache-control", "no-cache")], None, fn(got : Result[AskReply, String]) -> Unit {
     let reply = match got {
       Err(said) => {
-        // (not read: asked again the next time it is asked for)
-        match kept {
-          Some(r) => self.asks.releases.set(feed, r)
-          None => self.asks.releases.remove(feed)
+        // (not read: asked again the next time it is asked for; nothing put back once a release was said out since)
+        if self.asks.release_gen == gen {
+          match kept {
+            Some(r) => self.asks.releases.set(slot, r)
+            None => self.asks.releases.remove(slot)
+          }
         }
         if now {
           let e = host_failure(lang, said)
@@ -353,11 +403,21 @@ fn ClientCore::newest_k(self : ClientCore, platform : String, version : Double, 
       k(Err(protocol::CoreError::{ code: "app_update", message: i18n::tr(lang, "core-misc.ask.update_retry") }))
       return
     }
-    match got_release.release {
-      Some(rel) => self.asks.releases.set(feed, ReleaseKept::{ at: time, release: Some(rel), deltas: got_release.deltas, expires: got_release.expires })
-      None => ()
+    let read = match got_release.release {
+      Some(rel) => Some(ReleaseKept::{ at: time, release: Some(rel), deltas: got_release.deltas, expires: got_release.expires })
+      None => kept
     }
-    k(Ok(newer_of(self.asks.releases.get(feed), version, time)))
+    // (a read begun before a release was said out answers what it read, and keeps nothing)
+    if self.asks.release_gen == gen {
+      match got_release.release {
+        Some(_) => match read {
+          Some(r) => self.asks.releases.set(slot, r)
+          None => ()
+        }
+        None => ()
+      }
+    }
+    k(Ok(newer_of(read, version, self.asks_now())))
   })
 }
 
@@ -628,7 +688,7 @@ fn ClientCore::picture_fetch(self : ClientCore, own : PictureEntry) -> Unit {
       match self.asks.host {
         None => settle(Err(picture_failed_err(lang, no_asks_host(lang).message)))
         Some(host) =>
-        (host.fetch_k)("GET", url, [], None, fn(got : Result[AskReply, String]) -> Unit {
+        (host.fetch_k)("GET", match host.picture_via { Some(via) => via(url); None => url }, [], None, fn(got : Result[AskReply, String]) -> Unit {
           match got {
             Err(said) => settle(Err(picture_failed_err(lang, host_failure(lang, said).message)))
             Ok(r) => if r.status != 200 {
@@ -729,28 +789,30 @@ fn ClientCore::take_changed_k(self : ClientCore, k : () -> Unit) -> Unit {
     todo.push(c)
   }
   self.asks.changed.clear()
-  let step : Array[(Int) -> Unit] = []
-  step.push(fn(i : Int) -> Unit {
-    if i >= todo.length() {
-      self.asks.taking = false
-      k()
-      if self.asks.taking_waiters.length() > 0 {
-        let next = self.asks.taking_waiters[0]
-        let rest : Array[() -> Unit] = []
-        for i in 1..<self.asks.taking_waiters.length() {
-          rest.push(self.asks.taking_waiters[i])
-        }
-        self.asks.taking_waiters.clear()
-        for w in rest {
-          self.asks.taking_waiters.push(w)
-        }
-        next()
+  self.take_changed_from(todo, 0, k)
+}
+
+/// The accounts' pictures changed taken one after another from `i` (a call of its own each, holding no loop of
+/// closures: what a picture's answer holds is let go of as it ends).
+fn ClientCore::take_changed_from(self : ClientCore, todo : Array[(String, String)], i : Int, k : () -> Unit) -> Unit {
+  if i >= todo.length() {
+    self.asks.taking = false
+    k()
+    if self.asks.taking_waiters.length() > 0 {
+      let next = self.asks.taking_waiters[0]
+      let rest : Array[() -> Unit] = []
+      for j in 1..<self.asks.taking_waiters.length() {
+        rest.push(self.asks.taking_waiters[j])
       }
-      return
+      self.asks.taking_waiters.clear()
+      for w in rest {
+        self.asks.taking_waiters.push(w)
+      }
+      next()
     }
-    self.picture_replaced_k(todo[i].0, todo[i].1, fn() -> Unit { step[0](i + 1) })
-  })
-  step[0](0)
+    return
+  }
+  self.picture_replaced_k(todo[i].0, todo[i].1, fn() -> Unit { self.take_changed_from(todo, i + 1, k) })
 }
 
 /// `now` is the picture `before` was: until `now` is had, `before` (when kept) is answered for it (`replaced`).
@@ -966,15 +1028,7 @@ fn ClientCore::keep_picture_k(self : ClientCore, url : String, kind : String, bo
         sum -= size
         gone.push(g)
       }
-      let step : Array[(Int) -> Unit] = []
-      step.push(fn(i : Int) -> Unit {
-        if i >= gone.length() {
-          self.write_pictures_index_k(kept, k)
-          return
-        }
-        (host.kept.delete_k)("picture-" + gone[i], fn(_ : Result[Unit, String]) -> Unit { step[0](i + 1) })
-      })
-      step[0](0)
+      self.pictures_gone_k(host, kept, gone, 0, k)
     })
   })
 }
@@ -1025,4 +1079,14 @@ pub fn ask_dev_cloud(origin : String) -> Bool {
 /// Bytes read as `TextDecoder` reads them (`vault_core::utf8_text`), for `core_runtime`.
 pub fn ask_text_of(b : Bytes) -> String {
   vault_core::utf8_text(b)
+}
+
+/// The pictures past the bounds let go of from `i`, one after another, then what is kept written down (a call of its
+/// own each, holding no loop of closures: the body just kept is let go of as it ends).
+fn ClientCore::pictures_gone_k(self : ClientCore, host : AsksHost, kept : present::PicturesKept, gone : Array[String], i : Int, k : () -> Unit) -> Unit {
+  if i >= gone.length() {
+    self.write_pictures_index_k(kept, k)
+    return
+  }
+  (host.kept.delete_k)("picture-" + gone[i], fn(_ : Result[Unit, String]) -> Unit { self.pictures_gone_k(host, kept, gone, i + 1, k) })
 }

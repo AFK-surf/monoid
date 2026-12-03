@@ -118,6 +118,8 @@ fn start_runtime(dir : String, origin : String, beta : Bool = false) -> Int {
   )
   core.utc_offset_min = pion_core_utc_offset_min(pion_core_wall_now_ms())
   seed_core_prefs(db, prefs_map, core)
+  // (the brand as the device last said what app it is, till it says so again: `prefs.followApp`)
+  core.asks_follow_app(device_client_said(db) == "")
   wire_core_storage(core, sh, prefs_map)
   wire_drive_kept(core, sh)
   wire_adb_kept(core, sh)
@@ -724,4 +726,19 @@ fn start_startup_dir_sync_retry(sess : RuntimeSession) -> Unit {
     startup_dir_sync_retry_step(sess, start_account_gen, 100, fk)
   })
   sess.startup_sync_fiber = Some(fib)
+}
+
+/// The app other than still.fail's own the device last said runs this core (`prefs.ts` `deviceSaid(data, "client")`),
+/// "" where none.
+fn device_client_said(db : sql::Sql) -> String {
+  match store::get_device_prefs(db) {
+    sql::SqlResult::Ok(pj) => match base_codec::json_get(pj, "device") {
+      Some(d) => match base_codec::json_get(d, "client") {
+        Some(base_codec::Json::Str(c)) => c
+        _ => ""
+      }
+      None => ""
+    }
+    _ => ""
+  }
 }

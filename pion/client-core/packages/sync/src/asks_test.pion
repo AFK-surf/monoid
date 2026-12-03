@@ -18,6 +18,8 @@ struct AkHost {
   mut answer : (String, Array[(String, String)]) -> Option[Result[AskReply, String]]
   mut storage_fails : Bool
   mut beta : Bool
+  mut via : Option[(String) -> String]
+  mut set_fails : Bool
 }
 
 fn AkHost::new() -> AkHost {
@@ -29,6 +31,8 @@ fn AkHost::new() -> AkHost {
     answer: fn(_u : String, _h : Array[(String, String)]) -> Option[Result[AskReply, String]] { Some(Err("offline")) },
     storage_fails: false,
     beta: false,
+    via: None,
+    set_fails: false,
   }
 }
 
@@ -50,6 +54,10 @@ fn AkHost::host(self : AkHost) -> AsksHost {
         }
       },
       set_k: fn(key : String, v : Bytes, k : (Result[Unit, String]) -> Unit) -> Unit {
+        if self.set_fails {
+          k(Err("disk full"))
+          return
+        }
         self.storage.set(key, v)
         k(Ok(()))
       },
@@ -62,6 +70,7 @@ fn AkHost::host(self : AkHost) -> AsksHost {
     },
     now_ms: fn() -> Int64 { self.now },
     beta: self.beta,
+    picture_via: self.via,
   }
 }
 
@@ -318,10 +327,9 @@ test "app.update: a Windows build offered only as its signed words say it, by a 
   // not a key it takes: refused, said so as the person asks
   let (c, m) = ak_err(core, 2, "app.update", ask(2, "win", true, false))
   ak_must(c == "app_update" && m == i18n::tr("zh", "core-misc.ask.update_unsigned"), c + " " + m)
-  // (what was taken before stays taken: a refusal read anew takes nothing in its place, as `#newest` keeps it)
-  ak_must(ak_s(ak_ok(core, 3, "app.update", ask(3, "win", false, false)), "versionCode") == "13000", "the build taken before")
-  let fresh = ak_core(h)
-  ak_must(ak_ok(fresh, 31, "app.update", ask(31, "win", false, false)) |> ak_is_null, "nothing offered of a key not taken")
+  // (what a key one asking added took is kept by those keys alone: never offered to one that does not take it)
+  ak_must(ak_ok(core, 3, "app.update", ask(3, "win", false, false)) |> ak_is_null, "nothing offered of a key not taken")
+  ak_must(ak_s(ak_ok(core, 31, "app.update", ask(31, "win", false, true)), "versionCode") == "13000", "kept for those keys")
   // Windows on ARM64 takes only its own machine's installer, signed whole as a Windows one
   let (c2, _) = ak_err(core, 4, "app.update", ask(4, "win-arm64", true, true))
   ak_must(c2 == "app_update", "x64's refused on ARM64")
@@ -652,4 +660,89 @@ fn ak_rep(c : String, n : Int) -> String {
     sb.write_string(c)
   }
   sb.to_string()
+}
+
+test "app.update: a read begun before a release was said out keeps nothing; words expiring while what it brings is read offer nothing" {
+  let h = AkHost::new()
+  let latest = AK_ORIGIN + "/releases/android/latest.json"
+  h.answer = fn(_u : String, _h : Array[(String, String)]) -> Option[Result[AskReply, String]] { None }
+  let core = ak_core(h)
+  let _ = ak_wire(core, "{\"id\":1,\"call\":\"app.update\",\"params\":" + ak_update(1100, false) + "}")
+  core.release_out()
+  h.reply(latest, ak_json(200, ak_feed(1200)))
+  match ak_said(core, 1) {
+    Some((f, _)) => ak_must(base_codec::json_stringify(f).contains("\"versionCode\":1200"), "what it read answered: " + base_codec::json_stringify(f))
+    None => ak_must(false, "answered")
+  }
+  let _ = ak_wire(core, "{\"id\":2,\"call\":\"app.update\",\"params\":" + ak_update(1100, false) + "}")
+  ak_must(h.count(latest) == 2, "nothing kept of the read from before: read again")
+  h.reply(latest, ak_json(200, ak_feed(1200)))
+  let _ = core.drain_pending_wire_events()
+  // a macOS build whose words expire while the changelog is read for what it brings
+  let seed = ak_seed(4)
+  let keys = "[\"" + ak_pub_b64(seed) + "\"]"
+  let sha = ak_rep("a", 64)
+  let words = "{\"kind\":\"stillfail-desktop-mac\",\"version\":\"0.1.13000\",\"build\":13000,\"file\":\"x-mac.zip\",\"sha256\":\"" + sha + "\",\"size\":10,\"expires\":" + (h.now / 1000L + 5L).to_string() + "}"
+  let feed = "{\"versionCode\":13000,\"versionName\":\"0.1.13000\",\"file\":\"desktop/x-mac.zip\",\"sha256\":\"" + sha + "\",\"size\":10,\"signed\":" + ak_signed(seed, words) + "}"
+  let changelog = AK_ORIGIN + "/v1/changelog"
+  h.answer = fn(u : String, _h : Array[(String, String)]) -> Option[Result[AskReply, String]] {
+    if u == changelog { None } else { Some(ak_json(200, feed)) }
+  }
+  let _ = ak_ok(core, 30, "client.device", "{\"app\":\"desktop\",\"build\":\"0.1.12000\",\"userAgent\":\"Mac OS X\"}")
+  let _ = ak_wire(core, "{\"id\":3,\"call\":\"app.update\",\"params\":{\"platform\":\"mac\",\"versionCode\":12000,\"keys\":" + keys + "}}")
+  h.now += 10000L
+  h.reply(changelog, ak_json(200, "{\"entries\":[]}"))
+  match ak_said(core, 3) {
+    Some((f, _)) => ak_must(base_codec::json_stringify(f).contains("\"ok\":null"), "expired as it was to be given: " + base_codec::json_stringify(f))
+    None => ak_must(false, "answered")
+  }
+}
+
+test "picture: fetched where the host says (`pictureVia`), kept under its own address" {
+  let h = AkHost::new()
+  h.via = Some(fn(u : String) -> String { "https://relay.test/?u=" + u })
+  h.answer = fn(u : String, _h : Array[(String, String)]) -> Option[Result[AskReply, String]] {
+    if u == "https://relay.test/?u=https://p.test/v.png" { Some(ak_png(h, u, [5])) } else { Some(ak_json(404, "{}")) }
+  }
+  let core = ak_core(h)
+  ak_must(ak_picture(core, 1, "https://p.test/v.png", false) == Ok(("image/png", ak_bytes([5]))), "through the relay")
+  ak_must(h.storage.get("picture-" + crypto::sha256_hex("https://p.test/v.png".to_bytes())).is_some(), "kept under its own address")
+}
+
+test "app.update: an app of its own as the device last said, at start, takes its platform's feed on the test channel" {
+  let h = AkHost::new()
+  h.beta = true
+  h.answer = fn(_u : String, _h : Array[(String, String)]) -> Option[Result[AskReply, String]] { Some(ak_json(200, ak_feed(1200))) }
+  let core = ak_core(h)
+  core.asks_follow_app(false)
+  let _ = ak_ok(core, 1, "app.update", ak_update(1100, false))
+  ak_must(h.count(AK_ORIGIN + "/releases/android/latest.json") == 1 && h.count(AK_ORIGIN + "/releases/android/beta/latest.json") == 0, "its platform's feed")
+}
+
+test "changelog: a write that failed is written with the next; a first read that failed is read again before anything is written" {
+  let h = AkHost::new()
+  h.answer = fn(_u : String, _h : Array[(String, String)]) -> Option[Result[AskReply, String]] { Some(ak_json(200, AK_FEED)) }
+  h.set_fails = true
+  let core = ak_core(h)
+  core.changelog_start()
+  let _ = ak_ok(core, 1, "client.device", "{\"app\":\"web\",\"build\":\"0.1.1300\"}")
+  ak_must(h.storage.get(CHANGELOG_KEY).is_none(), "not written while the disk refuses")
+  h.set_fails = false
+  let _ = ak_ok(core, 2, "changelog.seen", "{}")
+  let kept = match h.storage.get(CHANGELOG_KEY) { Some(b) => vault_core::utf8_text(b); None => "" }
+  ak_must(kept.contains("\"seen\":1300") && kept.contains("\"entries\""), "written with the next, the same seen: " + kept)
+  // a first read that failed: nothing written over what is there until it is read
+  let locked = AkHost::new()
+  locked.storage.set(CHANGELOG_KEY, "{\"seen\":7,\"other\":1}".to_bytes())
+  locked.storage_fails = true
+  locked.answer = fn(_u : String, _h : Array[(String, String)]) -> Option[Result[AskReply, String]] { Some(ak_json(500, "{}")) }
+  let other = ak_core(locked)
+  other.changelog_start()
+  let _ = ak_ok(other, 3, "client.device", "{\"app\":\"web\",\"build\":\"0.1.1300\"}")
+  ak_must(vault_core::utf8_text(locked.storage.get(CHANGELOG_KEY).unwrap_or(Bytes::new(0))) == "{\"seen\":7,\"other\":1}", "not written over")
+  locked.storage_fails = false
+  let _ = ak_ok(other, 4, "client.device", "{\"app\":\"web\",\"build\":\"0.1.1300\"}")
+  let after = vault_core::utf8_text(locked.storage.get(CHANGELOG_KEY).unwrap_or(Bytes::new(0)))
+  // (what this run said stays over what was kept, as `#applyLoadedTable` merges; the rest of the disk's kept)
+  ak_must(after.contains("\"other\":1") && after.contains("\"seen\":1300") && after.contains("\"device\""), "read again, then written over what it kept: " + after)
 }

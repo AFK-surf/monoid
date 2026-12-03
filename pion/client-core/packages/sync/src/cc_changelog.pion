@@ -19,8 +19,11 @@ struct ChangelogState {
   /// The record as read and changed since (its fields: `device`, `seen`, `feed`, `etag`).
   mut record : Array[(String, base_codec::Json)]
   mut loaded : Bool
-  /// Its read failed: nothing is written over it.
+  /// Its read failed: nothing is written over it until a read again holds (`Device`'s `#unloaded` and `reload`).
   mut unreadable : Bool
+  mut rereading : Bool
+  /// What this run said is not on the disk yet (a write that failed is tried again with the next).
+  mut dirty : Bool
   mut loading : Bool
   load_waiters : Array[() -> Unit]
   /// The last read of the feed failed (`#failed`).
@@ -39,6 +42,8 @@ fn ChangelogState::new() -> ChangelogState {
     record: [],
     loaded: false,
     unreadable: false,
+    rereading: false,
+    dirty: false,
     loading: false,
     load_waiters: [],
     failed: false,
@@ -69,6 +74,10 @@ fn ClientCore::changelog_put(self : ClientCore, key : String, value : Option[bas
     _ => false
   }
   if same {
+    // (written again where a write before failed)
+    if self.changelog.dirty {
+      self.changelog_write()
+    }
     return
   }
   let out : Array[(String, base_codec::Json)] = []
@@ -93,12 +102,17 @@ fn ClientCore::changelog_put(self : ClientCore, key : String, value : Option[bas
     None => ()
   }
   self.changelog.record = out
+  self.changelog.dirty = true
   self.changelog_write()
 }
 
 /// The record written whole, one write at a time, the latest after it; never over one that could not be read.
 fn ClientCore::changelog_write(self : ClientCore) -> Unit {
-  if self.changelog.unreadable || !self.changelog.loaded {
+  if !self.changelog.loaded || !self.changelog.dirty {
+    return
+  }
+  if self.changelog.unreadable {
+    self.changelog_reread()
     return
   }
   let host = match self.asks.host {
@@ -110,9 +124,14 @@ fn ClientCore::changelog_write(self : ClientCore) -> Unit {
     return
   }
   self.changelog.writing = true
+  self.changelog.dirty = false
   let bytes = base_codec::json_stringify(base_codec::Json::Obj(self.changelog.record)).to_bytes()
-  (host.kept.set_k)(CHANGELOG_KEY, bytes, fn(_ : Result[Unit, String]) -> Unit {
+  (host.kept.set_k)(CHANGELOG_KEY, bytes, fn(w : Result[Unit, String]) -> Unit {
     self.changelog.writing = false
+    match w {
+      Err(_) => self.changelog.dirty = true
+      Ok(_) => ()
+    }
     if self.changelog.write_again {
       self.changelog.write_again = false
       self.changelog_write()
@@ -152,28 +171,59 @@ fn ClientCore::changelog_load_k(self : ClientCore, k : () -> Unit) -> Unit {
       match r {
         Err(_) => self.changelog.unreadable = true
         Ok(None) => ()
-        Ok(Some(b)) =>
-        match base_codec::json_parse(vault_core::utf8_text(b)) {
-          base_codec::JsonParseResult::Ok(base_codec::Json::Obj(fields)) => {
-            // (what this run said meanwhile stays over what was kept)
-            let out : Array[(String, base_codec::Json)] = []
-            for f in fields {
-              match self.changelog_field(f.0) {
-                Some(_) => ()
-                None => out.push(f)
-              }
-            }
-            for f in self.changelog.record {
-              out.push(f)
-            }
-            self.changelog.record = out
-          }
-          _ => ()
-        }
+        Ok(Some(b)) => self.changelog_merge_disk(b)
       }
       done()
     })
   }
+}
+
+/// What was kept, put under what this run said meanwhile (`#applyLoadedTable`): a record that is not an object is none.
+fn ClientCore::changelog_merge_disk(self : ClientCore, b : Bytes) -> Unit {
+  match base_codec::json_parse(vault_core::utf8_text(b)) {
+    base_codec::JsonParseResult::Ok(base_codec::Json::Obj(fields)) => {
+      let out : Array[(String, base_codec::Json)] = []
+      for f in fields {
+        match self.changelog_field(f.0) {
+          Some(_) => ()
+          None => out.push(f)
+        }
+      }
+      for f in self.changelog.record {
+        out.push(f)
+      }
+      self.changelog.record = out
+    }
+    _ => ()
+  }
+}
+
+/// A record whose first read failed read again before anything is written (`Device` `reload`): taken, what waits is
+/// written; failing again, nothing is, and the next write tries again.
+fn ClientCore::changelog_reread(self : ClientCore) -> Unit {
+  if self.changelog.rereading {
+    return
+  }
+  let host = match self.asks.host {
+    Some(h) => h
+    None => return
+  }
+  self.changelog.rereading = true
+  (host.kept.get_k)(CHANGELOG_KEY, fn(r : Result[Option[Bytes], String]) -> Unit {
+    self.changelog.rereading = false
+    match r {
+      Err(_) => ()
+      Ok(got) => {
+        match got {
+          Some(b) => self.changelog_merge_disk(b)
+          None => ()
+        }
+        self.changelog.unreadable = false
+        self.changelog.touched = true
+        self.changelog_write()
+      }
+    }
+  })
 }
 
 /// The core started: what is kept read, then the feed (`inner.scheduler.enqueue("cloud", "changelog", …)`).
