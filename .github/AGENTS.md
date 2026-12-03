@@ -118,7 +118,7 @@
   `win32-arm64`) are built natively on `windows-11-arm` by `prebuild.yml`, whose shell tests run there in `windows-natives`.
   Windows on ARM64's station parts (`launcher`, `mesh`, `runner`, `rescue`, `screen`, `shell-station`, `pion-reader`,
   `station-pion`) are cross-built on Linux in `natives-build` as x64's are (`aarch64-pc-windows-gnullvm`, zig's
-  `aarch64-windows-gnu`), and a branch that changes the station runs them on `windows-11-arm` in `station-win-arm64`. A
+  `aarch64-windows-gnu`), and a branch that changes the station runs them on `windows-11-arm` in `station-win-arm64` (its tests in `station-win-arm64-tests` and `station-win-arm64-installer`: a PowerShell takes 20-30 s to start there). A
   new target's first shell-station and mesh, cold, take longer than a branch job's 5 minutes, and a branch's warmed
   Cargo cache is evicted within minutes: its archives were built once elsewhere and put in `native-artifacts` by key, as
   main's `--publish` puts them, so natives-build plans only what changes after. Its build
