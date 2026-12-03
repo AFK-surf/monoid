@@ -436,12 +436,55 @@ fn record_slack_write_outcome(w : World, job : ConnectApiJob, pjson : base_codec
   wdb.close()
 }
 
+fn persist_group_outbound_in_tx(
+  t : sql_db::Db,
+  tid : Int64,
+  session : String,
+  identity : String,
+  state : String,
+  card_raw : Option[String],
+  edit_ts_opt : Option[String],
+  posted_ts : String,
+  text : String,
+  now : Int64,
+) -> Result[Int64, sql_db::SqlError] {
+  match edit_ts_opt {
+    Some(ets) if ets != "" => append_group_edit_in_tx(t, tid, ets, "agent", session, text, now)
+    _ => {
+      if posted_ts != "" {
+        match t.first("SELECT n FROM entries WHERE thread=?1 AND ts=?2 LIMIT 1", [sql_db::int64_to_json(tid), base_codec::json_str(posted_ts)])? {
+          Some(r) => return row_id(r, "n")
+          None => ()
+        }
+      }
+      let msg = station_store::NewMessage::{
+        thread: tid,
+        ts: optional(posted_ts),
+        author_kind: "agent",
+        author: session,
+        agent_identity: if identity != "" { Some(identity) } else { None },
+        text: Some(text),
+        attachments: None,
+        quotes: None,
+        declared: optional(state),
+        client: None,
+        card: card_raw,
+        options: None,
+        proposal: None,
+        at: now,
+      }
+      let (inserted_n, _) = station_store::insert_message_in_tx(t, msg)?
+      Ok(inserted_n)
+    }
+  }
+}
+
 fn run_connect_post_job(w : World, job : ConnectPostJob) -> Unit {
   let body = if host_runtime::cancelled(job.stop) {
     text_result("station stopping", true)
   } else {
     let post_res : Result[String, String] = if job.is_group {
-      group_post_message(w, job.group_bridge, job.data, job.session, job.connect_id, job.want_ws, job.channel, job.reply_ts_opt.unwrap_or(""), job.text, job.card_raw, job.files.to_array(), edit_ts=job.edit_ts_opt)
+      group_post_message(w, job.group_bridge, job.data, job.session, job.identity, job.state, job.connect_id, job.want_ws, job.channel, job.reply_ts_opt.unwrap_or(""), job.text, job.card_raw, job.files.to_array(), edit_ts=job.edit_ts_opt)
     } else if job.is_comma {
       let card_opt = match job.card_raw {
         Some(cr) => match base_codec::json_parse(cr) { Ok(v) => Some(v); Err(_) => None }
@@ -492,30 +535,27 @@ fn run_connect_post_job(w : World, job : ConnectPostJob) -> Unit {
                 )?
               }
               let mut n = 0L
-              match job.edit_ts_opt {
-                Some(ets) if ets != "" && job.is_group => {
-                  n = append_group_edit_in_tx(t, tid, ets, "agent", job.session, job.text, now)?
+              if job.is_group {
+                n = persist_group_outbound_in_tx(t, tid, job.session, job.identity, job.state, job.card_raw, job.edit_ts_opt, posted_ts, job.text, now)?
+              } else {
+                let msg = station_store::NewMessage::{
+                  thread: tid,
+                  ts: optional(posted_ts),
+                  author_kind: "agent",
+                  author: job.session,
+                  agent_identity: Some(job.identity),
+                  text: Some(job.text),
+                  attachments: None,
+                  quotes: None,
+                  declared: optional(job.state),
+                  client: None,
+                  card: job.card_raw,
+                  options: None,
+                  proposal: None,
+                  at: now,
                 }
-                _ => {
-                  let msg = station_store::NewMessage::{
-                    thread: tid,
-                    ts: optional(posted_ts),
-                    author_kind: "agent",
-                    author: job.session,
-                    agent_identity: Some(job.identity),
-                    text: Some(job.text),
-                    attachments: None,
-                    quotes: None,
-                    declared: optional(job.state),
-                    client: None,
-                    card: job.card_raw,
-                    options: None,
-                    proposal: None,
-                    at: now,
-                  }
-                  let (inserted_n, _) = station_store::insert_message_in_tx(t, msg)?
-                  n = inserted_n
-                }
+                let (inserted_n, _) = station_store::insert_message_in_tx(t, msg)?
+                n = inserted_n
               }
               if job.kind != "" && job.turn_id != "" {
                 let ts_final = if posted_ts != "" { posted_ts } else { station_store::format_message_ts(now, n) }

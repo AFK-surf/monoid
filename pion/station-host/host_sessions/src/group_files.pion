@@ -86,6 +86,8 @@ fn group_post_message(
   bridge : host_connects::GroupBridge,
   data : String,
   session : String,
+  identity : String,
+  state : String,
   connect_id : String,
   want_ws : String,
   space : String,
@@ -97,12 +99,13 @@ fn group_post_message(
 ) -> Result[String, String] {
   let topic = host_connects::group_topic_of_thread(space, thread_ts)
   let timeout_ms = host_connects::group_post_timeout_ms(w)
+  let meta = host_connects::GroupPostMeta::{ session: session, identity: identity, state: state }
   match edit_ts {
     Some(ets) if ets != "" => {
       let deadline_ms = clock_monotonic_us() / 1000L + timeout_ms
       let cancelled = AtomicInt::new(0)
       let reply : Channel[Result[Unit, String]] = Channel::new(1)
-      if !bridge.send_outbound(connect_id, host_connects::GroupOutboundCmd::Edit(want_ws, space, topic, ets, text, deadline_ms, cancelled, reply)) {
+      if !bridge.send_outbound(connect_id, host_connects::GroupOutboundCmd::Edit(want_ws, space, topic, ets, text, meta, deadline_ms, cancelled, reply)) {
         return Err("group connect " + connect_id + " is not connected")
       }
       match reply.recv_timeout(timeout_ms) {
@@ -140,7 +143,7 @@ fn group_post_message(
   let deadline_ms = clock_monotonic_us() / 1000L + timeout_ms
   let cancelled = AtomicInt::new(0)
   let reply : Channel[Result[String, String]] = Channel::new(1)
-  if !bridge.send_outbound(connect_id, host_connects::GroupOutboundCmd::Post(want_ws, space, topic, text, card_raw, out_files.to_imm(), deadline_ms, cancelled, reply)) {
+  if !bridge.send_outbound(connect_id, host_connects::GroupOutboundCmd::Post(want_ws, space, topic, text, card_raw, out_files.to_imm(), meta, deadline_ms, cancelled, reply)) {
     return Err("group connect " + connect_id + " is not connected")
   }
   match reply.recv_timeout(timeout_ms) {

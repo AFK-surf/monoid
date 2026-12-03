@@ -94,16 +94,17 @@ pub struct GroupOutFile {
   pub name : String
 }
 
+pub struct GroupPostMeta {
+  pub session : String
+  pub identity : String
+  pub state : String
+}
+
 pub enum GroupOutboundCmd {
-  // (workspace, space, topic, text, card_raw, files, deadline_ms, cancelled, reply -> aseq string)
-  Post(String, String, String, String, Option[String], ImmArray[GroupOutFile], Int64, AtomicInt, Channel[Result[String, String]])
-  // (workspace, space, topic, target_ts_or_id, text, deadline_ms, cancelled, reply)
-  Edit(String, String, String, String, String, Int64, AtomicInt, Channel[Result[Unit, String]])
-  // (workspace, space, topic, ts)
+  Post(String, String, String, String, Option[String], ImmArray[GroupOutFile], GroupPostMeta, Int64, AtomicInt, Channel[Result[String, String]])
+  Edit(String, String, String, String, String, GroupPostMeta, Int64, AtomicInt, Channel[Result[Unit, String]])
   CardEnded(String, String, String, String)
-  // (workspace, space, topic, status_text, message_ts_opt)
   Live(String, String, String, String, Option[String])
-  // (workspace, space, sha256, root_dir, upload_name, reply -> local_path)
   DownloadFile(String, String, String, String, String, Channel[Result[String, String]])
   Disconnect(String)
 }
@@ -120,13 +121,11 @@ fn group_op_expired(deadline_ms : Int64, cancelled : AtomicInt) -> Bool {
 }
 
 pub enum GroupRpcKind {
-  // (ws, server, key, space, topic, ts, author, text, addressed, files_json, quoted_ts, quoted_text, quoted_files_json, bind_runtime, bind_profile)
   InboundMessage(String, String, String, String, String, String, String, String, Bool, String, String, String, String, String, String)
   InboundEdited(String, String, String, String, String, String, String)
   InboundStop(String, String, String, String, String, String)
   PersistJoined(String, String, String, String, String)
-  // (ws, server, key, space, topic, ts, text, is_edit)
-  LatePost(String, String, String, String, String, String, String, Bool)
+  LatePost(String, String, String, String, String, String, String, Option[String], GroupPostMeta, Bool)
 }
 
 pub struct GroupInboundRpc {

@@ -765,6 +765,31 @@ setTimeout(main, 120);
       .get(preSession.tid, agendaRef.sha256) as { c: number };
     dfCountDb.close();
     assert.equal(dfCountRow.c, 1, `re-quoting same parent must keep 1 deferred_files row, got ${dfCountRow.c}`);
+    // P2 (R7): two separate explicit messages attaching the SAME file both keep deferred_files rows and resolve [1, 1].
+    const sharedBuf = Buffer.from("shared-attachment-payload");
+    const sharedRef1 = server.upload(spacePre, ada, "shared.txt", "text/plain", sharedBuf);
+    server.say(spacePre, ada, "Explicit attach one", { files: [sharedRef1.sha256] });
+    const sharedRef = server.upload(spacePre, ada, "shared.txt", "text/plain", sharedBuf);
+    server.say(spacePre, ada, "Explicit attach two", { files: [sharedRef.sha256] });
+    await waitFor("both explicit messages registered in deferred_files", () => {
+      const db = new DatabaseSync(join(data, "stillfail.db"), { readOnly: true });
+      const r = db
+        .prepare("SELECT COUNT(*) AS c FROM deferred_files WHERE thread=? AND file_id=?")
+        .get(preSession.tid, sharedRef.sha256) as { c: number };
+      db.close();
+      return r.c === 2;
+    });
+    const sharedFetchRes = await mcpCall(host.mcpPort, preSession.token, "chat_history", {
+      to: `${spacePre}/${spacePre}`,
+      fetch: [sharedRef.sha256],
+    });
+    assert.equal(sharedFetchRes.result?.isError, undefined, `shared file fetch ok: ${JSON.stringify(sharedFetchRes)}`);
+    const sharedMergedDb = new DatabaseSync(join(data, "stillfail.db"), { readOnly: true });
+    const sharedEditRows = sharedMergedDb
+      .prepare("SELECT target, attachments FROM entries WHERE thread=? AND kind='edit' AND attachments LIKE '%shared.txt%'")
+      .all(preSession.tid) as Array<{ target: number; attachments: string }>;
+    sharedMergedDb.close();
+    assert.equal(new Set(sharedEditRows.map((r) => r.target)).size, 2, "both explicit messages resolved shared.txt [1, 1]");
 
     // 4. Disable via PUT & Delete via DELETE /admin-api/connects/:id.
     const disableRes = await fetch(`http://127.0.0.1:${host.mcpPort}/admin-api/connects/grp`, {
@@ -805,6 +830,7 @@ setTimeout(main, 120);
     let r5ActiveConn: Json = null;
     let r5DelayUploadsMs = 0;
     let r5DelayDecisionRefuseMs = 0;
+    let r5DelayEventAcceptMs = 0;
     const r5PostedEvents: string[] = [];
     let r5AcceptOpen = true;
     (async () => {
@@ -858,6 +884,9 @@ setTimeout(main, 120);
                 });
                 await asked.stream.finish().catch(() => {});
                 return;
+              }
+              if (r5DelayEventAcceptMs > 0) {
+                await new Promise((r) => setTimeout(r, r5DelayEventAcceptMs));
               }
               r5PostedEvents.push(rawEv);
               await send(asked.stream, {
@@ -978,6 +1007,45 @@ setTimeout(main, 120);
       await new Promise((r) => setTimeout(r, 1200));
       const fallbackPosts = r5PostedEvents.filter((ev) => ev.includes("Proceed with rollout?") && ev.includes('"msg.post"'));
       assert.equal(fallbackPosts.length, 0, `timed-out decision.ask must NOT emit fallback msg.post (got ${fallbackPosts.length})`);
+
+      // (d) P1-1 (R7): multi-part long post where part 0 is accepted late after caller timeout -> part 1 aborts, part 0 persists locally with full author & agent_identity!
+      r5DelayDecisionRefuseMs = 0;
+      r5DelayEventAcceptMs = 1600;
+      const beforeChunkCount = r5PostedEvents.length;
+      const longText = "A".repeat(10_500);
+      const longTimeoutRes = await mcpCall(r5Host.mcpPort, r5Token, "chat_post", {
+        to: "sp_r5/sp_r5",
+        text: longText,
+      });
+      assert.equal(longTimeoutRes.result?.isError, true, "delayed multi-part post must time out for caller");
+      await waitFor("late-accepted part 0 persisted in SQLite with author=s_r5", () => {
+        const db = new DatabaseSync(join(r5Data, "stillfail.db"), { readOnly: true });
+        const row = db
+          .prepare("SELECT author, agent_identity, length(text) AS len FROM entries WHERE thread=? AND author='s_r5' AND length(text)=10000 LIMIT 1")
+          .get(tRow.id) as { author: string; agent_identity: string | null; len: number } | undefined;
+        db.close();
+        return row && row.agent_identity ? row : null;
+      }, 6000);
+      assert.equal(r5PostedEvents.length - beforeChunkCount, 1, "part 1 must NOT be sent after timeout");
+
+      // (e) P1-2 (R7): late-accepted decision.ask preserves author, agent_identity, and card JSON in SQLite!
+      const lateCardRes = await mcpCall(r5Host.mcpPort, r5Token, "chat_post", {
+        to: "sp_r5/sp_r5",
+        text: "Late accepted card?",
+        card: { type: "options", assignee: "ada@example.com", options: [{ label: "Ship" }, { label: "Hold" }] },
+      });
+      assert.equal(lateCardRes.result?.isError, true, "delayed decision.ask accept must time out for caller");
+      const lateCardRow = await waitFor("late-accepted decision.ask persisted with card + author + agent_identity", () => {
+        const db = new DatabaseSync(join(r5Data, "stillfail.db"), { readOnly: true });
+        const row = db
+          .prepare("SELECT author, agent_identity, card FROM entries WHERE thread=? AND text='Late accepted card?' LIMIT 1")
+          .get(tRow.id) as { author: string; agent_identity: string | null; card: string | null } | undefined;
+        db.close();
+        return row ?? null;
+      }, 6000);
+      assert.equal(lateCardRow.author, "s_r5", "late decision.ask preserves session author");
+      assert.ok(lateCardRow.agent_identity, "late decision.ask preserves agent_identity");
+      assert.ok(lateCardRow.card && lateCardRow.card.includes("Ship"), `late decision.ask preserves card JSON, got ${lateCardRow.card}`);
     } finally {
       r5AcceptOpen = false;
       await stopHost(r5Host.child);

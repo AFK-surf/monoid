@@ -58,11 +58,6 @@ fn insert_group_deferred_files_in_tx(
   for f in xs {
     let fid = field(f, "id").trim()
     if fid == "" { continue }
-    let already_df = t.first(
-      "SELECT 1 FROM deferred_files WHERE thread=?1 AND file_id=?2 LIMIT 1",
-      [sql_db::int64_to_json(tid), base_codec::json_str(fid)],
-    )?
-    if already_df.is_some() { continue }
     let fname = {
       let s = field(f, "name").trim()
       if s != "" { s } else { fid }
@@ -404,14 +399,24 @@ fn handle_group_inbound_message(
           final_text = if final_text != "" { block + "\n\n" + final_text } else { block }
         }
         if quoted_files_json != "" {
-          if final_files_json == "" {
-            final_files_json = quoted_files_json
-          } else {
-            let combined : Array[base_codec::Json] = []
-            match base_codec::json_parse(quoted_files_json) { Ok(Arr(xs)) => { for x in xs { combined.push(x) } }; _ => () }
-            match base_codec::json_parse(final_files_json) { Ok(Arr(xs)) => { for x in xs { combined.push(x) } }; _ => () }
-            if combined.length() > 0 { final_files_json = base_codec::json_stringify(base_codec::json_arr(combined)) }
+          // P2 (R7): deduplicate ONLY parent-quoted attachments by (thread, file_id);
+          // explicit attachments on new messages are always recorded per entry (store.ts:3745).
+          let combined : Array[base_codec::Json] = []
+          match base_codec::json_parse(quoted_files_json) {
+            Ok(Arr(xs)) => {
+              for x in xs {
+                let qfid = field(x, "id").trim()
+                if qfid == "" { continue }
+                let dup = t.first("SELECT 1 FROM deferred_files WHERE thread=?1 AND file_id=?2 LIMIT 1", [sql_db::int64_to_json(tid), base_codec::json_str(qfid)])?
+                if dup.is_none() { combined.push(x) }
+              }
+            }
+            _ => ()
           }
+          if final_files_json != "" {
+            match base_codec::json_parse(final_files_json) { Ok(Arr(xs)) => { for x in xs { combined.push(x) } }; _ => () }
+          }
+          final_files_json = if combined.length() > 0 { base_codec::json_stringify(base_codec::json_arr(combined)) } else { "" }
         }
       }
     }
@@ -564,7 +569,7 @@ fn handle_group_rpc(
         Err(e) => Err(e)
       }
     }
-    LatePost(cws, server, key_hex, space, topic, ts, text, is_edit) => {
+    LatePost(cws, server, key_hex, space, topic, ts, text, card_raw, meta, is_edit) => {
       match verify_group_connect_scope(w, data, rpc.connect_id, cws, server, key_hex) {
         Err(e) => Err(e)
         Ok((target_ws, _, _)) => {
@@ -575,20 +580,9 @@ fn handle_group_rpc(
           let rec = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
             let (existing_opt, _) = find_workspace_thread_in_tx(t, "group:" + rpc.connect_id, channel, thread_ts, tws, home_ws, rpc.connect_id)?
             match existing_opt {
-              Some((tid, home_sess)) => {
-                if is_edit {
-                  let _ = append_group_edit_in_tx(t, tid, ts, "agent", home_sess, text, now)?
-                } else {
-                  let has = t.first("SELECT 1 FROM entries WHERE thread=?1 AND ts=?2 LIMIT 1", [sql_db::int64_to_json(tid), base_codec::json_str(ts)])?
-                  if has.is_none() {
-                    let msg = station_store::NewMessage::{
-                      thread: tid, ts: optional(ts), author_kind: "agent", author: home_sess, agent_identity: None,
-                      text: Some(text), attachments: None, quotes: None, declared: None, client: None,
-                      card: None, options: None, proposal: None, at: now,
-                    }
-                    let _ = station_store::insert_message_in_tx(t, msg)?
-                  }
-                }
+              Some((tid, _)) => {
+                let edit_opt = if is_edit { Some(ts) } else { None }
+                let _ = persist_group_outbound_in_tx(t, tid, meta.session, meta.identity, meta.state, card_raw, edit_opt, ts, text, now)?
               }
               None => ()
             }
