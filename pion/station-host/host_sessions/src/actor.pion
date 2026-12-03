@@ -92,9 +92,9 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         }
       }
     })
+    let term_ev : Channel[(String, String)] = Channel::new(64)
     match connects {
       Some(c) => {
-        let term_ev : Channel[(String, String)] = Channel::new(64)
         c.subscribe_terminal_events(term_ev)
         spawn(s, fn() -> Unit {
           while true {
@@ -491,6 +491,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
     group_shell.req_tx.close()
     group_router.close_all()
     overview_dirty.close()
+    term_ev.close()
     connects_reload.close()
     counter.wake.close()
     counter.done.close()
