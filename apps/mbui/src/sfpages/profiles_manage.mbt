@@ -126,7 +126,7 @@ fn pm_status_of(ev : Json?) -> (String, String) {
     return (lbl, "ok")
   }
   let grp = text(ev, "group")
-  if grp != "" && grp != "key" {
+  if grp != "" && !(grp is ("key" | "local")) {
     if quota is (None | Some(Null)) {
       return (@sf.t("web-main.quota.unchecked"), "ok")
     } else if text(quota, "detail") != "" {
