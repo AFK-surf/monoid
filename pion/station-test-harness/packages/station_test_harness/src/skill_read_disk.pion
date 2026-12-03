@@ -1,0 +1,181 @@
+import "base_codec"
+import "host_shim"
+import "nodepath"
+import "station_sys"
+import "station_whole"
+
+fn skill_disk_file(path : String, text : String) -> Result[Unit, String] {
+  if station_sys::write_file_atomic(path, text.to_bytes(), mode=420) { Ok(()) } else { Err("write " + path) }
+}
+
+/// `skill_read` on a real disk: through `skill_read_nofollow` with `os_skill_fs` (what the local tool and the
+/// `skill.read` peer RPC both call; its listings are `station_sys::read_dir_under_nofollow`'s, made on one descriptor)
+/// and through the local `/mcp` tool itself. A linked skill directory, a linked skills directory or a linked file tells
+/// no file name; a file the workspace's skill lacks is read from the station's own.
+pub fn run_skill_read_suite() -> Result[Unit, String] {
+  let sep = "/"
+  if station_sys::os_name() == "win32" {
+    return Ok(())
+  }
+  let root = nodepath::join(sep, [tmp_root(), "sf-harness-skill-" + host_shim::pid().to_string() + "-" + host_shim::wall_ms().to_string()])
+  if !station_sys::mkdir_exclusive(root) {
+    return Err("mkdir_exclusive " + root)
+  }
+  let r = skill_read_on(root)
+  remove_tree(root, 0)
+  r
+}
+
+fn skill_read_on(root : String) -> Result[Unit, String] {
+  let home = root + "/agent"
+  let assets = root + "/assets"
+  let _ = station_sys::mkdir_p(home + "/skills/stillfail-chats")
+  let _ = station_sys::mkdir_p(assets + "/skills/stillfail-chats")
+  let _ = station_sys::mkdir_p(root + "/secret")
+  skill_disk_file(home + "/skills/stillfail-chats/SKILL.md", "workspace index")?
+  skill_disk_file(assets + "/skills/stillfail-chats.md", "own index")?
+  skill_disk_file(assets + "/skills/stillfail-chats/cards.md", "own cards")?
+  skill_disk_file(root + "/secret/SKILL.md", "not yours")?
+  skill_disk_file(root + "/secret/hidden-name.md", "not yours")?
+  if !station_sys::symlink(root + "/secret", home + "/skills/evil", is_dir=true) {
+    return Err("symlink")
+  }
+  // A linked file in a real skill directory is listed as a link, so never told as one of its files.
+  if !station_sys::symlink(root + "/secret/hidden-name.md", home + "/skills/stillfail-chats/linked.md") {
+    return Err("symlink file")
+  }
+  let fs = station_whole::os_skill_fs()
+  let files = ["x.md", "SKILL.md", "hidden-name.md"]
+  for i in 0..<files.length() {
+    match station_whole::skill_read_nofollow(fs, home, "", assets, "evil", files[i]) {
+      Ok(t) => return Err("a linked skill directory was read: " + t)
+      Err(e) => if e != "No skill \"evil\" in this workspace on this station" {
+        return Err("linked skill directory, " + files[i] + ": " + e)
+      }
+    }
+  }
+  match station_whole::skill_read_nofollow(fs, home, "", assets, "stillfail-chats", "CARDS") {
+    Ok(t) => if t != "Skill \"stillfail-chats\", file \"cards.md\"\nAvailable files: \"SKILL.md\", \"cards.md\"\n\nown cards" {
+      return Err("own reference file: " + t)
+    }
+    Err(e) => return Err("own reference file: " + e)
+  }
+  match station_whole::skill_read_nofollow(fs, home, "", assets, "stillfail-chats", "SKILL.md") {
+    Ok(t) => if !t.ends_with("\n\nworkspace index") { return Err("the workspace's SKILL.md: " + t) }
+    Err(e) => return Err("the workspace's SKILL.md: " + e)
+  }
+  match station_whole::skill_read_nofollow(fs, home, "", assets, "stillfail-chats", "missing.md") {
+    Ok(_) => return Err("a missing file was read")
+    Err(e) => if e != "No file \"missing.md\" in skill \"stillfail-chats\". Available files: \"SKILL.md\", \"cards.md\"" {
+      return Err("missing file: " + e)
+    }
+  }
+  // An owner-only file is not read as a shared one, wherever its listing said otherwise; the general read still reads it.
+  let mine_only = home + "/skills/stillfail-chats/notes.md"
+  if !station_sys::write_file_atomic(mine_only, "owner only".to_bytes(), mode=384) {
+    return Err("write " + mine_only)
+  }
+  match station_sys::read_public_under_nofollow(home, "skills/stillfail-chats/notes.md", 0L, 64L) {
+    Some(_) => return Err("read_public_under_nofollow read an owner-only file")
+    None => ()
+  }
+  match station_sys::read_under_nofollow(home, "skills/stillfail-chats/notes.md", 0L, 64L) {
+    Some((b, _)) => if b.to_string() != "owner only" { return Err("read_under_nofollow: " + b.to_string()) }
+    None => return Err("read_under_nofollow refused an owner-only file")
+  }
+  match station_whole::skill_read_nofollow(fs, home, "", assets, "stillfail-chats", "notes.md") {
+    Ok(t) => return Err("skill_read read an owner-only file: " + t)
+    Err(e) => if e.contains("owner only") { return Err("told its text: " + e) }
+  }
+  // A linked skills directory: its skills' names stay untold too.
+  let _ = station_sys::mkdir_p(root + "/elsewhere/skills/mine")
+  skill_disk_file(root + "/elsewhere/skills/mine/SKILL.md", "x")?
+  skill_disk_file(root + "/elsewhere/skills/mine/hidden-name.md", "x")?
+  let _ = station_sys::mkdir_p(root + "/linked")
+  if !station_sys::symlink(root + "/elsewhere/skills", root + "/linked/skills", is_dir=true) {
+    return Err("symlink skills")
+  }
+  match station_whole::skill_read_nofollow(fs, root + "/linked", "", "", "mine", "x.md") {
+    Ok(t) => return Err("a skill under a linked skills directory was read: " + t)
+    Err(e) => if e.contains("hidden-name") { return Err("linked skills directory told a name: " + e) }
+  }
+  skill_read_through_mcp(root)
+}
+
+/// The local `/mcp` tool on the same disk: the agent's own workspace (`<data>/agent`), the release's skills beside it.
+fn skill_read_through_mcp(root : String) -> Result[Unit, String] {
+  let ws_store = station_whole::WholeStore::new_pre_handover_with_sep(root, "/")
+  match ws_store.open_primary_after_predecessor_gone(true, fn(_d : String) -> Result[Unit, String] { Ok(()) }) {
+    Err(e) => return Err("open_primary: " + e)
+    Ok(_) => ()
+  }
+  let res = skill_read_mcp_calls(root, ws_store)
+  ws_store.close()
+  res
+}
+
+fn skill_read_mcp_calls(root : String, ws_store : station_whole::WholeStore) -> Result[Unit, String] {
+  let st = ws_store.require_open()?
+  match st.db.run(
+    "INSERT INTO sessions (key, connect, scope, title, created_by, runtime, profile, workspace, token, created_at, last_active_at, ws) VALUES ('chat:c-skill', 'chat', 'chat', 'Skill', 'u1', 'claude', 'p1', '/tmp/w', 'tok-skill-read-123456', 1000, 1000, 'w1')",
+    [],
+  ) {
+    Ok(_) => ()
+    Err(e) => return Err("insert session: " + e.message)
+  }
+  let agents = station_whole::WholeAgents::new(station_whole::WholeAgentsConfig::{
+    data_dir: root,
+    assets_dir: root + "/assets",
+    runner_bin: "/usr/bin/true",
+    mcp_port: 0,
+    home_ws: "w1",
+  })
+  let call = fn(name : String, file : String) -> Result[(Bool, String), String] {
+    let body = base_codec::json_stringify(
+      base_codec::json_obj([
+        ("jsonrpc", base_codec::json_str("2.0")),
+        ("id", base_codec::json_int(1)),
+        ("method", base_codec::json_str("tools/call")),
+        (
+          "params",
+          base_codec::json_obj([
+            ("name", base_codec::json_str("skill_read")),
+            ("arguments", base_codec::json_obj([("name", base_codec::json_str(name)), ("file", base_codec::json_str(file))])),
+          ]),
+        ),
+      ]),
+    )
+    match agents.handle_mcp_http_or_defer(ws_store, "POST", "/mcp", Some("127.0.0.1:0"), None, Some("Bearer tok-skill-read-123456"), body, host_shim::wall_ms(), []) {
+      station_whole::McpHttpOrDefer::Immediate(r) => match base_codec::json_parse(r.body) {
+        base_codec::JsonParseResult::Ok(j) => match base_codec::json_get(j, "result") {
+          Some(res) => {
+            let err = match base_codec::json_get(res, "isError") {
+              Some(base_codec::Json::Bool(b)) => b
+              _ => false
+            }
+            let text = match base_codec::json_get(res, "content") {
+              Some(base_codec::Json::Arr(items)) if items.length() > 0 => match base_codec::json_get(items[0], "text") {
+                Some(base_codec::Json::Str(t)) => t
+                _ => ""
+              }
+              _ => ""
+            }
+            Ok((err, text))
+          }
+          None => Err("no result: " + r.body)
+        }
+        _ => Err("not JSON: " + r.body)
+      }
+      _ => Err("skill_read was deferred")
+    }
+  }
+  match call("evil", "x.md")? {
+    (true, e) => if e.contains("hidden-name") || !e.contains("No skill \"evil\"") { return Err("/mcp linked skill directory: " + e) }
+    (false, t) => return Err("/mcp read a linked skill directory: " + t)
+  }
+  match call("stillfail-chats", "CARDS")? {
+    (false, t) => if !t.ends_with("\n\nown cards") { return Err("/mcp own reference file: " + t) }
+    (true, e) => return Err("/mcp own reference file: " + e)
+  }
+  Ok(())
+}
