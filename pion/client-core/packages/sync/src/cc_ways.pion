@@ -249,7 +249,7 @@ fn ClientCore::evaluate_workspace_ways_topic(self : ClientCore, id : Int64, topi
     by,
     self.lang,
   )
-  Some(protocol::CoreEvent::Value(id, views::workspace_ways_json(rows, n_off, label, self.agy_file_input(ws)), None))
+  Some(protocol::CoreEvent::Value(id, views::workspace_ways_json(rows, n_off, label, self.gi_shown(ws), self.agy_file_input(ws)), None))
 }
 
 /// `run`: `workspace.setRelays` / `workspace.setWay` made on the first station of the workspace reached that keeps its

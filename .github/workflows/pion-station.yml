@@ -120,7 +120,6 @@ on:
       - "station/test/handover-undeclared-end.test.ts"
       - "station/test/hub-codex-bad-request.test.ts"
       - "station/test/hub-e2e.test.ts"
-      - "station/test/hub-max-concurrent-turns.test.ts"
       - "station/test/jobs.test.ts"
       - "station/test/jobs-logs.test.ts"
       - "station/test/jobs-main-thread.test.ts"
@@ -1909,7 +1908,6 @@ jobs:
             STILLFAIL_PION_READER="$BIN_PION" STILLFAIL_REQUIRE_PION_SESSIONS=1 \
             node --import ./station/test/setup-env.mjs --test --test-reporter=tap \
             station/test/hub-e2e.test.ts \
-            station/test/hub-max-concurrent-turns.test.ts \
             station/test/hub-codex-bad-request.test.ts \
             station/test/open-stuck.test.ts \
             station/test/fb39-warm-auth-concurrency.test.ts \

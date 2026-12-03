@@ -3,6 +3,11 @@
 
 pub fn catalog_entries_3(key : String) -> Option[LangEntries] {
   match key {
+    "web-pages.security.olderClient" => Some(LangEntries::{ zh: CatalogEntry::Plain("旧版客户端"), zh_tw: CatalogEntry::Plain("舊版用戶端"), en: CatalogEntry::Plain("Older client"), ja: CatalogEntry::Plain("旧バージョンのクライアント"), ko: CatalogEntry::Plain("구버전 클라이언트") })
+    "web-pages.security.olderHow" => Some(LangEntries::{ zh: CatalogEntry::Plain("旧版客户端 · 按其使用过的地址识别"), zh_tw: CatalogEntry::Plain("舊版用戶端 · 依其使用過的位址識別"), en: CatalogEntry::Plain("Older client · identified by the address it used"), ja: CatalogEntry::Plain("旧バージョンのクライアント・使用されたアドレスで識別"), ko: CatalogEntry::Plain("구버전 클라이언트 · 사용한 주소로 식별됨") })
+    "web-pages.security.signs" => Some(LangEntries::{ zh: CatalogEntry::Plain("受信任"), zh_tw: CatalogEntry::Plain("受信任"), en: CatalogEntry::Plain("trusted"), ja: CatalogEntry::Plain("信頼済み"), ko: CatalogEntry::Plain("신뢰할 수 있음") })
+    "web-pages.security.thisDevice" => Some(LangEntries::{ zh: CatalogEntry::Plain("此设备"), zh_tw: CatalogEntry::Plain("此裝置"), en: CatalogEntry::Plain("This device"), ja: CatalogEntry::Plain("このデバイス"), ko: CatalogEntry::Plain("이 기기") })
+    "web-pages.security.tooOld" => Some(LangEntries::{ zh: CatalogEntry::Plain("版本过旧，不受保护 · 更新后可在此保护"), zh_tw: CatalogEntry::Plain("版本過舊，不受保護 · 更新後可在此保護"), en: CatalogEntry::Plain("Too old, not protected · protect it here after updating"), ja: CatalogEntry::Plain("バージョンが古いため未保護・アップデート後にここで保護できます"), ko: CatalogEntry::Plain("버전이 오래되어 보호되지 않음 · 업데이트 후 여기서 보호할 수 있습니다") })
     "web-pages.security.viewer" => Some(LangEntries::{ zh: CatalogEntry::Plain("只读"), zh_tw: CatalogEntry::Plain("唯讀"), en: CatalogEntry::Plain("Viewer"), ja: CatalogEntry::Plain("閲覧のみ"), ko: CatalogEntry::Plain("읽기 전용") })
     "web-pages.security.web" => Some(LangEntries::{ zh: CatalogEntry::Plain("网页版"), zh_tw: CatalogEntry::Plain("網頁版"), en: CatalogEntry::Plain("web"), ja: CatalogEntry::Plain("Web"), ko: CatalogEntry::Plain("웹") })
     "web-pages.security.webDevice" => Some(LangEntries::{ zh: CatalogEntry::Plain("网页版"), zh_tw: CatalogEntry::Plain("網頁版"), en: CatalogEntry::Plain("Web"), ja: CatalogEntry::Plain("Web"), ko: CatalogEntry::Plain("웹") })

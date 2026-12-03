@@ -846,9 +846,7 @@ pub fn ActorsGen::mirror(self : ActorsGen, a : Actor) -> Unit {
       ]),
     )
   }
-  let start_failed = a.failed_handed != "" &&
-  !a.paused_cap &&
-  !array_contains_str(self.gen.resources.turn_wait_queue, a.key)
+  let start_failed = a.failed_handed != "" && !a.paused_cap
   let state = base_codec::json_obj([
     ("queued", sessions_core::jint(a.queued)),
     ("seen", sessions_core::jint(a.seen)),
@@ -1173,7 +1171,6 @@ pub fn ActorsGen::close(self : ActorsGen, a : Actor) -> Unit {
   a.paused_cap = false
   a.cap_wait_notified = false
   a.force_session_cap = false
-  self.remove_turn_wait(a.key)
   self.remove_cap_wait(a.key)
   let timer_names = a.timers.keys()
   for i in 0..<timer_names.length() {
@@ -1182,7 +1179,7 @@ pub fn ActorsGen::close(self : ActorsGen, a : Actor) -> Unit {
   a.timers.clear()
   self.mirror(a)
   if had_slot {
-    self.drain_turn_queue(true)
+    self.drain_cap_queue()
   }
 }
 
@@ -1328,51 +1325,10 @@ pub fn ActorsGen::routed(
   }
 }
 
-// ── Concurrency slots & turn/cap wait queues (`actors.mbt:619-783`) ──
+// ── Turn slots & the cap wait queue (`actors.mbt:619-783`) ──
 
 pub fn holds_turn_slot(a : Actor) -> Bool {
   a.phase != "closed" && (is_some(a.turn) || a.starting_turn)
-}
-
-pub fn ActorsGen::active_turn_slots(self : ActorsGen) -> Int {
-  let mut n = 0
-  let keys = self.actors.keys()
-  for i in 0..<keys.length() {
-    match self.actors.get(keys[i]) {
-      Some(a) => {
-        if holds_turn_slot(a) {
-          n = n + 1
-        }
-      }
-      None => ()
-    }
-  }
-  n
-}
-
-pub fn ActorsGen::turn_slots_full(self : ActorsGen, a : Actor) -> Bool {
-  if self.gen.counters.max_concurrent_turns <= 0 || holds_turn_slot(a) {
-    return false
-  }
-  self.active_turn_slots() >= self.gen.counters.max_concurrent_turns
-}
-
-pub fn ActorsGen::enqueue_turn_wait(self : ActorsGen, a : Actor) -> Unit {
-  if a.phase == "closed" || self.gen.counters.sealed {
-    return
-  }
-  if !array_contains_str(self.gen.resources.turn_wait_queue, a.key) {
-    self.gen.resources.turn_wait_queue.push(a.key)
-  }
-}
-
-pub fn ActorsGen::remove_turn_wait(self : ActorsGen, key : String) -> Unit {
-  match array_index_of_str(self.gen.resources.turn_wait_queue, key) {
-    Some(i) => {
-      let _ = array_remove_at_str(self.gen.resources.turn_wait_queue, i)
-    }
-    None => ()
-  }
 }
 
 pub fn ActorsGen::enqueue_cap_wait(self : ActorsGen, a : Actor) -> Unit {
@@ -1485,80 +1441,46 @@ pub fn ActorsGen::drain_cap_queue(self : ActorsGen) -> Unit {
   })
 }
 
-pub fn ActorsGen::set_max_concurrent_turns(self : ActorsGen, next : Int) -> Unit {
-  if self.gen.counters.sealed {
+/// Wakes a session with a turn of its own to have (its `queued_retry`, taken up again), as work of its own.
+/// On live-generation `Exit::Interrupted` without acquiring `actor.turn`, releases `starting_turn`.
+pub fn ActorsGen::wake_queued(self : ActorsGen, actor : Actor) -> Unit {
+  if self.gen.counters.sealed || actor.phase == "closed" || holds_turn_slot(actor) {
     return
   }
-  let prev = self.gen.counters.max_concurrent_turns
-  self.gen.counters.max_concurrent_turns = if next > 0 { next } else { 0 }
-  if self.gen.counters.max_concurrent_turns == 0 ||
-  (prev > 0 && self.gen.counters.max_concurrent_turns > prev) {
-    self.drain_turn_queue(true)
-  }
-}
-
-/// Wake up to the available slot budget of queued sessions in strict FIFO order (`actors.mbt:750-783`).
-/// On live-generation `Exit::Interrupted` without acquiring `actor.turn`, releases `starting_turn`
-/// and continues draining queued actors before propagating `Exit::Interrupted`.
-pub fn ActorsGen::drain_turn_queue(self : ActorsGen, drain_cap : Bool = true) -> Unit {
-  if self.gen.counters.sealed {
-    return
-  }
-  let q = self.gen.resources.turn_wait_queue
-  let mut budget = if self.gen.counters.max_concurrent_turns <= 0 {
-    q.length()
-  } else {
-    self.gen.counters.max_concurrent_turns - self.active_turn_slots()
-  }
-  while budget > 0 && q.length() > 0 {
-    let key = array_remove_at_str(q, 0)
-    match self.actors.get(key) {
-      Some(actor) => {
-        if actor.phase == "closed" || holds_turn_slot(actor) {
-          continue
-        }
-        actor.starting_turn = true
-        budget = budget - 1
-        self.spawn_work(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
-          (self.handlers.wake_queued_k)(self, actor, fn(ex : effect::Exit[Unit]) -> Unit {
-            if self.gen.counters.sealed {
-              actor.starting_turn = false
-              k(effect::Exit::Interrupted)
-              return
-            }
-            match ex {
-              effect::Exit::Succeeded(_) => k(effect::Exit::Succeeded(()))
-              effect::Exit::Failed(e) => {
-                actor.starting_turn = false
-                self.log(actor, "error", "queued session wake failed", [
-                  ("error", sessions_core::jstr(sessions_core::error_message(e))),
-                ])
-                match actor.turn {
-                  None => self.drain_turn_queue(true)
-                  Some(_) => ()
-                }
-                k(effect::Exit::Succeeded(()))
-              }
-              effect::Exit::Interrupted => {
-                match actor.turn {
-                  None => {
-                    actor.starting_turn = false
-                    self.drain_turn_queue(true)
-                  }
-                  Some(_) => ()
-                }
-                k(effect::Exit::Interrupted)
-              }
-            }
-          })
-        })
+  actor.starting_turn = true
+  self.spawn_work(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+    (self.handlers.wake_queued_k)(self, actor, fn(ex : effect::Exit[Unit]) -> Unit {
+      if self.gen.counters.sealed {
+        actor.starting_turn = false
+        k(effect::Exit::Interrupted)
+        return
       }
-      None => ()
-    }
-  }
-  if drain_cap {
-    self.drain_cap_queue()
-  }
+      match ex {
+        effect::Exit::Succeeded(_) => k(effect::Exit::Succeeded(()))
+        effect::Exit::Failed(e) => {
+          actor.starting_turn = false
+          self.log(actor, "error", "queued session wake failed", [
+            ("error", sessions_core::jstr(sessions_core::error_message(e))),
+          ])
+          match actor.turn {
+            None => self.drain_cap_queue()
+            Some(_) => ()
+          }
+          k(effect::Exit::Succeeded(()))
+        }
+        effect::Exit::Interrupted => {
+          match actor.turn {
+            None => {
+              actor.starting_turn = false
+              self.drain_cap_queue()
+            }
+            Some(_) => ()
+          }
+          k(effect::Exit::Interrupted)
+        }
+      }
+    })
+  })
 }
 
 fn build_returned_error(id : Double, e : effect::EffectError) -> Array[(String, base_codec::Json)] {
@@ -1761,16 +1683,6 @@ pub fn Actors::heard_json(self : Actors, said : base_codec::Json, dispatch : ses
       return
     }
     None => ()
-  }
-  match sessions_core::jget(said, "maxConcurrentTurns") {
-    Some(base_codec::Json::Num(n, _)) => {
-      let pos_inf = 1.0 / 0.0
-      let neg_inf = -1.0 / 0.0
-      let next = if n != n || n == pos_inf || n == neg_inf || n <= 0.0 { 0 } else { n.to_int() }
-      ctx.set_max_concurrent_turns(next)
-      return
-    }
-    _ => ()
   }
   match sessions_core::jget(said, "drainCapQueue") {
     Some(base_codec::Json::Bool(true)) => {

@@ -233,7 +233,7 @@ pub fn ActorsGen::stop_k(
     base_codec::Json::Arr(items) => items
     _ => []
   }
-  let was_queued = array_contains_str(self.gen.resources.turn_wait_queue, a.key) || a.paused_cap
+  let was_queued = a.paused_cap
   let stop_recovery = a.recoveries > 0 || a.recovery_deferred
   a.recovery_deferred = false
   a.queued_retry = None
@@ -247,7 +247,6 @@ pub fn ActorsGen::stop_k(
   a.cap_wait_notified = false
   a.force_session_cap = false
   self.mirror(a)
-  self.remove_turn_wait(a.key)
   self.remove_cap_wait(a.key)
   a.delivery_interruptions = a.delivery_interruptions + 1
   let was_starting_turn = a.starting_turn
@@ -749,7 +748,9 @@ pub fn ActorsGen::recover_k(
         if reserved {
           a.starting_turn = false
           if !self.gen.counters.sealed && !is_some(a.turn) {
-            self.drain_turn_queue(!a.paused_cap)
+            if !a.paused_cap {
+              self.drain_cap_queue()
+            }
           }
         }
         tk(ex)
@@ -787,12 +788,6 @@ pub fn ActorsGen::recover_k(
                         finish(effect::Exit::Succeeded(()))
                       }
                       effect::Exit::Succeeded(false) => {
-                        if self.turn_slots_full(a) {
-                          a.recovery_deferred = true
-                          self.enqueue_turn_wait(a)
-                          finish(effect::Exit::Succeeded(()))
-                          return
-                        }
                         if !a.starting_turn {
                           a.starting_turn = true
                           reserved = true
@@ -1013,8 +1008,8 @@ pub fn ActorsGen::release_k(
         return
       }
       if is_some(a.queued_retry) {
-        self.enqueue_turn_wait(a)
-        self.drain_turn_queue(true)
+        self.wake_queued(a)
+        self.drain_cap_queue()
         tk(effect::Exit::Succeeded(()))
         return
       }
@@ -1846,10 +1841,9 @@ pub fn ActorsGen::suspend_k(
             self.clear_silent_wait(a)
             a.starting_turn = false
             a.queued_retry = None
-            self.remove_turn_wait(a.key)
             let finish = fn(ex : effect::Exit[Unit]) -> Unit {
               if had_slot && !self.gen.counters.sealed && !is_some(a.turn) && !a.starting_turn {
-                self.drain_turn_queue(true)
+                self.drain_cap_queue()
               }
               a.delivery_interruptions = a.delivery_interruptions - 1
               tk(ex)
@@ -3171,12 +3165,6 @@ pub fn ActorsGen::called_k(
                           tk(effect::Exit::Succeeded(()))
                         }
                         effect::Exit::Succeeded(false) => {
-                          if self.turn_slots_full(a) {
-                            a.refill_at = self.gen.counters.now
-                            self.enqueue_turn_wait(a)
-                            tk(effect::Exit::Succeeded(()))
-                            return
-                          }
                           let reserved = !a.starting_turn
                           if reserved {
                             a.starting_turn = true
@@ -3185,7 +3173,9 @@ pub fn ActorsGen::called_k(
                             if reserved {
                               a.starting_turn = false
                               if !self.gen.counters.sealed && !is_some(a.turn) {
-                                self.drain_turn_queue(!a.paused_cap)
+                                if !a.paused_cap {
+                                  self.drain_cap_queue()
+                                }
                               }
                             }
                             tk(ex)

@@ -2322,15 +2322,14 @@ test "r3 coverage: FB-39 passive turn does not auto-retry on auth failure" {
   assert_run(!is_some(a.turn), "passive turn must remain ended")
 }
 
-test "r3 coverage: FB-39 max_concurrent_turns queues auth_retry into queued_retry and cap_wait_queue wakes queued_retry" {
+test "r3 coverage: FB-39 auth_retry starts at once beside another running turn and cap_wait_queue wakes queued_retry" {
   let mem = sessions_core::MemHostTransport::new()
   let host = sessions_core::SessionHost::for_test(mem)
   let gen = sessions_core::HubGen::new(host, 0)
-  gen.counters.max_concurrent_turns = 1
   let actors = Actors::new_with_store_provider(host, gen, "/", ActorRunHandlers::real(), no_store_db)
   let s = NodeScript::new(mem, actors)
 
-  // s0 occupies the single concurrent turn slot
+  // s0 runs a turn: the station sets no limit on turns running at once
   let s0 = actors.actor("s0", "claude")
   s0.turn = Some(Turn::{
     id: "turn-s0",
@@ -2349,7 +2348,7 @@ test "r3 coverage: FB-39 max_concurrent_turns queues auth_retry into queued_retr
     open_tools: [],
   })
 
-  // s1 fails with auth while slot is full -> queues into turn_wait_queue with queued_retry
+  // s1 fails with auth while s0 runs -> its auth_retry turn starts at once
   let s1 = actors.actor("s1", "claude")
   s1.agent = Some(Agent::{ generation: 1, handle: 2 })
   s1.profile = sessions_core::jstr("prof-a")
@@ -2407,18 +2406,11 @@ test "r3 coverage: FB-39 max_concurrent_turns queues auth_retry into queued_retr
     s.disp,
   )
   s.drive(responder)
-  assert_run(is_some(s1.queued_retry), "s1 must stash queued_retry when max_concurrent_turns is full")
-  assert_run(actors.current.gen.resources.turn_wait_queue.length() == 1, "s1 must be in turn_wait_queue")
-
-  // Free s0's slot and drain turn_wait_queue -> s1 wakes and starts its auth_retry turn
-  s0.turn = None
-  actors.current.drain_turn_queue(true)
-  s.drive(responder)
-  assert_run(!is_some(s1.queued_retry), "drain_turn_queue must consume s1.queued_retry")
-  assert_run(actors.current.gen.resources.turn_wait_queue.length() == 0, "turn_wait_queue must be empty")
+  assert_run(!is_some(s1.queued_retry), "s1 must not stash a queued_retry")
+  assert_run(is_some(s0.turn), "s0 keeps running")
   match s1.turn {
-    Some(t) => assert_run(t.auth_retried, "s1 must wake and start an auth_retry turn")
-    None => panic("s1 turn must start from queued_retry after slot is released")
+    Some(t) => assert_run(t.auth_retried, "s1 must start an auth_retry turn at once")
+    None => panic("s1 turn must start its auth_retry at once")
   }
 
   // Free s1's slot and test cap_wait_queue waking a queued_retry actor (s2)

@@ -642,4 +642,213 @@ grep -q 'relaunched-1400' "$T16/relaunched.txt"
 grep -q '"currentBuild":1400' "$T16/state/state.json"
 echo "E2E 4o PASS: post-swap Trial WAL failure rolled back to 1400 and relaunched previous build"
 
+echo "=== [4q] E2E: stage-slot + launch-slot --wait-pid (happy commit + GC, crash rollback, quarantine rejection) ==="
+T18="$work/e2e-stage-slot"
+mkdir -p "$T18/root/releases/1499" "$T18/root/releases/1500" "$T18/root/releases/1501" "$T18/state"
+cat > "$T18/root/releases/1500/app" <<EOF
+#!/bin/sh
+echo "ran-1500" >> "$T18/ran.log"
+EOF
+cat > "$T18/root/releases/1501/app" <<EOF
+#!/bin/sh
+echo "ran-1501" >> "$T18/ran.log"
+"$BIN" commit-health --state-dir "$T18/state" --build 1501
+sleep 1
+EOF
+chmod +x "$T18/root/releases/1500/app" "$T18/root/releases/1501/app"
+
+# Fresh install 1500 -> Idle + LKG
+"$BIN" stage-slot --root "$T18/root" --state-dir "$T18/state" --build 1500 --exe app
+grep -q '"currentBuild":1500' "$T18/state/state.json"
+grep -q '"build":1500' "$T18/state/lkg.json"
+[ -f "$T18/root/releases/1500/.updater-slot-verified" ]
+
+# Stage 1501 over 1500, wait for old pid to exit, commit health, GC older 1499 while keeping previous 1500
+"$BIN" stage-slot --root "$T18/root" --state-dir "$T18/state" --build 1501 --exe app
+grep -q '"phase":"staged"' "$T18/state/state.json"
+OLD_APP_PID=$(sh -c 'sleep 0.2 >/dev/null 2>&1 & echo $!')
+"$BIN" launch-slot --root "$T18/root" --state-dir "$T18/state" --exe app --wait-pid "$OLD_APP_PID" --health-timeout-ms 4000
+grep -q '"phase":"committed"' "$T18/state/state.json"
+grep -q '"currentBuild":1501' "$T18/state/state.json"
+grep -q '"build":1501' "$T18/state/lkg.json"
+[ -d "$T18/root/releases/1500" ]
+[ ! -d "$T18/root/releases/1499" ]
+
+# Stage crashing 1502 over 1501 -> launch-slot rolls back to 1501, quarantines 1502, and subsequent stage-slot rejects 1502
+mkdir -p "$T18/root/releases/1502"
+cat > "$T18/root/releases/1502/app" <<EOF
+#!/bin/sh
+echo "crash-1502" >> "$T18/ran.log"
+exit 1
+EOF
+chmod +x "$T18/root/releases/1502/app"
+"$BIN" stage-slot --root "$T18/root" --state-dir "$T18/state" --build 1502 --exe app
+"$BIN" launch-slot --root "$T18/root" --state-dir "$T18/state" --exe app --health-timeout-ms 2000
+grep -q '"currentBuild":1501' "$T18/state/state.json"
+grep -q '"badBuilds":\[1502\]' "$T18/state/state.json"
+if "$BIN" stage-slot --root "$T18/root" --state-dir "$T18/state" --build 1502 --exe app 2>/dev/null; then
+  echo "FAIL: stage-slot must reject quarantined build 1502" >&2
+  exit 1
+fi
+echo "E2E 4q PASS: stage-slot + launch-slot --wait-pid happy commit, GC, rollback, and quarantine verified"
+
+if [ "$(uname -s)" = "Linux" ] && [ -f "$ROOT/apps/mbui/linux/install.sh" ]; then
+  echo "=== [4r] Linux E2E: apps/mbui/linux/install.sh rollbackable legacy migration -> immutable slots -> rollback + quarantine + reinstall ==="
+  T19="$work/e2e-linux-install"
+  XDG_TEST="$T19/xdg"
+  mkdir -p "$XDG_TEST/fail.still.mbui/app" "$T19/pkg200" "$T19/pkg201" "$T19/pkg202"
+  # Simulate working legacy flat install 199
+  printf '#!/bin/sh\necho ran-199 >> "%s/ran.log"\n' "$T19" > "$XDG_TEST/fail.still.mbui/app/stillfail"
+  chmod +x "$XDG_TEST/fail.still.mbui/app/stillfail"
+  printf '0.1.199\n' > "$XDG_TEST/fail.still.mbui/app/VERSION"
+
+  make_linux_pkg() {
+    dir="$1"; ver="$2"; body="$3"
+    cp "$ROOT/apps/mbui/linux/install.sh" "$dir/install.sh"
+    cp "$BIN" "$dir/stillfail-updater"
+    chmod +x "$dir/install.sh" "$dir/stillfail-updater"
+    printf '%s\n' "$body" > "$dir/stillfail"
+    chmod +x "$dir/stillfail"
+    printf 'stub-so\n' > "$dir/libstub.so"
+    printf 'stub-hbc\n' > "$dir/core.hbc"
+    printf 'stub-png\n' > "$dir/icon.png"
+    printf '0.1.%s\n' "$ver" > "$dir/VERSION"
+  }
+  # 200 crashes on first migration -> must roll back to preserved legacy slot 199 and quarantine 200!
+  make_linux_pkg "$T19/pkg200" 200 "$(printf '#!/bin/sh\necho crash-200 >> "%s/ran.log"\nexit 1' "$T19")"
+  make_linux_pkg "$T19/pkg201" 201 "$(printf '#!/bin/sh\necho ran-201 >> "%s/ran.log"\n"%s/fail.still.mbui/stillfail-updater" commit-health --state-dir "%s/fail.still.mbui/updater" --build 201\nsleep 1' "$T19" "$XDG_TEST" "$XDG_TEST")"
+  make_linux_pkg "$T19/pkg202" 202 "$(printf '#!/bin/sh\necho crash-202 >> "%s/ran.log"\nexit 1' "$T19")"
+
+  # 1. Crashing first-time migration from legacy flat 199 -> 200 MUST preserve 199, roll back to 199, and quarantine 200
+  XDG_DATA_HOME="$XDG_TEST" sh "$T19/pkg200/install.sh" >/dev/null
+  [ -x "$XDG_TEST/fail.still.mbui/releases/199/stillfail" ]
+  [ -f "$XDG_TEST/fail.still.mbui/releases/199/.updater-slot-verified" ]
+  [ -f "$XDG_TEST/fail.still.mbui/releases/200/.updater-slot-verified" ]
+  [ -f "$XDG_TEST/fail.still.mbui/app/.updater-wrapper" ]
+  grep -q 'launch-slot' "$XDG_TEST/applications/fail.still.mbui.desktop"
+  grep -q '"phase":"staged"' "$XDG_TEST/fail.still.mbui/updater/state.json"
+  grep -q '"currentBuild":199' "$XDG_TEST/fail.still.mbui/updater/state.json"
+  grep -q '"build":199' "$XDG_TEST/fail.still.mbui/updater/lkg.json"
+  "$XDG_TEST/fail.still.mbui/stillfail-updater" launch-slot --root "$XDG_TEST/fail.still.mbui" \
+    --state-dir "$XDG_TEST/fail.still.mbui/updater" --exe stillfail --health-timeout-ms 2000
+  for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do grep -q 'ran-199' "$T19/ran.log" 2>/dev/null && break; sleep 0.05; done
+  grep -q 'ran-199' "$T19/ran.log"
+  grep -q '"currentBuild":199' "$XDG_TEST/fail.still.mbui/updater/state.json"
+  grep -q '"badBuilds":\[200\]' "$XDG_TEST/fail.still.mbui/updater/state.json"
+  if XDG_DATA_HOME="$XDG_TEST" sh "$T19/pkg200/install.sh" >/dev/null 2>&1; then
+    echo "FAIL: install.sh must refuse quarantined first-migration build 200" >&2
+    exit 1
+  fi
+
+  # 2. Upgrade 199 -> 201 (healthy commit via clean-env wrapper simulating autostart, GC older 198 + dead staging while keeping 199)
+  mkdir -p "$XDG_TEST/fail.still.mbui/releases/198" "$XDG_TEST/fail.still.mbui/releases/198.staging.999999"
+  XDG_DATA_HOME="$XDG_TEST" sh "$T19/pkg201/install.sh" >/dev/null
+  grep -q '"phase":"staged"' "$XDG_TEST/fail.still.mbui/updater/state.json"
+  [ -d "$XDG_TEST/fail.still.mbui/releases/199" ]
+  grep -q 'export MBUI_APP_ID=' "$XDG_TEST/fail.still.mbui/app/stillfail"
+  env -i PATH="$PATH" HOME="$HOME" "$XDG_TEST/fail.still.mbui/app/stillfail"
+  grep -q '"phase":"committed"' "$XDG_TEST/fail.still.mbui/updater/state.json"
+  grep -q '"currentBuild":201' "$XDG_TEST/fail.still.mbui/updater/state.json"
+  [ -d "$XDG_TEST/fail.still.mbui/releases/199" ]
+  [ ! -d "$XDG_TEST/fail.still.mbui/releases/198" ]
+  [ ! -d "$XDG_TEST/fail.still.mbui/releases/198.staging.999999" ]
+
+  # 2b. Same-build repair: deleting `core.hbc` inside active slot 201 and reinstalling 201 restores `core.hbc`
+  rm -f "$XDG_TEST/fail.still.mbui/releases/201/core.hbc"
+  XDG_DATA_HOME="$XDG_TEST" sh "$T19/pkg201/install.sh" >/dev/null
+  [ -f "$XDG_TEST/fail.still.mbui/releases/201/core.hbc" ]
+
+  # 3. Upgrade 201 -> 202 (crashing build -> rollback to 201 + quarantine 202 -> install.sh refuses 202)
+  XDG_DATA_HOME="$XDG_TEST" sh "$T19/pkg202/install.sh" >/dev/null
+  "$XDG_TEST/fail.still.mbui/stillfail-updater" launch-slot --root "$XDG_TEST/fail.still.mbui" \
+    --state-dir "$XDG_TEST/fail.still.mbui/updater" --exe stillfail --health-timeout-ms 2000
+  grep -q '"currentBuild":201' "$XDG_TEST/fail.still.mbui/updater/state.json"
+  grep -q '"badBuilds":\[200,202\]' "$XDG_TEST/fail.still.mbui/updater/state.json"
+  if XDG_DATA_HOME="$XDG_TEST" sh "$T19/pkg202/install.sh" >/dev/null 2>&1; then
+    echo "FAIL: install.sh must refuse quarantined build 202" >&2
+    exit 1
+  fi
+
+  # 4. Reinstall after wiping releases/ (simulating uninstall+reinstall): resets cleanly without broken rollback target while keeping badBuilds
+  rm -rf "$XDG_TEST/fail.still.mbui/releases"
+  XDG_DATA_HOME="$XDG_TEST" sh "$T19/pkg201/install.sh" >/dev/null
+  grep -q '"phase":"idle"' "$XDG_TEST/fail.still.mbui/updater/state.json"
+  grep -q '"currentBuild":201' "$XDG_TEST/fail.still.mbui/updater/state.json"
+  if XDG_DATA_HOME="$XDG_TEST" sh "$T19/pkg202/install.sh" >/dev/null 2>&1; then
+    echo "FAIL: reinstall must preserve badBuilds quarantine for 202" >&2
+    exit 1
+  fi
+
+  # 5. Stale state.json (pointing to deleted slot 205) + legacy flat 199 -> install.sh still respects --prev-build 199 for rollback
+  T19B="$work/e2e-linux-stale-state"
+  mkdir -p "$T19B/xdg/fail.still.mbui/app" "$T19B/xdg/fail.still.mbui/updater"
+  printf '#!/bin/sh\necho ran-199-stale >> "%s/ran.log"\n' "$T19B" > "$T19B/xdg/fail.still.mbui/app/stillfail"
+  chmod +x "$T19B/xdg/fail.still.mbui/app/stillfail"
+  printf '0.1.199\n' > "$T19B/xdg/fail.still.mbui/app/VERSION"
+  printf '{"schemaVersion":1,"phase":"committed","currentBuild":205,"previousBuild":0,"pendingBuild":0,"trialBuild":0,"trialNonce":"","trialPid":0,"trialAttempts":0,"maxTrialAttempts":2,"stagedPath":"","stagedSha256":"","backupPath":"","targetPath":"","badBuilds":[],"lastError":"","updatedAt":1}\n' > "$T19B/xdg/fail.still.mbui/updater/state.json"
+  XDG_DATA_HOME="$T19B/xdg" sh "$T19/pkg202/install.sh" >/dev/null
+  grep -q '"phase":"staged"' "$T19B/xdg/fail.still.mbui/updater/state.json"
+  grep -q '"currentBuild":199' "$T19B/xdg/fail.still.mbui/updater/state.json"
+  grep -q '"build":199' "$T19B/xdg/fail.still.mbui/updater/lkg.json"
+  "$T19B/xdg/fail.still.mbui/stillfail-updater" launch-slot --root "$T19B/xdg/fail.still.mbui" \
+    --state-dir "$T19B/xdg/fail.still.mbui/updater" --exe stillfail --health-timeout-ms 2000
+  grep -q '"currentBuild":199' "$T19B/xdg/fail.still.mbui/updater/state.json"
+  grep -q '"badBuilds":\[202\]' "$T19B/xdg/fail.still.mbui/updater/state.json"
+
+  # 6. Pre-existing unverified partial `releases/199` dir (EVEN if it already contains an executable `stillfail`
+  # without sibling `core.hbc`) during legacy flat 199 migration must be refreshed completely from the runnable flat
+  # install before removing `$app`; and interrupted `.replaced-<dead_pid>` recovery must work BOTH on `launch-slot`
+  # AND on `stage-slot` invoked before `launch-slot`.
+  T19C="$work/e2e-linux-partial-prev"
+  mkdir -p "$T19C/xdg/fail.still.mbui/app" "$T19C/xdg/fail.still.mbui/releases/199"
+  printf '#!/bin/sh\n[ -f "$(dirname "$0")/core.hbc" ] || exit 42\necho ran-199-partial >> "%s/ran.log"\n' "$T19C" > "$T19C/xdg/fail.still.mbui/app/stillfail"
+  chmod +x "$T19C/xdg/fail.still.mbui/app/stillfail"
+  printf 'legacy-hbc-199\n' > "$T19C/xdg/fail.still.mbui/app/core.hbc"
+  printf '0.1.199\n' > "$T19C/xdg/fail.still.mbui/app/VERSION"
+  # Seed a partial leftover `releases/199` containing an executable stub AND a real `.updater-slot-verified` marker
+  # WITHOUT `core.hbc` — migration MUST still refresh `releases/199` from the complete runnable flat `$app`.
+  cp "$T19C/xdg/fail.still.mbui/app/stillfail" "$T19C/xdg/fail.still.mbui/releases/199/stillfail"
+  chmod +x "$T19C/xdg/fail.still.mbui/releases/199/stillfail"
+  printf 'build=199\nsha256=deadbeef\n' > "$T19C/xdg/fail.still.mbui/releases/199/.updater-slot-verified"
+  XDG_DATA_HOME="$T19C/xdg" sh "$T19/pkg202/install.sh" >/dev/null
+  grep -q '"phase":"staged"' "$T19C/xdg/fail.still.mbui/updater/state.json"
+  grep -q '"currentBuild":199' "$T19C/xdg/fail.still.mbui/updater/state.json"
+  [ -f "$T19C/xdg/fail.still.mbui/releases/199/core.hbc" ]
+  [ -f "$T19C/xdg/fail.still.mbui/releases/199/.updater-slot-verified" ]
+  "$T19C/xdg/fail.still.mbui/stillfail-updater" launch-slot --root "$T19C/xdg/fail.still.mbui" \
+    --state-dir "$T19C/xdg/fail.still.mbui/updater" --exe stillfail --health-timeout-ms 2000
+  for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do grep -q 'ran-199-partial' "$T19C/ran.log" 2>/dev/null && break; sleep 0.05; done
+  grep -q '"currentBuild":199' "$T19C/xdg/fail.still.mbui/updater/state.json"
+  grep -q '"badBuilds":\[202\]' "$T19C/xdg/fail.still.mbui/updater/state.json"
+  grep -q 'ran-199-partial' "$T19C/ran.log"
+  # 6b. Simulate interrupted same-build repair (`releases/199` renamed to `releases/199.replaced-999999`), then
+  # run `launch-slot` directly -> restores `releases/199` before boot.
+  mv "$T19C/xdg/fail.still.mbui/releases/199" "$T19C/xdg/fail.still.mbui/releases/199.replaced-999999"
+  : > "$T19C/ran.log"
+  "$T19C/xdg/fail.still.mbui/stillfail-updater" launch-slot --root "$T19C/xdg/fail.still.mbui" \
+    --state-dir "$T19C/xdg/fail.still.mbui/updater" --exe stillfail --health-timeout-ms 2000
+  for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do grep -q 'ran-199-partial' "$T19C/ran.log" 2>/dev/null && break; sleep 0.05; done
+  [ -x "$T19C/xdg/fail.still.mbui/releases/199/stillfail" ]
+  grep -q 'ran-199-partial' "$T19C/ran.log"
+  # 6c. Simulate interrupted same-build repair (`releases/199` renamed to `releases/199.replaced-999998`), then
+  # install a NEW crashing build 203 (`stage-slot` BEFORE `launch-slot`) -> `stage-slot` must recover `releases/199`
+  # under lock first so 203 is staged over 199 (not promoted as fresh currentBuild=203), and launching 203 rolls back to 199.
+  mkdir -p "$T19/pkg203"
+  make_linux_pkg "$T19/pkg203" 203 "$(printf '#!/bin/sh\necho crash-203 >> "%s/ran.log"\nexit 1' "$T19C")"
+  mv "$T19C/xdg/fail.still.mbui/releases/199" "$T19C/xdg/fail.still.mbui/releases/199.replaced-999998"
+  : > "$T19C/ran.log"
+  XDG_DATA_HOME="$T19C/xdg" sh "$T19/pkg203/install.sh" >/dev/null
+  [ -x "$T19C/xdg/fail.still.mbui/releases/199/stillfail" ]
+  grep -q '"phase":"staged"' "$T19C/xdg/fail.still.mbui/updater/state.json"
+  grep -q '"currentBuild":199' "$T19C/xdg/fail.still.mbui/updater/state.json"
+  grep -q '"pendingBuild":203' "$T19C/xdg/fail.still.mbui/updater/state.json"
+  "$T19C/xdg/fail.still.mbui/stillfail-updater" launch-slot --root "$T19C/xdg/fail.still.mbui" \
+    --state-dir "$T19C/xdg/fail.still.mbui/updater" --exe stillfail --health-timeout-ms 2000
+  for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do grep -q 'ran-199-partial' "$T19C/ran.log" 2>/dev/null && break; sleep 0.05; done
+  grep -q '"currentBuild":199' "$T19C/xdg/fail.still.mbui/updater/state.json"
+  grep -q '"badBuilds":\[202,203\]' "$T19C/xdg/fail.still.mbui/updater/state.json"
+  grep -q 'ran-199-partial' "$T19C/ran.log"
+  echo "E2E 4r PASS: Linux install.sh rollbackable legacy migration, autostart wrapper env, same-build repair, stale-state & partial-prev fail-closed recovery, interrupted-replace recovery (launch & stage), rollback, and quarantine verified"
+fi
+
 echo "ALL pion/updater TESTS PASSED"

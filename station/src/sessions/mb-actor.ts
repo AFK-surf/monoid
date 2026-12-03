@@ -105,7 +105,6 @@ export class ActorsProgram {
     data: string,
     clock: Clock.Clock,
     store: { told(changes: any[]): void; db: any } | null,
-    maxConcurrentTurns = 0,
     procOverride?: Pick<SessionsProgram, "use" | "post" | "hold" | "release" | "kill">,
   ) {
     this.#clock = clock;
@@ -119,7 +118,6 @@ export class ActorsProgram {
     // memory (a test's) is this process's alone, asked as the rest is. Said first: the program's actors begin here.
     const main = store === null ? undefined : (store.db.prepare("PRAGMA database_list").all() as { name: string; file: string }[]).find((d) => d.name === "main");
     this.post({ db: main !== undefined && main.file !== "" ? main.file : null });
-    if (maxConcurrentTurns > 0) this.setMaxConcurrentTurns(maxConcurrentTurns);
   }
 
   /// Test-only constructor backed by an in-process stub `SessionsProgram`.
@@ -128,7 +126,7 @@ export class ActorsProgram {
     clock: Clock.Clock,
     store: { told(changes: any[]): void; db: any } | null = null,
   ): ActorsProgram {
-    return new ActorsProgram("", clock, store, 0, proc);
+    return new ActorsProgram("", clock, store, proc);
   }
 
   #lost(code: number) {
@@ -152,15 +150,9 @@ export class ActorsProgram {
   }
 
   /// The program for a hub on `data`, where it is built (none: a checkout that did not build it runs no session).
-  static open(data: string, clock: Clock.Clock, store: { told(changes: any[]): void; db: any } | null = null, maxConcurrentTurns = 0): ActorsProgram | null {
+  static open(data: string, clock: Clock.Clock, store: { told(changes: any[]): void; db: any } | null = null): ActorsProgram | null {
     if (!sessionsBinaryAvailable(data)) return null;
-    return new ActorsProgram(data, clock, store, maxConcurrentTurns);
-  }
-
-  /// Updates the maximum concurrent running turns in the sessions program without restarting.
-  setMaxConcurrentTurns(n: number) {
-    const limit = typeof n === "number" && Number.isFinite(n) && n > 0 ? Math.trunc(n) : 0;
-    this.post({ maxConcurrentTurns: limit });
+    return new ActorsProgram(data, clock, store);
   }
 
   /// Wakes queued sessions waiting on per-account concurrency caps (e.g. after config or quota changes).

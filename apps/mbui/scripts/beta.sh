@@ -373,6 +373,16 @@ linux() {
   rm -rf "$C/linux-stage" && mkdir -p "$stage"
   cp "$exe" "$stage/stillfail"
   cp "$dir"/lib*.so* "$dir/core.hbc" "$A/linux/install.sh" "$stage/"
+  # Bundle `stillfail-updater` (linux-x64 / linux-arm64): prefer CI-prebuilt `MBUI_UPDATER_BIN`, else build via Pion.
+  local updater_bin="${MBUI_UPDATER_BIN:-}"
+  if [ -z "$updater_bin" ] || [ ! -x "$updater_bin" ]; then
+    local cached_updater="$C/linux-updater/stillfail-updater-linux-$arch"
+    mkdir -p "$C/linux-updater"
+    bash "$REPO/pion/updater/scripts/build.sh" "linux-$arch" "$cached_updater"
+    updater_bin="$cached_updater"
+  fi
+  cp "$updater_bin" "$stage/stillfail-updater"
+  chmod +x "$stage/stillfail-updater"
   cp "$icon" "$stage/icon.png"
   echo "0.1.$n" > "$stage/VERSION"
   rm -rf "$RELEASE_DIR/$part" && mkdir -p "$RELEASE_DIR/$part/linux"
