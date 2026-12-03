@@ -216,9 +216,15 @@ fn ClientCore::composer_keep_whole(self : ClientCore, id : String, st : String, 
     ("size", base_codec::json_int64(size)),
     ("type", base_codec::json_str("")),
   ]))
+  let epoch = self.account_epoch
+  // (each part only while the account it was kept for stands and the file is still held here: let go of, or another
+  // account mounted, nothing more of it written)
+  let alive = fn() -> Bool {
+    self.account_epoch == epoch && (self.composer_uploads.uploads.get(id).is_some() || self.composer_uploads.sources.get(id).is_some())
+  }
   let parts : Array[(Int) -> Unit] = []
   parts.push(fn(at : Int) -> Unit {
-    if at.to_int64() >= size {
+    if at.to_int64() >= size || !alive() {
       return
     }
     let end = if at + views::UPLOAD_PART < bytes.length() { at + views::UPLOAD_PART } else { bytes.length() }
@@ -246,7 +252,8 @@ fn ClientCore::composer_upload(self : ClientCore, st : String, id : String, name
       None => true
     }
   }
-  let stands = fn() -> Bool { self.account_epoch == epoch && !replaced() }
+  // (its account, its turn, and its station still one this account may write to: else its answer goes nowhere)
+  let stands = fn() -> Bool { self.account_epoch == epoch && !replaced() && self.write_refused(st).is_none() }
   let change = fn(f : (ComposerFile) -> ComposerFile) -> Unit {
     if stands() {
       self.composer_told(self.composers.patch_file(id, f))
@@ -293,11 +300,17 @@ fn ClientCore::composer_upload(self : ClientCore, st : String, id : String, name
     change(fn(f : ComposerFile) -> ComposerFile { file_with(f, f.sent, f.done, Some(words), f.waits) })
     finish(Err(e))
   }
-  let transport = match self.station_transport_of(st) {
-    Some(t) => if self.write_refused(st).is_none() { Some(t) } else { None }
-    None => None
+  // (its station not one this account may write to now: refused as it is, never taken for a station not reached)
+  match self.write_refused(st) {
+    Some(e) => {
+      upload.error = Some(e)
+      let words = e.message
+      self.composer_told(self.composers.patch_file(id, fn(f : ComposerFile) -> ComposerFile { file_with(f, f.sent, f.done, Some(words), false) }))
+      return upload
+    }
+    None => ()
   }
-  match transport {
+  match self.station_transport_of(st) {
     None => failed(protocol::CoreError::{ code: "mesh", message: i18n::tr(self.lang, "core-misc.call.waitingStation") }, true)
     Some(tr) => {
       went(0)
@@ -305,17 +318,23 @@ fn ClientCore::composer_upload(self : ClientCore, st : String, id : String, name
       station_upload_k(self.rt, tr, "composer-upload:" + st + ":" + id, key, name, bytes, went, fn(out : UploadOut) -> Unit {
         match out {
           UploadOut::Up(file) => {
+            if !stands() {
+              // (its account, its turn or its station's say moved meanwhile: taken by nothing)
+              let e = protocol::CoreError::{ code: "auth_stale", message: i18n::tr(self.lang, "core-misc.composer.upload_failed") }
+              upload.error = Some(e)
+              finish(Err(e))
+              return
+            }
             upload.bytes = None
             upload.done = Some(file)
-            if stands() {
-              self.composer_uploads.sources.remove(id)
-              // (what its station said written down for its message, before the message can take it)
-              match self.drive_kept.upload_noted(id) {
-                Some(noted) => self.drive_kept.note_upload(id, j_set_field(noted, "done", file))
-                None => ()
-              }
-              change(fn(f : ComposerFile) -> ComposerFile { file_with(f, f.sent, Some(file), None, false) })
+            self.composer_uploads.sources.remove(id)
+            // (what its station said written down for its message, before the message can take it: where it went up,
+            // a new chat's too)
+            match self.drive_kept.upload_noted(id) {
+              Some(noted) => self.drive_kept.note_upload(id, j_set_field(j_set_field(noted, "done", file), "station", base_codec::json_str(st)))
+              None => ()
             }
+            change(fn(f : ComposerFile) -> ComposerFile { file_with(f, f.sent, Some(file), None, false) })
             finish(Ok(file))
           }
           UploadOut::Refused(status, body) => failed(station_http_error(self.lang, status, body), false)
@@ -497,16 +516,46 @@ fn ClientCore::composer_from_kept_k(self : ClientCore, st : String, id : String,
   })
 }
 
+/// The ids of the files in `key`'s draft now.
+fn ClientCore::composer_file_ids(self : ClientCore, key : String) -> Array[String] {
+  let s = self.composers.state_for(key)
+  let out : Array[String] = []
+  for i in 0..<s.files.length() {
+    out.push(s.files[i].id)
+  }
+  out
+}
+
+/// `composer.retry` (`retry`): a file that failed to go up sent up again from what was kept of it; one that never went
+/// (too big, its source gone) stays as it is.
+pub fn ClientCore::composer_retry(self : ClientCore, key : String, id : String) -> Int {
+  let s = self.composers.state_for(key)
+  let (station, name, bytes) = match self.composer_uploads.uploads.get(id) {
+    Some(u) => match (u.error, u.bytes) {
+      (Some(_), Some(b)) => (u.station, u.name, b)
+      _ => return s.version
+    }
+    None => return s.version
+  }
+  let mut failed = false
+  for i in 0..<s.files.length() {
+    if s.files[i].id == id && s.files[i].error.is_some() {
+      s.files[i] = file_with(s.files[i], None, s.files[i].done, None, s.files[i].waits)
+      failed = true
+    }
+  }
+  if !failed {
+    return s.version
+  }
+  let v = self.composers.changed(key, s, count=true)
+  let _ = self.composer_upload(station, id, name, bytes)
+  v
+}
+
 /// A message's files let go of once it is sent or discarded (`release`): nothing more of them kept or written down.
 pub fn ClientCore::composer_release(self : ClientCore, ids : Array[String]) -> Unit {
   for i in 0..<ids.length() {
-    let busy = match self.composer_uploads.uploads.get(ids[i]) {
-      Some(u) => u.done.is_none() && u.error.is_none()
-      None => false
-    }
-    if busy {
-      continue
-    }
+    // (one still going up goes no further: what it does says nothing of the file any more)
     self.composer_uploads.uploads.remove(ids[i])
     self.composer_uploads.sources.remove(ids[i])
     self.drive_kept.drop_upload_k(ids[i], fn() -> Unit { () })

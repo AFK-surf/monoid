@@ -488,7 +488,7 @@ fn ClientCore::drain_marks_wanted(
     sync.fetch_marks_k(
       effect::priority_shown(),
       fn(_ex : effect::Exit[Array[String]]) -> Unit {
-        if mw.whole || mw.sessions.length() > 0 || mw.threads.length() > 0 {
+        if !mw.gone && (mw.whole || mw.sessions.length() > 0 || mw.threads.length() > 0) {
           self.drain_marks_wanted(station, sync, mw)
         } else {
           mw.in_flight = false

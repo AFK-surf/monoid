@@ -153,6 +153,7 @@ fn clear_runtime_ephemeral_caches(sess : RuntimeSession) -> Unit {
   }
   sess.mesh_transports.clear()
   sess.autodialed.clear()
+  autodial_waits_let_go(sess)
   sess.ws_detail_inflight.clear()
   sess.inflight_ws_confirm.clear()
   clear_all_ws_confirm_401_state(sess)
@@ -174,6 +175,8 @@ fn clear_runtime_ephemeral_caches(sess : RuntimeSession) -> Unit {
 fn bump_runtime_session_gen(sess : RuntimeSession) -> Int64 {
   sess.session_gen += 1L
   clear_all_ws_confirm_401_state(sess)
+  // (stations waiting to be dialed for the session that ended: none dialed for the next)
+  autodial_waits_let_go(sess)
   match sess.cloud {
     Some(cs) => { let _ = cs.bump_session_gen() }
     None => ()

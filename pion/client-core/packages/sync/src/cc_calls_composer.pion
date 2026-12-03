@@ -187,7 +187,11 @@ fn ClientCore::call_draft_put(self : ClientCore, req : protocol::CoreRequest, id
     Some(v) => v
     None => params
   }
-  return Some(protocol::CoreEvent::Ok(id, self.composers.put_draft(target_st, chat, draft_val), None))
+  // (what the draft held let go of as another takes its place: `putDraft`'s `release`)
+  let was = self.composer_file_ids(draft_key_for(target_st, chat))
+  let put = self.composers.put_draft(target_st, chat, draft_val)
+  self.composer_release(was)
+  return Some(protocol::CoreEvent::Ok(id, put, None))
   self.router.handle(req)
 }
 
@@ -378,7 +382,17 @@ fn ClientCore::call_composer_unquote(self : ClientCore, req : protocol::CoreRequ
     Some(s) => s
     None => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "bad_params", message: "missing id" }))
   }
+  let before = self.composer_file_ids(key)
   let v = self.composers.unquote(key, qid)
+  // (the passage's own picture goes with it: `unquote`'s `release`)
+  let after = self.composer_file_ids(key)
+  let gone : Array[String] = []
+  for i in 0..<before.length() {
+    if !after.contains(before[i]) {
+      gone.push(before[i])
+    }
+  }
+  self.composer_release(gone)
   return Some(protocol::CoreEvent::Ok(id, base_codec::json_obj([("version", base_codec::json_int(v))]), None))
   self.router.handle(req)
 }
@@ -403,6 +417,19 @@ fn ClientCore::call_composer_error(self : ClientCore, req : protocol::CoreReques
   let v = self.composers.error(key, proto_str(params, "error"))
   return Some(protocol::CoreEvent::Ok(id, base_codec::json_obj([("version", base_codec::json_int(v))]), None))
   self.router.handle(req)
+}
+
+/// `composer.retry`.
+fn ClientCore::call_composer_retry(self : ClientCore, id : Int64, params : base_codec::Json) -> Option[protocol::CoreEvent] {
+  let key = match proto_str(params, "key") {
+    Some(k) => k
+    None => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "bad_params", message: "missing key" }))
+  }
+  let fid = match proto_str(params, "id") {
+    Some(s) => s
+    None => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "bad_params", message: "missing id" }))
+  }
+  Some(protocol::CoreEvent::Ok(id, base_codec::json_obj([("version", base_codec::json_int(self.composer_retry(key, fid)))]), None))
 }
 
 /// `composer.remove`.

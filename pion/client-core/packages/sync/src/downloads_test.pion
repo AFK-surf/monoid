@@ -46,6 +46,8 @@ struct KeptSim {
   held_sets : Array[() -> Unit]
   /// A part's row refused (a disk full, a key taken).
   mut fail_part_put : Bool
+  /// What is written down of the files going up (`upload`), by upload id.
+  uploads : Map[String, String]
 }
 
 fn KeptSim::new(rt : effect::Runtime) -> KeptSim {
@@ -78,6 +80,7 @@ fn KeptSim::new(rt : effect::Runtime) -> KeptSim {
     hold_sets: false,
     held_sets: [],
     fail_part_put: false,
+    uploads: Map::new(),
   }
   holder.push(sim)
   sim
@@ -372,6 +375,20 @@ fn KeptSim::answer(self : KeptSim, op : String, args : base_codec::Json) -> shel
       self.download_json.set(id, p_str(p, 1))
     }
     return shell::AskResult::Ok(base_codec::json_int(1))
+  }
+  if q == KEPT_UPLOAD_PUT {
+    self.uploads.set(p_str(p, 0), p_str(p, 1))
+    return shell::AskResult::Ok(base_codec::json_int(1))
+  }
+  if q == KEPT_UPLOAD_DROP {
+    self.uploads.remove(p_str(p, 0))
+    return shell::AskResult::Ok(base_codec::json_int(1))
+  }
+  if q == KEPT_UPLOAD_OF {
+    return match self.uploads.get(p_str(p, 0)) {
+      Some(j) => kj_rows([[base_codec::json_str(j)]])
+      None => kj_rows(none)
+    }
   }
   if q == KEPT_ORIGIN_PUT {
     self.origin.set(p_str(p, 0), p_str(p, 1))

@@ -105,7 +105,21 @@ fn LocalOutbox::dispatch_inline_upload(
       _ => []
     }
     atts.push(file)
-    let raw = ol_with(ol_with(msg.raw_json, "attachments", base_codec::json_arr(atts)), "uploads", base_codec::json_arr([]))
+    // (its words' file up: that one taken off what still goes up, the composer's files left to go after it)
+    let left : Array[base_codec::Json] = []
+    match base_codec::json_get(msg.raw_json, "uploads") {
+      Some(base_codec::Json::Arr(xs)) => {
+        for i in 0..<xs.length() {
+          match base_codec::json_get(xs[i], "id") {
+            Some(base_codec::Json::Str(x)) => if x != upload_id { left.push(xs[i]) }
+            _ => left.push(xs[i])
+          }
+        }
+      }
+      _ => ()
+    }
+    // (`inlineUpload` kept: what it sends as its words is none, `sentAs`)
+    let raw = ol_with(ol_with(msg.raw_json, "attachments", base_codec::json_arr(atts)), "uploads", base_codec::json_arr(left))
     let next = OutboxMessage::{
       station: msg.station,
       id: msg.id,
@@ -249,19 +263,20 @@ fn station_upload_k(
   (part_from[0])(0)
 }
 
-/// The files of entry `msg` still going up (`uploads`, but its words' own file, `inlineUpload`): by id and name.
+/// The files of entry `msg` still going up (`uploads`, but its words' own file, `inlineUpload`, which goes first): by
+/// id and name.
 fn uploads_due(msg : OutboxMessage) -> Array[(String, String)] {
   let out : Array[(String, String)] = []
-  match base_codec::json_get(msg.raw_json, "inlineUpload") {
-    Some(base_codec::Json::Str(_)) => return out
-    _ => ()
+  let inline = match base_codec::json_get(msg.raw_json, "inlineUpload") {
+    Some(base_codec::Json::Str(u)) => u
+    _ => ""
   }
   match base_codec::json_get(msg.raw_json, "uploads") {
     Some(base_codec::Json::Arr(xs)) => {
       for i in 0..<xs.length() {
         match (base_codec::json_get(xs[i], "id"), base_codec::json_get(xs[i], "name")) {
-          (Some(base_codec::Json::Str(id)), Some(base_codec::Json::Str(name))) => out.push((id, name))
-          (Some(base_codec::Json::Str(id)), _) => out.push((id, ""))
+          (Some(base_codec::Json::Str(id)), Some(base_codec::Json::Str(name))) => if id != inline { out.push((id, name)) }
+          (Some(base_codec::Json::Str(id)), _) => if id != inline { out.push((id, "")) }
           _ => ()
         }
       }
@@ -334,6 +349,8 @@ fn LocalOutbox::dispatch_uploads(self : LocalOutbox, rt : effect::Runtime, msg :
           let _ = self.remove_queued_message(msg.station, msg.client_key)
           let burst = sql::Burst::new(self.db)
           let _ = burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] { self.write_thread_outbox_in_burst(b, msg.station, msg.thread) })
+          // (taken back for good: its files let go of with it)
+          (self.on_uploads_sent)(upload_ids_of(msg.raw_json))
           self.outbox.tell(CoreEvent::OverlayRolledBack(msg.station, msg.client_key, "chat.send", e.code, e.message))
           self.pump_thread(rt, msg.station, msg.thread)
         }
@@ -343,16 +360,70 @@ fn LocalOutbox::dispatch_uploads(self : LocalOutbox, rt : effect::Runtime, msg :
   true
 }
 
-/// What of a message sent before its chat was made goes with it to the chat's outbox besides its words: its words'
-/// file still to go up (`uploads`, `inlineUpload`).
-fn inline_upload_fields(m : base_codec::Json) -> Array[(String, base_codec::Json)] {
-  let out : Array[(String, base_codec::Json)] = []
-  match base_codec::json_get(m, "inlineUpload") {
-    Some(base_codec::Json::Str(u)) => {
-      out.push(("uploads", match base_codec::json_get(m, "uploads") { Some(v) => v; None => base_codec::json_arr([]) }))
-      out.push(("inlineUpload", base_codec::json_str(u)))
+/// The ids of the files a message still has going up (`uploads`).
+fn upload_ids_of(raw : base_codec::Json) -> Array[String] {
+  let out : Array[String] = []
+  match base_codec::json_get(raw, "uploads") {
+    Some(base_codec::Json::Arr(xs)) => {
+      for i in 0..<xs.length() {
+        match base_codec::json_get(xs[i], "id") {
+          Some(base_codec::Json::Str(id)) => out.push(id)
+          _ => ()
+        }
+      }
     }
     _ => ()
   }
   out
+}
+
+/// What of a message sent before its chat was made goes with it to the chat's outbox besides its words: its files
+/// still to go up (`uploads`) and which of them carries its words (`inlineUpload`).
+fn inline_upload_fields(m : base_codec::Json) -> Array[(String, base_codec::Json)] {
+  let out : Array[(String, base_codec::Json)] = []
+  match base_codec::json_get(m, "uploads") {
+    Some(base_codec::Json::Arr(xs)) => if xs.length() > 0 { out.push(("uploads", base_codec::json_arr(xs))) }
+    _ => ()
+  }
+  match base_codec::json_get(m, "inlineUpload") {
+    Some(base_codec::Json::Str(u)) => out.push(("inlineUpload", base_codec::json_str(u)))
+    _ => ()
+  }
+  out
+}
+
+/// What goes with a message besides its words (`outgoing`): the composer's files still going up (`uploads`), then
+/// those `extra` already carries (its words' own file, `#asFile`: `uploads: [...message.uploads, upload]`).
+fn with_uploads(extra : Array[(String, base_codec::Json)], uploads : Array[base_codec::Json]) -> Array[(String, base_codec::Json)] {
+  if uploads.length() == 0 {
+    return extra
+  }
+  let out : Array[(String, base_codec::Json)] = []
+  let mut merged = false
+  for i in 0..<extra.length() {
+    let (k, v) = extra[i]
+    if k == "uploads" {
+      let all = uploads.copy()
+      match v {
+        base_codec::Json::Arr(xs) => {
+          for j in 0..<xs.length() {
+            all.push(xs[j])
+          }
+        }
+        _ => ()
+      }
+      out.push(("uploads", base_codec::json_arr(all)))
+      merged = true
+    } else {
+      out.push((k, v))
+    }
+  }
+  if merged {
+    return out
+  }
+  let first : Array[(String, base_codec::Json)] = [("uploads", base_codec::json_arr(uploads))]
+  for i in 0..<out.length() {
+    first.push(out[i])
+  }
+  first
 }

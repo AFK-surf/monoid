@@ -948,3 +948,28 @@ test "runtime: memberships and stationDiag are the core's: the workspace's cloud
   runtime_integration_must(emitted("已连续失败 1 次") >= 1, "a miss told: " + emitted_text())
   runtime_integration_must(!is_station_online(sess, st1), "the stream not up")
 }
+
+test "runtime: a wait behind the workspace in view dials nothing once its session ends or its account is let go of" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  send(h, sess, "{\"id\":3,\"call\":\"prefs.set\",\"params\":{\"workspace\":\"" + IT_WS1 + "\"}}")
+  read_me(h, sess)
+  answer_me(h, [IT_WS1, IT_WS2])
+  answer_workspace(h, IT_WS1, [IT_ST1])
+  answer_workspace(h, IT_WS2, [IT_ST2])
+  runtime_integration_must(sess.autodial_waiting.get(IT_WS2 + "/" + IT_ST2).is_some(), "waits")
+  // the session ends (a sign-out, another account): its waits let go of
+  let _ = bump_runtime_session_gen(sess)
+  runtime_integration_must(sess.autodial_waiting.keys().length() == 0, "let go of with the session")
+  h.rt.advance(views::OTHER_WORKSPACE_DELAY_MS)
+  let _ = h.rt.run_ready()
+  runtime_integration_must(!linked(sess, IT_WS2, IT_ST2) && sess.autodialed.get(IT_WS2 + "/" + IT_ST2).is_none(), "never dialed")
+  // a wait begun under an account the core has since let go of: dials nothing even where its entry stands
+  sess.autodial_waiting.clear()
+  let _ = reconcile_station_autodial(sess)
+  runtime_integration_must(sess.autodial_waiting.get(IT_WS2 + "/" + IT_ST2).is_some(), "waits again")
+  sess.core.account_epoch += 1L
+  h.rt.advance(views::OTHER_WORKSPACE_DELAY_MS)
+  let _ = h.rt.run_ready()
+  runtime_integration_must(!linked(sess, IT_WS2, IT_ST2), "not dialed for another account")
+}

@@ -268,6 +268,10 @@ fn ClientCore::call_ways_set(self : ClientCore, id : Int64, call_name : String, 
       None => Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "bad_params", message: "missing workspace" }))
     }
   }
+  // (its permissions confirmed again: refused, never sent to the cloud in a station's place)
+  if self.membership.has_pending_auth_confirm(ws) {
+    return Some(protocol::CoreEvent::Err(id, ClientCore::pending_confirm_err()))
+  }
   let body = if call_name == "workspace.setRelays" {
     let relays = match base_codec::json_get(params, "relays") {
       Some(base_codec::Json::Arr(xs)) => base_codec::json_arr(xs)

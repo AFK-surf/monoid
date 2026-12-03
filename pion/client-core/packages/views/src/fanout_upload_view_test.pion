@@ -60,3 +60,25 @@ test "upload: a part's answer read as uploadPart reads it, a file beside the cal
   fu_must(upload_key_of("ws/st", "f1") == upload_key_of("ws/st", "f1") && upload_key_of("ws/st", "f1") != upload_key_of("ws/st2", "f1"), "one key a station")
   fu_must(upload_key_of("ws/st", "f1").length() == 24, "24 hex")
 }
+
+test "uploads: a call's files still going up read as core/calls.ts reads them" {
+  match uploads_param(fu_json("{}")) {
+    Ok(xs) => fu_must(xs.length() == 0, "none where absent")
+    Err(_) => fu_must(false, "none where absent")
+  }
+  match uploads_param(fu_json("{\"uploads\":[{\"id\":\"f1\",\"name\":\"a.png\",\"size\":3,\"width\":2,\"height\":1}]}")) {
+    Ok(xs) => fu_must(xs.length() == 1, "one")
+    Err(_) => fu_must(false, "one")
+  }
+  let bad = [
+    "{\"uploads\":null}", "{\"uploads\":[{\"id\":\"\",\"name\":\"a\",\"size\":1}]}", "{\"uploads\":[{\"id\":\"f\",\"size\":1}]}",
+    "{\"uploads\":[{\"id\":\"f\",\"name\":\"a\",\"size\":-1}]}", "{\"uploads\":[{\"id\":\"f\",\"name\":\"a\",\"size\":1,\"width\":0}]}",
+    "{\"uploads\":[{\"id\":\"f\",\"name\":\"a\",\"size\":1,\"height\":1.5}]}",
+  ]
+  for i in 0..<bad.length() {
+    match uploads_param(fu_json(bad[i])) {
+      Ok(_) => fu_must(false, "refused: " + bad[i])
+      Err(e) => fu_must(e == "invalid uploads", "refused: " + bad[i])
+    }
+  }
+}

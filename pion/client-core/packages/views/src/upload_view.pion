@@ -72,3 +72,30 @@ pub fn upload_step_size(size : Int64) -> Int64 {
 pub fn upload_key_of(st : String, id : String) -> String {
   crypto::sha256_hex(("composer-upload\n" + st + "\n" + id).to_bytes()).slice(0, 24)
 }
+
+/// A call's `uploads` (`core/calls.ts` `uploads`): the files of a message still going up, each `{id, name, size}` with
+/// a whole `width` and `height` where given; none where absent (`empty_list`), a refusal where any is not so.
+pub fn uploads_param(params : base_codec::Json) -> Result[Array[base_codec::Json], String] {
+  let files = match base_codec::json_get(params, "uploads") {
+    None => return Ok([])
+    Some(base_codec::Json::Arr(xs)) => xs
+    Some(_) => return Err("invalid uploads")
+  }
+  for i in 0..<files.length() {
+    let f = files[i]
+    let id_ok = match base_codec::json_get(f, "id") { Some(base_codec::Json::Str(s)) => s.length() > 0; _ => false }
+    let name_ok = match base_codec::json_get(f, "name") { Some(base_codec::Json::Str(_)) => true; _ => false }
+    let size_ok = match base_codec::json_get(f, "size") { Some(base_codec::Json::Num(n, _)) => n >= 0.0 && n < 9007199254740992.0; _ => false }
+    let whole = fn(k : String) -> Bool {
+      match base_codec::json_get(f, k) {
+        None => true
+        Some(base_codec::Json::Num(n, _)) => n >= 1.0 && n == n.floor() && n < 9007199254740992.0
+        _ => false
+      }
+    }
+    if !id_ok || !name_ok || !size_ok || !whole("width") || !whole("height") {
+      return Err("invalid uploads")
+    }
+  }
+  Ok(files)
+}
