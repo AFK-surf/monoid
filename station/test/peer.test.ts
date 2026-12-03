@@ -589,5 +589,6 @@ test("LocalStreamHandoffError from openBi fails only the request without closing
 test("a timeout names the task key only for a task, says a read can be asked again, and keeps its prefix", () => {
   for (const m of ["task.start", "file.get", "sync.changes"]) assert.equal(lateWords(m), "peer request timed out; execution may have happened — query the same task key", m);
   for (const m of ["task.list", "task.mirrors", "session.read", "session.list", "skill.read", "search.query", "outflow.read", "share.get", "session.size"]) assert.equal(lateWords(m), "peer request timed out; it only reads: ask again", m);
+  assert.equal(lateWords("task.clean"), 'peer request timed out; execution may have happened — check action="mirrors"');
   for (const m of ["session.message", "session.create", "session.archive", "connect.event", "replica.put", undefined]) assert.equal(lateWords(m), "peer request timed out; execution may have happened", String(m));
 });

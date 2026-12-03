@@ -1350,6 +1350,12 @@ test "a deferred tool reached through station_tool is marked for its door, and i
     "{\"jsonrpc\":\"2.0\",\"id\":7,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"key is required\\n\\nstation_task takes: {\\\"type\\\":\\\"object\\\",\\\"properties\\\":{\\\"key\\\":{\\\"type\\\":\\\"string\\\"}}}\"},{\"type\":\"text\",\"text\":\"more\"}],\"isError\":true}}",
     "the refusal says the parameters, every item kept",
   )
+  let annotated = "{\"jsonrpc\":\"2.0\",\"id\":7,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"no\",\"annotations\":{\"audience\":[\"assistant\"]},\"_meta\":{\"k\":1}}],\"isError\":true}}"
+  assert_eq_str(
+    with_parameters_in_rpc(annotated, marked),
+    "{\"jsonrpc\":\"2.0\",\"id\":7,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"no\\n\\nstation_task takes: {\\\"type\\\":\\\"object\\\",\\\"properties\\\":{\\\"key\\\":{\\\"type\\\":\\\"string\\\"}}}\",\"annotations\":{\"audience\":[\"assistant\"]},\"_meta\":{\"k\":1}}],\"isError\":true}}",
+    "a text item's annotations and _meta are kept",
+  )
   let ok = "{\"jsonrpc\":\"2.0\",\"id\":7,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"started\"}]}}"
   assert_eq_str(with_parameters_in_rpc(ok, marked), ok, "an answer that is no refusal is as it is")
 }

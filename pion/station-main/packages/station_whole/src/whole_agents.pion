@@ -4293,7 +4293,7 @@ pub fn WholeAgents::build_domain_handlers(
         Ok(r) => r
         Err(e) => return station_tools::error_reply(e)
       }
-      match skill_read_nofollow(os_skill_fs(), agent_home, ws_rel, eff_assets_dir, name, file, sep) {
+      match skill_read_nofollow(os_skill_fs(), agent_home, ws_rel, eff_assets_dir, name, file) {
         Ok(text) => return station_tools::text_reply(text)
         Err(e) => return station_tools::error_reply(e)
       }

@@ -2008,6 +2008,90 @@ mod imp {
         RW_FILES.lock().unwrap().remove(&handle)
     }
 
+    /// The entries of the directory at `rel` under `root` (`root` itself where `rel` is empty), each line
+    /// `name\tkind\tmode\n` (`file`, `dir`, `link`, `other`), with no part of `rel` followed if a link: the directory
+    /// is opened `O_NOFOLLOW` part by part, then listed and each entry `fstatat`'d on that one descriptor, never by its
+    /// path again. Names holding a tab or a line feed are left out. Null when a part is a link or no directory.
+    #[unsafe(no_mangle)]
+    pub unsafe extern "C" fn sts_read_dir_under_nofollow(
+        root: *const c_char,
+        rel: *const c_char,
+        out_len: *mut i64,
+    ) -> *mut c_void {
+        set(out_len, 0);
+        let Some(root_cs) = c_str(root) else {
+            return null_mut();
+        };
+        if rel.is_null() {
+            return null_mut();
+        }
+        let flags = libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC;
+        let rb = CStr::from_ptr(rel).to_bytes();
+        let dfd = if rb.is_empty() || rb == b"." {
+            libc::open(root_cs.as_ptr(), flags)
+        } else {
+            let Some((parent, leaf)) = walk_dir_nofollow(root, rel, false) else {
+                return null_mut();
+            };
+            let fd = libc::openat(parent, leaf.as_ptr(), flags);
+            libc::close(parent);
+            fd
+        };
+        if dfd < 0 {
+            return null_mut();
+        }
+        let dfd = Fd(dfd);
+        let listed = libc::dup(dfd.0);
+        if listed < 0 {
+            return null_mut();
+        }
+        let dir = libc::fdopendir(listed);
+        if dir.is_null() {
+            libc::close(listed);
+            return null_mut();
+        }
+        let mut out = Vec::new();
+        loop {
+            let ent = libc::readdir(dir);
+            if ent.is_null() {
+                break;
+            }
+            let name = CStr::from_ptr((*ent).d_name.as_ptr());
+            let nb = name.to_bytes();
+            if nb == b"." || nb == b".." || nb.iter().any(|&b| b == b'\t' || b == b'\n') {
+                continue;
+            }
+            let mut st = MaybeUninit::<libc::stat>::uninit();
+            if libc::fstatat(
+                dfd.0,
+                name.as_ptr(),
+                st.as_mut_ptr(),
+                libc::AT_SYMLINK_NOFOLLOW,
+            ) != 0
+            {
+                continue;
+            }
+            let st = st.assume_init();
+            let kind: &[u8] = if is_reg(st.st_mode) {
+                b"file"
+            } else if is_dir(st.st_mode) {
+                b"dir"
+            } else if is_lnk(st.st_mode) {
+                b"link"
+            } else {
+                b"other"
+            };
+            out.extend_from_slice(nb);
+            out.push(b'\t');
+            out.extend_from_slice(kind);
+            out.push(b'\t');
+            out.extend_from_slice(((st.st_mode as u32) & 0o7777).to_string().as_bytes());
+            out.push(b'\n');
+        }
+        libc::closedir(dir);
+        c_alloc_bytes(&out, out_len)
+    }
+
     #[unsafe(no_mangle)]
     pub unsafe extern "C" fn sts_read_under_nofollow(
         root: *const c_char,
@@ -4806,6 +4890,75 @@ mod imp {
             return Err(-5);
         }
         Ok((h, bi))
+    }
+
+    /// The entries of the directory at `rel` under `root` (`root` itself where `rel` is empty), each line
+    /// `name\tkind\tmode\n`, with no part of `rel` a reparse point: every directory down to it is held open without
+    /// delete sharing while it is listed (so none is swapped meanwhile), and an entry that is a reparse point is
+    /// `link`. Windows has no mode bits: each says 420. Null when a part is a reparse point or no directory.
+    #[unsafe(no_mangle)]
+    pub unsafe extern "C" fn sts_read_dir_under_nofollow(
+        root: *const c_char,
+        rel: *const c_char,
+        out_len: *mut i64,
+    ) -> *mut c_void {
+        set(out_len, 0);
+        let Some(r) = c_path(root) else {
+            return null_mut();
+        };
+        if rel.is_null() {
+            return null_mut();
+        }
+        let rl = if *rel == 0 { "" } else { c_path(rel).unwrap_or("\0") };
+        if rl.contains('\0') {
+            return null_mut();
+        }
+        let bare = rl.is_empty() || rl == ".";
+        let (dir, _held, dh) = if bare {
+            let Some(h) = open_dir_locked(r) else {
+                return null_mut();
+            };
+            (r.trim_end_matches(['/', '\\']).to_string(), LockedParents(vec![]), WinH(h))
+        } else {
+            let Some((full, ps)) = walk_parents(r, rl, false) else {
+                return null_mut();
+            };
+            let Some(h) = open_dir_locked(&full) else {
+                return null_mut();
+            };
+            if !ps.0.last().is_some_and(|&p| verify_under(h, p)) {
+                CloseHandle(h);
+                return null_mut();
+            }
+            (full, ps, WinH(h))
+        };
+        let _ = &dh;
+        let mut ffd = std::mem::zeroed::<WIN32_FIND_DATAW>();
+        let fh = FindFirstFileW(wide(&format!("{dir}\\*")).as_ptr(), &mut ffd);
+        if fh == INV_H {
+            return null_mut();
+        }
+        let mut out = Vec::new();
+        loop {
+            let n = ffd.cFileName.iter().position(|&c| c == 0).unwrap_or(ffd.cFileName.len());
+            let name = from_wide(&ffd.cFileName[..n]);
+            if name != "." && name != ".." && !name.contains(['\t', '\n']) {
+                let a = ffd.dwFileAttributes;
+                let kind = if (a & ATTR_REP) != 0 {
+                    "link"
+                } else if (a & ATTR_DIR) != 0 {
+                    "dir"
+                } else {
+                    "file"
+                };
+                out.extend_from_slice(format!("{name}\t{kind}\t420\n").as_bytes());
+            }
+            if FindNextFileW(fh, &mut ffd) == 0 {
+                break;
+            }
+        }
+        FindClose(fh);
+        c_alloc_bytes(&out, out_len)
     }
 
     #[unsafe(no_mangle)]

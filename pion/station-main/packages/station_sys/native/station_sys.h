@@ -281,6 +281,9 @@ int32_t sts_bounded_push_inflight_for_test(void);
 
 // FD-level TOCTOU-safe read/write under `root` (`openat` with `O_NOFOLLOW | O_DIRECTORY` on POSIX,
 // `FILE_FLAG_OPEN_REPARSE_POINT` on Windows): rejects symlinks, non-regular files, and `..` traversal.
+// The entries of the directory `rel` under `root` (`root` where `rel` is ""), as lines `name\tkind\tmode\n`, listed
+// and stat'd on one descriptor opened part by part with no link (POSIX) or reparse point (Windows) followed.
+void *sts_read_dir_under_nofollow(const char *root, const char *rel, int64_t *out_len);
 void *sts_read_under_nofollow(
     const char *root,
     const char *rel,

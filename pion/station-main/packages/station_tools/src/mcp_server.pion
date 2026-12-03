@@ -324,9 +324,15 @@ pub fn with_parameters_in_rpc(body : String, tool : ToolDecl) -> String {
   let content : Array[base_codec::Json] = []
   let mut added = false
   for i in 0..<items.length() {
-    match (base_codec::json_get(items[i], "type"), base_codec::json_get(items[i], "text")) {
-      (Some(base_codec::Json::Str("text")), Some(base_codec::Json::Str(t))) if !added => {
-        content.push(base_codec::json_obj([("type", base_codec::json_str("text")), ("text", base_codec::json_str(t + said))]))
+    match (items[i], base_codec::json_get(items[i], "type"), base_codec::json_get(items[i], "text")) {
+      (base_codec::Json::Obj(item), Some(base_codec::Json::Str("text")), Some(base_codec::Json::Str(t))) if !added => {
+        // (its other fields, `annotations` and `_meta` among them, kept as they are)
+        let kept : Array[(String, base_codec::Json)] = []
+        for j in 0..<item.length() {
+          kept.push(item[j])
+        }
+        base_codec::json_obj_set(kept, "text", base_codec::json_str(t + said))
+        content.push(base_codec::Json::Obj(kept))
         added = true
       }
       _ => content.push(items[i])
