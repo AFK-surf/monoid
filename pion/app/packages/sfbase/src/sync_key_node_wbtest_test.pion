@@ -158,74 +158,79 @@ test "sync key node: the pointer resting on it shows its tip, what it is catchin
 
 ///|
 test "sync key node: along_row expands and collapses enclosing pill width smoothly without a single-frame snap" {
-  let syncing = signals::signal(Some("正在同步"))
-  let t = ui::Tester::new(fn(_c) { }, w=240.0, h=100.0, loc="src/sfbase/sync_key_node_wbtest.mbt:146:11-146:57@stillfail")
-  ui::set_view_app(fn(root) {
-    let tips = sf::TipLayer::new(fn() { Some(root) })
-    root.row(.Is(true), loc="src/sfbase/sync_key_node_wbtest.mbt:149:5-149:23@stillfail") |> ignore
-    root.box(fn(pill) {
-      pill
-      .row(.Is(true), loc="src/sfbase/sync_key_node_wbtest.mbt:151:7-152:21@stillfail")
-      .height(.Is(Some(40.0)), loc="src/sfbase/sync_key_node_wbtest.mbt:151:7-153:30@stillfail")
-      .padding(.Is((3.0, 3.0, 3.0, 3.0)), loc="src/sfbase/sync_key_node_wbtest.mbt:151:7-154:41@stillfail")
-      .gap(.Is(2.0), loc="src/sfbase/sync_key_node_wbtest.mbt:151:7-155:20@stillfail")
-      .radius(.Is(20.0), loc="src/sfbase/sync_key_node_wbtest.mbt:151:7-156:24@stillfail")
-      .ground(.Is(0xFAFAFAFFL), loc="src/sfbase/sync_key_node_wbtest.mbt:151:7-157:31@stillfail")
-      .fits(.Is(true), loc="src/sfbase/sync_key_node_wbtest.mbt:151:7-158:22@stillfail")
+  for transitions_only in [false, true] {
+    let syncing = signals::signal(Some("正在同步"))
+    let t = ui::Tester::new(fn(_c) { }, w=240.0, h=100.0, loc="src/sfbase/sync_key_node_wbtest.mbt:147:13-147:59@stillfail")
+    ui::set_view_app(fn(root) {
+      if transitions_only {
+        root.transitions_only() |> ignore
+      }
+      let tips = sf::TipLayer::new(fn() { Some(root) })
+      root.row(.Is(true), loc="src/sfbase/sync_key_node_wbtest.mbt:153:7-153:25@stillfail") |> ignore
+      root.box(fn(pill) {
+        pill
+        .row(.Is(true), loc="src/sfbase/sync_key_node_wbtest.mbt:155:9-156:23@stillfail")
+        .height(.Is(Some(40.0)), loc="src/sfbase/sync_key_node_wbtest.mbt:155:9-157:32@stillfail")
+        .padding(.Is((3.0, 3.0, 3.0, 3.0)), loc="src/sfbase/sync_key_node_wbtest.mbt:155:9-158:43@stillfail")
+        .gap(.Is(2.0), loc="src/sfbase/sync_key_node_wbtest.mbt:155:9-159:22@stillfail")
+        .radius(.Is(20.0), loc="src/sfbase/sync_key_node_wbtest.mbt:155:9-160:26@stillfail")
+        .ground(.Is(0xFAFAFAFFL), loc="src/sfbase/sync_key_node_wbtest.mbt:155:9-161:33@stillfail")
+        .fits(.Is(true), loc="src/sfbase/sync_key_node_wbtest.mbt:155:9-162:24@stillfail")
+        |> ignore
+        pill.box(fn(sib) { sib.width(.Is(Some(34.0)), loc="src/sfbase/sync_key_node_wbtest.mbt:164:28-164:53@stillfail").height(.Is(Some(34.0)), loc="src/sfbase/sync_key_node_wbtest.mbt:164:28-164:76@stillfail") |> ignore }, loc="src/sfbase/sync_key_node_wbtest.mbt:164:9-164:89@stillfail") |> ignore
+        sync_key_node(pill, tips, 34.0, 20.0, fn() { syncing.get() }, along_row=true, loc="src/sfbase/sync_key_node_wbtest.mbt:165:9-165:86@stillfail")
+      }, loc="src/sfbase/sync_key_node_wbtest.mbt:154:7-166:9@stillfail")
       |> ignore
-      pill.box(fn(sib) { sib.width(.Is(Some(34.0)), loc="src/sfbase/sync_key_node_wbtest.mbt:160:26-160:51@stillfail").height(.Is(Some(34.0)), loc="src/sfbase/sync_key_node_wbtest.mbt:160:26-160:74@stillfail") |> ignore }, loc="src/sfbase/sync_key_node_wbtest.mbt:160:7-160:87@stillfail") |> ignore
-      sync_key_node(pill, tips, 34.0, 20.0, fn() { syncing.get() }, along_row=true, loc="src/sfbase/sync_key_node_wbtest.mbt:161:7-161:84@stillfail")
-    }, loc="src/sfbase/sync_key_node_wbtest.mbt:150:5-162:7@stillfail")
-    |> ignore
-  })
-  t.draw()
-  let pill_w = fn() -> Double {
-    mbt_compat::arr_fold(t.drawn_rects(), 0.0, fn(acc, r) { if (r.3 - 40.0).abs() < 0.5 && r.2 > acc { r.2 } else { acc } })
-  }
-  let w0 = pill_w()
-  { let __mbt_aa_1203 = (w0 - 40.0).abs() < 0.5; let __mbt_aa_1204 : String = "rest width without sync: \{mbt_compat::double_to_string(w0)}"; if !(__mbt_aa_1203) { panic("assertion failed at sync_key_node_wbtest.mbt:170: " + __mbt_aa_1204) } }
-  // Step right up to just before later_ms so enter sampling starts from the collapsed 40pt pill.
-  t.run_for(sf::later_ms - ui::frame_period_default)
-  if !ui::test_at_a_rate() {
-    let mut prev = pill_w()
-    { let __mbt_aa_1205 = prev < 76.0 - 12.0; let __mbt_aa_1206 : String = "enter sampling must begin before expansion: \{mbt_compat::double_to_string(prev)}"; if !(__mbt_aa_1205) { panic("assertion failed at sync_key_node_wbtest.mbt:175: " + __mbt_aa_1206) } }
-    let mut max_step = 0.0
-    for _ in 0..<40 {
-      t.run_for(ui::frame_period_default)
-      let cur = pill_w()
-      let d = (cur - prev).abs()
-      if d > max_step {
-        max_step = d
-      }
-      prev = cur
+    })
+    t.draw()
+    let pill_w = fn() -> Double {
+      mbt_compat::arr_fold(t.drawn_rects(), 0.0, fn(acc, r) { if (r.3 - 40.0).abs() < 0.5 && r.2 > acc { r.2 } else { acc } })
     }
-    { let __mbt_aa_1207 = (prev - 76.0).abs() < 0.5; let __mbt_aa_1208 : String = "expanded pill width: \{mbt_compat::double_to_string(prev)}"; if !(__mbt_aa_1207) { panic("assertion failed at sync_key_node_wbtest.mbt:186: " + __mbt_aa_1208) } }
-    { let __mbt_aa_1209 = max_step < 12.0; let __mbt_aa_1210 : String = "enter width jumped \{mbt_compat::double_to_string(max_step)}pt in one frame"; if !(__mbt_aa_1209) { panic("assertion failed at sync_key_node_wbtest.mbt:187: " + __mbt_aa_1210) } }
-  } else {
-    t.run_for(ui::move_most_ms)
-    { let __mbt_aa_1211 = (pill_w() - 76.0).abs() < 0.5; let __mbt_aa_1212 : String = "expanded pill width: \{mbt_compat::double_to_string(pill_w())}"; if !(__mbt_aa_1211) { panic("assertion failed at sync_key_node_wbtest.mbt:190: " + __mbt_aa_1212) } }
-  }
-  // Finish syncing and verify smooth collapse back to 40pt without snapping.
-  syncing.set(Option::None)
-  t.draw()
-  t.run_for(sync_settle_least * sync_rest_gone + sync_back_ms + sync_tick_ms + sync_done_ms - ui::frame_period_default)
-  if !ui::test_at_a_rate() {
-    let mut prev = pill_w()
-    { let __mbt_aa_1213 = prev > 40.0 + 12.0; let __mbt_aa_1214 : String = "exit sampling must begin before collapse: \{mbt_compat::double_to_string(prev)}"; if !(__mbt_aa_1213) { panic("assertion failed at sync_key_node_wbtest.mbt:198: " + __mbt_aa_1214) } }
-    let mut max_step = 0.0
-    for _ in 0..<80 {
-      t.run_for(ui::frame_period_default)
-      let cur = pill_w()
-      let d = (cur - prev).abs()
-      if d > max_step {
-        max_step = d
+    let w0 = pill_w()
+    { let __mbt_aa_1203 = (w0 - 40.0).abs() < 0.5; let __mbt_aa_1204 : String = "rest width without sync: \{mbt_compat::double_to_string(w0)}"; if !(__mbt_aa_1203) { panic("assertion failed at sync_key_node_wbtest.mbt:174: " + __mbt_aa_1204) } }
+    // Step right up to just before later_ms so enter sampling starts from the collapsed 40pt pill.
+    t.run_for(sf::later_ms - ui::frame_period_default)
+    if !ui::test_at_a_rate() {
+      let mut prev = pill_w()
+      { let __mbt_aa_1205 = prev < 76.0 - 12.0; let __mbt_aa_1206 : String = "enter sampling must begin before expansion: \{mbt_compat::double_to_string(prev)}"; if !(__mbt_aa_1205) { panic("assertion failed at sync_key_node_wbtest.mbt:179: " + __mbt_aa_1206) } }
+      let mut max_step = 0.0
+      for _ in 0..<40 {
+        t.run_for(ui::frame_period_default)
+        let cur = pill_w()
+        let d = (cur - prev).abs()
+        if d > max_step {
+          max_step = d
+        }
+        prev = cur
       }
-      prev = cur
+      { let __mbt_aa_1207 = (prev - 76.0).abs() < 0.5; let __mbt_aa_1208 : String = "expanded pill width: \{mbt_compat::double_to_string(prev)}"; if !(__mbt_aa_1207) { panic("assertion failed at sync_key_node_wbtest.mbt:190: " + __mbt_aa_1208) } }
+      { let __mbt_aa_1209 = max_step < 12.0; let __mbt_aa_1210 : String = "enter width jumped \{mbt_compat::double_to_string(max_step)}pt in one frame"; if !(__mbt_aa_1209) { panic("assertion failed at sync_key_node_wbtest.mbt:191: " + __mbt_aa_1210) } }
+    } else {
+      t.run_for(ui::move_most_ms)
+      { let __mbt_aa_1211 = (pill_w() - 76.0).abs() < 0.5; let __mbt_aa_1212 : String = "expanded pill width: \{mbt_compat::double_to_string(pill_w())}"; if !(__mbt_aa_1211) { panic("assertion failed at sync_key_node_wbtest.mbt:194: " + __mbt_aa_1212) } }
     }
-    { let __mbt_aa_1215 = (prev - 40.0).abs() < 0.5; let __mbt_aa_1216 : String = "collapsed pill width: \{mbt_compat::double_to_string(prev)}"; if !(__mbt_aa_1215) { panic("assertion failed at sync_key_node_wbtest.mbt:209: " + __mbt_aa_1216) } }
-    { let __mbt_aa_1217 = max_step < 12.0; let __mbt_aa_1218 : String = "exit width jumped \{mbt_compat::double_to_string(max_step)}pt in one frame"; if !(__mbt_aa_1217) { panic("assertion failed at sync_key_node_wbtest.mbt:210: " + __mbt_aa_1218) } }
-  } else {
-    t.run_for(ui::move_most_ms)
-    { let __mbt_aa_1219 = (pill_w() - 40.0).abs() < 0.5; let __mbt_aa_1220 : String = "collapsed pill width: \{mbt_compat::double_to_string(pill_w())}"; if !(__mbt_aa_1219) { panic("assertion failed at sync_key_node_wbtest.mbt:213: " + __mbt_aa_1220) } }
+    // Finish syncing and verify smooth collapse back to 40pt without snapping.
+    syncing.set(Option::None)
+    t.draw()
+    t.run_for(sync_settle_least * sync_rest_gone + sync_back_ms + sync_tick_ms + sync_done_ms - ui::frame_period_default)
+    if !ui::test_at_a_rate() {
+      let mut prev = pill_w()
+      { let __mbt_aa_1213 = prev > 40.0 + 12.0; let __mbt_aa_1214 : String = "exit sampling must begin before collapse: \{mbt_compat::double_to_string(prev)}"; if !(__mbt_aa_1213) { panic("assertion failed at sync_key_node_wbtest.mbt:202: " + __mbt_aa_1214) } }
+      let mut max_step = 0.0
+      for _ in 0..<80 {
+        t.run_for(ui::frame_period_default)
+        let cur = pill_w()
+        let d = (cur - prev).abs()
+        if d > max_step {
+          max_step = d
+        }
+        prev = cur
+      }
+      { let __mbt_aa_1215 = (prev - 40.0).abs() < 0.5; let __mbt_aa_1216 : String = "collapsed pill width: \{mbt_compat::double_to_string(prev)}"; if !(__mbt_aa_1215) { panic("assertion failed at sync_key_node_wbtest.mbt:213: " + __mbt_aa_1216) } }
+      { let __mbt_aa_1217 = max_step < 12.0; let __mbt_aa_1218 : String = "exit width jumped \{mbt_compat::double_to_string(max_step)}pt in one frame"; if !(__mbt_aa_1217) { panic("assertion failed at sync_key_node_wbtest.mbt:214: " + __mbt_aa_1218) } }
+    } else {
+      t.run_for(ui::move_most_ms)
+      { let __mbt_aa_1219 = (pill_w() - 40.0).abs() < 0.5; let __mbt_aa_1220 : String = "collapsed pill width: \{mbt_compat::double_to_string(pill_w())}"; if !(__mbt_aa_1219) { panic("assertion failed at sync_key_node_wbtest.mbt:217: " + __mbt_aa_1220) } }
+    }
   }
 }

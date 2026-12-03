@@ -165,18 +165,22 @@ pub fn sync_key_node(parent : view::View, tips : sf::TipLayer, side : Double, ma
   }
   if along_row {
     mount(parent, fn(host, said, shown, resting, back, ticked, rest) {
+      // (real app roots set `transitions_only()`: bridge `shown` into a transition scoped to `host` so
+      // `host.show(along_row=true)` smoothly glides width/gap/opacity instead of snapping in one frame)
+      let shown_on = signals::signal(signals::untracked(shown))
+      host.reacts(shown, fn(on) { view::transition(within=host, fn() { shown_on.set(on) }) }, at_start=false)
       // (come_across: smooth width, gap, opacity, and travel-axis clip managed by the framework)
-      host.show(along_row=true, shown, loc=loc, fn(k) {
+      host.show(along_row=true, fn() { shown_on.get() }, loc=loc, fn(k) {
         k
-        .width(.Is(Some(side)), loc="src/sfbase/sync_key_node.mbt:169:9-170:31@stillfail")
-        .height(.Is(Some(side)), loc="src/sfbase/sync_key_node.mbt:169:9-171:32@stillfail")
-        .shrink(.Is(0.0), loc="src/sfbase/sync_key_node.mbt:169:9-172:25@stillfail")
-        .radius(.Is(side / 2.0), loc="src/sfbase/sync_key_node.mbt:169:9-173:32@stillfail")
-        .lines_up(.Is(Some(.Middle)), loc="src/sfbase/sync_key_node.mbt:169:9-174:36@stillfail")
-        .lies_along(.Is(.Middle), loc="src/sfbase/sync_key_node.mbt:169:9-175:32@stillfail")
-        .says(.By(fn() { Some(view::said(.Status, label=said.get())) }), loc="src/sfbase/sync_key_node.mbt:169:9-176:71@stillfail")
+        .width(.Is(Some(side)), loc="src/sfbase/sync_key_node.mbt:173:9-174:31@stillfail")
+        .height(.Is(Some(side)), loc="src/sfbase/sync_key_node.mbt:173:9-175:32@stillfail")
+        .shrink(.Is(0.0), loc="src/sfbase/sync_key_node.mbt:173:9-176:25@stillfail")
+        .radius(.Is(side / 2.0), loc="src/sfbase/sync_key_node.mbt:173:9-177:32@stillfail")
+        .lines_up(.Is(Some(.Middle)), loc="src/sfbase/sync_key_node.mbt:173:9-178:36@stillfail")
+        .lies_along(.Is(.Middle), loc="src/sfbase/sync_key_node.mbt:173:9-179:32@stillfail")
+        .says(.By(fn() { Some(view::said(.Status, label=said.get())) }), loc="src/sfbase/sync_key_node.mbt:173:9-180:71@stillfail")
         |> ignore
-        k.box(fn(m) { build_mark(m, rest, resting, back, ticked) }, loc="src/sfbase/sync_key_node.mbt:178:9-178:68@stillfail") |> ignore
+        k.box(fn(m) { build_mark(m, rest, resting, back, ticked) }, loc="src/sfbase/sync_key_node.mbt:182:9-182:68@stillfail") |> ignore
         ignore(sf::tip_node(tips, k, fn() { said.get() }, side=.Bottom, within=true))
       })
     })
@@ -192,30 +196,30 @@ pub fn sync_key_node(parent : view::View, tips : sf::TipLayer, side : Double, ma
           off_there.v = fn() { }
           if on {
             there.set(true)
-            fade.go_ms(k, 1.0, motion::presence_in_ms, loc="src/sfbase/sync_key_node.mbt:194:13-194:55@stillfail")
+            fade.go_ms(k, 1.0, motion::presence_in_ms, loc="src/sfbase/sync_key_node.mbt:198:13-198:55@stillfail")
           } else if signals::untracked(fn() { there.get() }) {
             // (fading out only from where it showed: nothing waited for where it never did)
-            fade.go(k, 0.0, motion::tween(sync_out_ms, ease=.Leave), loc="src/sfbase/sync_key_node.mbt:197:13-197:68@stillfail")
-            off_there.v = k.at_moment(k.cause_at() + sync_out_ms, fn() { there.set(false) }, loc="src/sfbase/sync_key_node.mbt:198:29-198:95@stillfail")
+            fade.go(k, 0.0, motion::tween(sync_out_ms, ease=.Leave), loc="src/sfbase/sync_key_node.mbt:201:13-201:68@stillfail")
+            off_there.v = k.at_moment(k.cause_at() + sync_out_ms, fn() { there.set(false) }, loc="src/sfbase/sync_key_node.mbt:202:29-202:95@stillfail")
           }
         })
         k.owns(fn() { (off_there.v)() }) |> ignore
         k
-        .width(.Is(Some(side)), loc="src/sfbase/sync_key_node.mbt:202:9-203:31@stillfail")
-        .height(.Is(Some(side)), loc="src/sfbase/sync_key_node.mbt:202:9-204:32@stillfail")
-        .shrink(.Is(0.0), loc="src/sfbase/sync_key_node.mbt:202:9-205:25@stillfail")
-        .radius(.Is(side / 2.0), loc="src/sfbase/sync_key_node.mbt:202:9-206:32@stillfail")
-        .lines_up(.Is(Some(.Middle)), loc="src/sfbase/sync_key_node.mbt:202:9-207:36@stillfail")
-        .lies_along(.Is(.Middle), loc="src/sfbase/sync_key_node.mbt:202:9-208:32@stillfail")
-        .alpha(.By(fn() { sf::dmin(1.0, fade.shown(k)) }), loc="src/sfbase/sync_key_node.mbt:202:9-209:58@stillfail")
-        .laid_nowhere(.By(fn() { !there.get() }), loc="src/sfbase/sync_key_node.mbt:202:9-210:49@stillfail")
-        .says(.By(fn() { Some(view::said(.Status, label=said.get())) }), loc="src/sfbase/sync_key_node.mbt:202:9-211:71@stillfail")
+        .width(.Is(Some(side)), loc="src/sfbase/sync_key_node.mbt:206:9-207:31@stillfail")
+        .height(.Is(Some(side)), loc="src/sfbase/sync_key_node.mbt:206:9-208:32@stillfail")
+        .shrink(.Is(0.0), loc="src/sfbase/sync_key_node.mbt:206:9-209:25@stillfail")
+        .radius(.Is(side / 2.0), loc="src/sfbase/sync_key_node.mbt:206:9-210:32@stillfail")
+        .lines_up(.Is(Some(.Middle)), loc="src/sfbase/sync_key_node.mbt:206:9-211:36@stillfail")
+        .lies_along(.Is(.Middle), loc="src/sfbase/sync_key_node.mbt:206:9-212:32@stillfail")
+        .alpha(.By(fn() { sf::dmin(1.0, fade.shown(k)) }), loc="src/sfbase/sync_key_node.mbt:206:9-213:58@stillfail")
+        .laid_nowhere(.By(fn() { !there.get() }), loc="src/sfbase/sync_key_node.mbt:206:9-214:49@stillfail")
+        .says(.By(fn() { Some(view::said(.Status, label=said.get())) }), loc="src/sfbase/sync_key_node.mbt:206:9-215:71@stillfail")
         |> ignore
-        k.show(at_once=true, fn() { there.get() }, fn(m) { build_mark(m, rest, resting, back, ticked) }, loc="src/sfbase/sync_key_node.mbt:213:9-213:105@stillfail")
+        k.show(at_once=true, fn() { there.get() }, fn(m) { build_mark(m, rest, resting, back, ticked) }, loc="src/sfbase/sync_key_node.mbt:217:9-217:105@stillfail")
         // (no control, it takes no press: its tip shown by the pointer within it, as it is placed)
         ignore(sf::tip_node(tips, k, fn() { said.get() }, side=.Bottom, within=true))
       })
-    }, loc="src/sfbase/sync_key_node.mbt:183:5-217:7@stillfail")
+    }, loc="src/sfbase/sync_key_node.mbt:187:5-221:7@stillfail")
     |> ignore
   }
 }

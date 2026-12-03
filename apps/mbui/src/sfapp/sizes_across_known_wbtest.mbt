@@ -8,7 +8,7 @@ fn init {
   @ui.sizes_across_known([
     ("src/sfapp/board_wbtest.mbt", 1),
     ("src/sfapp/duo_wbtest.mbt", 14),
-    ("src/sfapp/home_wbtest.mbt", 1),
+    ("src/sfapp/home_wbtest.mbt", 2),
     ("src/sfapp/newchat_crowded_wbtest.mbt", 2),
     ("src/sfapp/newchat_send_wbtest.mbt", 1),
     ("src/sfapp/open_whole_wbtest.mbt", 1),

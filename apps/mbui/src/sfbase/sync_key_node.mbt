@@ -164,8 +164,12 @@ pub fn sync_key_node(
   }
   if along_row {
     mount(parent, fn(host, said, shown, resting, back, ticked, rest) {
+      // (real app roots set `transitions_only()`: bridge `shown` into a transition scoped to `host` so
+      // `host.show(along_row=true)` smoothly glides width/gap/opacity instead of snapping in one frame)
+      let shown_on = @signals.signal(@signals.untracked(shown))
+      host.reacts(shown, fn(on) { @view.transition(within=host, fn() { shown_on.set(on) }) }, at_start=false)
       // (come_across: smooth width, gap, opacity, and travel-axis clip managed by the framework)
-      host.show(along_row=true, shown, loc~, fn(k) {
+      host.show(along_row=true, fn() { shown_on.get() }, loc~, fn(k) {
         k
         .width(Is(Some(side)))
         .height(Is(Some(side)))
