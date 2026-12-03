@@ -130,6 +130,8 @@ class FakeCommaServer {
       socket.on("end", () => {
         socket.end();
       });
+      // (the station closing a socket while an answer is on its way resets it: that answer is lost as Comma's would be)
+      socket.on("error", () => {});
       socket.on("close", () => {
         this.allSockets.delete(socket);
         if (this.socket === socket) this.socket = null;
