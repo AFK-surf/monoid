@@ -127,7 +127,7 @@ fn is_valid_host_target_chars(s : String) -> Bool {
   true
 }
 
-fn is_valid_tcp_target(target : String) -> Option[String] {
+fn is_valid_tcp_target(target : String) -> Option[(String, String)] {
   let raw = target.to_bytes()
   let mut last_colon = -1
   let mut i = raw.length() - 1
@@ -139,7 +139,7 @@ fn is_valid_tcp_target(target : String) -> Option[String] {
     i = i - 1
   }
   if last_colon <= 0 || last_colon + 1 >= raw.length() {
-    return Some("a tcp device's target is host:port")
+    return Some(("a tcp device's target is host:port", "station.refused.device.tcpTarget"))
   }
   let host = station_common::slice_bytes_str(raw, 0, last_colon)
   let port_s = station_common::slice_bytes_str(raw, last_colon + 1, raw.length())
@@ -150,7 +150,7 @@ fn is_valid_tcp_target(target : String) -> Option[String] {
     while k < hb.length() - 1 {
       let b = hb[k].to_int() & 0xFF
       if !(is_hex_byte(b) || b == 0x3A || b == 0x2E) {
-        return Some("a tcp device's target is host:port")
+        return Some(("a tcp device's target is host:port", "station.refused.device.tcpTarget"))
       }
       k = k + 1
     }
@@ -158,22 +158,22 @@ fn is_valid_tcp_target(target : String) -> Option[String] {
     for k in 0..<hb.length() {
       let b = hb[k].to_int() & 0xFF
       if !(station_common::is_ascii_alnum(b) || b == 0x2E || b == 0x2D) {
-        return Some("a tcp device's target is host:port")
+        return Some(("a tcp device's target is host:port", "station.refused.device.tcpTarget"))
       }
     }
   }
   if port_s.length() > 5 || (port_s.to_bytes()[0].to_int() & 0xFF) == 0x30 {
-    return Some("a tcp device's target is host:port")
+    return Some(("a tcp device's target is host:port", "station.refused.device.tcpTarget"))
   }
   match parse_uint_decimal(port_s) {
     Some(p) => {
       if p < 1 || p > 65535 {
-        Some("a tcp device's port is 1 to 65535")
+        Some(("a tcp device's port is 1 to 65535", "station.refused.device.tcpPort"))
       } else {
         None
       }
     }
-    None => Some("a tcp device's target is host:port")
+    None => Some(("a tcp device's target is host:port", "station.refused.device.tcpTarget"))
   }
 }
 
@@ -194,14 +194,33 @@ fn is_valid_com_port(s : String) -> Bool {
 
 /// Validate a device specification (1:1 with `client/core-ts/src/rig-form.ts` `deviceRefusal`).
 pub fn device_refusal(d : DeviceSpec) -> Option[String] {
+  match device_refused(d) {
+    Some((why, _)) => Some(why)
+    None => None
+  }
+}
+
+/// The station catalog key (`station.refused.device.*`) the words of `device_refusal(d)` are said with
+/// (`rig-form.ts` `deviceRefusalKey`).
+pub fn device_refusal_key(d : DeviceSpec) -> Option[String] {
+  match device_refused(d) {
+    Some((_, key)) => Some(key)
+    None => None
+  }
+}
+
+let DEVICE_BAD_DETAILS : String = "station.refused.device.badDetails"
+
+/// Why `d` is no device, and the key its words are said with (`rig-form.ts` `deviceRefused`).
+fn device_refused(d : DeviceSpec) -> Option[(String, String)] {
   if !is_valid_device_id(d.id) {
-    return Some("a device has an id of 16 hex digits")
+    return Some(("a device has an id of 16 hex digits", DEVICE_BAD_DETAILS))
   }
   if d.name.length() > 80 || station_common::trim_ascii(d.name) == "" {
-    return Some("a device has a name, up to 80 characters")
+    return Some(("a device has a name, up to 80 characters", "station.refused.device.nameInvalid"))
   }
   if d.target.length() > 256 || station_common::trim_ascii(d.target) == "" || has_space_or_nul(d.target) {
-    return Some("target: what it is reached at, with no spaces")
+    return Some(("target: what it is reached at, with no spaces", "station.refused.device.targetInvalid"))
   }
   match d.kind {
     DeviceKind::Tcp => {
@@ -212,17 +231,17 @@ pub fn device_refusal(d : DeviceSpec) -> Option[String] {
     }
     DeviceKind::Serial => {
       if !str_starts_with_ci(d.target, "/") && !is_valid_com_port(d.target) {
-        return Some("a serial device's target is its path (/dev/…) or COMn")
+        return Some(("a serial device's target is its path (/dev/…) or COMn", "station.refused.device.serialTarget"))
       }
     }
     DeviceKind::AirPlay => {
       if has_ascii_ctrl(d.target) || !is_valid_host_target_chars(d.target) {
-        return Some("an airplay device's target is a device identifier, hostname or IP")
+        return Some(("an airplay device's target is a device identifier, hostname or IP", "station.refused.device.airplayTarget"))
       }
     }
     DeviceKind::AndroidTv => {
       if has_ascii_ctrl(d.target) || !is_valid_host_target_chars(d.target) {
-        return Some("an android_tv device's target is an IP, hostname or host:port")
+        return Some(("an android_tv device's target is an IP, hostname or host:port", "station.refused.device.androidTvTarget"))
       }
     }
     DeviceKind::Adb => ()
@@ -230,7 +249,7 @@ pub fn device_refusal(d : DeviceSpec) -> Option[String] {
   match d.baud {
     Some(b) => {
       if b < 50 || b > 4000000 {
-        return Some("baud: 50 to 4000000")
+        return Some(("baud: 50 to 4000000", DEVICE_BAD_DETAILS))
       }
     }
     None => ()
@@ -238,7 +257,7 @@ pub fn device_refusal(d : DeviceSpec) -> Option[String] {
   match d.model {
     Some(m) => {
       if m.length() > 120 || has_ascii_ctrl(m) {
-        return Some("model: up to 120 characters")
+        return Some(("model: up to 120 characters", DEVICE_BAD_DETAILS))
       }
     }
     None => ()
@@ -248,29 +267,29 @@ pub fn device_refusal(d : DeviceSpec) -> Option[String] {
       match d.kind {
         DeviceKind::AirPlay => {
           if protos.length() > 3 || has_duplicate_str(protos) {
-            return Some("protocols: up to 3 distinct values from airplay, companion or raop")
+            return Some(("protocols: up to 3 distinct values from airplay, companion or raop", DEVICE_BAD_DETAILS))
           }
           for i in 0..<protos.length() {
             let p = protos[i]
             if p != "airplay" && p != "companion" && p != "raop" {
-              return Some("protocols: up to 3 distinct values from airplay, companion or raop")
+              return Some(("protocols: up to 3 distinct values from airplay, companion or raop", DEVICE_BAD_DETAILS))
             }
           }
         }
         DeviceKind::AndroidTv => {
           if protos.length() > 2 || has_duplicate_str(protos) {
-            return Some("protocols: up to 2 distinct values from atv_remote or adb")
+            return Some(("protocols: up to 2 distinct values from atv_remote or adb", DEVICE_BAD_DETAILS))
           }
           for i in 0..<protos.length() {
             let p = protos[i]
             if p != "atv_remote" && p != "adb" {
-              return Some("protocols: up to 2 distinct values from atv_remote or adb")
+              return Some(("protocols: up to 2 distinct values from atv_remote or adb", DEVICE_BAD_DETAILS))
             }
           }
         }
         _ => {
           if protos.length() > 0 {
-            return Some("protocols is only supported for airplay and android_tv devices")
+            return Some(("protocols is only supported for airplay and android_tv devices", DEVICE_BAD_DETAILS))
           }
         }
       }

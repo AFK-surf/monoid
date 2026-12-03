@@ -330,7 +330,14 @@ test "P1-A & P2-A: non-head ws commit recovery rejects rotated key and renewal p
   // P1-A: Old-key hello carries root chain (with p_ws NOT at head) + rotated cloud_keys open_body.
   // Station exits waiting, re-verifies against rotated cloud_keys -> MUST REJECT old_jwt!
   match verify_member_credential(cloud, hello_old_bring, endpoint_id, now_s) {
-    Err(refusal) => test_wd_assert(refusal.error == "unknown credential key", "unexpected refusal: " + refusal.error)
+    Err(refusal) => {
+      test_wd_assert(refusal.error == "unknown credential key", "unexpected refusal: " + refusal.error)
+      // (Node `refusalOf`'s bytes for a credential's own refusal: its words, then the generic code of 401)
+      test_wd_assert(
+        base_codec::json_stringify(refusal.line) == "{\"error\":\"unknown credential key\",\"errorCode\":{\"key\":\"station.refused.forbidden\",\"args\":{\"status\":401}}}",
+        "credential refusal bytes: " + base_codec::json_stringify(refusal.line),
+      )
+    }
     Ok(_) => panic("P1-A: rotated-out old credential must be rejected; bodies=" + cloud.bodies().values().length().to_string() + " chains=" + cloud.person_chains.length().to_string() + " gkeys=" + base_codec::json_stringify(cloud.grant_keys(now_s)))
   }
   match cloud.locked(now_s) {

@@ -1,0 +1,31 @@
+// A station's refusal as the outbox tells it (`parse_station_error`): its `errorCode` said in the person's language, else
+// the words it wrote; `core-ts` `station/requests.ts` `httpError` says the same.
+
+fn lor_must(ok : Bool, what : String) -> Unit {
+  if !ok {
+    panic(what)
+  }
+}
+
+fn body(text : String) -> Bytes {
+  text.to_bytes()
+}
+
+test "parse_station_error says a valid errorCode in the language asked, and keeps the station's code" {
+  let text = "{\"error\":\"no route GET /x\",\"code\":\"vault_refused\",\"errorCode\":{\"key\":\"station.refused.noRoute\",\"args\":{\"method\":\"GET\",\"path\":\"/x\"}}}"
+  let (code, en) = parse_station_error(body(text), 404, "en", "https://app.still.fail")
+  lor_must(code == "vault_refused", "the machine code stays")
+  lor_must(en == "This station doesn't know this request (GET /x); update it", "said in en")
+  let (_, zh) = parse_station_error(body(text), 404, "zh", "https://app.still.fail")
+  lor_must(zh == "这台 station 不认识这个请求（GET /x），请更新它", "said in zh")
+}
+
+test "parse_station_error says the station's words where there is no errorCode or it is not valid" {
+  let (code, said) = parse_station_error(body("{\"error\":\"the request is granted\"}"), 409, "en", "https://app.still.fail")
+  lor_must(code == "http_409" && said == "the request is granted", "no code: its words")
+  let bad = "{\"error\":\"words\",\"errorCode\":{\"key\":\"station.refused.nowhere\"}}"
+  let (_, kept) = parse_station_error(body(bad), 400, "en", "https://app.still.fail")
+  lor_must(kept == "words", "a code not valid: its words")
+  let (c2, none) = parse_station_error(body("not json"), 502, "en", "https://app.still.fail")
+  lor_must(c2 == "http_502" && none == "Retry after checking station permissions or connection.", "no body: the fallback")
+}

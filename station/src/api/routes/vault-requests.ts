@@ -25,10 +25,12 @@ import { wall } from "../../ops/fibers.ts";
 import type { BrowseAnswer, Deny, Grant } from "../../vault/crypto.ts";
 import { type PlainItem, type PlainStore, plainOk, shown } from "../../vault/plain.ts";
 import type { Secrets } from "../../vault/secrets.ts";
+import { type Why, isWhy } from "../../vault/why.ts";
 import type { Viewer } from "../../mesh/credential.ts";
 import type { Route } from "../admin.ts";
 import type { Events } from "../events.ts";
 import { type Answer, type Request, json, param } from "../request.ts";
+import { type NoticeArg, type NoticeCode, code as noticeCode, genericCode, refusalWords, wordsIn } from "../../ops/notice-code.ts";
 
 export type VaultRequestsDeps = {
   secrets: Secrets;
@@ -38,7 +40,18 @@ export type VaultRequestsDeps = {
   events?: Events;
 };
 
-const refuse = (status: number, code: string, error: string, more: Record<string, unknown> = {}): Answer => json(status, JSON.stringify({ error, code, ...more }));
+/// A refusal's body: `error` its words, `errorCode` the notice code beside them, the route's own `code` (what the app takes).
+const refuse = (status: number, code: string, error: string, errorCode: NoticeCode, more: Record<string, unknown> = {}): Answer =>
+  json(status, JSON.stringify({ error, errorCode, code, ...more }));
+/// A refusal that is a catalog key: its words in the requester's language.
+const refused = (r: Request, status: number, code: string, key: string, args: Record<string, NoticeArg | undefined> = {}): Answer => {
+  const c = noticeCode(key, args);
+  return refuse(status, code, refusalWords(c, r.lang), c);
+};
+/// Why a decision or item was refused: a validator's words alone (a generic code by status), or a decision's `Why`: its
+/// code, with its words in the requester's language when it is a catalog key's.
+const whyRefusal = (r: Request, status: number, code: string, why: string | Why): Answer =>
+  typeof why === "string" ? refuse(status, code, why, genericCode(status)) : refuse(status, code, wordsIn(why, r.lang), why.code);
 
 /// Preparation is shared; a caller that disconnects stops waiting without cancelling the other callers' work.
 async function preparedBeforeCancel(preparing: Promise<void>, signal?: AbortSignal): Promise<boolean> {
@@ -64,13 +77,13 @@ function body(r: Request): unknown {
 
 export const routes = ({ secrets, plain, lock, events }: VaultRequestsDeps): Route[] => {
   const locked = (r: Request) => lock(r.viewer.workspace, r.viewer);
-  const NEEDS_LOCK = () => refuse(409, "vault_needs_lock", "the vault needs the workspace's security mode (its lock) pinned on this station");
+  const NEEDS_LOCK = (r: Request) => refused(r, 409, "vault_needs_lock", "station.refused.vault.needsLock");
   /// A decision: taken, or why not.
-  const decide = (r: Request, f: (o: any) => string | null): Answer => {
+  const decide = (r: Request, f: (o: any) => Why | null): Answer => {
     const o = body(r);
-    if (o === null || typeof o !== "object") return refuse(400, "vault_invalid", "a decision, as JSON");
+    if (o === null || typeof o !== "object") return refuse(400, "vault_invalid", "a decision, as JSON", genericCode(400));
     const why = f(o);
-    return why === null ? json(200, JSON.stringify({ ok: true })) : refuse(409, "vault_refused", why);
+    return why === null ? json(200, JSON.stringify({ ok: true })) : whyRefusal(r, 409, "vault_refused", why);
   };
   const owner = (r: Request) => r.viewer.email.toLowerCase();
   return [
@@ -81,18 +94,18 @@ export const routes = ({ secrets, plain, lock, events }: VaultRequestsDeps): Rou
         let current = locked(r);
         for (;;) {
           const before = current;
-          if (r.signal?.aborted) return refuse(503, "read_cancelled", "read cancelled");
-          if (!await preparedBeforeCancel(secrets.preparePending(r.viewer.workspace, before !== null), r.signal)) return refuse(503, "read_cancelled", "read cancelled");
+          if (r.signal?.aborted) return refuse(503, "read_cancelled", "read cancelled", genericCode(503));
+          if (!await preparedBeforeCancel(secrets.preparePending(r.viewer.workspace, before !== null), r.signal)) return refuse(503, "read_cancelled", "read cancelled", genericCode(503));
           current = locked(r);
           if (current === before) break;
-          if (current === null) return refuse(409, "lock_changed", "the workspace's security mode changed while the requests were prepared; try again");
+          if (current === null) return refused(r, 409, "lock_changed", "station.refused.vault.lockChanged");
           // (its members' own locks, no security mode: nothing of this device's to admit again, whose vault may not be on)
           if (current.genesis === "") continue;
           const v = r.viewer;
           try {
             admit(current, { sub: v.sub, endpoint: v.device, base: v.lockDevice?.base, proof: v.lockDevice?.proof }, Math.floor(wall.now() / 1000));
           } catch {
-            return refuse(403, "lock_unconfirmed", "this device is no longer admitted to the workspace");
+            return refused(r, 403, "lock_unconfirmed", "station.refused.vault.deviceNotAdmitted");
           }
         }
         return json(200, JSON.stringify({ requests: secrets.pending(r.viewer.workspace, current, r.viewer) }));
@@ -103,7 +116,7 @@ export const routes = ({ secrets, plain, lock, events }: VaultRequestsDeps): Rou
       pattern: /^\/vault\/grants$/,
       handle: async (r) => {
         const l = locked(r);
-        return l === null ? NEEDS_LOCK() : decide(r, (o) => secrets.grant(l, r.viewer.sub, o as Grant));
+        return l === null ? NEEDS_LOCK(r) : decide(r, (o) => secrets.grantWhy(l, r.viewer.sub, o as Grant));
       },
     },
     {
@@ -111,7 +124,7 @@ export const routes = ({ secrets, plain, lock, events }: VaultRequestsDeps): Rou
       pattern: /^\/vault\/denials$/,
       handle: async (r) => {
         const l = locked(r);
-        return l === null ? NEEDS_LOCK() : decide(r, (o) => secrets.deny(l, r.viewer.sub, o as Deny, r.viewer.email));
+        return l === null ? NEEDS_LOCK(r) : decide(r, (o) => secrets.denyWhy(l, r.viewer.sub, o as Deny, r.viewer.email));
       },
     },
     {
@@ -120,7 +133,7 @@ export const routes = ({ secrets, plain, lock, events }: VaultRequestsDeps): Rou
       pattern: /^\/vault\/saves$/,
       handle: async (r) => {
         const l = locked(r);
-        return l === null ? NEEDS_LOCK() : decide(r, (o) => secrets.saved(l, r.viewer.sub, o));
+        return l === null ? NEEDS_LOCK(r) : decide(r, (o) => secrets.savedWhy(l, r.viewer.sub, o));
       },
     },
     {
@@ -129,7 +142,7 @@ export const routes = ({ secrets, plain, lock, events }: VaultRequestsDeps): Rou
       pattern: /^\/vault\/described$/,
       handle: async (r) => {
         const l = locked(r);
-        return l === null ? NEEDS_LOCK() : decide(r, (o) => secrets.described(l, r.viewer.sub, o));
+        return l === null ? NEEDS_LOCK(r) : decide(r, (o) => secrets.describedWhy(l, r.viewer.sub, o));
       },
     },
     {
@@ -138,7 +151,7 @@ export const routes = ({ secrets, plain, lock, events }: VaultRequestsDeps): Rou
       pattern: /^\/vault\/removed$/,
       handle: async (r) => {
         const l = locked(r);
-        return l === null ? NEEDS_LOCK() : decide(r, (o) => secrets.removed(l, r.viewer.sub, o));
+        return l === null ? NEEDS_LOCK(r) : decide(r, (o) => secrets.removedWhy(l, r.viewer.sub, o));
       },
     },
     {
@@ -147,7 +160,7 @@ export const routes = ({ secrets, plain, lock, events }: VaultRequestsDeps): Rou
       pattern: /^\/vault\/browses$/,
       handle: async (r) => {
         const l = locked(r);
-        return l === null ? NEEDS_LOCK() : decide(r, (o) => secrets.browsed(l, r.viewer.sub, o as BrowseAnswer));
+        return l === null ? NEEDS_LOCK(r) : decide(r, (o) => secrets.browsedWhy(l, r.viewer.sub, o as BrowseAnswer));
       },
     },
     {
@@ -174,7 +187,7 @@ export const routes = ({ secrets, plain, lock, events }: VaultRequestsDeps): Rou
       handle: async (r) => {
         const o = body(r) as { lasts?: unknown; at?: unknown } | null;
         const why = plain.setLasts(r.viewer.workspace, owner(r), o?.lasts, o?.at);
-        return why === null ? json(200, JSON.stringify({ ok: true })) : refuse(400, "vault_invalid", why);
+        return why === null ? json(200, JSON.stringify({ ok: true })) : whyRefusal(r, 400, "vault_invalid", why);
       },
     },
     {
@@ -182,7 +195,7 @@ export const routes = ({ secrets, plain, lock, events }: VaultRequestsDeps): Rou
       pattern: /^\/vault\/plain\/item$/,
       handle: async (r) => {
         const i = plain.item(r.viewer.workspace, param(r, "id") ?? "");
-        if (i === null || i.owner !== owner(r) || i.deleted) return refuse(404, "vault_unknown", "no such item here, or not yours");
+        if (i === null || i.owner !== owner(r) || i.deleted) return refuse(404, "vault_unknown", "no such item here, or not yours", genericCode(404));
         return json(200, JSON.stringify({ item: i }));
       },
     },
@@ -192,32 +205,32 @@ export const routes = ({ secrets, plain, lock, events }: VaultRequestsDeps): Rou
       handle: async (r) => {
         const ws = r.viewer.workspace;
         const o = body(r) as PlainItem;
-        if (o === null || typeof o !== "object") return refuse(400, "vault_invalid", "an item, as JSON");
+        if (o === null || typeof o !== "object") return refuse(400, "vault_invalid", "an item, as JSON", genericCode(400));
         const next: PlainItem = { ...o, ws, owner: owner(r) };
         // Security mode on, the plain library only empties: what it held goes into the person's vault, encrypted.
-        if (locked(r) !== null && next.deleted !== true) return refuse(409, "vault_locked", "secrets now go into the encrypted vault");
+        if (locked(r) !== null && next.deleted !== true) return refused(r, 409, "vault_locked", "station.refused.vault.nowEncrypted");
         const prev = plain.item(ws, next.id);
-        if (prev !== null && prev.owner !== next.owner) return refuse(404, "vault_unknown", "no such item here, or not yours");
+        if (prev !== null && prev.owner !== next.owner) return refuse(404, "vault_unknown", "no such item here, or not yours", genericCode(404));
         const follows = prev === null ? 0 : prev.version + 1;
-        if (next.version !== follows) return refuse(409, "vault_conflict", `version ${follows} is the one that follows`, { item: prev && shown(prev) });
+        if (next.version !== follows) return refuse(409, "vault_conflict", `version ${follows} is the one that follows`, genericCode(409), { item: prev && shown(prev) });
         const why = plainOk(prev, next, owner(r));
-        if (why !== null) return refuse(400, "vault_invalid", why);
+        if (why !== null) return whyRefusal(r, 400, "vault_invalid", why);
         plain.put(next);
         const kept = plain.item(ws, next.id)!;
         events?.tell("vault-plain", shown(kept), `vault-plain\0${kept.id}`, { workspace: ws, email: kept.owner });
         return json(200, JSON.stringify({ item: shown(kept) }));
       },
     },
-    { method: "POST", pattern: /^\/vault\/plain\/grants$/, handle: async (r) => decide(r, (o) => secrets.grantPlain(r.viewer.workspace, locked(r), r.viewer.email, o)) },
-    { method: "POST", pattern: /^\/vault\/plain\/denials$/, handle: async (r) => decide(r, (o) => secrets.denyPlain(r.viewer.workspace, r.viewer.email, o)) },
+    { method: "POST", pattern: /^\/vault\/plain\/grants$/, handle: async (r) => decide(r, (o) => secrets.grantPlainWhy(r.viewer.workspace, locked(r), r.viewer.email, o)) },
+    { method: "POST", pattern: /^\/vault\/plain\/denials$/, handle: async (r) => decide(r, (o) => secrets.denyPlainWhy(r.viewer.workspace, r.viewer.email, o)) },
     {
       // A request to rename an item of the plain library, approved by its owner: written here.
       method: "POST",
       pattern: /^\/vault\/plain\/described$/,
       handle: async (r) =>
         decide(r, (o) => {
-          const kept = secrets.describedPlain(r.viewer.workspace, locked(r), r.viewer.email, o);
-          if (typeof kept === "string") return kept;
+          const kept = secrets.describedPlainWhy(r.viewer.workspace, locked(r), r.viewer.email, o);
+          if (isWhy(kept)) return kept;
           events?.tell("vault-plain", shown(kept), `vault-plain\0${kept.id}`, { workspace: kept.ws, email: kept.owner });
           return null;
         }),
@@ -229,8 +242,8 @@ export const routes = ({ secrets, plain, lock, events }: VaultRequestsDeps): Rou
       pattern: /^\/vault\/plain\/removed$/,
       handle: async (r) =>
         decide(r, (o) => {
-          const kept = secrets.removedPlain(r.viewer.workspace, r.viewer.email, o);
-          if (typeof kept === "string") return kept;
+          const kept = secrets.removedPlainWhy(r.viewer.workspace, r.viewer.email, o);
+          if (isWhy(kept)) return kept;
           events?.tell("vault-plain", shown(kept), `vault-plain\0${kept.id}`, { workspace: kept.ws, email: kept.owner });
           return null;
         }),
@@ -241,8 +254,8 @@ export const routes = ({ secrets, plain, lock, events }: VaultRequestsDeps): Rou
       pattern: /^\/vault\/plain\/saves$/,
       handle: async (r) =>
         decide(r, (o) => {
-          const kept = secrets.savedPlain(r.viewer.workspace, locked(r), r.viewer.email, o);
-          if (typeof kept === "string") return kept;
+          const kept = secrets.savedPlainWhy(r.viewer.workspace, locked(r), r.viewer.email, o);
+          if (isWhy(kept)) return kept;
           events?.tell("vault-plain", shown(kept), `vault-plain\0${kept.id}`, { workspace: kept.ws, email: kept.owner });
           return null;
         }),

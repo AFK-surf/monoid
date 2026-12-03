@@ -12,6 +12,7 @@ import { mkdir, open, readFile, rename, rm, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { promisify } from "node:util";
+import { genericCode } from "../ops/notice-code.ts";
 import { type Bytes, Refused, withBytes } from "../mesh/bus.ts";
 import { platform } from "../platform/index.ts";
 import { AskAgain } from "../move/module.ts";
@@ -284,7 +285,7 @@ export async function receiveFile(files: string, hash: string, bytes: Bytes, flu
   await f.close();
   if (h.digest("hex") !== hash) {
     await rm(tmp, { force: true });
-    throw new Refused("changed: its bytes are not what its name says");
+    throw new Refused("changed: its bytes are not what its name says", genericCode(400));
   }
   await rename(tmp, path);
 }

@@ -58,7 +58,7 @@ fn ClientCore::call_prefs_set(self : ClientCore, req : protocol::CoreRequest, id
         _ => self.fill_poke()
       }
       match base_codec::json_get(next_prefs, "lang") {
-        Some(base_codec::Json::Str(s)) => { self.lang = i18n::normalize_lang(s) }
+        Some(base_codec::Json::Str(s)) => { self.set_lang(i18n::normalize_lang(s)) }
         _ => ()
       }
       match base_codec::json_get(next_prefs, "workspace") {
@@ -155,7 +155,7 @@ fn ClientCore::call_client_device(self : ClientCore, req : protocol::CoreRequest
       self.lang
     }
   }
-  self.lang = eff_lang
+  self.set_lang(eff_lang)
   let brand = if client_name.length() > 0 { client_name } else { "still.fail" }
   let more_str = fn(s : String) -> String { if s.length() == 0 { "" } else { " · " + s } }
   // which machine it is where it says (the person's several Macs, their phone as they named it), else what kind

@@ -77,18 +77,17 @@ pub fn check_core_version(
   if !core_too_old(req, oldest) {
     return None
   }
-  let msg = match lang {
-    Lang::Zh => "请更新应用后再连接此站点"
-    Lang::ZhTw => "請更新應用程式後再連接此站點"
-    Lang::En => "Update the app to connect to this station"
-    Lang::Ja => "このステーションに接続するにはアプリを更新してください"
-    Lang::Ko => "이 스테이션에 연결하려면 앱을 업데이트하세요"
-  }
+  // (Node `serve.ts`: `{error: tr(lang, "station.admin.updateApp"), errorCode, update: true}`)
+  let said = ApiError::refused(426, lang, "station.admin.updateApp")
   let payload = base_codec::json_obj([
-    ("error", base_codec::json_str(msg)),
+    ("error", base_codec::json_str(said.message)),
     ("update", base_codec::json_bool(true)),
   ])
-  let resp = json_status(426, payload)
+  let err = ApiError::json(426, payload, no_cache=false)
+  let resp = api_error_response(match said.code {
+    Some(c) => err.with_code(c)
+    None => err
+  })
   .with_header(BUILD_HEADER, station_build)
   .with_header("stillfail-idempotent", "1")
   Some(resp)

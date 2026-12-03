@@ -1,0 +1,49 @@
+// The refusals of the vault's decisions (`whole_api_vault_decisions.pion`): each carries its code (`errorCode`), and
+// the dispatcher words a person's refusal in the requester's language (Node `vault/secrets.ts` `refuse`).
+
+import "base_codec"
+import "station_api"
+import "station_ops"
+
+/// A refusal a person causes (tier B): `english` stays as its words until `dispatch_vault_decisions_op` words `key`
+/// in the requester's language.
+fn vd_no(key : String, english : String) -> station_api::ApiError {
+  vault_err_json(409, "vault_refused", english).with_code(station_ops::notice_code(key))
+}
+
+/// A refusal of what a current app never sends (tier C): `english` stays as the cause beside the generic code.
+fn vd_conflict(english : String) -> station_api::ApiError {
+  vault_err_json(409, "vault_refused", english).with_code(station_api::generic_code(409))
+}
+
+/// A request decided already (`the request is <status>`; Node `vault/why.ts` `requestIs`): an ended status by its key,
+/// any other as the protocol's cause beside the generic conflict.
+fn vd_status_no(status : String) -> station_api::ApiError {
+  if status == "granted" || status == "denied" || status == "withdrawn" || status == "expired" {
+    vd_no("station.refused.request." + status, "the request is " + status)
+  } else {
+    vd_conflict("the request is " + status)
+  }
+}
+
+fn vd_refused(e : station_api::ApiError) -> Option[Result[base_codec::Json, station_api::ApiError]] {
+  Some(Err(e))
+}
+
+/// The 11 vault decision ops (`vd_dispatch_op`), their refusals worded in the requester's language.
+pub fn dispatch_vault_decisions_op(
+  op : String,
+  req : station_api::ApiRequest,
+  body : base_codec::Json,
+  whole_store : WholeStore,
+  auth_policy : PeerAuthPolicy,
+  events : station_api::EventsHub,
+  hooks : WholeApiRuntimeHooks,
+  port : WholeApiRuntimePort,
+  now_ms : Int64,
+) -> Option[Result[base_codec::Json, station_api::ApiError]] {
+  match vd_dispatch_op(op, req, body, whole_store, auth_policy, events, hooks, port, now_ms) {
+    Some(Err(e)) => Some(Err(api_in_lang(e, req.lang)))
+    other => other
+  }
+}

@@ -10,7 +10,7 @@ import net from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { after, mock, test } from "node:test";
-import { routes } from "../src/api/routes/drive.ts";
+import { refused, routes } from "../src/api/routes/drive.ts";
 import type { Request } from "../src/api/request.ts";
 import { Drive, DriveError } from "../src/drive/drive.ts";
 import { protectedTop, protectedTopSoon } from "../src/drive/fs.ts";
@@ -501,7 +501,7 @@ test("without the grant: refused saying so, the helper's window up on that Mac o
   const r: Request = { method: "GET", path: "/drive/list", query: [["root", project], ["path", ""]], headers: {}, body: Buffer.alloc(0), viewer: { sub: "u", email: "a@x", name: "A", role: "viewer", workspace: "w", device: "d" }, lang: "en" };
   const answer = await table.find((x) => x.pattern.test("/drive/list"))!.handle(r, []);
   assert.equal(answer.status, 403);
-  assert.deepEqual(JSON.parse((answer.body as Buffer).toString()), { error: "This Mac hasn't let still.fail Helper open “Documents” yet. A window is up on that Mac: click Allow there and it opens.", code: "permission" });
+  assert.deepEqual(JSON.parse((answer.body as Buffer).toString()), { error: "This Mac hasn't let still.fail Helper open “Documents” yet. A window is up on that Mac: click Allow there and it opens.", code: "permission", errorCode: { key: "station.drive.helperAsking", args: { folder: { key: "station.drive.place.Documents" } } } });
   // Granted in the window: the helper says so on the station's watch, the roots are told again, and it opens.
   const told = changed();
   fake.grants.set("documents", "granted");
@@ -691,4 +691,25 @@ test("folders() deduplicates concurrent access lookups, retries on helper restar
     await helper.quit();
     fake.close();
   }
+});
+
+test("a drive refusal says a protected home folder as a code, and keeps the code another failure carries", () => {
+  const need = new DriveError("permission", "no");
+  need.need = { grant: "documents", top: "/x/Documents", window: "closed" };
+  const said = JSON.parse(String(refused(need, "ja").body));
+  assert.deepEqual(said.errorCode, { key: "station.drive.helperClosed", args: { folder: { key: "station.drive.place.Documents" } } });
+  const disk = new DriveError("permission", "no");
+  disk.need = { grant: "disk", top: "/Volumes/Backup", window: "none" } as any;
+  assert.deepEqual(JSON.parse(String(refused(disk, "en").body)).errorCode, { key: "station.drive.helperNeeded", args: { folder: "Backup" } });
+  // A peer's coded refusal (or a request's, with its status) is not turned into a plain read or write error.
+  const peer = Object.assign(new Error("words"), { errorCode: { key: "station.drive.manage" } });
+  const a = refused(peer, "en");
+  assert.equal(a.status, 500);
+  assert.deepEqual(JSON.parse(String(a.body)).errorCode, { key: "station.drive.manage" });
+  const withStatus = Object.assign(new Error("gone"), { status: 404, errorCode: { key: "station.refused.notFound", args: { status: 404 } } });
+  assert.equal(refused(withStatus, "en").status, 404);
+  // Said before the path it is about, whichever frame the catalog has.
+  const about = new DriveError("not_a_directory", "not a folder");
+  about.about = "/x/y";
+  assert.match(JSON.parse(String(refused(about, "en").body)).error, /\/x\/y/);
 });

@@ -4,7 +4,8 @@ import { randomBytes } from "node:crypto";
 import { copyFile, mkdir, open, opendir, rename, rm, stat, utimes } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, dirname, join } from "node:path";
-import { tr, type Lang } from "./i18n.ts";
+import type { Lang } from "./i18n.ts";
+import { code, type NoticeCode, render } from "./notice-code.ts";
 import { wall } from "./fibers.ts";
 import { platform } from "../platform/index.ts";
 
@@ -265,8 +266,13 @@ export async function unreadableDirAsync(dir: string): Promise<boolean> {
 /// The desktop app runs its station with --with-parent and is the one macOS asks about; an installed station is its
 /// stillfail-station.
 export function unreadableDirMessage(lang: Lang, dir: string, argv = process.argv): string {
-  if (!platform.hasFolderPermissions) return tr(lang, "station.session.cwdDenied", { cwd: dir });
+  return render(unreadableDirCode(dir, argv), lang);
+}
+
+/// `unreadableDirMessage` as a code (ops/notice-code.ts).
+export function unreadableDirCode(dir: string, argv = process.argv): NoticeCode {
+  if (!platform.hasFolderPermissions) return code("station.session.cwdDenied", { cwd: dir });
   const app = flag(argv, "--app");
   const program = argv.includes("--with-parent") || !app ? "still.fail" : join(app, "mesh", "target", "release", "stillfail-station");
-  return tr(lang, "station.session.cwdDeniedMac", { cwd: dir, program });
+  return code("station.session.cwdDeniedMac", { cwd: dir, program });
 }

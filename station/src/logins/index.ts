@@ -13,11 +13,13 @@ import type { Clock } from "effect";
 import { startEnv } from "../ops/agent-env.ts";
 import { Fibers } from "../ops/fibers.ts";
 import { PrivateFile } from "../ops/files.ts";
-import { type Lang, stationLang, tr } from "../ops/i18n.ts";
+import { type Lang, stationLang } from "../ops/i18n.ts";
 import { log } from "../ops/log.ts";
 import { platform } from "../platform/index.ts";
 import { commandWords, domainOf, programOf, webPage } from "../ops/command-output.ts";
 import { type Answered, type Callback, Refused, relay } from "./relay.ts";
+import { genericRefusal, refuse } from "../api/request.ts";
+import { quote } from "../ops/notice-code.ts";
 import type { LoginPages } from "./pages.ts";
 import { type Key, KEYS, LoginRun, type Screen } from "./run.ts";
 import { type InWorkspace, sees } from "../store/rows.ts";
@@ -277,7 +279,7 @@ export class Logins {
     const lang = this.#lang();
     const wordsOf = (c: string | string[]) => {
       const words = Array.isArray(c) ? c : commandWords(c);
-      if (words === null || words.length === 0 || words.some((w) => typeof w !== "string" || w === "") || words.join(" ").length > 2000) throw new Refused(400, tr(lang, "station.machineLogin.badCommand"));
+      if (words === null || words.length === 0 || words.some((w) => typeof w !== "string" || w === "") || words.join(" ").length > 2000) throw refuse(lang, 400, "station.machineLogin.badCommand");
       return words;
     };
     const words = wordsOf(command);
@@ -370,7 +372,7 @@ export class Logins {
 
   #entry(id: string): Entry {
     const e = this.#entries.get(id);
-    if (!e) throw new Refused(404, tr(this.#lang(), "station.machineLogin.unknown"));
+    if (!e) throw refuse(this.#lang(), 404, "station.machineLogin.unknown");
     return e;
   }
 
@@ -389,8 +391,8 @@ export class Logins {
     const lang = this.#lang();
     const entry = this.#entries.get(id);
     const was = entry ? this.#shown(entry) : this.history().find((h) => h.id === id);
-    if (!was) throw new Refused(404, tr(lang, "station.machineLogin.unknown"));
-    if (was.endedAt === undefined || was.state !== "failed") throw new Refused(409, tr(lang, "station.machineLogin.notAgain"));
+    if (!was) throw refuse(lang, 404, "station.machineLogin.unknown");
+    if (was.endedAt === undefined || was.state !== "failed") throw refuse(lang, 409, "station.machineLogin.notAgain");
     if (was.again) {
       const then = this.get(was.again);
       if (then) return then;
@@ -427,8 +429,8 @@ export class Logins {
       const then = this.get(e.again);
       if (then) return then;
     }
-    if (!e.run.active) throw new Refused(409, tr(lang, "station.machineLogin.ended"));
-    if (!e.byCode || e.run.state === "verifying") throw new Refused(409, "this login has no code-pasting login to switch to");
+    if (!e.run.active) throw refuse(lang, 409, "station.machineLogin.ended");
+    if (!e.byCode || e.run.state === "verifying") throw refuse(lang, 409, "station.refused.login.noCodeLogin");
     const started = await this.start(e.byCode, e.starter, { pasteOnOpen: true });
     e.again = started.id;
     const next = this.#entries.get(started.id);
@@ -458,7 +460,7 @@ export class Logins {
   /// without echo: a secret is nobody's to type here.
   input(id: string, given: { text?: unknown; key?: unknown }): void {
     const e = this.#entry(id);
-    if (!e.run.active) throw new Refused(409, tr(this.#lang(), "station.machineLogin.ended"));
+    if (!e.run.active) throw refuse(this.#lang(), 409, "station.machineLogin.ended");
     if (e.run.secret) throw new Refused(409, "this command asks for a secret (a password or token, read without echo): nothing is typed into it here. Use the tool's browser or device-code login instead (gh auth login --web, az login --use-device-code…), or tell the person this tool cannot be logged in this way");
     if (typeof given.key === "string") {
       if (!(given.key in KEYS)) throw new Refused(400, `key: one of ${Object.keys(KEYS).join(", ")}`);
@@ -472,11 +474,11 @@ export class Logins {
   /// What its page gave (a code), entered by the person `by` from their card, and Enter: only while it waits for one.
   answer(id: string, text: unknown, by?: Person): Login {
     const e = this.#entry(id);
-    if (!e.run.active) throw new Refused(409, tr(this.#lang(), "station.machineLogin.ended"));
-    if (!e.run.paste) throw new Refused(409, "this login does not wait for a code from its page");
-    if (e.run.state === "verifying") throw new Refused(409, "its code was entered: it is being checked");
-    if (typeof text !== "string" || text.trim() === "") throw new Refused(400, "text");
-    if (text.length > 10_000 || /[\r\n]/.test(text.trim())) throw new Refused(400, "one line of text");
+    if (!e.run.active) throw refuse(this.#lang(), 409, "station.machineLogin.ended");
+    if (!e.run.paste) throw refuse(this.#lang(), 409, "station.refused.login.noCodeWait");
+    if (e.run.state === "verifying") throw refuse(this.#lang(), 409, "station.refused.login.codeChecking");
+    if (typeof text !== "string" || text.trim() === "") throw genericRefusal(400, "text");
+    if (text.length > 10_000 || /[\r\n]/.test(text.trim())) throw refuse(this.#lang(), 400, "station.refused.login.oneLine");
     e.run.input({ text: text.trim() });
     e.run.input({ key: "Enter" });
     e.run.answeredNow();
@@ -488,7 +490,7 @@ export class Logins {
   /// that it no longer does. Only once it has given a page to open, and never at a prompt that reads a secret.
   paste(id: string, on: boolean): Login {
     const e = this.#entry(id);
-    if (!e.run.active) throw new Refused(409, tr(this.#lang(), "station.machineLogin.ended"));
+    if (!e.run.active) throw refuse(this.#lang(), 409, "station.machineLogin.ended");
     if (!e.run.askPaste(on)) {
       throw new Refused(409, e.run.secret
         ? "it waits on a prompt read without echo (a password or token): nobody enters a secret here"
@@ -522,23 +524,23 @@ export class Logins {
   /// tab, the one open already if there is one.
   async openPage(id: string, by?: Person, viewer?: InWorkspace): Promise<string> {
     const e = this.#entry(id);
-    if (viewer !== undefined && !sees(viewer, e.starter.workspace)) throw new Refused(404, "no such login");
+    if (viewer !== undefined && !sees(viewer, e.starter.workspace)) throw genericRefusal(404, "no such login");
     const lang = this.#lang();
-    if (!e.run.active) throw new Refused(409, tr(lang, "station.machineLogin.ended"));
-    if (this.#pages === null || !this.#pages.can()) throw new Refused(501, tr(lang, "station.loginPage.noBrowser"));
+    if (!e.run.active) throw refuse(lang, 409, "station.machineLogin.ended");
+    if (this.#pages === null || !this.#pages.can()) throw refuse(lang, 501, "station.loginPage.noBrowser");
     const url = stationPage(e.run);
     const open = this.#pages.screenOf(pageKey(id));
-    if (url === null && open === null) throw new Refused(409, tr(lang, "station.loginPage.nothing"));
+    if (url === null && open === null) throw refuse(lang, 409, "station.loginPage.nothing");
     let screen: string;
     try {
       screen = await this.#pages.open(pageKey(id), url ?? "about:blank", { workspace: e.starter.workspace });
     } catch (error) {
-      throw new Refused(502, tr(lang, "station.loginPage.failed", { error: (error as Error).message }));
+      throw refuse(lang, 502, "station.loginPage.failed", { error: quote((error as Error).message) });
     }
     // Ended meanwhile: its tab goes too.
     if (!e.run.active) {
       this.#pages.close(pageKey(id));
-      throw new Refused(409, tr(lang, "station.machineLogin.ended"));
+      throw refuse(lang, 409, "station.machineLogin.ended");
     }
     if (by) e.doneBy = by;
     return screen;

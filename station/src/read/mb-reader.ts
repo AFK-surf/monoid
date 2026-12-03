@@ -19,7 +19,8 @@ import { type TelemetryEngine, classifyProgram, readerTelemetry } from "./reader
 /// A read asked of a reader (reader_data `answer`).
 export type Ask = { id: number; op: string; args: any; lang: Lang; names: [string, string][]; processes: [string, string][]; clientKeys: [string, string][]; catalog?: Record<string, unknown> };
 /// A read's answer. `body`: the text as its bytes, as the program gives it (`Said`).
-export type Answer = { id: number; text?: string; body?: Buffer; status?: number; error?: string; prepareUpJobs?: string; prepareWorkspaceUpJobs?: boolean };
+/// (`errorCode`: a refusal's code beside its words, plan §8.2; checked where it is taken, read/pool.ts)
+export type Answer = { id: number; text?: string; body?: Buffer; status?: number; error?: string; errorCode?: unknown; prepareUpJobs?: string; prepareWorkspaceUpJobs?: boolean };
 /// Said once, as a reader is ready: how long it took from its first line (its code read in) to its store opened.
 export type Ready = { ready: { loadedMs: number; openedMs: number } };
 

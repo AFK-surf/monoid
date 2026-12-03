@@ -2,7 +2,7 @@
 // devices (mirroring api/routes/stars.ts). GET /preset-projects returns the viewer's map; PUT /preset-projects
 // `{ presetProjects }` merges per presetId via `mergePresetProjects` and returns the merged map. Changes emit a
 // private SSE event `presetProjects` `{ workspace }` to that person's devices alone.
-import { type Answer, type Request, error, json } from "../request.ts";
+import { type Answer, type Request, genericError, json } from "../request.ts";
 import type { Route } from "../admin.ts";
 import { log } from "../../ops/log.ts";
 import { readProjectsInfoStrict } from "../../projects/info.ts";
@@ -187,7 +187,7 @@ export function routes({ kept, told, agentHome, homeWorkspace }: PresetProjectsD
       method: "GET",
       pattern: /^\/preset-projects$/,
       handle: async (r: Request): Promise<Answer> => {
-        if (!r.viewer.sub) return error(403, "preset projects are a person's own");
+        if (!r.viewer.sub) return genericError(403, "preset projects are a person's own");
         return json(200, JSON.stringify({ presetProjects: readWithMeta(r.viewer.workspace, r.viewer.sub).map }));
       },
     },
@@ -195,13 +195,13 @@ export function routes({ kept, told, agentHome, homeWorkspace }: PresetProjectsD
       method: "PUT",
       pattern: /^\/preset-projects$/,
       handle: async (r: Request): Promise<Answer> => {
-        if (!r.viewer.sub) return error(403, "preset projects are a person's own");
-        if (r.body.length > BODY_MOST) return error(413, "request too large");
+        if (!r.viewer.sub) return genericError(403, "preset projects are a person's own");
+        if (r.body.length > BODY_MOST) return genericError(413, "request too large");
         let given: PresetProjects;
         try {
           given = presetProjectsOf((JSON.parse(r.body.toString("utf8") || "{}") as { presetProjects?: unknown } | null)?.presetProjects);
         } catch (e) {
-          return error(400, e instanceof RecordRefusal ? e.message : "invalid JSON");
+          return genericError(400, e instanceof RecordRefusal ? e.message : "invalid JSON");
         }
         const ws = r.viewer.workspace;
         const sub = r.viewer.sub;
@@ -240,7 +240,7 @@ export function routes({ kept, told, agentHome, homeWorkspace }: PresetProjectsD
                 const infoDoc = await readProjectsInfoStrict(ah, ws || null, home);
                 infoProjects = infoDoc.projects;
               } catch (e) {
-                const ans = error(503, `projects metadata temporarily unavailable: ${(e as Error).message}`);
+                const ans = genericError(503, `projects metadata temporarily unavailable: ${(e as Error).message}`);
                 ans.noCache = true;
                 return ans;
               }

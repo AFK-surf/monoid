@@ -58,7 +58,7 @@ import { authFile as cursorAuthFile } from "../accounts/cursor.ts";
 import { KIMI_FILE, KIMI_TOKEN_FILE } from "../accounts/kimi.ts";
 import { devinAccountFile, grokAuthFile } from "../accounts/profiles.ts";
 import { accountEmailSoon } from "../accounts/index.ts";
-import { DEFAULT_SERVICES, defaultServiceShareRefusal, serviceOf, type ServiceRegistry } from "../accounts/services.ts";
+import { DEFAULT_SERVICES, defaultServiceShareRefusalCode, serviceOf, type ServiceRegistry } from "../accounts/services.ts";
 import { agyAccountFile, agyExpiryIn, agyLentFile, agyToken } from "../agents/agy.ts";
 import { LEND_BOUND_MS } from "../accounts/oauth.ts";
 import { devinData } from "../agents/devin.ts";
@@ -79,6 +79,8 @@ import { SKIPPED } from "./memory.ts";
 import { MemoryProgram, MemoryProgramStopped } from "./memory-mb.ts";
 import { allowedIn } from "../sessions/config.ts";
 import { type Lang, Said, isLang, stationLang, tr } from "../ops/i18n.ts";
+import { type NoticeCode, code, coded } from "../ops/notice-code.ts";
+import { Refused as Refusal, genericRefusal } from "../api/request.ts";
 
 type Json = any;
 
@@ -374,25 +376,35 @@ async function keptCodexExpiry(file: string): Promise<number> {
 /// share on, and what a move asks before sharing a login as it moves it (move/accounts.ts), so the two never differ. A
 /// copy of another station's is not this station's to share.
 export function shareRefusal(p: Json, services: ServiceRegistry = DEFAULT_SERVICES): string | null {
-  if (isObject(p?.share) && p.share.borrowed === true) return "this profile is another station's";
+  return whyNotShared(p, services)?.text ?? null;
+}
+
+/// `shareRefusal`'s words, with their code where the station words them itself (a service adapter's are its own text).
+type NotShared = { text: string; code?: NoticeCode };
+
+function whyNotShared(p: Json, services: ServiceRegistry): NotShared | null {
+  if (isObject(p?.share) && p.share.borrowed === true) return { text: "this profile is another station's", code: code("station.share.borrowedEdit") };
   if (p?.access?.kind === "service") {
     const s = serviceOf(p);
     const adapter = s !== undefined ? services.get(s) : undefined;
-    return adapter?.shareRefusal ? adapter.shareRefusal() : defaultServiceShareRefusal(s);
+    if (adapter?.shareRefusal === undefined) return coded(defaultServiceShareRefusalCode(s));
+    const text = adapter.shareRefusal();
+    return text === null ? null : { text };
   }
+  const notYet = (name: string, text: string): NotShared => ({ text, code: code("station.refused.share.notYet", { name }) });
   // Grok Build's sign-in is not lent yet (only Claude Code's, Codex's and the Antigravity CLI's are: lendClaude,
   // lendCodex, lendAgy).
-  if (p?.access?.kind === "subscription" && p.runtime === "grok") return "a SuperGrok subscription cannot be shared with other stations yet";
+  if (p?.access?.kind === "subscription" && p.runtime === "grok") return notYet("SuperGrok", "a SuperGrok subscription cannot be shared with other stations yet");
   // Nor Cursor's (its key stays where it was minted).
-  if (p?.access?.kind === "subscription" && p.runtime === "cursor") return "a Cursor account cannot be shared with other stations yet";
+  if (p?.access?.kind === "subscription" && p.runtime === "cursor") return notYet("Cursor", "a Cursor account cannot be shared with other stations yet");
   // Nor Devin's.
-  if (p?.access?.kind === "subscription" && p.runtime === "devin") return "a Devin account cannot be shared with other stations yet";
+  if (p?.access?.kind === "subscription" && p.runtime === "devin") return notYet("Devin", "a Devin account cannot be shared with other stations yet");
   // Nor Kiro's.
-  if (p?.access?.kind === "subscription" && p.runtime === "kiro") return "a Kiro account cannot be shared with other stations yet";
+  if (p?.access?.kind === "subscription" && p.runtime === "kiro") return notYet("Kiro", "a Kiro account cannot be shared with other stations yet");
   // Nor a Kimi sign-in (its token is renewed every few minutes here, accounts/kimi.ts).
-  if (p?.access?.provider === "kimi-code" && p?.access?.login === true) return "a Kimi Code sign-in cannot be shared with other stations yet";
+  if (p?.access?.provider === "kimi-code" && p?.access?.login === true) return notYet("Kimi Code", "a Kimi Code sign-in cannot be shared with other stations yet");
   // Nor a model server this station starts itself (agents/model-servers.ts): it runs on this machine, for its sessions.
-  if (p?.access?.kind === "api-provider" && typeof p.access.provider === "string" && findSource(p.access.provider)?.served === true) return "a model server this station runs serves this station's sessions alone";
+  if (p?.access?.kind === "api-provider" && typeof p.access.provider === "string" && findSource(p.access.provider)?.served === true) return { text: "a model server this station runs serves this station's sessions alone", code: code("station.refused.share.servedStays") };
   return null;
 }
 
@@ -1956,7 +1968,7 @@ export class Sharing {
   /// Codex's own renewal of its ChatGPT login, done here while no Codex runs on it (it would hold the old refresh token).
   private async renewCodex(file: string, auth: Json): Promise<Json> {
     const refresh = auth?.tokens?.refresh_token;
-    if (typeof refresh !== "string" || refresh === "") throw new RenewRefused(null, "no refresh token");
+    if (typeof refresh !== "string" || refresh === "") throw new RenewRefused(null, code("station.quota.codexLogin"));
     const response = await profileFetch(this.deps.codexTokenUrl ?? CODEX_TOKEN_URL, {
       method: "POST",
       headers: { "content-type": "application/json" },
@@ -1964,7 +1976,7 @@ export class Sharing {
       signal: AbortSignal.timeout(30_000),
     });
     // (refused: the login is over; any other answer is the provider's trouble, for now)
-    if (response.status === 400 || response.status === 401 || response.status === 403) throw new RenewRefused(response.status, `the token endpoint answered ${response.status}`);
+    if (response.status === 400 || response.status === 401 || response.status === 403) throw new RenewRefused(response.status, code("station.quota.codexLogin"));
     if (!response.ok) throw new Error(`the token endpoint answered ${response.status}`);
     const got = await response.json();
     const next = structuredClone(auth);
@@ -2607,7 +2619,7 @@ export class Sharing {
     this.deps.loginExpired?.(profile.id);
     this.deps.changed();
     log.warn("share", "the host's login of a borrowed profile is over", { profile: profile.id, error: (e as Error).message });
-    return new ProfileLoginOver(profile.id, tr(stationLang(), "station.quota.signInExpired"));
+    return new ProfileLoginOver(profile.id);
   }
 
   /// A borrowed profile's host did not lend a sign-in (and no usable cached one remains): mark it unavailable now so
@@ -2615,7 +2627,7 @@ export class Sharing {
   private notLent(profile: Json): Error {
     const id = String(profile.id);
     this.deps.borrowUnavailable?.(id);
-    return new ShareNotLent(id, tr(stationLang(), "station.share.notLent"));
+    return new ShareNotLent(id);
   }
 
   /// A borrowed profile's check and allowance, as its host has them; `recheck`: its login asked of its provider again
@@ -2717,10 +2729,10 @@ export class Sharing {
   /// null), `among` not read; else a list as before, one that followed the whitelist taken as the stations that made.
   async shareProfile(profileId: string, on: boolean, allow: string[] | null, among: string[] | null = null, by: string | null = null, allowAuto = false) {
     const p = this.profiles().find((x) => x.id === profileId);
-    if (!p) throw new Error(`unknown profile ${profileId}`);
-    if (isObject(p.share) && p.share.borrowed === true) throw new Error("this profile is another station's");
-    const refused = on ? shareRefusal(p, this.services) : null;
-    if (refused !== null) throw new Error(refused);
+    if (!p) throw new Refusal(409, code("station.profile.notFound"));
+    if (isObject(p.share) && p.share.borrowed === true) throw new Refusal(409, code("station.share.borrowedEdit"));
+    const refused = on ? whyNotShared(p, this.services) : null;
+    if (refused !== null) throw refused.code !== undefined ? new Refusal(409, refused.code) : genericRefusal(409, refused.text);
     const had = isObject(p.share) && typeof p.share.id === "string" ? (p.share.id as string) : null;
     // (the stations it reaches are said by the cloud: a station just started waits for them, as a login wanted does)
     if (on && among !== null && !allowAuto) await this.rosterSaid();
@@ -2763,7 +2775,7 @@ export class Sharing {
     const rosters = this.rosters();
     const reached = rosters === null ? null : [...rosters.keys()].filter((peer) => this.reach({ kind: "profile", profile: p }, peer, rosters) !== null);
     if (before === null && allow === null) return null;
-    if (before === null && reached === null) throw new Said(tr(stationLang(), "station.share.stationsUnknown"));
+    if (before === null && reached === null) throw new Said(code("station.share.stationsUnknown"));
     const next = new Set((before ?? reached!).filter((s) => !shown.has(s)));
     if (me !== null) next.add(me);
     for (const s of among) if (yes.has(s)) next.add(s);
@@ -2776,8 +2788,8 @@ export class Sharing {
     const had = this.sharedSkills()[name]?.id ?? null;
     if (on) {
       const dir = join(this.skillsDir(), name);
-      if ((await lstat(dir)).isSymbolicLink()) throw new Error("this skill is another station's");
-      if (!(await this.readSkill(dir)).hasSkillMd) throw new Error("no SKILL.md in that skill");
+      if ((await lstat(dir)).isSymbolicLink()) throw new Refusal(409, code("station.refused.share.skillBorrowed"));
+      if (!(await this.readSkill(dir)).hasSkillMd) throw new Refusal(409, code("station.refused.share.noSkillMd"));
     }
     await this.deps.config.updateSoon((raw) => {
       const skills: Json = isObject(raw.sharedSkills) ? raw.sharedSkills : {};
@@ -2806,12 +2818,12 @@ export class Sharing {
   async moveProfile(profileId: string, to: string, lang = stationLang(), shareFirst?: (share: string) => Promise<void>): Promise<{ id: string; share?: string }> {
     const t = (key: string, args?: Record<string, unknown>) => tr(lang, key, args);
     const p = this.profiles().find((x) => x.id === profileId);
-    if (!p) throw new Said(t("station.share.moveUnknown"));
-    if (p.machine === true) throw new Said(t("station.share.moveMachine"));
-    if (isObject(p.share) && p.share.borrowed === true) throw new Said(t("station.share.moveBorrowed"));
+    if (!p) throw new Said(code("station.share.moveUnknown"), lang);
+    if (p.machine === true) throw new Said(code("station.share.moveMachine"), lang);
+    if (isObject(p.share) && p.share.borrowed === true) throw new Said(code("station.share.moveBorrowed"), lang);
     if (to === this.me()) return { id: profileId };
     const ws = this.reach({ kind: "profile", profile: p }, to);
-    if (ws === null) throw new Said(t("station.share.moveWhere"));
+    if (ws === null) throw new Said(code("station.share.moveWhere"), lang);
     const credentials: Record<string, string> = {};
     const home = this.home(p);
     for (const name of signInFiles(p, this.services)) {
@@ -2826,7 +2838,7 @@ export class Sharing {
     const sharing = !isObject(p.share) && shareFirst !== undefined && shareRefusal(p, this.services) === null && me !== null;
     if (!isObject(p.share) && !sharing) return this.moveOwn(p, to, ws, credentials, t, lang);
     const id = sharing ? newId() : (p.share.id as string);
-    if (this.moving.has(id)) throw new Said(t("station.share.moving"));
+    if (this.moving.has(id)) throw new Said(code("station.share.moving"), lang);
     // (one that follows the whitelist: the stations it makes now, said to the station it goes to with what it follows,
     // and to one from before as the list it is)
     const auto = !sharing && p.share.allowAuto === true;
@@ -2900,10 +2912,10 @@ export class Sharing {
   /// what was changed here for it undone. What it changed, for `unlend` to undo.
   async lendTo(profileId: string, to: string): Promise<{ share: string; made: boolean; widened: boolean }> {
     const p = this.profiles().find((x) => x.id === profileId);
-    if (!p) throw new Error(`unknown profile ${profileId}`);
-    if (isObject(p.share) && p.share.borrowed === true) throw new Error("this profile is another station's");
+    if (!p) throw new Refusal(409, code("station.profile.notFound"));
+    if (isObject(p.share) && p.share.borrowed === true) throw new Refusal(409, code("station.share.borrowedEdit"));
     const me = this.me();
-    if (me === null) throw new Error("this station is in no workspace");
+    if (me === null) throw new Refusal(409, code("station.refused.station.noWorkspace"));
     let made = false;
     let widened = false;
     if (!isObject(p.share)) {
@@ -3008,12 +3020,12 @@ export class Sharing {
   /// A profile not shared moved to `to`: the other station takes it as its own, then it is gone from here.
   private async moveOwn(p: Json, to: string, ws: string, credentials: Record<string, string>, t: (key: string, args?: Record<string, unknown>) => string, lang: Lang): Promise<{ id: string }> {
     const key = `own:${p.id}`;
-    if (this.moving.has(key)) throw new Said(t("station.share.moving"));
+    if (this.moving.has(key)) throw new Said(code("station.share.moving"), lang);
     this.moving.add(key);
     let there: string;
     try {
       const answer = await this.deps.ask(to, ws, { method: "share.take", own: true, profileId: p.id, profile: { ...portable(p, true), access: p.access }, served: this.sharedIn(p), lang, email: await this.emailOf(p), credentials });
-      if (answer?.taken !== true || typeof answer.id !== "string") throw new Said(t("station.share.moveNotTaken"));
+      if (answer?.taken !== true || typeof answer.id !== "string") throw new Said(code("station.share.moveNotTaken"), lang);
       there = answer.id;
       // (the other has it now: the login here goes, so that one station alone renews it)
       const home = this.home(p);

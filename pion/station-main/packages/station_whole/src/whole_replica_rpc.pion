@@ -184,7 +184,7 @@ pub enum ReplicaRpcReply {
   BytesOk(base_codec::Json, Bytes, base_codec::Json) // (v2_meta, v2_bytes, v1_fallback_json)
   FileStreamOk(base_codec::Json, String, String, Int64, Option[station_sys::ReadOnlyFile]) // (meta, root, rel, size, ro)
   AsyncChatRead(String, String, String, Int) // (ws, origin, gen_dir, thread)
-  Refused(String)
+  Refused(String, Option[base_codec::Json]) // (English words, their code beside them)
 }
 
 fn load_local_formerly_with(fs : ReplicaRpcFs, data_dir : String, sep : String) -> Array[String] {
@@ -777,23 +777,23 @@ pub fn replica_put_buffered(
   name : String,
   data : Bytes,
   now_ms : Int64,
-) -> Result[Unit, String] {
+) -> Result[Unit, ReplicaRefusal] {
   if !station_replica::is_workspace(ws) || !station_replica::is_station(origin) {
-    return Err("not a copy's name")
+    return Err(replica_refusal_generic(400, "not a copy's name"))
   }
   if data.length() > REPLICA_RPC_MAX_BYTES {
-    return Err("replica payload exceeds maximum size")
+    return Err(replica_refusal_plain("replica payload exceeds maximum size"))
   }
   let root = rpc_replicas_root(state.data_dir, state.sep)
   let base_rel = rpc_origin_rel(ws, origin)
   let _ = state.write_gate.begin_write(ws, origin, now_ms)
-  let res : Result[Unit, String] = if kind == "file" {
+  let res : Result[Unit, ReplicaRefusal] = if kind == "file" {
     if !station_replica::is_hash(name) {
-      Err("not a file's hash")
+      Err(replica_refusal_generic(400, "not a file's hash"))
     } else {
       let rel = base_rel + "/files/" + name
       match rpc_reject_symlinks_along(state.fs, root, rel) {
-        Err(e) => Err(e)
+        Err(e) => Err(replica_refusal_plain(e))
         Ok(_) => if rpc_file_exists_no_symlink(state.fs, root, rel) {
           Ok(()) // `places.ts:559`: never overwrite an existing immutable file
         } else {
@@ -801,49 +801,49 @@ pub fn replica_put_buffered(
           hasher.update(data)
           let digest = station_sys::hex_encode(hasher.finalize())
           if digest != name {
-            Err("file hash mismatch")
+            Err(replica_refusal_plain("file hash mismatch"))
           } else {
-            (state.fs.write_atomic)(nodepath::join(state.sep, [root, ws, origin, "files", name]), data)
+            replica_said((state.fs.write_atomic)(nodepath::join(state.sep, [root, ws, origin, "files", name]), data))
           }
         }
       }
     }
   } else if kind == "batch" {
     if !station_replica::is_gen(gen) {
-      Err("not a generation's name")
+      Err(replica_refusal_plain("not a generation's name"))
     } else if !station_replica::is_batch(name) {
-      Err("not a batch's name")
+      Err(replica_refusal_generic(400, "not a batch's name"))
     } else {
       let rel = base_rel + "/" + gen + "/log/" + name
       match rpc_reject_symlinks_along(state.fs, root, rel) {
-        Err(e) => Err(e)
+        Err(e) => Err(replica_refusal_plain(e))
         Ok(_) => if rpc_file_exists_no_symlink(state.fs, root, rel) {
           Ok(()) // `places.ts:480`: never overwrite an existing immutable batch
         } else {
-          (state.fs.write_atomic)(nodepath::join(state.sep, [root, ws, origin, gen, "log", name]), data)
+          replica_said((state.fs.write_atomic)(nodepath::join(state.sep, [root, ws, origin, gen, "log", name]), data))
         }
       }
     }
   } else if kind == "head" {
     if !station_replica::is_gen(gen) {
-      Err("not a generation's name")
+      Err(replica_refusal_plain("not a generation's name"))
     } else if name != "head.json" {
-      Err("not a head's name")
+      Err(replica_refusal_plain("not a head's name"))
     } else {
       match rpc_validate_and_decide_head(state.fs, root, ws, origin, gen, data) {
-        Err(e) => Err(e)
+        Err(e) => Err(replica_refusal_plain(e))
         Ok(HeadPutDecision::IgnoreKeepExisting) => Ok(())
         Ok(HeadPutDecision::Write) => {
           let rel = base_rel + "/" + gen + "/head.json"
           match rpc_reject_symlinks_along(state.fs, root, rel) {
-            Err(e) => Err(e)
-            Ok(_) => (state.fs.write_atomic)(nodepath::join(state.sep, [root, ws, origin, gen, "head.json"]), data)
+            Err(e) => Err(replica_refusal_plain(e))
+            Ok(_) => replica_said((state.fs.write_atomic)(nodepath::join(state.sep, [root, ws, origin, gen, "head.json"]), data))
           }
         }
       }
     }
   } else {
-    Err("not a kind of copy")
+    Err(replica_refusal_generic(400, "not a kind of copy"))
   }
   state.write_gate.end_write(ws, origin, now_ms)
   res
@@ -859,21 +859,21 @@ pub fn replica_drop_copy(
   batches : Array[String],
   files : Array[String],
   now_ms : Int64,
-) -> Result[Unit, String] {
+) -> Result[Unit, ReplicaRefusal] {
   if !station_replica::is_workspace(ws) || !station_replica::is_station(origin) {
-    return Err("not a copy's name")
+    return Err(replica_refusal_generic(400, "not a copy's name"))
   }
   if gen.length() > 0 && !station_replica::is_gen(gen) {
-    return Err("not a generation's name")
+    return Err(replica_refusal_plain("not a generation's name"))
   }
   for i in 0..<batches.length() {
     if !station_replica::is_batch(batches[i]) {
-      return Err("not a batch's name")
+      return Err(replica_refusal_generic(400, "not a batch's name"))
     }
   }
   for i in 0..<files.length() {
     if !station_replica::is_hash(files[i]) {
-      return Err("not a file's hash")
+      return Err(replica_refusal_generic(400, "not a file's hash"))
     }
   }
   let root = rpc_replicas_root(state.data_dir, state.sep)
@@ -989,7 +989,7 @@ pub fn replica_drop_copy(
     }
   }
   state.write_gate.end_write(ws, origin, now_ms)
-  res
+  replica_said(res)
 }
 
 // ---------------------------------------------------------------------------
@@ -1006,31 +1006,31 @@ pub fn begin_replica_stream_put(
   accept_others : Bool,
   read_only_handover : Bool,
   now_ms : Int64,
-) -> Result[Unit, String] {
+) -> Result[Unit, ReplicaRefusal] {
   let method = station_common::json_str_field(req, "method").unwrap_or("")
   if method == "retire.put" {
     match station_replica::check_retire_allowed() {
-      Err(e) => return Err(e)
+      Err(e) => return Err(replica_refusal_plain(e))
       Ok(_) => ()
     }
   }
   if read_only_handover {
-    return Err("station is in read-only handover")
+    return Err(replica_refusal_plain("station is in read-only handover"))
   }
   let ws = station_common::json_str_field(req, "workspace").unwrap_or("")
   if !station_replica::is_workspace(ws) || ws != env_ws || !in_workspace(peer, ws) {
-    return Err("not a station of this workspace")
+    return Err(replica_refusal_keyed("not a station of this workspace", "station.move.why.notStationOfWs"))
   }
   let origin = station_common::json_str_field(req, "origin").unwrap_or("")
   if !station_replica::is_station(origin) {
-    return Err("not a station")
+    return Err(replica_refusal_generic(400, "not a station"))
   }
   if method == "replica.put" {
     if !accept_others {
-      return Err("not accepting copies")
+      return Err(replica_refusal_keyed("not accepting copies", "station.refused.copy.notAccepting"))
     }
     if state.disk_low_paused {
-      return Err(REPLICA_DISK_LOW_REFUSAL)
+      return Err(replica_refusal_keyed(REPLICA_DISK_LOW_REFUSAL, "station.refused.copy.diskLow"))
     }
     let kind = station_common::json_str_field(req, "kind").unwrap_or("")
     let name = station_common::json_str_field(req, "name").unwrap_or("")
@@ -1039,7 +1039,7 @@ pub fn begin_replica_stream_put(
     let base_rel = rpc_origin_rel(ws, origin)
     let (target, rel, dst_path, max_bytes, can_skip_existing) : (ReplicaStreamTargetKind, String, String, Int, Bool) = if kind == "file" {
       if !station_replica::is_hash(name) {
-        return Err("not a file's hash")
+        return Err(replica_refusal_generic(400, "not a file's hash"))
       }
       (
         ReplicaStreamTargetKind::ReplicaFile(ws, origin, name),
@@ -1050,7 +1050,7 @@ pub fn begin_replica_stream_put(
       )
     } else if kind == "batch" {
       if !station_replica::is_gen(gen) || !station_replica::is_batch(name) {
-        return Err("not a batch's name")
+        return Err(replica_refusal_generic(400, "not a batch's name"))
       }
       (
         ReplicaStreamTargetKind::ReplicaBatch(ws, origin, gen, name),
@@ -1061,7 +1061,7 @@ pub fn begin_replica_stream_put(
       )
     } else if kind == "head" {
       if !station_replica::is_gen(gen) || name != "head.json" {
-        return Err("not a head's name")
+        return Err(replica_refusal_plain("not a head's name"))
       }
       (
         ReplicaStreamTargetKind::ReplicaHead(ws, origin, gen),
@@ -1071,10 +1071,10 @@ pub fn begin_replica_stream_put(
         false,
       )
     } else {
-      return Err("not a kind of copy")
+      return Err(replica_refusal_generic(400, "not a kind of copy"))
     }
     match rpc_reject_symlinks_along(state.fs, root, rel) {
-      Err(e) => return Err(e)
+      Err(e) => return Err(replica_refusal_plain(e))
       Ok(_) => ()
     }
     let skip_existing = can_skip_existing && rpc_file_exists_no_symlink(state.fs, root, rel)
@@ -1083,11 +1083,11 @@ pub fn begin_replica_stream_put(
     } else {
       let parent = nodepath::dirname(state.sep, dst_path)
       if !(state.fs.mkdir_p)(parent) {
-        return Err("mkdir_p failed")
+        return Err(replica_refusal_plain("mkdir_p failed"))
       }
       let suffix = match (state.fs.random_hex)(8) {
         Ok(h) => h
-        Err(e) => return Err("random_hex failed: " + e)
+        Err(e) => return Err(replica_refusal_plain("random_hex failed: " + e))
       }
       rep_make_tmp_path(dst_path, suffix, state.sep)
     }
@@ -1108,7 +1108,7 @@ pub fn begin_replica_stream_put(
     )
     return Ok(())
   }
-  Err("unsupported streaming replica method")
+  Err(replica_refusal_plain("unsupported streaming replica method"))
 }
 
 pub fn feed_replica_stream_put(state : ReplicaRpcState, sid : Int64, chunk : Bytes) -> Result[Unit, String] {
@@ -1257,7 +1257,7 @@ pub fn handle_whole_replica_rpc(
 ) -> ReplicaRpcReply {
   let ws = station_common::json_str_field(req, "workspace").unwrap_or("")
   if !station_replica::is_workspace(ws) || ws != env_ws || !in_workspace(peer, ws) {
-    return ReplicaRpcReply::Refused("not a station of this workspace")
+    return replica_refused_keyed("not a station of this workspace", "station.move.why.notStationOfWs")
   }
   let method = station_common::json_str_field(req, "method").unwrap_or("")
   let origin = station_common::json_str_field(req, "origin").unwrap_or("")
@@ -1286,7 +1286,7 @@ pub fn handle_whole_replica_rpc(
 
   if method == "replica.list" {
     match replica_scan_origins_with(state.fs, state.data_dir, state.sep, ws) {
-      Err(e) => return ReplicaRpcReply::Refused(e)
+      Err(e) => return ReplicaRpcReply::Refused(e, None)
       Ok(origins) => {
         let j = base_codec::json_arr(origins)
         let bytes = base_codec::json_stringify(j).to_bytes()
@@ -1298,10 +1298,10 @@ pub fn handle_whole_replica_rpc(
 
   if method == "replica.held" {
     if !station_replica::is_station(origin) {
-      return ReplicaRpcReply::Refused("not a station")
+      return replica_refused_generic(400, "not a station")
     }
     match replica_scan_held_with(state.fs, state.data_dir, state.sep, ws, origin) {
-      Err(e) => return ReplicaRpcReply::Refused(e)
+      Err(e) => return ReplicaRpcReply::Refused(e, None)
       Ok(held) => {
         let j = replica_held_to_json(held)
         let bytes = base_codec::json_stringify(j).to_bytes()
@@ -1313,15 +1313,15 @@ pub fn handle_whole_replica_rpc(
 
   if method == "replica.head" {
     if !station_replica::is_station(origin) {
-      return ReplicaRpcReply::Refused("not a station")
+      return replica_refused_generic(400, "not a station")
     }
     let want_gen = station_common::json_str_field(req, "gen")
     match replica_scan_held_with(state.fs, state.data_dir, state.sep, ws, origin) {
-      Err(e) => return ReplicaRpcReply::Refused(e)
+      Err(e) => return ReplicaRpcReply::Refused(e, None)
       Ok(held) => match want_gen {
         Some(g) => {
           if !station_replica::is_gen(g) {
-            return ReplicaRpcReply::Refused("not a copy's name")
+            return replica_refused_generic(400, "not a copy's name")
           }
           for i in 0..<held.gens.length() {
             if held.gens[i].gen == g {
@@ -1346,10 +1346,10 @@ pub fn handle_whole_replica_rpc(
 
   if method == "replica.get" {
     if !v2_bytes {
-      return ReplicaRpcReply::Refused("replica.get requires stillfail/station/2")
+      return ReplicaRpcReply::Refused("replica.get requires stillfail/station/2", None)
     }
     if !station_replica::is_station(origin) {
-      return ReplicaRpcReply::Refused("not a copy's name")
+      return replica_refused_generic(400, "not a copy's name")
     }
     let gen_opt = station_common::json_str_field(req, "gen")
     let name = station_common::json_str_field(req, "name").unwrap_or("")
@@ -1358,39 +1358,39 @@ pub fn handle_whole_replica_rpc(
     let rel = match gen_opt {
       None => {
         if !station_replica::is_hash(name) {
-          return ReplicaRpcReply::Refused("not a copy's name")
+          return replica_refused_generic(400, "not a copy's name")
         }
         base_rel + "/files/" + name
       }
       Some(g) => {
         if !station_replica::is_gen(g) {
-          return ReplicaRpcReply::Refused("not a copy's name")
+          return replica_refused_generic(400, "not a copy's name")
         }
         if name == "head.json" {
           base_rel + "/" + g + "/head.json"
         } else if station_replica::is_batch(name) {
           base_rel + "/" + g + "/log/" + name
         } else {
-          return ReplicaRpcReply::Refused("not a copy's name")
+          return replica_refused_generic(400, "not a copy's name")
         }
       }
     }
     match rpc_reject_symlinks_along(state.fs, root, rel) {
-      Err(e) => return ReplicaRpcReply::Refused(e)
+      Err(e) => return ReplicaRpcReply::Refused(e, None)
       Ok(_) => ()
     }
     let full = nodepath::join("/", [root, rel])
     let size = match (state.fs.lstat_raw_err)(full) {
-      Err(-2) => return ReplicaRpcReply::Refused(name + " is not kept here")
-      Err(code) => return ReplicaRpcReply::Refused("stat failed (code=" + code.to_string() + ")")
+      Err(-2) => return replica_refused_generic(404, name + " is not kept here")
+      Err(code) => return ReplicaRpcReply::Refused("stat failed (code=" + code.to_string() + ")", None)
       Ok(st) => match rpc_parse_lstat_file_size(st) {
         Some(sz) => sz
-        None => return ReplicaRpcReply::Refused(name + " is not kept here")
+        None => return replica_refused_generic(404, name + " is not kept here")
       }
     }
     match (state.fs.open_ro_nofollow)(root, rel) {
-      Err(-2) => return ReplicaRpcReply::Refused(name + " is not kept here")
-      Err(code) => return ReplicaRpcReply::Refused("open failed (code=" + code.to_string() + ")")
+      Err(-2) => return replica_refused_generic(404, name + " is not kept here")
+      Err(code) => return ReplicaRpcReply::Refused("open failed (code=" + code.to_string() + ")", None)
       Ok(ro_opt) => {
         let meta = base_codec::json_obj([("size", base_codec::json_int64(size))])
         return ReplicaRpcReply::FileStreamOk(meta, root, rel, size, ro_opt)
@@ -1400,20 +1400,20 @@ pub fn handle_whole_replica_rpc(
 
   if method == "replica.chat" {
     if !station_replica::is_station(origin) {
-      return ReplicaRpcReply::Refused("not a station")
+      return replica_refused_generic(400, "not a station")
     }
     let thread = match base_codec::json_get(req, "thread") {
       Some(base_codec::Json::Num(n, _)) => {
         let ti = n.to_int()
         if ti <= 0 || ti.to_double() != n {
-          return ReplicaRpcReply::Refused("not a chat's id")
+          return replica_refused_generic(400, "not a chat's id")
         }
         ti
       }
-      _ => return ReplicaRpcReply::Refused("not a chat's id")
+      _ => return replica_refused_generic(400, "not a chat's id")
     }
     match replica_scan_held_with(state.fs, state.data_dir, state.sep, ws, origin) {
-      Err(e) => return ReplicaRpcReply::Refused(e)
+      Err(e) => return ReplicaRpcReply::Refused(e, None)
       Ok(held) => match station_replica::newest_whole(held, ws, origin) {
         None => {
           if replica_has_newer_head_with(state.fs, state.data_dir, state.sep, ws, origin) {
@@ -1451,22 +1451,22 @@ pub fn handle_whole_replica_rpc(
 
   if method == "replica.put" {
     if read_only_handover {
-      return ReplicaRpcReply::Refused("station is in read-only handover")
+      return ReplicaRpcReply::Refused("station is in read-only handover", None)
     }
     if !accept_others {
-      return ReplicaRpcReply::Refused("not accepting copies")
+      return replica_refused_keyed("not accepting copies", "station.refused.copy.notAccepting")
     }
     if state.disk_low_paused {
-      return ReplicaRpcReply::Refused(REPLICA_DISK_LOW_REFUSAL)
+      return replica_refused_keyed(REPLICA_DISK_LOW_REFUSAL, "station.refused.copy.diskLow")
     }
     let data_bytes = match bin_opt {
       Some(b) => b
       None => match base_codec::json_get(req, "data") {
         Some(base_codec::Json::Str(b64)) => match base64::decode(b64) {
           Ok(b) => b
-          Err(_) => return ReplicaRpcReply::Refused("invalid base64 payload")
+          Err(_) => return ReplicaRpcReply::Refused("invalid base64 payload", None)
         }
-        _ => return ReplicaRpcReply::Refused("nothing sent")
+        _ => return replica_refused_generic(400, "nothing sent")
       }
     }
     let kind = station_common::json_str_field(req, "kind").unwrap_or("")
@@ -1474,27 +1474,27 @@ pub fn handle_whole_replica_rpc(
     let name = station_common::json_str_field(req, "name").unwrap_or("")
     match replica_put_buffered(state, ws, origin, kind, gen, name, data_bytes, now_ms) {
       Ok(_) => return ReplicaRpcReply::JsonOk(jok_json())
-      Err(e) => return ReplicaRpcReply::Refused(e)
+      Err(r) => return ReplicaRpcReply::Refused(r.text, r.code)
     }
   }
 
   if method == "replica.drop" || method == "replica.delete" {
     if read_only_handover {
-      return ReplicaRpcReply::Refused("station is in read-only handover")
+      return ReplicaRpcReply::Refused("station is in read-only handover", None)
     }
     if peer != origin {
-      return ReplicaRpcReply::Refused("only the station a copy is of folds it")
+      return replica_refused_generic(403, "only the station a copy is of folds it")
     }
     let gen = station_common::json_str_field(req, "gen").unwrap_or("")
     let batches = jstr_arr_field(req, "batches")
     let files = jstr_arr_field(req, "files")
     match replica_drop_copy(state, ws, origin, gen, batches, files, now_ms) {
       Ok(_) => return ReplicaRpcReply::JsonOk(jok_json())
-      Err(e) => return ReplicaRpcReply::Refused(e)
+      Err(r) => return ReplicaRpcReply::Refused(r.text, r.code)
     }
   }
 
-  ReplicaRpcReply::Refused("no such replica request")
+  replica_refused_generic(501, "no such replica request")
 }
 
 pub fn replica_cache_chat_read(
@@ -1568,7 +1568,7 @@ pub fn handle_whole_retire_rpc(
 ) -> ReplicaRpcReply {
   let ws = station_common::json_str_field(req, "workspace").unwrap_or("")
   if !station_replica::is_workspace(ws) || ws != env_ws || !in_workspace(peer, ws) {
-    return ReplicaRpcReply::Refused("not a station of this workspace")
+    return replica_refused_keyed("not a station of this workspace", "station.move.why.notStationOfWs")
   }
   let method = station_common::json_str_field(req, "method").unwrap_or("")
 
@@ -1605,7 +1605,7 @@ pub fn handle_whole_retire_rpc(
     let session = station_common::json_str_field(req, "session").unwrap_or("")
     let text = rpc_truncate_chars(station_common::json_str_field(req, "text").unwrap_or(""), RETIRE_TELL_MAX_CHARS)
     if session.length() == 0 || text.length() == 0 {
-      return ReplicaRpcReply::Refused("session and text are needed")
+      return replica_refused_generic(400, "session and text are needed")
     }
     let mut is_formerly = false
     for i in 0..<state.local_formerly.length() {
@@ -1619,13 +1619,13 @@ pub fn handle_whole_retire_rpc(
       None => false
     }
     if !is_formerly && !is_driver {
-      return ReplicaRpcReply::Refused("no session here asked for that station's retirement")
+      return replica_refused_generic(404, "no session here asked for that station's retirement")
     }
     match on_tell {
-      None => return ReplicaRpcReply::Refused("nobody to tell here")
+      None => return replica_refused_generic(404, "nobody to tell here")
       Some(tell_fn) => match tell_fn(session, text) {
         Ok(_) => return ReplicaRpcReply::JsonOk(jok_json())
-        Err(e) => return ReplicaRpcReply::Refused(e)
+        Err(e) => return ReplicaRpcReply::Refused(e, None)
       }
     }
   }
@@ -1634,7 +1634,7 @@ pub fn handle_whole_retire_rpc(
     let op = station_common::json_str_field(req, "op").unwrap_or("")
     if op == "start" || op == "hand_over" {
       match station_replica::check_retire_allowed() {
-        Err(e) => return ReplicaRpcReply::Refused(e)
+        Err(e) => return ReplicaRpcReply::Refused(e, None)
         Ok(_) => ()
       }
     }
@@ -1651,17 +1651,17 @@ pub fn handle_whole_retire_rpc(
     }
     if op == "cancel" {
       if read_only_handover {
-        return ReplicaRpcReply::Refused("station is in read-only handover")
+        return ReplicaRpcReply::Refused("station is in read-only handover", None)
       }
       state.retire_status.remove(ws)
       return ReplicaRpcReply::JsonOk(jok_json())
     }
-    return ReplicaRpcReply::Refused("retiring a station is disabled; use station_move instead")
+    return ReplicaRpcReply::Refused("retiring a station is disabled; use station_move instead", None)
   }
 
   let origin = station_common::json_str_field(req, "origin").unwrap_or("")
   if origin != peer {
-    return ReplicaRpcReply::Refused("a station's own chats only")
+    return replica_refused_generic(403, "a station's own chats only")
   }
 
   if method == "retire.room" {
@@ -1672,24 +1672,24 @@ pub fn handle_whole_retire_rpc(
   // inbound retirement writes (`begin`, `put`, `take`, `accounts`) fail closed with `Refused`.
   if method == "retire.begin" || method == "retire.put" || method == "retire.take" || method == "retire.accounts" {
     match station_replica::check_retire_allowed() {
-      Err(e) => return ReplicaRpcReply::Refused(e)
-      Ok(_) => return ReplicaRpcReply::Refused("retiring a station is disabled; use station_move instead")
+      Err(e) => return ReplicaRpcReply::Refused(e, None)
+      Ok(_) => return ReplicaRpcReply::Refused("retiring a station is disabled; use station_move instead", None)
     }
   }
 
   if method == "retire.lacking" {
     let hashes = jstr_arr_field(req, "hashes")
     if hashes.length() > RETIRE_LACKING_MAX {
-      return ReplicaRpcReply::Refused("at most " + RETIRE_LACKING_MAX.to_string() + " files' hashes")
+      return replica_refused_generic(400, "at most " + RETIRE_LACKING_MAX.to_string() + " files' hashes")
     }
     for i in 0..<hashes.length() {
       if !station_replica::is_hash(hashes[i]) {
-        return ReplicaRpcReply::Refused("at most " + RETIRE_LACKING_MAX.to_string() + " files' hashes")
+        return replica_refused_generic(400, "at most " + RETIRE_LACKING_MAX.to_string() + " files' hashes")
       }
     }
     match state.retire_taking.get(peer) {
-      Some(t) => if t.workspace != ws { return ReplicaRpcReply::Refused("not begun: retire.begin first") }
-      None => return ReplicaRpcReply::Refused("not begun: retire.begin first")
+      Some(t) => if t.workspace != ws { return replica_refused_generic(409, "not begun: retire.begin first") }
+      None => return replica_refused_generic(409, "not begun: retire.begin first")
     }
     let files_root = rpc_carried_files_dir(state.data_dir, state.sep, ws, peer)
     let lacking : Array[base_codec::Json] = []
@@ -1709,7 +1709,7 @@ pub fn handle_whole_retire_rpc(
 
   if method == "retire.drop" {
     if read_only_handover {
-      return ReplicaRpcReply::Refused("station is in read-only handover")
+      return ReplicaRpcReply::Refused("station is in read-only handover", None)
     }
     let keep = station_common::json_bool_field(req, "keep").unwrap_or(false)
     if keep {
@@ -1731,5 +1731,7 @@ pub fn handle_whole_retire_rpc(
     return ReplicaRpcReply::JsonOk(jok_json())
   }
 
-  ReplicaRpcReply::Refused("no such retire request")
+  // (Node `retire.ts` `answers`: the generic 501 beside it; Node's asker matches the words)
+  let r = replica_refusal_generic(501, "no such retire request")
+  ReplicaRpcReply::Refused(r.text, r.code)
 }

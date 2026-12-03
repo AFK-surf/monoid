@@ -1,7 +1,7 @@
 // How far the control plane's gateway may go on this machine (the device tools, src/device/tools.ts): GET says it to
 // any member; PUT `{access}` (off | read | full) is for the workspace's owners and admins. Kept in config.json
 // (`tools.access`).
-import { type Answer, type Request, error, json } from "../request.ts";
+import { type Answer, type Request, codedError, genericError, json, thrownAnswer } from "../request.ts";
 import type { Route } from "../admin.ts";
 import { managesStation } from "../../mesh/credential.ts";
 import type { ConfigFile } from "../../ops/config.ts";
@@ -26,20 +26,20 @@ export const routes = ({ config, changed }: ToolsDeps): Route[] => [
     method: "PUT",
     pattern: /^\/tools\/access$/,
     handle: async (r: Request): Promise<Answer> => {
-      if (!manages(r)) return error(403, "only the workspace's owners and admins set the device tools' access");
+      if (!manages(r)) return codedError(r.lang, 403, "station.refused.tool.managersOnly");
       let asked: unknown;
       try {
         asked = JSON.parse(r.body.toString("utf8") || "{}")?.access;
       } catch {
-        return error(400, "invalid JSON");
+        return genericError(400, "invalid JSON");
       }
-      if (typeof asked !== "string" || !ACCESS.includes(asked as Access)) return error(400, `access is one of ${ACCESS.join(", ")}`);
+      if (typeof asked !== "string" || !ACCESS.includes(asked as Access)) return genericError(400, `access is one of ${ACCESS.join(", ")}`);
       try {
         await config.updateSoon((raw) => {
           raw.tools = { ...(raw.tools !== null && typeof raw.tools === "object" ? raw.tools : {}), access: asked };
         });
       } catch (e) {
-        return error(400, (e as Error).message);
+        return thrownAnswer(e, 400);
       }
       changed?.();
       return json(200, JSON.stringify(view(asked as Access)));

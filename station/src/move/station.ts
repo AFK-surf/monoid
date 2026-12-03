@@ -18,7 +18,7 @@ import { type ShareMoves, accountItemId, accountsModule } from "./accounts.ts";
 import { PLAN_PAGE, chatsModule, giveBack } from "./chats.ts";
 import { connectsModule } from "./connects.ts";
 import { JobsModule } from "./jobs.ts";
-import { AskAgain, Gone, type Module, type PlanReads, Said } from "./module.ts";
+import { AskAgain, Gone, type Module, type PlanReads, Said, refused } from "./module.ts";
 import { ReposModule, repoItemId, worktreesOfClones } from "./repos.ts";
 import { SettingsModule } from "./settings.ts";
 import { type VaultDeps, VaultModule, vaultItemId } from "./vault.ts";
@@ -28,6 +28,7 @@ import { Scheduler } from "./scheduler.ts";
 import { KeptSet, replaceFile } from "./kept.ts";
 import { Told } from "./told.ts";
 import { type Lang, stationLang, tr } from "../ops/i18n.ts";
+import { code, genericCode, type NoticeCode, render } from "../ops/notice-code.ts";
 import { log } from "../ops/log.ts";
 import { hold as holdUpdates } from "../updates/holds.ts";
 import { profileRuntimes } from "../agents/profiles.ts";
@@ -190,7 +191,7 @@ export class Moves {
       // stopped took it is not known; one with bytes by its caller from its start (`AskAgain`))
       if (e instanceof PeerStopped && !again) {
         log.info("move", "a request met the other station's process stopping or handing over: asked again once, dialed anew", { station: station.slice(0, 12), method: String(request?.method ?? "") });
-        if (bytesOf(request) !== null) throw new AskAgain(tr(stationLang(), "station.move.noAnswer", { station: this.#d.roster(this.#d.home() ?? "")?.find((r) => r.id === station)?.name || station.slice(0, 12) }));
+        if (bytesOf(request) !== null) throw new AskAgain(code("station.move.noAnswer", { station: this.#d.roster(this.#d.home() ?? "")?.find((r) => r.id === station)?.name || station.slice(0, 12) }));
         return await this.#asked(station, request, true);
       }
       // (its connection found gone: a stream ended with no answer is that too, mesh/peer.ts having let the connection go,
@@ -203,11 +204,11 @@ export class Moves {
         this.#sentAgain.add(station);
         this.#suspect.add(station);
         log.info("move", "a request met the other station's connection gone: sent again once, dialed anew", { station: station.slice(0, 12), error: (e as Error).message });
-        if (bytesOf(request) !== null) throw new AskAgain(tr(stationLang(), "station.move.noAnswer", { station: name }));
+        if (bytesOf(request) !== null) throw new AskAgain(code("station.move.noAnswer", { station: name }));
         return await this.#asked(station, request, again);
       }
       if (unanswered || timedOut || this.#suspect.has(station)) {
-        const gone = new Gone(tr(stationLang(), "station.move.gone", { station: name }));
+        const gone = new Gone(code("station.move.gone", { station: name }));
         this.#gone.set(station, gone);
         log.warn("move", "a station found gone in a turn: asked nothing more of it till it ends", { station: station.slice(0, 12), error: (e as Error).message });
         throw gone;
@@ -373,7 +374,7 @@ export class Moves {
       data: d.data, modules: this.modules, changed: () => d.changed?.(), overviewChanged: () => d.overviewChanged?.(), progress: () => d.changed?.(),
       tellArrived: async (to, item) => void (await this.#ask(to, { method: "move.arrived", item })),
       now: () => d.fibers.now(),
-      refusal: (ws, station) => this.refusal(ws, station),
+      refusal: async (ws, station) => (await this.refusalCode(ws, station))?.code ?? null,
       roomForAll: (ws, station, plan) => this.roomForAll(ws, station, plan),
       hold: () => this.#hold(),
       restarted: () => tr(stationLang(), "station.move.restarted"),
@@ -697,7 +698,7 @@ export class Moves {
   /// Why moving all of `plan` to `to` does not fit there (null: it fits, or it cannot be known): what it adds there and
   /// a twentieth more, leaving less than HEADROOM that disk free (a full disk). Leaving less than `floorOf` is only a
   /// reminder (handover.ts `floorOf`): logged, and said by `room`. Asked before anything is held.
-  async roomForAll(ws: string, to: string, plan: { items: { module: string; id: string; state: string; cannot?: string }[] }): Promise<string | null> {
+  async roomForAll(ws: string, to: string, plan: { items: { module: string; id: string; state: string; cannot?: string }[] }): Promise<NoticeCode | null> {
     const ids = plan.items.filter((x) => x.module === "chats" && x.state !== "there" && x.cannot === undefined).map((x) => x.id);
     if (ids.length === 0) return null;
     const there = await this.roomThere(ws, to);
@@ -713,7 +714,7 @@ export class Moves {
       return null;
     }
     const name = this.#d.roster(ws)?.find((r) => r.id === to)?.name || to.slice(0, 12);
-    return tr(stationLang(), "station.move.why.allNoRoom", { station: name, free: gb(there.free), adds: gb(need), floor: gb(HEADROOM), short: gb(HEADROOM - left), n: String(ids.length) });
+    return code("station.move.why.allNoRoom", { station: name, free: gb(there.free), adds: gb(need), floor: gb(HEADROOM), short: gb(HEADROOM - left), n: ids.length });
   }
 
   /// What a move to `to` would send of chats `ids` here and what is free there, as far as it is known (the tool's
@@ -731,14 +732,21 @@ export class Moves {
   /// station that answers `move.open` with a refusal is from before moving, and is taken as off); one that does not
   /// answer at all is said to be out of reach, which is what is known of it. Nothing is held either way.
   async refusal(ws: string, station: string, lang: Lang = stationLang()): Promise<string | null> {
-    if (!this.on()) return tr(lang, "station.move.off");
+    return (await this.refusalCode(ws, station, lang))?.text ?? null;
+  }
+
+  /// `refusal`, with its code (ops/notice-code.ts): what a turn refused for it says.
+  async refusalCode(ws: string, station: string, lang: Lang = stationLang()): Promise<{ text: string; code: NoticeCode } | null> {
+    const said = (c: NoticeCode) => ({ text: render(c, lang), code: c });
+    if (!this.on()) return said(code("station.move.off"));
     // (every turn asks this first: begun only once the station process before this one is gone, so that two processes
     // of this station never act on one move; meanwhile it waits the seconds that takes)
     // (refused in words past PREVIOUS_LIMIT_MS: the station still switching to its new process, ask again)
     try {
       await this.handover.loadedWithin();
     } catch (e) {
-      if (e instanceof Refused) return e.message;
+      // (handover.ts `loadedWithin`'s only refusal, in the station's language as it said it)
+      if (e instanceof Refused) return { text: e.message, code: code("station.move.previousStill") };
       throw e;
     }
     const name = () => this.#d.roster(ws)?.find((r) => r.id === station)?.name || station.slice(0, 12);
@@ -750,11 +758,11 @@ export class Moves {
     try {
       open = await ask().catch((e) => (e instanceof PeerGone ? ask() : Promise.reject(e)));
     } catch (e) {
-      if (!(e instanceof Refused)) return tr(lang, "station.move.unreachable", { station: name() });
+      if (!(e instanceof Refused)) return said(code("station.move.unreachable", { station: name() }));
       open = null;
     }
     if (open?.on === true) return null;
-    return tr(lang, "station.move.offThere", { station: name() });
+    return said(code("station.move.offThere", { station: name() }));
   }
 
   answers(inWorkspace: (peer: string) => boolean) {
@@ -829,9 +837,9 @@ export class Moves {
     const handed = this.handover.answers((peer, ws) => inWorkspace(peer) && (this.#d.roster(ws)?.some((s) => s.id === peer) ?? true));
     return async (peer: string, request: Json, workspace?: string): Promise<Json> => {
       // (switched off here: nothing is taken, before anything is held there)
-      if (request?.method === "handover.begin" && !this.on()) throw new Refused(tr(stationLang(), "station.move.offThere", { station: this.#d.roster(String(workspace ?? ""))?.find((r) => r.id === this.#d.here())?.name || (this.#d.here() ?? "").slice(0, 12) }));
+      if (request?.method === "handover.begin" && !this.on()) throw refused(code("station.move.offThere", { station: this.#d.roster(String(workspace ?? ""))?.find((r) => r.id === this.#d.here())?.name || (this.#d.here() ?? "").slice(0, 12) }));
       if (typeof request?.method === "string" && request.method.startsWith("handover.")) return handed(peer, request, workspace);
-      if (!inWorkspace(peer)) throw new Refused("not a station of this workspace");
+      if (!inWorkspace(peer)) throw refused(code("station.move.why.notStationOfWs"));
       const method = typeof request?.method === "string" ? request.method : "";
       const bytes = bytesOf(request);
       if (method.startsWith("move.repo.")) return this.repos.answer(peer, request, bytes);
@@ -845,7 +853,7 @@ export class Moves {
           return { on: this.on(), ...(await (this.#d.room ?? roomHere(this.#d.data))().catch(() => ({}))) };
         case "move.unused": {
           // (the station a login is lent to says its last chat on it ended: taken back where nothing here is lent for)
-          if (typeof request.share !== "string") throw new Refused("move.unused: which share");
+          if (typeof request.share !== "string") throw new Refused("move.unused: which share", genericCode(400));
           await this.#accounts.lookAt(peer, { share: request.share, uses: 0 });
           return { ok: true };
         }
@@ -861,7 +869,7 @@ export class Moves {
           // (what this station has where another's chats would go, sized as a move would gather them: a batch at most)
           const from = typeof request.fromData === "string" ? request.fromData : "";
           const asked = (Array.isArray(request.places) ? request.places : []) as SizedPlaces[];
-          if (from === "" || asked.length > SIZES_BATCH) throw new Refused("move.sizes: at most a batch of places, and where they are there");
+          if (from === "" || asked.length > SIZES_BATCH) throw new Refused("move.sizes: at most a batch of places, and where they are there", genericCode(400));
           const places = asked.filter((p) => typeof p?.key === "string").map((p) => {
             const room = typeof p.room === "string" ? moved(p.room, from, this.#d.data) : null;
             const transcripts = (Array.isArray(p.transcripts) ? p.transcripts : []).slice(0, SIZED_TRANSCRIPTS).filter((t): t is string => typeof t === "string").map((t) => carriedTo(t, from, this.#d.data, room));
@@ -888,8 +896,8 @@ export class Moves {
         }
         case "move.back": {
           // (an item moved here from the station asking, moved back to it)
-          if (request.to !== peer) throw new Refused("an item goes back only to the station asking");
-          if (!this.on()) throw new Refused(tr(stationLang(), "station.move.offThere", { station: this.#d.roster(String(workspace ?? ""))?.find((r) => r.id === this.#d.here())?.name || (this.#d.here() ?? "").slice(0, 12) }));
+          if (request.to !== peer) throw new Refused("an item goes back only to the station asking", genericCode(403));
+          if (!this.on()) throw refused(code("station.move.offThere", { station: this.#d.roster(String(workspace ?? ""))?.find((r) => r.id === this.#d.here())?.name || (this.#d.here() ?? "").slice(0, 12) }));
           const id = String(request.id ?? "");
           if (request.module === "chats") {
             const stoppedFor = typeof request.stoppedFor?.module === "string" && typeof request.stoppedFor?.id === "string" ? { module: request.stoppedFor.module, id: request.stoppedFor.id, ...(typeof request.stoppedFor.label === "string" ? { label: request.stoppedFor.label } : {}) } : undefined;
@@ -907,29 +915,29 @@ export class Moves {
           }
           if (request.module === "accounts") {
             const pid = this.#d.profiles().find((p) => typeof p?.id === "string" && accountItemId(p.id, accountOf(p, this.#d.here() ?? "")) === id)?.id ?? this.accountHere(id.startsWith("own:") ? { own: id.slice(4), name: id } : { name: id });
-            if (pid === undefined) throw new Refused(`no account ${id} here`);
+            if (pid === undefined) throw new Refused(`no account ${id} here`, genericCode(404));
             // (one this station only borrows is not here to go back: its login is with its host)
             const p = this.#d.profiles().find((x) => x?.id === pid);
             if (p?.share?.borrowed === true) {
               const host = String(p.share.host ?? "");
               const name = this.#d.roster(String(workspace ?? ""))?.find((r) => r.id === host)?.name || host.slice(0, 12);
-              throw new Refused(`account ${id} is not on this station to move back: this station only borrows it, its login is on ${name}${host === peer ? " (the station asking)" : ""}`);
+              throw refused(code("station.refused.move.accountBorrowed", { id, name }));
             }
             return { ok: true, ...((await this.#d.moveProfile(pid, peer)) as object) };
           }
           if (request.module === "connects") {
             const local = id.endsWith(`@${this.#d.here()}`) ? id.slice(0, -(this.#d.here() ?? "").length - 1) : id;
-            if (this.#d.connects === null) throw new Refused("the connects are not up yet");
+            if (this.#d.connects === null) throw new Refused("the connects are not up yet", genericCode(503));
             await this.#d.connects.move(local, peer);
             return { ok: true };
           }
-          throw new Refused(`module ${String(request.module)} moves nothing back this way`);
+          throw new Refused(`module ${String(request.module)} moves nothing back this way`, genericCode(400));
         }
         case "move.job.start": {
           const j = request.job as CarriedJob;
-          if (typeof j?.session !== "string" || typeof j.name !== "string" || typeof j.command !== "string") throw new Refused("not a job");
+          if (typeof j?.session !== "string" || typeof j.name !== "string" || typeof j.command !== "string") throw new Refused("not a job", genericCode(400));
           const row = this.#d.store.getSession(j.session);
-          if (row === null) throw new Refused("its chat is not here");
+          if (row === null) throw new Refused("its chat is not here", genericCode(404));
           // (in its chat's directory as it is here: what was under the other's data directory is under this one's)
           const cwd = typeof j.cwd === "string" ? moved(j.cwd, String(request.fromData ?? ""), this.#d.data) : row.workspace;
           if (this.#d.store.jobsUpOf([j.session]).some((x) => x.name === j.name && x.command === j.command)) return { ok: true };
@@ -939,7 +947,7 @@ export class Moves {
         case "move.arrived": {
           // (an item the asking station moved here: what waited here for it goes on)
           const item = request.item;
-          if (typeof item?.module !== "string" || typeof item?.id !== "string") throw new Refused("no item named");
+          if (typeof item?.module !== "string" || typeof item?.id !== "string") throw new Refused("no item named", genericCode(400));
           return { ok: true, resumed: await this.scheduler.arrived({ module: item.module, id: item.id }) };
         }
         case "move.chats.live": {
@@ -951,7 +959,7 @@ export class Moves {
           await this.#d.jobs.stopNamed(String(request.session ?? ""), String(request.name ?? ""));
           return { ok: true };
       }
-      throw new Refused("no such move request");
+      throw new Refused("no such move request", genericCode(501));
     };
   }
 }

@@ -2,6 +2,7 @@
 // src/api/routes/slack.ts over a real config.json, store and hub, with the connects really connected to a stand-in for
 // Slack (test/slack-fake.ts). The overview is the station's (not here): a stand-in gives what these routes are
 // answered with, built from what src/slack offers it (state, overview parts).
+import { validCode } from "../src/ops/notice-code.ts";
 import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -12,6 +13,7 @@ import type { Request } from "../src/api/request.ts";
 import { connectRoutes } from "../src/api/routes/connects.ts";
 import { routes, slackEntry } from "../src/api/routes/slack.ts";
 import type { Viewer } from "../src/mesh/credential.ts";
+import { stationLang, tr } from "../src/ops/i18n.ts";
 import { ConfigFile } from "../src/ops/config.ts";
 import { hubConfig } from "../src/sessions/config.ts";
 import { Hub } from "../src/sessions/hub.ts";
@@ -247,7 +249,7 @@ test("a Slack app made on a station in still.fail cloud is installed through Sla
       raw.slackApps.push({ appId: "A0BOB", name: "Bob's", teamId: "T3", by: "bob@example.com", created: 1 });
     });
     assert.deepEqual(s.overview().slackApps.map((a: Json) => a.appId), ["A0NEW"]);
-    assert.deepEqual(await s.ask("DELETE", "/slack/apps/A0BOB"), [404, { error: "app 不存在" }]);
+    assert.deepEqual(await s.ask("DELETE", "/slack/apps/A0BOB"), [404, { error: "app 不存在", errorCode: { key: "station.slackApp.notFound" } }]);
     assert.equal((await s.ask("DELETE", "/slack/apps/A0NEW"))[0], 200);
     assert.deepEqual(s.overview().slackApps, []);
   } finally {
@@ -261,7 +263,7 @@ test("a new connect from tokens is named as its bot is in Slack; bad tokens are 
     const [bad, said] = await s.ask("POST", "/connects", { bind: { runtime: "claude" }, slack: { appToken: "xoxb-1", botToken: "xapp-1" } });
     assert.equal(bad, 400);
     assert.equal(said.error, "Bot Token 应以 xoxb- 开头；App-Level Token 应以 xapp- 开头");
-    assert.deepEqual(await s.ask("POST", "/connects", { slack: { appToken: "xapp-1", install: "nope" } }), [400, { error: "app 尚未安装：请先在 Slack 中安装" }]);
+    assert.deepEqual(await s.ask("POST", "/connects", { slack: { appToken: "xapp-1", install: "nope" } }), [400, { error: "app 尚未安装：请先在 Slack 中安装", errorCode: { key: "station.slackApp.notInstalled" } }]);
     bot(s.fake, { name: "ember" });
     // Its name is taken: the next is ember-2. An app id given is kept with it.
     const [ok, made] = await s.ask("POST", "/connects", { bind: { runtime: "codex" }, slack: { appToken: " xapp-2-x ", botToken: "xoxb-2-y", appId: "A0GIVEN" } });
@@ -320,7 +322,7 @@ test("adding, disabling and deleting connects follows through to connections", a
     assert.deepEqual(gpt.connection, { state: "disabled" });
     await t.ask("DELETE", "/connects/gpt");
     assert.deepEqual(t.saved().connects.map((c: Json) => c.id), ["ds"]);
-    assert.deepEqual(await t.ask("DELETE", "/connects/gpt"), [400, { error: "unknown connect gpt" }]);
+    assert.deepEqual(await t.ask("DELETE", "/connects/gpt"), [400, { error: "unknown connect gpt", errorCode: { key: "station.refused.badRequest", args: { status: 400 } } }]);
     // One without tokens: none to connect.
     await t.ask("PUT", "/connects/bare", { bind: { runtime: "claude" } });
     assert.deepEqual(t.slack.state("bare"), { state: "no_tokens" });
@@ -352,9 +354,9 @@ test("invalid edits are refused and leave the config unchanged", async () => {
     const bad = await t.ask("PUT", "/connects/x", { bind: { runtime: "nope" } });
     assert.equal(bad[0], 400);
     assert.match(bad[1].error, /unknown runtime/);
-    assert.deepEqual(await t.ask("PUT", "/connects/y", {}), [400, { error: "runtime is required" }]);
-    assert.deepEqual(await t.ask("PUT", "/connects/ds", { bind: { profile: "cx" } }), [400, { error: "「cx」无法运行 claude" }]);
-    assert.deepEqual(await t.ask("PUT", "/connects/ds", { bind: { profile: "cc", model: "opus" } }), [400, { error: "「cc」无法运行 opus" }]);
+    assert.deepEqual(await t.ask("PUT", "/connects/y", {}), [400, { error: "runtime is required", errorCode: { key: "station.refused.badRequest", args: { status: 400 } } }]);
+    assert.deepEqual(await t.ask("PUT", "/connects/ds", { bind: { profile: "cx" } }), [400, { error: "「cx」无法运行 claude", errorCode: { key: "station.profile.cannotRun", args: { profile: "cx", runtime: "claude" } } }]);
+    assert.deepEqual(await t.ask("PUT", "/connects/ds", { bind: { profile: "cc", model: "opus" } }), [400, { error: "「cc」无法运行 opus", errorCode: { key: "station.profile.modelOff", args: { profile: "cc", model: "opus" } } }]);
     assert.equal((await t.ask("PUT", "/connects/ds", { bind: { effort: "ultra" } }))[0], 400);
     assert.deepEqual(await t.ask("PUT", "/connects/ds", "{" as unknown as Json).then(([s]) => s), 200, "a body that is a string is no object: {}");
     assert.equal(readFileSync(t.path, "utf8").includes("nope"), false);
@@ -375,7 +377,7 @@ test("a single-session connect can be set to wake without a mention, and pointed
     assert.match(bound.session, /^ds:s-[0-9a-f]{8}$/);
     assert.equal(t.store.binding("ds"), bound.session);
     assert.equal(t.store.getSession(bound.session)!.title, "night shift");
-    assert.deepEqual(await t.ask("POST", "/connects/ds/session", { session: "nope" }), [500, { error: "unknown session nope" }]);
+    assert.deepEqual(await t.ask("POST", "/connects/ds/session", { session: "nope" }), [404, { error: tr(stationLang(), "station.refused.chat.gone"), errorCode: { key: "station.refused.chat.gone" } }]);
     assert.deepEqual(await t.ask("POST", "/connects/ds/session", { session: bound.session }), [200, { session: bound.session }]);
     // Another model reaches the session it is bound to, as a chat's own change does.
     assert.equal(t.store.getSession(bound.session)!.model, null);
@@ -397,7 +399,7 @@ test("a single-session connect can be set to wake without a mention, and pointed
     assert.equal(t.store.getSession(bound.session)!.runtime, "codex");
     await t.ask("PUT", "/connects/ds", { mode: "multi-session" });
     assert.equal(hubConfig(t.config.raw(), t.data).connects[0]!.requireMention, true, "multi-session always needs a mention");
-    assert.deepEqual(await t.ask("POST", "/connects/ds/session", {}), [500, { error: "connect ds is not single-session" }]);
+    assert.deepEqual(await t.ask("POST", "/connects/ds/session", {}), [400, { error: "connect ds is not single-session", errorCode: { key: "station.refused.badRequest", args: { status: 400 } } }]);
   } finally {
     await t.close();
   }
@@ -421,15 +423,15 @@ test("a connect's Slack app is edited through its manifest; new permissions need
     assert.equal(fewer.permissionsUpdated, true);
     assert.ok(fewer.iconError.includes("API 创建"), fewer.iconError);
     assert.equal(t.fake.calls("apps.icon.set")[0]!.params.app_id, "A0DS");
-    assert.deepEqual(await t.ask("PUT", "/connects/ds/slack-app", { backgroundColor: "red" }), [400, { error: "背景色格式应为 #RRGGBB" }]);
-    assert.deepEqual(await t.ask("PUT", "/connects/ds/slack-app", { name: "  " }), [400, { error: "名称不能为空" }]);
+    assert.deepEqual(await t.ask("PUT", "/connects/ds/slack-app", { backgroundColor: "red" }), [400, { error: "背景色格式应为 #RRGGBB", errorCode: { key: "station.slackApp.badColor" } }]);
+    assert.deepEqual(await t.ask("PUT", "/connects/ds/slack-app", { name: "  " }), [400, { error: "名称不能为空", errorCode: { key: "station.slackApp.nameEmpty" } }]);
     t.fake.answer("apps.manifest.validate", { ok: false, error: "invalid_manifest", errors: [{ pointer: "/x", message: "bad" }] });
-    assert.deepEqual(await t.ask("PUT", "/connects/ds/slack-app", { description: "x" }), [400, { error: "Slack 拒绝了此次修改：manifest 无效：/x bad" }]);
+    assert.deepEqual(await t.ask("PUT", "/connects/ds/slack-app", { description: "x" }), [400, { error: "Slack 拒绝了此次修改：manifest 无效：/x bad", errorCode: { key: "station.slackApp.updateRefused", args: { error: "manifest 无效：/x bad" } } }]);
     // Token edits keep the app id the station learned.
     await t.ask("PUT", "/connects/ds", { slack: { botToken: "xoxb-new-token-123" } });
     assert.equal(t.saved().connects[0].slack.appId, "A0DS");
     assert.equal(t.saved().connects[0].slack.botToken, "xoxb-new-token-123");
-    assert.deepEqual(await t.ask("GET", "/connects/nope/slack-app"), [404, { error: "unknown connect nope" }]);
+    assert.deepEqual(await t.ask("GET", "/connects/nope/slack-app"), [404, { error: "unknown connect nope", errorCode: { key: "station.refused.notFound", args: { status: 404 } } }]);
   } finally {
     await t.close();
   }
@@ -440,7 +442,7 @@ test("a connect's app is looked up by its bot token, made for it when it has non
   try {
     t.fake.answer("bots.info", (s) => (s.auth === "xoxb-gone" ? { ok: false, error: "invalid_auth" } : { ok: true, bot: { app_id: "A0LEARNED" } }));
     await t.ask("PUT", "/connects/lookup", { bind: { runtime: "claude" }, slack: { appToken: "xapp-5", botToken: "xoxb-5" } });
-    assert.deepEqual(await t.ask("POST", "/connects/lookup/slack-app", {}), [400, { error: "此连接已有 Slack app" }]);
+    assert.deepEqual(await t.ask("POST", "/connects/lookup/slack-app", {}), [400, { error: "此连接已有 Slack app", errorCode: { key: "station.slackApp.already" } }]);
     // Looked up by its bot token (the station bringing a connected app up to date may look it up too, as its socket
     // comes up: that one is its own, and races this ask).
     assert.ok(t.fake.calls("bots.info").length >= 1);
@@ -458,9 +460,9 @@ test("a connect's app is looked up by its bot token, made for it when it has non
     assert.equal(JSON.parse(t.fake.calls("apps.manifest.create")[0]!.params.manifest!).display_information.name, "Fresh");
     assert.equal(t.saved().connects.find((c: Json) => c.id === "fresh").slack.appId, "A0FRESH");
     assert.deepEqual(await t.ask("PUT", "/connects/fresh/slack-app", { name: "x" }, dev).then(([s]) => s), 400, "with no token of their own, Slack is not asked");
-    assert.deepEqual(await t.ask("POST", "/connects/fresh/slack-app", {}, dev), [400, { error: "此连接已有 Slack app" }]);
+    assert.deepEqual(await t.ask("POST", "/connects/fresh/slack-app", {}, dev), [400, { error: "此连接已有 Slack app", errorCode: { key: "station.slackApp.already" } }]);
     await t.ask("PUT", "/connects/other", { bind: { runtime: "claude" } });
-    assert.deepEqual(await t.ask("POST", "/connects/other/slack-app", {}, dev), [400, { error: "尚未添加 Slack App 配置 token" }]);
+    assert.deepEqual(await t.ask("POST", "/connects/other/slack-app", {}, dev), [400, { error: "尚未添加 Slack App 配置 token", errorCode: { key: "station.slackApp.noConfigToken" } }]);
   } finally {
     await t.close();
   }
@@ -477,8 +479,8 @@ test("connects remember who created them; only a manager or its owner hands one 
     assert.equal(t.overview().connects.find((c: Json) => c.id === "ds").createdBy, null, "older connects have none");
     await t.ask("PUT", "/connects/ds", { owner: { id: "Bob@Example.test", name: "Bob" } });
     assert.deepEqual(created("ds"), { id: "bob@example.test", name: "Bob" });
-    assert.deepEqual(await t.ask("PUT", "/connects/ds", { owner: { id: "not an email" } }), [400, { error: "所属用户必须是邮箱地址" }]);
-    assert.deepEqual(await t.ask("PUT", "/connects/ds", { owner: { id: "dev@example.com" } }, dev), [400, { error: "只有 workspace 的 owner、管理员或当前所属用户可以更改所属用户" }]);
+    assert.deepEqual(await t.ask("PUT", "/connects/ds", { owner: { id: "not an email" } }), [400, { error: "所属用户必须是邮箱地址", errorCode: { key: "station.connect.ownerEmail" } }]);
+    assert.deepEqual(await t.ask("PUT", "/connects/ds", { owner: { id: "dev@example.com" } }, dev), [400, { error: "只有 workspace 的 owner、管理员或当前所属用户可以更改所属用户", errorCode: { key: "station.connect.ownerWho" } }]);
     await t.ask("PUT", "/connects/mine", { bind: { runtime: "claude" } }, dev);
     assert.deepEqual(created("mine"), { id: "dev@example.com", name: "dev@example.com" });
     assert.equal((await t.ask("PUT", "/connects/mine", { owner: { id: "local" } }, dev))[0], 200, "its owner hands it on");
@@ -557,7 +559,7 @@ test("tokens are checked as given, blank ones as stored; the create-app link; re
     const [made, url] = await t.ask("GET", "/slack/create-app-url?name=%20ember%20");
     assert.equal(made, 200);
     assert.equal(JSON.parse(decodeURIComponent(url.url.split("manifest_json=")[1])).display_information.name, "ember");
-    assert.deepEqual(await t.ask("GET", "/slack/create-app-url?name=%20"), [400, { error: "name is required" }]);
+    assert.deepEqual(await t.ask("GET", "/slack/create-app-url?name=%20"), [400, { error: "name is required", errorCode: { key: "station.refused.badRequest", args: { status: 400 } } }]);
 
     const before = t.fake.calls("auth.test").length;
     bot(t.fake, { name: "ember renamed" });
@@ -572,12 +574,20 @@ test("tokens are checked as given, blank ones as stored; the create-app link; re
 test("configuration tokens are added by their refresh token, with whose they are, and removed", async () => {
   const t = await rig();
   try {
-    assert.deepEqual(await t.ask("POST", "/slack/config-tokens", { refreshToken: "xoxe.xoxp-1-abc" }), [400, { error: "Refresh token 应以 xoxe- 开头（而非 xoxe.xoxp-）" }]);
+    assert.deepEqual(await t.ask("POST", "/slack/config-tokens", { refreshToken: "xoxe.xoxp-1-abc" }), [400, { error: "Refresh token 应以 xoxe- 开头（而非 xoxe.xoxp-）", errorCode: { key: "station.slackApp.badRefreshToken" } }]);
     t.fake.answer("tooling.tokens.rotate", (s) =>
       s.params.refresh_token === "xoxe-1-good" ? { ok: true, token: "xoxe.xoxp-1-access", refresh_token: "xoxe-1-next", exp: 2_000_000_000, team_id: "T5" } : { ok: false, error: "invalid_refresh_token" },
     );
     t.fake.answer("team.info", { ok: true, team: { name: "Five", domain: "five", icon: { image_68: "https://img/five" } } });
-    assert.deepEqual(await t.ask("POST", "/slack/config-tokens", { refreshToken: "xoxe-1-bad" }), [400, { error: "Slack 拒绝了此 token：tooling.tokens.rotate: invalid_refresh_token" }]);
+    assert.deepEqual(await t.ask("POST", "/slack/config-tokens", { refreshToken: "xoxe-1-bad" }), [400, { error: "Slack 拒绝了此 token：tooling.tokens.rotate: invalid_refresh_token", errorCode: { key: "station.slackApp.tokenRefused", args: { error: "tooling.tokens.rotate: invalid_refresh_token" } } }]);
+    // (what Slack says is third-party words: quoted in the code, at most 4,000 units, a code a client takes)
+    t.fake.answer("tooling.tokens.rotate", { ok: false, error: "e".repeat(5000) });
+    const [, long] = await t.ask("POST", "/slack/config-tokens", { refreshToken: "xoxe-1-long" });
+    assert.equal(long.errorCode.args.error.length, 4000);
+    assert.equal(validCode(long.errorCode), true);
+    t.fake.answer("tooling.tokens.rotate", (s) =>
+      s.params.refresh_token === "xoxe-1-good" ? { ok: true, token: "xoxe.xoxp-1-access", refresh_token: "xoxe-1-next", exp: 2_000_000_000, team_id: "T5" } : { ok: false, error: "invalid_refresh_token" },
+    );
     const [status, added] = await t.ask("POST", "/slack/config-tokens", { refreshToken: " xoxe-1-good " });
     assert.equal(status, 200, JSON.stringify(added));
     assert.equal(added.teamId, "T5");
@@ -623,10 +633,10 @@ test("a station in several workspaces: a connect is the workspace's it was added
     assert.equal(t.saved().connects.find((c: Json) => c.id === "theirs").workspace, "w2");
     // The home workspace's connect says no workspace, as before; each is unknown to the other workspace.
     assert.equal(t.saved().connects.find((c: Json) => c.id === "ds").workspace, undefined);
-    assert.deepEqual(await t.ask("PUT", "/connects/ds", { enabled: false }, joined), [404, { error: "unknown connect ds" }]);
-    assert.deepEqual(await t.ask("DELETE", "/connects/ds", undefined, joined), [404, { error: "unknown connect ds" }]);
-    assert.deepEqual(await t.ask("DELETE", "/connects/theirs"), [404, { error: "unknown connect theirs" }]);
-    assert.deepEqual(await t.ask("POST", "/connects/theirs/reconnect"), [404, { error: "unknown connect theirs" }]);
+    assert.deepEqual(await t.ask("PUT", "/connects/ds", { enabled: false }, joined), [404, { error: "unknown connect ds", errorCode: { key: "station.refused.notFound", args: { status: 404 } } }]);
+    assert.deepEqual(await t.ask("DELETE", "/connects/ds", undefined, joined), [404, { error: "unknown connect ds", errorCode: { key: "station.refused.notFound", args: { status: 404 } } }]);
+    assert.deepEqual(await t.ask("DELETE", "/connects/theirs"), [404, { error: "unknown connect theirs", errorCode: { key: "station.refused.notFound", args: { status: 404 } } }]);
+    assert.deepEqual(await t.ask("POST", "/connects/theirs/reconnect"), [404, { error: "unknown connect theirs", errorCode: { key: "station.refused.notFound", args: { status: 404 } } }]);
     // Its own people change it.
     assert.equal((await t.ask("PUT", "/connects/theirs", { enabled: false }, joined))[0], 200);
     assert.equal(t.saved().connects.find((c: Json) => c.id === "theirs").workspace, "w2");

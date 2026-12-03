@@ -728,7 +728,7 @@ pub fn memory(
   match ws {
     Some(w) => {
       if !workspace_id(w) {
-        return Err(readops_core::refused(400, "not a workspace id"))
+        return Err(readops_core::refused_generic(400, "not a workspace id"))
       }
     }
     None => ()

@@ -1,5 +1,6 @@
 // Shared types for Android TV / Google TV / Android TV box devices attached to a station.
 import type { AndroidTvProtocol } from "../../../../client/core-ts/src/rig-form.ts";
+import { CodedRefusal, type NoticeCode } from "../../ops/notice-code.ts";
 export { ANDROID_TV_PROTOCOLS, type AndroidTvProtocol } from "../../../../client/core-ts/src/rig-form.ts";
 
 export type AndroidTvAdbMode = "legacy_tcp" | "tls_wireless";
@@ -90,13 +91,17 @@ export type AndroidTvPairFinishResult = {
   model?: string;
 };
 
-export class AndroidTvError extends Error {
+/// Made of words, `opts.errorCode` goes beside them (a generic code, `genericCode`, or none); made of a code, its words in the
+/// station's language and `coded` true (a route words it again in the requester's).
+export class AndroidTvError extends CodedRefusal {
   readonly code: string;
+  readonly coded: boolean;
 
-  constructor(code: string, message: string) {
-    super(message);
+  constructor(code: string, message: string | NoticeCode, opts?: { errorCode?: NoticeCode }) {
+    super(message, opts);
     this.name = "AndroidTvError";
     this.code = code;
+    this.coded = typeof message !== "string";
   }
 }
 

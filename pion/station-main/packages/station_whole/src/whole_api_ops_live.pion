@@ -154,8 +154,9 @@ pub fn scrub_s3_error(msg : String, target : station_replica::NormalizedS3Target
 pub fn prepare_s3_test_target(
   body : base_codec::Json,
   raw_cfg : base_codec::Json,
+  lang : station_ops::Lang = station_ops::Lang::En,
 ) -> Result[station_replica::NormalizedS3Target, station_api::ApiError] {
-  match body { base_codec::Json::Obj(_) => (), _ => return Err(api_bad("invalid JSON")) }
+  match body { base_codec::Json::Obj(_) => (), _ => return Err(station_api::ApiError::generic(400, "invalid JSON")) }
   let saved = station_replica::read_backup_config(raw_cfg).s3
   let req_id = match station_common::json_str_field(body, "id") {
     Some(s) if s.length() > 0 => Some(s)
@@ -241,7 +242,16 @@ pub fn prepare_s3_test_target(
   ]
   match station_replica::normalize_s3_target(base_codec::json_obj(merged_fs), 0) {
     Ok(t) => Ok(t)
-    Err(msg) => Err(api_bad(msg))
+    Err(why) => Err(backup_refusal_api(why, lang))
+  }
+}
+
+/// A backup setting's refusal as the answer (400): a setting a person gets wrong is said in `lang` with its key (Node
+/// `copies.ts` `failed`), a shape the app never sends keeps its English beside the generic code.
+pub fn backup_refusal_api(why : station_replica::BackupRefusal, lang : station_ops::Lang) -> station_api::ApiError {
+  match station_replica::backup_refusal_key(why) {
+    Some(key) => station_api::ApiError::refused_in(400, lang, key)
+    None => station_api::ApiError::generic(400, station_replica::backup_refusal_cause(why))
   }
 }
 
@@ -371,6 +381,15 @@ fn live_format_wait_condition(c : base_codec::Json) -> String {
   }
 }
 
+/// `messageCode`, beside `message`: the code of its words (`updates.ts` `get()`), sent only with words and only where a client
+/// takes it (`station_ops::valid_code`).
+fn jpush_message_code(fields : Array[(String, base_codec::Json)], text : Option[String], code : Option[base_codec::Json]) -> Unit {
+  match (text, code) {
+    (Some(_), Some(c)) if station_ops::valid_code(c) => fields.push(("messageCode", c))
+    _ => ()
+  }
+}
+
 /// Build the `SoftwareVersion[]` JSON view 1:1 with `station/src/updates/updates.ts` `get()`.
 /// When `resolved_channel` is supplied (from `config.updateChannel ?? <app>/CHANNEL ?? "stable"`),
 /// it takes precedence over `raw_cfg` so beta installations without explicit `config.updateChannel`
@@ -423,6 +442,7 @@ pub fn updates_view_json(
   let eff_latest = if ch_matches { st.latest } else { None }
   let eff_failed_key = if ch_matches { st.failed_key } else { None }
   let eff_failed_text = if ch_matches { st.failed_text } else { None }
+  let eff_failed_code = if ch_matches { st.failed_code } else { None }
   let st_state = if st.updating.is_some() { "updating" } else if eff_failed_key.is_some() || eff_failed_text.is_some() { "failed" } else { "idle" }
   let st_fields : Array[(String, base_codec::Json)] = [
     ("id", base_codec::json_str("station")),
@@ -444,6 +464,7 @@ pub fn updates_view_json(
     st_fields.push(("autoHeld", base_codec::json_bool(true)))
   }
   jpush_opt_str(st_fields, "message", eff_failed_text)
+  jpush_message_code(st_fields, eff_failed_text, eff_failed_code)
   let items : Array[base_codec::Json] = [base_codec::json_obj(st_fields)]
   for i in 0..<updates.runtimes.length() {
     let rt = updates.runtimes[i]
@@ -462,6 +483,7 @@ pub fn updates_view_json(
     jpush_opt_str(rfs, "latest", rt.latest)
     jpush_opt_str(rfs, "at", rt.at)
     jpush_opt_str(rfs, "message", rt.failed_text)
+    jpush_message_code(rfs, rt.failed_text, rt.failed_code)
     items.push(base_codec::json_obj(rfs))
   }
   base_codec::json_arr(items)
@@ -483,10 +505,10 @@ pub fn dispatch_live_updates_op(
   }
   let ops_lang = api_lang_to_ops(req.lang)
   if !req.viewer.manages_station() {
-    return Some(Err(api_forbid(station_ops::tr(ops_lang, "station.admin.updatesManagersOnly"))))
+    return Some(Err(station_api::ApiError::refused_in(403, ops_lang, "station.admin.updatesManagersOnly")))
   }
   if hooks.read_only_handover_cell[0] {
-    return Some(Err(api_forbid("station is in read-only handover mode")))
+    return Some(Err(station_api::ApiError::refused_in(403, ops_lang, "station.refused.station.handingOver")))
   }
   let resolved_ch : Option[String] = match hooks.resolved_update_channel {
     Some(f) => Some(f())
@@ -527,9 +549,9 @@ pub fn dispatch_live_updates_op(
           match xs[i] {
             base_codec::Json::Str(spec) => match live_parse_wait_spec(spec) {
               Ok(cond) => parsed.push(cond)
-              Err(msg) => return Some(Err(api_bad(msg)))
+              Err(msg) => return Some(Err(station_api::ApiError::generic(400, msg)))
             }
-            _ => return Some(Err(api_bad("wait: string[] or null")))
+            _ => return Some(Err(station_api::ApiError::generic(400, "wait: string[] or null")))
           }
         }
         match update_config_with(cfg_opt, cfg_open_err, fn(raw : base_codec::Json) -> Result[base_codec::Json, station_api::ApiError] {
@@ -560,7 +582,7 @@ pub fn dispatch_live_updates_op(
           Err(e) => return Some(Err(e))
         }
       }
-      _ => return Some(Err(api_bad("wait: string[] or null")))
+      _ => return Some(Err(station_api::ApiError::generic(400, "wait: string[] or null")))
     }
   }
 
@@ -581,7 +603,7 @@ pub fn dispatch_live_updates_op(
   let id = jstr_trim(body, "id")
   let valid_id = id == "station" || station_drivers::runtime_kind_from_str(id).is_some()
   if !valid_id {
-    return Some(Err(api_bad(station_ops::tr(ops_lang, "station.updates.noSuchItem"))))
+    return Some(Err(station_api::ApiError::refused_in(400, ops_lang, "station.updates.noSuchItem", args=[("id", base_codec::json_str(id))])))
   }
   let mut has_to = false
   match base_codec::json_get(body, "to") {
@@ -589,34 +611,38 @@ pub fn dispatch_live_updates_op(
     Some(base_codec::Json::Str(to_s)) => {
       has_to = true
       if id != "station" {
-        return Some(Err(api_bad(station_ops::tr(ops_lang, "station.updates.backStationOnly"))))
+        return Some(Err(station_api::ApiError::refused_in(400, ops_lang, "station.updates.backStationOnly")))
       }
       if !live_is_valid_version_spec(to_s) {
-        return Some(Err(api_bad(station_ops::tr(ops_lang, "station.updates.badVersion"))))
+        return Some(Err(station_api::ApiError::refused_in(400, ops_lang, "station.updates.badVersion")))
       }
     }
-    Some(_) => return Some(Err(api_bad(station_ops::tr(ops_lang, "station.updates.badVersion"))))
+    Some(_) => return Some(Err(station_api::ApiError::refused_in(400, ops_lang, "station.updates.badVersion")))
   }
   match base_codec::json_get(body, "repair") {
     None | Some(base_codec::Json::Null) | Some(base_codec::Json::Bool(false)) => ()
     Some(base_codec::Json::Bool(true)) => {
       if id != "codex" {
-        return Some(Err(api_bad(station_ops::tr(ops_lang, "station.updates.codexRepairUnavailable"))))
+        return Some(Err(station_api::ApiError::refused_in(400, ops_lang, "station.updates.codexRepairUnavailable")))
       }
     }
-    Some(_) => return Some(Err(api_bad(station_ops::tr(ops_lang, "station.updates.codexRepairUnavailable"))))
+    Some(_) => return Some(Err(station_api::ApiError::refused_in(400, ops_lang, "station.updates.codexRepairUnavailable")))
   }
   if id == "station" {
     if updates.station.updating.is_some() {
-      return Some(Err(api_bad(station_ops::tr(ops_lang, "station.updates.alreadyUpdating"))))
+      return Some(Err(station_api::ApiError::refused_in(400, ops_lang, "station.updates.alreadyUpdating", args=[("name", base_codec::json_str("Station"))])))
     }
     for i in 0..<updates.runtimes.length() {
       if updates.runtimes[i].updating.is_some() {
-        return Some(Err(api_bad(station_ops::tr(ops_lang, "station.updates.runtimeBusy"))))
+        let name = match station_drivers::runtime_kind_from_str(updates.runtimes[i].id) {
+          Some(rk) => station_drivers::runtime_label(rk)
+          None => updates.runtimes[i].id
+        }
+        return Some(Err(station_api::ApiError::refused_in(400, ops_lang, "station.updates.runtimeBusy", args=[("name", base_codec::json_str(name))])))
       }
     }
     if override_present && has_to {
-      return Some(Err(api_bad("station has a local OVERRIDE; remove OVERRIDE before rolling back")))
+      return Some(Err(station_api::ApiError::refused_in(400, ops_lang, "station.refused.update.localOverride")))
     }
   }
   match hooks.on_updates_op {
@@ -706,19 +732,19 @@ pub fn dispatch_live_accounts_op(
   // 1. `accounts.profiles.createKeyed` (`POST /profiles`)
   if op == "accounts.profiles.createKeyed" {
     if !req.viewer.manages_station() {
-      return Some(Err(api_forbid("only workspace owners and admins can manage profiles")))
+      return Some(Err(station_api::ApiError::refused_in(403, ops_lang, "station.refused.profile.managersOnly")))
     }
     let acc = match base_codec::json_get(body, "access") {
       Some(base_codec::Json::Obj(_)) => match base_codec::json_get(body, "access") { Some(v) => v, None => base_codec::json_obj([]) }
-      _ => return Some(Err(api_bad("unknown access ")))
+      _ => return Some(Err(station_api::ApiError::generic(400, "unknown access ")))
     }
     let kind = match station_common::json_str_field(acc, "kind") {
       Some(k) if is_valid_access_kind(k) => k
-      Some(k) => return Some(Err(api_bad("unknown access " + k)))
-      None => return Some(Err(api_bad("unknown access ")))
+      Some(k) => return Some(Err(station_api::ApiError::generic(400, "unknown access " + k)))
+      None => return Some(Err(station_api::ApiError::generic(400, "unknown access ")))
     }
     if kind == "subscription" {
-      return Some(Err(api_bad(station_ops::tr(ops_lang, "station.profile.subscriptionBySignIn"))))
+      return Some(Err(station_api::ApiError::refused_in(400, ops_lang, "station.profile.subscriptionBySignIn")))
     }
     let trim_opt = fn(k : String) -> Option[String] {
       match station_common::json_str_field(acc, k) {
@@ -736,9 +762,9 @@ pub fn dispatch_live_accounts_op(
       let src = match given_provider {
         Some(pid) => match station_drivers::find_source(pid) {
           Some(s) => s
-          None => return Some(Err(api_bad(station_ops::tr(ops_lang, "station.profile.unknownProvider"))))
+          None => return Some(Err(station_api::ApiError::refused_in(400, ops_lang, "station.profile.unknownProvider")))
         }
-        None => return Some(Err(api_bad(station_ops::tr(ops_lang, "station.profile.unknownProvider"))))
+        None => return Some(Err(station_api::ApiError::refused_in(400, ops_lang, "station.profile.unknownProvider")))
       }
       let chosen_proto = if src.endpoint_required {
         match given_protocol {
@@ -749,12 +775,12 @@ pub fn dispatch_live_accounts_op(
         None
       }
       if station_drivers::resolve_endpoints(src, given_endpoint, chosen_proto).is_none() {
-        return Some(Err(api_bad(station_ops::tr(ops_lang, "station.profile.addressNeeded"))))
+        return Some(Err(station_api::ApiError::refused_in(400, ops_lang, "station.profile.addressNeeded")))
       }
       match given_endpoint {
         Some(ep) => match station_drivers::clean_endpoint(ep) {
           Some(ce) => clean_ep = Some(ce)
-          None => return Some(Err(api_bad(station_ops::tr(ops_lang, "station.profile.addressNeeded"))))
+          None => return Some(Err(station_api::ApiError::refused_in(400, ops_lang, "station.profile.addressNeeded")))
         }
         None => ()
       }
@@ -777,21 +803,21 @@ pub fn dispatch_live_accounts_op(
       }
     }
     if key_required && key.length() == 0 {
-      return Some(Err(api_bad(station_ops::tr(ops_lang, "station.profile.keyRequired"))))
+      return Some(Err(station_api::ApiError::refused_in(400, ops_lang, "station.profile.keyRequired")))
     }
     // Google Vertex service-account JSON structural validation (1:1 with `station/src/accounts/profiles.ts:303`)
     if is_vertex {
       if !live_validate_vertex_key(key) {
-        return Some(Err(api_bad(station_ops::tr(ops_lang, "station.profile.vertexKeyInvalid"))))
+        return Some(Err(station_api::ApiError::refused_in(400, ops_lang, "station.profile.vertexKeyInvalid")))
       }
     }
     let env_runtime : Option[String] = if kind == "env" {
       match station_common::json_str_field(body, "runtime") {
         Some(rt) => match station_drivers::runtime_kind_from_str(rt) {
           Some(rk) => Some(station_drivers::runtime_kind_to_str(rk))
-          None => return Some(Err(api_bad("unknown runtime " + rt)))
+          None => return Some(Err(station_api::ApiError::generic(400, "unknown runtime " + rt)))
         }
-        None => return Some(Err(api_bad("runtime is required for env profile")))
+        None => return Some(Err(station_api::ApiError::generic(400, "runtime is required for env profile")))
       }
     } else {
       None
@@ -829,7 +855,7 @@ pub fn dispatch_live_accounts_op(
     let home_dir = nodepath::join(agents.jobs.fs.sep, [agents.config.data_dir, "homes", planned_id])
     // Never swallow home directory creation failure!
     if !(agents.jobs.fs.mkdir_p)(home_dir) {
-      return Some(Err(api_internal("failed to create profile home directory")))
+      return Some(Err(station_api::ApiError::generic(500, "failed to create profile home directory")))
     }
     let mut created_id = ""
     match update_config_with(cfg_opt, cfg_open_err, fn(raw : base_codec::Json) -> Result[base_codec::Json, station_api::ApiError] {
@@ -838,7 +864,7 @@ pub fn dispatch_live_accounts_op(
       if id != planned_id {
         let alt_dir = nodepath::join(agents.jobs.fs.sep, [agents.config.data_dir, "homes", id])
         if !(agents.jobs.fs.mkdir_p)(alt_dir) {
-          return Err(api_internal("failed to create profile home directory"))
+          return Err(station_api::ApiError::generic(500, "failed to create profile home directory"))
         }
       }
       let acc_fs : Array[(String, base_codec::Json)] = [("kind", base_codec::json_str(kind))]
@@ -883,20 +909,24 @@ pub fn dispatch_live_accounts_op(
   // 2. `accounts.profiles.createMachine` (`POST /profiles/machine`)
   if op == "accounts.profiles.createMachine" {
     if !req.viewer.manages_station() {
-      return Some(Err(api_forbid("only workspace owners and admins can manage profiles")))
+      return Some(Err(station_api::ApiError::refused_in(403, ops_lang, "station.refused.profile.managersOnly")))
     }
     let rt_raw = station_common::json_str_field(body, "runtime").unwrap_or("")
     let rt_str = match station_drivers::runtime_kind_from_str(rt_raw) {
       Some(rk) => station_drivers::runtime_kind_to_str(rk)
-      None => return Some(Err(api_bad("unknown runtime " + rt_raw)))
+      None => return Some(Err(station_api::ApiError::generic(400, "unknown runtime " + rt_raw)))
     }
     if rt_str != "claude" && rt_str != "codex" {
-      return Some(Err(api_bad(station_ops::tr(ops_lang, "station.machine.notSignedIn"))))
+      let runtime = match station_drivers::runtime_kind_from_str(rt_str) {
+        Some(rk) => station_drivers::runtime_label(rk)
+        None => rt_str
+      }
+      return Some(Err(station_api::ApiError::refused_in(400, ops_lang, "station.machine.notSignedIn", args=[("runtime", base_codec::json_str(runtime))])))
     }
     let id = "machine-" + rt_str
     let cur = jarr_field(read_config_raw(cfg_opt), "profiles")
     if find_profile_index(cur, id) >= 0 {
-      return Some(Err(station_api::ApiError::new(409, station_ops::tr(ops_lang, "station.machine.alreadyUsed"))))
+      return Some(Err(station_api::ApiError::refused_in(409, ops_lang, "station.machine.alreadyUsed")))
     }
     let probe_res = match hooks.on_profile_live_op {
       Some(f) => match f("accounts.profiles.createMachine", [id], json_obj_set(body, "runtime", Some(base_codec::json_str(rt_str))), req.viewer, req.lang) {
@@ -915,12 +945,12 @@ pub fn dispatch_live_accounts_op(
     }
     let home_dir = nodepath::join(agents.jobs.fs.sep, [agents.config.data_dir, "homes", id])
     if !(agents.jobs.fs.mkdir_p)(home_dir) {
-      return Some(Err(api_internal("failed to create profile home directory")))
+      return Some(Err(station_api::ApiError::generic(500, "failed to create profile home directory")))
     }
     match update_config_with(cfg_opt, cfg_open_err, fn(raw : base_codec::Json) -> Result[base_codec::Json, station_api::ApiError] {
       let existing = jarr_field(raw, "profiles")
       if find_profile_index(existing, id) >= 0 {
-        return Err(station_api::ApiError::new(409, station_ops::tr(ops_lang, "station.machine.alreadyUsed")))
+        return Err(station_api::ApiError::refused_in(409, ops_lang, "station.machine.alreadyUsed"))
       }
       let made = base_codec::json_obj([
         ("id", base_codec::json_str(id)),
@@ -979,7 +1009,7 @@ pub fn dispatch_live_accounts_op(
     let cur = jarr_field(read_config_raw(cfg_opt), "profiles")
     let idx = find_profile_index(cur, id)
     if idx < 0 || (is_profile_borrowed(cur[idx]) && !live_profile_allowed_in_ws(cur[idx], req.viewer.workspace, live_viewer_home_ws(req.viewer))) {
-      return Err(api_not_found("unknown profile " + id))
+      return Err(station_api::ApiError::refused(404, req.lang, "station.profile.notFound"))
     }
     Ok(cur[idx])
   }
@@ -987,7 +1017,7 @@ pub fn dispatch_live_accounts_op(
   // 4. `accounts.profiles.quota` (`POST /profiles/:id/quota`)
   if op == "accounts.profiles.quota" && params.length() >= 1 {
     if req.viewer.is_read_only() {
-      return Some(Err(api_forbid("read-only member cannot refresh profile quota")))
+      return Some(Err(station_api::ApiError::refused_in(403, ops_lang, "station.refused.readOnly")))
     }
     let id = params[0]
     let entry = match find_visible_profile(id) { Ok(e) => e, Err(e) => return Some(Err(e)) }
@@ -1044,14 +1074,14 @@ pub fn dispatch_live_accounts_op(
   // 5. `accounts.profiles.resetQuota` (`POST /profiles/:id/reset-quota`)
   if op == "accounts.profiles.resetQuota" && params.length() >= 1 {
     if !req.viewer.manages_station() {
-      return Some(Err(api_forbid("only workspace owners and admins can reset profile quota")))
+      return Some(Err(station_api::ApiError::refused_in(403, ops_lang, "station.refused.profile.resetManagersOnly")))
     }
     let idem_ok = match req.header("idempotency-key") {
       Some(k) => k.length() > 0 && k.length() <= 200
       None => false
     }
     if !idem_ok {
-      return Some(Err(api_bad("reset requires an idempotency key")))
+      return Some(Err(station_api::ApiError::generic(400, "reset requires an idempotency key")))
     }
     let id = params[0]
     let entry = match find_visible_profile(id) {
@@ -1059,15 +1089,15 @@ pub fn dispatch_live_accounts_op(
       Err(e) => return Some(Err(e))
     }
     if is_profile_borrowed(entry) {
-      return Some(Err(station_api::ApiError::new(409, station_ops::tr(ops_lang, "station.share.borrowedEdit"))))
+      return Some(Err(station_api::ApiError::refused_in(409, ops_lang, "station.share.borrowedEdit")))
     }
     let kind = live_profile_access_kind(entry)
     let rt = station_common::json_str_field(entry, "runtime").unwrap_or("")
     if kind != "subscription" || (rt != "claude" && rt != "codex") {
-      return Some(Err(api_bad(station_ops::tr(ops_lang, "station.quota.resetSubscriptionOnly"))))
+      return Some(Err(station_api::ApiError::refused_in(400, ops_lang, "station.quota.resetSubscriptionOnly")))
     }
     if rt == "codex" {
-      return Some(Err(station_api::ApiError::new(501, "Codex resetQuota via app-server is not yet implemented on Pion station")))
+      return Some(Err(station_api::ApiError::generic(501, "Codex resetQuota via app-server is not yet implemented on Pion station")))
     }
     match hooks.on_profile_live_op {
       Some(f) => return Some(f(op, [id], body, req.viewer, req.lang))
@@ -1078,7 +1108,7 @@ pub fn dispatch_live_accounts_op(
   // 6. `accounts.profiles.login` (`POST /profiles/:id/login`)
   if op == "accounts.profiles.login" && params.length() >= 1 {
     if !req.viewer.manages_station() {
-      return Some(Err(api_forbid("only workspace owners and admins can start profile login")))
+      return Some(Err(station_api::ApiError::refused_in(403, ops_lang, "station.refused.profile.signInManagersOnly")))
     }
     let id = params[0]
     let entry = match find_visible_profile(id) {
@@ -1086,10 +1116,10 @@ pub fn dispatch_live_accounts_op(
       Err(e) => return Some(Err(e))
     }
     if is_profile_borrowed(entry) {
-      return Some(Err(station_api::ApiError::new(409, station_ops::tr(ops_lang, "station.share.borrowedEdit"))))
+      return Some(Err(station_api::ApiError::refused_in(409, ops_lang, "station.share.borrowedEdit")))
     }
     if station_common::json_bool_field(entry, "machine") == Some(true) {
-      return Some(Err(api_bad(station_ops::tr(ops_lang, "station.admin.loginOnMachine"))))
+      return Some(Err(station_api::ApiError::refused_in(400, ops_lang, "station.admin.loginOnMachine")))
     }
     let kind = live_profile_access_kind(entry)
     let rt = station_common::json_str_field(entry, "runtime").unwrap_or("")
@@ -1101,7 +1131,7 @@ pub fn dispatch_live_accounts_op(
       return Some(Err(err_not_implemented(op)))
     }
     if kind != "subscription" || !live_supports_cli_login(rt) {
-      return Some(Err(api_bad(station_ops::tr(ops_lang, "station.admin.loginSubscriptionOnly"))))
+      return Some(Err(station_api::ApiError::refused_in(400, ops_lang, "station.admin.loginSubscriptionOnly")))
     }
     match hooks.on_profile_live_op {
       Some(f) => return Some(f(op, [id], entry, req.viewer, req.lang))
@@ -1134,7 +1164,7 @@ pub fn dispatch_live_accounts_op(
   // 8. `accounts.profiles.login.delete` (`DELETE /profiles/:id/login`)
   if op == "accounts.profiles.login.delete" && params.length() >= 1 {
     if !req.viewer.manages_station() {
-      return Some(Err(api_forbid("only workspace owners and admins can cancel profile login")))
+      return Some(Err(station_api::ApiError::refused_in(403, ops_lang, "station.refused.profile.signInManagersOnly")))
     }
     let id = params[0]
     let entry = match find_visible_profile(id) {
@@ -1142,7 +1172,7 @@ pub fn dispatch_live_accounts_op(
       Err(e) => return Some(Err(e))
     }
     if is_profile_borrowed(entry) {
-      return Some(Err(station_api::ApiError::new(409, station_ops::tr(ops_lang, "station.share.borrowedEdit"))))
+      return Some(Err(station_api::ApiError::refused_in(409, ops_lang, "station.share.borrowedEdit")))
     }
     match hooks.on_profile_live_op {
       Some(f) => return Some(f(op, [id], body, req.viewer, req.lang))
@@ -1153,7 +1183,7 @@ pub fn dispatch_live_accounts_op(
   // 9. `accounts.profiles.login-code` (`POST /profiles/:id/login-code`)
   if op == "accounts.profiles.login-code" && params.length() >= 1 {
     if !req.viewer.manages_station() {
-      return Some(Err(api_forbid("only workspace owners and admins can submit login code")))
+      return Some(Err(station_api::ApiError::refused_in(403, ops_lang, "station.refused.profile.signInManagersOnly")))
     }
     let id = params[0]
     let entry = match find_visible_profile(id) {
@@ -1161,7 +1191,7 @@ pub fn dispatch_live_accounts_op(
       Err(e) => return Some(Err(e))
     }
     if is_profile_borrowed(entry) {
-      return Some(Err(station_api::ApiError::new(409, station_ops::tr(ops_lang, "station.share.borrowedEdit"))))
+      return Some(Err(station_api::ApiError::refused_in(409, ops_lang, "station.share.borrowedEdit")))
     }
     match hooks.on_profile_live_op {
       Some(f) => return Some(f(op, [id], body, req.viewer, req.lang))
@@ -1213,9 +1243,9 @@ pub fn dispatch_live_copies_s3_test_op(
     return None
   }
   if !req.viewer.manages_station() {
-    return Some(Err(api_forbid("only the workspace's owners and admins test backup targets")))
+    return Some(Err(station_api::ApiError::refused(403, req.lang, "station.refused.copy.testManagersOnly")))
   }
-  let target = match prepare_s3_test_target(body, read_config_raw(cfg_opt)) {
+  let target = match prepare_s3_test_target(body, read_config_raw(cfg_opt), lang=api_lang_to_ops(req.lang)) {
     Ok(t) => t
     Err(e) => return Some(Err(e))
   }
@@ -1261,19 +1291,19 @@ pub fn parse_copies_restore_request(
 ) -> Result[(String, String, String, String), station_api::ApiError] {
   match body {
     base_codec::Json::Obj(_) => ()
-    _ => return Err(api_bad("station, gen and from: {station} or {s3} are needed"))
+    _ => return Err(station_api::ApiError::generic(400, "station, gen and from: {station} or {s3} are needed"))
   }
   let origin = match station_common::json_str_field(body, "station") {
     Some(v) => v
-    None => return Err(api_bad("station, gen and from: {station} or {s3} are needed"))
+    None => return Err(station_api::ApiError::generic(400, "station, gen and from: {station} or {s3} are needed"))
   }
   let gen = match station_common::json_str_field(body, "gen") {
     Some(v) => v
-    None => return Err(api_bad("station, gen and from: {station} or {s3} are needed"))
+    None => return Err(station_api::ApiError::generic(400, "station, gen and from: {station} or {s3} are needed"))
   }
   let from_obj = match base_codec::json_get(body, "from") {
     Some(base_codec::Json::Obj(_)) => match base_codec::json_get(body, "from") { Some(v) => v, None => base_codec::json_obj([]) }
-    _ => return Err(api_bad("station, gen and from: {station} or {s3} are needed"))
+    _ => return Err(station_api::ApiError::generic(400, "station, gen and from: {station} or {s3} are needed"))
   }
   let mut from_kind = ""
   let mut from_id = ""
@@ -1287,14 +1317,14 @@ pub fn parse_copies_restore_request(
         from_kind = "s3"
         from_id = s3_id
       }
-      _ => return Err(api_bad("station, gen and from: {station} or {s3} are needed"))
+      _ => return Err(station_api::ApiError::generic(400, "station, gen and from: {station} or {s3} are needed"))
     }
   }
   if !is_safe_replica_id(origin) || !is_safe_replica_id(gen) || !is_safe_replica_id(ws) {
-    return Err(station_api::ApiError::new(409, "not a copy's name"))
+    return Err(station_api::ApiError::generic(409, "not a copy's name"))
   }
   if from_kind == "station" && !is_safe_replica_id(from_id) {
-    return Err(station_api::ApiError::new(409, "not a copy's name"))
+    return Err(station_api::ApiError::generic(409, "not a copy's name"))
   }
   Ok((origin, gen, from_kind, from_id))
 }
@@ -1310,10 +1340,10 @@ pub fn dispatch_live_copies_restore_op(
     return None
   }
   if !req.viewer.manages_station() {
-    return Some(Err(api_forbid("only the workspace's owners and admins restore a lost station's chats")))
+    return Some(Err(station_api::ApiError::refused(403, req.lang, "station.refused.copy.restoreManagersOnly")))
   }
   if hooks.read_only_handover_cell[0] {
-    return Some(Err(api_forbid("station is in read-only handover mode")))
+    return Some(Err(station_api::ApiError::refused(403, req.lang, "station.refused.station.handingOver")))
   }
   let (origin, gen, from_kind, from_id) = match parse_copies_restore_request(body, req.viewer.workspace) {
     Ok(v) => v
@@ -1327,7 +1357,7 @@ pub fn dispatch_live_copies_restore_op(
         hooks_notify_overview(hooks, "copies")
         Some(Ok(res))
       }
-      Err(e) => Some(Err(e))
+      Err(e) => Some(Err(api_in_lang(e, req.lang)))
     }
     None => Some(Err(err_not_implemented(op)))
   }
@@ -1396,11 +1426,11 @@ pub fn parse_xshare_host_put_entry(
   body : base_codec::Json,
   own_ws : String,
 ) -> Result[XshareHostPutEntry, station_api::ApiError] {
-  match body { base_codec::Json::Obj(_) => (), _ => return Err(api_bad("invalid JSON")) }
+  match body { base_codec::Json::Obj(_) => (), _ => return Err(station_api::ApiError::generic(400, "invalid JSON")) }
   let ws = station_common::json_str_field(body, "workspace").unwrap_or("")
   let st = station_common::json_str_field(body, "station").unwrap_or("")
   if !is_valid_xshare_id(ws) || ws == own_ws || !is_valid_xshare_id(st) {
-    return Err(api_bad("workspace and station are another workspace's"))
+    return Err(station_api::ApiError::generic(400, "workspace and station are another workspace's"))
   }
   let raw_name = match station_common::json_str_field(body, "name") {
     Some(s) => xshare_trim_max_codepoints(s, 80)
@@ -1536,11 +1566,11 @@ pub fn dispatch_live_xshare_hosts_put_op(
   // 1:1 with Node `station/src/api/routes/xshare.ts:45`: any member of an enrolled workspace
   // (non-read-only) may trust an xshare host; `read_only_handover` still blocks writes.
   if hooks.read_only_handover_cell[0] {
-    return Some(Err(api_forbid("station is in read-only handover mode")))
+    return Some(Err(station_api::ApiError::refused(403, req.lang, "station.refused.station.handingOver")))
   }
   let own_ws = if req.viewer.home { auth_policy.home_workspace } else { req.viewer.workspace }
   if own_ws.length() == 0 || !ws_allowed(auth_policy.allowed_workspaces, own_ws) {
-    return Some(Err(api_bad("this station is in no workspace")))
+    return Some(Err(station_api::ApiError::generic(400, "this station is in no workspace")))
   }
   let entry = match parse_xshare_host_put_entry(body, own_ws) {
     Ok(e) => e
@@ -1548,7 +1578,7 @@ pub fn dispatch_live_xshare_hosts_put_op(
   }
   let fs = match cfg_opt {
     Some(cf) => cf.fs
-    None => return Some(Err(api_internal("station config fs unavailable")))
+    None => return Some(Err(station_api::ApiError::generic(500, "station config fs unavailable")))
   }
   match apply_xshare_hosts_put_with_fs(fs, agents.config.data_dir, agents.jobs.fs.sep, own_ws, auth_policy.home_workspace, entry) {
     Ok(_) => {
@@ -1559,6 +1589,6 @@ pub fn dispatch_live_xshare_hosts_put_op(
       hooks_notify_overview(hooks, "xshare")
       Some(Ok(jok_json()))
     }
-    Err(msg) => Some(Err(api_internal(msg)))
+    Err(msg) => Some(Err(station_api::ApiError::generic(500, msg)))
   }
 }

@@ -7,18 +7,25 @@ import zhTwStation from "../../../client/i18n/catalog/zh-TW/station.json" with {
 import enStation from "../../../client/i18n/catalog/en/station.json" with { type: "json" };
 import jaStation from "../../../client/i18n/catalog/ja/station.json" with { type: "json" };
 import koStation from "../../../client/i18n/catalog/ko/station.json" with { type: "json" };
+import zhRefused from "../../../client/i18n/catalog/zh/station.refused.json" with { type: "json" };
+import zhTwRefused from "../../../client/i18n/catalog/zh-TW/station.refused.json" with { type: "json" };
+import enRefused from "../../../client/i18n/catalog/en/station.refused.json" with { type: "json" };
+import jaRefused from "../../../client/i18n/catalog/ja/station.refused.json" with { type: "json" };
+import koRefused from "../../../client/i18n/catalog/ko/station.refused.json" with { type: "json" };
 import { branded, productOf, STILLFAIL, type Product } from "../../../client/i18n/brand.ts";
+import { type NoticeCode, render } from "./notice-code.ts";
 
 export const LANGS = ["zh", "zh-TW", "en", "ja", "ko"] as const;
 export type Lang = (typeof LANGS)[number];
 type Words = Record<string, string | { one?: string; other: string }>;
 
+/// (with its refusals to the app, station.refused.json: what a request is refused, in the requester's language)
 const CATALOG: Record<Lang, Words> = {
-  zh: zhStation,
-  "zh-TW": zhTwStation,
-  en: enStation,
-  ja: jaStation,
-  ko: koStation,
+  zh: { ...zhStation, ...zhRefused },
+  "zh-TW": { ...zhTwStation, ...zhTwRefused },
+  en: { ...enStation, ...enRefused },
+  ja: { ...jaStation, ...jaRefused },
+  ko: { ...koStation, ...koRefused },
 };
 
 export function isLang(v: unknown): v is Lang {
@@ -71,4 +78,12 @@ function fill(text: string, args: Record<string, unknown>): string {
 
 /// A failure whose message is for people, in their language (made with `tr`): said to them as it is. What any other
 /// error says (a process, the network, the OS) is for the logs and reports, and people are told what it means instead.
-export class Said extends Error {}
+/// Made of its code (ops/notice-code.ts), its message that code's words in `lang`: a client says it in its reader's
+/// language from the code, and a reason with no code is not the station's own.
+export class Said extends Error {
+  readonly code: NoticeCode;
+  constructor(code: NoticeCode, lang: Lang = stationLang()) {
+    super(render(code, lang));
+    this.code = code;
+  }
+}

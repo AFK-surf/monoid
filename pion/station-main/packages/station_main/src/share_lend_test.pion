@@ -527,11 +527,11 @@ test "W17H: eliminate default profile hardcoding — auto-picks borrowed & local
   // 1. pick_profile_id_from_config picks real borrowed profile for "" and "default"
   match station_whole::pick_profile_id_from_config(cfg, "", "claude", [], Some("ws-prod"), Some("ws-prod"), None, "/data", "/", 1000L) {
     Ok(id) => assert_str_eq(id, "sh-claude-1")
-    Err(e) => panic("expected sh-claude-1: " + e)
+    Err(e) => panic("expected sh-claude-1: " + e.cause)
   }
   match station_whole::pick_profile_id_from_config(cfg, "default", "codex", [], Some("ws-prod"), Some("ws-prod"), None, "/data", "/", 1000L) {
     Ok(id) => assert_str_eq(id, "sh-codex-1")
-    Err(e) => panic("expected sh-codex-1: " + e)
+    Err(e) => panic("expected sh-codex-1: " + e.cause)
   }
   // 2. Refuses when workspace is not authorized or only profile is paused
   assert_true(
@@ -542,6 +542,22 @@ test "W17H: eliminate default profile hardcoding — auto-picks borrowed & local
     station_whole::pick_profile_id_from_config(cfg, "", "agy", [], Some("ws-prod"), Some("ws-prod"), None, "/data", "/", 1000L).is_err(),
     "paused borrowed profile must not be picked",
   )
+  // A profile lent by another station, which serves none of this workspace's chats, is refused by its code.
+  match station_whole::pick_profile_id_from_config(cfg, "", "claude", [], Some("ws-other"), Some("ws-prod"), None, "/data", "/", 1000L) {
+    Err(r) => {
+      assert_true(r.key == Some("station.session.noProfileLent"), "lent key")
+      assert_str_eq(base_codec::json_stringify(base_codec::json_obj(r.args)), "{\"runtime\":\"Claude Code\",\"profiles\":\"sh-claude-1\"}")
+    }
+    Ok(_) => panic("a lent profile must not serve another workspace")
+  }
+  // One asked for by name that does not run the model is refused by its code, the profile then the model.
+  match station_whole::pick_profile_id_from_config(cfg, "sh-claude-1", "claude", [], Some("ws-prod"), Some("ws-prod"), Some("no-such-model"), "/data", "/", 1000L) {
+    Err(r) => {
+      assert_true(r.key == Some("station.profile.modelOff"), "modelOff key")
+      assert_str_eq(base_codec::json_stringify(base_codec::json_obj(r.args)), "{\"profile\":\"sh-claude-1\",\"model\":\"no-such-model\"}")
+    }
+    Ok(_) => panic("a profile that does not run the model must be refused")
+  }
   // 3. resolve_authorized_profile auto-picks sh-claude-1 when session row has "default" or "" and preserves share_id/share_host
   match resolve_authorized_profile(cfg, "default", station_drivers::RuntimeKind::Claude, "ws-prod", "ws-prod", "/data", "/", now_ms=1000L) {
     Ok(p) => {
@@ -557,7 +573,7 @@ test "W17H: eliminate default profile hardcoding — auto-picks borrowed & local
   let empty_cfg = parse("{}")
   match station_whole::pick_profile_id_from_config(empty_cfg, "", "claude", [], Some("ws-1"), Some("ws-1"), None, "/data", "/", 1000L) {
     Ok(id) => assert_str_eq(id, "default")
-    Err(e) => panic("empty config should keep default fallback: " + e)
+    Err(e) => panic("empty config should keep default fallback: " + e.cause)
   }
 }
 

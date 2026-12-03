@@ -5,6 +5,7 @@ import { createHash } from "node:crypto";
 import { stat } from "node:fs/promises";
 import { openVerifiedFile } from "./verified-file.ts";
 import { type Bytes, Refused, bytesOf, withBytes } from "../mesh/bus.ts";
+import { type NoticeCode, code, genericCode, render } from "../ops/notice-code.ts";
 import { fileBytes, oneBytes, readBytes, stopBytes } from "../mesh/files.ts";
 import { BATCH, GEN, HASH, STATION, WORKSPACE, asHead } from "./format.ts";
 import { type FolderPlace, type Held, type Place, nothingHeld } from "./places.ts";
@@ -121,7 +122,12 @@ export class PeerPlace implements Place {
 /// bytes go). `heard`: another station said what it once was (`formerly`); `hello`: another station is up and asks
 /// for what it keeps of this one; `chat`: one chat of a copy it keeps, read for a handoff (null: no copy of that station
 /// kept here).
+/// A refusal in the station's words, its code beside them (another station's asker passes the code on).
+const saidRefusal = (c: NoticeCode): Refused => new Refused(render(c), c);
 export const DISK_LOW_REFUSAL = "disk is low; not accepting copies";
+/// A request of a station not of the workspace, as another station reads it (its English, as every peer refusal keeps;
+/// the code beside it for the person it is passed on to; Pion `whole_replica_rpc.pion` the same).
+export const NOT_OF_WS = "not a station of this workspace";
 
 export type Serving = {
   place: FolderPlace;
@@ -136,7 +142,7 @@ export type Serving = {
 export function serve(s: Serving) {
   return async (peer: string, request: Json, workspace?: string): Promise<Json> => {
     const ws = typeof request?.workspace === "string" ? request.workspace : "";
-    if (!WORKSPACE.test(ws) || (workspace !== undefined && workspace !== ws) || !s.inWorkspace(peer, ws)) throw new Refused("not a station of this workspace");
+    if (!WORKSPACE.test(ws) || (workspace !== undefined && workspace !== ws) || !s.inWorkspace(peer, ws)) throw new Refused(NOT_OF_WS, code("station.move.why.notStationOfWs"));
     const origin = typeof request?.origin === "string" ? request.origin : "";
     const bytes = bytesOf(request);
     const runWrite = <T>(fn: () => Promise<T>): Promise<T> => (s.guardWrite !== undefined ? s.guardWrite(ws, origin, fn) : fn());
@@ -158,25 +164,25 @@ export function serve(s: Serving) {
           return withBytes({ size: text.length }, oneBytes(text));
         }
         case "replica.held": {
-          if (!STATION.test(origin)) throw new Refused("not a station");
+          if (!STATION.test(origin)) throw new Refused("not a station", genericCode(400));
           const text = Buffer.from(JSON.stringify(await s.place.held(ws, origin)));
           return withBytes({ size: text.length }, oneBytes(text));
         }
         case "replica.get": {
           const gen = request.gen === null ? null : String(request.gen ?? "");
           const name = String(request.name ?? "");
-          if (!STATION.test(origin) || (gen !== null && !GEN.test(gen))) throw new Refused("not a copy's name");
+          if (!STATION.test(origin) || (gen !== null && !GEN.test(gen))) throw new Refused("not a copy's name", genericCode(400));
           const path = await s.place.pathOf(ws, origin, gen, name);
-          if (path === null) throw new Refused(`${name} is not kept here`);
+          if (path === null) throw new Refused(`${name} is not kept here`, genericCode(404));
           const size = (await stat(path)).size;
           return withBytes({ size }, fileBytes(path, 0, size));
         }
         case "replica.chat": {
           // (any station of the workspace may ask, as it may for the batches themselves: every member reads every chat)
-          if (!STATION.test(origin)) throw new Refused("not a station");
+          if (!STATION.test(origin)) throw new Refused("not a station", genericCode(400));
           const thread = request.thread;
-          if (!Number.isSafeInteger(thread) || thread <= 0) throw new Refused("not a chat's id");
-          if (s.chat === undefined) throw new Refused("no such replica request");
+          if (!Number.isSafeInteger(thread) || thread <= 0) throw new Refused("not a chat's id", genericCode(400));
+          if (s.chat === undefined) throw new Refused("no such replica request", genericCode(501));
           const chat = await s.chat(ws, origin, thread);
           if (chat === "none") return { kept: false };
           if (chat === "newer") return { kept: false, newer: true };
@@ -184,30 +190,30 @@ export function serve(s: Serving) {
           return withBytes({ kept: true, size: text.length }, oneBytes(text));
         }
         case "replica.put": {
-          if (s.acceptOthers !== undefined && !s.acceptOthers()) throw new Refused("not accepting copies");
-          if (s.diskLow !== undefined && s.diskLow()) throw new Refused(DISK_LOW_REFUSAL);
-          if (bytes === null) throw new Refused("nothing sent");
+          if (s.acceptOthers !== undefined && !s.acceptOthers()) throw new Refused("not accepting copies", code("station.refused.copy.notAccepting"));
+          if (s.diskLow !== undefined && s.diskLow()) throw new Refused(DISK_LOW_REFUSAL, code("station.refused.copy.diskLow"));
+          if (bytes === null) throw new Refused("nothing sent", genericCode(400));
           const name = String(request.name ?? "");
           if (request.kind === "file") {
-            if (!HASH.test(name)) throw new Refused("not a file's hash");
+            if (!HASH.test(name)) throw new Refused("not a file's hash", genericCode(400));
             await runWrite(() => s.place.putFileFrom(ws, origin, name, bytes));
             return { ok: true };
           }
           const gen = String(request.gen ?? "");
-          if (request.kind === "batch" && !BATCH.test(name)) throw new Refused("not a batch's name");
-          if (request.kind !== "batch" && request.kind !== "head") throw new Refused("not a kind of copy");
+          if (request.kind === "batch" && !BATCH.test(name)) throw new Refused("not a batch's name", genericCode(400));
+          if (request.kind !== "batch" && request.kind !== "head") throw new Refused("not a kind of copy", genericCode(400));
           await runWrite(async () => s.place.put(ws, origin, gen, request.kind, name, await readBytes(bytes, MOST)));
           return { ok: true };
         }
         case "replica.drop": {
           // Only the station a copy is of says what of it goes; the rest only add to it.
-          if (peer !== origin) throw new Refused("only the station a copy is of folds it");
+          if (peer !== origin) throw new Refused("only the station a copy is of folds it", genericCode(403));
           const list = (v: unknown) => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : []);
           await runWrite(() => s.place.drop(ws, origin, String(request.gen ?? ""), list(request.batches), list(request.files)));
           return { ok: true };
         }
       }
-      throw new Refused("no such replica request");
+      throw new Refused("no such replica request", genericCode(501));
     } finally {
       if (bytes !== null) await stopBytes(bytes).catch(() => {});
     }

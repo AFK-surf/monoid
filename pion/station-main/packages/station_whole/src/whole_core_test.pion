@@ -188,7 +188,7 @@ test "whole_core_pre_handover_sqlite_write_guard_one_shot_hook_and_version_check
   )
   wc_assert(wc_response_status(write_act) == 403, "write during pre-handover must return 403")
   wc_assert(
-    wc_response_body(write_act).contains("read-only handover"),
+    wc_response_body(write_act).contains("\"errorCode\":{\"key\":\"station.refused.station.handingOver\"}"),
     "403 body must explain read-only handover",
   )
 }
@@ -976,7 +976,7 @@ test "wave17b3 E2E: disabledRuntimes ConfigFile load, hot-reload, PUT /runtimes,
   )
   wc_assert(wc_response_status(cr_act) == 400, "hub.session.create for disabled runtime must return 400")
   wc_assert(
-    wc_response_body(cr_act).contains(expected_disabled_en) && !wc_response_body(cr_act).contains("station.runtime.disabled"),
+    wc_response_body(cr_act).contains("\"error\":\"" + expected_disabled_en + "\"") && wc_response_body(cr_act).contains("\"errorCode\":{\"key\":\"station.runtime.disabled\""),
     "must return localized station.runtime.disabled, got: " + wc_response_body(cr_act),
   )
 
@@ -994,7 +994,7 @@ test "wave17b3 E2E: disabledRuntimes ConfigFile load, hot-reload, PUT /runtimes,
   let expected_mgr_en = station_ops::tr(station_ops::Lang::En, "station.runtimes.managersOnly", [])
   wc_assert(wc_response_status(mem_act) == 403, "non-manager PUT /runtimes must return 403")
   wc_assert(
-    wc_response_body(mem_act).contains(expected_mgr_en) && !wc_response_body(mem_act).contains("station.runtimes.managersOnly"),
+    wc_response_body(mem_act).contains(expected_mgr_en) && wc_response_body(mem_act).contains("\"errorCode\":{\"key\":\"station.runtimes.managersOnly\""),
     "must return localized managersOnly, got: " + wc_response_body(mem_act),
   )
 
@@ -1011,7 +1011,7 @@ test "wave17b3 E2E: disabledRuntimes ConfigFile load, hot-reload, PUT /runtimes,
   let expected_bad_en = station_ops::tr(station_ops::Lang::En, "station.runtimes.badSettings", [])
   wc_assert(wc_response_status(bad_act) == 400, "bad PUT /runtimes body must return 400")
   wc_assert(
-    wc_response_body(bad_act).contains(expected_bad_en) && !wc_response_body(bad_act).contains("station.runtimes.badSettings"),
+    wc_response_body(bad_act).contains(expected_bad_en) && wc_response_body(bad_act).contains("\"errorCode\":{\"key\":\"station.runtimes.badSettings\""),
     "must return localized badSettings, got: " + wc_response_body(bad_act),
   )
 

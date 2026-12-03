@@ -479,7 +479,7 @@ fn WholeDaemonRuntime::on_peer_http_data(self : WholeDaemonRuntime, ctx : Daemon
             | AdminStreamMode::WaitingDeferredDownload(_)
             | AdminStreamMode::WaitingAsyncOp(_)
             | AdminStreamMode::WaitingLinkPreview(_)
-            | AdminStreamMode::WaitingFeedbackReport(_)
+            | AdminStreamMode::WaitingFeedbackReport(_, _)
             | AdminStreamMode::WaitingRead
             | AdminStreamMode::SendingBody(_)
             | AdminStreamMode::CompressingBody(_) => {
@@ -673,7 +673,7 @@ fn WholeDaemonRuntime::on_peer_http_close(self : WholeDaemonRuntime, ctx : Daemo
               }
               false
             }
-            AdminStreamMode::WaitingFeedbackReport(fb_cid) => {
+            AdminStreamMode::WaitingFeedbackReport(fb_cid, _) => {
               if fb_cid > 0L {
                 let _ = ctx.mux_role.cancel(fb_cid)
               }

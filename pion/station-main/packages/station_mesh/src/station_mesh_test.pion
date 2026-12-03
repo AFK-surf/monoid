@@ -25,6 +25,42 @@ fn assert(cond : Bool) -> Unit {
   }
 }
 
+test "route_incoming_peer answers a waiting workspace with the code beside NOT_GIVEN" {
+  let cloud = CloudRoster::{
+    origin: "https://app.still.fail",
+    station_id: "st-self",
+    peers_current: true,
+    stillfail_relays: [],
+    memberships: [
+      WorkspaceMembership::{
+        workspace: "ws-home",
+        name: "home-station",
+        home: true,
+        is_rig_here: false,
+        waiting: true,
+        peers: [PeerInfo::{ id: "st-self", name: "alpha" }, PeerInfo::{ id: "st-peer", name: "beta" }],
+        unprotected: [],
+        rigs: [],
+        rigs_named: [],
+      },
+    ],
+    moved_offered: Map::new(),
+  }
+  let env = PeerRequestEnvelope::{
+    workspace: "ws-home",
+    request: base_codec::json_obj([("method", base_codec::json_str("xshare.ping"))]),
+    has_bytes: false,
+  }
+  match route_incoming_peer(cloud, "st-peer", env, false, false) {
+    Err(r) => {
+      assert(r.text == NOT_GIVEN)
+      let answer = encode_peer_answer_err_coded(r.text, r.code, false).to_string()
+      assert(answer == "{\"error\":\"" + NOT_GIVEN + "\",\"errorCode\":{\"key\":\"station.refused.lock.notGiven\"}}")
+    }
+    Ok(_) => panic("a waiting workspace answers only the lock's own")
+  }
+}
+
 fn sample_cloud() -> CloudRoster {
   CloudRoster::{
     origin: "https://app.still.fail",
@@ -79,7 +115,7 @@ test "route_incoming_peer fails closed when roster is not current even with hear
     has_bytes: false,
   }
   match route_incoming_peer(cloud, "st-outsider", env, true, false) {
-    Err(msg) => assert(station_common::str_contains(msg, "not current"))
+    Err(msg) => assert(station_common::str_contains(msg.text, "not current"))
     Ok(_) => panic("must fail closed when peers_current=false")
   }
 }
@@ -111,7 +147,7 @@ test "route_incoming_peer fails closed when station has no home workspace" {
     has_bytes: false,
   }
   match route_incoming_peer(cloud, "st-outsider", env, true, false) {
-    Err(msg) => assert(station_common::str_contains(msg, "outside this workspace"))
+    Err(msg) => assert(station_common::str_contains(msg.text, "outside this workspace"))
     Ok(_) => panic("must fail closed with no home workspace")
   }
 }
@@ -124,7 +160,7 @@ test "route_incoming_peer fails closed when peer equals self station_id" {
     has_bytes: false,
   }
   match route_incoming_peer(cloud, "st-self", env, true, false) {
-    Err(msg) => assert(station_common::str_contains(msg, "not another station"))
+    Err(msg) => assert(station_common::str_contains(msg.text, "not another station"))
     Ok(_) => panic("must fail closed when peer is self")
   }
 }
@@ -583,17 +619,17 @@ test "RelayRanker falls back to sequential check on rank timeout and preserves p
 
 test "a first admission gives candidates only to a requester with checked admission" {
   let extras = [("left", base_codec::json_obj([("first", base_codec::json_bool(true)), ("approvers", base_codec::json_arr([base_codec::json_str("owner")]))]))]
-  let old = refusal_of_lock(RefusalKind::LockRefusal("refused"), extra_fields=extras)
+  let old = refusal_of_lock(RefusalKind::LockRefusal("refused", None), extra_fields=extras)
   assert(old.reason == "lock_station")
   assert(json_str_field_is(old.line, "why", "update"))
   assert(base_codec::json_get(old.line, "left") is None)
-  let current = refusal_of_lock(RefusalKind::LockRefusal("refused"), extra_fields=extras, checked_first_admission=true)
+  let current = refusal_of_lock(RefusalKind::LockRefusal("refused", None), extra_fields=extras, checked_first_admission=true)
   assert(base_codec::json_get(current.line, "left") is Some(_))
 }
 
 test "refusal_of_lock maps NOT_GIVEN waiting to lock_station without leaking lock metadata" {
   let r = refusal_of_lock(
-    RefusalKind::LockRefusal(NOT_GIVEN_WAITING),
+    RefusalKind::LockRefusal(NOT_GIVEN_WAITING, None),
     extra_fields=[("lock", base_codec::json_str("should-not-leak")), ("person", base_codec::json_arr([]))],
   )
   assert(r.code == 1)
@@ -642,7 +678,7 @@ test "admit_member_with_waiting_recovery re-verifies rotated keys after exiting 
     fn(_s : MemberSession) -> Unit { seen_calls = seen_calls + 1 },
     fn(_s : MemberSession, _h : base_codec::Json) -> Result[(MemberSession, base_codec::Json), (RefusalKind, Array[(String, base_codec::Json)])] {
       in_lock_calls = in_lock_calls + 1
-      Err((RefusalKind::LockRefusal(NOT_GIVEN_WAITING), []))
+      Err((RefusalKind::LockRefusal(NOT_GIVEN_WAITING, None), []))
     },
   )
   match res1 {
@@ -893,4 +929,33 @@ test "R2 P2-1 & P2-2: moved_offered enforces per-workspace peer allowlist and ri
   assert(outbound_workspace_for(cloud, "peer-offered-a", Some("ws-moved"), "lock.head", has_bytes=true) is Err(_))
   assert(outbound_workspace_for(cloud, "rig-unvouched", Some("ws-home"), "rig.proof", has_bytes=true) is Err(_))
   assert(outbound_workspace_for(cloud, "rig-unvouched", Some("ws-home"), "rig.proof", has_bytes=false) == Ok("ws-home"))
+}
+
+// A hello's refusal as its bytes, Node's (`station/test/mesh-admission-refusal-bytes.test.ts`) byte for byte: its words,
+// its code, `code`, then the lock's fields in Node `refusalOf`'s order whatever order they were given in.
+test "a hello's refusal is Node's, byte for byte" {
+  let head = base_codec::json_obj([
+    ("seq", base_codec::json_int(3)),
+    ("hash", base_codec::json_str("h3")),
+    ("genesis", base_codec::json_str("g0")),
+  ])
+  let lock = refusal_of_lock(
+    RefusalKind::LockRefusal("this device goes by its person's own lock in this workspace, and it brought none", Some("station.refused.lock.needsPersonLock")),
+    extra_fields=[("lock", head)],
+  )
+  assert(base_codec::json_stringify(lock.line) == "{\"error\":\"this device goes by its person's own lock in this workspace, and it brought none\",\"errorCode\":{\"key\":\"station.refused.lock.needsPersonLock\"},\"code\":\"lock_unconfirmed\",\"lock\":{\"seq\":3,\"hash\":\"h3\",\"genesis\":\"g0\"}}")
+  assert(lock.reason == "lock_unconfirmed")
+  let waiting = refusal_of_lock(RefusalKind::LockRefusal(NOT_GIVEN, None))
+  assert(base_codec::json_stringify(waiting.line) == "{\"error\":\"" + NOT_GIVEN + "\",\"errorCode\":{\"key\":\"station.refused.lock.notGiven\"},\"code\":\"lock_station\",\"why\":\"waiting\"}")
+  let cred = refusal_of_lock(RefusalKind::CredentialError("credential expired"))
+  assert(base_codec::json_stringify(cred.line) == "{\"error\":\"credential expired\",\"errorCode\":{\"key\":\"station.refused.forbidden\",\"args\":{\"status\":401}}}")
+  // (the lock's fields as the admission builds them, `left` before `out`: sent as Node sends them)
+  let left = base_codec::json_obj([("v", base_codec::json_int(2))])
+  let out = base_codec::json_obj([("bodies", base_codec::json_arr([]))])
+  let ordered = refusal_of_lock(
+    RefusalKind::LockRefusal("refused", None),
+    extra_fields=[("lock", head), ("entries", base_codec::json_arr([])), ("left", left), ("out", out)],
+    checked_first_admission=true,
+  )
+  assert(base_codec::json_stringify(ordered.line) == "{\"error\":\"refused\",\"code\":\"lock_unconfirmed\",\"lock\":{\"seq\":3,\"hash\":\"h3\",\"genesis\":\"g0\"},\"entries\":[],\"out\":{\"bodies\":[]},\"left\":{\"v\":2}}")
 }

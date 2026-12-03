@@ -20,6 +20,20 @@ fn role_from_str(s : String) -> role::Role {
   }
 }
 
+///| A refusal no app causes: its English cause, the generic code of its status (422).
+fn add_bad(text : String) -> Option[RigRefusal] {
+  Some(RigRefusal::{ text: text, key: None })
+}
+
+///| A refusal a person causes: its `key` (Node `coded(code(key))`), its words in English as the text.
+fn add_keyed_refusal(key : String) -> RigRefusal {
+  RigRefusal::{ text: station_ops::notice_words(station_ops::Lang::En, station_ops::notice_code(key)), key: Some(key) }
+}
+
+fn add_keyed(key : String) -> Option[RigRefusal] {
+  Some(add_keyed_refusal(key))
+}
+
 ///| Why what was signed does not take `rig` into workspace `ws` whose lock is `lock_state`, or `None`.
 pub fn add_refusal(
   signed_json : form::Json,
@@ -30,24 +44,24 @@ pub fn add_refusal(
   person_has_key : (String, String, String) -> Bool,
   now_secs : Int64,
   rc : RigCrypto,
-) -> Option[String] {
+) -> Option[RigRefusal] {
   let s = match parse_signed_add(signed_json) {
     Some(parsed) => parsed
-    None => return Some("not a rig's add")
+    None => return add_bad("not a rig's add")
   }
   let b = s.body
   if b.ws != ws || b.rig != rig_id {
-    return Some("signed for another rig or workspace")
+    return add_bad("signed for another rig or workspace")
   }
   if b.sub != rig_owner {
-    return Some("not signed by the person this rig is said to be of")
+    return add_bad("not signed by the person this rig is said to be of")
   }
   let member_ok = match lock_state.members.get(b.sub) {
     Some(m) => role::rank(role_from_str(m.role)) >= role::rank(role::Role::Member)
     None => false
   }
   if !member_ok {
-    return Some("its person is no member who adds rigs here")
+    return add_keyed("station.refused.rig.ownerNotMember")
   }
   let own_by_signer = match lock::signer(lock_state, s.sig.key, Some(now_secs.to_double())) {
     Some(by) => by.sub == b.sub && by.own && !by.passkey
@@ -100,12 +114,12 @@ pub fn add_refusal(
     None => false
   }
   if !own && !bound_ok {
-    return Some("signed by a key the workspace's lock does not know as that member's own")
+    return add_bad("signed by a key the workspace's lock does not know as that member's own")
   }
   if signature_holds(Kind::Add, signed_json, rc) {
     None
   } else {
-    Some("the signature does not hold")
+    add_bad("the signature does not hold")
   }
 }
 
@@ -287,7 +301,7 @@ pub fn RigAdds::get(self : RigAdds, ws : String, rig_id : String) -> Option[form
 ///| Structured failure kind for `RigAdds::take_result` so callers distinguish
 ///| client/signature validation errors (HTTP 422) from local persistence failures (HTTP 500).
 pub enum RigAddTakeError {
-  Validation(String)
+  Validation(RigRefusal)
   Persist(String)
 }
 
@@ -304,7 +318,7 @@ pub fn RigAdds::take_result(
 ) -> Result[Unit, RigAddTakeError] {
   let (lock_state, _) = match (self.deps.lock_for)(ws) {
     Some(pair) => pair
-    None => return Err(RigAddTakeError::Validation("this workspace is not in security mode here: its rigs are the control plane's to say"))
+    None => return Err(RigAddTakeError::Validation(add_keyed_refusal("station.refused.rig.noSecurityMode")))
   }
   let why = add_refusal(
     signed_json,
@@ -355,7 +369,7 @@ pub fn RigAdds::take(
 ) -> Option[String] {
   match self.take_result(ws, rig_id, rig_owner, signed_json, persist_override=persist_override) {
     Ok(_) => None
-    Err(RigAddTakeError::Validation(w)) => Some(w)
+    Err(RigAddTakeError::Validation(w)) => Some(w.text)
     Err(RigAddTakeError::Persist(w)) => Some(w)
   }
 }

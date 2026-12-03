@@ -7,9 +7,11 @@ import { test } from "node:test";
 import { Refused } from "../src/jobs/remote.ts";
 import { PEER_ALPN, PEER_BYTES_ALPN, member, peerCall, roster, servePeer } from "../src/mesh/peer.ts";
 import { LocalStreamHandoffError } from "../src/mesh/front.ts";
-import { NoBytes, PeerBus, bytesOf, withBytes } from "../src/mesh/bus.ts";
+import { NoBytes, PeerBus, Refused as RefusedHere, bytesOf, withBytes } from "../src/mesh/bus.ts";
 import { oneBytes, readBytes, stopBytes } from "../src/mesh/files.ts";
 import { memoryMesh } from "./memory-mesh.ts";
+import { Said } from "../src/ops/i18n.ts";
+import { code } from "../src/ops/notice-code.ts";
 import { Cloud, type Joined } from "../src/cloud/state.ts";
 
 /// A station's cloud.json in memory, read as the station reads it (Cloud's own memberships): in workspace "ws", and in
@@ -33,6 +35,8 @@ test("a peer's request is answered by the other station's remote tasks", async (
     handle: async (workspace: string, peer: string, request: any) => {
       asked.push([workspace, peer, request.method]);
       if (request.method === "no") throw new Error("remote tasks are not enabled");
+      if (request.method === "said") throw new Said(code("station.move.why.noSpace"));
+      if (request.method === "badcode") throw new RefusedHere("kaputt", { key: "station.nope.never" });
       return { ok: request.method };
     },
   };
@@ -48,8 +52,12 @@ test("a peer's request is answered by the other station's remote tasks", async (
   try {
     assert.deepEqual(await call(target.id(), "ws", { method: "describe" }), { ok: "describe" });
     assert.deepEqual(await call(target.id(), "ws", { method: "task.get" }), { ok: "task.get" });
-    await assert.rejects(call(target.id(), "ws", { method: "no" }), (e) => e instanceof Refused && /not enabled/.test(e.message));
-    assert.deepEqual(asked.map((a) => a.slice(0, 2)), [["ws", source.id()], ["ws", source.id()], ["ws", source.id()]]);
+    await assert.rejects(call(target.id(), "ws", { method: "no" }), (e) => e instanceof Refused && /not enabled/.test(e.message) && e.code === undefined);
+    // (the station's own words refused there come with their code, `errorCode`: told in the asker's reader's language)
+    await assert.rejects(call(target.id(), "ws", { method: "said" }), (e) => e instanceof Refused && JSON.stringify(e.code) === JSON.stringify({ key: "station.move.why.noSpace" }));
+    // (one with a code no client takes: none kept, its words another station's, off the wire)
+    await assert.rejects(call(target.id(), "ws", { method: "badcode" }), (e) => e instanceof Refused && e.code === undefined && (e as RefusedHere).wire === true && e.message === "kaputt");
+    assert.deepEqual(asked.map((a) => a.slice(0, 2)), [["ws", source.id()], ["ws", source.id()], ["ws", source.id()], ["ws", source.id()], ["ws", source.id()]]);
     // The transport's own roster.
     assert.deepEqual(await call("", null, { method: "peers" }), { workspace: "ws", stations: [{ id: target.id() }], current: true });
     // Only stations of the roster, of this workspace, while the roster is current.

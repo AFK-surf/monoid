@@ -10,6 +10,7 @@ import { FileSource } from "../file-source.ts";
 import { SPEED_MIN_BYTES } from "../mesh.ts";
 import type { Host, Pull, Unzstd } from "../host.ts";
 import { current, t } from "../i18n.ts";
+import { codeWords, NO_ROUTE, validCode, type NoticeCode } from "../notice-code.ts";
 import { encode } from "../ops.ts";
 import { stationWhat } from "../status.ts";
 import { route } from "../route.ts";
@@ -76,9 +77,20 @@ const within = <A, E, R>(work: Effect.Effect<A, E, R>, ms: number) => ms > 0
 export function httpError(status: number, data: unknown): CoreError {
   const e = get(data, "error");
   const code = get(data, "code");
+  const coded = get(data, "errorCode");
+  const words = codeWords(coded);
+  const kind = typeof code === "string" && /^[a-z][a-z0-9_]*$/.test(code) ? code : `http_${status}`;
+  // A refusal said by its code (valid whole: notice-code.ts) in this device's language; the station's text kept beside it
+  // as the cause telemetry has, never shown (`CoreError.plainly`), `coded` for what stores it to say it again.
+  if (words !== null) {
+    const error = new CoreError(kind, words, status);
+    error.coded = coded as NoticeCode;
+    if (typeof e === "string") error.cause = e;
+    return error;
+  }
   // A refusal said by the key of its words (`station.files.notFound`…: station/src/read/sessions.ts) in this device's.
   const said = typeof e === "string" ? (/^station\.[a-zA-Z]+\.[a-zA-Z.]+$/.test(e) ? t(e) : e) : t("station.core.requestFailed", { status });
-  return new CoreError(typeof code === "string" && /^[a-z][a-z0-9_]*$/.test(code) ? code : `http_${status}`, said, status);
+  return new CoreError(kind, said, status);
 }
 
 export const failed = failedIn;
@@ -163,9 +175,13 @@ function headerOf(headers: [string, string][], name: string): string | undefined
   return headers.find(([k]) => k.toLowerCase() === name)?.[1];
 }
 
-/// A station's answer to a path it has no route for (`no route GET /…`): a station from before that route.
+/// A station's answer to a path it has no route for (`station.refused.noRoute`; a station from before codes says `no route
+/// GET /…`): a station from before that route.
 function isNoRoute(body: Uint8Array): boolean {
-  const e = get(parseJson(body), "error");
+  const data = parseJson(body);
+  const code = get(data, "errorCode");
+  if (validCode(code)) return code.key === NO_ROUTE;
+  const e = get(data, "error");
   return typeof e === "string" && e.startsWith("no route ");
 }
 

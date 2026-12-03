@@ -72,6 +72,39 @@ pub struct BackupView {
   pub upload_mbps : Double
 }
 
+/// Why a backup setting is refused (`backup-config.ts` `said` / `shape`, Node's `CodedRefusal`): `Said(key)` a setting a
+/// person gets wrong in the app's form, a `station.refused.copy.*` key that takes no values, for the route to say in
+/// the requester's language; `Shape(cause)` a shape the app never sends, its English the cause beside the generic code
+/// of 400.
+pub enum BackupRefusal {
+  Said(String)
+  Shape(String)
+}
+
+fn said(key : String) -> BackupRefusal {
+  BackupRefusal::Said("station.refused.copy." + key)
+}
+
+fn shape(cause : String) -> BackupRefusal {
+  BackupRefusal::Shape(cause)
+}
+
+/// The catalog key of a refusal a person causes, none for a shape.
+pub fn backup_refusal_key(r : BackupRefusal) -> Option[String] {
+  match r {
+    BackupRefusal::Said(key) => Some(key)
+    BackupRefusal::Shape(_) => None
+  }
+}
+
+/// The English of a shape's refusal, the key of a person's (what a log shows).
+pub fn backup_refusal_cause(r : BackupRefusal) -> String {
+  match r {
+    BackupRefusal::Said(key) => key
+    BackupRefusal::Shape(cause) => cause
+  }
+}
+
 /// Matches `/^[a-z0-9_-]{1,32}$/`.
 pub fn is_s3_id(s : String) -> Bool {
   let n = s.length()
@@ -88,28 +121,28 @@ pub fn is_s3_id(s : String) -> Bool {
 }
 
 /// Matches `/^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$/` without `..`.
-pub fn validate_bucket(bucket : String) -> Result[String, String] {
+pub fn validate_bucket(bucket : String) -> Result[String, BackupRefusal] {
   let n = bucket.length()
   if n < 3 || n > 63 {
-    return Err("s3.bucket must be a valid S3 bucket name (3-63 lowercase letters, digits, dots, or hyphens)")
+    return Err(said("bucketInvalid"))
   }
   let first = bucket.code_unit_at(0)
   let last = bucket.code_unit_at(n - 1)
   if !is_lower_alnum(first) || !is_lower_alnum(last) {
-    return Err("s3.bucket must be a valid S3 bucket name (3-63 lowercase letters, digits, dots, or hyphens)")
+    return Err(said("bucketInvalid"))
   }
   let mut prev_dot = false
   for i in 0..<n {
     let c = bucket.code_unit_at(i)
     if c == 46 {
       if prev_dot {
-        return Err("s3.bucket must be a valid S3 bucket name (3-63 lowercase letters, digits, dots, or hyphens)")
+        return Err(said("bucketInvalid"))
       }
       prev_dot = true
     } else if is_lower_alnum(c) || c == 45 {
       prev_dot = false
     } else {
-      return Err("s3.bucket must be a valid S3 bucket name (3-63 lowercase letters, digits, dots, or hyphens)")
+      return Err(said("bucketInvalid"))
     }
   }
   Ok(bucket)
@@ -132,24 +165,24 @@ pub fn normalize_prefix(prefix : Option[String]) -> String {
   raw.slice(start, end)
 }
 
-pub fn validate_endpoint(endpoint : String) -> Result[String, String] {
+pub fn validate_endpoint(endpoint : String) -> Result[String, BackupRefusal] {
   let trimmed = station_common::trim_ascii(endpoint)
   if trimmed == "" {
-    return Err("s3.endpoint is required")
+    return Err(said("endpointRequired"))
   }
   let lower = station_common::ascii_lower(trimmed)
   let is_https = lower.length() >= 8 && lower.slice(0, 8) == "https://"
   let is_http = lower.length() >= 7 && lower.slice(0, 7) == "http://"
   if !is_https && !is_http {
-    return Err("s3.endpoint must be a valid URL")
+    return Err(said("endpointInvalid"))
   }
   for i in 0..<trimmed.length() {
     let c = trimmed.code_unit_at(i)
     if c == 63 || c == 35 {
-      return Err("s3.endpoint must not contain query or fragment")
+      return Err(said("endpointQuery"))
     }
     if c <= 32 {
-      return Err("s3.endpoint must be a valid URL")
+      return Err(said("endpointInvalid"))
     }
   }
   let after_scheme = if is_https { trimmed.slice(8, trimmed.length()) } else { trimmed.slice(7, trimmed.length()) }
@@ -162,13 +195,13 @@ pub fn validate_endpoint(endpoint : String) -> Result[String, String] {
   }
   let authority = after_scheme.slice(0, slash)
   if authority == "" {
-    return Err("s3.endpoint must be a valid URL")
+    return Err(said("endpointInvalid"))
   }
   // Reject userinfo (`user:pass@host`) or parse past `@` — we reject userinfo outright to prevent
   // `http://127.0.0.1:80@evil.example.com/x` loopback bypass and credential leakage in endpoint URLs.
   for i in 0..<authority.length() {
     if authority.code_unit_at(i) == 64 {
-      return Err("s3.endpoint must not contain userinfo")
+      return Err(said("endpointInvalid"))
     }
   }
   let mut host = ""
@@ -182,12 +215,12 @@ pub fn validate_endpoint(endpoint : String) -> Result[String, String] {
       }
     }
     if rb < 0 {
-      return Err("s3.endpoint must be a valid URL")
+      return Err(said("endpointInvalid"))
     }
     host = station_common::ascii_lower(authority.slice(0, rb + 1))
     if rb + 1 < authority.length() {
       if authority.code_unit_at(rb + 1) != 58 {
-        return Err("s3.endpoint must be a valid URL")
+        return Err(said("endpointInvalid"))
       }
       port = authority.slice(rb + 2, authority.length())
     }
@@ -205,19 +238,19 @@ pub fn validate_endpoint(endpoint : String) -> Result[String, String] {
     }
   }
   if host == "" {
-    return Err("s3.endpoint must be a valid URL")
+    return Err(said("endpointInvalid"))
   }
   if port != "" {
     for i in 0..<port.length() {
       let c = port.code_unit_at(i)
       if c < 48 || c > 57 {
-        return Err("s3.endpoint must be a valid URL")
+        return Err(said("endpointInvalid"))
       }
     }
   }
   let is_loopback = host == "127.0.0.1" || host == "localhost" || host == "[::1]" || host == "::1"
   if !is_https && !is_loopback {
-    return Err("s3.endpoint must use https:// (http:// is allowed only for loopback)")
+    return Err(said("endpointHttps"))
   }
   // Normalize scheme, lowercase host, strip default port (:443 for https, :80 for http), strip trailing slashes.
   let scheme_norm = if is_https { "https://" } else { "http://" }
@@ -257,21 +290,21 @@ fn is_valid_mbps(v : Double) -> Bool {
   v >= 0.0 && v == v && v < 1.0 / 0.0
 }
 
-pub fn normalize_s3_target(raw : base_codec::Json, index : Int) -> Result[NormalizedS3Target, String] {
+pub fn normalize_s3_target(raw : base_codec::Json, index : Int) -> Result[NormalizedS3Target, BackupRefusal] {
   match raw {
     base_codec::Json::Obj(_) => ()
-    _ => return Err("backup.s3[" + index.to_string() + "] must be an object")
+    _ => return Err(shape("backup.s3[" + index.to_string() + "] must be an object"))
   }
   let id = match base_codec::json_get(raw, "id") {
-    Some(base_codec::Json::Str(s)) => if is_s3_id(s) { s } else { return Err("backup.s3[" + index.to_string() + "].id must match /^[a-z0-9_-]{1,32}$/") }
-    _ => return Err("backup.s3[" + index.to_string() + "].id must match /^[a-z0-9_-]{1,32}$/")
+    Some(base_codec::Json::Str(s)) => if is_s3_id(s) { s } else { return Err(shape("backup.s3[" + index.to_string() + "].id must match /^[a-z0-9_-]{1,32}$/")) }
+    _ => return Err(shape("backup.s3[" + index.to_string() + "].id must match /^[a-z0-9_-]{1,32}$/"))
   }
   let name = match base_codec::json_get(raw, "name") {
     Some(base_codec::Json::Str(s)) => station_common::trim_ascii(s)
     _ => ""
   }
   if name == "" {
-    return Err("backup.s3[" + index.to_string() + "].name is required")
+    return Err(said("targetNameRequired"))
   }
   let endpoint_raw = station_common::json_str_field(raw, "endpoint").unwrap_or("")
   let endpoint = validate_endpoint(endpoint_raw)?
@@ -279,7 +312,7 @@ pub fn normalize_s3_target(raw : base_codec::Json, index : Int) -> Result[Normal
     None => default_region
     Some(base_codec::Json::Null) => default_region
     Some(base_codec::Json::Str(s)) => if station_common::trim_ascii(s) == "" { default_region } else { station_common::trim_ascii(s) }
-    _ => return Err("backup.s3[" + index.to_string() + "].region must be a string")
+    _ => return Err(shape("backup.s3[" + index.to_string() + "].region must be a string"))
   }
   let bucket_raw = station_common::json_str_field(raw, "bucket").unwrap_or("")
   let bucket = validate_bucket(bucket_raw)?
@@ -287,32 +320,32 @@ pub fn normalize_s3_target(raw : base_codec::Json, index : Int) -> Result[Normal
     None => default_prefix
     Some(base_codec::Json::Null) => default_prefix
     Some(base_codec::Json::Str(s)) => normalize_prefix(Some(s))
-    _ => return Err("s3.prefix must be a string")
+    _ => return Err(shape("s3.prefix must be a string"))
   }
   let force_path_style = match base_codec::json_get(raw, "forcePathStyle") {
     None => true
     Some(base_codec::Json::Bool(b)) => b
-    _ => return Err("backup.s3[" + index.to_string() + "].forcePathStyle must be a boolean")
+    _ => return Err(shape("backup.s3[" + index.to_string() + "].forcePathStyle must be a boolean"))
   }
   let access_key_id = match base_codec::json_get(raw, "accessKeyId") {
     Some(base_codec::Json::Str(s)) => station_common::trim_ascii(s)
     _ => ""
   }
   if access_key_id == "" {
-    return Err("backup.s3[" + index.to_string() + "].accessKeyId is required")
+    return Err(said("accessKeyRequired"))
   }
   let secret_access_key = station_common::json_str_field(raw, "secretAccessKey").unwrap_or("")
   if secret_access_key == "" {
-    return Err("backup.s3[" + index.to_string() + "].secretAccessKey is required")
+    return Err(said("secretKeyRequired"))
   }
   let encryption_key = station_common::json_str_field(raw, "encryptionKey").unwrap_or("")
   if !is_hex64(encryption_key) {
-    return Err("backup.s3[" + index.to_string() + "].encryptionKey must be a 64-character lowercase hex string")
+    return Err(said("encryptionKeyInvalid"))
   }
   let include_transcripts = match base_codec::json_get(raw, "includeTranscripts") {
     None => true
     Some(base_codec::Json::Bool(b)) => b
-    _ => return Err("backup.s3[" + index.to_string() + "].includeTranscripts must be a boolean")
+    _ => return Err(shape("backup.s3[" + index.to_string() + "].includeTranscripts must be a boolean"))
   }
   Ok(
     NormalizedS3Target::{
@@ -414,10 +447,10 @@ pub fn apply_backup_update(
   existing_raw_config : base_codec::Json,
   input : base_codec::Json,
   gen_hex_bytes : (Int) -> String,
-) -> Result[BackupUpdateResult, String] {
+) -> Result[BackupUpdateResult, BackupRefusal] {
   match input {
     base_codec::Json::Obj(_) => ()
-    _ => return Err("request body must be an object")
+    _ => return Err(shape("request body must be an object"))
   }
   let cur = read_backup_config(existing_raw_config)
   let existing_s3 : Map[String, NormalizedS3Target] = Map::new()
@@ -431,12 +464,12 @@ pub fn apply_backup_update(
     None => ()
     Some(base_codec::Json::Str(m)) => {
       if m != "auto" && m != "manual" {
-        return Err("mode must be \"auto\" or \"manual\"")
+        return Err(shape("mode must be \"auto\" or \"manual\""))
       }
       mode = m
       mode_explicit = true
     }
-    _ => return Err("mode must be \"auto\" or \"manual\"")
+    _ => return Err(shape("mode must be \"auto\" or \"manual\""))
   }
   match base_codec::json_get(input, "stations") {
     None => ()
@@ -447,7 +480,7 @@ pub fn apply_backup_update(
         match xs[i] {
           base_codec::Json::Str(s) => {
             if !is_station(s) {
-              return Err("invalid station id: " + s)
+              return Err(shape("invalid station id: " + s))
             }
             match seen_st.get(s) {
               Some(_) => ()
@@ -457,7 +490,7 @@ pub fn apply_backup_update(
               }
             }
           }
-          _ => return Err("invalid station id")
+          _ => return Err(shape("invalid station id"))
         }
       }
       stations = next_st
@@ -465,24 +498,24 @@ pub fn apply_backup_update(
         mode = "manual"
       }
     }
-    _ => return Err("stations must be an array of station ids")
+    _ => return Err(shape("stations must be an array of station ids"))
   }
   let mut accept_others = cur.accept_others
   match base_codec::json_get(input, "acceptOthers") {
     None => ()
     Some(base_codec::Json::Bool(b)) => accept_others = b
-    _ => return Err("acceptOthers must be a boolean")
+    _ => return Err(shape("acceptOthers must be a boolean"))
   }
   let mut upload_mbps = cur.upload_mbps
   match base_codec::json_get(input, "uploadMbps") {
     None => ()
     Some(base_codec::Json::Num(n, _)) => {
       if !is_valid_mbps(n) {
-        return Err("uploadMbps must be a non-negative number (0: no limit)")
+        return Err(said("uploadSpeedInvalid"))
       }
       upload_mbps = n
     }
-    _ => return Err("uploadMbps must be a non-negative number (0: no limit)")
+    _ => return Err(said("uploadSpeedInvalid"))
   }
   let generated_keys : Map[String, String] = Map::new()
   let mut s3_out = cur.s3
@@ -495,7 +528,7 @@ pub fn apply_backup_update(
         let item = xs[i]
         match item {
           base_codec::Json::Obj(_) => ()
-          _ => return Err("s3[" + i.to_string() + "] must be an object")
+          _ => return Err(shape("s3[" + i.to_string() + "] must be an object"))
         }
         let mut id = match base_codec::json_get(item, "id") {
           Some(base_codec::Json::Str(s)) => station_common::trim_ascii(s)
@@ -521,10 +554,10 @@ pub fn apply_backup_update(
           }
           id = picked
         } else if !is_s3_id(id) {
-          return Err("s3[" + i.to_string() + "].id must match /^[a-z0-9_-]{1,32}$/")
+          return Err(shape("s3[" + i.to_string() + "].id must match /^[a-z0-9_-]{1,32}$/"))
         }
         match seen.get(id) {
-          Some(_) => return Err("duplicate s3 target id: " + id)
+          Some(_) => return Err(shape("duplicate s3 target id: " + id))
           None => seen.set(id, true)
         }
         let prev = existing_s3.get(id)
@@ -589,7 +622,7 @@ pub fn apply_backup_update(
       }
       s3_out = next_s3
     }
-    _ => return Err("s3 must be an array")
+    _ => return Err(shape("s3 must be an array"))
   }
   Ok(
     BackupUpdateResult::{

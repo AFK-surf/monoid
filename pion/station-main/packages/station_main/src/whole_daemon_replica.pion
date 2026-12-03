@@ -2314,8 +2314,8 @@ fn reply_replica_rpc_outcome(
     station_whole::ReplicaRpcReply::AsyncChatRead(ws, origin, gen_dir, thread) => {
       enqueue_replica_chat_read(ctx, st, ws, origin, gen_dir, thread, sid, v2_bytes, is_front)
     }
-    station_whole::ReplicaRpcReply::Refused(msg) => {
-      let err_b = station_mesh::encode_peer_answer_err(msg, v2_bytes)
+    station_whole::ReplicaRpcReply::Refused(msg, code) => {
+      let err_b = station_mesh::encode_peer_answer_err_coded(msg, code, v2_bytes)
       ctx.reply_peer_rpc(sid, err_b, None, v2_bytes, is_front)
     }
   }
@@ -2407,7 +2407,7 @@ pub fn replica_daemon_on_stream_start(
     now_ms,
   ) {
     Ok(_) => Some(StreamStartAction::Streaming)
-    Err(e) => Some(StreamStartAction::Reject(e))
+    Err(r) => Some(StreamStartAction::Reject(r.text, r.code))
   }
 }
 

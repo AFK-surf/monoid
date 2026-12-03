@@ -8,6 +8,7 @@
 import * as format from "./format.ts";
 import { t } from "./i18n.ts";
 import { isObject } from "./util.ts";
+import { wordsOf } from "./notice-code.ts";
 
 // deno-lint-ignore no-explicit-any
 type J = any;
@@ -74,8 +75,9 @@ export function moveShown(raw: J, o: { to: string; toName: string; module: strin
   const labels = new Map<string, string>();
   for (const m of modules) for (const x of arr(m?.items)) labels.set(`${str(m?.id)} ${str(x?.id)}`, str(x?.label));
   const refused = new Map<string, string>();
-  for (const r of arr(last?.refused)) refused.set(nameOf(r?.item), str(r?.why));
-  const failed = isObject(last?.failed) ? { item: nameOf(last.failed.item), error: str(last.failed.error) } : null;
+  // (each station's words in this device's language where it sent their code: `whyCode`, `errorCode`, `cannotCode`)
+  for (const r of arr(last?.refused)) refused.set(nameOf(r?.item), wordsOf(r?.why, r?.whyCode) ?? "");
+  const failed = isObject(last?.failed) ? { item: nameOf(last.failed.item), error: wordsOf(last.failed.error, last.failed.errorCode) ?? "" } : null;
   const moving = isObject(raw?.moving) ? raw.moving : null;
   const movingIn = moving === null ? "" : str(moving.module);
   // (while a turn runs nothing else is offered, the station answering any other a 409: 停止 is the action then)
@@ -84,7 +86,7 @@ export function moveShown(raw: J, o: { to: string; toName: string; module: strin
   const itemOf = (module: string, x: J): J => {
     const named = `${module} ${str(x?.id)}`;
     const state = str(x?.state) || "here";
-    const cannot = typeof x?.cannot === "string" ? x.cannot : null;
+    const cannot = typeof x?.cannot === "string" ? (wordsOf(x.cannot, x?.cannotCode) ?? "") : null;
     // (where it is, by its station's name, where that is a third station's (`at`); where what a stopped one waits for
     // is (`waitsAt`))
     const at = str(x?.at);
@@ -125,7 +127,7 @@ export function moveShown(raw: J, o: { to: string; toName: string; module: strin
         : t("core-views.move.stopped.elsewhere", { what, at: waitsAt });
     // (why, under it: its failure, why it cannot move, else why the last move or move back left it out)
     const note = stoppedNote !== "" ? stoppedNote : state === "failed"
-      ? str(x?.error) || (failed?.item === named ? failed.error : "")
+      ? (wordsOf(x?.error, x?.errorCode) ?? "") || (failed?.item === named ? failed.error : "")
       : cannot !== null && state !== "there"
         ? cannot
         : failed?.item === named && state !== "there"

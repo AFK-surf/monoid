@@ -28,6 +28,7 @@ import { Priority } from "../sync/scheduler.ts";
 import { encode } from "../ops.ts";
 import { get, isObject } from "../util.ts";
 import { ofAddress } from "../workspace.ts";
+import { wordsOf } from "../notice-code.ts";
 
 type J = any;
 type Of = Extract<Call, { kind: "driveTransfer" }>;
@@ -131,7 +132,7 @@ export function shown(x: J, address: string, names: Map<string, string>): J {
     : state === "copying" ? t("core-logic.transfer.copying", { copied: bytes(copied), total: bytes(total) })
     : state === "done" ? t(x.move === true ? "core-logic.transfer.moved" : "core-logic.transfer.done", { total: bytes(total) })
     : state === "cancelled" ? t("core-logic.transfer.cancelled")
-    : t("core-logic.transfer.failed", { error: str(x.error) ?? "" });
+    : t("core-logic.transfer.failed", { error: wordsOf(x.error, x.errorCode) ?? "" });
   const first = fileNames[0] ?? "";
   return {
     id: String(x.id),

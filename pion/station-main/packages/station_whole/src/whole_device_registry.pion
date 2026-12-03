@@ -6,24 +6,30 @@ import "station_common"
 import "station_devices"
 import "station_sys"
 
-fn kept_device_body(body : base_codec::Json, viewer : station_api::Viewer, now : Int64) -> Result[base_codec::Json, station_api::ApiError] {
+fn kept_device_body(
+  body : base_codec::Json,
+  viewer : station_api::Viewer,
+  now : Int64,
+  lang : station_api::Lang,
+) -> Result[base_codec::Json, station_api::ApiError] {
+  let bad = fn() -> station_api::ApiError { station_api::ApiError::refused(422, lang, "station.refused.device.badDetails") }
   let kind = match station_devices::parse_device_kind(jstr_trim(body, "kind")) {
     Some(k) => k
-    None => return Err(station_api::ApiError::new(422, "kind: adb, tcp, serial, airplay or android_tv"))
+    None => return Err(bad())
   }
   if jstr_nonempty(body, "pairId").is_some() && (kind.as_str() == "airplay" || kind.as_str() == "android_tv") {
-    return Err(station_api::ApiError::new(422, "invalid or incomplete pairing session (pairId)"))
+    return Err(station_api::ApiError::refused(422, lang, "station.refused.device.pairSessionLost"))
   }
   let id = match station_sys::random_hex(8) { Ok(s) => s, Err(e) => return Err(api_internal(e)) }
   let baud = match base_codec::json_get(body, "baud") {
     None | Some(base_codec::Json::Null) | Some(base_codec::Json::Str("")) => None
     Some(base_codec::Json::Str(s)) => match base_codec::parse_int64_str(s) {
       Some(v) if v >= 50L && v <= 4000000L => Some(v.to_int())
-      _ => return Err(station_api::ApiError::new(422, "baud: 50 to 4000000"))
+      _ => return Err(bad())
     }
     _ => match station_common::json_strict_int64_field(body, "baud") {
       Some(v) if v >= 50L && v <= 4000000L => Some(v.to_int())
-      _ => return Err(station_api::ApiError::new(422, "baud: 50 to 4000000"))
+      _ => return Err(bad())
     }
   }
   let protocols = match base_codec::json_get(body, "protocols") {
@@ -31,20 +37,20 @@ fn kept_device_body(body : base_codec::Json, viewer : station_api::Viewer, now :
     Some(base_codec::Json::Arr(xs)) => {
       let ps : Array[String] = []
       for x in xs {
-        match x { base_codec::Json::Str(s) => ps.push(s), _ => return Err(station_api::ApiError::new(422, "invalid device protocol")) }
+        match x { base_codec::Json::Str(s) => ps.push(s), _ => return Err(bad()) }
       }
       Some(ps)
     }
-    _ => return Err(station_api::ApiError::new(422, "invalid device protocols"))
+    _ => return Err(bad())
   }
   let spec = station_devices::DeviceSpec::{
     id, kind, name: jstr_trim(body, "name"), target: jstr_trim(body, "target"),
     baud, protocols, model: jstr_nonempty(body, "model"), paired: station_common::json_bool_field(body, "paired"),
   }
   if base_codec::json_get(body, "paired").is_some() && spec.paired.is_none() {
-    return Err(station_api::ApiError::new(422, "paired: true or false"))
+    return Err(bad())
   }
-  if station_devices::device_refusal(spec) is Some(reason) { return Err(station_api::ApiError::new(422, reason)) }
+  if station_devices::device_refusal_key(spec) is Some(key) { return Err(station_api::ApiError::refused(422, lang, key)) }
   let fields = [
     ("id", base_codec::json_str(id)), ("ws", base_codec::json_str(viewer.workspace)),
     ("name", base_codec::json_str(spec.name)), ("kind", base_codec::json_str(kind.as_str())),
@@ -61,18 +67,18 @@ fn kept_device_body(body : base_codec::Json, viewer : station_api::Viewer, now :
 
 fn devices_admin_op(
   store : WholeStore, events : station_api::EventsHub, op : String, viewer : station_api::Viewer,
-  body : base_codec::Json, station : String, name : String, now : Int64,
+  body : base_codec::Json, station : String, name : String, now : Int64, lang : station_api::Lang = station_api::Lang::En,
 ) -> Result[base_codec::Json, station_api::ApiError] {
   let add = op == "devices.add"
-  if add && viewer.is_read_only() { return Err(station_api::ApiError::new(403, "read-only member")) }
-  let st = match store.require_open() { Ok(s) => s, Err(e) => return Err(api_unavail(e)) }
+  if add && viewer.is_read_only() { return Err(station_api::ApiError::refused(403, lang, "station.refused.readOnly")) }
+  let st = match store.require_open_api() { Ok(s) => s, Err(e) => return Err(e) }
   let sql = fn(e : sql_db::SqlError) -> station_api::ApiError { api_internal(e.message) }
   let ws = base_codec::json_str(viewer.workspace)
   let shown = fn(device : base_codec::Json) -> base_codec::Json {
     json_obj_set(json_obj_set(device, "station", Some(base_codec::json_str(station))), "stationName", Some(base_codec::json_str(name)))
   }
   let made = if add {
-    match kept_device_body(body, viewer, now) { Ok(v) => Some(v), Err(e) => return Err(e) }
+    match kept_device_body(body, viewer, now, lang) { Ok(v) => Some(v), Err(e) => return Err(e) }
   } else { None }
   let read = fn(db : sql_db::Db) -> Result[base_codec::Json, station_api::ApiError] {
     let devices : Array[base_codec::Json] = []
@@ -96,11 +102,13 @@ fn devices_admin_op(
       }
     }
     if made is Some(device) {
-      if devices.length() >= station_devices::DEVICES_MAX { return Err(station_api::ApiError::new(422, "a station holds 200 devices at most")) }
+      if devices.length() >= station_devices::DEVICES_MAX {
+        return Err(station_api::ApiError::refused(422, lang, "station.refused.device.limit", args=[("limit", base_codec::json_int(station_devices::DEVICES_MAX))]))
+      }
       let given = jstr_trim(device, "name")
       for other in devices {
         if jscase::lower(jstr_trim(other, "name")) == jscase::lower(given) {
-          return Err(station_api::ApiError::new(422, "a device named " + given + " is attached here already"))
+          return Err(station_api::ApiError::refused(422, lang, "station.refused.device.nameTaken", args=[("name", base_codec::json_str(given))]))
         }
       }
       if db.run("INSERT INTO devices(id,ws,body) VALUES(?1,?2,?3)", [base_codec::json_str(jstr_trim(device, "id")), ws, base_codec::json_str(base_codec::json_stringify(device))]) is Err(e) {

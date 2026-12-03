@@ -39,6 +39,7 @@ import { normalizeMemberEmail, resolveMemberEmail, resolveSessionGitIdentity } f
 import { samePath } from "../ops/paths.ts";
 import { type UpkeepState, readUpkeepState as defaultReadUpkeepState } from "../ops/upkeep-state.ts";
 import { tr, stationLang } from "../ops/i18n.ts";
+import { type Coded, CodedRefusal, code, coded, failedCode, type NoticeCode, render } from "../ops/notice-code.ts";
 import { iso, sessionPlaces } from "../read/transcript.ts";
 import * as titles from "../../../client/core-ts/src/titles.ts";
 import { transcriptSourcesSoon } from "../read/transcript-soon.ts";
@@ -51,7 +52,8 @@ import { isNotice, markNotice } from "./chat.ts";
 import { runChanged, runShown } from "./run-change.ts";
 import type { PolicyChecks } from "./archive-policy.ts";
 import type { ChatListFilter, RecentChatList } from "../store/chat-list.ts";
-import { AccountCapError, Accounts, formatOverageCreditsNotice, type RunOn } from "./accounts.ts";
+import { genericRefusal } from "../api/request.ts";
+import { AccountCapError, Accounts, overageCreditsCode, type RunOn } from "./accounts.ts";
 import type { SlotClaimResult } from "../share/index.ts";
 
 /// Cross-station concurrency coordinator (`Sharing`) wired into `Hub`.
@@ -1066,11 +1068,19 @@ export class Hub {
   /// What a chat stopped by a move says once, as a person next speaks in it (`stoppedNotice`): its words, made as it
   /// is said, and whether they were said in this stop. Nothing is said by the stop itself: a login moved away never posts
   /// into every chat that used it.
-  private readonly stopNotices = new Map<string, { words: () => string; told: boolean }>();
+  private readonly stopNotices = new Map<string, { words: () => NoticeCode; told: boolean }>();
+
+  /// What chat `key` stopped by a move says, once in its stop (`stopNotices`): its words and their code; null: nothing.
+  private stoppedNotice(key: string): Coded | null {
+    const n = this.stopNotices.get(key);
+    if (n === undefined || n.told || !this.heldChats.has(key)) return null;
+    n.told = true;
+    return coded(n.words());
+  }
 
   /// Holds session `key` (`why`: for the status), at once: none of its turns starts from now on. `notice`: what it
   /// answers, once in this hold, as a person speaks in it (a chat stopped by a move: what it waits for and where).
-  async holdChat(key: string, why: string, notice?: () => string): Promise<void> {
+  async holdChat(key: string, why: string, notice?: () => NoticeCode): Promise<void> {
     this.heldChats.set(key, why);
     // (a stop anew, or what it waits for now: said once in it)
     if (notice !== undefined) this.stopNotices.set(key, { words: notice, told: false });
@@ -1621,8 +1631,8 @@ export class Hub {
   private async enterCode(connectId: string, event: Extract<ChatEvent, { type: "loginCode" }>) {
     const thread = this.store.threadAt(this.surface(connectId), event.channel, event.threadTs);
     const card = thread ? this.store.cardAt(thread.id, event.ts) : null;
-    if (card?.type !== "login" || typeof card.login !== "string" || card.station !== undefined) throw new Error("this message is no login card");
-    if (!this.logins) throw new Error("this station has no logins");
+    if (card?.type !== "login" || typeof card.login !== "string" || card.station !== undefined) throw genericRefusal(400, "this message is no login card");
+    if (!this.logins) throw genericRefusal(400, "this station has no logins");
     const chat = this.chatOf(connectId);
     const email = (await chat?.userEmail?.(event.user).catch(() => null)) ?? null;
     const name = (await chat?.userName?.(event.user).catch(() => null)) ?? null;
@@ -1923,7 +1933,7 @@ export class Hub {
   /// without downloading from the platform again.
   private async downloadOne(chat: ChatSurface, key: string, surface: string, file: InboundFile): Promise<Attachment> {
     const row = this.store.getSession(key);
-    if (!row) throw new Error("unknown session");
+    if (!row) throw genericRefusal(404, "unknown session");
     await this.waitRestore(key);
     const dir = join(row.workspace, "uploads");
     const fileId = deferredFileId(file);
@@ -2011,7 +2021,7 @@ export class Hub {
     const id = fileId.trim();
     if (id === "") throw new Error("file id is empty");
     const row = this.store.getSession(key);
-    if (!row) throw new Error("unknown session");
+    if (!row) throw genericRefusal(404, "unknown session");
     const matches = this.store.deferredFilesById(thread.id, id);
     if (matches.length === 0) {
       throw new Error(`no unfetched file ${id} in ${thread.channel}/${thread.threadTs}`);
@@ -2600,21 +2610,21 @@ export class Hub {
   /// Interrupts the session's running turn, or what it waits on, as `-stop` in a thread would.
   async stop(key: string) {
     const row = this.store.getSession(key);
-    if (!row) throw new Error(`unknown session ${key}`);
+    if (!row) throw genericRefusal(404, `unknown session ${key}`);
     await this.actor(row).stop();
   }
 
   /// Cancels the retry represented by this particular notice, if it is still waiting.
   async cancelRetry(key: string, thread: number, seq: number) {
     const row = this.store.getSession(key);
-    if (!row) throw new Error(`unknown session ${key}`);
+    if (!row) throw genericRefusal(404, `unknown session ${key}`);
     await this.actor(row).cancelRetry(thread, seq);
   }
 
   /// Takes up again the failed turn this particular notice is about (its 重试), if it is still the last.
   async retryFailed(key: string, thread: number, seq: number) {
     const row = this.store.getSession(key);
-    if (!row) throw new Error(`unknown session ${key}`);
+    if (!row) throw genericRefusal(404, `unknown session ${key}`);
     await this.actor(row).retryFailed(thread, seq);
   }
 
@@ -2622,7 +2632,7 @@ export class Hub {
   /// is still the last.
   async reassign(key: string, thread: number, seq: number) {
     const row = this.store.getSession(key);
-    if (!row) throw new Error(`unknown session ${key}`);
+    if (!row) throw genericRefusal(404, `unknown session ${key}`);
     await this.actor(row).reassign(thread, seq);
   }
 
@@ -2630,7 +2640,7 @@ export class Hub {
   /// when it cannot now.
   async compact(key: string): Promise<string | null> {
     const row = this.store.getSession(key);
-    if (!row) throw new Error(`unknown session ${key}`);
+    if (!row) throw genericRefusal(404, `unknown session ${key}`);
     return this.actor(row).compact();
   }
 
@@ -2638,14 +2648,14 @@ export class Hub {
   /// afresh): why not, when it cannot now.
   async clear(key: string, readBack = false): Promise<string | null> {
     const row = this.store.getSession(key);
-    if (!row) throw new Error(`unknown session ${key}`);
+    if (!row) throw genericRefusal(404, `unknown session ${key}`);
     return this.actor(row).clear(false, readBack);
   }
 
   /// A word from the station for a session's agent, outside any conversation (the actor's `notify`).
   notify(key: string, text: string) {
     const row = this.store.getSession(key);
-    if (!row) throw new Error(`unknown session ${key}`);
+    if (!row) throw genericRefusal(404, `unknown session ${key}`);
     void this.actor(row).notify(text);
   }
 
@@ -2849,7 +2859,7 @@ export class Hub {
 
   chat(connect: string): ChatSurface {
     const chat = this.chatOf(connect);
-    if (!chat) throw new Error(`connect ${connect} is not connected`);
+    if (!chat) throw genericRefusal(404, `connect ${connect} is not connected`);
     return chat;
   }
 
@@ -2957,11 +2967,11 @@ export class Hub {
     const home = this.workspaces()[0] ?? null;
     const chosen = message?.model ?? null;
     const runtime = chosen === null ? connect.bind.runtime : runtimeNamed(chosen.runtime);
-    if (runtime === null) throw new Error(`unknown runtime ${chosen?.runtime}`);
+    if (runtime === null) throw genericRefusal(400, `unknown runtime ${chosen?.runtime}`);
     const model = chosen === null ? (connect.bind.model ?? null) : chosen.model;
     const fits = chosen === null ? profilesFor(config, connect, home) : config.profiles.filter((p) => p.enabled !== false && p.runtimes.includes(runtime) && allowedIn(p, connect.workspace ?? null, home) && serves(p, model));
-    if (fits.length === 0 && chosen !== null) throw new Error(tr(stationLang(), "station.session.noProfileForModel", { model: model ?? runtimeTitle(runtime), runtime: runtimeTitle(runtime) }));
-    if (fits.length === 0 && profilesFor(config, connect).length > 0) throw new Error(tr(stationLang(), "station.session.noProfileHere", { runtime: runtimeTitle(connect.bind.runtime) }));
+    if (fits.length === 0 && chosen !== null) throw new CodedRefusal(code("station.session.noProfileForModel", { model: model ?? runtimeTitle(runtime), runtime: runtimeTitle(runtime) }));
+    if (fits.length === 0 && profilesFor(config, connect).length > 0) throw new CodedRefusal(code("station.session.noProfileHere", { runtime: runtimeTitle(connect.bind.runtime) }));
     const boundIds = chosen === null && connect.bind.profiles && connect.bind.profiles.length > 0
       ? connect.bind.profiles
       : chosen === null && connect.bind.profile !== undefined
@@ -3134,8 +3144,8 @@ export class Hub {
     const row = this.store.getSession(key);
     const profile = row ? (this.accounts.profile(row.profile)?.name ?? row.profile) : (ranOn ?? "");
     const kind = runtimeNamed(runtime);
-    const words = tr(stationLang(), "station.notice.toolsOutOfReach", { runtime: kind ? runtimeTitle(kind) : runtime, profile });
-    await postNotice(this.deps, key, `⚠️ ${words}`);
+    const said = code("station.notice.toolsOutOfReach", { runtime: kind ? runtimeTitle(kind) : runtime, profile });
+    await postNotice(this.deps, key, `⚠️ ${render(said)}`, null, null, undefined, undefined, failedCode(said));
     return null;
   }
 
@@ -3199,8 +3209,8 @@ export class Hub {
       await pendingMove;
       if (this.handedOver(key)) return;
       if (this.store.hasOverageNoticeSince(key, latest.thread.id, info.sameAccountIds, info.sinceMs)) return;
-      const text = formatOverageCreditsNotice(stationLang(), info.profileName, info.credits);
-      const posted = await postNotice(this.deps, key, text, info.profileId);
+      const said = overageCreditsCode(info.profileName, info.credits);
+      const posted = await postNotice(this.deps, key, render(said), info.profileId, null, undefined, undefined, said);
       if (!posted && this.#overageTold.get(key) === sig) this.#overageTold.delete(key);
       return;
     }
@@ -3209,8 +3219,8 @@ export class Hub {
       return;
     }
     this.#overageTold.set(key, sig);
-    const text = formatOverageCreditsNotice(stationLang(), info.profileName, info.credits);
-    const posted = await postNotice(this.deps, key, text, info.profileId);
+    const said = overageCreditsCode(info.profileName, info.credits);
+    const posted = await postNotice(this.deps, key, render(said), info.profileId, null, undefined, undefined, said);
     if (!posted && this.#overageTold.get(key) === sig) this.#overageTold.delete(key);
   }
 
@@ -3294,7 +3304,7 @@ export class Hub {
       return profile;
     }
     const initialRow = this.store.getSession(key);
-    if (!initialRow) throw new Error(`unknown session ${key}`);
+    if (!initialRow) throw genericRefusal(404, `unknown session ${key}`);
     const rejectedCapped = new Set<string>();
     let lastReject: { profile: string; profileId: string; active: number; cap: number; protection: boolean } | null = null;
     const restoreInitial = () => {
@@ -3377,7 +3387,7 @@ export class Hub {
     const existing = this.actors.get(row.key);
     if (existing) return existing;
     const runtime = runtimeNamed(row.runtime);
-    if (!runtime) throw new Error(`session ${row.key} runs an unknown runtime ${row.runtime}`);
+    if (!runtime) throw genericRefusal(400, `session ${row.key} runs an unknown runtime ${row.runtime}`);
     const program = this.program();
     // (the program is built for every system the station runs on: a checkout that did not build it cannot run a session)
     if (program === null) throw new Error("the station's reader is not built here (pion/station/scripts/build.sh): no session can run");
@@ -3507,11 +3517,9 @@ export class Hub {
       },
       cleanArchive: (key) => this.cold.pack(key),
       held: (key) => this.holdsNow.size > 0 || this.heldChats.has(key) || !this.inAWorkspace(key),
-      stoppedNotice: (key) => {
-        const n = this.stopNotices.get(key);
-        if (n === undefined || n.told || !this.heldChats.has(key)) return null;
-        n.told = true;
-        return n.words();
+      stoppedNotice: (key, coded) => {
+        const n = this.stoppedNotice(key);
+        return n === null ? null : coded === true ? n : n.text;
       },
       stopJobs: async (key) => {
         const jobs = this.jobs;
@@ -3566,6 +3574,6 @@ export const CLIENT_KEY_KEPT_MS = 10 * 60 * 1000;
 
 export function connectOf(config: HubConfig, id: string): Connect {
   const connect = config.connects.find((c) => c.id === id);
-  if (!connect) throw new Error(`unknown connect ${id}`);
+  if (!connect) throw genericRefusal(404, `unknown connect ${id}`);
   return connect;
 }

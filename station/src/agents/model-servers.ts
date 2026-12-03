@@ -14,6 +14,7 @@ import { profileFetch, startEnv } from "../ops/agent-env.ts";
 import { Fibers, wall } from "../ops/fibers.ts";
 import { Said, stationLang, tr, type Lang } from "../ops/i18n.ts";
 import { log } from "../ops/log.ts";
+import { code, type NoticeArg } from "../ops/notice-code.ts";
 import { groupAlive } from "./process.ts";
 import { machineProxy } from "./profiles.ts";
 import { platform } from "../platform/index.ts";
@@ -47,6 +48,8 @@ const READY_STEPS_MS = [100, 200, 400, 800, 1_000];
 /// What one says for people: a key of the station's words and what fills it.
 type Words = { key: string; args: Record<string, unknown> };
 const said = (w: Words, lang: Lang = stationLang()) => tr(lang, w.key, w.args);
+/// (what a `Said` of it carries: its words in the reader's language, wherever it is answered)
+const coded = (w: Words) => code(w.key, w.args as Record<string, NoticeArg>);
 
 /// A server the station knows how to start: nothing of it is anyone's to configure.
 export type Recipe = {
@@ -326,7 +329,7 @@ export class ModelServers {
       }
       if (e.state === "up" && e.port !== null) return address(e.port);
       // (one being ended is waited for, never joined: a session given its address would be cut off as it goes)
-      if (e.state === "stopping" && !(await this.finishEnd(e))) throw new Said(said(e.error ?? this.notEnded(e)));
+      if (e.state === "stopping" && !(await this.finishEnd(e))) throw new Said(coded(e.error ?? this.notEnded(e)));
       return this.start(e);
     });
   }
@@ -367,11 +370,11 @@ export class ModelServers {
     return starting;
   }
 
-  /// Why server `id` cannot run on this machine, for people; null when it can (a profile on it is not made where it
-  /// cannot, and its tile not offered).
-  async missing(id: string, lang: Lang = stationLang()): Promise<string | null> {
+  /// Why server `id` cannot run on this machine, as its code (said in the reader's language); null when it can (a
+  /// profile on it is not made where it cannot, and its tile not offered). One this station does not know: none here.
+  async missing(id: string): Promise<Words | null> {
     const why = await this.entries.get(id)?.recipe.missing();
-    return why === undefined ? `unknown model server ${id}` : why === null ? null : said(why, lang);
+    return why === undefined ? { key: "station.modelServer.none", args: {} } : why;
   }
 
   /// Whether server `id` can run on this machine, as last looked: the overview offers its tile only where it can. Looked
@@ -546,7 +549,7 @@ export class ModelServers {
     e.state = "failed";
     e.error = error;
     this.tell(e);
-    throw new Said(said(error));
+    throw new Said(coded(error));
   }
 
   private async start(e: Entry): Promise<string> {

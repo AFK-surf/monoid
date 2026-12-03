@@ -236,7 +236,7 @@ pub fn usage_workload(
   to_ms <= from_ms ||
   to_ms - from_ms > 35L * 86400000L ||
   n_buckets64 > 160L {
-    return Err(readops_core::refused(400, "invalid workload window"))
+    return Err(readops_core::refused_generic(400, "invalid workload window"))
   }
   let n_buckets = n_buckets64.to_int()
   let eff_as_of = wl_max64(from_ms, wl_min64(to_ms, as_of))

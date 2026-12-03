@@ -6,8 +6,7 @@ import { runtimeView, OMIT } from "../read/runtime-view.ts";
 export { runtimeView } from "../read/runtime-view.ts";
 import type { Ty } from "../../../client/core-ts/src/shapes/dsl.ts";
 import { RUNTIME_KINDS } from "../agents/runtime.ts";
-import { error, type Answer, type Request } from "./request.ts";
-import { tr } from "../ops/i18n.ts";
+import { codedError, type Answer, type Request } from "./request.ts";
 
 export const RUNTIMES_HEADER = "stillfail-runtimes";
 export const PROFILE_SERVICES_HEADER = "stillfail-profile-services";
@@ -251,7 +250,7 @@ export function runtimeCompatible(r: Request, answer: Answer): Answer {
   } else if (type) view = runtimeView(type, raw, supported, supportsServices);
   else view = raw;
   if (named && view !== OMIT) view = identitiesView(view, supported);
-  if (view === OMIT) return error(426, tr(r.lang, "station.admin.updateClientForRuntime"));
+  if (view === OMIT) return codedError(r.lang, 426, "station.admin.updateClientForRuntime");
   const headers = { ...answer.headers }; delete headers["content-length"];
   return { ...answer, headers, body: Buffer.from(JSON.stringify(view)) };
 }

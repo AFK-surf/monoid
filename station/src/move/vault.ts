@@ -12,6 +12,7 @@ import { readFileSync } from "node:fs";
 import { mkdir, rename, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { Refused } from "../mesh/bus.ts";
+import { genericCode } from "../ops/notice-code.ts";
 import type { PlainItem } from "../vault/plain.ts";
 import type { Item, ItemState, Module } from "./module.ts";
 
@@ -99,7 +100,7 @@ export class VaultModule implements Module {
   async answer(request: Json): Promise<Json> {
     const ws = typeof request.ws === "string" ? request.ws : "";
     const owner = typeof request.owner === "string" ? request.owner : "";
-    if (ws === "" || owner === "") throw new Refused("no owner named");
+    if (ws === "" || owner === "") throw new Refused("no owner named", genericCode(400));
     const key = `${ws}\u0000${owner}`;
     const put = (this.#put[key] ??= { plain: [], vaults: [], items: [] });
     if (request.method === "move.vault.put") {
@@ -136,6 +137,6 @@ export class VaultModule implements Module {
       await this.#save();
       return { ok: true };
     }
-    throw new Refused("no such vault request");
+    throw new Refused("no such vault request", genericCode(501));
   }
 }

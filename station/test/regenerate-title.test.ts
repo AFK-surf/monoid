@@ -71,7 +71,7 @@ test("a failed generation leaves the old title alone", async () => {
     await settle();
     const helper = r.codex.last();
     helper.end({ kind: "failed", reason: "network", message: "unavailable" });
-    await assert.rejects(result, (e: unknown) => e instanceof TitleError && e.problem === "failed");
+    await assert.rejects(result, (e: unknown) => e instanceof TitleError && e.problem === "failed" && e.errorCode.key === "station.title.failed");
     assert.equal(r.store.getThread(thread.id)?.title, "manual");
     assert.equal(helper.disposed, true);
   } finally { await r.close(); }

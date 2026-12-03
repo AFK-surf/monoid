@@ -117,7 +117,7 @@ test "git_identity: per-workspace (workspace, email) isolation and legacy entrie
     1000L,
   ) {
     Ok(v) => v
-    Err(e) => abort("set company failed: " + e)
+    Err(e) => abort("set company failed: " + e.cause)
   }
   let (doc2, _) = match git_identities_set_json(
     base_codec::json_stringify(doc1),
@@ -127,7 +127,7 @@ test "git_identity: per-workspace (workspace, email) isolation and legacy entrie
     2000L,
   ) {
     Ok(v) => v
-    Err(e) => abort("set personal failed: " + e)
+    Err(e) => abort("set personal failed: " + e.cause)
   }
   let raw2 = base_codec::json_stringify(doc2)
 
@@ -164,5 +164,25 @@ test "git_identity: per-workspace (workspace, email) isolation and legacy entrie
   match resolve_session_git_identity_from_json(raw3, Some("ws_personal"), Some("alice@example.com")) {
     Some(id) => if id.git_email != Some("alice@home.dev") { abort("ws_personal must remain intact") }
     None => abort("ws_personal must remain intact")
+  }
+}
+
+test "a git identity a person gave wrong is refused with its key and args" {
+  let put = fn(body : base_codec::Json) -> Result[(base_codec::Json, base_codec::Json), GitIdentityRefusal] {
+    git_identities_set_json("{}", "ws1", "a@b.co", body, 1L)
+  }
+  let key_of = fn(r : Result[(base_codec::Json, base_codec::Json), GitIdentityRefusal]) -> String {
+    match r {
+      Err(e) => e.key.unwrap_or("")
+      Ok(_) => ""
+    }
+  }
+  if !(key_of(put(base_codec::json_obj([("gitName", base_codec::json_str("  "))]))) == "station.refused.git.fieldEmpty") { abort("assertion failed") }
+  if !(key_of(put(base_codec::json_obj([("gitName", base_codec::json_str("a\nb"))]))) == "station.refused.git.fieldLine") { abort("assertion failed") }
+  if !(key_of(put(base_codec::json_obj([("gitEmail", base_codec::json_str("nope"))]))) == "station.refused.git.badEmail") { abort("assertion failed") }
+  if !(key_of(put(base_codec::json_obj([("gitName", base_codec::Json::Null)]))) == "station.refused.git.nothing") { abort("assertion failed") }
+  match put(base_codec::json_obj([("gitEmail", base_codec::json_str("nope"))])) {
+    Err(e) => if !(base_codec::json_stringify(base_codec::json_obj(e.args)) == "{\"email\":\"nope\"}") { abort("assertion failed") }
+    Ok(_) => abort("expected a refusal")
   }
 }

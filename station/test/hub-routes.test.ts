@@ -11,11 +11,11 @@ import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { test } from "node:test";
 import { Admin } from "../src/api/admin.ts";
-import type { Request } from "../src/api/request.ts";
+import { type Request, Refused, thrownRefusal } from "../src/api/request.ts";
 import { Jobs } from "../src/jobs/jobs.ts";
-import { tr } from "../src/ops/i18n.ts";
+import { stationLang, tr } from "../src/ops/i18n.ts";
 import { Readers } from "../src/read/pool.ts";
-import { hubConfig } from "../src/sessions/config.ts";
+import { type Connect, hubConfig } from "../src/sessions/config.ts";
 import { Hub } from "../src/sessions/hub.ts";
 import { InternalChat } from "../src/sessions/internal.ts";
 import { Store, newMessage } from "../src/store/store.ts";
@@ -33,6 +33,9 @@ import { keepCounted } from "../src/usage/module.ts";
 
 const viewer = { sub: "u", email: "a@x", name: "A", role: "member", workspace: "w", device: "d" };
 const en = (key: string, args: Record<string, unknown> = {}) => tr("en", key, args);
+const code = (key: string, args?: Record<string, unknown>) => ({ key, ...(args === undefined ? {} : { args }) });
+/// The generic code of a refusal no person causes (plan §8.4).
+const generic = (status: number) => code(`station.refused.${({ 400: "badRequest", 404: "notFound", 409: "conflict", 500: "failed", 503: "busy" } as Record<number, string>)[status]}`, { status });
 
 /// Looks every 25 ms until `f` holds (no deadline: it comes, however slow the machine, or the test hangs).
 async function until(_what: string, f: () => boolean) {
@@ -78,6 +81,22 @@ function rig(withAgents = true) {
   return { data, store, hub, jobs, readers, claude, codex, ask, answer, close };
 }
 
+test("what a preset binds and a context cap refuse are answered with their own keys, not a generic one", async () => {
+  const r = rig();
+  try {
+    const bound = await r.hub.presets.add(null, { name: "Review", dirs: [], instructions: "", model: { model: "opus", runtime: "claude" } }, "local");
+    const [status, said] = await r.ask("POST", "/sessions", { runtime: "claude", model: "sonnet", preset: bound.id });
+    assert.equal(status, 400);
+    assert.deepEqual(said.errorCode, code("station.presets.modelBound", { preset: "Review", model: "opus" }));
+    assert.equal(said.error, en("station.presets.modelBound", { preset: "Review", model: "opus" }));
+    const [contextStatus, small] = await r.ask("POST", "/sessions", { runtime: "claude", context: 5000 });
+    assert.equal(contextStatus, 400);
+    assert.deepEqual(small.errorCode, code("station.session.badContext", { least: 100_000 }));
+  } finally {
+    await r.close();
+  }
+});
+
 test("a refused start is told to the session and chat list without losing the message", async () => {
   const r = rig();
   try {
@@ -110,9 +129,9 @@ test("a refused start is told to the session and chat list without losing the me
 test("a new chat: its session and its thread, refused without a runtime or with an unknown profile", async () => {
   const r = rig();
   try {
-    assert.deepEqual(await r.ask("POST", "/sessions", { runtime: "gemini" }), [400, { error: en("station.admin.badRuntime") }]);
-    assert.deepEqual(await r.ask("POST", "/sessions", "{"), [400, { error: "invalid JSON" }]);
-    assert.deepEqual(await r.ask("POST", "/sessions", { runtime: "claude", profile: "nope" }), [400, { error: "no claude profile nope" }]);
+    assert.deepEqual(await r.ask("POST", "/sessions", { runtime: "gemini" }), [400, { error: en("station.admin.badRuntime"), errorCode: code("station.admin.badRuntime") }]);
+    assert.deepEqual(await r.ask("POST", "/sessions", "{"), [400, { error: "invalid JSON", errorCode: { key: "station.refused.badRequest", args: { status: 400 } } }]);
+    assert.deepEqual(await r.ask("POST", "/sessions", { runtime: "claude", profile: "nope" }), [400, { error: "no claude profile nope", errorCode: generic(400) }]);
     const [status, made] = await r.ask("POST", "/sessions", { runtime: "codex", title: "plans", fast: true, clientKey: "k1", profile: "" });
     assert.equal(status, 200);
     assert.deepEqual(Object.keys(made), ["key", "thread"]);
@@ -125,6 +144,19 @@ test("a new chat: its session and its thread, refused without a runtime or with 
   } finally {
     await r.close();
   }
+});
+
+test("a named profile: of another runtime it is none of this one's; with every model off and no model asked it is a coded refusal", async () => {
+  const r = rig();
+  try {
+    // (the profile exists, but runs codex: `no claude profile cx`, as Pion says it; never the model check's words)
+    assert.deepEqual(await r.ask("POST", "/sessions", { runtime: "claude", profile: "cx", model: "opus" }), [400, { error: "no claude profile cx", errorCode: generic(400) }]);
+    const cc = r.hub.config().profiles.find((p) => p.id === "cc")!;
+    cc.models = [];
+    cc.disabledModels = ["opus"];
+    assert.deepEqual(await r.ask("POST", "/sessions", { runtime: "claude", profile: "cc" }), [400, { error: tr("en", "station.refused.profile.allModelsOff", { name: "cc" }), errorCode: code("station.refused.profile.allModelsOff", { name: "cc" }) }]);
+    assert.deepEqual(await r.ask("POST", "/sessions", { runtime: "claude", profile: "cc", model: "opus" }), [400, { error: tr("en", "station.profile.modelOff", { profile: "cc", model: "opus" }), errorCode: code("station.profile.modelOff", { profile: "cc", model: "opus" }) }]);
+  } finally { await r.close(); }
 });
 
 test("a chat's regenerate title action names it after its text-only request finishes", async () => {
@@ -179,13 +211,13 @@ test("a chat's relaying through the routes: where to, read past the thread's oth
     const id = made.thread.id;
     // No connect can take it here: none listed, none relayed through.
     assert.deepEqual(await r.ask("GET", `/threads/${id}/relay`), [200, { connects: [] }]);
-    assert.deepEqual(await r.ask("POST", `/threads/${id}/relay`, {}), [400, { error: en("station.relay.pick") }]);
-    assert.deepEqual(await r.ask("POST", `/threads/${id}/relay`, { connect: "cl", channel: "C1" }), [400, { error: "connect cl cannot take this chat" }]);
+    assert.deepEqual(await r.ask("POST", `/threads/${id}/relay`, {}), [400, { error: en("station.relay.pick"), errorCode: code("station.relay.pick") }]);
+    assert.deepEqual(await r.ask("POST", `/threads/${id}/relay`, { connect: "cl", channel: "C1" }), [400, { error: "connect cl cannot take this chat", errorCode: generic(400) }]);
     // Who its note can mention there: asked where, checked as relaying is.
-    assert.deepEqual(await r.ask("GET", `/threads/${id}/relay/people`), [400, { error: en("station.relay.pick") }]);
-    assert.deepEqual(await r.ask("GET", `/threads/${id}/relay/people`, undefined, [["connect", "cl"], ["channel", "C1"]]), [400, { error: "connect cl cannot take this chat" }]);
+    assert.deepEqual(await r.ask("GET", `/threads/${id}/relay/people`), [400, { error: en("station.relay.pick"), errorCode: code("station.relay.pick") }]);
+    assert.deepEqual(await r.ask("GET", `/threads/${id}/relay/people`, undefined, [["connect", "cl"], ["channel", "C1"]]), [400, { error: "connect cl cannot take this chat", errorCode: generic(400) }]);
     // Another action of a thread is still none.
-    assert.deepEqual(await r.ask("GET", `/threads/${id}/nope`), [404, { error: `no route GET /threads/${id}/nope` }]);
+    assert.deepEqual(await r.ask("GET", `/threads/${id}/nope`), [404, { error: `no route GET /threads/${id}/nope`, errorCode: code("station.refused.noRoute", { method: "GET", path: `/threads/${id}/nope` }) }]);
   } finally {
     await r.close();
   }
@@ -196,19 +228,19 @@ test("another chat with a session, and a session brought into a chat", async () 
   try {
     const [, a] = await r.ask("POST", "/sessions", { runtime: "claude" });
     const [, b] = await r.ask("POST", "/sessions", { runtime: "claude" });
-    assert.deepEqual(await r.ask("POST", "/threads", { session: "nope" }), [404, { error: "unknown session nope" }]);
+    assert.deepEqual(await r.ask("POST", "/threads", { session: "nope" }), [404, { error: en("station.refused.chat.gone"), errorCode: code("station.refused.chat.gone") }]);
     const [status, chat] = await r.ask("POST", "/threads", { session: a.key, title: "  side  " });
     assert.equal(status, 200);
     assert.equal(chat.id, a.thread.id, "POST /threads is idempotent and returns existing home chat");
     const extra = r.store.openThreadOf("chat", "CHAT", "side-1", "side", "ada@example.com", null);
     r.store.joinThread(extra.id, a.key, "chat");
-    assert.deepEqual(await r.ask("POST", `/threads/${extra.id}/sessions`, { session: "nope" }), [404, { error: "unknown session nope" }]);
-    assert.deepEqual(await r.ask("POST", "/threads/999/sessions", { session: b.key }), [404, { error: "unknown thread 999" }]);
+    assert.deepEqual(await r.ask("POST", `/threads/${extra.id}/sessions`, { session: "nope" }), [404, { error: en("station.refused.chat.gone"), errorCode: code("station.refused.chat.gone") }]);
+    assert.deepEqual(await r.ask("POST", "/threads/999/sessions", { session: b.key }), [404, { error: en("station.refused.chat.gone"), errorCode: code("station.refused.chat.gone") }]);
     const [joined, view] = await r.ask("POST", `/threads/${extra.id}/sessions`, { session: b.key });
     assert.equal(joined, 200);
     assert.deepEqual(view.sessions.map((m: any) => m.session), [a.key, b.key]);
     const slack = r.store.openThread("slack:T1", "C1", "1.1", null, null);
-    assert.deepEqual(await r.ask("POST", `/threads/${slack.id}/sessions`, { session: b.key }), [400, { error: `no still.fail chat ${slack.id}` }]);
+    assert.deepEqual(await r.ask("POST", `/threads/${slack.id}/sessions`, { session: b.key }), [400, { error: `no still.fail chat ${slack.id}`, errorCode: generic(400) }]);
     // chat_list's threads, as the readers read them: what the store lists.
     assert.deepEqual(JSON.parse(await r.readers.read("threadList", {}, "en")), JSON.parse(JSON.stringify(r.store.listThreads("", null, null, "none"))));
     assert.deepEqual(JSON.parse(await r.readers.read("recentChatList", { ws: null, home: null, limit: 2 }, "en")), JSON.parse(JSON.stringify(r.store.recentChatList(null, null, 2))));
@@ -280,8 +312,12 @@ test("uploads wait in the station's uploads, a message takes them into its chat 
     const [, made] = await r.ask("POST", "/sessions", { runtime: "claude" });
     const id = made.thread.id;
     const workspace = r.store.getSession(made.key)!.workspace;
-    assert.deepEqual(await r.ask("POST", `/threads/${id}/messages`, { text: "  " }), [400, { error: en("station.admin.emptyMessage") }]);
-    assert.deepEqual(await r.ask("POST", `/threads/${id}/messages`, { attachments: [{ path: "/etc/passwd" }] }), [400, { error: en("station.files.notUploaded") }]);
+    assert.deepEqual(await r.ask("POST", `/threads/${id}/messages`, { text: "  " }), [400, { error: en("station.admin.emptyMessage"), errorCode: code("station.admin.emptyMessage") }]);
+    assert.deepEqual(await r.ask("POST", `/threads/${id}/messages`, { attachments: [{ path: "/etc/passwd" }] }), [400, { error: en("station.files.notUploaded"), errorCode: code("station.files.notUploaded") }]);
+    // (a chat archived by hand refuses a message with its own code, kept through the route's catch-all)
+    const [, shelved] = await r.ask("POST", "/sessions", { runtime: "claude" });
+    r.store.setArchived(shelved.key, true, "manual");
+    assert.deepEqual(await r.ask("POST", `/threads/${shelved.thread.id}/messages`, { text: "hi" }), [409, { error: tr(stationLang(), "station.chat.archived"), errorCode: code("station.chat.archived") }]);
     const send = {
       text: " look ",
       attachments: [{ path: up.path, name: "a_.png", width: 10, height: 20, size: 3 }],
@@ -316,8 +352,8 @@ test("uploads wait in the station's uploads, a message takes them into its chat 
     assert.deepEqual([kept!.width, kept!.height], [1460, 102]);
 
     const slack = r.store.openThread("slack:T1", "C1", "1.1", null, null);
-    assert.deepEqual(await r.ask("POST", `/threads/${slack.id}/messages`, { text: "hi" }), [400, { error: en("station.admin.postOnlyStillfail") }]);
-    assert.deepEqual(await r.ask("POST", "/threads/x/messages", { text: "hi" }), [404, { error: "unknown thread x" }]);
+    assert.deepEqual(await r.ask("POST", `/threads/${slack.id}/messages`, { text: "hi" }), [400, { error: en("station.admin.postOnlyStillfail"), errorCode: code("station.admin.postOnlyStillfail") }]);
+    assert.deepEqual(await r.ask("POST", "/threads/x/messages", { text: "hi" }), [404, { error: en("station.refused.chat.gone"), errorCode: code("station.refused.chat.gone") }]);
     assert.equal((await r.ask("POST", "/uploads", Buffer.alloc(50 * 1024 * 1024 + 1)))[0], 413);
   } finally {
     await r.close();
@@ -350,9 +386,9 @@ test("a file in parts: each added where the file ends, asked again or out of pla
     // A part file is never sent with a message.
     await part(0, "01", 10, "otherid123");
     const [, made] = await r.ask("POST", "/sessions", { runtime: "claude" });
-    assert.deepEqual(await r.ask("POST", `/threads/${made.thread.id}/messages`, { attachments: [{ path: join(staged, ".part-otherid123") }] }), [400, { error: en("station.files.notUploaded") }]);
+    assert.deepEqual(await r.ask("POST", `/threads/${made.thread.id}/messages`, { attachments: [{ path: join(staged, ".part-otherid123") }] }), [400, { error: en("station.files.notUploaded"), errorCode: code("station.files.notUploaded") }]);
     // Bounds: the whole file, a part, the id.
-    assert.deepEqual(await part(0, "x", 1024 * 1024 * 1024 + 1, "toolarge12"), [413, { error: en("station.files.tooLargeParts") }]);
+    assert.deepEqual(await part(0, "x", 1024 * 1024 * 1024 + 1, "toolarge12"), [413, { error: en("station.files.tooLargeParts"), errorCode: code("station.files.tooLargeParts") }]);
     assert.equal((await part(0, "x", 10, "../../etc"))[0], 400);
     assert.equal((await part(0, "x".repeat(11), 10, "pastsize12"))[0], 413);
     assert.equal((await r.ask("POST", "/uploads/parts", Buffer.from("x"), [["id", "noquery123"]]))[0], 400);
@@ -401,11 +437,11 @@ test("a pending card: an option chosen by an old client is refused; an answer qu
     });
     r.store.insertMessage(newMessage(id, "1700000000.000200", "agent", made.key, "later"));
     const quote = [{ text: "deploy?", ts: "1700000000.000100" }];
-    assert.deepEqual(await r.ask("POST", `/threads/${id}/messages`, { text: "no", quotes: quote }), [409, { error: en("station.admin.updateClientForOption") }]);
+    assert.deepEqual(await r.ask("POST", `/threads/${id}/messages`, { text: "no", quotes: quote }), [409, { error: en("station.admin.updateClientForOption"), errorCode: code("station.admin.updateClientForOption") }]);
     // The old-client check uses raw quotes, even those omitted from the message by quotesOf.
-    assert.deepEqual(await r.ask("POST", `/threads/${id}/messages`, { text: "no", quotes: [{ ts: quote[0]!.ts }] }), [409, { error: en("station.admin.updateClientForOption") }]);
+    assert.deepEqual(await r.ask("POST", `/threads/${id}/messages`, { text: "no", quotes: [{ ts: quote[0]!.ts }] }), [409, { error: en("station.admin.updateClientForOption"), errorCode: code("station.admin.updateClientForOption") }]);
     const laterQuote = [...Array.from({ length: 20 }, () => ({ text: "other" })), ...quote];
-    assert.deepEqual(await r.ask("POST", `/threads/${id}/messages`, { text: "no", quotes: laterQuote }), [409, { error: en("station.admin.updateClientForOption") }]);
+    assert.deepEqual(await r.ask("POST", `/threads/${id}/messages`, { text: "no", quotes: laterQuote }), [409, { error: en("station.admin.updateClientForOption"), errorCode: code("station.admin.updateClientForOption") }]);
     const [status] = await r.ask("POST", `/threads/${id}/messages`, { text: "yes", quotes: quote });
     assert.equal(status, 200);
     assert.equal(r.store.readPosition("a@x", id), n, "read up to the card, not past it");
@@ -422,7 +458,7 @@ test("an old card without a timestamp still matches an empty raw quote timestamp
       card: { type: "options", options: [{ label: "no", action: "close" }] } });
     r.store.db.prepare("UPDATE entries SET ts=NULL WHERE thread=? AND n=?").run(id, n);
     assert.deepEqual(await r.ask("POST", `/threads/${id}/messages`, { text: "no", quotes: [{ ts: "" }] }),
-      [409, { error: en("station.admin.updateClientForOption") }]);
+      [409, { error: en("station.admin.updateClientForOption"), errorCode: code("station.admin.updateClientForOption") }]);
   } finally { await r.close(); }
 });
 
@@ -442,7 +478,7 @@ test("checking a quoted card for an old client does not merge its message", asyn
     } }) });
     try {
       assert.deepEqual(await r.ask("POST", `/threads/${id}/messages`, { text: "no", quotes: [{ ts: "1.1", text: "choose" }] }),
-        [409, { error: en("station.admin.updateClientForOption") }]);
+        [409, { error: en("station.admin.updateClientForOption"), errorCode: code("station.admin.updateClientForOption") }]);
     } finally { Object.defineProperty(r.store, "db", { configurable: true, value: db }); }
   } finally { await r.close(); }
 });
@@ -467,7 +503,7 @@ test("a quoted old card is checked after its card-post index is prepared", async
     } }) });
     try {
       assert.deepEqual(await r.ask("POST", `/threads/${id}/messages`, { text: "no", quotes: [{ ts: "1.1", text: "choose" }] }),
-        [409, { error: en("station.admin.updateClientForOption") }]);
+        [409, { error: en("station.admin.updateClientForOption"), errorCode: code("station.admin.updateClientForOption") }]);
     } finally { Object.defineProperty(r.store, "db", { configurable: true, value: db }); }
   } finally { await r.close(); }
 });
@@ -507,7 +543,7 @@ for (const index of ["entries_cards", "entries_options"]) {
       db.exec(`DROP INDEX ${index}`);
       (r.hub as any).prepareCardPosts = (threads: number[]) => r.readers.prepareCardPosts(threads);
       assert.deepEqual(await r.ask("POST", `/threads/${id}/messages`, { text: "no", quotes: [{ ts: "1.1", text: "choose" }] }),
-        [409, { error: en("station.admin.updateClientForOption") }]);
+        [409, { error: en("station.admin.updateClientForOption"), errorCode: code("station.admin.updateClientForOption") }]);
     } finally { await r.close(); }
   });
 }
@@ -550,7 +586,7 @@ test("archiving a session and a chat, and deleting a session", async () => {
     assert.equal(summary.key, made.key);
     assert.equal(typeof summary.archivedAt, "number");
     assert.equal((await r.ask("DELETE", `/sessions/${made.key}/archive`))[1].archivedAt, null);
-    assert.deepEqual(await r.ask("POST", "/sessions/nope/archive"), [404, { error: "unknown session nope" }]);
+    assert.deepEqual(await r.ask("POST", "/sessions/nope/archive"), [404, { error: en("station.refused.chat.gone"), errorCode: code("station.refused.chat.gone") }]);
 
     const own = r.store.openThreadOf("chat", "CHAT", "own-1", null, "ada@example.com", null);
     r.store.joinThread(own.id, made.key, "chat");
@@ -563,13 +599,13 @@ test("archiving a session and a chat, and deleting a session", async () => {
     assert.equal(home.id, made.thread.id);
     assert.notEqual(r.store.getSession(made.key)!.archivedAt, null, "a session's own chat goes with it");
     const slack = r.store.openThread("slack:T1", "C1", "1.1", null, null);
-    assert.deepEqual(await r.ask("POST", `/threads/${slack.id}/archive`), [400, { error: `no still.fail chat ${slack.id}` }]);
+    assert.deepEqual(await r.ask("POST", `/threads/${slack.id}/archive`), [400, { error: `no still.fail chat ${slack.id}`, errorCode: generic(400) }]);
 
     const workspace = r.store.getSession(made.key)!.workspace;
     assert.deepEqual(await r.ask("DELETE", `/sessions/${encodeURIComponent(made.key)}`), [200, { ok: true }]);
     assert.equal(r.store.getSession(made.key), null);
     assert.ok(!existsSync(workspace));
-    assert.deepEqual(await r.ask("DELETE", "/sessions/nope"), [404, { error: "unknown session nope" }]);
+    assert.deepEqual(await r.ask("DELETE", "/sessions/nope"), [404, { error: en("station.refused.chat.gone"), errorCode: code("station.refused.chat.gone") }]);
   } finally {
     await r.close();
   }
@@ -633,23 +669,23 @@ test("stopping, evicting, warming and changing a session", async () => {
   const r = rig();
   try {
     const [, made] = await r.ask("POST", "/sessions", { runtime: "claude" });
-    assert.deepEqual(await r.ask("POST", "/sessions/nope/stop"), [500, { error: "unknown session nope" }]);
+    assert.deepEqual(await r.ask("POST", "/sessions/nope/stop"), [404, { error: "unknown session nope", errorCode: generic(404) }]);
     assert.deepEqual(await r.ask("POST", "/sessions/nope/evict"), [200, { ok: true }]);
-    assert.deepEqual(await r.ask("POST", "/sessions/nope/warm"), [404, { error: "unknown session nope" }]);
+    assert.deepEqual(await r.ask("POST", "/sessions/nope/warm"), [404, { error: en("station.refused.chat.gone"), errorCode: code("station.refused.chat.gone") }]);
     assert.deepEqual(await r.ask("POST", `/sessions/${made.key}/warm`), [202, { ok: true }]);
     await until("it warms", () => r.claude.count() === 1);
     assert.deepEqual(await r.ask("POST", `/sessions/${made.key}/evict`), [200, { ok: true }]);
     await until("it is evicted", () => r.claude.last().disposed);
     assert.deepEqual(await r.ask("POST", `/sessions/${made.key}/stop`), [200, { ok: true }]);
     // Its context by hand: refused, saying why, before there is one; what its runtime can do is in its summary.
-    assert.deepEqual(await r.ask("POST", "/sessions/nope/compact"), [404, { error: "unknown session nope" }]);
+    assert.deepEqual(await r.ask("POST", "/sessions/nope/compact"), [404, { error: en("station.refused.chat.gone"), errorCode: code("station.refused.chat.gone") }]);
     r.store.setRuntimeSessionId(made.key, null);
-    assert.deepEqual(await r.ask("POST", `/sessions/${made.key}/clear`), [409, { error: "暂无上下文" }]);
+    assert.deepEqual(await r.ask("POST", `/sessions/${made.key}/clear`), [409, { error: "暂无上下文", errorCode: generic(409) }]);
     assert.deepEqual((await r.ask("GET", `/sessions/${made.key}`))[1].session.contextActions, ["compact", "clear"]);
 
-    assert.deepEqual(await r.ask("POST", `/sessions/${made.key}/settings`, { fast: "yes" }), [400, { error: en("station.admin.badFast") }]);
+    assert.deepEqual(await r.ask("POST", `/sessions/${made.key}/settings`, { fast: "yes" }), [400, { error: en("station.admin.badFast"), errorCode: code("station.admin.badFast") }]);
     // Kept to less context than its model's window, and back to all of it; none too small for its runtime.
-    assert.deepEqual(await r.ask("POST", `/sessions/${made.key}/settings`, { context: 5000 }), [400, { error: en("station.session.badContext", { least: 100_000 }) }]);
+    assert.deepEqual(await r.ask("POST", `/sessions/${made.key}/settings`, { context: 5000 }), [400, { error: en("station.session.badContext", { least: 100_000 }), errorCode: code("station.session.badContext", { least: 100_000 }) }]);
     // (its process started without it: only a new one takes it)
     await r.ask("POST", `/sessions/${made.key}/warm`);
     await until("it warms again", () => r.claude.count() === 2 && !r.claude.last().disposed);
@@ -660,7 +696,7 @@ test("stopping, evicting, warming and changing a session", async () => {
     await r.ask("POST", `/sessions/${made.key}/settings`, { context: null });
     assert.equal(r.store.getSession(made.key)!.context, null);
     assert.equal((await r.ask("GET", `/sessions/${made.key}`))[1].session.context, undefined);
-    assert.equal((await r.ask("POST", "/sessions/nope/settings", { model: "opus" }))[0], 400);
+    assert.equal((await r.ask("POST", "/sessions/nope/settings", { model: "opus" }))[0], 404);
     assert.deepEqual(await r.ask("POST", `/sessions/${made.key}/settings`, { model: "opus", profile: "cc" }), [200, { ok: true, profile: "cc" }]);
     const row = r.store.getSession(made.key)!;
     assert.deepEqual([row.model, row.profile, row.profilePinned], ["opus", "cc", true]);
@@ -670,6 +706,20 @@ test("stopping, evicting, warming and changing a session", async () => {
     await r.ask("POST", `/sessions/${made.key}/settings`, { profile: "cc" });
     assert.deepEqual(await r.ask("POST", `/sessions/${made.key}/settings`, { repick: true }), [200, { ok: true, profile: "cc" }]);
     assert.deepEqual([r.store.getSession(made.key)!.profile, r.store.getSession(made.key)!.profilePinned], ["cc", false]);
+    // A session whose runtime this station no longer knows: refused as final (4xx), never a 5xx a core tries again.
+    r.store.db.prepare("UPDATE sessions SET runtime = 'gone-runtime' WHERE key = ?").run(made.key);
+    assert.deepEqual(await r.ask("POST", `/sessions/${made.key}/settings`, { model: "opus" }), [400, { error: `session ${made.key} runs an unknown runtime gone-runtime`, errorCode: generic(400) }]);
+    // (and so is stopping one with no actor yet, which makes it: `hub.actor`)
+    const [, fresh] = await r.ask("POST", "/sessions", { runtime: "claude" });
+    r.store.db.prepare("UPDATE sessions SET runtime = 'gone-runtime' WHERE key = ?").run(fresh.key);
+    assert.deepEqual(await r.ask("POST", `/sessions/${fresh.key}/stop`), [400, { error: `session ${fresh.key} runs an unknown runtime gone-runtime`, errorCode: generic(400) }]);
+    // A station failure while a session is made (here a key with no room) is a plain error: a route answers it with its
+    // own status, as before the codes (400 under a create's `as(400)`), never a 500 it did not answer.
+    const connect = { id: "chat", mode: "multi-session", requireMention: false, bind: { runtime: "claude" } } as unknown as Connect;
+    await assert.rejects(r.hub.createSession(r.hub.config(), "no-room", connect, "all", null, null, null), (e: unknown) => {
+      assert.equal((e as Error).message, "unsafe session room directory for key no-room");
+      return !(e instanceof Refused) && thrownRefusal(e, 400).status === 400 && thrownRefusal(e, 400).errorCode?.key === "station.refused.badRequest";
+    });
   } finally {
     await r.close();
   }
@@ -684,13 +734,13 @@ test("a chat's ended jobs cleared, a job stopped from the pages", async () => {
     // Never ends by itself: still running when it is stopped, however slow the machine.
     const live = await r.jobs.start(made.key, "watch", "tail -f /dev/null", work, null, false);
     await until("it ends", () => r.store.getJob(done.id)!.state === "exited");
-    assert.deepEqual(await r.ask("DELETE", "/sessions/nope/jobs"), [404, { error: "unknown session nope" }]);
+    assert.deepEqual(await r.ask("DELETE", "/sessions/nope/jobs"), [404, { error: en("station.refused.chat.gone"), errorCode: code("station.refused.chat.gone") }]);
     assert.deepEqual(await r.ask("DELETE", `/sessions/${made.key}/jobs`), [200, { removed: [done.id] }]);
     const [status, stopped] = await r.ask("POST", `/jobs/${live.id}/stop`);
     assert.equal(status, 200);
     assert.deepEqual([stopped.id, stopped.state, stopped.session], [live.id, "stopped", made.key]);
     assert.ok(Array.isArray(stopped.notices) && "outputAt" in stopped);
-    assert.deepEqual(await r.ask("POST", "/jobs/nope/stop"), [500, { error: "no job nope" }]);
+    assert.deepEqual(await r.ask("POST", "/jobs/nope/stop"), [500, { error: "no job nope", errorCode: generic(500) }]);
   } finally {
     await r.close();
   }
@@ -757,8 +807,8 @@ test("going on with one of the machine's own sessions", async () => {
       { type: "assistant", cwd: project, timestamp: "2026-09-01T00:00:06.000Z", message: { model: "claude-opus-5-5", content: [{ type: "text", text: "Fixed." }] } },
     ];
     writeFileSync(join(dir, `${id}.jsonl`), records.map((x) => JSON.stringify(x)).join("\n") + "\n");
-    assert.deepEqual(await r.ask("POST", "/machine-sessions", { runtime: "x", id }), [400, { error: en("station.admin.badRuntime") }]);
-    assert.deepEqual(await r.ask("POST", "/machine-sessions", { runtime: "claude", id: "nope" }), [404, { error: en("station.admin.noLocalSession", { id: "nope" }) }]);
+    assert.deepEqual(await r.ask("POST", "/machine-sessions", { runtime: "x", id }), [400, { error: en("station.admin.badRuntime"), errorCode: code("station.admin.badRuntime") }]);
+    assert.deepEqual(await r.ask("POST", "/machine-sessions", { runtime: "claude", id: "nope" }), [404, { error: en("station.admin.noLocalSession", { id: "nope" }), errorCode: code("station.admin.noLocalSession", { id: "nope" }) }]);
     const [status, made] = await r.ask("POST", "/machine-sessions", { runtime: "claude", id });
     assert.equal(status, 200);
     assert.deepEqual(Object.keys(made), ["key", "thread"]);
@@ -778,8 +828,8 @@ test("going on with one of the machine's own sessions", async () => {
 test("without the agents' side: the hub's routes answer that the station is starting", async () => {
   const r = rig(false);
   try {
-    assert.deepEqual(await r.ask("POST", "/sessions", { runtime: "claude" }), [503, { error: "station starting" }]);
-    assert.deepEqual(await r.ask("POST", "/jobs/x/stop"), [503, { error: "station starting" }]);
+    assert.deepEqual(await r.ask("POST", "/sessions", { runtime: "claude" }), [503, { error: en("station.refused.station.starting"), errorCode: code("station.refused.station.starting") }]);
+    assert.deepEqual(await r.ask("POST", "/jobs/x/stop"), [503, { error: en("station.refused.station.starting"), errorCode: code("station.refused.station.starting") }]);
   } finally {
     await r.close();
   }
@@ -833,11 +883,11 @@ test("a file a message names by its path: its peek and the file whole, only with
     const [cloned, c] = await peek("web/src/Peeks.tsx");
     assert.deepEqual([cloned, c.path, c.lines?.text[0]], [200, realpathSync(join(r.data, "repos", "new", "web", "src", "Peeks.tsx")), "// new"]);
     // Nothing outside, however named; nothing that is not there.
-    assert.deepEqual(await peek("../../../../stillfail.db"), [403, { error: "station.files.outside" }]);
+    assert.deepEqual(await peek("../../../../stillfail.db"), [403, { error: "station.files.outside", errorCode: { key: "station.files.outside" } }]);
     // A file there is, outside: Windows has its own.
     const outside = process.platform === "win32" ? join(process.env.SystemRoot ?? "C:\\Windows", "win.ini") : "/etc/hosts";
-    assert.deepEqual(await peek(outside), [403, { error: "station.files.outside" }]);
-    assert.deepEqual(await peek("src/nope.ts"), [404, { error: "station.files.notFound" }]);
+    assert.deepEqual(await peek(outside), [403, { error: "station.files.outside", errorCode: { key: "station.files.outside" } }]);
+    assert.deepEqual(await peek("src/nope.ts"), [404, { error: "station.files.notFound", errorCode: { key: "station.files.notFound" } }]);
     const [, whole] = await r.ask("GET", `/sessions/${key}/open`, undefined, [["path", "src/a.ts"]]);
     assert.equal(Buffer.from(whole.bytes, "base64").toString("utf8").split("\n").length, 40);
     assert.equal(whole.name, "a.ts");
@@ -893,8 +943,8 @@ test("a list read as what changed of it: its order, and the rows the client does
     }
     const [, chats] = await r.ask("POST", "/changed/chats", { held: heldOf(before[0]!, "id") });
     assert.deepEqual([[...chats.order].sort(), chats.rows.map((x: any) => x.id)], [[made[0].key, made[2].key].sort(), [made[0].key]], "c held as it is: not sent");
-    assert.deepEqual(await r.ask("POST", "/changed/chats", { held: [] }), [400, { error: "held: each held row's digest by its id" }]);
-    assert.deepEqual(await r.ask("POST", "/changed/chats", "{"), [400, { error: "held: each held row's digest by its id" }]);
+    assert.deepEqual(await r.ask("POST", "/changed/chats", { held: [] }), [400, { error: "held: each held row's digest by its id", errorCode: { key: "station.refused.badRequest", args: { status: 400 } } }]);
+    assert.deepEqual(await r.ask("POST", "/changed/chats", "{"), [400, { error: "held: each held row's digest by its id", errorCode: { key: "station.refused.badRequest", args: { status: 400 } } }]);
   } finally {
     await r.close();
   }
@@ -917,9 +967,9 @@ test("several reads in one: each answered as its GET is, in their order, only th
       assert.deepEqual(batch.answers[i], { status: s, body }, get);
     }
     assert.equal(batch.answers[4].status, 404);
-    for (const [i, get] of gets.slice(5).entries()) assert.deepEqual(batch.answers[5 + i], { status: 400, body: { error: `not read in a batch: ${get.split("?")[0]}` } });
-    assert.deepEqual(await r.ask("POST", "/batch", { gets: Array.from({ length: 65 }, () => `/threads/${id}`) }), [400, { error: "gets: at most 64 paths to read" }]);
-    assert.deepEqual(await r.ask("POST", "/batch", "{"), [400, { error: "gets: at most 64 paths to read" }]);
+    for (const [i, get] of gets.slice(5).entries()) assert.deepEqual(batch.answers[5 + i], { status: 400, body: { error: `not read in a batch: ${get.split("?")[0]}`, errorCode: { key: "station.refused.badRequest", args: { status: 400 } } } });
+    assert.deepEqual(await r.ask("POST", "/batch", { gets: Array.from({ length: 65 }, () => `/threads/${id}`) }), [400, { error: "gets: at most 64 paths to read", errorCode: { key: "station.refused.badRequest", args: { status: 400 } } }]);
+    assert.deepEqual(await r.ask("POST", "/batch", "{"), [400, { error: "gets: at most 64 paths to read", errorCode: { key: "station.refused.badRequest", args: { status: 400 } } }]);
   } finally {
     await r.close();
   }

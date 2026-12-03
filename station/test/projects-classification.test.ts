@@ -321,21 +321,21 @@ test("project_locked refuses agent overwrite of project AND tags, unknown projec
     // Unknown project name is rejected by chat_configure, set_info, and reclassify!
     await assert.rejects(
       () => r.call(s1, "chat_configure", { chat: "C123/2000.000100", project: "brand-new-unknown" }),
-      /unknown project/,
+      (e: any) => e.errorCode?.key === "station.refused.project.unknown",
     );
     await assert.rejects(
       () => r.call(s1, "project_manage", { action: "set_info", args: { name: "brand-new-unknown", note: "nope" } }),
-      /unknown project/,
+      (e: any) => e.errorCode?.key === "station.refused.project.unknown",
     );
     // More than 3 unique tags throws instead of silently truncating!
     await assert.rejects(
       () => r.call(s1, "chat_configure", { chat: "C123/2000.000100", tags: ["a", "b", "c", "d"] }),
-      /at most 3 tags/,
+      (e: any) => e.errorCode?.key === "station.refused.project.tooManyTags",
     );
     // Control chars / commas are rejected.
     await assert.rejects(
       () => r.call(s1, "chat_configure", { chat: "C123/2000.000100", tags: ["bad,tag"] }),
-      /control characters or commas/,
+      (e: any) => e.errorCode?.key === "station.refused.project.tagChars",
     );
 
     // Multi-agent thread classification succeeds silently without posting any notice!
@@ -449,7 +449,7 @@ test("cross-station projects.names and rename/merge report offline, unsupported,
     // 2a. With an offline peer, `rename` to an unverified target name is refused with 503 (preventing silent collision).
     await assert.rejects(
       () => localStation.call(l1, "project_manage", { action: "rename", args: { from: "legacy", to: "modern" } }),
-      /offline|cannot verify/i,
+      (e: any) => e.errorCode?.key === "station.refused.project.peersUnknown",
     );
 
     // 2b. `merge` into an already-known project (`remote-only`) updates unlocked AND locked locally & on online peer (keeping projectLocked=true), reports offline/unsupported/rig.
@@ -591,8 +591,8 @@ test("instructions & migrations gate projects on FEATURES.projects; long-session
   try {
     const [sOff, tOff] = await newSession(rOff.hub, { runtime: "claude", model: "claude-opus-4-6", createdBy: "ada@example.com", ws: "ws-1" });
     await settle();
-    await assert.rejects(() => rOff.call(sOff, "project_manage", { action: "list" }), /not enabled/);
-    await assert.rejects(() => rOff.call(sOff, "chat_configure", { chat: `CHAT/${tOff.threadTs}`, project: "" }), /not enabled/);
+    await assert.rejects(() => rOff.call(sOff, "project_manage", { action: "list" }), (e: any) => e.errorCode?.key === "station.refused.project.classifyOff");
+    await assert.rejects(() => rOff.call(sOff, "chat_configure", { chat: `CHAT/${tOff.threadTs}`, project: "" }), (e: any) => e.errorCode?.key === "station.refused.project.classifyOff");
   } finally {
     await rOff.close();
   }

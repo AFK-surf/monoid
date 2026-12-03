@@ -665,10 +665,10 @@ pub fn session_place(
     Some(base_codec::Json::Str(p)) => jscase::trim(p)
     None => ""
     Some(base_codec::Json::Null) => ""
-    Some(_) => return Err(refused(500, "given.trim is not a function"))
+    Some(_) => return Err(refused_generic(500, "given.trim is not a function"))
   }
   if asked == "" || asked.contains("\u{0}") {
-    return Err(refused(404, word("notFound")))
+    return Err(refused_coded(404, word("notFound"), "station.files.notFound"))
   }
   let cwd : Option[String] = match field(row, "cwd") {
     base_codec::Json::Str(c) => Some(c)
@@ -696,7 +696,7 @@ pub fn session_place(
     Some(o) => {
       if env.mac {
         match protected_place(env, o) {
-          Some(_) => return Err(refused(403, word("protected")))
+          Some(_) => return Err(refused_coded(403, word("protected"), "station.files.protected"))
           None => ()
         }
       }
@@ -718,7 +718,7 @@ pub fn session_place(
   }
   let path = match path_opt {
     Some(p) => p
-    None => return Err(refused(404, word("notFound")))
+    None => return Err(refused_coded(404, word("notFound"), "station.files.notFound"))
   }
   let raw = match read_json(state.client, join_path(state.sep, data, "config.json")) {
     Ok(v) => v
@@ -755,11 +755,11 @@ pub fn session_place(
     }
   }
   if !allowed {
-    return Err(refused(403, word("outside")))
+    return Err(refused_coded(403, word("outside"), "station.files.outside"))
   }
   let m = match meta_of(env, path) {
     Some(meta) => meta
-    None => return Err(refused(404, word("notFound")))
+    None => return Err(refused_coded(404, word("notFound"), "station.files.notFound"))
   }
   let dir_v = match json_val(m, "dir") {
     Some(v) => v

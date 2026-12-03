@@ -643,12 +643,21 @@ test "wave17c3b R3: accounts.profiles share.borrowed 409 & env merge/delete" {
   let _ = mem_fs.put_text("/tmp/w17c2-api-test/config.json", seed, 384)
   // Borrowed profile cannot be deleted -> 409
   match (api.admin.host.call)("accounts.profiles.delete", make_test_api_req_as("DELETE", "/profiles/p-bor", owner), ["p-bor"], base_codec::json_obj([])) {
-    Err(e) => if e.status != 409 { panic("borrowed delete must return 409") }
+    Err(e) => {
+      // deleted on its host: its own key (Node `accounts/index.ts` deleteProfile), not an edit's
+      if e.status != 409 { panic("borrowed delete must return 409") }
+      let key = match e.code { Some(c) => station_common::json_str_field(c, "key").unwrap_or(""), None => "" }
+      if key != "station.refused.profile.borrowedDelete" { panic("borrowed delete must say borrowedDelete, got " + key) }
+    }
     Ok(_) => panic("borrowed delete must fail")
   }
-  // Borrowed profile cannot change name -> 409
+  // Borrowed profile cannot change name -> 409, as an edit
   match (api.admin.host.call)("accounts.profiles.put", make_test_api_req_as("PUT", "/profiles/p-bor", owner), ["p-bor"], base_codec::json_obj([("name", base_codec::json_str("Hacked"))])) {
-    Err(e) => if e.status != 409 { panic("borrowed name edit must return 409") }
+    Err(e) => {
+      if e.status != 409 { panic("borrowed name edit must return 409") }
+      let key = match e.code { Some(c) => station_common::json_str_field(c, "key").unwrap_or(""), None => "" }
+      if key != "station.share.borrowedEdit" { panic("borrowed edit must say borrowedEdit, got " + key) }
+    }
     Ok(_) => panic("borrowed name edit must fail")
   }
   // Borrowed profile CAN toggle enabled -> 200

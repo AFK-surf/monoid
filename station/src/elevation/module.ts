@@ -2,9 +2,8 @@
 // `elevation` to any member, PUT /elevation `{on}` for the workspace's owners and admins. Not on other systems.
 import { Effect, Layer } from "effect";
 import type { Route } from "../api/admin.ts";
-import { type Answer, type Request, error, json } from "../api/request.ts";
+import { type Answer, type Request, codedError, genericError, json } from "../api/request.ts";
 import { managesStation } from "../mesh/credential.ts";
-import { tr } from "../ops/i18n.ts";
 import { wall } from "../ops/fibers.ts";
 import { log } from "../ops/log.ts";
 import { platform } from "../platform/index.ts";
@@ -17,18 +16,18 @@ export function elevationRoutes(elevation: Elevation): Route[] {
       method: "PUT",
       pattern: /^\/elevation$/,
       handle: async (r: Request): Promise<Answer> => {
-        if (!managesStation(r.viewer)) return error(403, tr(r.lang, "station.elevation.managersOnly"));
+        if (!managesStation(r.viewer)) return codedError(r.lang, 403, "station.elevation.managersOnly");
         let on: unknown;
         try {
           on = JSON.parse(r.body.toString("utf8") || "{}")?.on;
         } catch {
-          return error(400, "invalid JSON");
+          return genericError(400, "invalid JSON");
         }
-        if (typeof on !== "boolean") return error(400, "on is true or false");
+        if (typeof on !== "boolean") return genericError(400, "on is true or false");
         try {
           await elevation.change(on);
         } catch (e) {
-          if (e instanceof ChangeRefused) return error(409, tr(r.lang, `station.elevation.${e.key}`));
+          if (e instanceof ChangeRefused) return codedError(r.lang, 409, `station.elevation.${e.key}`);
           throw e;
         }
         log.info("elevation", "running as administrator asked", { on, by: r.viewer.email });

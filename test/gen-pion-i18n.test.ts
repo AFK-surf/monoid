@@ -8,7 +8,10 @@ import { dirname, join } from "node:path";
 import { after, test } from "node:test";
 import {
   CLIENT_CORE_OUT,
+  CLIENT_CORE_STATION_CODES_OUT,
+  clientCoreSources,
   generateClientCore,
+  generateStation,
   loadCatalog,
   parseBrand,
   ROOT,
@@ -138,6 +141,24 @@ test("a key whose words name still.fail is said only with tr_branded in producti
   assert.match(generateClientCore(branded), /pub let CATALOG_COUNT : Int = 2\n/);
 });
 
+test("the station says its refusals; the client core a station's notice codes and generic refusals, an area's not", () => {
+  const root = repo({ [VIEW]: SAYS }, (_lang, p) => {
+    p["station.refused"] = { "station.refused.busy": "忙（{status}）", "station.refused.vault.gone": "没有了" };
+    part(p, "station")["station.notice.x"] = "出错了";
+  });
+  writeFileSync(join(root, "client/i18n/notice-codes.json"), JSON.stringify({ "station.notice.x": {} }));
+  const station = generateStation(root);
+  for (const k of ["station.ok", "station.notice.x", "station.refused.busy", "station.refused.vault.gone"]) assert.match(station, new RegExp(`"${k.replaceAll(".", "\\.")}" => Some`), k);
+  const core = generateClientCore(root);
+  const keys = [...core.matchAll(/^ {4}"([^"]+)" => Some/gm)].map((m) => m[1]);
+  assert.deepEqual(keys, ["core-views.in_table", "core-views.offline", "core-views.plain.link", "station.notice.x", "station.refused.busy"]);
+  const coded = /pub fn station_code_key\(key : String\) -> Bool \{\n  match key \{\n([\s\S]*?)    _ => false/.exec(core);
+  assert.ok(coded, core);
+  assert.equal(coded[1], `    "station.notice.x" => true\n    "station.refused.busy" => true\n`);
+  writeFileSync(join(root, "client/i18n/notice-codes.json"), JSON.stringify({ "station.notice.gone": {} }));
+  assert.throws(() => generateClientCore(root), /notice-codes\.json names station\.notice\.gone, not in client\/i18n\/catalog/);
+});
+
 test("the parity harness names no keys", () => {
   const root = repo({
     [VIEW]: SAYS,
@@ -198,6 +219,7 @@ test("--check finds a missing or changed target and passes once written", () => 
   assert.deepEqual(run({ targets, check: true, root }), [
     `${STATION_OUT} is missing; run \`node scripts/gen-pion-i18n.mjs --station\``,
     `${CLIENT_CORE_OUT} is missing; run \`node scripts/gen-pion-i18n.mjs --client-core\``,
+    `${CLIENT_CORE_STATION_CODES_OUT} is missing; run \`node scripts/gen-pion-i18n.mjs --client-core\``,
   ]);
   assert.deepEqual(run({ targets, check: false, root }), []);
   assert.deepEqual(run({ targets, check: true, root }), []);
@@ -206,6 +228,28 @@ test("--check finds a missing or changed target and passes once written", () => 
   assert.deepEqual(run({ targets: ["client-core"], check: true, root }), [
     `${CLIENT_CORE_OUT} is out of date; run \`node scripts/gen-pion-i18n.mjs --client-core\``,
   ]);
+});
+
+test("the client core's sources are its own files, not the catalog's or the station codes' the generator writes", () => {
+  const root = repo({ [VIEW]: SAYS, "client/i18n/notice-codes.json": JSON.stringify({ "station.ok": {} }) });
+  assert.deepEqual(run({ targets: ["client-core"], check: false, root }), []);
+  assert.deepEqual(
+    clientCoreSources(root).map((s) => s.path),
+    [VIEW],
+  );
+});
+
+test("a notice code taken out is gone after one run: the generator reads none of its own files as a source", () => {
+  const codes = "client/i18n/notice-codes.json";
+  const root = repo({ [VIEW]: SAYS, [codes]: JSON.stringify({ "station.ok": {} }) });
+  const targets: Target[] = ["client-core"];
+  assert.deepEqual(run({ targets, check: false, root }), []);
+  assert.match(readFileSync(join(root, CLIENT_CORE_STATION_CODES_OUT), "utf8"), /"station\.ok" => true/);
+  assert.match(readFileSync(join(root, CLIENT_CORE_OUT), "utf8"), /"station\.ok" => Some/);
+  writeFileSync(join(root, codes), "{}");
+  assert.deepEqual(run({ targets, check: false, root }), []);
+  assert.deepEqual(run({ targets, check: true, root }), [], "clean after one run");
+  assert.doesNotMatch(readFileSync(join(root, CLIENT_CORE_OUT), "utf8"), /"station\.ok"/);
 });
 
 test("the repository's catalogs are up to date, and the station's old entry point agrees", () => {

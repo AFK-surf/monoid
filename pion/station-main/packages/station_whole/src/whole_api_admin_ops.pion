@@ -188,18 +188,18 @@ fn dispatch_mcp_servers_op(
   }
   if op == "mcpServers.put" {
     if !req.viewer.manages_station() {
-      return Some(Err(api_forbid("Only workspace owners and admins can manage MCP servers.")))
+      return Some(Err(station_api::ApiError::refused(403, req.lang, "station.refused.mcp.managersOnly")))
     }
     let patch = match base_codec::json_get(body, "servers") {
       Some(base_codec::Json::Obj(_)) => match base_codec::json_get(body, "servers") { Some(p) => p, None => base_codec::json_obj([]) }
-      _ => return Some(Err(api_bad("servers: a map of server names to configurations, or null to remove")))
+      _ => return Some(Err(station_api::ApiError::generic(400, "servers: a map of server names to configurations, or null to remove")))
     }
     let mut final_entries : Array[(String, station_tools::ManagedServerConfig)] = []
     match update_config_with(cfg_opt, cfg_open_err, fn(raw : base_codec::Json) -> Result[base_codec::Json, station_api::ApiError] {
       let before = parse_managed_mcp_entries(raw)
       let next = match station_tools::merge_managed_mcp_patch(before, patch, protected_names=match hooks.managed_mcp_names { Some(f) => f(), None => [] }) {
         Ok(n) => n
-        Err(msg) => return Err(if msg.starts_with("managed_by_platform") { api_forbid(msg) } else { api_bad(msg) })
+        Err(msg) => return Err(if msg.starts_with("managed_by_platform") { station_api::ApiError::generic(403, msg) } else { station_api::ApiError::generic(400, msg) })
       }
       final_entries = next
       if next.length() == 0 {
@@ -228,10 +228,10 @@ fn dispatch_mcp_servers_op(
   }
   if op == "mcpServers.reloadAll" {
     if !req.viewer.manages_station() {
-      return Some(Err(api_forbid("Only workspace owners and admins can reload MCP servers.")))
+      return Some(Err(station_api::ApiError::refused(403, req.lang, "station.refused.mcp.managersOnly")))
     }
     if hooks.read_only_handover_cell[0] {
-      return Some(Err(api_forbid("station is in read-only handover mode")))
+      return Some(Err(station_api::ApiError::refused(403, req.lang, "station.refused.station.handingOver")))
     }
     match hooks.on_mcp_reload {
       Some(f) => {
@@ -245,10 +245,10 @@ fn dispatch_mcp_servers_op(
   }
   if op == "mcpServers.reloadOne" {
     if !req.viewer.manages_station() {
-      return Some(Err(api_forbid("Only workspace owners and admins can reload MCP servers.")))
+      return Some(Err(station_api::ApiError::refused(403, req.lang, "station.refused.mcp.managersOnly")))
     }
     if hooks.read_only_handover_cell[0] {
-      return Some(Err(api_forbid("station is in read-only handover mode")))
+      return Some(Err(station_api::ApiError::refused(403, req.lang, "station.refused.station.handingOver")))
     }
     let name = if params.length() > 0 { params[0] } else { "" }
     match hooks.on_mcp_reload {
@@ -262,7 +262,7 @@ fn dispatch_mcp_servers_op(
           }
         }
         if !found {
-          return Some(Err(api_not_found("unknown MCP server " + name)))
+          return Some(Err(station_api::ApiError::generic(404, "unknown MCP server " + name)))
         }
         f(Some(name))
         hooks_notify_overview(hooks, "mcpServers")
@@ -417,7 +417,7 @@ fn dispatch_accounts_op(
 
   if op == "accounts.profiles.put" && params.length() >= 1 {
     if !req.viewer.manages_station() {
-      return Some(Err(api_forbid("only workspace owners and admins can manage profiles")))
+      return Some(Err(station_api::ApiError::refused_in(403, ops_lang, "station.refused.profile.managersOnly")))
     }
     let id = params[0]
     let mut updated_view = base_codec::json_obj([])
@@ -425,22 +425,22 @@ fn dispatch_accounts_op(
       let cur = jarr_field(raw, "profiles")
       let idx = find_profile_index(cur, id)
       if idx < 0 {
-        return Err(api_not_found("unknown profile " + id))
+        return Err(station_api::ApiError::refused_in(404, ops_lang, "station.profile.notFound"))
       }
       let mut entry = cur[idx]
       let borrowed = is_borrowed_profile(entry)
       let was_enabled = station_common::json_bool_field(entry, "enabled") != Some(false)
-      if profile_put_refusal(entry, body, borrowed) is Some(err) { return Err(err) }
+      if profile_put_refusal(entry, body, borrowed, ops_lang) is Some(err) { return Err(err) }
       match base_codec::json_get(body, "name") {
         None => ()
         Some(base_codec::Json::Str(n)) => {
           let trimmed = n.trim()
           if trimmed.length() == 0 {
-            return Err(api_bad("name must not be empty"))
+            return Err(station_api::ApiError::generic(400, "name must not be empty"))
           }
           entry = json_obj_set(entry, "name", Some(base_codec::json_str(trimmed)))
         }
-        Some(_) => return Err(api_bad("name must be a string"))
+        Some(_) => return Err(station_api::ApiError::generic(400, "name must be a string"))
       }
       match base_codec::json_get(body, "enabled") {
         None => ()
@@ -453,37 +453,37 @@ fn dispatch_accounts_op(
           entry = json_obj_set(entry, "enabled", if !en || host_off { Some(base_codec::json_bool(false)) } else { None })
         }
         Some(base_codec::Json::Bool(en)) => entry = json_obj_set(entry, "enabled", if en { None } else { Some(base_codec::json_bool(false)) })
-        Some(_) => return Err(api_bad("enabled must be a boolean"))
+        Some(_) => return Err(station_api::ApiError::generic(400, "enabled must be a boolean"))
       }
       match base_codec::json_get(body, "runtime") {
         None => ()
         Some(base_codec::Json::Str(rt)) => {
           match station_drivers::runtime_kind_from_str(rt) {
             Some(rk) => entry = json_obj_set(entry, "runtime", Some(base_codec::json_str(station_drivers::runtime_kind_to_str(rk))))
-            None => return Err(api_bad("unknown runtime " + rt))
+            None => return Err(station_api::ApiError::generic(400, "unknown runtime " + rt))
           }
         }
-        Some(_) => return Err(api_bad("runtime must be a string"))
+        Some(_) => return Err(station_api::ApiError::generic(400, "runtime must be a string"))
       }
       match base_codec::json_get(body, "maxConcurrentSessions") {
         None => ()
         Some(base_codec::Json::Null) => entry = json_obj_set(entry, "maxConcurrentSessions", None)
         Some(base_codec::Json::Num(d, _)) => {
           let n = d.to_int()
-          if n.to_double() != d || n < 0 || n > 1000 { return Err(api_bad("maxConcurrentSessions must be an integer between 0 and 1000")) }
+          if n.to_double() != d || n < 0 || n > 1000 { return Err(station_api::ApiError::generic(400, "maxConcurrentSessions must be an integer between 0 and 1000")) }
           entry = json_obj_set(entry, "maxConcurrentSessions", Some(base_codec::json_int(n)))
         }
-        Some(_) => return Err(api_bad("maxConcurrentSessions must be an integer or null"))
+        Some(_) => return Err(station_api::ApiError::generic(400, "maxConcurrentSessions must be an integer or null"))
       }
       match base_codec::json_get(body, "priority") {
         None => ()
         Some(base_codec::Json::Null) => entry = json_obj_set(entry, "priority", None)
         Some(base_codec::Json::Num(d, _)) => {
           let n = d.to_int()
-          if n.to_double() != d || n < 0 { return Err(api_bad("priority must be a non-negative integer or null")) }
+          if n.to_double() != d || n < 0 { return Err(station_api::ApiError::generic(400, "priority must be a non-negative integer or null")) }
           entry = json_obj_set(entry, "priority", Some(base_codec::json_int(n)))
         }
-        Some(_) => return Err(api_bad("priority must be a non-negative integer or null"))
+        Some(_) => return Err(station_api::ApiError::generic(400, "priority must be a non-negative integer or null"))
       }
       if base_codec::json_get(body, "withheld") is Some(value) {
         match normalized_profile_withheld(value) {
@@ -509,9 +509,9 @@ fn dispatch_accounts_op(
           Some(base_codec::Json::Null) => entry = json_obj_set(entry, mf, None)
           Some(base_codec::Json::Arr(ms)) => match station_sessions::clean_model_json_list(ms) {
             Some(c) => entry = json_obj_set(entry, mf, if c.length() > 0 { Some(base_codec::json_arr(c)) } else { None })
-            None => return Err(api_bad(mf + " must be an array of strings"))
+            None => return Err(station_api::ApiError::generic(400, mf + " must be an array of strings"))
           }
-          Some(_) => return Err(api_bad(mf + " must be an array or null"))
+          Some(_) => return Err(station_api::ApiError::generic(400, mf + " must be an array or null"))
         }
       }
       match base_codec::json_get(body, "env") {
@@ -526,7 +526,7 @@ fn dispatch_accounts_op(
           for ei in 0..<new_efs.length() {
             let (ek, ev) = new_efs[ei]
             if !is_valid_env_name(ek) {
-              return Err(api_bad("invalid environment variable name " + ek))
+              return Err(station_api::ApiError::generic(400, "invalid environment variable name " + ek))
             }
             match ev {
               base_codec::Json::Null => {
@@ -544,12 +544,12 @@ fn dispatch_accounts_op(
                   merged_env = json_obj_set(merged_env, ek, Some(base_codec::json_str(sv)))
                 }
               }
-              _ => return Err(api_bad("env." + ek + " must be a string or null"))
+              _ => return Err(station_api::ApiError::generic(400, "env." + ek + " must be a string or null"))
             }
           }
           entry = json_obj_set(entry, "env", Some(merged_env))
         }
-        Some(_) => return Err(api_bad("env must be an object or null"))
+        Some(_) => return Err(station_api::ApiError::generic(400, "env must be an object or null"))
       }
       match base_codec::json_get(body, "access") {
         None => ()
@@ -563,7 +563,7 @@ fn dispatch_accounts_op(
             if ak == "kind" {
               match av {
                 base_codec::Json::Str(ks) if is_valid_access_kind(ks) => merged_acc = json_obj_set(merged_acc, ak, Some(av))
-                _ => return Err(api_bad("unknown access kind"))
+                _ => return Err(station_api::ApiError::generic(400, "unknown access kind"))
               }
             } else if ak == "key" {
               match av {
@@ -579,25 +579,26 @@ fn dispatch_accounts_op(
                     }
                   }
                 }
-                _ => return Err(api_bad("access.key must be a string"))
+                _ => return Err(station_api::ApiError::generic(400, "access.key must be a string"))
               }
             } else if ak == "provider" || ak == "endpoint" || ak == "protocol" {
               match av {
                 base_codec::Json::Str(s) => merged_acc = json_obj_set(merged_acc, ak, Some(base_codec::json_str(s.trim())))
                 base_codec::Json::Null => merged_acc = json_obj_set(merged_acc, ak, None)
-                _ => return Err(api_bad("access." + ak + " must be a string or null"))
+                _ => return Err(station_api::ApiError::generic(400, "access." + ak + " must be a string or null"))
               }
             } else {
-              return Err(api_bad("unknown access field " + ak))
+              return Err(station_api::ApiError::generic(400, "unknown access field " + ak))
             }
           }
           match served_access_refusal(merged_acc) {
-            Some(why) => return Err(api_bad(why))
+            // (no current app sends one: a protocol's refusal, its English beside the generic code)
+            Some(why) => return Err(station_api::ApiError::generic(400, why))
             None => ()
           }
           entry = json_obj_set(entry, "access", Some(merged_acc))
         }
-        Some(_) => return Err(api_bad("access must be an object"))
+        Some(_) => return Err(station_api::ApiError::generic(400, "access must be an object"))
       }
       let next : Array[base_codec::Json] = []
       for i in 0..<cur.length() {
@@ -620,11 +621,11 @@ fn dispatch_accounts_op(
 
   if op == "accounts.profiles.priorities" {
     if !req.viewer.manages_station() {
-      return Some(Err(api_forbid("only workspace owners and admins can manage profiles")))
+      return Some(Err(station_api::ApiError::refused_in(403, ops_lang, "station.refused.profile.managersOnly")))
     }
     let prios = match base_codec::json_get(body, "priorities") {
       Some(base_codec::Json::Obj(fs)) => fs
-      _ => return Some(Err(api_bad("priorities must be an object")))
+      _ => return Some(Err(station_api::ApiError::generic(400, "priorities must be an object")))
     }
     let parsed : Array[(String, Option[Int])] = []
     for i in 0..<prios.length() {
@@ -634,11 +635,11 @@ fn dispatch_accounts_op(
         base_codec::Json::Num(d, _) => {
           let n = d.to_int()
           if n.to_double() != d || n < 0 {
-            return Some(Err(api_bad("priority for " + pid + " must be a non-negative integer or null")))
+            return Some(Err(station_api::ApiError::generic(400, "priority for " + pid + " must be a non-negative integer or null")))
           }
           parsed.push((pid, Some(n)))
         }
-        _ => return Some(Err(api_bad("priority for " + pid + " must be a non-negative integer or null")))
+        _ => return Some(Err(station_api::ApiError::generic(400, "priority for " + pid + " must be a non-negative integer or null")))
       }
     }
     if parsed.length() == 0 {
@@ -650,10 +651,10 @@ fn dispatch_accounts_op(
         let (pid, _) = parsed[pi]
         let idx = find_profile_index(cur, pid)
         if idx < 0 {
-          return Err(api_not_found("unknown profile " + pid))
+          return Err(station_api::ApiError::refused_in(404, ops_lang, "station.profile.notFound"))
         }
         if is_borrowed_profile(cur[idx]) {
-          return Err(station_api::ApiError::new(409, "cannot edit a shared profile owned by another station"))
+          return Err(station_api::ApiError::refused_in(409, ops_lang, "station.share.borrowedEdit"))
         }
       }
       let next : Array[base_codec::Json] = []
@@ -683,7 +684,7 @@ fn dispatch_accounts_op(
 
   if op == "accounts.profiles.delete" && params.length() >= 1 {
     if !req.viewer.manages_station() {
-      return Some(Err(api_forbid("only workspace owners and admins can manage profiles")))
+      return Some(Err(station_api::ApiError::refused_in(403, ops_lang, "station.refused.profile.managersOnly")))
     }
     let id = params[0]
     let mut gone_kiro_shim : Option[String] = None
@@ -691,10 +692,10 @@ fn dispatch_accounts_op(
       let cur = jarr_field(raw, "profiles")
       let idx = find_profile_index(cur, id)
       if idx < 0 {
-        return Err(api_not_found("unknown profile " + id))
+        return Err(station_api::ApiError::refused_in(404, ops_lang, "station.profile.notFound"))
       }
       if is_borrowed_profile(cur[idx]) {
-        return Err(station_api::ApiError::new(409, "cannot delete a shared profile owned by another station"))
+        return Err(station_api::ApiError::refused_in(409, ops_lang, "station.refused.profile.borrowedDelete"))
       }
       if station_common::json_str_field(cur[idx], "runtime") == Some("kiro") {
         let sep = agents.jobs.fs.sep
@@ -722,7 +723,7 @@ fn dispatch_accounts_op(
 
   if op == "accounts.archiving.put" {
     if !req.viewer.manages_station() {
-      return Some(Err(api_forbid(station_ops::tr(ops_lang, "station.archiving.managersOnly"))))
+      return Some(Err(station_api::ApiError::refused_in(403, ops_lang, "station.archiving.managersOnly")))
     }
     let days_ok = fn(k : String) -> Option[Double] {
       match jnum_field(body, k) {
@@ -732,15 +733,15 @@ fn dispatch_accounts_op(
     }
     let idle = match days_ok("days") {
       Some(d) => d
-      None => return Some(Err(api_bad(station_ops::tr(ops_lang, "station.archiving.badSettings"))))
+      None => return Some(Err(station_api::ApiError::refused_in(400, ops_lang, "station.archiving.badSettings")))
     }
     let slack_days = match days_ok("slackDays") {
       Some(d) => d
-      None => return Some(Err(api_bad(station_ops::tr(ops_lang, "station.archiving.badSettings"))))
+      None => return Some(Err(station_api::ApiError::refused_in(400, ops_lang, "station.archiving.badSettings")))
     }
     let reviewed = match station_common::json_bool_field(body, "reviewed") {
       Some(v) => v
-      None => return Some(Err(api_bad(station_ops::tr(ops_lang, "station.archiving.badSettings"))))
+      None => return Some(Err(station_api::ApiError::refused_in(400, ops_lang, "station.archiving.badSettings")))
     }
     match update_config_with(cfg_opt, cfg_open_err, fn(raw : base_codec::Json) -> Result[base_codec::Json, station_api::ApiError] {
       let r1 = json_obj_set(raw, "autoArchiveDays", Some(base_codec::json_num(idle)))
@@ -761,11 +762,11 @@ fn dispatch_accounts_op(
 
   if op == "accounts.auto-chats.put" {
     if !req.viewer.manages_station() {
-      return Some(Err(api_forbid(station_ops::tr(ops_lang, "station.autoChats.managersOnly"))))
+      return Some(Err(station_api::ApiError::refused_in(403, ops_lang, "station.autoChats.managersOnly")))
     }
     let enabled = match station_common::json_bool_field(body, "enabled") {
       Some(v) => v
-      None => return Some(Err(api_bad(station_ops::tr(ops_lang, "station.autoChats.badSettings"))))
+      None => return Some(Err(station_api::ApiError::refused_in(400, ops_lang, "station.autoChats.badSettings")))
     }
     match update_config_key(cfg_opt, cfg_open_err, "acceptAutoChats", Some(base_codec::json_bool(enabled))) {
       Ok(_) => {
@@ -778,15 +779,15 @@ fn dispatch_accounts_op(
 
   if op == "accounts.runtimes.put" {
     if !req.viewer.manages_station() {
-      return Some(Err(api_forbid(station_ops::tr(ops_lang, "station.runtimes.managersOnly"))))
+      return Some(Err(station_api::ApiError::refused_in(403, ops_lang, "station.runtimes.managersOnly")))
     }
     let rt_s = match station_common::json_str_field(body, "runtime") {
       Some(v) => v
-      None => return Some(Err(api_bad(station_ops::tr(ops_lang, "station.runtimes.badSettings"))))
+      None => return Some(Err(station_api::ApiError::refused_in(400, ops_lang, "station.runtimes.badSettings")))
     }
     let enabled = match station_common::json_bool_field(body, "enabled") {
       Some(v) => v
-      None => return Some(Err(api_bad(station_ops::tr(ops_lang, "station.runtimes.badSettings"))))
+      None => return Some(Err(station_api::ApiError::refused_in(400, ops_lang, "station.runtimes.badSettings")))
     }
     let mut final_disabled : Array[String] = []
     match update_config_with(cfg_opt, cfg_open_err, fn(raw : base_codec::Json) -> Result[base_codec::Json, station_api::ApiError] {
@@ -804,7 +805,7 @@ fn dispatch_accounts_op(
       }
       let next_dis = match station_drivers::apply_disabled_runtime_toggle(cur_dis, rt_s, enabled) {
         Ok(xs) => xs
-        Err(key) => return Err(api_bad(station_ops::tr(ops_lang, key)))
+        Err(key) => return Err(station_api::ApiError::refused_in(400, ops_lang, key))
       }
       final_disabled = next_dis
       Ok(json_obj_set(raw, "disabledRuntimes", if next_dis.length() == 0 { None } else { Some(jstr_arr(next_dis)) }))
@@ -819,25 +820,25 @@ fn dispatch_accounts_op(
 
   if op == "accounts.automaticDecisions.put" {
     if !req.viewer.manages_station() {
-      return Some(Err(api_forbid(station_ops::tr(ops_lang, "station.decisions.managersOnly"))))
+      return Some(Err(station_api::ApiError::refused_in(403, ops_lang, "station.decisions.managersOnly")))
     }
     let comp = match base_codec::json_get(body, "completion") {
       Some(base_codec::Json::Obj(_)) => match base_codec::json_get(body, "completion") { Some(c) => c, None => base_codec::json_obj([]) }
-      _ => return Some(Err(api_bad(station_ops::tr(ops_lang, "station.decisions.badSettings"))))
+      _ => return Some(Err(station_api::ApiError::refused_in(400, ops_lang, "station.decisions.badSettings")))
     }
     let enabled = match station_common::json_bool_field(comp, "enabled") {
       Some(v) => v
-      None => return Some(Err(api_bad(station_ops::tr(ops_lang, "station.decisions.badSettings"))))
+      None => return Some(Err(station_api::ApiError::refused_in(400, ops_lang, "station.decisions.badSettings")))
     }
     let model_j = match base_codec::json_get(comp, "model") {
       None | Some(base_codec::Json::Null) => base_codec::json_null()
       Some(base_codec::Json::Str(m)) => base_codec::json_str(m)
-      _ => return Some(Err(api_bad(station_ops::tr(ops_lang, "station.decisions.badSettings"))))
+      _ => return Some(Err(station_api::ApiError::refused_in(400, ops_lang, "station.decisions.badSettings")))
     }
     if enabled {
       match model_j {
         base_codec::Json::Str(m) if m.trim().length() > 0 => ()
-        _ => return Some(Err(api_bad(station_ops::tr(ops_lang, "station.decisions.pickVerified"))))
+        _ => return Some(Err(station_api::ApiError::refused_in(400, ops_lang, "station.decisions.pickVerified")))
       }
     }
     let next_val = base_codec::json_obj([
@@ -857,14 +858,14 @@ fn dispatch_accounts_op(
 
   if op == "accounts.automaticDecisions.policy.put" {
     if req.viewer.role != "owner" && req.viewer.role != "admin" {
-      return Some(Err(api_forbid(station_ops::tr(ops_lang, "station.decisions.managersOnlyPolicy"))))
+      return Some(Err(station_api::ApiError::refused_in(403, ops_lang, "station.decisions.managersOnlyPolicy")))
     }
     let policy = match station_common::json_str_field(body, "policy") {
       Some(v) => v
-      None => return Some(Err(api_bad("policy must be a string")))
+      None => return Some(Err(station_api::ApiError::generic(400, "policy must be a string")))
     }
     if policy.length() > 16384 {
-      return Some(Err(api_bad("policy exceeds 16384 characters")))
+      return Some(Err(station_api::ApiError::refused_in(400, ops_lang, "station.refused.station.policyTooLong", args=[("limit", base_codec::json_int(16384))])))
     }
     let summary = station_common::json_str_field(body, "summary").unwrap_or("")
     let ws_opt : Option[String] = if req.viewer.home { None } else { Some(req.viewer.workspace) }
@@ -882,16 +883,16 @@ fn dispatch_accounts_op(
 
   if op == "accounts.skills.share" && params.length() >= 1 {
     if !req.viewer.manages_station() {
-      return Some(Err(api_forbid(station_ops::tr(ops_lang, "station.share.managersOnly"))))
+      return Some(Err(station_api::ApiError::refused_in(403, ops_lang, "station.share.managersOnly")))
     }
     let skill = params[0]
     if !admin_is_portable_name(skill) {
-      return Some(Err(api_bad(station_ops::tr(ops_lang, "station.share.skillName"))))
+      return Some(Err(station_api::ApiError::refused_in(400, ops_lang, "station.share.skillName")))
     }
     let on = station_common::json_bool_field(body, "on").unwrap_or(true)
     let allow_list = match parse_station_allow_list(base_codec::json_get(body, "allow")) {
       Ok(a) => a
-      Err(msg) => return Some(Err(api_bad(msg)))
+      Err(msg) => return Some(Err(station_api::ApiError::generic(400, msg)))
     }
     if on {
       let fs = agents.jobs.fs
@@ -909,13 +910,13 @@ fn dispatch_accounts_op(
       }
       let skill_dir = nodepath::join(fs.sep, [agent_home_dir, "skills", skill])
       match (fs.lstat)(skill_dir) {
-        Some(st) if st.kind == "symlink" => return Some(Err(station_api::ApiError::new(409, "this skill is another station's")))
+        Some(st) if st.kind == "symlink" => return Some(Err(station_api::ApiError::refused_in(409, ops_lang, "station.refused.share.skillBorrowed")))
         _ => ()
       }
       let skill_md = nodepath::join(fs.sep, [skill_dir, "SKILL.md"])
       match (fs.lstat)(skill_md) {
         Some(st) if st.kind == "file" => ()
-        _ => return Some(Err(station_api::ApiError::new(409, "no SKILL.md in that skill")))
+        _ => return Some(Err(station_api::ApiError::refused_in(409, ops_lang, "station.refused.share.noSkillMd")))
       }
     }
     match update_config_with(cfg_opt, cfg_open_err, fn(raw : base_codec::Json) -> Result[base_codec::Json, station_api::ApiError] {
@@ -937,7 +938,7 @@ fn dispatch_accounts_op(
           Some(pid) => pid
           None => match (port.random_hex_checked)(10) {
             Ok(h) => "sh-" + h
-            Err(e) => return Err(api_internal("CSPRNG failure: " + e))
+            Err(e) => return Err(station_api::ApiError::generic(500, "CSPRNG failure: " + e))
           }
         }
         let allow_j = match allow_list {
@@ -1241,7 +1242,7 @@ fn upsert_connect_in_config(
     match existing {
       Some(ex) => {
         if !connect_belongs_to_viewer(ex, req.viewer, home_ws) {
-          return Err(api_not_found("unknown connect " + id))
+          return Err(station_api::ApiError::generic(404, "unknown connect " + id))
         }
       }
       None => ()
@@ -1253,7 +1254,7 @@ fn upsert_connect_in_config(
     let kind = match base_codec::json_get(body, "kind") {
       None => old_kind
       Some(base_codec::Json::Str(k)) if is_known_connect_kind(k) => k
-      Some(_) => return Err(api_bad("unknown connect kind"))
+      Some(_) => return Err(station_api::ApiError::generic(400, "unknown connect kind"))
     }
     let old_bind = match existing {
       Some(ex) => base_codec::json_get(ex, "bind")
@@ -1268,17 +1269,17 @@ fn upsert_connect_in_config(
       Some(b) => match base_codec::json_get(b, "runtime") {
         Some(base_codec::Json::Str(rs)) => match station_drivers::runtime_kind_from_str(rs) {
           Some(rk) => station_drivers::runtime_kind_to_str(rk)
-          None => return Err(api_bad("unknown runtime " + rs))
+          None => return Err(station_api::ApiError::refused_in(400, ops_lang, "station.admin.badRuntime"))
         }
-        Some(_) => return Err(api_bad("unknown runtime"))
+        Some(_) => return Err(station_api::ApiError::refused_in(400, ops_lang, "station.admin.badRuntime"))
         None => match old_rt_opt {
           Some(r) => r
-          None => return Err(api_bad("runtime is required"))
+          None => return Err(station_api::ApiError::generic(400, "runtime is required"))
         }
       }
       None => match old_rt_opt {
         Some(r) => r
-        None => return Err(api_bad("runtime is required"))
+        None => return Err(station_api::ApiError::generic(400, "runtime is required"))
       }
     }
     let moved = match old_rt_opt { Some(was) => rt_str != was, None => false }
@@ -1332,12 +1333,12 @@ fn upsert_connect_in_config(
           for pi in 0..<xs.length() {
             match xs[pi] {
               base_codec::Json::Str(s) => if s.trim().length() > 0 { out.push(s.trim()) }
-              _ => return Err(api_bad("profiles must be a list of profile ids or null"))
+              _ => return Err(station_api::ApiError::generic(400, "profiles must be a list of profile ids or null"))
             }
           }
           if out.length() > 0 { Some(out) } else { None }
         }
-        Some(_) => return Err(api_bad("profiles must be a list of profile ids or null"))
+        Some(_) => return Err(station_api::ApiError::generic(400, "profiles must be a list of profile ids or null"))
         None => match base_codec::json_get(b, "profile") {
           Some(base_codec::Json::Str(s)) => if s.trim().length() > 0 { Some([s.trim()]) } else { None }
           Some(base_codec::Json::Null) => None
@@ -1370,11 +1371,11 @@ fn upsert_connect_in_config(
     // Validate `autoStation` / `stations` / `station` types and preserve existing routing when omitted (1:1 with connects.ts:209-260)
     match base_codec::json_get(body, "autoStation") {
       None | Some(base_codec::Json::Null) | Some(base_codec::Json::Bool(_)) => ()
-      _ => return Err(api_bad("autoStation must be a boolean or null"))
+      _ => return Err(station_api::ApiError::generic(400, "autoStation must be a boolean or null"))
     }
     match base_codec::json_get(body, "station") {
       None | Some(base_codec::Json::Null) | Some(base_codec::Json::Str(_)) => ()
-      _ => return Err(api_bad("station must be a string or null"))
+      _ => return Err(station_api::ApiError::generic(400, "station must be a string or null"))
     }
     match base_codec::json_get(body, "stations") {
       None | Some(base_codec::Json::Null) => ()
@@ -1382,11 +1383,11 @@ fn upsert_connect_in_config(
         for si in 0..<xs.length() {
           match xs[si] {
             base_codec::Json::Str(_) => ()
-            _ => return Err(api_bad("stations must be a list of station ids or null"))
+            _ => return Err(station_api::ApiError::generic(400, "stations must be a list of station ids or null"))
           }
         }
       }
-      _ => return Err(api_bad("stations must be a list of station ids or null"))
+      _ => return Err(station_api::ApiError::generic(400, "stations must be a list of station ids or null"))
     }
     let old_auto = match existing {
       Some(ex) => station_common::json_bool_field(ex, "autoStation") == Some(true)
@@ -1433,7 +1434,7 @@ fn upsert_connect_in_config(
       Some(_) => old_auto != next_auto || !str_arr_equal(old_stations, next_stations)
     }
     if routing_changed && !req.viewer.manages_station() {
-      return Err(api_forbid(station_ops::tr(ops_lang, "station.connect.stationManagersOnly")))
+      return Err(station_api::ApiError::refused_in(403, ops_lang, "station.connect.stationManagersOnly"))
     }
     // Owner preservation: NEVER overwrite existing `createdBy` unless `body.owner` is explicitly given & authorized
     let created_by_opt : Option[base_codec::Json] = match base_codec::json_get(body, "owner") {
@@ -1443,7 +1444,7 @@ fn upsert_connect_in_config(
           None => ""
         }
         if oid != "local" && !admin_is_email(oid) {
-          return Err(api_bad(station_ops::tr(ops_lang, "station.connect.ownerEmail")))
+          return Err(station_api::ApiError::refused_in(400, ops_lang, "station.connect.ownerEmail"))
         }
         let cur_owner_id = match existing {
           Some(ex) => match base_codec::json_get(ex, "createdBy") {
@@ -1453,7 +1454,7 @@ fn upsert_connect_in_config(
           None => ""
         }
         if !req.viewer.manages_station() && cur_owner_id != req.viewer.email {
-          return Err(api_forbid(station_ops::tr(ops_lang, "station.connect.ownerWho")))
+          return Err(station_api::ApiError::refused_in(403, ops_lang, "station.connect.ownerWho"))
         }
         let oname = station_common::json_str_field(owner_in, "name").unwrap_or(oid)
         Some(base_codec::json_obj([("id", base_codec::json_str(oid)), ("name", base_codec::json_str(oname))]))
@@ -1597,7 +1598,7 @@ fn dispatch_connects_and_workspaces_op(
   }
   if op == "connects.delete" && params.length() >= 1 {
     if !req.viewer.manages_station() {
-      return Some(Err(api_forbid("only workspace owners and admins can delete connects")))
+      return Some(Err(station_api::ApiError::refused(403, req.lang, "station.refused.connect.managersOnlyDelete")))
     }
     let id = params[0]
     match update_config_with(cfg_opt, cfg_open_err, fn(raw : base_codec::Json) -> Result[base_codec::Json, station_api::ApiError] {
@@ -1607,7 +1608,7 @@ fn dispatch_connects_and_workspaces_op(
       for i in 0..<connects.length() {
         if station_common::json_str_field(connects[i], "id") == Some(id) {
           if !connect_belongs_to_viewer(connects[i], req.viewer, auth_policy.home_workspace) {
-            return Err(api_not_found("unknown connect " + id))
+            return Err(station_api::ApiError::generic(404, "unknown connect " + id))
           }
           found = true
         } else {
@@ -1615,7 +1616,7 @@ fn dispatch_connects_and_workspaces_op(
         }
       }
       if !found {
-        return Err(api_not_found("unknown connect " + id))
+        return Err(station_api::ApiError::generic(404, "unknown connect " + id))
       }
       Ok(json_obj_set(raw, "connects", Some(base_codec::json_arr(next))))
     }) {
@@ -1631,16 +1632,16 @@ fn dispatch_connects_and_workspaces_op(
   }
   if op == "slack.connects.create" {
     if !req.viewer.manages_station() {
-      return Some(Err(api_forbid("only workspace owners and admins can create connects")))
+      return Some(Err(station_api::ApiError::refused(403, req.lang, "station.refused.connect.managersOnlyCreate")))
     }
     let sl = match base_codec::json_get(body, "slack") {
       Some(base_codec::Json::Obj(_)) => match base_codec::json_get(body, "slack") { Some(v) => v, None => base_codec::json_obj([]) }
-      _ => return Some(Err(api_bad("slack tokens are required")))
+      _ => return Some(Err(station_api::ApiError::generic(400, "slack tokens are required")))
     }
     let app_tok = jstr_trim(sl, "appToken")
     let bot_tok = jstr_trim(sl, "botToken")
     if app_tok.length() == 0 || bot_tok.length() == 0 {
-      return Some(Err(api_bad("slack.appToken and slack.botToken are required")))
+      return Some(Err(station_api::ApiError::generic(400, "slack.appToken and slack.botToken are required")))
     }
     let base_name = match station_common::json_str_field(sl, "botName") {
       Some(n) if n.trim().length() > 0 => n.trim()
@@ -1652,16 +1653,16 @@ fn dispatch_connects_and_workspaces_op(
   }
   if op == "feishu.connects.post" {
     if !req.viewer.manages_station() {
-      return Some(Err(api_forbid("only workspace owners and admins can create Feishu connects")))
+      return Some(Err(station_api::ApiError::refused(403, req.lang, "station.refused.connect.managersOnlyCreate")))
     }
     let fs_obj = match base_codec::json_get(body, "feishu") {
       Some(base_codec::Json::Obj(_)) => match base_codec::json_get(body, "feishu") { Some(v) => v, None => base_codec::json_obj([]) }
-      _ => return Some(Err(api_bad("feishu.appId and feishu.appSecret are required")))
+      _ => return Some(Err(station_api::ApiError::generic(400, "feishu.appId and feishu.appSecret are required")))
     }
     let app_id = jstr_trim(fs_obj, "appId")
     let app_secret = jstr_trim(fs_obj, "appSecret")
     if app_id.length() == 0 || app_secret.length() == 0 {
-      return Some(Err(api_bad("feishu.appId and feishu.appSecret are required")))
+      return Some(Err(station_api::ApiError::generic(400, "feishu.appId and feishu.appSecret are required")))
     }
     let base_name = match station_common::json_str_field(fs_obj, "botName") {
       Some(n) if n.trim().length() > 0 => n.trim()
@@ -1698,24 +1699,24 @@ fn dispatch_connects_and_workspaces_op(
   }
   if op == "workspaces.join" {
     if !req.viewer.manages_station() {
-      return Some(Err(api_forbid("only the owners and admins of this station's workspaces add it to another workspace")))
+      return Some(Err(station_api::ApiError::refused(403, req.lang, "station.refused.workspace.joinManagersOnly")))
     }
     match hooks.on_workspace_join {
       Some(f) => {
         let token = match station_common::json_str_field(body, "token") {
           Some(t) if t.length() > 0 => t
-          _ => return Some(Err(api_bad("token is required")))
+          _ => return Some(Err(station_api::ApiError::generic(400, "token is required")))
         }
         let _ = token
         match base_codec::json_get(body, "lock") {
           None | Some(base_codec::Json::Null) => ()
           Some(base_codec::Json::Str(lh)) if station_jobs::is_hex64(lh) => ()
-          _ => return Some(Err(api_bad("lock: a lock's hash")))
+          _ => return Some(Err(station_api::ApiError::generic(400, "lock: a lock's hash")))
         }
         if station_common::json_bool_field(body, "rig") == Some(true) {
           match station_common::json_str_field(body, "person") {
             Some(ph) if station_jobs::is_hex64(ph) => ()
-            _ => return Some(Err(api_bad("person: owner's personal lock hash")))
+            _ => return Some(Err(station_api::ApiError::generic(400, "person: owner's personal lock hash")))
           }
         }
         match f(body) {
@@ -1723,7 +1724,7 @@ fn dispatch_connects_and_workspaces_op(
             hooks_notify_overview(hooks, "workspaces")
             return Some(Ok(res))
           }
-          Err(e) => return Some(Err(station_api::ApiError::new(409, e)))
+          Err(e) => return Some(Err(station_api::ApiError::generic(409, e)))
         }
       }
       None => return Some(Err(err_not_implemented(op)))
@@ -1745,26 +1746,26 @@ fn dispatch_restart_op(
   let ops_lang = api_lang_to_ops(req.lang)
   if op == "network.station.restart" {
     if !req.viewer.manages_station() {
-      return Some(Err(api_forbid(station_ops::tr(ops_lang, "station.restart.managersOnly"))))
+      return Some(Err(station_api::ApiError::refused_in(403, ops_lang, "station.restart.managersOnly")))
     }
     match hooks.on_restart {
       Some(f) => match f() {
         Ok(_) => return Some(Ok(base_codec::json_obj([("restarting", base_codec::json_bool(true))])))
-        Err(e) => return Some(Err(e))
+        Err(e) => return Some(Err(api_in_lang(e, req.lang)))
       }
       None => return Some(Err(err_not_implemented(op)))
     }
   }
   if op == "network.station.cloud_origin" {
     if !req.viewer.manages_station() || !req.viewer.home {
-      return Some(Err(api_forbid(station_ops::tr(ops_lang, "station.cloudOrigin.managersOnly"))))
+      return Some(Err(station_api::ApiError::refused_in(403, ops_lang, "station.cloudOrigin.managersOnly")))
     }
     let target = match station_common::json_str_field(body, "origin") {
       Some(v) => v
-      None => return Some(Err(api_bad("origin: expected https://app.monoid.build")))
+      None => return Some(Err(station_api::ApiError::generic(400, "origin: expected https://app.monoid.build")))
     }
     if target != "https://app.monoid.build" {
-      return Some(Err(api_bad("origin: expected https://app.monoid.build")))
+      return Some(Err(station_api::ApiError::generic(400, "origin: expected https://app.monoid.build")))
     }
     match hooks.on_cloud_origin {
       Some(f) => match f(target, ops_lang) {
@@ -1845,11 +1846,11 @@ fn dispatch_settings_and_copies_op(
 
   if op == "search.settings" {
     if !req.viewer.manages_station() {
-      return Some(Err(api_forbid("only the workspace's owners and admins set what the station's search finds")))
+      return Some(Err(station_api::ApiError::refused_in(403, ops_lang, "station.refused.search.managersOnly")))
     }
     let personal = match station_common::json_bool_field(body, "personal") {
       Some(v) => v
-      None => return Some(Err(api_bad("personal is true or false")))
+      None => return Some(Err(station_api::ApiError::generic(400, "personal is true or false")))
     }
     match update_config_with(cfg_opt, cfg_open_err, fn(raw : base_codec::Json) -> Result[base_codec::Json, station_api::ApiError] {
       let cur = match base_codec::json_get(raw, "search") {
@@ -1868,12 +1869,12 @@ fn dispatch_settings_and_copies_op(
 
   if op == "network.settings.put" {
     if !req.viewer.manages_station() {
-      return Some(Err(api_forbid(station_ops::tr(ops_lang, "station.network.managersOnly"))))
+      return Some(Err(station_api::ApiError::refused_in(403, ops_lang, "station.network.managersOnly")))
     }
     let cong = match station_common::json_str_field(body, "congestion") {
       Some(s) if s == "cubic" || s == "bbr" => s
-      Some(_) => return Some(Err(api_bad("congestion: expected cubic or bbr")))
-      None => return Some(Err(api_bad("expected congestion")))
+      Some(_) => return Some(Err(station_api::ApiError::generic(400, "congestion: expected cubic or bbr")))
+      None => return Some(Err(station_api::ApiError::generic(400, "expected congestion")))
     }
     match update_config_with(cfg_opt, cfg_open_err, fn(raw : base_codec::Json) -> Result[base_codec::Json, station_api::ApiError] {
       let cur = match base_codec::json_get(raw, "network") {
@@ -1892,17 +1893,17 @@ fn dispatch_settings_and_copies_op(
 
   if op == "context.settings.put" {
     if !req.viewer.manages_station() {
-      return Some(Err(api_forbid(station_ops::tr(ops_lang, "station.context.managersOnly"))))
+      return Some(Err(station_api::ApiError::refused_in(403, ops_lang, "station.context.managersOnly")))
     }
     let has_on = base_codec::json_get(body, "afreshWhenCold").is_some()
     let has_above = base_codec::json_get(body, "afreshAbove").is_some()
     if !has_on && !has_above {
-      return Some(Err(api_bad("no context setting given")))
+      return Some(Err(station_api::ApiError::generic(400, "no context setting given")))
     }
     let on_opt = if has_on {
       match station_common::json_bool_field(body, "afreshWhenCold") {
         Some(b) => Some(b)
-        None => return Some(Err(api_bad("afreshWhenCold is true or false")))
+        None => return Some(Err(station_api::ApiError::generic(400, "afreshWhenCold is true or false")))
       }
     } else {
       None
@@ -1910,7 +1911,7 @@ fn dispatch_settings_and_copies_op(
     let above_opt = if has_above {
       match jnum_field(body, "afreshAbove") {
         Some(d) if admin_is_finite_nonneg(d) => Some(d)
-        _ => return Some(Err(api_bad("afreshAbove is a nonnegative amount in USD")))
+        _ => return Some(Err(station_api::ApiError::generic(400, "afreshAbove is a nonnegative amount in USD")))
       }
     } else {
       None
@@ -1946,11 +1947,11 @@ fn dispatch_settings_and_copies_op(
 
   if op == "diagnostics.settings.put" {
     if !req.viewer.manages_station() {
-      return Some(Err(api_forbid(station_ops::tr(ops_lang, "station.context.managersOnly"))))
+      return Some(Err(station_api::ApiError::refused_in(403, ops_lang, "station.context.managersOnly")))
     }
     let logs_on = match station_common::json_bool_field(body, "logs") {
       Some(v) => v
-      None => return Some(Err(api_bad("logs is true or false")))
+      None => return Some(Err(station_api::ApiError::generic(400, "logs is true or false")))
     }
     match update_config_with(cfg_opt, cfg_open_err, fn(raw : base_codec::Json) -> Result[base_codec::Json, station_api::ApiError] {
       let cur = match base_codec::json_get(raw, "telemetry") {
@@ -1989,11 +1990,11 @@ fn dispatch_settings_and_copies_op(
 
   if op == "tools.access.put" {
     if !req.viewer.manages_station() {
-      return Some(Err(api_forbid("only the workspace's owners and admins set the device tools' access")))
+      return Some(Err(station_api::ApiError::refused_in(403, ops_lang, "station.refused.tool.managersOnly")))
     }
     let asked = match station_common::json_str_field(body, "access") {
       Some(a) if a == "off" || a == "read" || a == "full" => a
-      _ => return Some(Err(api_bad("access is one of off, read, full")))
+      _ => return Some(Err(station_api::ApiError::generic(400, "access is one of off, read, full")))
     }
     match update_config_with(cfg_opt, cfg_open_err, fn(raw : base_codec::Json) -> Result[base_codec::Json, station_api::ApiError] {
       let cur = match base_codec::json_get(raw, "tools") {
@@ -2006,20 +2007,20 @@ fn dispatch_settings_and_copies_op(
         hooks_notify_overview(hooks, "tools")
         return Some(Ok(tools_access_view_json(asked)))
       }
-      Err(e) => return Some(Err(api_bad(e.message)))
+      Err(e) => return Some(Err(station_api::ApiError::generic(400, e.message)))
     }
   }
 
   if op == "copies.settings.get" {
     if !req.viewer.manages_station() {
-      return Some(Err(api_forbid("only the workspace's owners and admins manage backup settings")))
+      return Some(Err(station_api::ApiError::refused_in(403, ops_lang, "station.refused.copy.settingsManagersOnly")))
     }
     return Some(Ok(backup_view_json_for_raw(read_config_raw(cfg_opt))))
   }
 
   if op == "copies.settings.put" {
     if !req.viewer.manages_station() {
-      return Some(Err(api_forbid("only the workspace's owners and admins manage backup settings")))
+      return Some(Err(station_api::ApiError::refused_in(403, ops_lang, "station.refused.copy.settingsManagersOnly")))
     }
     let mut gen_keys : Map[String, String] = Map::new()
     match update_config_with(cfg_opt, cfg_open_err, fn(raw : base_codec::Json) -> Result[base_codec::Json, station_api::ApiError] {
@@ -2040,7 +2041,7 @@ fn dispatch_settings_and_copies_op(
       }
       let upd_res = station_replica::apply_backup_update(raw, body, gen_hex)
       match csprng_err {
-        Some(ce) => return Err(api_internal("CSPRNG failure generating backup encryption key: " + ce))
+        Some(ce) => return Err(station_api::ApiError::generic(500, "CSPRNG failure generating backup encryption key: " + ce))
         None => ()
       }
       match upd_res {
@@ -2048,7 +2049,7 @@ fn dispatch_settings_and_copies_op(
           gen_keys = upd.generated_keys
           Ok(json_obj_set(raw, "backup", Some(normalized_backup_to_config_json(upd.backup))))
         }
-        Err(msg) => Err(api_bad(msg))
+        Err(why) => Err(backup_refusal_api(why, api_lang_to_ops(req.lang)))
       }
     }) {
       Ok(written) => {
@@ -2070,14 +2071,14 @@ fn dispatch_settings_and_copies_op(
 
   if op == "copies.retire.POST" {
     if !req.viewer.manages_station() {
-      return Some(Err(api_forbid("only the workspace's owners and admins retire a station")))
+      return Some(Err(station_api::ApiError::refused_in(403, ops_lang, "station.refused.retire.managersOnly")))
     }
     match station_common::json_str_field(body, "to") {
       Some(to_st) if to_st.length() > 0 => ()
-      _ => return Some(Err(api_bad("to is needed: the station the chats go to")))
+      _ => return Some(Err(station_api::ApiError::generic(400, "to is needed: the station the chats go to")))
     }
     // 1:1 with Node `replica/module.ts` `RETIRE_STARTS` (off by default -> 409)
-    return Some(Err(station_api::ApiError::new(409, station_ops::tr(ops_lang, "station.retire.off"))))
+    return Some(Err(station_api::ApiError::refused_in(409, ops_lang, "station.retire.off")))
   }
 
   // Wave 17E-4D: `copies.s3.test` and `copies.restore` live handlers (`xshare.hosts.put` handled in `whole_api_ops.pion`).
@@ -2161,6 +2162,15 @@ fn vault_err_json(status : Int, code : String, message : String, extra : Array[(
     fs.push(extra[i])
   }
   station_api::ApiError::json(status, base_codec::json_obj(fs), no_cache=true)
+}
+
+/// `vault_err_json` of a refusal a person causes: the words of `key` in `lang` beside its code.
+fn vault_refused(lang : station_api::Lang, status : Int, code : String, key : String) -> station_api::ApiError {
+  let r = station_api::ApiError::refused(status, lang, key)
+  match r.code {
+    Some(c) => vault_err_json(status, code, r.message).with_code(c)
+    None => vault_err_json(status, code, r.message)
+  }
 }
 
 /// Strip `fields` from a plain item before returning in lists, PUT responses, or SSE events.
@@ -2326,7 +2336,7 @@ fn vp_normalize_kept(
 pub fn ensure_vault_plain_schema(db : sql_db::Db) -> Result[Unit, station_api::ApiError] {
   match db.exec(VAULT_PLAIN_AND_REQUESTS_SCHEMA) {
     Ok(_) => ensure_vault_use_index_schema(db)
-    Err(e) => Err(api_internal(e.message))
+    Err(e) => Err(station_api::ApiError::generic(500, e.message))
   }
 }
 
@@ -2349,9 +2359,9 @@ pub fn ensure_vault_plain_schema_once(whole_store : WholeStore, db : sql_db::Db)
 pub fn VaultPlainStorePort::production(whole_store : WholeStore) -> VaultPlainStorePort {
   VaultPlainStorePort::{
     list_items: fn(ws : String, owner : String) -> Result[Array[base_codec::Json], station_api::ApiError] {
-      let st = match whole_store.require_open() {
+      let st = match whole_store.require_open_api() {
         Ok(s) => s
-        Err(e) => return Err(api_unavail(e))
+        Err(e) => return Err(e)
       }
       match ensure_vault_plain_schema_once(whole_store, st.db) { Ok(_) => (), Err(e) => return Err(e) }
       match st.db.all("SELECT body FROM vault_plain WHERE ws = ?1 AND owner = ?2 ORDER BY id", [base_codec::json_str(ws), base_codec::json_str(owner)]) {
@@ -2368,13 +2378,13 @@ pub fn VaultPlainStorePort::production(whole_store : WholeStore) -> VaultPlainSt
           }
           Ok(out)
         }
-        Err(e) => Err(api_internal(e.message))
+        Err(e) => Err(station_api::ApiError::generic(500, e.message))
       }
     },
     get_item: fn(ws : String, id : String) -> Result[Option[base_codec::Json], station_api::ApiError] {
-      let st = match whole_store.require_open() {
+      let st = match whole_store.require_open_api() {
         Ok(s) => s
-        Err(e) => return Err(api_unavail(e))
+        Err(e) => return Err(e)
       }
       match ensure_vault_plain_schema_once(whole_store, st.db) { Ok(_) => (), Err(e) => return Err(e) }
       match st.db.first("SELECT body FROM vault_plain WHERE ws = ?1 AND id = ?2", [base_codec::json_str(ws), base_codec::json_str(id)]) {
@@ -2386,14 +2396,14 @@ pub fn VaultPlainStorePort::production(whole_store : WholeStore) -> VaultPlainSt
           _ => Ok(None)
         }
         Ok(None) => Ok(None)
-        Err(e) => Err(api_internal(e.message))
+        Err(e) => Err(station_api::ApiError::generic(500, e.message))
       }
     },
     put_item: fn(ws : String, id : String, owner : String, version : Int, item : base_codec::Json) -> Result[base_codec::Json, station_api::ApiError] {
       let kept = vp_normalize_kept(ws, id, owner, version, item)
-      let st = match whole_store.require_open() {
+      let st = match whole_store.require_open_api() {
         Ok(s) => s
-        Err(e) => return Err(api_unavail(e))
+        Err(e) => return Err(e)
       }
       match ensure_vault_plain_schema_once(whole_store, st.db) { Ok(_) => (), Err(e) => return Err(e) }
       match st.db.run(
@@ -2401,13 +2411,13 @@ pub fn VaultPlainStorePort::production(whole_store : WholeStore) -> VaultPlainSt
         [base_codec::json_str(ws), base_codec::json_str(id), base_codec::json_str(owner), base_codec::json_int(version), base_codec::json_str(base_codec::json_stringify(kept))],
       ) {
         Ok(_) => Ok(kept)
-        Err(e) => Err(api_internal(e.message))
+        Err(e) => Err(station_api::ApiError::generic(500, e.message))
       }
     },
     get_lasts: fn(ws : String, owner : String) -> Result[Option[(String, Int64)], station_api::ApiError] {
-      let st = match whole_store.require_open() {
+      let st = match whole_store.require_open_api() {
         Ok(s) => s
-        Err(e) => return Err(api_unavail(e))
+        Err(e) => return Err(e)
       }
       match ensure_vault_plain_schema_once(whole_store, st.db) { Ok(_) => (), Err(e) => return Err(e) }
       match st.db.first("SELECT lasts, at FROM vault_plain_lasts WHERE ws = ?1 AND owner = ?2", [base_codec::json_str(ws), base_codec::json_str(owner)]) {
@@ -2417,13 +2427,13 @@ pub fn VaultPlainStorePort::production(whole_store : WholeStore) -> VaultPlainSt
           Ok(Some((l, a)))
         }
         Ok(None) => Ok(None)
-        Err(e) => Err(api_internal(e.message))
+        Err(e) => Err(station_api::ApiError::generic(500, e.message))
       }
     },
     set_lasts: fn(ws : String, owner : String, lasts : String, at : Int64) -> Result[Unit, station_api::ApiError] {
-      let st = match whole_store.require_open() {
+      let st = match whole_store.require_open_api() {
         Ok(s) => s
-        Err(e) => return Err(api_unavail(e))
+        Err(e) => return Err(e)
       }
       match ensure_vault_plain_schema_once(whole_store, st.db) { Ok(_) => (), Err(e) => return Err(e) }
       match st.db.run(
@@ -2431,13 +2441,13 @@ pub fn VaultPlainStorePort::production(whole_store : WholeStore) -> VaultPlainSt
         [base_codec::json_str(ws), base_codec::json_str(owner), base_codec::json_str(lasts), sql_db::int64_to_json(at)],
       ) {
         Ok(_) => Ok(())
-        Err(e) => Err(api_internal(e.message))
+        Err(e) => Err(station_api::ApiError::generic(500, e.message))
       }
     },
     list_pending: fn(ws : String) -> Result[Array[base_codec::Json], station_api::ApiError] {
-      let st = match whole_store.require_open() {
+      let st = match whole_store.require_open_api() {
         Ok(s) => s
-        Err(e) => return Err(api_unavail(e))
+        Err(e) => return Err(e)
       }
       match ensure_vault_plain_schema_once(whole_store, st.db) { Ok(_) => (), Err(e) => return Err(e) }
       // Fetch all pending rows for `ws` without a pre-filter LIMIT so other users' old pending
@@ -2456,13 +2466,13 @@ pub fn VaultPlainStorePort::production(whole_store : WholeStore) -> VaultPlainSt
           }
           Ok(out)
         }
-        Err(e) => Err(api_internal(e.message))
+        Err(e) => Err(station_api::ApiError::generic(500, e.message))
       }
     },
     list_decided_requests: fn(ws : String, vault_opt : Option[String], owner_opt : Option[String], cross_only : Bool) -> Result[Array[base_codec::Json], station_api::ApiError] {
-      let st = match whole_store.require_open() {
+      let st = match whole_store.require_open_api() {
         Ok(s) => s
-        Err(e) => return Err(api_unavail(e))
+        Err(e) => return Err(e)
       }
       match ensure_vault_plain_schema_once(whole_store, st.db) { Ok(_) => (), Err(e) => return Err(e) }
       list_decided_requests_indexed(st.db, ws, vault_opt, owner_opt, cross_only)
@@ -2553,11 +2563,11 @@ fn dispatch_vault_requests_and_plain_op(
   if op == "vault.plain.lasts.put" {
     let lasts = match station_common::json_str_field(body, "lasts") {
       Some(s) if is_valid_plain_scope(s) => s
-      _ => return Some(Err(vault_err_json(400, "vault_invalid", "lasts is once, hour or chat")))
+      _ => return Some(Err(vault_err_json(400, "vault_invalid", "lasts is once, hour or chat").with_code(station_api::generic_code(400))))
     }
     let at = match jnum_field(body, "at") {
       Some(d) if d == d && d.to_int64().to_double() == d => d.to_int64()
-      _ => return Some(Err(vault_err_json(400, "vault_invalid", "at is unix seconds")))
+      _ => return Some(Err(vault_err_json(400, "vault_invalid", "at is unix seconds").with_code(station_api::generic_code(400))))
     }
     match (vp.set_lasts)(ws, owner, lasts, at) {
       Ok(_) => return Some(Ok(jok_json()))
@@ -2570,31 +2580,31 @@ fn dispatch_vault_requests_and_plain_op(
     match (vp.get_item)(ws, id) {
       Ok(Some(item)) => {
         if station_common::json_str_field(item, "owner") != Some(owner) || station_common::json_bool_field(item, "deleted") == Some(true) {
-          return Some(Err(vault_err_json(404, "vault_unknown", "no such item here, or not yours")))
+          return Some(Err(vault_err_json(404, "vault_unknown", "no such item here, or not yours").with_code(station_api::generic_code(404))))
         }
         return Some(Ok(base_codec::json_obj([("item", item)])))
       }
-      Ok(None) => return Some(Err(vault_err_json(404, "vault_unknown", "no such item here, or not yours")))
+      Ok(None) => return Some(Err(vault_err_json(404, "vault_unknown", "no such item here, or not yours").with_code(station_api::generic_code(404))))
       Err(e) => return Some(Err(e))
     }
   }
 
   if op == "vault.plain.PUT" {
     if hooks.read_only_handover_cell[0] {
-      return Some(Err(vault_err_json(503, "vault_handover", "station handover in progress")))
+      return Some(Err(vault_refused(req.lang, 503, "vault_handover", "station.refused.station.handingOver")))
     }
     match body {
       base_codec::Json::Obj(_) => ()
-      _ => return Some(Err(vault_err_json(400, "vault_invalid", "an item, as JSON")))
+      _ => return Some(Err(vault_err_json(400, "vault_invalid", "an item, as JSON").with_code(station_api::generic_code(400))))
     }
     let next = json_obj_set(json_obj_set(body, "ws", Some(base_codec::json_str(ws))), "owner", Some(base_codec::json_str(owner)))
     let is_delete = station_common::json_bool_field(next, "deleted") == Some(true)
     if is_locked && !is_delete {
-      return Some(Err(vault_err_json(409, "vault_locked", "secrets now go into the encrypted vault")))
+      return Some(Err(vault_refused(req.lang, 409, "vault_locked", "station.refused.vault.nowEncrypted")))
     }
     let id = match station_common::json_str_field(next, "id") {
       Some(v) => v
-      None => return Some(Err(vault_err_json(400, "vault_invalid", "an item is {id: i_<ULID>, ...}")))
+      None => return Some(Err(vault_err_json(400, "vault_invalid", "an item is {id: i_<ULID>, ...}").with_code(station_api::generic_code(400))))
     }
     let prev_opt = match (vp.get_item)(ws, id) {
       Ok(p) => p
@@ -2603,7 +2613,7 @@ fn dispatch_vault_requests_and_plain_op(
     match prev_opt {
       Some(prev) => {
         if station_common::json_str_field(prev, "owner") != Some(owner) {
-          return Some(Err(vault_err_json(404, "vault_unknown", "no such item here, or not yours")))
+          return Some(Err(vault_err_json(404, "vault_unknown", "no such item here, or not yours").with_code(station_api::generic_code(404))))
         }
       }
       None => ()
@@ -2621,10 +2631,10 @@ fn dispatch_vault_requests_and_plain_op(
         Some(prev) => [("item", plain_item_shown(prev))]
         None => []
       }
-      return Some(Err(vault_err_json(409, "vault_conflict", "version " + follows.to_string() + " is the one that follows", extra=extra)))
+      return Some(Err(vault_err_json(409, "vault_conflict", "version " + follows.to_string() + " is the one that follows", extra=extra).with_code(station_api::generic_code(409))))
     }
     match validate_plain_item(prev_opt, next, owner) {
-      Some(why) => return Some(Err(vault_err_json(400, "vault_invalid", why)))
+      Some(why) => return Some(Err(vault_err_json(400, "vault_invalid", why).with_code(station_api::generic_code(400))))
       None => ()
     }
     let kept = match (vp.put_item)(ws, id, owner, next_ver, next) {
@@ -2823,24 +2833,24 @@ fn dispatch_screens_signins_logins_op(
     match hooks.on_screens_browser_open {
       Some(f) => {
         if admin_is_read_only(req.viewer) {
-          return Some(Err(api_forbid("a read-only member does not open a browser screen")))
+          return Some(Err(station_api::ApiError::refused_in(403, ops_lang, "station.refused.readOnly")))
         }
         let raw_url = match base_codec::json_get(body, "url") {
           Some(base_codec::Json::Str(u)) => u
-          _ => return Some(Err(api_bad(station_ops::tr(ops_lang, "station.screen.badUrl"))))
+          _ => return Some(Err(station_api::ApiError::refused_in(400, ops_lang, "station.screen.badUrl")))
         }
         let _url_norm = match normalize_open_browser_url(raw_url) {
           Ok(u) => u
-          Err(key) => return Some(Err(api_bad(station_ops::tr(ops_lang, key))))
+          Err(key) => return Some(Err(station_api::ApiError::refused_in(400, ops_lang, key)))
         }
         let tab_id : Option[String] = match base_codec::json_get(body, "id") {
           None | Some(base_codec::Json::Null) => None
           Some(base_codec::Json::Str(id)) if admin_is_user_tab_id(id) => Some(id)
-          _ => return Some(Err(api_bad("id: u_ and 12 hex digits")))
+          _ => return Some(Err(station_api::ApiError::generic(400, "id: u_ and 12 hex digits")))
         }
         match f(raw_url, tab_id) {
           Ok(screen_id) => return Some(Ok(base_codec::json_obj([("screen", base_codec::json_str(screen_id))])))
-          Err(e) => return Some(Err(e))
+          Err(e) => return Some(Err(api_in_lang(e, req.lang)))
         }
       }
       None => return Some(Err(err_not_implemented(op)))
@@ -2849,7 +2859,7 @@ fn dispatch_screens_signins_logins_op(
 
   if op.starts_with("logins.machine.") {
     if op != "logins.machine.list" && op != "logins.machine.get" && admin_is_read_only(req.viewer) {
-      return Some(Err(api_forbid("read-only")))
+      return Some(Err(station_api::ApiError::refused_in(403, ops_lang, "station.refused.readOnly")))
     }
     match hooks.on_logins_op {
       Some(f) => {
@@ -2872,14 +2882,17 @@ fn dispatch_screens_signins_logins_op(
     match hooks.on_signins_op {
       Some(f) => {
         if admin_is_read_only(req.viewer) {
-          return Some(Err(api_forbid("read-only")))
+          return Some(Err(station_api::ApiError::refused_in(403, ops_lang, "station.refused.readOnly")))
         }
         let enriched = json_obj_set(
           json_obj_set(body, "_viewerEmail", Some(base_codec::json_str(req.viewer.email))),
           "_viewerWorkspace",
           Some(base_codec::json_str(req.viewer.workspace)),
         )
-        return Some(f(op, params, enriched))
+        return Some(match f(op, params, enriched) {
+          Ok(j) => Ok(j)
+          Err(e) => Err(api_in_lang(e, req.lang))
+        })
       }
       None => return Some(Err(err_not_implemented(op)))
     }

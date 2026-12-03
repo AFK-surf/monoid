@@ -548,7 +548,7 @@ test "p0-g1: P0-2 unpinned moved-chain pinBrought rejects forged/non-owner/unlis
   ).to_bytes()
   let (r5, _) = handle_whole_lock_root(cloud1, dk1, "POST", "", body_state_member, spoofed_owner_v, now, false)
   lock_http_test_assert(
-    r5.status == 403 && r5.body.to_string().contains("brought by its owner"),
+    r5.status == 403 && r5.body.to_string().contains("\"errorCode\":{\"key\":\"station.refused.lock.ownerBrings\"}"),
     "admitted member in state4_moved with outer role=owner must be rejected with 403 brought by its owner, got: " + r5.body.to_string(),
   )
   lock_http_test_assert(cloud1.chain(Some("ws-m")) is None && cloud1.person_chains.length() == 0, "state-member pinBrought MUST perform ZERO writes")

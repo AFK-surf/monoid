@@ -15,6 +15,7 @@ import { CARD_OCCUPIED, cardPlace, postCard } from "../sessions/card-place.ts";
 import { starterOf } from "../sessions/starter.ts";
 import type { CardOutcomeSaver } from "../store/card-outbox.ts";
 import { STILLFAIL_SURFACE, type SessionThread } from "../store/store.ts";
+import { type Coded, CodedRefusal, code, coded, genericCode } from "../ops/notice-code.ts";
 
 export type Status = "pending" | "granted" | "denied" | "ended";
 export type RigRequest = {
@@ -58,7 +59,10 @@ const SIGNED_MAX = 512 * 1024;
 /// A request no one decided is let go after a day, as a vault's.
 const PENDING_SECS = 86400;
 
-export class Refused extends Error {}
+/// (a code beside its words when it has one: ops/notice-code.ts `CodedRefusal`)
+export class Refused extends CodedRefusal {}
+
+const bad = (text: string): Coded => ({ text, code: genericCode(422) });
 
 /// What it needs of the station: the chats (`hub`), the workspace's rigs, and how a statement reaches a rig.
 export type RequestsDeps = {
@@ -283,23 +287,23 @@ export class RigRequests {
   }
 
   /// The rig's person (`sub`) decides request `id`: `signed` (with their lock, `chain`) grants it, none refuses it.
-  /// Why it is not taken, or null. Granted, it is brought to the rig at once (`delivered` says whether it got there).
-  async decide(sub: string, id: string, workspace: string, signed: unknown, chain: unknown): Promise<string | null> {
+  /// Why it is not taken (its words and code), or null. Granted, it is brought to the rig at once (`delivered` says whether it got there).
+  async decide(sub: string, id: string, workspace: string, signed: unknown, chain: unknown): Promise<Coded | null> {
     const r = this.get(id);
-    if (r === null || r.ws !== workspace) return "no such request";
-    if (r.owner !== sub) return "only the rig's owner decides who uses it";
-    if (r.status !== "pending") return `the request is ${r.status} already`;
+    if (r === null || r.ws !== workspace) return coded(code("station.refused.request.gone"));
+    if (r.owner !== sub) return coded(code("station.refused.rig.ownerOnly"));
+    if (r.status !== "pending") return coded(code(`station.refused.request.${r.status}`));
     if (signed === undefined || signed === null) {
       this.#settle(r, "denied");
       return null;
     }
-    if (this.#gone(r.session)) return "the chat is archived";
-    if (!wellFormed("grant", signed) || JSON.stringify([signed, chain ?? null]).length > SIGNED_MAX) return "not a rig's grant";
+    if (this.#gone(r.session)) return coded(code("station.refused.chat.gone"));
+    if (!wellFormed("grant", signed) || JSON.stringify([signed, chain ?? null]).length > SIGNED_MAX) return bad("not a rig's grant");
     const s = signed as Signed<GrantBody>;
     const b = s.body;
-    if (b.sub !== sub || b.ws !== r.ws || b.rig !== r.rig || b.station !== this.#d.self() || b.session !== r.session || b.chat !== r.chat || b.request !== r.id || b.title !== r.title || b.by !== r.by || b.device !== r.device) return "signed for something else than this request";
-    if (b.exp > latest(b.at, b.timeout)) return "signed for longer than its timeout";
-    if (b.exp <= this.#secs()) return "the grant has expired";
+    if (b.sub !== sub || b.ws !== r.ws || b.rig !== r.rig || b.station !== this.#d.self() || b.session !== r.session || b.chat !== r.chat || b.request !== r.id || b.title !== r.title || b.by !== r.by || b.device !== r.device) return bad("signed for something else than this request");
+    if (b.exp > latest(b.at, b.timeout)) return bad("signed for longer than its timeout");
+    if (b.exp <= this.#secs()) return coded(code("station.refused.rig.grantExpired"));
     r.signed = s;
     if (Array.isArray(chain)) r.chain = chain;
     r.delivered = false;
@@ -362,19 +366,19 @@ export class RigRequests {
 
   /// The rig's person takes a grant (signed: the rig takes it back on that) or a request still asked (no signature
   /// needed to refuse) of their rig back.
-  revoke(sub: string, id: string, workspace: string, signed: unknown, chain: unknown): string | null {
+  revoke(sub: string, id: string, workspace: string, signed: unknown, chain: unknown): Coded | null {
     const r = this.get(id);
-    if (r === null || r.ws !== workspace) return "no such request";
-    if (r.owner !== sub) return "only the rig's owner takes a grant of it back";
+    if (r === null || r.ws !== workspace) return coded(code("station.refused.request.gone"));
+    if (r.owner !== sub) return coded(code("station.refused.rig.ownerOnly"));
     if (r.status === "pending") {
       r.why = tr(stationLang(), "station.rig.ownerDenied");
       this.#settle(r, "denied");
       return null;
     }
-    if (r.status !== "granted") return `the request is ${r.status} already`;
-    if (!wellFormed("revoke", signed)) return "not a rig's revoke";
+    if (r.status !== "granted") return coded(code(`station.refused.request.${r.status}`));
+    if (!wellFormed("revoke", signed)) return bad("not a rig's revoke");
     const s = signed as Signed<RevokeBody>;
-    if (s.body.sub !== sub || s.body.ws !== r.ws || s.body.rig !== r.rig || s.body.request !== r.id) return "signed for something else than this grant";
+    if (s.body.sub !== sub || s.body.ws !== r.ws || s.body.rig !== r.rig || s.body.request !== r.id) return bad("signed for something else than this grant");
     this.#end(r, endedWhy("revoked"), false, true, { signed: s, ...(Array.isArray(chain) ? { chain } : {}) });
     return null;
   }

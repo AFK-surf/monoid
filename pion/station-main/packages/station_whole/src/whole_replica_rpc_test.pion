@@ -113,7 +113,7 @@ test "whole_replica_rpc: Node <gen>/log/<batch> layout fixture for put/held/list
     ])
     match handle_whole_replica_rpc(st, origin, ws, req, Some(bytes), true, in_ws, true, false, 1001L) {
       ReplicaRpcReply::JsonOk(_) => ()
-      ReplicaRpcReply::Refused(e) => panic("put_file refused: " + e)
+      ReplicaRpcReply::Refused(e, _) => panic("put_file refused: " + e)
       _ => panic("unexpected reply for put_file")
     }
   }
@@ -139,7 +139,7 @@ test "whole_replica_rpc: Node <gen>/log/<batch> layout fixture for put/held/list
   ])
   match handle_whole_replica_rpc(st, origin, ws, batch_req, Some(batch_bytes), true, in_ws, true, false, 1002L) {
     ReplicaRpcReply::JsonOk(_) => ()
-    ReplicaRpcReply::Refused(e) => panic("put batch refused: " + e)
+    ReplicaRpcReply::Refused(e, _) => panic("put batch refused: " + e)
     _ => panic("unexpected reply for put batch")
   }
   // P0-1: Verify batch landed at Node-compatible `<gen>/log/<batch>` path (NOT `<gen>/<batch>`)!
@@ -163,7 +163,7 @@ test "whole_replica_rpc: Node <gen>/log/<batch> layout fixture for put/held/list
   ])
   match handle_whole_replica_rpc(st, origin, ws, head_req, Some(head_bytes), true, in_ws, true, false, 1003L) {
     ReplicaRpcReply::JsonOk(_) => ()
-    ReplicaRpcReply::Refused(e) => panic("put head refused: " + e)
+    ReplicaRpcReply::Refused(e, _) => panic("put head refused: " + e)
     _ => panic("unexpected reply for put head")
   }
 
@@ -225,7 +225,7 @@ test "whole_replica_rpc: Node <gen>/log/<batch> layout fixture for put/held/list
   ])
   match handle_whole_replica_rpc(st, origin, ws, drop_req, None, true, in_ws, true, false, 1008L) {
     ReplicaRpcReply::JsonOk(_) => ()
-    ReplicaRpcReply::Refused(e) => panic("replica.drop refused: " + e)
+    ReplicaRpcReply::Refused(e, _) => panic("replica.drop refused: " + e)
     _ => panic("unexpected reply for replica.drop")
   }
   wrpc_assert(mem.files.contains(expected_batch_path), "referenced batch must stay protected")
@@ -282,7 +282,7 @@ test "whole_replica_rpc: P1-6 head monotonicity, same-to full/partial rules, and
     ("name", base_codec::json_str("head.json")),
   ])
   match handle_whole_replica_rpc(st, origin, ws, head_req, Some(base_codec::json_stringify(bad_partial_j).to_bytes()), true, in_ws, true, false, 1002L) {
-    ReplicaRpcReply::Refused(e) => wrpc_assert(e.contains("partial head"), "partial + transcriptManifest rejected")
+    ReplicaRpcReply::Refused(e, _) => wrpc_assert(e.contains("partial head"), "partial + transcriptManifest rejected")
     _ => panic("partial head with transcriptManifest must be refused")
   }
 
@@ -313,7 +313,7 @@ test "whole_replica_rpc: P1-6 head monotonicity, same-to full/partial rules, and
   tf_conflict.set("cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc", 30L)
   let h_conflict = wrpc_make_head_json(ws, origin, gen, 2000L, [batch_name], Map::new(), None, partial=false, tf=Some(tf_conflict))
   match handle_whole_replica_rpc(st, origin, ws, head_req, Some(base_codec::json_stringify(h_conflict).to_bytes()), true, in_ws, true, false, 1006L) {
-    ReplicaRpcReply::Refused(e) => wrpc_assert(e.contains("head conflict"), "same-to full head conflict refused")
+    ReplicaRpcReply::Refused(e, _) => wrpc_assert(e.contains("head conflict"), "same-to full head conflict refused")
     _ => panic("conflicting same-to full head must be refused")
   }
 }
@@ -333,12 +333,12 @@ test "whole_replica_rpc: adversarial isolation, path traversal, symlinks, corrup
     ("method", base_codec::json_str("replica.list")),
     ("workspace", base_codec::json_str(ws_b)),
   ])
-  wrpc_assert(handle_whole_replica_rpc(st, origin_a, ws_a, cross_req, None, true, in_ws, true, false, 1000L) is ReplicaRpcReply::Refused(_), "cross-ws refused")
+  wrpc_assert(handle_whole_replica_rpc(st, origin_a, ws_a, cross_req, None, true, in_ws, true, false, 1000L) is ReplicaRpcReply::Refused(_, _), "cross-ws refused")
   let nm_req = base_codec::json_obj([
     ("method", base_codec::json_str("replica.list")),
     ("workspace", base_codec::json_str(ws_a)),
   ])
-  wrpc_assert(handle_whole_replica_rpc(st, peer_b, ws_a, nm_req, None, true, in_ws, true, false, 1000L) is ReplicaRpcReply::Refused(_), "non-member refused")
+  wrpc_assert(handle_whole_replica_rpc(st, peer_b, ws_a, nm_req, None, true, in_ws, true, false, 1000L) is ReplicaRpcReply::Refused(_, _), "non-member refused")
 
   // Path traversal & symlink rejected
   let trav_req = base_codec::json_obj([
@@ -348,7 +348,7 @@ test "whole_replica_rpc: adversarial isolation, path traversal, symlinks, corrup
     ("gen", base_codec::json_str("../etc")),
     ("name", base_codec::json_str("passwd")),
   ])
-  wrpc_assert(handle_whole_replica_rpc(st, origin_a, ws_a, trav_req, None, true, in_ws, true, false, 1000L) is ReplicaRpcReply::Refused(_), "traversal refused")
+  wrpc_assert(handle_whole_replica_rpc(st, origin_a, ws_a, trav_req, None, true, in_ws, true, false, 1000L) is ReplicaRpcReply::Refused(_, _), "traversal refused")
 
   let sym_bytes = "sym-escape".to_bytes()
   let sym_hash = wrpc_sha256_hex(sym_bytes)
@@ -360,7 +360,7 @@ test "whole_replica_rpc: adversarial isolation, path traversal, symlinks, corrup
     ("kind", base_codec::json_str("file")),
     ("name", base_codec::json_str(sym_hash)),
   ])
-  wrpc_assert(handle_whole_replica_rpc(st, origin_a, ws_a, sym_put, Some(sym_bytes), true, in_ws, true, false, 1000L) is ReplicaRpcReply::Refused(_), "symlink put refused")
+  wrpc_assert(handle_whole_replica_rpc(st, origin_a, ws_a, sym_put, Some(sym_bytes), true, in_ws, true, false, 1000L) is ReplicaRpcReply::Refused(_, _), "symlink put refused")
   mem.symlinks.remove("/data/replicas/" + ws_a + "/" + origin_a + "/files/" + sym_hash)
 
   // Streaming replica.put + abort releases WriteGate cleanly
@@ -388,7 +388,7 @@ test "whole_replica_rpc: adversarial isolation, path traversal, symlinks, corrup
       ("origin", base_codec::json_str(origin_a)),
     ])
     match handle_whole_retire_rpc(st, origin_a, ws_a, rreq, None, in_ws, false, 3000L) {
-      ReplicaRpcReply::Refused(e) => wrpc_assert(e.contains("station_move"), m + " must fail closed")
+      ReplicaRpcReply::Refused(e, _) => wrpc_assert(e.contains("station_move"), m + " must fail closed")
       _ => panic(m + " must return Refused while RETIRE_STARTS=false")
     }
   }
@@ -462,13 +462,13 @@ test "whole_replica_rpc: low-disk pause refuses buffered and streaming replica.p
     ("name", base_codec::json_str(new_hash)),
   ])
   match handle_whole_replica_rpc(st, origin, ws, put_new, Some(new_bytes), true, in_ws, true, false, 1002L) {
-    ReplicaRpcReply::Refused(e) => wrpc_assert(e == REPLICA_DISK_LOW_REFUSAL, "expected disk-low refusal, got: " + e)
+    ReplicaRpcReply::Refused(e, _) => wrpc_assert(e == REPLICA_DISK_LOW_REFUSAL, "expected disk-low refusal, got: " + e)
     _ => panic("buffered replica.put must be refused when disk_low_paused")
   }
 
   // 3. Streaming replica.put is also refused with REPLICA_DISK_LOW_REFUSAL.
   match begin_replica_stream_put(st, 88L, origin, ws, put_new, in_ws, true, false, 1003L) {
-    Err(e) => wrpc_assert(e == REPLICA_DISK_LOW_REFUSAL, "expected streaming disk-low refusal, got: " + e)
+    Err(r) => wrpc_assert(r.text == REPLICA_DISK_LOW_REFUSAL && r.code is Some(_), "expected streaming disk-low refusal, got: " + r.text)
     Ok(_) => panic("streaming replica.put must be refused when disk_low_paused")
   }
 

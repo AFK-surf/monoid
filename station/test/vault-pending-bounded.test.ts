@@ -1,3 +1,4 @@
+import { textOf } from "../src/vault/why.ts";
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
@@ -257,7 +258,7 @@ test("forgetting a carried save rechecks the same request id in its other worksp
       { ws: "a", owner: "bob@example.test" }, { ws: "b", owner: "bob@example.test" },
     ]]] });
     await Promise.all([secrets.preparePending("a"), secrets.preparePending("b")]);
-    assert.equal(secrets.denyPlain("a", "bob@example.test", { request: "same" }), null);
+    assert.equal(textOf(secrets.denyPlainWhy("a", "bob@example.test", { request: "same" })), null);
     secrets.pending("b", null, { sub: "alice", email: "alice@example.test" });
     assert.equal((db.prepare("SELECT status FROM vault_requests WHERE ws='b' AND id='same'").get() as { status: string }).status, "expired");
   } finally { db.close(); }
@@ -274,7 +275,7 @@ test("an old unscoped handover forgotten immediately restores lost saves in othe
       owner: "bob@example.test", at: 0, item: "i", mode: "env", status: "pending", save: { typed: false } }));
     await Promise.all([secrets.preparePending("a"), secrets.preparePending("b")]);
     secrets.carry({ keeper: { boxes: [], held: [] }, unsaved: [["same", { value: "secret" }]] });
-    assert.equal(secrets.denyPlain("a", "bob@example.test", { request: "same" }), null);
+    assert.equal(textOf(secrets.denyPlainWhy("a", "bob@example.test", { request: "same" })), null);
     secrets.pending("b", null, { sub: "alice", email: "alice@example.test" });
     assert.equal((db.prepare("SELECT status FROM vault_requests WHERE ws='b' AND id='same'").get() as { status: string }).status, "expired");
     await new Promise<void>((resolve) => setImmediate(resolve));
@@ -294,7 +295,7 @@ test("a held request discovered in another workspace is reconsidered when its fi
       { ws: "a", owner: "bob@example.test" },
     ]]] });
     await Promise.all([secrets.preparePending("a"), secrets.preparePending("b")]);
-    assert.equal(secrets.denyPlain("a", "bob@example.test", { request: "same" }), null);
+    assert.equal(textOf(secrets.denyPlainWhy("a", "bob@example.test", { request: "same" })), null);
     secrets.pending("b", null, { sub: "alice", email: "alice@example.test" });
     assert.equal((db.prepare("SELECT status FROM vault_requests WHERE ws='b' AND id='same'").get() as { status: string }).status, "expired");
   } finally { db.close(); }
@@ -551,7 +552,7 @@ test("an unauthorized caller cannot probe or expire another user's archived-sess
     const told: [string, string][] = [];
     secrets.listen((r) => told.push([r.id, r.status]));
     const lock = { ws: "w", members: new Map([["bob", { email: "bob@example.test" }]]) } as never;
-    assert.equal(secrets.described(lock, "bob", { request: "r-priv" }), "only the vault's members decide its requests");
+    assert.equal(secrets.describedWhy(lock, "bob", { request: "r-priv" })?.code.key, "station.refused.request.notYours");
     assert.deepEqual(told, []);
     assert.equal((db.prepare("SELECT status FROM vault_requests WHERE ws='w' AND id='r-priv'").get() as { status: string }).status, "pending");
   } finally { db.close(); }

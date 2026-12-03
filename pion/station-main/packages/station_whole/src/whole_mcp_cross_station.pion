@@ -721,22 +721,63 @@ pub fn cs_set_opened_led_false(
   }
 }
 
-/// Insert a visible station notice entry into a chat thread and push live SSE via `on_thread_entry`.
+/// The leading chat a lead notice names (Node `chat-configure.ts` `leaderName` / `remoteLeaderName`), read from
+/// `child`'s `opened_chats` row: a chat here by its title, one on another station by the title it sent (each a plain
+/// string), else as an untitled chat is called (the nested code `station.chat.untitled`, said in the reader's language).
+fn cs_lead_from(agents : WholeAgents, st : station_store::Store, ws : String, child : String) -> base_codec::Json {
+  let untitled = station_ops::notice_code("station.chat.untitled")
+  match st.db.first(
+    "SELECT parent_station, parent, opener_title FROM opened_chats WHERE child_station = '' AND child = ?1 LIMIT 1",
+    [base_codec::json_str(child)],
+  ) {
+    Ok(Some(r)) => {
+      let parent = sql_row_str(r, "parent")
+      if sql_row_str(r, "parent_station").length() > 0 || parent.length() == 0 {
+        let title = sql_row_str(r, "opener_title")
+        return if title.length() > 0 { base_codec::json_str(title) } else { untitled }
+      }
+      let (title, _) = cs_sender_info(agents, st, ws, parent)
+      if title.length() > 0 && title != parent { base_codec::json_str(title) } else { untitled }
+    }
+    _ => untitled
+  }
+}
+
+/// Insert a visible station notice that `child`'s lead changed (Node `chat-configure.ts` `sayLeadNotice`:
+/// `station.session.handedToPerson` or `station.session.adoptedByAgent`, coded) into a chat thread and push the stored
+/// entry as live SSE via `on_thread_entry`.
 pub fn cs_insert_lead_notice(
   agents : WholeAgents,
   st : station_store::Store,
   ws : String,
   tid : Int64,
-  text : String,
+  child : String,
+  key : String,
   now_ms : Int64,
 ) -> Unit {
+  let lang = station_ops::station_lang()
+  let args = [("from", cs_lead_from(agents, st, ws, child))]
+  let code = station_ops::notice_code(key, args)
+  // Worded from the arguments whatever their length, so the text is the same when the code is not valid (a title over
+  // 4,000 units) and is then not kept.
+  let text = station_ops::tr(lang, key, station_ops::notice_args(lang, base_codec::json_obj(args)))
+  let valid = station_ops::valid_code(code)
   let msg = new_message(tid, "station", "station", now_ms, text=Some(text))
-  match st.insert_message(msg, deliver_to=[]) {
+  match st.insert_message(msg, deliver_to=[], notice=if valid { Some(station_store::EntryNotice::coded(code)) } else { None }) {
     Ok((n, _)) => {
       let posted_ts = station_store::format_message_ts(now_ms, n)
       match agents.on_thread_entry {
         Some(cb) => {
-          let fallback_entry = build_thread_entry_json(tid, n, posted_ts, "station", "station", Some(text), now_ms)
+          let fallback_entry = build_thread_entry_json(
+            tid,
+            n,
+            posted_ts,
+            "station",
+            "station",
+            Some(text),
+            now_ms,
+            notice_code=if valid { Some(code) } else { None },
+          )
           let entry_j = load_thread_entry_view(st, agents, agents.config.data_dir, tid, n, None, fallback_entry)
           cb(ws, tid, entry_j, now_ms)
         }
@@ -1552,7 +1593,7 @@ pub fn mcp_handle_chat_configure(
         match station_common::json_str_field(args, "project") {
           Some(p) => match station_api::normalize_project_name(p) {
             Ok(cp) => fields.push(("project", base_codec::json_str(cp)))
-            Err(e) => return station_tools::error_reply(e)
+            Err(e) => return station_tools::error_reply(e.cause())
           }
           None => ()
         }
@@ -1749,7 +1790,7 @@ pub fn mcp_handle_chat_configure(
           }
           Some(clean)
         }
-        Err(e) => return station_tools::error_reply(e)
+        Err(e) => return station_tools::error_reply(e.cause())
       }
       _ => return station_tools::error_reply("project must be a string")
     }
@@ -2091,7 +2132,7 @@ pub fn mcp_handle_chat_configure(
         match cs_set_opened_led_false(st, "", target_sess) {
           Ok((chg, prev)) => if chg {
             updated = true
-            cs_insert_lead_notice(agents, st, caller_ws, tid, "Handed back to people.", now_ms)
+            cs_insert_lead_notice(agents, st, caller_ws, tid, target_sess, "station.session.handedToPerson", now_ms)
             match prev {
               Some((prev_ps, _)) if prev_ps.length() > 0 => match agents.on_clear_remote_mirror {
                 Some(cb) => cb(prev_ps, caller_ws, target_sess)
@@ -2111,7 +2152,7 @@ pub fn mcp_handle_chat_configure(
         match cs_adopt_opened_chat(st, "", target_sess, "", session, None, tlink, Some(from_title), now_ms) {
           Ok((chg, prev)) => if chg {
             updated = true
-            cs_insert_lead_notice(agents, st, caller_ws, tid, "Now led by " + from_title + ".", now_ms)
+            cs_insert_lead_notice(agents, st, caller_ws, tid, target_sess, "station.session.adoptedByAgent", now_ms)
             match prev {
               Some((prev_ps, _)) if prev_ps.length() > 0 => match agents.on_clear_remote_mirror {
                 Some(cb) => cb(prev_ps, caller_ws, target_sess)

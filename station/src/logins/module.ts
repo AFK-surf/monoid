@@ -9,6 +9,7 @@ import { pageRoutes, routes } from "../api/routes/logins.ts";
 import { Browser } from "../browser/service.ts";
 import { Refused } from "../mesh/bus.ts";
 import { nameOf, peerNamed } from "../mesh/peer-http.ts";
+import { genericCode } from "../ops/notice-code.ts";
 import { log } from "../ops/log.ts";
 import { Agents } from "../sessions/agents.ts";
 import { sender } from "../sessions/messages.ts";
@@ -164,7 +165,7 @@ export const LoginsLive = Layer.effectDiscard(
       }
       if (request?.method === "login.told") {
         const session = typeof request.session === "string" ? request.session : "";
-        if (!store.getSession(session) || typeof request.text !== "string") throw new Refused("no such session");
+        if (!store.getSession(session) || typeof request.text !== "string") throw new Refused("no such session", genericCode(404));
         if (request.ended === true && typeof request.login === "string") {
           try {
             store.closeLoginCards(request.login);
@@ -175,7 +176,7 @@ export const LoginsLive = Layer.effectDiscard(
         hub.notify(session, request.text);
         return {};
       }
-      throw new Refused(`unknown method ${String(request?.method)}`);
+      throw new Refused(`unknown method ${String(request?.method)}`, genericCode(501));
     });
     parts.tools(
       loginTools({

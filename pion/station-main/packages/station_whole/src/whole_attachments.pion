@@ -103,6 +103,10 @@ pub fn build_thread_entry_json(
   options : Option[base_codec::Json] = None,
   agent_identity : Option[base_codec::Json] = None,
   proposal : Option[base_codec::Json] = None,
+  profile : Option[String] = None,
+  runtime : Option[String] = None,
+  change : Option[base_codec::Json] = None,
+  notice_code : Option[base_codec::Json] = None,
 ) -> base_codec::Json {
   let ts_json = if allow_null_ts && ts.length() == 0 {
     base_codec::json_null()
@@ -142,9 +146,13 @@ pub fn build_thread_entry_json(
     Some(c) => if c.length() > 0 { fields.push(("client", base_codec::json_str(c))) }
     None => ()
   }
+  jpush_opt_str(fields, "profile", profile)
+  jpush_opt_str(fields, "runtime", runtime)
   jpush_opt_json(fields, "options", options)
   jpush_opt_json(fields, "card", card)
   fields.push(("at", base_codec::json_int64(at)))
+  jpush_opt_json(fields, "change", change)
+  jpush_opt_json(fields, "noticeCode", notice_code)
   jpush_opt_json(fields, "proposal", proposal)
   base_codec::json_obj(fields)
 }
@@ -164,7 +172,7 @@ pub fn emit_thread_message_sse(
 }
 
 fn update_thread_title(store : WholeStore, tid : Int64, title : String) -> Result[Bool, station_api::ApiError] {
-  let st = match store.require_open() { Ok(s) => s, Err(e) => return Err(api_unavail(e)) }
+  let st = match store.require_open_api() { Ok(s) => s, Err(e) => return Err(e) }
   match st.update_thread_metadata(tid, Some(title), None, None, None, manual_title=true) {
     Ok(changed) => Ok(changed)
     Err(e) => Err(api_internal(e.message))
@@ -469,6 +477,35 @@ pub fn sweep_staged_uploads(fs : station_jobs::FsPort, staged_dir : String, now_
   removed
 }
 
+/// The words of the upload refusals a person causes (`upload_refusal` codes them).
+let UPLOAD_TOO_LARGE : String = "upload too large (over 50 MB)"
+let UPLOAD_PARTS_TOO_LARGE : String = "upload too large (over 1 GB)"
+let UPLOAD_NO_ROOM : String = "not enough free disk space for upload"
+let ATTACHMENT_NOT_UPLOADED : String = "attachment file was not uploaded to this station"
+
+/// An upload's refusal (`save_staged_upload`, `save_staged_upload_part`) as the answer: a file too large or no room is
+/// worded in `lang` with its code (Node `api/routes/hub.ts` `station.files.*`); the rest keep their cause (tier C).
+pub fn upload_refusal(status : Int, msg : String, lang : station_api::Lang) -> station_api::ApiError {
+  if msg == UPLOAD_TOO_LARGE {
+    station_api::ApiError::refused(status, lang, "station.files.tooLarge")
+  } else if msg == UPLOAD_PARTS_TOO_LARGE {
+    station_api::ApiError::refused(status, lang, "station.files.tooLargeParts")
+  } else if msg == UPLOAD_NO_ROOM {
+    station_api::ApiError::refused(status, lang, "station.files.noRoom")
+  } else {
+    station_api::ApiError::generic(status, msg)
+  }
+}
+
+/// `resolve_hub_message_attachments`' refusal as the answer (400; Node `station.files.notUploaded`).
+pub fn attachment_refusal(msg : String, lang : station_api::Lang) -> station_api::ApiError {
+  if msg == ATTACHMENT_NOT_UPLOADED {
+    station_api::ApiError::refused(400, lang, "station.files.notUploaded")
+  } else {
+    station_api::ApiError::generic(400, msg)
+  }
+}
+
 /// Stage a raw binary upload from `POST /uploads?name=<name>` into `<data_dir>/uploads`
 /// (`station/src/api/routes/hub.ts:596-604` `saveUpload`).
 /// Returns `Err((status_code, message))` (`413` for oversize, `507` for low disk, `500` for CSPRNG/I/O).
@@ -483,7 +520,7 @@ pub fn save_staged_upload(
 ) -> Result[AttachmentItem, (Int, String)] {
   let size = data.length().to_int64()
   if size > MAX_AGENT_FILE_BYTES {
-    return Err((413, "upload too large (over 50 MB)"))
+    return Err((413, UPLOAD_TOO_LARGE))
   }
   let sep = fs.sep
   let staged_dir = att_clean_path(nodepath::join(sep, [data_dir, "uploads"]), sep)
@@ -492,7 +529,7 @@ pub fn save_staged_upload(
   match disk_free_fn(staged_dir) {
     Some(avail) => {
       if avail < size + UPLOAD_DISK_SPARE_BYTES {
-        return Err((507, "not enough free disk space for upload"))
+        return Err((507, UPLOAD_NO_ROOM))
       }
     }
     None => ()
@@ -585,7 +622,7 @@ pub fn save_staged_upload_part(
     return Err((400, "invalid upload size or offset"))
   }
   if size > MAX_PARTS_UPLOAD_BYTES {
-    return Err((413, "upload too large (over 1 GB)"))
+    return Err((413, UPLOAD_PARTS_TOO_LARGE))
   }
   let body_len = body.length().to_int64()
   if body_len > MAX_UPLOAD_PART_BYTES || offset + body_len > size {
@@ -623,7 +660,7 @@ pub fn save_staged_upload_part(
     match disk_free_fn(staged_dir) {
       Some(avail) => {
         if avail < size + UPLOAD_DISK_SPARE_BYTES {
-          return Err((507, "not enough free disk space for upload"))
+          return Err((507, UPLOAD_NO_ROOM))
         }
       }
       None => ()
@@ -721,11 +758,11 @@ pub fn resolve_hub_message_attachments(
     let raw_path = station_common::json_str_field(item, "path").unwrap_or("")
     let mut path = att_clean_path(raw_path, sep)
     if path.length() == 0 {
-      return Err("attachment file was not uploaded to this station")
+      return Err(ATTACHMENT_NOT_UPLOADED)
     }
     let base = nodepath::basename(sep, path)
     if att_path_inside(path, staged_dir, sep) && base.starts_with(UPLOAD_PART_PREFIX) {
-      return Err("attachment file was not uploaded to this station")
+      return Err(ATTACHMENT_NOT_UPLOADED)
     }
     if att_path_inside(path, staged_dir, sep) && upload_dirs.length() > 0 {
       let first_dir = upload_dirs[0]
@@ -745,11 +782,11 @@ pub fn resolve_hub_message_attachments(
     }
     let matched_dir = match owner_dir {
       Some(od) => od
-      None => return Err("attachment file was not uploaded to this station")
+      None => return Err(ATTACHMENT_NOT_UPLOADED)
     }
     let st_meta = match (fs.stat)(path) {
-      Some(m) => if m.is_file() { m } else { return Err("attachment file was not uploaded to this station") }
-      None => return Err("attachment file was not uploaded to this station")
+      Some(m) => if m.is_file() { m } else { return Err(ATTACHMENT_NOT_UPLOADED) }
+      None => return Err(ATTACHMENT_NOT_UPLOADED)
     }
     let given_w = parse_valid_dim_json(item, "width")
     let given_h = parse_valid_dim_json(item, "height")

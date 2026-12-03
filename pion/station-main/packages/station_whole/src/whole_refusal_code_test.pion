@@ -1,0 +1,31 @@
+// A reader's coded refusal reaches the app's answer with its code, and the reader's generic codes are station-main's.
+
+import "base_codec"
+import "readops_core"
+import "station_api"
+import "station_ops"
+
+test "the reader's generic refusal codes are station-main's" {
+  for status in 100..<600 {
+    assert(base_codec::json_stringify(readops_core::generic_refusal_code(status)) == base_codec::json_stringify(station_api::generic_code(status)))
+  }
+}
+
+test "a read's coded refusal keeps its code into the answer and through a read worker" {
+  let e = read_error_to_api(readops_core::refused_generic(400, "held: each held row's digest by its id"))
+  let want = "{\"error\":\"held: each held row's digest by its id\",\"errorCode\":{\"key\":\"station.refused.badRequest\",\"args\":{\"status\":400}}}"
+  assert(station_api::api_error_response(e).body.to_string() == want)
+  let back = offload_decode_error(offload_error(e).slice(1, offload_error(e).length()))
+  assert(station_api::api_error_response(back).body.to_string() == want)
+  let plain = read_error_to_api(readops_core::refused(404, "unknown thread 1"))
+  // (Node `read/pool.ts`: a reader's refusal with no code of its own gets the generic one of its status)
+  assert(station_api::api_error_response(plain).body.to_string() == "{\"error\":\"unknown thread 1\",\"errorCode\":{\"key\":\"station.refused.notFound\",\"args\":{\"status\":404}}}")
+}
+
+test "a code of the generic set keeps its cause as the words, whatever status it rides on (Node `wordsIn`)" {
+  // (a 409 carrying the generic code of a 404: not the generic code of its own status, still generic)
+  let e = station_api::ApiError::new(409, "held by another").with_code(station_api::generic_code(404))
+  assert(api_in_lang(e, station_api::Lang::Zh).message == "held by another")
+  let said = station_api::ApiError::refused(409, station_api::Lang::En, "station.drive.not_found")
+  assert(api_in_lang(said, station_api::Lang::Zh).message == station_ops::tr(station_ops::Lang::Zh, "station.drive.not_found"))
+}

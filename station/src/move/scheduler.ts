@@ -11,7 +11,8 @@ import { dirname, join } from "node:path";
 import { log } from "../ops/log.ts";
 import { KeptLog } from "./kept.ts";
 import { stationLang, tr } from "../ops/i18n.ts";
-import { type Item, type ItemState, type Module, type Need, type PlanReads, type Progress, type Waits, named, sameItem, Said, sayOf } from "./module.ts";
+import { code, type Coded, type NoticeArg, type NoticeCode, quote, render } from "../ops/notice-code.ts";
+import { type Item, type ItemState, type Module, type Need, type PlanReads, type Progress, type Waits, named, sameItem, Said, sayCodeOf, sayOf } from "./module.ts";
 
 /// An item as a plan shows it: what it is, where it stands, and what would be stopped here if it moved alone.
 export type Planned = Item & ItemState & { wouldStop: Need[] };
@@ -28,11 +29,12 @@ export type Selection = { module?: string; item?: string; all?: boolean; withNee
 /// `failures`: each item whose move failed, with its words: the turn goes on past it, only what needs it not started
 /// (refused, naming it); `failed` the first of them.
 /// `returned`: what moved only for an item that then did not go, brought back in the same turn.
-export type Outcome = { done: Need[]; refused: { item: Need; why: string }[]; stopped: { item: Need; waitsFor: Need }[]; resumed: Need[]; failed: { item: Need; error: string } | null; failures?: { item: Need; error: string }[]; returned?: Need[]; lent?: Need[] };
+/// `whyCode` and `errorCode`: their words as a code, kept beside them where they have one (GET /move sends it on).
+export type Outcome = { done: Need[]; refused: { item: Need; why: string; whyCode?: NoticeCode }[]; stopped: { item: Need; waitsFor: Need }[]; resumed: Need[]; failed: { item: Need; error: string; errorCode?: NoticeCode } | null; failures?: { item: Need; error: string; errorCode?: NoticeCode }[]; returned?: Need[]; lent?: Need[] };
 /// The last move or move back of a workspace's, as the app shows it (GET /move `last`): when it ended, who asked (a
 /// person's email; an agent's: its chat's session key), which way and with which station, and what came of it. A turn
 /// that could not begin (its plan refused) has `failed` with no item.
-export type Last = { at: number; by: string | null; how: "move" | "back"; station: string; asked?: Need; stoppedBy?: string | null; done: Need[]; refused: { item: Need; why: string }[]; stopped: { item: Need; waitsFor: Need }[]; resumed: Need[]; failed: { item: Need | null; error: string } | null; failures?: { item: Need; error: string }[]; returned?: Need[]; lent?: Need[] };
+export type Last = { at: number; by: string | null; how: "move" | "back"; station: string; asked?: Need; stoppedBy?: string | null; done: Need[]; refused: { item: Need; why: string; whyCode?: NoticeCode }[]; stopped: { item: Need; waitsFor: Need }[]; resumed: Need[]; failed: { item: Need | null; error: string; errorCode?: NoticeCode } | null; failures?: { item: Need; error: string; errorCode?: NoticeCode }[]; returned?: Need[]; lent?: Need[] };
 /// A single-chat migration failure or refusal kept per workspace (`move/chat-failures.json`).
 export type ChatFailure = { id: string; to: string; error: string; at: number };
 /// An item stopped here, kept: what it waits for, of which workspace.
@@ -52,10 +54,10 @@ export type SchedulerDeps = {
   now?: () => number;
   /// Why a turn with that station of `ws` cannot begin (move/station.ts `refusal`: switched off here or there); null:
   /// it can. Asked before anything is held.
-  refusal?: (ws: string, station: string) => Promise<string | null>;
+  refusal?: (ws: string, station: string) => Promise<NoticeCode | null>;
   /// Why moving all of a plan's chats to that station does not fit on its disk (move/station.ts `roomForAll`); null: it
   /// fits, or cannot be known. Asked of a whole move once its plan is read, before anything is held.
-  roomForAll?: (ws: string, station: string, plan: Plan) => Promise<string | null>;
+  roomForAll?: (ws: string, station: string, plan: Plan) => Promise<NoticeCode | null>;
   /// What keeps the station from updating itself while a turn goes on (updates/holds.ts `hold`): its let-go.
   hold?: () => () => void;
   /// What a turn under way as the station stopped says as its outcome, in the viewer's words.
@@ -288,7 +290,7 @@ export class Scheduler {
   /// Item `x` of the turn's plan as it stands now: what the plan said of it, but its state, the module's and the
   /// stopped set's now.
   #now(x: Planned): Planned {
-    const { state: _s, error: _e, progress: _p, waitsFor: _w, at: _a, waits: _ws, from: _f, lentTo: _l, ...item } = x;
+    const { state: _s, error: _e, errorCode: _ec, progress: _p, waitsFor: _w, at: _a, waits: _ws, from: _f, lentTo: _l, ...item } = x;
     const { at, ...st } = this.#stateOf(item);
     return { ...item, ...st, ...(at !== undefined && at !== this.#held?.to ? { at } : {}), wouldStop: x.wouldStop };
   }
@@ -426,8 +428,9 @@ export class Scheduler {
       },
       async (e) => {
         const at = this.#d.now?.() ?? 0;
-        const error = sayOf(e, "the turn");
-        await this.#keepLast(ws, { at, by, how, station, ...(asked !== undefined ? { asked } : {}), ...(this.#stopping !== null ? { stoppedBy: this.#stopping.by } : {}), done: [], refused: [], stopped: [], resumed: [], failed: { item: null, error } });
+        const said = sayCodeOf(e, "the turn");
+        const error = said.text;
+        await this.#keepLast(ws, { at, by, how, station, ...(asked !== undefined ? { asked } : {}), ...(this.#stopping !== null ? { stoppedBy: this.#stopping.by } : {}), done: [], refused: [], stopped: [], resumed: [], failed: { item: null, error, ...(said.code !== null ? { errorCode: said.code } : {}) } });
         if (how === "move" && asked?.module === "chats" && error !== "") {
           await this.#recordChatFailure(ws, { id: asked.id, to: station, error, at });
         }
@@ -519,7 +522,7 @@ export class Scheduler {
     const index = new Items(all);
     const find = (n: Need) => index.find(n);
     const chosen = select(all, sel);
-    if (chosen.length === 0) throw new Said(sel.item !== undefined ? say("noItem", { item: called({ module: sel.module ?? "", label: sel.item }) }) : say("nothing"));
+    if (chosen.length === 0) throw new Said(sel.item !== undefined ? sayCode("noItem", { item: calledCode({ module: sel.module ?? "", label: sel.item }) }) : sayCode("nothing"));
     // (with its needs: what it needs first, and what those need)
     const wanted = new Map<string, Planned>();
     const taking = new Set<string>();
@@ -530,18 +533,18 @@ export class Scheduler {
     // taken along for their sake, and the item that needs it is refused saying so: that need moves from its own row,
     // which says what it stops)
     const chosenNames = new Set(chosen.map(named));
-    const refusedWhy = new Map<string, string>();
+    const refusedWhy = new Map<string, Refusal>();
     /// Why need `x` cannot be had there: its own `cannot`, or a need of its own that cannot (said one step further);
     /// `again`: of this turn only (the other did not answer). Null: it can, or is there, or usable there.
-    const cannotOf = (x: Planned, seen = new Set<string>()): { why: string; again: boolean } | null => {
+    const cannotOf = (x: Planned, seen = new Set<string>()): { why: string; whyCode?: NoticeCode; again: boolean } | null => {
       if (x.state === "there" || this.#modules.get(x.module)!.usableThere?.(x) === true) return null;
-      if (x.cannot !== undefined) return { why: x.cannot, again: x.again === true };
+      if (x.cannot !== undefined) return { why: x.cannot, ...(x.cannotCode !== undefined ? { whyCode: x.cannotCode } : {}), again: x.again === true };
       if (seen.has(named(x))) return null;
       seen.add(named(x));
       for (const n of x.needs) {
         const y = find(n);
         const c = y === undefined ? null : cannotOf(y, seen);
-        if (c !== null) return { why: needCannot(y!, c.why), again: c.again };
+        if (c !== null) return { why: needCannot(y!, c.why), ...(c.whyCode !== undefined ? { whyCode: needCannotCode(y!, c.whyCode) } : {}), again: c.again };
       }
       return null;
     };
@@ -565,7 +568,9 @@ export class Scheduler {
       // one that cannot ever go leaves the way of arriving stopped there, waiting for it; one not answered this turn none)
       const blocked = p.cannot === undefined ? cannotGo(p) : undefined;
       if (blocked !== undefined && (blocked.again || sel.arriveStopped !== true)) {
-        refusedWhy.set(k, needCannot(blocked.x, blocked.why) + (blocked.again ? "" : say("orArrive")));
+        // (where it is not of this turn only, the words end with "or let it go ahead…": `needCannotOrArrive`)
+        const tail = blocked.again ? "needCannot" : "needCannotOrArrive";
+        refusedWhy.set(k, { why: say(tail, { need: called(blocked.x), why: blocked.why }), ...(blocked.whyCode !== undefined ? { whyCode: sayCode(tail, { need: calledCode(blocked.x), why: blocked.whyCode }) } : {}) });
         return;
       }
       if (sel.withNeeds === true || sel.all === true) {
@@ -586,8 +591,10 @@ export class Scheduler {
           if (others.length > 0) {
             const some = others.slice(0, 3).map(called).join(tr(stationLang(), "station.list.separator"));
             const more = others.length > 3 ? say("more", { n: others.length - 3 }) : "";
-            refusedWhy.set(k, say("wouldStop", { need: called(x), some: `${some}${more}` }));
-            refusedWhy.set(named(x), say("wouldStopIt", { some: `${some}${more}` }));
+            // (a code names one item; more are a list of codes, which no code holds: those are sent as words only)
+            const one = others.length === 1 ? calledCode(others[0]!) : undefined;
+            refusedWhy.set(k, { why: say("wouldStop", { need: called(x), some: `${some}${more}` }), ...(one !== undefined ? { whyCode: sayCode("wouldStop", { need: calledCode(x), some: one }) } : {}) });
+            refusedWhy.set(named(x), { why: say("wouldStopIt", { some: `${some}${more}` }), ...(one !== undefined ? { whyCode: sayCode("wouldStopIt", { some: one }) } : {}) });
             continue;
           }
           take(x);
@@ -596,18 +603,18 @@ export class Scheduler {
       wanted.set(k, p);
     };
     // (an item refused by what moves nothing is refused before any need of it moves: nothing is moved for it)
-    const notReady = new Map<string, string>();
+    const notReady = new Map<string, Coded>();
     for (const p of chosen) {
       const why = await this.#modules.get(p.module)!.ready?.(p, to);
-      if (typeof why === "string") notReady.set(named(p), why);
+      if (why !== null && why !== undefined) notReady.set(named(p), why);
     }
     for (const p of chosen) {
-      if (notReady.has(named(p))) out.refused.push({ item: { module: p.module, id: p.id }, why: notReady.get(named(p))! });
+      if (notReady.has(named(p))) out.refused.push({ item: { module: p.module, id: p.id }, ...refusal(notReady.get(named(p))!) });
       else take(p);
     }
     for (const k of refusedWhy.keys()) {
       const x = index.find({ module: k.slice(0, k.indexOf(" ")), id: k.slice(k.indexOf(" ") + 1) });
-      if (x !== undefined) out.refused.push({ item: { module: x.module, id: x.id }, why: refusedWhy.get(k)! });
+      if (x !== undefined) out.refused.push({ item: { module: x.module, id: x.id }, ...refusedWhy.get(k)! });
     }
     const thereNow = new Set(all.filter((x) => x.state === "there").map(named));
     // (an item whose move stops others here goes as late as it can, what it stops right after it: the owner's, an
@@ -617,11 +624,12 @@ export class Scheduler {
     // (what moved here leaves the stopped set at once and is saved so as the turn ends: a start drops one that moved)
     let unsaved = false;
     // (an item that fails stops only what needs it: every other item of the turn goes on)
-    const failedHere = new Map<string, string>();
-    const fail = (p: Need, error: string) => {
-      out.failures = [...(out.failures ?? []), { item: { module: p.module, id: p.id }, error }];
-      out.failed ??= { item: { module: p.module, id: p.id }, error };
-      failedHere.set(named(p), error);
+    const failedHere = new Map<string, Reason>();
+    const fail = (p: Need, said: Reason) => {
+      const failure = { item: { module: p.module, id: p.id }, error: said.text, ...(said.code !== null ? { errorCode: said.code } : {}) };
+      out.failures = [...(out.failures ?? []), failure];
+      out.failed ??= failure;
+      failedHere.set(named(p), said);
     };
     const lentNow = new Set<string>();
     /// Items asked for themselves that were lent this turn for what needs them: moved after the rest.
@@ -630,7 +638,7 @@ export class Scheduler {
       if (this.#stopping !== null) break;
       if (thereNow.has(named(p)) || refusedWhy.has(named(p))) continue;
       if (p.cannot !== undefined) {
-        out.refused.push({ item: p, why: p.cannot });
+        out.refused.push({ item: p, why: p.cannot, ...(p.cannotCode !== undefined ? { whyCode: p.cannotCode } : {}) });
         continue;
       }
       if (lending.has(named(p))) {
@@ -657,17 +665,17 @@ export class Scheduler {
           out.lent = [...(out.lent ?? []), { module: l.x.module, id: l.x.id }];
           this.#d.changed?.();
         } catch (e) {
-          fail(l.x, sayOf(e, named(l.x)));
+          fail(l.x, sayCodeOf(e, named(l.x)));
         }
       }
       const waits = p.needs.find((n) => !thereNow.has(named(n)) && find(n) !== undefined && this.#modules.get(n.module)!.usableThere?.(find(n)!) !== true);
       const waitsFailed = waits === undefined ? undefined : failedHere.get(named(waits));
       if (waitsFailed !== undefined) {
-        out.refused.push({ item: p, why: say("waitsFailed", { need: called(find(waits!)!), why: waitsFailed }) });
+        out.refused.push({ item: p, why: say("waitsFailed", { need: called(find(waits!)!), why: waitsFailed.text }), whyCode: sayCode("waitsFailed", { need: calledCode(find(waits!)!), why: waitsFailed.code ?? quote(waitsFailed.text) }) });
         continue;
       }
       if (waits !== undefined && sel.arriveStopped !== true) {
-        out.refused.push({ item: p, why: say("needsFirst", { need: called(find(waits)!) }) });
+        out.refused.push({ item: p, why: say("needsFirst", { need: called(find(waits)!) }), whyCode: sayCode("needsFirst", { need: calledCode(find(waits)!) }) });
         continue;
       }
       const m = this.#modules.get(p.module)!;
@@ -688,7 +696,7 @@ export class Scheduler {
       try {
         await m.move(p, to, (progress) => this.#d.progress?.(p, progress), waits === undefined ? undefined : { stoppedFor: { module: waits.module, id: waits.id, label: find(waits)?.label } });
       } catch (e) {
-        fail(p, sayOf(e, named(p)));
+        fail(p, sayCodeOf(e, named(p)));
         await this.#letGo(stops.flatMap((x) => this.#stopped.get(x) ?? []).filter((s) => sameItem(s.waitsFor, p)), true);
         unsaved = false;
         continue;
@@ -710,7 +718,7 @@ export class Scheduler {
       try {
         await this.#modules.get(p.module)!.move(p, to, (progress) => this.#d.progress?.(p, progress));
       } catch (e) {
-        fail(p, sayOf(e, named(p)));
+        fail(p, sayCodeOf(e, named(p)));
         continue;
       }
       thereNow.add(named(p));
@@ -741,7 +749,8 @@ export class Scheduler {
         try {
           await this.#modules.get(p.module)!.back(p, to);
         } catch (e) {
-          fail(p, say("notBroughtBack", { for: forWhom.map(called).join(tr(stationLang(), "station.list.separator")), what: called(p), why: sayOf(e, named(p)) }));
+          // (what it moved for are a list of codes, which no code holds: said as words only)
+          fail(p, { text: say("notBroughtBack", { for: forWhom.map(called).join(tr(stationLang(), "station.list.separator")), what: called(p), why: sayOf(e, named(p)) }), code: null });
           continue;
         }
         out.done = out.done.filter((d) => !sameItem(d, x));
@@ -770,7 +779,7 @@ export class Scheduler {
           this.#ended(p, 1);
           if (this.#stopped.remove(p) !== undefined) unsaved = true;
         } catch (e) {
-          fail(p, sayOf(e, named(p)));
+          fail(p, sayCodeOf(e, named(p)));
         }
       }
     }
@@ -788,7 +797,7 @@ export class Scheduler {
     const find = (n: Need) => index.find(n);
     // (what is there now: one whose move failed is here, no item of a move back)
     const chosen = select(all, sel).filter((x) => x.state === "there");
-    if (chosen.length === 0) throw new Said(sel.item !== undefined ? say("notThere", { item: called({ module: sel.module ?? "", label: sel.item }) }) : say("nothingThere"));
+    if (chosen.length === 0) throw new Said(sel.item !== undefined ? sayCode("notThere", { item: calledCode({ module: sel.module ?? "", label: sel.item }) }) : sayCode("nothingThere"));
     const backing = new Set(chosen.map(named));
     // (what follows what goes back: the items of `follow` there that need it, a chat's jobs, go back first, each arriving
     // stopped until it is here)
@@ -803,14 +812,16 @@ export class Scheduler {
     this.#bringing = backing;
     const stillThere = new Set(all.filter((x) => x.state === "there").map(named));
     // (an item that fails stops only what needs it: every other item of the turn goes on)
-    const failedThere = new Map<string, string>();
+    const failedThere = new Map<string, Reason>();
     for (const p of order(all.filter((x) => backing.has(named(x))), find).reverse()) {
       if (this.#stopping !== null) break;
       this.#current = p;
       const dependent = index.needing(p).find((x) => stillThere.has(named(x)));
       if (dependent !== undefined) {
         const failed = failedThere.get(named(dependent));
-        out.refused.push({ item: p, why: failed !== undefined ? say("backNeedsFailed", { item: called(dependent), why: failed }) : say("backNeeds", { item: called(dependent) }) });
+        out.refused.push(failed !== undefined
+          ? { item: p, why: say("backNeedsFailed", { item: called(dependent), why: failed.text }), whyCode: sayCode("backNeedsFailed", { item: calledCode(dependent), why: failed.code ?? quote(failed.text) }) }
+          : { item: p, why: say("backNeeds", { item: called(dependent) }), whyCode: sayCode("backNeeds", { item: calledCode(dependent) }) });
         continue;
       }
       // (what it needs that is still there and cannot be had here: it comes back stopped, waiting for it)
@@ -818,10 +829,11 @@ export class Scheduler {
       try {
         await this.#modules.get(p.module)!.back(p, from, waits === undefined ? undefined : { stoppedFor: { module: waits.module, id: waits.id, label: waits.label } });
       } catch (e) {
-        const error = sayOf(e, named(p));
-        out.failures = [...(out.failures ?? []), { item: { module: p.module, id: p.id }, error }];
-        out.failed ??= { item: { module: p.module, id: p.id }, error };
-        failedThere.set(named(p), error);
+        const said = sayCodeOf(e, named(p));
+        const failure = { item: { module: p.module, id: p.id }, error: said.text, ...(said.code !== null ? { errorCode: said.code } : {}) };
+        out.failures = [...(out.failures ?? []), failure];
+        out.failed ??= failure;
+        failedThere.set(named(p), said);
         continue;
       }
       if (waits !== undefined) {
@@ -1062,10 +1074,21 @@ function cycleThrough(start: Item, part: Set<string>, by: Map<string, Item>): It
 
 /// Why an item is refused for need `x`, which cannot go (and is not usable there): `x`'s own words of why (`why`).
 const needCannot = (x: Item, why: string) => say("needCannot", { need: called(x), why });
+/// `needCannot` as a code, of `why` as a code.
+const needCannotCode = (x: Item, why: NoticeCode) => sayCode("needCannot", { need: calledCode(x), why });
+/// A failure's words with their code (`errorCode`, sent beside them) where they have one: none, the words alone.
+type Reason = { text: string; code: NoticeCode | null };
+/// A refusal's words, with the code they are sent beside where they have one.
+type Refusal = { why: string; whyCode?: NoticeCode };
+const refusal = (c: Coded): Refusal => ({ why: c.text, whyCode: c.code });
 /// An item as people call it: what it is (its module's word) and its label, never its id (kept in the outcome's fields).
-export const called = (x: { module: string; label: string }) => tr(stationLang(), "station.move.called", { what: tr(stationLang(), `station.move.module.${x.module}`), label: x.module === "chats" ? x.label.replace(/^chat:/, "") : x.label });
+export const called = (x: { module: string; label: string }) => render(calledCode(x));
+/// `called` as a code (ops/notice-code.ts).
+export const calledCode = (x: { module: string; label: string }): NoticeCode => code("station.move.called", { what: code(`station.move.module.${x.module}`), label: x.module === "chats" ? x.label.replace(/^chat:/, "") : x.label });
 /// What the scheduler says, in the station's language (`station.move.sched.*`).
 const say = (key: string, args: Record<string, unknown> = {}) => tr(stationLang(), `station.move.sched.${key}`, args);
+/// `say` as a code.
+const sayCode = (key: string, args: Record<string, NoticeArg> = {}) => code(`station.move.sched.${key}`, args);
 
 function select(all: Planned[], sel: Selection): Planned[] {
   if (sel.all === true) return all.filter((x) => sel.module === undefined || x.module === sel.module);

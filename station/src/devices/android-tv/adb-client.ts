@@ -9,6 +9,7 @@ import net from "node:net";
 import { join } from "node:path";
 import { adbPath } from "../../adb/link.ts";
 import { wall } from "../../ops/fibers.ts";
+import { code, genericCode } from "../../ops/notice-code.ts";
 import { platform } from "../../platform/index.ts";
 import { resolveAndroidKeyCode } from "./proto.ts";
 import {
@@ -136,7 +137,7 @@ export class AndroidTvAdbClient {
   async #startServer(): Promise<void> {
     const bin = this.#adbBin();
     if (!bin) {
-      throw new AndroidTvError("adb_missing", "adb is not installed on this station");
+      throw new AndroidTvError("adb_missing", code("station.refused.device.adbMissing"));
     }
     await this.#ensureKeyDir();
     const runDir = join(this.#dataDir, "run");
@@ -185,7 +186,7 @@ export class AndroidTvAdbClient {
 
     if (!up) {
       child.kill("SIGKILL");
-      throw new AndroidTvError("adb_failed", "failed to start isolated Android TV adb server");
+      throw new AndroidTvError("adb_failed", "failed to start isolated Android TV adb server", { errorCode: genericCode(502) });
     }
     this.#serverChild = child;
     child.once("exit", () => {
@@ -204,7 +205,7 @@ export class AndroidTvAdbClient {
       const socket = net.connect(target);
       const stop = wall.after(5_000, () => {
         socket.destroy();
-        reject(new AndroidTvError("adb_failed", "timed out connecting to isolated Android TV adb server"));
+        reject(new AndroidTvError("adb_failed", "timed out connecting to isolated Android TV adb server", { errorCode: genericCode(502) }));
       });
       socket.once("error", (err) => {
         stop();
@@ -224,7 +225,7 @@ export class AndroidTvAdbClient {
     if (this.#customExec !== null) return this.#customExec(args, opts);
     await this.#ensureServer();
     const bin = this.#adbBin();
-    if (!bin) throw new AndroidTvError("adb_missing", "adb is not installed on this station");
+    if (!bin) throw new AndroidTvError("adb_missing", code("station.refused.device.adbMissing"));
     const env: NodeJS.ProcessEnv = {
       ...process.env,
       ADB_VENDOR_KEYS: this.keyDir,
@@ -246,11 +247,11 @@ export class AndroidTvAdbClient {
       const stop = wall.after(timeoutMs, () => {
         timedOut = true;
         child.kill("SIGKILL");
-        reject(new AndroidTvError("timeout", `adb ${args[0] ?? ""} timed out`));
+        reject(new AndroidTvError("timeout", `adb ${args[0] ?? ""} timed out`, { errorCode: genericCode(502) }));
       });
       child.once("error", (err) => {
         stop();
-        reject(new AndroidTvError("adb_failed", err.message));
+        reject(new AndroidTvError("adb_failed", err.message, { errorCode: genericCode(502) }));
       });
       child.stdout?.on("data", (c: Buffer) => stdout.push(c));
       child.stderr?.on("data", (c: Buffer) => stderr.push(c));
@@ -271,7 +272,7 @@ export class AndroidTvAdbClient {
   }): Promise<{ credentials: AndroidTvAdbCredentials; model?: string }> {
     const pin = params.pin.trim();
     if (!/^[0-9]{6}$/.test(pin)) {
-      throw new AndroidTvError("invalid_pin", "Android wireless debugging pairing code must be 6 digits");
+      throw new AndroidTvError("invalid_pin", code("station.refused.device.pinWrong"));
     }
     const pairTarget = `${params.host}:${params.pairPort}`;
     const pairRes = await this.exec(["pair", pairTarget, pin]);
@@ -303,10 +304,7 @@ export class AndroidTvAdbClient {
     const stateRes = await this.exec(["-s", serial, "get-state"]);
     const stateOut = `${stateRes.stdout.toString("utf8")}\n${stateRes.stderr.toString("utf8")}`.trim();
     if (stateOut.includes("unauthorized")) {
-      throw new AndroidTvError(
-        "adb_unauthorized",
-        "TV has not authorized USB/network debugging yet; click 'Always allow' on the TV screen and retry",
-      );
+      throw new AndroidTvError("adb_unauthorized", code("station.refused.device.adbUnauthorized"));
     }
     if (stateRes.code !== 0 || !stateOut.includes("device")) {
       throw new AndroidTvError("connect_failed", `adb device not ready (${stateOut || `exit ${stateRes.code}`})`);
@@ -335,7 +333,7 @@ export class AndroidTvAdbClient {
     const after = await this.exec(["-s", serial, "get-state"]);
     const afterOut = `${after.stdout.toString("utf8")}\n${after.stderr.toString("utf8")}`.trim();
     if (afterOut.includes("unauthorized")) {
-      throw new AndroidTvError("adb_unauthorized", "TV ADB debugging is unauthorized; approve the prompt on the TV screen");
+      throw new AndroidTvError("adb_unauthorized", code("station.refused.device.adbUnauthorized"));
     }
     if (after.code !== 0 || !afterOut.includes("device")) {
       throw new AndroidTvError("connect_failed", `adb device ${serial} is not ready: ${afterOut}`);

@@ -25,6 +25,7 @@ import { shareRefusal, Sharing } from "../src/share/index.ts";
 import { Rig, message, settle, testClock } from "./hub-fakes.ts";
 import { PeerGone } from "../src/mesh/peer.ts";
 import { sessionKey } from "../src/sessions/hub.ts";
+import type { NoticeCode } from "../src/ops/notice-code.ts";
 
 type Json = any;
 const WS = "ws";
@@ -543,6 +544,9 @@ test("the other station not answering what logins it has as the plan asks: the c
   assert.deepEqual(out.done, []);
   assert.deepEqual(out.refused.map((r) => r.item.id), [one.key], "the chat, nothing else tried");
   assert.match(out.refused[0]!.why, /^(it needs account “[^”]+” there, which cannot go: the other station did not answer whether it has it: ask again|它需要账号「[^」]+」在那边，而那一项迁不了：另一台 station 没有回答它那边有没有这一项：再试一次)$/);
+  // (the need's reason nested in the frame, as the words say it: the plan was not answered, so ask again)
+  assert.equal(out.refused[0]!.whyCode?.key, "station.move.sched.needCannot");
+  assert.deepEqual((out.refused[0]!.whyCode?.args as Record<string, NoticeCode>).why, { key: "station.move.sched.unanswered" });
   assert.equal(present(a, "max").share, undefined, "not shared");
   assert.equal(JSON.parse(readFileSync(join(a.rig.dir, "homes", "max", ".credentials.json"), "utf8")).claudeAiOauth.refreshToken, "r", "its login here");
   assert.equal(b.rig.raw.profiles.some((p: Json) => p.id === "max"), false, "nothing of it there");
@@ -703,7 +707,10 @@ test("one shared before with every station: the other only borrowing it, it is h
   assert.equal(accounts.usableThere!(item), true, "usable there");
   assert.deepEqual(item.wouldStop, [], "borrowed here once it moved");
   // a move back asked of B anyway: refused, saying where the login is
-  await assert.rejects(b.bus.handle(WS, A, { method: "move.back", module: "accounts", id: account, to: A }), /only borrows it, its login is on A \(the station asking\)/);
+  await assert.rejects(b.bus.handle(WS, A, { method: "move.back", module: "accounts", id: account, to: A }), (e: any) => {
+    assert.deepEqual(e.errorCode, { key: "station.refused.move.accountBorrowed", args: { id: account, name: "A" } });
+    return true;
+  });
   const out = await a.moves.scheduler.move(WS, B, { module: "accounts", item: account });
   await quiet();
   assert.equal(out.failed, null, JSON.stringify(out));
@@ -915,6 +922,7 @@ test("a login a third station hosts and shares with this one but not the other: 
   const plan = await a.moves.scheduler.plan(WS, B);
   const item = plan.items.find((x) => x.id === account);
   assert.equal(item?.cannot, moveBorrowed, "it cannot move, in words");
+  assert.deepEqual(item?.cannotCode, { key: "station.share.moveBorrowed" }, "and in its code");
   const accounts = a.moves.modules.find((m) => m.id === "accounts")!;
   assert.equal(accounts.usableThere!(item!), false);
   assert.equal(accounts.canLend!(item!), false, "not this station's to lend");
@@ -1135,7 +1143,7 @@ test("a login that cannot be shared moved alone: the chat on it stopped stays st
   // stopped settled then, as a request of B's heard then settles it, move/station.ts `heard`)
   const hold = a.rig.hub.holdChat.bind(a.rig.hub);
   let settled: unknown[] | null = null;
-  a.rig.hub.holdChat = async (k: string, why: string, notice?: () => string) => {
+  a.rig.hub.holdChat = async (k: string, why: string, notice?: () => NoticeCode) => {
     await hold(k, why, notice);
     if (k === one.key && settled === null) settled = await a.moves.scheduler.settleStopped(B);
   };
@@ -1226,7 +1234,7 @@ test("a chat moved with its login that cannot be shared in one turn, then brough
   // (a person's word to it on B while it is handed back is caught up after it is shown here)
   const held = Promise.withResolvers<void>();
   const hold = b.rig.hub.holdChat.bind(b.rig.hub);
-  b.rig.hub.holdChat = async (k: string, why: string, notice?: () => string) => {
+  b.rig.hub.holdChat = async (k: string, why: string, notice?: () => NoticeCode) => {
     await hold(k, why, notice);
     if (k === one.key && why.startsWith("moving")) {
       const thread = b.rig.store.homeChat(one.key)!.id;

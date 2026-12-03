@@ -174,7 +174,7 @@ fn remove_outbound_at(queue : Array[OutboundTell], idx : Int) -> Unit {
 /// Unified reply settlement for BOTH direct (`daemon_core_mesh_done.pion`) and front (`daemon_core_front.pion`)
 /// outbound completion paths:
 /// - For RPC asks (`has_on_ask == true`), a valid JSON reply with `"error"` settles IMMEDIATELY as
-///   `PeerAskOutcome::Refused(err)` with `should_retry = false` (never retried via `parse_tell_reply` until timeout!).
+///   `PeerAskOutcome::Refused(err, code)` with `should_retry = false` (never retried via `parse_tell_reply` until timeout!).
 ///   Only transport/stream errors or empty/malformed wire replies retry.
 /// - For fire-and-forget background tells (`has_on_ask == false`), preserves `parse_tell_reply` retry behavior.
 pub fn settle_outbound_reply(
@@ -191,13 +191,13 @@ pub fn settle_outbound_reply(
     if method == "share.copilotLease" {
       let outcome = match copilot_mesh_reply(reply_str) {
         Ok(j) => PeerAskOutcome::Ok(j)
-        Err(e) => PeerAskOutcome::Refused(e)
+        Err(e) => PeerAskOutcome::Refused(e, None)
       }
       return (false, None, Some(outcome))
     }
     let outcome = parse_peer_ask_outcome_inner(reply_str, !strict_outcome)
     match outcome {
-      PeerAskOutcome::Ok(_) | PeerAskOutcome::Refused(_) => (false, None, Some(outcome))
+      PeerAskOutcome::Ok(_) | PeerAskOutcome::Refused(_, _) => (false, None, Some(outcome))
       PeerAskOutcome::Transport(_) => {
         if method == "share.lend" {
           (false, None, Some(outcome))
@@ -495,8 +495,8 @@ pub enum StreamStartAction {
   BufferBinary(Int)
   /// Role accepted this stream for incremental `on_stream_chunk` / `on_stream_end` delivery.
   Streaming
-  /// Role rejected this stream immediately with an error message.
-  Reject(String)
+  /// Role rejected this stream immediately: its error message and the code beside it, if it has one.
+  Reject(String, Option[base_codec::Json])
 }
 
 pub enum DaemonExtraEvent {

@@ -279,7 +279,7 @@ export async function staged(hub: Hub, key: string, args: Args, links: boolean):
         try {
           copy = await take(path);
         } catch (e) {
-          if (line === null || !(e instanceof PlaceRefused) || e.code !== "gone") throw e;
+          if (line === null || !(e instanceof PlaceRefused) || e.reason !== "gone") throw e;
           copy = await take(path.slice(0, line.index));
         }
         const as = copy.includes(" ") ? `<${copy}>` : copy;

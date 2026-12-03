@@ -35,6 +35,7 @@ export type KeeperDeps = { ended?(session: string): boolean; revoked?(h: Held): 
 } };
 
 import { hostAllowed } from "../secret-run/host.ts";
+import { type Why, cause, keyed, requestIs } from "./why.ts";
 export { hostAllowed };
 
 /// The value a grant's secret is used as: a token's value, a login's password, an SSH key's private key, a file's
@@ -208,45 +209,45 @@ export class Keeper {
   /// Check and open a grant without changing the keeper. The returned operation takes it once, provided the box
   /// still belongs to this request and the grant has not expired. This lets callers verify the decision's database
   /// state under a write transaction without holding that writer during signature verification and decryption.
-  prepareAccept(lock: LockState, vault: Vault, item: Item, request: Request, grant: Grant, expectedSub?: string): string | (() => string | null) {
+  prepareAccept(lock: LockState, vault: Vault, item: Item, request: Request, grant: Grant, expectedSub?: string): Why | (() => Why | null) {
     const g = grant as any;
-    if (g === null || typeof g !== "object" || g.v !== 1) return "a grant is {v: 1, …}";
-    if (request.status !== "pending") return `the request is ${request.status}`;
-    if (g.ws !== request.ws || g.request !== request.id || g.vault !== request.vault || g.item !== request.item || g.mode !== request.mode) return "the grant is not for this request as asked";
-    if (vault.id !== request.vault || item.id !== request.item || item.deleted || item.listing === undefined) return "the item is not one agents may ask for";
-    if (!item.listing.modes.includes(g.mode as Mode)) return `the item is not given by ${g.mode}`;
-    if (typeof g.scope !== "string" || !Object.hasOwn(LASTS, g.scope)) return "scope is once, hour or chat";
-    if (request.timeout && g.scope !== "once" && g.timeout === undefined) return "this request needs an approval with its timeout; update the app";
-    if (g.timeout !== undefined && (g.timeout === null || typeof g.timeout !== "object" || !["idle", "fixed"].includes(g.timeout.kind) || !Number.isSafeInteger(g.timeout.seconds) || g.timeout.seconds < 1 || g.timeout.seconds > LASTS[g.scope as Scope] || g.scope === "once" || !Number.isSafeInteger(g.at) || g.exp !== g.at + g.timeout.seconds)) return "invalid grant timeout";
+    if (g === null || typeof g !== "object" || g.v !== 1) return cause("a grant is {v: 1, …}");
+    if (request.status !== "pending") return requestIs(request.status);
+    if (g.ws !== request.ws || g.request !== request.id || g.vault !== request.vault || g.item !== request.item || g.mode !== request.mode) return cause("the grant is not for this request as asked");
+    if (vault.id !== request.vault || item.id !== request.item || item.deleted || item.listing === undefined) return keyed("station.refused.vault.itemGone");
+    if (!item.listing.modes.includes(g.mode as Mode)) return cause(`the item is not given by ${g.mode}`);
+    if (typeof g.scope !== "string" || !Object.hasOwn(LASTS, g.scope)) return cause("scope is once, hour or chat");
+    if (request.timeout && g.scope !== "once" && g.timeout === undefined) return cause("this request needs an approval with its timeout; update the app");
+    if (g.timeout !== undefined && (g.timeout === null || typeof g.timeout !== "object" || !["idle", "fixed"].includes(g.timeout.kind) || !Number.isSafeInteger(g.timeout.seconds) || g.timeout.seconds < 1 || g.timeout.seconds > LASTS[g.scope as Scope] || g.scope === "once" || !Number.isSafeInteger(g.at) || g.exp !== g.at + g.timeout.seconds)) return cause("invalid grant timeout");
     const lasts = item.listing.lasts ?? vault.lasts;
-    if (!allows(lasts, g.scope)) return `the item is granted for ${lasts} at most`;
+    if (!allows(lasts, g.scope)) return cause(`the item is granted for ${lasts} at most`);
     const now = this.#now();
-    if (!Number.isSafeInteger(g.exp) || g.exp <= now || g.exp > now + LASTS[g.scope as Scope] + SLACK) return "the grant's expiry is out of range for its scope";
+    if (!Number.isSafeInteger(g.exp) || g.exp <= now || g.exp > now + LASTS[g.scope as Scope] + SLACK) return cause("the grant's expiry is out of range for its scope");
     if (!Array.isArray(g.hosts) || !g.hosts.every((h: unknown) => typeof h === "string" && (item.listing!.hosts.includes(h) || (!h.startsWith("*.") && hostAllowed(h, item.listing!.hosts))))) {
-      return "the grant's hosts are not all the item's";
+      return cause("the grant's hosts are not all the item's");
     }
-    if (g.mode === "proxy" && g.hosts.length === 0) return "a grant through the proxy names its hosts";
-    if (g.mode === "browser" && g.hosts.length === 0) return "a sign-in's grant names its sites (an app from before sign-ins sends none: update it)";
+    if (g.mode === "proxy" && g.hosts.length === 0) return cause("a grant through the proxy names its hosts");
+    if (g.mode === "browser" && g.hosts.length === 0) return cause("a sign-in's grant names its sites (an app from before sign-ins sends none: update it)");
     const by = typeof g.sig?.key === "string" ? signersOf(lock, g.sig.key) : [];
     const matched = expectedSub !== undefined
       ? (vault.members.includes(expectedSub) ? by.find((s) => s.sub === expectedSub) : undefined)
       : by.find((s) => vault.members.includes(s.sub));
-    if (matched === undefined) return "a grant is signed by a vault member's device in the lock";
-    if (!signedOk(g, TAG.grant)) return "the grant's signature is invalid";
+    if (matched === undefined) return cause("a grant is signed by a vault member's device in the lock");
+    if (!signedOk(g, TAG.grant)) return cause("the grant's signature is invalid");
     const box = this.#boxes.get(request.id);
-    if (box === undefined) return "this station no longer holds the request's box (it restarted): ask again";
+    if (box === undefined) return keyed("station.refused.request.lostOnRestart");
     let secret: Secret;
     try {
       secret = JSON.parse(Buffer.from(openSeal(box, g.secret, grantContext(request.ws, request.id))).toString("utf8"));
     } catch {
-      return "the grant's secret does not open";
+      return cause("the grant's secret does not open");
     }
-    if (secret === null || typeof secret !== "object" || valueOf(secret) === null) return "the grant's secret has no value to use";
+    if (secret === null || typeof secret !== "object" || valueOf(secret) === null) return cause("the grant's secret has no value to use");
     const checked = structuredClone(grant);
     const signer = { sub: matched.sub, device: matched.device, signKey: g.sig.key as string };
     return () => {
-      if (this.#boxes.get(request.id) !== box) return "this station no longer holds the request's box (it restarted): ask again";
-      if (checked.exp <= this.#now()) return "the grant's expiry is out of range for its scope";
+      if (this.#boxes.get(request.id) !== box) return keyed("station.refused.request.lostOnRestart");
+      if (checked.exp <= this.#now()) return cause("the grant's expiry is out of range for its scope");
       this.#boxes.delete(request.id);
       this.#hold({ request: { ...request, status: "granted" }, grant: checked, secret, uses: 0, signer });
       return null;
@@ -254,53 +255,53 @@ export class Keeper {
   }
 
   /// Takes `grant` for `request` (of `item` in `vault`, as the lock has it now); why not, or null when taken.
-  accept(lock: LockState, vault: Vault, item: Item, request: Request, grant: Grant, expectedSub?: string): string | null {
+  accept(lock: LockState, vault: Vault, item: Item, request: Request, grant: Grant, expectedSub?: string): Why | null {
     const prepared = this.prepareAccept(lock, vault, item, request, grant, expectedSub);
-    return typeof prepared === "string" ? prepared : prepared();
+    return typeof prepared === "function" ? prepared() : prepared;
   }
 
   /// Check and open a cross-workspace personal secret grant without changing the keeper.
   /// `expectedSub` is the authenticated viewer's sub (whose email matches `request.owner`).
-  prepareAcceptCross(lock: LockState, entry: CrossListing, request: Request, grant: Grant, expectedSub: string): string | (() => string | null) {
+  prepareAcceptCross(lock: LockState, entry: CrossListing, request: Request, grant: Grant, expectedSub: string): Why | (() => Why | null) {
     const g = grant as any;
-    if (g === null || typeof g !== "object" || g.v !== 1) return "a grant is {v: 1, …}";
-    if (request.status !== "pending") return `the request is ${request.status}`;
-    if (request.cross === undefined) return "not a cross-workspace request";
-    if (g.ws !== request.ws || g.request !== request.id || g.vault !== request.vault || g.item !== request.item || g.mode !== request.mode) return "the grant is not for this request as asked";
+    if (g === null || typeof g !== "object" || g.v !== 1) return cause("a grant is {v: 1, …}");
+    if (request.status !== "pending") return requestIs(request.status);
+    if (request.cross === undefined) return cause("not a cross-workspace request");
+    if (g.ws !== request.ws || g.request !== request.id || g.vault !== request.vault || g.item !== request.item || g.mode !== request.mode) return cause("the grant is not for this request as asked");
     if (g.sourceWs !== request.cross.workspace || entry.sourceWs !== request.cross.workspace || entry.vault !== request.vault || entry.item !== request.item) {
-      return "the grant's source workspace does not match the request";
+      return cause("the grant's source workspace does not match the request");
     }
-    if (!entry.listing.modes.includes(g.mode as Mode)) return `the item is not given by ${g.mode}`;
-    if (typeof g.scope !== "string" || !Object.hasOwn(LASTS, g.scope)) return "scope is once, hour or chat";
-    if (request.timeout && g.scope !== "once" && g.timeout === undefined) return "this request needs an approval with its timeout; update the app";
-    if (g.timeout !== undefined && (g.timeout === null || typeof g.timeout !== "object" || !["idle", "fixed"].includes(g.timeout.kind) || !Number.isSafeInteger(g.timeout.seconds) || g.timeout.seconds < 1 || g.timeout.seconds > LASTS[g.scope as Scope] || g.scope === "once" || !Number.isSafeInteger(g.at) || g.exp !== g.at + g.timeout.seconds)) return "invalid grant timeout";
+    if (!entry.listing.modes.includes(g.mode as Mode)) return cause(`the item is not given by ${g.mode}`);
+    if (typeof g.scope !== "string" || !Object.hasOwn(LASTS, g.scope)) return cause("scope is once, hour or chat");
+    if (request.timeout && g.scope !== "once" && g.timeout === undefined) return cause("this request needs an approval with its timeout; update the app");
+    if (g.timeout !== undefined && (g.timeout === null || typeof g.timeout !== "object" || !["idle", "fixed"].includes(g.timeout.kind) || !Number.isSafeInteger(g.timeout.seconds) || g.timeout.seconds < 1 || g.timeout.seconds > LASTS[g.scope as Scope] || g.scope === "once" || !Number.isSafeInteger(g.at) || g.exp !== g.at + g.timeout.seconds)) return cause("invalid grant timeout");
     const lasts = entry.listing.lasts ?? entry.vaultLasts;
-    if (!allows(lasts, g.scope)) return `the item is granted for ${lasts} at most`;
+    if (!allows(lasts, g.scope)) return cause(`the item is granted for ${lasts} at most`);
     const now = this.#now();
-    if (!Number.isSafeInteger(g.exp) || g.exp <= now || g.exp > now + LASTS[g.scope as Scope] + SLACK) return "the grant's expiry is out of range for its scope";
+    if (!Number.isSafeInteger(g.exp) || g.exp <= now || g.exp > now + LASTS[g.scope as Scope] + SLACK) return cause("the grant's expiry is out of range for its scope");
     if (!Array.isArray(g.hosts) || !g.hosts.every((h: unknown) => typeof h === "string" && (entry.listing.hosts.includes(h) || (!h.startsWith("*.") && hostAllowed(h, entry.listing.hosts))))) {
-      return "the grant's hosts are not all the item's";
+      return cause("the grant's hosts are not all the item's");
     }
-    if (g.mode === "proxy" && g.hosts.length === 0) return "a grant through the proxy names its hosts";
-    if (g.mode === "browser" && g.hosts.length === 0) return "a sign-in's grant names its sites (an app from before sign-ins sends none: update it)";
+    if (g.mode === "proxy" && g.hosts.length === 0) return cause("a grant through the proxy names its hosts");
+    if (g.mode === "browser" && g.hosts.length === 0) return cause("a sign-in's grant names its sites (an app from before sign-ins sends none: update it)");
     const by = typeof g.sig?.key === "string" ? signersOf(lock, g.sig.key) : [];
     const matched = by.find((s) => s.sub === expectedSub);
-    if (matched === undefined) return "a cross-workspace grant is signed by its owner's device in the lock";
-    if (!signedOk(g, TAG.grant)) return "the grant's signature is invalid";
+    if (matched === undefined) return cause("a cross-workspace grant is signed by its owner's device in the lock");
+    if (!signedOk(g, TAG.grant)) return cause("the grant's signature is invalid");
     const box = this.#boxes.get(request.id);
-    if (box === undefined) return "this station no longer holds the request's box (it restarted): ask again";
+    if (box === undefined) return keyed("station.refused.request.lostOnRestart");
     let secret: Secret;
     try {
       secret = JSON.parse(Buffer.from(openSeal(box, g.secret, grantContext(request.ws, request.id))).toString("utf8"));
     } catch {
-      return "the grant's secret does not open";
+      return cause("the grant's secret does not open");
     }
-    if (secret === null || typeof secret !== "object" || valueOf(secret) === null) return "the grant's secret has no value to use";
+    if (secret === null || typeof secret !== "object" || valueOf(secret) === null) return cause("the grant's secret has no value to use");
     const checked = structuredClone(grant);
     const signer = { sub: matched.sub, device: matched.device, signKey: g.sig.key as string };
     return () => {
-      if (this.#boxes.get(request.id) !== box) return "this station no longer holds the request's box (it restarted): ask again";
-      if (checked.exp <= this.#now()) return "the grant's expiry is out of range for its scope";
+      if (this.#boxes.get(request.id) !== box) return keyed("station.refused.request.lostOnRestart");
+      if (checked.exp <= this.#now()) return cause("the grant's expiry is out of range for its scope");
       this.#boxes.delete(request.id);
       this.#hold({ request: { ...request, status: "granted" }, grant: checked, secret, uses: 0, signer });
       return null;
@@ -310,18 +311,18 @@ export class Keeper {
   /// Holds an item of the plain library for `request`, as its owner decided ( 不加锁的库): no seal and no
   /// signature, the secret read from the station's own store; the same limits as a grant's otherwise.
   /// `lasts`: the longest grant it is given for (the item's own, else its owner's for the library; none: any).
-  hold(request: Request, d: { scope: Scope; hosts: string[]; listing: { modes: Mode[]; hosts: string[] }; lasts: Scope | null; timeout?: { kind: "idle" | "fixed"; seconds: number } }, secret: Secret): string | null {
-    if (request.status !== "pending") return `the request is ${request.status}`;
-    if (!Object.hasOwn(LASTS, d.scope)) return "scope is once, hour or chat";
-    if (request.timeout && d.scope !== "once" && d.timeout === undefined) return "this request needs an approval with its timeout; update the app";
-    if (!allows(d.lasts, d.scope)) return `the item is granted for ${d.lasts} at most`;
-    if (d.timeout !== undefined && (d.timeout === null || typeof d.timeout !== "object" || !["idle", "fixed"].includes(d.timeout.kind) || !Number.isSafeInteger(d.timeout.seconds) || d.timeout.seconds < 1 || d.timeout.seconds > LASTS[d.scope] || d.scope === "once")) return "invalid grant timeout";
-    if (request.mode === "browse") return "browse requests cannot be granted";
-    if (!d.listing.modes.includes(request.mode)) return `the item is not given by ${request.mode}`;
-    if (!d.hosts.every((h) => d.listing.hosts.includes(h) || (!h.startsWith("*.") && hostAllowed(h, d.listing.hosts)))) return "the hosts are not all the item's";
-    if (request.mode === "proxy" && d.hosts.length === 0) return "given through the proxy, it names its hosts";
-    if (request.mode === "browser" && d.hosts.length === 0) return "a sign-in's grant names its sites";
-    if (valueOf(secret) === null) return "the item has no value to use";
+  hold(request: Request, d: { scope: Scope; hosts: string[]; listing: { modes: Mode[]; hosts: string[] }; lasts: Scope | null; timeout?: { kind: "idle" | "fixed"; seconds: number } }, secret: Secret): Why | null {
+    if (request.status !== "pending") return requestIs(request.status);
+    if (!Object.hasOwn(LASTS, d.scope)) return cause("scope is once, hour or chat");
+    if (request.timeout && d.scope !== "once" && d.timeout === undefined) return cause("this request needs an approval with its timeout; update the app");
+    if (!allows(d.lasts, d.scope)) return cause(`the item is granted for ${d.lasts} at most`);
+    if (d.timeout !== undefined && (d.timeout === null || typeof d.timeout !== "object" || !["idle", "fixed"].includes(d.timeout.kind) || !Number.isSafeInteger(d.timeout.seconds) || d.timeout.seconds < 1 || d.timeout.seconds > LASTS[d.scope] || d.scope === "once")) return cause("invalid grant timeout");
+    if (request.mode === "browse") return cause("browse requests cannot be granted");
+    if (!d.listing.modes.includes(request.mode)) return cause(`the item is not given by ${request.mode}`);
+    if (!d.hosts.every((h) => d.listing.hosts.includes(h) || (!h.startsWith("*.") && hostAllowed(h, d.listing.hosts)))) return cause("the hosts are not all the item's");
+    if (request.mode === "proxy" && d.hosts.length === 0) return cause("given through the proxy, it names its hosts");
+    if (request.mode === "browser" && d.hosts.length === 0) return cause("a sign-in's grant names its sites");
+    if (valueOf(secret) === null) return cause("the item has no value to use");
     const now = this.#now();
     const grant = { v: 1, ws: request.ws, request: request.id, vault: request.vault, item: request.item, mode: request.mode, hosts: d.hosts, scope: d.scope, exp: now + (d.timeout?.seconds ?? LASTS[d.scope]), ...(d.timeout ? { timeout: d.timeout } : {}), secret: "", at: now } as unknown as Grant;
     this.#hold({ request: { ...request, status: "granted" }, grant, secret, uses: 0 });

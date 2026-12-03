@@ -28,7 +28,10 @@ test "jobs parse_usize and rust_lines" {
     _ => assert(false)
   }
   match parse_usize(Some(base_codec::json_num(10.0))) {
-    Err(readops_core::ReadError::Refused(500, msg)) => assert(msg == "text.replace is not a function")
+    Err(readops_core::ReadError::RefusedCoded(500, msg, code)) => {
+      assert(msg == "text.replace is not a function")
+      assert(base_codec::json_stringify(code) == "{\"key\":\"station.refused.failed\",\"args\":{\"status\":500}}")
+    }
     _ => assert(false)
   }
   match parse_usize(Some(base_codec::json_num(-1.0))) {

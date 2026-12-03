@@ -4,6 +4,7 @@
 import { randomBytes, X509Certificate } from "node:crypto";
 import tls, { type TLSSocket } from "node:tls";
 import { wall } from "../../ops/fibers.ts";
+import { code, genericCode } from "../../ops/notice-code.ts";
 import { certSha256Hex, computePairingSecretHash, generateClientCert } from "./cert.ts";
 import {
   decodePairingMessage,
@@ -126,7 +127,7 @@ class FramedTlsChannel {
       const stop = wall.after(timeoutMs, () => {
         const idx = this.#waiters.indexOf(waiter);
         if (idx >= 0) this.#waiters.splice(idx, 1);
-        waiter.reject(new AndroidTvError("timeout", "timed out waiting for TV response"));
+        waiter.reject(new AndroidTvError("timeout", code("station.refused.device.tvNoAnswer")));
       });
       this.#waiters.push(waiter);
     });
@@ -157,13 +158,13 @@ function connectTls(opts: {
       if (settled) return;
       settled = true;
       socket.destroy();
-      reject(new AndroidTvError("timeout", `timed out connecting to ${opts.host}:${opts.port}`));
+      reject(new AndroidTvError("timeout", code("station.refused.device.tvUnreachable", { host: opts.host, port: opts.port })));
     });
     socket.once("error", (err) => {
       if (settled) return;
       settled = true;
       stop();
-      reject(new AndroidTvError("connect_failed", `failed to connect to ${opts.host}:${opts.port}: ${err.message}`));
+      reject(new AndroidTvError("connect_failed", code("station.refused.device.tvUnreachable", { host: opts.host, port: opts.port })));
     });
     socket.once("secureConnect", () => {
       if (settled) return;
@@ -172,7 +173,7 @@ function connectTls(opts: {
       const rawPeer = socket.getPeerCertificate(false);
       if (!rawPeer || !Buffer.isBuffer(rawPeer.raw) || rawPeer.raw.length === 0) {
         socket.destroy();
-        reject(new AndroidTvError("auth_failed", "TV did not present a TLS certificate"));
+        reject(new AndroidTvError("auth_failed", "TV did not present a TLS certificate", { errorCode: genericCode(401) }));
         return;
       }
       const peerCert = new X509Certificate(rawPeer.raw);
@@ -253,11 +254,11 @@ export class AndroidTvRemoteClient {
   }): Promise<{ credentials: AndroidTvRemoteCredentials; model?: string }> {
     const active = this.#activePairs.get(params.pairToken);
     if (!active) {
-      throw new AndroidTvError("invalid_pair_token", "Remote v2 pairing session not found or expired");
+      throw new AndroidTvError("invalid_pair_token", code("station.refused.device.pairSessionLost"));
     }
     const cleanPin = params.pin.trim().toUpperCase();
     if (!/^[0-9A-F]{6}$/.test(cleanPin)) {
-      throw new AndroidTvError("invalid_pin", "pairing code must be 6 hexadecimal characters (e.g. A3F19C)");
+      throw new AndroidTvError("invalid_pin", code("station.refused.device.pinWrong"));
     }
     const pinBytes = Buffer.from(cleanPin, "hex");
     const hash = computePairingSecretHash({
@@ -267,7 +268,7 @@ export class AndroidTvRemoteClient {
     });
     if (hash[0] !== pinBytes[0]) {
       // Keep the pairing session alive so the user can correct a typo without re-triggering TV PIN dialog.
-      throw new AndroidTvError("invalid_pin", "pairing code does not match; check the 6-character code on the TV");
+      throw new AndroidTvError("invalid_pin", code("station.refused.device.pinWrong"));
     }
 
     this.#activePairs.delete(params.pairToken);
@@ -318,7 +319,7 @@ export class AndroidTvRemoteClient {
       if (params.credentials.serverCertSha256) {
         const actual = certSha256Hex(peerCert);
         if (actual !== params.credentials.serverCertSha256.toLowerCase()) {
-          throw new AndroidTvError("auth_failed", "TV TLS certificate fingerprint does not match paired credential");
+          throw new AndroidTvError("auth_failed", "TV TLS certificate fingerprint does not match paired credential", { errorCode: genericCode(401) });
         }
       }
 
@@ -508,13 +509,11 @@ export class AndroidTvRemoteClient {
 
   #assertPairingOk(msg: DecodedPairingMessage, expected: DecodedPairingMessage["kind"]): void {
     if (msg.status !== PAIRING_STATUS_OK) {
-      throw new AndroidTvError(
-        msg.status === 402 ? "invalid_pin" : "pair_failed",
-        `TV rejected pairing step (${expected}) with status ${msg.status}`,
-      );
+      if (msg.status === 402) throw new AndroidTvError("invalid_pin", code("station.refused.device.pinWrong"));
+      throw new AndroidTvError("pair_failed", `TV rejected pairing step (${expected}) with status ${msg.status}`, { errorCode: genericCode(502) });
     }
     if (msg.kind !== expected) {
-      throw new AndroidTvError("pair_failed", `unexpected pairing message: expected ${expected}, got ${msg.kind}`);
+      throw new AndroidTvError("pair_failed", `unexpected pairing message: expected ${expected}, got ${msg.kind}`, { errorCode: genericCode(502) });
     }
   }
 

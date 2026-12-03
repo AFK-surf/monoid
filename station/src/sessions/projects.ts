@@ -3,10 +3,11 @@
 import { presetProjectsOf } from "../../../client/core-ts/src/preset-records.ts";
 import { randomUUID } from "node:crypto";
 import { stat } from "node:fs/promises";
-import { Refused as HttpRefused } from "../api/request.ts";
+import { genericRefusal, Refused as HttpRefused } from "../api/request.ts";
+import { code, coded, errorCodeOf, genericCode } from "../ops/notice-code.ts";
 import { Refused } from "../jobs/remote.ts";
 import { wall } from "../ops/fibers.ts";
-import { stationLang, tr } from "../ops/i18n.ts";
+import { type Lang, stationLang, tr } from "../ops/i18n.ts";
 import {
   ensureProjectRegistered,
   normalizeNote,
@@ -125,9 +126,9 @@ export function parseClassificationArgs(args: Args): ClassificationInput {
   return out;
 }
 
-function assertProjectsEnabled(hub: Hub): void {
+function assertProjectsEnabled(hub: Hub, lang?: Lang): void {
   if (!hub.projectsOn()) {
-    throw new HttpRefused(403, "chat classification is not enabled on this station");
+    throw new HttpRefused(403, code("station.refused.project.classifyOff"), { lang });
   }
 }
 
@@ -306,7 +307,7 @@ async function isKnownProject(
   key: string | null,
   ws: string | null,
   project: string,
-  opts?: { fresh?: boolean; skipPrivate?: boolean; strictPeer?: boolean; offlineIsUncertain?: boolean },
+  opts?: { fresh?: boolean; skipPrivate?: boolean; strictPeer?: boolean; offlineIsUncertain?: boolean; lang?: Lang },
 ): Promise<boolean> {
   if (project === "") return true;
   const home = hub.homeWorkspace();
@@ -325,7 +326,7 @@ async function isKnownProject(
   const peer = await peerHasProject(hub, key, ws, project, { offlineIsUncertain: opts?.offlineIsUncertain });
   if (peer.exists) return true;
   if (opts?.strictPeer === true && peer.uncertain !== undefined) {
-    throw new HttpRefused(503, `cannot verify whether project ${JSON.stringify(project)} exists on peers (${peer.uncertain}); retry when peers are reachable`);
+    throw new HttpRefused(503, code("station.refused.project.peersUnknown"), { lang: opts.lang });
   }
   return false;
 }
@@ -335,10 +336,10 @@ async function assertKnownProject(
   key: string | null,
   ws: string | null,
   project: string,
-  opts?: { fresh?: boolean; skipPrivate?: boolean; strictPeer?: boolean; offlineIsUncertain?: boolean },
+  opts?: { fresh?: boolean; skipPrivate?: boolean; strictPeer?: boolean; offlineIsUncertain?: boolean; lang?: Lang },
 ): Promise<void> {
   if (await isKnownProject(hub, key, ws, project, { ...opts, strictPeer: opts?.strictPeer ?? false })) return;
-  throw new HttpRefused(404, `unknown project ${JSON.stringify(project)}: agents cannot create new projects directly — use project_manage(action="propose") to propose it, or pick an existing project`);
+  throw new HttpRefused(404, code("station.refused.project.unknown", { name: project }), { lang: opts?.lang });
 }
 
 /// Classifies a local or cross-station chat (called by `chat_configure` when only classification params are given).
@@ -425,7 +426,7 @@ export async function projectNamesForPeer(
   check?: string,
 ): Promise<{ exists: boolean } | { projects: { name: string; count: number; countCapped?: boolean }[]; tags: { name: string; count: number; countCapped?: boolean }[] }> {
   const effectiveWs = ws ?? hub.homeWorkspace();
-  if (hub.isRigIn(effectiveWs)) throw new Refused(`a rig does not answer ${PROJECTS_NAMES}`);
+  if (hub.isRigIn(effectiveWs)) throw new Refused(`a rig does not answer ${PROJECTS_NAMES}`, code("station.refused.rig.tasksOnly"));
   const home = hub.homeWorkspace();
   if (typeof check === "string" && check.trim() !== "") {
     let normalized: string;
@@ -488,9 +489,12 @@ function forwardResolveTarget(
 /// Mesh RPC handler: `thread.classify` (single thread classification or bulk project rename/merge in `ws`).
 export async function classifyForPeer(hub: Hub, request: Json, ws: string | null): Promise<Json> {
   const effectiveWs = ws ?? hub.homeWorkspace();
-  if (!hub.projectsOn()) throw new Refused(`unknown peer method ${THREAD_CLASSIFY}`);
-  if (hub.isRigIn(effectiveWs)) throw new Refused(`a rig does not answer ${THREAD_CLASSIFY}`);
-  if (effectiveWs !== null && hub.quietIn(effectiveWs)) throw new Refused("this station is retiring from this workspace");
+  if (!hub.projectsOn()) throw new Refused(`unknown peer method ${THREAD_CLASSIFY}`, genericCode(501));
+  if (hub.isRigIn(effectiveWs)) throw new Refused(`a rig does not answer ${THREAD_CLASSIFY}`, code("station.refused.rig.tasksOnly"));
+  if (effectiveWs !== null && hub.quietIn(effectiveWs)) {
+    const retiring = coded(code("station.refused.station.retiring"));
+    throw new Refused(retiring.text, retiring.code);
+  }
   if (request?.rename && typeof request.rename === "object") {
     if (typeof request.rename.from !== "string" || typeof request.rename.to !== "string") {
       throw new Error("rename.from and rename.to must be strings");
@@ -1351,20 +1355,23 @@ export async function renameOrMergeProject(
   action: "rename" | "merge",
   fromRaw: string,
   toRaw: string,
-  opts?: { key?: string | null; checkKnown?: boolean; skipPrivate?: boolean; opKey?: string },
+  /// `lang`: the requester's, for what is refused (a tool call leaves it: the station's).
+  opts?: { key?: string | null; checkKnown?: boolean; skipPrivate?: boolean; opKey?: string; lang?: Lang },
 ): Promise<RenameMergeResult> {
-  assertProjectsEnabled(hub);
+  const lang = opts?.lang;
+  assertProjectsEnabled(hub, lang);
   let from: string;
   let to: string;
   try {
     from = normalizeProject(fromRaw);
     to = normalizeProject(toRaw);
   } catch (e) {
-    throw new HttpRefused(400, (e as Error).message);
+    const c = errorCodeOf(e);
+    throw c !== undefined ? new HttpRefused(400, c, { lang }) : new HttpRefused(400, (e as Error).message, { errorCode: genericCode(400) });
   }
-  if (from === "") throw new HttpRefused(400, "from is required");
-  if (to === "" && action === "rename") throw new HttpRefused(400, "to is required for rename");
-  if (from === to) throw new HttpRefused(400, "from and to must differ");
+  if (from === "") throw genericRefusal(400, "from is required");
+  if (to === "" && action === "rename") throw genericRefusal(400, "to is required for rename");
+  if (from === to) throw new HttpRefused(400, code("station.refused.project.sameName"), { lang });
   const key = opts?.key ?? null;
   const skipPrivate = opts?.skipPrivate ?? false;
   const opKey = typeof opts?.opKey === "string" && opts.opKey.trim() !== "" ? opts.opKey.trim() : null;
@@ -1378,7 +1385,7 @@ export async function renameOrMergeProject(
     const existingByOp = opKey !== null ? hub.store.findProjectRenameByOpKey(wsKey, opKey) : null;
     if (existingByOp !== null) {
       if (existingByOp.action !== action || existingByOp.from !== from || existingByOp.to !== to) {
-        throw new HttpRefused(409, "idempotency key already used for a different project rename/merge");
+        throw genericRefusal(409, "idempotency key already used for a different project rename/merge");
       }
       if (existingByOp.pendingPeers.length === 0 && !existingByOp.pendingRoster && existingByOp.pendingInfoState === 0) {
         return {
@@ -1397,24 +1404,20 @@ export async function renameOrMergeProject(
     const isContinuation = unfinished !== null;
 
     if (!isContinuation && hub.store.hasUnfinishedRenameFrom(wsKey, from, to)) {
-      throw new HttpRefused(
-        409,
-        `previous rename/merge from ${JSON.stringify(from)} still has pending work; retry it to completion before renaming ${JSON.stringify(from)} again`,
-        { noCache: true },
-      );
+      throw new HttpRefused(409, code("station.refused.project.renamePending", { name: from }), { noCache: true, lang });
     }
 
     if (!isContinuation && opts?.checkKnown !== false) {
-      await assertKnownProject(hub, key, ws, from, { fresh: true, skipPrivate, strictPeer: false });
+      await assertKnownProject(hub, key, ws, from, { fresh: true, skipPrivate, strictPeer: false, lang });
       if (action === "merge" && to !== "") {
-        await assertKnownProject(hub, key, ws, to, { fresh: true, skipPrivate, strictPeer: false });
+        await assertKnownProject(hub, key, ws, to, { fresh: true, skipPrivate, strictPeer: false, lang });
       }
       if (action === "rename") {
         if (hub.store.hasPendingProjectTarget(wsKey, to)) {
-          throw new HttpRefused(409, `project ${JSON.stringify(to)} is already targeted by an unfinished rename/merge`, { noCache: true });
+          throw new HttpRefused(409, code("station.refused.project.targetPending", { name: to }), { noCache: true, lang });
         }
-        if (await isKnownProject(hub, key, ws, to, { fresh: true, skipPrivate, strictPeer: true, offlineIsUncertain: true })) {
-          throw new HttpRefused(409, `project ${JSON.stringify(to)} already exists; use merge instead`);
+        if (await isKnownProject(hub, key, ws, to, { fresh: true, skipPrivate, strictPeer: true, offlineIsUncertain: true, lang })) {
+          throw new HttpRefused(409, code("station.refused.project.exists", { name: to }), { lang });
         }
       }
     }

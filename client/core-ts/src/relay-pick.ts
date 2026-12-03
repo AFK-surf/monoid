@@ -7,7 +7,8 @@
 // place picked (`via`): the bot that replies there (the one picked, else the chat's own, else one in it, else one that
 // joins it), and every bot of its workspace with where it stands there: in it, joins it as it relays (a public channel,
 // the bot let join: channels:join), not in it, or (a private one) only a person there can invite it. Asked of the core as
-// `chat.relayView`; self-contained.
+// `chat.relayView`; self-contained but for a station's words said from their code (notice-code.ts `wordsOf`).
+import { wordsOf } from "./notice-code.ts";
 
 /// A place a connect's bot is in: a channel (a new thread there), a topic group (a new topic), a group (its
 /// conversation taken over) or a group connect's space (a new topic of its own); `used`, when it was last relayed to (ms).
@@ -219,7 +220,7 @@ export function readConnects(v: unknown): RelayConnect[] {
     }
     if (typeof c.botImage === "string") connect.botImage = c.botImage;
     if (c.preferred === true) connect.preferred = true;
-    if (typeof c.error === "string") connect.error = c.error;
+    if (typeof c.error === "string") connect.error = wordsOf(c.error, c.errorCode) ?? c.error;
     return connect;
   });
 }

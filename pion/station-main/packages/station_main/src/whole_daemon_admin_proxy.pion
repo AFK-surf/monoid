@@ -45,6 +45,7 @@ pub fn flatten_bytes_chunks(chunks : Array[Bytes], total_len : Int) -> Bytes {
 }
 
 struct DriveUploadStreamState {
+  lang : station_api::Lang
   workspace : String
   root : String
   rel : String
@@ -120,7 +121,8 @@ enum AdminStreamMode {
   WaitingDeferredDownload(String)
   WaitingAsyncOp(AsyncAdminHttpState)
   WaitingLinkPreview(LinkPreviewAsyncState)
-  WaitingFeedbackReport(Int64)
+  /// A feedback report posted to the cloud: its call id, and the requester's language for a refusal after it.
+  WaitingFeedbackReport(Int64, station_api::Lang)
   /// A read handed to the read workers; their answer comes through the pool's doorbell.
   WaitingRead
   SendingBody(AdminBodySendingState)

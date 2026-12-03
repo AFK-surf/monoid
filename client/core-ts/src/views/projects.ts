@@ -7,6 +7,7 @@ import { handlers } from "../core/execute.ts";
 import type { Data } from "../data.ts";
 import { CHAT_READS } from "../db/chat-reads.ts";
 import { CoreError } from "../error.ts";
+import { refusedWith } from "../notice-code.ts";
 import { stationFeature } from "../features.ts";
 import { t } from "../i18n.ts";
 import { StationAddr } from "../station/addr.ts";
@@ -772,7 +773,7 @@ function askWorkspace(
       if (r._tag === "Success") return { station, res: r.success };
       lastErr = r.failure;
       // Fall back to another full station when caller did not pin a station and the station lacks the route (404) or is a tasks/rig station (403).
-      const isTasksRefusal = r.failure.status === 403 && /rig|tasks/i.test(r.failure.message);
+      const isTasksRefusal = r.failure.status === 403 && (refusedWith(r.failure, "station.refused.rig.tasksOnly") || /rig|tasks/i.test(r.failure.message));
       if (preferred === undefined && (fromBeforeRoute(r.failure) || isTasksRefusal)) continue;
       return yield* Effect.fail(r.failure);
     }

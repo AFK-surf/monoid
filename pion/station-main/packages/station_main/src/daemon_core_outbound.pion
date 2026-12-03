@@ -258,7 +258,7 @@ fn wrap_ask_result_cb(cb : (Result[base_codec::Json, String]) -> Unit) -> (PeerA
   fn(o : PeerAskOutcome) -> Unit {
     match o {
       PeerAskOutcome::Ok(j) => cb(Ok(j))
-      PeerAskOutcome::Refused(e) => cb(Err(e))
+      PeerAskOutcome::Refused(e, _) => cb(Err(e))
       PeerAskOutcome::Transport(e) => cb(Err(e))
     }
   }

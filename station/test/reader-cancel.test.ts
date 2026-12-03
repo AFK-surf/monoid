@@ -102,7 +102,7 @@ test("a batch given a line at a time is said to a client from before as the whol
   const lines = await ask({ accept: "application/x-ndjson" });
   assert.deepEqual(lines[0], { status: 200, body: { session: sessions[0] } });
   assert.equal(lines[1].status, 426, "a runtime it cannot read: told to update, as a GET of it is");
-  assert.deepEqual(lines[2], { status: 400, body: { error: "not read in a batch: /nope" } });
+  assert.deepEqual(lines[2], { status: 400, body: { error: "not read in a batch: /nope", errorCode: { key: "station.refused.badRequest", args: { status: 400 } } } });
   assert.deepEqual(lines, await ask({}), "each line as the whole batch's answer");
   const modern = await ask({ accept: "application/vnd.stillfail.batch-lines+json, application/json", "stillfail-runtimes": RUNTIME_KINDS.join(",") });
   assert.deepEqual(modern[1], { status: 200, body: { session: sessions[1] } });

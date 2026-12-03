@@ -37,6 +37,7 @@ export const LANGS: string[];
 export const STATION_OUT: string;
 export const CLIENT_CORE_OUT: string;
 export const CLIENT_CORE_PACKAGES: string;
+export const CLIENT_CORE_STATION_CODES_OUT: string;
 export const CLIENT_CORE_KEYS_PER_FILE: number;
 export function isClientCoreCatalog(name: string): boolean;
 export const TARGETS: Record<
@@ -55,6 +56,7 @@ export function scanSource(
 ): { literals: { key: string; line: number }[]; calls: { key: string | null; line: number; fn: string }[] };
 export function clientCoreSources(root?: string): Source[];
 export function clientCoreKeys(catalog: Catalog, sources: Source[]): string[];
+export function stationCodeKeys(catalog: Catalog, root?: string): string[];
 export function generateStation(root?: string): string;
 export function generateClientCore(root?: string, sources?: Source[]): string;
 export function generateClientCoreFiles(root?: string, sources?: Source[]): { out: string; text: string }[];

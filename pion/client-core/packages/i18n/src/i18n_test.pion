@@ -1,6 +1,8 @@
 // `lang_of` / `normalize_lang` 1:1 with `lang.ts` `fromLocale`, `tr` / `tr_branded` with `lang.ts` `tr` and `fill`,
 // `product_of` / `branded` with `brand.ts`.
 
+import "base_codec"
+
 fn same(got : String, want : String) -> Unit {
   if got != want {
     panic("got " + got + ", want " + want)
@@ -98,4 +100,94 @@ test "tr_branded brands the words before filling them" {
     panic("not branded before filling: " + said)
   }
   same(tr_branded("zh", "core-misc.lock.rootOnlyPage", "", args), tr("zh", "core-misc.lock.rootOnlyPage", args))
+}
+
+fn code(text : String) -> base_codec::Json {
+  match base_codec::json_parse(text) {
+    base_codec::JsonParseResult::Ok(j) => j
+    base_codec::JsonParseResult::Err(e) => panic("bad json " + e)
+  }
+}
+
+fn said(lang : String, text : String) -> Option[String] {
+  tr_code(lang, code(text), "https://app.still.fail")
+}
+
+fn nothing(text : String) -> Unit {
+  match said("en", text) {
+    None => ()
+    Some(w) => panic("said " + w + " for " + text)
+  }
+}
+
+test "tr_code says a valid code in the language asked" {
+  let noRoute = "{\"key\":\"station.refused.noRoute\",\"args\":{\"method\":\"GET\",\"path\":\"/x\"}}"
+  same(said("en", noRoute).unwrap_or(""), "This station doesn't know this request (GET /x); update it")
+  same(said("zh", noRoute).unwrap_or(""), "这台 station 不认识这个请求（GET /x），请更新它")
+  // a number as its whole number says it, a code with no values by its key alone
+  same(said("en", "{\"key\":\"station.refused.busy\",\"args\":{\"status\":503}}").unwrap_or(""), "This station is busy; try again shortly (503)")
+  same(said("en", "{\"key\":\"station.refused.tooLarge\"}").unwrap_or(""), "The request is too large for this station; send it in smaller parts")
+}
+
+test "tr_code joins a list as the language joins one" {
+  let busy = "{\"key\":\"station.refused.busy\",\"args\":{\"status\":{\"list\":[\"a\",\"b\"]}}}"
+  same(said("en", busy).unwrap_or(""), "This station is busy; try again shortly (a" + tr("en", "station.list.separator") + "b)")
+  same(said("zh", busy).unwrap_or(""), "这台 station 暂时忙不过来，请稍后再试（a" + tr("zh", "station.list.separator") + "b）")
+}
+
+test "tr_code says a code in a code in its own words" {
+  let nested = "{\"key\":\"station.notice.failedWhy\",\"args\":{\"why\":{\"key\":\"station.notice.network\"}}}"
+  same(said("en", nested).unwrap_or(""), "This turn failed: Connection lost; reply to retry")
+  // (four codes in each other are the most: five is none)
+  same(said("en", nested_why(3)).unwrap_or(""), "This turn failed: This turn failed: This turn failed: Connection lost; reply to retry")
+  nothing(nested_why(4))
+}
+
+/// `n` codes of `station.notice.failedWhy` each the `why` of the one before, the last's `why` `station.notice.network`.
+fn nested_why(n : Int) -> String {
+  let sb = StringBuilder::new()
+  for _ in 0..<n {
+    sb.write_string("{\"key\":\"station.notice.failedWhy\",\"args\":{\"why\":")
+  }
+  sb.write_string("{\"key\":\"station.notice.network\"}")
+  for _ in 0..<n {
+    sb.write_string("}}")
+  }
+  sb.to_string()
+}
+
+test "tr_code gives none for a code that is not valid whole" {
+  // a key the core does not say (a failure's reason, a key of no catalog, `core-views`), a key that is no key's shape
+  nothing("{\"key\":\"station.failure.auth\"}")
+  nothing("{\"key\":\"station.refused.nowhere\"}")
+  nothing("{\"key\":\"core-views.refused.stationNotConnected\"}")
+  nothing("{\"key\":\"station.refused\"}")
+  nothing("{\"key\":\"station..refused.busy\"}")
+  nothing("{\"key\":7}")
+  nothing("{\"args\":{}}")
+  // values not exactly the names the words take: missing, extra, empty, null, of the wrong kind
+  nothing("{\"key\":\"station.refused.busy\"}")
+  nothing("{\"key\":\"station.refused.busy\",\"args\":{}}")
+  nothing("{\"key\":\"station.refused.busy\",\"args\":null}")
+  nothing("{\"key\":\"station.refused.busy\",\"args\":{\"status\":503,\"more\":1}}")
+  nothing("{\"key\":\"station.refused.busy\",\"args\":{\"state\":503}}")
+  nothing("{\"key\":\"station.refused.busy\",\"args\":{\"status\":true}}")
+  nothing("{\"key\":\"station.refused.busy\",\"args\":{\"status\":[1]}}")
+  nothing("{\"key\":\"station.refused.tooLarge\",\"args\":{\"status\":1}}")
+  // members a code has none of, a notice's only below the top
+  nothing("{\"key\":\"station.refused.tooLarge\",\"also\":1}")
+  nothing("{\"key\":\"station.refused.tooLarge\",\"failed\":false}")
+  nothing("{\"key\":\"station.notice.failedWhy\",\"args\":{\"why\":{\"key\":\"station.notice.network\",\"failed\":true}}}")
+  nothing("[]")
+  nothing("\"station.refused.tooLarge\"")
+  // a list of strings only, alone in its object
+  nothing("{\"key\":\"station.refused.busy\",\"args\":{\"status\":{\"list\":[1]}}}")
+  nothing("{\"key\":\"station.refused.busy\",\"args\":{\"status\":{\"list\":[\"a\"],\"more\":1}}}")
+  nothing("{\"key\":\"station.refused.busy\",\"args\":{\"status\":{\"list\":\"a\"}}}")
+  // a text over its bound is none
+  let long = StringBuilder::new()
+  for _ in 0..<4001 {
+    long.write_string("a")
+  }
+  nothing("{\"key\":\"station.refused.noRoute\",\"args\":{\"method\":\"" + long.to_string() + "\",\"path\":\"/\"}}")
 }

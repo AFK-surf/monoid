@@ -37,7 +37,8 @@ import { keepLocal } from "../ops/agent-env.ts";
 import { applyGitIdentityEnv } from "../ops/git-identity.ts";
 import { wall } from "../ops/fibers.ts";
 import { peerHttpBase } from "../tools/http.ts";
-import { Said, stationLang, tr } from "../ops/i18n.ts";
+import { Said } from "../ops/i18n.ts";
+import { code } from "../ops/notice-code.ts";
 
 type Json = any;
 
@@ -592,7 +593,7 @@ export class ClaudeSession extends OwnProcessSession<Turn> {
     this.startable();
     // Taken up without knowing whether it renews its token (RENEWED): about to run out, it is started again (resuming)
     // with a current one.
-    if (this.machineExpires !== null && this.machineExpires - wall.now() < CLAUDE_TOKEN_MARGIN_MS) throw new Said(tr(stationLang(), "station.claudeAuth.machineRunsOut"));
+    if (this.machineExpires !== null && this.machineExpires - wall.now() < CLAUDE_TOKEN_MARGIN_MS) throw new Said(code("station.claudeAuth.machineRunsOut"));
     this.turn.renewed = false;
     this.turn.busy = true;
     this.proc.tell("begin");

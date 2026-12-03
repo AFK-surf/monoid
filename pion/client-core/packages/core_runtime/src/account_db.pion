@@ -499,7 +499,7 @@ fn install_staged_account_db(sess : RuntimeSession, st : StagedAccountDb, sub : 
   }
   match store::get_device_prefs(new_db) {
     sql::SqlResult::Ok(pj) => match base_codec::json_get(pj, "lang") {
-      Some(base_codec::Json::Str(s)) => { sess.core.lang = i18n::normalize_lang(s) }
+      Some(base_codec::Json::Str(s)) => { sess.core.set_lang(i18n::normalize_lang(s)) }
       _ => ()
     }
     _ => ()

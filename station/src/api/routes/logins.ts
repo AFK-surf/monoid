@@ -2,7 +2,7 @@
 // profile's sign-in). Whoever may make things run on the station may start, cancel and finish one, in any workspace it is
 // in (a joined workspace's members too: their agents could run `gh auth login` all the same); a read-only member sees
 // how they stand only (the admin API refuses their writes; their reads lose the pages, codes and callbacks).
-import { type Answer, type Request, error, ok, input } from "../request.ts";
+import { type Answer, type Request, codedError, genericError, genericRefusal, refuse, refusedAnswer, ok, input, thrownAnswer } from "../request.ts";
 import type { Route } from "../admin.ts";
 import { Logins, Refused, type Login } from "../../logins/index.ts";
 import type { Accounts } from "../../accounts/index.ts";
@@ -11,14 +11,14 @@ import { readOnly } from "../../mesh/credential.ts";
 
 
 export const routes = (logins: () => Logins | undefined): Route[] => {
-  const answer = async (f: (l: Logins) => Promise<Answer> | Answer): Promise<Answer> => {
+  const answer = async (r: Request, f: (l: Logins) => Promise<Answer> | Answer): Promise<Answer> => {
     const l = logins();
-    if (l === undefined) return error(503, "station starting");
+    if (l === undefined) return codedError(r.lang, 503, "station.refused.station.starting");
     try {
       return await f(l);
     } catch (e) {
-      if (e instanceof Refused) return error(e.status, e.message);
-      return error(500, (e as Error)?.message ?? String(e));
+      if (e instanceof Refused) return refusedAnswer(e);
+      return thrownAnswer(e, 500);
     }
   };
   /// A login as the viewer may see it.
@@ -29,7 +29,7 @@ export const routes = (logins: () => Logins | undefined): Route[] => {
       method: "GET",
       pattern: /^\/machine-logins\/*$/,
       handle: (r) =>
-        answer(async (l) => {
+        answer(r, async (l) => {
           return ok({ logins: l.logins().map((x) => seen(r, x)) });
         }),
     },
@@ -37,23 +37,23 @@ export const routes = (logins: () => Logins | undefined): Route[] => {
       method: "GET",
       pattern: /^\/machine-logins\/+([^/]+)\/*$/,
       handle: (r, [login]) =>
-        answer((l) => {
+        answer(r, (l) => {
           const found = l.get(id(login!));
-          return found === null ? error(404, "no such login") : ok(seen(r, found));
+          return found === null ? genericError(404, "no such login") : ok(seen(r, found));
         }),
     },
     {
       method: "DELETE",
       pattern: /^\/machine-logins\/+([^/]+)\/*$/,
-      handle: (r, [login]) => answer((l) => ok(l.cancel(id(login!), { email: r.viewer.email, name: r.viewer.name }))),
+      handle: (r, [login]) => answer(r, (l) => ok(l.cancel(id(login!), { email: r.viewer.email, name: r.viewer.name }))),
     },
     {
       // What the login's page gave (a code), entered by the person: `{text}` → the login.
       method: "POST",
       pattern: /^\/machine-logins\/+([^/]+)\/+answer\/*$/,
       handle: (r, [login]) =>
-        answer((l) => {
-          if (readOnly(r.viewer)) throw new Refused(403, "read-only");
+        answer(r, (l) => {
+          if (readOnly(r.viewer)) throw refuse(r.lang, 403, "station.refused.readOnly");
           return ok(seen(r, l.answer(id(login!), input(r).text, { email: r.viewer.email, name: r.viewer.name })));
         }),
     },
@@ -62,8 +62,8 @@ export const routes = (logins: () => Logins | undefined): Route[] => {
       method: "POST",
       pattern: /^\/machine-logins\/+([^/]+)\/+again\/*$/,
       handle: (r, [login]) =>
-        answer(async (l) => {
-          if (readOnly(r.viewer)) throw new Refused(403, "read-only");
+        answer(r, async (l) => {
+          if (readOnly(r.viewer)) throw refuse(r.lang, 403, "station.refused.readOnly");
           return ok(seen(r, await l.again(id(login!), { email: r.viewer.email, name: r.viewer.name })));
         }),
     },
@@ -73,8 +73,8 @@ export const routes = (logins: () => Logins | undefined): Route[] => {
       method: "POST",
       pattern: /^\/machine-logins\/+([^/]+)\/+code\/*$/,
       handle: (r, [login]) =>
-        answer(async (l) => {
-          if (readOnly(r.viewer)) throw new Refused(403, "read-only");
+        answer(r, async (l) => {
+          if (readOnly(r.viewer)) throw refuse(r.lang, 403, "station.refused.readOnly");
           return ok(seen(r, await l.toCode(id(login!), { email: r.viewer.email, name: r.viewer.name })));
         }),
     },
@@ -84,10 +84,10 @@ export const routes = (logins: () => Logins | undefined): Route[] => {
       method: "POST",
       pattern: /^\/machine-logins\/+([^/]+)\/+callback\/*$/,
       handle: (r, [login]) =>
-        answer(async (l) => {
+        answer(r, async (l) => {
           const body = input(r);
           const headers = body.headers && typeof body.headers === "object" && !Array.isArray(body.headers) ? Object.fromEntries(Object.entries(body.headers as Record<string, unknown>).filter((e): e is [string, string] => typeof e[1] === "string")) : {};
-          if (typeof body.method !== "string" || typeof body.path !== "string") throw new Refused(400, "method and path");
+          if (typeof body.method !== "string" || typeof body.path !== "string") throw genericRefusal(400, "method and path");
           return ok(await l.callback(id(login!), { method: body.method, path: body.path, headers, ...(typeof body.body === "string" ? { body: body.body } : {}) }, { email: r.viewer.email, name: r.viewer.name }));
         }),
     },
@@ -99,12 +99,12 @@ export const routes = (logins: () => Logins | undefined): Route[] => {
 /// sign-in for a new profile (`/logins/<id>`, accounts.ts). Not for a read-only member.
 export const pageRoutes = (logins: () => Logins | undefined, accounts: () => Accounts | undefined): Route[] => {
   const answer = async (r: Request, f: () => Promise<string>): Promise<Answer> => {
-    if (readOnly(r.viewer)) return error(403, "read-only");
+    if (readOnly(r.viewer)) return codedError(r.lang, 403, "station.refused.readOnly");
     try {
       return ok({ screen: await f() });
     } catch (e) {
-      if (e instanceof Refused) return error(e.status, e.message);
-      return error(409, (e as Error)?.message ?? String(e));
+      if (e instanceof Refused) return refusedAnswer(e);
+      return thrownAnswer(e, 409);
     }
   };
   const segment = (s: string) => decodeURIComponent(s);
@@ -116,7 +116,7 @@ export const pageRoutes = (logins: () => Logins | undefined, accounts: () => Acc
       handle: (r, [login]) =>
         answer(r, async () => {
           const l = logins();
-          if (l === undefined) throw new Refused(503, "station starting");
+          if (l === undefined) throw refuse(r.lang, 503, "station.refused.station.starting");
           return l.openPage(segment(login!), { email: r.viewer.email, name: r.viewer.name }, r.viewer);
         }),
     },
@@ -126,9 +126,9 @@ export const pageRoutes = (logins: () => Logins | undefined, accounts: () => Acc
       handle: (r, [id]) =>
         answer(r, async () => {
           const a = accounts();
-          if (a === undefined) throw new Refused(503, "station starting");
+          if (a === undefined) throw refuse(r.lang, 503, "station.refused.station.starting");
           const profile = segment(id!);
-          if (!a.profiles().some((p) => p.id === profile)) throw new Refused(404, `unknown profile ${profile}`);
+          if (!a.profiles().some((p) => p.id === profile)) throw genericRefusal(404, `unknown profile ${profile}`);
           return a.logins.openPage(profile, r.lang, wsOf(r));
         }),
     },
@@ -138,9 +138,9 @@ export const pageRoutes = (logins: () => Logins | undefined, accounts: () => Acc
       handle: (r, [id]) =>
         answer(r, async () => {
           const a = accounts();
-          if (a === undefined) throw new Refused(503, "station starting");
+          if (a === undefined) throw refuse(r.lang, 503, "station.refused.station.starting");
           const login = segment(id!);
-          if (!a.hasPending(login)) throw new Refused(404, `no route ${r.method} ${r.path}`);
+          if (!a.hasPending(login)) throw genericRefusal(404, `no route ${r.method} ${r.path}`, { route: { method: r.method, path: r.path } });
           return a.logins.openPage(login, r.lang, wsOf(r));
         }),
     },

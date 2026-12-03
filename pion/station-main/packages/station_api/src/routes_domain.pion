@@ -66,15 +66,15 @@ pub fn dispatch_domain_route(
         match r.header("idempotency-key") {
           Some(k) => {
             if k.length() == 0 || k.length() > 200 {
-              return Some(RouteResult::err(ApiError::new(400, "reset requires an idempotency key")))
+              return Some(RouteResult::err(ApiError::generic(400, "reset requires an idempotency key")))
             }
           }
-          None => return Some(RouteResult::err(ApiError::new(400, "reset requires an idempotency key")))
+          None => return Some(RouteResult::err(ApiError::generic(400, "reset requires an idempotency key")))
         }
         return Some(call_with_json(host, "accounts.profiles.resetQuota", r, [id]))
       }
       if m == "POST" && (sub == "share" || sub == "move") {
-        match require_manager(r, "only workspace owners and admins can manage sharing") {
+        match require_manager(r, "station.share.managersOnly") {
           Some(e) => return Some(RouteResult::err(e))
           None => ()
         }
@@ -109,7 +109,7 @@ pub fn dispatch_domain_route(
       return Some(call_with_json(host, "accounts.automaticDecisions.put", r, []))
     }
     if m == "PUT" && n == 2 && segs[1] == "policy" {
-      match require_workspace_manager(r, "only workspace owners and admins can edit archive policy") {
+      match require_workspace_manager(r, "station.decisions.managersOnlyPolicy") {
         Some(e) => return Some(RouteResult::err(e))
         None => ()
       }
@@ -125,7 +125,7 @@ pub fn dispatch_domain_route(
   }
 
   if m == "POST" && n == 3 && head == "skills" && segs[2] == "share" {
-    match require_manager(r, "only workspace owners and admins can manage sharing") {
+    match require_manager(r, "station.share.managersOnly") {
       Some(e) => return Some(RouteResult::err(e))
       None => ()
     }
@@ -188,21 +188,21 @@ pub fn dispatch_domain_route(
   // Copies & Retire
   if head == "retire" {
     if n == 1 && (m == "POST" || m == "DELETE") {
-      match require_manager(r, "only workspace owners and admins can retire a station") {
+      match require_manager(r, "station.refused.retire.managersOnly") {
         Some(e) => return Some(RouteResult::err(e))
         None => ()
       }
       return Some(call_with_json(host, "copies.retire." + m, r, []))
     }
     if n == 2 && m == "GET" && segs[1] == "preview" {
-      match require_manager(r, "only workspace owners and admins can preview station retirement") {
+      match require_manager(r, "station.refused.retire.managersOnly") {
         Some(e) => return Some(RouteResult::err(e))
         None => ()
       }
       return Some(call_with_json(host, "copies.retire.preview", r, []))
     }
     if n == 2 && m == "POST" && segs[1] == "again" {
-      match require_manager(r, "only workspace owners and admins can retry station retirement") {
+      match require_manager(r, "station.refused.retire.managersOnly") {
         Some(e) => return Some(RouteResult::err(e))
         None => ()
       }
@@ -214,14 +214,14 @@ pub fn dispatch_domain_route(
       return Some(call_with_json(host, "copies.history.get", r, []))
     }
     if n == 2 && m == "GET" && segs[1] == "settings" {
-      match require_manager(r, "only workspace owners and admins can manage backup settings") {
+      match require_manager(r, "station.refused.copy.settingsManagersOnly") {
         Some(e) => return Some(RouteResult::err(e))
         None => ()
       }
       return Some(call_with_json(host, "copies.settings.get", r, []))
     }
     if n == 2 && m == "PUT" && segs[1] == "settings" {
-      match require_manager(r, "only workspace owners and admins can change backup settings") {
+      match require_manager(r, "station.refused.copy.settingsManagersOnly") {
         Some(e) => return Some(RouteResult::err(e))
         None => ()
       }
@@ -231,14 +231,14 @@ pub fn dispatch_domain_route(
       return Some(call_with_json(host, "copies.handoff", r, []))
     }
     if n == 2 && m == "POST" && segs[1] == "restore" {
-      match require_manager(r, "only workspace owners and admins can restore backups") {
+      match require_manager(r, "station.refused.copy.restoreManagersOnly") {
         Some(e) => return Some(RouteResult::err(e))
         None => ()
       }
       return Some(call_with_json_status(host, "copies.restore", r, [], 202))
     }
     if n == 3 && m == "POST" && segs[1] == "s3" && segs[2] == "test" {
-      match require_manager(r, "only workspace owners and admins can test backup settings") {
+      match require_manager(r, "station.refused.copy.testManagersOnly") {
         Some(e) => return Some(RouteResult::err(e))
         None => ()
       }
@@ -259,14 +259,14 @@ pub fn dispatch_domain_route(
 
   // Network & Station Restart
   if head == "network" && m == "PUT" && n == 2 && segs[1] == "settings" {
-    match require_manager(r, "only workspace owners and admins can change network settings") {
+    match require_manager(r, "station.network.managersOnly") {
       Some(e) => return Some(RouteResult::err(e))
       None => ()
     }
     return Some(call_with_json(host, "network.settings.put", r, []))
   }
   if head == "station" && m == "POST" && n == 2 && segs[1] == "restart" {
-    match require_manager(r, "only workspace owners and admins can restart the station") {
+    match require_manager(r, "station.restart.managersOnly") {
       Some(e) => return Some(RouteResult::err(e))
       None => ()
     }
@@ -274,7 +274,7 @@ pub fn dispatch_domain_route(
   }
   if head == "station" && m == "POST" && n == 2 && segs[1] == "cloud-origin" {
     if !r.viewer.manages_station() || !r.viewer.home {
-      return Some(RouteResult::err(ApiError::new(403, "only owners and admins of the station's home workspace can change station cloud origin")))
+      return Some(RouteResult::err(ApiError::refused(403, r.lang, "station.cloudOrigin.managersOnly")))
     }
     return Some(call_with_json(host, "network.station.cloud_origin", r, []))
   }
@@ -286,7 +286,7 @@ pub fn dispatch_domain_route(
 
   // Context & Diagnostics Settings
   if head == "context" && m == "PUT" && n == 2 && segs[1] == "settings" {
-    match require_manager(r, "only workspace owners and admins can change context settings") {
+    match require_manager(r, "station.context.managersOnly") {
       Some(e) => return Some(RouteResult::err(e))
       None => ()
     }
@@ -296,21 +296,21 @@ pub fn dispatch_domain_route(
     }
     let has_on = match base_codec::json_get(body, "afreshWhenCold") {
       Some(base_codec::Json::Bool(_)) => true
-      Some(_) => return Some(RouteResult::err(ApiError::new(400, "afreshWhenCold is true or false")))
+      Some(_) => return Some(RouteResult::err(ApiError::generic(400, "afreshWhenCold is true or false")))
       None => false
     }
     let has_above = match base_codec::json_get(body, "afreshAbove") {
       Some(base_codec::Json::Num(d, _)) => {
         if d < 0.0 {
-          return Some(RouteResult::err(ApiError::new(400, "afreshAbove is a nonnegative amount in USD")))
+          return Some(RouteResult::err(ApiError::generic(400, "afreshAbove is a nonnegative amount in USD")))
         }
         true
       }
-      Some(_) => return Some(RouteResult::err(ApiError::new(400, "afreshAbove is a nonnegative amount in USD")))
+      Some(_) => return Some(RouteResult::err(ApiError::generic(400, "afreshAbove is a nonnegative amount in USD")))
       None => false
     }
     if !has_on && !has_above {
-      return Some(RouteResult::err(ApiError::new(400, "no context setting given")))
+      return Some(RouteResult::err(ApiError::generic(400, "no context setting given")))
     }
     return Some(match (host.call)("context.settings.put", r, [], body) {
       Ok(v) => RouteResult::ok(v)
@@ -319,7 +319,7 @@ pub fn dispatch_domain_route(
   }
 
   if head == "diagnostics" && m == "PUT" && n == 2 && segs[1] == "settings" {
-    match require_manager(r, "only workspace owners and admins can change diagnostics settings") {
+    match require_manager(r, "station.context.managersOnly") {
       Some(e) => return Some(RouteResult::err(e))
       None => ()
     }
@@ -328,7 +328,7 @@ pub fn dispatch_domain_route(
 
   // Agent Env
   if head == "agent-env" && m == "PUT" && n == 1 {
-    match require_manager(r, "only workspace owners and admins can change agent environment variables") {
+    match require_manager(r, "station.agentEnv.managersOnly") {
       Some(e) => return Some(RouteResult::err(e))
       None => ()
     }
@@ -345,7 +345,7 @@ pub fn dispatch_domain_route(
       _ => false
     }
     if !has_text && !has_env {
-      return Some(RouteResult::err(ApiError::new(400, "text or env is required")))
+      return Some(RouteResult::err(ApiError::generic(400, "text or env is required")))
     }
     return Some(match (host.call)("agentEnv.put", r, [], body) {
       Ok(v) => RouteResult::ok(v)
@@ -359,7 +359,7 @@ pub fn dispatch_domain_route(
       return Some(call_with_json(host, "mcpServers.get", r, []))
     }
     if m == "PUT" && n == 1 {
-      match require_manager(r, "Only workspace owners and admins can manage MCP servers.") {
+      match require_manager(r, "station.refused.mcp.managersOnly") {
         Some(e) => return Some(RouteResult::err(e))
         None => ()
       }
@@ -369,7 +369,7 @@ pub fn dispatch_domain_route(
       }
       match base_codec::json_get(body, "servers") {
         Some(base_codec::Json::Obj(_)) => ()
-        _ => return Some(RouteResult::err(ApiError::new(400, "servers: a map of server names to configurations, or null to remove")))
+        _ => return Some(RouteResult::err(ApiError::generic(400, "servers: a map of server names to configurations, or null to remove")))
       }
       return Some(match (host.call)("mcpServers.put", r, [], body) {
         Ok(v) => RouteResult::ok(v)
@@ -377,14 +377,14 @@ pub fn dispatch_domain_route(
       })
     }
     if m == "POST" && n == 2 && segs[1] == "reload" {
-      match require_manager(r, "Only workspace owners and admins can reload MCP servers.") {
+      match require_manager(r, "station.refused.mcp.managersOnly") {
         Some(e) => return Some(RouteResult::err(e))
         None => ()
       }
       return Some(call_with_json(host, "mcpServers.reloadAll", r, []))
     }
     if m == "POST" && n == 3 && segs[2] == "reload" {
-      match require_manager(r, "Only workspace owners and admins can reload MCP servers.") {
+      match require_manager(r, "station.refused.mcp.managersOnly") {
         Some(e) => return Some(RouteResult::err(e))
         None => ()
       }
@@ -398,7 +398,7 @@ pub fn dispatch_domain_route(
       return Some(call_with_json(host, "tools.access.get", r, []))
     }
     if m == "PUT" {
-      match require_manager(r, "only workspace owners and admins can change tool access") {
+      match require_manager(r, "station.refused.tool.managersOnly") {
         Some(e) => return Some(RouteResult::err(e))
         None => ()
       }
@@ -422,7 +422,7 @@ pub fn dispatch_domain_route(
       return Some(call_with_json(host, "workspaces.list", r, []))
     }
     if m == "POST" && n == 2 && segs[1] == "join" {
-      match require_manager(r, "only workspace owners and admins can join workspaces") {
+      match require_manager(r, "station.refused.workspace.joinManagersOnly") {
         Some(e) => return Some(RouteResult::err(e))
         None => ()
       }

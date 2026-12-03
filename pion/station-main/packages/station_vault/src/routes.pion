@@ -6,6 +6,7 @@ import "base_codec"
 import "form"
 import "history"
 import "lock"
+import "station_api"
 import "station_rules_bridge"
 import "vault"
 
@@ -54,9 +55,9 @@ fn emit_event(ctx : VaultRouteCtx, ev : VaultRouteEvent) -> Unit {
   }
 }
 
-fn check_before_write(ctx : VaultRouteCtx) -> Option[VaultRouteResponse] {
+fn check_before_write(ctx : VaultRouteCtx, lang : station_api::Lang) -> Option[VaultRouteResponse] {
   match ctx.before_write {
-    Some(f) => if !f() { Some(route_refuse(503, "vault_handover", "the previous station has not finished handing over")) } else { None }
+    Some(f) => if !f() { Some(route_refused(503, "vault_handover", lang, "station.refused.station.handingOver")) } else { None }
     None => None
   }
 }
@@ -73,6 +74,7 @@ fn route_refuse(
 ) -> VaultRouteResponse {
   let fs : Array[(String, form::Json)] = [
     ("error", form::Json::Str(error)),
+    ("errorCode", station_rules_bridge::base_to_form(station_api::generic_code(status))),
     ("code", form::Json::Str(code)),
   ]
   for i in 0..<extra.length() {
@@ -362,16 +364,16 @@ fn parse_nonneg_i64(s : String) -> Option[Int64] {
   }
 }
 
-fn locked_for(ctx : VaultRouteCtx, viewer : VaultViewer) -> Result[lock::LockState, VaultRouteResponse] {
+fn locked_for(ctx : VaultRouteCtx, viewer : VaultViewer, lang : station_api::Lang) -> Result[lock::LockState, VaultRouteResponse] {
   match (ctx.lock_of)(viewer.workspace) {
     Some(l) => Ok(l)
-    None => Err(route_refuse(409, "vault_needs_lock", "the vault needs the workspace's security mode (its lock) pinned on this station"))
+    None => Err(route_refused(409, "vault_needs_lock", lang, "station.refused.vault.needsLock"))
   }
 }
 
 /// `GET /vault/vaults`: member vaults + optional non-empty `discoverable` workspace vaults.
-pub fn handle_get_vaults(ctx : VaultRouteCtx, viewer : VaultViewer) -> VaultRouteResponse {
-  let l = match locked_for(ctx, viewer) {
+pub fn handle_get_vaults(ctx : VaultRouteCtx, viewer : VaultViewer, lang : station_api::Lang = station_api::Lang::En) -> VaultRouteResponse {
+  let l = match locked_for(ctx, viewer, lang) {
     Ok(x) => x
     Err(resp) => return resp
   }
@@ -401,8 +403,8 @@ pub fn handle_get_vaults(ctx : VaultRouteCtx, viewer : VaultViewer) -> VaultRout
 }
 
 /// `GET /vault/discover`: dedicated workspace vault discovery endpoint.
-pub fn handle_get_discover(ctx : VaultRouteCtx, viewer : VaultViewer) -> VaultRouteResponse {
-  let l = match locked_for(ctx, viewer) {
+pub fn handle_get_discover(ctx : VaultRouteCtx, viewer : VaultViewer, lang : station_api::Lang = station_api::Lang::En) -> VaultRouteResponse {
+  let l = match locked_for(ctx, viewer, lang) {
     Ok(x) => x
     Err(resp) => return resp
   }
@@ -422,8 +424,9 @@ pub fn handle_post_vaults_latest(
   ctx : VaultRouteCtx,
   viewer : VaultViewer,
   body : form::Json,
+  lang : station_api::Lang = station_api::Lang::En,
 ) -> VaultRouteResponse {
-  let l = match locked_for(ctx, viewer) {
+  let l = match locked_for(ctx, viewer, lang) {
     Ok(x) => x
     Err(resp) => return resp
   }
@@ -534,12 +537,13 @@ pub fn handle_put_vault(
   viewer : VaultViewer,
   next : form::Json,
   query : Array[(String, String)] = [],
+  lang : station_api::Lang = station_api::Lang::En,
 ) -> VaultRouteResponse {
-  match check_before_write(ctx) {
+  match check_before_write(ctx, lang) {
     Some(r) => return r
     None => ()
   }
-  let l = match locked_for(ctx, viewer) {
+  let l = match locked_for(ctx, viewer, lang) {
     Ok(x) => x
     Err(resp) => return resp
   }
@@ -657,7 +661,7 @@ pub fn handle_put_vault(
           }
           if !admin_ok {
             return if viewer_sees_prev {
-              route_refuse(403, "vault_not_admin", "only an existing managing admin of this workspace vault may update it")
+              route_refused(403, "vault_not_admin", lang, "station.refused.vault.notAdmin")
             } else {
               route_refuse(404, "vault_unknown", "no such vault here, or not one of yours")
             }
@@ -734,7 +738,11 @@ pub fn handle_put_vault(
       vault::vault_ok(check_lv, prev_opt, next, copy, vc)
     }
     match why {
-      Some(w) => return route_refuse(400, "vault_invalid", w)
+      Some(w) =>
+      return match member_not_in_lock(w) {
+        Some(member) => route_refused(400, "vault_invalid", lang, "station.refused.vault.memberNotInLock", args=[("member", base_codec::json_str(member))])
+        None => route_invalid(lang, w)
+      }
       None => ()
     }
     let prev_members = match prev_opt {
@@ -836,7 +844,7 @@ pub fn handle_put_vault(
       ctx.store.put_vault_if(next, prev_body)
     }
     match write_res {
-      VaultWriteResult::JoinCancelled => return route_refuse(409, "join_cancelled", "that join request was cancelled or superseded before approval")
+      VaultWriteResult::JoinCancelled => return route_refused(409, "join_cancelled", lang, "station.refused.vault.joinCancelled")
       VaultWriteResult::Conflict | VaultWriteResult::DeletedWrite => continue
       VaultWriteResult::DbError(msg) => return route_refuse(500, "vault_error", msg)
       VaultWriteResult::Saved => ()
@@ -906,19 +914,20 @@ pub fn handle_put_box(
   viewer : VaultViewer,
   cert : form::Json,
   now_ms : Int64 = 0L,
+  lang : station_api::Lang = station_api::Lang::En,
 ) -> VaultRouteResponse {
-  match check_before_write(ctx) {
+  match check_before_write(ctx, lang) {
     Some(r) => return r
     None => ()
   }
-  let l = match locked_for(ctx, viewer) {
+  let l = match locked_for(ctx, viewer, lang) {
     Ok(x) => x
     Err(resp) => return resp
   }
   let lv = lock_view_of(l)
   let vc = station_rules_bridge::vault_crypto_with(ctx.verify_fn)
   match vault::cert_ok(lv, Some(cert), false, vc) {
-    Some(why) => return route_refuse(400, "vault_invalid", why)
+    Some(why) => return route_invalid(lang, why)
     None => ()
   }
   if !usable_box_key(json_str_f(cert, "box")) {
@@ -1006,8 +1015,9 @@ pub fn handle_get_asks(
   ctx : VaultRouteCtx,
   viewer : VaultViewer,
   query : Array[(String, String)] = [],
+  lang : station_api::Lang = station_api::Lang::En,
 ) -> VaultRouteResponse {
-  let l = match locked_for(ctx, viewer) {
+  let l = match locked_for(ctx, viewer, lang) {
     Ok(x) => x
     Err(resp) => return resp
   }
@@ -1101,18 +1111,19 @@ pub fn handle_put_ask(
   viewer : VaultViewer,
   next : form::Json,
   now_ms : Int64 = 0L,
+  lang : station_api::Lang = station_api::Lang::En,
 ) -> VaultRouteResponse {
-  match check_before_write(ctx) {
+  match check_before_write(ctx, lang) {
     Some(r) => return r
     None => ()
   }
-  let l = match locked_for(ctx, viewer) {
+  let l = match locked_for(ctx, viewer, lang) {
     Ok(x) => x
     Err(resp) => return resp
   }
   let lv = lock_view_of(l)
   match ask_ok(lv, next, verify_fn=ctx.verify_fn) {
-    Some(why) => return route_refuse(400, "vault_invalid", why)
+    Some(why) => return route_invalid(lang, why)
     None => ()
   }
   let next_dev = json_str_f(next, "device")
@@ -1195,8 +1206,9 @@ pub fn handle_get_joins(
   ctx : VaultRouteCtx,
   viewer : VaultViewer,
   query : Array[(String, String)] = [],
+  lang : station_api::Lang = station_api::Lang::En,
 ) -> VaultRouteResponse {
-  let l = match locked_for(ctx, viewer) {
+  let l = match locked_for(ctx, viewer, lang) {
     Ok(x) => x
     Err(resp) => return resp
   }
@@ -1389,19 +1401,20 @@ pub fn handle_put_join(
   viewer : VaultViewer,
   next : form::Json,
   now_ms : Int64 = 0L,
+  lang : station_api::Lang = station_api::Lang::En,
 ) -> VaultRouteResponse {
-  match check_before_write(ctx) {
+  match check_before_write(ctx, lang) {
     Some(r) => return r
     None => ()
   }
-  let l = match locked_for(ctx, viewer) {
+  let l = match locked_for(ctx, viewer, lang) {
     Ok(x) => x
     Err(resp) => return resp
   }
   let lv = lock_view_of(l)
   let vc = station_rules_bridge::vault_crypto_with(ctx.verify_fn)
   match join_ask_ok(lv, next, verify_fn=ctx.verify_fn) {
-    Some(why) => return route_refuse(400, "vault_invalid", why)
+    Some(why) => return route_invalid(lang, why)
     None => ()
   }
   let next_dev = json_str_f(next, "device")
@@ -1414,7 +1427,7 @@ pub fn handle_put_join(
     return route_refuse(403, "vault_not_device", "a device publishes only its own member's join request")
   }
   if !l.members.contains(viewer.sub) {
-    return route_refuse(403, "vault_not_member", "only workspace members may request to join")
+    return route_refused(403, "vault_not_member", lang, "station.refused.vault.notMember")
   }
   let next_vault = json_str_f(next, "vault")
   let next_box = json_str_f(next, "box")
@@ -1449,7 +1462,7 @@ pub fn handle_put_join(
         }
       }
       if !box_ok {
-        return route_refuse(409, "vault_box_missing", "publish this device's box certificate before requesting to join")
+        return route_refused(409, "vault_box_missing", lang, "station.refused.vault.boxMissing")
       }
     }
     let snap = match ctx.store.join_snapshot(l.ws, next_vault, next_sub) {
@@ -1508,12 +1521,13 @@ pub fn handle_put_join_dismiss(
   viewer : VaultViewer,
   next : form::Json,
   now_ms : Int64 = 0L,
+  lang : station_api::Lang = station_api::Lang::En,
 ) -> VaultRouteResponse {
-  match check_before_write(ctx) {
+  match check_before_write(ctx, lang) {
     Some(r) => return r
     None => ()
   }
-  let l = match locked_for(ctx, viewer) {
+  let l = match locked_for(ctx, viewer, lang) {
     Ok(x) => x
     Err(resp) => return resp
   }
@@ -1540,7 +1554,7 @@ pub fn handle_put_join_dismiss(
       return route_refuse(404, "vault_unknown", "no such workspace vault here, or not one of yours")
     }
     match join_dismiss_ok(lv, v, next, verify_fn=ctx.verify_fn) {
-      Some(why) => return route_refuse(400, "vault_invalid", why)
+      Some(why) => return route_invalid(lang, why)
       None => ()
     }
     let snap = match ctx.store.join_snapshot(l.ws, next_vault, next_sub) {
@@ -1617,8 +1631,9 @@ pub fn handle_get_items(
   ctx : VaultRouteCtx,
   viewer : VaultViewer,
   query : Array[(String, String)] = [],
+  lang : station_api::Lang = station_api::Lang::En,
 ) -> VaultRouteResponse {
-  let l = match locked_for(ctx, viewer) {
+  let l = match locked_for(ctx, viewer, lang) {
     Ok(x) => x
     Err(resp) => return resp
   }
@@ -1671,12 +1686,13 @@ pub fn handle_put_item(
   viewer : VaultViewer,
   next : form::Json,
   query : Array[(String, String)] = [],
+  lang : station_api::Lang = station_api::Lang::En,
 ) -> VaultRouteResponse {
-  match check_before_write(ctx) {
+  match check_before_write(ctx, lang) {
     Some(r) => return r
     None => ()
   }
-  let l = match locked_for(ctx, viewer) {
+  let l = match locked_for(ctx, viewer, lang) {
     Ok(x) => x
     Err(resp) => return resp
   }
@@ -1747,7 +1763,7 @@ pub fn handle_put_item(
     }
     let check_prev = if sibling { None } else { prev_opt }
     match vault::item_ok(lv, v, check_prev, next, copy, vc) {
-      Some(why) => return route_refuse(400, "vault_invalid", why)
+      Some(why) => return route_invalid(lang, why)
       None => ()
     }
     match ctx.store.put_item_if(next, v_body, prev_body) {
@@ -1788,8 +1804,9 @@ pub fn handle_get_boxes(
   chains_fn : Option[(String) -> form::Json] = None,
   own_chains_fn : Option[(String, String) -> Array[form::Json]] = None,
   chain_paths_fn : Option[(String) -> form::Json] = None,
+  lang : station_api::Lang = station_api::Lang::En,
 ) -> VaultRouteResponse {
-  let l = match locked_for(ctx, viewer) {
+  let l = match locked_for(ctx, viewer, lang) {
     Ok(x) => x
     Err(resp) => return resp
   }

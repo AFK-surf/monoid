@@ -16,6 +16,9 @@ import { Fibers } from "../src/ops/fibers.ts";
 import { type Ended, RigGrants } from "../src/rig/grants.ts";
 import { settle, testClock } from "./hub-fakes.ts";
 
+/// An `assert.throws` check: the refusal carries the code of `key`.
+const codedWith = (key: string) => (e: unknown) => (e as { errorCode?: { key?: string } }).errorCode?.key === key;
+
 const WS = "01WORKSPACE";
 const WS2 = "02WORKSPACE";
 const RIG = "aa".repeat(32);
@@ -104,6 +107,7 @@ test("only what the rig's person signed with a key on the lock it pinned gives a
     assert.throws(() => rig.grant(WS, STATION, w.grant("r1", "s1", { kind: "idle", seconds: 3600 }, { rig: "dd".repeat(32) }), w.owner.chain), /another rig or workspace/);
     assert.throws(() => rig.grant(WS, STATION, w.grant("r1", "s1", { kind: "idle", seconds: 3600 }, { sub: "mallory" }), w.owner.chain), /not signed by this rig's person/);
     assert.throws(() => rig.grant(WS, STATION, { ...signed, body: { ...signed.body, session: "s2" } }, w.owner.chain), /signature does not hold/);
+    assert.throws(() => rig.grant(WS, STATION, { ...signed, body: { ...signed.body, session: "s2" } }, w.owner.chain), (e) => codedWith("station.refused.badRequest")(e) && (e as { errorCode: { args: { status: number } } }).errorCode.args.status === 422);
     const stranger = ed();
     assert.throws(() => rig.grant(WS, STATION, w.grant("r1", "s1", { kind: "idle", seconds: 3600 }, {}, stranger), w.owner.chain), /not on this rig's person's own lock/);
     assert.throws(() => rig.grant(WS, STATION, signed, person("pat").chain), /not the one this rig's person pinned/);
@@ -178,7 +182,7 @@ test("a grant is kept across a restart, taken back by its person's word alone, a
     rig.revoke(WS, w.owner.says("revoke", revoke));
     assert.deepEqual(w.ended.at(-1), { workspace: WS, request: "r1", station: STATION, session: "s1", why: "revoked" });
     assert.match(rig.refusal(WS, STATION, "s1")!, /no grant/);
-    assert.throws(() => rig.grant(WS, STATION, signed, w.owner.chain), /taken back/);
+    assert.throws(() => rig.grant(WS, STATION, signed, w.owner.chain), codedWith("station.refused.rig.grantTakenBack"));
   } finally {
     await w.close();
   }
@@ -247,16 +251,16 @@ test("whole again and join: only its person's signature, lately made, is kept fo
     assert.throws(() => rig.full(WS, full(w.now())), /not on this rig's person's own lock/);
     assert.throws(() => rig.full(WS, full(w.now(), ed()), w.owner.chain), /not on this rig's person's own lock/);
     assert.throws(() => rig.full(WS, w.owner.says("full", { v: 1 as const, sub: "mallory", ws: WS, rig: RIG, at: w.now() }), w.owner.chain), /not signed by this rig's person/);
-    assert.throws(() => rig.full(WS, full(w.now() - 2 * 3600), w.owner.chain), /signed too long ago/);
+    assert.throws(() => rig.full(WS, full(w.now() - 2 * 3600), w.owner.chain), codedWith("station.refused.rig.switchAgain"));
     const grant = w.grant("r1", "s1", { kind: "idle", seconds: 3600 });
     assert.throws(() => rig.full(WS, { body: { v: 1, sub: "pat", ws: WS, rig: RIG, at: grant.body.at }, sig: grant.sig }, w.owner.chain), /signature does not hold/);
     assert.equal(rig.full(WS, full(w.now()), w.owner.chain).body.sub, "pat");
 
     // rig.join signature verification (ws is the TARGET workspace to join, not the current rig workspace; no person field)
     const joinBody = (at: number, targetWs = WS2) => ({ v: 1 as const, sub: "pat", ws: targetWs, rig: RIG, token: "tok-123", at });
-    assert.throws(() => rig.join(WS, w.owner.says("join", joinBody(w.now(), WS)), w.owner.chain), /already a rig in that workspace/);
+    assert.throws(() => rig.join(WS, w.owner.says("join", joinBody(w.now(), WS)), w.owner.chain), codedWith("station.refused.rig.alreadyRig"));
     assert.throws(() => rig.join(WS, w.owner.says("join", joinBody(w.now()), ed()), w.owner.chain), /not on this rig's person's own lock/);
-    assert.throws(() => rig.join(WS, w.owner.says("join", joinBody(w.now() - 2 * 3600)), w.owner.chain), /signed too long ago/);
+    assert.throws(() => rig.join(WS, w.owner.says("join", joinBody(w.now() - 2 * 3600)), w.owner.chain), codedWith("station.refused.rig.joinAgain"));
     assert.throws(() => rig.join(WS, { body: joinBody(grant.body.at), sig: grant.sig }, w.owner.chain), /signature does not hold/);
     assert.equal(rig.join(WS, w.owner.says("join", joinBody(w.now())), w.owner.chain).body.token, "tok-123");
   } finally {
@@ -445,7 +449,7 @@ test("a device on the rig: attached and taken off only by what its person signed
     assert.match(rig.stationRefusal(WS, STATION)!, /no chat of that station has a grant/);
     rig.grant(WS, STATION, w.grant("r2", "s2", { kind: "fixed", seconds: 600 }));
     assert.equal(rig.deviceRefusal(WS, STATION, "s2", cam.id), null);
-    assert.throws(() => rig.grant(WS, STATION, w.grant("d9", "s3", { kind: "fixed", seconds: 600 }, { device: "fedcba9876543210" })), /no such device/);
+    assert.throws(() => rig.grant(WS, STATION, w.grant("d9", "s3", { kind: "fixed", seconds: 600 }, { device: "fedcba9876543210" })), codedWith("station.refused.rig.noDevice"));
     const settings = (seq: number, open: boolean) => w.owner.says("settings", { v: 1 as const, sub: "pat", ws: WS, rig: RIG, seq, open, at: w.now(), device: cam.id });
     rig.settings(WS, settings(1, true));
     assert.equal(rig.deviceRefusal(WS, STATION, "s3", cam.id), null);
@@ -489,7 +493,7 @@ test("r8_p1_2_scoped_released_cross_engine_and_cross_workspace_isolation", async
     const rig = w.make([WS, WS2]);
     // 1) Replaying "req-shared" in WS MUST be refused by Node!
     const gWs1 = w.grant("req-shared", "s1", { kind: "fixed", seconds: 600 }, { ws: WS });
-    assert.throws(() => rig.grant(WS, STATION, gWs1), /taken back/);
+    assert.throws(() => rig.grant(WS, STATION, gWs1), codedWith("station.refused.rig.grantTakenBack"));
 
     // 2) Same request ID in WS2 MUST still be allowed (strict workspace isolation)!
     const gWs2 = w.grant("req-shared", "s2", { kind: "fixed", seconds: 600 }, { ws: WS2 });
@@ -504,7 +508,7 @@ test("r8_p1_2_scoped_released_cross_engine_and_cross_workspace_isolation", async
     assert.equal(rig.release(WS2, STATION, "req-shared"), true);
     await rig.written();
     const restarted = w.make([WS, WS2]);
-    assert.throws(() => restarted.grant(WS2, STATION, gWs2), /taken back/);
+    assert.throws(() => restarted.grant(WS2, STATION, gWs2), codedWith("station.refused.rig.grantTakenBack"));
   } finally {
     await w.close();
   }
@@ -596,7 +600,7 @@ test("r9_p2_2_node_scoped_grants_and_scoped_revoked_isolate_same_request_across_
 
     const reloaded = w.make([WS, WS2]);
     assert.notEqual(reloaded.refusal(WS, STATION, "s1"), null, "reloaded WS stays revoked");
-    assert.throws(() => reloaded.grant(WS, STATION, g1), /taken back/);
+    assert.throws(() => reloaded.grant(WS, STATION, g1), codedWith("station.refused.rig.grantTakenBack"));
     assert.equal(reloaded.refusal(WS2, STATION, "s2"), null, "reloaded WS2 stays active");
   } finally {
     await w.close();

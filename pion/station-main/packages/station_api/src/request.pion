@@ -5,6 +5,7 @@ import "station_common"
 import "base_codec"
 import "http1"
 import "station_http"
+import "station_ops"
 
 /// Maximum accepted JSON request body size (1,000,000 bytes, matching `station/src/api/request.ts`).
 pub let MAX_JSON_BODY_BYTES : Int = 1000000
@@ -213,21 +214,95 @@ pub fn codepoint_slice(s : String, start_cp : Int, end_cp : Int) -> String {
   }
 }
 
-/// Structured HTTP refusal error mapped to a JSON `{ "error": ... }` (or raw JSON) response.
+/// Structured HTTP refusal error mapped to a JSON `{ "error": ... }` (or raw JSON) response. `code`: its words as a
+/// station code (`station_ops::notice_code`), sent beside them as `errorCode` when valid (Node `api/request.ts`
+/// `Refused.errorCode`, plan §8.2).
 pub struct ApiError {
   pub status : Int
   pub message : String
   pub no_cache : Bool
   pub raw_body : Option[base_codec::Json]
+  pub code : Option[base_codec::Json]
 }
 
 pub fn ApiError::new(status : Int, message : String) -> ApiError {
-  ApiError::{ status: status, message: message, no_cache: false, raw_body: None }
+  ApiError::{ status: status, message: message, no_cache: false, raw_body: None, code: None }
 }
 
 pub fn ApiError::json(status : Int, body : base_codec::Json, no_cache : Bool = true) -> ApiError {
   let msg = station_common::json_str_field(body, "error").unwrap_or("request failed")
-  ApiError::{ status: status, message: msg, no_cache: no_cache, raw_body: Some(body) }
+  ApiError::{ status: status, message: msg, no_cache: no_cache, raw_body: Some(body), code: None }
+}
+
+/// The same refusal with `code` beside its words (a `Said`'s code passed through, a peer's, a reader's).
+pub fn ApiError::with_code(self : ApiError, code : base_codec::Json) -> ApiError {
+  ApiError::{ status: self.status, message: self.message, no_cache: self.no_cache, raw_body: self.raw_body, code: Some(code) }
+}
+
+/// A refusal a person causes (tier A/B; Node `refuse`): the words of `key` in the requester's language, its code
+/// beside them. `args` in the order of the key's en placeholders (Node `code` orders them so; parity compares bytes).
+pub fn ApiError::refused(status : Int, lang : Lang, key : String, args : Array[(String, base_codec::Json)] = []) -> ApiError {
+  ApiError::refused_in(status, lang.to_ops(), key, args=args)
+}
+
+/// `ApiError::refused` where a site holds the station catalog's language (`station_ops::Lang`) instead of the request's.
+pub fn ApiError::refused_in(
+  status : Int,
+  lang : station_ops::Lang,
+  key : String,
+  args : Array[(String, base_codec::Json)] = [],
+) -> ApiError {
+  let code = station_ops::notice_code(key, args=args)
+  ApiError::new(status, station_ops::refusal_words(lang, code)).with_code(code)
+}
+
+/// A refusal no person causes with a current app (tier C; Node `genericRefusal`): `cause` (English, the telemetry
+/// cause) as its words, the generic code of `status` beside them (`generic_code`).
+pub fn ApiError::generic(status : Int, cause : String) -> ApiError {
+  ApiError::new(status, cause).with_code(generic_code(status))
+}
+
+/// The generic refusal code of an answer's status (plan §8.4; Node `ops/notice-code.ts` `genericCode`).
+pub fn generic_code(status : Int) -> base_codec::Json {
+  let name = if status == 401 || status == 403 {
+    "forbidden"
+  } else if status == 404 || status == 410 {
+    "notFound"
+  } else if status == 409 || status == 412 {
+    "conflict"
+  } else if status == 413 {
+    "tooLarge"
+  } else if status == 408 || status == 429 || status == 503 {
+    "busy"
+  } else if status == 501 {
+    "notImplemented"
+  } else if status >= 500 {
+    "failed"
+  } else {
+    "badRequest"
+  }
+  let key = "station.refused." + name
+  if name == "tooLarge" || name == "notImplemented" {
+    station_ops::notice_code(key)
+  } else {
+    station_ops::notice_code(key, args=[("status", base_codec::json_int(status))])
+  }
+}
+
+/// The 404 of a request no route answers (Node `genericCode(404, route)`).
+pub fn no_route_code(method : String, path : String) -> base_codec::Json {
+  station_ops::notice_code("station.refused.noRoute", args=[("method", base_codec::json_str(method)), ("path", base_codec::json_str(path))])
+}
+
+/// This request language as the station catalog's.
+pub fn Lang::to_ops(self : Lang) -> station_ops::Lang {
+  match self {
+    Lang::Zh => station_ops::Lang::Zh
+    Lang::ZhTw => station_ops::Lang::ZhTw
+    Lang::En => station_ops::Lang::En
+    Lang::Ja => station_ops::Lang::Ja
+    Lang::Ko => station_ops::Lang::Ko
+  }
 }
 
 /// Convert `Array[Byte]` to `Bytes`.
@@ -421,13 +496,13 @@ pub fn ApiRequest::params_all(self : ApiRequest, name : String) -> Array[String]
 /// - non-object JSON -> `{}`
 pub fn parse_json_object(body : Bytes) -> Result[base_codec::Json, ApiError] {
   if body.length() > MAX_JSON_BODY_BYTES {
-    return Err(ApiError::new(413, "request too large"))
+    return Err(ApiError::generic(413, "request too large"))
   }
   if body.length() == 0 {
     return Ok(base_codec::json_obj([]))
   }
   match base_codec::json_parse(body.to_string()) {
-    base_codec::JsonParseResult::Err(_) => Err(ApiError::new(400, "invalid JSON"))
+    base_codec::JsonParseResult::Err(_) => Err(ApiError::generic(400, "invalid JSON"))
     base_codec::JsonParseResult::Ok(v) => {
       match v {
         base_codec::Json::Obj(_) => Ok(v)
@@ -468,10 +543,91 @@ pub fn json_error(status : Int, message : String) -> station_http::HttpResponse 
   json_status(status, base_codec::json_obj([("error", base_codec::json_str(message))]))
 }
 
+/// `{"error": message}` with `errorCode` beside it when `code` is one a client takes (`station_ops::valid_code`; Node
+/// `error(status, message, errorCode)`): a client from before reads `error` alone.
+pub fn json_error_coded(status : Int, message : String, code : Option[base_codec::Json]) -> station_http::HttpResponse {
+  json_status(status, base_codec::json_obj(error_fields(message, code)))
+}
+
+/// `ApiError::refused` as an answer, for a route that answers its refusal (Node `codedError`).
+pub fn json_refused(status : Int, lang : Lang, key : String, args : Array[(String, base_codec::Json)] = []) -> station_http::HttpResponse {
+  let e = ApiError::refused(status, lang, key, args=args)
+  json_error_coded(status, e.message, e.code)
+}
+
+/// `json_refused` in the station catalog's language (`ApiError::refused_in`).
+pub fn json_refused_in(
+  status : Int,
+  lang : station_ops::Lang,
+  key : String,
+  args : Array[(String, base_codec::Json)] = [],
+) -> station_http::HttpResponse {
+  json_refused_code(status, lang, station_ops::notice_code(key, args=args))
+}
+
+/// A refusal whose code a helper made (`station_ops::notice_code`), said in `lang` beside it.
+pub fn json_refused_code(status : Int, lang : station_ops::Lang, code : base_codec::Json) -> station_http::HttpResponse {
+  json_error_coded(status, station_ops::refusal_words(lang, code), Some(code))
+}
+
+/// `ApiError::generic` as an answer, for a route that answers its refusal (Node `genericError`).
+pub fn json_generic(status : Int, cause : String) -> station_http::HttpResponse {
+  json_error_coded(status, cause, Some(generic_code(status)))
+}
+
+/// An `ApiError`'s words and code as `{error, errorCode?}` (its raw body aside: `api_error_response`), where a site
+/// answered `json_error(e.status, e.message)`.
+pub fn json_api_error(e : ApiError) -> station_http::HttpResponse {
+  json_error_coded(e.status, e.message, e.code)
+}
+
+fn error_fields(message : String, code : Option[base_codec::Json]) -> Array[(String, base_codec::Json)] {
+  let fields : Array[(String, base_codec::Json)] = [("error", base_codec::json_str(message))]
+  match valid_error_code(code) {
+    Some(c) => fields.push(("errorCode", c))
+    None => ()
+  }
+  fields
+}
+
+fn valid_error_code(code : Option[base_codec::Json]) -> Option[base_codec::Json] {
+  match code {
+    Some(c) => if station_ops::valid_code(c) { Some(c) } else { None }
+    None => None
+  }
+}
+
+/// A raw body with `errorCode` after its `error` (none already there), when the code is valid.
+fn with_error_code(body : base_codec::Json, code : Option[base_codec::Json]) -> base_codec::Json {
+  match (body, valid_error_code(code)) {
+    (base_codec::Json::Obj(fields), Some(c)) => {
+      match base_codec::json_get(body, "errorCode") {
+        Some(_) => return body
+        None => ()
+      }
+      let out : Array[(String, base_codec::Json)] = []
+      let mut placed = false
+      for i in 0..<fields.length() {
+        out.push(fields[i])
+        let (k, _) = fields[i]
+        if k == "error" && !placed {
+          out.push(("errorCode", c))
+          placed = true
+        }
+      }
+      if !placed {
+        out.push(("errorCode", c))
+      }
+      base_codec::json_obj(out)
+    }
+    _ => body
+  }
+}
+
 pub fn api_error_response(err : ApiError) -> station_http::HttpResponse {
   let resp = match err.raw_body {
-    Some(body) => json_status(err.status, body)
-    None => json_error(err.status, err.message)
+    Some(body) => json_status(err.status, with_error_code(body, err.code))
+    None => json_error_coded(err.status, err.message, err.code)
   }
   if err.no_cache {
     resp.with_header("cache-control", "no-store")

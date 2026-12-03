@@ -4,7 +4,7 @@
 // What is a kind's own (its platform's part of a connect: Slack's tokens, Feishu's app) is said by that kind's part
 // (connects/connections.ts `ConnectKind`). Config edits go through config.json (ConfigFile.update); what answers with
 // the overview is given it (`overview`).
-import { type Answer, type Request, error, Refused, input, ok, segment } from "../request.ts";
+import { type Answer, type Request, genericRefusal, refuse, refusedAnswer, Refused, input, ok, segment, thrownAnswer, thrownRefusal } from "../request.ts";
 import type { Route } from "../admin.ts";
 import type { Viewer } from "../../mesh/credential.ts";
 import type { ConfigFile } from "../../ops/config.ts";
@@ -82,7 +82,7 @@ export function connectEdits(deps: ConnectEditDeps) {
       await config.updateSoon(f);
     } catch (e) {
       if (e instanceof Refused) throw e;
-      throw new Refused(400, (e as Error).message);
+      throw thrownRefusal(e, 400);
     }
     log.info("admin", "config changed from the admin page", { what, by: idOf(r.viewer) });
   };
@@ -99,7 +99,7 @@ export function connectEdits(deps: ConnectEditDeps) {
   const ofViewer = (r: Request, c: Json) => home() === null || ((typeof c?.workspace === "string" && c.workspace !== "" ? c.workspace : home()) === r.viewer.workspace);
   const mine = (r: Request, id: string) => {
     const c = (Array.isArray(raw().connects) ? raw().connects : []).find((c: Json) => c?.id === id);
-    if (c !== undefined && !ofViewer(r, c)) throw new Refused(404, `unknown connect ${id}`);
+    if (c !== undefined && !ofViewer(r, c)) throw genericRefusal(404, `unknown connect ${id}`);
     return id;
   };
 
@@ -113,14 +113,14 @@ export function connectEdits(deps: ConnectEditDeps) {
     const addedKind = str(i.kind) ?? "slack";
     if (adding && deps.heldBy !== undefined) {
       const held = await deps.heldBy(r.viewer.workspace || home(), addedKind, deps.entry(addedKind)?.(i[addedKind], null) ?? null);
-      if (held !== null) throw new Refused(409, tr(r.lang, "station.connect.heldElsewhere", { station: held }));
+      if (held !== null) throw refuse(r.lang, 409, "station.connect.heldElsewhere", { station: held });
     }
     const follow: { session?: string; run?: SessionChange } = {};
     await change(r, `connect ${id}`, (raw) => {
       const lang = r.lang;
       const connects = connectsRaw(raw);
       const existing = connects.find((c) => c?.id === id);
-      if (existing !== undefined && !ofViewer(r, existing)) throw new Refused(404, `unknown connect ${id}`);
+      if (existing !== undefined && !ofViewer(r, existing)) throw genericRefusal(404, `unknown connect ${id}`);
       const bind = i.bind;
       const oldBind: Json = existing && isObject(existing.bind) ? existing.bind : null;
       const given = get(bind, "runtime");
@@ -128,10 +128,10 @@ export function connectEdits(deps: ConnectEditDeps) {
       let runtime: RuntimeKind;
       if (given !== undefined) {
         const named = runtimeKind(given);
-        if (named === undefined) throw new Error(`unknown runtime ${typeof given === "string" ? given : JSON.stringify(given)}`);
+        if (named === undefined) throw genericRefusal(400, `unknown runtime ${typeof given === "string" ? given : JSON.stringify(given)}`);
         runtime = named;
       } else if (was !== null) runtime = was;
-      else throw new Error("runtime is required");
+      else throw genericRefusal(400, "runtime is required");
       const moved = was !== null && runtime !== was;
       // (what went with the old runtime is not kept on another)
       const kept = (key: string) => {
@@ -148,7 +148,7 @@ export function connectEdits(deps: ConnectEditDeps) {
       const oldProfiles = listOf(oldBind?.profiles) ?? (typeof oldBind?.profile === "string" && oldBind.profile !== "" ? [oldBind.profile] : null);
       const rawBindProfiles = get(bind, "profiles");
       if (rawBindProfiles !== undefined && rawBindProfiles !== null && (!Array.isArray(rawBindProfiles) || rawBindProfiles.some((x) => typeof x !== "string"))) {
-        throw new Refused(400, "profiles must be a list of profile ids or null");
+        throw genericRefusal(400, "profiles must be a list of profile ids or null");
       }
       const [profileGiven, profileValue] = field(bind, "profile");
       const profiles = rawBindProfiles !== undefined
@@ -160,9 +160,9 @@ export function connectEdits(deps: ConnectEditDeps) {
             : null;
       if (moved) {
         const available = (deps.hub()?.config() ?? hubConfig(raw, deps.data)).profiles.filter((p) => p.enabled !== false && p.runtimes.includes(runtime));
-        if (available.length === 0) throw new Error(tr(lang, "station.session.noProfileHere", { runtime: runtimeTitle(runtime) }));
+        if (available.length === 0) throw refuse(lang, 400, "station.session.noProfileHere", { runtime: runtimeTitle(runtime) });
         if (!available.some((p) => serves(p, model))) {
-          throw new Error(model !== null ? tr(lang, "station.session.noProfileForModel", { model, runtime: runtimeTitle(runtime) }) : `no profile has any model enabled for ${runtimeTitle(runtime)}`);
+          throw model !== null ? refuse(lang, 400, "station.session.noProfileForModel", { model, runtime: runtimeTitle(runtime) }) : refuse(lang, 400, "station.refused.profile.noModelEnabled", { runtime: runtimeTitle(runtime) });
         }
       }
       // The profile(s) its sessions keep to (null: the pool's pick), each running its runtime and model.
@@ -171,17 +171,17 @@ export function connectEdits(deps: ConnectEditDeps) {
         const explicit = moved || rawBindProfiles !== undefined || get(bind, "profile") !== undefined;
         for (const id of profiles) {
           const p = allProfiles.find((x) => x.id === id);
-          if (!p || !p.runtimes.includes(runtime)) throw new Error(tr(lang, "station.profile.cannotRun", { profile: id, runtime }));
-          if (p.enabled === false && explicit) throw new Error(tr(lang, "station.profile.disabled", { profile: p.name }));
+          if (!p || !p.runtimes.includes(runtime)) throw refuse(lang, 400, "station.profile.cannotRun", { profile: id, runtime });
+          if (p.enabled === false && explicit) throw refuse(lang, 400, "station.profile.disabled", { profile: p.name });
           if (!serves(p, model)) {
-            throw new Error(model !== null ? tr(lang, "station.profile.modelOff", { profile: p.name, model }) : `profile "${p.name}" has all models disabled`);
+            throw model !== null ? refuse(lang, 400, "station.profile.modelOff", { profile: p.name, model }) : refuse(lang, 400, "station.refused.profile.allModelsOff", { name: p.name });
           }
         }
       }
       if (effort !== null && (moved || ["model", "effort", "profile", "profiles"].some((f) => get(bind, f) !== undefined))) {
         const allowed = deps.hub()?.accounts.modelEfforts(runtime, model, profiles);
         if (allowed !== undefined && !allowed.includes(effort)) {
-          throw new Error(tr(lang, "station.profile.efforts", { runtime, efforts: allowed.join(tr(lang, "station.list.separator")) }));
+          throw refuse(lang, 400, "station.profile.efforts", { runtime, efforts: allowed.join(tr(lang, "station.list.separator")) });
         }
       }
       const next: Json = { id };
@@ -212,10 +212,10 @@ export function connectEdits(deps: ConnectEditDeps) {
         return out.length > 0 ? out : null;
       };
       if (i.autoStation !== undefined && i.autoStation !== null && typeof i.autoStation !== "boolean") {
-        throw new Refused(400, "autoStation must be a boolean or null");
+        throw genericRefusal(400, "autoStation must be a boolean or null");
       }
       if (i.stations !== undefined && i.stations !== null && (!Array.isArray(i.stations) || i.stations.some((x) => typeof x !== "string"))) {
-        throw new Refused(400, "stations must be a list of station ids or null");
+        throw genericRefusal(400, "stations must be a list of station ids or null");
       }
       const oldAuto = existing?.autoStation === true;
       const oldStations: string[] = oldAuto
@@ -261,7 +261,7 @@ export function connectEdits(deps: ConnectEditDeps) {
         ? (nextAuto || nextStations.length > 0)
         : (oldAuto !== nextAuto || oldStations.length !== nextStations.length || oldStations.some((s, idx) => s !== nextStations[idx]));
       if (routingChanged && !manages(r.viewer)) {
-        throw new Refused(403, tr(lang, "station.connect.stationManagersOnly"));
+        throw refuse(lang, 403, "station.connect.stationManagersOnly");
       }
       // Added in a workspace the station joined: that workspace's (one of the home workspace says none, as before).
       if (existing === undefined && home() !== null && r.viewer.workspace !== home()) next.workspace = r.viewer.workspace;
@@ -314,15 +314,15 @@ export const connectRoutes = (deps: ConnectRoutesDeps): Route[] => {
     try {
       return await f(r, args);
     } catch (e) {
-      if (e instanceof Refused) return error(e.status, e.message);
+      if (e instanceof Refused) return refusedAnswer(e);
       log.error("admin", "admin request failed", { path: r.path, error: (e as Error).message });
-      return error(500, (e as Error).message);
+      return thrownAnswer(e, 500);
     }
   };
   const { save, raw, connectsRaw, mine, putConnect } = connectEdits(deps);
-  const hub = () => {
+  const hub = (lang: Lang) => {
     const h = deps.hub();
-    if (!h) throw new Refused(503, "station starting");
+    if (!h) throw refuse(lang, 503, "station.refused.station.starting");
     return h;
   };
   return [
@@ -335,7 +335,7 @@ export const connectRoutes = (deps: ConnectRoutesDeps): Route[] => {
         return ok(
           await save(r, `delete connect ${id}`, (raw) => {
             const connects = connectsRaw(raw);
-            if (!connects.some((c) => c?.id === id)) throw new Error(`unknown connect ${id}`);
+            if (!connects.some((c) => c?.id === id)) throw genericRefusal(400, `unknown connect ${id}`);
             raw.connects = connects.filter((c) => c?.id !== id);
           }),
         );
@@ -348,7 +348,7 @@ export const connectRoutes = (deps: ConnectRoutesDeps): Route[] => {
         const id = mine(r, segment(raw!));
         const i = input(r);
         const target = str(i.session);
-        const key = await bindSingle(hub(), id, target !== undefined && target !== "" ? target : null, str(i.title) ?? null, idOf(r.viewer));
+        const key = await bindSingle(hub(r.lang), id, target !== undefined && target !== "" ? target : null, str(i.title) ?? null, idOf(r.viewer), r.lang);
         log.info("admin", "single-session binding changed from the admin page", { connect: id, session: key, by: idOf(r.viewer) });
         return ok({ session: key });
       }),
@@ -375,8 +375,8 @@ function ownerOf(current: Json, requested: unknown, viewer: Viewer, lang: Lang):
   const at = id.indexOf("@");
   const [a, b] = at >= 0 ? [id.slice(0, at), id.slice(at + 1)] : ["", ""];
   const email = at >= 0 && a !== "" && b !== "" && !/\s/.test(id) && !b.includes("@");
-  if (id !== "local" && !email) throw new Error(tr(lang, "station.connect.ownerEmail"));
-  if (!manages(viewer) && (!isObject(current) || current.id !== idOf(viewer))) throw new Error(tr(lang, "station.connect.ownerWho"));
+  if (id !== "local" && !email) throw refuse(lang, 400, "station.connect.ownerEmail");
+  if (!manages(viewer) && (!isObject(current) || current.id !== idOf(viewer))) throw refuse(lang, 400, "station.connect.ownerWho");
   const name = get(requested, "name");
   return { id, name: typeof name === "string" ? [...name].slice(0, 120).join("") : id };
 }

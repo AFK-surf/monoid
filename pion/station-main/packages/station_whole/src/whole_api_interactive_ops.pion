@@ -396,10 +396,11 @@ pub fn prepare_feedback_notice_report(
   arch_name : String,
   home_dir : String,
   _log_tail : Option[String],
+  lang : station_ops::Lang = station_ops::Lang::En,
 ) -> Result[(base_codec::Json, Option[String]), station_api::ApiError] {
-  let st = match whole_store.require_open() {
+  let st = match whole_store.require_open_api() {
     Ok(s) => s
-    Err(e) => return Err(api_unavail(e))
+    Err(e) => return Err(e)
   }
   let (t_channel, t_ts) = match st.db.first(
     "SELECT channel, thread_ts FROM threads WHERE id = ?1 LIMIT 1",
@@ -409,8 +410,8 @@ pub fn prepare_feedback_notice_report(
       sql_row_str(row, "channel"),
       sql_row_str(row, "thread_ts"),
     )
-    Ok(None) => return Err(api_not_found("unknown thread " + thread_id.to_string()))
-    Err(e) => return Err(api_internal(e.message))
+    Ok(None) => return Err(station_api::ApiError::generic(404, "unknown thread " + thread_id.to_string()))
+    Err(e) => return Err(station_api::ApiError::generic(500, e.message))
   }
   let (author_kind, entry_text, entry_at) = match st.db.first(
     "SELECT author_kind, text, at FROM entries WHERE thread = ?1 AND n = ?2 LIMIT 1",
@@ -421,11 +422,11 @@ pub fn prepare_feedback_notice_report(
       sql_row_str(row, "text"),
       sql_row_i64(row, "at"),
     )
-    Ok(None) => return Err(api_not_found("station.feedback.notAFailure"))
-    Err(e) => return Err(api_internal(e.message))
+    Ok(None) => return Err(station_api::ApiError::refused_in(404, lang, "station.feedback.notAFailure"))
+    Err(e) => return Err(station_api::ApiError::generic(500, e.message))
   }
   if !station_api::is_failure_notice_entry(author_kind, entry_text) {
-    return Err(api_not_found("station.feedback.notAFailure"))
+    return Err(station_api::ApiError::refused_in(404, lang, "station.feedback.notAFailure"))
   }
 
   let mut sess_key : Option[String] = None
@@ -470,12 +471,12 @@ pub fn prepare_feedback_notice_report(
             }
           }
           Ok(None) => ()
-          Err(e) => return Err(api_internal(e.message))
+          Err(e) => return Err(station_api::ApiError::generic(500, e.message))
         }
       }
     }
     Ok(None) => ()
-    Err(e) => return Err(api_internal(e.message))
+    Err(e) => return Err(station_api::ApiError::generic(500, e.message))
   }
 
   // Strictly whitelisted static title & body (NEVER transmit raw `entries.text`, `turns.detail`, or logs).
@@ -517,6 +518,11 @@ pub fn prepare_feedback_notice_report(
   Ok((report, sess_ws))
 }
 
+/// `station.feedback.notSent` with what went wrong (Node `feedback/notice.ts`: the error, or the answer as it came).
+fn feedback_not_sent_code(error : String) -> base_codec::Json {
+  station_ops::notice_code("station.feedback.notSent", args=[("error", base_codec::json_str(error))])
+}
+
 /// Parses cloud `/v1/feedback` response into `{ number, duplicate? }` or a structured 502 error.
 pub fn parse_feedback_cloud_response(
   status : Int,
@@ -531,7 +537,7 @@ pub fn parse_feedback_cloud_response(
         ("code", base_codec::json_str("feedback_not_sent")),
         ("upstreamStatus", base_codec::json_int(status)),
       ]),
-    ))
+    ).with_code(feedback_not_sent_code(msg)))
   }
   let parsed = match base_codec::json_parse(body_text) {
     base_codec::JsonParseResult::Ok(j) => j
@@ -542,7 +548,7 @@ pub fn parse_feedback_cloud_response(
           ("error", base_codec::json_str("invalid feedback response JSON")),
           ("code", base_codec::json_str("feedback_not_sent")),
         ]),
-      ))
+      ).with_code(feedback_not_sent_code(body_text)))
     }
   }
   let num = match station_common::json_strict_int64_field(parsed, "number") {
@@ -554,7 +560,7 @@ pub fn parse_feedback_cloud_response(
           ("error", base_codec::json_str("missing feedback report number")),
           ("code", base_codec::json_str("feedback_not_sent")),
         ]),
-      ))
+      ).with_code(feedback_not_sent_code(body_text)))
     }
   }
   let out : Array[(String, base_codec::Json)] = [("number", base_codec::json_int(num))]
@@ -582,7 +588,7 @@ pub fn dispatch_interactive_call_op(
         let url = match req.param("url") { Some(u) => u.trim(), None => "" }
         let low = station_common::ascii_lower(url)
         if (!low.starts_with("http://") && !low.starts_with("https://")) || url.to_bytes().length() > LINK_PREVIEW_MAX_URL_LEN {
-          return Some(Err(api_bad("an http(s) url is required")))
+          return Some(Err(station_api::ApiError::generic(400, "an http(s) url is required")))
         }
         return Some(f(url))
       }
@@ -596,11 +602,11 @@ pub fn dispatch_interactive_call_op(
         let tid_str = if params.length() > 0 { params[0] } else { "" }
         let tid = match station_api::parse_uint_str(tid_str) {
           Some(v) if v >= 1 => v
-          _ => return Some(Err(api_bad("invalid thread id")))
+          _ => return Some(Err(station_api::ApiError::generic(400, "invalid thread id")))
         }
         let entry_n = match station_common::json_strict_int64_field(body, "n") {
           Some(n) if n >= 1L && n <= 2147483647L => n.to_int()
-          _ => return Some(Err(api_bad("n must be a positive integer")))
+          _ => return Some(Err(station_api::ApiError::refused(400, req.lang, "station.admin.badN")))
         }
         return Some(f(req, tid, entry_n))
       }

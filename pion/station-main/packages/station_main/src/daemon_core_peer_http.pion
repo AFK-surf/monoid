@@ -445,8 +445,8 @@ fn DaemonLoop::authenticate_and_dispatch_peer_rpc(self : DaemonLoop, sid : Int64
     hears_outside=hooks.hears_outside,
     has_mesh_directory=hooks.has_mesh_directory,
   ) {
-    Err(msg) => {
-      let err_b = station_mesh::encode_peer_answer_err(msg, v2_bytes)
+    Err(r) => {
+      let err_b = station_mesh::encode_peer_answer_err_coded(r.text, r.code, v2_bytes)
       self.write_peer_reply_to_stream(sid, err_b, None, v2_bytes, is_front)
     }
     Ok(auth) => {
@@ -474,11 +474,11 @@ fn DaemonLoop::authenticate_and_start_stream(self : DaemonLoop, sid : Int64, lin
     hears_outside=hooks.hears_outside,
     has_mesh_directory=hooks.has_mesh_directory,
   ) {
-    Err(msg) => StreamStartAction::Reject(msg)
+    Err(r) => StreamStartAction::Reject(r.text, r.code)
     Ok(auth) => {
       match self.ctx_opt {
         Some(ctx) => (hooks.on_stream_start)(ctx, sid, line, auth, v2_bytes)
-        None => StreamStartAction::Reject("daemon not initialized")
+        None => StreamStartAction::Reject("daemon not initialized", None)
       }
     }
   }

@@ -278,7 +278,7 @@ test("mixed-mode station: full in ws-full and rig in ws-rig enforces per-ws allo
       body: { v: 1 as const, sub: "pat", ws: "ws-rig", rig: mixed.id(), token: "join-tok-same", at: now },
       sig: { key: key.id, sig: key.sign(signedBytes("join", { v: 1, sub: "pat", ws: "ws-rig", rig: mixed.id(), token: "join-tok-same", at: now }, sha256)) },
     };
-    await assert.rejects(toMixed(mixed.id(), "ws-rig", { method: "rig.join", signed: sameWsJoin, chain: chain2 }), (e) => e instanceof Refused && /already a rig in that workspace/.test(e.message));
+    await assert.rejects(toMixed(mixed.id(), "ws-rig", { method: "rig.join", signed: sameWsJoin, chain: chain2 }), (e) => e instanceof Refused && e.errorCode?.key === "station.refused.rig.alreadyRig");
     const signedJoin = {
       body: { v: 1 as const, sub: "pat", ws: "ws-new", rig: mixed.id(), token: "join-tok-1", at: now },
       sig: { key: key.id, sig: key.sign(signedBytes("join", { v: 1, sub: "pat", ws: "ws-new", rig: mixed.id(), token: "join-tok-1", at: now }, sha256)) },

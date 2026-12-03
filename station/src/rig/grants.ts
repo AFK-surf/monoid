@@ -15,6 +15,7 @@ import {
   FULL_FOR, type FullBody,
 } from "../../../client/core-ts/src/rig-form.ts";
 import { type Entry, entryHash, personFold, signatureOk } from "../../../shared/lock.ts";
+import { CodedRefusal, code, genericCode } from "../ops/notice-code.ts";
 import { PrivateFile } from "../ops/files.ts";
 import { Fibers } from "../ops/fibers.ts";
 import { log } from "../ops/log.ts";
@@ -137,7 +138,8 @@ export type GrantsDeps = {
   fibers?: Fibers;
 };
 
-export class Refusal extends Error {}
+/// What a signed statement is refused: its words, and their code (`errorCode`) when a person causes it.
+export class Refusal extends CodedRefusal {}
 
 export class RigGrants {
   readonly #d: GrantsDeps;
@@ -234,7 +236,7 @@ export class RigGrants {
 
   #selfFor(workspace: string): RigWs {
     const self = this.#d.selfFor(workspace);
-    if (self === null) throw new Refusal("this machine is no rig of a workspace now");
+    if (self === null) throw new Refusal(code("station.refused.rig.notRigNow"));
     return self;
   }
 
@@ -249,18 +251,18 @@ export class RigGrants {
     try {
       genesis = entryHash(brought[0]!);
     } catch {
-      throw new Refusal("the lock brought is malformed");
+      throw new Refusal("the lock brought is malformed", { errorCode: genericCode(422) });
     }
-    if (genesis !== self.person) throw new Refusal("the lock brought is not the one this rig's person pinned on it");
+    if (genesis !== self.person) throw new Refusal("the lock brought is not the one this rig's person pinned on it", { errorCode: genericCode(422) });
     if (brought.length <= kept.length) {
-      if (!brought.every((e, i) => same(e, kept[i]))) throw new Refusal("the lock brought is at odds with the one this rig has of its person");
+      if (!brought.every((e, i) => same(e, kept[i]))) throw new Refusal("the lock brought is at odds with the one this rig has of its person", { errorCode: genericCode(422) });
       return;
     }
-    if (!kept.every((e, i) => same(e, brought[i]))) throw new Refusal("the lock brought is at odds with the one this rig has of its person");
+    if (!kept.every((e, i) => same(e, brought[i]))) throw new Refusal("the lock brought is at odds with the one this rig has of its person", { errorCode: genericCode(422) });
     try {
       personFold(brought, self.owner);
     } catch (error) {
-      throw new Refusal(`the lock brought does not hold: ${(error as Error).message}`);
+      throw new Refusal(`the lock brought does not hold: ${(error as Error).message}`, { errorCode: genericCode(422) });
     }
     this.#kept.chains[self.person] = brought;
     this.#save();
@@ -278,12 +280,12 @@ export class RigGrants {
 
   #checked<B extends { sub: string; ws: string; rig: string }>(workspace: string, kind: Kind, signed: unknown): Signed<B> {
     const self = this.#selfFor(workspace);
-    if (!wellFormed(kind, signed)) throw new Refusal(`not a rig's ${kind}`);
+    if (!wellFormed(kind, signed)) throw new Refusal(`not a rig's ${kind}`, { errorCode: genericCode(422) });
     const s = signed as Signed<B>;
-    if (s.body.rig !== self.id || s.body.ws !== self.workspace) throw new Refusal("signed for another rig or workspace");
-    if (s.body.sub !== self.owner) throw new Refusal("not signed by this rig's person");
-    if (!this.#keys(self).has(s.sig.key)) throw new Refusal("signed by a key that is not on this rig's person's own lock");
-    if (!signatureHolds(kind, s)) throw new Refusal("the signature does not hold");
+    if (s.body.rig !== self.id || s.body.ws !== self.workspace) throw new Refusal("signed for another rig or workspace", { errorCode: genericCode(422) });
+    if (s.body.sub !== self.owner) throw new Refusal("not signed by this rig's person", { errorCode: genericCode(422) });
+    if (!this.#keys(self).has(s.sig.key)) throw new Refusal("signed by a key that is not on this rig's person's own lock", { errorCode: genericCode(422) });
+    if (!signatureHolds(kind, s)) throw new Refusal("the signature does not hold", { errorCode: genericCode(422) });
     return s;
   }
 
@@ -292,18 +294,18 @@ export class RigGrants {
     this.takeChain(workspace, chain);
     const s = this.#checked<GrantBody>(workspace, "grant", signed);
     const b = s.body;
-    if (b.station !== peer) throw new Refusal("a grant is brought by its chat's own station");
+    if (b.station !== peer) throw new Refusal("a grant is brought by its chat's own station", { errorCode: genericCode(422) });
     const now = this.#secs();
-    if (b.exp <= now) throw new Refusal("the grant has expired");
+    if (b.exp <= now) throw new Refusal(code("station.refused.rig.grantExpired"));
     if (
       b.request in (this.#kept.scopedRevoked[workspace] ?? {}) ||
       b.request in this.#kept.globalRevoked ||
       b.request in (this.#kept.scopedReleased[workspace] ?? {})
     ) {
-      throw new Refusal("the grant was taken back");
+      throw new Refusal(code("station.refused.rig.grantTakenBack"));
     }
     const wsDevices = this.#kept.devices[workspace] ?? {};
-    if (b.device !== undefined && !(b.device in wsDevices)) throw new Refusal("no such device on this rig");
+    if (b.device !== undefined && !(b.device in wsDevices)) throw new Refusal(code("station.refused.rig.noDevice"));
     const wsGrants = (this.#kept.scopedGrants[workspace] ??= {});
     const was = wsGrants[b.request];
     wsGrants[b.request] = { signed: s, usedAt: was?.usedAt ?? this.#fibers.now() };
@@ -341,7 +343,7 @@ export class RigGrants {
     const floor = this.#kept.settingsFloors[workspace]?.[self.person] ?? 0;
     if (had !== null && s.body.seq === had.body.seq && had.sig.sig === s.sig.sig) return;
     const minSeq = Math.max(had?.body.seq ?? 0, floor);
-    if (s.body.seq <= minSeq) throw new Refusal("older than the settings this rig has");
+    if (s.body.seq <= minSeq) throw new Refusal("older than the settings this rig has", { errorCode: genericCode(422) });
     this.#kept.settings[workspace] = s;
     recordSettingsFloor(this.#kept, workspace, self.person, s.body.seq);
     this.#save();
@@ -359,13 +361,13 @@ export class RigGrants {
   #deviceSettings(workspace: string, self: RigWs, s: Signed<SettingsBody>): void {
     const id = s.body.device!;
     const wsDevices = this.#kept.devices[workspace] ?? {};
-    if (!(id in wsDevices)) throw new Refusal("no such device on this rig");
+    if (!(id in wsDevices)) throw new Refusal(code("station.refused.rig.noDevice"));
     const wsDevSettings = (this.#kept.deviceSettings[workspace] ??= {});
     const had = wsDevSettings[id];
     const floor = this.#kept.deviceSettingsFloors[workspace]?.[self.person]?.[id] ?? 0;
     if (had !== undefined && s.body.seq === had.body.seq && had.sig.sig === s.sig.sig) return;
     const minSeq = Math.max(had?.body.seq ?? 0, floor);
-    if (s.body.seq <= minSeq) throw new Refusal("older than the settings this device has");
+    if (s.body.seq <= minSeq) throw new Refusal("older than the settings this device has", { errorCode: genericCode(422) });
     wsDevSettings[id] = s;
     recordDeviceSettingsFloor(this.#kept, workspace, self.person, id, s.body.seq);
     this.#save();
@@ -382,14 +384,14 @@ export class RigGrants {
     const devFloor = this.#kept.deviceFloors[workspace]?.[self.person]?.[id];
     if (devFloor !== undefined) {
       if (s.body.removed) {
-        if (s.body.at < devFloor) throw new Refusal("older than what this rig has of the device");
+        if (s.body.at < devFloor) throw new Refusal("older than what this rig has of the device", { errorCode: genericCode(422) });
       } else if (s.body.at <= devFloor) {
-        throw new Refusal("older than what this rig has of the device");
+        throw new Refusal("older than what this rig has of the device", { errorCode: genericCode(422) });
       }
     }
     const wsDevices = (this.#kept.devices[workspace] ??= {});
     const had = wsDevices[id];
-    if (had !== undefined && s.body.at < had.body.at) throw new Refusal("older than what this rig has of the device");
+    if (had !== undefined && s.body.at < had.body.at) throw new Refusal("older than what this rig has of the device", { errorCode: genericCode(422) });
     if (s.body.removed) {
       delete wsDevices[id];
       const existingDs = this.#kept.deviceSettings[workspace]?.[id];
@@ -461,16 +463,16 @@ export class RigGrants {
   /// What the person signed taking this rig into `workspace` in security mode (`AddBody`).
   added(workspace: string, signed: unknown, pin?: unknown, chain?: unknown): { lock: string | null } {
     const self = this.#selfFor(workspace);
-    if (!wellFormed("add", signed)) throw new Refusal("not a rig's add");
+    if (!wellFormed("add", signed)) throw new Refusal("not a rig's add", { errorCode: genericCode(422) });
     const s = signed as Signed<AddBody>;
-    if (s.body.rig !== self.id || s.body.ws !== self.workspace || s.body.sub !== self.owner) throw new Refusal("signed for another rig, workspace or person");
-    if (!signatureHolds("add", s)) throw new Refusal("the signature does not hold");
+    if (s.body.rig !== self.id || s.body.ws !== self.workspace || s.body.sub !== self.owner) throw new Refusal("signed for another rig, workspace or person", { errorCode: genericCode(422) });
+    if (!signatureHolds("add", s)) throw new Refusal("the signature does not hold", { errorCode: genericCode(422) });
     this.#kept.adds[workspace] = s;
     this.#save();
     const given = pin !== undefined && pin !== null;
     const candidate = (given ? pin : signed) as Signed<AddBody> | null;
     if (typeof candidate?.body?.lock !== "string") {
-      if (given) throw new Refusal("the pin names no lock");
+      if (given) throw new Refusal("the pin names no lock", { errorCode: genericCode(422) });
       return { lock: null };
     }
     try {
@@ -487,7 +489,7 @@ export class RigGrants {
     this.takeChain(workspace, chain);
     const s = this.#checked<FullBody>(workspace, "full", signed);
     const now = this.#secs();
-    if (s.body.at > now + 300 || now - s.body.at > FULL_FOR) throw new Refusal("signed too long ago: switch it again");
+    if (s.body.at > now + 300 || now - s.body.at > FULL_FOR) throw new Refusal(code("station.refused.rig.switchAgain"));
     return s;
   }
 
@@ -496,15 +498,15 @@ export class RigGrants {
   join(workspace: string, signed: unknown, chain?: unknown): Signed<JoinBody> {
     const self = this.#selfFor(workspace);
     this.takeChain(workspace, chain);
-    if (!wellFormed("join", signed)) throw new Refusal("not a rig's join");
+    if (!wellFormed("join", signed)) throw new Refusal("not a rig's join", { errorCode: genericCode(422) });
     const s = signed as Signed<JoinBody>;
-    if (s.body.rig !== self.id) throw new Refusal("signed for another rig");
-    if (s.body.ws === self.workspace) throw new Refusal("already a rig in that workspace");
-    if (s.body.sub !== self.owner) throw new Refusal("not signed by this rig's person");
-    if (!this.#keys(self).has(s.sig.key)) throw new Refusal("signed by a key that is not on this rig's person's own lock");
-    if (!signatureHolds("join", s)) throw new Refusal("the signature does not hold");
+    if (s.body.rig !== self.id) throw new Refusal("signed for another rig", { errorCode: genericCode(422) });
+    if (s.body.ws === self.workspace) throw new Refusal(code("station.refused.rig.alreadyRig"));
+    if (s.body.sub !== self.owner) throw new Refusal("not signed by this rig's person", { errorCode: genericCode(422) });
+    if (!this.#keys(self).has(s.sig.key)) throw new Refusal("signed by a key that is not on this rig's person's own lock", { errorCode: genericCode(422) });
+    if (!signatureHolds("join", s)) throw new Refusal("the signature does not hold", { errorCode: genericCode(422) });
     const now = this.#secs();
-    if (s.body.at > now + 300 || now - s.body.at > FULL_FOR) throw new Refusal("signed too long ago: join it again");
+    if (s.body.at > now + 300 || now - s.body.at > FULL_FOR) throw new Refusal(code("station.refused.rig.joinAgain"));
     return s;
   }
 

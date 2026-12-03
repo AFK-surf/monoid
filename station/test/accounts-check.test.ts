@@ -208,8 +208,8 @@ test("a Claude login kept but no longer renewable is one to sign in again; one n
   renewal = 503;
   assert.equal((await checked())[0], "ok");
   // The machine's login, the same.
-  const machineCheck = await checkProfile({ ...base, kind: "subscription", home, env: m.env, machine: true, machineToken: () => Promise.reject(new RenewRefused(401, "over")), urls });
-  assert.deepEqual([machineCheck.state, machineCheck.detail], ["login", "over"]);
+  const machineCheck = await checkProfile({ ...base, kind: "subscription", home, env: m.env, machine: true, machineToken: () => Promise.reject(new RenewRefused(401)), urls });
+  assert.deepEqual([machineCheck.state, machineCheck.detail], ["login", new RenewRefused(401).message]);
   await p.close();
 });
 

@@ -26,6 +26,7 @@ import { langOfCore } from "../api/request.ts";
 import { liveClock } from "../ops/fibers.ts";
 import { type Lang, tr } from "../ops/i18n.ts";
 import { log } from "../ops/log.ts";
+import { type NoticeArg, type NoticeCode, code, genericCode, quote, render } from "../ops/notice-code.ts";
 import { type Platform, platform } from "../platform/index.ts";
 import { type AccessShown, type ScreenHub, ScreenRefused, accessShown, addressShown } from "../screens/hub.ts";
 import { type Clip, type ClipType, type Codec, type Frame, type FrameConfig, type LoginFill, type PasskeyAnswer, type Region, type ScreenCursor, type ScreenInput, type ScreenMic, type ScreenSource, type ScreenView, type ViewFit, CLIP_PNG_MAX, CURSOR_IMAGES_MOST, GAMEPAD_BUTTONS, GAMEPADS_MOST, PRIVACY_CODE, clipFits, gamepadReleased, MIC_PCM_MAX, privacyOf, regionOf } from "../screens/source.ts";
@@ -400,28 +401,34 @@ export async function answerScreen(hub: ScreenHub, stream: Stream, carry: Buffer
   const headers: Record<string, string> = {};
   for (const [k, v] of Object.entries(head.headers ?? {})) if (typeof v === "string") headers[k] = v;
   const lang = langOfCore(headers);
-  const refuse = async (status: number, error: string, more: Record<string, unknown> = {}) => {
+  // (`errorCode` beside the words, plan §8.2: `refuse` a station's own words with the generic code of `status`,
+  // `refused` a code's in the viewer's language)
+  const refuse = async (status: number, error: string, more: Record<string, unknown> = {}, errorCode: NoticeCode = genericCode(status)) => {
     await writeLine(stream, { status, headers: { "content-type": "application/json" } });
-    await stream.write(Buffer.from(JSON.stringify({ error, ...more })));
+    await stream.write(Buffer.from(JSON.stringify({ error, errorCode, ...more })));
     await stream.finish();
+  };
+  const refused = (status: number, key: string, args: Record<string, NoticeArg> = {}, more: Record<string, unknown> = {}) => {
+    const c = code(key, args);
+    return refuse(status, render(c, lang), more, c);
   };
   const method = typeof head.method === "string" ? head.method.toUpperCase() : "GET";
   const path = typeof head.path === "string" ? head.path : "";
   const found = PATH.exec(path);
   if (found === null || method !== "POST") return refuse(404, "a screen is viewed with POST /admin/api/screens/<id>/view");
-  if (!up()) return refuse(502, "station unreachable: not started");
+  if (!up()) return refused(502, "station.refused.station.starting");
   let id: string;
   try {
     id = decodeURIComponent(found[1]!);
   } catch {
-    return refuse(404, tr(lang, "station.screen.notFound"));
+    return refused(404, "station.screen.notFound");
   }
   const source = hub.get(id);
-  if (source === undefined || (canSee && !canSee(viewer, source))) return refuse(404, tr(lang, "station.screen.notFound"));
+  if (source === undefined || (canSee && !canSee(viewer, source))) return refused(404, "station.screen.notFound");
   const ask = asked(head.screen);
   if (ask.codecs.length === 0) return refuse(400, `screen.codecs: one of ${CODECS.join(", ")}`);
   if (ask.peek && !source.peek) return refuse(501, "this screen is not previewed");
-  if (readOnly(viewer) && source.sleeping?.()) return refuse(403, tr(lang, "station.screen.readOnlySleeping"));
+  if (readOnly(viewer) && source.sleeping?.()) return refused(403, "station.screen.readOnlySleeping");
   // A viewer (read-only member) sees, and does not drive; nor does anyone where the machine does not let the station
   // take input (a Mac without the Accessibility grant): said once it is open, when the source has looked again (what it
   // said before may be from before the grant was given).
@@ -445,14 +452,15 @@ export async function answerScreen(hub: ScreenHub, stream: Stream, carry: Buffer
       if (error instanceof ScreenRefused) {
         // What is missing says it all, and where it is granted.
         const access = accessShown(error.access, lang);
-        return await refuse(error.status, access?.message ?? tr(lang, error.key, error.args), access ? { access } : {});
+        const c = code(error.key, error.args as Record<string, NoticeArg>);
+        return await refuse(error.status, access?.message ?? render(c, lang), access ? { access } : {}, c);
       }
-      return await refuse(503, tr(lang, "station.screen.failed", { said: (error as Error).message }));
+      return await refused(503, "station.screen.failed", { said: quote((error as Error).message) });
     }
     // Gone while it opened.
     if (hub.get(id) !== source) {
       view.close();
-      return await refuse(404, tr(lang, "station.screen.notFound"));
+      return await refused(404, "station.screen.notFound");
     }
     // Its picture and sound as datagrams where the client takes them under its token and the link carries them (the
     // reply says so: `x-screen-dgram`), else on the stream as before.

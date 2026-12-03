@@ -370,7 +370,7 @@ fn WholeDaemonRuntime::handle_local_admin_http(
   allow_defer : Bool = true,
 ) -> station_http::HandlerAction {
   if !core.ready {
-    return station_http::HandlerAction::Respond(station_api::json_error(503, "station is not ready"))
+    return station_http::HandlerAction::Respond(station_api::json_generic(503, "station is not ready"))
   }
   let local_id = local_owner_identity(ctx, core)
   if self.state_opt is Some(st) && local_id is station_whole::PeerIdentity::LocalOwner(viewer) {
@@ -442,9 +442,9 @@ fn WholeDaemonRuntime::handle_local_admin_http(
         }
         station_http::HandlerAction::StartChunked(200, headers)
       }
-      _ => station_http::HandlerAction::Respond(station_api::json_error(500, "events subscription missing"))
+      _ => station_http::HandlerAction::Respond(station_api::json_generic(500, "events subscription missing"))
     }
-    _ => station_http::HandlerAction::Respond(station_api::json_error(501, "unsupported local admin action"))
+    _ => station_http::HandlerAction::Respond(station_api::json_generic(501, "unsupported local admin action"))
   }
 }
 
@@ -497,7 +497,7 @@ fn WholeDaemonRuntime::handle_local_parts_http(
   req : station_http::HttpRequest,
 ) -> station_http::HandlerAction {
   if !core.ready {
-    return station_http::HandlerAction::Respond(station_api::json_error(503, "station is not ready"))
+    return station_http::HandlerAction::Respond(station_api::json_generic(503, "station is not ready"))
   }
   if req.path.starts_with("/parts/route/") {
     let sub = req.raw_target.slice(12, req.raw_target.length())
@@ -521,7 +521,7 @@ fn WholeDaemonRuntime::handle_local_parts_http(
               station_http::HttpResponse::json(200, base_codec::json_stringify(fval)),
             )
           }
-          _ => return station_http::HandlerAction::Respond(station_api::json_error(500, "invalid overview json"))
+          _ => return station_http::HandlerAction::Respond(station_api::json_generic(500, "invalid overview json"))
         }
       }
       other => return other
@@ -550,7 +550,7 @@ fn WholeDaemonRuntime::handle_local_parts_http(
       station_http::HttpResponse::json(400, base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str("unsupported parts op: " + op))]))),
     )
   }
-  station_http::HandlerAction::Respond(station_api::json_error(404, "no such place"))
+  station_http::HandlerAction::Respond(station_api::json_generic(404, "no such place"))
 }
 
 fn WholeDaemonRuntime::handle_mcp_http(
@@ -1087,7 +1087,7 @@ fn WholeDaemonRuntime::handle_mcp_http(
     })
   }
   if req.method == "POST" && (req.path == "/job-notify" || req.path == "/jobs/notify") {
-    if !core.ready { return station_http::HandlerAction::Respond(station_api::json_error(503, "station is not ready")) }
+    if !core.ready { return station_http::HandlerAction::Respond(station_api::json_generic(503, "station is not ready")) }
     let auth = match req.header("authorization") { Some(a) => a, None => "" }
     let now_w = host_shim::wall_ms()
     let rep = core.agents.jobs.handle_notify(auth, req.body, now_w)
@@ -1101,10 +1101,10 @@ fn WholeDaemonRuntime::handle_mcp_http(
     return station_http::HandlerAction::Respond(station_http::HttpResponse::json(rep.status, base_codec::json_stringify(rep.body)))
   }
   if req.method == "POST" && req.path == "/jobs/screen" {
-    if !core.ready { return station_http::HandlerAction::Respond(station_api::json_error(503, "station is not ready")) }
+    if !core.ready { return station_http::HandlerAction::Respond(station_api::json_generic(503, "station is not ready")) }
     let auth = match req.header("authorization") { Some(a) => a, None => "" }
     let rep = core.agents.jobs.handle_screen(auth, req.body_text(), host_shim::wall_ms())
     return station_http::HandlerAction::Respond(station_http::HttpResponse::json(rep.status, base_codec::json_stringify(rep.body)))
   }
-  station_http::HandlerAction::Respond(station_api::json_error(404, "not found"))
+  station_http::HandlerAction::Respond(station_api::json_generic(404, "not found"))
 }

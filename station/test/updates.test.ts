@@ -11,6 +11,8 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { describe, test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
+import type { Request } from "../src/api/request.ts";
+import { routes as routesOf } from "../src/api/routes/updates.ts";
 import { ConfigFile } from "../src/ops/config.ts";
 import { tr } from "../src/ops/i18n.ts";
 import { hearLines, type Line } from "../src/ops/log.ts";
@@ -847,6 +849,7 @@ cat "$STILLFAIL_DATA/next-build" > "$STILLFAIL_DATA/app/BUILD"
       await updates.update("codex", "zh");
       await until("failed", () => updates.get("zh")[2]!.state === "failed", t.signal);
       assert.equal(updates.get("zh")[2]!.message, `${exe(join(bin, "npm"))} 已完成，但 station 的 PATH 中仍找不到 codex：可能安装到了其他位置`);
+      assert.deepEqual(updates.get("zh")[2]!.messageCode, { key: "station.updates.notOnPath", args: { program: exe(join(bin, "npm")), command: "codex" } });
     });
   });
 
@@ -1042,6 +1045,8 @@ echo "added 1 package"
     await until("failed", () => grok().state !== "updating", t.signal);
     assert.deepEqual([grok().installed, grok().state, grok().message], [false, "failed", "下载的 Node 校验失败"]);
     assert.equal(updates.get("en").find((v) => v.id === "grok")!.message, "The downloaded Node failed verification");
+    // (a key's words are sent with their code, so a device words them in its own language)
+    assert.deepEqual(updates.get("en").find((v) => v.id === "grok")!.messageCode, { key: "station.updates.nodeUnverified" });
     assert.deepEqual(readdirSync(join(data, "node")), []);
     assert.equal(machine.pathOf(env), withSystem(join(home, ".local", "bin")));
   });
@@ -1137,6 +1142,8 @@ END
     await updates.update("claude", "zh");
     await until("failed", () => claude().state === "failed", t.signal);
     assert.equal(claude().message, "winget 暂无可在此安装的更新（其源可能还没有最新版本），未做改动：No available upgrade found.");
+    // (what winget said stays a quoted value inside the catalog's frame)
+    assert.deepEqual(updates.get("zh").find((v) => v.id === "claude")!.messageCode, { key: "station.updates.noApplicableUpdate", args: { program: "winget", said: "No available upgrade found." } });
   });
 
   test("vite shims update the package with their own vp", { skip: WINDOWS && "Windows' Vite+ commands are shims of their own (the test before)" }, async () => {
@@ -1507,6 +1514,53 @@ describe("going back to a release before the one the station runs", { skip: WIND
     await assert.rejects(c.updates.update("claude", "zh", "0.1.1290"), (e: Error) => e.message === tr("zh", "station.updates.backStationOnly"));
     assert.equal(station(c.updates).state, "idle");
     assert.ok(!existsSync(join(c.data, "installer-ran")));
+  });
+
+  test("what planUpdate and planBack refuse is answered by POST /updates with its own key, not a generic one", shInstaller, async (t) => {
+    const ask = async (updates: Updates, body: object) => {
+      const table = routesOf({ updates });
+      const r: Request = {
+        method: "POST", path: "/updates", query: [], headers: {}, lang: "zh", body: Buffer.from(JSON.stringify(body)),
+        viewer: { sub: "s", email: "m@x.com", name: "M", role: "owner", workspace: "ws", device: "d" },
+      };
+      const route = table.find((x) => x.method === "POST" && x.pattern.test("/updates"))!;
+      const a = await route.handle(r, []);
+      return [a.status, JSON.parse(String(a.body))] as const;
+    };
+    // An older release than the build run: station.updates.older, with the words in the asker's language.
+    const [origin, server, , , installer] = await cloudWithRelease("0.1.1290", "1290");
+    t.after(() => server.close());
+    const updates = installed(temp(), "1300", null, { origin: () => origin, env: { PATH: "/usr/bin:/bin" } }, installer);
+    t.after(() => updates.close());
+    await updates.check();
+    const [status, said] = await ask(updates, { id: "station" });
+    assert.equal(status, 400);
+    assert.deepEqual(said.errorCode, { key: "station.updates.older", args: { version: "0.1.1290", current: "0.1.1300" } });
+    assert.equal(said.error, tr("zh", "station.updates.older", { version: "0.1.1290", current: "0.1.1300" }));
+    // A feed that does not verify: station.updates.unverified.
+    const [origin2, server2, , , installer2] = await cloudWithRelease("0.1.1310", "1310", false, feedOf(1310, {}, OTHER));
+    t.after(() => server2.close());
+    const bad = installed(temp(), "1300", null, { origin: () => origin2, env: { PATH: "/usr/bin:/bin" } }, installer2);
+    t.after(() => bad.close());
+    await bad.check();
+    const [badStatus, badSaid] = await ask(bad, { id: "station" });
+    assert.equal(badStatus, 400);
+    assert.equal(badSaid.errorCode.key, "station.updates.unverified");
+    // A feed nobody answers: station.refused.update.feedUnreachable (as Pion's routes say it).
+    const gone = installed(temp(), "1300", null, { origin: () => "http://127.0.0.1:1", env: { PATH: "/usr/bin:/bin" } }, installer);
+    t.after(() => gone.close());
+    const [goneStatus, goneSaid] = await ask(gone, { id: "station" });
+    assert.equal(goneStatus, 400);
+    assert.deepEqual(goneSaid.errorCode, { key: "station.refused.update.feedUnreachable" });
+    // Going back to a release the feed does not name, and to one not older.
+    const c = await backCase(t);
+    await c.check();
+    const [, unknown] = await ask(c.updates, { id: "station", to: "0.1.1250" });
+    assert.deepEqual(unknown.errorCode, { key: "station.updates.backUnknown", args: { version: "0.1.1250" } });
+    const [, notOlder] = await ask(c.updates, { id: "station", to: "0.1.1300" });
+    assert.deepEqual(notOlder.errorCode, { key: "station.updates.backNotOlder", args: { version: "0.1.1300", current: "0.1.1300" } });
+    const [, noBuild] = await ask(c.updates, { id: "station", to: "0.1.1270" });
+    assert.deepEqual(noBuild.errorCode, { key: "station.updates.noBuild", args: { version: "0.1.1270" } });
   });
 
   test("an archive not the one its words sign: not gone back, said why, nothing installed and updating by itself as it was", shInstaller, async (t) => {

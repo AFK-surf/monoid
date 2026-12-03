@@ -4,7 +4,8 @@
 // a connect are every connect's (routes/connects.ts). Config edits go through config.json (ConfigFile.update); what
 // answers with the overview is given it (`overview`).
 import { randomBytes } from "node:crypto";
-import { type Answer, type Request, error, param } from "../request.ts";
+import { type Answer, type Request, error, genericRefusal, refuse, refusedAnswer, param, thrownAnswer } from "../request.ts";
+import { quote } from "../../ops/notice-code.ts";
 import type { Route } from "../admin.ts";
 import type { Viewer } from "../../mesh/credential.ts";
 import type { ConfigFile } from "../../ops/config.ts";
@@ -142,9 +143,9 @@ export const routes = (deps: SlackRoutesDeps): Route[] => {
     try {
       return await f(r, args);
     } catch (e) {
-      if (e instanceof Refused) return error(e.status, e.message);
+      if (e instanceof Refused) return refusedAnswer(e);
       log.error("admin", "admin request failed", { path: r.path, error: (e as Error).message });
-      return error(500, (e as Error).message);
+      return thrownAnswer(e, 500);
     }
   };
   const { overview, change, save, raw, connectsRaw, home, ofViewer, mine, putConnect } = connectEdits({ ...deps, entry: (kind) => (kind === "slack" ? slackEntry : undefined) });
@@ -155,9 +156,9 @@ export const routes = (deps: SlackRoutesDeps): Route[] => {
   const teamFor = (i: Input, r: Request): string => {
     const by = idOf(r.viewer);
     const teams = configTokens(raw()).filter((t) => t.by === by);
-    if (teams.length === 0) throw new Refused(400, tr(r.lang, "station.slackApp.noConfigToken"));
+    if (teams.length === 0) throw refuse(r.lang, 400, "station.slackApp.noConfigToken");
     const team = str(i.team) ?? (teams.length === 1 ? teams[0]!.teamId : undefined);
-    if (team === undefined || !teams.some((t) => t.teamId === team)) throw new Refused(400, tr(r.lang, "station.slackApp.chooseTeam"));
+    if (team === undefined || !teams.some((t) => t.teamId === team)) throw refuse(r.lang, 400, "station.slackApp.chooseTeam");
     return team;
   };
 
@@ -166,7 +167,7 @@ export const routes = (deps: SlackRoutesDeps): Route[] => {
 
   const appId = async (id: string): Promise<string | null> => {
     const connect = slack.connects().find((c) => c.id === id);
-    if (!connect) throw new Refused(404, `unknown connect ${id}`);
+    if (!connect) throw genericRefusal(404, `unknown connect ${id}`);
     if (connect.appId !== null) return connect.appId;
     const known = appIds.get(id);
     if (known !== undefined) return known;
@@ -200,11 +201,11 @@ export const routes = (deps: SlackRoutesDeps): Route[] => {
     // Installed through Slack's OAuth: its bot token is here already.
     const install = str(get(slackIn, "install"));
     const installed = install !== undefined ? madeApp(install)?.oauth : undefined;
-    if (install !== undefined && installed?.botToken === undefined) throw new Refused(400, tr(lang, "station.slackApp.notInstalled"));
+    if (install !== undefined && installed?.botToken === undefined) throw refuse(lang, 400, "station.slackApp.notInstalled");
     const botToken = installed?.botToken ?? t("botToken");
     const [identity, errors] = await apps.verifyTokens(appToken, botToken, lang);
     if (identity === null || errors.length > 0) {
-      throw new Refused(400, errors.length === 0 ? tr(lang, "station.slackApp.badToken") : errors.join(tr(lang, "station.list.semicolon")));
+      throw errors.length === 0 ? refuse(lang, 400, "station.slackApp.badToken") : new Refused(400, errors.join(tr(lang, "station.list.semicolon")));
     }
     const givenApp = str(get(slackIn, "appId"));
     const appGiven = givenApp !== undefined && givenApp !== "" ? givenApp : null;
@@ -214,7 +215,7 @@ export const routes = (deps: SlackRoutesDeps): Route[] => {
       try {
         await apps.editManifest(made.by, made.appId, (current) => withSocketMode(current, true));
       } catch (e) {
-        throw new Refused(400, tr(lang, "station.slackApp.socketModeFailed", { error: slackError(e, lang) }));
+        throw refuse(lang, 400, "station.slackApp.socketModeFailed", { error: quote(slackError(e, lang)) });
       }
     }
     const name = identity.botName === "" ? DEFAULT_APP_NAME : identity.botName;
@@ -249,7 +250,7 @@ export const routes = (deps: SlackRoutesDeps): Route[] => {
     const edit = editOf(i.settings) ?? {};
     const trimmed = edit.name?.trim();
     const name = trimmed !== undefined && trimmed !== "" ? trimmed : DEFAULT_APP_NAME;
-    if (edit.backgroundColor !== undefined && edit.backgroundColor !== "" && !colorOk(edit.backgroundColor)) throw new Refused(400, tr(lang, "station.slackApp.badColor"));
+    if (edit.backgroundColor !== undefined && edit.backgroundColor !== "" && !colorOk(edit.backgroundColor)) throw refuse(lang, 400, "station.slackApp.badColor");
     edit.name = name;
     const place = deps.place?.() ?? null;
     const redirect = place !== null ? `${place.origin}/slack/installed` : null;
@@ -260,7 +261,7 @@ export const routes = (deps: SlackRoutesDeps): Route[] => {
     try {
       app = await apps.createApp(by, team, withSocketMode(manifest, false));
     } catch (e) {
-      throw new Refused(400, tr(lang, "station.slackApp.createFailed", { error: slackError(e, lang) }));
+      throw refuse(lang, 400, "station.slackApp.createFailed", { error: quote(slackError(e, lang)) });
     }
     const icon = str(i.icon);
     const iconError = icon !== undefined && icon !== "" ? await setIcon(by, app.appId, icon, lang) : null;
@@ -307,7 +308,7 @@ export const routes = (deps: SlackRoutesDeps): Route[] => {
   const putSlackApp = async (r: Request, id: string, i: Input) => {
     const lang = r.lang;
     const app = await appId(id);
-    if (app === null) throw new Refused(400, tr(lang, "station.slackApp.none"));
+    if (app === null) throw refuse(lang, 400, "station.slackApp.none");
     const edit: SlackAppEdit = {};
     for (const key of ["name", "displayName", "description", "longDescription", "backgroundColor"] as const) {
       const v = str(i[key]);
@@ -315,14 +316,14 @@ export const routes = (deps: SlackRoutesDeps): Route[] => {
     }
     const groups = groupsOf(i.groups);
     if (groups !== null) edit.groups = groups;
-    if (edit.name !== undefined && edit.name.trim() === "") throw new Refused(400, tr(lang, "station.slackApp.nameEmpty"));
-    if (edit.backgroundColor !== undefined && edit.backgroundColor !== "" && !colorOk(edit.backgroundColor)) throw new Refused(400, tr(lang, "station.slackApp.badColor"));
+    if (edit.name !== undefined && edit.name.trim() === "") throw refuse(lang, 400, "station.slackApp.nameEmpty");
+    if (edit.backgroundColor !== undefined && edit.backgroundColor !== "" && !colorOk(edit.backgroundColor)) throw refuse(lang, 400, "station.slackApp.badColor");
     const by = idOf(r.viewer);
     let permissionsUpdated: boolean;
     try {
       permissionsUpdated = await apps.editManifest(by, app, (current) => applySettings(current, edit));
     } catch (e) {
-      throw new Refused(400, tr(lang, "station.slackApp.updateRefused", { error: slackError(e, lang) }));
+      throw refuse(lang, 400, "station.slackApp.updateRefused", { error: quote(slackError(e, lang)) });
     }
     const icon = str(i.icon);
     const iconError = icon !== undefined && icon !== "" ? await setIcon(by, app, icon, lang) : null;
@@ -341,8 +342,8 @@ export const routes = (deps: SlackRoutesDeps): Route[] => {
   const createSlackApp = async (r: Request, id: string, i: Input) => {
     const lang = r.lang;
     const connect = slack.connects().find((c) => c.id === id);
-    if (!connect) throw new Refused(404, `unknown connect ${id}`);
-    if ((await appId(id)) !== null) throw new Refused(400, tr(lang, "station.slackApp.already"));
+    if (!connect) throw genericRefusal(404, `unknown connect ${id}`);
+    if ((await appId(id)) !== null) throw refuse(lang, 400, "station.slackApp.already");
     const given = str(i.name)?.trim();
     const name = given !== undefined && given !== "" ? given : connectName(connect);
     const team = teamFor(i, r);
@@ -350,7 +351,7 @@ export const routes = (deps: SlackRoutesDeps): Route[] => {
     try {
       app = await apps.createApp(idOf(r.viewer), team, slackManifest(name));
     } catch (e) {
-      throw new Refused(400, tr(lang, "station.slackApp.createFailed", { error: slackError(e, lang) }));
+      throw refuse(lang, 400, "station.slackApp.createFailed", { error: quote(slackError(e, lang)) });
     }
     await change(r, `create slack app for ${id}`, (raw) => {
       for (const c of connectsRaw(raw).filter((c) => c?.id === id)) c.slack = { ...(isObject(c.slack) ? c.slack : {}), appId: app.appId };
@@ -362,12 +363,12 @@ export const routes = (deps: SlackRoutesDeps): Route[] => {
   const addConfigToken = async (r: Request, i: Input) => {
     const lang = r.lang;
     const refresh = text(i.refreshToken).trim();
-    if (!refresh.startsWith("xoxe-")) throw new Refused(400, tr(lang, "station.slackApp.badRefreshToken"));
+    if (!refresh.startsWith("xoxe-")) throw refuse(lang, 400, "station.slackApp.badRefreshToken");
     let token;
     try {
       token = await rotateConfigToken(slack.client, refresh);
     } catch (e) {
-      throw new Refused(400, tr(lang, "station.slackApp.tokenRefused", { error: (e as Error).message }));
+      throw refuse(lang, 400, "station.slackApp.tokenRefused", { error: quote((e as Error).message) });
     }
     const owner = await ownerOfConfigToken(slack.client, token.accessToken);
     const by = idOf(r.viewer);
@@ -385,13 +386,13 @@ export const routes = (deps: SlackRoutesDeps): Route[] => {
     const lang = r.lang;
     const state = text(i.state);
     const oauth = madeApp(state)?.oauth;
-    if (state === "" || oauth === undefined || oauth.state !== state) throw new Refused(400, tr(lang, "station.slackApp.installNotOurs"));
+    if (state === "" || oauth === undefined || oauth.state !== state) throw refuse(lang, 400, "station.slackApp.installNotOurs");
     let botToken: string;
     let team: string | null;
     try {
       [botToken, team] = await apps.exchangeInstallCode(oauth.clientId, oauth.clientSecret, text(i.code), oauth.redirectUri);
     } catch (e) {
-      throw new Refused(400, tr(lang, "station.slackApp.installFailed", { error: slackError(e, lang) }));
+      throw refuse(lang, 400, "station.slackApp.installFailed", { error: quote(slackError(e, lang)) });
     }
     await config.updateSoon((raw) => {
       for (const app of Array.isArray(raw.slackApps) ? raw.slackApps : []) {
@@ -480,7 +481,7 @@ export const routes = (deps: SlackRoutesDeps): Route[] => {
       pattern: /^\/slack\/create-app-url$/,
       handle: answer((r) => {
         const name = param(r, "name")?.trim();
-        if (name === undefined || name === "") throw new Refused(400, "name is required");
+        if (name === undefined || name === "") throw genericRefusal(400, "name is required");
         return ok({ url: createAppUrl(name) });
       }),
     },
@@ -502,7 +503,7 @@ export const routes = (deps: SlackRoutesDeps): Route[] => {
       handle: answer(async (r, [a]) => {
         const app = segment(a!);
         const by = idOf(r.viewer);
-        if (!madeApps(raw()).some((m) => m.appId === app && m.by === by)) throw new Refused(404, tr(r.lang, "station.slackApp.notFound"));
+        if (!madeApps(raw()).some((m) => m.appId === app && m.by === by)) throw refuse(r.lang, 404, "station.slackApp.notFound");
         return ok(
           await save(r, `slack app ${app} dropped`, (raw) => {
             raw.slackApps = (Array.isArray(raw.slackApps) ? raw.slackApps : []).filter((m: Json) => m?.appId !== app);

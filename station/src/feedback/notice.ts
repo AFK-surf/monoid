@@ -4,9 +4,9 @@
 // as nothing on the station changes.
 import { createHash } from "node:crypto";
 import { open } from "node:fs/promises";
-import { type Request, error, json } from "../api/request.ts";
+import { type Request, codedError, genericError, json } from "../api/request.ts";
 import type { Route } from "../api/admin.ts";
-import { tr } from "../ops/i18n.ts";
+import { quote } from "../ops/notice-code.ts";
 import { scrubPaths } from "../ops/telemetry.ts";
 import { platform } from "../platform/index.ts";
 import type { EntryRow, SessionRow, ThreadRow, TurnSummary } from "../store/rows.ts";
@@ -152,25 +152,25 @@ export function reportRoutes(store: Store, deps: ReportDeps, send: (report: Json
       handle: async (r: Request, [rawId]) => {
         const id = Number(rawId);
         const thread = /^\d+$/.test(rawId ?? "") && Number.isSafeInteger(id) ? store.getThread(id) : null;
-        if (thread === null) return error(404, `unknown thread ${rawId}`);
+        if (thread === null) return genericError(404, `unknown thread ${rawId}`);
         let n: unknown;
         try {
           n = r.body.length === 0 ? undefined : JSON.parse(r.body.toString("utf8"))?.n;
         } catch {
-          return error(400, "invalid JSON");
+          return genericError(400, "invalid JSON");
         }
-        if (typeof n !== "number" || !Number.isSafeInteger(n) || n < 1) return error(400, tr(r.lang, "station.admin.badN"));
+        if (typeof n !== "number" || !Number.isSafeInteger(n) || n < 1) return codedError(r.lang, 400, "station.admin.badN");
         const entry = store.entriesBetween(thread.id, n, n)[0];
-        if (entry === undefined || entry.authorKind !== STATION_AUTHOR || !/^⚠️/u.test(entry.text ?? "")) return error(404, tr(r.lang, "station.feedback.notAFailure"));
+        if (entry === undefined || entry.authorKind !== STATION_AUTHOR || !/^⚠️/u.test(entry.text ?? "")) return codedError(r.lang, 404, "station.feedback.notAFailure");
         const report = await noticeReport(store, thread, entry, r.viewer, deps);
         let answer: Json;
         try {
           answer = await send(report);
         } catch (e) {
-          return error(502, tr(r.lang, "station.feedback.notSent", { error: (e as Error).message }));
+          return codedError(r.lang, 502, "station.feedback.notSent", { error: quote((e as Error).message) });
         }
         const number = answer?.number;
-        if (typeof number !== "number" || !Number.isInteger(number) || number < 0) return error(502, tr(r.lang, "station.feedback.notSent", { error: JSON.stringify(answer) }));
+        if (typeof number !== "number" || !Number.isInteger(number) || number < 0) return codedError(r.lang, 502, "station.feedback.notSent", { error: quote(String(JSON.stringify(answer))) });
         return json(200, JSON.stringify({ number, ...(answer?.duplicate === true ? { duplicate: true } : {}) }));
       },
     },

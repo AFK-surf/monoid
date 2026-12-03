@@ -25,6 +25,7 @@ function ed() {
   return { hex, id: `ed25519:${hex}`, sign: (bytes: Uint8Array) => nodeSign(null, bytes, privateKey).toString("hex") };
 }
 type Key = ReturnType<typeof ed>;
+const assertCode = (why: { code: { key: string } } | null, key: string) => assert.equal(why?.code.key, key);
 const says = <B>(kind: "grant" | "revoke" | "settings" | "add", body: B, by: Key) => ({ body, sig: { key: by.id, sig: by.sign(signedBytes(kind, body, sha256)) } });
 
 function world() {
@@ -104,11 +105,11 @@ test("asked with a card to the rig's person; what they signed is brought to the 
   assert.equal(w.cards.length, 1);
 
   // Only its person decides, and only for what was asked.
-  assert.equal(await w.requests.decide("lee", "r1", WS, w.grant(r), null), "only the rig's owner decides who uses it");
-  assert.equal(await w.requests.decide("pat", "r1", "elsewhere", w.grant(r), null), "no such request");
-  assert.equal(await w.requests.decide("pat", "r1", WS, w.grant(r, r.timeout, { session: "s2" }), null), "signed for something else than this request");
-  assert.equal(await w.requests.decide("pat", "r1", WS, w.grant(r, r.timeout, { exp: w.secs() + 40 * 86400 }), null), "not a rig's grant");
-  assert.equal(await w.requests.decide("pat", "r1", WS, { body: {}, sig: {} }, null), "not a rig's grant");
+  assertCode(await w.requests.decide("lee", "r1", WS, w.grant(r), null), "station.refused.rig.ownerOnly");
+  assertCode(await w.requests.decide("pat", "r1", "elsewhere", w.grant(r), null), "station.refused.request.gone");
+  assert.equal((await w.requests.decide("pat", "r1", WS, w.grant(r, r.timeout, { session: "s2" }), null))?.text, "signed for something else than this request");
+  assert.equal((await w.requests.decide("pat", "r1", WS, w.grant(r, r.timeout, { exp: w.secs() + 40 * 86400 }), null))?.text, "not a rig's grant");
+  assert.equal((await w.requests.decide("pat", "r1", WS, { body: {}, sig: {} }, null))?.text, "not a rig's grant");
   assert.equal(w.requests.get("r1")!.status, "pending");
 
   // Approved for two hours fixed (their own choice of time): the rig takes it, the agent is told how to use it.
@@ -119,7 +120,7 @@ test("asked with a card to the rig's person; what they signed is brought to the 
   assert.deepEqual(w.brought, ["r1"]);
   assert.match(w.told.at(-1)!, /was granted by pat@example\.com \(for 2 h\): use it as any station, by its name, with station_task/);
   assert.deepEqual(w.cards[0]!.card.rig.outcome, { status: "granted", timeout: { kind: "fixed", seconds: 7200 }, delivered: true, until: w.secs() + 7200 });
-  assert.equal(await w.requests.decide("pat", "r1", WS, null, null), "the request is granted already");
+  assertCode(await w.requests.decide("pat", "r1", WS, null, null), "station.refused.request.granted");
 
   // The rig says it ended (its time up): said in the chat's card and to the agent; the rig is not told what it said.
   w.requests.endedThere("r1", "授权已到期");
@@ -170,9 +171,9 @@ test("refused, taken back, handed back, and ended with its chat", async () => {
   const b = await w.requests.ask("s1", RIG, WS, "two", undefined);
   await w.requests.decide("pat", b.id, WS, w.grant(b), null);
   const revoke = (request: string, by = w.key) => says("revoke", { v: 1 as const, sub: "pat", ws: WS, rig: RIG.id, request, at: w.secs() }, by);
-  assert.equal(w.requests.revoke("lee", b.id, WS, revoke(b.id), null), "only the rig's owner takes a grant of it back");
-  assert.equal(w.requests.revoke("pat", b.id, WS, revoke("other"), null), "signed for something else than this grant");
-  assert.equal(w.requests.revoke("pat", b.id, WS, null, null), "not a rig's revoke");
+  assertCode(w.requests.revoke("lee", b.id, WS, revoke(b.id), null), "station.refused.rig.ownerOnly");
+  assert.equal((w.requests.revoke("pat", b.id, WS, revoke("other"), null))?.text, "signed for something else than this grant");
+  assert.equal((w.requests.revoke("pat", b.id, WS, null, null))?.text, "not a rig's revoke");
   assert.equal(w.requests.revoke("pat", b.id, WS, revoke(b.id), null), null);
   assert.deepEqual([w.requests.get(b.id)!.status, w.requests.get(b.id)!.why], ["ended", "所有者已收回"]);
   assert.deepEqual(w.released, [{ id: b.id, revoked: true }]);
@@ -232,22 +233,22 @@ test("security mode: a rig is the workspace's once its person signed for it with
   const none = () => new Set<string>();
   assert.equal(addRefusal(add(pat.signer), WS, RIG, lock, none, 3000), null);
   // The owner of the workspace does not sign for another's rig; a stranger's key signs for nothing.
-  assert.match(addRefusal(add(alice.signer), WS, RIG, lock, none, 3000)!, /does not know as that member's own/);
-  assert.match(addRefusal(add(ed()), WS, RIG, lock, none, 3000)!, /does not know as that member's own/);
+  assert.match(addRefusal(add(alice.signer), WS, RIG, lock, none, 3000)!.text, /does not know as that member's own/);
+  assert.match(addRefusal(add(ed()), WS, RIG, lock, none, 3000)!.text, /does not know as that member's own/);
   // For this rig, in this workspace, by the person the control plane says it is of.
-  assert.match(addRefusal(add(pat.signer, { rig: "cc".repeat(32) }), WS, RIG, lock, none, 3000)!, /another rig or workspace/);
-  assert.match(addRefusal(add(pat.signer), "other", RIG, lock, none, 3000)!, /another rig or workspace/);
-  assert.match(addRefusal(add(alice.signer, { sub: "alice" }), WS, RIG, lock, none, 3000)!, /not signed by the person this rig is said to be of/);
-  assert.match(addRefusal({ ...add(pat.signer), sig: { key: pat.signer.id, sig: "00".repeat(64) } }, WS, RIG, lock, none, 3000)!, /signature does not hold/);
+  assert.match(addRefusal(add(pat.signer, { rig: "cc".repeat(32) }), WS, RIG, lock, none, 3000)!.text, /another rig or workspace/);
+  assert.match(addRefusal(add(pat.signer), "other", RIG, lock, none, 3000)!.text, /another rig or workspace/);
+  assert.match(addRefusal(add(alice.signer, { sub: "alice" }), WS, RIG, lock, none, 3000)!.text, /not signed by the person this rig is said to be of/);
+  assert.match(addRefusal({ ...add(pat.signer), sig: { key: pat.signer.id, sig: "00".repeat(64) } }, WS, RIG, lock, none, 3000)!.text, /signature does not hold/);
   // A device on their own lock, where they are bound to it, signs as well.
   const personal = ed();
-  assert.match(addRefusal(add(personal), WS, RIG, lock, () => new Set([personal.id]), 3000)!, /does not know as that member's own/, "not bound: their own lock is not the workspace's word");
+  assert.match(addRefusal(add(personal), WS, RIG, lock, () => new Set([personal.id]), 3000)!.text, /does not know as that member's own/, "not bound: their own lock is not the workspace's word");
   const chain = signed({ v: 1, ws: "person:pat", seq: 0, prev: null, at: 1000, kind: "genesis", body: { sub: "pat", device: { key: personal.id, id: ed().hex, label: "first" } } }, personal);
   lock = apply(lock, signed({ v: 1, ws: WS, seq: 1, prev: lock.head, at: 2000, kind: "person", body: { sub: "pat", person: entryHash(chain) } }, pat.signer), 2000);
   assert.equal(addRefusal(add(personal), WS, RIG, lock, (g) => (g === entryHash(chain) ? new Set([personal.id]) : new Set()), 3000), null);
   // Out of the workspace, their rigs go with them.
   lock = apply(lock, signed({ v: 1, ws: WS, seq: 2, prev: lock.head, at: 2500, kind: "member.remove", body: { sub: "pat" } }, alice.signer), 2500);
-  assert.match(addRefusal(add(pat.signer), WS, RIG, lock, none, 3000)!, /no member who adds rigs here/);
+  assert.deepEqual(addRefusal(add(pat.signer), WS, RIG, lock, none, 3000)!.code, { key: "station.refused.rig.ownerNotMember" });
 });
 
 test("on a lock moved to its people's logs a rig's add is held by the state in force, made again when a body changes it", () => {

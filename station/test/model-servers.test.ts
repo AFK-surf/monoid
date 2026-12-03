@@ -847,7 +847,7 @@ test("an account on Portato: offered only where the app is, made without address
   const store = Store.open(":memory:", null);
   const viewer = { sub: "sub-owner", email: "a@b.c", name: "A", role: "owner" as const, workspace: "ws", device: "d" };
   // The server as the station's manager says it: not installed, then installed and cold, then running at an address.
-  const state = { missing: "这台机器没装 Portato" as string | null, running: undefined as string | undefined, asked: 0, starts: 0, broken: false, models: ["qwen-local", "qwen-small"] };
+  const state = { missing: { key: "station.modelServer.notInstalled", args: { name: "Portato" } } as { key: string; args: Record<string, unknown> } | null, running: undefined as string | undefined, asked: 0, starts: 0, broken: false, models: ["qwen-local", "qwen-small"] };
   // What stands in for the server once it runs: every request to it is counted.
   const requests: string[] = [];
   const http = createServer((req, res) => {
@@ -885,12 +885,13 @@ test("an account on Portato: offered only where the app is, made without address
   });
   try {
     assert.ok(!accounts.apiProviders().some((p) => p.id === "portato"), "no tile where the app is not installed");
-    await assert.rejects(accounts.newKeyedProfile({ access: { kind: "api-provider", provider: "portato" } }, viewer, "zh"), /没装 Portato/);
+    // (said in the asker's language, its code beside it)
+    await assert.rejects(accounts.newKeyedProfile({ access: { kind: "api-provider", provider: "portato" } }, viewer, "zh"), (e: { message: string; errorCode?: { key: string } }) => /没装 Portato/.test(e.message) && e.errorCode?.key === "station.modelServer.notInstalled");
     state.missing = null;
     assert.ok(accounts.apiProviders().some((p) => p.id === "portato" && p.group === "local"));
     // Its list of models cannot be read (the server answers an error): said as that, not as having none.
     state.broken = true;
-    await assert.rejects(accounts.newKeyedProfile({ access: { kind: "api-provider", provider: "portato" } }, viewer, "zh"), /没能读到/);
+    await assert.rejects(accounts.newKeyedProfile({ access: { kind: "api-provider", provider: "portato" } }, viewer, "zh"), (e: { message: string; errorCode?: { key: string } }) => /没能读到/.test(e.message) && e.errorCode?.key === "station.modelServer.listFailed");
     state.broken = false;
     // Portato has no model yet: no account is made, and the person is told what to do.
     state.models = [];

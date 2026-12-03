@@ -11,12 +11,13 @@ import { type LockState, type Member, admit, allDeviceEntries } from "../../../.
 import type { Viewer } from "../../mesh/credential.ts";
 import {
   type BoxCert, type DiscoverableVault, type Item, type JoinAsk, type JoinDismiss, type KeyAsk, type Vault,
-  TAG, askOk, askOwners, certOk, certOwners, itemOk, itemSupersedes, joinAskOk, joinDismissOk, signedOk, signersOf, usableBoxKey, vaultOk, vaultSupersedes,
+  TAG, askOk, askOwners, certOk, certOwners, itemOk, itemSupersedes, joinAskOk, joinDismissOk, signedOk, signersOf, usableBoxKey, vaultOk, vaultSupersedes, whyCode,
 } from "../../vault/crypto.ts";
 import { isDeletedVaultWrite, type VaultStore } from "../../vault/store.ts";
 import type { Route } from "../admin.ts";
 import type { Events, To } from "../events.ts";
 import { type Answer, type Request, json, param } from "../request.ts";
+import { type NoticeArg, code as noticeCode, genericCode, refusalWords } from "../../ops/notice-code.ts";
 
 export type VaultDeps = {
   vaults: VaultStore;
@@ -37,10 +38,24 @@ export type VaultDeps = {
   boxed?(lock: LockState, cert: BoxCert): boolean | void;
 };
 
-/// A refusal with its code, which the core says as it is.
-const refuse = (status: number, code: string, error: string, more: Record<string, unknown> = {}): Answer => json(status, JSON.stringify({ error, code, ...more }));
+/// A refusal with its code, which the core says as it is; `errorCode` is the notice code beside the words (a generic one of
+/// the status unless `refused` says a catalog key's).
+const refuse = (status: number, code: string, error: string, more: Record<string, unknown> = {}): Answer =>
+  json(status, JSON.stringify({ error, errorCode: genericCode(status), code, ...more }));
+/// A refusal that is a catalog key: its words in the requester's language.
+const refused = (r: Request, status: number, code: string, key: string, args: Record<string, NoticeArg | undefined> = {}): Answer => {
+  const c = noticeCode(key, args);
+  return json(status, JSON.stringify({ error: refusalWords(c, r.lang), errorCode: c, code }));
+};
 
-const NEEDS_LOCK = () => refuse(409, "vault_needs_lock", "the vault needs the workspace's security mode (its lock) pinned on this station");
+/// A validator's refusal `why` (vault/crypto.ts): a person's words in the requester's language with their key, any other
+/// as the protocol's cause beside the generic code (`whyCode`).
+const invalid = (r: Request, why: string): Answer => {
+  const c = whyCode(why);
+  return c.key === genericCode(400).key ? refuse(400, "vault_invalid", why) : json(400, JSON.stringify({ error: refusalWords(c, r.lang), errorCode: c, code: "vault_invalid" }));
+};
+
+const NEEDS_LOCK = (r: Request) => refused(r, 409, "vault_needs_lock", "station.refused.vault.needsLock");
 
 function body(r: Request): unknown {
   try {
@@ -123,7 +138,7 @@ function workspaceCheckLock(l: LockState, prev: Vault | null, next: Vault): Lock
 
 export const routes = ({ vaults, lock, chains, ownChains, chainPaths, events, boxed, beforeWrite }: VaultDeps): Route[] => {
   /// The lock of the viewer's workspace, or the refusal.
-  const locked = (r: Request): LockState | Answer => lock(r.viewer.workspace, r.viewer) ?? NEEDS_LOCK();
+  const locked = (r: Request): LockState | Answer => lock(r.viewer.workspace, r.viewer) ?? NEEDS_LOCK(r);
   const isAnswer = (v: LockState | Answer): v is Answer => "status" in v;
   const tell = (event: string, data: unknown, of: string, to: To) => events?.tell(event, data, of, to);
   return [
@@ -189,7 +204,7 @@ export const routes = ({ vaults, lock, chains, ownChains, chainPaths, events, bo
       pattern: /^\/vault\/vaults$/,
       handle: async (r) => {
         const waiting = beforeWrite?.();
-        if (waiting === false || (waiting !== undefined && (!await waiting || beforeWrite?.() === false))) return refuse(503, "vault_handover", "the previous station has not finished handing over");
+        if (waiting === false || (waiting !== undefined && (!await waiting || beforeWrite?.() === false))) return refused(r, 503, "vault_handover", "station.refused.station.handingOver");
         const l = locked(r);
         if (isAnswer(l)) return l;
         const next = body(r) as Vault;
@@ -239,7 +254,7 @@ export const routes = ({ vaults, lock, chains, ownChains, chainPaths, events, bo
             const signers = typeof next.sig?.key === "string" ? signersOf(checkLock, next.sig.key) : [];
             if (!signers.some((s) => prev.members.includes(s.sub) && isAdminRole(l.members.get(s.sub)?.role))) {
               return viewerSeesPrev
-                ? refuse(403, "vault_not_admin", "only an existing managing admin of this workspace vault may update it")
+                ? refused(r, 403, "vault_not_admin", "station.refused.vault.notAdmin")
                 : refuse(404, "vault_unknown", "no such vault here, or not one of yours");
             }
           }
@@ -260,7 +275,9 @@ export const routes = ({ vaults, lock, chains, ownChains, chainPaths, events, bo
           const why = sibling
             ? vaultOk(checkLock, null, next, true) ?? (scopeChanged ? "a vault's scope does not change" : ownerChanged ? "a vault's owner does not change" : null)
             : vaultOk(checkLock, prev, next, copy);
-          if (why !== null) return refuse(400, "vault_invalid", why);
+          if (why !== null) {
+            return invalid(r, why);
+          }
           const addedSubs = next.scope === "workspace" && !next.deleted
             ? next.members.filter((m) => !(prev?.members ?? []).includes(m))
             : [];
@@ -291,7 +308,7 @@ export const routes = ({ vaults, lock, chains, ownChains, chainPaths, events, bo
             continue;
           }
           if (writeRes === "join_cancelled") {
-            return refuse(409, "join_cancelled", "that join request was cancelled or superseded before approval");
+            return refused(r, 409, "join_cancelled", "station.refused.vault.joinCancelled");
           }
           if (writeRes === "conflict") continue;
           tell("vault", next, `vault\0${next.id}`, members(next));
@@ -339,7 +356,7 @@ export const routes = ({ vaults, lock, chains, ownChains, chainPaths, events, bo
       pattern: /^\/vault\/items$/,
       handle: async (r) => {
         const waiting = beforeWrite?.();
-        if (waiting === false || (waiting !== undefined && (!await waiting || beforeWrite?.() === false))) return refuse(503, "vault_handover", "the previous station has not finished handing over");
+        if (waiting === false || (waiting !== undefined && (!await waiting || beforeWrite?.() === false))) return refused(r, 503, "vault_handover", "station.refused.station.handingOver");
         const l = locked(r);
         if (isAnswer(l)) return l;
         const next = body(r) as Item;
@@ -359,7 +376,7 @@ export const routes = ({ vaults, lock, chains, ownChains, chainPaths, events, bo
             return refuse(409, "vault_conflict", `version ${prev === null ? 0 : prev.version + 1} is the one that follows`, { item: prev });
           }
           const why = itemOk(l, vault, sibling ? null : prev, next, copy);
-          if (why !== null) return refuse(400, "vault_invalid", why);
+          if (why !== null) return invalid(r, why);
           try {
             if (!vaults.putItemIf(next, heldVault!.body, held?.body ?? null)) continue;
           } catch (error) {
@@ -409,12 +426,12 @@ export const routes = ({ vaults, lock, chains, ownChains, chainPaths, events, bo
       pattern: /^\/vault\/boxes$/,
       handle: async (r) => {
         const waiting = beforeWrite?.();
-        if (waiting === false || (waiting !== undefined && (!await waiting || beforeWrite?.() === false))) return refuse(503, "vault_handover", "the previous station has not finished handing over");
+        if (waiting === false || (waiting !== undefined && (!await waiting || beforeWrite?.() === false))) return refused(r, 503, "vault_handover", "station.refused.station.handingOver");
         const l = locked(r);
         if (isAnswer(l)) return l;
         const cert = body(r) as BoxCert;
         const why = certOk(l, cert);
-        if (why !== null) return refuse(400, "vault_invalid", why);
+        if (why !== null) return invalid(r, why);
         if (!usableBoxKey(cert.box)) return refuse(400, "vault_invalid", "a box certificate's box is a canonical usable x25519 key");
         // Published by the device itself, as the lock admits it: a signing key alone (an admin's, who put a device in
         // under someone's name) does not publish a box that the person's secrets would be sealed to.
@@ -480,12 +497,12 @@ export const routes = ({ vaults, lock, chains, ownChains, chainPaths, events, bo
       pattern: /^\/vault\/asks$/,
       handle: async (r) => {
         const waiting = beforeWrite?.();
-        if (waiting === false || (waiting !== undefined && (!await waiting || beforeWrite?.() === false))) return refuse(503, "vault_handover", "the previous station has not finished handing over");
+        if (waiting === false || (waiting !== undefined && (!await waiting || beforeWrite?.() === false))) return refused(r, 503, "vault_handover", "station.refused.station.handingOver");
         const l = locked(r);
         if (isAnswer(l)) return l;
         const next = body(r) as KeyAsk;
         const why = askOk(l, next);
-        if (why !== null) return refuse(400, "vault_invalid", why);
+        if (why !== null) return invalid(r, why);
         if (deviceOf(l, r) !== next.device || !askOwners(l, next).includes(r.viewer.sub)) return refuse(403, "vault_not_device", "a device publishes its own key ask");
         const signerKey = typeof next.sig?.key === "string" ? next.sig.key : "";
         const devSigners: string[] = [];
@@ -603,16 +620,16 @@ export const routes = ({ vaults, lock, chains, ownChains, chainPaths, events, bo
       pattern: /^\/vault\/joins$/,
       handle: async (r) => {
         const waiting = beforeWrite?.();
-        if (waiting === false || (waiting !== undefined && (!await waiting || beforeWrite?.() === false))) return refuse(503, "vault_handover", "the previous station has not finished handing over");
+        if (waiting === false || (waiting !== undefined && (!await waiting || beforeWrite?.() === false))) return refused(r, 503, "vault_handover", "station.refused.station.handingOver");
         const l = locked(r);
         if (isAnswer(l)) return l;
         const next = body(r) as JoinAsk;
         const why = joinAskOk(l, next);
-        if (why !== null) return refuse(400, "vault_invalid", why);
+        if (why !== null) return invalid(r, why);
         if (deviceOf(l, r) !== next.device || next.sub !== r.viewer.sub) {
           return refuse(403, "vault_not_device", "a device publishes only its own member's join request");
         }
-        if (!l.members.has(r.viewer.sub)) return refuse(403, "vault_not_member", "only workspace members may request to join");
+        if (!l.members.has(r.viewer.sub)) return refused(r, 403, "vault_not_member", "station.refused.vault.notMember");
         for (let attempt = 0; attempt < 3; attempt++) {
           const heldVault = vaults.vaultSnapshot(l.ws, next.vault), vault = heldVault?.value ?? null;
           if (vault === null || vault.deleted || vault.scope !== "workspace" || vault.ws !== l.ws) {
@@ -626,7 +643,7 @@ export const routes = ({ vaults, lock, chains, ownChains, chainPaths, events, bo
             // so admin approval can wrap the vault key immediately without a zero-key gap.
             const hasBox = vaults.boxesFor(l.ws, [next.device]).some((c) => c.box === next.box && certOwners(l, c).includes(next.sub));
             if (!hasBox) {
-              return refuse(409, "vault_box_missing", "publish this device's box certificate before requesting to join");
+              return refused(r, 409, "vault_box_missing", "station.refused.vault.boxMissing");
             }
           }
           const snap = vaults.joinSnapshot(l.ws, next.vault, next.sub);
@@ -650,7 +667,7 @@ export const routes = ({ vaults, lock, chains, ownChains, chainPaths, events, bo
       pattern: /^\/vault\/joins\/dismiss$/,
       handle: async (r) => {
         const waiting = beforeWrite?.();
-        if (waiting === false || (waiting !== undefined && (!await waiting || beforeWrite?.() === false))) return refuse(503, "vault_handover", "the previous station has not finished handing over");
+        if (waiting === false || (waiting !== undefined && (!await waiting || beforeWrite?.() === false))) return refused(r, 503, "vault_handover", "station.refused.station.handingOver");
         const l = locked(r);
         if (isAnswer(l)) return l;
         const next = body(r) as JoinDismiss;
@@ -664,7 +681,7 @@ export const routes = ({ vaults, lock, chains, ownChains, chainPaths, events, bo
             return refuse(404, "vault_unknown", "no such workspace vault here, or not one of yours");
           }
           const why = joinDismissOk(l, vault, next);
-          if (why !== null) return refuse(400, "vault_invalid", why);
+          if (why !== null) return invalid(r, why);
           const snap = vaults.joinSnapshot(l.ws, next.vault, next.sub);
           const hadValid = snap !== null && snap.dismiss !== null && joinDismissOk(l, vault, snap.dismiss) === null;
           if (hadValid && snap.dismissUpTo >= next.upTo) {

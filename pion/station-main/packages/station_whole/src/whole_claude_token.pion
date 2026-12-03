@@ -104,9 +104,9 @@ pub fn claude_token_check_outcome(
 ) -> Result[Unit, station_api::ApiError] {
   match status {
     Some(200) => Ok(())
-    Some(s) if s == 401 || s == 403 => Err(api_bad(station_ops::tr(lang, "station.claudeToken.refused", [("status", s.to_string())])))
-    Some(s) => Err(station_api::ApiError::new(502, station_ops::tr(lang, "station.claudeToken.unchecked", [("status", s.to_string())])))
-    None => Err(station_api::ApiError::new(502, station_ops::tr(lang, "station.claudeToken.unchecked", [("status", "-")])))
+    Some(s) if s == 401 || s == 403 => Err(station_api::ApiError::refused_in(400, lang, "station.claudeToken.refused", args=[("status", base_codec::json_int(s))]))
+    Some(s) => Err(station_api::ApiError::refused_in(502, lang, "station.claudeToken.unchecked", args=[("status", base_codec::json_int(s))]))
+    None => Err(station_api::ApiError::refused_in(502, lang, "station.claudeToken.unchecked", args=[("status", base_codec::json_str("-"))]))
   }
 }
 
@@ -118,7 +118,7 @@ pub fn claude_token_precheck_new(
   lang : station_ops::Lang,
 ) -> Result[String, station_api::ApiError] {
   if viewer.is_read_only() {
-    return Err(api_forbid("read-only members cannot sign in profiles"))
+    return Err(station_api::ApiError::refused_in(403, lang, "station.refused.readOnly"))
   }
   claude_token_form(body, lang)
 }
@@ -133,11 +133,11 @@ pub fn claude_token_precheck_give(
   lang : station_ops::Lang,
 ) -> Result[String, station_api::ApiError] {
   if viewer.is_read_only() {
-    return Err(api_forbid("read-only members cannot sign in profiles"))
+    return Err(station_api::ApiError::refused_in(403, lang, "station.refused.readOnly"))
   }
   let e = match entry {
     Some(e) => e
-    None => return Err(api_not_found("unknown profile " + id))
+    None => return Err(station_api::ApiError::generic(404, "unknown profile " + id))
   }
   let rt = station_common::json_str_field(e, "runtime").unwrap_or("")
   let kind = match base_codec::json_get(e, "access") {
@@ -145,13 +145,13 @@ pub fn claude_token_precheck_give(
     None => ""
   }
   if rt != "claude" || kind != "subscription" {
-    return Err(api_bad(station_ops::tr(lang, "station.claudeToken.claudeOnly")))
+    return Err(station_api::ApiError::refused_in(400, lang, "station.claudeToken.claudeOnly"))
   }
   if station_common::json_bool_field(e, "machine") == Some(true) {
-    return Err(api_bad(station_ops::tr(lang, "station.admin.loginOnMachine")))
+    return Err(station_api::ApiError::refused_in(400, lang, "station.admin.loginOnMachine"))
   }
   if is_profile_borrowed(e) {
-    return Err(station_api::ApiError::new(409, station_ops::tr(lang, "station.share.borrowedEdit")))
+    return Err(station_api::ApiError::refused_in(409, lang, "station.share.borrowedEdit"))
   }
   claude_token_form(body, lang)
 }
@@ -160,7 +160,7 @@ fn claude_token_form(body : base_codec::Json, lang : station_ops::Lang) -> Resul
   let pasted = station_common::json_str_field(body, "token").unwrap_or("")
   match claude_token_of(pasted) {
     Some(t) => Ok(t)
-    None => Err(api_bad(station_ops::tr(lang, "station.claudeToken.notToken")))
+    None => Err(station_api::ApiError::refused_in(400, lang, "station.claudeToken.notToken"))
   }
 }
 
@@ -231,7 +231,7 @@ pub fn give_claude_token(
   lang : station_ops::Lang,
 ) -> Result[Unit, station_api::ApiError] {
   let fail = fn() -> station_api::ApiError {
-    api_internal(station_ops::tr(lang, "station.claudeToken.saveFailed"))
+    station_api::ApiError::refused_in(500, lang, "station.claudeToken.saveFailed")
   }
   if !(port.fs.mkdir_p)(home) {
     return Err(fail())

@@ -4,7 +4,8 @@
 // moved and moved back on its own, where each stands.
 
 import { log } from "../ops/log.ts";
-import { Said, stationLang, tr } from "../ops/i18n.ts";
+import { Said } from "../ops/i18n.ts";
+import { code, type Coded, coded, type NoticeCode, quote, render } from "../ops/notice-code.ts";
 import { Refused } from "../mesh/bus.ts";
 
 /// An item a module's needs name, by its module and its id there (an id the workspace knows it by, the same on every
@@ -19,7 +20,11 @@ export type Waits = Need & { label?: string; at?: string };
 /// `again`: its `cannot` is of this turn only (the other station did not answer what it has): asked again it may go,
 /// and nothing goes ahead of it to wait for it.
 /// `leaves`: what of it stays here as it goes, in people's words (a chat's: this machine's own logins it only ran on before).
-export type Item = { module: string; id: string; label: string; needs: Need[]; cannot?: string; again?: true; size?: number; leaves?: string };
+/// `cannotCode`: `cannot` as a code (what GET /move sends as `cannotCode`, said in the reader's language); none where its
+/// words have no code of their own.
+export type Item = { module: string; id: string; label: string; needs: Need[]; cannot?: string; cannotCode?: NoticeCode; again?: true; size?: number; leaves?: string };
+/// A reason as an item's `cannot` and `cannotCode`, from its code.
+export const cannotOf = (c: NoticeCode): { cannot: string; cannotCode: NoticeCode } => ({ cannot: render(c), cannotCode: c });
 /// Why an item cannot go where the other station did not answer what it has of it, as a plan asked (a station enrolled a
 /// moment ago, not reached): a plan is never made on a guess of what is there, so it is not tried; asked again it is.
 /// What a move says to people, in the station's language, already: passed on as it is, never worded again.
@@ -37,11 +42,22 @@ export class Gone extends Said {}
 /// error as it came: a file's, a request's, a process's) logged whole and said in the catalog's: the other station not
 /// answering, or that it could not be done, with what to do.
 export function sayOf(e: unknown, what: string): string {
-  const message = (e as Error)?.message ?? String(e);
-  if (e instanceof Said || e instanceof Refused) return message;
-  log.warn("move", "an item failed: the error, said to people in the station's words", { item: what, error: message });
-  return tr(stationLang(), UNANSWERED.test(message) ? "station.move.why.unanswered" : "station.move.why.failedHere");
+  return sayCodeOf(e, what).text;
 }
+/// `sayOf`, with its code: a `Said`'s own, the catalog's for an error as it came; a refusal by its code, else one off
+/// the wire (a station from before codes) its words quoted in the catalog's frame, else (this station's, uncoded) its
+/// words as they are.
+export function sayCodeOf(e: unknown, what: string): { text: string; code: NoticeCode | null } {
+  const message = (e as Error)?.message ?? String(e);
+  if (e instanceof Said) return { text: message, code: e.code };
+  if (e instanceof Refused) return e.code !== undefined ? coded(e.code) : e.wire ? coded(failedThere(message)) : { text: message, code: null };
+  log.warn("move", "an item failed: the error, said to people in the station's words", { item: what, error: message });
+  return coded(code(UNANSWERED.test(message) ? "station.move.why.unanswered" : "station.move.why.failedHere"));
+}
+/// Another station's reason that came with no code (a station from before codes): its words, quoted as it said them.
+export const failedThere = (said: string): NoticeCode => code("station.move.why.failedThere", { said: quote(said) });
+/// A refusal in the station's own words, with their code (sent on as `errorCode`, mesh/peer.ts).
+export const refused = (c: NoticeCode): Refused => new Refused(render(c), c);
 /// What the transport says of a station that did not answer (mesh/peer.ts: no answer, its connection gone, no answer in
 /// time; a test's transport: unreachable).
 export const UNANSWERED = /answered nothing|got no answer|timed out|station unreachable|connection (was )?(gone|lost|closed|reset)|stream (was )?(reset|closed|stopped)/i;
@@ -53,7 +69,8 @@ export const notAnswered = (method: string, to: string, e: unknown): unknown => 
   return e ?? new Error("no answer");
 };
 /// (what it failed with is in the log, said as the plan asked, `notAnswered`: not in a sentence for people)
-export const unanswered = (_e: unknown) => tr(stationLang(), "station.move.sched.unanswered");
+/// The same words as a code, as an item's `cannot` (with its `cannotCode`).
+export const unansweredCode = (): NoticeCode => code("station.move.sched.unanswered");
 
 /// Where an item stands: here, moving, there, failed (why kept; it is here and works), or stopped: still here, but
 /// what it needs moved away and cannot be had here (`waitsFor`), so it is held as one moving is, not left to fail
@@ -67,7 +84,8 @@ export type Progress = { done: number; total: number; unit: string };
 /// dropped and it stays there, once that station is heard from).
 /// `lentTo`, of one here: the station it is usable on too, lent for what moved there (a login shared with it, this
 /// station its host).
-export type ItemState = { state: State; error?: string; progress?: Progress; waitsFor?: Waits; at?: string; waits?: "turn" | "station"; from?: string; lentTo?: string };
+/// `errorCode`: `error` as a code (sent beside it as `errorCode`).
+export type ItemState = { state: State; error?: string; errorCode?: NoticeCode; progress?: Progress; waitsFor?: Waits; at?: string; waits?: "turn" | "station"; from?: string; lentTo?: string };
 /// How an item arrives: stopped, waiting for `stoppedFor` (the station it arrives at keeps it stopped).
 export type Arrive = { stoppedFor?: Waits };
 
@@ -126,7 +144,7 @@ export interface Module {
   abandon?(by?: string | null): void;
   /// Why the item cannot go to `to` now by what moves nothing (it is in a turn and is not to be waited for, it is not
   /// to go there as it is): asked before any of its needs moves for it (null: it may go). None: nothing to ask.
-  ready?(item: Item, to: string): Promise<string | null>;
+  ready?(item: Item, to: string): Promise<Coded | null>;
   /// The item held here as its need moved away (`waitsFor`), and let go once it is back or the item moved; durable as
   /// the scheduler keeps it (scheduler.ts `stopped`). A module with nothing to hold has none.
   stop?(item: Item, waitsFor: Waits): Promise<void>;

@@ -667,8 +667,8 @@ test "w17e2b: signins.{self,deny,fill} production-port 501 before plaintext, unk
     ["g_exp1"],
     base_codec::json_obj([("done", base_codec::json_bool(false))]),
   ) {
-    Err(e) => if e.status != 409 || !e.message.contains("day undecided") {
-      panic("expected 409 expired error, got " + e.message)
+    Err(e) => if e.status != 409 || rc_key(e) != "station.refused.signin.letGo" {
+      panic("expected 409 signin.letGo refusal, got " + e.message)
     }
     Ok(_) => panic("expired signin ask must be rejected")
   }

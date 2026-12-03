@@ -3,9 +3,21 @@
 // request is answered by the part whose method or prefix (`share.`) it names, a request of a station of another
 // workspace by the one that hears those (`outside`). What is asked before the mesh is up waits for it (MESH_WAIT_MS).
 import type { Json } from "../store/store.ts";
+import { CodedRefusal, type NoticeCode } from "../ops/notice-code.ts";
 
 /// The answer of a peer that refused a request (its `{"error": …}`): final, unlike a request that did not get through.
-export class Refused extends Error {}
+/// `code`: the station's own words of it as a code (ops/notice-code.ts), sent beside them as `errorCode`; `wire`: it
+/// came off the wire, so where it has no code its words are another station's (one from before codes), never this one's.
+export class Refused extends CodedRefusal {
+  readonly wire: boolean;
+  constructor(message: string, code?: NoticeCode, wire = false) {
+    super(message, code !== undefined ? { errorCode: code } : {});
+    this.wire = wire;
+  }
+  get code(): NoticeCode | undefined {
+    return this.errorCode;
+  }
+}
 
 /// A request to a station no link to which would open (mesh/peer.ts, its dial failed): the one failure that says it is
 /// not there now. A request that went and got no answer in time says nothing of it (it may be slow, or starting).

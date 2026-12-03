@@ -287,6 +287,29 @@ pub fn RigRequests::ask(
   Ok(r)
 }
 
+///| Why `RigRequests::decide` / `revoke` refuse (Node `rigs/requests.ts` `Coded`): `key`, the catalog key of one a
+///| person causes (said in the requester's words, `station_api::json_refused`); `None` for one no current app causes
+///| (a grant or revoke not well formed or signed for something else), answered by `text`, its English, with the generic
+///| code of its status.
+pub struct RigRefusal {
+  pub text : String
+  pub key : Option[String]
+}
+
+fn keyed_refusal(key : String, text : String) -> Option[RigRefusal] {
+  Some(RigRefusal::{ text: text, key: Some(key) })
+}
+
+fn bad_refusal(text : String) -> Option[RigRefusal] {
+  Some(RigRefusal::{ text: text, key: None })
+}
+
+///| A request decided already: `station.refused.request.<status>`.
+fn decided_refusal(status : RequestStatus) -> Option[RigRefusal] {
+  let s = request_status_str(status)
+  keyed_refusal("station.refused.request." + s, "the request is " + s + " already")
+}
+
 ///| Owner decides a pending request: `Some(signed)` grants and delivers; `None` denies.
 ///| Returns `None` on success or `Some(refusal_reason)`.
 pub fn RigRequests::decide(
@@ -296,17 +319,17 @@ pub fn RigRequests::decide(
   workspace : String,
   signed : Option[form::Json],
   chain : Option[Array[form::Json]],
-) -> Option[String] {
+) -> Option[RigRefusal] {
   let r = match self.get(id) {
-    Some(req) => if req.ws == workspace { req } else { return Some("no such request") }
-    None => return Some("no such request")
+    Some(req) => if req.ws == workspace { req } else { return keyed_refusal("station.refused.request.gone", "no such request") }
+    None => return keyed_refusal("station.refused.request.gone", "no such request")
   }
   if r.owner != sub {
-    return Some("only the rig's owner decides who uses it")
+    return keyed_refusal("station.refused.rig.ownerOnly", "only the rig's owner decides who uses it")
   }
   match r.status {
     RequestStatus::Pending => ()
-    _ => return Some("the request is " + request_status_str(r.status) + " already")
+    _ => return decided_refusal(r.status)
   }
   let signed_val = match signed {
     None | Some(form::Json::Null) => {
@@ -316,7 +339,7 @@ pub fn RigRequests::decide(
     Some(sv) => sv
   }
   if (self.deps.session_archived)(r.session) {
-    return Some("the chat is archived")
+    return keyed_refusal("station.refused.chat.gone", "the chat is archived")
   }
   let chain_json = match chain {
     Some(xs) => form::Json::Arr(xs)
@@ -324,11 +347,11 @@ pub fn RigRequests::decide(
   }
   let env_len = form::json_stringify(form::Json::Arr([signed_val, chain_json])).length()
   if env_len > rig_request_signed_max {
-    return Some("not a rig's grant")
+    return bad_refusal("not a rig's grant")
   }
   let s = match parse_signed_grant(signed_val) {
     Some(parsed) => parsed
-    None => return Some("not a rig's grant")
+    None => return bad_refusal("not a rig's grant")
   }
   let b = s.body
   if b.sub != sub
@@ -341,13 +364,13 @@ pub fn RigRequests::decide(
   || b.title != r.title
   || b.by != r.by
   || !station_common::opt_str_eq(b.device, r.device) {
-    return Some("signed for something else than this request")
+    return bad_refusal("signed for something else than this request")
   }
   if b.exp > latest(b.at, b.timeout) {
-    return Some("signed for longer than its timeout")
+    return bad_refusal("signed for longer than its timeout")
   }
   if b.exp <= self.secs() {
-    return Some("the grant has expired")
+    return keyed_refusal("station.refused.rig.grantExpired", "the grant has expired")
   }
   r.signed = Some(s)
   r.signed_json = Some(signed_val)
@@ -433,13 +456,13 @@ pub fn RigRequests::revoke(
   workspace : String,
   signed : Option[form::Json],
   chain : Option[Array[form::Json]],
-) -> Option[String] {
+) -> Option[RigRefusal] {
   let r = match self.get(id) {
-    Some(req) => if req.ws == workspace { req } else { return Some("no such request") }
-    None => return Some("no such request")
+    Some(req) => if req.ws == workspace { req } else { return keyed_refusal("station.refused.request.gone", "no such request") }
+    None => return keyed_refusal("station.refused.request.gone", "no such request")
   }
   if r.owner != sub {
-    return Some("only the rig's owner takes a grant of it back")
+    return keyed_refusal("station.refused.rig.ownerOnly", "only the rig's owner takes a grant of it back")
   }
   match r.status {
     RequestStatus::Pending => {
@@ -448,19 +471,19 @@ pub fn RigRequests::revoke(
       return None
     }
     RequestStatus::Granted => ()
-    _ => return Some("the request is " + request_status_str(r.status) + " already")
+    _ => return decided_refusal(r.status)
   }
   let signed_val = match signed {
     Some(sv) => sv
-    None => return Some("not a rig's revoke")
+    None => return bad_refusal("not a rig's revoke")
   }
   let s = match parse_signed_revoke(signed_val) {
     Some(parsed) => parsed
-    None => return Some("not a rig's revoke")
+    None => return bad_refusal("not a rig's revoke")
   }
   let b = s.body
   if b.sub != sub || b.ws != r.ws || b.rig != r.rig || b.request != r.id {
-    return Some("signed for something else than this grant")
+    return bad_refusal("signed for something else than this grant")
   }
   self.end_req(r, rig_ended("revoked"), false, true, Some((s, signed_val, chain)))
   None

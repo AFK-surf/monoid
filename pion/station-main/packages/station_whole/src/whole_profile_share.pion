@@ -72,32 +72,40 @@ pub fn portable_profile_json(p : base_codec::Json, moving~ : Bool = false) -> ba
   base_codec::json_obj(out)
 }
 
-/// Why profile `p` cannot be shared with other stations (`station/src/share/index.ts` `shareRefusal`).
-pub fn profile_share_refusal(p : base_codec::Json) -> Option[String] {
+/// Why profile `p` cannot be shared with other stations, as its code (`station/src/share/index.ts` `shareRefusal`).
+pub fn profile_share_refusal(p : base_codec::Json) -> Option[base_codec::Json] {
+  let not_yet = fn(name : String) -> Option[base_codec::Json] {
+    Some(station_ops::notice_code("station.refused.share.notYet", args=[("name", base_codec::json_str(name))]))
+  }
   if is_borrowed_profile(p) {
-    return Some("this profile is another station's")
+    return Some(station_ops::notice_code("station.share.borrowedEdit"))
   }
   let rt = station_common::json_str_field(p, "runtime").unwrap_or("")
   match base_codec::json_get(p, "access") {
     Some(acc) => {
       let kind = station_common::json_str_field(acc, "kind").unwrap_or("")
       if kind == "service" {
-        return Some("this service profile cannot be shared with other stations yet")
+        // (Node `accounts/services.ts` `defaultServiceShareRefusalCode`: by the service's name when it has one)
+        return match station_common::json_str_field(acc, "service") {
+          Some(service) if service.length() > 0 =>
+          Some(station_ops::notice_code("station.refused.share.serviceNamedStays", args=[("service", base_codec::json_str(service))]))
+          _ => Some(station_ops::notice_code("station.refused.share.serviceStays"))
+        }
       }
       if kind == "subscription" {
-        if rt == "grok" { return Some("a SuperGrok subscription cannot be shared with other stations yet") }
-        if rt == "cursor" { return Some("a Cursor account cannot be shared with other stations yet") }
-        if rt == "devin" { return Some("a Devin account cannot be shared with other stations yet") }
-        if rt == "kiro" { return Some("a Kiro account cannot be shared with other stations yet") }
+        if rt == "grok" { return not_yet("SuperGrok") }
+        if rt == "cursor" { return not_yet("Cursor") }
+        if rt == "devin" { return not_yet("Devin") }
+        if rt == "kiro" { return not_yet("Kiro") }
       }
       if station_common::json_str_field(acc, "provider").unwrap_or("") == "kimi-code"
       && station_common::json_bool_field(acc, "login").unwrap_or(false) {
-        return Some("a Kimi Code sign-in cannot be shared with other stations yet")
+        return not_yet("Kimi Code")
       }
       // Nor a model server this station starts itself: it runs on this machine, for its sessions.
       if kind == "api-provider" {
         match station_drivers::find_source(station_common::json_str_field(acc, "provider").unwrap_or("")) {
-          Some(source) => if source.served { return Some("a model server this station runs serves this station's sessions alone") }
+          Some(source) => if source.served { return Some(station_ops::notice_code("station.refused.share.servedStays")) }
           None => ()
         }
       }
@@ -271,13 +279,13 @@ pub fn handle_accounts_profiles_share(
 ) -> Result[base_codec::Json, station_api::ApiError] {
   let ops_lang = api_lang_to_ops(req.lang)
   if !req.viewer.manages_station() {
-    return Err(api_forbid(station_ops::tr(ops_lang, "station.share.managersOnly")))
+    return Err(station_api::ApiError::refused_in(403, ops_lang, "station.share.managersOnly"))
   }
   let on = station_common::json_bool_field(body, "on").unwrap_or(true)
   let auto = on && station_common::json_bool_field(body, "allowAuto").unwrap_or(false)
   let allow_list = match parse_station_allow_list(base_codec::json_get(body, "allow")) {
     Ok(a) => a
-    Err(msg) => return Err(api_bad(msg))
+    Err(msg) => return Err(station_api::ApiError::generic(400, msg))
   }
   let among_opt : Option[Array[String]] = if auto {
     None
@@ -287,7 +295,7 @@ pub fn handle_accounts_profiles_share(
       Some(v) => match parse_station_allow_list(Some(v)) {
         Ok(Some(ids)) => Some(ids)
         Ok(None) => None
-        Err(msg) => return Err(api_bad(msg))
+        Err(msg) => return Err(station_api::ApiError::generic(400, msg))
       }
     }
   }
@@ -301,15 +309,15 @@ pub fn handle_accounts_profiles_share(
     let cur = jarr_field(raw, "profiles")
     let idx = find_profile_index(cur, profile_id)
     if idx < 0 {
-      return Err(station_api::ApiError::new(409, "unknown profile " + profile_id))
+      return Err(station_api::ApiError::refused_in(409, ops_lang, "station.profile.notFound"))
     }
     let entry = cur[idx]
     if is_borrowed_profile(entry) {
-      return Err(station_api::ApiError::new(409, "this profile is another station's"))
+      return Err(station_api::ApiError::refused_in(409, ops_lang, "station.share.borrowedEdit"))
     }
     if on {
       match profile_share_refusal(entry) {
-        Some(msg) => return Err(station_api::ApiError::new(409, msg))
+        Some(code) => return Err(station_api::ApiError::new(409, station_ops::notice_words(ops_lang, code)).with_code(code))
         None => ()
       }
     }
@@ -338,7 +346,7 @@ pub fn handle_accounts_profiles_share(
           None => allow_list
           Some(among_ids) => match compute_allow_among(entry, allow_list, among_ids, me_opt, reached_opt, auto_peers) {
             Ok(a) => a
-            Err(msg) => return Err(station_api::ApiError::new(409, msg))
+            Err(_) => return Err(station_api::ApiError::refused_in(409, ops_lang, "station.share.stationsUnknown"))
           }
         }
       }

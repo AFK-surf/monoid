@@ -176,7 +176,7 @@ describe("removing a runtime from the software page", { skip: WINDOWS && "fake c
     assert.deepEqual([grok().installed, grok().uninstallable, grok().version], [true, true, "1.0.62"]);
     assert.equal(updates.get("zh").find((v) => v.id === "station")!.uninstallable, false);
     // A turn running on it: refused, saying to wait for it.
-    await assert.rejects(updates.uninstall("grok", "zh"), { message: "Grok Build 上还有对话正在回复，等这些回复结束后再卸载" });
+    await assert.rejects(updates.uninstall("grok", "zh"), (e: any) => e.message === "Grok Build 上还有对话正在回复，等这些回复结束后再卸载" && e.status === 400 && JSON.stringify(e.errorCode) === JSON.stringify({ key: "station.updates.uninstallTurns", args: { name: "Grok Build" } }));
     assert.equal(existsSync(asked), false, "nothing run");
     turns = 0;
     await updates.uninstall("grok", "zh");
@@ -238,10 +238,10 @@ describe("POST /updates/uninstall", () => {
     const updates = new Updates({ app, data: dir, config: new ConfigFile(dir), origin: () => "http://127.0.0.1:1", registry: "http://127.0.0.1:1", devinManifest: "http://127.0.0.1:1", env: { PATH: "/nowhere" } });
     t.after(() => updates.close());
     const ask = rig(updates);
-    assert.deepEqual(await ask({ id: "claude" }, "member"), [403, { error: "只有 workspace 的 owner 或管理员能更新 station 和它的运行时" }]);
-    assert.deepEqual(await ask({ id: "claude" }, "admin"), [400, { error: "这台 Station 上没有安装 Claude Code" }]);
-    assert.deepEqual(await ask({ id: "station" }, "owner"), [400, { error: "不存在 station" }]);
+    assert.deepEqual(await ask({ id: "claude" }, "member"), [403, { error: "只有 workspace 的 owner 或管理员能更新 station 和它的运行时", errorCode: { key: "station.admin.updatesManagersOnly" } }]);
+    assert.deepEqual(await ask({ id: "claude" }, "admin"), [400, { error: "这台 Station 上没有安装 Claude Code", errorCode: { key: "station.updates.uninstallNotInstalled", args: { name: "Claude Code" } } }]);
+    assert.deepEqual(await ask({ id: "station" }, "owner"), [400, { error: "不存在 station", errorCode: { key: "station.updates.noSuchItem", args: { id: "station" } } }]);
     // A station with nothing to update (a part not made) has nothing to remove either.
-    assert.deepEqual(await rig(null)({ id: "claude" }, "owner"), [404, { error: tr("zh", "station.admin.updatesUnavailable") }]);
+    assert.deepEqual(await rig(null)({ id: "claude" }, "owner"), [404, { error: tr("zh", "station.admin.updatesUnavailable"), errorCode: { key: "station.admin.updatesUnavailable" } }]);
   });
 });

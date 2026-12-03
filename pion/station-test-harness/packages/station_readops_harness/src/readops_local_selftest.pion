@@ -265,7 +265,7 @@ fn rl_run_selftest_inner(temp_dir : String) -> Result[Int, String] {
     }
   }
   match readops_local::job(db, client, base_codec::json_obj([("id", base_codec::json_str("missing"))])) {
-    Err(readops_core::ReadError::Refused(404, _)) => passed = passed + 1
+    Err(readops_core::ReadError::RefusedCoded(404, _, _)) => passed = passed + 1
     _ => {
       db.close()
       return Err("job(missing) expected 404")
@@ -295,7 +295,7 @@ fn rl_run_selftest_inner(temp_dir : String) -> Result[Int, String] {
     client,
     base_codec::json_obj([("id", base_codec::json_str("j1")), ("lines", base_codec::json_num(5.0))]),
   ) {
-    Err(readops_core::ReadError::Refused(500, msg)) => {
+    Err(readops_core::ReadError::RefusedCoded(500, msg, _)) => {
       if msg != "text.replace is not a function" {
         db.close()
         return Err("job_log numeric lines wrong error: " + msg)
@@ -616,7 +616,7 @@ fn rl_run_selftest_inner(temp_dir : String) -> Result[Int, String] {
       ("id", base_codec::json_str("x")),
     ]),
   ) {
-    Err(readops_core::ReadError::Refused(404, msg)) => {
+    Err(readops_core::ReadError::RefusedCoded(404, msg, _)) => {
       if msg != "no runtime grok" {
         db.close()
         return Err("machine_session invalid runtime wrong msg: " + msg)
@@ -638,7 +638,7 @@ fn rl_run_selftest_inner(temp_dir : String) -> Result[Int, String] {
       ("id", base_codec::json_str("nope")),
     ]),
   ) {
-    Err(readops_core::ReadError::Refused(404, msg)) => {
+    Err(readops_core::ReadError::RefusedCoded(404, msg, _)) => {
       if msg != "本机没有这个会话：nope" {
         db.close()
         return Err("machine_session missing zh wrong msg: " + msg)
@@ -855,7 +855,7 @@ fn rl_run_selftest_inner(temp_dir : String) -> Result[Int, String] {
     }
   }
   match readops_local::memory(client, data_dir, "/", base_codec::json_obj([("workspace", base_codec::json_str("../bad"))])) {
-    Err(readops_core::ReadError::Refused(400, _)) => passed = passed + 1
+    Err(readops_core::ReadError::RefusedCoded(400, _, _)) => passed = passed + 1
     _ => {
       db.close()
       return Err("memory(bad ws) expected 400")

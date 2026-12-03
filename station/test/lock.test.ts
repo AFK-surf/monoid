@@ -868,14 +868,14 @@ test("joining a locked workspace: the plane's frame comes before the join's answ
   assert.deepEqual(sent.splice(0), [{ type: "lock.get", after: -1, workspace: B }]);
   assert.equal(cloud.leftOut(B), "unpinned");
   assert.deepEqual(pendingAsks(cloud, asked), []);
-  assert.deepEqual(refused(hello), { error: refused(hello).error, code: "lock_station", why: "unpinned" });
+  assert.deepEqual(refused(hello), { error: refused(hello).error, errorCode: { key: "station.refused.lock.leftOutUnpinned" }, code: "lock_station", why: "unpinned" });
   // Joining answered, naming B's lock: asked for at once (and once), not at the plane's next frame.
   mkdirSync(dirname(joinedPendingPath(cloud.data, B)), { recursive: true });
   writeFileSync(joinedPendingPath(cloud.data, B), JSON.stringify({ hash: entryHash(b.first) }));
   cloud.reload(true); // (as the join's route does once joined: api/routes/workspaces.ts)
   assert.equal(cloud.leftOut(B), "pending");
   assert.equal(refused(hello).why, "pending");
-  assert.deepEqual(refused(forged), { error: "credential is for another workspace" }, "one that does not check out is told nothing of B");
+  assert.deepEqual(refused(forged), { error: "credential is for another workspace", errorCode: { key: "station.refused.forbidden", args: { status: 401 } } }, "one that does not check out is told nothing of B");
   assert.deepEqual(pendingAsks(cloud, asked), [B]);
   assert.deepEqual(pendingAsks(cloud, asked), []);
   applyState(cloud, JSON.stringify({ type: "lock", workspace: B, entries: [b.first] }));

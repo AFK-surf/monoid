@@ -2,7 +2,7 @@
 // own, one of the lost stations' copies the overview's `copies.restorable` offers taken back (POST /copies/restore
 // `{station, gen, from: {station}}`), by the workspace's owners and admins. And one chat of a station that does not
 // answer gone on with here from its copy (POST /copies/handoff `{origin, thread}`, replica/handoff.ts), by any member.
-import { type Request, error, json, param } from "../request.ts";
+import { type Answer, type Request, codedError, error, genericError, json, param, thrownAnswer } from "../request.ts";
 import type { Route } from "../admin.ts";
 import { managesStation } from "../../mesh/credential.ts";
 import type { ConfigFile } from "../../ops/config.ts";
@@ -12,7 +12,6 @@ import { type HandedOff, type HandoffAsk, HandoffRefused } from "../../replica/h
 import { applyBackupUpdate, normalizeS3Target, readBackupConfig } from "../../replica/backup-config.ts";
 import { S3Client } from "../../replica/s3.ts";
 import { Refused } from "../../mesh/bus.ts";
-import { tr } from "../../ops/i18n.ts";
 
 const body = (r: Request): any => {
   try {
@@ -21,6 +20,9 @@ const body = (r: Request): any => {
     return null;
   }
 };
+
+/// A failure of a call below, answered with the code it carries, else the generic one of its status.
+const failed = (e: unknown, status: number): Answer => thrownAnswer(e, status);
 
 /// `starts`: whether a retirement may be started here (replica/module.ts `RETIRE_STARTS`); off, POST /retire is refused
 /// in words and writes nothing, the rest answering as before.
@@ -51,14 +53,14 @@ export const routes = ({
     method: "POST",
     pattern: /^\/retire$/,
     handle: async (r: Request) => {
-      if (!managesStation(r.viewer)) return error(403, "only the workspace's owners and admins retire a station");
-      if (!starts) return error(409, tr(r.lang, "station.retire.off"));
+      if (!managesStation(r.viewer)) return codedError(r.lang, 403, "station.refused.retire.managersOnly");
+      if (!starts) return codedError(r.lang, 409, "station.retire.off");
       const b = body(r);
-      if (typeof b?.to !== "string") return error(400, "to is needed: the station the chats go to");
+      if (typeof b?.to !== "string") return genericError(400, "to is needed: the station the chats go to");
       try {
         await retire.retire(r.viewer.workspace, b.to, r.viewer.email);
       } catch (e) {
-        return error(e instanceof Refused ? 409 : 500, (e as Error).message);
+        return failed(e, e instanceof Refused ? 409 : 500);
       }
       return json(202, JSON.stringify({ retiring: true }));
     },
@@ -68,11 +70,11 @@ export const routes = ({
     method: "GET",
     pattern: /^\/retire\/preview$/,
     handle: async (r: Request) => {
-      if (!managesStation(r.viewer)) return error(403, "only the workspace's owners and admins retire a station");
+      if (!managesStation(r.viewer)) return codedError(r.lang, 403, "station.refused.retire.managersOnly");
       try {
         return json(200, JSON.stringify(await retire.preview(r.viewer.workspace)));
       } catch (e) {
-        return error(500, (e as Error).message);
+        return thrownAnswer(e, 500);
       }
     },
   },
@@ -80,11 +82,11 @@ export const routes = ({
     method: "DELETE",
     pattern: /^\/retire$/,
     handle: async (r: Request) => {
-      if (!managesStation(r.viewer)) return error(403, "only the workspace's owners and admins retire a station");
+      if (!managesStation(r.viewer)) return codedError(r.lang, 403, "station.refused.retire.managersOnly");
       try {
         await retire.cancel(r.viewer.workspace);
       } catch (e) {
-        return error(e instanceof Refused ? 409 : 500, (e as Error).message);
+        return failed(e, e instanceof Refused ? 409 : 500);
       }
       return json(200, JSON.stringify({ ok: true }));
     },
@@ -93,11 +95,11 @@ export const routes = ({
     method: "POST",
     pattern: /^\/retire\/again$/,
     handle: async (r: Request) => {
-      if (!managesStation(r.viewer)) return error(403, "only the workspace's owners and admins retire a station");
+      if (!managesStation(r.viewer)) return codedError(r.lang, 403, "station.refused.retire.managersOnly");
       try {
         await retire.again(r.viewer.workspace);
       } catch (e) {
-        return error(e instanceof Refused ? 409 : 500, (e as Error).message);
+        return failed(e, e instanceof Refused ? 409 : 500);
       }
       return json(202, JSON.stringify({ ok: true }));
     },
@@ -116,7 +118,7 @@ export const routes = ({
     method: "GET",
     pattern: /^\/copies\/settings$/,
     handle: async (r: Request) => {
-      if (!managesStation(r.viewer)) return error(403, "only the workspace's owners and admins manage backup settings");
+      if (!managesStation(r.viewer)) return codedError(r.lang, 403, "station.refused.copy.settingsManagersOnly");
       return json(200, JSON.stringify(copies.backupView(r.viewer.workspace)));
     },
   },
@@ -124,22 +126,22 @@ export const routes = ({
     method: "PUT",
     pattern: /^\/copies\/settings$/,
     handle: async (r: Request) => {
-      if (!managesStation(r.viewer)) return error(403, "only the workspace's owners and admins manage backup settings");
-      if (config === undefined) return error(500, "config is not available");
+      if (!managesStation(r.viewer)) return codedError(r.lang, 403, "station.refused.copy.settingsManagersOnly");
+      if (config === undefined) return genericError(500, "config is not available");
       const b = body(r);
-      if (b === null || typeof b !== "object" || Array.isArray(b)) return error(400, "invalid JSON");
+      if (b === null || typeof b !== "object" || Array.isArray(b)) return genericError(400, "invalid JSON");
       let updated: ReturnType<typeof applyBackupUpdate>;
       try {
-        updated = applyBackupUpdate(config.raw(), b);
+        updated = applyBackupUpdate(config.raw(), b, r.lang);
       } catch (e) {
-        return error(400, (e as Error).message);
+        return failed(e, 400);
       }
       try {
         await config.updateSoon((raw) => {
           raw.backup = updated.backup;
         });
       } catch (e) {
-        return error(400, (e as Error).message);
+        return thrownAnswer(e, 400);
       }
       copies.configChanged();
       changed?.();
@@ -151,9 +153,9 @@ export const routes = ({
     method: "POST",
     pattern: /^\/copies\/s3\/test$/,
     handle: async (r: Request) => {
-      if (!managesStation(r.viewer)) return error(403, "only the workspace's owners and admins test backup targets");
+      if (!managesStation(r.viewer)) return codedError(r.lang, 403, "station.refused.copy.testManagersOnly");
       const b = body(r);
-      if (b === null || typeof b !== "object" || Array.isArray(b)) return error(400, "invalid JSON");
+      if (b === null || typeof b !== "object" || Array.isArray(b)) return genericError(400, "invalid JSON");
       const saved = config === undefined ? [] : readBackupConfig(config.raw()).s3;
       const prev = typeof b.id === "string" && b.id !== "" ? saved.find((t) => t.id === b.id) : undefined;
       let target;
@@ -174,9 +176,10 @@ export const routes = ({
             includeTranscripts: b.includeTranscripts ?? prev?.includeTranscripts,
           },
           0,
+          r.lang,
         );
       } catch (e) {
-        return error(400, (e as Error).message);
+        return failed(e, 400);
       }
       try {
         await new S3Client(target).testConnection();
@@ -195,16 +198,16 @@ export const routes = ({
     method: "POST",
     pattern: /^\/copies\/handoff$/,
     handle: async (r: Request) => {
-      if (handoff === undefined) return error(404, `no route ${r.method} ${r.path}`);
-      if (r.viewer.workspace !== null && quiet?.(r.viewer.workspace) === true) return error(503, tr(r.lang, "station.retire.moving"));
+      if (handoff === undefined) return genericError(404, `no route ${r.method} ${r.path}`, { method: r.method, path: r.path });
+      if (r.viewer.workspace !== null && quiet?.(r.viewer.workspace) === true) return codedError(r.lang, 503, "station.retire.moving");
       const b = body(r);
-      if (typeof b?.origin !== "string" || typeof b?.thread !== "number") return error(400, "origin (the station's id) and thread (its chat's id) are needed");
+      if (typeof b?.origin !== "string" || typeof b?.thread !== "number") return genericError(400, "origin (the station's id) and thread (its chat's id) are needed");
       const named = (v: unknown) => (typeof v === "string" && v.trim() !== "" ? v.trim().slice(0, 200) : null);
       try {
         const done = await handoff({ ws: r.viewer.workspace, origin: b.origin, thread: b.thread, by: r.viewer.email, lang: r.lang, runtime: named(b.runtime), model: named(b.model), key: named(b.key) });
         return json(200, JSON.stringify(done));
       } catch (e) {
-        return error(e instanceof HandoffRefused ? e.status : 500, (e as Error).message);
+        return failed(e, e instanceof HandoffRefused ? e.status : 500);
       }
     },
   },
@@ -212,20 +215,20 @@ export const routes = ({
     method: "POST",
     pattern: /^\/copies\/restore$/,
     handle: async (r: Request) => {
-      if (!managesStation(r.viewer)) return error(403, "only the workspace's owners and admins restore a lost station's chats");
+      if (!managesStation(r.viewer)) return codedError(r.lang, 403, "station.refused.copy.restoreManagersOnly");
       const b = body(r);
       const from = b?.from;
       let restoreFrom: RestoreFrom | null = null;
       if (typeof from?.station === "string" && from.station !== "") restoreFrom = { station: from.station };
       else if (typeof from?.s3 === "string" && from.s3 !== "") restoreFrom = { s3: from.s3 };
       if (typeof b?.station !== "string" || typeof b?.gen !== "string" || restoreFrom === null) {
-        return error(400, "station, gen and from: {station} or {s3} are needed");
+        return genericError(400, "station, gen and from: {station} or {s3} are needed");
       }
       try {
         // (it goes on as the copy is brought; how far it is, the station's settings show)
         copies.restore(r.viewer.workspace, b.station, b.gen, restoreFrom).catch(() => {});
       } catch (e) {
-        return error(409, (e as Error).message);
+        return failed(e, 409);
       }
       return json(202, JSON.stringify({ restoring: true }));
     },

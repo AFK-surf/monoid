@@ -1,0 +1,65 @@
+// A refusal the reader answers a device: its words in the requester's language as Node told them, their code beside.
+
+import "base_codec"
+
+test "a refusal a person causes is said in the words Node told, its names filled" {
+  let words = base_codec::json_obj([
+    ("refused", base_codec::json_obj([
+      ("station.refused.readOnly", base_codec::json_str("Read-only members can't change this station; ask a workspace admin")),
+      ("station.refused.noRoute", base_codec::json_str("This station doesn't know this request ({method} {path}); update it")),
+    ])),
+  ])
+  assert_eq(
+    refused_json(words, "station.refused.readOnly", [], "read-only members cannot change this station"),
+    "{\"error\":\"Read-only members can't change this station; ask a workspace admin\",\"errorCode\":{\"key\":\"station.refused.readOnly\"}}",
+  )
+  assert_eq(
+    refused_json(words, "station.refused.noRoute", [("method", base_codec::json_str("GET")), ("path", base_codec::json_str("/x"))], ""),
+    "{\"error\":\"This station doesn't know this request (GET /x); update it\",\"errorCode\":{\"key\":\"station.refused.noRoute\",\"args\":{\"method\":\"GET\",\"path\":\"/x\"}}}",
+  )
+  // (a Node from before told no such words: the English the site gives)
+  assert_eq(
+    refused_json(base_codec::json_obj([]), "station.refused.readOnly", [], "read-only members cannot change this station"),
+    "{\"error\":\"read-only members cannot change this station\",\"errorCode\":{\"key\":\"station.refused.readOnly\"}}",
+  )
+}
+
+test "a protocol's refusal keeps its English beside the generic code, as Node's" {
+  assert_eq(generic_json(400, "invalid JSON"), "{\"error\":\"invalid JSON\",\"errorCode\":{\"key\":\"station.refused.badRequest\",\"args\":{\"status\":400}}}")
+  assert_eq(generic_json(413, "request too large"), "{\"error\":\"request too large\",\"errorCode\":{\"key\":\"station.refused.tooLarge\"}}")
+}
+
+test "a chat of another workspace is gone, as Node's notHere says; a job's is a protocol refusal" {
+  let words = base_codec::json_obj([
+    ("refused", base_codec::json_obj([("station.refused.chat.gone", base_codec::json_str("This chat is archived or gone"))])),
+  ])
+  assert_eq(
+    not_here(words, "unknown thread 7"),
+    "{\"error\":\"This chat is archived or gone\",\"errorCode\":{\"key\":\"station.refused.chat.gone\"}}",
+  )
+  assert_eq(
+    not_here(words, "no job j1"),
+    "{\"error\":\"no job j1\",\"errorCode\":{\"key\":\"station.refused.notFound\",\"args\":{\"status\":404}}}",
+  )
+  assert_eq(
+    worded_json("n must be an integer", "station.admin.badN"),
+    "{\"error\":\"n must be an integer\",\"errorCode\":{\"key\":\"station.admin.badN\"}}",
+  )
+}
+
+test "the words' language is Node's for what a core asks in" {
+  assert_eq(words_lang(None), "zh")
+  assert_eq(words_lang(Some("en-US")), "en")
+  assert_eq(words_lang(Some("zh_Hant")), "zh-TW")
+  assert_eq(words_lang(Some("zh-HK")), "zh-TW")
+  assert_eq(words_lang(Some("zh-Hans-CN")), "zh")
+  assert_eq(words_lang(Some("ja")), "ja")
+  assert_eq(words_lang(Some("ko-KR")), "ko")
+  assert_eq(words_lang(Some("fr")), "en")
+}
+
+fn assert_eq(got : String, want : String) -> Unit {
+  if got != want {
+    panic("got " + got + ", want " + want)
+  }
+}

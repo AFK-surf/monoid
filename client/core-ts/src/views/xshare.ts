@@ -9,6 +9,7 @@ import type { Inner } from "../core.ts";
 import { handlers } from "../core/execute.ts";
 import type { Call } from "../core/calls.ts";
 import { CoreError } from "../error.ts";
+import { refusedWith } from "../notice-code.ts";
 import { t } from "../i18n.ts";
 import { encode } from "../ops.ts";
 import { StationAddr } from "../station/addr.ts";
@@ -166,7 +167,7 @@ function share(inner: Inner, a: Asking, ctx: J): Effect.Effect<unknown, CoreErro
           : Effect.catch(put({ add: added, ...(thread !== null ? { thread } : {}) }), (e: CoreError) => Effect.fail(e.status === 400 && e.message.startsWith("to:") ? new CoreError("http_404", t("core-misc.xshare.oldStation"), 404) : e));
         const answer = yield* Effect.mapError(
           asked,
-          (e) => (e.status === 404 ? new CoreError("http_404", t("core-misc.xshare.oldStation"), 404) : e.status === 409 ? new CoreError("http_409", t(e.message.includes("another chat of this agent") ? "core-misc.xshare.otherShared" : "core-misc.xshare.notItself"), 409) : e),
+          (e) => (e.status === 404 ? new CoreError("http_404", t("core-misc.xshare.oldStation"), 404) : e.status === 409 ? new CoreError("http_409", t(refusedWith(e, "station.refused.xshare.otherShared") || e.message.includes("another chat of this agent") ? "core-misc.xshare.otherShared" : "core-misc.xshare.notItself"), 409) : e),
         );
         // What it says now, into its thread as held: the chat shows it without reading it again.
         if (thread !== null) {

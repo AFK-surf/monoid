@@ -3,6 +3,7 @@
 import "base_codec"
 import "station_common"
 import "jscase"
+import "station_ops"
 
 pub let SEARCH_MAX_QUERY_UTF16 : Int = 200
 pub let SEARCH_MAX_TERMS : Int = 8
@@ -608,7 +609,9 @@ pub fn search_pick(
   offset : Int,
 ) -> Result[SearchResult, ApiError] {
   if utf16_len(query) > SEARCH_MAX_QUERY_UTF16 {
-    return Err(ApiError::new(400, "a search is at most 200 characters"))
+    // (no requester's language here: the route refuses it first in theirs, routes.pion; this keeps the English)
+    let code = station_ops::notice_code("station.refused.search.tooLong", args=[("limit", base_codec::json_int(SEARCH_MAX_QUERY_UTF16))])
+    return Err(ApiError::new(400, "a search is at most 200 characters").with_code(code))
   }
   let words = search_terms(query)
   if words.length() == 0 {

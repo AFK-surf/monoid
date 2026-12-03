@@ -16,11 +16,11 @@ fn WholeDaemonRuntime::local_profile_check(
     return Some(station_http::HandlerAction::Respond(resp))
   }
   if st.core.api.read_only_handover || !viewer.manages_station() {
-    return Some(station_http::HandlerAction::Respond(station_api::json_error(403, "profile check unavailable")))
+    return Some(station_http::HandlerAction::Respond(station_api::json_generic(403, "profile check unavailable")))
   }
   let gen = match st.mcp_srv.connection_generation(req.conn_id) {
     Some(g) => g
-    None => return Some(station_http::HandlerAction::Respond(station_api::json_error(503, "connection closed")))
+    None => return Some(station_http::HandlerAction::Respond(station_api::json_generic(503, "connection closed")))
   }
   let now = host_shim::wall_ms()
   let claim = match st.core.api.admin.claim_async_idempotency(viewer, req.method, path, req.headers, now) {
@@ -39,7 +39,7 @@ fn WholeDaemonRuntime::local_profile_check(
       Some(station_http::HandlerAction::Defer)
     }
     result => {
-      let resp = match result { Some(Err(r)) => r, _ => station_api::json_error(501, "profile check unavailable") }
+      let resp = match result { Some(Err(r)) => r, _ => station_api::json_generic(501, "profile check unavailable") }
       if claim is Some((sk, ik)) {
         st.core.api.admin.complete_async_idempotency(sk, ik, viewer, req.method, path, resp, now)
       }

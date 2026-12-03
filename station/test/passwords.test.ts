@@ -18,9 +18,14 @@ import {
   seal,
   signedBytes,
 } from "../src/passwords/crypto.ts";
+import { stationLang, tr } from "../src/ops/i18n.ts";
+import type { Refusal } from "../src/passwords/keeper.ts";
 import { Passwords } from "../src/passwords/passwords.ts";
 import { routes as passwordRoutes } from "../src/api/routes/passwords.ts";
 import { Proxy } from "../src/secret-run/proxy.ts";
+
+/// The words of a refusal of a decision (a keeper's is a string, a request's own a code with its words).
+const said = (r: Refusal | null): string => (r === null ? "" : typeof r === "string" ? r : r.text);
 
 function fakeDevice(sub: string, email: string, deviceId = "dev-1") {
   const { publicKey, privateKey } = generateKeyPairSync("ed25519");
@@ -185,15 +190,15 @@ test("password_use -> fake device approval -> password_run (env + scrubbing) -> 
 
     // Wrong signature tag (vault tag) must be rejected
     const wrongTag = owner.signObj(baseGrant, "stillfail-vault-grant/1") as PasswordGrant;
-    assert.match(pw.grant(lock, ws, owner.sub, owner.email, wrongTag) ?? "", /signature is invalid/);
+    assert.match(said(pw.grant(lock, ws, owner.sub, owner.email, wrongTag)), /signature is invalid/);
 
     // Different user signing on their own device must be rejected
     const wrongSigner = bob.signObj(baseGrant, PASSWORD_TAG.grant) as PasswordGrant;
-    assert.match(pw.grant(lock, ws, owner.sub, owner.email, wrongSigner) ?? "", /device of the owner currently on their lock/);
+    assert.match(said(pw.grant(lock, ws, owner.sub, owner.email, wrongSigner)), /device of the owner currently on their lock/);
 
     // Cross-workspace viewer cannot approve a request belonging to another workspace
     const goodGrant = owner.signObj(baseGrant, PASSWORD_TAG.grant) as PasswordGrant;
-    assert.match(pw.grant(lock, "ws_other", owner.sub, owner.email, goodGrant) ?? "", /no such password request/);
+    assert.deepEqual((pw.grant(lock, "ws_other", owner.sub, owner.email, goodGrant) as { code: unknown }).code, { key: "station.refused.request.gone" });
 
     // Valid grant from owner's device on lock succeeds
     assert.equal(pw.grant(lock, ws, owner.sub, owner.email, goodGrant), null);
@@ -564,7 +569,7 @@ test("security boundaries: external person refused, file mode writes exact plain
       },
       PASSWORD_TAG.grant,
     ) as PasswordGrant;
-    assert.match(pw.grant(lock, ws, owner.sub, owner.email, wrongKindGrant) ?? "", /requires a token item/);
+    assert.match(said(pw.grant(lock, ws, owner.sub, owner.email, wrongKindGrant)), /requires a token item/);
 
     // 4. Valid file grant writes exact plaintext
     const fileSecret: PasswordSecret = { kind: "token", name: "TLS Cert", provider: "bitwarden", fields: { value: "line1-cert-value\nline2-ok!" } };
@@ -615,7 +620,100 @@ test("security boundaries: external person refused, file mode writes exact plain
       },
       PASSWORD_TAG.grant,
     ) as PasswordGrant;
-    assert.match(pw.grant(lock, ws, owner.sub, owner.email, oldGrant) ?? "", /expired/);
+    assert.deepEqual((pw.grant(lock, ws, owner.sub, owner.email, oldGrant) as { code: unknown }).code, { key: "station.refused.request.expired" });
+  } finally {
+    await pw.close();
+    proxy.close();
+    db.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("password routes refuse with an errorCode beside the legacy code", async () => {
+  const db = new DatabaseSync(":memory:");
+  const dir = mkdtempFs(join(tmpdir(), "sf-pw-codes-"));
+  const ws = "ws_test";
+  const owner = fakeDevice("u_alice", "alice@example.com", "dev-alice");
+  const { hub } = fakeHub(ws, owner.email);
+  const proxy = new Proxy(join(dir, "proxy"), () => 1_795_945_000_000);
+  const pw = new Passwords({ db, data: dir, home: () => ws, now: () => 1_795_945_000_000, hub, proxy });
+  const ask = async (lock: LockState | null, path: string, body: string) => {
+    const rt = passwordRoutes({ passwords: pw, lock: () => lock }).find((r) => r.method === "POST" && r.pattern.test(path))!;
+    const answer = await rt.handle({ method: "POST", path, body: Buffer.from(body), lang: "en", viewer: { workspace: ws, sub: owner.sub, email: owner.email, device: owner.deviceId } } as any, []);
+    return { status: answer.status, json: JSON.parse(answer.body.toString("utf8")) };
+  };
+  try {
+    const noLock = await ask(null, "/passwords/grants", "{}");
+    assert.equal(noLock.status, 409);
+    assert.equal(noLock.json.code, "password_needs_lock");
+    assert.deepEqual(noLock.json.errorCode, { key: "station.refused.password.needsLock" });
+    assert.match(noLock.json.error, /security mode/);
+    const notJson = await ask(lockWith([owner]), "/passwords/denials", "nope");
+    assert.equal(notJson.status, 400);
+    assert.equal(notJson.json.code, "password_invalid");
+    assert.deepEqual(notJson.json.errorCode, { key: "station.refused.badRequest", args: { status: 400 } });
+    // a request of another workspace is none here: its own key, its words in the asker's language
+    const gone = await ask(lockWith([owner]), "/passwords/denials", JSON.stringify({ request: "nope" }));
+    assert.equal(gone.status, 409);
+    assert.equal(gone.json.code, "password_refused");
+    assert.deepEqual(gone.json.errorCode, { key: "station.refused.request.gone" });
+  } finally {
+    proxy.close();
+    db.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("a request decided already is refused with the key of how it ended, on the keeper's and the routes' side", async () => {
+  const { PasswordKeeper } = await import("../src/passwords/keeper.ts");
+  const ws = "ws_test";
+  const owner = fakeDevice("u_alice", "alice@example.com", "dev-alice");
+  const lock = lockWith([owner]);
+  const keeper = new PasswordKeeper(() => 1_795_945_000);
+  const request = (status: "pending" | "granted" | "denied" | "expired" | "withdrawn") => ({
+    id: "p_ended", ws, session: "chat:c-1", chat: "1", owner: owner.email, query: "q", reason: "r", mode: "env" as const, hosts: [], box: "x", at: 1_795_944_000, status,
+  });
+  const deny = owner.signObj({ v: 1 as const, ws, request: "p_ended", at: 1_795_944_100 }, PASSWORD_TAG.deny) as PasswordDeny;
+  const grant = owner.signObj({ v: 1 as const, ws, request: "p_ended", at: 1_795_944_100 }, PASSWORD_TAG.grant) as unknown as PasswordGrant;
+  for (const status of ["granted", "denied", "expired", "withdrawn"] as const) {
+    const key = `station.refused.request.${status}`;
+    const denied = keeper.verifyDeny(lock, request(status), deny, owner.sub) as { text: string; code: unknown };
+    assert.deepEqual(denied.code, { key });
+    assert.equal(denied.text, tr(stationLang(), key));
+    const accepted = keeper.prepareAccept(lock, request(status), { ...grant, v: 1, mode: "env" } as PasswordGrant, owner.sub) as { code: unknown };
+    assert.notEqual(typeof accepted, "function");
+    assert.deepEqual(typeof accepted === "string" ? null : accepted.code, { key });
+  }
+  keeper.close();
+
+  const db = new DatabaseSync(":memory:");
+  const dir = mkdtempFs(join(tmpdir(), "sf-pw-ended-"));
+  const { hub } = fakeHub(ws, owner.email);
+  const proxy = new Proxy(join(dir, "proxy"), () => 1_795_945_000_000);
+  const pw = new Passwords({ db, data: dir, home: () => ws, now: () => 1_795_945_000_000, hub, proxy });
+  const ask = async (path: string, body: object, lang: "en" | "zh" = "en") => {
+    const rt = passwordRoutes({ passwords: pw, lock: () => lock }).find((r) => r.method === "POST" && r.pattern.test(path))!;
+    const answer = await rt.handle({ method: "POST", path, body: Buffer.from(JSON.stringify(body)), lang, viewer: { workspace: ws, sub: owner.sub, email: owner.email, device: owner.deviceId } } as any, []);
+    return { status: answer.status, json: JSON.parse(answer.body.toString("utf8")) };
+  };
+  try {
+    const asked = JSON.parse(await pw.ask("chat:c-1", { name: "Token", uri: "https://example.com", reason: "r", command: "curl", mode: "env", env: "T" }));
+    const id = asked.request as string;
+    const signed = owner.signObj({ v: 1 as const, ws, request: id, at: Math.floor(1_795_945_000_000 / 1000) }, PASSWORD_TAG.deny);
+    assert.deepEqual((await ask("/passwords/denials", signed)).json, { ok: true });
+    // (denied now: the same decision again says so beside the page's own code, its words in every language the English an
+    // older core matches for a request's end, ops/notice-code.ts `OLD_CORE_ENGLISH`; a new core says the code)
+    for (const lang of ["en", "zh"] as const) {
+      const again = await ask("/passwords/denials", signed, lang);
+      assert.equal(again.status, 409);
+      assert.deepEqual(again.json, { error: "the request is denied", errorCode: { key: "station.refused.request.denied" }, code: "password_refused" });
+    }
+    const granted = await ask("/passwords/grants", { v: 1, ws, request: id });
+    assert.deepEqual(granted.json.errorCode, { key: "station.refused.request.denied" });
+    // (a protocol's refusal keeps its English cause under the generic code)
+    const other = JSON.parse(await pw.ask("chat:c-1", { name: "Token two", uri: "https://example.com", reason: "r", command: "curl", mode: "env", env: "T" }));
+    const bad = await ask("/passwords/grants", { v: 2, ws, request: other.request });
+    assert.deepEqual(bad.json, { error: "a grant is {v: 1, …}", errorCode: { key: "station.refused.conflict", args: { status: 409 } }, code: "password_refused" });
   } finally {
     await pw.close();
     proxy.close();

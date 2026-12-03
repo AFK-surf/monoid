@@ -4,6 +4,7 @@
 import { randomUUID } from "node:crypto";
 import { wall } from "../ops/fibers.ts";
 import { log } from "../ops/log.ts";
+import { code, CodedRefusal, type NoticeCode } from "../ops/notice-code.ts";
 import { billedPerUse } from "../agents/profiles.ts";
 import type { AgentSession, FailureReason, RuntimeEvent } from "../agents/runtime.ts";
 import type { SessionRow } from "../store/rows.ts";
@@ -15,10 +16,12 @@ import { completeTitle, titleCompletion, type TitleCompletion } from "./title-co
 
 export type IntentProblem = "noAgent" | "unsupported" | "empty" | "failed" | "timeout";
 
-export class IntentError extends Error {
+/// What a selection's reply is refused with: its code is `station.intent.<problem>` (the route words it in the requester's language).
+export class IntentError extends CodedRefusal {
+  declare readonly errorCode: NoticeCode;
   readonly problem: IntentProblem;
   constructor(problem: IntentProblem) {
-    super(problem);
+    super(code(`station.intent.${problem}`));
     this.problem = problem;
   }
 }

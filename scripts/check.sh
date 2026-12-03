@@ -564,8 +564,9 @@ if part ts; then
   if touches '^scripts/pion-station-hygiene\.mjs$|^station/test/pion-station-hygiene\.test\.ts$'; then
     step "pion station hygiene's own test" node --test station/test/pion-station-hygiene.test.ts
   fi
-  # The Pion catalogs are generated from client/i18n (scripts/gen-pion-i18n.mjs): the station's every station.json key,
-  # the client core's only the keys its sources name, each a `tr` call names being in the catalog.
+  # The Pion catalogs are generated from client/i18n (scripts/gen-pion-i18n.mjs): the station's every station.json and
+  # station.refused.json key, the client core's only the keys its sources name (each a `tr` call names being in the
+  # catalog) and the station keys it says a station's code with.
   if touches '^client/i18n/|^scripts/gen-pion-i18n\.mjs$|^pion/station-main/scripts/gen-i18n\.mjs$|^pion/station-main/packages/station_ops/src/i18n_catalog\.pion$|^pion/client-core/packages/'; then
     step "pion catalogs generated from client/i18n" node scripts/gen-pion-i18n.mjs --check
   fi
@@ -576,6 +577,10 @@ if part ts; then
   fi
   if touches '^scripts/gen-pion-i18n\.mjs$|^test/gen-pion-i18n\.test\.ts$'; then
     step "pion catalogs' generator's own test" node --test test/gen-pion-i18n.test.ts
+  fi
+  # A station's coded notices as clients show them (client/i18n/notice-codes.json): station keys every language says.
+  if touches '^client/i18n/|^test/notice-codes\.test\.ts$'; then
+    step "notice codes: station keys every language says alike" node --test test/notice-codes.test.ts
   fi
   # Symmetric static invariants for the Pion station workspace (pion/station-main/packages/):
   # Comment-stripping scanner (BSD/GNU identical) enforcing:
@@ -904,7 +909,7 @@ if [ $full = 1 ]; then
   # a real `stillfail-pion --sessions` worker and real stillfail-runner turns, a handover and a fail-stop, in seconds
   # (each test held to 15). Part station: CI's check-base, in gate.needs, runs it on every branch where what it runs
   # changed (g3_paths; the binaries come from this run's natives jobs when their keys changed, plan.sh's station).
-  g3_paths='^pion/station-main/|^pion/station/(TOOLCHAIN$|pion\.(toml|lock)$|scripts/|packages/)|^pion/rules/packages/|^pion/base/packages/base_codec/|^station/side/pion-station-sessions-host-e2e\.test\.ts$|^station/native/(runner|mesh)/|^station/src/mesh/endpoint\.ts$|^station/test/(setup-env\.mjs|left-running\.ts|pion-pinned\.ts|sessions-host-ops\.json)$|^client/shell/|^client/Cargo\.(toml|lock)$|^libs/mesh-transport/|^client/i18n/(catalog/[^/]+/station\.json|brand\.ts)$|^vendor/|^scripts/(native\.ts|check\.sh)$'
+  g3_paths='^pion/station-main/|^pion/station/(TOOLCHAIN$|pion\.(toml|lock)$|scripts/|packages/)|^pion/rules/packages/|^pion/base/packages/base_codec/|^station/side/pion-station-sessions-host-e2e\.test\.ts$|^station/native/(runner|mesh)/|^station/src/mesh/endpoint\.ts$|^station/test/(setup-env\.mjs|left-running\.ts|pion-pinned\.ts|sessions-host-ops\.json)$|^client/shell/|^client/Cargo\.(toml|lock)$|^libs/mesh-transport/|^client/i18n/(catalog/[^/]+/station(\.refused)?\.json|brand\.ts)$|^vendor/|^scripts/(native\.ts|check\.sh)$'
   g3_paths_but='^pion/.*(_test\.(pion|c)|/(README|AGENTS|CLAUDE)\.md)$'
   case "$(uname -s)-$(uname -m)" in Darwin-arm64|Linux-x86_64) g3_host=1 ;; *) g3_host="" ;; esac
   if part station && [ -n "$g3_host" ] && touches_but "$g3_paths" "$g3_paths_but"; then

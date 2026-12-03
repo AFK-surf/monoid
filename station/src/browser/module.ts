@@ -16,6 +16,9 @@ import { pipeTcp, reachLocal } from "../mesh/peer-forward.ts";
 import { writeLine } from "../mesh/wire.ts";
 import { given } from "../read/views.ts";
 import { log } from "../ops/log.ts";
+import { codedError } from "../api/request.ts";
+import { stationLang } from "../ops/i18n.ts";
+import type { NoticeArg } from "../ops/notice-code.ts";
 import { Agents } from "../sessions/agents.ts";
 
 export const BrowserLive = Layer.effectDiscard(
@@ -88,20 +91,21 @@ export const BrowserLive = Layer.effectDiscard(
     // protocol: the page's drawing, fonts and pictures to it, a person's taps and words from it). One who only looks
     // is not carried: nothing tells their input from the rest on the way.
     parts.streams("farview", async ({ viewer, head, stream, reader }) => {
-      const refuse = async (status: number, error: string) => {
+      const refuse = async (status: number, key: string, args: Record<string, NoticeArg | undefined> = {}) => {
+        const answer = codedError(stationLang(), status, key, args);
         await writeLine(stream, { status, headers: { "content-type": "application/json" } });
-        await stream.write(Buffer.from(JSON.stringify({ error })));
+        await stream.write(answer.body as Buffer);
         await stream.finish();
       };
       const id = typeof head.farview?.screen === "string" ? head.farview.screen : "";
       const target = farview.clientTarget(id);
-      if (target === null || !sessionSeen(store, viewer, target.session)) return refuse(404, "no such Farview tab: its chat's browser is not running");
-      if (readOnly(viewer)) return refuse(403, "a read-only member does not drive a tab");
+      if (target === null || !sessionSeen(store, viewer, target.session)) return refuse(404, "station.screen.notFound");
+      if (readOnly(viewer)) return refuse(403, "station.refused.browser.readOnly");
       let socket;
       try {
         socket = await reachLocal(target.port);
-      } catch (error) {
-        return refuse(503, `the tab's host does not answer: ${(error as Error).message}`);
+      } catch {
+        return refuse(503, "station.refused.browser.hostAway");
       }
       await writeLine(stream, { status: 200, headers: { "content-type": "application/x-farview" } });
       await pipeTcp(socket, stream, reader.carry);

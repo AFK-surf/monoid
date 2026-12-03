@@ -4,7 +4,7 @@
 // every connect's (routes/connects.ts). Its key is made here as it is added and never given to a page.
 import { randomBytes } from "node:crypto";
 import type { Request } from "../request.ts";
-import { type Answer, error } from "../request.ts";
+import { type Answer, refuse, refusedAnswer, thrownAnswer } from "../request.ts";
 import type { Route } from "../admin.ts";
 import { log } from "../../ops/log.ts";
 import { type Lang, stationLang, tr } from "../../ops/i18n.ts";
@@ -71,7 +71,7 @@ export const groupEntryIn = (lang: Lang): EntryEdit => (given, had) => {
   const code = get(given, "code");
   if (typeof code === "string" && code.trim() !== "") {
     const kept = codeOf(code);
-    if (kept === null) throw new Refused(400, tr(lang, "station.group.badCode"));
+    if (kept === null) throw refuse(lang, 400, "station.group.badCode");
     g.code = kept;
   }
   const name = get(given, "botName");
@@ -95,9 +95,9 @@ export const groupRoutes = (deps: GroupRoutesDeps): Route[] => {
     try {
       return await f(r, args);
     } catch (e) {
-      if (e instanceof Refused) return error(e.status, e.message);
+      if (e instanceof Refused) return refusedAnswer(e);
       log.error("admin", "admin request failed", { path: r.path, error: (e as Error).message });
-      return error(500, (e as Error).message);
+      return thrownAnswer(e, 500);
     }
   };
   const { putConnect, raw, connectsRaw } = connectEdits({ ...deps, entry: (kind) => (kind === "group" ? groupEntry : undefined) });
@@ -107,10 +107,10 @@ export const groupRoutes = (deps: GroupRoutesDeps): Route[] => {
   const create = async (r: Request) => {
     const i = input(r);
     const given = i.group;
-    if (!isObject(given)) throw new Refused(400, tr(r.lang, "station.group.badServer"));
+    if (!isObject(given)) throw refuse(r.lang, 400, "station.group.badServer");
     // (checked in the asker's words before it is saved)
     groupEntryIn(r.lang)(given, null);
-    if (codeOf(given.code) === null) throw new Refused(400, tr(r.lang, "station.group.noCode"));
+    if (codeOf(given.code) === null) throw refuse(r.lang, 400, "station.group.noCode");
     const taken = new Set(connectsRaw(raw()).map((c: Json) => c?.id));
     const base = connectSlug(typeof given.botName === "string" && given.botName.trim() !== "" ? given.botName : "group", "group");
     let id = base;

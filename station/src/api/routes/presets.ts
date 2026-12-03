@@ -14,10 +14,9 @@
 // asker's that are newer, as they were brought, answering `{records, refused}`: what is kept now of each id asked, and
 // what was not taken with why. A station from before answers GET /presets/kept 404 `no route …`, which is how a core
 // knows it (its PUT /presets/kept would be taken for PUT /presets/:id and answered 404 `no preset kept`: ask GET first).
-import { type Answer, type Request, error, json } from "../request.ts";
+import { type Answer, type Request, Refused, codedError, genericError, genericRefusal, json, refusedAnswer, thrownAnswer } from "../request.ts";
 import type { Route } from "../admin.ts";
 import { log } from "../../ops/log.ts";
-import { tr } from "../../ops/i18n.ts";
 import { readOnly } from "../../mesh/credential.ts";
 import { type Asker, NoPreset, type Presets, type RepoIndex, candidates } from "../../sessions/presets.ts";
 import { type Clones, NoCloneUrl } from "../../sessions/clones.ts";
@@ -28,7 +27,7 @@ function body(r: Request): unknown {
   try {
     return JSON.parse(r.body.toString("utf8") || "{}");
   } catch {
-    throw new Error("invalid JSON");
+    throw genericRefusal(400, "invalid JSON");
   }
 }
 
@@ -40,7 +39,8 @@ const askerOf = (r: Request): Asker => ({ sub: r.viewer.sub ?? "", email: r.view
 export const CARRIED_MOST = 100;
 const BODY_MOST = 1_000_000;
 
-const failed = (e: unknown): Answer => (e instanceof NoPreset ? error(404, e.message) : error(400, (e as Error).message));
+const failed = (e: unknown): Answer =>
+  e instanceof Refused ? refusedAnswer(e) : e instanceof NoPreset ? genericError(404, e.message) : thrownAnswer(e, 400);
 
 export const routes = ({ presets, reposDir, index, clones, changed }: PresetDeps): Route[] => [
   {
@@ -66,17 +66,17 @@ export const routes = ({ presets, reposDir, index, clones, changed }: PresetDeps
     method: "PUT",
     pattern: /^\/presets\/kept$/,
     handle: async (r: Request): Promise<Answer> => {
-      if (r.body.length > BODY_MOST) return error(413, `request too large: at most ${CARRIED_MOST} records and a megabyte at a time`);
+      if (r.body.length > BODY_MOST) return genericError(413, `request too large: at most ${CARRIED_MOST} records and a megabyte at a time`);
       let given: unknown;
       try {
         given = (body(r) as { records?: unknown } | null)?.records;
       } catch (e) {
         return failed(e);
       }
-      if (!Array.isArray(given)) return error(400, "records: a list of presets' records");
-      if (given.length > CARRIED_MOST) return error(413, `at most ${CARRIED_MOST} records at a time`);
+      if (!Array.isArray(given)) return genericError(400, "records: a list of presets' records");
+      if (given.length > CARRIED_MOST) return genericError(413, `at most ${CARRIED_MOST} records at a time`);
       const who = askerOf(r);
-      if (who.sub === "") return error(403, "records are taken only from a person's own devices");
+      if (who.sub === "") return genericError(403, "records are taken only from a person's own devices");
       const carried = await presets.carry(wsOf(r), who, given);
       if (carried.changed) {
         log.info("presets", "records carried here", { by: r.viewer.email, given: given.length, refused: carried.refused.length });
@@ -91,12 +91,12 @@ export const routes = ({ presets, reposDir, index, clones, changed }: PresetDeps
           method: "POST",
           pattern: /^\/presets\/clone$/,
           handle: async (r: Request): Promise<Answer> => {
-            if (readOnly(r.viewer)) return json(403, JSON.stringify({ error: tr(r.lang, "station.presets.clone.readOnly") }));
+            if (readOnly(r.viewer)) return codedError(r.lang, 403, "station.presets.clone.readOnly");
             try {
               const given = (body(r) as { url?: unknown } | null)?.url;
               return json(200, JSON.stringify(await clones.start(wsOf(r), given, r.viewer.email, () => changed?.())));
             } catch (e) {
-              return e instanceof NoCloneUrl ? json(400, JSON.stringify({ error: tr(r.lang, "station.presets.clone.invalid") })) : failed(e);
+              return e instanceof NoCloneUrl ? codedError(r.lang, 400, "station.presets.clone.invalid") : failed(e);
             }
           },
         } as Route,
@@ -104,8 +104,8 @@ export const routes = ({ presets, reposDir, index, clones, changed }: PresetDeps
           method: "DELETE",
           pattern: /^\/presets\/clones\/([A-Za-z0-9_-]+)$/,
           handle: async (r: Request, [id]: string[]): Promise<Answer> => {
-            if (readOnly(r.viewer)) return json(403, JSON.stringify({ error: tr(r.lang, "station.presets.clone.readOnly") }));
-            if (!clones.drop(wsOf(r), id!)) return error(404, `no clone ${id}`);
+            if (readOnly(r.viewer)) return codedError(r.lang, 403, "station.presets.clone.readOnly");
+            if (!clones.drop(wsOf(r), id!)) return genericError(404, `no clone ${id}`);
             return json(200, JSON.stringify({ ok: true }));
           },
         } as Route,

@@ -9,9 +9,10 @@ import { profileFetch } from "../ops/agent-env.ts";
 import { wall } from "../ops/fibers.ts";
 import { writePrivateSoon } from "../ops/files.ts";
 import { type Lang, tr } from "../ops/i18n.ts";
+import { CodedRefusal, code as noticeCode, quote } from "../ops/notice-code.ts";
 import { postForm } from "./console.ts";
 import type { ProfileCheck, ProfileQuota } from "./profiles.ts";
-import { defaultServiceShareRefusal, type ServiceProfileAdapter } from "./services.ts";
+import type { ServiceProfileAdapter } from "./services.ts";
 
 export const COLAB_SERVICE_ID = "colab";
 export const COLAB_AUTH_FILE = "colab-auth.json";
@@ -128,21 +129,21 @@ export function colabAuthorizeUrl(urls: ColabUrls, state: string, codeChallenge:
 /// Extracts the authorization code from either a pasted raw code or the full Google callback URL.
 export function colabCodeOf(rawInput: string, expectedState: string, lang: Lang): string {
   const trimmed = rawInput.trim();
-  if (trimmed === "") throw new Error(tr(lang, "station.login.emptyCode"));
+  if (trimmed === "") throw new CodedRefusal(noticeCode("station.login.emptyCode"), { lang });
   if (/^https?:\/\//i.test(trimmed)) {
     let parsed: URL;
     try {
       parsed = new URL(trimmed);
     } catch {
-      throw new Error(tr(lang, "station.colab.invalidCode"));
+      throw new CodedRefusal(noticeCode("station.colab.invalidCode"), { lang });
     }
     const err = parsed.searchParams.get("error")?.trim();
-    if (err) throw new Error(tr(lang, "station.colab.oauthError", { error: err }));
+    if (err) throw new CodedRefusal(noticeCode("station.colab.oauthError", { error: quote(err) }), { lang });
     const code = parsed.searchParams.get("code")?.trim() ?? "";
     const state = parsed.searchParams.get("state")?.trim() ?? "";
-    if (code === "") throw new Error(tr(lang, "station.colab.invalidCode"));
+    if (code === "") throw new CodedRefusal(noticeCode("station.colab.invalidCode"), { lang });
     if (state !== "" && expectedState !== "" && state !== expectedState) {
-      throw new Error(tr(lang, "station.colab.wrongState"));
+      throw new CodedRefusal(noticeCode("station.colab.wrongState"), { lang });
     }
     return code;
   }
@@ -206,16 +207,16 @@ export async function exchangeColabCode(urls: ColabUrls, code: string, codeVerif
     {},
   );
   if (status < 200 || status >= 300 || !body || typeof body !== "object") {
-    throw new Error(tr(lang, "station.colab.oauthError", { error: oauthErrorText(status, body) }));
+    throw new CodedRefusal(noticeCode("station.colab.oauthError", { error: quote(oauthErrorText(status, body)) }), { lang });
   }
   const accessToken = typeof body.access_token === "string" ? body.access_token.trim() : "";
   const refreshToken = typeof body.refresh_token === "string" ? body.refresh_token.trim() : "";
   const scopes = parseScopes(body.scope);
   if (accessToken === "" || refreshToken === "") {
-    throw new Error(tr(lang, "station.colab.missingTokens"));
+    throw new CodedRefusal(noticeCode("station.colab.missingTokens"), { lang });
   }
   if (!scopes.includes(COLAB_REQUIRED_SCOPE)) {
-    throw new Error(tr(lang, "station.colab.missingScope"));
+    throw new CodedRefusal(noticeCode("station.colab.missingScope"), { lang });
   }
   let email: string | null = null;
   try {
@@ -384,7 +385,6 @@ export function makeColabServiceAdapter(urls?: ColabUrls): ServiceProfileAdapter
     name: "Google Colab",
     capabilities: () => ["compute"],
     signInFiles: () => [COLAB_AUTH_FILE],
-    shareRefusal: () => defaultServiceShareRefusal(COLAB_SERVICE_ID),
     identity: (home) => colabEmail(home),
 
     async check(profile, { lang }): Promise<ProfileCheck> {

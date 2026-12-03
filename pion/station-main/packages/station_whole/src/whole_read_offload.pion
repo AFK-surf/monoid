@@ -174,6 +174,7 @@ fn offload_error(e : station_api::ApiError) -> String {
     ("noCache", base_codec::json_bool(e.no_cache)),
   ]
   jpush_opt_json(fields, "raw", e.raw_body)
+  jpush_opt_json(fields, "code", e.code)
   "e" + base_codec::json_stringify(base_codec::json_obj(fields))
 }
 
@@ -183,9 +184,14 @@ fn offload_decode_error(text : String) -> station_api::ApiError {
       let status = jint_or(v, "status", 500)
       let message = station_common::json_str_field(v, "message").unwrap_or("read failed")
       let no_cache = station_common::json_bool_field(v, "noCache").unwrap_or(false)
-      match base_codec::json_get(v, "raw") {
+      let decoded = match base_codec::json_get(v, "raw") {
         Some(raw) => station_api::ApiError::json(status, raw, no_cache=no_cache)
-        None => station_api::ApiError::{ status: status, message: message, no_cache: no_cache, raw_body: None }
+        None => station_api::ApiError::{ status: status, message: message, no_cache: no_cache, raw_body: None, code: None }
+      }
+      // (its code, as the worker's error had it: `offload_error`)
+      match base_codec::json_get(v, "code") {
+        Some(code) => decoded.with_code(code)
+        None => decoded
       }
     }
     base_codec::JsonParseResult::Err(_) => api_internal("a read worker's answer did not parse")
@@ -256,9 +262,9 @@ fn offload_start(
       if !wanted() {
         return
       }
-      let st = match whole_store.require_open() {
+      let st = match whole_store.require_open_api() {
         Ok(s) => s
-        Err(e) => return done(station_api::RouteResult::err(api_unavail(e)))
+        Err(e) => return done(station_api::RouteResult::err(e))
       }
       if attempt >= OFFLOAD_ATTEMPTS {
         return done(station_api::RouteResult::err(api_unavail("readops index preparation did not converge")))

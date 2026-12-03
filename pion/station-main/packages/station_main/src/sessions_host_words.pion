@@ -38,7 +38,8 @@ fn words_failure_of(msg : String) -> String {
   )
 }
 
-fn words_failure_label(lang : station_ops::Lang, reason : String) -> String {
+/// A failure's reason as a nested code (`station.failure.*`, `actor.ts` `failureWords`).
+fn failure_code(reason : String) -> base_codec::Json {
   let mapped = if reason == "rate_limit" {
     "rateLimit"
   } else if reason == "model_unsupported" {
@@ -46,7 +47,29 @@ fn words_failure_label(lang : station_ops::Lang, reason : String) -> String {
   } else {
     reason
   }
-  station_ops::tr(lang, "station.failure." + mapped)
+  station_ops::notice_code("station.failure." + mapped)
+}
+
+/// An error the program hands over (`{message, said, code?}`, or a bare message): the code it carries when the station
+/// said it (Node `errorBack`) and it is valid (`station_ops::valid_code`), and its message. A said error without one is
+/// worded as any other error.
+fn words_error_of(args : Array[base_codec::Json]) -> (Option[base_codec::Json], String) {
+  if args.length() == 0 {
+    return (None, "")
+  }
+  match args[0] {
+    base_codec::Json::Obj(_) => {
+      let e = args[0]
+      let said = station_common::json_str_field(e, "name").unwrap_or("") == "Said" || station_common::json_bool_field(e, "said").unwrap_or(false)
+      let code = match base_codec::json_get(e, "code") {
+        Some(c) if said && station_ops::valid_code(c) => Some(c)
+        _ => None
+      }
+      (code, station_common::json_str_field(e, "message").unwrap_or(""))
+    }
+    base_codec::Json::Str(s) => (None, s)
+    _ => (None, "")
+  }
 }
 
 fn is_ascii_word_byte(c : Int) -> Bool {
@@ -236,7 +259,13 @@ pub fn query_session_progress_prefs(
   }
 }
 
-/// 1:1 port of `station/src/sessions/mb-actor.ts:1272-1297` (`#words`), covering all 27 operations,
+/// The program's `t [key, args?]` (Node `t`): the key's words with its arguments filled, nested codes worded first.
+pub fn node_t(args : Array[base_codec::Json], lang : station_ops::Lang) -> String {
+  let targs = if args.length() > 1 { station_ops::notice_args(lang, args[1]) } else { [] }
+  station_ops::tr(lang, sh_arg_str(args, 0), targs)
+}
+
+/// 1:1 port of `station/src/sessions/mb-actor.ts:1272-1297` (`#words`), covering all 27 operations plus `coded`,
 /// exact return types (`String` / `Bool` / `Array` / `Object` / `Null`), i18n, and unknown-key error.
 pub fn eval_node_words(
   name : String,
@@ -359,129 +388,24 @@ pub fn eval_node_words(
   if name == "runtimeLabel" {
     return Ok(base_codec::json_str(words_runtime_label(sh_arg_str(args, 0))))
   }
-  if name == "compactFailed" {
-    let (is_said, msg) = if args.length() > 0 {
-      match args[0] {
-        base_codec::Json::Obj(_) => (
-          station_common::json_str_field(args[0], "name").unwrap_or("") == "Said" || station_common::json_bool_field(args[0], "said").unwrap_or(false),
-          station_common::json_str_field(args[0], "message").unwrap_or(""),
-        )
-        base_codec::Json::Str(s) => (false, s)
-        _ => (false, "")
-      }
-    } else {
-      (false, "")
+  if name == "coded" {
+    let inner = sh_arg_str(args, 0)
+    let rest : Array[base_codec::Json] = []
+    for i in 1..<args.length() {
+      rest.push(args[i])
     }
-    let why = if is_said { msg } else { words_failure_label(lang, words_failure_of(msg)) }
-    return Ok(base_codec::json_str(station_ops::tr(lang, "station.notice.compactFailed", [("why", why)])))
+    return match coded_node_words(inner, rest, lang) {
+      // (the words whole whatever the code; the code only where a client takes it, Node `validCode`)
+      Some((text, code)) => {
+        let kept = if station_ops::valid_code(code) { code } else { base_codec::json_null() }
+        Ok(base_codec::json_obj([("text", base_codec::json_str(text)), ("code", kept)]))
+      }
+      None => Err("no coded words named " + inner)
+    }
   }
-  if name == "cannotStartWords" {
-    let (is_said, msg) = if args.length() > 0 {
-      match args[0] {
-        base_codec::Json::Obj(_) => (
-          station_common::json_str_field(args[0], "name").unwrap_or("") == "Said" || station_common::json_bool_field(args[0], "said").unwrap_or(false),
-          station_common::json_str_field(args[0], "message").unwrap_or(""),
-        )
-        base_codec::Json::Str(s) => (false, s)
-        _ => (false, "")
-      }
-    } else {
-      (false, "")
-    }
-    if is_said {
-      return Ok(base_codec::json_str(station_ops::tr(lang, "station.notice.cannotStartWhy", [("why", msg)])))
-    }
-    let reason = words_failure_of(msg)
-    let words = if reason == "auth" || reason == "refused" || reason == "blocked" || reason == "network" {
-      station_ops::tr(lang, "station.notice.cannotStartWhy", [("why", words_failure_label(lang, reason))])
-    } else {
-      station_ops::tr(lang, "station.notice.cannotStart")
-    }
-    return Ok(base_codec::json_str(words_with_said(words, msg)))
-  }
-  if name == "compactFailedNotice" {
-    let (reason, msg) = if args.length() > 0 {
-      match args[0] {
-        base_codec::Json::Obj(_) => (station_common::json_str_field(args[0], "reason").unwrap_or("other"), station_common::json_str_field(args[0], "message").unwrap_or(""))
-        _ => ("other", "")
-      }
-    } else {
-      ("other", "")
-    }
-    let why = if station_common::ascii_lower(msg).contains("not enough messages") {
-      station_ops::tr(lang, "station.context.tooShort")
-    } else {
-      words_failure_label(lang, reason)
-    }
-    let head = station_ops::tr(lang, "station.notice.compactFailed", [("why", why)])
-    return Ok(base_codec::json_str("⚠️ " + words_with_said(head, msg)))
-  }
-  if name == "failureNotice" {
-    let (kind, reason, msg) = if args.length() > 0 {
-      match args[0] {
-        base_codec::Json::Obj(_) => (
-          station_common::json_str_field(args[0], "kind").unwrap_or(""),
-          station_common::json_str_field(args[0], "reason").unwrap_or("other"),
-          station_common::json_str_field(args[0], "message").unwrap_or(""),
-        )
-        _ => ("", "other", "")
-      }
-    } else {
-      ("", "other", "")
-    }
-    if kind != "failed" {
-      return Ok(base_codec::json_str(""))
-    }
-    if reason == "rate_limit" {
-      match words_model_limit_of(msg) {
-        Some(m) => {
-          let head = station_ops::tr(lang, "station.notice.modelLimit", [("model", m)])
-          return Ok(base_codec::json_str("⚠️ " + words_with_said(head, msg)))
-        }
-        None => ()
-      }
-    }
-    let key = if reason == "rate_limit" {
-      "rateLimit"
-    } else if reason == "other" {
-      "failed"
-    } else if reason == "model_unsupported" {
-      "model"
-    } else {
-      reason
-    }
-    let why = if reason == "model" || reason == "model_unsupported" || reason == "other" {
-      words_first_line(msg)
-    } else {
-      ""
-    }
-    let head = if why.length() == 0 {
-      station_ops::tr(lang, "station.notice." + key)
-    } else {
-      station_ops::tr(lang, "station.notice." + key + "Why", [("why", why)])
-    }
-    return Ok(base_codec::json_str("⚠️ " + words_with_said(head, msg)))
-  }
-  if name == "limitShownNotice" {
-    let model_opt : Option[String] = if args.length() > 0 {
-      match args[0] {
-        base_codec::Json::Str(s) if s.length() > 0 => Some(s)
-        _ => None
-      }
-    } else {
-      None
-    }
-    let said = sh_arg_str(args, 1)
-    let head = match model_opt {
-      None => station_ops::tr(lang, "station.notice.limitShownAccount")
-      Some(m) => station_ops::tr(lang, "station.notice.limitShown", [("model", m)])
-    }
-    return Ok(base_codec::json_str("⚠️ " + words_with_said(head, said)))
-  }
-  if name == "codexStillOld" {
-    let said = sh_arg_str(args, 0)
-    let head = station_ops::tr(lang, "station.notice.codexStillOld")
-    return Ok(base_codec::json_str("⚠️ " + words_with_said(head, said)))
+  match coded_node_words(name, args, lang) {
+    Some((text, _)) => return Ok(base_codec::json_str(text))
+    None => ()
   }
   if name == "codexTooOld" {
     let lo = station_common::ascii_lower(sh_arg_str(args, 0))
@@ -519,4 +443,114 @@ pub fn eval_node_words(
     return Ok(base_codec::json_str(sb.to_string()))
   }
   Err("no words named " + name)
+}
+
+/// The `node.words` that word a notice, with its code (Node `…Coded`, `station/src/sessions/actor.ts`): `["coded",
+/// name, …]` answers `{text, code}`, the bare name its text alone. A code is `failed` when its text begins with `⚠️ `.
+fn coded_node_words(
+  name : String,
+  args : Array[base_codec::Json],
+  lang : station_ops::Lang,
+) -> Option[(String, base_codec::Json)] {
+  if name == "compactFailed" {
+    let (said, msg) = words_error_of(args)
+    let why = match said {
+      Some(c) => c
+      None => failure_code(words_failure_of(msg))
+    }
+    let code = station_ops::notice_code("station.notice.compactFailed", [("why", why)])
+    return Some((station_ops::notice_words(lang, code), code))
+  }
+  if name == "cannotStartWords" {
+    let (said, msg) = words_error_of(args)
+    match said {
+      Some(c) => {
+        let code = station_ops::notice_code("station.notice.cannotStartWhy", [("why", c)])
+        return Some((station_ops::notice_words(lang, code), code))
+      }
+      None => ()
+    }
+    let reason = words_failure_of(msg)
+    let code = if reason == "auth" || reason == "refused" || reason == "blocked" || reason == "network" {
+      station_ops::notice_code("station.notice.cannotStartWhy", [("why", failure_code(reason))])
+    } else {
+      station_ops::notice_code("station.notice.cannotStart")
+    }
+    return Some((words_with_said(station_ops::notice_words(lang, code), msg), code))
+  }
+  if name == "compactFailedNotice" {
+    let (reason, msg) = if args.length() > 0 {
+      match args[0] {
+        base_codec::Json::Obj(_) => (station_common::json_str_field(args[0], "reason").unwrap_or("other"), station_common::json_str_field(args[0], "message").unwrap_or(""))
+        _ => ("other", "")
+      }
+    } else {
+      ("other", "")
+    }
+    let why = if station_common::ascii_lower(msg).contains("not enough messages") {
+      station_ops::notice_code("station.context.tooShort")
+    } else {
+      failure_code(reason)
+    }
+    let code = station_ops::notice_code("station.notice.compactFailed", [("why", why)], failed=true)
+    return Some(("⚠️ " + words_with_said(station_ops::notice_words(lang, code), msg), code))
+  }
+  if name == "failureNotice" {
+    let (kind, reason, msg) = if args.length() > 0 {
+      match args[0] {
+        base_codec::Json::Obj(_) => (
+          station_common::json_str_field(args[0], "kind").unwrap_or(""),
+          station_common::json_str_field(args[0], "reason").unwrap_or("other"),
+          station_common::json_str_field(args[0], "message").unwrap_or(""),
+        )
+        _ => ("", "other", "")
+      }
+    } else {
+      ("", "other", "")
+    }
+    if kind != "failed" {
+      return Some(("", base_codec::json_null()))
+    }
+    let limited = if reason == "rate_limit" { words_model_limit_of(msg) } else { None }
+    let code = match limited {
+      Some(m) => station_ops::notice_code("station.notice.modelLimit", [("model", base_codec::json_str(m))], failed=true)
+      None => {
+        let key = if reason == "rate_limit" {
+          "rateLimit"
+        } else if reason == "other" {
+          "failed"
+        } else if reason == "model_unsupported" {
+          "model"
+        } else {
+          reason
+        }
+        // The provider's first line is a verbatim quote, never the station's words.
+        let why = if reason == "model" || reason == "model_unsupported" || reason == "other" {
+          words_first_line(msg)
+        } else {
+          ""
+        }
+        if why.length() == 0 {
+          station_ops::notice_code("station.notice." + key, failed=true)
+        } else {
+          station_ops::notice_code("station.notice." + key + "Why", [("why", base_codec::json_str(why))], failed=true)
+        }
+      }
+    }
+    return Some(("⚠️ " + words_with_said(station_ops::notice_words(lang, code), msg), code))
+  }
+  if name == "limitShownNotice" {
+    let model = sh_arg_str(args, 0)
+    let code = if model.length() > 0 {
+      station_ops::notice_code("station.notice.limitShown", [("model", base_codec::json_str(model))], failed=true)
+    } else {
+      station_ops::notice_code("station.notice.limitShownAccount", failed=true)
+    }
+    return Some(("⚠️ " + words_with_said(station_ops::notice_words(lang, code), sh_arg_str(args, 1)), code))
+  }
+  if name == "codexStillOld" {
+    let code = station_ops::notice_code("station.notice.codexStillOld", failed=true)
+    return Some(("⚠️ " + words_with_said(station_ops::notice_words(lang, code), sh_arg_str(args, 0)), code))
+  }
+  None
 }

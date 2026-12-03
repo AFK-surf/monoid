@@ -3,6 +3,7 @@
 // until used up, expired, or their chat is archived. Handovers carry boxes and grants memory-to-memory.
 import type { LockState } from "../../../shared/lock.ts";
 import { wall } from "../ops/fibers.ts";
+import { type Coded, code, coded, genericCode } from "../ops/notice-code.ts";
 import { hostAllowed } from "../secret-run/host.ts";
 import {
   PASSWORD_KINDS,
@@ -27,6 +28,14 @@ import {
 
 export const PASSWORD_LASTS: Record<PasswordScope, number> = { once: 3600, hour: 3600, chat: 30 * 86400 };
 const SLACK = 60;
+
+/// A refusal of a decision: a person's own (a request that ended meanwhile, not theirs to decide) is a catalog key's
+/// with its code, a protocol's is its English, which the route sends under the generic code.
+export type Refusal = string | Coded;
+
+/// A request decided already, by how it ended (the other statuses a decision never meets are a protocol's).
+export const requestIs = (status: PasswordRequest["status"]): Refusal =>
+  status === "pending" ? { text: "the request is pending", code: genericCode(409) } : coded(code(`station.refused.request.${status}`));
 
 export type HeldPassword = {
   request: PasswordRequest;
@@ -80,10 +89,10 @@ export class PasswordKeeper {
 
   /// Verify a signed grant against `lock`, `request`, and `expectedSub` (the owner whose device must be on `lock` now),
   /// open its sealed secret, and return a commit closure.
-  prepareAccept(lock: LockState, request: PasswordRequest, grant: PasswordGrant, expectedSub: string): string | (() => { error: string | null; held?: HeldPassword }) {
+  prepareAccept(lock: LockState, request: PasswordRequest, grant: PasswordGrant, expectedSub: string): Refusal | (() => { error: string | null; held?: HeldPassword }) {
     const g = grant as any;
     if (g === null || typeof g !== "object" || g.v !== 1) return "a grant is {v: 1, …}";
-    if (request.status !== "pending") return `the request is ${request.status}`;
+    if (request.status !== "pending") return requestIs(request.status);
     if (g.ws !== request.ws || g.request !== request.id || g.mode !== request.mode) return "the grant is not for this request as asked";
     if (!PASSWORD_MODES.includes(g.mode as PasswordMode)) return `unsupported mode ${String(g.mode)}`;
     if (typeof g.scope !== "string" || !Object.hasOwn(PASSWORD_LASTS, g.scope)) return "scope is once, hour or chat";
@@ -156,10 +165,10 @@ export class PasswordKeeper {
   }
 
   /// Verify a signed denial from a device of `expectedSub` currently on `lock`.
-  verifyDeny(lock: LockState, request: PasswordRequest, deny: PasswordDeny, expectedSub: string): string | null {
+  verifyDeny(lock: LockState, request: PasswordRequest, deny: PasswordDeny, expectedSub: string): Refusal | null {
     const d = deny as any;
     if (d === null || typeof d !== "object" || d.v !== 1) return "a denial is {v: 1, …}";
-    if (request.status !== "pending") return `the request is ${request.status}`;
+    if (request.status !== "pending") return requestIs(request.status);
     if (d.ws !== request.ws || d.request !== request.id) return "the denial is not for this request";
     const by = typeof d.sig?.key === "string" ? signersOf(lock, d.sig.key) : [];
     if (!by.some((s) => s.sub === expectedSub)) return "a password denial must be signed by a device of the owner currently on their lock";

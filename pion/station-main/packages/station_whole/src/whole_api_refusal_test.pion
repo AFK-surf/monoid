@@ -1,0 +1,71 @@
+// The app's requests refused here carry their code (`errorCode`) beside their words: a refusal a person causes is said
+// in their language, a protocol's keeps its English beside the generic code of its status.
+
+import "base_codec"
+import "station_api"
+import "station_ops"
+
+fn refusal_key(e : station_api::ApiError) -> Option[String] {
+  match e.code {
+    Some(c) => {
+      assert(station_ops::valid_code(c))
+      station_ops::notice_key(c)
+    }
+    None => None
+  }
+}
+
+test "a machine sign-in's profile is refused pausing with its code, in the person's language" {
+  let entry = base_codec::json_obj([("machine", base_codec::json_bool(true))])
+  let body = base_codec::json_obj([("enabled", base_codec::json_bool(false))])
+  match profile_put_refusal(entry, body, false, station_ops::Lang::Zh) {
+    Some(e) => {
+      assert(e.status == 400)
+      assert(refusal_key(e) == Some("station.refused.account.machineNoPause"))
+      assert(e.message == station_ops::tr(station_ops::Lang::Zh, "station.refused.account.machineNoPause"))
+    }
+    None => panic("a machine sign-in cannot be paused")
+  }
+  let both = base_codec::json_obj([("withheld", base_codec::json_arr([])), ("workspaces", base_codec::json_arr([]))])
+  match profile_put_refusal(base_codec::json_obj([]), both, false, station_ops::Lang::Zh) {
+    Some(e) => {
+      assert(e.message == "cannot specify both withheld and workspaces")
+      assert(refusal_key(e) == Some("station.refused.badRequest"))
+    }
+    None => panic("withheld and workspaces together are refused")
+  }
+}
+
+test "a Claude sign-in code without its state is refused with its code" {
+  match claude_code_of("only-a-code", None, station_ops::Lang::En) {
+    Err(e) => {
+      assert(e.status == 400)
+      assert(refusal_key(e) == Some("station.login.claudeIncompleteCode"))
+      assert(e.message == station_ops::tr(station_ops::Lang::En, "station.login.claudeIncompleteCode"))
+    }
+    Ok(_) => panic("a code without its state is incomplete")
+  }
+}
+
+test "an agent environment line refused names the line in its code" {
+  match parse_env_text_lines("NOT A PAIR", Map::new(), station_ops::Lang::En) {
+    Err(e) => {
+      assert(refusal_key(e) == Some("station.agentEnv.notPair"))
+      let want = "{\"key\":\"station.agentEnv.notPair\",\"args\":{\"line\":1}}"
+      assert(base_codec::json_stringify(e.code.unwrap_or(base_codec::json_null())) == want)
+    }
+    Ok(_) => panic("a line that is not NAME=value is refused")
+  }
+}
+
+test "a feedback report not sent keeps its raw answer with the code beside its error" {
+  match parse_feedback_cloud_response(500, "") {
+    Err(e) => {
+      assert(refusal_key(e) == Some("station.feedback.notSent"))
+      let body = station_api::api_error_response(e).body.to_string()
+      let want = "{\"error\":\"feedback upstream returned HTTP 500\",\"errorCode\":{\"key\":\"station.feedback.notSent\",\"args\":{\"error\":\"feedback upstream returned HTTP 500\"}},\"code\":\"feedback_not_sent\",\"upstreamStatus\":500}"
+      assert(body == want)
+    }
+    Ok(_) => panic("an upstream 500 is not sent")
+  }
+}

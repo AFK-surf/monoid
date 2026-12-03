@@ -24,6 +24,7 @@ import { wall } from "../ops/fibers.ts";
 import { writePrivateSoon } from "../ops/files.ts";
 import { log } from "../ops/log.ts";
 import type { PeerCall } from "./bus.ts";
+import { CodedRefusal, code } from "../ops/notice-code.ts";
 
 /// How long a station waits before it tries a peer again that it could not bring level, at first; each failure after
 /// doubles it, up to RETRY_MOST_MS (as ways.ts's).
@@ -75,7 +76,12 @@ export function markOf(raw: any): MarkRecord | null {
 }
 
 /// Why a change of a station's mark is refused: what was wrong, said to the one who asked.
-export class MarkRefusal extends Error {}
+/// A change of the station's mark refused: its words for the logs, its code what a device is told.
+export class MarkRefusal extends CodedRefusal {
+  constructor(message: string, key: string) {
+    super(message, { errorCode: code(key) });
+  }
+}
 
 export class StationMarks {
   readonly cloud: Cloud;
@@ -140,15 +146,15 @@ export class StationMarks {
   /// where this station keeps none yet). Made the newest, whatever this machine's clock says.
   change(said: { name?: unknown; emoji?: unknown; icon?: unknown }, was: { name: string; emoji: string; icon: string }): MarkRecord {
     const me = this.me;
-    if (me === "") throw new MarkRefusal("this station is not enrolled");
+    if (me === "") throw new MarkRefusal("this station is not enrolled", "station.refused.station.noWorkspace");
     const now = this.#kept.get(me);
     const base = now ?? { name: was.name, emoji: was.emoji, icon: was.icon, at: 0 };
     const name = said.name === undefined ? base.name : markName(said.name);
-    if (name === null) throw new MarkRefusal("name: 1 to 80 characters");
+    if (name === null) throw new MarkRefusal("name: 1 to 80 characters", "station.refused.mark.badName");
     const emoji = said.emoji === undefined ? base.emoji : markEmoji(said.emoji);
-    if (emoji === null) throw new MarkRefusal("emoji: one emoji, or empty for none");
+    if (emoji === null) throw new MarkRefusal("emoji: one emoji, or empty for none", "station.refused.mark.badEmoji");
     const icon = said.icon === undefined ? base.icon : markIcon(said.icon);
-    if (icon === null) throw new MarkRefusal("icon: glyph:<name>[:<colour>], a picture's address in still.fail cloud (/v1/icons/…), or empty for none");
+    if (icon === null) throw new MarkRefusal("icon: glyph:<name>[:<colour>], a picture's address in still.fail cloud (/v1/icons/…), or empty for none", "station.refused.mark.badIcon");
     const record: MarkRecord = { name, emoji, icon, at: Math.max(wall.now(), base.at + 1) };
     this.#keep(me, record);
     return record;

@@ -7,7 +7,7 @@
 //
 // Kept in stillfail.db (`model_stars`), one row a person a workspace, read by its key as it is first asked and held
 // after. Nothing is kept of someone who asked nothing; what a member who left starred stays, read by nobody.
-import { type Answer, type Request, error, json } from "../request.ts";
+import { type Answer, type Request, genericError, json } from "../request.ts";
 import type { Route } from "../admin.ts";
 import { log } from "../../ops/log.ts";
 import { RecordRefusal, type Stars, canonical, mergeStars, starsOf } from "../../../../client/core-ts/src/preset-records.ts";
@@ -44,7 +44,7 @@ export function routes({ kept, told }: StarsDeps): Route[] {
       method: "GET",
       pattern: /^\/stars$/,
       handle: async (r: Request): Promise<Answer> => {
-        if (!r.viewer.sub) return error(403, "stars are a person's own");
+        if (!r.viewer.sub) return genericError(403, "stars are a person's own");
         return json(200, JSON.stringify({ stars: read(r.viewer.workspace, r.viewer.sub) }));
       },
     },
@@ -52,13 +52,13 @@ export function routes({ kept, told }: StarsDeps): Route[] {
       method: "PUT",
       pattern: /^\/stars$/,
       handle: async (r: Request): Promise<Answer> => {
-        if (!r.viewer.sub) return error(403, "stars are a person's own");
-        if (r.body.length > BODY_MOST) return error(413, "request too large");
+        if (!r.viewer.sub) return genericError(403, "stars are a person's own");
+        if (r.body.length > BODY_MOST) return genericError(413, "request too large");
         let given: Stars;
         try {
           given = starsOf((JSON.parse(r.body.toString("utf8") || "{}") as { stars?: unknown } | null)?.stars);
         } catch (e) {
-          return error(400, e instanceof RecordRefusal ? e.message : "invalid JSON");
+          return genericError(400, e instanceof RecordRefusal ? e.message : "invalid JSON");
         }
         const ws = r.viewer.workspace;
         const sub = r.viewer.sub;

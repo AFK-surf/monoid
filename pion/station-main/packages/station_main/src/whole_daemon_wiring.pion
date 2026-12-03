@@ -553,11 +553,11 @@ pub fn trigger_hot_handover_restart(
         Ok(())
       } else {
         let how = if os_name == "win32" { "control pipe" } else { "SIGUSR2" }
-        Err(station_api::ApiError::new(500, "failed to signal launcher PID " + pid.to_string() + " via " + how))
+        Err(station_api::ApiError::generic(500, "failed to signal launcher PID " + pid.to_string() + " via " + how))
       }
     }
     station_ops::RestartAction::RestartFrontAfter(_) => Ok(())
-    station_ops::RestartAction::NoneAvailable => Err(station_api::ApiError::new(409, "no launcher available for hot handover restart"))
+    station_ops::RestartAction::NoneAvailable => Err(station_api::ApiError::new(409, "no launcher available for hot handover restart").with_code(station_ops::notice_code("station.refused.station.noLauncher")))
   }
 }
 
@@ -731,9 +731,9 @@ pub fn wire_whole_core_runtime_hooks(
         }
         Ok(base_codec::json_obj([("origin", base_codec::json_str(station_cloud::MONOID_ORIGIN))]))
       }
-      Err((400, msg)) => Err(station_api::ApiError::new(400, msg))
-      Err((409, _)) => Err(station_api::ApiError::new(409, station_ops::tr(ops_lang, "station.cloudOrigin.cannot")))
-      Err((code, msg)) => Err(station_api::ApiError::new(code, msg))
+      Err((400, msg)) => Err(station_api::ApiError::generic(400, msg))
+      Err((409, _)) => Err(station_api::ApiError::refused_in(409, ops_lang, "station.cloudOrigin.cannot"))
+      Err((code, msg)) => Err(station_api::ApiError::generic(code, msg))
     }
   })
   core.api.hooks.on_session_retry = None
@@ -828,13 +828,13 @@ pub fn wire_whole_core_runtime_hooks(
     if op == "logins.machine.get" {
       match logins.manager.get(id) {
         Some(item) => return Ok(login_view_to_json(item, read_only))
-        None => return Err(station_api::ApiError::new(404, "unknown login " + id))
+        None => return Err(station_api::ApiError::generic(404, "unknown login " + id))
       }
     }
     if op == "logins.machine.delete" {
       match logins.cancel_login(id, who, host_shim::now_ms()) {
         Ok(_) => return Ok(base_codec::json_obj([("deleted", base_codec::json_bool(true)), ("id", base_codec::json_str(id))]))
-        Err(msg) => return Err(station_api::ApiError::new(404, msg))
+        Err(msg) => return Err(station_api::ApiError::generic(404, msg))
       }
     }
     if op == "logins.machine.answer" {
@@ -844,10 +844,10 @@ pub fn wire_whole_core_runtime_hooks(
           let _ = logins.flush_writes(id)
           return Ok(login_view_to_json(view, read_only))
         }
-        Err(refused) => return Err(station_api::ApiError::new(refused.status, refused.message))
+        Err(refused) => return Err(login_refused_error(refused))
       }
     }
-    Err(station_api::ApiError::new(501, op + " is not yet implemented on Pion station"))
+    Err(station_api::ApiError::generic(501, op + " is not yet implemented on Pion station"))
   })
 
   // Wire `overview_for` so `accounts.profiles.createKeyed` / `createMachine` return `{ id, overview }` (1:1 with Node).
@@ -1068,7 +1068,7 @@ pub fn wire_whole_core_runtime_hooks(
     }
     if op == "accounts.profiles.createMachine" {
       let rt = station_common::json_str_field(body, "runtime").unwrap_or("")
-      let login = match machine_login(ctx, rt) { Ok(v) => v, Err(e) => return Err(e) }
+      let login = match machine_login(ctx, rt, lang=ops_lang) { Ok(v) => v, Err(e) => return Err(e) }
       if rt == "codex" {
         let auth_path = machine_codex_auth(ctx, machine_home())
         // `linkCodexAuthSoon`: link `<data>/homes/machine-codex/auth.json` to machine's `auth.json` (NEVER copy,
@@ -1076,19 +1076,19 @@ pub fn wire_whole_core_runtime_hooks(
         let target_home = nodepath::join(ctx.sep, [ctx.data, "homes", "machine-codex"])
         match (ctx.ops_fs.mkdir_p)(target_home) {
           Ok(_) => ()
-          Err(e) => return Err(station_api::ApiError::new(500, "failed to create Codex profile home: " + station_ops::fs_err_msg(e)))
+          Err(e) => return Err(station_api::ApiError::generic(500, "failed to create Codex profile home: " + station_ops::fs_err_msg(e)))
         }
         let target_auth = nodepath::join(ctx.sep, [target_home, "auth.json"])
         if ctx.ops_fs.exists(target_auth) {
           let _ = (core.agents.jobs.fs.remove_file)(target_auth)
         }
         if !station_sys::symlink(auth_path, target_auth, is_dir=false) {
-          return Err(station_api::ApiError::new(500, "failed to link Codex machine auth.json"))
+          return Err(station_api::ApiError::generic(500, "failed to link Codex machine auth.json"))
         }
       }
       return Ok(login)
     }
-    Err(station_api::ApiError::new(501, op + " is not yet implemented on Pion station"))
+    Err(station_api::ApiError::generic(501, op + " is not yet implemented on Pion station"))
   })
   dsb
 }

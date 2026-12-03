@@ -19,6 +19,7 @@ import { lstat, readdir } from "node:fs/promises";
 import { join } from "node:path";
 import { wall } from "../ops/fibers.ts";
 import { log } from "../ops/log.ts";
+import { CodedRefusal, code } from "../ops/notice-code.ts";
 import { LOCAL_NETWORK_SETTINGS, lanReach } from "../mesh/lan.ts";
 import { platform } from "../platform/index.ts";
 import type { HelperApp } from "./app.ts";
@@ -75,10 +76,10 @@ export function localNetworkName(execPath = process.execPath): string {
 }
 
 /// A grant that cannot be asked for now, and why (`key` of the station's words).
-export class GrantRefused extends Error {
+export class GrantRefused extends CodedRefusal {
   readonly key: string;
   constructor(key: string) {
-    super(key);
+    super(code(key));
     this.key = key;
   }
 }

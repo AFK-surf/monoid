@@ -1,11 +1,10 @@
 // Whether the station sends its log to still.fail (ops/log-export.ts; config.json `telemetry.logs`, on unless false):
 // scrubbed, for what goes wrong between stations or with still.fail to be found from our side. The overview says it to
 // any member (`diagnostics`); PUT /diagnostics/settings `{logs}` changes it, for the workspace's owners and admins.
-import { type Answer, type Request, error, json } from "../request.ts";
+import { type Answer, type Request, codedError, genericError, json } from "../request.ts";
 import type { Route } from "../admin.ts";
 import { managesStation } from "../../mesh/credential.ts";
 import type { ConfigFile } from "../../ops/config.ts";
-import { tr } from "../../ops/i18n.ts";
 import { log } from "../../ops/log.ts";
 
 export type DiagnosticsDeps = { config: ConfigFile; changed?: () => void };
@@ -18,14 +17,14 @@ export const routes = ({ config, changed }: DiagnosticsDeps): Route[] => [
     method: "PUT",
     pattern: /^\/diagnostics\/settings$/,
     handle: async (r: Request): Promise<Answer> => {
-      if (!managesStation(r.viewer)) return error(403, tr(r.lang, "station.context.managersOnly"));
+      if (!managesStation(r.viewer)) return codedError(r.lang, 403, "station.context.managersOnly");
       let on: unknown;
       try {
         on = JSON.parse(r.body.toString("utf8") || "{}")?.logs;
       } catch {
-        return error(400, "invalid JSON");
+        return genericError(400, "invalid JSON");
       }
-      if (typeof on !== "boolean") return error(400, "logs is true or false");
+      if (typeof on !== "boolean") return genericError(400, "logs is true or false");
       await config.updateSoon((raw) => {
         const telemetry = raw.telemetry !== null && typeof raw.telemetry === "object" ? { ...raw.telemetry } : {};
         if (on) delete telemetry.logs;

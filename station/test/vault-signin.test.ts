@@ -3,6 +3,7 @@
 // password manager gave typed in by the station step by step, a code asked on the card, a person given the tab where
 // only they can go on, the agent told when the page left its sign-in and kept in the vault, with no card of its own,
 // once it says it is signed in. Nothing waits on time: the browser and the vault are the test's.
+import { textOf } from "../src/vault/why.ts";
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
@@ -186,7 +187,7 @@ test("a vault decision finds its sign-in without reading the session's completed
   const insert = w.db.prepare("INSERT INTO signin_asks (id,session,owner,status,body) VALUES (?,'s1','pat@example.com','done',?)");
   for (let n=0; n<500; n++) insert.run(`old-${n}`, JSON.stringify({ id: `old-${n}`, session: "s1", site: "github.com", status: "done" }));
   await w.signIns.ask("s1", { site: "github.com", reason: "看 PR" });
-  w.signIns.fill("pat@example.com", "ws", "g1", { username: "pat", password: "pw", keep: true });
+  textOf(w.signIns.fillWhy("pat@example.com", "ws", "g1", { username: "pat", password: "pw", keep: true }));
   await tick();
   await w.signIns.ask("s1", { site: "github.com", done: true });
   let examined = 0;
@@ -270,7 +271,7 @@ test("a still-needed sign-in can be asked again after its card stopped waiting",
   await w.signIns.ask("s1", { site: "github.com", reask: true });
   assert.equal(w.cards.length, 3);
   assert.equal(w.cards[2]!.card.signin.id, "g1", "the original sign-in is reused");
-  assert.equal(w.signIns.fill("pat@example.com", "ws", "g1", { username: "pat", password: "pw" }), null);
+  assert.equal(textOf(w.signIns.fillWhy("pat@example.com", "ws", "g1", { username: "pat", password: "pw" })), null);
   await tick();
   assert.equal(w.cards[2]!.card.signin.outcome.status, "left");
 });
@@ -320,18 +321,18 @@ test("filled from the person's app: typed in step by step, a code asked on the c
   const w = world();
   await w.signIns.ask("s1", { site: "github.com", reason: "看 PR" });
   // only the person the agent works for, in its workspace
-  assert.match(w.signIns.fill("eve@x.com", "ws", "g1", { password: "pw" })!, /only the person/);
-  assert.match(w.signIns.fill("pat@example.com", "other", "g1", { password: "pw" })!, /no such sign-in/);
-  assert.match(w.signIns.fill("pat@example.com", "ws", "g1", {})!, /nothing to fill/);
+  assert.equal(w.signIns.fillWhy("eve@x.com", "ws", "g1", { password: "pw" })?.code.key, "station.refused.signin.notYours");
+  assert.equal(w.signIns.fillWhy("pat@example.com", "other", "g1", { password: "pw" })?.code.key, "station.refused.signin.gone");
+  assert.equal(w.signIns.fillWhy("pat@example.com", "ws", "g1", {})?.code.key, "station.refused.signin.nothing");
   w.answers.push({ state: "code" });
-  assert.equal(w.signIns.fill("Pat@Example.com", "ws", "g1", { username: "pat", password: "pw", keep: true }), null);
+  assert.equal(textOf(w.signIns.fillWhy("Pat@Example.com", "ws", "g1", { username: "pat", password: "pw", keep: true })), null);
   assert.equal(w.cards[0]!.card.signin.outcome.status, "filling");
   await tick();
   assert.deepEqual(w.cards[0]!.card.signin.outcome, { status: "code", keep: true });
   assert.equal(w.told.length, 0);
   // the code: typed with what was given before, the account and password not again
   w.answers.push({ state: "left" });
-  assert.equal(w.signIns.fill("pat@example.com", "ws", "g1", { code: "123456" }), null);
+  assert.equal(textOf(w.signIns.fillWhy("pat@example.com", "ws", "g1", { code: "123456" })), null);
   await tick();
   assert.deepEqual(w.driven[1], { values: { username: "pat", password: "pw", code: "123456" }, used: ["username", "password"] });
   assert.equal(w.cards[0]!.card.signin.outcome.status, "left");
@@ -346,17 +347,17 @@ test("filled from the person's app: typed in step by step, a code asked on the c
   assert.equal(w.cards[0]!.card.signin.outcome.kept, "granted");
   assert.deepEqual(w.withdrawn, ["t1"]);
   // done: answered no more
-  assert.match(w.signIns.fill("pat@example.com", "ws", "g1", { password: "pw" })!, /done already/);
+  assert.equal(w.signIns.fillWhy("pat@example.com", "ws", "g1", { password: "pw" })?.code.key, "station.refused.signin.ended");
 });
 
 test("where only the person can go on, the card gives them the tab; they say when they are done, or the agent says what is left", async () => {
   const w = world();
   await w.signIns.ask("s1", { site: "github.com", reason: "看 PR" });
   w.answers.push({ state: "person", why: "blocked" });
-  w.signIns.fill("pat@example.com", "ws", "g1", { username: "pat", password: "pw", keep: false });
+  textOf(w.signIns.fillWhy("pat@example.com", "ws", "g1", { username: "pat", password: "pw", keep: false }));
   await tick();
   assert.deepEqual(w.cards[0]!.card.signin.outcome, { status: "person", why: "blocked", keep: false });
-  assert.equal(w.signIns.self("pat@example.com", "ws", "g1", true), null);
+  assert.equal(textOf(w.signIns.selfWhy("pat@example.com", "ws", "g1", true)), null);
   assert.match(w.told[0]!, /signed in to github.com themselves/);
   assert.doesNotMatch(w.told[0]!, /keeps the sign-in/, "they chose not to keep it");
   assert.match(await w.signIns.ask("s1", { site: "github.com", stuck: "去邮箱点确认链接" }), /screen/);
@@ -369,16 +370,16 @@ test("where only the person can go on, the card gives them the tab; they say whe
 test("refused on the card, or its chat archived: let go, the card withdrawn, what was given forgotten", async () => {
   const w = world();
   await w.signIns.ask("s1", { site: "github.com", reason: "看 PR" });
-  assert.equal(w.signIns.deny("pat@example.com", "ws", "g1"), null);
+  assert.equal(textOf(w.signIns.denyWhy("pat@example.com", "ws", "g1")), null);
   assert.match(w.told[0]!, /chose not to sign in/);
   assert.deepEqual(w.withdrawn, ["t1"]);
   assert.equal(w.signIns.get("g1")!.status, "denied");
   // also denied while filling or waiting for agent confirmation (`left`): in-flight fill is ignored
   const f = world();
   await f.signIns.ask("s1", { site: "github.com", reason: "看 PR" });
-  assert.equal(f.signIns.fill("pat@example.com", "ws", "g1", { username: "pat", password: "pw" }), null);
+  assert.equal(textOf(f.signIns.fillWhy("pat@example.com", "ws", "g1", { username: "pat", password: "pw" })), null);
   assert.equal(f.signIns.get("g1")!.status, "filling");
-  assert.equal(f.signIns.deny("pat@example.com", "ws", "g1"), null);
+  assert.equal(textOf(f.signIns.denyWhy("pat@example.com", "ws", "g1")), null);
   await tick();
   assert.equal(f.signIns.get("g1")!.status, "denied");
   assert.equal(f.cards[0]!.card.signin.outcome.status, "denied");
@@ -386,9 +387,9 @@ test("refused on the card, or its chat archived: let go, the card withdrawn, wha
   assert.equal(f.told.length, 1);
   const l = world();
   await l.signIns.ask("s1", { site: "github.com", reason: "看 PR" });
-  assert.equal(l.signIns.self("pat@example.com", "ws", "g1", true), null);
+  assert.equal(textOf(l.signIns.selfWhy("pat@example.com", "ws", "g1", true)), null);
   assert.equal(l.signIns.get("g1")!.status, "left");
-  assert.equal(l.signIns.deny("pat@example.com", "ws", "g1"), null);
+  assert.equal(textOf(l.signIns.denyWhy("pat@example.com", "ws", "g1")), null);
   assert.equal(l.signIns.get("g1")!.status, "denied");
   assert.deepEqual(l.withdrawn, ["t1"]);
   const a = world();
@@ -419,7 +420,7 @@ test("withdrawn by the agent via sign_in {site, cancel: true}: closes the card w
   // withdrawn while filling: in-flight fill does not overwrite withdrawn, and a new ask can start after
   const f = world();
   await f.signIns.ask("s1", { site: "github.com", reason: "看 PR" });
-  assert.equal(f.signIns.fill("pat@example.com", "ws", "g1", { username: "pat", password: "pw" }), null);
+  assert.equal(textOf(f.signIns.fillWhy("pat@example.com", "ws", "g1", { username: "pat", password: "pw" })), null);
   assert.match(await f.signIns.ask("s1", { site: "github.com", cancel: true }), /Withdrew sign-in/);
   await tick();
   assert.equal(f.signIns.get("g1")!.status, "withdrawn");
@@ -451,25 +452,25 @@ test("a password manager's login (fill-for): site stays bare host, exact origin 
   const rule: LoginRule = { uri: "https://github.com/login", match: 1 };
   const pat = { username: "pat", password: "pw" };
   // the card's own exact origin only (neither bare host nor sibling subdomain accepted)
-  assert.match(w.signIns.fill("pat@example.com", "ws", "g1", pat, { site: "github.com", rule })!, /for https:\/\/github\.com, not github\.com/);
-  assert.match(w.signIns.fill("pat@example.com", "ws", "g1", pat, { site: "https://gist.github.com", rule })!, /for https:\/\/github\.com, not https:\/\/gist\.github\.com/);
-  assert.match(w.signIns.fill("pat@example.com", "ws", "g1", { code: "123456" }, { site: "https://github.com", rule })!, /gives its password/);
+  assert.match(textOf(w.signIns.fillWhy("pat@example.com", "ws", "g1", pat, { site: "github.com", rule }))!, /for https:\/\/github\.com, not github\.com/);
+  assert.match(textOf(w.signIns.fillWhy("pat@example.com", "ws", "g1", pat, { site: "https://gist.github.com", rule }))!, /for https:\/\/github\.com, not https:\/\/gist\.github\.com/);
+  assert.match(textOf(w.signIns.fillWhy("pat@example.com", "ws", "g1", { code: "123456" }, { site: "https://github.com", rule }))!, /gives its password/);
   assert.equal(w.driven.length, 0);
   w.answers.push({ state: "code" });
-  assert.equal(w.signIns.fill("pat@example.com", "ws", "g1", pat, { site: "https://github.com", rule }), null);
+  assert.equal(textOf(w.signIns.fillWhy("pat@example.com", "ws", "g1", pat, { site: "https://github.com", rule })), null);
   await tick();
   assert.deepEqual(w.rules, [rule]);
   // a login of its own after it: refused; a code typed on the card goes on under the same rule
-  assert.match(w.signIns.fill("pat@example.com", "ws", "g1", { password: "other" })!, /only another such login/);
+  assert.match(textOf(w.signIns.fillWhy("pat@example.com", "ws", "g1", { password: "other" }))!, /only another such login/);
   w.answers.push({ state: "code" });
-  assert.equal(w.signIns.fill("pat@example.com", "ws", "g1", { code: "123456" }), null);
+  assert.equal(textOf(w.signIns.fillWhy("pat@example.com", "ws", "g1", { code: "123456" })), null);
   await tick();
   assert.deepEqual(w.rules, [rule, rule]);
   assert.deepEqual(w.driven[1], { values: { username: "pat", password: "pw", code: "123456" }, used: ["username", "password"] });
   // another login replaces the whole record: its values alone, nothing taken as typed, its rule
   const other: LoginRule = { uri: "github.com", match: 0 };
   w.answers.push({ state: "left" });
-  assert.equal(w.signIns.fill("pat@example.com", "ws", "g1", { password: "pw2" }, { site: "https://github.com", rule: other }), null);
+  assert.equal(textOf(w.signIns.fillWhy("pat@example.com", "ws", "g1", { password: "pw2" }, { site: "https://github.com", rule: other })), null);
   await tick();
   assert.deepEqual(w.driven[2], { values: { password: "pw2" }, used: [] });
   assert.deepEqual(w.rules[2], other);
@@ -478,8 +479,10 @@ test("a password manager's login (fill-for): site stays bare host, exact origin 
   const fv = world({ isFarview: true });
   await fv.signIns.ask("s1", { site: "github.com", reason: "看 PR" });
   assert.equal(fv.cards[0]?.card?.signin?.farview, true);
-  const why = fv.signIns.fill("pat@example.com", "ws", "g1", pat, { site: "https://github.com", rule });
+  const why = textOf(fv.signIns.fillWhy("pat@example.com", "ws", "g1", pat, { site: "https://github.com", rule }));
   assert.equal(why, FARVIEW_UNSUPPORTED);
+  // (its English kept as its words, its code beside them)
+  assert.deepEqual(fv.signIns.fillWhy("pat@example.com", "ws", "g1", pat, { site: "https://github.com", rule })?.code, { key: "station.refused.signin.farviewUnsupported" });
   assert.match(why!, /Chrome/);
   assert.match(why!, /screen/);
   assert.equal(fv.driven.length, 0);
@@ -493,7 +496,7 @@ test("a password manager's login (fill-for): site stays bare host, exact origin 
   assert.equal("host" in (ww.cards[0]?.card?.signin ?? {}), false);
   ww.answers.push({ state: "left" });
   const hostRule: LoginRule = { uri: "https://www.github.com:8443/login", match: 1 };
-  assert.equal(ww.signIns.fill("pat@example.com", "ws", "g1", pat, { site: "https://www.github.com:8443", rule: hostRule }), null);
+  assert.equal(textOf(ww.signIns.fillWhy("pat@example.com", "ws", "g1", pat, { site: "https://www.github.com:8443", rule: hostRule })), null);
   await tick();
   assert.deepEqual(ww.rules, [hostRule]);
 
@@ -503,7 +506,7 @@ test("a password manager's login (fill-for): site stays bare host, exact origin 
   await plain.signIns.ask("s1", { site: "github.com", reason: "看 PR" });
   assert.equal(plain.cards[0]?.card?.signin?.site, "github.com");
   assert.equal("origin" in (plain.cards[0]?.card?.signin ?? {}), false);
-  assert.match(plain.signIns.fill("pat@example.com", "ws", "g1", pat, { site: "http://github.com", rule: { uri: "http://github.com/login", match: 1 } })!, /no exact origin/);
+  assert.match(textOf(plain.signIns.fillWhy("pat@example.com", "ws", "g1", pat, { site: "http://github.com", rule: { uri: "http://github.com/login", match: 1 } }))!, /no exact origin/);
   const lo = world();
   lo.setTabs([{ id: "T1", url: "http://127.0.0.1:8080/login" }]);
   await lo.signIns.ask("s1", { site: "127.0.0.1", reason: "本地登录" });
@@ -515,10 +518,10 @@ test("a filled-by-login sign-in whose login was let go takes no code without it"
   const w = world();
   await w.signIns.ask("s1", { site: "github.com", reason: "看 PR" });
   w.answers.push({ state: "code" });
-  assert.equal(w.signIns.fill("pat@example.com", "ws", "g1", { password: "pw" }, { site: "https://github.com", rule: { uri: "github.com", match: 0 } }), null);
+  assert.equal(textOf(w.signIns.fillWhy("pat@example.com", "ws", "g1", { password: "pw" }, { site: "https://github.com", rule: { uri: "github.com", match: 0 } })), null);
   await tick();
   for (const f of w.timers.splice(0)) f();
-  assert.match(w.signIns.fill("pat@example.com", "ws", "g1", { code: "123456" })!, /no longer held/);
+  assert.equal(w.signIns.fillWhy("pat@example.com", "ws", "g1", { code: "123456" })?.code.key, "station.refused.signin.loginGone");
 });
 
 test("a login's rule decides the page under Base domain (0) and Host (1) only, with private suffixes and Bitwarden blacklist", () => {

@@ -174,7 +174,7 @@ export const MovesLive = Layer.effectDiscard(
       },
       here: () => key.id,
       rig: () => cloud.state?.rig !== undefined,
-      refusal: (ws, station, lang) => moves.refusal(ws, station, lang),
+      refusal: (ws, station, lang) => moves.refusalCode(ws, station, lang),
       chatOf: (k) => moves.handover.chatOf(k),
     }));
     // (whether the app offers moving here: the switch; GET /move answers either way)

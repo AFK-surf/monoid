@@ -9,6 +9,7 @@ import { Readable } from "node:stream";
 import WebSocket from "ws";
 import { type Lang, tr } from "../ops/i18n.ts";
 import { wall } from "../ops/fibers.ts";
+import { CodedRefusal, type NoticeCode, code, quote } from "../ops/notice-code.ts";
 
 /// The header a core names its person's language in.
 const LANG_HEADER = "stillfail-lang";
@@ -250,10 +251,10 @@ export class ServiceSocket {
 }
 
 /// Why a socket was not opened: the status to answer, and the words.
-export class SocketRefused extends Error {
+export class SocketRefused extends CodedRefusal {
   readonly status: number;
-  constructor(status: number, message: string) {
-    super(message);
+  constructor(status: number, message: NoticeCode, lang: Lang) {
+    super(message, { lang });
     this.status = status;
   }
 }
@@ -278,7 +279,7 @@ export function openSocket(headers: [string, string][], port: number, path: stri
         headers: passed, origin: `http://localhost:${port}`, perMessageDeflate: false, followRedirects: false,
       });
     } catch (error) {
-      reject(new SocketRefused(400, tr(lang, "station.preview.badAddress", { error: (error as Error).message })));
+      reject(new SocketRefused(400, code("station.preview.badAddress", { error: quote((error as Error).message) }), lang));
       return;
     }
     let settled = false;
@@ -291,13 +292,13 @@ export function openSocket(headers: [string, string][], port: number, path: stri
       ws.terminate();
       reject(refusal);
     };
-    const timer = wall.after(OPEN_WITHIN_MS, () => fail(new SocketRefused(502, tr(lang, "station.preview.noAnswer", { port }))));
+    const timer = wall.after(OPEN_WITHIN_MS, () => fail(new SocketRefused(502, code("station.preview.noAnswer", { port }), lang)));
     ws.on("unexpected-response", (_req, answer) => {
       const status = answer.statusCode ?? 502;
       answer.resume();
-      fail(new SocketRefused(status < 400 ? 502 : status, tr(lang, "station.preview.socketRefused", { port, status })));
+      fail(new SocketRefused(status < 400 ? 502 : status, code("station.preview.socketRefused", { port, status }), lang));
     });
-    ws.on("error", (error) => fail(new SocketRefused(502, tr(lang, "station.preview.noAnswerSaying", { port, error: error.message }))));
+    ws.on("error", (error) => fail(new SocketRefused(502, code("station.preview.noAnswerSaying", { port, error: quote(error.message) }), lang)));
     ws.on("open", () => {
       if (settled) return;
       settled = true;

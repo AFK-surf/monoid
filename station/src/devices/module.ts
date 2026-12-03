@@ -19,7 +19,7 @@ import {
   type AndroidTvProtocol,
 } from "../../../client/core-ts/src/rig-form.ts";
 import type { Route } from "../api/admin.ts";
-import { type Answer, type Request, error, json } from "../api/request.ts";
+import { type Answer, type Request, codedError, error, genericError, json, thrownAnswer } from "../api/request.ts";
 import { gate } from "../adb/door.ts";
 import { runnerId } from "../agents/process.ts";
 import { runnerOf } from "../agents/runner.ts";
@@ -30,6 +30,8 @@ import { managesStation } from "../mesh/credential.ts";
 import { DeviceRefused, nameOf } from "../mesh/peer-http.ts";
 import type { DeviceTarget } from "../mesh/peer-forward.ts";
 import { wall } from "../ops/fibers.ts";
+import type { Lang } from "../ops/i18n.ts";
+import { errorCodeOf, render } from "../ops/notice-code.ts";
 import { platform } from "../platform/index.ts";
 import { ControlPlane, type DeviceEntry, DeviceSources, Events, Key, MeshSide, Parts, Paths, Store } from "../services.ts";
 import { Agents } from "../sessions/agents.ts";
@@ -37,7 +39,7 @@ import type { Json } from "../store/store.ts";
 import { AirPlayCredentialStore } from "./airplay/credentials.ts";
 import { AirPlayPairingManager } from "./airplay/pairing.ts";
 import { AirPlayControlServer, sendAirPlayAction, sendAirPlayAudio } from "./airplay/server.ts";
-import { AirPlayError, type AirPlayAdapter } from "./airplay/types.ts";
+import { AirPlayError, type AirPlayAdapter, deviceErrorStatus } from "./airplay/types.ts";
 import { PyAtvAdapter } from "./airplay/worker.ts";
 import { LocalAndroidTvAdapter } from "./android-tv/adapter.ts";
 import {
@@ -54,7 +56,7 @@ import {
 import { AndroidTvError, type AndroidTvAdapter, type AndroidTvAdbMode } from "./android-tv/types.ts";
 import { reachDevice } from "./connect.ts";
 import { DeviceCredentialStore } from "./credentials.ts";
-import { DeviceRegistry, type Kept } from "./registry.ts";
+import { type DeviceFailure, DeviceRegistry, type Kept } from "./registry.ts";
 import { deviceTools, reachedAt } from "./tool.ts";
 import { starterOf } from "../sessions/starter.ts";
 
@@ -109,22 +111,22 @@ export function androidTvCapabilities(protocols?: readonly string[]): string[] {
   return [...caps];
 }
 
-function deviceErrorAnswer(err: unknown): Answer {
+function deviceErrorAnswer(err: unknown, lang: Lang): Answer {
   if (err instanceof AirPlayError || err instanceof AndroidTvError) {
-    const status =
-      err.code === "invalid_params" || err.code === "invalid_pin" || err.code === "invalid_pair_id" || err.code === "invalid_pair_token"
-        ? 422
-        : err.code === "adb_unauthorized" || err.code === "auth_failed"
-        ? 401
-        : err.code === "device_not_found"
-        ? 404
-        : err.code === "pyatv_missing" || err.code === "adb_missing"
-        ? 503
-        : 502;
-    return json(status, JSON.stringify({ error: err.message, code: err.code }));
+    const status = deviceErrorStatus(err.code);
+    const errorCode = errorCodeOf(err);
+    const words = err.coded && errorCode !== undefined ? render(errorCode, lang) : err.message;
+    return json(status, JSON.stringify({ error: words, code: err.code, ...(errorCode !== undefined ? { errorCode } : {}) }));
   }
-  return error(500, err instanceof Error ? err.message : String(err));
+  return thrownAnswer(err, 500);
 }
+
+/// The refusal of a viewer who is neither `d`'s owner nor a workspace owner or admin, or null.
+export const ownerOrManagersOnly = (lang: Lang, viewer: { sub: string; role: string }, d: { owner: string }): Answer | null =>
+  d.owner !== viewer.sub && !managesStation(viewer) ? codedError(lang, 403, "station.refused.device.ownerOrManagers") : null;
+
+/// A device add or re-pair's refusal as an answer: its code's words in the requester's language, or its cause beside its code.
+const failedAnswer = (lang: Lang, res: DeviceFailure): Answer => error(res.status, res.coded === true ? render(res.errorCode, lang) : res.message, res.errorCode);
 
 export const DevicesLive = Layer.effectDiscard(
   Effect.gen(function* () {
@@ -381,7 +383,7 @@ export const DevicesLive = Layer.effectDiscard(
           const b = body(r);
           const kind = typeof b.kind === "string" ? b.kind.trim() : "airplay";
           if (kind !== "airplay" && kind !== "android_tv") {
-            return error(422, "scan supports kind: airplay or android_tv");
+            return genericError(422, "scan supports kind: airplay or android_tv");
           }
           const timeoutMs = typeof b.timeoutMs === "number" ? b.timeoutMs : undefined;
           const host = typeof b.host === "string" && b.host.trim() !== "" ? b.host.trim() : undefined;
@@ -401,7 +403,7 @@ export const DevicesLive = Layer.effectDiscard(
               }));
               return answered({ candidates, env });
             } catch (err) {
-              return deviceErrorAnswer(err);
+              return deviceErrorAnswer(err, r.lang);
             }
           }
           const env = await adapter.envStatus();
@@ -418,19 +420,19 @@ export const DevicesLive = Layer.effectDiscard(
             }));
             return answered({ candidates, env });
           } catch (err) {
-            return deviceErrorAnswer(err);
+            return deviceErrorAnswer(err, r.lang);
           }
         },
       },
       {
         // Install pyatv into <data>/tools/airplay-venv on demand.
         method: "POST", pattern: /^\/devices\/airplay\/install$/,
-        handle: async () => {
+        handle: async (r) => {
           try {
             const res = await adapter.installEnv();
             return answered(res);
           } catch (err) {
-            return deviceErrorAnswer(err);
+            return deviceErrorAnswer(err, r.lang);
           }
         },
       },
@@ -466,10 +468,10 @@ export const DevicesLive = Layer.effectDiscard(
               });
               return answered(step);
             } catch (err) {
-              return deviceErrorAnswer(err);
+              return deviceErrorAnswer(err, r.lang);
             }
           }
-          if (kind !== "airplay") return error(422, "pair/start supports kind: airplay or android_tv");
+          if (kind !== "airplay") return genericError(422, "pair/start supports kind: airplay or android_tv");
           const protocols = Array.isArray(b.protocols)
             ? (b.protocols.filter((p: unknown): p is AirPlayProtocol => typeof p === "string" && AIRPLAY_PROTOCOLS.includes(p as AirPlayProtocol)))
             : [];
@@ -484,7 +486,7 @@ export const DevicesLive = Layer.effectDiscard(
             });
             return answered(step);
           } catch (err) {
-            return deviceErrorAnswer(err);
+            return deviceErrorAnswer(err, r.lang);
           }
         },
       },
@@ -510,7 +512,7 @@ export const DevicesLive = Layer.effectDiscard(
               : await pairing.finish(ws, pairId, { ...(pin !== undefined ? { pin } : {}), skip });
             return answered(step);
           } catch (err) {
-            return deviceErrorAnswer(err);
+            return deviceErrorAnswer(err, r.lang);
           }
         },
       },
@@ -543,7 +545,7 @@ export const DevicesLive = Layer.effectDiscard(
             body(r) as Record<string, unknown>,
             Math.floor(wall.now() / 1000),
           );
-          if (!res.ok) return error(res.status, res.message);
+          if (!res.ok) return failedAnswer(r.lang, res);
           tell(ws);
           return answered({ device: { ...res.device, station: self(), stationName: nameOf(cloud, self()) } });
         },
@@ -554,10 +556,9 @@ export const DevicesLive = Layer.effectDiscard(
         handle: async (r, [id]) => {
           const ws = r.viewer.workspace;
           const d = registry.get(ws, id!);
-          if (d === null) return error(404, "no such device on this station");
-          if (d.owner !== r.viewer.sub && !managesStation(r.viewer)) {
-            return error(403, "only the device's owner, or the workspace's owners and admins, can re-pair it");
-          }
+          if (d === null) return genericError(404, "no such device on this station");
+          const notYours = ownerOrManagersOnly(r.lang, r.viewer, d);
+          if (notYours !== null) return notYours;
           const b = body(r);
           const pairId = typeof b.pairId === "string" ? b.pairId.trim() : "";
           const res = await commitDeviceRebind(
@@ -568,7 +569,7 @@ export const DevicesLive = Layer.effectDiscard(
             id!,
             pairId,
           );
-          if (!res.ok) return error(res.status, res.message);
+          if (!res.ok) return failedAnswer(r.lang, res);
           tell(ws);
           return answered({ device: { ...res.device, station: self(), stationName: nameOf(cloud, self()) } });
         },
@@ -580,8 +581,9 @@ export const DevicesLive = Layer.effectDiscard(
         handle: async (r, [id]) => {
           const ws = r.viewer.workspace;
           const d = registry.get(ws, id!);
-          if (d === null) return error(404, "no such device on this station");
-          if (d.owner !== r.viewer.sub && !managesStation(r.viewer)) return error(403, "only the device's owner, or the workspace's owners and admins, take it off");
+          if (d === null) return genericError(404, "no such device on this station");
+          const notYours = ownerOrManagersOnly(r.lang, r.viewer, d);
+          if (notYours !== null) return notYours;
           registry.remove(ws, id!);
           await sharedCredentials.delete(ws, id!);
           forwards.closeDevice(null, id!, "the device was taken off its station");

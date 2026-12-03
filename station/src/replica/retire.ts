@@ -45,6 +45,7 @@ import { basename, dirname, join, resolve, sep } from "node:path";
 import type { Store } from "../store/store.ts";
 import { cloneFile } from "../ops/clone.ts";
 import { type Bytes, Refused, bytesOf, withBytes } from "../mesh/bus.ts";
+import { type NoticeCode, code, genericCode, relayedCode, render } from "../ops/notice-code.ts";
 import { stopBytes } from "../mesh/files.ts";
 import type { Fibers } from "../ops/fibers.ts";
 import { clonesAt } from "../ops/clone.ts";
@@ -56,7 +57,7 @@ import { keptDir } from "./copies.ts";
 import { sessionRoomDirOf } from "../sessions/internal.ts";
 import { BATCH, GEN, HASH, STATION, WORKSPACE } from "./format.ts";
 import { FolderPlace } from "./places.ts";
-import type { Ask } from "./peers.ts";
+import { type Ask, NOT_OF_WS } from "./peers.ts";
 import { type Outcome, moved, outcomeFile, readyFile, restoreDir } from "./restore.ts";
 import { mergeAgentHome } from "./agent-carry.ts";
 import { PACK_ENCODING, lackingIn, receiveFile, receivePack, sendGathered } from "./sending.ts";
@@ -100,6 +101,12 @@ export const ACCOUNTS_WAIT_MS = 2 * 60_000;
 export type Step = "sending" | "sent" | "quiet" | "handing" | "accounts" | "connects" | "done";
 /// Whether a step is one where the chats are stopped.
 const stopped = (step: Step) => step !== "sending" && step !== "sent";
+/// A refusal in the station's words, its code beside them (the route that answers it passes the code on).
+const said = (c: NoticeCode): Refused => new Refused(render(c), c);
+/// The other station's refusal passed on: its code within words naming that station (`relayedCode`), said here; one
+/// from before codes in `words` (its English as it came), the code the generic one of the 409 POST /retire answers it
+/// with.
+const relayed = (e: Refused, station: string, words: string): Refused => (e.code !== undefined ? said(relayedCode(station, e.code)) : new Refused(words, genericCode(409)));
 /// Who asked for a retirement with station_retire: a session, on this station or another of the workspace (told of
 /// its steps; after the chats moved, one of them that was here is on the station they went to).
 export type Driver = { station: string; session: string };
@@ -580,22 +587,18 @@ export class Retire {
   /// it waits at `sent` for a person to confirm the hand-over (one an agent asked for); `driver`: who is told of it.
   async retire(ws: string, to: string, by: string, opts: { wait?: boolean; driver?: Driver | null } = {}): Promise<void> {
     const here = this.#d.here();
-    if (!WORKSPACE.test(ws) || !STATION.test(to) || here === null) throw new Refused("not a station");
-    if (this.#state !== null) {
-      throw new Refused(this.#state.step === "done"
-        ? "this station was retired from a workspace already: its chats went to another station"
-        : `this station is being retired already, its chats going to ${this.#state.toName || "another station"}: cancel that first`);
-    }
-    if (to === here) throw new Refused("the chats go to another station");
+    if (!WORKSPACE.test(ws) || !STATION.test(to) || here === null) throw new Refused("not a station", genericCode(400));
+    if (this.#state !== null) throw said(code(this.#state.step === "done" ? "station.refused.retire.done" : "station.refused.retire.underway"));
+    if (to === here) throw said(code("station.refused.retire.sameStation"));
     const roster = this.#d.roster(ws) ?? [];
     const target = roster.find((s) => s.id === to);
-    if (target === undefined) throw new Refused("that station is not one of this workspace's");
+    if (target === undefined) throw said(code("station.refused.retire.notInWorkspace"));
     // (that station answers, and knows how: told before anything stops)
     await this.#d.ask(to, { method: "retire.begin", workspace: ws, origin: here, name: roster.find((s) => s.id === here)?.name ?? "" }).catch((e) => {
-      if (e instanceof Refused) throw new Refused(/no such retire request|unknown/.test(e.message) ? "that station is from before stations could be retired: update it first" : `that station refused it: ${e.message}`);
-      throw new Refused("that station is not reached now: try again once it is up");
+      if (e instanceof Refused) throw /no such retire request|unknown/.test(e.message) ? said(code("station.refused.retire.targetOld")) : relayed(e, target.name || to.slice(0, 12), `that station refused it: ${e.message}`);
+      throw said(code("station.refused.retire.targetAway"));
     });
-    if (this.#state !== null) throw new Refused("this station is being retired already");
+    if (this.#state !== null) throw said(code("station.refused.retire.underway"));
     // (a drop owed to it from a retirement called off before: this one begins anew there)
     this.#drops = this.#drops.filter((x) => !(x.to === to && x.workspace === ws));
     await writeJson(dropsFile(this.#d.data), this.#drops);
@@ -1053,9 +1056,9 @@ export class Retire {
     const s = this.#state;
     const here = this.#d.here();
     if (s === null || s.workspace !== ws || here === null) return;
-    const name = s.toName || "the other station";
-    const tookWords = `${name} took this station's chats already: it goes on moving its accounts and connects there, and is done then`;
-    if (s.step === "accounts" || s.step === "connects" || s.step === "done") throw new Refused(tookWords);
+    const name = s.toName || s.to.slice(0, 12);
+    const took = () => said(code("station.refused.retire.tookChats", { name }));
+    if (s.step === "accounts" || s.step === "connects" || s.step === "done") throw took();
     this.#stopping = true;
     this.#again?.();
     this.#again = null;
@@ -1069,7 +1072,7 @@ export class Retire {
     const now = s.step as Step;
     if (now === "accounts" || now === "connects" || now === "done") {
       this.#go();
-      throw new Refused(tookWords);
+      throw took();
     }
     let answer: Json;
     try {
@@ -1077,11 +1080,11 @@ export class Retire {
     } catch (e) {
       if (e instanceof Refused) {
         resume();
-        throw new Refused(/busy/.test(e.message) ? `${name} is putting the chats in just now: cancel again in a minute, or let it finish` : `${name} did not call it off: ${e.message}`);
+        throw /busy/.test(e.message) ? said(code("station.refused.retire.targetBusy", { name })) : relayed(e, name, `${name} did not call it off: ${e.message}`);
       }
       if (s.take !== null) {
         resume();
-        throw new Refused(`${name} is not reached, and may be taking the chats: they stay stopped here until it answers. Cancel again once it is up, or let the move finish`);
+        throw said(code("station.refused.retire.targetMayTake", { name }));
       }
       // (nothing there is put in before this station asks it to: called off here, that station told once it is up)
       this.#drops = [...this.#drops.filter((x) => !(x.to === s.to && x.workspace === ws)), { to: s.to, workspace: ws }];
@@ -1090,7 +1093,7 @@ export class Retire {
     }
     if (answer?.took === true) {
       await this.#took(s.to);
-      throw new Refused(tookWords);
+      throw took();
     }
     // (at `sent` the chats work already: a hand-over that failed put them back)
     if (stopped(s.step)) {
@@ -1143,7 +1146,7 @@ export class Retire {
   /// person asks it in the app (`handOver`: POST /retire/again); an agent's `again` never pauses the chats.
   async again(ws: string, opts: { handOver?: boolean } = { handOver: true }): Promise<void> {
     const s = this.#state;
-    if (s === null || s.workspace !== ws) throw new Refused("this station is not being retired from this workspace");
+    if (s === null || s.workspace !== ws) throw said(code("station.refused.retire.notUnderway"));
     if (s.step === "sent") {
       if (opts.handOver !== true) throw new Refused("it waits for the hand-over to be confirmed: station_retire hand_over posts the card an owner or admin confirms (it pauses the chats)");
       if (s.error === null) return;
@@ -1161,7 +1164,7 @@ export class Retire {
   /// and their copy goes. `by`: who confirmed it.
   async handOver(ws: string, by: string): Promise<void> {
     const s = this.#state;
-    if (s === null || s.workspace !== ws) throw new Refused("this station is not being retired from this workspace");
+    if (s === null || s.workspace !== ws) throw said(code("station.refused.retire.notUnderway"));
     if (s.step !== "sent") {
       throw new Refused(s.step === "sending" ? "the files are still being sent: you are told once they are all there" : `it is past that: ${s.step} (station_retire status)`);
     }
@@ -1267,7 +1270,7 @@ export class Retire {
       const ws = typeof request?.workspace === "string" ? request.workspace : "";
       const bytes = bytesOf(request);
       try {
-        if (!WORKSPACE.test(ws) || (workspace !== undefined && workspace !== ws) || !inWorkspace(peer, ws)) throw new Refused("not a station of this workspace");
+        if (!WORKSPACE.test(ws) || (workspace !== undefined && workspace !== ws) || !inWorkspace(peer, ws)) throw new Refused(NOT_OF_WS, code("station.move.why.notStationOfWs"));
         switch (request?.method) {
           case "retire.took":
             await this.#took(peer, request);
@@ -1280,13 +1283,13 @@ export class Retire {
             // session how it goes: nothing else is told this way)
             const session = typeof request.session === "string" ? request.session : "";
             const text = typeof request.text === "string" ? [...request.text].slice(0, 4000).join("") : "";
-            if (session === "" || text === "") throw new Refused("session and text are needed");
-            if (!this.#d.copies.formerly().includes(peer) && this.#d.drives?.(peer, session) !== true) throw new Refused("no session here asked for that station's retirement");
-            if (this.#d.tell === undefined) throw new Refused("nobody to tell here");
+            if (session === "" || text === "") throw new Refused("session and text are needed", genericCode(400));
+            if (!this.#d.copies.formerly().includes(peer) && this.#d.drives?.(peer, session) !== true) throw new Refused("no session here asked for that station's retirement", genericCode(404));
+            if (this.#d.tell === undefined) throw new Refused("nobody to tell here", genericCode(404));
             try {
               this.#d.tell(session, text);
             } catch (e) {
-              throw new Refused((e as Error).message);
+              throw new Refused((e as Error).message, genericCode(409));
             }
             return { ok: true };
           }
@@ -1299,7 +1302,7 @@ export class Retire {
           }
         }
         // (what a station sends and asks is of its own chats: it retires itself alone)
-        if (request?.origin !== peer) throw new Refused("a station's own chats only");
+        if (request?.origin !== peer) throw new Refused("a station's own chats only", genericCode(403));
         switch (request?.method) {
           case "retire.begin":
             return { ...(await this.#begin(peer, ws, request)), ...(await this.#roomHere()) };
@@ -1307,17 +1310,17 @@ export class Retire {
             return await this.#roomHere();
           case "retire.lacking": {
             const hashes = Array.isArray(request.hashes) ? request.hashes : [];
-            if (hashes.length > this.#lackMost || !hashes.every((h: unknown) => typeof h === "string" && HASH.test(h))) throw new Refused(`at most ${this.#lackMost} files' hashes`);
+            if (hashes.length > this.#lackMost || !hashes.every((h: unknown) => typeof h === "string" && HASH.test(h))) throw new Refused(`at most ${this.#lackMost} files' hashes`, genericCode(400));
             const t = this.#taking.get(peer);
-            if (t === undefined || t.workspace !== ws) throw new Refused("not begun: retire.begin first");
+            if (t === undefined || t.workspace !== ws) throw new Refused("not begun: retire.begin first", genericCode(409));
             return { lacking: await lackingIn(join(this.#carried.dir(ws, peer), "files"), hashes), pack: PACK_ENCODING };
           }
           case "retire.put": {
             if (request.pack === PACK_ENCODING) {
               const named = request.name === undefined ? undefined : String(request.name);
-              if (bytes === null || (named !== undefined && !HASH.test(named))) throw new Refused("not a pack");
+              if (bytes === null || (named !== undefined && !HASH.test(named))) throw new Refused("not a pack", genericCode(400));
               const t = this.#taking.get(peer);
-              if (t === undefined || t.workspace !== ws) throw new Refused("not begun: retire.begin first");
+              if (t === undefined || t.workspace !== ws) throw new Refused("not begun: retire.begin first", genericCode(409));
               await receivePack(join(this.#carried.dir(ws, peer), "files"), bytes as Bytes, {
                 strict: request.strict !== false, ...(named !== undefined ? { name: named } : {}),
                 ...(typeof request.count === "number" ? { count: request.count } : {}),
@@ -1325,9 +1328,9 @@ export class Retire {
               return { ok: true };
             }
             const name = String(request.name ?? "");
-            if (bytes === null || !HASH.test(name)) throw new Refused("not a file's hash");
+            if (bytes === null || !HASH.test(name)) throw new Refused("not a file's hash", genericCode(400));
             const t = this.#taking.get(peer);
-            if (t === undefined || t.workspace !== ws) throw new Refused("not begun: retire.begin first");
+            if (t === undefined || t.workspace !== ws) throw new Refused("not begun: retire.begin first", genericCode(409));
             await this.#receive(ws, peer, name, bytes as Bytes);
             return { ok: true };
           }
@@ -1338,7 +1341,7 @@ export class Retire {
           case "retire.drop":
             return request.keep === true ? await this.#keep(peer, ws) : await this.#drop(peer, ws);
         }
-        throw new Refused("no such retire request");
+        throw new Refused("no such retire request", genericCode(501));
       } finally {
         if (bytes !== null) await stopBytes(bytes).catch(() => {});
       }
@@ -1360,7 +1363,7 @@ export class Retire {
   async #begin(origin: string, ws: string, request: Json): Promise<Json> {
     if (this.#d.copies.formerly().includes(origin)) return { ok: true, took: true };
     const was = this.#taking.get(origin);
-    if (this.#takingRuns.has(origin) || was?.step === "restart" || was?.step === "took") throw new Refused("busy: this station is putting in what that station sent before");
+    if (this.#takingRuns.has(origin) || was?.step === "restart" || was?.step === "took") throw new Refused("busy: this station is putting in what that station sent before", genericCode(503));
     // (what was sent before stays: only what it lacks is sent again; the rooms an earlier placing made are still to go
     // where it is called off)
     const t: Taking = {
@@ -1382,10 +1385,10 @@ export class Retire {
   async #takeAsked(origin: string, ws: string, request: Json): Promise<Json> {
     const gen = String(request.gen ?? "");
     const carry = String(request.carry ?? "");
-    if (!GEN.test(gen) || !HASH.test(carry)) throw new Refused("not a copy's name");
+    if (!GEN.test(gen) || !HASH.test(carry)) throw new Refused("not a copy's name", genericCode(400));
     if (this.#d.copies.formerly().includes(origin)) return { ok: true, took: true };
     const was = this.#taking.get(origin);
-    if (was === undefined || was.workspace !== ws) throw new Refused("not begun: retire.begin first");
+    if (was === undefined || was.workspace !== ws) throw new Refused("not begun: retire.begin first", genericCode(409));
     if (was.step === "took") return { ok: true, took: true };
     const same = was.gen === gen && was.carry === carry;
     // (not begun where this station's disk is about full, as the station retired is told at once: its chats go back to
@@ -1400,7 +1403,7 @@ export class Retire {
     }
     if (this.#takingRuns.has(origin)) {
       if (same) return { ok: true };
-      throw new Refused("busy: this station is putting in another copy of that station's chats");
+      throw new Refused("busy: this station is putting in another copy of that station's chats", genericCode(503));
     }
     // (it is about to start again to put it in: nothing more to do)
     if (same && was.step === "restart") return { ok: true };
@@ -1442,7 +1445,7 @@ export class Retire {
     // (the copy is about to go in as this station starts again)
     const ready = await readFile(readyFile(this.#d.data), "utf8").then((x) => JSON.parse(x)?.origin === origin, () => false);
     if (ready) return { took: true };
-    if (this.#takingRuns.has(origin)) throw new Refused("busy: this station is putting them in place just now");
+    if (this.#takingRuns.has(origin)) throw new Refused("busy: this station is putting them in place just now", genericCode(503));
     this.#takeAgain.get(origin)?.();
     this.#takeAgain.delete(origin);
     this.#taking.delete(origin);
@@ -1467,8 +1470,8 @@ export class Retire {
     const t = this.#taking.get(origin);
     if (t === undefined || t.workspace !== ws) return { kept: true };
     if (t.step === "took") return { took: true };
-    if (this.#takingRuns.has(origin)) throw new Refused("busy: this station is putting them in place just now");
-    if (t.step !== "coming" && t.step !== "failed") throw new Refused("busy: this station is about to put them in");
+    if (this.#takingRuns.has(origin)) throw new Refused("busy: this station is putting them in place just now", genericCode(503));
+    if (t.step !== "coming" && t.step !== "failed") throw new Refused("busy: this station is about to put them in", genericCode(503));
     const ready = await readFile(readyFile(this.#d.data), "utf8").then((x) => JSON.parse(x)?.origin === origin, () => false);
     if (ready) await rm(restoreDir(this.#d.data), { recursive: true, force: true });
     log.info("retire", "a retired station's chats work there again: what it sent is kept, nothing put in", { origin, workspace: ws });
@@ -1687,7 +1690,7 @@ export class Retire {
   /// The station retired says what became of its accounts (`retire.accounts`): its chats taken here that ran on one
   /// moved go on on the id it has here; what waited for them told.
   async #accountsCame(origin: string, ws: string, request: Json): Promise<Json> {
-    if (!this.#d.copies.formerly().includes(origin)) throw new Refused("this station has not taken that station's chats");
+    if (!this.#d.copies.formerly().includes(origin)) throw new Refused("this station has not taken that station's chats", genericCode(409));
     const map = new Map<string, string>();
     for (const m of Array.isArray(request.moved) ? request.moved : []) {
       if (typeof m?.was === "string" && typeof m?.id === "string" && m.was !== "" && m.id !== "" && m.was !== m.id) map.set(m.was, m.id);

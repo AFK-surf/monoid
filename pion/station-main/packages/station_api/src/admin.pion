@@ -202,7 +202,7 @@ pub fn AdminApi::claim_async_idempotency(
     None => ()
   }
   if self.in_flight_slots.get(slot_key).is_some() {
-    return AsyncIdemClaim::Conflict(json_error(409, "request with this idempotency key is already in progress"))
+    return AsyncIdemClaim::Conflict(json_generic(409, "request with this idempotency key is already in progress"))
   }
   self.in_flight_slots.set(slot_key, true)
   AsyncIdemClaim::Claimed(slot_key, idem_key)
@@ -300,7 +300,7 @@ pub fn AdminApi::handle_http(
 
   // 2. Read-only member gate (checked BEFORE idempotency replay).
   if r.viewer.is_read_only() && !read_only_may(r.method, r.path) {
-    let denied = json_error(403, "read-only members cannot change this station")
+    let denied = json_refused(403, r.lang, "station.refused.readOnly")
     return station_http::HandlerAction::Respond(self.stamp_response(r, denied))
   }
 
@@ -340,7 +340,7 @@ pub fn AdminApi::handle_http(
           None => ()
         }
       }
-      return station_http::HandlerAction::Respond(self.stamp_response(r, json_error(404, hidden_msg)))
+      return station_http::HandlerAction::Respond(self.stamp_response(r, not_here(r.lang, hidden_msg)))
     }
     None => ()
   }
@@ -411,7 +411,7 @@ pub fn AdminApi::handle_http(
         match (body_hash, slot.body_hash) {
           (Some(cur_h), Some(prev_h)) => {
             if cur_h != prev_h {
-              let conflict = json_error(409, "idempotency key already used with different request body")
+              let conflict = json_generic(409, "idempotency key already used with different request body")
               return station_http::HandlerAction::Respond(self.stamp_response(r, conflict))
             }
           }
@@ -474,31 +474,31 @@ fn AdminApi::dispatch(self : AdminApi, r : ApiRequest, segs : Array[String]) -> 
     Some(res) => return res
     None => ()
   }
-  RouteResult::err(ApiError::new(404, "no route " + r.method + " " + r.path))
+  RouteResult::err(ApiError::new(404, "no route " + r.method + " " + r.path).with_code(no_route_code(r.method, r.path)))
 }
 
 /// Handle `POST /batch` (`{ gets: [...] }`, max 64 paths, only `BATCHED` read paths).
 fn AdminApi::handle_batch(self : AdminApi, r : ApiRequest) -> station_http::HttpResponse {
   if r.body.length() > MAX_JSON_BODY_BYTES {
-    return json_error(413, "request too large")
+    return json_generic(413, "request too large")
   }
   let parsed = match base_codec::json_parse(r.body.to_string()) {
     base_codec::JsonParseResult::Ok(v) => v
-    base_codec::JsonParseResult::Err(_) => return json_error(400, "gets: at most 64 paths to read")
+    base_codec::JsonParseResult::Err(_) => return json_generic(400, "gets: at most 64 paths to read")
   }
   let gets = match base_codec::json_get(parsed, "gets") {
     Some(base_codec::Json::Arr(items)) => items
-    _ => return json_error(400, "gets: at most 64 paths to read")
+    _ => return json_generic(400, "gets: at most 64 paths to read")
   }
   if gets.length() > BATCH_MOST {
-    return json_error(400, "gets: at most 64 paths to read")
+    return json_generic(400, "gets: at most 64 paths to read")
   }
   let paths : Array[String] = []
   let mut i = 0
   while i < gets.length() {
     match gets[i] {
       base_codec::Json::Str(p) => paths.push(p)
-      _ => return json_error(400, "gets: at most 64 paths to read")
+      _ => return json_generic(400, "gets: at most 64 paths to read")
     }
     i = i + 1
   }
@@ -510,10 +510,10 @@ fn AdminApi::handle_batch(self : AdminApi, r : ApiRequest) -> station_http::Http
     let sub_path = if q_idx < 0 { raw_p } else { raw_p.slice(0, q_idx) }
     let sub_q = if q_idx < 0 { "" } else { raw_p.slice(q_idx + 1, raw_p.length()) }
     let sub_resp = if !is_batched_read_path(sub_path) {
-      json_error(400, "not read in a batch: " + sub_path)
+      json_generic(400, "not read in a batch: " + sub_path)
     } else {
       match elsewhere(self.seen_store, sub_path, r.viewer) {
-        Some(hidden) => json_error(404, hidden)
+        Some(hidden) => not_here(r.lang, hidden)
         None => {
           let sub_req = ApiRequest::{
             http: r.http,
@@ -626,5 +626,15 @@ pub fn AdminApi::keep_sends(self : AdminApi, sends : Array[KeptSend], ws_overrid
       }
     }
     i = i + 1
+  }
+}
+
+/// The 404 `elsewhere`'s message is answered with (Node `api/seen.ts` `notHere`): the chat's gone key's words in `lang`,
+/// a job's the generic code beside its English.
+fn not_here(lang : Lang, message : String) -> station_http::HttpResponse {
+  if message.starts_with("no job ") {
+    json_generic(404, message)
+  } else {
+    json_refused(404, lang, "station.refused.chat.gone")
   }
 }

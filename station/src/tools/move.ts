@@ -10,6 +10,7 @@ import { dirname, join } from "node:path";
 import { Refused } from "../mesh/bus.ts";
 import { managesStation } from "../mesh/credential.ts";
 import { stationLang, tr } from "../ops/i18n.ts";
+import { code } from "../ops/notice-code.ts";
 import type { CardAt } from "../parts.ts";
 import type { Need } from "../move/module.ts";
 import type { Outcome, Plan, Scheduler, Selection } from "../move/scheduler.ts";
@@ -203,7 +204,7 @@ export class MoveAsks {
         });
       }
       case "stop": {
-        if (!this.#d.scheduler.stopTurn(session)) throw new Refused(tr(stationLang(), "station.move.notRunning"));
+        if (!this.#d.scheduler.stopTurn(session)) throw new Refused(tr(stationLang(), "station.move.notRunning"), code("station.move.notRunning"));
         return { stopping: true, say: "The move under way stops: nothing further of it starts; a chat not yet gone goes on here, one already gone completes there. Its outcome is told as it ends." };
       }
     }

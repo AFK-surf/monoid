@@ -1029,7 +1029,7 @@ pub fn run_rig_daemon(argv : Array[String], world : World) -> Int {
           }
           if is_sync_put {
             if st.remote_disk_gate.is_paused() {
-              return StreamStartAction::Reject(station_jobs::REMOTE_DISK_LOW_REFUSAL)
+              return StreamStartAction::Reject(station_jobs::REMOTE_DISK_LOW_REFUSAL, None)
             }
             return StreamStartAction::BufferBinary(station_jobs::DIRSYNC_PACKED_MAX + 65536)
           }
@@ -1044,7 +1044,7 @@ pub fn run_rig_daemon(argv : Array[String], world : World) -> Int {
             return StreamStartAction::BufferBinary(station_jobs::REMOTE_CHUNK + 65536)
           }
           if st.remote_disk_gate.is_paused() {
-            return StreamStartAction::Reject(station_jobs::REMOTE_DISK_LOW_REFUSAL)
+            return StreamStartAction::Reject(station_jobs::REMOTE_DISK_LOW_REFUSAL, None)
           }
           let now_ms = host_shim::wall_ms()
           let roster = build_cloud_roster(ctx.cloud, (now_ms / 1000L).to_double(), ctx.cloud.peers_current, rig_adds=Some(ctx.rig_adds))
@@ -1053,7 +1053,7 @@ pub fn run_rig_daemon(argv : Array[String], world : World) -> Int {
               st.active_put_streams.set(sid, put_ctx)
               StreamStartAction::Streaming
             }
-            Err(e) => StreamStartAction::Reject(e)
+            Err(e) => StreamStartAction::Reject(e, None)
           }
         }
         None => StreamStartAction::BufferBinary(station_jobs::REMOTE_CHUNK + 65536)

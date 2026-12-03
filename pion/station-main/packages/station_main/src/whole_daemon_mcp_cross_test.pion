@@ -237,7 +237,7 @@ test "b2a_daemon: search fan-out cooldown follows the dispatcher's clock through
   b2ad_assert(!tbl.is_search_unreachable("peer-a", t0 + 5000L), "connection ended cooldown")
   // A failure while connected starts none; a refusal in fan-out starts none.
   let _ = cross_search_fanout_section(tbl, "peer-a", "cedar", PeerAskOutcome::Transport("reset"), true, t0, "6")
-  let _ = cross_search_fanout_section(tbl, "peer-a", "cedar", PeerAskOutcome::Refused("locked"), false, t0, "6")
+  let _ = cross_search_fanout_section(tbl, "peer-a", "cedar", PeerAskOutcome::Refused("locked", None), false, t0, "6")
   b2ad_assert(!tbl.is_search_unreachable("peer-a", t0), "no cooldown when connected or refused")
   // Expiry: back in cooldown, still skipped just before the end, asked at it.
   let _ = cross_search_fanout_section(tbl, "peer-a", "cedar", PeerAskOutcome::Transport("unreachable"), false, t0, "6")
@@ -249,7 +249,7 @@ test "b2a_daemon: search fan-out cooldown follows the dispatcher's clock through
   // A single-station retry that is refused proves the peer reachable: cooldown ends.
   let _ = cross_search_fanout_section(tbl, "peer-a", "cedar", PeerAskOutcome::Transport("unreachable"), false, end, "6")
   b2ad_assert(tbl.is_search_unreachable("peer-a", end + 1L), "in cooldown again")
-  let one = cross_search_one_section(tbl, "peer-a", "cedar", PeerAskOutcome::Refused("workspace locked"))
+  let one = cross_search_one_section(tbl, "peer-a", "cedar", PeerAskOutcome::Refused("workspace locked", None))
   b2ad_assert(one.contains("Not searched: workspace locked"), "refusal said")
   b2ad_assert(!tbl.is_search_unreachable("peer-a", end + 1L), "refusal ended cooldown")
   // A single-station transport failure leaves the cooldown as it is; an answer ends it.

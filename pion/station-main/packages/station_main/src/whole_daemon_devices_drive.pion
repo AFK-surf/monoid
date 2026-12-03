@@ -422,37 +422,6 @@ fn drive_entry_json_local(e : station_screens::DriveEntry) -> base_codec::Json {
   ])
 }
 
-fn drive_code_name_local(c : station_screens::DriveCode) -> String {
-  match c {
-    station_screens::DriveCode::InvalidRequest => "invalid_request"
-    station_screens::DriveCode::NotARoot => "not_a_root"
-    station_screens::DriveCode::NotFound => "not_found"
-    station_screens::DriveCode::PathEscape => "path_escape"
-    station_screens::DriveCode::Protected => "protected"
-    station_screens::DriveCode::Permission => "permission"
-    station_screens::DriveCode::IsADirectory => "is_a_directory"
-    station_screens::DriveCode::NotADirectory => "not_a_directory"
-    station_screens::DriveCode::Exists => "exists"
-    station_screens::DriveCode::UploadLost => "upload_lost"
-    station_screens::DriveCode::NoTrash => "no_trash"
-    station_screens::DriveCode::TooLarge => "too_large"
-    station_screens::DriveCode::Io => "io"
-  }
-}
-
-fn drive_err_http_resp(e : station_screens::DriveError) -> station_http::HttpResponse {
-  let status = station_screens::drive_code_status(e.code)
-  let fields : Array[(String, base_codec::Json)] = [
-    ("error", base_codec::json_str(e.message)),
-    ("code", base_codec::json_str(drive_code_name_local(e.code))),
-  ]
-  match e.have {
-    Some(h) => fields.push(("have", base_codec::json_int64(h)))
-    None => ()
-  }
-  station_api::json_status(status, base_codec::json_obj(fields))
-}
-
 fn resolve_drive_root_for_ws(
   core : station_whole::WholeCore,
   ws : String,

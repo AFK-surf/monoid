@@ -49,7 +49,9 @@ import { dirname, join, parse } from "node:path";
 import { type Clock, Effect, Fiber, Schedule } from "effect";
 import { Fibers } from "../ops/fibers.ts";
 import type { ConfigFile } from "../ops/config.ts";
-import { type Lang, stationLang, tr } from "../ops/i18n.ts";
+import { type Lang, Said, stationLang, tr } from "../ops/i18n.ts";
+import { CodedRefusal, type NoticeArg, type NoticeCode, code, quote } from "../ops/notice-code.ts";
+import { genericRefusal, refuse } from "../api/request.ts";
 import { log } from "../ops/log.ts";
 import { forgetShellPaths, withShellCommand } from "../ops/shell-path.ts";
 import type { RuntimeKind } from "../agents/runtime.ts";
@@ -71,7 +73,7 @@ import {
   removeOwnNodeLinks, run, runLines,
 } from "./runtimes.ts";
 import {
-  type Channel, type Words, INSTALLING, channelFrom, downloading, newer, offer, platform, releaseChannel, sameWords, say, stationDownloadPercent,
+  type Channel, type Words, INSTALLING, channelFrom, downloading, newer, offer, platform, releaseChannel, sameWords, say, sayCode, stationDownloadPercent,
   stationVersion, stationVersionSoon, stepOf, tail, versionIn,
 } from "./versions.ts";
 
@@ -107,6 +109,8 @@ export type SoftwareVersion = {
   percent?: number;
   done?: string;
   message?: string;
+  /// `message` as a code, said in the reader's language (none: its words are a command's own).
+  messageCode?: NoticeCode;
   checkedAt?: number;
 };
 
@@ -263,8 +267,11 @@ class Failed extends Error {
   }
 }
 
-/// An error whose words are said in the asker's language.
-const refused = (lang: Lang, key: string, args?: Record<string, unknown>) => new Error(tr(lang, key, args));
+/// A refusal whose words are said in the asker's language (routes/updates.ts answers it with its code).
+const refused = (lang: Lang, key: string, args?: Record<string, unknown>) => refuse(lang, 400, key, args as Record<string, NoticeArg | undefined>);
+
+/// `refused` of what an item's note says: a catalog key and its args, or text as it is.
+const refusedWords = (lang: Lang, w: Words) => ("text" in w ? genericRefusal(400, w.text) : refused(lang, w.key, w.args));
 
 const canonical = (p: string): Promise<string | null> => realpath(p).catch(() => null);
 
@@ -654,6 +661,7 @@ export class Updates {
         percent: item.updating !== null && item.percent !== null ? item.percent : undefined,
         done: item.done ? say(item.done, lang) : undefined,
         message: item.failed ? say(item.failed, lang) : undefined,
+        messageCode: item.failed ? sayCode(item.failed) : undefined,
         checkedAt: this.checkedAt ?? undefined,
       };
       if (line.earlier?.length === 0) delete line.earlier;
@@ -1102,7 +1110,7 @@ export class Updates {
   /// Updates one (`station`, `claude`, `codex`, `dsh`), or installs a runtime the machine has not: answers once it has
   /// started; how it goes shows in `get`. Refusals are said in `lang`.
   async update(id: string, lang: Lang = stationLang(), to?: string): Promise<void> {
-    if (this.closed) throw new Error("updates are closed");
+    if (this.closed) throw refused(lang, "station.refused.station.stopping");
     const kind = KINDS.find((k) => k === id);
     if (kind === undefined) throw refused(lang, "station.updates.noSuchItem", { id });
     if (to !== undefined && kind !== "station") throw refused(lang, "station.updates.backStationOnly");
@@ -1134,7 +1142,7 @@ export class Updates {
   /// chats are left, so it can be installed again. Refused while it or the station updates, where it cannot be removed
   /// from here (saying how to remove it on the machine), and while a turn runs on it. Refusals are said in `lang`.
   async uninstall(id: string, lang: Lang = stationLang()): Promise<void> {
-    if (this.closed) throw new Error("updates are closed");
+    if (this.closed) throw refused(lang, "station.refused.station.stopping");
     const kind = this.kinds.find((k) => k === id);
     if (kind === undefined) throw refused(lang, "station.updates.noSuchItem", { id });
     const item = this.items[kind];
@@ -1143,9 +1151,9 @@ export class Updates {
     if (this.items.station.updating !== null) throw refused(lang, "station.updates.stationBusyUninstall", { name });
     if (!item.installed) throw refused(lang, "station.updates.uninstallNotInstalled", { name });
     const how = item.uninstall;
-    if (how === null) throw new Error(item.unremovable ? say(item.unremovable, lang) : tr(lang, "station.updates.uninstallElsewhere", { name, path: item.at ?? "" }));
+    if (how === null) throw item.unremovable ? refusedWords(lang, item.unremovable) : refused(lang, "station.updates.uninstallElsewhere", { name, path: item.at ?? "" });
     const turns = this.runningOn(kind);
-    if (turns > 0) throw refused(lang, "station.updates.uninstallTurns", { name, count: turns });
+    if (turns > 0) throw refused(lang, "station.updates.uninstallTurns", { name });
     this.set(kind, (i) => {
       i.updating = this.fibers.now();
       i.progress = { key: "station.updates.uninstalling" };
@@ -1196,8 +1204,8 @@ export class Updates {
     }
     await this.codexRecovery;
     const actual = this.items.codex.version;
-    if (actual === null) throw refused(lang, "station.notice.codexVersionUnknown");
-    if (runningVersion !== null && !newer(runningVersion, actual)) throw refused(lang, "station.notice.codexNoNewVersion");
+    if (actual === null) throw new Said(code("station.notice.codexVersionUnknown"), lang);
+    if (runningVersion !== null && !newer(runningVersion, actual)) throw new Said(code("station.notice.codexNoNewVersion"), lang);
   }
 
   private async updateOldCodexOnce(runningVersion: string | null, lang: Lang) {
@@ -1209,14 +1217,14 @@ export class Updates {
     if (serial === this.codexUpdateSerial) this.set("codex", (item) => Object.assign(item, read));
     const item = this.items.codex;
     if (!item.installed) throw refused(lang, "station.updates.notHere", { name: "Codex" });
-    if (item.note) throw new Error(say(item.note, lang));
+    if (item.note) throw refusedWords(lang, item.note);
     if (runningVersion !== null && item.version !== null && newer(runningVersion, item.version)) return;
     const before = item.version;
     await this.update("codex", lang);
     await this.waitForCodexUpdate(lang);
     const after = this.items.codex.version;
-    if (after === null) throw refused(lang, "station.notice.codexVersionUnknown");
-    if (before !== null && !newer(before, after)) throw refused(lang, "station.notice.codexNoNewVersion");
+    if (after === null) throw new Said(code("station.notice.codexVersionUnknown"), lang);
+    if (before !== null && !newer(before, after)) throw new Said(code("station.notice.codexNoNewVersion"), lang);
   }
 
   private waitForCodexUpdate(lang: Lang): Promise<void> {
@@ -1225,8 +1233,10 @@ export class Updates {
         const item = this.items.codex;
         if (item.updating !== null) return;
         unlisten();
-        if (item.failed) reject(new Error(say(item.failed, lang)));
-        else resolve();
+        if (item.failed) {
+          const c = sayCode(item.failed);
+          reject(c !== undefined ? new CodedRefusal(c, { lang }) : new Error(say(item.failed, lang)));
+        } else resolve();
       };
       const unlisten = this.changes(inspect);
       inspect();
@@ -1660,7 +1670,7 @@ export class Updates {
         handed = await this.archiveFor(plan);
       } catch (e) {
         log.warn("updates", "the release to go back to not downloaded", { to: plan.release.version, error: (e as Error).message });
-        this.set("station", (i) => Object.assign(i, { updating: null, step: null, percent: null, done: null, failed: { key: "station.updates.backNotDownloaded", args: { version: plan.release.version, why: (e as Error).message } } }));
+        this.set("station", (i) => Object.assign(i, { updating: null, step: null, percent: null, done: null, failed: { key: "station.updates.backNotDownloaded", args: { version: plan.release.version, why: quote((e as Error).message) } } }));
         return;
       }
       const left = this.items.station.version;

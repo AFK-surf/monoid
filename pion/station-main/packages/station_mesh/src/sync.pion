@@ -844,9 +844,9 @@ pub fn StationMarksStore::change(
   was_emoji : String,
   was_icon : String,
   now_ms : Int64,
-) -> Result[MarkRecord, String] {
+) -> Result[MarkRecord, MeshRefusal] {
   if self.station_id.length() == 0 {
-    return Err("this station is not enrolled")
+    return Err(mesh_refusal(400, "station.refused.station.noWorkspace"))
   }
   let (base_name, base_emoji, base_icon, base_at) = match self.kept.get(self.station_id) {
     Some(r) => (r.name, r.emoji, r.icon, r.at)
@@ -855,24 +855,24 @@ pub fn StationMarksStore::change(
   let name = match name_opt {
     Some(raw) => match mark_name(raw) {
       Some(n) => n
-      None => return Err("name: 1 to 80 characters")
+      None => return Err(mesh_refusal(400, "station.refused.mark.badName"))
     }
     None => match mark_name(base_name) {
       Some(n) => n
-      None => return Err("name: 1 to 80 characters")
+      None => return Err(mesh_refusal(400, "station.refused.mark.badName"))
     }
   }
   let emoji = match emoji_opt {
     Some(raw) => match mark_emoji(raw) {
       Some(e) => e
-      None => return Err("emoji: one emoji, or empty for none")
+      None => return Err(mesh_refusal(400, "station.refused.mark.badEmoji"))
     }
     None => base_emoji
   }
   let icon = match icon_opt {
     Some(raw) => match mark_icon(raw) {
       Some(ic) => ic
-      None => return Err("icon: glyph:<name>[:<colour>], a picture's address in still.fail cloud (/v1/icons/…), or empty for none")
+      None => return Err(mesh_refusal(400, "station.refused.mark.badIcon"))
     }
     None => base_icon
   }

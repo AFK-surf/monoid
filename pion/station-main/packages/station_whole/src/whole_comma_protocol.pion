@@ -22,6 +22,7 @@ import "station_common"
 fn wc_read_err(e : readops_core::ReadError) -> String {
   match e {
     readops_core::ReadError::Refused(_, m) => m
+    readops_core::ReadError::RefusedCoded(_, m, _) => m
     readops_core::ReadError::Sql(se) => se.message
     readops_core::ReadError::App(m) => m
   }

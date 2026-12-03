@@ -13,6 +13,7 @@ import { Effect, Exit, Scope, type Clock } from "effect";
 import { TestClock } from "effect/testing";
 import { PeerBus, bytesOf, withBytes } from "../src/mesh/bus.ts";
 import { Fibers } from "../src/ops/fibers.ts";
+import { type NoticeCode, errorCodeOf } from "../src/ops/notice-code.ts";
 import { pionBinary } from "../src/read/mb-reader.ts";
 import { newestWhole } from "../src/replica/chat.ts";
 import { Copies } from "../src/replica/copies.ts";
@@ -137,12 +138,15 @@ async function workspace(bKeeps: boolean) {
 }
 
 /// What a refusal said, and its status.
-async function refused(p: Promise<HandedOff>): Promise<{ status: number; message: string }> {
+/// Every one carries a code a client takes (`errorCode`), its words the code's.
+async function refused(p: Promise<HandedOff>): Promise<{ status: number; message: string; code: NoticeCode }> {
   try {
     await p;
   } catch (e) {
     assert.ok(e instanceof HandoffRefused, `a refusal, not ${(e as Error).message}`);
-    return { status: e.status, message: e.message };
+    const code = errorCodeOf(e);
+    assert.ok(code !== undefined, `a refusal with a code: ${e.message}`);
+    return { status: e.status, message: e.message, code };
   }
   assert.fail("it was not refused");
 }
@@ -165,6 +169,7 @@ test("an away station's chat goes on on another station from the copy a keeper h
   // (A answers: the chat goes on there, nothing read of its copy)
   const up = await refused(w.ask(w.A, w.thread));
   assert.equal(up.status, 409);
+  assert.deepEqual(up.code, { key: "station.copies.handoff.up", args: { name: "aaaa" } });
   assert.match(up.message, /aaaa answers, so the chat goes on there: open it on aaaa, or move it to this station/);
   assert.equal(opened(w.rig, 0).threads, w.before, "no chat opened while A answers");
   assert.equal([...w.mesh.asked.values()].some((m) => m.has("replica.chat")), false);
@@ -320,6 +325,7 @@ test("a runtime this station does not know, or a model without its runtime, is r
   const ask = (runtime: string | null, model: string | null) => h.ask({ ws: HOME, origin: w.A, thread: w.thread, by: "q@x", lang: "en", runtime, model, key: null });
   const bad = await refused(ask("nope", null));
   assert.equal(bad.status, 400);
+  assert.deepEqual(bad.code, { key: "station.admin.badRuntime" });
   assert.match(bad.message, /runtime must be/);
   const alone = await refused(ask(null, "some-model"));
   assert.equal(alone.status, 400);

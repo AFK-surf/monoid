@@ -1,3 +1,4 @@
+import { isWhy, textOf } from "../src/vault/why.ts";
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -61,7 +62,7 @@ function rig(typedSave = false, path = ":memory:") {
 test("a vault denial closes its card and queues its outcome until handover", async () => {
   const r = rig();
   try {
-    assert.equal(r.secrets.denyPlain(r.request.ws, r.request.owner, { request: r.request.id }), null);
+    assert.equal(textOf(r.secrets.denyPlainWhy(r.request.ws, r.request.owner, { request: r.request.id })), null);
     assert.equal(r.db.prepare("SELECT status FROM vault_requests WHERE ws=? AND id=?").get(r.request.ws, r.request.id)?.status, "denied");
     assert.equal(r.db.prepare("SELECT COUNT(*) AS n FROM closed_cards WHERE thread=? AND n=201").get(r.thread)?.n, 1);
     assert.equal(r.db.prepare("SELECT COUNT(*) AS n FROM entries WHERE thread=? AND n>201").get(r.thread)?.n, 0);
@@ -76,8 +77,8 @@ test("a vault denial closes its card and queues its outcome until handover", asy
 test("a queued vault grant includes its timeout without its secret", async () => {
   const r = rig();
   try {
-    assert.equal(r.secrets.grantPlain(r.request.ws, null, r.request.owner,
-      { request: r.request.id, scope: "hour", timeout: { kind: "idle", seconds: 60 } }), null);
+    assert.equal(textOf(r.secrets.grantPlainWhy(r.request.ws, null, r.request.owner,
+      { request: r.request.id, scope: "hour", timeout: { kind: "idle", seconds: 60 } })), null);
     const [head] = cardOutcomeHeads(r.db, "0");
     assert.deepEqual(head?.outcome, { status: "granted", scope: "hour", timeout: { kind: "idle", seconds: 60 } });
     assert.doesNotMatch(JSON.stringify(head), /private-value/);
@@ -92,13 +93,13 @@ test("a failed vault grant queue does not leave a usable grant or a closed card"
   const r = rig();
   try {
     r.db.exec("CREATE TRIGGER fail_vault_outcome BEFORE INSERT ON card_outbox BEGIN SELECT RAISE(ABORT,'queue failed'); END");
-    assert.throws(() => r.secrets.grantPlain(r.request.ws, null, r.request.owner, { request: r.request.id, scope: "hour" }), /queue failed/);
+    assert.throws(() => textOf(r.secrets.grantPlainWhy(r.request.ws, null, r.request.owner, { request: r.request.id, scope: "hour" })), /queue failed/);
     assert.equal(r.db.prepare("SELECT status FROM vault_requests WHERE ws=? AND id=?").get(r.request.ws, r.request.id)?.status, "pending");
     assert.equal(r.secrets.held(r.request.session).length, 0);
     assert.equal(r.db.prepare("SELECT COUNT(*) AS n FROM vault_grants").get()?.n, 0);
     assert.equal(r.db.prepare("SELECT COUNT(*) AS n FROM closed_cards WHERE thread=?").get(r.thread)?.n, 0);
     r.db.exec("DROP TRIGGER fail_vault_outcome");
-    assert.equal(r.secrets.grantPlain(r.request.ws, null, r.request.owner, { request: r.request.id, scope: "hour" }), null);
+    assert.equal(textOf(r.secrets.grantPlainWhy(r.request.ws, null, r.request.owner, { request: r.request.id, scope: "hour" })), null);
     assert.equal(r.secrets.held(r.request.session).length, 1);
     assert.doesNotMatch(JSON.stringify(cardOutcomeHeads(r.db, "0")), /private-value/);
   } finally { await r.close(); }
@@ -109,7 +110,7 @@ test("a wake failure after commit does not discard a granted vault secret", asyn
   try {
     const wake = r.worker.wake.bind(r.worker);
     r.worker.wake = () => { throw new Error("wake failed"); };
-    assert.equal(r.secrets.grantPlain(r.request.ws, null, r.request.owner, { request: r.request.id, scope: "hour" }), null);
+    assert.equal(textOf(r.secrets.grantPlainWhy(r.request.ws, null, r.request.owner, { request: r.request.id, scope: "hour" })), null);
     assert.equal(r.db.prepare("SELECT status FROM vault_requests WHERE ws=? AND id=?").get(r.request.ws, r.request.id)?.status, "granted");
     assert.equal(r.secrets.held(r.request.session).length, 1);
     assert.equal(cardOutcomeHeads(r.db, "0").length, 1);
@@ -123,14 +124,14 @@ test("a failed typed secret save can be retried without leaving an item or grant
   const r = rig(true);
   try {
     r.db.exec("CREATE TRIGGER fail_vault_outcome BEFORE INSERT ON card_outbox BEGIN SELECT RAISE(ABORT,'queue failed'); END");
-    assert.throws(() => r.secrets.savedPlain(r.request.ws, null, r.request.owner, { request: r.request.id, fields: { value: "private-value" } }), /queue failed/);
+    assert.throws(() => r.secrets.savedPlainWhy(r.request.ws, null, r.request.owner, { request: r.request.id, fields: { value: "private-value" } }), /queue failed/);
     assert.equal(r.db.prepare("SELECT status FROM vault_requests WHERE ws=? AND id=?").get(r.request.ws, r.request.id)?.status, "pending");
     assert.equal(r.plain.item(r.request.ws, r.request.item) === null, true);
     assert.equal(r.secrets.held(r.request.session).length, 0);
     assert.equal(r.db.prepare("SELECT COUNT(*) AS n FROM vault_grants").get()?.n, 0);
     assert.equal(r.db.prepare("SELECT COUNT(*) AS n FROM closed_cards WHERE thread=?").get(r.thread)?.n, 0);
     r.db.exec("DROP TRIGGER fail_vault_outcome");
-    assert.equal(typeof r.secrets.savedPlain(r.request.ws, null, r.request.owner, { request: r.request.id, fields: { value: "private-value" } }), "object");
+    assert.ok(!isWhy(r.secrets.savedPlainWhy(r.request.ws, null, r.request.owner, { request: r.request.id, fields: { value: "private-value" } })));
     assert.equal(r.plain.item(r.request.ws, r.request.item)?.fields.value, "private-value");
     assert.doesNotMatch(JSON.stringify(cardOutcomeHeads(r.db, "0")), /private-value/);
   } finally { await r.close(); }
@@ -142,7 +143,7 @@ test("a competing decision before the write cannot leave an unauthorized grant",
   try {
     r.beforeSave(() => other.prepare("UPDATE vault_requests SET status='denied',body=? WHERE ws=? AND id=?")
       .run(JSON.stringify({ ...r.request, status: "denied" }), r.request.ws, r.request.id));
-    assert.match(r.secrets.grantPlain(r.request.ws, null, r.request.owner, { request: r.request.id, scope: "hour" })!, /denied/);
+    assert.equal(r.secrets.grantPlainWhy(r.request.ws, null, r.request.owner, { request: r.request.id, scope: "hour" })?.code.key, "station.refused.request.denied");
     assert.equal(r.secrets.held(r.request.session).length, 0);
     assert.equal(r.db.prepare("SELECT status FROM vault_requests WHERE ws=? AND id=?").get(r.request.ws, r.request.id)?.status, "denied");
     assert.deepEqual(cardOutcomeHeads(r.db, "0"), []);
@@ -157,7 +158,7 @@ test("an item removed before the decision is saved cannot be granted", async () 
       const item = r.plain.item(r.request.ws, r.request.item)!;
       new PlainStore(other).put({ ...item, version: item.version + 1, deleted: true });
     });
-    assert.match(r.secrets.grantPlain(r.request.ws, null, r.request.owner, { request: r.request.id, scope: "hour" })!, /changed|gone/);
+    assert.match(r.secrets.grantPlainWhy(r.request.ws, null, r.request.owner, { request: r.request.id, scope: "hour" })?.code.key ?? "", /^station\.refused\.vault\.item(Changed|Gone)$/);
     assert.equal(r.secrets.held(r.request.session).length, 0);
     assert.equal(r.db.prepare("SELECT status FROM vault_requests WHERE ws=? AND id=?").get(r.request.ws, r.request.id)?.status, "pending");
     assert.deepEqual(cardOutcomeHeads(r.db, "0"), []);
@@ -203,7 +204,7 @@ test("a card moved before the write receives the vault outcome", async () => {
         .run(r.thread, JSON.stringify({ type: "options", vault: { request: "r1" } }));
       other.prepare("UPDATE vault_requests SET card_ts='new-card' WHERE ws=? AND id=?").run(r.request.ws, r.request.id);
     });
-    assert.equal(r.secrets.grantPlain(r.request.ws, null, r.request.owner, { request: r.request.id, scope: "hour" }), null);
+    assert.equal(textOf(r.secrets.grantPlainWhy(r.request.ws, null, r.request.owner, { request: r.request.id, scope: "hour" })), null);
     assert.equal(cardOutcomeHeads(r.db, "0")[0]?.ts, "new-card");
     assert.equal(r.db.prepare("SELECT COUNT(*) AS n FROM closed_cards WHERE thread=? AND n=201").get(r.thread)?.n, 0);
     assert.equal(r.db.prepare("SELECT COUNT(*) AS n FROM closed_cards WHERE thread=? AND n=202").get(r.thread)?.n, 1);
@@ -219,7 +220,7 @@ test("a queued vault outcome survives restart and follows the previous station's
   const r = rig(false, path), previous = Promise.withResolvers<void>();
   let store: Store | undefined, worker: CardOutcomeWorker | undefined, other: DatabaseSync | undefined;
   try {
-    assert.equal(r.secrets.denyPlain(r.request.ws, r.request.owner, { request: r.request.id }), null);
+    assert.equal(textOf(r.secrets.denyPlainWhy(r.request.ws, r.request.owner, { request: r.request.id })), null);
     await r.worker.close(); r.secrets.keeper.drop(r.request.id); r.store.close();
     store = Store.open(path);
     const db = store.db;

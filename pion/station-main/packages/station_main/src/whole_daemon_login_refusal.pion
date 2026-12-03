@@ -1,0 +1,15 @@
+// A machine login refusal as an answer (`whole_daemon_wiring.pion`).
+
+import "station_api"
+import "station_devices"
+import "station_ops"
+
+/// A machine login's refusal with its code (Node `logins/index.ts`): "login has ended" is `station.machineLogin.ended`
+/// (its words kept), any other generic by status (`no such login`, what an answer may not be).
+fn login_refused_error(refused : station_devices::LoginRefused) -> station_api::ApiError {
+  if refused.message == "login has ended" {
+    station_api::ApiError::new(refused.status, refused.message).with_code(station_ops::notice_code("station.machineLogin.ended"))
+  } else {
+    station_api::ApiError::generic(refused.status, refused.message)
+  }
+}

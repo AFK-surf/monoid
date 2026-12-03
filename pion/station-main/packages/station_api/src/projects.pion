@@ -50,22 +50,22 @@ pub let MAX_APPLIED_OP_IDS : Int = 64
 
 /// Normalize a project name (`station/src/store/rows.ts` `normalizeProject`):
 /// trims whitespace, rejects >80 UTF-16 chars, ASCII control chars (`0x00..0x1f`, `0x7f`), and commas.
-pub fn normalize_project_name(raw : String) -> Result[String, String] {
+pub fn normalize_project_name(raw : String) -> Result[String, ProjectRefusal] {
   let s = raw.trim()
   if utf16_len(s) > MAX_PROJECT_NAME {
-    return Err("project name must be at most 80 characters")
+    return Err(ProjectRefusal::NameTooLong)
   }
   let b = s.to_bytes()
   for i in 0..<b.length() {
     let c = b[i].to_int() & 0xFF
     if c <= 0x1F || c == 0x7F || c == 0x2C {
-      return Err("project name must not contain control characters or commas")
+      return Err(ProjectRefusal::NameChars)
     }
   }
   Ok(s)
 }
 
-pub fn normalize_project_note(raw : Option[String], strict : Bool) -> Result[Option[String], String] {
+pub fn normalize_project_note(raw : Option[String], strict : Bool) -> Result[Option[String], ProjectRefusal] {
   match raw {
     None => Ok(None)
     Some(s) => {
@@ -75,7 +75,7 @@ pub fn normalize_project_note(raw : Option[String], strict : Bool) -> Result[Opt
       }
       if utf16_len(trimmed) > MAX_PROJECT_NOTE {
         if strict {
-          return Err("note must be at most 2000 characters")
+          return Err(ProjectRefusal::NoteTooLong)
         }
         return Ok(Some(station_common::truncate_utf16(trimmed, MAX_PROJECT_NOTE)))
       }
@@ -84,7 +84,7 @@ pub fn normalize_project_note(raw : Option[String], strict : Bool) -> Result[Opt
   }
 }
 
-pub fn normalize_project_refs(raw : Array[String], strict : Bool) -> Result[Array[String], String] {
+pub fn normalize_project_refs(raw : Array[String], strict : Bool) -> Result[Array[String], ProjectRefusal] {
   let out : Array[String] = []
   let mut i = 0
   while i < raw.length() {
@@ -95,7 +95,7 @@ pub fn normalize_project_refs(raw : Array[String], strict : Bool) -> Result[Arra
     }
     if utf16_len(r) > MAX_PROJECT_REF_LEN {
       if strict {
-        return Err("ref must be at most 512 characters")
+        return Err(ProjectRefusal::RefTooLong)
       }
       i = i + 1
       continue
@@ -103,7 +103,7 @@ pub fn normalize_project_refs(raw : Array[String], strict : Bool) -> Result[Arra
     if !station_common::str_array_contains(out, r) {
       if out.length() >= MAX_PROJECT_REFS {
         if strict {
-          return Err("at most 32 refs are allowed")
+          return Err(ProjectRefusal::TooManyRefs)
         }
         break
       }
@@ -381,9 +381,9 @@ pub fn parse_projects_jsonl(text : String, strict : Bool) -> Result[ParsedProjec
     let name = match station_common::json_str_field(parsed, "name") {
       Some(raw_name) => {
         match normalize_project_name(raw_name) {
-          Err(msg) => {
+          Err(why) => {
             if strict {
-              return Err("PROJECTS.jsonl line " + (i + 1).to_string() + " invalid name: " + msg)
+              return Err("PROJECTS.jsonl line " + (i + 1).to_string() + " invalid name: " + why.cause())
             }
             preserved_raw_lines.push(raw_line)
             i = i + 1
@@ -1115,8 +1115,8 @@ pub fn rename_project_info_doc(
   op_id : Option[String],
   keep_op_ids : Option[Array[String]],
 ) -> Result[RenameProjectInfoResult, String] {
-  let from = normalize_project_name(from_raw)?
-  let to = normalize_project_name(to_raw)?
+  let from = match normalize_project_name(from_raw) { Ok(n) => n, Err(e) => return Err(e.cause()) }
+  let to = match normalize_project_name(to_raw) { Ok(n) => n, Err(e) => return Err(e.cause()) }
   if from.length() == 0 {
     return Err("source project name is required")
   }
@@ -1362,7 +1362,7 @@ pub fn ensure_project_registered_doc(
   now : Int64,
   keep_op_ids : Option[Array[String]],
 ) -> Result[(ParsedProjectsJsonl, Bool), String] {
-  let name = normalize_project_name(name_raw)?
+  let name = match normalize_project_name(name_raw) { Ok(n) => n, Err(e) => return Err(e.cause()) }
   if name.length() == 0 {
     return Err("project name is required")
   }

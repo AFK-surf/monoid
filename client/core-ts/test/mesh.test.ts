@@ -20,7 +20,7 @@ import { onARelay, ONTO_MAX_MS, ADDRESSES_KEY, BULK_SLOW_BPS, clearlyBetter, CON
 import { claimBy, lockClaim } from "../src/lock.ts";
 import { TRACES } from "../src/route.ts";
 import { keptFirst } from "../src/station/calls.ts";
-import { ALPN, BULK_CRAWL_MS, BULK_STALL_MS, LockUnconfirmed, MeshWire, STATION_MESH, meshEnv, presented, refusedForLock } from "../src/station/mesh-wire.ts";
+import { ALPN, BULK_CRAWL_MS, BULK_STALL_MS, LockUnconfirmed, MeshWire, STATION_MESH, credentialRefused, meshEnv, presented, refusedForLock } from "../src/station/mesh-wire.ts";
 import { BATCH_LINES, BULK, BULK_LANE, NDJSON, NO_HEDGE, READS } from "../src/station/requests.ts";
 import { Runner } from "../src/runtime.ts";
 import { StationAddr } from "../src/station/addr.ts";
@@ -572,7 +572,7 @@ sim("the_mesh_signs_a_lock_claim_as_its_device_key_does", async (s) => {
 /// refused, a new one asked for next; a client too old stays the mesh's own to say.
 sim("a_refusal_the_mesh_is_given_a_name_for_is_said_so_and_asks_no_new_credential", async (s) => {
   const station = await s.station();
-  const mesh = await s.run(Mesh.make({ ...env(s), refusal: refusedForLock }, []));
+  const mesh = await s.run(Mesh.make({ ...env(s), refusal: refusedForLock, credentialRefused }, []));
   mesh.addAddr(station.addr());
   const fresh: boolean[] = [];
   const credentials: CredentialSource = (_device, f) => Effect.sync(() => (fresh.push(f), { credential: "ok-1", also: null }));
@@ -596,13 +596,21 @@ sim("a_refusal_the_mesh_is_given_a_name_for_is_said_so_and_asks_no_new_credentia
   const other = await refusal({ error: "grant signature invalid", code: "something_else" });
   assert.equal(other?.code, "credential_refused", JSON.stringify(other));
   assert.equal(other?.message, t("core-logic.mesh.credential_refused_why", { reason: "grant signature invalid" }));
+  // (a station's code for the credential refused is said in this device's words, and still names nothing: a fresh
+  // credential is asked for next, as for one of no code)
+  const forbidden = { key: "station.refused.forbidden", args: { status: 401 } };
+  const coded = await refusal({ error: "credential expired", errorCode: forbidden });
+  assert.equal(coded?.code, "credential_refused", JSON.stringify(coded));
+  assert.deepEqual(coded?.coded, forbidden);
+  assert.equal(coded?.cause, "credential expired");
   const old = await refusal({ error: "update the app", code: "client_upgrade_required" });
   assert.equal(old?.code, "client_upgrade_required");
   assert.equal(old?.message, "update the app");
   station.refuses = null;
   await s.run(mesh.link(station.id(), credentials));
-  // (the first, then: after the lock's three, none new; after the credential refused and after the client too old, one)
-  assert.deepEqual(fresh, [false, false, false, false, true, true]);
+  // (the first, then: after the lock's three, none new; after the credential refused, coded or not, and after the
+  // client too old, one)
+  assert.deepEqual(fresh, [false, false, false, false, true, true, true]);
   await close(s, station, mesh);
 });
 

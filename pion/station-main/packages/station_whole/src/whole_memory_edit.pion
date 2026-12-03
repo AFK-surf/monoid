@@ -56,8 +56,26 @@ fn mem_edit_same(bytes : Bytes, want : String, memory : Bool) -> Bool {
   memory && want == crypto::sha256_hex("".to_bytes()) && mem_is_empty_memory_bytes(body)
 }
 
+/// A refusal no person causes with a current app: its English cause beside the generic code of `status`.
 fn mem_edit_refused(status : Int, msg : String) -> Result[base_codec::Json, station_api::ApiError] {
-  Err(station_api::ApiError::new(status, msg))
+  Err(station_api::ApiError::generic(status, msg))
+}
+
+/// A refusal a person causes: `key`'s words in the requester's language `lang`, its code beside them.
+fn mem_edit_refused_key(
+  status : Int,
+  lang : station_api::Lang,
+  key : String,
+  args : Array[(String, base_codec::Json)] = [],
+) -> Result[base_codec::Json, station_api::ApiError] {
+  Err(station_api::ApiError::refused(status, lang, key, args=args))
+}
+
+/// The skill an edit is of gone, or the workspace without skills (Node share/memory.ts `edit`): uncoded, its English as
+/// before codes, since the generated pure-Pion app (pion/app memory_edit.pion) tells a skill gone by this 404's English
+/// alone. Code it after the next pion/app regen (regen_app.sh).
+fn mem_edit_skill_gone(last : Bool) -> Result[base_codec::Json, station_api::ApiError] {
+  Err(station_api::ApiError::new(404, if last { "no such skill" } else { "no skills here" }))
 }
 
 /// No link on the way to workspace `ws`'s memory: not to the agents' home nor a joined workspace's (looked at before it
@@ -66,7 +84,7 @@ fn mem_edit_refused(status : Int, msg : String) -> Result[base_codec::Json, stat
 pub fn mem_check_outer_dirs(cfg : MemFsConfig, ops : MemFsOps, ws : String) -> Result[Unit, station_api::ApiError] {
   let ws_home = match station_sessions::workspace_agent_home_path(cfg.agent_home, Some(ws), Some(cfg.home_workspace)) {
     Ok(h) => h
-    Err(e) => return Err(station_api::ApiError::new(400, e))
+    Err(e) => return Err(station_api::ApiError::generic(400, e))
   }
   let outer = if ws_home == cfg.agent_home {
     [cfg.agent_home]
@@ -78,11 +96,11 @@ pub fn mem_check_outer_dirs(cfg : MemFsConfig, ops : MemFsOps, ws : String) -> R
       Ok(raw) => {
         let (kind, _, _, _) = ps_parse_stat_pipe(raw)
         if kind != "dir" {
-          return Err(station_api::ApiError::new(403, "the memory's directory is a link"))
+          return Err(station_api::ApiError::generic(403, "the memory's directory is a link"))
         }
       }
       Err(-2) => ()
-      Err(_) => return Err(station_api::ApiError::new(500, "the memory's directory could not be read"))
+      Err(_) => return Err(station_api::ApiError::generic(500, "the memory's directory could not be read"))
     }
   }
   Ok(())
@@ -91,12 +109,14 @@ pub fn mem_check_outer_dirs(cfg : MemFsConfig, ops : MemFsOps, ws : String) -> R
 /// `body` (`{path, text, baseHash?}`) written into workspace `ws`'s memory. `baseHash`: the SHA-256 of the version the
 /// person edited (`""` or that of nothing for a file not there yet), refused with 409 where the file changed since;
 /// absent or null writes over whatever is there. A link on the way (a borrowed skill) or a file only its owner reads
-/// is refused with 403; a skill not there with 404; text past `MEMORY_FILE_MOST` UTF-8 bytes with 413.
+/// is refused with 403; a skill not there with 404; text past `MEMORY_FILE_MOST` UTF-8 bytes with 413. `lang`: the
+/// requester's, which a refusal a person causes is said in (Node `MemorySync.edit`).
 pub fn mem_edit_with(
   cfg : MemFsConfig,
   ops : MemFsOps,
   ws : String,
   body : base_codec::Json,
+  lang : station_api::Lang = station_api::Lang::En,
 ) -> Result[base_codec::Json, station_api::ApiError] {
   let path = match station_common::json_str_field(body, "path") {
     Some(p) if mem_editable_path(p) => p
@@ -108,7 +128,7 @@ pub fn mem_edit_with(
   }
   let bytes = text.to_bytes()
   if bytes.length() > MEMORY_FILE_MOST {
-    return mem_edit_refused(413, "a file of the memory is at most " + MEMORY_FILE_MOST.to_string() + " bytes")
+    return mem_edit_refused_key(413, lang, "station.refused.memory.tooLarge", args=[("most", base_codec::json_int(MEMORY_FILE_MOST))])
   }
   let base : Option[String] = match base_codec::json_get(body, "baseHash") {
     None | Some(base_codec::Json::Null) => None
@@ -144,13 +164,13 @@ pub fn mem_edit_with(
           }
           break
         }
-        return mem_edit_refused(404, if i == dirs.length() - 1 { "no such skill" } else { "no skills here" })
+        return mem_edit_skill_gone(i == dirs.length() - 1)
       }
       Err(_) => return mem_edit_refused(500, "the memory's directory could not be read")
       Ok(raw) => {
         let (kind, _, _, _) = ps_parse_stat_pipe(raw)
         if kind != "dir" {
-          return mem_edit_refused(403, "a linked skill is edited where it is kept")
+          return mem_edit_refused_key(403, lang, "station.refused.memory.linkedSkill")
         }
       }
     }
@@ -167,7 +187,7 @@ pub fn mem_edit_with(
       }
       // (a file only its owner reads stays this machine's: never widened to be shared)
       if station_replica::is_private_mode(mode) {
-        return mem_edit_refused(403, "a private file of this station's")
+        return mem_edit_refused_key(403, lang, "station.refused.memory.privateFile")
       }
       had = Some(size)
     }
@@ -191,7 +211,7 @@ pub fn mem_edit_with(
         }
       }
       if !same {
-        return mem_edit_refused(409, "the file changed since it was read")
+        return mem_edit_refused_key(409, lang, "station.refused.memory.changed")
       }
     }
   }

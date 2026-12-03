@@ -180,11 +180,45 @@ fn sql_row_int(row : Map[String, base_codec::Json], col : String, def : Int = 0)
   }
 }
 
-fn api_bad(msg : String) -> station_api::ApiError { station_api::ApiError::new(400, msg) }
-fn api_forbid(msg : String) -> station_api::ApiError { station_api::ApiError::new(403, msg) }
-fn api_not_found(msg : String) -> station_api::ApiError { station_api::ApiError::new(404, msg) }
-fn api_internal(msg : String) -> station_api::ApiError { station_api::ApiError::new(500, msg) }
-fn api_unavail(msg : String) -> station_api::ApiError { station_api::ApiError::new(503, msg) }
+/// The generic refusal keys (Node `ops/notice-code.ts` `GENERIC`): a protocol's cause, never translated.
+let GENERIC_REFUSAL_KEYS : Array[String] = [
+  "station.refused.badRequest", "station.refused.forbidden", "station.refused.notFound", "station.refused.conflict",
+  "station.refused.tooLarge", "station.refused.busy", "station.refused.notImplemented", "station.refused.failed",
+]
+
+/// `e` with a person's refusal (a code that is not the generic one of its status) in `lang`'s words, where it was
+/// coded without the requester's language at hand; a tier C refusal keeps its cause.
+fn api_in_lang(e : station_api::ApiError, lang : station_api::Lang) -> station_api::ApiError {
+  let code = match e.code {
+    Some(c) => c
+    None => return e
+  }
+  // (Node `wordsIn`: a code of the generic set keeps its cause as the words)
+  match base_codec::json_get(code, "key") {
+    Some(base_codec::Json::Str(key)) => if GENERIC_REFUSAL_KEYS.contains(key) { return e }
+    _ => ()
+  }
+  let words = station_ops::refusal_words(lang.to_ops(), code)
+  match e.raw_body {
+    Some(base_codec::Json::Obj(fields)) => {
+      // (in its place: the body keeps its order)
+      let out : Array[(String, base_codec::Json)] = []
+      for i in 0..<fields.length() {
+        out.push(if fields[i].0 == "error" { ("error", base_codec::json_str(words)) } else { fields[i] })
+      }
+      station_api::ApiError::json(e.status, base_codec::json_obj(out), no_cache=e.no_cache).with_code(code)
+    }
+    Some(_) => e
+    None => station_api::ApiError::{ status: e.status, message: words, no_cache: e.no_cache, raw_body: None, code: Some(code) }
+  }
+}
+
+/// A failure inside the station (tier C): `msg` stays as the cause beside the generic code.
+fn api_internal(msg : String) -> station_api::ApiError { station_api::ApiError::generic(500, msg) }
+
+/// The store or a part not ready (tier C busy): `msg` stays as the cause beside the generic code. A station still
+/// starting or stopping is `WholeStore::require_open_api`.
+fn api_unavail(msg : String) -> station_api::ApiError { station_api::ApiError::generic(503, msg) }
 
 fn new_message(
   thread : Int64,
@@ -231,14 +265,15 @@ pub fn ensure_conversation_chat_thread(
   viewer : station_api::Viewer,
   title_opt : Option[String],
   now_ms : Int64,
+  lang : station_api::Lang = station_api::Lang::En,
 ) -> Result[(Int64, Bool), station_api::ApiError] {
   let srow = match st.get_session(skey) {
     Ok(Some(r)) => r
-    Ok(None) => return Err(api_not_found("unknown session " + skey))
+    Ok(None) => return Err(station_api::ApiError::refused(404, lang, "station.refused.chat.gone"))
     Err(e) => return Err(api_internal(e.message))
   }
   if !station_api::sees_workspace(viewer, srow.ws) {
-    return Err(api_not_found("unknown session " + skey))
+    return Err(station_api::ApiError::refused(404, lang, "station.refused.chat.gone"))
   }
   let anchor = match station_store::conversation_of(st.db, skey) {
     Ok(a) if a.length() > 0 => a

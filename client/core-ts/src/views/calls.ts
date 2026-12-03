@@ -326,7 +326,7 @@ export class ViewCalls {
       // A 400 is the station refusing the message as it is (a file it does not have: one that went up to another
       // station): sent again, it would be refused again.
       // Not reached (no answer at all): sent again once its station is (`stationBack`).
-      this.#local.outboxState(station, thread, id, result.failure.message, !restoring && result.failure.status === 400, result.failure.status === undefined && unreachedCode(result.failure));
+      this.#local.outboxState(station, thread, id, result.failure.message, !restoring && result.failure.status === 400, result.failure.status === undefined && unreachedCode(result.failure), result.failure.coded);
       trace?.failed();
       return yield* Effect.fail(result.failure);
     });
@@ -369,7 +369,7 @@ export class ViewCalls {
         if (made._tag === "Failure") {
           // The station may have made the chat before its connection went away. It recognizes this request by its
           // client key, so the first message can continue to that same chat when the station comes back.
-          this.#local.pendingFailed(key, made.failure.message, made.failure.status === undefined && unreachedCode(made.failure));
+          this.#local.pendingFailed(key, made.failure.message, made.failure.status === undefined && unreachedCode(made.failure), made.failure.coded);
           this.#failPendingTraces(`p:${key}`);
           return;
         }
@@ -414,7 +414,7 @@ export class ViewCalls {
             if (this.#local.firstTry(now.station, key)) this.makeFirst(now.station, key);
             return;
           }
-          this.#local.firstFailed(station, key, made.failure.message);
+          this.#local.firstFailed(station, key, made.failure.message, made.failure.coded);
           this.#failPendingTraces(`f:${station}\u0000${key}`);
           return;
         }

@@ -1,0 +1,43 @@
+// The refusals of the lock, ways and station-mark routes (`whole_daemon_lock_http.pion`): what a person causes said in
+// their language with its code (Node `mesh/serve.ts`, `mesh/ways.ts`, `mesh/station-marks.ts`), the rest generic by status.
+
+import "base_codec"
+import "station_api"
+import "station_http"
+import "station_mesh"
+
+/// Core personal chain ingestion aligned 1:1 with `PersonChains.take` & `takeChain`:
+/// - Validates the full brought chain via `person_fold` first.
+/// - Supports `keep: false` (`#onHead` valid prefix + single breakpoint in `off`) and `keep: true` (fork choice + aside).
+/// - Uses copy-on-write `device_keys.clone()` -> persist -> `replace_from` so disk failure leaves `device_keys` untouched.
+/// A refusal of a person's chain: one past `PERSON_CHAINS_A_PERSON` told with `code` `person_full` (1:1 with `serve.ts`
+/// `lockPartRoute`), so their core says the step in their words.
+fn lock_http_person_refused(status : Int, msg : String, lang : station_api::Lang) -> station_http::HttpResponse {
+  if msg == PERSON_FULL {
+    let e = station_api::ApiError::refused(status, lang, "station.refused.lock.personFull")
+    let body = base_codec::json_obj([("error", base_codec::json_str(e.message)), ("code", base_codec::json_str("person_full"))])
+    match e.code {
+      Some(c) => station_api::api_error_response(station_api::ApiError::json(status, body, no_cache=false).with_code(c))
+      None => station_api::json_status(status, body)
+    }
+  } else {
+    station_api::json_generic(status, msg)
+  }
+}
+
+/// What the lock's owner alone brings (`pinBrought`'s refusal said in the requester's words; the others are protocol).
+let LOCK_HTTP_OWNER_BRINGS : String = "the lock is brought by its owner"
+
+/// A refusal of a brought moved lock: the owner's (tier B) in `lang`, the others generic by status.
+fn lock_http_pin_refused(msg : String, lang : station_api::Lang) -> station_http::HttpResponse {
+  if msg == LOCK_HTTP_OWNER_BRINGS {
+    station_api::json_refused(403, lang, "station.refused.lock.ownerBrings")
+  } else {
+    station_api::json_generic(403, msg)
+  }
+}
+
+/// A refused ways or station-mark change (`station_mesh::MeshRefusal`, Node `WaysRefusal` / `MarkRefusal`) in `lang`.
+fn lock_http_mesh_refused(r : station_mesh::MeshRefusal, lang : station_api::Lang) -> station_http::HttpResponse {
+  station_api::json_refused(r.status, lang, r.key, args=r.args)
+}

@@ -68,7 +68,7 @@ import {
 import { AndroidTvError, type AndroidTvCredentials } from "../src/devices/android-tv/types.ts";
 import { reachDevice } from "../src/devices/connect.ts";
 import { DeviceCredentialStore } from "../src/devices/credentials.ts";
-import { DeviceRegistry } from "../src/devices/registry.ts";
+import { DeviceRegistry, refusedOf } from "../src/devices/registry.ts";
 import { Forwards } from "../src/mesh/peer-forward.ts";
 import { syncCalls } from "./main-thread-sync.ts";
 
@@ -627,7 +627,7 @@ test("android-tv pairing manager, commitAnyDeviceAdd (duplicate name keeps pairI
 
   try {
     // Add an existing device to test duplicate-name collision
-    assert.ok(typeof registry.add("ws", PAT, { name: "Shield TV", kind: "tcp", target: "10.0.0.2:80" }, 1) !== "string");
+    assert.ok(!refusedOf(registry.add("ws", PAT, { name: "Shield TV", kind: "tcp", target: "10.0.0.2:80" }, 1)));
 
     // Step 1: pair atv_remote only
     const s1 = await atvPairing.start({ ws: "ws", identifier: "192.168.1.52", protocols: ["atv_remote"] });

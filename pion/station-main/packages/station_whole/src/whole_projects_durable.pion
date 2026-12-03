@@ -749,9 +749,9 @@ pub fn commit_local_project_rename_atomic_sql(
   pending_info : Bool,
   effective_watermark : Option[EffectiveWatermark] = None,
 ) -> Result[CommitLocalRenameResult, String] {
-  let from = station_api::normalize_project_name(from_raw)?
-  let to = station_api::normalize_project_name(to_raw)?
-  let effective_to = station_api::normalize_project_name(effective_to_raw)?
+  let from = match station_api::normalize_project_name(from_raw) { Ok(n) => n, Err(e) => return Err(e.cause()) }
+  let to = match station_api::normalize_project_name(to_raw) { Ok(n) => n, Err(e) => return Err(e.cause()) }
+  let effective_to = match station_api::normalize_project_name(effective_to_raw) { Ok(n) => n, Err(e) => return Err(e.cause()) }
   let st = store.require_open()?
   let ws_key = if ws.length() > 0 { ws } else { home }
   let is_home = ws.length() == 0 || home.length() == 0 || ws == home

@@ -35,7 +35,7 @@ import { cleanEndpoint, endpoints, find, groupOf, LEGACY, SOURCES } from "../age
 import { type Viewer, managesStation } from "../mesh/credential.ts";
 import { maskValue, startEnv } from "../ops/agent-env.ts";
 import type { ConfigFile } from "../ops/config.ts";
-import { type Lang, stationLang, tr } from "../ops/i18n.ts";
+import { type Lang, Said, stationLang, tr } from "../ops/i18n.ts";
 import { log } from "../ops/log.ts";
 import { allowedIn, hubConfig, type HubConfig, type Profile, sameModel } from "../sessions/config.ts";
 import { byDecisionPriority, type Capability, DECISION_TRIED, discover as discoverDecisions, fingerprint, profileFilesRead, resolvedModel, supportsDecision } from "../sessions/decision.ts";
@@ -63,7 +63,8 @@ import { checkQuota, claudeRateLimitQuota, codexUsage, lentCodexUsage, machineUs
 import { type ClaudeProbe, claudeProbe } from "./claude-probe.ts";
 import { claudeResetWith } from "./claude-reset.ts";
 import { DEFAULT_SERVICES, serviceOf, type ServiceRegistry } from "./services.ts";
-import { Refused as Refusal } from "../api/request.ts";
+import { Refused as Refusal, genericRefusal, refuse, thrownRefusal } from "../api/request.ts";
+import { errorCodeOf, type NoticeArg, quote } from "../ops/notice-code.ts";
 
 /// How long GET /profiles/pace goes on the last two hours' spending read again each minute before it reads all
 /// PACE_HOURS of the spending and the allowances again: what lands in an older hour (the calls from before taken in,
@@ -261,7 +262,7 @@ export type AccountsDeps = {
   /// while it runs (never started for a check), and its state for its profiles' rows.
   modelServers?: {
     offered(id: string): boolean;
-    missing(id: string, lang?: Lang): Promise<string | null>;
+    missing(id: string): Promise<{ key: string; args: Record<string, unknown> } | null>;
     running(id: string): string | undefined;
     view(id: string, lang?: Lang): { state: string; error?: string } | undefined;
     /// `work` on its address, started first where it is not running and counted as used meanwhile: only for what a
@@ -470,7 +471,7 @@ export class Accounts {
         : (profile, key, kind) => {
             if (profile.runtime === "claude") return this.claudeReset(profile, key, kind);
             const codex = deps.codex?.();
-            if (!codex) throw new Refusal(503, tr(stationLang(), "station.quota.resetUnsupported"));
+            if (!codex) throw refuse(stationLang(), 503, "station.quota.resetUnsupported");
             return codex.resetQuota(profile, key);
           };
     this.discoverFn = deps.discover ?? ((profile, check) => discoverDecisions(profile, check, this.background.clock));
@@ -717,10 +718,10 @@ export class Accounts {
   /// host), renewed and asked again once when the provider says it is not good.
   private async claudeReset(profile: Profile, key: string, kind: string | null): Promise<Json> {
     const version = this.deps.claudeVersion?.() ?? null;
-    if (version === null) throw new Refusal(503, tr(stationLang(), "station.quota.resetUnsupported"));
+    if (version === null) throw refuse(stationLang(), 503, "station.quota.resetUnsupported");
     const token = (rejected?: string) => {
       if (!borrowed(profile)) return this.claudeToken(profile, rejected);
-      if (!this.deps.shared?.lendClaude) throw new Refusal(503, tr(stationLang(), "station.quota.resetUnsupported"));
+      if (!this.deps.shared?.lendClaude) throw refuse(stationLang(), 503, "station.quota.resetUnsupported");
       return this.deps.shared.lendClaude(profile, rejected);
     };
     const first = await token();
@@ -728,14 +729,14 @@ export class Accounts {
     if (result?.unauthorized !== true) return result;
     const renewed = await token(first.token);
     const again = await claudeResetWith(this.urls.anthropic, renewed.token, version, key, kind);
-    if (again?.unauthorized === true) throw new Refusal(502, tr(stationLang(), "station.quota.signInExpired"));
+    if (again?.unauthorized === true) throw refuse(stationLang(), 502, "station.quota.signInExpired");
     return again;
   }
 
-  /// Refused for a copy of another station's profile: it is changed there.
-  private own(id: string, lang: Lang) {
+  /// Refused for a copy of another station's profile: it is changed there (deleted there: `key`).
+  private own(id: string, lang: Lang, key = "station.share.borrowedEdit") {
     const p = this.rawProfile(id);
-    if (p && borrowed(p)) throw new Refusal(409, tr(lang, "station.share.borrowedEdit"));
+    if (p && borrowed(p)) throw refuse(lang, 409, key);
   }
 
   /// Profile `id` as config.json has it (undefined: none).
@@ -750,7 +751,9 @@ export class Accounts {
     try {
       await this.deps.config.updateSoon(edit);
     } catch (e) {
-      throw new Refusal(400, (e as Error).message);
+      // (an edit's own refusal with its code and status; any other failure of the edit as a generic 400)
+      if (e instanceof Refusal) throw e;
+      throw thrownRefusal(e, 400);
     }
     log.info("accounts", "config changed from the admin page", { what, by: viewer.email });
   }
@@ -760,27 +763,27 @@ export class Accounts {
   /// those who manage the station only; applies to profiles owned by this station. Legacy `workspaces`: the
   /// joined workspaces whose sessions may run on it ([] or null: the home one's only), preserved for older clients.
   async putProfile(id: string, given: Record<string, unknown>, viewer: Viewer, lang: Lang = stationLang()): Promise<void> {
-    if (given.enabled !== undefined && typeof given.enabled !== "boolean") throw new Refusal(400, "enabled must be a boolean");
+    if (given.enabled !== undefined && typeof given.enabled !== "boolean") throw genericRefusal(400, "enabled must be a boolean");
     const givenWorkspaces = given.workspaces;
     const givenWithheld = given.withheld;
-    if (givenWorkspaces !== undefined && givenWithheld !== undefined) throw new Refusal(400, "cannot specify both withheld and workspaces");
+    if (givenWorkspaces !== undefined && givenWithheld !== undefined) throw genericRefusal(400, "cannot specify both withheld and workspaces");
     const wsIdOk = (w: unknown): w is string => typeof w === "string" && /^[0-9A-Za-z_-]{1,128}$/.test(w);
-    if ((givenWorkspaces !== undefined || givenWithheld !== undefined) && !manages(viewer)) throw new Refusal(403, tr(lang, "station.share.managersOnly"));
+    if ((givenWorkspaces !== undefined || givenWithheld !== undefined) && !manages(viewer)) throw refuse(lang, 403, "station.share.managersOnly");
     // Whether it is used at all is the managers' to say too, as where is (turning it off and on again clears
     // `withheld`), as on the Pion station (whole_api_admin_ops.pion accounts.profiles.put).
-    if (given.enabled !== undefined && !manages(viewer)) throw new Refusal(403, tr(lang, "station.context.managersOnly"));
+    if (given.enabled !== undefined && !manages(viewer)) throw refuse(lang, 403, "station.refused.profile.managersOnly");
     if (givenWorkspaces !== undefined && givenWorkspaces !== null && (!Array.isArray(givenWorkspaces) || !givenWorkspaces.every(wsIdOk))) {
-      throw new Refusal(400, "workspaces must be workspace ids");
+      throw genericRefusal(400, "workspaces must be workspace ids");
     }
     if (givenWithheld !== undefined && givenWithheld !== null && (!Array.isArray(givenWithheld) || !givenWithheld.every(wsIdOk))) {
-      throw new Refusal(400, "withheld must be workspace ids");
+      throw genericRefusal(400, "withheld must be workspace ids");
     }
     // A copy of another station's is edited there; only whether this station uses it is its own to say (paused here,
     // kept as its host's copy is refreshed: share/index.ts placeProfile).
     const pausing = Object.keys(given).every((k) => k === "enabled") && given.enabled !== undefined;
     if (!pausing) this.own(id, lang);
     const before = this.profile(id);
-    if (given.enabled !== undefined && before?.machine === true) throw new Refusal(400, "a machine login cannot be paused here");
+    if (given.enabled !== undefined && before?.machine === true) throw refuse(lang, 400, "station.refused.account.machineNoPause");
     if (pausing && before !== undefined && borrowed(this.rawProfile(id))) {
       await this.save(viewer, `profile ${id}`, (raw) => {
         const list: Json[] = Array.isArray(raw.profiles) ? raw.profiles : [];
@@ -824,7 +827,7 @@ export class Accounts {
       const givenEnv = get("env");
       if (isObject(givenEnv)) {
         for (const [key, value] of Object.entries(givenEnv)) {
-          if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key)) throw new Error(`invalid environment variable name ${key}`);
+          if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key)) throw refuse(lang, 400, "station.refused.env.badName", { name: key });
           if (value === null) delete env[key];
           else if (typeof value === "string") env[key] = value;
         }
@@ -840,7 +843,7 @@ export class Accounts {
       let endpoint: string | undefined = typeof keep?.endpoint === "string" ? keep.endpoint : undefined;
       if (isObject(access) && typeof access.endpoint === "string") {
         endpoint = cleanEndpoint(access.endpoint);
-        if (endpoint === undefined) throw new Refusal(400, tr(lang, "station.profile.addressNeeded"));
+        if (endpoint === undefined) throw refuse(lang, 400, "station.profile.addressNeeded");
       }
       const protocol: string | undefined = typeof keep?.protocol === "string" ? keep.protocol : undefined;
       const service: string | undefined =
@@ -878,14 +881,14 @@ export class Accounts {
       if (givenDisabled === null) {
         disabledModels = undefined;
       } else if (Array.isArray(givenDisabled)) {
-        if (!givenDisabled.every((m) => typeof m === "string")) throw new Refusal(400, "disabledModels must be an array of strings");
+        if (!givenDisabled.every((m) => typeof m === "string")) throw genericRefusal(400, "disabledModels must be an array of strings");
         const seen = new Set<string>();
         disabledModels = givenDisabled
           .map((m) => m.trim())
           .filter((m) => m !== "" && !seen.has(m) && (seen.add(m), true))
           .slice(0, 200);
       } else if (givenDisabled !== undefined) {
-        throw new Refusal(400, "disabledModels must be an array of strings");
+        throw genericRefusal(400, "disabledModels must be an array of strings");
       } else if (Array.isArray(existing?.disabledModels)) {
         disabledModels = [...existing.disabledModels];
       }
@@ -896,13 +899,13 @@ export class Accounts {
       const givenFast = get("fast");
       let fast: boolean | undefined;
       if (typeof givenFast === "boolean") fast = givenFast;
-      else if (givenFast !== undefined) throw new Refusal(400, "fast must be a boolean");
+      else if (givenFast !== undefined) throw genericRefusal(400, "fast must be a boolean");
       else fast = typeof existing?.fast === "boolean" ? existing.fast : undefined;
       const givenBackground = get("backgroundOnMessage");
       const background = typeof givenBackground === "boolean" ? givenBackground : typeof existing?.backgroundOnMessage === "boolean" ? existing.backgroundOnMessage : undefined;
       // An Antigravity CLI profile's quota asked of Google's API beside its CLI (agy-quota.ts `agyQuota` `direct`).
       const givenDirect = get("directQuota");
-      if (givenDirect !== undefined && typeof givenDirect !== "boolean") throw new Refusal(400, "directQuota must be a boolean");
+      if (givenDirect !== undefined && typeof givenDirect !== "boolean") throw genericRefusal(400, "directQuota must be a boolean");
       const directQuota = typeof givenDirect === "boolean" ? givenDirect : existing?.directQuota === true ? true : undefined;
       const givenMaxSessions = get("maxConcurrentSessions");
       let maxConcurrentSessions: number | undefined;
@@ -913,7 +916,7 @@ export class Accounts {
       } else if (typeof givenMaxSessions === "number" && Number.isInteger(givenMaxSessions) && givenMaxSessions > 0) {
         maxConcurrentSessions = givenMaxSessions;
       } else {
-        throw new Refusal(400, "maxConcurrentSessions must be a positive integer or null");
+        throw genericRefusal(400, "maxConcurrentSessions must be a positive integer or null");
       }
       const givenProtection = get("newAccountProtection");
       let newAccountProtection: boolean | undefined;
@@ -922,7 +925,7 @@ export class Accounts {
       } else if (givenProtection === true) {
         newAccountProtection = maxConcurrentSessions !== undefined ? true : undefined;
       } else if (givenProtection !== undefined) {
-        throw new Refusal(400, "newAccountProtection must be a boolean");
+        throw genericRefusal(400, "newAccountProtection must be a boolean");
       } else {
         newAccountProtection = maxConcurrentSessions !== undefined && existing?.newAccountProtection === true ? true : undefined;
       }
@@ -935,7 +938,7 @@ export class Accounts {
       } else if (typeof givenPriority === "number" && Number.isInteger(givenPriority) && givenPriority >= 0) {
         priority = givenPriority;
       } else {
-        throw new Refusal(400, "priority must be a non-negative integer or null");
+        throw genericRefusal(400, "priority must be a non-negative integer or null");
       }
       const joined = this.joined();
       const homeWs = allWorkspaces[0] ?? null;
@@ -1039,13 +1042,13 @@ export class Accounts {
 
   /// PUT /profiles/priorities: atomically updates `priority` on owned profiles on this station without re-checking providers.
   async putPriorities(given: unknown, viewer: Viewer, lang: Lang = stationLang()): Promise<void> {
-    if (!isObject(given)) throw new Refusal(400, "priorities must be an object");
+    if (!isObject(given)) throw genericRefusal(400, "priorities must be an object");
     const entries = Object.entries(given);
     if (entries.length === 0) return;
     const updates = new Map<string, number | null>();
     for (const [id, val] of entries) {
       if (val !== null && (typeof val !== "number" || !Number.isInteger(val) || val < 0)) {
-        throw new Refusal(400, `priority for ${id} must be a non-negative integer or null`);
+        throw genericRefusal(400, `priority for ${id} must be a non-negative integer or null`);
       }
       this.own(id, lang);
       updates.set(id, val);
@@ -1072,11 +1075,11 @@ export class Accounts {
   /// DELETE /profiles/:id. Its home stays. Taken even while sessions or connects use it (the pages say so first): its
   /// sessions go on on another profile of their runtime, or stop when there is none.
   async deleteProfile(id: string, viewer: Viewer, lang: Lang = stationLang()): Promise<void> {
-    this.own(id, lang);
+    this.own(id, lang, "station.refused.profile.borrowedDelete");
     const gone = this.profile(id);
     await this.save(viewer, `delete profile ${id}`, (raw) => {
       const list: Json[] = Array.isArray(raw.profiles) ? raw.profiles : [];
-      if (!list.some((p) => p?.id === id)) throw new Error(`unknown profile ${id}`);
+      if (!list.some((p) => p?.id === id)) throw refuse(lang, 400, "station.profile.notFound");
       raw.profiles = list.filter((p) => p?.id !== id);
     });
     if (gone?.runtime === "kiro") {
@@ -1093,8 +1096,8 @@ export class Accounts {
     const t = (key: string, args?: Record<string, unknown>) => tr(lang, key, args);
     const access = isObject(input.access) ? input.access : undefined;
     const kind = accessKindOf(access?.kind);
-    if (kind === undefined) throw new Refusal(400, `unknown access ${access?.kind === undefined ? "" : JSON.stringify(access.kind)}`);
-    if (kind === "subscription") throw new Refusal(400, t("station.profile.subscriptionBySignIn"));
+    if (kind === undefined) throw genericRefusal(400, `unknown access ${access?.kind === undefined ? "" : JSON.stringify(access.kind)}`);
+    if (kind === "subscription") throw refuse(lang, 400, "station.profile.subscriptionBySignIn");
     const field = (k: string) => (typeof access?.[k] === "string" && access[k].trim() !== "" ? (access[k].trim() as string) : undefined);
     const [provider, givenEndpoint, givenProtocol] = [field("provider"), field("endpoint"), field("protocol")];
     // An API provider is the one named, at the address given where the provider has none of its own; the two kinds
@@ -1102,25 +1105,25 @@ export class Accounts {
     let source = undefined as ReturnType<typeof find>;
     if (kind === "api-provider") {
       source = provider !== undefined && !(provider in LEGACY) ? find(provider) : undefined;
-      if (!source) throw new Refusal(400, t("station.profile.unknownProvider"));
+      if (!source) throw refuse(lang, 400, "station.profile.unknownProvider");
       const chosen = source.endpointRequired ? (givenProtocol ?? (source.protocols.length === 1 ? source.protocols[0] : undefined)) : undefined;
-      if (endpoints(source, givenEndpoint, chosen) === undefined) throw new Refusal(400, t("station.profile.addressNeeded"));
+      if (endpoints(source, givenEndpoint, chosen) === undefined) throw refuse(lang, 400, "station.profile.addressNeeded");
     }
     // (a server the station starts itself takes no address or key from anyone; not made where it cannot run)
     const served = source?.served === true ? source.id : undefined;
     if (served !== undefined) {
-      const missing = this.deps.modelServers === undefined ? t("station.modelServer.none") : await this.deps.modelServers.missing(served, lang);
-      if (missing !== null) throw new Refusal(400, missing);
+      const why = this.deps.modelServers === undefined ? { key: "station.modelServer.none", args: {} } : await this.deps.modelServers.missing(served);
+      if (why !== null) throw refuse(lang, 400, why.key, why.args as Record<string, NoticeArg>);
     }
     const endpoint = source && served === undefined && givenEndpoint !== undefined ? cleanEndpoint(givenEndpoint) : undefined;
     // Of one at the reader's own address: the protocol it speaks there (the one chosen, else its first).
     const protocol = source?.endpointRequired ? (source.protocols.find((p) => p === givenProtocol) ?? source.protocols[0]) : undefined;
     // A key runs every runtime it can; custom variables are for the runtime given.
     const runtimes: Runtime[] = source ? runtimesFor({ kind, provider: source.id, endpoint, protocol }, undefined) : runtimesOf(kind, runtimeOf(input.runtime));
-    if ((runtimes.length === 0 && !source) || !runtimes.every((r) => accessKinds(r).includes(kind))) throw new Refusal(400, `unknown access ${kind}`);
+    if ((runtimes.length === 0 && !source) || !runtimes.every((r) => accessKinds(r).includes(kind))) throw genericRefusal(400, `unknown access ${kind}`);
     const runtime = runtimes[0] ?? "claude";
     const key = served === undefined && typeof access?.key === "string" ? access.key.trim() : "";
-    if (needsKey(kind, source?.id) && key === "") throw new Refusal(400, t("station.profile.keyRequired"));
+    if (needsKey(kind, source?.id) && key === "") throw refuse(lang, 400, "station.profile.keyRequired");
     const homes = join(this.deps.data, "homes");
     const trial = join(homes, `new-${randomBytes(4).toString("hex")}`);
     await mkdir(trial, { recursive: true });
@@ -1129,18 +1132,19 @@ export class Accounts {
     const asked = (at: string | undefined) => this.checkFn({ runtime, kind, key, via: { provider: source?.id, endpoint: served === undefined ? endpoint : at, protocol }, home: trial, machine: false }, lang);
     const check = served === undefined ? await asked(undefined) : await this.deps.modelServers!.use(served, asked).catch(async (error) => {
       await rm(trial, { recursive: true, force: true });
-      throw new Refusal(400, (error as Error).message);
+      // (a server that would not start says why as its code, in the reader's language)
+      throw error instanceof Said ? new Refusal(400, error.code, { lang }) : thrownRefusal(error, 400);
     });
     if (served !== undefined && (check.state !== "ok" || check.models === null || check.models.length === 0)) {
       await rm(trial, { recursive: true, force: true });
       // Its list not read is not its having no model: each said as it is, with what to do.
-      throw new Refusal(400, check.state !== "ok" || check.models === null ? t("station.modelServer.listFailed", { name: source!.name, detail: check.detail }) : t(noModelsKey(served), { name: source!.name }));
+      throw check.state !== "ok" || check.models === null ? refuse(lang, 400, "station.modelServer.listFailed", { name: source!.name, detail: quote(check.detail) }) : refuse(lang, 400, noModelsKey(served), { name: source!.name });
     }
     // A provider with no model list leaves its key unchecked (state unknown); a refused key is what stops it.
     const refused = source ? check.state === "failed" : check.state !== "ok" && keyed(kind);
     if (refused) {
       await rm(trial, { recursive: true, force: true });
-      throw new Refusal(400, t("station.profile.checkFailed", { detail: check.detail }));
+      throw refuse(lang, 400, "station.profile.checkFailed", { detail: quote(check.detail) });
     }
     const label = source
       ? source.name
@@ -1190,20 +1194,19 @@ export class Accounts {
   /// POST /profiles/machine: a profile on the machine's own login of a runtime, when that login is one a profile can
   /// use (kept in a file). Named by its account. Its id.
   async newMachineProfile(input: Record<string, unknown>, viewer: Viewer, lang: Lang = stationLang()): Promise<string> {
-    const t = (key: string, args?: Record<string, unknown>) => tr(lang, key, args);
     const runtime = runtimeOf(input.runtime);
-    if (!runtime) throw new Refusal(400, `unknown runtime ${text(input.runtime)}`);
+    if (!runtime) throw genericRefusal(400, `unknown runtime ${text(input.runtime)}`);
     const id = `machine-${runtime}`;
     // (one being made by another request meanwhile is as one made)
     const used = () => this.making.has(id) || this.profiles().some((p) => p.id === id);
-    if (used()) throw new Refusal(409, t("station.machine.alreadyUsed"));
+    if (used()) throw refuse(lang, 409, "station.machine.alreadyUsed");
     const machine = this.machine;
-    if (!machine) throw new Refusal(400, t("station.machine.unreadable"));
+    if (!machine) throw refuse(lang, 400, "station.machine.unreadable");
     await machine.refresh();
     const login = machine.get().find((l) => l.runtime === runtime);
-    if (!login?.loggedIn) throw new Refusal(400, t("station.machine.notSignedIn", { runtime: named(runtime) }));
-    if (!login.usable) throw new Refusal(400, t("station.machine.keychain"));
-    if (used()) throw new Refusal(409, t("station.machine.alreadyUsed"));
+    if (!login?.loggedIn) throw refuse(lang, 400, "station.machine.notSignedIn", { runtime: named(runtime) });
+    if (!login.usable) throw refuse(lang, 400, "station.machine.keychain");
+    if (used()) throw refuse(lang, 409, "station.machine.alreadyUsed");
     this.making.add(id);
     try {
       const home = join(this.deps.data, "homes", id);
@@ -1244,21 +1247,21 @@ export class Accounts {
   /// POST /profiles/:id/login: a subscription profile signed in (again).
   async startLogin(id: string, viewer: Viewer, lang: Lang = stationLang()): Promise<LoginJob> {
     const profile = this.profile(id);
-    if (!profile) throw new Refusal(404, `unknown profile ${id}`);
+    if (!profile) throw refuse(lang, 404, "station.profile.notFound");
     const kind = accessKind(profile);
     const kimi = kimiSignedIn(profile);
     if (kind === "service") {
-      if (borrowed(profile)) throw new Refusal(409, tr(lang, "station.share.borrowedEdit"));
+      if (borrowed(profile)) throw refuse(lang, 409, "station.share.borrowedEdit");
       const sid = serviceOf(profile);
       const adapter = sid !== undefined ? this.services.get(sid) : undefined;
-      if (!adapter?.login) throw new Refusal(400, tr(lang, "station.admin.loginSubscriptionOnly"));
+      if (!adapter?.login) throw refuse(lang, 400, "station.admin.loginSubscriptionOnly");
       log.info("accounts", "service login started from the admin page", { profile: id, service: sid, by: viewer.email });
       const email = await adapter.identity(profile.home).catch(() => null);
       return adapter.login({ id, home: profile.home, email }, { env: this.env, lang, logins: this.logins });
     }
-    if (kind !== "subscription" && kind !== "opencode-go" && !kimi) throw new Refusal(400, tr(lang, "station.admin.loginSubscriptionOnly"));
-    if (profile.machine === true) throw new Refusal(400, tr(lang, "station.admin.loginOnMachine"));
-    if (borrowed(profile)) throw new Refusal(409, tr(lang, "station.share.borrowedEdit"));
+    if (kind !== "subscription" && kind !== "opencode-go" && !kimi) throw refuse(lang, 400, "station.admin.loginSubscriptionOnly");
+    if (profile.machine === true) throw refuse(lang, 400, "station.admin.loginOnMachine");
+    if (borrowed(profile)) throw refuse(lang, 409, "station.share.borrowedEdit");
     log.info("accounts", "login started from the admin page", { profile: id, by: viewer.email });
     // An OpenCode Go one signs in to the OpenCode Console (its key replaced by the token once it is done).
     if (kind === "opencode-go") return this.logins.startConsole({ id, home: profile.home }, lang);
@@ -1278,7 +1281,7 @@ export class Accounts {
       const candidate = (fromHome ?? fallback)?.trim() ?? "";
       email = EMAIL_RE.test(candidate) ? candidate : null;
     }
-    if (profile.runtime === undefined) throw new Refusal(400, tr(lang, "station.admin.loginSubscriptionOnly"));
+    if (profile.runtime === undefined) throw refuse(lang, 400, "station.admin.loginSubscriptionOnly");
     // A Kiro account signs in again the way it is signed in (as its check noted: another way is another account).
     if (profile.runtime === "kiro") return this.logins.start({ id, runtime: "kiro", home: profile.home, kiro: await kiroMethodNoted(profile.home) }, lang);
     return this.logins.start({ id, runtime: profile.runtime, home: profile.home, ...(email ? { email } : {}) }, lang);
@@ -1294,7 +1297,7 @@ export class Accounts {
     const home = join(this.deps.data, "homes", id);
     if (typeof input.service === "string" && input.service !== "") {
       const adapter = this.services.get(input.service);
-      if (!adapter?.login) throw new Refusal(400, `unknown service ${text(input.service)}`);
+      if (!adapter?.login) throw genericRefusal(400, `unknown service ${text(input.service)}`);
       this.pending.set(id, { service: input.service, home, by: viewer, created: null, error: null });
       log.info("accounts", "service sign-in for a new profile started", { login: id, service: input.service, by: viewer.email });
       return { id, job: await adapter.login({ id, home }, { env: this.env, lang, logins: this.logins }) };
@@ -1321,7 +1324,7 @@ export class Accounts {
       return { id, job: await this.logins.start({ id, runtime: "kiro", home, kiro }, lang) };
     }
     const runtime = runtimeOf(input.runtime);
-    if (!runtime) throw new Refusal(400, `unknown runtime ${text(input.runtime)}`);
+    if (!runtime) throw genericRefusal(400, `unknown runtime ${text(input.runtime)}`);
     this.pending.set(id, { runtime, home, by: viewer, created: null, error: null });
     log.info("accounts", "sign-in for a new profile started", { login: id, runtime, by: viewer.email });
     const job = runtime === "cursor" ? await this.logins.startCursor({ id, home }, lang) : runtime === "copilot" ? await this.logins.startCopilot({ id, home }, lang) : await this.logins.start({ id, runtime, home }, lang);
@@ -1355,7 +1358,7 @@ export class Accounts {
       await giveClaudeToken(trial, token, this.background.now(), lang);
     } catch (e) {
       await rm(trial, { recursive: true, force: true });
-      throw new Refusal(500, (e as Error).message);
+      throw thrownRefusal(e, 500);
     }
     // (its id held from the homes' listing to its save: another made meanwhile takes another)
     const id = unique(slug("claude-subscription", 40), await this.takenIdsSoon());
@@ -1390,16 +1393,16 @@ export class Accounts {
   /// an allowance) is of a login it no longer has.
   async giveClaudeTokenTo(id: string, input: Record<string, unknown>, viewer: Viewer, lang: Lang = stationLang()): Promise<void> {
     const profile = this.profile(id);
-    if (!profile) throw new Refusal(404, `unknown profile ${id}`);
-    if (profile.runtime !== "claude" || accessKind(profile) !== "subscription") throw new Refusal(400, tr(lang, "station.claudeToken.claudeOnly"));
-    if (profile.machine === true) throw new Refusal(400, tr(lang, "station.admin.loginOnMachine"));
-    if (borrowed(profile)) throw new Refusal(409, tr(lang, "station.share.borrowedEdit"));
+    if (!profile) throw refuse(lang, 404, "station.profile.notFound");
+    if (profile.runtime !== "claude" || accessKind(profile) !== "subscription") throw refuse(lang, 400, "station.claudeToken.claudeOnly");
+    if (profile.machine === true) throw refuse(lang, 400, "station.admin.loginOnMachine");
+    if (borrowed(profile)) throw refuse(lang, 409, "station.share.borrowedEdit");
     const token = await this.claudeTokenGiven(input, lang);
     this.logins.cancel(id);
     try {
       await giveClaudeToken(profile.home, token, this.background.now(), lang);
     } catch (e) {
-      throw new Refusal(500, (e as Error).message);
+      throw thrownRefusal(e, 500);
     }
     log.info("accounts", "Claude subscription signed in by a setup token", { profile: id, by: viewer.email });
     // What was asked of the login before (an allowance, a check) is not taken for this one's: its allowance is not told
@@ -1421,7 +1424,7 @@ export class Accounts {
     try {
       return await checkedClaudeToken(pasted, this.urls, this.deps.claudeVersion?.() ?? null, lang);
     } catch (e) {
-      if (e instanceof ClaudeTokenRefused) throw new Refusal(e.status, e.message);
+      if (e instanceof ClaudeTokenRefused) throw new Refusal(e.status, e.message, { errorCode: errorCodeOf(e) });
       throw e;
     }
   }
@@ -2073,8 +2076,8 @@ export class Accounts {
   /// `rediscover`: what the profile can decide with is probed again (POST /automatic-decisions/refresh), not kept.
   async check(id: string, lang: Lang = stationLang(), recheck = false, stands = false, rediscover = false): Promise<ProfileCheck> {
     const profile = this.profile(id);
-    if (!profile) throw new Refusal(404, `unknown profile ${id}`);
-    if (profile.enabled === false) throw new Refusal(409, tr(lang, "station.profile.disabled", { profile: profile.name }));
+    if (!profile) throw refuse(lang, 404, "station.profile.notFound");
+    if (profile.enabled === false) throw refuse(lang, 409, "station.profile.disabled", { profile: profile.name });
     const kind = accessKind(profile);
     if (borrowed(profile) && kind === "subscription" && this.deps.shared) return this.checkBorrowed(profile, lang, stands);
     // Signed in to Kimi: asked with its current token (renewed first where due), none once signed out.
@@ -2121,7 +2124,7 @@ export class Accounts {
             kept = true;
           }
         }
-        check.detail = tr(lang, "station.profile.modelsStale", { detail: check.detail });
+        check.detail = tr(lang, "station.profile.modelsStale", { detail: quote(check.detail) });
         log.warn("accounts", "could not list codex model capabilities", { profile: id, error: (e as Error).message });
       }
     }
@@ -2206,7 +2209,7 @@ export class Accounts {
     if (kind !== "service") check.decision = await this.decisionOf(profile, check, rediscover);
     // A profile edited during the probe does not inherit the previous account's capabilities.
     const now = this.profile(id);
-    if (!now || fingerprint(now) !== fingerprint(profile)) throw new Refusal(409, tr(lang, "station.profile.changedRecheck"));
+    if (!now || fingerprint(now) !== fingerprint(profile)) throw refuse(lang, 409, "station.profile.changedRecheck");
     // A machine profile's token-only Claude check may omit the specific tier. Read its own login at the end of the
     // check, including when the login is held in the keychain and its first reading finished during the check.
     if (profile.machine === true && kind === "subscription" && check.state === "ok") {
@@ -2521,7 +2524,7 @@ export class Accounts {
   /// `stands`: whether the allowance read before stands where this question gets no answer. `manual`: a person asks it.
   private async askQuota(id: string, stands: boolean, manual = false, out?: { unanswered?: boolean }): Promise<ProfileQuota | null> {
     const profile = this.profile(id);
-    if (!profile) throw new Refusal(404, `unknown profile ${id}`);
+    if (!profile) throw refuse(stationLang(), 404, "station.profile.notFound");
     if (profile.enabled === false) {
       this.quotaUnanswered.delete(id);
       return this.quotas.get(id) ?? null;
@@ -2790,13 +2793,12 @@ export class Accounts {
   /// POST /profiles/:id/reset-quota: a subscription's rate-limit reset redeemed (OpenAI's, Claude's), under the request's
   /// key; `kind`, of the allowance's `resets` (none: any, as a core from before kinds asks).
   async resetQuota(id: string, key: string, lang: Lang = stationLang(), kind: string | null = null): Promise<Json> {
-    const t = (k: string) => tr(lang, k);
     const profile = this.profile(id);
-    if (!profile) throw new Refusal(404, t("station.profile.notFound"));
-    if ((profile.runtime !== "codex" && profile.runtime !== "claude") || accessKind(profile) !== "subscription") throw new Refusal(400, t("station.quota.resetSubscriptionOnly"));
-    if (!this.resetFn) throw new Refusal(503, t("station.quota.resetUnsupported"));
+    if (!profile) throw refuse(lang, 404, "station.profile.notFound");
+    if ((profile.runtime !== "codex" && profile.runtime !== "claude") || accessKind(profile) !== "subscription") throw refuse(lang, 400, "station.quota.resetSubscriptionOnly");
+    if (!this.resetFn) throw refuse(lang, 503, "station.quota.resetUnsupported");
     // A token `claude setup-token` made may not read the allowance, nor so redeem its resets (claude-token.ts).
-    if (profile.runtime === "claude" && profile.machine !== true && !borrowed(profile) && (await claudeTokenLoginIn(profile.home))) throw new Refusal(409, t("station.quota.claudeTokenNoReset"));
+    if (profile.runtime === "claude" && profile.machine !== true && !borrowed(profile) && (await claudeTokenLoginIn(profile.home))) throw refuse(lang, 409, "station.quota.claudeTokenNoReset");
     const result = await this.resetFn(profile, key, kind);
     const quota = await this.readQuota(id, true).catch((error) => {
       log.warn("accounts", "could not read the allowance after a reset", { profile: id, error: (error as Error).message });
@@ -2813,10 +2815,10 @@ export class Accounts {
       }
       return result;
     }
-    if (outcome === "nothingToReset") throw new Refusal(409, t("station.quota.nothingToReset"));
-    if (outcome === "noCredit") throw new Refusal(409, t("station.quota.noCredit"));
-    if (outcome === "unavailable") throw new Refusal(409, t("station.quota.resetUnavailable"));
-    throw new Refusal(502, t("station.quota.resetUnconfirmed"));
+    if (outcome === "nothingToReset") throw refuse(lang, 409, "station.quota.nothingToReset");
+    if (outcome === "noCredit") throw refuse(lang, 409, "station.quota.noCredit");
+    if (outcome === "unavailable") throw refuse(lang, 409, "station.quota.resetUnavailable");
+    throw refuse(lang, 502, "station.quota.resetUnconfirmed");
   }
 
   // ── the automatic decisions ──
@@ -2842,16 +2844,16 @@ export class Accounts {
 
   /// PUT /automatic-decisions (a workspace manager's).
   async putAutomaticDecisions(input: Record<string, unknown>, viewer: Viewer, lang: Lang = stationLang()): Promise<void> {
-    if (!manages(viewer)) throw new Refusal(403, tr(lang, "station.decisions.managersOnly"));
+    if (!manages(viewer)) throw refuse(lang, 403, "station.decisions.managersOnly");
     try {
       checkAutomaticDecisions(input);
     } catch {
-      throw new Refusal(400, tr(lang, "station.decisions.badSettings"));
+      throw refuse(lang, 400, "station.decisions.badSettings");
     }
     const rule: Json = isObject(input.completion) ? input.completion : {};
     const config = { completion: { enabled: rule.enabled === true, model: typeof rule.model === "string" ? rule.model : null } };
     if (config.completion.enabled && !this.decisionModels().some((m) => m.id === config.completion.model)) {
-      throw new Refusal(400, tr(lang, "station.decisions.pickVerified"));
+      throw refuse(lang, 400, "station.decisions.pickVerified");
     }
     await this.save(viewer, "automatic decisions", (raw) => {
       raw.automaticDecisions = config;
@@ -2862,9 +2864,9 @@ export class Accounts {
   /// autoArchive): `days` idle (0: never), `slackDays` for Slack's sessions stopped at a block, and `reviewed`: only
   /// those the archive review recommended.
   async putArchiving(input: Record<string, unknown>, viewer: Viewer, lang: Lang = stationLang()): Promise<void> {
-    if (!manages(viewer)) throw new Refusal(403, tr(lang, "station.archiving.managersOnly"));
+    if (!manages(viewer)) throw refuse(lang, 403, "station.archiving.managersOnly");
     const days = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v) && v >= 0 && v <= 365;
-    if (!days(input.days) || !days(input.slackDays) || typeof input.reviewed !== "boolean") throw new Refusal(400, tr(lang, "station.archiving.badSettings"));
+    if (!days(input.days) || !days(input.slackDays) || typeof input.reviewed !== "boolean") throw refuse(lang, 400, "station.archiving.badSettings");
     const { days: idle, slackDays, reviewed } = input;
     await this.save(viewer, "archiving", (raw) => {
       raw.autoArchiveDays = idle;
@@ -2876,8 +2878,8 @@ export class Accounts {
   /// PUT /auto-chats (a workspace manager's): whether this station accepts automatically assigned new chats and presets
   /// (`acceptAutoChats` in config.json; opt-in, defaults to false).
   async putAutoChats(input: Record<string, unknown>, viewer: Viewer, lang: Lang = stationLang()): Promise<void> {
-    if (!manages(viewer)) throw new Refusal(403, tr(lang, "station.autoChats.managersOnly"));
-    if (typeof input.enabled !== "boolean") throw new Refusal(400, tr(lang, "station.autoChats.badSettings"));
+    if (!manages(viewer)) throw refuse(lang, 403, "station.autoChats.managersOnly");
+    if (typeof input.enabled !== "boolean") throw refuse(lang, 400, "station.autoChats.badSettings");
     const enabled = input.enabled;
     await this.save(viewer, "auto chats", (raw) => {
       raw.acceptAutoChats = enabled;
@@ -2887,9 +2889,9 @@ export class Accounts {
   /// PUT /runtimes (a workspace manager's): enable or disable a runtime on this station
   /// (`disabledRuntimes` in config.json).
   async putDisabledRuntimes(input: Record<string, unknown>, viewer: Viewer, lang: Lang = stationLang()): Promise<void> {
-    if (!manages(viewer)) throw new Refusal(403, tr(lang, "station.runtimes.managersOnly"));
+    if (!manages(viewer)) throw refuse(lang, 403, "station.runtimes.managersOnly");
     const runtime = runtimeKind(input.runtime);
-    if (runtime === undefined || typeof input.enabled !== "boolean") throw new Refusal(400, tr(lang, "station.runtimes.badSettings"));
+    if (runtime === undefined || typeof input.enabled !== "boolean") throw refuse(lang, 400, "station.runtimes.badSettings");
     const enabled = input.enabled;
     await this.save(viewer, `runtime ${runtime}`, (raw) => {
       const current = new Set<Runtime>(
@@ -2907,19 +2909,19 @@ export class Accounts {
 
   /// POST /automatic-decisions/review: the done chats no decision has answered, reviewed now in the background; how many.
   async reviewUndecided(viewer: Viewer, lang: Lang = stationLang()): Promise<number> {
-    if (!manages(viewer)) throw new Refusal(403, tr(lang, "station.decisions.managersOnlyReview"));
+    if (!manages(viewer)) throw refuse(lang, 403, "station.decisions.managersOnlyReview");
     const review = this.deps.reviewUndecided;
-    if (!review) throw new Refusal(503, tr(lang, "station.decisions.reviewUnsupported"));
-    if (!this.settings().automaticDecisions.completion.enabled) throw new Refusal(409, tr(lang, "station.decisions.enableFirst"));
+    if (!review) throw refuse(lang, 503, "station.decisions.reviewUnsupported");
+    if (!this.settings().automaticDecisions.completion.enabled) throw refuse(lang, 409, "station.decisions.enableFirst");
     const queued = await review();
-    if (!this.settings().automaticDecisions.completion.enabled) throw new Refusal(409, tr(lang, "station.decisions.enableFirst"));
-    if (queued === null) throw new Refusal(409, tr(lang, "station.decisions.modelUnavailable"));
+    if (!this.settings().automaticDecisions.completion.enabled) throw refuse(lang, 409, "station.decisions.enableFirst");
+    if (queued === null) throw refuse(lang, 409, "station.decisions.modelUnavailable");
     return queued;
   }
 
   /// POST /automatic-decisions/refresh: every profile checked again (four at a time), its decision models probed anew.
   async refreshDecisionModels(viewer: Viewer, lang: Lang = stationLang()) {
-    if (!manages(viewer)) throw new Refusal(403, tr(lang, "station.decisions.managersOnlyRefresh"));
+    if (!manages(viewer)) throw refuse(lang, 403, "station.decisions.managersOnlyRefresh");
     await this.checkEach(this.profiles().filter((p) => p.enabled !== false).map((p) => p.id), lang, true);
   }
 
@@ -3005,12 +3007,12 @@ export class Accounts {
   /// PUT /automatic-decisions/policy (a workspace manager's): the policy in words and its options; the done chats are
   /// checked again under it.
   putArchivePolicy(input: Record<string, unknown>, viewer: Viewer, lang: Lang = stationLang()) {
-    if (!manages(viewer)) throw new Refusal(403, tr(lang, "station.decisions.managersOnlyPolicy"));
+    if (!manages(viewer)) throw refuse(lang, 403, "station.decisions.managersOnlyPolicy");
     let changed: string | null;
     try {
       changed = savePolicy(this.deps.store, input, { kind: "person", email: viewer.email, name: viewer.name || null }, null, lang);
     } catch (e) {
-      throw new Refusal(400, (e as Error).message);
+      throw thrownRefusal(e, 400);
     }
     if (changed !== null) this.deps.reviewUndecided?.();
   }
@@ -3443,7 +3445,7 @@ export class Accounts {
   /// GET /profiles/:id/fusion: the Devin Fusion catalog from the profile's last check (null on borrowed or non-Devin profiles).
   fusionView(id: string): Json {
     const profile = this.profile(id);
-    if (!profile) throw new Refusal(404, `unknown profile ${id}`);
+    if (!profile) throw refuse(stationLang(), 404, "station.profile.notFound");
     if (borrowed(profile)) return null;
     return this.checks.get(id)?.fusion ?? null;
   }
@@ -3574,7 +3576,7 @@ function lastOfRuntime(raw: Json, runtime: Runtime, id: string, lang: Lang) {
   const users = (Array.isArray(raw?.connects) ? raw.connects : [])
     .filter((c: Json) => c?.bind?.runtime === runtime)
     .map((c: Json) => (typeof c?.slack?.botName === "string" && c.slack.botName !== "" ? c.slack.botName : c.id));
-  if (users.length > 0) throw new Error(tr(lang, "station.profile.lastForRuntime", { runtime, users: users.join(tr(lang, "station.list.separator")) }));
+  if (users.length > 0) throw refuse(lang, 400, "station.profile.lastForRuntime", { runtime, users: users.join(tr(lang, "station.list.separator")) });
 }
 
 /// The account a subscription home is signed in as, when its files say (Codex's id token, Claude's account record),

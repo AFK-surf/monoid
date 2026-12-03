@@ -20,6 +20,7 @@ import { Clock, Effect, Exit, FiberSet, Scope } from "effect";
 import { langOfCore } from "../api/request.ts";
 import { wall } from "../ops/fibers.ts";
 import { type Lang, tr } from "../ops/i18n.ts";
+import { CodedRefusal, type NoticeCode, code, errorCodeOf, quote, render } from "../ops/notice-code.ts";
 import { log } from "../ops/log.ts";
 import { platform } from "../platform/index.ts";
 import type { Viewer } from "../mesh/credential.ts";
@@ -322,27 +323,31 @@ export async function answerAdb(shares: Shares, conn: Connection, viewer: Viewer
   const headers: Record<string, string> = {};
   for (const [k, v] of Object.entries(head.headers ?? {})) if (typeof v === "string") headers[k] = v;
   const asked = langOfCore(headers);
-  const reply = async (status: number, message: string, code?: string) => {
+  const reply = async (status: number, message: string, code?: string, errorCode?: NoticeCode) => {
     await writeLine(stream, { status, headers: { "content-type": "application/json" } });
-    await stream.write(Buffer.from(JSON.stringify(code === undefined ? { message } : { message, code })));
+    await stream.write(Buffer.from(JSON.stringify({ message, ...(code === undefined ? {} : { code }), ...(errorCode === undefined ? {} : { errorCode }) })));
     await stream.finish();
+  };
+  const refused = (status: number, key: string) => {
+    const c = code(key);
+    return reply(status, render(c, asked), undefined, c);
   };
   const op = ask.op;
   if (op === "share") return offer(shares, conn, viewer, device, ask, asked, stream);
   if (op === "pair" || op === "grant") {
     const share = shares.byKey.get(device);
-    if (!share) return reply(409, tr(asked, "station.adb.notSharing"));
-    let done: { ok: true; message: string } | { ok: false; error: string; code?: string };
+    if (!share) return refused(409, "station.adb.notSharing");
+    let done: { ok: true; message: string } | { ok: false; error: string; code?: string; errorCode?: NoticeCode };
     try {
       const message = op === "pair" ? await pair(shares, share, typeof ask.code === "string" ? ask.code : "", asked) : await grant(shares, share, asked);
       done = { ok: true, message };
     } catch (e) {
-      done = { ok: false, error: (e as Error).message, ...(e instanceof GrantRefused ? { code: GRANT_REFUSED } : {}) };
+      done = { ok: false, error: (e as Error).message, ...(e instanceof GrantRefused ? { code: GRANT_REFUSED } : {}), ...(errorCodeOf(e) !== undefined ? { errorCode: errorCodeOf(e)! } : {}) };
     }
     log.info("adb", "adb asked", { email: viewer.email, op, done: done.ok ? done.message : `error: ${done.error}` });
-    return done.ok ? reply(200, done.message) : reply(422, done.error, done.code);
+    return done.ok ? reply(200, done.message) : reply(422, done.error, done.code, done.errorCode);
   }
-  return reply(400, tr(asked, "station.adb.unknownAsk"));
+  return refused(400, "station.adb.unknownAsk");
 }
 
 /// Resolves "silent" once `conn` has answered nothing for SILENT_MS (never, with an addon that cannot ask); `stop` ends
@@ -758,11 +763,11 @@ async function connectIn(shares: Shares, share: Share, server: string[], adb: st
 
 /// `adb pair` through the phone's pairing port (open while its 使用配对码配对设备 dialog is), then connected anew.
 async function pair(shares: Shares, share: Share, typed: string, lang: Lang): Promise<string> {
-  const code = [...typed].filter((c) => c >= "0" && c <= "9").join("");
-  if (code.length !== 6) throw new Error(tr(lang, "station.adb.codeDigits"));
-  if (share.info.pair !== true) throw new Error(tr(lang, "station.adb.pairingClosed"));
+  const digits = [...typed].filter((c) => c >= "0" && c <= "9").join("");
+  if (digits.length !== 6) throw new CodedRefusal(code("station.adb.codeDigits"), { lang });
+  if (share.info.pair !== true) throw new CodedRefusal(code("station.adb.pairingClosed"), { lang });
   const adb = await shares.adbAsync();
-  if (adb === null) throw new Error(tr(lang, "station.adb.noAdb"));
+  if (adb === null) throw new CodedRefusal(code("station.adb.noAdb"), { lang });
   // A port for this pairing alone, its one connection the phone's pairing port.
   const server = await listenOn(0);
   const port = (server.address() as net.AddressInfo).port;
@@ -777,7 +782,7 @@ async function pair(shares: Shares, share: Share, typed: string, lang: Lang): Pr
   });
   let said: string;
   try {
-    said = await run(adb, ["pair", `127.0.0.1:${port}`, code], shares.limits.long);
+    said = await run(adb, ["pair", `127.0.0.1:${port}`, digits], shares.limits.long);
   } finally {
     timer();
     server.close();
@@ -788,7 +793,7 @@ async function pair(shares: Shares, share: Share, typed: string, lang: Lang): Pr
     const late = wall.after(TUNNEL_OPEN, () => done.abort());
     void tunnelled.finally(late);
   }
-  if (!said.includes("Successfully paired")) throw new Error(tr(lang, "station.adb.pairFailed", { said }));
+  if (!said.includes("Successfully paired")) throw new CodedRefusal(code("station.adb.pairFailed", { said: quote(said) }), { lang });
   void connect(shares, share).catch(() => {});
   return tr(lang, "station.adb.paired");
 }
@@ -835,21 +840,21 @@ export async function keepTcp(shares: Shares, share: Pick<Share, "info" | "seria
 export const GRANT_REFUSED = "adb_grant_refused";
 
 /// What the phone said no to the shell's grant with (MIUI, ColorOS), its words the person's.
-class GrantRefused extends Error {}
+class GrantRefused extends CodedRefusal {}
 
 /// Lets the app turn Wireless debugging on itself from now on (`WRITE_SECURE_SETTINGS`): the app asks, each time the
 /// phone is newly held here while it may not yet (AdbShareService).
 async function grant(shares: Shares, share: Share, lang: Lang): Promise<string> {
   const pkg = share.info.package;
-  if (!pkg) throw new Error(tr(lang, "station.adb.noPackage"));
+  if (!pkg) throw new CodedRefusal(code("station.adb.noPackage"), { lang });
   const adb = await shares.adbAsync();
-  if (adb === null) throw new Error(tr(lang, "station.adb.noAdb"));
+  if (adb === null) throw new CodedRefusal(code("station.adb.noAdb"), { lang });
   const server = ((await serversOf(shares, share)) ?? [[]])[0]!;
   const said = await run(adb, [...server, "-s", share.serial(), "shell", "pm", "grant", pkg, "android.permission.WRITE_SECURE_SETTINGS"], shares.limits.long);
   // Quiet is granted. MIUI and ColorOS refuse the shell's grant (a SecurityException, a page of stack) until a switch in
   // Developer options is on: said as which one; anything else, by its first line.
-  if (/GRANT_RUNTIME_PERMISSIONS/.test(said)) throw new GrantRefused(tr(lang, "station.adb.grantRefused"));
-  if (said !== "") throw new Error(tr(lang, "station.adb.grantFailed", { said: said.split("\n")[0]!.trim() }));
+  if (/GRANT_RUNTIME_PERMISSIONS/.test(said)) throw new GrantRefused(code("station.adb.grantRefused"), { lang });
+  if (said !== "") throw new CodedRefusal(code("station.adb.grantFailed", { said: quote(said.split("\n")[0]!.trim()) }), { lang });
   return tr(lang, "station.adb.granted");
 }
 

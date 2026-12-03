@@ -5,6 +5,7 @@
 import { createHash, createPublicKey, verify } from "node:crypto";
 import * as form from "../client/core-ts/src/lock-form.ts";
 import * as rules from "./rules-runtime.ts";
+import type { NoticeCode } from "../client/i18n/notice-code.ts";
 
 export type Sig =
   | { key: string; alg: "Ed25519" | "ES256"; sig: string }
@@ -320,6 +321,9 @@ export function fold(entries: Entry[], now: number | null): LockState {
   return taken(rules.fold_held_js(entries, now, crypto));
 }
 
+/// A device the person's own lock does not let in: its code (the person approves it again).
+const NOT_TRUSTED: NoticeCode = { key: "station.refused.lock.deviceNotTrusted" };
+
 /// The device a connection is, by the base key's proof for its endpoint or (an older client) the endpoint itself, and
 /// that device's member's role in the lock. Throws why it may not connect.
 export function admit(s: LockState, who: { sub: string; endpoint: string; base?: string; proof?: string }, now: number): { device: Device; role: Role } {
@@ -328,11 +332,11 @@ export function admit(s: LockState, who: { sub: string; endpoint: string; base?:
   if (s.genesis === "") {
     let targetId: string;
     if (who.base !== undefined) {
-      if (who.proof === undefined || !endpointProof(s.ws, who.base, who.endpoint, who.proof)) throw new LockRefusal("invalid lock device proof");
+      if (who.proof === undefined || !endpointProof(s.ws, who.base, who.endpoint, who.proof)) throw new LockRefusal("invalid lock device proof", NOT_TRUSTED);
       targetId = who.base;
     } else targetId = who.endpoint;
     const d = deviceEntriesFor(s, targetId).find((e) => e.device.kind === "app" && e.device.sub === who.sub)?.device;
-    if (d === undefined) throw new LockRefusal("this device is not on your personal lock");
+    if (d === undefined) throw new LockRefusal("this device is not on your personal lock", NOT_TRUSTED);
     return { device: d, role: s.members.get(who.sub)?.role ?? "member" };
   }
   const out = rules.admit_one_js(rulesOf(s), who, now, crypto);
@@ -493,9 +497,15 @@ const words = new WeakMap<LockState, string>();
 export const stateWord = (s: LockState): string => words.get(s) ?? s.head;
 export const sayWord = (s: LockState, word: string): void => void words.set(s, word);
 
-/// A refusal by the lock (the client asks to be confirmed), not a bad credential.
+/// A refusal by the lock (the client asks to be confirmed), not a bad credential. `errorCode`: its words as a station
+/// code (client/i18n/notice-code.ts), sent beside them (station/src/ops/notice-code.ts `errorCodeOf`).
 export class LockRefusal extends Error {
   readonly code = "lock_unconfirmed";
+  readonly errorCode: NoticeCode | undefined;
+  constructor(message: string, errorCode?: NoticeCode) {
+    super(message);
+    this.errorCode = errorCode;
+  }
 }
 
 /// A short code for a device, both sides work it out from its base key: what a person compares before confirming it.

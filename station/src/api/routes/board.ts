@@ -6,7 +6,7 @@
 // `{draft, file, name}` copies it among the uploads for a message to take, answered as POST /uploads answers. A station
 // from before answers 404 `no route …`. What is brought that does not check is answered 400 (a DraftRefusal); what
 // fails here (the disk) 500, with its words.
-import { type Answer, type Request, error, json, param } from "../request.ts";
+import { type Answer, type Request, genericError, json, param, thrownAnswer } from "../request.ts";
 import type { Route } from "../admin.ts";
 import { DraftRefusal } from "../../../../client/core-ts/src/board-drafts.ts";
 import type { BoardDrafts } from "../../sessions/board-drafts.ts";
@@ -35,7 +35,7 @@ export function routes({ drafts, told }: BoardDeps): Route[] {
       method: "GET",
       pattern: /^\/board\/drafts$/,
       handle: async (r: Request): Promise<Answer> => {
-        if (!r.viewer.sub) return error(403, own);
+        if (!r.viewer.sub) return genericError(403, own);
         return json(200, JSON.stringify(await drafts.said(r.viewer.workspace, r.viewer.sub)));
       },
     },
@@ -43,17 +43,17 @@ export function routes({ drafts, told }: BoardDeps): Route[] {
       method: "PUT",
       pattern: /^\/board\/drafts$/,
       handle: async (r: Request): Promise<Answer> => {
-        if (!r.viewer.sub) return error(403, own);
-        if (r.body.length > BODY_MOST) return error(413, "request too large");
+        if (!r.viewer.sub) return genericError(403, own);
+        if (r.body.length > BODY_MOST) return genericError(413, "request too large");
         const b = body(r);
-        if (b === null) return error(400, "invalid JSON");
+        if (b === null) return genericError(400, "invalid JSON");
         try {
           const { changed, ...said } = await drafts.carry(r.viewer.workspace, r.viewer.sub, b.drafts);
           if (changed) told?.(r.viewer.workspace, r.viewer.sub);
           return json(200, JSON.stringify(said));
         } catch (e) {
-          if (e instanceof DraftRefusal) return error(400, e.message);
-          return error(500, (e as Error)?.message ?? String(e));
+          if (e instanceof DraftRefusal) return thrownAnswer(e, 400);
+          return thrownAnswer(e, 500);
         }
       },
     },
@@ -61,14 +61,14 @@ export function routes({ drafts, told }: BoardDeps): Route[] {
       method: "POST",
       pattern: /^\/board\/files$/,
       handle: async (r: Request): Promise<Answer> => {
-        if (!r.viewer.sub) return error(403, own);
+        if (!r.viewer.sub) return genericError(403, own);
         const b = body(r);
-        if (b === null) return error(400, "invalid JSON");
+        if (b === null) return genericError(400, "invalid JSON");
         try {
           return json(200, JSON.stringify(await drafts.keep(r.viewer.workspace, r.viewer.sub, text(b.draft), text(b.file), text(b.path))));
         } catch (e) {
-          if (e instanceof DraftRefusal) return error(400, e.message);
-          return error(500, (e as Error)?.message ?? String(e));
+          if (e instanceof DraftRefusal) return thrownAnswer(e, 400);
+          return thrownAnswer(e, 500);
         }
       },
     },
@@ -76,9 +76,9 @@ export function routes({ drafts, told }: BoardDeps): Route[] {
       method: "GET",
       pattern: /^\/board\/files$/,
       handle: async (r: Request): Promise<Answer> => {
-        if (!r.viewer.sub) return error(403, own);
+        if (!r.viewer.sub) return genericError(403, own);
         const got = await drafts.bytes(r.viewer.workspace, r.viewer.sub, param(r, "draft") ?? "", param(r, "file") ?? "");
-        if (got === null) return error(404, "no such file");
+        if (got === null) return genericError(404, "no such file");
         return { status: 200, headers: { "content-type": got.type, "cache-control": "no-store" }, body: got.bytes };
       },
     },
@@ -86,11 +86,11 @@ export function routes({ drafts, told }: BoardDeps): Route[] {
       method: "POST",
       pattern: /^\/board\/stage$/,
       handle: async (r: Request): Promise<Answer> => {
-        if (!r.viewer.sub) return error(403, own);
+        if (!r.viewer.sub) return genericError(403, own);
         const b = body(r);
-        if (b === null) return error(400, "invalid JSON");
+        if (b === null) return genericError(400, "invalid JSON");
         const staged = await drafts.stage(r.viewer.workspace, r.viewer.sub, text(b.draft), text(b.file), text(b.name));
-        if (staged === null) return error(404, "no such file");
+        if (staged === null) return genericError(404, "no such file");
         return json(200, JSON.stringify(staged));
       },
     },

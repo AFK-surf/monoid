@@ -18,6 +18,7 @@ import { Deferred, Effect, Exit, Scope, type Fiber } from "effect";
 import type { Inner } from "../core.ts";
 import { join } from "../data.ts";
 import { CoreError, asCoreError } from "../error.ts";
+import { noRoute, wordsOf } from "../notice-code.ts";
 import { current as currentLang, t } from "../i18n.ts";
 import { encode, type Effect as OpEffect, type Request } from "../ops.ts";
 import { topicKey, type Topic } from "../protocol.ts";
@@ -1746,7 +1747,7 @@ export class StationsSync {
       if (asked._tag === "Failure") {
         // Not answered: failed as a read is. Answered no (a station from before has no such route): read whole.
         if (asked.failure.status === undefined) return yield* Effect.fail(asked.failure);
-        if (asked.failure.status === 404 && asked.failure.message.startsWith("no route ")) link.changesRefused = this.#core.host.nowMs();
+        if (asked.failure.status === 404 && noRoute(asked.failure)) link.changesRefused = this.#core.host.nowMs();
         return yield* whole;
       }
       const order = get(asked.success, "order");
@@ -2362,7 +2363,7 @@ export class StationsSync {
         // (of the rest, a batch its station will not answer is let go of with this sweep: put back, it would be asked
         // again as its workspace is switched to, each time)
         if (!idle || retried) putBack();
-        if (e.status === 404 && e.message.startsWith("no route ")) {
+        if (e.status === 404 && noRoute(e)) {
           link.batchRefused = this.#core.host.nowMs();
           return idle ? undefined : yield* this.#historyEach(address);
         }
@@ -3231,7 +3232,7 @@ export class StationsSync {
           if (stale()) return;
           if (changed._tag === "Failure") {
             const status = changed.failure.status;
-            if (status === 404 && changed.failure.message.startsWith("no route ")) {
+            if (status === 404 && noRoute(changed.failure)) {
               link.sharedChangesRefused = this.#core.host.nowMs();
               if (link.build !== null) this.#core.data.setSharedNoRouteBuild(address, link.build);
               // Fall through to whole GET /chats?shared=1.
@@ -4293,7 +4294,7 @@ export class StationsSync {
           if (status === undefined) return yield* Effect.fail(CoreError.invalid(t("station.core.progressUnreadable")));
           if (get(status, "state") === "failed") {
             const name = str(get(item, "name")) ?? id;
-            const message = str(get(status, "message")) ?? t("station.core.retryInDetails");
+            const message = wordsOf(get(status, "message"), get(status, "messageCode")) ?? t("station.core.retryInDetails");
             return yield* Effect.fail(CoreError.invalid(t("station.core.updateFailed", { name, error: message })));
           }
           if (get(status, "state") !== "updating") break;

@@ -1,3 +1,6 @@
+// FROZEN: the text-matching regexes and phrase tables here read only entries from before notice codes and from older
+// stations. Add no new regex: every new station notice is coded (client/i18n/notice-code.ts) and rendered by
+// notice-code.ts.
 // still.fail's own notices in a chat, as the clients draw them (the web's Chat.tsx SystemNotice, the desktop's
 // sfdesk/message.mbt): self-contained, for the web's demo core too.
 import { tr, type Lang } from "./i18n.ts";

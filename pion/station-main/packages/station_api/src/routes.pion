@@ -91,17 +91,18 @@ pub fn split_segments(path : String) -> Array[String] {
   out
 }
 
-fn require_manager(r : ApiRequest, msg : String) -> Option[ApiError] {
+/// `key`: the refusal's words (no args) said in the requester's language.
+fn require_manager(r : ApiRequest, key : String) -> Option[ApiError] {
   if !r.viewer.manages_station() {
-    Some(ApiError::new(403, msg))
+    Some(ApiError::refused(403, r.lang, key))
   } else {
     None
   }
 }
 
-fn require_workspace_manager(r : ApiRequest, msg : String) -> Option[ApiError] {
+fn require_workspace_manager(r : ApiRequest, key : String) -> Option[ApiError] {
   if !r.viewer.is_manager() {
-    Some(ApiError::new(403, msg))
+    Some(ApiError::refused(403, r.lang, key))
   } else {
     None
   }
@@ -180,7 +181,7 @@ pub fn handle_events_route(
   seen_store : SeenStore,
 ) -> station_http::HandlerAction {
   match host.events {
-    None => station_http::HandlerAction::Respond(json_error(503, "events not ready"))
+    None => station_http::HandlerAction::Respond(json_generic(503, "events not ready"))
     Some(hub) => {
       let running = station_common::opt_str_is(r.param("running"), "1")
       let spare : Option[Array[String]] = if running && station_common::opt_str_is(r.param("spare"), "1") {
@@ -303,7 +304,7 @@ pub fn dispatch_core_route(
   if m == "GET" && n == 1 && segs[0] == "search" {
     let q = r.param("q").unwrap_or("")
     if utf16_len(q) > SEARCH_MAX_QUERY_UTF16 {
-      return Some(RouteResult::err(ApiError::new(400, "a search is at most 200 characters")))
+      return Some(RouteResult::err(ApiError::refused(400, r.lang, "station.refused.search.tooLong", args=[("limit", base_codec::json_int(SEARCH_MAX_QUERY_UTF16))])))
     }
     let people = people_search_kinds()
     let kinds : Array[String] = match r.param("kinds") {
@@ -337,7 +338,7 @@ pub fn dispatch_core_route(
     })
   }
   if m == "PUT" && n == 2 && segs[0] == "search" && segs[1] == "settings" {
-    match require_manager(r, "only the workspace's owners and admins set what the station's search finds") {
+    match require_manager(r, "station.refused.search.managersOnly") {
       Some(e) => return Some(RouteResult::err(e))
       None => ()
     }
@@ -346,7 +347,7 @@ pub fn dispatch_core_route(
       Err(e) => return Some(RouteResult::err(e))
     }
     match station_common::json_bool_field(body, "personal") {
-      None => return Some(RouteResult::err(ApiError::new(400, "personal is true or false")))
+      None => return Some(RouteResult::err(ApiError::generic(400, "personal is true or false")))
       Some(p) => {
         return Some(match (host.call)("search.settings", r, [], body) {
           Ok(_) => RouteResult::ok(base_codec::json_obj([("personal", base_codec::json_bool(p))]))
@@ -385,7 +386,7 @@ pub fn dispatch_core_route(
   }
   if m == "POST" && n == 4 && segs[0] == "resources" && segs[1] == "processes" && segs[3] == "e" + "nd" {
     match parse_uint_str(segs[2]) {
-      None => return Some(RouteResult::err(ApiError::new(400, "invalid pid")))
+      None => return Some(RouteResult::err(ApiError::generic(400, "invalid pid")))
       Some(_) => return Some(call_with_json(host, "resources.process.end", r, [segs[2]]))
     }
   }
@@ -529,7 +530,7 @@ pub fn dispatch_core_route(
       }
       if m == "POST" && n == 3 && segs[2] == "report" {
         match parse_uint_str(tid) {
-          None => return Some(RouteResult::err(ApiError::new(404, "unknown thread " + tid)))
+          None => return Some(RouteResult::err(ApiError::refused(404, r.lang, "station.refused.chat.gone")))
           Some(_) => {
             let body = match r.json_input() {
               Ok(v) => v
@@ -538,14 +539,14 @@ pub fn dispatch_core_route(
             match station_common::json_int_field(body, "n") {
               Some(entry_n) => {
                 if entry_n < 1 {
-                  return Some(RouteResult::err(ApiError::new(400, "n must be a positive integer")))
+                  return Some(RouteResult::err(ApiError::generic(400, "n must be a positive integer")))
                 }
                 return Some(match (host.call)("feedback.report", r, [tid], body) {
                   Ok(v) => RouteResult::ok(v)
                   Err(e) => RouteResult::err(e)
                 })
               }
-              None => return Some(RouteResult::err(ApiError::new(400, "n must be a positive integer")))
+              None => return Some(RouteResult::err(ApiError::generic(400, "n must be a positive integer")))
             }
           }
         }

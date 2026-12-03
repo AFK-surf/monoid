@@ -8,12 +8,13 @@
 // (the admin API refuses their writes). A refusal is `{error, code}` with the code's status (CODES).
 import { homedir } from "node:os";
 import { basename } from "node:path";
-import { type Answer, type Request, json, param } from "../request.ts";
+import { type Answer, type Request, Refused, genericError, genericRefusal, json, param, refusedAnswer } from "../request.ts";
 import type { Route } from "../admin.ts";
 import type { ConfigFile } from "../../ops/config.ts";
-import { type Lang, tr } from "../../ops/i18n.ts";
+import type { Lang } from "../../ops/i18n.ts";
+import { type NoticeArg, code, errorCodeOf, genericCode, quote, render, validCode, wordsIn } from "../../ops/notice-code.ts";
 import { readOnly } from "../../mesh/credential.ts";
-import { CODES, Drive, DriveError, MAX_READ, MOST_ROOTS, TOO_BIG, rootsOf } from "../../drive/drive.ts";
+import { CODES, Drive, DriveError, MAX_READ, MOST_ROOTS, rootsOf } from "../../drive/drive.ts";
 import { FolderWatches } from "../../drive/watch.ts";
 import { platform } from "../../platform/index.ts";
 
@@ -29,21 +30,42 @@ const anywhere = (r: { viewer: Request["viewer"] }) => !readOnly(r.viewer);
 /// The drive as the asker's workspace has it: the folders that workspace pinned.
 export const driveOf = (drive: Drive, r: { viewer: Request["viewer"] }) => (r.viewer.home === false ? drive.scoped(r.viewer.workspace) : drive);
 
-/// A refusal in the asker's words (`station.drive.<code>`, after the path it is about, if any). One for a folder macOS
-/// keeps from the station that still.fail Helper may not open yet says so, and whether its window is up on that Mac.
+/// A refusal in the asker's words (`station.drive.<code>`, after the path it is about, if any: `station.drive.about` frames
+/// the two). One for a folder macOS keeps from the station that still.fail Helper may not open yet says so, and whether
+/// its window is up on that Mac. What is not a DriveError keeps the code it carries (another station's refusal, a request's
+/// `Refused`, with its status), else says it is a read or write error.
 export const refused = (e: unknown, lang: Lang): Answer => {
   const d = e instanceof DriveError ? e : new DriveError("io", (e as Error).message);
-  const words = d.need
-    ? tr(lang, d.need.window === "up" ? "station.drive.helperAsking" : d.need.window === "closed" ? "station.drive.helperClosed" : "station.drive.helperNeeded", { folder: folderWords(d.need.grant, d.need.top, lang) })
-    : tr(lang, d.code === "permission" && d.message === MANAGE ? "station.drive.manage" : d.code === "too_large" && d.message === TOO_BIG ? "station.drive.tooBigToSend" : `station.drive.${d.code}`);
-  return json(CODES[d.code], JSON.stringify({ error: d.about ? `${d.about}: ${words}` : words, code: d.code, ...(d.have !== undefined ? { have: d.have } : {}) }));
+  const carried = e instanceof DriveError ? undefined : errorCodeOf(e);
+  const status = e instanceof DriveError ? CODES[d.code] : typeof (e as { status?: unknown })?.status === "number" ? (e as { status: number }).status : CODES.io;
+  const inner = d.need
+    ? code(d.need.window === "up" ? "station.drive.helperAsking" : d.need.window === "closed" ? "station.drive.helperClosed" : "station.drive.helperNeeded", { folder: folderCode(d.need.grant, d.need.top) })
+    : (d.errorCode ?? carried ?? code(`station.drive.${d.code}`));
+  const errorCode = d.about ? code("station.drive.about", { path: quote(d.about), reason: inner }) : inner;
+  // (a carried generic code keeps its English cause, as `wordsIn` says a `Refused`'s)
+  const error = carried !== undefined ? wordsIn({ text: (e as Error).message, code: carried }, lang) : render(errorCode, lang);
+  return json(status, JSON.stringify({ error, code: d.code, ...(d.have !== undefined ? { have: d.have } : {}), ...(validCode(errorCode) ? { errorCode } : {}) }));
 };
 
-const MANAGE = "a read-only member does not pin folders";
+/// A read-only member pins no folder.
+const manage = () => new DriveError("permission", code("station.drive.manage"));
 
-/// A protected folder as people call it: the home's by their names in the asker's words, a disk by its own.
-const folderWords = (grant: string, top: string, lang: Lang) =>
-  grant === "documents" || grant === "desktop" || grant === "downloads" ? tr(lang, `station.drive.place.${grant[0]!.toUpperCase()}${grant.slice(1)}`) : basename(top) || top;
+/// A root a person named that cannot be one (`station.refused.drive.<key>`), refused as the drive refuses.
+const rootRefusal = (key: string, args: Record<string, NoticeArg> = {}) => new DriveError("invalid_request", code(`station.refused.drive.${key}`, args));
+
+/// A path named as a root, trimmed: refused when it is empty, too long, holds a NUL, is not absolute or goes up a folder.
+/// (The path in a refusal is quoted: one longer than a code holds keeps its first `MAX_TEXT` units, as Pion does.)
+const rootNamed = (named: string): string => {
+  const p = named.trim();
+  if (p === "" || p.length > 4096 || p.includes("\0")) throw rootRefusal("badRoot");
+  if (!platform.paths.rooted(p)) throw rootRefusal("rootNotAbsolute", { path: quote(p) });
+  if (p.split(/[\\/]/).includes("..")) throw rootRefusal("rootDotDot", { path: quote(p) });
+  return p;
+};
+
+/// A protected folder as people call it: the home's by their names (a code, said in the asker's words), a disk by its own.
+const folderCode = (grant: string, top: string): NoticeArg =>
+  grant === "documents" || grant === "desktop" || grant === "downloads" ? code(`station.drive.place.${grant[0]!.toUpperCase()}${grant.slice(1)}`) : basename(top) || top;
 
 /// A number from the query: its fallback when not there, -1 when not one.
 const num = (r: Request, name: string, fallback: number) => {
@@ -89,6 +111,8 @@ export function routes({ drive: whole, config, home = homedir(), changed, stage 
     try {
       return json(200, JSON.stringify(await f(r)));
     } catch (e) {
+      // (a protocol's refusal keeps its English cause under the generic code of its status)
+      if (e instanceof Refused && e.errorCode !== undefined && e.errorCode.key === genericCode(e.status).key) return refusedAnswer(e);
       return refused(e, r.lang);
     }
   };
@@ -98,15 +122,18 @@ export function routes({ drive: whole, config, home = homedir(), changed, stage 
       method: "PUT",
       pattern: /^\/drive\/roots$/,
       handle: answer(async (r) => {
-        if (!anywhere(r)) throw new DriveError("permission", MANAGE);
-        const asked = body(r).roots;
-        if (!Array.isArray(asked) || asked.length > MOST_ROOTS || asked.some((p) => typeof p !== "string")) throw new DriveError("invalid_request", `roots: at most ${MOST_ROOTS} paths`);
+        if (!anywhere(r)) throw manage();
+        const said = body(r).roots;
+        // (not paths at all is a protocol's refusal: its cause under the generic code; a person's, their own words)
+        if (!Array.isArray(said) || said.some((p) => typeof p !== "string")) throw genericRefusal(400, "roots: an array of paths");
+        if (said.length > MOST_ROOTS) throw rootRefusal("tooManyRoots", { limit: MOST_ROOTS });
+        const asked = (said as string[]).map((p) => rootNamed(p));
         // The asker's workspace's own list: one the station joined keeps its own (`drive.workspaces`).
         const ws = r.viewer.home === false ? r.viewer.workspace : null;
         const drive = whole;
         const before = rootsOf(config.raw(), ws);
         const roots: string[] = [];
-        for (const p of asked as string[]) {
+        for (const p of asked) {
           // One named before stays even while it is not there (a disk not mounted): it is only checked when new.
           const clean = before.find((b) => b === p) ?? (await drive.checkRoot(p));
           if (!roots.includes(clean)) roots.push(clean);
@@ -123,7 +150,7 @@ export function routes({ drive: whole, config, home = homedir(), changed, stage 
       method: "GET",
       pattern: /^\/drive\/folders$/,
       handle: answer(async (r) => {
-        if (!anywhere(r)) throw new DriveError("permission", MANAGE);
+        if (!anywhere(r)) throw manage();
         return whole.folders(param(r, "path") ?? "", home, r.lang);
       }),
     },
@@ -233,7 +260,7 @@ function followed(watches: FolderWatches, dir: string): Answer {
     changed = true;
     wake?.();
   });
-  if (stop === null) return json(503, JSON.stringify({ error: "the folder cannot be watched now" }));
+  if (stop === null) return genericError(503, "the folder cannot be watched now");
   const body: AsyncIterableIterator<Buffer> = {
     [Symbol.asyncIterator]: () => body,
     next: async () => {

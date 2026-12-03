@@ -19,6 +19,7 @@ import { Effect, Exit, Scope, type Clock } from "effect";
 import { TestClock } from "effect/testing";
 import { PeerBus, Refused, bytesOf, withBytes } from "../src/mesh/bus.ts";
 import { Fibers } from "../src/ops/fibers.ts";
+import { errorCodeOf } from "../src/ops/notice-code.ts";
 import { claudeProject } from "../src/read/transcript.ts";
 import { type CarriedFile, type CarryIndex, type Gathered, gatherSoon, placeSoon as place, previewSoon as preview } from "../src/replica/carry.ts";
 import { hashFile, linesOf } from "./carry-reference.ts";
@@ -372,7 +373,7 @@ test("a station retired: its chats, transcripts and rooms go on on the station p
     if (n === 2) writeFileSync(join(ws, "notes.md"), "what I was doing, more and more");
   };
   await a.retire.retire(HOME, B, "p@x");
-  await assert.rejects(a.retire.retire(HOME, C, "p@x"), (e) => e instanceof Refused && /being retired already/.test(e.message), "one retirement at a time");
+  await assert.rejects(a.retire.retire(HOME, C, "p@x"), (e) => e instanceof Refused && e.code?.key === "station.refused.retire.underway" && e.message === tr(stationLang(), "station.refused.retire.underway"), "one retirement at a time");
   await mesh.settle();
   // B refused the file whose bytes changed: the step tried again, gathered again
   const failed = a.retire.overview(HOME).retiring!;
@@ -601,7 +602,7 @@ test("a cancel once B took the chats is refused, and the move finishes", async (
   await mesh.settle();
   a.down = false;
   assert.equal(step(a), "handing");
-  await assert.rejects(a.retire.cancel(HOME), (e) => e instanceof Refused && /took this station's chats already/.test(e.message));
+  await assert.rejects(a.retire.cancel(HOME), (e) => e instanceof Refused && e.code?.key === "station.refused.retire.tookChats" && typeof e.code.args?.name === "string" && e.message === tr(stationLang(), "station.refused.retire.tookChats", e.code.args));
   await mesh.settle();
   assert.equal(step(a), "done");
   assert.deepEqual(a.moved, [[HOME, B]]);
@@ -1104,7 +1105,7 @@ test("a copy put in beside a station's own chats: its threads given ids there, a
   s.insertMessage({ thread: same, ts: "b.0", authorKind: "person", author: "p@x", text: "B's own chat" });
   s.close();
   // refused without `merge`, as before
-  assert.throws(() => build(join(to, "stillfail.db"), dir, files, to), /chats of its own/);
+  assert.throws(() => build(join(to, "stillfail.db"), dir, files, to), (e) => errorCodeOf(e)?.key === "station.refused.copy.notEmpty");
   const connects = connectsThere(["bot"], ["chat", "bot"], ORIGIN, id("b"));
   assert.deepEqual(connects, { bot: `bot@${ORIGIN}` });
   // (copied as it is, to run the program on the same)
@@ -1465,8 +1466,8 @@ test("a station_retire card counts only as an owner or admin of its workspace ch
   await assert.rejects(asks.tool("s2", { action: "start", to: "bbbb" }), /still\.fail app/);
   assert.equal(posted, 0);
   assert.equal((await asks.tool("s1", { action: "start", to: "bbbb" })).card, "posted");
-  assert.deepEqual(await close("member", HOME), [403, { error: OWNERS_ONLY() }]);
-  assert.deepEqual(await close("admin", OTHER), [403, { error: OWNERS_ONLY() }]);
+  assert.deepEqual(await close("member", HOME), [403, { error: OWNERS_ONLY(), errorCode: { key: "station.refused.forbidden", args: { status: 403 } } }]);
+  assert.deepEqual(await close("admin", OTHER), [403, { error: OWNERS_ONLY(), errorCode: { key: "station.refused.forbidden", args: { status: 403 } } }]);
   assert.notEqual(store.pendingCardHeader(chatThread.id), null, "the card still waits");
   assert.deepEqual(starts(), []);
   // a message saying yes ends the card and decides nothing
@@ -1494,7 +1495,7 @@ test("a station_retire card counts only as an owner or admin of its workspace ch
   const forged = store.entriesBetween(other.id, 1, 1_000_000).filter((e) => e.card != null).at(-1)!;
   assert.equal(forged.ts, "3.9");
   const at = (r: Request) => admin.handle(r).then(async (a) => (await asks.settle(), [a.status, JSON.parse(String(a.body))] as const));
-  assert.deepEqual(await at({ method: "PUT", path: `/threads/${other.id}/closed-card`, query: [], headers: {}, body: Buffer.from(JSON.stringify({ n: forged.n, option: confirmLabel("start") })), viewer: { sub: "o", email: "o@x", name: "o", role: "owner", workspace: HOME, device: "d" }, lang: "zh" } as unknown as Request), [403, { error: tr(stationLang(), "station.retire.askGone") }]);
+  assert.deepEqual(await at({ method: "PUT", path: `/threads/${other.id}/closed-card`, query: [], headers: {}, body: Buffer.from(JSON.stringify({ n: forged.n, option: confirmLabel("start") })), viewer: { sub: "o", email: "o@x", name: "o", role: "owner", workspace: HOME, device: "d" }, lang: "zh" } as unknown as Request), [403, { error: tr(stationLang(), "station.retire.askGone"), errorCode: { key: "station.refused.forbidden", args: { status: 403 } } }]);
   assert.notEqual(store.pendingCardHeader(other.id), null, "it stays open");
   asks.chosen({ email: "o@x" } as Json, forged.card, confirmLabel("start"), { thread: other.id, n: forged.n, ts: forged.ts });
   await asks.settle();
@@ -1673,7 +1674,7 @@ test("retiring switched off (module.ts RETIRE_STARTS): POST /retire refused in w
   for (const lang of ["zh", "en"] as const) {
     const r = await post(false, lang);
     assert.equal(r.status, 409);
-    assert.deepEqual(JSON.parse(String(r.body)), { error: tr(lang, "station.retire.off") });
+    assert.deepEqual(JSON.parse(String(r.body)), { error: tr(lang, "station.retire.off"), errorCode: { key: "station.retire.off" } });
   }
   assert.match(tr("zh", "station.retire.off"), /迁走聊天并移出暂时关闭/);
   await mesh.settle();

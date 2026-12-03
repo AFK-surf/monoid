@@ -1182,7 +1182,7 @@ pub fn machine_session(
     None => "undefined"
   }
   if runtime != "claude" && runtime != "codex" && runtime != "agy" {
-    return Err(readops_core::refused(404, "no runtime " + runtime))
+    return Err(readops_core::refused_generic(404, "no runtime " + runtime))
   }
   let id = match readops_core::json_val(args, "id") {
     Some(base_codec::Json::Str(i)) => i
@@ -1201,7 +1201,7 @@ pub fn machine_session(
         _ => false
       }
       let msg = if en { "No such local session: " + id } else { "本机没有这个会话：" + id }
-      return Err(readops_core::refused(404, msg))
+      return Err(readops_core::refused_coded(404, msg, "station.admin.noLocalSession", args=[("id", base_codec::json_str(id))]))
     }
     Err(e) => return Err(e)
   }

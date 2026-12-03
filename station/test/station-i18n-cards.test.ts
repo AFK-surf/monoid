@@ -3,6 +3,7 @@ import { test } from "node:test";
 import { quotesOf } from "../src/api/routes/hub.ts";
 import { setStationCloud, setStationLang, stationLang, tr } from "../src/ops/i18n.ts";
 import { modelName } from "../src/ops/model-name.ts";
+import { errorCodeOf } from "../src/ops/notice-code.ts";
 import { checkedPolicy, defaultPolicy } from "../src/sessions/archive-policy.ts";
 import { renderProposalText } from "../src/sessions/projects.ts";
 
@@ -21,7 +22,9 @@ test("non-Chinese station language renders cards, archive policy, quotes, model 
     for (const o of pol.options) {
       assert.ok(!HAN.test(o.name) && !HAN.test(o.rubric), `unexpected Han in option ${o.id}: ${o.name}`);
     }
-    assert.throws(() => checkedPolicy({ policy: "", options: [] }), (err: Error) => !HAN.test(err.message));
+    assert.throws(() => checkedPolicy({ policy: "", options: [] }), (err: Error) => !HAN.test(err.message) && JSON.stringify(errorCodeOf(err)) === JSON.stringify({ key: "station.archive.policyEmpty" }));
+    // (its code carries the args its words take)
+    assert.throws(() => checkedPolicy({ policy: "x".repeat(4001), options: [] }), (err: Error) => JSON.stringify(errorCodeOf(err)) === JSON.stringify({ key: "station.archive.policyTooLong", args: { max: 4000 } }));
 
     // Quote fallback author follows station language.
     const [q] = quotesOf([{ text: "earlier" }]);

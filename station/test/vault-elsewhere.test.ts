@@ -2,13 +2,18 @@
 // `heard`): a grant asked for that station runs its commands there, in the chat's directory on it, and nowhere else; a
 // secret to keep read there. Two stations' Secrets ask each other directly, as the station transport would carry it.
 // Nothing waits on time: a request's answer is awaited once it is decided, a command's once it has ended.
+import { type Why, isWhy, textOf } from "../src/vault/why.ts";
+const plainItem = (v: PlainItem | Why): PlainItem => {
+  assert.ok(!isWhy(v));
+  return v;
+};
 import assert from "node:assert/strict";
 import { mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
-import { PLAIN, PlainStore } from "../src/vault/plain.ts";
+import { PLAIN, type PlainItem, PlainStore } from "../src/vault/plain.ts";
 import { Secrets } from "../src/vault/secrets.ts";
 import { VaultStore } from "../src/vault/store.ts";
 import { STILLFAIL_SURFACE } from "../src/store/store.ts";
@@ -75,7 +80,7 @@ test("a grant asked for another station: its commands run there, in the chat's d
     const kept = s.here.save("s1", { name: "Router", kind: "token", reason: "keep", value: TOKEN, env: "ROUTER_TOKEN", cwd: s.dir });
     await tick();
     const [toKeep] = s.here.pending(WS, null, { sub: "bob", email: "bob@x.com" });
-    assert.ok(typeof s.here.savedPlain(WS, null, "bob@x.com", { request: toKeep!.id }) !== "string");
+    assert.ok(!isWhy(s.here.savedPlainWhy(WS, null, "bob@x.com", { request: toKeep!.id })));
     await kept;
 
     await assert.rejects(s.here.ask("s1", { item: "Router", reason: "x", station: "mini" }), /no station mini/);
@@ -85,7 +90,7 @@ test("a grant asked for another station: its commands run there, in the chat's d
     assert.deepEqual(r!.runOn, { id: "st-orchard", name: "orchard" });
     assert.match(s.cards.at(-1)!.text, /运行在：orchard/);
     assert.equal(s.cards.at(-1)!.card.vault.station, "orchard");
-    assert.equal(s.here.grantPlain(WS, null, "bob@x.com", { request: r!.id, scope: "hour", timeout: { kind: "idle", seconds: 3600 } }), null);
+    assert.equal(textOf(s.here.grantPlainWhy(WS, null, "bob@x.com", { request: r!.id, scope: "hour", timeout: { kind: "idle", seconds: 3600 } })), null);
     await asked;
     assert.match(s.told.at(-1)!, /Its commands run on orchard/);
 
@@ -109,7 +114,7 @@ test("a grant asked for another station: its commands run there, in the chat's d
     const local = s.here.ask("s1", { item: "Router", reason: "here" });
     await tick();
     const [mine] = s.here.pending(WS, null, { sub: "bob", email: "bob@x.com" });
-    assert.equal(s.here.grantPlain(WS, null, "bob@x.com", { request: mine!.id, scope: "hour", timeout: { kind: "idle", seconds: 3600 } }), null);
+    assert.equal(textOf(s.here.grantPlainWhy(WS, null, "bob@x.com", { request: mine!.id, scope: "hour", timeout: { kind: "idle", seconds: 3600 } })), null);
     await local;
     await assert.rejects(s.here.run("s1", { grant: mine!.id, command: "true", cwd: s.dir, station: "orchard" }), /ask again with secret_use \{station: "orchard"\}/);
 
@@ -127,12 +132,12 @@ test("a timed grant on a station not reached says so; only one that answers it d
     const kept = s.here.save("s1", { name: "Router", kind: "token", reason: "keep", value: TOKEN, env: "ROUTER_TOKEN", cwd: s.dir });
     await tick();
     const [toKeep] = s.here.pending(WS, null, { sub: "bob", email: "bob@x.com" });
-    assert.ok(typeof s.here.savedPlain(WS, null, "bob@x.com", { request: toKeep!.id }) !== "string");
+    assert.ok(!isWhy(s.here.savedPlainWhy(WS, null, "bob@x.com", { request: toKeep!.id })));
     await kept;
     const asked = s.here.ask("s1", { item: "Router", reason: "x", command: "true", station: "orchard" });
     await tick();
     const [r] = s.here.pending(WS, null, { sub: "bob", email: "bob@x.com" });
-    assert.equal(s.here.grantPlain(WS, null, "bob@x.com", { request: r!.id, scope: "hour", timeout: { kind: "idle", seconds: 3600 } }), null);
+    assert.equal(textOf(s.here.grantPlainWhy(WS, null, "bob@x.com", { request: r!.id, scope: "hour", timeout: { kind: "idle", seconds: 3600 } })), null);
     await asked;
     const run = () => s.here.run("s1", { grant: r!.id, command: "true", cwd: join(s.dir, "here"), timeoutMs: 60_000 });
 
@@ -160,8 +165,8 @@ test("a secret to keep read on another station: its command runs there; the valu
     assert.deepEqual(r.runOn, { id: "st-orchard", name: "orchard" });
     assert.equal(s.cards.at(-1)!.card.vault.station, "orchard");
     assert.ok(!JSON.stringify(r).includes(TOKEN));
-    const item = s.here.savedPlain(WS, null, "bob@x.com", { request: r.id });
-    assert.ok(typeof item !== "string" && item.fields.value === TOKEN && r.vault === PLAIN);
+    const item = plainItem(s.here.savedPlainWhy(WS, null, "bob@x.com", { request: r.id }));
+    assert.ok(item.fields.value === TOKEN && r.vault === PLAIN);
     // One whose command fails there says so, the value hidden.
     await assert.rejects(
       s.here.save("s1", { name: "Bad", kind: "token", reason: "x", command: `printf '${TOKEN}'; echo "oops ${TOKEN}" >&2; exit 2`, station: "orchard", cwd: s.dir }),

@@ -11,6 +11,7 @@ import "base_codec"
 import "station_api"
 import "station_replica"
 import "station_common"
+import "station_ops"
 
 fn w17d2_owner(ws : String) -> station_api::Viewer {
   make_test_viewer("owner@example.com", "u-owner", ws, ws == "ws-main", "owner")
@@ -469,5 +470,36 @@ test "wave17e4d: updates.wait, updates.install, copies.restore (202), and xshare
       }
     }
     Err(e) => panic("member xshare.hosts.put failed: " + e.message)
+  }
+}
+
+test "an update's failure words carry their code as messageCode, only where a client takes it" {
+  let (_, _, _api, updates, _mem_fs, _hooks) = make_mem_whole_api_fixture()
+  // (the installer's exit code said in the catalog's frame: the same key and values as `updates.ts` `watchStation`)
+  updates.station.failed_text = Some("installer exited with code 3")
+  updates.station.failed_code = Some(station_ops::notice_code("station.updates.installerExit", [("code", base_codec::json_str("3"))]))
+  let s = base_codec::json_stringify(updates_view_json(updates, base_codec::json_obj([])))
+  if !s.contains("\"message\":\"installer exited with code 3\",\"messageCode\":{\"key\":\"station.updates.installerExit\",\"args\":{\"code\":\"3\"}}") {
+    panic("a coded failure must send messageCode beside message, got: " + s)
+  }
+  // (a command's own words have no code)
+  updates.station.failed_text = Some("npm exploded")
+  updates.station.failed_code = None
+  let plain = base_codec::json_stringify(updates_view_json(updates, base_codec::json_obj([])))
+  if !plain.contains("\"message\":\"npm exploded\"") || plain.contains("messageCode") {
+    panic("a command's words must carry no messageCode, got: " + plain)
+  }
+  // (a code of a key the catalog lacks, or of the wrong values, is never sent)
+  updates.station.failed_text = Some("x")
+  updates.station.failed_code = Some(station_ops::notice_code("station.updates.noSuchKey"))
+  let bad = base_codec::json_stringify(updates_view_json(updates, base_codec::json_obj([])))
+  if bad.contains("messageCode") {
+    panic("an invalid code must not be sent, got: " + bad)
+  }
+  updates.station.failed_text = Some("x")
+  updates.station.failed_code = Some(station_ops::notice_code("station.updates.installerExit"))
+  let missing = base_codec::json_stringify(updates_view_json(updates, base_codec::json_obj([])))
+  if missing.contains("messageCode") {
+    panic("a code missing its value must not be sent, got: " + missing)
   }
 }

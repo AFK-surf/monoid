@@ -5,7 +5,8 @@
 // 2026-11-10). One that should need its owner's approval is attached to a station that only runs tasks (rig/grants.ts).
 import { randomBytes } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
-import { type Device, type DeviceKind, type DeviceProtocol, deviceRefusal } from "../../../client/core-ts/src/rig-form.ts";
+import { type Device, type DeviceKind, type DeviceProtocol, deviceRefusalKey } from "../../../client/core-ts/src/rig-form.ts";
+import { type Coded, type NoticeCode, code, coded, genericCode, render } from "../ops/notice-code.ts";
 
 /// A device as kept: what it is, its workspace, whose it is, when it was added.
 export type Kept = Device & { ws: string; owner: string; owner_email: string; owner_name: string; at: number };
@@ -19,6 +20,28 @@ CREATE INDEX IF NOT EXISTS devices_by_ws ON devices (ws);`;
 
 /// The most devices one workspace attaches to one station.
 export const DEVICES_MAX = 200;
+
+/// A device's add or re-pair refused: its status, its words, its code. `coded`: the words are the code's in the station's
+/// language (`render` them again in the requester's); else they are the cause beside a generic code.
+export type DeviceFailure = { ok: false; status: number; message: string; errorCode: NoticeCode; coded?: true };
+
+/// `c` as a refusal with `status`.
+export const failedWith = (status: number, c: NoticeCode): DeviceFailure => ({ ok: false, status, message: render(c), errorCode: c, coded: true });
+
+/// A refusal no person causes with a current app: `cause` beside the generic code of `status`.
+export const failedGeneric = (status: number, cause: string): DeviceFailure => ({ ok: false, status, message: cause, errorCode: genericCode(status) });
+
+/// What `add` / `updateMeta` refused, as a failure with `status`.
+export const failedOf = (status: number, why: Coded): DeviceFailure => failedWith(status, why.code);
+
+/// Whether `made` is a refusal, not a kept device.
+export const refusedOf = (made: unknown): made is Coded => made !== null && typeof made === "object" && "code" in made && "text" in made;
+
+/// The words of a device the rig-form validator refused, as the code of its key.
+const invalid = (d: unknown): Coded | null => {
+  const key = deviceRefusalKey(d);
+  return key === null ? null : coded(code(key));
+};
 
 export class DeviceRegistry {
   readonly #db: DatabaseSync;
@@ -38,13 +61,13 @@ export class DeviceRegistry {
     return row === undefined ? null : (JSON.parse(row.body) as Kept);
   }
 
-  /// A device added by `by`: why not, or what was kept.
+  /// A device added by `by`: why not (words and code), or what was kept.
   add(
     ws: string,
     by: { sub: string; email: string; name: string },
     given: { name: unknown; kind: unknown; target: unknown; baud?: unknown; model?: unknown; protocols?: unknown; paired?: unknown },
     at: number,
-  ): Kept | string {
+  ): Kept | Coded {
     const model = typeof given.model === "string" && given.model.trim() !== "" ? given.model.trim() : undefined;
     const d: Device = {
       id: randomBytes(8).toString("hex"),
@@ -56,11 +79,11 @@ export class DeviceRegistry {
       ...(given.protocols !== undefined ? { protocols: given.protocols as DeviceProtocol[] } : {}),
       ...(given.paired !== undefined ? { paired: given.paired as boolean } : {}),
     };
-    const why = deviceRefusal(d);
+    const why = invalid(d);
     if (why !== null) return why;
     const all = this.of(ws);
-    if (all.length >= DEVICES_MAX) return `a station holds ${DEVICES_MAX} devices at most`;
-    if (all.some((x) => x.name.toLowerCase() === d.name.toLowerCase())) return `a device named ${d.name} is attached here already`;
+    if (all.length >= DEVICES_MAX) return coded(code("station.refused.device.limit", { limit: DEVICES_MAX }));
+    if (all.some((x) => x.name.toLowerCase() === d.name.toLowerCase())) return coded(code("station.refused.device.nameTaken", { name: d.name }));
     const kept: Kept = { ...d, ws, owner: by.sub, owner_email: by.email.toLowerCase(), owner_name: by.name, at };
     this.#db.prepare("INSERT INTO devices (id, ws, body) VALUES (?, ?, ?)").run(kept.id, ws, JSON.stringify(kept));
     return kept;
@@ -71,7 +94,7 @@ export class DeviceRegistry {
     ws: string,
     id: string,
     patch: { model?: string; protocols?: DeviceProtocol[]; paired?: boolean },
-  ): Kept | string | null {
+  ): Kept | Coded | null {
     const cur = this.get(ws, id);
     if (cur === null) return null;
     const next: Kept = {
@@ -80,7 +103,7 @@ export class DeviceRegistry {
       ...(patch.protocols !== undefined ? { protocols: patch.protocols } : {}),
       ...(patch.paired !== undefined ? { paired: patch.paired } : {}),
     };
-    const why = deviceRefusal(next);
+    const why = invalid(next);
     if (why !== null) return why;
     this.#db.prepare("UPDATE devices SET body = ? WHERE id = ? AND ws = ?").run(JSON.stringify(next), id, ws);
     return next;

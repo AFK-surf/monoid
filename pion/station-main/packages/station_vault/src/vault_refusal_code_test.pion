@@ -1,0 +1,43 @@
+// A vault refusal's answer: its words, `errorCode` and, after it, its machine `code` (plan §8.2), byte for byte as
+// Node `api/routes/vault.ts` `refuse` / `refused` answer them.
+
+import "base_codec"
+import "form"
+import "station_api"
+import "station_rules_bridge"
+
+fn vault_body(r : VaultRouteResponse) -> String {
+  base_codec::json_stringify(station_rules_bridge::form_to_base(r.body))
+}
+
+test "a vault refusal a person causes is said in their language beside its key" {
+  let r = route_refused(403, "vault_not_member", station_api::Lang::En, "station.refused.vault.notMember")
+  assert(r.status == 403)
+  assert(vault_body(r) == "{\"error\":\"Only workspace members can ask to join this vault; ask a workspace owner or admin to add you to the workspace\",\"errorCode\":{\"key\":\"station.refused.vault.notMember\"},\"code\":\"vault_not_member\"}")
+  let m = route_refused(400, "vault_invalid", station_api::Lang::En, "station.refused.vault.memberNotInLock", args=[("member", base_codec::json_str("ann@example.com"))])
+  // (the English an older core matches with `.includes("is not in the lock")`, in every language)
+  assert(vault_body(m) == "{\"error\":\"member ann@example.com is not in the lock\",\"errorCode\":{\"key\":\"station.refused.vault.memberNotInLock\",\"args\":{\"member\":\"ann@example.com\"}},\"code\":\"vault_invalid\"}")
+  assert(member_not_in_lock("member ann@example.com is not in the lock") == Some("ann@example.com"))
+  assert(member_not_in_lock("a vault's owner does not change") == None)
+}
+
+test "a vault protocol refusal keeps its English and the generic code of its status before its extras" {
+  let r = route_refuse(409, "vault_conflict", "seq 0 is the one that follows", extra=[("vault", form::Json::Null)])
+  assert(vault_body(r) == "{\"error\":\"seq 0 is the one that follows\",\"errorCode\":{\"key\":\"station.refused.conflict\",\"args\":{\"status\":409}},\"code\":\"vault_conflict\",\"vault\":null}")
+}
+
+test "a validator's refusal a person causes is said with its key, any other keeps its English" {
+  let gone = route_invalid(station_api::Lang::En, "the key ask's device is not an app device in the lock")
+  assert(gone.status == 400)
+  assert(vault_body(gone) == "{\"error\":\"" + station_api::ApiError::refused(400, station_api::Lang::En, "station.refused.vault.deviceNotAdmitted").message + "\",\"errorCode\":{\"key\":\"station.refused.vault.deviceNotAdmitted\"},\"code\":\"vault_invalid\"}")
+  let admin = route_invalid(station_api::Lang::En, "only a workspace owner or admin may dismiss join requests")
+  assert(vault_body(admin).contains("\"key\":\"station.refused.workspace.managersOnly\""))
+  // (a replaced vault's root not in the lock: its key, the English an older core's replace recovery matches kept in
+  // every language)
+  let cert = route_invalid(station_api::Lang::Zh, "the box certificate's device is not an app device in the lock")
+  assert(vault_body(cert) == "{\"error\":\"the box certificate's device is not an app device in the lock\",\"errorCode\":{\"key\":\"station.refused.vault.keyDeviceGone\"},\"code\":\"vault_invalid\"}")
+  let signer = route_invalid(station_api::Lang::Ko, "a vault is signed by one of its owner's devices in the lock")
+  assert(vault_body(signer) == "{\"error\":\"a vault is signed by one of its owner's devices in the lock\",\"errorCode\":{\"key\":\"station.refused.vault.signerGone\"},\"code\":\"vault_invalid\"}")
+  let other = route_invalid(station_api::Lang::En, "a vault's scope does not change")
+  assert(vault_body(other) == "{\"error\":\"a vault's scope does not change\",\"errorCode\":{\"key\":\"station.refused.badRequest\",\"args\":{\"status\":400}},\"code\":\"vault_invalid\"}")
+}

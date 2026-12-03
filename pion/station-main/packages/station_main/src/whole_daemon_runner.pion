@@ -2447,7 +2447,7 @@ pub fn resolve_authorized_profile(
           allowed_models=allowed_models, host_workspaces=host_workspaces, revoked_borrowed=revoked_borrowed,
         )
       }
-      Err(e) => return Err("no available profile for runtime " + rt_str + " in workspace " + session_ws + ": " + e)
+      Err(e) => return Err("no available profile for runtime " + rt_str + " in workspace " + session_ws + ": " + e.cause)
     }
   }
   if req_id.length() > 0 && req_id != "default" {

@@ -1604,7 +1604,7 @@ pub fn ps_pick_profile_for_session_create(
   }
   match station_drivers::check_runtime_enabled(rt_kind, disabled_runtimes) {
     Ok(_) => ()
-    Err(e) => return Err(e)
+    Err(e) => return Err(e.cause)
   }
   if profiles_json.length() == 0 {
     return match req_profile {
@@ -1666,7 +1666,7 @@ pub fn ps_pick_profile_for_session_create(
       let eff_model = match model { Some(m) => Some(m), None => picked.model }
       Ok((picked.id, false, eff_model))
     }
-    Err(e) => Err(e)
+    Err(e) => Err(e.cause)
   }
 }
 
@@ -2313,7 +2313,7 @@ fn handle_session_configure(
         match cs_set_opened_led_false(st, "", target_key) {
           Ok((chg, prev)) => if chg {
             lead_changed = true
-            let _ = cs_insert_lead_notice(core.agents, st, ws, tid, "Handed back to people.", now_ms)
+            cs_insert_lead_notice(core.agents, st, ws, tid, target_key, "station.session.handedToPerson", now_ms)
             match prev {
               Some((prev_ps, _)) if ps_should_clear_remote_mirror(prev_ps, peer) => match core.agents.on_clear_remote_mirror {
                 Some(cb) => cb(prev_ps, ws, target_key)
@@ -2330,8 +2330,7 @@ fn handle_session_configure(
           Ok((chg, prev)) => {
             lead_changed = chg
             if chg {
-              let who = match validated_lead_ptitle { Some(t) => t, None => validated_lead_parent }
-              let _ = cs_insert_lead_notice(core.agents, st, ws, tid, "Now led by " + who + ".", now_ms)
+              cs_insert_lead_notice(core.agents, st, ws, tid, target_key, "station.session.adoptedByAgent", now_ms)
               match prev {
                 Some((prev_ps, _)) if ps_should_clear_remote_mirror(prev_ps, peer) => match core.agents.on_clear_remote_mirror {
                   Some(cb) => cb(prev_ps, ws, target_key)
@@ -3143,6 +3142,7 @@ fn handle_outflow_and_comma(
     let err_msg = fn(e : readops_core::ReadError) -> String {
       match e {
         readops_core::ReadError::Refused(_, m) => m
+        readops_core::ReadError::RefusedCoded(_, m, _) => m
         readops_core::ReadError::Sql(se) => se.message
         readops_core::ReadError::App(m) => m
       }

@@ -15,6 +15,7 @@ import { type Entry, LockRefusal, asEntry, personChain } from "../../../shared/l
 import { type Kept, type LogRules, type OffChain, hashOf, keep, rechoose } from "../../../shared/log-keep.ts";
 import { writePrivateSoon } from "../ops/files.ts";
 import { log } from "../ops/log.ts";
+import { code } from "../ops/notice-code.ts";
 
 /// At most this many chains of one person (a lock begun anew when all their devices were lost). Past it a new one is
 /// refused (`PersonFull`), never one kept let go for it: anyone with a member credential can sign a genesis, of any
@@ -28,6 +29,8 @@ export const CHAIN_MOST = 1024;
 /// What a station answers a chain at odds with the one kept (it lost its place where it parts from it): as before it
 /// kept every branch.
 export const AT_ODDS = "this device brought a lock at odds with the one its person has here";
+/// `AT_ODDS` thrown (its English what other stations and the logs read, its code what a device is told).
+export const atOdds = () => new LockRefusal(AT_ODDS, code("station.refused.lock.atOdds"));
 
 /// The refusal of a chain of a person past `CHAINS_A_PERSON` here: told to their device as `person_full` (their core's
 /// words, with the step: `stillfail lock reset --person <sub>` on this station).
@@ -35,7 +38,7 @@ export const PERSON_FULL = "this station keeps as many locks of this person's as
 export class PersonFull extends LockRefusal {
   readonly sub: string;
   constructor(sub: string) {
-    super(PERSON_FULL);
+    super(PERSON_FULL, code("station.refused.lock.personFull"));
     this.sub = sub;
   }
 }
@@ -211,10 +214,10 @@ export class PersonChains {
     const had = this.#kept.get(genesis);
     if (had === undefined) return brought;
     const entries = entriesOf(brought);
-    if (entries === null) throw new LockRefusal(AT_ODDS);
+    if (entries === null) throw atOdds();
     const { line } = this.#onHead(genesis, entries);
     const t = keep({ entries: had, aside: this.#aside.get(genesis) ?? [] }, line, personRules(genesis, `person:${sub}`));
-    if (!onChain(t.kept.entries, entries)) throw new LockRefusal(AT_ODDS);
+    if (!onChain(t.kept.entries, entries)) throw atOdds();
     return t.kept.entries;
   }
 

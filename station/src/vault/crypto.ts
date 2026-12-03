@@ -5,6 +5,7 @@
 import { createCipheriv, createDecipheriv, createHash, hkdfSync } from "node:crypto";
 import { type LockState, deviceEntriesFor } from "../../../shared/lock.ts";
 import * as rules from "../../../shared/rules-runtime.ts";
+import { CodedRefusal, type NoticeCode, code, genericCode } from "../ops/notice-code.ts";
 import { BOX, type Sig, boxBytes, boxPublic, newBoxPair, openSeal, seal, sealWith, sigOver, sigShapeOk, signedBytes, signedOk, signerOf, signersOf, usableBoxKey } from "../secret-run/seal.ts";
 
 export { type Sig, boxBytes, boxPublic, newBoxPair, openSeal, seal, sealWith, signedBytes, signedOk, signerOf, signersOf, usableBoxKey };
@@ -181,7 +182,7 @@ export function encryptWith(key: Uint8Array, plain: Uint8Array, context: string,
 /// What `encryptWith` made; throws when the key or context is not its.
 export function decrypt(key: Uint8Array, ct: string, context: string): Uint8Array {
   const b = Buffer.from(ct, "base64url");
-  if (b.length < 28) throw new Error("not an item's ciphertext");
+  if (b.length < 28) throw new CodedRefusal("not an item's ciphertext", { errorCode: genericCode(400) });
   const d = createDecipheriv("chacha20-poly1305", key, b.subarray(0, 12), { authTagLength: 16 });
   const body = b.subarray(12, b.length - 16);
   d.setAAD(Buffer.from(context), { plaintextLength: body.length });
@@ -209,6 +210,37 @@ const ASK_KEYS = new Set(["v", "ws", "vault", "device", "box", "at", "sig"]);
 const JOIN_KEYS = new Set(["v", "ws", "vault", "sub", "device", "box", "state", "at", "sig"]);
 const JOIN_DISMISS_KEYS = new Set(["v", "ws", "vault", "sub", "upTo", "at", "sig"]);
 
+const ASK_DEVICE_GONE = "the key ask's device is not an app device in the lock";
+const JOIN_DEVICE_GONE = "the join ask's device is not an app device of that member in the lock";
+const DISMISS_NOT_ADMIN = "only a managing member of the vault may dismiss join requests";
+const DISMISS_NOT_MANAGER = "only a workspace owner or admin may dismiss join requests";
+/// The rules' words (rules/src/vault/vault.mbt `cert_ok`, `vault_ok`) for a vault whose box certificate's device, or
+/// whose signer, has left the lock: a person's device no longer approved. (An older core matches them in `error`:
+/// client/core-ts views/vault.ts `rootGone`; ops/notice-code.ts `OLD_CORE_ENGLISH`.)
+const CERT_DEVICE_GONE = "the box certificate's device is not an app device in the lock";
+const SIGNER_GONE = "a vault is signed by one of its owner's devices in the lock";
+/// Of the validators' refusals, those a person causes with a current app (their device left the lock, they no longer
+/// manage the vault), by their words (kept in English: what other code and the logs see), with their keys.
+const PERSONS: Record<string, string> = {
+  [ASK_DEVICE_GONE]: "station.refused.vault.deviceNotAdmitted",
+  [JOIN_DEVICE_GONE]: "station.refused.vault.deviceNotAdmitted",
+  [DISMISS_NOT_ADMIN]: "station.refused.vault.notAdmin",
+  [DISMISS_NOT_MANAGER]: "station.refused.workspace.managersOnly",
+  [CERT_DEVICE_GONE]: "station.refused.vault.keyDeviceGone",
+  [SIGNER_GONE]: "station.refused.vault.signerGone",
+};
+
+/// The code a validator's refusal `why` is answered with (beside it as `errorCode`; a person's said in the requester's
+/// language as `error`): a person's its key's, any other a protocol's (an app signs these objects; a current one never
+/// sends one wrong), the generic code of the answer's `status`.
+/// (the rules' words of a member a workspace vault names whom the lock does not have yet: rules/src/vault/vault.mbt)
+export function whyCode(why: string, status = 400): NoticeCode {
+  const key = PERSONS[why];
+  if (key !== undefined) return code(key);
+  const member = /^member (.+) is not in the lock$/.exec(why)?.[1];
+  return member !== undefined ? code("station.refused.vault.memberNotInLock", { member }) : genericCode(status);
+}
+
 /// Why a standalone per-vault key ask record is invalid for `lock`, or null when valid: exact fixed shape
 /// `{v: 1, ws, vault, device, box, at, sig}` with no extra fields, canonical signature encoding matching core-ts,
 /// signed under `TAG.ask` by the device's own lock signing key (`ever`: also accepting historical signing keys).
@@ -228,7 +260,7 @@ export function askOk(lock: LockState, raw: unknown, ever = false): string | nul
   const entries = deviceEntriesFor(lock, a.device);
   const appDevs = entries.filter((e) => e.device.kind === "app" && lock.members.has(e.device.sub));
   if (appDevs.length === 0) {
-    return "the key ask's device is not an app device in the lock";
+    return ASK_DEVICE_GONE;
   }
   const ownDevs = appDevs.filter((e) => ever || e.device.own);
   if (ownDevs.length === 0) return "the key ask's device was put in the lock by someone else, not its person";
@@ -274,7 +306,7 @@ export function joinAskOk(lock: LockState, raw: unknown, ever = false): string |
     (e) => e.device.kind === "app" && e.device.sub === a.sub && lock.members.has(e.device.sub),
   );
   if (entry === undefined) {
-    return "the join ask's device is not an app device of that member in the lock";
+    return JOIN_DEVICE_GONE;
   }
   if (!ever && !entry.device.own) return "the join ask's device was put in the lock by someone else, not its person";
   const had = ever ? entry.signKeys : [];
@@ -303,12 +335,12 @@ export function joinDismissOk(lock: LockState, vault: Vault, raw: unknown): stri
   if (!sigShapeOk(d.sig)) return "a join dismiss's sig is invalid";
   const signers = signersOf(lock, d.sig.key);
   const inVault = signers.filter((s) => vault.members.includes(s.sub));
-  if (inVault.length === 0) return "only a managing member of the vault may dismiss join requests";
+  if (inVault.length === 0) return DISMISS_NOT_ADMIN;
   const hasAdmin = inVault.some((s) => {
     const role = lock.members.get(s.sub)?.role;
     return role === "owner" || role === "admin";
   });
-  if (!hasAdmin) return "only a workspace owner or admin may dismiss join requests";
+  if (!hasAdmin) return DISMISS_NOT_MANAGER;
   if (!signedOk(d as JoinDismiss, TAG.joinDismiss)) return "the join dismiss's signature is invalid";
   return null;
 }

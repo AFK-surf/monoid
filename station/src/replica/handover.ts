@@ -44,7 +44,7 @@ import { sessionRoomDirOf } from "../sessions/internal.ts";
 import { claudeProject } from "../read/transcript.ts";
 import { HASH, STATION, WORKSPACE } from "./format.ts";
 import type { Ask } from "./peers.ts";
-import { Gone, type Need, Said, UNANSWERED, sayOf } from "../move/module.ts";
+import { Gone, type Need, Said, UNANSWERED, refused, sayCodeOf } from "../move/module.ts";
 import type { KeptSend } from "../api/admin.ts";
 import { HEADROOM, LACK_MOST, type MadeGit, RETRY_MOST_MS, RETRY_MS, connectsThere, gatherSoon, placeSoon, rebuildGits } from "./retire.ts";
 import { PACK_ENCODING, flushOnce, flushesOnce, lackingIn, receiveFile, receivePack, sendGathered } from "./sending.ts";
@@ -52,6 +52,7 @@ import { carriedTo, moved } from "./restore.ts";
 import { roomOfSoon } from "../sessions/footprint.ts";
 import type { Told } from "../move/told.ts";
 import { stationLang, tr } from "../ops/i18n.ts";
+import { code, coded, type NoticeArg, type NoticeCode, quote, render } from "../ops/notice-code.ts";
 
 type Json = any;
 
@@ -69,10 +70,18 @@ const AFTER_SHOWN: readonly ChatTable[] = ["entries", "letters", "deferred_files
 
 /// Why a chat cannot go to station `name`: a chat of its key is live there (`keys`), one that went on there apart from
 /// this one (the copy a retirement taken back left there, 2026-11-14): never merged into, whichever had more.
-export const liveHereWords = (_keys: readonly string[], name: string) => why("liveThere", { station: name });
+export const liveHereCode = (name: string) => whyCode("liveThere", { station: name });
 
 /// Why a hand-over did not go, in the station's language (`station.move.why.*`): every reason the chat's failure gives.
 const why = (key: string, args: Record<string, unknown> = {}) => tr(stationLang(), `station.move.why.${key}`, args);
+/// A hand-over cut as the station stopped, said as it failed: its words with their code.
+const restartedMidway = (o: Out): { text: string; code: NoticeCode } => coded(code("station.move.restartedMidway", { station: o.toName || o.to.slice(0, 12) }));
+/// The same reason as a code (ops/notice-code.ts), what a `Said` of it is made of.
+const whyCode = (key: string, args: Record<string, NoticeArg> = {}) => code(`station.move.why.${key}`, args);
+/// That chat stayed here, a hand-over to `station` having failed for `why` (its code nested where it has one).
+const stayed = (station: string, why: { text: string; code: NoticeCode | null }): Refused =>
+  refused(code("station.move.chatStayed", { station, why: why.code ?? quote(why.text) }));
+type CheckOpts = { ignoreFiles?: boolean; planning?: boolean; stoppedFor?: Need | null; reads?: SessionReads; linked?: ReadonlyMap<string, string> };
 
 /// What carrying a chat's files failed of, in the station's words (`station.move.why.*`), what happened and what to do:
 /// what a person can act on of its own (a file this station cannot read, no room left), the other station not
@@ -80,15 +89,15 @@ const why = (key: string, args: Record<string, unknown> = {}) => tr(stationLang(
 /// what the other station said, or the move's own words, as they are. The error as it came is the log's alone.
 const carryWords = (e: unknown): Error => {
   // (the other found gone as its files went, `#ask`'s: said as what it means here)
-  if (e instanceof Gone) return new Said(why("carryUnanswered"));
+  if (e instanceof Gone) return new Said(whyCode("carryUnanswered"));
   if (e instanceof Refused || e instanceof Said) return e;
   const err = e as NodeJS.ErrnoException;
-  if (err?.code === "EACCES" || err?.code === "EPERM") return new Said(why("cannotRead", { path: err.path ?? "", count: 1 }));
-  if (err?.code === "ENOSPC") return new Said(why("noSpace"));
+  if (err?.code === "EACCES" || err?.code === "EPERM") return new Said(whyCode("cannotRead", { path: err.path ?? "", count: 1 }));
+  if (err?.code === "ENOSPC") return new Said(whyCode("noSpace"));
   const cause = err?.message ?? String(e);
   log.warn("handover", "a chat's files could not be carried", { error: cause, code: err?.code ?? null });
   // (mesh/peer.ts PeerGone says its connection was gone and the request got no answer)
-  return new Said(why(UNANSWERED.test(cause) ? "carryUnanswered" : "carryFailed"));
+  return new Said(whyCode(UNANSWERED.test(cause) ? "carryUnanswered" : "carryFailed"));
 };
 
 /// What a session's account is known by across the workspace: the share it is a copy of or the host of (`share`), the
@@ -107,6 +116,8 @@ export type OutStep = "held" | "files" | "rows" | "gone" | "failed" | "done";
 export type HandoverStage = "begin" | "gather" | "lacking" | "put" | "place" | "turn" | "rows" | "prune" | "counts" | "show";
 export type Out = {
   id: string; keys: string[]; to: string; toName: string; ws: string; at: number; step: OutStep; stage?: HandoverStage; error: string | null;
+  /// `error` as a code (GET /move sends it beside the words as `errorCode`); none: words of no code of their own.
+  errorCode?: NoticeCode;
   jobs: CarriedJob[]; dropOwed: boolean;
   /// Of each thread (by its id here): the last entry and letter sent; and what B said it has.
   sent: Record<string, { entries: number; letters: number }>; counts: Counts | null;
@@ -196,7 +207,7 @@ export type HandoverDeps = {
   /// The hub (sessions/hub.ts): a chat held one at a time and let go, its turn's state, what a thread's platform said
   /// waited for, a chat woken, a connect's surface.
   hub: {
-    holdChat(key: string, why: string, notice?: () => string): Promise<void>;
+    holdChat(key: string, why: string, notice?: () => NoticeCode): Promise<void>;
     releaseChat(key: string): boolean;
     wakeChat(key: string): void;
     busy(key: string): boolean;
@@ -526,9 +537,10 @@ export class Handover {
       if (o.counts !== null && (await decided(this.#d.data, o.id, "failed")) === "gone") {
         o.step = "gone";
         o.error = null;
+        delete o.errorCode;
         await this.#save(o);
         log.info("handover", "a chat went as this station stopped: it went", { id: o.id, to: o.to });
-      } else await this.#fail(o, tr(stationLang(), "station.move.restartedMidway", { station: o.toName || o.to.slice(0, 12) }));
+      } else await this.#fail(o, restartedMidway(o));
     }
     // (what was coming here under another boot of this machine: dropped, before anything of it is asked or answered)
     for (const id of this.#rebooted) {
@@ -586,7 +598,7 @@ export class Handover {
       this.#saidStill = true;
       log.warn("handover", "the station process before this one is still there: moves are refused until it is gone", { pid: this.#d.previousPid ?? null, waitedMs: PREVIOUS_LIMIT_MS });
     }
-    throw new Refused(tr(stationLang(), "station.move.previousStill"));
+    throw refused(code("station.move.previousStill"));
   }
   #saidStill = false;
 
@@ -626,6 +638,7 @@ export class Handover {
           o.shown = true;
           o.ended = true;
           o.error = null;
+          delete o.errorCode;
           o.dropOwed = false;
           await this.#save(o);
           this.#d.store.shownThere(there, this.#d.home());
@@ -639,7 +652,7 @@ export class Handover {
             this.#again.get(o.id)?.();
             this.#again.delete(o.id);
             o.step = "failed";
-            o.error = tr(stationLang(), "station.move.restartedMidway", { station: o.toName || o.to.slice(0, 12) });
+            ({ text: o.error, code: o.errorCode } = restartedMidway(o));
             o.ended = true;
             o.dropOwed = false;
             await this.#save(o);
@@ -813,18 +826,20 @@ export class Handover {
   }
 
   /// Localized reason for a hand-over stopped before it went, naming who stopped it when known.
-  #abandonedWords(o: Out): string {
+  #abandonedWords(o: Out): NoticeCode {
     return typeof o.abandonedBy === "string" && o.abandonedBy !== ""
-      ? why("abandonedBy", { by: o.abandonedBy })
-      : why("abandoned");
+      ? whyCode("abandonedBy", { by: o.abandonedBy })
+      : whyCode("abandoned");
   }
 
-  /// Localized failure reason with the current stage (`o.stage`) when known.
-  #stageError(o: Out, e: unknown): string {
-    const base = sayOf(e, `chat ${o.keys[0] ?? ""}`);
+  /// Localized failure reason with the current stage (`o.stage`) when known, with its code (none: a refusal of this
+  /// station's own in no code, said as it is).
+  #stageError(o: Out, e: unknown): { text: string; code: NoticeCode | null } {
+    const base = sayCodeOf(e, `chat ${o.keys[0] ?? ""}`);
     if (o.stage === undefined) return base;
-    const stage = tr(stationLang(), `station.move.stage.${o.stage}`);
-    return tr(stationLang(), "station.move.why.atStage", { stage, why: base });
+    const stage = code(`station.move.stage.${o.stage}`);
+    if (base.code === null) return { text: tr(stationLang(), "station.move.why.atStage", { stage: render(stage), why: base.text }), code: null };
+    return coded(whyCode("atStage", { stage, why: base.code }));
   }
 
   /// Told step `key` of hand-over `o`'s asked there and waited on (`make` its request), as given up where it was asked to
@@ -892,19 +907,25 @@ export class Handover {
   /// says by its needs); else as it is to go now (`stoppedFor`: it may go while that is not there).
   /// `linked`: the workspaces of its sessions in a room of this station all the same by another name of its data
   /// directory (`linkedRooms`).
-  check(key: string, to: string, opts: { ignoreFiles?: boolean; planning?: boolean; stoppedFor?: Need | null; reads?: SessionReads; linked?: ReadonlyMap<string, string> } = {}): string | null {
+  check(key: string, to: string, opts: CheckOpts = {}): string | null {
+    const c = this.checkCode(key, to, opts);
+    return c === null ? null : render(c);
+  }
+
+  /// `check`'s reason as a code (ops/notice-code.ts): what a refusal of it sends on as `errorCode`.
+  checkCode(key: string, to: string, opts: CheckOpts = {}): NoticeCode | null {
     const reads = opts.reads ?? this.#reads;
     const here = this.#d.here();
     const row = reads.session(key);
-    if (here === null || row === null) return why("noSuchChat");
+    if (here === null || row === null) return whyCode("noSuchChat");
     const ws = this.#d.hub.wsOf(row);
-    if (ws === null || row.ws?.startsWith(handedWs("")) || row.ws?.startsWith(comingWs(""))) return why("notInWorkspaceNow");
-    if (!WORKSPACE.test(ws) || !STATION.test(to) || to === here) return why("nameAnother");
+    if (ws === null || row.ws?.startsWith(handedWs("")) || row.ws?.startsWith(comingWs(""))) return whyCode("notInWorkspaceNow");
+    if (!WORKSPACE.test(ws) || !STATION.test(to) || to === here) return whyCode("nameAnother");
     const target = this.#d.roster(ws)?.find((s) => s.id === to);
-    if (target === undefined) return why("notOfWorkspace");
-    if (target.tasks === true) return why("tasksOnly", { station: target.name });
+    if (target === undefined) return whyCode("notOfWorkspace");
+    if (target.tasks === true) return whyCode("tasksOnly", { station: target.name });
     const busy = this.#outsAt([key], "check").find((o) => o.step === "held" || o.step === "files" || o.step === "rows" || o.step === "gone");
-    if (busy !== undefined) return busy.step === "gone" ? why("goingAlready", { station: busy.toName || busy.to.slice(0, 8) }) : why("handingAlready");
+    if (busy !== undefined) return busy.step === "gone" ? whyCode("goingAlready", { station: busy.toName || busy.to.slice(0, 8) }) : whyCode("handingAlready");
     for (const k of this.together(key, reads)) {
       const s = reads.session(k);
       if (s === null) continue;
@@ -912,10 +933,10 @@ export class Handover {
       // (a chat of a connect that is not routed runs where the connect runs: it goes once its connect is there, or
       // arrives there stopped, waiting for it)
       if (kind !== null && !routed(kind) && !opts.planning && opts.stoppedFor?.module !== "connects" && this.#d.connects?.runsOn(s.connect) !== to) {
-        return why("connectFirst", { chat: this.#chatName(k), connect: s.connect, kind: kind.mode === "single-session" ? why("oneSession") : kind.kind });
+        return whyCode("connectFirst", { chat: this.#chatName(k), connect: s.connect, kind: kind.mode === "single-session" ? whyCode("oneSession") : kind.kind });
       }
       if (!opts.ignoreFiles && s.archivedAt === null && !s.workspace.startsWith(join(this.#d.data, "sessions")) && opts.linked?.has(s.workspace) !== true) {
-        return why("filesOutside", { chat: this.#chatName(k), dir: s.workspace });
+        return whyCode("filesOutside", { chat: this.#chatName(k), dir: s.workspace });
       }
     }
     return null;
@@ -952,11 +973,11 @@ export class Handover {
     // (begun only once the process before is gone: never two processes of this station on one chat's hand-over)
     await this.loadedWithin();
     const linked = await this.linkedRooms(this.together(key));
-    const refused = this.check(key, to, { ...opts, stoppedFor: opts.stoppedFor ?? null, linked });
-    if (refused !== null) throw new Refused(refused);
+    const cannot = this.checkCode(key, to, { ...opts, stoppedFor: opts.stoppedFor ?? null, linked });
+    if (cannot !== null) throw refused(cannot);
     const keys = this.together(key);
     const ws = this.#d.hub.wsOf(key)!;
-    if (opts.wait !== true) for (const k of keys) if (this.#d.hub.busy(k)) throw new Refused(why("inTurn", { chat: this.#chatName(k) }));
+    if (opts.wait !== true) for (const k of keys) if (this.#d.hub.busy(k)) throw refused(whyCode("inTurn", { chat: this.#chatName(k) }));
     const name = this.#d.roster(ws)?.find((s) => s.id === to)?.name ?? "";
     const o: Out = {
       id: handoverId(keys, to, this.#d.fibers.now()), keys, to, toName: name, ws, at: this.#d.fibers.now(), step: "files", error: null, jobs: [], dropOwed: false,
@@ -1016,26 +1037,26 @@ export class Handover {
         this.#mark(o, "turn");
         for (const k of keys) {
           if (!this.#d.hub.busy(k)) continue;
-          if (opts.wait !== true) throw new Said(why("inTurn", { chat: this.#chatName(k) }));
+          if (opts.wait !== true) throw new Said(whyCode("inTurn", { chat: this.#chatName(k) }));
           let late: () => void = () => {};
           const deadline = new Promise<"late">((resolve) => (late = this.#d.fibers.after(TURN_WAIT_MS, () => resolve("late")))); // timer: a deadline for the turn's end
           this.#waitingTurn.add(o.id);
           const ended = await Promise.race([this.#d.hub.turnEnded(k).then(() => "ended" as const), deadline]).finally(() => this.#waitingTurn.delete(o.id));
           late();
-          if (ended === "late") throw new Said(why("turnLate", { chat: this.#chatName(k), minutes: TURN_WAIT_MS / 60_000 }));
+          if (ended === "late") throw new Said(whyCode("turnLate", { chat: this.#chatName(k), minutes: TURN_WAIT_MS / 60_000 }));
         }
       } catch (e) {
         const error = this.#stageError(o, e);
-        if (this.#closed) throw new Refused(tr(stationLang(), "station.move.stoppedMidway", { station: name || to.slice(0, 12) }));
+        if (this.#closed) throw refused(code("station.move.stoppedMidway", { station: name || to.slice(0, 12) }));
         await this.#fail(o, error);
-        throw new Refused(tr(stationLang(), "station.move.chatStayed", { station: name || to.slice(0, 12), why: error }));
+        throw stayed(name || to.slice(0, 12), error);
       }
       try {
         this.#given(o);
       } catch (e) {
         const error = this.#stageError(o, e);
         await this.#fail(o, error);
-        throw new Refused(tr(stationLang(), "station.move.chatStayed", { station: name || to.slice(0, 12), why: error }));
+        throw stayed(name || to.slice(0, 12), error);
       }
       this.#mark(o, "hold");
       for (const k of keys) await this.#d.hub.holdChat(k, `moving to ${name || to.slice(0, 8)}`);
@@ -1050,9 +1071,9 @@ export class Handover {
       } catch (e) {
         const error = this.#stageError(o, e);
         // (this process stopping: the next goes on from where it stood, `start`)
-        if (this.#closed) throw new Refused(tr(stationLang(), "station.move.stoppedHeld", { station: name || to.slice(0, 12) }));
+        if (this.#closed) throw refused(code("station.move.stoppedHeld", { station: name || to.slice(0, 12) }));
         await this.#fail(o, error);
-        throw new Refused(tr(stationLang(), "station.move.chatStayed", { station: name || to.slice(0, 12), why: error }));
+        throw stayed(name || to.slice(0, 12), error);
       }
       // (what is told after it went is told until it answers: by itself, on failure with a backoff)
       await this.#afterGone(o).catch((e) => {
@@ -1110,18 +1131,18 @@ export class Handover {
     const db = join(d.data, "stillfail.db");
     const g: Gathered = await this.#work.gather(d.data, db, o.ws, false, scratch(d.data, o.id), undefined, null, o.keys).catch((e) => Promise.reject(carryWords(e)));
     // (a file of its room this station cannot read: the chat does not go, rather than go without it)
-    if ((g.unreadableCount ?? 0) > 0) throw new Said(why("cannotRead", { path: (g.unreadable ?? []).join(tr(stationLang(), "station.list.separator")), count: g.unreadableCount }));
+    if ((g.unreadableCount ?? 0) > 0) throw new Said(whyCode("cannotRead", { path: { list: g.unreadable ?? [] }, count: g.unreadableCount ?? 0 }));
     const floor = floorOf(typeof begun?.total === "number" ? begun.total : null);
     // (what it adds there, held before it is placed: what that station lacks of it, a twentieth more for what placing
     // makes; what it has in place already, a room left there before, is not sent and adds nothing)
     const fits = (adds: number) => {
       const need = adds + Math.ceil(adds / 20);
-      if (typeof begun?.free === "number" && begun.free - need < HEADROOM) throw new Said(why("noRoom", { station: o.toName || o.to.slice(0, 12), free: gb(begun.free), need: gb(need), floor: gb(HEADROOM) }));
+      if (typeof begun?.free === "number" && begun.free - need < HEADROOM) throw new Said(whyCode("noRoom", { station: o.toName || o.to.slice(0, 12), free: gb(begun.free), need: gb(need), floor: gb(HEADROOM) }));
     };
     const whole = g.bytes + Math.ceil(g.bytes / 20);
     // (below the floor with all of it: a reminder, logged; what it lacks there may well leave the floor free)
     if (!held && typeof begun?.free === "number" && begun.free - whole < floor) log.warn("handover", "may go below the room kept free there: a reminder, not a limit", { id: o.id, station: o.to.slice(0, 12), free: begun.free, whole, floor });
-    if (g.gits > 0 && begun?.git === false) throw new Said(why("noGit", { station: o.toName || o.to.slice(0, 12), n: g.gits }));
+    if (g.gits > 0 && begun?.git === false) throw new Said(whyCode("noGit", { station: o.toName || o.to.slice(0, 12), n: g.gits }));
     d.fail?.("files");
     const carry = await sendGathered(g, {
       // (where each goes and how big, so that what is in place there already is not sent again)
@@ -1167,7 +1188,7 @@ export class Handover {
       done: (bytes) => void (held || (o.done += bytes, progress?.({ done: o.done, total: o.total, unit: "bytes" }))),
     }, held, [], true).catch((e) => Promise.reject(carryWords(e)));
     this.#given(o);
-    if (carry === null) throw new Said(why("stopping"));
+    if (carry === null) throw new Said(whyCode("stopping"));
     // (placed there by itself, told back as it goes and as it ends: a placing of minutes waits on no request's answer)
     o.stage = "place";
     const key = `place:${o.id}:${held ? "held" : "first"}:${carry}`;
@@ -1176,7 +1197,7 @@ export class Handover {
       o.placing = { done: p.done, total: p.total };
       d.changed?.(o.id);
     }).finally(() => void delete o.placing);
-    if (held && typeof placed?.missing === "number" && placed.missing > 0) throw new Said(why("filesMissing", { n: placed.missing }));
+    if (held && typeof placed?.missing === "number" && placed.missing > 0) throw new Said(whyCode("filesMissing", { n: placed.missing }));
   }
 
   /// Held, steps 3 to 5 up to `gone`: its files again (what changed since the first pass), its rows, the counts.
@@ -1203,8 +1224,8 @@ export class Handover {
     const counts = (await ask({ method: "handover.counts" }))?.counts as Counts | undefined;
     d.fail?.("counts");
     this.#given(o);
-    const differs = counts === undefined ? "it said nothing" : differ(sent, counts);
-    if (differs !== null) throw new Said(why("notWhatSent", { what: differs }));
+    const differs = counts === undefined ? whyCode("countNone") : differ(sent, counts);
+    if (differs !== null) throw new Said(whyCode("notWhatSent", { what: differs }));
     // Gone: said here first, durably, before anything else is told.
     o.counts = counts!;
     o.there = Object.fromEntries(o.keys.map((k) => [k, { thread: d.store.homeChat(k)?.id ?? null, there: typeof (counts as Json).homes?.[k] === "number" ? (counts as Json).homes[k] : null }]));
@@ -1223,7 +1244,7 @@ export class Handover {
     await this.#save(o);
     // (a test's: what another process of this station does as this one is about to decide, waited for)
     await d.fail?.("decide");
-    if ((await decided(d.data, o.id, "gone")) !== "gone") throw new Said(tr(stationLang(), "station.move.restartedMidway", { station: o.toName || o.to.slice(0, 12) }));
+    if ((await decided(d.data, o.id, "gone")) !== "gone") throw new Said(code("station.move.restartedMidway", { station: o.toName || o.to.slice(0, 12) }));
     this.#mark(o, "gone");
     o.step = "gone";
     await this.#save(o);
@@ -1410,7 +1431,8 @@ export class Handover {
 
   /// It did not go: B told to take out what it put in (told until it answers), the chat back to work here, its jobs
   /// started again; why kept.
-  async #fail(o: Out, error: string): Promise<void> {
+  async #fail(o: Out, said: { text: string; code: NoticeCode | null }): Promise<void> {
+    const error = said.text;
     // (one decided gone already, by this process or the one before, is not failed: it went)
     if ((await decided(this.#d.data, o.id, "failed")) === "gone") {
       log.warn("handover", "a hand-over that went is not failed", { id: o.id, to: o.to, error });
@@ -1419,6 +1441,8 @@ export class Handover {
     log.warn("handover", "a chat was not handed over: it goes on here", { id: o.id, to: o.to, stage: o.stage ?? null, error });
     o.step = "failed";
     o.error = error;
+    if (said.code !== null) o.errorCode = said.code;
+    else delete o.errorCode;
     o.dropOwed = true;
     await this.#save(o);
     // (one not held yet goes on as it was)
@@ -1540,8 +1564,8 @@ export class Handover {
       try {
         const ws = typeof request?.workspace === "string" ? request.workspace : "";
         const id = typeof request?.id === "string" ? request.id : "";
-        if (!WORKSPACE.test(ws) || (workspace !== undefined && workspace !== ws) || !inWorkspace(peer, ws) || request?.origin !== peer) throw new Refused(why("notStationOfWs"));
-        if (!/^[0-9a-z-]{1,80}$/.test(id)) throw new Refused(why("badRequest", { detail: "not a hand-over" }));
+        if (!WORKSPACE.test(ws) || (workspace !== undefined && workspace !== ws) || !inWorkspace(peer, ws) || request?.origin !== peer) throw refused(whyCode("notStationOfWs"));
+        if (!/^[0-9a-z-]{1,80}$/.test(id)) throw refused(whyCode("badRequest", { detail: "not a hand-over" }));
         if (request.method === "handover.begin") {
           const t0 = this.#d.fibers.now();
           const answer = await this.#begin(peer, ws, id, request);
@@ -1567,13 +1591,13 @@ export class Handover {
         // station itself, as its next process starts where this one stops first; the asker needs nothing more of it)
         if (request.method === "handover.drop") {
           if (i === undefined || i.step === "dropped") return { ok: true };
-          if (i.step === "shown") throw new Refused(why("shownHere"));
+          if (i.step === "shown") throw refused(whyCode("shownHere"));
           await this.#dropSoon(i).marked;
           return { ok: true };
         }
-        if (i === undefined || i.origin !== peer) throw new Refused(why("badRequest", { detail: "not begun: handover.begin first" }));
+        if (i === undefined || i.origin !== peer) throw refused(whyCode("badRequest", { detail: "not begun: handover.begin first" }));
         // (dropped here, by its own drop or a newer hand-over of the chat: nothing more of it is taken)
-        if (i.step === "dropped" || i.dropping === true || this.#dropping.has(i.id)) throw new Refused(why("droppedThere"));
+        if (i.step === "dropped" || i.dropping === true || this.#dropping.has(i.id)) throw refused(whyCode("droppedThere"));
         const t0 = this.#d.fibers.now();
         const kind = String(request.method).slice("handover.".length);
         // (what answering it took, by request: the show's own said in its line, as it ends)
@@ -1581,7 +1605,7 @@ export class Handover {
           switch (request.method) {
             case "handover.lacking": {
               const hashes = Array.isArray(request.hashes) ? request.hashes : [];
-              if (hashes.length > (this.#d.lackMost ?? LACK_MOST) || !hashes.every((h: unknown) => typeof h === "string" && HASH.test(h))) throw new Refused(why("badRequest", { detail: "too many hashes" }));
+              if (hashes.length > (this.#d.lackMost ?? LACK_MOST) || !hashes.every((h: unknown) => typeof h === "string" && HASH.test(h))) throw refused(whyCode("badRequest", { detail: "too many hashes" }));
               const lacking = new Set(await lackingIn(inFiles(this.#d.data, id), hashes));
               // (an older hand-over of the chat still being taken out here may take away what is in place now: none is
               // taken as in place until it is out)
@@ -1626,7 +1650,7 @@ export class Handover {
               // (a pack: its files taken as they come, each checked as one is; `fail`, a test's, as each begins)
               if (request.pack === PACK_ENCODING) {
                 const named = request.name === undefined ? undefined : String(request.name);
-                if (bytes === null || (named !== undefined && !HASH.test(named))) throw new Refused(why("badRequest", { detail: "not a pack" }));
+                if (bytes === null || (named !== undefined && !HASH.test(named))) throw refused(whyCode("badRequest", { detail: "not a pack" }));
                 await receivePack(inFiles(this.#d.data, id), bytes as Bytes, {
                   strict: request.strict !== false, flush: this.#flush === null, ...(named !== undefined ? { name: named } : {}),
                   ...(typeof request.count === "number" ? { count: request.count } : {}), onFile: () => this.#d.fail?.("put"),
@@ -1634,7 +1658,7 @@ export class Handover {
                 return { ok: true };
               }
               const name = String(request.name ?? "");
-              if (bytes === null || !HASH.test(name)) throw new Refused(why("badRequest", { detail: "not a file's hash" }));
+              if (bytes === null || !HASH.test(name)) throw refused(whyCode("badRequest", { detail: "not a file's hash" }));
               this.#d.fail?.("put");
               // (not flushed a file at a time where its placing flushes once what it took: `#place`)
               await receiveFile(inFiles(this.#d.data, id), name, bytes as Bytes, this.#flush === null);
@@ -1642,7 +1666,7 @@ export class Handover {
             }
             case "handover.place": {
               const carry = String(request.carry ?? "");
-              if (!HASH.test(carry)) throw new Refused(why("badRequest", { detail: "not a copy's name" }));
+              if (!HASH.test(carry)) throw refused(whyCode("badRequest", { detail: "not a copy's name" }));
               const place = () => this.#serialIn(i, () => this.#place(i, carry)).catch((e) => Promise.reject(carryWords(e)));
               return await this.#step(peer, i, request, place, this.#placing(i, carry));
             }
@@ -1655,11 +1679,11 @@ export class Handover {
               let all = 0;
               for (const p of pages) {
                 // (shown: only what was said there after its rows went, its log's and what it has yet to be handed)
-                if (i.step !== "coming" && (i.step !== "shown" || !AFTER_SHOWN.includes(p.table))) throw new Refused(why("shownAlready"));
-                if (!CHAT_TABLES.includes(p.table) || !Array.isArray(p.rows)) throw new Refused(why("badRequest", { detail: "not a page of a chat's rows" }));
+                if (i.step !== "coming" && (i.step !== "shown" || !AFTER_SHOWN.includes(p.table))) throw refused(whyCode("shownAlready"));
+                if (!CHAT_TABLES.includes(p.table) || !Array.isArray(p.rows)) throw refused(whyCode("badRequest", { detail: "not a page of a chat's rows" }));
                 all += p.rows.length;
               }
-              if (pages.length === 0 || all > ROWS_MOST) throw new Refused(why("badRequest", { detail: "not a page of a chat's rows" }));
+              if (pages.length === 0 || all > ROWS_MOST) throw refused(whyCode("badRequest", { detail: "not a page of a chat's rows" }));
               const page = typeof request.page === "string" ? request.page : null;
               if (page !== null && i.page === page) return { ok: true };
               this.#d.fail?.("import");
@@ -1679,7 +1703,7 @@ export class Handover {
             case "handover.show":
               return await this.#show(i, Array.isArray(request.sends) ? request.sends : []);
           }
-          throw new Refused(why("badRequest", { detail: "no such hand-over request" }));
+          throw refused(whyCode("badRequest", { detail: "no such hand-over request" }));
         };
         try {
           return await answer();
@@ -1705,7 +1729,7 @@ export class Handover {
     this.#dropSoon(i).marked.catch((d) => log.warn("handover", "a chat coming here not dropped after its write failed", { id: i.id, error: (d as Error).message }));
     const room = await (this.#d.room ?? roomHere(this.#d.data))().catch(() => ({ free: null }));
     const name = this.#d.roster(i.ws)?.find((s) => s.id === this.#d.here())?.name || (this.#d.here() ?? "").slice(0, 12);
-    return new Refused(why("fullThere", { station: name, free: typeof room.free === "number" ? gb(room.free) : "?", error: code }));
+    return refused(whyCode("fullThere", { station: name, free: typeof room.free === "number" ? gb(room.free) : "?", error: code }));
   }
 
   /// Work of hand-over `i` that grows with its chat (its placing, its pruning), as `request` asks it: a told step
@@ -1758,13 +1782,13 @@ export class Handover {
 
   async #begin(origin: string, ws: string, id: string, request: Json): Promise<Json> {
     const was = this.#ins.get(id);
-    if (was !== undefined && was.step !== "coming") throw new Refused(why("wasAlready", { step: was.step }));
-    if (was?.dropping === true) throw new Refused(why("droppedThere"));
+    if (was !== undefined && was.step !== "coming") throw refused(whyCode("wasAlready", { step: was.step }));
+    if (was?.dropping === true) throw refused(whyCode("droppedThere"));
     const keys: string[] = Array.isArray(request.keys) ? request.keys.filter((k: unknown): k is string => typeof k === "string") : [];
-    if (keys.length === 0) throw new Refused(why("badRequest", { detail: "no chat named" }));
+    if (keys.length === 0) throw refused(whyCode("badRequest", { detail: "no chat named" }));
     // (a chat of the same key that is live here went on apart from it: never merged into, nothing written)
     const live = this.#d.store.liveOf(keys);
-    if (live.length > 0) throw new Refused(liveHereWords(live, this.#d.roster(ws)?.find((s) => s.id === this.#d.here())?.name || "this station"));
+    if (live.length > 0) throw refused(liveHereCode(this.#d.roster(ws)?.find((s) => s.id === this.#d.here())?.name || "this station"));
     // (an older hand-over of the chat still coming here was given up where it began, its drop maybe not here yet: it is
     // dropped now, its rows out before this one's come, so that its drop, coming late, takes nothing this one counted;
     // its files after what it was doing to them, before this one places anything (`#serialIn`), not in this answer)
@@ -1789,7 +1813,7 @@ export class Handover {
     }
     const stoppedFor = request.stoppedFor !== null && typeof request.stoppedFor?.module === "string" && typeof request.stoppedFor?.id === "string" ? { module: request.stoppedFor.module, id: request.stoppedFor.id, ...(typeof request.stoppedFor.label === "string" ? { label: request.stoppedFor.label } : {}) } as Need : null;
     // (one that arrives stopped, waiting for its account, goes on its ids as they are until it comes)
-    if (missing.length > 0 && stoppedFor === null) throw new Refused(why("accountsMissing", { names: missing.join(", ") }));
+    if (missing.length > 0 && stoppedFor === null) throw refused(whyCode("accountsMissing", { names: missing.join(", ") }));
     for (const x of Array.isArray(request.described) ? request.described : []) {
       if (x?.known && typeof x.station === "string" && x.described) this.#d.connects?.learnOf(x.known, x.station, x.described);
     }
@@ -1894,10 +1918,10 @@ export class Handover {
   }
 
   async #place(i: In, carry: string): Promise<Json> {
-    if (!HASH.test(carry)) throw new Refused(why("badRequest", { detail: "not a copy's name" }));
+    if (!HASH.test(carry)) throw refused(whyCode("badRequest", { detail: "not a copy's name" }));
     const files = inFiles(this.#d.data, i.id);
     const index = await safeSingleFileIn(files, carry, true);
-    if (index === null) throw new Refused(why("badRequest", { detail: "missing or unsafe copy index" }));
+    if (index === null) throw refused(whyCode("badRequest", { detail: "missing or unsafe copy index" }));
     const c = JSON.parse(await readFile(index, "utf8")) as CarryIndex;
     const allowedKeys = new Set(i.keys);
     const allowedRoomsMap: Record<string, string> = {};
@@ -1914,13 +1938,13 @@ export class Handover {
     }
     for (const s of c.sessions ?? []) {
       if (typeof s.key !== "string" || !allowedKeys.has(s.key)) {
-        throw new Refused(why("badRequest", { detail: "session key not authorized for this handover" }));
+        throw refused(whyCode("badRequest", { detail: "session key not authorized for this handover" }));
       }
       if (typeof s.list !== "string" || !validSingleFilename(s.list)) {
-        throw new Refused(why("badRequest", { detail: "unsafe carry session list name" }));
+        throw refused(whyCode("badRequest", { detail: "unsafe carry session list name" }));
       }
       if (allowedRoomsMap[s.key] === undefined) {
-        throw new Refused(why("badRequest", { detail: "no authoritative room for handover session key" }));
+        throw refused(whyCode("badRequest", { detail: "no authoritative room for handover session key" }));
       }
     }
     const { allowedTranscripts, skipUnallowedTranscripts } = await this.#allowedTranscriptsFor(i, allowedWorkspacesMap);
@@ -1966,7 +1990,7 @@ export class Handover {
     if (i.carry === null) return { ok: true, removed: 0 };
     const files = inFiles(this.#d.data, i.id);
     const carryPath = await safeSingleFileIn(files, i.carry, true);
-    if (carryPath === null) throw new Refused(why("badRequest", { detail: "missing or unsafe copy index" }));
+    if (carryPath === null) throw refused(whyCode("badRequest", { detail: "missing or unsafe copy index" }));
     const index = JSON.parse(await readFile(carryPath, "utf8")) as CarryIndex;
     const named = new Set<string>();
     const mine = join(dir(this.#d.data), "in", i.id, "mine");
@@ -2241,7 +2265,7 @@ export class Handover {
     const usage = Array.isArray(request.usage) ? request.usage : [];
     const files = Array.isArray(request.files) ? request.files : [];
     const refs = Array.isArray(request.threads) ? request.threads : [];
-    if (session === "" || usage.length > 500 || files.length > 500 || refs.length > 500) throw new Refused(why("badRequest", { detail: "not a page of a chat's calls" }));
+    if (session === "" || usage.length > 500 || files.length > 500 || refs.length > 500) throw refused(whyCode("badRequest", { detail: "not a page of a chat's calls" }));
     const handed = store.handedTo(session);
     if (store.liveOf([session]).length === 0 || handed !== null || this.#d.hub.wsOf(session) !== ws) {
       return { ok: true, skipped: true, ...(handed !== null && handed.station !== peer ? { forwardedTo: handed.station, there: handed.there } : {}) };
@@ -2480,7 +2504,7 @@ export class Handover {
 
   async #dropIn(i: In): Promise<Json> {
     if (i.step === "dropped") return { ok: true };
-    if (i.step === "shown") throw new Refused(why("shownHere"));
+    if (i.step === "shown") throw refused(whyCode("shownHere"));
     // Pre-validate ALL rollback logs and staged originals BEFORE mutating Git, made files, or aside entries.
     const checkRollbackPath = async (rawPath: string): Promise<string> => {
       if (!carriedPlace(this.#d.data, rawPath)) throw new Error(`unsafe rollback path outside carried roots: ${rawPath}`);
@@ -2731,13 +2755,13 @@ async function inPlace(path: string, data: string, f: { hash: string; size: numb
   return h.digest("hex") === f.hash ? "yes" : "no";
 }
 
-/// Where what was sent and what it has differ, in words (null: they do not).
-function differ(sent: Counts, there: Counts): string | null {
-  if (sent.sessions !== there.sessions) return why("countSessions", { sent: sent.sessions, there: there.sessions });
+/// Where what was sent and what it has differ, as the station says it (null: they do not).
+function differ(sent: Counts, there: Counts): NoticeCode | null {
+  if (sent.sessions !== there.sessions) return whyCode("countSessions", { sent: sent.sessions, there: there.sessions });
   for (const k of ["entries", "letters"] as const) {
-    for (const [t, n] of Object.entries(sent[k])) if ((there[k][t] ?? 0) !== n) return why("countThread", { sent: n, what: k, there: there[k][t] ?? 0 });
+    for (const [t, n] of Object.entries(sent[k])) if ((there[k][t] ?? 0) !== n) return whyCode("countThread", { sent: n, what: k, there: there[k][t] ?? 0 });
   }
-  for (const [t, n] of Object.entries(sent.rows)) if ((there.rows[t] ?? 0) !== n) return why("countRows", { sent: n, table: t, there: there.rows[t] ?? 0 });
+  for (const [t, n] of Object.entries(sent.rows)) if ((there.rows[t] ?? 0) !== n) return whyCode("countRows", { sent: n, table: t, there: there.rows[t] ?? 0 });
   return null;
 }
 

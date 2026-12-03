@@ -1,0 +1,63 @@
+// The refusals a person causes on the vault routes (`routes.pion`), said in their language beside their code.
+
+import "base_codec"
+import "form"
+import "station_api"
+import "station_rules_bridge"
+
+/// A refusal a person causes (Node `api/routes/vault.ts` `refused`): the words of `key` in the requester's language,
+/// the key as `errorCode` beside them, its machine `code` (`error`, `errorCode`, `code`: Node's order).
+fn route_refused(
+  status : Int,
+  code : String,
+  lang : station_api::Lang,
+  key : String,
+  args : Array[(String, base_codec::Json)] = [],
+) -> VaultRouteResponse {
+  let e = station_api::ApiError::refused(status, lang, key, args=args)
+  let fs : Array[(String, form::Json)] = [("error", form::Json::Str(e.message))]
+  match e.code {
+    Some(c) => fs.push(("errorCode", station_rules_bridge::base_to_form(c)))
+    None => ()
+  }
+  fs.push(("code", form::Json::Str(code)))
+  VaultRouteResponse::{ status: status, body: form::Json::Obj(fs) }
+}
+
+/// The member a vault rule names in `member <sub> is not in the lock` (Node `^member (.+) is not in the lock$`).
+fn member_not_in_lock(why : String) -> Option[String] {
+  let head = "member "
+  let tail = " is not in the lock"
+  if why.length() > head.length() + tail.length() && why.starts_with(head) && why.ends_with(tail) {
+    Some(why.slice(head.length(), why.length() - tail.length()))
+  } else {
+    None
+  }
+}
+
+/// Of the validators' refusals, those a person causes with a current app (their device left the lock, they no longer manage
+/// the vault), by their words, with their keys (Node `vault/crypto.ts` `whyCode`).
+fn person_key(why : String) -> Option[String] {
+  if why == "the key ask's device is not an app device in the lock" || why == "the join ask's device is not an app device of that member in the lock" {
+    Some("station.refused.vault.deviceNotAdmitted")
+  } else if why == "only a managing member of the vault may dismiss join requests" {
+    Some("station.refused.vault.notAdmin")
+  } else if why == "only a workspace owner or admin may dismiss join requests" {
+    Some("station.refused.workspace.managersOnly")
+  } else if why == "the box certificate's device is not an app device in the lock" {
+    Some("station.refused.vault.keyDeviceGone")
+  } else if why == "a vault is signed by one of its owner's devices in the lock" {
+    Some("station.refused.vault.signerGone")
+  } else {
+    None
+  }
+}
+
+/// A validator's refusal `why` as a 400 (Node `api/routes/vault.ts` `invalid`): a person's in the requester's language
+/// with its key, any other its English cause beside the generic code.
+fn route_invalid(lang : station_api::Lang, why : String) -> VaultRouteResponse {
+  match person_key(why) {
+    Some(key) => route_refused(400, "vault_invalid", lang, key)
+    None => route_refuse(400, "vault_invalid", why)
+  }
+}
