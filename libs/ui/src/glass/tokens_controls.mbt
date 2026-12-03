@@ -476,3 +476,46 @@ pub fn liquid_tab_lens_still_glass(press : Double, solid? : Int64 = clear) -> @p
   // refraction, dispersion, 3D rim shading, and glass alpha (`strength`) all scale smoothly by `p`.
   { ..g, zoom: 1.0, strength: p, chroma: if p > 0.001 { tab_lens_dispersion } else { 0.0 } }
 }
+
+///|
+/// Clear iOS 27 text magnifier loupe lens (`droplet_role = 5`, `zoom = 1.0` since `View::magnifies` supplies 1.25x
+/// content magnification). Calibrated against real iOS 27.0 `UITextLoupeSession` 3x captures: monotonic inward Snell
+/// rim refraction (`d = 0..14 pt`) with high-Abbe RGB chromatic dispersion (`ior = 1.38 / 1.52 / 1.70`) and zero dark
+/// upper dome band.
+fn liquid_loupe_glass(press : Double, solid? : Int64 = clear) -> @paint.Glass {
+  let p = clamp(press, 0.0, 1.0)
+  let d = is_dark()
+  let sol = if solid != clear {
+    solid
+  } else if d {
+    0x242428FFL
+  } else {
+    0xFFFFFFFFL
+  }
+  @paint.Glass::liquid(
+    blur=0.0,
+    tint=0xFFFFFF00L,
+    solid=sol,
+    saturation=1.0,
+    rim=1.0 * p,
+    bezel=14.0 * p,
+    refraction=13.5 * p,
+    chroma=0.04 * p,
+    merge=0.0,
+    adaptive=false,
+    spot=None,
+    zoom=1.0,
+    strength=p,
+    droplet_role=5,
+  )
+}
+
+///|
+/// Theme-aware tight outer elevation shadow color for the floating iOS 27 text loupe (`shR=6.7, shOp=0.06..0.12`).
+fn liquid_loupe_shadow_color() -> Int64 {
+  if is_dark() {
+    0x00000040L
+  } else {
+    0x0000001AL
+  }
+}

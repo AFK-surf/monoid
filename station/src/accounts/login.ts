@@ -65,7 +65,7 @@ import { withShellCommand } from "../ops/shell-path.ts";
 import { Fibers, wall } from "../ops/fibers.ts";
 import { platform } from "../platform/index.ts";
 import { started } from "../platform/processes.ts";
-import { loopbackOf, urlsIn, webPage } from "../ops/command-output.ts";
+import { loopbackOf, tailLines, urlsIn, webPage } from "../ops/command-output.ts";
 import type { LoginPages } from "../logins/pages.ts";
 
 export type LoginState = "starting" | "needs_code" | "needs_project" | "needs_approval" | "verifying" | "done" | "failed" | "cancelled";
@@ -559,7 +559,8 @@ export class LoginManager {
       if (!current || current.run !== run) return;
       current.exited = true;
       if (code === 0) return this.finish(id, "done", null);
-      const said = lastLines(current.output);
+      const after = current.said !== undefined ? lastLines(stripAnsi(current.said)) : "";
+      const said = after !== "" ? after : lastLines(current.output);
       const shown = code !== null ? String(code) : signal ? "signal" : "signal";
       this.finish(id, "failed", said !== "" ? said : tr(lang, "station.login.exited", { code: shown }));
     });
@@ -1414,10 +1415,6 @@ export function agyScreen(output: string): string {
   return points.length > 300 ? `…${points.slice(points.length - 300).join("")}` : said;
 }
 
-function lastLines(output: string): string {
-  const lines = output
-    .trim()
-    .split(/\r?\n/)
-    .filter((l) => l.trim() !== "");
-  return [...lines.slice(Math.max(0, lines.length - 4)).join("\n")].slice(0, 600).join("");
+export function lastLines(output: string): string {
+  return tailLines(output, 4, 600);
 }

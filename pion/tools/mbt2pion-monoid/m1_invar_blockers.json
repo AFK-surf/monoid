@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
-  "monoid_source_commit": "138a93fdecb94cf5db0ed644f4a4a2b6ab6f0aa5",
-  "invar_target_commit": "9af3cd2e52c78dd742e29d83473f1a75bbb7d59b",
+  "monoid_source_commit": "f4e9f33d7d08a0be3eac0f1cb641727129f7869c",
+  "invar_target_commit": "c111c59ae1da17e6599a9cd3c0c427ec22234cad",
   "summary": {
     "strict_invar_blockers": 13,
     "pure_logic_escape_hatch_candidates": 35,
@@ -27,7 +27,7 @@
       "source_sig": "pub fn liquid_loupe_node(@view.View, () -> Bool, () -> (Double, Double)?, bg? : () -> Int64, solid? : () -> Int64, shadow_color? : () -> Int64, width? : Double, height? : Double, zoom? : Double, lift? : Double, side_inset? : Double, grow? : Double, shadow_blur? : Double, shadow_y? : Double, loc~ : SourceLoc) -> Unit",
       "call_count": 1,
       "locations": [
-        "libs/ui/src/controls/loupe_node.mbt:15"
+        "libs/ui/src/controls/loupe_node.mbt:12"
       ],
       "note": "Requires invar internal state, draw hook, or host/event wiring (no local workaround allowed)"
     },
@@ -204,7 +204,7 @@
       "call_count": 2,
       "locations": [
         "libs/ui/src/controls/accent_pick.mbt:235",
-        "libs/ui/src/controls/reader_layout_node.mbt:514"
+        "libs/ui/src/controls/reader_layout_node.mbt:515"
       ],
       "note": "Pure-logic builder/helper; upstream to invar preferred, temporary 100%-real-logic overlay allowed if upstream PR is in flight"
     },
@@ -274,7 +274,7 @@
       "call_count": 2,
       "locations": [
         "libs/ui/src/controls/accent_pick.mbt:277",
-        "libs/ui/src/controls/reader_layout_node.mbt:532"
+        "libs/ui/src/controls/reader_layout_node.mbt:533"
       ],
       "note": "Pure-logic builder/helper; upstream to invar preferred, temporary 100%-real-logic overlay allowed if upstream PR is in flight"
     },
@@ -323,7 +323,7 @@
         "libs/ui/src/controls/menu_node.mbt:36",
         "libs/ui/src/controls/menu_node.mbt:83",
         "libs/ui/src/controls/menu_node.mbt:131",
-        "libs/ui/src/controls/menu_node.mbt:1557",
+        "libs/ui/src/controls/menu_node.mbt:1594",
         "libs/ui/src/controls/pick_node.mbt:26",
         "libs/ui/src/controls/popover_shell_node.mbt:21"
       ],
@@ -336,7 +336,7 @@
       "source_sig": null,
       "call_count": 1,
       "locations": [
-        "libs/ui/src/controls/sheet_node.mbt:1728"
+        "libs/ui/src/controls/sheet_node.mbt:1777"
       ],
       "note": "Pure-logic builder/helper; upstream to invar preferred, temporary 100%-real-logic overlay allowed if upstream PR is in flight"
     },
@@ -523,7 +523,7 @@
         "libs/ui/src/controls/chooser_node.mbt:65",
         "libs/ui/src/controls/chooser_node.mbt:188",
         "libs/ui/src/controls/edge_node.mbt:27",
-        "libs/ui/src/controls/menu_drag_node.mbt:20",
+        "libs/ui/src/controls/menu_drag_node.mbt:32",
         "libs/ui/src/controls/menu_node.mbt:47"
       ],
       "note": "Pure-logic builder/helper; upstream to invar preferred, temporary 100%-real-logic overlay allowed if upstream PR is in flight"

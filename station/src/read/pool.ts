@@ -100,21 +100,24 @@ const CHECKPOINT = "checkpoint";
 /// Live transcript tail reads (`sessions/live.ts`, stateless ~1–7 ms reads): kept on their own line (`tail`) so slow
 /// `timeline` pages and cold `transcriptState` scans on `pages` never head-of-line block them.
 const TAIL_READ = "tailRead";
-/// Heavy disk-walk and subprocess reads (`git ls-files`, `/sbin/mount`, `~/.claude`/`~/.codex` scans): kept on their
-/// own lazy line (`places`) so multi-second filesystem/subprocess work never starves SQLite reads on `moved`.
-const PLACE_OPS = new Set(["sessionPlace", "machineSessions", "machineSession"]);
+/// Heavy disk-walk and subprocess reads (`git ls-files`, `/sbin/mount`, `~/.claude`/`~/.codex` scans, `MEMORY.md`/skills
+/// walks): kept on their own lazy line (`places`) so multi-second filesystem/subprocess work never starves SQLite reads
+/// on `moved`.
+const PLACE_OPS = new Set(["sessionPlace", "machineSessions", "machineSession", "memory"]);
 const cancelled = () => new HttpError(503, "read cancelled");
 /// The scoped reads on the path to showing a chat, and those a device's lists are made of, each of a few rows and the
 /// statistics kept of them (the sidebar, a session's detail and summary, a chat's latest messages). Other page reads,
 /// including new kinds not yet classified, leave room for these, and these go before them: a slow transcript or resource
 /// snapshot can block just as a slow aggregate can. A machine sample (api/host.ts), one job, the jobs up without
-/// their chats, and a session's messages waiting for it (`pendingDeliveries`, on the way of a message to its agent) are
-/// interactive too; jobs with their chats (an older device's, the sidebar made for it) are a bulk read. So is the mesh's
-/// scope directory (`internalMeshControl`, small and on the way of every other station's exchange): behind a 24 s
-/// statistics read it held ten stations' `meshScopes.exchange` 22–24 s (2026-11-28). On the `places` line
-/// (`room: true`), `sessionPlace` (file preview) and `machineSession` (single-session preview/resume) are interactive
-/// so full-disk `machineSessions` walks always leave one slot for them.
-const INTERACTIVE = new Set(["thread", "chats", "sharedChats", "chatMarks", "session", "summary", "latestMessages", "openedChatSaid", "chatHistoryMessages", "historyPendingCard", "stateQuestion", "statePendingCard", "deliveryCardState", "pendingDeliveries", "job", "internalMeshControl", "sessionPlace", "machineSession"]);
+/// their chats, live sidebar delta pushes (`sharedOf`), push notification lookups (`turnNotices`, `saidNotices`),
+/// bounded chat-list search (`searchChatList`), and a session's messages waiting for it (`pendingDeliveries`, on the
+/// way of a message to its agent) are interactive too; jobs with their chats (an older device's, the sidebar made for
+/// it) and workload/usage aggregates (`usage`, `usageWorkload`) are bulk reads. So is the mesh's scope directory
+/// (`internalMeshControl`, small and on the way of every other station's exchange): behind a 24 s statistics read it
+/// held ten stations' `meshScopes.exchange` 22–24 s (2026-11-28). On the `places` line (`room: true`), `sessionPlace`
+/// (file preview) and `machineSession` (single-session preview/resume) are interactive so full-disk `machineSessions`
+/// and `memory` walks always leave one slot for them.
+const INTERACTIVE = new Set(["thread", "chats", "sharedChats", "sharedOf", "chatMarks", "session", "summary", "latestMessages", "openedChatSaid", "chatHistoryMessages", "historyPendingCard", "stateQuestion", "statePendingCard", "deliveryCardState", "pendingDeliveries", "turnNotices", "saidNotices", "searchChatList", "job", "internalMeshControl", "sessionPlace", "machineSession"]);
 
 /// One thread's current or older page is interactive. An `after` or explicit range can ask for an unbounded amount on
 /// older clients, so it remains in the background until that request is paged end to end.
@@ -147,7 +150,7 @@ const PAGES = new Set(["timeline"]);
 const HISTORY = new Set(["timeline", "transcriptState"]);
 /// The reads the reader answers itself (stillfail-pion) on the shared DB line (`moved`): with
 /// `HISTORY`, `PLACE_OPS`, `TAIL_READ`, and the checkpoint, every read there is.
-const MOVED = new Set(["job", "jobLog", "historyPendingCard", "statePendingCard", "deliveryCardState", "reviewPendingCard", "stateQuestion", "pendingDeliveries", "latestMessages", "chatHistoryMessages", "openedChatSaid", "widgetState", "transcriptFile", "memory", "sessionsAtWork", "policyChecks", "recentConnectPeople", "usageTurns", "usageCalls", "outflowMessages", "archiveLook", "recentChatList", "searchChatList", "threadList", "sharedOf", "sharedChats", "chatMarks", "entries", "letters", "summary", "sessions", "session", "threads", "thread", "turnNotices", "saidNotices", "chats", "chatRows", "outflowChats", "openJobs", "resourceChats", "usage", "usageWorkload", "outflowUsage", "changed", "internalCardEditPage", "internalCardMessagePage", "internalMeshControl", "internalJobsEnds", "internalProfileHours"]);
+const MOVED = new Set(["job", "jobLog", "historyPendingCard", "statePendingCard", "deliveryCardState", "reviewPendingCard", "stateQuestion", "pendingDeliveries", "latestMessages", "chatHistoryMessages", "openedChatSaid", "widgetState", "transcriptFile", "sessionsAtWork", "policyChecks", "recentConnectPeople", "usageTurns", "usageCalls", "outflowMessages", "archiveLook", "recentChatList", "searchChatList", "threadList", "sharedOf", "sharedChats", "chatMarks", "entries", "letters", "summary", "sessions", "session", "threads", "thread", "turnNotices", "saidNotices", "chats", "chatRows", "outflowChats", "openJobs", "resourceChats", "usage", "usageWorkload", "outflowUsage", "changed", "internalCardEditPage", "internalCardMessagePage", "internalMeshControl", "internalJobsEnds", "internalProfileHours"]);
 /// The reads of this machine's own Claude Code and Codex sessions: the reader is told where they are kept, from
 /// this process's environment (read/machine.ts `roots`).
 const MACHINE = new Set(["machineSessions", "machineSession"]);

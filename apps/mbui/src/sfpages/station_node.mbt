@@ -193,6 +193,9 @@ fn station_unprotected_node(
         @sf.icon_action_opens_node(a, "more", fn() { @sf.t("common.more") }, fn(m) {
           @sf.menu(station_menu_items(core, @signals.untracked(here), @signals.untracked(s)), from=Node(m), along=End)
         })
+        |> @sf.menu_drag_button(count=fn() {
+          station_menu_items(core, @signals.untracked(here), @signals.untracked(s)).iter().filter(fn(x) { x is Some(_) }).count()
+        })
         |> ignore
       }
     },
@@ -880,6 +883,9 @@ fn station_actions_node(
     // its ⋯ (station_menu's), beside it
     @sf.icon_action_opens_node(a, "more", fn() { @sf.t("common.more") }, fn(m) {
       @sf.menu(station_menu_items(core, @signals.untracked(here), @signals.untracked(whole)), from=Node(m), along=End)
+    })
+    |> @sf.menu_drag_button(count=fn() {
+      station_menu_items(core, @signals.untracked(here), @signals.untracked(whole)).iter().filter(fn(x) { x is Some(_) }).count()
     })
     |> ignore
   }
@@ -2761,6 +2767,7 @@ fn software_row_node(
           }
           @sf.menu([switch_item, uninstall_item], from=Node(at), along=End)
         })
+        |> @sf.menu_drag_button(count=fn() { 2 }, can=fn() { !busy() && !switching() })
         |> ignore
       })
     }, fn(u) {

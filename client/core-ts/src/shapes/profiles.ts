@@ -124,7 +124,7 @@ export const PROFILE_SHAPES: Record<string, Shape> = {
     ["checkText", "String"],
     ["checkTone", "Tone"],
     ["trouble", opt("ProfileTrouble"), { doc: "The first problem to resolve, with its next step; absent when nothing needs attention." }],
-    ["group", "String", { default: true, doc: "The kind of account it is listed under: claude (Claude's subscription), chatgpt, grok (SuperGrok), kimi (Kimi Code signed in), opencode (OpenCode Go signed in), cursor (Cursor), devin (Devin), key (the rest). A station's\nprofiles come by kind, in that order." }],
+    ["group", "String", { default: true, doc: "The kind of account it is listed under: claude (Claude's subscription), chatgpt, grok (SuperGrok), kimi (Kimi Code signed in), opencode (OpenCode Go signed in), cursor (Cursor), devin (Devin), key (the rest), local (a model server its station starts). A station's\nprofiles come by kind, in that order." }],
     ["groupTitle", "String", { default: true, doc: "That kind in words: Claude 订阅." }],
     ["makers", map(opt("Maker")), { doc: "The makers of its models, by model." }],
     ["names", map("String"), { doc: "Its models and its default as people call them (Opus 5.5), by model." }],
@@ -200,6 +200,7 @@ export const PROFILE_SHAPES: Record<string, Shape> = {
     ["workspaces", vec("String"), { default: true, doc: "As Profile's." }],
     ["withheld", vec("String"), { default: true, doc: "As Profile's." }],
     ["serves", opt("bool"), { doc: "As Profile's." }],
+    ["group", "String", { default: true, doc: "As Profile's." }],
     ["kindText", "String", { default: true, doc: "As Profile's." }],
     ["planText", "String", { said: true, default: true, doc: "As Profile's." }],
     ["signInProvider", "String", { default: true, doc: "As Profile's." }],
@@ -360,6 +361,7 @@ export const PROFILE_SHAPES: Record<string, Shape> = {
     ["starveSpans", vec("i64"), { client: vec("I54"), doc: "The hours on it goes without, in pairs: the first (0: the next hour) and the one after the last." }],
     ["hourlyNet", vec("f64"), { doc: "Each hour's pace against what it could keep up (%/h, to a tenth): the last 24 (0..23) as spent, the next 24 (24..47) as\nforeseen; an hour going without negative." }],
     ["neededAccounts", opt("i64"), { client: opt("I54"), doc: "How many more accounts of the pool's usual plan are needed to keep up with its pace without going without; none\nwhen it keeps up (left out: a pool's change as a station goes holds to its bar)." }],
+    ["neededPlan", opt("String"), { said: true, doc: "The subscription tier `neededAccounts` counts in (most common `planText` among active accounts of that tier's\nweight); omitted when `neededAccounts` is none or no single tier name is known." }],
     ["speed", opt("PoolSpeed"), { doc: "How fast its models wrote (Claude, Fable, Codex and Gemini alone); none where none of their calls was timed." }],
   ], { doc: "A model's pool of the Profile overview." }),
   PoolSpeed: struct([
@@ -411,7 +413,7 @@ export const PROFILE_SHAPES: Record<string, Shape> = {
   ], { doc: "An allowance as an account's row draws it: its windows' chips, why it has none, its credits." }),
   WorkspaceProfile: struct([
     ["key", "String", { doc: "The share's id, or station/profile for one on a station only." }],
-    ["group", "String", { doc: "The kind of account it is listed under: claude (Claude's subscription), chatgpt, grok (SuperGrok), kimi (Kimi Code signed in), opencode (OpenCode Go signed in), cursor (Cursor), devin (Devin), key (the rest)." }],
+    ["group", "String", { doc: "The kind of account it is listed under: claude (Claude's subscription), chatgpt, grok (SuperGrok), kimi (Kimi Code signed in), opencode (OpenCode Go signed in), cursor (Cursor), devin (Devin), key (the rest), local (a model server its station starts)." }],
     ["groupTitle", "String", { doc: "That kind in words: Claude 订阅." }],
     ["station", "String", { doc: "The station whose copy this is (its page is there)." }],
     ["profile", "ListedProfile"],

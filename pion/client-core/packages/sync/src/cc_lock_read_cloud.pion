@@ -170,7 +170,16 @@ fn ClientCore::read_lock_cloud_k(self : ClientCore, f : LockReadFence, ends : In
           return
         }
       }
-      // (the cloud alone neither ends nor replaces a lock held: only its stations or a `disable` do)
+      // (the cloud alone neither ends nor replaces a lock held: only its stations or a `disable` do; its word of none
+      // where none is held is a lock known none)
+      StationLockReply::Empty => {
+        if was.head.is_none() {
+          self.lock_read_part(ws).known = true
+          self.own_lock_soon(ws)
+        }
+        k(nothing)
+        return
+      }
       _ => {
         k(nothing)
         return
@@ -210,7 +219,11 @@ fn ClientCore::read_lock_cloud_k(self : ClientCore, f : LockReadFence, ends : In
       return
     }
     match self.apply_lock_chain_for_workspace(ws, entries, head.genesis, emit_rejected=false, cloud_only=true, from_station=false) {
-      Ok(_) => k(LockReadOut::{ got: true, err: None, cloud: false })
+      Ok(_) => {
+        self.lock_read_part(ws).known = true
+        self.own_lock_soon(ws)
+        k(LockReadOut::{ got: true, err: None, cloud: false })
+      }
       Err(msg) =>
       if msg.contains("failed to persist lock state") || msg.contains("persisted lock state unreadable") {
         k(LockReadOut::{ got: false, err: Some(msg), cloud: false })

@@ -8,6 +8,7 @@ import "station_http"
 import "station_sessions_host"
 import "station_sys"
 import "station_whole"
+import "station_tools"
 
 /// Dispatch `HostEvent::Sys` events for `SessionsWorker`, `SessionsLiveWatch`, and `SessionsJobs`.
 pub fn WholeSessionsHostBridge::handle_sys_event(
@@ -982,6 +983,21 @@ pub fn WholeSessionsHostBridge::handle_deferred_mcp_tool(
         Err(e) => reply_tool(e, true, 200)
       }
     })
+    return finish_defer()
+  }
+  if tool == "station_task" && station_common::json_str_field(args, "action").unwrap_or("").trim() == "run" {
+    station_tools::run_station_task(
+      args,
+      fn(step : base_codec::Json, k : (Result[base_codec::Json, String]) -> Unit) -> Unit {
+        let _ = b.remote.tool(tool, sess_key, step, k)
+      },
+      fn(res : Result[base_codec::Json, String]) -> Unit {
+        match res {
+          Ok(v) => reply_tool(base_codec::json_stringify(v), false, 200)
+          Err(e) => reply_tool(e, true, 200)
+        }
+      },
+    )
     return finish_defer()
   }
   if tool == "station_task" || tool == "station_file" {

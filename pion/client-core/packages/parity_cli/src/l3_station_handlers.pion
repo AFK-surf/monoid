@@ -1,12 +1,13 @@
-// L3 differential handlers of a station's overview as the clients show it (`sync::present_profile`,
-// `sync::present_connect`, `sync::decorate_overview`, `sync::overview_shown`, `sync::conform_ty`) and of the
+// L3 differential handlers of a station's overview as the clients show it (`present::present_profile`,
+// `present::present_connect`, `present::decorate_overview`, `present::overview_shown`, `present::conform_ty`) and of the
 // `station`, `stationPart` and `chat` topics as a `ClientCore` answers them, for `test/parity-l3.test.mjs` against
 // `client/core-ts/src/present.ts`, `client/core-ts/src/conform.ts` and a TypeScript `Core` fed the same station.
 
 import "base_codec"
 import "sync"
+import "present"
 
-fn psh_clock(args : base_codec::Json) -> sync::PresentClock {
+fn psh_clock(args : base_codec::Json) -> present::PresentClock {
   let now = match base_codec::json_get(args, "now") {
     Some(base_codec::Json::Num(n, _)) => n.to_int64()
     _ => 0L
@@ -15,20 +16,20 @@ fn psh_clock(args : base_codec::Json) -> sync::PresentClock {
     Some(base_codec::Json::Num(n, _)) => n.to_int()
     _ => 0
   }
-  sync::PresentClock::{ now, offset_min: offset, lang: get_str(args, "lang"), origin: "" }
+  present::PresentClock::{ now, offset_min: offset, lang: get_str(args, "lang"), origin: "" }
 }
 
 /// A schema.ts type as the test writes it (`"String"`, `{ "opt": … }`, …).
-fn psh_ty(v : base_codec::Json) -> sync::SchTy {
+fn psh_ty(v : base_codec::Json) -> present::SchTy {
   match v {
-    base_codec::Json::Str(s) => match sync::shape_of(s) { Some(_) => sync::SchTy::Named(s); None => sync::SchTy::Prim(s) }
+    base_codec::Json::Str(s) => match present::shape_of(s) { Some(_) => present::SchTy::Named(s); None => present::SchTy::Prim(s) }
     _ =>
     match base_codec::json_get(v, "opt") {
-      Some(t) => sync::SchTy::Opt(psh_ty(t))
+      Some(t) => present::SchTy::Opt(psh_ty(t))
       None =>
       match base_codec::json_get(v, "vec") {
-        Some(t) => sync::SchTy::Vec(psh_ty(t))
-        None => match base_codec::json_get(v, "map") { Some(t) => sync::SchTy::Map(psh_ty(t)); None => sync::SchTy::Prim("Value") }
+        Some(t) => present::SchTy::Vec(psh_ty(t))
+        None => match base_codec::json_get(v, "map") { Some(t) => present::SchTy::Map(psh_ty(t)); None => present::SchTy::Prim("Value") }
       }
     }
   }
@@ -36,26 +37,67 @@ fn psh_ty(v : base_codec::Json) -> sync::SchTy {
 
 pub fn handle_l3_station_op(op : String, args : base_codec::Json, sess : ParityCoreSession) -> Option[String] {
   if op == "present.profile" {
-    return Some(ok_resp(sync::present_profile(get_json(args, "p"), get_str(args, "lang"))))
+    return Some(ok_resp(present::present_profile(get_json(args, "p"), get_str(args, "lang"))))
   }
   if op == "present.connect" {
-    return Some(ok_resp(sync::present_connect(get_json(args, "c"), get_str(args, "lang"))))
+    return Some(ok_resp(present::present_connect(get_json(args, "c"), get_str(args, "lang"))))
   }
   if op == "present.overview" {
     let c = psh_clock(args)
     let station = get_str(args, "station")
-    let decorated = sync::decorate_overview(get_json(args, "value"), c, Some(station))
-    return Some(ok_resp(base_codec::json_obj([("decorated", decorated), ("shown", sync::overview_shown(get_json(args, "value"), c, station))])))
+    let decorated = present::decorate_overview(get_json(args, "value"), c, Some(station))
+    return Some(ok_resp(base_codec::json_obj([("decorated", decorated), ("shown", present::overview_shown(get_json(args, "value"), c, station))])))
+  }
+  if op == "present.host" {
+    let lang = get_str(args, "lang")
+    let h = get_json(args, "h")
+    return Some(ok_resp(base_codec::json_obj([
+      ("host", present::present_host(h, lang, get_str(args, "name"))),
+      ("shaped", present::host_shaped(h, lang, get_str(args, "name"))),
+      ("fits", base_codec::json_bool(present::host_fits(h, lang, get_str(args, "name")))),
+      ("row", present::host_row(present::host_shaped(h, lang, get_str(args, "name")))),
+      ("lineOn", base_codec::json_str(present::station_line(true, present::host_shaped(h, lang, get_str(args, "name")), lang))),
+      ("lineOff", base_codec::json_str(present::station_line(false, present::host_shaped(h, lang, get_str(args, "name")), lang))),
+    ])))
+  }
+  if op == "present.way" {
+    let names = get_json(args, "names")
+    let relay_name = fn(h : String) -> Option[String] {
+      match base_codec::json_get(names, h) {
+        Some(base_codec::Json::Str(n)) => Some(n)
+        _ => None
+      }
+    }
+    return Some(ok_resp(present::present_way(get_json(args, "raw"), relay_name, get_str(args, "lang"))))
+  }
+  if op == "present.fixed1" {
+    let xs = match get_json(args, "xs") {
+      base_codec::Json::Arr(a) => a
+      _ => []
+    }
+    let out : Array[base_codec::Json] = []
+    for i in 0..<xs.length() {
+      match xs[i] {
+        base_codec::Json::Num(n, _) => out.push(base_codec::json_arr([
+          base_codec::json_str(present::js_fixed1(n)),
+          base_codec::json_str(present::js_gb(n)),
+          base_codec::json_str(present::js_gb1(n)),
+          base_codec::json_num(present::js_round(n)),
+        ]))
+        _ => out.push(base_codec::Json::Null)
+      }
+    }
+    return Some(ok_resp(base_codec::json_arr(out)))
   }
   if op == "present.times" {
-    return Some(ok_resp(sync::present_times(get_json(args, "value"), psh_clock(args))))
+    return Some(ok_resp(present::present_times(get_json(args, "value"), psh_clock(args))))
   }
   if op == "present.agentParts" {
     let connect = match base_codec::json_get(args, "connect") {
       Some(base_codec::Json::Str(c)) => Some(c)
       _ => None
     }
-    let parts = sync::chat_agent_overview_parts(get_json(args, "overview"), get_json(args, "raw"), connect, psh_clock(args))
+    let parts = present::chat_agent_overview_parts(get_json(args, "overview"), get_json(args, "raw"), connect, psh_clock(args))
     return Some(ok_resp(base_codec::json_obj(parts)))
   }
   // A `ClientCore` of workspace `ws` with station `ws/st` as the cloud's view (`view`) lists it, its overview as the
@@ -81,7 +123,22 @@ pub fn handle_l3_station_op(op : String, args : base_codec::Json, sess : ParityC
       Some(base_codec::Json::Num(n, _)) => n.to_int()
       _ => 0
     }
-    sess.core.set_choose_host(fn(_st : String) -> Bool { online }, fn() -> Int64 { now })
+    // (`earlier`: the page first shown that long before, its silence judged from then)
+    let earlier = match base_codec::json_get(args, "earlier") {
+      Some(base_codec::Json::Num(n, _)) => n.to_int64()
+      _ => 0L
+    }
+    let clock : Array[Int64] = [now - earlier]
+    sess.core.set_choose_host(fn(_st : String) -> Bool { online }, fn() -> Int64 { clock[0] })
+    // (how it is reached, as its link says it, and its machine's reading as its stream said it)
+    match get_json(args, "way") {
+      base_codec::Json::Null => ()
+      w => {
+        let path = match base_codec::json_get(w, "path") { Some(base_codec::Json::Str(x)) => Some(x); _ => None }
+        let relay = match base_codec::json_get(w, "relay") { Some(base_codec::Json::Str(x)) => Some(x); _ => None }
+        sess.core.set_station_way_reader("ws/st", fn() -> Option[(Option[String], Option[String])] { Some((path, relay)) })
+      }
+    }
     // (its stream as the runtime drained it: down, waiting to open again, or held till this device is let in)
     match base_codec::json_get(args, "link") {
       Some(base_codec::Json::Str("offline")) => sess.core.note_station_link("ws/st", sync::ConnectionState::Reconnecting(1000))
@@ -93,7 +150,14 @@ pub fn handle_l3_station_op(op : String, args : base_codec::Json, sess : ParityC
       base_codec::Json::Null => ()
       ov => sess.sim.put_station_doc("ws/st", "overview", base_codec::json_stringify(ov))
     }
+    match get_json(args, "host") {
+      base_codec::Json::Null => ()
+      h => sess.core.station_memory_told("ws/st", "host", h)
+    }
     let topic = base_codec::json_obj([("topic", base_codec::json_str("station")), ("scope", base_codec::json_str("ws")), ("station", base_codec::json_str("ws/st"))])
+    // (shown first, what it reads started as it is: how it is reached read, `#sampleNet`; then said as it is now)
+    let _ = pw_topic(sess, 9201, topic)
+    clock[0] = now
     let page = pw_topic(sess, 9201, topic)
     let parts : Array[(String, base_codec::Json)] = []
     let names = match get_json(args, "parts") {
@@ -114,10 +178,53 @@ pub fn handle_l3_station_op(op : String, args : base_codec::Json, sess : ParityC
         _ => ()
       }
     }
-    return Some(ok_resp(base_codec::json_obj([("station", page), ("parts", base_codec::json_obj(parts))])))
+    let wants_host = match sess.core.station_events("ws/st") {
+      Some(ev) => ev.wants_host()
+      None => false
+    }
+    return Some(ok_resp(base_codec::json_obj([("station", page), ("parts", base_codec::json_obj(parts)), ("wantsHost", base_codec::json_bool(wants_host))])))
+  }
+  // A `ClientCore` of workspace `ws` with station `ws/st` listed (`view`), its overview (`overview`) and a chat's row
+  // (`row`): the `agentCard` topic of its agent `key`, as subscribed over the wire.
+  if op == "core.agentCard" {
+    let fresh = ParityCoreSession::new("ws", "ws/st")
+    sess.rt = fresh.rt
+    sess.sim = fresh.sim
+    sess.db = fresh.db
+    sess.core = fresh.core
+    let now = match base_codec::json_get(args, "now") {
+      Some(base_codec::Json::Num(n, _)) => n.to_int64()
+      _ => 0L
+    }
+    sess.core.set_viewer("lin@example.com", sub="user-lin", role="owner")
+    sess.core.lang = get_str(args, "lang")
+    sess.core.utc_offset_min = match base_codec::json_get(args, "offsetMin") {
+      Some(base_codec::Json::Num(n, _)) => n.to_int()
+      _ => 0
+    }
+    sess.core.set_choose_host(fn(_st : String) -> Bool { true }, fn() -> Int64 { now })
+    sess.sim.put_workspace("ws", base_codec::json_stringify(get_json(args, "view")))
+    match get_json(args, "overview") {
+      base_codec::Json::Null => ()
+      ov => sess.sim.put_station_doc("ws/st", "overview", base_codec::json_stringify(ov))
+    }
+    let row = get_json(args, "row")
+    sess.sim.put_chat_row(ParityChatRow::{
+      station: "ws/st",
+      archived: 0,
+      id: get_str(row, "id"),
+      ord: 1.0,
+      thread: None,
+      session: Some(get_str(row, "session")),
+      pinned_at: None,
+      last_active: 1L,
+      json: base_codec::json_stringify(row),
+    })
+    let topic = base_codec::json_obj([("topic", base_codec::json_str("agentCard")), ("station", base_codec::json_str("ws/st")), ("key", base_codec::json_str(get_str(args, "key")))])
+    return Some(ok_resp(pw_topic(sess, 9401, topic)))
   }
   if op == "conform" {
-    return Some(ok_resp(match sync::conform_ty(psh_ty(get_json(args, "ty")), get_json(args, "value")) {
+    return Some(ok_resp(match present::conform_ty(psh_ty(get_json(args, "ty")), get_json(args, "value")) {
       Some(v) => base_codec::json_obj([("ok", v)])
       None => base_codec::json_obj([("error", base_codec::json_bool(true))])
     }))

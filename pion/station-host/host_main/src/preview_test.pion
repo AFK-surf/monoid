@@ -3,7 +3,6 @@ import "host_runtime"
 import "host_upkeep"
 
 extern "C" fn pipe(fds : Ptr) -> Int
-extern "C" fn write(fd : Int, buf : Ptr, len : Int) -> Int
 extern "C" fn close(fd : Int) -> Int
 
 test "preview upstream head strips Authorization, Proxy-Authorization, and X-Stillfail headers" {

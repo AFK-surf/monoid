@@ -152,3 +152,212 @@ test "a direct chooser above a low trigger tracks an upward drag on Small" {
   t.touch(2, rx, ry)
   assert_eq(result.val, "b")
 }
+
+///|
+test "Android menu pull-down drag selects items and emits one TextHandleMove haptic per crossed enabled item" {
+  let picked = Ref("")
+  let t = @ui.Tester::new(fn(_) {  }, w=390.0, h=844.0, platform=2)
+  @ui.set_view_app(fn(root) {
+    root.lines_up(Is(Some(Start))) |> ignore
+    let opener = chooser_node(
+      root,
+      fn() { "Duration" },
+      fn() { [("a", "One hour"), ("b", "Four hours"), ("c", "Eight hours")] },
+      fn() { picked.val },
+      fn(k) { picked.val = k },
+    )
+    menu_drag_button(opener, count=fn() { 3 }, presented=false) |> ignore
+  }, theme=ui_theme_now)
+  t.draw()
+  let ticks = fn() { t.haptics().filter(fn(h) { h == @ui.Haptic::TextHandleMove }).length() }
+  let (x, y) = t.find("Duration").unwrap()
+  let before = ticks()
+  t.touch(0, x, y)
+  t.touch(1, x, y + 20.0)
+  t.draw()
+  let (ax, ay) = t.find("One hour").unwrap()
+  let (bx, by) = t.find("Four hours").unwrap()
+  let (cx, cy) = t.find("Eight hours").unwrap()
+  // Enter item 0 -> 1 tick; move inside item 0 -> no duplicate tick
+  t.touch(1, ax, ay)
+  assert_eq(ticks() - before, 1, msg="entering first item emits 1 TextHandleMove haptic")
+  t.touch(1, ax + 4.0, ay)
+  assert_eq(ticks() - before, 1, msg="moving within same item must not duplicate haptic")
+  // Cross to item 1 -> 2nd tick; cross to item 2 -> 3rd tick
+  t.touch(1, bx, by)
+  assert_eq(ticks() - before, 2, msg="crossing to second item emits 2nd haptic")
+  t.touch(1, cx, cy)
+  assert_eq(ticks() - before, 3, msg="crossing to third item emits 3rd haptic")
+  // Move outside menu -> no haptic; re-enter item 1 -> 4th tick; release -> no duplicate haptic
+  t.touch(1, 380.0, cy)
+  assert_eq(ticks() - before, 3, msg="leaving menu must not emit haptic")
+  t.touch(1, bx, by)
+  assert_eq(ticks() - before, 4, msg="re-entering item emits haptic")
+  t.touch(2, bx, by)
+  t.draw()
+  assert_eq(picked.val, "b")
+  assert_eq(ticks() - before, 4, msg="releasing on already-felt item must not duplicate haptic")
+}
+
+///|
+test "already-open non-scrolling popover menu supports finger scrub with haptics on Android and skips disabled items" {
+  let opened = @signals.signal(false)
+  let picked = Ref("")
+  let t = @ui.Tester::new(fn(_) {  }, w=390.0, h=844.0, platform=2)
+  @ui.set_view_app(fn(root) {
+    root.lines_up(Is(Some(Start))) |> ignore
+    let opener = button_opens_node(root, fn() { "Actions" }, fn(_) { opened.set(true) })
+    menu_node(
+      root,
+      fn() { opened.get() },
+      fn(_) { opener },
+      fn() {
+        [
+          Some(menu_item_of("Copy", fn() { picked.val = "copy" })),
+          Some(menu_item_of("Disabled", fn() { picked.val = "disabled" }, disabled=true)),
+          Some(menu_item_of("Share", fn() { picked.val = "share" })),
+        ]
+      },
+      "",
+      Start,
+      0.0,
+      false,
+      false,
+      fn(it) {
+        (it.select)()
+        opened.set(false)
+      },
+      fn() { opened.set(false) },
+    )
+  }, theme=ui_theme_now)
+  t.draw()
+  let ticks = fn() { t.haptics().filter(fn(h) { h == @ui.Haptic::TextHandleMove }).length() }
+  // Tap to open menu first
+  t.tap_text("Actions")
+  t.draw()
+  let (cx, cy) = t.find("Copy").unwrap()
+  let (dx, dy) = t.find("Disabled").unwrap()
+  let (sx, sy) = t.find("Share").unwrap()
+  let before = ticks()
+  // Press on Copy (0 tick on initial press-row), slide across Disabled (0 tick) onto Share (exact 1 tick)
+  t.touch(0, cx, cy)
+  t.touch(1, dx, dy)
+  assert_eq(ticks() - before, 0, msg="initial press-row and disabled item must not emit haptic")
+  t.touch(1, sx, sy)
+  assert_eq(ticks() - before, 1, msg="crossing onto Share must emit exact 1 TextHandleMove haptic")
+  // Slide back to Disabled -> no extra haptic; release outside -> nothing picked, menu stays open
+  t.touch(1, dx, dy)
+  assert_eq(ticks() - before, 1, msg="disabled item must not emit haptic")
+  t.touch(1, 380.0, sy)
+  t.touch(2, 380.0, sy)
+  t.draw()
+  assert_eq(picked.val, "")
+  assert_true(opened.get(), msg="releasing scrub outside leaves already-open menu open")
+  // Now scrub from Copy to Share and release on Share -> exact 1 haptic and selects Share
+  let before2 = ticks()
+  t.touch(0, cx, cy)
+  t.touch(1, sx, sy)
+  assert_eq(ticks() - before2, 1, msg="scrubbing from Copy to Share emits exact 1 haptic")
+  t.touch(2, sx, sy)
+  t.draw()
+  assert_eq(picked.val, "share")
+  assert_false(opened.get())
+}
+
+///|
+test "round_key_opens_node with menu_drag_button tracks finger drag and emits haptic on Android" {
+  let opened = @signals.signal(false)
+  let picked = Ref("")
+  let t = @ui.Tester::new(fn(_) {  }, w=390.0, h=844.0, platform=2)
+  @ui.set_view_app(fn(root) {
+    root.lines_up(Is(Some(Start))) |> ignore
+    let opener = round_key_opens_node(root, "more", fn() { "More" }, fn(_) { opened.set(true) })
+    menu_drag_button(opener, count=fn() { 2 }) |> ignore
+    menu_node(
+      root,
+      fn() { opened.get() },
+      fn(_) { opener },
+      fn() {
+        [
+          Some(menu_item_of("Pin", fn() { picked.val = "pin" })),
+          Some(menu_item_of("Archive", fn() { picked.val = "archive" })),
+        ]
+      },
+      "",
+      Start,
+      0.0,
+      false,
+      false,
+      fn(it) {
+        (it.select)()
+        opened.set(false)
+      },
+      fn() { opened.set(false) },
+    )
+  }, theme=ui_theme_now)
+  t.draw()
+  let r = t.get(Button, label="More").rect
+  let (x, y) = (r.0 + r.2 / 2.0, r.1 + r.3 / 2.0)
+  let ticks = fn() { t.haptics().filter(fn(h) { h == @ui.Haptic::TextHandleMove }).length() }
+  let before = ticks()
+  t.touch(0, x, y)
+  t.touch(1, x, y + 20.0)
+  t.draw()
+  let (ax, ay) = t.find("Archive").unwrap()
+  t.touch(1, ax, ay)
+  assert_eq(ticks() - before, 1, msg="round_key_opens_node drag emits haptic on item")
+  t.touch(2, ax, ay)
+  t.draw()
+  assert_eq(picked.val, "archive")
+}
+
+///|
+test "already-open overflowing popover menu yields vertical finger drag to scroll without firing scrub haptics" {
+  let opened = @signals.signal(false)
+  let picked = Ref("")
+  let t = @ui.Tester::new(fn(_) {  }, w=390.0, h=300.0, platform=2)
+  @ui.set_view_app(fn(root) {
+    root.lines_up(Is(Some(Start))) |> ignore
+    let opener = button_opens_node(root, fn() { "Many" }, fn(_) { opened.set(true) })
+    menu_node(
+      root,
+      fn() { opened.get() },
+      fn(_) { opener },
+      fn() {
+        let out : Array[MenuItem?] = []
+        for i = 0; i < 20; i = i + 1 {
+          let label = "Option \{i}"
+          out.push(Some(menu_item_of(label, fn() { picked.val = label })))
+        }
+        out
+      },
+      "",
+      Start,
+      0.0,
+      false,
+      false,
+      fn(it) {
+        (it.select)()
+        opened.set(false)
+      },
+      fn() { opened.set(false) },
+    )
+  }, theme=ui_theme_now)
+  t.draw()
+  t.tap_text("Many")
+  t.draw()
+  let ticks = fn() { t.haptics().filter(fn(h) { h == @ui.Haptic::TextHandleMove }).length() }
+  let (x0, y0) = t.find("Option 1").unwrap()
+  let (_, y_before) = t.find("Option 0").unwrap()
+  let before = ticks()
+  // Drag upward inside the overflowing menu: must scroll, NOT fire scrub haptics or pick an item
+  t.touch(0, x0, y0 + 60.0)
+  t.touch(1, x0, y0 - 20.0)
+  t.touch(2, x0, y0 - 20.0)
+  t.draw()
+  assert_eq(ticks() - before, 0, msg="overflowing menu vertical drag must scroll, not emit scrub haptics")
+  assert_eq(picked.val, "", msg="scrolling drag must not activate an item")
+  assert_true(opened.get(), msg="menu stays open after scrolling")
+  let y_after = t.find("Option 0").map(fn(p) { p.1 }).unwrap_or(-999.0)
+  assert_true(y_after < y_before - 10.0, msg="menu content must have scrolled upward: \{y_before} -> \{y_after}")
+}

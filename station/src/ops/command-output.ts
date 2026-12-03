@@ -373,3 +373,33 @@ export function commandWords(line: string): string[] | null {
 
 /// Whether `url` is a web page (http or https), as a login's page must be to open in a browser.
 export const webPage = (url: string | null | undefined): url is string => typeof url === "string" && /^https?:\/\//i.test(url);
+
+/// The last `maxLines` non-empty lines of what a command said, kept within `maxChars` code points from the end: a long
+/// earlier line (such as an OAuth authorize URL) is dropped rather than pushing the trailing error off the end, and a
+/// single last line past `maxChars` keeps its tail with a leading `…`.
+export function tailLines(output: string, maxLines: number, maxChars: number): string {
+  if (maxLines <= 0 || maxChars <= 0) return "";
+  const lines = output
+    .trim()
+    .split(/\r?\n/)
+    .map((l) => l.trimEnd())
+    .filter((l) => l.trim() !== "");
+  if (lines.length === 0) return "";
+  const kept: string[] = [];
+  let total = 0;
+  for (let i = lines.length - 1; i >= 0 && kept.length < maxLines; i--) {
+    const line = lines[i]!;
+    const points = [...line];
+    if (kept.length === 0) {
+      if (points.length > maxChars) return `…${points.slice(points.length - (maxChars - 1)).join("")}`;
+      kept.push(line);
+      total = points.length;
+    } else {
+      if (total + 1 + points.length > maxChars) break;
+      kept.push(line);
+      total += 1 + points.length;
+    }
+  }
+  kept.reverse();
+  return kept.join("\n");
+}

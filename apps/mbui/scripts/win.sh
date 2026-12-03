@@ -27,22 +27,42 @@
 # (fail.still.desktop, .beta: its AppUserModelID, its pinned shortcuts'), its name (still.fail, youdid.wtf: its
 # userData, %APPDATA%\<name>, whose data, sign-in and sealed keys it takes: src/host/win_core.c), its links (stillfail,
 # stillfail-beta), MBUI_OWN; the beta's core a beta's.
+# MBUI_WIN_ARCH=arm64: the app for Windows on ARM64, cross-built on x64 Windows (mbui's win.sh says how), in
+# out/win-arm64: the engine, the shell and ghostty-vt win32-arm64's; the core's bytecode made by win32-x64's hermesc
+# (the same Hermes, the same bytecode whatever machine compiles it: the ARM64 engine carries none), its updates on its
+# own feeds (win-arm64, win-arm64/beta, win-arm64/mbui); its installer's program built for ARM64 and packed by x64's
+# (setup.c --pack --stub), every file checked for ARM64 (check_machine) and for needing no Visual C++ redistributable.
 AD="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 . "$AD/env.sh"
 # Every app build, including release variants, picks the same compiler before mbc looks up its objects.
 if [ -z "${MBUI_IN_WIN_SH:-}" ] && [ "${1:-build}" = build ]; then . "$AD/win-compiler.sh"; fi
 export APP=${APP:-stillfail}
+ARCH=${MBUI_WIN_ARCH:-x64}
+case $ARCH in
+  x64) WIN_OUT=out/win SETUP_OUT=out/setup MACHINE='8664 machine (x64)' ;;
+  arm64) WIN_OUT=out/win-arm64 SETUP_OUT=out/setup-arm64 MACHINE='AA64 machine (ARM64)' ;;
+  *) echo "win.sh: MBUI_WIN_ARCH is x64 or arm64, not $ARCH" >&2; exit 1 ;;
+esac
+# (STILLFAIL_UI=pion, below, refused before anything is fetched or built for it unless APP=stillfail)
+if [ "${STILLFAIL_UI:-mbui}" = pion ]; then
+  [ "$APP" = stillfail ] || { echo "win.sh: STILLFAIL_UI=pion builds APP=stillfail alone" >&2; exit 1; }
+fi
 if [ -z "${MBUI_IN_WIN_SH:-}" ] && [ "$APP" = stillfail ]; then
-  engine=$(cd "$SF_SRC" && node scripts/native.ts path engine win32-x64) || exit 1
-  shell=$(cd "$SF_SRC" && node scripts/native.ts path shell win32-x64) || exit 1
-  ghostty_vt=$(cd "$SF_SRC" && node scripts/native.ts path ghostty-vt win32-x64) || exit 1
+  engine=$(cd "$SF_SRC" && node scripts/native.ts path engine win32-$ARCH) || exit 1
+  shell=$(cd "$SF_SRC" && node scripts/native.ts path shell win32-$ARCH) || exit 1
+  ghostty_vt=$(cd "$SF_SRC" && node scripts/native.ts path ghostty-vt win32-$ARCH) || exit 1
+  # (the core's compiler: x64's, which this machine runs, whichever app it is for)
+  hermesc=$engine
+  [ "$ARCH" = x64 ] || hermesc=$(cd "$SF_SRC" && node scripts/native.ts path engine win32-x64) || exit 1
   # (the shell's import library too: the app asks the shell itself for a remote screen's frames, src/host/win_core.c;
   # libghostty-vt's static library for src/stillfail/terminal_ghostty.c)
   export LIB="$(cygpath -w "$engine");$(cygpath -w "$shell");$(cygpath -w "$ghostty_vt/lib");$LIB"
   export CL="/I$(cygpath -w "$A/engine") /I$(cygpath -w "$MBUI_DIR/src/host") /I$(cygpath -w "$ghostty_vt/include") ${CL:-}"
-  export engine shell ghostty_vt
+  export engine shell ghostty_vt hermesc
 fi
-core() { HERMESC=$(cygpath -m "$engine/hermesc.exe") bash "$AD/core.sh" hermes; }
+core() { HERMESC=$(cygpath -m "$hermesc/hermesc.exe") bash "$AD/core.sh" hermes; }
+# the app as mbui's win.sh built it, for this machine (its directory)
+built_dir() { echo "$MBUI_DIR/$WIN_OUT/app/$(cd "$MBUI_DIR/$WIN_OUT/app" && pkg_build $APP native ${MODE:-release})"; }
 # variant: what MBUI_VARIANT builds the app as (from apps/mbui/mbui.json): its id, its name, its program's name where
 # it is put (the desktop app's own program's in its place; preview uses stillfail.exe on Windows), the folder it is put
 # in (%LOCALAPPDATA%\Programs\<dir>: the desktop app's installer's, its package name), its company, and its own
@@ -65,7 +85,10 @@ variant() {
   dir=$MBUI_WIN_INSTALL_DIR
   company=$MBUI_WIN_COMPANY
   schemes=$MBUI_SCHEMES
+  # (ARM64's its own: win-arm64, win-arm64/beta, win-arm64/mbui, never x64's)
   feed=${MBUI_UPDATE_FEED/#mac/win}
+  [ "$ARCH" = x64 ] || feed=${MBUI_UPDATE_FEED/#mac/win-$ARCH}
+  case $feed in win/* | win | win-arm64 | win-arm64/*) ;; *) echo "win.sh: $v's feed $MBUI_UPDATE_FEED is not the Mac's to make Windows' of" >&2; return 1 ;; esac
   extra="MBUI_UPDATE_FEED=$feed"
   if [ -n "$MBUI_ENV_KV" ]; then
     local IFS=';'
@@ -148,8 +171,8 @@ RC
   local res=$r/app.linked.res
   . "$MBUI_DIR/scripts/env.sh"
   # (a build before this one's: none, nothing linked yet)
-  if [ -f "$MBUI_DIR/out/win/app/moon.work" ]; then
-    local built=$MBUI_DIR/out/win/app/$(cd "$MBUI_DIR/out/win/app" && pkg_build $APP native ${MODE:-release})
+  if [ -f "$MBUI_DIR/$WIN_OUT/app/moon.work" ]; then
+    local built; built=$(built_dir)
     if ! cmp -s "$r/app.res" "$built/app.res"; then
       rm -f "$built/stillfail.exe"
       mkdir -p "$built" && cp "$r/app.res" "$built/app.res"
@@ -162,8 +185,8 @@ RC
 # put [core]: the engine and the shell beside the app's .exe, the core's bytecode too when asked
 put() {
   . "$MBUI_DIR/scripts/env.sh"
-  # (mbui's win.sh builds this module in its copy, out/win/app beside mbui's own)
-  dir=$MBUI_DIR/out/win/app/$(cd "$MBUI_DIR/out/win/app" && pkg_build $APP native ${MODE:-release})
+  # (mbui's win.sh builds this module in its copy, out/win/app beside mbui's own; ARM64's out/win-arm64/app)
+  dir=$(built_dir)
   cp "$engine/stillfail_engine.dll" "$shell/stillfail_shell.dll" "$ghostty_vt/bin/ghostty-vt.dll" "$dir/" || return 1
   [ "${1:-}" != core ] || cp "$A/out/core/core.hbc" "$dir/" || return 1
   ls -la "$dir"
@@ -179,7 +202,9 @@ collate() {
 # The real engine DLL takes host answers through its C ABI (the host and the engine have separate CRTs).
 engine_sync() {
   . "$MBUI_DIR/scripts/env.sh"
-  local built=$MBUI_DIR/out/win/app/$(cd "$MBUI_DIR/out/win/app" && pkg_build $APP native ${MODE:-release}) out=$A/out/engine-sync
+  [ "$ARCH" = x64 ] || { echo "win.sh: engine-sync runs the engine here: x64's alone" >&2; return 1; }
+  local built out=$A/out/engine-sync
+  built=$(built_dir)
   mkdir -p "$out/data"
   (cd "$A" && cl.exe -nologo -O2 -W3 -Iengine -Isrc/host core/engine_sync_test_win.c \
     -Fe"$(cygpath -w "$built/engine_sync_test.exe")" -Fo"$(cygpath -w "$out/")" > "$out/build.log") || { cat "$out/build.log"; return 1; }
@@ -215,24 +240,63 @@ reports() {
   check_crt "$out/reports_test_win.exe" || return 1
   "$out/reports_test_win.exe"
 }
+# reports-build: cross-build ARM64 and x64 reports_test_win executables (for windows-11-arm to run both native ARM64
+# and x64-under-Prism watchdog stack capture tests without needing a compiler on the ARM64 runner)
+reports_build() {
+  local out=$A/out/reports-arm64
+  mkdir -p "$out/arm64" "$out/x64"
+  (. "$AD/win-compiler.sh" && arm64_env > /dev/null && cd "$A" && "$MBC_REAL_CC" -nologo -O2 -W4 -WX -utf-8 -Isrc/host \
+    core/reports_test_win.c -Fe"$(cygpath -w "$out/reports_test_win-arm64.exe")" -Fo"$(cygpath -w "$out/arm64/")" \
+    > "$out/build-arm64.log" 2>&1) || { cat "$out/build-arm64.log"; return 1; }
+  check_machine "$out/reports_test_win-arm64.exe" || return 1
+  check_crt "$out/reports_test_win-arm64.exe" || return 1
+  (cd "$A" && cl.exe -nologo -O2 -W4 -WX -utf-8 -Isrc/host core/reports_test_win.c \
+    -Fe"$(cygpath -w "$out/reports_test_win-x64.exe")" -Fo"$(cygpath -w "$out/x64/")" > "$out/build-x64.log" 2>&1) ||
+    { cat "$out/build-x64.log"; return 1; }
+  MACHINE='8664 machine (x64)' check_machine "$out/reports_test_win-x64.exe" || return 1
+  check_crt "$out/reports_test_win-x64.exe" || return 1
+}
 # setup: the installer (windows/setup.c) with the app as built and put (put: the program, its engine and shell, core.hbc)
 # packed after it, as MBUI_VARIANT has it: <MBUI_SETUP_OUT, else out/setup>/<name> (MBUI_SETUP_NAME, else
 # stillfail-setup-0.1.<n>.exe); with MBUI_SETUP_RAW (a path) its raw form (setup.c --raw's) written there as it is packed
 # the installer's own program (windows/setup.c), bare: made once for its source, apart from the app (CI makes it while
 # the app compiles: made in the installer's step, beside the e2e flow's app, it was 4 s alone and 15-56 s there,
 # 2026-10-28). -utf-8: its Chinese words, read in the build machine's code page without it, were garbled in the program
+# ARM64's (MBUI_WIN_ARCH=arm64): x64's, which packs, and out/setup-bare-arm64, the program the installer is, built by
+# clang-cl for aarch64 with ARM64's libraries (mbui's win.sh arm64_env), never run here.
 setup_bare() {
+  setup_bare_for x64 || return 1
+  [ "$ARCH" = x64 ] || setup_bare_for "$ARCH"
+}
+setup_bare_for() {
   local out=$A/out/setup-bare
+  [ "$1" = x64 ] || out=$A/out/setup-bare-$1
   [ "$out/setup-bare.exe" -nt "$A/windows/setup.c" ] && [ "$out/setup-bare.exe" -nt "$A/src/host/station_uninstall.h" ] && return 0
   mkdir -p "$out"
   local t0=$SECONDS
-  (cd "$A" && cl.exe -nologo -O2 -W3 -utf-8 windows/setup.c -Fe"$(cygpath -w "$out/setup-bare.exe.tmp.exe")" -Fo"$(cygpath -w "$out/")" > "$out/build.log") ||
-    { cat "$out/build.log"; return 1; }
+  if [ "$1" = x64 ]; then
+    (cd "$A" && cl.exe -nologo -O2 -W3 -utf-8 windows/setup.c -Fe"$(cygpath -w "$out/setup-bare.exe.tmp.exe")" -Fo"$(cygpath -w "$out/")" > "$out/build.log") ||
+      { cat "$out/build.log"; return 1; }
+  else
+    (. "$AD/win-compiler.sh" && arm64_env > /dev/null && cd "$A" && "$MBC_REAL_CC" -nologo -O2 -W3 -utf-8 windows/setup.c \
+      -Fe"$(cygpath -w "$out/setup-bare.exe.tmp.exe")" -Fo"$(cygpath -w "$out/")" > "$out/build.log" 2>&1) || { cat "$out/build.log"; return 1; }
+  fi
   mv -f "$out/setup-bare.exe.tmp.exe" "$out/setup-bare.exe"
-  echo "win.sh: setup.c compiled in $((SECONDS - t0)) s"
+  echo "win.sh: setup.c compiled for $1 in $((SECONDS - t0)) s"
 }
 # Check the actual programs that will be installed, not just the compiler options: a prebuilt DLL can bring its own
 # runtime dependency. Windows 10 includes the UCRT, but not the Visual C++ redistributable.
+# check_machine: each program or library is for this build's machine (MACHINE, as dumpbin -headers says it: x64's
+# 8664, ARM64's AA64), not one of another's put beside it
+check_machine() {
+  local file h
+  for file in "$@"; do
+    [ -f "$file" ] || { echo "win.sh: no $file to check" >&2; return 1; }
+    h=$(dumpbin.exe -nologo -headers "$(cygpath -w "$file")" | grep -m1 ' machine (') || return 1
+    echo "$(basename "$file"):$h"
+    case "$h" in *"$MACHINE"*) ;; *) echo "win.sh: $(basename "$file") is not $MACHINE:$h" >&2; return 1 ;; esac
+  done
+}
 check_crt() {
   local file deps bad=0
   for file in "$@"; do
@@ -250,12 +314,16 @@ setup() {
   local n=${MBUI_BUILD:-$(git -C "$SF_SRC" rev-list --count HEAD 2>/dev/null || echo 1)} id name exe dir company schemes extra
   variant || return 1
   . "$MBUI_DIR/scripts/env.sh"
-  local built=$MBUI_DIR/out/win/app/$(cd "$MBUI_DIR/out/win/app" && pkg_build $APP native ${MODE:-release}) out=${MBUI_SETUP_OUT:-$A/out/setup}
+  local built out=${MBUI_SETUP_OUT:-$A/$SETUP_OUT} bare=$A/out/setup-bare/setup-bare.exe stub=()
+  built=$(built_dir)
   [ -f "$built/stillfail.exe" ] || { echo "win.sh: no app built (win.sh build, put)" >&2; return 1; }
   rm -rf "$out" && mkdir -p "$out/files"
   setup_bare || return 1
-  check_crt "$A/out/setup-bare/setup-bare.exe" "$built/stillfail.exe" "$built/stillfail_engine.dll" "$built/stillfail_shell.dll" "$built/ghostty-vt.dll" || return 1
-  cp "$A/out/setup-bare/setup-bare.exe" "$out/setup-bare.exe"
+  # (ARM64's installer: its own program, packed by x64's, which runs here)
+  [ "$ARCH" = x64 ] || { bare=$A/out/setup-bare-$ARCH/setup-bare.exe; stub=(--stub "$(cygpath -w "$bare")"); }
+  check_crt "$bare" "$built/stillfail.exe" "$built/stillfail_engine.dll" "$built/stillfail_shell.dll" "$built/ghostty-vt.dll" || return 1
+  check_machine "$bare" "$built/stillfail.exe" "$built/stillfail_engine.dll" "$built/stillfail_shell.dll" "$built/ghostty-vt.dll" || return 1
+  cp "$bare" "$out/setup-bare.exe"
   cp "$built/stillfail.exe" "$out/files/$exe.exe"
   cp "$built/stillfail_engine.dll" "$built/stillfail_shell.dll" "$built/ghostty-vt.dll" "$built/core.hbc" "$out/files/"
   printf 'APP_NAME=%s\nAPP_ID=%s\nEXE=%s\nDIR=%s\nSCHEMES=%s\nVERSION=0.1.%s\n' "$name" "$id" "$exe" "$dir" "$schemes" "$n" > "$out/setup.env"
@@ -264,8 +332,10 @@ setup() {
   # (MBUI_SETUP_RAW: its raw form too, written by --pack from the files as read, the same bytes as --raw writes: a
   # Windows path, which the program's CreateFileW takes)
   MBUI_SETUP_RAW=${MBUI_SETUP_RAW:+$(cygpath -w "$MBUI_SETUP_RAW")} \
-    "$out/setup-bare.exe" --pack "$(cygpath -w "$to")" "$(cygpath -w "$out/setup.env")" "${w[@]}" || return 1
-  echo "win.sh: $(basename "$to") $(wc -c < "$to") bytes ($name 0.1.$n)"
+    "$A/out/setup-bare/setup-bare.exe" --pack "${stub[@]}" "$(cygpath -w "$to")" "$(cygpath -w "$out/setup.env")" "${w[@]}" || return 1
+  # (the installer itself: its program, what it carries after it, and no redistributable it needs)
+  check_machine "$to" && check_crt "$to" || return 1
+  echo "win.sh: $(basename "$to") $(wc -c < "$to") bytes ($name 0.1.$n, $ARCH)"
 }
 app_prebuild() {
   if [ "$APP" = stillfail ] && [ "${MBUI_WIN_CORE:-1}" != 0 ]; then core || exit 1; fi
@@ -285,6 +355,7 @@ app_cmd() {
     sealed) sealed ;;
     hello) hello ;;
     reports) reports ;;
+    reports-build) reports_build ;;
     setup) setup ;;
     setup-bare) setup_bare ;;
     *) echo "win.sh: no command $1" >&2; exit 1 ;;
@@ -296,12 +367,21 @@ app_cmd() {
 # and the app's resources (res: its icon, version and RCDATA MBUI_ENV), linked by pion/app/scripts/link-stillfail-ts.sh
 # with clang for x86_64-pc-windows-msvc and lld (CC, CXX; invar's host needs WebView2's SDK, fetched into its checkout
 # by its tools/fetch-webview2.sh) into out/pion-ui/windows/stillfail.exe, the engine, the shell and the core's bytecode
-# beside it (build | run | core).
+# beside it (build | run | core). MBUI_WIN_ARCH=arm64 is the same for aarch64-pc-windows-msvc (pionc's arm64_win) into
+# out/pion-ui/windows-arm64 with win32-arm64's engine and shell: CC and CXX a clang that targets it by itself (pionc
+# passes them no target), Visual Studio's ARM64 LLVM on ARM64 Windows, else aarch64-pc-windows-msvc-clang(++) on PATH
+# (a copy of x64's clang under that name, beside it: clang takes its target from the prefix).
 case ${STILLFAIL_UI:-mbui} in
   mbui) ;;
   pion)
-    [ "$APP" = stillfail ] || { echo "win.sh: STILLFAIL_UI=pion builds APP=stillfail alone" >&2; exit 1; }
     dir=$A/out/pion-ui/windows
+    if [ "$ARCH" = arm64 ]; then
+      dir=$A/out/pion-ui/windows-arm64
+      if [ -z "${CC:-}" ] && command -v aarch64-pc-windows-msvc-clang >/dev/null 2>&1; then
+        export CC=aarch64-pc-windows-msvc-clang CXX=aarch64-pc-windows-msvc-clang++
+      fi
+    fi
+    export MBUI_WIN_ARCH=$ARCH
     case ${1:-build} in
       build)
         [ "${MBUI_WIN_CORE:-1}" = 0 ] || core || exit 1

@@ -38,12 +38,19 @@ pub enum ShareMsg {
   // told its id there and its share.
   MoveHost(String,String,String,Channel[Result[(String,String),String]])
   Changed
+  // A copy's check and allowance asked of its host (`share.status`, share_status.pion): its answer's JSON text.
+  Status(String,Channel[Result[String,String]])
+  // A profile of this station's own whose copies are to ask again what its host knows of its account.
+  StatusUpdated(String)
+  // Where the sessions actor takes the copies placed anew (each copy's id), woken as `Sessions` says.
+  Statuses(Channel[String])
 }
 
 pub struct ShareHandle {
   input : Channel[ShareMsg]
   peers : Channel[host_mesh::PeerRequest]
   answers : Channel[host_mesh::PeerReply]
+  seen : Mutex[Map[String,String]]
 }
 
 // The workspaces' stations as the plane said last (index.ts `rosters`).
@@ -78,6 +85,8 @@ enum Asked {
   TakeAsked(HostMove)
   // A station told where a share that moved went (`share.changed` `host`): the share, the station.
   MovedTold(String,String)
+  // A copy's check and allowance asked of its host (`share.status`).
+  Status(Channel[Result[String,String]])
 }
 
 // What waits for the stations asked again: a lend asked now (its request, the profile's share id, what it refused
@@ -111,6 +120,8 @@ struct Sharing {
   mut auto_said : String
   auto_untold : Map[String,Bool]
   auto_told : Map[String,Bool]
+  seen : Mutex[Map[String,String]]
+  mut statuses : Option[Channel[String]]
 }
 
 fn no_rosters() -> Rosters { Rosters::{known:false,station:"",home:"",removed:false,rig:false,of:Map::new(),workspaces:[]} }
@@ -120,8 +131,8 @@ fn said_lang(w : World, data : String, zh : String, en : String) -> String {
 }
 
 pub fn ShareHandle::start(w : World, s : Scope, data : String, plane : host_mesh::PlaneInbox) -> ShareHandle {
-  let h = ShareHandle::{input:Channel::new(256),peers:Channel::new(64),answers:Channel::new(128)}
-  let sharing = Sharing::{data:data,plane:plane,answers:h.answers,state:load_state(w,data),rosters:no_rosters(),asks:Map::new(),next:0L,passing:false,again:false,outstanding:0,pending:false,retry_at:-1L,retry_ms:SHARE_RETRY_MS,checked:Map::new(),gens:Map::new(),lending:Lending::new(),sessions:None,auto_said:"",auto_untold:Map::new(),auto_told:Map::new()}
+  let h = ShareHandle::{input:Channel::new(256),peers:Channel::new(64),answers:Channel::new(128),seen:Mutex::new(Map::new())}
+  let sharing = Sharing::{data:data,plane:plane,answers:h.answers,state:load_state(w,data),rosters:no_rosters(),asks:Map::new(),next:0L,passing:false,again:false,outstanding:0,pending:false,retry_at:-1L,retry_ms:SHARE_RETRY_MS,checked:Map::new(),gens:Map::new(),lending:Lending::new(),sessions:None,auto_said:"",auto_untold:Map::new(),auto_told:Map::new(),seen:h.seen,statuses:None}
   spawn(s,fn() -> Unit { while true { match h.peers.recv() { Some(r) => { if !h.input.send(Peer(r)) { break } }; None => break } } })
   spawn(s,fn() -> Unit { while true { match h.answers.recv() { Some(r) => { if !h.input.send(Heard(r)) { break } }; None => break } } })
   spawn(s,fn() -> Unit { (move sharing).run(w,h) })
@@ -158,6 +169,9 @@ fn Sharing::run(self : Sharing, w : World, h : ShareHandle) -> Unit {
       Ok(Some(Unlend(share,to,made,widened,done))) => { let _ = done.send(self.unlend(w,share,to,made,widened)) }
       Ok(Some(MoveHost(profile,to,ws,reply))) => self.move_host(w,profile,to,ws,reply)
       Ok(Some(Changed)) => self.pass(w)
+      Ok(Some(Status(profile,reply))) => self.status_asked(w,profile,reply)
+      Ok(Some(StatusUpdated(profile))) => self.status_updated(w,profile)
+      Ok(Some(Statuses(queue))) => self.statuses = Some(queue)
     }
     let now = clock_now_ms(w)
     self.lends_due(w,now)
@@ -171,6 +185,7 @@ fn Sharing::run(self : Sharing, w : World, h : ShareHandle) -> Unit {
       Fresh(Waited(pl)) => pl.req.answer(Err("station stopping"))
       Borrow(_,_,_,_,_,reply) => { let _ = reply.send(Err("station stopping")) }
       TakeAsked(m) => { let _ = m.reply.send(Err("station stopping")) }
+      Status(reply) => { let _ = reply.send(Err("station stopping")) }
       _ => ()
     }
   }
@@ -339,6 +354,7 @@ fn Sharing::sync_hosted(self : Sharing, w : World) -> Map[String,base_codec::Jso
 
 fn Sharing::rosters_heard(self : Sharing, w : World, result : Result[host_mesh::PeerAnswer,String]) -> Unit {
   self.rosters = match result { Ok(a) => parse_rosters(a.json()); Err(_) => no_rosters() }
+  self.keep_seen()
   if !self.rosters.known || self.rosters.station == "" || self.rosters.removed { self.pending = true; return }
   let own = self.sync_hosted(w)
   for id in own.keys() {
@@ -428,6 +444,7 @@ fn Sharing::answered(self : Sharing, w : World, asked : Asked, result : Result[h
     Fresh(what) => { self.fresh(w,what,result); return }
     Borrow(id,to,version,made,widened,reply) => { self.borrow_answered(w,id,to,version,made,widened,reply,result); return }
     TakeAsked(m) => { self.took(w,m,result,unreached); return }
+    Status(reply) => { status_told(reply,result); return }
     MovedTold(id,peer) => match result { Ok(_) => self.moved_told(id,peer); Err(_) => self.pending = true }
     AutoTold(peer) => match result {
       Ok(_) => { let _ = self.auto_untold.remove(peer); self.auto_told.set(peer,true) }
@@ -527,6 +544,7 @@ fn Sharing::place(self : Sharing, w : World, id : String, host : String, got : b
   base_codec::json_obj_set(had,"quotaRevision",num_or0(jget(got,"quotaRevision")))
   base_codec::json_obj_set(had,"stale",base_codec::json_bool(false))
   self.checked.set(id,true)
+  self.copy_placed(w,id)
 }
 
 // A copy taken away (index.ts `drop`): its profile out of config.json and its lent login out of its home, then

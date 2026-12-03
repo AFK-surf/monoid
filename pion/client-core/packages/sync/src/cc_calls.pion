@@ -65,6 +65,8 @@ fn ClientCore::handle_call(self : ClientCore, req : protocol::CoreRequest, id : 
     "chat.send" => return self.call_chat_send(req, id, call_name, params)
     "decision.answer" => return self.call_decision_answer(req, id, call_name, params)
     "chat.read" => return self.call_chat_read(req, id, call_name, params)
+    "history.older" => return self.call_history_older(id, params)
+    "history.detail" => return self.call_history_detail(id, params)
     "download.start" => return self.call_download(id, call_name, params)
     "download.retry" => return self.call_download(id, call_name, params)
     "download.take" => return self.call_download(id, call_name, params)
@@ -90,6 +92,9 @@ fn ClientCore::handle_call(self : ClientCore, req : protocol::CoreRequest, id : 
     "fill.start" => return self.call_fill(id, call_name, params)
     "fill.stop" => return self.call_fill(id, call_name, params)
     "fill.stopAll" => return self.call_fill(id, call_name, params)
+    "workspace.setRelays" | "workspace.setWay" => return self.call_ways_set(id, call_name, params)
+    "app.update" | "picture" | "buddies" => return self.call_ask(id, call_name, params)
+    "changelog.seen" => return self.call_changelog_seen(id)
     _ => ()
   }
   if is_choose_call(call_name) {
@@ -103,6 +108,9 @@ fn ClientCore::handle_call(self : ClientCore, req : protocol::CoreRequest, id : 
   }
   if is_adb_call(call_name) {
     return self.call_adb(id, call_name, params)
+  }
+  if is_vault_call_here(call_name) {
+    return self.call_vault(id, call_name, params)
   }
   if is_lock_call_here(call_name) {
     return self.call_lock(req, id, call_name, params)
@@ -144,6 +152,7 @@ fn ClientCore::handle_call(self : ClientCore, req : protocol::CoreRequest, id : 
     "composer.focused" => self.call_composer_focused(req, id, params)
     "composer.error" => self.call_composer_error(req, id, params)
     "composer.remove" => self.call_composer_remove(req, id, params)
+    "composer.retry" => self.call_composer_retry(id, params)
     "composer.restore" => self.call_composer_restore(req, id, params)
     "composer.carry" => self.call_composer_carry(req, id, params)
     "composer.starting" => self.call_composer_starting(req, id, params)

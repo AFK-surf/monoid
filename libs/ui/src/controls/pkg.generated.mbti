@@ -933,6 +933,12 @@ pub fn floating_capsule_decorate(@view.View, sharing? : Bool, tint? : () -> Int6
 
 pub fn floating_host_lend(@view.View) -> Unit
 
+pub let floating_sheet_leave_ms : Double
+
+pub fn floating_sheet_moves(@view.View, @motion.NodeWay) -> Unit
+
+pub fn floating_sheet_nodes((@view.View, () -> Unit, () -> Bool) -> Unit, from~ : Anchor, w? : Double) -> Unit
+
 pub let floating_surface_gap : Double
 
 pub let floating_trigger_gap : Double
@@ -2476,6 +2482,9 @@ pub fn room_of(Double) -> @ui.Space
 
 #callsite(autofill(loc))
 pub fn round_key_node(@view.View, String, () -> String, () -> Unit, side? : Double, icon_size? : Double, ink? : () -> Int64, opener? : Opener, icon_now? : () -> String, loc~ : SourceLoc) -> Unit
+
+#callsite(autofill(loc))
+pub fn round_key_opens_node(@view.View, String, () -> String, (@view.View) -> Unit, side? : Double, icon_size? : Double, ink? : () -> Int64, opener? : Opener, loc~ : SourceLoc) -> @view.View
 
 pub let rove_lent : @view.Lent[RovingHover]
 

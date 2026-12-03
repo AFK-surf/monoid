@@ -22,6 +22,10 @@ priv struct PanelIn {
   clear : Double
   listed : Bool
   round_foot : () -> Double
+  /// how far a morphing sheet's glass rests or is going toward floating (0 docked, 1 floating), for room across: what
+  /// a row wraps to (a confirm's buttons) is laid out at where the glass rests, never a frame at a time with it, or it
+  /// rewraps mid-morph and the sheet's height jumps a line (round_foot goes with the glass, for corners and room under)
+  round_across : () -> Double
   /// the column itself (none: lent by nothing), and how much room its presenter leaves under it before anything of
   /// its own (its foot's buttons): what scrolls at the column's end goes on into both, fading out there
   /// (View::fades_past, panel_fades_past)
@@ -49,10 +53,11 @@ fn panel_in_lend(
   clear? : Double = 0.0,
   listed? : Bool = false,
   round_foot? : () -> Double = fn() { 0.0 },
+  round_across? : () -> Double = fn() { 0.0 },
   foot_room? : Double = 0.0,
 ) -> Unit {
   look_lent(col, look)
-  col.lends(panel_in_lent, { words, sides, rows_out, small, centred, clear, listed, round_foot, col: Some(col), foot_room })
+  col.lends(panel_in_lent, { words, sides, rows_out, small, centred, clear, listed, round_foot, round_across, col: Some(col), foot_room })
   |> ignore
 }
 
@@ -237,6 +242,7 @@ fn panel_in_of(v : @view.View) -> PanelIn {
     clear: 0.0,
     listed: false,
     round_foot: fn() { 0.0 },
+    round_across: fn() { 0.0 },
     col: None,
     foot_room: 0.0,
   })

@@ -2601,6 +2601,7 @@ pub fn[P] Nav::page_island(Self[P], @view.View, Int32, (Ctx, P) -> Unit, key? : 
 pub fn[P] Nav::page_of(Self[P], Int32) -> (P, P?)?
 pub fn[P] Nav::pages(Self[P]) -> Array[P]
 pub fn[P] Nav::pop(Self[P]) -> Bool
+pub fn[P] Nav::pop_onto(Self[P], P) -> Unit
 pub fn[P] Nav::pop_to(Self[P], Int32) -> Bool
 pub fn[P] Nav::push(Self[P], P) -> Unit
 pub fn[P] Nav::push_over(Self[P], P) -> Unit

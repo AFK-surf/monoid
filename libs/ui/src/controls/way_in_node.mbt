@@ -217,46 +217,52 @@ pub fn way_in_button_node(
     .ground(By(ground))
     |> ignore
     // (what it holds in its middle: the old one's justify=JCenter)
-    v.box(fn(s) { s.grow(Is(1.0)) |> ignore }) |> ignore
-    v.show(fn() { busy() || open.shown(v) > 0.0 }, fn(room) {
-      spin_room_node(room, fn() { sign_in_spin_gap }, fn() { open.shown(v) })
-      // (in the library's palette's ink and accent, as the old one's spinner is: way_in_button's p.bg, p.text)
-      let spun_ink = fn() {
-        let p = library_theme().p
-        if solid {
-          p.bg
-        } else {
-          p.text
+    v.lies_along(Is(Middle)) |> ignore
+    // (its spinner slot and words held in one persistent row so a spinner mounting in the same batch as a label change
+    // rides the same reshape offset instead of snapping to the resting spot while words glide; shrinks with the pill so
+    // long labels still wrap onto two lines at 1.3x)
+    let lead = v.box(fn(lv) {
+      lv.row(Is(true)).lines_up(Is(Some(Middle))).shrink(Is(1.0)).min_width(Is(Some(0.0))) |> ignore
+      lv.show(fn() { busy() || open.shown(v) > 0.0 }, fn(room) {
+        spin_room_node(room, fn() { sign_in_spin_gap }, fn() { open.shown(v) })
+        // (in the library's palette's ink and accent, as the old one's spinner is: way_in_button's p.bg, p.text)
+        let spun_ink = fn() {
+          let p = library_theme().p
+          if solid {
+            p.bg
+          } else {
+            p.text
+          }
         }
-      }
-      spinner_shown_node(
-        room,
-        fn() { alpha(spun_ink(), 0.3) },
-        fn() { if solid { spun_ink() } else { library_theme().p.accent } },
-        fn() { turning.shown(v) },
-        fn() { open.shown(v) },
-        @view.Pivot::At(0.0, 0.5),
-      )
+        spinner_shown_node(
+          room,
+          fn() { alpha(spun_ink(), 0.3) },
+          fn() { if solid { spun_ink() } else { library_theme().p.accent } },
+          fn() { turning.shown(v) },
+          fn() { open.shown(v) },
+          @view.Pivot::At(0.0, 0.5),
+        )
+        |> ignore
+      })
+      // (giving way in the row where it is wider than the pill's room, its lines in their middle)
+      lv.box(fn(w) {
+        // (its look as the theme has it as it is made, as button_node's words' is)
+        let look = @signals.untracked(fn() { way_in_words(Title, 600, Some(Font), true) })
+        w
+        .shrink(Is(1.0))
+        .min_width(Is(Some(0.0)))
+        .words(By(label), look~)
+        .words_centered(Is(true))
+        .ink(By(ink))
+        |> ignore
+      })
       |> ignore
     })
-    // (giving way in the row where it is wider than the pill's room, its lines in their middle)
-    let words = v.box(fn(w) {
-      // (its look as the theme has it as it is made, as button_node's words' is)
-      let look = @signals.untracked(fn() { way_in_words(Title, 600, Some(Font), true) })
-      w
-      .shrink(Is(1.0))
-      .min_width(Is(Some(0.0)))
-      .words(By(label), look~)
-      .words_centered(Is(true))
-      .ink(By(ink))
-      |> ignore
-    })
-    v.box(fn(s) { s.grow(Is(1.0)) |> ignore }) |> ignore
     // (a press's ripple from where it went down, the pill sinking under it: SignIn.kt's clip(CircleShape).clickable)
     // (handed it by the headless button's hold: ripple_hold)
     rippled.val = Some(press_look(v, Is(sign_in_button_h / 2.0), fn() { true }))
-    // (its words changed, 登录或注册 to 正在登录: gone to their new place, not at once)
-    @motion.moves_for(v, label, spec=button_reshape).moves_with(words)
+    // (its words changed, 登录或注册 to 正在登录: spinner and words gone to their new place together, not at once)
+    @motion.moves_for(v, label, spec=button_reshape).moves_with(lead)
   })
 }
 

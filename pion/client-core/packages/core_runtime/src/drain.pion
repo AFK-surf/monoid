@@ -89,6 +89,7 @@ fn drain_and_emit(sess : RuntimeSession) -> Option[Int64] {
     let mut refresh_marks = false
     let mut refresh_lock = false
     let mut refresh_jobs = false
+    let mut refresh_live = false
     let changed_chat_keys : Array[(String, String)] = []
     let mut all_chats_dirty = false
     for i in 0..<evs.length() {
@@ -110,6 +111,8 @@ fn drain_and_emit(sess : RuntimeSession) -> Option[Int64] {
           }
           sess.station_online.set(st, connected)
           sess.core.note_station_link(st, state)
+          // (a history and its transcript say whether their station is reached: `offline`)
+          refresh_live = true
           all_chats_dirty = true
           refresh_chats = true
           refresh_chat = true
@@ -117,6 +120,8 @@ fn drain_and_emit(sess : RuntimeSession) -> Option[Int64] {
           refresh_marks = true
         }
         sync::CoreEvent::EntryAdded(st, th, _, _) | sync::CoreEvent::OutboxResolved(st, th, _, _) => {
+          // (a thread caught up on whose latest came, by a page shown or its stream: one less left to bring)
+          sess.core.history_caught_up(st, th, false)
           refresh_chat = true
           refresh_chats = true
           refresh_marks = true
@@ -154,14 +159,17 @@ fn drain_and_emit(sess : RuntimeSession) -> Option[Int64] {
           refresh_chat = true
         } else if kind == "overview" {
           refresh_stations = true
+          // (a history reads its station's overview: its connect's bot, the Slack people, the workspaces)
+          refresh_live = true
           // (a chat's notices are said with its station's overview: `feedback`, `continueFailed`, `updates`)
           refresh_chat = true
         } else if kind == "pending_chat" || kind == "pending_made" {
           refresh_chats = true
           all_chats_dirty = true
           refresh_chat = true
-        } else if kind == "pending_queue" {
-          // (a message sent to a chat asked for here, or taken back: its page's outbox)
+        } else if kind == "pending_queue" || kind == "upload" {
+          // (a message sent to a chat asked for here, or taken back: its page's outbox; how far a file of a message
+          // went, `uploadChanged`)
           refresh_chat = true
         }
         sync::CoreEvent::OverlayRolledBack(_, _, kind, _, _) =>
@@ -175,6 +183,8 @@ fn drain_and_emit(sess : RuntimeSession) -> Option[Int64] {
         sync::CoreEvent::JobChanged(_, _, _) => {
           refresh_jobs = true
         }
+        // (a session's summary: how far its transcript goes, its detail read again where shown and its turns moved)
+        sync::CoreEvent::SessionChanged(st, key, _) => sess.core.transcript_session_changed(st, key)
         sync::CoreEvent::LockUpdated(_, _, _, _) => {
           refresh_lock = true
         }
@@ -197,6 +207,10 @@ fn drain_and_emit(sess : RuntimeSession) -> Option[Int64] {
       emit_topic_refresh(sess, "projects")
       emit_topic_refresh(sess, "project")
       emit_topic_refresh(sess, "tags")
+    }
+    // (an agent's card reads its chat's row and its station's overview: `views.ts` `agentCard`)
+    if refresh_chats || refresh_stations {
+      emit_topic_refresh(sess, "agentCard")
     }
     if refresh_stations {
       emit_topic_refresh(sess, "stations")
@@ -224,10 +238,19 @@ fn drain_and_emit(sess : RuntimeSession) -> Option[Int64] {
       emit_topic_refresh(sess, "lock")
       emit_topic_refresh(sess, "vaults")
       sess.core.adb_lock_changed()
+      // (whether a workspace is in security mode, and where this device stands on its person's own lock: `rigs.ts`
+      // `touched`, the rigs' `locked`, `vouched` and `personal`)
+      emit_topic_refresh(sess, "rigs")
+    }
+    if refresh_live {
+      emit_topic_refresh(sess, "live")
+      emit_topic_refresh(sess, "history")
     }
     if refresh_jobs {
       emit_topic_refresh(sess, "chatJobs")
       emit_topic_refresh(sess, "longJobs")
+      // (a job's card: what is held of it as it was told, `job`)
+      emit_topic_refresh(sess, "job")
       emit_topic_refresh(sess, "fleet")
     }
     flush_session_md_stores(sess)
@@ -244,9 +267,15 @@ fn drain_and_emit(sess : RuntimeSession) -> Option[Int64] {
   if sess.core.take_forms_touched() || choose_touched {
     emit_form_topics_refresh(sess)
   }
+  // what changed in still.fail read, or what the device said or saw of it (`cc_changelog.pion`)
+  if sess.core.take_changelog_touched() {
+    emit_refresh_for(sess, sync::RefreshCause::ChangelogChanged)
+  }
   // a workspace's ways kept here moved, or its shared settings did (`workspaceWays`)
   if sess.core.take_ways_touched() {
     emit_refresh_for(sess, sync::RefreshCause::WaysChanged)
+    // (the links to its stations go the ways they keep now, `ways-stations.ts` `keep`'s `mesh.setWays`)
+    retune_station_ways(sess)
   }
   // what turning a workspace's lock on would sign, changed (`lockDraft`: a station asked, a device left out)
   if sess.core.take_lock_draft_touched() {
@@ -259,10 +288,39 @@ fn drain_and_emit(sess : RuntimeSession) -> Option[Int64] {
   }
   if pair_lock {
     emit_topic_refresh(sess, "lock")
+    emit_topic_refresh(sess, "rigs")
   }
   // this phone's adb (`adb.ts` `touched`): the grants a station said, the switch, the person's own lock under it
   if pair_lock {
     sess.core.adb_lock_changed()
+  }
+  // a station's machine said, how it is reached read anew, or one gone silent (`cc_station_host.pion`)
+  if sess.core.take_host_touched() {
+    emit_topic_refresh(sess, "host")
+    emit_topic_refresh(sess, "way")
+    emit_topic_refresh(sess, "station")
+  }
+  // a transcript read or told, a live view, a session's detail or a station's sessions changed (`cc_transcript.pion`)
+  let (sessions_touched, stations_listed) = sess.core.take_transcripts_touched()
+  // (what was said in Slack, kept with the transcripts: the chats shown and the histories naming its people:
+  // `cc_elsewhere.pion`)
+  let slack = sess.core.take_slack_touched()
+  // (what the vaults hold changed: the chats shown answer their vault cards by it, `cc_vault_views.pion`)
+  let vault_cards = sess.core.take_vault_touched()
+  if slack || vault_cards || sess.core.chat_reads_any(sessions_touched) {
+    emit_topic_refresh(sess, "chat")
+  }
+  if slack || sessions_touched.length() > 0 {
+    emit_topic_refresh(sess, "history")
+  }
+  if sessions_touched.length() > 0 {
+    emit_topic_refresh(sess, "live")
+    emit_topic_refresh(sess, "session")
+    emit_topic_refresh(sess, "agentCard")
+  }
+  if stations_listed {
+    emit_topic_refresh(sess, "sessions")
+    emit_topic_refresh(sess, "agentCard")
   }
   if sess.core.take_adb_touched() {
     emit_topic_refresh(sess, "adbShare")

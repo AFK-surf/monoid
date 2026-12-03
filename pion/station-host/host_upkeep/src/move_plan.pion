@@ -12,7 +12,7 @@ let PLAN_PAGE : Int = 200
 // The chats of `ws` here or handed away, and the one being moved now (`moving`: its key, else "") and the last
 // turn's failed one (`failed`: its key and why); `accounts` given each profile a chat here runs on (by its id), and
 // takes the account item it is.
-fn chat_items(db : sql_db::Db, lang : Words, home : String, ws : String, to : String, moving : String, failed : (String,String), accounts : (String) -> String) -> Result[Array[base_codec::Json],String] {
+fn chat_items(w : World, data : String, db : sql_db::Db, lang : Words, home : String, ws : String, to : String, moving : String, failed : (String,String), accounts : (String) -> String) -> Result[Array[base_codec::Json],String] {
   let out : Array[base_codec::Json] = []
   let (failed_key,failed_why) = failed
   let mut after = ""
@@ -34,7 +34,7 @@ fn chat_items(db : sql_db::Db, lang : Words, home : String, ws : String, to : St
         if station != to { fields.push(("at",base_codec::json_str(station))) }
       } else if key == failed_key {
         fields.push(("state",base_codec::json_str("failed")))
-        fields.push(("error",base_codec::json_str(failed_why)))
+        fields.push(("error",base_codec::json_str(failed_out(w,data,key,to).unwrap_or(failed_why))))
       } else {
         fields.push(("state",base_codec::json_str("here")))
       }
@@ -130,7 +130,7 @@ pub fn move_page(w : World, data : String, db : sql_db::Db, lang : Words, here :
     if !used.contains(pid) { used.push(pid) }
     match profile_in(profiles,pid) { Some(p) => account_item_of(p,pid,here); None => "own:" + pid + "@" + here }
   }
-  let chats = chat_items(db,lang,home,ws,read.to,moving_key,failed_here,accounts)?
+  let chats = chat_items(w,data,db,lang,home,ws,read.to,moving_key,failed_here,accounts)?
   // (the logins the move takes as it takes them: those its chats run on, its connects are bound to, its service
   // accounts; one plan with the move and the retire preview, `whole_accounts`)
   for p in whole_accounts(w,data,here,home,ws,read.to,used)? { let (id,_,_) = p; if !used.contains(id) { used.push(id) } }

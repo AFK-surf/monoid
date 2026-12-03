@@ -1,4 +1,5 @@
 import "base_codec"
+import "host_connects"
 import "host_http"
 import "host_devices"
 import "host_mesh"
@@ -28,7 +29,7 @@ fn said(status : Int, error : String) -> host_http::Reply {
 }
 
 // None: answered later, by `pool` (the short waits', never the grants' commands').
-fn member_request(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, jobs : station_jobs::JobManager, owner : TurnOwner, pool : WaitPool, remoting : Remoting, devices : Option[host_devices::DevicesService], moves : Option[MoveHandle], ask : host_mesh::MemberAsk) -> Option[host_http::Reply] {
+fn member_request(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, jobs : station_jobs::JobManager, owner : TurnOwner, pool : WaitPool, remoting : Remoting, devices : Option[host_devices::DevicesService], connects : Option[host_connects::ConnectsHandle], moves : Option[MoveHandle], ask : host_mesh::MemberAsk) -> Option[host_http::Reply] {
   let viewer = ask.viewer
   let at = ask.path.index_of("?")
   let path = if at >= 0 { ask.path.slice(0,at) } else { ask.path }
@@ -49,6 +50,7 @@ fn member_request(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db,
     return if pool.submit(job) { None } else { Some(said(503,"the station is busy; try again shortly")) }
   }
   match rig_route(devices,ask,path) { Some(r) => return Some(r); None => () }
+  match terminal_route(connects,ask,path) { Some(r) => return Some(r); None => () }
   Some(member_route(w,s,engine,db,jobs,owner,ask,path))
 }
 
@@ -65,10 +67,10 @@ fn member_route(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, j
     ("POST",2) if parts[1] == "sessions" => open_local(w,db,owner,ask.body,author,Some(viewer.workspace))
     ("POST",4) if key != "" && parts[3] == "archive" => match archive_chat(w,db,jobs,owner,None,key) { Ok(_) => reply(200,"{}"); Err(e) => said(409,e.message) }
     ("POST",4) if key != "" && parts[3] == "compact" => match compact_chat(w,s,engine,db,owner,key) { Ok(_) => reply(200,"{}"); Err(e) => said(409,e) }
-    ("POST",4) if key != "" && parts[3] == "settings" => match configure(w,db,key,None,ask.json()) { Ok(v) => reply(200,base_codec::json_stringify(v)); Err(e) => said(400,e.message) }
+    ("POST",4) if key != "" && parts[3] == "settings" => match configure(w,db,key,None,ask.json(),owner) { Ok(v) => reply(200,base_codec::json_stringify(v)); Err(e) => said(400,e.message) }
     ("GET",4) if thread != "" && parts[3] == "entries" => { record_owner_active(owner,author,clock_now_ms(w)); entries(db,thread) }
     ("POST",4) if thread != "" && parts[3] == "messages" => { record_owner_active(owner,author,clock_now_ms(w)); message(w,db,owner.data,thread,ask.body,author) }
-    ("PUT",4) if thread != "" && parts[3] == "closed-card" => close_card(w,db,thread,ask.body,author)
+    ("PUT",4) if thread != "" && parts[3] == "closed-card" => close_card(w,db,thread,ask.body,author,owner=Some(owner))
     ("GET",3) if parts[1] == "tools" && parts[2] == "access" => {
       // (how far the control plane's device tools may go here, tools.ts: config.json `tools.access`)
       let cfg = disk_json(w,owner.data+"/config.json").unwrap_or(base_codec::json_null())
@@ -103,4 +105,32 @@ fn rig_route(devices : Option[host_devices::DevicesService], ask : host_mesh::Me
     }
     _ => Some(said(404,"this station does not serve " + ask.method + " /admin/api" + path + " yet"))
   }
+}
+
+// Workspace terminals list and end route on the member door (1:1 with station/src/terminals/module.ts:93-109).
+pub fn terminal_member_dispatch(connects : Option[host_connects::ConnectsHandle], viewer : host_mesh::Viewer, method : String, path : String) -> Option[host_http::Reply] {
+  if path != "/terminals" && !path.starts_with("/terminals/") { return None }
+  if method != "GET" && method != "HEAD" && viewer.read_only() {
+    return Some(said(403, "a read-only member does not end a terminal"))
+  }
+  let parts : Array[String] = []
+  for p in path.split("/") { if p != "" { parts.push(p) } }
+  match (method, parts.length()) {
+    ("GET", 1) => Some(match connects {
+      Some(c) => reply(200, c.list_terminals_json(viewer.workspace))
+      None => reply(200, "{\"terminals\":[]}")
+    })
+    ("POST", 3) if parts[2] == "end" => {
+      let id = http::url_decode(parts[1].replace("+", "%2B"))
+      Some(match connects {
+        Some(c) if c.end_terminal(id, viewer.workspace) => reply(200, "{}")
+        _ => said(404, "no such terminal")
+      })
+    }
+    _ => Some(said(404, "this station does not serve " + method + " /admin/api" + path + " yet"))
+  }
+}
+
+fn terminal_route(connects : Option[host_connects::ConnectsHandle], ask : host_mesh::MemberAsk, path : String) -> Option[host_http::Reply] {
+  terminal_member_dispatch(connects, ask.viewer, ask.method, path)
 }

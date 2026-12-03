@@ -13,7 +13,9 @@
 //   setup.exe --uninstall [/S]                             what it put there taken away (the person's data left): from
 //                                                          a copy of itself in the temporary folder, `--uninstall-from
 //                                                          <dir> [--after <pid>]`, once this one has ended
-//   setup.exe --pack OUT ENV FILE…                         (the build's) this program with ENV and FILEs packed after it
+//   setup.exe --pack [--stub PROGRAM] OUT ENV FILE…        (the build's) this program (or PROGRAM, this one built for
+//                                                          another machine: ARM64's, packed on x64) with ENV and FILEs
+//                                                          packed after it
 //   setup.exe --raw OUT                                    (the release's) this installer again, what it carries stored:
 //                                                          the same program, the same files in the same order, nothing
 //                                                          else (no time, no path): the same bytes each time
@@ -299,16 +301,28 @@ static DWORD WINAPI pack_thread(void *arg) {
   return 0;
 }
 
-// --pack OUT ENV FILE…: this program with ENV (as setup.env) and the FILEs (by their own names) after it, in that
-// order; with MBUI_SETUP_RAW (a path) its raw form written there too, as --raw would write it, from the files as read
-// (the release's: --raw after it unpacked them all again, 2026-11-17)
+// --pack [--stub PROGRAM] OUT ENV FILE…: this program with ENV (as setup.env) and the FILEs (by their own names) after
+// it, in that order; with MBUI_SETUP_RAW (a path) its raw form written there too, as --raw would write it, from the
+// files as read (the release's: --raw after it unpacked them all again, 2026-11-17). --stub: PROGRAM in this one's
+// place, the same source built for another machine (scripts/win.sh setup for Windows on ARM64, cross-built on x64,
+// where that program cannot run): what it carries is the same whichever machine packs it.
 static int pack(int argc, wchar_t **argv) {
+  const wchar_t *stub_path = NULL;
+  if (argc >= 3 && !wcscmp(argv[2], L"--stub")) {
+    if (argc < 4) return 2;
+    stub_path = argv[3];
+    argv += 2, argc -= 2;
+  }
   if (argc < 4) return 2;
   wchar_t self[MAX_PATH * 2];
-  GetModuleFileNameW(NULL, self, MAX_PATH * 2);
+  if (stub_path) wcsncpy_s(self, MAX_PATH * 2, stub_path, _TRUNCATE);
+  else GetModuleFileNameW(NULL, self, MAX_PATH * 2);
   size_t sn = 0;
   unsigned char *me = read_all(self, &sn);
-  if (!me) return 1;
+  if (!me) {
+    if (stub_path) say(L"no %ls", stub_path);
+    return 1;
+  }
   // (this program as built, not one with a payload already, packed or stored)
   if (sn >= 16 && payload_mark(me + sn - 8)) memcpy(&sn, me + sn - 16, 8);
   int count = argc - 3, rc = 1;

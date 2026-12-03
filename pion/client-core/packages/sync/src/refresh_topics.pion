@@ -19,14 +19,21 @@ pub enum RefreshCause {
   ReleaseOut
   /// A workspace's ways kept here moved, or its shared settings did (`cc_ways.pion`, `cc_workspace_settings.pion`).
   WaysChanged
+  /// What changed in still.fail was read, or what the device said or saw of it changed (`cc_changelog.pion`).
+  ChangelogChanged
 }
 
 /// The topics a workspace's view is read in: its page, its stations and each one's page and parts, a new chat's page and a
 /// model control (`choose.ts`),
-/// the add-profile pages and the connect wizard (its role, its stations), and its ways (`/v1/me`'s relays and those it
-/// turned off, said only while the workspace is readable).
+/// the add-profile pages and the connect wizard (its role, its stations), its ways (`/v1/me`'s relays and those it
+/// turned off, said only while the workspace is readable), an agent's card and history (its stations' names, its
+/// members) and its transcript, detail and sessions (none once the workspace is not readable), its stations' machines and ways (said while its stations are confirmed), and a chat's page (the chats its agent opened named by their stations, `views.ts` `#openedEntries`' `#stationsOr`).
 fn workspace_view_topics() -> Array[String] {
-  ["workspace", "stations", "station", "stationPart", "newChat", "pick", "profileFlow", "connectFlow", "memberships", "stationDiag", "workspaceWays"]
+  [
+    "workspace", "stations", "station", "stationPart", "newChat", "pick", "profileFlow", "connectFlow", "memberships", "stationDiag",
+    "workspaceWays", "agentCard", "host", "way", "history", "live", "session", "sessions", "chat", "rigs", "devices",
+    "machineLogins", "machineLogin",
+  ]
 }
 
 /// The topics read again as `cause` comes.
@@ -50,12 +57,16 @@ pub fn topics_for_refresh(cause : RefreshCause) -> Array[String] {
       let out = topics_for_refresh(MeReread)
       out.push("notify")
       out.push("lock")
+      out.push("machineLoginScreen")
+      // (a job's card is read of its station, under the account's authorization)
+      out.push("job")
       // (the person's own lock and the grants of their phone are the account's)
       out.push("adbShare")
       out
     }
     ReleaseOut => ["releases"]
     WaysChanged => ["workspaceWays"]
+    ChangelogChanged => ["changelog"]
   }
 }
 
@@ -64,9 +75,17 @@ pub fn form_topic_names() -> Array[String] {
   ["decisionForm", "policyForm", "agentEnvForm", "profileFlow", "connectFlow", "slackTokens"]
 }
 
+/// What a station's sessions are read for as they are shown (`cc_transcript.pion`): a transcript, a detail, the list.
+pub fn transcript_topic_names() -> Array[String] {
+  ["live", "history", "session", "sessions", "agentCard"]
+}
+
 /// What a station answers itself, read as it is shown (`cc_station_reads.pion`).
 fn station_read_topic_names() -> Array[String] {
-  ["stationSearch", "screens", "terminals", "drive", "driveTransfers", "presets", "memory", "memberships"]
+  [
+    "stationSearch", "screens", "terminals", "drive", "driveTransfers", "presets", "memory", "memberships", "machineLogins",
+    "machineLogin", "machineLoginScreen", "job",
+  ]
 }
 
 /// The topics a `PendingAuthConfirm` resource key confirmed lets be read again (`workspace:<ws>`, `stations:<ws>`,
@@ -83,7 +102,7 @@ pub fn topics_for_confirmed_key(key : String) -> Array[String] {
     [
       "chats", "chatRow", "chatPeek", "chat", "chatJobs", "longJobs", "archive", "search", "chatSearch", "workspaceMarks",
       "profiles", "profilesOverview", "stationUpdates", "fleet", "usage", "usageWorkload", "agentRates", "settings",
-      "projects", "project", "tags", "station", "stationPart",
+      "projects", "project", "tags", "station", "stationPart", "agentCard", "live", "history", "session", "sessions",
     ]
   } else if key.starts_with("chat:") {
     ["chat", "chatOutline"]

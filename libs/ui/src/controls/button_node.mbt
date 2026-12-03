@@ -229,12 +229,13 @@ fn button_by(
     // button that keeps its own, at a large size of words), its words in its middle still, never pushed past its far
     // end as its own padding would)
     let side = fn(s : @view.View) {
-      s.grow(Is(1.0)) |> ignore
-      if ends_give {
-        s.shrink(Is(1.0)).basis(Is(Some(padx))).min_width(Is(Some(0.0))) |> ignore
-      }
+      s.grow(Is(1.0)).shrink(Is(1.0)).basis(Is(Some(padx))).min_width(Is(Some(0.0))) |> ignore
     }
-    v.box(side) |> ignore
+    if ends_give {
+      v.box(side) |> ignore
+    } else {
+      v.lies_along(Is(Middle)) |> ignore
+    }
     // (the spinner's ink and its ring, and the tick's: the words' where it is solid, the accent's where not)
     let mark_ink = fn() {
       let (_, _, ink) = looks()
@@ -256,65 +257,69 @@ fn button_by(
       .lines(By(fn() { [@paint.line(button_tick_points, width=button_tick_w, color=mark_ink(), upto=dmax(0.0, tick.shown(v)))] }))
       |> ignore
     }
-    if icon == "" {
-      // (the spinner's room before its words, while it is at work or done and till its room has closed after: as wide
-      // as it is open, the spinner growing from its start as it opens, the tick drawn where it turned; none of it, and
-      // nothing turning, at rest)
-      v.show(fn() { marked() || open.shown(v) > 0.0 }, fn(room) {
-        spin_room_node(room, gap, fn() { open.shown(v) })
-        room.show(fn() { busy() || turning.shown(v) > 0.0 }, at_once=true, fn(o) {
-          o.over(Is(true)) |> ignore
-          spinner_in(o, fn() { open.shown(v) }, @view.Pivot::At(0.0, 0.5))
-        })
-        room.show(fn() { done() || tick.shown(v) > 0.0 }, at_once=true, fn(o) {
-          o.over(Is(true)) |> ignore
-          tick_in(o)
-        })
-      })
-    } else {
-      // (its icon before its words: button's `icon`. At work the spinner takes its place, done the tick: in its own
-      // room, the icon going as the spinner comes, never the two side by side (the user, 2026-11-14: 「这个怪怪的」, a
-      // spinner and the refresh mark before 刷新 together), its words where they were all along. By its ink: as far in
-      // from the end as the words are from the other, the grid's room round its strokes taking none, so the two ends
-      // look alike: button's draw_icon by_ink)
-      let (ink_l, ink_r) = match icon_numbers(icon) {
-        Some(d) => @ui.shapes_ink_in(icon_shapes(d, button_icon / 24.0, 0x000000FFL), button_icon)
-        None => (0.0, 0.0)
-      }
-      let rest = fn() { dmin(1.0, dmax(1.0 - open.shown(v), 0.0)) }
-      v.box(fn(room) {
-        room.row(Is(true)).lines_up(Is(Some(Middle))) |> ignore
-        icon_node(room, icon, button_icon, By(fn() { looks().2 }))
-        .margin(Is((-ink_l, 0.0, -ink_r, 0.0)))
-        .alpha(By(fn() { seen_at(rest()) }))
-        .scale(By(rest), about=@view.Pivot::At(0.5, 0.5))
-        |> ignore
-        room.box(fn(g) { g.width(By(fn() { Some(gap()) })) |> ignore }) |> ignore
-        // (over the icon's own square: the spinner and the tick, made while they show)
-        room.show(fn() { busy() || turning.shown(v) > 0.0 }, at_once=true, fn(o) {
-          o.over(Is(true)).margin(Is((-ink_l, 0.0, 0.0, 0.0))) |> ignore
-          spinner_in(o, fn() { 1.0 - rest() }, @view.Pivot::At(0.5, 0.5))
-        })
-        room.show(fn() { done() || tick.shown(v) > 0.0 }, at_once=true, fn(o) {
-          o.over(Is(true)).margin(Is((-ink_l, 0.0, 0.0, 0.0))) |> ignore
-          tick_in(o)
-        })
-      })
-      |> ignore
-    }
-    let words = v.box(fn(w) {
-      let th = @signals.untracked(theme)
-      w
-      .words(By(label), look={ size: th.t.ui, weight: if th.touch { 600 } else { 500 }, line: th.t.ui_line, wrap: false, tracking: @view.letters_own, balance: false, max_lines: 0 })
-      .ink(By(fn() { looks().2 }))
-      |> ignore
-    })
-    v.box(side) |> ignore
-    // (its words changed: its ground from the shape it had, its words from where they were, together: reshape and
-    // layout by its words)
+    // (its words changed: its ground from the shape it had, its leading mark and its words from where they were,
+    // together: reshape and layout by its words so the icon/spinner/tick never teleports across or detaches from words)
     let m = @motion.moves_for(v, label, spec=button_reshape)
     m.reshapes(v)
-    m.moves_with(words)
+    let lead = v.box(fn(lv) {
+      lv.row(Is(true)).lines_up(Is(Some(Middle))).keeps_held(Is(true)) |> ignore
+      if icon == "" {
+        // (the spinner's room before its words, while it is at work or done and till its room has closed after: as wide
+        // as it is open, the spinner growing from its start as it opens, the tick drawn where it turned; none of it, and
+        // nothing turning, at rest)
+        lv.show(fn() { marked() || open.shown(v) > 0.0 }, fn(room) {
+          spin_room_node(room, gap, fn() { open.shown(v) })
+          room.show(fn() { busy() || turning.shown(v) > 0.0 }, at_once=true, fn(o) {
+            o.over(Is(true)) |> ignore
+            spinner_in(o, fn() { open.shown(v) }, @view.Pivot::At(0.0, 0.5))
+          })
+          room.show(fn() { done() || tick.shown(v) > 0.0 }, at_once=true, fn(o) {
+            o.over(Is(true)) |> ignore
+            tick_in(o)
+          })
+        })
+      } else {
+        // (its icon before its words: button's `icon`. At work the spinner takes its place, done the tick: in its own
+        // room, the icon going as the spinner comes, never the two side by side (the user, 2026-11-14: 「这个怪怪的」, a
+        // spinner and the refresh mark before 刷新 together), its words where they were all along. By its ink: as far in
+        // from the end as the words are from the other, the grid's room round its strokes taking none, so the two ends
+        // look alike: button's draw_icon by_ink)
+        let (ink_l, ink_r) = match icon_numbers(icon) {
+          Some(d) => @ui.shapes_ink_in(icon_shapes(d, button_icon / 24.0, 0x000000FFL), button_icon)
+          None => (0.0, 0.0)
+        }
+        let rest = fn() { dmin(1.0, dmax(1.0 - open.shown(v), 0.0)) }
+        let _ = lv.box(fn(room) {
+          room.row(Is(true)).lines_up(Is(Some(Middle))) |> ignore
+          icon_node(room, icon, button_icon, By(fn() { looks().2 }))
+          .margin(Is((-ink_l, 0.0, -ink_r, 0.0)))
+          .alpha(By(fn() { seen_at(rest()) }))
+          .scale(By(rest), about=@view.Pivot::At(0.5, 0.5))
+          |> ignore
+          room.box(fn(g) { g.width(By(fn() { Some(gap()) })) |> ignore }) |> ignore
+          // (over the icon's own square: the spinner and the tick, made while they show)
+          room.show(fn() { busy() || turning.shown(v) > 0.0 }, at_once=true, fn(o) {
+            o.over(Is(true)).margin(Is((-ink_l, 0.0, 0.0, 0.0))) |> ignore
+            spinner_in(o, fn() { 1.0 - rest() }, @view.Pivot::At(0.5, 0.5))
+          })
+          room.show(fn() { done() || tick.shown(v) > 0.0 }, at_once=true, fn(o) {
+            o.over(Is(true)).margin(Is((-ink_l, 0.0, 0.0, 0.0))) |> ignore
+            tick_in(o)
+          })
+        })
+      }
+      let _ = lv.box(fn(w) {
+        let th = @signals.untracked(theme)
+        w
+        .words(By(label), look={ size: th.t.ui, weight: if th.touch { 600 } else { 500 }, line: th.t.ui_line, wrap: false, tracking: @view.letters_own, balance: false, max_lines: 0 })
+        .ink(By(fn() { looks().2 }))
+        |> ignore
+      })
+    })
+    if ends_give {
+      v.box(side) |> ignore
+    }
+    m.moves_with(lead)
   })
 }
 

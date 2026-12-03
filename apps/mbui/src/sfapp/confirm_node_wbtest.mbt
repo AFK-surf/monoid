@@ -172,22 +172,38 @@ fn rect_contains(
 ///|
 fn glass_nested_pairs(t : @ui.Tester) -> Int {
   // Exclude 36/44pt circular Liquid Glass corner keys (`dialog_close_key_node` / `sheet_close_key_node`), checking
-  // only container-sized glass surfaces (> 60pt) for unintended double-surface nesting.
-  let ls = t.drawn_glass().filter(fn(g) { g.4 == 6 && g.2 > 60.0 })
-  let mut count = 0
-  for i in 0..<ls.length() {
-    for j in 0..<ls.length() {
-      if i == j {
-        continue
-      }
-      let a = (ls[i].0, ls[i].1, ls[i].2, ls[i].3)
-      let b = (ls[j].0, ls[j].1, ls[j].2, ls[j].3)
-      if a.2 * a.3 >= b.2 * b.3 && rect_contains(a, b) {
-        count += 1
+  // only container-sized glass surfaces (> 60pt) for unintended double-surface nesting within the same layer
+  // (below vs above the modal scrim, so a modal dialog over a chat stream card is not flagged as nested).
+  let order = t.drawn_order()
+  let scrim = scrim_order_index(order)
+  let count_layer = fn(lo : Int, hi : Int) -> Int {
+    let ls : Array[(Double, Double, Double, Double)] = []
+    for idx in lo..<hi {
+      let (k, x, y, w, h, _) = order[idx]
+      if k == 6 && w > 60.0 {
+        ls.push((x, y, w, h))
       }
     }
+    let mut n = 0
+    for i in 0..<ls.length() {
+      for j in 0..<ls.length() {
+        if i == j {
+          continue
+        }
+        let a = ls[i]
+        let b = ls[j]
+        if a.2 * a.3 >= b.2 * b.3 && rect_contains(a, b) {
+          n += 1
+        }
+      }
+    }
+    n
   }
-  count
+  if scrim < 0 {
+    count_layer(0, order.length())
+  } else {
+    count_layer(0, scrim) + count_layer(scrim + 1, order.length())
+  }
 }
 
 ///|

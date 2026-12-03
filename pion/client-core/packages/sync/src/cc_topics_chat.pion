@@ -6,6 +6,7 @@ import "protocol"
 import "sql"
 import "store"
 import "views"
+import "present"
 
 /// What only the host the core runs in knows as it answers `chats`, `chat` and `stations`: its clock and zone, the
 /// viewer's language and email, and which stations it is linked to now. These topics are answered by
@@ -131,6 +132,7 @@ pub fn ClientCore::answer_chats_topic(
     tz_offset_ms=host.utc_offset_min.to_int64() * 60000L,
     changed_keys=changed_keys,
     lang=host.lang,
+    syncing=self.history_syncing(brief_addresses(briefs)),
   ) {
     sql::SqlResult::Ok(j) => return Some(protocol::CoreEvent::Value(id, j, None))
     sql::SqlResult::Err(e) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
@@ -215,10 +217,18 @@ pub fn ClientCore::answer_chat_topic(self : ClientCore, id : Int64, topic : prot
     online=online,
     station_name=if online { "" } else { self.station_name_of(final_st, host) },
     notices=Some(self.notice_context(final_st)),
-    reads=self.chat_reads(final_st, host),
+    reads=with_elsewhere(self.chat_reads(final_st, host), self.elsewhere_reads(final_st, chat_ident(topic), host.lang)),
   ) {
     // (its sharing with the viewer's other workspaces, as asked here meanwhile: `views.ts` `xshare.shown`)
-    sql::SqlResult::Ok(j) => return Some(protocol::CoreEvent::Value(id, self.with_xshare(j, final_st, host.viewer_email, host.lang), None))
+    sql::SqlResult::Ok(j0) => {
+      // (what its agents said elsewhere put under the messages they followed, the viewer's close together: `drawn`)
+      let j = present::chat_drawn(j0)
+      // (the chats its agent opened, each where it stands: `views.ts` `#opened`)
+      let shown = self.with_opened(j, final_st, eff_th, final_sess, host.lang)
+      // (its messages' vault cards answered as this device can: `views.ts` `#vaultCards`)
+      let carded = self.with_vault_cards(shown, final_st)
+      return Some(protocol::CoreEvent::Value(id, self.with_xshare(carded, final_st, host.viewer_email, host.lang), None))
+    }
     sql::SqlResult::Err(e) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
   }
 }
@@ -235,28 +245,30 @@ fn ClientCore::notice_context(self : ClientCore, station : String) -> views::Not
 /// model controls say them (`model.ts` `shortIfShorter`), and what the station's `overview` says of each
 /// (`chat_agent_overview_parts`: its connect, profile, account, attention and speed mark); no message's words read of
 /// a file.
-pub fn chat_agent_reads(overview : base_codec::Json, c : PresentClock) -> views::ChatReads {
+pub fn chat_agent_reads(overview : base_codec::Json, c : present::PresentClock) -> views::ChatReads {
   let lang = c.lang
   views::ChatReads::{
-    model_short: fn(id : String) -> Option[String] { short_if_shorter(id, lang) },
+    model_short: fn(id : String) -> Option[String] { present::short_if_shorter(id, lang) },
     overview_parts: fn(raw : base_codec::Json, connect : Option[String]) -> Array[(String, base_codec::Json)] {
-      chat_agent_overview_parts(overview, raw, connect, c)
+      present::chat_agent_overview_parts(overview, raw, connect, c)
     },
     agy_text: fn(_ : String) -> Option[String] { None },
     agy_wanted: fn(_ : String, _ : Option[String]) -> Unit { () },
+    elsewhere: views::no_elsewhere,
   }
 }
 
 /// What a chat's page of `station` is said with beyond its own records: its agents' (`chat_agent_reads`, of the
 /// station's overview as kept) and the words of messages sent as files (`cc_agy_texts.pion`).
 fn ClientCore::chat_reads(self : ClientCore, station : String, host : TopicHost) -> views::ChatReads {
-  let c = PresentClock::{ now: host.now_ms, offset_min: host.utc_offset_min, lang: host.lang, origin: self.cloud_origin }
+  let c = present::PresentClock::{ now: host.now_ms, offset_min: host.utc_offset_min, lang: host.lang, origin: self.cloud_origin }
   let agents = chat_agent_reads(self.choose_overview_or_null(station), c)
   views::ChatReads::{
     model_short: agents.model_short,
     overview_parts: agents.overview_parts,
     agy_text: fn(path : String) -> Option[String] { self.agy_text_of(station, path) },
     agy_wanted: fn(path : String, key : Option[String]) -> Unit { self.agy_text_wanted(station, path, key) },
+    elsewhere: views::no_elsewhere,
   }
 }
 
@@ -609,4 +621,12 @@ fn ClientCore::evaluate_chat_peek_topic(self : ClientCore, id : Int64, topic : p
     }
     sql::SqlResult::Ok(j) => return Some(protocol::CoreEvent::Value(id, j, None))
   }
+}
+
+fn brief_addresses(briefs : Array[views::StationBrief]) -> Array[String] {
+  let out : Array[String] = []
+  for b in briefs {
+    out.push(b.address)
+  }
+  out
 }

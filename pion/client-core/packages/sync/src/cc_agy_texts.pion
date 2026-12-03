@@ -11,6 +11,7 @@ import "protocol"
 import "sql"
 import "store"
 import "views"
+import "present"
 
 let AGY_META : String = "agyFileTexts"
 /// What is kept in the account's database: the latest, up to so many and so much.
@@ -290,7 +291,7 @@ fn ClientCore::agy_target(self : ClientCore, station : String, thread : Option[I
             _ => station
           }
           let listed = match self.station_presets.get(from) {
-            Some(said) => cj_arr(said, "presets")
+            Some(said) => present::cj_arr(said, "presets")
             None => []
           }
           for i in 0..<listed.length() {
@@ -331,7 +332,7 @@ fn ClientCore::agy_target(self : ClientCore, station : String, thread : Option[I
         sql::SqlResult::Ok(Some(t)) =>
         match base_codec::json_parse(t.json) {
           base_codec::JsonParseResult::Ok(j) => {
-            let members = cj_arr(j, "sessions")
+            let members = present::cj_arr(j, "sessions")
             for i in 0..<members.length() {
               match cj_string(members[i], "session") {
                 Some(k) => if k.length() > 0 && !keys.contains(k) { keys.push(k) }
@@ -350,7 +351,7 @@ fn ClientCore::agy_target(self : ClientCore, station : String, thread : Option[I
     if cj_string(row, "runtime") == Some("agy") {
       return true
     }
-    let agents = cj_arr(row, "agents")
+    let agents = present::cj_arr(row, "agents")
     for i in 0..<agents.length() {
       if cj_string(agents[i], "runtime") == Some("agy") {
         return true
@@ -372,7 +373,7 @@ fn ClientCore::agy_target(self : ClientCore, station : String, thread : Option[I
       sql::SqlResult::Ok(Some(rec)) =>
       match base_codec::json_parse(rec.json) {
         base_codec::JsonParseResult::Ok(j) => {
-          let agents = cj_arr(j, "agents")
+          let agents = present::cj_arr(j, "agents")
           for a in 0..<agents.length() {
             if cj_string(agents[a], "key") == Some(keys[i]) && cj_string(agents[a], "runtime") == Some("agy") {
               return true

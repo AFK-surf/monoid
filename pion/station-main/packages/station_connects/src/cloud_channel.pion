@@ -24,7 +24,7 @@ pub let CLOUD_CHANNEL_SCHEMA_SQL : String =
 "  updated_at INTEGER NOT NULL" +
 ");" +
 "CREATE TABLE IF NOT EXISTS cloud_channel_inbound (" +
-"  id TEXT PRIMARY KEY, chat_key TEXT NOT NULL, thread_key TEXT NOT NULL, metadata_json TEXT NOT NULL, at INTEGER NOT NULL" +
+"  id TEXT PRIMARY KEY, chat_key TEXT NOT NULL, thread_key TEXT NOT NULL, metadata_json TEXT NOT NULL, prompt_text TEXT NOT NULL DEFAULT '', at INTEGER NOT NULL" +
 ");" +
 "CREATE INDEX IF NOT EXISTS cloud_channel_inbound_chat ON cloud_channel_inbound (chat_key, at DESC);" +
 "CREATE TABLE IF NOT EXISTS cloud_channel_outbox (" +
@@ -34,6 +34,7 @@ pub let CLOUD_CHANNEL_SCHEMA_SQL : String =
 
 pub let CLOUD_CHANNEL_OUTBOX_MIGRATE_SQLS : Array[String] = [
   "ALTER TABLE cloud_channel_sessions ADD COLUMN thread_key TEXT NOT NULL DEFAULT ''",
+  "ALTER TABLE cloud_channel_inbound ADD COLUMN prompt_text TEXT NOT NULL DEFAULT ''",
   "ALTER TABLE cloud_channel_outbox ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0",
   "ALTER TABLE cloud_channel_outbox ADD COLUMN next_at INTEGER NOT NULL DEFAULT 0",
   "CREATE INDEX IF NOT EXISTS cloud_channel_outbox_next_at ON cloud_channel_outbox (next_at ASC, at ASC)",
@@ -511,6 +512,169 @@ pub fn format_cloud_channel_text(msg : CloudChannelInbound) -> String {
     else { sb.write_string("[attachment: " + label + "]") }
   }
   sb.to_string()
+}
+
+fn cc_is_generic_sender(raw : String) -> Bool {
+  let l = station_common::ascii_lower(raw.trim())
+  l.length() == 0 || l == "user" || l == "unknown" || l == "a user"
+}
+
+fn cc_sanitize_sender_label(raw : String) -> String {
+  let s = raw.replace("\r", " ").replace("\n", " ").replace("\t", " ").trim()
+  station_common::truncate_utf8(s, 80)
+}
+
+fn cc_is_known_provider_prefix(prefix : String) -> Bool {
+  prefix == "Slack" || prefix == "Feishu" || prefix == "Lark" || prefix == "Telegram" ||
+  prefix == "WeChat" || prefix == "QQ" || prefix == "WeCom" || prefix == "WhatsApp" ||
+  prefix == "LINE" || prefix == "Signal" || prefix == "Discord" || prefix == "iMessage"
+}
+
+pub fn cc_channel_display_name(channel : String) -> Option[String] {
+  let l = station_common::ascii_lower(channel.trim())
+  if l == "slack" { Some("Slack") }
+  else if l == "feishu" { Some("Feishu") }
+  else if l == "lark" { Some("Lark") }
+  else if l == "qq" { Some("QQ") }
+  else if l == "telegram" { Some("Telegram") }
+  else if l == "wechat" { Some("WeChat") }
+  else if l == "wecom" { Some("WeCom") }
+  else if l == "whatsapp" { Some("WhatsApp") }
+  else if l == "line" { Some("LINE") }
+  else if l == "signal" { Some("Signal") }
+  else if l == "discord" { Some("Discord") }
+  else if l == "imessage" { Some("iMessage") }
+  else if l == "cft" || l == "comma" { Some("Comma") }
+  else { None }
+}
+
+pub fn cc_strip_leading_system_reminders(raw : String) -> String {
+  let mut s = raw.trim()
+  let open_tag = "<system-reminder>"
+  let close_tag = "</system-reminder>"
+  while s.starts_with(open_tag) {
+    let close = s.index_of(close_tag)
+    if close < 0 { break }
+    s = s.slice(close + close_tag.length(), s.length()).trim()
+  }
+  s
+}
+
+pub fn cc_parse_provider_message_header(text : String) -> Option[(Option[String], String)] {
+  let nl = text.index_of("\n")
+  if nl <= 0 { return None }
+  let header = text.slice(0, nl).trim()
+  if !header.ends_with(":") { return None }
+  let marker = " message from "
+  let m_idx = header.index_of(marker)
+  if m_idx <= 0 { return None }
+  let prefix = header.slice(0, m_idx)
+  if !cc_is_known_provider_prefix(prefix) { return None }
+  let body = text.slice(nl + 1, text.length()).trim()
+  if body.length() == 0 { return None }
+  let after_from = header.slice(m_idx + marker.length(), header.length() - 1)
+  let in_idx = after_from.index_of(" in ")
+  let who = (if in_idx >= 0 { after_from.slice(0, in_idx) } else { after_from }).trim()
+  let sender_opt = if cc_is_generic_sender(who) { None } else { Some(who) }
+  Some((sender_opt, body))
+}
+
+pub fn resolve_cloud_channel_sender(msg : CloudChannelInbound) -> String {
+  if !cc_is_generic_sender(msg.sender) {
+    return cc_sanitize_sender_label(msg.sender)
+  }
+  match cc_nonempty_obj(base_codec::json_get(msg.metadata, "sender")) {
+    Some(ms) => {
+      let keys = ["name", "sender_name", "id"]
+      for i in 0..<keys.length() {
+        let v = station_common::json_str_field(ms, keys[i]).unwrap_or("")
+        if !cc_is_generic_sender(v) { return cc_sanitize_sender_label(v) }
+      }
+    }
+    None => ()
+  }
+  let origin = cc_nonempty_obj(base_codec::json_get(msg.metadata, "trusted_origin"))
+  match origin {
+    Some(orig) => {
+      match cc_nonempty_obj(base_codec::json_get(orig, "provider_context")) {
+        Some(pctx) => {
+          let keys = ["sender_name", "from_username", "api_key_name"]
+          for i in 0..<keys.length() {
+            let v = station_common::json_str_field(pctx, keys[i]).unwrap_or("")
+            if !cc_is_generic_sender(v) { return cc_sanitize_sender_label(v) }
+          }
+        }
+        None => ()
+      }
+    }
+    None => ()
+  }
+  match cc_parse_provider_message_header(cc_strip_leading_system_reminders(msg.text)) {
+    Some((Some(s), _)) if !cc_is_generic_sender(s) => return cc_sanitize_sender_label(s)
+    _ => ()
+  }
+  match origin {
+    Some(orig) => {
+      if station_common::json_str_field(orig, "source_actor_type").unwrap_or("").trim() == "agent" {
+        return "Router"
+      }
+    }
+    None => ()
+  }
+  let event_kind = station_common::json_str_field(msg.metadata, "event_kind").unwrap_or("").trim()
+  if event_kind.length() > 0 && event_kind != "user_message" {
+    return "Comma"
+  }
+  let prov = if msg.channel.length() > 0 {
+    msg.channel
+  } else {
+    match origin {
+      Some(orig) => station_common::json_str_field(orig, "provider").unwrap_or("")
+      None => ""
+    }
+  }
+  match cc_channel_display_name(prov) {
+    Some(name) => name
+    None => "Comma"
+  }
+}
+
+pub fn format_cloud_channel_display_text(msg : CloudChannelInbound) -> String {
+  let stripped = cc_strip_leading_system_reminders(msg.text)
+  let mut body = match cc_parse_provider_message_header(stripped) {
+    Some((_, b)) => b
+    None => stripped
+  }
+  if body.length() == 0 {
+    match cc_nonempty_obj(base_codec::json_get(msg.metadata, "trusted_origin")) {
+      Some(orig) => {
+        let src = station_common::json_str_field(orig, "source_text").unwrap_or("").trim()
+        if src.length() > 0 { body = src }
+      }
+      None => ()
+    }
+  }
+  let sb = StringBuilder::new()
+  let mut has_any = false
+  if body.length() > 0 {
+    sb.write_string(body)
+    has_any = true
+  }
+  for i in 0..<msg.attachments.length() {
+    let a = msg.attachments[i]
+    let raw_name = station_common::json_str_field(a, "name").unwrap_or("").trim()
+    let name = if raw_name.length() > 0 { raw_name } else { "attachment" }
+    let url = station_common::json_str_field(a, "url").unwrap_or("").trim()
+    if has_any { sb.write_string("\n") }
+    if url.length() > 0 { sb.write_string("[attachment: " + name + "](" + url + ")") }
+    else { sb.write_string("[attachment: " + name + "]") }
+    has_any = true
+  }
+  if has_any {
+    return sb.to_string()
+  }
+  let event_kind = station_common::json_str_field(msg.metadata, "event_kind").unwrap_or("").trim()
+  if event_kind.length() > 0 { "[" + event_kind + "]" } else { "" }
 }
 
 pub fn encode_channel_inbound_ack(id : String, ok : Bool, chat_key : String, error~ : Option[String] = None) -> String {

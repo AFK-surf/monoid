@@ -18,13 +18,13 @@ fn WholeDaemonRuntime::dispatch_admin_request(self : WholeDaemonRuntime, ctx : D
   let peer_id = self.member_identity_for_conn(st, astream.conn_id, astream.remote_id)
   let norm_raw = station_whole::normalize_api_path(head.path)
   let (norm_path, _, norm_query) = station_http::parse_request_target(norm_raw)
+  astream.wants_zstd = admin_asks_zstd(head.headers, head.path, norm_path)
 
   // Backpressured streaming `GET /drive/read` (gated by `OLDEST_CORE`).
   if head.method == "GET" && norm_path == "/drive/read" {
     match self.check_oldest_core_fast(st, head.method, head.path, head.headers) {
       Some(old_resp) => {
         self.send_admin_resp_and_finish(ctx, astream.sid, old_resp)
-        astream.mode = AdminStreamMode::Done
         return
       }
       None => ()
@@ -43,19 +43,16 @@ fn WholeDaemonRuntime::dispatch_admin_request(self : WholeDaemonRuntime, ctx : D
             Ok(r) => r
             Err(msg) => {
               self.send_admin_resp_and_finish(ctx, astream.sid, station_api::json_error(403, msg))
-              astream.mode = AdminStreamMode::Done
               return
             }
           }
           let rel = match norm_query.get("path") {
             Some(p) => if p.length() > 0 { p } else {
               self.send_admin_resp_and_finish(ctx, astream.sid, station_api::json_error(400, "path is required"))
-              astream.mode = AdminStreamMode::Done
               return
             }
             None => {
               self.send_admin_resp_and_finish(ctx, astream.sid, station_api::json_error(400, "path is required"))
-              astream.mode = AdminStreamMode::Done
               return
             }
           }
@@ -67,7 +64,6 @@ fn WholeDaemonRuntime::dispatch_admin_request(self : WholeDaemonRuntime, ctx : D
           match ws_drive.read(root, rel, start_off, WHOLE_DRIVE_READ_CHUNK, false) {
             Err(de) => {
               self.send_admin_resp_and_finish(ctx, astream.sid, drive_err_http_resp(de))
-              astream.mode = AdminStreamMode::Done
               return
             }
             Ok((first_bytes, total_sz, mtime, mime)) => {
@@ -118,7 +114,6 @@ fn WholeDaemonRuntime::dispatch_admin_request(self : WholeDaemonRuntime, ctx : D
       }
       _ => {
         self.send_admin_resp_and_finish(ctx, astream.sid, station_api::json_error(403, "unauthenticated peer rejected"))
-        astream.mode = AdminStreamMode::Done
         return
       }
     }
@@ -132,7 +127,6 @@ fn WholeDaemonRuntime::dispatch_admin_request(self : WholeDaemonRuntime, ctx : D
         match self.check_oldest_core_fast(st, head.method, head.path, head.headers) {
           Some(old_resp) => {
             self.send_admin_resp_and_finish(ctx, astream.sid, old_resp)
-            astream.mode = AdminStreamMode::Done
             return
           }
           None => ()
@@ -157,7 +151,6 @@ fn WholeDaemonRuntime::dispatch_admin_request(self : WholeDaemonRuntime, ctx : D
               station_whole::SessionFilePlan::NotMatched => ()
               station_whole::SessionFilePlan::ImmediateError(resp) => {
                 self.send_admin_resp_and_finish(ctx, astream.sid, resp)
-                astream.mode = AdminStreamMode::Done
                 return
               }
               station_whole::SessionFilePlan::StreamFile(spec) => {
@@ -211,7 +204,6 @@ fn WholeDaemonRuntime::dispatch_admin_request(self : WholeDaemonRuntime, ctx : D
       match self.check_oldest_core_fast(st, head.method, head.path, head.headers) {
         Some(old_resp) => {
           self.send_admin_resp_and_finish(ctx, astream.sid, old_resp)
-          astream.mode = AdminStreamMode::Done
           return
         }
         None => ()
@@ -250,12 +242,10 @@ fn WholeDaemonRuntime::dispatch_admin_request(self : WholeDaemonRuntime, ctx : D
             rig_meet_look(st.rig_meet_tracker, ctx, now_s)
           }
           self.send_admin_resp_and_finish(ctx, astream.sid, resp)
-          astream.mode = AdminStreamMode::Done
           return
         }
         _ => {
           self.send_admin_resp_and_finish(ctx, astream.sid, station_api::json_error(403, "unauthenticated peer rejected"))
-          astream.mode = AdminStreamMode::Done
           return
         }
       }
@@ -273,7 +263,6 @@ fn WholeDaemonRuntime::dispatch_admin_request(self : WholeDaemonRuntime, ctx : D
       match self.check_oldest_core_fast(st, head.method, head.path, head.headers) {
         Some(old_resp) => {
           self.send_admin_resp_and_finish(ctx, astream.sid, old_resp)
-          astream.mode = AdminStreamMode::Done
           return
         }
         None => ()
@@ -283,14 +272,12 @@ fn WholeDaemonRuntime::dispatch_admin_request(self : WholeDaemonRuntime, ctx : D
           let can_write = v.role == "owner" || v.role == "admin" || v.role == "member"
           if !can_write {
             self.send_admin_resp_and_finish(ctx, astream.sid, station_api::json_error(403, "read-only member cannot stop session"))
-            astream.mode = AdminStreamMode::Done
             return
           }
           let st_db = match st.core.store.require_open() {
             Ok(s) => s
             Err(_) => {
               self.send_admin_resp_and_finish(ctx, astream.sid, station_api::json_error(503, "store not ready"))
-              astream.mode = AdminStreamMode::Done
               return
             }
           }
@@ -298,12 +285,10 @@ fn WholeDaemonRuntime::dispatch_admin_request(self : WholeDaemonRuntime, ctx : D
             Ok(Some(srow)) => {
               if !session_belongs_to_ws(srow.ws, v.workspace, st.core.config.home_workspace) {
                 self.send_admin_resp_and_finish(ctx, astream.sid, station_api::json_error(404, "no such session"))
-                astream.mode = AdminStreamMode::Done
                 return
               }
               if !st.sessions_host.is_active() {
                 self.send_admin_resp_and_finish(ctx, astream.sid, station_api::json_error(503, "sessions host not ready or handing over"))
-                astream.mode = AdminStreamMode::Done
                 return
               }
               let stopped = st.sessions_host.stop_session(ctx, st, stop_skey)
@@ -311,19 +296,16 @@ fn WholeDaemonRuntime::dispatch_admin_request(self : WholeDaemonRuntime, ctx : D
                 base_codec::json_obj([("ok", base_codec::json_bool(true)), ("stopped", base_codec::json_bool(stopped))]),
               )
               self.send_admin_resp_and_finish(ctx, astream.sid, station_http::HttpResponse::json(200, body_s))
-              astream.mode = AdminStreamMode::Done
               return
             }
             _ => {
               self.send_admin_resp_and_finish(ctx, astream.sid, station_api::json_error(404, "no such session"))
-              astream.mode = AdminStreamMode::Done
               return
             }
           }
         }
         _ => {
           self.send_admin_resp_and_finish(ctx, astream.sid, station_api::json_error(403, "unauthenticated peer rejected"))
-          astream.mode = AdminStreamMode::Done
           return
         }
       }
@@ -453,7 +435,6 @@ fn WholeDaemonRuntime::dispatch_admin_request(self : WholeDaemonRuntime, ctx : D
         match self.check_oldest_core_fast(st, head.method, head.path, head.headers) {
           Some(old_resp) => {
             self.send_admin_resp_and_finish(ctx, astream.sid, old_resp)
-            astream.mode = AdminStreamMode::Done
             return
           }
           None => ()
@@ -602,7 +583,6 @@ fn WholeDaemonRuntime::dispatch_admin_request(self : WholeDaemonRuntime, ctx : D
     match self.check_oldest_core_fast(st, head.method, head.path, head.headers) {
       Some(old_resp) => {
         self.send_admin_resp_and_finish(ctx, astream.sid, old_resp)
-        astream.mode = AdminStreamMode::Done
         return
       }
       None => ()
@@ -617,7 +597,6 @@ fn WholeDaemonRuntime::dispatch_admin_request(self : WholeDaemonRuntime, ctx : D
         let low_u = station_common::ascii_lower(raw_url)
         if (!low_u.starts_with("http://") && !low_u.starts_with("https://")) || raw_url.to_bytes().length() > station_whole::LINK_PREVIEW_MAX_URL_LEN {
           self.send_admin_resp_and_finish(ctx, astream.sid, station_api::json_error(400, "an http(s) url is required"))
-          astream.mode = AdminStreamMode::Done
           return
         }
         // Bound concurrent link-preview DNS/HTTP tasks to protect daemon resources.
@@ -634,7 +613,6 @@ fn WholeDaemonRuntime::dispatch_admin_request(self : WholeDaemonRuntime, ctx : D
         }
         if active_lp >= 16 {
           self.send_admin_resp_and_finish(ctx, astream.sid, station_http::HttpResponse::json(200, "{\"kind\":\"none\"}"))
-          astream.mode = AdminStreamMode::Done
           return
         }
         // Fail-closed if an outbound HTTP/HTTPS/ALL proxy is configured in the environment:
@@ -645,13 +623,11 @@ fn WholeDaemonRuntime::dispatch_admin_request(self : WholeDaemonRuntime, ctx : D
             astream.sid,
             station_api::json_error(503, "link preview is disabled when an outbound HTTP/HTTPS/ALL proxy is configured"),
           )
-          astream.mode = AdminStreamMode::Done
           return
         }
         match station_whole::validate_link_preview_url(raw_url) {
           Err(_) => {
             self.send_admin_resp_and_finish(ctx, astream.sid, station_http::HttpResponse::json(200, "{\"kind\":\"none\"}"))
-            astream.mode = AdminStreamMode::Done
             return
           }
           Ok(parsed) => {
@@ -679,7 +655,6 @@ fn WholeDaemonRuntime::dispatch_admin_request(self : WholeDaemonRuntime, ctx : D
             if !station_sys::resolve_host_all_async(ev_id, parsed.host) {
               st.dns_streams.remove(ev_id)
               self.send_admin_resp_and_finish(ctx, astream.sid, station_http::HttpResponse::json(200, "{\"kind\":\"none\"}"))
-              astream.mode = AdminStreamMode::Done
             }
             return
           }
@@ -687,7 +662,6 @@ fn WholeDaemonRuntime::dispatch_admin_request(self : WholeDaemonRuntime, ctx : D
       }
       _ => {
         self.send_admin_resp_and_finish(ctx, astream.sid, station_api::json_error(403, "unauthenticated peer rejected"))
-        astream.mode = AdminStreamMode::Done
         return
       }
     }
@@ -700,7 +674,6 @@ fn WholeDaemonRuntime::dispatch_admin_request(self : WholeDaemonRuntime, ctx : D
       match self.check_oldest_core_fast(st, head.method, head.path, head.headers) {
         Some(old_resp) => {
           self.send_admin_resp_and_finish(ctx, astream.sid, old_resp)
-          astream.mode = AdminStreamMode::Done
           return
         }
         None => ()
@@ -713,20 +686,17 @@ fn WholeDaemonRuntime::dispatch_admin_request(self : WholeDaemonRuntime, ctx : D
             Some(n) if n >= 1 => n
             _ => {
               self.send_admin_resp_and_finish(ctx, astream.sid, station_api::json_error(400, "invalid thread id"))
-              astream.mode = AdminStreamMode::Done
               return
             }
           }
           if !station_api::thread_seen(st.core.api.admin.seen_store, v, tid) {
             self.send_admin_resp_and_finish(ctx, astream.sid, station_api::json_error(404, "unknown thread " + trimmed_r))
-            astream.mode = AdminStreamMode::Done
             return
           }
           let body_j = match base_codec::json_parse(body.to_string()) {
             base_codec::JsonParseResult::Ok(j) => j
             _ => {
               self.send_admin_resp_and_finish(ctx, astream.sid, station_api::json_error(400, "invalid JSON"))
-              astream.mode = AdminStreamMode::Done
               return
             }
           }
@@ -734,7 +704,6 @@ fn WholeDaemonRuntime::dispatch_admin_request(self : WholeDaemonRuntime, ctx : D
             Some(base_codec::Json::Num(d, _)) if d >= 1.0 && d <= 2147483647.0 && d.to_int().to_double() == d => d.to_int()
             _ => {
               self.send_admin_resp_and_finish(ctx, astream.sid, station_api::json_error(400, "n must be a positive integer"))
-              astream.mode = AdminStreamMode::Done
               return
             }
           }
@@ -751,7 +720,6 @@ fn WholeDaemonRuntime::dispatch_admin_request(self : WholeDaemonRuntime, ctx : D
           let upd_ch = station_whole::resolve_feedback_channel(live_config_raw(st.core, ctx.cfg_raw), installed_ch)
           if !provider_fb || upd_ch != "stable" {
             self.send_admin_resp_and_finish(ctx, astream.sid, station_api::json_error(404, "feedback reporting is only enabled on stable still.fail stations"))
-            astream.mode = AdminStreamMode::Done
             return
           }
           // Submit strictly whitelisted scrubbed structured diagnostic metadata (no synchronous main-loop `stillfail.log` read or unverified free-text logs).
@@ -767,20 +735,17 @@ fn WholeDaemonRuntime::dispatch_admin_request(self : WholeDaemonRuntime, ctx : D
           ) {
             Err(e) => {
               self.send_admin_resp_and_finish(ctx, astream.sid, station_api::json_error(e.status, e.message))
-              astream.mode = AdminStreamMode::Done
               return
             }
             Ok((report_j, _)) => {
               if ctx.cloud.removed() {
                 self.send_admin_resp_and_finish(ctx, astream.sid, station_api::json_error(502, "this station was removed from its workspace"))
-                astream.mode = AdminStreamMode::Done
                 return
               }
               let (origin, st_id) = match ctx.cloud.state {
                 Some(cs) if cs.origin.length() > 0 && cs.station.length() > 0 => (cs.origin, cs.station)
                 _ => {
                   self.send_admin_resp_and_finish(ctx, astream.sid, station_api::json_error(502, "station is not enrolled with cloud"))
-                  astream.mode = AdminStreamMode::Done
                   return
                 }
               }
@@ -797,7 +762,6 @@ fn WholeDaemonRuntime::dispatch_admin_request(self : WholeDaemonRuntime, ctx : D
                 Ok(h) => h
                 Err(e) => {
                   self.send_admin_resp_and_finish(ctx, astream.sid, station_api::json_error(502, "feedback signing failed: " + e))
-                  astream.mode = AdminStreamMode::Done
                   return
                 }
               }
@@ -820,7 +784,6 @@ fn WholeDaemonRuntime::dispatch_admin_request(self : WholeDaemonRuntime, ctx : D
         }
         _ => {
           self.send_admin_resp_and_finish(ctx, astream.sid, station_api::json_error(403, "unauthenticated peer rejected"))
-          astream.mode = AdminStreamMode::Done
           return
         }
       }
@@ -889,22 +852,31 @@ fn WholeDaemonRuntime::dispatch_admin_request(self : WholeDaemonRuntime, ctx : D
           if !has_build {
             hdrs.push(http1::Header::new(station_api::BUILD_HEADER, st.core.config.station_build))
           }
-          ctx.write_peer_http_chunk(astream.sid, encode_admin_head_line(200, hdrs, None))
+          let first : Array[Bytes] = []
           for fi in 0..<opened.initial_frames.length() {
-            ctx.write_peer_http_chunk(astream.sid, opened.initial_frames[fi].to_bytes())
+            first.push(opened.initial_frames[fi].to_bytes())
           }
           astream.last_sse_ping_ms = host_shim::now_ms()
           astream.mode = AdminStreamMode::SseStreaming(opened.client_id)
+          if astream.wants_zstd && admin_zstd_compressible(hdrs) {
+            // The head goes once the encoder is open (`on_admin_sse_zstd_done`), so a stream whose encoder cannot open
+            // still goes plain, whole.
+            let io = AdminZstdIo::from_daemon(ctx, astream.sid)
+            astream.sse_zstd = Some(AdminSseZstd::open(io, hdrs, first))
+          } else {
+            ctx.write_peer_http_chunk(astream.sid, encode_admin_head_line(200, hdrs, None))
+            for fi in 0..<first.length() {
+              ctx.write_peer_http_chunk(astream.sid, first[fi])
+            }
+          }
         }
         None => {
           self.send_admin_resp_and_finish(ctx, astream.sid, station_api::json_error(500, "events subscription missing"))
-          astream.mode = AdminStreamMode::Done
         }
       }
     }
     _ => {
       self.send_admin_resp_and_finish(ctx, astream.sid, station_api::json_error(501, "unsupported handler action"))
-      astream.mode = AdminStreamMode::Done
     }
   }
 }

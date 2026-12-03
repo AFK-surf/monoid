@@ -27,7 +27,7 @@ import {
   type SessionBusy, type SessionRow, type SessionStats, type SessionThread, type StoreChange, type ThreadRow, type ThreadSummary,
   type CardChoice, type TurnFor, type TurnRow, type TurnSummary, type WidgetModel, type InWorkspace, type ProjectProposal, AUTO, XSHARE_IDLE_MS, I64_MAX, MANUAL, STATION_AUTHOR, STILLFAIL_SURFACE, ownName, attachment, handedWs,
   byBytes, cardOf, entryColumns, jsonList, letterEntry, letterMessage, mergeEntries, mergeProposalOutcome, normalizeProject, normalizeTags, optionsCard, parseThreadTags, parsed, proposalOf, stored, takeChars, toEntry, toJob, toMembership,
-  LAST_MESSAGE, LEGACY_LAST_MESSAGE, LEGACY_MESSAGES_BEFORE, LETTER_SQL, MESSAGES_BEFORE, MESSAGE_PAGE_ENTRIES, isLetter, liveShare, shareLive, toChatShare, toMessage, toOpened, toSession, toSessionThread, toThread, toTurnSummary, JOBS_RUNNING, JOBS_UP, JOB_AT_PORT, LAST_JOBS_OF, LIVE_ON_PROFILE, LIVE_PROFILE_OF_SESSION, LIVE_WITNESSES_ON_PROFILES, SESSION_JOBS, CARD_BEFORE, OPTIONS_BEFORE, SESSION_OF_RUNTIME, PEOPLE_AT,
+  LAST_MESSAGE, LEGACY_LAST_MESSAGE, LEGACY_MESSAGES_BEFORE, MESSAGES_BEFORE, MESSAGE_PAGE_ENTRIES, isLetter, liveShare, shareLive, toChatShare, toMessage, toOpened, toSession, toSessionThread, toThread, toTurnSummary, JOBS_RUNNING, JOBS_UP, JOB_AT_PORT, LAST_JOBS_OF, LIVE_ON_PROFILE, LIVE_PROFILE_OF_SESSION, LIVE_WITNESSES_ON_PROFILES, SESSION_JOBS, CARD_BEFORE, OPTIONS_BEFORE, SESSION_OF_RUNTIME, PEOPLE_AT,
 } from "./rows.ts";
 import { SCHEMA, SCHEMA_VERSION, safeUploadName, addArchiveColumns, addConvColumn, addProjectColumns, addDeferredFileColumns, addEditIndex, repairMergedEditLookup, addRuntimeSessionRuntime, hasRuntimeOrderIndex, addCardOutcomes, addListState, addLetters, addPendingCards, addPendingSystemCards, addSessionTurns, addSessionWork, addTellIndexes, addThreadIndexes, addUsageCompactions, addAutoTitleColumns, addThreadLinksColumn, addClientColumn, addLetterColumn, addQueueColumns, addSizeColumn, addSmallJobColumn, addJobRanAtColumn, addUsageColumns, addUsageTotals, addWaitWatchColumn, addWatchColumn, addWorkspaceColumns, addOpenerTitle, addLedColumn, addLeftColumn, addShareThreadColumn, renameOwnChats } from "./schema.ts";
 import { OWNED_WS_SQL, activeConversationMembers, birthThreadsOf, conversationOf, membersOf, reanchorOnDeleteInTx, repairConversations, settleConversationInTx } from "./conversations.ts";
@@ -305,6 +305,14 @@ export const WORK_OF_SESSION = `SELECT
   CASE WHEN EXISTS (SELECT 1 FROM deliveries d INDEXED BY deliveries_pending WHERE d.session = s.key AND d.delivered_at IS NULL)
     THEN 1 ELSE EXISTS (SELECT 1 FROM letter_deliveries d INDEXED BY letter_deliveries_pending WHERE d.session = s.key AND d.delivered_at IS NULL) END AS pending,
   ${SESSION_TURN_COLUMNS} ${SESSION_TURN_JOIN}`;
+
+/// Messages in a thread after `?2`, less letters and the viewer's own (`?3`, JSON list), read from the covering
+/// `entries_said` partial index (`letter IS NULL` matches its predicate; `NOT (letter IS NOT NULL)` misses it and
+/// reads every entry row on the main thread).
+export const UNREAD_COUNT = `SELECT COUNT(*) AS c FROM entries WHERE thread = ? AND n > ? AND kind = 'message' AND letter IS NULL
+  AND NOT (author_kind = 'person' AND author IN (SELECT value FROM json_each(?)))`;
+/// Every non-letter message in a thread, read from the covering `entries_said` partial index alone.
+export const MESSAGE_COUNT = "SELECT COUNT(*) AS c FROM entries WHERE thread = ? AND kind = 'message' AND letter IS NULL";
 
 /// A session's undelivered messages and its last turn (WORK_OF_SESSION), as the auto-archive asks them.
 export type WorkOf = { pending: boolean; lastTurn: TurnSummary | null };
@@ -2633,7 +2641,13 @@ export class Store {
   }
 
   setRunning(key: string, running: boolean): void {
-    this.#updateSession(key, "UPDATE sessions SET running = ?1, last_active_at = ?2 WHERE key = ?3", flag(running), this.now(), key);
+    const next = flag(running);
+    this.#with((changes) => {
+      const was = this.#one("SELECT running FROM sessions WHERE key = ?", key)?.running;
+      this.#run("UPDATE sessions SET running = ?1, last_active_at = ?2 WHERE key = ?3", next, this.now(), key);
+      changes.push({ type: "session", key });
+      if (was !== undefined && Number(was) !== next) changes.push({ type: "workload" });
+    });
   }
 
   #updateSession(key: string, sql: string, ...args: Arg[]): void {
@@ -3598,7 +3612,8 @@ export class Store {
 
   /// How many messages the thread has, everyone's, less letters (rows.ts isLetter).
   messageCount(thread: number): number {
-    return this.#unreadCount("", thread, -1);
+    if (this.#legacySaid) return this.#one(LEGACY_UNREAD, thread, -1, "[]").c;
+    return this.#one(MESSAGE_COUNT, thread).c;
   }
 
   /// Whether a still.fail chat's starter has anything unread. Null asks the sidebar state worker to finish an old run.
@@ -5336,6 +5351,7 @@ export class Store {
         id, session, kind, this.now(), by.profile, by.person, by.thread,
       );
       changes.push({ type: "session", key: session });
+      if (kind !== "title") changes.push({ type: "workload" });
     });
   }
 
@@ -5375,6 +5391,7 @@ export class Store {
   /// a card closed while it ran (closeCard) needs nothing more: it ends final.
   endTurn(id: string, outcome: string, detail: string | null, declared: string | null, waitSeconds: number | null): void {
     this.#with((changes) => {
+      const prev = this.#one("SELECT session_key, kind, ended_at FROM turns WHERE id = ?", id);
       this.#run("UPDATE turns SET ended_at = ?, outcome = ?, detail = ?, declared = ?, wait_seconds = ? WHERE id = ?", this.now(), outcome, detail, declared, waitSeconds, id);
       this.#run(
         `UPDATE turns SET declared = 'final', wait_seconds = NULL
@@ -5382,8 +5399,10 @@ export class Store {
            AND EXISTS (SELECT 1 FROM closed_cards c WHERE c.thread = turns.about_thread AND c.n = turns.about_n)`,
         id,
       );
-      const r = this.#one("SELECT session_key FROM turns WHERE id = ?", id);
-      if (r !== undefined) changes.push({ type: "session", key: r.session_key });
+      if (prev !== undefined) {
+        changes.push({ type: "session", key: prev.session_key });
+        if (prev.ended_at === null && prev.kind !== "title") changes.push({ type: "workload" });
+      }
     });
   }
 
@@ -5393,6 +5412,7 @@ export class Store {
   endCutOff(session: string): number {
     return this.#with((changes) => {
       const now = this.now();
+      const hadWork = this.#one("SELECT EXISTS (SELECT 1 FROM turns WHERE session_key = ?1 AND ended_at IS NULL AND kind != 'title') AS e", session)?.e !== 0;
       const n = this.#run(
         `UPDATE turns SET ended_at = ?2, outcome = 'aborted', detail = 'other: cut off by restart',
            declared = CASE WHEN declared = 'waiting' THEN NULL ELSE declared END,
@@ -5409,6 +5429,7 @@ export class Store {
         session, now,
       );
       changes.push({ type: "session", key: session });
+      if (hadWork) changes.push({ type: "workload" });
       return n;
     });
   }
@@ -5664,18 +5685,35 @@ export class Store {
       );
       changes.push({ type: "session", key: job.sessionKey });
       changes.push({ type: "job", id: job.id });
+      if (job.state === "running") changes.push({ type: "workload" });
     });
   }
 
   /// A job started (again): running, in this process group. One that waited in the queue (`queued`) starts now: what it
   /// says of when it started was when it was queued. `ran_at` tracks the current run's physical spawn timestamp.
   jobStarted(id: string, pgid: number, restarted: boolean): void {
-    this.#jobUpdate(id, "UPDATE jobs SET state = 'running', pgid = ?1, exit_code = NULL, ended_at = NULL, restarts = restarts + ?2, started_at = CASE WHEN ?2 = 0 AND COALESCE(queued, 0) <> 0 THEN ?4 ELSE started_at END, ran_at = CASE WHEN ?2 = 0 THEN COALESCE(ran_at, ?4) ELSE ?4 END, queued = 0 WHERE id = ?3", pgid, flag(restarted), id, this.now());
+    this.#with((changes) => {
+      this.#run("UPDATE jobs SET state = 'running', pgid = ?1, exit_code = NULL, ended_at = NULL, restarts = restarts + ?2, started_at = CASE WHEN ?2 = 0 AND COALESCE(queued, 0) <> 0 THEN ?4 ELSE started_at END, ran_at = CASE WHEN ?2 = 0 THEN COALESCE(ran_at, ?4) ELSE ?4 END, queued = 0 WHERE id = ?3", pgid, flag(restarted), id, this.now());
+      const r = this.#one("SELECT session_key FROM jobs WHERE id = ?", id);
+      if (r !== undefined) {
+        changes.push({ type: "session", key: r.session_key });
+        changes.push({ type: "job", id });
+        changes.push({ type: "workload" });
+      }
+    });
   }
 
   /// A job ended: `state` exited, stopped or failed.
   jobEnded(id: string, state: string, exitCode: number | null): void {
-    this.#jobUpdate(id, "UPDATE jobs SET state = ?1, exit_code = ?2, ended_at = ?3, pgid = NULL, queued = 0 WHERE id = ?4", state, exitCode, this.now(), id);
+    this.#with((changes) => {
+      const prev = this.#one("SELECT session_key, state FROM jobs WHERE id = ?", id);
+      this.#run("UPDATE jobs SET state = ?1, exit_code = ?2, ended_at = ?3, pgid = NULL, queued = 0 WHERE id = ?4", state, exitCode, this.now(), id);
+      if (prev !== undefined) {
+        changes.push({ type: "session", key: prev.session_key });
+        changes.push({ type: "job", id });
+        if (prev.state === "running") changes.push({ type: "workload" });
+      }
+    });
   }
 
   #jobUpdate(id: string, sql: string, ...args: Arg[]): void {
@@ -5859,6 +5897,7 @@ export class Store {
       if (gone.length > 0) {
         changes.push({ type: "session", key: session });
         for (const [id] of gone) changes.push({ type: "jobRemoved", id, session });
+        changes.push({ type: "workload" });
       }
       return gone;
     });
@@ -6053,11 +6092,7 @@ export class Store {
     const slack = t ? t.surface !== STILLFAIL_SURFACE : true;
     const selves = [viewer];
     if (slack) selves.push(...this.slackIdentities(viewer));
-    return this.#one(
-      this.#legacySaid ? LEGACY_UNREAD : `SELECT COUNT(*) AS c FROM entries WHERE thread = ? AND n > ? AND kind = 'message'
-       AND NOT (author_kind = 'person' AND author IN (SELECT value FROM json_each(?))) AND NOT ${LETTER_SQL}`,
-      thread, read, JSON.stringify(selves),
-    ).c;
+    return this.#one(this.#legacySaid ? LEGACY_UNREAD : UNREAD_COUNT, thread, read, JSON.stringify(selves)).c;
   }
 
   /// Everyone who wrote in a thread, as creator references (a Slack user through a connect in it), earliest first.

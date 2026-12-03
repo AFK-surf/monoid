@@ -326,3 +326,98 @@ test('touchend is default-prevented while an editor is active so WebKit does not
   assert.equal(tapAt(10, true), false, 'tapping outside blurs the field and leaves touchend un-prevented');
   assert.equal(b.document.activeElement, null);
 });
+
+test('IME anchor stays fixed during composition with pre/overflow-wrap/pointer-events and widens without scrollLeft drift', () => {
+  const b = browser('', { platform: 'MacIntel' });
+  assert.equal(b.ta.style.whiteSpace, 'pre');
+  assert.equal(b.ta.style.overflowWrap, 'normal');
+  assert.equal(b.ta.style.pointerEvents, 'none');
+  assert.equal(b.ta.style.tabSize, '8');
+
+  b.ta.scrollTop = 0;
+  b.ta.scrollLeft = 0;
+  b.ta.scrollHeight = 66;
+  b.ta.scrollWidth = 310;
+  b.host.setIme(true, 400, 120, 2, 22, '你好世界', 4, 4);
+  assert.equal(b.ta.style.left, '400px');
+  assert.equal(b.ta.style.top, '120px');
+  assert.equal(b.ta.style.height, '22px');
+  assert.equal(b.ta.scrollTop, 66);
+  assert.equal(b.ta.scrollLeft, 310);
+
+  // compositionstart widens #ime and shifts left by prefix offset with scrollLeft=0.
+  b.ta.dispatch('compositionstart');
+  assert.equal(b.ta.style.left, '90px');
+  assert.equal(b.ta.style.width, '1334px');
+  assert.equal(b.ta.scrollLeft, 0);
+  b.ta.dispatch('compositionupdate', { data: 'b' });
+  b.host.setIme(true, 409, 120, 2, 22, '你好世界', 4, 4);
+  b.ta.dispatch('compositionupdate', { data: "bi'ru" });
+  b.host.setIme(true, 435, 142, 2, 22, '你好世界', 4, 4);
+  assert.equal(b.ta.style.left, '90px');
+  assert.equal(b.ta.style.top, '120px');
+  assert.equal(b.ta.style.width, '1334px');
+
+  // Cancel restores pre-composition anchor and CSS 2px width.
+  b.ta.dispatch('compositionend', { data: '' });
+  assert.equal(b.ta.style.width, '');
+  assert.equal(b.ta.style.left, '400px');
+  assert.equal(b.ta.style.top, '120px');
+
+  // Commit restores width and flushes deferred position immediately before next rAF.
+  b.ta.scrollLeft = 310;
+  b.ta.dispatch('compositionstart');
+  b.ta.dispatch('compositionupdate', { data: "bi'ru" });
+  b.host.setIme(true, 435, 120, 2, 22, '你好世界', 4, 4);
+  b.ta.value = '你好世界比如';
+  b.ta.setSelectionRange(6, 6);
+  b.ta.dispatch('compositionend', { data: '比如' });
+  assert.equal(b.ta.style.width, '');
+  assert.equal(b.ta.style.left, '435px');
+  b.host.setIme(true, 432, 120, 2, 22, '你好世界比如', 6, 6);
+  assert.equal(b.ta.style.left, '432px');
+
+  // Deactivating mid-composition resets composing and width.
+  b.ta.dispatch('compositionstart');
+  b.ta.dispatch('compositionupdate', { data: 'a' });
+  b.host.setIme(false, 0, 0, 0, 0, '', 0, 0);
+  assert.equal(b.ta.style.width, '');
+  b.host.setIme(true, 100, 50, 2, 20, '', 0, 0);
+  assert.equal(b.ta.style.left, '100px');
+  assert.equal(b.ta.style.top, '50px');
+  assert.equal(b.ta.scrollTop, 0);
+  assert.equal(b.ta.scrollLeft, 0);
+});
+
+test('measureImePrefix expands tabs to 8-column stops when canvas 2D measureText is available', () => {
+  const b = browser('', { platform: 'MacIntel' });
+  const measured = [];
+  const prevCreate = b.document.createElement;
+  b.document.createElement = (tag) => {
+    if (tag === 'canvas') {
+      return {
+        getContext() {
+          return {
+            font: '',
+            measureText(str) {
+              measured.push(str);
+              return { width: str.length * 10 };
+            },
+          };
+        },
+      };
+    }
+    return prevCreate(tag);
+  };
+  try {
+    b.host.setIme(true, 400, 120, 2, 22, '\tab\t', 4, 4);
+    b.ta.dispatch('compositionstart');
+    assert.equal(measured.at(-1), '        ab      ');
+    assert.equal(b.ta.style.left, '240px');
+    b.ta.dispatch('compositionend', { data: '' });
+    assert.equal(b.ta.style.left, '400px');
+    assert.equal(b.ta.style.width, '');
+  } finally {
+    b.document.createElement = prevCreate;
+  }
+});

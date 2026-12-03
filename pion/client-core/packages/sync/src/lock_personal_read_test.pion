@@ -134,7 +134,7 @@ fn pr_world(name : String, pseed : Bytes, seen : Bool) -> PrWorld {
   let kept : Array[(String, Int)] = []
   core.set_on_person_lock_pinned(fn(sub : String, es : Array[base_codec::Json], done : (Bool) -> Unit) -> Unit {
     kept.push((sub, es.length()))
-    done(true)
+    done(!h.fail_keep)
   })
   let cloud = LwCloud::new(rt)
   cloud.wire(core)
@@ -270,8 +270,12 @@ test "personal read: none heard only where every station answered keeping none; 
   pr_must(!w.core.personal_heard_none(false, None), "not heard none: a station did not answer")
   pr_must(w.core.personal_heard_none(true, None), "on the person's act, those that answered suffice")
   pr_must(w.cloud.asked.length() == 0, "the cloud not asked: a station answered")
-  // both answer keeping none: heard none
+  // both answer keeping none: the one gone silent is not waited on (`answersOf`'s `at`) until it answers something,
+  // then heard none
   w.s2.routes.set("GET /lock/person", (200, "{\"chains\":[]}"))
+  let quiet = pr_read_of(w.read()[0])
+  let _ = w.rt.run_ready()
+  pr_must(!quiet.heard_none, "the silent one not waited on")
   let r2 = pr_read_of(w.read()[0])
   pr_must(r2.heard_none && w.core.personal_heard_none(false, None), "heard none")
   pr_must(w.core.personal_not_known_none(Some(r)).code == "personal_unknown", "the refusal of a begin not known none")
@@ -445,7 +449,7 @@ test "personal read: a station with no way to it answers none at once and holds 
   let got : Array[String] = []
   let note = fn(r : PersonAsked) -> Unit {
     got.push(match r {
-      PersonAsked::Failed => "failed"
+      PersonAsked::Failed(_) => "failed"
       PersonAsked::Unconfirmed => "unconfirmed"
       PersonAsked::Answer(_, _) => "answer"
     })
@@ -542,4 +546,230 @@ test "personal read: a station refusing again with no chains says it keeps none 
   pr_must(n() == 1, "its chain kept as its word")
   told(base_codec::json_arr([]))
   pr_must(n() == 0, "a list of none said over it: " + n().to_string())
+}
+
+test "personal read: a vault set-up's batch an app from before signed is pinned once the stations prove it all, its record left as it is" {
+  let pseed = lw_seed(701)
+  let w = pr_world("pr-wal", pseed, true)
+  let g = pl_genesis(pseed, None)
+  let e1 = pr_device(pseed, "u-alice", 1, lw_hash(g), lw_seed(702), 41)
+  let wal = base_codec::json_stringify(base_codec::json_obj([
+    ("v", base_codec::json_int(1)), ("sub", base_codec::json_str("u-alice")), ("ws", base_codec::json_str(LW_WS)),
+    ("root", base_codec::json_str(lw_hash(g))), ("chain", lw_codec([g, e1])), ("certs", base_codec::json_obj([])),
+    ("chainStations", base_codec::json_arr([])), ("stage", base_codec::json_str("publishing")),
+  ]))
+  w.h.kv.set(personal_tofu_wal_key("u-alice"), wal)
+  // (the stations keep its genesis alone: the batch not proven, only seen)
+  w.s1.routes.set("GET /lock/person", (200, pr_chains([[g]])))
+  w.s2.routes.set("GET /lock/person", (200, pr_chains([[g]])))
+  let _ = w.read()
+  pr_must(w.core.person_lock_kept_entries().length() == 0, "a genesis-only prefix pins nothing")
+  pr_must(w.core.personal_standing() == "outside", "only seen: " + w.core.personal_standing())
+  // (the whole batch: pinned, the set-up's record untouched, its acts still held back)
+  w.s1.routes.set("GET /lock/person", (200, pr_chains([[g, e1]])))
+  w.s2.routes.set("GET /lock/person", (200, pr_chains([[g, e1]])))
+  let _ = w.read()
+  pr_must(w.core.person_lock_kept_entries().length() == 2, "pinned: " + w.core.person_lock_kept_entries().length().to_string())
+  pr_must(w.h.kv.get(personal_tofu_wal_key("u-alice")) == Some(wal), "its record left as it is")
+  let mut wrote = false
+  for i in 0..<w.h.writes.length() {
+    if w.h.writes[i].contains(personal_tofu_wal_key("u-alice")) {
+      wrote = true
+    }
+  }
+  pr_must(!wrote, "nothing written of it")
+  pr_must(w.core.personal_blocked_err().is_some(), "acts still held back")
+}
+
+test "personal read: a set-up's root with another root seen beside it, or a claimed pre-registration's, is only seen" {
+  let pseed = lw_seed(711)
+  let w = pr_world("pr-wal-other", pseed, true)
+  let g = pl_genesis(pseed, None)
+  let wal = base_codec::json_stringify(base_codec::json_obj([
+    ("v", base_codec::json_int(1)), ("sub", base_codec::json_str("u-alice")), ("ws", base_codec::json_str(LW_WS)),
+    ("root", base_codec::json_str(lw_hash(g))), ("chain", lw_codec([g])), ("stage", base_codec::json_str("prepared")),
+  ]))
+  w.h.kv.set(personal_tofu_wal_key("u-alice"), wal)
+  let other = lw_person_genesis(lw_seed(712), "u-alice")
+  w.s1.routes.set("GET /lock/person", (200, pr_chains([[other]])))
+  w.s2.routes.set("GET /lock/person", (200, pr_chains([[g]])))
+  let _ = w.read()
+  pr_must(w.core.person_lock_kept_entries().length() == 0, "another root seen: nothing pinned " + w.core.personal_standing() + " " + w.s1.count("GET /lock/person").to_string() + w.s2.count("GET /lock/person").to_string())
+  // (a pre-registration claimed for a root: a chain a voucher would have pinned is only seen)
+  let w2 = pr_world("pr-prereg", lw_seed(721), true)
+  let other2 = lw_person_genesis(lw_seed(722), "u-alice")
+  w2.h.kv.set(personal_prereg_key("u-alice"), "{\"claimed\":true,\"claimedRoot\":\"" + lw_hash(other2) + "\",\"claimedCodeDigest\":\"x\"}")
+  w2.s1.routes.set("GET /lock/person", (200, pr_chains([[other2]])))
+  w2.s2.routes.set("GET /lock/person", (200, pr_chains([[other2]])))
+  let _ = w2.read()
+  pr_must(w2.core.person_lock_kept_entries().length() == 0, "a claimed pre-registration's root never pinned by a read")
+  pr_must(w2.h.kv.get(personal_prereg_key("u-alice")).is_some(), "its record left as it is")
+}
+
+test "personal read: statements brought to a workspace's stations are taken as the first takes them, the others not waited on" {
+  let pseed = lw_seed(731)
+  let w = pr_world("pr-said-took", pseed, true)
+  let g = pl_genesis(pseed, None)
+  pl_pin(w.core, [g])
+  w.s1.routes.set("POST /lock/person", (200, "{}"))
+  let bodies = [
+    form::Json::Obj([("ws", lw_s(LW_WS)), ("kind", lw_s("station")), ("key", lw_s(LW_ST)), ("salt", lw_s("aa"))]),
+    form::Json::Obj([("ws", lw_s(LW_WS)), ("kind", lw_s("station")), ("key", lw_s(LW_ST2)), ("salt", lw_s("bb"))]),
+  ]
+  let out : Array[Result[Unit, protocol::CoreError]] = []
+  w.core.bring_said_k(w.core.personal_fence(), LW_WS, [g], bodies, fn(r : Result[Unit, protocol::CoreError]) -> Unit { out.push(r) })
+  let _ = w.rt.run_ready()
+  pr_must(w.s2.count("POST /lock/person") == 1, "the second asked too")
+  pr_must(out.length() == 1 && out[0].is_ok(), "taken as the first took it, the second not waited on")
+}
+
+fn pr_wal(g : form::Json, chain : Array[form::Json], v : Int, sub : String, stage : String) -> String {
+  base_codec::json_stringify(base_codec::json_obj([
+    ("v", base_codec::json_int(v)), ("sub", base_codec::json_str(sub)), ("ws", base_codec::json_str(LW_WS)),
+    ("root", base_codec::json_str(lw_hash(g))), ("chain", lw_codec(chain)), ("certs", base_codec::json_obj([])),
+    ("chainStations", base_codec::json_arr([])), ("stage", base_codec::json_str(stage)),
+  ]))
+}
+
+test "personal read r2: a set-up record of another shape, person or stage is never one to pin by, and is left as it is" {
+  let cases = [(2, "u-alice", "publishing"), (1, "u-bob", "publishing"), (1, "u-alice", "cleanup_pending"), (1, "u-alice", "vault_committed")]
+  for i in 0..<cases.length() {
+    let (v, sub, stage) = cases[i]
+    let pseed = lw_seed(741 + i)
+    let w = pr_world("pr-wal-bad-" + i.to_string(), pseed, true)
+    let g = pl_genesis(pseed, None)
+    let wal = pr_wal(g, [g], v, sub, stage)
+    w.h.kv.set(personal_tofu_wal_key("u-alice"), wal)
+    w.s1.routes.set("GET /lock/person", (200, pr_chains([[g]])))
+    w.s2.routes.set("GET /lock/person", (200, pr_chains([[g]])))
+    let _ = w.read()
+    pr_must(w.core.person_lock_kept_entries().length() == 0, "not pinned by a record that is not a set-up under way: " + stage)
+    pr_must(w.h.kv.get(personal_tofu_wal_key("u-alice")) == Some(wal), "left as it is")
+  }
+}
+
+test "personal read r2: a first pin whose write fails is taken back here, never held unkept; the next read pins it" {
+  let pseed = lw_seed(751)
+  let w = pr_world("pr-wal-unkept", pseed, true)
+  let g = pl_genesis(pseed, None)
+  w.h.kv.set(personal_tofu_wal_key("u-alice"), pr_wal(g, [g], 1, "u-alice", "publishing"))
+  w.s1.routes.set("GET /lock/person", (200, pr_chains([[g]])))
+  w.s2.routes.set("GET /lock/person", (200, pr_chains([[g]])))
+  w.h.fail_keep = true
+  let _ = w.read()
+  pr_must(w.core.person_lock_kept_entries().length() == 0, "taken back: " + w.core.person_lock_kept_entries().length().to_string())
+  pr_must(w.core.personal_standing() != "member", "not on it here: " + w.core.personal_standing())
+  // (nothing of it left to be written again: a word of the cloud's, or the account mounted again, writes and pins none)
+  let tries = w.kept.length()
+  w.h.fail_keep = false
+  w.core.retry_person_write("u-alice")
+  w.core.merge_person_writes("u-alice")
+  let _ = w.rt.run_ready()
+  pr_must(w.kept.length() == tries, "no write of it again: " + w.kept.length().to_string())
+  pr_must(w.core.person_lock_kept_entries().length() == 0, "nothing put back in memory")
+  match w.core.lock_writes.person_writes.get("u-alice") {
+    Some(pw) => pr_must(pw.kept && pw.latest.length() == 0, "nothing waiting to be written")
+    None => ()
+  }
+  let _ = w.read()
+  pr_must(w.core.person_lock_kept_entries().length() == 1, "pinned once it is kept")
+}
+
+test "personal read r3: a recovery keep of another shape never retires a set-up record" {
+  let pseed = lw_seed(761)
+  let w = pr_world("pr-keep-shape", pseed, true)
+  let g = pl_genesis(pseed, None)
+  let wal = base_codec::json_stringify(base_codec::json_obj([
+    ("v", base_codec::json_int(1)), ("sub", base_codec::json_str("u-alice")), ("ws", base_codec::json_str(LW_WS)),
+    ("root", base_codec::json_str(lw_hash(g))), ("chain", lw_codec([g])), ("stage", base_codec::json_str("publishing")),
+    ("localRecoveryPub", base_codec::json_str("pubkey")),
+  ]))
+  w.h.kv.set(personal_tofu_wal_key("u-alice"), wal)
+  // (a keep naming that pub but of another person: not of the shape written, retires nothing)
+  w.h.kv.set(personal_tofu_keep_key("u-alice"), "[{\"v\":1,\"sub\":\"u-bob\",\"ws\":\"w\",\"status\":\"committed\",\"localRecoveryPub\":\"pubkey\"}]")
+  w.s1.routes.set("GET /lock/person", (200, pr_chains([[g]])))
+  w.s2.routes.set("GET /lock/person", (200, pr_chains([[g]])))
+  let _ = w.read()
+  pr_must(w.core.person_lock_kept_entries().length() == 1, "the set-up still under way: pinned")
+  // (a keep of the shape written naming it: the set-up taken over, nothing pinned by it)
+  let w2 = pr_world("pr-keep-shape2", pseed, true)
+  w2.h.kv.set(personal_tofu_wal_key("u-alice"), wal)
+  w2.h.kv.set(personal_tofu_keep_key("u-alice"), "[{\"v\":1,\"sub\":\"u-alice\",\"ws\":\"w\",\"status\":\"committed\",\"localRecoveryPub\":\"pubkey\"}]")
+  w2.s1.routes.set("GET /lock/person", (200, pr_chains([[g]])))
+  w2.s2.routes.set("GET /lock/person", (200, pr_chains([[g]])))
+  let _ = w2.read()
+  pr_must(w2.core.person_lock_kept_entries().length() == 0, "taken over: not pinned by it")
+}
+
+test "personal read r4: a first pin's write that fails after its account was let go of leaves nothing to put back" {
+  let pseed = lw_seed(771)
+  let w = pr_world("pr-r4-switch", pseed, true)
+  let g = pl_genesis(pseed, None)
+  w.h.kv.set(personal_tofu_wal_key("u-alice"), pr_wal(g, [g], 1, "u-alice", "publishing"))
+  w.s1.routes.set("GET /lock/person", (200, pr_chains([[g]])))
+  w.s2.routes.set("GET /lock/person", (200, pr_chains([[g]])))
+  // (the chain's write held, then failing once another account is mounted)
+  let held : Array[(Bool) -> Unit] = []
+  let writes = [0]
+  w.core.set_on_person_lock_pinned(fn(_s : String, _es : Array[base_codec::Json], done : (Bool) -> Unit) -> Unit {
+    writes[0] += 1
+    held.push(done)
+  })
+  let _ = w.read()
+  pr_must(held.length() == 1, "the first pin's write out")
+  w.core.account_epoch += 1L
+  (held[0])(false)
+  let _ = w.rt.run_ready()
+  w.core.account_epoch -= 1L
+  match w.core.lock_writes.person_writes.get("u-alice") {
+    Some(pw) => pr_must(pw.kept && pw.latest.length() == 0, "nothing left to be written")
+    None => ()
+  }
+  // (mounted again, a word of the cloud's: nothing written again)
+  w.core.merge_person_writes("u-alice")
+  w.core.retry_person_write("u-alice")
+  let _ = w.rt.run_ready()
+  pr_must(writes[0] == 1, "not written again: " + writes[0].to_string())
+}
+
+test "personal read r5: a first pin out is this run's word on a mount again, taken back from it as its write fails" {
+  let run = fn(name : String, ok : Bool) -> (PrWorld, Array[Int]) {
+    let pseed = lw_seed(772)
+    let w = pr_world(name, pseed, true)
+    let g = pl_genesis(pseed, None)
+    w.h.kv.set(personal_tofu_wal_key("u-alice"), pr_wal(g, [g], 1, "u-alice", "publishing"))
+    w.s1.routes.set("GET /lock/person", (200, pr_chains([[g]])))
+    w.s2.routes.set("GET /lock/person", (200, pr_chains([[g]])))
+    let held : Array[(Bool) -> Unit] = []
+    let writes = [0]
+    w.core.set_on_person_lock_pinned(fn(_s : String, _es : Array[base_codec::Json], done : (Bool) -> Unit) -> Unit {
+      writes[0] += 1
+      held.push(done)
+    })
+    let _ = w.read()
+    pr_must(held.length() == 1 && w.core.person_lock_entries.length() == 1, "the first pin's write out")
+    // (another account mounted and this one mounted again while it is out: the disk keeps nothing of it yet)
+    w.core.account_epoch += 1L
+    w.core.person_lock_entries = []
+    w.core.person_lock_aside = []
+    w.core.merge_person_writes("u-alice")
+    pr_must(w.core.person_lock_entries.length() == 1, "this run's pin the word on the mount again, its write out")
+    (held[0])(ok)
+    let _ = w.rt.run_ready()
+    (w, writes)
+  }
+  // (its write fails: nothing adopted, nothing left to write)
+  let (w1, writes1) = run("pr-r5-fail", false)
+  pr_must(w1.core.person_lock_entries.length() == 0, "failed: nothing pinned")
+  match w1.core.lock_writes.person_writes.get("u-alice") {
+    Some(pw) => pr_must(pw.kept && pw.latest.length() == 0, "nothing left to be written")
+    None => ()
+  }
+  w1.core.retry_person_write("u-alice")
+  w1.core.merge_person_writes("u-alice")
+  let _ = w1.rt.run_ready()
+  pr_must(writes1[0] == 1 && w1.core.person_lock_entries.length() == 0, "not written again, nor put up again")
+  // (its write holds: the account mounted adopts what is kept now)
+  let (w2, _) = run("pr-r5-ok", true)
+  pr_must(w2.core.person_lock_entries.length() == 1, "written: adopted")
 }

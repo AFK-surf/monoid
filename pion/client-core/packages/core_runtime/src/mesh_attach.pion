@@ -129,6 +129,9 @@ fn runtime_attach_mesh_station(
     // (a part of a file read as it comes, a view's stream both ways: over the same link)
     streams=Some(ctrl.streams()),
   )
+  // (how it is reached: the current link's way, read while what shows it is shown, `topics.ts` `#sampleNet`)
+  sess.core.set_station_way_reader(target_st, fn() -> Option[(Option[String], Option[String])] { ctrl.way() })
+  sess.core.host_wants_again_all()
 }
 
 /// Answer `station.connect`: bind the station to its workspace, attach it over the mesh (`peerId`)
@@ -203,6 +206,8 @@ fn handle_station_connect_call(sess : RuntimeSession, id : Int64, params : base_
         // Only arms at initial `cred_epoch == 1`; NEVER re-arms stale static creds after epoch advance!
         sess.core.membership.set_static_credential(target_ws, static_cred)
       }
+      // (the host's from now on: no wait behind the workspace in view dials it)
+      sess.autodial_waiting.remove(target_st)
       sess.desired_mesh_stations.set(target_st, DesiredMeshStation::{
         workspace: target_ws,
         peer_id: peer_id,
@@ -241,6 +246,8 @@ fn handle_station_disconnect_call(sess : RuntimeSession, id : Int64, params : ba
   sess.desired_mesh_stations.remove(target_st)
   sess.autodialed.remove(lookup_st)
   sess.autodialed.remove(target_st)
+  sess.autodial_waiting.remove(lookup_st)
+  sess.autodial_waiting.remove(target_st)
   match sess.mesh_transports.get(lookup_st) {
     Some(ctrl) => {
       sess.core.detach_station_transport(lookup_st)
@@ -262,6 +269,7 @@ fn forget_dropped_stations(sess : RuntimeSession, stations : Array[String]) -> U
   for i in 0..<stations.length() {
     let st = stations[i]
     sess.autodialed.remove(st)
+    sess.autodial_waiting.remove(st)
     sess.desired_mesh_stations.remove(st)
     match sess.mesh_transports.get(st) {
       Some(ctrl) => {

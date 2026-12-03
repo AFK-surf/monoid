@@ -81,6 +81,9 @@ pub fn ClientCore::attach_station_transport(
     self.sync.set_transport(transport)
     self.events.set_transport(transport)
     self.bind_admitted_epoch_getter(station, self.sync, self.events, admitted_cred_epoch_getter, serving_link_getter)
+    self.events.wants_host = self.host_wanted(station)
+    self.events.wants_open = Some(self.transcript_open_keys(station))
+    self.events.wants_logins = self.machine_login_screens_shown(station)
     if (self.live || was_running) && !self.events.is_running() {
       self.events.start(self.rt)
     }
@@ -94,6 +97,9 @@ pub fn ClientCore::attach_station_transport(
           sy.set_transport(transport)
           ev.set_transport(transport)
           self.bind_admitted_epoch_getter(station, sy, ev, admitted_cred_epoch_getter, serving_link_getter)
+          ev.wants_host = self.host_wanted(station)
+          ev.wants_open = Some(self.transcript_open_keys(station))
+          ev.wants_logins = self.machine_login_screens_shown(station)
           if (self.live || was_running) && !ev.is_running() {
             ev.start(self.rt)
           }
@@ -114,11 +120,16 @@ pub fn ClientCore::attach_station_transport(
       self.bind_admitted_epoch_getter(station, sy, ev, admitted_cred_epoch_getter, serving_link_getter)
       self.extra_events.set(station, ev)
       self.extra_sync.set(station, sy)
+      ev.wants_host = self.host_wanted(station)
+      ev.wants_open = Some(self.transcript_open_keys(station))
+      ev.wants_logins = self.machine_login_screens_shown(station)
       if self.live {
         ev.start(self.rt)
       }
     }
   }
+  // (how it is reached read while what shows it is shown)
+  self.way_samplers_again()
   if self.local_outbox.has_unreached_for_station(station) {
     self.local_outbox.flush_station_offline(self.rt, station)
   }
@@ -136,6 +147,7 @@ pub fn ClientCore::attach_mesh_station_transport(
   ctrl.set_on_admitted_epoch(fn(ep : Int64) -> Unit {
     self.on_station_admitted_cred_epoch(station, ep)
   })
+  self.set_station_way_reader(station, fn() -> Option[(Option[String], Option[String])] { ctrl.way() })
   self.attach_station_transport(
     station,
     ctrl.transport(),
@@ -253,9 +265,19 @@ pub fn ClientCore::ensure_confirmed_station_refresh(
     self.inflight_confirm_refresh.remove(dedup_key)
   }
   if resource_key == "chats:" + station {
+    let heard_epoch = match self.station_events(station) { Some(ev) => ev.heard_epoch(); None => 0 }
     let _ = self.rt.fork_quiet_named("confirm-snapshot:" + station, fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
-      sy.fetch_snapshot_k(effect::priority_shown(), fn(_ : effect::Exit[Int]) -> Unit {
+      sy.fetch_snapshot_k(effect::priority_shown(), fn(ex : effect::Exit[Int]) -> Unit {
         clear_flag()
+        match self.station_events(station) {
+          Some(ev) => ev.heard_list_read("chats", heard_epoch, ex is effect::Exit::Succeeded(_))
+          None => ()
+        }
+        // (its chats confirmed: its history, held back while they were confirmed again, swept now)
+        match ex {
+          effect::Exit::Succeeded(_) => self.history_stream_opened(station)
+          _ => ()
+        }
         k(effect::Exit::Succeeded(()))
       })
     })
@@ -523,6 +545,15 @@ pub fn ClientCore::detach_station_transport(self : ClientCore, station : String)
   self.station_streams.remove(station)
   self.station_admitted_epochs.remove(station)
   self.clear_inflight_confirm_for_station(station)
+  // (its link's memory and how it was reached go with it: `link.ts`)
+  self.station_host.drop_stations([station])
+  self.station_host.way_readers.remove(station)
+  self.transcripts.drop_stations([station])
+  self.history.drop_stations([station])
+  self.jobs_kept.drop_stations([station])
+  self.marks_let_go(station)
+  self.screens.let_go_link(station)
+  self.machine_logins.let_go_link(station)
   if station == self.station {
     self.events.stop()
     self.events.reset_state()

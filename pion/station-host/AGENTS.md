@@ -18,14 +18,38 @@ answers through `Handler::Later`, never by blocking it.
 
 Members' devices reach the station only through host_mesh's member door: a business package serves the
 `MemberAsk`s it is handed (host_sessions: chats, the vault's routes) for the `Viewer` they carry, within that
-viewer's workspace. MCP calls that block (a grant's command, a station looked up, an answer another actor gives)
+viewer's workspace. Full-duplex member streams (`head.terminal`, `head.adb`) are classified on the first head line
+and dispatched via `DuplexQueue[MemberDuplexOpen]`; Phone `op: "share"` hands private `AF_UNIX` `socketpair(2)`
+endpoints directly from the authorized `host_devices` actor to reverse QUIC bi-streams (`ReverseBiOpener::open` on
+`door.conn`, zero bare TCP listener), persists signed `adb_revokes` in SQLite (256/owner cap, surviving restart),
+cuts in-flight tunnels immediately on revoke, and publishes `adb-grant`/`adb-revoke` events to `host_sessions` via
+non-blocking `DeviceEventsQueue`. MCP calls that block (a grant's command, a station looked up, an answer another actor gives)
 run on host_sessions' fixed pools (`WaitPool`), refused once full, never a thread a call.
 
-host_sessions serves members' event streams (`member_events.pion`, the log in host_http's `event_log.pion`) and keeps
-the `<data>/run/events.json` handover in Node's format both ways: what it does not make (overviews, the chat list as told) is
-handed on as it came. It runs the machine's logins (`logins.pion`, the `login` tool and `login.call`/`login.told`
-between stations). At a handover it leaves agents' runners running and takes up those it finds (`warm.pion`
-`left_runner`), and adopts jobs the store lists as running.
+host_sessions serves members' event streams (`member_events.pion`, the log in host_http's `event_log.pion`), including
+local-admin `GET /admin-api/events` (via hijack) and `PUT /admin-api/threads/:id/title`, and keeps the
+`<data>/run/events.json` handover in Node's format both ways: what it does not make (overviews, the chat list as told) is
+handed on as it came. It runs the machine's CLI logins (`logins.pion`, the `login` tool and `login.call`/`login.told`
+between stations), admin profile sign-ins (`profile_logins.pion`: `POST /admin-api/logins`, `DELETE /admin-api/logins/:id`,
+`overview.logins`), and machine-login profiles (`host_upkeep::MachineLogins::overview_json`/`refresh_now`,
+`POST /admin-api/profiles/machine`). At a handover it leaves agents' runners running and takes up those it finds
+(`warm.pion` `left_runner`), and adopts jobs the store lists as running.
+
+The overview is one for the station's own door and a member's (`overview_admin.pion`, `profiles_view.pion`: Node's
+`profilesView` shape, which the core's `Overview` shape checks). A member's is of their workspace alone
+(`overview_scope.pion`: its connects, chats counted and at work, the mesh's name; the copies that serve it and, of the
+stations a share names, this one and those of their workspace, a home member's too), told to each member stream's
+device whenever it changes for them, and whole to a stream that comes back (`first_told`). Members' profile routes
+(`profiles_member.pion`: `GET /overview`, `POST /profiles/claude-token`, `/profiles/:id/login-token`, `/check`,
+`/quota`, `/share`) keep what comes of them on the sessions actor, the store's one writer; what blocks (Anthropic asked
+of a token, `claude auth status`, a `claude setup-token` login's one-turn `claude -p` probe, a copy's host asked
+`share.status`) runs on the wait pool (`profile_jobs.pion`, `claude_token.pion`) and names the member it answers by a
+token alone. A token login's allowance follows accounts/index.ts (`TokenQuotas`: probed at once when none was told of
+this login, by hand a minute after the last, else hourly and not while a turn tells it, asked every five minutes while a
+stream follows the station, one kept from before the run taken for the login now); a check or probe begun before
+another, or of the login before, is dropped by its ticket and the login's generation, never kept over the newer; one
+used up or usable again raises its share's version (host_upkeep `share_status.pion`) so every copy asks its host again
+at once.
 
 Profiles shared between stations are host_upkeep's share actor (`share*.pion`, its own thread): it serves `share.*`
 over `PlaneInbox::serve`, tells borrowers on the plane's roster watch, keeps `<data>/share/state.json` and the borrowed
@@ -34,6 +58,22 @@ copies in `config.json` in Node's format, and lends a subscription's login for e
 running on it here, a lend waiting 10 s at most). A share is lent only in the workspace its request was admitted in.
 It writes credentials 0600 through `upkeep_write_private`. Every writer of `config.json` in this process goes through
 host_upkeep's `update_config`, one at a time.
+
+This station's copies (station/src/replica/copies.ts, peers.ts, places.ts) are host_upkeep's copies actor
+(`copies*.pion`). Nothing waits on it: what others tell it (the sessions program's changes, what the sessions actor
+wrote by its connection's `total_changes()`, a chat changed in place or deleted with its threads, a station's
+`replica.hello`) is kept under a lock and wakes it once. One thread hands that to the export (`builders_replica`'s
+`replica-export`, the main package's process: `ExportAsk`; given up two seconds after the station stops) a second
+after, then brings each workspace's copy to the stations `backup.stations` names, or else the ones it falls to by
+rendezvous (`ranked`, the next standing in while one does not answer), one level of a station at a time, each file it
+sends opened as Node's sender opens it (its directory as it really is, the file without following a link, its hash
+checked: what may go the export alone says, path_guard.pion `export_attachment_allowed`); each is
+`replica.hello`'d as this station starts and as rosters change, and brought level again when it says it is up. A second
+thread alone answers `replica.*` and writes `<data>/replicas` (`copies_serve.pion`, `copies_place.pion`: Node's
+`FolderPlace` layout through descriptors opened from the root without following a link, a head only over batches and
+chunks there and never older, files by hash, a fold only by the station a copy is of, a corrupt head or manifest keeping
+every batch and file, no copy taken while the disk is low). Copies are not handed over between keepers, read back for
+a handoff or sent to S3 here yet.
 
 Moving chats between stations (station/src/move/, station/src/replica/handover.ts) is host_sessions' mover
 (`move.pion`, three threads: the front pages `GET /move` and checks `POST /move`, `/move/back`; one turn at a time;
@@ -52,7 +92,12 @@ workspace the mesh authenticated, rows of its own sessions and their threads, an
 page's rows (`handover_in`), so a drop after a restart takes all of it out; shown (kept first), it keeps only what maps
 the pages that may still come, however late, and lets that go once its chat is gone from here or begun again here, as
 `recycled`, never `done`, which only its sender says (`handover_recycle.pion`): a Node sender never does. Files go by builders_replica's carry in
-process; words come from the config's language and the plane's brand where they are said (`Words`), never
+process, twice as Node's go: a first pass while the chat works, a file that changed or went meanwhile left for the second, held one
+(`handover_out.pion`, the second gathering over the first's lists); each file a piece at a time both ways, whatever its size
+(host_mesh `peer_stream.pion`), written only for a hand-over begun here and still taking files (the mover's `SpoolGate`)
+into `<data>/replica/handover/spool`, beside where it is put by a rename once its hash, taken as it came, is its name; one
+that changed refused (`changed:`) without dropping the hand-over, one this station's disk failed dropping it. The mover keeps `<data>/move/turn.json` (the turn under way) and `<data>/move/last.json` (each workspace's last) in
+Node's format (`move_last.pion`); words come from the config's language and the plane's brand where they are said (`Words`), never
 station_ops' process-wide cells, which other threads cannot read.
 
 A whole station's move (`all`, `move_station.pion`) first stops the workspace's connects taking what their platforms
@@ -78,8 +123,14 @@ a hand-over carries every transcript of a chat whichever home wrote it; a file t
 never taken for another.
 
 Sessions drives the SessionsApp's `#remote` and `#jobs` programs (station_task,
-station_file) through station_sessions_host's hosts; their asks are answered in
-host_sessions over host_mesh and the station's `JobManager` records.
+station_file, `bring_back`) through station_sessions_host's hosts; their asks are answered in
+host_sessions over host_mesh (and in-process for `self`/local `sandbox:*` targets) and the station's `JobManager`
+records. Configured l4es sandboxes (`sandbox.pion`) appear in `station_list` (`host_mesh/src/directory.pion`, with
+`here.version`) and run through the host's own sandbox bridge (`sandbox_bridge.pion`, invoked as
+`<exe> <...>/sandbox-bridge.mjs host '<json>'`). Peer admission in `host_mesh` follows `peers_current` (allowing
+offline `cloud.json` static peers when the control plane is unreachable).
+
+Rig device tunnels run over `host_mesh`'s multi-stream `stillfail/http/1` acceptor (`forward_plane.pion`, keeping the control connection accept loop alive and reclaiming single streams via `DuplexQueue` + `front_link` dual-FIN without closing the parent connection), authorized strictly by authenticated mesh peer station ID into `host_devices` (`rig_cloud.pion` + `rig_handlers.pion`). `host_devices` aligns 1:1 with Node `<data>/mesh/cloud.json` (`rig` + `joined[].rig`) and `<data>/rig/grants.json` (Ed25519-signed devices defaulting to `open: false`, signed `settings`/`deviceSettings`, `scopedGrants`/`scopedRevoked`), partitions rigs strictly by `(workspace, station)`, keeps `probe: true` zero-dial without renewing `last-used`, and cuts active tunnels immediately on `reload_rig_grants`, revocation, device detach/rebind, or workspace leave (`run_rig_cloud_sync_watcher` + `peer_duplex_check`).
 
 host_native compiles the station shell shim and SQLite shim once. Sessions
 owns the completion queue. Synchronous search users acquire the shared shell
@@ -105,13 +156,21 @@ pionc build pion/station-host/host_main -o /tmp/stillfail-station-host-linux-x64
 The native stream contract uses small socket buffers, real OS threads and a
 child process group. Run it with assertions enabled. Set
 `STILLFAIL_MB_STATION_BIN` to the absolute path of the resulting host when
-running the station tests. The `run` tests need `STILLFAIL_MB_READER` (the
-reader or a `replica-export` protocol stub, as `pion-station-main.yml`'s
-`station-host` job provides); only the harness cases need the MoonBit harness.
+running the station tests. The host runs the `replica-*` builders itself unless
+a reader is there (the release's, or one `STILLFAIL_PION_READER` or
+`STILLFAIL_MB_READER` names, as the `replica-export` protocol stub of
+`pion-station-main.yml`'s `station-host` job); only the harness cases need the
+MoonBit harness.
 
 `tests/e2e/` holds the multi-station black-box suites restored from the deleted `station/test/mb-*` files with their
-assertions unchanged; `pion-station-main.yml`'s `station-host` job runs the cases the host passes, skipping by name
-those it does not do yet. The cross-engine ones (`cross-engine-*.test.ts`: the real launcher handing a station between
+assertions unchanged (`fault-replica-retire-faults.test.ts`: a 48 MiB room changing under its first pass, the station taking it
+killed mid-transfer); `pion-station-main.yml`'s `station-host-e2e` job (two shards, apart from `station-host`'s build and
+CLI cases, to keep each in its 3 minutes) runs the cases the host passes, skipping by name those it does not do yet; `copies-named-data.test.ts`, on the same harness, has a chat's files where they may be (data
+directories named through links, a room outside the data directory, uploads linked to another disk). The cross-engine ones (`cross-engine-*.test.ts`: the real launcher handing a station between
 Node and this host, a chat moved between a Node station and this host) run in its `station-host-engines` job, as does
 `whole-move-workspaces.test.ts`, whose member's door takes the mesh addon (STILLFAIL_MESH_NATIVE); Node's reader is
-given in the release's `main.js`, never as STILLFAIL_PION_READER, which the launcher takes for a front's.
+given in the release's `main.js`, never as STILLFAIL_PION_READER, which the launcher takes for a front's. `station/side/claude-token-e2e.ts`
+with `STILLFAIL_MB_STATION_BIN` (a dev cloud, a real iroh relay, the owner's real core) runs in its own
+`station-host-token` job, as does `overview-workspaces.test.ts` (each member's overview of their own workspace alone,
+asked and told on a stream coming back, put through the real core's `Overview` shape; the member door's client is
+`member-door.ts`).

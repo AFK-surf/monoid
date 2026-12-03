@@ -770,6 +770,11 @@ int32_t up_mac_terminate_bundle(const char *app_path, int64_t grace_ms) {
   return 0;
 }
 
+int32_t up_mac_pid_in_bundle(int64_t pid, const char *app_path) {
+  (void)app_path;
+  return up_pid_alive(pid);
+}
+
 // Resumable HTTPS download on Linux via system `curl` (zero bundled TLS/CA bloat, inherits OS trust store & proxy).
 int32_t up_http_download(
     const char *url,
@@ -839,6 +844,11 @@ int32_t up_http_download(
 int64_t up_mac_bundle_build(const char *app_path) {
   (void)app_path;
   return -1;
+}
+
+int32_t up_mac_bundle_running_count(const char *app_path) {
+  (void)app_path;
+  return 0;
 }
 
 #endif // !__APPLE__

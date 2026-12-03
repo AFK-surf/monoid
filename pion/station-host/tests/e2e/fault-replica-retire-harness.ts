@@ -335,8 +335,17 @@ export const handedTo = (data: string, key: string) => rows<{ station: string }>
 
 /// Two stations of workspace `w1` on loopback iroh (both on the test channel, where moving is offered), each with the
 /// config given; the fakes of both writing their notes in one place.
-export async function pair(names: [string, string], configs: [object, object], env: [Record<string, string>, Record<string, string>] = [{}, {}]) {
+/// `named`: whether each station is started with its data directory named through a link (`<alias>/data`, the real one
+/// beside it), as a person's data directory on another disk is.
+export async function pair(names: [string, string], configs: [object, object], env: [Record<string, string>, Record<string, string>] = [{}, {}], named: [boolean, boolean] = [false, false]) {
   const [a, b] = [stationDir(configs[0]), stationDir(configs[1])];
+  const linked = (data: string, i: 0 | 1) => {
+    if (!named[i]) return data;
+    const alias = join(fresh("alias"), "data");
+    symlinkSync(data, alias);
+    return alias;
+  };
+  const runAs = [linked(a.data, 0), linked(b.data, 1)] as const;
   const peers: [{ id: string; name: string; ips: string[] }, { id: string; name: string; ips: string[] }] = [
     { id: a.id, name: names[0], ips: [] },
     { id: b.id, name: names[1], ips: [] },
@@ -355,7 +364,7 @@ export async function pair(names: [string, string], configs: [object, object], e
   };
   const start = async (i: 0 | 1) => {
     // Bind UDP port 0 directly so the kernel assigns a free port atomically (no pre-probe TOCTOU against other test workers).
-    const launched = await launch(i === 0 ? a.data : b.data, i === 0 ? a.app : b.app, {
+    const launched = await launch(runAs[i], i === 0 ? a.app : b.app, {
       PATH: bins[i]!,
       FAKE_OUT: out,
       FAKE_STATION: names[i]!,

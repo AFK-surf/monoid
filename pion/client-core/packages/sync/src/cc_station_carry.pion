@@ -13,6 +13,7 @@ import "protocol"
 import "sql"
 import "store"
 import "views"
+import "present"
 
 // ── a station's presets ──
 
@@ -134,8 +135,18 @@ fn ClientCore::station_presets_forget(self : ClientCore, ws : Option[String]) ->
 
 /// One request of station `st` with a body (`requests.call`), sent only where the station may be read and written now
 /// and its transport mounted (false returned, nothing sent, otherwise); `k` called only while what it was asked under
-/// stands.
-fn ClientCore::station_send_k(self : ClientCore, st : String, method : String, path : String, body : base_codec::Json, label : String, k : (StationGot) -> Unit) -> Bool {
+/// stands, `on_drop` where it moved on before the answer came or before it went (`may` false as its task runs).
+fn ClientCore::station_send_k(
+  self : ClientCore,
+  st : String,
+  method : String,
+  path : String,
+  body : base_codec::Json,
+  label : String,
+  k : (StationGot) -> Unit,
+  on_drop : () -> Unit = fn() -> Unit { () },
+  may : () -> Bool = fn() -> Bool { true },
+) -> Bool {
   if !self.station_read_open(st) || self.write_refused(st).is_some() {
     return false
   }
@@ -149,6 +160,12 @@ fn ClientCore::station_send_k(self : ClientCore, st : String, method : String, p
   let bytes = base_codec::json_stringify(body).to_bytes()
   let headers = [("accept", "application/json"), ("content-type", "application/json")]
   let _ = self.rt.fork_quiet_named(label + ":" + st, fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+    // (looked at again as its task runs: what moved on before it went sends nothing, `on_drop` told)
+    if self.account_epoch != epoch || self.auth.workspace_auth_gen(ws) != gen || !self.station_read_open(st) || !may() {
+      on_drop()
+      fk(effect::Exit::Succeeded(()))
+      return
+    }
     (tr.request_k)(method, path, headers, bytes, fn(ex : effect::Exit[HttpReply]) -> Unit {
       let stands = self.account_epoch == epoch && self.auth.workspace_auth_gen(ws) == gen && self.station_read_open(st)
       if stands {
@@ -167,6 +184,8 @@ fn ClientCore::station_send_k(self : ClientCore, st : String, method : String, p
           effect::Exit::Failed(e) => k(StationGot::NotAnswered(effect_error_text(e)))
           effect::Exit::Interrupted => k(StationGot::NotAnswered("interrupted"))
         }
+      } else {
+        on_drop()
       }
       fk(effect::Exit::Succeeded(()))
     })
@@ -179,7 +198,7 @@ fn ClientCore::stars_held_record(self : ClientCore, ws : String) -> base_codec::
   match store::get_workspace_pref(self.db, ws, "presetRecords") {
     sql::SqlResult::Ok(Some(s)) =>
     match base_codec::json_parse(s) {
-      base_codec::JsonParseResult::Ok(j) => if cj_is_obj(j) { j } else { base_codec::json_obj([]) }
+      base_codec::JsonParseResult::Ok(j) => if present::cj_is_obj(j) { j } else { base_codec::json_obj([]) }
       base_codec::JsonParseResult::Err(_) => base_codec::json_obj([])
     }
     _ => base_codec::json_obj([])
@@ -193,8 +212,8 @@ fn ClientCore::stars_mark(self : ClientCore, ws : String, id : String, list : St
     return
   }
   let held = self.stars_held_record(ws)
-  let ids = ch_strings(cj_arr(held, list))
-  if ch_has(ids, id) == on {
+  let ids = present::ch_strings(present::cj_arr(held, list))
+  if present::ch_has(ids, id) == on {
     return
   }
   let next : Array[String] = []
@@ -206,12 +225,12 @@ fn ClientCore::stars_mark(self : ClientCore, ws : String, id : String, list : St
   if on {
     next.push(id)
   }
-  let _ = store::put_workspace_pref(self.db, ws, "presetRecords", base_codec::json_stringify(cj_with(held, list, ch_str_arr(next))))
+  let _ = store::put_workspace_pref(self.db, ws, "presetRecords", base_codec::json_stringify(present::cj_with(held, list, present::ch_str_arr(next))))
 }
 
 /// `starsSaid`: the stars a station said, none where they do not read.
 fn stars_said(raw : base_codec::Json) -> base_codec::Json {
-  match views::stars_of(if cj_none(raw) { base_codec::json_obj([]) } else { raw }) {
+  match views::stars_of(if present::cj_none(raw) { base_codec::json_obj([]) } else { raw }) {
     Ok(s) => s
     Err(_) => base_codec::json_obj([])
   }
@@ -225,7 +244,7 @@ fn ClientCore::stars_kept(self : ClientCore, ws : String) -> Option[base_codec::
       let fields : Array[(String, base_codec::Json)] = []
       for i in 0..<xs.length() {
         let (k, on, rev, at) = xs[i]
-        fields.push((k, base_codec::json_obj([("on", base_codec::json_bool(on)), ("rev", cj_opt_num(Some(rev))), ("at", cj_opt_num(Some(at)))])))
+        fields.push((k, base_codec::json_obj([("on", base_codec::json_bool(on)), ("rev", present::cj_opt_num(Some(rev))), ("at", present::cj_opt_num(Some(at)))])))
       }
       Some(base_codec::json_obj(fields))
     }
@@ -236,7 +255,7 @@ fn ClientCore::stars_kept(self : ClientCore, ws : String) -> Option[base_codec::
 /// `keepStars`: `given` merged into the stars kept of `ws` (none kept and none given stays none, the defaults shown).
 fn ClientCore::stars_keep(self : ClientCore, ws : String, given : base_codec::Json) -> Unit {
   let held = self.stars_kept(ws)
-  if held.is_none() && cj_fields(given).length() == 0 {
+  if held.is_none() && present::cj_fields(given).length() == 0 {
     return
   }
   let raw = self.choose_record("ws:" + ws + ":liked")
@@ -277,7 +296,7 @@ fn ClientCore::carry_stars(self : ClientCore, address : String) -> Unit {
     return
   }
   let ws = choose_scope_of(address)
-  let id = choose_station_id(address)
+  let id = present::choose_station_id(address)
   let _ = self.station_get_k(address, "/stars", "stars", fn(got : StationGot) -> Unit {
     match got {
       StationGot::NotAnswered(_) => self.stars_mark(ws, id, "owedStars", true)
@@ -291,13 +310,13 @@ fn ClientCore::carry_stars(self : ClientCore, address : String) -> Unit {
         self.stars_mark(ws, id, "owedStars", !before)
       } else {
         self.stars_mark(ws, id, "metStars", true)
-        let there = stars_said(cj_at(said, "stars"))
+        let there = stars_said(present::cj_at(said, "stars"))
         self.stars_keep(ws, there)
         let bring = match self.stars_kept(ws) {
           Some(h) => views::stars_lacking_json(h, there)
           None => base_codec::json_obj([])
         }
-        if cj_fields(bring).length() == 0 {
+        if present::cj_fields(bring).length() == 0 {
           self.stars_mark(ws, id, "owedStars", false)
           return
         }
@@ -305,7 +324,7 @@ fn ClientCore::carry_stars(self : ClientCore, address : String) -> Unit {
           match put {
             StationGot::Answered(s2, back) =>
             if s2 >= 200 && s2 < 300 {
-              self.stars_keep(ws, stars_said(cj_at(back, "stars")))
+              self.stars_keep(ws, stars_said(present::cj_at(back, "stars")))
               self.stars_mark(ws, id, "owedStars", false)
             } else {
               self.stars_mark(ws, id, "owedStars", true)
@@ -326,7 +345,7 @@ fn ClientCore::stars_stations(self : ClientCore, ws : String) -> Array[(String, 
   let out : Array[(String, String)] = []
   match self.choose_workspace(ws) {
     Some(view) => {
-      let ss = cj_arr(view, "stations")
+      let ss = present::cj_arr(view, "stations")
       for i in 0..<ss.length() {
         match cj_string(ss[i], "id") {
           Some(id) => out.push((ws + "/" + id, id))
@@ -342,7 +361,7 @@ fn ClientCore::stars_stations(self : ClientCore, ws : String) -> Array[(String, 
 /// `carryAll(inner, ws, "stars", besides)`: the stars carried to every station of `ws` reached now; one not reached is
 /// owed them (brought as its stream opens).
 pub fn ClientCore::carry_all_stars(self : ClientCore, ws : String, besides : Option[String] = None) -> Unit {
-  let before = ch_strings(cj_arr(self.stars_held_record(ws), "before"))
+  let before = present::ch_strings(present::cj_arr(self.stars_held_record(ws), "before"))
   let stations = self.stars_stations(ws)
   for i in 0..<stations.length() {
     let (address, id) = stations[i]
@@ -350,7 +369,7 @@ pub fn ClientCore::carry_all_stars(self : ClientCore, ws : String, besides : Opt
       continue
     }
     if !self.stars_reached(address) {
-      if !ch_has(before, id) {
+      if !present::ch_has(before, id) {
         self.stars_mark(ws, id, "owedStars", true)
       }
       continue
@@ -363,9 +382,9 @@ pub fn ClientCore::carry_all_stars(self : ClientCore, ws : String, besides : Opt
 /// before is neither).
 fn ClientCore::stars_owed_to(self : ClientCore, address : String) -> Bool {
   let held = self.stars_held_record(choose_scope_of(address))
-  let id = choose_station_id(address)
-  ch_has(ch_strings(cj_arr(held, "owedStars")), id) ||
-  (!ch_has(ch_strings(cj_arr(held, "before")), id) && !ch_has(ch_strings(cj_arr(held, "metStars")), id))
+  let id = present::choose_station_id(address)
+  present::ch_has(present::ch_strings(present::cj_arr(held, "owedStars")), id) ||
+  (!present::ch_has(present::ch_strings(present::cj_arr(held, "before")), id) && !present::ch_has(present::ch_strings(present::cj_arr(held, "metStars")), id))
 }
 
 /// A station's stream opened: its presets read again where shown or held, and the stars carried where it is owed

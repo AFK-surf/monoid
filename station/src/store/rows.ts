@@ -468,6 +468,8 @@ export type StoreChange =
   /// Model calls were recorded (store/usage.ts), of these sessions; `from`, when the earliest of them was made (ms):
   /// what a page holding the usage reads again of it, from that day on.
   | { type: "usage"; sessions: string[]; from?: number; statisticsOnly?: boolean }
+  /// Session/turn or job running state changed: workload views refresh on the station's coalesced `workload` schedule.
+  | { type: "workload" }
   /// A session went on in another runtime session, or in none (its context cleared): where its context stands changed.
   | { type: "conversation"; key: string };
 

@@ -115,7 +115,7 @@ fn ClientCore::personal_begin_k(self : ClientCore, elsewhere : Option[Array[lock
   }
   let epoch = self.account_epoch
   // (this device's key on the lock, made where none is kept, nobody asked: `makeKey`)
-  (host.make)(None, fn(made : Result[(String, Option[Int]), String]) -> Unit {
+  self.personal_make_k(None, fn(made : Result[(String, Option[Int]), String]) -> Unit {
     let key = match made {
       Ok((id, h)) => {
         match h {

@@ -587,30 +587,9 @@ pub fn keychain_out_of_git(env : Array[(String, String)]) -> Array[(String, Stri
   out
 }
 
-/// Last 6 non-empty lines of command output, capped at 800 bytes.
+/// Last 6 non-empty lines of command output, capped at 800 code points from the end.
 pub fn last_lines(said : String) -> String {
-  let lines = split_lines(station_common::trim_ascii(said))
-  let non_empty : Array[String] = []
-  for i in 0..<lines.length() {
-    let t = trim_end_ascii(lines[i])
-    if station_common::trim_ascii(t) != "" {
-      non_empty.push(t)
-    }
-  }
-  let start = if non_empty.length() > 6 { non_empty.length() - 6 } else { 0 }
-  let tail : Array[String] = []
-  let mut j = start
-  while j < non_empty.length() {
-    tail.push(non_empty[j])
-    j = j + 1
-  }
-  let joined = station_common::join_strings(tail, "\n")
-  let jb = joined.to_bytes()
-  if jb.length() > 800 {
-    station_common::slice_bytes_str(jb, 0, 800)
-  } else {
-    joined
-  }
+  station_common::tail_lines(said, 6, 800)
 }
 
 // ── Relay validation (`station/src/logins/relay.ts`) ──

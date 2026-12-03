@@ -34,6 +34,8 @@ extern "C" fn c_app_said_len(name : Ptr, len : Int) -> Int = "pion_sf_test_app_s
 
 extern "C" fn c_app_said_head() -> Int = "pion_sf_test_app_said_head"
 
+extern "C" fn c_host_mt_flag() -> Int64 = "pion_sf_test_mt_flag"
+
 fn said_len(name : String, len : Int) -> Int {
   c_app_said_len(str_data_ptr(name), len)
 }
@@ -41,6 +43,9 @@ fn said_len(name : String, len : Int) -> Int {
 test "stillfail_host attaches core_linked, UTF-8 local_station bridge, and Apple reports host_tell" {
   host::install()
   pion_stillfail_host_attach()
+  if c_host_mt_flag() != 1L {
+    panic("expected pion_mt_flag == 1 after stillfail_host pion_stillfail_host_attach()")
+  }
   if stillfail::host_core_linked() != 1 {
     panic("expected stillfail::host_core_linked() == 1 after pion_stillfail_host_attach()")
   }

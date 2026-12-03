@@ -15,12 +15,12 @@
 - A workspace's custom relays and disabled routes live on its stations (`station/src/mesh/ways.ts`): one newest record per workspace, synced across its stations, read by devices via `GET /ways`, and pushed via `ways`.
 - An agent adds a relay with the `relays` tool without human approval because relays carry only end-to-end encrypted packets and slow relays are ignored. Probe relay reachability before adding, and record who added it.
 - Each station reports its kept record to still.fail cloud on the presence socket (`station/src/cloud/presence.ts` `waysTeller`) without waiting on it, so browsers and new devices learn workspace relays from `/v1/me`.
-- Disabled relays apply to stations too (`station/src/mesh/relays.ts`): keep each station on its workspaces' enabled relays (`wantedRelays`, falling back to still.fail's when in none) and dial peers only through relays enabled by shared workspaces (`stationAddr`, `disabledRelays`, overriding Address Lookup).
+- Disabled relays apply to stations too (`station/src/mesh/relays.ts`): keep each station on its workspaces' enabled relays (`wantedRelays`, falling back to still.fail's when in none) and dial peers only through relays enabled by shared workspaces (`stationAddr`, `disabledRelays`, overriding Address Lookup). `stationAddr` also forwards up to 8 valid literal `ip:port` hints from shared-workspace `peer.ips` (parity with Pion's peer dialers); those are dial hints only, and peer identity is still authenticated by Ed25519 `EndpointId`.
 - `station/src/mesh/peer-relays.ts` holds the live per-peer policy shared by RPC, HTTP, and existing backup paths across all shared workspaces. Await it before use, and restore it on front reconnect before routing or dialing.
 
 ## Lock routes on the wire
 
-- On the Node station, `/lock*`, `/ways` and `/station-mark(s)` answers go through `serve.ts` `sentOf` like every other admin answer: compressed for a client that asks so, as they were for one that does not. Devices read them at every reconnect. The Pion whole station's admin door compresses no answer yet.
+- On the Node station, `/lock*`, `/ways` and `/station-mark(s)` answers go through `serve.ts` `sentOf` like every other admin answer: compressed for a client that asks so, as they were for one that does not. Devices read them at every reconnect. The Pion whole station's admin door compresses them the same way (`pion/station-main/packages/station_main/src/admin_zstd.pion`).
 - `GET /lock/person` carries an `ETag` and answers `304` with no body to a matching `If-None-Match` (Node `serve.ts` `tagged`, Pion `whole_daemon_lock_http.pion` `lock_http_tagged`). A device that sends none is answered whole.
 - `seen-devices.json` keeps one row a device by `(workspace, sub, base)`, by endpoint only for a client that says no base key, and merges a file's older per-endpoint rows on load (Node `seen-devices.ts`, Pion `seen_devices.pion`): an app's endpoint changes at every start.
 

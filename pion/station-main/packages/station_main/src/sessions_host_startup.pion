@@ -74,7 +74,15 @@ fn WholeSessionsHostBridge::launch_sessions_worker(
   let _ = tidy_landing_dir_os(self.landing_root, self.self_pid, self.sep)
   self.end_undelivered_turn = fn(key : String) -> Result[Int, String] {
     match st.core.store.require_open() {
-      Ok(sdb) => end_undelivered_codex_turn(sdb, key, host_shim::wall_ms())
+      Ok(sdb) => {
+        let now = host_shim::wall_ms()
+        let res = end_undelivered_codex_turn(sdb, key, now)
+        match res {
+          Ok(n) => if n > 0 { st.core.api.events.workload_changed(now) }
+          Err(_) => ()
+        }
+        res
+      }
       Err(e) => Err("store not open: " + e)
     }
   }

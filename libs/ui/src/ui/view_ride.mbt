@@ -205,6 +205,12 @@ let stretch_painted_most = 16
 let list_riding : Ref[ListRiding?] = Ref(None)
 
 ///|
+/// Whether the active `ListRiding` painted a live animated GIF during the current paint: keeps each cached row's own
+/// `kind 13` header in place instead of collapsing the whole list into one host group that rebuilds on every GIF tick.
+// kept across runs: false between paints (reset in list_ride_begin and list_ride_end)
+let list_riding_moving_gif : Ref[Bool] = Ref(false)
+
+///|
 /// A row being drawn as the tree is painted, kept as it closes (Ctx::ride_end).
 priv struct Riding {
   id : @view.NodeId
@@ -1956,6 +1962,20 @@ fn ride_spoil() -> Unit {
 }
 
 ///|
+/// A live frame-rate cycling node (`View::cycle`) painted inside a row or grouped list spoils only its own row and
+/// keeps the surrounding `ListRiding` rows in their cached `kind 13` headers instead of rebuilding a whole-list host
+/// group every tick (which also preserves `Damage::pair_step` so `frame_pace` can throttle the cycle). Resident 10 Hz
+/// marks (`View::cycle_resident`) stay outside this path so long lists retain header-only scrolling between steps.
+fn ride_note_cycling(tree : @view.Tree, id : @view.NodeId) -> Unit {
+  if (!ridings.is_empty() || list_riding.val is Some(_)) && tree.node_cycles(id) {
+    ride_spoil()
+    if list_riding.val is Some(_) {
+      list_riding_moving_gif.val = true
+    }
+  }
+}
+
+///|
 /// Whether node `c`, not a list's row, is begun to be kept with what it holds as it is drawn (Riding's `holder`), at
 /// (x, y) as opaque as `a`, as of the count of changes `rev` it is drawn at: gone through to paint it ride_holder_after
 /// times running with nothing of it changed, where it was and as opaque (it would be drawn as it was; what changes or
@@ -2257,6 +2277,7 @@ fn Ctx::list_ride_begin(
   let k = clip_top()
   let hc : FixedArray[Double] = [clip_stack[k], clip_stack[k + 1], clip_stack[k + 2], clip_stack[k + 3]]
   push_unclipped()
+  list_riding_moving_gif.val = false
   list_riding.val = Some({
     id: c.id,
     ord,
@@ -2293,6 +2314,8 @@ fn Ctx::list_ride_begin(
 /// moved and cut so in its place, its column's offset moving it painted anew (offsets_flat).
 fn Ctx::list_ride_end(self : Ctx) -> Unit {
   guard list_riding.val is Some(l) else { return }
+  let moving_gif = list_riding_moving_gif.val
+  list_riding_moving_gif.val = false
   list_riding.val = None
   let n = self.ninst - l.k0
   if n <= 0 {
@@ -2339,6 +2362,67 @@ fn Ctx::list_ride_end(self : Ctx) -> Unit {
   // copied nor their moves worked out for a group it is not, each frame a list holds an old view)
   if l.spoiled || !groups_on() || dr.mode != 0 || shooting.val {
     flat()
+    return
+  }
+  // A list containing a live animated GIF keeps each cached row's own `kind 13` header in place rather than
+  // collapsing the whole list into a single host group: on every GIF frame tick only the GIF's standalone `kind 4`
+  // instance changes while every unchanged row header matches byte-for-byte in `Damage::next`, avoiding both
+  // per-tick host group rebuilds and >50% whole-window redraws (plus Liquid Glass backdrop re-blur).
+  if moving_gif {
+    ride_let_go(l.id)
+    let s = self.inst
+    guard l.k0 >= 0 && (l.k0 + n) * inst_size <= s.length() && e.length() >= 16 else {
+      @halt.saying("list_ride_end moving_gif: out of bounds")
+    }
+    let e0 = e.unsafe_get(0)
+    let e1 = e.unsafe_get(1)
+    let e2 = e.unsafe_get(2)
+    let e3 = e.unsafe_get(3)
+    let eo0 = e.unsafe_get(12)
+    let eo1 = e.unsafe_get(13)
+    let eo2 = e.unsafe_get(14)
+    let eo3 = e.unsafe_get(15)
+    let e_none = eo0 == 0.0 && eo1 == 0.0 && eo2 == 0.0 && eo3 == 0.0
+    let cut = !(h0 == 0.0 && h1 == 0.0 && h2 == 0.0 && h3 == 0.0)
+    let mut q = 0
+    while q < n {
+      let b = (l.k0 + q) * inst_size
+      if s.unsafe_get(b + 5) == 13.0 {
+        s.unsafe_set(b, s.unsafe_get(b) + l.dx)
+        s.unsafe_set(b + 1, s.unsafe_get(b + 1) + l.dy)
+        if cut {
+          let a16 = s.unsafe_get(b + 16)
+          let a17 = s.unsafe_get(b + 17)
+          let a18 = s.unsafe_get(b + 18)
+          let a19 = s.unsafe_get(b + 19)
+          if a16 == 0.0 && a17 == 0.0 && a18 == 0.0 && a19 == 0.0 {
+            s.unsafe_set(b + 16, h0)
+            s.unsafe_set(b + 17, h1)
+            s.unsafe_set(b + 18, h2)
+            s.unsafe_set(b + 19, h3)
+          } else {
+            s.unsafe_set(b + 16, dmax(a16, h0))
+            s.unsafe_set(b + 17, dmax(a17, h1))
+            s.unsafe_set(b + 18, dmin(a18, h2))
+            s.unsafe_set(b + 19, dmin(a19, h3))
+          }
+        }
+        let c = s.unsafe_get(b + 14).to_int()
+        q = q + (if c < 1 { 1 } else { c })
+      } else {
+        list_put(s, b, ride_moves_fast(s, b, e0, e1, e2, e3, e_none, eo0, eo1, eo2, eo3), l.dx, l.dy, h0, h1, h2, h3)
+        q = q + 1
+      }
+    }
+    offsets_flat.push(l.by)
+    match view_app.val {
+      Some(tree) =>
+        match tree.glide_end_of(l.by) {
+          Some(end) => self.now_before(end) |> ignore
+          None => ()
+        }
+      None => ()
+    }
     return
   }
   // (its instances, each of its rows kept among them by a header (Ctx::ride_head) in one place, the room after it

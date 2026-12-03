@@ -282,15 +282,17 @@ fn ClientCore::hand_over_plan(self : ClientCore, ws : String, entries : Array[fo
     _ => e
   }
   let signer = who.signer
-  let base_valid = c.sig_valid
+  // (the state as if moved is the rules' of the person crypto, as `lock-handover.ts` `asIfOf` makes it)
+  let pc = native_person_crypto()
+  let base_valid = pc.sig_valid
   let c2 = lock::Crypto::{
-    sha256_hex: c.sha256_hex,
+    sha256_hex: pc.sha256_hex,
     sig_valid: fn(sig : form::Json, hash : String, a : Array[String], b : String, x : Bool) -> Bool {
       (hash == h && (match form::json_field(Some(sig), "key") { Some(form::Json::Str(k)) => k == signer; _ => false })) || base_valid(sig, hash, a, b, x)
     },
-    valid_key_id: c.valid_key_id,
-    endpoint_proof: c.endpoint_proof,
-    tagged_sig_valid: c.tagged_sig_valid,
+    valid_key_id: pc.valid_key_id,
+    endpoint_proof: pc.endpoint_proof,
+    tagged_sig_valid: pc.tagged_sig_valid,
   }
   let with_moved = entries.copy()
   with_moved.push(moved)
@@ -437,13 +439,19 @@ fn ClientCore::hand_over_read_bound_k(self : ClientCore, ws : String, k : () -> 
     Err(_) => []
   }
   let logs : Array[base_codec::Json] = []
-  let left = [stations.length()]
+  // (those gone silent on a read before not waited on, `answersOf`'s `at`)
+  let keys : Array[String] = []
+  for i in 0..<stations.length() {
+    keys.push(ws + "/" + stations[i])
+  }
+  let wait = self.lock_wait_of(keys)
   let done = [false]
   let finish = fn() -> Unit {
     if done[0] {
       return
     }
     done[0] = true
+    self.lock_wait_over(wait)
     if logs.length() > 0 && self.moved_read_stands(f) {
       let _ = self.keep_moved_logs(ws, logs)
     }
@@ -451,7 +459,9 @@ fn ClientCore::hand_over_read_bound_k(self : ClientCore, ws : String, k : () -> 
   }
   let first = [false]
   for i in 0..<stations.length() {
+    let at = i
     self.moved_given_of_k(f, stations[i], heads.contains(stations[i]), false, true, true, fn(g : MovedGiven) -> Unit {
+      let over = self.lock_wait_came(wait, at, g.answered)
       if done[0] {
         return
       }
@@ -464,8 +474,7 @@ fn ClientCore::hand_over_read_bound_k(self : ClientCore, ws : String, k : () -> 
           self.pair_after(LOCK_OTHERS_MS, "hand over bound", finish)
         }
       }
-      left[0] -= 1
-      if left[0] == 0 {
+      if over {
         finish()
       }
     })

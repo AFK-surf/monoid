@@ -564,6 +564,7 @@ pub fn login_card_node(
   }
   p.pick(stands, fn(x, k) {
     let in_sheet = place == "sheet"
+    let glass = place == "chat"
     let title = fn() { text(l(), "title") }
     match k {
       // (one it does not know, shown only while its post asks it (decision_login_node): gone, or not read and why, in one
@@ -575,7 +576,7 @@ pub fn login_card_node(
       1 => @sfbase.login_ended_node(x, fn() { login_ended(l()).0 }, fn() { login_ended(l()).1 })
       // (in its login sheet its title alone: the sheet's own close is how it is put away)
       2 if in_sheet =>
-        @sfbase.login_step_card_node(x, title, in_sheet~, marked~, fn(card) {
+        @sfbase.login_step_card_node(x, title, in_sheet~, glass~, marked~, fn(card) {
           login_active_node(card, core, station, l, fn() { flag(all(), "canRelay") }, place, now)
         })
       2 =>
@@ -583,6 +584,7 @@ pub fn login_card_node(
           x,
           title,
           in_sheet~,
+          glass~,
           marked~,
           cancel=(
             fn() { login_cancelling(core, station, shown_id()) },
@@ -591,7 +593,7 @@ pub fn login_card_node(
           fn(card) { login_active_node(card, core, station, l, fn() { flag(all(), "canRelay") }, place, now) },
         )
       4 =>
-        @sfbase.login_step_card_node(x, title, in_sheet~, marked~, fn(card) {
+        @sfbase.login_step_card_node(x, title, in_sheet~, glass~, marked~, fn(card) {
           // (by the one it made: its step's press is a function made with it, no value to compare)
           let shows = @signals.computed_ref(fn(_) { login_again_shows(core, station, l()) })
           let shows = fn() { shows.get() }
@@ -600,7 +602,7 @@ pub fn login_card_node(
           })
         })
       _ =>
-        @sfbase.login_step_card_node(x, title, in_sheet~, marked~, fn(card) {
+        @sfbase.login_step_card_node(x, title, in_sheet~, glass~, marked~, fn(card) {
           @sfbase.login_said_node(card, fn() { said_line(text(l(), "statusText"), last=true) })
         })
     }
