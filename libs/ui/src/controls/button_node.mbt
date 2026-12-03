@@ -262,7 +262,7 @@ fn button_by(
     let m = @motion.moves_for(v, label, spec=button_reshape)
     m.reshapes(v)
     let lead = v.box(fn(lv) {
-      lv.row(Is(true)).lines_up(Is(Some(Middle))) |> ignore
+      lv.row(Is(true)).lines_up(Is(Some(Middle))).keeps_held(Is(true)) |> ignore
       if icon == "" {
         // (the spinner's room before its words, while it is at work or done and till its room has closed after: as wide
         // as it is open, the spinner growing from its start as it opens, the tick drawn where it turned; none of it, and
