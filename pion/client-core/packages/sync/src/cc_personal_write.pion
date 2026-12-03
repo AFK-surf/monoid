@@ -1020,7 +1020,12 @@ fn ClientCore::personal_bring_k(self : ClientCore, fence : PersonalFence, chain 
     arr.push(form_to_codec(chain[i]))
   }
   let payload = base_codec::json_stringify(base_codec::json_obj([("chain", base_codec::json_arr(arr))])).to_bytes()
-  let left = [stations.length()]
+  // (those gone silent on a read before not waited on, `answersOf`'s `at`)
+  let keys : Array[String] = []
+  for i in 0..<stations.length() {
+    keys.push(stations[i].0 + "/" + stations[i].1)
+  }
+  let wait = self.lock_wait_of(keys)
   let took = [0]
   let full : Array[Option[protocol::CoreError]] = [None]
   let refused : Array[Option[protocol::CoreError]] = [None]
@@ -1031,6 +1036,7 @@ fn ClientCore::personal_bring_k(self : ClientCore, fence : PersonalFence, chain 
       return
     }
     done[0] = true
+    self.lock_wait_over(wait)
     // (every one answered before OTHERS_MS ran out: its timer let go)
     match others_timer[0] {
       Some(f) => f.interrupt()
@@ -1056,22 +1062,22 @@ fn ClientCore::personal_bring_k(self : ClientCore, fence : PersonalFence, chain 
       })
     }))
   }
-  let one = fn() -> Unit {
-    left[0] -= 1
-    if left[0] == 0 {
+  let one = fn(i : Int, answered : Bool) -> Unit {
+    if self.lock_wait_came(wait, i, answered) {
       finish()
     }
   }
   for i in 0..<stations.length() {
     let (ws, id) = stations[i]
+    let at = i
     match self.lock_station_transport(ws, id) {
       None => {
         refused_heard()
-        one()
+        one(at, false)
       }
       Some(tr) => {
         let answered = [false]
-        let once = fn(f : () -> Unit) -> Unit {
+        let once = fn(said : Bool, f : () -> Unit) -> Unit {
           if answered[0] {
             return
           }
@@ -1079,25 +1085,33 @@ fn ClientCore::personal_bring_k(self : ClientCore, fence : PersonalFence, chain 
           if !done[0] && self.personal_fence_broken(fence).is_none() {
             f()
           }
-          one()
+          one(at, said)
         }
         let deadline = self.rt.fork_quiet_named("personal-bring-deadline:" + id, fn(dk : (effect::Exit[Unit]) -> Unit) -> Unit {
           // timer: a deadline on bringing the person's own lock to a station (`ASKED_MS`)
           effect::sleep_k(LOCK_ASKED_MS, fn(ex : effect::Exit[Unit]) -> Unit {
             match ex {
-              effect::Exit::Succeeded(_) => once(fn() -> Unit { () })
+              effect::Exit::Succeeded(_) => once(false, fn() -> Unit { () })
               _ => ()
             }
             dk(effect::Exit::Succeeded(()))
           })
         })
         let _ = self.rt.fork_quiet_named("personal-bring:" + id, fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+          // (looked at again as its task runs: what it was asked under gone, nothing sent; the bringing ended
+          // for its caller still sends it, `answersOf`)
+          if self.personal_fence_broken(fence).is_some() {
+            deadline.interrupt()
+            fk(effect::Exit::Succeeded(()))
+            once(false, fn() -> Unit { () })
+            return
+          }
           (tr.request_k)("POST", "/lock/person", [("content-type", "application/json")], payload, fn(ex : effect::Exit[HttpReply]) -> Unit {
             deadline.interrupt()
             fk(effect::Exit::Succeeded(()))
             match ex {
               effect::Exit::Succeeded(reply) =>
-              once(fn() -> Unit {
+              once(true, fn() -> Unit {
                 if reply.status >= 200 && reply.status < 300 {
                   took[0] += 1
                   finish()
@@ -1117,7 +1131,8 @@ fn ClientCore::personal_bring_k(self : ClientCore, fence : PersonalFence, chain 
                   refused_heard()
                 }
               })
-              _ => once(fn() -> Unit { refused_heard() })
+              effect::Exit::Failed(e) => once(station_mesh_refusal_json(e).is_some(), fn() -> Unit { refused_heard() })
+              _ => once(false, fn() -> Unit { refused_heard() })
             }
           })
         })
