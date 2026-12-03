@@ -991,6 +991,7 @@ pub fn project_chats(
   tz_offset_ms : Int64 = 0.to_int64(),
   changed_keys : Option[Array[(String, String)]] = None,
   lang : String = "zh",
+  syncing : Option[String] = None,
 ) -> sql::SqlResult[base_codec::Json] {
   let utc_offset_min = (tz_offset_ms / 60000.to_int64()).to_int()
   let multi_station = stations.length() > 1
@@ -1407,6 +1408,11 @@ pub fn project_chats(
   ]
   if has_more {
     view_fields.push(("more", base_codec::json_int(1)))
+  }
+  // (while what changed since the device was last with the stations is still being brought: `#chatsOf`'s `syncing`)
+  match syncing {
+    Some(s) => view_fields.push(("syncing", base_codec::json_str(s)))
+    None => ()
   }
   sql::SqlResult::Ok(base_codec::json_obj(view_fields))
 }

@@ -2130,3 +2130,154 @@ test("Sub-suite 12: live steps, the history topic, an agent card with its detail
   setCurrent("zh");
   counts.suite12Live = n;
 });
+
+// Sub-suite 13: the chats a chat's agent opened, as its page's bar lists them: present.ts `openedState` (`rowStateLine`,
+// `agentStated`, `listedAgent`, decisions.ts `presentRow`, `tone`, `line`) of fuzzed rows, and views.ts `#openedEntries`'
+// item and `#opened`'s order (copied below: they are private to `Views`) through `OpenedChat`'s shape.
+
+function oTurn(rng) {
+  const ending = rng.pick(["all_done", "final", "need_help", "block", "need_decision", "waiting", "failed", undefined, "nope"]);
+  const t = {};
+  if (ending !== undefined) t[rng.next() < 0.8 ? "ending" : "declared"] = ending;
+  t.endedAt = rng.pick([1795440000000, null, 1795440000000.5, undefined]);
+  if (rng.next() < 0.5) t.outcome = rng.pick(["failed", "aborted", "ok", null]);
+  if (rng.next() < 0.4) t.detail = rng.pick(["other: session_cap", "model limit: rate", "boom", ""]);
+  if (rng.next() < 0.5) t.need = rng.pick(["review the PR **now**", "  ", "", "选一个方案\n第二行", undefined]);
+  if (rng.next() < 0.4) t.waitFor = rng.pick(["CI", " ", "the build to finish"]);
+  if (rng.next() < 0.3) t.waitWatch = rng.pick([true, false]);
+  if (rng.next() < 0.3) t.about = { thread: rng.int(1, 3), seq: rng.int(1, 9) };
+  return t;
+}
+
+function oAgent(rng) {
+  if (rng.next() < 0.03) return rng.pick([null, "x", 3]);
+  const a = { key: `k${rng.int(1, 9)}` };
+  if (rng.next() < 0.9) a.runtime = rng.pick(["claude", "codex", "agy", "nope"]);
+  if (rng.next() < 0.8) a.model = rng.pick(["claude-opus-5-5", "gpt-6.2-sol", "gemini-4-neon", "deepseek-v4", "", "fusion-claude-opus-5-5-sidekick-gpt-6.2"]);
+  if (rng.next() < 0.5) a.effort = rng.pick(["high", "low", ""]);
+  a.process = rng.pick(["running", "cold", "warm", undefined]);
+  if (rng.next() < 0.4) a.pending = rng.int(0, 2);
+  if (rng.next() < 0.15) a.startFailed = true;
+  if (rng.next() < 0.8) a.lastTurn = oTurn(rng);
+  if (rng.next() < 0.2) a.watch = { name: "ci" };
+  if (rng.next() < 0.1) a.statusLead = "need";
+  return a;
+}
+
+function oRow(rng) {
+  const row = { id: `c-${rng.int(1, 99)}`, session: `c-${rng.int(1, 99)}` };
+  if (rng.next() < 0.7) row.title = rng.pick(["Fix the sync", "", "修复同步"]);
+  if (rng.next() < 0.6) row.thread = rng.int(1, 3);
+  row.agents = Array.from({ length: rng.int(0, 3) }, () => oAgent(rng));
+  if (rng.next() < 0.3) row.unread = rng.pick([true, false]);
+  if (rng.next() < 0.2) row.state = rng.pick(["run", "block"]);
+  const msg = () => ({ text: rng.pick(["Which one?\n- a\n- b", "# **Pick** one", "", "> `x`", "ok"]) });
+  if (rng.next() < 0.25) row.card = rng.next() < 0.85 ? { seq: rng.int(1, 9), card: { type: "options", options: [{ label: "a" }] }, message: msg(), ...(rng.next() < 0.3 ? { dismissed: true } : {}) } : { seq: "x", card: 1 };
+  if (rng.next() < 0.2) row.decision = { seq: rng.pick([3, -1]), options: [{ label: "yes" }], message: msg(), ...(rng.next() < 0.3 ? { dismissed: true } : {}) };
+  if (rng.next() < 0.2) row.need = { seq: rng.int(1, 9), message: msg(), ...(rng.next() < 0.4 ? { dismissed: true } : {}), ...(rng.next() < 0.3 ? { decider: "lin@example.com" } : {}) };
+  if (rng.next() < 0.7) {
+    row.last = rng.pick([
+      { seq: rng.int(1, 40), text: "Merged **#42** into [main](https://example.com) — see the `ci` log" },
+      { seq: 7, text: "" },
+      { text: "这是一条很长的消息，用来检查子会话的最后一行在四十个字符处被截断，后面还有很多字🙂🙂🙂" },
+      { seq: 3, text: "a".repeat(39) + "🙂" },
+      { seq: 3, text: "a".repeat(40) + "🙂" },
+      "not an object",
+    ]);
+  }
+  if (rng.next() < 0.2) row.opener = { led: true };
+  return row;
+}
+
+/// views.ts `#openedRank` and `#openedEntries`' item (private to `Views`), as they stand.
+function tsOpenedRank(o) {
+  if (o.archived === true) return 4;
+  if (o.mark === "failed") return 0;
+  if (o.stateLead === "need" || o.stateLead === "decision" || o.mark === "block") return 1;
+  if (o.mark === "run" || o.stateLead === "wait" || o.stateLead === "watch") return 2;
+  return 3;
+}
+
+function tsOpenedItem(e, t) {
+  const { o, at, session, found, place } = e;
+  const row = found?.row ?? undefined;
+  const str = (v) => (typeof v === "string" ? v : undefined);
+  const title = str(row?.title) || (found?.title ? found.title : null) || str(o?.title) || t("core-views.new_chat");
+  const out = { station: at, session, title };
+  if (place) {
+    out.stationName = place.name;
+    if (place.several && place.emoji) out.stationEmoji = place.emoji;
+    if (place.several && place.icon) out.stationIcon = place.icon;
+  }
+  if (row !== null && typeof row === "object" && !Array.isArray(row)) {
+    const state = presentTs.openedState(row);
+    if (state.mark !== null) out.mark = state.mark;
+    if (state.tone !== null) out.tone = state.tone;
+    if (state.text !== null) {
+      out.stateText = state.text;
+      if (state.lead !== null) {
+        out.stateLead = state.lead;
+        if (state.leadText !== null) out.stateLeadText = state.leadText;
+        if (state.rest !== null) out.stateRest = state.rest;
+      }
+    }
+    if (state.last !== null) out.last = state.last;
+    if (state.agents.length > 0) out.agents = state.agents;
+  }
+  if (found?.archived === true) {
+    out.archived = true;
+    out.note = t("core-views.search.archived");
+  }
+  if (o?.led === true) out.led = true;
+  return out;
+}
+
+test("Sub-suite 13: a chat's opened chats (openedState, rowStateLine, presentRow, OpenedChat) TS vs Pion (fuzz, all 5 languages)", async () => {
+  const { t } = await import("../../../client/core-ts/src/i18n.ts");
+  const rng = makeRng(Number(process.env.L3_SEED ?? 0x0be7ed));
+  const per = Number(process.env.L3_OPENED_N ?? 400);
+  let n = 0;
+  let lists = 0;
+  const seen = new Set();
+  for (const lang of ["zh", "zh-TW", "en", "ja", "ko"]) {
+    setCurrent(lang);
+    for (let i = 0; i < per; i++) {
+      const row = oRow(rng);
+      const ts = presentTs.openedState(structuredClone(row));
+      seen.add(`${ts.mark}|${ts.tone}|${ts.lead}`);
+      assertExact(ts, await rpc.call("opened.state", { row, lang }), `openedState ${lang} #${i} ${JSON.stringify(row).slice(0, 600)}`);
+      n++;
+    }
+    for (let i = 0; i < per / 10; i++) {
+      const entries = Array.from({ length: rng.int(0, 7) }, (_, k) => {
+        const archived = rng.next() < 0.25;
+        // (a station's agents are objects: one that is not would fail the whole chat topic's shape, in either core)
+        const listRow = () => {
+          const r = oRow(rng);
+          r.agents = r.agents.filter((a) => a !== null && typeof a === "object").map((a) => (a.runtime === undefined ? { ...a, runtime: "claude" } : a));
+          // (and a station's last message has its seq: `RowMessage` needs one)
+          if (r.last !== null && typeof r.last === "object" && r.last.seq === undefined) r.last = { ...r.last, seq: 1 };
+          return r;
+        };
+        const found = rng.next() < 0.15 ? null : { row: archived && rng.next() < 0.6 ? null : listRow(), title: rng.pick(["Listed title", null, ""]), thread: rng.pick([4, null]), archived };
+        const place = rng.next() < 0.3 ? null : { name: rng.pick(["studio", "lab"]), emoji: rng.pick(["🦊", null, ""]), icon: rng.pick(["mac", null]), several: rng.next() < 0.5 };
+        return { o: { session: `s${k}`, ...(rng.next() < 0.5 ? { title: rng.pick(["Given", ""]) } : {}), ...(rng.next() < 0.5 ? { led: rng.pick([true, false]) } : {}) }, at: rng.pick(["ws/st", "ws/st2"]), session: `s${k}`, found, place };
+      });
+      const made = entries.map((e, idx) => ({ item: tsOpenedItem(structuredClone(e), t), idx }));
+      const ts = made.sort((a, b) => tsOpenedRank(a.item) - tsOpenedRank(b.item) || b.idx - a.idx).map((x) => {
+        const c = conform("OpenedChat", x.item);
+        assert.ok("ok" in c, `TS OpenedChat ${c.error}`);
+        return c.ok;
+      });
+      assertSame(ts, await rpc.call("opened.list", { entries, lang }), `opened list ${lang} #${i}`);
+      lists++;
+    }
+  }
+  setCurrent("zh");
+  // (every mark, tone and lead worth saying was met)
+  for (const want of ["failed|alert|", "block|wait|need", "run|busy|null", "null|wait|decision", "null|null|done"]) {
+    assert.ok([...seen].some((s) => s.startsWith(want.split("|").slice(0, 2).join("|"))), `a case ${want} met: ${[...seen].join(" ")}`);
+  }
+  counts.suite13Opened = n;
+  counts.suite13Lists = lists;
+});

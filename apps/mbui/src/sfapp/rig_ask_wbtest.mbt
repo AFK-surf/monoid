@@ -13,7 +13,7 @@ test "a request for the viewer's own rig: its name and the reason, 允许 for th
   assert_true(t.find("允许这个对话的 agent 使用 station「build-box」？") is Some(_))
   assert_true(t.find("在 Linux 上跑一遍完整的 station 测试") is Some(_))
   assert_eq(only_word(t, "允许"), 1)
-  assert_eq(only_word(t, "拒绝"), 1)
+  assert_true(t.query(Button, label="拒绝") is Some(_), msg="top-right dismiss button 拒绝")
   // (the time the agent asked for, first)
   assert_true(t.find("闲置 1 小时") is Some(_))
   let allow = t.words().filter(fn(x) { x.0 == "允许" })[0]
@@ -41,7 +41,7 @@ test "a request for the viewer's own rig: its name and the reason, 允许 for th
 ///|
 test "a request for the viewer's rig refused: asked with no time, and said so" {
   let t = chat_tester("chat-rig")
-  t.tap_text("拒绝")
+  t.click(Button, label="拒绝")
   t.draw()
   let asked = @sffixture.fix_rig_asked
   assert_eq(asked.length(), 1)
@@ -57,7 +57,7 @@ test "a request for someone else's rig: no answer here, who decides said" {
   assert_true(t.find("允许这个对话的 agent 使用 station「build-box」？") is Some(_))
   assert_true(t.find("等 陈 决定") is Some(_))
   assert_eq(only_word(t, "允许"), 0)
-  assert_eq(only_word(t, "拒绝"), 0)
+  assert_true(t.query(Button, label="拒绝") is None)
 }
 
 ///|
@@ -65,11 +65,11 @@ test "a request for the viewer's rig on a device that does not sign as them: a w
   let t = chat_tester("chat-rig-web")
   assert_true(t.find("网页版批准不了：请在手机或电脑上的 app 里批准") is Some(_))
   assert_eq(only_word(t, "允许"), 0)
-  assert_eq(only_word(t, "拒绝"), 1)
+  assert_true(t.query(Button, label="拒绝") is Some(_), msg="web top-right dismiss button 拒绝")
   let t = chat_tester("chat-rig-outside")
   assert_true(t.find("此设备尚未获批") is Some(_))
   assert_eq(only_word(t, "允许"), 0)
-  assert_eq(only_word(t, "拒绝"), 1)
+  assert_true(t.query(Button, label="拒绝") is Some(_), msg="outside top-right dismiss button 拒绝")
   t.tap_text("查看步骤")
   t.run_for(@ui.move_most_ms)
   assert_true(t.find("共享调试") is Some(_))

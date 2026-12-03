@@ -36,30 +36,69 @@ enum ConnectsCmd {
 
 pub struct ConnectsHandle {
   box : host_runtime::Mailbox[ConnectsCmd]
-  pub stop : host_runtime::CancelToken
   pub data_dir : String
   next_term_id : AtomicInt
+  hub_cmds : Channel[HubCmd]
 }
 
 pub fn ConnectsHandle::clone(self : ConnectsHandle) -> ConnectsHandle {
-  ConnectsHandle::{ box: self.box, stop: self.stop, data_dir: self.data_dir, next_term_id: self.next_term_id }
+  ConnectsHandle::{ box: self.box, data_dir: self.data_dir, next_term_id: self.next_term_id, hub_cmds: self.hub_cmds }
 }
 
 pub struct ConnectsRoutes {
   pub handle : ConnectsHandle
   pub viewer_of : (host_http::Request) -> TerminalViewer
   pub pty_cmd : String
+  pub offered : () -> Bool
+  pub chat_dir_key : String
+  pub chat_dir_val : String
 }
 
 pub fn ConnectsRoutes::new(
   handle : ConnectsHandle,
   viewer_of : (host_http::Request) -> TerminalViewer,
 ) -> ConnectsRoutes {
-  ConnectsRoutes::{ handle: handle, viewer_of: viewer_of, pty_cmd: "/bin/sh" }
+  ConnectsRoutes::{
+    handle: handle,
+    viewer_of: viewer_of,
+    pty_cmd: "/bin/sh",
+    offered: fn() -> Bool { false },
+    chat_dir_key: "",
+    chat_dir_val: "",
+  }
 }
 
 pub fn ConnectsRoutes::with_pty_cmd(self : ConnectsRoutes, cmd : String) -> ConnectsRoutes {
-  ConnectsRoutes::{ handle: self.handle, viewer_of: self.viewer_of, pty_cmd: cmd }
+  ConnectsRoutes::{
+    handle: self.handle,
+    viewer_of: self.viewer_of,
+    pty_cmd: cmd,
+    offered: self.offered,
+    chat_dir_key: self.chat_dir_key,
+    chat_dir_val: self.chat_dir_val,
+  }
+}
+
+pub fn ConnectsRoutes::with_offered(self : ConnectsRoutes, offered : () -> Bool) -> ConnectsRoutes {
+  ConnectsRoutes::{
+    handle: self.handle,
+    viewer_of: self.viewer_of,
+    pty_cmd: self.pty_cmd,
+    offered: offered,
+    chat_dir_key: self.chat_dir_key,
+    chat_dir_val: self.chat_dir_val,
+  }
+}
+
+pub fn ConnectsRoutes::with_chat_dir_entry(self : ConnectsRoutes, chat_key : String, dir : String) -> ConnectsRoutes {
+  ConnectsRoutes::{
+    handle: self.handle,
+    viewer_of: self.viewer_of,
+    pty_cmd: self.pty_cmd,
+    offered: self.offered,
+    chat_dir_key: chat_key,
+    chat_dir_val: dir,
+  }
 }
 
 fn caller_for_viewer(v : TerminalViewer) -> DriveCaller {
@@ -182,15 +221,32 @@ pub fn ConnectsRoutes::register(self : ConnectsRoutes, routes : host_http::Route
     })
   }))
   let pty_cmd = self.pty_cmd
-  routes.add("POST", "/admin/api/terminals/new/view", host_http::Route::Hijack(fn(req : host_http::Request) -> host_http::HijackDecision {
+  let offered_fn = self.offered
+  let cd_key = self.chat_dir_key
+  let cd_val = self.chat_dir_val
+  routes.pattern("POST", "/admin/api/terminals/:id/view", host_http::Route::Hijack(fn(req : host_http::Request) -> host_http::HijackDecision {
     let viewer = viewer_of(req)
+    let prefix = "/admin/api/terminals/"
+    let suffix = "/view"
+    let term_id = if req.path.starts_with(prefix) && req.path.ends_with(suffix) && req.path.length() > prefix.length() + suffix.length() {
+      req.path.slice(prefix.length(), req.path.length() - suffix.length())
+    } else {
+      ""
+    }
+    let is_offered = offered_fn()
     if viewer.workspace == "" {
       return host_http::HijackDecision::Reject(host_http::Reply::{
         status: 403,
         body: "{\"error\":\"authenticated workspace is required\"}",
       })
     }
-    if viewer.read_only {
+    if term_id == "new" && !is_offered {
+      return host_http::HijackDecision::Reject(host_http::Reply::{
+        status: 404,
+        body: "{\"error\":\"no route: terminals are opened on stations updated on the test channel alone\"}",
+      })
+    }
+    if term_id == "new" && viewer.read_only {
       return host_http::HijackDecision::Reject(host_http::Reply::{
         status: 403,
         body: "{\"status\":403,\"error\":\"a read-only member does not open a terminal\"}\n",
@@ -198,8 +254,15 @@ pub fn ConnectsRoutes::register(self : ConnectsRoutes, routes : host_http::Route
     }
     let h_conn = h.clone()
     let cmd = pty_cmd
+    let k_copy = own_str(cd_key)
+    let v_copy = own_str(cd_val)
     host_http::HijackDecision::Accept(fn(w : World, fd : Int, initial : Bytes, token : host_runtime::CancelToken) -> Unit {
-      let _ = (move h_conn).serve_terminal_duplex(w, fd, viewer, cmd, token, 15000, initial_bytes=move initial)
+      let cdir = fn(cid : String) -> Option[String] {
+        if k_copy != "" && cid == k_copy { Some(v_copy) } else { None }
+      }
+      let _ = (move h_conn).serve_terminal_view(
+        w, fd, term_id, viewer, cmd, token, 15000, offered=is_offered, initial_bytes=move initial, chat_dir=cdir,
+      )
     })
   }))
 }
@@ -326,8 +389,12 @@ pub fn ConnectsHandle::register_screen(self : ConnectsHandle, info : screens_pro
 
 pub fn ConnectsHandle::list_terminals_json(self : ConnectsHandle, workspace : String) -> String {
   let ch : Channel[String] = Channel::new(1)
-  if !self.box.send(ConnectsCmd::ListTerminals(workspace, ch)) { return "{\"terminals\":[]}" }
+  if !self.hub_cmds.send(HubCmd::ListTerminals(own_str(workspace), ch)) { return "{\"terminals\":[]}" }
   ch.recv().unwrap_or("{\"terminals\":[]}")
+}
+
+pub fn ConnectsHandle::subscribe_terminal_events(self : ConnectsHandle, sink : TerminalEventsQueue) -> Unit {
+  let _ = self.hub_cmds.send(HubCmd::SetEventsSink(sink))
 }
 
 pub fn ConnectsHandle::list_terminals(self : ConnectsHandle, workspace : String) -> terminals_proto::TerminalsListResponse {
@@ -574,10 +641,7 @@ fn dispatch_cmd(
       let _ = reply.send(())
     }
     CloseTerminalRecord(id, reply) => {
-      match terminals.records.get(id) {
-        Some(r) => { r.active = false }
-        None => ()
-      }
+      let _ = terminals.records.remove(id)
       let _ = reply.send(())
     }
     HandleBrowser(raw, reply) => {
@@ -650,19 +714,28 @@ pub fn with_connects_with_sink(
   let opened : Result[host_runtime::Mailbox[ConnectsCmd], String] = host_runtime::Mailbox::new(64)
   let box = opened?
   let ready : Channel[Bool] = Channel::new(1)
+  let hub_ready : Channel[Unit] = Channel::new(1)
   let stop = host_runtime::CancelToken::new()
+  let hub_cmds : Channel[HubCmd] = Channel::new(256)
   let started = AtomicInt::new(0)
   scope(w, fn(s : Scope) -> Unit {
     let factory = card_sink_factory
+    let pump_cmds = hub_cmds
+    let hub_data_dir = own_str(data_dir)
+    spawn(s, fn() -> Unit {
+      run_terminals_hub_pump(w, pump_cmds, hub_data_dir, box, hub_ready)
+    })
     spawn(s, fn() -> Unit {
       let sink = (move factory)()
       connects_actor_loop(w, data_dir, farview_bin, sink, box, stop, ready)
     })
     if ready.recv() == Some(true) {
+      let _ = hub_ready.recv()
       started.store(1)
-      run(ConnectsHandle::{ box: box, stop: stop, data_dir: data_dir, next_term_id: AtomicInt::new(1) })
+      run(ConnectsHandle::{ box: box, data_dir: data_dir, next_term_id: AtomicInt::new(1), hub_cmds: hub_cmds })
     }
     host_runtime::cancel(stop)
+    hub_cmds.close()
   })
   box.release(w)
   if started.load() == 1 { Ok(()) } else { Err("cannot start connects actor") }

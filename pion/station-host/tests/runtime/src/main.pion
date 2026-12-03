@@ -34,6 +34,68 @@ fn contract(w : World) -> Result[Unit,String] {
   debug_assert(net::poller_wait(w,poll,0) == 0, "no stale wake")
   let _ = net::poller_del(w,poll,box.fd)
   box.release(w)
+
+  // P2-1: Mixed concurrent `send` + `try_send` must never block `try_send` or lose/corrupt slots.
+  let mbox : host_runtime::Mailbox[Int] = host_runtime::Mailbox::new(4)?
+  let sent_total = AtomicInt::new(0)
+  let try_rejected = AtomicInt::new(0)
+  let recv_total = AtomicInt::new(0)
+  let producers_done = AtomicInt::new(0)
+  scope(w, fn(s : Scope) -> Unit {
+    for _ in 0..<2 {
+      spawn(s, fn() -> Unit {
+        for i in 0..<100 {
+          if mbox.send(1000 + i) {
+            let _ = sent_total.fetch_add(1)
+          }
+        }
+        let _ = producers_done.fetch_add(1)
+      })
+    }
+    for _ in 0..<2 {
+      spawn(s, fn() -> Unit {
+        for i in 0..<200 {
+          let t0 = clock_monotonic_us()
+          let ok = mbox.try_send(2000 + i)
+          let dt = clock_monotonic_us() - t0
+          debug_assert(dt < 500000L, "try_send must never block")
+          if ok {
+            let _ = sent_total.fetch_add(1)
+          } else {
+            let _ = try_rejected.fetch_add(1)
+          }
+        }
+        let _ = producers_done.fetch_add(1)
+      })
+    }
+    spawn(s, fn() -> Unit {
+      while true {
+        match mbox.recv_timeout(10L) {
+          Ok(Some(_)) => { let _ = recv_total.fetch_add(1) }
+          Ok(None) => break
+          Err(_) => {
+            if producers_done.load() == 4 {
+              while true {
+                match mbox.try_recv() {
+                  Ok(Some(_)) => { let _ = recv_total.fetch_add(1) }
+                  _ => break
+                }
+              }
+              break
+            }
+          }
+        }
+      }
+    })
+  })
+  debug_assert(recv_total.load() == sent_total.load(), "all accepted send+try_send items delivered")
+  debug_assert(sent_total.load() >= 200, "blocking sends all delivered")
+  // After draining, exact capacity 4 slots must be available to try_send, 5th returns false.
+  debug_assert(mbox.try_send(1) && mbox.try_send(2) && mbox.try_send(3) && mbox.try_send(4), "exact cap available")
+  debug_assert(!mbox.try_send(5), "cap+1 try_send rejected immediately")
+  mbox.stop()
+  mbox.release(w)
+
   net::poller_close(w,poll)
 
   let listener = tcp_listen(w,"127.0.0.1",0)

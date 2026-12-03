@@ -25,11 +25,11 @@ pub enum RefreshCause {
 /// model control (`choose.ts`),
 /// the add-profile pages and the connect wizard (its role, its stations), its ways (`/v1/me`'s relays and those it
 /// turned off, said only while the workspace is readable), an agent's card and history (its stations' names, its
-/// members) and its transcript, detail and sessions (none once the workspace is not readable), and its stations' machines and ways (said while its stations are confirmed).
+/// members) and its transcript, detail and sessions (none once the workspace is not readable), its stations' machines and ways (said while its stations are confirmed), and a chat's page (the chats its agent opened named by their stations, `views.ts` `#openedEntries`' `#stationsOr`).
 fn workspace_view_topics() -> Array[String] {
   [
     "workspace", "stations", "station", "stationPart", "newChat", "pick", "profileFlow", "connectFlow", "memberships", "stationDiag",
-    "workspaceWays", "agentCard", "host", "way", "history", "live", "session", "sessions",
+    "workspaceWays", "agentCard", "host", "way", "history", "live", "session", "sessions", "chat",
   ]
 }
 

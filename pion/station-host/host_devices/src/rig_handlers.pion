@@ -20,11 +20,36 @@ fn parent_dir_of(path : String) -> String {
   if slash <= 0 { "." } else { path.slice(0, slash) }
 }
 
+fn cut_rig_tunnels_all(
+  rig_tunnels : Map[Int64, ActiveRigTunnel],
+  workspace : String,
+  rig_id : String,
+) -> Unit {
+  let cut_ids : Array[Int64] = []
+  let dead_ids : Array[Int64] = []
+  for tid in rig_tunnels.keys() {
+    match rig_tunnels.get(tid) {
+      Some(t) => {
+        if t.alive.load() == 0 {
+          dead_ids.push(tid)
+        } else if t.workspace == workspace && t.rig_id == rig_id {
+          host_runtime::cancel(t.token)
+          cut_ids.push(tid)
+        }
+      }
+      None => ()
+    }
+  }
+  for tid in dead_ids { let _ = rig_tunnels.remove(tid) }
+  for tid in cut_ids { let _ = rig_tunnels.remove(tid) }
+}
+
 fn handle_reload_rig_grants(
   w : World,
   cfg : DevicesConfig,
   store : DevicesStore,
   rigs : Map[String, RigState],
+  rig_tunnels : Map[Int64, ActiveRigTunnel],
   now_secs : Int64,
   rig_id : String,
   reply : Channel[Result[Unit, String]],
@@ -40,6 +65,7 @@ fn handle_reload_rig_grants(
   match store.import_legacy_rig_grants_json(w, legacy_path, rig.person, rig.owner, now_secs) {
     Err(e) => {
       rig.held = true
+      cut_rig_tunnels_all(rig_tunnels, rig.workspace, rig_id)
       let _ = reply.send(Err(e))
       return
     }
@@ -48,6 +74,7 @@ fn handle_reload_rig_grants(
   let mut auth_keys : Array[String] = match store.load_verified_person_chain(rig.person, rig.owner) {
     Err(e) => {
       rig.held = true
+      cut_rig_tunnels_all(rig_tunnels, rig.workspace, rig_id)
       let _ = reply.send(Err("persisted personal lock chain failed verification: " + e))
       return
     }
@@ -57,6 +84,7 @@ fn handle_reload_rig_grants(
   let all_chains = match store.load_all_rig_request_chains() {
     Err(e) => {
       rig.held = true
+      cut_rig_tunnels_all(rig_tunnels, rig.workspace, rig_id)
       let _ = reply.send(Err(e))
       return
     }
@@ -83,12 +111,14 @@ fn handle_reload_rig_grants(
   if verify_err.length() > 0 {
     rig.held = true
     rig.rev = rig.rev + 1L
+    cut_rig_tunnels_all(rig_tunnels, rig.workspace, rig_id)
     let _ = reply.send(Err(verify_err))
     return
   }
   let rows = match store.load_live_rig_grants(rig.workspace, now_secs) {
     Err(e) => {
       rig.held = true
+      cut_rig_tunnels_all(rig_tunnels, rig.workspace, rig_id)
       let _ = reply.send(Err(e))
       return
     }
@@ -146,6 +176,7 @@ fn handle_reload_rig_grants(
   if verify_err.length() > 0 {
     rig.held = true
     rig.rev = rig.rev + 1L
+    cut_rig_tunnels_all(rig_tunnels, rig.workspace, rig_id)
     let _ = reply.send(Err(verify_err))
     return
   }
@@ -159,6 +190,26 @@ fn handle_reload_rig_grants(
   }
   rig.held = false
   rig.rev = rig.rev + 1L
+  // Re-verify all active tunnels for this rig against the reloaded grant set and immediately cut revoked/expired ones.
+  let cut_ids : Array[Int64] = []
+  let dead_ids : Array[Int64] = []
+  for tid in rig_tunnels.keys() {
+    match rig_tunnels.get(tid) {
+      Some(t) => {
+        if t.alive.load() == 0 {
+          dead_ids.push(tid)
+        } else if t.workspace == rig.workspace && t.rig_id == rig_id {
+          if rig_check_device_access(rig, t.workspace, t.station, t.session, t.device_id, now_secs, false).is_err() {
+            host_runtime::cancel(t.token)
+            cut_ids.push(tid)
+          }
+        }
+      }
+      None => ()
+    }
+  }
+  for tid in dead_ids { let _ = rig_tunnels.remove(tid) }
+  for tid in cut_ids { let _ = rig_tunnels.remove(tid) }
   let _ = reply.send(Ok(()))
 }
 
@@ -476,6 +527,126 @@ fn handle_prepare_rig_tunnel(
   }
 }
 
+fn handle_attach_rig_device(
+  rigs : Map[String, RigState],
+  rig_tunnels : Map[Int64, ActiveRigTunnel],
+  now_secs : Int64,
+  rig_id : String,
+  spec : rig_proto::RigDeviceSpec,
+  reply : Channel[Result[Unit, String]],
+) -> Unit {
+  let rig = match rigs.get(rig_id) {
+    None => { let _ = reply.send(Err("unknown rig: " + rig_id)); return }
+    Some(r) => r
+  }
+  let target_changed = match rig.devices.get(spec.id) {
+    Some(prev) => prev.target != spec.target || prev.kind != spec.kind
+    None => false
+  }
+  let closed_open = match rig.devices.get(spec.id) {
+    Some(prev) => prev.open && !spec.open
+    None => false
+  }
+  rig.attach_device(spec)
+  if target_changed || closed_open {
+    let cut_ids : Array[Int64] = []
+    let dead_ids : Array[Int64] = []
+    for tid in rig_tunnels.keys() {
+      match rig_tunnels.get(tid) {
+        Some(t) => {
+          if t.alive.load() == 0 {
+            dead_ids.push(tid)
+            continue
+          }
+          if t.workspace != rig.workspace || t.rig_id != rig_id || t.device_id != spec.id {
+            continue
+          }
+          let cut = if target_changed {
+            true
+          } else {
+            rig_check_device_access(rig, t.workspace, t.station, t.session, t.device_id, now_secs, false).is_err()
+          }
+          if cut {
+            host_runtime::cancel(t.token)
+            cut_ids.push(tid)
+          }
+        }
+        None => ()
+      }
+    }
+    for tid in dead_ids { let _ = rig_tunnels.remove(tid) }
+    for tid in cut_ids { let _ = rig_tunnels.remove(tid) }
+  }
+  let _ = reply.send(Ok(()))
+}
+
+fn handle_detach_rig_device(
+  rigs : Map[String, RigState],
+  rig_tunnels : Map[Int64, ActiveRigTunnel],
+  rig_id : String,
+  device_id : String,
+  reply : Channel[Result[Int, String]],
+) -> Unit {
+  let rig = match rigs.get(rig_id) {
+    None => { let _ = reply.send(Err("unknown rig: " + rig_id)); return }
+    Some(r) => r
+  }
+  let _ = rig.detach_device(device_id)
+  let cut_ids : Array[Int64] = []
+  let dead_ids : Array[Int64] = []
+  for tid in rig_tunnels.keys() {
+    match rig_tunnels.get(tid) {
+      Some(t) => {
+        if t.alive.load() == 0 {
+          dead_ids.push(tid)
+        } else if t.workspace == rig.workspace && t.rig_id == rig_id && t.device_id == device_id {
+          host_runtime::cancel(t.token)
+          cut_ids.push(tid)
+        }
+      }
+      None => ()
+    }
+  }
+  for tid in dead_ids { let _ = rig_tunnels.remove(tid) }
+  for tid in cut_ids { let _ = rig_tunnels.remove(tid) }
+  let _ = reply.send(Ok(cut_ids.length()))
+}
+
+fn handle_set_rig_held(
+  rigs : Map[String, RigState],
+  rig_tunnels : Map[Int64, ActiveRigTunnel],
+  rig_id : String,
+  held : Bool,
+  reply : Channel[Result[Unit, String]],
+) -> Unit {
+  let rig = match rigs.get(rig_id) {
+    None => { let _ = reply.send(Err("unknown rig: " + rig_id)); return }
+    Some(r) => r
+  }
+  rig.held = held
+  rig.rev = rig.rev + 1L
+  if held {
+    let cut_ids : Array[Int64] = []
+    let dead_ids : Array[Int64] = []
+    for tid in rig_tunnels.keys() {
+      match rig_tunnels.get(tid) {
+        Some(t) => {
+          if t.alive.load() == 0 {
+            dead_ids.push(tid)
+          } else if t.workspace == rig.workspace && t.rig_id == rig_id {
+            host_runtime::cancel(t.token)
+            cut_ids.push(tid)
+          }
+        }
+        None => ()
+      }
+    }
+    for tid in dead_ids { let _ = rig_tunnels.remove(tid) }
+    for tid in cut_ids { let _ = rig_tunnels.remove(tid) }
+  }
+  let _ = reply.send(Ok(()))
+}
+
 fn handle_attach_rig_tunnel(
   w : World,
   s : Scope,
@@ -495,8 +666,17 @@ fn handle_attach_rig_tunnel(
   client_fd : Int,
   target_fd : Int,
   timeout_ms : Int,
+  ext_token : Option[host_runtime::CancelToken],
   reply : Channel[Result[Int64, RigTunnelError]],
 ) -> Unit {
+  match ext_token {
+    Some(tok) if host_runtime::cancelled(tok) => {
+      tcp_close(w, client_fd)
+      let _ = reply.send(Err(RigTunnelError::{ status: 499, message: "tunnel cancelled" }))
+      return
+    }
+    _ => ()
+  }
   let rig = match rigs.get(rig_id) {
     Some(r) => r
     None => {
@@ -532,7 +712,7 @@ fn handle_attach_rig_tunnel(
     }
     None => ()
   }
-  let tun_token = host_runtime::CancelToken::new()
+  let tun_token = ext_token.unwrap_or(host_runtime::CancelToken::new())
   let alive = AtomicInt::new(1)
   let tid = seq
   rig_tunnels.set(tid, ActiveRigTunnel::{

@@ -68,6 +68,7 @@ fn ClientCore::purge_workspace_memory(self : ClientCore, ws : String, stations :
   self.ways_drop_stations(stations)
   self.station_host.drop_stations(stations)
   self.transcripts.drop_stations(stations)
+  self.history.drop_stations(stations)
   for i in 0..<stations.length() {
     self.ws_settings_read.remove(stations[i])
     self.screens.held.remove(screens_key("screens", stations[i]))
