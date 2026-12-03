@@ -1425,15 +1425,32 @@ pub fn RemoteCtx::tool_k(
                   ("key", sessions_core::jstr(key)),
                 ])
                 if tool != "station_task" {
+                  let root = sessions_core::field_of(row, "workspace")
                   self.rnode_k(
                     "stationFile",
-                    [
-                      sessions_core::jstr(station),
-                      req_obj,
-                      args,
-                      sessions_core::field_of(row, "workspace"),
-                    ],
-                    k,
+                    [sessions_core::jstr(station), req_obj, args, root],
+                    fn(fex : effect::Exit[base_codec::Json]) -> Unit {
+                      match fex {
+                        effect::Exit::Failed(e) => {
+                          let root_text = match root {
+                            base_codec::Json::Str(r) => r
+                            _ => ""
+                          }
+                          let said = file_advice(
+                            sessions_core::error_message(e),
+                            sessions_core::text_of(args, "station"),
+                            key,
+                            sessions_core::text_of(args, "direction"),
+                            root_text,
+                          )
+                          match said {
+                            Some(m) => k(effect::Exit::Failed(with_message(e, m)))
+                            None => k(fex)
+                          }
+                        }
+                        _ => k(fex)
+                      }
+                    },
                   )
                   return
                 }
@@ -2392,4 +2409,47 @@ pub fn RemoteCtx::close_round_k(self : RemoteCtx, path : String, k : (effect::Ex
       }
     }
   })
+}
+
+/// What station_file's agent is told where the bare refusal leaves it guessing what to do next: a key not known there (a
+/// station before or a rig says it its own way): to upload, one to prepare first; to download, one to look for, since
+/// preparing it would only make an empty task. A local file outside the session's workspace: the workspace, named.
+pub fn file_advice(message : String, station : String, key : String, direction : String, root : String) -> Option[String] {
+  if message == "unknown task" || message.starts_with("unknown remote task") {
+    let head = "unknown task \"" + key + "\" on " + station
+    if direction == "upload" {
+      return Some(
+        head +
+        ": call station_task action=\"prepare\" with this key first (not in parallel with station_file) and wait for prepared: true",
+      )
+    }
+    return Some(
+      head +
+      ": check that station, key, and session match the task whose output you want (station_task action=\"list\" shows this session's tasks on that station)",
+    )
+  }
+  if message == "local file must be inside this session workspace" && root != "" {
+    return Some(message + " (" + root + "): name the file by a path in it, or relative to it")
+  }
+  None
+}
+
+/// An error as it was (an asked one keeps its kind), saying `message` instead.
+fn with_message(e : effect::EffectError, message : String) -> effect::EffectError {
+  match sessions_core::decode_asked_error(e) {
+    Some(a) => {
+      let fields : Array[(String, base_codec::Json)] = [("message", sessions_core::jstr(message))]
+      match sessions_core::jget(a.cause, "kind") {
+        Some(kind) => fields.push(("kind", kind))
+        None => ()
+      }
+      sessions_core::AskedError::new(base_codec::json_obj(fields)).to_effect_error()
+    }
+    None => {
+      match sessions_core::decode_fs_error(e) {
+        Some(_) => sessions_core::FsError::new(message).to_effect_error()
+        None => effect::EffectError::Custom(message)
+      }
+    }
+  }
 }

@@ -1588,24 +1588,26 @@ export class Data {
     for (const [key, step] of [...this.#loginSteps]) if (key.startsWith(station + SEP) && loginAt(overview, step.id) !== step.from) this.#loginSteps.delete(key);
   }
 
-  beginModels(station: string, id: string, models?: unknown, disabledModels?: unknown): boolean {
+  beginModels(station: string, id: string, models?: unknown, disabledModels?: unknown): void {
     const key = join([station, id]);
     const overview = this.#rawOverview({ topic: "overview", station });
     const profile = isObject(overview) && Array.isArray(overview.profiles) ? overview.profiles.find((p) => isObject(p) && p.id === id) : undefined;
+    const prev = this.#modelEdits.get(key);
+    const nextModels = models !== undefined ? models : prev?.models;
+    const nextDisabled = disabledModels !== undefined ? disabledModels : prev?.disabledModels;
     const has = (list: unknown[], m: unknown) => list.some((x) => equal(x, m));
     const changed: unknown[] = [];
-    if (models !== undefined) {
+    if (nextModels !== undefined) {
       const before: unknown[] = isObject(profile) && Array.isArray(profile.named) ? profile.named : [];
-      const after: unknown[] = Array.isArray(models) ? models : [];
+      const after: unknown[] = Array.isArray(nextModels) ? nextModels : [];
       for (const m of [...before, ...after]) if (has(before, m) !== has(after, m) && !has(changed, m)) changed.push(m);
     }
-    if (disabledModels !== undefined) {
+    if (nextDisabled !== undefined) {
       const before: unknown[] = isObject(profile) && Array.isArray(profile.disabledModels) ? profile.disabledModels : [];
-      const after: unknown[] = Array.isArray(disabledModels) ? disabledModels : [];
+      const after: unknown[] = Array.isArray(nextDisabled) ? nextDisabled : [];
       for (const m of [...before, ...after]) if (has(before, m) !== has(after, m) && !has(changed, m)) changed.push(m);
     }
-    if (this.#modelEdits.has(key)) return false;
-    this.#modelEdits.set(key, { models, disabledModels, changed });
+    this.#modelEdits.set(key, { models: nextModels, disabledModels: nextDisabled, changed });
     this.#tell({ topic: "overview", station });
     this.#tellQuery({ topic: "$overview-fit", station });
     this.#tellQuery({ topic: "$overview-chat", station });
@@ -1613,7 +1615,6 @@ export class Data {
     this.#tellQuery({ topic: "$overview-profiled", station });
     this.#tellQuery({ topic: "$overview-connects", station });
     this.#tellQuery({ topic: "$overview-settings", station });
-    return true;
   }
 
   endModels(station: string, id: string): void {

@@ -165,12 +165,14 @@ jobs:
           pionc run pion/station-host/tests/streams & p_st=$!
           pionc run pion/station-host/host_connects/tests & p_hc=$!
           pionc run pion/station-host/host_devices/tests/integration & p_hd=$!
+          pionc run pion/station-host/host_mesh/integration -- --presence-tools & p_pt=$!
           pionc build pion/station-host/host_main -o "$binary" & p_bin=$!
           rc=0
           wait "$p_rt" || rc=1
           wait "$p_st" || rc=1
           wait "$p_hc" || rc=1
           wait "$p_hd" || rc=1
+          wait "$p_pt" || rc=1
           wait "$p_bin" || rc=1
           if [ "$rc" -ne 0 ]; then exit "$rc"; fi
           # Phase 3: host_main ELF smoke tests in parallel.
@@ -264,10 +266,10 @@ jobs:
       matrix:
         include:
           - shard: faults
-            pass: 13
+            pass: 14
             files: >-
               pion/station-host/tests/e2e/fault-replica-retire-faults.test.ts pion/station-host/tests/e2e/fault-replica-retire.test.ts
-              pion/station-host/tests/e2e/copies-named-data.test.ts pion/station-host/tests/e2e/comma-worker.test.ts
+              pion/station-host/tests/e2e/copies-named-data.test.ts pion/station-host/tests/e2e/comma-worker.test.ts pion/station-host/tests/e2e/ways-told.test.ts
               station/test/mb-fault-lock-and-mesh.test.ts station/test/mb-fault-net-and-backpressure.test.ts
           - shard: moves
             pass: 26

@@ -156,3 +156,9 @@ test "tail_lines keeps trailing errors and never splits utf-8" {
   let huge = "aaaaaaaaaaaaaaaaaaaa你好😀尾"
   check(tail_lines(huge, 4, 5) == "…你好😀尾", "single huge line keeps utf-8 tail with ellipsis")
 }
+
+test "link_in_path names the part of a transfer path that is a symbolic link" {
+  let tail = ". Transfers never follow links: name the file by a path without one"
+  check(link_in_path("/", ["a", "b", "c"], 1) == "file path contains a symbolic link: a/b" + tail, "posix")
+  check(link_in_path("\\", ["a", "b"], 0) == "file path contains a symbolic link: a" + tail, "windows")
+}

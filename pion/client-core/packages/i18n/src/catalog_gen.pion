@@ -25,7 +25,7 @@ pub fn branded_products() -> Array[BrandedProduct] {
   ]
 }
 
-pub let CATALOG_COUNT : Int = 1664
+pub let CATALOG_COUNT : Int = 1666
 
 pub fn catalog_entries(key : String) -> Option[LangEntries] {
   match key {
@@ -259,6 +259,8 @@ pub fn catalog_entries(key : String) -> Option[LangEntries] {
     "core-logic.drive.empty" => Some(LangEntries::{ zh: CatalogEntry::Plain("暂无内容"), zh_tw: CatalogEntry::Plain("暫無內容"), en: CatalogEntry::Plain("No items"), ja: CatalogEntry::Plain("項目なし"), ko: CatalogEntry::Plain("항목 없음") })
     "core-logic.drive.files" => Some(LangEntries::{ zh: CatalogEntry::Plural(Some("{n} 个文件"), "{n} 个文件"), zh_tw: CatalogEntry::Plural(Some("{n} 個檔案"), "{n} 個檔案"), en: CatalogEntry::Plural(Some("{n} file"), "{n} files"), ja: CatalogEntry::Plural(Some("{n} 個のファイル"), "{n} 個のファイル"), ko: CatalogEntry::Plural(Some("파일 {n}개"), "파일 {n}개") })
     "core-logic.drive.folders" => Some(LangEntries::{ zh: CatalogEntry::Plural(Some("{n} 个文件夹"), "{n} 个文件夹"), zh_tw: CatalogEntry::Plural(Some("{n} 個資料夾"), "{n} 個資料夾"), en: CatalogEntry::Plural(Some("{n} folder"), "{n} folders"), ja: CatalogEntry::Plural(Some("{n} 個のフォルダ"), "{n} 個のフォルダ"), ko: CatalogEntry::Plural(Some("폴더 {n}개"), "폴더 {n}개") })
+    "core-logic.drive.name.bad" => Some(LangEntries::{ zh: CatalogEntry::Plain("名称不能包含 / 或 \\"), zh_tw: CatalogEntry::Plain("名稱不能包含 / 或 \\"), en: CatalogEntry::Plain("Name can't contain / or \\"), ja: CatalogEntry::Plain("名前に / や \\ は使用できません"), ko: CatalogEntry::Plain("이름에 / 또는 \\를 포함할 수 없습니다") })
+    "core-logic.drive.name.empty" => Some(LangEntries::{ zh: CatalogEntry::Plain("名称不能为空"), zh_tw: CatalogEntry::Plain("名稱不能為空"), en: CatalogEntry::Plain("Name can't be empty"), ja: CatalogEntry::Plain("名前は空にできません"), ko: CatalogEntry::Plain("이름은 비워 둘 수 없습니다") })
     "core-logic.drive.noVisible" => Some(LangEntries::{ zh: CatalogEntry::Plain("没有可见的项目"), zh_tw: CatalogEntry::Plain("沒有可見的項目"), en: CatalogEntry::Plain("No visible items"), ja: CatalogEntry::Plain("表示できる項目がありません"), ko: CatalogEntry::Plain("표시할 항목 없음") })
     "core-logic.fleet.accounts" => Some(LangEntries::{ zh: CatalogEntry::Plain("{n} 个账号"), zh_tw: CatalogEntry::Plain("{n} 個帳號"), en: CatalogEntry::Plural(Some("1 account"), "{n} accounts"), ja: CatalogEntry::Plain("{n} 件のアカウント"), ko: CatalogEntry::Plain("계정 {n}개") })
     "core-logic.fleet.chats" => Some(LangEntries::{ zh: CatalogEntry::Plain("{n} 个对话正在运行"), zh_tw: CatalogEntry::Plain("{n} 個對話正在執行"), en: CatalogEntry::Plural(Some("1 chat running"), "{n} chats running"), ja: CatalogEntry::Plain("{n} 件のチャットが実行中"), ko: CatalogEntry::Plain("실행 중인 대화 {n}개") })
@@ -1427,8 +1429,6 @@ pub fn catalog_entries(key : String) -> Option[LangEntries] {
     "core-views.terminal.denied" => Some(LangEntries::{ zh: CatalogEntry::Plain("暂时无法打开此终端"), zh_tw: CatalogEntry::Plain("暫時無法開啟此終端機"), en: CatalogEntry::Plain("Can't open this terminal right now"), ja: CatalogEntry::Plain("現在このターミナルを開けません"), ko: CatalogEntry::Plain("지금은 이 터미널을 열 수 없습니다") })
     "core-views.terminal.gone" => Some(LangEntries::{ zh: CatalogEntry::Plain("此终端已结束"), zh_tw: CatalogEntry::Plain("此終端機已結束"), en: CatalogEntry::Plain("This terminal has ended"), ja: CatalogEntry::Plain("このターミナルは終了しました"), ko: CatalogEntry::Plain("이 터미널이 종료되었습니다") })
     "core-views.terminal.outdated" => Some(LangEntries::{ zh: CatalogEntry::Plain("此 station 需要更新才能打开终端"), zh_tw: CatalogEntry::Plain("此 station 需要更新才能開啟終端機"), en: CatalogEntry::Plain("Update this station to open a terminal"), ja: CatalogEntry::Plain("ターミナルを開くには、この station のアップデートが必要です"), ko: CatalogEntry::Plain("터미널을 열려면 이 station을 업데이트하세요") })
-    "core-views.terminal.remote" => Some(LangEntries::{ zh: CatalogEntry::Plain("远程终端"), zh_tw: CatalogEntry::Plain("遠端終端機"), en: CatalogEntry::Plain("Remote terminal"), ja: CatalogEntry::Plain("リモートターミナル"), ko: CatalogEntry::Plain("원격 터미널") })
-    "core-views.terminal.title" => Some(LangEntries::{ zh: CatalogEntry::Plain("终端"), zh_tw: CatalogEntry::Plain("終端機"), en: CatalogEntry::Plain("Terminal"), ja: CatalogEntry::Plain("ターミナル"), ko: CatalogEntry::Plain("터미널") })
     _ => catalog_entries_2(key)
   }
 }

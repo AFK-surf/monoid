@@ -572,7 +572,9 @@ export class FolderPlace implements Place {
     await this.#whole(path, bytes, { sha256: hash });
   }
 
-  async drop(ws: string, origin: string, gen: string, batches: string[], files: string[]): Promise<void> {
+  /// `allowCurrentGenTranscripts`: the transcripts generation `gen`'s own head names keep nothing (a keeper keeps the
+  /// chats alone, copies.ts `#level`), as `S3Place.drop`; other generations' and its manifest's root and leaves still do.
+  async drop(ws: string, origin: string, gen: string, batches: string[], files: string[], opts?: { allowCurrentGenTranscripts?: boolean }): Promise<void> {
     check(ws, origin, gen);
     await this.#withLock(ws, origin, async () => {
       const dir = this.dir(ws, origin);
@@ -582,11 +584,14 @@ export class FolderPlace implements Place {
       // (a file stays while any generation held names it; fail-closed if any head or manifest is corrupted)
       const liveGens = new Set<string>();
       const entries: HeadFilesEntry[] = [];
+      const currentGoes = opts?.allowCurrentGenTranscripts === true;
       for (const g of await this.#listStrict(dir)) {
         if (!GEN.test(g)) continue;
         liveGens.add(g);
         const e = await this.#headFilesOfStrict(ws, origin, g);
-        if (e !== null) entries.push(e);
+        if (e === null) continue;
+        // (a manifest's chunks are not told from its root and leaves here: such a head keeps them all)
+        entries.push(currentGoes && g === gen && e.manifestRefs === undefined ? { ...e, transcriptFiles: undefined } : e);
       }
       const prefix = `${ws}\n${origin}\n`;
       for (const key of this.#meta.keys()) {

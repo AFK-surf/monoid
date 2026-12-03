@@ -1570,13 +1570,13 @@ jobs:
       run:
         shell: bash
     steps:
-      - name: Record job start time
-        run: echo "JOB_START_EPOCH=$(date +%s)" >> "$GITHUB_ENV"
-
-      - name: Disable Defender real-time scan (or exclude build, cache, VS and Windows Kits paths)
+      - name: Disable Defender real-time scan (or exclude build, cache, VS and Windows Kits paths) and record job start time
         shell: pwsh
         run: |
+          # Record JOB_START_EPOCH inside PowerShell before launching Git Bash: running a separate bash step before
+          # Defender is disabled stalled up to 83 s on cold Windows runners (#47179365170).
           $t = Get-Date
+          Add-Content -Path $env:GITHUB_ENV -Value "JOB_START_EPOCH=$([DateTimeOffset]::UtcNow.ToUnixTimeSeconds())"
           $paths = @($env:GITHUB_WORKSPACE, $env:RUNNER_TEMP, "$env:USERPROFILE\.cache", $env:LOCALAPPDATA)
           if ($env:RUNNER_TOOL_CACHE -and (Test-Path $env:RUNNER_TOOL_CACHE)) { $paths += $env:RUNNER_TOOL_CACHE }
           $kits = "${env:ProgramFiles(x86)}\Windows Kits"
@@ -1595,7 +1595,10 @@ jobs:
           }
           Add-MpPreference -ExclusionPath $paths
           $rt = "exclusions-only"
-          try { Set-MpPreference -DisableRealtimeMonitoring $true -ErrorAction Stop; $rt = "disabled" } catch {}
+          try {
+            Set-MpPreference -DisableRealtimeMonitoring $true -ErrorAction Stop
+            if ((Get-MpPreference).DisableRealtimeMonitoring) { $rt = "disabled" }
+          } catch {}
           "Defender real-time scan ($rt) configured in $([int]((Get-Date) - $t).TotalMilliseconds) ms"
 
       - uses: actions/checkout@v5
@@ -1653,13 +1656,12 @@ jobs:
         with:
           path: ~/.cache/pion/cas
           key: pion-ui-cas-host-win-x64-v2-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}-${{ steps.pin.outputs.src_hash }}
+          # Only restore v2 prefixes: GitHub Actions matches exact restore-keys before prefix restore-keys, so keeping
+          # a legacy exact v1 key here caused every new src_hash to discard fresh v2 caches and restore stale v1.
           restore-keys: |
             pion-ui-cas-host-win-x64-v2-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}-
             pion-ui-cas-host-win-x64-v2-${{ steps.pin.outputs.pion_sha }}-
             pion-ui-cas-host-win-x64-v2-
-            pion-ui-cas-host-win-x64-v1-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
-            pion-ui-cas-host-win-x64-v1-${{ steps.pin.outputs.pion_sha }}-
-            pion-ui-cas-host-win-x64-v1-
 
       - name: Build pinned Pion toolchain (MinGW-w64) and check out git dependencies, on cache misses
         env:
@@ -1911,13 +1913,13 @@ jobs:
       run:
         shell: bash
     steps:
-      - name: Record job start time
-        run: echo "JOB_START_EPOCH=$(date +%s)" >> "$GITHUB_ENV"
-
-      - name: Disable Defender real-time scan (or exclude build, cache, VS and Windows Kits paths)
+      - name: Disable Defender real-time scan (or exclude build, cache, VS and Windows Kits paths) and record job start time
         shell: pwsh
         run: |
+          # Record JOB_START_EPOCH inside PowerShell before launching Git Bash: running a separate bash step before
+          # Defender is disabled stalled up to 83 s on cold Windows runners (#47179365170).
           $t = Get-Date
+          Add-Content -Path $env:GITHUB_ENV -Value "JOB_START_EPOCH=$([DateTimeOffset]::UtcNow.ToUnixTimeSeconds())"
           $paths = @($env:GITHUB_WORKSPACE, $env:RUNNER_TEMP, "$env:USERPROFILE\.cache", $env:LOCALAPPDATA)
           if ($env:RUNNER_TOOL_CACHE -and (Test-Path $env:RUNNER_TOOL_CACHE)) { $paths += $env:RUNNER_TOOL_CACHE }
           $kits = "${env:ProgramFiles(x86)}\Windows Kits"
@@ -1936,7 +1938,10 @@ jobs:
           }
           Add-MpPreference -ExclusionPath $paths
           $rt = "exclusions-only"
-          try { Set-MpPreference -DisableRealtimeMonitoring $true -ErrorAction Stop; $rt = "disabled" } catch {}
+          try {
+            Set-MpPreference -DisableRealtimeMonitoring $true -ErrorAction Stop
+            if ((Get-MpPreference).DisableRealtimeMonitoring) { $rt = "disabled" }
+          } catch {}
           "Defender real-time scan ($rt) configured in $([int]((Get-Date) - $t).TotalMilliseconds) ms"
 
       - uses: actions/checkout@v5
@@ -1998,9 +2003,6 @@ jobs:
             pion-ui-cas-host-win-arm64-v2-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}-
             pion-ui-cas-host-win-arm64-v2-${{ steps.pin.outputs.pion_sha }}-
             pion-ui-cas-host-win-arm64-v2-
-            pion-ui-cas-host-win-arm64-v1-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
-            pion-ui-cas-host-win-arm64-v1-${{ steps.pin.outputs.pion_sha }}-
-            pion-ui-cas-host-win-arm64-v1-
 
       - name: Build pinned Pion toolchain (MinGW-w64) and check out git dependencies, on cache misses
         env:
@@ -2189,13 +2191,13 @@ jobs:
       run:
         shell: bash
     steps:
-      - name: Record job start time
-        run: echo "JOB_START_EPOCH=$(date +%s)" >> "$GITHUB_ENV"
-
-      - name: Disable Defender real-time scan (or exclude build, cache, VS and Windows Kits paths)
+      - name: Disable Defender real-time scan (or exclude build, cache, VS and Windows Kits paths) and record job start time
         shell: pwsh
         run: |
+          # Record JOB_START_EPOCH inside PowerShell before launching Git Bash: running a separate bash step before
+          # Defender is disabled stalled up to 83 s on cold Windows runners (#47179365170).
           $t = Get-Date
+          Add-Content -Path $env:GITHUB_ENV -Value "JOB_START_EPOCH=$([DateTimeOffset]::UtcNow.ToUnixTimeSeconds())"
           $paths = @($env:GITHUB_WORKSPACE, $env:RUNNER_TEMP, "$env:USERPROFILE\.cache", $env:LOCALAPPDATA)
           if ($env:RUNNER_TOOL_CACHE -and (Test-Path $env:RUNNER_TOOL_CACHE)) { $paths += $env:RUNNER_TOOL_CACHE }
           $kits = "${env:ProgramFiles(x86)}\Windows Kits"
@@ -2214,7 +2216,10 @@ jobs:
           }
           Add-MpPreference -ExclusionPath $paths
           $rt = "exclusions-only"
-          try { Set-MpPreference -DisableRealtimeMonitoring $true -ErrorAction Stop; $rt = "disabled" } catch {}
+          try {
+            Set-MpPreference -DisableRealtimeMonitoring $true -ErrorAction Stop
+            if ((Get-MpPreference).DisableRealtimeMonitoring) { $rt = "disabled" }
+          } catch {}
           "Defender real-time scan ($rt) configured in $([int]((Get-Date) - $t).TotalMilliseconds) ms"
 
       - uses: actions/checkout@v5
@@ -2276,9 +2281,6 @@ jobs:
             pion-ui-cas-ui-win-arm64-v2-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}-
             pion-ui-cas-ui-win-arm64-v2-${{ steps.pin.outputs.pion_sha }}-
             pion-ui-cas-ui-win-arm64-v2-
-            pion-ui-cas-ui-win-arm64-v1-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
-            pion-ui-cas-ui-win-arm64-v1-${{ steps.pin.outputs.pion_sha }}-
-            pion-ui-cas-ui-win-arm64-v1-
 
       - name: Build pinned Pion toolchain (MinGW-w64) and check out git dependencies, on cache misses
         env:
