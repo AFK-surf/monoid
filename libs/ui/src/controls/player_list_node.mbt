@@ -361,6 +361,7 @@ fn play_list_sheet_node(parent : @view.View, pn : PlayerNode, loc~ : SourceLoc) 
       hugs_wide: false,
       steps: false,
       sheet_heads: false,
+      bare: false,
       heads: false,
       top: 0.0,
       most: None,

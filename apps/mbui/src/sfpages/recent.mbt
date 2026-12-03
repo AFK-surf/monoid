@@ -296,9 +296,10 @@ fn recent_tile_node(
   label : () -> String,
   press : () -> Unit,
   body : (@view.View) -> Unit,
+  look? : @ui.Style = recent_tile_box,
 ) -> Unit {
   @sf.action_box_node(parent, label, fn(_) { press() }, fn(t) {
-    @sf.style_node(t, fn() { recent_tile_box }, in_row=true)
+    @sf.style_node(t, fn() { look }, in_row=true)
     t.radius(Is(attach_block_corner(small))) |> ignore
     body(t)
   })
@@ -309,14 +310,21 @@ fn recent_tile_node(
 /// Photo `p` (its src, whether it is a video's still) of the strip, in `parent`: its picture over its tile, its ring in
 /// its top end corner (chosen: its number on the primary), a video's play mark in its foot's start corner, each
 /// concentric with the tile's `corner`. Pressed while none is chosen, `tapped` with its place (1 the first); while
-/// some are, it is chosen or not, as its ring does.
+/// some are, it is chosen or not, as its ring does. `floating`: a tile of the floating strip (recent_floating_strip_node,
+/// recent_floating_w × recent_floating_h), a hairline inside its edge on the light where no glass parts it from the page.
 fn recent_photo_node(
   parent : @view.View,
   p : @signals.Signal[(String, Bool)],
   small : Bool,
   corner : Double,
   tapped : (Int) -> Unit,
+  floating? : Bool = false,
 ) -> Unit {
+  let (tile_w, tile_h) = if floating {
+    (recent_floating_w, recent_floating_h)
+  } else {
+    (recent_tile_w, recent_tile_h)
+  }
   let src = fn() { p.get().0 }
   let n = fn() {
     match recent.chosen.search_by(fn(s) { s == src() }) {
@@ -342,8 +350,8 @@ fn recent_photo_node(
     fn(t) {
       t.box(fn(i) {
         i
-        .width(Is(Some(recent_tile_w)))
-        .height(Is(Some(recent_tile_h)))
+        .width(Is(Some(tile_w)))
+        .height(Is(Some(tile_h)))
         .radius(Is(corner))
         .clips(Is(true))
         .image(
@@ -352,7 +360,7 @@ fn recent_photo_node(
             let cap = if !p.get().1 && tile_start_crop(k) is Some(_) {
               image_px_most.to_int()
             } else {
-              (recent_tile_h * i.pixel_scale()).ceil().to_int()
+              (tile_h * i.pixel_scale()).ceil().to_int()
             }
             Some((k, "", cap))
           }),
@@ -361,6 +369,13 @@ fn recent_photo_node(
         |> ignore
       })
       |> ignore
+      if floating {
+        t.box(fn(o) {
+          o.over(Is(true)).radius(Is(corner)) |> ignore
+          @sf.style_node(o, fn() { recent_floating_edge })
+        })
+        |> ignore
+      }
       // (over the picture: its ring, chosen its number, and a video's play mark)
       t.box(fn(m) {
         m.over(Is(true)) |> ignore
@@ -381,8 +396,92 @@ fn recent_photo_node(
       })
       |> ignore
     },
+    look=if floating { recent_floating_box } else { recent_tile_box },
   )
 }
+
+///|
+/// The floating strip in node `v` (＋'s sheet on 小屏, attach_floating_node: across the panel to its sides, scrolled under
+/// them), 12 under what is over it: the recent photos, newest first, recent_floating_w × recent_floating_h each and 8
+/// apart, then 选择更多照片 on the glass while only the photos chosen for the app are read; `tapped` as
+/// recent_strip_node's (no camera in it: the camera is the foot's).
+fn recent_floating_strip_node(v : @view.View, tapped : (Int) -> Unit) -> Unit {
+  let (side, _) = recent_in(false)
+  let corner = attach_block_corner(false)
+  v.box(fn(bleed) {
+    @sf.style_node(bleed, fn() { @sf.panel_bleed_node(v) })
+    bleed.box(fn(strip) {
+      strip.scrolls(@view.Scroll::across(), slop=@ui.touch_slop(), fn(held) {
+        @sf.style_node(held, fn() { recent_floating_row.then(@ui.style(pl=@sf.room_of(side), pr=@sf.room_of(side))) })
+        held.each(
+          fn() { recent.photos.map(fn(p) { (p.src, p.video) }) },
+          fn(p) { p.0 },
+          fn(t, p) { recent_photo_node(t, p, false, corner, tapped, floating=true) },
+          along_row=true,
+        )
+        // (only the photos chosen for the app read: what chooses more, on the glass, as high as the photos)
+        held.show(fn() { recent.access.get() is Chosen }, fn(s) {
+          let words = fn() { @sf.t("android-chat.attach.recent.more") }
+          @sf.action_box_node(s, words, fn(_) { tapped(-1) }, fn(t) {
+            @sf.style_node(t, fn() { recent_more_box }, in_row=true)
+            t.radius(Is(corner)) |> ignore
+            @sf.glass_capsule_node(t, radius=Some(corner), interactive=true) |> ignore
+            @sf.icon_node(t, "photo", attach_icon, By(fn() { @sf.theme().p.text })) |> ignore
+            @sf.words_node(t, words, fn() { recent_more_words }).words_centered(Is(true)) |> ignore
+          })
+          |> ignore
+        })
+      })
+      |> ignore
+    })
+    |> ignore
+  })
+  |> ignore
+}
+
+///|
+/// The floating strip's row: 12 under what is over it, its tiles 8 apart.
+// kept across runs: a value (no field of it changes)
+let recent_floating_row : @ui.Style = @ui.css("row pt=S3 gap=S2")
+
+///|
+let recent_floating_w : Double = 104.0
+
+///|
+let recent_floating_h : Double = 128.0
+
+///|
+/// A tile of the floating strip: recent_floating_w × recent_floating_h, a quiet ground under its picture while it is read.
+// kept across runs: a value (no field of it changes)
+let recent_floating_box : @ui.Style = @ui.style(
+  w=Fixed(recent_floating_w),
+  h=Fixed(recent_floating_h),
+  bg=Neutral,
+  clip=true,
+  align=ACenter,
+  justify=JCenter,
+)
+
+///|
+/// A floating tile's edge on the light (none on the dark): a hairline inside it, where no glass parts it from the page.
+// kept across runs: a value (no field of it changes)
+let recent_floating_edge : @ui.Style = @ui.css("w=Full h=Full border=B0_5 border_color=A(Fg,O10) dark{border_color=Clear}")
+
+///|
+/// 选择更多照片 at the floating strip's end: as high as its photos, its picture over its words.
+// kept across runs: a value (no field of it changes)
+let recent_more_box : @ui.Style = @ui.style(
+  w=Fixed(recent_floating_w),
+  h=Fixed(recent_floating_h),
+  px=S2,
+  gap=S2,
+  align=ACenter,
+  justify=JCenter,
+)
+
+///|
+// kept across runs: a value (no field of it changes)
+let recent_more_words : @ui.TextStyle = @ui.text_style(size=Meta, color=Fg, leading=L4, center=true, balance=true)
 
 ///|
 /// The strip's row: as far in as recent_in has it, 12 over its foot, its tiles 8 apart; as wide as its tiles, neither

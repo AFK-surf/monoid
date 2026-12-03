@@ -166,11 +166,18 @@ fn sheet_node(
   dims? : () -> Bool = fn() { true },
   a11y_description? : (Int) -> String = fn(_) { "" },
 ) -> Unit {
+  // (no glass of its own (floating_sheet_nodes): what it holds told whether it stands risen, as it rises and as it
+  // closes, each part of it moving in and out by that itself: floating_sheet_lent; gone as they are)
+  let bare = @signals.untracked(fn() { pages()[0].x.nodes.bare })
   parent.show(
     open,
     fn(layer) {
       shown()
       layer.owns(gone) |> ignore
+      let floating : FloatingSheet = { risen: @signals.signal(false), ways: [] }
+      if bare {
+        layer.lends(floating_sheet_lent, floating) |> ignore
+      }
       // (the field it opens to be typed in, where what it holds says one: panel_opens_in_node; a search at hand,
       // panel_search_at_hand_node's, not on a sheet)
       let field : Ref[PanelField?] = Ref(None)
@@ -593,12 +600,16 @@ fn sheet_node(
       layer.reacts(fn() { layer.leaving() }, fn(going) {
         if going {
           gate.stop()
-          dim.go_ms(layer, 0.0, @motion.sheet_scrim_ms, ease=Out)
+          // (bare: its scrim gone as what it holds goes, nothing of it sinking: floating_sheet_leave_ms)
+          dim.go_ms(layer, 0.0, if bare { floating_sheet_leave_ms } else { @motion.sheet_scrim_ms }, ease=Out)
+          floating.risen.set(false)
           // (closed on its way from as tall as it stood: it sinks away from where it is seen then, as fast as it went)
           let carried_off = carried()
           let inset = if had_ime.val { @signals.untracked(fn() { layer.keyboard_inset() }) } else { 0.0 }
           let off = (carried_off.0 - inset, carried_off.1)
-          below.go(sheet_box, layer, 1.0, reach.untracked(), speed?=let_go_speed.val, off~)
+          if !bare {
+            below.go(sheet_box, layer, 1.0, reach.untracked(), speed?=let_go_speed.val, off~)
+          }
           let_go_speed.val = None
         } else {
           let rise = fn() {
@@ -610,6 +621,7 @@ fn sheet_node(
             rises(own_now())
             dim.go_ms(layer, 1.0, @motion.sheet_scrim_ms, ease=Out)
             below.go(sheet_box, layer, 0.0, reach.untracked(), late=false)
+            floating.risen.set(true)
           }
           if in_place is Some(_) {
             rise()
@@ -816,7 +828,10 @@ fn sheet_node(
       // the sheet)
       .scrim_under()
       .margin(By(fn() { (0.0, 0.0, 0.0, -ime_under()) }))
-      .ground(By(fn() { @ui.alpha(sheet_scrim, if vanished() || !dims() { 0.0 } else { live_dim() }) }))
+      .ground(By(fn() {
+        let dimmed = if vanished() || !dims() { 0.0 } else { live_dim() }
+        @ui.alpha(sheet_scrim, if bare { floating_sheet_scrim * dimmed } else { dimmed })
+      }))
       |> ignore
       // (the room over it: what a press closes it on)
       layer.box(fn(s) { s.grow(Is(1.0)) |> ignore }) |> ignore
@@ -825,7 +840,9 @@ fn sheet_node(
         sheet_box.val = Some(sheet)
         // (how tall it stands, asked as it closes: where it was last placed)
         // (as tall as it is seen at that moment, on its way and rising, where it was drawn: its rise over from then)
+        // (bare: no glass for what comes in its place to rise from, so none comes in its place: it rises as ever)
         stands_by(fn() {
+          guard !bare else { return 0.0 }
           match seen_from(layer.cause_at(), false) {
             Some((h, v, _)) => {
               stood_v.val = v
@@ -891,7 +908,12 @@ fn sheet_node(
               None => 0.0
             }
             drawn.val = (w, own, own - off)
-            (0.0, below.shown(own, t) + off)
+            // (bare: where it is laid out from the first, what it holds coming in and going out by itself)
+            if bare {
+              (0.0, 0.0)
+            } else {
+              (0.0, below.shown(own, t) + off)
+            }
           },
           fn(_, h) {
             let own = h - reach.get()
@@ -925,6 +947,13 @@ fn sheet_node(
           }
           for x in [dim, back, tall, recede, float_way] {
             e = dmax(e, x.end())
+          }
+          // (bare, closed: each of what it holds on its own way out, floating_sheet_moves; on their way in they are
+          // pressed as they come, the sheet in use from its rise)
+          if !floating.risen.untracked() {
+            for x in floating.ways {
+              e = dmax(e, x.end())
+            }
           }
           // (what it holds making its way in or out, growing or shrinking it: each way's end as it was said)
           dmax(e, sheet.comes_end(laid~))
@@ -984,7 +1013,7 @@ fn sheet_node(
               dy: 0.0,
               dw: -2.0 * inset,
               dh,
-              corners: Some((dialog_r, dialog_r, bottom_r, bottom_r)),
+              corners: if bare { Some((0.0, 0.0, 0.0, 0.0)) } else { Some((dialog_r, dialog_r, bottom_r, bottom_r)) },
             }
           })
         }
@@ -999,6 +1028,7 @@ fn sheet_node(
           })
           |> ignore
         }
+        if !bare {
         ground(fn(g) {
           @glass.liquid_sheet_surface_decorate(
             g,
@@ -1012,6 +1042,7 @@ fn sheet_node(
           )
           |> ignore
         })
+        }
         // its top (sheet_drag_h: the grabber and the head) drags it, a node of its own over its glass and under what it
         // holds (as the host's @kit.sheet's drag_area): what a finger put down there does, as the host's
         // (@kit.sheet's): one that grows taller or shorter, settling at the detent it is let go nearer, closing let go
@@ -1149,7 +1180,7 @@ fn sheet_node(
             let foot_clear = sheet_foot_clear(sheet_float_t(cut))
             (0.0, 0.0, 0.0, reach.get() + foot_clear)
           }))
-          .radius(Is(dialog_r))
+          .radius(Is(if bare { 0.0 } else { dialog_r }))
           .shown_by(sheet, fn(h) { sheet_float_drawn(cut, h, false) })
           .clips(Is(true))
           |> ignore
@@ -1178,8 +1209,10 @@ fn sheet_node(
               style_node(g, fn() { sheet_grab_outer })
               g.box(fn(i) {
                 style_node(i, fn() { sheet_grab_inner })
-                i.box(fn(b) { style_node(b, fn() { sheet_grabber_style(theme().dark, @ui.more_contrast()) }) })
-                |> ignore
+                if !bare {
+                  i.box(fn(b) { style_node(b, fn() { sheet_grabber_style(theme().dark, @ui.more_contrast()) }) })
+                  |> ignore
+                }
               })
               |> ignore
             })
@@ -1598,7 +1631,7 @@ fn sheet_node(
         sheet.box(fn(v) {
           v
           .over(Is(true))
-          .radius(Is(dialog_r))
+          .radius(Is(if bare { 0.0 } else { dialog_r }))
           .shown_by(sheet, fn(h) { sheet_float_drawn(v, h, true) })
           // (none of it drawn while it dims nothing)
           .alpha(By(fn() { if recede.shown(layer) > 0.0 { 1.0 } else { 0.0 } }))
@@ -1655,7 +1688,7 @@ fn sheet_node(
       |> ignore
     },
     // (its scrim's fade; and its sinking away, which holds it: View::moved_by)
-    leave=@motion.sheet_scrim_ms,
+    leave=if bare { floating_sheet_leave_ms } else { @motion.sheet_scrim_ms },
   )
 }
 
