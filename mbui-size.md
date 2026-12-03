@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [4c1b69ef7](https://github.com/AFK-surf/monoid/commit/4c1b69ef79f593b63e01467a1f059719b7d7be16) feat(pion-core): read agents' transcripts as shown | 0 | 0 | 0 | 31.89 |  | 35.95 | 72.67 | 124.6 | 121.29 |
 | [d9415c3b4](https://github.com/AFK-surf/monoid/commit/d9415c3b4e50458aea39c4de7319a0afbab9f987) fix(web): anchor hidden IME textarea during compos | 0 | 0 | 0 | 31.89 |  | 35.95 | 72.67 | 124.6 | 121.29 |
 | [fd000e72d](https://github.com/AFK-surf/monoid/commit/fd000e72d330be5caf06fbb6e801ca16677e7ff8) fix(pion/station-host): reset Group connect status | 0 | 0 | 0 | 31.88 |  | 35.95 | 72.67 | 124.6 | 126.51 |
 | [47abf2dbc](https://github.com/AFK-surf/monoid/commit/47abf2dbca18de60bcaa8339e7b4651ac90b0a73) perf(pion-ui): pin invar@86238cb278 (#365-#370: An | 0 | 0 | 0 | 31.88 |  | 35.95 | 72.67 | 124.6 | 126.51 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [3b4f6483c](https://github.com/AFK-surf/monoid/commit/3b4f6483c75c2419cbb93721ee696c9985e109f9) feat(pion/client-core): one read of a workspace's  | 3.08 | 4.22 | 17.97 | 31.79 |  | 35.75 | 72.59 | 124.09 | 118.14 |
 | [6114b2719](https://github.com/AFK-surf/monoid/commit/6114b271984b564c1e334fc591edccba8cb565aa) feat(pion/client-core): answer memberships and sta | 3.08 | 4.22 | 17.97 | 31.79 |  | 35.75 | 72.59 | 124.09 | 118.14 |
 | [953c9ccb0](https://github.com/AFK-surf/monoid/commit/953c9ccb0826628270e2b8227a1d0a05f9e79421) feat(workspace): add workspace-scoped Antigravity  | 3.08 | 4.22 | 17.97 | 31.79 |  | 35.75 | 72.59 | 120.73 | 119.48 |
-| [5e2fa018e](https://github.com/AFK-surf/monoid/commit/5e2fa018e83cebd29b2eac3df3455c913ff91b06) feat(client,mbui): distinguish inline web service, | 3.08 | 4.22 | 17.97 | 31.79 |  | 35.75 | 72.59 | 120.73 | 119.48 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [4c1b69ef7](https://github.com/AFK-surf/monoid/commit/4c1b69ef79f593b63e01467a1f059719b7d7be16) feat(pion-core): read agents' transcripts as shown | 0.62 | 0.82 | 3.15 | 4.15 | 7.7 | 2.33 | 6.51 | 59.07 |
 | [d9415c3b4](https://github.com/AFK-surf/monoid/commit/d9415c3b4e50458aea39c4de7319a0afbab9f987) fix(web): anchor hidden IME textarea during compos | 0.62 | 0.82 | 3.15 | 4.15 | 7.7 | 2.33 | 6.51 | 59.05 |
 | [fd000e72d](https://github.com/AFK-surf/monoid/commit/fd000e72d330be5caf06fbb6e801ca16677e7ff8) fix(pion/station-host): reset Group connect status | 0.62 | 0.82 | 3.15 | 4.15 | 7.7 | 2.33 | 6.51 | 58.85 |
 | [47abf2dbc](https://github.com/AFK-surf/monoid/commit/47abf2dbca18de60bcaa8339e7b4651ac90b0a73) perf(pion-ui): pin invar@86238cb278 (#365-#370: An | 0.62 | 0.82 | 3.15 | 4.15 | 7.7 | 2.33 | 6.51 | 59.2 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [3b4f6483c](https://github.com/AFK-surf/monoid/commit/3b4f6483c75c2419cbb93721ee696c9985e109f9) feat(pion/client-core): one read of a workspace's  | 0.62 | 0.82 | 3.15 | 4.15 | 7.7 | 2.32 | 6.49 | 58.98 |
 | [6114b2719](https://github.com/AFK-surf/monoid/commit/6114b271984b564c1e334fc591edccba8cb565aa) feat(pion/client-core): answer memberships and sta | 0.62 | 0.82 | 3.15 | 4.15 | 7.7 | 2.32 | 6.49 | 59.08 |
 | [953c9ccb0](https://github.com/AFK-surf/monoid/commit/953c9ccb0826628270e2b8227a1d0a05f9e79421) feat(workspace): add workspace-scoped Antigravity  | 0.62 | 0.82 | 3.15 | 4.15 | 7.7 | 2.32 | 6.49 | 59.36 |
-| [5e2fa018e](https://github.com/AFK-surf/monoid/commit/5e2fa018e83cebd29b2eac3df3455c913ff91b06) feat(client,mbui): distinguish inline web service, | 0.62 | 0.82 | 3.15 | 4.15 | 7.7 | 2.32 | 6.49 | 59.46 |
