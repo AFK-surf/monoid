@@ -32,13 +32,13 @@ Every literal op below is extracted from production Pion sources under `pion/sta
 | Worker → Host | `#remote` `store.*` RPCs (`rstore_k`) | **6** | Prefix `"store."` |
 | Worker → Host | `#remote` `tell` ops | **6** | `log`, `trace`, `used`, `usedReady`, `writing`, `wrote` |
 | **Subtotal** | **Worker → Host RPC + tell ops** | **175** | **149 RPCs + 26 tells** (plus 9 actor envelopes + 8 agent frames = **192** total outbound message kinds; plus 27 `node.words` keys) |
-| Host → Worker | Actors-routed top-level `post` | **10** | Matched by `sessions_core::actors_line(line)` |
+| Host → Worker | Actors-routed top-level `post` | **9** | Matched by `sessions_core::actors_line(line)` |
 | Host → Worker | Agents-routed top-level `post` | **24** | 6 global/control + 18 per-session ops in `Agents::told` |
 | Host → Worker | Session Actor `call` methods | **38** | Dispatched in `actor_run_lifecycle.pion` |
 | Host → Worker | `#jobs` `call` methods | **11** | Dispatched in `sessions_jobs_live/src/jobs.pion` |
 | Host → Worker | `#live` `call` methods | **13** | Dispatched in `sessions_jobs_live/src/live.pion` |
 | Host → Worker | `#remote` `call` methods | **17** | Dispatched in `sessions_remote/src/remote.pion` |
-| **Subtotal** | **Host → Worker message kinds** | **113** | **34 top-level `post` + 79 `call` methods** |
+| **Subtotal** | **Host → Worker message kinds** | **112** | **33 top-level `post` + 79 `call` methods** |
 
 ---
 
@@ -63,9 +63,9 @@ When a parsed stdout JSON object contains an integer field `bytes` with `Number.
 
 ### 2.3 Demultiplexing Actors vs Agents
 - **Host → Worker (`stdin`)**: `reader_sessions.pion:356` routes via `sessions_core::actors_line(line)` prefix check:
-  - Starts with one of `{"call":`, `{"answer":`, `{"due":`, `{"db":`, `{"maxConcurrentTurns":`, `{"drainCapQueue":`, `{"runtime":`, `{"event":`, `{"routed":`, `{"codexUpdated":` → `SessionsApp::heard(line)` + `actors.quiet()`.
+  - Starts with one of `{"call":`, `{"answer":`, `{"due":`, `{"db":`, `{"drainCapQueue":`, `{"runtime":`, `{"event":`, `{"routed":`, `{"codexUpdated":` → `SessionsApp::heard(line)` + `actors.quiet()`.
   - **Every other JSON line** → `Agents::told(line)`.
-  - **Wire rule**: Host serializers MUST place the routing key **first** in the JSON object for all 10 actors-routed messages (and append `"now": <ms>` after it, matching `mb-actor.ts:235`).
+  - **Wire rule**: Host serializers MUST place the routing key **first** in the JSON object for all 9 actors-routed messages (and append `"now": <ms>` after it, matching `mb-actor.ts:235`).
 - **Worker → Host (`stdout`)**: `mb-program.ts:232-248`:
   - `said.ready === true` → startup readiness signal (NEVER carries `active`/`seen`).
   - `"active" in said` → Actors/Jobs/Live/Remote channel (`ActorsProgram`).
@@ -127,8 +127,8 @@ All `agent.*` RPCs pass `[handle, ...rest]`. Host resolves `handle` in the actor
 
 ## 4. Frozen Inbound Whitelists (Host → Worker)
 
-### 4.1 Top-Level `post` Messages (34 total)
-- **Actors-routed (10, `actors_line`)**: `answer`, `call`, `codexUpdated`, `db`, `drainCapQueue`, `due`, `event`, `maxConcurrentTurns`, `routed`, `runtime`
+### 4.1 Top-Level `post` Messages (33 total)
+- **Actors-routed (9, `actors_line`)**: `answer`, `call`, `codexUpdated`, `db`, `drainCapQueue`, `due`, `event`, `routed`, `runtime`
 - **Agents-routed (24, `Agents::told`)**:
   - Global/control (6): `attach`, `codexReplay`, `codexReplayed`, `freeze`, `ownReplay`, `wall`
   - Per-session (18): `aborting`, `ack`, `acpInject`, `acpOpened`, `acpPrompt`, `acpSession`, `begin`, `codexDrop`, `codexThread`, `detach`, `done`, `keep`, `orphans`, `renewed`, `route`, `signal`, `thaw`, `write`
@@ -238,7 +238,7 @@ All `agent.*` RPCs pass `[handle, ...rest]`. Host resolves `handle` in the actor
 ### Host Subsystems Scope
 1. `WorkerTransport` + `InProcessSessionsTransport` (direct `SaidFrame` delivery via `on_direct_frame`, typed `InMsg::Actor` / `InMsg::Agent` ingress, re-entrancy-safe `drain` with 512-round cap and `host.flags.failed` -> `exit(70)` fail-stop).
 2. `ActorsHost` (`ActorsProgram` + `ActorShell` equivalent):
-   - 10 Actors-routed `post`s, 38 Actor `call`s, `Mirror` sync, `handleOwners`, `stateWriteOwners`, `provisionalDeliveries`, `CLEANUP_AFTER_FORGET_RPCS`, 30 s `/mcp` pre-commit deadline & `StateWriteBusy` retry.
+   - 9 Actors-routed `post`s, 38 Actor `call`s, `Mirror` sync, `handleOwners`, `stateWriteOwners`, `provisionalDeliveries`, `CLEANUP_AFTER_FORGET_RPCS`, 30 s `/mcp` pre-commit deadline & `StateWriteBusy` retry.
    - Dispatch tables for all 27 `store.*`, 20 `deps.*`, 13 `agent.*`, 24 `node.*`+`"t"`, 27 `node.words`, and 7 Actor `tell`s.
    - `{"changes":[...]}` SSE bridge + `{"after":id,"ms":ms[,"on":key]}` / `{"cancel":id}` timer bridge.
 3. `AgentsHost` + `HostedProcess`:

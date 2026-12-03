@@ -111,10 +111,10 @@ async function runProtocolTranscript(binary: string, dataDir: string, dbPath: st
     child.stdin.write(JSON.stringify({ db: dbPath, now: 2000 }) + "\n");
     frames.push(JSON.parse(await reader.nextLine())); // quiet after rotation
 
-    // 4. 65+ lines in a single chunk (65 maxConcurrentTurns + 1 freeze + 1 codexReplayed)
+    // 4. 65+ lines in a single chunk (65 drainCapQueue + 1 freeze + 1 codexReplayed)
     const bigChunk: string[] = [];
     for (let i = 1; i <= 65; i++) {
-      bigChunk.push(JSON.stringify({ maxConcurrentTurns: i, now: 2000 + i }));
+      bigChunk.push(JSON.stringify({ drainCapQueue: true, now: 2000 + i }));
     }
     bigChunk.push(JSON.stringify({ freeze: 9 }));
     bigChunk.push(JSON.stringify({ codexReplayed: 7 }));
