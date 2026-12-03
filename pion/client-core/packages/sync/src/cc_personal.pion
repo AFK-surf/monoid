@@ -415,15 +415,19 @@ fn personal_tofu_wal_key(sub : String) -> String {
 }
 
 /// What a set-up's record is (`#load`): `active` (`personal_tofu_wal_of` takes it), `sweep` (being let go of, or its
-/// words' keep took it over), `retire` (of a root pinned no more), else `bad` (not of the shape written: never taken).
+/// words' keep took it over), `retire` (of a root pinned no more), `migrate` (an app from before's done set-up), else
+/// `bad` (not of the shape written, or naming a slot not of its words: never taken).
 fn personal_wal_kind(w : base_codec::Json, sub : String, keep : Option[base_codec::Json], pinned : Array[form::Json]) -> String {
-  if personal_tofu_wal_of(w, sub, keep, pinned).is_some() {
+  if personal_tofu_wal_of(w, sub, keep, pinned).is_some() && tofu_wal_slot_of(w, sub).is_ok() {
     return "active"
   }
   match (base_codec::json_get(w, "v"), base_codec::json_get(w, "sub"), base_codec::json_get(w, "ws"), base_codec::json_get(w, "root"), base_codec::json_get(w, "stage")) {
     (Some(base_codec::Json::Num(n, _)), Some(base_codec::Json::Str(s)), Some(base_codec::Json::Str(_)), Some(base_codec::Json::Str(r)), Some(base_codec::Json::Str(stage))) =>
-    if n != 1.0 || s != sub || !is_hex64(r) {
+    if n != 1.0 || s != sub || !is_hex64(r) || tofu_wal_slot_of(w, sub).is_err() {
       "bad"
+    } else if stage == "vault_committed" || stage == "vault_made" {
+      // (an app from before's done set-up: its words moved to a keep, the record let go of, `#load`'s)
+      "migrate"
     } else if stage == "cleanup_pending" {
       "sweep"
     } else if personal_tofu_wal_of(w, sub, None, []).is_none() {
@@ -559,6 +563,19 @@ fn ClientCore::personal_loaded_k(self : ClientCore, fence : PersonalFence, k : (
       rk(r)
     })
   }
+  // (a record the vault also writes read in that record's own turn, after any write of it under way)
+  let read_turned = fn(key : String, rk : (Result[Option[base_codec::Json], String]) -> Unit) -> Unit {
+    self.vault_disk_turn_k(key, fn(end : () -> Unit) -> Unit {
+      (host.read)(key, fn(r : Result[Option[base_codec::Json], String]) -> Unit {
+        end()
+        if self.personal_fence_broken(fence).is_some() {
+          let_go()
+          return
+        }
+        rk(r)
+      })
+    })
+  }
   // (what is aside and the roots left fall back to none as `refresh` reads them; the rest is checked as it comes)
   let soft = fn(r : Result[Option[base_codec::Json], String]) -> Option[base_codec::Json] {
     match r {
@@ -576,11 +593,11 @@ fn ClientCore::personal_loaded_k(self : ClientCore, fence : PersonalFence, k : (
         read(personal_pending_key(sub), fn(pending : Result[Option[base_codec::Json], String]) -> Unit {
           read(personal_genesis_key(sub), fn(genesis : Result[Option[base_codec::Json], String]) -> Unit {
             read(personal_prereg_key(sub), fn(prereg : Result[Option[base_codec::Json], String]) -> Unit {
-              read(personal_tofu_wal_key(sub), fn(wal : Result[Option[base_codec::Json], String]) -> Unit {
+              read_turned(personal_tofu_wal_key(sub), fn(wal : Result[Option[base_codec::Json], String]) -> Unit {
                 read(personal_tofu_keep_key(sub), fn(keep : Result[Option[base_codec::Json], String]) -> Unit {
                   read(personal_stated_key(sub), fn(stated : Result[Option[base_codec::Json], String]) -> Unit {
                     read(personal_not_mine_key(sub), fn(not_mine : Result[Option[base_codec::Json], String]) -> Unit {
-                      read(personal_rejected_key(sub), fn(rejected : Result[Option[base_codec::Json], String]) -> Unit {
+                      read_turned(personal_rejected_key(sub), fn(rejected : Result[Option[base_codec::Json], String]) -> Unit {
                         // (what holds an act back that could not be read, or is no JSON, is not taken as none: nothing is
                         // taken of this read, the acts waiting are refused, and the next act reads it all again)
                         let bad = fn(r : Result[Option[base_codec::Json], String]) -> Bool {
@@ -639,7 +656,10 @@ fn ClientCore::personal_loaded_k(self : ClientCore, fence : PersonalFence, k : (
                         match wal {
                           Ok(Some(w)) => if wal_kind == "active" {
                             self.tofu_wal_take(Some(w))
-                          } else if wal_kind == "sweep" || wal_kind == "retire" {
+                          } else if wal_kind == "sweep" || wal_kind == "migrate" {
+                            // (let go of, or taken over by its words' keep: held as being let go of, `#load`'s)
+                            self.tofu_wal_take(Some(tofu_wal_with(w, [("stage", base_codec::json_str("cleanup_pending"))], [])))
+                          } else if wal_kind == "retire" {
                             self.tofu_wal_take(None)
                             st.tofu_wal_rec = Some(w)
                           } else {
@@ -667,7 +687,12 @@ fn ClientCore::personal_loaded_k(self : ClientCore, fence : PersonalFence, k : (
                           st.blocked = Some("kept by an app from before: geneses turned down, not of the shape written")
                         }
                         self.personal_loaded_now(st)
-                        if wal_kind == "sweep" || wal_kind == "retire" {
+                        if wal_kind == "migrate" {
+                          match wal {
+                            Ok(Some(w)) => self.tofu_wal_migrate(fence, w)
+                            _ => ()
+                          }
+                        } else if wal_kind == "sweep" || wal_kind == "retire" {
                           self.tofu_wal_sweep(fence, wal_kind == "retire")
                         }
                       })

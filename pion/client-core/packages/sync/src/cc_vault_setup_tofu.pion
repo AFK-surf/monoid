@@ -44,13 +44,17 @@ fn ClientCore::vault_setup_tofu_k(
     None => false
   }
   if stale_wal {
-    self.tofu_wal_retire_k(sub, ok, fn(_ : Result[Unit, protocol::CoreError]) -> Unit {
-      if ok() { self.vault_setup_tofu_k(ws, sub, snap_id, trust, ok, k) } else { k(Err(self.vault_stale())) }
+    self.tofu_wal_retire_k(sub, ok, fn(r : Result[Unit, protocol::CoreError]) -> Unit {
+      match r {
+        // (one that cannot be retired kept as it is, the set-up refused: never tried again in a loop)
+        Err(e) => k(Err(e))
+        Ok(_) => if ok() && self.lock_writes.personal.tofu_wal_rec.is_none() { self.vault_setup_tofu_k(ws, sub, snap_id, trust, ok, k) } else { k(Err(self.vault_stale())) }
+      }
     })
     return
   }
   // (one kept that is not of the shape written is never gone round)
-  if st.tofu_wal_ws.is_some() && st.tofu_wal_rec.is_none() {
+  if self.tofu_wal_ws_now().is_some() && st.tofu_wal_rec.is_none() {
     k(Err(self.vault_changed_meanwhile("tofu_setup_pending", ws)))
     return
   }
@@ -113,7 +117,14 @@ fn ClientCore::vault_setup_tofu_k(
   let reason = i18n::tr(self.lang, "core-misc.vault.reason.turnOn", [])
   let used = snap_used
   let run = fn() -> Unit {
-    self.lock_signer_made_k(fn(_ : Result[String, protocol::CoreError]) -> Unit {
+    self.lock_signer_made_k(fn(m : Result[String, protocol::CoreError]) -> Unit {
+      match m {
+        Err(e) => {
+          k(Err(e))
+          return
+        }
+        Ok(_) => ()
+      }
       if !ok() {
         k(Err(self.vault_stale()))
         return
@@ -539,7 +550,15 @@ fn ClientCore::vault_setup_wal_after(self : ClientCore, s : VaultSetup, t : Vaul
       let vid = vj_text(v, "id")
       s.words = t.local_words
       s.recovery_id = Some(rpub)
-      self.vault_record_recovery_k(s.sub, s.ws, vid, rpub, true, fn(_ : Result[Unit, protocol::CoreError]) -> Unit {
+      self.vault_record_recovery_k(s.sub, s.ws, vid, rpub, true, fn(rr : Result[Unit, protocol::CoreError]) -> Unit {
+        match rr {
+          Err(e) => {
+            s.words = None
+            k(Err(e))
+            return
+          }
+          Ok(_) => ()
+        }
         let slot = match s.slot { Some(x) => x; None => vault_core::recovery_slot(s.sub) }
         self.tofu_wal_commit_k(s.sub, s.ws, rpub, vid, slot, s.ok, fn(c : Result[Unit, protocol::CoreError]) -> Unit {
           match c {

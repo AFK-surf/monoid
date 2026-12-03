@@ -240,6 +240,16 @@ fn ClientCore::vault_keeps_read_k(self : ClientCore, sub : String, k : (Result[A
   })
 }
 
+/// The keeps read in their own turn, after any write of them under way (a first read by a call, `keeps_swept`).
+fn ClientCore::vault_keeps_read_turned_k(self : ClientCore, sub : String, k : (Result[Array[vault_core::RecoveryKeep], protocol::CoreError]) -> Unit) -> Unit {
+  self.vault_disk_turn_k(vault_core::recovery_keep_key(sub), fn(end : () -> Unit) -> Unit {
+    self.vault_keeps_read_k(sub, fn(r : Result[Array[vault_core::RecoveryKeep], protocol::CoreError]) -> Unit {
+      end()
+      k(r)
+    })
+  })
+}
+
 /// How many times the keeps of `sub` were written this run.
 fn ClientCore::vault_keeps_ver(self : ClientCore, sub : String) -> Int {
   match self.vault.keeps_ver.get(sub) {
@@ -369,7 +379,7 @@ fn ClientCore::vault_setup_pending(self : ClientCore, ws : String, safe : Bool) 
       })
     }
   }
-  match self.lock_writes.personal.tofu_wal_ws {
+  match self.tofu_wal_ws_now() {
     Some(w) => Some(if w == ws { "resume" } else { "other_workspace" })
     None => None
   }
@@ -398,7 +408,13 @@ fn ClientCore::vault_save_entropy_k(self : ClientCore, sub : String, entropy : B
   let slot = [""]
   let gen = [0L]
   self.vault_keeps_change_k(sub, ok, epoch, fn(cur, then) {
-    let s = vault_core::recovery_slot_free(cur, sub, pub_key)
+    // (never the slot a set-up under way keeps other words in)
+    let wal_slot = match self.lock_writes.personal.tofu_wal_rec {
+      Some(w) => if vj_field(w, "stage") == Some("cleanup_pending") || vj_field(w, "localRecoveryPub") == Some(pub_key) { None } else { Some(match tofu_wal_slot_of(w, sub) { Ok(Some(x)) => x; _ => vault_core::recovery_slot(sub) }) }
+      None => None
+    }
+    let free = vault_core::recovery_slot_free(cur, sub, pub_key)
+    let s = if Some(free) == wal_slot { vault_core::recovery_slot_for(sub, pub_key) } else { free }
     match self.vault.host {
       None => then(Err(vault_err("vault_unavailable", self.vault_unavailable_word())))
       Some(host) =>

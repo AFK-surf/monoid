@@ -643,8 +643,10 @@ fn ClientCore::personal_restart_k(self : ClientCore, fence : PersonalFence, reas
 /// The person says their own lock was begun anew elsewhere (`forget`): asked first, then this device lets go of the
 /// lock it pinned (the chain, what is aside, a genesis not known taken), the chain's letting go written before it
 /// answers. It then stands outside the lock it was shown, to ask to join it.
-fn ClientCore::personal_forget_k(self : ClientCore, fence : PersonalFence, reason : String, k : (Result[Unit, protocol::CoreError]) -> Unit) -> Unit {
-  self.ask_person_k(reason, fn(asked : Result[Unit, protocol::CoreError]) -> Unit {
+/// `asked`: the person asked already by this act (a set-up retired first).
+fn ClientCore::personal_forget_k(self : ClientCore, fence : PersonalFence, reason : String, k : (Result[Unit, protocol::CoreError]) -> Unit, asked~ : Bool = false) -> Unit {
+  let ask = fn(then : (Result[Unit, protocol::CoreError]) -> Unit) -> Unit { if asked { then(Ok(())) } else { self.ask_person_k(reason, then) } }
+  ask(fn(asked : Result[Unit, protocol::CoreError]) -> Unit {
     match asked {
       Err(e) => {
         k(Err(e))
@@ -658,6 +660,17 @@ fn ClientCore::personal_forget_k(self : ClientCore, fence : PersonalFence, reaso
         return
       }
       None => ()
+    }
+    // (a set-up under way retired first, its words kept `unverified` where a vault may hold them: never left to be
+    // pinned again once the lock is let go of)
+    if self.lock_writes.personal.tofu_wal_rec.is_some() {
+      self.tofu_wal_retire_k(fence.sub, fn() { self.personal_fence_broken(fence).is_none() }, fn(r : Result[Unit, protocol::CoreError]) -> Unit {
+        match r {
+          Err(e) => k(Err(e))
+          Ok(_) => self.personal_forget_k(fence, reason, k, asked=true)
+        }
+      })
+      return
     }
     let sub = fence.sub
     let st = self.lock_writes.personal
@@ -1077,7 +1090,9 @@ fn ClientCore::call_personal_lock(self : ClientCore, id : Int64, name : String, 
     }
     // (what is kept here this core does not take up, or a genesis kept that could not be read: nothing done that
     // begins the lock anew or lets go of it, the disk as it is)
-    if name != "lock.confirmSigner" {
+    // (a set-up under way holds every act back but its lock's letting go, which retires it first, `forget`)
+    let forgetting = name == "lock.forgetOwn" && self.lock_writes.personal.blocked.is_none()
+    if name != "lock.confirmSigner" && !forgetting {
       match self.personal_blocked_err() {
         Some(e) => {
           answer(Err(e))

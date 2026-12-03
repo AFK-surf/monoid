@@ -582,7 +582,7 @@ fn ClientCore::vault_create_k(
   } else {
     member_subs.push(sub)
     // (a set-up under way here is never gone round by another vault: `tofu_setup_pending`)
-    if exact.is_none() && self.lock_writes.personal.tofu_wal_ws == Some(ws) {
+    if exact.is_none() && self.tofu_wal_ws_now() == Some(ws) {
       k(Err(vault_err("tofu_setup_pending", i18n::tr(self.lang, "core-misc.lock.changedMeanwhile", [("what", self.pair_ws_name(ws))]))))
       return
     }

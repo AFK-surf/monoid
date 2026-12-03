@@ -7,6 +7,7 @@
 import "base_codec"
 import "form"
 import "i18n"
+import "jscase"
 import "protocol"
 import "vault_core"
 
@@ -201,7 +202,7 @@ fn ClientCore::vault_setup_preview_k(self : ClientCore, ws : String, k : (Result
         if !ok() {
           k(Err(self.vault_stale()))
         } else {
-          k(Ok(self.vault_preview_of(ws, sub, gen, got[0], seen_now[0])))
+          k(self.vault_preview_of(ws, sub, gen, got[0], seen_now[0]))
         }
       }
     }
@@ -217,7 +218,7 @@ fn ClientCore::vault_setup_preview_k(self : ClientCore, ws : String, k : (Result
 }
 
 /// The preview made of what was read (the rest of `setupPreview`), its snapshot kept.
-fn ClientCore::vault_preview_of(self : ClientCore, ws : String, sub : String, gen : Int, d : VaultDeviceKeys, seen_now : Option[Array[base_codec::Json]]) -> base_codec::Json {
+fn ClientCore::vault_preview_of(self : ClientCore, ws : String, sub : String, gen : Int, d : VaultDeviceKeys, seen_now : Option[Array[base_codec::Json]]) -> Result[base_codec::Json, protocol::CoreError] {
   let my_base = self.device_id
   let now = self.vault_now_s()
   let all = self.vault_station_ids(ws).length() > 0 && d.answered == self.vault_station_ids(ws).length()
@@ -246,7 +247,8 @@ fn ClientCore::vault_preview_of(self : ClientCore, ws : String, sub : String, ge
         }
       }
     }
-    Err(_) => ()
+    // (the vaults kept here not read: no preview made of what may be another member's)
+    Err(e) => return Err(e)
   }
   let app_text = self.lock_device_text("app", "", false)
   let ready : Array[(vault_core::PreReg, String, String, Bool, String)] = []
@@ -317,19 +319,19 @@ fn ClientCore::vault_preview_of(self : ClientCore, ws : String, sub : String, ge
   }
   // (a name shared with another, or none, is shown as such and never checked of itself)
   let counts : Map[String, Int] = Map::new()
-  let mine = ascii_lower(vault_core::js_trim(self.lock_device_name()))
+  let mine = jscase::lower(jscase::trim(self.lock_device_name()))
   if mine.length() > 0 {
     counts.set(mine, 1)
   }
   for r in capped {
-    let n = ascii_lower(vault_core::js_trim(r.0.label))
+    let n = jscase::lower(jscase::trim(r.0.label))
     if n.length() > 0 {
       counts.set(n, (match counts.get(n) { Some(c) => c; None => 0 }) + 1)
     }
   }
   let devices : Array[base_codec::Json] = []
   for r in capped {
-    let n = ascii_lower(vault_core::js_trim(r.0.label))
+    let n = jscase::lower(jscase::trim(r.0.label))
     let ambiguous = n.length() == 0 || (match counts.get(n) { Some(c) => c > 1; None => false })
     let fs : Array[(String, base_codec::Json)] = [
       ("base", base_codec::json_str(r.0.base)),
@@ -353,12 +355,12 @@ fn ClientCore::vault_preview_of(self : ClientCore, ws : String, sub : String, ge
   for x in extra {
     devices.push(x)
   }
-  base_codec::json_obj([
+  Ok(base_codec::json_obj([
     ("snapshotId", base_codec::json_str(id)),
     ("owner", base_codec::json_bool(owner)),
     ("allStationsAnswered", base_codec::json_bool(all)),
     ("devices", base_codec::json_arr(devices)),
-  ])
+  ]))
 }
 
 /// The snapshot a set-up names, only of this workspace, person and `authGen`, younger than `SETUP_SNAPSHOT_TTL_MS`.
@@ -441,15 +443,12 @@ fn ClientCore::vault_reject_tofu_k(self : ClientCore, ws : String, genesis : Str
     k(Err(personal_err("personal_unknown", i18n::tr(self.lang, "core-misc.personal.unknown"))))
     return
   }
-  let next : Array[String] = []
-  for g in rd.rejected {
-    if g != genesis {
-      next.push(g)
+  // (in the list's own turn, read as kept now: two at once never lose one)
+  self.vault_disk_turn_k(personal_rejected_key(sub), fn(end : () -> Unit) -> Unit {
+    let k = fn(r : Result[base_codec::Json, protocol::CoreError]) -> Unit {
+      end()
+      k(r)
     }
-  }
-  next.push(genesis)
-  let list = strings_from(next, if next.length() > REJECTED_TOFU_MAX { next.length() - REJECTED_TOFU_MAX } else { 0 })
-  (host.write)(personal_rejected_key(sub), Some(vj_json_strings(list)), fn(w : Result[Unit, String]) -> Unit {
     match self.personal_fence_broken(fence) {
       Some(e) => {
         k(Err(e))
@@ -457,30 +456,39 @@ fn ClientCore::vault_reject_tofu_k(self : ClientCore, ws : String, genesis : Str
       }
       None => ()
     }
-    match w {
-      Err(e) => k(Err(vault_storage_err(e)))
-      Ok(_) => {
-        rd.rejected = list
-        let cands : Array[Array[form::Json]] = []
-        for c in rd.candidates {
-          if c.length() > 0 && personal_root_of(c) != genesis {
-            cands.push(c)
-          }
-        }
-        rd.candidates = cands
-        self.vault_touched(ws)
-        k(Ok(base_codec::json_obj([("rejected", base_codec::json_bool(true))])))
+    let next : Array[String] = []
+    for g in rd.rejected {
+      if g != genesis {
+        next.push(g)
       }
     }
+    next.push(genesis)
+    let list = strings_from(next, if next.length() > REJECTED_TOFU_MAX { next.length() - REJECTED_TOFU_MAX } else { 0 })
+    (host.write)(personal_rejected_key(sub), Some(vj_json_strings(list)), fn(w : Result[Unit, String]) -> Unit {
+      match self.personal_fence_broken(fence) {
+        Some(e) => {
+          k(Err(e))
+          return
+        }
+        None => ()
+      }
+      match w {
+        Err(e) => k(Err(vault_storage_err(e)))
+        Ok(_) => {
+          rd.rejected = list
+          let cands : Array[Array[form::Json]] = []
+          for c in rd.candidates {
+            if c.length() > 0 && personal_root_of(c) != genesis {
+              cands.push(c)
+            }
+          }
+          rd.candidates = cands
+          self.vault_touched(ws)
+          k(Ok(base_codec::json_obj([("rejected", base_codec::json_bool(true))])))
+        }
+      }
+    })
   })
-}
-
-fn snaps_from(xs : Array[VaultTofuSnap], from : Int) -> Array[VaultTofuSnap] {
-  let out : Array[VaultTofuSnap] = []
-  for i in from..<xs.length() {
-    out.push(xs[i])
-  }
-  out
 }
 
 /// A certificate as it goes into a vault (`bare`): without the person a caller put on it.
@@ -492,4 +500,12 @@ fn vault_bare_cert(c : base_codec::Json) -> base_codec::Json {
     }
   }
   base_codec::json_obj(out)
+}
+
+fn snaps_from(xs : Array[VaultTofuSnap], from : Int) -> Array[VaultTofuSnap] {
+  let out : Array[VaultTofuSnap] = []
+  for i in from..<xs.length() {
+    out.push(xs[i])
+  }
+  out
 }

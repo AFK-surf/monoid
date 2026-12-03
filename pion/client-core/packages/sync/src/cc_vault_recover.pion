@@ -41,7 +41,7 @@ fn ClientCore::vault_reveal_k(self : ClientCore, ws : String, k : (Result[base_c
     }
     None => ()
   }
-  self.vault_keeps_read_k(sub, fn(r : Result[Array[vault_core::RecoveryKeep], protocol::CoreError]) -> Unit {
+  self.vault_keeps_read_turned_k(sub, fn(r : Result[Array[vault_core::RecoveryKeep], protocol::CoreError]) -> Unit {
     let keep = match r {
       Ok(ks) =>
       match vault_core::recovery_keep_waiting(ks, ws) {
@@ -290,6 +290,20 @@ fn ClientCore::vault_confirm_k(self : ClientCore, ws : String, recovery_id : Opt
         return
       }
       let cleared = fn(r : Result[Unit, protocol::CoreError]) -> Unit {
+        // (a set-up's record left being let go of swept with them, `confirmAndClearTofuWal`)
+        match (r, self.lock_writes.personal.tofu_wal_rec) {
+          (Ok(_), Some(w)) => if id.is_none() && vj_field(w, "stage") == Some("cleanup_pending") {
+            self.tofu_wal_clear_k(sub, ok, fn(c : Result[Unit, protocol::CoreError]) -> Unit {
+              self.vault_touched(ws)
+              match c {
+                Ok(_) => k(Ok(done))
+                Err(e) => k(Err(e))
+              }
+            })
+            return
+          }
+          _ => ()
+        }
         self.vault_touched(ws)
         match r {
           Ok(_) => k(Ok(done))
@@ -299,7 +313,7 @@ fn ClientCore::vault_confirm_k(self : ClientCore, ws : String, recovery_id : Opt
       match id {
         Some(p) => self.vault_clear_keeps_k(sub, Some(p), None, ok, epoch, cleared)
         None =>
-        self.vault_keeps_read_k(sub, fn(r : Result[Array[vault_core::RecoveryKeep], protocol::CoreError]) -> Unit {
+        self.vault_keeps_read_turned_k(sub, fn(r : Result[Array[vault_core::RecoveryKeep], protocol::CoreError]) -> Unit {
           if !ok() {
             k(Err(self.vault_stale()))
             return
@@ -320,7 +334,7 @@ fn ClientCore::vault_confirm_k(self : ClientCore, ws : String, recovery_id : Opt
                   // (those marked alone: a keep of `ws` a set-up stages meanwhile is never let go of with them)
                   self.vault_clear_keeps_k(sub, None, None, ok, epoch, cleared)
                 } else {
-                  k(Ok(done))
+                  cleared(Ok(()))
                 }
               }
             }
