@@ -148,6 +148,7 @@ jobs:
             PIONC="$compiler" python3 pion/station-host/host_sessions/codecs.py check
             pionc build pion/tools/codecgen -o "$CODECGEN"
             "$CODECGEN" check --pionc "$compiler" --pkg pion/station-host/host_mesh --out pion/station-host/host_mesh/src/protocol_codec_gen.pion
+            "$CODECGEN" check --pionc "$compiler" --pkg pion/station-host/host_devices/proto/grant_proto --out pion/station-host/host_devices/proto/grant_proto/src/schema_codec_gen.pion
             sh pion/station-host/host_upkeep/codecs.sh check
           ) & p_codec=$!
           pionc fmt --check pion/station-host & p_fmt=$!
@@ -162,11 +163,13 @@ jobs:
           pionc run pion/station-host/tests/runtime & p_rt=$!
           pionc run pion/station-host/tests/streams & p_st=$!
           pionc run pion/station-host/host_connects/tests & p_hc=$!
+          pionc run pion/station-host/host_devices/tests/integration & p_hd=$!
           pionc build pion/station-host/host_main -o "$binary" & p_bin=$!
           rc=0
           wait "$p_rt" || rc=1
           wait "$p_st" || rc=1
           wait "$p_hc" || rc=1
+          wait "$p_hd" || rc=1
           wait "$p_bin" || rc=1
           if [ "$rc" -ne 0 ]; then exit "$rc"; fi
           # Phase 3: host_main ELF smoke tests in parallel.
@@ -188,6 +191,10 @@ jobs:
           pnpm --dir station install --frozen-lockfile --prefer-offline
           set -euo pipefail
           # (the two-station suites, pion/station-host/tests/e2e, run in station-host-e2e's shards)
+          node --import ./station/test/setup-env.mjs --test --test-reporter=tap --test-concurrency=2 \
+            pion/station-host/tests/e2e/live-accounts-handover.test.ts pion/station-host/tests/e2e/live-p5-3.test.ts \
+            pion/station-host/tests/r2-regressions.test.ts \
+            > "$RUNNER_TEMP/live.tap" 2>&1 & p_live=$!
           # Provide a self-contained replica-export protocol stub (places, an empty pass, close) instead of downloading the
           # reader from pipeline.yml.
           exporter="$RUNNER_TEMP/replica-export-stub"
@@ -223,6 +230,10 @@ jobs:
           grep -Fx '# pass 10' "$RUNNER_TEMP/host.tap"
           grep -Fx '# skipped 0' "$RUNNER_TEMP/host.tap"
           grep -Fx '# fail 0' "$RUNNER_TEMP/host.tap"
+          wait "$p_live" || { cat "$RUNNER_TEMP/live.tap"; exit 1; }
+          grep -Fx '# fail 0' "$RUNNER_TEMP/live.tap"
+          grep -Fx '# pass 24' "$RUNNER_TEMP/live.tap"
+          grep -Fx '# skipped 1' "$RUNNER_TEMP/live.tap"
       - if: always() && !cancelled()
         uses: ./.github/actions/pion-cas
         timeout-minutes: 1

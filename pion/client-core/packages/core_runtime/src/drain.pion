@@ -237,6 +237,9 @@ fn drain_and_emit(sess : RuntimeSession) -> Option[Int64] {
       emit_topic_refresh(sess, "lock")
       emit_topic_refresh(sess, "vaults")
       sess.core.adb_lock_changed()
+      // (whether a workspace is in security mode, and where this device stands on its person's own lock: `rigs.ts`
+      // `touched`, the rigs' `locked`, `vouched` and `personal`)
+      emit_topic_refresh(sess, "rigs")
     }
     if refresh_live {
       emit_topic_refresh(sess, "live")
@@ -278,6 +281,7 @@ fn drain_and_emit(sess : RuntimeSession) -> Option[Int64] {
   }
   if pair_lock {
     emit_topic_refresh(sess, "lock")
+    emit_topic_refresh(sess, "rigs")
   }
   // this phone's adb (`adb.ts` `touched`): the grants a station said, the switch, the person's own lock under it
   if pair_lock {

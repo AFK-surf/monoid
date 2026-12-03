@@ -713,6 +713,8 @@ fn cp_trigger_native_quota_probes(ctx : DaemonCtx, st : WholeRuntimeState, ids :
           mode: AdminStreamMode::WaitingAsyncOp(async_st),
           rx_buf: Bytes::new(0),
           last_sse_ping_ms: 0L,
+          wants_zstd: false,
+          sse_zstd: None,
         })
       }
       Some(Err(resp)) if resp.status >= 400 => {

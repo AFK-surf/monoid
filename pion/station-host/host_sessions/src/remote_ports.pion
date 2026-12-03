@@ -40,6 +40,12 @@ fn is_link(path : String) -> Bool { station_sys::readlink(path).is_some() }
 // A path under `root` for a transfer (jobs/remote.ts `filePath`): relative, without `.` or `..`, and no link at
 // any step of it, so a link planted in the workspace never takes a transfer elsewhere. `create`: its directory made.
 fn transfer_path(root : String, relative : String, create : Bool) -> Result[String,String] {
+  transfer_path_at(root, relative, create, false)
+}
+
+// `transfer_path`, the last step of it let be a link (`last_link`: a directory sync's own links, read or written
+// as links, dirsync.ts `patchOf`); every step before it still none.
+fn transfer_path_at(root : String, relative : String, create : Bool, last_link : Bool) -> Result[String,String] {
   if is_link(root) { return Err("transfer root is a symbolic link") }
   if relative.starts_with("/") { return Err("file path must be relative, without . or ..") }
   let parts : Array[String] = []
@@ -53,9 +59,9 @@ fn transfer_path(root : String, relative : String, create : Bool) -> Result[Stri
   }
   if parts.length()==0 { return Err("file path must be relative, without . or ..") }
   let mut out = root
-  for part in parts {
-    out = out+"/"+part
-    if is_link(out) { return Err("file path contains a symbolic link") }
+  for i in 0..<parts.length() {
+    out = out+"/"+parts[i]
+    if is_link(out) && !(last_link && i == parts.length()-1) { return Err("file path contains a symbolic link") }
   }
   if create { let _ = station_sys::mkdir_p(nodepath::dirname("/",out)) }
   Ok(out)
@@ -152,10 +158,10 @@ fn Remoting::remote_ports(self : Remoting) -> station_sessions_host::RemoteHostP
       let size = station_jobs::tree_bytes(self.fs,path)
       reply(Ok(base_codec::json_obj([("present",base_codec::json_bool((self.fs.exists)(path))),("pending",base_codec::json_bool(false)),("path",base_codec::json_str(path)),("bytes",base_codec::json_int64(size.bytes)),("complete",base_codec::json_bool(!size.partial && (limit<=0L || size.bytes<=limit)))])))
     },
-    bring_back:fn(_entry : base_codec::Json, reply : (Result[base_codec::Json,station_sessions_host::RpcError]) -> Unit) -> Unit {
-      reply(Ok(base_codec::json_obj([("missing",base_codec::json_arr([]))])))
+    bring_back:fn(entry : base_codec::Json, reply : (Result[base_codec::Json,station_sessions_host::RpcError]) -> Unit) -> Unit {
+      self.bring_back(entry,reply)
     },
-    sandboxes_for:fn(_ws : String, done : (Array[station_sessions_host::SandboxInfo]) -> Unit) -> Unit { done([]) },
+    sandboxes_for:fn(_ws : String, done : (Array[station_sessions_host::SandboxInfo]) -> Unit) -> Unit { done(sandboxes_info(self.data)) },
     land_sync_put_async:fn(dir : String, stem : String, payload : Bytes, most : Int, done : (Result[String,String]) -> Unit) -> Unit {
       if payload.length()>most { done(Err("sync pieces exceed the limit")); return }
       if !station_sys::mkdir_p(dir) { done(Err("cannot make the landing directory")); return }
@@ -192,8 +198,13 @@ fn Remoting::remote_node(self : Remoting, op : String, args : Array[base_codec::
       Some(p) => { let _ = p.roster_to(match arg_str(args,0) { "" => None; w => Some(w) },self.pending(answered(reply))) }
       None => reply(Err(rpc_err("this station is not on the mesh")))
     }
-    "sandboxes" | "remoteSandboxes" => reply(Ok(base_codec::json_arr([])))
-    "diskLow" | "ensureIdentity" => reply(Ok(if op=="diskLow" { base_codec::json_bool(false) } else { base_codec::json_null() }))
+    "sandboxes" => reply(Ok(sandboxes_names_json(self.data)))
+    "remoteSandboxes" => reply(Ok(base_codec::json_arr([])))
+    "diskLow" => reply(Ok(base_codec::json_bool(false)))
+    "ensureIdentity" => match ensure_sandbox_identity(self.w, self.data) {
+      Ok(_) => reply(Ok(base_codec::json_null()))
+      Err(e) => reply(Err(rpc_err(e)))
+    }
     "load" => reply(Ok(base_codec::json_obj([("unavailable",base_codec::json_str("not measured"))])))
     "tail" => reply(Ok(base_codec::json_str(log_tail(arg_str(args,0),arg_i64(args,1,50L).to_int()))))
     "jobJson" => reply(Ok(job_json(arg(args,0))))
@@ -370,7 +381,7 @@ fn Remoting::remote_store(self : Remoting, op : String, args : Array[base_codec:
       Err(e) => reply(Err(rpc_err(e.message)))
     }
     "getJob" => reply(Ok(match self.jobs.get(arg_str(args,0)) { Some(j) => job_row(j); None => base_codec::json_null() }))
-    "jobsUp" => reply(Ok(jobs_up(self.jobs)))
+    "jobsUp" => reply(Ok(self.jobs_up()))
     "jobNotices" => {
       let out : Array[base_codec::Json] = []
       match self.jobs.get(arg_str(args,0)) { Some(j) => { for n in j.notices { out.push(base_codec::json_obj([("at",base_codec::json_int64(n.at)),("text",base_codec::json_str(n.text))])) } }; None => () }

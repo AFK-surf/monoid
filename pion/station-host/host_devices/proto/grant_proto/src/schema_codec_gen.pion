@@ -403,6 +403,10 @@ pub fn PhoneRequestRecord::to_json_value(self : PhoneRequestRecord) -> base_code
     Some(_v) => _fields.push(("lastUsedAt", base_codec::json_int64(_v)))
     None => ()
   }
+  match self.signed {
+    Some(_v) => _fields.push(("signed", _v))
+    None => ()
+  }
   match self.link {
     Some(_v) => _fields.push(("link", base_codec::json_str(_v)))
     None => ()
@@ -533,6 +537,15 @@ fn PhoneRequestRecord::_from_json_at(v : base_codec::Json, path : String) -> Res
       Err(e) => return Err(e)
     }
   }
+  let f_signed = match base_codec::json_obj_get(_fs, "signed") {
+    None => None
+    Some(base_codec::Json::Null) => None
+    Some(_raw) =>
+    match Ok(_raw) {
+      Ok(_x) => Some(_x)
+      Err(e) => return Err(e)
+    }
+  }
   let f_link = match base_codec::json_obj_get(_fs, "link") {
     None => None
     Some(base_codec::Json::Null) => None
@@ -565,6 +578,7 @@ fn PhoneRequestRecord::_from_json_at(v : base_codec::Json, path : String) -> Res
     card_ts: f_card_ts,
     why: f_why,
     last_used_at: f_last_used_at,
+    signed: f_signed,
     link: f_link,
     told_link: f_told_link,
   })
