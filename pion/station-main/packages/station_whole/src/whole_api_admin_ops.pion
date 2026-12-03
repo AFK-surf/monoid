@@ -1378,8 +1378,9 @@ fn upsert_connect_in_config(
       }
       None => None
     }
-    // A Comma connect's Workers' own run (`connects.ts` `workerBind`): kept unless given, cleared by null, else made
-    // as `bind` is from what they ran on before (none: from `bind`'s runtime). Never a `cwd`.
+    // A Comma connect's Workers' own run (`connects.ts` `workerBind`): kept unless given (gone once it is no Comma
+    // connect), cleared by null, else made as `bind` is from what they ran on before (none: from `bind`'s runtime).
+    // Never a `cwd`.
     let old_worker = match existing {
       Some(ex) => match base_codec::json_get(ex, "workerBind") {
         Some(base_codec::Json::Obj(fs)) => Some(base_codec::json_obj(fs))
@@ -1388,7 +1389,7 @@ fn upsert_connect_in_config(
       None => None
     }
     let worker_json : Option[base_codec::Json] = match base_codec::json_get(body, "workerBind") {
-      None => old_worker
+      None => if kind == "comma" { old_worker } else { None }
       Some(base_codec::Json::Null) => None
       Some(base_codec::Json::Obj(wfs)) => {
         if kind != "comma" {

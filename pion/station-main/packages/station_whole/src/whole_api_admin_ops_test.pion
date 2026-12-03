@@ -1071,4 +1071,36 @@ test "connects.put keeps, sets and clears a Comma connect's workerBind and never
     Err(e) => panic("workerBind clear failed: " + e.message)
   }
   if saved_worker() != "" { panic("workerBind not cleared: " + saved_worker()) }
+  // A connect that is no Comma one any more keeps none.
+  match put("cm", base_codec::json_obj([("workerBind", base_codec::json_obj([("model", base_codec::json_str("claude-sonnet-5-5"))]))])) {
+    Ok(_) => ()
+    Err(e) => panic("workerBind put failed: " + e.message)
+  }
+  match put("cm", base_codec::json_obj([("kind", base_codec::json_str("slack"))])) {
+    Ok(_) => ()
+    Err(e) => panic("kind put failed: " + e.message)
+  }
+  if saved_worker() != "" { panic("workerBind kept off a Comma connect: " + saved_worker()) }
+}
+
+test "build_connect_overview_inputs shows bind and a Comma connect's workerBind whole: effort and profiles too" {
+  let cfg = match base_codec::json_parse(
+    "{\"connects\":[{\"id\":\"cm\",\"kind\":\"comma\",\"bind\":{\"runtime\":\"claude\",\"model\":\"claude-opus-5-5\",\"effort\":\"high\",\"profiles\":[\"p1\",\"p2\"]},\"workerBind\":{\"runtime\":\"codex\",\"model\":\"gpt-6.2-sol\",\"effort\":\"medium\",\"profile\":\"px\"}},{\"id\":\"sl\",\"kind\":\"slack\",\"bind\":{}}]}",
+  ) {
+    base_codec::JsonParseResult::Ok(j) => j
+    base_codec::JsonParseResult::Err(e) => panic("bad JSON: " + e)
+  }
+  let rows = build_connect_overview_inputs(cfg, w3b_owner("ws-main"), "ws-main", None)
+  if rows.length() != 2 { panic("two connects") }
+  let cm = base_codec::json_stringify(station_api::sanitize_connect(rows[0]))
+  if !cm.contains("\"bind\":{\"runtime\":\"claude\",\"model\":\"claude-opus-5-5\",\"effort\":\"high\",\"profile\":null,\"profiles\":[\"p1\",\"p2\"]}") {
+    panic("bind shown as " + cm)
+  }
+  if !cm.contains("\"workerBind\":{\"runtime\":\"codex\",\"model\":\"gpt-6.2-sol\",\"effort\":\"medium\",\"profile\":\"px\"}") {
+    panic("workerBind shown as " + cm)
+  }
+  let sl = base_codec::json_stringify(station_api::sanitize_connect(rows[1]))
+  if !sl.contains("\"bind\":{\"runtime\":\"claude\",\"model\":null,\"effort\":null,\"profile\":null}") || sl.contains("workerBind") {
+    panic("a Slack connect shown as " + sl)
+  }
 }

@@ -843,6 +843,11 @@ test("PUT /connects/:id keeps, sets, checks and clears a Comma connect's workerB
   assert.equal(saved().workerBind, undefined);
   assert.equal(shown(ov2).workerBind, null);
   assert.equal(hubConfig(s.rig.raw, s.rig.dir).connects.find((c) => c.id === "cm")!.workerBind, undefined);
+
+  // A connect that is no Comma one any more keeps none.
+  await edits.putConnect(req, "cm", { workerBind: { model: "sonnet" } });
+  await edits.putConnect(req, "cm", { kind: "slack" });
+  assert.equal(saved().workerBind, undefined);
   await close();
 });
 

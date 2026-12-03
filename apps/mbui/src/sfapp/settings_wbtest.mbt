@@ -826,9 +826,9 @@ test "Comma: a connect's page says Comma's words, no way of making sessions and 
     assert_true(t.find(w) is Some(_), msg=w + ": " + t.words().map(fn(x) { x.0 }).join("|"))
   }
   assert_true(t.query(Link, label="会话") is None, msg="its way of making sessions is one: no row to change it")
-  // (its note under the model: no single session to switch)
-  assert_true(t.find("运行于 Claude Code，创建后无法更改；如需使用其他运行时，请新建连接。") is Some(_))
-  assert_true(t.find("单会话的当前会话下一条起用新模型") is None)
+  // (its note under the model, of a station that lets its runtime change: no single session to switch)
+  assert_true(t.find("运行于 Claude Code。新会话用新设置。") is Some(_), msg=t.words().map(fn(x) { x.0 }).join("|"))
+  assert_true(t.find("单会话") is None)
   assert_true(t.find("Slack") is None, msg=t.words().map(fn(x) { x.0 }).join("|"))
   t.click(Button, label="更多")
   t.frame()

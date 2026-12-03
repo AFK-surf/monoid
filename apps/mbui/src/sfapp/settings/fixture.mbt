@@ -5313,7 +5313,8 @@ pub fn fixture_topic(mode : String, name : String, params : Map[String, Json]) -
                     _ => fx_connect("k1", "星火助手", "online", "在线", "multi-session")
                   },
                 ),
-                ("runtimeChanges", Json::boolean(mode == "settings-connect-switch")),
+                // (a station that takes a Comma connect's Workers' own model lets its runtime change too)
+                ("runtimeChanges", Json::boolean(mode == "settings-connect-switch" || mode == "settings-connect-comma")),
                 (
                   "sessions",
                   if mode == "settings-connect-comma" || mode == "settings-connect-feishu" || mode == "settings-connect-group" || fx_group_made.val {

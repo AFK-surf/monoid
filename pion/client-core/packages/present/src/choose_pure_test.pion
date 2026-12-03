@@ -215,3 +215,18 @@ test "a preset's summary, maker, runtime and first folder; how wide words are" {
   cpt_must(usual_text_span("200K") > usual_text_span("1.1M"), "200K wider")
   cpt_must(usual_text_span("CC / Codex · High · TUI · Fast") > usual_text_span("Codex / CC · High · Ultrafast"), "mixed")
 }
+
+test "choose_of: a connect's control and its Comma Workers' own (connect-worker:)" {
+  match choose_of("connect:c1", "en") {
+    Ok(ChooseOf::Connect(id, worker)) => if id != "c1" || worker { panic("connect:c1") }
+    _ => panic("connect:c1 not a connect")
+  }
+  match choose_of("connect-worker:c1", "en") {
+    Ok(ChooseOf::Connect(id, worker)) => if id != "c1" || !worker { panic("connect-worker:c1") }
+    _ => panic("connect-worker:c1 not a connect's Workers")
+  }
+  match choose_of("connect-worker:", "en") {
+    Err(_) => ()
+    Ok(_) => panic("connect-worker: names none")
+  }
+}

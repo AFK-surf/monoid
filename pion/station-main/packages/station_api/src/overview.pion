@@ -410,10 +410,10 @@ pub struct ConnectOverviewInput {
   pub workspace : Option[String]
   pub enabled : Bool
   pub mode : String
-  pub runtime : String
-  pub model : Option[String]
-  pub profile : Option[String]
-  /// A Comma connect's Workers' own run as shown (`Json::Null`: they follow `bind`); said of Comma connects alone.
+  /// Its `bind` as shown (`runtime`, `model`, `effort`, `profile`, and `profiles` when more than one).
+  pub bind : base_codec::Json
+  /// A Comma connect's Workers' own run shown as `bind` is (`Json::Null`: they follow `bind`); said of Comma
+  /// connects alone.
   pub worker_bind : base_codec::Json
   pub slack_app_token : String
   pub slack_bot_token : String
@@ -437,14 +437,7 @@ pub fn sanitize_connect(c : ConnectOverviewInput) -> base_codec::Json {
     ("enabled", base_codec::json_bool(c.enabled)),
     ("mode", base_codec::json_str(c.mode)),
     ("requireMention", base_codec::json_bool(true)),
-    (
-      "bind",
-      base_codec::json_obj([
-        ("runtime", base_codec::json_str(c.runtime)),
-        ("model", opt_str_json(c.model)),
-        ("profile", opt_str_json(c.profile)),
-      ]),
-    ),
+    ("bind", c.bind),
     (
       "slack",
       base_codec::json_obj([

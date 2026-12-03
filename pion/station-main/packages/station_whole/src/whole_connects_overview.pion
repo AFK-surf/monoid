@@ -20,8 +20,8 @@ pub fn resolve_feishu_base_url(cfg_base : String) -> Option[String] {
   }
 }
 
-/// A connect's `workerBind` as `GET /overview` shows it (`overview.ts` `shownBind`): its runtime, model, effort, the
-/// profile it keeps to, and its profiles when more than one.
+/// A connect's `bind` or `workerBind` as `GET /overview` shows it (`overview.ts` `shownBind`): its runtime (Claude
+/// where none), model, effort, the profile it keeps to, and its profiles when more than one.
 fn connect_overview_bind(b : base_codec::Json) -> base_codec::Json {
   let opt = fn(key : String) -> base_codec::Json {
     match station_common::json_str_field(b, key) {
@@ -51,7 +51,7 @@ fn connect_overview_bind(b : base_codec::Json) -> base_codec::Json {
     _ => if profiles.length() == 1 { base_codec::json_str(profiles[0]) } else { base_codec::Json::Null }
   }
   let fields : Array[(String, base_codec::Json)] = [
-    ("runtime", opt("runtime")),
+    ("runtime", match opt("runtime") { base_codec::Json::Null => base_codec::json_str("claude"); r => r }),
     ("model", opt("model")),
     ("effort", opt("effort")),
     ("profile", profile),
@@ -93,22 +93,7 @@ pub fn build_connect_overview_inputs(
     let enabled = station_common::json_bool_field(ce, "enabled") != Some(false)
     let raw_mode = jstr_trim(ce, "mode")
     let mode = if raw_mode.length() > 0 { raw_mode } else { "multi-session" }
-    let bind_obj = base_codec::json_get(ce, "bind")
-    let runtime = match bind_obj {
-      Some(b) => {
-        let r = jstr_trim(b, "runtime")
-        if r.length() > 0 { r } else { "claude" }
-      }
-      None => "claude"
-    }
-    let model = match bind_obj {
-      Some(b) => station_common::json_str_field(b, "model")
-      None => None
-    }
-    let profile = match bind_obj {
-      Some(b) => station_common::json_str_field(b, "profile")
-      None => None
-    }
+    let bind = connect_overview_bind(match base_codec::json_get(ce, "bind") { Some(b) => b; None => base_codec::json_obj([]) })
     let worker_bind = match base_codec::json_get(ce, "workerBind") {
       Some(base_codec::Json::Obj(fs)) => connect_overview_bind(base_codec::json_obj(fs))
       _ => base_codec::Json::Null
@@ -143,9 +128,7 @@ pub fn build_connect_overview_inputs(
         workspace: cws_opt,
         enabled: enabled,
         mode: mode,
-        runtime: runtime,
-        model: model,
-        profile: profile,
+        bind: bind,
         worker_bind: worker_bind,
         slack_app_token: slack_app,
         slack_bot_token: slack_bot,

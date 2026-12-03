@@ -143,7 +143,9 @@ pub enum ChooseOf {
   New
   Board(String)
   Session(String)
-  Connect(String)
+  /// (`connect:<id>`: what a connect runs on; `connect-worker:<id>`, `true`: what a Comma connect's Workers run on,
+  /// theirs or else the connect's)
+  Connect(String, Bool)
   ConnectNew(String)
 }
 
@@ -170,7 +172,10 @@ pub fn choose_of(o : String, lang : String) -> Result[ChooseOf, String] {
       return Ok(ChooseOf::Board(rest))
     }
     if head == "connect" && rest.length() > 0 {
-      return Ok(ChooseOf::Connect(rest))
+      return Ok(ChooseOf::Connect(rest, false))
+    }
+    if head == "connect-worker" && rest.length() > 0 {
+      return Ok(ChooseOf::Connect(rest, true))
     }
   }
   Err(i18n::tr(lang, "core-logic.choose.error.no_such", args=[("of", o)]))

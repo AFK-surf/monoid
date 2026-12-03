@@ -280,8 +280,8 @@ export function connectEdits(deps: ConnectEditDeps) {
       if (existing === undefined && home() !== null && r.viewer.workspace !== home()) next.workspace = r.viewer.workspace;
       const b = made.bind;
       next.bind = b;
-      // A Comma connect's Workers' own run (comma/cmft.ts): kept as it was unless given, cleared by null, else checked
-      // as `bind` is, from what they ran on before (none: from `bind`).
+      // A Comma connect's Workers' own run (comma/cmft.ts): kept as it was unless given (gone once it is no Comma
+      // connect), cleared by null, else checked as `bind` is, from what they ran on before (none: from `bind`).
       const oldWorker: Json = isObject(existing?.workerBind) ? existing.workerBind : null;
       if (i.workerBind === null) {
         // (cleared: its Workers follow `bind` again)
@@ -289,7 +289,7 @@ export function connectEdits(deps: ConnectEditDeps) {
         if (!isObject(i.workerBind)) throw new Refused(400, "workerBind must be an object or null");
         if (next.kind !== "comma") throw new Refused(400, "workerBind is for a Comma connect");
         next.workerBind = bindOf(raw, lang, i.workerBind, oldWorker, oldWorker === null ? runtime : null).bind;
-      } else if (oldWorker !== null) next.workerBind = oldWorker;
+      } else if (oldWorker !== null && next.kind === "comma") next.workerBind = oldWorker;
       // (checked before it is saved: a model its session cannot run is refused for both)
       const bound = hub !== undefined && oldBind !== null && next.mode === "single-session" ? hub.store.binding(id) : null;
       if (hub !== undefined && bound !== null) {
