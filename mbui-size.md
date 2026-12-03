@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [3933ac5b6](https://github.com/AFK-surf/monoid/commit/3933ac5b6a1ccf5d98f69de932ccce1ac891404b) fix(station): forward valid peer ips from shared r | 0 | 0 | 0 | 31.87 |  | 35.95 | 72.67 | 124.6 | 115.16 |
 | [178d230a9](https://github.com/AFK-surf/monoid/commit/178d230a9ff974c085100bab3119489c944e109e) feat(pion-core): add host, way, silence and the ag | 0 | 0 | 0 | 31.87 |  | 35.95 | 72.67 | 124.6 | 115.16 |
 | [515f51b3a](https://github.com/AFK-surf/monoid/commit/515f51b3a5dcf7089f12ab9fa61589a92e6b7098) perf(pion-app): keep STILLFAIL_CORE=ts single-thre | 0 | 0 | 0 | 31.87 |  | 35.95 | 72.67 | 124.6 | 115.16 |
 | [e63960ccb](https://github.com/AFK-surf/monoid/commit/e63960ccb62d039888f5a03d01c2976d226cc8fa) fix(ci): avoid unretried promisor checkouts in pip | 0 | 0 | 0 | 31.88 |  | 35.95 | 72.67 | 124.6 | 128.62 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [851fed047](https://github.com/AFK-surf/monoid/commit/851fed047200c34c730c26a6006866cb93a0900a) fix(ci): catch slow native downloads via rolling r | 3.07 | 4.21 | 17.94 | 31.78 |  | 35.71 | 72.54 | 123.96 | 120.5 |
 | [cc2bfec69](https://github.com/AFK-surf/monoid/commit/cc2bfec69435a718dc3b48dbc89c2a546cfc744c) fix(helper): count home folders as granted when AM | 3.07 | 4.21 | 17.94 | 31.78 |  | 35.71 | 72.54 | 124.13 | 120.7 |
 | [07eca8a05](https://github.com/AFK-surf/monoid/commit/07eca8a0556f2b6295823cf0af553be43d9c2148) ci(stable): build the MoonBit reader for releases  | 3.07 | 4.21 | 17.94 | 31.78 |  | 35.71 | 72.54 | 124.13 | 120.7 |
-| [bf9fef426](https://github.com/AFK-surf/monoid/commit/bf9fef426d6a56f7bdd5ddba8270608bf805e427) feat(pion/client-core): read station parts as they | 3.07 | 4.21 | 17.94 | 31.78 |  | 35.71 | 72.54 | 124.13 | 120.7 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [3933ac5b6](https://github.com/AFK-surf/monoid/commit/3933ac5b6a1ccf5d98f69de932ccce1ac891404b) fix(station): forward valid peer ips from shared r | 0.62 | 0.82 | 3.15 | 4.15 | 7.7 | 2.33 | 6.51 | 58.92 |
 | [178d230a9](https://github.com/AFK-surf/monoid/commit/178d230a9ff974c085100bab3119489c944e109e) feat(pion-core): add host, way, silence and the ag | 0.62 | 0.82 | 3.15 | 4.15 | 7.7 | 2.33 | 6.51 | 58.97 |
 | [515f51b3a](https://github.com/AFK-surf/monoid/commit/515f51b3a5dcf7089f12ab9fa61589a92e6b7098) perf(pion-app): keep STILLFAIL_CORE=ts single-thre | 0.62 | 0.82 | 3.15 | 4.15 | 7.7 | 2.33 | 6.51 | 59.38 |
 | [e63960ccb](https://github.com/AFK-surf/monoid/commit/e63960ccb62d039888f5a03d01c2976d226cc8fa) fix(ci): avoid unretried promisor checkouts in pip | 0.62 | 0.82 | 3.15 | 4.15 | 7.7 | 2.33 | 6.51 | 59.07 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [851fed047](https://github.com/AFK-surf/monoid/commit/851fed047200c34c730c26a6006866cb93a0900a) fix(ci): catch slow native downloads via rolling r | 0.62 | 0.81 | 3.13 | 4.14 | 7.68 | 2.31 | 6.46 | 59.1 |
 | [cc2bfec69](https://github.com/AFK-surf/monoid/commit/cc2bfec69435a718dc3b48dbc89c2a546cfc744c) fix(helper): count home folders as granted when AM | 0.62 | 0.81 | 3.13 | 4.14 | 7.68 | 2.31 | 6.46 | 59.34 |
 | [07eca8a05](https://github.com/AFK-surf/monoid/commit/07eca8a0556f2b6295823cf0af553be43d9c2148) ci(stable): build the MoonBit reader for releases  | 0.62 | 0.81 | 3.13 | 4.14 | 7.68 | 2.31 | 6.46 | 58.84 |
-| [bf9fef426](https://github.com/AFK-surf/monoid/commit/bf9fef426d6a56f7bdd5ddba8270608bf805e427) feat(pion/client-core): read station parts as they | 0.62 | 0.81 | 3.13 | 4.14 | 7.68 | 2.31 | 6.46 | 59.05 |
