@@ -3,6 +3,7 @@ import "host_http"
 import "host_shim"
 import "host_upkeep"
 import "station_common"
+import "station_drivers"
 import "station_jobs"
 import "station_sys"
 
@@ -12,6 +13,9 @@ import "station_sys"
 let PROFILE_LOGIN_EVENTS : Int64 = 137438953472L
 let PROFILE_LOGIN_TIMEOUT_MS : Int64 = 900000L
 let PROFILE_LOGIN_OUTPUT_MAX : Int = 16384
+// The active-session cap a newly signed-in subscription is given (accounts/index.ts
+// `DEFAULT_NEW_SUBSCRIPTION_MAX_CONCURRENT_SESSIONS`).
+let NEW_SUBSCRIPTION_MAX_CONCURRENT_SESSIONS : Int = 8
 
 struct ProfileLogin {
   id : String
@@ -273,6 +277,28 @@ fn is_scrubbed_login_var(k : String) -> Bool {
   k == "BROWSER" || k == "GH_BROWSER" || k == "TERM"
 }
 
+// Where a sign-in's `security` stand-in lives (no-keychain.ts `stubDirSoon`, under the data directory as the whole
+// station keeps it): made again when missing or another, never `None` but when it cannot be written.
+fn no_keychain_dir(data : String) -> Option[String] {
+  let dir = data + "/run/no-keychain"
+  let path = dir + "/security"
+  match station_sys::read_file_strict(path) {
+    Ok(b) if b.to_string() == station_drivers::NO_KEYCHAIN_STUB => return Some(dir)
+    _ => ()
+  }
+  let _ = station_sys::mkdir_mode(data + "/run", mode=448)
+  let _ = station_sys::mkdir_mode(dir, mode=448)
+  if station_sys::write_file_atomic(path, station_drivers::NO_KEYCHAIN_STUB.to_bytes(), mode=493) { Some(dir) } else { None }
+}
+
+// The sign-in's PATH: the stand-ins for a browser first, and, for Claude Code on a Mac, the `security` that keeps its
+// login off the keychain before them (login.ts `fileCredentialsSoon`): the keychain item is named for the config
+// directory's path, which is renamed once signed in, so the login has to be the file in its home.
+fn login_path(path : String, shims : String, no_keychain : Option[String]) -> String {
+  let base = if path == "" { shims } else { shims + ":" + path }
+  match no_keychain { Some(dir) => dir + ":" + base; None => base }
+}
+
 fn ProfileLogins::start_login(self : ProfileLogins, body : String) -> host_http::Reply {
   let parsed = match base_codec::json_parse(body) { Ok(v) => v; Err(_) => return reply(400, "{\"error\":\"invalid JSON\"}") }
   let runtime = field(parsed, "runtime").trim()
@@ -288,17 +314,28 @@ fn ProfileLogins::start_login(self : ProfileLogins, body : String) -> host_http:
   for d in [run_dir, shims] { let _ = station_sys::mkdir_mode(d, mode=448) }
   let shim = "#!/bin/sh\nexit 0\n".to_bytes()
   for name in ["browser", "open", "xdg-open"] { let _ = station_sys::write_file_atomic(shims + "/" + name, shim, mode=493) }
+  let no_keychain : Option[String] = if runtime == "claude" && station_sys::os_name() == "darwin" {
+    match no_keychain_dir(self.data) {
+      Some(d) => Some(d)
+      None => {
+        let _ = (station_jobs::sys_fs().remove_dir_all)(home)
+        return reply(500, "{\"error\":\"cannot keep Claude Code's sign-in off the keychain\"}")
+      }
+    }
+  } else {
+    None
+  }
   let env : Array[String] = []
-  let mut has_path = false
+  let mut path = ""
   for entry in station_sys::env_all() {
     let eq = entry.index_of("=")
     if eq <= 0 { continue }
     let k = entry.slice(0, eq)
     let v = entry.slice(eq + 1, entry.length())
     if is_scrubbed_login_var(k) { continue }
-    if k == "PATH" { has_path = true; env.push("PATH=" + shims + ":" + v) } else { env.push(entry) }
+    if k == "PATH" { path = v } else { env.push(entry) }
   }
-  if !has_path { env.push("PATH=" + shims) }
+  env.push("PATH=" + login_path(path, shims, no_keychain))
   env.push("TERM=xterm-256color")
   env.push("BROWSER=" + shims + "/browser")
   env.push("GH_BROWSER=" + shims + "/browser")
@@ -481,6 +518,9 @@ fn ProfileLogins::settle_done(self : ProfileLogins, w : World, p : ProfileLogin)
     ("access", base_codec::json_obj([("kind", base_codec::json_str("subscription"))])),
     ("home", base_codec::json_str("homes/" + profile_id)),
     ("env", base_codec::json_obj([])),
+    // (as accounts/index.ts makes a signed-in subscription: a cap on its active sessions, guarded while new)
+    ("maxConcurrentSessions", base_codec::json_int(NEW_SUBSCRIPTION_MAX_CONCURRENT_SESSIONS)),
+    ("newAccountProtection", base_codec::json_bool(true)),
   ])
   let saved = host_upkeep::update_config(w, self.data, fn(cfg : Array[(String, base_codec::Json)]) -> Result[Bool, String] {
     let next : Array[base_codec::Json] = []

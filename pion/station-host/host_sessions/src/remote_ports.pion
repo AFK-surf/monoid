@@ -40,6 +40,12 @@ fn is_link(path : String) -> Bool { station_sys::readlink(path).is_some() }
 // A path under `root` for a transfer (jobs/remote.ts `filePath`): relative, without `.` or `..`, and no link at
 // any step of it, so a link planted in the workspace never takes a transfer elsewhere. `create`: its directory made.
 fn transfer_path(root : String, relative : String, create : Bool) -> Result[String,String] {
+  transfer_path_at(root, relative, create, false)
+}
+
+// `transfer_path`, the last step of it let be a link (`last_link`: a directory sync's own links, read or written
+// as links, dirsync.ts `patchOf`); every step before it still none.
+fn transfer_path_at(root : String, relative : String, create : Bool, last_link : Bool) -> Result[String,String] {
   if is_link(root) { return Err("transfer root is a symbolic link") }
   if relative.starts_with("/") { return Err("file path must be relative, without . or ..") }
   let parts : Array[String] = []
@@ -53,9 +59,9 @@ fn transfer_path(root : String, relative : String, create : Bool) -> Result[Stri
   }
   if parts.length()==0 { return Err("file path must be relative, without . or ..") }
   let mut out = root
-  for part in parts {
-    out = out+"/"+part
-    if is_link(out) { return Err("file path contains a symbolic link") }
+  for i in 0..<parts.length() {
+    out = out+"/"+parts[i]
+    if is_link(out) && !(last_link && i == parts.length()-1) { return Err("file path contains a symbolic link") }
   }
   if create { let _ = station_sys::mkdir_p(nodepath::dirname("/",out)) }
   Ok(out)

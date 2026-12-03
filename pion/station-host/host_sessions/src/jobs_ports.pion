@@ -253,24 +253,21 @@ fn Remoting::new_job(self : Remoting, args : Array[base_codec::Json], reply : (R
     watch:(match arg(args,5) { Bool(b) => b; _ => false }),queued:queued,screen:flag("screen"),small:flag("small"),
     ran_at:if queued { None } else { Some(now) },notices:[],next_restart_at:None,stop_deadline_at:None,
   }
-  match station_store::insert_job(self.db,saved_job(j)) { Err(e) => { reply(Err(rpc_err(e.message))); return }; Ok(_) => () }
-  let sandbox_arg = match arg(args,8) {
-    Obj(fs) => {
-      let obj = base_codec::json_obj(fs)
-      let sb_json = base_codec::json_stringify(obj)
-      match self.db.run("UPDATE jobs SET size=?1 WHERE id=?2", [base_codec::json_str(sb_json), base_codec::json_str(id)]) {
-        Err(e) => { reply(Err(rpc_err(e.message))); return }
-        Ok(_) => ()
-      }
-      self.job_sandboxes.set(id, obj)
-      Some(obj)
-    }
-    _ => None
-  }
+  let sandbox_arg : Option[base_codec::Json] = match arg(args,8) { Obj(fs) => Some(base_codec::json_obj(fs)); _ => None }
+  match insert_job_with_sandbox(self.db, j, sandbox_arg) { Err(e) => { reply(Err(rpc_err(e))); return }; Ok(_) => () }
+  match sandbox_arg { Some(obj) => self.job_sandboxes.set(id, obj); None => () }
   self.jobs.jobs.set(id,j)
   self.jobs.job_ids.push(id)
   self.jobs.token_to_job.set(token,id)
   reply(Ok(job_row_with(j, sandbox_arg)))
+}
+
+// A job's row with where it runs (`size`, the sandbox's place: store/rows.ts `toJob`) in the one write: a job of a
+// sandbox is never kept, however briefly, as one of this host.
+fn insert_job_with_sandbox(db : sql_db::Db, j : station_jobs::JobRecord, sandbox : Option[base_codec::Json]) -> Result[Unit, String] {
+  let saved = saved_job(j)
+  let row = match sandbox { Some(place) => { ..saved, size: Some(base_codec::json_stringify(place)) }; None => saved }
+  match station_store::insert_job(db, row) { Ok(_) => Ok(()); Err(e) => Err(e.message) }
 }
 
 // Resolves the shell command for a job. Fail-closed for sandboxed jobs: if the persisted sandbox target is

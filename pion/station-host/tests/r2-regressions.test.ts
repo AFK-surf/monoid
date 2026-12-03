@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
-import { type ChildProcess, spawn } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { type ChildProcess, spawn, spawnSync } from "node:child_process";
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer as createHttpServer, request } from "node:http";
 import { type AddressInfo, createServer, type Server } from "node:net";
 import { tmpdir } from "node:os";
@@ -9,6 +9,7 @@ import { createInterface } from "node:readline";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { mbStationBinary } from "../../../station/test/mb-harness.ts";
+import { Store } from "../../../station/src/store/store.ts";
 
 const binary = mbStationBinary();
 const skip = binary === null ? "station-host binary is not built" : process.platform === "win32" ? "Unix descriptors only" : false;
@@ -29,7 +30,7 @@ after(async () => {
   for (const d of dirs) rmSync(d, { recursive: true, force: true });
 });
 
-const TOOLS = ["sh", "mv", "cat", "sleep", "echo", "printf", "env", "ls", "rm", "mkdir", "cp", "dirname", "basename", "sed", "tr", "head", "wc", "uname", "ps", "id", "kill", "curl", "base64", "git"];
+const TOOLS = ["sh", "mv", "cat", "sleep", "echo", "printf", "env", "ls", "rm", "mkdir", "cp", "dirname", "basename", "sed", "tr", "head", "wc", "uname", "ps", "id", "kill", "curl", "base64", "git", "ln", "touch", "chmod"];
 function binOf(name: string): string {
   const found = [...(process.env.PATH ?? "").split(":").filter((d) => d !== ""), "/usr/bin", "/bin", "/usr/sbin", "/sbin"].map((d) => join(d, name)).find((p) => existsSync(p));
   return found ?? "";
@@ -110,6 +111,84 @@ async function freePort(): Promise<number> {
   });
 }
 
+/// What comes true within `ms` (a real process's end, which nothing here can be told of).
+async function within<T>(what: string, ms: number, look: () => Promise<T | null> | T | null): Promise<T> {
+  const until = Date.now() + ms;
+  for (;;) {
+    const got = await look();
+    if (got !== null) return got;
+    if (Date.now() > until) throw new Error(`not within ${ms} ms: ${what}`);
+    await new Promise((r) => setTimeout(r, 50));
+  }
+}
+
+/// An agent's tool through the agents' door, as the session the bearer names.
+async function tool(port: number, token: string, name: string, args: unknown = {}): Promise<{ text: string; error: boolean }> {
+  const r = await new Promise<{ status: number; body: string }>((resolve, reject) => {
+    const req = request({ host: "127.0.0.1", port, path: "/mcp", method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${token}` } }, (res) => {
+      let text = "";
+      res.on("data", (d) => (text += d));
+      res.on("end", () => resolve({ status: res.statusCode!, body: text }));
+    });
+    req.on("error", reject);
+    req.end(JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }));
+  });
+  assert.equal(r.status, 200, r.body);
+  const said = JSON.parse(r.body);
+  assert.equal(said.error, undefined, r.body);
+  return { text: said.result.content[0].text, error: said.result.isError === true };
+}
+
+/// An event stream of the local admin door, its frames parsed as they come (`event`, `id`, `data`), and its head.
+function eventStream(port: number, path: string, headers: Record<string, string> = {}) {
+  const frames: { event: string; id: string | null; data: string }[] = [];
+  let head: Record<string, string | string[] | undefined> = {};
+  const waiters: (() => void)[] = [];
+  let buf = "";
+  const req = request({ host: "127.0.0.1", port, path, method: "GET", headers }, (res) => {
+    head = res.headers;
+    res.on("data", (d) => {
+      buf += d.toString();
+      for (let at = buf.indexOf("\n\n"); at >= 0; at = buf.indexOf("\n\n")) {
+        const block = buf.slice(0, at);
+        buf = buf.slice(at + 2);
+        let event = "message";
+        let id: string | null = null;
+        const data: string[] = [];
+        for (const line of block.split("\n")) {
+          if (line.startsWith("event: ")) event = line.slice(7);
+          else if (line.startsWith("id: ")) id = line.slice(4);
+          else if (line.startsWith("data: ")) data.push(line.slice(6));
+        }
+        frames.push({ event, id, data: data.join("\n") });
+      }
+      for (const w of waiters.splice(0)) w();
+    });
+    res.on("error", () => {});
+  });
+  req.on("error", () => {});
+  req.end();
+  const next = (what: string, ok: (f: { event: string; id: string | null; data: string }) => boolean) =>
+    new Promise<{ event: string; id: string | null; data: string }>((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error(`never told: ${what}; told ${JSON.stringify(frames)}`)), 10_000);
+      const look = () => {
+        const found = frames.find(ok);
+        if (found !== undefined) {
+          clearTimeout(timer);
+          resolve(found);
+        } else waiters.push(look);
+      };
+      look();
+    });
+  const lastId = () => [...frames].reverse().find((f) => f.id !== null)?.id ?? null;
+  return { frames, next, lastId, head: () => head, close: () => req.destroy() };
+}
+
+const inWorkspace = (data: string) => {
+  mkdirSync(join(data, "mesh"), { recursive: true });
+  writeFileSync(join(data, "mesh", "cloud.json"), JSON.stringify({ origin: "http://127.0.0.1:9", station: "st-here", workspace: "w1", workspace_name: "W", name: "here", relay_url: "", relay_urls: [], grant_keys: null, peers: [], revocations: [] }));
+};
+
 test("P1-4: Claude new account login enters needs_code and POST /admin-api/logins/:id/code completes profile", { skip }, async () => {
   const data = fresh("claude-login-data");
   const app = fresh("claude-login-app");
@@ -169,7 +248,11 @@ exit 1
     assert.equal(doneEntry?.job?.state, "done", JSON.stringify(doneEntry));
     assert.ok(doneEntry?.created, "profile created");
     const cfg = JSON.parse(readFileSync(join(data, "config.json"), "utf8"));
-    assert.ok((cfg.profiles ?? []).some((p: any) => p.id === doneEntry.created && p.runtime === "claude"));
+    const made = (cfg.profiles ?? []).find((p: any) => p.id === doneEntry.created);
+    assert.equal(made?.runtime, "claude", JSON.stringify(cfg.profiles));
+    // (as accounts/index.ts saves a signed-in subscription: its active sessions capped, guarded while new)
+    assert.equal(made.maxConcurrentSessions, 8, JSON.stringify(made));
+    assert.equal(made.newAccountProtection, true, JSON.stringify(made));
   } finally {
     s.tell({ op: "stop" });
     await s.ended;
@@ -302,40 +385,156 @@ done
     assert.equal(opened.status, 200, opened.body);
     const { key, thread: { id: thread } } = JSON.parse(opened.body);
 
-    // (the stream's first bytes say it is listening: the message goes only after them)
-    let listening: () => void = () => {};
-    const heard = new Promise<void>((r) => (listening = r));
-    const received = new Promise<string>((resolve, reject) => {
-      const timer = setTimeout(() => reject(new Error("timed out waiting for live SSE event")), 10_000);
-      const req = request({ host: "127.0.0.1", port, path: `/admin-api/events?live=${encodeURIComponent(key)}`, method: "GET" }, (res) => {
-        let buf = "";
-        res.on("data", (d) => {
-          buf += d.toString();
-          listening();
-          if (buf.includes("event: live") && buf.includes("live-progress-marker")) {
-            clearTimeout(timer);
-            req.destroy();
-            resolve(buf);
-          }
-        });
-      });
-      req.on("error", (e) => {
-        if ((e as any).code !== "ECONNRESET") {
-          clearTimeout(timer);
-          reject(e);
-        }
-      });
-      req.end();
-    });
-
-    await heard;
-    const msg = await ask(port, `/admin-api/threads/${thread}/messages`, { body: JSON.stringify({ text: "hello" }) });
-    assert.equal(msg.status, 200, msg.body);
-    const sse = await received;
-    assert.ok(sse.includes("event: live"), sse);
-    assert.ok(sse.includes("live-progress-marker"), sse);
+    // Following that session and one more on one stream (`live`, repeated), as the core asks it.
+    const stream = eventStream(port, `/admin-api/events?live=${encodeURIComponent(key)}&live=${encodeURIComponent("chat:none")}`);
+    try {
+      await stream.next("the stream's start", (f) => f.id !== null);
+      const msg = await ask(port, `/admin-api/threads/${thread}/messages`, { body: JSON.stringify({ text: "hello" }) });
+      assert.equal(msg.status, 200, msg.body);
+      const live = await stream.next("a live step of the session", (f) => f.event === "live" && f.data.includes("live-progress-marker"));
+      const told = JSON.parse(live.data);
+      // (events.ts `live`: the step with its session's `key` beside it, which the core's sync.ts dispatches on)
+      assert.equal(told.key, key, live.data);
+      assert.equal(told.type, "step", live.data);
+      assert.equal(typeof told.event, "object", live.data);
+      assert.equal(live.id, null, "a live step is not of the log");
+      // What the log tells comes on this same stream too (a title set: the thread changed).
+      const titled = await ask(port, `/admin-api/threads/${thread}/title`, { method: "PUT", body: JSON.stringify({ title: "renamed" }) });
+      assert.equal(titled.status, 200, titled.body);
+      const changed = await stream.next("the thread changed", (f) => f.event === "chat-changed");
+      assert.ok(changed.id !== null, "of the log, with its id");
+    } finally {
+      stream.close();
+    }
   } finally {
     s.tell({ op: "stop" });
     await s.ended;
   }
+});
+
+test("P1-2: a stream away while a sign-in came to need approval, back from its last id, is told the overview as it is now", { skip }, async () => {
+  const data = fresh("resume-data");
+  const app = fresh("resume-app");
+  const path = toolsPath({
+    codex: `#!/bin/sh
+if [ "$1" = "login" ]; then
+  printf 'Follow these steps to sign in:\\n1. Open this link in your browser\\n   https://auth.openai.com/codex/device\\n2. Enter this one-time code\\n   ABCD-12345\\n'
+  sleep 30
+fi
+exit 1
+`,
+  });
+  const s = await launch(data, app, { PATH: path });
+  try {
+    await s.next("ready", (m) => m.ready === true);
+    const port = (await s.next("mcp", (m) => m.serving === "mcp")).port as number;
+    const first = eventStream(port, "/admin-api/events");
+    await first.next("the overview", (f) => f.event === "overview");
+    const cursor = first.lastId();
+    assert.ok(cursor !== null, JSON.stringify(first.frames));
+    first.close();
+    // Away: a sign-in begun, and come to wait on its approval.
+    const started = await ask(port, "/admin-api/logins", { body: JSON.stringify({ runtime: "codex" }) });
+    assert.equal(started.status, 200, started.body);
+    const { id } = JSON.parse(started.body);
+    await within("the sign-in waits on its approval", 10_000, async () => {
+      const ov = JSON.parse((await ask(port, "/admin-api/overview")).body);
+      return (ov.logins ?? []).some((l: any) => l.id === id && l.job?.state === "needs_approval") ? true : null;
+    });
+    // Back from where it was: resumed, and told the overview it missed.
+    const back = eventStream(port, "/admin-api/events", { "last-event-id": cursor! });
+    try {
+      const ov = await back.next("the overview it missed", (f) => f.event === "overview" && f.data.includes("needs_approval"));
+      assert.equal(back.head()["stillfail-resumed"], "1");
+      const login = JSON.parse(ov.data).logins.find((l: any) => l.id === id);
+      assert.equal(login.job.state, "needs_approval", ov.data);
+      assert.ok(ov.id !== null && ov.id !== cursor, "under an id past where it was");
+    } finally {
+      back.close();
+      await ask(port, `/admin-api/logins/${id}`, { method: "DELETE" });
+    }
+  } finally {
+    s.tell({ op: "stop" });
+    await s.ended;
+  }
+});
+
+test("P1-3: a task in a synced directory outside Git brings back a file changed and a link pointed elsewhere as one patch", { skip }, async () => {
+  const data = fresh("dirsync-data");
+  const app = fresh("dirsync-app");
+  const work = fresh("dirsync-work");
+  inWorkspace(data);
+  const s = await launch(data, app);
+  await s.next("ready", (m) => m.ready === true);
+  const door = (await s.next("mcp", (m) => m.serving === "mcp")).port as number;
+  const store = Store.open(join(data, "stillfail.db"), join(data, "archive"), { currentTimeMillisUnsafe: () => Date.now() } as never);
+  try {
+    store.insertSession({ key: "s1", connect: "ember", runtime: "claude", profile: "cc", workspace: work, token: "t1", createdAt: Date.now(), lastActiveAt: Date.now() });
+    const src = join(work, "src");
+    mkdirSync(src);
+    writeFileSync(join(src, "a.txt"), "before\n");
+    writeFileSync(join(src, "b.txt"), "the other\n");
+    symlinkSync("a.txt", join(src, "ln"));
+    const task = { station: "self", key: "p13" };
+    const prep = await tool(door, "t1", "station_task", { ...task, action: "prepare", name: "change", command: "printf 'after\\n' > a.txt; rm ln; ln -s b.txt ln", dir: src });
+    assert.equal(prep.error, false, prep.text);
+    await within("the directory synced and the task started", 30_000, async () => {
+      const r = JSON.parse((await tool(door, "t1", "station_task", { ...task, action: "start" })).text);
+      return r.syncing === true ? null : r;
+    });
+    const got = await within("the task ended", 30_000, async () => {
+      const g = JSON.parse((await tool(door, "t1", "station_task", { ...task, action: "get" })).text);
+      return g.job?.state === "exited" || g.job?.state === "failed" ? g : null;
+    });
+    assert.equal(got.job.exitCode, 0, JSON.stringify(got));
+    const patch = join(work, "station-back", "p13", "changes.patch");
+    await within("its changes brought back as a patch", 30_000, () => (existsSync(patch) ? true : null));
+    const text = readFileSync(patch, "utf8");
+    assert.match(text, /^diff --git a\/a\.txt b\/a\.txt$/m, text);
+    assert.match(text, /^diff --git a\/ln b\/ln$/m, text);
+    assert.match(text, /^-a\.txt$/m, text);
+    assert.match(text, /^\+b\.txt$/m, text);
+    // Nothing here changed: the patch applies where it came from.
+    assert.equal(readFileSync(join(src, "a.txt"), "utf8"), "before\n");
+    assert.equal(readlinkSync(join(src, "ln")), "a.txt");
+    const check = spawnSync("git", ["apply", "--check", patch], { cwd: src, encoding: "utf8" });
+    assert.equal(check.status, 0, check.stderr);
+    const applied = spawnSync("git", ["apply", patch], { cwd: src, encoding: "utf8" });
+    assert.equal(applied.status, 0, applied.stderr);
+    assert.equal(readFileSync(join(src, "a.txt"), "utf8"), "after\n");
+    assert.equal(readlinkSync(join(src, "ln")), "b.txt");
+  } finally {
+    store.close();
+    s.tell({ op: "stop" });
+    await s.ended;
+  }
+});
+
+test("P1-5: what a sandbox's program made comes back with its executable bit and time", { skip }, async () => {
+  const root = fresh("sbx-back");
+  const here = join(root, "here");
+  const there = join(root, "there");
+  mkdirSync(here);
+  mkdirSync(there);
+  const spec = {
+    ssh: ["/bin/sh", "-c"],
+    program: "/bin/sh",
+    args: ["-c", "printf '#!/bin/sh\\necho hi\\n' > out.sh; chmod 755 out.sh; touch -d @1700000000 out.sh; printf 'plain\\n' > plain.txt"],
+    cwd: there,
+    ports: [],
+    root: { path: root },
+    dirs: [],
+    sync: [{ path: here, to: there, dir: true }],
+  };
+  const bridge = spawn(binary!, [bridgeScript, "host", JSON.stringify(spec)], { stdio: ["ignore", "pipe", "pipe"] });
+  children.push(bridge);
+  let stderr = "";
+  bridge.stderr!.on("data", (d) => (stderr += d));
+  const status = await new Promise<number | null>((resolve) => bridge.on("exit", (code) => resolve(code)));
+  assert.equal(status, 0, stderr);
+  const made = statSync(join(here, "out.sh"));
+  assert.equal(made.mode & 0o777, 0o755, `mode ${(made.mode & 0o777).toString(8)}`);
+  assert.equal(Math.round(made.mtimeMs / 1000), 1700000000);
+  assert.equal(statSync(join(here, "plain.txt")).mode & 0o777, 0o644);
+  assert.equal(lstatSync(join(here, "out.sh")).isFile(), true);
 });

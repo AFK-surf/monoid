@@ -63,18 +63,18 @@ fn run_git_capture(w : World, args : Array[String]) -> Option[Bytes] {
   }
 }
 
-fn write_patch_entry(scratch : String, rel : String, data : Bytes, mode : String) -> Bool {
-  let abs = match transfer_path(scratch, rel, true) {
-    Ok(p) => p
-    Err(_) => return false
-  }
+// A file of the scratch tree as `patchOf`'s `put` writes it: what was there (a link too) taken away, then the link
+// or the file with its mode. What cannot be written fails the patch, never leaves a change out unsaid.
+fn write_patch_entry(scratch : String, rel : String, data : Bytes, mode : String) -> Result[Unit, String] {
+  let abs = transfer_path_at(scratch, rel, true, true)?
   let _ = station_sys::unlink(abs)
-  if mode == SYNC_MODE_LINK {
+  let ok = if mode == SYNC_MODE_LINK {
     station_sys::symlink(data.to_string(), abs)
   } else {
     let fmode = if mode == SYNC_MODE_EXEC { 493 } else { 420 }
     station_sys::write_file_atomic(abs, data, mode=fmode)
   }
+  if ok { Ok(()) } else { Err(rel + ": cannot be written to the patch's scratch tree") }
 }
 
 // Builds a binary git diff from the mirrored `old` blobs to the remote `after` contents
@@ -85,23 +85,24 @@ fn build_sync_changes_patch(
   prefix : String,
   scratch : String,
   items : Array[SyncPatchItem],
-) -> Option[(String, Array[String])] {
-  if run_git_capture(w, ["--version"]).is_none() { return None }
+) -> Result[Option[(String, Array[String])], String] {
+  if run_git_capture(w, ["--version"]).is_none() { return Ok(None) }
   let missing : Array[String] = []
   let _ = station_sys::mkdir_p(scratch)
   let g_init = run_git_capture(w, ["-C", scratch, "-c", "core.autocrlf=false", "-c", "core.symlinks=true", "-c", "core.filemode=true", "init", "-q"])
   if g_init.is_none() {
     let _ = (station_jobs::sys_fs().remove_dir_all)(scratch)
-    return None
+    return Err("git init failed in the patch's scratch tree")
   }
   let kept : Array[SyncPatchItem] = []
   for item in items {
     let mut before : Option[Bytes] = None
-    match transfer_path(dir, item.path, false) {
+    // (the synced directory's own link read as a link: no step before it one)
+    match transfer_path_at(dir, item.path, false, true) {
       Ok(abs) => {
         match station_sys::lstat_raw(abs) {
           Some(raw) => match station_jobs::parse_lstat_str(raw) {
-            Some(st) if st.kind == "symlink" => {
+            Some(st) if st.kind == "link" || st.kind == "dir_link" => {
               match station_sys::readlink(abs) {
                 Some(target) => {
                   let b = target.to_bytes()
@@ -128,12 +129,9 @@ fn build_sync_changes_patch(
     }
     match before {
       None => missing.push(item.path)
-      Some(b) => {
-        if write_patch_entry(scratch, item.path, b, item.mode) {
-          kept.push(item)
-        } else {
-          missing.push(item.path)
-        }
+      Some(b) => match write_patch_entry(scratch, item.path, b, item.mode) {
+        Ok(_) => kept.push(item)
+        Err(e) => { let _ = (station_jobs::sys_fs().remove_dir_all)(scratch); return Err(e) }
       }
     }
   }
@@ -141,14 +139,17 @@ fn build_sync_changes_patch(
   for item in kept {
     match item.after {
       None => {
-        match transfer_path(scratch, item.path, false) {
+        match transfer_path_at(scratch, item.path, false, true) {
           Ok(abs) => { let _ = station_sys::unlink(abs) }
           Err(_) => ()
         }
       }
       Some(after_bytes) => {
         let m = item.after_mode.unwrap_or(item.mode)
-        let _ = write_patch_entry(scratch, item.path, after_bytes, m)
+        match write_patch_entry(scratch, item.path, after_bytes, m) {
+          Ok(_) => ()
+          Err(e) => { let _ = (station_jobs::sys_fs().remove_dir_all)(scratch); return Err(e) }
+        }
       }
     }
   }
@@ -163,8 +164,8 @@ fn build_sync_changes_patch(
   ])
   let _ = (station_jobs::sys_fs().remove_dir_all)(scratch)
   match diff_out {
-    Some(b) => Some((b.to_string(), missing))
-    None => None
+    Some(b) => Ok(Some((b.to_string(), missing)))
+    None => Err("git diff failed in the patch's scratch tree")
   }
 }
 
@@ -221,7 +222,14 @@ fn Remoting::bring_back_dir_changes(
     let total_bytes : Array[Int] = [0]
     let finalize = fn() -> Unit {
       let scratch = self.root + "/patch-" + station_sys::random_hex(6).unwrap_or("tmp")
-      let made = build_sync_changes_patch(self.w, dir, prefix, scratch, items)
+      let made = match build_sync_changes_patch(self.w, dir, prefix, scratch, items) {
+        Ok(m) => m
+        Err(e) => {
+          out_fields.push(("changed", base_codec::json_obj([("error", base_codec::json_str(e))])))
+          reply(Ok(base_codec::json_obj(out_fields)))
+          return
+        }
+      }
       let shown_files : Array[base_codec::Json] = []
       let max_show = if changes.length() < 50 { changes.length() } else { 50 }
       for i in 0..<max_show { shown_files.push(base_codec::json_str(field(changes[i], "path"))) }

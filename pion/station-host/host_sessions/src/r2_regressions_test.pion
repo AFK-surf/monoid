@@ -28,14 +28,21 @@ test "r2 p1-1: sandbox job target persists in SQLite and fails closed when sandb
     next_restart_at: None,
     stop_deadline_at: None,
   }
-  match station_store::insert_job(db, saved_job(j)) { Ok(_) => (); Err(e) => panic(e.message) }
   let place = base_codec::json_obj([
     ("sandbox", base_codec::json_str("missing-sbx")),
     ("workspace", base_codec::json_str("ws1")),
   ])
-  match db.run("UPDATE jobs SET size=?1 WHERE id=?2", [base_codec::json_str(base_codec::json_stringify(place)), base_codec::json_str(j.id)]) {
-    Ok(_) => ()
-    Err(e) => panic(e.message)
+  // Its row and where it runs in one write: read straight back, never a row without its place.
+  match insert_job_with_sandbox(db, j, Some(place)) { Ok(_) => (); Err(e) => panic(e) }
+  match db.first("SELECT size FROM jobs WHERE id=?1", [base_codec::json_str(j.id)]) {
+    Ok(Some(row)) => debug_assert(text_column(row, "size") == base_codec::json_stringify(place), "sandbox place written with the row")
+    _ => panic("job row missing")
+  }
+  // A write that fails (the id taken) leaves nothing of it: the row there keeps its place.
+  match insert_job_with_sandbox(db, j, None) { Ok(_) => panic("duplicate job inserted"); Err(_) => () }
+  match db.first("SELECT size FROM jobs WHERE id=?1", [base_codec::json_str(j.id)]) {
+    Ok(Some(row)) => debug_assert(text_column(row, "size") == base_codec::json_stringify(place), "failed insert changed nothing")
+    _ => panic("job row missing")
   }
   // Fresh empty in-memory cache (simulating restart / recovery / retry):
   let cache : Map[String, base_codec::Json] = Map::new()
@@ -83,42 +90,89 @@ test "r2 p1-2: bring_back_target_path rejects symlinked station-back without cre
   let _ = (station_jobs::sys_fs().remove_dir_all)(root)
 }
 
-test "r2 p1-3: MemberEvents::tell_live delivers only to matching local ?live=<session> streams" {
+test "r2 p1-3: local ?live= streams: repeated keys, Node's {type,event,key}, the rest beside, a slow reader cut" {
   let root = "/tmp/sf-r2-p1-3-" + station_sys::random_hex(6).unwrap_or("t")
   let _ = station_sys::mkdir_p(root)
   let db = match sql_db::Db::create(root + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
   match station_store::init_schema(db, 1) { Ok(_) => (); Err(e) => panic(e.message) }
+  for k in ["sess-a", "sess-b", "sess-c"] {
+    let _ = db.run("INSERT INTO sessions (key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at) VALUES (?1,'ember','',?2,'cc','/w',?1,1,1)", [base_codec::json_str(k), base_codec::json_str("claude")])
+  }
   let ev = open_member_events(root, db, None)
   let m1_r : Result[host_runtime::Mailbox[String], String] = host_runtime::Mailbox::new(8)
   let m1 = match m1_r { Ok(m) => m; Err(e) => panic(e) }
   let m2_r : Result[host_runtime::Mailbox[String], String] = host_runtime::Mailbox::new(8)
   let m2 = match m2_r { Ok(m) => m; Err(e) => panic(e) }
-  let m3_r : Result[host_runtime::Mailbox[String], String] = host_runtime::Mailbox::new(8)
+  let m3_r : Result[host_runtime::Mailbox[String], String] = host_runtime::Mailbox::new(2)
   let m3 = match m3_r { Ok(m) => m; Err(e) => panic(e) }
-  let t1 = ev.open_local("live=sess-a", None, m1)
+  // (a key with no session is not followed: routes/events.ts `sessionExists`)
+  let t1 = ev.open_local("live=sess-a&live=sess-c&live=gone", None, m1)
   let t2 = ev.open_local("live=sess-b", None, m2)
   let t3 = ev.open_local("", None, m3)
   debug_assert(t1 > 0L && t2 > 0L && t3 > 0L, "all three local SSE clients opened")
-  // Drain initial headers:
   let _ = m1.try_recv()
   let _ = m2.try_recv()
   let _ = m3.try_recv()
-  let payload = "{\"session\":\"sess-a\",\"event\":{\"type\":\"delta\",\"text\":\"hello\"}}"
-  ev.tell_live("sess-a", payload)
-  match m1.try_recv() {
-    Ok(Some(chunk)) => debug_assert(chunk.contains("event: live\n") && chunk.contains(payload), "sess-a received live event")
-    _ => panic("expected live event on sess-a stream")
+  let step = "{\"type\":\"step\",\"event\":{\"type\":\"delta\",\"text\":\"hello\"},\"key\":\"sess-a\"}"
+  ev.tell_live("sess-a", step)
+  ev.tell_live("sess-c", step)
+  ev.tell_live("gone", step)
+  for i in 0..<2 {
+    match m1.try_recv() {
+      Ok(Some(chunk)) => debug_assert(chunk == "event: live\ndata: " + step + "\n\n", "followed session's step told whole")
+      _ => panic("expected live event " + i.to_string() + " on the stream following sess-a and sess-c")
+    }
   }
-  match m2.try_recv() {
-    Ok(Some(chunk)) => panic("sess-b should not receive sess-a live event: " + chunk)
-    _ => ()
-  }
-  match m3.try_recv() {
-    Ok(Some(chunk)) => panic("non-live stream should not receive live event: " + chunk)
-    _ => ()
-  }
+  match m1.try_recv() { Ok(Some(chunk)) => panic("a key with no session is not followed: " + chunk); _ => () }
+  match m2.try_recv() { Ok(Some(chunk)) => panic("sess-b should not receive sess-a live event: " + chunk); _ => () }
+  match m3.try_recv() { Ok(Some(chunk)) => panic("non-live stream should not receive live event: " + chunk); _ => () }
+  // What the log tells reaches a stream following sessions too, as on Node's one stream.
+  ev.tell("chat-changed", base_codec::json_obj([("thread", base_codec::json_int(1))]), base_codec::json_obj([]), None)
+  match m1.try_recv() { Ok(Some(chunk)) => debug_assert(chunk.contains("event: chat-changed\n"), "live stream hears the log"); _ => panic("live stream missed chat-changed") }
+  let _ = m2.try_recv()
+  let _ = m3.try_recv()
+  // A reader that does not read is cut once its mailbox is full, never waited on.
+  ev.tell_overview("{\"n\":1}")
+  ev.tell_overview("{\"n\":2}")
+  ev.tell_overview("{\"n\":3}")
+  debug_assert(!ev.local_clients.contains(t3), "the stream that did not read was ended")
+  debug_assert(ev.local_clients.contains(t1), "a stream that keeps up stays")
   ev.gone_local(t1)
   ev.gone_local(t2)
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(root)
+}
+
+test "r2 p1-2: a local stream coming back from before the overview changed is told it again" {
+  let root = "/tmp/sf-r2-p1-2-" + station_sys::random_hex(6).unwrap_or("t")
+  let _ = station_sys::mkdir_p(root)
+  let db = match sql_db::Db::create(root + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
+  match station_store::init_schema(db, 1) { Ok(_) => (); Err(e) => panic(e.message) }
+  let ev = open_member_events(root, db, None)
+  ev.tell_overview("{\"logins\":[]}")
+  let m_r : Result[host_runtime::Mailbox[String], String] = host_runtime::Mailbox::new(8)
+  let m = match m_r { Ok(x) => x; Err(e) => panic(e) }
+  let t = ev.open_local("", None, m)
+  let first = match m.try_recv() { Ok(Some(c)) => c; _ => panic("no first chunk") }
+  debug_assert(first.contains("event: overview\ndata: {\"logins\":[]}"), "a fresh stream is told the overview")
+  let cursor = ev.log.at()
+  ev.gone_local(t)
+  // Away: a login comes to need its code, nothing else told.
+  ev.tell_overview("{\"logins\":[{\"state\":\"needs_code\"}]}")
+  let back_r : Result[host_runtime::Mailbox[String], String] = host_runtime::Mailbox::new(8)
+  let back = match back_r { Ok(x) => x; Err(e) => panic(e) }
+  let t2 = ev.open_local("since=" + cursor, None, back)
+  let again = match back.try_recv() { Ok(Some(c)) => c; _ => panic("no chunk on coming back") }
+  debug_assert(again.contains("stillfail-resumed: 1"), "resumed")
+  debug_assert(again.contains("event: overview\ndata: {\"logins\":[{\"state\":\"needs_code\"}]}"), "told the overview it missed")
+  ev.gone_local(t2)
+  // Coming back with nothing missed: not told it again.
+  let cursor2 = ev.log.at()
+  let quiet_r : Result[host_runtime::Mailbox[String], String] = host_runtime::Mailbox::new(8)
+  let quiet = match quiet_r { Ok(x) => x; Err(e) => panic(e) }
+  let t3 = ev.open_local("since=" + cursor2, None, quiet)
+  let none = match quiet.try_recv() { Ok(Some(c)) => c; _ => panic("no chunk") }
+  debug_assert(!none.contains("event: overview"), "nothing missed, nothing told again")
   ev.gone_local(t3)
   db.close()
   let _ = (station_jobs::sys_fs().remove_dir_all)(root)
@@ -202,4 +256,69 @@ test "r2 p2-3: PUT thread title truncates at 80 Unicode code points (81 Chinese 
   let cut = head_chars(eighty_one, 80)
   debug_assert(cut.length() == 240, "80 Chinese chars = 240 UTF-8 bytes, got " + cut.length().to_string())
   debug_assert(eighty_one.starts_with(cut), "prefix matches")
+}
+
+test "r2 p1-7: a Claude sign-in on a Mac runs with the security stand-in first on its PATH" {
+  debug_assert(login_path("/usr/bin:/bin", "/d/run/login-shims", None) == "/d/run/login-shims:/usr/bin:/bin", "shims first")
+  debug_assert(login_path("", "/d/run/login-shims", None) == "/d/run/login-shims", "no PATH: shims alone")
+  debug_assert(
+    login_path("/usr/bin", "/d/run/login-shims", Some("/d/run/no-keychain")) == "/d/run/no-keychain:/d/run/login-shims:/usr/bin",
+    "the security stand-in before everything",
+  )
+  let root = "/tmp/sf-r2-p1-7-" + station_sys::random_hex(6).unwrap_or("t")
+  let _ = station_sys::mkdir_p(root)
+  let dir = match no_keychain_dir(root) { Some(d) => d; None => panic("stand-in not written") }
+  debug_assert(dir == root + "/run/no-keychain", "under the data directory")
+  match station_sys::read_file_strict(dir + "/security") {
+    Ok(b) => debug_assert(b.to_string() == station_drivers::NO_KEYCHAIN_STUB, "the stand-in's script")
+    Err(_) => panic("stand-in missing")
+  }
+  match station_sys::stat_raw(dir + "/security") {
+    Some(raw) => match station_jobs::parse_lstat_str(raw) { Some(st) => debug_assert((st.mode & 511) == 493, "executable"); None => panic("no stat") }
+    None => panic("no stat")
+  }
+  // A stale one is made again.
+  let _ = station_sys::write_file_atomic(dir + "/security", "old".to_bytes(), mode=420)
+  let _ = no_keychain_dir(root)
+  match station_sys::read_file_strict(dir + "/security") {
+    Ok(b) => debug_assert(b.to_string() == station_drivers::NO_KEYCHAIN_STUB, "made again")
+    Err(_) => panic("stand-in missing")
+  }
+  let _ = (station_jobs::sys_fs().remove_dir_all)(root)
+}
+
+test "r2 p1-5: a file copied back keeps the other side's executable bit and time" {
+  debug_assert(sbx_exec_mode(420, true) == 493, "0644 + exec = 0755")
+  debug_assert(sbx_exec_mode(384, true) == 448, "0600 + exec = 0700")
+  debug_assert(sbx_exec_mode(493, false) == 420, "0755 - exec = 0644")
+  let root = "/tmp/sf-r2-p1-5-" + station_sys::random_hex(6).unwrap_or("t")
+  let _ = station_sys::mkdir_p(root)
+  let hdr = base_codec::json_obj([("path", base_codec::json_str("x")), ("mtime", base_codec::json_int64(1700000000000L)), ("exec", base_codec::json_bool(true))])
+  match sbx_receive(root + "/sub/run.sh", hdr, "#!/bin/sh\n".to_bytes()) { Ok(_) => (); Err(e) => panic(e) }
+  match station_sys::stat_raw(root + "/sub/run.sh") {
+    Some(raw) => match station_jobs::parse_lstat_str(raw) {
+      Some(st) => {
+        debug_assert((st.mode & 511) == 493, "0644 written, executable bits added: 0755")
+        debug_assert(st.mtime_ms == 1700000000000L, "the other side's time kept")
+      }
+      None => panic("no stat")
+    }
+    None => panic("not copied back")
+  }
+  // An "append" file from its offset, what is beyond dropped.
+  let _ = station_sys::write_file_atomic(root + "/log.txt", "abcdefgh".to_bytes())
+  let more = base_codec::json_obj([("path", base_codec::json_str("y")), ("offset", base_codec::json_int(3))])
+  match sbx_receive(root + "/log.txt", more, "XY".to_bytes()) { Ok(_) => (); Err(e) => panic(e) }
+  match station_sys::read_file_strict(root + "/log.txt") { Ok(b) => debug_assert(b.to_string() == "abcXY", "appended from its offset"); Err(_) => panic("gone") }
+  // A link copied back as a link.
+  let link = base_codec::json_obj([("path", base_codec::json_str("z")), ("link", base_codec::json_str("log.txt"))])
+  match sbx_receive(root + "/ln", link, Bytes::new(0)) { Ok(_) => (); Err(e) => panic(e) }
+  debug_assert(station_sys::readlink(root + "/ln") == Some("log.txt"), "link kept")
+  // What cannot be written is said, never let go.
+  let _ = station_sys::write_file_atomic(root + "/file", "f".to_bytes())
+  match sbx_receive(root + "/file/under", base_codec::json_obj([("path", base_codec::json_str("w"))]), "x".to_bytes()) {
+    Ok(_) => panic("a write under a file must fail")
+    Err(_) => ()
+  }
+  let _ = (station_jobs::sys_fs().remove_dir_all)(root)
 }

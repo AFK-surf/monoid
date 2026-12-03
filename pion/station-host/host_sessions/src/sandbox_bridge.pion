@@ -1,4 +1,5 @@
 import "base_codec"
+import "builders_replica"
 import "host_runtime"
 import "host_shim"
 import "net"
@@ -119,6 +120,70 @@ struct SyncEntry {
   skip : Array[String]
 }
 
+// The mode a file copied back is given for the other side's executable bit (sandbox-bridge.mjs `setExec`): each
+// read bit's execute bit with it, or none.
+fn sbx_exec_mode(mode : Int, exec : Bool) -> Int {
+  if exec { mode | ((mode & 292) >> 2) } else { mode & (4095 - 73) }
+}
+
+// A file copied back to its place here (sandbox-bridge.mjs `place`/`placeLink`): through links here (one to the
+// station's memory stays one), whole by a rename or, an "append" file's (`offset`), from there with what is beyond
+// dropped; then the other side's executable bit and time. What cannot be written is an error, said.
+fn sbx_receive(path : String, hdr : base_codec::Json, bytes : Bytes) -> Result[Unit, String] {
+  match base_codec::json_get(hdr, "link") {
+    Some(Str(target)) => {
+      let _ = station_sys::mkdir_p(nodepath::dirname("/", path))
+      match station_sys::readlink(path) { Some(t) if t == target => return Ok(()); _ => () }
+      // (a directory there taken away whole, anything else, a link too, alone: never what a link leads to)
+      match station_sys::lstat_raw(path) {
+        Some(raw) => match station_jobs::parse_lstat_str(raw) {
+          Some(st) if st.kind == "dir" => { let _ = (station_jobs::sys_fs().remove_dir_all)(path) }
+          _ => { let _ = station_sys::unlink(path) }
+        }
+        None => ()
+      }
+      return if station_sys::symlink(target, path) { Ok(()) } else { Err("cannot make the link") }
+    }
+    _ => ()
+  }
+  let target = match station_sys::realpath(path) {
+    Some(t) => t
+    None => match station_sys::realpath(nodepath::dirname("/", path)) {
+      Some(d) => d + "/" + nodepath::basename("/", path)
+      None => { let _ = station_sys::mkdir_p(nodepath::dirname("/", path)); path }
+    }
+  }
+  let offset = match base_codec::json_get(hdr, "offset") { Some(Num(n, _)) => Some(n.to_int64()); _ => None }
+  let exists = station_sys::stat_raw(target).is_some()
+  match offset {
+    Some(at) if exists => match station_sys::write_at(target, at, bytes, false, None, Some(at + bytes.length().to_int64()), false) {
+      Ok(_) => ()
+      Err(code) => return Err("write failed (" + code.to_string() + ")")
+    }
+    // (a new file's mode as Node's writeFileSync makes one, 0644, not the private 0600)
+    _ => if !station_sys::write_file_atomic(target, bytes, mode=420) { return Err("write failed") }
+  }
+  match base_codec::json_get(hdr, "exec") {
+    Some(Bool(exec)) => match station_sys::stat_raw(target) {
+      Some(raw) => match station_jobs::parse_lstat_str(raw) {
+        Some(st) => {
+          let want = sbx_exec_mode(st.mode, exec)
+          if want != st.mode && !station_sys::chmod(target, want) { return Err("cannot set its executable bit") }
+        }
+        None => ()
+      }
+      None => ()
+    }
+    _ => ()
+  }
+  // (its time as the other side's, at best: the bridge too lets a failure here go)
+  match base_codec::json_get(hdr, "mtime") {
+    Some(Num(ms, _)) => { let _ = builders_replica::c_utimes(target, ms / 1000.0) }
+    _ => ()
+  }
+  Ok(())
+}
+
 struct ScannedFile {
   size : Int64
   mtime_ms : Int64
@@ -181,6 +246,33 @@ enum SbxPortCmd {
   Open(Int, Int)
   Data(Int, String)
   Close(Int)
+  // A connection asked by `Open` made (its descriptor) or not (below 0), by the connector's thread.
+  Connected(Int, Int)
+}
+
+// A stream opened and not yet connected here: what came for it meanwhile, and whether the far side closed it.
+struct SbxWaiting {
+  data : Array[String]
+  mut closed : Bool
+}
+
+// Connects one stream after another to its port here on a thread of its own, so a connect that waits (a full
+// backlog) never holds up the streams already flowing (P2): each answered to the forwarder as `Connected`.
+fn sbx_connector(w : World, asks : host_runtime::Mailbox[SbxPortCmd], answers : host_runtime::Mailbox[SbxPortCmd]) -> Unit {
+  while true {
+    match asks.recv_timeout(500L) {
+      Ok(Some(Open(stream, port))) => {
+        let fd = tcp_connect(w, "127.0.0.1", port)
+        if !answers.send(SbxPortCmd::Connected(stream, fd)) {
+          if fd >= 0 { tcp_close(w, fd) }
+          return
+        }
+      }
+      Ok(Some(_)) => ()
+      Ok(None) => return
+      Err(_) => ()
+    }
+  }
 }
 
 struct SbxTcpConn {
@@ -201,6 +293,7 @@ fn sbx_send_locked(child_mu : Mutex[station_sys::ChildProcess], kind : Int, stre
 fn run_sandbox_port_forwarder(
   w : World,
   cmds : host_runtime::Mailbox[SbxPortCmd],
+  connects : host_runtime::Mailbox[SbxPortCmd],
   stop : host_runtime::CancelToken,
   child_mu : Mutex[station_sys::ChildProcess],
 ) -> Unit {
@@ -210,6 +303,7 @@ fn run_sandbox_port_forwarder(
   let opened : Result[host_runtime::Reactor[Int], String] = host_runtime::Reactor::open(w, stop)
   let reactor = match opened { Ok(r) => r; Err(_) => return }
   let conns : Map[Int, SbxTcpConn] = Map::new()
+  let waiting : Map[Int, SbxWaiting] = Map::new()
   let drop_conn = fn(stream : Int, notify : Bool) -> Unit {
     match conns.get(stream) {
       Some(c) => {
@@ -240,20 +334,45 @@ fn run_sandbox_port_forwarder(
                   match cmds.try_recv() {
                     Ok(Some(Open(stream, here_port))) => {
                       drop_conn(stream, false)
-                      let fd = tcp_connect(w, "127.0.0.1", here_port)
-                      if fd < 0 {
+                      waiting.set(stream, SbxWaiting::{ data: [], closed: false })
+                      if !connects.try_send(SbxPortCmd::Open(stream, here_port)) {
+                        let _ = waiting.remove(stream)
                         send(SBX_T_CLOSE, stream, Bytes::new(0))
-                      } else {
-                        let _ = tcp_set_nonblock(w, fd, true)
-                        if reactor.add(w, fd, stream, net::EV_READ) {
-                          conns.set(stream, SbxTcpConn::{ fd: fd, queue: net::write_queue_new(), remote_closed: false, write_shutdown: false })
-                        } else {
-                          tcp_close(w, fd)
-                          send(SBX_T_CLOSE, stream, Bytes::new(0))
+                      }
+                    }
+                    Ok(Some(Connected(stream, fd))) => {
+                      match waiting.get(stream) {
+                        // (its stream gone meanwhile, or opened again: this connection is no one's)
+                        None => if fd >= 0 { tcp_close(w, fd) }
+                        Some(wt) => {
+                          let _ = waiting.remove(stream)
+                          if fd < 0 {
+                            send(SBX_T_CLOSE, stream, Bytes::new(0))
+                          } else {
+                            let _ = tcp_set_nonblock(w, fd, true)
+                            if reactor.add(w, fd, stream, net::EV_READ) {
+                              let c = SbxTcpConn::{ fd: fd, queue: net::write_queue_new(), remote_closed: wt.closed, write_shutdown: false }
+                              conns.set(stream, c)
+                              for d in wt.data { net::wq_push(c.queue, d) }
+                              if net::wq_flush(w, c.fd, c.queue) < 0 {
+                                drop_conn(stream, true)
+                              } else {
+                                if c.remote_closed && net::wq_pending(c.queue) == 0 {
+                                  let _ = host_shutdown_write(c.fd)
+                                  c.write_shutdown = true
+                                }
+                                update_interest(stream, c)
+                              }
+                            } else {
+                              tcp_close(w, fd)
+                              send(SBX_T_CLOSE, stream, Bytes::new(0))
+                            }
+                          }
                         }
                       }
                     }
                     Ok(Some(Data(stream, data_str))) => {
+                      match waiting.get(stream) { Some(wt) => { if data_str.length() > 0 { wt.data.push(data_str) }; continue }; None => () }
                       match conns.get(stream) {
                         Some(c) => {
                           if data_str.length() > 0 { net::wq_push(c.queue, data_str) }
@@ -267,6 +386,7 @@ fn run_sandbox_port_forwarder(
                       }
                     }
                     Ok(Some(Close(stream))) => {
+                      match waiting.get(stream) { Some(wt) => { wt.closed = true; continue }; None => () }
                       match conns.get(stream) {
                         Some(c) => {
                           c.remote_closed = true
@@ -450,10 +570,15 @@ pub fn run_sandbox_bridge(w : World, bridge_path : String, spec_json : String) -
   let mut err_eof = false
   let mut last_ping = host_shim::wall_ms()
 
+  let opened_cb : Result[host_runtime::Mailbox[SbxPortCmd], String] = host_runtime::Mailbox::new(64)
+  let connect_box : Option[host_runtime::Mailbox[SbxPortCmd]] = match opened_cb { Ok(m) => Some(m); Err(_) => None }
   scope(w, fn(s : Scope) -> Unit {
-    match port_box {
-      Some(pb) => spawn(s, fn() -> Unit { run_sandbox_port_forwarder(w, pb, port_stop, child_mu) })
-      None => ()
+    match (port_box, connect_box) {
+      (Some(pb), Some(cb)) => {
+        spawn(s, fn() -> Unit { sbx_connector(w, cb, pb) })
+        spawn(s, fn() -> Unit { run_sandbox_port_forwarder(w, pb, cb, port_stop, child_mu) })
+      }
+      _ => ()
     }
     while !(ssh_exited && out_eof && err_eof) {
       let now = host_shim::wall_ms()
@@ -570,8 +695,11 @@ pub fn run_sandbox_bridge(w : World, bridge_path : String, spec_json : String) -
                   for e in sync_entries {
                     if e.back && sbx_within(e.to, hpath) {
                       let local_path = sbx_join(e.path, sbx_relative(e.to, hpath))
-                      let _ = station_sys::mkdir_p(nodepath::dirname("/", local_path))
-                      let _ = station_sys::write_file_atomic(local_path, fbytes)
+                      // (what could not be put back said in the task's log, as the bridge's `receive` says it)
+                      match sbx_receive(local_path, hdr, fbytes) {
+                        Ok(_) => ()
+                        Err(err) => io_eprintln(w, "sandbox: " + local_path + " not copied back: " + err)
+                      }
                       break
                     }
                   }
@@ -620,8 +748,10 @@ pub fn run_sandbox_bridge(w : World, bridge_path : String, spec_json : String) -
     }
     host_runtime::cancel(port_stop)
     match port_box { Some(pb) => pb.stop(); None => () }
+    match connect_box { Some(cb) => cb.stop(); None => () }
   })
   match port_box { Some(pb) => pb.release(w); None => () }
+  match connect_box { Some(cb) => cb.release(w); None => () }
   let ch_end = child_mu.lock()
   ch_end.close()
   child_mu.unlock()
