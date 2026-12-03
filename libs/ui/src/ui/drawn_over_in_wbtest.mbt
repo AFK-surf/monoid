@@ -84,3 +84,34 @@ test "a key said drawn over its column is drawn after the rest of it where it is
   assert_eq(over_in_at(t, 100.0).0, -1, msg="gone")
   assert_eq(over_in_raised(), 0, msg="nothing left raised")
 }
+
+///|
+test "a key said drawn over its column inside another said so is a fault and is not raised: one level only" {
+  let told : Array[String] = []
+  let stop_was = @view.faults_stop.val
+  let told_was = @view.fault_told.val
+  let t = Tester::new(fn(_c) {  }, w=300.0, h=300.0, platform=0)
+  @view.faults_stop.val = false
+  @view.fault_told.val = Some(fn(s) { told.push(s) })
+  set_view_app(fn(root) {
+    root.box(fn(col) {
+      col.width(Is(Some(300.0))) |> ignore
+      col.box(fn(outer) {
+        outer.width(Is(Some(200.0))).height(Is(Some(80.0))).shrink(Is(0.0)).drawn_over_in(col, Is(true)) |> ignore
+        outer.box(fn(inner) {
+          inner.width(Is(Some(100.0))).height(Is(Some(40.0))).shrink(Is(0.0)).ground(Is(0x204060FFL)).drawn_over_in(outer, Is(true))
+          |> ignore
+        })
+        |> ignore
+      })
+      |> ignore
+    })
+    |> ignore
+  })
+  t.draw()
+  let raised = over_in_raised()
+  @view.faults_stop.val = stop_was
+  @view.fault_told.val = told_was
+  assert_eq(raised, 1, msg="the outer one alone raised")
+  assert_true(told.iter().any(fn(s) { s.contains("one level only") }), msg="told: \{Repr(told)}")
+}

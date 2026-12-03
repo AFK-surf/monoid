@@ -1103,8 +1103,10 @@ pub struct Tree {
   pressed_anywhere : @signals.Signal[(Int, Double, Double)]
   /// Whether a finger or a button is down anywhere in the window now (Tree::went_down, Tree::went_up).
   held_anywhere : @signals.Signal[Bool]
-  /// whether what was let go in the window last was called off rather than let go (Tree::went_up)
+  /// whether what was let go in the window last was called off, or joined by another finger, rather than let go alone
+  /// (Tree::went_up); whether another finger came down since the first did (Tree::finger_joined)
   mut called_off_last : Bool
+  mut joined_now : Bool
   /// how many taps there have been anywhere in the window, as the host tells each (Tree::tapped): what a tap anywhere
   /// lets go of follows it
   tapped_anywhere : @signals.Signal[Int]
@@ -1896,6 +1898,7 @@ pub fn Tree::new(
     pressed_anywhere: @signals.signal((0, -1.0, -1.0), same=fn(a, b) { a == b }),
     held_anywhere: @signals.signal(false, same=fn(a, b) { a == b }),
     called_off_last: false,
+    joined_now: false,
     tapped_anywhere: @signals.signal(0, same=fn(a, b) { a == b }),
     words_redone: @signals.signal(0, same=fn(a, b) { a == b }),
     face_redone: FixedArray::makei(32, fn(_) { @signals.signal(0, same=fn(a, b) { a == b }) }),
@@ -20710,14 +20713,23 @@ pub fn Tree::raised_blocks(self : Tree) -> Array[(NodeId, NodeId)] {
 /// moved over its neighbours. The paint's order alone, as a page's list's block on its way whole (Tree::raised_blocks):
 /// cut and faded as where it is; found by a press, read out and gone to by Tab where it is in the tree. Let go, as it
 /// was. Never on a page's list (`list` a View::scrolls_window's node): that list sets its own blocks drawn over it
-/// whole (`comes_whole`), and would put this one's out.
+/// whole (`comes_whole`), and would put this one's out. One level only: one raised while another that holds it or that
+/// it holds is (the paint moves one block at a time) is a fault, and is not raised.
 pub fn View::drawn_over_in(self : View, list : View, on : Live[Bool]) -> View {
   let id = self.id()
   let set = fn(v : Bool) {
     let was = self.tree.list_raised.get(list.at).unwrap_or([])
     let now = was.filter(fn(b) { b != id })
     if v && self.tree.alive_id(id) {
-      now.push(id)
+      let nested = self.tree
+        .raised_blocks()
+        .iter()
+        .any(fn(r) { r.1 != id && (self.tree.holds_in_order(r.1, id) || self.tree.holds_in_order(id, r.1)) })
+      if nested {
+        self.fault("View::drawn_over_in: raised inside another raised node, or holding one (one level only)")
+      } else {
+        now.push(id)
+      }
     }
     self.tree.raise_in_list(list.at, now)
   }

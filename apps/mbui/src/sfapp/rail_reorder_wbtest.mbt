@@ -137,6 +137,11 @@ fn rr_shown(t : @ui.Tester, label : String) -> Double {
 }
 
 ///|
+/// How long a key is held still past the foot of its list in a short window while the list scrolls on by itself (as
+/// far as it goes, those it passes made way for it).
+let rr_held_still_ms : Double = 800.0
+
+///|
 /// How far out of its key's left the bar of the workspace in view is drawn (sfdesk's rail_bar_out and its width).
 let rail_bar_room : Double = 10.0
 
@@ -635,6 +640,10 @@ test "the places' order changed by anything but a drop (a place taken out, anoth
   (src.call)("prefs.set", { "rails": { "ws1": ["chats", "attention", "remote", "stations", "profiles", "connects", "usage"] } }, fn(_) {  })
   t.run_for(@ui.move_most_ms * 2.0)
   assert_eq((rr_mid(t, "对话").1, rr_mid(t, "待处理").1, rr_mid(t, "远程").1), (at[0], at[1], at[2]), msg="in the new order")
+  // none kept (the whole field let go): the rail every workspace starts with
+  (src.call)("prefs.set", { "rails": Json::null() }, fn(_) {  })
+  t.run_for(@ui.move_most_ms * 2.0)
+  assert_eq(names.map(fn(n) { rr_mid(t, n).1 }), at, msg="back as it starts")
 }
 
 ///|
@@ -741,5 +750,152 @@ test "a workspace a finger lifts by a long press (an iPad): let go still, the ra
   assert_eq(@sfdesk.wide.rail_drag.get(), "", msg="set down")
   assert_true(@sfdesk.wide.rail_menu.get() is None, msg="a touch called off asked for the rail's menu")
   assert_true(app.picked.get() == picked, msg="not pressed")
+  assert_true(rr_ws_order(calls) is None, msg="nothing moved")
+}
+
+///|
+test "a place held as another workspace comes into view: set down, nothing kept in either workspace's rail" {
+  let calls : Array[Made] = []
+  let srcs : Array[Source] = []
+  let t = wide_tester(calls, before=fn(s) { srcs.push(s) })
+  t.host_says_finger(Some(false))
+  @sfdesk.wide.editing.set(true)
+  t.run_for(@ui.move_most_ms)
+  let (sx, sy) = rr_mid(t, "远程")
+  t.move_to(sx, sy)
+  t.frame()
+  t.touch_at(0, sx, sy, t.time())
+  t.frame()
+  for d in rr_line((0.0, 0.0), (0.0, 31.0), 8) {
+    t.touch_at(1, sx, sy + d.1, t.time())
+    t.frame()
+  }
+  assert_eq(@sfdesk.wide.rail_drag.get(), "remote", msg="held")
+  @sfbase.switch_workspace_to(srcs[0], "ws2")
+  t.run_for(@sfbase.switch_wait_ms + @ui.move_most_ms)
+  assert_eq(@sfdesk.wide.rail_drag.get(), "", msg="set down as the rail became another's")
+  t.touch_at(2, sx, sy + 31.0, t.time())
+  t.run_for(@ui.move_most_ms)
+  assert_eq(named(calls, "prefs.set").filter(fn(c) { field(Some(c.params), "rails") is Some(_) }).length(), 0, msg="no rail kept")
+  @sfdesk.wide.editing.set(false)
+}
+
+///|
+test "a workspace let go quickly past where it last moved: the slot where the hand let go, from where it was drawn" {
+  let calls : Array[Made] = []
+  let t = rr_tester(calls, 1280.0, 800.0, 0, false)
+  let (top, foot) = (rr_mid(t, "星火工作室").1, rr_mid(t, "个人").1)
+  let (sx, sy) = rr_mid(t, "个人")
+  t.move_to(sx, sy)
+  t.frame()
+  t.touch_at(0, sx, sy, t.time())
+  t.frame()
+  t.touch_at(1, sx, sy - 6.0, t.time())
+  t.frame()
+  let drawn = rr_mid(t, "个人").1
+  t.touch_at(2, sx, top, t.time())
+  let dt = rr_frame(t)
+  let step = rr_step((rr_mid(t, "个人").1 - drawn).abs(), dt)
+  assert_true(step <= rr_step_most, msg="glides from where it was drawn: stepped \{step}")
+  t.run_for(@ui.move_most_ms)
+  assert_eq(rr_ws_order(calls), Some(["ws2", "ws1"]), msg="kept in the slot let go at")
+  assert_eq((rr_mid(t, "个人").1, rr_mid(t, "星火工作室").1), (top, foot), msg="drawn there")
+}
+
+///|
+test "a place held as one above it is taken out, or at rest as one is taken out and it is put first in the same change: none jumps a slot" {
+  let calls : Array[Made] = []
+  let srcs : Array[Source] = []
+  let t = wide_tester(calls, before=fn(s) { srcs.push(s) })
+  t.host_says_finger(Some(false))
+  @sfdesk.wide.editing.set(true)
+  t.run_for(@ui.move_most_ms)
+  let src = srcs[0]
+  let (sx, sy) = rr_mid(t, "远程")
+  t.move_to(sx, sy)
+  t.frame()
+  t.touch_at(0, sx, sy, t.time())
+  t.frame()
+  for d in [3.0, 6.0, 10.0] {
+    t.touch_at(1, sx, sy + d, t.time())
+    t.frame()
+  }
+  // 文件, above it, taken out while it is held
+  (src.call)("prefs.set", { "rails": { "ws1": ["attention", "chats", "remote", "stations", "profiles", "connects", "usage"] } }, fn(_) {  })
+  let offs = []
+  for d in [10.0, 12.0, 16.0] {
+    t.touch_at(1, sx, sy + d, t.time())
+    t.frame()
+    offs.push(rr_mid(t, "远程").1 - (sy + d))
+  }
+  assert_true(offs.iter().all(fn(o) { o.abs() < 0.01 }), msg="off the hand: \{Repr(offs)}")
+  t.touch_at(2, sx, sy + 16.0, t.time())
+  t.run_for(@ui.move_most_ms * 2.0)
+  // at rest: 远程 put first as 连接 is taken out, in one change
+  let names = ["待处理", "对话", "远程", "Station：Station", "Profile", "用量"]
+  let before = Map::from_array(names.map(fn(n) { (n, rr_mid(t, n).1) }))
+  (src.call)("prefs.set", { "rails": { "ws1": ["remote", "attention", "chats", "stations", "profiles", "usage"] } }, fn(_) {  })
+  let mut most = 0.0
+  let mut last = t.time()
+  t.each_frame(Some(fn() {
+    let dt = t.time() - last
+    last = t.time()
+    for n in names {
+      let y = rr_mid(t, n).1
+      most = dmax(most, rr_step((y - before.get(n).unwrap()).abs(), dt))
+      before[n] = y
+    }
+  }))
+  t.run_shown(@ui.move_most_ms + 100.0)
+  t.each_frame(None)
+  // (one going two slots up steps up to twice what one slot's glide does; a jump steps a slot or more at once)
+  assert_true(most <= @sfdesk.rail_pitch * 0.5, msg="a place stepped \{most} in a frame")
+  assert_eq(rr_mid(t, "远程").1, rr_mid(t, "待处理").1 - @sfdesk.rail_pitch, msg="first")
+  @sfdesk.wide.editing.set(false)
+}
+
+///|
+test "a short window (1280x420): a place held still past the foot as the list scrolls on under it: those it passes make way all the same" {
+  let calls : Array[Made] = []
+  let t = rr_tester(calls, 1280.0, 420.0, 0, false)
+  @sfdesk.wide.editing.set(true)
+  t.run_for(@ui.move_most_ms)
+  let names = ["待处理", "对话", "文件", "远程", "Station：Station", "Profile", "连接", "用量"]
+  let (sx, sy) = rr_mid(t, "文件")
+  t.move_to(sx, sy)
+  t.frame()
+  t.touch_at(0, sx, sy, t.time())
+  t.frame()
+  let foot = 420.0 - 30.0
+  for d in rr_line((0.0, 0.0), (0.0, foot - sy), 12) {
+    t.touch_at(1, sx, sy + d.1, t.time())
+    t.frame()
+  }
+  // held there, not moved: the list goes on by itself
+  t.run_for(rr_held_still_ms)
+  let held = rr_mid(t, "文件").1
+  let near = names.filter(fn(n) { n != "文件" && (rr_mid(t, n).1 - held).abs() < @sfdesk.rail_pitch * 0.5 })
+  assert_eq(near, [], msg="a place left under the held one as the list scrolled on")
+  t.touch_at(2, sx, foot, t.time())
+  t.run_for(@ui.move_most_ms * 2.0)
+  @sfdesk.wide.editing.set(false)
+}
+
+///|
+test "a workspace a finger lifts by a long press (an iPad), joined by a second finger, then let go still: set down, no menu" {
+  let calls : Array[Made] = []
+  let t = rr_tester(calls, 1024.0, 768.0, 1, true)
+  let (x, y) = rr_mid(t, "个人")
+  t.touch_raw(0, 1, x, y, t.time())
+  t.run_for(@ui.long_press_ms + 1.0)
+  assert_true(@sfdesk.wide.rail_drag.get() != "", msg="lifted by the hold")
+  t.touch_raw(0, 2, 600.0, 400.0, t.time())
+  t.frame()
+  t.touch_raw(2, 2, 600.0, 400.0, t.time())
+  t.frame()
+  t.touch_raw(2, 1, x, y, t.time())
+  t.run_for(@ui.move_most_ms)
+  assert_eq(@sfdesk.wide.rail_drag.get(), "", msg="set down")
+  assert_true(@sfdesk.wide.rail_menu.get() is None, msg="a touch joined by another finger asked for the rail's menu")
   assert_true(rr_ws_order(calls) is None, msg="nothing moved")
 }

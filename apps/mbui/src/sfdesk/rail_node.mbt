@@ -214,7 +214,9 @@ fn rail_node(
               None => []
             }
           }
-          let moved = RailReorder::new(col, cap, places, order, pitch=rail_pitch, side=rail_item_side, save=fn(place, to, done) {
+          // (another workspace's rail in its place: a place held set down, nothing kept in either)
+          let scope = fn() { ws().map(fn(w) { w.id }).unwrap_or("") }
+          let moved = RailReorder::new(col, cap, places, order, pitch=rail_pitch, side=rail_item_side, scope~, save=fn(place, to, done) {
             guard @signals.untracked(ws) is Some(w) else { return done(false) }
             let next = rail_items(src, w.id).filter(fn(x) { x != place })
             next.insert(to, place)
@@ -861,7 +863,8 @@ fn rail_workspaces_node(
         let by_id = col.keyed_by(fn() { @sfbase.workspace_in_view(src).1 }, fn(x) { x.id })
         let here_is = col.selected(fn() { ws().map(fn(w) { w.id }) })
         // (put in another order by the hand, kept per device: @sfbase.move_workspace, into the slot of the one there)
-        let moved = RailReorder::new(col, cap, list, fn() { by_id.keys() }, pitch=rail_ws_pitch, side=rail_sq_side, save=fn(id, to, done) {
+        // (standing on the rail's foot: one hidden or shown moves those above it)
+        let moved = RailReorder::new(col, cap, list, fn() { by_id.keys() }, pitch=rail_ws_pitch, side=rail_sq_side, from_foot=true, save=fn(id, to, done) {
           guard @signals.untracked(fn() { by_id.keys() }).get(to) is Some(onto) else { return done(false) }
           @sfbase.move_workspace(src, id, onto, done~)
         })

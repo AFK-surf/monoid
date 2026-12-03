@@ -13,15 +13,15 @@
 //     clear of what scrolls it fading it out toward that edge (View::drawn_clear_while);
 //   - the slot it would land in is how far it went (a pitch a slot, the nearest), clamped to the list: those between its
 //     own and that one make way for it, a pitch up or down (@motion.move_damped, the spring what makes way moves by),
-//     each set off as that slot changes;
+//     each set off as that slot changes (by the hand, or by what scrolls it going on under a still hand: `edge_next`);
 //   - let go, it glides into that slot from where it is drawn and the order is kept (`save`); as the new order comes
-//     back (a frame or more later), or another order comes (another device's), each row is drawn where it was, on its
-//     way to its slot in it, and one held stays where the hand has it; keys come or gone (a workspace hidden, a place
-//     taken out) are the list's to lay out and move (`rebase`);
+//     back (a frame or more later), or any other order comes (another device's, a workspace hidden, a place taken out),
+//     each row is drawn where it was, on its way to its slot in it, and one held stays where the hand has it
+//     (`rebase`); the list made another's (another workspace's rail), a key held is set down, nothing kept;
 //   - not kept (or let go where it was), each glides back to its slot;
 //   - a finger let go where it held it, not moved: what a right click there asks (its on_menu, Tree::menu_at), as the
-//     tree's own long press would have, the menu shown once the finger is up; a touch called off asks for nothing
-//     (View::window_called_off). The cover is there only while the hand is a finger (@sf.pointer_rests): a mouse's long
+//     tree's own long press would have, the menu shown once the finger is up; a touch called off, or joined by another
+//     finger, asks for nothing (View::window_called_off). The cover is there only while the hand is a finger (@sf.pointer_rests): a mouse's long
 //     press stays a click, its room the key's own.
 
 ///|
@@ -31,6 +31,11 @@ let rail_lift_scale : Double = 1.06
 
 ///|
 let rail_edge_speed : Double = 0.5
+
+///|
+/// How far past where the list's own scrolling brings the held key half-way to the next slot it is aimed again
+/// (points): clear of the half-way, where the nearest slot is either.
+let rail_edge_past : Double = 0.5
 
 ///|
 /// A row of a list a hand reorders (RailReorder): its node (moved, lifted), its key (pressed, asked for its menu), and
@@ -56,6 +61,10 @@ priv struct RailReorder {
   pitch : Double
   side : Double
   save : (String, Int, (Bool) -> Unit) -> Unit
+  // (what the list is of (the workspace whose rail it is: "" one list ever), followed: a key held as it changes set
+  // down where it was, nothing kept; whether the list stands on its foot (a key come or gone moving those above it))
+  scope : () -> String
+  from_foot : Bool
   rows : Map[String, RailMovedRow]
   // (each key's way, made as its row is or as its key asks for it first (RailReorder::solid, its ground's binding made
   // before its row is told): the row's)
@@ -70,6 +79,7 @@ priv struct RailReorder {
   mut moving : Bool
   mut finger : Bool
   mut order0 : Array[String]
+  mut scope0 : String
   mut from : Int
   mut top0 : Double
   mut k0 : Double
@@ -77,6 +87,9 @@ priv struct RailReorder {
   mut s0 : Double
   mut vy : Double
   mut vh : Double
+  // (calls off the moment what scrolls the list, going on by itself under a still hand, brings the held key into the
+  // next slot)
+  mut edge_off : () -> Unit
 }
 
 ///|
@@ -90,6 +103,8 @@ fn RailReorder::new(
   pitch~ : Double,
   side~ : Double,
   save~ : (String, Int, (Bool) -> Unit) -> Unit,
+  scope? : () -> String = fn() { "" },
+  from_foot? : Bool = false,
 ) -> RailReorder {
   let rr : RailReorder = {
     host,
@@ -99,6 +114,8 @@ fn RailReorder::new(
     pitch,
     side,
     save,
+    scope,
+    from_foot,
     rows: Map([]),
     ways: Map([]),
     held: @signals.signal("", same=fn(a, b) { a == b }),
@@ -108,6 +125,7 @@ fn RailReorder::new(
     moving: false,
     finger: false,
     order0: @signals.untracked(order),
+    scope0: @signals.untracked(scope),
     from: 0,
     top0: 0.0,
     k0: 0.0,
@@ -115,9 +133,12 @@ fn RailReorder::new(
     s0: 0.0,
     vy: 0.0,
     vh: 0.0,
+    edge_off: fn() {  },
   }
   // (the order come back, or changed by another: each row's way moved by as much as its slot moved, in that change)
-  host.reacts(order, at_start=false, fn(now) { rr.rebase(now) })
+  // (or another list in its place (another workspace's rail): a key held set down where it was, nothing kept; one
+  // reaction for both, so a switch that brings another order is told as the switch it is)
+  host.reacts(fn() { (scope(), order()) }, at_start=false, fn(now) { rr.rebase(now.1) })
   // (let go anywhere: a key held still and let go, not moved, its menu or its press)
   host.reacts(fn() { host.window_held() }, at_start=false, fn(down) {
     if !down {
@@ -125,6 +146,7 @@ fn RailReorder::new(
     }
   })
   host.owns(fn() {
+    (rr.edge_off)()
     if rr.held.untracked() != "" {
       rr.scroll.edge_toward(0.0)
       if wide.rail_drag.untracked() == rr.held.untracked() {
@@ -231,7 +253,8 @@ fn RailReorder::row(
           self.ptr.set(d.wy - self.top0)
           self.aim(row)
         }
-      Up => if self.moving && self.held.untracked() == id { self.drop(id, row, true) }
+      // (its slot where the hand let go, which may be past where it last moved: a quick flick)
+      Up => if self.moving && self.held.untracked() == id { self.drop(id, row, true, release=d.wy - self.top0) }
       Off => if self.held.untracked() == id { self.drop(id, row, false) }
     }
   })
@@ -342,6 +365,57 @@ fn RailReorder::aim(self : RailReorder, row : @view.View) -> Unit {
     0.0
   }
   self.scroll.edge_toward(speed)
+  self.edge_next(row, speed)
+}
+
+///|
+/// What scrolls the list going on by itself at `speed` under the held key (row `row`): as it brings the key into the
+/// next slot (Scroll::edge_reaches), the hand where it is, aimed again (those between making way, the speed said
+/// anew); none where it goes on by nothing or the key is in the list's end slot that way.
+fn RailReorder::edge_next(self : RailReorder, row : @view.View, speed : Double) -> Unit {
+  (self.edge_off)()
+  self.edge_off = fn() {  }
+  guard speed != 0.0 else { return }
+  let s = self.scroll.at(row.tree)
+  let v = self.offset_at(s)
+  let slot = self.slot_of(v)
+  let last = self.order0.length() - 1
+  guard (speed > 0.0 && slot < last) || (speed < 0.0 && slot > 0) else { return }
+  // (how far it has to go to be nearer the next slot than its own: past the half-way between them)
+  let k = (slot - self.from).to_double()
+  let left = if speed > 0.0 {
+    (k + 0.5) * self.pitch - v
+  } else {
+    v - (k - 0.5) * self.pitch
+  }
+  let past = dmax(0.0, left) + rail_edge_past
+  self.edge_off = self.scroll.edge_reaches(row, if speed > 0.0 { s + past } else { s - past }, fn() {
+    self.edge_off = fn() {  }
+    if self.held.untracked() != "" && self.moving {
+      self.aim(row)
+    }
+  })
+}
+
+///|
+/// Whether the list is another's now (another workspace's rail, `scope`): then a key held is set down, nothing kept,
+/// and each row is in its slot at once, its order this one (another list shown, not this one moved).
+fn RailReorder::rescoped(self : RailReorder) -> Bool {
+  let now = @signals.untracked(self.scope)
+  if now == self.scope0 {
+    return false
+  }
+  self.scope0 = now
+  let held = self.held.untracked()
+  match self.rows.get(held) {
+    Some(r) if held != "" => self.drop(held, r.row, false)
+    _ => ()
+  }
+  for _, r in self.rows {
+    r.way.put(0.0)
+  }
+  self.order0 = @signals.untracked(self.order)
+  true
 }
 
 ///|
@@ -367,13 +441,33 @@ fn RailReorder::make_way(self : RailReorder, moved : String, to : Int) -> Unit {
 }
 
 ///|
-/// The held key `id` (row `row`) let go (`kept`: by the hand, else called off): from where it is drawn into the slot
-/// it would land in (its own, called off), the others as they make way; that order kept, each back to its slot where it
-/// is not.
-fn RailReorder::drop(self : RailReorder, id : String, row : @view.View, kept : Bool) -> Unit {
+/// The held key `id` (row `row`) let go (`kept`: by the hand, `release` how far down from where it went down the hand
+/// let go; else called off): from where it is drawn into the slot it would land in there (its own, called off), the
+/// others as they make way; that order kept, each back to its slot where it is not.
+fn RailReorder::drop(
+  self : RailReorder,
+  id : String,
+  row : @view.View,
+  kept : Bool,
+  release? : Double,
+) -> Unit {
   self.scroll.edge_toward(0.0)
-  let off = self.offset_at(self.scroll.at(row.tree))
-  let to = if kept { self.slot_of(off) } else { self.from }
+  (self.edge_off)()
+  self.edge_off = fn() {  }
+  let s = self.scroll.at(row.tree)
+  // (from where it is drawn; into the slot where the hand let go, how far down from where it went down `release`)
+  let off = self.offset_at(s)
+  let to = if !kept {
+    self.from
+  } else {
+    match release {
+      Some(p) => {
+        self.ptr.set(p)
+        self.slot_of(self.offset_at(s))
+      }
+      None => self.slot_of(off)
+    }
+  }
   let from = self.from
   self.moving = false
   self.dropped.set(id)
@@ -399,26 +493,29 @@ fn RailReorder::drop(self : RailReorder, id : String, row : @view.View, kept : B
 }
 
 ///|
-/// The order now `now` (come back kept, or changed by anything else: another device's order, a workspace hidden, a
-/// place taken out). The same keys in another order: each row drawn where it was as of this change, on its way to its
-/// slot in it (its way moved by as much as its slot moved: a row at rest set off from its old slot, as a row making
-/// way is), the held key where the hand has it (where it was laid out, how far off its slot it was, its slot, as of
-/// this order). Keys come or gone: what is laid out where is the list's (View::comes; a list on its foot moves those
-/// above, not those below), so no way is moved, each off its slot going on to it from where it is. A key held, those
+/// The order now `now` (come back kept, or changed by anything else: another device's order, a workspace hidden or
+/// shown, a place taken out or put in). Each row drawn where it was as of this change, on its way to its slot in it:
+/// its way moved by as much as its slot moved (a row at rest set off from its old slot, as one making way is), where
+/// its slot is counted from the list's top, or from its foot where it stands on it (`from_foot`: a key come or gone
+/// above moving those above it, not those below); the row moved furthest drawn over the rest as they pass. The held key
+/// where the hand has it (where it was laid out, how far off its slot it was, its slot, as of this order), those
 /// between its slot and the one it would land in making way for it in this order.
 fn RailReorder::rebase(self : RailReorder, now : Array[String]) -> Unit {
+  if self.rescoped() {
+    return
+  }
   let was = self.order0
   if was == now {
     return
   }
-  let moved = was.length() == now.length() && was.iter().all(fn(k) { now.contains(k) })
+  let place = fn(k : Int, n : Int) { if self.from_foot { k - n } else { k } }
   let at = self.host.cause_at()
   let held = self.held.untracked()
-  // (another order with none held: the row moved furthest drawn over the rest as they pass, as one let go is)
+  // (with none held: the row moved furthest drawn over the rest as they pass, as one let go is)
   let mut over = ("", 0.0)
   for id, r in self.rows {
     guard was.search(id) is Some(i) && now.search(id) is Some(j) else { continue }
-    let shift = if moved { (j - i).to_double() * self.pitch } else { 0.0 }
+    let shift = (place(j, now.length()) - place(i, was.length())).to_double() * self.pitch
     if id == held {
       self.k0 = self.k0 + shift
       self.lead = self.lead - shift

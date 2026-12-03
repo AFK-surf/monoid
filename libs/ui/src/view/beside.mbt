@@ -1050,6 +1050,7 @@ pub fn View::drawn_scale(self : View) -> Double {
 pub fn Tree::went_down(self : Tree, at : Double, x? : Double = -1.0, y? : Double = -1.0) -> Unit {
   self.event(at, fn() {
     let (count, _, _) = self.pressed_anywhere.untracked()
+    self.joined_now = false
     self.pressed_anywhere.set((count + 1, x, y))
     self.held_anywhere.set(true)
   })
@@ -1061,9 +1062,17 @@ pub fn Tree::went_down(self : Tree, at : Double, x? : Double = -1.0, y? : Double
 /// `called_off`: the host called it off (the system took the touch, the pointer left the window), not let go.
 pub fn Tree::went_up(self : Tree, at : Double, called_off? : Bool = false) -> Unit {
   self.event(at, fn() {
-    self.called_off_last = called_off
+    self.called_off_last = called_off || self.joined_now
+    self.joined_now = false
     self.held_anywhere.set(false)
   })
+}
+
+///|
+/// Another finger came down while the first is (the host's): what goes up last is no one finger let go where it held
+/// (View::window_called_off).
+pub fn Tree::finger_joined(self : Tree) -> Unit {
+  self.joined_now = true
 }
 
 ///|
@@ -1074,8 +1083,9 @@ pub fn View::window_held(self : View) -> Bool {
 }
 
 ///|
-/// Whether what was let go in the window last (Tree::went_up) was called off rather than let go, as of that change:
-/// what acts as the hand lets go (View::window_held gone false) acts on nothing for a touch called off. Not followed.
+/// Whether what was let go in the window last (Tree::went_up) was called off, or joined by another finger while it was
+/// down (Tree::finger_joined), rather than one finger let go alone, as of that change: what acts as the hand lets go
+/// (View::window_held gone false) acts on nothing then. Not followed.
 pub fn View::window_called_off(self : View) -> Bool {
   self.tree.called_off_last
 }

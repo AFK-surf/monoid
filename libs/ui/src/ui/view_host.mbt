@@ -6174,6 +6174,9 @@ fn view_pointer_now(tree : @view.Tree, kind : Int, x : Double, y : Double, butto
   // (a press anywhere, told before it goes to what takes it: what closes at the next press follows it)
   if kind == 0 {
     tree.went_down(at, x~, y~)
+  } else if kind == 4 || kind == 15 {
+    // (another finger with it: what goes up last no one finger's let go)
+    tree.finger_joined()
   } else if kind == 2 || kind == 3 || kind == 18 {
     // (let go or called off: nothing held anywhere)
     tree.went_up(at, called_off=kind == 3)

@@ -3802,7 +3802,12 @@ pub fn fixture(mode : String) -> Source {
           fx_projects_call(f, name, params, done) |> ignore
         "prefs.set" => {
           if field(Some(params), "workspaceOrder") is Some(Array(order)) { f.workspace_order = Json::array(order) }
-          // (a workspace's rail kept: rail.ts railOf's, told back in railView)
+          // (a workspace's rail kept: rail.ts railOf's, told back in railView; null, none kept: prefs.ts's whole field
+          // let go)
+          match field(Some(params), "rails") {
+            Some(Null) => f.rails.clear()
+            _ => ()
+          }
           if field(Some(params), "rails") is Some(Object(rails)) {
             for ws, r in rails {
               match r {

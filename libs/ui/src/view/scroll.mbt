@@ -1053,6 +1053,17 @@ pub fn Scroll::edge_toward(self : Scroll, speed : Double) -> Unit {
 }
 
 ///|
+/// `f` told once, at the moment the hand held past its edge (Scroll::edge_toward, as it goes now) brings it to `x`, a
+/// moment of `v`'s timeline: what moves with where it is (a key held still over it coming to another's slot) worked
+/// out then, no frame's. None where it goes on by nothing, away from `x`, or stops short of it. What calls it off.
+pub fn Scroll::edge_reaches(self : Scroll, v : View, x : Double, f : () -> Unit) -> () -> Unit {
+  guard self.edge.untracked() is Some(e) && !e.parked && e.v != 0.0 else { return fn() {  } }
+  let t = e.t0 + (x - e.x0) / e.v
+  guard t >= e.t0 && t <= e.end_t else { return fn() {  } }
+  v.at_moment(t, f)
+}
+
+///|
 /// Every currently alive and visible host node (and its `Scroll`) sharing this scroll group (`Scroll::beside`, or just
 /// `self` when unshared).
 pub fn Scroll::shown_peers(self : Scroll) -> Array[(View, Scroll)] {
