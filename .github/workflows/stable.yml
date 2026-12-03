@@ -268,8 +268,69 @@ jobs:
   # installer's .sig signed (scripts/release-sign.ts), not code-signed. The release is the day before's main (#4929), whose
   # build the cache has often lost by then: the build restored is a later commit's, and rebuilding from it took 3m44s
   # on 2026-11-11 (48s from the commit's own), so the job has 10 minutes (it runs by hand).
-  desktop-win:
+  desktop-updater-win:
     needs: plan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ needs.plan.outputs.sha }}
+          sparse-checkout: |
+            pion/updater
+            pion/base
+            pion/station/TOOLCHAIN
+            pion/station/scripts/ensure-pionc.sh
+      - id: updater-cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            apps/mbui/out/win-updater/stillfail-updater-win32-x64.exe
+            ~/.cache/pion-station-toolchain
+          key: mbui-win-updater-v1-${{ hashFiles('pion/updater/pion.toml', 'pion/updater/pion.lock', 'pion/updater/packages/**', 'pion/updater/scripts/build.sh', 'pion/base/packages/base_codec/**', 'pion/station/TOOLCHAIN') }}
+          restore-keys: mbui-win-updater-v1-
+      - if: steps.updater-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.tool_cache }}/zig-0.16.0
+          key: zig-linux-x64-0.16.0-zb-0.24.1
+      - if: steps.updater-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.cache/pion/git
+          key: pion-updater-git-v1-${{ hashFiles('pion/updater/pion.lock') }}
+          restore-keys: |
+            pion-updater-git-v1-
+            pion-station-git-v1-
+      - name: Build stillfail-updater (win32-x64)
+        env:
+          PION_TOKEN: ${{ secrets.PION_TOKEN }}
+        run: |
+          set -eu
+          mkdir -p apps/mbui/out/win-updater
+          out=apps/mbui/out/win-updater/stillfail-updater-win32-x64.exe
+          if [ "${{ steps.updater-cache.outputs.cache-hit }}" != "true" ] || [ ! -s "$out" ]; then
+            if [ -x "$RUNNER_TOOL_CACHE/zig-0.16.0/zig-x86_64-linux-0.16.0/zig" ]; then
+              mkdir -p "$HOME/.cache/pion-station-zig/0.16.0"
+              rm -rf "$HOME/.cache/pion-station-zig/0.16.0/zig-x86_64-linux-0.16.0"
+              mv "$RUNNER_TOOL_CACHE/zig-0.16.0/zig-x86_64-linux-0.16.0" "$HOME/.cache/pion-station-zig/0.16.0/zig-x86_64-linux-0.16.0"
+            fi
+            if [ -n "${PION_TOKEN:-}" ]; then
+              auth_b64="$(printf 'x-access-token:%s' "$PION_TOKEN" | base64 | tr -d '\n\r')"
+              git config --global http.https://github.com/.extraheader "AUTHORIZATION: basic $auth_b64"
+            fi
+            bash pion/updater/scripts/build.sh win32-x64 "$out.tmp"
+            mv "$out.tmp" "$out"
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: stable-updater-win-${{ needs.plan.outputs.sha }}
+          path: apps/mbui/out/win-updater/stillfail-updater-win32-x64.exe
+          if-no-files-found: error
+          retention-days: 1
+
+  desktop-win:
+    needs: [plan, desktop-updater-win]
     runs-on: windows-2025
     environment: production
     timeout-minutes: 10
@@ -305,6 +366,11 @@ jobs:
       - if: steps.node.outputs.kept != 'true'
         uses: actions/setup-node@v5
         with: { node-version-file: .node-version, package-manager-cache: false }
+      - uses: actions/download-artifact@v4
+        with:
+          name: stable-updater-win-${{ needs.plan.outputs.sha }}
+          path: ${{ runner.temp }}/updater
+      - run: echo "MBUI_UPDATER_BIN=$(cygpath -u "$RUNNER_TEMP")/updater/stillfail-updater-win32-x64.exe" >> "$GITHUB_ENV"
       - uses: ./.github/actions/msvc
       # (the tools win.sh runs: mbc, chk and its packager, pack; not detlint, apk or testexe)
       - uses: ./.github/actions/mbui-moonbit

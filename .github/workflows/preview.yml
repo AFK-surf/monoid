@@ -22,6 +22,9 @@ on:
     paths:
       - "apps/mbui/**"
       - "libs/ui/**"
+      - "pion/updater/**"
+      - "pion/base/packages/base_codec/**"
+      - "pion/station/TOOLCHAIN"
       - "client/**"
       - "rules/js/**"
       - "web/public/avatars/index.json"
@@ -123,12 +126,78 @@ jobs:
           echo "win_build=$v" >> "$GITHUB_OUTPUT"
           echo "win_build: $v"
 
+  # Cross-build `stillfail-updater` for Linux x64, Linux arm64, and Windows x64 in parallel (~10-40s on Linux)
+  # so `linux` and `windows` jobs stay well inside their 5-minute budgets.
+  updater-cross:
+    needs: what
+    if: github.repository_owner == 'AFK-surf' && (needs.what.outputs.linux == 'yes' || needs.what.outputs.win == 'yes')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          sparse-checkout: |
+            pion/updater
+            pion/base
+            pion/station/TOOLCHAIN
+            pion/station/scripts/ensure-pionc.sh
+      - id: updater-cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            out/preview-updater
+            ~/.cache/pion-station-toolchain
+          key: mbui-preview-updater-v1-${{ hashFiles('pion/updater/pion.toml', 'pion/updater/pion.lock', 'pion/updater/packages/**', 'pion/updater/scripts/build.sh', 'pion/base/packages/base_codec/**', 'pion/station/TOOLCHAIN') }}
+          restore-keys: mbui-preview-updater-v1-
+      - if: steps.updater-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.tool_cache }}/zig-0.16.0
+          key: zig-linux-x64-0.16.0-zb-0.24.1
+      - if: steps.updater-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.cache/pion/git
+          key: pion-updater-git-v1-${{ hashFiles('pion/updater/pion.lock') }}
+          restore-keys: |
+            pion-updater-git-v1-
+            pion-station-git-v1-
+      - name: Build stillfail-updater (linux-x64, linux-arm64, win32-x64)
+        env:
+          PION_TOKEN: ${{ secrets.PION_TOKEN }}
+        run: |
+          set -eu
+          mkdir -p out/preview-updater
+          if [ "${{ steps.updater-cache.outputs.cache-hit }}" != "true" ] || \
+             [ ! -x out/preview-updater/stillfail-updater-linux-x64 ] || \
+             [ ! -x out/preview-updater/stillfail-updater-linux-arm64 ] || \
+             [ ! -s out/preview-updater/stillfail-updater-win32-x64.exe ]; then
+            if [ -x "$RUNNER_TOOL_CACHE/zig-0.16.0/zig-x86_64-linux-0.16.0/zig" ]; then
+              mkdir -p "$HOME/.cache/pion-station-zig/0.16.0"
+              rm -rf "$HOME/.cache/pion-station-zig/0.16.0/zig-x86_64-linux-0.16.0"
+              mv "$RUNNER_TOOL_CACHE/zig-0.16.0/zig-x86_64-linux-0.16.0" "$HOME/.cache/pion-station-zig/0.16.0/zig-x86_64-linux-0.16.0"
+            fi
+            if [ -n "${PION_TOKEN:-}" ]; then
+              auth_b64="$(printf 'x-access-token:%s' "$PION_TOKEN" | base64 | tr -d '\n\r')"
+              git config --global http.https://github.com/.extraheader "AUTHORIZATION: basic $auth_b64"
+            fi
+            bash pion/updater/scripts/build.sh linux-x64 out/preview-updater/stillfail-updater-linux-x64
+            bash pion/updater/scripts/build.sh linux-arm64 out/preview-updater/stillfail-updater-linux-arm64
+            bash pion/updater/scripts/build.sh win32-x64 out/preview-updater/stillfail-updater-win32-x64.exe
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: preview-updater-${{ github.sha }}
+          path: out/preview-updater/
+          if-no-files-found: error
+          retention-days: 1
+
   # The Linux app (apps/mbui/scripts/linux.sh: GTK 4, the engine and shell prebuilt for the machine, core.hbc), for x64
   # and arm64, each on GitHub's Ubuntu of that machine (a public repository's: free): built on every push that changes
   # it; on main tarred with its installer and put, each on its machine's feed (beta.sh linux: the part linux, linux-arm64).
   linux:
-    needs: what
-    if: github.repository_owner == 'AFK-surf' && needs.what.outputs.linux == 'yes'
+    needs: [what, updater-cross]
+    if: github.repository_owner == 'AFK-surf' && needs.what.outputs.linux == 'yes' && contains(fromJSON('["success","skipped"]'), needs.updater-cross.result)
     strategy:
       fail-fast: false
       matrix:
@@ -405,10 +474,16 @@ jobs:
         with:
           path: .ci/hbc
           key: ${{ env.HBC_KEY }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: preview-updater-${{ github.sha }}
+          path: ${{ runner.temp }}/updater
       - name: Tarred with its installer
         env:
           RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
-        run: bash apps/mbui/scripts/beta.sh linux
+        run: |
+          chmod +x "$RUNNER_TEMP/updater/stillfail-updater-linux-${{ matrix.arch }}"
+          MBUI_UPDATER_BIN="$RUNNER_TEMP/updater/stillfail-updater-linux-${{ matrix.arch }}" bash apps/mbui/scripts/beta.sh linux
       # (its deltas given 25 s at most, and what leaves 45 s of the job after them: the put and its checks ~12 s, then
       # moon's build saved. With beta.sh's own 35 s, the deltas and the put took all but 11 s and moon's build was not
       # saved on any run that made deltas, preview 44465102170, 2026-11-19)
@@ -891,8 +966,8 @@ jobs:
           key: ${{ steps.ios-engine-key.outputs.key }}
 
   windows:
-    needs: what
-    if: github.repository_owner == 'AFK-surf' && needs.what.outputs.win == 'yes'
+    needs: [what, updater-cross]
+    if: github.repository_owner == 'AFK-surf' && needs.what.outputs.win == 'yes' && contains(fromJSON('["success","skipped"]'), needs.updater-cross.result)
     runs-on: windows-2025
     environment: ${{ github.ref == 'refs/heads/main' && github.event_name == 'push' && 'production' || '' }}
     # (a push's 5 minutes; the day's run, end to end and moved over from the desktop app, 10)
@@ -981,6 +1056,11 @@ jobs:
       - if: steps.node.outputs.kept != 'true'
         uses: actions/setup-node@v5
         with: { node-version-file: .node-version, package-manager-cache: false }
+      - uses: actions/download-artifact@v4
+        with:
+          name: preview-updater-${{ github.sha }}
+          path: ${{ runner.temp }}/updater
+      - run: echo "MBUI_UPDATER_BIN=$(cygpath -u "$RUNNER_TEMP")/updater/stillfail-updater-win32-x64.exe" >> "$GITHUB_ENV"
       - uses: ./.github/actions/msvc
       # (pack too: win.sh runs `scripts/mbui meta`, pack.exe, which uncached was built from nothing there, 36 tasks and
       # ~35 s of the build: `the build not done after 105 s`, 44684094519)

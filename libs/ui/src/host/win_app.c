@@ -275,6 +275,9 @@ static mb_outside_fn outside_cb;  // who is told as what the host does for the a
 static void device_tell(mb_outside_fn tell);  // win_device.h: the clipboard's reads done
 static void pick_tell(mb_outside_fn tell);    // win_files.h: the picks read
 static void update_tell(mb_outside_fn tell);  // win_update.h: how an update goes
+static void update_commit_health_once(void);
+static void update_mark_powering_off(void);
+static void update_on_quit(void);
 
 // While the window is not shown (minimized, put away to the notification area: win_life.h), the app goes on as what
 // comes from outside asks (a message posted: the core's words, the system's say; an outside wait done: mb_app_wake),
@@ -377,6 +380,7 @@ static void draw_frame(void) {
   building_for = prev_building;
   ws->last_begin = mb_frame_late_next(ws->want_frame, begins);
   frame_counted();
+  update_commit_health_once();
 }
 
 // The window held out of sight as it opens (@hostapi.window_hold, said before mb_host_run): cloaked (DWM's: shown, its
@@ -1105,6 +1109,12 @@ static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
       ws->want_frame = 1;
       return 0;
     }
+    case WM_QUERYENDSESSION:
+      update_mark_powering_off();
+      return TRUE;
+    case WM_ENDSESSION:
+      if (wp) update_mark_powering_off();
+      return 0;
     case WM_ERASEBKGND: return 1;
     case WM_APP: ws->want_frame = 1; outside_asked = 1; return 0;  // mb_app_wake
     case WM_MB_POSTED: told_between(MB_OUTSIDE_POSTED, 0); return 0;
@@ -1484,7 +1494,10 @@ void mb_host_run(moonbit_string_t title, mb_frame_fn frame, mb_pointer_fn pointe
     // exact ordering), and bound continuous draining once a frame is owed so high-polling-rate mice cannot re-trigger
     // synthesized WM_MOUSEMOVE inside PeekMessageW and starve frames_round().
     while (PeekMessageW(&m, NULL, 0, 0, PM_REMOVE)) {
-      if (m.message == WM_QUIT) exit(0);
+      if (m.message == WM_QUIT) {
+        update_on_quit();
+        exit(0);
+      }
       if (m.message == WM_MOUSEMOVE) {
         if (has_move && move_msg.hwnd != m.hwnd) {
           TranslateMessage(&move_msg);

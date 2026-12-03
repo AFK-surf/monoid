@@ -1644,6 +1644,13 @@ int32_t mb_stillfail_tell(moonbit_string_t what_, moonbit_string_t a_, moonbit_s
     free(what);
     return sf_win_pending_crash_mask();
   }
+  if (strcmp(what, "boot_ready") == 0) {
+    free(what);
+#ifdef MB_SF_ON_BOOT_READY
+    MB_SF_ON_BOOT_READY();
+#endif
+    return 1;
+  }
   free(what);
   return 0;
 }

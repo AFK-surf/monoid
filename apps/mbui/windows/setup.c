@@ -682,71 +682,285 @@ static DWORD WINAPI window_thread(void *arg) {
   return 0;
 }
 
-// ---- installing ----
+// ---- installing (immutable versioned slots + thin stub launcher) ----
 
-static int install(int silent, int run_after, const wchar_t *dir_given) {
+// Parse trailing numeric build from VERSION (`0.1.<N>` -> `<N>`), 0 if malformed.
+static uint64_t parse_build_number(const wchar_t *ver) {
+  if (!ver || !*ver) return 0;
+  const wchar_t *dot = wcsrchr(ver, L'.');
+  const wchar_t *p = dot ? dot + 1 : ver;
+  if (!*p) return 0;
+  uint64_t out = 0;
+  for (; *p; p++) {
+    if (*p < L'0' || *p > L'9') return 0;
+    out = out * 10 + (uint64_t)(*p - L'0');
+  }
+  return out;
+}
+
+// Atomically write a root file into `dst` (via temp sibling + MoveFileExW). If `dst` is a currently-running
+// executable held open by Windows, rename it aside to `<dst>.old-<pid>` first (Windows allows renaming running
+// executables!), move the new file into place, and leave old copies for best-effort cleanup. If a scanner or
+// process holds `dst` with `FileShare.None` (blocking rename/replace), wait boundedly via Restart Manager.
+static int atomic_place_root_file(const wchar_t *dst, const unsigned char *data, size_t size) {
+  wchar_t tmp[MAX_PATH * 2], aside[MAX_PATH * 2];
+  _snwprintf(tmp, MAX_PATH * 2, L"%ls.new-%lu", dst, GetCurrentProcessId());
+  if (!write_all(tmp, data, size)) {
+    DeleteFileW(tmp);
+    return 0;
+  }
+  _snwprintf(aside, MAX_PATH * 2, L"%ls.old-%lu", dst, GetCurrentProcessId());
+  int logged_held = 0;
+  for (ULONGLONG t0 = GetTickCount64();;) {
+    if (MoveFileExW(tmp, dst, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) return 1;
+    DWORD err = GetLastError();
+    DeleteFileW(aside);
+    if (MoveFileExW(dst, aside, MOVEFILE_REPLACE_EXISTING)) {
+      if (MoveFileExW(tmp, dst, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+        DeleteFileW(aside);  // best-effort; if held open, next install cleans `*.old-*`
+        return 1;
+      }
+      MoveFileExW(aside, dst, MOVEFILE_REPLACE_EXISTING);
+    }
+    if (err != ERROR_SHARING_VIOLATION && err != ERROR_ACCESS_DENIED) break;
+    ULONGLONG spent = GetTickCount64() - t0;
+    if (spent >= 30000) {
+      say(L"%ls still held after %llu ms", dst, spent);
+      break;
+    }
+    HANDLE hs[16];
+    int n = holders(dst, hs, 16);
+    if (!logged_held) {
+      say(L"%ls held by %d (%llu ms)", dst, n, spent);
+      logged_held = 1;
+    }
+    if (n > 0) WaitForMultipleObjects((DWORD)n, hs, FALSE, 500);
+    else Sleep(100);
+    for (int i = 0; i < n; i++) CloseHandle(hs[i]);
+  }
+  DeleteFileW(tmp);
+  return 0;
+}
+
+// Remove leftover `*.old-*`, `.legacy-*`, or stray legacy flat `*.dll` files from the root dir (best-effort;
+// never touches `releases\` or `state\`).
+static void cleanup_stale_root_artifacts(const wchar_t *dir) {
+  wchar_t glob[MAX_PATH * 2], p[MAX_PATH * 2];
+  _snwprintf(glob, MAX_PATH * 2, L"%ls\\*", dir);
+  WIN32_FIND_DATAW e;
+  HANDLE h = FindFirstFileW(glob, &e);
+  if (h == INVALID_HANDLE_VALUE) return;
+  do {
+    if (!wcscmp(e.cFileName, L".") || !wcscmp(e.cFileName, L"..")) continue;
+    size_t len = wcslen(e.cFileName);
+    int is_legacy = !_wcsnicmp(e.cFileName, L".legacy-", 8);
+    int is_old_exe = wcsstr(e.cFileName, L".old-") != NULL;
+    int is_stray_dll = !(e.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) && len > 4 && !_wcsicmp(e.cFileName + len - 4, L".dll");
+    if (!is_legacy && !is_old_exe && !is_stray_dll) continue;
+    _snwprintf(p, MAX_PATH * 2, L"%ls\\%ls", dir, e.cFileName);
+    if (e.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) remove_tree(p);
+    else DeleteFileW(p);
+  } while (FindNextFileW(h, &e));
+  FindClose(h);
+}
+
+// Whether `dir` holds a legacy flat installation (Electron `resources/` or flat `core.hbc`/`*.dll`) without
+// `releases/` yet.
+static int has_legacy_flat_files(const wchar_t *dir) {
+  wchar_t probe[MAX_PATH * 2];
+  _snwprintf(probe, MAX_PATH * 2, L"%ls\\resources", dir);
+  if (GetFileAttributesW(probe) != INVALID_FILE_ATTRIBUTES) return 1;
+  _snwprintf(probe, MAX_PATH * 2, L"%ls\\core.hbc", dir);
+  if (GetFileAttributesW(probe) != INVALID_FILE_ATTRIBUTES) return 1;
+  _snwprintf(probe, MAX_PATH * 2, L"%ls\\stillfail_engine.dll", dir);
+  if (GetFileAttributesW(probe) != INVALID_FILE_ATTRIBUTES) return 1;
+  return 0;
+}
+
+// Move legacy flat files in `dir` aside into `legacy_dir`, preserving `releases\`.
+static void move_legacy_flat_aside(const wchar_t *dir, const wchar_t *legacy_dir) {
+  SHCreateDirectoryExW(NULL, legacy_dir, NULL);
+  wchar_t glob[MAX_PATH * 2], src[MAX_PATH * 2], dst[MAX_PATH * 2];
+  _snwprintf(glob, MAX_PATH * 2, L"%ls\\*", dir);
+  WIN32_FIND_DATAW e;
+  HANDLE h = FindFirstFileW(glob, &e);
+  if (h == INVALID_HANDLE_VALUE) return;
+  do {
+    if (!wcscmp(e.cFileName, L".") || !wcscmp(e.cFileName, L"..")) continue;
+    if (!_wcsicmp(e.cFileName, L"releases")) continue;
+    if (!_wcsnicmp(e.cFileName, L".legacy-", 8)) continue;
+    _snwprintf(src, MAX_PATH * 2, L"%ls\\%ls", dir, e.cFileName);
+    _snwprintf(dst, MAX_PATH * 2, L"%ls\\%ls", legacy_dir, e.cFileName);
+    MoveFileExW(src, dst, MOVEFILE_REPLACE_EXISTING);
+  } while (FindNextFileW(h, &e));
+  FindClose(h);
+}
+
+static int run_hidden(wchar_t *command, DWORD ms);
+
+static int install(int silent, int run_after, const wchar_t *dir_given, DWORD wait_pid) {
   wchar_t local[MAX_PATH], key[256], path[MAX_PATH * 2];
+  known(&FOLDERID_LocalAppData, local);
   if (dir_given) {
     lstrcpynW(install_dir, dir_given, MAX_PATH);
   } else {
-    known(&FOLDERID_LocalAppData, local);
     _snwprintf(install_dir, MAX_PATH, L"%ls\\Programs\\%ls", local, dir_name);
   }
-  int fresh = GetFileAttributesW(install_dir) == INVALID_FILE_ATTRIBUTES;
-  say(L"%ls %ls into %ls (%ls)", app_name, version, install_dir, fresh ? L"first" : L"over what is there");
-  if (!silent) CloseHandle(CreateThread(NULL, 0, window_thread, NULL, 0, NULL));
-  if (!fresh) let_go(install_dir);
-  // made beside, then put in its place: the old one aside first (else, its files held, written over)
-  wchar_t next[MAX_PATH], old[MAX_PATH];
-  _snwprintf(next, MAX_PATH, L"%ls.new", install_dir);
-  _snwprintf(old, MAX_PATH, L"%ls.old", install_dir);
-  remove_tree(next);
-  remove_tree(old);
-  SHCreateDirectoryExW(NULL, next, NULL);
-  for (int i = 0; i < nentries; i++) {
-    _snwprintf(path, MAX_PATH * 2, L"%ls\\%ls", next, entries[i].name);
-    if (!write_all(path, entries[i].data, entries[i].size)) {
-      say(L"%ls not written (%lu)", path, GetLastError());
+
+  uint64_t build_num = parse_build_number(version);
+  if (build_num == 0) {
+    say(L"invalid VERSION %ls", version);
+    return 1;
+  }
+
+  // Serialize concurrent setup/updater runs via a per-app Named Mutex.
+  wchar_t mname[256];
+  _snwprintf(mname, 256, L"Local\\mbui-setup-%ls", app_id[0] ? app_id : dir_name);
+  HANDLE mutex = CreateMutexW(NULL, FALSE, mname);
+  if (mutex) {
+    DWORD mw = WaitForSingleObject(mutex, 30000);
+    if (mw != WAIT_OBJECT_0 && mw != WAIT_ABANDONED) {
+      say(L"another installer is running for %ls", app_name);
+      CloseHandle(mutex);
       return 1;
     }
   }
+
+  int fresh = GetFileAttributesW(install_dir) == INVALID_FILE_ATTRIBUTES;
+  say(L"%ls %ls into %ls (%ls)", app_name, version, install_dir, fresh ? L"first" : L"over what is there");
+  if (!silent) CloseHandle(CreateThread(NULL, 0, window_thread, NULL, 0, NULL));
+
+  int rc = 1;
+  wchar_t releases_dir[MAX_PATH * 2], slot_stage[MAX_PATH * 2], slot_final[MAX_PATH * 2];
+  _snwprintf(releases_dir, MAX_PATH * 2, L"%ls\\releases", install_dir);
+  _snwprintf(slot_stage, MAX_PATH * 2, L"%ls\\%llu.staging-%lu", releases_dir, (unsigned long long)build_num, GetCurrentProcessId());
+  _snwprintf(slot_final, MAX_PATH * 2, L"%ls\\%llu", releases_dir, (unsigned long long)build_num);
+
+  SHCreateDirectoryExW(NULL, releases_dir, NULL);
+  remove_tree(slot_stage);
+  if (SHCreateDirectoryExW(NULL, slot_stage, NULL) != ERROR_SUCCESS && GetFileAttributesW(slot_stage) == INVALID_FILE_ATTRIBUTES) {
+    say(L"cannot create slot staging dir %ls (%lu)", slot_stage, GetLastError());
+    goto done;
+  }
+
+  // Extract immutable release slot files into `releases\<build>.staging-<pid>\` (never touching any running slot!).
+  const entry *stub_entry = NULL;
+  const entry *updater_entry = NULL;
+  const entry *setup_env_entry = NULL;
+  for (int i = 0; i < nentries; i++) {
+    if (!_wcsicmp(entries[i].name, L"_launcher_stub.exe")) {
+      stub_entry = &entries[i];
+      continue;
+    }
+    if (!_wcsicmp(entries[i].name, L"stillfail-updater.exe")) {
+      updater_entry = &entries[i];
+    }
+    if (!_wcsicmp(entries[i].name, L"setup.env")) {
+      setup_env_entry = &entries[i];
+    }
+    _snwprintf(path, MAX_PATH * 2, L"%ls\\%ls", slot_stage, entries[i].name);
+    if (!write_all(path, entries[i].data, entries[i].size)) {
+      say(L"%ls not written (%lu)", path, GetLastError());
+      remove_tree(slot_stage);
+      goto done;
+    }
+  }
+  if (!stub_entry || !updater_entry) {
+    say(L"installer payload missing launcher stub or updater helper");
+    remove_tree(slot_stage);
+    goto done;
+  }
+
+  // Atomically promote `releases\<build>.staging-<pid>` -> `releases\<build>` without ever deleting older slots!
+  wchar_t slot_replaced[MAX_PATH * 2] = L"";
+  int created_new_slot = 0;
+  if (GetFileAttributesW(slot_final) != INVALID_FILE_ATTRIBUTES) {
+    _snwprintf(slot_replaced, MAX_PATH * 2, L"%ls\\%llu.replaced-%lu", releases_dir, (unsigned long long)build_num, GetCurrentProcessId());
+    remove_tree(slot_replaced);
+    if (!MoveFileExW(slot_final, slot_replaced, 0)) {
+      // Same build is currently running from `slot_final`: keep existing immutable slot intact and clean staging.
+      say(L"slot %llu already in place and active; keeping immutable slot", (unsigned long long)build_num);
+      remove_tree(slot_stage);
+      slot_replaced[0] = 0;
+    } else if (!MoveFileExW(slot_stage, slot_final, 0)) {
+      MoveFileExW(slot_replaced, slot_final, 0);
+      remove_tree(slot_stage);
+      say(L"failed to promote slot %llu (%lu)", (unsigned long long)build_num, GetLastError());
+      goto done;
+    }
+  } else {
+    if (!MoveFileExW(slot_stage, slot_final, 0)) {
+      remove_tree(slot_stage);
+      say(L"failed to promote slot %llu (%lu)", (unsigned long long)build_num, GetLastError());
+      goto done;
+    }
+    created_new_slot = 1;
+  }
+
+  // Register and validate the immutable slot BEFORE modifying any root files (`<exe>.exe`, `stillfail-updater.exe`,
+  // `setup.env`, `Uninstall`, or legacy flat files): computes SHA-256, writes `.updater-slot-verified`, enforces
+  // monotonic build & `badBuilds` quarantine, and updates durable WAL `state.json`.
+  wchar_t state_dir[MAX_PATH * 2], slot_updater[MAX_PATH * 2], stage_cmd[MAX_PATH * 6];
+  if (app_id[0] && local[0]) _snwprintf(state_dir, MAX_PATH * 2, L"%ls\\%ls\\updater", local, app_id);
+  else _snwprintf(state_dir, MAX_PATH * 2, L"%ls\\state", install_dir);
+  _snwprintf(slot_updater, MAX_PATH * 2, L"%ls\\stillfail-updater.exe", slot_final);
+  _snwprintf(stage_cmd, MAX_PATH * 6,
+             L"\"%ls\" stage-slot --root \"%ls\" --state-dir \"%ls\" --build %llu --exe \"%ls.exe\"",
+             slot_updater, install_dir, state_dir, (unsigned long long)build_num, exe_name);
+  int st_rc = run_hidden(stage_cmd, 30000);
+  if (st_rc != 0) {
+    say(L"stage-slot rejected build %llu (exit %d); preserving previous release", (unsigned long long)build_num, st_rc);
+    if (created_new_slot) {
+      remove_tree(slot_final);
+    } else if (slot_replaced[0]) {
+      remove_tree(slot_final);
+      MoveFileExW(slot_replaced, slot_final, 0);
+    }
+    goto done;
+  }
+  if (slot_replaced[0]) remove_tree(slot_replaced);
+
+  // Seamless migration from legacy flat installs (Electron or pre-slot mbui): stop old processes and move
+  // flat files aside into `.legacy-<pid>\` while keeping `releases\` untouched.
+  wchar_t legacy_dir[MAX_PATH * 2] = L"";
+  if (!fresh && has_legacy_flat_files(install_dir)) {
+    let_go(install_dir);
+    _snwprintf(legacy_dir, MAX_PATH * 2, L"%ls\\.legacy-%lu", install_dir, GetCurrentProcessId());
+    move_legacy_flat_aside(install_dir, legacy_dir);
+  }
+
+  // Place root files atomically: `stillfail-updater.exe`, `<exe>.exe` (thin stub launcher), `setup.env`, and uninstaller.
+  wchar_t updater_dst[MAX_PATH * 2], exe[MAX_PATH * 2], uninstaller[MAX_PATH * 2], self[MAX_PATH * 2];
+  _snwprintf(updater_dst, MAX_PATH * 2, L"%ls\\stillfail-updater.exe", install_dir);
+  _snwprintf(exe, MAX_PATH * 2, L"%ls\\%ls.exe", install_dir, exe_name);
+  _snwprintf(uninstaller, MAX_PATH * 2, L"%ls\\Uninstall %ls.exe", install_dir, app_name);
+
+  if (!atomic_place_root_file(updater_dst, updater_entry->data, updater_entry->size)) {
+    say(L"failed to install %ls (%lu)", updater_dst, GetLastError());
+    goto done;
+  }
+  if (!atomic_place_root_file(exe, stub_entry->data, stub_entry->size)) {
+    say(L"failed to install launcher stub %ls (%lu)", exe, GetLastError());
+    goto done;
+  }
+  if (setup_env_entry) {
+    _snwprintf(path, MAX_PATH * 2, L"%ls\\setup.env", install_dir);
+    atomic_place_root_file(path, setup_env_entry->data, setup_env_entry->size);
+  }
+
   // the uninstaller: this program alone (what it carries left out)
-  wchar_t uninstaller[MAX_PATH * 2], self[MAX_PATH * 2];
   GetModuleFileNameW(NULL, self, MAX_PATH * 2);
-  _snwprintf(uninstaller, MAX_PATH * 2, L"%ls\\Uninstall %ls.exe", next, app_name);
   size_t sn = 0, stub = 0;
   unsigned char *me = read_all(self, &sn);
   if (me && sn >= 16 && payload_mark(me + sn - 8)) memcpy(&stub, me + sn - 16, 8);
-  if (me) write_all(uninstaller, me, stub ? stub : sn);
+  if (me) atomic_place_root_file(uninstaller, me, stub ? stub : sn);
   free(me);
-  int swapped = 0;
-  if (fresh) {
-    swapped = MoveFileExW(next, install_dir, 0);
-  } else if (MoveFileExW(install_dir, old, 0)) {
-    swapped = MoveFileExW(next, install_dir, 0);
-    if (!swapped) MoveFileExW(old, install_dir, 0);
-  }
-  if (!swapped) {
-    // (something holds a file of the old one: each file written over where it can be, the rest left)
-    say(L"the old one not put aside (%lu): written over", GetLastError());
-    SHCreateDirectoryExW(NULL, install_dir, NULL);
-    for (int i = 0; i < nentries; i++) {
-      _snwprintf(path, MAX_PATH * 2, L"%ls\\%ls", install_dir, entries[i].name);
-      if (!write_all(path, entries[i].data, entries[i].size)) {
-        say(L"%ls not written (%lu)", path, GetLastError());
-        return 1;
-      }
-    }
-    _snwprintf(path, MAX_PATH * 2, L"%ls\\Uninstall %ls.exe", install_dir, app_name);
-    CopyFileW(uninstaller, path, FALSE);
-    remove_tree(next);
-  }
-  remove_tree(old);
-  say(L"its files in place");
+
+  if (legacy_dir[0]) remove_tree(legacy_dir);
+  cleanup_stale_root_artifacts(install_dir);
+  say(L"its files in place (slot %llu)", (unsigned long long)build_num);
+
   // the uninstall entry: the one the desktop app's installer made (found by where it points), else this one's
-  wchar_t exe[MAX_PATH * 2];
-  _snwprintf(exe, MAX_PATH * 2, L"%ls\\%ls.exe", install_dir, exe_name);
-  _snwprintf(uninstaller, MAX_PATH * 2, L"%ls\\Uninstall %ls.exe", install_dir, app_name);
   uninstall_key_of(install_dir, key, 256);
   if (!key[0]) lstrcpynW(key, app_id, 256);
   wchar_t sub[400];
@@ -787,13 +1001,23 @@ static int install(int silent, int run_after, const wchar_t *dir_given) {
   SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, NULL, NULL);
   if (shown) PostMessageW(shown, WM_CLOSE, 0, 0);
   if (run_after || !silent) {
+    // Wait for the previous app process (if handed off via `--wait-pid`), or stop any already-running slot
+    // on a manual/interactive reinstall so the newly launched slot does not hand focus back to an older slot.
+    if (wait_pid) {
+      HANDLE wp = OpenProcess(SYNCHRONIZE, FALSE, wait_pid);
+      if (wp) {
+        WaitForSingleObject(wp, 15000);
+        CloseHandle(wp);
+      }
+    } else if (!fresh) {
+      end_running(install_dir);
+    }
     STARTUPINFOW si = {sizeof si};
     PROCESS_INFORMATION pi;
     wchar_t command[MAX_PATH * 2 + 4];
     _snwprintf(command, MAX_PATH * 2 + 4, L"\"%ls\"", exe);
-    // opened as the person opens it (the desktop app's installer opened it through the shell, ExecShellAsUser): with
-    // their own environment, not the one of what ran this installer (the app updating itself, the desktop app, a
-    // scripted run), which is that program's
+    // opened as the person opens it (through the thin stub -> `stillfail-updater launch-slot`): with their own
+    // environment, not the one of what ran this installer.
     void *env = NULL;
     HANDLE token = NULL;
     if (OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY | TOKEN_DUPLICATE, &token)) {
@@ -810,7 +1034,14 @@ static int install(int silent, int run_after, const wchar_t *dir_given) {
       say(L"%ls not opened (%lu)", exe, GetLastError());
     }
   }
-  return 0;
+  rc = 0;
+done:
+  if (shown) PostMessageW(shown, WM_CLOSE, 0, 0);
+  if (mutex) {
+    ReleaseMutex(mutex);
+    CloseHandle(mutex);
+  }
+  return rc;
 }
 
 // ---- uninstalling ----
@@ -972,13 +1203,14 @@ int wmain(int argc, wchar_t **argv) {
   if (argc >= 3 && !wcscmp(argv[1], L"--raw")) return raw(argv[2]);
   int silent = 0, run_after = 0, remove = 0;
   const wchar_t *dir_given = NULL, *from = NULL;
-  DWORD after = 0;
+  DWORD after = 0, wait_pid = 0;
   for (int i = 1; i < argc; i++) {
     if (!_wcsicmp(argv[i], L"/S")) silent = 1;
     else if (!wcscmp(argv[i], L"--force-run")) run_after = 1;
     else if (!wcscmp(argv[i], L"--uninstall")) remove = 1;
     else if (!wcscmp(argv[i], L"--uninstall-from") && i + 1 < argc) from = argv[++i];
     else if (!wcscmp(argv[i], L"--after") && i + 1 < argc) after = (DWORD)wcstoul(argv[++i], NULL, 10);
+    else if (!wcscmp(argv[i], L"--wait-pid") && i + 1 < argc) wait_pid = (DWORD)wcstoul(argv[++i], NULL, 10);
     else if (!_wcsnicmp(argv[i], L"/D=", 3)) dir_given = argv[i] + 3;
   }
   if (from) return uninstall_from(from, silent, after);
@@ -998,7 +1230,7 @@ int wmain(int argc, wchar_t **argv) {
   GetTempPathW(MAX_PATH, tmp);
   _snwprintf(logp, MAX_PATH * 2, L"%ls%ls-setup.log", tmp, dir_name);
   log_file = _wfopen(logp, L"w");
-  int r = install(silent, run_after, dir_given);
+  int r = install(silent, run_after, dir_given, wait_pid);
   if (r != 0 && !silent) {
     int zh = PRIMARYLANGID(GetUserDefaultUILanguage()) == LANG_CHINESE;
     MessageBoxW(NULL, zh ? L"没能装好，详情见临时文件夹里的安装记录。" : L"It could not be installed: see the log in the temporary folder.", app_name,

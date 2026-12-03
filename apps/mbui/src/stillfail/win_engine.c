@@ -5,6 +5,8 @@
 #include "../host/win_station.c"
 #include "../host/station_calls.h"
 // crash/hang/fault telemetry to PostHog (src/host/win_reports.c, after win_core.c for desktop_app_data)
+extern void mb_host_update_mark_ready(void);
+#define MB_SF_ON_BOOT_READY() mb_host_update_mark_ready()
 #include "../host/win_reports.c"
 
 extern int sf_terminal_linked;

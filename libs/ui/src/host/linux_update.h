@@ -23,13 +23,25 @@
 #include <sys/utsname.h>
 #include "update_delta.h"
 
-static char *own_exe;  // the program's path as it started (the one opened again: its installer puts the new one there)
+static char *own_exe;  // the program's path as it started (inside `$XDG_DATA_HOME/<id>/releases/<build>/`)
 static const char *update_phase = "idle";  // idle | downloading | retrying | ready | installing | failed
 // the build asked for (its file's name), and once ready, its archive (main thread's)
 static char *update_file, *update_ready;
 static int update_percent = -1;
 static char *update_error;
 static int update_working, update_told = 1;
+static int update_app_ready, update_health_sent, update_applying_now;
+
+// Contract: every Linux app bundling an updater helper MUST call `mb_host_update_mark_ready()` once its
+// core/app initialization completes so the first healthy frame commits update health; otherwise the slot
+// launcher watchdog rolls back and quarantines the new build after its 20s health timeout.
+void mb_host_update_mark_ready(void) { update_app_ready = 1; }
+
+static int update_is_child_window(void) {
+  const char *w = getenv("MBUI_WINDOW");
+  const char *wo = getenv("MBUI_WINDOW_OF");
+  return (w && *w) || (wo && *wo);
+}
 
 // (read before anything can take the program's place: /proc/self/exe says "(deleted)" after)
 __attribute__((constructor)) static void update_begin(void) { own_exe = g_file_read_link("/proc/self/exe", NULL); }
@@ -49,8 +61,137 @@ int32_t mb_host_app_version(void) {
   return v;
 }
 
-// where its updates and what they did are kept: $XDG_CACHE_HOME/<id>/
-static char *update_dir(const char *name) { return g_build_filename(g_get_user_cache_dir(), app_id(), name, NULL); }
+// Durable updater state & downloads directory: `$XDG_DATA_HOME/<id>/updater/` (never cache or /tmp).
+static char *update_root_dir(void) { return g_build_filename(g_get_user_data_dir(), app_id(), NULL); }
+static char *update_state_dir(void) { return g_build_filename(g_get_user_data_dir(), app_id(), "updater", NULL); }
+static char *update_dir(const char *name) { return g_build_filename(g_get_user_data_dir(), app_id(), "updater", name, NULL); }
+
+// Parse numeric build from standard Linux release filenames (`*-<N>-<x64|arm64>-linux.tar.gz`).
+static long long update_build_from_filename(const char *name) {
+  if (!name || !*name) return 0;
+  const char *tag = strstr(name, "-x64-linux.");
+  if (!tag) tag = strstr(name, "-arm64-linux.");
+  if (!tag || tag <= name) return 0;
+  const char *p = tag;
+  while (p > name && p[-1] >= '0' && p[-1] <= '9') p--;
+  if (p == tag || (tag - p) < 2) return 0;
+  if (p > name && p[-1] != '.' && p[-1] != '-') return 0;
+  long long v = 0;
+  for (const char *c = p; c < tag; c++) v = v * 10 + (*c - '0');
+  return v;
+}
+
+static int update_is_bad_build(long long build) {
+  if (build <= 0) return 0;
+  char *jpath = update_dir("state.json"), *text = NULL;
+  int bad = 0;
+  if (g_file_get_contents(jpath, &text, NULL, NULL) && text) {
+    const char *p = text;
+    jv root;
+    memset(&root, 0, sizeof root);
+    if (jparse(&p, &root, 0) && root.kind == 'o') {
+      const jv *arr = jget(&root, "badBuilds");
+      if (arr && arr->kind == 'a') {
+        for (int i = 0; i < arr->n; i++) {
+          if (arr->at[i].kind == 'n' && arr->at[i].s && strtoll(arr->at[i].s, NULL, 10) == build) {
+            bad = 1;
+            break;
+          }
+        }
+      }
+    }
+    jv_free(&root);
+  }
+  g_free(text), g_free(jpath);
+  return bad;
+}
+
+// Discover bundled `*-updater` helper in `dir` (zero app-specific names in shared host code).
+static char *update_find_helper_in_dir(const char *dir) {
+  if (!dir || !*dir) return NULL;
+  GDir *d = g_dir_open(dir, 0, NULL);
+  if (!d) return NULL;
+  char *found = NULL;
+  for (const char *name; (name = g_dir_read_name(d));) {
+    if (!g_str_has_suffix(name, "-updater")) continue;
+    char *full = g_build_filename(dir, name, NULL);
+    if (g_file_test(full, G_FILE_TEST_IS_EXECUTABLE) && !g_file_test(full, G_FILE_TEST_IS_DIR)) {
+      found = full;
+      break;
+    }
+    g_free(full);
+  }
+  g_dir_close(d);
+  return found;
+}
+
+static char *update_find_helper(void) {
+  const char *env_bin = getenv("MBUI_UPDATER_BIN");
+  if (env_bin && *env_bin && g_file_test(env_bin, G_FILE_TEST_IS_EXECUTABLE)) return g_strdup(env_bin);
+  char *root = update_root_dir();
+  char *h = update_find_helper_in_dir(root);
+  g_free(root);
+  if (h) return h;
+  if (own_exe) {
+    char *slot = g_path_get_dirname(own_exe);
+    h = update_find_helper_in_dir(slot);
+    g_free(slot);
+  }
+  return h;
+}
+
+static void update_log(const char *s);
+
+static gpointer update_commit_health_work(gpointer data) {
+  (void)data;
+  int32_t cur = mb_host_app_version();
+  char *helper = update_find_helper();
+  char *sdir = update_state_dir();
+  if (cur > 0 && helper && sdir) {
+    char bbuf[32], pbuf[32];
+    snprintf(bbuf, sizeof bbuf, "%d", (int)cur);
+    snprintf(pbuf, sizeof pbuf, "%d", (int)getpid());
+    char *argv[] = {helper, "commit-health", "--state-dir", sdir, "--build", bbuf, "--pid", pbuf, NULL};
+    int status = -1;
+    if (g_spawn_sync(sdir, argv, NULL, G_SPAWN_DEFAULT, NULL, NULL, NULL, NULL, &status, NULL) &&
+        g_spawn_check_wait_status(status, NULL)) {
+      char *msg = g_strdup_printf("committed health for build %d (pid %s)", (int)cur, pbuf);
+      update_log(msg);
+      g_free(msg);
+    } else {
+      update_log("commit-health failed");
+    }
+  }
+  g_free(helper), g_free(sdir);
+  return NULL;
+}
+
+// First-frame Boot Commit: confirms health ONLY after the app confirmed core readiness via
+// `mb_host_update_mark_ready()` and the first real frame rendered cleanly. Zero helper spawns
+// when `state.json` does not have an active matching trial.
+static void update_commit_health_once(void) {
+  if (update_health_sent || !update_app_ready || update_is_child_window()) return;
+  int32_t cur = mb_host_app_version();
+  if (cur <= 0) return;
+  update_health_sent = 1;
+  char *jpath = update_dir("state.json"), *text = NULL;
+  int match = 0;
+  if (g_file_get_contents(jpath, &text, NULL, NULL) && text) {
+    const char *p = text;
+    jv root;
+    memset(&root, 0, sizeof root);
+    if (jparse(&p, &root, 0) && root.kind == 'o') {
+      const char *phase = jtext(&root, "phase");
+      const jv *tb = jget(&root, "trialBuild");
+      long long trial_build = (tb && tb->kind == 'n' && tb->s) ? strtoll(tb->s, NULL, 10) : 0;
+      if (!strcmp(phase, "trial") && trial_build == (long long)cur) match = 1;
+    }
+    jv_free(&root);
+  }
+  g_free(text), g_free(jpath);
+  if (!match) return;
+  g_thread_unref(g_thread_new("update-health", update_commit_health_work, NULL));
+}
 
 // What an update did, on the log and in the app's cache (update.log: a program the desktop starts writes to nowhere
 // else), where the shell that opens the new build adds its own line.
@@ -416,6 +557,8 @@ static char *update_put(const char *tgz) {
     why = g_strdup_printf("not this app (no %s and install.sh in it)", exe);
   } else if (!dot || atoi(dot + 1) <= mb_host_app_version()) {
     why = g_strdup("not newer");
+  } else if (update_is_bad_build((long long)atoi(dot + 1))) {
+    why = g_strdup_printf("build %d was quarantined after a previous failed update", atoi(dot + 1));
   } else {
     char *argv[] = {"sh", installer, NULL}, *out = NULL;
     if (!g_spawn_sync(folder, argv, NULL, G_SPAWN_SEARCH_PATH | G_SPAWN_STDERR_TO_DEV_NULL, NULL, NULL, &out, NULL,
@@ -438,39 +581,54 @@ typedef struct {
   gint64 size;
 } update_ask;
 
-// in place: opened again once this process has ended (the program's path as $0, the log's as $1: nothing in them read
-// as the shell's), and this one quits
+// New immutable slot staged: delegate relaunch to `<root>/*-updater launch-slot --wait-pid <pid>` so it waits
+// for this process to exit cleanly, activates the new slot under 20s health-gate, and auto-rolls back on failure.
 static gboolean update_again(gpointer data) {
   (void)data;
-  char *log = update_dir("update.log"), *pid = g_strdup_printf("%d", (int)getpid());
-  char *script = g_strdup_printf("while kill -0 %s 2>/dev/null; do sleep 0.2; done; "
-                                 "echo \"$(date -Iseconds) opened $0\" >> \"$1\"; exec \"$0\"",
-                                 pid);
-  char *argv[] = {"/bin/sh", "-c", script, own_exe, log, NULL};
-  g_spawn_async(NULL, argv, NULL, G_SPAWN_DEFAULT, NULL, NULL, NULL, NULL);
-  g_free(script), g_free(pid), g_free(log);
+  update_applying_now = 1;
+  char *helper = update_find_helper();
+  char *root = update_root_dir();
+  char *sdir = update_state_dir();
+  char *exe = own_exe ? g_path_get_basename(own_exe) : g_strdup("app");
+  char pidbuf[32];
+  snprintf(pidbuf, sizeof pidbuf, "%d", (int)getpid());
+  if (helper && root && sdir) {
+    char *argv[] = {
+      helper, "launch-slot", "--root", root, "--state-dir", sdir, "--exe", exe, "--wait-pid", pidbuf, NULL,
+    };
+    g_spawn_async(root, argv, NULL, G_SPAWN_DEFAULT, NULL, NULL, NULL, NULL);
+    update_log("handed off relaunch to slot updater");
+  } else {
+    char *log = update_dir("update.log");
+    char *script = g_strdup_printf("while kill -0 %s 2>/dev/null; do sleep 0.2; done; "
+                                   "echo \"$(date -Iseconds) opened $0\" >> \"$1\"; exec \"$0\"",
+                                   pidbuf);
+    char *argv[] = {"/bin/sh", "-c", script, own_exe, log, NULL};
+    g_spawn_async(NULL, argv, NULL, G_SPAWN_DEFAULT, NULL, NULL, NULL, NULL);
+    g_free(script), g_free(log);
+  }
+  g_free(helper), g_free(root), g_free(sdir), g_free(exe);
   quit();
   return G_SOURCE_REMOVE;
 }
 
-// The app quitting with a build ready (the person never said 重启更新): put in place as it goes, its installer run, not
-// opened again (the next time the person opens it, it is the newer build).
-static void update_at_quit(void) {
-  if (!update_ready || strcmp(update_phase, "ready")) return;
+// Clean quit-time staging (called explicitly after GTK main loop exits, NEVER from `atexit()`):
+// extracts and registers the new immutable slot via `install.sh` without touching the running slot;
+// the next launch via the slot launcher activates it under full watchdog + auto-rollback.
+static void update_on_quit(void) {
+  if (update_applying_now || update_is_child_window() || !update_ready || strcmp(update_phase, "ready")) return;
   char *tgz = update_ready;
   update_ready = NULL;
   char *why = update_put(tgz);
-  update_log(why ? why : "in place as this one quits");
+  update_log(why ? why : "staged immutable slot as this one quits");
   if (!why) g_unlink(tgz);
   g_free(why), g_free(tgz);
 }
 
 // the archive downloaded and checked: kept as ready (on the main thread, where it is read)
 static gboolean update_readied(gpointer tgz) {
-  static int at_quit;
   g_free(update_ready);
   update_ready = tgz;
-  if (!at_quit) at_quit = 1, atexit(update_at_quit);
   return G_SOURCE_REMOVE;
 }
 
@@ -520,6 +678,16 @@ void mb_host_update_fetch(moonbit_string_t url, moonbit_string_t sha256, double 
   a->url = utf8(url), a->sha256 = utf8(sha256), a->name = g_path_get_basename(n), a->size = (gint64)size;
   a->delta = utf8(delta);
   g_free(n);
+  // Skip builds quarantined in `state.json["badBuilds"]` before downloading to prevent crash loops.
+  long long hinted = update_build_from_filename(a->name);
+  if (hinted > 0 && update_is_bad_build(hinted)) {
+    char *msg = g_strdup_printf("skipping fetch of %s: build %lld was quarantined after a previous failed update",
+                                a->name, hinted);
+    update_log(msg);
+    g_free(msg);
+    g_free(a->url), g_free(a->sha256), g_free(a->name), g_free(a->delta), g_free(a);
+    return;
+  }
   // (ready already, or being put in place)
   if (update_file && !strcmp(update_file, a->name) && (!strcmp(update_phase, "ready") || !strcmp(update_phase, "installing"))) {
     g_free(a->url), g_free(a->sha256), g_free(a->name), g_free(a->delta), g_free(a);
