@@ -1,0 +1,49 @@
+// `highlight_view.pion` and `parse_md_ast` (with `md_math.pion`, `md_inline.pion`, `md_table.pion`, `md_marks.pion`,
+// `md_paths.pion`) against what the TypeScript core's `highlight.ts` `ink` and `markdown.ts` `parse` answered for the
+// same, written here once (a run's strings as the words they are); Sub-suite 22 of `test/parity-l3.test.mjs` asks the
+// live TypeScript core.
+
+import "base_codec"
+
+fn hl_must(code : String, lang : String, want : Option[String]) -> Unit {
+  let got = code_ink(code, lang)
+  if got != want {
+    panic("code_ink " + lang + " " + code + ": " + got.unwrap_or("null") + " != " + want.unwrap_or("null"))
+  }
+}
+
+fn md_must(text : String, want : String) -> Unit {
+  let got = base_codec::json_stringify(parse_md_ast(text))
+  if got != want {
+    panic("parse_md_ast " + text + ":\n  " + got + "\n  " + want)
+  }
+}
+
+test "code_ink colours every family as highlight.ts does" {
+  hl_must("const x = 1", "ts", Some("h6j2c2f"))
+  hl_must("def f(x):\n    # c\n    return None", "python", Some("h4icac7b8g11"))
+  hl_must("fn main() { println!(\"{}\", 1); }", "rust", Some("g3i4c5i8ced2ec2fc4"))
+  hl_must("echo $HOME --flag | grep x", "sh", Some("m5j6k7h2i5d"))
+  hl_must("SELECT * FROM t -- c", "SQL", Some("g7h2g5a2b4"))
+  hl_must("{\"a\": [1, true]}", "json", Some("cnmnc3fc2g4c2"))
+  hl_must("k: v\n- 2 # c", "yaml", Some("mc2d2c2f2b3"))
+  hl_must("<a href=\"x\">t</a>", "html", Some("cg2j4cedecac2gc"))
+  hl_must(".a { color: #fff; }", "css", Some("cj2c2m5c3k3c3"))
+  hl_must("-a\n+b\n@@ -1 +1 @@", "diff", Some("p3o3c3q6c2"))
+  hl_must("中文 😀 = 'é'", "go", Some("j6c2ede"))
+  hl_must("x", "text", None)
+  hl_must("", "ts", None)
+}
+
+test "parse_md_ast reads formulas, code blocks' colours, tables, code chips and bare links as markdown.ts does" {
+  md_must("$B$-bit 整数 $q$", "[[\"p\",[[\"code\",{\"content\":\"B\",\"math\":true}],\"-bit 整数 \",[\"code\",{\"content\":\"q\",\"math\":true}]]]]")
+  md_must("costs $5 and $10, $HOME/$PATH", "[[\"p\",[\"costs $5 and $10, $HOME/$PATH\"]]]")
+  md_must("$$\nx^2\n$$", "[[\"pre\",{\"code\":\"x^2\",\"math\":true}]]")
+  md_must("\\[a_1\\] and \\(b\\)", "[[\"p\",[[\"code\",{\"content\":\"a_1\",\"math\":true}],\" and \",[\"code\",{\"content\":\"b\",\"math\":true}]]]]")
+  md_must("```ts\nconst x = 1\n```", "[[\"pre\",{\"code\":\"const x = 1\",\"lang\":\"ts\",\"ink\":\"h6j2c2f\"}]]")
+  md_must("| a | $x|y$ |\n| --- | --- |\n| `p|q` | \\(z\\) |", "[[\"table\",[[\"tr\",[[\"th\",[\"a\"]],[\"th\",[[\"code\",{\"content\":\"x|y\",\"math\":true}]]]]],[\"tr\",[[\"td\",[[\"code\",{\"content\":\"p|q\"}]]],[\"td\",[[\"code\",{\"content\":\"z\",\"math\":true}]]]]]],{\"align\":[null,null],\"md\":\"| a | $x\\\\|y$ |\\n| --- | --- |\\n| `p\\\\|q` | \\\\(z\\\\) |\",\"csv\":\"a,x|y\\np|q,z\"}]]")
+  md_must("run `echo $x$` then $y$", "[[\"p\",[\"run \",[\"code\",{\"content\":\"echo $x$\"}],\" then \",[\"code\",{\"content\":\"y\",\"math\":true}]]]]")
+  md_must("see\n[t](https://e.com/a)\nmore", "[[\"p\",[\"see\"]],[\"p\",[[\"a\",[\"t\"],{\"href\":\"https://e.com/a\"}]]],[\"p\",[\"more\"]]]")
+  md_must("中文**加粗：**内容 https://e.com/x。", "[[\"p\",[\"中文\",[\"b\",[\"加粗：\"]],\"内容 \",[\"a\",[\"https://e.com/x\"],{\"href\":\"https://e.com/x\",\"bare\":true}],\"。\"]]]")
+  md_must("`src/a.ts:12` `/Users/a/b/c/d/e/f/g.pion`", "[[\"p\",[[\"code\",{\"content\":\"src/a.ts:12\",\"path\":\"src/a.ts\",\"line\":12}],\" \",[\"code\",{\"content\":\"/Users/a/b/c/d/e/f/g.pion\",\"path\":\"/Users/a/b/c/d/e/f/g.pion\",\"shown\":\"~/b/c/d/e/f/g.pion\"}]]]]")
+}
