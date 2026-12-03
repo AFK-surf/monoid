@@ -313,10 +313,9 @@ priv struct RailKey {
 /// on it, and while `rest` says so at rest, the lit one's while `on` (where `on` lights it: `lit`), its icon's ink with
 /// them (140 ms, lit while `on`); read out as a button saying `label`, beside it on hover its tip in `tips` (none while
 /// a key of the rail is lifted to be moved, nor after till the hand leaves it). Pressed, `press`. What it draws in its
-/// ground by `body`; over all of it while the hand is a finger, what `cover` makes (a list's hold that lifts it:
-/// RailReorder::cover). While
-/// `solid` says so (lifted over the others, or gliding into its slot over them), its ground on what the rail stands on,
-/// whole: what it passes over not seen through it. Its node.
+/// ground by `body`; where the native input is a finger, over all of it while the hand is one, what `cover` makes (a
+/// list's hold that lifts it: RailReorder::cover). While `solid` says so (lifted over the others, or gliding into its
+/// slot over them), its ground on what the rail stands on, whole: what it passes over not seen through it. Its node.
 fn rail_key_node(
   parent : @view.View,
   tips : @sf.TipLayer,
@@ -395,9 +394,11 @@ fn rail_key_node(
       |> ignore
     }
     // (the cover there while the hand is a finger, what a long press is a finger's: as large as the key and half the
-    // gap round it, its neighbour's meeting it)
+    // gap round it, its neighbour's meeting it. Made only where the native input is a finger: the long press is
+    // touch's way to what a mouse's drag does, and where a mouse is native the key makes nothing more than it did
+    // before it could be moved by a finger, not even the empty slot a `show` keeps)
     match cover {
-      Some(f) =>
+      Some(f) if @sf.native_input() is Finger =>
         item.show(fn() { !@sf.pointer_rests() && cover_on() }, fn(c) {
           let side = (if square { rail_sq_side } else { rail_item_side }) + rail_gap
           c
@@ -407,7 +408,7 @@ fn rail_key_node(
           |> ignore
           f(c)
         })
-      None => ()
+      _ => ()
     }
   })
 }
