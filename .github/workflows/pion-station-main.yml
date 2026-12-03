@@ -192,7 +192,7 @@ jobs:
           node scripts/native.ts ensure runner:linux-x64 mesh:linux-x64
           STILLFAIL_RUNNER="$(node scripts/native.ts path runner linux-x64)/stillfail-runner" \
             STILLFAIL_MESH_NATIVE="$(node scripts/native.ts path mesh linux-x64)/mesh.node" \
-            node --import ./station/test/setup-env.mjs --test --test-reporter=tap --test-concurrency=2 \
+            node --import ./station/test/setup-env.mjs --test --test-reporter=tap --test-concurrency=3 \
             --test-skip-pattern='Comma.s socket refused|the release feed' \
             pion/station-host/tests/e2e/fault-runtimes-and-lend.test.ts pion/station-host/tests/e2e/fault-move-and-connects.test.ts pion/station-host/tests/e2e/comma-worker.test.ts pion/station-host/tests/e2e/group-worker.test.ts \
             pion/station-host/tests/e2e/fault-replica-retire-move.test.ts pion/station-host/tests/e2e/whole-move.test.ts \
