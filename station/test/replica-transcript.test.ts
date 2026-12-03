@@ -499,14 +499,13 @@ test("E2E (MoonBit reader + Mock S3 + PeerPlace): chunk dedup, includeTranscript
     assert.ok(![...s3NoTr.objects.keys()].some((k) => k.includes(tag)), "no encrypted transcript chunk object in r2chat bucket");
   }
 
-  // A keeper station holds the chats alone: no transcript chunk, and a head naming none
+  // A keeper station holds the chats alone: no transcript chunk
   const heldPeer = await copiesB.kept.held(HOME, originId);
   for (const h of tfHashes) {
     if (attHashes.includes(h)) continue;
     assert.ok(!heldPeer.files.includes(h), `PeerPlace (a keeper) MUST NOT have transcript chunk ${h}`);
   }
   for (const h of attHashes) assert.ok(heldPeer.files.includes(h), "PeerPlace has the chat's attachment");
-  assert.equal(heldPeer.gens[0]!.head!.transcriptFiles, undefined, "a keeper's head names no transcripts");
 
   // Append to Claude transcript on A, verify only 1 new tail chunk is uploaded to r2full (prefix chunks reused!)
   const putsBefore = s3WithTr.puts.length;
