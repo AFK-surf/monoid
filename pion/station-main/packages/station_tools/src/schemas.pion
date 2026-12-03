@@ -905,7 +905,7 @@ fn append_remaining_tools(out : Array[ToolDecl]) -> Unit {
   out.push(
     make_tool_decl(
       "station_move",
-      "Move this station's chats, accounts, jobs and connects to another station of its workspace, one item or all, and back. Read skill stillfail-move first: it says each option. plan {to}: a summary; module (after, limit) pages, item one. move {to, module, item}: one item (a chat: its session key); withNeeds: its needs first; all: everything, once a card is confirmed in the app. back {module, item, to}: back here. status: where each stands. stop: the move under way stops.",
+      "Move this station's chats, accounts, jobs and connects to another station of its workspace, one item or all, and back. Read skill stillfail-move first: it says each option. plan {to}: a summary; module (after, limit) pages, item one. move {to, module, item}: one item (a chat: its session key); withNeeds: its needs first; all: everything, once a card is confirmed in the app; history: with/without a chat's execution history (ask the person where a chat has over 1 GB of it). back {module, item, to}: back here. status: where each stands. stop: the move under way stops.",
       s_obj(
         [
           ("action", s_str_enum(["plan", "move", "back", "status", "stop"], "")),
@@ -914,6 +914,7 @@ fn append_remaining_tools(out : Array[ToolDecl]) -> Unit {
           ("item", s_str("")),
           ("withNeeds", s_bool("")),
           ("arriveStopped", s_bool("")),
+          ("history", s_str_enum(["with", "without"], "")),
           ("all", s_bool("")),
           ("station", s_str("")),
           ("wait", s_bool("")),

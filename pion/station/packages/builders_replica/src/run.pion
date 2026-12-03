@@ -553,7 +553,7 @@ fn handle_carry_line(client : builders_core::ShellClient, sep : String, line : S
         Some(v) => v
         None => []
       }
-      carry_gather(files, data_dir, db, ws, yes("home"), scratch, text("agent"), texts("keys"), own)
+      carry_gather(files, data_dir, db, ws, yes("home"), scratch, text("agent"), texts("keys"), own, history=!yes("noHistory"))
     }
     Some("place") => {
       let data_dir = match need("dataDir") {

@@ -547,6 +547,8 @@ test "P1-3 and P1-4 tarjan SCC cycles and mutual cycle no stack overflow" {
     with_needs: true,
     follow: [],
     arrive_stopped: false,
+    history: None,
+    ask_history: false,
   }
   match sched.move_forward("ws_main", test_station_b, sel) {
     Ok(out) => {
@@ -686,6 +688,8 @@ test "P1-5 would_stop_others refusal and sel.all lend-then-host-after" {
     with_needs: true,
     follow: [],
     arrive_stopped: false,
+    history: None,
+    ask_history: false,
   }
   match sched.move_forward("ws_main", test_station_b, sel_one) {
     Ok(out) => {
@@ -715,6 +719,8 @@ test "P1-5 would_stop_others refusal and sel.all lend-then-host-after" {
     with_needs: false,
     follow: [],
     arrive_stopped: false,
+    history: None,
+    ask_history: false,
   }
   match sched.move_forward("ws_main", test_station_b, sel_all) {
     Ok(out) => {
