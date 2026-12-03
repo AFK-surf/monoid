@@ -539,11 +539,13 @@ export class StationTopics implements Owner {
         // lateness). The station up again, its list answered, or the job told, makes it again.
         const name = this.#core.views.stationName(station);
         // (its station has none: gone, as one not in its list is)
-        if (error) return { err: error.status === 404 ? new CoreError("not_found", t("core-views.station.job_gone", { name })) : error };
+        if (error?.status === 404) return { err: new CoreError("not_found", t("core-views.station.job_gone", { name })) };
         if (!link) return { err: new CoreError("not_found", t("core-views.station.not_listed")) };
         if (down(link.state)) return { err: new CoreError("offline", downWords(link.state, name)) };
-        // (being read, not held: `jobUnheld`)
+        // (being read, not held, tried again a while apart where not answered: `jobUnheld`)
         if (typeof topic.id === "string" && this.#sync.jobAsked(station, topic.id)) return undefined;
+        // (its station's other no, or why it did not answer)
+        if (error) return { err: error };
         // Its list answered here before and the link not up yet (waking, coming back): what that list said holds till
         // the stream tells otherwise, so a job not in it is gone, not one to wait on.
         if (link.jobsRead || (link.state.state !== "online" && this.#core.data.listed(station, "jobs"))) return { err: new CoreError("not_found", t("core-views.station.job_gone", { name })) };

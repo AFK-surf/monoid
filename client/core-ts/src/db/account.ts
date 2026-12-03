@@ -488,7 +488,6 @@ export class AccountDb {
     }
   }
 
-  /// Resolves once what was written so far is committed.
   /// Resolves once the burst under way is committed when it would be anyway: unlike `written`, a burst that may wait
   /// (`soon`) is not hurried.
   get committed(): Effect.Effect<void> {
@@ -501,6 +500,7 @@ export class AccountDb {
     });
   }
 
+  /// Resolves once what was written so far is committed.
   get written(): Effect.Effect<void> {
     return Effect.suspend(() => {
       if (!this.#inTx) return Effect.void;

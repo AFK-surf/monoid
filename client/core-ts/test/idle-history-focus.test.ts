@@ -9,7 +9,7 @@ import { OTHER_WORKSPACE_DELAY_MS } from "../src/station/link.ts";
 import { HostWire } from "../src/station/wire.ts";
 import type { FakeHost } from "../src/testing.ts";
 import { call } from "./helpers.ts";
-import { base, entries, stationHost, threadView } from "./station-fixture.ts";
+import { base, entries, entry, stationHost, threadView } from "./station-fixture.ts";
 
 // deno-lint-ignore no-explicit-any
 type J = any;
@@ -113,5 +113,34 @@ test("the_workspace_in_view_has_its_rest_brought_after_its_first_as_ever", async
     assert.equal(link.catching, null);
   } finally {
     core.close();
+  }
+});
+
+test("a_chat_that_became_one_of_the_latest_while_out_of_view_has_what_is_before_brought_once_switched_to", async () => {
+  // Chat 5 of 60 entries, said in long before the others (its last message the oldest): of the rest.
+  const answers = manyChats(60, 3);
+  const old = { ...threadView(5, 60), lastMessage: { ...threadView(5, 60).lastMessage, createdAt: 1 } };
+  answers["GET /threads"] = (answers["GET /threads"] as J[]).map((t: J) => (t.id === 5 ? old : t));
+  const said = (from: number, to: number) => Array.from({ length: to - from + 1 }, (_, i) => ({ ...entry(from + i, `m${from + i}`), thread: 5, at: from + i }));
+  answers["GET /threads/5/entries?from=11&to=60"] = { last: 61, entries: said(11, 60) };
+  answers["GET /threads/5/entries?from=1&to=10"] = { last: 61, entries: said(1, 10) };
+  const s = await startedElsewhere(answers);
+  try {
+    const link = s.core.inner.stations.link(ST)!;
+    assert.equal(link.idleHistoryOwed, true);
+    assert.deepEqual(s.core.inner.data.logNumbers("entry", ST, "5"), [], "of the rest: not brought");
+    // Said in now: one of the latest, what was said in it held, what is before it not.
+    s.push("thread", { id: 5, entries: [{ ...said(61, 61)[0], at: 100 }] });
+    await s.host.time.pass(1_000, 10);
+    assert.ok(s.core.inner.data.threadFirst(ST, 5, 20), "one of the latest now");
+    const held = s.core.inner.data.logNumbers("entry", ST, "5");
+    assert.ok(held.includes(61) && !held.includes(1), JSON.stringify(held));
+    // Switched to: what is before it comes with the rest.
+    call(s.core, s.ui, 2, "client.focus", { visible: true, focused: true, workspace: "ws" });
+    await s.host.time.pass(2_000, 10);
+    assert.deepEqual(s.core.inner.data.logNumbers("entry", ST, "5"), Array.from({ length: 61 }, (_, i) => i + 1));
+    for (let id = 1; id <= 60; id++) if (id !== 5) assert.deepEqual(s.core.inner.data.logNumbers("entry", ST, String(id)), [1, 2, 3], `chat ${id}`);
+  } finally {
+    s.core.close();
   }
 });

@@ -13,7 +13,7 @@ import { FakeHost } from "../src/testing.ts";
 import { t } from "../src/i18n.ts";
 import { subscribe } from "./helpers.ts";
 import { run } from "./run.ts";
-import { base, started, stationReplies } from "./station-fixture.ts";
+import { Status, base, started, stationReplies } from "./station-fixture.ts";
 
 const S = "w/a";
 const job = (id: string, state = "exited", pad = 0) => ({ id, session: "k1", name: id, state, command: "make", startedAt: 1, ...(pad > 0 ? { note: "x".repeat(pad) } : {}) });
@@ -131,6 +131,44 @@ test("jobs_over_written_past_those_kept_while_running_are_let_go_of_too", async 
   f.runner.shutdown();
 });
 
+test("a_job_up_since_long_before_that_ends_now_is_among_the_latest_kept", async () => {
+  const f = fresh();
+  const d = await f.opened();
+  await run(d.closedJobsLetGo);
+  // Two dev servers up first (the oldest rows), then many short jobs over.
+  d.set({ topic: "jobs", station: S }, [job("dev-a", "running"), job("dev-b", "running")]);
+  await run(d.written);
+  d.putJob(S, job("dev-b", "running"), true, true);
+  for (let i = 0; i < 2 * CLOSED_JOBS_KEPT; i++) {
+    d.putJob(S, job(`short-${i}`, "running"), true, true);
+    d.putJob(S, job(`short-${i}`, "exited"), false, false);
+  }
+  await run(d.written);
+  await run(d.closedJobsLetGo);
+  // dev-a gone from the station's open ones (its list read again), dev-b ended with its session.
+  d.set({ topic: "jobs", station: S }, []);
+  await run(d.written);
+  const both = await f.opened();
+  await run(both.closedJobsLetGo);
+  assert.equal(f.count("open = 1"), 0);
+  assert.equal(f.count("id = 'dev-a'"), 1, "a job ended as its list was read again stays");
+  const g = await f.opened();
+  g.putJob(S, job("dev-c", "running"), true, true);
+  await run(g.written);
+  for (let i = 0; i < CLOSED_JOBS_KEPT; i++) {
+    g.putJob(S, job(`more-${i}`, "running"), true, true);
+    g.putJob(S, job(`more-${i}`, "exited"), false, false);
+  }
+  await run(g.written);
+  g.closeSessionJobs(S, "k1");
+  await run(g.written);
+  const h = await f.opened();
+  await run(h.closedJobsLetGo);
+  assert.equal(f.count("id = 'dev-c'"), 1, "a job ended with its session stays");
+  assert.ok(f.count("open = 0") <= CLOSED_JOBS_KEPT, `${f.count("open = 0")}`);
+  f.runner.shutdown();
+});
+
 const ST = "ws/st";
 
 test("a_job_over_a_stream_tells_of_is_written_only_while_its_card_is_shown_and_a_card_of_one_not_held_reads_it", async () => {
@@ -166,6 +204,36 @@ test("a_job_over_a_stream_tells_of_is_written_only_while_its_card_is_shown_and_a
     await s.host.time.pass(500, 20);
     const gone = s.host.takeEmitted().map(([, m]) => m as { id: number; error?: { message: string } }).filter((m) => m.id === 3 && m.error !== undefined);
     assert.equal(gone.at(-1)?.error?.message, t("core-views.station.job_gone", { name: "studio" }));
+  } finally {
+    s.core.close();
+  }
+});
+
+test("a_card_of_a_job_not_held_whose_station_does_not_answer_waits_while_it_is_asked_again_and_then_says_why", async () => {
+  const s = await started({ ...base(), "GET /jobs": [] });
+  try {
+    let tries = 0;
+    stationReplies(s.host, (req) => {
+      if (/\/admin\/api\/jobs\/flaky$/.test(req.url)) return ++tries < 3 ? new Status(503, { error: "busy" }) : { ...job("flaky") };
+      if (/\/admin\/api\/jobs\/down$/.test(req.url)) return new Status(503, { error: "station busy" });
+      return undefined;
+    });
+    const ui = s.core.connect();
+    const words = (id: number) => s.host.takeEmitted().map(([, m]) => m as { id: number; value?: { id?: string }; error?: { message: string } }).filter((m) => m.id === id && (m.value !== undefined || m.error !== undefined));
+    subscribe(s.core, ui, 1, { topic: "job", station: ST, id: "flaky" });
+    // Not answered twice, a while apart: never said gone meanwhile; then the job.
+    await s.host.time.pass(30_000, 100);
+    const said = words(1);
+    assert.equal(tries, 3);
+    assert.equal(said.filter((m) => m.error !== undefined).length, 0, JSON.stringify(said));
+    assert.equal(said.at(-1)?.value?.id, "flaky");
+    // Never answered: after its tries, why not, not gone.
+    subscribe(s.core, ui, 2, { topic: "job", station: ST, id: "down" });
+    await s.host.time.pass(10_000, 100);
+    assert.equal(words(2).filter((m) => m.error !== undefined).length, 0, "not said gone while asked again");
+    await s.host.time.pass(120_000, 1_000);
+    const last = words(2).at(-1);
+    assert.equal(last?.error?.message, "station busy");
   } finally {
     s.core.close();
   }

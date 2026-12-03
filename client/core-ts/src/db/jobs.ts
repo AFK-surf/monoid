@@ -60,13 +60,20 @@ export class JobsStore {
       for (const [id, r] of was) {
         if (seen.has(id) || r[4] !== 1) continue;
         changed = true;
-        this.#env.run("UPDATE job SET open = 0 WHERE station = ? AND id = ?", [station, id]);
-        this.closedWritten++;
+        this.#close(station, id);
         this.#env.loadedList(station, "jobs")?.delete(id);
         this.#env.tell({ topic: "jobs", station });
       }
       this.#env.markListed(station, "jobs", confirmed, changed);
     });
+  }
+
+  /// An open job's row over now, written anew (`INSERT OR REPLACE` of itself): a new `rowid`, the latest, as `putJob`
+  /// gives one, so a job up for days (a dev server) is among the latest kept as it ends (`pruneClosed`), not the first
+  /// let go.
+  #close(station: string, id: string): void {
+    this.#env.run("INSERT OR REPLACE INTO job (station, id, session, open, ord, chat, json) SELECT station, id, session, 0, ord, chat, json FROM job WHERE station = ? AND id = ?", [station, id]);
+    this.closedWritten++;
   }
 
   #putJobRow(station: string, id: string, json: string, chat: string | null, open: number, ord: number, session: string | null): void {
@@ -135,8 +142,7 @@ export class JobsStore {
       if (found.length === 0) return;
       for (const r of found) {
         const id = String(r[0]);
-        this.#env.run("UPDATE job SET open = 0 WHERE station = ? AND id = ?", [station, id]);
-        this.closedWritten++;
+        this.#close(station, id);
         this.#env.cache.delete(K("jobitem", station, id));
         this.#env.loadedList(station, "jobs")?.delete(id);
       }

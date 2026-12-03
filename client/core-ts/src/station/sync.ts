@@ -2358,13 +2358,16 @@ export class StationsSync {
       }
       if (answered._tag === "Failure") {
         const e = answered.failure;
-        putBack();
+        const retried = (e.status === undefined || e.status >= 500) && attempt < READ_RETRIES;
+        // (of the rest, a batch its station will not answer is let go of with this sweep: put back, it would be asked
+        // again as its workspace is switched to, each time)
+        if (!idle || retried) putBack();
         if (e.status === 404 && e.message.startsWith("no route ")) {
           link.batchRefused = this.#core.host.nowMs();
           return idle ? undefined : yield* this.#historyEach(address);
         }
         // Not answered (its link went, say): asked again a little later, a few times.
-        if ((e.status === undefined || e.status >= 500) && attempt < READ_RETRIES) {
+        if (retried) {
           const again = Effect.sleep(READ_RETRY_MS * 2 ** attempt).pipe(Effect.andThen(Effect.sync(() => void this.#enqueue(address, task, priority, this.#history(address, sweep, attempt + 1, idle))))); // timer: a retry after a failure, with a backoff
           this.#core.runner.fork(again, link.scoped);
         } else if (!idle) this.#historyRest(address, sweep);
@@ -2384,7 +2387,8 @@ export class StationsSync {
   /// before any agent's turns. `first`: of the latest chats and those with something unread, and of the sessions at work
   /// last (PRIORITY_THREADS, PRIORITY_SESSIONS); `rest`: of every other, brought only while the lane is idle
   /// (`#history`). No transcript in either (`#transcriptSpared`). `rest` null: not looked for, its workspace out of view
-  /// (`#workspaceInView`): looked for once it is in view (`#idleOn`, `restOnly`: then the first is not, it went already).
+  /// (`#workspaceInView`): looked for once it is in view (`#idleOn`, `restOnly`: then the first is none, it went already,
+  /// and what is left of its chats is of the rest).
   #historyReads(address: string, link: Link, sweep: number, restOnly = false): Effect.Effect<{ first: HistoryRead[]; rest: HistoryRead[] | null } | null> {
     return Effect.gen({ self: this }, function* () {
       const data = this.#core.data;
@@ -2426,11 +2430,15 @@ export class StationsSync {
         return reads;
       });
       if (gone()) return null;
-      const first = restOnly ? [] : yield* layer(false);
-      if (first === null) return null;
+      // Looked for after the first went (`restOnly`), the first's chats are looked at too: one that became one of the
+      // latest meanwhile has only its latest page (`putThread`), what is before it is of the rest now. Those brought
+      // whole have no read left (`#channelRead`), nor sessions read as they are (`sessionsToRead`).
+      const latest = yield* layer(false);
+      if (latest === null) return null;
+      const first = restOnly ? [] : latest;
       if (!this.#workspaceInView(ofAddress(address))) return { first, rest: null };
       const rest = yield* layer(true);
-      return rest === null ? null : { first, rest };
+      return rest === null ? null : { first, rest: restOnly ? [...latest, ...rest] : rest };
     });
   }
 
@@ -3734,17 +3742,51 @@ export class StationsSync {
     const ids = id !== null ? [id] : this.#core.store.liveTopics().filter((t) => t.topic === "job" && t.station === address && typeof t.id === "string" && this.#core.store.inUse(t)).map((t) => t.id as string);
     for (const j of ids) {
       const topic = { topic: "job", station: address, id: j };
-      if (this.#core.data.shared(topic) !== undefined || link.errors.has(topicKey(topic)) || link.jobsAsked.has(j)) continue;
+      // (a station's no stays its answer; one not answered, read again as it is shown again)
+      const said = link.errors.get(topicKey(topic))?.status;
+      if (this.#core.data.shared(topic) !== undefined || (said !== undefined && said >= 400 && said < 500) || link.jobsAsked.has(j)) continue;
       link.jobsAsked.add(j);
-      const done = this.#enqueue(address, `job/${j}`, Priority.shown, this.#read(address, topic, `/jobs/${encode(j)}`));
-      // (however it ends, read, refused, or dropped with its lane: its card made again, as what was read, the station's
-      // no, or gone)
-      const over = Effect.sync(() => {
-        link.jobsAsked.delete(j);
-        this.onChange(address, "errors", topicKey(topic));
-      });
-      this.#core.runner.fork(Effect.ensuring(Effect.ignore(Deferred.await(done)), over));
+      this.#jobAsk(address, link, j, 0);
     }
+  }
+
+  /// A read of a job's card (`jobUnheld`), being read till it ends in an answer: the job, the station's no (a 404: gone),
+  /// or, not answered after READ_RETRIES tries a while apart, why not. Between tries it is still being read (its card
+  /// waits, not said gone); its lane dropped (the station not reached), it is not (its card says the station is down).
+  #jobAsk(address: string, link: Link, id: string, attempt: number): void {
+    const topic = { topic: "job", station: address, id };
+    const key = topicKey(topic);
+    const over = () => {
+      if (link.jobsAsked.delete(id)) this.onChange(address, "errors", key);
+    };
+    const work = this.#asked((read) => Effect.gen({ self: this }, function* () {
+      if (this.#links.get(address) !== link || !this.reachable(address)) return over();
+      const gen = this.#core.store.readGen(topic);
+      const answer = yield* Effect.result(this.requests.call(link.addr, "GET", `/jobs/${encode(id)}`, null, { quiet: true }));
+      if (this.#links.get(address) !== link) return over();
+      if (answer._tag === "Success") {
+        if (this.#core.store.readGen(topic).authGen === gen.authGen) {
+          link.errors.delete(key);
+          this.#core.data.set(topic, answer.success, true);
+          this.#core.confirmWorkspaceAuth?.(ofAddress(address), topic, gen.authGen);
+        }
+        this.#retell(address, read);
+        return over();
+      }
+      const status = answer.failure.status;
+      if ((status === undefined || status >= 500) && attempt < READ_RETRIES) {
+        const again = Effect.sleep(READ_RETRY_MS * 2 ** attempt).pipe(Effect.andThen(Effect.sync(() => this.#jobAsk(address, link, id, attempt + 1)))); // timer: a retry after a failure, with a backoff
+        this.#core.runner.fork(again, link.scoped);
+        return;
+      }
+      if (this.#core.data.shared(topic) === undefined) link.errors.set(key, answer.failure);
+      over();
+    }));
+    const done = this.#enqueue(address, `job/${id}`, attempt === 0 ? Priority.shown : Priority.background, work);
+    // (dropped with its lane or cancelled, never run to an answer: no longer being read)
+    this.#core.runner.fork(Effect.flatMap(Effect.exit(Deferred.await(done)), (exit) => Effect.sync(() => {
+      if (exit._tag === "Failure") over();
+    })), link.scoped);
   }
 
   /// Whether a job's card is being read (`jobUnheld`).
