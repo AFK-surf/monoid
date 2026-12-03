@@ -1246,6 +1246,80 @@ static size_t sf_win_wd_run_walk_locked(DWORD machine, const CONTEXT *orig_ctx, 
 #endif
 
 #if defined(_M_X64) || defined(__x86_64__)
+/// Returns 1 if `addr` lies inside a currently loaded module image.
+static int sf_win_addr_in_module(DWORD64 addr) {
+  if (!addr) return 0;
+  HMODULE hmod = NULL;
+  return (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                             (LPCWSTR)(uintptr_t)addr, &hmod) &&
+          hmod != NULL)
+             ? 1
+             : 0;
+}
+
+/// Validates an AMD64 StackWalk candidate from `(ret_pc, cand_rsp, cand_rbp)`: counts consecutive frames whose PCs
+/// resolve to loaded modules (returning 0 unless at least 2 module-backed frames are recovered).
+static size_t sf_win_wd_try_x64_handoff_locked(const CONTEXT *orig_ctx, DWORD64 ret_pc, DWORD64 cand_rsp,
+                                               DWORD64 cand_rbp, DWORD64 *out_pcs, size_t max_frames, int *used_walk2) {
+  CONTEXT seed_ctx = *orig_ctx;
+  seed_ctx.Rip = ret_pc;
+  seed_ctx.Rsp = cand_rsp;
+  seed_ctx.Rbp = cand_rbp;
+  size_t n = sf_win_wd_run_walk_locked(IMAGE_FILE_MACHINE_AMD64, &seed_ctx, ret_pc, cand_rsp, cand_rbp, out_pcs,
+                                       max_frames, used_walk2);
+  size_t valid = 0;
+  while (valid < n && sf_win_addr_in_module(out_pcs[valid])) valid++;
+  return valid >= 2 ? valid : 0;
+}
+
+/// Finds the x64 caller's `RSP` across an ARM64EC entry thunk frame `[fp + 16 .. bound]` and unwinds the x64 call
+/// chain via `StackWalk2`/`StackWalk64(IMAGE_FILE_MACHINE_AMD64)`. Prefers an exact `[cand_rsp - 8] == ret_pc`
+/// return-address slot match first, then probes 16-byte-aligned x64 `RSP` candidates within the single thunk frame
+/// (choosing the deepest all-module-backed unwind).
+static size_t sf_win_wd_handoff_ec_to_x64_locked(const CONTEXT *orig_ctx, DWORD64 ret_pc, DWORD64 fp, DWORD64 prev_fp,
+                                                 DWORD64 *out_pcs, size_t max_frames, int *used_walk2) {
+  if (!orig_ctx || !ret_pc || !out_pcs || max_frames < 2 || sf_wd_snap.len < 16) return 0;
+  DWORD64 snap_end = sf_wd_snap.sp + sf_wd_snap.len;
+  DWORD64 lo = fp + 16ULL;
+  if (lo < sf_wd_snap.sp || lo >= snap_end) return 0;
+  DWORD64 hi = fp + 1024ULL;
+  if (prev_fp > lo && prev_fp < hi) hi = prev_fp;
+  if (hi > snap_end) hi = snap_end;
+
+  // Pass 1: exact match where x64 `CALL` left `ret_pc` intact at `[cand_rsp - 8]`.
+  for (DWORD64 slot = lo; slot + 8ULL <= hi; slot += 8ULL) {
+    DWORD64 q = 0;
+    memcpy(&q, sf_wd_snap.data + (size_t)(slot - sf_wd_snap.sp), sizeof q);
+    if (sf_win_strip_ptr(q) == ret_pc) {
+      DWORD64 cand_rsp = slot + 8ULL;
+      if (cand_rsp <= snap_end) {
+        size_t n = sf_win_wd_try_x64_handoff_locked(orig_ctx, ret_pc, cand_rsp, prev_fp, out_pcs, max_frames, used_walk2);
+        if (n >= 2) return n;
+      }
+    }
+  }
+
+  // Pass 2: Windows x64 ABI guarantees 16-byte `RSP` alignment at every call site after return. Probe 16-byte-aligned
+  // slots inside the single ARM64EC entry-thunk frame and keep the longest valid module-backed unwind.
+  DWORD64 best_pcs[SF_WIN_MAX_FRAMES];
+  size_t best_n = 0;
+  size_t cap = max_frames < SF_WIN_MAX_FRAMES ? max_frames : SF_WIN_MAX_FRAMES;
+  DWORD64 start = (lo + 15ULL) & ~15ULL;
+  for (DWORD64 cand_rsp = start; cand_rsp <= hi; cand_rsp += 16ULL) {
+    DWORD64 tmp[SF_WIN_MAX_FRAMES];
+    size_t n = sf_win_wd_try_x64_handoff_locked(orig_ctx, ret_pc, cand_rsp, prev_fp, tmp, cap, used_walk2);
+    if (n > best_n) {
+      memcpy(best_pcs, tmp, n * sizeof tmp[0]);
+      best_n = n;
+    }
+  }
+  if (best_n >= 2) {
+    memcpy(out_pcs, best_pcs, best_n * sizeof best_pcs[0]);
+    return best_n;
+  }
+  return 0;
+}
+
 /// Returns 1 if pure x64 `pc` lies in a zero-frame leaf/syscall stub (either no `.pdata` entry as permitted by the x64
 /// leaf ABI, or `UNWIND_INFO` has 0 unwind codes, no chained info, and no frame register), meaning `[rsp]` holds the
 /// caller return address. Caller must verify `!RtlIsEcCode(pc)` first.
@@ -1371,14 +1445,15 @@ static size_t sf_win_capture_thread_frames(DWORD tid, sf_win_frame *out, size_t 
         }
         int ret_is_ec = (sf_wd_is_ec_code && sf_wd_is_ec_code(ret_pc)) ? 1 : 0;
         if (!ret_is_ec) {
-          CONTEXT seed_ctx = ctx;
-          seed_ctx.Rip = ret_pc;
-          seed_ctx.Rsp = fp + 16ULL;
-          seed_ctx.Rbp = rec[0];
-          size_t rest = sf_win_wd_run_walk_locked(IMAGE_FILE_MACHINE_AMD64, &seed_ctx, ret_pc, fp + 16ULL, rec[0],
-                                                  ec_pcs + ec_depth, max_frames - ec_depth, &used_walk2);
+          size_t rest = sf_win_wd_handoff_ec_to_x64_locked(&ctx, ret_pc, fp, rec[0], ec_pcs + ec_depth,
+                                                           max_frames - ec_depth, &used_walk2);
           if (rest >= 2) {
             ec_depth += rest;
+            // Continue walking the outer ARM64EC chain (e.g. KERNEL32!BaseThreadInitThunk -> ntdll) if `rec[0]` is valid.
+            if (rec[0] > fp && (rec[0] - fp) <= (4ULL * 1024ULL * 1024ULL)) {
+              fp = rec[0];
+              continue;
+            }
             break;
           }
           // If AMD64 walk did not step past a Prism transition stub, record this frame and keep following the FP chain.
@@ -1387,7 +1462,9 @@ static size_t sf_win_capture_thread_frames(DWORD tid, sf_win_frame *out, size_t 
           fp = rec[0];
           continue;
         }
-        ec_pcs[ec_depth++] = ret_pc;
+        if (ec_depth == 0 || ec_pcs[ec_depth - 1] != ret_pc) {
+          ec_pcs[ec_depth++] = ret_pc;
+        }
         if (rec[0] <= fp || (rec[0] - fp) > (4ULL * 1024ULL * 1024ULL)) break;
         fp = rec[0];
       }
