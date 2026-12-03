@@ -10463,6 +10463,8 @@ fn bound_still(n : Node, id : NodeId, said : Int) -> Bool {
 ///|
 /// Maximum number of simultaneous fingers accepted by node `id`'s `on_drag` (0 if not live).
 pub fn Tree::max_fingers(self : Tree, id : NodeId) -> Int {
+  // (a hold handed to what zooms by a second finger: its, as its events are: View::zooms)
+  let id = self.handed_to(id)
   if self.alive_id(id) {
     self.nodes[id.at].fingers
   } else {

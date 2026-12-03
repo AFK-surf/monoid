@@ -52,8 +52,10 @@ pub(all) struct PdfMarks {
   /// is made
   mut twice : (Double, Double, Double) -> Unit
   /// a pick dragged at a point across the window at its moment (or let go: -1): the stage's, moving the pages across
-  /// near its sides where they are zoomed
-  mut across_edge : (Double, Double) -> Unit
+  /// near its sides where they are zoomed; how far it moved them (window points, to the right)
+  mut across_edge : (Double, Double) -> Double
+  /// a finger or the pointer down on a page at its moment: the stage's (what moves the pages across by itself stopped)
+  mut pressed : (Double) -> Unit
 }
 
 ///|
@@ -71,7 +73,8 @@ fn PdfMarks::new() -> PdfMarks {
     held: false,
     locate: fn(_, _, _) {  },
     twice: fn(_, _, _) {  },
-    across_edge: fn(_, _) {  },
+    across_edge: fn(_, _) { 0.0 },
+    pressed: fn(_) {  },
   }
 }
 
@@ -710,9 +713,9 @@ fn pdf_page_marks_node(
         _ => ()
       }
     }
-    let edge = fn(wx : Double, wy : Double, at : Double) {
-      // (zoomed, the pages moved across as it nears the stage's sides too)
-      (m.across_edge)(wx, at)
+    let edge = fn(wx : Double, wy : Double, at : Double) -> Double {
+      // (zoomed, the pages moved across as it nears the stage's sides too: how far, given back)
+      let across = (m.across_edge)(wx, at)
       match o.scroll_holding() {
         Some(s) => {
           let (top, high) = match s.shown_by() {
@@ -733,13 +736,14 @@ fn pdf_page_marks_node(
         }
         None => ()
       }
+      across
     }
     let edge_off = fn() {
       match o.scroll_holding() {
         Some(s) => s.edge_toward(0.0)
         None => ()
       }
-      (m.across_edge)(-1.0, -1.0)
+      (m.across_edge)(-1.0, -1.0) |> ignore
     }
     let finish = fn() {
       edge_off()
@@ -755,6 +759,7 @@ fn pdf_page_marks_node(
     .cursor(Is(Some(IBeam)))
     .gesture(
       @ui.touch_slop(),
+      press=fn(d) { (m.pressed)(d.at) },
       tap=fn(d) {
         // (a finger's second tap of two: the stage zoomed round it; a mouse's clicks each as one, as before)
         if @sf.drags_once_held(d) && o.twice(d) {
@@ -801,12 +806,13 @@ fn pdf_page_marks_node(
             if !m.held {
               begin(d.ox, d.oy)
             }
-            pick_to(d.x, d.y)
-            edge(d.wx, d.wy, d.at)
+            // (where it is on the page once the page moved across under it)
+            let across = edge(d.wx, d.wy, d.at)
+            pick_to(d.x - across, d.y)
           }
           Moved => {
-            pick_to(d.x, d.y)
-            edge(d.wx, d.wy, d.at)
+            let across = edge(d.wx, d.wy, d.at)
+            pick_to(d.x - across, d.y)
           }
           Up => finish()
           Off => {

@@ -447,6 +447,10 @@ let pdf_taps_apart_ms : Double = 100.0
 let pdf_notch_part_ms : Double = 30.0
 
 ///|
+/// How long a pick is held still at the stage's side (the review's 500 ms).
+let pdf_hold_still_ms : Double = 500.0
+
+///|
 let pdf_flick_look_ms : Double = 50.0
 
 ///|
@@ -819,3 +823,86 @@ test "zoomed, a finger flung across comes to rest at the pages' edge, never stop
   assert_true((p[2] - 2.5 * w0).abs() < 1.5 && (p[0] + p[2] - (390.0 - 12.0 * 2.5)).abs() < 0.5, msg="at the edge: \{Repr(p)}")
 }
 
+
+///|
+test "wide, a note at the pages' side: zoomed in, the pages are cut clear of the column" {
+  let (t, _, x, y, w, h) = pdf_marks_tester(w=1280.0)
+  pdf_note_made(t, x, y, w, h, said="改短一点")
+  t.draw()
+  let p = t.drawn_images()[0]
+  t.wheel_with(p[0] + 0.5 * p[2], p[1] + 0.3 * p[3], 0.0, -600.0, @ui.wheel_mod_ctrl)
+  let q = t.drawn_images()[0]
+  let ((_, _, right, _), _) = t.drawn_image_clips()[0]
+  assert_true(q[2] > p[2] * 2.0, msg="zoomed: \{Repr(q)}")
+  assert_true(right <= 1280.0 - @sfbase.doc_notes_side_w, msg="cut clear of the column: \{right}")
+}
+
+///|
+test "zoomed, a pick held still at the stage's side moves the pages no more than a move's worth when the pointer moves again" {
+  let (t, v, x, y, w, h) = pdf_marks_tester(w=1280.0)
+  // (round the first line's words: they stay under the pointer, the pick starting on them)
+  t.wheel_with(x + 0.3 * w, y + 100.0 / 800.0 * h, 0.0, -600.0, @ui.wheel_mod_ctrl)
+  let (px, py) = pdf_point(t, 0.3, 100.0 / 800.0)
+  t.touch(0, px, py)
+  t.draw()
+  t.advance(@ui.input_step_ms)
+  t.touch(1, 1274.0, py)
+  t.draw()
+  t.run_for(pdf_hold_still_ms)
+  let before = t.drawn_images()[0][0]
+  t.advance(@ui.input_step_ms)
+  t.touch(1, 1275.0, py)
+  t.draw()
+  let after = t.drawn_images()[0][0]
+  assert_true(v.pdf_marks.picked.get() is Some(_), msg="picking: \{Repr((px, py))}")
+  t.touch(2, 1275.0, py)
+  t.draw()
+  assert_true((after - before).abs() <= @ui.input_step_ms + 0.5, msg="a move's worth: \{after - before}")
+}
+
+///|
+test "zoomed, a finger put back on a page flung across catches it there" {
+  for platform in [1, 2] {
+    let (t, _, _, _, _, _) = pdf_marks_tester(platform~)
+    t.tap(120.0, 300.0)
+    t.advance(pdf_taps_apart_ms)
+    t.tap(120.0, 300.0)
+    t.run_for(@ui.move_most_ms)
+    t.drag(300.0, 500.0, 200.0, 500.0, steps=4)
+    t.run_for(pdf_flick_look_ms)
+    t.touch(0, 200.0, 500.0)
+    t.draw()
+    let held = t.drawn_images()[0][0]
+    t.run_for(pdf_catch_after_ms)
+    assert_eq(t.drawn_images()[0][0], held, msg="platform \{platform}: caught where it was")
+    t.touch(2, 200.0, 500.0)
+    t.draw()
+  }
+}
+
+///|
+test "a pinch: a third finger already down takes the place of one of the two let go" {
+  for lifted in [7, 9] {
+    let (t, _, _, _, w0, _) = pdf_marks_tester(platform=2)
+    let t0 = t.time()
+    let step = fn(i : Int, e : (Int, Int, Double, Double)) {
+      t.touch_raw(e.0, e.1, e.2, e.3, t0 + @ui.input_step_ms * (i + 1).to_double())
+      t.draw()
+    }
+    let left = if lifted == 7 { 245.0 } else { 145.0 }
+    for i, e in [
+      (0, 7, 145.0, 400.0),
+      (0, 9, 245.0, 400.0),
+      (1, 9, 295.0, 400.0),
+      (0, 11, 195.0, 600.0),
+      (2, lifted, if lifted == 7 { 145.0 } else { 295.0 }, 400.0),
+      (1, 11, 195.0, 700.0),
+      (1, 11, 195.0, 800.0),
+    ] {
+      step(i, e)
+    }
+    let w1 = t.drawn_images()[0][2]
+    ignore(left)
+    assert_true(w1 > w0 * 1.6, msg="lifted \{lifted}: the third pinched on with the one left: \{w1} of \{w0}")
+  }
+}

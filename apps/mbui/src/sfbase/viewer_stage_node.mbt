@@ -283,7 +283,7 @@ fn pdf_stage_node(parent : @view.View, src : Source, vw : Viewer, width : () -> 
       row.box(fn(g) {
         g
         .over(Is(true))
-        .gesture(@ui.touch_slop(), tap=fn(d) {
+        .gesture(@ui.touch_slop(), press=fn(d) { (m.pressed)(d.at) }, tap=fn(d) {
           if @sf.drags_once_held(d) && g.twice(d) {
             (m.twice)(d.wx, d.wy, d.at)
           } else if @sf.viewer_bar_floats(width()) {
@@ -293,7 +293,15 @@ fn pdf_stage_node(parent : @view.View, src : Source, vw : Viewer, width : () -> 
         |> ignore
       })
       |> ignore
-      row.box(fn(page) {
+      // (zoomed, the page cut to the room the row leaves it: clear of the notes beside it)
+      let held = row.box(fn(r) {
+        r
+        .width(By(fn() { Some(room_w()) }))
+        .height(By(fn() { Some(tall()) }))
+        .clips(By(fn() { laid.get() > 1.0 }))
+        |> ignore
+      })
+      held.box(fn(page) {
         page
         .width(By(fn() { Some(zoomed_w()) }))
         .height(By(fn() { Some(tall()) }))
@@ -469,7 +477,7 @@ fn pdf_stage_node(parent : @view.View, src : Source, vw : Viewer, width : () -> 
   m.across_edge = fn(wx, at) {
     guard at >= 0.0 else {
       edged.val = -1.0
-      return
+      return 0.0
     }
     let (x, _) = on_stage(wx, 0.0)
     let w = room_w()
@@ -480,11 +488,19 @@ fn pdf_stage_node(parent : @view.View, src : Source, vw : Viewer, width : () -> 
     } else {
       0.0
     }
-    if edged.val >= 0.0 && speed != 0.0 && zoomed() {
-      z.pan(speed * (at - edged.val), 0.0, at~)
+    // (by the time since the last move, no more than a move's: held still there, nothing piles up for the next)
+    let moved = if edged.val >= 0.0 && speed != 0.0 && zoomed() {
+      let (was, _) = pdf_zoom_across(z, at)
+      z.pan(speed * dmin(at - edged.val, @ui.input_step_ms), 0.0, at~)
+      pdf_zoom_across(z, at).0 - was
+    } else {
+      0.0
     }
     edged.val = if speed != 0.0 { at } else { -1.0 }
+    moved
   }
+  // a finger or the pointer down on a page: what moves the pages across by itself stopped there (as the list's fling is)
+  m.pressed = fn(at) { z.stop_fling(at~) |> ignore }
   // the wheel with ⌃ or ⌘, or a trackpad's pinch: zoomed round the pointer (the image's: Viewer::wheeled); zoomed, one
   // across (or with ⇧) moves the pages across; any other the list's
   parent.box(fn(o) {
