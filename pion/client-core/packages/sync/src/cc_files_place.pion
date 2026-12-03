@@ -241,7 +241,7 @@ fn ClientCore::call_drive_place(self : ClientCore, id : Int64, params : base_cod
     }
   }
   next.push((key, value))
-  if next.length() > DRIVE_PLACES_KEPT {
+  let after = if next.length() > DRIVE_PLACES_KEPT {
     // (the least lately changed go, in their order where alike)
     let order : Array[Int] = []
     for i in 0..<next.length() {
@@ -272,18 +272,20 @@ fn ClientCore::call_drive_place(self : ClientCore, id : Int64, params : base_cod
         kept.push(next[i])
       }
     }
-    self.device_pages.places = Some(kept)
+    kept
   } else {
-    self.device_pages.places = Some(next)
+    next
   }
-  match (self.device_pages.on_places_saved, self.device_pages.places) {
-    (Some(save), Some(ps)) =>
-    match save(base_codec::json_obj(ps)) {
+  // (held only once written: a write that failed leaves what is held as the disk has it)
+  match self.device_pages.on_places_saved {
+    Some(save) =>
+    match save(base_codec::json_obj(after)) {
       Err(msg) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "storage_error", message: msg }))
       Ok(_) => ()
     }
-    _ => ()
+    None => ()
   }
+  self.device_pages.places = Some(after)
   self.device_touch("drivePlace")
   Some(protocol::CoreEvent::Ok(id, base_codec::json_null(), None))
 }

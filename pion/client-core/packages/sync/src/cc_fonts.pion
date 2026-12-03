@@ -373,6 +373,10 @@ fn ClientCore::call_fonts(self : ClientCore, id : Int64, call_name : String, par
     Some(base_codec::Json::Str(s)) => s
     _ => return Some(protocol::CoreEvent::Err(id, invalid_params(i18n::tr(lang, "core-misc.params.missing", [("field", field)]))))
   }
+  // (the file the app unzipped comes beside the call, which it must: `calls.ts` `beside`)
+  if call_name == "fonts.keep" && bytes.is_none() {
+    return Some(protocol::CoreEvent::Err(id, invalid_params(i18n::tr(lang, "core-misc.params.missing", [("field", "bytes")]))))
+  }
   if self.asks.host.is_none() {
     return Some(protocol::CoreEvent::Err(id, no_asks_host(lang)))
   }
@@ -392,7 +396,7 @@ fn ClientCore::call_fonts(self : ClientCore, id : Int64, call_name : String, par
     _ => {
       let given = match bytes {
         Some(b) => b
-        None => Bytes::new(0)
+        None => return Some(protocol::CoreEvent::Err(id, invalid_params(i18n::tr(lang, "core-misc.params.missing", [("field", "bytes")]))))
       }
       self.fonts_keep(value, given, fn(r : Result[Unit, protocol::CoreError]) {
         answer(match r { Ok(_) => Ok((base_codec::json_null(), None)); Err(e) => Err(e) })

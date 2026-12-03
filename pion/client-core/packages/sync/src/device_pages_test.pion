@@ -71,7 +71,16 @@ test "fonts: a face fetched file by file, said fetching then kept whole; the app
   // the file read back, gzipped; the app's check kept in its place
   let (got, bytes) = ak_call(core, 6, "fonts.file", "{\"sha256\":\"2d73eea94ad808999d90c0000c239a84a33b09d4bc6ab6c5b8bbf1eda8a7fc8b\"}")
   dp_must(dp_s(got).contains("\"zipped\":true") && bytes.is_some(), "as fetched: " + dp_s(got))
-  dp_must(dp_s(ak_ok(core, 7, "fonts.keep", "{\"sha256\":\"2d73eea94ad808999d90c0000c239a84a33b09d4bc6ab6c5b8bbf1eda8a7fc8b\"}")) == "null", "kept")
+  // (none beside it: refused, what is kept left as it is)
+  let (nb, _) = ak_err(core, 70, "fonts.keep", "{\"sha256\":\"2d73eea94ad808999d90c0000c239a84a33b09d4bc6ab6c5b8bbf1eda8a7fc8b\"}")
+  dp_must(nb == "invalid_params", "no bytes: " + nb)
+  dp_must(match h.storage.get("fonts/file/2d73eea94ad808999d90c0000c239a84a33b09d4bc6ab6c5b8bbf1eda8a7fc8b") { Some(b) => bytes_to_str(b) == "gz-400"; None => false }, "the file left as fetched")
+  dp_must(core.handle_wire("{\"id\":7,\"call\":\"fonts.keep\",\"params\":{\"sha256\":\"2d73eea94ad808999d90c0000c239a84a33b09d4bc6ab6c5b8bbf1eda8a7fc8b\"}}", bytes=Some("ttf-400".to_bytes())).is_none(), "kept later")
+  match ak_said(core, 7) {
+    Some((f, _)) => dp_must(dp_s(f).contains("\"ok\":null"), "kept: " + dp_s(f))
+    None => panic("fonts.keep not answered")
+  }
+  dp_must(match h.storage.get("fonts/file/2d73eea94ad808999d90c0000c239a84a33b09d4bc6ab6c5b8bbf1eda8a7fc8b") { Some(b) => bytes_to_str(b) == "ttf-400"; None => false }, "the app's file kept")
   let (again, _) = ak_call(core, 8, "fonts.file", "{\"sha256\":\"2d73eea94ad808999d90c0000c239a84a33b09d4bc6ab6c5b8bbf1eda8a7fc8b\"}")
   dp_must(dp_s(again).contains("\"zipped\":false"), "as the app kept it: " + dp_s(again))
   // a file the storage lost: let go of from what is kept, said not found, the face no longer whole
@@ -81,8 +90,11 @@ test "fonts: a face fetched file by file, said fetching then kept whole; the app
   let lost = dp_value(dp_sub(core, 10, "fonts", ""))
   dp_must(dp_s(lost).contains("\"kept\":[]"), "no longer whole: " + dp_s(lost))
   // one not known kept nothing; a face not known refused
-  let (c2, _) = ak_err(core, 11, "fonts.keep", "{\"sha256\":\"00\"}")
-  dp_must(c2 == "not_found", "keep of none: " + c2)
+  dp_must(core.handle_wire("{\"id\":11,\"call\":\"fonts.keep\",\"params\":{\"sha256\":\"00\"}}", bytes=Some("x".to_bytes())).is_none(), "answered later")
+  match ak_said(core, 11) {
+    Some((f, _)) => dp_must(dp_s(f).contains("not_found"), "keep of none: " + dp_s(f))
+    None => panic("not answered")
+  }
   let (c3, _) = ak_err(core, 12, "fonts.fetch", "{\"id\":\"nope\"}")
   dp_must(c3 == "invalid_params", "face not known: " + c3)
 }
@@ -206,6 +218,22 @@ test "drivePlace: kept on the device under the account, written whole, the oldes
   // a workspace not the account's: kept nowhere, waits
   let other = dp_sub(core, 900, "drivePlace", ",\"station\":\"elsewhere/st\",\"root\":\"/\",\"path\":\"x\"")
   dp_must(dp_s(other).contains("\"waiting\":true"), "not held: " + dp_s(other))
+  // a write that failed: refused, nothing held of it
+  let fails = [true]
+  core.set_on_device_drive_place_saved(fn(d : base_codec::Json) -> Result[Unit, String] {
+    if fails[0] {
+      return Err("disk full")
+    }
+    written.push(d)
+    Ok(())
+  })
+  match core.handle_wire("{\"id\":800,\"call\":\"drive.place\",\"params\":{\"station\":\"" + OPS_WS + "/st1\",\"root\":\"/\",\"path\":\"lost.txt\",\"at\":7}}") {
+    Some((txt, _)) => dp_must(txt.contains("storage_error"), "refused: " + txt)
+    None => panic("not answered")
+  }
+  let lost = dp_value(dp_sub(core, 801, "drivePlace", ",\"station\":\"" + OPS_WS + "/st1\",\"root\":\"/\",\"path\":\"lost.txt\""))
+  dp_must(dp_s(lost) == "null", "not held: " + dp_s(lost))
+  fails[0] = false
   // one there but not read: never written over
   let n = written.length()
   core.set_device_drive_place(None)
