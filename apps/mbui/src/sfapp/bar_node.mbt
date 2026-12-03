@@ -1244,6 +1244,7 @@ fn bar_face_node(
     // (its dot is drawn over the lens and the menu, not here: bar_dots_node)
     fn() { 0L },
     fn() { bar_said_of(key) },
+    label=fn() { place_label(key) },
   )
 }
 
@@ -1328,13 +1329,21 @@ fn bar_slot_dx_at(w : Double, i : Int, t : Double) -> Double {
 /// layers (matches `@sf.bar_place_node` geometry & ink pixel-for-pixel without creating duplicate `Tab` semantic nodes).
 fn bar_face_mirror_node(at : @view.View, key : String, lit : Bool) -> Unit {
   let color = fn() { bar_mirror_ink(lit) }
-  at.lines_up(Is(Some(Middle))).lies_along(Is(Middle)) |> ignore
+  at.lines_up(Is(Some(Middle))).lies_along(Is(Middle)).gap(Is(2.0)) |> ignore
   if key == "stations" {
-    @sf.station_glyph_node(at, fn() { bar_place_marks.get().glance }, 28.0, color, fn() { @sf.theme().p.red })
+    @sf.station_glyph_node(at, fn() { bar_place_marks.get().glance }, 22.0, color, fn() { @sf.theme().p.red })
     |> ignore
   } else {
-    @sf.icon_node(at, place_icon(key), 28.0, By(color)) |> ignore
+    @sf.icon_node(at, place_icon(key), 22.0, By(color)) |> ignore
   }
+  at.box(words_as_said=true, fn(w) {
+    w
+    .words(By(fn() { place_label(key) }))
+    .words_look(Is(@sf.bar_place_label_look))
+    .ink(By(color))
+    |> ignore
+  })
+  |> ignore
 }
 
 ///|
@@ -1735,7 +1744,13 @@ fn bar_dots_node(holder : @view.View) -> Unit {
   // (a dot's middle from its glyph's: up and to its trailing side; on the `more` slot the glyph sits left of the
   // slot's center by half of `gap + chevron` so the dot stays on the icon's top-right corner rather than the chevron)
   let reach_x = 13.5
-  let reach_y = 12.5
+  let dot_reach_y = fn(l : BarLaid, i : Int) -> Double {
+    if i == l.more_slot() {
+      12.5
+    } else {
+      16.0
+    }
+  }
   let dot_reach_x = fn(l : BarLaid, i : Int, t : Double) -> Double {
     if i == l.more_slot() {
       let c = dclamp(bar.more_chosen.value_at(t), 0.0, 1.0)
@@ -1756,7 +1771,7 @@ fn bar_dots_node(holder : @view.View) -> Unit {
         }
         let laid_y = fn() {
           let l = bar_laid_now()
-          l.row_top + l.track / 2.0 - reach_y - 3.5
+          l.row_top + l.track / 2.0 - dot_reach_y(l, i) - 3.5
         }
         let dot = bar_at(on, laid_x, laid_y, fn() { 7.0 }, fn() { 7.0 }, fn(d) {
           d
@@ -1784,7 +1799,7 @@ fn bar_dots_node(holder : @view.View) -> Unit {
             }
             let g = bar.grown_at(t)
             let cx = bar_slot_cx_at(l, i, t) + dot_reach_x(l, i, t) * g * menu.major_at(t)
-            let cy = l.row_top + l.track / 2.0 - reach_y * g
+            let cy = l.row_top + l.track / 2.0 - dot_reach_y(l, i) * g
             (cx - 3.5 - laid_x(), cy - 3.5 - laid_y())
           },
           fn(_, _) {
