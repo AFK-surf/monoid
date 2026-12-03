@@ -309,6 +309,7 @@ let fx_connect_auto : mbt_compat::OrderedMap[String, Bool] = mbt_compat::ordered
 
 // origin: fixture.mbt:681:1:37:49
 let fx_worker_model : mbt_compat::Ref[String] = mbt_compat::ref_new("")
+let fx_runs_none : mbt_compat::Ref[Bool] = mbt_compat::ref_new(false)
 
 // origin: fixture.mbt:692:1:57:76
 let fx_git_identities : mbt_compat::OrderedMap[String, (String, String)] = mbt_compat::ordered_map_from_array([("ws1", ("Lin", "lin@spark.example.com")), ("ws2", ("Lin", "lin@personal.example.com"))])

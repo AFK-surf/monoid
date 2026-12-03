@@ -342,7 +342,7 @@ fn cd_run_node(b : view::View, src : sfbase::Source, core : settings::Core, here
       // a Comma connect's Workers' model, picked in one step: the Router's (the one above) till another is, said so; one
       // of their own beside its ×, which puts them back on the Router's (picked back to it, they follow it too); only
       // where its station takes it (`workerBindOn`, false too) and runs a model for it
-      g.show(fn() { (match settings::field(cv(), "workerBindOn") { Option::Some(mbt_compat::MbtJson::True) | Option::Some(mbt_compat::MbtJson::False) => true, _ => false }) && !runs_none() }, fn(w) {
+      g.show(fn() { (match settings::field(cv(), "workerBindOn") { Option::Some(mbt_compat::MbtJson::True) | Option::Some(mbt_compat::MbtJson::False) => true, _ => false }) && (!runs_none() || settings::flag(cv(), "workerBindOn")) }, fn(w) {
         let own = fn() { settings::flag(cv(), "workerBindOn") }
         sf::said_row_node(w, fn() { sf::t("web-pages.connect.workerModel") }, fn(e) {
           e.gap(.Is(4.0), loc="src/sfpages/connect.mbt:418:11-418:25@stillfail") |> ignore

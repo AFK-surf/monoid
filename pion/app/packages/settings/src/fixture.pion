@@ -342,6 +342,15 @@ pub fn fixture_worker_model() -> String {
 }
 
 ///|
+/// The station left with no runtime it runs a model on while the Comma connect's Workers keep `model` of their own:
+/// what its connect page shows then.
+pub fn fixture_runs_none(model : String) -> Unit {
+  fx_runs_none.v = true
+  fx_worker_model.v = model
+  fx_changed()
+}
+
+///|
 // kept across runs: fixture per-workspace Git commit identity (`workspaceWays.gitIdentity`); fixture_reset resets it
 // moved to 00_init_order.pion: fx_git_identities
 
@@ -377,6 +386,7 @@ fn fixture_reset() -> Unit {
   fx_connect_stations.clear()
   fx_connect_auto.clear()
   fx_worker_model.v = ""
+  fx_runs_none.v = false
   rigs_fixture_reset()
   move_fixture_reset()
   devices_fixture_reset()
@@ -2262,7 +2272,7 @@ fn fx_station(address : String) -> mbt_compat::MbtJson {
     } else {
       mbt_compat::MbtJson::Null
     })); __mbt_sp_32.push(("unprotected", (if fx_unprotected.v { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False }))); __mbt_sp_32.push(("protect", (if (fx_unprotected.v && (!fx.willow_away || fx_unprotected_blocked.v)) { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False }))); __mbt_sp_32.push(// the runtimes it runs, each with its models (its page's: the connect page asks whether one runs on its runtime)
-      ("runtimes", mbt_compat::MbtJson::Array([obj([("runtime", str("claude")), ("models", mbt_compat::MbtJson::Array([str("claude-opus-5-5"), str("claude-sonnet-5")]))])]))); __mbt_sp_32.push(// what its profiles have turned on (Claude 主账号's: Opus 5.5 and Sonnet 5, on claude)
+      ("runtimes", if fx_runs_none.v { mbt_compat::MbtJson::Array([]) } else { mbt_compat::MbtJson::Array([obj([("runtime", str("claude")), ("models", mbt_compat::MbtJson::Array([str("claude-opus-5-5"), str("claude-sonnet-5")]))])]) })); __mbt_sp_32.push(// what its profiles have turned on (Claude 主账号's: Opus 5.5 and Sonnet 5, on claude)
       ("models", mbt_compat::MbtJson::Array([obj([("model", str("claude-opus-5-5")), ("name", str("Opus 5.5")), ("family", str("Opus")), ("maker", obj([("id", str("anthropic"))])), ("runtimes", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("claude")]))]), obj([("model", str("claude-sonnet-5")), ("name", str("Sonnet 5")), ("family", str("Sonnet")), ("maker", obj([("id", str("anthropic"))])), ("runtimes", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("claude")]))])]))); __mbt_sp_32.push(("host", if fx.willow_incompatible {
       mbt_compat::MbtJson::Null
     } else {

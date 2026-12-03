@@ -860,6 +860,37 @@ test "Comma: a connect's Workers on the Router's model, said so; their own picke
 }
 
 ///|
+test "Comma: with nothing to run on its station, the Workers' own model still shows with its ×, which puts them back" {
+  for w in [390.0, 1280.0] {
+    let t = settings_tester("connect:ws1/st1#k1", mode="settings-connect-comma", w=w)
+    let said = fn() { mbt_compat::arr_map(t.words(), fn(x) { x.0 }).join("|") }
+    // none of their own: no row while nothing runs here
+    settings::fixture_runs_none("")
+    t.run_for(ui::move_most_ms)
+    if !(t.find("Worker 模型") is Option::None) {
+      panic("no row without one of their own at \{mbt_compat::double_to_string(w)}: " + said())
+    }
+    settings::fixture_runs_none("gpt-6.2-sol")
+    t.run_for(ui::move_most_ms)
+    if !(t.find("Worker 模型") is Some(_)) {
+      panic("their own still shown at \{mbt_compat::double_to_string(w)}: " + said())
+    }
+    let (cx, cy, cw, ch) = mbt_compat::opt_unwrap(t.query(.Button, label="恢复使用 Router 模型")).rect
+    if !(cw >= 28.0 && ch >= 28.0) {
+      panic("its × at \{mbt_compat::double_to_string(w)}")
+    }
+    t.tap(cx + cw / 2.0, cy + ch / 2.0)
+    t.run_for(ui::move_most_ms)
+    if settings::fixture_worker_model() != "" {
+      panic("× put them back at \{mbt_compat::double_to_string(w)}")
+    }
+    if !(t.find("Worker 模型") is Option::None) {
+      panic("back on the Router's, nothing runs here: no row at \{mbt_compat::double_to_string(w)}: " + said())
+    }
+  }
+}
+
+///|
 test "飞书: a connect's page with no sessions yet, and its delete, say nothing of Slack" {
   let t = settings_tester("connect:ws1/st1#k1", mode="settings-connect-feishu", w=1280.0)
   for w in ["飞书助手", "飞书 · Willow", "每个群一个会话", "暂无会话，在群里 @飞书助手 或私聊它即可开始"] {
