@@ -1343,11 +1343,10 @@ fn connect_bind_check(
   accounts : LiveAccounts,
   lang : station_ops::Lang,
 ) -> Result[Unit, station_api::ApiError] {
-  // A config.json naming no accounts runs on the station's default one (`pick_profile_id_from_config`).
-  if accounts.profiles.length() == 0 { return Ok(()) }
   let rk = match station_drivers::runtime_kind_from_str(runtime) { Some(k) => k, None => return Err(api_bad("unknown runtime " + runtime)) }
   let title = station_drivers::runtime_label(rk)
-  if moved {
+  // (a config.json naming no accounts runs any runtime on the station's default one; an account it names, none)
+  if moved && accounts.profiles.length() > 0 {
     if !accounts_run_runtime(accounts, runtime) {
       return Err(api_bad(station_ops::tr(lang, "station.session.noProfileHere", [("runtime", title)])))
     }

@@ -1236,3 +1236,25 @@ test "connects.put clears a workerBind (null) though the Router's own account st
     Ok(_) => panic("a bind on a model D turned off must be refused")
   }
 }
+
+test "connects.put with no accounts in config.json still refuses an account it does not have and an effort no level names" {
+  let (_, _, api, _, mem_fs, _, _) = make_mem_whole_api_fixture_full()
+  let owner = w3b_owner("ws-main")
+  let seed = "{\"connects\":[{\"id\":\"cm\",\"enabled\":true,\"kind\":\"comma\",\"mode\":\"multi-session\",\"requireMention\":true,\"bind\":{\"runtime\":\"claude\"}}]}"
+  let _ = mem_fs.put_text("/tmp/w17c2-api-test/config.json", seed, 384)
+  let put = fn(worker : base_codec::Json) -> Result[base_codec::Json, station_api::ApiError] {
+    (api.admin.host.call)("connects.put", make_test_api_req_as("PUT", "/connects/cm", owner), ["cm"], base_codec::json_obj([("workerBind", worker)]))
+  }
+  match put(base_codec::json_obj([("runtime", base_codec::json_str("claude")), ("profile", base_codec::json_str("missing"))])) {
+    Err(e) => if e.status != 400 || !e.message.contains("missing") { panic("missing account: " + e.message) }
+    Ok(_) => panic("an account config.json does not have must be refused")
+  }
+  match put(base_codec::json_obj([("runtime", base_codec::json_str("claude")), ("effort", base_codec::json_str("not-a-level"))])) {
+    Err(e) => if e.status != 400 { panic("bad effort: " + e.message) }
+    Ok(_) => panic("an effort no level names must be refused")
+  }
+  match put(base_codec::json_obj([("runtime", base_codec::json_str("codex")), ("effort", base_codec::json_str("high"))])) {
+    Ok(_) => ()
+    Err(e) => panic("the default account runs any runtime at its usual levels: " + e.message)
+  }
+}

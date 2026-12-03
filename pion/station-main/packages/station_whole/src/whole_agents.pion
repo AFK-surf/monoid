@@ -747,7 +747,8 @@ pub fn pick_profile_id_from_config(
     allowed_models=allowed_models,
   )
   if profiles.length() == 0 {
-    return Ok(if req.length() > 0 { req } else { "default" })
+    // (accounts a connect binds to that config.json does not have: the default one, never a name it lacks)
+    return Ok(if req.length() > 0 && among.length() == 0 { req } else { "default" })
   }
   let mut named_here = false
   for i in 0..<profiles.length() {

@@ -1141,11 +1141,15 @@ pub fn cp_converge_cmft_session(
   Some(CmftSessionRun::{ runtime: rt, profile: profile, profiles: bound, model: model, effort: effort })
 }
 
-/// Whether a session on account `profile` is on the target's accounts (any, where it binds none). One that had to
-/// borrow another while the target's ran nothing is not: its target is not taken as applied, so the next dispatch
-/// moves it back once one of them runs again.
-pub fn cp_on_target_accounts(target : CmftSessionTarget, profile : String) -> Bool {
-  target.profiles.length() == 0 || station_common::str_array_contains(target.profiles, profile)
+/// Whether a session landed where its target says (Node `matchesCmftTarget`): its runtime, model and effort where the
+/// target names them, and an account among the target's where it binds any. Only then is the target recorded as
+/// applied; a session moved but short of it (an account borrowed while the target's ran nothing) has its record
+/// cleared, so the next dispatch tries again and a target changed back is never taken as already there.
+pub fn cp_matches_target(landed : CmftSessionRun, target : CmftSessionTarget) -> Bool {
+  (match target.runtime { Some(r) => landed.runtime == r, None => true }) &&
+  (match target.model { Some(_) => cp_opt_str_eq(landed.model, target.model), None => true }) &&
+  (match target.effort { Some(_) => cp_opt_str_eq(landed.effort, target.effort), None => true }) &&
+  (target.profiles.length() == 0 || station_common::str_array_contains(target.profiles, landed.profile))
 }
 
 /// A session's bound accounts (`sessions.profiles`, a JSON array of ids), `[]` for none.
@@ -1296,7 +1300,7 @@ fn cp_handle_cmft_inbound_unified(
           cur, target, eff_cfg, accounts, st.core.agents.disabled_runtimes, ws_opt, home_opt, cp_data_dir, cp_sep, wall_ms,
         ) {
           Some(next) => {
-            if !cp_on_target_accounts(target, next.profile) { target_applied = false }
+            if !cp_matches_target(next, target) { target_applied = false }
             let key_j = base_codec::json_str(chat_key)
             if next.runtime != cur.runtime {
               let _ = st_db.db.run("UPDATE sessions SET runtime = ?1, context_before = NULL WHERE key = ?2", [base_codec::json_str(next.runtime), key_j])
@@ -1356,7 +1360,10 @@ fn cp_handle_cmft_inbound_unified(
           tid = created_tid
           if !used_fallback {
             match st_db.get_session(chat_key) {
-              Ok(Some(made)) => if !cp_on_target_accounts(target, made.profile) { target_applied = false }
+              Ok(Some(made)) => {
+                let landed = CmftSessionRun::{ runtime: made.runtime, profile: made.profile, profiles: target.profiles, model: made.model, effort: want_effort }
+                if !cp_matches_target(landed, target) { target_applied = false }
+              }
               _ => ()
             }
             if target.profiles.length() > 0 {
@@ -1396,7 +1403,14 @@ fn cp_handle_cmft_inbound_unified(
       }
       None => ()
     }
-    let applied_sig = if target_applied { Some(next_target_sig) } else { prev_target_sig }
+    // Applied: its signature. Moved or made short of it: none (`""`), so a target changed back is converged again.
+    let applied_sig = if target_applied {
+      Some(next_target_sig)
+    } else if target_sig_changed || !existed_before {
+      Some("")
+    } else {
+      prev_target_sig
+    }
     let instr_changed = cp_upsert_channel_session_in_tx(
       t,
       chat_key,

@@ -809,6 +809,21 @@ export type CmftSessionTarget = {
   fromConnectBind: boolean;
 };
 
+/// Whether a session landed where its CMFT target says: its runtime, model and effort where the target names them, and
+/// an account among the target's where it binds any (Pion `cp_matches_target`).
+export function matchesCmftTarget(
+  landed: Pick<SessionRow, "runtime" | "model" | "effort" | "profile">,
+  target: CmftSessionTarget,
+): boolean {
+  const effort = normalizeCmftEffort(target.effort);
+  return (
+    (target.runtime === "" || landed.runtime === target.runtime) &&
+    (target.model === null || landed.model === target.model) &&
+    (effort === null || landed.effort === effort) &&
+    (target.profileIds === null || target.profileIds.length === 0 || target.profileIds.includes(landed.profile))
+  );
+}
+
 /// Whether a `/v1/connect` dispatch is to a Worker (its own run, `workerBind`) rather than a Router: as its
 /// `metadata.role` says, else by its thread key (`cmft:worker:…`; a Router's `cmft:router:…`).
 export function isCmftWorker(msg: Pick<CmftInbound, "metadata" | "threadKey">): boolean {
@@ -1381,15 +1396,17 @@ export class CmftConnectRuntime {
         boundProfileIds !== null && boundProfileIds.length > 0
           ? pool.filter((p) => boundProfileIds.includes(p.id))
           : [];
-      const savedProfiles = boundFits.length > 0 ? boundFits.map((p) => p.id) : null;
       const picked =
         boundFits.length === 1
           ? boundFits[0]!
           : this.deps.hub.accounts.pick(boundFits.length > 0 ? boundFits : pool, model, false);
+      // The session keeps the whole pool it is bound to, not the part running now, so one back later is rotated onto;
+      // it is pinned only to a pool of one it is on (Pion keeps `sessions.profiles` the same).
+      const bound = boundProfileIds !== null && boundProfileIds.length > 0 ? [...boundProfileIds] : null;
       return {
         profileId: picked.id,
-        profilePinned: savedProfiles !== null && savedProfiles.length === 1,
-        profiles: savedProfiles,
+        profilePinned: bound !== null && bound.length === 1 && bound[0] === picked.id,
+        profiles: bound,
       };
     };
     const wantedRt = wantRuntime !== "" ? runtimeNamed(wantRuntime) : null;
@@ -1421,6 +1438,7 @@ export class CmftConnectRuntime {
     runtime: string,
     model: string | null,
     rawEffort: string,
+    profile: string | null,
   ): string | null {
     const normalized = normalizeCmftEffort(rawEffort);
     if (normalized === null) return null;
@@ -1430,10 +1448,11 @@ export class CmftConnectRuntime {
     if (typeof accounts.modelEfforts === "function") {
       try {
         const home = this.deps.hub.workspaces()[0] ?? null;
+        // The levels of the account it runs on, as `connects.ts` checked them against it.
         const allowed = accounts.modelEfforts(
           rt,
           model,
-          null,
+          profile,
           (p) => p.enabled !== false && allowedIn(p, targetWs, home),
         );
         if (allowed.length > 0 && !allowed.includes(normalized)) {
@@ -1575,6 +1594,7 @@ export class CmftConnectRuntime {
                 picked.runtime,
                 picked.model,
                 target.effort,
+                picked.profileId,
               );
               // Match `lifecycle.configure` (`movedRuntime`): record prior runtime session in `ranIn`
               // and preserve `runtimeSessionId` while clearing `context_before` so `startsAfresh`
@@ -1617,7 +1637,7 @@ export class CmftConnectRuntime {
           }
           let nextEffort = existingSrow.effort;
           if (target.effort !== "") {
-            const resolved = this.resolveAllowedEffort(targetWs || null, targetRt, nextModel, target.effort);
+            const resolved = this.resolveAllowedEffort(targetWs || null, targetRt, nextModel, target.effort, existingSrow.profile);
             nextEffort = resolved ?? (target.fromConnectBind ? null : existingSrow.effort);
           } else if (target.fromConnectBind) {
             nextEffort = null;
@@ -1625,18 +1645,8 @@ export class CmftConnectRuntime {
           const curProf = enabled.find((p) => p.id === existingSrow.profile);
           const profileIncompatible =
             curProf === undefined || !curProf.runtimes.includes(targetRt) || !serves(curProf, nextModel);
-          const boundPool =
-            target.profileIds !== null && target.profileIds.length > 0
-              ? enabled
-                  .filter(
-                    (p) =>
-                      p.runtimes.includes(targetRt) &&
-                      serves(p, nextModel) &&
-                      target.profileIds!.includes(p.id),
-                  )
-                  .map((p) => p.id)
-              : [];
-          const expectedProfiles = boundPool.length > 0 ? boundPool : null;
+          const expectedProfiles =
+            target.profileIds !== null && target.profileIds.length > 0 ? [...target.profileIds] : null;
           const curProfiles = existingSrow.profiles ?? null;
           const profilesChanged =
             target.fromConnectBind &&
@@ -1657,7 +1667,7 @@ export class CmftConnectRuntime {
               );
               const pickedEffort =
                 target.effort !== ""
-                  ? this.resolveAllowedEffort(targetWs || null, picked.runtime, picked.model, target.effort)
+                  ? this.resolveAllowedEffort(targetWs || null, picked.runtime, picked.model, target.effort, picked.profileId)
                   : target.fromConnectBind
                     ? null
                     : existingSrow.effort;
@@ -1706,7 +1716,7 @@ export class CmftConnectRuntime {
         target.model,
         target.profileIds,
       );
-      const wantEffort = this.resolveAllowedEffort(targetWs || null, picked.runtime, picked.model, target.effort);
+      const wantEffort = this.resolveAllowedEffort(targetWs || null, picked.runtime, picked.model, target.effort, picked.profileId);
       const workspaceDir = cmftSessionWorkspaceDir(this.deps.dataDir, chatKey);
       await Promise.all([
         mkdir(workspaceDir, { recursive: true }),
@@ -1742,12 +1752,13 @@ export class CmftConnectRuntime {
       threadId = homeThread.id;
     }
 
-    // A session the target binds to accounts that ran nothing borrowed another (`pickRuntimeAndProfile` falls back to
-    // the whole pool): not on its target yet, so the target is not taken as applied and the next dispatch moves it back
-    // once one of them runs again (Pion `cp_on_target_accounts`).
-    if ((targetSigChanged || !existedBefore) && target.profileIds !== null && target.profileIds.length > 0) {
-      const landed = this.deps.store.getSession(chatKey)?.profile;
-      if (landed !== undefined && !target.profileIds.includes(landed)) targetApplied = false;
+    // Applied only where the session landed as its target says; one moved or made short of it (an account borrowed
+    // while the target's ran nothing, its model dropped while none ran it) has its record cleared, so the next dispatch
+    // tries again and a target changed back is never taken as already there (Pion `cp_matches_target`).
+    const converged = targetSigChanged || !existedBefore;
+    if (converged) {
+      const landed = this.deps.store.getSession(chatKey);
+      if (landed === null || !matchesCmftTarget(landed, target)) targetApplied = false;
     }
 
     const metaJson = JSON.stringify(msg.metadata);
@@ -1788,7 +1799,7 @@ export class CmftConnectRuntime {
           nextInstructions = resolved.systemInstructions;
           const nextMcpJson =
             msg.sessionMcp !== null ? JSON.stringify(msg.sessionMcp) : (prev?.sessionMcpJson ?? "{}");
-          const appliedSig = targetApplied ? nextTargetSig : (prevTargetSig ?? undefined);
+          const appliedSig = targetApplied ? nextTargetSig : converged ? "" : (prevTargetSig ?? undefined);
           const nextMetaJson = mergeSessionMetaJson(prev?.metaJson ?? "{}", msg.metadata, appliedSig);
           db.prepare(
             `INSERT INTO cloud_channel_sessions

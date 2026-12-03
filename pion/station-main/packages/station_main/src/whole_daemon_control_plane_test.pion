@@ -520,7 +520,7 @@ test "cmft_v2: an account whose access runs more runtimes than its own (opencode
   // an existing one on claude moves to codex on multi
   let on_claude = CmftSessionRun::{ runtime: "claude", profile: "multi", profiles: ["multi"], model: Some("claude-opus-5-5"), effort: None }
   match cp_converge_cmft_session(on_claude, t, cfg, accounts, [], None, None, "/data", "/", 1000L) {
-    Some(n) => cp_t_assert(n.runtime == "codex" && cp_opt_str_eq(n.model, Some("gpt-6.2-sol")) && n.profile == "multi" && cp_on_target_accounts(t, n.profile), "moved: " + n.runtime + " " + n.profile)
+    Some(n) => cp_t_assert(n.runtime == "codex" && cp_opt_str_eq(n.model, Some("gpt-6.2-sol")) && n.profile == "multi" && cp_matches_target(n, t), "moved: " + n.runtime + " " + n.profile)
     None => panic("expected applied")
   }
 }
@@ -543,17 +543,56 @@ test "cmft_v2: a session that borrows an account outside its pool while the pool
     Ok(p) => p
     Err(e) => panic("no account: " + e)
   }
-  cp_t_assert(made == "C" && !cp_on_target_accounts(t, made), "borrowed C: " + made)
+  cp_t_assert(made == "C" && !cp_matches_target(CmftSessionRun::{ runtime: "claude", profile: made, profiles: t.profiles, model: Some("claude-opus-5-5"), effort: None }, t), "borrowed C: " + made)
   // dispatched again while still off: stays on C, still not applied (so no signature is written)
   let on_c = CmftSessionRun::{ runtime: "claude", profile: "C", profiles: ["A", "B"], model: Some("claude-opus-5-5"), effort: None }
   match cp_converge_cmft_session(on_c, t, off, cp_t_accounts(off), [], None, None, "/data", "/", 1000L) {
-    Some(n) => cp_t_assert(n.profile == "C" && !cp_on_target_accounts(t, n.profile), "still borrowing: " + n.profile)
+    Some(n) => cp_t_assert(n.profile == "C" && !cp_matches_target(n, t), "still borrowing: " + n.profile)
     None => panic("expected a run")
   }
   // A and B back: the next dispatch moves it onto them, and only then is the target applied
   let on = cfg(true)
   match cp_converge_cmft_session(on_c, t, on, cp_t_accounts(on), [], None, None, "/data", "/", 1000L) {
-    Some(n) => cp_t_assert((n.profile == "A" || n.profile == "B") && cp_on_target_accounts(t, n.profile), "back on the pool: " + n.profile)
+    Some(n) => cp_t_assert((n.profile == "A" || n.profile == "B") && cp_matches_target(n, t), "back on the pool: " + n.profile)
     None => panic("expected applied")
   }
+}
+
+test "cmft_v2: a Worker that borrowed C for an unavailable pool goes straight back to the Router's D once its own model is cleared" {
+  let cfg = fn(worker : Bool) -> base_codec::Json {
+    let wb = if worker { ",\"workerBind\":{\"runtime\":\"claude\",\"model\":\"claude-opus-5-5\",\"profiles\":[\"A\",\"B\"]}" } else { "" }
+    cp_t_json(
+      "{\"profiles\":[" +
+      "{\"id\":\"A\",\"runtime\":\"claude\",\"enabled\":false,\"models\":[\"claude-opus-5-5\"]}," +
+      "{\"id\":\"B\",\"runtime\":\"claude\",\"enabled\":false,\"models\":[\"claude-opus-5-5\"]}," +
+      "{\"id\":\"C\",\"runtime\":\"claude\",\"models\":[\"claude-opus-5-5\"]}," +
+      "{\"id\":\"D\",\"runtime\":\"claude\",\"models\":[\"claude-opus-5-5\"]}]," +
+      "\"connects\":[{\"id\":\"comma-9\",\"kind\":\"comma\",\"bind\":{\"runtime\":\"claude\",\"model\":\"claude-opus-5-5\",\"profiles\":[\"D\"]}" + wb + "}]}",
+    )
+  }
+  let router = cfg(false)
+  let t_d = cp_resolve_cmft_connect_target("", "", "", cp_connect_bind_from_config(router, "comma-9", worker=true))
+  let on_d = CmftSessionRun::{ runtime: "claude", profile: "D", profiles: ["D"], model: Some("claude-opus-5-5"), effort: None }
+  cp_t_assert(cp_matches_target(on_d, t_d), "on the Router's D: applied")
+  // its own pool [A,B], both off: moved to C, borrowed, short of the target (its record cleared, not left at D's)
+  let own = cfg(true)
+  let t_ab = cp_resolve_cmft_connect_target("", "", "", cp_connect_bind_from_config(own, "comma-9", worker=true))
+  let on_c = match cp_converge_cmft_session(on_d, t_ab, own, cp_t_accounts(own), [], None, None, "/data", "/", 1000L) {
+    Some(n) => n
+    None => panic("expected a run")
+  }
+  cp_t_assert(on_c.profile == "C" && on_c.profiles == ["A", "B"] && !cp_matches_target(on_c, t_ab), "borrowed C: " + on_c.profile)
+  cp_t_assert(cp_cmft_target_signature(t_ab) != cp_cmft_target_signature(t_d), "two targets")
+  // × cleared: D's target again, which a cleared record never takes as there; back on D, its pool gone
+  match cp_converge_cmft_session(on_c, t_d, router, cp_t_accounts(router), [], None, None, "/data", "/", 1000L) {
+    Some(n) => cp_t_assert(n.profile == "D" && n.profiles == ["D"] && cp_matches_target(n, t_d), "back on D: " + n.profile)
+    None => panic("expected applied")
+  }
+  // a config.json naming no accounts puts a bound one it lacks on the default account, never by that name
+  match station_whole::pick_profile_id_from_config(cp_t_json("{}"), "missing", "claude", [], None, None, None, "/data", "/", 1000L, among=["missing"]) {
+    Ok(p) => cp_t_assert(p == "default", "lacked account written as " + p)
+    Err(e) => panic("pick failed: " + e)
+  }
+  // a model the target names that the session landed without is short of it too
+  cp_t_assert(!cp_matches_target(CmftSessionRun::{ ..on_d, model: None }, t_d), "model dropped: not applied")
 }
