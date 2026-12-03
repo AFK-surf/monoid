@@ -1139,20 +1139,7 @@ pub fn ClientCore::session_detail_read(self : ClientCore, st : String, key : Str
     }
     self.transcripts.detail_reading.remove(tkey)
     match got {
-      StationGot::Answered(status, body) =>
-      if status >= 200 && status < 300 {
-        self.transcripts.detail_refused.remove(tkey)
-        let turns = match store::session_summary(self.db, st, key) {
-          Some(s) => match tr_u64(base_codec::json_get(s, "turns")) { Some(t) => t; None => -1 }
-          None => -1
-        }
-        self.transcripts.detail_turns.set(tkey, turns)
-        let _ = store::session_detail_put(self.db, st, key, body)
-        self.transcript_touch(st, key)
-      } else if status >= 400 && status < 500 && store::session_detail(self.db, st, key).is_none() {
-        self.transcripts.detail_refused.set(tkey, self.station_refusal(status, body))
-        self.transcript_touch(st, key)
-      }
+      StationGot::Answered(status, body) => self.session_detail_took(st, key, status, body)
       StationGot::NotAnswered(_) => ()
     }
   }, on_drop=fn() -> Unit {
@@ -1162,6 +1149,41 @@ pub fn ClientCore::session_detail_read(self : ClientCore, st : String, key : Str
   })
   if sent {
     self.transcripts.detail_reading.set(tkey, true)
+  }
+}
+
+/// `#took` of a session's detail as its station answered it: kept with the turns its summary said as it was read; a
+/// refusal while none is held its error.
+fn ClientCore::session_detail_took(self : ClientCore, st : String, key : String, status : Int, body : base_codec::Json) -> Unit {
+  let tkey = tk(st, key)
+  if status >= 200 && status < 300 {
+    self.transcripts.detail_refused.remove(tkey)
+    let turns = match store::session_summary(self.db, st, key) {
+      Some(s) => match tr_u64(base_codec::json_get(s, "turns")) { Some(t) => t; None => -1 }
+      None => -1
+    }
+    self.transcripts.detail_turns.set(tkey, turns)
+    let _ = store::session_detail_put(self.db, st, key, body)
+    // (its threads kept as it says them, listed as they were: `setDetail`'s `#upsertThread`)
+    match base_codec::json_get(body, "threads") {
+      Some(base_codec::Json::Arr(views)) =>
+      if views.length() > 0 {
+        let _ = sql::Burst::new(self.db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+          for v in views {
+            match put_thread_in_burst(b, st, v, None) {
+              sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+              sql::SqlResult::Ok(_) => ()
+            }
+          }
+          sql::SqlResult::Ok(())
+        })
+      }
+      _ => ()
+    }
+    self.transcript_touch(st, key)
+  } else if status >= 400 && status < 500 && store::session_detail(self.db, st, key).is_none() {
+    self.transcripts.detail_refused.set(tkey, self.station_refusal(status, body))
+    self.transcript_touch(st, key)
   }
 }
 

@@ -588,6 +588,11 @@ fn notice_kind_enabled_rtv(kinds : NotifyKindsInput, kind : String, in_front : B
   }
 }
 
+/// `attend.ts` `wants`: whether a notice of `kind` is shown at all, `in_front` a page of the app in front.
+pub fn notice_wanted(kinds : NotifyKindsInput, kind : String, in_front : Bool) -> Bool {
+  notice_kind_enabled_rtv(kinds, kind, in_front)
+}
+
 /// Project `notify` topic (`NotifyView`, `shapes/prefs.ts` & `client/core-ts/src/attention.ts`):
 /// reads real workspaces from SQLite `workspace` table, computes per-workspace `on` vs `muted`,
 /// filters both `workspaces` and `muted` (and `show`) by `allow_workspace` when provided,
