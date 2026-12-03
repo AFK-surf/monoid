@@ -371,10 +371,28 @@ fn project_card(
   (base_codec::json_obj(out), opts)
 }
 
-fn build_message_by(raw : base_codec::Json, author_kind : String, author : String, lang : String = "zh") -> base_codec::Json {
-  let name = match j_opt_str(raw, "authorName") {
+fn build_message_by(
+  raw : base_codec::Json,
+  author_kind : String,
+  author : String,
+  lang : String = "zh",
+  legacy_sender : Option[String] = None,
+) -> base_codec::Json {
+  let mut name = match j_opt_str(raw, "authorName") {
     Some(n) => n
     None => if author.length() > 0 { author } else { author_kind }
+  }
+  if author_kind == "person" {
+    match legacy_sender {
+      Some(ls) if cmft_view_is_generic_channel_author(author) || name.starts_with("channel:") => {
+        name = ls
+      }
+      _ => {
+        if name.starts_with("channel:") {
+          name = cmft_view_channel_author_name(name)
+        }
+      }
+    }
   }
   let out : Array[(String, base_codec::Json)] = [("name", base_codec::json_str(name))]
   if author_kind == "agent" {
@@ -820,6 +838,7 @@ pub fn project_chat(
     let system_flag = is_system_author(author_kind)
     let mine = !system_flag && author_kind == "person" && viewer_email.length() > 0 && author == viewer_email
     let mut text = j_str(raw, "text")
+    let mut legacy_sender : Option[String] = None
     match entry_edits.get(n) {
       Some(t) => {
         text = t
@@ -836,6 +855,16 @@ pub fn project_chat(
         }
       }
       None => ()
+    }
+
+    if author_kind == "person" && text.starts_with("<cmft-event ") {
+      match cmft_view_extract_legacy(text) {
+        Some((clean_text, sender)) => {
+          text = clean_text
+          legacy_sender = Some(sender)
+        }
+        None => ()
+      }
     }
 
     // Track confirmed outbox reconciliation by exact `clientKey`.
@@ -885,7 +914,7 @@ pub fn project_chat(
       ("createdAt", base_codec::json_int64(created_at)),
       ("mine", base_codec::json_bool(mine)),
       ("system", base_codec::json_bool(system_flag)),
-      ("by", build_message_by(raw, author_kind, author, lang=lang)),
+      ("by", build_message_by(raw, author_kind, author, lang=lang, legacy_sender=legacy_sender)),
       ("waiting", base_codec::json_bool(j_bool(raw, "waiting"))),
     ]
     if author_kind == "agent" && text.length() > 0 {
@@ -998,7 +1027,17 @@ pub fn project_chat(
   // `foldNotices`, `drawn`'s `notice.md`).
   let under = blocked_under(messages)
   mark_turn_notices(under, chat_agents_raw, thread, j_bool(notice_ctx.overview, "continueFailed"))
-  let shown_messages = notice_md(fold_notices(under), md_store, thread, now_ms)
+  // What its agents said in Slack and were given from it, each after the message it followed (`#sentElsewhere`); a
+  // run of notices is not folded across one.
+  let own_thread = match thread_rec {
+    Some(tr) => {
+      let tj = parse_json_or_null(tr.json)
+      Some(j_str(tj, "channel") + "/" + j_str(tj, "threadTs"))
+    }
+    None => Some("/")
+  }
+  let elsewhere = elsewhere_timed((reads.elsewhere)(chat_agents_out, chat_agents_raw, own_thread, under, has_more, false), now_ms, utc_offset_min, lang)
+  let shown_messages = notice_md(fold_notices(under, after=elsewhere_after_seqs(elsewhere)), md_store, thread, now_ms)
   let chat_people_out = j_arr(chat_doc, "people")
   let title = match j_opt_str(chat_doc, "title") {
     Some(t) => t
@@ -1023,7 +1062,7 @@ pub fn project_chat(
     ("people", base_codec::json_arr(chat_people_out)),
     ("agents", base_codec::json_arr(chat_agents_out)),
     ("messages", base_codec::json_arr(shown_messages)),
-    ("elsewhere", base_codec::json_arr([])),
+    ("elsewhere", base_codec::json_arr(elsewhere)),
     ("outbox", base_codec::json_arr(outbox_out)),
     ("screens", base_codec::json_arr([])),
     ("asks", base_codec::json_arr(asks)),
@@ -1285,7 +1324,7 @@ pub fn project_chat_by_params(
         ("people", base_codec::json_arr(j_arr(chat_doc, "people"))),
         ("agents", base_codec::json_arr(chat_agents_out)),
         ("messages", base_codec::json_arr([])),
-        ("elsewhere", base_codec::json_arr([])),
+        ("elsewhere", base_codec::json_arr(elsewhere_timed((reads.elsewhere)(chat_agents_out, chat_agents_raw, None, [], false, false), now_ms, utc_offset_min, lang))),
         ("outbox", base_codec::json_arr([])),
         ("screens", base_codec::json_arr([])),
         ("asks", base_codec::json_arr([])),

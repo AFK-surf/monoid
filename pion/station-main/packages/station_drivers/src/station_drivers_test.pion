@@ -1663,6 +1663,20 @@ test "api key priority ordering and 402 credit classification" {
   let fw = FailureWords::empty()
   expect(failure_reason_to_str(failure_of("HTTP 402 Payment Required", fw)) == "rate_limit", "402 is rate_limit")
   expect(failure_reason_to_str(failure_of("API key has insufficient credits", fw)) == "rate_limit", "API key credit error is rate_limit, not auth")
+  expect(
+    failure_reason_to_str(
+      failure_of(
+        "Internal error: Encountered an error in the response stream: The bearer token included in the request is invalid. (request_id: req-1)",
+        fw,
+      ),
+    ) == "auth",
+    "Kiro invalid bearer token is auth",
+  )
+  expect(
+    failure_reason_to_str(failure_of("ExpiredTokenException: The security token included in the request is expired", fw)) == "auth",
+    "ExpiredTokenException is auth",
+  )
+  expect(failure_reason_to_str(failure_of("SyntaxError: Invalid token", fw)) == "model", "generic syntax error stays model")
   expect(is_credit_failure("This request requires more credits, or fewer max_tokens"), "OpenRouter credit error detected")
   expect(!is_credit_failure("401 Unauthorized: invalid API key"), "401 is not credit failure")
 

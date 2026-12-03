@@ -93,6 +93,7 @@ fn ClientCore::session_shown_of(self : ClientCore, raw : base_codec::Json, c : p
     overview_parts: fn(_r : base_codec::Json, _c : Option[String]) -> Array[(String, base_codec::Json)] { [] },
     agy_text: fn(_ : String) -> Option[String] { None },
     agy_wanted: fn(_ : String, _ : Option[String]) -> Unit { () },
+    elsewhere: views::no_elsewhere,
   }
   match raw {
     base_codec::Json::Obj(_) => views::session_shown(raw, None, reads, lang=lang)
@@ -274,6 +275,7 @@ pub fn ClientCore::history_value(self : ClientCore, st : String, key : String) -
       let tree = views::parse_md_ast(text)
       (tree, present::md_line_of(tree, text))
     },
+    slack_names=self.slack_names_of(st),
   )
 }
 

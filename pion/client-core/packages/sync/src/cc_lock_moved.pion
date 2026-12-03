@@ -24,6 +24,13 @@ pub struct MovedLog {
   pub aside : Array[form::Json]
 }
 
+/// The person logs and statement bodies kept of a workspace (`lockLogs`, `lockBodies`), as a root swapped in keeps them
+/// in the same write as its chain (`commitAdoptedRoot`): none of either is none kept.
+pub struct MovedKept {
+  pub logs : Array[MovedLog]
+  pub bodies : Array[form::Json]
+}
+
 fn mv_arr(j : Option[base_codec::Json]) -> Array[base_codec::Json] {
   match j {
     Some(base_codec::Json::Arr(xs)) => xs
@@ -624,7 +631,7 @@ pub struct MovedMade {
 /// The state in force in `ws` by the chain `entries` (`inForceOf`): folded where it moved nowhere (nothing kept beside
 /// it read), else the rules' state of the person logs and bodies kept here and the person's own pinned log, by this
 /// device's clock. What is kept not read: `waiting`, nobody listed (never the chain's roster, never off), `unread`.
-pub fn ClientCore::moved_made_of(self : ClientCore, ws : String, entries : Array[form::Json], now_secs : Double) -> MovedMade {
+pub fn ClientCore::moved_made_of(self : ClientCore, ws : String, entries : Array[form::Json], now_secs : Double, kept : Option[MovedKept] = None) -> MovedMade {
   let c = native_lock_crypto()
   let folded = fn(unread : Bool) -> MovedMade {
     MovedMade::{ eff: mv_some(views::effective_state(ws, entries, [], [], now_secs, c)), span: None, unread: unread }
@@ -632,13 +639,20 @@ pub fn ClientCore::moved_made_of(self : ClientCore, ws : String, entries : Array
   if !mv_has_moved(entries) {
     return folded(false)
   }
-  let chains = match self.moved_logs_of(ws, false) {
-    Ok(l) => l
-    Err(_) => return folded(true)
-  }
-  let bodies = match self.moved_bodies_held(ws) {
-    Ok(b) => b
-    Err(_) => return folded(true)
+  // (what is to be kept in the same write as the chain, where given: made of that, never of what is kept now)
+  let (chains, bodies) = match kept {
+    Some(kk) => (self.moved_logs_with(kk.logs, false), kk.bodies)
+    None => {
+      let chains = match self.moved_logs_of(ws, false) {
+        Ok(l) => l
+        Err(_) => return folded(true)
+      }
+      let bodies = match self.moved_bodies_held(ws) {
+        Ok(b) => b
+        Err(_) => return folded(true)
+      }
+      (chains, bodies)
+    }
   }
   let pcs : Array[Array[form::Json]] = []
   for i in 0..<chains.length() {

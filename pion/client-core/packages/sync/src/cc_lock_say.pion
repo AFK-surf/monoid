@@ -202,6 +202,14 @@ fn ClientCore::personal_say_k(
       self.in_personal_turn(fn(done : () -> Unit) -> Unit {
         self.personal_state_k(fence, handle, ws, make, 0, fn(r : Result[Unit, protocol::CoreError]) -> Unit {
           done()
+          // (said: the devices approved in workspaces' locks put on after, the seed in hand, `#addApproved`)
+          match r {
+            Ok(_) => {
+              self.personal_add_approved_k(fence, handle, fn() -> Unit { finish(r) })
+              return
+            }
+            Err(_) => ()
+          }
           finish(r)
         }, stands=stands)
       })
@@ -581,16 +589,27 @@ fn ClientCore::bring_said_k(
     return
   }
   let payload = base_codec::json_stringify(base_codec::json_obj([("chain", base_codec::json_arr(chain_j)), ("bodies", base_codec::json_arr(bodies_j))])).to_bytes()
-  let left = [ids.length()]
+  // (`answersOf` with `tookOrRefused`, those gone silent on a read before not waited on: one taking it ends the wait
+  // at once, any other answer has the others OTHERS_MS more; each request ASKED_MS at most)
+  let keys : Array[String] = []
+  for i in 0..<ids.length() {
+    keys.push(ws + "/" + ids[i])
+  }
+  let wait = self.lock_wait_of(keys)
   let took = [0]
   let refused : Array[Option[protocol::CoreError]] = [None]
   let answered = [false]
-  let one = fn() -> Unit {
-    left[0] -= 1
-    if left[0] > 0 || answered[0] {
+  let others : Array[Option[effect::Fiber[Unit]]] = [None]
+  let decide = fn() -> Unit {
+    if answered[0] {
       return
     }
     answered[0] = true
+    match others[0] {
+      Some(f) => f.interrupt()
+      None => ()
+    }
+    self.lock_wait_over(wait)
     if took[0] > 0 {
       k(Ok(()))
       return
@@ -600,8 +619,32 @@ fn ClientCore::bring_said_k(
       None => k(Ok(()))
     }
   }
+  let one = fn(i : Int, said : Bool) -> Unit {
+    if self.lock_wait_came(wait, i, said) || took[0] > 0 {
+      decide()
+      return
+    }
+    if others[0].is_none() && !answered[0] {
+      others[0] = Some(self.rt.fork_quiet_named("said-bring-others:" + ws, fn(dk : (effect::Exit[Unit]) -> Unit) -> Unit {
+        // timer: a deadline on the other stations once one did not take it (`OTHERS_MS`)
+        effect::sleep_k(LOCK_OTHERS_MS, fn(ex : effect::Exit[Unit]) -> Unit {
+          match ex {
+            effect::Exit::Succeeded(_) => decide()
+            _ => ()
+          }
+          dk(effect::Exit::Succeeded(()))
+        })
+      }))
+    }
+  }
   for i in 0..<ids.length() {
+    let at = i
+    let told = [false]
     self.lock_station_ask_k(ws, ids[i], "POST", "/lock/person", payload, fn(s : StationSaid) -> Unit {
+      if answered[0] {
+        let _ = self.lock_wait_came(wait, at, match s { StationSaid::Answered(_, _) => true; StationSaid::NoAnswer(_) => told[0] })
+        return
+      }
       match s {
         StationSaid::Answered(status, j) =>
         if status >= 200 && status < 300 {
@@ -625,7 +668,7 @@ fn ClientCore::bring_said_k(
         }
         StationSaid::NoAnswer(_) => ()
       }
-      one()
-    }, may=Some(fn() -> Bool { self.personal_fence_broken(fence).is_none() && also() }))
+      one(at, match s { StationSaid::Answered(_, _) => true; StationSaid::NoAnswer(_) => told[0] })
+    }, may=Some(fn() -> Bool { self.personal_fence_broken(fence).is_none() && also() }), failed=Some(fn(e : effect::EffectError) -> Unit { told[0] = station_mesh_refusal_json(e).is_some() }))
   }
 }

@@ -175,6 +175,12 @@ pub fn ClientCore::transcripts_shown(self : ClientCore) -> Array[String] {
       out.push(tk(st, key))
     }
   }
+  // (and those a chat shown reads what was said in Slack of: `#sources`' `live`)
+  for p in self.chat_watched_pairs() {
+    if p.0.length() > 0 && !out.contains(tk(p.0, p.1)) {
+      out.push(tk(p.0, p.1))
+    }
+  }
   out
 }
 

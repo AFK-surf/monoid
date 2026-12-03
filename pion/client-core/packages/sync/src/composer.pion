@@ -5,6 +5,7 @@ import "base_codec"
 import "i18n"
 import "sql"
 import "store"
+import "views"
 
 let COMPOSER_MAX_FILE_BYTES : Int64 = 1073741824L
 
@@ -946,24 +947,23 @@ pub fn ComposerManager::starting(self : ComposerManager, key : String, starting 
   self.changed(key, s, count=true)
 }
 
-/// `composer.add` (supports `ref` path references, `link` attachments, and already-uploaded `done`
-/// attachments; validates the ENTIRE batch atomically BEFORE touching LRU state or mutating
-/// `state.files`, explicitly refusing raw binary `bytes` and `mode: "file"` with zero partial
-/// leftovers and zero LRU eviction).
+/// `composer.add` (`ref` path references, `link` attachments, already-uploaded `done` attachments, and files whose
+/// bytes are handed beside the call, `blob.hostBytes`: each put in `sources` for the core to send up, waiting here
+/// where `wait`, `composer_upload.pion`); validates the ENTIRE batch atomically BEFORE touching LRU state or mutating
+/// `state.files`, refusing a file with no bytes beside it and `mode: "file"` with zero partial leftovers and zero LRU
+/// eviction.
 pub fn ComposerManager::add(
   self : ComposerManager,
   key : String,
   station : String,
   files_json : Array[base_codec::Json],
   bytes : Option[Bytes] = None,
+  wait : Bool = false,
+  sources : Array[(String, Bytes)] = [],
+  lang : String = "zh",
 ) -> Result[Int, String] {
   let _ = station
-  match bytes {
-    Some(b) => if b.length() > 0 {
-      return Err("binary attachment upload is not yet wired in Pion core")
-    }
-    None => ()
-  }
+  let handed : Array[(String, Bytes)] = []
   let fresh = is_fresh_key(key)
   let staged : Array[(ComposerFile, Option[String])] = []
   let mut temp_seq = self.seq
@@ -1053,7 +1053,36 @@ pub fn ComposerManager::add(
     }
     let done_opt = base_codec::json_get(fj, "done")
     if ref_opt.is_none() && done_opt.is_none() {
-      return Err("raw attachment upload is not yet wired in Pion core")
+      // (its bytes beside the call: up from here, or waiting here for its station or its message)
+      let (start, len) = match bytes {
+        Some(b) => match views::host_bytes_of(fj, b.length()) {
+          Some(at) => at
+          None => return Err("a file's bytes are not given beside the call")
+        }
+        None => return Err("a file's bytes are not given beside the call")
+      }
+      let size = if fsize > 0L { fsize } else { len.to_int64() }
+      let too_big = size > COMPOSER_MAX_FILE_BYTES
+      match bytes {
+        Some(b) => handed.push((fid, b.slice(start, start + len)))
+        None => ()
+      }
+      staged.push((ComposerFile::{
+        id: fid,
+        name: fname,
+        size,
+        sent: None,
+        width: cm_opt_int(fj, "width"),
+        height: cm_opt_int(fj, "height"),
+        done: None,
+        error: if too_big { Some(i18n::tr(lang, "core-misc.composer.too_big")) } else { None },
+        waits: !too_big && wait,
+        pasted: base_codec::json_get(fj, "pasted"),
+        ref_: None,
+        link: None,
+        quote: None,
+      }, cm_nonempty_str(fj, "quote")))
+      continue
     }
     let too_big = fsize > COMPOSER_MAX_FILE_BYTES
     let raw_quote = cm_nonempty_str(fj, "quote")
@@ -1076,6 +1105,9 @@ pub fn ComposerManager::add(
   let s = self.state_for(key)
   if temp_seq > self.seq {
     self.seq = temp_seq
+  }
+  for i in 0..<handed.length() {
+    sources.push(handed[i])
   }
   for i in 0..<staged.length() {
     let (f, raw_quote) = staged[i]
@@ -1176,13 +1208,14 @@ pub fn ComposerManager::take(
   key : String,
   station : Option[String] = None,
   lang : String = "zh",
+  station_down : Bool = false,
 ) -> base_codec::Json {
-  let _ = station
   let s = self.state_for(key)
   let taken_files : Array[ComposerFile] = []
   for i in 0..<s.files.length() {
     let f = s.files[i]
-    if f.waits && station.is_some() {
+    // (one waiting for a station that is down goes on waiting: `#toward`)
+    if f.waits && station.is_some() && !station_down {
       taken_files.push(ComposerFile::{
         id: f.id,
         name: f.name,

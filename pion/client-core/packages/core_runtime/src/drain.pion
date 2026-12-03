@@ -264,6 +264,8 @@ fn drain_and_emit(sess : RuntimeSession) -> Option[Int64] {
   // a workspace's ways kept here moved, or its shared settings did (`workspaceWays`)
   if sess.core.take_ways_touched() {
     emit_refresh_for(sess, sync::RefreshCause::WaysChanged)
+    // (the links to its stations go the ways they keep now, `ways-stations.ts` `keep`'s `mesh.setWays`)
+    retune_station_ways(sess)
   }
   // what turning a workspace's lock on would sign, changed (`lockDraft`: a station asked, a device left out)
   if sess.core.take_lock_draft_touched() {
@@ -289,9 +291,17 @@ fn drain_and_emit(sess : RuntimeSession) -> Option[Int64] {
   }
   // a transcript read or told, a live view, a session's detail or a station's sessions changed (`cc_transcript.pion`)
   let (sessions_touched, stations_listed) = sess.core.take_transcripts_touched()
+  // (what was said in Slack, kept with the transcripts: the chats shown and the histories naming its people:
+  // `cc_elsewhere.pion`)
+  let slack = sess.core.take_slack_touched()
+  if slack || sess.core.chat_reads_any(sessions_touched) {
+    emit_topic_refresh(sess, "chat")
+  }
+  if slack || sessions_touched.length() > 0 {
+    emit_topic_refresh(sess, "history")
+  }
   if sessions_touched.length() > 0 {
     emit_topic_refresh(sess, "live")
-    emit_topic_refresh(sess, "history")
     emit_topic_refresh(sess, "session")
     emit_topic_refresh(sess, "agentCard")
   }

@@ -1065,10 +1065,11 @@ fn Ctx::moving_key_for(
           }
         }
       } else {
-        // Hold frame 0 during fast catch-up (e.g. returning from another chat after `trim_gif_frames` evicted the
-        // streaming decoder) so intermediate frames are neither uploaded to the host nor flashed at 60-120 fps
-        // fast-forward; only promote an intermediate frame for fail-open display if catch-up stalls past 500 ms (and
-        // never faster than the GIF's own frame cadence thereafter).
+        // During catch-up (e.g. returning from another chat after `trim_gif_frames` evicted the streaming decoder), do
+        // not upload intermediate frames to the host on every vsync so the GIF holds the most recent already-ready
+        // frame (or frame 0 if intermediate frames were evicted) instead of fast-forwarding at 60-120 fps; only promote
+        // an intermediate frame for fail-open display if catch-up stalls past 500 ms (and never faster than the GIF's
+        // own frame cadence thereafter).
         if catch_up_at < 0.0 || self.clock < catch_up_at {
           catch_up_at = self.clock
           catch_up_shown = -1
@@ -1096,30 +1097,22 @@ fn Ctx::moving_key_for(
         if want_made {
           m.frame_used[want] = self.frame_no
         }
-        if m.made[next] {
+        if want_made && m.made[next] {
           m.frame_used[next] = self.frame_no
         }
       }
-      // Request host decode only for `want` (tracked) and `next` (prefetch); never storm host decodes for all N frames.
+      // Request host decode only for `want` (tracked) and `next` (prefetch once `want` is made); never storm host
+      // decodes for all N frames or prefetch `next` while still catching up to `want`.
       let want_ready = if m.made[want] {
         self.image_ready(m.keys[want], px)
       } else {
         false
       }
-      if next != want && m.made[next] {
+      if want_made && next != want && m.made[next] {
         self.image_prefetch(m.keys[next], px)
       }
       if want_ready {
         m.keys[want]
-      } else if !want_made {
-        if catch_up_shown >= 0 && m.made[catch_up_shown] && self.image_ready_cached(m.keys[catch_up_shown], px) {
-          if m.streaming {
-            m.frame_used[catch_up_shown] = self.frame_no
-          }
-          m.keys[catch_up_shown]
-        } else {
-          src
-        }
       } else {
         let mut best = -1
         for i = want - 1; i >= 0; i = i - 1 {
