@@ -7,7 +7,6 @@
 import "base_codec"
 import "form"
 import "i18n"
-import "jscase"
 import "protocol"
 import "vault_core"
 
@@ -319,19 +318,19 @@ fn ClientCore::vault_preview_of(self : ClientCore, ws : String, sub : String, ge
   }
   // (a name shared with another, or none, is shown as such and never checked of itself)
   let counts : Map[String, Int] = Map::new()
-  let mine = jscase::lower(jscase::trim(self.lock_device_name()))
+  let mine = vault_core::js_lower(vault_core::js_trim(self.lock_device_name()))
   if mine.length() > 0 {
     counts.set(mine, 1)
   }
   for r in capped {
-    let n = jscase::lower(jscase::trim(r.0.label))
+    let n = vault_core::js_lower(vault_core::js_trim(r.0.label))
     if n.length() > 0 {
       counts.set(n, (match counts.get(n) { Some(c) => c; None => 0 }) + 1)
     }
   }
   let devices : Array[base_codec::Json] = []
   for r in capped {
-    let n = jscase::lower(jscase::trim(r.0.label))
+    let n = vault_core::js_lower(vault_core::js_trim(r.0.label))
     let ambiguous = n.length() == 0 || (match counts.get(n) { Some(c) => c > 1; None => false })
     let fs : Array[(String, base_codec::Json)] = [
       ("base", base_codec::json_str(r.0.base)),

@@ -73,3 +73,20 @@ test "tofu: a pre-registration of another person, workspace or time, or with any
   }
   tf_must(prereg_of(tf_with("box_cert", cert2), "ws1", "u-alice", 1796000000L).is_none(), "a certificate of another time")
 }
+
+test "a device's name is folded as V8's toLowerCase folds it" {
+  // (node's `s.toLowerCase()` of each)
+  let cases : Array[(String, String)] = [
+    ("İstanbul", "i\u{307}stanbul"),
+    ("ΟΔΟΣ", "οδος"),
+    ("ΣΑ", "σα"),
+    ("Σ", "σ"),
+    ("A.Σ", "a.ς"),
+    ("ÉCRAN Ⅻ", "écran ⅻ"),
+    ("ＡＢＣ 𐐀", "ａｂｃ 𐐨"),
+    ("plain", "plain"),
+  ]
+  for c in cases {
+    tf_must(js_lower(c.0) == c.1, "lowered: " + c.0)
+  }
+}
