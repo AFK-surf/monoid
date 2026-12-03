@@ -1122,7 +1122,8 @@ static int install(int silent, int run_after, const wchar_t *dir_given, DWORD wa
         say(L"failed to copy legacy build %llu into rollback slot (%lu); preserving existing install", (unsigned long long)lb, GetLastError());
         remove_tree(prev_stage);
       }
-      if (GetFileAttributesW(prev_exe) != INVALID_FILE_ATTRIBUTES &&
+      if (created_legacy_slot &&
+          GetFileAttributesW(prev_exe) != INVALID_FILE_ATTRIBUTES &&
           GetFileAttributesW(prev_marker) != INVALID_FILE_ATTRIBUTES) legacy_prev_build = lb;
     }
     if (legacy_prev_build == 0) {

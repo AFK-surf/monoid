@@ -278,7 +278,6 @@ static void update_tell(mb_outside_fn tell);  // win_update.h: how an update goe
 static void update_commit_health_once(void);
 static void update_mark_powering_off(void);
 static void update_on_quit(void);
-static int window_hidden = 0;
 
 // While the window is not shown (minimized, put away to the notification area: win_life.h), the app goes on as what
 // comes from outside asks (a message posted: the core's words, the system's say; an outside wait done: mb_app_wake),
