@@ -97,6 +97,10 @@ fn ClientCore::handle_call(self : ClientCore, req : protocol::CoreRequest, id : 
     "changelog.seen" => return self.call_changelog_seen(id)
     "feedback.dismiss" => return self.call_feedback_dismiss(id, params)
     "station.preview" => return self.call_station_preview(id, params, bytes)
+    "fonts.fetch" | "fonts.preview" | "fonts.share" | "fonts.file" | "fonts.keep" => return self.call_fonts(id, call_name, params, bytes)
+    "files.tabs" => return self.call_files_tabs(id, params)
+    "drive.place" => return self.call_drive_place(id, params)
+    "shareIn.open" => return self.call_share_in_open(id, params)
     _ => ()
   }
   if is_choose_call(call_name) {

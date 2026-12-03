@@ -3,6 +3,13 @@
 
 pub fn catalog_entries_2(key : String) -> Option[LangEntries] {
   match key {
+    "core-views.vault.about" => Some(LangEntries::{ zh: CatalogEntry::Plain("说明：{about}"), zh_tw: CatalogEntry::Plain("說明：{about}"), en: CatalogEntry::Plain("About: {about}"), ja: CatalogEntry::Plain("説明: {about}"), ko: CatalogEntry::Plain("설명: {about}") })
+    "core-views.vault.agent_may" => Some(LangEntries::{ zh: CatalogEntry::Plain("允许 agent 申请"), zh_tw: CatalogEntry::Plain("允許 agent 申請"), en: CatalogEntry::Plain("Agents may ask"), ja: CatalogEntry::Plain("agent のリクエストを許可"), ko: CatalogEntry::Plain("agent 요청 허용") })
+    "core-views.vault.binary" => Some(LangEntries::{ zh: CatalogEntry::Plain("二进制 · {size}"), zh_tw: CatalogEntry::Plain("二進位 · {size}"), en: CatalogEntry::Plain("Binary · {size}"), ja: CatalogEntry::Plain("バイナリ · {size}"), ko: CatalogEntry::Plain("바이너리 · {size}") })
+    "core-views.vault.count" => Some(LangEntries::{ zh: CatalogEntry::Plural(Some("{n} 条"), "{n} 条"), zh_tw: CatalogEntry::Plural(Some("{n} 筆"), "{n} 筆"), en: CatalogEntry::Plural(Some("{n} item"), "{n} items"), ja: CatalogEntry::Plural(Some("{n} 件"), "{n} 件"), ko: CatalogEntry::Plural(Some("{n}개"), "{n}개") })
+    "core-views.vault.describe.about" => Some(LangEntries::{ zh: CatalogEntry::Plain("说明改为：{about}"), zh_tw: CatalogEntry::Plain("說明改為：{about}"), en: CatalogEntry::Plain("About it: {about}"), ja: CatalogEntry::Plain("説明を変更: {about}"), ko: CatalogEntry::Plain("설명 변경: {about}") })
+    "core-views.vault.describe.name" => Some(LangEntries::{ zh: CatalogEntry::Plain("名称改为：{name}"), zh_tw: CatalogEntry::Plain("名稱改為：{name}"), en: CatalogEntry::Plain("Name it: {name}"), ja: CatalogEntry::Plain("名前を変更: {name}"), ko: CatalogEntry::Plain("이름 변경: {name}") })
+    "core-views.vault.describe.noAbout" => Some(LangEntries::{ zh: CatalogEntry::Plain("清除说明"), zh_tw: CatalogEntry::Plain("清除說明"), en: CatalogEntry::Plain("Remove its about"), ja: CatalogEntry::Plain("説明を削除"), ko: CatalogEntry::Plain("설명 지우기") })
     "core-views.vault.field.content" => Some(LangEntries::{ zh: CatalogEntry::Plain("内容"), zh_tw: CatalogEntry::Plain("內容"), en: CatalogEntry::Plain("Content"), ja: CatalogEntry::Plain("内容"), ko: CatalogEntry::Plain("내용") })
     "core-views.vault.field.cookies" => Some(LangEntries::{ zh: CatalogEntry::Plain("Cookie"), zh_tw: CatalogEntry::Plain("Cookie"), en: CatalogEntry::Plain("Cookies"), ja: CatalogEntry::Plain("Cookie"), ko: CatalogEntry::Plain("쿠키") })
     "core-views.vault.field.filename" => Some(LangEntries::{ zh: CatalogEntry::Plain("文件名"), zh_tw: CatalogEntry::Plain("檔案名稱"), en: CatalogEntry::Plain("File name"), ja: CatalogEntry::Plain("ファイル名"), ko: CatalogEntry::Plain("파일 이름") })

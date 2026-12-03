@@ -2508,3 +2508,173 @@ test("Sub-suite 15: chat pages, job logs, connection figures and feedback TS vs 
   assert.ok(n.letters > 10 && n.shown > 100, `letters and shown met: ${JSON.stringify(n)}`);
   counts.suite15 = n;
 });
+
+// Sub-suite 16: the device's own pages (`fonts.ts`, `share-looks.ts`, `font-files.ts`' keys, `drive-browse.ts`'
+// tabs, `share-in.ts`, `views/presets.ts` `#one` / `whoseOf`): `store`'s `fonts.pion`, `views`' `fonts_view.pion`,
+// `present`'s `fonts_files.pion`, `files_tabs.pion`, `share_in.pion` and `preset_one.pion`, exactly, in all 5 languages.
+test("Sub-suite 16: fonts, files' tabs, share-in and a preset whole TS vs Pion (fixed + fuzz, all 5 languages)", async () => {
+  const fontsTs = await import("../../../client/core-ts/src/fonts.ts");
+  const looksTs = await import("../../../client/core-ts/src/share-looks.ts");
+  const browseTs = await import("../../../client/core-ts/src/drive-browse.ts");
+  const shareTs = await import("../../../client/core-ts/src/share-in.ts");
+  const presetsTs = await import("../../../client/core-ts/src/views/presets.ts");
+  const rng = makeRng(Number(process.env.L3_SEED ?? 0x16f));
+  const per = Number(process.env.L3_DEVICE_N ?? 300);
+  const n = { fonts: 0, tabs: 0, share: 0, shareView: 0, preset: 0 };
+  // The faces chosen, shown and put.
+  const FACE = () => rng.pick(["inter", "noto-sans-sc", "lxgw-wenkai", "maple-mono", "fira-code", "jetbrains-mono", "noto-serif-sc", "none", "nope", "local:Menlo", "local:", "local:" + "x".repeat(115), "local:" + "y".repeat(114), 3, null, undefined]);
+  const SLOT = () => rng.pick(["ui", "text", "code", "uiCjk", "textCjk", "codeCjk", "bogus"]);
+  for (const origin of ["https://app.still.fail", "https://app.youdid.wtf//", ""]) {
+    fontsTs.setOrigin(origin);
+    for (const lang of ["zh", "zh-TW", "en", "ja", "ko"]) {
+      setCurrent(lang);
+      for (let i = 0; i < per / 3; i++) {
+        const kept = rng.next() < 0.1 ? rng.pick([null, "x", []]) : {};
+        if (kept && typeof kept === "object" && !Array.isArray(kept)) for (let k = rng.int(0, 5); k > 0; k--) kept[SLOT()] = FACE();
+        assertExact(fontsTs.chosen(kept), await rpc.call("device.fontsChosen", { kept }), `chosen ${JSON.stringify(kept)}`);
+        assertExact(fontsTs.shown(kept), await rpc.call("device.fontsShown", { kept, origin, lang }), `shown ${lang} ${JSON.stringify(kept)}`);
+        const patch = {};
+        for (let k = rng.int(0, 3); k > 0; k--) patch[SLOT()] = FACE();
+        for (const k of Object.keys(patch)) if (patch[k] === undefined) delete patch[k];
+        assertExact(fontsTs.put(kept, patch), await rpc.call("device.fontsPut", { kept, patch }), `put ${JSON.stringify(kept)} ${JSON.stringify(patch)}`);
+        n.fonts++;
+      }
+    }
+  }
+  setCurrent("zh");
+  assertExact(looksTs.SHARE_LOOKS_FILES, await rpc.call("device.shareLooks", {}), "SHARE_LOOKS_FILES");
+  for (const [origin, test] of [["https://app.still.fail", true], ["https://app.still.fail", false], ["https://app.youdid.wtf", true], ["http://localhost:8787/", true]]) {
+    fontsTs.setOrigin(origin, test);
+    for (const file of ["1/a1-murasame-adv.webp", "1/face-400.gz", "12/x.y-z.webp", "1/../a.webp", "a/b.webp", "1/A.webp", "1/a.png", "1/a.gz.txt", "1/sub/a.gz", ""]) {
+      assertExact(fontsTs.shareLooksFile(file), await rpc.call("device.shareLooksFile", { file, origin, test }), `shareLooksFile ${origin} ${test} ${file}`);
+    }
+  }
+  fontsTs.setOrigin("https://app.still.fail");
+  for (const id of fontsTs.ids()) {
+    const f = fontsTs.faceOf(id);
+    if (f.preview) assert.equal(await rpc.call("device.previewKey", { id, url: f.preview }), `fonts/preview/${id}/${f.preview.slice(f.preview.lastIndexOf("/") + 1)}`, `previewKey ${id}`);
+  }
+  // The files' page's tabs: read, and every act on them as `Browsing.tabs` does it.
+  const PANE = () => ({ station: rng.pick(["ws1/a", "ws1/b", 3]), root: rng.pick(["/", "/home", "C:\\"]), path: rng.pick(["", "src", "src/x", 4]) });
+  const tabsOf = () => {
+    if (rng.next() < 0.15) return rng.pick([undefined, "", "{", "null", "[]", JSON.stringify({ tabs: [] }), JSON.stringify({ tabs: [{ id: "t", panes: [] }] })]);
+    const tabs = [];
+    for (let k = rng.int(1, 14); k > 0; k--) {
+      const panes = [];
+      for (let p = rng.int(rng.next() < 0.05 ? 0 : 1, rng.next() < 0.05 ? 3 : 2); p > 0; p--) panes.push(PANE());
+      // (ids as `newId` makes them, each once; one not a string is let go as read)
+      tabs.push({ id: rng.next() < 0.1 ? 7 : "t" + k, panes, ...(rng.next() < 0.7 ? { front: rng.pick([0, 1, 2, "1", true]) } : {}) });
+    }
+    return JSON.stringify({ tabs, current: rng.pick(["t1", "t2", "zz", 3, undefined]) });
+  };
+  for (let i = 0; i < per * 2; i++) {
+    const raw = tabsOf();
+    const read = browseTs.readTabs(raw);
+    assertExact(read === null ? null : { tabs: read.tabs, current: read.current, front: browseTs.frontOf(read) }, await rpc.call("device.readTabs", { raw: raw ?? null }), `readTabs ${raw}`);
+    const act = rng.pick(["arrive", "open", "close", "show", "split", "front", "besides", "nope"]);
+    const params = { workspace: "ws1", act };
+    if (rng.next() < 0.7) params.pane = rng.next() < 0.1 ? { station: "ws1/a" } : PANE();
+    if (rng.next() < 0.6) params.id = rng.pick(["t1", "t2", "t3", "zz", ""]);
+    if (rng.next() < 0.6) params.side = rng.pick([0, 1, 2, "1", "x", null, true, -1, 0.5]);
+    const ids = ["n1", "n2", "n3"];
+    let saved = null;
+    const fresh = [...ids];
+    const b = new browseTs.Browsing({
+      prefs: () => ({ filesTabs: raw === undefined ? {} : { ws1: raw } }),
+      setPrefs: (patch) => { saved = patch; },
+      entries: () => null,
+      stations: () => [],
+      now: () => 0,
+      newId: () => fresh.shift() ?? "idx",
+      invalid: (what) => new Error(what),
+      changed: () => {},
+      countText: () => "",
+    });
+    let ts;
+    try {
+      const view = b.call("files.tabs", params);
+      ts = { view, ...(saved !== null ? { kept: saved.filesTabs.ws1 } : {}) };
+    } catch (e) {
+      ts = { error: e.message };
+    }
+    assertExact(ts, await rpc.call("device.tabs", { raw: raw ?? null, act, params, ids }), `tabs ${act} ${JSON.stringify(params)} ${raw}`);
+    n.tabs++;
+  }
+  // (at the most tabs, a tab opened lets the oldest go; the one shown closed shows the one after it, else the one before)
+  const twelve = JSON.stringify({ tabs: Array.from({ length: 12 }, (_, k) => ({ id: `t${k}`, panes: [{ station: "ws1/a", root: "/", path: `p${k}` }], front: 0 })), current: "t5" });
+  for (const [raw, act, params] of [[twelve, "open", { pane: { station: "ws1/a", root: "/", path: "new" } }], [twelve, "close", { id: "t5" }], [twelve, "close", { id: "t11" }], [twelve, "close", { id: "t0" }], [JSON.stringify({ tabs: [{ id: "a", panes: [{ station: "s", root: "/", path: "" }] }, { id: "b", panes: [{ station: "s", root: "/", path: "x" }] }], current: "b" }), "close", { id: "b" }]]) {
+    const all = { workspace: "ws1", act, ...params };
+    let saved = null;
+    const b = new browseTs.Browsing({ prefs: () => ({ filesTabs: { ws1: raw } }), setPrefs: (patch) => { saved = patch; }, entries: () => null, stations: () => [], now: () => 0, newId: () => "n1", invalid: (what) => new Error(what), changed: () => {}, countText: () => "" });
+    const view = b.call("files.tabs", all);
+    assertExact({ view, ...(saved !== null ? { kept: saved.filesTabs.ws1 } : {}) }, await rpc.call("device.tabs", { raw, act, params: all, ids: ["n1"] }), `tabs fixed ${act} ${JSON.stringify(params)}`);
+  }
+  // What is shared: its site, its link without who shared it, and how it goes into a composer.
+  const LINKS = ["https://youtu.be/dQw4w9WgXcQ?si=abc&t=42", "https://www.bilibili.com/video/BV1x?share_source=copy&vd_source=z&p=2#x", "https://m.YouTube.com/watch?v=1&feature=share", "http://xhslink.com/a/b", "https://user:pw@Example.COM:8080/p?q=1", "https://b23.tv/AbC", "https://en.wikipedia.org/wiki/Foo_(bar)", "https://x.com/a/status/1?s=20&utm_source=tw&UTM_medium=x", "https://twitter.com/a", "https://v.douyin.com/i/", "https://t.co/xyz", "https://[::1]:3000/x", "https://mobile.twitter.com/a", "https://a.b/c?%E4%B8%AD=1&%ZZ=2&fbclid=9", "https://a.b/?igshid=1", "https://host:bad/x", "https://a.b/c?=x&&utm_=", "HTTPS://WWW.Example.org/", "https://vm.tiktok.com/Z/"];
+  const WORDS = ["", "看看这个", "Check this out", "  标题  ", "Title of the page", "（", "）", ")", "】", "「", "\n", "first line\nsecond", "a".repeat(130), "😀 emoji", "  \t\n", "(see", "—"];
+  for (let i = 0; i < per * 3; i++) {
+    let source = "";
+    for (let k = rng.int(0, 4); k > 0; k--) source += rng.pick([rng.pick(LINKS), " ", "\n", rng.pick(WORDS), " \t\n", rng.pick(LINKS) + rng.pick([")", "）", "】", "」", "(x)", "\"", "'", " ", ""])]);
+    const title = rng.pick([null, "", "Title of the page", "  标题  ", source.trim().slice(0, 8), "看看这个"]);
+    const note = rng.pick([null, "", "  hi  "]);
+    assert.equal(await rpc.call("device.siteOf", { source }), shareTs.siteOf(source), `siteOf ${JSON.stringify(source)}`);
+    assertExact(shareTs.messageOf(source, title, note), await rpc.call("device.messageOf", { source, title, note }), `messageOf ${JSON.stringify(source)}`);
+    assertExact(shareTs.splitShared(source, title), await rpc.call("device.splitShared", { source, title }), `splitShared ${JSON.stringify(source)} ${JSON.stringify(title)}`);
+    const link = rng.pick(LINKS);
+    assert.equal(await rpc.call("device.withoutTracking", { link }), shareTs.withoutTracking(link), `withoutTracking ${link}`);
+    n.share++;
+  }
+  // The sheet a shared thing goes through (`ShareIn.compute` over a made-up core: its chats' rows, its stations, the
+  // station new chats last started on and the chat kept for the site).
+  const ROW = (k) => ({ id: "c" + k, session: "s" + k, title: rng.pick(["Fix it", "中文标题", "x"]), station: rng.pick(["ws1/a", "ws1/b"]), ...(rng.next() < 0.1 ? { origin: rng.pick([null, "slack", { kind: "feishu" }]) } : {}), ...(rng.next() < 0.1 ? { pending: rng.pick([true, false]) } : {}), ...(rng.next() < 0.1 ? { outside: rng.pick(["", "Other"]) } : {}), ...(rng.next() < 0.2 ? { clientKey: "ck" + rng.int(0, 3) } : {}) });
+  for (const lang of ["zh", "zh-TW", "en", "ja", "ko"]) {
+    setCurrent(lang);
+    for (let i = 0; i < per; i++) {
+      const rows = rng.next() < 0.1 ? null : Array.from({ length: rng.int(0, rng.next() < 0.1 ? 40 : 6) }, (_, k) => ROW(k));
+      const stations = Array.from({ length: rng.int(0, 3) }, (_, k) => ({ station: `ws1/${"abc"[k]}`, id: "abc"[k], name: rng.pick(["", "Mac", undefined]), online: rng.pick([true, true, false, undefined]) }));
+      const last = rng.pick(["", "a", "b", "c", "z"]);
+      const source = rng.pick(["", "plain words", "看 https://youtu.be/x?si=1", "https://www.bilibili.com/video/BV1", "https://example.com/x"]);
+      const kept = rng.pick([undefined, null, { station: "ws1/a", id: "c1" }, { station: "ws1/b", id: "s2" }, { station: "ws1/a", clientKey: "ck1" }, { station: 3 }]);
+      const inner = {
+        views: { chatsWhole: () => (rows === null ? undefined : { ok: { days: [{ items: rows }] } }), wholeFor: (r) => r },
+        store: { value: () => ({ ok: stations }) },
+        choose: { keptStation: () => last },
+        data: { record: () => kept },
+      };
+      const ts = new shareTs.ShareIn(inner).compute({ topic: "shareIn", scope: "ws1", source, query: "" });
+      assertExact(ts.ok, await rpc.call("device.shareView", { lang, scope: "ws1", source, rows, stations, last, kept: kept ?? null }), `shareIn ${lang} ${JSON.stringify({ rows, stations, last, source, kept })}`);
+      n.shareView++;
+    }
+  }
+  // A preset whole (`#one`'s value of the record it finds) and whose it is.
+  const members = [{ sub: "sub1", email: "Lin@example.com", name: "Lin" }, { sub: "sub2", email: "bo@example.com", name: "" }, { sub: "sub3", name: "" }, { sub: "subX", email: "" }];
+  const wsView = { stations: [{ id: "a", name: "Mac" }, { id: "b", name: "" }, { id: "c" }], members };
+  for (const lang of ["zh", "zh-TW", "en", "ja", "ko"]) {
+    setCurrent(lang);
+    for (let i = 0; i < per / 2; i++) {
+      const id = "p" + i;
+      const dirs = Array.from({ length: rng.int(0, 3) }, () => ({ path: rng.pick(["/w/app", "/w/中文", "~/x"]), ...(rng.next() < 0.5 ? { repo: "github.com/acme/app" } : {}), station: rng.pick(["ws1/a", "ws1/b", "ws1/zz"]) }));
+      const record = { id, owner: rng.pick(["sub1", "sub2", "", "subX"]), rev: 1, updatedAt: 1, createdAt: rng.int(1, 9), createdBy: rng.pick(["lin@example.com", "BO@example.com", "", "x@example.com"]), home: rng.pick(["a", "b", "zz"]), name: rng.pick(["Daily", "日报"]), instructions: rng.pick(["", "do it"]), dirs, ...(rng.next() < 0.3 ? { autoStation: true } : {}), ...(rng.next() < 0.4 ? { station: rng.pick(["a", "ws1/b"]) } : {}), ...(rng.next() < 0.3 ? { stations: ["a", "b"] } : {}), ...(rng.next() < 0.5 ? { model: { runtime: "claude", model: rng.pick(["claude-opus-4-5", "gpt-5"]), ...(rng.next() < 0.5 ? { effort: "high" } : {}), ...(rng.next() < 0.3 ? { speed: "fast" } : {}) } } : {}) };
+      const mine = rng.next() < 0.5;
+      const project = rng.pick([undefined, "", "Proj"]);
+      const choice = { [`ws:ws1:presetProjects`]: project === undefined ? undefined : { [id]: { project, rev: 1, at: 1 } }, ws1: mine ? { records: { [id]: record } } : undefined, [`ws:ws1:preset`]: mine ? undefined : { id, record } };
+      const inner = {
+        workspaces: { owner: () => "sub1" },
+        accounts: { list: () => [{ sub: "sub1", email: "lin@example.com" }] },
+        data: { shared: () => wsView, record: (_t, k) => choice[k] },
+        store: { get: () => undefined },
+      };
+      const ts = new presetsTs.PresetViews(inner).compute({ topic: "preset", scope: "ws1", id });
+      const names = {};
+      for (const s of wsView.stations) {
+        names[s.id] = typeof s.name === "string" ? s.name : "";
+        names[`ws1/${s.id}`] = typeof s.name === "string" ? s.name : "";
+      }
+      assert.equal(await rpc.call("device.presetWhose", { members, record }), presetsTs.whoseOf(inner, "ws1", record), `whose ${JSON.stringify(record)}`);
+      assertExact(ts.ok, await rpc.call("device.presetOne", { record, ws: "ws1", mine, whose: presetsTs.whoseOf(inner, "ws1", record), names, ...(project !== undefined ? { project } : {}), lang }), `preset ${lang} ${JSON.stringify(record)}`);
+      n.preset++;
+    }
+  }
+  setCurrent("zh");
+  counts.suite16 = n;
+});
