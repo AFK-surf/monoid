@@ -47,3 +47,40 @@ test "parse_md_ast reads formulas, code blocks' colours, tables, code chips and 
   md_must("中文**加粗：**内容 https://e.com/x。", "[[\"p\",[\"中文\",[\"b\",[\"加粗：\"]],\"内容 \",[\"a\",[\"https://e.com/x\"],{\"href\":\"https://e.com/x\",\"bare\":true}],\"。\"]]]")
   md_must("`src/a.ts:12` `/Users/a/b/c/d/e/f/g.pion`", "[[\"p\",[[\"code\",{\"content\":\"src/a.ts:12\",\"path\":\"src/a.ts\",\"line\":12}],\" \",[\"code\",{\"content\":\"/Users/a/b/c/d/e/f/g.pion\",\"path\":\"/Users/a/b/c/d/e/f/g.pion\",\"shown\":\"~/b/c/d/e/f/g.pion\"}]]]]")
 }
+
+fn rep(s : String, n : Int) -> String {
+  let sb = StringBuilder::new()
+  for _i in 0..<n {
+    sb.write_string(s)
+  }
+  sb.to_string()
+}
+
+test "parse_md_ast never takes words written for its marks, and keeps a picture's line end and a long line number" {
+  md_must("$\u{E000}0\u{E001}$", "[[\"p\",[[\"code\",{\"content\":\"\u{E000}0\u{E001}\",\"math\":true}]]]]")
+  md_must("$x$ and $\u{E000}0\u{E001}$", "[[\"p\",[[\"code\",{\"content\":\"x\",\"math\":true}],\" and \",[\"code\",{\"content\":\"\u{E000}0\u{E001}\",\"math\":true}]]]]")
+  md_must("```ts\n$\u{E000}0\u{E001}$\n```\n\n$x$", "[[\"pre\",{\"code\":\"$\u{E000}0\u{E001}$\",\"lang\":\"ts\",\"ink\":\"j2aj2\"}],[\"p\",[[\"code\",{\"content\":\"x\",\"math\":true}]]]]")
+  md_must("$x$\n\n```\u{E000}math\n0\n```", "[[\"p\",[[\"code\",{\"content\":\"x\",\"math\":true}]]],[\"pre\",{\"code\":\"0\",\"lang\":\"\u{E000}math\",\"ink\":\"f\"}]]")
+  md_must("![a  \nb](https://e.com/i.png)", "[[\"p\",[[\"img\",{\"src\":\"https://e.com/i.png\",\"alt\":\"a\\nb\"}]]]]")
+  md_must("`a.ts:1234567890123456789`", "[[\"p\",[[\"code\",{\"content\":\"a.ts:1234567890123456789\",\"path\":\"a.ts\",\"line\":1234567890123456800}]]]]")
+}
+
+test "what would be read ahead or again a word's square is read once: deep labels, open formulas, marks by the thousand" {
+  // (each a JSON array whole: no stack's depth, no time past the test's)
+  for text in [rep("[", 200000), rep("![", 200000), rep("\\[ a\n", 50000), rep("[*", 20000), rep("$$x\n", 5000), "https://a.b/" + rep(")", 20000), rep("x\t\n$a$", 5000)] {
+    match parse_md_ast(text) {
+      base_codec::Json::Arr(_) => ()
+      _ => panic("parse_md_ast gave no tree")
+    }
+  }
+  // an open `\[` line after line read once, not again from each line to the end
+  // (a count of 5000 lines: read again it is some 37 million steps, past the bound and within a count)
+  let open = rep("\\[ a\n", 5000)
+  if md_math_prepare(open).bracket_steps > 2 * open.length() {
+    panic("an open formula's lines read again from each line")
+  }
+  let diff = code_ink(rep("@@\n", 80000), "diff")
+  if diff.unwrap_or("").length() == 0 {
+    panic("a diff of hunks only is coloured")
+  }
+}

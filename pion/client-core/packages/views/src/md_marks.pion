@@ -4,29 +4,42 @@
 
 import "base_codec"
 
-/// The pieces of `s`: its words, and the formulas and code spans marked in it, in order: `(words, -1, 0)`,
-/// `("", 0, n)` (the `n`th formula) or `("", 1, n)` (the `n`th code span).
-fn mm_pieces(s : String) -> Array[(String, Int, Int)] {
+/// The pieces of `s`: its words, and the formulas and code spans marked in it by `tag`, in order: `(words, -1, 0)`,
+/// `("", 0, n)` (the `n`th formula) or `("", 1, n)` (the `n`th code span); what only looks like a mark is words.
+fn mm_pieces(s : String, tag : String) -> Array[(String, Int, Int)] {
   let out : Array[(String, Int, Int)] = []
   let b = mm_bytes(s)
+  let t = mm_bytes(tag)
+  let tl = t.length()
+  let at_tag = fn(k : Int) -> Bool {
+    if k + tl > b.length() {
+      return false
+    }
+    for i in 0..<tl {
+      if b[k + i] != t[i] {
+        return false
+      }
+    }
+    true
+  }
   let mut from = 0
   let mut k = 0
   while k < b.length() {
-    // `$`, U+E000 (or U+E002), its number, U+E001 (or U+E003), `$`
-    if b[k] == 0x24 && k + 4 < b.length() && b[k + 1] == 0xee && b[k + 2] == 0x80 && (b[k + 3] == 0x80 || b[k + 3] == 0x82) {
-      let kind = if b[k + 3] == 0x80 { 0 } else { 1 }
-      let mut j = k + 4
+    // `$`, the tag, `m` or `c`, its number, the tag, `$`
+    if b[k] == 0x24 && at_tag(k + 1) && k + 1 + tl < b.length() && (b[k + 1 + tl] == 0x6d || b[k + 1 + tl] == 0x63) {
+      let kind = if b[k + 1 + tl] == 0x6d { 0 } else { 1 }
+      let mut j = k + 2 + tl
       let mut n = 0
-      while j < b.length() && b[j] >= 0x30 && b[j] <= 0x39 && j - k < 14 {
+      while j < b.length() && b[j] >= 0x30 && b[j] <= 0x39 && j - k < 16 + tl {
         n = n * 10 + (b[j] - 0x30)
         j += 1
       }
-      if j > k + 4 && j + 3 < b.length() && b[j] == 0xee && b[j + 1] == 0x80 && b[j + 2] == b[k + 3] + 1 && b[j + 3] == 0x24 {
+      if j > k + 2 + tl && at_tag(j) && j + tl < b.length() && b[j + tl] == 0x24 {
         if k > from {
           out.push((mm_str(b, from, k), -1, 0))
         }
-        out.push(("", kind, n))
-        k = j + 4
+        out.push((mm_str(b, k, j + tl + 1), kind, n))
+        k = j + tl + 1
         from = k
         continue
       }
@@ -46,11 +59,11 @@ fn mm_marked(prep : MdPrep, kind : Int, n : Int) -> Option[MdMath] {
 
 /// `s` with each formula and code span marked in it put back as written (`written`), or as its words.
 fn md_unmark(prep : MdPrep, s : String, written : Bool) -> String {
-  if !s.contains("\u{E000}") && !s.contains("\u{E002}") {
+  if prep.maths.length() + prep.codes.length() == 0 || !s.contains(prep.tag) {
     return s
   }
   let sb = StringBuilder::new()
-  let ps = mm_pieces(s)
+  let ps = mm_pieces(s, prep.tag)
   for i in 0..<ps.length() {
     let (w, kind, n) = ps[i]
     if kind < 0 {
@@ -58,7 +71,7 @@ fn md_unmark(prep : MdPrep, s : String, written : Bool) -> String {
     } else {
       match mm_marked(prep, kind, n) {
         Some(m) => sb.write_string(if written { m.written } else { m.content })
-        None => ()
+        None => sb.write_string(w)
       }
     }
   }
@@ -69,11 +82,11 @@ fn md_unmark(prep : MdPrep, s : String, written : Bool) -> String {
 /// `inlineMath`), each code span its node (`["code", {content, path?, line?, shown?}]`), the words between with their
 /// bare addresses.
 fn md_push_text(prep : MdPrep, stack : Array[MdFrame], root : Array[base_codec::Json], t : String, in_link : Bool) -> Unit {
-  if !t.contains("\u{E000}") && !t.contains("\u{E002}") {
+  if prep.maths.length() + prep.codes.length() == 0 || !t.contains(prep.tag) {
     md_push_text_with_bare_links(stack, root, t, in_link)
     return
   }
-  let ps = mm_pieces(t)
+  let ps = mm_pieces(t, prep.tag)
   for i in 0..<ps.length() {
     let (w, kind, n) = ps[i]
     if kind < 0 {
@@ -90,7 +103,7 @@ fn md_push_text(prep : MdPrep, stack : Array[MdFrame], root : Array[base_codec::
         }
         md_push_child(stack, root, base_codec::json_arr([base_codec::json_str("code"), base_codec::json_obj(fields)]))
       }
-      None => ()
+      None => md_push_text_with_bare_links(stack, root, w, in_link)
     }
   }
 }
@@ -112,7 +125,7 @@ fn md_pre_node(prep : MdPrep, code : String, lang : Option[String]) -> base_code
   let pf : Array[(String, base_codec::Json)] = []
   match lang {
     Some(l) => {
-      if l == MM_INFO {
+      if l == prep.block_info {
         let n = match base_codec::parse_int64_str(code.trim()) {
           Some(v) => v.to_int()
           None => -1

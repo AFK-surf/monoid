@@ -223,8 +223,9 @@ fn ClientCore::call_markdown(self : ClientCore, req : protocol::CoreRequest, id 
   self.router.handle(req)
 }
 
-/// `code.ink {code, lang}`: a code block's colours (`views`' `highlight_view.pion` `code_ink`, `highlight.ts`
-/// `inkKept`), `{ink}`, null where it shows as it is.
+/// `code.ink {code, lang}` (`calls.ts`' params, `execute.ts` `codeInk`): a code block's colours made anew each time by
+/// `views::code_ink` (`highlight.ts` `ink`; `inkKept`'s cache changes no answer and is not kept here), `{ink}`, null
+/// where it shows as it is.
 fn ClientCore::call_code_ink(self : ClientCore, id : Int64, params : base_codec::Json) -> Option[protocol::CoreEvent] {
   let p = match read_params(self.lang, params, [param("code", ParamKind::Str, ParamMode::Req), param("lang", ParamKind::Str, ParamMode::Req)]) {
     Ok(p) => p

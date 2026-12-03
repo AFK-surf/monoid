@@ -33,11 +33,16 @@ struct MiScan {
   mut delims : Array[MiDelim]
   lists : Array[Array[MiDelim]]
   mut tok : Int
+  /// How deep rules are tried within one another (markdown-it's `state.level`, held under `MI_MAX_NESTING`).
+  mut level : Int
 }
+
+/// markdown-it's `maxNesting` (its `default` preset's): past it a token read ahead takes the rest of the words.
+let MI_MAX_NESTING : Int = 100
 
 fn mi_new(b : Array[Int], out : Array[(Int, Int, Int, Int, Int)]) -> MiScan {
   let first : Array[MiDelim] = []
-  MiScan::{ b: b, max: b.length(), backticks: Map::new(), scanned: false, cache: Map::new(), out: out, delims: first, lists: [first], tok: 0 }
+  MiScan::{ b: b, max: b.length(), backticks: Map::new(), scanned: false, cache: Map::new(), out: out, delims: first, lists: [first], tok: 0, level: 0 }
 }
 
 /// Everything found in `b` (one paragraph's, a heading's or a table cell's words), in order.
@@ -110,24 +115,55 @@ fn mi_sort(found : Array[(Int, Int, Int, Int, Int)]) -> Array[(Int, Int, Int, In
       out.push(found[i])
     }
   }
-  // (insertion by start: the tilde runs come after the rest)
-  let mut i = 1
-  while i < out.length() {
-    let cur = out[i]
-    let (_, cs, _, _, _) = cur
-    let mut j = i - 1
-    while j >= 0 {
-      let (_, js, _, _, _) = out[j]
-      if js <= cs {
-        break
-      }
-      out[j + 1] = out[j]
-      j -= 1
-    }
-    out[j + 1] = cur
-    i += 1
-  }
+  // (by start, those starting together in the order found)
+  mi_merge_sort(out)
   out
+}
+
+/// `xs` sorted by where each starts, stably (a merge sort: as many found as words, never their square).
+fn mi_merge_sort(xs : Array[(Int, Int, Int, Int, Int)]) -> Unit {
+  let n = xs.length()
+  if n < 2 {
+    return
+  }
+  let mut src = xs.copy()
+  let mut dst = xs.copy()
+  let mut width = 1
+  while width < n {
+    let mut lo = 0
+    while lo < n {
+      let mid = if lo + width < n { lo + width } else { n }
+      let hi = if lo + 2 * width < n { lo + 2 * width } else { n }
+      let mut a = lo
+      let mut b = mid
+      let mut k = lo
+      while k < hi {
+        let take_a = if a < mid && b < hi {
+          let (_, sa, _, _, _) = src[a]
+          let (_, sb, _, _, _) = src[b]
+          sa <= sb
+        } else {
+          a < mid
+        }
+        if take_a {
+          dst[k] = src[a]
+          a += 1
+        } else {
+          dst[k] = src[b]
+          b += 1
+        }
+        k += 1
+      }
+      lo = hi
+    }
+    let t = src
+    src = dst
+    dst = t
+    width *= 2
+  }
+  for k in 0..<n {
+    xs[k] = src[k]
+  }
 }
 
 /// markdown-it's `processDelimiters`: each closer matched with the nearest opener of its marker it may close.
@@ -305,8 +341,14 @@ fn mi_skip(st : MiScan, p : Int) -> Int {
     Some(q) => return q
     None => ()
   }
-  let r = mi_rule(st, p, true)
-  let q = if r > p { r } else { p + 1 }
+  let q = if st.level >= MI_MAX_NESTING {
+    st.max
+  } else {
+    st.level += 1
+    let r = mi_rule(st, p, true)
+    st.level -= 1
+    if r > p { r } else { p + 1 }
+  }
   st.cache.set(p, q)
   q
 }
@@ -534,7 +576,10 @@ fn mi_image(st : MiScan, p : Int, silent : Bool) -> Int {
     }
     let found : Array[(Int, Int, Int, Int, Int)] = []
     let inner = mi_new(words, found)
-    mi_tokenize(inner, 0, words.length())
+    inner.level = st.level + 1
+    if inner.level < MI_MAX_NESTING {
+      mi_tokenize(inner, 0, words.length())
+    }
     mi_tildes(inner, 0)
     for i in 0..<found.length() {
       let (kind, a, z, x, y) = found[i]

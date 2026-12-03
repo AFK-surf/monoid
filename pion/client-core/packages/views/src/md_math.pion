@@ -4,9 +4,10 @@
 // `mathDollar`, `dollarClose`), each stopping at a code span on the way; a table's bars within a formula or a code span
 // hidden from its split (`mathTable`, `hiddenBars`) and its cells as written kept (`escapedSplit`, what `md` copies).
 // The reader the Pion core reads with knows no formulas, so each is put in the text as a mark of its own: a block as a
-// code block of `MM_INFO` whose code is its number, one in a line as `$`, U+E000, its number, U+E001, `$` (a dollar
-// before and after, so the emphasis round it is read as round the formula's own dollars); `parse_md_ast` makes each
-// mark a formula's node again. Its line ends read as markdown-it reads them (`\r\n` and `\r` a `\n`).
+// code block of the language `block_info` whose code is its number, one in a line as `$`, the tag, `m` (a code span's
+// `c`), its number, the tag, `$` (a dollar before and after, so the emphasis round it is read as round the formula's
+// own dollars), the tag a character of the private use area the text itself never holds (`MdPrep.tag`), so no words
+// written are ever read as a mark; `parse_md_ast` makes each mark a formula's node again. Its line ends read as markdown-it reads them (`\r\n` and `\r` a `\n`).
 
 /// A formula found: its TeX (`content`) and its words as written (`written`, what a table's Markdown copies).
 pub struct MdMath {
@@ -21,10 +22,16 @@ pub struct MdPrep {
   maths : Array[MdMath]
   codes : Array[MdMath]
   tables : Array[Array[Array[String]]]
+  tag : String
+  block_info : String
+  /// How many characters block formulas' reads for their ends took, all told (no more than the text's length twice
+  /// over: what the tests hold it to).
+  bracket_steps : Int
 }
 
-/// The code block's language a block formula is marked by.
-pub let MM_INFO : String = "\u{E000}math"
+/// The marks' tag while the text is read here, before the one the text never holds takes its place (a NUL: the text
+/// read has none, markdown-it's `normalize` making each U+FFFD).
+let MM_TAG : String = "\u{0}"
 
 fn mm_bytes(s : String) -> Array[Int] {
   let bs = s.to_bytes()
@@ -473,6 +480,8 @@ pub fn md_math_prepare(text : String) -> MdPrep {
       brackets = false
     }
   }
+  // (where a block formula's read found no end: `mm_block`'s `fails`, `\[`'s and `$$`'s)
+  let fails : Array[Int] = [-1, -1, -1, -1, -1, -1, 0]
   let mut html_kind = 0
   let mut html_depth = 0
   let mut html_blk = 0
@@ -647,7 +656,7 @@ pub fn md_math_prepare(text : String) -> MdPrep {
     // a formula's block
     if extra < 4 {
       let block : Array[(Int, Int, String)] = []
-      let done = mm_block(b, lines, li, t, blk, block, maths)
+      let done = mm_block(b, lines, li, t, blk, block, maths, fails)
       if done > li {
         // (the paragraph before it ends here, its edits before the block's)
         mm_flush(b, lines, group, edits, maths, codes, brackets)
@@ -682,7 +691,7 @@ pub fn md_math_prepare(text : String) -> MdPrep {
       }
       if open_bar && nb >= 0 && mm_indent(b, nb, nx.end) < 4 && mm_rule_row(b, nb, nx.end, heads) {
         mm_flush(b, lines, group, edits, maths, codes, brackets)
-        li = mm_table(b, lines, li, blk, lists, heads, edits, maths, codes, tables, brackets)
+        li = mm_table(b, lines, li, blk, lists, heads, edits, maths, codes, tables, brackets, fails)
         continue
       }
     }
@@ -721,7 +730,13 @@ pub fn md_math_prepare(text : String) -> MdPrep {
     at = z
   }
   sb.write_string(mm_str(b, at, b.length()))
-  MdPrep::{ src: sb.to_string(), maths: maths, codes: codes, tables: tables }
+  // (the tag: the first character of the private use areas the text does not hold)
+  let mut cp = 0xE000
+  while text.contains(cp.unsafe_to_char().to_string()) && cp < 0x10FFFD {
+    cp = if cp == 0xF8FF { 0xF0000 } else { cp + 1 }
+  }
+  let tag = cp.unsafe_to_char().to_string()
+  MdPrep::{ src: fv_replace_literal(sb.to_string(), MM_TAG, tag), maths: maths, codes: codes, tables: tables, tag: tag, block_info: tag + "math", bracket_steps: fails[6] }
 }
 
 /// The column `b[from, to)` reaches (a tab to the next stop of 4).
@@ -822,6 +837,7 @@ fn mm_flush(
   // a line's tabs before its end (not its paragraph's last): markdown-it keeps them in the words, taking only spaces
   // off, where the Pion reader takes all white space off; so as a character's reference
   let mut g2 = 0
+  let mut cv = 0
   while g2 + 2 < group.length() {
     let ln = lines[group[g2]]
     let mut w = ln.end
@@ -832,13 +848,11 @@ fn mm_flush(
       if b[k] != 0x09 {
         continue
       }
-      let mut inside = false
-      for ci in 0..<covered.length() {
-        let (x, y) = covered[ci]
-        if k >= x && k < y {
-          inside = true
-        }
+      // (the spans in order, the tabs too: one walk of both)
+      while cv < covered.length() && covered[cv].1 <= k {
+        cv += 1
       }
+      let inside = cv < covered.length() && covered[cv].0 <= k
       if !inside {
         mine.push((k, k + 1, "&#9;"))
       }
@@ -847,22 +861,7 @@ fn mm_flush(
   }
   group.clear()
   // (in the text's order)
-  let mut i = 1
-  while i < mine.length() {
-    let cur = mine[i]
-    let (cs, _, _) = cur
-    let mut j = i - 1
-    while j >= 0 {
-      let (js, _, _) = mine[j]
-      if js <= cs {
-        break
-      }
-      mine[j + 1] = mine[j]
-      j -= 1
-    }
-    mine[j + 1] = cur
-    i += 1
-  }
+  mm_merge_sort(mine)
   for k in 0..<mine.length() {
     edits.push(mine[k])
   }
@@ -878,19 +877,112 @@ fn mm_task_bracket(w : Array[Int], s : Int) -> Bool {
   (c == 0x20 || c == 0x09 || c == 0x78 || c == 0x58) && (w.length() == 3 || mm_blank(w[3]))
 }
 
+/// Where the `\]` (or `$$`) closing a block formula opened before `at` on line `li` stands: `(its line, where)`; else
+/// `(-1, the line the read stopped before)`, or `(-1, -1)` where an end found had words after it.
+fn mm_bracket_end(b : Array[Int], lines : Array[MmLine], li : Int, from : Int, blk : Int, dollars : Bool, fails : Array[Int]) -> (Int, Int) {
+  let depth = lines[li].depth
+  let mut line = li
+  let mut at = from
+  let mut end = lines[li].end
+  while true {
+    while at < end {
+      let close = if dollars { mm_at(b, at) == 0x24 && mm_at(b, at + 1) == 0x24 } else { mm_at(b, at) == 0x5c && mm_at(b, at + 1) == 0x5d }
+      if close {
+        let mut after = at + 2
+        while after < end && mm_sp(b[after]) {
+          after += 1
+        }
+        return if after < end { (-1, -1) } else { (line, at) }
+      }
+      at += if b[at] == 0x5c { if end - at < 2 { end - at } else { 2 } } else { 1 }
+      fails[6] += 1
+    }
+    line += 1
+    if line >= lines.length() {
+      return (-1, line)
+    }
+    let nl = lines[line]
+    if nl.depth < depth {
+      return (-1, line)
+    }
+    let nq = mm_qend_at(b, nl, depth)
+    if !mm_blank_from(b, nq, nl.end) && mm_indent(b, nq, nl.end) < blk {
+      return (-1, line)
+    }
+    at = mm_strip(b, nq, nl.end, blk)
+    end = nl.end
+  }
+  (-1, -1)
+}
+
+/// `xs` sorted by where each starts, stably (a merge sort).
+fn mm_merge_sort(xs : Array[(Int, Int, String)]) -> Unit {
+  let n = xs.length()
+  if n < 2 {
+    return
+  }
+  let mut src = xs.copy()
+  let mut dst = xs.copy()
+  let mut width = 1
+  while width < n {
+    let mut lo = 0
+    while lo < n {
+      let mid = if lo + width < n { lo + width } else { n }
+      let hi = if lo + 2 * width < n { lo + 2 * width } else { n }
+      let mut a = lo
+      let mut b = mid
+      let mut k = lo
+      while k < hi {
+        let take_a = if a < mid && b < hi {
+          let (sa, _, _) = src[a]
+          let (sb, _, _) = src[b]
+          sa <= sb
+        } else {
+          a < mid
+        }
+        if take_a {
+          dst[k] = src[a]
+          a += 1
+        } else {
+          dst[k] = src[b]
+          b += 1
+        }
+        k += 1
+      }
+      lo = hi
+    }
+    let t = src
+    src = dst
+    dst = t
+    width *= 2
+  }
+  for k in 0..<n {
+    xs[k] = src[k]
+  }
+}
+
 /// The mark a formula in a line's words stands as.
 fn mm_inline_mark(n : Int) -> String {
-  "$\u{E000}" + n.to_string() + "\u{E001}$"
+  "$" + MM_TAG + "m" + n.to_string() + MM_TAG + "$"
 }
 
 /// The mark a code span stands as.
 fn mm_code_mark(n : Int) -> String {
-  "$\u{E002}" + n.to_string() + "\u{E003}$"
+  "$" + MM_TAG + "c" + n.to_string() + MM_TAG + "$"
 }
 
 /// The lines from `li` as a formula's block where they are one (`mathFence`, `mathBracket`; `t` where its words start,
 /// `blk` its container's indent): its edit and formula put, the line after it answered; else `li`.
-fn mm_block(b : Array[Int], lines : Array[MmLine], li : Int, t : Int, blk : Int, edits : Array[(Int, Int, String)], maths : Array[MdMath]) -> Int {
+fn mm_block(
+  b : Array[Int],
+  lines : Array[MmLine],
+  li : Int,
+  t : Int,
+  blk : Int,
+  edits : Array[(Int, Int, String)],
+  maths : Array[MdMath],
+  fails : Array[Int],
+) -> Int {
   let ln = lines[li]
   let size = mm_run(b, t, ln.end, 0x24)
   let fence = size >= 2 && mm_blank_from(b, t + size, ln.end)
@@ -933,58 +1025,45 @@ fn mm_block(b : Array[Int], lines : Array[MmLine], li : Int, t : Int, blk : Int,
     }
     last = if closed { next } else { next - 1 }
   } else {
-    // to `\]` (or `$$`) with nothing after it on its line; a backslash takes the character after it with it
+    // to `\]` (or `$$`) with nothing after it on its line; a backslash takes the character after it with it. Where
+    // one of its kind in this container found no end before line `fails[k]`, none begun before that line does
+    // either (each is read from the same characters on): no read again, nothing copied till an end is found
+    let kind = if dollars { 3 } else { 0 }
+    if li < fails[kind] && fails[kind + 1] == ln.depth && fails[kind + 2] == blk {
+      return li
+    }
+    let close = mm_bracket_end(b, lines, li, t + 2, blk, dollars, fails)
+    let (cl, cat) = close
+    if cl < 0 {
+      if cat >= 0 {
+        fails[kind] = cat
+        fails[kind + 1] = ln.depth
+        fails[kind + 2] = blk
+      }
+      return li
+    }
     let mut line = li
     let mut at = t + 2
     let mut end = ln.end
-    let mut found = false
-    while !found {
-      while at < end {
-        let close = if dollars { mm_at(b, at) == 0x24 && mm_at(b, at + 1) == 0x24 } else { mm_at(b, at) == 0x5c && mm_at(b, at + 1) == 0x5d }
-        if close {
-          let mut after = at + 2
-          while after < end && mm_sp(b[after]) {
-            after += 1
-          }
-          if after < end {
-            return li
-          }
-          found = true
-          break
-        }
-        if b[at] == 0x5c {
-          let step = if end - at < 2 { end - at } else { 2 }
-          for x in at..<(at + step) {
-            content.push(b[x])
-          }
-          at += step
-          continue
-        }
+    while true {
+      let stop = if line == cl { cat } else { end }
+      while at < stop {
         content.push(b[at])
         at += 1
       }
-      if found {
+      if line == cl {
         break
       }
       line += 1
-      if line >= lines.length() {
-        return li
-      }
       let nl = lines[line]
-      if nl.depth < ln.depth {
-        return li
-      }
       let nq = mm_qend_at(b, nl, ln.depth)
-      if !mm_blank_from(b, nq, nl.end) && mm_indent(b, nq, nl.end) < blk {
-        return li
-      }
       at = mm_strip(b, nq, nl.end, blk)
       end = nl.end
       content.push(0x0a)
     }
-    last = line
+    last = cl
   }
-  // the block as a code block of `MM_INFO`, its container's marks kept (a bracket's TeX without a line's end at
+  // the block as a code block of the marks' language, its container's marks kept (a bracket's TeX without a line's end at
   // either end: markdown.ts's `inlineMath` block)
   let mut c0 = 0
   let mut c1 = content.length()
@@ -1005,7 +1084,7 @@ fn mm_block(b : Array[Int], lines : Array[MmLine], li : Int, t : Int, blk : Int,
     cont.write_char(if k < ln.qend && c == 0x3e { '>' } else if c == 0x09 { '\t' } else { ' ' })
   }
   let pad = cont.to_string()
-  edits.push((ln.start, lines[last].end, lead + "```" + MM_INFO + "\n" + pad + n.to_string() + "\n" + pad + "```"))
+  edits.push((ln.start, lines[last].end, lead + "```" + MM_TAG + "math\n" + pad + n.to_string() + "\n" + pad + "```"))
   last + 1
 }
 

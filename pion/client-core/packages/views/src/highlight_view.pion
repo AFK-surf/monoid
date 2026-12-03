@@ -1031,7 +1031,14 @@ fn hl_diff(u : Array[Int], s : Array[Int]) -> Unit {
       hl_put(s, i, i + 3, HL_PUNCT)
       hl_put(s, i + 3, e, if u[i] == 43 { HL_ADDED } else { HL_REMOVED })
     } else if hl_starts(u, i, "@@") {
-      let close = hl_index_of(u, "@@", i + 2)
+      // (a close past the line's end counts for nothing: looked for within the line alone)
+      let mut close = i + 2
+      while close + 1 < e && !(u[close] == 64 && u[close + 1] == 64) {
+        close += 1
+      }
+      if close + 1 >= e {
+        close = -1
+      }
       hl_put(s, i, i + 2, HL_PUNCT)
       if close < 0 || close >= e {
         hl_put(s, i + 2, e, HL_RANGE)

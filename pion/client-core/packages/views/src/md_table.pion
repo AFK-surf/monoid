@@ -217,6 +217,7 @@ fn mm_table(
   codes : Array[MdMath],
   tables : Array[Array[Array[String]]],
   brackets : Bool,
+  fails : Array[Int],
 ) -> Int {
   let rows : Array[Array[String]] = []
   let depth = lines[li].depth
@@ -240,7 +241,7 @@ fn mm_table(
       // row: a blank line between)
       let probe : Array[(Int, Int, String)] = []
       let probed : Array[MdMath] = []
-      if mm_indent(b, ln.qend, ln.end) - blk >= 4 || mm_block_start(b, from, ln.end) || mm_block(b, lines, r, from, blk, probe, probed) > r || mm_html_start(b, from, ln.end) {
+      if mm_indent(b, ln.qend, ln.end) - blk >= 4 || mm_block_start(b, from, ln.end) || mm_block(b, lines, r, from, blk, probe, probed, fails) > r || mm_html_start(b, from, ln.end) {
         if lists.length() == 0 {
           edits.push((ln.start, ln.start, mm_str(b, ln.start, ln.qend) + "\n"))
         }

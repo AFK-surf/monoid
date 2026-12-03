@@ -3269,6 +3269,8 @@ test("Sub-suite 22: highlight.ts ink and markdown.ts parse TS vs Pion (fixed + f
     n.ink++;
   };
   for (const [lang, code] of Object.entries(SAMPLES)) await askInk(code, lang);
+  await askInk("@@\n".repeat(20000), "diff");
+  await askInk("@@ x\n-a\n".repeat(5000), "diff");
   for (let i = 0; i < Number(process.env.L3_INK_N ?? 4000); i++) {
     let s = "";
     for (let k = rng.int(0, 30); k > 0; k--) s += rng.pick(BITS);
@@ -3298,6 +3300,21 @@ test("Sub-suite 22: highlight.ts ink and markdown.ts parse TS vs Pion (fixed + f
     n.md++;
   };
   const FIXED = [
+    // the marks' own characters written in the words (never read as marks), a picture's hard line end, and what read
+    // ahead or again would take a word's square: deep labels, open formulas line after line, marks by the thousand
+    "$\u{E000}0\u{E001}$",
+    "$x$ and $\u{E000}0\u{E001}$",
+    "```ts\n$\u{E000}0\u{E001}$\n```\n\n$x$",
+    "$x$\n\n```\u{E000}math\n0\n```",
+    "$\u{E000}m0\u{E000}$ `a` $\u{E002}c0\u{E003}$ \u{E000}",
+    "![a  \nb](https://e.com/i.png)",
+    "`a.ts:1234567890123456789` `b.ts:123456789012345` `c.ts#L99999999999`",
+    "[".repeat(5000),
+    "![".repeat(5000),
+    "\\[ a\n".repeat(2000),
+    "[*".repeat(5000),
+    "$$x\n".repeat(2000),
+    "https://a.b/" + ")".repeat(5000),
     "![~a~ ~~b~~ c](u) and `/srv/aa/bb/cc/dd/eeeeeeeeeeeeeeeeeeeeeeeeeeee.ts` `/srv/aa/bb/cc/dd/eeeeeeeeeeeeeeeeeeeeeeeeeeeee.ts`",
     "Hello **bold** and *italic* and ~~strike~~ text.",
     "```ts\nconst x = 1\n```",
@@ -3414,6 +3431,9 @@ test("Sub-suite 22: highlight.ts ink and markdown.ts parse TS vs Pion (fixed + f
     await askMd(s);
   }
   counts.suite22 = n;
+});
+
+// ---------------------------------------------------------------------------
 // Sub-suite 21 (4H-19): what a page's pickers show of what it gives them (`chat-find.ts` `findGo`, `relay-pick.ts`
 // `relayView` / `mentionView` of what `readConnects` / `readPeople` take, `commands.ts` `find`), a chat's side panel
 // (`chat-tabs.ts` `tabsOf` / `changed`) and a book as the reader shows it (`reader.ts` `book`, `bookAnswer`,

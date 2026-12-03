@@ -478,7 +478,7 @@ pub fn plain_text_preview(text : String, lang : String = "zh") -> String {
 
 // ---------------------------------------------------------------------------
 // Compact Markdown AST (`client/core-ts/src/markdown.ts` `Md` format)
-// Powered by `AFK-surf/pion-packages` `markdown-v0.2.1` (full CommonMark + GFM).
+// Powered by `AFK-surf/pion-packages` `markdown-v0.3.0` (full CommonMark + GFM).
 // ---------------------------------------------------------------------------
 
 /// A link's attributes with what it is to last, where it is to something the clients draw (`markdown.ts` `to`:
@@ -680,7 +680,7 @@ fn md_push_child(stack : Array[MdFrame], root : Array[base_codec::Json], node : 
 }
 
 /// Parse Markdown into the compact `Md` JSON tree (`client/core-ts/src/markdown.ts`)
-/// backed by official `markdown-v0.2.1` with explicit `TagEnd` whitelist, task lists,
+/// backed by official `markdown-v0.3.0` with explicit `TagEnd` whitelist, task lists,
 /// GFM table align/md/csv, file path attrs (`paths.ts`), and bare links (`bareLinks.ts`).
 pub fn parse_md_ast(text : String) -> base_codec::Json {
   // Disable GFM autolinks so bare URLs follow `bareLinks.ts` (CJK punctuation boundary safe).
@@ -972,7 +972,13 @@ pub fn parse_md_ast(text : String) -> base_codec::Json {
         }
       }
       markdown::Event::HardBreak => {
-        md_push_child(stack, root, base_codec::json_arr([base_codec::json_str("br")]))
+        // (a picture's words keep it as a line's end: `plain`)
+        if md_image_at(stack) >= 0 {
+          let img = stack[md_image_at(stack)]
+          img.image_alt = img.image_alt + "\n"
+        } else {
+          md_push_child(stack, root, base_codec::json_arr([base_codec::json_str("br")]))
+        }
       }
       markdown::Event::Rule => {
         md_push_child(stack, root, base_codec::json_arr([base_codec::json_str("hr")]))
