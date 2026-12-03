@@ -160,9 +160,9 @@ fn ClientCore::lock_remove_routed(self : ClientCore, id : Int64, ws : String, de
             answer(Err(self.moved_not_trusted_err()))
             return
           }
-          self.personal_remove_carried_k(fence, device, label, self.moved_act_text("removeDevice", name, ""), fn(r : Result[Unit, protocol::CoreError]) -> Unit {
+          self.personal_remove_carried_k(fence, device, label, self.moved_act_text("removeDevice", name, ""), fn() -> Bool { self.moved_read_stands(mf) }, fn(r : Result[Unit, protocol::CoreError]) -> Unit {
             match r {
-              Ok(_) => self.lock_took_out_moved_all(device)
+              Ok(_) => if stands() { self.lock_took_out_moved_all(device) }
               Err(_) => ()
             }
             answer(r)
@@ -193,7 +193,15 @@ fn ClientCore::lock_remove_routed(self : ClientCore, id : Int64, ws : String, de
       }
       None => ()
     }
-    self.vault_took_out(ws, (device, self.membership.effective_sub()))
+    // (whose the device is as the lock held says it: one of another member's taken out by an owner matches their keys)
+    let whose = match self.held_lock_state(ws) {
+      Some(now) => match now.devices.get(device) {
+        Some(d) => d.sub
+        None => fence.sub
+      }
+      None => fence.sub
+    }
+    self.vault_took_out(ws, (device, whose))
     self.lock_append_k(fence, "device.remove", fn(_s : lock::LockState) -> Result[form::Json, protocol::CoreError] { Ok(form::Json::Obj([("id", form::Json::Str(device))])) }, [], fn(r : Result[base_codec::Json, protocol::CoreError]) -> Unit {
       self.lock_call_done(id, fence, r)
     })
@@ -239,7 +247,7 @@ fn ClientCore::personal_remove_leveled_k(self : ClientCore, fence : PersonalFenc
     // as its entries said it, taken out of the workspaces' locks that bind them still, nothing more signed on their own
     // (`takeOffBound` as asked again).
     match personal_key_id_said(self.personal_pinned(), key) {
-      Some(id) => if self.personal_key() != Some(key) && id != self.device_id {
+      Some(id) => if self.personal_key() != Some(key) && id != self.device_id && !self.personal_id_on_own(fence.sub, id) {
         self.vault_level_of_k(id, stands, fn() -> Unit {
           match self.personal_fence_broken(fence) {
             Some(e) => k(Err(e))
@@ -258,6 +266,21 @@ fn ClientCore::personal_remove_leveled_k(self : ClientCore, fence : PersonalFenc
     }
   }
   self.personal_remove_device_k(fence, key, k)
+}
+
+/// Whether the person's own lock pinned here lets device `id` in now, under any key.
+fn ClientCore::personal_id_on_own(self : ClientCore, sub : String, id : String) -> Bool {
+  match personal_check(self.personal_pinned(), sub) {
+    Some(devs) => {
+      for d in devs.values() {
+        if d.id == id {
+          return true
+        }
+      }
+      false
+    }
+    None => false
+  }
 }
 
 /// The device id the person's own chain said for `key` as it was put on (its `genesis` or `device` entry), none where
@@ -309,6 +332,11 @@ fn ClientCore::personal_take_off_each(
     return
   }
   let ws = wss[i]
+  // (put on their own lock again meanwhile, under another key: let in by it, never taken out here)
+  if self.personal_id_on_own(fence.sub, id) {
+    self.personal_take_off_each(fence, id, wss, i + 1, failed, k)
+    return
+  }
   if self.vault_moved_here(ws) || !self.vault_safe(ws) {
     self.vault_took_out_moved(ws, (id, fence.sub))
     self.personal_take_off_each(fence, id, wss, i + 1, failed, k)
@@ -339,7 +367,17 @@ fn ClientCore::personal_take_off_each(
 /// An app device the chain as it moved carries taken off this person's own log (`removeCarried`): their lock begun
 /// first where they have none (`seedFor`), what lost its place signed again, then a key put on under its id and taken
 /// off at once, the person asked once. Never one on their own lock already (taken off by its key).
-fn ClientCore::personal_remove_carried_k(self : ClientCore, fence : PersonalFence, id : String, label : String, reason : String, k : (Result[Unit, protocol::CoreError]) -> Unit) -> Unit {
+/// `moved`: what the workspace it was asked from stands on (its moved root), looked at as the person answers, after what
+/// lost its place is signed again and in the person's turn before the key is put on; once it is, it is taken off.
+fn ClientCore::personal_remove_carried_k(
+  self : ClientCore,
+  fence : PersonalFence,
+  id : String,
+  label : String,
+  reason : String,
+  moved : () -> Bool,
+  k : (Result[Unit, protocol::CoreError]) -> Unit,
+) -> Unit {
   match self.personal_blocked_err() {
     Some(e) => {
       k(Err(e))
@@ -384,6 +422,20 @@ fn ClientCore::personal_remove_carried_k(self : ClientCore, fence : PersonalFenc
       (host.release)(handle)
       k(r)
     }
+    // (what was asked from may have moved on, or the person changed, while they answered)
+    let gone = fn() -> Option[protocol::CoreError] {
+      match self.personal_fence_broken(fence) {
+        Some(e) => Some(e)
+        None => if moved() { None } else { Some(self.moved_not_trusted_err()) }
+      }
+    }
+    match gone() {
+      Some(e) => {
+        finish(Err(e))
+        return
+      }
+      None => ()
+    }
     if on_own() {
       finish(Err(invalid))
       return
@@ -401,7 +453,7 @@ fn ClientCore::personal_remove_carried_k(self : ClientCore, fence : PersonalFenc
     vault_core::zero_bytes(thrown)
     self.personal_sign_again_k(fence, handle, fn() -> Unit {
       self.personal_restate_k(fence, handle, fn() -> Unit {
-        match self.personal_fence_broken(fence) {
+        match gone() {
           Some(e) => {
             finish(Err(e))
             return
@@ -409,6 +461,14 @@ fn ClientCore::personal_remove_carried_k(self : ClientCore, fence : PersonalFenc
           None => ()
         }
         self.in_personal_turn(fn(done : () -> Unit) -> Unit {
+          match gone() {
+            Some(e) => {
+              done()
+              finish(Err(e))
+              return
+            }
+            None => ()
+          }
           let put = form::Json::Obj([("key", form::Json::Str(key)), ("id", form::Json::Str(id)), ("label", form::Json::Str(label)), ("sign_key", form::Json::Str(key))])
           self.personal_sign_here_k(fence, handle, "device", put, false, 0, None, fn(r : Result[Unit, protocol::CoreError]) -> Unit {
             match r {

@@ -283,9 +283,10 @@ fn ClientCore::vault_rekey_gone(self : ClientCore, ws : String) -> Unit {
       }
     }
   }
-  let ids : Array[(String, Int64)] = []
+  // (each vault's capability taken now, before anything is waited on, its keying anew going by it alone)
+  let ids : Array[(String, Int64, VaultCapability)] = []
   for v in waiting {
-    ids.push((vj_text(v, "id"), vj_num(v, "seq")))
+    ids.push((vj_text(v, "id"), vj_num(v, "seq"), self.vault_cap(ws, vj_text(v, "id"))))
   }
   if asked.length() == 0 {
     self.vault_rekey_each(ws, ids, 0, self.account_epoch)
@@ -342,12 +343,12 @@ fn ClientCore::vault_rekey_gone(self : ClientCore, ws : String) -> Unit {
 
 /// Each of `ids` keyed anew in turn (`rekeyGone`'s loop), a failure stopping none of the rest.
 /// None run under another account than `epoch`'s.
-fn ClientCore::vault_rekey_each(self : ClientCore, ws : String, ids : Array[(String, Int64)], i : Int, epoch : Int64) -> Unit {
+fn ClientCore::vault_rekey_each(self : ClientCore, ws : String, ids : Array[(String, Int64, VaultCapability)], i : Int, epoch : Int64) -> Unit {
   if i >= ids.length() || self.account_epoch != epoch {
     return
   }
-  let (id, seq) = ids[i]
-  self.vault_rekey_k(ws, id, seq, self.vault_cap(ws, id), fn(_r : Result[Unit, protocol::CoreError]) -> Unit {
+  let (id, seq, cap) = ids[i]
+  self.vault_rekey_k(ws, id, seq, cap, fn(_r : Result[Unit, protocol::CoreError]) -> Unit {
     self.vault_rekey_each(ws, ids, i + 1, epoch)
   })
 }
@@ -592,20 +593,33 @@ fn ClientCore::vault_rekey_write_k(self : ClientCore, a : RekeyAt, local : Array
 }
 
 /// Before a write in vault `id` (`#writable`): one waiting to be keyed anew that this person manages, its key in hand
-/// here and keyed to this device, is keyed anew first, waited for `VAULT_REKEY_WAIT_MS` at most (a station taking no
-/// write keys nothing anew); `k` then, whatever came of it, the write refused `vault_waiting` where it still waits.
-fn ClientCore::vault_writable_k(self : ClientCore, ws : String, id : String, k : () -> Unit) -> Unit {
+/// here and keyed to this device, is keyed anew first under the write's own capability (`cap`, taken as it was asked),
+/// waited for `VAULT_REKEY_WAIT_MS` at most (a station taking no write keys nothing anew); `k` then, whichever way the
+/// wait ended, only while that capability and the account (`epoch`) stand, else `auth_stale`; the write refused
+/// `vault_waiting` where it still waits.
+fn ClientCore::vault_writable_k(self : ClientCore, ws : String, id : String, cap : VaultCapability, epoch : Int64, k : (Result[Unit, protocol::CoreError]) -> Unit) -> Unit {
+  let go = fn() -> Unit {
+    if self.vault_cap_ok(cap, epoch) {
+      k(Ok(()))
+    } else {
+      k(Err(self.vault_stale()))
+    }
+  }
+  if !self.vault_cap_ok(cap, epoch) {
+    go()
+    return
+  }
   let lock = match self.vault_lock_of(ws) {
     Ok(l) => l
     Err(_) => {
-      k()
+      go()
       return
     }
   }
   let (device, sub) = match self.vault_me(ws, lock) {
     Some(x) => x
     None => {
-      k()
+      go()
       return
     }
   }
@@ -613,28 +627,28 @@ fn ClientCore::vault_writable_k(self : ClientCore, ws : String, id : String, k :
     Ok(x) => match VaultHeldEdit::of(x).get_in("vaults", id) {
       Some(v) => v
       None => {
-        k()
+        go()
         return
       }
     }
     Err(_) => {
-      k()
+      go()
       return
     }
   }
   if vj_true(v, "deleted") || vault_trusted(lock, v) || !vault_can_manage(lock, v, sub) || self.vault_kept_key(ws, v).is_none() ||
   !vault_keyed_to_device(v, device) || self.vault_waiting_as(ws, lock, v).is_none() {
-    k()
+    go()
     return
   }
   let st = VaultLevel::{ left: 0, over: false }
   let once = fn() -> Unit {
     if !st.over {
       st.over = true
-      k()
+      go()
     }
   }
   // timer: a deadline on what a write waits for (`REKEY_WAIT_MS`)
   self.rt.after_with(VAULT_REKEY_WAIT_MS, once, true, "vault:writable")
-  self.vault_rekey_k(ws, id, vj_num(v, "seq"), self.vault_cap(ws, id), fn(_r : Result[Unit, protocol::CoreError]) -> Unit { once() })
+  self.vault_rekey_k(ws, id, vj_num(v, "seq"), cap, fn(_r : Result[Unit, protocol::CoreError]) -> Unit { once() })
 }

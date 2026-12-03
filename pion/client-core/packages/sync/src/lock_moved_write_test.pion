@@ -418,3 +418,73 @@ test "moved write (6C): an app device of the person's the chain as it moved carr
   mw_must(lw_ok(w.frame(1)), "answered: " + lw_err(w.frame(1)))
   mw_must(w.host.asked.length() == asked + 1, "nobody asked again")
 }
+
+/// A world whose moved chain carries alice's phone, an app device of hers: `(world, phone)`.
+fn mw_carried(name : String) -> (MwWorld, String) {
+  let phone = lw_pub_hex(lw_seed(29))
+  let w = mw_world(name, [mv_st()], [mv_st()], carried=Some(form::Json::Obj([
+    ("id", lw_s(phone)), ("sub", lw_s("u-alice")), ("kind", lw_s("app")), ("label", lw_s("Alice Phone")), ("sign_key", lw_s(ed25519_key_id(lw_keys().a2_sign))),
+  ])))
+  mw_must(w.force().devices.get(phone).is_some(), "carried by the chain as it moved")
+  (w, phone)
+}
+
+/// Whether the cloud was asked to put a key on under `phone`'s id or to take one off.
+fn mw_put_or_off(w : MwWorld, phone : String) -> Bool {
+  for a in w.cloud.asked {
+    if (a.3.contains("\"kind\":\"device\"") && a.3.contains(phone)) || a.3.contains("device.remove") {
+      return true
+    }
+  }
+  false
+}
+
+fn mw_answer_cloud(w : MwWorld) -> Unit {
+  let mut n = 0
+  while w.cloud.waiting() > 0 && n < 8 {
+    w.cloud.reply(200, base_codec::json_obj([]))
+    let _ = w.rt.run_ready()
+    n += 1
+  }
+}
+
+test "moved write (6C R4): a carried device's removal whose workspace was let go of while the person answered signs nothing, its seed let go of" {
+  let (w, phone) = mw_carried("mw-carried-unseal")
+  w.host.hold_unseal = true
+  let _ = w.call(1, "lock.removeDevice", "\"device\":\"" + phone + "\"")
+  mw_must(w.host.unseal_held.length() == 1, "the person being asked")
+  let _ = w.core.membership.bump_workspace_purge_gen(LW_WS)
+  w.host.unseal_held[0]()
+  let _ = w.rt.run_ready()
+  mw_answer_cloud(w)
+  mw_must(!mw_put_or_off(w, phone), "no key put on or taken off")
+  mw_must(w.host.seeds.length() == 0, "its seed let go of: " + w.host.seeds.length().to_string())
+  mw_must(lw_err(w.frame(1)).length() > 0, "the call fails")
+}
+
+/// `personal_remove_carried_k` asked directly, what its workspace stands on going at the `gone_at`th look: whether
+/// anything was put on or taken off, the seeds left in hand and the answer.
+fn mw_carried_gone_at(name : String, gone_at : Int) -> (Bool, Int, Bool) {
+  let (w, phone) = mw_carried(name)
+  let looks = [0]
+  let got : Array[Bool] = []
+  w.core.personal_remove_carried_k(w.core.personal_fence(), phone, "Alice Phone", "remove", fn() -> Bool {
+    looks[0] += 1
+    looks[0] < gone_at
+  }, fn(r : Result[Unit, protocol::CoreError]) -> Unit { got.push(r.is_ok()) })
+  let _ = w.rt.run_ready()
+  mw_answer_cloud(w)
+  w.rt.advance(LOCK_ASKED_MS * 4)
+  let _ = w.rt.run_ready()
+  mw_answer_cloud(w)
+  (mw_put_or_off(w, phone), w.host.seeds.length(), got == [true])
+}
+
+test "moved write (6C R4): a carried device's key is put on only while its workspace stands: as the person answered, after what lost its place, in the person's turn" {
+  for at in [1, 2, 3] {
+    let (signed, seeds, ok) = mw_carried_gone_at("mw-carried-at-" + at.to_string(), at)
+    mw_must(!signed && seeds == 0 && !ok, "gone at look " + at.to_string() + ": nothing signed, its seed let go of, failed")
+  }
+  let (signed, seeds, ok) = mw_carried_gone_at("mw-carried-stands", 100)
+  mw_must(signed && seeds == 0 && ok, "standing throughout: put on and taken off")
+}

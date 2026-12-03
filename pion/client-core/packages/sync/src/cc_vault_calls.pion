@@ -939,7 +939,18 @@ fn ClientCore::vault_put_item_call_k(
   given_cap : Option[VaultCapability],
   k : (Result[base_codec::Json, protocol::CoreError]) -> Unit,
 ) -> Unit {
-  self.vault_writable_k(ws, vault_id, fn() -> Unit { self.vault_put_item_call_now_k(ws, vault_id, item, plain, listing, given_cap, k) })
+  // (what it is asked under taken now, held through the wait for its keying anew and to the write)
+  let cap = match given_cap {
+    Some(c) => c
+    None => self.vault_cap(ws, vault_id)
+  }
+  let epoch = self.account_epoch
+  self.vault_writable_k(ws, vault_id, cap, epoch, fn(r : Result[Unit, protocol::CoreError]) -> Unit {
+    match r {
+      Err(e) => k(Err(e))
+      Ok(_) => self.vault_put_item_call_now_k(ws, vault_id, item, plain, listing, cap, epoch, given_cap.is_some(), k)
+    }
+  })
 }
 
 fn ClientCore::vault_put_item_call_now_k(
@@ -949,14 +960,15 @@ fn ClientCore::vault_put_item_call_now_k(
   item : Option[String],
   plain : base_codec::Json,
   listing : Option[base_codec::Json],
-  given_cap : Option[VaultCapability],
+  cap : VaultCapability,
+  epoch : Int64,
+  moving : Bool,
   k : (Result[base_codec::Json, protocol::CoreError]) -> Unit,
 ) -> Unit {
-  let cap = match given_cap {
-    Some(c) => c
-    None => self.vault_cap(ws, vault_id)
+  if !self.vault_cap_ok(cap, epoch) {
+    k(Err(self.vault_stale()))
+    return
   }
-  let epoch = self.account_epoch
   let (lock, device, sub) = match self.vault_ready(ws) {
     Ok(x) => x
     Err(e) => {
@@ -1027,10 +1039,10 @@ fn ClientCore::vault_put_item_call_now_k(
     fs.push(("at", base_codec::json_int64(self.vault_now_s())))
     match self.vault_sign(base_codec::json_obj(fs), vault_core::tag_item) {
       Err(e) => k(Err(e))
-      // (a move of the plain library's, `given_cap` said: only a station's receipt that holds it counts, and the move
+      // (a move of the plain library's, `moving`: only a station's receipt that holds it counts, and the move
       // told the very record signed here, never what is held after, which another device's may have gone over)
       Ok(next) =>
-      if given_cap.is_some() {
+      if moving {
         self.vault_put_item_k(ws, next, v, cap, true, fn(r : Result[base_codec::Json, protocol::CoreError]) -> Unit {
           match r {
             Ok(put) => k(Ok(vault_merge(put, [("_version", base_codec::json_int64(vj_num(next, "version"))), ("_sig", base_codec::json_str(vj_sig(next)))])))
@@ -1046,11 +1058,29 @@ fn ClientCore::vault_put_item_call_now_k(
 
 /// `vault.deleteItem` of a vault: its next version deleted.
 fn ClientCore::vault_delete_item_k(self : ClientCore, ws : String, vault_id : String, item : String, k : (Result[base_codec::Json, protocol::CoreError]) -> Unit) -> Unit {
-  self.vault_writable_k(ws, vault_id, fn() -> Unit { self.vault_delete_item_now_k(ws, vault_id, item, k) })
+  let cap = self.vault_cap(ws, vault_id)
+  let epoch = self.account_epoch
+  self.vault_writable_k(ws, vault_id, cap, epoch, fn(r : Result[Unit, protocol::CoreError]) -> Unit {
+    match r {
+      Err(e) => k(Err(e))
+      Ok(_) => self.vault_delete_item_now_k(ws, vault_id, item, cap, epoch, k)
+    }
+  })
 }
 
-fn ClientCore::vault_delete_item_now_k(self : ClientCore, ws : String, vault_id : String, item : String, k : (Result[base_codec::Json, protocol::CoreError]) -> Unit) -> Unit {
-  let cap = self.vault_cap(ws, vault_id)
+fn ClientCore::vault_delete_item_now_k(
+  self : ClientCore,
+  ws : String,
+  vault_id : String,
+  item : String,
+  cap : VaultCapability,
+  epoch : Int64,
+  k : (Result[base_codec::Json, protocol::CoreError]) -> Unit,
+) -> Unit {
+  if !self.vault_cap_ok(cap, epoch) {
+    k(Err(self.vault_stale()))
+    return
+  }
   let (lock, _, _) = match self.vault_ready(ws) {
     Ok(x) => x
     Err(e) => {
