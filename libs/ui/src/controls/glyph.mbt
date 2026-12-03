@@ -132,8 +132,44 @@ fn faded(color : Int64, k : Double) -> Int64 {
 }
 
 ///|
-fn glyph_layer(d : String, fill : Int64, stroke : Int64, width : Double, even_odd? : Bool = false) -> @pixels.VectorPath {
-  { d, fill, stroke, width, even_odd, sx: 1.0, sy: 1.0, tx: 0.0, ty: 0.0 }
+/// Vertical shift in the 24-unit box so the glyph's rendered ink (open-bottom arcs, failing dots, and robot body) sits
+/// vertically centered at y = 12.0 inside tabs and bars.
+fn glyph_center_dy(arcs : Array[GlyphArc], dots : Array[Double]) -> Double {
+  let mut y_min = 7.9
+  let mut y_max = 16.1
+  let include_y = fn(y : Double, pad : Double) {
+    if y - pad < y_min {
+      y_min = y - pad
+    }
+    if y + pad > y_max {
+      y_max = y + pad
+    }
+  }
+  for a in arcs {
+    include_y(ring_at(a.from, glyph_r).1, 0.9)
+    include_y(ring_at(a.to, glyph_r).1, 0.9)
+    for deg in [0.0, 180.0, 360.0, 540.0] {
+      if deg >= a.from && deg <= a.to {
+        include_y(ring_at(deg, glyph_r).1, 0.9)
+      }
+    }
+  }
+  for d in dots {
+    include_y(ring_at(d, glyph_r).1, 1.25)
+  }
+  12.0 - (y_min + y_max) / 2.0
+}
+
+///|
+fn glyph_layer(
+  d : String,
+  fill : Int64,
+  stroke : Int64,
+  width : Double,
+  even_odd? : Bool = false,
+  ty? : Double = 0.0,
+) -> @pixels.VectorPath {
+  { d, fill, stroke, width, even_odd, sx: 1.0, sy: 1.0, tx: 0.0, ty }
 }
 
 ///|
@@ -174,6 +210,7 @@ fn glyph_drawn(
   red : Int64,
 ) -> (Array[@pixels.VectorPath], Array[@pixels.VectorPath], Bool) {
   let (arcs, dots) = glyph_layout(g)
+  let ty = glyph_center_dy(arcs, dots)
   let blinking = if g.asleep { 0 } else { g.working }
   let breathing = arcs.iter().any(fn(a) { a.pulse }) && !still
   let whole = if g.asleep { 0.4 } else { 1.0 }
@@ -181,15 +218,15 @@ fn glyph_drawn(
   let breaths : Array[@pixels.VectorPath] = []
   for a in arcs {
     if a.pulse && breathing {
-      breaths.push(glyph_layer(arc_path(a.from, a.to), 0L, faded(tint, whole), 1.8))
+      breaths.push(glyph_layer(arc_path(a.from, a.to), 0L, faded(tint, whole), 1.8, ty~))
       continue
     }
     let k = if a.lit { 1.0 } else if a.pulse { 0.5 } else { glyph_track }
-    layers.push(glyph_layer(arc_path(a.from, a.to), 0L, faded(tint, k * whole), 1.8))
+    layers.push(glyph_layer(arc_path(a.from, a.to), 0L, faded(tint, k * whole), 1.8, ty~))
   }
   for d in dots {
     let (x, y) = ring_at(d, glyph_r)
-    layers.push(glyph_layer(ellipse_path(x, y, 1.25, 1.25), faded(red, whole), 0L, 0.0))
+    layers.push(glyph_layer(ellipse_path(x, y, 1.25, 1.25), faded(red, whole), 0L, 0.0, ty~))
   }
   // the robot: its face with its eyes (or, asleep, its shut eyes) cut out of it
   let body = StringBuilder()
@@ -204,7 +241,7 @@ fn glyph_drawn(
       body.write_string(" " + ellipse_path(x, 12.0, 1.1, ry))
     }
   }
-  layers.push(glyph_layer(body.to_string(), faded(tint, whole), 0L, 0.0, even_odd=true))
+  layers.push(glyph_layer(body.to_string(), faded(tint, whole), 0L, 0.0, even_odd=true, ty~))
   (layers, breaths, breathing)
 }
 
@@ -323,6 +360,7 @@ let glyph_icon_last : Ref[(GlyphCounts, String)?] = Ref(None)
 /// station_glyph_icon's icon, worked out.
 fn glyph_icon_of(g : GlyphCounts) -> String {
   let (arcs, dots) = glyph_layout(g)
+  let ty = glyph_center_dy(arcs, dots)
   let whole = if g.asleep { 0.4 } else { 1.0 }
   let out = StringBuilder()
   let group = fn(kind : Int, width : Double, pts : Array[Double]) {
@@ -334,7 +372,7 @@ fn glyph_icon_of(g : GlyphCounts) -> String {
   }
   let alpha = fn(a : Double) { out.write_string("4 \{num(a)} 0 ") }
   let shape = fn(d : String, kind : Int, width : Double) {
-    for sub in glyph_layer(d, 0L, 0L, 0.0).outlines(1.0, 4.0) {
+    for sub in glyph_layer(d, 0L, 0L, 0.0, ty~).outlines(1.0, 4.0) {
       group(kind, width, sub.0)
     }
   }
