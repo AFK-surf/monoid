@@ -28,7 +28,7 @@ inputs:
     description: The job's CAS slot (its own name)
     required: true
   seed:
-    description: "restore: another CAS key prefix to take when this slot has none (pion-ui.yml's job building the same library)"
+    description: "restore: another CAS key prefix (ending in '-') whose same-pion_sha entry is preferred over an older pin's slot CAS (pion-ui.yml's job building the same library)"
     required: false
     default: ''
   token:
