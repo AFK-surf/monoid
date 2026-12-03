@@ -245,3 +245,41 @@ test "gitIdentity: nothing taken of an answer once the account moved or its perm
   let _ = rt.run_ready()
   ch_must(st1.count("DELETE", "/git-identities") == 0 && gi_kept(core).contains("\"delivered\":true"), "a station saying nothing usable holds none: the clear taken there " + gi_kept(core))
 }
+
+test "gitIdentity: an edit made while an older one is written stays and goes next; a carry let go of ends no other" {
+  let rt = effect::Runtime::new()
+  let st1 = ChStation::new()
+  let st2 = ChStation::new()
+  let up = gi_up(["st1"])
+  let core = gi_core(rt, st1, st2, up)
+  let ws = "{\"workspace\":\"" + CH_WS + "\""
+  let _ = ch_ok(core, 1, "gitIdentity.setMine", ws + ",\"gitName\":\"Old\"}")
+  let _ = rt.run_ready()
+  st1.answer("GET", "/git-identities", 200, "{\"me\":{}}")
+  let _ = rt.run_ready()
+  ch_must(st1.body_of("PUT", "/git-identities").contains("Old"), "Old written")
+  // a new edit while Old's write is out
+  let _ = ch_ok(core, 2, "gitIdentity.setMine", ws + ",\"gitName\":\"New\"}")
+  st1.answer("PUT", "/git-identities", 200, "{\"member\":{\"gitName\":\"Old\",\"updatedAt\":5}}")
+  let _ = rt.run_ready()
+  ch_must(gi_kept(core).contains("\"pending\":{\"kind\":\"set\",\"gitName\":\"New\"") && gi_kept(core).contains("\"delivered\":false"), "New stays: " + gi_kept(core))
+  // carried again (asked meanwhile): New written
+  st1.answer("GET", "/git-identities", 200, "{\"me\":{\"gitName\":\"Old\",\"updatedAt\":5}}")
+  let _ = rt.run_ready()
+  ch_must(st1.body_of("PUT", "/git-identities").contains("New"), "New written next")
+  st1.answer("PUT", "/git-identities", 200, "{\"member\":{\"gitName\":\"New\",\"updatedAt\":6}}")
+  let _ = rt.run_ready()
+  ch_must(gi_kept(core).contains("\"gitName\":\"New\",\"gitEmail\":\"\",\"updatedAt\":6}"), "New confirmed: " + gi_kept(core))
+  // a carry let go of with its workspace, then begun again: the old one's answer never ends the new one
+  let _ = ch_ok(core, 3, "gitIdentity.retry", ws + "}")
+  let _ = rt.run_ready()
+  core.gi_drop_stations([ch_st("st1")])
+  let _ = ch_ok(core, 4, "gitIdentity.retry", ws + "}")
+  let _ = rt.run_ready()
+  let gets = st1.count("GET", "/git-identities")
+  st1.answer("GET", "/git-identities", 200, "{\"me\":{\"gitName\":\"New\",\"updatedAt\":6}}")
+  let _ = rt.run_ready()
+  let _ = ch_ok(core, 5, "gitIdentity.retry", ws + "}")
+  let _ = rt.run_ready()
+  ch_must(st1.count("GET", "/git-identities") == gets, "the new carry still out: asked after it, not beside it")
+}

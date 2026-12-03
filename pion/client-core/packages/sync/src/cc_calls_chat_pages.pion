@@ -190,7 +190,8 @@ fn ClientCore::read_entries_page_k(
   let _ = self.rt.fork_quiet_named("chat-page:" + station + ":" + path, fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
     (tr.request_k)("GET", path, [("accept", "application/json")], Bytes::new(0), fn(ex : effect::Exit[HttpReply]) -> Unit {
       // (what comes after the account or the workspace's access changed is not written)
-      if self.account_epoch != epoch || !self.can_read_station(station) || self.auth.workspace_auth_gen(ws) != gen {
+      // (nor while its workspace's permissions are confirmed again: `PendingAuthConfirm`)
+      if self.account_epoch != epoch || !self.station_read_open(station) || self.auth.workspace_auth_gen(ws) != gen {
         k(Err(self.gate_err()))
         fk(effect::Exit::Succeeded(()))
         return

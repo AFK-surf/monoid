@@ -177,3 +177,19 @@ test "git identity: what a write's answer keeps, and what the page shows" {
   giv_must(gi_first_show_wants(h, "st1", false, false) && !gi_first_show_wants(h, "st1", true, false) && gi_first_show_wants(h, "st1", true, true), "never shown, failed")
   giv_must(gi_first_show_wants(h, "st2", true, false) && !gi_first_show_wants(h, "st3", true, false), "never met; from before not")
 }
+
+test "git identity: an older write's answer never takes the place of an edit made since; that edit stays owed" {
+  let p1 = GiPending::{ kind: "set", name: "Old", email: "", base: None, delivered: false }
+  let p2 = GiPending::{ kind: "set", name: "New", email: "", base: None, delivered: false }
+  let cur = giv_held(None, Some(p2), ["st1", "st2"], [], [], [])
+  let s = gi_after_pending(cur, "st1", p1, GiWrote::Took(giv_json("{\"member\":{\"gitName\":\"Old\",\"updatedAt\":5}}")))
+  giv_must(gi_same_pending(s.next.pending, Some(p2)) && s.next.owed == ["st1", "st2"], "the new edit stays owed: " + giv_s(s.next))
+  giv_must(s.next.met == ["st1"] && s.next.held == ["st1"] && (match s.next.confirmed { Some(c) => c.name == "Old"; None => false }), "what the station holds noted: " + giv_s(s.next))
+  // a clear made since: what the older write confirmed never comes back
+  let clear = GiPending::{ kind: "clear", name: "", email: "", base: None, delivered: false }
+  let c = gi_after_pending(giv_held(None, Some(clear), ["st1"], [], [], []), "st1", p1, GiWrote::Took(giv_json("{\"member\":{\"gitName\":\"Old\",\"updatedAt\":5}}")))
+  giv_must(c.next.confirmed.is_none() && gi_same_pending(c.next.pending, Some(clear)) && c.next.owed == ["st1"], "the clear stands: " + giv_s(c.next))
+  // the same edit taken elsewhere meanwhile (delivered): taken as its own
+  let same = gi_after_pending(giv_held(None, Some(GiPending::{ ..p1, delivered: true }), ["st1"], [], [], []), "st1", p1, GiWrote::Took(giv_json("{}")))
+  giv_must(same.next.pending.is_none() && same.next.owed.length() == 0, "the same edit done: " + giv_s(same.next))
+}

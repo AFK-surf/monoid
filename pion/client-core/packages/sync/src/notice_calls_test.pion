@@ -8,6 +8,7 @@
 import "base_codec"
 import "effect"
 import "i18n"
+import "store"
 import "views"
 
 fn nc_notice(id : String, ws : String) -> views::NoticeItemInput {
@@ -120,6 +121,18 @@ test "notice.bring: the chat's latest brought onto the device, answered null onc
   let _ = rt.run_ready()
   ch_must(base_codec::json_stringify(ch_later(core, 5)) == "{\"id\":5,\"ok\":null}", "answered null though it failed")
   ch_must(pt_unanswered(st1) == "", "not asked again")
+  // a push naming no message (an older station's): whatever came after what is held
+  ch_must(ch_call(core, 9, "notice.bring", "{\"station\":\"" + st + "\",\"session\":\"s-1\"}").is_none(), "later")
+  let _ = rt.run_ready()
+  ch_must(pt_unanswered(st1) == "/threads/7/entries?after=12&limit=50", "after what is held: " + pt_unanswered(st1))
+  st1.answer("GET", pt_unanswered(st1), 200, "{\"last\":100,\"entries\":[]}")
+  let _ = rt.run_ready()
+  ch_must(base_codec::json_stringify(ch_later(core, 9)) == "{\"id\":9,\"ok\":null}", "answered")
+  // a seq past what a message's number may be: refused, never wrapped round
+  let (big, _) = ch_refused(core, 10, "notice.bring", "{\"station\":\"" + st + "\",\"session\":\"s-1\",\"seq\":2147483648}")
+  ch_must(big == "invalid_params", "too big: " + big)
+  let (big2, _) = ch_refused(core, 11, "notice.bring", "{\"station\":\"" + st + "\",\"session\":\"s-1\",\"seq\":4294967303}")
+  ch_must(big2 == "invalid_params", "2^32 + 7 not taken for 7")
   // a station not readable named: refused; an address that is none: refused
   let (c1, _) = ch_refused(core, 6, "notice.bring", "{\"station\":\"nope\",\"session\":\"s-1\"}")
   ch_must(c1 == "invalid_params", "no address")
@@ -178,6 +191,18 @@ test "notice.bring: a chat not held found by its session's detail, its summary r
   st1.answer("GET", open, 200, nc_page(4, 9, 9))
   let _ = rt.run_ready()
   ch_must(ch_s(ch_at(ch_later(core, 31), ["error"]), "code") == "auth_stale", "auth_stale as the entries came")
+  // its workspace's permissions confirmed again as its entries came: auth_stale, none of them kept
+  let before = store::history_entry_numbers(core.db, st, 7).length()
+  ch_must(ch_call(core, 32, "notice.bring", "{\"station\":\"" + st + "\",\"session\":\"s-1\",\"seq\":12}").is_none(), "later")
+  let _ = rt.run_ready()
+  let open2 = pt_unanswered(st1)
+  let gen0 = core.auth.workspace_auth_gen(CH_WS).to_int64()
+  let _ = core.membership.install_pending_auth_confirm(CH_WS, gen0, 2L)
+  st1.answer("GET", open2, 200, nc_page(10, 12, 12))
+  let _ = rt.run_ready()
+  ch_must(ch_s(ch_at(ch_later(core, 32), ["error"]), "code") == "auth_stale", "auth_stale while confirmed again")
+  ch_must(store::history_entry_numbers(core.db, st, 7).length() == before, "nothing of it kept")
+  core.membership.clear_pending_auth_confirm(CH_WS)
   // its workspace's permissions confirmed again, or its station down: nothing asked, null
   let gen = core.auth.workspace_auth_gen(CH_WS).to_int64()
   let _ = core.membership.install_pending_auth_confirm(CH_WS, gen, 2L)

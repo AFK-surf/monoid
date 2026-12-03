@@ -23,15 +23,17 @@ struct GitIdentityRun {
   errors : Map[String, String]
   /// The stations carried as the settings page was first shown (`#shownOnce`).
   shown : Map[String, Bool]
-  /// The stations being carried now, by address, the account's turn each began in; one asked again meanwhile.
+  /// The stations being carried now, by address, each carry's own token; one asked again meanwhile.
   carrying : Map[String, Int64]
+  /// The last carry's token: none given twice in the run, so the end of a carry let go of never ends another.
+  mut carry_seq : Int64
   again : Map[String, Bool]
   /// How many times what the page shows changed (`#seq`).
   mut seq : Int
 }
 
 fn GitIdentityRun::new() -> GitIdentityRun {
-  GitIdentityRun::{ errors: Map::new(), shown: Map::new(), carrying: Map::new(), again: Map::new(), seq: 1 }
+  GitIdentityRun::{ errors: Map::new(), shown: Map::new(), carrying: Map::new(), again: Map::new(), carry_seq: 0L, seq: 1 }
 }
 
 /// The account let go of: what this run did of its stations forgotten (the count stays the run's).
@@ -159,13 +161,15 @@ fn ClientCore::gi_enqueue(self : ClientCore, address : String) -> Unit {
     }
     None => ()
   }
-  self.git_identity.carrying.set(address, self.account_epoch)
-  self.gi_carry(address)
+  self.git_identity.carry_seq += 1L
+  let token = self.git_identity.carry_seq
+  self.git_identity.carrying.set(address, token)
+  self.gi_carry(address, token)
 }
 
-/// A carry of `address` ended (begun in the account's turn `epoch`): the one asked meanwhile begun.
-fn ClientCore::gi_carried(self : ClientCore, address : String, epoch : Int64) -> Unit {
-  if self.git_identity.carrying.get(address) != Some(epoch) || self.account_epoch != epoch {
+/// The carry of `address` given `token` ended: the one asked meanwhile begun. One let go of meanwhile ends nothing.
+fn ClientCore::gi_carried(self : ClientCore, address : String, token : Int64) -> Unit {
+  if self.git_identity.carrying.get(address) != Some(token) {
     return
   }
   self.git_identity.carrying.remove(address)
@@ -186,25 +190,25 @@ fn gi_address_parts(address : String) -> (String, String) {
 
 /// `carry`: station `address` read (`GET /git-identities`), what it said taken as `gi_after_read` decides, and what
 /// it is to be asked then asked.
-fn ClientCore::gi_carry(self : ClientCore, address : String) -> Unit {
+fn ClientCore::gi_carry(self : ClientCore, address : String, token : Int64) -> Unit {
   let epoch = self.account_epoch
   let (ws, id) = gi_address_parts(address)
   let sub = match self.gi_who(ws) {
     Some(s) => s
     None => {
-      self.gi_carried(address, epoch)
+      self.gi_carried(address, token)
       return
     }
   }
   if !self.gi_reached(address) {
-    self.gi_carried(address, epoch)
+    self.gi_carried(address, token)
     return
   }
   let sent = self.station_get_k(address, "/git-identities", "git-identity", fn(got : StationGot) -> Unit {
-    self.gi_read(address, ws, id, sub, epoch, got)
-  }, on_drop=fn() -> Unit { self.gi_carried(address, epoch) })
+    self.gi_read(address, ws, id, sub, epoch, token, got)
+  }, on_drop=fn() -> Unit { self.gi_carried(address, token) })
   if !sent {
-    self.gi_carried(address, epoch)
+    self.gi_carried(address, token)
   }
 }
 
@@ -216,9 +220,9 @@ fn ClientCore::gi_failure(self : ClientCore, got : StationGot) -> String {
   }
 }
 
-fn ClientCore::gi_read(self : ClientCore, address : String, ws : String, id : String, sub : String, epoch : Int64, got : StationGot) -> Unit {
+fn ClientCore::gi_read(self : ClientCore, address : String, ws : String, id : String, sub : String, epoch : Int64, token : Int64, got : StationGot) -> Unit {
   if self.account_epoch != epoch || self.gi_who(ws) != Some(sub) {
-    self.gi_carried(address, epoch)
+    self.gi_carried(address, token)
     return
   }
   let prev = self.gi_held(ws, sub)
@@ -244,7 +248,7 @@ fn ClientCore::gi_read(self : ClientCore, address : String, ws : String, id : St
       if dirty {
         self.gi_touch()
       }
-      self.gi_carried(address, epoch)
+      self.gi_carried(address, token)
       return
     }
   }
@@ -256,19 +260,19 @@ fn ClientCore::gi_read(self : ClientCore, address : String, ws : String, id : St
       if dirty {
         self.gi_touch()
       }
-      self.gi_carried(address, epoch)
+      self.gi_carried(address, token)
     }
     views::GiPush::Pending(p) => {
       if dirty {
         self.gi_touch()
       }
-      self.gi_write(address, ws, id, sub, epoch, p)
+      self.gi_write(address, ws, id, sub, epoch, token, p)
     }
     views::GiPush::Confirmed(value) => {
       if dirty {
         self.gi_touch()
       }
-      self.gi_write_confirmed(address, ws, id, sub, epoch, value)
+      self.gi_write_confirmed(address, ws, id, sub, epoch, token, value)
     }
   }
 }
@@ -291,13 +295,13 @@ fn ClientCore::gi_wrote(self : ClientCore, address : String, got : StationGot) -
 
 /// The edit `p` written to the station (`PUT` its words, a word not given sent `null`; `DELETE` for a clear): no
 /// `email` named, so the station writes the person's own record of this workspace alone.
-fn ClientCore::gi_write(self : ClientCore, address : String, ws : String, id : String, sub : String, epoch : Int64, p : views::GiPending) -> Unit {
+fn ClientCore::gi_write(self : ClientCore, address : String, ws : String, id : String, sub : String, epoch : Int64, token : Int64, p : views::GiPending) -> Unit {
   let words = fn(s : String) -> base_codec::Json { if s.length() == 0 { base_codec::json_null() } else { base_codec::json_str(s) } }
   let clear = p.kind == "clear"
   let body = if clear { base_codec::json_null() } else { base_codec::json_obj([("gitName", words(p.name)), ("gitEmail", words(p.email))]) }
   let sent = self.station_send_k(address, if clear { "DELETE" } else { "PUT" }, "/git-identities", body, "git-identity-write", fn(got : StationGot) -> Unit {
     if self.account_epoch != epoch || self.gi_who(ws) != Some(sub) {
-      self.gi_carried(address, epoch)
+      self.gi_carried(address, token)
       return
     }
     let (wrote, cleared) = self.gi_wrote(address, got)
@@ -305,20 +309,20 @@ fn ClientCore::gi_write(self : ClientCore, address : String, ws : String, id : S
     if self.gi_take(ws, cur, views::gi_after_pending(cur, id, p, wrote)) || cleared {
       self.gi_touch()
     }
-    self.gi_carried(address, epoch)
-  }, on_drop=fn() -> Unit { self.gi_carried(address, epoch) }, bare=clear)
+    self.gi_carried(address, token)
+  }, on_drop=fn() -> Unit { self.gi_carried(address, token) }, bare=clear)
   if !sent {
-    self.gi_carried(address, epoch)
+    self.gi_carried(address, token)
   }
 }
 
 /// `#pushConfirmed`: what is confirmed written to a station that lacks it or holds an older one.
-fn ClientCore::gi_write_confirmed(self : ClientCore, address : String, ws : String, id : String, sub : String, epoch : Int64, value : views::GiConfirmed) -> Unit {
+fn ClientCore::gi_write_confirmed(self : ClientCore, address : String, ws : String, id : String, sub : String, epoch : Int64, token : Int64, value : views::GiConfirmed) -> Unit {
   let words = fn(s : String) -> base_codec::Json { if s.length() == 0 { base_codec::json_null() } else { base_codec::json_str(s) } }
   let body = base_codec::json_obj([("gitName", words(value.name)), ("gitEmail", words(value.email))])
   let sent = self.station_send_k(address, "PUT", "/git-identities", body, "git-identity-write", fn(got : StationGot) -> Unit {
     if self.account_epoch != epoch || self.gi_who(ws) != Some(sub) {
-      self.gi_carried(address, epoch)
+      self.gi_carried(address, token)
       return
     }
     let (wrote, cleared) = self.gi_wrote(address, got)
@@ -326,10 +330,10 @@ fn ClientCore::gi_write_confirmed(self : ClientCore, address : String, ws : Stri
     if self.gi_take(ws, cur, views::gi_after_confirmed(cur, id, value, wrote)) || cleared {
       self.gi_touch()
     }
-    self.gi_carried(address, epoch)
-  }, on_drop=fn() -> Unit { self.gi_carried(address, epoch) })
+    self.gi_carried(address, token)
+  }, on_drop=fn() -> Unit { self.gi_carried(address, token) })
   if !sent {
-    self.gi_carried(address, epoch)
+    self.gi_carried(address, token)
   }
 }
 

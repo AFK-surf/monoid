@@ -185,3 +185,27 @@ test "runtime: 4H-21 notice.bring answered as its station answers, auth_stale on
   rgn_must(emitted("\"id\":94,\"error\":{\"code\":\"auth_stale\"") == 1, "auth_stale: " + emitted_text())
   rgn_must(st.asked.length() == 2, "nothing more asked")
 }
+
+test "runtime: 4H-21 notice.bring keeps the thread going as far as the message a push names, its page read or not" {
+  let h = Harness::new()
+  let (sess, st, station) = rgn_session(h)
+  let raised : Array[String] = []
+  h.extra_sql.push(fn(stmt : String, p : Array[base_codec::Json]) -> Option[Array[base_codec::Json]] {
+    if stmt.starts_with("UPDATE thread SET last = ?") {
+      raised.push(param_text(p, 1) + "#" + base_codec::json_stringify(p[2]) + "=" + base_codec::json_stringify(p[0]))
+      return Some([])
+    }
+    if stmt.starts_with("SELECT id FROM thread WHERE station = ? AND listed = 1 AND first_member = ?") && param_text(p, 1) == "s-1" {
+      return Some([base_codec::json_arr([base_codec::json_int(7)])])
+    }
+    if stmt.starts_with("SELECT id, last, read, unread, sort_at, created_at, surface, first_member, json FROM thread WHERE station = ? AND id = ?") {
+      return Some([base_codec::json_arr([base_codec::json_int(7), base_codec::json_int(3), base_codec::json_null(), base_codec::json_null(), base_codec::json_int(0), base_codec::json_int(0), base_codec::json_str("chat"), base_codec::json_str("s-1"), base_codec::json_str("{\"id\":7}")])])
+    }
+    None
+  })
+  pion_rt_test_emitted_clear()
+  send(h, sess, "{\"id\":95,\"call\":\"notice.bring\",\"params\":{\"station\":\"" + station + "\",\"session\":\"s-1\",\"seq\":9}}")
+  rgn_settle(h, sess)
+  rgn_must(raised == [station + "#7=9"], "raised to 9: " + raised.join(" "))
+  rgn_must(st.asked.length() == 1 && st.asked[0].1.starts_with("/threads/7/entries?"), "its page asked: " + st.asked.length().to_string())
+}

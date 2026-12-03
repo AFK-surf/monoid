@@ -133,7 +133,13 @@ fn ClientCore::call_notice_bring(self : ClientCore, id : Int64, params : base_co
   let st = param_str(p, "station")
   let session = param_str(p, "session")
   let seq = match param_opt_int(p, "seq") {
-    Some(n) => Some(n.to_int())
+    // (past what a message's number may be here: refused, never wrapped round)
+    Some(n) =>
+    if n > 2147483647L {
+      return Some(protocol::CoreEvent::Err(id, invalid_params(i18n::tr(self.lang, "core-misc.params.invalid", [("error", "seq")]))))
+    } else {
+      Some(n.to_int())
+    }
     None => None
   }
   match station_addr_error(self.lang, st) {
@@ -214,7 +220,9 @@ pub fn notice_pushed_read(held : Array[Int], last : Int, seq : Option[Int], page
         top = n
       }
     }
-    None => ()
+    // (a push of an older station names no message: whatever came after what is held asked, as its summary is as
+    // old, `#unsure`)
+    None => if held.length() > 0 { return Some((TRead::After(held[held.length() - 1]), true)) }
   }
   match fill_next(held, top, page) {
     Some(r) => Some((r, true))
@@ -330,6 +338,11 @@ fn ClientCore::notice_bring_thread(self : ClientCore, id : Int64, st : String, t
 fn ClientCore::notice_bring_entries(self : ClientCore, id : Int64, st : String, th : Int, seq : Option[Int], fence : (Int64, String, Int)) -> Option[protocol::CoreEvent] {
   if !self.notice_stands(st, fence) {
     return Some(self.notice_stale(id))
+  }
+  // (the thread goes at least to the message a push names, kept: `#held.raise`)
+  match seq {
+    Some(n) => store::history_raise_last(self.db, st, th, n)
+    None => ()
   }
   let held = store::history_entry_numbers(self.db, st, th)
   let last = store::history_thread_last(self.db, st, th)

@@ -210,6 +210,11 @@ pub fn gi_same_pending(a : Option[GiPending], b : Option[GiPending]) -> Bool {
   }
 }
 
+/// Whether two edits ask the same, whether or not a station took either yet.
+fn gi_same_edit(a : GiPending, b : GiPending) -> Bool {
+  a.kind == b.kind && a.name == b.name && a.email == b.email && a.base == b.base
+}
+
 /// `sameHeld`.
 pub fn gi_same_held(a : GiHeld, b : GiHeld) -> Bool {
   a.sub == b.sub && gi_same_confirmed(a.confirmed, b.confirmed) && gi_same_pending(a.pending, b.pending) &&
@@ -502,6 +507,24 @@ pub fn gi_after_pending(cur : GiHeld, id : String, p : GiPending, wrote : GiWrot
           Some(r) => if (match cur.confirmed { None => true; Some(c) => r.at > c.at }) { Some(r) } else { cur.confirmed }
           None => cur.confirmed
         }
+      }
+      // (an edit made since this one was sent stays, owed where it was: the station is carried again for it, and what
+      // this one confirmed counts only where that one does not clear it)
+      match cur.pending {
+        Some(now) =>
+        if !gi_same_edit(now, p) {
+          return gi_step(
+            GiHeld::{
+              ..cur,
+              confirmed: if now.kind == "clear" { cur.confirmed } else { confirmed },
+              met: gi_flag(cur.met, id, true),
+              held: gi_flag(cur.held, id, p.kind == "set" && returned.is_some()),
+              outdated: gi_flag(cur.outdated, id, false),
+            },
+            GiBump::IfConfirmedMoved,
+          )
+        }
+        None => ()
       }
       gi_step(
         gi_finish_owed(GiHeld::{
