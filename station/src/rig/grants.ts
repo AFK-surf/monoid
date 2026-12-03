@@ -528,15 +528,33 @@ export class RigGrants {
     }
     let lock: string | null = null;
     let personVerified = false;
+    let chainOk = true;
+    let personError: unknown = null;
     try {
       if (chain !== undefined && chain !== null) this.takeChain(workspace, chain);
-      const checked = this.#checked<AddBody>(workspace, "add", s);
-      personVerified = true;
-      lock = typeof checked.body.lock === "string" ? checked.body.lock : null;
-    } catch {
-      personVerified = false;
+    } catch (error) {
+      chainOk = false;
+      personError = error;
     }
-    if (!personVerified && requirePersonTrust) throw new Refusal(RIG_ADD_NEEDS_PIN);
+    if (chainOk) {
+      try {
+        const checked = this.#checked<AddBody>(workspace, "add", s);
+        personVerified = true;
+        lock = typeof checked.body.lock === "string" ? checked.body.lock : null;
+      } catch (error) {
+        personError = error;
+      }
+    }
+    if (!personVerified && requirePersonTrust) {
+      // Only return `RIG_ADD_NEEDS_PIN` when `takeChain` did not fail (no wrong-log mismatch) AND either the rig
+      // already has `self.person`'s chain and the signing key is not on it, or no chain was brought for a brand-new
+      // unpinned rig (a workspace-lock-signed legacy add where `chainForRigAdd` found no personal log).
+      const hasKeptChain = (this.#kept.chains[self.person]?.length ?? 0) > 0;
+      const keyNotOnLock = personError instanceof Refusal && personError.message.includes("not on this rig's person's own lock");
+      const missingChain = (chain === undefined || chain === null) && !hasKeptChain;
+      if (chainOk && ((hasKeptChain && keyNotOnLock) || missingChain)) throw new Refusal(RIG_ADD_NEEDS_PIN);
+      throw personError ?? new Refusal("signed by a key not on this rig's person's own lock");
+    }
     this.#storeAdd(workspace, s, personVerified, requirePersonTrust, true);
     return { lock };
   }

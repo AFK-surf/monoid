@@ -431,6 +431,44 @@ fn DaemonLoop::flush_pending_peer_http_streams(self : DaemonLoop) -> Unit {
 
 // Centralized fail-closed peer admission before invoking `hooks.on_peer_rpc`.
 
+/// If `remote_id` is listed in `rigs_named` (but not yet vouched in `rigs`) for any full-mode workspace in `roster`,
+/// invoke `on_kick(ws, remote_id)` so the station immediately re-probes `rig.proof` while still refusing the inbound
+/// call fail-closed (1:1 with Node `servePeer` `onUnvouchedRig` + `RigMeetLoop.kickUnvouched`).
+pub fn kick_unvouched_rig_from_roster(
+  roster : station_mesh::CloudRoster,
+  remote_id : String,
+  on_kick : (String, String) -> Unit,
+) -> Bool {
+  if !roster.peers_current || remote_id.length() == 0 {
+    return false
+  }
+  let mut kicked = false
+  for mi in 0..<roster.memberships.length() {
+    let m = roster.memberships[mi]
+    if m.is_rig_here {
+      continue
+    }
+    let mut is_vouched = false
+    for vi in 0..<m.rigs.length() {
+      if m.rigs[vi].id == remote_id {
+        is_vouched = true
+        break
+      }
+    }
+    if is_vouched {
+      continue
+    }
+    for ni in 0..<m.rigs_named.length() {
+      if m.rigs_named[ni].id == remote_id {
+        on_kick(m.workspace, remote_id)
+        kicked = true
+        break
+      }
+    }
+  }
+  kicked
+}
+
 fn DaemonLoop::authenticate_and_dispatch_peer_rpc(self : DaemonLoop, sid : Int64, line : String, bin_opt : Option[Bytes], remote_id : String, alpn : String, v2_bytes : Bool, is_front : Bool) -> Unit {
   let cloud = self.cloud
   let hooks = self.hooks
@@ -446,6 +484,14 @@ fn DaemonLoop::authenticate_and_dispatch_peer_rpc(self : DaemonLoop, sid : Int64
     has_mesh_directory=hooks.has_mesh_directory,
   ) {
     Err(msg) => {
+      match hooks.on_unvouched_rig {
+        Some(kick_fn) => {
+          let _ = kick_unvouched_rig_from_roster(roster, remote_id, fn(ws : String, rig_id : String) -> Unit {
+            kick_fn(ctx, ws, rig_id)
+          })
+        }
+        None => ()
+      }
       let err_b = station_mesh::encode_peer_answer_err(msg, v2_bytes)
       self.write_peer_reply_to_stream(sid, err_b, None, v2_bytes, is_front)
     }

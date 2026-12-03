@@ -702,7 +702,16 @@ export async function servePeer(
     try {
       inside();
     } catch (error) {
-      if (cloud.peersCurrent && !bootstrapAny()) throw error;
+      if (cloud.peersCurrent && !bootstrapAny()) {
+        // If an unvouched control-plane-listed rig attempted to connect (e.g. `rig.hello` after promoting its proof),
+        // kick an immediate `rig.proof` re-probe while still refusing the inbound connection fail-closed.
+        for (const m of cloud.fullMemberships()) {
+          if (cloud.rigOf(peer, m.workspace) === null && cloud.rigsNamed(m.workspace).some((r) => r.id === peer)) {
+            cloud.onUnvouchedRig?.(m.workspace, peer);
+          }
+        }
+        throw error;
+      }
     }
   }
   // Each request answered on its own, as it comes: answered one after another, a slow one (a sync while the station

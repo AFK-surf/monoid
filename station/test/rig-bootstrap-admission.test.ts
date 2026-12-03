@@ -781,38 +781,38 @@ test("enqueueRigAddRecovery selects matching owner personal lock across multiple
         const s3Adds = new RigAdds({ db: s3Db, cloud: s3Cloud, chain: (g) => personChainsOf(s3Cloud).kept(g), now: () => NOW });
         s3Cloud.rigVouched = (ws, r) => s3Adds.holds(ws, r);
         const s3Call = peerCall(s3Ep, s3Cloud, (id) => ({ id, relays: [], addrs: [] }));
-        const scheduledRetries: (() => void)[] = [];
+        const s3Bus = new PeerBus({ sleep: () => new Promise<void>(() => {}) });
+        await serveOn(s3Ep, s3Cloud, s3Bus);
         let s3Described = false;
         let s3NoProofCount = 0;
         const s3Meet = new RigMeetLoop({
           cloud: s3Cloud,
           adds: s3Adds,
           ask: (r, req) => s3Call(r, WS, req),
-          after: (_ms, f) => {
-            scheduledRetries.push(f);
-            return () => {};
-          },
           onDescribed: () => { s3Described = true; },
           onDescribeRefused: () => {},
           onUnreached: () => {},
           onNoProof: () => { s3NoProofCount++; },
           onForget: () => {},
         });
+        s3Cloud.onUnvouchedRig = (ws, peer) => s3Meet.kickUnvouched(ws, peer);
+        const rigCall = peerCall(rigEp, rigCloud, (id) => ({ id, relays: [], addrs: [] }));
         try {
-          // Step 1: s3 comes online BEFORE rig pins lock -> gets `{ add: null }` and schedules retry!
+          // Step 1: s3 comes online BEFORE rig pins lock -> gets `{ add: null }` (zero polling timers!).
           s3Meet.look();
-          for (let i = 0; i < 40 && scheduledRetries.length === 0; i++) await new Promise((r) => setTimeout(r, 10));
+          for (let i = 0; i < 40 && s3NoProofCount === 0; i++) await new Promise((r) => setTimeout(r, 10));
           assert.equal(s3NoProofCount, 1, "s3 initially saw empty proof while rig was still unpinned");
-          assert.equal(scheduledRetries.length, 1, "s3 RigMeetLoop scheduled automatic proof retry");
           assert.equal(s3Adds.holds(WS, rigMeta), false);
 
           // Step 2: Rig pins workspace lock -> pending `wsSigned` promotes automatically!
           rigCloud.takeLock([w.first, s3Entry], WS);
 
-          // Step 3: Scheduled retry fires on s3 (no restart!) -> s3 fetches promoted proof, vouches rig, and describes it!
-          scheduledRetries.shift()!();
+          // Step 3: Rig sends `rig.hello` to s3 over real memory mesh -> s3's `servePeer` refuses the unvouched
+          // inbound connection fail-closed AND triggers `onUnvouchedRig` -> `kickUnvouched` re-dials `rig.proof`,
+          // vouches the rig, and completes `rig.describe` with ZERO timers and ZERO restart!
+          await assert.rejects(rigCall(s3Key, WS, { method: "rig.hello", ...made.described(WS) }));
           for (let i = 0; i < 40 && !s3Described; i++) await new Promise((r) => setTimeout(r, 10));
-          assert.equal(s3Adds.holds(WS, rigMeta), true, "third station automatically vouched rig after retry without restart");
+          assert.equal(s3Adds.holds(WS, rigMeta), true, "third station automatically vouched rig on unvouched rig.hello without restart or polling");
           assert.equal(s3Described, true, "third station completed rig.describe after vouching");
 
           // Step 4 (Astra #2): Post-pin normal workspace peer sending unauthorized `rig.added` MUST be refused and
@@ -825,7 +825,7 @@ test("enqueueRigAddRecovery selects matching owner personal lock across multiple
           );
           assert.equal((await s3Call(rigKey, WS, { method: "rig.proof" })).add?.sig.key, wsSigned.sig.key, "valid proof intact after unauthorized post-pin rig.added");
         } finally {
-          s3Meet.close();
+          rigCall.close?.();
           s3Call.close?.();
         }
       } finally {
@@ -938,6 +938,12 @@ test("legacy pin-less rig_adds permanently refused by unpinned rig clears via dr
       assert.equal(await oldRigOutbox.flush(WS, rigKey), true);
       assert.equal(droppedOnOldRig, false, "old pre-fix rig refusal during rolling upgrade MUST NOT delete rig_adds");
       assert.equal(adds.holds(WS, rigMeta), true);
+      // Guard 3 (Opus P2): a wrong `chain` brought on bootstrap (`takeChain` mismatch) MUST throw the chain mismatch
+      // error, NOT `RIG_ADD_NEEDS_PIN` (so a chain-selection mistake never deletes a valid personal-key `rig_adds` row)!
+      await assert.rejects(
+        g1Call(rigKey, WS, { method: "rig.added", signed: wsSigned, chain: w.bob.entries }),
+        (e: unknown) => e instanceof Refused && e.message !== RIG_ADD_NEEDS_PIN && /not the one this rig's person pinned/.test(e.message),
+      );
     } finally {
       g1Call.close?.();
       await made.close();

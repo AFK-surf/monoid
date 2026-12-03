@@ -205,6 +205,7 @@ pub fn run_rig_daemon(argv : Array[String], world : World) -> Int {
     accept_admin_alpn: false,
     outside_reaches: None,
     outside_has_peer: None,
+    on_unvouched_rig: None,
     validate_mode: fn(
       data : String,
       ops_fs : station_ops::OpsFs,

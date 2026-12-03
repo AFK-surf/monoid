@@ -886,4 +886,40 @@ test "rig_bootstrap: dual-sig workspace-key add promotes after lock pin, forged 
   test_wd_assert(!adds.drop_if_matches(ws_join, st_pub, forged_outer), "mismatched signed must not drop")
   test_wd_assert(adds.drop_if_matches(ws_join, st_pub, ws_signed), "exact match without pin drops legacy add")
   test_wd_assert(!adds.holds(ws_join, st_pub, "sub-lin"), "vouched flips to false after drop_if_matches")
+
+  // 5. Pion kick_unvouched_rig_from_roster fires ONLY for unvouched rigs in rigs_named on full-mode workspaces!
+  let (_, rig_unvouched, _) = test_wd_seed(236)
+  let (_, rig_vouched, _) = test_wd_seed(237)
+  let (_, stranger_id, _) = test_wd_seed(238)
+  let roster = station_mesh::CloudRoster::{
+    origin: "https://app.still.fail",
+    station_id: st_pub,
+    peers_current: true,
+    stillfail_relays: [],
+    memberships: [
+      station_mesh::WorkspaceMembership::{
+        workspace: ws_home,
+        name: "home",
+        home: true,
+        is_rig_here: false,
+        waiting: false,
+        peers: [],
+        unprotected: [],
+        rigs: [station_mesh::RigInfo::{ id: rig_vouched, name: "rv", owner: "sub-lin", owner_email: "", owner_name: "", workspace: ws_home, version: None }],
+        rigs_named: [
+          station_mesh::RigInfo::{ id: rig_vouched, name: "rv", owner: "sub-lin", owner_email: "", owner_name: "", workspace: ws_home, version: None },
+          station_mesh::RigInfo::{ id: rig_unvouched, name: "ru", owner: "sub-lin", owner_email: "", owner_name: "", workspace: ws_home, version: None },
+        ],
+      },
+    ],
+    moved_offered: Map::new(),
+    rig_pinning_peers: Map::new(),
+    syncing_moved_ws: Map::new(),
+  }
+  let kicked : Array[(String, String)] = []
+  let on_kick = fn(w : String, r : String) -> Unit { kicked.push((w, r)) }
+  test_wd_assert(!kick_unvouched_rig_from_roster(roster, stranger_id, on_kick), "stranger never triggers kick")
+  test_wd_assert(!kick_unvouched_rig_from_roster(roster, rig_vouched, on_kick), "already-vouched rig never triggers kick")
+  test_wd_assert(kick_unvouched_rig_from_roster(roster, rig_unvouched, on_kick), "unvouched named rig triggers kick")
+  test_wd_assert(kicked.length() == 1 && kicked[0].0 == ws_home && kicked[0].1 == rig_unvouched, "kick carries exact (ws, rig_id)")
 }

@@ -590,6 +590,9 @@ export class Cloud {
   /// Ephemeral per-workspace staging for pre-binding personal logs offered during unverified moved-lock bootstrap
   /// (mesh/lock-sync.ts); never persisted or shared with `PersonChains` until bound by workspace bodies.
   readonly bootstrapStaged = new Map<string, Map<string, Entry[]>>();
+  /// Optional hook invoked when an unvouched control-plane-listed rig tries to connect to this full station
+  /// (connection is still refused fail-closed, while the station immediately re-probes `rig.proof`).
+  onUnvouchedRig?: (ws: string, peer: string) => void;
   /// What joining each workspace named to pin (`pendingLock`), as its file has it, by workspace: kept only while the
   /// locks directory is watched, which tells when another process changes one (`reloadJoined`). `memberships` asks it
   /// of every joined workspace on each call, hundreds a second on a busy station.

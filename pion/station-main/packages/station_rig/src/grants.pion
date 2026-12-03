@@ -758,10 +758,14 @@ pub fn RigGrants::added(
     }
     _ => {
       let mut chain_ok = true
+      let mut person_err : Option[Refusal] = None
       match chain {
         Some(ch) => match self.take_chain(workspace, Some(ch)) {
           Ok(_) => ()
-          Err(_) => chain_ok = false
+          Err(e) => {
+            chain_ok = false
+            person_err = Some(e)
+          }
         }
         None => ()
       }
@@ -769,11 +773,26 @@ pub fn RigGrants::added(
       if chain_ok {
         match self.check_envelope(workspace, Kind::Add, signed_json, b.sub, b.ws, b.rig, s.sig.key) {
           Ok(_) => person_verified = true
-          Err(_) => ()
+          Err(e) => person_err = Some(e)
         }
       }
       if !person_verified && require_person_trust {
-        return Err(refusal_err(RefusalCode::KeyNotOnLock, RIG_ADD_NEEDS_PIN))
+        let has_kept_chain = match self.kept.chains.get(self_ws.person) {
+          Some(xs) => xs.length() > 0
+          None => false
+        }
+        let key_not_on_lock = match person_err {
+          Some(e) => e.code is RefusalCode::KeyNotOnLock
+          None => false
+        }
+        let missing_chain = (chain is None) && !has_kept_chain
+        if chain_ok && ((has_kept_chain && key_not_on_lock) || missing_chain) {
+          return Err(refusal_err(RefusalCode::KeyNotOnLock, RIG_ADD_NEEDS_PIN))
+        }
+        match person_err {
+          Some(e) => return Err(e)
+          None => return Err(refusal_err(RefusalCode::KeyNotOnLock, "signed by a key not on this rig's person's own lock"))
+        }
       }
       match store_add(person_verified, true) {
         Ok(_) => if person_verified { Ok(b.lock) } else { Ok(None) }
