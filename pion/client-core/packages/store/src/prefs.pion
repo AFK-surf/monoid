@@ -464,8 +464,12 @@ pub fn apply_prefs_patch(
         }
       }
       prefs.set("reader", map_to_sorted_obj(kept_r))
-    } else if field == "fonts" && is_obj {
-      // (only the places said change; a face not there is an error: `fonts.put`)
+    } else if field == "fonts" && !is_null {
+      // (only the places said change; a face not there is an error: `fonts.put`; a value not an object fails
+      // `PrefsView`'s shape, `FontChoices`, as `conform` refuses it)
+      if !is_obj {
+        return Err("invalid:fonts")
+      }
       let was = match prefs.get("fonts") {
         Some(f) => f
         None => base_codec::json_null()
