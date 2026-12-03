@@ -2,10 +2,10 @@
 // PowerShell on the machine that is to be a station, `& ([scriptblock]::Create((irm <origin>/install.ps1))) <token> [<lock>] [rig:<person>]`
 // (the workspace lock's hash to pin; `rig:<person>`: it joins as a rig, its person's own lock's hash pinned).
 // It does what install.sh does, the Windows way ("Windows"):
-// - the release (stillfail-station-win32-x64.zip) in ~\.stillfail\app; for a release from before that runs on Node
-//   (its NODE_VERSION; the MoonBit station's has none and needs none), that Node downloaded once per version into
-//   ~\.stillfail\node\v<version> and checked, then copied to <app>\node (no links: they take a privilege on Windows);
-//   the machine's own node.exe when it is that very version;
+// - the release (stillfail-station-win32-x64.zip, or -win32-arm64.zip on ARM64) in ~\.stillfail\app; for a release
+//   from before that runs on Node (its NODE_VERSION; the MoonBit station's has none and needs none), that Node
+//   downloaded once per version into ~\.stillfail\node\v<version> and checked, then copied to <app>\node (no links:
+//   they take a privilege on Windows); the machine's own node.exe when it is that very version;
 // - `stillfail` (a .cmd) in ~\.local\bin, which is put on the user's PATH when it is not;
 // - joins the workspace the token is for (a station already in one stays in it and joins this one beside it, `enroll --stay`);
 // - runs the station at sign-in: a scheduled task of the user's (no administrator needed), started now, which runs the
@@ -110,12 +110,37 @@ if (-not $Token -and -not (Test-Path (Join-Path $data 'mesh\\cloud.json'))) {
   [Console]::Error.WriteLine(__SAY(cloud.install.updateNoToken))
   exit 2
 }
-$arch = $env:PROCESSOR_ARCHITECTURE
-if ($env:PROCESSOR_ARCHITEW6432) { $arch = $env:PROCESSOR_ARCHITEW6432 }
-# x64, and ARM64 (which runs x64 programs).
-if ($arch -notin 'AMD64', 'ARM64') { $machine = "Windows $arch"; Fail (__SAY(cloud.install.unsupported, machine=$machine)) }
-$platform = 'win32-x64'
 $app = Join-Path $data 'app'
+# The machine's own architecture, as the system keeps it: PowerShell run as x64 on ARM64 (its emulation) says AMD64 in
+# PROCESSOR_ARCHITECTURE and sets no PROCESSOR_ARCHITEW6432 (that is x86's on 64-bit Windows), the registry ARM64.
+# STILLFAIL_ARCH says it instead (a test's).
+$arch = $null
+try { $arch = (Get-ItemProperty -LiteralPath 'HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Environment' -Name PROCESSOR_ARCHITECTURE -ErrorAction Stop).PROCESSOR_ARCHITECTURE } catch {}
+if (-not $arch) { $arch = $env:PROCESSOR_ARCHITECTURE; if ($env:PROCESSOR_ARCHITEW6432) { $arch = $env:PROCESSOR_ARCHITEW6432 } }
+if ($env:STILLFAIL_ARCH) { $arch = $env:STILLFAIL_ARCH }
+# A station updating itself (STILLFAIL_RELEASE_SHA256: the build it chose, by the architecture it runs as) keeps the
+# release it has: its launcher's machine (PE's IMAGE_FILE_MACHINE). An x64 station on ARM64 from before stays x64 until
+# installed again; a new install or one run by hand takes the machine's own.
+function PeMachine([string]$path) {
+  try {
+    $fs = [IO.File]::OpenRead($path)
+    try {
+      $br = New-Object IO.BinaryReader($fs)
+      $fs.Seek(0x3C, 'Begin') | Out-Null
+      $pe = $br.ReadInt32()
+      $fs.Seek($pe, 'Begin') | Out-Null
+      if ($br.ReadUInt32() -ne 0x00004550) { return 0 }
+      return [int]$br.ReadUInt16()
+    } finally { $fs.Dispose() }
+  } catch { return 0 }
+}
+if ($env:STILLFAIL_RELEASE_SHA256) {
+  $kind = PeMachine (Join-Path $app 'mesh\\target\\release\\stillfail-station.exe')
+  if ($kind -eq 0xAA64) { $arch = 'ARM64' } elseif ($kind -eq 0x8664) { $arch = 'AMD64' }
+}
+if ($arch -notin 'AMD64', 'ARM64') { $machine = "Windows $arch"; Fail (__SAY(cloud.install.unsupported, machine=$machine)) }
+$platform = if ($arch -eq 'ARM64') { 'win32-arm64' } else { 'win32-x64' }
+$nodeArch = if ($arch -eq 'ARM64') { 'arm64' } else { 'x64' }
 # STILLFAIL_TASK and STILLFAIL_BIN, as STILLFAIL_DATA, put a station apart (a test's): its task, where its command goes.
 # Kept in windows.json for its updates (the station's own update is not told them).
 $apart = $null
@@ -189,7 +214,7 @@ if (Test-Path -LiteralPath (Join-Path $new 'NODE_VERSION')) {
     if ($ownExe -and (Test-Path -LiteralPath $ownExe) -and (-not $signedNode -or (Get-FileHash -Algorithm SHA256 -LiteralPath $ownExe).Hash -eq $signedNode)) {
       Copy-Item -LiteralPath $ownExe (Join-Path $part 'node.exe')
     } else {
-      $nodeFile = "node-v$nodeVersion-win-x64.zip"
+      $nodeFile = "node-v$nodeVersion-win-$nodeArch.zip"
       Say (__SAY(cloud.install.node.download, version=$nodeVersion))
       try {
         Download "$origin/releases/node/$nodeFile" (Join-Path $tmp $nodeFile)
@@ -200,7 +225,7 @@ if (Test-Path -LiteralPath (Join-Path $new 'NODE_VERSION')) {
         if (-not $want -or $want -ne $got) { Fail (__SAY(cloud.install.node.mismatch, version=$nodeVersion)) }
       }
       Expand-Archive -Path (Join-Path $tmp $nodeFile) -DestinationPath (Join-Path $tmp 'node') -Force
-      Copy-Item (Join-Path $tmp "node\\node-v$nodeVersion-win-x64\\node.exe") (Join-Path $part 'node.exe')
+      Copy-Item (Join-Path $tmp "node\\node-v$nodeVersion-win-$nodeArch\\node.exe") (Join-Path $part 'node.exe')
       # Signed: node.exe itself (nodejs.org's zip, as the release was signed with it).
       if ($signedNode -and (Get-FileHash -Algorithm SHA256 (Join-Path $part 'node.exe')).Hash -ne $signedNode) { Fail (__SAY(cloud.install.node.mismatch, version=$nodeVersion)) }
     }

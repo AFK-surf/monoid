@@ -45,6 +45,9 @@ pub fn rescue_platform_key(os : String, arch : String) -> Option[String] {
   if (o == "windows" || o == "win32") && (a == "x86_64" || a == "x64") {
     return Some("win32-x64")
   }
+  if (o == "windows" || o == "win32") && (a == "aarch64" || a == "arm64") {
+    return Some("win32-arm64")
+  }
   None
 }
 

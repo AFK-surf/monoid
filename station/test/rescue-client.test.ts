@@ -88,6 +88,7 @@ test("parseRescueToolArgs validates all 10 actions and rejects bad inputs", () =
   assert.equal(rescuePlatformKey("linux", "x86_64"), "linux-x64");
   assert.equal(rescuePlatformKey("linux", "aarch64"), "linux-arm64");
   assert.equal(rescuePlatformKey("windows", "x86_64"), "win32-x64");
+  assert.equal(rescuePlatformKey("windows", "aarch64"), "win32-arm64");
   assert.equal(rescuePlatformKey("freebsd", "x86_64"), null);
 
   assert.throws(() => parseRescueToolArgs({ action: "exec" }), /command is required/);

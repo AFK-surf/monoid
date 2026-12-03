@@ -394,3 +394,59 @@ test("PeSubsystem reads a PE file's subsystem, and 0 from what is not one", { sk
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("the Windows installer takes the machine's own architecture, x64's or ARM64's release and Node, and an update keeps the one installed", () => {
+  const script = windowsInstallScript("https://ember.test", "stable", "en");
+  // The registry's, which x64 emulation on ARM64 does not hide as it does PROCESSOR_ARCHITECTURE
+  assert.match(script, /Get-ItemProperty -LiteralPath 'HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Environment' -Name PROCESSOR_ARCHITECTURE/);
+  assert.match(script, /\$platform = if \(\$arch -eq 'ARM64'\) \{ 'win32-arm64' \} else \{ 'win32-x64' \}/);
+  assert.match(script, /\$release = "stillfail-station-\$platform\.zip"/);
+  assert.match(script, /\$nodeFile = "node-v\$nodeVersion-win-\$nodeArch\.zip"/);
+  assert.match(script, /"node\\node-v\$nodeVersion-win-\$nodeArch\\node\.exe"/);
+  assert.doesNotMatch(script, /win-x64/);
+  // The architecture is known before anything uses it
+  assert.ok(script.indexOf("$platform = if") < script.indexOf("$release = "));
+});
+
+test("the Windows installer's architecture: the machine's, STILLFAIL_ARCH's, or on an update the installed launcher's", { skip: !powershell && "no PowerShell" }, () => {
+  const script = windowsInstallScript("https://ember.test", "stable", "en");
+  const from = script.indexOf("$app = Join-Path $data 'app'");
+  const to = script.indexOf("\n", script.indexOf("$nodeArch = "));
+  assert.ok(from > 0 && to > from);
+  const block = script.slice(from, to);
+  const dir = mkdtempSync(join(tmpdir(), "arch-"));
+  try {
+    const launcher = (machine: number) => {
+      const b = Buffer.alloc(0x200);
+      b.write("MZ", 0, "latin1");
+      b.writeInt32LE(0x80, 0x3c);
+      b.write("PE\0\0", 0x80, "latin1");
+      b.writeUInt16LE(machine, 0x84);
+      return b;
+    };
+    const station = (name: string, machine: number | null) => {
+      const data = join(dir, name);
+      mkdirSync(join(data, "app", "mesh", "target", "release"), { recursive: true });
+      if (machine !== null) writeFileSync(join(data, "app", "mesh", "target", "release", "stillfail-station.exe"), launcher(machine));
+      return data;
+    };
+    const run = (data: string, env: Record<string, string>) => {
+      const done = spawnSync(powershell!, ["-NoProfile", "-Command", `function Fail([string]$m) { Write-Output "fail $m"; exit 0 }\n$data = '${data}'\n${block}\nWrite-Output "$platform $nodeArch"`], {
+        encoding: "utf8", env: { ...process.env, STILLFAIL_RELEASE_SHA256: "", ...env },
+      });
+      assert.equal(done.status, 0, done.stderr);
+      return done.stdout.trim();
+    };
+    const fresh = station("fresh", null);
+    assert.equal(run(fresh, { STILLFAIL_ARCH: "ARM64" }), "win32-arm64 arm64");
+    assert.equal(run(fresh, { STILLFAIL_ARCH: "AMD64" }), "win32-x64 x64");
+    assert.match(run(fresh, { STILLFAIL_ARCH: "x86" }), /^fail /);
+    // A station's own update keeps what it runs: an x64 one on ARM64 stays x64; ARM64's stays ARM64
+    assert.equal(run(station("x64", 0x8664), { STILLFAIL_ARCH: "ARM64", STILLFAIL_RELEASE_SHA256: "0".repeat(64) }), "win32-x64 x64");
+    assert.equal(run(station("arm64", 0xaa64), { STILLFAIL_ARCH: "AMD64", STILLFAIL_RELEASE_SHA256: "0".repeat(64) }), "win32-arm64 arm64");
+    // Run by hand (no signed hash), the machine's own, whatever is installed
+    assert.equal(run(station("byhand", 0x8664), { STILLFAIL_ARCH: "ARM64" }), "win32-arm64 arm64");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
