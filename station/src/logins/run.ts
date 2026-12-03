@@ -17,7 +17,7 @@ import { withShellCommand } from "../ops/shell-path.ts";
 import { endCommand, startCommand } from "../ops/processes.ts";
 import { platform } from "../platform/index.ts";
 import { started } from "../platform/processes.ts";
-import { type Loopback, asksEnter, assignmentsOf, deviceCodeIn, deviceUrls, loopbackOf, plainText, prompts, saysDone, secretAsked, storesSecret, unwrapped, urlsIn } from "../ops/command-output.ts";
+import { type Loopback, asksEnter, assignmentsOf, deviceCodeIn, deviceUrls, loopbackOf, plainText, prompts, saysDone, secretAsked, storesSecret, tailLines, unwrapped, urlsIn } from "../ops/command-output.ts";
 
 /// Wide enough that a long OAuth page (a PKCE challenge, scopes and state: some 300 to 1000 characters) stays on one
 /// line; one longer still is wrapped by the terminal (`wrapped`), put together again where its agent reads it.
@@ -501,10 +501,5 @@ export function keychainOutOfGit(env: Record<string, string>): void {
 
 /// The last few lines of what a command said, for why it failed.
 export function lastLines(said: string): string {
-  const lines = said
-    .trim()
-    .split("\n")
-    .map((l) => l.trimEnd())
-    .filter((l) => l.trim() !== "");
-  return [...lines.slice(Math.max(0, lines.length - 6)).join("\n")].slice(0, 800).join("");
+  return tailLines(said, 6, 800);
 }
