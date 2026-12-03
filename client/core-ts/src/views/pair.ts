@@ -54,7 +54,7 @@ import { Priority } from "../sync/scheduler.ts";
 import { ownBuild } from "../station/oldest.ts";
 import { type AdoptTargetHead, Lock, approvedHere, askPerson, asked, baseOf, beginsFor, beginsHere, bindsHere, commitAdoptedRoot, leftAppsIn, leftIn, leftFirstIn, needsAppIn, deviceText, deviceVerifyCode, fold, held, inForceOf, live, lockSeen, movedHere, movedRootHeads, movedWorks, nameOf, offOwnLock, onBoundPerson, reboundIn, pairs, putOnBound, read, refusedAgain, safeMode, sayAdmit, signerKnown, signerLoading, signerOf, stateOf, stateWithOwn, unnote, view, withBound, notedRole, roleText } from "./lock.ts";
 import type { Folded } from "../lock-moved.ts";
-import { BOX_KEY, type HandedVault, handoverForApproved, needsBoxForHandover, pairBoxCerts, previewHandoverVaults, takeHanded } from "./vault.ts";
+import { BOX_KEY, type HandedVault, handedNow, handoverForApproved, needsBoxForHandover, pairBoxCerts, previewHandoverVaults, takeHanded } from "./vault.ts";
 import type { Said } from "../lock-statements.ts";
 
 // deno-lint-ignore no-explicit-any
@@ -777,7 +777,9 @@ export function serveTrusted(inner: Inner, peer: string, me: string, d: Duplex):
               yield* d.send({ t: "retry", left: PAIR_TRIES - tries, error: t(away ? "core-misc.lock.pairRetryAway" : "core-misc.lock.pairRetryCancelled") });
               continue;
             }
-            return yield* d.send({ ...raw, failed: rawFailed.map((f) => ({ ws: f.ws, error: f.error })) });
+            // (each vault handed only where its wraps fit as it leaves, `handedNow`: the link is a way out like any)
+            const handed = Array.isArray(raw.vaults) ? { vaults: handedNow(inner, raw.vaults as HandedVault[]) } : {};
+            return yield* d.send({ ...raw, ...handed, failed: rawFailed.map((f) => ({ ws: f.ws, error: f.error })) });
           } else {
             expect = null;
             yield* wrong;

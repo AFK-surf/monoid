@@ -2072,58 +2072,67 @@ function uniqueByDevice(cs: Vouched[]): Vouched[] {
 }
 const bare = ({ sub: _s, ...c }: Vouched): BoxCert => c;
 
-/// Vault version `v` checked as it is about to leave this device, against the lock and the box certificates held now:
-/// `"same"` where it may go as it is, the version made anew where `wraps` (its key in hand, its signer) lets it be, or
-/// null where it may not go. A wrap the version before (`prev`, same epoch) carries byte for byte discloses nothing new
-/// and is checked as `vault_ok` checks keys (`ever`). Any other wrap gives a key out now, so it must be sealed to the
-/// latest certificate of the same member's device that the lock vouches for now (`ever` false, so a device's retired
-/// signer never releases a key): a newer one of the same box takes its place, one of another box is sealed to anew, and
-/// one with none (or whose box takes no seal) is dropped where `vault_ok` lets it go (a new epoch, or a device the version
-/// before had no key for); otherwise the version may not go. At a new epoch, members gone from the lock are left out.
-function freshOf(
-  inner: Inner,
-  ws: string,
-  lock: Checked,
-  prev: Vault | undefined,
-  v: Vault,
-  wraps: { key: Uint8Array; signer: Signer } | null,
-): "same" | Vault | null {
-  if (v.deleted === true || v.keys.length === 0) return "same";
+/// The box certificate a wrap `k` must be sealed to now: of the newest certificates held for its device (or `k`'s own)
+/// that the lock vouches for now (`ever` false: a retired signer never counts) and that are of the same member (one of
+/// `members`) as `k`'s, the newest. `"unclear"` where two of that newest `at` name different boxes; null where there is
+/// none (the device gone from the lock, its signer retired with no certificate of the new one held).
+function boxNow(h: Held, lock: Checked, k: Vault["keys"][number], members: readonly string[]): BoxCert | "unclear" | null {
+  const whose = certOwners(lock, k.cert, true).filter((sub) => members.includes(sub));
+  if (whose.length === 0) return null;
+  let now: BoxCert | null = null;
+  let unclear = false;
+  for (const c of [k.cert, ...boxesForDevice(h, k.cert.device)]) {
+    if (!certOwners(lock, c, false).some((sub) => whose.includes(sub))) continue;
+    if (now === null || c.at > now.at) {
+      now = c;
+      unclear = false;
+    } else if (c.at === now.at && c.box !== now.box) {
+      unclear = true;
+    }
+  }
+  return unclear ? "unclear" : now;
+}
+
+/// Whether signed vault version `v` may leave this device as it is, by any way (a station's `PUT /vault/vaults`, a copy,
+/// the versions shown in `POST /vault/vaults/latest`, the pairing link): every member is in the lock, and every wrap is
+/// sealed to the box its device's certificate names now (`boxNow`), with no exception for one carried on from before.
+/// Called as each is sent (a wire's guard), so what changed while it waited is seen. A version that may not go is made
+/// anew where its key is in hand (`freshOf`), else waits for the key to be given on (`giveKept`) or keyed anew.
+export function wrapsNow(inner: Inner, ws: string, v: Vault): boolean {
+  const lock = lockOf(inner, ws);
+  if (lock instanceof CoreError) return false;
+  if (!v.members.every((m) => lock.members.has(m))) return false;
+  const h = held(inner, ws);
+  return v.keys.every((k) => {
+    const now = boxNow(h, lock, k, v.members);
+    return now !== null && now !== "unclear" && now.box === k.cert.box;
+  });
+}
+
+/// Vault version `v` made anew so that `wrapsNow` takes it, with its key and signer: each wrap not sealed to its
+/// device's box now sealed to it (with that certificate), one whose device has none (or whose box takes no seal) dropped
+/// where `vault_ok` lets it go (a new epoch, or a device the version before, `prev`, had no key for), and at a new epoch
+/// members gone from the lock left out. Null where it cannot be (a member gone at the same epoch, a dropped key the
+/// epoch keeps, two boxes of one time): a new epoch is the way then (`rekeyGone`).
+function freshOf(inner: Inner, ws: string, lock: Checked, prev: Vault | undefined, v: Vault, key: Uint8Array, signer: Signer): Vault | null {
   const h = held(inner, ws);
   const anew = prev === undefined || prev.epoch < v.epoch;
   const members = anew ? v.members.filter((m) => lock.members.has(m)) : v.members;
-  if (!members.includes(v.owner)) return null;
+  if (!members.includes(v.owner) || !members.every((m) => lock.members.has(m))) return null;
   const context = keyContext(ws, v.id, v.epoch);
-  let moved = members.length !== v.members.length;
   const keys: Vault["keys"] = [];
   for (const k of v.keys) {
-    const whose = certOwners(lock, k.cert, true).filter((sub) => members.includes(sub));
-    if (!anew && prev!.keys.some((p) => p.cert.device === k.cert.device && p.wrapped === k.wrapped)) {
-      if (whose.length === 0) return null;
+    const now = boxNow(h, lock, k, members);
+    if (now === "unclear") return null;
+    if (now !== null && now.box === k.cert.box) {
       keys.push(k);
-      continue;
-    }
-    let now: BoxCert | undefined;
-    if (whose.length > 0) {
-      for (const c of [k.cert, ...boxesForDevice(h, k.cert.device)]) {
-        if (!certOwners(lock, c, false).some((sub) => whose.includes(sub))) continue;
-        if (now === undefined || c.at > now.at) now = c;
-      }
-    }
-    if (now === k.cert) {
-      keys.push(k);
-      continue;
-    }
-    moved = true;
-    if (now !== undefined && now.box === k.cert.box) {
-      keys.push({ cert: now, wrapped: k.wrapped });
       continue;
     }
     let wrapped: string | null = null;
-    if (now !== undefined && wraps !== null) {
+    if (now !== null) {
       const eph = new Uint8Array(32);
       inner.host.randomBytes(eph);
-      wrapped = trySealWith(now.box, wraps.key, context, eph);
+      wrapped = trySealWith(now.box, key, context, eph);
     }
     if (wrapped !== null) {
       keys.push({ cert: now!, wrapped });
@@ -2131,33 +2140,14 @@ function freshOf(
     }
     if (!anew && prev!.keys.some((p) => p.cert.device === k.cert.device)) return null;
   }
-  if (!moved) return "same";
-  if (wraps === null) return null;
   const { sig: _, ...rest } = v;
-  return sign({ ...rest, members, keys }, TAG.vault, wraps.signer);
+  return sign({ ...rest, members, keys }, TAG.vault, signer);
 }
 
-/// Whether a station is known to hold version `v` itself (its seq and signature): what it already gave out.
-function shown(h: Held, v: Vault): boolean {
-  return Object.values(h.on[v.id] ?? {}).some((at) => at.seq === v.seq && at.sig === v.sig?.sig);
-}
-
-/// Whether `v`, held here, may be brought to a station as it is (a copy, or as shown in `POST /vault/vaults/latest`):
-/// one a station holds already is (every station is the lock's adversary, and it was given out); one held here alone
-/// only where none of its wraps is to a box its device has moved on from (a newer certificate of the same member's device
-/// the lock vouches for now, of another box) or to a device gone from the lock. A copy is never signed anew: a version is
-/// the same everywhere; the one to bring instead is made by giving the key on (`giveKept`).
-function bringable(inner: Inner, ws: string, v: Vault): boolean {
-  const h = held(inner, ws);
-  if (shown(h, v)) return true;
-  const lock = lockOf(inner, ws);
-  if (lock instanceof CoreError) return false;
-  return v.keys.every((k) => {
-    const whose = certOwners(lock, k.cert, true).filter((sub) => v.members.includes(sub));
-    if (whose.length === 0) return false;
-    return !boxesForDevice(h, k.cert.device).some((c) =>
-      c.at > k.cert.at && c.box !== k.cert.box && certOwners(lock, c, false).some((sub) => whose.includes(sub)));
-  });
+/// What pairing hands the new device over its link, each version only where it may leave as it is (`wrapsNow`); one
+/// that may not is not handed (its certificate is), the device reading it of a station once it is made anew.
+export function handedNow(inner: Inner, handed: readonly HandedVault[]): HandedVault[] {
+  return handed.map((x) => (x.vault === undefined || wrapsNow(inner, x.ws, x.vault) ? x : { ws: x.ws, cert: x.cert }));
 }
 
 /// The box key's public half this app keeps (BOX_PUB), as `install` reads it at the app's start: given so by a core put
@@ -3032,20 +3022,30 @@ function forgetIfOut(inner: Inner, ws: string, id: string, station: string): voi
 function askLatest(inner: Inner, address: string, ids: string[]): Effect.Effect<void> {
   const ws = ofAddress(address);
   const station = address.slice(ws.length + 1);
-  // (a version held here alone whose wraps no longer fit is not shown: it is made anew first, `giveKept`)
+  // Only versions that may leave as they are shown (`wrapsNow`, again as the request is sent): one that may not is
+  // asked about once it is made anew (`giveKept`), nothing taken or let go of it meanwhile.
   const all = ids.map((id) => held(inner, ws).vaults[id]).filter((v): v is Vault => v !== undefined);
-  const mine = all.filter((v) => bringable(inner, ws, v));
+  const mine = all.filter((v) => wrapsNow(inner, ws, v));
   if (mine.length < all.length) giveKept(inner, ws);
+  if (mine.length === 0) return Effect.void;
+  const asked = mine.map((v) => v.id);
+  let moved = false;
+  const guard = () => {
+    if (mine.every((v) => wrapsNow(inner, ws, v))) return true;
+    moved = true;
+    return false;
+  };
   return Effect.flatMap(
-    Effect.orElseSucceed(Effect.map(ask(inner, address, "POST", "/vault/vaults/latest", { held: mine }), (r) => arr(get(r, "vaults")) as Vault[]), () => [] as Vault[]),
+    Effect.orElseSucceed(Effect.map(ask(inner, address, "POST", "/vault/vaults/latest", { held: mine }, null, guard), (r) => arr(get(r, "vaults")) as Vault[]), () => [] as Vault[]),
     (latest) => Effect.sync(() => {
+      if (moved) return giveKept(inner, ws);
       const fit = fits(inner, ws);
       change(inner, ws, (h) => {
-        for (const v of latest) if (ids.includes(v.id)) holds(h, v, station, null, fit);
+        for (const v of latest) if (asked.includes(v.id)) holds(h, v, station, null, fit);
         // (it holds them: the copy of a station that lists one no more for this person; held here no longer as theirs)
         for (const v of latest) unheld(h, v.id, station);
       });
-      for (const id of ids) forgetIfOut(inner, ws, id, station);
+      for (const id of asked) forgetIfOut(inner, ws, id, station);
     }),
   );
 }
@@ -3117,12 +3117,12 @@ export function spread(inner: Inner, address: string, opts?: { cap?: AuthScopeCa
       }
       const guard = () => cap.isValid();
       if (want.vault !== null) {
-        // (a version held here alone whose wraps no longer fit waits, as it is sent, for the one made anew: `giveKept`)
+        // (a version whose wraps no longer fit waits, as it is sent, for the one made anew: `giveKept`)
         const copy = want.vault;
         let waits = false;
         const fresh = () => {
           if (!cap.isValid()) return false;
-          if (bringable(inner, ws, copy)) return true;
+          if (wrapsNow(inner, ws, copy)) return true;
           waits = true;
           return false;
         };
@@ -5857,8 +5857,9 @@ export class Vaults {
   /// longer fits is made anew with `wraps` (its key, its signer; `rebuilt` told of it before it goes, as creation keeps
   /// what it sends), but only once every station that may have taken the version before (no answer, a 5xx, a receipt
   /// that does not check) was read again and holds it not: holding it, that is the version written. Without `wraps`, or
-  /// with a station unread, it fails (`vault_wraps_moved`). `asIs`: a creation record sent before, kept as it is.
-  /// `pinned`: a key that must stay as it is (the box a join was asked for), else it fails as that key missing.
+  /// with a station unread, it fails (`vault_wraps_moved`). `sentBefore`: a version a run before may have sent (a
+  /// creation record replayed), so every station is read before one is made anew. `pinned`: a key that must stay as it
+  /// is (the box a join was asked for), else it fails as that key missing.
   #putVault(
     next: Vault,
     station: string,
@@ -5866,9 +5867,9 @@ export class Vaults {
     opts?: {
       query?: string;
       allowLocalFallback?: boolean;
-      wraps?: { key: Uint8Array; signer: Signer };
+      wraps?: { key: Uint8Array | (() => Effect.Effect<Uint8Array, CoreError>); signer: Signer };
       rebuilt?: (v: Vault) => Effect.Effect<void, CoreError>;
-      asIs?: boolean;
+      sentBefore?: boolean;
       pinned?: { device: string; box: string };
     },
   ): Effect.Effect<Vault, CoreError> {
@@ -5882,21 +5883,11 @@ export class Vaults {
         ? []
         : [station, ...writeHosts(inner, ws, next.id).filter((s) => s !== station)];
       const moved = () => fail("vault_wraps_moved", t("core-misc.vault.wrapsMoved"));
-      /// `next` checked as it is now: whether it may go as it is (`mayMake` false), or made anew to (`mayMake`).
-      const fitNow = (mayMake: boolean): Vault | "same" | null => {
-        if (opts?.asIs === true) return "same";
-        const lock = lockOf(inner, ws);
-        if (lock instanceof CoreError) return null;
-        const f = freshOf(inner, ws, lock, held(inner, ws).vaults[next.id], next, mayMake ? opts?.wraps ?? null : null);
-        if (f === null || f === "same") return f;
-        const pin = opts?.pinned;
-        return pin === undefined || f.keys.some((k) => k.cert.device === pin.device && k.cert.box === pin.box) ? f : null;
-      };
       // Stations that may hold `next` already, read again before any other version of its seq is made.
-      const unsure = new Set<string>();
+      const unsure = new Set<string>(opts?.sentBefore === true ? targets : []);
       /// `next` made fit to send: the version written where a station turned out to hold it (`unsure`), else nothing.
       const ready: Effect.Effect<Vault | null, CoreError> = Effect.gen(function* () {
-        if (fitNow(false) === "same") return null;
+        if (wrapsNow(inner, ws, next)) return null;
         for (const s of unsure) {
           const read = yield* Effect.result(readStationChecked(inner, `${ws}/${s}`, { force: true }));
           if (read._tag === "Failure" || !read.success) return yield* moved();
@@ -5904,9 +5895,13 @@ export class Vaults {
           if (at !== undefined && at.seq === next.seq && at.sig === next.sig.sig) return next;
         }
         unsure.clear();
-        const made = fitNow(true);
-        if (made === null) return yield* moved();
-        if (made === "same") return null;
+        const w = opts?.wraps;
+        if (w === undefined) return yield* moved();
+        const key = typeof w.key === "function" ? yield* w.key() : w.key;
+        const lock = lockOf(inner, ws);
+        if (lock instanceof CoreError) return yield* moved();
+        const made = freshOf(inner, ws, lock, held(inner, ws).vaults[next.id], next, key, w.signer);
+        if (made === null || !wrapsNow(inner, ws, made)) return yield* moved();
         if (opts?.pinned !== undefined && !made.keys.some((k) => k.cert.device === opts.pinned!.device && k.cert.box === opts.pinned!.box)) {
           return yield* fail("vault_box_missing", t("core-misc.vault.joinBoxMissing"));
         }
@@ -5921,7 +5916,7 @@ export class Vaults {
           let tripped = false;
           const guard = () => {
             if (!cap.isValid()) return false;
-            if (fitNow(false) === "same") return true;
+            if (wrapsNow(inner, ws, next)) return true;
             tripped = true;
             return false;
           };
@@ -7813,28 +7808,34 @@ export class Vaults {
         if (next === null) return yield* fail("vault_invalid", t("core-misc.vault.notTrusted"));
         if (opts?.onPrepared !== undefined) yield* opts.onPrepared(next);
       }
-      // A record made here goes with its wraps checked as it is sent, any made anew kept (`onPrepared`) before it goes,
-      // and refused where the recipients asked for exactly (`exactRecipients`) would change; one replayed (sent before, it
-      // may be on a station already) goes as it was kept, so the vault's first key is one everywhere.
+      // A record goes with its wraps checked as it is sent (`wrapsNow`); one made anew keeps its id and key, is kept
+      // (`onPrepared`) before it goes, and is refused where the recipients asked for exactly (`exactRecipients`) would
+      // change. A record replayed (a run before may have sent it: every station read first) is made anew with its own
+      // key, unsealed with this device's box key (the person is setting up: asked once).
       const made = key;
       const sent = next;
+      const replayKey = (): Effect.Effect<Uint8Array, CoreError> =>
+        Effect.gen(function* () {
+          const mine = sent.keys.find((k) => k.cert.device === who.device);
+          if (mine === undefined) return yield* fail("vault_wraps_moved", t("core-misc.vault.wrapsMoved"));
+          const priv = yield* self.#boxKey(t("core-misc.vault.reason.turnOn"));
+          if (boxPublic(priv) !== mine.cert.box) return yield* fail("vault_wraps_moved", t("core-misc.vault.wrapsMoved"));
+          return yield* Effect.try({ try: () => openSeal(priv, mine.wrapped, keyContext(self.ws, sent.id, sent.epoch)), catch: asCoreError });
+        });
       const put = yield* Effect.result(
         self.#putVault(next, on, vaultCap, {
           ...(opts?.allowLocalFallback === false ? { allowLocalFallback: false } : {}),
-          ...(made === null
-            ? { asIs: true }
-            : {
-                wraps: { key: made, signer },
-                rebuilt: (anew: Vault) =>
-                  Effect.gen(function* () {
-                    const devices = (x: Vault) => x.keys.map((k) => k.cert.device).sort().join(",");
-                    if (opts?.exactRecipients !== undefined && devices(anew) !== devices(sent)) {
-                      return yield* fail("vault_wraps_moved", t("core-misc.vault.wrapsMoved"));
-                    }
-                    if (opts?.onPrepared !== undefined) yield* opts.onPrepared(anew);
-                    next = anew;
-                  }),
-              }),
+          ...(made === null ? { sentBefore: true } : {}),
+          wraps: { key: made ?? replayKey, signer },
+          rebuilt: (anew: Vault) =>
+            Effect.gen(function* () {
+              const devices = (x: Vault) => x.keys.map((k) => k.cert.device).sort().join(",");
+              if (opts?.exactRecipients !== undefined && devices(anew) !== devices(sent)) {
+                return yield* fail("vault_wraps_moved", t("core-misc.vault.wrapsMoved"));
+              }
+              if (opts?.onPrepared !== undefined) yield* opts.onPrepared(anew);
+              next = anew;
+            }),
         }),
       );
       let v: Vault;
