@@ -1654,12 +1654,21 @@ fn old_pointer_now(kind : Int, x : Double, y : Double, button : Int, mods : Int,
       // On a finger's tap, a field keeps the keyboard while its surroundings are read or used. A mouse on nothing
       // still lets the focus go; another field takes it on its own tap. Words of the window's tree picked with the
       // pointer are no nothing: a press that began picking them (select_press, above) keeps a field's focus, as one on
-      // an old view's page's words does (focus_on_press), so what is written goes on and ⌘C copies what was picked.
-      None => if target == 0 &&
-        c.focus_allowed() != 0 &&
-        !(pointing() is Finger && c.field_focused()) &&
-        !(tree_picking() && picked.from.base != NoSel && c.field_focused()) {
-        c.focus_moved(0)
+      // an old view's page's words does (focus_on_press), so what is written goes on and ⌘C copies what was picked —
+      // except in a document viewer (`words_select_all`), where clicking the document shifts focus away from an outside
+      // field (e.g. the chat composer or find box) so ⌘A targets the document.
+      None => {
+        let keep_field = match picked.layer {
+          TreeScope(_, within) =>
+            picked.from.base != NoSel && !select_all_scopes.contains(within)
+          OldLayer(_) => false
+        }
+        if target == 0 &&
+          c.focus_allowed() != 0 &&
+          !(pointing() is Finger && c.field_focused()) &&
+          !(keep_field && c.field_focused()) {
+          c.focus_moved(0)
+        }
       }
     }
   } else if kind == 1 {
@@ -2618,6 +2627,14 @@ fn key_in(code : Int, mods : Int) -> Unit {
   // the system's menu's select all over words a finger picked: all of what they are in (finger_select.mbt)
   if code == key_select_all && picked.finger && !field_picks(c) {
     c.finger_select_all()
+    return
+  }
+  // ⌘A / Ctrl+A (or Edit → Select All) with no field focused: select all in the active words_picked scope.
+  if code == key_select_all &&
+    (mods & (mod_shift_key | mod_alt)) == 0 &&
+    !c.editors.contains(focus) &&
+    c.tree_select_all() {
+    h_request_frame()
     return
   }
   match (c.editors.get(focus), step) {

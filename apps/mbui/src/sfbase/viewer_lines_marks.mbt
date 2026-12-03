@@ -184,7 +184,12 @@ pub fn Viewer::lines_notes(self : Viewer) -> Array[LinesMark] {
 /// and let go.
 fn Viewer::lines_quote_picked(self : Viewer, p : @ui.WordsPicked, from_row : Int, to_row : Int) -> Unit {
   let words = p.text.trim(chars="\r\n").to_owned()
-  let lines = lines_span_of((self.lines_marks.count)(), self.lines_marks.line_at, from_row, p.first_at, to_row, p.last_at)
+  let n = (self.lines_marks.count)()
+  let lines = if @ui.picked_is_all() {
+    (1, md_max(1, n))
+  } else {
+    lines_span_of(n, self.lines_marks.line_at, from_row, p.first_at, to_row, p.last_at)
+  }
   @ui.picked_let_go()
   self.md_give([md_quote(self.file.name, lines, "", words, "")])
 }
@@ -199,7 +204,12 @@ fn Viewer::lines_mark_picked(self : Viewer, p : @ui.WordsPicked, from_row : Int,
   }
   self.lines_note_done()
   let words = p.text.trim(chars="\r\n").to_owned()
-  let lines = lines_span_of((m.count)(), m.line_at, from_row, p.first_at, to_row, p.last_at)
+  let n = (m.count)()
+  let lines = if @ui.picked_is_all() {
+    (1, md_max(1, n))
+  } else {
+    lines_span_of(n, m.line_at, from_row, p.first_at, to_row, p.last_at)
+  }
   let (whose, said, _) = md_quote(self.file.name, lines, "", words, "")
   let mark = self.lines_mark_whose() + lines_mark_of(lines)
   writing_quote(src, w, {

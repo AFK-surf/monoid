@@ -188,6 +188,8 @@ fn window_kept_ui_1() -> Array[WindowKept] {
   handle: 0,
   grab_x: 0.0,
   grab_y: 0.0,
+  all_scope: None,
+  all_text: None,
 }) }),
     kept_struct(fn() { let held = { ..desk }; fn() { desk.window_put(held) } }, fn() { desk.window_put({
   mutable_menus: [],
@@ -592,6 +594,7 @@ fn window_kept_ui_7() -> Array[WindowKept] {
     kept_ref(tree_edge, fn() { None }),
     kept_ref(tree_finger_hold, fn() { None }),
     kept_map(cmd_pick_scopes),
+    kept_map(select_all_scopes),
     kept_ref(cmd_hover, fn() { None }),
     kept_ref(cmd_pick_down, fn() { None }),
     kept_ref(cmd_pick_snapping, fn() { false }),
@@ -760,6 +763,8 @@ fn Picked::window_put(self : Picked, o : Picked) -> Unit {
   self.handle = o.handle
   self.grab_x = o.grab_x
   self.grab_y = o.grab_y
+  self.all_scope = o.all_scope
+  self.all_text = o.all_text
 }
 
 ///|

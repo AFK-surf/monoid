@@ -243,6 +243,29 @@ test "desk: a drive's text over the whole window, back to its folder; 目录 doc
 }
 
 ///|
+test "desk: DriveRead plain-text file supports Cmd+A select all across virtualized chunks, Cmd+C full copy, and Esc to clear before closing" {
+  let t = desk_tester("reader")
+  t.run_for(@sf.reader_place_ms)
+  assert_true(app.nav.top() is DriveRead(_))
+  let r = @sf.reading_for(reader_key({ station: "ws1/st1", root: Some(fix_docs), path: "长篇小说.txt" }))
+  guard r.book.get() is Some(book) else { fail("expected reader book loaded") }
+  assert_true((t.edit_can() & @hostapi.text_menu_select_all) != 0, msg="Select All enabled in DriveRead")
+  t.key(@ui.key_code_select_all, mods=@ui.mod_cmd)
+  t.draw()
+  assert_eq(t.ctx().selected_text(), book.text)
+  t.key(@ui.key_code_copy, mods=@ui.mod_cmd)
+  assert_eq(t.clipboard(), book.text)
+  // First Escape clears the selection without closing DriveRead; second Escape closes DriveRead.
+  t.key(@ui.key_escape)
+  t.draw()
+  assert_eq(t.ctx().selected_text(), "")
+  assert_true(app.nav.top() is DriveRead(_), msg="first Escape keeps DriveRead open")
+  t.key(@ui.key_escape)
+  t.draw()
+  assert_false(app.nav.top() is DriveRead(_), msg="second Escape closes DriveRead")
+}
+
+///|
 test "desk: a trackpad's two fingers going down a picture take it down; stopped short it goes back, far enough it closes; a mouse's wheel takes it nowhere" {
   let t = desk_tester("chat-preview-image")
   let v = viewer.get().unwrap()

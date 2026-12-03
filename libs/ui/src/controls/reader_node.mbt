@@ -458,6 +458,18 @@ fn reader_column_node(
     |> ignore
     col.box(fn(l) {
       l.over(Is(true)) |> ignore
+      @ui.words_picked(l)
+      @ui.words_select_all(l, fn() { book.text })
+      l
+      .on_key(fn(k) {
+        if k.code == @ui.key_escape && k.mods == 0 && r.panel.untracked() == NoPanel && @ui.picked_words_in(l) != "" {
+          @ui.picked_let_go()
+          true
+        } else {
+          false
+        }
+      })
+      |> ignore
       l.scrolls_window(
         @view.Scroll::list(),
         fn() { keys },
@@ -1216,6 +1228,7 @@ fn reader_find_node(col : @view.View, r : Reading, paper : () -> ReaderPaper, do
             reader_lit_over(b, s)
             b.box(fn(w) {
               w
+              .lends(@view.runs_picker, fn(_) { Is((0, 0)) })
               .words_runs(By(fn() {
                 match (m(), r.book.get()) {
                   (Some(x), Some(bk)) => reader_snippet(bk.chunks[x.chunk], x, paper().accent)

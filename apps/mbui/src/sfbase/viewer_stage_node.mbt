@@ -492,6 +492,21 @@ fn lines_stage_node(
   }
   let shell = parent.box(fn(r) { r.over(Is(true)).row(Is(true)) |> ignore })
   let holds = shell.box(fn(h) { h.grow(Is(1.0)).basis(Is(Some(0.0))).min_width(Is(Some(0.0))) |> ignore })
+  @ui.words_select_all(
+    holds,
+    fn() {
+      let n = @signals.untracked(count)
+      let sb = StringBuilder()
+      for k in 0..<n {
+        if k > 0 {
+          sb.write_char('\n')
+        }
+        sb.write_string(line(k))
+      }
+      sb.to_string()
+    },
+    has_text=fn() { @signals.untracked(count) > 0 },
+  )
   shell.box(fn(g) { g.width(By(fn() { Some(side_room()) })) |> ignore }) |> ignore
   holds.scrolls_window(
     @view.Scroll::list(),

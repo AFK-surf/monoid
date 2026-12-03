@@ -234,3 +234,32 @@ test "code viewer multi-line selection quotes exact line range and Escape clears
   let faults = t.audit().filter(fn(f) { f.contains("viewer_stage_node") || f.contains("viewer_lines_marks") })
   assert_eq(faults, [], msg="no layout faults in code viewer: " + faults.join("; "))
 }
+
+///|
+test "code viewer: Cmd+A selects all code without line numbers, copies full text, clears on Escape, and yields to focused note field" {
+  let (t, v) = code_marks_tester()
+  t.draw()
+  assert_true((t.edit_can() & @hostapi.text_menu_select_all) != 0, msg="Select All enabled in code viewer")
+  t.key(@ui.key_code_select_all, mods=@ui.mod_cmd)
+  t.draw()
+  let want = code_marks_sample.join("\n")
+  assert_eq(t.ctx().selected_text(), want)
+  assert_false(t.ctx().selected_text().contains("\u2007"), msg="gutter numbers excluded")
+  t.key(@ui.key_code_copy, mods=@ui.mod_cmd)
+  assert_eq(t.clipboard(), want)
+  // Escape clears selection while keeping the code viewer open.
+  t.key(@ui.key_escape)
+  t.draw()
+  assert_eq(t.ctx().selected_text(), "")
+  assert_true(viewer.get() is Some(_), msg="first Escape only cleared selection")
+  // While editing a note field, Cmd+A selects the note input text instead of the code.
+  let (x, y, w, h) = md_words_at(t, "export const estimate = 66;")
+  t.drag(x + 1.0, y + h / 2.0, x + w - 1.0, y + h / 2.0)
+  t.frame()
+  t.tap_text("批注")
+  t.type_text("note text")
+  t.key(@ui.key_code_select_all, mods=@ui.mod_cmd)
+  t.draw()
+  assert_eq(v.lines_marks.note.selection(), (0, 9), msg="Cmd+A selects focused note field")
+  assert_eq(t.ctx().selected_text(), "")
+}

@@ -375,6 +375,10 @@ priv struct Picked {
   mut handle : Int
   mut grab_x : Double
   mut grab_y : Double
+  /// whole-scope Select All (⌘A / Ctrl+A): every words_runs node in this scope highlights full text (including rows
+  /// scrolled in later), and `all_text` (when set for virtualized documents) supplies the full clipboard text
+  mut all_scope : @view.NodeId?
+  mut all_text : (() -> String)?
 }
 
 ///|
@@ -395,6 +399,8 @@ let picked : Picked = {
   handle: 0,
   grab_x: 0.0,
   grab_y: 0.0,
+  all_scope: None,
+  all_text: None,
 }
 
 ///|
@@ -1000,6 +1006,10 @@ fn tsv_cell_escape(s : String) -> String {
 /// table selections serialize as TSV (tabs between columns, padding skipped empty columns, quoting cells containing
 /// tabs/newlines/quotes), while single-cell selections output the raw substring.
 fn selected_words() -> String {
+  match (picked.all_scope, picked.all_text) {
+    (Some(scope_id), Some(get_all)) if tree_scope_live(scope_id) => return get_all()
+    _ => ()
+  }
   let spans : Array[SelSpan] = []
   picked.spans.each(fn(k, s) {
     if s.a < s.b {
@@ -1087,6 +1097,8 @@ fn select_none() -> Unit {
   picked.finger = false
   picked.island = None
   picked.snap = false
+  picked.all_scope = None
+  picked.all_text = None
   finger_let_go()
   select_edge_stop()
   picked_told()
@@ -1780,6 +1792,8 @@ fn Ctx::select_press(self : Ctx, x : Double, y : Double, clicks : Int, mods? : I
     picked.dragging = true
     picked.word = None
     picked.snap = false
+    picked.all_scope = None
+    picked.all_text = None
     self.select_to(x, y)
     picked.list = outer_scroll(self, x, y)
     picked.across = across_scroll(self, x, y)

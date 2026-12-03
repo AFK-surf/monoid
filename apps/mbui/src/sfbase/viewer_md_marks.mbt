@@ -212,6 +212,9 @@ fn Viewer::md_picked(self : Viewer) -> (@ui.WordsPicked, Int, Int)? {
 fn Viewer::md_where(self : Viewer, from : Int, to : Int, words : String) -> (Int, (Int, Int), String) {
   match self.md_book() {
     Some(b) => {
+      if @ui.picked_is_all() {
+        return (0, (1, md_line_at(b.text, b.text.length())), "")
+      }
       let (at, l0, l1) = md_place_of(b.text, b.starts, from, to, words)
       (at, (l0, l1), md_section_at(b, at))
     }

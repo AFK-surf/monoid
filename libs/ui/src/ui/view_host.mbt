@@ -734,6 +734,7 @@ fn view_forget() -> Unit {
   view_over_words.val = false
   view_point_owed.val = false
   cmd_hover_clear()
+  select_all_scopes.clear()
   view_fingers[0] = -1
   view_fingers[1] = -1
   view_fingers[2] = 0
@@ -6487,7 +6488,11 @@ fn view_pointer_now(tree : @view.Tree, kind : Int, x : Double, y : Double, butto
         }
         Nothing => {
           if button != 2 {
-            view_press_unfocused(g())
+            if pointing() is Mouse && tree_in_select_all_scope(tree, x, y) is Some(_) {
+              g().blur()
+            } else {
+              view_press_unfocused(g())
+            }
           }
           view_held.val = Some(Nowhere)
           view_nothing_down.val = if button != 2 { Some((x, y)) } else { None }

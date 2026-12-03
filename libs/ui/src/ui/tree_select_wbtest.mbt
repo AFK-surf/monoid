@@ -882,3 +882,165 @@ test "Shift+click updates picked_now.made, works in scrolls_window after prepend
   assert_eq(clicks.val, 1)
   assert_eq(t.ctx().selected_text(), "")
 }
+
+///|
+test "words_select_all: Cmd/Ctrl+A selects whole virtualized document, highlights scrolled-in rows, skips gutters, copies full text, and clears on Escape" {
+  let t = Tester::new(fn(_c) {  }, w=400.0, h=140.0)
+  t.check_looks(false)
+  let s = @view.Scroll::list()
+  let place : @view.ListPlace[Int] = @view.ListPlace::new()
+  let rows = Array::makei(40, fn(i) { "line \{i} payload" })
+  let full_text = rows.join("\n")
+  let keys = Array::makei(rows.length(), fn(i) { i })
+  let look : @view.WordsLook = { size: 15.0, weight: 400, line: 22.0, wrap: false, tracking: @view.letters_own, balance: false, max_lines: 0 }
+  let body_nodes : Map[Int, @view.View] = Map([])
+  let gutter_nodes : Map[Int, @view.View] = Map([])
+  set_view_app(fn(root) {
+    root.box(fn(page) {
+      page.width(Is(Some(400.0))).height(Is(Some(140.0))) |> ignore
+      words_picked(page)
+      words_select_all(page, fn() { full_text })
+      page.scrolls_window(s, fn() { keys }, est=24.0, place~, fn(row, i) {
+        row.row(Is(true)).height(Is(Some(24.0))) |> ignore
+        row.box(fn(g) {
+          g.width(Is(Some(40.0))).lends(@view.runs_picker, fn(_) { Is((0, 0)) }) |> ignore
+          g.box(fn(num) {
+            num.words_runs(Is([plain("\{i + 1}")]), ink=0x888888FFL, look~) |> ignore
+            gutter_nodes[i] = num
+          })
+          |> ignore
+        })
+        |> ignore
+        row.box(fn(b) {
+          b.words_runs(Is([plain(rows[i])]), ink=0x333333FFL, look~) |> ignore
+          body_nodes[i] = b
+        })
+        |> ignore
+      })
+      |> ignore
+    })
+    |> ignore
+  })
+  t.draw()
+  // Edit → Select All is enabled immediately on opening the document (even with nothing clicked).
+  assert_true((t.edit_can() & @hostapi.text_menu_select_all) != 0, msg="edit_can enables Select All")
+  // Shift+Cmd+A must not trigger document select-all.
+  t.key(key_code_select_all, mods=mod_cmd | mod_shift_key)
+  t.draw()
+  assert_eq(t.ctx().selected_text(), "")
+  // Cmd+A selects all of the document, highlights visible body rows, leaves gutters unhighlighted, and copies all 40 lines.
+  t.key(key_code_select_all, mods=mod_cmd)
+  t.draw()
+  assert_true(picked_is_all(), msg="picked_is_all set")
+  assert_eq(t.ctx().selected_text(), full_text)
+  assert_true((t.edit_can() & @hostapi.text_menu_copy) != 0, msg="edit_can enables Copy after Select All")
+  assert_true(body_nodes.get(0).unwrap().runs_picked_now().1 > 0, msg="row 0 highlighted")
+  assert_eq(gutter_nodes.get(0).unwrap().runs_picked_now(), (0, 0), msg="gutter stays unhighlighted")
+  t.key(key_code_copy, mods=mod_cmd)
+  assert_eq(t.clipboard(), full_text)
+  // Scrolling down mounts off-screen rows that were never visible at Cmd+A time; they must highlight automatically.
+  place.bring(25)
+  t.draw()
+  let mut saw_late = false
+  for i, node in body_nodes {
+    if i >= 20 && !node.shown_nowhere() {
+      saw_late = true
+      assert_true(node.runs_picked_now().1 > 0, msg="late row \{i} highlighted on scroll")
+      assert_eq(gutter_nodes.get(i).unwrap().runs_picked_now(), (0, 0), msg="late gutter \{i} unhighlighted")
+    }
+  }
+  assert_true(saw_late, msg="scrolled to off-screen rows")
+  // Escape clears selection and unhighlights every visible row.
+  t.key(key_escape)
+  t.draw()
+  assert_false(picked_is_all(), msg="picked_is_all cleared")
+  assert_eq(t.ctx().selected_text(), "")
+  for i, node in body_nodes {
+    if !node.shown_nowhere() {
+      assert_eq(node.runs_picked_now(), (0, 0), msg="row \{i} cleared after Escape")
+    }
+  }
+}
+
+///|
+test "words_select_all: focused field wins Cmd+A; clicking document text or margin blurs outside field; modal blocks obscured document" {
+  let f = Field::new(text="composer draft")
+  let modal = @signals.signal(false)
+  let t = Tester::new(fn(_c) {  }, w=500.0, h=200.0)
+  t.check_looks(false)
+  let look : @view.WordsLook = { size: 15.0, weight: 400, line: 22.0, wrap: true, tracking: @view.letters_own, balance: false, max_lines: 0 }
+  set_view_app(fn(root) {
+    root.box(fn(row) {
+      row.row(Is(true)).width(Is(Some(500.0))).height(Is(Some(200.0))) |> ignore
+      row.box(fn(left) {
+        left.width(Is(Some(220.0))).height(Is(Some(200.0))) |> ignore
+        words_picked(left)
+        field(left, f, placeholder="draft") |> ignore
+      })
+      |> ignore
+      row.box(fn(doc) {
+        doc.width(Is(Some(280.0))).height(Is(Some(200.0))).padding(Is((20.0, 20.0, 20.0, 20.0))) |> ignore
+        words_picked(doc, apart=true)
+        words_select_all(doc, fn() { "alpha line\nbeta line" })
+        doc.box(fn(p) { p.words_runs(Is([plain("alpha line\nbeta line")]), ink=0x333333FFL, look~) |> ignore }) |> ignore
+      })
+      |> ignore
+    })
+    |> ignore
+    root.box(fn(m) { m.over(Is(true)).modal(By(fn() { modal.get() })) |> ignore }) |> ignore
+  })
+  t.draw()
+  // Focus field: Cmd+A selects the field text, not the side-panel document.
+  f.focus()
+  t.draw()
+  t.key(key_code_select_all, mods=mod_cmd)
+  t.draw()
+  assert_eq(f.selection(), (0, 14))
+  assert_eq(t.ctx().selected_text(), "")
+  // Click on the document's blank margin: blurs the field so Ctrl+A selects the document.
+  t.tap(480.0, 180.0)
+  t.draw()
+  t.key(key_code_select_all, mods=mod_ctrl)
+  t.draw()
+  assert_eq(t.ctx().selected_text(), "alpha line\nbeta line")
+  // Re-focus field, then click directly on text inside the document: also blurs the field so Cmd+A selects the document.
+  f.focus()
+  t.draw()
+  let (dx, dy, _, dh) = t.rect_of("alpha line").unwrap()
+  t.tap(dx + 4.0, dy + dh / 2.0)
+  t.draw()
+  t.key(key_code_select_all, mods=mod_cmd)
+  t.draw()
+  assert_eq(t.ctx().selected_text(), "alpha line\nbeta line")
+  // Modal over the document blocks Select All and disables edit_can Select All.
+  t.key(key_escape)
+  t.draw()
+  modal.set(true)
+  t.draw()
+  assert_eq(t.edit_can() & @hostapi.text_menu_select_all, 0, msg="modal blocks edit_can Select All")
+  t.key(key_code_select_all, mods=mod_cmd)
+  t.draw()
+  assert_eq(t.ctx().selected_text(), "")
+}
+
+///|
+test "words_select_all works with hardware keyboard when pointing is Finger (e.g. iPad)" {
+  let t = Tester::new(fn(_c) {  }, w=400.0, h=200.0, platform=2, pointing=Finger)
+  t.check_looks(false)
+  let look : @view.WordsLook = { size: 15.0, weight: 400, line: 22.0, wrap: true, tracking: @view.letters_own, balance: false, max_lines: 0 }
+  set_view_app(fn(root) {
+    root.box(fn(doc) {
+      doc.width(Is(Some(400.0))).height(Is(Some(200.0))) |> ignore
+      words_picked(doc)
+      words_select_all(doc, fn() { "tablet document body" })
+      doc.box(fn(p) { p.words_runs(Is([plain("tablet document body")]), ink=0x333333FFL, look~) |> ignore }) |> ignore
+    })
+    |> ignore
+  })
+  t.draw()
+  t.key(key_code_select_all, mods=mod_cmd)
+  t.draw()
+  assert_eq(t.ctx().selected_text(), "tablet document body")
+  t.key(key_code_copy, mods=mod_cmd)
+  assert_eq(t.clipboard(), "tablet document body")
+}

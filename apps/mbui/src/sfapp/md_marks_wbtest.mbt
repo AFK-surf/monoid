@@ -219,3 +219,30 @@ test "a phone: a tap on the words finishes the note being written; the reader's 
   t.run_for(@ui.move_most_ms)
   assert_true(t.find("1 条标注") is Some(_), msg="the foot back as they go")
 }
+
+///|
+test "Markdown viewer: Cmd+A selects all document text, copies it, Esc clears selection before closing, and Cmd+F search field keeps Cmd+A" {
+  let (t, v) = md_marks_tester()
+  t.run_for(@sf.reader_place_ms)
+  t.draw()
+  assert_true((t.edit_can() & @hostapi.text_menu_select_all) != 0, msg="Select All enabled in Markdown reader")
+  t.key(@ui.key_code_select_all, mods=@ui.mod_cmd)
+  t.draw()
+  assert_eq(t.ctx().selected_text(), md_marks_text)
+  t.key(@ui.key_code_copy, mods=@ui.mod_cmd)
+  assert_eq(t.clipboard(), md_marks_text)
+  // First Escape clears selection without closing the viewer.
+  t.key(@ui.key_escape)
+  t.draw()
+  assert_eq(t.ctx().selected_text(), "")
+  assert_true(viewer.get() is Some(_), msg="first Escape clears selection")
+  // Open Find (Cmd+F), type a query, press Cmd+A: selects the search input, not the document.
+  t.key(@ui.key_of_char('f'), mods=@ui.mod_cmd)
+  t.draw()
+  t.type_text("截图")
+  t.key(@ui.key_code_select_all, mods=@ui.mod_cmd)
+  t.draw()
+  let r = @sf.reading_for(v.read_key())
+  assert_eq(r.search.selection(), (0, 2), msg="Cmd+A selects search box text")
+  assert_eq(t.ctx().selected_text(), "")
+}
