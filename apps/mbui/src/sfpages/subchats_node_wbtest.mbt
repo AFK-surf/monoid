@@ -17,6 +17,13 @@ fn subchat_of(
     archived,
     note: "",
     led: true,
+    tone: "",
+    state_lead_text: "",
+    state_rest: "",
+    last: "",
+    station_emoji: "",
+    station_icon: "",
+    agents: [],
   }
 }
 
@@ -269,65 +276,172 @@ fn subchats_tester_on(opened : @signals.Signal[Array[@sfbase.OpenedChat]], platf
 }
 
 ///|
-fn word_rect(t : @ui.Tester, text : String) -> (Double, Double, Double, Double) raise {
-  for w in t.words() {
-    if w.0 == text {
-      return (w.1, w.2, w.3, w.4)
-    }
-  }
-  fail("expected drawn words: " + text)
+/// A sub-chat as the core says it now: its tone, its line's lead and what follows it, its last message, its agents.
+fn subchat_told(
+  session : String,
+  tone? : String = "",
+  mark? : String = "",
+  lead? : String = "",
+  state_text? : String = "",
+  rest? : String = "",
+  last? : String = "",
+  agents? : Array[@sfbase.RowAgent] = [],
+  archived? : Bool = false,
+) -> @sfbase.OpenedChat {
+  { ..subchat_of(session, mark~, lead~, state_text~, archived~), tone, state_rest: rest, last, agents }
 }
 
 ///|
-test "single-line subchat row follows desktop row_least (36) and centers vertically; two-line row stays symmetric and first-line aligned" {
+fn agent_of(maker : String, runtime : String, text : String) -> @sfbase.RowAgent {
+  { key: maker + runtime, maker, runtime, text }
+}
+
+///|
+test "a sub-chat's row is a chat list's row: as high as one on either input, its title and line where a list row has them" {
+  for platform in [0, 1] {
+    let opened : @signals.Signal[Array[@sfbase.OpenedChat]] = @signals.signal([
+      subchat_told("busy", tone="busy", mark="run"),
+      subchat_told("asks", tone="wait", mark="block", lead="need", state_text="要你帮忙：磁盘满了", rest="磁盘满了"),
+    ])
+    let t = subchats_tester_on(opened, platform)
+    // (a chat's row's height: the theme's, grown as its two lines' words are at this size of words, list_looks_at;
+    // one with nothing under its title as high as one with its line)
+    let row_h = @sf.theme().chat_list.row_h
+    let busy = t.query(Button, label="子会话 busy").unwrap().rect
+    let asks = t.query(Button, label="子会话 asks").unwrap().rect
+    assert_true(busy.3 >= row_h - 0.5, msg="platform \{platform}: a row \{busy.3} high, a chat row's \{row_h} at least")
+    assert_true((busy.3 - asks.3).abs() < 0.5, msg="platform \{platform}: \{busy.3} vs \{asks.3}")
+    // (the line said whole after its bell: its lead a mark of its own, not words)
+    assert_true(t.find("磁盘满了") is Some(_), msg="what follows the lead")
+    assert_true(t.find("要你帮忙：磁盘满了") is None, msg="the lead drawn as words")
+    assert_eq(list_faults(t), [])
+  }
+}
+
+///|
+test "a sub-chat's mark says its tone as a chat list's row's does: at work, asking, failed; none ended or archived" {
   let opened : @signals.Signal[Array[@sfbase.OpenedChat]] = @signals.signal([
-    subchat_of("single", mark="run"),
-    subchat_of("two", mark="run", state_text="正在跑测试"),
+    subchat_told("busy", tone="busy", mark="run"),
+    subchat_told("wait", tone="wait", lead="need", state_text="要你帮忙：看一下", rest="看一下"),
+    subchat_told("fail", tone="alert", mark="failed", state_text="出错了"),
+    // (a core before `tone`: worked out of its mark and lead)
+    subchat_told("old-run", mark="run"),
+    subchat_told("old-block", mark="block"),
   ])
   let t = subchats_tester_on(opened, 0)
-  let r1 = t.query(Button, label="子会话 single").unwrap().rect
-  let w1 = word_rect(t, "子会话 single")
-  assert_true((r1.3 - 36.0).abs() < 0.5, msg="desktop single-line row height should be 36, got \{r1.3}")
-  let top1 = w1.1 - r1.1
-  let bot1 = r1.1 + r1.3 - (w1.1 + w1.3)
-  assert_true((top1 - bot1).abs() <= 1.0, msg="desktop single-line row must center vertically: top=\{top1} bot=\{bot1}")
-  let r2 = t.query(Button, label="子会话 two").unwrap().rect
-  let w2_title = word_rect(t, "子会话 two")
-  let w2_state = word_rect(t, "正在跑测试")
-  let top2 = w2_title.1 - r2.1
-  let bot2 = r2.1 + r2.3 - (w2_state.1 + w2_state.3)
-  assert_true((top2 - bot2).abs() <= 1.0, msg="two-line row must have symmetric padding: top=\{top2} bot=\{bot2}")
-  assert_eq(list_faults(t), [])
-  // Dynamic state_text removal returns a two-line row to centered 36pt single-line geometry
-  opened.set([subchat_of("two", mark="run")])
+  let said = fn(tone : String) { t.all(Image, label=@sf.t("web-main.chatMark." + tone)).length() }
+  assert_eq(said("busy"), 2)
+  assert_eq(said("wait"), 2)
+  // (the failed one's red dot, and the bell leading the asking one's line, said so as a chat list's row says it)
+  assert_eq(said("alert"), 2)
+  opened.set([subchat_told("done", lead="done", state_text="做完了：好了", rest="好了"), subchat_told("arch", tone="busy", mark="run", archived=true)])
   t.run_for(@ui.move_most_ms)
-  let r2_one = t.query(Button, label="子会话 two").unwrap().rect
-  let w2_one = word_rect(t, "子会话 two")
-  assert_true((r2_one.3 - 36.0).abs() < 0.5, msg="row after clearing state_text should shrink to 36, got \{r2_one.3}")
-  let top_one = w2_one.1 - r2_one.1
-  let bot_one = r2_one.1 + r2_one.3 - (w2_one.1 + w2_one.3)
-  assert_true((top_one - bot_one).abs() <= 1.0, msg="row after clearing state_text must center vertically: top=\{top_one} bot=\{bot_one}")
+  // (none at work: the done one leads; the archived one folded, then shown)
+  t.click(Button, label=archived_label())
+  t.run_for(@ui.move_most_ms)
+  assert_true(shown(t, "done") && shown(t, "arch"))
+  for tone in ["busy", "wait", "alert", "done"] {
+    assert_eq(said(tone), 0, msg="no \{tone} mark on an ended or archived sub-chat")
+  }
   assert_eq(list_faults(t), [])
 }
 
 ///|
-test "single-line subchat row on touch keeps 44pt row_least and centers its single line vertically" {
+test "a sub-chat's agents stand at its row's end, a maker once, past three +N, read out by their models" {
+  let agents = [
+    agent_of("anthropic", "claude", "Claude Opus 5.5"),
+    agent_of("anthropic", "claude", "Claude Sonnet 5.5"),
+    agent_of("openai", "codex", "GPT-6.2 Astra"),
+    agent_of("google", "gemini", "Gemini 4 Neon"),
+    agent_of("deepseek", "dsh", "DeepSeek V5"),
+    agent_of("qwen", "dsh", "Qwen 4 Max"),
+  ]
   let opened : @signals.Signal[Array[@sfbase.OpenedChat]] = @signals.signal([
-    subchat_of("single", mark="run"),
-    subchat_of("two", mark="run", state_text="正在跑测试"),
+    subchat_told("many", tone="busy", mark="run", agents~),
+    subchat_told("one", tone="busy", mark="run", agents=[agent_of("openai", "codex", "GPT-6.2 Astra")]),
   ])
-  let t = subchats_tester_on(opened, 1)
-  let r1 = t.query(Button, label="子会话 single").unwrap().rect
-  let w1 = word_rect(t, "子会话 single")
-  assert_true((r1.3 - 44.0).abs() < 0.5, msg="touch single-line row height should be 44, got \{r1.3}")
-  let top1 = w1.1 - r1.1
-  let bot1 = r1.1 + r1.3 - (w1.1 + w1.3)
-  assert_true((top1 - bot1).abs() <= 1.0, msg="touch single-line row must center vertically: top=\{top1} bot=\{bot1}")
-  let r2 = t.query(Button, label="子会话 two").unwrap().rect
-  let w2_title = word_rect(t, "子会话 two")
-  let w2_state = word_rect(t, "正在跑测试")
-  let top2 = w2_title.1 - r2.1
-  let bot2 = r2.1 + r2.3 - (w2_state.1 + w2_state.3)
-  assert_true((top2 - bot2).abs() <= 1.0, msg="touch two-line row must have symmetric padding: top=\{top2} bot=\{bot2}")
+  let t = subchats_tester_on(opened, 0)
+  let named = agents.map(fn(a) { a.text }).join(@sf.t("web-main.list.separator"))
+  guard t.query(Image, label=named) is Some(marks) else { fail("expected the agents' marks named by their models") }
+  let row = t.query(Button, label="子会话 many").unwrap().rect
+  // (five makers: three marks and +2, in the row's foot's end corner)
+  assert_true(t.find("+2") is Some(_), msg="past three makers, +N")
+  assert_true(marks.rect.0 + marks.rect.2 <= row.0 + row.2 && marks.rect.0 > row.0 + row.2 / 2.0, msg="at the row's end")
+  assert_true(marks.rect.1 > row.1 + row.3 / 2.0 - 1.0, msg="in its second line")
+  assert_true(t.query(Image, label="GPT-6.2 Astra") is Some(_), msg="one agent's mark read out by its model")
   assert_eq(list_faults(t), [])
+}
+
+///|
+test "a sub-chat with nothing to say of where it stands says its last message; an archived one says neither" {
+  let opened : @signals.Signal[Array[@sfbase.OpenedChat]] = @signals.signal([
+    subchat_told("quiet", tone="busy", mark="run", last="我先把现状过一遍"),
+    subchat_told("said", tone="wait", lead="need", state_text="要你帮忙：看一下", rest="看一下", last="不该显示"),
+    subchat_told("gone", archived=true, state_text="归档前的残留", last="归档前的话"),
+  ])
+  let t = subchats_tester_on(opened, 0)
+  assert_true(t.find("我先把现状过一遍") is Some(_))
+  assert_true(t.find("不该显示") is None, msg="where it stands said over its last message")
+  t.click(Button, label=archived_label())
+  t.run_for(@ui.move_most_ms)
+  assert_true(shown(t, "gone"))
+  assert_true(t.find("归档前的残留") is None && t.find("归档前的话") is None)
+  assert_eq(list_faults(t), [])
+}
+
+///|
+test "a sub-chat's station mark stands at its first line's end and reads out its station's name" {
+  let with_station : @sfbase.OpenedChat = {
+    ..subchat_told("st", tone="busy", mark="run", agents=[agent_of("anthropic", "claude", "Claude Opus 5.5")]),
+    chat: { station: "ws/maple", session: "st", title: "子会话 st", station_name: "Maple" },
+    station_icon: "glyph:laptop:teal",
+  }
+  let plain = subchat_told("alone", tone="busy", mark="run")
+  let opened : @signals.Signal[Array[@sfbase.OpenedChat]] = @signals.signal([with_station, plain])
+  let t = subchats_tester_on(opened, 0)
+  guard t.query(Image, label="Maple") is Some(mark) else { fail("expected station mark named Maple") }
+  let row = t.query(Button, label="子会话 st").unwrap().rect
+  assert_true(mark.rect.0 + mark.rect.2 <= row.0 + row.2 && mark.rect.0 > row.0 + row.2 / 2.0, msg="at the row's end")
+  assert_true(mark.rect.1 < row.1 + row.3 / 2.0, msg="in its first line")
+  assert_eq(list_faults(t), [])
+}
+
+///|
+test "opened_summary_tone and subchats_summary_mark_node match top-level chat marks" {
+  let run = subchat_told("r", tone="busy", mark="run")
+  let card_wait = subchat_told("w", tone="wait")
+  let run_with_card = subchat_told("rw", tone="wait", mark="run")
+  let fail = subchat_told("f", tone="alert", mark="failed")
+  assert_eq(opened_summary_tone([run]), "run")
+  assert_eq(opened_summary_tone([run, card_wait]), "need")
+  assert_eq(opened_summary_tone([run, card_wait, fail]), "fail")
+  assert_eq(opened_summary_tone([subchat_told("done", lead="done")]), "")
+  assert_eq(subchats_need_count([run, card_wait]), 1)
+  assert_eq(subchats_running_count([run, card_wait]), 1)
+  // A running sub-chat waiting on a card shows a wait mark, so it counts once under need and not under running.
+  assert_eq(subchats_running_count([run_with_card]), 0)
+  assert_eq(subchats_need_count([run_with_card]), 1)
+
+  let tone : @signals.Signal[String] = @signals.signal("need")
+  let t = @ui.Tester::new(fn(_c) {  }, w=120.0, h=40.0, platform=0)
+  t.check_looks(false)
+  @ui.set_view_app(fn(root) {
+    root.row(Is(true)).lines_up(Is(Some(Middle))) |> ignore
+    subchats_summary_mark_node(root, fn() { tone.get() })
+  })
+  t.draw()
+  t.run_for(@ui.move_most_ms)
+  let blue = @ui.tree_theme().color(@sf.mark_blue)
+  let red = @ui.tree_theme().color(@sf.mark_red)
+  assert_true(t.drawn_rects().iter().any(fn(r) { r.4 == blue }), msg="need mark must use mark_blue")
+  tone.set("fail")
+  t.run_for(@ui.move_most_ms)
+  assert_true(t.drawn_rects().iter().any(fn(r) { r.4 == red }), msg="fail mark must use mark_red")
+  tone.set("run")
+  t.run_for(@ui.move_most_ms)
+  assert_true(t.drawn_lines().iter().any(fn(l) { l.5 == @sf.mark_yellow() }), msg="run mark must use mark_yellow spokes")
+  tone.set("")
+  t.run_for(@ui.move_most_ms)
+  assert_eq(t.drawn_rects().filter(fn(r) { r.4 == blue || r.4 == red }).length(), 0)
+  assert_eq(t.drawn_lines().filter(fn(l) { l.5 == @sf.mark_yellow() }).length(), 0)
 }

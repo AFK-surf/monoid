@@ -97,9 +97,7 @@ pub extern "C" fn pion_core_runtime_on_wake() -> Int64 {
 
 fn handle_runtime_subscribe(_sess : RuntimeSession, id : Int64, topic : protocol::Topic) -> Option[protocol::CoreEvent] {
   let tname = topic.name
-  let val_opt : Option[base_codec::Json] = if tname == "releases" {
-    Some(base_codec::json_obj([("told", base_codec::json_int(0))]))
-  } else if tname == "decisions" {
+  let val_opt : Option[base_codec::Json] = if tname == "decisions" {
     Some(base_codec::json_obj([("items", base_codec::json_arr([]))]))
   } else {
     None

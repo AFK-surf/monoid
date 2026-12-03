@@ -3,7 +3,8 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { once } from "node:events";
-import { existsSync, mkdtempSync, readFileSync, rmSync, watch, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { type AddressInfo, type Socket, createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -21,15 +22,33 @@ const alive = (pid: number): boolean => {
 
 test("git past its deadline is ended with what it started, and its end is heard", async (t) => {
   const dir = mkdtempSync(join(tmpdir(), "repo-git-deadline-"));
-  const changes = watch(dir);
+  const sockets = new Set<Socket>();
+  const server = createServer();
+  let gotPid!: (pid: number) => void;
+  const pidReady = new Promise<number>((resolve) => { gotPid = resolve; });
+  server.on("connection", (socket) => {
+    sockets.add(socket);
+    let text = "";
+    socket.setEncoding("utf8");
+    socket.on("data", (chunk) => { text += chunk; });
+    socket.on("end", () => {
+      const n = Number(text.trim());
+      if (Number.isSafeInteger(n) && n > 1) gotPid(n);
+    });
+    socket.on("close", () => sockets.delete(socket));
+  });
   try {
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    const { port } = server.address() as AddressInfo;
     execFileSync("git", ["init", "-q", dir]);
-    const pidFile = join(dir, "child.pid");
     // The child holds Git's stdout. Removing its script also releases it if the test fails.
+    // Report the PID over loopback TCP instead of fs.watch(dir), whose FSEvents delivery can drop or stall on macOS.
     writeFileSync(join(dir, "child.cjs"), `const fs = require("node:fs");
+const net = require("node:net");
 const hold = fs.watch(__filename, () => hold.close());
-fs.writeFileSync("child.tmp", String(process.pid));
-fs.renameSync("child.tmp", "child.pid");
+const sock = net.connect(${port}, "127.0.0.1", () => sock.end(String(process.pid)));
+sock.on("error", () => {});
 `);
     // Hold the git deadline until its grandchild holds stdout. The signal, the grace period, and both processes are real.
     let expire: (() => void) | undefined;
@@ -41,13 +60,13 @@ fs.renameSync("child.tmp", "child.pid");
     // Git can forward a signal to its alias shell. The shell waits for a separate child that inherits stdout.
     const alias = 'alias.slow=!f() { "$@" & wait "$!"; }; f';
     const ended = runRepoGit(dir, ["-c", alias, "slow", process.execPath, "child.cjs"], 300, true);
-    const childPid = async () => {
-      while (!existsSync(pidFile)) await once(changes, "change", { signal: t.signal });
-      return Number(readFileSync(pidFile, "utf8").trim());
-    };
     let pid: number;
     try {
-      pid = await Promise.race([childPid(), ended.then(() => assert.fail("git ended before its child published a PID"))]);
+      pid = await wall.within(
+        10_000,
+        Promise.race([pidReady, ended.then(() => assert.fail("git ended before its child published a PID"))]),
+        "git's grandchild did not report its PID",
+      );
       assert.ok(Number.isSafeInteger(pid) && pid > 1 && alive(pid), "git's grandchild is running");
       assert.ok(expire, "git armed its deadline");
     } finally {
@@ -60,7 +79,8 @@ fs.renameSync("child.tmp", "child.pid");
     while (alive(pid) && Date.now() < until) await new Promise((r) => setTimeout(r, 50));
     assert.equal(alive(pid), false, "the grandchild ended with git");
   } finally {
-    changes.close();
+    for (const s of sockets) s.destroy();
+    server.close();
     rmSync(dir, { recursive: true, force: true });
   }
 });

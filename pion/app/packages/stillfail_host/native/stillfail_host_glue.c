@@ -2,8 +2,10 @@
  *
  * Bridges:
  *   - `pion_enter_mt()` on the main thread BEFORE `mb_core_start()` spawns the
- *     core's worker thread (so both UI and core Pion code run with
- *     thread-local slab allocators and atomic RC handoff).
+ *     Pion core's worker thread (only when `!defined(STILLFAIL_CORE_TS)`: under
+ *     `STILLFAIL_CORE_TS` the core runs in Hermes/C++ and only calls pure-C
+ *     `mb_post`, so only the UI thread executes Pion code; leaving `pion_mt_flag`
+ *     at 0 keeps inline RC and inline slab alloc/free fast paths enabled).
  *   - `pion/app/packages/core` (`pion_core_engine.h`) -> the core `apps/mbui/src/host/core_api.h` names:
  *       - default (`STILLFAIL_CORE=pion`, zero Hermes): `pion/client-core`
  *         (`core_runtime` + `core_pion.c` + `shell_pion.c` + Rust `libstillfail_shell`), `pion_mbc_attach_pion_core`;
@@ -38,8 +40,10 @@
 
 #include "pion_core_engine.h"
 
+#if !defined(STILLFAIL_CORE_TS)
 /* Exported by `libpionrt.a` (`runtime/pion_rt.h`). */
 extern void pion_enter_mt(void);
+#endif
 
 /* Exported by `pion/app/packages/stillfail/native/pion_stillfail_stub.c`. */
 typedef int64_t (*pion_stillfail_tell_fn)(
@@ -147,6 +151,10 @@ extern const char *mb_host_app_scheme(void);
 #endif
 
 #if !defined(__APPLE__) && !defined(_WIN32) && !defined(STILLFAIL_CORE_TS)
+#if !defined(__ANDROID__)
+#include "../../../../client-core/packages/core_runtime/native/core_data_dir.h"
+#endif
+
 static void host_mkdir_p(const char *path) {
     if (!path || !*path) {
         return;
@@ -168,13 +176,17 @@ static void host_mkdir_p(const char *path) {
     free(buf);
 }
 
+/* Linux and other POSIX desktops: where `apps/mbui/src/host/linux_core.c` keeps the TypeScript core's files
+ * (`$MBUI_CORE_DATA`, else `<user data dir>/fail.still.mbui/core`: `core_data_dir.h`), so this core opens the accounts,
+ * databases and keyring items the app kept. Android keeps its own until its app package is made. */
 static const char *host_posix_data_dir(void) {
     static char *cached = NULL;
     if (cached != NULL) {
         return cached;
     }
-    const char *env = getenv("MBUI_CORE_DATA");
     char buf[4096];
+#if defined(__ANDROID__)
+    const char *env = getenv("MBUI_CORE_DATA");
     if (env && *env) {
         snprintf(buf, sizeof(buf), "%s", env);
     } else {
@@ -188,6 +200,11 @@ static const char *host_posix_data_dir(void) {
             snprintf(buf, sizeof(buf), "/tmp/stillfail-core");
         }
     }
+#else
+    if (pion_core_posix_data_dir(buf, sizeof(buf)) != 0 && buf[0] == '\0') {
+        return NULL;
+    }
+#endif
     host_mkdir_p(buf);
     size_t n = strlen(buf);
     cached = (char *)malloc(n + 1);
@@ -296,8 +313,13 @@ __attribute__((constructor)) static void stillfail_host_pre_init(void) {
 #endif
 
 void pion_stillfail_host_attach(void) {
-    /* Must run on main thread before `mb_core_start()` spawns the core's worker thread. */
+#if !defined(STILLFAIL_CORE_TS)
+    /* Must run on main thread before `mb_core_start()` spawns the Pion core's worker thread.
+     * Under `STILLFAIL_CORE_TS` the Hermes core never executes Pion code (its worker only calls
+     * pure-C `mb_post`, and any future Pion `spawn` calls `pion_enter_mt()` automatically), so
+     * staying single-threaded preserves inline RC and slab fast paths. */
     pion_enter_mt();
+#endif
 
 #if !defined(__GNUC__) && !defined(__clang__)
     /* Plain MSVC lacks `__attribute__((constructor))`: fallback init before starting the core thread. */

@@ -148,7 +148,7 @@ pub fn keep_entries(
   }
 
   let ch = if is_person {
-    match lock::person_chain(all, root_hash, c) {
+    match lock::person_chain(all, root_hash, views_person_crypto()) {
       Ok(x) => x
       Err(e) => return Err(lock::error_msg(e))
     }
@@ -355,7 +355,7 @@ pub fn append_entry(
       Some(w) => if w.starts_with("person:") { w.slice(7, w.length()) } else { "" }
       None => ""
     }
-    match lock::fold_person(next_entries, sub, c) {
+    match lock::fold_person(next_entries, sub, views_person_crypto()) {
       Ok(_) => ()
       Err(e) => return Err(lock::error_msg(e))
     }
@@ -391,6 +391,7 @@ pub fn again_of(
   tries : Int,
   c : lock::Crypto,
   before : (form::Json) -> Bool = fn(_e : form::Json) -> Bool { false },
+  same : Option[(form::Json, form::Json) -> Bool] = None,
 ) -> AgainDecision {
   let lost_h = entry_hash_or_empty(lost, c)
   let at : Map[String, Int] = Map::new()
@@ -465,7 +466,11 @@ pub fn again_of(
       Ok(s) => s
       Err(_) => ""
     }
-    if ek == lost_kind && eb == lost_body_canon {
+    let says_same = match same {
+      Some(f) => f(e, lost)
+      None => ek == lost_kind && eb == lost_body_canon
+    }
+    if says_same {
       return AgainDecision::Done
     }
   }
@@ -532,7 +537,7 @@ pub fn effective_state(
   }
   match st.moved {
     Some(root) => {
-      let s4 = lock::state4_moved(ws, chain, person_chains, bodies, now_secs, c)
+      let s4 = lock::state4_moved(ws, chain, person_chains, bodies, now_secs, views_person_crypto())
       let mut root_sub : Option[String] = None
       let ps = s4.lock.persons.entries()
       for i in 0..<ps.length() {
@@ -759,6 +764,9 @@ pub struct PendingLockEntry {
   pub mut why : Option[String]
   pub mut cloud_mirrored : Bool
   pub mut tries : Int
+  /// How a failed one is told beside its act (`lock-pending.ts` `Pending.as`): `trusted` (a statement the chain pinned
+  /// left, `failedTrusted`), `off`, or empty.
+  pub shown_as : String
 }
 
 pub struct LockPendingQueue {
@@ -814,6 +822,7 @@ pub fn LockPendingQueue::submit(
     why: None,
     cloud_mirrored: false,
     tries: 0,
+    shown_as: "",
   })
   Ok(id)
 }

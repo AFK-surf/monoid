@@ -77,7 +77,6 @@ const kind = (whole: boolean): Kind => ({
   first: 1,
   page: PAGE,
   whole,
-  cost: whole ? 1 : 3,
   task: (id) => `read/${id}`,
   path: (id, read) => `${id}?${"latest" in read ? "latest" : "after" in read ? `after=${read.after}` : "before" in read ? `before=${read.before}` : `from=${read.from}&to=${read.to}`}`,
   items: (answer) => (answer as { items: [number, unknown][] }).items,
@@ -369,20 +368,23 @@ test("one_not_brought_whole_has_its_latest_page_and_what_is_before_as_asked", as
   await w.work();
   assert.deepEqual(w.asked, ["t?latest"]);
   assert.deepEqual(w.numbers(t), run(8, 12));
-  // Nothing more by itself, and what is told past a hole is put as it is: its hole is not read.
+  // Nothing more by itself. What is told past a hole is put as it is: of its hole, what is in its latest page is read
+  // (a stream that came back past an item), never what is before it.
   w.channels.bring(t, Priority.background);
+  w.there.set("t", 20);
   w.tell(t, 20);
   w.channels.catchUp(t, Priority.shown);
   await w.work();
-  assert.deepEqual(w.asked, ["t?latest"]);
+  assert.deepEqual(w.asked, ["t?latest", "t?from=16&to=19"]);
+  assert.deepEqual(w.numbers(t), [...run(8, 12), ...run(16, 20)]);
   assert.equal(w.channels.behind(t), false);
   // Gone back to: the page before, read where not all of it is held.
   await Effect.runPromise(w.channels.older(t, 8, { quiet: false }));
-  assert.deepEqual(w.asked, ["t?latest", "t?before=8"]);
-  assert.deepEqual(w.numbers(t), [...run(3, 12), 20]);
+  assert.deepEqual(w.asked, ["t?latest", "t?from=16&to=19", "t?before=8"]);
+  assert.deepEqual(w.numbers(t), [...run(3, 12), ...run(16, 20)]);
   await Effect.runPromise(w.channels.older(t, 8, { quiet: false }));
   await Effect.runPromise(w.channels.older(t, 1, { quiet: false }));
-  assert.equal(w.asked.length, 2, "held, or nothing before it: not read");
+  assert.equal(w.asked.length, 3, "held, or nothing before it: not read");
 });
 
 test("catching up through bounded pages brings every item once", async () => {

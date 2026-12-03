@@ -18,16 +18,19 @@
 #   apps/mbui/scripts/beta.sh win        the Windows app's installer (scripts/win.sh setup: the build, its engine, shell
 #                                        and core.hbc packed in it), signed, into $RELEASE_DIR as
 #                                        win/stillfail-mbui-<n>-x64-win.exe and win/mbui/latest.json (carrying its .sig),
-#                                        its raw form beside it (.raw.zst: what its deltas make, scripts/release.sh's)
+#                                        its raw form beside it (.raw.zst: what its deltas make, scripts/release.sh's);
+#                                        MBUI_WIN_ARCH=arm64: Windows on ARM64's (win.sh's out/setup-arm64), as
+#                                        win/stillfail-mbui-<n>-arm64-win.exe on its own feed, win-arm64/mbui/latest.json
+#                                        (its part, win-arm64: changed and publish below)
 #   apps/mbui/scripts/beta.sh linux      the Linux app (scripts/linux.sh's build, its engine, shell and core.hbc beside it),
 #                                        with its icon and linux/install.sh, in still.fail-mbui/, into $RELEASE_DIR as
 #                                        linux/stillfail-mbui-<n>-<x64|arm64>-linux.tar.gz and its machine's feed: x64's
 #                                        linux/mbui/latest.json, arm64's linux-arm64/mbui/latest.json (its part, below)
-#   apps/mbui/scripts/beta.sh changed win|linux|linux-arm64
+#   apps/mbui/scripts/beta.sh changed win|win-arm64|linux|linux-arm64
 #                                        yes when what the app is made of (APP_SRC: its code, not its tests, docs,
 #                                        scripts or CI) changed since the build that feed names now (or it has none),
 #                                        else no: main's push makes and puts a package only then
-#   apps/mbui/scripts/beta.sh publish win|linux|linux-arm64
+#   apps/mbui/scripts/beta.sh publish win|win-arm64|linux|linux-arm64
 #                                        what `win` or `linux` made put (scripts/release-put.sh) with the deltas to it
 #                                        from the builds before (scripts/release-deltas.ts, STILLFAIL_DELTAS_SECONDS: 60 s
 #                                        at most, and no later than 35 s before the job's end, JOB_END, when it is
@@ -76,8 +79,9 @@ build_number() {
 # alone is no new package, and goes out with the next, its core made anew.
 APP_SRC=(apps/mbui/src apps/mbui/core apps/mbui/android apps/mbui/ios apps/mbui/windows apps/mbui/engine
   libs/ui/src libs/ui/android libs/ui/moon.mod apps/mbui/moon.mod apps/mbui/moon.work client media vendor
+  pion/updater/packages pion/updater/scripts/build.sh pion/updater/pion.toml pion/updater/pion.lock pion/base/packages/base_codec pion/station/TOOLCHAIN
   rules/js shared/release-keys.ts shared/moved-from.ts shared/station-busy.ts shared/tofu-form.ts web/public/avatars/index.json
-  ':(exclude,glob)**/test/**' ':(exclude,glob)**/tests/**' ':(exclude,glob)**/*_test.mbt' ':(exclude,glob)**/*_wbtest.mbt' ':(exclude,glob)**/*.test.*'
+  ':(exclude,glob)**/test/**' ':(exclude,glob)**/tests/**' ':(exclude,glob)**/*_test.mbt' ':(exclude,glob)**/*_wbtest.mbt' ':(exclude,glob)**/*_test.pion' ':(exclude,glob)**/*_test.c' ':(exclude,glob)**/*.test.*'
   ':(exclude,glob)**/*.md')
 # the commit PART's feed names now (versionCode n is main's nth commit); nothing when it has none
 released() {
@@ -314,23 +318,28 @@ mac() {
 # and core.hbc packed after it, put into %LOCALAPPDATA%\Programs\stillfail-mbui), signed (RELEASE_SIGNING_KEY: its
 # .sig, which the feed carries; the app updates itself to it as still.fail's desktop app did)
 win() {
-  local t0=$(now) n setup exe name
+  local t0=$(now) n setup exe name arch=${MBUI_WIN_ARCH:-x64} part=win out=$A/out/setup
+  case $arch in x64) ;; arm64) part=win-arm64 out=$A/out/setup-arm64 ;; *) echo "beta: win: MBUI_WIN_ARCH is x64 or arm64, not $arch" >&2; exit 1 ;; esac
   n=$(build_number)
-  setup=$A/out/setup/stillfail-setup-0.1.$n.exe
+  setup=$out/stillfail-setup-0.1.$n.exe
   [ -f "$setup" ] || { echo "beta: no $setup (win.sh setup)" >&2; exit 1; }
-  rm -rf "$RELEASE_DIR/win" "$C/win-sig" && mkdir -p "$RELEASE_DIR/win/win" "$C/win-sig"
-  name=win/stillfail-mbui-$n-x64-win.exe
-  exe=$C/win-sig/$(basename "$name")
+  rm -rf "$RELEASE_DIR/$part" "$C/$part-sig" && mkdir -p "$RELEASE_DIR/$part/win" "$C/$part-sig"
+  name=win/stillfail-mbui-$n-$arch-win.exe
+  exe=$C/$part-sig/$(basename "$name")
   cp "$setup" "$exe"
   # its raw form (setup.c --raw), its hash in the signed words, beside it zstd'd, as scripts/release.sh desktop-win's;
-  # without it, put all the same, with no deltas
+  # without it, put all the same, with no deltas. (ARM64's, which this x64 machine cannot run: the one win.sh setup
+  # wrote as it packed, MBUI_SETUP_RAW, beside it)
   local raw=
-  if "$exe" --raw "$exe.raw" && [ -s "$exe.raw" ]; then raw=$exe.raw; else echo "beta: warning: $name --raw made nothing: no deltas to it" >&2; fi
+  if [ "$arch" != x64 ]; then
+    [ ! -s "$setup.raw" ] || { cp "$setup.raw" "$exe.raw" && raw=$exe.raw; }
+  elif "$exe" --raw "$exe.raw" && [ -s "$exe.raw" ]; then raw=$exe.raw; fi
+  [ -n "$raw" ] || echo "beta: warning: $name: no raw form: no deltas to it" >&2
   node "$REPO/scripts/release-sign.ts" file "$exe" --kind stillfail-desktop-win --build "$n" ${raw:+--raw "$raw"}
-  cp "$exe" "$RELEASE_DIR/win/$name"
-  [ -z "$raw" ] || { node "$REPO/scripts/release-deltas.ts" --zst "$raw" "$RELEASE_DIR/win/$name.raw.zst" && rm -f "$raw"; }
-  feed win "$n" "$name" "$exe" "$exe.sig"
-  summary "- Windows app 0.1.$n: its installer $(wc -c < "$exe" | tr -d ' ') bytes, signed in $(secs $t0) s"
+  cp "$exe" "$RELEASE_DIR/$part/$name"
+  [ -z "$raw" ] || { node "$REPO/scripts/release-deltas.ts" --zst "$raw" "$RELEASE_DIR/$part/$name.raw.zst" && rm -f "$raw"; }
+  feed "$part" "$n" "$name" "$exe" "$exe.sig"
+  summary "- Windows app ($arch) 0.1.$n: its installer $(wc -c < "$exe" | tr -d ' ') bytes, signed in $(secs $t0) s"
 }
 
 # The Linux app as linux.sh built and put it (the program, the engine's and the shell's libraries, core.hbc), with its
@@ -360,7 +369,16 @@ linux() {
   name=linux/stillfail-mbui-$n-$arch-linux.tar.gz
   tgz=$RELEASE_DIR/$part/$name
   tar -C "$C/linux-stage" -czf "$tgz" still.fail-mbui
-  feed "$part" "$n" "$name" "$tgz"
+  local linux_sig=""
+  # Fail closed on main (production publish) so Linux releases never ship unsigned; bind the gunzipped tar hash
+  # (--raw-archive) and 90-day expiry into the Ed25519 signature so delta reconstruction cannot be tampered with.
+  if [ -n "${RELEASE_SIGNING_KEY:-}" ] || [ "${GITHUB_REF:-}" = refs/heads/main ]; then
+    local linux_expires=$(( $(date +%s) + 7776000 ))
+    node "$REPO/scripts/release-sign.ts" file "$tgz" --kind stillfail-desktop-linux --build "$n" \
+      --expires "$linux_expires" --raw-archive
+    linux_sig="$tgz.sig"
+  fi
+  feed "$part" "$n" "$name" "$tgz" "$linux_sig"
   summary "- Linux app 0.1.$n ($arch): $(wc -c < "$tgz" | tr -d ' ') bytes, tarred in $(secs $t0) s"
 }
 

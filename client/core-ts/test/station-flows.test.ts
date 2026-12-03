@@ -1217,12 +1217,15 @@ const batchesIn = (host: FakeHost, from = 0) => host.requests.slice(from).filter
 
 test("a_stations_history_comes_in_batches", async () => {
   const { host, core } = await started(manyChats(60, 3));
-  // 60 chats' entries and the session's detail in two batches of what was 61 requests, nothing read alone; its
-  // transcript's latest page (off the station's disk) in a batch of its own, never in one with what its database answers.
+  // 60 chats' entries and the session's detail in batches of what was 61 requests, nothing read alone: the 20 latest
+  // chats' messages first, the agent's detail after them; the other 40 once the lane is idle, ten at a time; and no
+  // transcript (one is read as it is shown).
   const batches = batchesIn(host).map((r) => JSON.parse(new TextDecoder().decode(r.body!)).gets as string[]);
-  assert.deepEqual(batches.map((b) => b.length), [40, 21, 1]);
-  assert.deepEqual(batches[0]!.slice(0, 3), ["/sessions/k1?turns=0&jobs=now", "/threads/60/entries?limit=50", "/threads/59/entries?limit=50"], "the latest chats first");
-  assert.deepEqual(batches[2], ["/sessions/k1/timeline?before=1000000000000000&limit=200&brief=1"]);
+  assert.deepEqual(batches.map((b) => b.length), [21, 10, 10, 10, 10]);
+  assert.deepEqual(batches[0]!.slice(0, 2), ["/threads/60/entries?limit=50", "/threads/59/entries?limit=50"], "the latest chats first");
+  assert.deepEqual(batches[0]!.at(-1), "/sessions/k1?turns=0&jobs=now", "the agent's detail after the chats' messages");
+  assert.deepEqual(batches[1]![0], "/threads/40/entries?limit=50", "the rest once the lane is idle");
+  assert.ok(!batches.flat().some((p) => p.includes("/timeline")));
   assert.equal(host.requests.filter((r) => r.method === "GET" && r.url.includes("/entries")).length, 0);
   for (const id of [1, 30, 60]) assert.deepEqual(core.inner.data.logNumbers("entry", ST, String(id)), [1, 2, 3]);
   core.close();
@@ -1837,12 +1840,12 @@ test("a_jobs_log_is_read_once_and_then_kept_current_by_the_stations_events", asy
   await host.settle();
   apply(host, values);
   assert.deepEqual(raw(v(values, 1)), { text: "a\nb", outputAt: 5 });
-  assert.deepEqual(openStreams(), ["/events?running=1&views=1&rows=1&shared=1&overviewPatch=1&job=j1&lines=400"]);
+  assert.deepEqual(openStreams(), ["/events?running=1&views=1&rows=1&shared=1&overviewPatch=1&job=j1&lines=400&spare=1"]);
   // As it grows the station says so, each topic its own lines; nothing is read again, and nothing waits to.
   subscribe(core, ui, 2, log(1));
   await host.settle();
   await host.settle();
-  assert.deepEqual(openStreams(), ["/events?running=1&views=1&rows=1&shared=1&overviewPatch=1&job=j1&lines=1&job=j1&lines=400"]);
+  assert.deepEqual(openStreams(), ["/events?running=1&views=1&rows=1&shared=1&overviewPatch=1&job=j1&lines=1&job=j1&lines=400&spare=1"]);
   host.time.sleeps.length = 0;
   push("job-log", { id: "j1", lines: 400, text: "a\nb\nc", outputAt: 9 });
   push("job-log", { id: "j1", lines: 1, text: "c", outputAt: 9 });
@@ -1857,7 +1860,7 @@ test("a_jobs_log_is_read_once_and_then_kept_current_by_the_stations_events", asy
   // Given up: the stream no longer asks for it (once its grace is over).
   core.receive(ui, { kind: "unsubscribe", id: 1, unsubscribe: true });
   await host.time.pass(EVICT_AFTER_MS + 500, 500);
-  assert.deepEqual(openStreams(), ["/events?running=1&views=1&rows=1&shared=1&overviewPatch=1&job=j1&lines=1"]);
+  assert.deepEqual(openStreams(), ["/events?running=1&views=1&rows=1&shared=1&overviewPatch=1&job=j1&lines=1&spare=1"]);
   core.close();
 });
 
@@ -1888,7 +1891,7 @@ test("requests_carry_the_trace_they_are_made_in", async () => {
   for (const [url, parent] of parents) {
     assert.ok(parent.startsWith("00-") && parent.endsWith("-01") && parent.length === 55, `${url}: ${parent}`);
   }
-  const snapshot = ["/events?running=1&views=1&rows=1&shared=1&overviewPatch=1", "/overview", "/sessions", "/threads", "/chats?marks=1&own=1", "/jobs?chats=0"].map((p) => parents.find(([u]) => u === `https://stillfail.test/admin/api${p}`)![1]);
+  const snapshot = ["/events?running=1&views=1&rows=1&shared=1&overviewPatch=1&spare=1", "/overview", "/sessions", "/threads", "/chats?marks=1&own=1", "/jobs?chats=0"].map((p) => parents.find(([u]) => u === `https://stillfail.test/admin/api${p}`)![1]);
   assert.ok(snapshot.every((p) => p.slice(3, 35) === trace), JSON.stringify(snapshot));
   // Each request is a span of its own.
   assert.equal(new Set(snapshot.map((p) => p.slice(36, 52))).size, snapshot.length);
@@ -1913,7 +1916,8 @@ test("topics_are_read_once_and_nothing_runs_on_a_timer", async () => {
   topics.forEach((t, i) => subscribe(core, ui, i + 1, t));
   await host.settle();
   await host.settle();
-  assert.deepEqual(streams.filter((s) => !s.closed).map((s) => s.path), ["/events?running=1&views=1&rows=1&shared=1&overviewPatch=1&host=1"]);
+  // (its live events of the history shown alone, `spare`)
+  assert.deepEqual(streams.filter((s) => !s.closed).map((s) => s.path), ["/events?running=1&views=1&rows=1&shared=1&overviewPatch=1&host=1&spare=1&open=k1"]);
   // Subscribing reads nothing: what is held shows (the stream opened anew for the host).
   assert.equal(reads(), before, JSON.stringify(host.requests.filter(counted).slice(before).map((r) => r.url)));
   const requests = reqs(host);
@@ -2444,7 +2448,7 @@ test("overview_and_host_come_from_events", async () => {
   const ui = core.connect();
   const values = new Map();
   const open = () => streams.filter((s) => !s.closed).map((s) => s.path);
-  assert.deepEqual(open(), ["/events?running=1&views=1&rows=1&shared=1&overviewPatch=1"]);
+  assert.deepEqual(open(), ["/events?running=1&views=1&rows=1&shared=1&overviewPatch=1&spare=1"]);
   push("overview", { connects: [1] });
   await host.settle();
   assert.deepEqual(core.inner.data.get({ topic: "overview", station: ST }), { connects: [1] });
@@ -2453,7 +2457,7 @@ test("overview_and_host_come_from_events", async () => {
   subscribe(core, ui, 1, { topic: "host", station: ST });
   await host.settle();
   await host.settle();
-  assert.deepEqual(open(), ["/events?running=1&views=1&rows=1&shared=1&overviewPatch=1&host=1"]);
+  assert.deepEqual(open(), ["/events?running=1&views=1&rows=1&shared=1&overviewPatch=1&host=1&spare=1"]);
   const sample = { hostname: "studio", os: "macOS 26", arch: "arm64", cpus: 8, cpuModel: "M4", load: 0.2, uptimeSec: 100, memory: { totalBytes: 1024, usedBytes: 512, swapUsedBytes: null }, disk: { path: "/", totalBytes: 1024, freeBytes: 512 }, stationRssBytes: 10, checkedAt: 1 };
   push("host", sample);
   await host.settle();
@@ -2462,7 +2466,7 @@ test("overview_and_host_come_from_events", async () => {
   assert.equal(gets(host, "/admin/api/overview"), 1, "a handover is no reconnect: nothing is read again");
   core.receive(ui, { kind: "unsubscribe", id: 1, unsubscribe: true });
   await host.time.pass(EVICT_AFTER_MS + 500, 500);
-  assert.deepEqual(open(), ["/events?running=1&views=1&rows=1&shared=1&overviewPatch=1"]);
+  assert.deepEqual(open(), ["/events?running=1&views=1&rows=1&shared=1&overviewPatch=1&spare=1"]);
   assert.equal(gets(host, "/admin/api/host"), 0);
   core.close();
 });
@@ -2649,7 +2653,7 @@ test("stations_list_drops_host_stream_after_initial_sample_until_a_live_meter_vi
     subscribe(core, ui, 1, { topic: "stations", scope: "ws" });
     await host.settle();
     await host.settle();
-    assert.deepEqual(open(), ["/events?running=1&views=1&rows=1&shared=1&overviewPatch=1&host=1"]);
+    assert.deepEqual(open(), ["/events?running=1&views=1&rows=1&shared=1&overviewPatch=1&host=1&spare=1"]);
 
     // Once the first readable host sample arrives and is cached, the stream hands over back to ?host=0 (no overview refetch).
     push("host", sample(0.2));
@@ -2657,14 +2661,14 @@ test("stations_list_drops_host_stream_after_initial_sample_until_a_live_meter_vi
     await host.settle();
     apply(host, values);
     assert.equal(station()?.host?.os, "macOS 26");
-    assert.deepEqual(open(), ["/events?running=1&views=1&rows=1&shared=1&overviewPatch=1"]);
+    assert.deepEqual(open(), ["/events?running=1&views=1&rows=1&shared=1&overviewPatch=1&spare=1"]);
     assert.equal(gets(host, "/admin/api/overview"), 1);
 
     // Opening `stationNet` (Station tab / picker / peek) hands over to ?host=1 for live meter updates.
     subscribe(core, ui, 2, { topic: "stationNet", station: ST });
     await host.settle();
     await host.settle();
-    assert.deepEqual(open(), ["/events?running=1&views=1&rows=1&shared=1&overviewPatch=1&host=1"]);
+    assert.deepEqual(open(), ["/events?running=1&views=1&rows=1&shared=1&overviewPatch=1&host=1&spare=1"]);
     push("host", sample(0.8));
     await host.settle();
     apply(host, values);
@@ -2673,17 +2677,17 @@ test("stations_list_drops_host_stream_after_initial_sample_until_a_live_meter_vi
     // Closing `stationNet` hands back to ?host=0 after grace while `stations` keeps its cached host reading.
     core.receive(ui, { kind: "unsubscribe", id: 2, unsubscribe: true });
     await host.time.pass(2 * EVICT_AFTER_MS + 500, 500);
-    assert.deepEqual(open(), ["/events?running=1&views=1&rows=1&shared=1&overviewPatch=1"]);
+    assert.deepEqual(open(), ["/events?running=1&views=1&rows=1&shared=1&overviewPatch=1&spare=1"]);
     assert.equal(station()?.host?.os, "macOS 26");
 
     // Opening single-station detail (`station`) also turns on live ?host=1.
     subscribe(core, ui, 3, { topic: "station", scope: "ws", station: ST });
     await host.settle();
     await host.settle();
-    assert.deepEqual(open(), ["/events?running=1&views=1&rows=1&shared=1&overviewPatch=1&host=1"]);
+    assert.deepEqual(open(), ["/events?running=1&views=1&rows=1&shared=1&overviewPatch=1&host=1&spare=1"]);
     core.receive(ui, { kind: "unsubscribe", id: 3, unsubscribe: true });
     await host.time.pass(2 * EVICT_AFTER_MS + 500, 500);
-    assert.deepEqual(open(), ["/events?running=1&views=1&rows=1&shared=1&overviewPatch=1"]);
+    assert.deepEqual(open(), ["/events?running=1&views=1&rows=1&shared=1&overviewPatch=1&spare=1"]);
 
     // Re-subscribing `stations` when host is already cached never reopens ?host=1.
     core.receive(ui, { kind: "unsubscribe", id: 1, unsubscribe: true });
@@ -2691,7 +2695,7 @@ test("stations_list_drops_host_stream_after_initial_sample_until_a_live_meter_vi
     subscribe(core, ui, 4, { topic: "stations", scope: "ws" });
     await host.settle();
     await host.settle();
-    assert.deepEqual(open(), ["/events?running=1&views=1&rows=1&shared=1&overviewPatch=1"]);
+    assert.deepEqual(open(), ["/events?running=1&views=1&rows=1&shared=1&overviewPatch=1&spare=1"]);
   } finally {
     core.close();
   }
@@ -2701,7 +2705,7 @@ test("a_stream_taking_over_asks_for_what_came_after_the_last_event_its_predecess
   const { host, core, streams } = await started();
   const ui = core.connect();
   const open = () => streams.filter((s) => !s.closed).map((s) => s.path);
-  assert.deepEqual(open(), ["/events?running=1&views=1&rows=1&shared=1&overviewPatch=1"]);
+  assert.deepEqual(open(), ["/events?running=1&views=1&rows=1&shared=1&overviewPatch=1&spare=1"]);
   // Events with ids (a station of this run, numbered); one from before ids had a run says nothing.
   const said = (id: string, name: string, data: unknown) =>
     Queue.offerUnsafe(streams.at(-1)!.queue, new TextEncoder().encode(`id: ${id}\nevent: ${name}\ndata: ${JSON.stringify(data)}\n\n`));
@@ -2714,7 +2718,7 @@ test("a_stream_taking_over_asks_for_what_came_after_the_last_event_its_predecess
   subscribe(core, ui, 1, { topic: "host", station: ST });
   await host.settle();
   await host.settle();
-  assert.deepEqual(open(), [`/events?running=1&views=1&rows=1&shared=1&overviewPatch=1&host=1&since=${encodeURIComponent("1f2e3d4c.9")}`]);
+  assert.deepEqual(open(), [`/events?running=1&views=1&rows=1&shared=1&overviewPatch=1&host=1&spare=1&since=${encodeURIComponent("1f2e3d4c.9")}`]);
   assert.equal(gets(host, "/admin/api/overview"), 1, "a handover reads nothing again");
   core.close();
 });
@@ -2733,7 +2737,7 @@ test("a_stream_coming_back_after_its_link_went_is_told_what_it_missed_and_reads_
   gate.resumes = true;
   end();
   await host.time.pass(RECONNECT_MS + 50, 50);
-  assert.equal(streams.at(-1)!.path, `/events?running=1&views=1&rows=1&shared=1&overviewPatch=1&since=${encodeURIComponent("1f2e3d4c.9")}`);
+  assert.equal(streams.at(-1)!.path, `/events?running=1&views=1&rows=1&shared=1&overviewPatch=1&spare=1&since=${encodeURIComponent("1f2e3d4c.9")}`);
   said("1f2e3d4c.10", "overview", { connects: [2] });
   await host.settle();
   assert.deepEqual(reads(), first, "told what it missed: nothing read again");
@@ -2744,7 +2748,7 @@ test("a_stream_coming_back_after_its_link_went_is_told_what_it_missed_and_reads_
   end();
   // The second in a row that ended at once: it waits twice as long.
   await host.time.pass(2 * RECONNECT_MS + 50, 50);
-  assert.equal(streams.at(-1)!.path, `/events?running=1&views=1&rows=1&shared=1&overviewPatch=1&since=${encodeURIComponent("1f2e3d4c.10")}`);
+  assert.equal(streams.at(-1)!.path, `/events?running=1&views=1&rows=1&shared=1&overviewPatch=1&spare=1&since=${encodeURIComponent("1f2e3d4c.10")}`);
   push("missed", {});
   await host.settle();
   assert.deepEqual(reads(), first.map((n) => n + 1));
@@ -2812,7 +2816,7 @@ test("a_chat_open_is_asked_what_was_said_since_though_its_stream_came_back_told_
   end();
   await host.time.pass(RECONNECT_MS + 50, 50);
   await read();
-  assert.equal(streams.at(-1)!.path, `/events?running=1&views=1&rows=1&shared=1&overviewPatch=1&since=${encodeURIComponent("1f2e3d4c.9")}`);
+  assert.equal(streams.at(-1)!.path, `/events?running=1&views=1&rows=1&shared=1&overviewPatch=1&spare=1&since=${encodeURIComponent("1f2e3d4c.9")}`);
   assert.deepEqual(nums(values), [1, 2, 3, 4, 5]);
   // Its screens are the exception: held in memory only and changing as people come and go, they are asked again
   // whenever the stream was away (a small list; screens.ts).
@@ -3607,7 +3611,7 @@ test("chat_rows_come_from_the_station_and_follow_what_is_read_and_written", asyn
   const answers: J = { ...base(), ...chatsOf([row("k1", 7, 12, true, 2), row("k", null, 0, false, 1)]), "PUT /threads/7/read": { n: 12 } };
   const { host, core, push, streams } = await started(answers);
   await host.settle();
-  assert.deepEqual(streams.filter((s) => !s.closed).map((s) => s.path), ["/events?running=1&views=1&rows=1&shared=1&overviewPatch=1"]);
+  assert.deepEqual(streams.filter((s) => !s.closed).map((s) => s.path), ["/events?running=1&views=1&rows=1&shared=1&overviewPatch=1&spare=1"]);
   const rows = () => core.inner.data.get({ topic: "chatRows", station: ST }) as J[];
   const ids = () => rows().map((r) => r.id);
   assert.deepEqual(ids(), ["k1", "k"]);
@@ -3883,6 +3887,8 @@ test("a_stream_gone_while_another_way_is_up_opens_again_with_the_station_still_r
 });
 
 const liveK = { topic: "live", station: ST, key: "k1" };
+/// Its history page: the transcript kept whole from what is held while shown (an agent's card asks its latest page alone).
+const historyK = { topic: "history", station: ST, key: "k1" };
 /// The live topic's value as the core makes it (before the protocol's shapes: these items are only markers).
 const liveOf = (core: J) => topicOf(core, liveK).ok;
 const streamPaths = (host: FakeHost) => host.requests.filter((r) => r.url.includes("/admin/api/events")).map((r) => r.url.replace("https://stillfail.test/admin/api", ""));
@@ -3969,24 +3975,29 @@ test("a_transcript_shows_its_latest_page_and_the_ones_before_as_asked", async ()
   again.core.close();
 });
 
-test("an_agent_used_lately_has_its_whole_history_brought_in_the_background_one_not_used_its_latest_alone", async () => {
+test("an_agents_history_shown_is_brought_whole_and_its_card_its_latest_page_alone", async () => {
   const items = (from: number, to: number) => Array.from({ length: to - from + 1 }, (_, i) => `e${from + i}`);
   const answers: J = base();
+  answers["GET /sessions/k1/timeline?before=1000000000000000&limit=200&brief=1"] = { start: 300, entries: items(300, 499), end: 500 };
   answers["GET /sessions/k1/timeline?before=300&limit=200&brief=1"] = { start: 100, entries: items(100, 299), end: 500 };
   answers["GET /sessions/k1/timeline?before=100&limit=200&brief=1"] = { start: 0, entries: items(0, 99), end: 500 };
-  const s = await ui(answers, (st) => (st.gate.follows = true));
+  const s = await ui(answers);
   const { host, core, read } = s;
   const older = () => host.requests.filter((r) => /timeline\?before=(300|100)&/.test(r.url)).length;
-  // Its latest, as told; nothing before it is brought for an agent not used lately.
-  s.push("live", { key: "k1", type: "timeline", start: 300, entries: items(300, 499), usage: {} });
-  await host.time.pass(EVENTS_COALESCE_MS + 100);
-  await read();
-  assert.equal(older(), 0);
-  // Its chat opened: what is before it is brought, page after page, down to its first entry.
+  const latest = () => host.requests.filter((r) => r.url.includes("/timeline?before=1000000000000000&")).length;
+  // Its chat opened (an agent never in Slack): its history is not read for it.
   core.receive(s.ui, { kind: "subscribe", id: 9, subscribe: thread7 });
   await read();
+  assert.deepEqual([latest(), older()], [0, 0]);
+  // Its card (its last steps): its latest page, nothing before it.
+  core.receive(s.ui, { kind: "subscribe", id: 10, subscribe: { topic: "agentCard", station: ST, key: "k1" } });
+  for (let i = 0; i < 3; i++) await read();
+  assert.deepEqual([latest(), older()], [1, 0]);
+  core.receive(s.ui, { kind: "unsubscribe", id: 10, unsubscribe: true });
   await read();
-  await read();
+  // Its history shown: what is before it is brought, page after page, down to its first entry.
+  core.receive(s.ui, { kind: "subscribe", id: 11, subscribe: { topic: "history", station: ST, key: "k1" } });
+  for (let i = 0; i < 3; i++) await read();
   assert.equal(older(), 2);
   assert.deepEqual([core.inner.data.logSpan("transcript", ST, "k1")?.min, core.inner.data.logCount("transcript", ST, "k1", 0, 499)], [0, 500]);
   core.close();
@@ -4121,7 +4132,7 @@ test("a_stream_silent_past_its_keepalive_is_read_again", async () => {
   subscribe(core, ui, 1, liveK);
   await host.settle();
   await host.settle();
-  const path = "/admin/api/events?running=1&views=1&rows=1&shared=1&overviewPatch=1";
+  const path = "/admin/api/events?running=1&views=1&rows=1&shared=1&overviewPatch=1&spare=1&open=k1";
   assert.equal(gets(host, path), 1);
   // The keepalive keeps it open.
   await host.time.pass(STREAM_IDLE_MS / 2, 500);
@@ -4141,7 +4152,7 @@ test("a_stream_silent_past_its_keepalive_takes_its_way_for_gone_and_one_never_an
   subscribe(core, ui, 1, liveK);
   await host.settle();
   await host.settle();
-  const path = "/admin/api/events?running=1&views=1&rows=1&shared=1&overviewPatch=1";
+  const path = "/admin/api/events?running=1&views=1&rows=1&shared=1&overviewPatch=1&spare=1&open=k1";
   const resets: string[] = [];
   const wire = core.inner.stations.requests.wire;
   const reset = wire.reset?.bind(wire);
@@ -4258,7 +4269,7 @@ test("an_ended_step_goes_once_the_transcript_held_goes_past_it_however_it_came",
   const answers: J = base();
   const s = await ui(answers, (st) => (st.gate.follows = true));
   const { host, core, read } = s;
-  core.receive(1, { kind: "subscribe", id: 1, subscribe: liveK });
+  core.receive(1, { kind: "subscribe", id: 1, subscribe: historyK });
   await read();
   await read();
   const push = (m: J) => s.push("live", { key: "k1", ...m });
@@ -4283,7 +4294,7 @@ test("a_history_held_short_of_where_its_stream_says_keeps_its_steps_in_flight_an
   const answers: J = base();
   const s = await ui(answers, (st) => (st.gate.follows = true));
   const { host, core, read } = s;
-  core.receive(1, { kind: "subscribe", id: 1, subscribe: liveK });
+  core.receive(1, { kind: "subscribe", id: 1, subscribe: historyK });
   await read();
   await read();
   const push = (m: J) => s.push("live", { key: "k1", ...m });
@@ -4488,7 +4499,7 @@ test("a_station_not_reached_for_long_is_tried_seldom_though_the_cloud_says_it_is
 test("a_station_that_follows_the_agents_at_work_itself_names_none_and_one_starting_opens_no_stream", async () => {
   const { host, core, push, streams } = await started(base());
   const open = () => streams.filter((s) => !s.closed).map((s) => s.path);
-  assert.deepEqual(open(), ["/events?running=1&views=1&rows=1&shared=1&overviewPatch=1"]);
+  assert.deepEqual(open(), ["/events?running=1&views=1&rows=1&shared=1&overviewPatch=1&spare=1"]);
   const opened = streams.length;
   // Agents starting and ending their turns: the stream goes on as it is.
   for (const process of ["running", "warm", "running"]) {
@@ -4497,13 +4508,14 @@ test("a_station_that_follows_the_agents_at_work_itself_names_none_and_one_starti
     await host.settle();
   }
   assert.equal(streams.length, opened);
-  assert.deepEqual(open(), ["/events?running=1&views=1&rows=1&shared=1&overviewPatch=1"]);
-  // A page showing an agent's history: no stream for it either.
+  assert.deepEqual(open(), ["/events?running=1&views=1&rows=1&shared=1&overviewPatch=1&spare=1"]);
+  // A page showing an agent's history: the stream is opened anew for its live events alone (`spare`, `open`).
   const id = core.connect();
-  core.receive(id, { kind: "subscribe", id: 1, subscribe: { topic: "live", station: ST, key: "k" } });
+  core.receive(id, { kind: "subscribe", id: 1, subscribe: { topic: "live", station: ST, key: "k1" } });
   await host.settle();
   await host.settle();
-  assert.equal(streams.length, opened);
+  assert.equal(streams.length, opened + 1);
+  assert.deepEqual(open(), ["/events?running=1&views=1&rows=1&shared=1&overviewPatch=1&spare=1&open=k1"]);
   core.close();
 });
 
@@ -4513,6 +4525,9 @@ test("what_a_device_lacks_of_a_transcript_after_what_it_holds_is_read_in_the_bac
   const s = await ui(answers, (st) => (st.gate.follows = true));
   const { host, core, read } = s;
   const timelines = () => host.requests.filter((r) => r.url.includes("/sessions/k1/timeline")).map((r) => r.url.replace("https://stillfail.test/admin/api", ""));
+  // Its history shown: what a stream tells of it is taken (one not shown is left as it is, sync.ts `#transcriptSpared`).
+  core.receive(s.ui, { kind: "subscribe", id: 9, subscribe: historyK });
+  await read();
   // What it holds: told as it was written.
   s.push("live", { key: "k1", type: "timeline", start: 0, entries: items(0, 3), usage: {} });
   await read();

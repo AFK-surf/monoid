@@ -25,7 +25,7 @@ const { entryHash, next } = await import("../src/lock.ts");
 const { httpError } = await import("../src/station/requests.ts");
 const { hex, utf8 } = await import("../src/util.ts");
 const { ownBuild, setOwnBuild } = await import("../src/station/oldest.ts");
-const { handOverState, held, inForceOf, lockSeen, lockView, read, safeMode } = await import("../src/views/lock.ts");
+const { handOverState, held, inForceOf, lockSeen, lockView, read, readSeen, safeMode } = await import("../src/views/lock.ts");
 const { verifies } = await import("../src/vault/verified.ts");
 const { walked, walkingBy } = await import("../src/work.ts");
 const { LockStation } = await import("./lock-station.ts");
@@ -246,6 +246,11 @@ test("measured: a make of the lock topic, safeMode and the vaults' topic, in (a)
     const w = await scenario(which, { ...SEEN, members: 3 });
     await w.r.watch({ topic: "lock", workspace: "ws" });
     await w.r.host.time.pass(1000);
+    // (the devices that came to the stations, read as the page is shown, `readSeen`, and the lock read again since: what
+    // was made of the lock record before they were kept with it made again there)
+    await w.run(readSeen(w.inner, "ws"));
+    await w.run(read(w.inner, "ws"));
+    await w.r.host.time.pass(1000);
     let s = snapshot();
     const m = w.others[0]!;
     m.add("device", { key: dev().key.id, id: dev().base.hex, label: "one more" });
@@ -295,6 +300,11 @@ test("(a), (c) a member's log one entry longer, and (a) the chain one entry long
     const w = await scenario(which, { ...SEEN, members: 3 });
     await w.r.watch({ topic: "lock", workspace: "ws" });
     await w.r.host.time.pass(1000);
+    // (the devices that came to the stations, read as the page is shown, `readSeen`, and the lock read again since: what
+    // was made of the lock record before they were kept with it made again there)
+    await w.run(readSeen(w.inner, "ws"));
+    await w.run(read(w.inner, "ws"));
+    await w.r.host.time.pass(1000);
     let s = snapshot();
     const m = w.others[0]!;
     m.add("device", { key: dev().key.id, id: dev().base.hex, label: "one more" });
@@ -329,12 +339,20 @@ test("(a), (c) a member's log one entry longer, and (a) the chain one entry long
   }
 });
 
-// A read that brings nothing new (each station's, at every reconnect and every event: `GET /lock`, `/lock/devices`,
-// `/lock/person`, `/lock/logs`, `/lock/bodies`, and the stations' heads as the topic is shown) makes the topic not
-// again and calls no rules (views/lock.ts `hold`, `readStations`).
+// A read that brings nothing new (each station's, at every reconnect and every event: `GET /lock`, `/lock/person`,
+// `/lock/logs`, `/lock/bodies`, and the stations' heads as the topic is shown) makes the topic not again and calls no
+// rules (views/lock.ts `hold`, `readStations`). The devices that came to the stations (`/lock/devices`) are read as
+// 设置 › 安全 is shown, not again with each read of the lock (`readSeen`).
 for (const which of ["a", "b", "c"] as const) {
   test(`(${which}) the lock read again of every station, the same answers: the topic not made again, no rules called`, async () => {
     const w = await scenario(which);
+    await w.run(read(w.inner, "ws"));
+    await w.run(w.inner.adb.personal().refresh("s1"));
+    const shown = w.asked.length;
+    await w.r.watch({ topic: "lock", workspace: "ws" });
+    await w.r.host.time.pass(1000);
+    assert.ok(w.asked.slice(shown).includes("GET /lock/devices"), `the devices that came read as the page is shown: ${w.asked.slice(shown).join(", ")}`);
+    // (what was made of the lock record before they were kept with it made again: the lock read again since)
     await w.run(read(w.inner, "ws"));
     await w.run(w.inner.adb.personal().refresh("s1"));
     await w.r.host.time.pass(1000);
@@ -344,7 +362,8 @@ for (const which of ["a", "b", "c"] as const) {
       await w.run(w.inner.adb.personal().refresh("s1"));
     });
     const routes = [...new Set(w.asked.slice(asked))].sort();
-    assert.ok(routes.includes("GET /lock") && routes.includes("GET /lock/devices") && routes.includes("GET /lock/person"), `read of each: ${routes.join(", ")}`);
+    assert.ok(routes.includes("GET /lock") && routes.includes("GET /lock/person"), `read of each: ${routes.join(", ")}`);
+    assert.ok(!routes.includes("GET /lock/devices"), `the devices that came not read again with the lock: ${routes.join(", ")}`);
     assert.equal(again.makes, 0, `the topic made again ${again.makes} times; rules: ${JSON.stringify(again.by)}`);
     assert.equal(again.calls, 0, `the rules called: ${JSON.stringify(again.by)}`);
     w.r.core.close();

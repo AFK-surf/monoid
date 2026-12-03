@@ -321,6 +321,8 @@ fn WholeDaemonRuntime::on_peer_http_open(self : WholeDaemonRuntime, ctx : Daemon
                 mode: AdminStreamMode::ControlStream,
                 rx_buf: Bytes::new(0),
                 last_sse_ping_ms: host_shim::now_ms(),
+                wants_zstd: false,
+                sse_zstd: None,
               },
             )
             return Ok(())
@@ -341,6 +343,8 @@ fn WholeDaemonRuntime::on_peer_http_open(self : WholeDaemonRuntime, ctx : Daemon
                   mode: AdminStreamMode::AwaitingAuth,
                   rx_buf: Bytes::new(0),
                   last_sse_ping_ms: host_shim::now_ms(),
+                  wants_zstd: false,
+                  sse_zstd: None,
                 },
               )
               return Ok(())
@@ -366,6 +370,8 @@ fn WholeDaemonRuntime::on_peer_http_open(self : WholeDaemonRuntime, ctx : Daemon
                   mode: AdminStreamMode::DetectingControl,
                   rx_buf: Bytes::new(0),
                   last_sse_ping_ms: host_shim::now_ms(),
+                  wants_zstd: false,
+                  sse_zstd: None,
                 },
               )
               return Ok(())
@@ -385,6 +391,8 @@ fn WholeDaemonRuntime::on_peer_http_open(self : WholeDaemonRuntime, ctx : Daemon
                   mode: AdminStreamMode::AwaitingAuth,
                   rx_buf: Bytes::new(0),
                   last_sse_ping_ms: host_shim::now_ms(),
+                  wants_zstd: false,
+                  sse_zstd: None,
                 },
               )
               return Ok(())
@@ -418,6 +426,8 @@ fn WholeDaemonRuntime::on_peer_http_open(self : WholeDaemonRuntime, ctx : Daemon
             mode: AdminStreamMode::ReadingHeadLine,
             rx_buf: Bytes::new(0),
             last_sse_ping_ms: host_shim::now_ms(),
+            wants_zstd: false,
+            sse_zstd: None,
           },
         )
         return Ok(())
@@ -471,7 +481,8 @@ fn WholeDaemonRuntime::on_peer_http_data(self : WholeDaemonRuntime, ctx : Daemon
             | AdminStreamMode::WaitingLinkPreview(_)
             | AdminStreamMode::WaitingFeedbackReport(_)
             | AdminStreamMode::WaitingRead
-            | AdminStreamMode::SendingBody(_) => {
+            | AdminStreamMode::SendingBody(_)
+            | AdminStreamMode::CompressingBody(_) => {
               return Ok(())
             }
             _ => {
@@ -596,6 +607,7 @@ fn WholeDaemonRuntime::on_peer_http_close(self : WholeDaemonRuntime, ctx : Daemo
     Some(st) => {
       match st.admin_streams.get(sid) {
         Some(astream) => {
+          release_admin_zstd(ctx, astream)
           let is_ctrl = match astream.mode {
             AdminStreamMode::ControlStream => {
               match st.admin_conns.get(astream.conn_id) {
@@ -707,6 +719,13 @@ fn WholeDaemonRuntime::pump_admin_sse(
   now : Int64,
 ) -> Unit {
   let _ = self
+  match astream.sse_zstd {
+    Some(z) => {
+      admin_pump_sse_zstd(ctx, st, sid, astream, z, cid, now)
+      return
+    }
+    None => ()
+  }
   match st.core.api.events.get_client(cid) {
     Some(client) => {
       let mut sent = false
@@ -725,6 +744,48 @@ fn WholeDaemonRuntime::pump_admin_sse(
         astream.last_sse_ping_ms = now
         ctx.write_peer_http_chunk(sid, ": ping\n\n".to_bytes())
       }
+    }
+    None => ()
+  }
+}
+
+/// `pump_admin_sse` for a stream going compressed: frames leave the events client's outbox only when the encoder is
+/// open, no push is under way and the stream's writes have drained, at most `ADMIN_ZSTD_PUSH_MOST` bytes a push; the
+/// keepalive ping goes through the encoder too.
+fn admin_pump_sse_zstd(ctx : DaemonCtx, st : WholeRuntimeState, sid : Int64, astream : AdminStreamState, z : AdminSseZstd, cid : Int, now : Int64) -> Unit {
+  if z.busy() || ctx.is_peer_http_write_paused(sid) || ctx.peer_http_write_queued_bytes(sid) > 0 {
+    return
+  }
+  match st.core.api.events.get_client(cid) {
+    Some(client) => {
+      let mut taken = false
+      while !z.busy() {
+        match client.pop_outbox_head() {
+          Some(frame) => {
+            z.offer(frame.to_bytes())
+            taken = true
+          }
+          None => break
+        }
+      }
+      if taken {
+        astream.last_sse_ping_ms = now
+      } else if !client.has_outbox() && now - astream.last_sse_ping_ms >= 15000L {
+        astream.last_sse_ping_ms = now
+        z.offer(": ping\n\n".to_bytes())
+      }
+      z.kick(AdminZstdIo::from_daemon(ctx, sid))
+    }
+    None => ()
+  }
+}
+
+/// Let go of a stream's zstd encoder (on every way a stream ends; idempotent).
+fn release_admin_zstd(ctx : DaemonCtx, astream : AdminStreamState) -> Unit {
+  match astream.sse_zstd {
+    Some(z) => {
+      z.release(AdminZstdIo::from_daemon(ctx, astream.sid))
+      astream.sse_zstd = None
     }
     None => ()
   }

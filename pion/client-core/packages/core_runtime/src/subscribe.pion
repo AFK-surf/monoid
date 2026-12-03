@@ -132,6 +132,8 @@ fn runtime_subscribe(
       if !replaced {
         sess.runtime_subs.push(RuntimeSub::{ id: id, topic: topic, keyed: keyed, last_val: val_opt })
       }
+      // (what the stations' streams and ways are asked for follows what is shown: `stations` reads their machines)
+      sess.core.host_topics_moved(topic)
       let allow_kept = !protocol::is_sensitive_topic(topic) && !sync::is_vault_topic(topic.name)
       let out_ev = if allow_kept {
         match (have, val_opt) {
@@ -173,6 +175,9 @@ fn runtime_unsubscribe(sess : RuntimeSession, id : Int64, keep : Bool) -> Bool {
   match remove_runtime_sub(sess, id) {
     Some(removed) => {
       sess.core.close_chat_sub_snapshot(id)
+      sess.core.host_topics_moved(removed.topic)
+      // (what it read let go of, as the core's own subscriptions are: a chat's agents' transcripts, `cc_elsewhere.pion`)
+      sess.core.transcript_topic_hidden(removed.topic)
       if keep {
         let allow_keep = !protocol::is_sensitive_topic(removed.topic) && !sync::is_vault_topic(removed.topic.name)
         if allow_keep {

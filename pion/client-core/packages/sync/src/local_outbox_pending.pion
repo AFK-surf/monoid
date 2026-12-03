@@ -454,6 +454,9 @@ pub fn LocalOutbox::pending_discard(self : LocalOutbox, key : String, id : Strin
   for i in 0..<op.queue.length() {
     if j_str(op.queue[i], "id") != id {
       kept.push(op.queue[i])
+    } else {
+      // (its files let go of with it: `pendingDiscard`'s `release`)
+      (self.on_uploads_sent)(upload_ids_of(op.queue[i]))
     }
   }
   op.queue = kept
@@ -501,6 +504,7 @@ fn LocalOutbox::flush_pending_queue(self : LocalOutbox, rt : effect::Runtime, op
       quotes=base_codec::json_get(m, "quotes"),
       client=base_codec::json_get(m, "client"),
       cc=base_codec::json_get(m, "cc"),
+      extra=inline_upload_fields(m),
     ) {
       // (kept with the pending chat: tried again as its station is next reached)
       sql::SqlResult::Err(_) => {
@@ -572,6 +576,8 @@ pub fn LocalOutbox::discard_message(self : LocalOutbox, rt : effect::Runtime, st
   let _ = burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
     self.write_thread_outbox_in_burst(b, station, thread)
   })
+  // (its files let go of with it: `chatDiscard`'s `release`)
+  (self.on_uploads_sent)(upload_ids_of(m.raw_json))
   self.outbox.tell(CoreEvent::OverlayRolledBack(station, m.client_key, "chat.send", "discarded", ""))
   // (what waited behind it goes now)
   if self.online {

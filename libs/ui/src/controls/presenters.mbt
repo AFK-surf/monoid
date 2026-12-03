@@ -217,6 +217,9 @@ priv struct PanelNodes {
   /// where it heads itself (PanelOf's `heads_itself`), on a sheet too (the reader's layout): else headed there as ever,
   /// heading itself beside what opened it alone (panel_nodes' `heads_itself`)
   sheet_heads : Bool
+  /// on 小屏, a sheet with no glass of its own, no grabber and a softer scrim, what it holds floating over the page and
+  /// moving in and out by itself (floating_sheet_nodes)
+  bare : Bool
   /// untitled, what it holds heads itself in the title's place in the middle of the window (panel_nodes' `heads_itself`)
   heads : Bool
   /// in the middle of the window, this share of its height down from its top, no close button, its room a row's (12)
@@ -263,6 +266,8 @@ priv struct Presented {
   /// presented as a sheet closed whose going was not yet seen: how tall that one stood. As a sheet too, this one comes
   /// in its place (sheet_node: there at once that tall, on to its own height, the scrim as it was), not from below as
   /// that one sinks across it
+  /// (or a bare sheet (floating_sheet_nodes) closed so, or this one bare with any closed so: from none tall at the
+  /// window's foot, its scrim as that one's was, that one going as it goes: no glass to stand in the place of)
   in_place : Double?
   /// the serial of the one presented in its place (`in_place`'s; 0 none): drawn no more once that one is a sheet in it
   mut taken_by : Int
@@ -512,7 +517,14 @@ fn present(shows : Shows, from : Anchor, line? : String = "", gone? : () -> Unit
   // (presented as a sheet closed, none drawn of that going yet (what was chosen or pressed in it presents this): in
   // that one's place, the topmost of them's; a menu, short pick, or confirm by what was chosen in a menu: a page of
   // that one's sheet. Resolved before `transient_dismiss_for_present` so in-place push keeps its anchor host alive.)
-  let closed_sheet = presented_now.val.iter().filter(fn(q) { q.closed_now && q.stands > 0.0 && q.taken_by == 0 }).last()
+  // (a bare sheet (floating_sheet_nodes) in that place: none, it has no glass to come in at that one's height in, its
+  // parts coming out where they stand; back from a step further in too)
+  let bare_new = shows_bare(shows)
+  let closed_sheet = if bare_new {
+    None
+  } else {
+    presented_now.val.iter().filter(fn(q) { q.closed_now && q.stands > 0.0 && q.taken_by == 0 }).last()
+  }
   match (closed_sheet, shows) {
     (Some(old), Shows::Menu(items, title, _, _)) if menu_can_push_sheet(old) => {
       // (a page of that sheet, as a panel's step further in is)
@@ -626,7 +638,15 @@ fn present(shows : Shows, from : Anchor, line? : String = "", gone? : () -> Unit
     stands_now: None,
     closed_now: false,
     held,
-    in_place: closed_sheet.map(fn(old) { old.stands }),
+    in_place: match closed_sheet {
+      Some(old) => Some(old.stands)
+      None =>
+        if presented_now.val.iter().any(fn(q) { q.closed_now && q.taken_by == 0 && (presented_bare(q) || bare_new) }) {
+          Some(0.0)
+        } else {
+          None
+        }
+    },
     taken_by: 0,
     chosen: false,
     confirm_said: false,
@@ -657,11 +677,21 @@ pub fn menu(
 }
 
 ///|
-/// A link's menu (`href`), opened by `from`: open it (a web address's), copy it, each going on with `open` or `copy`.
-/// Its words the screen's: touch's the phone's, keyboard and mouse's its context menu's.
-pub fn link_menu(href : String, from~ : Beside, open : () -> Unit, copy : () -> Unit) -> Unit {
+/// A link's menu (`href`), opened by `from`: optional leading actions `before` (e.g. open chat or service in-app, open
+/// in new window), followed by open in browser (for http/https addresses) and copy link. Its labels follow the native
+/// input mode (touch vs keyboard-and-mouse).
+pub fn link_menu_items(
+  href : String,
+  from~ : Beside,
+  before? : Array[MenuItem?] = [],
+  open : () -> Unit,
+  copy : () -> Unit,
+) -> Unit {
   let touch = native_input() is Finger
   let items : Array[MenuItem?] = []
+  for it in before {
+    items.push(it)
+  }
   if href.has_prefix("https://") || href.has_prefix("http://") {
     items.push(
       Some(menu_item_of(t(if touch { "common.link.open" } else { "desktop.contextMenu.openLink" }), open, icon="external")),
@@ -669,6 +699,13 @@ pub fn link_menu(href : String, from~ : Beside, open : () -> Unit, copy : () -> 
   }
   items.push(Some(menu_item_of(t(if touch { "common.link.copy" } else { "desktop.contextMenu.copyLink" }), copy, icon="copy")))
   menu(items, from~)
+}
+
+///|
+/// A link's menu (`href`), opened by `from`: open it (a web address's), copy it, each going on with `open` or `copy`.
+/// Its words the screen's: touch's the phone's, keyboard and mouse's its context menu's.
+pub fn link_menu(href : String, from~ : Beside, open : () -> Unit, copy : () -> Unit) -> Unit {
+  link_menu_items(href, from~, open, copy)
 }
 
 ///|
@@ -796,7 +833,7 @@ pub fn panel_nodes(
       scrolls_under,
       solid_panel,
       on_back: back,
-      nodes: { body, foot, hugs, hugs_centred, hugs_wide, steps, sheet_heads: false, heads: heads_itself, top: top_share, most, flush: false, head_end },
+      nodes: { body, foot, hugs, hugs_centred, hugs_wide, steps, sheet_heads: false, bare: false, heads: heads_itself, top: top_share, most, flush: false, head_end },
     }),
     from,
     gone~,
@@ -845,7 +882,7 @@ pub fn stage_panel_nodes(
       scrolls_under: false,
       solid_panel: false,
       on_back: None,
-      nodes: { body, foot, hugs: false, hugs_centred: false, hugs_wide: false, steps: false, sheet_heads: false, heads: false, top: 0.0, most: None, flush: false, head_end: None },
+      nodes: { body, foot, hugs: false, hugs_centred: false, hugs_wide: false, steps: false, sheet_heads: false, bare: false, heads: false, top: 0.0, most: None, flush: false, head_end: None },
     }),
     Unanchored,
   )
@@ -905,6 +942,7 @@ pub fn panel_go_nodes(
               hugs_wide: n.hugs_wide,
               steps: true,
               sheet_heads: false,
+              bare: false,
               heads: false,
               top: 0.0,
               most: n.most,
@@ -2290,3 +2328,17 @@ fn panel_foot_room(footed : Bool, ruled : Bool) -> Double {
 // kept across runs: a value (no field of it changes)
 let panel_grows : @ui.Style = @ui.style(w=Full, h=grow)
 
+///|
+/// Whether `p` is a bare sheet's (floating_sheet_nodes).
+fn presented_bare(p : Presented) -> Bool {
+  shows_bare(p.shows)
+}
+
+///|
+/// Whether `shows` is a bare sheet (floating_sheet_nodes).
+fn shows_bare(shows : Shows) -> Bool {
+  match shows {
+    Panel(x) => x.nodes.bare
+    _ => false
+  }
+}

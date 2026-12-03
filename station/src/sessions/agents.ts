@@ -103,7 +103,7 @@ import { PostBlockBuilder } from "./post-block-builder.ts";
 import { roomOfSoon } from "./footprint.ts";
 import { InternalChat } from "./internal.ts";
 import { ARCHIVE_UPKEEP_STARTUP_GRACE_MS, expireArchived, nextArchiveUpkeepAt, relieveLowDiskFull, runArchiveUpkeepIfDue, startAutoArchiveTimer } from "./lifecycle.ts";
-import { fromPeer, sender } from "./messages.ts";
+import { fromPeer, sharedTitle, sender } from "./messages.ts";
 import { CREATE, CREATE_PRESET, CREATE_SPEED, CREATE_PRESET_SPEED, CREATE_PRESET_TUI, NOTICE, createForPeer, noticeForPeer } from "./opened.ts";
 import { ARCHIVE, archiveForPeer } from "./chat-archive.ts";
 import { CONFIGURE, configureForPeer } from "./chat-configure.ts";
@@ -609,19 +609,21 @@ export const AgentsLive = (control: Control) =>
         data, store, cloud,
         prepareIndex: () => shareIndex.request(),
         previousGone: previous,
+        previousExited: prior.exited,
         ask: (station, request) => remote.ask(station, request),
         link: (chat) => hub.link(chat) ?? null,
         linkAt: (station, ws, chat) => hub.linkAt(station, ws, chat) ?? null,
         // As its messages are headed (sender: as the chat list calls it).
-        title: (chat) => {
-          try {
-            return sender(hub, chat)[0];
-          } catch {
-            return chat;
-          }
-        },
+        // (as the one chat its share gives is named: never its session's latest chat, which may not be shared)
+        title: (chat, thread) => sharedTitle(hub, chat, thread),
         touches: (request) => chatsTouched(hub, request),
-        inbox: (peer, request, targetWs) => local(peer, request, null, targetWs ?? null, true),
+        // A read of another workspace's station is answered as its workspace (`as`) reaches: the one chat a share
+        // gives (sessions/others.ts shareThreadOf), what xshare checked it may.
+        inbox: (peer, request, targetWs) => {
+          const r = request as Record<string, unknown>;
+          const reader = (r.method === READ || r.method === FILE) && typeof r.as === "string" && r.as !== "" ? r.as : null;
+          return local(peer, request, reader, targetWs ?? null, true);
+        },
         chatWs: (chat) => {
           const ws = store.sessionWs(chat);
           return ws === undefined ? null : (ws ?? hub.wsOf(null));

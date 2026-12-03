@@ -60,6 +60,8 @@ pub struct WholeApiRuntimePort {
   pub put_stars : (String, String, base_codec::Json) -> Result[Unit, station_api::ApiError]
   pub get_progress : (String, String) -> Result[base_codec::Json, station_api::ApiError]
   pub put_progress : (String, String, String, base_codec::Json) -> Result[Unit, station_api::ApiError]
+  pub get_workspace_settings : (String) -> Result[base_codec::Json, station_api::ApiError]
+  pub put_workspace_settings : (String, base_codec::Json) -> Result[Unit, station_api::ApiError]
   pub get_preset_projects : (String, String) -> Result[base_codec::Json, station_api::ApiError]
   pub put_preset_projects : (String, String, base_codec::Json) -> Result[Unit, station_api::ApiError]
   pub get_board_drafts : (String, String) -> Result[base_codec::Json, station_api::ApiError]
@@ -302,6 +304,22 @@ pub fn WholeApiRuntimePort::production(
           base_codec::json_str(email),
           base_codec::json_str(base_codec::json_stringify(v)),
         ],
+      )
+    },
+    get_workspace_settings: fn(ws : String) -> Result[base_codec::Json, station_api::ApiError] {
+      port_get_json_col(
+        whole_store,
+        "SELECT json FROM workspace_settings WHERE ws = ?1",
+        [base_codec::json_str(ws)],
+        "json",
+        base_codec::json_obj([]),
+      )
+    },
+    put_workspace_settings: fn(ws : String, v : base_codec::Json) -> Result[Unit, station_api::ApiError] {
+      port_run_sql(
+        whole_store,
+        "INSERT INTO workspace_settings (ws, json) VALUES (?1, ?2) ON CONFLICT(ws) DO UPDATE SET json = excluded.json",
+        [base_codec::json_str(ws), base_codec::json_str(base_codec::json_stringify(v))],
       )
     },
     get_preset_projects: fn(ws : String, sub : String) -> Result[base_codec::Json, station_api::ApiError] {
@@ -911,7 +929,7 @@ fn dispatch_vault_op(
     )))
   }
   if op == "vault.boxes.GET" {
-    return Some(vault_response_to_result(station_vault::handle_get_boxes(vctx, vviewer, chains_fn=hooks.chains_of)))
+    return Some(vault_response_to_result(station_vault::handle_get_boxes(vctx, vviewer, chains_fn=hooks.chains_of, own_chains_fn=hooks.own_chains_of, chain_paths_fn=hooks.chain_paths_of)))
   }
   if op == "vault.asks.GET" {
     return Some(vault_response_to_result(station_vault::handle_get_asks(vctx, vviewer, query)))

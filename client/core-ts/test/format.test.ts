@@ -370,7 +370,7 @@ test("devin_is_named_after_cursor_its_models_at_their_own_thinking_levels_on_no_
         // A Fusion pairing is its lead's.
     ["devin", "Cognition"], ["devin", "Cognition"], ["anthropic", "Anthropic"], ["openai", "OpenAI"], ["gemini", "Google"], ["anthropic", "Anthropic"], ["openai", "OpenAI"],
   ]);
-  assert.equal(f.agentLabel("fusion-gpt-6-sol-sidekick-swe-2-medium", null), "GPT-6 Sol + SWE-2 (中)");
+  assert.equal(f.agentLabel("fusion-gpt-6-sol-sidekick-swe-2-medium", null), "GPT-6 Sol + SWE-2 (Medium)");
   assert.equal(f.agentLabel("gpt-oss-120b", null), "GPT-OSS 120B");
   assert.equal(f.agentLabel("gpt-4o", null), "GPT-4o");
   for (const id of ["openai", "anthropic", "xai", "opencode-go"]) {

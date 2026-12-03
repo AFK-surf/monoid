@@ -388,7 +388,7 @@ fn ClientCore::call_terminal_view(self : ClientCore, id : Int64, params : base_c
       if view_denied() {
         k(Some(TermOutcome::Denied))
       } else if status >= 400 && status < 500 && status != 401 && status != 403 && status != 404 {
-        k(Some(TermOutcome::Failed(DuplexOpen::Refused(status, protocol::CoreError::{ code: "http_" + status.to_string(), message: i18n::tr(self.lang, "station.core.requestFailed", [("status", status.to_string())]) }, false))))
+        k(Some(TermOutcome::Failed(DuplexOpen::Refused(status, protocol::CoreError::{ code: "http_" + status.to_string(), message: i18n::tr(self.lang, "station.core.requestFailed", [("status", status.to_string())]) }, false, base_codec::json_null()))))
       } else if self.station_memory_now("terminals", st).is_none() {
         k(Some(TermOutcome::Retry))
       } else {

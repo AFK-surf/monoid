@@ -1166,3 +1166,50 @@ pub fn WholeSessionsHostBridge::refresh_member_git_identity(
   }
   count
 }
+
+/// Whether a profile's runtime must restart live session processes after a new sign-in:
+/// `agy` reads its credential file once at start, and Kiro re-login replaces `data.sqlite3` via rename + unlink
+/// (`kiroSetAside` / `kiroDropAside`), leaving running `kiro-cli acp` processes on the deleted old database.
+pub fn should_restart_sessions_on_login_change(runtime : String) -> Bool {
+  runtime == "agy" || runtime == "kiro"
+}
+
+/// Mirror Node's `hub.profileLoginChanged(id)`: notify every live non-handed-over actor bound to `profile_id`
+/// with `changed(true)` so idle processes end immediately and busy ones restart before their next turn.
+pub fn WholeSessionsHostBridge::profile_login_changed(
+  self : WholeSessionsHostBridge,
+  st : WholeRuntimeState,
+  profile_id : String,
+) -> Int {
+  let b = match self.bundle {
+    Some(bundle) => bundle
+    None => return 0
+  }
+  let sdb = match st.core.store.require_open() {
+    Ok(s) => s
+    Err(_) => return 0
+  }
+  let keys = self.actors_by_key.keys()
+  let mut count = 0
+  for i in 0..<keys.length() {
+    let key = keys[i]
+    let shell = match self.actors_by_key.get(key) {
+      Some(s) => s
+      None => continue
+    }
+    let row = match sdb.get_session(key) {
+      Ok(Some(r)) => r
+      _ => continue
+    }
+    if row.profile != profile_id {
+      continue
+    }
+    match station_store::get_handed_over(sdb.db, key) {
+      Ok(Some(_)) => continue
+      _ => ()
+    }
+    let _ = b.actors.actor_changed(shell, true, fn(_) { () })
+    count = count + 1
+  }
+  count
+}

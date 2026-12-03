@@ -14,6 +14,8 @@ fn ClientCore::apply_lock_chain_for_workspace(
   emit_rejected : Bool = true,
   cloud_only : Bool = false,
   from_station : Bool = false,
+  swap_from : Option[(String, String)] = None,
+  kept : Option[MovedKept] = None,
 ) -> Result[VerifiedWorkspaceLock, String] {
   let tell_rejected = fn(msg : String) -> Unit {
     if emit_rejected {
@@ -88,8 +90,20 @@ fn ClientCore::apply_lock_chain_for_workspace(
   }
   let was_cloud_only = cur_root.is_some() && self.lock_cloud_only_marked(target_ws)
   let next_cloud_only = if from_station { false } else if same_root { was_cloud_only } else { cloud_only }
+  // (`views/lock.ts` `chosen`: a lock turned off, `disable` on its chain, gives way to another root that holds, the
+  // cloud's (held as its alone) or a station's; one the cloud alone kept gives way to a station's own chain only)
+  let cur_disabled = match cur_state {
+    Some(st) => st.disabled
+    None => false
+  }
+  // (the one root-to-root move a person proves face to face, `commitAdoptedRoot`: from exactly the head held, `swap_from`,
+  // in this one write of the chain, so nothing ends the lock held before the new one is)
+  let swapping = match (swap_from, cur_root, cur_state) {
+    (Some((g, h)), Some(pinned), Some(st)) => pinned == g && pinned != root_hash && st.head == h && !cur_disabled
+    _ => false
+  }
   let replacing = match cur_root {
-    Some(pinned) => if pinned != root_hash { from_station && was_cloud_only } else { false }
+    Some(pinned) => if pinned != root_hash { swapping || cur_disabled || (from_station && !cloud_only && was_cloud_only) } else { false }
     None => false
   }
   match cur_root {
@@ -102,6 +116,9 @@ fn ClientCore::apply_lock_chain_for_workspace(
     }
     None => ()
   }
+  // (the state held before, for what the authorization moves from: never taken as none where one root goes in place of
+  // another, so a lock held in safe mode stays so across it)
+  let held_state = cur_state
   let cur_state = if replacing { None } else { cur_state }
   let cur_kept_entries : Array[form::Json] = if replacing { [] } else { cur_kept_entries }
   let cur_kept_aside : Array[form::Json] = if replacing { [] } else { cur_kept_aside }
@@ -320,25 +337,19 @@ fn ClientCore::apply_lock_chain_for_workspace(
         None => self.rt.now().to_double() / 1000.0
       }
       // (where it moved, of the person logs and bodies kept beside it and the person's own pinned log, `inForceOf`)
-      let made = self.moved_made_of(target_ws, v.chain.entries, now_secs)
+      let made = self.moved_made_of(target_ws, v.chain.entries, now_secs, kept=kept)
       let eff_opt : Option[views::EffectiveLockState] = made.eff
       // (where the state in force is a moved one, now or before, what the TypeScript core keeps of its safe mode beside
-      // it let go of first, so that core makes it again of the lock held: where that cannot be done, nothing is held)
+      // it let go of in the same transaction as the chain, so that core makes it again of the lock held: where that
+      // cannot be written, nothing is held, `lockSafe` as it was)
       let moved_now = match eff_opt { Some(e) => e.moved; None => false }
       let moved_before = match cur_effective { Some(e) => e.moved; None => false }
-      if moved_now || moved_before {
-        match self.forget_lock_safe(target_ws) {
-          Ok(_) => ()
-          Err(msg) => {
-            tell_rejected(msg)
-            return Err(msg)
-          }
-        }
-      }
 
       // Persist to SQLite FIRST before mutating in-memory lock state, digests, or bumping authGen/vaultGen.
       // If SQLite fails, memory stays at the prior committed state so retrying the same head succeeds cleanly.
-      match self.persist_lock_state_for_workspace(target_ws, Some(v.state), Some(v.state.genesis), v.chain.entries, final_aside, cur_seen, cloud_only=next_cloud_only) {
+      // (a root put in place of another: what the TypeScript core keeps of the old one's safe mode let go of in the same
+      // transaction, made again by it of the new, `keepSafe`; neither written where the other is not)
+      match self.persist_lock_state_for_workspace(target_ws, Some(v.state), Some(v.state.genesis), v.chain.entries, final_aside, cur_seen, cloud_only=next_cloud_only, drop_safe=swapping || moved_now || moved_before, kept=kept) {
         Ok(_) => ()
         Err(msg) => return Err(msg)
       }
@@ -386,11 +397,11 @@ fn ClientCore::apply_lock_chain_for_workspace(
       }
       if full_changed {
         // (where the chain moved, by the state in force: `views/lock.ts` `safeMode`, its devices)
-        let prev_safe = lock_safe_in(cur_state, cur_effective)
+        let prev_safe = lock_safe_in(held_state, cur_effective)
         let next_safe = lock_safe_in(Some(v.state), eff_opt)
         let prev_trusted = if self.device_id.length() > 0 {
-          match cur_state {
-            Some(_) => lock_trusts_in(cur_state, cur_effective, self.device_id)
+          match held_state {
+            Some(_) => lock_trusts_in(held_state, cur_effective, self.device_id)
             None => true
           }
         } else {
@@ -517,18 +528,8 @@ fn ClientCore::handle_lock_event_for_workspace(
     _ => []
   }
   if raw_entries.length() == 0 {
-    // (a read of a station that answered with no entry after the head held, `GET /lock?after=`: of a moved chain, which
-    // grows no more, what its state is made of read of it, `givenOf`; never read again for it, which would only come
-    // back the same)
-    match base_codec::json_get(payload, "head") {
-      Some(base_codec::Json::Obj(_)) => if mv_strings(base_codec::json_get(payload, "serves")).length() > 0 {
-        self.moved_station_read(target_ws, station, payload)
-        return Ok(())
-      }
-      _ => ()
-    }
     // Real station SSE `event: lock` notification (`station/src/mesh/lock-events.ts:27`) carries
-    // `{ workspace, head }` without `entries`: trigger coalesced ungated `GET /lock` retry loop.
+    // `{ workspace, head }` without `entries`: the workspace's one read of its lock asked again (`readLockOf`).
     if base_codec::json_get(payload, "head").is_some() {
       let target_sync : Option[SyncScheduler] = match sync_opt {
         Some(sy) => Some(sy)
@@ -652,14 +653,8 @@ fn ClientCore::handle_lock_event_for_workspace(
     return Err("missing lock root")
   }
   // (a station's word: a lock the cloud alone kept may give way to it; one it keeps is no longer the cloud's alone)
-  let r = self.apply_lock_chain_for_workspace(target_ws, form_entries, root, emit_rejected=emit_rejected, from_station=true)
-  // (where the chain held moved, what its state is made of read of that station too, new entries or none: `givenOf`;
-  // never after a chain that did not hold)
-  match r {
-    Ok(_) => {
-      self.moved_station_read(target_ws, station, payload)
-      Ok(())
-    }
+  match self.apply_lock_chain_for_workspace(target_ws, form_entries, root, emit_rejected=emit_rejected, from_station=true) {
+    Ok(_) => Ok(())
     Err(msg) => Err(msg)
   }
 }

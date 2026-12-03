@@ -149,11 +149,33 @@ export class VaultStore {
   readonly #db: DatabaseSync;
   /// Moves on with each vault or box certificate written here (`version`).
   #version = 0;
+  readonly #listeners = new Set<(ws: string) => void>();
+  readonly #pendingNotify = new Set<string>();
+  #notifyQueued = false;
 
   constructor(db: DatabaseSync) {
     this.#db = db;
     db.exec(SCHEMA);
     initializeVaultMembers(db);
+  }
+
+  /// Notifies `f` whenever a vault or item in workspace `ws` is written or forgotten.
+  onChange(f: (ws: string) => void): () => void {
+    this.#listeners.add(f);
+    return () => this.#listeners.delete(f);
+  }
+
+  #notify(ws: string) {
+    if (this.#listeners.size === 0) return;
+    this.#pendingNotify.add(ws);
+    if (this.#notifyQueued) return;
+    this.#notifyQueued = true;
+    queueMicrotask(() => {
+      this.#notifyQueued = false;
+      const workspaces = [...this.#pendingNotify];
+      this.#pendingNotify.clear();
+      for (const w of workspaces) for (const f of [...this.#listeners]) f(w);
+    });
   }
 
   /// Moves on as a vault or a box certificate is written here: what is made of them (the vault's lock where the
@@ -245,6 +267,7 @@ export class VaultStore {
     const save = this.#db.prepare("INSERT INTO vaults (ws, id, seq, body) VALUES (?, ?, ?, ?) ON CONFLICT (ws, id) DO UPDATE SET seq = excluded.seq, body = excluded.body");
     if (!v.deleted) {
       save.run(v.ws, v.id, v.seq, JSON.stringify(v));
+      this.#notify(v.ws);
       return;
     }
     // A failure or interruption while deleting the items must not leave the deleted version beside its old items.
@@ -261,6 +284,7 @@ export class VaultStore {
       try { this.#db.exec("ROLLBACK TO vault_delete; RELEASE vault_delete"); } catch { /* SQLite may already have rolled back. */ }
       throw error;
     }
+    this.#notify(v.ws);
   }
 
   /// Save only if the version checked by the caller is still the one held. `null` means there was no vault.
@@ -293,7 +317,9 @@ export class VaultStore {
     const needsTx = Boolean(v.deleted) || opts?.approveJoin !== undefined || (opts?.addedSubs !== undefined && opts.addedSubs.length > 0);
     if (!needsTx) {
       this.#version++;
-      return save() ? "saved" : "conflict";
+      const ok = save();
+      if (ok) this.#notify(v.ws);
+      return ok ? "saved" : "conflict";
     }
     this.#db.exec("BEGIN IMMEDIATE");
     try {
@@ -341,6 +367,7 @@ export class VaultStore {
         for (const sub of opts.addedSubs) bump.run(v.ws, v.id, sub);
       }
       this.#db.exec("COMMIT");
+      this.#notify(v.ws);
       return "saved";
     } catch (error) {
       try { this.#db.exec("ROLLBACK"); } catch { /* SQLite may already have rolled back. */ }
@@ -374,6 +401,7 @@ export class VaultStore {
   /// What a move put here, taken back (move/vault.ts): an item, a vault with its items, no version kept.
   forgetItem(ws: string, vault: string, id: string): void {
     this.#db.prepare("DELETE FROM vault_items WHERE ws = ? AND vault = ? AND id = ?").run(ws, vault, id);
+    this.#notify(ws);
   }
   forgetVault(ws: string, id: string): void {
     this.#version++;
@@ -382,25 +410,28 @@ export class VaultStore {
     this.#db.prepare("DELETE FROM vault_ask_signers WHERE ws = ? AND vault = ?").run(ws, id);
     this.#db.prepare("DELETE FROM vault_joins WHERE ws = ? AND vault = ?").run(ws, id);
     this.#db.prepare("DELETE FROM vaults WHERE ws = ? AND id = ?").run(ws, id);
+    this.#notify(ws);
   }
 
   putItem(i: Item): void {
     this.#db.prepare("INSERT INTO vault_items (ws, vault, id, version, body) VALUES (?, ?, ?, ?, ?) ON CONFLICT (ws, vault, id) DO UPDATE SET version = excluded.version, body = excluded.body").run(i.ws, i.vault, i.id, i.version, JSON.stringify(i));
+    this.#notify(i.ws);
   }
 
   /// The parent vault and the previous item must both still be the bodies the caller checked.
   putItemIf(i: Item, vaultBody: string, previous: string | null): boolean {
     const body = JSON.stringify(i);
-    if (previous === null) {
-      return this.#db.prepare(`INSERT INTO vault_items (ws, vault, id, version, body)
+    const saved = previous === null
+      ? this.#db.prepare(`INSERT INTO vault_items (ws, vault, id, version, body)
         SELECT ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM vaults WHERE ws = ? AND id = ? AND body = ?)
           AND NOT EXISTS (SELECT 1 FROM vault_items WHERE ws = ? AND vault = ? AND id = ?)`)
-        .run(i.ws, i.vault, i.id, i.version, body, i.ws, i.vault, vaultBody, i.ws, i.vault, i.id).changes > 0;
-    }
-    return this.#db.prepare(`UPDATE vault_items SET version = ?, body = ?
+        .run(i.ws, i.vault, i.id, i.version, body, i.ws, i.vault, vaultBody, i.ws, i.vault, i.id).changes > 0
+      : this.#db.prepare(`UPDATE vault_items SET version = ?, body = ?
       WHERE ws = ? AND vault = ? AND id = ? AND body = ?
         AND EXISTS (SELECT 1 FROM vaults WHERE ws = ? AND id = ? AND body = ?)`)
-      .run(i.version, body, i.ws, i.vault, i.id, previous, i.ws, i.vault, vaultBody).changes > 0;
+        .run(i.version, body, i.ws, i.vault, i.id, previous, i.ws, i.vault, vaultBody).changes > 0;
+    if (saved) this.#notify(i.ws);
+    return saved;
   }
 
   /// The box certificates published in a workspace, isolated per `(device, sig.key)` while reading legacy `vault_boxes` rows too.

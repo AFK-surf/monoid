@@ -719,11 +719,14 @@ fn new_composer_place_node(c : @view.View, on : NewOn, roomy : () -> Bool) -> Un
   // out in it along choices_out, as they were over it)
   c.pick(fn() { if (on.going)() { None } else { Some(on.address()) } }, at_once=true, fn(p, addr) {
     guard addr is Some(address) else {
-      let (_, _, _, h) = c.placed_window_now()
+      // (its choices as wide as the composer's were as it was laid out: a room of its own would be what it holds
+      // (lined up in the middle, not stretched), a composer's inset narrower each layout, its choices dropping words
+      // to fit as they fade)
+      let (_, _, w, h) = c.placed_window_now()
       p.height(Is(Some(h))).lines_up(Is(Some(Middle))) |> ignore
       if !@signals.untracked(roomy) {
-        p.by_room(fn(host, room) {
-          host.width(By(fn() { Some(composer_width(room.width())) })) |> ignore
+        p.box(fn(host) {
+          host.width(Is(Some(composer_width(w)))) |> ignore
           over_choices(host)
         })
         |> ignore
@@ -1060,7 +1063,7 @@ fn new_send_node(on : NewOn, station : String, name : String, d : Writing) -> Un
   let up = @signals.untracked(fn() { up_files(d) })
   let going = @signals.untracked(fn() { going_files(d) })
   let quotes = @signals.untracked(fn() { sent_quotes(d) })
-  let runs = @sfbase.refs_sent_runs(d.key, words)
+  let runs = sent_runs(d, words)
   let rk = station + "\u{1}" + key
   // called what the page was (新对话) until someone names it, as the core calls it
   let r : ChatRef = { station, session: key, title: @sf.t("web-main.newChat.title"), station_name: name }

@@ -7,15 +7,16 @@
 import "base_codec"
 import "i18n"
 import "protocol"
+import "present"
 
 /// What the forms hold, by station and form.
 struct FormsState {
-  decisions : Map[String, FormDecision]
-  policies : Map[String, FormPolicy]
-  envs : Map[String, FormEnv]
-  profiles : Map[String, FormProfile]
-  tokens : Map[String, FormTokens]
-  flows : Map[String, FormFlow]
+  decisions : Map[String, present::FormDecision]
+  policies : Map[String, present::FormPolicy]
+  envs : Map[String, present::FormEnv]
+  profiles : Map[String, present::FormProfile]
+  tokens : Map[String, present::FormTokens]
+  flows : Map[String, present::FormFlow]
   mut next_revision : Int
   mut next_generation : Int
   /// A form changed since its topics were last told (`store.invalidate`).
@@ -54,7 +55,7 @@ fn FormsState::clear(self : FormsState) -> Unit {
 fn fm_key_in(key : String, ws : String, stations : Array[String]) -> Bool {
   let at = key.index_of("\n")
   let st = if at >= 0 { key.slice(0, at) } else { key }
-  st.starts_with(ws + "/") || ch_has(stations, st)
+  st.starts_with(ws + "/") || present::ch_has(stations, st)
 }
 
 fn fm_drop_keys[T](m : Map[String, T], ws : String, stations : Array[String]) -> Bool {
@@ -110,7 +111,7 @@ fn ClientCore::forms_qr(self : ClientCore, url : String) -> Option[base_codec::J
     Some((u, code)) => if u == url { return code }
     None => ()
   }
-  let code = qr_code(url)
+  let code = present::qr_code(url)
   self.forms.qr_drawn = Some((url, code))
   code
 }
@@ -137,7 +138,7 @@ fn ClientCore::forms_overview(self : ClientCore, station : String) -> base_codec
 
 /// The model control of the connect being added (`inner.choose.compute(pickOf(station, form))`): null while not known.
 fn ClientCore::forms_pick(self : ClientCore, station : String, form : String) -> Result[base_codec::Json, protocol::CoreError] {
-  match self.choose_pick_view(station, fm_pick_of(form)) {
+  match self.choose_pick_view(station, present::fm_pick_of(form)) {
     Ok(Some(v)) => Ok(v)
     Ok(None) => Ok(base_codec::Json::Null)
     Err(e) => Err(e)
@@ -148,10 +149,10 @@ fn ClientCore::forms_pick(self : ClientCore, station : String, form : String) ->
 fn ClientCore::forms_flow_view(self : ClientCore, station : String, form : String) -> Result[base_codec::Json, protocol::CoreError] {
   let d = match self.forms.flows.get(fm_form_key(station, form)) {
     Some(d) => d
-    None => return Err(fm_invalid(i18n::tr(self.lang, "core-misc.connect.closed")))
+    None => return Err(present::fm_invalid(i18n::tr(self.lang, "core-misc.connect.closed")))
   }
   let picked = self.forms_pick(station, form)?
-  Ok(fm_flow_view(d.value, d.pending, self.forms_overview(station), picked, fn(url : String) -> Option[base_codec::Json] { self.forms_qr(url) }, self.lang))
+  Ok(present::fm_flow_view(d.value, d.pending, self.forms_overview(station), picked, fn(url : String) -> Option[base_codec::Json] { self.forms_qr(url) }, self.lang))
 }
 
 /// Whether the viewer manages station `station`'s workspace (its owner or an admin).
@@ -167,29 +168,29 @@ fn ClientCore::forms_value(self : ClientCore, name : String, station : String, f
   match name {
     "decisionForm" =>
     match self.forms.decisions.get(key) {
-      Some(d) => Ok(fm_decision_value(d, self.forms_overview(station), lang))
+      Some(d) => Ok(present::fm_decision_value(d, self.forms_overview(station), lang))
       None => Ok(base_codec::Json::Null)
     }
     "policyForm" =>
     match self.forms.policies.get(key) {
-      Some(d) => Ok(fm_policy_value(d, self.forms_overview(station)))
+      Some(d) => Ok(present::fm_policy_value(d, self.forms_overview(station)))
       None => Ok(base_codec::Json::Null)
     }
     "agentEnvForm" =>
     match self.forms.envs.get(key) {
-      Some(d) => Ok(fm_env_value(d, self.choose_overview(station), lang))
+      Some(d) => Ok(present::fm_env_value(d, self.choose_overview(station), lang))
       None => Ok(base_codec::Json::Null)
     }
     "profileFlow" =>
     match self.forms.profiles.get(key) {
-      Some(d) => Ok(fm_profile_view(station, d.value, self.forms_overview(station), self.forms_manages(station), d.rev, lang))
+      Some(d) => Ok(present::fm_profile_view(station, d.value, self.forms_overview(station), self.forms_manages(station), d.rev, lang))
       None => Ok(base_codec::Json::Null)
     }
     "connectFlow" => self.forms_flow_view(station, form)
     _ =>
     match self.forms.tokens.get(key) {
-      Some(d) => Ok(fm_tokens_shown(d))
-      None => Ok(fm_tokens_blank())
+      Some(d) => Ok(present::fm_tokens_shown(d))
+      None => Ok(present::fm_tokens_blank())
     }
   }
 }
@@ -207,9 +208,9 @@ fn ClientCore::evaluate_form_topic(self : ClientCore, id : Int64, topic : protoc
   match self.forms_value(topic.name, station, form) {
     Ok(v) => {
       let shaped = if topic.name == "connectFlow" {
-        shape_fit(v, ShapeTy::Of("ConnectFlowView"))
+        present::shape_fit(v, present::ShapeTy::Of("ConnectFlowView"))
       } else if topic.name == "slackTokens" {
-        shape_fit(v, ShapeTy::Of("SlackTokensView"))
+        present::shape_fit(v, present::ShapeTy::Of("SlackTokensView"))
       } else {
         v
       }
@@ -234,17 +235,17 @@ fn ClientCore::forms_flow_ready(self : ClientCore, station : String, form : Stri
     Err(_) => return false
   }
   let overview = self.forms_overview(station)
-  let r = fm_registration_of(overview, cj_at(d.value, "feishu"))
-  let app_id = fm_str(r, "appId")
+  let r = present::fm_registration_of(overview, present::cj_at(d.value, "feishu"))
+  let app_id = present::fm_str(r, "appId")
   if app_id.length() > 0 && cj_string(r, "state") == Some("done") {
-    let connects = cj_arr(overview, "connects")
+    let connects = present::cj_arr(overview, "connects")
     for i in 0..<connects.length() {
       let c = connects[i]
-      if cj_string(c, "kind") == Some("feishu") && cj_string(cj_at(c, "feishu"), "appId") == Some(app_id) {
+      if cj_string(c, "kind") == Some("feishu") && cj_string(present::cj_at(c, "feishu"), "appId") == Some(app_id) {
         match cj_string(c, "id") {
           Some(cid) => {
-            d.value = cj_with(d.value, "feishu", cj_with(cj_at(d.value, "feishu"), "connect", base_codec::json_str(cid)))
-            d.value = cj_with(d.value, "step", base_codec::json_str("done"))
+            d.value = present::cj_with(d.value, "feishu", present::cj_with(present::cj_at(d.value, "feishu"), "connect", base_codec::json_str(cid)))
+            d.value = present::cj_with(d.value, "step", base_codec::json_str("done"))
             self.forms_changed()
             return false
           }
@@ -258,11 +259,11 @@ fn ClientCore::forms_flow_ready(self : ClientCore, station : String, form : Stri
     Ok(v) => v
     Err(_) => return false
   }
-  let reg = cj_at(cj_at(v, "feishu"), "registration")
-  if cj_string(reg, "state") != Some("done") || !cj_true(v, "canCreate") || cj_eq(cj_at(cj_at(d.value, "feishu"), "tried"), cj_at(reg, "id")) {
+  let reg = present::cj_at(present::cj_at(v, "feishu"), "registration")
+  if cj_string(reg, "state") != Some("done") || !present::cj_true(v, "canCreate") || present::cj_eq(present::cj_at(present::cj_at(d.value, "feishu"), "tried"), present::cj_at(reg, "id")) {
     return false
   }
-  d.value = cj_with(d.value, "feishu", cj_with(cj_at(d.value, "feishu"), "tried", cj_at(reg, "id")))
+  d.value = present::cj_with(d.value, "feishu", present::cj_with(present::cj_at(d.value, "feishu"), "tried", present::cj_at(reg, "id")))
   true
 }
 

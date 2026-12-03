@@ -313,7 +313,9 @@ test("3. coverage-ledger.mjs --json produces complete real denominator statistic
   assert.equal(ledger.topicsTotal, Object.keys(protocolTs.TOPICS).length);
   assert.equal(ledger.topicsReal + ledger.topicsStaticStub + ledger.topicsMissing, ledger.topicsTotal);
   assert.ok(ledger.topicsReal > 0, "topicsReal should be > 0");
-  assert.ok(ledger.topicsStaticStub > 0, "topicsStaticStub should be > 0 (core_runtime static shims)");
+  // (`core_runtime` answers no protocol topic with a static placeholder any more: `releases` is the core's own count)
+  assert.equal(ledger.topicsStaticStub, 0, "topicsStaticStub should be 0 (no core_runtime static shims left)");
+  assert.deepEqual(ledger.topicsShadowedByRuntimeStub, [], "no protocol topic shadowed by a runtime stub");
   assert.ok(ledger.topicsMissing > 0, "topicsMissing should be > 0");
   assert.ok(Array.isArray(ledger.topicsShadowedByRuntimeStub), "topicsShadowedByRuntimeStub must be an array");
   for (const t of ledger.topics) {

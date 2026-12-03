@@ -725,21 +725,30 @@ fn bar_end_node(
     pill.box(fn(k) {
       slides(k)
       k.row(Is(true)) |> ignore
-      k.box(fn(more) {
-        @sf.round_key_node(
-          more,
-          "more",
-          fn() { tr("common.more") },
-          fn() {
-            let w = match workspace_in_view(src).0 {
-              Some(w) => w.id
-              None => ""
-            }
-            let chat = src.topic("chat", chat_params(r)).get().value
-            @sfpages.open_chat_menu(src, w, r, @sfpages.chat_extra_items(src, r, chat), from=Node(more), along=End)
-          },
-          icon_size=18.0,
-        )
+      let more_btn = @sf.round_key_opens_node(
+        k,
+        "more",
+        fn() { tr("common.more") },
+        fn(more) {
+          let w = match workspace_in_view(src).0 {
+            Some(w) => w.id
+            None => ""
+          }
+          let chat = src.topic("chat", chat_params(r)).get().value
+          @sfpages.open_chat_menu(src, w, r, @sfpages.chat_extra_items(src, r, chat), from=Node(more), along=End)
+        },
+        icon_size=18.0,
+      )
+      @sf.menu_drag_button(more_btn, count=fn() {
+        let w = match workspace_in_view(src).0 {
+          Some(w) => w.id
+          None => ""
+        }
+        let chat = src.topic("chat", chat_params(r)).get().value
+        @sfpages.chat_menu_of(src, w, r, @sfpages.chat_extra_items(src, r, chat), share_from=fn() { Node(more_btn) })
+        .iter()
+        .filter(fn(x) { x is Some(_) })
+        .count()
       })
       |> ignore
     })
@@ -878,7 +887,7 @@ fn bar_small_breadcrumb_node(s : @view.View, openers : () -> Array[@sfbase.Opene
     let n = list.length()
     guard n > 0 else { return }
     let crumb_item = fn(p : @view.View, o : @sfbase.Opener) {
-      @sf.action_box_node(p, fn() { o.chat.title }, fn(_) { @sfbase.open_page(Chat(o.chat)) }, fn(b) {
+      @sf.action_box_node(p, fn() { o.chat.title }, fn(_) { @sfbase.open_chat_up(o.chat) }, fn(b) {
         b
         .row(Is(true))
         .min_height(Is(Some(28.0)))
@@ -924,7 +933,7 @@ fn bar_small_breadcrumb_node(s : @view.View, openers : () -> Array[@sfbase.Opene
       let more_btn = @sf.action_box_node(bc, fn() { @sf.t("web-pages.chat.breadcrumbMore") }, fn(_) {
         let items : Array[@sf.MenuItem?] = middle.map(fn(o) {
           let label = if o.archived && o.note != "" { o.chat.title + " (" + o.note + ")" } else { o.chat.title }
-          Some(@sf.menu_item_of(label, icon="spawned", fn() { @sfbase.open_page(Chat(o.chat)) }))
+          Some(@sf.menu_item_of(label, icon="spawned", fn() { @sfbase.open_chat_up(o.chat) }))
         })
         match more_ref.val {
           Some(at) => @sf.menu(items, from=Node(at))
@@ -946,6 +955,7 @@ fn bar_small_breadcrumb_node(s : @view.View, openers : () -> Array[@sfbase.Opene
         |> ignore
       })
       more_ref.val = Some(more_btn)
+      @sf.menu_drag_button(more_btn, count=fn() { middle.length() }) |> ignore
       chevron(bc)
       crumb_item(bc, list[n - 1])
     }
@@ -1274,20 +1284,7 @@ fn chat_composer_bar_node(o : @view.View, src : Source, r : ChatRef, shows : () 
           @sf.hover_ground_node(k)
           @sf.icon_node(k, "spawned", 14.0, By(fn() { @sf.theme().p.muted })) |> ignore
           @sf.words_node(k, fn() { led_subchats().length().to_string() }, fn() { small_composer_pill_count }) |> ignore
-          k.show(fn() { tone() != "" }, at_once=true, fn(d) {
-            d
-            .width(Is(Some(6.0)))
-            .height(Is(Some(6.0)))
-            .radius(Is(3.0))
-            .ground(By(fn() {
-              match tone() {
-                "fail" => @sf.theme().p.red
-                "need" => @ui.tree_theme().color(Warn)
-                _ => @sf.theme().p.online
-              }
-            }))
-            |> ignore
-          })
+          @sfpages.subchats_summary_mark_node(k, tone)
         })
         |> ignore
       })

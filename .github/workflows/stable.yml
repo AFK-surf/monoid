@@ -14,6 +14,9 @@ permissions:
   contents: read
   actions: read
 env:
+  # Bound stalled Git HTTPS pack transfers so actions/checkout@v5 retries instead of hanging until 5m cancel.
+  GIT_HTTP_LOW_SPEED_LIMIT: '1024'
+  GIT_HTTP_LOW_SPEED_TIME: '20'
   # Farview's client, for a release whose apps/mbui still pulls it (apps/mbui/scripts/farview.sh in its checkout: a
   # private repository, read by its deploy key). Stable runs this file from main against an older release's checkout;
   # remove once no release before #8534 is published.
@@ -30,7 +33,7 @@ jobs:
     steps:
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
       - uses: actions/checkout@v5
-        with: { fetch-depth: 0, fetch-tags: true, filter: "blob:none" }
+      - run: bash scripts/git-history.sh --tags main 'release/*'
       - uses: ./.github/actions/setup
       - id: plan
         name: Pin a reviewed release with a successful pipeline
@@ -218,7 +221,8 @@ jobs:
     steps:
       - run: sudo -n sysctl -w net.inet.tcp.keepinit=15000 || true
       - uses: actions/checkout@v5
-        with: { ref: '${{ needs.plan.outputs.sha }}', fetch-depth: 0, filter: "blob:none" } # its build is the commits in the history
+        with: { ref: '${{ needs.plan.outputs.sha }}' }
+      - run: bash scripts/git-history.sh # its build is the commits in the history
       - uses: ./.github/actions/setup
       - name: Fetch and verify the unsigned stable Mac app
         env:
@@ -247,6 +251,7 @@ jobs:
           MACOS_DEVELOPER_ID_KEYCHAIN_B64_1: ${{ secrets.MACOS_DEVELOPER_ID_KEYCHAIN_B64_1 }}
           MACOS_DEVELOPER_ID_KEYCHAIN_B64_2: ${{ secrets.MACOS_DEVELOPER_ID_KEYCHAIN_B64_2 }}
           KEYCHAIN_PASSWORD_AFK: ${{ secrets.KEYCHAIN_PASSWORD_AFK }}
+          RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
           MBUI_MAC_FROM: ${{ runner.temp }}/mac-unsigned/still.fail.app
         run: sh .github/release-desktop.sh --stable
       - name: Drop the staged unsigned Mac handoff
@@ -289,7 +294,8 @@ jobs:
       # (the natives' keys are git's blobs: the checkout as git has it)
       - run: git config --global core.autocrlf false
       - uses: actions/checkout@v5
-        with: { ref: '${{ needs.plan.outputs.sha }}', fetch-depth: 0, filter: "blob:none" } # its build is the commits in the history
+        with: { ref: '${{ needs.plan.outputs.sha }}' }
+      - run: bash scripts/git-history.sh # its build is the commits in the history
       - id: node
         run: |
           d="$(cygpath -u "$RUNNER_TOOL_CACHE")/node/$(tr -d 'v[:space:]' < .node-version)/x64"
@@ -421,6 +427,178 @@ jobs:
           node scripts/release-deltas.ts "$RUNNER_TEMP/release" --deadline 200
           sh scripts/release-put.sh "$RUNNER_TEMP/release"
 
+  # The stable Windows app for Windows on ARM64 (fail.still.desktop's, MBUI_WIN_ARCH=arm64), on win-arm64/latest.json
+  # alone: built as desktop-win builds x64's, cross on x64 Windows (apps/mbui/scripts/win.sh), from main's ARM64 build and
+  # units (preview.yml's windows-arm64, the pipeline's desktop-win-arm64: read here, never saved). A release from before
+  # it was made (its checkout's release.sh with no desktop-win-arm64) makes none, said so.
+  desktop-win-arm64:
+    needs: plan
+    runs-on: windows-2025
+    environment: production
+    timeout-minutes: 10
+    outputs:
+      made: ${{ steps.made.outputs.made }}
+      monoid: ${{ steps.monoid-upload.outcome == 'success' && '1' || '' }}
+    defaults:
+      run:
+        shell: bash
+    env:
+      GH_TOKEN: ${{ github.token }}
+      MSYS: winsymlinks:nativestrict
+      HBC_CACHE: ${{ github.workspace }}/.ci/hbc
+      MBC_STORE: ${{ github.workspace }}/.ci/mbc-store
+      MBUI_WIN_ARCH: arm64
+    steps:
+      - shell: pwsh
+        run: Add-MpPreference -ExclusionPath $env:GITHUB_WORKSPACE, $env:RUNNER_TEMP, $env:RUNNER_TOOL_CACHE, $env:LOCALAPPDATA
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v5
+        with: { ref: '${{ needs.plan.outputs.sha }}' }
+      - run: bash scripts/git-history.sh # its build is the commits in the history
+      - id: made
+        run: |
+          if grep -q 'desktop-win-arm64' scripts/release.sh; then echo "made=1" >> "$GITHUB_OUTPUT"
+          else echo "::notice::this release is from before Windows on ARM64's app: none made"; fi
+      - if: steps.made.outputs.made == '1'
+        uses: ./.github/actions/node
+      - if: steps.made.outputs.made == '1'
+        uses: ./.github/actions/msvc
+      - if: steps.made.outputs.made == '1'
+        uses: ./.github/actions/mbui-moonbit
+        with: { tools: 'mbc chk pack' }
+      - name: The Windows natives' keys
+        if: steps.made.outputs.made == '1'
+        id: native-keys
+        run: echo "key=natives-win32-arm64-$(node scripts/native.ts key shell win32-arm64)-$(node scripts/native.ts key engine win32-arm64)-$(node scripts/native.ts key ghostty-vt win32-arm64)-$(node scripts/native.ts key engine win32-x64)" >> "$GITHUB_OUTPUT"
+      - if: steps.made.outputs.made == '1'
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/AppData/Local/stillfail-native
+          key: ${{ steps.native-keys.outputs.key }}
+      - name: The ARM64 engine, shell and ghostty-vt, prebuilt, and x64's hermesc
+        if: steps.made.outputs.made == '1'
+        run: |
+          node scripts/native.ts fetch shell win32-arm64
+          node scripts/native.ts fetch engine win32-arm64
+          node scripts/native.ts fetch ghostty-vt win32-arm64
+          node scripts/native.ts fetch engine win32-x64
+      - if: steps.made.outputs.made == '1'
+        uses: actions/cache/restore@v4
+        with:
+          path: libs/ui/out/win-arm64
+          key: mbui-win-arm64-build-${{ needs.plan.outputs.sha }}
+          restore-keys: mbui-win-arm64-build-
+      - if: steps.made.outputs.made == '1'
+        uses: actions/cache/restore@v4
+        with:
+          path: .ci/mbc-store
+          key: mbui-win-arm64-store-m-${{ needs.plan.outputs.sha }}
+          restore-keys: mbui-win-arm64-store-m-
+      - if: steps.made.outputs.made == '1'
+        uses: actions/cache/restore@v4
+        with:
+          path: .ci/hbc
+          key: mbui-win-posthog-hbc-${{ needs.plan.outputs.sha }}
+          restore-keys: |
+            mbui-win-posthog-hbc-
+            mbui-win-hbc-
+      - name: The core's bytecode, kept?
+        if: steps.made.outputs.made == '1'
+        id: hbc
+        env:
+          POSTHOG_JSON: ${{ secrets.POSTHOG_JSON }}
+        run: |
+          if [ -n "${POSTHOG_JSON:-}" ]; then
+            (umask 077 && printf '%s' "$POSTHOG_JSON" > "$RUNNER_TEMP/posthog.json")
+            echo "POSTHOG_FILE=$RUNNER_TEMP/posthog.json" >> "$GITHUB_ENV"
+          fi
+          unset POSTHOG_JSON
+          export MBUI_BUILD=$(git rev-list --count HEAD)
+          export HERMESC=$(cygpath -m "$(node scripts/native.ts path engine win32-x64)/hermesc.exe")
+          STILLFAIL_POSTHOG=$([ ! -s "$RUNNER_TEMP/posthog.json" ] || echo "$RUNNER_TEMP/posthog.json") bash apps/mbui/scripts/core.sh hermes-kept || exit 0
+          bash apps/mbui/scripts/core.sh hermes-kept || exit 0
+          echo "kept=true" >> "$GITHUB_OUTPUT"
+      - if: steps.made.outputs.made == '1' && steps.hbc.outputs.kept != 'true'
+        uses: ./.github/actions/setup
+      - name: The core's packages
+        if: steps.made.outputs.made == '1' && steps.hbc.outputs.kept != 'true'
+        run: (cd client/core-ts && pnpm install --frozen-lockfile --prefer-offline > /dev/null)
+      - name: Build, pack and sign the stable Windows app for ARM64
+        if: steps.made.outputs.made == '1'
+        env:
+          RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
+          RELEASE_DIR: ${{ runner.temp }}/release
+        run: |
+          export STILLFAIL_POSTHOG=${POSTHOG_FILE:-}
+          git show "$GITHUB_SHA:apps/mbui/scripts/win-compiler.sh" > "$RUNNER_TEMP/win-compiler.sh"
+          . "$RUNNER_TEMP/win-compiler.sh"
+          sh scripts/release.sh desktop-win-arm64
+      - name: Put its files
+        if: steps.made.outputs.made == '1'
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: sh scripts/release-put.sh --files "$RUNNER_TEMP/release"
+      - if: steps.made.outputs.made == '1'
+        uses: actions/upload-artifact@v4
+        with: { name: "release-desktop-win-arm64-stable", path: "${{ runner.temp }}/release", retention-days: 1 }
+      - name: Pack and sign monoid's stable Windows app for ARM64 from the same build
+        if: steps.made.outputs.made == '1'
+        id: monoid-build
+        continue-on-error: true
+        env:
+          RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
+          RELEASE_DIR: ${{ runner.temp }}/monoid
+        run: |
+          . "$RUNNER_TEMP/win-compiler.sh"
+          sh scripts/release.sh --product monoid desktop-win-arm64
+      - if: steps.monoid-build.outcome == 'success'
+        id: monoid-upload
+        uses: actions/upload-artifact@v4
+        continue-on-error: true
+        timeout-minutes: 1
+        with: { name: "monoid-desktop-win-arm64-stable", path: "${{ runner.temp }}/monoid", if-no-files-found: error, retention-days: 1 }
+
+  # Its feed, after the deltas to it from the stable builds before (as desktop-win-feeds).
+  desktop-win-arm64-feeds:
+    needs: [plan, desktop-win-arm64]
+    if: ${{ !cancelled() && needs.desktop-win-arm64.result == 'success' && needs.desktop-win-arm64.outputs.made == '1' }}
+    runs-on: ubuntu-24.04
+    environment: production
+    timeout-minutes: 5
+    steps:
+      - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
+      - uses: actions/checkout@v5
+      - uses: ./.github/actions/setup
+      - uses: actions/download-artifact@v4
+        with: { name: "release-desktop-win-arm64-stable", path: "${{ runner.temp }}/release" }
+      - name: Its deltas, then its feed
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: |
+          (cd cloud && pnpm install --frozen-lockfile --prefer-offline > /dev/null)
+          node scripts/release-deltas.ts "$RUNNER_TEMP/release" --deadline 200
+          sh scripts/release-put.sh "$RUNNER_TEMP/release"
+
+  monoid-desktop-win-arm64:
+    needs: [plan, desktop-win-arm64]
+    if: ${{ !cancelled() && needs.desktop-win-arm64.result == 'success' && needs.desktop-win-arm64.outputs.monoid == '1' }}
+    runs-on: ubuntu-24.04
+    environment: production
+    timeout-minutes: 5
+    steps:
+      - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
+      - uses: actions/checkout@v5
+      - uses: ./.github/actions/setup
+      - uses: actions/download-artifact@v4
+        with: { name: "monoid-desktop-win-arm64-stable", path: "${{ runner.temp }}/monoid" }
+      - name: Put it in monoid's bucket (its files and deltas, then its feed)
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.MONOID_CLOUDFLARE_API_TOKEN }}
+        run: |
+          (cd cloud && pnpm install --frozen-lockfile --prefer-offline > /dev/null)
+          node scripts/release-deltas.ts "$RUNNER_TEMP/monoid" --releases https://app.monoid.build/releases --deadline 150
+          sh scripts/release-put.sh "$RUNNER_TEMP/monoid"
+
   # monoid's stable apps (apps/mbui's monoid variants on monoid's cloud: build.monoid.android, build.monoid.desktop), of
   # the same reviewed release as still.fail's, made from theirs (nothing compiled again) and put in monoid's bucket in the
   # company's Cloudflare account. Apart from done: still.fail's stable is recorded whatever they do.
@@ -459,13 +637,15 @@ jobs:
     steps:
       - run: sudo -n sysctl -w net.inet.tcp.keepinit=15000 || true
       - uses: actions/checkout@v5
-        with: { ref: '${{ needs.plan.outputs.sha }}', fetch-depth: 0, filter: "blob:none" } # its build is the commits in the history
+        with: { ref: '${{ needs.plan.outputs.sha }}' }
+      - run: bash scripts/git-history.sh # its build is the commits in the history
       - uses: ./.github/actions/setup
       - name: Rename, sign and notarize still.fail's stable Mac app as monoid's, and put it in monoid's bucket
         env:
           MACOS_DEVELOPER_ID_KEYCHAIN_B64_1: ${{ secrets.MACOS_DEVELOPER_ID_KEYCHAIN_B64_1 }}
           MACOS_DEVELOPER_ID_KEYCHAIN_B64_2: ${{ secrets.MACOS_DEVELOPER_ID_KEYCHAIN_B64_2 }}
           KEYCHAIN_PASSWORD_AFK: ${{ secrets.KEYCHAIN_PASSWORD_AFK }}
+          RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.MONOID_CLOUDFLARE_API_TOKEN }}
         run: |
           zip="stillfail-0.1.$(git rev-list --count HEAD)-arm64-mac.zip"
@@ -519,7 +699,8 @@ jobs:
     steps:
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
       - uses: actions/checkout@v5
-        with: { ref: '${{ needs.plan.outputs.sha }}', fetch-depth: 0, filter: "blob:none" }
+        with: { ref: '${{ needs.plan.outputs.sha }}' }
+      - run: bash scripts/git-history.sh main
       - uses: ./.github/actions/setup
       - run: cd cloud && pnpm install --frozen-lockfile --prefer-offline
       # web=build: built from the release's revision as the pipeline's static job builds main's (deploy.py, with the
@@ -740,7 +921,8 @@ jobs:
     steps:
       - run: sudo -n sysctl -w net.inet.tcp.keepinit=15000 || true
       - uses: actions/checkout@v5
-        with: { ref: '${{ needs.plan.outputs.sha }}', fetch-depth: 0, filter: "blob:none" } # the release's number is the commits in the history
+        with: { ref: '${{ needs.plan.outputs.sha }}' }
+      - run: bash scripts/git-history.sh # the release's number is the commits in the history
       - uses: ./.github/actions/setup
       - uses: ./.github/actions/natives
       # (the Node each platform's release names, kept by scripts/node-dist.sh: nodejs.org's tarballs and the packages
@@ -892,8 +1074,8 @@ jobs:
         run: sh .github/deploy.sh site
 
   done:
-    needs: [plan, android, android-feeds, desktop, desktop-win, desktop-win-feeds, web, station, station-put, site]
-    if: ${{ !cancelled() && needs.web.result == 'success' && needs.station.result == 'success' && needs.station-put.result == 'success' && needs.site.result == 'success' && needs.android-feeds.result == 'success' && needs.desktop-win-feeds.result == 'success' }}
+    needs: [plan, android, android-feeds, desktop, desktop-win, desktop-win-feeds, desktop-win-arm64, desktop-win-arm64-feeds, web, station, station-put, site]
+    if: ${{ !cancelled() && needs.web.result == 'success' && needs.station.result == 'success' && needs.station-put.result == 'success' && needs.site.result == 'success' && needs.android-feeds.result == 'success' && needs.desktop-win-feeds.result == 'success' && needs.desktop-win-arm64.result == 'success' && (needs.desktop-win-arm64.outputs.made != '1' || needs.desktop-win-arm64-feeds.result == 'success') }}
     runs-on: [self-hosted, macos-ci]
     timeout-minutes: 5
     permissions:
@@ -907,15 +1089,47 @@ jobs:
           RELEASE_REVISION: ${{ needs.plan.outputs.sha }}
           RELEASE_VERSION: ${{ needs.plan.outputs.version }}
         run: |
-          git tag -f deployed/stable "$RELEASE_REVISION"
-          # As macos-ci's own GitHub login, not the run's token: GitHub refuses that token a ref to a commit that changes a
-          # workflow (no `workflows` permission), and a tag stuck behind such a commit stays stuck (2026-10-02, e3ae7c10).
-          # (again on a dropped connection: one from macos-ci to github.com failed the tag's push alone, the beta out, main
-          # 30f68adc 41249459343, 2026-11-01)
-          for i in 1 2 3; do
-            git push --no-verify -f "https://github.com/$GITHUB_REPOSITORY" refs/tags/deployed/stable && break
-            [ $i = 3 ] && exit 1; sleep 10
-          done
+          # Update deployed/stable through GitHub's Git Refs API using macos-ci's own GitHub login (not the run's
+          # token, which lacks `workflows` scope and cannot point a ref at a commit touching `.github/workflows/`,
+          # 2026-10-02 e3ae7c10). Kept consistent with pipeline.yml `done` to avoid HTTPS `git-receive-pack`
+          # connection drops from Shanghai (`stable.yml` uses `fetch-depth: 0`), and kept inline because this
+          # checkout is the older release revision.
+          update_tag_api() {
+            local tag="$1" sha="$2" tok i
+            case "$sha" in ''|*[!0-9a-fA-F]*) return 1 ;; esac
+            tok=$(printf 'protocol=https\nhost=github.com\npath=%s\n\n' "$GITHUB_REPOSITORY" \
+              | env -u GITHUB_TOKEN -u GH_TOKEN GIT_TERMINAL_PROMPT=0 git credential fill 2>/dev/null \
+              | sed -n 's/^password=//p' | head -n 1 | tr -d '\r' || true)
+            if [ -z "$tok" ] && command -v gh >/dev/null 2>&1; then
+              tok=$(env -u GITHUB_TOKEN -u GH_TOKEN gh auth token 2>/dev/null | head -n 1 | tr -d '\r' || true)
+            fi
+            case "$tok" in ''|*[\"\\]*|*$'\n'*) return 1 ;; esac
+            for i in 1 2 3; do
+              if printf 'header = "Authorization: Bearer %s"\n' "$tok" \
+                | curl -fsS --connect-timeout 10 --max-time 15 -K - \
+                    -X PATCH \
+                    -H "Accept: application/vnd.github+json" \
+                    -H "X-GitHub-Api-Version: 2022-11-28" \
+                    -H "Content-Type: application/json" \
+                    -d "{\"sha\":\"$sha\",\"force\":true}" \
+                    "https://api.github.com/repos/$GITHUB_REPOSITORY/git/refs/tags/$tag" >/dev/null; then
+                echo "Updated tag '$tag' to $sha via GitHub API"
+                return 0
+              fi
+              [ "$i" = 3 ] && return 1
+              sleep 5
+            done
+          }
+          if ! update_tag_api deployed/stable "$RELEASE_REVISION"; then
+            echo "::warning::GitHub API tag update failed; falling back to git push"
+            git tag -f deployed/stable "$RELEASE_REVISION"
+            # (again on a dropped connection: one from macos-ci to github.com failed the tag's push alone, the beta out, main
+            # 30f68adc 41249459343, 2026-11-01)
+            for i in 1 2 3; do
+              git -c http.lowSpeedTime=45 push --no-verify -f "https://github.com/$GITHUB_REPOSITORY" refs/tags/deployed/stable && break
+              [ "$i" = 3 ] && exit 1; sleep 10
+            done
+          fi
           echo "Published stable 0.1.$RELEASE_VERSION from $RELEASE_REVISION" >> "$GITHUB_STEP_SUMMARY"
       # (inline: this checkout is the release's revision, which can be older than scripts/release-told.sh)
       - name: Tell the clouds the release is out (their stations and apps read their feeds then)

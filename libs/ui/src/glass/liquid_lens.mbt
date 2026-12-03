@@ -124,7 +124,8 @@ pub fn liquid_lens_overlay_node(
 
 ///|
 /// Generic floating text/drag magnifying loupe over the whole window (`View::over_all` +
-/// `View::magnifies` + `@motion.SpringFollow2D` velocity-stretched capsule + `liquid_knob_glass`).
+/// `View::magnifies` + `@motion.SpringFollow2D` velocity-stretched capsule + iOS 27
+/// `droplet_role=5` Snell refractive & dispersive lens with 8% white sheen and tight outer elevation shadow).
 /// Renders 0 nodes and 0 glass whenever inactive and settled.
 #callsite(autofill(loc))
 pub fn liquid_loupe_node(
@@ -133,15 +134,15 @@ pub fn liquid_loupe_node(
   target : () -> (Double, Double)?,
   bg? : () -> Int64 = fn() { colors().paper },
   solid? : () -> Int64 = fn() { colors().paper },
-  shadow_color? : () -> Int64 = fn() { @ui.tree_theme().shadow },
-  width? : Double = 124.0,
-  height? : Double = 48.0,
-  zoom? : Double = 1.35,
-  lift? : Double = 92.0,
+  shadow_color? : () -> Int64 = liquid_loupe_shadow_color,
+  width? : Double = 115.0,
+  height? : Double = 85.0,
+  zoom? : Double = 1.25,
+  lift? : Double = 75.0,
   side_inset? : Double = 8.0,
-  grow? : Double = 1.25,
-  shadow_blur? : Double = 0.0,
-  shadow_y? : Double = 0.0,
+  grow? : Double = 1.0,
+  shadow_blur? : Double = 9.0,
+  shadow_y? : Double = 5.0,
   loc~ : SourceLoc,
 ) -> Unit {
   let read : @signals.Signal[(Double, Double)?] = @signals.signal(None, same=fn(a, b) { a == b })
@@ -213,7 +214,28 @@ pub fn liquid_loupe_node(
           }
         }))
         .alpha(By(fn() { dmin(1.0, follow.held_shown(at)) }))
-        .scale(By(fn() { 1.0 + (grow - 1.0) * follow.held_shown(at) }))
+        .scale(By(fn() {
+          let h = follow.held_shown(at)
+          // Pop in from 0.78 -> 1.0 (matching iOS 27 UITextLoupeSession appear scale) when resting at 1.0;
+          // callers passing grow > 1.0 retain the legacy 1.0 -> grow stretch.
+          let s0 = if grow > 1.0 { 1.0 } else { 0.78 }
+          s0 + (grow - s0) * h
+        }))
+        |> ignore
+        at.box(fn(sheen) {
+          sheen
+          .over(Is(true))
+          .radius(Is(height / 2.0))
+          .ground_drawn(By(fn() { drawn(sheen) }))
+          .ground(By(fn() {
+            if sheen.glass_solid() || @ui.glass_material() != Liquid || follow.held_shown(sheen) <= 0.001 {
+              clear
+            } else {
+              0xFFFFFF14L
+            }
+          }))
+          |> ignore
+        })
         |> ignore
         at.box(fn(lens) {
           lens
@@ -221,10 +243,11 @@ pub fn liquid_loupe_node(
           .radius(Is(height / 2.0))
           .ground_drawn(By(fn() { drawn(lens) }))
           .glass(By(fn() {
-            if lens.glass_solid() || @ui.glass_material() != Liquid || follow.held_shown(lens) <= 0.001 {
+            let full = dmin(1.0, follow.held_shown(lens))
+            if lens.glass_solid() || @ui.glass_material() != Liquid || full <= 0.001 {
               None
             } else {
-              Some(liquid_knob_glass(solid=solid()))
+              Some(liquid_loupe_glass(full, solid=solid()))
             }
           }))
           .edge(By(fn() {
@@ -237,7 +260,9 @@ pub fn liquid_loupe_node(
           .shadow(By(fn() {
             let full = dmin(1.0, follow.held_shown(lens))
             if full > 0.001 && (shadow_blur > 0.0 || shadow_y > 0.0) {
-              (shadow_blur * full, shadow_y * full, shadow_color())
+              let c = shadow_color()
+              let a = ((c & 0xFFL).to_double() * clamp(full / 0.5, 0.0, 1.0)).round().to_int64()
+              (shadow_blur * full, shadow_y * full, (c & 0xFFFFFF00L) | a)
             } else {
               shadow_none
             }

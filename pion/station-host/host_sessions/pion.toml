@@ -8,6 +8,7 @@ builders_core = { path = "../../station/packages/builders_core" }
 builders_requested = { path = "../../station/packages/builders_requested" }
 station_cloud = { path = "../../station-main/packages/station_cloud" }
 readops_local = { path = "../../station/packages/readops_local" }
+readops_usage = { path = "../../station/packages/readops_usage" }
 host_vault = { path = "../host_vault" }
 host_upkeep = { path = "../host_upkeep" }
 host_mesh = { path = "../host_mesh" }
@@ -39,18 +40,20 @@ js_json = { path = "../../station/packages/js_json" }
 pieces = { path = "../../station/packages/pieces" }
 station_jobs = { path = "../../station-main/packages/station_jobs" }
 station_sys = { path = "../../station-main/packages/station_sys" }
+builders_replica = { path = "../../station/packages/builders_replica" }
 station_sessions_host = { path = "../../station-main/packages/station_sessions_host" }
 station_devices = { path = "../../station-main/packages/station_devices" }
 station_common = { path = "../../station-main/packages/station_common" }
 station_ops = { path = "../../station-main/packages/station_ops" }
 sessions_actors = { path = "../../station/packages/sessions_actors" }
+sessions_jobs_live = { path = "../../station/packages/sessions_jobs_live" }
 nodepath = { path = "../../station/packages/nodepath" }
 
 [link.linux]
-c_sources = ["native/runner_socket.c", "native/skill_file.c", "../../station-main/packages/station_sys/native/station_sys.c"]
+c_sources = ["native/runner_socket.c", "native/skill_file.c"]
 libs = ["pthread"]
 
 [link.macos]
-c_sources = ["native/runner_socket.c", "native/skill_file.c", "../../station-main/packages/station_sys/native/station_sys.c"]
+c_sources = ["native/runner_socket.c", "native/skill_file.c"]
 frameworks = ["CoreServices", "CoreFoundation", "Foundation"]
 libs = ["pthread"]

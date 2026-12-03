@@ -16,6 +16,7 @@ import "form"
 import "lock"
 import "station_api"
 import "station_cloud"
+import "station_http"
 import "station_mesh"
 import "station_rules_bridge"
 import "station_vault"
@@ -618,4 +619,23 @@ fn SeenDevices::new() -> SeenDevices {
     write_seq: 0,
     dirty: false,
   }
+}
+
+test "lock http: GET /lock/person tagged, said unchanged (304, no body) to a device holding it, whole to one from before" {
+  let whole = station_http::HttpResponse::json(200, "{\"chains\":[],\"serves\":[\"device-keys\"],\"builds\":{}}")
+  let first = lock_http_tagged(whole, None)
+  lock_http_test_assert(first.status == 200, "answered whole")
+  let mut tag = ""
+  for i in 0..<first.headers.length() {
+    if first.headers[i].name == "ETag" {
+      tag = first.headers[i].value
+    }
+  }
+  lock_http_test_assert(tag.length() == 34, "a tag of 32 hex in quotes, got " + tag)
+  let same = lock_http_tagged(whole, Some("\"other\", " + tag))
+  lock_http_test_assert(same.status == 304 && same.body.length() == 0, "unchanged: 304, no body")
+  let other = lock_http_tagged(station_http::HttpResponse::json(200, "{\"chains\":[1]}"), Some(tag))
+  lock_http_test_assert(other.status == 200 && other.body.length() > 0, "changed: answered whole")
+  let refused = lock_http_tagged(station_http::HttpResponse::json(409, "{}"), Some(tag))
+  lock_http_test_assert(refused.status == 409, "a refusal is never tagged")
 }

@@ -1188,6 +1188,150 @@ pub fn Link::via(self : Link) -> Option[String] {
   None
 }
 
+/// A URL's host as WHATWG's `URL.host` says it (lower case, its port where it is not its scheme's own), none where it
+/// names no scheme and authority or no host.
+pub fn url_host(url : String) -> Option[String] {
+  let at = match str_find(url, "://") {
+    Some(i) => i
+    None => return None
+  }
+  let scheme = ascii_lower_of(url.slice(0, at))
+  let mut end = at + 3
+  while end < url.length() {
+    let c = url.code_unit_at(end)
+    if c == 47 || c == 63 || c == 35 || c == 92 {
+      break
+    }
+    end += 1
+  }
+  let mut authority = url.slice(at + 3, end)
+  let mut cut = -1
+  for i in 0..<authority.length() {
+    if authority.code_unit_at(i) == 64 {
+      cut = i
+    }
+  }
+  if cut >= 0 {
+    authority = authority.slice(cut + 1, authority.length())
+  }
+  let lower = ascii_lower_of(authority)
+  let mut colon = -1
+  for i in 0..<lower.length() {
+    let c = lower.code_unit_at(i)
+    if c == 58 {
+      colon = i
+    } else if c == 93 {
+      colon = -1
+    }
+  }
+  let (host, port) = if colon >= 0 { (lower.slice(0, colon), lower.slice(colon + 1, lower.length())) } else { (lower, "") }
+  if host.length() == 0 {
+    return None
+  }
+  let own = match scheme {
+    "http" | "ws" => "80"
+    "https" | "wss" => "443"
+    "ftp" => "21"
+    _ => ""
+  }
+  if port.length() == 0 || port == own { Some(host) } else { Some(host + ":" + port) }
+}
+
+fn ascii_lower_of(s : String) -> String {
+  let bytes = s.to_bytes()
+  let sb = StringBuilder::new()
+  for i in 0..<bytes.length() {
+    let b = bytes[i].to_int()
+    if b >= 65 && b <= 90 {
+      sb.write_byte((b + 32) as Byte)
+    } else {
+      sb.write_byte(bytes[i])
+    }
+  }
+  sb.to_string()
+}
+
+fn str_find(s : String, part : String) -> Option[Int] {
+  let n = part.length()
+  if n == 0 {
+    return Some(0)
+  }
+  let mut i = 0
+  while i + n <= s.length() {
+    if s.slice(i, i + n) == part {
+      return Some(i)
+    }
+    i += 1
+  }
+  None
+}
+
+/// The path iroh chose for this link (`Link.#chosen` of the TypeScript mesh): the one it marks selected; else, of
+/// those that carried packets, the busiest, a direct one before any relayed; else the only one, or the first where the
+/// link is pinned to a direct way or every one is direct.
+fn Link::chosen_path(self : Link) -> Option[base_codec::Json] {
+  let ps = self.paths()
+  for i in 0..<ps.length() {
+    if json_get_bool(ps[i], "selected") == Some(true) {
+      return Some(ps[i])
+    }
+  }
+  if ps.length() == 0 {
+    return None
+  }
+  let mut busiest : Option[base_codec::Json] = None
+  for i in 0..<ps.length() {
+    let p = ps[i]
+    let tx = int_of(base_codec::json_get(p, "txPackets"))
+    if tx <= 0L {
+      continue
+    }
+    let direct = json_get_str(p, "relay").is_none()
+    match busiest {
+      None => busiest = Some(p)
+      Some(b) => {
+        let b_direct = json_get_str(b, "relay").is_none()
+        if (direct && !b_direct) || (direct == b_direct && tx > int_of(base_codec::json_get(b, "txPackets"))) {
+          busiest = Some(p)
+        }
+      }
+    }
+  }
+  match busiest {
+    Some(b) => return Some(b)
+    None => ()
+  }
+  let pinned_direct = self.pin == Some(lan_name) || self.pin == Some(tailnet_name)
+  let mut all_direct = true
+  for i in 0..<ps.length() {
+    if json_get_str(ps[i], "relay").is_some() {
+      all_direct = false
+    }
+  }
+  if ps.length() == 1 || pinned_direct || all_direct { Some(ps[0]) } else { None }
+}
+
+/// How this link reaches its peer now, without its counts (`Link.way` of the TypeScript mesh): its path (`relay`,
+/// `direct`, or `tailnet` for a link pinned to the tailnet; none before iroh chose one and the link is pinned to no
+/// direct way) and the relay's host where it goes by one.
+pub fn Link::way(self : Link) -> (Option[String], Option[String]) {
+  let pinned_path : Option[String] = if self.pin == Some(tailnet_name) {
+    Some(tailnet_name)
+  } else if self.pin == Some(lan_name) {
+    Some(direct_name)
+  } else {
+    None
+  }
+  match self.chosen_path() {
+    None => (pinned_path, None)
+    Some(p) =>
+    match json_get_str(p, "relay") {
+      Some(r) => (Some("relay"), if r.length() > 0 { Some(url_host(r).unwrap_or(r)) } else { None })
+      None => (Some(if self.pin == Some(tailnet_name) { tailnet_name } else { direct_name }), None)
+    }
+  }
+}
+
 fn Link::brought(self : Link) -> Bool {
   let more = self.came > self.rx
   self.rx = self.came

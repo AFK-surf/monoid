@@ -59,10 +59,17 @@ fn ClientCore::call_chat_send(self : ClientCore, req : protocol::CoreRequest, id
     Some(s) => s
     None => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "bad_params", message: "missing text" }))
   }
+  // (its files still going up: the message waits for them, `core/calls.ts` `uploads`)
+  let uploads = match views::uploads_param(params) {
+    Ok(u) => u
+    Err(e) => return Some(protocol::CoreEvent::Err(id, invalid_params(e)))
+  }
   let attachments = base_codec::json_get(params, "attachments")
   let quotes = base_codec::json_get(params, "quotes")
   let client_opt = base_codec::json_get(params, "client")
   let cc_opt = base_codec::json_get(params, "cc")
+  // (to an Antigravity chat its words go as a file, `#asFile`, after the composer's files)
+  let as_file = with_uploads(self.agy_as_file(text, cc_opt, self.agy_target(target_st, Some(th), None)), uploads)
   match self.local_outbox.send_message(
     self.rt,
     th,
@@ -75,6 +82,7 @@ fn ClientCore::call_chat_send(self : ClientCore, req : protocol::CoreRequest, id
     quotes=quotes,
     client=client_opt,
     cc=cc_opt,
+    extra=as_file,
   ) {
     sql::SqlResult::Ok(_) => return Some(protocol::CoreEvent::Ok(id, base_codec::json_obj([("station", base_codec::json_str(target_st)), ("queued", base_codec::json_bool(true)), ("clientKey", base_codec::json_str(ck)), ("idem", base_codec::json_str(ck))]), None))
     sql::SqlResult::Err(e) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
@@ -212,6 +220,7 @@ fn ClientCore::call_decision_answer(self : ClientCore, req : protocol::CoreReque
     None => "card-" + th.to_string() + "-" + seq.to_string() + "-" + id.to_string()
   }
   let author = if self.viewer_marks.me.length() > 0 { self.viewer_marks.me } else { "me" }
+  let as_file = self.agy_as_file(option, None, self.agy_target(target_st, Some(th), None))
   match self.local_outbox.send_message(
     self.rt,
     th,
@@ -221,6 +230,7 @@ fn ClientCore::call_decision_answer(self : ClientCore, req : protocol::CoreReque
     self.rt.now(),
     station=Some(target_st),
     quotes=quotes_opt,
+    extra=as_file,
   ) {
     sql::SqlResult::Ok(_) =>
     return Some(protocol::CoreEvent::Ok(id, base_codec::json_obj([

@@ -195,8 +195,18 @@ fn test_mcp_device_use_station_use_and_cancel(w : World) -> Unit {
     pu_starter_id = pu_starter.id
     debug_assert(pu_starter.owner == "lin@example.com", "omitted device selected starter lin, not first phone bob")
 
-    // Omitted device with unknown/empty requester MUST fail closed (never pick first phone in workspace)
-    debug_assert(svc.ask_phone_grant_mcp_json("sess-mcp", "ws-mcp", "nobody@example.com", "{\"reason\":\"no phone\"}", now_ms).is_err(), "unknown requester fails closed")
+    // Omitted device with offline requester creates cold-start pending request for THAT requester (never picks bob/lin);
+    // empty requester still fails closed!
+    match svc.ask_phone_grant_mcp_json("sess-mcp", "ws-mcp", "nobody@example.com", "{\"reason\":\"cold start\"}", now_ms) {
+      Ok(raw_cold) => {
+        let cold_rec = match grant_proto::PhoneRequestRecord::from_json(raw_cold) {
+          Ok(r) => r
+          Err(e) => { debug_assert(false, e); host_runtime::cancel(mock_stop); svc.stop(); return }
+        }
+        debug_assert(cold_rec.owner == "nobody@example.com", "cold-start targets requester nobody, never another member's phone")
+      }
+      Err(e) => debug_assert(false, "cold-start requester should create pending request: " + e)
+    }
     debug_assert(svc.ask_phone_grant_mcp_json("sess-mcp", "ws-mcp", "", "{\"reason\":\"no requester\"}", now_ms).is_err(), "empty requester fails closed")
 
     // 3. Independent child CancelToken per phone_send:

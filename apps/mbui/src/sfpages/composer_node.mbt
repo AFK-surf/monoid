@@ -3454,7 +3454,7 @@ fn notice_restore(src : Source, r : ChatRef, key : String) -> Unit {
 ///|
 /// ＋'s sheet for draft `key` on a touch system, opened by ＋ (`plus`, a node: attach_open's).
 fn attach_open_node(plus : @view.View, src : Source, key : String) -> Unit {
-  @sf.panel_nodes("", fn(v, close) { attach_body_node(v, src, key, close) }, from=Node(plus), w=attach_w)
+  @sf.floating_sheet_nodes(fn(v, close, risen) { attach_body_node(v, src, key, close, risen, plus) }, from=Node(plus), w=attach_w)
   recent_opened()
 }
 
@@ -3610,7 +3610,7 @@ pub fn send_in_chat_node(src : Source, r : ChatRef, v : ChatView, w : Writing) -
   remember_sent_pictures_now(src, w, r.station)
   let marks = @sfbase.refs_sent_marks(w.key, words)
   ignore(marks)
-  let runs = @sfbase.refs_sent_runs(w.key, words)
+  let runs = sent_runs(w, words)
   let from = composer_sent_from_node(src, w)
   @signals.start_batch()
   let row = sent_local(
@@ -4179,6 +4179,129 @@ fn sent_words(w : Writing) -> String {
     }
   }
   parts.join("\n")
+}
+
+///|
+/// Whether a shared `url` is an external web link (mirroring core `linkTo` + `is_external_web_link`: http(s) URL that
+/// is not a still.fail chat, service, screen, terminal, or adb link), so optimistic `sent_runs` adds its trailing ↗
+/// from frame 0 without misclassifying internal `/o/...`, `/chats/...`, or `/w/<ws>/s/<st>/screen|terminal|adb` links.
+fn sent_link_is_external(url : String) -> Bool {
+  let rest = if url.has_prefix("https://") {
+    url.exact_view(start=8)
+  } else if url.has_prefix("http://") {
+    url.exact_view(start=7)
+  } else {
+    return false
+  }
+  let path_start = match rest.find("/") {
+    Some(0) => return false
+    Some(i) => i
+    None => return rest.length() > 0
+  }
+  let after_host = rest.exact_view(start=path_start)
+  let path_end = match (after_host.find("?"), after_host.find("#")) {
+    (Some(q), Some(h)) => if q < h { q } else { h }
+    (Some(q), None) => q
+    (None, Some(h)) => h
+    (None, None) => after_host.length()
+  }
+  let no_query_hash = path_end == after_host.length()
+  let mut path = after_host.exact_view(end=path_end).to_owned()
+  if path.length() > 1 && path.has_suffix("/") {
+    path = path.exact_view(end=path.length() - 1).to_owned()
+  }
+  if path.length() <= 1 {
+    return true
+  }
+  let segs = path.exact_view(start=1).split("/").map(fn(s) { s.to_owned() }).collect()
+  let non_empty = segs.iter().all(fn(s) { s != "" })
+  // /o/<workspace>/<station>/<chat> (chat link or ?service=<job>)
+  if non_empty && segs.length() == 4 && segs[0] == "o" {
+    return false
+  }
+  // …/chats/<id>
+  if segs.length() >= 2 && segs[segs.length() - 2] == "chats" && segs[segs.length() - 1] != "" {
+    return false
+  }
+  // /w/<workspace>/s/<station>/screen/<id>, /terminal/<id>, or /adb
+  if no_query_hash && non_empty && segs[0] == "w" && segs.length() >= 5 && segs[2] == "s" {
+    if segs.length() == 6 && (segs[4] == "screen" || segs[4] == "terminal") {
+      return false
+    }
+    if segs.length() == 5 && segs[4] == "adb" {
+      return false
+    }
+  }
+  true
+}
+
+///|
+/// The runs words sent from draft `w` are drawn in until the core's row has them (`sent_words`'s companion): the typed
+/// field's runs (`refs_sent_runs`), followed by each shared link's title and bare URL (marked with `link` when an
+/// external http(s) URL so its trailing ↗ is present from frame 0 and the right-aligned bubble does not jump in width
+/// when the core's row arrives), then each path ref.
+fn sent_runs(w : Writing, words : String) -> Json? {
+  let files = @signals.untracked(fn() { @sfbase.writing_files(w) })
+  let mut has_link = false
+  for f in files {
+    match field(Some(f), "link") {
+      Some(Object(_)) as l if text(l, "url") != "" => {
+        has_link = true
+        break
+      }
+      _ => ()
+    }
+  }
+  if !has_link {
+    return @sfbase.refs_sent_runs(w.key, words)
+  }
+  let out : Array[Json] = []
+  let written = @signals.untracked(fn() { w.text.get() }).trim(chars=" \n\t").to_owned()
+  let mut has_prev = false
+  if written != "" {
+    match @sfbase.refs_sent_runs(w.key, written) {
+      Some(Array(a)) =>
+        for r in a {
+          out.push(r)
+        }
+      _ => out.push({ "text": Json::string(written) })
+    }
+    has_prev = true
+  }
+  for f in files {
+    match field(Some(f), "link") {
+      Some(Object(_)) as l if text(l, "url") != "" => {
+        let url = text(l, "url")
+        let title = text(l, "title")
+        let prefix = (if has_prev { "\n" } else { "" }) + (if title != "" { title + "\n" } else { "" })
+        if prefix != "" {
+          out.push({ "text": Json::string(prefix) })
+        }
+        if sent_link_is_external(url) {
+          out.push({ "text": Json::string(url), "link": Json::string(url) })
+        } else {
+          out.push({ "text": Json::string(url) })
+        }
+        has_prev = true
+      }
+      _ => ()
+    }
+  }
+  for f in files {
+    match field(Some(f), "ref") {
+      Some(Object(_)) as r if text(r, "mode") == "path" => {
+        let p = (if has_prev { "\n" } else { "" }) +
+          @sf.t(if flag(r, "dir") { "common.folderOn" } else { "common.pathOn" }, args=[
+            ("station", text(r, "stationName")),
+            ("path", text(r, "path")),
+          ])
+        out.push({ "text": Json::string(p) })
+        has_prev = true
+      }
+      _ => ()
+    }
+  }
+  Some(Json::array(out))
 }
 
 ///|

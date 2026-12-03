@@ -84,7 +84,7 @@ const makeHandover = (dataDir: string, store: Store) => new Handover({
   data: dataDir, reposDir: join(dataDir, "repos"), store, here: () => "b".repeat(64), home: () => HOME,
   ask: async () => ({ ok: true }), accounts: { here: () => "cc", present: () => true } as any,
   fibers: { now: () => NOW, sleep: async () => {}, after: () => () => {}, fork: () => ({ interrupt: async () => {} }) } as any,
-  told: { tell: async () => {}, wait: async () => ({ ok: true }), answer: () => {}, close: () => {} } as any,
+  told: { tell: async () => {}, wait: async () => ({ ok: true }), answer: () => {}, settle: async () => {}, close: () => {} } as any,
   hold: () => () => {}, release: async () => {}, route: async () => {}, stopJobs: async () => [], startJobs: async () => {},
   isOpen: () => true, inWorkspace: () => true,
 } as any);
@@ -465,13 +465,14 @@ test("Handover: Slack room key, allowedTranscripts + runtimeIdOwnedByOther, and 
   const dataDir = join(base, "data");
   mkdirSync(dataDir, { recursive: true });
   const store = Store.open(join(dataDir, "stillfail.db"), join(dataDir, "archive"));
+  let handover: Handover | undefined;
   try {
     // Seed an existing local session owning runtime_session_id `ownedsid` (case-insensitive check).
     store.insertSession({ key: "chat:victim", connect: "chat", runtime: "agy", profile: "p1", workspace: join(dataDir, "sessions", "chat", "victim", "workspace"), token: "tok-v", createdAt: NOW, lastActiveAt: NOW, ws: HOME });
     store.setRuntimeSessionId("chat:victim", "ownedsid");
     assert.equal(store.runtimeIdOwnedByOther("OWNEDSID", new Set(["cl:C1:1001.000100"])), true);
 
-    const handover = makeHandover(dataDir, store);
+    handover = makeHandover(dataDir, store);
     const answer = handover.answers(() => true);
     const id = "ho-slack-1";
     const key = "cl:C1:1001.000100";
@@ -518,7 +519,7 @@ test("Handover: Slack room key, allowedTranscripts + runtimeIdOwnedByOther, and 
     const savedMade = readFileSync(madePath, "utf8");
     writeFileSync(madePath, "not-json\n");
     await answer(ORIGIN, { method: "handover.drop", workspace: HOME, origin: ORIGIN, id }, HOME);
-    await new Promise((r) => setTimeout(r, 50));
+    await handover.settle();
     assert.equal(readFileSync(dstFile, "utf8"), payload, "corrupt made.txt must not mutate placed files");
     assert.ok(existsSync(join(hoIn, "aside", "list.txt")), "corrupt made.txt must preserve aside log");
     writeFileSync(madePath, savedMade);
@@ -526,17 +527,21 @@ test("Handover: Slack room key, allowedTranscripts + runtimeIdOwnedByOther, and 
     // Simulate chmod 0555 on parent dir to force rename failure, verify staged original preserved, then retry succeeds.
     if (process.getuid?.() !== 0) {
       chmodSync(dirname(dstFile), 0o555);
-      await answer(ORIGIN, { method: "handover.drop", workspace: HOME, origin: ORIGIN, id }, HOME);
-      await new Promise((r) => setTimeout(r, 50));
-      chmodSync(dirname(dstFile), 0o755);
+      try {
+        await answer(ORIGIN, { method: "handover.drop", workspace: HOME, origin: ORIGIN, id }, HOME);
+        await handover.settle();
+      } finally {
+        chmodSync(dirname(dstFile), 0o755);
+      }
       assert.ok(existsSync(join(hoIn, "aside", "list.txt")), "failed rename must preserve aside log for retry");
     }
     const dropped = await answer(ORIGIN, { method: "handover.drop", workspace: HOME, origin: ORIGIN, id }, HOME);
-    await new Promise((r) => setTimeout(r, 80));
+    await handover.settle();
     assert.equal(dropped?.ok, true);
     assert.equal(readFileSync(dstFile, "utf8"), "ORIGINAL");
     assert.equal(existsSync(join(dataDir, "transcripts", "agy", "ok-tr.jsonl")), false);
   } finally {
+    await handover?.close();
     store.close();
   }
 });

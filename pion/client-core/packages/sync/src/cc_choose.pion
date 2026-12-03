@@ -10,6 +10,7 @@ import "protocol"
 import "sql"
 import "store"
 import "views"
+import "present"
 
 /// The pending chat of a workspace: its key, and any mode asked of it, until a chat is made under it (`#next`).
 struct ChooseNext {
@@ -107,10 +108,10 @@ fn choose_keys_where[V](m : Map[String, V], pred : (String) -> Bool) -> Array[St
 
 /// What is held of workspace `ws` and its stations let go of (it was taken from the account).
 fn ChooseState::drop_workspace(self : ChooseState, ws : String, stations : Array[String]) -> Unit {
-  let of_ws = fn(st : String) -> Bool { choose_scope_of(st) == ws || ch_has(stations, st) }
+  let of_ws = fn(st : String) -> Bool { choose_scope_of(st) == ws || present::ch_has(stations, st) }
   // (a pick's key names its station: `pick\u{1}<station>\u{1}<of>`)
   let pick_of = fn(k : String) -> Bool {
-    let parts = mn_split(k, 1)
+    let parts = present::mn_split(k, 1)
     parts.length() >= 2 && of_ws(parts[1])
   }
   let maps_drop = fn(ks : Array[String], drop : (String) -> Unit) -> Unit {
@@ -135,8 +136,8 @@ fn ChooseState::drop_workspace(self : ChooseState, ws : String, stations : Array
   for i in 0..<left.length() {
     self.lent_keys.push(left[i])
   }
-  maps_drop(choose_keys_where(self.adding, fn(k : String) -> Bool { of_ws(mn_split(k, 1)[0]) }), fn(k : String) -> Unit { self.adding.remove(k) })
-  maps_drop(choose_keys_where(self.checked, fn(k : String) -> Bool { of_ws(mn_split(k, 1)[0]) }), fn(k : String) -> Unit { self.checked.remove(k) })
+  maps_drop(choose_keys_where(self.adding, fn(k : String) -> Bool { of_ws(present::mn_split(k, 1)[0]) }), fn(k : String) -> Unit { self.adding.remove(k) })
+  maps_drop(choose_keys_where(self.checked, fn(k : String) -> Bool { of_ws(present::mn_split(k, 1)[0]) }), fn(k : String) -> Unit { self.checked.remove(k) })
   self.next.remove(ws)
   self.auto_recent.remove(ws)
   self.auto_shown.remove(ws)
@@ -157,7 +158,7 @@ fn choose_address(scope_ws : String, id : String) -> String {
 
 /// The device's `choice` record (`device/choice`, whole) as the host read it at start.
 pub fn ClientCore::set_device_choice(self : ClientCore, doc : base_codec::Json) -> Unit {
-  self.choose.device = if cj_is_obj(doc) { doc } else { base_codec::json_obj([]) }
+  self.choose.device = if present::cj_is_obj(doc) { doc } else { base_codec::json_obj([]) }
   self.choose.touched = true
 }
 
@@ -240,7 +241,7 @@ fn ClientCore::choose_ws_held(self : ClientCore, ws : String) -> Bool {
 /// `#record`: a `choice` record (`None` where none is kept, or its workspace is not the account's to read).
 fn ClientCore::choose_record(self : ClientCore, key : String) -> Option[base_codec::Json] {
   match choose_record_at(key) {
-    None => cj_get(self.choose.device, key)
+    None => present::cj_get(self.choose.device, key)
     Some((ws, name)) => {
       if ws.length() == 0 || !self.can_read_workspace(ws) {
         return None
@@ -262,10 +263,10 @@ fn ClientCore::choose_put(self : ClientCore, key : String, value : Option[base_c
   match choose_record_at(key) {
     None => {
       let next = match value {
-        Some(v) => cj_with(self.choose.device, key, v)
-        None => cj_without(self.choose.device, key)
+        Some(v) => present::cj_with(self.choose.device, key, v)
+        None => present::cj_without(self.choose.device, key)
       }
-      if cj_eq(next, self.choose.device) {
+      if present::cj_eq(next, self.choose.device) {
         return
       }
       self.choose.device = next
@@ -299,7 +300,7 @@ fn ClientCore::choose_overview(self : ClientCore, station : String) -> Option[ba
   match store::get_station_doc(self.db, station, kind="overview") {
     sql::SqlResult::Ok(Some(row)) =>
     match base_codec::json_parse(row.json) {
-      base_codec::JsonParseResult::Ok(j) => if cj_is_obj(j) { Some(j) } else { None }
+      base_codec::JsonParseResult::Ok(j) => if present::cj_is_obj(j) { Some(j) } else { None }
       base_codec::JsonParseResult::Err(_) => None
     }
     _ => None
@@ -333,7 +334,7 @@ fn ClientCore::choose_workspace(self : ClientCore, ws : String) -> Option[base_c
 /// The workspace's stations as its record lists them (`ws.ok.stations`).
 fn ClientCore::choose_ws_stations(self : ClientCore, ws : String) -> Array[base_codec::Json] {
   match self.choose_workspace(ws) {
-    Some(j) => cj_arr(j, "stations")
+    Some(j) => present::cj_arr(j, "stations")
     None => []
   }
 }
@@ -357,7 +358,7 @@ fn ClientCore::choose_role(self : ClientCore, ws : String) -> String {
 /// `profile` of what a model's choice reads), only once its overview is read and the station is its workspace's.
 fn ClientCore::choose_profiles_shown(self : ClientCore, station : String) -> Option[Array[base_codec::Json]] {
   let ws = choose_scope_of(station)
-  let id = choose_station_id(station)
+  let id = present::choose_station_id(station)
   let listed = self.choose_ws_stations(ws)
   let mut there = false
   for i in 0..<listed.length() {
@@ -372,7 +373,7 @@ fn ClientCore::choose_profiles_shown(self : ClientCore, station : String) -> Opt
     Some(o) => o
     None => return None
   }
-  match cj_get(overview, "profiles") {
+  match present::cj_get(overview, "profiles") {
     Some(base_codec::Json::Arr(ps)) => {
       let out : Array[base_codec::Json] = []
       for i in 0..<ps.length() {
@@ -387,28 +388,28 @@ fn ClientCore::choose_profiles_shown(self : ClientCore, station : String) -> Opt
 /// `present.ts` `profile` as far as a model's choice reads it: its id and name, its runtime (none for ""), its Codex
 /// allowance in words, a key of a listed provider as such, its tier.
 fn choose_profile_shown(p : base_codec::Json, lang : String) -> base_codec::Json {
-  if !cj_is_obj(p) {
+  if !present::cj_is_obj(p) {
     return p
   }
   let mut o = p
   if cj_string(o, "id").is_none() {
-    o = cj_with(o, "id", base_codec::json_str(""))
+    o = present::cj_with(o, "id", base_codec::json_str(""))
   }
   if cj_string(o, "name").is_none() {
-    o = cj_with(o, "name", base_codec::json_str(profile_name_of(o)))
+    o = present::cj_with(o, "name", base_codec::json_str(present::profile_name_of(o)))
   }
   if cj_string(o, "runtime") == Some("") {
-    o = cj_with(o, "runtime", base_codec::Json::Null)
+    o = present::cj_with(o, "runtime", base_codec::Json::Null)
   }
-  if cj_is_obj(cj_at(o, "quota")) {
-    o = cj_with(o, "quota", legacy_codex_quota(o, lang))
+  if present::cj_is_obj(present::cj_at(o, "quota")) {
+    o = present::cj_with(o, "quota", present::legacy_codex_quota(o, lang))
   }
-  let access = cj_at(o, "access")
+  let access = present::cj_at(o, "access")
   if cj_string(access, "kind") == Some("env") && cj_string(access, "provider").is_some() {
-    o = cj_with(o, "access", cj_with(access, "kind", base_codec::json_str("api-provider")))
+    o = present::cj_with(o, "access", present::cj_with(access, "kind", base_codec::json_str("api-provider")))
   }
-  let plan = profile_plan_text(o, lang)
-  cj_with(o, "planText", base_codec::json_str(plan))
+  let plan = present::profile_plan_text(o, lang)
+  present::cj_with(o, "planText", base_codec::json_str(plan))
 }
 
 /// The `stations` topic's rows as a model's choice reads them (`views.ts` `#stationsOf`'s `row`): each one's
@@ -422,20 +423,20 @@ fn ClientCore::choose_rows(self : ClientCore, rows : Array[base_codec::Json]) ->
       Some(st) =>
       match self.choose_overview(st) {
         Some(ov) => {
-          if !cj_true(r, "acceptAutoChats") && cj_true(cj_at(ov, "autoChats"), "enabled") {
-            r = cj_with(r, "acceptAutoChats", base_codec::json_bool(true))
+          if !present::cj_true(r, "acceptAutoChats") && present::cj_true(present::cj_at(ov, "autoChats"), "enabled") {
+            r = present::cj_with(r, "acceptAutoChats", base_codec::json_bool(true))
           }
-          if !cj_is_obj(cj_at(r, "overview")) {
+          if !present::cj_is_obj(present::cj_at(r, "overview")) {
             let row : Array[(String, base_codec::Json)] = []
-            match cj_get(ov, "counts") {
+            match present::cj_get(ov, "counts") {
               Some(c) => row.push(("counts", c))
               None => ()
             }
-            match cj_get(ov, "drive") {
+            match present::cj_get(ov, "drive") {
               Some(d) => row.push(("drive", d))
               None => ()
             }
-            r = cj_with(r, "overview", base_codec::json_obj(row))
+            r = present::cj_with(r, "overview", base_codec::json_obj(row))
           }
         }
         None => ()
@@ -453,10 +454,10 @@ fn ClientCore::choose_online(self : ClientCore, scope_ws : String) -> Result[(Ar
   let topic = protocol::Topic::{ name: "stations", params: [("scope", base_codec::json_str(scope_ws))] }
   match self.answer_stations_topic(0L, topic, self.choose_host()) {
     Some(protocol::CoreEvent::Value(_, v, _)) => {
-      let all = self.choose_rows(cj_arr_of(v))
+      let all = self.choose_rows(present::cj_arr_of(v))
       let up : Array[base_codec::Json] = []
       for i in 0..<all.length() {
-        if cj_true(all[i], "online") {
+        if present::cj_true(all[i], "online") {
           up.push(all[i])
         }
       }
@@ -471,7 +472,7 @@ fn ClientCore::choose_online(self : ClientCore, scope_ws : String) -> Result[(Ar
 fn ClientCore::choose_listed(self : ClientCore, scope_ws : String) -> Array[base_codec::Json] {
   let topic = protocol::Topic::{ name: "stations", params: [("scope", base_codec::json_str(scope_ws))] }
   match self.answer_stations_topic(0L, topic, self.choose_host()) {
-    Some(protocol::CoreEvent::Value(_, v, _)) => self.choose_rows(cj_arr_of(v))
+    Some(protocol::CoreEvent::Value(_, v, _)) => self.choose_rows(present::cj_arr_of(v))
     _ => []
   }
 }
@@ -495,7 +496,7 @@ fn ClientCore::choose_kept(self : ClientCore, scope_ws : String) -> String {
 /// `keptStation`: the station the scope's new chats last started on ("" for none or automatic assignment).
 pub fn ClientCore::choose_kept_station(self : ClientCore, scope_ws : String) -> String {
   let v = self.choose_kept(scope_ws)
-  if v == AUTO_STATION {
+  if v == present::AUTO_STATION {
     ""
   } else {
     v
@@ -509,7 +510,7 @@ fn ClientCore::choose_keep_station(self : ClientCore, scope_ws : String, id : St
 /// `#held`: the station the scope's new chats last started on, as listed, up or not.
 fn ClientCore::choose_held(self : ClientCore, scope_ws : String) -> Option[base_codec::Json] {
   let kept = self.choose_kept(scope_ws)
-  if kept.length() == 0 || kept == AUTO_STATION {
+  if kept.length() == 0 || kept == present::AUTO_STATION {
     return None
   }
   let listed = self.choose_listed(scope_ws)
@@ -525,7 +526,7 @@ fn ClientCore::choose_held(self : ClientCore, scope_ws : String) -> Option[base_
 fn choose_allowlisted(online : Array[base_codec::Json]) -> Array[base_codec::Json] {
   let out : Array[base_codec::Json] = []
   for i in 0..<online.length() {
-    if cj_true(online[i], "acceptAutoChats") && cj_string(online[i], "mode") != Some("tasks") {
+    if present::cj_true(online[i], "acceptAutoChats") && cj_string(online[i], "mode") != Some("tasks") {
       out.push(online[i])
     }
   }
@@ -560,16 +561,16 @@ fn ClientCore::choose_presets_held(self : ClientCore, ws : String) -> (Array[(St
     }
     _ => return ([], [])
   }
-  if !cj_is_obj(raw) {
+  if !present::cj_is_obj(raw) {
     return ([], [])
   }
-  let records = if cj_is_obj(cj_at(raw, "records")) { cj_fields(cj_at(raw, "records")) } else { [] }
-  (records, ch_strings(cj_arr(raw, "before")))
+  let records = if present::cj_is_obj(present::cj_at(raw, "records")) { present::cj_fields(present::cj_at(raw, "records")) } else { [] }
+  (records, present::ch_strings(present::cj_arr(raw, "before")))
 }
 
 /// `isGone`: a deletion kept.
 fn preset_gone(r : base_codec::Json) -> Bool {
-  cj_true(r, "gone")
+  present::cj_true(r, "gone")
 }
 
 fn held_record(records : Array[(String, base_codec::Json)], id : String) -> Option[base_codec::Json] {
@@ -593,32 +594,37 @@ fn ClientCore::choose_station_presets(self : ClientCore, address : String) -> ba
   }
 }
 
-/// What station `address`'s `presets` topic said (`{ presets, candidates }`), as its stream or a read told it.
+/// What station `address`'s `presets` topic said (`{ presets, candidates, clones }`), as its stream or a read told it:
+/// held, and told to its `presets` topic and to what a chat runs on.
 pub fn ClientCore::set_station_presets(self : ClientCore, address : String, value : base_codec::Json) -> Unit {
   if !self.can_read_station(address) {
     return
   }
+  // (a read asked before this word answering after it is dropped)
+  let _ = self.station_presets_next(address)
+  self.station_presets_refused.remove(address)
   self.station_presets.set(address, value)
   self.choose_changed()
+  self.push_subs_where(fn(t : protocol::Topic) -> Bool { t.name == "presets" && topic_text(t, "station") == address })
 }
 
 /// `#listedBefore`: what station `address` from before lists, where the device holds it is one.
 fn ClientCore::choose_listed_before(self : ClientCore, address : String, before : Array[String]) -> Array[base_codec::Json] {
-  if !ch_has(before, choose_station_id(address)) {
+  if !present::ch_has(before, present::choose_station_id(address)) {
     return []
   }
-  cj_arr(self.choose_station_presets(address), "presets")
+  present::cj_arr(self.choose_station_presets(address), "presets")
 }
 
 /// `presets-kept.ts` `fromBefore`: a preset as a station from before lists it, as a record of nobody said yet made on
 /// that station; `None` where it does not check.
 fn preset_from_before(p : base_codec::Json, address : String) -> Option[base_codec::Json] {
-  if !cj_is_obj(p) {
+  if !present::cj_is_obj(p) {
     return None
   }
-  let id = choose_station_id(address)
+  let id = present::choose_station_id(address)
   let dirs : Array[base_codec::Json] = []
-  let ds = cj_arr(p, "dirs")
+  let ds = present::cj_arr(p, "dirs")
   for i in 0..<ds.length() {
     let d = ds[i]
     match cj_string(d, "path") {
@@ -626,7 +632,7 @@ fn preset_from_before(p : base_codec::Json, address : String) -> Option[base_cod
       dirs.push(base_codec::json_obj([
         ("path", base_codec::json_str(path)),
         ("repo", match cj_string(d, "repo") { Some(r) => base_codec::json_str(r); None => base_codec::Json::Null }),
-        ("station", base_codec::json_str(match cj_text(d, "station") { Some(s) => s; None => address })),
+        ("station", base_codec::json_str(match present::cj_text(d, "station") { Some(s) => s; None => address })),
       ]))
       None => ()
     }
@@ -638,11 +644,11 @@ fn preset_from_before(p : base_codec::Json, address : String) -> Option[base_cod
   if cj_string(p, "name").is_none() {
     return None
   }
-  let mut r = cj_with(p, "dirs", base_codec::json_arr(dirs))
-  r = cj_with(r, "owner", base_codec::json_str(""))
-  r = cj_with(r, "rev", base_codec::json_int(1))
-  r = cj_with(r, "home", base_codec::json_str(id))
-  r = cj_with(r, "updatedAt", match cj_get(p, "updatedAt") { Some(base_codec::Json::Num(n, rp)) => base_codec::Json::Num(n, rp); _ => base_codec::json_int(0) })
+  let mut r = present::cj_with(p, "dirs", base_codec::json_arr(dirs))
+  r = present::cj_with(r, "owner", base_codec::json_str(""))
+  r = present::cj_with(r, "rev", base_codec::json_int(1))
+  r = present::cj_with(r, "home", base_codec::json_str(id))
+  r = present::cj_with(r, "updatedAt", match present::cj_get(p, "updatedAt") { Some(base_codec::Json::Num(n, rp)) => base_codec::Json::Num(n, rp); _ => base_codec::json_int(0) })
   if preset_gone(r) {
     None
   } else {
@@ -657,10 +663,10 @@ fn ClientCore::choose_picked_one(self : ClientCore, scope_ws : String) -> Option
     Some(k) => k
     None => return None
   }
-  if !cj_is_obj(kept) {
+  if !present::cj_is_obj(kept) {
     return None
   }
-  let id = match cj_text(kept, "id") {
+  let id = match present::cj_text(kept, "id") {
     Some(x) => x
     None => return None
   }
@@ -679,11 +685,11 @@ fn ClientCore::choose_picked_one(self : ClientCore, scope_ws : String) -> Option
     None => ()
   }
   let order : Array[String] = []
-  if ch_has(before, choose_station_id(at)) {
-    order.push(choose_station_id(at))
+  if present::ch_has(before, present::choose_station_id(at)) {
+    order.push(present::choose_station_id(at))
   }
   for i in 0..<before.length() {
-    if before[i] != choose_station_id(at) {
+    if before[i] != present::choose_station_id(at) {
       order.push(before[i])
     }
   }
@@ -700,8 +706,8 @@ fn ClientCore::choose_picked_one(self : ClientCore, scope_ws : String) -> Option
       }
     }
   }
-  let record = cj_at(kept, "record")
-  if cj_is_obj(record) && cj_string(record, "id") == Some(id) {
+  let record = present::cj_at(kept, "record")
+  if present::cj_is_obj(record) && cj_string(record, "id") == Some(id) {
     match cj_string(record, "home") {
       Some(h) => return Some((record, choose_address(scope_ws, h), None))
       None => ()
@@ -710,7 +716,7 @@ fn ClientCore::choose_picked_one(self : ClientCore, scope_ws : String) -> Option
   if at.length() == 0 {
     return None
   }
-  let listed = cj_arr(self.choose_station_presets(at), "presets")
+  let listed = present::cj_arr(self.choose_station_presets(at), "presets")
   for j in 0..<listed.length() {
     if cj_string(listed[j], "id") == Some(id) {
       let p = match preset_from_before(listed[j], at) {
@@ -728,8 +734,8 @@ fn ClientCore::choose_bound(self : ClientCore, scope_ws : String) -> Option[(Str
   match self.choose_picked_one(scope_ws) {
     None => None
     Some((p, _, _)) => {
-      let (model, stations) = preset_binds(p)
-      Some((match cj_text(p, "name") { Some(n) => n; None => "" }, model, stations))
+      let (model, stations) = present::preset_binds(p)
+      Some((match present::cj_text(p, "name") { Some(n) => n; None => "" }, model, stations))
     }
   }
 }
@@ -737,7 +743,7 @@ fn ClientCore::choose_bound(self : ClientCore, scope_ws : String) -> Option[(Str
 /// `allows`: whether a new chat of `scope` may start on station `id` as the preset picked binds it.
 pub fn ClientCore::choose_allows(self : ClientCore, scope_ws : String, id : String) -> Bool {
   match self.choose_bound(scope_ws) {
-    Some((_, _, Some(stations))) => ch_has(stations, id)
+    Some((_, _, Some(stations))) => present::ch_has(stations, id)
     _ => true
   }
 }
@@ -746,20 +752,20 @@ pub fn ClientCore::choose_allows(self : ClientCore, scope_ws : String, id : Stri
 fn ClientCore::choose_preset_usage(self : ClientCore, scope_ws : String) -> Map[String, (Double, Double)] {
   let out : Map[String, (Double, Double)] = Map::new()
   let entries = match self.choose_record("ws:" + scope_ws + ":presetUsage") {
-    Some(v) => cj_arr_of(v)
+    Some(v) => present::cj_arr_of(v)
     None => []
   }
   for i in 0..<entries.length() {
     let e = entries[i]
-    let count = match cj_num(e, "count") {
+    let count = match present::cj_num(e, "count") {
       Some(c) => c
       None => 0.0
     }
-    let last = match cj_num(e, "last") {
+    let last = match present::cj_num(e, "last") {
       Some(l) => l
       None => 0.0
     }
-    match cj_text(e, "id") {
+    match present::cj_text(e, "id") {
       Some(id) => if count > 0.0 { out.set(id, (count, last)) }
       None => ()
     }
@@ -770,10 +776,10 @@ fn ClientCore::choose_preset_usage(self : ClientCore, scope_ws : String) -> Map[
 fn ClientCore::choose_record_preset_usage(self : ClientCore, scope_ws : String, id : String, weight : Int) -> Unit {
   let key = "ws:" + scope_ws + ":presetUsage"
   let history = match self.choose_record(key) {
-    Some(v) => cj_arr_of(v)
+    Some(v) => present::cj_arr_of(v)
     None => []
   }
-  self.choose_put(key, Some(record_preset_usage(history, id, weight, self.choose_now())))
+  self.choose_put(key, Some(present::record_preset_usage(history, id, weight, self.choose_now())))
 }
 
 /// `#ownPresets`: the person's own presets in `scope` as the new chat's page lists them: the device's live records
@@ -810,8 +816,8 @@ fn ClientCore::choose_own_presets(self : ClientCore, scope_ws : String, online :
       }
       _ => ()
     }
-    let ta = match cj_num(a, "createdAt") { Some(x) => x; None => 0.0 }
-    let tb = match cj_num(b, "createdAt") { Some(x) => x; None => 0.0 }
+    let ta = match present::cj_num(a, "createdAt") { Some(x) => x; None => 0.0 }
+    let tb = match present::cj_num(b, "createdAt") { Some(x) => x; None => 0.0 }
     if ta != tb {
       return ta < tb
     }
@@ -836,7 +842,7 @@ fn ClientCore::choose_own_presets(self : ClientCore, scope_ws : String, online :
     let at = choose_address(scope_ws, match cj_string(sorted[i], "home") { Some(h) => h; None => "" })
     out.push((sorted[i], at, match names.get(at) { Some(n) => n; None => "" }))
   }
-  let email = mn_lower(self.viewer_marks.me)
+  let email = present::mn_lower(self.viewer_marks.me)
   if email.length() == 0 || before.length() == 0 {
     return out
   }
@@ -849,11 +855,11 @@ fn ClientCore::choose_own_presets(self : ClientCore, scope_ws : String, online :
     let ps = self.choose_listed_before(at, before)
     for j in 0..<ps.length() {
       let p = ps[j]
-      let id = match cj_text(p, "id") {
+      let id = match present::cj_text(p, "id") {
         Some(x) => x
         None => continue
       }
-      if held_record(records, id).is_some() || mn_lower(match cj_text(p, "createdBy") { Some(x) => x; None => "" }) != email {
+      if held_record(records, id).is_some() || present::mn_lower(match present::cj_text(p, "createdBy") { Some(x) => x; None => "" }) != email {
         continue
       }
       out.push((p, at, match cj_string(s, "name") { Some(n) => n; None => "" }))
@@ -864,19 +870,19 @@ fn ClientCore::choose_own_presets(self : ClientCore, scope_ws : String, online :
 
 /// `#marks`: what preset `p` (made on station `at`) is shown by: its first folders' marks, three at most.
 fn ClientCore::choose_marks(self : ClientCore, p : base_codec::Json, at : String) -> Array[base_codec::Json] {
-  let dirs = cj_arr(p, "dirs")
+  let dirs = present::cj_arr(p, "dirs")
   let out : Array[base_codec::Json] = []
   for i in 0..<dirs.length() {
     if i >= 3 {
       break
     }
     let d = dirs[i]
-    let path = match cj_text(d, "path") {
+    let path = match present::cj_text(d, "path") {
       Some(x) => x
       None => ""
     }
-    let repo = cj_text(d, "repo")
-    let offered = cj_arr(self.choose_station_presets(match cj_text(d, "station") { Some(s) => s; None => at }), "candidates")
+    let repo = present::cj_text(d, "repo")
+    let offered = present::cj_arr(self.choose_station_presets(match present::cj_text(d, "station") { Some(s) => s; None => at }), "candidates")
     let mut found = base_codec::Json::Null
     for j in 0..<offered.length() {
       if cj_string(offered[j], "path") == Some(path) || (repo.is_some() && cj_string(offered[j], "repo") == repo) {
@@ -884,12 +890,12 @@ fn ClientCore::choose_marks(self : ClientCore, p : base_codec::Json, at : String
         break
       }
     }
-    let name = match cj_text(found, "name") {
+    let name = match present::cj_text(found, "name") {
       Some(n) => n
-      None => dir_basename(path)
+      None => present::dir_basename(path)
     }
     let fields : Array[(String, base_codec::Json)] = [("name", base_codec::json_str(name)), ("repo", base_codec::json_str(match repo { Some(r) => r; None => "" }))]
-    match cj_text(found, "icon") {
+    match present::cj_text(found, "icon") {
       Some(icon) => fields.push(("icon", base_codec::json_str(icon)))
       None => ()
     }
@@ -902,7 +908,7 @@ fn ClientCore::choose_marks(self : ClientCore, p : base_codec::Json, at : String
 fn ClientCore::choose_preset_project(self : ClientCore, scope_ws : String, pid : String) -> Option[String] {
   match self.choose_record("ws:" + scope_ws + ":presetProjects") {
     Some(v) =>
-    match cj_get(v, pid) {
+    match present::cj_get(v, pid) {
       Some(e) => cj_string(e, "project")
       None => None
     }
@@ -972,14 +978,14 @@ fn choose_build_of(version : Option[String]) -> Option[Int] {
   let digits = if v.starts_with("0.") {
     let rest = v.slice(2, v.length())
     let dot = rest.index_of(".")
-    if dot <= 0 || !mn_digits(rest.slice(0, dot)) {
+    if dot <= 0 || !present::mn_digits(rest.slice(0, dot)) {
       return None
     }
     rest.slice(dot + 1, rest.length())
   } else {
     v
   }
-  if !mn_digits(digits) || digits.length() > 9 {
+  if !present::mn_digits(digits) || digits.length() > 9 {
     return None
   }
   match base_codec::parse_int64_str(digits) {
@@ -995,17 +1001,17 @@ fn ClientCore::choose_safe_mode_block(self : ClientCore, addr : String, listed :
     return base_codec::Json::Null
   }
   let scope_ws = choose_scope_of(addr)
-  let id = choose_station_id(addr)
+  let id = present::choose_station_id(addr)
   let (named, keys, moved) = match self.choose_guard(scope_ws) {
     Some(g) => g
     None => return base_codec::Json::Null
   }
-  if ch_has(named, id) {
+  if present::ch_has(named, id) {
     return base_codec::Json::Null
   }
   let version = match listed {
     Some(l) =>
-    match cj_text(l, "version") {
+    match present::cj_text(l, "version") {
       Some(v) => Some(v)
       None => None
     }
@@ -1018,7 +1024,7 @@ fn ClientCore::choose_safe_mode_block(self : ClientCore, addr : String, listed :
       let mut v : Option[String] = None
       for i in 0..<ws_stations.length() {
         if cj_string(ws_stations[i], "id") == Some(id) {
-          v = cj_text(ws_stations[i], "version")
+          v = present::cj_text(ws_stations[i], "version")
           break
         }
       }
@@ -1031,16 +1037,16 @@ fn ClientCore::choose_safe_mode_block(self : ClientCore, addr : String, listed :
   }
   let owner = self.choose_role(scope_ws) == "owner"
   let can = match self.device_sign_key {
-    Some(k) => ch_has(keys, k) && owner
+    Some(k) => present::ch_has(keys, k) && owner
     None => false
   }
   let can_protect = !too_old && can
   let can_manage = owner
   let mut can_update = false
   if too_old && can_manage && self.choose_link_up(addr) {
-    let updates = cj_arr(self.choose_overview_or_null(addr), "updates")
+    let updates = present::cj_arr(self.choose_overview_or_null(addr), "updates")
     for i in 0..<updates.length() {
-      if cj_string(updates[i], "id") == Some("station") && cj_true(updates[i], "updatable") {
+      if cj_string(updates[i], "id") == Some("station") && present::cj_true(updates[i], "updatable") {
         can_update = true
       }
     }
@@ -1060,10 +1066,10 @@ fn ClientCore::choose_safe_mode_block(self : ClientCore, addr : String, listed :
 
 /// `#stationsForModels`: the scope's stations as a model's choice reads them (`models.ts` `StationOf`), of the
 /// workspace's list, its links and their overviews alone.
-fn ClientCore::choose_stations_for_models(self : ClientCore, scope_ws : String) -> Array[ChooseStation] {
+fn ClientCore::choose_stations_for_models(self : ClientCore, scope_ws : String) -> Array[present::ChooseStation] {
   let safe_guard = self.choose_guard(scope_ws)
   let listed = self.choose_ws_stations(scope_ws)
-  let out : Array[ChooseStation] = []
+  let out : Array[present::ChooseStation] = []
   for i in 0..<listed.length() {
     let s = listed[i]
     let id = match cj_string(s, "id") {
@@ -1072,19 +1078,19 @@ fn ClientCore::choose_stations_for_models(self : ClientCore, scope_ws : String) 
     }
     let station = choose_address(scope_ws, id)
     let overview = match self.choose_profiles_shown(station) {
-      Some(ps) => base_codec::json_obj([("sharing", base_codec::json_bool(cj_true(self.choose_overview_or_null(station), "sharing"))), ("profiles", base_codec::json_arr(ps))])
+      Some(ps) => base_codec::json_obj([("sharing", base_codec::json_bool(present::cj_true(self.choose_overview_or_null(station), "sharing"))), ("profiles", base_codec::json_arr(ps))])
       None => base_codec::Json::Null
     }
-    out.push(ChooseStation::{
+    out.push(present::ChooseStation::{
       station,
       id,
       name: match cj_string(s, "name") { Some(n) => n; None => id },
       online: self.choose_link_up(station),
-      joined: cj_true(s, "joined"),
-      unprotected: match safe_guard { Some((named, _, _)) => !ch_has(named, id); None => false },
+      joined: present::cj_true(s, "joined"),
+      unprotected: match safe_guard { Some((named, _, _)) => !present::ch_has(named, id); None => false },
       overview,
-      emoji: cj_text(s, "emoji"),
-      icon: cj_text(s, "icon"),
+      emoji: present::cj_text(s, "emoji"),
+      icon: present::cj_text(s, "icon"),
     })
   }
   out

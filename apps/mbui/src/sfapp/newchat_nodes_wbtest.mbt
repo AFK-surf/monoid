@@ -37,9 +37,10 @@ fn node_words_at(t : @ui.Tester, words : String) -> (Double, Double)? {
 test "a new chat made as nodes on a phone: its scene, where it runs and on what over the composer at the foot" {
   let t = nodes_new_chat("newchat")
   assert_true(app.nav.top() is NewChat)
-  for words in ["取消", "新对话", "想让 agent 做什么？", "描述要做的事。它会在 Willow 上使用所选模型新建会话。", "Willow", "Opus 5.5", "做任何事"] {
+  for words in ["新对话", "想让 agent 做什么？", "描述要做的事。它会在 Willow 上使用所选模型新建会话。", "Willow", "Opus 5.5", "做任何事"] {
     assert_true(node_words_at(t, words) is Some(_), msg="\{words}: \{runs(t)}")
   }
+  assert_true(t.query(Link, label="取消") is Some(_), msg=t.semantics_dump())
   // the choices over the composer, both at the window's foot, the scene over them
   let (_, title_y) = node_words_at(t, "想让 agent 做什么？").unwrap()
   let (_, model_y) = node_words_at(t, "Opus 5.5").unwrap()
@@ -72,8 +73,7 @@ test "a new chat made as nodes: its station picked in the sheet, its model in th
   assert_true(!@sf.presented_open_of(@sf.last_presented()))
   assert_true(node_words_at(t, "GPT-6") is Some(_), msg=runs(t))
   // cancelled, it sinks back down
-  let (cx, cy) = node_words_at(t, "取消").unwrap()
-  t.tap(cx + 4.0, cy + 4.0)
+  t.click(Link, label="取消")
   t.run_for(@ui.move_most_ms)
   assert_eq(app.nav.depth(), 1)
 }

@@ -14,7 +14,8 @@ import { DatabaseSync } from "node:sqlite";
 import { after, before, test } from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { MIGRATIONS, ensureChatColumns, migrate } from "../../../client/core-ts/src/db/schema.ts";
+import { MIGRATIONS, ensureChatColumns, ensureLogBytes, ensureSlackSaid, ensureSlackWho, migrate } from "../../../client/core-ts/src/db/schema.ts";
+import { makeRng, slackItem } from "./slack-fuzz.mjs";
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
 const pioncBin = process.env.PIONC || path.join(os.homedir(), ".pion/bin/pionc");
@@ -58,6 +59,7 @@ class Pion {
     try {
       if (op === "sql.open") return reply({ ok: { id: 1 } });
       if (op === "sql.close") return reply({ ok: null });
+      if (op === "sql.inTransaction") return reply({ ok: this.sql.raw.isTransaction });
       this.ran.push(args.sql);
       if (op === "sql.exec") return reply({ ok: (this.sql.exec(args.sql), null) });
       if (op === "sql.run") return reply({ ok: this.sql.run(args.sql, args.params ?? []) });
@@ -80,6 +82,18 @@ class Pion {
     if ("err" in resp) throw new Error(resp.err);
     assert.equal(resp.ok.readOnly, false);
     return this.ran;
+  }
+
+  // Another of `parity_cli`'s ops on `sql`.
+  async call(sql, op, args) {
+    this.sql = sql;
+    const resp = await new Promise((resolve) => {
+      this.waiting.push(resolve);
+      this.proc.stdin.write(`${JSON.stringify({ op, args })}\n`);
+    });
+    this.sql = null;
+    if ("err" in resp) throw new Error(resp.err);
+    return resp.ok;
   }
 
   close() {
@@ -209,4 +223,295 @@ test("the triggers keep chat_tag, chat_agent and the columns made of the JSON as
   assert.deepEqual(madeOf(sql), before);
   assert.deepEqual(sql.all("SELECT project, made FROM chat WHERE id = 'c2'").map((r) => r.map(num)), [["R", 3]]);
   sql.close();
+});
+
+// The transcripts' room (`store`'s `transcript_room.pion` against `schema.ts` `ensureLogBytes` and `kept-cache.ts` /
+// `logs.ts`): `log_bytes`, `log_bytes_done` and their eight triggers the same whichever core made them (neither makes
+// the other's again, so neither lets the other's counts go), each station's logs counted once, the triggers keeping the
+// counts as rows come, change and go, the least recently used first, and one let go of alone.
+const ROOM = ["log_bytes", "log_bytes_done", ...["entry", "transcript"].flatMap((t) => ["was", "put", "set", "drop"].map((w) => `log_bytes_${t}_${w}`))];
+const roomOf = (sql) =>
+  Object.fromEntries(sql.all(`SELECT name, sql FROM sqlite_master WHERE name IN (${ROOM.map(() => "?").join(", ")})`, ROOM).map(([n, s]) => [n, spaced(String(s))]));
+const putT = (sql, st, session, i, json) => sql.run("INSERT OR REPLACE INTO transcript (station, session, i, json) VALUES (?, ?, ?, ?)", [st, session, i, JSON.stringify(json)]);
+const counts = (sql) => sql.all("SELECT tbl, station, id, bytes FROM log_bytes ORDER BY tbl, station, id").map((r) => r.map(num));
+const summed = (sql) => sql.all("SELECT 'transcript', station, session, sum(length(json)) FROM transcript GROUP BY station, session ORDER BY station, session").map((r) => r.map(num));
+
+test("log_bytes, log_bytes_done and their triggers are the same whichever core made them, and neither lets the other's counts go", async () => {
+  const ts = nodeSql(path.join(dir, "room-ts.db"));
+  migrate(ts);
+  ensureLogBytes(ts);
+  const tsMade = roomOf(ts);
+  assert.deepEqual(Object.keys(tsMade).sort(), [...ROOM].sort());
+  const pn = nodeSql(path.join(dir, "room-pion.db"));
+  await pion.open(pn);
+  assert.deepEqual(roomOf(pn), tsMade, "Pion makes what schema.ts makes");
+  // (counts kept: each opening the other's leaves them)
+  ts.run("INSERT INTO log_bytes_done (tbl, station) VALUES ('transcript', '')");
+  const ranOnTs = await pion.open(ts);
+  assert.deepEqual(writes(ranOnTs).filter((s) => /log_bytes/.test(s)), [], "nothing of log_bytes written on schema.ts's database");
+  assert.equal(ts.all("SELECT count(*) FROM log_bytes_done").map((r) => num(r[0]))[0], 1, "schema.ts's counts kept");
+  pn.run("INSERT INTO log_bytes_done (tbl, station) VALUES ('entry', '')");
+  ensureLogBytes(pn);
+  assert.equal(pn.all("SELECT count(*) FROM log_bytes_done").map((r) => num(r[0]))[0], 1, "Pion's counts kept");
+  // A trigger not this core's: made again, every count let go to be counted anew.
+  pn.exec("DROP TRIGGER log_bytes_transcript_put; CREATE TRIGGER log_bytes_transcript_put AFTER INSERT ON transcript BEGIN SELECT 1; END");
+  await pion.open(pn);
+  assert.deepEqual(roomOf(pn), tsMade, "made again as schema.ts makes it");
+  assert.equal(pn.all("SELECT count(*) FROM log_bytes_done").map((r) => num(r[0]))[0], 0, "its counts let go");
+  ts.close();
+  pn.close();
+});
+
+test("the transcripts' room: counted once each station, kept by the triggers, least recently used first, one let go of alone", async () => {
+  const sql = nodeSql(path.join(dir, "room.db"));
+  await pion.open(sql);
+  putT(sql, "w/a", "s1", 0, { kind: "assistant", text: "x".repeat(300) });
+  putT(sql, "w/a", "s1", 1, { kind: "assistant", text: "早上好" });
+  putT(sql, "w/a", "s2", 0, { kind: "user", text: "y".repeat(50) });
+  putT(sql, "w/b", "s3", 0, { kind: "user", text: "z" });
+  assert.deepEqual(counts(sql), [], "nothing counted before a station is");
+  const first = await pion.call(sql, "l5real.room", { what: "count" });
+  assert.equal(first.steps, 4, "two tables, each of its stations then all of them: entry once, transcript's two stations and all");
+  assert.deepEqual(counts(sql).filter((r) => r[0] === "transcript"), summed(sql), "each transcript's count its rows' JSON");
+  assert.equal(first.used, summed(sql).reduce((a, r) => a + r[3], 0), "what they take, of the counts");
+  // the triggers keep them: one replaced, one added, one changed, one deleted
+  putT(sql, "w/a", "s1", 1, { kind: "assistant", text: "replaced" });
+  putT(sql, "w/b", "s3", 1, { kind: "user", text: "more" });
+  sql.run("UPDATE transcript SET json = ? WHERE station = 'w/a' AND session = 's2' AND i = 0", [JSON.stringify({ t: 1 })]);
+  sql.run("DELETE FROM transcript WHERE station = 'w/b' AND session = 's3' AND i = 0");
+  assert.deepEqual(counts(sql).filter((r) => r[0] === "transcript"), summed(sql), "kept by the triggers");
+  const again = await pion.call(sql, "l5real.room", { what: "count" });
+  assert.equal(again.steps, 0, "counted once");
+  // least recently used: last opened here or last active, whichever later
+  sql.run("INSERT INTO log_use (kind, station, id, opened, evicted) VALUES ('transcript', 'w/a', 's1', 50, 0)");
+  sql.run("INSERT INTO session (station, key, listed, ord, last_active) VALUES ('w/a', 's2', 1, 0, 90)");
+  sql.run("INSERT INTO session (station, key, listed, ord, last_active) VALUES ('w/b', 's3', 1, 0, 10)");
+  assert.deepEqual(await pion.call(sql, "l5real.room", { what: "byUse", limit: 10 }), [["w/b", "s3"], ["w/a", "s1"], ["w/a", "s2"]]);
+  assert.deepEqual(await pion.call(sql, "l5real.room", { what: "byUse", limit: 1 }), [["w/b", "s3"]]);
+  // one let go of: its rows and its count gone, marked so, every other kept
+  assert.equal(await pion.call(sql, "l5real.room", { what: "evict", station: "w/a", session: "s1" }), 0);
+  assert.deepEqual(sql.all("SELECT count(*) FROM transcript WHERE session = 's1'").map((r) => num(r[0])), [0]);
+  assert.deepEqual(sql.all("SELECT evicted, opened FROM log_use WHERE id = 's1'").map((r) => r.map(num)), [[1, 50]]);
+  assert.deepEqual(counts(sql).filter((r) => r[0] === "transcript"), summed(sql));
+  assert.equal(summed(sql).length, 2);
+  sql.close();
+});
+
+// What a station's history has yet to bring (`store`'s `history_reads.pion` against `client/core-ts/src/db/sessions-threads.ts`
+// on the same real database): the threads brought first (its latest, those unread, those pinned) and every other,
+// those behind, the sessions at work last and every other, and which of their details are to be read again.
+test("the history's reads: the same threads, sessions and details whichever core asks", async () => {
+  const { SessionsThreadsStore } = await import("../../../client/core-ts/src/db/sessions-threads.ts");
+  const sql = nodeSql(path.join(dir, "history.db"));
+  await pion.open(sql);
+  const ts = new SessionsThreadsStore({ sql }, {});
+  const st = "w/a";
+  const thread = (id, sortAt, last, unread, listed = 1) =>
+    sql.run("INSERT INTO thread (station, id, listed, last, read, unread, sort_at, created_at, json) VALUES (?, ?, ?, ?, 0, ?, ?, ?, '{}')", [st, id, listed, last, unread, sortAt, sortAt]);
+  for (let id = 1; id <= 30; id++) thread(id, 1000 + id, id % 3 === 0 ? 4 : 0, 0);
+  thread(31, 10, 2, 5); // old, but unread
+  thread(32, 11, 1, 0); // old, but pinned
+  thread(33, 5000, 9, 0, 0); // not listed
+  putChat(sql, "c32", { id: "c32", thread: 32 });
+  sql.run("UPDATE chat SET station = ?, thread = 32, pinned_at = 3 WHERE id = 'c32'", [st]);
+  sql.run("INSERT INTO entry (station, thread, n, json) VALUES (?, 30, 4, '{}'), (?, 27, 2, '{}')", [st, st]);
+  const h = (what, args) => pion.call(sql, "l5real.history", { what, station: st, ...args });
+  for (const first of [0, 5, 20, 40]) {
+    assert.deepEqual(await h("threadIds", { first, older: false }), ts.threadIds(st, first), `first ${first}`);
+    assert.deepEqual(await h("threadIds", { first, older: true }), ts.threadIds(st, first, true), `older ${first}`);
+    assert.deepEqual((await h("threadsBehind", { first })).sort((a, b) => a - b), ts.threadsBehind(st, first).sort((a, b) => a - b), `behind ${first}`);
+  }
+  assert.ok((await h("threadIds", { first: 20, older: false })).includes(31), "an unread one first");
+  assert.ok((await h("threadIds", { first: 20, older: false })).includes(32), "a pinned one first");
+  assert.ok(!(await h("threadIds", { first: 20, older: true })).includes(33), "one not listed in neither");
+  assert.equal(await h("threadLast", { thread: 30 }), ts.threadLast(st, 30));
+  assert.equal(await h("threadLast", { thread: 99 }), 0);
+  const session = (key, lastActive, ord, summary, detail) =>
+    sql.run("INSERT INTO session (station, key, listed, ord, last_active, summary, detail) VALUES (?, ?, 1, ?, ?, ?, ?)", [st, key, ord, lastActive, summary === undefined ? null : JSON.stringify(summary), detail === undefined ? null : JSON.stringify(detail)]);
+  const turn = { kind: "chat", outcome: "done", startedAt: 1, endedAt: 2 };
+  session("none", 50, 0, { turns: 1, lastTurn: turn });
+  session("same", 40, 1, { turns: 1, lastTurn: turn }, { turns: [turn] });
+  session("moved", 30, 2, { turns: 2, lastTurn: { ...turn, endedAt: 9 } }, { turns: [turn] });
+  session("counted", 20, 3, { turns: 2, workMs: null, lastTurn: { ...turn, endedAt: 9 } }, { turns: [turn] });
+  session("empty", null, 4, { turns: 0, lastTurn: null }, { turns: [] });
+  session("nolast", 10, 5, { turns: 1 }, { turns: [turn] });
+  session("fresh", 8, 6, { turns: 0 });
+  session("ended", 7, 7, { turns: 1, lastTurn: { ...turn, endedAt: 9 } }, { turns: [turn] });
+  sql.run("INSERT INTO session (station, key, listed, ord, last_active) VALUES (?, 'gone', 0, 9, 99)", [st]);
+  for (const first of [0, 2, 20]) {
+    assert.deepEqual(await h("sessionKeys", { first, older: false }), ts.sessionKeys(st, first), `sessions first ${first}`);
+    assert.deepEqual(await h("sessionKeys", { first, older: true }), ts.sessionKeys(st, first, true), `sessions older ${first}`);
+  }
+  const keys = ["none", "same", "moved", "counted", "empty", "nolast", "fresh", "ended", "gone"];
+  const read = await h("sessionsToRead", { keys });
+  assert.deepEqual(read, ts.sessionsToRead(st, keys));
+  assert.deepEqual(read, [["none", true], ["same", false], ["moved", true], ["counted", false], ["empty", false], ["nolast", true], ["fresh", true], ["ended", true]]);
+  assert.deepEqual(await h("sessionsToRead", { keys: [] }), []);
+  sql.close();
+});
+
+// ── what agents said in Slack (`slack_said`, `slack_who`): `store`'s `slack_said.pion` against `slack-said.ts` ──
+
+const SLACK_NAMES = ["slack_said", "slack_who", "slack_said_user"];
+const slackMade = (sql) => Object.fromEntries(sql.all("SELECT name, sql FROM sqlite_master WHERE name IN (?, ?, ?)", SLACK_NAMES).map(([n, q]) => [n, String(q)]));
+const saidRows = (sql) => sql.all("SELECT station, session, i, k, out, call, user, who, at, dest, text, failed, refused FROM slack_said ORDER BY station, session, i, k").map((r) => r.map(num));
+const whoRows = (sql) => sql.all("SELECT station, user, first, who, at FROM slack_who ORDER BY station, user").map((r) => r.map(num));
+// `slack-said.ts` reads transcript items with `elsewhere.ts`, which needs `client/core-ts`'s packages installed
+// (`pnpm install` there): without them the suites made of it are skipped, the DDL's checked all the same.
+let SlackSaidStore = null;
+let noSlackStore = false;
+try {
+  ({ SlackSaidStore } = await import("../../../client/core-ts/src/db/slack-said.ts"));
+} catch (e) {
+  if (e?.code !== "ERR_MODULE_NOT_FOUND") throw e;
+  noSlackStore = `client/core-ts packages not installed: ${e.message.split("\n")[0]}`;
+}
+const tsSlack = (sql) => {
+  const store = new SlackSaidStore({ sql });
+  store.open();
+  return store;
+};
+const saidJson = (s) => ({ ...s });
+
+test("slack_said, slack_who and slack_said_user are made byte for byte as schema.ts makes them, and neither core makes the other's again", async () => {
+  const ts = nodeSql(path.join(dir, "slack-ts.db"));
+  migrate(ts);
+  assert.equal(ensureSlackSaid(ts), true);
+  assert.equal(ensureSlackWho(ts), true);
+  const tsMade = slackMade(ts);
+  assert.deepEqual(Object.keys(tsMade).sort(), [...SLACK_NAMES].sort());
+  const pn = nodeSql(path.join(dir, "slack-pion.db"));
+  await pion.open(pn);
+  assert.deepEqual(slackMade(pn), tsMade, "Pion makes what schema.ts makes, as written");
+  assert.deepEqual(columns(pn, "slack_said"), columns(ts, "slack_said"));
+  // Pion opening schema.ts's database makes nothing again; schema.ts opening Pion's neither.
+  const ran = await pion.open(ts);
+  assert.deepEqual(writes(ran).filter((q) => /slack_/.test(q)), [], "nothing of slack_* made again on schema.ts's database");
+  assert.equal(ensureSlackSaid(pn), false);
+  assert.equal(ensureSlackWho(pn), false);
+  for (const d of [ts, pn]) d.close();
+});
+
+test("a slack_said from before `refused`: both cores add it the same way and fill it again", { skip: noSlackStore }, async () => {
+  // A database from before `refused`: both add it the same way and fill it again.
+  const oldDdl = "CREATE TABLE slack_said (station TEXT NOT NULL, session TEXT NOT NULL, i INTEGER NOT NULL, k INTEGER NOT NULL, out INTEGER NOT NULL, call TEXT, user TEXT, who TEXT, at INTEGER NOT NULL, dest TEXT NOT NULL, text TEXT NOT NULL, failed INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (station, session, i, k))";
+  const olds = [nodeSql(path.join(dir, "slack-old-ts.db")), nodeSql(path.join(dir, "slack-old-pion.db"))];
+  for (const o of olds) {
+    migrate(o);
+    o.exec(oldDdl);
+    o.run("INSERT INTO transcript (station, session, i, json) VALUES ('ws/st', 's1', 1, ?)", [JSON.stringify({ kind: "tool_call", tool: "chat_post", callId: "c1", text: JSON.stringify({ to: "C0OPS/1727000000.000100", text: "hi" }) })]);
+    o.run("INSERT INTO transcript (station, session, i, json) VALUES ('ws/st', 's1', 2, ?)", [JSON.stringify({ kind: "tool_result", callId: "c1", ok: false, text: "not yours" })]);
+  }
+  tsSlack(olds[0]);
+  await pion.open(olds[1]);
+  assert.deepEqual(columns(olds[1], "slack_said"), columns(olds[0], "slack_said"));
+  assert.deepEqual(saidRows(olds[1]), saidRows(olds[0]), "refused added and filled again alike");
+  assert.equal(saidRows(olds[1])[0][12], 1, "the tool's refusal said");
+  for (const d of olds) d.close();
+});
+
+test("slack_said and slack_who filled of the transcripts held, written, cut and forgotten as schema.ts does, read alike (8 × 40 + 400 fuzz)", { skip: noSlackStore }, async () => {
+  const rng = makeRng(0x5aac5a1d);
+  const stations = ["ws/st", "ws/st2"];
+  const sessions = ["s1", "s2", "s3"];
+  let filled = 0;
+  let written = 0;
+  let named = 0;
+  for (let round = 0; round < 8; round++) {
+    const ts = nodeSql(path.join(dir, `slack-f-ts-${round}.db`));
+    const pn = nodeSql(path.join(dir, `slack-f-pion-${round}.db`));
+    // Transcripts held before the tables were made: filled whole as each core opens.
+    for (const d of [ts, pn]) migrate(d);
+    const calls = [];
+    for (let n = 0; n < 40; n++) {
+      const st = rng.pick(stations);
+      const se = rng.pick(sessions);
+      const i = rng.int(0, 30);
+      const json = JSON.stringify(slackItem(rng, calls));
+      for (const d of [ts, pn]) d.run("INSERT OR REPLACE INTO transcript (station, session, i, json) VALUES (?, ?, ?, ?)", [st, se, i, json]);
+    }
+    const store = tsSlack(ts);
+    await pion.open(pn);
+    assert.deepEqual(saidRows(pn), saidRows(ts), `filled whole, round ${round}`);
+    filled += saidRows(ts).length;
+    assert.deepEqual(whoRows(pn), whoRows(ts), `slack_who filled, round ${round}`);
+    // Then written as transcripts are put (what changed of them), cut, forgotten.
+    for (let step = 0; step < 50; step++) {
+      const st = rng.pick(stations);
+      const se = rng.pick(sessions);
+      const r = rng.next();
+      let tsSaid;
+      let piSaid;
+      if (r < 0.8) {
+        const items = [];
+        for (let k = rng.int(0, 4); k > 0; k--) items.push([rng.int(0, 30), slackItem(rng, calls)]);
+        const cutAfter = rng.next() < 0.2 ? rng.int(0, 30) : null;
+        tsSaid = false;
+        if (cutAfter !== null && store.forgetSaid(st, "session = ? AND i > ?", [se, cutAfter])) tsSaid = true;
+        if (items.length > 0 && store.readSlackSaid(st, se, items)) tsSaid = true;
+        piSaid = await pion.call(pn, "l5slack.put", { station: st, session: se, items, cutAfter });
+      } else if (r < 0.95) {
+        tsSaid = store.forgetSaid(st, "session = ?", [se]);
+        piSaid = await pion.call(pn, "l5slack.forget", { station: st, session: se });
+      } else {
+        const told = [];
+        store.forgetStation(st, (s) => told.push(s));
+        tsSaid = told.sort();
+        piSaid = (await pion.call(pn, "l5slack.forgetStation", { station: st })).sort();
+      }
+      assert.deepEqual(piSaid, tsSaid, `changed, round ${round} step ${step}`);
+      assert.deepEqual(saidRows(pn), saidRows(ts), `slack_said, round ${round} step ${step}`);
+      assert.deepEqual(whoRows(pn), whoRows(ts), `slack_who, round ${round} step ${step}`);
+      written += saidRows(ts).length;
+      named += whoRows(ts).length;
+      for (const s of stations) {
+        assert.deepEqual(await pion.call(pn, "l5slack.names", { station: s }), store.slackNames(s), `slackNames ${s}, round ${round} step ${step}`);
+        for (const se2 of sessions) assert.deepEqual(await pion.call(pn, "l5slack.said", { station: s, session: se2 }), store.slackSaid(s, se2).map(saidJson), `slackSaid ${s} ${se2}`);
+      }
+    }
+    ts.close();
+    pn.close();
+  }
+  // (what the fuzz made is no empty table: rows filled, written and people named)
+  assert.ok(filled > 50 && written > 2000 && named > 200, `filled ${filled}, written ${written}, named ${named}`);
+  console.log(`slack fuzz: filled ${filled}, rows seen ${written}, people seen ${named}`);
+});
+
+test("a call's result changing only whether the tool refused it, and a person named twice at one time: both cores alike", { skip: noSlackStore }, async () => {
+  const ts = nodeSql(path.join(dir, "slack-edge-ts.db"));
+  const pn = nodeSql(path.join(dir, "slack-edge-pion.db"));
+  migrate(ts);
+  const store = tsSlack(ts);
+  await pion.open(pn);
+  const at = "2026-11-01T00:00:00.000Z";
+  const msg = (name, text) => ({ kind: "user", at, text: `<message from="${name} (U0SAME1)" via="slack" ts="1727000000.000100" thread="C0OPS/1727000000.000100">\n${text}\n</message>` });
+  const steps = [
+    [[1, { kind: "tool_call", tool: "chat_post", callId: "c1", at, text: JSON.stringify({ to: "C0OPS/1727000000.000100", text: "hi" }) }]],
+    [[2, { kind: "tool_result", callId: "c1", ok: false, text: "x" }]],
+    [[3, { kind: "tool_result", callId: "c1", text: '{"ok":false}' }]],
+    [[4, msg("Ann", "one")]],
+    [[5, msg("Ann B", "two")]],
+    [[4, msg("Ann C", "one again")]],
+  ];
+  for (const [n, items] of steps.entries()) {
+    const tsSaid = store.readSlackSaid("ws/st", "s", items);
+    assert.equal(await pion.call(pn, "l5slack.put", { station: "ws/st", session: "s", items, cutAfter: null }), tsSaid, `changed ${n}`);
+    assert.deepEqual(saidRows(pn), saidRows(ts), `slack_said ${n}`);
+    assert.deepEqual(whoRows(pn), whoRows(ts), `slack_who ${n}`);
+  }
+  assert.equal(saidRows(ts)[0][12], 0, "refused no more: Slack's own answer");
+  assert.equal(whoRows(ts).length, 1, "one person, named twice at one time");
+  ts.close();
+  pn.close();
+});
+
+test("slackNames read of slack_said where slack_who is not there (made before it), as schema.ts reads it", { skip: noSlackStore }, async () => {
+  const ts = nodeSql(path.join(dir, "slack-nowho-ts.db"));
+  migrate(ts);
+  ensureSlackSaid(ts);
+  const rows = [["U1", "Ann", 5], ["<@U2>", "Bot", 3], ["U1", "Ann B", 9], ["U3", "", 1], ["U2", "Bee", 7]];
+  rows.forEach(([u, w, at], n) => ts.run("INSERT INTO slack_said (station, session, i, k, out, user, who, at, dest, text) VALUES ('ws/st', 's', ?, 0, 0, ?, ?, ?, 'C1/1', 'x')", [n, u, w, at]));
+  const store = new SlackSaidStore({ sql: ts });
+  assert.deepEqual(await pion.call(ts, "l5slack.names", { station: "ws/st" }), store.slackNames("ws/st"));
+  ts.close();
 });

@@ -26,7 +26,8 @@ let PERSONAL_LIMITED_TRIES : Int = 6
 enum PersonalCommit {
   Committed
   Conflict(protocol::CoreError)
-  Failed(protocol::CoreError)
+  // (and whether the write may have been taken all the same, its answer lost and not found by the read back)
+  Failed(protocol::CoreError, Bool)
 }
 
 /// What a chain the cloud gave did to the chain pinned (`#advanceSameRoot`).
@@ -157,11 +158,11 @@ fn ClientCore::personal_chosen(self : ClientCore, brought : Array[form::Json]) -
       add(brought[i])
     }
   }
-  let ch = match lock::person_chain(combined, root, c) {
+  let ch = match lock::person_chain(combined, root, native_person_crypto()) {
     Ok(x) => x
     Err(_) => return None
   }
-  match lock::fold_person(ch.entries, sub, c) {
+  match lock::fold_person(ch.entries, sub, native_person_crypto()) {
     Ok(_) => ()
     Err(_) => return None
   }
@@ -281,11 +282,12 @@ fn ClientCore::personal_commit_k(
   adding : Array[form::Json],
   once : Bool,
   k : (PersonalCommit) -> Unit,
+  stands : Option[() -> Bool] = None,
 ) -> Unit {
   let sub = fence.sub
   let c = native_lock_crypto()
   if adding.length() == 0 || lock_entry_seq(adding[0]) <= 0 {
-    k(PersonalCommit::Failed(personal_err("lock_invalid", i18n::tr(self.lang, "core-misc.lock.chainInvalid"))))
+    k(PersonalCommit::Failed(personal_err("lock_invalid", i18n::tr(self.lang, "core-misc.lock.chainInvalid")), false))
     return
   }
   let prefix_len = lock_entry_seq(adding[0])
@@ -294,8 +296,25 @@ fn ClientCore::personal_commit_k(
     let left = deadline - self.rt.now()
     if left <= 0L { 0 } else if left > CLOUD_WRITE_MS.to_int64() { CLOUD_WRITE_MS } else { left.to_int() }
   }
-  let may = fn() -> Bool { self.rt.now() < deadline && self.personal_fence_broken(fence).is_none() }
+  // (`stands`: what the act was asked under beside the account, a moved workspace's: nothing sent once it went)
+  let also = fn() -> Bool {
+    match stands {
+      Some(st) => st()
+      None => true
+    }
+  }
+  let may = fn() -> Bool { self.rt.now() < deadline && self.personal_fence_broken(fence).is_none() && also() }
+  // (a lost answer's read back is the account's alone: what the cloud took is pinned whatever became of the workspace)
+  let account_may = fn() -> Bool { self.rt.now() < deadline && self.personal_fence_broken(fence).is_none() }
+  // (what is sent asks both; what the cloud answered is taken under the account alone: a statement the cloud took is
+  // the person's log, whatever became of the workspace meanwhile)
   let stale = fn() -> Option[protocol::CoreError] { self.personal_fence_broken(fence) }
+  let send_stale = fn() -> Option[protocol::CoreError] {
+    match self.personal_fence_broken(fence) {
+      Some(e) => Some(e)
+      None => if also() { None } else { Some(self.gate_err()) }
+    }
+  }
   let all_present = fn(entries : Array[form::Json], wanted : Array[form::Json]) -> Bool { lock_all_present(entries, wanted, c) }
   // One POST, sent again where the cloud limited it (`rate_limited`), within the deadline, room kept for the read that
   // finds out what a lost answer did.
@@ -312,7 +331,7 @@ fn ClientCore::personal_commit_k(
     let body = base_codec::json_obj(fields)
     let attempt : Array[(Int) -> Unit] = [fn(_t : Int) -> Unit { () }]
     attempt[0] = fn(tries : Int) -> Unit {
-      match stale() {
+      match send_stale() {
         Some(e) => {
           pk(CloudLockStep::Refused(e, 0, base_codec::json_null()))
           return
@@ -334,8 +353,8 @@ fn ClientCore::personal_commit_k(
               pk(step)
               return
             }
-            // (an account let go of meanwhile: nothing sent again for it)
-            match stale() {
+            // (an account or a workspace let go of meanwhile: nothing sent again for it)
+            match send_stale() {
               Some(e) => {
                 pk(CloudLockStep::Refused(e, 0, base_codec::json_null()))
                 return
@@ -365,7 +384,7 @@ fn ClientCore::personal_commit_k(
       vk(Ok(false))
       return
     }
-    self.personal_cloud_entries_k(fence, base_codec::json_null(), if rem < LOCK_ASKED_MS { rem } else { LOCK_ASKED_MS }, root, may, fn(got_opt : Option[Array[form::Json]]) -> Unit {
+    self.personal_cloud_entries_k(fence, base_codec::json_null(), if rem < LOCK_ASKED_MS { rem } else { LOCK_ASKED_MS }, root, account_may, fn(got_opt : Option[Array[form::Json]]) -> Unit {
       if stale().is_some() {
         vk(Ok(false))
         return
@@ -400,7 +419,7 @@ fn ClientCore::personal_commit_k(
     post(adding, root, fn(first : CloudLockStep) -> Unit {
       match stale() {
         Some(e) => {
-          rk(Ok(PersonalCommit::Failed(e)))
+          rk(Ok(PersonalCommit::Failed(e, true)))
           return
         }
         None => ()
@@ -412,8 +431,8 @@ fn ClientCore::personal_commit_k(
           verify_committed(err, status, adding, root, fn(ok : Result[Bool, protocol::CoreError]) -> Unit {
             rk(Ok(match ok {
               Ok(true) => PersonalCommit::Committed
-              Ok(false) => PersonalCommit::Failed(err)
-              Err(e) => PersonalCommit::Failed(e)
+              Ok(false) => PersonalCommit::Failed(err, lock_write_uncertain(err, status))
+              Err(e) => PersonalCommit::Failed(e, true)
             }))
           })
         } else {
@@ -424,7 +443,7 @@ fn ClientCore::personal_commit_k(
             let after_conflict = fn(err2 : protocol::CoreError, ce : Option[Array[form::Json]]) -> Unit {
               match stale() {
                 Some(e) => {
-                  rk(Ok(PersonalCommit::Failed(e)))
+                  rk(Ok(PersonalCommit::Failed(e, true)))
                   return
                 }
                 None => ()
@@ -432,12 +451,12 @@ fn ClientCore::personal_commit_k(
               let cloud_entries = match ce {
                 Some(xs) => xs
                 None => {
-                  rk(Ok(PersonalCommit::Failed(err2)))
+                  rk(Ok(PersonalCommit::Failed(err2, false)))
                   return
                 }
               }
               if cloud_entries.length() == 0 || personal_check(cloud_entries, sub).is_none() {
-                rk(Ok(PersonalCommit::Failed(err2)))
+                rk(Ok(PersonalCommit::Failed(err2, false)))
                 return
               }
               let latest = self.personal_pinned()
@@ -449,7 +468,7 @@ fn ClientCore::personal_commit_k(
                 self.personal_advance_k(fence, cloud_entries, fn(adv : Result[PersonalAdvance, protocol::CoreError]) -> Unit {
                   match adv {
                     Ok(_) => rk(Ok(PersonalCommit::Committed))
-                    Err(e) => rk(Ok(PersonalCommit::Failed(e)))
+                    Err(e) => rk(Ok(PersonalCommit::Failed(e, true)))
                   }
                 })
                 return
@@ -459,7 +478,7 @@ fn ClientCore::personal_commit_k(
                   Ok(PersonalAdvance::Advanced) => true
                   Ok(_) => false
                   Err(e) => {
-                    rk(Ok(PersonalCommit::Failed(e)))
+                    rk(Ok(PersonalCommit::Failed(e, true)))
                     return
                   }
                 }
@@ -467,7 +486,7 @@ fn ClientCore::personal_commit_k(
                 if moved || (after.length() > prefix_len && personal_root_of(after) == personal_root_of(cloud_entries)) {
                   rk(Ok(PersonalCommit::Conflict(err2)))
                 } else {
-                  rk(Ok(PersonalCommit::Failed(err2)))
+                  rk(Ok(PersonalCommit::Failed(err2, false)))
                 }
               })
             }
@@ -520,7 +539,7 @@ fn ClientCore::personal_commit_k(
               post(steps[i], root, fn(st : CloudLockStep) -> Unit {
                 match stale() {
                   Some(e) => {
-                    rk(Ok(PersonalCommit::Failed(e)))
+                    rk(Ok(PersonalCommit::Failed(e, true)))
                     return
                   }
                   None => ()
@@ -532,8 +551,8 @@ fn ClientCore::personal_commit_k(
                     verify_committed(e2, s2, steps[i], root, fn(ok : Result[Bool, protocol::CoreError]) -> Unit {
                       match ok {
                         Ok(true) => runner[0](i + 1)
-                        Ok(false) => rk(Ok(PersonalCommit::Failed(e2)))
-                        Err(e) => rk(Ok(PersonalCommit::Failed(e)))
+                        Ok(false) => rk(Ok(PersonalCommit::Failed(e2, lock_write_uncertain(e2, s2))))
+                        Err(e) => rk(Ok(PersonalCommit::Failed(e, true)))
                       }
                     })
                   } else {
@@ -570,14 +589,15 @@ fn ClientCore::personal_commit_k(
           }
         }
         if !pure {
-          k(PersonalCommit::Failed(foreign))
+          k(PersonalCommit::Failed(foreign, false))
           return
         }
         run_on_root(Some(personal_root_of(pinned)), fn(old : Result[PersonalCommit, protocol::CoreError]) -> Unit {
           match old {
             Ok(PersonalCommit::Committed) => k(PersonalCommit::Committed)
             Ok(PersonalCommit::Conflict(e)) => k(PersonalCommit::Conflict(e))
-            _ => k(PersonalCommit::Failed(foreign))
+            Ok(PersonalCommit::Failed(_, u)) => k(PersonalCommit::Failed(foreign, u))
+            _ => k(PersonalCommit::Failed(foreign, false))
           }
         })
       }
@@ -585,10 +605,29 @@ fn ClientCore::personal_commit_k(
   })
 }
 
-/// In the person's turn, with the seed in hand under `handle`: `kind` and `body` signed after the chain pinned now,
-/// committed to the cloud first, pinned, then brought to the stations (`#signHere`, `seq > 0`). `tries`: how many
-/// signings again of one that lost its place this is; `from`: of one signed again, the hash of the entry it is signed
-/// again for. `once`: the cloud not asked again where it limits.
+/// The end of a signing on the person's lock: done, or failed with whether its entry may stand (`uncertain`: its answer
+/// lost, or the cloud took it and what failed came after, so what was kept for it stays), carried whole through every
+/// signing again.
+enum PersonalSignOut {
+  Done
+  Failed(protocol::CoreError, Bool)
+}
+
+fn PersonalSignOut::uncertain(self : PersonalSignOut) -> Bool {
+  match self {
+    PersonalSignOut::Failed(_, u) => u
+    PersonalSignOut::Done => false
+  }
+}
+
+fn personal_sign_out_of(r : Result[Unit, protocol::CoreError]) -> PersonalSignOut {
+  match r {
+    Ok(_) => PersonalSignOut::Done
+    Err(e) => PersonalSignOut::Failed(e, false)
+  }
+}
+
+/// `personal_sign_here_out_k` answered as callers take it.
 fn ClientCore::personal_sign_here_k(
   self : ClientCore,
   fence : PersonalFence,
@@ -599,10 +638,44 @@ fn ClientCore::personal_sign_here_k(
   tries : Int,
   from : Option[String],
   k : (Result[Unit, protocol::CoreError]) -> Unit,
+  stands : Option[() -> Bool] = None,
+  restate : Option[form::Json] = None,
+) -> Unit {
+  self.personal_sign_here_out_k(fence, handle, kind, body, once, tries, from, fn(o : PersonalSignOut) -> Unit {
+    match o {
+      PersonalSignOut::Done => k(Ok(()))
+      PersonalSignOut::Failed(e, _) => k(Err(e))
+    }
+  }, stands=stands, restate=restate)
+}
+
+/// In the person's turn, with the seed in hand under `handle`: `kind` and `body` signed after the chain pinned now,
+/// committed to the cloud first, pinned, then brought to the stations (`#signHere`, `seq > 0`). `tries`: how many
+/// signings again of one that lost its place this is; `from`: of one signed again, the hash of the entry it is signed
+/// again for. `once`: the cloud not asked again where it limits.
+fn ClientCore::personal_sign_here_out_k(
+  self : ClientCore,
+  fence : PersonalFence,
+  handle : Int,
+  kind : String,
+  body : form::Json,
+  once : Bool,
+  tries : Int,
+  from : Option[String],
+  k : (PersonalSignOut) -> Unit,
+  stands : Option[() -> Bool] = None,
+  restate : Option[form::Json] = None,
 ) -> Unit {
   match self.personal_fence_broken(fence) {
     Some(e) => {
-      k(Err(e))
+      k(PersonalSignOut::Failed(e, false))
+      return
+    }
+    None => ()
+  }
+  match stands {
+    Some(st) => if !st() {
+      k(PersonalSignOut::Failed(self.gate_err(), false))
       return
     }
     None => ()
@@ -611,13 +684,13 @@ fn ClientCore::personal_sign_here_k(
   let c = native_lock_crypto()
   let after = self.personal_pinned()
   if after.length() == 0 {
-    k(Err(self.personal_outside_err()))
+    k(PersonalSignOut::Failed(self.personal_outside_err(), false))
     return
   }
   // (what an app from before left waiting after the chain pinned goes first: nothing is signed after it here)
   match self.personal_waiting_err() {
     Some(e) => {
-      k(Err(e))
+      k(PersonalSignOut::Failed(e, false))
       return
     }
     None => ()
@@ -625,14 +698,37 @@ fn ClientCore::personal_sign_here_k(
   let key = match self.personal_key() {
     Some(x) => x
     None => {
-      k(Err(self.personal_no_key_err()))
+      k(PersonalSignOut::Failed(self.personal_no_key_err(), false))
       return
     }
   }
-  let e = match self.personal_entry(sub, handle, key, kind, body, after) {
+  // (a statement signed again: its body as `restated` makes it after the chain pinned now, committed to by `{t, h}`)
+  let said_ws : Option[(String, form::Json, Bool)] = match restate {
+    Some(lost) =>
+    match self.personal_restated(lost, after) {
+      Some(x) => Some(x)
+      None => {
+        k(PersonalSignOut::Failed(personal_unkept_err(), false))
+        return
+      }
+    }
+    None => None
+  }
+  let body_now = match said_ws {
+    Some((ws, b, _)) =>
+    match st_body_hash(b) {
+      Some(bh) => form::Json::Obj([("t", form::Json::Str(lock::ws_tag(ws, lock_entry_hash(after[0], c), c))), ("h", form::Json::Str(bh))])
+      None => {
+        k(PersonalSignOut::Failed(personal_unkept_err(), false))
+        return
+      }
+    }
+    None => body
+  }
+  let e = match self.personal_entry(sub, handle, key, kind, body_now, after) {
     Ok(x) => x
     Err(err) => {
-      k(Err(err))
+      k(PersonalSignOut::Failed(err, false))
       return
     }
   }
@@ -642,34 +738,100 @@ fn ClientCore::personal_sign_here_k(
   let h = lock_entry_hash(e, c)
   // (signed again: only where the rules still take it after the head; else the lock changed meanwhile)
   if personal_check(chain, sub).is_none() {
-    k(Err(if tries > 0 { self.personal_changed_err(e) } else { personal_err("lock_invalid", i18n::tr(self.lang, "core-misc.lock.chainInvalid")) }))
+    k(PersonalSignOut::Failed(if tries > 0 { self.personal_changed_err(e) } else { personal_err("lock_invalid", i18n::tr(self.lang, "core-misc.lock.chainInvalid")) }, false))
     return
   }
   if tries > 0 {
     st.tries.set(h, tries)
   }
+  // (a body made anew kept before the cloud is asked, or nothing sent; its workspace's to stand while it is sent)
+  let added : Array[String] = match said_ws {
+    Some((ws, b, true)) =>
+    match self.keep_said_bodies(ws, [b]) {
+      Ok(a) => a
+      Err(err) => {
+        k(PersonalSignOut::Failed(err, false))
+        return
+      }
+    }
+    _ => []
+  }
+  // (the workspace as it was when signed: let go of and joined again since is another's to write or clean)
+  let ws_pg : Int64 = match said_ws {
+    Some((ws, _, _)) => self.membership.workspace_purge_gen_of(ws)
+    None => 0L
+  }
+  let ws_stands = fn(ws : String) -> Bool { self.can_read_workspace(ws) && self.membership.workspace_purge_gen_of(ws) == ws_pg }
+  let stands_now : Option[() -> Bool] = match said_ws {
+    Some((ws, _, _)) => Some(fn() -> Bool { personal_stands(stands) && ws_stands(ws) })
+    None => stands
+  }
+  let let_go = fn() -> Unit {
+    match said_ws {
+      Some((ws, _, _)) => if ws_stands(ws) {
+        self.drop_said_bodies(ws, added)
+      }
+      None => ()
+    }
+  }
   match from {
     Some(f) => st.again.set(h, f)
     None => ()
   }
-  self.personal_commit_k(fence, chain, [e], once, fn(out : PersonalCommit) -> Unit {
+  self.personal_commit_k(fence, chain, [e], once, stands=stands_now, fn(out : PersonalCommit) -> Unit {
+    // (what the cloud took, or may have, keeps what was kept for it whatever ends the act after)
+    let taken = match out {
+      PersonalCommit::Committed => true
+      PersonalCommit::Failed(_, u) => u
+      PersonalCommit::Conflict(_) => false
+    }
     match self.personal_fence_broken(fence) {
       Some(err) => {
-        k(Err(err))
+        k(PersonalSignOut::Failed(err, taken))
         return
       }
       None => ()
     }
     match out {
-      PersonalCommit::Failed(err) => k(Err(err))
-      PersonalCommit::Conflict(err) => self.personal_lost_k(fence, handle, e, once, tries, err, k)
-      PersonalCommit::Committed =>
-      self.personal_landed_k(fence, handle, e, chain, once, tries, fn(r : Result[Unit, protocol::CoreError]) -> Unit {
-        match r {
-          Err(err) => k(Err(err))
-          Ok(_) => self.personal_fast_path_k(fence, self.personal_pinned(), k)
+      PersonalCommit::Failed(err, uncertain) => {
+        if !uncertain {
+          let_go()
         }
-      })
+        k(PersonalSignOut::Failed(err, uncertain))
+      }
+      // (what was kept for it left while it is signed again, `restated` finding it; what no entry kept since says let
+      // go of after, `#lost` done)
+      // (an answer lost anywhere along the signing again may have been taken: what was kept for it stays)
+      PersonalCommit::Conflict(err) => self.personal_lost_k(fence, handle, e, once, tries, err, fn(r : PersonalSignOut) -> Unit {
+        if !r.uncertain() {
+          let_go()
+        }
+        k(r)
+      }, stands=stands_now)
+      PersonalCommit::Committed => {
+        // (taken by the cloud: any failure after it is told as one whose entry may stand, what was kept for it kept)
+        let kept = fn(x : PersonalSignOut) -> Unit {
+          match x {
+            PersonalSignOut::Failed(err, _) => k(PersonalSignOut::Failed(err, true))
+            PersonalSignOut::Done => k(x)
+          }
+        }
+        self.personal_landed_k(fence, handle, e, chain, once, tries, fn(r : PersonalSignOut) -> Unit {
+          match r {
+            PersonalSignOut::Failed(_, _) => kept(r)
+            PersonalSignOut::Done =>
+            match said_ws {
+              // (its body brought to its workspace's stations alone, the chain to the person's)
+              Some((ws, b, _)) => if personal_stands(stands_now) {
+                self.bring_said_k(fence, ws, self.personal_pinned(), [b], fn(x : Result[Unit, protocol::CoreError]) -> Unit { kept(personal_sign_out_of(x)) }, stands=stands_now)
+              } else {
+                kept(PersonalSignOut::Failed(self.gate_err(), false))
+              }
+              None => self.personal_fast_path_k(fence, self.personal_pinned(), fn(x : Result[Unit, protocol::CoreError]) -> Unit { kept(personal_sign_out_of(x)) })
+            }
+          }
+        }, stands=stands_now)
+      }
     }
   })
 }
@@ -685,7 +847,8 @@ fn ClientCore::personal_landed_k(
   chain : Array[form::Json],
   once : Bool,
   tries : Int,
-  k : (Result[Unit, protocol::CoreError]) -> Unit,
+  k : (PersonalSignOut) -> Unit,
+  stands : Option[() -> Bool] = None,
 ) -> Unit {
   let c = native_lock_crypto()
   let now = self.personal_pinned()
@@ -694,7 +857,7 @@ fn ClientCore::personal_landed_k(
   let follows = now.length() == seq && seq > 0 && Some(lock_entry_hash(now[seq - 1], c)) == lock_entry_prev(e)
   let done = fn() -> Unit {
     self.lock_writes.personal.seen = []
-    k(Ok(()))
+    k(PersonalSignOut::Done)
   }
   if follows {
     let next = now.copy()
@@ -702,7 +865,7 @@ fn ClientCore::personal_landed_k(
     self.personal_pin_k(fence, next, None, fn(r : Result[Unit, protocol::CoreError]) -> Unit {
       match r {
         Ok(_) => done()
-        Err(err) => k(Err(err))
+        Err(err) => k(PersonalSignOut::Failed(err, false))
       }
     })
     return
@@ -722,7 +885,7 @@ fn ClientCore::personal_landed_k(
     if on {
       done()
     } else {
-      self.personal_lost_k(fence, handle, e, once, tries, personal_err("lock_refused", "another entry took its place"), k)
+      self.personal_lost_k(fence, handle, e, once, tries, personal_err("lock_refused", "another entry took its place"), k, stands=stands)
     }
   }
   match self.personal_chosen(chain) {
@@ -730,7 +893,7 @@ fn ClientCore::personal_landed_k(
     self.personal_pin_k(fence, entries, Some(aside), fn(r : Result[Unit, protocol::CoreError]) -> Unit {
       match r {
         Ok(_) => on_chosen()
-        Err(err) => k(Err(err))
+        Err(err) => k(PersonalSignOut::Failed(err, false))
       }
     })
     _ => on_chosen()
@@ -749,25 +912,23 @@ fn ClientCore::personal_lost_k(
   once : Bool,
   tries : Int,
   refusal : protocol::CoreError,
-  k : (Result[Unit, protocol::CoreError]) -> Unit,
+  k : (PersonalSignOut) -> Unit,
+  stands : Option[() -> Bool] = None,
 ) -> Unit {
   let c = native_lock_crypto()
   let st = self.lock_writes.personal
   st.handled.set(lock_entry_hash(e, c), true)
   if lock_entry_seq(e) == 0 {
-    k(Err(refusal))
+    k(PersonalSignOut::Failed(refusal, false))
     return
   }
-  match views::again_of(self.personal_pinned(), self.personal_aside(), e, personal_subject_of, tries, c) {
+  match self.personal_how(self.personal_pinned(), self.personal_aside(), e, tries) {
     views::AgainDecision::Done => {
       st.seen = []
-      k(Ok(()))
+      k(PersonalSignOut::Done)
     }
-    views::AgainDecision::Otherwise => k(Err(self.personal_changed_err(e)))
-    views::AgainDecision::Unmoved | views::AgainDecision::Exhausted => k(Err(refusal))
-    // (a statement of a moved workspace is signed again only with its body as it is kept, `restated`, which this core
-    // does not keep yet: `lock_unkept`, nothing signed)
-    views::AgainDecision::ReSign if form_str(e, "kind") == Some("ws") => k(Err(personal_unkept_err()))
+    views::AgainDecision::Otherwise => k(PersonalSignOut::Failed(self.personal_changed_err(e), false))
+    views::AgainDecision::Unmoved | views::AgainDecision::Exhausted => k(PersonalSignOut::Failed(refusal, false))
     views::AgainDecision::ReSign => {
       let body = match form::json_field(Some(e), "body") {
         Some(b) => b
@@ -777,7 +938,8 @@ fn ClientCore::personal_lost_k(
         Some(x) => x
         None => ""
       }
-      self.personal_sign_here_k(fence, handle, kind, body, once, tries + 1, Some(lock_entry_hash(e, c)), k)
+      // (a statement of a workspace: its body as `restated` makes it after the chain it is signed after, `#again_`)
+      self.personal_sign_here_out_k(fence, handle, kind, body, once, tries + 1, Some(lock_entry_hash(e, c)), k, stands=stands, restate=if kind == "ws" { Some(e) } else { None })
     }
   }
 }
@@ -858,7 +1020,12 @@ fn ClientCore::personal_bring_k(self : ClientCore, fence : PersonalFence, chain 
     arr.push(form_to_codec(chain[i]))
   }
   let payload = base_codec::json_stringify(base_codec::json_obj([("chain", base_codec::json_arr(arr))])).to_bytes()
-  let left = [stations.length()]
+  // (those gone silent on a read before not waited on, `answersOf`'s `at`)
+  let keys : Array[String] = []
+  for i in 0..<stations.length() {
+    keys.push(stations[i].0 + "/" + stations[i].1)
+  }
+  let wait = self.lock_wait_of(keys)
   let took = [0]
   let full : Array[Option[protocol::CoreError]] = [None]
   let refused : Array[Option[protocol::CoreError]] = [None]
@@ -869,6 +1036,7 @@ fn ClientCore::personal_bring_k(self : ClientCore, fence : PersonalFence, chain 
       return
     }
     done[0] = true
+    self.lock_wait_over(wait)
     // (every one answered before OTHERS_MS ran out: its timer let go)
     match others_timer[0] {
       Some(f) => f.interrupt()
@@ -894,22 +1062,22 @@ fn ClientCore::personal_bring_k(self : ClientCore, fence : PersonalFence, chain 
       })
     }))
   }
-  let one = fn() -> Unit {
-    left[0] -= 1
-    if left[0] == 0 {
+  let one = fn(i : Int, answered : Bool) -> Unit {
+    if self.lock_wait_came(wait, i, answered) {
       finish()
     }
   }
   for i in 0..<stations.length() {
     let (ws, id) = stations[i]
+    let at = i
     match self.lock_station_transport(ws, id) {
       None => {
         refused_heard()
-        one()
+        one(at, false)
       }
       Some(tr) => {
         let answered = [false]
-        let once = fn(f : () -> Unit) -> Unit {
+        let once = fn(said : Bool, f : () -> Unit) -> Unit {
           if answered[0] {
             return
           }
@@ -917,25 +1085,33 @@ fn ClientCore::personal_bring_k(self : ClientCore, fence : PersonalFence, chain 
           if !done[0] && self.personal_fence_broken(fence).is_none() {
             f()
           }
-          one()
+          one(at, said)
         }
         let deadline = self.rt.fork_quiet_named("personal-bring-deadline:" + id, fn(dk : (effect::Exit[Unit]) -> Unit) -> Unit {
           // timer: a deadline on bringing the person's own lock to a station (`ASKED_MS`)
           effect::sleep_k(LOCK_ASKED_MS, fn(ex : effect::Exit[Unit]) -> Unit {
             match ex {
-              effect::Exit::Succeeded(_) => once(fn() -> Unit { () })
+              effect::Exit::Succeeded(_) => once(false, fn() -> Unit { () })
               _ => ()
             }
             dk(effect::Exit::Succeeded(()))
           })
         })
         let _ = self.rt.fork_quiet_named("personal-bring:" + id, fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+          // (looked at again as its task runs: what it was asked under gone, nothing sent; the bringing ended
+          // for its caller still sends it, `answersOf`)
+          if self.personal_fence_broken(fence).is_some() {
+            deadline.interrupt()
+            fk(effect::Exit::Succeeded(()))
+            once(false, fn() -> Unit { () })
+            return
+          }
           (tr.request_k)("POST", "/lock/person", [("content-type", "application/json")], payload, fn(ex : effect::Exit[HttpReply]) -> Unit {
             deadline.interrupt()
             fk(effect::Exit::Succeeded(()))
             match ex {
               effect::Exit::Succeeded(reply) =>
-              once(fn() -> Unit {
+              once(true, fn() -> Unit {
                 if reply.status >= 200 && reply.status < 300 {
                   took[0] += 1
                   finish()
@@ -955,7 +1131,8 @@ fn ClientCore::personal_bring_k(self : ClientCore, fence : PersonalFence, chain 
                   refused_heard()
                 }
               })
-              _ => once(fn() -> Unit { refused_heard() })
+              effect::Exit::Failed(e) => once(station_mesh_refusal_json(e).is_some(), fn() -> Unit { refused_heard() })
+              _ => once(false, fn() -> Unit { refused_heard() })
             }
           })
         })

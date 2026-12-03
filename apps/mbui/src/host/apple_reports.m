@@ -132,6 +132,42 @@ static NSArray<NSDictionary *> *sf_frames(NSDictionary *tree) {
   return out;
 }
 
+/// Sanitizes watchdog-captured frames (array of {binary, offset, optional address/uuid/symbol/symbol_offset/func_offset})
+/// up to SF_FRAMES.
+static NSArray<NSDictionary *> *sf_wd_frames(id raw) {
+  NSArray *list = sf_array(raw);
+  if (!list.count) return @[];
+  NSMutableArray<NSDictionary *> *out = [NSMutableArray array];
+  for (id item in list) {
+    if (out.count >= SF_FRAMES) break;
+    NSDictionary *d = sf_dict(item);
+    if (!d) continue;
+    NSString *binary = sf_string(d[@"binary"]);
+    if (!binary.length) continue;
+    NSMutableDictionary *f = [NSMutableDictionary dictionary];
+    f[@"binary"] = binary;
+    f[@"offset"] = [d[@"offset"] isKindOfClass:NSNumber.class] ? d[@"offset"] : @0;
+    if ([d[@"func_offset"] isKindOfClass:NSNumber.class]) f[@"func_offset"] = d[@"func_offset"];
+    if ([d[@"address"] isKindOfClass:NSNumber.class]) f[@"address"] = d[@"address"];
+    NSString *uuid = sf_string(d[@"uuid"]);
+    if (uuid) f[@"uuid"] = uuid;
+    NSString *sym = sf_string(d[@"symbol"]);
+    if (sym) {
+      f[@"symbol"] = sym;
+      if ([d[@"symbol_offset"] isKindOfClass:NSNumber.class]) f[@"symbol_offset"] = d[@"symbol_offset"];
+    }
+    [out addObject:f];
+  }
+  return out;
+}
+
+/// Function-level frame key for watchdog fingerprinting (collapses PCs inside the same function so CPU-bound hangs do
+/// not shatter into singleton issues; falls back to exact offset when function start offset is unavailable).
+static NSString *sf_wd_frame_fp_text(NSDictionary *f) {
+  NSNumber *fo = [f[@"func_offset"] isKindOfClass:NSNumber.class] ? f[@"func_offset"] : f[@"offset"];
+  return [NSString stringWithFormat:@"%@ + 0x%llx", f[@"binary"], [fo unsignedLongLongValue]];
+}
+
 /// A frame as a crash log's line says it: its binary and its offset into it (where the dSYM is read).
 static NSString *sf_frame_text(NSDictionary *f) {
   return [NSString stringWithFormat:@"%@ + 0x%llx", f[@"binary"], [f[@"offset"] unsignedLongLongValue]];
@@ -236,7 +272,37 @@ static NSDictionary *sf_report_event(NSDictionary *kept, NSString *rid, NSString
     p[@"reason"] = @"watchdog_hang";
     p[@"hang_ms"] = @((long long)ms);
     NSString *value = [NSString stringWithFormat:@"the main thread did not respond for %.1f s", ms / 1000.0];
-    p[@"$exception_fingerprint"] = [NSString stringWithFormat:@"%@:MainThreadHang:watchdog", sf_platform_prefix(here)];
+    NSArray<NSDictionary *> *frames = sf_wd_frames(kept[@"frames"]);
+    if (frames.count) {
+      NSMutableString *trace = [NSMutableString stringWithFormat:@"%@\nMain thread:\n", value];
+      NSMutableArray *top = [NSMutableArray array];
+      [frames enumerateObjectsUsingBlock:^(NSDictionary *f, NSUInteger i, BOOL *stop) {
+        (void)stop;
+        NSString *sym = sf_string(f[@"symbol"]);
+        if (sym) {
+          if ([f[@"symbol_offset"] isKindOfClass:NSNumber.class]) {
+            [trace appendFormat:@"%-3lu %@  0x%llx + %llu (%@) %@ + 0x%llx\n", (unsigned long)i, f[@"binary"],
+                                [f[@"address"] unsignedLongLongValue], [f[@"offset"] unsignedLongLongValue],
+                                f[@"uuid"] ?: @"?", sym, [f[@"symbol_offset"] unsignedLongLongValue]];
+          } else {
+            [trace appendFormat:@"%-3lu %@  0x%llx + %llu (%@) %@\n", (unsigned long)i, f[@"binary"],
+                                [f[@"address"] unsignedLongLongValue], [f[@"offset"] unsignedLongLongValue],
+                                f[@"uuid"] ?: @"?", sym];
+          }
+        } else {
+          [trace appendFormat:@"%-3lu %@  0x%llx + %llu (%@)\n", (unsigned long)i, f[@"binary"],
+                              [f[@"address"] unsignedLongLongValue], [f[@"offset"] unsignedLongLongValue],
+                              f[@"uuid"] ?: @"?"];
+        }
+        if (top.count < 4) [top addObject:sf_wd_frame_fp_text(f)];
+      }];
+      p[@"trace"] = trace.length > SF_TRACE ? [trace substringToIndex:SF_TRACE] : trace;
+      p[@"frames"] = frames;
+      p[@"$exception_fingerprint"] =
+          [NSString stringWithFormat:@"%@:MainThreadHang:%@", sf_platform_prefix(here), [top componentsJoinedByString:@"|"]];
+    } else {
+      p[@"$exception_fingerprint"] = [NSString stringWithFormat:@"%@:MainThreadHang:watchdog", sf_platform_prefix(here)];
+    }
     p[@"$exception_list"] = @[ @{
       @"type" : @"MainThreadHang",
       @"value" : value,
@@ -796,6 +862,282 @@ static int32_t sf_set_last_list_query(NSUserDefaults *d, NSString *q) {
   return 1;
 }
 
+#if !defined(SF_REPORTS_PURE) || defined(SF_REPORTS_CAPTURE_TEST)
+#include <dlfcn.h>
+#include <mach/mach.h>
+#include <mach-o/loader.h>
+#if __has_include(<ptrauth.h>)
+#include <ptrauth.h>
+#endif
+
+#if defined(__arm64__) || defined(__aarch64__)
+static inline uintptr_t sf_wd_strip_ptr(uintptr_t p) {
+#if defined(__has_feature)
+#if __has_feature(ptrauth_calls)
+  return (uintptr_t)ptrauth_strip((void *)p, ptrauth_key_return_address);
+#else
+  return p & 0x00007FFFFFFFFFFFULL;
+#endif
+#else
+  return p & 0x00007FFFFFFFFFFFULL;
+#endif
+}
+#endif
+
+/// Captures up to `max_frames` return addresses from another thread's live stack without taking any user-mode locks
+/// (no malloc, no ObjC, no dyld) while the target thread is suspended, then resumes it immediately.
+/// `*out_leaf_slot` is set to 1 (arm64 LR candidate) or 2 (x86_64 [rsp] candidate) when `out[1]` was synthesized from
+/// a leaf-frame register/stack slot so post-resume symbolication can discard stale non-leaf entries.
+static size_t sf_wd_capture_addrs(mach_port_t thr, uintptr_t *out, size_t max_frames, int *out_leaf_slot) {
+  if (out_leaf_slot) *out_leaf_slot = 0;
+  if (thr == MACH_PORT_NULL || !out || max_frames == 0) return 0;
+  mach_port_t self_thr = mach_thread_self();
+  int is_self = (self_thr == thr);
+  mach_port_deallocate(mach_task_self(), self_thr);
+  if (is_self) return 0;
+  if (thread_suspend(thr) != KERN_SUCCESS) return 0;
+  size_t n = 0;
+  int leaf_slot = 0;
+#if defined(__arm64__) || defined(__aarch64__)
+  arm_thread_state64_t st;
+  mach_msg_type_number_t cnt = ARM_THREAD_STATE64_COUNT;
+  if (thread_get_state(thr, ARM_THREAD_STATE64, (thread_state_t)&st, &cnt) == KERN_SUCCESS) {
+    uintptr_t pc = sf_wd_strip_ptr((uintptr_t)arm_thread_state64_get_pc(st));
+    uintptr_t lr = sf_wd_strip_ptr((uintptr_t)arm_thread_state64_get_lr(st));
+    uintptr_t fp = (uintptr_t)arm_thread_state64_get_fp(st);
+    if (pc && n < max_frames) out[n++] = pc;
+    uintptr_t first_rec[2] = {0, 0};
+    int have_first = 0;
+    if (fp && (fp & 7) == 0) {
+      vm_size_t got = 0;
+      if (vm_read_overwrite(mach_task_self(), (vm_address_t)fp, sizeof first_rec, (vm_address_t)first_rec, &got) ==
+              KERN_SUCCESS &&
+          got == sizeof first_rec) {
+        have_first = 1;
+      }
+    }
+    uintptr_t first_ret = have_first ? sf_wd_strip_ptr(first_rec[1]) : 0;
+    if (lr && lr != pc && lr != first_ret && n < max_frames) {
+      if (n == 1) leaf_slot = 1;
+      out[n++] = lr;
+    }
+    while (fp && (fp & 7) == 0 && n < max_frames) {
+      uintptr_t rec[2];
+      if (have_first) {
+        rec[0] = first_rec[0];
+        rec[1] = first_rec[1];
+        have_first = 0;
+      } else {
+        vm_size_t got = 0;
+        if (vm_read_overwrite(mach_task_self(), (vm_address_t)fp, sizeof rec, (vm_address_t)rec, &got) != KERN_SUCCESS ||
+            got != sizeof rec) {
+          break;
+        }
+      }
+      uintptr_t ret = sf_wd_strip_ptr(rec[1]);
+      if (!ret) break;
+      out[n++] = ret;
+      uintptr_t next_fp = rec[0];
+      if (next_fp <= fp || (next_fp - fp) > (4ULL * 1024ULL * 1024ULL)) break;
+      fp = next_fp;
+    }
+  }
+#elif defined(__x86_64__)
+  x86_thread_state64_t st;
+  mach_msg_type_number_t cnt = x86_THREAD_STATE64_COUNT;
+  if (thread_get_state(thr, x86_THREAD_STATE64, (thread_state_t)&st, &cnt) == KERN_SUCCESS) {
+    uintptr_t pc = (uintptr_t)st.__rip;
+    uintptr_t rsp = (uintptr_t)st.__rsp;
+    uintptr_t fp = (uintptr_t)st.__rbp;
+    if (pc && n < max_frames) out[n++] = pc;
+    uintptr_t first_rec[2] = {0, 0};
+    int have_first = 0;
+    if (fp && (fp & 7) == 0) {
+      vm_size_t got = 0;
+      if (vm_read_overwrite(mach_task_self(), (vm_address_t)fp, sizeof first_rec, (vm_address_t)first_rec, &got) ==
+              KERN_SUCCESS &&
+          got == sizeof first_rec) {
+        have_first = 1;
+      }
+    }
+    uintptr_t top_ret = 0;
+    if (rsp && (rsp & 7) == 0) {
+      vm_size_t got = 0;
+      if (vm_read_overwrite(mach_task_self(), (vm_address_t)rsp, sizeof top_ret, (vm_address_t)&top_ret, &got) !=
+              KERN_SUCCESS ||
+          got != sizeof top_ret) {
+        top_ret = 0;
+      }
+    }
+    uintptr_t first_ret = have_first ? first_rec[1] : 0;
+    if (top_ret && top_ret != pc && top_ret != first_ret && n < max_frames) {
+      if (n == 1) leaf_slot = 2;
+      out[n++] = top_ret;
+    }
+    while (fp && (fp & 7) == 0 && n < max_frames) {
+      uintptr_t rec[2];
+      if (have_first) {
+        rec[0] = first_rec[0];
+        rec[1] = first_rec[1];
+        have_first = 0;
+      } else {
+        vm_size_t got = 0;
+        if (vm_read_overwrite(mach_task_self(), (vm_address_t)fp, sizeof rec, (vm_address_t)rec, &got) != KERN_SUCCESS ||
+            got != sizeof rec) {
+          break;
+        }
+      }
+      if (!rec[1]) break;
+      out[n++] = rec[1];
+      if (rec[0] <= fp || (rec[0] - fp) > (4ULL * 1024ULL * 1024ULL)) break;
+      fp = rec[0];
+    }
+  }
+#endif
+  thread_resume(thr);
+  if (out_leaf_slot) *out_leaf_slot = leaf_slot;
+  return n;
+}
+
+static NSString *sf_macho_uuid(const void *fbase) {
+  if (!fbase) return nil;
+  const struct mach_header_64 *mh = (const struct mach_header_64 *)fbase;
+  if (mh->magic != MH_MAGIC_64 || mh->ncmds > 2048 || mh->sizeofcmds > (1024u * 1024u)) return nil;
+  const uint8_t *cmd = (const uint8_t *)(mh + 1);
+  const uint8_t *end = cmd + mh->sizeofcmds;
+  if (end < cmd) return nil;
+  for (uint32_t i = 0; i < mh->ncmds; i++) {
+    if (cmd + sizeof(struct load_command) > end) break;
+    const struct load_command *lc = (const struct load_command *)cmd;
+    if (lc->cmdsize < sizeof(struct load_command) || cmd + lc->cmdsize > end) break;
+    if (lc->cmd == LC_UUID && lc->cmdsize >= sizeof(struct uuid_command)) {
+      const uint8_t *u = ((const struct uuid_command *)lc)->uuid;
+      return [NSString stringWithFormat:@"%02X%02X%02X%02X-%02X%02X-%02X%02X-%02X%02X-%02X%02X%02X%02X%02X%02X", u[0],
+                                        u[1], u[2], u[3], u[4], u[5], u[6], u[7], u[8], u[9], u[10], u[11], u[12],
+                                        u[13], u[14], u[15]];
+    }
+    cmd += lc->cmdsize;
+  }
+  return nil;
+}
+
+/// Resolves the exact function start offset (relative to `fbase`) for `rel_off` from Mach-O `LC_FUNCTION_STARTS`.
+/// Survives `strip -S -x` on release builds (unlike `dladdr`'s `dli_saddr`, which collapses static functions to the
+/// nearest exported symbol). Works for both standalone binaries and dyld shared cache images; returns 0 if unavailable.
+static uint64_t sf_macho_func_start(const void *fbase, uint64_t rel_off) {
+  if (!fbase || rel_off == 0) return 0;
+  const struct mach_header_64 *mh = (const struct mach_header_64 *)fbase;
+  if (mh->magic != MH_MAGIC_64 || mh->ncmds > 2048 || mh->sizeofcmds > (1024u * 1024u)) return 0;
+  const uint8_t *cmd = (const uint8_t *)(mh + 1);
+  const uint8_t *end = cmd + mh->sizeofcmds;
+  if (end < cmd) return 0;
+  const struct segment_command_64 *text_seg = NULL;
+  const struct segment_command_64 *linkedit_seg = NULL;
+  const struct linkedit_data_command *fn_cmd = NULL;
+  for (uint32_t i = 0; i < mh->ncmds; i++) {
+    if (cmd + sizeof(struct load_command) > end) break;
+    const struct load_command *lc = (const struct load_command *)cmd;
+    if (lc->cmdsize < sizeof(struct load_command) || cmd + lc->cmdsize > end) break;
+    if (lc->cmd == LC_SEGMENT_64 && lc->cmdsize >= sizeof(struct segment_command_64)) {
+      const struct segment_command_64 *seg = (const struct segment_command_64 *)lc;
+      if (strncmp(seg->segname, "__TEXT", 16) == 0) text_seg = seg;
+      else if (strncmp(seg->segname, "__LINKEDIT", 16) == 0) linkedit_seg = seg;
+    } else if (lc->cmd == LC_FUNCTION_STARTS && lc->cmdsize >= sizeof(struct linkedit_data_command)) {
+      fn_cmd = (const struct linkedit_data_command *)lc;
+    }
+    cmd += lc->cmdsize;
+  }
+  if (!text_seg || !linkedit_seg || !fn_cmd || fn_cmd->datasize == 0) return 0;
+  if (linkedit_seg->vmaddr < text_seg->vmaddr) return 0;
+  if ((uint64_t)fn_cmd->dataoff < linkedit_seg->fileoff) return 0;
+  uint64_t off_in_le = (uint64_t)fn_cmd->dataoff - linkedit_seg->fileoff;
+  if (off_in_le > linkedit_seg->vmsize || (uint64_t)fn_cmd->datasize > linkedit_seg->vmsize - off_in_le) return 0;
+  uintptr_t le_addr = (uintptr_t)fbase + (uintptr_t)(linkedit_seg->vmaddr - text_seg->vmaddr) + (uintptr_t)off_in_le;
+  const uint8_t *p = (const uint8_t *)le_addr;
+  const uint8_t *p_end = p + fn_cmd->datasize;
+  if (p_end < p) return 0;
+  uint64_t cur = 0;
+  uint64_t best = 0;
+  while (p < p_end) {
+    uint64_t delta = 0;
+    unsigned shift = 0;
+    uint8_t byte = 0;
+    while (p < p_end) {
+      byte = *p++;
+      if (shift < 64) delta |= (uint64_t)(byte & 0x7fu) << shift;
+      if ((byte & 0x80u) == 0) break;
+      shift += 7;
+    }
+    if ((byte & 0x80u) != 0 || delta == 0 || delta > UINT64_MAX - cur) break;
+    cur += delta;
+    if (cur > rel_off) break;
+    best = cur;
+  }
+  return best;
+}
+
+/// Resolves captured addresses after the target thread has resumed (dladdr takes dyld's lock).
+/// Caller return addresses (`i >= 1`) subtract 1 before symbol/function lookup so tail/noreturn calls resolve inside
+/// the caller. Function start offsets come from Mach-O `LC_FUNCTION_STARTS` (falling back to `dli_saddr`) so stripped
+/// release builds still distinguish static functions accurately for both fingerprinting and leaf-slot deduplication.
+static NSArray<NSDictionary *> *sf_wd_symbolize_addrs(const uintptr_t *addrs, size_t count, int leaf_slot) {
+  if (!addrs || count == 0) return @[];
+  NSMutableArray<NSDictionary *> *out = [NSMutableArray arrayWithCapacity:count];
+  const void *frame0_fbase = NULL;
+  uint64_t frame0_fn = 0;
+  for (size_t i = 0; i < count; i++) {
+    uintptr_t pc = addrs[i];
+    uintptr_t lookup = (i > 0 && pc > 0) ? (pc - 1) : pc;
+    Dl_info info;
+    memset(&info, 0, sizeof info);
+    int matched = (dladdr((const void *)lookup, &info) != 0 && info.dli_fbase != NULL);
+    uint64_t fn_off = 0;
+    if (matched) {
+      uint64_t lookup_off = lookup >= (uintptr_t)info.dli_fbase ? (uint64_t)(lookup - (uintptr_t)info.dli_fbase) : 0ULL;
+      fn_off = sf_macho_func_start(info.dli_fbase, lookup_off);
+      if (fn_off == 0 && info.dli_saddr != NULL && (uintptr_t)info.dli_saddr >= (uintptr_t)info.dli_fbase) {
+        fn_off = (uint64_t)((uintptr_t)info.dli_saddr - (uintptr_t)info.dli_fbase);
+      }
+    }
+    if (i == 0 && matched) {
+      frame0_fbase = info.dli_fbase;
+      frame0_fn = fn_off;
+    }
+    if (i == 1 && leaf_slot != 0) {
+      if (leaf_slot == 2 && !matched) continue;
+      if (matched && frame0_fbase == info.dli_fbase && frame0_fn != 0 && fn_off == frame0_fn) continue;
+    }
+    NSMutableDictionary *f = [NSMutableDictionary dictionary];
+    f[@"address"] = @((unsigned long long)pc);
+    if (matched) {
+      const char *fname = info.dli_fname;
+      const char *slash = fname ? strrchr(fname, '/') : NULL;
+      const char *base = slash ? slash + 1 : (fname && fname[0] ? fname : "???");
+      f[@"binary"] = [NSString stringWithUTF8String:base] ?: @"???";
+      uint64_t off = pc >= (uintptr_t)info.dli_fbase ? (uint64_t)(pc - (uintptr_t)info.dli_fbase) : 0ULL;
+      f[@"offset"] = @(off);
+      if (fn_off > 0) f[@"func_offset"] = @(fn_off);
+      NSString *uuid = sf_macho_uuid(info.dli_fbase);
+      if (uuid) f[@"uuid"] = uuid;
+      if (info.dli_sname && info.dli_sname[0]) {
+        NSString *sym = [NSString stringWithUTF8String:info.dli_sname];
+        if (sym.length) {
+          f[@"symbol"] = sym;
+          if (info.dli_saddr != NULL && pc >= (uintptr_t)info.dli_saddr) {
+            f[@"symbol_offset"] = @((uint64_t)(pc - (uintptr_t)info.dli_saddr));
+          }
+        }
+      }
+    } else {
+      f[@"binary"] = @"???";
+      f[@"offset"] = @0;
+    }
+    [out addObject:f];
+  }
+  return out;
+}
+#endif
+
 #ifndef SF_REPORTS_PURE
 /// Restores the persisted last workspace into `MBUI_LAST_WORKSPACE` before MoonBit starts (app-side so `libs/ui`
 /// stays app-agnostic; does not overwrite an explicit env override).
@@ -821,7 +1163,6 @@ __attribute__((constructor)) static void sf_restore_last_list_query(void) {
 #import <UIKit/UIKit.h>
 #else
 #import <AppKit/AppKit.h>
-#include <mach/mach.h>
 #include <sys/sysctl.h>
 #include <unistd.h>
 #endif
@@ -1045,6 +1386,7 @@ static SFReports *subscriber;
 
 static _Atomic uint64_t wd_pong = 0;
 static _Atomic int wd_active = 0;
+static mach_port_t wd_main_thread = MACH_PORT_NULL;
 static dispatch_queue_t wd_queue;
 static dispatch_source_t wd_timer;
 static sf_wd_state wd_state;
@@ -1087,12 +1429,32 @@ static void sf_hang_local(NSString *line) {
 /// Persists a watchdog hang report first (so a force-kill during a deadlock still delivers it on next launch), then
 /// attempts immediate async delivery on `reports_queue` with the same deterministic UUID.
 static void sf_watchdog_record(uint64_t hang_ms) {
+  uintptr_t addrs[64];
+  size_t cap = SF_FRAMES < 64 ? (size_t)SF_FRAMES : 64;
+  int leaf_slot = 0;
+  size_t n = sf_wd_capture_addrs(wd_main_thread, addrs, cap, &leaf_slot);
+  NSArray<NSDictionary *> *frames = sf_wd_symbolize_addrs(addrs, n, leaf_slot);
+  NSMutableString *local = [NSMutableString stringWithFormat:@"watchdog: window thread held for %llu ms and still held", hang_ms];
+  NSUInteger shown = frames.count < 8 ? frames.count : 8;
+  for (NSUInteger i = 0; i < shown; i++) {
+    NSDictionary *f = frames[i];
+    NSString *sym = sf_string(f[@"symbol"]);
+    if (sym && [f[@"symbol_offset"] isKindOfClass:NSNumber.class]) {
+      [local appendFormat:@" | %@+0x%llx(%@+0x%llx)", f[@"binary"], [f[@"offset"] unsignedLongLongValue], sym,
+                          [f[@"symbol_offset"] unsignedLongLongValue]];
+    } else if (sym) {
+      [local appendFormat:@" | %@+0x%llx(%@)", f[@"binary"], [f[@"offset"] unsignedLongLongValue], sym];
+    } else {
+      [local appendFormat:@" | %@+0x%llx", f[@"binary"], [f[@"offset"] unsignedLongLongValue]];
+    }
+  }
   // (said while it is still held: a hang that never ends, the app force-quit, leaves this line and no `hang` line after it)
-  sf_hang_local([NSString stringWithFormat:@"watchdog: window thread held for %llu ms and still held", hang_ms]);
+  sf_hang_local(local);
   if (!sf_has_key() || !sf_reporting()) return;
   double at = floor(NSDate.date.timeIntervalSince1970 * 1000);
   NSString *rid = [[NSUUID.UUID.UUIDString stringByReplacingOccurrencesOfString:@"-" withString:@""] lowercaseString];
-  NSDictionary *kept = @{@"kind" : @"watchdog_hang", @"at" : @(at), @"hang_ms" : @(hang_ms)};
+  NSMutableDictionary *kept = [@{@"kind" : @"watchdog_hang", @"at" : @(at), @"hang_ms" : @(hang_ms)} mutableCopy];
+  if (frames.count) kept[@"frames"] = frames;
   NSString *path = [sf_kept_dir() stringByAppendingPathComponent:[rid stringByAppendingPathExtension:@"json"]];
   [NSFileManager.defaultManager createDirectoryAtPath:sf_kept_dir() withIntermediateDirectories:YES attributes:nil error:nil];
   NSData *data = [NSJSONSerialization dataWithJSONObject:kept options:0 error:nil];
@@ -1290,6 +1652,7 @@ __attribute__((constructor)) static void reports_start(void) {
       atomic_store(&wd_active, 0);
     }];
 #endif
+    wd_main_thread = mach_thread_self();
     sf_watchdog_start();
 #if !TARGET_OS_IPHONE
     sf_mem_watch_start();
@@ -1373,6 +1736,13 @@ int32_t mb_stillfail_tell(moonbit_string_t what_, moonbit_string_t a_, moonbit_s
   NSString *what = sf_ns_string(what_);
   // whether this host takes them: a build with PostHog's key
   if ([what isEqual:@"hello"]) return sf_has_key() ? 1 : 0;
+  // app confirmed core started and normal first frame rendered (unblocks updater health commit on macOS)
+  if ([what isEqual:@"boot_ready"]) {
+#ifdef MB_SF_ON_BOOT_READY
+    MB_SF_ON_BOOT_READY();
+#endif
+    return 1;
+  }
   // whether usage statistics and error reports go out from this device: 1 yes, 0 turned off, -1 a build without
   // PostHog's key (no settings row)
   if ([what isEqual:@"reporting"]) {

@@ -49,6 +49,8 @@
   "core-misc.xshare.workspace": "workspace 与 station 不匹配",
   "core-misc.xshare.notRead": "尚未加载 {name} 的 station",
   "core-misc.xshare.oldStation": "此 station 需要更新",
+  "core-misc.xshare.notItself": "这个对话不能单独分享：它的第一个 agent 有自己的对话，分享会给出那个对话。请分享那个对话，或为这件事新开一个对话再分享",
+  "core-misc.xshare.otherShared": "这个 agent 的另一个对话已经在分享中，请先停止分享那个对话",
   "core-misc.xshare.noStation": "{name} 没有在线的 station",
   "core-misc.call.no_new_session": "station 的回复里没有新会话",
   "core-misc.call.no_option": "选项不存在",
@@ -451,5 +453,8 @@
   "core-misc.gitIdentity.signedOut": "该账号未登录，请先登录后再设置 Git 提交署名",
   "core-misc.gitIdentity.valueRequired": "请至少填写 Git 姓名或 Git 邮箱",
   "core-misc.gitIdentity.nameInvalid": "Git 姓名需为单行，且不超过 256 个字符",
-  "core-misc.gitIdentity.emailInvalid": "请填写 name@example.com 这样的邮箱"
+  "core-misc.gitIdentity.emailInvalid": "请填写 name@example.com 这样的邮箱",
+  "core-misc.vault.recoveryRootMissing": "站点尚未同步新的受信任设备列表，请联网后重试恢复",
+  "core-misc.vault.recoveryIncomplete": "密钥库已重新绑定，但有 {n} 条密钥尚未迁移完成，请再次输入 24 个恢复词继续完成恢复",
+  "core-misc.vault.recoveryUnverified": "无法验证该密钥库的原受信任设备记录；若仍有旧设备在线请先同步后重试，或稍后待站点同步完成再试"
 }

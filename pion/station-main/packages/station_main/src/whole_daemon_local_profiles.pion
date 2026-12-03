@@ -33,7 +33,7 @@ fn WholeDaemonRuntime::local_profile_check(
     Some(Ok(op)) => {
       st.admin_streams.set(sid, AdminStreamState::{
         sid, conn_id: -1L, remote_id: "", is_front: false,
-        mode: AdminStreamMode::WaitingAsyncOp(op), rx_buf: Bytes::new(0), last_sse_ping_ms: 0L,
+        mode: AdminStreamMode::WaitingAsyncOp(op), rx_buf: Bytes::new(0), last_sse_ping_ms: 0L, wants_zstd: false, sse_zstd: None,
       })
       st.local_profile_checks.set(sid, (req.conn_id, gen))
       Some(station_http::HandlerAction::Defer)

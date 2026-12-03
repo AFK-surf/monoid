@@ -993,15 +993,45 @@ fn Ctx::moving_src(self : Ctx, n : Node) -> String {
 /// turn), each frame made asked for at the size it is shown (one with no bytes yet never: its key is no picture the host
 /// could find) and one not decoded yet stood in for by the last before it that is; any other `src`.
 fn Ctx::moving_key(self : Ctx, src : String, bw : Double, bh : Double, fit : Fit) -> String {
+  self.moving_key_for(src, bw, bh, fit, 8192, None)
+}
+
+///|
+fn Ctx::moving_key_for(
+  self : Ctx,
+  src : String,
+  bw : Double,
+  bh : Double,
+  fit : Fit,
+  max_px : Int,
+  decode_size : (Double, Double)?,
+) -> String {
   match moving_images.get(src) {
     Some(m) => {
+      // A live animated GIF inside a `ListRiding` list keeps each row's own host group header instead of collapsing
+      // the entire list into a single host group that rebuilds on every GIF tick.
+      if list_riding.val is Some(_) {
+        list_riding_moving_gif.val = true
+      }
       // (drawn this frame: its frames kept while it is, trim_gif_frames)
       m.last_used = self.frame_no
-      let px = self.image_px(m.keys[0], bw, bh, fit)
+      let (dw, dh) = decode_size.unwrap_or((bw, bh))
+      let px = dmin(self.image_px(m.keys[0], dw, dh, fit), max_px.to_double())
       let px = if px <= 0.0 { 256.0 } else { px }
       let length = m.ends[m.ends.length() - 1]
       let want = moving_frame(m, self.loop_at(length, m.ends) / length)
       let next = (want + 1) % m.keys.length()
+      let want_delay = if want == 0 { m.ends[0] } else { m.ends[want] - m.ends[want - 1] }
+      let cu_key = m.keys[0]
+      let (last_used_at, cu_at0, cu_shown0) = gif_catch_up.get(cu_key).unwrap_or((-1.0, -1.0, -1))
+      let mut catch_up_at = cu_at0
+      let mut catch_up_shown = cu_shown0
+      if last_used_at < 0.0 ||
+        self.clock < last_used_at ||
+        self.clock - last_used_at > dmax(want_delay, 250.0) {
+        catch_up_at = -1.0
+        catch_up_shown = -1
+      }
       // (made as it is painted, bounded by the per-frame pixel decode budget so large GIF catch-up never stalls the UI
       // thread; every visible GIF is guaranteed >=1 frame per paint for fairness, paused catch-up publishes its furthest
       // rendered frame fail-open so slow CPUs never freeze, and deterministic `shooting` snapshots bypass the cap without
@@ -1017,20 +1047,17 @@ fn Ctx::moving_key(self : Ctx, src : String, bw : Double, bh : Double, fit : Fit
       }
       let want_made = got == want
       if want_made {
+        catch_up_at = -1.0
+        catch_up_shown = -1
         if next != want && !m.made[next] {
           let next_cost = m.frame_meta[next].cost_px
-          // When `want` was already cached (zero work spent on this GIF this paint), allow `next` to take this GIF's
-          // guaranteed frame even on oversized frames or tight shared budgets; otherwise prefetch `next` only if budget
-          // remains, deferring to the next paint when full.
-          if unbounded || budget <= 0 || want_was_made || (spent.val < budget && next_cost <= budget - spent.val) {
+          // When `want` was already cached AND nothing has spent the shared frame budget yet (`spent.val == 0`), allow
+          // `next` to take one guaranteed frame even if a single frame exceeds `budget`; once the shared budget has
+          // been consumed by earlier GIFs in the same paint, defer remaining `next` prefetches to subsequent frames so
+          // N visible GIFs do not bypass the shared budget together.
+          if unbounded || budget <= 0 || (want_was_made && spent.val == 0) || (spent.val < budget && next_cost <= budget - spent.val) {
             let next_got = m.make_budgeted(next, spent, budget, unbounded)
             if next_got != next {
-              if next_got >= 0 && m.made[next_got] {
-                if m.streaming {
-                  m.frame_used[next_got] = self.frame_no
-                }
-                self.image_prefetch(m.keys[next_got], px)
-              }
               self.wake_in(gif_budget_wake_ms, later=true)
             }
           } else {
@@ -1038,14 +1065,31 @@ fn Ctx::moving_key(self : Ctx, src : String, bw : Double, bh : Double, fit : Fit
           }
         }
       } else {
-        if got >= 0 && m.made[got] {
-          if m.streaming {
-            m.frame_used[got] = self.frame_no
-          }
+        // During catch-up (e.g. returning from another chat after `trim_gif_frames` evicted the streaming decoder), do
+        // not upload intermediate frames to the host on every vsync so the GIF holds the most recent already-ready
+        // frame (or frame 0 if intermediate frames were evicted) instead of fast-forwarding at 60-120 fps; only promote
+        // an intermediate frame for fail-open display if catch-up stalls past 500 ms (and never faster than the GIF's
+        // own frame cadence thereafter).
+        if catch_up_at < 0.0 || self.clock < catch_up_at {
+          catch_up_at = self.clock
+          catch_up_shown = -1
+        }
+        let fail_open_ms = if catch_up_shown < 0 {
+          dmax(want_delay, 500.0)
+        } else {
+          dmax(want_delay, 100.0)
+        }
+        if got >= 0 && m.made[got] && self.clock - catch_up_at >= fail_open_ms {
+          catch_up_shown = got
+          catch_up_at = self.clock
           self.image_prefetch(m.keys[got], px)
+        }
+        if m.streaming && catch_up_shown >= 0 && m.made[catch_up_shown] {
+          m.frame_used[catch_up_shown] = self.frame_no
         }
         self.wake_in(gif_budget_wake_ms, later=true)
       }
+      gif_catch_up[cu_key] = (self.clock, catch_up_at, catch_up_shown)
       if !unbounded {
         self.gif_pixels_spent = spent.val
       }
@@ -1053,17 +1097,18 @@ fn Ctx::moving_key(self : Ctx, src : String, bw : Double, bh : Double, fit : Fit
         if want_made {
           m.frame_used[want] = self.frame_no
         }
-        if m.made[next] {
+        if want_made && m.made[next] {
           m.frame_used[next] = self.frame_no
         }
       }
-      // Request host decode only for `want` (tracked) and `next` (prefetch); never storm host decodes for all N frames.
+      // Request host decode only for `want` (tracked) and `next` (prefetch once `want` is made); never storm host
+      // decodes for all N frames or prefetch `next` while still catching up to `want`.
       let want_ready = if m.made[want] {
         self.image_ready(m.keys[want], px)
       } else {
         false
       }
-      if next != want && m.made[next] {
+      if want_made && next != want && m.made[next] {
         self.image_prefetch(m.keys[next], px)
       }
       if want_ready {

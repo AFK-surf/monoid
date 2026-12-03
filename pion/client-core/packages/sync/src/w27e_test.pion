@@ -8,6 +8,7 @@ import "base_codec"
 import "effect"
 import "protocol"
 import "sql"
+import "views"
 import "store"
 import "wire"
 
@@ -58,7 +59,10 @@ test "W27e: marksDirty burst coalesces into a single GET /chats?marks=1&own=1 vi
     sql::SqlResult::Ok(_) => ()
     sql::SqlResult::Err(e) => w27e_must(false, e.to_string())
   }
-  rt.advance(100)
+  // (one read for the burst, `EVENTS_COALESCE_MS` after its first event: none before)
+  rt.advance(views::EVENTS_COALESCE_MS - 1)
+  w27e_must(marks_reqs.length() == 0, "no marks read before the burst's gathering ends, got " + marks_reqs.length().to_string())
+  rt.advance(101)
   w27e_must(marks_reqs.length() == 1, "3 marksDirty events must coalesce into 1 GET /chats?marks=1&own=1, got " + marks_reqs.length().to_string())
   w27e_must(marks_reqs[0].contains("session=chat%3Ac-1"), "merged request includes session")
   w27e_must(marks_reqs[0].contains("thread=1") && marks_reqs[0].contains("thread=2"), "merged request includes both threads")

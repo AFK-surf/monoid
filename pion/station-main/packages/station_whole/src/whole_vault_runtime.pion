@@ -122,6 +122,7 @@ pub fn purge_vault_mem_for_archived_session(
     whole_store.vault_unsaved.remove(id)
     whole_store.vault_unsaved_scopes.remove(id)
     whole_store.vault_held_meta.remove(id)
+    whole_store.vault_held_signer.remove(id)
     let _ = whole_store.vault_grants.revoke(id)
   }
   // Also drop any `vault_held_meta` belonging to grants owned by `session_key`
@@ -134,6 +135,7 @@ pub fn purge_vault_mem_for_archived_session(
           whole_store.vault_unsaved.remove(mkeys[i])
           whole_store.vault_unsaved_scopes.remove(mkeys[i])
           whole_store.vault_held_meta.remove(mkeys[i])
+          whole_store.vault_held_signer.remove(mkeys[i])
         }
       }
       None => ()
@@ -447,6 +449,19 @@ pub fn WholeStore::export_vault_carried_json(self : WholeStore) -> base_codec::J
       Some(ev) if ev.length() > 0 => held_fs.push(("env", base_codec::json_str(ev)))
       _ => ()
     }
+    match self.vault_held_signer.get(g.id) {
+      Some((s_sub, s_dev, s_key)) => {
+        held_fs.push((
+          "signer",
+          base_codec::json_obj([
+            ("sub", base_codec::json_str(s_sub)),
+            ("device", base_codec::json_str(s_dev)),
+            ("signKey", base_codec::json_str(s_key)),
+          ]),
+        ))
+      }
+      None => ()
+    }
     jpush_opt_i64(held_fs, "until", until_opt)
     held_arr.push(base_codec::json_obj(held_fs))
   }
@@ -568,6 +583,20 @@ pub fn WholeStore::import_vault_carried_json(self : WholeStore, j : base_codec::
           _ => 0L
         }
         let uses = match vd_safe_int64(h, "uses") { Some(u) => u.to_int(), None => 0 }
+        let signer_opt : Option[(String, String, String)] = match base_codec::json_get(h, "signer") {
+          Some(so) => {
+            match (
+              station_common::json_str_field(so, "sub"),
+              station_common::json_str_field(so, "device"),
+              station_common::json_str_field(so, "signKey"),
+            ) {
+              (Some(s_sub), Some(s_dev), Some(s_key)) if s_sub.length() > 0 && s_dev.length() > 0 && s_key.length() > 0 =>
+              Some((s_sub, s_dev, s_key))
+              _ => None
+            }
+          }
+          None => None
+        }
         let sec = match vd_parse_vault_secret(secret_obj) { Some(s) => s, None => continue }
         match self.vault_grants.get_record(id) {
           Some(cur) => {
@@ -610,7 +639,13 @@ pub fn WholeStore::import_vault_carried_json(self : WholeStore, j : base_codec::
               revoked: false,
             }
             match self.register_vault_grant(rec, now_sec) {
-              Ok(_) => self.vault_held_meta.set(id, (req_obj, grant_obj, until_opt))
+              Ok(_) => {
+                self.vault_held_meta.set(id, (req_obj, grant_obj, until_opt))
+                match signer_opt {
+                  Some(sg) => self.vault_held_signer.set(id, sg)
+                  None => ()
+                }
+              }
               Err(_) => ()
             }
           }

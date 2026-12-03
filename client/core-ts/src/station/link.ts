@@ -144,8 +144,8 @@ export const lockRefusal = (e: { code: string }) => e.code === "lock_unconfirmed
 export const LOCK_ENDED = "lock_unconfirmed";
 
 /// What a station's `/events` stream is opened for beyond the sessions at work (which every station since 0.1.6968
-/// follows itself, FOLLOWS): host samples, the jobs' logs, the logins' terminals, and when sparing cellular traffic
-/// (`spare !== null`), only the open sessions' live events.
+/// follows itself, FOLLOWS): host samples, the jobs' logs, the logins' terminals, and (`spare !== null`, but while a
+/// station's rates are shown) only the open sessions' live events.
 export type EventsFor = { host: boolean; logs: [string, number][]; logins?: string[]; spare?: string[] | null };
 
 /// Whether a stream opened for `open` gives what `wants` asks: the same host samples, logs, logins and spare filter.
@@ -160,7 +160,7 @@ function covers(open: EventsFor, wants: EventsFor): boolean {
 
 /// A read of a station's history (sync.ts `#history`): its path, how much of a batch it takes, and what its answer
 /// does (and the read after it, as a channel has more to bring).
-export type HistoryRead = { path: string; cost: number; apply: (answer: { status: number; body: unknown }, readGen: number) => HistoryRead | null };
+export type HistoryRead = { path: string; apply: (answer: { status: number; body: unknown }, readGen: number) => HistoryRead | null };
 
 /// Local link diagnostics recorded as `#follow` connects, disconnects and backs off (`Link.diag`).
 export type LinkDiag = {
@@ -174,6 +174,9 @@ export type LinkDiag = {
   downAt: number | null;
   cloudDown: boolean;
 };
+
+/// What of a station is read only while a page shows it (or a view made of it is watched): sync.ts `SHOWN_BY`.
+export type OwedRead = "screens" | "terminals" | "machineLogins";
 
 /// One station's link and what is held of it beyond the records.
 export class Link {
@@ -250,6 +253,8 @@ export class Link {
   readonly rowsWanted = { ids: new Set<string>(), threads: new Set<number>(), whole: false };
   /// The marks to read again: those of some chats, or all of them (`whole`).
   readonly marksWanted = { sessions: new Set<string>(), threads: new Set<number>(), whole: false };
+  /// A read of them waits for the burst of events asking it to end (sync.ts `#marksRead`).
+  marksFlushing = false;
   /// Pending single-key / scoped mark updates held in memory until `#made` commits them in the same SQLite transaction
   /// as the re-projected `chat` row(s).
   readonly pendingMarks = new Map<string, { kind: SharedMarkKind; k: string; v: string | null }>();
@@ -272,6 +277,15 @@ export class Link {
   batchRefused: number | null = null;
   /// What is left of the sweep of its history under way (#history), and what the sweep asked (each read once).
   history: HistoryRead[] = [];
+  /// What is left of the rest of it, brought only while the lane has nothing else to do (#history `idle`).
+  idleHistory: HistoryRead[] = [];
+  /// The rest of the sweep not looked for yet: its workspace was out of view as the sweep was prepared (sync.ts
+  /// `#workspaceInView`). Looked for, and brought, once it is in view.
+  idleHistoryOwed = false;
+  /// The sweep whose first is all asked (sync.ts `#historyRest`): from then on its rest may go while in view.
+  historyFirstDone = 0;
+  /// Done as its workspace goes out of view: a batch of the rest under way gives way, what did not come put back.
+  idleLeft: Deferred.Deferred<void> | null = null;
   readonly historyAsked = new Set<string>();
   /// Which preparation of a history sweep is newest (an older one may still be yielding).
   historySweep = 0;
@@ -284,6 +298,13 @@ export class Link {
   /// Whether its open jobs' list was answered on this link (sync.ts `#read` of `jobs`): only then is a job it has not
   /// one it has none of (topics.ts `job`: gone), not one still to come.
   jobsRead = false;
+  /// Jobs whose cards are being read, none of them held (sync.ts `jobUnheld`).
+  readonly jobsAsked = new Set<string>();
+  /// What no log of the station's events keeps (its screens, terminals, logins) and was not read as the stream opened,
+  /// nothing showing it then: read once something does (sync.ts `owedShown`). `wanted`: asked for before its stream
+  /// opened (a login card made before it): read as it opens.
+  readonly owed = new Set<OwedRead>();
+  readonly wanted = new Set<OwedRead>();
   /// Its last host reading is not one this core can read (a station newer than the app).
   hostUnreadable = false;
 
@@ -317,7 +338,15 @@ export type Told = {
   gone(address: string): void;
   /// Whether the stations of `workspace` are linked now (all unless the device follows only the ones in view).
   links(workspace: string): boolean;
+  /// Whether the stations of `workspace`, linked, wait `OTHER_WORKSPACE_DELAY_MS` before they are dialed: another
+  /// workspace is in view (or was last open), so its stations have the device's network first.
+  later(workspace: string): boolean;
 };
+
+/// How long the stations of a workspace not in view wait to be dialed while those of the one in view are: a device
+/// following every workspace dialed some 16 stations at once as it started, those not shown taking the relay's
+/// bandwidth from the ones shown. Switched to, a workspace's wait ends at once (`Links.reconcile`).
+export const OTHER_WORKSPACE_DELAY_MS = 3_000;
 
 const str = (v: unknown): string | null => (typeof v === "string" ? v : null);
 
@@ -326,6 +355,8 @@ export class Links {
   readonly #requests: Requests;
   readonly #told: Told;
   readonly #links = new Map<string, Link>();
+  /// Stations waiting `OTHER_WORKSPACE_DELAY_MS` to be dialed, by address.
+  readonly #waiting = new Map<string, Fiber.Fiber<unknown, unknown>>();
 
   constructor(core: Inner, requests: Requests, told: Told) {
     this.#core = core;
@@ -493,8 +524,37 @@ export class Links {
         if (owned.has(ws) && !this.#told.links(ws)) mesh.dropLink(address);
       }
     }
-    for (const address of wanted) if (!this.#links.has(address)) this.#start(address);
+    for (const [address, fiber] of [...this.#waiting]) {
+      if (wanted.has(address) && this.#told.later(ofAddress(address))) continue;
+      this.#waiting.delete(address);
+      core.runner.interrupt(fiber);
+    }
+    for (const address of wanted) {
+      if (this.#links.has(address) || this.#waiting.has(address)) continue;
+      if (!this.#told.later(ofAddress(address))) {
+        this.#start(address);
+        continue;
+      }
+      const fiber = core.runner.fork(
+        Effect.andThen(
+          // (what it waits for is shown, the other workspaces' unread and marks: Effect.sleep, not laterSleep)
+          Effect.sleep(OTHER_WORKSPACE_DELAY_MS), // timer: a bounded wait behind the workspace in view as the device starts
+          Effect.sync(() => {
+            if (this.#waiting.get(address) !== fiber) return;
+            this.#waiting.delete(address);
+            if (!this.#links.has(address)) this.#start(address);
+            this.recause();
+          }),
+        ),
+      );
+      this.#waiting.set(address, fiber);
+    }
     this.recause();
+  }
+
+  /// Whether any station waits to be dialed behind the workspace in view.
+  waiting(): boolean {
+    return this.#waiting.size > 0;
   }
 
   /// Discard the in-memory event position and row projections of a failed transaction. The new link starts from
@@ -677,8 +737,8 @@ export class Links {
 
   // ── the events stream ──
 
-  /// What the stream is to be opened for now: host samples while shown; the logs and logins' terminals shown; on a
-  /// cellular network, the open sessions to receive live events for.
+  /// What the stream is to be opened for now: host samples while shown; the logs and logins' terminals shown; the open
+  /// sessions to receive live events for.
   #wants(address: string): EventsFor {
     const shown = this.#told.wanted(address);
     return {

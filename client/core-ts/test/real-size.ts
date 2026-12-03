@@ -815,7 +815,8 @@ export function outlinedEdit(base: number, at: number): [number, J] {
 function detailOf(now: number, key: string, i: number): J {
   return {
     session: sessionOf(now, 0, key, i),
-    threads: [threadOf(now, 0, 0)],
+    // (the chat's agent in the Slack thread it posts to too, `transcriptOf`)
+    threads: [threadOf(now, 0, 0), ...(key === CHAT.keys[0] ? [threadOf(now, 0, 1)] : [])],
     // (its jobs, as station/src/read/sessions.ts gives them with the session)
     jobs: jobsOf(now, 0).filter((j) => j.session === key),
     turns: Array.from({ length: 40 }, (_, t) => ({ id: `turn-${key}-${t}`, kind: "chat", outcome: "done", declared: "final", ending: "all_done", detail: null, startedAt: now - (40 - t) * 30 * MIN, endedAt: now - (40 - t) * 30 * MIN + 9 * MIN })),

@@ -110,6 +110,15 @@ pub fn ClientCore::clear_account_scoped_runtime_state(self : ClientCore) -> Unit
   self.station_searches.clear()
   self.drive_transfers.clear()
   self.screens.clear()
+  self.rigs_devices.clear()
+  self.machine_logins.clear()
+  self.composer_uploads.clear()
+  self.ws_settings_read.clear()
+  self.ways_let_go()
+  self.station_host.clear()
+  self.transcripts.clear()
+  self.history.clear()
+  self.agy_texts.clear()
   self.memory_docs.clear()
   self.projects_info.clear()
   self.drive_folders.clear()
@@ -129,7 +138,10 @@ pub fn ClientCore::clear_account_scoped_runtime_state(self : ClientCore) -> Unit
   self.chat_place_order.clear()
   self.chat_sub_snapshots.clear()
   self.chat_row_dest_ws.clear()
-  self.marks_wanted.clear()
+  let gathered = self.marks_wanted.keys()
+  for i in 0..<gathered.length() {
+    self.marks_let_go(gathered[i])
+  }
   self.extra_locks.clear()
   self.lock_digest_by_ws.clear()
   self.lock_sec_digest_by_ws.clear()
@@ -159,6 +171,10 @@ pub fn ClientCore::clear_account_scoped_runtime_state(self : ClientCore) -> Unit
   self.choose.clear()
   self.forms.clear()
   self.station_presets.clear()
+  self.station_presets_refused.clear()
+  self.station_presets_seqs.clear()
+  self.memberships.clear()
+  self.station_links.clear()
   self.status_reset()
   self.status_downs.clear()
   self.status_db_notes.clear()
@@ -502,6 +518,7 @@ pub fn ClientCore::absorb_mesh_admission_lock(
   self : ClientCore,
   ws : String,
   adm : MeshAdmission,
+  station : String = "",
 ) -> Bool {
   let is_lock_err = adm.lock_unconfirmed || match adm.error_code {
     Some(c) => c == "lock_unconfirmed" || c == "lock_station"
@@ -561,6 +578,24 @@ pub fn ClientCore::absorb_mesh_admission_lock(
       None => None
     }
   }
+  // (that station's own word of the person's lock, as a read of it hears it: what a device let in nowhere knows,
+  // `heardRefused`; a list of none is its word too, said over what it told before)
+  if station.length() > 0 {
+    let told = match base_codec::json_get(adm.raw, "person") {
+      Some(base_codec::Json::Arr(xs)) => Some(base_codec::Json::Arr(xs))
+      _ => match base_codec::json_get(adm.raw, "lock") {
+        Some(lk) => match base_codec::json_get(lk, "person") {
+          Some(base_codec::Json::Arr(xs)) => Some(base_codec::Json::Arr(xs))
+          _ => None
+        }
+        None => None
+      }
+    }
+    match told {
+      Some(t) => self.personal_heard_refused(ws, station, t)
+      None => ()
+    }
+  }
   match person_opt {
     Some(p_arr) => {
       let sub = self.membership.effective_sub()
@@ -583,6 +618,10 @@ pub fn ClientCore::absorb_mesh_admission_lock(
 /// Clear lock-refusal admission blocks and re-trigger `on_station_admission_needed` for every
 /// live station in `ws` (or all workspaces when `ws == ""`) currently paused for admission.
 pub fn ClientCore::wake_paused_stations_on_lock_change(self : ClientCore, ws : String) -> Unit {
+  // (a lock held, or the person's own lock moved: the chain handed over by itself where it is to be, a turn after,
+  // `movedBySelf`; and the person's own lock for them, `ownLockFor`)
+  self.moved_by_self_soon(ws)
+  self.own_lock_soon(ws)
   match self.on_workspace_lock_changed {
     Some(cb) => cb(ws)
     None => ()

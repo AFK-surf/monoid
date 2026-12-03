@@ -3,6 +3,8 @@ import "sql_db"
 import "base_codec"
 import "station_store"
 import "crypto"
+import "station_sys"
+import "host_mesh"
 
 // One chat handed between two stations' data directories in process, each request through the receiving side's
 // production entry (`HandIns::answer_from`, as the mesh admitted it) and the sending side's `hand_over`.
@@ -47,6 +49,24 @@ fn said(j : base_codec::Json) -> String { base_codec::json_stringify(j) }
 
 fn jget(j : base_codec::Json, k : String) -> base_codec::Json { base_codec::json_get(j,k).unwrap_or(base_codec::json_null()) }
 
+// A file sent as the mesh takes it in (host_mesh peer_stream.pion): written and hashed as it is read into a file of its
+// own in the hand-overs' spool, handed on by its path and hash; the file closed as the plane closes it.
+fn spooled(root : String, f : station_sys::ReadOnlyFile) -> Option[host_mesh::Spooled] {
+  let rel = host_upkeep::HANDOVER_SPOOL + "/" + f.handle.to_string() + ".part"
+  let out = match station_sys::create_excl_open_under_nofollow(root,rel) { Ok(h) => h; Err(_) => { let _ = f.close(); return None } }
+  let h = crypto::Sha256::new()
+  let mut at = 0L
+  while at < f.size {
+    match f.pread(at,65536L) {
+      Ok(b) if b.length() > 0 => { let _ = station_sys::file_pwrite(out,at,b); h.update(b); at = at + b.length().to_int64() }
+      _ => break
+    }
+  }
+  let _ = f.close()
+  let _ = station_sys::file_rw_close(out)
+  Some(host_mesh::Spooled::{path:root + "/" + rel,sha256:h.finalize_hex(),error:""})
+}
+
 // `cut`: the request whose method it names fails as a connection lost in the middle would; `again`: each rows page
 // asked twice, as one whose answer was lost.
 fn hand(w : World, a : String, b : String, cut : String, again : Bool) -> Result[Unit,String] {
@@ -61,6 +81,8 @@ fn hand(w : World, a : String, b : String, cut : String, again : Bool) -> Result
     let text = base_codec::json_stringify(req)
     if again && method == "handover.rows" { let _ = ins.answer_from(w,"A","w1",text,bytes) }
     ins.answer_from(w,"A","w1",text,bytes)
+  },fn(req : base_codec::Json, f : station_sys::ReadOnlyFile) -> Result[base_codec::Json,String] {
+    ins.answer_from(w,"A","w1",base_codec::json_stringify(req),None,spool=spooled(b,f))
   })
 }
 
@@ -70,6 +92,7 @@ pub fn handover_case(w : World, root : String, case : String) -> Result[Unit,Str
   station_dir(w,a,true)?
   station_dir(w,b,false)?
   if case.starts_with("lend-") { return lend_case(w,a,case) }
+  if case.starts_with("connect-") { return connect_case(w,a,b,case) }
   if case == "move-accounts-machines" {
     // (a plan asking after this machine's Claude Code and Codex logins at once: one reading of both, both mapped)
     fs_write(w,b + "/config.json","{\"language\":\"en\",\"profiles\":[{\"id\":\"mc\",\"runtime\":\"claude\",\"machine\":true},{\"id\":\"mx\",\"runtime\":\"codex\",\"machine\":true}]}")?
@@ -227,8 +250,29 @@ pub fn handover_case(w : World, root : String, case : String) -> Result[Unit,Str
     debug_assert(ins.answer_from(w,"A","w1",begin.replace("h-x","../x"),None).is_err(),"an id that is a path")
     debug_assert(ins.answer_from(w,"A","w1",begin,None).is_ok(),"begun")
     let put = "{\"method\":\"handover.put\",\"workspace\":\"w1\",\"origin\":\"A\",\"id\":\"h-x\",\"name\":\"" + "0000000000000000000000000000000000000000000000000000000000000000" + "\"}"
-    debug_assert(ins.answer_from(w,"A","w1",put,Some("not those bytes")).is_err(),"bytes that are not their hash")
-    let held = ins.answer_from(w,"A","w1","{\"method\":\"handover.held\",\"workspace\":\"w1\",\"origin\":\"A\",\"id\":\"h-x\"}",None)
+    let ask_held = "{\"method\":\"handover.held\",\"workspace\":\"w1\",\"origin\":\"A\",\"id\":\"h-x\"}"
+    // (a file that changed as it was read: refused, the hand-over kept for its sender's next pass, as sending.ts
+    // `receiveFile` refuses it)
+    match ins.answer_from(w,"A","w1",put,Some("not those bytes")) { Ok(_) => return Err("bytes that are not their hash taken"); Err(e) => debug_assert(e.starts_with("changed:"),e) }
+    debug_assert(said(ins.answer_from(w,"A","w1",ask_held,None).unwrap_or(base_codec::json_null())) == "{\"held\":true,\"shown\":false}","a file refused as changed keeps the hand-over")
+    // (a file the mesh wrote as it came: put in place by its hash, or removed; never a file in place that is not whole)
+    let spool = b + "/" + host_upkeep::HANDOVER_SPOOL
+    if !fs_mkdir_p(w,spool) { return Err("cannot make the spool") }
+    let files = b + "/replica/handover/in/h-x/files/"
+    fs_write(w,spool + "/bad.part","not those bytes")?
+    let bad = host_mesh::Spooled::{path:spool + "/bad.part",sha256:crypto::sha256_hex("not those bytes".to_bytes()),error:""}
+    match ins.answer_from(w,"A","w1",put,None,spool=Some(bad)) { Ok(_) => return Err("spooled bytes that are not their hash taken"); Err(e) => debug_assert(e.starts_with("changed:"),e) }
+    debug_assert(!fs_exists(w,spool + "/bad.part") && !fs_exists(w,files + "0000000000000000000000000000000000000000000000000000000000000000"),"refused: neither kept nor put in place")
+    let good = crypto::sha256_hex("whole\n".to_bytes())
+    fs_write(w,spool + "/good.part","whole\n")?
+    debug_assert(ins.answer_from(w,"A","w1",put.replace("0000000000000000000000000000000000000000000000000000000000000000",good),None,spool=Some(host_mesh::Spooled::{path:spool + "/good.part",sha256:good,error:""})).is_ok(),"spooled bytes that are their hash")
+    debug_assert(fs_read(w,files + good).unwrap_or("") == "whole\n" && !fs_exists(w,spool + "/good.part"),"put in place by a rename")
+    // (this station's disk failing what came: nothing kept, the hand-over dropped here by this station, as handover.ts
+    // `#written` drops it)
+    let failed = host_mesh::Spooled::{path:"",sha256:"",error:"this station could not write what came (-1)"}
+    match ins.answer_from(w,"A","w1",put,None,spool=Some(failed)) { Ok(_) => return Err("bytes the disk failed taken"); Err(e) => debug_assert(e.contains("could not write"),e) }
+    debug_assert(ins.answer_from(w,"A","w1",put.replace("\"name\"","\"pack\":\"x\",\"name\""),Some("not those bytes")).is_err(),"a request it cannot take")
+    let held = ins.answer_from(w,"A","w1",ask_held,None)
     debug_assert(said(held.unwrap_or(base_codec::json_null())) == "{\"held\":false}","a hand-over refused in the middle is dropped there")
     let again = begin.replace("h-x","h-y")
     debug_assert(ins.answer_from(w,"A","w1",again,None).is_ok(),"begun again")
@@ -348,6 +392,8 @@ pub fn handover_case(w : World, root : String, case : String) -> Result[Unit,Str
       }
       let answer = ins.answer_from(w,"A","w1",base_codec::json_stringify(req),bytes)?
       Ok(if method == "handover.begin" { match answer { Obj(f) => { let c : Array[(String,base_codec::Json)] = []; for x in f { let (k,_) = x; if k != "letterDeliveries" { c.push(x) } }; base_codec::json_obj(c) }; o2 => o2 } } else { answer })
+    },fn(req : base_codec::Json, f : station_sys::ReadOnlyFile) -> Result[base_codec::Json,String] {
+      ins.answer_from(w,"A","w1",base_codec::json_stringify(req),None,spool=spooled(b,f))
     })
     match r { Ok(_) => return Err("went without the letter that came as it went"); Err(e) => debug_assert(e.contains("goes on here"),e) }
     debug_assert(said(one(a,"SELECT COUNT(*) v FROM letter_deliveries WHERE session=?1 AND delivered_at IS NULL")) == "1","the letter still to be taken here")
@@ -421,7 +467,9 @@ pub fn handover_case(w : World, root : String, case : String) -> Result[Unit,Str
     let ins_a = host_upkeep::HandIns::{data:a,here:"A",home:"w1",lang:host_upkeep::config_lang(w,a),shown:fn(_ : Array[String]) -> Unit { () },machines:fn() -> Map[String,Bool] { MACHINE.snapshot(w) }}
     let hooks = host_upkeep::HandoverHooks::{hold:fn(_ : String) -> Bool { true },release:fn(_ : String) -> Unit { () },changed:fn(_ : Array[String]) -> Unit { () }}
     let o = host_upkeep::HandOut::{data:b,here:"B",home:"w1",id:"h-back",to:"A",to_name:"alpha",ws:"w1",keys:[KEY],lang:host_upkeep::config_lang(w,b)}
-    host_upkeep::hand_over(w,o,hooks,fn(req : base_codec::Json, bytes : Option[String]) -> Result[base_codec::Json,String] { ins_a.answer_from(w,"B","w1",base_codec::json_stringify(req),bytes) })?
+    host_upkeep::hand_over(w,o,hooks,fn(req : base_codec::Json, bytes : Option[String]) -> Result[base_codec::Json,String] { ins_a.answer_from(w,"B","w1",base_codec::json_stringify(req),bytes) },fn(req : base_codec::Json, f : station_sys::ReadOnlyFile) -> Result[base_codec::Json,String] {
+      ins_a.answer_from(w,"B","w1",base_codec::json_stringify(req),None,spool=spooled(a,f))
+    })?
     debug_assert(!fs_exists(w,a + "/sessions/chat/c-1/workspace/notes.md"),"a file removed there stays removed when it comes back")
     // (a file git ignores in its checkout here is no file of the copy's: it never went, and stays)
     debug_assert(fs_read(w,a + "/sessions/chat/c-1/workspace/local.env").unwrap_or("") == "SECRET=here\n","an ignored file of this station's checkout stays")

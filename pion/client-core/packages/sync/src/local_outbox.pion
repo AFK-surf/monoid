@@ -7,6 +7,7 @@
 import "base_codec"
 import "effect"
 import "outbox"
+import "protocol"
 import "sql"
 import "store"
 
@@ -97,6 +98,13 @@ pub struct LocalOutbox {
   in_flight_overlays : Map[String, Bool]
   station_epochs : Map[String, Int64]
   mut on_error : (String, String) -> Unit
+  /// A message's words gone up as a file of their own (`inlineUpload`): its station, the file's path there, the words.
+  pub mut on_inline_uploaded : (String, String, String) -> Unit
+  /// A message's files once each is up at its station (`composers.uploaded`), whether a station is down now, and the
+  /// files of a message once it took them (`release`): `local_outbox_upload.pion` `dispatch_uploads`.
+  pub mut uploads_k : (String, Array[(String, String)], (Result[Array[base_codec::Json], protocol::CoreError]) -> Unit) -> Unit
+  pub mut station_down : (String) -> Bool
+  pub mut on_uploads_sent : (Array[String]) -> Unit
 }
 
 fn thread_flight_key(station : String, thread : Int) -> String {
@@ -159,6 +167,14 @@ pub fn LocalOutbox::new(
     in_flight_overlays: Map::new(),
     station_epochs: Map::new(),
     on_error: fn(_code : String, _msg : String) -> Unit {},
+    on_inline_uploaded: fn(_st : String, _path : String, _text : String) -> Unit {},
+    uploads_k: fn(
+      _st : String,
+      _files : Array[(String, String)],
+      k : (Result[Array[base_codec::Json], protocol::CoreError]) -> Unit,
+    ) -> Unit { k(Ok([])) },
+    station_down: fn(_st : String) -> Bool { false },
+    on_uploads_sent: fn(_ids : Array[String]) -> Unit {},
   }
   let _ = ob.load_from_db()
   ob
@@ -746,6 +762,7 @@ pub fn LocalOutbox::send_message(
   quotes : Option[base_codec::Json] = None,
   client : Option[base_codec::Json] = None,
   cc : Option[base_codec::Json] = None,
+  extra : Array[(String, base_codec::Json)] = [],
 ) -> sql::SqlResult[Unit] {
   let st = resolve_station(self.station, station)
   let msg_id = if client_key.length() > 0 {
@@ -773,6 +790,10 @@ pub fn LocalOutbox::send_message(
   ]
   match client { Some(v) => raw_fields.push(("client", v)); None => () }
   match cc { Some(v) => raw_fields.push(("cc", v)); None => () }
+  // (its words' file going up, `uploads` / `inlineUpload`: local_outbox_upload.pion)
+  for i in 0..<extra.length() {
+    raw_fields.push(extra[i])
+  }
   let msg = OutboxMessage::{
     station: st,
     id: msg_id,
@@ -850,7 +871,7 @@ fn build_send_http_body(msg : OutboxMessage) -> Bytes {
     None => base_codec::json_arr([])
   }
   let fields : Array[(String, base_codec::Json)] = [
-    ("text", base_codec::json_str(msg.text)),
+    ("text", base_codec::json_str(sent_words(msg))),
     ("attachments", att_j),
     ("quotes", q_j),
     ("idem", base_codec::json_str(msg.client_key)),
@@ -904,6 +925,24 @@ fn LocalOutbox::dispatch_message(self : LocalOutbox, rt : effect::Runtime, msg :
       )
       return
     }
+  }
+  // Its station down: not tried, sent once it is reached (`#deliver`, #9811).
+  if (self.station_down)(msg.station) {
+    self.in_flight_threads.remove(fk)
+    self.mark_message_transient_failed(msg, "waiting_station", network_error_hint(msg.station))
+    return
+  }
+  // (its words go up as a file first: sent once it is up)
+  match inline_upload_due(msg) {
+    Some((uid, name)) => {
+      self.dispatch_inline_upload(rt, msg, transport, uid, name, fn(next : OutboxMessage) -> Unit { self.dispatch_message(rt, next) })
+      return
+    }
+    None => ()
+  }
+  // (its files still going up waited for: sent once all are up)
+  if self.dispatch_uploads(rt, msg) {
+    return
   }
   let req_fn = transport.request_k
   let send_epoch = self.station_epoch(msg.station)

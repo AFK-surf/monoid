@@ -335,15 +335,19 @@ test("a whole station: the plane's models read at once, config.json and cloud.js
   assert.equal(JSON.parse(overviewAfter.body).counts?.sessions, 1, overviewAfter.body);
 
   // ── the moves: an owner's plain secret is an item of the vault's module ──
-  const db = new DatabaseSync(join(data, "stillfail.db"));
-  db.exec("PRAGMA busy_timeout = 5000");
-  db.prepare("INSERT INTO vault_plain (ws, id, owner, version, body) VALUES (?, ?, ?, ?, ?)").run("w1", "p1", "u1", 1, JSON.stringify({ id: "p1", owner: "u1", name: "token", version: 1 }));
-  db.close();
+  const db = new DatabaseSync(join(data, "stillfail.db"), { timeout: 5000 });
+  try {
+    db.prepare("INSERT INTO vault_plain (ws, id, owner, version, body) VALUES (?, ?, ?, ?, ?)").run("w1", "p1", "u1", 1, JSON.stringify({ id: "p1", owner: "u1", name: "token", version: 1 }));
+  } finally {
+    db.close();
+  }
   // (a grant of u1's the session holds: the chat needs u1's secrets where it goes, vault.moveGrantOwners)
-  const grants = new DatabaseSync(join(data, "stillfail.db"));
-  grants.exec("PRAGMA busy_timeout = 5000");
-  grants.prepare("INSERT INTO vault_grants (ws, id, session, body) VALUES (?, ?, ?, ?)").run("w1", "g1", "s1", JSON.stringify({ request: { owner: "u1" } }));
-  grants.close();
+  const grants = new DatabaseSync(join(data, "stillfail.db"), { timeout: 5000 });
+  try {
+    grants.prepare("INSERT INTO vault_grants (ws, id, session, body) VALUES (?, ?, ?, ?)").run("w1", "g1", "s1", JSON.stringify({ request: { owner: "u1" } }));
+  } finally {
+    grants.close();
+  }
   const plan = await ask(door, "/admin-api/move");
   assert.equal(plan.status, 200, plan.body);
   const modules = JSON.parse(plan.body).modules;
@@ -361,7 +365,7 @@ test("a whole station: the plane's models read at once, config.json and cloud.js
   const put = await ask(door, `/parts/peer/move.vault.put?from=${peer}`, { body: { method: "move.vault.put", workspace: "w1", ws: "w1", owner: "u2", plain: [plain], vault: kept, items: [item] } });
   assert.equal(put.status, 200, put.body);
   const counted = () => {
-    const db = new DatabaseSync(join(data, "stillfail.db"), { readOnly: true });
+    const db = new DatabaseSync(join(data, "stillfail.db"), { readOnly: true, timeout: 5000 });
     try {
       const n = (sql: string) => (db.prepare(sql).get() as { n: number }).n;
       return [n("SELECT count(*) AS n FROM vault_plain WHERE id = 'p2'"), n("SELECT count(*) AS n FROM vaults WHERE id = 'v2'"), n("SELECT count(*) AS n FROM vault_items WHERE id = 'i2'")];
@@ -378,7 +382,7 @@ test("a whole station: the plane's models read at once, config.json and cloud.js
   const asked = await ask(door, "/parts/hub/store.sessionChat", { body: ["s1"] });
   assert.equal(asked.status, 200, asked.body);
   await given("the session's chat names prepared by the copy index", () => {
-    const db = new DatabaseSync(join(data, "stillfail.db"), { readOnly: true });
+    const db = new DatabaseSync(join(data, "stillfail.db"), { readOnly: true, timeout: 5000 });
     try {
       return (db.prepare("SELECT complete FROM session_chat_scopes WHERE session = 's1'").get() as { complete: number } | undefined)?.complete === 1;
     } finally {

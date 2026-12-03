@@ -80,6 +80,12 @@ struct Harness {
   // (`workspace_pref` rows, by `<workspace>\u{1}<key>`, and stations' overviews, by address)
   prefs : Map[String, String]
   overviews : Map[String, String]
+  // (stations' other documents (`memory\n<key>`), by `<address>\u{1}<kind>`)
+  station_docs : Map[String, String]
+  // (rows read by a statement whole, by the statement: a chat's entries, its thread, its row)
+  canned : Map[String, Array[base_codec::Json]]
+  // (statements a test answers itself, asked first: a transcript held by number)
+  extra_sql : Array[(String, Array[base_codec::Json]) -> Option[Array[base_codec::Json]]]
 }
 
 fn param_text(params : Array[base_codec::Json], i : Int) -> String {
@@ -122,6 +128,12 @@ fn Harness::sql(self : Harness, op : String, args : base_codec::Json) -> shell::
     _ => []
   }
   let rows : Array[base_codec::Json] = []
+  for f in self.extra_sql {
+    match f(stmt, p) {
+      Some(rs) => return if op == "sql.run" { shell::AskResult::Ok(base_codec::json_int(rs.length())) } else { shell::AskResult::Ok(base_codec::json_arr(rs)) }
+      None => ()
+    }
+  }
   if stmt == "SELECT json FROM account_doc WHERE name = ?" {
     match self.docs.get(param_text(p, 0)) {
       Some(j) => rows.push(base_codec::json_arr([base_codec::json_str(j)]))
@@ -153,6 +165,26 @@ fn Harness::sql(self : Harness, op : String, args : base_codec::Json) -> shell::
         Some(j) => rows.push(base_codec::json_arr([base_codec::json_str(param_text(p, 0)), base_codec::json_str("overview"), base_codec::json_str(j), base_codec::json_null()]))
         None => ()
       }
+    } else {
+      match self.station_docs.get(param_text(p, 0) + "\u{1}" + param_text(p, 1)) {
+        Some(j) => rows.push(base_codec::json_arr([base_codec::json_str(param_text(p, 0)), base_codec::json_str(param_text(p, 1)), base_codec::json_str(j), base_codec::json_null()]))
+        None => ()
+      }
+    }
+  } else if stmt == "INSERT OR REPLACE INTO station (address, kind, json, confirmed) VALUES (?, ?, ?, ?)" {
+    self.station_docs.set(param_text(p, 0) + "\u{1}" + param_text(p, 1), param_text(p, 2))
+  } else if stmt == "DELETE FROM station WHERE address = ? AND kind = ?" {
+    self.station_docs.remove(param_text(p, 0) + "\u{1}" + param_text(p, 1))
+  } else if stmt == "DELETE FROM station WHERE substr(address, 1, length(?)) = ? AND kind = ?" || stmt == "DELETE FROM station WHERE kind = ?" {
+    let whole = stmt == "DELETE FROM station WHERE kind = ?"
+    let ks = self.station_docs.keys()
+    for i in 0..<ks.length() {
+      let at = ks[i].index_of("\u{1}")
+      let addr = ks[i].slice(0, at)
+      let kind = ks[i].slice(at + 1, ks[i].length())
+      if (whole && kind == param_text(p, 0)) || (!whole && addr.starts_with(param_text(p, 0)) && kind == param_text(p, 2)) {
+        self.station_docs.remove(ks[i])
+      }
     }
   } else if stmt == "SELECT address, kind, json, confirmed FROM station WHERE kind = ? ORDER BY address" {
     if param_text(p, 0) == "overview" {
@@ -164,6 +196,15 @@ fn Harness::sql(self : Harness, op : String, args : base_codec::Json) -> shell::
           None => ()
         }
       }
+    }
+  } else if self.canned.get(stmt).is_some() {
+    match self.canned.get(stmt) {
+      Some(rs) => {
+        for r in rs {
+          rows.push(r)
+        }
+      }
+      None => ()
     }
   } else if stmt == "SELECT id, json, confirmed FROM workspace ORDER BY id" {
     let ids = self.workspaces.keys()
@@ -194,7 +235,7 @@ fn Harness::new() -> Harness {
     fn(op : String, args : base_codec::Json) -> shell::AskResult { holder[0].sql(op, args) },
     fn(n : Int) -> Bytes { Bytes::new(n) },
   )
-  let h = Harness::{ rt: rt, sh: sh, docs: Map::new(), workspaces: Map::new(), held: held, ran: [], fail_open: [], endpoints: Map::new(), prefs: Map::new(), overviews: Map::new() }
+  let h = Harness::{ rt: rt, sh: sh, docs: Map::new(), workspaces: Map::new(), held: held, ran: [], fail_open: [], endpoints: Map::new(), prefs: Map::new(), overviews: Map::new(), station_docs: Map::new(), canned: Map::new(), extra_sql: [] }
   holder.push(h)
   h
 }
@@ -454,9 +495,73 @@ test "runtime: prefs.set otherWorkspaces and the workspace in view link and let 
   runtime_integration_must(!linked(sess, IT_WS1, IT_ST1), "the one left let go")
   runtime_integration_must(linked(sess, IT_WS2, IT_ST3), "the station.connect one as the host made it")
 
-  // Following every workspace again.
+  // Following every workspace again: the one in view's stay linked, the other's dialed OTHER_WORKSPACE_DELAY_MS
+  // after them (`link.ts` `#waiting`).
   send(h, sess, "{\"id\":8,\"call\":\"prefs.set\",\"params\":{\"otherWorkspaces\":null}}")
-  runtime_integration_must(linked(sess, IT_WS1, IT_ST1) && linked(sess, IT_WS2, IT_ST2) && linked(sess, IT_WS2, IT_ST3), "all linked again")
+  runtime_integration_must(linked(sess, IT_WS2, IT_ST2) && linked(sess, IT_WS2, IT_ST3), "the workspace in view's linked")
+  runtime_integration_must(!linked(sess, IT_WS1, IT_ST1) && sess.autodial_waiting.get(IT_WS1 + "/" + IT_ST1).is_some(), "the other's waits")
+  h.rt.advance(views::OTHER_WORKSPACE_DELAY_MS - 1)
+  let _ = h.rt.run_ready()
+  runtime_integration_must(!linked(sess, IT_WS1, IT_ST1), "not before its wait ends")
+  h.rt.advance(1)
+  let _ = h.rt.run_ready()
+  runtime_integration_must(linked(sess, IT_WS1, IT_ST1) && sess.autodialed.get(IT_WS1 + "/" + IT_ST1).is_some(), "all linked again")
+  runtime_integration_must(sess.autodial_waiting.keys().length() == 0, "nothing waits")
+}
+
+test "runtime: a workspace not in view waits OTHER_WORKSPACE_DELAY_MS, switched to it is dialed at once; let go while waiting it dials nothing" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  send(h, sess, "{\"id\":3,\"call\":\"prefs.set\",\"params\":{\"workspace\":\"" + IT_WS1 + "\"}}")
+  read_me(h, sess)
+  answer_me(h, [IT_WS1, IT_WS2])
+  answer_workspace(h, IT_WS1, [IT_ST1])
+  answer_workspace(h, IT_WS2, [IT_ST2])
+  runtime_integration_must(linked(sess, IT_WS1, IT_ST1), "the workspace in view's linked at once")
+  runtime_integration_must(!linked(sess, IT_WS2, IT_ST2) && sess.autodial_waiting.get(IT_WS2 + "/" + IT_ST2).is_some(), "the other's waits")
+  // switched to it: dialed at once; its wait ends there and dials nothing more
+  send(h, sess, "{\"id\":4,\"call\":\"prefs.set\",\"params\":{\"workspace\":\"" + IT_WS2 + "\"}}")
+  runtime_integration_must(linked(sess, IT_WS2, IT_ST2) && sess.autodial_waiting.get(IT_WS2 + "/" + IT_ST2).is_none(), "switched to: dialed at once")
+  h.rt.advance(views::OTHER_WORKSPACE_DELAY_MS)
+  let _ = h.rt.run_ready()
+  runtime_integration_must(sess.autodialed.keys().length() == 2, "dialed once each")
+}
+
+test "runtime: a station of a workspace left while it waits is dialed by nothing" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  send(h, sess, "{\"id\":3,\"call\":\"prefs.set\",\"params\":{\"workspace\":\"" + IT_WS1 + "\"}}")
+  read_me(h, sess)
+  answer_me(h, [IT_WS1, IT_WS2])
+  answer_workspace(h, IT_WS1, [IT_ST1])
+  answer_workspace(h, IT_WS2, [IT_ST2])
+  runtime_integration_must(sess.autodial_waiting.get(IT_WS2 + "/" + IT_ST2).is_some(), "waits")
+  read_me(h, sess)
+  answer_me(h, [IT_WS1])
+  runtime_integration_must(sess.autodial_waiting.keys().length() == 0, "left: waits for nothing")
+  h.rt.advance(views::OTHER_WORKSPACE_DELAY_MS)
+  let _ = h.rt.run_ready()
+  runtime_integration_must(!linked(sess, IT_WS2, IT_ST2) && sess.autodialed.get(IT_WS2 + "/" + IT_ST2).is_none(), "never dialed")
+}
+
+test "runtime: the ways a workspace's stations keep retune its links at once (mesh.setWays), never dialed again" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  read_me(h, sess)
+  answer_me(h, [IT_WS1])
+  answer_workspace(h, IT_WS1, [IT_ST1])
+  let addr = IT_WS1 + "/" + IT_ST1
+  let was = sess.autodialed.get(addr).unwrap_or("")
+  runtime_integration_must(linked(sess, IT_WS1, IT_ST1) && !was.contains("https://team.example.org"), "dialled with the cloud's view")
+  sess.core.ways_keep(IT_WS1, views::KeptWays::{ relays: [views::OwnRelay::{ url: "https://team.example.org", by: None }], off: ["lan"], at: 5.0, station: IT_ST1 })
+  let _ = drain_and_emit(sess)
+  let now = sess.autodialed.get(addr).unwrap_or("")
+  runtime_integration_must(now.contains("https://team.example.org") && now.contains("lan"), "dialled with the ways kept now: " + now)
+  // the cloud's view read again: the same link, nothing dialled again (its ways are the stations')
+  read_me(h, sess)
+  answer_me(h, [IT_WS1])
+  answer_workspace(h, IT_WS1, [IT_ST1])
+  runtime_integration_must(sess.autodialed.get(addr).unwrap_or("") == now && reconcile_station_autodial(sess) == 0, "not dialled again")
 }
 
 /// Answer every held `storage.get` of `key` (the mesh reads the device's key too).
@@ -732,7 +837,6 @@ test "runtime: the connect wizard and the add-profile pages told again as the wo
   runtime_integration_must(emitted("{\"id\":42,") >= 1 && emitted("{\"id\":43,") >= 1, "both told: " + emitted_text())
 }
 
-
 test "runtime: adbShare and adbCard are the core's, no stand-in: what is kept on the device read, the switch kept, told again with the account" {
   let h = Harness::new()
   let sess = signed_in_session(h)
@@ -804,4 +908,68 @@ test "runtime: a view and a streamed part held open over the linked station's me
   send(h, sess, "{\"id\":22,\"call\":\"farview.send\",\"params\":{\"view\":\"v1\"}}")
   runtime_integration_must(emitted("{\"id\":22,\"error\":{\"code\":\"invalid_params\"") == 1, "no bytes: " + emitted_text())
   let _ = drain_and_emit(sess)
+}
+
+test "runtime: memberships and stationDiag are the core's: the workspace's cloud list read as it commits, the station's stream as it drains" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  read_me(h, sess)
+  answer_me(h, [IT_WS1])
+  answer_workspace(h, IT_WS1, [IT_ST1])
+  let st1 = IT_WS1 + "/" + IT_ST1
+  pion_rt_test_emitted_clear()
+  send(h, sess, "{\"id\":30,\"subscribe\":{\"topic\":\"memberships\",\"station\":\"" + st1 + "\"}}")
+  runtime_integration_must(
+    emitted("\"id\":30,\"value\"") == 1 && emitted("当前云端版本暂不支持") == 1,
+    "a cloud from before its list said so: " + emitted_text(),
+  )
+  // the workspace read again with the cloud's list: told, no station asked for it (its link is not up)
+  read_me(h, sess)
+  answer_me(h, [IT_WS1])
+  match h.take_fetch(IT_ORIGIN + "/v1/workspaces/" + IT_WS1) {
+    Some(c) =>
+    h.reply(
+      c,
+      200,
+      "{\"id\":\"" + IT_WS1 + "\",\"name\":\"W\",\"rev\":2,\"members\":[{\"sub\":\"u-a\",\"email\":\"alice@example.com\",\"role\":\"owner\"}]," +
+      "\"stations\":[{\"id\":\"" + IT_ST1 + "\",\"name\":\"S0\",\"online\":true}],\"station_memberships\":[{\"id\":\"" + IT_ST1 + "\",\"workspaces\":[" +
+      "{\"workspace_name\":\"W\",\"home\":true,\"here\":true,\"owners\":[{\"name\":\"Alice\",\"email\":\"alice@example.com\"}]}," +
+      "{\"workspace_name\":\"Lab\",\"home\":false,\"owners\":[{\"name\":\"Bob\",\"email\":\"bob@example.com\"}]}]}]}",
+    )
+    None => panic("no GET /v1/workspaces held")
+  }
+  let _ = h.rt.run_ready()
+  runtime_integration_must(emitted("Bob (bob@example.com)") == 1 && emitted("\"id\":30,\"value\"") == 2, "the cloud's list told once: " + emitted_text())
+  // the station's stream missing: its diagnostics told as the runtime drains it
+  send(h, sess, "{\"id\":31,\"subscribe\":{\"topic\":\"stationDiag\",\"station\":\"" + st1 + "\"}}")
+  runtime_integration_must(emitted("\"id\":31,\"value\"") == 1, "diagnostics: " + emitted_text())
+  sess.core.outbox.tell(sync::CoreEvent::ConnectionChanged(st1, sync::ConnectionState::Reconnecting(2000)))
+  let _ = drain_and_emit(sess)
+  runtime_integration_must(emitted("已连续失败 1 次") >= 1, "a miss told: " + emitted_text())
+  runtime_integration_must(!is_station_online(sess, st1), "the stream not up")
+}
+
+test "runtime: a wait behind the workspace in view dials nothing once its session ends or its account is let go of" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  send(h, sess, "{\"id\":3,\"call\":\"prefs.set\",\"params\":{\"workspace\":\"" + IT_WS1 + "\"}}")
+  read_me(h, sess)
+  answer_me(h, [IT_WS1, IT_WS2])
+  answer_workspace(h, IT_WS1, [IT_ST1])
+  answer_workspace(h, IT_WS2, [IT_ST2])
+  runtime_integration_must(sess.autodial_waiting.get(IT_WS2 + "/" + IT_ST2).is_some(), "waits")
+  // the session ends (a sign-out, another account): its waits let go of
+  let _ = bump_runtime_session_gen(sess)
+  runtime_integration_must(sess.autodial_waiting.keys().length() == 0, "let go of with the session")
+  h.rt.advance(views::OTHER_WORKSPACE_DELAY_MS)
+  let _ = h.rt.run_ready()
+  runtime_integration_must(!linked(sess, IT_WS2, IT_ST2) && sess.autodialed.get(IT_WS2 + "/" + IT_ST2).is_none(), "never dialed")
+  // a wait begun under an account the core has since let go of: dials nothing even where its entry stands
+  sess.autodial_waiting.clear()
+  let _ = reconcile_station_autodial(sess)
+  runtime_integration_must(sess.autodial_waiting.get(IT_WS2 + "/" + IT_ST2).is_some(), "waits again")
+  sess.core.account_epoch += 1L
+  h.rt.advance(views::OTHER_WORKSPACE_DELAY_MS)
+  let _ = h.rt.run_ready()
+  runtime_integration_must(!linked(sess, IT_WS2, IT_ST2), "not dialed for another account")
 }

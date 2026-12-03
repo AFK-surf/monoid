@@ -104,7 +104,8 @@ test("the reader reads the shared chat list as the worker does", { skip: binary 
   db.prepare("INSERT INTO opened_chats(child_station,child,parent_station,parent,key,title,created_at) VALUES ('','a2','','a1','k','Asked',1)").run();
   db.prepare("INSERT INTO opened_chats(child_station,child,parent_station,parent,key,title,created_at) VALUES ('','a3','','a1','k3',NULL,3)").run();
   db.prepare("INSERT INTO opened_chats(child_station,child,parent_station,parent,key,title,created_at) VALUES ('st2','far','','a1','k2',NULL,2)").run();
-  db.prepare("INSERT INTO chat_shares(session,shared,write,by,at) VALUES ('a1',?,1,'p@x',?)").run(JSON.stringify([{ workspace: "w2", name: "Two", used: now }, { workspace: "w3", used: 1 }]), now);
+  // (with the chat it gives kept: one kept with none, from before, shows nowhere)
+  db.prepare("INSERT INTO chat_shares(session,shared,write,by,at,thread) VALUES ('a1',?,1,'p@x',?,1)").run(JSON.stringify([{ workspace: "w2", name: "Two", used: now }, { workspace: "w3", used: 1 }]), now);
   // What is the viewers' own.
   db.prepare("INSERT INTO dismissed (viewer, thread, n, at) VALUES ('p@x', ?, ?, 1)").run(both, last);
   db.prepare("INSERT INTO kept_chats (viewer, thread) VALUES ('p@x', ?)").run(quoted);

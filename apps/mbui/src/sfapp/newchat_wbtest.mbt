@@ -286,7 +286,7 @@ test "a new chat: its station picked in the sheet, its model in the model's pane
     assert_true(!@sf.presented_open_of(@sf.last_presented()))
     assert_true(t.find("GPT-6") is Some(_))
     // cancelled, it sinks back down
-    t.tap_text("取消")
+    t.click(Link, label="取消")
     assert_eq(app.nav.depth(), 1)
   })
 }

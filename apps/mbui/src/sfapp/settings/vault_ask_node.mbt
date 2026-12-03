@@ -907,6 +907,59 @@ let vault_oauth_glyph : Double = 14.0
 let vault_oauth_give_words : @ui.TextStyle = @ui.text_style(size=Caption, leading=L5, color=Fg, w=Full)
 
 ///|
+/// Top-right concentric `×` dismiss button on a two-zone Liquid Glass ask card (28×28 circle at
+/// 12pt from top and right edges, concentric with `card_corner = 26pt`), spinning while `busy()` is true.
+fn ask_top_dismiss_node(
+  v : @view.View,
+  shown : () -> Bool,
+  label : () -> String,
+  busy : () -> Bool,
+  disabled : () -> Bool,
+  press : () -> Unit,
+) -> Unit {
+  v.show(shown, fn(s) {
+    @sf.action_box_node(s, label, fn(_) { press() }, disabled~, fn(b) {
+      @sf.style_node(b, fn() { if @sf.lit_node(b) && !disabled() { vault_dismiss_lit } else { vault_dismiss_style } }, in_row=true)
+      b.pick(busy, fn(m, spins) {
+        if spins {
+          @sf.spinner_node(m, size=14.0) |> ignore
+        } else {
+          @sf.icon_node(m, "close", 14.0, By(fn() { @sf.theme().p.muted })) |> ignore
+        }
+      })
+    })
+    |> ignore
+  })
+}
+
+///|
+/// Quiet note line inside `ask_tray_node`, horizontally inset to `card_pad` (24pt) so its text aligns
+/// with the card's title above the hairline; when `standalone()` is true (no action buttons beneath it),
+/// adds bottom breathing room clear of the 26pt bottom corners.
+fn ask_tray_note_node(
+  v : @view.View,
+  words : () -> String,
+  standalone? : () -> Bool = fn() { false },
+) -> Unit {
+  v.box(fn(n) {
+    n
+    .width_share(Is(1.0))
+    .padding(By(fn() {
+      let p = @sf.card_foot_in(@sf.button_height())
+      let more = @sf.card_pad - p
+      if standalone() {
+        (more, 2.0, more, if 14.0 > p { 14.0 - p } else { 0.0 })
+      } else {
+        (more, 0.0, more, 0.0)
+      }
+    }))
+    |> ignore
+    @sf.words_node(n, words, fn() { @sf.ask_note }) |> ignore
+  })
+  |> ignore
+}
+
+///|
 /// Top-right concentric `×` dismiss button on a Credential Pass card (28×28 circle at 12pt from
 /// top and right edges, concentric with `card_corner = 26pt`), spinning while `vault.deny` is in
 /// flight.
@@ -952,19 +1005,7 @@ fn vault_top_deny_node(
       },
     )
   }
-  v.show(can_deny, fn(s) {
-    @sf.action_box_node(s, label, fn(_) { press() }, disabled=under, fn(b) {
-      @sf.style_node(b, fn() { if @sf.lit_node(b) && !under() { vault_dismiss_lit } else { vault_dismiss_style } }, in_row=true)
-      b.pick(busy, fn(m, spins) {
-        if spins {
-          @sf.spinner_node(m, size=14.0) |> ignore
-        } else {
-          @sf.icon_node(m, "close", 14.0, By(fn() { @sf.theme().p.muted })) |> ignore
-        }
-      })
-    })
-    |> ignore
-  })
+  ask_top_dismiss_node(v, can_deny, label, busy, under, press)
 }
 
 ///|

@@ -27,6 +27,7 @@ import { STILLFAIL_CONNECT } from "../../src/store/rows.ts";
 import { readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { tr, untitled, type Api, configOf, given, titleOf, type Names, authorNames, pictureView, declaredView, entryViews } from "../../src/read/views.ts";
+import { CMFT_CHANNEL_PREFIX, cmftChannelAuthorName, extractLegacyCmftDisplay, isGenericChannelAuthor } from "../../../client/core-ts/src/cmft-display.ts";
 
 export * from "../../src/read/views.ts";
 export { HttpError, tr, untitled, type Api, given, titleOf, type Names, authorNames, pictureView, declaredView, entryViews };
@@ -108,6 +109,9 @@ export function creator(reference: string | null): Json | null {
     const slack = slackCreator(currentStore, reference);
     if (slack !== null) return slack;
   }
+  if (reference.startsWith(CMFT_CHANNEL_PREFIX)) {
+    return { id: reference, name: cmftChannelAuthorName(reference), email: null, via: "comma" };
+  }
   return { id: reference, name: cloudNames.get(reference) ?? reference, email: reference, via: "cloud" };
 }
 
@@ -153,9 +157,18 @@ function origin(t: Pick<ThreadSummary, "thread" | "sessions">): Json {
 
 /// A merged message as lists show it (a thread's latest), with its author's name.
 export function messageView(m: MessageRow, names: Names, s: Store): Json {
+  let text = m.text;
+  let authorName = names(m.authorKind, m.author);
+  if (m.authorKind === "person" && typeof text === "string" && text.startsWith("<cmft-event ")) {
+    const legacy = extractLegacyCmftDisplay(text);
+    if (legacy !== null) {
+      text = legacy.text;
+      if (isGenericChannelAuthor(m.author)) authorName = legacy.sender;
+    }
+  }
   const v: Json = {
-    agentIdentity: m.agentIdentity, seq: m.n, thread: m.thread, ts: m.ts, authorKind: m.authorKind, author: m.author, authorName: names(m.authorKind, m.author),
-    text: m.text, attachments: m.attachments, quotes: m.quotes, declared: m.declared, createdAt: m.createdAt, editedAt: m.editedAt,
+    agentIdentity: m.agentIdentity, seq: m.n, thread: m.thread, ts: m.ts, authorKind: m.authorKind, author: m.author, authorName,
+    text, attachments: m.attachments, quotes: m.quotes, declared: m.declared, createdAt: m.createdAt, editedAt: m.editedAt,
   };
   pictureView(v, names, m.authorKind, m.author);
   if (m.authorKind === "agent") {
@@ -541,7 +554,7 @@ export function chatMarks(station: Store, viewer: Viewer, scope: { sessions: str
   const named = (o: { station: string | null; session: string; title: string | null; led?: true; active?: true }) => ({ ...(o.station !== null ? { station: o.station } : {}), session: o.session, ...(o.title !== null ? { title: o.title } : {}), ...(o.led === true ? { led: true } : {}), ...(o.active === true ? { active: true } : {}) });
   const openers = Object.fromEntries([...store.openers(s, keys)].map(([k, o]) => [k, named(o)]));
   const opened = Object.fromEntries([...store.openedChats(s, keys)].map(([k, list]) => [k, list.map(named)]));
-  const shares = Object.fromEntries([...store.chatShares(s, keys)].map(([k, v]) => [k, { to: v.to.map((t) => t.workspace), write: v.write }]));
+  const shares = Object.fromEntries([...store.rowChatShares(s, keys)].map(([k, v]) => [k, { to: v.to.map((t) => t.workspace), write: v.write }]));
   const clientKeys = Object.fromEntries(keys.flatMap((k) => (s.clientKeys.has(k) ? [[k, s.clientKeys.get(k)!]] : [])));
   const teams = Object.fromEntries(api.connects.flatMap((c) => {
     const name = teamName(s, c.id);
@@ -975,13 +988,12 @@ export function sharedChats(station: Store, archived: boolean, scope: Scope | nu
     if (children.length > 0) row.opened = children;
   }
   // Which other workspaces each is shared with, only those that are.
-  const shares = store.chatShares(s, ids);
+  const shares = store.rowChatShares(s, ids);
   for (const row of rows) {
     if (typeof row.id !== "string") continue;
-    for (const mk of rowKeys(row)) {
-      const shared = shares.get(mk);
-      if (shared) { row.xshare = { to: shared.to.map((t) => t.workspace), write: shared.write }; break; }
-    }
+    // (its own key's share alone, never one of another chat an agent of it takes part in)
+    const shared = shares.get(rowKeys(row)[0] ?? "");
+    if (shared) row.xshare = { to: shared.to.map((t) => t.workspace), write: shared.write };
   }
   return scope === null ? rows : rows.filter((row) => scope.rows.has(String(row.id)));
 }

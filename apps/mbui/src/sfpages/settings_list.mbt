@@ -647,15 +647,25 @@ fn settings_children_of(
       }
       a
     }
-    "experimental" =>
-      @settings.experimental_items(core).map(fn(e) {
+    "experimental" => {
+      let a : Array[(String, String, @settings.Route, String)] = @settings.experimental_items(core).map(fn(e) {
         (
           e.0,
           @sf.t("web-pages.experimental." + e.0 + ".title"),
-          Experimental,
+          @settings.Route::Experimental,
           @sf.t("web-pages.experimental." + e.0 + ".description") + " " + e.0,
         )
       })
+      a.push(
+        (
+          "agyFileInput",
+          @sf.t("web-pages.agyFileInput.title"),
+          @settings.Route::Experimental,
+          @sf.t("web-pages.agyFileInput.description") + " agyFileInput Antigravity agy 文件传参",
+        ),
+      )
+      a
+    }
     "notifications" =>
       [
         ("ways", @sf.t("web-pages.notifications.ways.title"), Notifications, "横幅 声音 角标 图标数字 提醒方式 banner sound badge"),
@@ -865,7 +875,7 @@ let settings_words_network : String = "网络 同步 工作区 省电 耗电 流
 let settings_words_files : String = "缓存 存储 空间 清理 磁盘 下载 文件 cache storage disk space clean clear download"
 
 ///|
-let settings_words_experimental : String = "实验 预览 测试开关 Beta Labs experimental preview feature flag"
+let settings_words_experimental : String = "实验 预览 测试开关 Beta Labs experimental preview feature flag Antigravity agy 文件传参"
 
 ///|
 let settings_words_about : String = "版本 更新 升级 日志 隐私 条款 诊断 about version update upgrade changelog privacy terms log"

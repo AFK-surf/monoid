@@ -218,7 +218,8 @@ test "wide: sub-chats bar entry excludes non-led chats, opens popover, navigates
   t2.run_for(@ui.move_most_ms)
   assert_eq(t2.query(Button, label="已完成").unwrap().expanded, Some(true))
   assert_true(t2.query(Button, label="给设置页加一个深色模式开关") is Some(_))
-  assert_true(t2.find("做完了：开关和三处颜色都改好了") is Some(_))
+  // (its line as a chat list's row says it: the check its lead, what follows it in words)
+  assert_true(t2.find("开关和三处颜色都改好了") is Some(_))
   t2.click(Button, label="已完成")
   t2.run_for(@ui.move_most_ms)
   assert_eq(t2.query(Button, label="已完成").unwrap().expanded, Some(false))
@@ -330,6 +331,41 @@ test "small: chat-lineage breadcrumb navigates and chat-subchats-pop sheet exclu
   assert_eq(t2.audit(), [])
   assert_true(t2.query(Button, label="安卓构建与冒烟测试") is Some(_))
   assert_true(t2.query(Button, label="给产品评审建的独立讨论") is None)
+}
+
+///|
+/// The sessions on the phone's stack, root first (Home as "").
+fn stack_sessions() -> Array[String] {
+  app.nav.pages().map(fn(p) { if p is Chat(r) { r.session } else { "" } })
+}
+
+///|
+test "small: a crumb goes up to its chat the way back goes, the sub-chat sliding off to the right, never pushed over it" {
+  let calls : Array[Made] = []
+  let t = decide_core(calls, "chat-lineage")
+  t.draw()
+  assert_eq(stack_sessions(), ["", "s-c1"])
+  guard t.query(Link, label="任务拆分") is Some(crumb) else { fail("expected the parent crumb") }
+  t.click(Link, label="任务拆分")
+  t.run_for(@ui.move_most_ms / 4.0)
+  // (the sub-chat's crumb, on the page going away: off to the right as back's is, a push's the left)
+  guard t.query(Link, label="任务拆分") is Some(going) else { fail("expected the sub-chat still sliding away") }
+  assert_true(going.rect.0 > crumb.rect.0 + 20.0, msg="the sub-chat went left: \{Repr(crumb.rect)} -> \{Repr(going.rect)}")
+  t.run_for(@ui.move_most_ms)
+  // (not on the stack before: put under the sub-chat, which went)
+  assert_eq(stack_sessions(), ["", "s-c4"])
+  assert_eq(t.audit(), [])
+  // (on the stack under it: back to it, those over it taken off)
+  @sfbase.open_page(Chat({ station: "ws1/st1", session: "s-c1", title: "", station_name: "" }))
+  t.run_for(@ui.move_most_ms)
+  assert_eq(stack_sessions(), ["", "s-c4", "s-c1"])
+  guard t.query(Link, label="任务拆分") is Some(crumb) else { fail("expected the parent crumb again") }
+  t.click(Link, label="任务拆分")
+  t.run_for(@ui.move_most_ms / 4.0)
+  guard t.query(Link, label="任务拆分") is Some(going) else { fail("expected the sub-chat sliding away again") }
+  assert_true(going.rect.0 > crumb.rect.0 + 20.0, msg="the sub-chat went left: \{Repr(crumb.rect)} -> \{Repr(going.rect)}")
+  t.run_for(@ui.move_most_ms)
+  assert_eq(stack_sessions(), ["", "s-c4"])
 }
 
 ///|
@@ -622,7 +658,7 @@ test "wide: tall subchats popover stands in the room above its pill, collapses d
   assert_eq(t.audit().filter(fn(f) { !f.contains("edge_node.mbt") }), [])
   assert_eq(t.query(Button, label="已完成").unwrap().expanded, Some(true))
   assert_true(t.query(Button, label="给设置页加一个深色模式开关") is Some(_))
-  assert_true(t.find("已完成：开关和三处颜色都改好了") is Some(_))
+  assert_true(t.find("开关和三处颜色都改好了") is Some(_), msg="what follows its check")
   // Bare "已完成" appears only once (the section heading), never duplicated as a row secondary line
   let bare_done_words = t.words().filter(fn(w) { w.0 == "已完成" && w.5 > 0.5 })
   assert_eq(bare_done_words.length(), 1, msg="bare 已完成 must only appear as section heading: \{Repr(bare_done_words)}")
@@ -767,7 +803,7 @@ test "wide: done-only subchats popover leads with its 3 done ones (no 已完成 
   for title in ["给设置页加一个深色模式开关", "排查首页列表滚动掉帧", "补齐弹窗无障碍语义标签"] {
     assert_true(t.query(Button, label=title) is Some(_), msg=title)
   }
-  assert_true(t.find("已完成：开关和三处颜色都改好了") is Some(_))
+  assert_true(t.find("开关和三处颜色都改好了") is Some(_), msg="what follows its check")
   let bare_done = t.words().filter(fn(w) { w.0 == "已完成" && w.5 > 0.5 })
   assert_eq(bare_done.length(), 0, msg="bare 已完成 must not show on done rows: \{Repr(bare_done)}")
   assert_eq(t.query(Button, label="已归档").unwrap().expanded, Some(false))

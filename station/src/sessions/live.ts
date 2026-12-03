@@ -104,6 +104,15 @@ export class LiveHub {
   #count: { of: (key: string) => SessionUsage | null; ask: (key: string) => void; flush?: (key: string) => Promise<void> } | null = null;
   /// Where what the sessions at work say goes (api/events.ts: every stream whose viewer sees them).
   heldTold: ((key: string, message: LiveMessage) => void) | null = null;
+  readonly #heldListeners = new Set<(key: string, message: LiveMessage) => void>();
+
+  /// Subscribes an additional observer to live events of running sessions (e.g. CMFT v2 draft streaming).
+  addHeldListener(listener: (key: string, message: LiveMessage) => void): () => void {
+    this.#heldListeners.add(listener);
+    return () => {
+      this.#heldListeners.delete(listener);
+    };
+  }
   /// Where each watched transcript's length goes as it changes (the store: its session's summary says it).
   lengths: ((key: string, n: number) => void) | null = null;
   /// Where a transcript's past is read (agents.ts: the readers); none (tests): here.
@@ -371,8 +380,15 @@ export class LiveHub {
         }
         for (const [id, inBrief, held] of to) {
           try {
-            if (held) this.heldTold?.(key, briefOf(message));
-            else {
+            if (held) {
+              const out = briefOf(message);
+              this.heldTold?.(key, out);
+              for (const fn of this.#heldListeners) {
+                try {
+                  fn(key, out);
+                } catch {}
+              }
+            } else {
               const sub = this.#subs.get(id);
               if (sub !== undefined) sub.listener(inBrief ? briefOf(message) : message);
             }

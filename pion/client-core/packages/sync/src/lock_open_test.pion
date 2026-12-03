@@ -647,6 +647,9 @@ test "lock handOver and confirmSigner: no call before its time; moved, done; els
   let cloud2 = LwCloud::new(rt2)
   cloud2.wire(core2)
   let _ = lw_call(core2, 2, "lock.handOver", "{\"workspace\":\"" + LW_WS + "\"}")
+  // (the lock and the logs it binds read first, within the call's one wait)
+  rt2.advance(LOCK_ASKED_MS + 1)
+  let _ = rt2.run_ready()
   lw_must(lw_err(lw_frame(lw_frames(core2), 2)) == "forbidden", "after it, not on the person's own lock here: refused")
   let _ = lw_call(core2, 3, "lock.confirmSigner", "{\"workspace\":\"" + LW_WS + "\"}")
   lw_must(lw_err(lw_frame(lw_frames(core2), 3)) == "personal_outside", "confirmSigner: personal_outside")
@@ -659,6 +662,8 @@ test "lock handOver and confirmSigner: no call before its time; moved, done; els
     Err(e) => panic("moved: " + e)
   }
   let _ = lw_call(core2, 4, "lock.handOver", "{\"workspace\":\"" + LW_WS + "\"}")
+  rt2.advance(LOCK_ASKED_MS + 1)
+  let _ = rt2.run_ready()
   lw_must(lw_ok(lw_frame(lw_frames(core2), 4)), "moved already: done")
   LW_NOW.clear()
 }

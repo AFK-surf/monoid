@@ -135,15 +135,25 @@ fn write_atomic_bytes(path : String, data : Bytes) -> Bool {
   hc_path_write_atomic(path.as_cstr(), s.as_cstr(), data.length()) == 0
 }
 
-fn random_hex_str(nbytes : Int) -> String {
+fn random_hex_result(nbytes : Int) -> Result[String, String] {
   let lp = ptr_alloc(4L)
   let p = hc_random_hex(nbytes, lp)
   let n = if ptr_is_null(p) { 0 } else { ptr_read_i32(lp, 0L) }
   ptr_free(lp)
-  if ptr_is_null(p) { return "0123456789abcdef" }
+  if ptr_is_null(p) || n != nbytes * 2 {
+    if !ptr_is_null(p) { ptr_free(p) }
+    return Err("cannot generate random bytes")
+  }
   let s = bytes_from_ptr(p, n).to_string()
   ptr_free(p)
-  s
+  Ok(s)
+}
+
+fn random_hex_str(nbytes : Int) -> String {
+  match random_hex_result(nbytes) {
+    Ok(s) => s
+    Err(_) => "0123456789abcdef"
+  }
 }
 
 fn drive_base_name(path : String) -> String {

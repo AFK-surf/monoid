@@ -23,6 +23,19 @@ final class AdbCore {
     /** To the core (android_core.c registers it once the core's classes are found); nothing before the core runs. */
     static native void send(String json);
 
+    /**
+     * Set by android_core.c once it has registered {@link #send} and its core runs (cleared as the core stops): before
+     * then (the process just started, the core's library not loaded yet, or its engine not started) nothing is sent,
+     * and the caller is told the core is not running, as it retries (AdbShare.followSwitch) or answers so, instead of
+     * the runtime's UnsatisfiedLinkError for a native not yet bound or a call no engine takes.
+     */
+    static volatile boolean bound;
+
+    private static void sent(String json) {
+        if (!bound) throw new IllegalStateException("the core is not running yet");
+        send(json);
+    }
+
     /** A call's answer: its `ok`, or the core's error's message (and its code, for one that goes by which it was). */
     interface Answer {
         void ok(Object value);
@@ -62,7 +75,7 @@ final class AdbCore {
             m.put("id", id);
             m.put("call", name);
             m.put("params", params == null ? new JSONObject() : params);
-            send(m.toString());
+            sent(m.toString());
         } catch (Throwable e) {
             calls.remove(id);
             if (answer != null) main.post(() -> answer.error(String.valueOf(e)));
@@ -77,7 +90,7 @@ final class AdbCore {
             JSONObject m = new JSONObject();
             m.put("id", id);
             m.put("subscribe", new JSONObject().put("topic", topic));
-            send(m.toString());
+            sent(m.toString());
         } catch (Throwable e) {
             topics.remove(id);
             Host.log("adb core: " + e);
@@ -89,7 +102,7 @@ final class AdbCore {
     static void unfollow(long id) {
         if (topics.remove(id) == null) return;
         try {
-            send(new JSONObject().put("id", id).put("unsubscribe", true).toString());
+            sent(new JSONObject().put("id", id).put("unsubscribe", true).toString());
         } catch (Throwable e) {
             Host.log("adb core: " + e);
         }
@@ -126,7 +139,7 @@ final class AdbCore {
             m.put("id", id);
             m.put("call", h.getString("call"));
             m.put("params", params);
-            send(m.toString());
+            sent(m.toString());
         } catch (Throwable e) {
             parts.remove(id);
             Host.log("adb core: a part not asked: " + e);
@@ -135,7 +148,7 @@ final class AdbCore {
         return () -> {
             if (parts.remove(id) == null) return;
             try {
-                send(new JSONObject().put("id", id).put("cancel", true).toString());
+                sent(new JSONObject().put("id", id).put("cancel", true).toString());
             } catch (Throwable e) {
                 Host.log("adb core: " + e);
             }

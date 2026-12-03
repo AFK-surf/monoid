@@ -28,9 +28,51 @@ fn phone_lends_said() -> Bool {
 }
 
 ///|
-/// The card of request `card` (as it says it now) in `v` (phone_card's, as nodes): its words, and its answer where it is
-/// the viewer's and a core is there (answered in place once decided), else whose it is. `how`: settings' 共享调试
-/// opened, where this device is to be approved first.
+/// Send `adb.decide` for phone request `card` (`yes`: allow with `scope()`, else deny).
+fn phone_decide(
+  core : Core,
+  station : String,
+  card : () -> PhoneCard,
+  scope : () -> String,
+  yes : Bool,
+) -> Unit {
+  if core.read_only != "" {
+    (core.say)(core.read_only)
+    return
+  }
+  let request = @signals.untracked(card).request
+  let k = "phone/" + request
+  vault_pending[k] = yes
+  // (Wireless debugging the app may turn on itself: on as it is allowed, as the switch turned on does)
+  let turn_on = @signals.untracked(phone_lends_said) &&
+    !flag(@signals.untracked(fn() { (core.topic)("adbShare", Map([])).get().value }), "on")
+  if yes && turn_on {
+    adb_turn(core, true)
+  } else if yes {
+    adb_switch_on()
+  }
+  let params : Array[(String, Json)] = [("station", str(station)), ("request", str(request))]
+  if yes {
+    params.push(("scope", str(@signals.untracked(scope))))
+  }
+  (core.call)("adb.decide", obj(params), fn(r) {
+    match r {
+      Err(e) => {
+        vault_pending.remove(k)
+        let what = tr(if yes { "android-settings.vault.act.allowWhat" } else { "android-settings.vault.act.denyWhat" })
+        (core.say)(fill("android-misc.act.failed", [("what", what), ("error", error_text(e))]))
+      }
+      Ok(_) => ()
+    }
+  })
+}
+
+///|
+/// The card of request `card` (as it says it now) in `v` (phone_card's, as nodes): two-zone iOS 27
+/// Liquid Glass card (`vault_pass_card_node` + `ask_tray_node`), with title, reason, and top-right
+/// concentric `×` to deny while open and the viewer's, and its answer tray under a hairline (answered
+/// in place once decided), else whose it is. `how`: settings' 共享调试 opened, where this device is
+/// to be approved first.
 pub fn phone_card_node(
   v : @view.View,
   core : Core?,
@@ -38,24 +80,71 @@ pub fn phone_card_node(
   card : () -> PhoneCard,
   how? : () -> Unit = fn() {  },
 ) -> Unit {
-  @sf.ask_card_node(v, fn(k) {
-    @sf.ask_words_node(k, fn() { tr("android-misc.adb.ask.chat.title") }, fn() { card().reason }) |> ignore
-    let answers = fn() { core is Some(_) && card().mine }
+  let answers = fn() { core is Some(_) && card().mine }
+  let key = fn() { "phone/" + card().request }
+  let pending = fn() { vault_pending.get(key()) }
+  let under = fn() {
+    match core {
+      Some(c) => pending() is Some(_) || is_doing(c, ["adb.decide"], [("station", station), ("request", card().request)])
+      None => pending() is Some(_)
+    }
+  }
+  let can_deny = fn() { answers() && card().ended is None }
+  vault_pass_card_node(v, fn(k) {
+    k.box(fn(what) {
+      @sf.style_node(what, fn() { @sf.ask_what })
+      what.padding(Is((@sf.card_pad, 18.0, @sf.card_pad, 12.0))) |> ignore
+      what.box(fn(head) {
+        @sf.style_node(head, fn() { vault_head_wrap }, in_row=true)
+        head.box(fn(title_col) {
+          @sf.style_node(title_col, fn() { vault_head_title })
+          title_col
+          .words_runs(By(fn() { [@ui.span(tr("android-misc.adb.ask.chat.title"), weight=600, color=@sf.theme().p.text)] }))
+          .words_look(By(fn() { @ui.style_words(@sf.ask_title) }))
+          .ink(By(fn() { @ui.style_ink(@sf.ask_title) }))
+          |> ignore
+        })
+        |> ignore
+        match core {
+          Some(c) =>
+            ask_top_dismiss_node(
+              head,
+              can_deny,
+              fn() { tr("android-settings.vault.act.deny") },
+              fn() { pending() == Some(false) },
+              under,
+              fn() { phone_decide(c, station, card, fn() { "" }, false) },
+            )
+          None => ()
+        }
+      })
+      |> ignore
+      what.show(fn() { card().reason != "" }, fn(n) {
+        @sf.words_node(n, fn() { card().reason }, fn() { @sf.ask_note }) |> ignore
+      })
+    })
+    |> ignore
     k.show(fn() { answers() || card().who.unwrap_or("") != "" }, fn(s) {
+      s.width_share(Is(1.0)) |> ignore
       s.pick(answers, fn(p, here) {
+        p.width_share(Is(1.0)) |> ignore
         match (here, core) {
           (true, Some(core)) =>
             answered_in_place_node(
               p,
               fn() { card().ended.map(fn(e) { (e.0 == "granted", [@ui.span(phone_outcome_words(e.0, e.1, e.2))]) }) },
-              fn(a) { phone_foot_node(a, core, station, card, how) },
+              fn(a) {
+                ask_tray_node(a, fn(tray) { phone_foot_node(tray, core, station, card, how) })
+              },
             )
-          _ => @sf.words_node(p, fn() { card().who.unwrap_or("") }, fn() { @sf.ask_note }) |> ignore
+          _ =>
+            ask_tray_node(p, fn(tray) {
+              ask_tray_note_node(tray, fn() { card().who.unwrap_or("") }, standalone=fn() { true })
+            })
         }
       })
     })
   })
-  |> ignore
 }
 
 ///|
@@ -74,9 +163,10 @@ fn phone_lacks(core : Core, request : String) -> (String, Bool)? {
 }
 
 ///|
-/// Its answer in `v` (phone_foot's, as nodes), as the card and the core say it now: 允许 (for the length chosen), 拒绝,
-/// and the length's choice; where it cannot be allowed here yet, why, and 查看步骤 (`how`) in 允许's place for a device to
-/// be approved. Pressed, the one pressed turns and neither takes a press till the core has it.
+/// Its answer tray in `v` (phone_foot's, as nodes), as the card and the core say it now: 允许 (for the length chosen)
+/// and the length's choice (deny lives in the card's top-right `×`); where it cannot be allowed here yet, why, and
+/// 查看步骤 (`how`) in 允许's place for a device to be approved. Pressed, the one pressed turns and neither takes a
+/// press till the core has it.
 fn phone_foot_node(v : @view.View, core : Core, station : String, card : () -> PhoneCard, how : () -> Unit) -> Unit {
   // (whether this device lends its own adb: asked of its host as the answer is made, phone_lends_said reads it)
   adb_phone_node(v) |> ignore
@@ -92,65 +182,30 @@ fn phone_foot_node(v : @view.View, core : Core, station : String, card : () -> P
   }
   let pending = fn() { vault_pending.get(key()) }
   let under = fn() { pending() is Some(_) || is_doing(core, ["adb.decide"], [("station", station), ("request", card().request)]) }
-  let decide = fn(yes : Bool) {
-    if core.read_only != "" {
-      (core.say)(core.read_only)
-      return
+  // (0: 允许; 1: 查看步骤; 2: neither, a station from before)
+  let first = fn() {
+    match lacks() {
+      None => 0
+      Some((_, true)) => 1
+      Some(_) => 2
     }
-    let request = @signals.untracked(card).request
-    let k = "phone/" + request
-    vault_pending[k] = yes
-    // (Wireless debugging the app may turn on itself: on as it is allowed, as the switch turned on does)
-    let turn_on = @signals.untracked(phone_lends_said) &&
-      !flag(@signals.untracked(fn() { (core.topic)("adbShare", Map([])).get().value }), "on")
-    if yes && turn_on {
-      adb_turn(core, true)
-    } else if yes {
-      adb_switch_on()
-    }
-    let params : Array[(String, Json)] = [("station", str(station)), ("request", str(request))]
-    if yes {
-      params.push(("scope", str(@signals.untracked(scope))))
-    }
-    (core.call)("adb.decide", obj(params), fn(r) {
-      match r {
-        Err(e) => {
-          vault_pending.remove(k)
-          let what = tr(if yes { "android-settings.vault.act.allowWhat" } else { "android-settings.vault.act.denyWhat" })
-          (core.say)(fill("android-misc.act.failed", [("what", what), ("error", error_text(e))]))
-        }
-        Ok(_) => ()
-      }
-    })
   }
   v.show(fn() { lacks() is Some(_) }, fn(s) {
-    @sf.words_node(
+    s.width_share(Is(1.0)) |> ignore
+    ask_tray_note_node(
       s,
       fn() { fill("android-misc.adb.ask.first", [("step", lacks().map(fn(l) { l.0 }).unwrap_or(""))]) },
-      fn() { @sf.ask_note },
+      standalone=fn() { first() == 2 },
     )
-    |> ignore
   })
   let picks = fn() { scopes().length() >= 2 && lacks() is None }
   let allow_btn = fn(p : @view.View) {
     @sf.button_node(
       p,
       fn() { tr("android-settings.vault.act.allow") },
-      fn() { decide(true) },
+      fn() { phone_decide(core, station, card, scope, true) },
       tone=Primary,
       busy=fn() { pending() == Some(true) },
-      disabled=under,
-      card_words=true,
-    )
-    |> ignore
-  }
-  let deny_btn = fn(p : @view.View) {
-    @sf.button_node(
-      p,
-      fn() { tr("android-settings.vault.act.deny") },
-      fn() { decide(false) },
-      tone=Ghost,
-      busy=fn() { pending() == Some(false) },
       disabled=under,
       card_words=true,
     )
@@ -166,61 +221,49 @@ fn phone_foot_node(v : @view.View, core : Core, station : String, card : () -> P
     )
     |> ignore
   }
+  let action_row = fn(at : @view.View) {
+    at.box(fn(f) {
+      @sf.style_node(f, fn() { @sf.ask_foot.then(@ui.css("w=Full")) })
+      f.wraps(By(fn() { Some(@sf.ask_foot_lines()) }), reverse=true) |> ignore
+      f.pick(fn() { first() == 0 }, fn(p, allow) {
+        if allow {
+          allow_btn(p)
+        } else {
+          @sf.button_node(p, fn() { tr("android-misc.adb.ask.how") }, how, tone=Primary, card_words=true) |> ignore
+        }
+      })
+    })
+    |> ignore
+  }
   // its buttons, last in the card's foot corners; how long beside them across the foot where it has the room
   // (concentric with the end corner), else on a line of its own over them (vault_foot_node's one_of)
-  v.pick(picks, fn(r, two) {
-    r.width_share(Is(1.0)) |> ignore
-    if !two {
-      @sf.ask_buttons_node(r, fn(f) {
-        // (0: 允许; 1: 查看步骤; 2: neither, a station from before)
-        let first = fn() {
-          match lacks() {
-            None => 0
-            Some((_, true)) => 1
-            Some(_) => 2
-          }
-        }
-        f.show(fn() { first() != 2 }, fn(s) {
-          s.pick(fn() { first() == 0 }, fn(p, allow) {
-            if allow {
-              allow_btn(p)
-            } else {
-              @sf.button_node(p, fn() { tr("android-misc.adb.ask.how") }, how, tone=Primary, card_words=true) |> ignore
-            }
-          })
-        })
-        deny_btn(f)
-      })
-      |> ignore
-    } else {
-      // (the first that has the room whole: how long beside the buttons, else on its own line over them)
-      r.row(Is(true)).one_of(Is(true)) |> ignore
-      r.box(fn(f) {
-        @sf.style_node(f, fn() { @sf.ask_foot_chosen_end() }, in_row=true)
-        f.wraps(By(fn() { Some(@sf.ask_foot_lines()) }), reverse=true) |> ignore
-        f.box(fn(g) {
-          @sf.style_node(g, fn() { @sf.ask_foot })
-          allow_btn(g)
-          deny_btn(g)
-        })
-        |> ignore
-        choice(f)
-      })
-      |> ignore
-      r.box(fn(w) {
-        w.box(fn(o) {
-          @sf.style_node(o, fn() { ask_over.then(@sf.over_foot_reach(@sf.button_height())) })
-          choice(o)
-        })
-        |> ignore
-        @sf.ask_buttons_node(w, fn(f) {
+  v.show(fn() { first() != 2 }, fn(act) {
+    act.width_share(Is(1.0)) |> ignore
+    act.pick(picks, fn(r, two) {
+      r.width_share(Is(1.0)) |> ignore
+      if !two {
+        action_row(r)
+      } else {
+        // (the first that has the room whole: how long beside the button, else on its own line over it)
+        r.row(Is(true)).one_of(Is(true)) |> ignore
+        r.box(fn(f) {
+          @sf.style_node(f, fn() { @sf.ask_tray_chosen_end() }, in_row=true)
+          f.wraps(By(fn() { Some(@sf.ask_foot_lines()) }), reverse=true) |> ignore
           allow_btn(f)
-          deny_btn(f)
+          choice(f)
         })
         |> ignore
-      })
-      |> ignore
-    }
+        r.box(fn(w) {
+          w.box(fn(o) {
+            @sf.style_node(o, fn() { ask_over })
+            choice(o)
+          })
+          |> ignore
+          action_row(w)
+        })
+        |> ignore
+      }
+    })
   })
 }
 
