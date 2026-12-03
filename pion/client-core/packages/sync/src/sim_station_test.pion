@@ -4163,6 +4163,9 @@ test "E2E 20: W25b GET /chats?marks=1&own=1 re-read, targeted invalidation witho
   let _ = rt.run_ready()
   rt.advance(30)
   let _ = rt.run_ready()
+  // (its one read `EVENTS_COALESCE_MS` after the event: sync.ts `#marksRead`)
+  rt.advance(400)
+  let _ = rt.run_ready()
 
   // RowsMemo must NOT have been wiped!
   sim_station_must(core.rows_memo.cached_count() == 2, "marks_dirty must NOT wipe RowsMemo")

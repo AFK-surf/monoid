@@ -92,6 +92,7 @@ fn ClientCore::handle_call(self : ClientCore, req : protocol::CoreRequest, id : 
     "fill.start" => return self.call_fill(id, call_name, params)
     "fill.stop" => return self.call_fill(id, call_name, params)
     "fill.stopAll" => return self.call_fill(id, call_name, params)
+    "workspace.setRelays" | "workspace.setWay" => return self.call_ways_set(id, call_name, params)
     _ => ()
   }
   if is_choose_call(call_name) {
@@ -146,6 +147,7 @@ fn ClientCore::handle_call(self : ClientCore, req : protocol::CoreRequest, id : 
     "composer.focused" => self.call_composer_focused(req, id, params)
     "composer.error" => self.call_composer_error(req, id, params)
     "composer.remove" => self.call_composer_remove(req, id, params)
+    "composer.retry" => self.call_composer_retry(id, params)
     "composer.restore" => self.call_composer_restore(req, id, params)
     "composer.carry" => self.call_composer_carry(req, id, params)
     "composer.starting" => self.call_composer_starting(req, id, params)

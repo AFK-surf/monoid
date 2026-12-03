@@ -169,7 +169,7 @@ fn ClientCore::topic_shown(self : ClientCore, topic : protocol::Topic) -> Unit {
     self.search_shown(topic, false)
   } else if topic.name == "driveTransfers" {
     self.drive_transfers_shown(topic)
-  } else if topic.name == "screens" || topic.name == "terminals" {
+  } else if views::owed_read_of(topic.name).is_some() {
     self.station_memory_shown(topic)
   } else if topic.name == "drive" {
     self.drive_shown(topic)
@@ -200,11 +200,16 @@ fn ClientCore::topic_shown(self : ClientCore, topic : protocol::Topic) -> Unit {
 fn ClientCore::station_stream_opened(self : ClientCore, st : String) -> Unit {
   self.downloads_station_back(st)
   self.fill_station_back(st)
-  self.read_drive_transfers(st)
+  // (its transfers only while its workspace's list is shown, which reads every station of it as it starts: the stream
+  // tells each change meanwhile, `transfers.ts` `install`)
+  if self.drive_transfers_in_use(st) {
+    self.read_drive_transfers(st)
+  }
   self.drive_watch_station_back(st)
   self.projects_info_station_back(st)
-  self.read_station_memory("screens", st)
-  self.read_station_memory("terminals", st)
+  // (its screens and terminals only where something shows them, else owed till something does: `#readOrOwe`)
+  self.station_memory_read_or_owe("screens", st)
+  self.station_memory_read_or_owe("terminals", st)
   self.station_choices_opened(st)
   self.ws_settings_opened(st)
   self.ways_opened(st)

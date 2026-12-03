@@ -65,7 +65,8 @@ fn ClientCore::wire_station_hooks(
         k(effect::Exit::Succeeded(()))
       })
     })
-    self.schedule_marks_read(station, sync, [], [], true)
+    // (all its marks, as a reading afresh reads them: at once, `#marksWhole`)
+    self.schedule_marks_read(station, sync, [], [], true, at_once=true)
     sync.schedule_lock_refresh(rt)
     // (its stream missed what changed: read afresh, its lists and its history as a stream opening reads them)
     self.history_stream_opened(station)
@@ -402,11 +403,12 @@ fn ClientCore::schedule_marks_read(
   sessions : Array[String],
   threads : Array[Int],
   whole : Bool,
+  at_once : Bool = false,
 ) -> Unit {
   let mw = match self.marks_wanted.get(station) {
     Some(existing) => existing
     None => {
-      let created = MarksWanted::{ in_flight: false, whole: false, sessions: [], threads: [] }
+      let created = MarksWanted::{ in_flight: false, gathering: false, gone: false, whole: false, sessions: [], threads: [] }
       self.marks_wanted.set(station, created)
       created
     }
@@ -423,8 +425,38 @@ fn ClientCore::schedule_marks_read(
   if mw.in_flight {
     return
   }
-  mw.in_flight = true
-  self.drain_marks_wanted(station, sync, mw)
+  if at_once {
+    mw.in_flight = true
+    self.drain_marks_wanted(station, sync, mw)
+    return
+  }
+  if mw.gathering {
+    return
+  }
+  // (a burst of events naming the viewer's marks makes one read, `EVENTS_COALESCE_MS` after the first: sync.ts
+  // `#marksRead`; the link's own, a link made again gathering afresh)
+  mw.gathering = true
+  let _ = self.rt.fork_quiet_named("marks-gather:" + station, fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+    // timer: debounce a burst of events naming the viewer's marks (`EVENTS_COALESCE_MS`)
+    effect::sleep_k(views::EVENTS_COALESCE_MS, fn(_ex : effect::Exit[Unit]) -> Unit {
+      mw.gathering = false
+      if !mw.gone && !mw.in_flight {
+        mw.in_flight = true
+        self.drain_marks_wanted(station, sync, mw)
+      }
+      fk(effect::Exit::Succeeded(()))
+    })
+  })
+}
+
+/// The marks gathered for `station` let go of (its link, its workspace or the account gone): a read it waits on asks
+/// nothing.
+fn ClientCore::marks_let_go(self : ClientCore, station : String) -> Unit {
+  match self.marks_wanted.get(station) {
+    Some(mw) => mw.gone = true
+    None => ()
+  }
+  self.marks_wanted.remove(station)
 }
 
 fn ClientCore::drain_marks_wanted(
@@ -456,7 +488,7 @@ fn ClientCore::drain_marks_wanted(
     sync.fetch_marks_k(
       effect::priority_shown(),
       fn(_ex : effect::Exit[Array[String]]) -> Unit {
-        if mw.whole || mw.sessions.length() > 0 || mw.threads.length() > 0 {
+        if !mw.gone && (mw.whole || mw.sessions.length() > 0 || mw.threads.length() > 0) {
           self.drain_marks_wanted(station, sync, mw)
         } else {
           mw.in_flight = false
