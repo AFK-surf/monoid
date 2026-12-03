@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [9ede66d87](https://github.com/AFK-surf/monoid/commit/9ede66d87f1250e5237ec7a9e0187ac40cf0312e) fix(ui): fix the info and received icons converted | 0 | 0 | 0 | 31.96 |  | 36.13 | 73.18 | 124.85 | 117.01 |
 | [f371c7a85](https://github.com/AFK-surf/monoid/commit/f371c7a85dee0c7e578b542d03bdc497afe180b2) fix(station): cut side-mac runtime, fix idle door  | 0 | 0 | 0 | 31.96 |  | 36.13 | 73.18 | 124.85 | 117.01 |
 | [a08998ffb](https://github.com/AFK-surf/monoid/commit/a08998ffbd4a940ba3696c9ae69eb10f266e49bd) fix(station): tighten agy silent stall timeout and | 0 | 0 | 0 | 31.96 |  | 36.13 | 73.18 | 124.85 | 117.01 |
 | [9fefd94a8](https://github.com/AFK-surf/monoid/commit/9fefd94a83b5ea5590be36ebed1e66c7cd3fc436) fix(station,core,mbui): send a login's local start | 0 | 0 | 0 | 31.96 |  | 36.13 | 73.18 | 124.85 | 117.01 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [da86c27f8](https://github.com/AFK-surf/monoid/commit/da86c27f8d93d7db0901a294d7ee603454f33270) feat(pion-core): vault foundation in one package ( | 0 | 0 | 0 | 31.88 |  | 36.04 | 72.77 | 124.8 | 123.37 |
 | [3e6c1a116](https://github.com/AFK-surf/monoid/commit/3e6c1a116eea65a7391c6e7a27478ff1129a48b8) ci(pion-station-main): run the host's two-station  | 0 | 0 | 0 | 31.88 |  | 36.04 | 72.77 | 124.8 | 123.37 |
 | [1905667c4](https://github.com/AFK-surf/monoid/commit/1905667c44eafc4d320d3030951bf8dd7457d29d) fix(cmft): separate human display text from <cmft- | 0 | 0 | 0 | 31.88 |  | 36.04 | 72.77 | 124.42 | 106.94 |
-| [cf8787787](https://github.com/AFK-surf/monoid/commit/cf87877877d7ccc4a20c006e674834633ebc150c) feat(pion-core): cut cold-start fan-out, send comp | 0 | 0 | 0 | 31.87 |  | 36.03 | 72.77 | 124.83 | 118.15 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [9ede66d87](https://github.com/AFK-surf/monoid/commit/9ede66d87f1250e5237ec7a9e0187ac40cf0312e) fix(ui): fix the info and received icons converted | 0.62 | 0.82 | 3.16 | 4.16 | 7.73 | 2.34 | 6.53 | 59.7 |
 | [f371c7a85](https://github.com/AFK-surf/monoid/commit/f371c7a85dee0c7e578b542d03bdc497afe180b2) fix(station): cut side-mac runtime, fix idle door  | 0.62 | 0.82 | 3.16 | 4.16 | 7.73 | 2.34 | 6.53 | 59.39 |
 | [a08998ffb](https://github.com/AFK-surf/monoid/commit/a08998ffbd4a940ba3696c9ae69eb10f266e49bd) fix(station): tighten agy silent stall timeout and | 0.62 | 0.82 | 3.16 | 4.16 | 7.73 | 2.34 | 6.53 | 59.13 |
 | [9fefd94a8](https://github.com/AFK-surf/monoid/commit/9fefd94a83b5ea5590be36ebed1e66c7cd3fc436) fix(station,core,mbui): send a login's local start | 0.62 | 0.82 | 3.16 | 4.16 | 7.73 | 2.34 | 6.53 | 58.87 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [da86c27f8](https://github.com/AFK-surf/monoid/commit/da86c27f8d93d7db0901a294d7ee603454f33270) feat(pion-core): vault foundation in one package ( | 0.62 | 0.82 | 3.15 | 4.16 | 7.71 | 2.33 | 6.51 | 59.26 |
 | [3e6c1a116](https://github.com/AFK-surf/monoid/commit/3e6c1a116eea65a7391c6e7a27478ff1129a48b8) ci(pion-station-main): run the host's two-station  | 0.62 | 0.82 | 3.15 | 4.16 | 7.71 | 2.33 | 6.51 | 59.13 |
 | [1905667c4](https://github.com/AFK-surf/monoid/commit/1905667c44eafc4d320d3030951bf8dd7457d29d) fix(cmft): separate human display text from <cmft- | 0.62 | 0.82 | 3.15 | 4.16 | 7.71 | 2.33 | 6.51 | 59 |
-| [cf8787787](https://github.com/AFK-surf/monoid/commit/cf87877877d7ccc4a20c006e674834633ebc150c) feat(pion-core): cut cold-start fan-out, send comp | 0.62 | 0.82 | 3.15 | 4.16 | 7.71 | 2.33 | 6.51 | 58.87 |
