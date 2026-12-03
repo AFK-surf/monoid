@@ -1,0 +1,566 @@
+// The composer's files going up to their station, 1:1 with `client/core-ts/src/composer.ts` (`add`, `#waitsFor`,
+// `#upload`, `#defer`, `stationBack`, `#patch`, `#keepWhole`, `#wait`, `uploaded`, `#fromKept`, `#toward`, `release`)
+// and #9811: a file picked, pasted or dropped (its bytes handed beside `composer.add`, `blob.hostBytes`) goes up at once
+// a part at a time (`station_upload_k`: `POST /uploads/parts`, a station from before parts given it whole), its
+// progress said as it goes (`sent`) and what its station keeps of it once it is up (`done`); a new chat's file, or one
+// added while its station is down (offline, being opened again after it was, or down updating itself: `station_down`),
+// waits here (`waits: true`), kept whole on the device's `drive-kept` (`outbox\n<id>`, with what it is written down
+// beside it: `note_upload`), and goes up as its station is reached again (`composer_station_back`) or its message
+// names its station (`composer_toward`). One whose station went down while it went up waits again (`defer`). A message
+// sent before its files are up waits for them (`composer_uploaded_k`, the outbox's `dispatch_uploads`); after a
+// restart its files go up from what was kept of them (`composer_from_kept_k`). Every answer is taken only under the
+// account it was asked under (`account_epoch`) and while its station may be read and written; all of it the
+// account's, a station's let go of with it. Not here: a station's drive file sent as a file (`ref.mode: "file"`,
+// `driveStage`), a picture's size read as it goes, the outbox row's own progress (`uploadChanged`).
+
+import "base_codec"
+import "effect"
+import "i18n"
+import "protocol"
+import "views"
+
+/// A file going up from here (`#uploads`): where it goes, its bytes while it is not up, its turn (another upload of it
+/// since takes its place) and who waits for it.
+struct ComposerUpload {
+  station : String
+  name : String
+  size : Int64
+  mut bytes : Option[Bytes]
+  turn : Int
+  mut done : Option[base_codec::Json]
+  mut error : Option[protocol::CoreError]
+  waiters : Array[(Result[base_codec::Json, protocol::CoreError]) -> Unit]
+}
+
+/// A file waiting here to go up (`#sources`): its station (`""` a new chat's, its message's), name, size and bytes.
+struct ComposerSource {
+  station : String
+  name : String
+  size : Int64
+  bytes : Bytes
+}
+
+/// What this core holds of the composer's files going up: the account's.
+struct ComposerUploads {
+  uploads : Map[String, ComposerUpload]
+  sources : Map[String, ComposerSource]
+  mut turn : Int
+}
+
+fn ComposerUploads::new() -> ComposerUploads {
+  ComposerUploads::{ uploads: Map::new(), sources: Map::new(), turn: 0 }
+}
+
+fn ComposerUploads::clear(self : ComposerUploads) -> Unit {
+  self.uploads.clear()
+  self.sources.clear()
+}
+
+/// A station let go of: its files going up and waiting for it go with it.
+fn ComposerUploads::drop_stations(self : ComposerUploads, stations : Array[String]) -> Unit {
+  let ids = self.uploads.keys()
+  for i in 0..<ids.length() {
+    match self.uploads.get(ids[i]) {
+      Some(u) => if stations.contains(u.station) { self.uploads.remove(ids[i]) }
+      None => ()
+    }
+  }
+  let src = self.sources.keys()
+  for i in 0..<src.length() {
+    match self.sources.get(src[i]) {
+      Some(s) => if stations.contains(s.station) { self.sources.remove(src[i]) }
+      None => ()
+    }
+  }
+}
+
+// ── the composers' side (`#patch`, `#defer`) ──
+
+/// `f` with what is said of it changed (`#patch`'s `{ ...x, ...patch }`).
+fn file_with(f : ComposerFile, sent : Option[Int64], done : Option[base_codec::Json], error : Option[String], waits : Bool) -> ComposerFile {
+  ComposerFile::{
+    id: f.id,
+    name: f.name,
+    size: f.size,
+    sent,
+    width: f.width,
+    height: f.height,
+    done,
+    error,
+    waits,
+    pasted: f.pasted,
+    ref_: f.ref_,
+    link: f.link,
+    quote: f.quote,
+  }
+}
+
+/// What is said of file `id`, in whichever composer it is in by then and in what was taken of it to be put back
+/// (`#patch`): the keys it changed in.
+fn ComposerManager::patch_file(self : ComposerManager, id : String, change : (ComposerFile) -> ComposerFile) -> Array[String] {
+  let keys : Array[String] = []
+  for i in 0..<self.state_order.length() {
+    let k = self.state_order[i]
+    let s = match self.states.get(k) {
+      Some(s) => s
+      None => continue
+    }
+    match s.taken {
+      Some(t) => {
+        for j in 0..<t.files.length() {
+          if t.files[j].id == id {
+            t.files[j] = change(t.files[j])
+          }
+        }
+      }
+      None => ()
+    }
+    let mut here = false
+    for j in 0..<s.files.length() {
+      if s.files[j].id == id {
+        s.files[j] = change(s.files[j])
+        here = true
+      }
+    }
+    if here {
+      let _ = self.changed(k, s, count=true)
+      keys.push(k)
+    }
+  }
+  keys
+}
+
+/// The composers' keys whose files wait for station `st` in an existing chat (`stationBack`).
+fn ComposerManager::keys_waiting_for(self : ComposerManager, st : String) -> Array[String] {
+  let out : Array[String] = []
+  for i in 0..<self.state_order.length() {
+    let k = self.state_order[i]
+    if is_fresh_key(k) {
+      continue
+    }
+    match self.resolve_at(k) {
+      Some((at, _)) => if at != st { continue }
+      None => continue
+    }
+    match self.states.get(k) {
+      Some(s) => {
+        for j in 0..<s.files.length() {
+          let f = s.files[j]
+          if f.waits && f.done.is_none() && f.error.is_none() && !is_named_file(f) {
+            out.push(k)
+            break
+          }
+        }
+      }
+      None => ()
+    }
+  }
+  out
+}
+
+// ── the core's side ──
+
+fn ClientCore::composer_told(self : ClientCore, keys : Array[String]) -> Unit {
+  if keys.length() == 0 {
+    return
+  }
+  self.push_subs_where(fn(t : protocol::Topic) -> Bool { t.name == "composer" && keys.contains(topic_text(t, "key")) })
+}
+
+/// Whether files added to `key` for `st` wait here (`#waitsFor`): a new chat's until its message goes (its station may
+/// still change), an existing chat's while its station is down.
+pub fn ClientCore::composer_waits_for(self : ClientCore, key : String, st : String) -> Bool {
+  is_fresh_key(key) || self.station_down(st)
+}
+
+/// The files `composer.add` took with their bytes (`add`): each kept whole on the device, and set going up to `st` now
+/// unless it waits (`wait`), when it waits here for its station or its message (`#wait`).
+fn ClientCore::composer_added(self : ClientCore, key : String, st : String, sources : Array[(String, Bytes)], wait : Bool) -> Unit {
+  let s = self.composers.state_for(key)
+  for i in 0..<sources.length() {
+    let (id, bytes) = sources[i]
+    let mut name = ""
+    let mut size = bytes.length().to_int64()
+    let mut too_big = false
+    for j in 0..<s.files.length() {
+      if s.files[j].id == id {
+        name = s.files[j].name
+        size = s.files[j].size
+        too_big = s.files[j].error.is_some()
+      }
+    }
+    if too_big {
+      continue
+    }
+    let goes_to = if is_fresh_key(key) { "" } else { st }
+    if wait {
+      self.composer_uploads.sources.set(id, ComposerSource::{ station: goes_to, name, size, bytes })
+      self.composer_keep_whole(id, goes_to, name, bytes)
+    } else {
+      // (set going first, so it is held here as its parts are kept; one refused at once keeps nothing)
+      let u = self.composer_upload(st, id, name, bytes)
+      if u.done.is_none() && (u.error.is_none() || self.composer_uploads.sources.get(id).is_some()) {
+        self.composer_keep_whole(id, goes_to, name, bytes)
+      }
+    }
+  }
+}
+
+/// A file kept whole on the device while it is in a draft or its message waits (`#keepWhole`), with what it is
+/// written down beside it: its message goes on from it should the app end first (`#fromKept`).
+fn ClientCore::composer_keep_whole(self : ClientCore, id : String, st : String, name : String, bytes : Bytes) -> Unit {
+  let size = bytes.length().to_int64()
+  if size <= 0L || size > views::KEEP_OUTBOX_MOST {
+    return
+  }
+  self.drive_kept.note_upload(id, base_codec::json_obj([
+    ("station", base_codec::json_str(st)),
+    ("name", base_codec::json_str(name)),
+    ("size", base_codec::json_int64(size)),
+    ("type", base_codec::json_str("")),
+  ]))
+  let epoch = self.account_epoch
+  // (each part only while the account it was kept for stands and the file is still held here: let go of, or another
+  // account mounted, nothing more of it written)
+  let alive = fn() -> Bool {
+    self.account_epoch == epoch && (self.composer_uploads.uploads.get(id).is_some() || self.composer_uploads.sources.get(id).is_some())
+  }
+  let parts : Array[(Int) -> Unit] = []
+  parts.push(fn(at : Int) -> Unit {
+    if at.to_int64() >= size || !alive() {
+      return
+    }
+    let end = if at + views::UPLOAD_PART < bytes.length() { at + views::UPLOAD_PART } else { bytes.length() }
+    self.drive_kept.keep_k(outbox_kept_id(id), "outbox", 0L, size, "", at.to_int64(), bytes.slice(at, end), fn() -> Unit {
+      (parts[0])(end)
+    })
+  })
+  (parts[0])(0)
+}
+
+/// One file going up to `st`, a part at a time (`#upload`): its place in whichever composer it is in by then said as it
+/// goes; up, what its station keeps of it; failed with its station down (not reached), waiting again (`#defer`); else
+/// its failure said.
+fn ClientCore::composer_upload(self : ClientCore, st : String, id : String, name : String, bytes : Bytes) -> ComposerUpload {
+  self.composer_uploads.turn += 1
+  let turn = self.composer_uploads.turn
+  let size = bytes.length().to_int64()
+  let upload = ComposerUpload::{ station: st, name, size, bytes: Some(bytes), turn, done: None, error: None, waiters: [] }
+  self.composer_uploads.uploads.set(id, upload)
+  let epoch = self.account_epoch
+  // (gone up again since, to another station: what this one does says nothing of the file)
+  let replaced = fn() -> Bool {
+    match self.composer_uploads.uploads.get(id) {
+      Some(u) => u.turn != turn
+      None => true
+    }
+  }
+  // (its account, its turn, and its station still one this account may write to: else its answer goes nowhere)
+  let stands = fn() -> Bool { self.account_epoch == epoch && !replaced() && self.write_refused(st).is_none() }
+  let change = fn(f : (ComposerFile) -> ComposerFile) -> Unit {
+    if stands() {
+      self.composer_told(self.composers.patch_file(id, f))
+    }
+  }
+  let step = views::upload_step_size(size)
+  let said = [-1L]
+  let went = fn(n : Int) -> Unit {
+    let sent = n.to_int64()
+    let moved = if sent > said[0] { sent - said[0] } else { said[0] - sent }
+    if sent != size && said[0] >= 0L && moved < step {
+      return
+    }
+    said[0] = sent
+    change(fn(f : ComposerFile) -> ComposerFile { file_with(f, Some(sent), f.done, f.error, f.waits) })
+  }
+  let finish = fn(r : Result[base_codec::Json, protocol::CoreError]) -> Unit {
+    let waiting = upload.waiters.copy()
+    upload.waiters.clear()
+    for i in 0..<waiting.length() {
+      (waiting[i])(r)
+    }
+  }
+  let failed = fn(e : protocol::CoreError, unreached : Bool) -> Unit {
+    upload.error = Some(e)
+    if !stands() {
+      finish(Err(e))
+      return
+    }
+    if unreached && self.station_down(st) {
+      // (its station went down: waiting again, sendable, and going up once it is reached, `#defer`)
+      if self.composer_uploads.sources.get(id).is_none() {
+        match upload.bytes {
+          Some(b) => self.composer_uploads.sources.set(id, ComposerSource::{ station: st, name, size, bytes: b })
+          None => ()
+        }
+      }
+      self.composer_told(self.composers.patch_file(id, fn(f : ComposerFile) -> ComposerFile { file_with(f, None, f.done, None, true) }))
+      self.composer_uploads.uploads.remove(id)
+      finish(Err(e))
+      return
+    }
+    let words = if e.message.length() > 0 { e.message } else { i18n::tr(self.lang, "core-misc.composer.upload_failed") }
+    change(fn(f : ComposerFile) -> ComposerFile { file_with(f, f.sent, f.done, Some(words), f.waits) })
+    finish(Err(e))
+  }
+  // (its station not one this account may write to now: refused as it is, never taken for a station not reached)
+  match self.write_refused(st) {
+    Some(e) => {
+      upload.error = Some(e)
+      let words = e.message
+      self.composer_told(self.composers.patch_file(id, fn(f : ComposerFile) -> ComposerFile { file_with(f, f.sent, f.done, Some(words), false) }))
+      return upload
+    }
+    None => ()
+  }
+  match self.station_transport_of(st) {
+    None => failed(protocol::CoreError::{ code: "mesh", message: i18n::tr(self.lang, "core-misc.call.waitingStation") }, true)
+    Some(tr) => {
+      went(0)
+      let key = views::upload_key_of(st, id)
+      station_upload_k(self.rt, tr, "composer-upload:" + st + ":" + id, key, name, bytes, went, fn(out : UploadOut) -> Unit {
+        match out {
+          UploadOut::Up(file) => {
+            if !stands() {
+              // (its account, its turn or its station's say moved meanwhile: taken by nothing)
+              let e = protocol::CoreError::{ code: "auth_stale", message: i18n::tr(self.lang, "core-misc.composer.upload_failed") }
+              upload.error = Some(e)
+              finish(Err(e))
+              return
+            }
+            upload.bytes = None
+            upload.done = Some(file)
+            self.composer_uploads.sources.remove(id)
+            // (what its station said written down for its message, before the message can take it: where it went up,
+            // a new chat's too)
+            match self.drive_kept.upload_noted(id) {
+              Some(noted) => self.drive_kept.note_upload(id, j_set_field(j_set_field(noted, "done", file), "station", base_codec::json_str(st)))
+              None => ()
+            }
+            change(fn(f : ComposerFile) -> ComposerFile { file_with(f, f.sent, Some(file), None, false) })
+            finish(Ok(file))
+          }
+          UploadOut::Refused(status, body) => failed(station_http_error(self.lang, status, body), false)
+          UploadOut::Failed(status, body) =>
+          failed(
+            if status > 0 {
+              station_http_error(self.lang, status, body)
+            } else {
+              protocol::CoreError::{ code: "upload", message: i18n::tr(self.lang, "core-misc.composer.upload_failed") }
+            },
+            false,
+          )
+          UploadOut::Unreached => failed(protocol::CoreError::{ code: "mesh", message: "" }, true)
+        }
+      })
+    }
+  }
+  upload
+}
+
+/// `got` told how upload `u` came out: at once where it has, else once it does.
+fn composer_wait(u : ComposerUpload, got : (Result[base_codec::Json, protocol::CoreError]) -> Unit) -> Unit {
+  match (u.done, u.error) {
+    (Some(file), _) => got(Ok(file))
+    (None, Some(e)) => got(Err(e))
+    (None, None) => u.waiters.push(got)
+  }
+}
+
+/// A waiting file set going up to `st` from what is held of it: its bytes here, else those kept on the device.
+fn ClientCore::composer_go(self : ClientCore, st : String, f : ComposerFile) -> Unit {
+  match self.composer_uploads.sources.get(f.id) {
+    Some(src) => {
+      let _ = self.composer_upload(st, f.id, src.name, src.bytes)
+    }
+    None => self.composer_from_kept_k(st, f.id, f.name, fn(_r : Result[base_codec::Json, protocol::CoreError]) -> Unit { () })
+  }
+}
+
+/// Station `st` reached again (`stationBack`): the files waiting in its existing chats' drafts go up now.
+pub fn ClientCore::composer_station_back(self : ClientCore, st : String) -> Unit {
+  let keys = self.composers.keys_waiting_for(st)
+  for i in 0..<keys.length() {
+    let s = self.composers.state_for(keys[i])
+    for j in 0..<s.files.length() {
+      let f = s.files[j]
+      if !f.waits || f.done.is_some() || f.error.is_some() || is_named_file(f) {
+        continue
+      }
+      let live = match self.composer_uploads.uploads.get(f.id) {
+        Some(u) => u.error.is_none()
+        None => false
+      }
+      s.files[j] = file_with(f, f.sent, f.done, f.error, false)
+      if !live {
+        self.composer_go(st, f)
+      }
+    }
+    let _ = self.composers.changed(keys[i], s, count=true)
+  }
+  self.composer_told(keys)
+}
+
+/// A draft's files as its message goes to `st` (`take`'s `#toward`): one waiting goes up there now (after a restart,
+/// from its bytes kept here) unless that station is down; one up, or going up, to another station up there again.
+fn ClientCore::composer_toward(self : ClientCore, key : String, st : String) -> Unit {
+  let s = self.composers.state_for(key)
+  let down = self.station_down(st)
+  for j in 0..<s.files.length() {
+    let f = s.files[j]
+    if is_named_file(f) {
+      continue
+    }
+    if f.waits {
+      if !down {
+        s.files[j] = file_with(f, f.sent, f.done, f.error, false)
+        self.composer_go(st, f)
+      }
+      continue
+    }
+    match (self.composer_uploads.uploads.get(f.id), self.composer_uploads.sources.get(f.id)) {
+      (Some(u), Some(src)) => if u.station != st {
+        s.files[j] = file_with(f, None, None, None, false)
+        let _ = self.composer_upload(st, f.id, src.name, src.bytes)
+      }
+      _ => ()
+    }
+  }
+}
+
+/// A message's files once each is up at `st` (`uploaded`): one going up waited for, one waiting set going (and sent up
+/// again where it failed, `retry`), one this core did not set going read back from what was kept of it.
+pub fn ClientCore::composer_uploaded_k(
+  self : ClientCore,
+  st : String,
+  files : Array[(String, String)],
+  retry : Bool,
+  k : (Result[Array[base_codec::Json], protocol::CoreError]) -> Unit,
+) -> Unit {
+  let out : Array[base_codec::Json] = []
+  let next : Array[(Int) -> Unit] = []
+  next.push(fn(i : Int) -> Unit {
+    if i >= files.length() {
+      k(Ok(out))
+      return
+    }
+    let (id, name) = files[i]
+    let got = fn(r : Result[base_codec::Json, protocol::CoreError]) -> Unit {
+      match r {
+        Ok(file) => {
+          out.push(file)
+          (next[0])(i + 1)
+        }
+        Err(e) => k(Err(e))
+      }
+    }
+    let held = match self.composer_uploads.uploads.get(id) {
+      Some(u) => Some(u)
+      None =>
+      match self.composer_uploads.sources.get(id) {
+        Some(src) => Some(self.composer_upload(st, id, src.name, src.bytes))
+        None => None
+      }
+    }
+    match held {
+      Some(u) => if u.station != st {
+        self.composer_from_kept_k(st, id, name, got)
+      } else if retry && u.done.is_none() && u.error.is_some() && u.bytes.is_some() {
+        match u.bytes {
+          Some(b) => composer_wait(self.composer_upload(st, id, name, b), got)
+          None => composer_wait(u, got)
+        }
+      } else {
+        composer_wait(u, got)
+      }
+      None => self.composer_from_kept_k(st, id, name, got)
+    }
+  })
+  (next[0])(0)
+}
+
+/// A message's file this core did not set going (the app ended since), from what was kept of it (`#fromKept`): what its
+/// station said once it was up, else sent up again from its bytes kept whole; else it fails, to be added again.
+fn ClientCore::composer_from_kept_k(self : ClientCore, st : String, id : String, name : String, k : (Result[base_codec::Json, protocol::CoreError]) -> Unit) -> Unit {
+  let missing = protocol::CoreError::{ code: "upload", message: i18n::tr(self.lang, "core-misc.composer.upload_missing", [("name", name)]) }
+  let noted = self.drive_kept.upload_noted(id)
+  match noted {
+    Some(n) => match (base_codec::json_get(n, "done"), base_codec::json_get(n, "station")) {
+      (Some(done), Some(base_codec::Json::Str(at))) => if at == st {
+        k(Ok(done))
+        return
+      }
+      _ => ()
+    }
+    None => ()
+  }
+  let size = match noted {
+    Some(n) => match base_codec::json_get(n, "size") { Some(base_codec::Json::Num(v, _)) => v.to_int64(); _ => 0L }
+    None => 0L
+  }
+  if size <= 0L {
+    k(Err(missing))
+    return
+  }
+  let epoch = self.account_epoch
+  self.drive_kept.held_k(outbox_kept_id(id), 0L, size, fn(got : Option[(KeptBytes, Int64)]) -> Unit {
+    if self.account_epoch != epoch {
+      k(Err(missing))
+      return
+    }
+    match got {
+      Some((b, whole)) => if whole == size && b.bytes.length().to_int64() == size {
+        composer_wait(self.composer_upload(st, id, name, b.bytes), k)
+      } else {
+        k(Err(missing))
+      }
+      None => k(Err(missing))
+    }
+  })
+}
+
+/// The ids of the files in `key`'s draft now.
+fn ClientCore::composer_file_ids(self : ClientCore, key : String) -> Array[String] {
+  let s = self.composers.state_for(key)
+  let out : Array[String] = []
+  for i in 0..<s.files.length() {
+    out.push(s.files[i].id)
+  }
+  out
+}
+
+/// `composer.retry` (`retry`): a file that failed to go up sent up again from what was kept of it; one that never went
+/// (too big, its source gone) stays as it is.
+pub fn ClientCore::composer_retry(self : ClientCore, key : String, id : String) -> Int {
+  let s = self.composers.state_for(key)
+  let (station, name, bytes) = match self.composer_uploads.uploads.get(id) {
+    Some(u) => match (u.error, u.bytes) {
+      (Some(_), Some(b)) => (u.station, u.name, b)
+      _ => return s.version
+    }
+    None => return s.version
+  }
+  let mut failed = false
+  for i in 0..<s.files.length() {
+    if s.files[i].id == id && s.files[i].error.is_some() {
+      s.files[i] = file_with(s.files[i], None, s.files[i].done, None, s.files[i].waits)
+      failed = true
+    }
+  }
+  if !failed {
+    return s.version
+  }
+  let v = self.composers.changed(key, s, count=true)
+  let _ = self.composer_upload(station, id, name, bytes)
+  v
+}
+
+/// A message's files let go of once it is sent or discarded (`release`): nothing more of them kept or written down.
+pub fn ClientCore::composer_release(self : ClientCore, ids : Array[String]) -> Unit {
+  for i in 0..<ids.length() {
+    // (one still going up goes no further: what it does says nothing of the file any more)
+    self.composer_uploads.uploads.remove(ids[i])
+    self.composer_uploads.sources.remove(ids[i])
+    self.drive_kept.drop_upload_k(ids[i], fn() -> Unit { () })
+  }
+}

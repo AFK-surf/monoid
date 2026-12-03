@@ -89,6 +89,12 @@ fn handle_actor_node_open(
       return
     }
   }
+  // A profile on a model server the station starts itself (Portato): this engine does not start one yet, so its
+  // session is told so rather than started against an address where nothing listens.
+  if station_drivers::served_by(policy.profile) is Some(_) {
+    reply(Err(station_sessions_host::RpcError::simple(station_ops::tr(station_ops::station_lang(), "station.modelServer.none"))))
+    return
+  }
   let _ = station_sys::mkdir_p(policy.cwd)
   let rdir = nodepath::join(bridge.sep, [bridge.data_dir, "run", "runners"])
   let _ = station_sys::mkdir_p(rdir)

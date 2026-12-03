@@ -318,6 +318,61 @@ test "not set up here: 密钥库未开启 only while no vault of theirs is on an
 }
 
 ///|
+test "after personal-lock replace on a fresh device (canRecoverReplaced): offers 24-word recovery entry without leaking unverified vault names" {
+  let replaced = Json::object(
+    Map::from_array([
+      ("available", Json::boolean(true)),
+      ("canSign", Json::boolean(true)),
+      ("setUp", Json::boolean(false)),
+      ("canRecoverReplaced", Json::boolean(true)),
+      ("vaults", Json::array([])),
+    ]),
+  )
+  assert_true(vault_first_keys("ws1", Some(replaced)) == Some(["off"]))
+  let with_ws_vault = Json::object(
+    Map::from_array([
+      ("available", Json::boolean(true)),
+      ("canSign", Json::boolean(true)),
+      ("setUp", Json::boolean(true)),
+      ("canRecoverReplaced", Json::boolean(true)),
+      ("vaults", Json::array([Json::object(Map::from_array([("id", Json::string("vw")), ("name", Json::string("团队")), ("scope", Json::string("workspace")), ("keyed", Json::boolean(true))]))])),
+    ]),
+  )
+  assert_true(vault_first_keys("ws1", Some(with_ws_vault)) is None)
+  assert_true(vault_library_keys(Some(with_ws_vault)).contains("recover-replaced"))
+  // Post-restart unfinished re-anchor state: personal vault is already keyed on new root, yet `canRecoverReplaced: true`
+  // keeps a quiet `recover-replaced` entry row at the bottom of the library view so the user can finish migration.
+  let post_restart_resume = Json::object(
+    Map::from_array([
+      ("available", Json::boolean(true)),
+      ("canSign", Json::boolean(true)),
+      ("setUp", Json::boolean(true)),
+      ("canRecoverReplaced", Json::boolean(true)),
+      ("vaults", Json::array([Json::object(Map::from_array([("id", Json::string("vp")), ("name", Json::string("个人密钥库")), ("keyed", Json::boolean(true))]))])),
+    ]),
+  )
+  assert_true(vault_first_keys("ws1", Some(post_restart_resume)) is None)
+  assert_true(vault_library_keys(Some(post_restart_resume)).contains("recover-replaced"))
+  for case in page_cases {
+    let (w, platform) = case
+    let t = setting_tester(Vault, w, platform~, mode="settings-vault-recover-replaced")
+    t.run_for(@ui.move_most_ms)
+    let at = "\{w} platform \{platform}"
+    for words in ["密钥库未开启", "开启密钥库", "用恢复词找回"] {
+      assert_true(t.find(words) is Some(_), msg="\{at}: \{words}")
+    }
+    for drawn in t.words() {
+      assert_true(!drawn.0.contains("个人锁") && !drawn.0.contains("共享调试"), msg="\{at}: \{drawn.0}")
+    }
+    let faults = t.audit()
+    assert_true(faults.is_empty(), msg=at + ": " + faults.join(" | "))
+    t.click(Button, label="用恢复词找回")
+    t.run_for(@ui.move_most_ms)
+    assert_true(t.find("输入 24 个词，以空格分隔") is Some(_), msg="\{at}: opens 24-word recover dialog")
+  }
+}
+
+///|
 test "workspace vault create card asks for confirmation before emitting vault.create with scope workspace" {
   let calls : Array[(String, Json)] = []
   let t = setting_tester(Vault, 1100.0, platform=0, mode="settings-vault-workspace-create", over=fn(base) {

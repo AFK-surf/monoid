@@ -485,6 +485,8 @@ fn ov_issue_action_label(e : Json?) -> String {
   let open_word = fn() { ov_pick("查看", "檢視", "Open", "開く", "열기") }
   if !flag(e, "usable") && (st.contains("离线") || st.contains("離線") || st.to_lower().contains("offline") || st.contains("オフライン") || st.contains("오프라인")) {
     open_word()
+  } else if text(e, "group") == "local" {
+    open_word()
   } else if text(e, "group") == "key" || text(field(p, "access"), "kind") != "subscription" {
     ov_pick("更换 key", "更換 key", "Update key", "キーを更新", "키 변경")
   } else if text(p, "kindText") != "终端里的登录" &&

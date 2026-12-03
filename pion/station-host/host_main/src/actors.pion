@@ -38,6 +38,7 @@ fn with_actors(w : World, data : String, id : String, use : (Actors) -> Unit) ->
               Err(e)
             }
             Ok(devices) => {
+              devices.set_station_id(id)
               dev_handle = Some(devices)
               let mut vault_err : Option[String] = None
               let served = host_connects::with_connects(w, data, farview, fn(connects : host_connects::ConnectsHandle) -> Unit {

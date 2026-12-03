@@ -10,7 +10,7 @@ import { test } from "node:test";
 import { portableComponent, portableName } from "../src/ops/paths.ts";
 import { elasticMemory, isMonoidStationVm } from "../src/platform/text.ts";
 import { elasticMemoryReader, unix } from "../src/platform/unix.ts";
-import { cmdPath, drives, gitShell, gitShellSoon, posixShells, readShim, savedPathOf, unshim, unshimSoon, windows } from "../src/platform/windows.ts";
+import { cmdPath, drives, gitShell, gitShellSoon, posixShells, readShim, savedPathOf, unshim, unshimSoon, windows, windowsPosixPath, windowsSshCommandSetup } from "../src/platform/windows.ts";
 import { syncCalls } from "./main-thread-sync.ts";
 
 const src = fileURLToPath(new URL("../src", import.meta.url));
@@ -307,6 +307,33 @@ test("Monoid Machine station VM cmdline detection matches monoid.vm=station as a
   assert.equal(isMonoidStationVm("xmonoid.vm=station"), false);
   assert.equal(isMonoidStationVm("monoid.vm=stationx"), false);
   assert.equal(isMonoidStationVm(""), false);
+});
+
+test("Windows ssh-agent endpoint is a random named pipe and command setup prefers Windows OpenSSH", async () => {
+  const ep = await windows.sshAgentEndpoint();
+  assert.match(ep.path, /^\\\\\.\\pipe\\sf-ssh-[0-9a-f]{32}$/);
+  assert.equal(ep.cleanup, undefined);
+
+  assert.equal(windowsPosixPath("C:\\Windows\\System32\\OpenSSH"), "/c/Windows/System32/OpenSSH");
+  assert.equal(windowsPosixPath("d:\\Custom Dir\\OpenSSH"), "/d/Custom Dir/OpenSSH");
+  assert.equal(windowsPosixPath("/already/posix"), "/already/posix");
+
+  const fs = windowsFiles("C:\\Windows\\System32\\OpenSSH\\ssh.exe");
+  const baseEnv = { SystemRoot: "C:\\Windows", PATH: "C:\\Windows\\System32" };
+  const prepared = await windowsSshCommandSetup(baseEnv, "ssh host", fs.soon);
+  assert.equal(prepared.env.GIT_SSH, "C:\\Windows\\System32\\OpenSSH\\ssh.exe");
+  assert.equal(prepared.command, "export PATH='/c/Windows/System32/OpenSSH':\"$PATH\"\nssh host");
+
+  // Caller-supplied GIT_SSH or GIT_SSH_COMMAND is preserved (case-insensitive).
+  const keptSsh = await windowsSshCommandSetup({ ...baseEnv, git_ssh: "D:\\my-ssh.exe" }, "git fetch", fs.soon);
+  assert.equal(keptSsh.env.git_ssh, "D:\\my-ssh.exe");
+  assert.equal(keptSsh.env.GIT_SSH, undefined);
+  const keptCmd = await windowsSshCommandSetup({ ...baseEnv, GIT_SSH_COMMAND: "ssh -v" }, "git fetch", fs.soon);
+  assert.equal(keptCmd.env.GIT_SSH, undefined);
+
+  // Absent Windows OpenSSH leaves env and command untouched.
+  const absent = await windowsSshCommandSetup(baseEnv, "ssh host", async () => false);
+  assert.deepEqual(absent, { env: baseEnv, command: "ssh host" });
 });
 
 test("elasticMemory adds unplugged dom0 headroom and leaves invalid or unknown memory unchanged", () => {

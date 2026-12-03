@@ -26,6 +26,8 @@ pub(crate) struct Halves {
     pub(crate) conn: u64,
     pub(crate) send: tokio::sync::Mutex<Option<SendStream>>,
     pub(crate) recv: tokio::sync::Mutex<Option<RecvStream>>,
+    /// Immutable presence of a receiving half (avoids locking `recv` in `istream.finish`/`istream.stopped` while `istream.read` holds it).
+    pub(crate) has_recv: bool,
     /// Reset (by whom, its error code): every wait on it gives up, the code the one the other end is told.
     pub(crate) reset: tokio::sync::watch::Sender<Option<u32>>,
     /// Read to its end; finished (or no sending half). Both: the handle goes.
@@ -872,8 +874,23 @@ impl Inner {
             }
             "istream.write" => {
                 let Handle::IStream(halves) = self.handle(id_of(a)?)? else { return Err("not a stream".into()) };
-                let mut send = halves.send.lock().await;
-                halves.write_out(send.as_mut().ok_or("no sending half")?, &bytes.unwrap_or_default()).await?;
+                let mut reset = halves.reset.subscribe();
+                if reset.borrow().is_some() {
+                    return Err("stream reset".into());
+                }
+                let mut send = tokio::select! {
+                    guard = halves.send.lock() => guard,
+                    _ = reset.changed() => return Err("stream reset".into()),
+                };
+                if reset.borrow().is_some() {
+                    return Err("stream reset".into());
+                }
+                let data = bytes.unwrap_or_default();
+                let Some(s) = send.as_mut() else { return Err("no sending half".into()) };
+                tokio::select! {
+                    res = halves.write_out(s, &data) => res?,
+                    _ = reset.changed() => return Err("stream reset".into()),
+                }
                 Ok(Answer::json(json!({})))
             }
             "istream.finish" => {
@@ -886,7 +903,7 @@ impl Inner {
                 // A stream one way (a measurement) is let go once `stopped` answers; one both ways once read to its end.
                 // (Let go here, a measurement's `stopped` found no stream and every relay measured on Android came to
                 // nothing, 2026-10-05.)
-                if halves.recv.lock().await.is_some() {
+                if halves.has_recv {
                     self.istream_done(id, &halves);
                 }
                 Ok(Answer::json(json!({})))
@@ -900,7 +917,7 @@ impl Inner {
                     None => return Ok(Answer::json(json!({ "code": null }))),
                 };
                 let code = stopped.await;
-                if halves.recv.lock().await.is_none() && halves.finished.load(Ordering::Relaxed) {
+                if !halves.has_recv && halves.finished.load(Ordering::Relaxed) {
                     self.drop_handle(id);
                 }
                 let code = code.map_err(err)?;
@@ -974,6 +991,7 @@ impl Inner {
                         finished: false.into(),
                         send: tokio::sync::Mutex::new(Some(send)),
                         recv: tokio::sync::Mutex::new(Some(recv)),
+                        has_recv: true,
                         reset: tokio::sync::watch::channel(None).0,
                         tap: Mutex::default(),
                         media_out: Default::default(),
@@ -1189,6 +1207,7 @@ mod tests {
                 conn: 0,
                 send: tokio::sync::Mutex::new(Some(send)),
                 recv: tokio::sync::Mutex::new(Some(recv)),
+                has_recv: true,
                 reset,
                 ended: Default::default(),
                 finished: Default::default(),
@@ -1340,6 +1359,7 @@ mod tests {
                 conn: 0,
                 send: tokio::sync::Mutex::new(Some(ssend)),
                 recv: tokio::sync::Mutex::new(Some(srecv)),
+                has_recv: true,
                 reset: tokio::sync::watch::channel(None).0,
                 ended: Default::default(),
                 finished: Default::default(),
@@ -1392,6 +1412,7 @@ mod tests {
             conn: 0,
             send: tokio::sync::Mutex::new(Some(ssend)),
             recv: tokio::sync::Mutex::new(Some(srecv)),
+            has_recv: true,
             reset: tokio::sync::watch::channel(None).0,
             ended: Default::default(),
             finished: Default::default(),
@@ -1533,6 +1554,7 @@ mod tests {
                 conn: 0,
                 send: tokio::sync::Mutex::new(Some(csend)),
                 recv: tokio::sync::Mutex::new(Some(crecv)),
+                has_recv: true,
                 reset: tokio::sync::watch::channel(None).0,
                 ended: Default::default(),
                 finished: Default::default(),

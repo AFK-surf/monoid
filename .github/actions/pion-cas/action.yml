@@ -28,6 +28,8 @@
 # two jobs saving one key would keep only the first). Each save runs only with `reserve` seconds left before JOB_END
 # (the job's first step writes it): a save cut at the job's limit fails the job. PION_CACHE_MAX_MB bounds the CAS, and
 # git checkouts no station pion.lock names are dropped before saving.
+# A new job's slot has nothing on main until main saves it: `seed` names another slot (one building the same targets)
+# whose CAS is restored when this one has none, so the job's first runs build warm.
 # Self-hosted runners keep their own ~/.cache/pion on disk: callers skip this there.
 name: pion-cas
 description: pionc's global CAS (~/.cache/pion/cas) and shared git checkouts (~/.cache/pion/git) restored before a Pion build and saved after it
@@ -39,6 +41,10 @@ inputs:
   slot:
     description: The job's cache slot (its own name, with its target)
     required: true
+  seed:
+    description: "restore: another slot (building the same targets) whose CAS is taken when this slot has none"
+    required: false
+    default: ''
   key:
     description: "save: the key restore gave (its outputs.key)"
     required: false
@@ -72,12 +78,14 @@ runs:
       shell: bash
       env:
         SLOT: ${{ inputs.slot }}
+        SEED: ${{ inputs.seed }}
         TOOLCHAIN: ${{ hashFiles('pion/station/TOOLCHAIN') }}
         SOURCES: ${{ hashFiles('pion/station/**', 'pion/station-main/**', 'pion/rules/**', 'pion/base/**') }}
         GIT_LOCKS: ${{ hashFiles('pion/station/pion.lock', 'pion/station/**/pion.lock', 'pion/station-main/pion.lock', 'pion/station-main/**/pion.lock', 'pion/station-test-harness/pion.lock', 'pion/station-test-harness/**/pion.lock') }}
       run: |
         echo "PION_CACHE_MAX_MB=${PION_CACHE_MAX_MB:-256}" >> "$GITHUB_ENV"
         echo "prefix=pion-cas-v2-$SLOT-$TOOLCHAIN-" >> "$GITHUB_OUTPUT"
+        if [ -n "$SEED" ]; then echo "seed_prefix=pion-cas-v2-$SEED-$TOOLCHAIN-" >> "$GITHUB_OUTPUT"; fi
         echo "key=pion-cas-v2-$SLOT-$TOOLCHAIN-$SOURCES" >> "$GITHUB_OUTPUT"
         echo "git_prefix=pion-station-git-v1-" >> "$GITHUB_OUTPUT"
         echo "git_key=pion-station-git-v1-$GIT_LOCKS" >> "$GITHUB_OUTPUT"
@@ -102,7 +110,10 @@ runs:
       with:
         path: ~/.cache/pion/cas
         key: ${{ steps.key.outputs.key }}
-        restore-keys: ${{ steps.key.outputs.prefix }}
+        # (this slot's latest, else the seed's: an empty line is no key)
+        restore-keys: |
+          ${{ steps.key.outputs.prefix }}
+          ${{ steps.key.outputs.seed_prefix }}
     - id: git-budget
       if: inputs.mode == 'save' && job.status == 'success' && env.PION_CAS_GIT_KEY != '' && env.PION_CAS_GIT_HIT != 'true'
       shell: bash

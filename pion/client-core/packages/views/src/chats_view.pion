@@ -724,9 +724,21 @@ fn build_listed_chat(
   let last_out : Option[base_codec::Json] = match base_codec::json_get(raw, "last") {
     Some(last_obj) => match last_obj {
       base_codec::Json::Obj(_) => {
-        let raw_text = match j_opt_str_any(last_obj, "text") {
+        let raw_text0 = match j_opt_str_any(last_obj, "text") {
           Some(t) => t
           None => j_str(last_obj, "preview")
+        }
+        let ak_pre = match j_opt_str(last_obj, "authorKind") {
+          Some(k) => k
+          None => "person"
+        }
+        let raw_text = if ak_pre == "person" && raw_text0.starts_with("<cmft-event ") {
+          match cmft_view_extract_preview(raw_text0) {
+            Some((clean_t, _)) => clean_t
+            None => raw_text0
+          }
+        } else {
+          raw_text0
         }
         let cleaned = plain_text_preview(raw_text, lang=lang)
         let preview = if cleaned.length() == 0 {
@@ -991,6 +1003,7 @@ pub fn project_chats(
   tz_offset_ms : Int64 = 0.to_int64(),
   changed_keys : Option[Array[(String, String)]] = None,
   lang : String = "zh",
+  syncing : Option[String] = None,
 ) -> sql::SqlResult[base_codec::Json] {
   let utc_offset_min = (tz_offset_ms / 60000.to_int64()).to_int()
   let multi_station = stations.length() > 1
@@ -1407,6 +1420,11 @@ pub fn project_chats(
   ]
   if has_more {
     view_fields.push(("more", base_codec::json_int(1)))
+  }
+  // (while what changed since the device was last with the stations is still being brought: `#chatsOf`'s `syncing`)
+  match syncing {
+    Some(s) => view_fields.push(("syncing", base_codec::json_str(s)))
+    None => ()
   }
   sql::SqlResult::Ok(base_codec::json_obj(view_fields))
 }

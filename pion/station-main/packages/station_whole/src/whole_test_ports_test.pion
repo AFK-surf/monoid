@@ -1082,6 +1082,20 @@ fn stub_vault_store() -> station_vault::VaultStore {
         vaults.set(ws + "\x00" + id, body)
         return Ok(1)
       }
+      if sql.contains("UPDATE vaults") && params.length() >= 5 {
+        let body = match params[1] { base_codec::Json::Str(s) => s; _ => "" }
+        let ws = match params[2] { base_codec::Json::Str(s) => s; _ => "" }
+        let id = match params[3] { base_codec::Json::Str(s) => s; _ => "" }
+        let prev_body = match params[4] { base_codec::Json::Str(s) => s; _ => "" }
+        let key = ws + "\x00" + id
+        match vaults.get(key) {
+          Some(cur) if cur == prev_body => {
+            vaults.set(key, body)
+            return Ok(1)
+          }
+          _ => return Ok(0)
+        }
+      }
       if sql.contains("INSERT INTO vault_items") && params.length() >= 5 {
         let ws = match params[0] { base_codec::Json::Str(s) => s; _ => "" }
         let vid = match params[1] { base_codec::Json::Str(s) => s; _ => "" }

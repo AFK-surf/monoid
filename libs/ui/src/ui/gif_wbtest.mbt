@@ -1490,3 +1490,254 @@ test "a GIF's frames are drawn whole as each turn comes, never fading in over no
     }
   }
 }
+
+///|
+test "animated GIFs inside a scrolls list damage only their own rects without rebuilding list groups or triggering whole-window redraws" {
+  let gif_a = many_frames_gif(8, 6, 6)
+  let gif_b = many_frames_gif(8, 6, 6)
+  let s = @view.Scroll::list()
+  let t = Tester::new(fn(_c) {  }, w=1280.0, h=800.0)
+  set_view_app(fn(root) {
+    root.box(fn(col) {
+      col
+      .width(Is(Some(960.0)))
+      .height(Is(Some(760.0)))
+      .scrolls(s, fn(body) {
+        for i in 0..<12 {
+          body.box(fn(row) {
+            row.height(Is(Some(140.0))).ground(Is(if i % 2 == 0 { 0xF5F5F7FFL } else { 0xFFFFFFFFL })).row(Is(true)) |> ignore
+            row.box(fn(w) { w.words(Is("chat message row \{i}")) |> ignore }) |> ignore
+            if i == 1 {
+              row.box(fn(img) {
+                img.width(Is(Some(160.0))).height(Is(Some(120.0))).image(Is(Some(("mem:chat-gif-a", "", 512)))).image_fades(Is(false)) |> ignore
+              })
+              |> ignore
+            } else if i == 3 {
+              row.box(fn(img) {
+                img.width(Is(Some(160.0))).height(Is(Some(120.0))).image(Is(Some(("mem:chat-gif-b", "", 512)))).image_fades(Is(false)) |> ignore
+              })
+              |> ignore
+            }
+          })
+          |> ignore
+        }
+      })
+      |> ignore
+    })
+    |> ignore
+  })
+  add_image("mem:chat-gif-a", gif_a)
+  add_image("mem:chat-gif-b", gif_b)
+  t.draw()
+  let m_a = moving_images.get("mem:chat-gif-a").unwrap()
+  let frame_ms = m_a.ends[0]
+  // Warm up row caches with looks_check enabled so Tester verifies keep_rows matches built-whole identically.
+  t.run_for(frame_ms)
+  t.run_for(frame_ms)
+  // Disable looks_check for damage measurement: looks_looked flattens ride_spans on painted-alone frames before
+  // h_present, which alternates flat vs grouped units only inside Tester's debug pass.
+  t.check_looks(false)
+  t.advance(frame_ms)
+  t.frame()
+  let groups_before = ride_groups_made.val
+  let mut max_share = 0.0
+  let mut whole_count = 0
+  // Step directly across each GIF frame boundary and inspect every tick frame
+  for _k in 1..<m_a.keys.length() {
+    t.advance(frame_ms)
+    t.frame()
+    if presented_share.val > max_share {
+      max_share = presented_share.val
+    }
+    if presented.why() == 5 {
+      whole_count = whole_count + 1
+    }
+  }
+  let groups_added = ride_groups_made.val - groups_before
+  // Re-enable looks_check and verify scrolling a list with live GIFs still matches built-whole identically.
+  t.check_looks(true)
+  t.wheel(400.0, 300.0, -80.0)
+  t.run_for(frame_ms)
+  forget_image("mem:chat-gif-a")
+  forget_image("mem:chat-gif-b")
+  assert_eq(whole_count, 0, msg="GIF ticks triggered \{whole_count} whole-window redraws (max_share=\{max_share}, groups_added=\{groups_added})")
+  assert_true(max_share < 0.06, msg="GIF ticks damaged \{max_share} of window (expected < 0.06; groups_added=\{groups_added})")
+  assert_eq(groups_added, 0, msg="GIF ticks rebuilt \{groups_added} host groups")
+}
+
+///|
+test "tree image moving_key matches draw_image decode_size and max_px without duplicate host bucket decodes" {
+  let data = many_frames_gif(8, 6, 6)
+  let t = Tester::new(fn(_c) {  }, w=400.0, h=400.0, scale=2.0)
+  set_view_app(fn(root) {
+    root.box(fn(img) {
+      // Drawn at 240x135 (2x => 480px -> bucket 512), but image_for is 300x169 (2x => 600px -> bucket 1024),
+      // matching image_reveal_node in a narrow chat pane.
+      img
+      .width(Is(Some(240.0)))
+      .height(Is(Some(135.0)))
+      .image_for(Is((300.0, 169.0)))
+      .image(Is(Some(("mem:bucket-gif", "", 600))))
+      .image_fades(Is(false))
+      |> ignore
+    })
+    |> ignore
+  })
+  add_image("mem:bucket-gif", data)
+  t.draw()
+  let m = moving_images.get("mem:bucket-gif").unwrap()
+  for k in 1..<6 {
+    run_to_frame(t, m, k, 0.0)
+  }
+  // Every animated frame key (#1..#5) must be decoded into strictly 1 bucket (not both 512 and 1024).
+  let mut multi_bucket = 0
+  for k in 1..<6 {
+    let entries = image_cache.get(m.keys[k]).unwrap_or([])
+    if entries.length() > 1 {
+      multi_bucket = multi_bucket + 1
+    }
+  }
+  forget_image("mem:bucket-gif")
+  assert_eq(multi_bucket, 0, msg="\{multi_bucket} GIF frames decoded at multiple buckets due to moving_key vs draw_image px mismatch")
+}
+
+///|
+test "multiple animated GIFs with cached want respect shared gif_frame_pixel_budget when prefetching next" {
+  let keys = ["mem:mg-0", "mem:mg-1", "mem:mg-2", "mem:mg-3", "mem:mg-4"]
+  let t = Tester::new(
+    fn(c) {
+      for k in keys {
+        c.image(k, w=Px(16.0), h=Px(16.0), fade=false) |> ignore
+      }
+    },
+    w=200.0,
+    h=200.0,
+  )
+  // 14 frames * 100 ms = 1400 ms cycle, so at t=1000 ms frame 10 is want, 11 is prefetched, and 12..13 are still unmade.
+  for k in keys {
+    add_image(k, full_rect_frames_gif(4, 4, 14))
+  }
+  // Warm up want and next for all 5 GIFs
+  t.draw()
+  let m0 = moving_images.get(keys[0]).unwrap()
+  let len = m0.ends[m0.ends.length() - 1]
+  let at = t.time() - (t.time() / len).floor() * len
+  let mut cur = 0
+  while cur + 1 < m0.ends.length() && m0.ends[cur] <= at {
+    cur = cur + 1
+  }
+  let target_next = (cur + 2) % m0.keys.length()
+  assert_true(m0.made[(cur + 1) % m0.keys.length()], msg="expected next frame \{cur + 1} already made after warm-up")
+  assert_false(m0.made[target_next], msg="expected frame \{target_next} unmade before stepping")
+  // Now constrain budget to 16 px (1 frame per paint) and step forward 1 GIF frame delay so want=cur+1 is already made,
+  // while next=target_next is unmade for all 5 GIFs. `t.stepped()` avoids Tester's extra looks-compare verification repaint
+  // so exactly one paint executes.
+  let frame_ms = m0.ends[0]
+  gif_frame_pixel_budget.val = 16
+  t.advance(frame_ms)
+  t.stepped()
+  t.frame()
+  let mut next_made = 0
+  for k in keys {
+    if moving_images.get(k).unwrap().made[target_next] {
+      next_made = next_made + 1
+    }
+  }
+  for k in keys {
+    forget_image(k)
+  }
+  // Only 1 GIF should prefetch target_next in that single frame (not all 5 blowing past the 16 px budget)
+  assert_eq(next_made, 1, msg="expected 1 GIF next prefetch under 16px budget, got \{next_made}")
+}
+
+///|
+test "returning to a streaming GIF mid-loop does not fast-forward through intermediate catch-up frames" {
+  let data = full_rect_frames_gif(8, 8, 20)
+  let shown = Ref(true)
+  let t = Tester::new(
+    fn(c) {
+      if shown.val {
+        c.image("mem:switch-gif", w=Px(16.0), h=Px(16.0), fade=false) |> ignore
+      }
+    },
+    w=100.0,
+    h=100.0,
+  )
+  gif_moving_budget.val = 50
+  add_image("mem:switch-gif", data)
+  t.draw()
+  let m = moving_images.get("mem:switch-gif").unwrap()
+  assert_true(m.streaming)
+  let frame_ms = m.ends[0]
+  // Simulate switching away to another chat: hide GIF so trim_gif_frames drops its streaming decoder & frames.
+  shown.val = false
+  t.draw()
+  g().trim_images()
+  assert_true(m.decoder is None)
+  // Advance to mid-loop (frame 15 of 20) while away.
+  run_to_frame(t, m, 15, a_moment_short)
+  // Constrain catch-up budget to 2 frames (128 px) per paint, simulating a real streaming GIF catching up over ~8 vsyncs.
+  gif_frame_pixel_budget.val = 128
+  shown.val = true
+  // Track every distinct frame displayed across one frame delay (100 ms) of catch-up.
+  let seen_frames : Array[Int] = []
+  let prev_hook = frame_hook.val
+  frame_hook.val = Some(fn() {
+    for k in frames_drawn(t, "mem:switch-gif", m.keys.length()) {
+      if !seen_frames.contains(k) {
+        seen_frames.push(k)
+      }
+    }
+  })
+  t.draw()
+  t.run_for(frame_ms)
+  frame_hook.val = prev_hook
+  // Count how many intermediate catch-up frames (strictly between 0 and 15) were flashed on screen or uploaded to host.
+  let mut flashed_intermediate = 0
+  for k in seen_frames {
+    if k > 0 && k < 15 {
+      flashed_intermediate = flashed_intermediate + 1
+    }
+  }
+  let mut uploaded_intermediate = 0
+  for k in 1..<15 {
+    if image_cache.contains(m.keys[k]) {
+      uploaded_intermediate = uploaded_intermediate + 1
+    }
+  }
+  let seen_s = seen_frames.map(fn(x) { x.to_string() }).join(",")
+  forget_image("mem:switch-gif")
+  assert_eq(flashed_intermediate, 0, msg="fast-forwarded through \{flashed_intermediate} intermediate frames on return: \{seen_s}")
+  assert_eq(uploaded_intermediate, 0, msg="uploaded \{uploaded_intermediate} throwaway intermediate catch-up frames to host")
+}
+
+///|
+test "steady playback hitch on a streaming GIF holds previous ready frame without snapping back to frame 0 or tripping check_looks" {
+  let data = full_rect_frames_gif(8, 8, 20)
+  let t = Tester::new(
+    fn(c) { c.image("mem:hitch-gif", w=Px(16.0), h=Px(16.0), fade=false) |> ignore },
+    w=100.0,
+    h=100.0,
+  )
+  gif_moving_budget.val = 50
+  add_image("mem:hitch-gif", data)
+  t.draw()
+  let m = moving_images.get("mem:hitch-gif").unwrap()
+  assert_true(m.streaming)
+  let frame_ms = m.ends[0]
+  // Play steadily into mid-loop (frame 6 -> 7, with next frame 8 ready in cache).
+  run_to_frame(t, m, 6, a_moment_short)
+  t.run_for(frame_ms)
+  let before = frames_drawn(t, "mem:hitch-gif", m.keys.length())
+  assert_true(!before.is_empty() && !before.contains(0), msg="expected mid-loop frame before hitch")
+  // Constrain budget to 1 frame/paint and jump 3 GIF frame intervals in one vsync with default check_looks(true):
+  // must keep showing the most recent ready mid-loop frame instead of snapping back to frame 0 or mismatching looks.
+  gif_frame_pixel_budget.val = 64
+  t.advance(frame_ms * 3.0)
+  t.frame()
+  let after = frames_drawn(t, "mem:hitch-gif", m.keys.length())
+  let after_s = after.map(fn(x) { x.to_string() }).join(",")
+  forget_image("mem:hitch-gif")
+  assert_true(!after.is_empty(), msg="expected a frame drawn after hitch")
+  assert_false(after.contains(0), msg="snapped back to frame 0 mid-loop after a steady-playback hitch: \{after_s}")
+}

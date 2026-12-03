@@ -9,7 +9,7 @@
 // someone holding their credential), the log their vaults are already signed by is theirs, then the one their box
 // certificate checks against, then the newest: so a log brought later takes neither their vaults nor the secrets kept
 // for them.
-import { type Device, type ExtraDevice, type LockState, type Member, personFold } from "../../../shared/lock.ts";
+import { type Device, type ExtraDevice, type LockState, type Member, type PersonSucceed, personFold, recoveryWsTag } from "../../../shared/lock.ts";
 import type { BoxCert, Vault } from "../vault/crypto.ts";
 
 /// What the vault keeps of a workspace that this lock is made of: its vaults (whose owners and members it names, and
@@ -41,11 +41,25 @@ export function personalVaultLock(owner: object, ws: string, from: PersonalSourc
 }
 
 /// A person's devices as their log folds them, those of an app only (a web page keeps no vault).
-type Folded = { genesis: string; head: string; nonRemovalAt: number; genesisAt: number; chain: unknown[]; devices: { id: string; label: string; sign_key?: string; sign_keys: string[] }[] };
+type Folded = {
+  genesis: string;
+  head: string;
+  nonRemovalAt: number;
+  genesisAt: number;
+  chain: unknown[];
+  devices: { id: string; label: string; sign_key?: string; sign_keys: string[] }[];
+  recoveryPubs: Record<string, string>;
+  recoverySucceeds: Record<string, PersonSucceed[]>;
+};
 
 function fold(genesis: string, chain: unknown[], sub: string): Folded | null {
   try {
-    const p = personFold(chain, sub) as unknown as { head: string; devices: { id: string; label: string; sign_key?: string; sign_keys?: string[] }[] };
+    const p = personFold(chain, sub) as unknown as {
+      head: string;
+      devices: { id: string; label: string; sign_key?: string; sign_keys?: string[] }[];
+      recovery_pubs?: Record<string, string>;
+      recovery_succeeds?: Record<string, PersonSucceed[]>;
+    };
     const first = chain[0] as { at?: unknown } | undefined;
     const genesisAt = typeof first?.at === "number" ? first.at : 0;
     // Track the newest non-`device.remove` entry timestamp so a late revocation pushed onto a retired root cannot
@@ -58,6 +72,8 @@ function fold(genesis: string, chain: unknown[], sub: string): Folded | null {
     return {
       genesis, head: p.head, nonRemovalAt, genesisAt, chain,
       devices: p.devices.map((d) => ({ id: d.id, label: d.label, ...(typeof d.sign_key === "string" ? { sign_key: d.sign_key } : {}), sign_keys: Array.isArray(d.sign_keys) ? d.sign_keys : [] })),
+      recoveryPubs: p.recovery_pubs ?? {},
+      recoverySucceeds: p.recovery_succeeds ?? {},
     };
   } catch {
     return null;
@@ -102,22 +118,142 @@ function bare(
   };
 }
 
-/// Which of `sub`'s logs is theirs here: the one an own vault of theirs is signed by, else the one their newest box
-/// certificate checks against, else the newest.
+/// Build the verified 24-word recovery succession graph for `(sub, ws)` and return the undirected connected
+/// component containing `base` along with the deterministically chosen maximal terminal root.
+///
+/// Edge `x -> y` holds iff `y.recoverySucceeds[t]` has a verified proof `{ root: x.genesis, at }` and both `x` and `y`
+/// carry the exact same immutable `ed25519:` key in `recoveryPubs[t]`. Traversing the full undirected connected
+/// component makes selection confluent from ANY starting `base` in the component (multi-replace chains `A -> B -> C`,
+/// multi-parent merges `A -> C, B -> C, B -> D -> E`, and concurrent dual-station recoveries `A -> B1, A -> B2`).
+function successionResult(ws: string, sub: string, logs: Folded[], base: Folded): { winner: Folded; component: Folded[] } {
+  const t = recoveryWsTag(sub, ws);
+  const byGen = new Map<string, Folded>();
+  for (const l of logs) byGen.set(l.genesis, l);
+  const outEdges = new Map<string, { to: string; at: number }[]>();
+  const inEdges = new Map<string, string[]>();
+  for (const y of logs) {
+    const yPub = y.recoveryPubs[t];
+    if (typeof yPub !== "string" || !yPub.startsWith("ed25519:")) continue;
+    const sucs = y.recoverySucceeds[t];
+    if (!Array.isArray(sucs)) continue;
+    for (const s of sucs) {
+      if (s.root === y.genesis) continue;
+      const x = byGen.get(s.root);
+      if (x === undefined || x.recoveryPubs[t] !== yPub) continue;
+      const list = outEdges.get(x.genesis) ?? [];
+      const existing = list.find((e) => e.to === y.genesis);
+      if (existing !== undefined) {
+        if (s.at > existing.at) existing.at = s.at;
+      } else {
+        list.push({ to: y.genesis, at: s.at });
+        outEdges.set(x.genesis, list);
+        const rev = inEdges.get(y.genesis) ?? [];
+        rev.push(x.genesis);
+        inEdges.set(y.genesis, rev);
+      }
+    }
+  }
+  if (outEdges.size === 0) return { winner: base, component: [base] };
+  // Undirected BFS over `outEdges ∪ inEdges` from `base.genesis` to collect the full connected component.
+  const comp = new Set<string>([base.genesis]);
+  const queue: string[] = [base.genesis];
+  for (let i = 0; i < queue.length; i++) {
+    const u = queue[i]!;
+    for (const e of outEdges.get(u) ?? []) {
+      if (!comp.has(e.to)) {
+        comp.add(e.to);
+        queue.push(e.to);
+      }
+    }
+    for (const prev of inEdges.get(u) ?? []) {
+      if (!comp.has(prev)) {
+        comp.add(prev);
+        queue.push(prev);
+      }
+    }
+  }
+  const depth = new Map<string, number>();
+  const maxAt = new Map<string, number>();
+  for (const g of comp) {
+    depth.set(g, 0);
+    maxAt.set(g, 0);
+  }
+  // Relax longest simple-path depth (bounded by `comp.size` for cycle safety) and record max incoming edge `at`.
+  for (let round = 0; round < comp.size; round++) {
+    let changed = false;
+    for (const u of comp) {
+      const du = depth.get(u) ?? 0;
+      for (const e of outEdges.get(u) ?? []) {
+        if (!comp.has(e.to)) continue;
+        const candDepth = Math.min(du + 1, comp.size);
+        if (candDepth > (depth.get(e.to) ?? 0)) {
+          depth.set(e.to, candDepth);
+          changed = true;
+        }
+        if (e.at > (maxAt.get(e.to) ?? 0)) {
+          maxAt.set(e.to, e.at);
+        }
+      }
+    }
+    if (!changed) break;
+  }
+  const terms = [...comp].filter((g) => !(outEdges.get(g) ?? []).some((e) => comp.has(e.to)));
+  const candidates = (terms.length > 0 ? terms : [...comp]).map((g) => byGen.get(g)!);
+  candidates.sort((a, b) => {
+    const dd = (depth.get(b.genesis) ?? 0) - (depth.get(a.genesis) ?? 0);
+    if (dd !== 0) return dd;
+    const da = (maxAt.get(b.genesis) ?? 0) - (maxAt.get(a.genesis) ?? 0);
+    if (da !== 0) return da;
+    if (b.genesisAt !== a.genesisAt) return b.genesisAt - a.genesisAt;
+    return a.genesis < b.genesis ? -1 : a.genesis > b.genesis ? 1 : 0;
+  });
+  const winner = candidates[0] ?? base;
+  const component = [...comp].map((g) => byGen.get(g)!).sort((a, b) => {
+    const dd = (depth.get(b.genesis) ?? 0) - (depth.get(a.genesis) ?? 0);
+    if (dd !== 0) return dd;
+    if (b.genesisAt !== a.genesisAt) return b.genesisAt - a.genesisAt;
+    return a.genesis < b.genesis ? -1 : a.genesis > b.genesis ? 1 : 0;
+  });
+  return { winner, component };
+}
+
+function advanceBySuccession(ws: string, sub: string, logs: Folded[], base: Folded): Folded {
+  return successionResult(ws, sub, logs, base).winner;
+}
+
+/// Which of `sub`'s logs is theirs here: the one an own vault of theirs (active first, then tombstones) is signed by,
+/// else the one their newest box certificate checks against, else the newest — then advanced along verified 24-word
+/// recovery succession edges on `person:<sub>` for `(sub, ws)`.
 function chosen(ws: string, sub: string, logs: Folded[], vaults: Vault[] | null, boxes: BoxCert[] | null, certOk: (lock: LockState, cert: BoxCert) => boolean): Folded {
   if (logs.length === 1) return logs[0]!;
-  for (const v of vaults ?? []) {
-    if (v.owner !== sub || v.deleted) continue;
-    const key = v.sig?.key;
-    const by = logs.find((l) => l.devices.some((d) => d.sign_keys.includes(key) || d.sign_key === key));
-    if (by !== undefined) return by;
+  const hasKey = (l: Folded, key: string | undefined): boolean =>
+    typeof key === "string" && l.devices.some((d) => d.sign_keys.includes(key) || d.sign_key === key);
+  let base: Folded | null = null;
+  for (const deletedPass of [false, true]) {
+    for (const v of vaults ?? []) {
+      if (v.owner !== sub || Boolean(v.deleted) !== deletedPass) continue;
+      const by = logs.find((l) => hasKey(l, v.sig?.key));
+      if (by !== undefined) {
+        base = by;
+        break;
+      }
+    }
+    if (base !== null) break;
   }
-  const certs = [...(boxes ?? [])].sort((a, b) => b.at - a.at);
-  for (const cert of certs) {
-    const by = logs.find((l) => l.devices.some((d) => d.id === cert.device) && certOk(lockOfOne(ws, sub, l), cert));
-    if (by !== undefined) return by;
+  if (base === null) {
+    const certs = [...(boxes ?? [])].sort((a, b) => b.at - a.at);
+    for (const cert of certs) {
+      const by = logs.find((l) => l.devices.some((d) => d.id === cert.device) && certOk(lockOfOne(ws, sub, l), cert));
+      if (by !== undefined) {
+        base = by;
+        break;
+      }
+    }
   }
-  return [...logs].sort((a, b) => a.nonRemovalAt - b.nonRemovalAt || a.genesisAt - b.genesisAt || (a.genesis < b.genesis ? -1 : a.genesis > b.genesis ? 1 : 0)).at(-1)!;
+  if (base === null) {
+    base = [...logs].sort((a, b) => a.nonRemovalAt - b.nonRemovalAt || a.genesisAt - b.genesisAt || (a.genesis < b.genesis ? -1 : a.genesis > b.genesis ? 1 : 0)).at(-1)!;
+  }
+  return advanceBySuccession(ws, sub, logs, base);
 }
 
 function selectLogs(
@@ -125,7 +261,7 @@ function selectLogs(
   from: PersonalSources,
   held?: VaultsHeld,
   knownSubs?: ReadonlySet<string>,
-): { vaults: Vault[] | null; picked: Map<string, Folded> } {
+): { vaults: Vault[] | null; picked: Map<string, Folded>; logs: Map<string, Folded[]> } {
   // Scope personal logs to members of `ws` (seen members, known roles, active vaults in `ws`) or logs explicitly heard
   // in `ws`: never let another workspace's personal chain leak into `ws` or overwrite a shared device's owner.
   const vaults = held === undefined ? null : held.vaults(ws);
@@ -158,7 +294,7 @@ function selectLogs(
   for (const [sub, of] of logs) {
     picked.set(sub, chosen(ws, sub, of, vaults, boxes?.filter((c) => of.some((l) => l.devices.some((d) => d.id === c.device))) ?? null, held?.certOk ?? (() => false)));
   }
-  return { vaults, picked };
+  return { vaults, picked, logs };
 }
 
 /// The personal chain selected for each member in `personalVaultLock` (for GET /vault/boxes outside security mode).
@@ -166,6 +302,36 @@ export function personalVaultChains(ws: string, from: PersonalSources, held?: Va
   const { picked } = selectLogs(ws, from, held);
   const out: Record<string, unknown[]> = {};
   for (const [sub, f] of picked) out[sub] = f.chain;
+  return out;
+}
+
+const MAX_CHAIN_PATH_PER_MEMBER = 32;
+
+/// Verified non-chosen chains in each member's connected 24-word recovery succession component for `(sub, ws)`
+/// (omitted for members with no succession edges). Allows a teammate who skipped an intermediate replacement
+/// (`A -> B -> C`) to verify the full succession path from their cached root `A` to the station's selected root `C`.
+export function personalVaultChainPaths(ws: string, from: PersonalSources, held?: VaultsHeld): Record<string, unknown[][]> {
+  const { picked, logs } = selectLogs(ws, from, held);
+  const out: Record<string, unknown[][]> = {};
+  for (const [sub, winner] of picked) {
+    const of = logs.get(sub);
+    if (of === undefined || of.length <= 1) continue;
+    const { component } = successionResult(ws, sub, of, winner);
+    const extras = component.filter((f) => f.genesis !== winner.genesis).slice(0, MAX_CHAIN_PATH_PER_MEMBER).map((f) => f.chain);
+    if (extras.length > 0) out[sub] = extras;
+  }
+  return out;
+}
+
+/// All valid kept personal-lock chains of `sub` on this station (for `GET /vault/boxes` `ownChains` outside security
+/// mode so a replacement device can cryptographically verify pre-replace vaults on a retired personal root).
+export function personalOwnVaultChains(_ws: string, from: PersonalSources, sub: string): unknown[][] {
+  const out: unknown[][] = [];
+  for (const [genesis, chain] of from.chains.every()) {
+    if (subOf(chain) !== sub) continue;
+    const f = fold(genesis, chain, sub);
+    if (f !== null) out.push(f.chain);
+  }
   return out;
 }
 

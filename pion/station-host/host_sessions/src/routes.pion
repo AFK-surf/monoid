@@ -2,6 +2,7 @@ import "base_codec"
 import "host_connects"
 import "host_http"
 import "host_runtime"
+import "host_shim"
 import "host_upkeep"
 import "http"
 import "json"
@@ -34,6 +35,7 @@ pub enum Command {
   Open(String)
   Entries(String)
   CloseCard(String,String)
+  SetTitle(String,String)
   Settings(String,String)
   JobNotify(String,String)
   Compact(String)
@@ -41,6 +43,10 @@ pub enum Command {
   Archive(String)
   Message(String, String)
   SignInAction(String, String, String, String)
+  PostLogin(String)
+  DeleteLogin(String)
+  SubmitLoginCode(String, String)
+  PostMachineProfile(String)
 }
 
 pub enum Request {
@@ -82,6 +88,11 @@ pub enum Request {
   ConnectsPause(String,Channel[Bool])
   // Those paused to run again as config.json says.
   ConnectsResume
+  // Local-admin HTTP SSE stream opened/closed on `/admin-api/events`.
+  LocalEventsOpen(String, Option[String], host_runtime::Mailbox[String], Channel[Int64])
+  LocalEventsGone(Int64)
+  LiveEvent(String, String)
+  MachineProfileFinish(String, String, host_http::Pending)
 }
 
 fn call(box : host_runtime::Mailbox[Request], command : Command) -> host_http::Reply {
@@ -97,7 +108,7 @@ fn dispatch_later(box : host_runtime::Mailbox[Request], command : Command, done 
   if box.send(Request::Http(command, done)) { wake() } else { let _ = done.send(host_http::Reply::{ status: 503, body: "station is stopping" }) }
 }
 
-pub fn register(routes : host_http::Routes, box : host_runtime::Mailbox[Request], local_admin : Bool, share : Option[host_upkeep::ShareHandle] = None, moves : Option[MoveHandle] = None) -> Unit {
+pub fn register(routes : host_http::Routes, box : host_runtime::Mailbox[Request], local_admin : Bool, share : Option[host_upkeep::ShareHandle] = None, moves : Option[MoveHandle] = None, data : String = "") -> Unit {
   routes.add("POST","/mcp",host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
     let auth = req.head.header("authorization").unwrap_or("")
     // Answered once the call is (another station's answer may take its time): the door serves the others meanwhile.
@@ -116,7 +127,19 @@ pub fn register(routes : host_http::Routes, box : host_runtime::Mailbox[Request]
     routes.pattern("GET","/admin-api/threads/:id/entries",host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
       host_http::Handler::Respond(call(box,Command::Entries(req.path.split("/")[3])))
     }))
-    routes.get("/admin-api/events",host_http::Route::SessionEvents)
+    routes.get("/admin-api/events",host_http::Route::Hijack(fn(req : host_http::Request) -> host_http::HijackDecision {
+      let query = req.query
+      let last_id = req.head.header("last-event-id")
+      host_http::HijackDecision::Accept(fn(hw : World, fd : Int, _initial : Bytes, tok : host_runtime::CancelToken) -> Unit {
+        serve_local_events_fd(hw, box, query, last_id, fd, tok)
+      })
+    }))
+    if data != "" {
+      routes.add("POST","/admin-api/uploads",host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
+        let name = query_param(req.raw_path,"name").unwrap_or("file")
+        host_http::Handler::Upload(MAX_UPLOAD,fn(body : String) -> host_http::Reply { save_upload(data,name,body,host_shim::wall_ms()) })
+      }))
+    }
     routes.pattern("POST","/admin-api/sessions/:key/compact",host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
       let key = http::url_decode(req.path.split("/")[3].replace("+","%2B"))
       host_http::Handler::Json(fn(_ : json::JsonValue) -> host_http::Reply { call(box,Command::Compact(key)) })
@@ -142,6 +165,10 @@ pub fn register(routes : host_http::Routes, box : host_runtime::Mailbox[Request]
     routes.pattern("PUT","/admin-api/threads/:id/closed-card",host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
       let id = req.path.split("/")[3]
       host_http::Handler::Json(fn(body : json::JsonValue) -> host_http::Reply { call(box,Command::CloseCard(id,json::stringify(body))) })
+    }))
+    routes.pattern("PUT","/admin-api/threads/:id/title",host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
+      let id = req.path.split("/")[3]
+      host_http::Handler::Json(fn(body : json::JsonValue) -> host_http::Reply { call(box,Command::SetTitle(id,json::stringify(body))) })
     }))
     routes.pattern("POST","/admin-api/threads/:id/messages",host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
       let id = req.path.split("/")[3]
@@ -186,6 +213,20 @@ pub fn register(routes : host_http::Routes, box : host_runtime::Mailbox[Request]
       }))
       None => ()
     }
+    routes.add("POST","/admin-api/logins",host_http::Route::Handle(fn(_ : host_http::Request) -> host_http::Handler {
+      host_http::Handler::LaterText(fn(text : String, done : host_http::Pending) -> Unit { dispatch_later(box, Command::PostLogin(text), done) })
+    }))
+    routes.pattern("DELETE","/admin-api/logins/:id",host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
+      let id = http::url_decode(req.path.split("/")[3].replace("+","%2B"))
+      host_http::Handler::LaterText(fn(_ : String, done : host_http::Pending) -> Unit { dispatch_later(box, Command::DeleteLogin(id), done) })
+    }))
+    routes.pattern("POST","/admin-api/logins/:id/code",host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
+      let id = http::url_decode(req.path.split("/")[3].replace("+","%2B"))
+      host_http::Handler::LaterText(fn(text : String, done : host_http::Pending) -> Unit { dispatch_later(box, Command::SubmitLoginCode(id, text), done) })
+    }))
+    routes.add("POST","/admin-api/profiles/machine",host_http::Route::Handle(fn(_ : host_http::Request) -> host_http::Handler {
+      host_http::Handler::LaterText(fn(text : String, done : host_http::Pending) -> Unit { dispatch_later(box, Command::PostMachineProfile(text), done) })
+    }))
     routes.get("/admin-api/overview",host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
       let ws = req.params.get("ws")
       host_http::Handler::LaterText(fn(_ : String, done : host_http::Pending) -> Unit { dispatch_later(box, Command::GetOverview(ws), done) })

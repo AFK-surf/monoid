@@ -10,6 +10,8 @@ import { BUILD_HEADER, ownBuild } from "./oldest.ts";
 
 const LIMIT=1024*1024;
 export const ATTACH_TIMEOUT_MS=2_500;
+export const FOLLOW_INIT_TIMEOUT_MS=ATTACH_TIMEOUT_MS;
+export const MAX_FOLLOW_INIT_FAILURES=2;
 type LeafConfig=IrohMeshScope & { credentialExpiresUnixMs?:number;stations?:string[] };
 const sameBytes=(a:readonly number[],b:readonly number[])=>a.length===b.length && a.every((v,i)=>v===b[i]);
 const error=(e:unknown)=>new CoreError("mesh",e instanceof Error?e.message:String(e));
@@ -24,7 +26,7 @@ function json(reply:Reply):Effect.Effect<unknown,CoreError> {
     return yield* Effect.try({try:()=>JSON.parse(fromUtf8(bytes)) as unknown,catch:error});
   }).pipe(Effect.ensuring(Effect.sync(()=>reply.cancel())));
 }
-type State={link:Link;endpoint:IrohEndpoint;config:LeafConfig|null;done:Deferred.Deferred<void>;abort:Deferred.Deferred<void>;aborted:boolean;stalled:boolean;gen:number};
+type State={link:Link;endpoint:IrohEndpoint;config:LeafConfig|null;done:Deferred.Deferred<void>;abort:Deferred.Deferred<void>;aborted:boolean;stalled:boolean;startedAt:number;gen:number};
 type HandoverPolicy={scope:string;policy:readonly number[];targets:Set<string>};
 type PendingDetach={scope:string;target:string;attachmentId:number[]};
 type InFlightPost={epoch:number;done:Deferred.Deferred<string|"retry",CoreError>};
@@ -109,15 +111,23 @@ export class LeafLinks {
           if(trace)trace.stage="no-ingress";
           return yield* Effect.fail(error("leaf ingress unavailable"));
         }
-        const remaining=deadline-(yield* Clock.currentTimeMillis);
-        if(remaining<=0){if(trace)trace.stage="handover-timeout";return yield* Effect.fail(error("leaf ingress timed out"));}
+        const markUnresponsiveOwner=(now:number)=>{
+          const cur=slot.owner;
+          if(cur && !cur.aborted && !cur.config && now-cur.startedAt>=FOLLOW_INIT_TIMEOUT_MS){
+            cur.stalled=true;
+            if(slot.waiters>0)abortState(cur);
+          }
+        };
+        const now=yield* Clock.currentTimeMillis;
+        const remaining=deadline-now;
+        if(remaining<=0){markUnresponsiveOwner(now);if(trace)trace.stage="handover-timeout";return yield* Effect.fail(error("leaf ingress timed out"));}
         if(trace)trace.stage="wait-handover";
         const changed=slot.ownerChanged;
         const waited=yield* Effect.raceFirst(
           Effect.as(Deferred.await(changed),"changed" as const),
           Effect.as(Effect.sleep(remaining),"timeout" as const), // timer: bound waiting for replacement leaf ingress handover
         );
-        if(waited==="timeout"){if(trace)trace.stage="handover-timeout";return yield* Effect.fail(error("leaf ingress timed out"));}
+        if(waited==="timeout"){markUnresponsiveOwner(yield* Clock.currentTimeMillis);if(trace)trace.stage="handover-timeout";return yield* Effect.fail(error("leaf ingress timed out"));}
         continue;
       }
       const ingress=state.link.conn.remoteId();
@@ -382,18 +392,20 @@ export class LeafLinks {
     const workspace=address.slice(0,at);
     const slot=this.#slot(endpoint,workspace,true)!;
     slot.activeLinks++;
+    let consecutiveInitFailures=0;
     const attempt=Effect.gen({self:this},function*(){
       slot.waiters++;
       let waiting=true;
       const releaseWaiter=()=>{if(waiting){waiting=false;slot.waiters=Math.max(0,slot.waiters-1);}};
       let state:State|null=null;
+      let hadConfig=false;
       yield* Effect.gen({self:this},function*(){
         for(;;){
           const removing=slot.removing;
           if(removing){yield* Deferred.await(removing);continue;}
           const current=slot.owner;
           if(!current)break;
-          // If the current owner already stalled on a POST, abort it immediately so this waiting link takes over.
+          // If the current owner already stalled on a POST or initial /events config, abort it immediately so this waiting link takes over.
           if(current.stalled)abortState(current);
           yield* Deferred.await(current.done);
         }
@@ -403,12 +415,13 @@ export class LeafLinks {
         if(byWs.get(workspace)!==slot)byWs.set(workspace,slot);
         releaseWaiter();
         const gen=++slot.ownerGen;
-        state={link,endpoint,config:null,done:Deferred.makeUnsafe(),abort:Deferred.makeUnsafe(),aborted:false,stalled:false,gen};
+        const startedAt=yield* Clock.currentTimeMillis;
+        state={link,endpoint,config:null,done:Deferred.makeUnsafe(),abort:Deferred.makeUnsafe(),aborted:false,stalled:false,startedAt,gen};
         slot.owner=state;
         advanceEpoch(slot);
         notifySlot(slot);
         const stop=Effect.andThen(Deferred.await(state.abort),()=>Effect.fail(error("leaf ingress aborted")));
-        yield* Effect.raceFirst(this.#follow(slot,state),stop);
+        yield* Effect.raceFirst(this.#follow(slot,state,()=>{hadConfig=true;consecutiveInitFailures=0;}),stop);
       }).pipe(Effect.ensuring(Effect.gen({self:this},function*(){
         releaseWaiter();
         const owned=state;
@@ -416,6 +429,8 @@ export class LeafLinks {
           notifySlot(slot);
           return;
         }
+        if(hadConfig)consecutiveInitFailures=0;
+        else consecutiveInitFailures++;
         // Abort in-flight POST on this owner immediately before acquiring slot.lock so cleanup never blocks behind a dead POST.
         abortState(owned);
         yield* slot.lock.withPermits(1)(Effect.gen(function*(){
@@ -434,7 +449,9 @@ export class LeafLinks {
         Deferred.doneUnsafe(owned.done,Effect.void);
       })));
       // A failed stream releases ingress ownership so an authenticated alternate can take over.
-    }).pipe(Effect.retry({ schedule:Schedule.spaced("2 seconds"), while:()=>link.closed()===null })); // timer: retry the failed stream while its connection remains open.
+      // Tradeoff: once a link fails MAX_FOLLOW_INIT_FAILURES consecutive initial-config attempts, it leaves ingress
+      // rotation for the rest of this connection's lifetime (even if the peer recovers later) until it reconnects.
+    }).pipe(Effect.retry({ schedule:Schedule.spaced("2 seconds"), while:()=>link.closed()===null && consecutiveInitFailures<MAX_FOLLOW_INIT_FAILURES })); // timer: retry the failed stream while its connection remains open and not persistently failing initial config.
     yield* attempt.pipe(Effect.ensuring(Effect.gen({self:this},function*(){
       slot.activeLinks=Math.max(0,slot.activeLinks-1);
       if(slot.activeLinks>0){
@@ -474,14 +491,35 @@ export class LeafLinks {
       notifySlot(slot);
     })));
   });
-  #follow(slot:WorkspaceSlot,state:State):Effect.Effect<void,CoreError>{
+  #follow(slot:WorkspaceSlot,state:State,onConfig:()=>void):Effect.Effect<void,CoreError>{
     return Effect.gen({self:this},function*(){
-      const reply=yield* state.link.request(head("GET","/events"),new Uint8Array());
-      if(reply.status!==200){reply.cancel();return yield* Effect.fail(error("leaf policy stream refused"));}
-      let carry=new Uint8Array();
+      const initDeadline=(yield* Clock.currentTimeMillis)+FOLLOW_INIT_TIMEOUT_MS;
+      const waitInit=<A>(eff:Effect.Effect<A,CoreError>)=>Effect.gen(function*(){
+        const remaining=initDeadline-(yield* Clock.currentTimeMillis);
+        if(remaining<=0){
+          state.stalled=true;
+          return yield* Effect.fail(error("leaf policy stream timed out"));
+        }
+        const res=yield* Effect.raceFirst(
+          Effect.map(Effect.result(eff),(r)=>({done:r}) as const),
+          Effect.as(Effect.sleep(remaining),"timeout" as const), // timer: bound waiting for initial leaf policy config so a stalled ingress yields ownership
+        );
+        if(res==="timeout"){
+          state.stalled=true;
+          return yield* Effect.fail(error("leaf policy stream timed out"));
+        }
+        if(res.done._tag==="Failure")return yield* Effect.fail(res.done.failure);
+        return res.done.success;
+      });
+      let reply:Reply|null=null;
       yield* Effect.gen({self:this},function*(){
+        const acquired=yield* waitInit(Effect.tap(state.link.request(head("GET","/events"),new Uint8Array()),(r)=>Effect.sync(()=>{reply=r;})));
+        reply=acquired;
+        if(acquired.status!==200)return yield* Effect.fail(error("leaf policy stream refused"));
+        let carry=new Uint8Array();
         for(;;){
-          const chunk=yield* native(reply.body.take);if(chunk===null)return yield* Effect.fail(error("leaf policy stream ended"));
+          const chunk=state.config===null ? yield* waitInit(native(acquired.body.take)) : yield* native(acquired.body.take);
+          if(chunk===null)return yield* Effect.fail(error("leaf policy stream ended"));
           if(carry.length+chunk.length>LIMIT)return yield* Effect.fail(error("leaf policy exceeds bound"));
           const joined=new Uint8Array(carry.length+chunk.length);joined.set(carry);joined.set(chunk,carry.length);carry=joined;
           for(;;){const end=carry.indexOf(10);if(end<0)break;const bytes=carry.slice(0,end);carry=carry.slice(end+1);
@@ -513,7 +551,10 @@ export class LeafLinks {
                   slot.pendingDetach.clear();
                 }
                 const descriptor=configured?yield* native(slot.endpoint.meshConfigure!({...config,transit:false})):null;
+                const isInitial=state.config===null;
                 state.config=config;
+                if(isInitial)state.stalled=false;
+                onConfig();
                 if(descriptor){slot.descriptor=descriptor;slot.scope=config.scope;}
                 slot.handoverPolicy=activePolicyTargets(config,state.link.conn.remoteId(),slot.descriptor);
                 notifySlot(slot);
@@ -569,7 +610,7 @@ export class LeafLinks {
             })));
           }
         }
-      }).pipe(Effect.ensuring(Effect.sync(()=>reply.cancel())));
+      }).pipe(Effect.ensuring(Effect.sync(()=>{reply?.cancel();})));
     });
   }
 }

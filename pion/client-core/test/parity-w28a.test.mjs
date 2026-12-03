@@ -649,6 +649,7 @@ core_abi = { path = "${ccPkgs}/core_abi" }
 views = { path = "${ccPkgs}/views" }
 sync = { path = "${ccPkgs}/sync" }
 i18n = { path = "${ccPkgs}/i18n" }
+vault_core = { path = "${ccPkgs}/vault" }
 
 [dependencies]
 base_codec = { workspace = true }

@@ -84,7 +84,7 @@ test("station_list describes an admitted peer over QUIC and loses it after shutd
       return reply.json();
     }
     await request("/admin-api/sessions", { title: "Peer test", runtime: "claude", profile: "local" });
-    const db = new DatabaseSync(join(alpha.dir, "stillfail.db"));
+    const db = new DatabaseSync(join(alpha.dir, "stillfail.db"), { readOnly: true, timeout: 5000 });
     let token;
     try { ({ token } = db.prepare("SELECT token FROM sessions LIMIT 1").get()); } finally { db.close(); }
     const describe = async () => (await request("/mcp", { jsonrpc: "2.0", method: "tools/call", id: 1,

@@ -28,10 +28,11 @@ import { Clock, Effect, Fiber } from "effect";
 import { liveClock, wall, within } from "../ops/fibers.ts";
 import { recordTracePayload, type Traces } from "../mesh/traces.ts";
 import { RUNTIME_KINDS, type AgentDriver, type AgentSession, type RuntimeKind } from "../agents/runtime.ts";
-import { billedPerUse } from "../agents/profiles.ts";
+import { billedPerUse, servedAt, servedBy } from "../agents/profiles.ts";
 import { latest as latestNote } from "../agents/migrations.ts";
 import { formatWorkspaceProjectsDelta, hasProposalMarker, type ProjectsToldState } from "./projects.ts";
 import { endRunner, runnerId } from "../agents/process.ts";
+import type { ModelServers } from "../agents/model-servers.ts";
 import { RUNNER_LEFT_MS, allLeft, isTerminalRunner, liveRunners, type RunnerInfo } from "../agents/runner.ts";
 import { log } from "../ops/log.ts";
 import { normalizeMemberEmail, resolveMemberEmail, resolveSessionGitIdentity } from "../ops/git-identity.ts";
@@ -665,6 +666,11 @@ export class Hub {
   private peersHook: PeerSender | null = null;
   private outsideHook: ((ws: string | null) => OutsideChat[]) | null = null;
   private slotCoordinator: SlotCoordinator | null = null;
+  /// The model servers this station starts for the sessions on them (agents/model-servers.ts); none: none run here.
+  private modelServers: ModelServers | null = null;
+  /// The model server each session's process was started on (given its address as it opened, or taken up on it), until
+  /// that process is gone: who uses a server is these whose process is up or opening (`modelServerUsers`), never counted.
+  private servedSessions = new Map<string, string>();
   /// In-flight turn opens/starts reserving a local concurrency slot before `processState()` becomes `"running"`.
   private inFlightClaims = new Map<string, string>();
   /// Profile of each session whose actor runs now, as last synced (`syncActiveSlots`): counted without a store read.
@@ -1544,7 +1550,11 @@ export class Hub {
         // (taken up as the station starts, one after another: what is known here alone, never a platform asked)
         const person = await personOf(row, { starterEmail: async (key) => this.#knownStarterEmail(key) });
         const memory = await this.deps.linkSkills(row, person);
-        const options = await openOptions(row, this.accounts.profile(ranOn) ?? this.accounts.runOn(row.key), this.deps, memory, person);
+        const on = this.accounts.profile(ranOn) ?? this.accounts.runOn(row.key);
+        // (one on a model server of this station's: its server was taken up before it, agents.ts, and is its still)
+        const server = servedBy(on);
+        if (server !== undefined) this.servedSessions.set(row.key, server);
+        const options = await openOptions(row, this.servedNow(on), this.deps, memory, person);
         // (a Codex thread by its id, for the driver taking it up with no snapshot: a station that crashed left none, and
         // only the store knows which thread of the app-server's it is. Not for the others: their own output says whether
         // their session was open, and an id given here would take one stuck before it opened as open, own-process.ts)
@@ -1568,6 +1578,7 @@ export class Hub {
       if (!snap.turn) this.idleNow(row.key);
     }
     this.syncActiveSlots(row.key);
+    this.modelServerChange(row.key);
     if (snap.notices.length > 0) void actor.release();
   }
 
@@ -2434,20 +2445,29 @@ export class Hub {
   /// The machine short of memory (high, critical: ops/self-memory.ts): every idle claude and dsh process let go now,
   /// whatever the warm limit and however briefly idle; then what the drivers keep running with no turn on it (Codex's
   /// app-servers: `evictIdle`); how many were asked to end. Each session's ends only if still idle as its queue reaches
-  /// it, and keeps what it runs in the background (`holding`); its conversation resumes on its next message.
+  /// it, and keeps what it runs in the background (`holding`); its conversation resumes on its next message. Last, a
+  /// model server the station started that no session is left on (agents/model-servers.ts `evictIdle`).
   async evictAllIdle(): Promise<number> {
     const now = this.now();
     let asked = 0;
+    const evicted: Promise<void>[] = [];
     for (const actor of this.actors.values()) {
       if (actor.runtime === "codex" || actor.idleMs(now) === null) continue;
-      void actor.evict();
+      evicted.push(actor.evict().catch(() => undefined));
       asked++;
     }
     const ended = await Promise.all([...this.drivers.values()].map((d) => d.evictIdle?.().catch((error) => {
       log.warn("hub", "what a driver keeps idle was not ended", { runtime: d.runtime(), error: (error as Error).message });
       return 0;
     }) ?? 0));
-    return ended.reduce((a, b) => a + b, asked);
+    // A model server no session is left on is ended too, once the sessions let go here have ended (each as its queue
+    // reaches it); one a session still uses is never ended.
+    const servers = this.modelServers;
+    const serversEnded = servers === null ? 0 : await Promise.all(evicted).then(() => servers.evictIdle()).catch((error) => {
+      log.warn("hub", "an idle model server was not ended", { error: (error as Error).message });
+      return 0;
+    });
+    return ended.reduce((a, b) => a + b, asked) + serversEnded;
   }
 
   /// Ends the session's runtime process if it is idle; the conversation resumes on the next message.
@@ -3008,6 +3028,67 @@ export class Hub {
   }
 
   /// Wires cross-station account concurrency coordination (`Sharing`).
+  setModelServers(servers: ModelServers | null) {
+    this.modelServers = servers;
+  }
+
+  /// How many sessions have a process on model server `id` now: those started on it (or opening on it) whose process
+  /// is not cold. A warm one counts: its process may ask its model with no turn of the station's (a background task
+  /// ending), and the server lets go of its model's memory by itself while nothing asks.
+  modelServerUsers(id: string): number {
+    let users = 0;
+    for (const [key, server] of this.servedSessions) {
+      if (server !== id) continue;
+      const actor = this.actors.get(key);
+      if (actor !== undefined && (actor.processState() !== "cold" || actor.isOpening())) users++;
+    }
+    return users;
+  }
+
+  /// Model server `id` listens at another address than the sessions on it were started with: each one's process ends now
+  /// if idle, else before its next turn, and starts again with the new one.
+  modelServerMoved(id: string) {
+    for (const [key, server] of this.servedSessions) {
+      if (server === id) void this.changed(key, true).catch((error) => log.warn("hub", "a session on a model server that moved was not started again", { session: key, error: (error as Error).message }));
+    }
+  }
+
+  /// A session's process changed (started, went idle, ended): the servers look again at who uses them (a session whose
+  /// process is gone stays its server's by name until it opens elsewhere, counting for nothing meanwhile). Nothing for a
+  /// station with no session on a model server.
+  private modelServerChange(key: string) {
+    if (this.modelServers === null || this.servedSessions.size === 0) return;
+    if (!this.actors.has(key)) this.servedSessions.delete(key);
+    this.modelServers.used();
+  }
+
+  /// `profile` for a session opening on it: one on a model server of this station's waits for the server (started if
+  /// it is not running) and is given its address; what the server says of a start that failed is the open's failure.
+  private async served<P extends RunOn>(key: string, profile: P): Promise<P> {
+    const server = servedBy(profile);
+    if (server === undefined) {
+      if (this.servedSessions.delete(key)) this.modelServers?.used();
+      return profile;
+    }
+    if (this.modelServers === null) throw new Error(`session ${key}: this station runs no model server`);
+    this.servedSessions.set(key, server);
+    try {
+      return servedAt(profile, await this.modelServers.ensure(server));
+    } catch (error) {
+      this.servedSessions.delete(key);
+      this.releaseClaim(key);
+      this.modelServers.used();
+      throw error;
+    }
+  }
+
+  /// `profile` for a process already on it (taken up, or taking a change in place): its server's address as it is.
+  private servedNow<P extends Profile>(profile: P): P {
+    const server = servedBy(profile);
+    const address = server === undefined ? undefined : this.modelServers?.address(server);
+    return address === undefined ? profile : servedAt(profile, address);
+  }
+
   setSlotCoordinator(coordinator: SlotCoordinator | null) {
     this.slotCoordinator = coordinator;
   }
@@ -3300,7 +3381,10 @@ export class Hub {
     const program = this.program();
     // (the program is built for every system the station runs on: a checkout that did not build it cannot run a session)
     if (program === null) throw new Error("the station's reader is not built here (pion/station/scripts/build.sh): no session can run");
-    const actor = program.actor(row.key, runtime, this.deps, () => this.syncActiveSlots(row.key));
+    const actor = program.actor(row.key, runtime, this.deps, () => {
+      this.syncActiveSlots(row.key);
+      this.modelServerChange(row.key);
+    });
     if (this.#drainingForHandover) actor.beginHandover(() => this.abortedHandoverOpens.add(actor.key));
     this.actors.set(row.key, actor);
     return actor;
@@ -3358,8 +3442,8 @@ export class Hub {
       },
       chat: (connect) => this.chatOf(connect),
       driver: (runtime) => this.sessionDriver(runtime),
-      runOn: (key, holding, across, forceCap) => this.accounts.runOn(key, holding, false, across, forceCap),
-      acquireRunOn: (key, holding, across, forceCap) => this.acquireRunOn(key, holding, across, forceCap),
+      runOn: (key, holding, across, forceCap) => this.servedNow(this.accounts.runOn(key, holding, false, across, forceCap)),
+      acquireRunOn: async (key, holding, across, forceCap) => this.served(key, await this.acquireRunOn(key, holding, across, forceCap)),
       releaseClaim: (key) => this.releaseClaim(key),
       spend: (key, ranOn, model, message, reason, tried) =>
         reason === "model_unsupported"
@@ -3377,6 +3461,17 @@ export class Hub {
       reposDir: () => this.reposDir(),
       siteInstructions: () => this.options.siteInstructions ?? "",
       extraInstructions: (key) => this.extraInstructionsReader?.(key) ?? "",
+      channelPromptText: (key, msgId) => {
+        if (!key.startsWith("channel:") || msgId === "") return null;
+        try {
+          const row = this.store.db
+            .prepare("SELECT prompt_text FROM cloud_channel_inbound WHERE id = ?1 AND chat_key = ?2 LIMIT 1")
+            .get(msgId, key) as { prompt_text?: string } | undefined;
+          return typeof row?.prompt_text === "string" && row.prompt_text !== "" ? row.prompt_text : null;
+        } catch {
+          return null;
+        }
+      },
       moveOn: () => this.options.moveOn?.() ?? true,
       projectsOn: () => this.projectsOn(),
       homeWorkspace: () => this.homeWorkspace(),

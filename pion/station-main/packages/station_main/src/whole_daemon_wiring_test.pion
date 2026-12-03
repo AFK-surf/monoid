@@ -850,6 +850,30 @@ test "w17e1 R3: all 11 daemon event_id segments (production constants) are pairw
   if !has_path || !has_approved_openai {
     panic("expected PATH and approved OPENAI_API_KEY override in child env")
   }
+  if windows_posix_path("C:\\Windows\\System32\\OpenSSH") != "/c/Windows/System32/OpenSSH" {
+    panic("unexpected windows_posix_path result")
+  }
+  let (wenv1, wcmd1) = windows_ssh_command_setup(
+    ["PATH=C:\\Windows\\System32"],
+    "ssh-add -L",
+    "C:\\Windows\\System32\\OpenSSH",
+    "C:\\Windows\\System32\\OpenSSH\\ssh.exe",
+  )
+  if wcmd1 != "export PATH='/c/Windows/System32/OpenSSH':\"$PATH\"\nssh-add -L" {
+    panic("unexpected windows_ssh_command_setup command: " + wcmd1)
+  }
+  if wenv1.length() != 2 || wenv1[1] != "GIT_SSH=C:\\Windows\\System32\\OpenSSH\\ssh.exe" {
+    panic("expected GIT_SSH appended in windows_ssh_command_setup")
+  }
+  let (wenv2, _) = windows_ssh_command_setup(
+    ["GIT_SSH_COMMAND=ssh -v"],
+    "git fetch",
+    "C:\\Windows\\System32\\OpenSSH",
+    "C:\\Windows\\System32\\OpenSSH\\ssh.exe",
+  )
+  if wenv2.length() != 1 {
+    panic("expected existing GIT_SSH_COMMAND to suppress GIT_SSH injection")
+  }
 }
 
 test "w17e1 R4: secret_run NEVER attaches claude/endTurn: true on success, error, or timeout & ssh close scrubs key" {
@@ -963,6 +987,42 @@ test "w17e1 R5: SshAgentServer exact inflight_ops + out-of-order LISTEN/ACCEPT d
   let _ = mgr.handle_closing_ssh_done(mux, builders_core::MuxToken::Tagged(station_vault::SSH_MUX_TAG_CLOSE, 42, 77L), ok_empty, noop_rm, noop_rm)
   if mgr.closing_ssh_count() != 0 || ag.inflight_ops() != 0 {
     panic("closing_ssh must drain to 0 once all in-flight ops complete")
+  }
+}
+
+test "w17e1 R6: resolve_windows_git_bash locates Git Bash sh.exe from git.exe, CLAUDE_CODE_GIT_BASH_PATH, and default roots" {
+  // 1. Only Git\cmd on PATH (no sh.exe on PATH): locates ..\bin\sh.exe beside git.exe, skips System32.
+  let fs1 : Map[String, Bool] = Map::new()
+  fs1.set("C:\\Windows\\System32\\sh.exe", true)
+  fs1.set("C:\\Program Files\\Git\\cmd\\git.exe", true)
+  fs1.set("C:\\Program Files\\Git\\bin\\sh.exe", true)
+  let found1 = resolve_windows_git_bash(
+    ["Path=C:\\Windows\\System32;C:\\Program Files\\Git\\cmd"],
+    fn(p) { fs1.contains(p) },
+  )
+  if found1 != Some("C:\\Program Files\\Git\\bin\\sh.exe") {
+    panic("expected Git\\bin\\sh.exe beside git.exe")
+  }
+  // 2. CLAUDE_CODE_GIT_BASH_PATH takes precedence.
+  let fs2 : Map[String, Bool] = Map::new()
+  fs2.set("D:\\Custom\\bash.exe", true)
+  fs2.set("C:\\Program Files\\Git\\bin\\sh.exe", true)
+  let found2 = resolve_windows_git_bash(
+    ["CLAUDE_CODE_GIT_BASH_PATH=D:\\Custom\\bash.exe", "ProgramFiles=C:\\Program Files"],
+    fn(p) { fs2.contains(p) },
+  )
+  if found2 != Some("D:\\Custom\\bash.exe") {
+    panic("expected CLAUDE_CODE_GIT_BASH_PATH override")
+  }
+  // 3. Falls back to ProgramFiles default when PATH has neither git.exe nor sh.exe.
+  let fs3 : Map[String, Bool] = Map::new()
+  fs3.set("C:\\Program Files\\Git\\bin\\sh.exe", true)
+  let found3 = resolve_windows_git_bash(
+    ["PATH=C:\\Windows\\System32", "ProgramFiles=C:\\Program Files"],
+    fn(p) { fs3.contains(p) },
+  )
+  if found3 != Some("C:\\Program Files\\Git\\bin\\sh.exe") {
+    panic("expected ProgramFiles fallback")
   }
 }
 

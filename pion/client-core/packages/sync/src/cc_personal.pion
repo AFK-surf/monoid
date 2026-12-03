@@ -30,6 +30,15 @@ pub struct PersonalHost {
   sign_base : (Bytes, (Option[Bytes]) -> Unit) -> Unit
   read : (String, (Result[Option[base_codec::Json], String]) -> Unit) -> Unit
   write : (String, Option[base_codec::Json], (Result[Unit, String]) -> Unit) -> Unit
+  /// The key of that id made with nobody asked (`make(None)`) and taken up by nothing forgotten (`beginQuietly`'s
+  /// `#keyFresh`): its id no longer kept, so the next quiet begin makes another; nothing where another id is kept now.
+  forget_fresh : (String, (Bool) -> Unit) -> Unit
+  /// This device's key made with nobody asked for a begin of that kind (`#madeKey` `quietly`): one forgotten later
+  /// only while nothing else took it up.
+  make_quiet : ((Result[(String, Option[Int]), String]) -> Unit) -> Unit
+  /// That key taken up (its lock begun): no longer one to forget, the seed kept beside it given once under a handle of
+  /// its own (`#freshSeed`, for `#addApproved`), None where it is no longer that key's; "" lets it go.
+  keep_fresh : (String) -> Option[Int]
 }
 
 /// Give the core its host for the person's own lock (once, as the session starts).
@@ -55,6 +64,8 @@ struct PersonalState {
   left : Array[String]
   /// A genesis being signed now, in place of the root it names (`#beginning`).
   mut beginning : Option[Option[String]]
+  /// How many times the lock was forgotten here (`forget`): a begin or a genesis put asked before one goes no further.
+  mut forgets : Int
   /// A genesis of this device's whose fate is not known (`#doubted`).
   mut doubted : Option[Int]
   /// The root of the chain seen as a genesis of this device's landed (`#seenAsLanded`).
@@ -74,6 +85,12 @@ struct PersonalState {
   /// Why what is kept here holds back what begins this lock anew or lets go of it (a genesis kept that could not be
   /// read, what an app from before keeps that this core does not take up), None where nothing does.
   mut blocked : Option[String]
+  /// A vault's first set-up of an app from before, read as it keeps it (`#tofuWal`): its root, the batch it signed and
+  /// its stage. Taken by `#heard` alone, never written or let go of here (the vault's, 6A/6B).
+  mut tofu_wal : Option[(String, Array[form::Json], String)]
+  /// A pre-registration of an app from before claimed for a root (`#prereg`'s `claimedRoot` with its code's digest):
+  /// a chain of that root is only seen here, its check the vault's.
+  mut prereg_claimed : Option[String]
   /// A page showing the lock asked what is kept beside it to be read (`personal_load_shown`), once.
   mut shown_read : Bool
   /// What each statement of a moved workspace this device said showed (`#shown`, kept as `statedAs`): its act, name
@@ -103,6 +120,7 @@ fn PersonalState::new() -> PersonalState {
     cloud_seen: [],
     left: [],
     beginning: None,
+    forgets: 0,
     doubted: None,
     seen_as_landed: None,
     turn: LockTurn::{ busy: false, queue: [] },
@@ -112,6 +130,8 @@ fn PersonalState::new() -> PersonalState {
     pending: [],
     pins: 0,
     blocked: None,
+    tofu_wal: None,
+    prereg_claimed: None,
     shown_read: false,
     stated: Map::new(),
     stated_order: [],
@@ -128,10 +148,18 @@ fn PersonalState::new() -> PersonalState {
 struct PersonalFence {
   sub : String
   epoch : Int64
+  // a begin's: how many times the lock was forgotten as it began (`PersonalState.forgets`), one forgetting since
+  // standing it down
+  forgets : Option[Int]
 }
 
 fn ClientCore::personal_fence(self : ClientCore) -> PersonalFence {
-  PersonalFence::{ sub: self.membership.effective_sub(), epoch: self.account_epoch }
+  PersonalFence::{ sub: self.membership.effective_sub(), epoch: self.account_epoch, forgets: None }
+}
+
+/// The fence of a begin asked under `fence`: it stands only while the lock is not forgotten meanwhile.
+fn ClientCore::personal_begin_fence(self : ClientCore, fence : PersonalFence) -> PersonalFence {
+  PersonalFence::{ sub: fence.sub, epoch: fence.epoch, forgets: Some(self.lock_writes.personal.forgets) }
 }
 
 /// Why the act `f` was asked under stands no more, None while it stands.
@@ -139,7 +167,19 @@ fn ClientCore::personal_fence_broken(self : ClientCore, f : PersonalFence) -> Op
   if self.account_epoch != f.epoch || f.sub.length() == 0 || f.sub != self.membership.effective_sub() || self.membership.is_unauthenticated() || self.membership.is_session_invalidated() {
     return Some(signed_out_error(self.lang))
   }
+  match f.forgets {
+    Some(n) => if self.lock_writes.personal.forgets != n { return Some(self.personal_begun_err()) }
+    None => ()
+  }
   None
+}
+
+/// What the act `f` is told as it stands no more (where it does stand, as though signed out: never asked then).
+fn ClientCore::personal_fence_err(self : ClientCore, f : PersonalFence) -> protocol::CoreError {
+  match self.personal_fence_broken(f) {
+    Some(e) => e
+    None => signed_out_error(self.lang)
+  }
 }
 
 /// Why an act waiting on what is kept beside the lock (`personal_loaded_k`) goes no further: its account let go of, or
@@ -212,7 +252,7 @@ fn personal_check(entries : Array[form::Json], sub : String) -> Option[form::Ord
   if entries.length() == 0 {
     return Some(form::OrderedMap::new())
   }
-  match lock::fold_person(entries, sub, native_lock_crypto()) {
+  match lock::fold_person(entries, sub, native_person_crypto()) {
     Ok(p) => Some(p.devices)
     Err(_) => None
   }
@@ -367,6 +407,82 @@ fn personal_tofu_wal_key(sub : String) -> String {
   "personal-tofu-wal-" + base_codec::hex_encode(sub.to_bytes())
 }
 
+/// A set-up's record as an app from before keeps it (`TofuWal`): its root, the batch it signed, its stage (`signed`, an
+/// older one's, read as `publishing`); None where it is not of that shape (it holds the acts back all the same).
+fn personal_tofu_wal_of(w : base_codec::Json, sub : String, keep : Option[base_codec::Json], pinned : Array[form::Json]) -> Option[(String, Array[form::Json], String)] {
+  // (the record of a set-up of this person's alone, of the shape written: `v: 1`, `sub`, `ws`, `root`, `chain`, `stage`)
+  match base_codec::json_get(w, "v") {
+    Some(base_codec::Json::Num(n, _)) => if n != 1.0 { return None }
+    _ => return None
+  }
+  match base_codec::json_get(w, "sub") {
+    Some(base_codec::Json::Str(x)) => if x != sub { return None }
+    _ => return None
+  }
+  match base_codec::json_get(w, "ws") {
+    Some(base_codec::Json::Str(_)) => ()
+    _ => return None
+  }
+  let root = match base_codec::json_get(w, "root") {
+    Some(base_codec::Json::Str(r)) => if is_hex64(r) { r } else { return None }
+    _ => return None
+  }
+  let raw_stage = match base_codec::json_get(w, "stage") {
+    Some(base_codec::Json::Str(s)) => s
+    _ => return None
+  }
+  // (one that committed its vault, or is being let go of, or whose recovery keep took it over: no set-up under way)
+  let stage = if raw_stage == "signed" { "publishing" } else { raw_stage }
+  if stage != "prepared" && stage != "publishing" && stage != "chain_taken" && stage != "cert_published" {
+    return None
+  }
+  match (base_codec::json_get(w, "localRecoveryPub"), keep) {
+    (Some(base_codec::Json::Str(pub_)), Some(kj)) => {
+      let ks = match kj {
+        base_codec::Json::Arr(xs) => xs
+        other => [other]
+      }
+      for i in 0..<ks.length() {
+        // (a keep of the shape written alone: `v: 1`, this person's, a workspace's, its status one of those written)
+        let whole = match (base_codec::json_get(ks[i], "v"), base_codec::json_get(ks[i], "sub"), base_codec::json_get(ks[i], "ws"), base_codec::json_get(ks[i], "status")) {
+          (Some(base_codec::Json::Num(n, _)), Some(base_codec::Json::Str(ksub)), Some(base_codec::Json::Str(_)), Some(base_codec::Json::Str(status))) =>
+          n == 1.0 && ksub == sub && (status == "committed" || status == "unverified" || status == "cleanup_pending")
+          _ => false
+        }
+        if !whole {
+          continue
+        }
+        match base_codec::json_get(ks[i], "localRecoveryPub") {
+          Some(base_codec::Json::Str(x)) => if x == pub_ { return None }
+          _ => ()
+        }
+      }
+    }
+    _ => ()
+  }
+  // (a root pinned since that is another: retired)
+  if pinned.length() > 0 && personal_root_of(pinned) != root {
+    return None
+  }
+  let chain : Array[form::Json] = []
+  match base_codec::json_get(w, "chain") {
+    Some(base_codec::Json::Arr(xs)) => { for i in 0..<xs.length() { chain.push(codec_to_form(xs[i])) } }
+    _ => return None
+  }
+  if chain.length() == 0 || personal_root_of(chain) != root || personal_check(chain, sub).is_none() {
+    return None
+  }
+  Some((root, chain, stage))
+}
+
+/// A pre-registration claimed for a root (`claimed: true`, `claimedRoot`, `claimedCodeDigest` both said): that root.
+fn personal_prereg_claimed_of(m : base_codec::Json) -> Option[String] {
+  match (base_codec::json_get(m, "claimed"), base_codec::json_get(m, "claimedRoot"), base_codec::json_get(m, "claimedCodeDigest")) {
+    (Some(base_codec::Json::Bool(true)), Some(base_codec::Json::Str(r)), Some(base_codec::Json::Str(_))) => Some(r)
+    _ => None
+  }
+}
+
 fn personal_tofu_keep_key(sub : String) -> String {
   "personal-tofu-rec-keep-" + base_codec::hex_encode(sub.to_bytes())
 }
@@ -478,6 +594,16 @@ fn ClientCore::personal_loaded_k(self : ClientCore, fence : PersonalFence, k : (
                         let foreign = present(prereg) || present(wal) || present(keep)
                         if foreign {
                           st.blocked = Some("kept by an app from before: a pre-registration or a vault set-up of this lock's")
+                        }
+                        // (what `#heard` coordinates with, read as kept: a set-up's batch, a claimed pre-registration's
+                        // root; the disk as it is, nothing of them written or let go of here)
+                        st.tofu_wal = match wal {
+                          Ok(Some(w)) => personal_tofu_wal_of(w, sub, match keep { Ok(x) => x; Err(_) => None }, self.personal_pinned())
+                          _ => None
+                        }
+                        st.prereg_claimed = match prereg {
+                          Ok(Some(m)) => personal_prereg_claimed_of(m)
+                          _ => None
                         }
                         self.personal_take_kept(fence, soft(aside), soft(left), rows, gen, !foreign)
                         // (what statements showed, as kept: what is not of that shape is let be, as the TypeScript core does)
@@ -689,7 +815,7 @@ fn ClientCore::personal_take_kept(
     st.cloud_genesis = Some((rep, form_to_codec(fe)))
   } else if may_write {
     // (a genesis of this person's for a root no longer pinned: let go of, as `refresh` lets it go)
-    self.personal_write(personal_genesis_key(sub), None, fn(_ : Result[Unit, String]) -> Unit { () })
+    self.personal_genesis_write_k(sub, None, Some(self.person_genesis_gen(sub)), fn(_ : Result[Unit, String]) -> Unit { () })
   }
 }
 
@@ -765,7 +891,7 @@ fn ClientCore::personal_pin_k(
   self.person_lock_aside = off
   self.refresh_all_moved_effective()
   st.pins += 1
-  let pin_no = st.pins
+
   st.cloud_seen = []
   // (failed rows of what is on the chain now: taken, no more told as failed)
   let left_rows : Array[base_codec::Json] = []
@@ -779,12 +905,14 @@ fn ClientCore::personal_pin_k(
     self.personal_put_failed(fence, left_rows)
   }
   self.wake_paused_stations_on_lock_change("")
-  let rollback = match st.cloud_genesis {
+  // (a first pin, of any chain, or a pin of this device's own genesis kept: taken back where its write fails, so this
+  // run never goes by a lock the disk does not keep; the next read or act pins it again)
+  let rollback = was.length() == 0 || (match st.cloud_genesis {
     Some((rep, g)) =>
     entries.length() > 0 && new_root == lock_entry_hash(codec_to_form(g), c) &&
-    (was.length() == 0 || (match rep { Some(r) => r == was_root; None => false }))
+    (match rep { Some(r) => r == was_root; None => false })
     None => false
-  }
+  })
   let mut aside_changed = off.length() != had.length()
   if !aside_changed {
     for i in 0..<off.length() {
@@ -793,15 +921,10 @@ fn ClientCore::personal_pin_k(
       }
     }
   }
-  let take_back = fn() -> Unit {
-    if rollback && st.pins == pin_no {
-      self.person_lock_entries = was
-      self.person_lock_aside = had
-      self.refresh_all_moved_effective()
-    }
-  }
-  let write_chain = fn() -> Unit {
-    // (the chain written is the one pinned for this account: never another account's, mounted since)
+  // (the aside first, then the chain, by the one write at a time of what waits for the person: a pin not taken back
+  // is this run's word before any disk is waited on, whichever account is mounted as its writes end, `#pinned.set`
+  // before `kept`; one taken back where a write of it fails, by that write itself, `rollbackPendingGenesis`)
+  self.keep_person_lock_pinned_k(sub, rollback_to=if rollback { Some((was, had)) } else { None }, aside_changed=aside_changed, fn(ok : Bool) -> Unit {
     match self.personal_fence_broken(fence) {
       Some(e) => {
         k(Err(e))
@@ -809,52 +932,36 @@ fn ClientCore::personal_pin_k(
       }
       None => ()
     }
-    self.keep_person_lock_pinned_k(sub, fn(ok : Bool) -> Unit {
-      match self.personal_fence_broken(fence) {
-        Some(e) => {
-          k(Err(e))
-          return
+    if !ok {
+      k(Err(personal_err("storage", "the person's own lock was not kept on this device")))
+      return
+    }
+    // (the genesis kept, let go of once this pin's own root is written and is not the root a restart goes in place of:
+    // never by what is pinned now, a restart pinned meanwhile whose own write is still to come)
+    match st.cloud_genesis {
+      Some((rep, _)) => {
+        if new_root.length() > 0 && (match rep { None => true; Some(r) => new_root != r }) {
+          self.personal_clear_genesis(fence)
         }
-        None => ()
-      }
-      if !ok {
-        take_back()
-        k(Err(personal_err("storage", "the person's own lock was not kept on this device")))
-        return
-      }
-      // (the genesis kept, pinned now and not the root a restart goes in place of: let go of)
-      match st.cloud_genesis {
-        Some((rep, _)) => {
-          let now_root = self.person_lock_root()
-          if now_root.length() > 0 && (match rep { None => true; Some(r) => now_root != r }) {
-            self.personal_clear_genesis(fence)
-          }
-        }
-        None => ()
-      }
-      k(Ok(()))
-    })
-  }
-  if !aside_changed {
-    write_chain()
-    return
-  }
-  self.personal_write(personal_aside_key(sub), if off.length() == 0 { None } else { Some(base_codec::json_arr(off)) }, fn(r : Result[Unit, String]) -> Unit {
-    match self.personal_fence_broken(fence) {
-      Some(e) => {
-        k(Err(e))
-        return
       }
       None => ()
     }
-    match r {
-      Ok(_) => write_chain()
-      Err(e) => {
-        take_back()
-        k(Err(personal_err("storage", e)))
-      }
-    }
+    k(Ok(()))
   })
+}
+
+/// This device's key on the person's own lock made, or found kept, for one that goes by it (`#madeKey`, not quietly):
+/// the one way a key is given out; `DeviceIdentity` lets go of the quiet key's mark and seed in that make's own turn
+/// (`#keyFresh`, `#freshSeed`), before any later op of its runs.
+fn ClientCore::personal_make_k(self : ClientCore, reason : Option[String], k : (Result[(String, Option[Int]), String]) -> Unit) -> Unit {
+  let host = match self.lock_writes.personal_host {
+    Some(h) => h
+    None => {
+      k(Err("personal_no_key"))
+      return
+    }
+  }
+  (host.make)(reason, k)
 }
 
 /// The genesis kept as not known taken let go of for the act `fence` (`#clearPendingGenesis`): nothing for an
@@ -864,7 +971,7 @@ fn ClientCore::personal_clear_genesis(self : ClientCore, fence : PersonalFence) 
     return
   }
   self.lock_writes.personal.cloud_genesis = None
-  self.personal_write(personal_genesis_key(fence.sub), None, fn(_ : Result[Unit, String]) -> Unit { () })
+  self.personal_genesis_write_k(fence.sub, None, Some(self.person_genesis_gen(fence.sub)), fn(_ : Result[Unit, String]) -> Unit { () })
 }
 
 /// The genesis kept as not known taken (`#putPendingGenesis`): on the disk first, then held, the act's account's alone.
@@ -886,7 +993,7 @@ fn ClientCore::personal_put_genesis_k(
     ("replace", match replace { Some(r) => base_codec::json_str(r); None => base_codec::json_null() }),
     ("entry", form_to_codec(entry)),
   ])
-  self.personal_write(personal_genesis_key(fence.sub), Some(doc), fn(r : Result[Unit, String]) -> Unit {
+  self.personal_genesis_write_k(fence.sub, Some(doc), None, fn(r : Result[Unit, String]) -> Unit {
     match self.personal_fence_broken(fence) {
       Some(e) => {
         k(Err(e))

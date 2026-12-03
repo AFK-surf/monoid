@@ -14,6 +14,8 @@ import "station_screens"
 pub struct WholeApiRuntimeHooks {
   pub mut lock_of : Option[(String) -> Option[lock::LockState]]
   pub mut chains_of : Option[(String) -> form::Json]
+  pub mut own_chains_of : Option[(String, String) -> Array[form::Json]]
+  pub mut chain_paths_of : Option[(String) -> form::Json]
   pub mut on_restart : Option[() -> Result[Unit, station_api::ApiError]]
   pub mut on_cloud_origin : Option[(String, station_ops::Lang) -> Result[base_codec::Json, station_api::ApiError]]
   pub mut on_workspace_join : Option[(base_codec::Json) -> Result[base_codec::Json, String]]
@@ -35,6 +37,10 @@ pub struct WholeApiRuntimeHooks {
   pub mut resolved_update_channel : Option[() -> String]
   pub mut on_copies_restore : Option[(String, String, String, String, String) -> Result[base_codec::Json, station_api::ApiError]]
   pub mut machine_logins : Option[(station_api::Lang) -> base_codec::Json]
+  /// A model server the station starts itself (`station/src/agents/model-servers.ts`), by its source's id: its state
+  /// for its profiles' rows (`{state, error?}`) where this station can run it, none where it cannot (its tile is not
+  /// offered then). No hook: this station runs none.
+  pub mut model_server : Option[(String, station_api::Lang) -> Option[base_codec::Json]]
   pub mut rigs_for : Option[(String) -> base_codec::Json]
   pub mut copies_restoring_json : Option[(String) -> Option[base_codec::Json]]
   pub mut on_xshare_reconcile : Option[(String, String, String) -> Unit]
@@ -73,6 +79,8 @@ pub fn WholeApiRuntimeHooks::new() -> WholeApiRuntimeHooks {
   WholeApiRuntimeHooks::{
     lock_of: None,
     chains_of: None,
+    own_chains_of: None,
+    chain_paths_of: None,
     on_restart: None,
     on_cloud_origin: None,
     on_workspace_join: None,
@@ -94,6 +102,7 @@ pub fn WholeApiRuntimeHooks::new() -> WholeApiRuntimeHooks {
     resolved_update_channel: None,
     on_copies_restore: None,
     machine_logins: None,
+    model_server: None,
     rigs_for: None,
     copies_restoring_json: None,
     on_xshare_reconcile: None,

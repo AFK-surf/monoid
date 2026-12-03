@@ -785,6 +785,12 @@ priv struct GifCycle {
 let moving_images : Map[String, GifCycle] = Map([])
 
 ///|
+/// Per-GIF catch-up pacing state keyed by `m.keys[0]`: `(last_used_at, catch_up_at, catch_up_shown)` kept outside
+/// `GifCycle` to avoid changing its struct layout in `decls.h`.
+// kept across runs: cleared by moving_reset, moving_forget, and trim_gif_frames
+let gif_catch_up : Map[String, (Double, Double, Int)] = Map([])
+
+///|
 /// The bytes of the frames of the GIFs that move made past each one's first (what trim_gif_frames holds to its budget).
 let gif_expanded_bytes : Ref[Int] = Ref(0)
 
@@ -806,6 +812,7 @@ let gif_budget_wake_ms : Double = 1.0
 /// Every GIF that moves let go of, and what is counted of them (Tester's reset).
 fn moving_reset() -> Unit {
   moving_images.clear()
+  gif_catch_up.clear()
   gif_expanded_bytes.val = 0
   gif_frames_budget.val = gif_frames_budget_most
   gif_moving_budget.val = gif_moving_most
@@ -850,6 +857,7 @@ fn moving_forget(key : String) -> Unit {
     m.unmake(k)
   }
   m.decoder = None
+  gif_catch_up.remove(m.keys[0])
   moving_images.remove(key)
 }
 
@@ -868,6 +876,7 @@ fn trim_gif_frames(frame_no : Int) -> Unit {
       }
       if m.last_used < frame_no {
         m.decoder = None
+        gif_catch_up.remove(m.keys[0])
       }
     }
   }
@@ -887,6 +896,7 @@ fn trim_gif_frames(frame_no : Int) -> Unit {
       m.unmake(k)
     }
     m.decoder = None
+    gif_catch_up.remove(m.keys[0])
   }
 }
 

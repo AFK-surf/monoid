@@ -143,7 +143,7 @@ fn overview_parts(
     ("features", jstr_arr(features)),
     ("updates", updates_view_json(updates, raw, resolved_channel=Some(channel))),
     ("network", base_codec::json_obj([("congestion", base_codec::json_str(station_mesh::congestion_to_str(station_mesh::congestion_of(raw))))])),
-    ("apiProviders", overview_providers()),
+    ("apiProviders", overview_providers(hooks, lang)),
     ("machineLogins", match hooks.machine_logins { Some(f) => f(lang), None => base_codec::json_arr([]) }),
     ("consoleSignIn", base_codec::json_bool(false)),
     ("sharing", base_codec::json_bool(hooks.on_xshare_reconcile.is_some())),
@@ -158,10 +158,20 @@ fn overview_parts(
   }
   let profiles : Array[base_codec::Json] = []
   for profile in jarr_field(overview, "profiles") {
-    profiles.push(match shares.get(jstr_trim(profile, "id")) {
+    let shared = match shares.get(jstr_trim(profile, "id")) {
       Some(share) => json_obj_set(profile, "share", Some(share))
       None => profile
-    })
+    }
+    // One on a model server the station starts itself: the server's state (absent for every other profile).
+    let provider = match base_codec::json_get(profile, "access") {
+      Some(access) => station_common::json_str_field(access, "provider").unwrap_or("")
+      None => ""
+    }
+    let served = match station_drivers::find_source(provider) {
+      Some(source) => source.served
+      None => false
+    }
+    profiles.push(if served { json_obj_set(shared, "serving", Some(overview_serving(hooks, provider, lang))) } else { shared })
     for model in jstr_arr_field(profile, "models") {
       if seen.contains(model) { continue }
       seen.set(model, true)
@@ -194,14 +204,34 @@ fn overview_parts(
   Ok(base_codec::json_obj(fields))
 }
 
-fn overview_providers() -> base_codec::Json {
+/// A served profile's server as its row says it: the station's own word where it runs model servers, else cold.
+fn overview_serving(hooks : WholeApiRuntimeHooks, server : String, lang : station_api::Lang) -> base_codec::Json {
+  let known = match hooks.model_server {
+    Some(view) => view(server, lang)
+    None => None
+  }
+  match known {
+    Some(serving) => serving
+    None => base_codec::json_obj([("state", base_codec::json_str("cold"))])
+  }
+}
+
+fn overview_providers(hooks : WholeApiRuntimeHooks, lang : station_api::Lang) -> base_codec::Json {
   let providers : Array[base_codec::Json] = []
   for source in station_drivers::provider_sources() {
     if source.id == "anthropic" || source.id == "opencode-go" { continue }
+    // (a server the station starts itself only where it can run: its app installed on this machine)
+    if source.served {
+      let offered = match hooks.model_server {
+        Some(view) => view(source.id, lang) is Some(_)
+        None => false
+      }
+      if !offered { continue }
+    }
     let group = match source.id {
       "openrouter" | "vercel-ai-gateway" | "opencode" | "command-code" | "open-design" | "cloudflare-ai-gateway" => "gateways"
       "azure-openai" | "groq" | "together" | "fireworks" | "cerebras" | "huggingface" | "nvidia" | "baseten" | "cloudflare-workers-ai" => "hosted"
-      "ollama" | "custom" => "local"
+      "ollama" | "custom" | "portato" => "local"
       _ => "labs"
     }
     providers.push(base_codec::json_obj([

@@ -887,7 +887,7 @@ fn bar_small_breadcrumb_node(s : @view.View, openers : () -> Array[@sfbase.Opene
     let n = list.length()
     guard n > 0 else { return }
     let crumb_item = fn(p : @view.View, o : @sfbase.Opener) {
-      @sf.action_box_node(p, fn() { o.chat.title }, fn(_) { @sfbase.open_page(Chat(o.chat)) }, fn(b) {
+      @sf.action_box_node(p, fn() { o.chat.title }, fn(_) { @sfbase.open_chat_up(o.chat) }, fn(b) {
         b
         .row(Is(true))
         .min_height(Is(Some(28.0)))
@@ -933,7 +933,7 @@ fn bar_small_breadcrumb_node(s : @view.View, openers : () -> Array[@sfbase.Opene
       let more_btn = @sf.action_box_node(bc, fn() { @sf.t("web-pages.chat.breadcrumbMore") }, fn(_) {
         let items : Array[@sf.MenuItem?] = middle.map(fn(o) {
           let label = if o.archived && o.note != "" { o.chat.title + " (" + o.note + ")" } else { o.chat.title }
-          Some(@sf.menu_item_of(label, icon="spawned", fn() { @sfbase.open_page(Chat(o.chat)) }))
+          Some(@sf.menu_item_of(label, icon="spawned", fn() { @sfbase.open_chat_up(o.chat) }))
         })
         match more_ref.val {
           Some(at) => @sf.menu(items, from=Node(at))

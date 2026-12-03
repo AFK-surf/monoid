@@ -1094,6 +1094,18 @@ export function profileName(p: J): string {
   return str(get(p, "id")) ?? "";
 }
 
+/// A profile on a model server its station starts itself (Portato): the server's state as its row says it, in place of
+/// its check's (which asks nothing of a server not running). None while nothing of it runs, or for any other profile.
+function servingText(serving: unknown): [string, string] | null {
+  const state = get(serving, "state");
+  if (state === "starting") return [t("core-views.present.profile.serving.starting"), "neutral"];
+  if (state === "using") return [t("core-views.present.profile.serving.using"), "neutral"];
+  if (state === "warm") return [t("core-views.present.profile.serving.warm"), "neutral"];
+  if (state !== "failed") return null;
+  const error = get(serving, "error");
+  return [typeof error === "string" && error !== "" ? t("core-views.present.profile.serving.failed_why", { error }) : t("core-views.present.profile.serving.failed"), "red"];
+}
+
 /// A profile with its last check in words, its models' makers and series, what it can do, and its trouble.
 export function profile(p: J): J {
   if (!isObject(p)) return p;
@@ -1105,7 +1117,7 @@ export function profile(p: J): J {
   if (isObject(o.quota)) o.quota = legacyCodexQuota(o);
   if (get(o.access, "kind") === "env" && typeof get(o.access, "provider") === "string") o.access = { ...o.access, kind: "api-provider" };
   const blocked = get(o.quota, "state") === "blocked";
-  const [text, tone] = o.enabled === false ? [t("core-views.present.profile.disabled"), "neutral"] : blocked ? [t("core-views.present.profile.blocked"), "red"] : format.checkText(o.check ?? null);
+  const [text, tone] = o.enabled === false ? [t("core-views.present.profile.disabled"), "neutral"] : blocked ? [t("core-views.present.profile.blocked"), "red"] : (servingText(o.serving) ?? format.checkText(o.check ?? null));
   o.checkText = text;
   o.checkTone = tone;
   o.trouble = o.enabled === false ? null : profileTrouble(o);
@@ -1329,6 +1341,12 @@ export function profileTrouble(p: J): J {
   const issue = (title: string, d: string, next: string, action: string, label: string) => ({ title, detail: d, next, action, label });
   if (get(quota, "state") === "blocked")
     return issue(t("core-views.present.trouble.blocked"), detail(quota, t("core-views.present.trouble.blocked_detail")), t("core-views.present.trouble.blocked_next"), "quota", t("core-views.present.trouble.quota_again"));
+  // A model server its station starts itself (Portato) that did not start: why, and a check to start it again.
+  const serving = get(p, "serving");
+  if (get(serving, "state") === "failed") {
+    const title = t("core-views.present.profile.serving.failed");
+    return issue(title, detail({ detail: get(serving, "error") }, title), t("core-views.present.trouble.serving_next"), "check", t("core-views.present.trouble.check_label"));
+  }
   const state = get(check, "state");
   if (state === "login" || state === "failed") {
     const title = state === "login" ? t("core-views.present.trouble.login") : t("core-views.present.trouble.check_failed");

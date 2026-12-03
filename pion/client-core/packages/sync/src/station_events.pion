@@ -803,6 +803,11 @@ pub struct StationEvents {
   mut active_cancel : Option[() -> Unit]
   // the stream asks its station for its machine's readings (`host=1`: `station/topics.ts` `#wanted`'s `host`)
   mut wants_host : Bool
+  // the sessions whose live events the stream asks for alone (`spare=1&open=…`: `station/topics.ts` `#wanted`'s
+  // `open`); none: every session's (`spare` null, while a station's rates are shown)
+  mut wants_open : Option[Array[String]]
+  // the logins whose terminals the stream asks for (`login=…`: `station/topics.ts` `#wanted`'s `logins`)
+  mut wants_logins : Array[String]
   // the stream being opened takes over from one open and heard (`link.ts` `openEvents`' `handover`): it reads nothing
   // again and says no new link state
   mut handing_over : Bool
@@ -872,6 +877,8 @@ pub fn StationEvents::new(
     active_stream_fiber: None,
     active_cancel: None,
     wants_host: false,
+    wants_open: Some([]),
+    wants_logins: [],
     handing_over: false,
     reopening: false,
     heard_at: -1L,
@@ -897,7 +904,12 @@ fn is_memory_event(name : String) -> Bool {
   name == "adb-grant" || name == "adb-revoke" || name == "projects" || name == "projectsInfo" || name == "workspaceSettings" ||
   name == "ways" ||
   name == "person" ||
-  name == "host"
+  name == "host" ||
+  name == "live" ||
+  name == "rigs" ||
+  name == "devices" ||
+  name == "machine-logins" ||
+  name == "login-screen"
 }
 
 pub fn StationEvents::set_on_workload_changed(self : StationEvents, cb : () -> Unit) -> Unit {

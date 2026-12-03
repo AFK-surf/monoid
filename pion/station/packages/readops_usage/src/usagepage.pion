@@ -205,6 +205,8 @@ pub fn provider_sources() -> Array[Source] {
     mk_source("cloudflare-workers-ai", false, false, false, true, ["chat_completions"]),
     mk_source("ollama", false, false, false, true, ["chat_completions"]),
     mk_source("custom", false, false, false, true, ["chat_completions", "responses", "anthropic"]),
+    // (a server the station starts itself: Anthropic's protocol, at an address of the station's own choosing)
+    mk_source("portato", false, false, true, false, []),
   ]
 }
 

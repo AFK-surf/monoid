@@ -25,6 +25,9 @@ export type Source = {
   auth: ClaudeAuth;
   /// OpenCode's gateways refuse a request without `x-opencode-session`.
   sessionHeader: boolean;
+  /// A model server this station starts and ends itself (model-servers.ts): no address or key is asked or kept, the
+  /// address of the one running given as a session opens on it.
+  served: boolean;
 };
 
 const source = (id: string, name: string, more: Partial<Source> = {}): Source => ({
@@ -35,6 +38,7 @@ const source = (id: string, name: string, more: Partial<Source> = {}): Source =>
   keyOptional: false,
   auth: "bearer",
   sessionHeader: false,
+  served: false,
   ...more,
 });
 
@@ -108,7 +112,13 @@ export const SOURCES: Source[] = [
   // Local: at the reader's own address, which the station must be able to reach.
   source("ollama", "Ollama", { endpointRequired: true, protocols: ["chat_completions"], keyOptional: true }),
   source("custom", "Custom", { endpointRequired: true, protocols: ALL, keyOptional: true, auth: "both" }),
+  // Portato's `mlx serve` on this Mac, started by the station for the sessions on it and ended when none is.
+  source("portato", "Portato", { served: true, protocols: ["anthropic"], keyOptional: true, auth: "both" }),
 ];
+
+/// Where a served source's profile points while no session has been given its server's address: nothing listens there,
+/// so what reads it without starting the server (a check, a title) fails at once and wakes nothing.
+export const UNSERVED = "http://127.0.0.1:0";
 
 export const find = (id: string): Source | undefined => SOURCES.find((s) => s.id === id);
 
@@ -119,7 +129,7 @@ export const LEGACY: Record<string, "anthropic-api" | "opencode-go"> = { anthrop
 export function groupOf(id: string): "labs" | "gateways" | "hosted" | "local" {
   if (["openrouter", "vercel-ai-gateway", "opencode", "opencode-go", "command-code", "open-design", "cloudflare-ai-gateway"].includes(id)) return "gateways";
   if (["azure-openai", "groq", "together", "fireworks", "cerebras", "huggingface", "nvidia", "baseten", "cloudflare-workers-ai"].includes(id)) return "hosted";
-  if (id === "ollama" || id === "custom") return "local";
+  if (id === "ollama" || id === "custom" || id === "portato") return "local";
   return "labs";
 }
 
@@ -139,6 +149,7 @@ export type Endpoints = { chat?: string; responses?: string; anthropic?: string;
 /// The endpoints of a source; for one at the person's own address, derived from it and the protocol chosen for it (none
 /// chosen: all it can speak). Undefined when the address is needed and is not a usable one.
 export function endpoints(source: Source, endpoint: string | undefined, protocol: string | undefined): Endpoints | undefined {
+  if (source.served) return { anthropic: anthropicRoot((endpoint === undefined ? undefined : cleanEndpoint(endpoint)) ?? UNSERVED) };
   if (!source.endpointRequired) return { chat: source.chat, responses: source.responses, anthropic: source.anthropic, decision: source.decision };
   const base = endpoint === undefined ? undefined : cleanEndpoint(endpoint);
   if (base === undefined) return undefined;
