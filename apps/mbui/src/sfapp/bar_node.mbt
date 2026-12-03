@@ -422,27 +422,29 @@ fn bar_vis_at(v : @view.View) -> Double {
 }
 
 ///|
-/// Split-fade ground opacity for `bar_holder_node`: keeps the capsule ground at `1.0` opaque while `bar_fg_alpha`
-/// fades tab words/icons out over the upper 25% of fade progress, then fades `1.0 -> 0.0` over the remaining 75%.
-/// Applied to `sheet_foot_alpha` in Liquid Glass mode, and to `bar_vis * sheet_foot_alpha` in reduced-transparency
-/// (`solid`) mode so solid tab labels never bleed over underlying list or page text mid-fade.
+/// Capsule ground opacity for `bar_holder_node`: identical to `vis * sheet_foot_alpha` in Liquid Glass mode; in
+/// reduced-transparency (`solid`) mode holds the capsule ground at `1.0` opaque while `bar_fg_alpha` fades tab
+/// words/icons out over the upper 25% of fade progress, then fades `1.0 -> 0.0` over the remaining 75% so solid
+/// tab labels never bleed over underlying list or page text mid-fade.
 fn bar_ground_alpha(v : @view.View) -> Double {
-  let vis = bar_vis_at(v)
-  let sf = @sf.sheet_foot_alpha(v)
+  let eff = bar_vis_at(v) * @sf.sheet_foot_alpha(v)
   if v.glass_solid() {
-    dclamp(vis * sf / 0.75, 0.0, 1.0)
+    dclamp(eff / 0.75, 0.0, 1.0)
   } else {
-    vis * dclamp(sf / 0.75, 0.0, 1.0)
+    eff
   }
 }
 
 ///|
-/// Split-fade foreground opacity paired with `bar_ground_alpha`: fades tab words, icons and dots `1.0 -> 0.0` while
-/// the capsule ground stays fully opaque, returning `1.0` at rest.
+/// Foreground opacity multiplier paired with `bar_ground_alpha`: `1.0` (no-op) in Liquid Glass mode; in `solid`
+/// mode fades tab words, icons, menu rows and dots `1.0 -> 0.0` while the solid capsule ground stays opaque.
 fn bar_fg_alpha(v : @view.View) -> Double {
-  let sf = @sf.sheet_foot_alpha(v)
-  let eff = if v.glass_solid() { bar_vis_at(v) * sf } else { sf }
-  dclamp((eff - 0.75) / 0.25, 0.0, 1.0)
+  if v.glass_solid() {
+    let eff = bar_vis_at(v) * @sf.sheet_foot_alpha(v)
+    dclamp((eff - 0.75) / 0.25, 0.0, 1.0)
+  } else {
+    1.0
+  }
 }
 
 ///|

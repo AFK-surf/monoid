@@ -141,7 +141,7 @@ test "sync key node: the pointer resting on it shows its tip, what it is catchin
 }
 
 ///|
-test "sync key node: expands and collapses enclosing pill width smoothly without a single-frame snap" {
+test "sync key node: along_row expands and collapses enclosing pill width smoothly without a single-frame snap" {
   let syncing = @signals.signal(Some("正在同步"))
   let t = @ui.Tester::new(fn(_c) {  }, w=240.0, h=100.0)
   @ui.set_view_app(fn(root) {
@@ -158,7 +158,7 @@ test "sync key node: expands and collapses enclosing pill width smoothly without
       .fits(Is(true))
       |> ignore
       pill.box(fn(sib) { sib.width(Is(Some(34.0))).height(Is(Some(34.0))) |> ignore }) |> ignore
-      sync_key_node(pill, tips, 34.0, 20.0, fn() { syncing.get() })
+      sync_key_node(pill, tips, 34.0, 20.0, fn() { syncing.get() }, along_row=true)
     })
     |> ignore
   })
@@ -168,12 +168,13 @@ test "sync key node: expands and collapses enclosing pill width smoothly without
   }
   let w0 = pill_w()
   assert_true((w0 - 40.0).abs() < 0.5, msg="rest width without sync: \{w0}")
-  // Wait for sync indicator to fade in and expand pill width smoothly to 76pt (40 + 2 + 34).
-  t.run_for(@sf.later_ms)
+  // Step right up to just before later_ms so enter sampling starts from the collapsed 40pt pill.
+  t.run_for(@sf.later_ms - @ui.frame_period_default)
   if !@ui.test_at_a_rate() {
     let mut prev = pill_w()
+    assert_true(prev < 76.0 - 12.0, msg="enter sampling must begin before expansion: \{prev}")
     let mut max_step = 0.0
-    for _ in 0..<18 {
+    for _ in 0..<40 {
       t.run_for(@ui.frame_period_default)
       let cur = pill_w()
       let d = (cur - prev).abs()
@@ -185,17 +186,18 @@ test "sync key node: expands and collapses enclosing pill width smoothly without
     assert_true((prev - 76.0).abs() < 0.5, msg="expanded pill width: \{prev}")
     assert_true(max_step < 12.0, msg="enter width jumped \{max_step}pt in one frame")
   } else {
-    t.run_for(@motion.presence_in_ms)
+    t.run_for(@ui.move_most_ms)
     assert_true((pill_w() - 76.0).abs() < 0.5, msg="expanded pill width: \{pill_w()}")
   }
   // Finish syncing and verify smooth collapse back to 40pt without snapping.
   syncing.set(None)
   t.draw()
-  t.run_for(sync_settle_most + sync_back_ms + sync_tick_ms + sync_done_ms)
+  t.run_for(sync_settle_least * sync_rest_gone + sync_back_ms + sync_tick_ms + sync_done_ms - @ui.frame_period_default)
   if !@ui.test_at_a_rate() {
     let mut prev = pill_w()
+    assert_true(prev > 40.0 + 12.0, msg="exit sampling must begin before collapse: \{prev}")
     let mut max_step = 0.0
-    for _ in 0..<24 {
+    for _ in 0..<80 {
       t.run_for(@ui.frame_period_default)
       let cur = pill_w()
       let d = (cur - prev).abs()
@@ -207,7 +209,7 @@ test "sync key node: expands and collapses enclosing pill width smoothly without
     assert_true((prev - 40.0).abs() < 0.5, msg="collapsed pill width: \{prev}")
     assert_true(max_step < 12.0, msg="exit width jumped \{max_step}pt in one frame")
   } else {
-    t.run_for(sync_out_ms + @ui.frame_period_default * 2.0)
+    t.run_for(@ui.move_most_ms)
     assert_true((pill_w() - 40.0).abs() < 0.5, msg="collapsed pill width: \{pill_w()}")
   }
 }
