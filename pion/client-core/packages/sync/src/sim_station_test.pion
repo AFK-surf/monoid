@@ -246,6 +246,10 @@ fn SimAccountDb::answer(self : SimAccountDb, op : String, args : base_codec::Jso
     Some(r) => return r
     None => ()
   }
+  match self.said_answer(op, stmt, p) {
+    Some(r) => return r
+    None => ()
+  }
   let rows : Array[base_codec::Json] = []
   let mut changed = 0
   if stmt == store::sql_window_end() {

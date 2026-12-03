@@ -2912,3 +2912,226 @@ test("Sub-suite 17: driveBrowse, connects, loginShown and client reports TS vs P
   }
   counts.suite17 = n;
 });
+
+// ---------------------------------------------------------------------------
+// Sub-suite 18 (4H-16b): the Profile overview's pools (`views/profiles-overview.ts` `profilesOverview`, made anew):
+// each pool's accounts and their hours as their stations kept them, the week on simulated, its pace, the hours it goes
+// without and #9994's `neededAccounts` / `neededPlan`, and the models' speed, before and after `ProfilesOverviewView`'s
+// shape, against the Pion core's `present::profiles_overview`.
+// ---------------------------------------------------------------------------
+test("Sub-suite 18: profilesOverview pools, neededFor and neededPlan TS vs Pion (fixed + fuzz)", async () => {
+  const ovTs = await import("../../../client/core-ts/src/views/profiles-overview.ts");
+  const rng = makeRng(Number(process.env.L3_SEED ?? 0x18b));
+  const per = Number(process.env.L3_OVERVIEW_N ?? 240);
+  const HOUR = 3_600_000;
+  const n = { cases: 0, pools: 0, overPace: 0, needed: 0, neededMost: 0, plans: 0, planTies: 0, speed: 0, empty: 0, exhaust: 0, starve: 0 };
+  const GROUPS = ["claude", "claude", "claude", "chatgpt", "chatgpt", "agy", "agy", "grok", "kimi", "opencode", "cursor", "devin", "copilot", "kiro", "key"];
+  const PLANS = { claude: ["Pro", "Max 5x", "Max 20x", "Max 20x", "Team", "", " Pro "], chatgpt: ["Plus", "Pro", "Team", "$200 Pro", ""], agy: ["Pro", "Ultra", "AI Ultra", ""] };
+  const STATIONS = ["ws/a", "ws/b", "ws/c", ""];
+  const MODELS = ["claude-opus-5-5", "anthropic/claude-sonnet-5[1m]", "opus-4", "Haiku@2", "claude-fable-5-2", "mythos", "gpt-6.2-sol", "o3-mini", "openai/codex-mini", "gemini-4-neon", "gemma-3", "kimi-k2", " GPT-5 ", "o", "oX"];
+  const one = (xs) => rng.pick(xs);
+  const maybe = (p, v) => (rng.next() < p ? v : undefined);
+  const strip = (o) => JSON.parse(JSON.stringify(o));
+  const longWin = (now, scope) => {
+    const used = rng.pick([0, 3, 12.5, 40, 77, 99.4, 100, 100, rng.int(0, 100), rng.next() * 100]);
+    const w = {
+      label: one(["每周", "Weekly", "7 天", "每月 · Fable", "Week · Gemini", "Monthly", "W", "本周 · Claude / GPT", ""]),
+      mark: one(["W", "M", "", "W"]),
+      resetsAt: one([now + rng.int(1, 170) * HOUR + rng.int(0, HOUR), now + rng.int(1, 30) * 60_000, now - rng.int(0, 5) * HOUR, null, undefined, now + 720 * HOUR]),
+      minutes: one([undefined, undefined, 10080, 43200, 1440, 2880]),
+      kind: one([undefined, "weekly", "monthly", ""]),
+      scope,
+    };
+    if (rng.next() < 0.5) w.usedPercent = used; else w.left = Math.round(100 - used);
+    return w;
+  };
+  const shortWin = (now, scope) => {
+    const used = rng.pick([0, 20, 60, 100, rng.int(0, 100)]);
+    const w = {
+      label: one(["5 小时", "5h", "5 hours", "Session", "2 小时"]), mark: one(["5H", "2H", "", "3D"]),
+      resetsAt: one([now + rng.int(0, 5) * HOUR + rng.int(0, HOUR), null, undefined]),
+      minutes: one([undefined, 300, 120, 0]), kind: one([undefined, "rolling", ""]), scope,
+    };
+    if (rng.next() < 0.5) w.usedPercent = used; else w.left = 100 - used;
+    return w;
+  };
+  const quotaOf = (now, group) => {
+    if (rng.next() < 0.06) return one([undefined, null, { state: "blocked", windows: [] }, { state: "error" }]);
+    const windows = [];
+    const scoped = [];
+    if (group === "agy") {
+      if (rng.next() < 0.8) scoped.push(longWin(now, one(["gemini", "Gemini", " gemini ", undefined])));
+      if (rng.next() < 0.7) scoped.push(shortWin(now, "gemini"));
+      if (rng.next() < 0.4) scoped.push(longWin(now, "3p"));
+    } else {
+      if (rng.next() < 0.92) windows.push(longWin(now, maybe(0.15, "")));
+      if (rng.next() < 0.75) windows.push(shortWin(now, undefined));
+      if (group === "claude" && rng.next() < 0.45) scoped.push({ ...longWin(now, "Fable"), label: "每周 · Fable" });
+    }
+    return { state: rng.next() < 0.95 ? "ok" : "blocked", windows, ...(scoped.length ? { scoped } : {}) };
+  };
+  const profileOf = (now, group) => ({
+    id: `p${rng.int(0, 9)}`, planText: one(PLANS[group] ?? ["", "Pro"]), checkTone: one(["green", "green", "red", "amber", undefined]),
+    access: { kind: group === "agy" && rng.next() < 0.1 ? "service" : "subscription" },
+    enabled: rng.next() < 0.92, serves: rng.next() < 0.95 ? undefined : false, quota: quotaOf(now, group),
+  });
+  const hoursOf = (now, long) => {
+    const quotas = [];
+    for (let j = rng.int(0, 40); j > 0; j--) {
+      const at = now - rng.int(0, 230) * HOUR - rng.int(0, HOUR);
+      const windows = [];
+      if (long) windows.push({ ...long, usedPercent: Math.max(0, (long.usedPercent ?? (100 - (long.left ?? 50))) - rng.int(0, 60)), resetsAt: rng.next() < 0.8 ? long.resetsAt : null });
+      if (rng.next() < 0.6) windows.push({ label: "5 小时", mark: "5H", usedPercent: rng.int(0, 100), resetsAt: one([now + HOUR, now + 2 * HOUR, null]), minutes: maybe(0.5, 300) });
+      quotas.push({ at, windows: rng.next() < 0.05 ? "x" : windows });
+    }
+    // (an hour read lately of the same window, the same left whole: what the row's window is made exact by, or one
+    // read too long ago to be)
+    if (long && rng.next() < 0.5) quotas.push({ at: now - rng.int(0, 5) * HOUR - rng.int(0, HOUR), windows: [{ ...long, minutes: rng.pick([10080, 43200, 300, undefined]), usedPercent: (long.usedPercent ?? 100 - (long.left ?? 50)) + rng.pick([0, 0.3, -0.4, 2]) }] });
+    if (rng.next() < 0.6) quotas.sort((a, b) => a.at - b.at);
+    const spend = [];
+    const nowHour = Math.floor(now / HOUR);
+    for (let j = rng.int(0, 60); j > 0; j--) spend.push({ hour: nowHour - rng.int(-1, 200) + (rng.next() < 0.05 ? 0.5 : 0), weight: rng.pick([0, -1, 0.2, 1, 3.5, rng.next() * 8]), scope: one(["", "", "Fable", "gemini", "Gemini", "3p", undefined]) });
+    return { quotas, spend };
+  };
+  const speedList = (now, step) => {
+    const out = [];
+    const last = Math.floor(now / step);
+    for (let j = rng.int(0, 30); j > 0; j--) out.push({ at: last - rng.int(0, step === HOUR ? 170 : 30), output: rng.int(0, 5000), ms: rng.pick([0, -5, rng.int(1, 90_000)]), model: one(MODELS) });
+    return out;
+  };
+  const caseOf = (now) => {
+    const items = [];
+    const pace = {};
+    const paceOf = (st) => (pace[st] ??= rng.next() < 0.85 ? { profiles: {}, ...(rng.next() < 0.6 ? { speedQuarters: speedList(now, 900_000), speedHours: speedList(now, HOUR) } : {}) } : undefined);
+    for (let k = rng.int(0, 9); k > 0; k--) {
+      const group = one(GROUPS);
+      const profile = profileOf(now, group);
+      const members = [];
+      for (let m = rng.int(0, 2); m > 0; m--) {
+        const station = one(STATIONS);
+        const profileId = `p${rng.int(0, 99)}`;
+        members.push({ station, profileId, enabled: rng.next() < 0.9, ...(rng.next() < 0.05 ? { serves: false } : {}) });
+        const said = paceOf(station);
+        if (said && rng.next() < 0.85) said.profiles[profileId] = hoursOf(now, profile.quota?.windows?.[0] ?? profile.quota?.scoped?.[0]);
+      }
+      const item = { key: `k${k}`, group, usable: rng.next() < 0.8, look: rng.next() < 0.12, ...(rng.next() < 0.1 ? { state: { tone: one(["red", "amber"]) } } : {}), profile, members };
+      if (item.look && rng.next() < 0.5) item.poolProfile = profileOf(now, group);
+      items.push(item);
+    }
+    return { items: strip(items), pace: strip(pace) };
+  };
+  const shaped = (v) => {
+    const r = conform(TOPIC_SHAPES.profilesOverview, v);
+    assert.ok("ok" in r, `TS conform refused: ${r.error}`);
+    return r.ok;
+  };
+  const check = async (items, pace, now, offsetMin, what) => {
+    const ts = strip(ovTs.profilesOverview(items, (st) => pace[st], now, offsetMin, true));
+    const pi = await rpc.call("profiles.overview", { items, pace, now, offsetMin });
+    assertExact(ts, pi, `${what} profilesOverview`);
+    assertExact(shaped(ts), await rpc.call("profiles.overview", { items, pace, now, offsetMin, shaped: true }), `${what} profilesOverview shaped`);
+    n.cases++;
+    for (const p of ts.pools) {
+      n.pools++;
+      if (p.overPace) n.overPace++;
+      if (p.neededAccounts !== null) n.needed++;
+      if (p.neededAccounts === 999) n.neededMost++;
+      if (p.neededPlan !== undefined) n.plans++;
+      if (p.speed !== undefined) n.speed++;
+      if (p.exhaustHours !== null) n.exhaust++;
+      if (p.starveSpans.length > 0) n.starve++;
+      if (p.total > 0 && p.traj.every((x) => x === 0) && p.overPace && p.sustainablePerHour === 0) n.empty++;
+    }
+    return ts;
+  };
+  const NOW = Date.UTC(2026, 11, 3, 9, 41, 17);
+  // ── fixed: none, all of a pool in trouble, a tie of plans, a pool that can never keep up ──
+  await check([], {}, NOW, 480, "none");
+  const acct = (group, planText, used, over = {}) => ({ key: `${group}-${planText}-${used}`, group, usable: true, look: false, profile: { planText, quota: { state: "ok", windows: [{ label: "每周", mark: "W", usedPercent: used, resetsAt: NOW + 30 * HOUR, minutes: 10080, kind: "weekly" }, { label: "5 小时", mark: "5H", usedPercent: 10, resetsAt: NOW + HOUR, minutes: 300 }] } }, members: [{ station: "ws/a", profileId: `${group}${planText}${used}`, enabled: true }], ...over });
+  const burning = (ids) => {
+    const profiles = {};
+    const nowHour = Math.floor(NOW / HOUR);
+    for (const id of ids) profiles[id] = { quotas: [], spend: Array.from({ length: 48 }, (_, j) => ({ hour: nowHour - j, weight: 40, scope: "" })) };
+    return { "ws/a": { profiles } };
+  };
+  await check([acct("claude", "Max 20x", 50, { look: true }), acct("claude", "Pro", 20, { state: { tone: "red" } })], {}, NOW, 0, "all in trouble");
+  const tie = [acct("claude", "Max 20x", 95), acct("claude", "Max 20x", 97), acct("claude", "Team Max 20x", 96), acct("claude", "Team Max 20x", 99)];
+  const tied = await check(tie, burning(tie.map((i) => i.members[0].profileId)), NOW, 480, "tied plans");
+  assert.ok(tied.pools[0].neededAccounts !== null && tied.pools[0].neededPlan === undefined, `a tie names no plan: ${JSON.stringify(tied.pools[0]).slice(0, 300)}`);
+  n.planTies++;
+  const named = [acct("claude", "Max 20x", 95), acct("claude", "Max 20x", 97), acct("claude", "Pro", 96)];
+  const one20x = await check(named, burning(named.map((i) => i.members[0].profileId)), NOW, -300, "a plan named");
+  assert.equal(one20x.pools[0].neededPlan, "Max 20x");
+  const starved = [acct("chatgpt", "Plus", 100)];
+  const p = burning(starved.map((i) => i.members[0].profileId));
+  for (const v of Object.values(p["ws/a"].profiles)) for (const s of v.spend) s.weight = 1e6;
+  await check(starved, p, NOW, 60, "never keeps up");
+  // ── fuzz ──
+  for (let i = 0; i < per; i++) {
+    const now = NOW + rng.int(-20, 20) * 7_919_123;
+    const { items, pace } = caseOf(now);
+    await check(items, pace, now, rng.pick([0, 480, -300, 330, 540, -720, 765]), `fuzz ${i}`);
+  }
+  assert.ok(n.needed >= 10 && n.plans >= 5 && n.speed >= 10 && n.overPace >= 10 && n.starve >= 5, `the cases reach every part: ${JSON.stringify(n)}`);
+  counts.suite18 = n;
+});
+
+// ---------------------------------------------------------------------------
+// Sub-suite 19 (4H-16b, #10051): the keymap (`keymap.ts` `view`, `binding`, `change`; its `composer.recall.older` /
+// `composer.recall.newer` among the actions), what the composer's history keeps of its changes (`composer.ts`
+// `recallOf`, as `composer.recall` parses it) and the page of a chat brought next for it (`fill.ts` `next`).
+// ---------------------------------------------------------------------------
+test("Sub-suite 19: keymap, composer.recall's edits and the next page brought TS vs Pion (fixed + fuzz, all 5 languages)", async () => {
+  const keymapTs = await import("../../../client/core-ts/src/keymap.ts");
+  const composerTs = await import("../../../client/core-ts/src/composer.ts");
+  const fillTs = await import("../../../client/core-ts/src/channels/fill.ts");
+  const rng = makeRng(Number(process.env.L3_SEED ?? 0x19c));
+  const per = Number(process.env.L3_KEYMAP_N ?? 120);
+  const LANGS = ["zh", "zh-TW", "en", "ja", "ko"];
+  const n = { views: 0, bindings: 0, changes: 0, recalls: 0, pages: 0 };
+  const ACTIONS = Object.keys(keymapTs.ACTIONS);
+  assert.ok(ACTIONS.includes("composer.recall.older") && ACTIONS.includes("composer.recall.newer"));
+  const SAID = ["Up", "Down", "Mod+K", "Shift+Mod+H", "Mod+Shift+H", "Alt+Alt+X", "Ctrl+Mod+Plus", "Mod++", "Mod+", "", "F1", "F12", "F123", "f1", "Hyper+A", "Mod+a", "Mod+Shift+[", "Space", "Escape", "Alt+Shift+Up", "Mod+Alt+N", "Mod+N", "Shift+Enter", "Ctrl+1", "Mod+\\", "Mod+,", "Mod+Shift+P", "Tab"];
+  const prefsOf = () => {
+    const keys = {};
+    for (let k = rng.int(0, 5); k > 0; k--) keys[rng.pick(ACTIONS)] = rng.next() < 0.1 ? "x" : Array.from({ length: rng.int(0, 3) }, () => rng.pick(SAID));
+    return { device: rng.pick([{}, { app: "desktop" }, { app: "desktop", mac: true }, { app: "web", mac: true }, { app: "ios" }, null]), ...(rng.next() < 0.7 ? { keys } : {}), ...(rng.next() < 0.5 ? { sendKey: rng.pick(["mod", "enter", "x"]) } : {}) };
+  };
+  for (const lang of LANGS) {
+    setCurrent(lang);
+    for (let i = 0; i < per; i++) {
+      const prefs = prefsOf();
+      assertExact(keymapTs.view(prefs), await rpc.call("keymap.view", { prefs, lang }), `keymap view ${lang} ${JSON.stringify(prefs)}`);
+      n.views++;
+      const action = rng.next() < 0.1 ? null : rng.pick(ACTIONS);
+      const keys = rng.next() < 0.3 ? null : [...new Set(Array.from({ length: rng.int(0, 3) }, () => keymapTs.binding(rng.pick(SAID))).filter((b) => b !== null))];
+      const ts = keymapTs.change(prefs, action, keys);
+      assertExact(ts, await rpc.call("keymap.change", { prefs, action, keys, lang }), `keymap change ${lang} ${action} ${JSON.stringify(keys)} ${JSON.stringify(prefs)}`);
+      n.changes++;
+    }
+  }
+  setCurrent("zh");
+  for (const said of [...SAID, 3, null]) {
+    assert.equal(await rpc.call("keymap.binding", { said }), keymapTs.binding(said), `binding ${said}`);
+    n.bindings++;
+  }
+  // ── what the composer's history keeps of its changes ──
+  const KEYS = ["s:1", "s:12", "o:x", "", "3", "10", "01", "4294967294", "4294967295", "x".repeat(64), "x".repeat(65), "中".repeat(64), "😀".repeat(32), "😀".repeat(33)];
+  for (let i = 0; i < per * 2; i++) {
+    const edits = {};
+    for (let k = rng.int(0, i % 9 === 0 ? 70 : 8); k > 0; k--) edits[rng.next() < 0.3 ? rng.pick(KEYS) : `s:${rng.int(0, 999)}`] = rng.pick(["改过的", "  ", "", " x ", "　", "\n", 3, null, "还没到的改了"]);
+    const act = composerTs.parseComposer("composer.recall", { key: "ws/st:k", edits }).act;
+    assertExact(act.recall, await rpc.call("composer.recallOf", { edits }), `recallOf ${JSON.stringify(edits)}`);
+    n.recalls++;
+  }
+  // ── the next page of a chat brought for it ──
+  for (let i = 0; i < per * 2; i++) {
+    const held = [...new Set(Array.from({ length: rng.int(0, 30) }, () => rng.int(1, 200)))].sort((a, b) => a - b);
+    const last = rng.pick([0, held.at(-1) ?? 0, (held.at(-1) ?? 0) + rng.int(1, 9), rng.int(0, 250)]);
+    const r = fillTs.next(held, last, 50);
+    const want = r === null ? null : "latest" in r ? "?limit=50" : "after" in r ? `?after=${r.after}&limit=50` : `?from=${r.from}&to=${r.to}`;
+    assert.equal(await rpc.call("said.nextPage", { held, last, page: 50 }), want, `next ${JSON.stringify(held)} ${last}`);
+    n.pages++;
+  }
+  counts.suite19 = n;
+});

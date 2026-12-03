@@ -11,7 +11,7 @@ fn affected_topic_for_call(call_name : String) -> Option[String] {
   if call_name == "settings.set" {
     return Some("settings")
   }
-  if call_name == "prefs.set" || call_name == "client.device" {
+  if call_name == "prefs.set" || call_name == "client.device" || call_name == "keys.set" {
     return Some("prefs")
   }
   if call_name == "notify.permission" || call_name == "notify.set" {
