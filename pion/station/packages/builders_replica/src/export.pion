@@ -2736,7 +2736,7 @@ fn Exporter::bytes(self : Exporter, dir : String, h : js_json::JValue) -> Double
   match jval_get(h, "files") {
     Some(js_json::JValue::Obj(entries)) => {
       for i in 0..<entries.length() {
-        let k = js_json::sanitize_str(entries[i].0)
+        let k = units_text(entries[i].0)
         seen.set(k, true)
         n = n + num_of(Some(entries[i].1))
       }
@@ -2746,7 +2746,7 @@ fn Exporter::bytes(self : Exporter, dir : String, h : js_json::JValue) -> Double
   match jval_get(h, "transcriptFiles") {
     Some(js_json::JValue::Obj(entries)) => {
       for i in 0..<entries.length() {
-        let k = js_json::sanitize_str(entries[i].0)
+        let k = units_text(entries[i].0)
         if !map_has(seen, k) {
           seen.set(k, true)
           n = n + num_of(Some(entries[i].1))
@@ -3275,7 +3275,6 @@ fn Exporter::export_transcripts(
       Ok(()) => ()
       Err(e) => return Err(e.message)
     }
-    sort_strings_utf16(old_paths)
     let active : Map[String, Bool] = Map::new()
     let mut ws_truncated = false
     let scan_done = map_has(self.transcript_scan_done, ws)
@@ -3459,12 +3458,20 @@ fn Exporter::export_transcripts(
       done_files = done_files + 1
       done_bytes = done_bytes + offset
     }
+    // The rows of files not seen this pass, in order: the only ones looked at below.
+    let gone_paths : Array[String] = []
+    for ri in 0..<old_paths.length() {
+      if !map_has(active, old_paths[ri]) {
+        gone_paths.push(old_paths[ri])
+      }
+    }
+    sort_strings_utf16(gone_paths)
     if ws_truncated {
       // Drain pruned brain derived caches even when the sweep is cut short by pass budget.
       let mut deleted_in_ws = false
-      for ri in 0..<old_paths.length() {
-        let old_path = old_paths[ri]
-        if map_has(active, old_path) || !self.files.is_pruned_brain_path(self.data_dir, old_path) {
+      for ri in 0..<gone_paths.length() {
+        let old_path = gone_paths[ri]
+        if !self.files.is_pruned_brain_path(self.data_dir, old_path) {
           continue
         }
         if done_deletes >= self.transcript_pass_deletes {
@@ -3493,9 +3500,9 @@ fn Exporter::export_transcripts(
       self.transcript_scan_done_keys.push(ws)
       let mut deleted_in_ws = false
       let mut deletes_cut = false
-      for ri in 0..<old_paths.length() {
-        let old_path = old_paths[ri]
-        if map_has(active, old_path) || map_has(ws_st.unreadable_paths, old_path) || path_under_any_dir(old_path, ws_st.unreadable_dirs, self.files.sep) {
+      for ri in 0..<gone_paths.length() {
+        let old_path = gone_paths[ri]
+        if map_has(ws_st.unreadable_paths, old_path) || path_under_any_dir(old_path, ws_st.unreadable_dirs, self.files.sep) {
           continue
         }
         if !self.files.is_pruned_brain_path(self.data_dir, old_path) {
@@ -3893,6 +3900,38 @@ fn Exporter::transcript_files(self : Exporter, ws : String) -> Result[Option[js_
   Ok(Some(tf))
 }
 
+/// What the chunk GC does with a chunk no row names, by what a look at its file said (`there`), the grace and when it
+/// was marked unnamed (`gone_at`).
+enum ChunkFate {
+  /// Its file is gone: its mark and row go.
+  Drop
+  /// Not known to be gone (`chunks/` refused the look): mark and row stay, it is looked at again at the next GC.
+  Again
+  /// Unnamed from now on: marked, its file kept for the grace.
+  Mark
+  /// Within the grace: kept, marked.
+  Hold
+  /// Its file goes now; one that cannot be removed keeps its mark and row and is looked at again.
+  Remove
+}
+
+fn chunk_fate(there : Option[Bool], grace_ms : Double, gone_at : Option[Double], now : Double) -> ChunkFate {
+  match there {
+    Some(false) => ChunkFate::Drop
+    None => ChunkFate::Again
+    Some(true) => {
+      if grace_ms <= 0.0 {
+        ChunkFate::Remove
+      } else {
+        match gone_at {
+          None => ChunkFate::Mark
+          Some(at) => if now - at >= grace_ms { ChunkFate::Remove } else { ChunkFate::Hold }
+        }
+      }
+    }
+  }
+}
+
 /// Chunk files no row names go once unnamed for `chunk_gc_grace_ms` (marked in `transcript_chunk_gc`), with their
 /// `transcript_chunks` rows. After a whole sweep; every chunk file is looked at when `gc_whole` (as the export starts,
 /// after a failed pass or rows dropped wholesale), else only those unnamed since the last one and those marked.
@@ -3962,42 +4001,30 @@ fn Exporter::gc_transcript_chunks(self : Exporter) -> Result[Unit, String] {
       }
       continue
     }
-    let there = if whole && listed {
-      map_has(on_disk, ch)
-    } else {
-      match self.files.lstat(self.files.join([chunks_dir, ch])) {
-        Some(_) => true
-        None => false
-      }
-    }
-    let kept = if !there {
-      false
-    } else if self.chunk_gc_grace_ms <= 0.0 {
-      if self.removed(self.files.join([chunks_dir, ch])) {
-        false
-      } else {
+    let there = if whole && listed { Some(map_has(on_disk, ch)) } else { self.files.there(self.files.join([chunks_dir, ch])) }
+    let kept = match chunk_fate(there, self.chunk_gc_grace_ms, pending.get(ch), now) {
+      ChunkFate::Drop => false
+      ChunkFate::Again => {
         again.push(ch)
         true
       }
-    } else {
-      match pending.get(ch) {
-        None => {
-          match self.state.run(
-            "INSERT OR REPLACE INTO transcript_chunk_gc (chunk_hash, gone_at) VALUES (?, ?)",
-            [base_codec::json_str(ch), sql_db::double_to_json(now)],
-          ) {
-            Ok(_) => ()
-            Err(e) => return Err(e.message)
-          }
-          true
+      ChunkFate::Mark => {
+        match self.state.run(
+          "INSERT OR REPLACE INTO transcript_chunk_gc (chunk_hash, gone_at) VALUES (?, ?)",
+          [base_codec::json_str(ch), sql_db::double_to_json(now)],
+        ) {
+          Ok(_) => ()
+          Err(e) => return Err(e.message)
         }
-        Some(gone_at) => {
-          if now - gone_at >= self.chunk_gc_grace_ms {
-            // Unmarked only once its file is gone: else marked still, it is looked at again.
-            !self.removed(self.files.join([chunks_dir, ch]))
-          } else {
-            true
-          }
+        true
+      }
+      ChunkFate::Hold => true
+      ChunkFate::Remove => {
+        if self.removed(self.files.join([chunks_dir, ch])) {
+          false
+        } else {
+          again.push(ch)
+          true
         }
       }
     }
@@ -4047,7 +4074,7 @@ fn Exporter::gc_transcript_chunks(self : Exporter) -> Result[Unit, String] {
 fn Exporter::removed(self : Exporter, path : String) -> Bool {
   match self.files.remove(path) {
     Ok(()) => true
-    Err(_) => self.files.lstat(path).is_none() && c_missing(path, false)
+    Err(_) => self.files.there(path) == Some(false)
   }
 }
 
@@ -4082,7 +4109,7 @@ fn Exporter::compact_head(self : Exporter, ws : String, head : js_json::JValue) 
         None => {
           let pairs : Array[(String, Double)] = []
           for i in 0..<entries.length() {
-            pairs.push((js_json::sanitize_str(entries[i].0), num_of(Some(entries[i].1))))
+            pairs.push((units_text(entries[i].0), num_of(Some(entries[i].1))))
           }
           let enc = match encode_transcript_manifest(pairs, sha256=host_shim::sha256_hex) {
             Ok(v) => v
@@ -4167,7 +4194,7 @@ fn Exporter::gc_manifests(self : Exporter, outs : Map[String, Out], out_keys : A
           if entries.length() > 0 {
             let pairs : Array[(String, Double)] = []
             for ei in 0..<entries.length() {
-              pairs.push((js_json::sanitize_str(entries[ei].0), num_of(Some(entries[ei].1))))
+              pairs.push((units_text(entries[ei].0), num_of(Some(entries[ei].1))))
             }
             let enc = match encode_transcript_manifest(pairs, sha256=host_shim::sha256_hex) {
               Ok(v) => v
