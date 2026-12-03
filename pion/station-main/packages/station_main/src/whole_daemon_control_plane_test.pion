@@ -310,3 +310,46 @@ test "cmft_v2 P1-1: saw_live_events permanently disables line fallback across ba
   )
   cp_t_assert(sub == "", "parent_tool_use_id subagent raw line blocked")
 }
+
+test "cmft_v2: /v1/connect inherits connect.bind runtime/model/effort/profile and honors explicit overrides" {
+  let cfg = cp_t_json(
+    "{\"connects\":[{\"id\":\"comma-2\",\"kind\":\"comma\",\"bind\":{\"runtime\":\"claude\",\"model\":\"claude-opus-5-5\",\"effort\":\"medium\",\"profiles\":[\"prof-a\"]}}]}",
+  )
+  let bind = match cp_connect_bind_from_config(cfg, "comma-2") {
+    Some(b) => b
+    None => panic("expected connect bind for comma-2")
+  }
+  cp_t_assert(bind.runtime == "claude", "bind runtime")
+  cp_t_assert(cp_opt_str_eq(bind.model, Some("claude-opus-5-5")), "bind model")
+  cp_t_assert(cp_opt_str_eq(bind.effort, Some("medium")), "bind effort")
+  cp_t_assert(bind.profile == "prof-a", "bind profile from profiles[0]")
+  cp_t_assert(cp_connect_bind_from_config(cfg, "missing").is_none(), "missing connect returns None")
+
+  // Case 1: Cue omits runtime/model/effort -> inherits connect.bind wholesale
+  let t1 = cp_resolve_cmft_connect_target("", "", "", Some(bind))
+  cp_t_assert(cp_opt_str_eq(t1.runtime, Some("claude")) && cp_opt_str_eq(t1.model, Some("claude-opus-5-5")) && cp_opt_str_eq(t1.effort, Some("medium")) && t1.profile == "prof-a" && t1.from_connect_bind, "case 1 inherit bind")
+
+  // Case 2: Cross-runtime override -> never leaks claude model/effort/profile
+  let t2 = cp_resolve_cmft_connect_target("codex", "gpt-6.2-sol", "", Some(bind))
+  cp_t_assert(cp_opt_str_eq(t2.runtime, Some("codex")) && cp_opt_str_eq(t2.model, Some("gpt-6.2-sol")) && t2.effort.is_none() && t2.profile == "", "case 2 cross-runtime override")
+
+  // Case 3a: Same runtime, different model -> does not leak connect.bind effort or pinned profile
+  let t3a = cp_resolve_cmft_connect_target("claude", "claude-sonnet-5-5", "", Some(bind))
+  cp_t_assert(cp_opt_str_eq(t3a.runtime, Some("claude")) && cp_opt_str_eq(t3a.model, Some("claude-sonnet-5-5")) && t3a.effort.is_none() && t3a.profile == "", "case 3a same runtime different model")
+
+  // Case 3b: Same runtime, explicit effort override
+  let t3b = cp_resolve_cmft_connect_target("claude", "claude-sonnet-5-5", "low", Some(bind))
+  cp_t_assert(cp_opt_str_eq(t3b.runtime, Some("claude")) && cp_opt_str_eq(t3b.model, Some("claude-sonnet-5-5")) && cp_opt_str_eq(t3b.effort, Some("low")), "case 3b explicit effort")
+
+  // Case 3c: Same runtime, omitted model -> inherits connect.bind model & effort
+  let t3c = cp_resolve_cmft_connect_target("claude", "", "", Some(bind))
+  cp_t_assert(cp_opt_str_eq(t3c.runtime, Some("claude")) && cp_opt_str_eq(t3c.model, Some("claude-opus-5-5")) && cp_opt_str_eq(t3c.effort, Some("medium")) && t3c.profile == "prof-a", "case 3c same runtime omitted model")
+
+  // Case 4: Model without runtime -> defaults to connect.bind.runtime without leaking unrelated effort
+  let t4 = cp_resolve_cmft_connect_target("", "claude-sonnet-5-5", "", Some(bind))
+  cp_t_assert(cp_opt_str_eq(t4.runtime, Some("claude")) && cp_opt_str_eq(t4.model, Some("claude-sonnet-5-5")) && t4.effort.is_none(), "case 4 model without runtime")
+
+  // Without connect_bind (e.g. managed /v1/station): passes through frame fields only
+  let t0 = cp_resolve_cmft_connect_target("", "", "", None)
+  cp_t_assert(t0.runtime.is_none() && t0.model.is_none() && t0.effort.is_none() && !t0.from_connect_bind, "no connect bind")
+}
