@@ -340,7 +340,7 @@ test "shell_http_transport streams real SSE chunks into StationEvents and closes
 
   cloud_sync_must(calls.length() == 1, "stream.open issued")
   let (open_id, open_op, open_args) = calls[0]
-  cloud_sync_must(open_op == "stream.open" && j_str(open_args, "url") == "http://127.0.0.1:9999/events", "SSE stream.open url")
+  cloud_sync_must(open_op == "stream.open" && j_str(open_args, "url") == "http://127.0.0.1:9999/events?spare=1", "SSE stream.open url")
 
   // Answer stream.open -> stream.read #1
   sh.answer(
@@ -1524,6 +1524,9 @@ test "W27a-P0: ClientCore constructed with offline_transport routes SSE chat-sha
   // Attach MeshStationTransport and start live sync!
   core.attach_station_transport("ws-prod/st-prod-1", tr)
   core.start()
+  let _ = rt.run_ready()
+  // (the chat-mark's marks read `EVENTS_COALESCE_MS` after it: sync.ts `#marksRead`)
+  rt.advance(400)
   let _ = rt.run_ready()
 
   // 1. SSE chat-shared arrived over mesh link and persisted into SQLite `chat` table!

@@ -219,6 +219,27 @@ pub fn close_page(p : Page) -> Bool {
 }
 
 ///|
+/// Chat `r` gone up to from the chat on top of a phone's stack (a sub-chat's crumb to a chat leading it), the way back
+/// goes, never in from the side a pushed page comes from: under the top on the stack, back to it (those over it taken
+/// off); else put under the top and the top taken off over it. The top not a chat, opened as any page.
+pub fn open_chat_up(r : ChatRef) -> Unit {
+  guard app.nav.top() is Chat(_) else { return open_page(Chat(r)) }
+  history_act(fn() {
+    let pages = app.nav.pages()
+    for k = pages.length() - 2; k >= 0; k = k - 1 {
+      match pages[k] {
+        Chat(c) if c.station == r.station && c.session == r.session => {
+          app.nav.pop_to(k + 1) |> ignore
+          return
+        }
+        _ => ()
+      }
+    }
+    app.nav.pop_onto(Chat(r))
+  })
+}
+
+///|
 /// Back, where there is one to go to (Shell's `back`). Whether it went.
 pub fn go_back() -> Bool {
   match back_step() {

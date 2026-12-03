@@ -2578,6 +2578,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
       }
     }
     if a <= 0.002 {
+      ride_note_cycling(tree, cid)
       if c.image is Some(_) && c.bones == 0L {
         self.ride_spot(c, x, y, s, a, false)
       }
@@ -2592,6 +2593,7 @@ fn Ctx::view_paint(self : Ctx, root : Int) -> Unit {
     if turn != 0.0 {
       ride_spoil()
     }
+    ride_note_cycling(tree, cid)
     let ground_drawn = if (pflags & @view.PAINT_GROUND_DRAWN) != 0 {
       tree.ground_drawn_of(c.id)
     } else {
@@ -3554,6 +3556,7 @@ fn Ctx::view_drawn(
     }
     turn_insts_clip(self.inst, i0, self.ninst, r, px, py, clip_top())
   }
+  ride_note_cycling(tree, cid)
   view_paint_work.copied = view_paint_work.copied + 1
   if block.ring_at >= 0 {
     i0 + block.ring_at
@@ -3635,7 +3638,7 @@ fn Ctx::view_picture(self : Ctx, c : @view.Content, x : Double, y : Double, s : 
     // View::image_contains; fading in where it says so,
     // View::image_fades; a GIF that moves going through its frames, each woken for, as an old view's: moving_key)
     None => {
-      let frame = self.moving_key(shown, w, h, fit)
+      let frame = self.moving_key_for(shown, w, h, fit, most, decode_size)
       let fade = c.image_fade && moving_fades(shown)
       self.draw_image(frame, x, y, w, h, fit, c.radius * s, a, fade~, max_px=most, decode_size~)
     }

@@ -34,13 +34,18 @@ struct Hosts {
 }
 
 struct Remoting {
+  w : World
   data : String
+  assets : String
+  exe : String
+  door : Int
   root : String
   db : sql_db::Db
   jobs : station_jobs::JobManager
   fs : station_jobs::FsPort
   plane : Option[host_mesh::PlaneInbox]
   box : host_runtime::Mailbox[Request]
+  job_sandboxes : Map[String,base_codec::Json]
   // Other stations' requests, and their answers to this station's asks, as the mesh hands them over.
   peer_in : Channel[host_mesh::PeerRequest]
   peer_out : Channel[host_mesh::PeerReply]
@@ -68,8 +73,11 @@ struct Remoting {
 
 fn remote_now() -> Int64 { host_shim::wall_ms() }
 
-fn open_remoting(engine : SessionEngine, data : String, db : sql_db::Db, jobs : station_jobs::JobManager, plane : Option[host_mesh::PlaneInbox], box : host_runtime::Mailbox[Request], admin : host_runtime::Mailbox[host_http::Publication]) -> Remoting {
-  let r = Remoting::{data:data,root:data+"/remote",db:db,jobs:jobs,fs:station_jobs::sys_fs(),plane:plane,box:box,peer_in:Channel::new(128),peer_out:Channel::new(128),members_in:Channel::new(64),asks:Map::new(),next_ask:0L,procs:Map::new(),next_proc:0L,seen_at:Map::new(),seen_written:Map::new(),timers:Map::new(),landed:0,notified:false,hosts:None,vault:None,logins:open_logins(data),events:open_member_events(data,db,previous_pid(data))}
+fn open_remoting(w : World, engine : SessionEngine, data : String, assets : String, door : Int, db : sql_db::Db, jobs : station_jobs::JobManager, plane : Option[host_mesh::PlaneInbox], box : host_runtime::Mailbox[Request], admin : host_runtime::Mailbox[host_http::Publication], copies : Option[host_upkeep::CopiesHandle]) -> Remoting {
+  let argv = world_args(w)
+  let exe = if argv.length() > 0 { argv[0] } else { "" }
+  let r = Remoting::{w:w,data:data,assets:assets,exe:exe,door:door,root:data+"/remote",db:db,jobs:jobs,fs:station_jobs::sys_fs(),plane:plane,box:box,job_sandboxes:Map::new(),peer_in:Channel::new(128),peer_out:Channel::new(128),members_in:Channel::new(64),asks:Map::new(),next_ask:0L,procs:Map::new(),next_proc:0L,seen_at:Map::new(),seen_written:Map::new(),timers:Map::new(),landed:0,notified:false,hosts:None,vault:None,logins:open_logins(data),events:open_member_events(data,db,previous_pid(data))}
+  hydrate_job_sandboxes(db, r.job_sandboxes)
   let transport = engine.tr.as_transport()
   let actors = station_sessions_host::ActorsHost::new(transport,remote_now)
   let jobs_host = station_sessions_host::JobsHost::new(actors,r.jobs_ports(),clock_now=Some(remote_now))
@@ -82,7 +90,15 @@ fn open_remoting(engine : SessionEngine, data : String, db : sql_db::Db, jobs : 
   // What the programs say: the station's own changes to its pages, else the hosts'.
   (transport.set_on_frame)(fn(frame : station_sessions_host::SaidFrame) -> Unit {
     match base_codec::json_get(frame.head,"changes") {
-      Some(Arr(rows)) => { if rows.length()>0 { let _ = admin.send(host_http::Publication::{name:"changes",data:base_codec::json_stringify(base_codec::json_arr(rows))}); r.events.changed(rows) }; return }
+      Some(Arr(rows)) => {
+        if rows.length()>0 {
+          let said = base_codec::json_stringify(base_codec::json_arr(rows))
+          let _ = admin.send(host_http::Publication::{name:"changes",data:said})
+          r.events.changed(rows)
+          match copies { Some(c) => c.told(said); None => () }
+        }
+        return
+      }
       _ => ()
     }
     match (base_codec::json_get(frame.head,"after"),base_codec::json_get(frame.head,"ms")) {
@@ -139,6 +155,44 @@ fn Remoting::fire(self : Remoting, now : Int64) -> Unit {
 
 // Asks another station (`ws` None: the workspace shared with it); `done` runs on this actor's thread.
 fn Remoting::ask(self : Remoting, ws : Option[String], peer : String, request : base_codec::Json, bytes : Option[Bytes], done : (Result[host_mesh::PeerAnswer,String]) -> Unit) -> Unit {
+  let cloud = self.cloud_state()
+  let own = field(cloud, "station")
+  if peer == "self" || peer == "" || (own != "" && peer == own) || peer.starts_with("sandbox:") {
+    if field(request, "method") == "describe" {
+      let described = base_codec::json_obj([
+        ("protocol", base_codec::json_int(1)),
+        ("tasks", base_codec::json_bool(true)),
+        ("files", base_codec::json_bool(true)),
+        ("sync", base_codec::json_int(1)),
+        ("smallTasks", base_codec::json_int(1)),
+        ("fileChunkBytes", base_codec::json_int(262144)),
+        ("maxFileBytes", base_codec::json_int64(1073741824L)),
+        ("os", base_codec::json_str(station_sys::os_name())),
+        ("arch", base_codec::json_str(station_sys::arch_name())),
+      ])
+      done(Ok(host_mesh::PeerAnswer::of(described, None)))
+      return
+    }
+    let hosts = match self.hosts { Some(h) => h; None => { done(Err("station stopping")); return } }
+    let target_ws = match ws { Some(w) if w != "" => w; _ => field(cloud, "workspace") }
+    if field(request, "method") == "task.changed" {
+      hosts.remote.changed_there(target_ws, request, fn(r : Result[base_codec::Json, String]) -> Unit {
+        match r {
+          Ok(v) => done(Ok(host_mesh::PeerAnswer::of(v, None)))
+          Err(e) => done(Err(e))
+        }
+      })
+      return
+    }
+    let from_peer = if peer.starts_with("sandbox:") { peer } else if own != "" { own } else { "self" }
+    hosts.remote.handle_peer_request(target_ws, from_peer, request, bytes, fn(r : Result[station_sessions_host::HandleResult, station_sessions_host::RpcError]) -> Unit {
+      match r {
+        Ok(h) => done(Ok(host_mesh::PeerAnswer::of(h.response, h.out_bytes)))
+        Err(e) => done(Err(e.message))
+      }
+    })
+    return
+  }
   let plane = match self.plane { Some(p) => p; None => { done(Err("this station is not on the mesh")); return } }
   self.next_ask += 1L
   let token = self.next_ask

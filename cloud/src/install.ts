@@ -106,17 +106,20 @@ const APP_FILES: [RegExp, string][] = [
   // The Windows app's: its feed for an installed Electron app's updater (electron-updater's, named by the channel
   // alone), its installer and, of the Electron app's own installers, their blockmaps.
   [/^desktop\/stillfail\.yml$/, "text/yaml; charset=utf-8"],
-  [/^desktop\/(stillfail|monoid)-(beta-)?[0-9.]+-x64-win\.exe$/, "application/vnd.microsoft.portable-executable"],
+  // (x64's, and Windows on ARM64's: scripts/release.sh desktop-win-arm64, an app of the same name and id for that
+  // machine, on feeds of its own; no Electron app was ever made for it, so no .yml or blockmap of its own)
+  [/^desktop\/(stillfail|monoid)-(beta-)?[0-9.]+-(x64|arm64)-win\.exe$/, "application/vnd.microsoft.portable-executable"],
   [/^desktop\/(stillfail|monoid)-(beta-)?[0-9.]+-x64-win\.exe\.blockmap$/, "application/octet-stream"],
   // Its signature (scripts/release-sign.ts), which the app checks before installing it (scripts/release-sign.ts).
-  [/^desktop\/(stillfail|monoid)-(beta-)?[0-9.]+-x64-win\.exe\.sig$/, "application/json"],
+  [/^desktop\/(stillfail|monoid)-(beta-)?[0-9.]+-(x64|arm64)-win\.exe\.sig$/, "application/json"],
   // Their deltas from the builds before (scripts/release-deltas.ts; the feeds below offer them), and the Windows
   // installer's raw form, what later releases' deltas are made from.
-  [/^desktop\/(stillfail|monoid)-(beta-)?[0-9.]+-(arm64-mac\.zip|x64-win\.exe)\.from-[0-9]+\.delta$/, "application/octet-stream"],
-  [/^desktop\/(stillfail|monoid)-(beta-)?[0-9.]+-x64-win\.exe\.raw\.zst$/, "application/zstd"],
+  [/^desktop\/(stillfail|monoid)-(beta-)?[0-9.]+-(arm64-mac\.zip|(x64|arm64)-win\.exe)\.from-[0-9]+\.delta$/, "application/octet-stream"],
+  [/^desktop\/(stillfail|monoid)-(beta-)?[0-9.]+-(x64|arm64)-win\.exe\.raw\.zst$/, "application/zstd"],
   // It is mbui's (apps/mbui) in the Electron app's place (scripts/release.sh desktop-win): its own updater's feeds,
-  // stable and beta (an AppRelease naming the installer above, its signed words in it), as the Mac's.
-  [/^win\/(beta\/)?latest\.json$/, "application/json"],
+  // stable and beta (an AppRelease naming the installer above, its signed words in it), as the Mac's; ARM64's on
+  // win-arm64/ (desktop-win-arm64).
+  [/^win(-arm64)?\/(beta\/)?latest\.json$/, "application/json"],
   // The web app the beta Electron app took without a new app, until it was moved to mbui's (2026-10-26): its signed
   // feed and the archives it names.
   [/^desktop\/web\/stillfail-beta-web\.json$/, "application/json"],
@@ -134,10 +137,11 @@ const APP_FILES: [RegExp, string][] = [
   [/^mac\/stillfail-mbui-[0-9]+-arm64-mac\.zip$/, "application/zip"],
   // and its Windows app (apps/mbui/scripts/beta.sh win: its installer, signed; before 2026-10-26 the .exe with its DLLs
   // and core.hbc, zipped)
-  [/^win\/mbui\/latest\.json$/, "application/json"],
-  [/^win\/stillfail-mbui-[0-9]+-x64-win\.exe$/, "application/vnd.microsoft.portable-executable"],
-  [/^win\/stillfail-mbui-[0-9]+-x64-win\.exe\.from-[0-9]+\.delta$/, "application/octet-stream"],
-  [/^win\/stillfail-mbui-[0-9]+-x64-win\.exe\.raw\.zst$/, "application/zstd"],
+  // (and for ARM64: its own feed, win-arm64/mbui, its installers beside x64's)
+  [/^win(-arm64)?\/mbui\/latest\.json$/, "application/json"],
+  [/^win\/stillfail-mbui-[0-9]+-(x64|arm64)-win\.exe$/, "application/vnd.microsoft.portable-executable"],
+  [/^win\/stillfail-mbui-[0-9]+-(x64|arm64)-win\.exe\.from-[0-9]+\.delta$/, "application/octet-stream"],
+  [/^win\/stillfail-mbui-[0-9]+-(x64|arm64)-win\.exe\.raw\.zst$/, "application/zstd"],
   [/^win\/stillfail-mbui-[0-9]+-x64-win\.zip$/, "application/zip"],
   // and its Linux app (apps/mbui/scripts/beta.sh linux: the program with its engine, shell and core.hbc, and its installer),
   // each machine's builds a feed of their own (x64's linux/mbui, arm64's linux-arm64/mbui)
@@ -158,7 +162,7 @@ const APP_FILES: [RegExp, string][] = [
   [/^relay\/dht-node-[0-9a-f]{40}-linux-x64$/, "application/octet-stream"],
   // The native parts published to the releases bucket's natives/ store (scripts/native.ts prebuild and main's
   // --publish-store: Windows/Linux/Android/Apple/iOS parts), each named by the hash of what it is made of.
-  [/^natives\/[a-z][a-z0-9-]{0,31}-(darwin-arm64|linux-x64|linux-arm64|win32-x64|wasm32|android-arm64|ios-arm64|ios-sim-arm64)-[0-9a-f]{24}\.tar\.gz$/, "application/gzip"],
+  [/^natives\/[a-z][a-z0-9-]{0,31}-(darwin-arm64|linux-x64|linux-arm64|win32-x64|win32-arm64|wasm32|android-arm64|ios-arm64|ios-sim-arm64)-[0-9a-f]{24}\.tar\.gz$/, "application/gzip"],
 ];
 
 /**

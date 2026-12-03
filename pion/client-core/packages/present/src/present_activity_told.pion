@@ -1,5 +1,5 @@
 // The rest of `client/core-ts/src/activity.ts` `told` (still.fail's own tools past `station_task` / `station_file`,
-// the runtimes' own named calls) and `doing`, of what a brief reads (no sub-agents or chat titles known).
+// the runtimes' own named calls) and `doing`.
 
 import "base_codec"
 import "i18n"
@@ -74,7 +74,7 @@ fn tm_ph(lang : String, key : String, args : Array[(String, String)]) -> String 
 }
 
 /// `told` past the remote tools: still.fail's own and the runtimes' named calls in words; none for any other.
-fn told_more(name : String, a : base_codec::Json, lang : String) -> Option[String] {
+fn told_more(name : String, a : base_codec::Json, known : ActKnown, lang : String) -> Option[String] {
   let tr = fn(key : String) -> String { i18n::tr(lang, key) }
   if name == "station_list" {
     return Some(match tm_said(a, "station") {
@@ -108,7 +108,7 @@ fn told_more(name : String, a : base_codec::Json, lang : String) -> Option[Strin
       Some(c) => c
       None => tm_or(tm_str(a, "to"))
     }
-    let r = act_short_chat_ref(raw)
+    let r = act_short_chat_ref(raw, known)
     let ra = [("ref", r)]
     return Some(match name {
       "chat_history" => tm_ph(lang, "core-logic.activity.chat.history", ra)
@@ -357,7 +357,7 @@ fn told_more(name : String, a : base_codec::Json, lang : String) -> Option[Strin
     return Some(tr("core-logic.activity.agent.wait"))
   }
   if name == "send_message" || name == "SendMessage" {
-    return Some(tm_send_message(a, lang))
+    return Some(tm_send_message(a, known, lang))
   }
   if name == "followup_task" {
     return Some(tm_ph(lang, "core-logic.activity.agent.followup", [("name", tm_or(tm_str(a, "task_name")))]))
@@ -437,7 +437,7 @@ fn tm_message(a : base_codec::Json, k : String) -> Option[String] {
   }
 }
 
-fn tm_send_message(a : base_codec::Json, lang : String) -> String {
+fn tm_send_message(a : base_codec::Json, known : ActKnown, lang : String) -> String {
   match tm_words(a, "summary") {
     Some(s) => return js_first_line(s)
     None => ()
@@ -466,7 +466,10 @@ fn tm_send_message(a : base_codec::Json, lang : String) -> String {
   if to.length() == 0 || to == "main" {
     return i18n::tr(lang, "core-logic.activity.agent.sendMain", args=[("snippet", snippet)])
   }
-  let named = if is_opaque_id(to) { "" } else { to }
+  let named = match act_agent(known, to) {
+    Some(n) => n
+    None => if is_opaque_id(to) { "" } else { to }
+  }
   if named.length() > 0 {
     i18n::tr(lang, "core-logic.activity.agent.sendNamed", args=[("name", named), ("snippet", snippet)])
   } else {

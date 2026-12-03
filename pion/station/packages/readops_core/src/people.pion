@@ -590,6 +590,16 @@ pub fn Known::creator(
       None => ()
     }
   }
+  if r.starts_with("channel:") {
+    return Ok(
+      base_codec::json_obj([
+        ("id", base_codec::json_str(r)),
+        ("name", base_codec::json_str(cmft_channel_author_name(r))),
+        ("email", base_codec::json_null()),
+        ("via", base_codec::json_str("comma")),
+      ]),
+    )
+  }
   let display = match self.names.get(r) {
     Some(n) => n
     None => r
@@ -871,6 +881,8 @@ pub fn Names::name(
           base_codec::json_str(display)
         }
       }
+    } else if author.starts_with("channel:") {
+      base_codec::json_str(cmft_channel_author_name(author))
     } else {
       let display = match self.known.names.get(author) {
         Some(n) => n
@@ -1072,6 +1084,231 @@ pub fn Known::original_runtime_of(
   Ok(r)
 }
 
+fn cmft_is_generic_sender(raw : String) -> Bool {
+  let l = jscase::lower(raw.trim())
+  l.length() == 0 || l == "user" || l == "unknown" || l == "a user"
+}
+
+pub fn cmft_is_generic_channel_author(author : String) -> Bool {
+  if !author.starts_with("channel:") { return false }
+  cmft_is_generic_sender(author.slice(8, author.length()))
+}
+
+pub fn cmft_channel_author_name(author : String) -> String {
+  let rest = if author.starts_with("channel:") {
+    author.slice(8, author.length()).trim()
+  } else {
+    author.trim()
+  }
+  if cmft_is_generic_sender(rest) { "Comma" } else { rest }
+}
+
+fn cmft_channel_display_name(channel : String) -> Option[String] {
+  let l = jscase::lower(channel.trim())
+  if l == "slack" { Some("Slack") }
+  else if l == "feishu" { Some("Feishu") }
+  else if l == "lark" { Some("Lark") }
+  else if l == "qq" { Some("QQ") }
+  else if l == "telegram" { Some("Telegram") }
+  else if l == "wechat" { Some("WeChat") }
+  else if l == "wecom" { Some("WeCom") }
+  else if l == "whatsapp" { Some("WhatsApp") }
+  else if l == "line" { Some("LINE") }
+  else if l == "signal" { Some("Signal") }
+  else if l == "discord" { Some("Discord") }
+  else if l == "imessage" { Some("iMessage") }
+  else if l == "cft" || l == "comma" { Some("Comma") }
+  else { None }
+}
+
+fn cmft_is_known_provider_prefix(prefix : String) -> Bool {
+  prefix == "Slack" || prefix == "Feishu" || prefix == "Lark" || prefix == "Telegram" ||
+  prefix == "WeChat" || prefix == "QQ" || prefix == "WeCom" || prefix == "WhatsApp" ||
+  prefix == "LINE" || prefix == "Signal" || prefix == "Discord" || prefix == "iMessage"
+}
+
+fn cmft_strip_leading_system_reminders(raw : String) -> String {
+  let mut s = raw.trim()
+  let open_tag = "<system-reminder>"
+  let close_tag = "</system-reminder>"
+  while s.starts_with(open_tag) {
+    let close = s.index_of(close_tag)
+    if close < 0 { break }
+    s = s.slice(close + close_tag.length(), s.length()).trim()
+  }
+  s
+}
+
+fn cmft_parse_provider_message_header(text : String) -> Option[(Option[String], String)] {
+  let nl = text.index_of("\n")
+  if nl <= 0 { return None }
+  let header = text.slice(0, nl).trim()
+  if !header.ends_with(":") { return None }
+  let marker = " message from "
+  let m_idx = header.index_of(marker)
+  if m_idx <= 0 { return None }
+  let prefix = header.slice(0, m_idx)
+  if !cmft_is_known_provider_prefix(prefix) { return None }
+  let body = text.slice(nl + 1, text.length()).trim()
+  if body.length() == 0 { return None }
+  let after_from = header.slice(m_idx + marker.length(), header.length() - 1)
+  let in_idx = after_from.index_of(" in ")
+  let who = (if in_idx >= 0 { after_from.slice(0, in_idx) } else { after_from }).trim()
+  let sender_opt = if cmft_is_generic_sender(who) { None } else { Some(who) }
+  Some((sender_opt, body))
+}
+
+fn cmft_read_xml_attr(tag : String, name : String) -> String {
+  let needle = " " + name + "=\""
+  let start = tag.index_of(needle)
+  if start < 0 { return "" }
+  let val_start = start + needle.length()
+  let rest = tag.slice(val_start, tag.length())
+  let end = rest.index_of("\"")
+  if end < 0 { return "" }
+  rest.slice(0, end)
+}
+
+fn cmft_sanitize_sender_label(raw : String) -> String {
+  let s = raw.replace("\r", " ").replace("\n", " ").replace("\t", " ").trim()
+  let bs = s.to_bytes()
+  if bs.length() <= 80 { return s }
+  let mut end = 80
+  while end > 0 && (bs[end].to_int() & 0xC0) == 0x80 {
+    end = end - 1
+  }
+  s.slice(0, end)
+}
+
+/// Extracts clean display text and a fallback sender name from legacy `<cmft-event>` rows stored
+/// in `entries.text` before `<cmft-event>` was moved to `cloud_channel_inbound.prompt_text`.
+pub fn cmft_display_from_legacy(raw : String) -> Option[(String, String)] {
+  if !raw.starts_with("<cmft-event ") { return None }
+  let open_end = raw.index_of(">")
+  if open_end < 0 { return None }
+  let head = raw.slice(0, open_end + 1)
+  let bid = cmft_read_xml_attr(head, "id")
+  let channel = cmft_read_xml_attr(head, "channel")
+  let event_kind = cmft_read_xml_attr(head, "event_kind")
+  let after_open = raw.slice(open_end + 1, raw.length())
+  let close_marker = if bid.length() > 0 { "</cmft-event id=\"" + bid + "\">" } else { "</cmft-event>" }
+  let mut close_rel = after_open.index_of(close_marker)
+  let mut close_len = close_marker.length()
+  if close_rel < 0 {
+    let alt = "</cmft-event>"
+    close_rel = after_open.index_of(alt)
+    close_len = alt.length()
+  }
+  if close_rel < 0 { return None }
+  let env_body = after_open.slice(0, close_rel)
+  let mut origin : Option[js_json::JValue] = None
+  let mut pos = 0
+  let env_len = env_body.length()
+  while pos < env_len {
+    let rem = env_body.slice(pos, env_len)
+    let nl = rem.index_of("\n")
+    let line = if nl >= 0 { rem.slice(0, nl) } else { rem }
+    if line.starts_with("trusted_origin: ") {
+      let raw_json = line.slice(16, line.length())
+      match js_json::parse(raw_json) {
+        Ok(js_json::JValue::Obj(fs)) => origin = Some(js_json::JValue::Obj(fs))
+        _ => ()
+      }
+      break
+    }
+    if nl < 0 { break }
+    pos = pos + nl + 1
+  }
+
+  let after = after_open.slice(close_rel + close_len, after_open.length()).trim()
+  let mut raw_body = after
+  let mut trailing = ""
+  if bid.length() > 0 {
+    let body_open = "--- cmft-body-" + bid + " ---\n"
+    let body_close = "\n--- /cmft-body-" + bid + " ---"
+    if after.starts_with(body_open) {
+      let rest = after.slice(body_open.length(), after.length())
+      let end_body = rest.index_of(body_close)
+      if end_body >= 0 {
+        raw_body = rest.slice(0, end_body)
+        trailing = rest.slice(end_body + body_close.length(), rest.length()).trim()
+      } else {
+        raw_body = rest
+      }
+    }
+  }
+
+  let stripped = cmft_strip_leading_system_reminders(raw_body)
+  let parsed_header = cmft_parse_provider_message_header(stripped)
+  let mut body = match parsed_header {
+    Some((_, b)) => b
+    None => stripped
+  }
+  if body.length() == 0 {
+    match str_of(jget(origin, "source_text")) {
+      Some(s) if s.trim().length() > 0 => body = s.trim()
+      _ => ()
+    }
+  }
+  let text = if body.length() > 0 && trailing.length() > 0 {
+    body + "\n" + trailing
+  } else if body.length() > 0 {
+    body
+  } else if trailing.length() > 0 {
+    trailing
+  } else if event_kind.length() > 0 {
+    "[" + event_kind + "]"
+  } else {
+    ""
+  }
+
+  let mut sender : Option[String] = None
+  let pctx = jget(origin, "provider_context")
+  let pctx_keys = ["sender_name", "from_username", "api_key_name"]
+  for i in 0..<pctx_keys.length() {
+    match str_of(jget(pctx, pctx_keys[i])) {
+      Some(v) if !cmft_is_generic_sender(v) => {
+        sender = Some(cmft_sanitize_sender_label(v))
+        break
+      }
+      _ => ()
+    }
+  }
+  if sender is None {
+    match parsed_header {
+      Some((Some(s), _)) if !cmft_is_generic_sender(s) => sender = Some(cmft_sanitize_sender_label(s))
+      _ => ()
+    }
+  }
+  if sender is None {
+    match str_of(jget(origin, "source_actor_type")) {
+      Some(a) if a.trim() == "agent" => sender = Some("Router")
+      _ => ()
+    }
+  }
+  if sender is None && event_kind.length() > 0 && event_kind != "user_message" {
+    sender = Some("Comma")
+  }
+  let final_sender = match sender {
+    Some(s) => s
+    None => {
+      let prov = if channel.length() > 0 {
+        channel
+      } else {
+        match str_of(jget(origin, "provider")) {
+          Some(p) => p
+          None => ""
+        }
+      }
+      match cmft_channel_display_name(prov) {
+        Some(n) => n
+        None => "Comma"
+      }
+    }
+  }
+  Some((text, final_sender))
+}
+
 pub fn message_view(
   db : sql_db::Db,
   m : base_codec::Json,
@@ -1081,9 +1318,26 @@ pub fn message_view(
   let kind = js_text(get("authorKind"))
   let author = js_text(get("author"))
   let identity = get("agentIdentity")
-  let author_name = match names.name(kind, author) {
+  let mut author_name = match names.name(kind, author) {
     Ok(v) => v
     Err(e) => return Err(e)
+  }
+  let mut text_val = get("text")
+  if kind == "person" {
+    match text_val {
+      base_codec::Json::Str(raw_text) if raw_text.starts_with("<cmft-event ") => {
+        match cmft_display_from_legacy(raw_text) {
+          Some((clean_text, legacy_sender)) => {
+            text_val = base_codec::json_str(clean_text)
+            if cmft_is_generic_channel_author(author) {
+              author_name = base_codec::json_str(legacy_sender)
+            }
+          }
+          None => ()
+        }
+      }
+      _ => ()
+    }
   }
   let declared_raw = get("declared")
   let declared_out = match declared_raw {
@@ -1098,7 +1352,7 @@ pub fn message_view(
     ("authorKind", get("authorKind")),
     ("author", get("author")),
     ("authorName", author_name),
-    ("text", get("text")),
+    ("text", text_val),
     ("attachments", get("attachments")),
     ("quotes", get("quotes")),
     ("declared", declared_out),

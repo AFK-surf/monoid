@@ -2,6 +2,7 @@
 // it) under the real runner: turns, failures and how they are told apart, abort, steer, a turn of its own, the process
 // exiting, background_tools, what it is started with, and a session taken up by a next driver (with a snapshot, and
 // after a crash) with its turn's end told once and no live event twice.
+import { servedAt } from "../src/agents/profiles.ts";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
@@ -198,6 +199,24 @@ describe("the Claude Code driver", { concurrency: true }, () => {
     const started = JSON.parse(readFileSync(o.dump, "utf8").trim());
     assert.equal(started.env.CLAUDE_CODE_TMPDIR, tmpDir);
     assert.ok(existsSync(tmpDir));
+    await session.dispose();
+  });
+
+  test("a chat that names no model on a Portato account is started with the account's model, at its server's address", async () => {
+    const d = driver();
+    const base = options();
+    // The profile as the hub gives it to a session opening on it: its server's address put on it (profiles.ts `servedAt`).
+    const profile = servedAt({ ...base.profile, model: "qwen-local", models: ["qwen-local"], access: { kind: "api-provider", provider: "portato" } }, "http://127.0.0.1:41000");
+    const o = { ...base, profile };
+    assert.equal(o.model, undefined, "the chat names no model");
+    const session = await d.open(o, listen().push);
+    await eventually(() => existsSync(o.dump) && readFileSync(o.dump, "utf8").endsWith("\n"));
+    const started = JSON.parse(readFileSync(o.dump, "utf8").trim());
+    const at = started.argv.indexOf("--model");
+    assert.ok(at >= 0, `--model is given: ${JSON.stringify(started.argv.slice(0, 12))}`);
+    assert.equal(started.argv[at + 1], "qwen-local");
+    assert.equal(started.env.ANTHROPIC_BASE_URL, "http://127.0.0.1:41000");
+    assert.deepEqual([started.env.ANTHROPIC_DEFAULT_HAIKU_MODEL, started.env.ANTHROPIC_SMALL_FAST_MODEL], ["qwen-local", "qwen-local"]);
     await session.dispose();
   });
 

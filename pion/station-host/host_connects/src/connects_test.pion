@@ -10,7 +10,6 @@ import "screens_proto"
 import "signin_proto"
 import "terminals_proto"
 
-extern "C" fn hc_mkdir_p(path : Ptr) -> Int
 extern "C" fn hc_symlink(target : Ptr, linkpath : Ptr) -> Int
 extern "C" fn hc_write_raw(path : Ptr, data : Ptr, len : Int) -> Int
 extern "C" fn getpid() -> Int
@@ -596,4 +595,161 @@ test "http_request_fd aborts immediately when cancel_fd is signalled" {
   let _ = close(rfd)
   let _ = close(wfd)
   ptr_free(fds)
+}
+
+test "R9/R10 P1-2: in_credit + drain_tx_box_into_q bound pending to (256 KiB, 64 items) and preserve FIFO" {
+  // Verify atomic (bytes, items) reservation gate used by terminal_view.pion.
+  let gate = new_in_credit()
+  for _ in 0..<term_max_tx_q_items {
+    debug_assert(try_reserve_in_credit(gate, 0, 1), "reserve item up to 64")
+  }
+  debug_assert(!try_reserve_in_credit(gate, 0, 1), "65th item rejected by item cap")
+  release_in_credit(gate, 0, 1)
+  debug_assert(try_reserve_in_credit(gate, MAX_TERM_PENDING_IN_BYTES, 1), "exact 256 KiB + 64th item allowed")
+  release_in_credit(gate, 0, 1)
+  debug_assert(!try_reserve_in_credit(gate, 1, 1), "256 KiB + 1 byte rejected by byte cap")
+  reset_in_credit(gate)
+
+  let box_res : Result[host_runtime::Mailbox[RunnerTx], String] = host_runtime::Mailbox::new(256)
+  let tx_box = match box_res {
+    Ok(b) => b
+    Err(e) => { debug_assert(false, e); return }
+  }
+  let mut sent = 0
+  for i in 1..=200 {
+    if tx_box.try_send(RunnerTx::Resize(80 + i, 24, 1)) { sent += 1 }
+  }
+  debug_assert(sent == 200, "enqueued 200 resize commands")
+  let tx_q : Array[TxItem] = []
+  let out_q : Array[OutRec] = []
+  let pending_in = new_in_credit()
+  let (closed1, killed1) = drain_tx_box_into_q(tx_box, tx_q, 0, pending_in, out_q)
+  debug_assert(!closed1 && !killed1, "not closed or killed")
+  debug_assert(tx_q.length() == term_max_tx_q_items, "tx_q capped strictly at 64 items")
+  // Calling drain again while tx_q is full (pending == 64) must pull 0 items.
+  let _ = drain_tx_box_into_q(tx_box, tx_q, 0, pending_in, out_q)
+  debug_assert(tx_q.length() == term_max_tx_q_items, "tx_q stays capped at 64 while full")
+  // Filling the bounded mailbox while tx_q is full must trigger try_send backpressure.
+  let mut extra = 0
+  for _ in 0..<400 {
+    if tx_box.try_send(RunnerTx::Resize(120, 40, 1)) { extra += 1 } else { break }
+  }
+  debug_assert(extra < 400, "bounded mailbox backpressure triggers when tx_q stops draining")
+  // Advance tx_head by 10 -> next drain pulls exactly 10 items in FIFO order (cols 145..154).
+  let _ = drain_tx_box_into_q(tx_box, tx_q, 10, pending_in, out_q)
+  debug_assert(tx_q.length() - 10 == term_max_tx_q_items, "pending stays strictly <= 64")
+  let ok_fifo = match tx_q[64] {
+    TxItem::RawLine(line, ci) => line.contains("\"cols\":145") && ci == 1
+    _ => false
+  }
+  debug_assert(ok_fifo, "FIFO order and item credit preserved across bounded drains")
+  tx_box.stop()
+  let _ = close(tx_box.fd)
+}
+
+test "R11 P2-2: build_term_runner_argv defaults to $SHELL -l (fallback /bin/sh -l) and preserves explicit pty_cmd" {
+  let a1 = build_term_runner_argv("/bin/runner", "/tmp/r", "term-1", "/tmp", 80, 24, "", "/bin/zsh")
+  let n1 = a1.length()
+  debug_assert(n1 >= 3 && a1[n1 - 3] == "--" && a1[n1 - 2] == "/bin/zsh" && a1[n1 - 1] == "-l", "uses $SHELL -l")
+  let a2 = build_term_runner_argv("/bin/runner", "/tmp/r", "term-2", "/tmp", 80, 24, "", "  ")
+  let n2 = a2.length()
+  debug_assert(n2 >= 3 && a2[n2 - 3] == "--" && a2[n2 - 2] == "/bin/sh" && a2[n2 - 1] == "-l", "falls back to /bin/sh -l")
+  let a3 = build_term_runner_argv("/bin/runner", "/tmp/r", "term-3", "/tmp", 80, 24, "echo hi", "/bin/zsh")
+  let n3 = a3.length()
+  debug_assert(n3 >= 4 && a3[n3 - 4] == "--" && a3[n3 - 3] == "/bin/sh" && a3[n3 - 2] == "-c" && a3[n3 - 1] == "echo hi", "explicit pty_cmd override")
+}
+
+test "R13 P1: TerminalEventsQueue coalesces latest per-workspace snapshot without blocking and wakes cleanly on close" {
+  let q = TerminalEventsQueue::new()
+  // Saturate with 200 bursts while consumer is paused (never calls wait/drain): must NEVER block.
+  for i in 0..<200 {
+    q.push("ws-a", "{\"seq\":" + i.to_string() + "}")
+    q.push("ws-b", "{\"seq\":" + (i * 2).to_string() + "}")
+  }
+  debug_assert(q.wait().is_some(), "single coalesced wakeup delivered")
+  let drained = q.drain()
+  debug_assert(drained.length() == 2, "coalesced to 1 latest snapshot per workspace")
+  let mut got_a = false
+  let mut got_b = false
+  for item in drained {
+    let (ws, body) = item
+    if ws == "ws-a" && body == "{\"seq\":199}" { got_a = true }
+    if ws == "ws-b" && body == "{\"seq\":398}" { got_b = true }
+  }
+  debug_assert(got_a && got_b, "retained final coalesced snapshots")
+  q.close()
+  // Pushing after close must never block, and wait() must return None immediately for clean shutdown.
+  q.push("ws-a", "{\"seq\":999}")
+  debug_assert(q.wait().is_none(), "wait returns None immediately after close")
+}
+
+test "P2-1: parse_osc_cwd handles OSC 7 BEL/ST, URL percent-decoding, OSC 9;9, and cross-chunk splits" {
+  // Normal OSC 7 with BEL and percent-encoded UTF-8 path (matches station/test/terminals.test.ts:322).
+  let (c1, t1) = parse_osc_cwd("\x1b]7;file://mac.local/Users/ann/%E6%96%87%E6%A1%A3\x07$ ")
+  debug_assert(c1 == Some("/Users/ann/文档") && t1 == "", "OSC 7 BEL UTF-8 percent-decode")
+
+  // OSC 7 with ST terminator and Windows drive-letter normalization.
+  let (c2, t2) = parse_osc_cwd("\x1b]7;file://winhost/C:/Users/ann/proj%201\x1b\\prompt ")
+  debug_assert(c2 == Some("C:/Users/ann/proj 1") && t2 == "", "OSC 7 ST + Windows drive strip")
+
+  // OSC 9;9 quoted path with ST terminator (matches station/test/terminals.test.ts:323).
+  let (c3, t3) = parse_osc_cwd("\x1b]9;9;\"C:\\Users\\ann\\proj\"\x1b\\PS> ")
+  debug_assert(c3 == Some("C:\\Users\\ann\\proj") && t3 == "", "OSC 9;9 quoted ST")
+
+  // Cross-chunk split mid-path (matches station/test/terminals.test.ts:324-327).
+  let (c4a, t4a) = parse_osc_cwd("out\x1b]7;file:///Users/ann/wo")
+  debug_assert(c4a.is_none() && t4a == "\x1b]7;file:///Users/ann/wo", "half chunk preserved in tail")
+  let (c4b, t4b) = parse_osc_cwd(t4a + "rk\x07$ ")
+  debug_assert(c4b == Some("/Users/ann/work") && t4b == "", "second chunk completes OSC 7")
+
+  // Cross-chunk split inside ESC / ST (`\x1b` at end of chunk 1, `\\` at start of chunk 2).
+  let (c5a, t5a) = parse_osc_cwd("\x1b]7;file://h/tmp/st-split\x1b")
+  debug_assert(c5a.is_none() && t5a == "\x1b]7;file://h/tmp/st-split\x1b", "trailing ESC kept for split ST")
+  let (c5b, t5b) = parse_osc_cwd(t5a + "\\$ ")
+  debug_assert(c5b == Some("/tmp/st-split") && t5b == "", "split ST completes OSC 7")
+
+  // Cross-chunk split right after ESC.
+  let (c6a, t6a) = parse_osc_cwd("hello\x1b")
+  debug_assert(c6a.is_none() && t6a == "\x1b", "single trailing ESC preserved")
+  let (c6b, t6b) = parse_osc_cwd(t6a + "]7;file:///var/log\x07")
+  debug_assert(c6b == Some("/var/log") && t6b == "", "split ESC + ]7 completes")
+
+  // Malformed percent encoding falls back to raw path without crashing.
+  let (c7, t7) = parse_osc_cwd("\x1b]7;file:///tmp/%ZZbad\x07")
+  debug_assert(c7 == Some("/tmp/%ZZbad") && t7 == "", "malformed percent falls back to raw")
+
+  // Oversized unclosed tail (> 2048 B) is dropped to keep memory bounded.
+  let sb = StringBuilder()
+  sb.write_string("\x1b]7;file:///")
+  for _ in 0..<2100 { sb.write_string("a") }
+  let (c8, t8) = parse_osc_cwd(sb.to_string())
+  debug_assert(c8.is_none() && t8 == "", "oversized unfinished tail dropped")
+}
+
+test "P2-2: TerminalEventsQueue clears notified in drain() so slow consumers avoid spurious empty wakeups" {
+  let q = TerminalEventsQueue::new()
+  q.push("ws-a", "{\"seq\":1}")
+  debug_assert(q.wait().is_some(), "initial wakeup")
+  // Consumer has woken up but has NOT called drain() yet; producer pushes 10 more updates.
+  for i in 2..<12 {
+    q.push("ws-a", "{\"seq\":" + i.to_string() + "}")
+  }
+  // Because `notified` stays 1 until drain(), no extra token was enqueued in `wake`.
+  debug_assert(q.wake.try_recv().is_err(), "no spurious wakeup enqueued before drain")
+  let d1 = q.drain()
+  debug_assert(d1.length() == 1 && d1[0].0 == "ws-a" && d1[0].1 == "{\"seq\":11}", "drain gets latest snapshot")
+  // After drain() clears `notified`, the very next push MUST enqueue a fresh wakeup (no lost notification).
+  q.push("ws-a", "{\"seq\":12}")
+  debug_assert(q.wait().is_some(), "next push after drain wakes consumer")
+  let d2 = q.drain()
+  debug_assert(d2.length() == 1 && d2[0].1 == "{\"seq\":12}", "drain gets post-drain snapshot")
+  // Direct drain() without wait() also consumes any pending wake token so subsequent push never blocks.
+  q.push("ws-a", "{\"seq\":13}")
+  let d3 = q.drain()
+  debug_assert(d3.length() == 1 && d3[0].1 == "{\"seq\":13}", "direct drain gets snapshot")
+  q.push("ws-a", "{\"seq\":14}")
+  debug_assert(q.wait().is_some(), "push after direct drain wakes cleanly")
+  let d4 = q.drain()
+  debug_assert(d4.length() == 1 && d4[0].1 == "{\"seq\":14}", "final snapshot delivered")
+  q.close()
 }

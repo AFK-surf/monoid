@@ -720,7 +720,7 @@ fn profile_side_row_node(
   let sub_line = held(fn() {
     if credits() {
       text(quota(), "creditsText")
-    } else if usable() && trouble() == "" && !windows() && text(e(), "group") != "key" {
+    } else if usable() && trouble() == "" && !windows() && !(text(e(), "group") is ("key" | "local")) {
       if quota() is (None | Some(Null)) {
         @sf.t("web-main.quota.unchecked")
       } else if text(quota(), "detail") != "" {

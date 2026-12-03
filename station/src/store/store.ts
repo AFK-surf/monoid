@@ -27,7 +27,7 @@ import {
   type SessionBusy, type SessionRow, type SessionStats, type SessionThread, type StoreChange, type ThreadRow, type ThreadSummary,
   type CardChoice, type TurnFor, type TurnRow, type TurnSummary, type WidgetModel, type InWorkspace, type ProjectProposal, AUTO, XSHARE_IDLE_MS, I64_MAX, MANUAL, STATION_AUTHOR, STILLFAIL_SURFACE, ownName, attachment, handedWs,
   byBytes, cardOf, entryColumns, jsonList, letterEntry, letterMessage, mergeEntries, mergeProposalOutcome, normalizeProject, normalizeTags, optionsCard, parseThreadTags, parsed, proposalOf, stored, takeChars, toEntry, toJob, toMembership,
-  LAST_MESSAGE, LEGACY_LAST_MESSAGE, LEGACY_MESSAGES_BEFORE, LETTER_SQL, MESSAGES_BEFORE, MESSAGE_PAGE_ENTRIES, isLetter, liveShare, shareLive, toChatShare, toMessage, toOpened, toSession, toSessionThread, toThread, toTurnSummary, JOBS_RUNNING, JOBS_UP, JOB_AT_PORT, LAST_JOBS_OF, LIVE_ON_PROFILE, LIVE_PROFILE_OF_SESSION, LIVE_WITNESSES_ON_PROFILES, SESSION_JOBS, CARD_BEFORE, OPTIONS_BEFORE, SESSION_OF_RUNTIME, PEOPLE_AT,
+  LAST_MESSAGE, LEGACY_LAST_MESSAGE, LEGACY_MESSAGES_BEFORE, MESSAGES_BEFORE, MESSAGE_PAGE_ENTRIES, isLetter, liveShare, shareLive, toChatShare, toMessage, toOpened, toSession, toSessionThread, toThread, toTurnSummary, JOBS_RUNNING, JOBS_UP, JOB_AT_PORT, LAST_JOBS_OF, LIVE_ON_PROFILE, LIVE_PROFILE_OF_SESSION, LIVE_WITNESSES_ON_PROFILES, SESSION_JOBS, CARD_BEFORE, OPTIONS_BEFORE, SESSION_OF_RUNTIME, PEOPLE_AT,
 } from "./rows.ts";
 import { SCHEMA, SCHEMA_VERSION, safeUploadName, addArchiveColumns, addConvColumn, addProjectColumns, addDeferredFileColumns, addEditIndex, repairMergedEditLookup, addRuntimeSessionRuntime, hasRuntimeOrderIndex, addCardOutcomes, addListState, addLetters, addPendingCards, addPendingSystemCards, addSessionTurns, addSessionWork, addTellIndexes, addThreadIndexes, addUsageCompactions, addAutoTitleColumns, addThreadLinksColumn, addClientColumn, addLetterColumn, addQueueColumns, addSizeColumn, addSmallJobColumn, addJobRanAtColumn, addUsageColumns, addUsageTotals, addWaitWatchColumn, addWatchColumn, addWorkspaceColumns, addOpenerTitle, addLedColumn, addLeftColumn, addShareThreadColumn, renameOwnChats } from "./schema.ts";
 import { OWNED_WS_SQL, activeConversationMembers, birthThreadsOf, conversationOf, membersOf, reanchorOnDeleteInTx, repairConversations, settleConversationInTx } from "./conversations.ts";
@@ -305,6 +305,14 @@ export const WORK_OF_SESSION = `SELECT
   CASE WHEN EXISTS (SELECT 1 FROM deliveries d INDEXED BY deliveries_pending WHERE d.session = s.key AND d.delivered_at IS NULL)
     THEN 1 ELSE EXISTS (SELECT 1 FROM letter_deliveries d INDEXED BY letter_deliveries_pending WHERE d.session = s.key AND d.delivered_at IS NULL) END AS pending,
   ${SESSION_TURN_COLUMNS} ${SESSION_TURN_JOIN}`;
+
+/// Messages in a thread after `?2`, less letters and the viewer's own (`?3`, JSON list), read from the covering
+/// `entries_said` partial index (`letter IS NULL` matches its predicate; `NOT (letter IS NOT NULL)` misses it and
+/// reads every entry row on the main thread).
+export const UNREAD_COUNT = `SELECT COUNT(*) AS c FROM entries WHERE thread = ? AND n > ? AND kind = 'message' AND letter IS NULL
+  AND NOT (author_kind = 'person' AND author IN (SELECT value FROM json_each(?)))`;
+/// Every non-letter message in a thread, read from the covering `entries_said` partial index alone.
+export const MESSAGE_COUNT = "SELECT COUNT(*) AS c FROM entries WHERE thread = ? AND kind = 'message' AND letter IS NULL";
 
 /// A session's undelivered messages and its last turn (WORK_OF_SESSION), as the auto-archive asks them.
 export type WorkOf = { pending: boolean; lastTurn: TurnSummary | null };
@@ -3598,7 +3606,8 @@ export class Store {
 
   /// How many messages the thread has, everyone's, less letters (rows.ts isLetter).
   messageCount(thread: number): number {
-    return this.#unreadCount("", thread, -1);
+    if (this.#legacySaid) return this.#one(LEGACY_UNREAD, thread, -1, "[]").c;
+    return this.#one(MESSAGE_COUNT, thread).c;
   }
 
   /// Whether a still.fail chat's starter has anything unread. Null asks the sidebar state worker to finish an old run.
@@ -6053,11 +6062,7 @@ export class Store {
     const slack = t ? t.surface !== STILLFAIL_SURFACE : true;
     const selves = [viewer];
     if (slack) selves.push(...this.slackIdentities(viewer));
-    return this.#one(
-      this.#legacySaid ? LEGACY_UNREAD : `SELECT COUNT(*) AS c FROM entries WHERE thread = ? AND n > ? AND kind = 'message'
-       AND NOT (author_kind = 'person' AND author IN (SELECT value FROM json_each(?))) AND NOT ${LETTER_SQL}`,
-      thread, read, JSON.stringify(selves),
-    ).c;
+    return this.#one(this.#legacySaid ? LEGACY_UNREAD : UNREAD_COUNT, thread, read, JSON.stringify(selves)).c;
   }
 
   /// Everyone who wrote in a thread, as creator references (a Slack user through a connect in it), earliest first.

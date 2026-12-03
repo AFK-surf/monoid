@@ -155,20 +155,25 @@ fn is_station_read_topic(name : String) -> Bool {
 /// and of what was confirmed: a station's own topic as that station's chats are (`chats:<station>`), the workspace's
 /// transfers as the workspace or any of its stations is.
 fn ClientCore::shown_again_on_confirm(self : ClientCore, topic : protocol::Topic, ws : String, resource_key : String) -> Bool {
-  if topic.name == "driveTransfers" {
+  if topic.name == "driveTransfers" || topic.name == "rigs" || topic.name == "devices" {
     return topic_text(topic, "workspace") == ws
   }
-  is_station_read_topic(topic.name) && resource_key == "chats:" + topic_text(topic, "station")
+  (is_station_read_topic(topic.name) || transcript_topic_names().contains(topic.name)) && resource_key == "chats:" + topic_text(topic, "station")
 }
 
 /// A topic subscribed to (`topics.ts` `resume`): what its station is asked as it is shown.
 fn ClientCore::topic_shown(self : ClientCore, topic : protocol::Topic) -> Unit {
   self.host_topics_moved(topic)
+  self.transcript_topic_shown(topic)
   if topic.name == "stationSearch" {
     self.search_shown(topic, false)
   } else if topic.name == "driveTransfers" {
     self.drive_transfers_shown(topic)
-  } else if topic.name == "screens" || topic.name == "terminals" {
+  } else if topic.name == "rigs" || topic.name == "devices" {
+    self.rigs_devices_shown(topic)
+  } else if views::owed_read_of(topic.name) == Some("machineLogins") {
+    self.machine_logins_shown(topic)
+  } else if views::owed_read_of(topic.name).is_some() {
     self.station_memory_shown(topic)
   } else if topic.name == "drive" {
     self.drive_shown(topic)
@@ -181,6 +186,13 @@ fn ClientCore::topic_shown(self : ClientCore, topic : protocol::Topic) -> Unit {
     }
   } else if topic.name == "memberships" {
     self.memberships_shown(topic)
+  } else if topic.name == "lock" {
+    // (the devices that came to its stations, each one's last use shown there: `readSeen`)
+    let ws = topic_text(topic, "workspace")
+    self.read_seen_k(if ws.length() > 0 { ws } else { self.workspace }, fn(_ : Option[Array[base_codec::Json]]) -> Unit { () })
+  } else if topic.name == "job" {
+    // (a job's card none of which is held: read now, `jobUnheld`)
+    self.job_topic_shown(topic)
   } else if topic.name == "presets" {
     // (read each time shown: the folders offered move as chats work)
     let st = topic_text(topic, "station")
@@ -195,15 +207,27 @@ fn ClientCore::topic_shown(self : ClientCore, topic : protocol::Topic) -> Unit {
 fn ClientCore::station_stream_opened(self : ClientCore, st : String) -> Unit {
   self.downloads_station_back(st)
   self.fill_station_back(st)
-  self.read_drive_transfers(st)
+  // (its transfers only while its workspace's list is shown, which reads every station of it as it starts: the stream
+  // tells each change meanwhile, `transfers.ts` `install`)
+  if self.drive_transfers_in_use(st) {
+    self.read_drive_transfers(st)
+  }
   self.drive_watch_station_back(st)
   self.projects_info_station_back(st)
-  self.read_station_memory("screens", st)
-  self.read_station_memory("terminals", st)
+  // (its screens and terminals only where something shows them, else owed till something does: `#readOrOwe`)
+  self.station_memory_read_or_owe("screens", st)
+  self.station_memory_read_or_owe("terminals", st)
+  // (its logins likewise, once read on its link; its rigs and devices only while its workspace's are shown)
+  self.machine_logins_stream_opened(st)
+  self.rigs_devices_stream_opened(st)
   self.station_choices_opened(st)
   self.ws_settings_opened(st)
   self.ways_opened(st)
   self.memberships_station_back(st)
+  // (the transcripts shown read up to date: a first read may have failed while it was away, `#catchUpShown`)
+  self.transcript_stream_opened(st)
+  // (its threads and sessions listed, then its history brought in the background: `snapshot`, `#historyStart`)
+  self.history_stream_opened(st)
   // (this person's chats' grants of their phone, read whole as the station is reached: `adb.ts` `readGrants`)
   if self.adb_owner_at(st).is_some() {
     // (the person's own lock read of that station alone as it is reached: `readGrants`' `#readPersonal`)
@@ -221,6 +245,10 @@ pub fn ClientCore::station_memory_told(self : ClientCore, st : String, name : St
     }
   } else if name == "screens" || name == "terminals" {
     self.station_memory_said(name, st, data)
+  } else if name == "rigs" || name == "devices" {
+    self.rigs_devices_heard(name, st, data)
+  } else if name == "machine-logins" || name == "login-screen" {
+    self.machine_logins_told(st, name, data)
   } else if name == "presets" {
     // (the presets, or the folders offered for one, changed: read again where shown or held)
     self.station_presets_again(st)
@@ -240,6 +268,9 @@ pub fn ClientCore::station_memory_told(self : ClientCore, st : String, name : St
     // (the person's own lock changed on that station: read of it alone, an answer sent after it, views/lock.ts
     // `event` `person`)
     self.personal_read_soon(Some(st), join=false)
+  } else if name == "live" {
+    // (a session's live events, of those shown alone: `sync.ts` `#onLive`)
+    self.transcript_live_told(st, data)
   } else if name == "host" {
     // (its machine's reading: kept in its link's memory, `sync.ts` `#event`)
     self.host_told(st, data)
@@ -254,11 +285,15 @@ pub fn ClientCore::station_memory_told(self : ClientCore, st : String, name : St
 /// A topic no longer subscribed to (`topics.ts` `stop`): what was read for it let go.
 fn ClientCore::topic_hidden(self : ClientCore, topic : protocol::Topic) -> Unit {
   self.host_topics_moved(topic)
+  self.transcript_topic_hidden(topic)
   if topic.name == "stationSearch" {
     self.search_hidden(topic)
   } else if topic.name == "drive" {
     self.drive_watch_hidden(topic)
   } else if topic.name == "memberships" {
     self.memberships_hidden(topic)
+  } else if topic.name == "machineLoginScreen" {
+    // (its terminal no longer asked of the stream)
+    self.machine_logins_wants_again(topic_text(topic, "station"))
   }
 }

@@ -759,6 +759,11 @@ MB_CORNER_SL
 "    float capCut = 1.0 - smoothstep(7.5 * hs, 10.5 * hs, d);\n"
 "    s_cap = 1.16 * 1.847264 * u * u * exp(-u) * capCut * medialTaper;\n"
 "    H_opt = 10.6 * hs * refScale;\n"
+"  } else if (role == 5) {\n"
+"    float r_lip = 12.0 * hs;\n"
+"    float L_lip = 4.6 * hs;\n"
+"    s_lip = 2.6 * exp(-d / L_lip) * (1.0 - smoothstep(0.45 * r_lip, r_lip, d)) * medialTaper;\n"
+"    H_opt = 5.4 * hs * min(refScale, 1.5);\n"
 "  } else {\n"
 "    float r_lip = 4.4 * hs;\n"
 "    float L_lip = 1.75 * hs;\n"
@@ -984,7 +989,8 @@ MB_CORNER_SL
 "    bool isRoleSw = (dropRole == 2);\n"
 "    bool isRoleSeg = (dropRole == 3);\n"
 "    bool isRoleTab = (dropRole == 4);\n"
-"    bool isModernDrop = is_drop && (dropRole >= 1) && (dropRole <= 4);\n"
+"    bool isRoleLoupe = (dropRole == 5);\n"
+"    bool isModernDrop = is_drop && (dropRole >= 1) && (dropRole <= 5);\n"
 "    float snellSLip = 0.0;\n"
 "    float snellDmag = 0.0;\n"
 "    float2 sampleBase = p;\n"
@@ -1068,10 +1074,12 @@ MB_CORNER_SL
 "          refractColor = mix(rimAcc, rimMid, rimM);\n"
 "        }\n"
 "        if (rimW < 1.0) refractColor = mix(backdrop(bd, g, sampleBase + disp), refractColor, rimW);\n"
-"      } else if (abs(I.pad.z) > 0.001 && snellSLip > 0.15 && pressAmt > 0.001) {\n"
-"        float dispR = mb_droplet_snell(inward, rawAmount, halfMinor, dropRole, 1.47).x * shortening;\n"
-"        float dispB = mb_droplet_snell(inward, rawAmount, halfMinor, dropRole, 1.58).x * shortening;\n"
-"        float caW = smoothstep(0.15, 1.20, snellSLip) * clamp(abs(I.pad.z) / 0.04, 0.0, 1.0) * droplet;\n"
+"      } else if (abs(I.pad.z) > 0.001 && snellSLip > (isRoleLoupe ? 0.05 : 0.15) && pressAmt > 0.001) {\n"
+"        float iorR = isRoleLoupe ? 1.38 : 1.47;\n"
+"        float iorB = isRoleLoupe ? 1.70 : 1.58;\n"
+"        float dispR = mb_droplet_snell(inward, rawAmount, halfMinor, dropRole, iorR).x * shortening;\n"
+"        float dispB = mb_droplet_snell(inward, rawAmount, halfMinor, dropRole, iorB).x * shortening;\n"
+"        float caW = (isRoleLoupe ? smoothstep(0.05, 0.40, snellSLip) : smoothstep(0.15, 1.20, snellSLip)) * clamp(abs(I.pad.z) / 0.04, 0.0, 1.0) * droplet;\n"
 "        float dR = clamp(mix(snellDmag, dispR, caW), -halfMinor, halfMinor);\n"
 "        float dB = clamp(mix(snellDmag, dispB, caW), -halfMinor, halfMinor);\n"
 "        float2 dispR2 = mix(disp, surfaceNormal * dR, droplet);\n"
@@ -1602,21 +1610,21 @@ MB_CORNER_SL
 "    if (isModernDrop) {\n"
 "      float backdropLuma = clamp(Y, 0.0, 1.0);\n"
 "      float brightBg = smoothstep(0.35, 0.75, backdropLuma);\n"
-"      float liftGain = isRoleTab ? 0.025 : (isRoleSeg ? 0.014 : 0.098);\n"
+"      float liftGain = isRoleLoupe ? 0.020 : (isRoleTab ? 0.025 : (isRoleSeg ? 0.014 : 0.098));\n"
 "      float3 dropRes = clamp(refractColor + float3(liftGain * pressAmt * (1.0 - backdropLuma)), 0.0, 1.0);\n"
 "      float domeScale = clamp(I.rect.w / 38.4, 0.80, 1.35);\n"
 "      float sizeGate = smoothstep(28.0, 36.0, I.rect.w);\n"
-"      float roleVol = isRoleSeg ? 0.65 : (isRoleTab ? mix(0.32, 0.30, brightBg) : 1.0);\n"
+"      float roleVol = isRoleLoupe ? 0.0 : (isRoleSeg ? 0.65 : (isRoleTab ? mix(0.32, 0.30, brightBg) : 1.0));\n"
 "      float upperFace = smoothstep(-0.15, 0.85, -surfaceNormal.y);\n"
 "      float qTop = (inward - 8.5 * domeScale) / (6.2 * domeScale);\n"
 "      float topEnv = exp(-qTop * qTop) * upperFace * smoothstep(0.55, 1.80, inward);\n"
 "      dropRes *= (1.0 - mix(0.20, 0.082, brightBg) * roleVol * sizeGate * pressAmt * topEnv);\n"
 "      float sideArc = pow(max(abs(surfaceNormal.x), 0.0), 1.6);\n"
 "      float sideEnv = exp(-max(inward - 1.5, 0.0) / 4.2) * smoothstep(0.25, 1.20, inward);\n"
-"      dropRes *= (1.0 - mix(0.16, 0.065, brightBg) * (isRoleSeg ? 0.55 : (isRoleTab ? mix(0.25, 0.28, brightBg) : 1.0)) * sizeGate * pressAmt * sideArc * sideEnv);\n"
+"      dropRes *= (1.0 - mix(0.16, 0.065, brightBg) * (isRoleLoupe ? 0.0 : (isRoleSeg ? 0.55 : (isRoleTab ? mix(0.25, 0.28, brightBg) : 1.0))) * sizeGate * pressAmt * sideArc * sideEnv);\n"
 "      float lowerFace = smoothstep(0.10, 0.85, surfaceNormal.y);\n"
 "      float lowEnv = exp(-max(inward - 2.0, 0.0) / 5.5) * smoothstep(0.50, 1.60, inward);\n"
-"      dropRes = clamp(dropRes + float3(mix(0.032, 0.025, brightBg) * lowerFace * lowEnv * (isRoleSeg ? 0.45 : (isRoleTab ? mix(0.30, 0.60, brightBg) : 1.0)) * sizeGate * pressAmt), 0.0, 1.0);\n"
+"      dropRes = clamp(dropRes + float3(mix(0.032, 0.025, brightBg) * lowerFace * lowEnv * (isRoleLoupe ? mix(0.65, 0.45, brightBg) : (isRoleSeg ? 0.45 : (isRoleTab ? mix(0.30, 0.60, brightBg) : 1.0))) * sizeGate * pressAmt), 0.0, 1.0);\n"
 "      // iOS 27 3D crystal dome volume for lifted tab lens (1.4..13.5pt bevel wall + lower caustic; flat center >= 18pt)\n"
 "      if (isRoleTab && tabRimS > 0.001 && pressAmt > 0.001 && inward < 14.0) {\n"
 "        float wallBand = smoothstep(1.4, 4.2, inward) * (1.0 - smoothstep(8.2, 13.5, inward));\n"
@@ -1626,18 +1634,19 @@ MB_CORNER_SL
 "        dropRes = clamp(dropRes + float3(mix(0.044, 0.026, brightBg) * botGlow * pressAmt * tabRimS), 0.0, 1.0);\n"
 "      }\n"
 "      // Stage A: Razor-thin inner 3D crystal specular rim (0.9pt crisp white crescent)\n"
+"      bool isThinLens = isRoleTab || isRoleLoupe;\n"
 "      if (pressAmt > 0.001 && inward < 12.0) {\n"
 "        float litTop = max(-surfaceNormal.y, 0.0);\n"
 "        float litBot = max(surfaceNormal.y, 0.0);\n"
-"        float lobeFloor = isRoleTab ? mix(0.10, 0.28, tabRimS) : 0.05;\n"
+"        float lobeFloor = isRoleTab ? mix(0.10, 0.28, tabRimS) : (isRoleLoupe ? 0.14 : 0.05);\n"
 "        float dirLobe = 0.96 * (litTop * litTop * litTop) + 1.00 * (litBot * litBot * litBot) + lobeFloor;\n"
 "        float rimStart = isRoleSw ? 0.60 : 0.45;\n"
 "        float rimPeak  = isRoleSw ? 0.95 : 0.75;\n"
 "        float rimRise = smoothstep(rimStart, rimPeak, inward);\n"
 "        float rimInset = max(inward - rimPeak, 0.0);\n"
 "        float rimEnv = rimRise * (0.90 * exp(-rimInset / 0.36) + 0.12 * exp(-rimInset / 1.15));\n"
-"        float tabRimBoost = isRoleTab ? mix(0.28, 0.52, tabRimS) : 0.24;\n"
-"        float tabRimBright = isRoleTab ? mix(0.34, 0.58, tabRimS) : 0.14;\n"
+"        float tabRimBoost = isRoleTab ? mix(0.28, 0.52, tabRimS) : (isRoleLoupe ? 0.34 : 0.24);\n"
+"        float tabRimBright = isRoleTab ? mix(0.34, 0.58, tabRimS) : (isRoleLoupe ? 0.34 : 0.14);\n"
 "        float rimStr = mix(tabRimBoost, tabRimBright, brightBg) * dirLobe * rimEnv * pressAmt;\n"
 "        dropRes = mix(dropRes, float3(1.0), clamp(rimStr, 0.0, 1.0));\n"
 "      }\n"
@@ -1645,29 +1654,29 @@ MB_CORNER_SL
 "      float across = pow(max(1.0 - surfaceNormal.y * surfaceNormal.y, 0.0), 1.35);\n"
 "      float invS = 1.0 / max(u.scale, 1.0);\n"
 "      float hsWall = clamp(halfMinor / 19.2, 0.72, 1.25);\n"
-"      float w0_top = (isRoleSw ? 0.30 : (isRoleTab ? mix(0.18, 0.20, brightBg) : 0.24)) * hsWall;\n"
-"      float w0_side = isRoleTab ? max(0.24 * hsWall, 0.95 * invS) : max(0.52 * hsWall, 1.55 * invS);\n"
+"      float w0_top = (isRoleSw ? 0.30 : (isThinLens ? mix(0.18, 0.20, brightBg) : 0.24)) * hsWall;\n"
+"      float w0_side = isThinLens ? max(0.24 * hsWall, 0.95 * invS) : max(0.52 * hsWall, 1.55 * invS);\n"
 "      float w0_eff = mix(w0_top, w0_side, across);\n"
-"      float L_eff  = (isRoleTab ? mix(mix(0.08, 0.13, across), mix(0.10, 0.13, across), brightBg) : mix(0.12, 0.42, across)) * hsWall;\n"
+"      float L_eff  = (isThinLens ? mix(mix(0.08, 0.13, across), mix(0.10, 0.13, across), brightBg) : mix(0.12, 0.42, across)) * hsWall;\n"
 "      float wallCov = mb_bevel_cov(sd_px, u.scale, w0_eff, L_eff);\n"
 "      float wallRaw = clamp(wallCov / max(materialAlpha, 0.001), 0.0, 1.0);\n"
-"      float wallBlend = wallRaw * (isRoleTab ? 0.82 : 0.94) * pressAmt;\n"
+"      float wallBlend = wallRaw * (isThinLens ? 0.82 : 0.94) * pressAmt;\n"
 "      if (wallBlend > 0.001) {\n"
 "        float3 envBg = backdrop(bd, g, p + surfaceNormal * 1.2);\n"
 "        float envY = luma(envBg);\n"
 "        float envChroma = max(envBg.r, max(envBg.g, envBg.b)) - min(envBg.r, min(envBg.g, envBg.b));\n"
 "        float brightEnv = smoothstep(0.35, 0.75, envY);\n"
 "        float satEnv = smoothstep(0.10, 0.35, envChroma);\n"
-"        float wallMix = isRoleTab ? (wallRaw * mix(mix(0.62, 0.56, tabRimS), mix(0.92, 0.76, tabRimS), brightEnv) * pressAmt) : wallBlend;\n"
+"        float wallMix = isThinLens ? (wallRaw * mix(mix(0.62, 0.56, tabRimS), mix(0.92, 0.76, tabRimS), brightEnv) * pressAmt) : wallBlend;\n"
 "        float tabMulDark = mix(0.50, 0.62, tabRimS);\n"
 "        float tabMulBright = mix(mix(0.79, 0.72, across), mix(0.84, 0.79, across), tabRimS);\n"
-"        float neutralMul = isRoleTab ? mix(tabMulDark, tabMulBright, brightEnv) : mix(0.26, mix(0.80, 0.72, across), brightEnv);\n"
+"        float neutralMul = isThinLens ? mix(tabMulDark, tabMulBright, brightEnv) : mix(0.26, mix(0.80, 0.72, across), brightEnv);\n"
 "        float3 neutralTint = envBg * neutralMul;\n"
 "        float3 satTint = pow(max(envBg, float3(0.0001)), float3(1.25)) * mix(0.72, 0.84, isRoleTab ? tabRimS : 0.0);\n"
 "        dropRes = mix(dropRes, mix(neutralTint, satTint, satEnv), wallMix);\n"
 "      }\n"
 "      // Stage C: Segmented prismatic edge dispersion AFTER Stage B\n"
-"      if (pressAmt > 0.001 && inward < 12.0 && abs(I.pad.z) > 0.005) {\n"
+"      if (!isRoleLoupe && pressAmt > 0.001 && inward < 12.0 && abs(I.pad.z) > 0.005) {\n"
 "        float chromaGate = smoothstep(0.005, 0.04, abs(I.pad.z));\n"
 "        float pBand = smoothstep(0.45, 0.75, inward) * (1.0 - smoothstep(1.35, 2.20, inward)) * pressAmt * chromaGate * (1.0 - tabRimS);\n"
 "        float hw = smoothstep(0.35, 0.85, abs(surfaceNormal.x));\n"
@@ -2393,20 +2402,37 @@ static void slots_invalidate(void);
 static void slots_drop_textures(void);
 static void glass_forget(void);
 
-static void ensure_levels(int w, int h) {
+static void ensure_levels(int w, int h, int cap_w, int cap_h) {
   if (lv_w >= w && lv_h >= h && lv[0]) return;
-  lv_w = w > lv_w ? w : lv_w;
-  lv_h = h > lv_h ? h : lv_h;
+  int prev_w = lv_w, prev_h = lv_h;
+  // Reset obsolete dimensions when target shrinks or rotates (portrait <-> landscape) to avoid square bloat.
+  if ((cap_w > 0 && prev_w > cap_w) || (cap_h > 0 && prev_h > cap_h)) {
+    prev_w = 0;
+    prev_h = 0;
+  }
+  lv_w = w > prev_w ? w : prev_w;
+  lv_h = h > prev_h ? h : prev_h;
   for (int j = 0; j < 4; j++)
     lv[j] = level_tex(j == 0 ? MTLPixelFormatBGRA8Unorm : MTLPixelFormatRGBA16Float, (lv_w + (1 << j) - 1) >> j,
                       (lv_h + (1 << j) - 1) >> j);
-  ltmp = level_tex(MTLPixelFormatRGBA16Float, lv_w, lv_h);
+  ltmp = nil;
   lv_shrink_frames = 0;
   lv_win_max_w = lv_win_max_h = 0;
   lv_frame_max_w = lv_frame_max_h = 0;
   // (the blurs kept were shown by where they lie in levels of the old size: one made now would be shown by the new)
   slots_invalidate();
   slots_drop_textures();
+}
+
+static void ensure_ltmp(int w, int h) {
+  if (ltmp && (int)ltmp.width >= w && (int)ltmp.height >= h) return;
+  int prev_w = ltmp && (int)ltmp.width <= lv_w ? (int)ltmp.width : 0;
+  int prev_h = ltmp && (int)ltmp.height <= lv_h ? (int)ltmp.height : 0;
+  int nw = w > prev_w ? w : prev_w;
+  int nh = h > prev_h ? h : prev_h;
+  if (nw < 1) nw = 1;
+  if (nh < 1) nh = 1;
+  ltmp = level_tex(MTLPixelFormatRGBA16Float, nw, nh);
 }
 
 // one pass of the blur: src into dst's top left (w × h); mode 1 halving, 2 a Gaussian of deviation sg along (dx, dy)
@@ -2805,7 +2831,7 @@ static int blurs_made;
 
 static void blur(id<MTLCommandBuffer> cb, id<MTLTexture> target, const Grab *m) {
   blurs_made++;
-  ensure_levels(m->w, m->h);
+  ensure_levels(m->w, m->h, (int)target.width, (int)target.height);
   id<MTLBlitCommandEncoder> bl = [cb blitCommandEncoder];
   [bl copyFromTexture:target sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(m->px0, m->py0, 0)
            sourceSize:MTLSizeMake(m->w, m->h, 1) toTexture:lv[0] destinationSlice:0 destinationLevel:0
@@ -2815,6 +2841,7 @@ static void blur(id<MTLCommandBuffer> cb, id<MTLTexture> target, const Grab *m) 
   grab_levels(m, lw, lh);
   int k = m->k;
   if (m->dual_scale) {
+    ensure_ltmp(lw[k], lh[k]);
     for (int j = 1; j <= 3; j++) {
       post_pass(cb, lv[j - 1], lw[j - 1], lh[j - 1], lv[j], lw[j], lh[j], 1, 0, 0, 0, NULL, NULL);
     }
@@ -2846,6 +2873,7 @@ static void blur(id<MTLCommandBuffer> cb, id<MTLTexture> target, const Grab *m) 
     return;
   }
   if (m->progressive) {
+    ensure_ltmp(lw[0], lh[0]);
     float prev_var = 0.0f;
     for (int j = 1; j <= k; j++) {
       post_pass(cb, lv[j - 1], lw[j - 1], lh[j - 1], lv[j], lw[j], lh[j], 1, 0, 0, 0, NULL, NULL);
@@ -2876,10 +2904,14 @@ static void blur(id<MTLCommandBuffer> cb, id<MTLTexture> target, const Grab *m) 
     post_pass(cb, lv[0], lw[0], lh[0], ltmp, lw[0], lh[0], 4, 0, 0, 0, &prog, &sc_vis);
     return;
   }
-  if (m->contained) post_pass(cb, lv[0], lw[0], lh[0], ltmp, lw[0], lh[0], 3, 0, 0, 0, &m->edge, NULL);
+  if (m->contained) {
+    ensure_ltmp(lw[0], lh[0]);
+    post_pass(cb, lv[0], lw[0], lh[0], ltmp, lw[0], lh[0], 3, 0, 0, 0, &m->edge, NULL);
+  }
   for (int j = 1; j <= k; j++) post_pass(cb, j == 1 && m->contained ? ltmp : lv[j - 1], lw[j - 1], lh[j - 1], lv[j], lw[j], lh[j], 1, 0, 0, 0, NULL, NULL);
   if (m->sg > 0.3f) {
     id<MTLTexture> from = grab_blurred(m);
+    if (!(m->contained && k == 0)) ensure_ltmp(lw[k], lh[k]);
     id<MTLTexture> tmp = m->contained && k == 0 ? lv[0] : ltmp;
     post_pass(cb, from, lw[k], lh[k], tmp, lw[k], lh[k], 2, m->sg, 1, 0, NULL, NULL);
     post_pass(cb, tmp, lw[k], lh[k], from, lw[k], lh[k], 2, m->sg, 0, 1, NULL, NULL);
@@ -3488,7 +3520,7 @@ static void shrink_levels(int w, int h) {
   for (int j = 0; j < 4; j++)
     lv[j] = level_tex(j == 0 ? MTLPixelFormatBGRA8Unorm : MTLPixelFormatRGBA16Float, (lv_w + (1 << j) - 1) >> j,
                       (lv_h + (1 << j) - 1) >> j);
-  ltmp = level_tex(MTLPixelFormatRGBA16Float, lv_w, lv_h);
+  ltmp = nil;
   for (int i = 0; i < MB_GLASS_SLOTS; i++) {
     if (!slot_bt[i]) continue;
     int sk = slots[i].grab.progressive ? 0 : slots[i].grab.k;
@@ -3537,7 +3569,7 @@ static void glass_idle_tick(int glass) {
       if (lv_frame_max_w > lv_win_max_w) lv_win_max_w = lv_frame_max_w;
       if (lv_frame_max_h > lv_win_max_h) lv_win_max_h = lv_frame_max_h;
       if (++lv_shrink_frames >= MB_GLASS_IDLE) {
-        if ((size_t)lv_win_max_w * (size_t)lv_win_max_h * 2 < (size_t)lv_w * (size_t)lv_h) {
+        if ((size_t)lv_win_max_w * (size_t)lv_win_max_h * 4 < (size_t)lv_w * (size_t)lv_h * 3) {
           shrink_levels(lv_win_max_w, lv_win_max_h);
         }
         lv_shrink_frames = 0;
@@ -4371,7 +4403,7 @@ static void encode_rects(id<MTLCommandBuffer> cb, id<MTLTexture> target, id<MTLR
     if (any_glass) {
       levels_sized = 1;
       if (max_w > lv_w || max_h > lv_h) {
-        ensure_levels(max_w, max_h);
+        ensure_levels(max_w, max_h, (int)target.width, (int)target.height);
       } else if (ad_dt >= 0.0 && lv[0] && all_max_w > 0 && all_max_h > 0) {
         if (all_max_w > lv_frame_max_w) lv_frame_max_w = all_max_w;
         if (all_max_h > lv_frame_max_h) lv_frame_max_h = all_max_h;
@@ -4555,7 +4587,7 @@ static void encode_rects(id<MTLCommandBuffer> cb, id<MTLTexture> target, id<MTLR
           }
         }
         [enc endEncoding];
-        ensure_levels(pw, ph);
+        ensure_levels(pw, ph, max_dim_w, max_dim_h);
         // Pass 1: render child subtree into lv[0] cleared to transparent
         id<MTLRenderCommandEncoder> lenc = begin_pass_ex(cb, lv[0], p, buf, 1, 0, 0, 0, 0,
                                                          ox, oy, (float)pw / sc_f, (float)ph / sc_f, 0, pw, ph);
@@ -4599,6 +4631,7 @@ static void encode_rects(id<MTLCommandBuffer> cb, id<MTLTexture> target, id<MTLR
             post_pass(cb, lv[j - 1], lw[j - 1], lh[j - 1], lv[j], lw[j], lh[j], 1, 0, 0, 0, NULL, NULL);
           }
           if (sg > 0.3f) {
+            ensure_ltmp(lw[lk], lh[lk]);
             post_pass(cb, lv[lk], lw[lk], lh[lk], ltmp, lw[lk], lh[lk], 2, sg, 1, 0, NULL, NULL);
             post_pass(cb, ltmp, lw[lk], lh[lk], lv[lk], lw[lk], lh[lk], 2, sg, 0, 1, NULL, NULL);
           }
@@ -4665,7 +4698,7 @@ static void encode_rects(id<MTLCommandBuffer> cb, id<MTLTexture> target, id<MTLR
             s0 = e0;
           }
           if (max_w > lv_w || max_h > lv_h) {
-            ensure_levels(max_w, max_h);
+            ensure_levels(max_w, max_h, (int)target.width, (int)target.height);
           } else if (ad_dt >= 0.0 && lv[0] && all_max_w > 0 && all_max_h > 0) {
             if (all_max_w > lv_frame_max_w) lv_frame_max_w = all_max_w;
             if (all_max_h > lv_frame_max_h) lv_frame_max_h = all_max_h;
@@ -5114,12 +5147,34 @@ void mb_render_background(void) {
   glass_free();
   glass_idle_frames = 0;
   read_tex = nil;
+  os_unfair_lock_lock(&present_mu);
+  for (int i = 0; i < MB_POOL; i++) {
+    free(pool_bufs[i]);
+    pool_bufs[i] = NULL;
+    pool_caps[i] = 0;
+  }
+  os_unfair_lock_unlock(&present_mu);
   for (int i = 0; i < MB_WINS; i++) {
     render_wins[i].cv = nil;
     render_wins[i].cv_ok = 0;
     render_wins[i].win_shown_ok = 0;
     render_wins[i].said = (MBDirty){.told = 1, .whole = 1};
   }
+}
+
+void mb_render_memory_warning(void) {
+  present_drain();
+  os_unfair_lock_lock(&present_mu);
+  for (int i = 0; i < MB_POOL; i++) {
+    free(pool_bufs[i]);
+    pool_bufs[i] = NULL;
+    pool_caps[i] = 0;
+  }
+  os_unfair_lock_unlock(&present_mu);
+  read_tex = nil;
+  ltmp = nil;
+  slots_invalidate();
+  slots_drop_textures();
 }
 
 void mb_render_foreground(void) {
@@ -5348,15 +5403,17 @@ void mb_render_present(const double *inst, int32_t count, double r, double g, do
   for (int32_t i = 0; i < out_count && !streams; i++) streams = f[i * MB_INST + 20] > (float)MB_STREAM_TEX;
   if (mlayer.presentsWithTransaction || with_views || partial_checking()) {
     // drawn here, in the main thread's transaction, once the queue has drawn what it holds
-    present_drain();
-    if (opaque_changed) mlayer.opaque = want_opaque;
-    if (with_views) mlayer.presentsWithTransaction = YES;
-    fr->inst = f;
-    int had = draw_frame(rw, fr, mlayer.presentsWithTransaction, 1);
-    fr->inst = NULL;
-    if (with_views) mlayer.presentsWithTransaction = NO;
-    keep_last(out_count, r, g, b);
-    shown_ok = had;
+    @autoreleasepool {
+      present_drain();
+      if (opaque_changed) mlayer.opaque = want_opaque;
+      if (with_views) mlayer.presentsWithTransaction = YES;
+      fr->inst = f;
+      int had = draw_frame(rw, fr, mlayer.presentsWithTransaction, 1);
+      fr->inst = NULL;
+      if (with_views) mlayer.presentsWithTransaction = NO;
+      keep_last(out_count, r, g, b);
+      shown_ok = had;
+    }
   } else {
     size_t n = (size_t)(out_count > 0 ? out_count : 0) * MB_INST * sizeof(float);
     fr->inst = pool_take(n > 0 ? n : sizeof(float), &fr->cap);
@@ -5424,51 +5481,53 @@ int mb_render_adaptive_settling_of(int wid) {
 }
 
 int mb_render_adaptive_step(int wid) {
-  if (wid < 0 || wid >= MB_WINS || atomic_load(&render_bg)) return 0;
-  MBRenderWin *w = &render_wins[wid];
-  if (!w->inst || !w->layer) return 0;
-  if (!atomic_load(&w->ad_settling)) {
-    if (atomic_load(&w->ad_has_adaptive)) {
-      os_unfair_lock_lock(&present_mu);
-      int q = w->queued;
-      os_unfair_lock_unlock(&present_mu);
-      if (q || atomic_load(&w->ad_drawing)) return 1;
+  @autoreleasepool {
+    if (wid < 0 || wid >= MB_WINS || atomic_load(&render_bg)) return 0;
+    MBRenderWin *w = &render_wins[wid];
+    if (!w->inst || !w->layer) return 0;
+    if (!atomic_load(&w->ad_settling)) {
+      if (atomic_load(&w->ad_has_adaptive)) {
+        os_unfair_lock_lock(&present_mu);
+        int q = w->queued;
+        os_unfair_lock_unlock(&present_mu);
+        if (q || atomic_load(&w->ad_drawing)) return 1;
+      }
+      return 0;
     }
-    return 0;
+    os_unfair_lock_lock(&present_mu);
+    MBDirty sd = w->ad_settle_dirty;
+    os_unfair_lock_unlock(&present_mu);
+    if (!sd.told) return 0;
+    MBFrame *fr = [MBFrame new];
+    fr->count = w->count;
+    fr->bg[0] = w->bg[0]; fr->bg[1] = w->bg[1]; fr->bg[2] = w->bg[2];
+    fr->w = w->w; fr->h = w->h; fr->scale = w->scale;
+    fr->tw = (int)w->layer.drawableSize.width;
+    fr->th = (int)w->layer.drawableSize.height;
+    fr->glass = 1;
+    fr->parts = sd;
+    fr->through_n = w->last_through_n;
+    memcpy(fr->through_tid, w->last_through_tid, sizeof fr->through_tid);
+    fr->atlas_seq = atlas_seq;
+    fr->lat = -1;
+    size_t n = (size_t)(w->count > 0 ? w->count : 0) * MB_INST * sizeof(float);
+    fr->inst = pool_take(n > 0 ? n : sizeof(float), &fr->cap);
+    if (n > 0) memcpy(fr->inst, w->inst, n);
+    fr->texs = frame_texs(w->inst, w->count);
+    __attribute__((objc_precise_lifetime)) MBFrame *was = nil;
+    os_unfair_lock_lock(&present_mu);
+    was = w->pending;
+    if (was) dirty_join(&fr->parts, &was->parts);
+    w->pending = fr;
+    int go = !w->queued;
+    w->queued = 1;
+    os_unfair_lock_unlock(&present_mu);
+    was = nil;
+    if (go) dispatch_async(present_q, ^{
+      present_job(w);
+    });
+    return 1;
   }
-  os_unfair_lock_lock(&present_mu);
-  MBDirty sd = w->ad_settle_dirty;
-  os_unfair_lock_unlock(&present_mu);
-  if (!sd.told) return 0;
-  MBFrame *fr = [MBFrame new];
-  fr->count = w->count;
-  fr->bg[0] = w->bg[0]; fr->bg[1] = w->bg[1]; fr->bg[2] = w->bg[2];
-  fr->w = w->w; fr->h = w->h; fr->scale = w->scale;
-  fr->tw = (int)w->layer.drawableSize.width;
-  fr->th = (int)w->layer.drawableSize.height;
-  fr->glass = 1;
-  fr->parts = sd;
-  fr->through_n = w->last_through_n;
-  memcpy(fr->through_tid, w->last_through_tid, sizeof fr->through_tid);
-  fr->atlas_seq = atlas_seq;
-  fr->lat = -1;
-  size_t n = (size_t)(w->count > 0 ? w->count : 0) * MB_INST * sizeof(float);
-  fr->inst = pool_take(n > 0 ? n : sizeof(float), &fr->cap);
-  if (n > 0) memcpy(fr->inst, w->inst, n);
-  fr->texs = frame_texs(w->inst, w->count);
-  __attribute__((objc_precise_lifetime)) MBFrame *was = nil;
-  os_unfair_lock_lock(&present_mu);
-  was = w->pending;
-  if (was) dirty_join(&fr->parts, &was->parts);
-  w->pending = fr;
-  int go = !w->queued;
-  w->queued = 1;
-  os_unfair_lock_unlock(&present_mu);
-  was = nil;
-  if (go) dispatch_async(present_q, ^{
-    present_job(w);
-  });
-  return 1;
 }
 
 // MBUI_SAFE's bands (mac_app.m), in points, and their ground

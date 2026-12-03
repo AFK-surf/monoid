@@ -785,6 +785,12 @@ priv struct GifCycle {
 let moving_images : Map[String, GifCycle] = Map([])
 
 ///|
+/// Per-GIF catch-up pacing state keyed by `m.keys[0]`: `(last_used_at, catch_up_at, catch_up_shown)` kept outside
+/// `GifCycle` to avoid changing its struct layout in `decls.h`.
+// kept across runs: cleared by moving_reset, moving_forget, and trim_gif_frames
+let gif_catch_up : Map[String, (Double, Double, Int)] = Map([])
+
+///|
 /// The bytes of the frames of the GIFs that move made past each one's first (what trim_gif_frames holds to its budget).
 let gif_expanded_bytes : Ref[Int] = Ref(0)
 
@@ -806,6 +812,7 @@ let gif_budget_wake_ms : Double = 1.0
 /// Every GIF that moves let go of, and what is counted of them (Tester's reset).
 fn moving_reset() -> Unit {
   moving_images.clear()
+  gif_catch_up.clear()
   gif_expanded_bytes.val = 0
   gif_frames_budget.val = gif_frames_budget_most
   gif_moving_budget.val = gif_moving_most
@@ -850,6 +857,7 @@ fn moving_forget(key : String) -> Unit {
     m.unmake(k)
   }
   m.decoder = None
+  gif_catch_up.remove(m.keys[0])
   moving_images.remove(key)
 }
 
@@ -858,7 +866,7 @@ fn moving_forget(key : String) -> Unit {
 /// frame past its first not used in `frame_no` is let go of (and its decoder once it is not drawn); then, if past
 /// gif_frames_budget, of those not drawn in `frame_no`, the one drawn longest ago first, all of its frames past its
 /// first let go of and its decoder with them (made again from its bytes as one is wanted again: GifCycle::make).
-fn trim_gif_frames(frame_no : Int) -> Unit {
+fn trim_gif_frames(frame_no : Int, budget? : Int = gif_frames_budget.val) -> Unit {
   for _, m in moving_images {
     if m.streaming {
       for k in 1..<m.keys.length() {
@@ -868,10 +876,11 @@ fn trim_gif_frames(frame_no : Int) -> Unit {
       }
       if m.last_used < frame_no {
         m.decoder = None
+        gif_catch_up.remove(m.keys[0])
       }
     }
   }
-  guard gif_expanded_bytes.val > gif_frames_budget.val else { return }
+  guard gif_expanded_bytes.val > budget else { return }
   let all : Array[GifCycle] = []
   for _, m in moving_images {
     if m.last_used < frame_no {
@@ -880,13 +889,14 @@ fn trim_gif_frames(frame_no : Int) -> Unit {
   }
   all.sort_by(fn(a, b) { a.last_used.compare(b.last_used) })
   for m in all {
-    if gif_expanded_bytes.val <= gif_frames_budget.val {
+    if gif_expanded_bytes.val <= budget {
       break
     }
     for k in 1..<m.keys.length() {
       m.unmake(k)
     }
     m.decoder = None
+    gif_catch_up.remove(m.keys[0])
   }
 }
 

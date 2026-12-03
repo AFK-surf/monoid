@@ -278,6 +278,9 @@ fn vault_library_keys(v : Json?) -> Array[String] {
     }
   }
   out.push("kept")
+  if !plain && flag(v, "canRecoverReplaced") {
+    out.push("recover-replaced")
+  }
   // deleting a manageable vault, in red at the page's foot, asked first (what goes with it said)
   if !plain && vaults.iter().any(fn(x) { vault_can_manage(Some(x)) }) {
     out.push("delete")
@@ -304,6 +307,15 @@ fn vault_library_block(
   match key {
     "pending-recovery" => vault_pending_recovery_node(b, core, ws, v)
     "recovery-lost" => @sf.page_card_node(b, fn(k) { @sf.card_lines_node(k, fn() { @sf.t("web-pages.vault.recoveryLost") }) })
+    "recover-replaced" =>
+      @sf.group_node(b, fn(g) {
+        @sf.link_row_node(
+          g,
+          fn() { @sf.t("web-pages.vault.recoverReplaced.title") },
+          fn() { vault_recover_dialog(core, @signals.untracked(ws)) },
+          value=fn() { @sf.t("web-pages.vault.recoverReplaced.recover") },
+        )
+      })
     "requests" => {
       let requests = fn() { items(v(), "requests") }
       // (how many beside its title: sec_section's, 待批准 · 1 narrow, the accent's count beside it wide)
@@ -1815,6 +1827,17 @@ fn vault_off_node(b : @view.View, core : Core, here : () -> Here, view : () -> @
         card_words=true,
       )
       |> ignore
+      f.show(fn() { !flag(view().value, "plain") && flag(view().value, "canRecoverReplaced") }, fn(r) {
+        @sf.button_node(
+          r,
+          fn() { @sf.t("web-pages.vault.recoverReplaced.recover") },
+          fn() { vault_recover_dialog(core, @signals.untracked(ws)) },
+          tone=Ghost,
+          busy=fn() { is_doing(core, ["vault.recover"], [("workspace", ws())]) },
+          card_words=true,
+        )
+        |> ignore
+      })
     })
   })
 }

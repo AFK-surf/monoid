@@ -938,12 +938,14 @@ impl Inner {
                         Err(_) => return Ok(Answer::json(json!({ "end": true }))),
                     },
                 };
+                let has_recv = recv.is_some();
                 let halves = Halves {
                     conn: on,
-                    ended: (recv.is_none()).into(),
+                    ended: (!has_recv).into(),
                     finished: false.into(),
                     send: tokio::sync::Mutex::new(send),
                     recv: tokio::sync::Mutex::new(recv),
+                    has_recv,
                     reset: tokio::sync::watch::channel(None).0,
                     tap: Mutex::default(),
                     media_out: Default::default(),

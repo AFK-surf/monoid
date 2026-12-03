@@ -212,6 +212,8 @@ export type SessionDeps = {
   siteInstructions?(): string;
   /// Per-session extra instructions (e.g. CMFT v2 `cloud_channel_sessions.system_instructions`); empty by default.
   extraInstructions?(key: string): string;
+  /// Full `<cmft-event>` prompt text for a `channel:*` inbound message stored separately from display `entries.text`.
+  channelPromptText?(key: string, msgId: string): string | null;
   /// This station's name (what its agents are told they run on); "" where it has none.
   ownName?(): string;
   /// Whether moving to another station is on here (every station's; a test's may say not): its skill named in the instructions.
@@ -695,7 +697,18 @@ export async function formatDelivery(deps: SessionDeps, key: string, said: any[]
       for (const [n, files] of store.deferredFiles(tid, ns)) deferred.set(`${tid}:${n}`, files);
     }
   }
-  let text = formatInbound(said, newThreads, names, selves, posts, cards, key, deferred);
+  const inboundSaid = key.startsWith("channel:") && deps.channelPromptText
+    ? said.map((m) => {
+        if (m.message?.authorKind !== "person" || typeof m.message?.ts !== "string") return m;
+        const prompt = deps.channelPromptText!(key, m.message.ts);
+        if (prompt === null || prompt === "") return m;
+        const next = { ...m, message: { ...m.message, text: prompt } };
+        if (posts.has(m)) posts.set(next, posts.get(m)!);
+        if (cards.has(m)) cards.set(next, cards.get(m)!);
+        return next;
+      })
+    : said;
+  let text = formatInbound(inboundSaid, newThreads, names, selves, posts, cards, key, deferred);
   if (deps.sessionSkills) {
     const humanTexts = said
       .filter((m) => m.message?.authorKind === "person" && typeof m.message?.text === "string")

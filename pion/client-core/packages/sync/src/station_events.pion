@@ -803,6 +803,11 @@ pub struct StationEvents {
   mut active_cancel : Option[() -> Unit]
   // the stream asks its station for its machine's readings (`host=1`: `station/topics.ts` `#wanted`'s `host`)
   mut wants_host : Bool
+  // the sessions whose live events the stream asks for alone (`spare=1&open=…`: `station/topics.ts` `#wanted`'s
+  // `open`); none: every session's (`spare` null, while a station's rates are shown)
+  mut wants_open : Option[Array[String]]
+  // the logins whose terminals the stream asks for (`login=…`: `station/topics.ts` `#wanted`'s `logins`)
+  mut wants_logins : Array[String]
   // the stream being opened takes over from one open and heard (`link.ts` `openEvents`' `handover`): it reads nothing
   // again and says no new link state
   mut handing_over : Bool
@@ -810,6 +815,16 @@ pub struct StationEvents {
   mut reopening : Bool
   // when the stream last brought anything, on the runtime's clock (none: never)
   mut heard_at : Int64
+  // where the device is in the station's log, written down with what its events changed (`station_events_heard.pion`)
+  mut cursor : store::EventCursor
+  // the readings afresh under way, by their epoch: the lists each has yet to read
+  heard_readings : Map[Int, Map[String, Bool]]
+  // whether a job's card is shown (`Data.jobShown`): one over that was never held is written only then
+  mut job_shown : (String, String) -> Bool
+  // the account database's count of jobs over written since they were last let go of (`db/jobs.ts` `closedWritten`)
+  mut closed_jobs : store::ClosedJobsCount
+  // its jobs' list answered on this link (`sync.ts` `#read` of `jobs`' `jobUnheld`)
+  mut on_jobs_listed : () -> Unit
 }
 
 pub fn StationEvents::new(
@@ -872,9 +887,16 @@ pub fn StationEvents::new(
     active_stream_fiber: None,
     active_cancel: None,
     wants_host: false,
+    wants_open: Some([]),
+    wants_logins: [],
     handing_over: false,
     reopening: false,
     heard_at: -1L,
+    cursor: store::EventCursor::new(None),
+    heard_readings: Map::new(),
+    job_shown: fn(_st : String, _id : String) -> Bool { false },
+    closed_jobs: store::ClosedJobsCount::new(),
+    on_jobs_listed: fn() -> Unit { () },
   }
 }
 
@@ -897,7 +919,12 @@ fn is_memory_event(name : String) -> Bool {
   name == "adb-grant" || name == "adb-revoke" || name == "projects" || name == "projectsInfo" || name == "workspaceSettings" ||
   name == "ways" ||
   name == "person" ||
-  name == "host"
+  name == "host" ||
+  name == "live" ||
+  name == "rigs" ||
+  name == "devices" ||
+  name == "machine-logins" ||
+  name == "login-screen"
 }
 
 pub fn StationEvents::set_on_workload_changed(self : StationEvents, cb : () -> Unit) -> Unit {
@@ -1091,6 +1118,8 @@ pub fn StationEvents::reset_state(self : StationEvents) -> Unit {
   self.clear_handover()
   self.heard_at = -1L
   self.last_event_id = None
+  self.cursor = store::EventCursor::new(None)
+  self.heard_readings.clear()
   self.attempts = 0
   self.paused_for_admission = false
   self.sessions.clear()

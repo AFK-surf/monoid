@@ -6,8 +6,8 @@
 # UI's native code takes and the core's own parts, given after the output path as the linker takes them (the core's
 # objects and archives, Hermes, the shell, rpaths). The link leaves no symbol unresolved, or fails.
 #
-# The system libraries are read, never written here: every `[link.<os>]` (`libs`, `frameworks`, `objects`, `flags`,
-# `search_paths`, `rpaths`) of `packages/stillfail_host_ts` and the packages it depends on (`[dependencies]`, as
+# The system libraries are read, never written here: every `[link]`, `[link.<os>]` and `[link.<target>]` (`libs`,
+# `frameworks`, `objects`, `flags`, `search_paths`, `rpaths`) of `packages/stillfail_host_ts` and the packages it depends on (`[dependencies]`, as
 # `pionc fetch pion/app` resolves them: invar's `packages/host` at the pinned rev among them), the very lists pionc
 # compiled the library's C for. Only what is the platform's own way of linking is said below (macOS's weak MetricKit,
 # GNU ld's archive group, Windows' stack, Android's JNI library).
@@ -30,7 +30,9 @@
 #   PION_RT_CFLAGS     more flags for that pion_rt.c (android-pion.sh's: its allocator, PION_RT_MALLOC and the rest,
 #                      whose object then goes among the core link args)
 #   MACOSX_DEPLOYMENT_TARGET  macOS: the oldest macOS the program runs on (the UI and the runtime are built for it too)
-#   CC / CXX           linux: the C compiler (default cc); windows: clang++ for x86_64-pc-windows-msvc (lld-link)
+#   MBUI_WIN_ARCH      windows: x64 (default) or arm64
+#   CC / CXX           linux: the C compiler (default cc); windows: clang / clang++ for x86_64-pc-windows-msvc, or
+#                      aarch64-pc-windows-msvc for arm64 (lld-link)
 #   ANDROID_NDK_HOME   android: the NDK (else ANDROID_NDK_LATEST_HOME, ANDROID_NDK_ROOT, or the newest under the SDK);
 #   ANDROID_API        android: the API level linked against (default 30, the app's minSdk)
 set -eu
@@ -55,37 +57,49 @@ PY="$(command -v python3 || command -v python || true)"
 WEAK=""
 case "$PLATFORM" in
   macos)
-    OS=macos
+    OS=macos TARGET=arm64_apple
     CC_CMD="xcrun --sdk macosx clang -arch arm64${MACOSX_DEPLOYMENT_TARGET:+ -mmacosx-version-min=$MACOSX_DEPLOYMENT_TARGET}"
     NM=nm
     # (MetricKit came in macOS 12: weak, so an older macOS the deployment target allows still loads the program)
     WEAK=MetricKit
     ;;
   ios-sim)
-    OS=ios
+    OS=ios TARGET=ios_sim_arm64
     export IPHONEOS_DEPLOYMENT_TARGET="${IPHONEOS_DEPLOYMENT_TARGET:-17.0}"
     CC_CMD="xcrun --sdk iphonesimulator clang -arch arm64 -mios-simulator-version-min=$IPHONEOS_DEPLOYMENT_TARGET -isysroot $(xcrun --sdk iphonesimulator --show-sdk-path)"
     NM=nm
     ;;
   ios)
-    OS=ios
+    OS=ios TARGET=ios_arm64
     export IPHONEOS_DEPLOYMENT_TARGET="${IPHONEOS_DEPLOYMENT_TARGET:-17.0}"
     CC_CMD="xcrun --sdk iphoneos clang -arch arm64 -miphoneos-version-min=$IPHONEOS_DEPLOYMENT_TARGET -isysroot $(xcrun --sdk iphoneos --show-sdk-path)"
     NM=nm
     ;;
   linux)
     OS=linux
+    case "$(uname -m)" in aarch64|arm64) TARGET=arm64 ;; *) TARGET=amd64_sysv ;; esac
     CC_CMD="${CC:-cc}"
     NM=nm
     ;;
   windows)
+    # MBUI_WIN_ARCH: x64 (default) or arm64, each with a clang that targets that machine's MSVC ABI by itself (the
+    # library's own C is compiled by pionc with CC and CXX as they are: build-stillfail.sh)
+    case "${MBUI_WIN_ARCH:-x64}" in
+      x64) WIN_ARCH=x64 WIN_TRIPLE=x86_64 TARGET=amd64_win ;;
+      arm64) WIN_ARCH=arm64 WIN_TRIPLE=aarch64 TARGET=arm64_win ;;
+      *) echo "link-stillfail-ts.sh: MBUI_WIN_ARCH is x64 or arm64, not $MBUI_WIN_ARCH" >&2; exit 2 ;;
+    esac
     OS=windows
     export CC="${CC:-clang}" CXX="${CXX:-clang++}"
+    case "$("$CC" -dumpmachine | tr -d '\r')" in
+      "$WIN_TRIPLE"-*-windows-msvc) ;;
+      *) echo "link-stillfail-ts.sh: MBUI_WIN_ARCH=$WIN_ARCH links with a clang for $WIN_TRIPLE-pc-windows-msvc, not CC=$CC ($("$CC" -dumpmachine | tr -d '\r'))" >&2; exit 2 ;;
+    esac
     CC_CMD="$CC"
     NM=llvm-nm
     ;;
   android)
-    OS=android
+    OS=android TARGET=android_arm64
     NDK="${ANDROID_NDK_HOME:-${ANDROID_NDK_LATEST_HOME:-${ANDROID_NDK_ROOT:-}}}"
     if [ -z "$NDK" ]; then
       for cand in "${ANDROID_HOME:-$HOME/Library/Android/sdk}/ndk"/* "$HOME/Android/Sdk/ndk"/*; do
@@ -105,7 +119,7 @@ esac
 LIB="${STILLFAIL_UI_LIB:-}"
 if [ -z "$LIB" ]; then
   case "$PLATFORM" in
-    windows) LIB="$WORK/libstillfail_ui_ts_win_x64.a" ;;
+    windows) LIB="$WORK/libstillfail_ui_ts_win_$WIN_ARCH.a" ;;
     *) LIB="$WORK/libstillfail_ui_ts_$(echo "$PLATFORM" | tr - _).a" ;;
   esac
   STILLFAIL_CORE=ts sh "$SCRIPT_DIR/build-stillfail.sh" "$PLATFORM" "$LIB"
@@ -142,14 +156,15 @@ if [ -z "$RT" ]; then
   fi
 fi
 
-# What the UI's native code takes of the system, one linker argument a line: the `[link.$OS]` of the UI's package and
-# of every package it depends on, in that order, each once (relative objects and search paths are their package's).
+# What the UI's native code takes of the system, one linker argument a line: the `[link]`, `[link.$OS]` and
+# `[link.$TARGET]` (pionc's target: `amd64_win` or `arm64_win` for Windows' objects of one machine) of the UI's package
+# and of every package it depends on, in that order, each once (relative objects and search paths are their package's).
 FETCH="$WORK/link-fetch.json"
 (cd "$REPO_ROOT" && "$PIONC_BIN" fetch pion/app) > "$FETCH"
-SYS_ARGS="$("$PY" - "$FETCH" "$APP_DIR/packages/stillfail_host_ts" "$OS" "$WEAK" << 'PY' | tr -d '\r'
+SYS_ARGS="$("$PY" - "$FETCH" "$APP_DIR/packages/stillfail_host_ts" "$OS" "$TARGET" "$WEAK" << 'PY' | tr -d '\r'
 import json, os, re, sys
 
-fetch, root, os_name, weak = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4].split()
+fetch, root, os_name, target, weak = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5].split()
 
 
 def strings(v):
@@ -224,8 +239,10 @@ def add(*args):
 
 
 visit(root)
-for d in order:
-    link = toml(os.path.join(d, 'pion.toml')).get('link.' + os_name, {})
+# (as pionc merges them: `[link]`, then `[link.<os>]`, then `[link.<target>]`)
+links = [(d, sec, toml(os.path.join(d, 'pion.toml')).get(sec, {}))
+         for d in order for sec in ('link', 'link.' + os_name, 'link.' + target)]
+for d, sec, link in links:
     for k in ('search_paths', 'search_path'):
         for p in strings(link.get(k, '')):
             add('-L' + os.path.normpath(os.path.join(d, p)))
@@ -234,8 +251,8 @@ for d in order:
             path = os.path.normpath(os.path.join(d, p))
             if not os.path.isfile(path):
                 hint = ' (fetch-webview2.sh in that checkout fetches it)' if 'webview2' in p.lower() else ''
-                sys.exit('link-stillfail-ts.sh: %s/pion.toml [link.%s] names %s, which is not there%s'
-                         % (d, os_name, path, hint))
+                sys.exit('link-stillfail-ts.sh: %s/pion.toml [%s] names %s, which is not there%s'
+                         % (d, sec, path, hint))
             add(path)
     for k in ('frameworks', 'framework'):
         for fw in strings(link.get(k, '')):
@@ -259,7 +276,7 @@ while IFS= read -r a; do
 done << EOF
 $SYS_ARGS
 EOF
-echo "link-stillfail-ts.sh: [link.$OS] of the UI's packages: $(printf '%s' "$SYS_ARGS" | tr '\n' ' ')"
+echo "link-stillfail-ts.sh: [link], [link.$OS] and [link.$TARGET] of the UI's packages: $(printf '%s' "$SYS_ARGS" | tr '\n' ' ')"
 
 case "$PLATFORM" in
   macos|ios-sim|ios)

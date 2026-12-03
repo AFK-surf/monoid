@@ -946,9 +946,9 @@ fn h_set_full_screen(on : Bool) -> Unit {
 }
 
 ///|
-/// A picture on the clipboard (@hostapi.clipboard_set_image).
+/// A picture on the clipboard (@hostapi.clipboard_set_image, rasterizing SVG to PNG first).
 fn h_clipboard_image(data : Bytes) -> Unit {
-  @hostapi.clipboard_set_image(data)
+  clipboard_set_image(data) |> ignore
 }
 
 ///|

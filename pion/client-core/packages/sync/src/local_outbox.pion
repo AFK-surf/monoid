@@ -7,6 +7,7 @@
 import "base_codec"
 import "effect"
 import "outbox"
+import "protocol"
 import "sql"
 import "store"
 
@@ -99,6 +100,11 @@ pub struct LocalOutbox {
   mut on_error : (String, String) -> Unit
   /// A message's words gone up as a file of their own (`inlineUpload`): its station, the file's path there, the words.
   pub mut on_inline_uploaded : (String, String, String) -> Unit
+  /// A message's files once each is up at its station (`composers.uploaded`), whether a station is down now, and the
+  /// files of a message once it took them (`release`): `local_outbox_upload.pion` `dispatch_uploads`.
+  pub mut uploads_k : (String, Array[(String, String)], (Result[Array[base_codec::Json], protocol::CoreError]) -> Unit) -> Unit
+  pub mut station_down : (String) -> Bool
+  pub mut on_uploads_sent : (Array[String]) -> Unit
 }
 
 fn thread_flight_key(station : String, thread : Int) -> String {
@@ -162,6 +168,13 @@ pub fn LocalOutbox::new(
     station_epochs: Map::new(),
     on_error: fn(_code : String, _msg : String) -> Unit {},
     on_inline_uploaded: fn(_st : String, _path : String, _text : String) -> Unit {},
+    uploads_k: fn(
+      _st : String,
+      _files : Array[(String, String)],
+      k : (Result[Array[base_codec::Json], protocol::CoreError]) -> Unit,
+    ) -> Unit { k(Ok([])) },
+    station_down: fn(_st : String) -> Bool { false },
+    on_uploads_sent: fn(_ids : Array[String]) -> Unit {},
   }
   let _ = ob.load_from_db()
   ob
@@ -913,6 +926,12 @@ fn LocalOutbox::dispatch_message(self : LocalOutbox, rt : effect::Runtime, msg :
       return
     }
   }
+  // Its station down: not tried, sent once it is reached (`#deliver`, #9811).
+  if (self.station_down)(msg.station) {
+    self.in_flight_threads.remove(fk)
+    self.mark_message_transient_failed(msg, "waiting_station", network_error_hint(msg.station))
+    return
+  }
   // (its words go up as a file first: sent once it is up)
   match inline_upload_due(msg) {
     Some((uid, name)) => {
@@ -920,6 +939,10 @@ fn LocalOutbox::dispatch_message(self : LocalOutbox, rt : effect::Runtime, msg :
       return
     }
     None => ()
+  }
+  // (its files still going up waited for: sent once all are up)
+  if self.dispatch_uploads(rt, msg) {
+    return
   }
   let req_fn = transport.request_k
   let send_epoch = self.station_epoch(msg.station)

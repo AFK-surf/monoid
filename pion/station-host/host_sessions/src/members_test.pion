@@ -86,3 +86,34 @@ test "a command another station sent runs only while that station says its grant
   debug_assert(holds_until(said(later), true, 0L, now) == 0L, "revoked here stays revoked")
   debug_assert(holds_until(said(base_codec::json_str("soon")), false, now + 3600L, now) == 0L, "no time: refused")
 }
+
+test "R11 P1: member door serves GET /terminals and POST /terminals/:id/end with read-only guard" {
+  let rw = viewer_of("w1", true, "member")
+  let ro = viewer_of("w1", true, "viewer")
+  // Non-terminal path falls through (None).
+  debug_assert(terminal_member_dispatch(None, rw, "GET", "/sessions").is_none(), "non-terminal path passes through")
+  // GET /terminals returns 200 with {"terminals":[]}.
+  match terminal_member_dispatch(None, rw, "GET", "/terminals") {
+    Some(r) => debug_assert(r.status == 200 && r.body == "{\"terminals\":[]}", "GET /terminals empty list 200")
+    None => debug_assert(false, "GET /terminals must be handled")
+  }
+  match terminal_member_dispatch(None, ro, "GET", "/terminals") {
+    Some(r) => debug_assert(r.status == 200 && r.body == "{\"terminals\":[]}", "read-only GET /terminals 200")
+    None => debug_assert(false, "read-only GET /terminals must be handled")
+  }
+  // Read-only POST /terminals/:id/end returns 403.
+  match terminal_member_dispatch(None, ro, "POST", "/terminals/term-1/end") {
+    Some(r) => debug_assert(r.status == 403, "read-only end returns 403")
+    None => debug_assert(false, "read-only end must be handled")
+  }
+  // Missing terminal end returns 404.
+  match terminal_member_dispatch(None, rw, "POST", "/terminals/term-missing/end") {
+    Some(r) => debug_assert(r.status == 404 && r.body.contains("no such terminal"), "missing end returns 404")
+    None => debug_assert(false, "missing end must be handled")
+  }
+  // Unsupported method under /terminals returns 404.
+  match terminal_member_dispatch(None, rw, "DELETE", "/terminals") {
+    Some(r) => debug_assert(r.status == 404, "DELETE /terminals returns 404")
+    None => debug_assert(false, "DELETE /terminals must be handled")
+  }
+}

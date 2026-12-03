@@ -3,6 +3,9 @@
 // and on Windows via `apps/mbui/scripts/win.sh reports` (cl.exe -W4 -WX -utf-8 + check_crt).
 
 #define SF_REPORTS_PURE
+#ifdef _WIN32
+#define SF_WIN_CAPTURE_TEST 1
+#endif
 #include "../src/host/win_reports.c"
 
 static int bad = 0;
@@ -186,7 +189,7 @@ static void test_exception_names_and_crash_json(void) {
   snprintf(rec.kind, sizeof rec.kind, "crash");
   snprintf(rec.uuid, sizeof rec.uuid, "11111111-2222-4333-8444-555555555555");
   snprintf(rec.at, sizeof rec.at, "2026-11-22T10:00:00.123Z");
-  rec.exception_code = 0xC0000005u;
+  rec.exc_code = 0xC0000005u;
   snprintf(rec.exception_name, sizeof rec.exception_name, "EXCEPTION_ACCESS_VIOLATION");
   snprintf(rec.fault_module, sizeof rec.fault_module, "stillfail.exe");
   rec.fault_offset = 0x1234;
@@ -205,7 +208,7 @@ static void test_exception_names_and_crash_json(void) {
   check_eq("parsed kind", parsed.kind, "crash");
   check_eq("parsed uuid", parsed.uuid, "11111111-2222-4333-8444-555555555555");
   check_eq("parsed at", parsed.at, "2026-11-22T10:00:00.123Z");
-  check("parsed exception_code", parsed.exception_code == 0xC0000005u);
+  check("parsed exception_code", parsed.exc_code == 0xC0000005u);
   check_eq("parsed exception_name", parsed.exception_name, "EXCEPTION_ACCESS_VIOLATION");
   check_eq("parsed fault_module", parsed.fault_module, "stillfail.exe");
   check("parsed fault_offset", parsed.fault_offset == 0x1234);
@@ -249,11 +252,54 @@ static void test_exception_names_and_crash_json(void) {
   check("wd batch hang_ms", wbatch && strstr(wbatch, "\"hang_ms\":3100") != NULL);
   check("wd batch type", wbatch && strstr(wbatch, "\"type\":\"MainThreadHang\"") != NULL);
   check("wd batch mechanism", wbatch && strstr(wbatch, "\"type\":\"watchdog\"") != NULL);
+  check("wd batch frameless omits frames", wbatch && strstr(wbatch, "\"frames\":[") == NULL);
+  check("wd batch frameless omits trace", wbatch && strstr(wbatch, "\"trace\":") == NULL);
   free(wbatch);
+
+  // watchdog_hang record with captured frames: roundtrip, top-4 function-level fingerprint, frames & trace in batch
+  sf_win_crash_rec wdf;
+  memset(&wdf, 0, sizeof wdf);
+  snprintf(wdf.kind, sizeof wdf.kind, "watchdog_hang");
+  snprintf(wdf.uuid, sizeof wdf.uuid, "bbbbbbbb-cccc-4ddd-8eee-ffffffffffff");
+  snprintf(wdf.at, sizeof wdf.at, "2026-12-03T03:18:48.000Z");
+  wdf.hang_ms = 2501;
+  wdf.frame_count = 8;
+  for (size_t i = 0; i < 8; i++) {
+    snprintf(wdf.frames[i].module, sizeof wdf.frames[i].module, i == 0 ? "ntdll.dll" : "stillfail.exe");
+    wdf.frames[i].offset = 0x1008u + (uint64_t)(i * 0x10u);
+    wdf.frames[i].func_offset = 0x1000u + (uint64_t)(i * 0x10u);
+  }
+  size_t wfn = sf_win_write_crash_json_buf(&wdf, json_buf, sizeof json_buf);
+  check("watchdog frames json written", wfn > 0);
+  sf_win_crash_rec wfp;
+  check("watchdog frames json parse ok", sf_win_parse_crash_json(json_buf, &wfp) == 1);
+  check("wfp frame_count", wfp.frame_count == 8);
+  check_eq("wfp frame 0 mod", wfp.frames[0].module, "ntdll.dll");
+  check("wfp frame 7 off", wfp.frames[7].offset == 0x1078u);
+  check("wfp frame 0 func_offset", wfp.frames[0].func_offset == 0x1000u);
+  sf_win_build_crash_fingerprint(&wfp, fp, sizeof fp);
+  check_eq("wfp top-4 function fingerprint", fp,
+           "windows:MainThreadHang:ntdll.dll + 0x1000|stillfail.exe + 0x1010|stillfail.exe + 0x1020|stillfail.exe + 0x1030");
+  // Different PC offset inside the same function (same func_offset) produces identical fingerprint
+  wfp.frames[0].offset = 0x100cu;
+  char fp2[512];
+  sf_win_build_crash_fingerprint(&wfp, fp2, sizeof fp2);
+  check_eq("wfp same-func stable fingerprint", fp2, fp);
+  wfp.frames[0].offset = 0x1008u;
+  char *wfbatch = sf_win_build_batch_crash("phc_key", "acct-1", &wfp, here);
+  check("wfp batch non-null", wfbatch != NULL);
+  check("wfp batch frames", wfbatch && strstr(wfbatch, "\"frames\":[{\"binary\":\"ntdll.dll\",\"offset\":4104}") != NULL);
+  check("wfp batch trace header", wfbatch && strstr(wfbatch, "\"trace\":\"the main thread did not respond for 2.5 s\\nMain thread:\\n0   ntdll.dll + 0x1008\\n") != NULL);
+  check("wfp batch fp", wfbatch && strstr(wfbatch, "\"$exception_fingerprint\":\"windows:MainThreadHang:ntdll.dll + 0x1000|stillfail.exe + 0x1010|stillfail.exe + 0x1020|stillfail.exe + 0x1030\"") != NULL);
+  check("wfp batch error level", wfbatch && strstr(wfbatch, "\"$exception_level\":\"error\"") != NULL);
+  free(wfbatch);
 
   // Invalid crash JSON rejected
   check("reject bad kind", sf_win_parse_crash_json("{\"kind\":\"other\",\"uuid\":\"u\",\"at\":\"t\"}", &parsed) == 0);
   check("reject zero watchdog hang", sf_win_parse_crash_json("{\"kind\":\"watchdog_hang\",\"uuid\":\"u\",\"at\":\"t\",\"hang_ms\":0}", &parsed) == 0);
+  check("crash mask", sf_win_crash_mask_for_kind("crash") == 1 && sf_win_crash_mask_for_kind("watchdog_hang") == 2 &&
+                          sf_win_crash_mask_for_kind("memory_runaway") == 4 && sf_win_crash_mask_for_kind("hang") == 8 &&
+                          sf_win_crash_mask_for_kind("hang_summary") == 0 && sf_win_crash_mask_for_kind(NULL) == 0);
 }
 
 static void test_watchdog_state(void) {
@@ -287,6 +333,127 @@ static void test_watchdog_state(void) {
   check("after window hang_ms", hang_ms == 2900);
 }
 
+#ifdef _WIN32
+typedef struct {
+  HANDLE ready_ev;
+  HANDLE release_ev;
+  volatile int sink;
+} sf_test_wd_worker;
+
+#ifdef _MSC_VER
+__declspec(noinline)
+#else
+__attribute__((noinline))
+#endif
+static void sf_test_wd_block_inner(sf_test_wd_worker *w) {
+  SetEvent(w->ready_ev);
+  WaitForSingleObject(w->release_ev, 5000);
+  w->sink += 1;
+}
+
+#ifdef _MSC_VER
+__declspec(noinline)
+#else
+__attribute__((noinline))
+#endif
+static void sf_test_wd_block_outer(sf_test_wd_worker *w) {
+  sf_test_wd_block_inner(w);
+  w->sink += 2;
+}
+
+static DWORD WINAPI sf_test_wd_worker_proc(LPVOID lp) {
+  sf_test_wd_worker *w = (sf_test_wd_worker *)lp;
+  sf_test_wd_block_outer(w);
+  return (DWORD)w->sink;
+}
+
+static uint64_t sf_test_fn_begin_rva(const void *fn_ptr) {
+#if defined(_M_X64) || defined(__x86_64__)
+  DWORD64 base = 0;
+  PRUNTIME_FUNCTION rf = RtlLookupFunctionEntry((DWORD64)(uintptr_t)fn_ptr, &base, NULL);
+  if (rf && rf->BeginAddress) return (uint64_t)rf->BeginAddress;
+#elif defined(_M_ARM64) || defined(__aarch64__)
+  ULONG_PTR base = 0;
+  PRUNTIME_FUNCTION rf = RtlLookupFunctionEntry((ULONG_PTR)fn_ptr, &base, NULL);
+  if (rf && rf->BeginAddress) return (uint64_t)rf->BeginAddress;
+#endif
+  HMODULE hmod = NULL;
+  if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                         (LPCWSTR)fn_ptr, &hmod) &&
+      hmod) {
+    return (uint64_t)((uintptr_t)fn_ptr - (uintptr_t)hmod);
+  }
+  return 0;
+}
+
+static void test_watchdog_live_capture(void) {
+  sf_win_frame self_frames[4];
+  check("live capture refuses self", sf_win_capture_thread_frames(GetCurrentThreadId(), self_frames, 4) == 0);
+
+  sf_test_wd_worker w;
+  w.ready_ev = CreateEventW(NULL, TRUE, FALSE, NULL);
+  w.release_ev = CreateEventW(NULL, TRUE, FALSE, NULL);
+  w.sink = 0;
+  check("live capture events created", w.ready_ev != NULL && w.release_ev != NULL);
+  if (!w.ready_ev || !w.release_ev) return;
+
+  DWORD worker_tid = 0;
+  HANDLE th = CreateThread(NULL, 0, sf_test_wd_worker_proc, &w, 0, &worker_tid);
+  check("live capture worker created", th != NULL && worker_tid != 0);
+  if (th) {
+    check("live capture worker ready", WaitForSingleObject(w.ready_ev, 5000) == WAIT_OBJECT_0);
+    sf_win_wd_preload();
+    sf_win_frame captured[SF_WIN_MAX_FRAMES];
+    memset(captured, 0, sizeof captured);
+    size_t depth = sf_win_capture_thread_frames(worker_tid, captured, SF_WIN_MAX_FRAMES);
+    SetEvent(w.release_ev);
+    check("live capture worker exited", WaitForSingleObject(th, 5000) == WAIT_OBJECT_0);
+    CloseHandle(th);
+
+    uint64_t rva_inner = sf_test_fn_begin_rva((const void *)(uintptr_t)sf_test_wd_block_inner);
+    uint64_t rva_outer = sf_test_fn_begin_rva((const void *)(uintptr_t)sf_test_wd_block_outer);
+    uint64_t rva_proc = sf_test_fn_begin_rva((const void *)(uintptr_t)sf_test_wd_worker_proc);
+
+    printf("reports_test_win: live capture path=%s is_ec=%d native=0x%x depth=%zu want=(0x%llx,0x%llx,0x%llx)",
+           sf_wd_last_path, sf_wd_last_pc0_ec, (unsigned)sf_wd_native_machine, depth,
+           (unsigned long long)rva_inner, (unsigned long long)rva_outer, (unsigned long long)rva_proc);
+    for (size_t i = 0; i < depth && i < 10; i++) {
+      printf(" [%zu]=%s+0x%llx(fn=0x%llx)", i, captured[i].module, (unsigned long long)captured[i].offset,
+             (unsigned long long)captured[i].func_offset);
+    }
+    printf("\n");
+
+    check("live capture depth >= 3", depth >= 3);
+    check("live capture frame 0 module", depth > 0 && captured[0].module[0] != '\0');
+    int idx_inner = -1, idx_outer = -1, idx_proc = -1;
+    for (size_t i = 0; i < depth; i++) {
+      if (strstr(captured[i].module, ".exe") != NULL || strstr(captured[i].module, ".EXE") != NULL) {
+        if (idx_inner < 0 && rva_inner && captured[i].func_offset == rva_inner) idx_inner = (int)i;
+        if (idx_outer < 0 && rva_outer && captured[i].func_offset == rva_outer) idx_outer = (int)i;
+        if (idx_proc < 0 && rva_proc && captured[i].func_offset == rva_proc) idx_proc = (int)i;
+      }
+    }
+    check("live capture resolves inner -> outer -> worker_proc in order",
+          idx_inner >= 0 && idx_outer > idx_inner && idx_proc > idx_outer);
+    check("live capture uses real unwinder", strcmp(sf_wd_last_path, "none") != 0 && strcmp(sf_wd_last_path, "pc0_only") != 0);
+    if (idx_inner < 0 || idx_outer <= idx_inner || idx_proc <= idx_outer) {
+      printf("reports_test_win: diag snap_sp=0x%llx snap_len=%zu", (unsigned long long)sf_wd_snap.sp, sf_wd_snap.len);
+      for (size_t k = 0; k < 8 && (k + 1) * 8 <= sf_wd_snap.len; k++) {
+        uint64_t q = 0;
+        memcpy(&q, sf_wd_snap.data + k * 8, 8);
+        char m[64];
+        uint64_t mo = 0;
+        sf_win_addr_to_mod((void *)(uintptr_t)sf_win_strip_ptr(q), m, sizeof m, &mo);
+        printf(" sp[%zu]=0x%llx(%s+0x%llx)", k, (unsigned long long)q, m, (unsigned long long)mo);
+      }
+      printf("\n");
+    }
+  }
+  CloseHandle(w.ready_ev);
+  CloseHandle(w.release_ev);
+}
+#endif
+
 int main(void) {
   test_json_escape();
   test_uuid_and_iso();
@@ -295,6 +462,9 @@ int main(void) {
   test_reports_json_roundtrip();
   test_exception_names_and_crash_json();
   test_watchdog_state();
+#ifdef _WIN32
+  test_watchdog_live_capture();
+#endif
   if (!bad) printf("reports_test_win: ok\n");
   return bad;
 }

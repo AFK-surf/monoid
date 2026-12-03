@@ -74,6 +74,21 @@ int32_t sf_utc_offset_min(double at_ms);
 extern "C" __attribute__((weak)) int mb_perf_on(void) { return 0; }
 // A line into the performance record (ios_app.m), where the host keeps one.
 extern "C" __attribute__((weak)) void mb_perf_note(const char *text) { (void)text; }
+// Held picked files (ios_app.m): weak fallbacks for hosts that read every picked file whole.
+extern "C" __attribute__((weak)) int mb_host_picked_read(int32_t file, int64_t start, int64_t end, uint8_t **out, size_t *out_len) {
+  (void)file;
+  (void)start;
+  (void)end;
+  (void)out;
+  (void)out_len;
+  return -1;
+}
+extern "C" __attribute__((weak)) int mb_host_picked_hash(int32_t file, char out_hex[65]) {
+  (void)file;
+  (void)out_hex;
+  return -1;
+}
+extern "C" __attribute__((weak)) void mb_host_picked_release(int32_t file) { (void)file; }
 // MBUI_PROBE_JS's seconds (probe_js, below), 0 none.
 static int probe_js_seconds(void) {
   static const int s = getenv("MBUI_PROBE_JS") ? atoi(getenv("MBUI_PROBE_JS")) : 0;
@@ -895,6 +910,63 @@ static void core_kept(double cid, NSString *op, NSData *json) {
   });
 }
 
+static void core_picked(double cid, NSString *op, NSData *json) {
+  NSDictionary *a = [NSJSONSerialization JSONObjectWithData:json options:0 error:nil];
+  NSNumber *fileNum = [a isKindOfClass:NSDictionary.class] && [a[@"file"] isKindOfClass:NSNumber.class] ? a[@"file"] : nil;
+  if (!fileNum) {
+    answer_later(cid, nil, [NSString stringWithFormat:@"%@: file", op], nil);
+    return;
+  }
+  int32_t file = fileNum.intValue;
+  if ([op isEqualToString:@"picked.read"]) {
+    NSNumber *start = [a[@"start"] isKindOfClass:NSNumber.class] ? a[@"start"] : nil;
+    NSNumber *end = [a[@"end"] isKindOfClass:NSNumber.class] ? a[@"end"] : nil;
+    if (!start || !end || end.longLongValue < start.longLongValue) {
+      answer_later(cid, nil, @"picked.read: start and end", nil);
+      return;
+    }
+    int64_t s = start.longLongValue, e = end.longLongValue;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+      @autoreleasepool {
+        uint8_t *buf = nullptr;
+        size_t len = 0;
+        if (mb_host_picked_read(file, s, e, &buf, &len) == 0) {
+          std::string bytes(reinterpret_cast<const char *>(buf ? buf : reinterpret_cast<const uint8_t *>("")), len);
+          free(buf);
+          completed(uint64_t(cid), "{}", "", std::move(bytes), true);
+        } else {
+          free(buf);
+          answer_later(cid, nil, @"picked.read: not readable", nil);
+        }
+      }
+    });
+    return;
+  }
+  if ([op isEqualToString:@"picked.hash"]) {
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+      @autoreleasepool {
+        char hex[65] = {0};
+        if (mb_host_picked_hash(file, hex) == 0) {
+          completed(uint64_t(cid), std::string("{\"sha256\":\"") + hex + "\"}", "", "", false);
+        } else {
+          answer_later(cid, nil, @"picked.hash: not readable", nil);
+        }
+      }
+    });
+    return;
+  }
+  if ([op isEqualToString:@"picked.release"]) {
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+      @autoreleasepool {
+        mb_host_picked_release(file);
+        completed(uint64_t(cid), "{}", "", "", false);
+      }
+    });
+    return;
+  }
+  answer_later(cid, nil, @"unsupported", nil);
+}
+
 // ── __native ──
 
 static NSData *ns_data(const std::string &s) { return [NSData dataWithBytes:s.data() length:s.size()]; }
@@ -916,7 +988,7 @@ static void install(jsi::Runtime &rt) {
       p = b.data(rt);
       len = b.size(rt);
     }
-    bool here = op.rfind("secure.", 0) == 0 || op.rfind("listen.", 0) == 0 || op.rfind("kept.", 0) == 0;
+    bool here = op.rfind("secure.", 0) == 0 || op.rfind("listen.", 0) == 0 || op.rfind("kept.", 0) == 0 || op.rfind("picked.", 0) == 0;
     if (tracing())
       fprintf(stderr, "[core trace] -> %llu %s %.*s%s%s\n", (unsigned long long)id, op.c_str(), (int)std::min<size_t>(json.size(), 120), json.c_str(),
               has ? (" +" + std::to_string(len) + " bytes").c_str() : "", here ? " (here)" : "");
@@ -925,6 +997,7 @@ static void install(jsi::Runtime &rt) {
         NSString *name = @(op.c_str());
         if (op[0] == 's') core_secure(double(id), name, ns_data(json), p, len);
         else if (op[0] == 'k') core_kept(double(id), name, ns_data(json));
+        else if (op[0] == 'p') core_picked(double(id), name, ns_data(json));
         else core_listen(double(id), name, ns_data(json), p, len);
       }
       return jsi::Value::undefined();

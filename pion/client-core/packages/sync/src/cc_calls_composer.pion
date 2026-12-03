@@ -187,7 +187,11 @@ fn ClientCore::call_draft_put(self : ClientCore, req : protocol::CoreRequest, id
     Some(v) => v
     None => params
   }
-  return Some(protocol::CoreEvent::Ok(id, self.composers.put_draft(target_st, chat, draft_val), None))
+  // (what the draft held let go of as another takes its place: `putDraft`'s `release`)
+  let was = self.composer_file_ids(draft_key_for(target_st, chat))
+  let put = self.composers.put_draft(target_st, chat, draft_val)
+  self.composer_release(was)
+  return Some(protocol::CoreEvent::Ok(id, put, None))
   self.router.handle(req)
 }
 
@@ -272,7 +276,15 @@ fn ClientCore::call_composer_take(self : ClientCore, req : protocol::CoreRequest
     None => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "bad_params", message: "missing key" }))
   }
   let st_opt = proto_str(params, "station")
-  return Some(protocol::CoreEvent::Ok(id, self.composers.take(key, station=st_opt, lang=self.lang), None))
+  // (a new chat's files go up to the station its message goes to now: `#toward`)
+  let down = match st_opt {
+    Some(st) => {
+      self.composer_toward(key, st)
+      self.station_down(st)
+    }
+    None => false
+  }
+  return Some(protocol::CoreEvent::Ok(id, self.composers.take(key, station=st_opt, lang=self.lang, station_down=down), None))
   self.router.handle(req)
 }
 
@@ -290,8 +302,14 @@ fn ClientCore::call_composer_add(self : ClientCore, req : protocol::CoreRequest,
     Some(base_codec::Json::Arr(xs)) => xs
     _ => []
   }
-  match self.composers.add(key, st, files, bytes=bytes) {
-    Ok(v) => return Some(protocol::CoreEvent::Ok(id, base_codec::json_obj([("version", base_codec::json_int(v))]), None))
+  // (a new chat's, or one added while its station is down, waits here: `#waitsFor`)
+  let wait = self.composer_waits_for(key, st)
+  let sources : Array[(String, Bytes)] = []
+  match self.composers.add(key, st, files, bytes=bytes, wait=wait, sources=sources, lang=self.lang) {
+    Ok(v) => {
+      self.composer_added(key, st, sources, wait)
+      return Some(protocol::CoreEvent::Ok(id, base_codec::json_obj([("version", base_codec::json_int(v))]), None))
+    }
     Err(msg) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "unsupported", message: msg }))
   }
 }
@@ -308,7 +326,24 @@ fn ClientCore::call_composer_mode(self : ClientCore, req : protocol::CoreRequest
   }
   let mode = match proto_str(params, "mode") { Some(m) => m; None => "path" }
   match self.composers.mode(key, fid, mode) {
-    Ok(v) => return Some(protocol::CoreEvent::Ok(id, base_codec::json_obj([("version", base_codec::json_int(v))]), None))
+    Ok(v) => {
+      // (to a file: one of its station's drive staged there, once: one staged before keeps what came of it; or waiting
+      // with the draft, composer_stage.pion)
+      if mode == "file" {
+        let st = match proto_str(params, "station") {
+          Some(s) => if s.length() > 0 { s } else { self.station }
+          None => self.station
+        }
+        match self.composer_uploads.uploads.get(fid) {
+          Some(u) => match u.done {
+            Some(done) => self.composer_told(self.composers.patch_file(fid, fn(f : ComposerFile) -> ComposerFile { file_with(f, Some(f.size), Some(done), None, false) }))
+            None => ()
+          }
+          None => self.composer_stage_due(key, st, self.composer_waits_for(key, st))
+        }
+      }
+      return Some(protocol::CoreEvent::Ok(id, base_codec::json_obj([("version", base_codec::json_int(v))]), None))
+    }
     Err(msg) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "unsupported", message: msg }))
   }
 }
@@ -364,7 +399,17 @@ fn ClientCore::call_composer_unquote(self : ClientCore, req : protocol::CoreRequ
     Some(s) => s
     None => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "bad_params", message: "missing id" }))
   }
+  let before = self.composer_file_ids(key)
   let v = self.composers.unquote(key, qid)
+  // (the passage's own picture goes with it: `unquote`'s `release`)
+  let after = self.composer_file_ids(key)
+  let gone : Array[String] = []
+  for i in 0..<before.length() {
+    if !after.contains(before[i]) {
+      gone.push(before[i])
+    }
+  }
+  self.composer_release(gone)
   return Some(protocol::CoreEvent::Ok(id, base_codec::json_obj([("version", base_codec::json_int(v))]), None))
   self.router.handle(req)
 }
@@ -391,6 +436,19 @@ fn ClientCore::call_composer_error(self : ClientCore, req : protocol::CoreReques
   self.router.handle(req)
 }
 
+/// `composer.retry`.
+fn ClientCore::call_composer_retry(self : ClientCore, id : Int64, params : base_codec::Json) -> Option[protocol::CoreEvent] {
+  let key = match proto_str(params, "key") {
+    Some(k) => k
+    None => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "bad_params", message: "missing key" }))
+  }
+  let fid = match proto_str(params, "id") {
+    Some(s) => s
+    None => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "bad_params", message: "missing id" }))
+  }
+  Some(protocol::CoreEvent::Ok(id, base_codec::json_obj([("version", base_codec::json_int(self.composer_retry(key, fid)))]), None))
+}
+
 /// `composer.remove`.
 fn ClientCore::call_composer_remove(self : ClientCore, req : protocol::CoreRequest, id : Int64, params : base_codec::Json) -> Option[protocol::CoreEvent] {
   let key = match proto_str(params, "key") {
@@ -402,6 +460,8 @@ fn ClientCore::call_composer_remove(self : ClientCore, req : protocol::CoreReque
     None => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "bad_params", message: "missing id" }))
   }
   let v = self.composers.remove(key, fid)
+  // (nothing more of it kept: `remove`'s `release`)
+  self.composer_release([fid])
   return Some(protocol::CoreEvent::Ok(id, base_codec::json_obj([("version", base_codec::json_int(v))]), None))
   self.router.handle(req)
 }

@@ -117,8 +117,9 @@ more than an eighth of the machine's memory, or the memory comes under pressure,
 you can. Only when the machine is about to run out of memory does the station stop the largest of what the agents run
 there, and tells its agent why.
 
-Prepare `station_task` with a stable `key`, upload inputs with `station_file`, then start the same key. Commands
-run as the target OS user, not a sandbox. A sandbox of this station's (`station_list`: kind `sandbox`, by its name;
+`station_task {action: "run", key, command, name}` prepares and starts a task under a stable `key` in one call. When
+inputs must be uploaded first, prepare, upload them with `station_file`, then start the same key. Run again with the
+same key after an uncertain answer: the same inputs are nothing new, and a key starts once. Commands run as the target OS user, not a sandbox. A sandbox of this station's (`station_list`: kind `sandbox`, by its name;
 config.json's `sandboxes`) takes `station_task` the same way: a Linux sandbox of this chat's, made for its first task
 and deleted once idle, with nothing installed there; give `dir` to sync what it builds and `back` for what comes back.
 It has no screen. One with `sandboxKind: "colab"` (and a `gpu`) is a Google Colab VM with that GPU (G4: RTX PRO 6000,
@@ -152,7 +153,8 @@ and dependency directories outside Git) go, and only what changed; the target's 
 warm, and unchanged files keep their mtime. A Git submodule goes as its commit and URL, not its files: the target
 checks it out in the mirror before the command runs (from its own clones, else fetched from the URL, so the commit
 must be pushed), and says in the task's log when it could not. A sync that takes longer than about 40 s answers `syncing: true` and goes
-on: call start again with the same key, which waits on that sync instead of beginning another. `back: [paths]`
+on (nothing started yet): call run or start again with the same key, which waits on that sync instead of beginning
+another. `back: [paths]`
 downloads outputs into `station-back/<key>/` here when the task ends; it is removed once nothing in
 it changed for 6 hours, so move what you keep into your workspace. Synced files the command
 changed come back as `station-back/<key>/changes.patch`: review it and `git apply` it in the directory if wanted. One task

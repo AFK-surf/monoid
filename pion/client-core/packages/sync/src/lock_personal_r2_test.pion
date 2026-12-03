@@ -62,7 +62,7 @@ test "personal lock R2: the genesis's write answering after the account was let 
   lw_must(pr_err_of(core, 30) == "signed_out", "told as signed out")
 }
 
-test "personal lock R2: a pin's aside write answering after a switch writes no chain and puts nothing back" {
+test "personal lock R2: a pin's aside write answering after a switch is told as signed out, the person's chain written as theirs" {
   let rt = effect::Runtime::new()
   let pseed = lw_seed(232)
   let h = PlHost::new(pseed)
@@ -88,11 +88,13 @@ test "personal lock R2: a pin's aside write answering after a switch writes no c
   pl_pin(core, [bob])
   h.release()
   lw_must(said.length() == 1 && said[0] == "signed_out", "the pin told as signed out")
-  lw_must(kept.length() == 0, "no chain written")
-  lw_must(core.person_lock_root() == lw_hash(bob), "what is pinned now is not put back")
+  // (the pin was the person's word before the disk was waited on: written for them, under their own name, whichever
+  // account is mounted; what is pinned now is not put back by the answer itself)
+  lw_must(kept.length() == 1 && kept[0] == ("u-alice", 3), "the person's chain written as theirs")
+  lw_must(core.lock_writes.person_writes.get("u-alice").is_some(), "kept as the person's word")
 }
 
-test "personal lock R2: a pin's aside write failing after a switch is told as signed out, the other account's pin untouched" {
+test "personal lock R2: a pin's aside write failing after a switch is told as signed out, the person's pin waiting to be written" {
   let rt = effect::Runtime::new()
   let pseed = lw_seed(302)
   let h = PlHost::new(pseed)
@@ -117,7 +119,10 @@ test "personal lock R2: a pin's aside write failing after a switch is told as si
   pl_pin(core, [bob])
   h.release()
   lw_must(said.length() == 1 && said[0] == "signed_out", "told as signed out, not as the disk's refusal: " + said.join(","))
-  lw_must(core.person_lock_root() == lw_hash(bob) && kept.length() == 0, "nothing of the account before put back or written")
+  match core.lock_writes.person_writes.get("u-alice") {
+    Some(pw) => lw_must(pw.latest.length() == 3 && pw.aside.length() == 1 && !pw.aside_kept, "the person's pin waits, its aside to be written again")
+    None => panic("the person's pin lost")
+  }
 }
 
 test "personal lock R2: the base key's signature answering after a switch signs and sends nothing" {
