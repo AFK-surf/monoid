@@ -18,15 +18,13 @@ fn changes_of(db : sql_db::Db) -> Int64 {
   match db.first("SELECT total_changes() AS n",[]) { Ok(Some(r)) => match sql_db::row_val(r,"n") { Num(n,_) => n.to_int64(); _ => 0L }; _ => 0L }
 }
 
-// Something this actor wrote since it looked last: a pass of the copies a moment from now.
-fn StoreWatch::look(self : StoreWatch, copies : Option[host_upkeep::CopiesHandle]) -> Unit {
-  match copies {
-    Some(c) => {
-      let now = changes_of(self.db)
-      if now != self.seen { self.seen = now; c.poke() }
-    }
-    None => ()
-  }
+// Something this actor wrote since it looked last: a pass of the copies a moment from now; true when it did.
+fn StoreWatch::look(self : StoreWatch, copies : Option[host_upkeep::CopiesHandle]) -> Bool {
+  let now = changes_of(self.db)
+  if now == self.seen { return false }
+  self.seen = now
+  match copies { Some(c) => c.poke(); None => () }
+  true
 }
 
 // A chat's `ws` (empty: the home workspace) and its threads, read before it is deleted.

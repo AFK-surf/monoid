@@ -158,11 +158,11 @@ fn ClientCore::personal_chosen(self : ClientCore, brought : Array[form::Json]) -
       add(brought[i])
     }
   }
-  let ch = match lock::person_chain(combined, root, c) {
+  let ch = match lock::person_chain(combined, root, native_person_crypto()) {
     Ok(x) => x
     Err(_) => return None
   }
-  match lock::fold_person(ch.entries, sub, c) {
+  match lock::fold_person(ch.entries, sub, native_person_crypto()) {
     Ok(_) => ()
     Err(_) => return None
   }

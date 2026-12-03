@@ -475,6 +475,47 @@ test("restore filters by --targets, downloads chunks concurrently in order, and 
   assert.match(cliBad.stderr, /Usage: native-handoff\.mjs/);
 });
 
+test("restore takes Windows on ARM64's slot manifests and every target's rescue slot", async (t) => {
+  const { createHash } = await import("node:crypto");
+  const { restore } = await import(pathToFileURL(script).href);
+  const dir = mkdtempSync(join(tmpdir(), "native-handoff-arm64-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const sha = "d".repeat(40);
+  const mkReceipt = (n: number) => `1700000000-${sha}/00000000-0000-4000-8000-00000000000${n}`;
+  const archives: [manifest: string, name: string, bytes: string][] = [
+    ["natives-win32-arm64-shell.r2.json", `shell-station-win32-arm64-${"a".repeat(24)}.tar.gz`, "shell-bytes"],
+    ["natives-win32-arm64-mesh.r2.json", `mesh-win32-arm64-${"b".repeat(24)}.tar.gz`, "mesh-bytes"],
+    ["natives-win32-arm64-rescue.r2.json", `rescue-win32-arm64-${"c".repeat(24)}.tar.gz`, "rescue-bytes"],
+    ["natives-win32-arm64-other.r2.json", `runner-win32-arm64-${"d".repeat(24)}.tar.gz`, "runner-bytes"],
+    ["natives-win32-arm64-readers.r2.json", `pion-reader-win32-arm64-${"e".repeat(24)}.tar.gz`, "reader-bytes"],
+    ["natives-win32-arm64.r2.json", `launcher-win32-arm64-${"f".repeat(24)}.tar.gz`, "launcher-bytes"],
+  ];
+  const served = new Map<string, string>();
+  archives.forEach(([manifest, name, bytes], i) => {
+    served.set(`00000000000${i}`, bytes);
+    writeFileSync(join(dir, manifest), JSON.stringify([{ name, sha256: createHash("sha256").update(bytes).digest("hex"), chunks: [mkReceipt(i)] }]));
+  });
+  const prevFetch = globalThis.fetch;
+  const prevDns = process.env.STILLFAIL_DIRECT_DNS;
+  const prevCache = process.env.STILLFAIL_NATIVE_CACHE;
+  process.env.STILLFAIL_DIRECT_DNS = "";
+  process.env.STILLFAIL_NATIVE_CACHE = "";
+  t.after(() => {
+    globalThis.fetch = prevFetch;
+    if (prevDns === undefined) delete process.env.STILLFAIL_DIRECT_DNS;
+    else process.env.STILLFAIL_DIRECT_DNS = prevDns;
+    if (prevCache === undefined) delete process.env.STILLFAIL_NATIVE_CACHE;
+    else process.env.STILLFAIL_NATIVE_CACHE = prevCache;
+  });
+  globalThis.fetch = (async (at: string | URL) => {
+    const path = new URL(String(at)).pathname;
+    const bytes = served.get(path.slice(-12));
+    return bytes === undefined ? new Response("missing", { status: 404 }) : new Response(bytes);
+  }) as typeof fetch;
+  await restore(dir, sha, { targets: "win32-arm64", concurrency: 2 });
+  for (const [, name, bytes] of archives) assert.equal(readFileSync(join(dir, name), "utf8"), bytes, name);
+});
+
 test("restore escalates direct routeMs across retries when STILLFAIL_DIRECT_DNS is set", async (t) => {
   const prevDns = process.env.STILLFAIL_DIRECT_DNS;
   const prevCache = process.env.STILLFAIL_NATIVE_CACHE;

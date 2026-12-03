@@ -47,9 +47,10 @@ fn ClientCore::station_overview_again(self : ClientCore, st : String) -> Unit {
 /// `stations.perform(op)`: an operation (`ops.ts` `name` of `params`) asked of its station over its mounted
 /// transport and its answer: refused while the station is not the account's to write to or its workspace's
 /// permissions are confirmed again, its answer taken only while those and the account stand.
-fn ClientCore::choose_perform_k(self : ClientCore, name : String, params : base_codec::Json, k : (Result[base_codec::Json, protocol::CoreError]) -> Unit) -> Unit {
+fn ClientCore::choose_perform_k(self : ClientCore, name : String, params : base_codec::Json, k : (Result[base_codec::Json, protocol::CoreError]) -> Unit, bare : Bool = false) -> Unit {
   let req = match ops_request(name, params) {
-    OpResult::Ok(r) => r
+    // (`bare`: sent with no body, as the core's own check of a profile goes: `{ ...op, body: null }`)
+    OpResult::Ok(r) => if bare { OpRequest::{ ..r, body: None } } else { r }
     OpResult::Invalid(msg) => {
       k(Err(invalid_params(msg)))
       return

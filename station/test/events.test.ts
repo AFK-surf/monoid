@@ -11,6 +11,7 @@ import { changedKeysFromMemos, Events, type EventsDeps, OVERVIEW_COUNTS_ONLY_LEG
 import { log } from "../src/ops/log.ts";
 import { KEPT_MS } from "../src/api/event-log.ts";
 import type { StoreChange } from "../src/store/rows.ts";
+import { Store } from "../src/store/store.ts";
 import { given, settle, testClock } from "./hub-fakes.ts";
 
 const viewer = (email: string) => ({ sub: email, email, name: email, role: "member", workspace: "w", device: "d" });
@@ -2893,4 +2894,79 @@ test("two back-to-back overview-patches merge set/del into one patch matching st
 
   await itFast.return?.();
   await itBurst.return?.();
+});
+
+test("workload SSE emits on real running/turn/job transitions coalesced to 60s and ignores non-running mutations", async () => {
+  const time = testClock();
+  const store = Store.open(":memory:");
+  try {
+    const readers: any = {
+      read: async (op: string, args: any) => {
+        if (op === "summary") return JSON.stringify({ key: args.key });
+        if (op === "sharedOf") return JSON.stringify({ rows: [], scope: null });
+        if (op === "job") return JSON.stringify({ id: args.id, session: "k1", state: "running" });
+        throw new Error(op);
+      },
+    };
+    const events = new Events({
+      readers,
+      said: (_thread, entries) => entries.map((e) => ({ n: e.n, text: "hi" })),
+      subscribe: (l) => store.subscribe(l),
+      host: async () => ({ cpu: 1 }),
+      jobLog: () => null,
+      logNow: async () => null,
+      sessionExists: () => true,
+      clock: time.clock,
+    });
+    const stream = await opened(events);
+    const workloads = () => stream.got.filter((e) => e.event === "workload").length;
+    try {
+      store.insertSession({ key: "k1", connect: "chat", runtime: "claude", profile: "cc", workspace: "/w/k1", token: "k1", createdAt: 1, lastActiveAt: 1 });
+
+      // Non-running mutations must not emit workload events.
+      store.setRunning("k1", false); // idempotent (already false)
+      store.startTurn("t-title", "k1", "title");
+      store.endTurn("t-title", "ok", null, null, null);
+      store.insertJob({ id: "j-idle", sessionKey: "k1", name: "idle", command: "true", cwd: "/w", port: null, token: "tok-idle", state: "exited", pgid: null, exitCode: 0, startedAt: 1, endedAt: 2, restarts: 0, log: "/tmp/j-idle.log", watch: false });
+      store.addJobNotice("j-idle", "still thinking");
+      store.jobEnded("j-idle", "exited", 0); // already exited
+      await settle();
+      assert.equal(workloads(), 0, "idempotent/title/notice mutations must not emit workload SSE");
+
+      // First real transition emits immediately; subsequent burst within 60s coalesces into one trailing event at +60s.
+      store.setRunning("k1", true);
+      await settle();
+      assert.equal(workloads(), 1, "first running transition emits workload SSE immediately");
+
+      store.startTurn("t-1", "k1", "message");
+      store.endTurn("t-1", "ok", null, null, null);
+      store.setRunning("k1", false);
+      store.insertJob({ id: "j-run", sessionKey: "k1", name: "run", command: "sleep 1", cwd: "/w", port: null, token: "tok-run", state: "running", pgid: 42, exitCode: null, startedAt: 10, endedAt: null, restarts: 0, log: "/tmp/j-run.log", watch: false });
+      store.jobEnded("j-run", "exited", 0);
+      store.clearEndedJobs("k1");
+      await settle();
+      assert.equal(workloads(), 1, "burst of transitions within 60s must stay coalesced");
+
+      await time.adjust(59_000);
+      await settle();
+      assert.equal(workloads(), 1, "coalesced trailing workload SSE must not fire before 60s");
+
+      await time.adjust(1_000);
+      await settle();
+      assert.equal(workloads(), 2, "coalesced trailing workload SSE fires at +60s");
+
+      await time.adjust(61_000);
+      await settle();
+      assert.equal(workloads(), 2, "quiet interval emits no extra workload SSE");
+
+      store.setRunning("k1", true);
+      await settle();
+      assert.equal(workloads(), 3, "transition after 60s quiet emits immediately again");
+    } finally {
+      await stream.close();
+      await events.handOver();
+    }
+  } finally {
+    store.close();
+  }
 });

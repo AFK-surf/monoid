@@ -719,7 +719,9 @@ function stationOp(name: string, params: unknown): Request | null {
     case "profile.quota":
       return op("POST", () => `/profiles/${p.at("id")}/quota`, null, OVERVIEW);
     case "profile.check":
-      return op("POST", () => `/profiles/${p.at("id")}/check`, null, OVERVIEW);
+      // (`byPerson`: asked by a person, which starts a model server the station runs itself; the core's own check of an
+      // account never seen checked sends none, choose-calls.ts, as a core from before does)
+      return op("POST", () => `/profiles/${p.at("id")}/check`, { byPerson: true }, OVERVIEW);
     case "profile.fusion":
       return op("GET", () => `/profiles/${p.at("id")}/fusion`, null, NONE);
     case "profile.login":

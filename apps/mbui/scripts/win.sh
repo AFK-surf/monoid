@@ -43,6 +43,10 @@ case $ARCH in
   arm64) WIN_OUT=out/win-arm64 SETUP_OUT=out/setup-arm64 MACHINE='AA64 machine (ARM64)' ;;
   *) echo "win.sh: MBUI_WIN_ARCH is x64 or arm64, not $ARCH" >&2; exit 1 ;;
 esac
+# (STILLFAIL_UI=pion, below, refused before anything is fetched or built for it unless APP=stillfail)
+if [ "${STILLFAIL_UI:-mbui}" = pion ]; then
+  [ "$APP" = stillfail ] || { echo "win.sh: STILLFAIL_UI=pion builds APP=stillfail alone" >&2; exit 1; }
+fi
 if [ -z "${MBUI_IN_WIN_SH:-}" ] && [ "$APP" = stillfail ]; then
   engine=$(cd "$SF_SRC" && node scripts/native.ts path engine win32-$ARCH) || exit 1
   shell=$(cd "$SF_SRC" && node scripts/native.ts path shell win32-$ARCH) || exit 1
@@ -236,6 +240,22 @@ reports() {
   check_crt "$out/reports_test_win.exe" || return 1
   "$out/reports_test_win.exe"
 }
+# reports-build: cross-build ARM64 and x64 reports_test_win executables (for windows-11-arm to run both native ARM64
+# and x64-under-Prism watchdog stack capture tests without needing a compiler on the ARM64 runner)
+reports_build() {
+  local out=$A/out/reports-arm64
+  mkdir -p "$out/arm64" "$out/x64"
+  (. "$AD/win-compiler.sh" && arm64_env > /dev/null && cd "$A" && "$MBC_REAL_CC" -nologo -O2 -W4 -WX -utf-8 -Isrc/host \
+    core/reports_test_win.c -Fe"$(cygpath -w "$out/reports_test_win-arm64.exe")" -Fo"$(cygpath -w "$out/arm64/")" \
+    > "$out/build-arm64.log" 2>&1) || { cat "$out/build-arm64.log"; return 1; }
+  check_machine "$out/reports_test_win-arm64.exe" || return 1
+  check_crt "$out/reports_test_win-arm64.exe" || return 1
+  (cd "$A" && cl.exe -nologo -O2 -W4 -WX -utf-8 -Isrc/host core/reports_test_win.c \
+    -Fe"$(cygpath -w "$out/reports_test_win-x64.exe")" -Fo"$(cygpath -w "$out/x64/")" > "$out/build-x64.log" 2>&1) ||
+    { cat "$out/build-x64.log"; return 1; }
+  MACHINE='8664 machine (x64)' check_machine "$out/reports_test_win-x64.exe" || return 1
+  check_crt "$out/reports_test_win-x64.exe" || return 1
+}
 # setup: the installer (windows/setup.c) with the app as built and put (put: the program, its engine and shell, core.hbc)
 # packed after it, as MBUI_VARIANT has it: <MBUI_SETUP_OUT, else out/setup>/<name> (MBUI_SETUP_NAME, else
 # stillfail-setup-0.1.<n>.exe); with MBUI_SETUP_RAW (a path) its raw form (setup.c --raw's) written there as it is packed
@@ -335,6 +355,7 @@ app_cmd() {
     sealed) sealed ;;
     hello) hello ;;
     reports) reports ;;
+    reports-build) reports_build ;;
     setup) setup ;;
     setup-bare) setup_bare ;;
     *) echo "win.sh: no command $1" >&2; exit 1 ;;
@@ -346,13 +367,21 @@ app_cmd() {
 # and the app's resources (res: its icon, version and RCDATA MBUI_ENV), linked by pion/app/scripts/link-stillfail-ts.sh
 # with clang for x86_64-pc-windows-msvc and lld (CC, CXX; invar's host needs WebView2's SDK, fetched into its checkout
 # by its tools/fetch-webview2.sh) into out/pion-ui/windows/stillfail.exe, the engine, the shell and the core's bytecode
-# beside it (build | run | core).
+# beside it (build | run | core). MBUI_WIN_ARCH=arm64 is the same for aarch64-pc-windows-msvc (pionc's arm64_win) into
+# out/pion-ui/windows-arm64 with win32-arm64's engine and shell: CC and CXX a clang that targets it by itself (pionc
+# passes them no target), Visual Studio's ARM64 LLVM on ARM64 Windows, else aarch64-pc-windows-msvc-clang(++) on PATH
+# (a copy of x64's clang under that name, beside it: clang takes its target from the prefix).
 case ${STILLFAIL_UI:-mbui} in
   mbui) ;;
   pion)
-    [ "$APP" = stillfail ] || { echo "win.sh: STILLFAIL_UI=pion builds APP=stillfail alone" >&2; exit 1; }
-    [ "$ARCH" = x64 ] || { echo "win.sh: STILLFAIL_UI=pion builds for x64 alone" >&2; exit 1; }
     dir=$A/out/pion-ui/windows
+    if [ "$ARCH" = arm64 ]; then
+      dir=$A/out/pion-ui/windows-arm64
+      if [ -z "${CC:-}" ] && command -v aarch64-pc-windows-msvc-clang >/dev/null 2>&1; then
+        export CC=aarch64-pc-windows-msvc-clang CXX=aarch64-pc-windows-msvc-clang++
+      fi
+    fi
+    export MBUI_WIN_ARCH=$ARCH
     case ${1:-build} in
       build)
         [ "${MBUI_WIN_CORE:-1}" = 0 ] || core || exit 1

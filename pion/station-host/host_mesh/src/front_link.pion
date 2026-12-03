@@ -60,6 +60,9 @@ struct FrontLink {
   came : Map[Int64,Bool]
   remotes : Map[Int64,String]
   alpns : Map[Int64,String]
+  // Per-connection `conn.closed` subscriptions (`conn -> true`, `ask_id -> conn`), matching `front.ts:545`.
+  watched_conns : Map[Int64,Bool]
+  closed_asks : Map[Int64,Int64]
   // Answers made here, given to the plane once the call that made them has returned (never within it).
   ready : Array[host_shim::ShellDone]
 }
@@ -68,7 +71,7 @@ fn FrontLink::new(path : String, pid : Int) -> FrontLink {
   let mut cut=-1
   for i in 0..<path.length() { if path.code_unit_at(i)==47 { cut=i } }
   let dir=if cut>=0 { path.slice(0,cut) } else { "." }
-  FrontLink::{path:path,streams:dir+"/mesh-"+pid.to_string()+"-host.sock",control:-1L,listener:-1L,next:0L,line:Bytes::new(0),writing:false,opening:false,again_at:0L,wait:250L,queue:[],held:[],asks:Map::new(),calls:Map::new(),socks:Map::new(),incoming:Map::new(),takers:Map::new(),wanted:Map::new(),came:Map::new(),remotes:Map::new(),alpns:Map::new(),ready:[]}
+  FrontLink::{path:path,streams:dir+"/mesh-"+pid.to_string()+"-host.sock",control:-1L,listener:-1L,next:0L,line:Bytes::new(0),writing:false,opening:false,again_at:0L,wait:250L,queue:[],held:[],asks:Map::new(),calls:Map::new(),socks:Map::new(),incoming:Map::new(),takers:Map::new(),wanted:Map::new(),came:Map::new(),remotes:Map::new(),alpns:Map::new(),watched_conns:Map::new(),closed_asks:Map::new(),ready:[]}
 }
 
 fn rest(xs : Array[Int64]) -> Array[Int64] {
@@ -235,8 +238,17 @@ fn Plane::conn_value(self : Plane, conn : Int64, what : String) -> String {
   }
 }
 
+fn Plane::front_watch_closed(self : Plane, conn : Int64) -> Unit {
+  let f=match self.front { Some(f) => f; None => return }
+  if f.watched_conns.contains(conn) { return }
+  f.watched_conns.set(conn,true)
+  self.front_ask(0L,"conn.closed",[("conn",base_codec::json_int64(conn))])
+  f.closed_asks.set(f.next,conn)
+}
+
 fn Plane::front_forget(self : Plane, conn : Int64) -> Unit {
   let f=match self.front { Some(f) => f; None => return }
+  let _=f.watched_conns.remove(conn)
   for serial in f.takers.get(conn).unwrap_or([]) { self.deliver(serial,"the connection is closed",base_codec::json_obj([]),None) }
   let _=f.takers.remove(conn)
   for sid in f.incoming.get(conn).unwrap_or([]) { self.sock_close(sid) }
@@ -268,8 +280,10 @@ fn Plane::front_lost(self : Plane, why : String) -> Unit {
   f.queue.clear()
   f.held.clear()
   f.line=Bytes::new(0)
-  for a in f.asks.keys() { let asked=f.asks[a]; self.deliver(asked.serial,why,base_codec::json_obj([]),None) }
+  for a in f.asks.keys() { let asked=f.asks[a]; if asked.serial!=0L { self.deliver(asked.serial,why,base_codec::json_obj([]),None) } }
   f.asks.clear()
+  f.watched_conns.clear()
+  f.closed_asks.clear()
   for conn in f.takers.keys() { for serial in f.takers[conn] { self.deliver(serial,why,base_codec::json_obj([]),None) } }
   f.takers.clear()
   for sid in f.wanted.keys() { self.deliver(f.wanted[sid],why,base_codec::json_obj([]),None) }
@@ -366,6 +380,15 @@ fn Plane::front_line(self : Plane, line : String) -> Unit {
   let f=match self.front { Some(f) => f; None => return }
   let said=decoded(line)
   let n=station_common::json_int64_field(said,"id").unwrap_or(-1L)
+  match f.closed_asks.get(n) {
+    Some(conn) => {
+      let _=f.closed_asks.remove(n)
+      let _=f.asks.remove(n)
+      self.front_forget(conn)
+      return
+    }
+    None => ()
+  }
   let asked=match f.asks.get(n) { Some(a) => a; None => return }
   let _=f.asks.remove(n)
   match station_common::json_str_field(said,"error") {
@@ -380,6 +403,7 @@ fn Plane::front_line(self : Plane, line : String) -> Unit {
       if conn<0L { self.deliver(asked.serial,"the front's endpoint ended",base_codec::json_obj([]),None); return }
       f.remotes.set(conn,match base_codec::json_get(ok,"remote") { Some(Str(s)) => s; Some(v) => station_common::json_str_field(v,"value").unwrap_or(""); None => "" })
       f.alpns.set(conn,match base_codec::json_get(ok,"alpn") { Some(Str(s)) => s; Some(v) => station_common::json_str_field(v,"value").unwrap_or(""); None => "" })
+      self.front_watch_closed(conn)
       self.deliver(asked.serial,"",base_codec::json_obj([("id",base_codec::json_int64(conn))]),None)
     }
     "openBi" => {

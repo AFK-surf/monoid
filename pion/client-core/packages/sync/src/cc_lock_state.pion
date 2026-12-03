@@ -481,7 +481,7 @@ fn validate_person_lock_entries_one(
     }
     None => ()
   }
-  match lock::fold_person(form_entries, sub, c) {
+  match lock::fold_person(form_entries, sub, native_person_crypto()) {
     Ok(_) => {
       let g = lock_entry_hash(form_entries[0], c)
       Some((g, xs))
@@ -653,11 +653,11 @@ fn ClientCore::load_person_lock_json_inner(
     push_unique(incoming_form[i])
   }
 
-  let ch = match lock::person_chain(combined, cur_genesis, c) {
+  let ch = match lock::person_chain(combined, cur_genesis, native_person_crypto()) {
     Ok(x) => x
     Err(_) => return (false, false)
   }
-  match lock::fold_person(ch.entries, sub, c) {
+  match lock::fold_person(ch.entries, sub, native_person_crypto()) {
     Ok(_) => ()
     Err(_) => return (false, false)
   }

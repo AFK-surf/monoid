@@ -165,7 +165,6 @@ fn dispatch_rig_admin_routes(
   match rt.check_oldest_core_fast(st, head.method, head.path, head.headers) {
     Some(old_resp) => {
       rt.send_admin_resp_and_finish(ctx, astream.sid, old_resp)
-      astream.mode = AdminStreamMode::Done
       return true
     }
     None => ()
@@ -174,7 +173,6 @@ fn dispatch_rig_admin_routes(
     station_whole::PeerIdentity::AuthenticatedMember(m, _) => m
     _ => {
       rt.send_admin_resp_and_finish(ctx, astream.sid, station_api::json_error(403, "unauthenticated peer rejected"))
-      astream.mode = AdminStreamMode::Done
       return true
     }
   }
@@ -185,14 +183,12 @@ fn dispatch_rig_admin_routes(
   // 1. GET /rigs
   if head.method == "GET" && norm_path == "/rigs" {
     rt.send_admin_resp_and_finish(ctx, astream.sid, build_rigs_list_resp(ctx, ws, now_s))
-    astream.mode = AdminStreamMode::Done
     return true
   }
 
   // 2. POST /mode
   if head.method == "POST" && norm_path == "/mode" {
     rt.send_admin_resp_and_finish(ctx, astream.sid, handle_post_mode(ctx, ws, v.sub, v.email, v.name, body, now_w, now_s))
-    astream.mode = AdminStreamMode::Done
     return true
   }
 
@@ -202,7 +198,6 @@ fn dispatch_rig_admin_routes(
     let sid = astream.sid
     handle_rig_request_decide(ctx, st, v, req_id, body, now_w, fn(resp : station_http::HttpResponse) -> Unit {
       rt.send_admin_resp_and_finish(ctx, sid, resp)
-      astream.mode = AdminStreamMode::Done
     })
     return true
   }
@@ -211,7 +206,6 @@ fn dispatch_rig_admin_routes(
   if head.method == "POST" && norm_path.starts_with("/rigs/requests/") && norm_path.ends_with("/revoke") {
     if body.length() > station_rig::rig_request_signed_max {
       rt.send_admin_resp_and_finish(ctx, astream.sid, station_api::json_error(413, "too large"))
-      astream.mode = AdminStreamMode::Done
       return true
     }
     let req_id = norm_path.slice(15, norm_path.length() - 7)
@@ -224,7 +218,6 @@ fn dispatch_rig_admin_routes(
     match reqs.revoke(v.sub, req_id, ws, signed_f, chain_opt) {
       Some(why) => {
         rt.send_admin_resp_and_finish(ctx, astream.sid, station_api::json_error(422, why))
-        astream.mode = AdminStreamMode::Done
         return true
       }
       None => ()
@@ -237,7 +230,6 @@ fn dispatch_rig_admin_routes(
       }
       None => rt.send_admin_resp_and_finish(ctx, astream.sid, station_api::json_status(200, base_codec::json_obj([("request", base_codec::json_null())])))
     }
-    astream.mode = AdminStreamMode::Done
     return true
   }
 
@@ -253,7 +245,6 @@ fn dispatch_rig_admin_routes(
       if head.method == "POST" && suffix == "/full" {
         if v.role != "owner" && v.role != "admin" {
           rt.send_admin_resp_and_finish(ctx, astream.sid, station_api::json_error(403, "only the workspace's owners and admins add a whole station"))
-          astream.mode = AdminStreamMode::Done
           return true
         }
         let rpc_req = base_codec::json_obj([
@@ -269,7 +260,6 @@ fn dispatch_rig_admin_routes(
             PeerAskOutcome::Refused(msg) => rt.send_admin_resp_and_finish(ctx, sid, station_api::json_error(422, msg))
             PeerAskOutcome::Transport(msg) => rt.send_admin_resp_and_finish(ctx, sid, station_api::json_error(504, msg))
           }
-          astream.mode = AdminStreamMode::Done
         })
         return true
       }
@@ -290,7 +280,6 @@ fn dispatch_rig_admin_routes(
             PeerAskOutcome::Refused(msg) => rt.send_admin_resp_and_finish(ctx, sid, station_api::json_error(422, msg))
             PeerAskOutcome::Transport(msg) => rt.send_admin_resp_and_finish(ctx, sid, station_api::json_error(504, msg))
           }
-          astream.mode = AdminStreamMode::Done
         })
         return true
       }
@@ -309,7 +298,6 @@ fn dispatch_rig_admin_routes(
             PeerAskOutcome::Refused(msg) => rt.send_admin_resp_and_finish(ctx, sid, station_api::json_error(422, msg))
             PeerAskOutcome::Transport(msg) => rt.send_admin_resp_and_finish(ctx, sid, station_api::json_error(504, msg))
           }
-          astream.mode = AdminStreamMode::Done
         })
         return true
       }

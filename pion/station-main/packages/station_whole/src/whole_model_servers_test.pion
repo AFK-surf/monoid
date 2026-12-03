@@ -1,0 +1,84 @@
+// A model server the station starts itself (Portato) on the pages: its tile offered only where the station can run
+// it, its state on its profiles' rows, and its profile lent to no other station.
+
+fn wms_ids(providers : base_codec::Json) -> Array[String] {
+  let out : Array[String] = []
+  match providers {
+    base_codec::Json::Arr(items) => {
+      for item in items {
+        out.push(station_common::json_str_field(item, "id").unwrap_or(""))
+      }
+    }
+    _ => ()
+  }
+  out
+}
+
+fn wms_has(ids : Array[String], id : String) -> Bool {
+  for i in 0..<ids.length() {
+    if ids[i] == id {
+      return true
+    }
+  }
+  false
+}
+
+test "model servers: Portato is offered only by a station that can run it, and its row says its server's state" {
+  let hooks = WholeApiRuntimeHooks::new()
+  // A station that runs no model server (no hook): no tile, and a profile on one says cold.
+  let none = wms_ids(overview_providers(hooks, station_api::Lang::Zh))
+  assert_true(!wms_has(none, "portato"), "no tile where the station runs none")
+  assert_true(wms_has(none, "custom") && wms_has(none, "ollama"), "the others are offered as ever")
+  assert_str_eq(station_common::json_str_field(overview_serving(hooks, "portato", station_api::Lang::Zh), "state").unwrap_or(""), "cold")
+  // One that can: the tile among the local ones, and the state its manager says.
+  hooks.model_server = Some(fn(id : String, _lang : station_api::Lang) -> Option[base_codec::Json] {
+    if id == "portato" { Some(base_codec::json_obj([("state", base_codec::json_str("using"))])) } else { None }
+  })
+  let some = overview_providers(hooks, station_api::Lang::Zh)
+  assert_true(wms_has(wms_ids(some), "portato"), "offered where it can run")
+  match some {
+    base_codec::Json::Arr(items) => {
+      for item in items {
+        if station_common::json_str_field(item, "id").unwrap_or("") == "portato" {
+          assert_str_eq(station_common::json_str_field(item, "group").unwrap_or(""), "local")
+        }
+      }
+    }
+    _ => ()
+  }
+  assert_str_eq(station_common::json_str_field(overview_serving(hooks, "portato", station_api::Lang::Zh), "state").unwrap_or(""), "using")
+}
+
+test "model servers: a Portato profile is not lent to another station" {
+  let portato = base_codec::json_obj([
+    ("id", base_codec::json_str("portato")),
+    ("access", base_codec::json_obj([("kind", base_codec::json_str("api-provider")), ("provider", base_codec::json_str("portato"))])),
+  ])
+  assert_true(profile_share_refusal(portato) is Some(_), "served: refused")
+  let custom = base_codec::json_obj([
+    ("id", base_codec::json_str("custom")),
+    ("access", base_codec::json_obj([("kind", base_codec::json_str("api-provider")), ("provider", base_codec::json_str("custom"))])),
+  ])
+  assert_true(profile_share_refusal(custom) is None, "a key at one's own address can be")
+}
+
+test "model servers: a Portato profile's access takes no endpoint, protocol or key from an edit" {
+  let access = fn(extra : Array[(String, base_codec::Json)]) -> base_codec::Json {
+    let fields : Array[(String, base_codec::Json)] = [("kind", base_codec::json_str("api-provider")), ("provider", base_codec::json_str("portato"))]
+    for field in extra {
+      fields.push(field)
+    }
+    base_codec::json_obj(fields)
+  }
+  assert_true(served_access_refusal(access([])) is None, "as it is made: fine")
+  assert_true(served_access_refusal(access([("endpoint", base_codec::json_str("http://10.0.0.1:1"))])) is Some(_), "no endpoint")
+  assert_true(served_access_refusal(access([("protocol", base_codec::json_str("anthropic"))])) is Some(_), "no protocol")
+  assert_true(served_access_refusal(access([("key", base_codec::json_str("sk-1"))])) is Some(_), "no key")
+  let custom = base_codec::json_obj([
+    ("kind", base_codec::json_str("api-provider")),
+    ("provider", base_codec::json_str("custom")),
+    ("endpoint", base_codec::json_str("http://127.0.0.1:8765/v1")),
+    ("key", base_codec::json_str("sk-1")),
+  ])
+  assert_true(served_access_refusal(custom) is None, "any other provider keeps its own")
+}

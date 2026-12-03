@@ -88,6 +88,9 @@ struct PersonalState {
   /// A vault's first set-up of an app from before, read as it keeps it (`#tofuWal`): its root, the batch it signed and
   /// its stage. Taken by `#heard` alone, never written or let go of here (the vault's, 6A/6B).
   mut tofu_wal : Option[(String, Array[form::Json], String)]
+  /// The workspace a set-up kept that way is of (its `ws`), where one of this person's is kept: an ordinary
+  /// `vault.create` there waits for it (`tofu_setup_pending`).
+  mut tofu_wal_ws : Option[String]
   /// A pre-registration of an app from before claimed for a root (`#prereg`'s `claimedRoot` with its code's digest):
   /// a chain of that root is only seen here, its check the vault's.
   mut prereg_claimed : Option[String]
@@ -131,6 +134,7 @@ fn PersonalState::new() -> PersonalState {
     pins: 0,
     blocked: None,
     tofu_wal: None,
+    tofu_wal_ws: None,
     prereg_claimed: None,
     shown_read: false,
     stated: Map::new(),
@@ -252,7 +256,7 @@ fn personal_check(entries : Array[form::Json], sub : String) -> Option[form::Ord
   if entries.length() == 0 {
     return Some(form::OrderedMap::new())
   }
-  match lock::fold_person(entries, sub, native_lock_crypto()) {
+  match lock::fold_person(entries, sub, native_person_crypto()) {
     Ok(p) => Some(p.devices)
     Err(_) => None
   }
@@ -601,6 +605,14 @@ fn ClientCore::personal_loaded_k(self : ClientCore, fence : PersonalFence, k : (
                           Ok(Some(w)) => personal_tofu_wal_of(w, sub, match keep { Ok(x) => x; Err(_) => None }, self.personal_pinned())
                           _ => None
                         }
+                        st.tofu_wal_ws = match wal {
+                          Ok(Some(w)) =>
+                          match (base_codec::json_get(w, "sub"), base_codec::json_get(w, "ws")) {
+                            (Some(base_codec::Json::Str(s)), Some(base_codec::Json::Str(x))) => if s == sub { Some(x) } else { None }
+                            _ => None
+                          }
+                          _ => None
+                        }
                         st.prereg_claimed = match prereg {
                           Ok(Some(m)) => personal_prereg_claimed_of(m)
                           _ => None
@@ -713,6 +725,8 @@ fn ClientCore::personal_loaded_now(self : ClientCore, st : PersonalState) -> Uni
   if st.shown_read {
     self.pair_told(false, true)
   }
+  // (the vaults go by it outside safe mode: their pages, waiting on it, told: `lockUnread`)
+  self.vault_touched_all()
   let ws = st.waiters.copy()
   st.waiters.clear()
   for i in 0..<ws.length() {

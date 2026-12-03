@@ -1388,6 +1388,26 @@ test "ssh_agent: OpenSSH Ed25519 key roundtrip, wire framing, identities, sign &
   assert_eq(calls_race.length(), before_race_close + 1)
   assert_eq(calls_race[before_race_close].op, "fs.remove")
   assert(calls_race[before_race_close].json.contains("\"recursive\":true"))
+
+  // Windows named-pipe endpoint: `is_windows_named_pipe` + `close` skips `fs.remove` + `windows_ssh_command_setup`
+  assert(is_windows_named_pipe("\\\\.\\pipe\\sf-ssh-0123456789abcdef"))
+  assert(is_windows_named_pipe("\\\\?\\pipe\\sf-ssh-0123456789abcdef"))
+  assert(!is_windows_named_pipe("/tmp/sf-ssh-1/agent.sock"))
+  let (mux_pipe, calls_pipe) = new_mock_mux()
+  let pipe_srv = SshAgentServer::new("\\\\.\\pipe\\sf-ssh-test", parsed)
+  let _ = pipe_srv.start(mux_pipe)
+  assert_eq(calls_pipe.length(), 1)
+  assert_eq(calls_pipe[0].op, "unix.listen")
+  let _ = pipe_srv.on_shell_done(
+    mux_pipe,
+    builders_core::MuxToken::Tagged(SSH_MUX_TAG_LISTEN, 0, 0.to_int64()),
+    host_shim::ShellDone::{ id: 1.to_int64(), error: "", json: "{\"id\":70}", bytes: None },
+    true,
+  )
+  let before_pipe_close = calls_pipe.length()
+  pipe_srv.close(mux_pipe)
+  assert_eq(calls_pipe.length(), before_pipe_close + 1)
+  assert_eq(calls_pipe[before_pipe_close].op, "listen.close")
 }
 
 // ---------------------------------------------------------------------------

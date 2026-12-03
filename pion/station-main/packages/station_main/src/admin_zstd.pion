@@ -1,0 +1,267 @@
+// Answers of the `stillfail/admin/1` door compressed for a device that asks so (`accept-encoding: zstd`), as the Node
+// station's `station/src/mesh/compress.ts` (and `client/core-ts/src/station/requests.ts`, which takes them apart): a whole
+// answer through `client/shell` `zstd.compress`, an event stream through one `zstd.stream` encoder whose every push is
+// flushed (`zstd.push`), let go of with `zstd.close`. JSON and text only, nothing of a preview, nothing already encoded,
+// and a whole answer under `ADMIN_ZSTD_SMALL` bytes as it is.
+
+import "station_common"
+import "base_codec"
+import "builders_core"
+import "host_shim"
+import "http1"
+import "station_http"
+
+/// A whole answer smaller than this goes as it is: compressed it would hardly be smaller (compress.ts `SMALL`).
+pub let ADMIN_ZSTD_SMALL : Int = 512
+/// zstd's fast level and a window of 2^20 (compress.ts `LEVEL`, `WINDOW_LOG`).
+pub let ADMIN_ZSTD_ARGS : String = "{\"level\":3,\"window\":20}"
+/// Most bytes of an event stream's frames taken into one `zstd.push`; the rest wait in the events client's outbox, where
+/// a slow device's overview patches are folded together as they are for one that asks nothing.
+pub let ADMIN_ZSTD_PUSH_MOST : Int = 262144
+
+// `mux_role` tokens (`MuxToken::Tagged(0, kind, sid)`) of the door's zstd calls.
+pub let ADMIN_ZSTD_TOK_COMPRESS : Int = 5220
+pub let ADMIN_ZSTD_TOK_STREAM : Int = 5221
+pub let ADMIN_ZSTD_TOK_PUSH : Int = 5222
+
+fn admin_header_first(headers : Array[http1::Header], name : String) -> Option[String] {
+  for i in 0..<headers.length() {
+    if station_http::ascii_eq_ci(headers[i].name, name) {
+      return Some(headers[i].value)
+    }
+  }
+  None
+}
+
+/// Whether a request asks for its answer in zstd: `accept-encoding` names `zstd`, and the request is not of a preview (its
+/// page reads it as the service sent it), by the path asked or the path it stands for.
+pub fn admin_asks_zstd(headers : Array[http1::Header], path : String, norm_path : String) -> Bool {
+  if path.starts_with("/preview/") || norm_path.starts_with("/preview/") {
+    return false
+  }
+  match admin_header_first(headers, "accept-encoding") {
+    Some(v) => {
+      let parts = station_common::split_by_byte(v, 0x2C)
+      for i in 0..<parts.length() {
+        if parts[i].trim() == "zstd" {
+          return true
+        }
+      }
+      false
+    }
+    None => false
+  }
+}
+
+/// Whether an answer with `headers` is one zstd is for: not encoded already, and JSON, NDJSON, a batch's lines or text
+/// (an event stream included). Pictures, archives and files are as small as they get.
+pub fn admin_zstd_compressible(headers : Array[http1::Header]) -> Bool {
+  if admin_header_first(headers, "content-encoding") is Some(_) {
+    return false
+  }
+  let raw = admin_header_first(headers, "content-type").unwrap_or("")
+  let semi = station_common::split_by_byte(raw, 0x3B)
+  let ty = station_common::ascii_lower(if semi.length() > 0 { semi[0].trim() } else { "" })
+  ty == "application/json"
+  || ty == "application/x-ndjson"
+  || ty == "application/vnd.stillfail.batch-lines+json"
+  || ty.starts_with("text/")
+}
+
+/// The headers an answer goes with compressed: no length (a length said is of what it says, not of what is sent) and
+/// `content-encoding: zstd`.
+pub fn admin_zstd_headers(headers : Array[http1::Header]) -> Array[http1::Header] {
+  let out : Array[http1::Header] = []
+  for i in 0..<headers.length() {
+    if !station_http::ascii_eq_ci(headers[i].name, "content-length") {
+      out.push(headers[i])
+    }
+  }
+  out.push(http1::Header::new("content-encoding", "zstd"))
+  out
+}
+
+/// A whole answer waiting for its `zstd.compress` (`call_id`): sent as it is if that fails.
+struct AdminCompressState {
+  status : Int
+  headers : Array[http1::Header]
+  body : Bytes
+  call_id : Int64
+}
+
+/// What the door's zstd calls go through, made from `DaemonCtx` at each call and never kept (Pion RC): the role's
+/// `ShellMux`, the stream's writes and a fire-and-forget `zstd.close`.
+pub struct AdminZstdIo {
+  mux : builders_core::ShellMux
+  sid : Int64
+  write : (Bytes) -> Unit
+  close_handle : (Int64) -> Unit
+}
+
+pub fn AdminZstdIo::new(mux : builders_core::ShellMux, sid : Int64, write : (Bytes) -> Unit, close_handle : (Int64) -> Unit) -> AdminZstdIo {
+  AdminZstdIo::{ mux: mux, sid: sid, write: write, close_handle: close_handle }
+}
+
+pub fn AdminZstdIo::from_daemon(ctx : DaemonCtx, sid : Int64) -> AdminZstdIo {
+  AdminZstdIo::new(
+    ctx.mux_role,
+    sid,
+    fn(b : Bytes) -> Unit { ctx.write_peer_http_chunk(sid, b) },
+    fn(id : Int64) -> Unit {
+      let _ = ctx.edge_hub.call_async_discard("zstd.close", "{\"id\":" + id.to_string() + "}", None)
+    },
+  )
+}
+
+pub fn AdminZstdIo::call(self : AdminZstdIo, kind : Int, op : String, args : String, payload : Option[Bytes]) -> Int64 {
+  self.mux.call_async_raw(builders_core::MuxToken::Tagged(0, kind, self.sid), op, args, payload)
+}
+
+/// Close the encoder a `zstd.stream` answer opened that no stream waits for any more (it ended while it opened).
+pub fn admin_zstd_close_orphan(io : AdminZstdIo, d : host_shim::ShellDone) -> Unit {
+  match admin_zstd_stream_id(d) {
+    Some(id) => (io.close_handle)(id)
+    None => ()
+  }
+}
+
+pub fn admin_zstd_stream_id(d : host_shim::ShellDone) -> Option[Int64] {
+  match builders_core::decode_shell_done(d) {
+    Ok((Some(j), _)) => match base_codec::json_get(j, "id") {
+      Some(base_codec::Json::Num(n, _)) => if n.to_int64() > 0L { Some(n.to_int64()) } else { None }
+      _ => None
+    }
+    _ => None
+  }
+}
+
+/// The bytes of a successful `zstd.compress` / `zstd.push` answer.
+pub fn admin_zstd_bytes(d : host_shim::ShellDone) -> Option[Bytes] {
+  match builders_core::decode_shell_done(d) {
+    Ok((_, Some(b))) => Some(b)
+    Ok((_, None)) => Some(Bytes::new(0))
+    Err(_) => None
+  }
+}
+
+/// How an event stream goes compressed: its head waits until its encoder is open (so a stream whose encoder cannot open
+/// goes plain, whole), its first frames wait in `pending`; then at most one `zstd.push` at a time, each flushed, so every
+/// event comes out whole as it arrives.
+pub struct AdminSseZstd {
+  /// The stream's head as it goes plain (`200`, no length).
+  headers : Array[http1::Header]
+  pending : Array[Bytes]
+  mut pending_bytes : Int
+  /// The encoder (`Handle::Zstd`), 0 until `zstd.stream` answers and once let go of.
+  mut handle : Int64
+  /// The `zstd.stream` call waited for, 0 when none.
+  mut open_call : Int64
+  /// The `zstd.push` call waited for, 0 when none.
+  mut push_call : Int64
+}
+
+/// What an event stream does after its encoder's answer.
+pub enum AdminSseZstdStep {
+  /// Not this stream's call (a late answer): nothing.
+  Stale
+  /// The encoder is open, its head and first frames on their way.
+  Opened
+  /// The encoder could not open before anything was sent: the stream goes plain, this head line and these first frames
+  /// now.
+  Plain(Bytes, Array[Bytes])
+  /// A push was written.
+  Pushed
+  /// A push failed after the head went out compressed: the stream is ended (never plain bytes after zstd).
+  Failed
+}
+
+pub fn AdminSseZstd::open(io : AdminZstdIo, headers : Array[http1::Header], first : Array[Bytes]) -> AdminSseZstd {
+  let z = AdminSseZstd::{ headers: headers, pending: [], pending_bytes: 0, handle: 0L, open_call: 0L, push_call: 0L }
+  for i in 0..<first.length() {
+    z.offer(first[i])
+  }
+  z.open_call = io.call(ADMIN_ZSTD_TOK_STREAM, "zstd.stream", ADMIN_ZSTD_ARGS, None)
+  z
+}
+
+pub fn AdminSseZstd::offer(self : AdminSseZstd, frame : Bytes) -> Unit {
+  if frame.length() > 0 {
+    self.pending.push(frame)
+    self.pending_bytes = self.pending_bytes + frame.length()
+  }
+}
+
+/// Whether frames should stay in the events client's outbox for now: the encoder not open yet, a push under way, or a
+/// push's worth taken already.
+pub fn AdminSseZstd::busy(self : AdminSseZstd) -> Bool {
+  self.handle == 0L || self.push_call != 0L || self.pending_bytes >= ADMIN_ZSTD_PUSH_MOST
+}
+
+/// Push what is pending, if the encoder is open and no push is under way.
+pub fn AdminSseZstd::kick(self : AdminSseZstd, io : AdminZstdIo) -> Unit {
+  if self.handle == 0L || self.push_call != 0L || self.pending.length() == 0 {
+    return
+  }
+  let batch = station_common::bytes_concat_all(self.pending)
+  self.pending.clear()
+  self.pending_bytes = 0
+  self.push_call = io.call(ADMIN_ZSTD_TOK_PUSH, "zstd.push", "{\"id\":" + self.handle.to_string() + "}", Some(batch))
+}
+
+pub fn AdminSseZstd::on_open_done(self : AdminSseZstd, io : AdminZstdIo, d : host_shim::ShellDone) -> AdminSseZstdStep {
+  if self.open_call == 0L || d.id != self.open_call {
+    return AdminSseZstdStep::Stale
+  }
+  self.open_call = 0L
+  match admin_zstd_stream_id(d) {
+    Some(id) => {
+      self.handle = id
+      (io.write)(encode_admin_head_line(200, admin_zstd_headers(self.headers), None))
+      self.kick(io)
+      AdminSseZstdStep::Opened
+    }
+    None => {
+      let first : Array[Bytes] = []
+      for i in 0..<self.pending.length() {
+        first.push(self.pending[i])
+      }
+      self.pending.clear()
+      self.pending_bytes = 0
+      AdminSseZstdStep::Plain(encode_admin_head_line(200, self.headers, None), first)
+    }
+  }
+}
+
+pub fn AdminSseZstd::on_push_done(self : AdminSseZstd, io : AdminZstdIo, d : host_shim::ShellDone) -> AdminSseZstdStep {
+  if self.push_call == 0L || d.id != self.push_call {
+    return AdminSseZstdStep::Stale
+  }
+  self.push_call = 0L
+  match admin_zstd_bytes(d) {
+    Some(packed) => {
+      if packed.length() > 0 {
+        (io.write)(packed)
+      }
+      self.kick(io)
+      AdminSseZstdStep::Pushed
+    }
+    None => AdminSseZstdStep::Failed
+  }
+}
+
+/// Let go of the encoder (idempotent). An encoder still opening is closed when its answer comes, as no stream waits for
+/// it then; a push under way holds its own reference in `client/shell` until it ends.
+/// The encoder's handle (0 while it opens and once let go of).
+pub fn AdminSseZstd::handle_id(self : AdminSseZstd) -> Int64 {
+  self.handle
+}
+
+pub fn AdminSseZstd::release(self : AdminSseZstd, io : AdminZstdIo) -> Unit {
+  if self.handle > 0L {
+    (io.close_handle)(self.handle)
+    self.handle = 0L
+  }
+  self.push_call = 0L
+  self.pending.clear()
+  self.pending_bytes = 0
+}

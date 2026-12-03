@@ -16,6 +16,7 @@
 //   shortly after start and every few hours (console.ts).
 // - a Kimi Code profile signed in to Kimi: its token (minutes) renewed with half its life left, looked at every minute
 //   (kimi.ts).
+import { noModelsKey } from "../agents/model-servers.ts";
 import { shareRefusal } from "../share/index.ts";
 import { HERMES_MODEL_LIMIT } from "../agents/hermes.ts";
 import { agyAccountFile, agyCompany, agyEmailIn, agyToken, classifyFailure as agyClassifyFailure, type AgyCatalog } from "../agents/agy.ts";
@@ -29,7 +30,7 @@ import { hostname } from "node:os";
 import { join } from "node:path";
 import type { Env, MachineToken } from "../agents/machine-logins.ts";
 import { linkCodexAuthSoon } from "../agents/machine-logins.ts";
-import { type AccessKind, accessKind, KIMI_CODE, kimiSignedIn, profileVia, type Runtime, takesFast, fastNeedsCredits, type Via } from "../agents/profiles.ts";
+import { type AccessKind, accessKind, KIMI_CODE, kimiSignedIn, profileVia, servedBy, type Runtime, takesFast, fastNeedsCredits, type Via } from "../agents/profiles.ts";
 import { cleanEndpoint, endpoints, find, groupOf, LEGACY, SOURCES } from "../agents/providers.ts";
 import { type Viewer, managesStation } from "../mesh/credential.ts";
 import { maskValue, startEnv } from "../ops/agent-env.ts";
@@ -256,6 +257,17 @@ export type AccountsDeps = {
   loginBack?: (id: string) => void;
   /// Profiles other stations share with this one (share/index.ts): how they are doing is their host's to say, and
   /// what the overview says of each profile's sharing. `recheck`: its host asks its provider again first.
+  /// The model servers this station starts itself (agents/model-servers.ts): whether one can run here, where it listens
+  /// while it runs (never started for a check), and its state for its profiles' rows.
+  modelServers?: {
+    offered(id: string): boolean;
+    missing(id: string, lang?: Lang): Promise<string | null>;
+    running(id: string): string | undefined;
+    view(id: string, lang?: Lang): { state: string; error?: string } | undefined;
+    /// `work` on its address, started first where it is not running and counted as used meanwhile: only for what a
+    /// person asks (adding an account on it, pressing its check), never for a check of the station's own.
+    use<A>(id: string, work: (address: string) => Promise<A>): Promise<A>;
+  };
   shared?: {
     status(profile: Profile, recheck?: boolean, restricted?: string): Promise<{ check: Json; quota: Json; quotaUnanswered?: boolean }>;
     /// `workspace`: the viewer's, whose stations alone it names (null: all).
@@ -1094,19 +1106,36 @@ export class Accounts {
       const chosen = source.endpointRequired ? (givenProtocol ?? (source.protocols.length === 1 ? source.protocols[0] : undefined)) : undefined;
       if (endpoints(source, givenEndpoint, chosen) === undefined) throw new Refusal(400, t("station.profile.addressNeeded"));
     }
-    const endpoint = source && givenEndpoint !== undefined ? cleanEndpoint(givenEndpoint) : undefined;
+    // (a server the station starts itself takes no address or key from anyone; not made where it cannot run)
+    const served = source?.served === true ? source.id : undefined;
+    if (served !== undefined) {
+      const missing = this.deps.modelServers === undefined ? t("station.modelServer.none") : await this.deps.modelServers.missing(served, lang);
+      if (missing !== null) throw new Refusal(400, missing);
+    }
+    const endpoint = source && served === undefined && givenEndpoint !== undefined ? cleanEndpoint(givenEndpoint) : undefined;
     // Of one at the reader's own address: the protocol it speaks there (the one chosen, else its first).
     const protocol = source?.endpointRequired ? (source.protocols.find((p) => p === givenProtocol) ?? source.protocols[0]) : undefined;
     // A key runs every runtime it can; custom variables are for the runtime given.
     const runtimes: Runtime[] = source ? runtimesFor({ kind, provider: source.id, endpoint, protocol }, undefined) : runtimesOf(kind, runtimeOf(input.runtime));
     if ((runtimes.length === 0 && !source) || !runtimes.every((r) => accessKinds(r).includes(kind))) throw new Refusal(400, `unknown access ${kind}`);
     const runtime = runtimes[0] ?? "claude";
-    const key = typeof access?.key === "string" ? access.key.trim() : "";
+    const key = served === undefined && typeof access?.key === "string" ? access.key.trim() : "";
     if (needsKey(kind, source?.id) && key === "") throw new Refusal(400, t("station.profile.keyRequired"));
     const homes = join(this.deps.data, "homes");
     const trial = join(homes, `new-${randomBytes(4).toString("hex")}`);
     await mkdir(trial, { recursive: true });
-    const check = await this.checkFn({ runtime, kind, key, via: { provider: source?.id, endpoint, protocol }, home: trial, machine: false }, lang);
+    // (a person adds it: the server is started this once to read the models it has, used until they are read, then
+    // ends as any nobody uses)
+    const asked = (at: string | undefined) => this.checkFn({ runtime, kind, key, via: { provider: source?.id, endpoint: served === undefined ? endpoint : at, protocol }, home: trial, machine: false }, lang);
+    const check = served === undefined ? await asked(undefined) : await this.deps.modelServers!.use(served, asked).catch(async (error) => {
+      await rm(trial, { recursive: true, force: true });
+      throw new Refusal(400, (error as Error).message);
+    });
+    if (served !== undefined && (check.state !== "ok" || check.models === null || check.models.length === 0)) {
+      await rm(trial, { recursive: true, force: true });
+      // Its list not read is not its having no model: each said as it is, with what to do.
+      throw new Refusal(400, check.state !== "ok" || check.models === null ? t("station.modelServer.listFailed", { name: source!.name, detail: check.detail }) : t(noModelsKey(served), { name: source!.name }));
+    }
     // A provider with no model list leaves its key unchecked (state unknown); a refused key is what stops it.
     const refused = source ? check.state === "failed" : check.state !== "ok" && keyed(kind);
     if (refused) {
@@ -1140,6 +1169,8 @@ export class Accounts {
         if (source) made.access.provider = source.id;
         if (endpoint !== undefined) made.access.endpoint = endpoint;
         if (protocol !== undefined) made.access.protocol = protocol;
+        // (the models its server listed are the account's, the first what a chat that names none runs)
+        if (served !== undefined && check.models !== null && check.models.length > 0) Object.assign(made, { model: check.models[0], models: check.models });
         Object.assign(made, { home: `homes/${id}`, env: {} });
         raw.profiles = [...(Array.isArray(raw.profiles) ? raw.profiles : []), made];
       });
@@ -2002,9 +2033,17 @@ export class Accounts {
   /// `check` as a device asks it (POST /profiles/:id/check): asked again while the same is under way for the same
   /// profile and sign-in, the answer is that one's. Every device that sees a profile not checked yet asks at once
   /// (core-ts choose-calls.ts): 20 probes, 20 stored checks and 20 overviews read again for one (2026-11-23).
-  async askedCheck(id: string, lang: Lang = stationLang()): Promise<ProfileCheck> {
+  /// `byPerson`: a person pressed it (POST /profiles/:id/check), so a model server the station starts itself is started
+  /// for it; what the station asks by itself never starts one.
+  async askedCheck(id: string, lang: Lang = stationLang(), byPerson = false): Promise<ProfileCheck> {
     const profile = this.profile(id);
     if (!profile || profile.enabled === false) return this.check(id, lang);
+    const served = byPerson ? servedBy(profile) : undefined;
+    if (served !== undefined && this.deps.modelServers !== undefined) {
+      // (started for it and used until it is read; one that does not start says why on its row, `serving`, and the
+      // check then asks nothing of it)
+      return this.deps.modelServers.use(served, () => this.askedCheck(id, lang)).catch(() => this.askedCheck(id, lang));
+    }
     const wasRestricted = this.quotas.get(id)?.restricted === true;
     if (wasRestricted) {
       this.quotas.delete(id);
@@ -2049,10 +2088,15 @@ export class Accounts {
     const key = kimi ? (kimiLogin?.access ?? "") : String((profile.access as Json)?.key ?? "").trim();
     const signedOut = kimi && (kimiLogin?.refresh ?? "") === "";
     if (profile.runtime === "kiro" && kind === "subscription" && !borrowed(profile)) await this.logins.restoreKiro(profile.home);
+    // One on a server the station starts itself is asked at the server's address while it runs, and nothing while it
+    // does not (profiles.ts `servedCold`): a check never starts it. The models it listed while it ran are kept.
+    const served = servedBy(profile);
+    const servedAddress = served === undefined ? undefined : this.deps.modelServers?.running(served);
     const check = await this.checkFn(
-      { runtime: profile.runtime, kind, key: signedOut ? "" : key, via: profileVia(profile), service: serviceOf(profile), profile, home: profile.home, machine: profile.machine === true, login: (profile.access as Json)?.login === true, ...(recheck ? { recheck: true } : {}) },
+      { runtime: profile.runtime, kind, key: signedOut ? "" : key, via: served === undefined ? profileVia(profile) : { ...profileVia(profile), endpoint: servedAddress }, service: serviceOf(profile), profile, home: profile.home, machine: profile.machine === true, login: (profile.access as Json)?.login === true, ...(recheck ? { recheck: true } : {}) },
       lang,
     );
+    if (served !== undefined && servedAddress === undefined && check.models === null) check.models = this.checks.get(id)?.models ?? null;
     // Codex capabilities kept for each account, including providers whose model ids came from their API.
     const codexSubscription = kind === "subscription" && profile.runtime === "codex";
     // Whether its models are those listed before, not read this time (`modelsPlan` stays theirs).
@@ -3039,6 +3083,8 @@ export class Accounts {
         ...(p.priority !== undefined ? { priority: p.priority } : {}),
         fast: takesFast(p) && (!fastNeedsCredits(p) || this.quotas.get(p.id)?.extraUsage === true) ? p.fast === true : null,
         check: checkView,
+        // One on a model server the station starts itself: the server's state (absent for every other profile).
+        ...(servedBy(p) !== undefined ? { serving: this.deps.modelServers?.view(servedBy(p)!) ?? { state: "cold" } } : {}),
         login: this.logins.get(p.id),
         quota: this.quotas.get(p.id) ?? null,
         // Shared with the workspace's other stations, or another station's (absent: neither; old clients ignore it).
@@ -3500,7 +3546,8 @@ export class Accounts {
 
   /// The overview's `apiProviders`: the providers a key can be added for (not the two kinds from before the list).
   apiProviders(): Json[] {
-    return SOURCES.filter((s) => !(s.id in LEGACY)).map((s) => ({ id: s.id, name: s.name, group: groupOf(s.id) }));
+    // (a server the station starts itself only where it can run: its app installed on this machine)
+    return SOURCES.filter((s) => !(s.id in LEGACY) && (!s.served || this.deps.modelServers?.offered(s.id) === true)).map((s) => ({ id: s.id, name: s.name, group: groupOf(s.id) }));
   }
 
   /// The overview's `profileServices`: the registered non-agent service profile adapters.

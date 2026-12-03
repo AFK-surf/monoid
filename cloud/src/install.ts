@@ -55,17 +55,17 @@ export const bundledInstallScript = (lang: Lang) => installScript("$STILLFAIL_OR
 /**
  * A release's file, as the bucket keeps it: stillfail-station-<platform>.tar.gz. Windows' is a zip (install-windows.ts).
  */
-export const RELEASE_FILE = /^(stillfail-station-(darwin-arm64|linux-x64|linux-arm64)\.tar\.gz|stillfail-station-win32-x64\.zip)$/;
+export const RELEASE_FILE = /^(stillfail-station-(darwin-arm64|linux-x64|linux-arm64)\.tar\.gz|stillfail-station-win32-(x64|arm64)\.zip)$/;
 
 /** The test channel's release (scripts/release.sh --beta), until promoted to the stable name. */
-export const BETA_RELEASE_FILE = /^beta\/stillfail-station-((darwin-arm64|linux-x64|linux-arm64)\.tar\.gz|win32-x64\.zip)$/;
+export const BETA_RELEASE_FILE = /^beta\/stillfail-station-((darwin-arm64|linux-x64|linux-arm64)\.tar\.gz|win32-(x64|arm64)\.zip)$/;
 
 /**
  * The station's releases kept each under a name of its own (scripts/release-deltas.ts: the release before is what a
  * delta is made from, and the names above are put over each release), by channel, build and sha256; and the deltas to
  * each from the builds before it, which station.json and station-beta.json offer (station/src/updates/release.ts).
  */
-export const STATION_ARCHIVE = /^station\/archive\/(stable|beta)\/[0-9]+-[0-9a-f]{64}-((darwin-arm64|linux-x64|linux-arm64)\.tar\.gz|win32-x64\.zip|(darwin-arm64|linux-x64|linux-arm64|win32-x64)\.from-[0-9]+-[0-9a-f]{16}\.delta)$/;
+export const STATION_ARCHIVE = /^station\/archive\/(stable|beta)\/[0-9]+-[0-9a-f]{64}-((darwin-arm64|linux-x64|linux-arm64)\.tar\.gz|win32-(x64|arm64)\.zip|(darwin-arm64|linux-x64|linux-arm64|win32-x64|win32-arm64)\.from-[0-9]+-[0-9a-f]{16}\.delta)$/;
 
 /** The station's signed included-changes manifests (scripts/release-included.ts). */
 export const STATION_INCLUDED = /^station\/included\/[0-9]+-[0-9a-f]{16}\.json$/;
@@ -74,7 +74,7 @@ export const STATION_INCLUDED = /^station\/included\/[0-9]+-[0-9a-f]{16}\.json$/
  * The Node a release runs on (its NODE_VERSION file says the version), kept apart from it, once per version (scripts/node-dist.sh):
  * the installer gets it when the machine has none of that version yet, with its sha256 to check it by.
  */
-export const NODE_FILE = /^node\/node-v[0-9]+\.[0-9]+\.[0-9]+-((darwin-arm64|linux-x64|linux-arm64)\.tar\.gz|win-x64\.zip)(\.sha256)?$/;
+export const NODE_FILE = /^node\/node-v[0-9]+\.[0-9]+\.[0-9]+-((darwin-arm64|linux-x64|linux-arm64)\.tar\.gz|win-(x64|arm64)\.zip)(\.sha256)?$/;
 
 /**
  * The apps' builds, as scripts/release.sh puts them beside the station's: what each app's updater reads for the
@@ -88,7 +88,7 @@ const APP_FILES: [RegExp, string][] = [
   // Independent slow release channel for `stillfail-rescue` (scripts/release.sh rescue, scripts/release-sign.ts rescue).
   [/^rescue\.json$/, "application/json"],
   [/^rescue\/stillfail-rescue-[0-9.]+-(darwin-arm64|linux-x64|linux-arm64)$/, "application/octet-stream"],
-  [/^rescue\/stillfail-rescue-[0-9.]+-win32-x64\.exe$/, "application/vnd.microsoft.portable-executable"],
+  [/^rescue\/stillfail-rescue-[0-9.]+-win32-(x64|arm64)\.exe$/, "application/vnd.microsoft.portable-executable"],
   // The test channel's (scripts/release.sh --beta): the station's latest, and the beta apps' (fail.still.desktop.beta,
   // fail.still.android.beta, apps of their own beside the released ones): the desktop one's feed (electron-updater's
   // channel stillfail-beta) and the Android one's, with the builds they name (stillfail-beta-…).

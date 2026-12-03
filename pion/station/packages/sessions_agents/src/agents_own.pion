@@ -212,7 +212,7 @@ fn AgentsState::acp_told(self : AgentsState, h : Hosted, op : String, m : js_jso
     s.opened(jval_is_true(m, "resumed"))
   } else if op == "acpPrompt" {
     if jval_is_true(m, "resend") {
-      self.own_now(h, own, s.resent(text_u16("owner")))
+      self.own_now(h, own, s.resent(text_u16("owner"), Some(fn() -> Double { self.now() })))
     } else {
       self.own_now(
         h,

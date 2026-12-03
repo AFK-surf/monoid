@@ -118,7 +118,10 @@ fn ClientCore::open_call_answer(self : ClientCore, c : OpenCall, ev : protocol::
   }
   c.over = true
   self.open_call_forget(c)
-  (c.stop)()
+  let stop = c.stop
+  // (what it holds let go of, its own way to stop too: nothing it reached holds the call any more)
+  c.stop = fn() -> Unit { () }
+  stop()
   self.reply_later(ev)
 }
 

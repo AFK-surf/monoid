@@ -5,6 +5,7 @@ import "base_codec"
 import "i18n"
 import "sql"
 import "store"
+import "views"
 
 let COMPOSER_MAX_FILE_BYTES : Int64 = 1073741824L
 
@@ -24,6 +25,8 @@ pub struct ComposerRef {
   pub path : String
   pub dir : Bool
   pub mode : String
+  /// Where it is in its station's drive (`FileIn.drive`): sent as a file, that station copies it among its uploads.
+  pub drive : Option[ComposerDrive]
 }
 
 pub struct ComposerLink {
@@ -563,6 +566,7 @@ fn ComposerManager::state_from_draft(self : ComposerManager, kept : base_codec::
                   path: rpath,
                   dir: cm_bool(rj, "dir"),
                   mode: "path",
+                  drive: composer_drive_of(pj, rst),
                 }
                 s.files.push(ComposerFile::{
                   id: self.local_id("kept"),
@@ -617,6 +621,8 @@ fn ComposerManager::draft_json(self : ComposerManager, s : ComposerState) -> bas
             ("station", base_codec::json_str(r.station)),
           ]
           match f.done { Some(d) => pf.push(("done", d)); None => () }
+          // (its drive location kept too: switched to a file after a restart, it still goes up, `#sources`)
+          match r.drive { Some(d) => pf.push(("drive", composer_drive_json(d))); None => () }
           paths_j.push(base_codec::json_obj(pf))
         }
         None => ()
@@ -946,24 +952,23 @@ pub fn ComposerManager::starting(self : ComposerManager, key : String, starting 
   self.changed(key, s, count=true)
 }
 
-/// `composer.add` (supports `ref` path references, `link` attachments, and already-uploaded `done`
-/// attachments; validates the ENTIRE batch atomically BEFORE touching LRU state or mutating
-/// `state.files`, explicitly refusing raw binary `bytes` and `mode: "file"` with zero partial
-/// leftovers and zero LRU eviction).
+/// `composer.add` (`ref` path references, `link` attachments, already-uploaded `done` attachments, and files whose
+/// bytes are handed beside the call, `blob.hostBytes`: each put in `sources` for the core to send up, waiting here
+/// where `wait`, `composer_upload.pion`); validates the ENTIRE batch atomically BEFORE touching LRU state or mutating
+/// `state.files`, refusing a file with no bytes beside it and `mode: "file"` with zero partial leftovers and zero LRU
+/// eviction.
 pub fn ComposerManager::add(
   self : ComposerManager,
   key : String,
   station : String,
   files_json : Array[base_codec::Json],
   bytes : Option[Bytes] = None,
+  wait : Bool = false,
+  sources : Array[(String, Bytes)] = [],
+  lang : String = "zh",
 ) -> Result[Int, String] {
   let _ = station
-  match bytes {
-    Some(b) => if b.length() > 0 {
-      return Err("binary attachment upload is not yet wired in Pion core")
-    }
-    None => ()
-  }
+  let handed : Array[(String, Bytes)] = []
   let fresh = is_fresh_key(key)
   let staged : Array[(ComposerFile, Option[String])] = []
   let mut temp_seq = self.seq
@@ -1017,7 +1022,9 @@ pub fn ComposerManager::add(
         (Some(rst), Some(rpath)) => {
           let sname = match cm_nonempty_str(rj, "stationName") { Some(n) => n; None => rst }
           let mode = match cm_opt_str(rj, "mode") { Some("file") => "file"; _ => "path" }
-          if mode == "file" {
+          let drive = composer_drive_of(fj, rst)
+          // (sent as a file: of its station's drive, copied there among its uploads, composer_stage.pion)
+          if mode == "file" && drive.is_none() {
             return Err("station file upload (mode=file) is not yet wired in Pion core")
           }
           Some(ComposerRef::{
@@ -1026,6 +1033,7 @@ pub fn ComposerManager::add(
             path: rpath,
             dir: cm_bool(rj, "dir"),
             mode: mode,
+            drive,
           })
         }
         _ => None
@@ -1053,7 +1061,47 @@ pub fn ComposerManager::add(
     }
     let done_opt = base_codec::json_get(fj, "done")
     if ref_opt.is_none() && done_opt.is_none() {
-      return Err("raw attachment upload is not yet wired in Pion core")
+      // (its bytes beside the call: up from here, or waiting here for its station or its message)
+      let (start, len) = match bytes {
+        Some(b) => match views::host_bytes_of(fj, b.length()) {
+          Some(at) => at
+          None => return Err("a file's bytes are not given beside the call")
+        }
+        None => return Err("a file's bytes are not given beside the call")
+      }
+      let size = if fsize > 0L { fsize } else { len.to_int64() }
+      let too_big = size > COMPOSER_MAX_FILE_BYTES
+      // (a picture's size read of its bytes where the page did not say it: `#measure`, composer_stage.pion)
+      let mut shown = (cm_opt_int(fj, "width"), cm_opt_int(fj, "height"))
+      match bytes {
+        Some(b) => {
+          let own = b.slice(start, start + len)
+          handed.push((fid, own))
+          if shown.0.is_none() || shown.1.is_none() {
+            match composer_shown_size(fj, own) {
+              Some((w, h)) => shown = (Some(w), Some(h))
+              None => ()
+            }
+          }
+        }
+        None => ()
+      }
+      staged.push((ComposerFile::{
+        id: fid,
+        name: fname,
+        size,
+        sent: None,
+        width: shown.0,
+        height: shown.1,
+        done: None,
+        error: if too_big { Some(i18n::tr(lang, "core-misc.composer.too_big")) } else { None },
+        waits: !too_big && wait,
+        pasted: base_codec::json_get(fj, "pasted"),
+        ref_: None,
+        link: None,
+        quote: None,
+      }, cm_nonempty_str(fj, "quote")))
+      continue
     }
     let too_big = fsize > COMPOSER_MAX_FILE_BYTES
     let raw_quote = cm_nonempty_str(fj, "quote")
@@ -1076,6 +1124,9 @@ pub fn ComposerManager::add(
   let s = self.state_for(key)
   if temp_seq > self.seq {
     self.seq = temp_seq
+  }
+  for i in 0..<handed.length() {
+    sources.push(handed[i])
   }
   for i in 0..<staged.length() {
     let (f, raw_quote) = staged[i]
@@ -1110,10 +1161,10 @@ pub fn ComposerManager::add(
   Ok(self.changed(key, s, count=true))
 }
 
-/// `composer.mode` (explicitly refuses `mode == "file"` until station file upload is wired).
+/// `composer.mode`: back to a path here; to a file, `mode_file` (composer_stage.pion).
 pub fn ComposerManager::mode(self : ComposerManager, key : String, id : String, mode : String) -> Result[Int, String] {
   if mode == "file" {
-    return Err("station file upload (mode=file) is not yet wired in Pion core")
+    return self.mode_file(key, id)
   }
   let s = self.state_for(key)
   let next_mode = "path"
@@ -1129,6 +1180,7 @@ pub fn ComposerManager::mode(self : ComposerManager, key : String, id : String, 
             path: r.path,
             dir: r.dir,
             mode: next_mode,
+            drive: r.drive,
           }
           s.files[i] = ComposerFile::{
             id: f.id,
@@ -1176,13 +1228,14 @@ pub fn ComposerManager::take(
   key : String,
   station : Option[String] = None,
   lang : String = "zh",
+  station_down : Bool = false,
 ) -> base_codec::Json {
-  let _ = station
   let s = self.state_for(key)
   let taken_files : Array[ComposerFile] = []
   for i in 0..<s.files.length() {
     let f = s.files[i]
-    if f.waits && station.is_some() {
+    // (one waiting for a station that is down goes on waiting: `#toward`)
+    if f.waits && station.is_some() && !station_down {
       taken_files.push(ComposerFile::{
         id: f.id,
         name: f.name,

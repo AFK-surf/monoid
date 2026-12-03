@@ -3090,6 +3090,7 @@ let en : Map[String, String] = {
   "web-pages.profiles.share.switchNote": "Let chats on other stations use this account",
   "web-pages.profiles.share.unsupported": "Not supported",
   "web-pages.profiles.share.unsupportedNote": "This kind of sign-in can't be shared with other stations yet",
+  "web-pages.profiles.share.localNote": "It runs on this station's machine. People in the workspace can use it by choosing this station for a new chat",
   "web-pages.profiles.share.whereNote": "Move this account to another station",
   "web-pages.profiles.sharing.clear": "Clear",
   "web-pages.profiles.sharing.column": "Sharing",

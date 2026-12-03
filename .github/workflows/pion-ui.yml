@@ -1621,6 +1621,7 @@ jobs:
           key: pion-ui-cas-host-win-x64-v1-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
           restore-keys: |
             pion-ui-cas-host-win-x64-v1-${{ steps.pin.outputs.pion_sha }}-
+            pion-ui-cas-host-win-x64-v1-
 
       - name: Build pinned Pion toolchain (MinGW-w64) and check out git dependencies, on cache misses
         env:
@@ -1796,6 +1797,395 @@ jobs:
           echo "Job elapsed: ${ELAPSED}s"
           if [ "$ELAPSED" -gt 60 ]; then
             echo "::warning title=CI duration > 60s::pion-app-host-windows took ${ELAPSED}s (> 60s budget)"
+          fi
+
+  # Windows on ARM64 (pionc's arm64_win): the same host gate and STILLFAIL_UI=pion link as pion-app-host-windows, for
+  # aarch64-pc-windows-msvc, cross-built on x64 Windows as the ARM64 app is (`.github/AGENTS.md`): the x64 pionc (its
+  # toolchain cache shared with that job) compiles Pion for arm64_win, Visual Studio's own clang under the name
+  # aarch64-pc-windows-msvc-clang(++) (clang takes its target from that prefix; pionc passes CC and CXX no target)
+  # compiles the C and C++ and links with lld-link against MSVC's and the SDK's ARM64 libraries, and each program is
+  # checked to be an ARM64 one (IMAGE_FILE_MACHINE_ARM64). Two jobs of their own, the host gate here and the UI's link
+  # in pion-app-ui-windows-arm64, so x64's is no slower: cold (a new pin) the ARM64 C++ alone takes 2.5-3.5 minutes of
+  # each, each builds in seconds from main's CAS. Each build is stopped 12 s before its job (`timeout`, Git Bash's) so
+  # what it said is shown.
+  pion-app-host-windows-arm64:
+    runs-on: windows-latest
+    timeout-minutes: 3
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Record job start time
+        run: echo "JOB_START_EPOCH=$(date +%s)" >> "$GITHUB_ENV"
+
+      - uses: actions/checkout@v5
+        with:
+          sparse-checkout: |
+            .github
+            apps/mbui/src/host
+            apps/mbui/src/sfcore/apple_product.h
+            libs/ui/src/host/mini_json.h
+            libs/ui/src/host/post_api.h
+            pion/ui
+            pion/app
+            pion/client-core
+            pion/base
+            pion/rules
+            pion/tools/mbt2pion-monoid
+
+      - name: Read pinned mbt2pion commit from manifest.toml
+        id: pin
+        run: |
+          sha="$(sed -n 's/^mbt2pion_commit *= *"\([0-9a-f]\{40\}\)".*/\1/p' pion/tools/mbt2pion-monoid/manifest.toml | head -n 1)"
+          seed_sha="$(sed -n 's/^mbt2pion_seed_commit *= *"\([0-9a-f]\{40\}\)".*/\1/p' pion/tools/mbt2pion-monoid/manifest.toml | head -n 1)"
+          test "${#sha}" -eq 40
+          echo "pion_sha=$sha" >> "$GITHUB_OUTPUT"
+          if [ "$sha" = "$seed_sha" ]; then
+            echo "use_seed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "use_seed=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Restore pinned Windows Pion toolchain
+        id: toolchain-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.cache/pion-ui-toolchain-win/${{ steps.pin.outputs.pion_sha }}
+          key: pion-ui-toolchain-win-x64-v1-${{ steps.pin.outputs.pion_sha }}
+
+      - name: Restore Pion git checkouts
+        id: git-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.cache/pion/git
+          key: pion-ui-git-win-v1-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
+
+      - name: Restore Pion CAS
+        id: cas-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.cache/pion/cas
+          key: pion-ui-cas-host-win-arm64-v1-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
+          restore-keys: |
+            pion-ui-cas-host-win-arm64-v1-${{ steps.pin.outputs.pion_sha }}-
+            pion-ui-cas-host-win-arm64-v1-
+
+      - name: Build pinned Pion toolchain (MinGW-w64) and check out git dependencies, on cache misses
+        env:
+          PION_TOKEN: ${{ secrets.PION_TOKEN }}
+        run: |
+          set -euo pipefail
+          # build-qbe.sh times itself with python3; the image has python.exe only.
+          if ! command -v python3 >/dev/null 2>&1; then
+            mkdir -p "$RUNNER_TEMP/shim"
+            printf '#!/bin/sh\nexec python "$@"\n' > "$RUNNER_TEMP/shim/python3"
+            chmod +x "$RUNNER_TEMP/shim/python3"
+            echo "$RUNNER_TEMP/shim" >> "$GITHUB_PATH"
+            export PATH="$RUNNER_TEMP/shim:$PATH"
+          fi
+          if [ -n "${PION_TOKEN:-}" ]; then
+            auth_b64="$(printf 'x-access-token:%s' "$PION_TOKEN" | base64 | tr -d '\n\r')"
+            git config --global http.https://github.com/.extraheader "AUTHORIZATION: basic $auth_b64"
+          fi
+          # With no git checkouts kept, make them while the toolchain builds, as pionc would one at a time
+          # (`<git>/checkouts/<rev>`: the tree at the locked rev, no .git), so `pionc fetch` finds every one in place.
+          GIT_ROOT="$HOME/.cache/pion/git"
+          CHECKOUT_PIDS=""
+          if [ ! -d "$GIT_ROOT/checkouts" ]; then
+            mkdir -p "$GIT_ROOT/checkouts" "$RUNNER_TEMP/git-mirrors"
+            for url in $(awk '/^git = /{print $3}' pion/app/pion.lock pion/ui/pion.lock | tr -d '"' | sort -u); do
+              (
+                set -euo pipefail
+                mirror="$RUNNER_TEMP/git-mirrors/$(basename "$url")"
+                git clone -q --bare "$url" "$mirror"
+                pids=""
+                for rev in $(awk -v u="\"$url\"" '/^git = /{g=$3} /^rev = /{if (g == u) print $3}' pion/app/pion.lock pion/ui/pion.lock | tr -d '"' | sort -u); do
+                  (
+                    set -euo pipefail
+                    tmp="$GIT_ROOT/checkouts/$rev.tmp"
+                    git clone -q --shared --no-checkout "$mirror" "$tmp"
+                    git -C "$tmp" -c advice.detachedHead=false checkout -q --detach "$rev"
+                    rm -rf "$tmp/.git"
+                    mv "$tmp" "$GIT_ROOT/checkouts/$rev"
+                  ) &
+                  pids="$pids $!"
+                done
+                for pid in $pids; do wait "$pid"; done
+                # invar's Windows host includes WebView2's SDK from its own checkout: fetch it here, beside the
+                # toolchain build, rather than in series before the host build (check-native-host.sh then finds it kept).
+                for rev in $(awk -v u="\"$url\"" '/^git = /{g=$3} /^rev = /{if (g == u) print $3}' pion/app/pion.lock | tr -d '"' | sort -u); do
+                  f="$GIT_ROOT/checkouts/$rev/packages/host/tools/fetch-webview2.sh"
+                  if [ -f "$f" ]; then sh "$f"; fi
+                done
+              ) &
+              CHECKOUT_PIDS="$CHECKOUT_PIDS $!"
+            done
+          fi
+          PREFIX="$HOME/.cache/pion-ui-toolchain-win/${{ steps.pin.outputs.pion_sha }}"
+          if [ ! -x "$PREFIX/bin/pionc.exe" ]; then
+            T_B0="$(date +%s)"
+            MINGW_GCC=""
+            for g in /c/mingw64/bin/gcc.exe /c/msys64/ucrt64/bin/gcc.exe /c/msys64/mingw64/bin/gcc.exe; do
+              if [ -x "$g" ]; then MINGW_GCC="$g"; break; fi
+            done
+            test -n "$MINGW_GCC"
+            export PATH="$(dirname "$MINGW_GCC"):$PATH"
+            gcc --version | head -n 1
+            PION_SRC="$RUNNER_TEMP/pion-src"
+            mkdir -p "$PION_SRC"
+            git -C "$PION_SRC" init -q
+            git -C "$PION_SRC" remote add origin https://github.com/AFK-surf/pion.git
+            git -C "$PION_SRC" fetch -q --depth 1 origin "${{ steps.pin.outputs.pion_sha }}"
+            git -C "$PION_SRC" checkout -q FETCH_HEAD
+            SEED_FLAG=""
+            if [ "${{ steps.pin.outputs.use_seed }}" = "true" ]; then
+              SEED_FLAG="--use-seed"
+            fi
+            CC=gcc sh pion/tools/mbt2pion-monoid/ci_build_pion_toolchain.sh "$PION_SRC" "$PREFIX" $SEED_FLAG
+            echo "Phase Windows pionc toolchain build: $(( $(date +%s) - T_B0 ))s"
+          fi
+          for pid in $CHECKOUT_PIDS; do wait "$pid"; done
+          "$PREFIX/bin/pionc.exe" --version
+          {
+            echo "PIONC=$(cygpath -m "$PREFIX/bin/pionc.exe")"
+            echo "PION_QBE=$(cygpath -m "$PREFIX/bin/qbe.exe")"
+            echo "PION_RT_LIB=$(cygpath -m "$PREFIX/lib/libpionrt.a")"
+            echo "PION_RT_SRC=$PREFIX/share/pion/runtime/pion_rt.c"
+          } >> "$GITHUB_ENV"
+
+      - name: Build Windows ARM64 stillfail_host (clang, aarch64-pc-windows-msvc), check symbols and link
+        run: |
+          set -euo pipefail
+          T0="$(date +%s)"
+          # The MSVC STL of the image's Visual Studio accepts only the Clang it ships (VC/Tools/Llvm), not a newer
+          # or older standalone LLVM: its x64 clang, named for ARM64 beside itself (where its resource headers are).
+          VS="$("/c/Program Files (x86)/Microsoft Visual Studio/Installer/vswhere.exe" -latest -products '*' -property installationPath | tr -d '\r')"
+          LLVM="$(cygpath -u "$VS")/VC/Tools/Llvm/x64/bin"
+          test -x "$LLVM/clang.exe"
+          for n in clang clang++; do
+            ln -f "$LLVM/clang.exe" "$LLVM/aarch64-pc-windows-msvc-$n.exe" 2>/dev/null || cp -f "$LLVM/clang.exe" "$LLVM/aarch64-pc-windows-msvc-$n.exe"
+          done
+          export PATH="$LLVM:$PATH"
+          export CC=aarch64-pc-windows-msvc-clang CXX=aarch64-pc-windows-msvc-clang++ AR=llvm-ar PIONC_JOBS=4 MBUI_WIN_ARCH=arm64
+          "$CC" --version | head -n 2
+          test "$("$CC" -dumpmachine | tr -d '\r')" = aarch64-pc-windows-msvc
+          LEFT() { l=$(( JOB_START_EPOCH + 168 - $(date +%s) )); [ "$l" -gt 0 ] || { echo "out of the job's time" >&2; l=1; }; echo "$l"; }
+          RC=0
+          timeout "$(LEFT)" sh pion/app/scripts/check-native-host.sh windows "$RUNNER_TEMP/windows-arm64" || RC=$?
+          [ "$RC" -eq 0 ] || { echo "::error::Windows ARM64 host gate failed ($RC)"; exit 1; }
+          echo "Phase Windows ARM64 gate: $(( $(date +%s) - T0 ))s"
+
+      - name: Save host-build CAS (main / workflow_dispatch)
+        if: (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && steps.cas-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        timeout-minutes: 1
+        continue-on-error: true
+        with:
+          path: ~/.cache/pion/cas
+          key: pion-ui-cas-host-win-arm64-v1-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
+
+      - name: Warn if job exceeded 60s budget
+        if: always()
+        run: |
+          ELAPSED=$(( $(date +%s) - ${JOB_START_EPOCH:-$(date +%s)} ))
+          echo "Job elapsed: ${ELAPSED}s"
+          if [ "$ELAPSED" -gt 60 ]; then
+            echo "::warning title=CI duration > 60s::pion-app-host-windows-arm64 took ${ELAPSED}s (> 60s budget)"
+          fi
+
+  pion-app-ui-windows-arm64:
+    runs-on: windows-latest
+    timeout-minutes: 3
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Record job start time
+        run: echo "JOB_START_EPOCH=$(date +%s)" >> "$GITHUB_ENV"
+
+      - uses: actions/checkout@v5
+        with:
+          sparse-checkout: |
+            .github
+            apps/mbui/src/host
+            apps/mbui/src/sfcore/apple_product.h
+            libs/ui/src/host/mini_json.h
+            libs/ui/src/host/post_api.h
+            pion/ui
+            pion/app
+            pion/client-core
+            pion/base
+            pion/rules
+            pion/tools/mbt2pion-monoid
+
+      - name: Read pinned mbt2pion commit from manifest.toml
+        id: pin
+        run: |
+          sha="$(sed -n 's/^mbt2pion_commit *= *"\([0-9a-f]\{40\}\)".*/\1/p' pion/tools/mbt2pion-monoid/manifest.toml | head -n 1)"
+          seed_sha="$(sed -n 's/^mbt2pion_seed_commit *= *"\([0-9a-f]\{40\}\)".*/\1/p' pion/tools/mbt2pion-monoid/manifest.toml | head -n 1)"
+          test "${#sha}" -eq 40
+          echo "pion_sha=$sha" >> "$GITHUB_OUTPUT"
+          if [ "$sha" = "$seed_sha" ]; then
+            echo "use_seed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "use_seed=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Restore pinned Windows Pion toolchain
+        id: toolchain-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.cache/pion-ui-toolchain-win/${{ steps.pin.outputs.pion_sha }}
+          key: pion-ui-toolchain-win-x64-v1-${{ steps.pin.outputs.pion_sha }}
+
+      - name: Restore Pion git checkouts
+        id: git-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.cache/pion/git
+          key: pion-ui-git-win-v1-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
+
+      - name: Restore Pion CAS
+        id: cas-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.cache/pion/cas
+          key: pion-ui-cas-ui-win-arm64-v1-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
+          restore-keys: |
+            pion-ui-cas-ui-win-arm64-v1-${{ steps.pin.outputs.pion_sha }}-
+            pion-ui-cas-ui-win-arm64-v1-
+
+      - name: Build pinned Pion toolchain (MinGW-w64) and check out git dependencies, on cache misses
+        env:
+          PION_TOKEN: ${{ secrets.PION_TOKEN }}
+        run: |
+          set -euo pipefail
+          # build-qbe.sh times itself with python3; the image has python.exe only.
+          if ! command -v python3 >/dev/null 2>&1; then
+            mkdir -p "$RUNNER_TEMP/shim"
+            printf '#!/bin/sh\nexec python "$@"\n' > "$RUNNER_TEMP/shim/python3"
+            chmod +x "$RUNNER_TEMP/shim/python3"
+            echo "$RUNNER_TEMP/shim" >> "$GITHUB_PATH"
+            export PATH="$RUNNER_TEMP/shim:$PATH"
+          fi
+          if [ -n "${PION_TOKEN:-}" ]; then
+            auth_b64="$(printf 'x-access-token:%s' "$PION_TOKEN" | base64 | tr -d '\n\r')"
+            git config --global http.https://github.com/.extraheader "AUTHORIZATION: basic $auth_b64"
+          fi
+          # With no git checkouts kept, make them while the toolchain builds, as pionc would one at a time
+          # (`<git>/checkouts/<rev>`: the tree at the locked rev, no .git), so `pionc fetch` finds every one in place.
+          GIT_ROOT="$HOME/.cache/pion/git"
+          CHECKOUT_PIDS=""
+          if [ ! -d "$GIT_ROOT/checkouts" ]; then
+            mkdir -p "$GIT_ROOT/checkouts" "$RUNNER_TEMP/git-mirrors"
+            for url in $(awk '/^git = /{print $3}' pion/app/pion.lock pion/ui/pion.lock | tr -d '"' | sort -u); do
+              (
+                set -euo pipefail
+                mirror="$RUNNER_TEMP/git-mirrors/$(basename "$url")"
+                git clone -q --bare "$url" "$mirror"
+                pids=""
+                for rev in $(awk -v u="\"$url\"" '/^git = /{g=$3} /^rev = /{if (g == u) print $3}' pion/app/pion.lock pion/ui/pion.lock | tr -d '"' | sort -u); do
+                  (
+                    set -euo pipefail
+                    tmp="$GIT_ROOT/checkouts/$rev.tmp"
+                    git clone -q --shared --no-checkout "$mirror" "$tmp"
+                    git -C "$tmp" -c advice.detachedHead=false checkout -q --detach "$rev"
+                    rm -rf "$tmp/.git"
+                    mv "$tmp" "$GIT_ROOT/checkouts/$rev"
+                  ) &
+                  pids="$pids $!"
+                done
+                for pid in $pids; do wait "$pid"; done
+                # invar's Windows host includes WebView2's SDK from its own checkout: fetch it here, beside the
+                # toolchain build, rather than in series before the host build (check-native-host.sh then finds it kept).
+                for rev in $(awk -v u="\"$url\"" '/^git = /{g=$3} /^rev = /{if (g == u) print $3}' pion/app/pion.lock | tr -d '"' | sort -u); do
+                  f="$GIT_ROOT/checkouts/$rev/packages/host/tools/fetch-webview2.sh"
+                  if [ -f "$f" ]; then sh "$f"; fi
+                done
+              ) &
+              CHECKOUT_PIDS="$CHECKOUT_PIDS $!"
+            done
+          fi
+          PREFIX="$HOME/.cache/pion-ui-toolchain-win/${{ steps.pin.outputs.pion_sha }}"
+          if [ ! -x "$PREFIX/bin/pionc.exe" ]; then
+            T_B0="$(date +%s)"
+            MINGW_GCC=""
+            for g in /c/mingw64/bin/gcc.exe /c/msys64/ucrt64/bin/gcc.exe /c/msys64/mingw64/bin/gcc.exe; do
+              if [ -x "$g" ]; then MINGW_GCC="$g"; break; fi
+            done
+            test -n "$MINGW_GCC"
+            export PATH="$(dirname "$MINGW_GCC"):$PATH"
+            gcc --version | head -n 1
+            PION_SRC="$RUNNER_TEMP/pion-src"
+            mkdir -p "$PION_SRC"
+            git -C "$PION_SRC" init -q
+            git -C "$PION_SRC" remote add origin https://github.com/AFK-surf/pion.git
+            git -C "$PION_SRC" fetch -q --depth 1 origin "${{ steps.pin.outputs.pion_sha }}"
+            git -C "$PION_SRC" checkout -q FETCH_HEAD
+            SEED_FLAG=""
+            if [ "${{ steps.pin.outputs.use_seed }}" = "true" ]; then
+              SEED_FLAG="--use-seed"
+            fi
+            CC=gcc sh pion/tools/mbt2pion-monoid/ci_build_pion_toolchain.sh "$PION_SRC" "$PREFIX" $SEED_FLAG
+            echo "Phase Windows pionc toolchain build: $(( $(date +%s) - T_B0 ))s"
+          fi
+          for pid in $CHECKOUT_PIDS; do wait "$pid"; done
+          "$PREFIX/bin/pionc.exe" --version
+          {
+            echo "PIONC=$(cygpath -m "$PREFIX/bin/pionc.exe")"
+            echo "PION_QBE=$(cygpath -m "$PREFIX/bin/qbe.exe")"
+            echo "PION_RT_LIB=$(cygpath -m "$PREFIX/lib/libpionrt.a")"
+            echo "PION_RT_SRC=$PREFIX/share/pion/runtime/pion_rt.c"
+          } >> "$GITHUB_ENV"
+
+      - name: Build the STILLFAIL_UI=pion Windows ARM64 UI library and link it (clang, aarch64-pc-windows-msvc)
+        run: |
+          set -euo pipefail
+          T0="$(date +%s)"
+          # The MSVC STL of the image's Visual Studio accepts only the Clang it ships (VC/Tools/Llvm), not a newer
+          # or older standalone LLVM: its x64 clang, named for ARM64 beside itself (where its resource headers are).
+          VS="$("/c/Program Files (x86)/Microsoft Visual Studio/Installer/vswhere.exe" -latest -products '*' -property installationPath | tr -d '\r')"
+          LLVM="$(cygpath -u "$VS")/VC/Tools/Llvm/x64/bin"
+          test -x "$LLVM/clang.exe"
+          for n in clang clang++; do
+            ln -f "$LLVM/clang.exe" "$LLVM/aarch64-pc-windows-msvc-$n.exe" 2>/dev/null || cp -f "$LLVM/clang.exe" "$LLVM/aarch64-pc-windows-msvc-$n.exe"
+          done
+          export PATH="$LLVM:$PATH"
+          export CC=aarch64-pc-windows-msvc-clang CXX=aarch64-pc-windows-msvc-clang++ AR=llvm-ar PIONC_JOBS=4 MBUI_WIN_ARCH=arm64
+          "$CC" --version | head -n 2
+          test "$("$CC" -dumpmachine | tr -d '\r')" = aarch64-pc-windows-msvc
+          LEFT() { l=$(( JOB_START_EPOCH + 168 - $(date +%s) )); [ "$l" -gt 0 ] || { echo "out of the job's time" >&2; l=1; }; echo "$l"; }
+          RC=0
+          (
+            set -euo pipefail
+            mkdir -p "$RUNNER_TEMP/ui-ts"
+            STILLFAIL_CORE=ts timeout "$(LEFT)" sh pion/app/scripts/build-stillfail.sh windows "$RUNNER_TEMP/ui-ts/libstillfail_ui_ts_win_arm64.a"
+            echo "Phase STILLFAIL_UI=pion Windows ARM64 UI library: $(( $(date +%s) - T0 ))s"
+            "$CC" -O2 -c pion/app/packages/stillfail_host_ts/native/core_api_stub_test.c -o "$RUNNER_TEMP/ui-ts/core_api_stub.obj"
+            PION_RT_LIB= STILLFAIL_UI_LIB="$RUNNER_TEMP/ui-ts/libstillfail_ui_ts_win_arm64.a" \
+              timeout "$(LEFT)" sh pion/app/scripts/link-stillfail-ts.sh windows "$RUNNER_TEMP/ui-ts/stillfail.exe" "$RUNNER_TEMP/ui-ts/core_api_stub.obj"
+            llvm-readobj --file-headers "$RUNNER_TEMP/ui-ts/stillfail.exe" | tr -d '\r' | grep -E '^ *Machine: ' | tee "$RUNNER_TEMP/ui-ts/machine.txt"
+            grep -q IMAGE_FILE_MACHINE_ARM64 "$RUNNER_TEMP/ui-ts/machine.txt"
+          ) || RC=$?
+          [ "$RC" -eq 0 ] || { echo "::error::STILLFAIL_UI=pion Windows ARM64 link failed ($RC)"; exit 1; }
+          echo "Phase Windows ARM64 gate: $(( $(date +%s) - T0 ))s"
+
+      - name: Save host-build CAS (main / workflow_dispatch)
+        if: (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && steps.cas-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        timeout-minutes: 1
+        continue-on-error: true
+        with:
+          path: ~/.cache/pion/cas
+          key: pion-ui-cas-ui-win-arm64-v1-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
+
+      - name: Warn if job exceeded 60s budget
+        if: always()
+        run: |
+          ELAPSED=$(( $(date +%s) - ${JOB_START_EPOCH:-$(date +%s)} ))
+          echo "Job elapsed: ${ELAPSED}s"
+          if [ "$ELAPSED" -gt 60 ]; then
+            echo "::warning title=CI duration > 60s::pion-app-ui-windows-arm64 took ${ELAPSED}s (> 60s budget)"
           fi
 
   # `pion/client-core`'s and `pion/rules`' own checks: format, types, the workspace's tests, `core_runtime`'s and the

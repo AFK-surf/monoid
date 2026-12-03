@@ -733,5 +733,9 @@ pub fn main(w : World) -> Int {
     Ok(_) => io_println(w, "PASS: terminal_hub_r5_env_writer_adopt_resize_and_cwd")
     Err(e) => return fail(w, e)
   }
+  match test_group_fallback_late_ack_preserves_card_raw(w, base) {
+    Ok(_) => io_println(w, "PASS: group_fallback_late_ack_preserves_card_raw")
+    Err(e) => return fail(w, e)
+  }
   0
 }

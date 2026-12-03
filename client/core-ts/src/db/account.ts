@@ -488,6 +488,18 @@ export class AccountDb {
     }
   }
 
+  /// Resolves once the burst under way is committed when it would be anyway: unlike `written`, a burst that may wait
+  /// (`soon`) is not hurried.
+  get committed(): Effect.Effect<void> {
+    return Effect.suspend(() => {
+      if (!this.#inTx) return Effect.void;
+      return Effect.flatMap(Deferred.make<void>(), (d) => {
+        this.#waiting.push(d);
+        return Deferred.await(d);
+      });
+    });
+  }
+
   /// Resolves once what was written so far is committed.
   get written(): Effect.Effect<void> {
     return Effect.suspend(() => {
@@ -864,7 +876,20 @@ export class AccountDb {
 
   job(station: string, id: string): J { return this.#jobs.job(station, id); }
   setJobs(station: string, list: J[], confirmed: number | null): void { this.#jobs.setJobs(station, list, confirmed); }
-  putJob(station: string, job: J, open: boolean): boolean { return this.#jobs.putJob(station, job, open); }
+  putJob(station: string, job: J, open: boolean, keepClosed = true): boolean { return this.#jobs.putJob(station, job, open, keepClosed); }
+  /// Jobs written over since the last let go of them began (`take`: counted from now on).
+  closedJobsWritten(take = false): number {
+    const n = this.#jobs.closedWritten;
+    if (take) this.#jobs.closedWritten = 0;
+    return n;
+  }
+  /// One step of letting go of the jobs over past what is kept (jobs.ts `pruneClosed`), each in a transaction of its
+  /// own: "busy" while the one before (or another write) is not committed yet (wait on `committed`: never hurried).
+  pruneClosedJobs(after: number, most: number, spared: (station: string, id: string) => boolean): number | null | "busy" {
+    if (this.readOnly || this.#closed) return null;
+    if (this.#inTx) return "busy";
+    return this.#jobs.pruneClosed(after, most, spared);
+  }
   dropJob(station: string, id: string): boolean { return this.#jobs.dropJob(station, id); }
   closeSessionJobs(station: string, session: string): void { this.#jobs.closeSessionJobs(station, session); }
 

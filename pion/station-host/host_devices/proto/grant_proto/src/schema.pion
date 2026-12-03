@@ -32,6 +32,7 @@ pub struct PhoneRequestRecord {
   pub card_ts : Option[String]
   pub why : Option[String]
   pub last_used_at : Option[Int64]
+  pub signed : Option[base_codec::Json]
   pub link : Option[String]
   pub told_link : Option[String]
 }

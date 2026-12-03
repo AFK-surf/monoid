@@ -745,7 +745,8 @@ pub fn ClientCore::choose_overview_came(self : ClientCore, station : String) -> 
       continue
     }
     self.choose.checked.set(key, true)
-    self.choose_perform_k("profile.check", base_codec::json_obj([("station", base_codec::json_str(station)), ("id", base_codec::json_str(id))]), fn(_r : Result[base_codec::Json, protocol::CoreError]) -> Unit { () })
+    // (nobody pressed it: sent without `byPerson`, so it starts no model server)
+    self.choose_perform_k("profile.check", base_codec::json_obj([("station", base_codec::json_str(station)), ("id", base_codec::json_str(id))]), fn(_r : Result[base_codec::Json, protocol::CoreError]) -> Unit { () }, bare=true)
   }
   self.choose_changed()
 }

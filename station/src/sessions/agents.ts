@@ -34,6 +34,7 @@ import { MIRROR_LOW_RECENT_MS, Remote, followRoster } from "../jobs/remote.ts";
 import { ConfigFile } from "../ops/config.ts";
 import { DISK_EVERY_MS, DISK_LOW_BYTES, type DiskTier, diskEvery, diskFree, diskLow, diskSoft, diskTier } from "../ops/disk.ts";
 import { Upkeep, diskOf } from "../ops/storage.ts";
+import { ModelServers, modelRunnersDir } from "../agents/model-servers.ts";
 import { sweepRunners } from "../agents/runner.ts";
 import type { Control } from "../ops/launcher.ts";
 import { log } from "../ops/log.ts";
@@ -400,6 +401,16 @@ export const AgentsLive = (control: Control) =>
         places,
         traces: () => meshSide.traces ?? null,
       });
+      // The model servers this station starts for the sessions on them (agents/model-servers.ts): who uses one is the
+      // hub's to say, from its sessions' processes.
+      const modelServers = new ModelServers({
+        data,
+        clock: hub.clock,
+        users: (id) => hub.modelServerUsers(id),
+        moved: (id) => hub.modelServerMoved(id),
+        changed: () => events.overviewSoon("processStatus"),
+      });
+      hub.setModelServers(modelServers);
       const workspaceActivity = yield* Effect.acquireRelease(
         Effect.sync(() => buildWorkspaceActivity(store, previous)),
         (builder) => Effect.promise(() => builder.close()),
@@ -804,7 +815,7 @@ export const AgentsLive = (control: Control) =>
       let loginLost: ((lost: LoginLost) => void) | null = null;
       let loginBack: ((id: string) => void) | null = null;
       const accounts: Accounts = makeAccounts({
-        data, store, config, hub, readProfileHours: (req, signal) => readers.profileHours(req, signal), reviewUndecided: () => startReview(hub), codex: () => codex as any, hermes: () => hermes, agy: () => agy, copilot: () => copilot, kiro: () => kiro, following: () => events.inUse() || hub.anyRunning(), checkOnStart: true,
+        data, store, config, hub, modelServers, readProfileHours: (req, signal) => readers.profileHours(req, signal), reviewUndecided: () => startReview(hub), codex: () => codex as any, hermes: () => hermes, agy: () => agy, copilot: () => copilot, kiro: () => kiro, following: () => events.inUse() || hub.anyRunning(), checkOnStart: true,
         workspaces: () => hub.workspaces(),
         claudeVersion: () => updates.get().find((v) => v.id === "claude")?.version ?? null,
         loginLost: (lost) => loginLost?.(lost),
@@ -1136,11 +1147,15 @@ export const AgentsLive = (control: Control) =>
         mkdirSync(run, { recursive: true });
         writeFileSync(join(run, "hub.json"), JSON.stringify({ pid: process.pid }) + "\n");
         if (!inWorkspace) hub.hold("unbound");
+        // (a model server of before is taken up first: the sessions taken up on it are given its address)
+        await modelServers.takeUp();
         try {
           await hub.takeUp();
         } finally {
           takenUp.resolve();
         }
+        // Every session of before taken up: a model server none of them is on is kept warm from here, then ended.
+        modelServers.settled();
         // The launcher's socket; on its own, as the launcher's ports.rs would: the port config.json names; else the one
         // remembered (the agents left running know it), 4750 on the machine's own data directory, any free one.
         const named = config.raw()?.http?.port;
@@ -1255,7 +1270,9 @@ export const AgentsLive = (control: Control) =>
       const upkeep = new Upkeep({
         data,
         clock: hub.clock,
-        runners: (now) => sweepRunners(data, now, (info) => hub.endOrphan(info, now)),
+        // (and the files of model servers' runners gone, kept apart, agents/model-servers.ts: none alive is ended here,
+        // its manager's alone to end)
+        runners: async (now) => [...(await sweepRunners(data, now, (info) => hub.endOrphan(info, now))), ...(await sweepRunners(data, now, undefined, modelRunnersDir(data)))],
         jobs: (now) => jobs.upkeep(now),
         remote: (now, disk) => remote.upkeep(now, disk),
         checkpoint: () => readers.checkpointHard(),
@@ -1379,6 +1396,8 @@ export const AgentsLive = (control: Control) =>
             await closeDoor();
             await step("hubAbandon", () => hub.abandonHandover());
           }
+          // (let go of, not ended: the sessions handed over are on them still, and the next station takes them up)
+          await step("modelServers", () => modelServers.close());
           await step("jobs", () => jobs.shutdown());
           await step("updates", () => updates.close());
           await step("accounts", () => accounts.close());

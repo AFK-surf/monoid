@@ -57,39 +57,40 @@ test "styles: the lock's waiting page, every state, drawn as before" {
   // others dot overlaid inside the 16pt right-padded workspace pill.
   // The folded rail rests on the page's ground, with no line or shadow of its own.
   inspect(out.to_string(), content=(
-    #|waiting narrow 29755:5d1df9a2
-    #|waiting wide 65573:89448a95
-    #|waiting-dark narrow 29672:a93f29a5
-    #|waiting-dark wide 65458:98f11ef6
-    #|finding narrow 47597:14999565
-    #|finding wide 84433:89b7e6a0
-    #|finding-dark narrow 47649:15931360
-    #|finding-dark wide 84453:febf0c11
-    #|code narrow 33734:157702a3
-    #|code wide 69691:b37b9637
-    #|code-dark narrow 33608:81195a36
-    #|code-dark wide 69533:827d0fc
-    #|wrong narrow 29720:a44ac8d4
-    #|wrong wide 65711:6abcf27f
-    #|wrong-dark narrow 29821:fa6e4432
-    #|wrong-dark wide 65780:eebec65f
-    #|checking narrow 36865:5a31d8a6
-    #|checking wide 73658:d7f7a351
-    #|checking-dark narrow 36956:ee323cd0
-    #|checking-dark wide 73717:e34ce70d
-    #|none narrow 40592:2eaaa0c2
-    #|none wide 76682:37f4847b
-    #|none-dark narrow 40469:afbd4824
-    #|none-dark wide 76527:f40ea85f
-    #|failed narrow 24982:82b0ad22
-    #|failed wide 60369:53f7d1a3
-    #|failed-dark narrow 24983:b973c357
-    #|failed-dark wide 60338:716d68ae
-    #|nocode narrow 29755:5d1df9a2
-    #|nocode wide 65573:89448a95
-    #|nocode-dark narrow 29672:a93f29a5
-    #|nocode-dark wide 65458:98f11ef6
+    #|waiting narrow 79284:76984ccc
+    #|waiting wide 143566:9b35d81f
+    #|waiting-dark narrow 79198:9246fb2e
+    #|waiting-dark wide 143451:67e15c2
+    #|finding narrow 103049:88717691
+    #|finding wide 168819:39c18bd3
+    #|finding-dark narrow 103099:17f30705
+    #|finding-dark wide 168840:e44e9aec
+    #|code narrow 86451:784f61fe
+    #|code wide 150872:ed599631
+    #|code-dark narrow 86322:ad756b4e
+    #|code-dark wide 150714:655383ca
+    #|wrong narrow 79249:694a1d0b
+    #|wrong wide 143704:c7644241
+    #|wrong-dark narrow 79347:61b5fec4
+    #|wrong-dark wide 143773:3f19360d
+    #|checking narrow 87218:d06fea0f
+    #|checking wide 152955:2efea253
+    #|checking-dark narrow 87306:d92f3304
+    #|checking-dark wide 153014:68b9425f
+    #|none narrow 95140:8977531a
+    #|none wide 159684:66508cb4
+    #|none-dark narrow 95015:e6b18291
+    #|none-dark wide 159530:bb6b0352
+    #|failed narrow 74511:4e6ca836
+    #|failed wide 138362:86e90685
+    #|failed-dark narrow 74509:5f76e90e
+    #|failed-dark wide 138331:4d7fc1b2
+    #|nocode narrow 79284:76984ccc
+    #|nocode wide 143566:9b35d81f
+    #|nocode-dark narrow 79198:9246fb2e
+    #|nocode-dark wide 143451:67e15c2
     #|
+
 
 
 
@@ -182,19 +183,20 @@ test "styles: screens with kit's components (switches, a sheet), drawn as before
   // iOS 27.0 .soft scroll-edge backdrop (tint 0.96, +24/28pt feather) on narrow page_node and shell bars.
   // The settings' list has one more row, 插件.
   inspect(out.to_string(), content=(
-    #|settings narrow 134505:1ba4883f
-    #|station narrow 97535:3e5f85b2
-    #|me-reading narrow 40802:85b5a596
-    #|settings wide 237730:deb8bb24
-    #|station wide 303173:a1a417b
-    #|me-reading wide 232449:86906715
-    #|settings-dark narrow 134736:c8aefe28
-    #|station-dark narrow 97346:3d9a8e07
-    #|me-reading-dark narrow 40963:3cb178e2
-    #|settings-dark wide 237662:6f47c9c0
-    #|station-dark wide 302819:6fb7f069
-    #|me-reading-dark wide 232447:9f21dbee
+    #|settings narrow 292150:c9fd2ea4
+    #|station narrow 129350:145236f4
+    #|me-reading narrow 51204:8ba0b15e
+    #|settings wide 459718:1463d957
+    #|station wide 562679:8e9ef8c
+    #|me-reading wide 455958:29dfe712
+    #|settings-dark narrow 292381:5cea843a
+    #|station-dark narrow 129163:bec73f16
+    #|me-reading-dark narrow 51363:9aa3a91d
+    #|settings-dark wide 459647:b4545a29
+    #|station-dark wide 562324:98ce7772
+    #|me-reading-dark wide 455953:f263355d
     #|
+
 
 
 

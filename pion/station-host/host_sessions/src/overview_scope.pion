@@ -1,0 +1,76 @@
+import "base_codec"
+import "host_connects"
+import "host_mesh"
+import "sql_db"
+
+// What an overview shows of the station is of its viewer's workspace (api/overview.ts `sees`): its connects, the
+// chats counted and at work, the mesh's word on that workspace. A member of the home workspace sees what says no
+// workspace too; one of a workspace the station joined, that workspace's alone. None: the station's own door, which
+// sees all of it.
+struct OverviewScope {
+  ws : String
+  home : Bool
+}
+
+fn scope_of(viewer : Option[host_mesh::Viewer]) -> Option[OverviewScope] {
+  match viewer { Some(v) => Some(OverviewScope::{ws:v.workspace,home:v.home}); None => None }
+}
+
+// Whether what is of workspace `ws` ("": none, the home's) is shown.
+fn scope_sees(sight : Option[OverviewScope], ws : String) -> Bool {
+  match sight { None => true; Some(s) => if ws == "" { s.home } else { ws == s.ws } }
+}
+
+// The chats not archived, all and by connect, of what the viewer sees (store.ts `overviewSessionCounts`).
+fn scoped_session_counts(db : sql_db::Db, sight : Option[OverviewScope]) -> (Int, Map[String,Int]) {
+  let by : Map[String,Int] = Map::new()
+  let mut total = 0
+  let rows = match sight {
+    None => db.all("SELECT connect, COUNT(*) AS n FROM sessions WHERE archived_at IS NULL GROUP BY connect", [])
+    Some(s) => db.all("SELECT connect, COUNT(*) AS n FROM sessions WHERE archived_at IS NULL AND (ws=?1 OR (?2=1 AND ws IS NULL)) GROUP BY connect", [base_codec::json_str(s.ws), base_codec::json_int(if s.home { 1 } else { 0 })])
+  }
+  match rows {
+    Ok(rs) => {
+      for r in rs {
+        let n = match sql_db::row_val(r, "n") { Num(d, _) => d.to_int(); _ => 0 }
+        total = total + n
+        let c = text_column(r, "connect")
+        if c != "" { by.set(c, n) }
+      }
+    }
+    Err(_) => ()
+  }
+  (total, by)
+}
+
+// Of sessions `keys` (those running, or kept warm), those the viewer sees.
+fn scoped_sessions(db : sql_db::Db, sight : Option[OverviewScope], keys : Array[String]) -> Int {
+  match sight { None => return keys.length(); Some(_) => () }
+  let mut n = 0
+  for key in keys {
+    let ws = match db.first("SELECT ws FROM sessions WHERE key=?1", [base_codec::json_str(key)]) { Ok(Some(r)) => text_column(r, "ws"); _ => continue }
+    if scope_sees(sight, ws) { n = n + 1 }
+  }
+  n
+}
+
+// The connects config.json names that the viewer sees, by id.
+fn scoped_connect_ids(cfg : base_codec::Json, sight : Option[OverviewScope]) -> Map[String,Bool] {
+  let out : Map[String,Bool] = Map::new()
+  match prop(cfg, "connects") { Arr(cs) => { for c in cs { if scope_sees(sight, host_connects::connect_workspace(c)) { out.set(field(c, "id"), true) } } }; _ => () }
+  out
+}
+
+// The workspace the mesh shows the viewer, its id and name (overview.ts `meshStatus`: a joined workspace's membership).
+fn scoped_mesh(cloud : base_codec::Json, sight : Option[OverviewScope]) -> (String, String) {
+  match sight {
+    Some(s) if s.ws != field(cloud, "workspace") => match prop(cloud, "joined") {
+      Arr(js) => {
+        for j in js { if field(j, "workspace") == s.ws { return (s.ws, if field(j, "workspace_name") != "" { field(j, "workspace_name") } else { s.ws }) } }
+        (field(cloud, "workspace"), field(cloud, "workspace_name"))
+      }
+      _ => (field(cloud, "workspace"), field(cloud, "workspace_name"))
+    }
+    _ => (field(cloud, "workspace"), field(cloud, "workspace_name"))
+  }
+}

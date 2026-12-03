@@ -325,6 +325,10 @@ pub fn RigDeviceSpec::to_json_value(self : RigDeviceSpec) -> base_codec::Json {
   _fields.push(("target", base_codec::json_str(self.target)))
   _fields.push(("open", base_codec::json_bool(self.open)))
   _fields.push(("settings", base_codec::json_int64(self.settings)))
+  match self.baud {
+    Some(_v) => _fields.push(("baud", base_codec::json_int(_v)))
+    None => ()
+  }
   base_codec::json_obj(_fields)
 }
 
@@ -385,6 +389,15 @@ fn RigDeviceSpec::_from_json_at(v : base_codec::Json, path : String) -> Result[R
       Err(e) => return Err(e)
     }
   }
+  let f_baud = match base_codec::json_obj_get(_fs, "baud") {
+    None => None
+    Some(base_codec::Json::Null) => None
+    Some(_raw) =>
+    match _cg_int(_raw, path + "." + "baud") {
+      Ok(_x) => Some(_x)
+      Err(e) => return Err(e)
+    }
+  }
   Ok(RigDeviceSpec::{
     id: f_id,
     name: f_name,
@@ -392,6 +405,7 @@ fn RigDeviceSpec::_from_json_at(v : base_codec::Json, path : String) -> Result[R
     target: f_target,
     open: f_open,
     settings: f_settings,
+    baud: f_baud,
   })
 }
 

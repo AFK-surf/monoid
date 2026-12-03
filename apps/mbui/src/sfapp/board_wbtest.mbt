@@ -1510,8 +1510,15 @@ test "小屏: the board reaches the window's foot, its cards passing under the b
   let foot = nav_foot() + bar_room_at(390.0)
   assert_true(foot > 40.0, msg="the bottom bar covers \{foot}")
   // (a card's words drawn under the bottom bar's top, cut by nothing short of the window's foot: the column not cut
-  // in the air over that bar)
-  let under = t.glyph_clips().filter(fn(g) { g.0.1 > h - foot && g.0.1 < h - 8.0 })
+  // in the air over that bar; exclude the bottom bar's own capsule-clipped tab labels)
+  let bar_top = h - bar_inset_edge - bar_track
+  let under = t
+    .glyph_clips()
+    .filter(fn(g) {
+      g.0.1 > h - foot &&
+      g.0.1 < h - 8.0 &&
+      !(g.1.1 >= bar_top - 1.0 && g.1.3 <= h - bar_inset_edge + 1.0)
+    })
   assert_true(under.length() > 0, msg="no words under the bottom bar")
   assert_true(under.iter().all(fn(g) { g.1.3 >= h - 0.5 }), msg="words under the bottom bar cut short of the window's foot")
   // (scrolled down to its end: its last card whole, at rest over the bottom bar, as close over it as Home's list's

@@ -552,7 +552,7 @@ pub fn failure_reason_to_str(r : FailureReason) -> String {
 pub enum TurnOutcome {
   Completed
   Aborted
-  Failed(FailureReason, String)
+  Failed(FailureReason, String, Bool)
 }
 
 pub struct FailureWords {

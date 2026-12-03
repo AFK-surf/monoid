@@ -296,7 +296,9 @@ export type Snapshot = {
   agent: unknown | null;
   turn: { id: string; authRetried: boolean; codexRetried?: boolean; by: TurnFor; declared: string | null; wait: number | null;
     /// Tool calls begun and not ended (once steered to check its wait: since then; optional: a station from before does not say).
-    openTools?: string[] } | null;
+    openTools?: string[];
+    /// Tool calls started in this turn (optional: a station from before does not say).
+    toolsCount?: number } | null;
   /// Undeclared turn end deferred while the session was held (optional: a station from before does not say).
   deferredEnd?: { lost: boolean; unheard?: boolean; recorded: string | null } | null;
   workingFor: Working[];
@@ -312,6 +314,16 @@ export type Snapshot = {
   silentWaitingMs?: number | null;
   progressRemindedMs?: number | null;
   nudges: number;
+  /// Consecutive silent-stall reopens without tool progress (optional: a station from before does not say).
+  stallRetries?: number;
+  /// Total silent-stall reopens across the current prompt chain (optional: a station from before does not say).
+  stallReopens?: number;
+  /// `stallRetries` at the start of the current turn for confirmed `loadReplay` rollback (optional: a station from before does not say).
+  turnStallRetriesStart?: number;
+  /// Original prompt text of the current turn for zero-output stall resends (optional: a station from before does not say).
+  turnText?: string;
+  /// Whether the current turn had produced real output before handover (optional: a station from before does not say).
+  turnHadOutput?: boolean;
   stopRequested: boolean;
   /// Its allowance ran out with no account to move to: how long until it goes on (optional: a station from before
   /// it does not say).

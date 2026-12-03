@@ -1,0 +1,941 @@
+// Real compiled-ELF `stillfail/http/1` multi-stream Rig device tunnel E2E:
+// - Node `cloud.json` (`rig` + `joined[].rig`) & `rig/grants.json` Ed25519-signed devices (default `open: false`)
+// - `(ws, station)` isolation (zero cross-workspace leakage)
+// - `probe: true` zero-dial & zero `last-used` renewal
+// - Single QUIC `stillfail/http/1` connection carrying concurrent streams + clean single-stream reclamation
+// - Real-time workspace-leave immediate tunnel cut & restart recovery
+import assert from "node:assert/strict";
+import { execFileSync, spawn } from "node:child_process";
+import { createHash, generateKeyPairSync, randomBytes, sign as nodeSign } from "node:crypto";
+import { createSocket } from "node:dgram";
+import { once } from "node:events";
+import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { createServer as createHttpServer } from "node:http";
+import { createServer as createNetServer } from "node:net";
+import { createRequire } from "node:module";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import test from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
+
+const require = createRequire(import.meta.url);
+const { WebSocketServer } = createRequire(new URL("../../../station/package.json", import.meta.url))("ws");
+const { RigGrants } = await import("../../../station/src/rig/grants.ts");
+const binary = process.argv[2];
+const meshNative = process.env.STILLFAIL_MESH_NATIVE;
+
+function canonical(v) {
+  if (v === null || typeof v !== "object") return JSON.stringify(v);
+  if (Array.isArray(v)) return "[" + v.map(canonical).join(",") + "]";
+  const keys = Object.keys(v).filter((k) => v[k] !== undefined).sort();
+  return "{" + keys.map((k) => JSON.stringify(k) + ":" + canonical(v[k])).join(",") + "}";
+}
+
+function sha256(bytes) {
+  return createHash("sha256").update(bytes).digest();
+}
+
+function entryHash(e) {
+  const { sig: _sig, ...rest } = e;
+  return sha256(Buffer.from(`stillfail-lock/1\n${canonical(rest)}`)).toString("hex");
+}
+
+function makeOwner(sub) {
+  const { privateKey, publicKey } = generateKeyPairSync("ed25519");
+  const pubHex = publicKey.export({ format: "der", type: "spki" }).subarray(-32).toString("hex");
+  const keyId = `ed25519:${pubHex}`;
+  const signHex = (bytes) => nodeSign(null, bytes, privateKey).toString("hex");
+  const base = {
+    v: 1,
+    ws: `person:${sub}`,
+    seq: 0,
+    prev: null,
+    at: 1700000000,
+    kind: "genesis",
+    body: { sub, device: { key: keyId, id: "11".repeat(32), label: "Lin Phone" } },
+  };
+  const h = entryHash(base);
+  const sig = signHex(Buffer.concat([Buffer.from("stillfail-lock/1 sig\0"), Buffer.from(h, "hex")]));
+  const chain = [{ ...base, sig: { key: keyId, alg: "Ed25519", sig } }];
+  const signRig = (kind, body) => {
+    const digest = sha256(Buffer.from(canonical(body)));
+    const msg = Buffer.concat([Buffer.from(`stillfail-rig-${kind}/1\0`), digest]);
+    return { body, sig: { key: keyId, sig: signHex(msg) } };
+  };
+  return { genesis: h, chain, signRig };
+}
+
+async function until(check, ms = 12000) {
+  const deadline = Date.now() + ms;
+  let lastErr;
+  do {
+    try { return await check(); } catch (e) { lastErr = e; }
+    await delay(40);
+  } while (Date.now() < deadline);
+  throw lastErr;
+}
+
+async function readHead(stream) {
+  let buf = Buffer.alloc(0);
+  while (true) {
+    const nl = buf.indexOf(10);
+    if (nl >= 0) {
+      return { head: JSON.parse(buf.subarray(0, nl).toString("utf8")), carry: buf.subarray(nl + 1) };
+    }
+    const chunk = await stream.read();
+    if (chunk === null) throw new Error("EOF before head line");
+    buf = Buffer.concat([buf, chunk]);
+  }
+}
+
+async function readAll(stream, carry = Buffer.alloc(0)) {
+  const parts = carry.length > 0 ? [carry] : [];
+  while (true) {
+    const chunk = await stream.read();
+    if (chunk === null) break;
+    parts.push(chunk);
+  }
+  return Buffer.concat(parts).toString("utf8");
+}
+
+async function freeUdpAddr() {
+  const sock = createSocket("udp4");
+  sock.bind(0, "127.0.0.1");
+  await once(sock, "listening");
+  const addr = "127.0.0.1:" + sock.address().port;
+  sock.close();
+  await once(sock, "close");
+  return addr;
+}
+
+test("stillfail/http/1 multi-stream rig tunnel, cloud.json persistence, probe no-touch, workspace-leave cut, and restart recovery", async () => {
+  assert.ok(binary, "pass compiled host binary as argv[2]");
+  assert.ok(meshNative, "set STILLFAIL_MESH_NATIVE to mesh.node");
+
+  const root = await mkdtemp(join(tmpdir(), "n3-rig-tunnel-"));
+  const rigDir = join(root, "rig");
+  const rigId = execFileSync(binary, ["id", "--data", rigDir], { encoding: "utf8" }).trim();
+  const rigAddr = await freeUdpAddr();
+  await writeFile(join(rigDir, "BUILD"), "99");
+  await mkdir(join(rigDir, "homes/local"), { recursive: true });
+  await mkdir(join(rigDir, "rig"), { recursive: true });
+  await writeFile(join(rigDir, "config.json"), JSON.stringify({ profiles: [{ id: "local", runtime: "claude", home: "homes/local" }] }));
+
+  // Echo servers for ws-home and ws-joined devices, counting accepted TCP connections.
+  let homeAccepted = 0;
+  const echoHome = createNetServer((s) => {
+    homeAccepted += 1;
+    s.on("data", (d) => s.write(d));
+    s.on("end", () => s.end());
+    s.on("error", () => {});
+  });
+  let joinedAccepted = 0;
+  const echoJoined = createNetServer((s) => {
+    joinedAccepted += 1;
+    s.on("data", (d) => s.write(d));
+    s.on("end", () => s.end());
+    s.on("error", () => {});
+  });
+  echoHome.listen(0, "127.0.0.1");
+  echoJoined.listen(0, "127.0.0.1");
+  await Promise.all([once(echoHome, "listening"), once(echoJoined, "listening")]);
+  const homePort = echoHome.address().port;
+  const joinedPort = echoJoined.address().port;
+
+  // Real iroh QUIC peer station endpoint.
+  const addon = require(meshNative);
+  const peerEp = await addon.bind({
+    secretKey: randomBytes(32),
+    relayUrls: [],
+    alpns: [],
+    discovery: false,
+    dht: false,
+    bindAddr: "127.0.0.1:0",
+  });
+  const peerId = peerEp.id();
+
+  const owner = makeOwner("user-lin");
+  const nowSecs = Math.floor(Date.now() / 1000);
+  const usedAtMs = (nowSecs - 120) * 1000;
+  const expectedUntil = Math.floor(usedAtMs / 1000) + 3600;
+  const devHome = "1111111111111111";
+  const devJoined = "2222222222222222";
+
+  const dHome = owner.signRig("device", {
+    v: 1, sub: "user-lin", ws: "ws-home", rig: rigId, at: nowSecs - 200, removed: false,
+    device: { id: devHome, name: "Home Box", kind: "tcp", target: `127.0.0.1:${homePort}` },
+  });
+  const dJoined = owner.signRig("device", {
+    v: 1, sub: "user-lin", ws: "ws-joined", rig: rigId, at: nowSecs - 200, removed: false,
+    device: { id: devJoined, name: "Joined Box", kind: "tcp", target: `127.0.0.1:${joinedPort}` },
+  });
+  const gHome = owner.signRig("grant", {
+    v: 1, sub: "user-lin", ws: "ws-home", rig: rigId, station: peerId, session: "s1", chat: "CHAT/s1",
+    request: "req-home-1", title: "Home Chat", by: "lin@example.com",
+    timeout: { kind: "idle", seconds: 3600 }, at: nowSecs - 300, exp: nowSecs + 7200, device: devHome,
+  });
+  const gJoined = owner.signRig("grant", {
+    v: 1, sub: "user-lin", ws: "ws-joined", rig: rigId, station: peerId, session: "s2", chat: "CHAT/s2",
+    request: "req-joined-1", title: "Joined Chat", by: "lin@example.com",
+    timeout: { kind: "idle", seconds: 3600 }, at: nowSecs - 300, exp: nowSecs + 7200, device: devJoined,
+  });
+  await writeFile(join(rigDir, "rig/grants.json"), JSON.stringify({
+    chains: { [owner.genesis]: owner.chain },
+    devices: { "ws-home": { [devHome]: dHome }, "ws-joined": { [devJoined]: dJoined } },
+    scopedGrants: {
+      "ws-home": { "req-home-1": { signed: gHome, usedAt: usedAtMs } },
+      "ws-joined": { "req-joined-1": { signed: gJoined, usedAt: usedAtMs } },
+    },
+  }));
+
+  const rigSelf = { owner: "user-lin", owner_email: "lin@example.com", owner_name: "Lin", person: owner.genesis };
+  const peersList = [{ id: rigId, name: "rig-box", ips: [rigAddr] }, { id: peerId, name: "peer-box", ips: [] }];
+  let includeJoined = true;
+  const makeState = () => ({
+    workspace: "ws-full",
+    workspace_name: "Full",
+    name: "rig-box",
+    peers: peersList,
+    relay_urls: [],
+    relay_url: "",
+    revocations: [],
+    grant_keys: null,
+    joined: [
+      { workspace: "ws-home", workspace_name: "Home Rig", name: "rig-box", peers: peersList, revocations: [], rig: rigSelf },
+      ...(includeJoined
+        ? [{ workspace: "ws-joined", workspace_name: "Joined Rig", name: "rig-box", peers: peersList, revocations: [], rig: rigSelf }]
+        : []),
+    ],
+  });
+
+  const makeWsStateFrame = () => {
+    const st = makeState();
+    return { type: "state", ...st, workspaces: st.joined };
+  };
+  const httpServer = createHttpServer((_req, res) => { res.statusCode = 404; res.end(); });
+  const wss = new WebSocketServer({ server: httpServer });
+  let liveWs = null;
+  wss.on("connection", (ws) => {
+    liveWs = ws;
+    ws.send(JSON.stringify(makeWsStateFrame()));
+    ws.on("message", (m) => { if (String(m) === "ping") ws.send("pong"); });
+  });
+  httpServer.listen(0, "127.0.0.1");
+  await once(httpServer, "listening");
+  const origin = "http://127.0.0.1:" + httpServer.address().port;
+
+  let child = null;
+  let ended = null;
+  const startRig = async () => {
+    await writeFile(join(rigDir, "mesh/cloud.json"), JSON.stringify({ origin, station: rigId, ...makeState() }));
+    child = spawn(binary, ["run", "--data", rigDir, "--app", rigDir], {
+      env: { ...process.env, STILLFAIL_LOCAL_ADMIN: "1", STILLFAIL_NO_DISCOVERY: "1", STILLFAIL_MESH_BIND_ADDR: rigAddr },
+      stdio: ["ignore", "ignore", "inherit"],
+    });
+    ended = once(child, "exit");
+    const mcpPort = await until(async () => JSON.parse(await readFile(join(rigDir, "run/mcp.json"), "utf8")).port);
+    await until(async () => assert.equal(JSON.parse(await readFile(join(rigDir, "run/presence.json"), "utf8")).online, true));
+    // Wait until rig startup sync finishes loading ws-home rig.
+    await until(async () => {
+      const r = await fetch(`http://127.0.0.1:${mcpPort}/rigs?workspace=ws-home`);
+      assert.equal(r.status, 200);
+      const doc = await r.json();
+      assert.equal(doc.rigs.length, 1);
+      assert.equal(doc.rigs[0].devices.length, 1);
+      assert.equal(doc.rigs[0].devices[0].open, false);
+    });
+    return mcpPort;
+  };
+  const stopRig = async () => {
+    if (!child) return;
+    child.kill("SIGTERM");
+    assert.deepEqual(await ended, [0, null]);
+    child = null;
+    ended = null;
+  };
+
+  try {
+    const mcpPort = await startRig();
+
+    // Open ONE single `stillfail/http/1` QUIC control connection to the Rig!
+    const conn = await peerEp.connect({ id: rigId, ips: [rigAddr] }, Buffer.from("stillfail/http/1"), []);
+
+    // 1. Unapproved session -> 403 (default `open: false`).
+    {
+      const st = await conn.openBi();
+      await st.write(Buffer.from(JSON.stringify({ workspace: "ws-home", device: devHome, session: "unapproved", tcp: true, probe: true }) + "\n"));
+      await st.finish();
+      const { head, carry } = await readHead(st);
+      const body = await readAll(st, carry);
+      assert.equal(head.status, 403, `expected 403, got ${head.status}: ${body}`);
+    }
+
+    // 2. Cross-workspace device (`devJoined` in `ws-home`) -> 404 (`(ws, station)` isolation).
+    {
+      const st = await conn.openBi();
+      await st.write(Buffer.from(JSON.stringify({ workspace: "ws-home", device: devJoined, session: "s1", tcp: true, probe: true }) + "\n"));
+      await st.finish();
+      const { head } = await readHead(st);
+      await readAll(st);
+      assert.equal(head.status, 404, "cross-workspace device must return 404");
+    }
+
+    // 3. `probe: true` on granted session -> 200, ZERO dial (`homeAccepted === 0`), ZERO `last-used` renewal!
+    {
+      const st = await conn.openBi();
+      await st.write(Buffer.from(JSON.stringify({ workspace: "ws-home", device: devHome, session: "s1", tcp: true, probe: true }) + "\n"));
+      await st.finish();
+      const { head, carry } = await readHead(st);
+      assert.equal(head.status, 200);
+      await readAll(st, carry);
+      assert.equal(homeAccepted, 0, "probe must never dial the device target");
+      const rigsAfterProbe = await (await fetch(`http://127.0.0.1:${mcpPort}/rigs?workspace=ws-home`)).json();
+      assert.equal(rigsAfterProbe.rigs[0].grants[0].until, expectedUntil, "probe must never renew last-used");
+    }
+
+    // 4. Multi-stream concurrency on the SAME `conn`: Stream A (ws-home) + Stream B (ws-joined) simultaneously!
+    const streamA = await conn.openBi();
+    await streamA.write(Buffer.from(JSON.stringify({ workspace: "ws-home", device: devHome, session: "s1", tcp: true }) + "\n"));
+    const headA = await readHead(streamA);
+    assert.equal(headA.status ?? headA.head.status, 200);
+
+    const streamB = await conn.openBi();
+    await streamB.write(Buffer.from(JSON.stringify({ workspace: "ws-joined", device: devJoined, session: "s2", tcp: true }) + "\n"));
+    const headB = await readHead(streamB);
+    assert.equal(headB.head.status, 200);
+    assert.equal(homeAccepted, 1);
+    assert.equal(joinedAccepted, 1);
+
+    // Bidirectional echo + clean FIN half-close on Stream A; Stream B MUST remain completely unaffected!
+    await streamA.write(Buffer.from("HELLO-HOME-STREAM"));
+    await streamA.finish();
+    assert.equal(await readAll(streamA, headA.carry), "HELLO-HOME-STREAM");
+
+    // Stream B still echoes cleanly on the SAME `conn` after Stream A reclaimed!
+    await streamB.write(Buffer.from("PING-JOINED-1"));
+    const gotB1 = await streamB.read();
+    assert.equal(gotB1.toString("utf8"), "PING-JOINED-1");
+
+    // 4b. P1-1 + R2 P1-2: Verify Stream A renewed `until` > `expectedUntil` in SQLite AND wrote `usedAt` back to `rig/grants.json`
+    // so production Node `RigGrants` immediately observes the renewed `until` on handover!
+    const rigsAfterOpen = await (await fetch(`http://127.0.0.1:${mcpPort}/rigs?workspace=ws-home`)).json();
+    const renewedUntil = rigsAfterOpen.rigs[0].grants[0].until;
+    assert.ok(renewedUntil > expectedUntil, `expected renewed until (${renewedUntil}) > initial (${expectedUntil})`);
+    const wsSelf = { id: rigId, workspace: "ws-home", owner: "user-lin", person: owner.genesis };
+    const nodeGrants = new RigGrants({
+      path: join(rigDir, "rig/grants.json"),
+      selfFor: (ws) => (ws === "ws-home" ? wsSelf : null),
+      workspaces: () => [wsSelf],
+      busy: () => false,
+      stop: () => {},
+      running: () => [],
+      ended: () => {},
+      changed: () => {},
+    });
+    const nodeView = nodeGrants.view("ws-home");
+    assert.ok(nodeView !== null && nodeView.grants.length === 1, "Node RigGrants must load ws-home grant from Pion-updated grants.json");
+    assert.ok(
+      nodeView.grants[0].until >= renewedUntil,
+      `R2 P1-2: Node RigGrants until (${nodeView.grants[0].until}) must observe Pion renewal >= ${renewedUntil} (old ${expectedUntil})`,
+    );
+    nodeGrants.close();
+
+    // 5. P1-2: Atomic hot-reload of `rig/grants.json` WITHOUT any roster change:
+    // rename signed device in `ws-home` AND revoke `req-joined-1` -> `/rigs` updates AND Stream B is cut immediately!
+    const dHomeRenamed = owner.signRig("device", {
+      v: 1, sub: "user-lin", ws: "ws-home", rig: rigId, at: nowSecs - 100, removed: false,
+      device: { id: devHome, name: "Home Box Renamed", kind: "tcp", target: `127.0.0.1:${homePort}` },
+    });
+    const grantsTmp = join(rigDir, "rig/grants.json.tmp");
+    await writeFile(grantsTmp, JSON.stringify({
+      chains: { [owner.genesis]: owner.chain },
+      devices: { "ws-home": { [devHome]: dHomeRenamed }, "ws-joined": { [devJoined]: dJoined } },
+      scopedGrants: { "ws-home": { "req-home-1": { signed: gHome, usedAt: usedAtMs } } },
+      scopedRevoked: { "ws-joined": { "req-joined-1": nowSecs + 7200 } },
+    }));
+    await rename(grantsTmp, join(rigDir, "rig/grants.json"));
+
+    await until(async () => {
+      const doc = await (await fetch(`http://127.0.0.1:${mcpPort}/rigs?workspace=ws-home`)).json();
+      assert.equal(doc.rigs[0].devices[0].name, "Home Box Renamed");
+    }, 5000);
+
+    // Stream B MUST be cut promptly on atomic `rig/grants.json` revocation (P2-1: assertions outside catch).
+    let streamBCut = false;
+    let streamBErr = null;
+    try {
+      const chunk = await Promise.race([streamB.read(), delay(3000).then(() => "WAIT")]);
+      if (chunk === null) streamBCut = true;
+      else if (chunk === "WAIT") streamBErr = new Error("Stream B timed out waiting for cut");
+    } catch (e) {
+      streamBCut = true;
+    }
+    assert.equal(streamBErr, null, streamBErr ? String(streamBErr) : "");
+    assert.equal(streamBCut, true, "Stream B must be cut promptly on atomic grants.json revocation");
+
+    // 5b. Real-time workspace leave: remove `ws-joined` from `cloud.json` + push state frame -> ws-joined rig disappears!
+    includeJoined = false;
+    await writeFile(join(rigDir, "mesh/cloud.json"), JSON.stringify({ origin, station: rigId, ...makeState() }));
+    if (liveWs) liveWs.send(JSON.stringify(makeWsStateFrame()));
+    await until(async () => {
+      const doc = await (await fetch(`http://127.0.0.1:${mcpPort}/rigs?workspace=ws-joined`)).json();
+      assert.equal(doc.rigs.length, 0);
+    }, 5000);
+
+    conn.close(0, "done");
+
+    // 6. Restart recovery + R3 P1-1: after step 5 replaced grants.json with OLD `usedAt`, hot-reload MUST have
+    // backfilled the newer SQLite `usedAt` into `rig/grants.json` so Node `RigGrants` sees `until >= renewedUntil`!
+    await stopRig();
+    const nodeGrantsAfterReload = new RigGrants({
+      path: join(rigDir, "rig/grants.json"),
+      selfFor: (ws) => (ws === "ws-home" ? wsSelf : null),
+      workspaces: () => [wsSelf],
+      busy: () => false,
+      stop: () => {},
+      running: () => [],
+      ended: () => {},
+      changed: () => {},
+    });
+    const nodeViewAfterReload = nodeGrantsAfterReload.view("ws-home");
+    assert.ok(nodeViewAfterReload !== null && nodeViewAfterReload.grants.length === 1);
+    assert.equal(nodeViewAfterReload.devices[0].name, "Home Box Renamed", "hot-reload backfill must preserve device rename");
+    assert.ok(
+      nodeViewAfterReload.grants[0].until >= renewedUntil,
+      `R3 P1-1: Node RigGrants until (${nodeViewAfterReload.grants[0].until}) must NOT regress after external snapshot replace (expected >= ${renewedUntil})`,
+    );
+    nodeGrantsAfterReload.close();
+
+    const mcpPort2 = await startRig();
+    const rigsAfterRestart = await (await fetch(`http://127.0.0.1:${mcpPort2}/rigs?workspace=ws-home`)).json();
+    assert.equal(rigsAfterRestart.rigs[0].devices[0].name, "Home Box Renamed");
+    assert.ok(
+      rigsAfterRestart.rigs[0].grants[0].until >= renewedUntil,
+      `P1-1: renewed until (${rigsAfterRestart.rigs[0].grants[0].until}) must NOT regress below ${renewedUntil} (old JSON ${expectedUntil})`,
+    );
+    const conn2 = await peerEp.connect({ id: rigId, ips: [rigAddr] }, Buffer.from("stillfail/http/1"), []);
+    const streamR = await conn2.openBi();
+    await streamR.write(Buffer.from(JSON.stringify({ workspace: "ws-home", device: devHome, session: "s1", tcp: true }) + "\n"));
+    const headR = await readHead(streamR);
+    assert.equal(headR.head.status, 200);
+    await streamR.write(Buffer.from("AFTER-RESTART"));
+    await streamR.finish();
+    assert.equal(await readAll(streamR, headR.carry), "AFTER-RESTART");
+    conn2.close(0, "done");
+  } finally {
+    await stopRig();
+    await peerEp.close();
+    for (const c of wss.clients) c.terminate();
+    wss.close();
+    httpServer.close();
+    echoHome.close();
+    echoJoined.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("pure rig-only station (0 full workspaces): allows stillfail/http/1 device tunnel, rejects port-forward and PEER_BYTES_ALPN", async () => {
+  assert.ok(binary, "pass compiled host binary as argv[2]");
+  assert.ok(meshNative, "set STILLFAIL_MESH_NATIVE to mesh.node");
+
+  const root = await mkdtemp(join(tmpdir(), "n3-rig-only-"));
+  const rigDir = join(root, "rig");
+  const rigId = execFileSync(binary, ["id", "--data", rigDir], { encoding: "utf8" }).trim();
+  const rigAddr = await freeUdpAddr();
+  await writeFile(join(rigDir, "BUILD"), "99");
+  await mkdir(join(rigDir, "homes/local"), { recursive: true });
+  await mkdir(join(rigDir, "rig"), { recursive: true });
+  await writeFile(join(rigDir, "config.json"), JSON.stringify({ profiles: [{ id: "local", runtime: "claude", home: "homes/local" }] }));
+
+  const echo = createNetServer((s) => {
+    s.on("data", (d) => s.write(d));
+    s.on("end", () => s.end());
+    s.on("error", () => {});
+  });
+  let adbServerAccepted = 0;
+  const adbServer = createNetServer((s) => {
+    adbServerAccepted += 1;
+    s.on("data", (d) => s.write(Buffer.concat([Buffer.from("ADB:"), d])));
+    s.on("end", () => s.end());
+    s.on("error", () => {});
+  });
+  let decoyAccepted = 0;
+  const decoyTcp = createNetServer((s) => {
+    decoyAccepted += 1;
+    s.on("data", () => s.write("WRONG-DIRECT-TCP"));
+    s.on("end", () => s.end());
+    s.on("error", () => {});
+  });
+  echo.listen(0, "127.0.0.1");
+  adbServer.listen(0, "127.0.0.1");
+  decoyTcp.listen(0, "127.0.0.1");
+  await Promise.all([once(echo, "listening"), once(adbServer, "listening"), once(decoyTcp, "listening")]);
+  const echoPort = echo.address().port;
+  const adbServerPort = adbServer.address().port;
+  const decoyPort = decoyTcp.address().port;
+
+  // R2 P1-1: Real POSIX PTY echo helper for `kind: "serial"` E2E verification.
+  const ptyChild = spawn("python3", ["-u", "-c", `
+import os, pty, select, sys
+m, s = pty.openpty()
+print(os.ttyname(s), flush=True)
+while True:
+    r, _, _ = select.select([m], [], [], 0.2)
+    if r:
+        try:
+            d = os.read(m, 4096)
+            if not d:
+                break
+            os.write(m, b"PTY:" + d)
+        except OSError:
+            break
+`], { stdio: ["ignore", "pipe", "inherit"] });
+  const ptyPath = await new Promise((resolve, reject) => {
+    let buf = "";
+    ptyChild.stdout.on("data", (c) => {
+      buf += c.toString("utf8");
+      const nl = buf.indexOf("\n");
+      if (nl >= 0) resolve(buf.slice(0, nl).trim());
+    });
+    ptyChild.once("exit", (code) => reject(new Error(`pty helper exited early: ${code}`)));
+  });
+
+  const addon = require(meshNative);
+  const peerEp = await addon.bind({
+    secretKey: randomBytes(32),
+    relayUrls: [],
+    alpns: [],
+    discovery: false,
+    dht: false,
+    bindAddr: "127.0.0.1:0",
+  });
+  const peerId = peerEp.id();
+
+  const owner = makeOwner("user-lin");
+  const nowSecs = Math.floor(Date.now() / 1000);
+  const devId = "3333333333333333";
+  const adbDevId = "4444444444444444";
+  const adbNetDevId = "5555555555555555";
+  const serialDevId = "6666666666666666";
+  const airplayDevId = "7777777777777777";
+  const dSigned = owner.signRig("device", {
+    v: 1, sub: "user-lin", ws: "ws-rig-only", rig: rigId, at: nowSecs - 200, removed: false,
+    device: { id: devId, name: "Pure Rig Box", kind: "tcp", target: `127.0.0.1:${echoPort}` },
+  });
+  const dAdbSigned = owner.signRig("device", {
+    v: 1, sub: "user-lin", ws: "ws-rig-only", rig: rigId, at: nowSecs - 200, removed: false,
+    device: { id: adbDevId, name: "Emulator ADB", kind: "adb", target: "emulator-5554" },
+  });
+  const dAdbNetSigned = owner.signRig("device", {
+    v: 1, sub: "user-lin", ws: "ws-rig-only", rig: rigId, at: nowSecs - 200, removed: false,
+    device: { id: adbNetDevId, name: "Network ADB", kind: "adb", target: `127.0.0.1:${decoyPort}` },
+  });
+  const dSerialSigned = owner.signRig("device", {
+    v: 1, sub: "user-lin", ws: "ws-rig-only", rig: rigId, at: nowSecs - 200, removed: false,
+    device: { id: serialDevId, name: "Serial PTY", kind: "serial", target: ptyPath, baud: 9600 },
+  });
+  const dAirplaySigned = owner.signRig("device", {
+    v: 1, sub: "user-lin", ws: "ws-rig-only", rig: rigId, at: nowSecs - 200, removed: false,
+    device: { id: airplayDevId, name: "Lab Apple TV", kind: "airplay", target: "127.0.0.1:7000" },
+  });
+  const gSigned = owner.signRig("grant", {
+    v: 1, sub: "user-lin", ws: "ws-rig-only", rig: rigId, station: peerId, session: "s-only", chat: "CHAT/s-only",
+    request: "req-only-1", title: "Rig Only Chat", by: "lin@example.com",
+    timeout: { kind: "idle", seconds: 3600 }, at: nowSecs - 300, exp: nowSecs + 7200, device: devId,
+  });
+  // P1-4: short-TTL fixed grant (60s duration starting at nowSecs-57, expiring in ~3s) to verify automatic active-tunnel cut on expiry.
+  const gShort = owner.signRig("grant", {
+    v: 1, sub: "user-lin", ws: "ws-rig-only", rig: rigId, station: peerId, session: "s-short", chat: "CHAT/s-short",
+    request: "req-short-1", title: "Short TTL Chat", by: "lin@example.com",
+    timeout: { kind: "fixed", seconds: 60 }, at: nowSecs - 57, exp: nowSecs + 3, device: devId,
+  });
+  const gAdb = owner.signRig("grant", {
+    v: 1, sub: "user-lin", ws: "ws-rig-only", rig: rigId, station: peerId, session: "s-adb", chat: "CHAT/s-adb",
+    request: "req-adb-1", title: "ADB Chat", by: "lin@example.com",
+    timeout: { kind: "idle", seconds: 3600 }, at: nowSecs - 300, exp: nowSecs + 7200,
+  });
+  await writeFile(join(rigDir, "rig/grants.json"), JSON.stringify({
+    chains: { [owner.genesis]: owner.chain },
+    devices: {
+      "ws-rig-only": {
+        [devId]: dSigned,
+        [adbDevId]: dAdbSigned,
+        [adbNetDevId]: dAdbNetSigned,
+        [serialDevId]: dSerialSigned,
+        [airplayDevId]: dAirplaySigned,
+      },
+    },
+    scopedGrants: {
+      "ws-rig-only": {
+        "req-only-1": { signed: gSigned, usedAt: (nowSecs - 60) * 1000 },
+        "req-short-1": { signed: gShort, usedAt: nowSecs * 1000 },
+        "req-adb-1": { signed: gAdb, usedAt: (nowSecs - 60) * 1000 },
+      },
+    },
+  }));
+
+  // Pure rig-only state: top-level workspace has `rig` object, 0 full workspaces!
+  const rigSelf = { owner: "user-lin", owner_email: "lin@example.com", owner_name: "Lin", person: owner.genesis };
+  const peersList = [{ id: rigId, name: "pure-rig", ips: [rigAddr] }, { id: peerId, name: "peer-box", ips: [] }];
+  const state = {
+    workspace: "ws-rig-only",
+    workspace_name: "Pure Rig",
+    name: "pure-rig",
+    peers: peersList,
+    relay_urls: [],
+    relay_url: "",
+    revocations: [],
+    grant_keys: null,
+    rig: rigSelf,
+    joined: [],
+  };
+
+  const httpServer = createHttpServer((_req, res) => { res.statusCode = 404; res.end(); });
+  const wss = new WebSocketServer({ server: httpServer });
+  wss.on("connection", (ws) => {
+    ws.send(JSON.stringify({ type: "state", ...state, workspaces: [] }));
+    ws.on("message", (m) => { if (String(m) === "ping") ws.send("pong"); });
+  });
+  httpServer.listen(0, "127.0.0.1");
+  await once(httpServer, "listening");
+  const origin = "http://127.0.0.1:" + httpServer.address().port;
+
+  await writeFile(join(rigDir, "mesh/cloud.json"), JSON.stringify({ origin, station: rigId, ...state }));
+  const child = spawn(binary, ["run", "--data", rigDir, "--app", rigDir], {
+    env: {
+      ...process.env,
+      STILLFAIL_LOCAL_ADMIN: "1",
+      STILLFAIL_NO_DISCOVERY: "1",
+      STILLFAIL_MESH_BIND_ADDR: rigAddr,
+      ANDROID_ADB_SERVER_PORT: String(adbServerPort),
+    },
+    stdio: ["ignore", "ignore", "inherit"],
+  });
+  const ended = once(child, "exit");
+
+  try {
+    const mcpPort = await until(async () => JSON.parse(await readFile(join(rigDir, "run/mcp.json"), "utf8")).port);
+    await until(async () => assert.equal(JSON.parse(await readFile(join(rigDir, "run/presence.json"), "utf8")).online, true));
+    await until(async () => {
+      const r = await fetch(`http://127.0.0.1:${mcpPort}/rigs?workspace=ws-rig-only`);
+      assert.equal(r.status, 200);
+      const doc = await r.json();
+      assert.equal(doc.rigs.length, 1);
+      assert.equal(doc.rigs[0].devices.length, 5);
+      const serialDev = doc.rigs[0].devices.find((d) => d.id === serialDevId);
+      const tcpDev = doc.rigs[0].devices.find((d) => d.id === devId);
+      assert.equal(serialDev?.baud, 9600, "R5 P2-2: GET /rigs must expose signed serial baud");
+      assert.equal(tcpDev?.baud, undefined, "non-serial device omits baud");
+    });
+
+    // 1. `stillfail/http/1` device tunnel MUST succeed on a pure rig-only station.
+    const httpConn = await peerEp.connect({ id: rigId, ips: [rigAddr] }, Buffer.from("stillfail/http/1"), []);
+    const devStream = await httpConn.openBi();
+    await devStream.write(Buffer.from(JSON.stringify({ workspace: "ws-rig-only", device: devId, session: "s-only", tcp: true }) + "\n"));
+    const devHead = await readHead(devStream);
+    assert.equal(devHead.head.status, 200, "pure rig-only station must accept stillfail/http/1 device tunnel");
+    await devStream.write(Buffer.from("PURE-RIG-OK"));
+    const devGot = await devStream.read();
+    assert.equal(devGot.toString("utf8"), "PURE-RIG-OK");
+
+    // 1b. R2 P1-1: Standard ADB serial (`emulator-5554`), network ADB (`127.0.0.1:decoyPort`), AND serial PTY (`ptyPath`)
+    // MUST all dispatch strictly by `device.kind` (ADB -> local ADB server, serial -> POSIX PTY)!
+    const adbProbe = await httpConn.openBi();
+    await adbProbe.write(Buffer.from(JSON.stringify({ workspace: "ws-rig-only", device: adbDevId, session: "s-adb", tcp: true, probe: true }) + "\n"));
+    await adbProbe.finish();
+    const adbHead = await readHead(adbProbe);
+    await readAll(adbProbe, adbHead.carry);
+    assert.equal(adbHead.head.status, 200, "signed & granted ADB serial device (emulator-5554) probe must return 200");
+
+    // USB ADB serial data exchange -> hits local ADB server.
+    const adbUsbStream = await httpConn.openBi();
+    await adbUsbStream.write(Buffer.from(JSON.stringify({ workspace: "ws-rig-only", device: adbDevId, session: "s-adb", tcp: true }) + "\n"));
+    const adbUsbHead = await readHead(adbUsbStream);
+    assert.equal(adbUsbHead.head.status, 200);
+    await adbUsbStream.write(Buffer.from("USB-ADB"));
+    await adbUsbStream.finish();
+    assert.equal(await readAll(adbUsbStream, adbUsbHead.carry), "ADB:USB-ADB");
+
+    // Network ADB serial (`127.0.0.1:decoyPort`) -> MUST still hit local ADB server, NEVER dial decoyPort!
+    const adbNetStream = await httpConn.openBi();
+    await adbNetStream.write(Buffer.from(JSON.stringify({ workspace: "ws-rig-only", device: adbNetDevId, session: "s-adb", tcp: true }) + "\n"));
+    const adbNetHead = await readHead(adbNetStream);
+    assert.equal(adbNetHead.head.status, 200);
+    await adbNetStream.write(Buffer.from("NET-ADB"));
+    await adbNetStream.finish();
+    assert.equal(await readAll(adbNetStream, adbNetHead.carry), "ADB:NET-ADB");
+    assert.equal(decoyAccepted, 0, "network ADB serial must NEVER bypass local ADB server to dial host:port directly");
+    assert.equal(adbServerAccepted, 2, "both USB and network ADB devices must dial local ADB server");
+
+    // Serial PTY device (`kind: "serial"`, signed `baud: 9600`) -> real bidirectional byte exchange + verify stty speed!
+    const serialStream = await httpConn.openBi();
+    await serialStream.write(Buffer.from(JSON.stringify({ workspace: "ws-rig-only", device: serialDevId, session: "s-adb", tcp: true }) + "\n"));
+    const serialHead = await readHead(serialStream);
+    assert.equal(serialHead.head.status, 200, "serial PTY device must open cleanly");
+    await serialStream.write(Buffer.from("SERIAL-OK"));
+    const serialGot = await serialStream.read();
+    assert.equal(serialGot.toString("utf8"), "PTY:SERIAL-OK");
+    const sttyFlag = process.platform === "darwin" ? "-f" : "-F";
+    const sttyOut = execFileSync("stty", [sttyFlag, ptyPath, "-a"], { encoding: "utf8" });
+    assert.match(sttyOut, /\b9600\b/, `R3 P1-2: stty must apply signed baud 9600, got: ${sttyOut}`);
+    await serialStream.finish();
+
+    // R5 P2-2: `airplay` without control server returns 502 (matching Node `peer-http.ts:523`).
+    const apStream = await httpConn.openBi();
+    await apStream.write(Buffer.from(JSON.stringify({ workspace: "ws-rig-only", device: airplayDevId, session: "s-adb", tcp: true }) + "\n"));
+    await apStream.finish();
+    const apHead = await readHead(apStream);
+    await readAll(apStream, apHead.carry);
+    assert.equal(apHead.head.status, 502, "R5 P2-2: airplay unavailable must return 502");
+
+    // 1c. P1-4: Short-TTL fixed grant opens cleanly, then is AUTOMATICALLY cut on expiry while `devStream` (long grant) stays alive!
+    const shortStream = await httpConn.openBi();
+    await shortStream.write(Buffer.from(JSON.stringify({ workspace: "ws-rig-only", device: devId, session: "s-short", tcp: true }) + "\n"));
+    const shortHead = await readHead(shortStream);
+    assert.equal(shortHead.head.status, 200, "short-TTL fixed grant opens while valid");
+    await shortStream.write(Buffer.from("BEFORE-EXPIRY"));
+    const shortGot = await shortStream.read();
+    assert.equal(shortGot.toString("utf8"), "BEFORE-EXPIRY");
+
+    let shortCut = false;
+    let shortErr = null;
+    try {
+      const afterExp = await Promise.race([shortStream.read(), delay(5000).then(() => "TIMEOUT")]);
+      if (afterExp === null) shortCut = true;
+      else if (afterExp === "TIMEOUT") shortErr = new Error("short-TTL stream was not cut after grant expiry");
+    } catch {
+      shortCut = true;
+    }
+    assert.equal(shortErr, null, shortErr ? String(shortErr) : "");
+    assert.equal(shortCut, true, "short-TTL active stream must be cut automatically when fixed grant expires");
+
+    // Longer-grant stream `devStream` MUST still be alive after `shortStream` expired!
+    await devStream.write(Buffer.from("STILL-ALIVE"));
+    await devStream.finish();
+    assert.equal(await readAll(devStream), "STILL-ALIVE");
+
+    // 2. Non-device TCP port forward on `stillfail/http/1` MUST still be rejected with 403 (requires full membership).
+    const portStream = await httpConn.openBi();
+    await portStream.write(Buffer.from(JSON.stringify({ workspace: "ws-rig-only", port: echoPort, tcp: true, probe: true }) + "\n"));
+    await portStream.finish();
+    const portHead = await readHead(portStream);
+    await readAll(portStream, portHead.carry);
+    assert.equal(portHead.head.status, 403, "pure rig-only station must reject non-device port forwards");
+    httpConn.close(0, "done");
+
+    // 3. P2-1: `stillfail/station/2` (PEER_BYTES_ALPN) MUST be strictly rejected; inspect `await closedInfo()` directly (no assertions inside catch).
+    const rpcConn = await peerEp.connect({ id: rigId, ips: [rigAddr] }, Buffer.from("stillfail/station/2"), []);
+    let closeInfo = null;
+    try {
+      closeInfo = await Promise.race([rpcConn.closedInfo(), delay(3000).then(() => null)]);
+    } finally {
+      try { rpcConn.close(0, "done"); } catch {}
+    }
+    assert.ok(closeInfo !== null, "PEER_BYTES_ALPN connection must be closed by pure rig-only station");
+    assert.match(JSON.stringify(closeInfo), /peer unavailable/i, `unexpected closedInfo: ${JSON.stringify(closeInfo)}`);
+  } finally {
+    child.kill("SIGTERM");
+    assert.deepEqual(await ended, [0, null]);
+    await peerEp.close();
+    for (const c of wss.clients) c.terminate();
+    wss.close();
+    httpServer.close();
+    echo.close();
+    adbServer.close();
+    decoyTcp.close();
+    ptyChild.kill("SIGTERM");
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("R5 P1: legacy bare rig_grant_usage migrates only uniquely owned workspace and never pollutes same request_id in another workspace (verified with Node RigGrants)", async () => {
+  assert.ok(binary, "pass compiled host binary as argv[2]");
+
+  const root = await mkdtemp(join(tmpdir(), "n3-rig-mig-"));
+  const rigDir = join(root, "rig");
+  const rigId = execFileSync(binary, ["id", "--data", rigDir], { encoding: "utf8" }).trim();
+  const rigAddr = await freeUdpAddr();
+  await writeFile(join(rigDir, "BUILD"), "99");
+  await mkdir(join(rigDir, "homes/local"), { recursive: true });
+  await mkdir(join(rigDir, "rig"), { recursive: true });
+  await mkdir(join(rigDir, "mesh"), { recursive: true });
+  await writeFile(join(rigDir, "config.json"), JSON.stringify({ profiles: [{ id: "local", runtime: "claude", home: "homes/local" }] }));
+
+  const owner = makeOwner("user-lin");
+  const nowSecs = Math.floor(Date.now() / 1000);
+  const devHome = "8888888888888888";
+  const devJoined = "9999999999999999";
+  const peerId = "a".repeat(64);
+
+  const rigSelf = { owner: "user-lin", owner_email: "lin@example.com", owner_name: "Lin", person: owner.genesis };
+  const peersList = [{ id: rigId, name: "mig-rig", ips: [rigAddr] }];
+  const state = {
+    workspace: "ws-home",
+    workspace_name: "Home",
+    name: "mig-rig",
+    peers: peersList,
+    relay_urls: [],
+    relay_url: "",
+    revocations: [],
+    grant_keys: null,
+    rig: rigSelf,
+    joined: [{ workspace: "ws-joined", workspace_name: "Joined", peers: peersList, rig: rigSelf }],
+  };
+
+  const httpServer = createHttpServer((_req, res) => { res.statusCode = 404; res.end(); });
+  const wss = new WebSocketServer({ server: httpServer });
+  wss.on("connection", (ws) => {
+    ws.send(JSON.stringify({
+      type: "state",
+      ...state,
+      workspaces: [
+        { workspace: "ws-home", peers: peersList, rig: rigSelf },
+        { workspace: "ws-joined", peers: peersList, rig: rigSelf },
+      ],
+    }));
+    ws.on("message", (m) => { if (String(m) === "ping") ws.send("pong"); });
+  });
+  httpServer.listen(0, "127.0.0.1");
+  await once(httpServer, "listening");
+  const origin = "http://127.0.0.1:" + httpServer.address().port;
+  await writeFile(join(rigDir, "mesh/cloud.json"), JSON.stringify({ origin, station: rigId, ...state }));
+
+  const spawnMig = () => spawn(binary, ["run", "--data", rigDir, "--app", rigDir], {
+    env: {
+      ...process.env,
+      STILLFAIL_LOCAL_ADMIN: "1",
+      STILLFAIL_NO_DISCOVERY: "1",
+      STILLFAIL_MESH_BIND_ADDR: rigAddr,
+    },
+    stdio: ["ignore", "ignore", "inherit"],
+  });
+
+  // Bootstrap real station SQLite schema (`stillfail.db` at current user_version) first, then seed legacy bare rows.
+  const boot = spawnMig();
+  const bootEnded = once(boot, "exit");
+  await until(async () => JSON.parse(await readFile(join(rigDir, "run/mcp.json"), "utf8")).port);
+  boot.kill("SIGTERM");
+  assert.deepEqual(await bootEnded, [0, null]);
+
+  // Seed legacy bare `request_id` rows into `stillfail.db`:
+  // 1. `req-mig-owned`: uniquely owned by `ws-home` in `rig_requests` (newer `last_used_at = nowSecs - 30`).
+  // 2. `req-mig-unowned`: NO row in `rig_requests` (owner cannot be determined; newer `last_used_at = nowSecs - 20`).
+  const ownedUsedSecs = nowSecs - 30;
+  const unownedUsedSecs = nowSecs - 20;
+  const ownedReqBody = JSON.stringify({
+    id: "req-mig-owned",
+    ws: "ws-home",
+    session: "s1",
+    chat: "CHAT/s1",
+    station: peerId,
+    rig: rigId,
+    owner: "user-lin",
+    reason: "legacy migration",
+    timeout: { kind: "idle", seconds: 3600 },
+    status: "ended",
+    at: nowSecs - 3000,
+    exp: nowSecs + 7200,
+    device: devHome,
+  });
+  const db = new DatabaseSync(join(rigDir, "stillfail.db"));
+  db.prepare("INSERT INTO rig_requests (id, ws, session, rig, owner, status, body) VALUES (?, ?, ?, ?, ?, ?, ?)")
+    .run("req-mig-owned", "ws-home", "s1", rigId, "user-lin", "ended", ownedReqBody);
+  db.prepare("INSERT INTO rig_grant_usage (request_id, last_used_at) VALUES (?, ?)").run("req-mig-owned", ownedUsedSecs);
+  db.prepare("INSERT INTO rig_grant_usage (request_id, last_used_at) VALUES (?, ?)").run("req-mig-unowned", unownedUsedSecs);
+  db.close();
+
+  // Both `ws-home` and `ws-joined` have valid signed idle grants with the EXACT SAME request_ids,
+  // with distinct older snapshot `usedAt` timestamps.
+  const homeSnapSecs = nowSecs - 1800;
+  const joinedSnapSecs = nowSecs - 2400;
+  const dHome = owner.signRig("device", {
+    v: 1, sub: "user-lin", ws: "ws-home", rig: rigId, at: nowSecs - 200, removed: false,
+    device: { id: devHome, name: "Home Mig", kind: "tcp", target: "127.0.0.1:9101" },
+  });
+  const dJoined = owner.signRig("device", {
+    v: 1, sub: "user-lin", ws: "ws-joined", rig: rigId, at: nowSecs - 200, removed: false,
+    device: { id: devJoined, name: "Joined Mig", kind: "tcp", target: "127.0.0.1:9102" },
+  });
+  const makeIdleGrant = (ws, reqId, devId) => owner.signRig("grant", {
+    v: 1, sub: "user-lin", ws, rig: rigId, station: peerId, session: "s1", chat: "CHAT/s1",
+    request: reqId, title: "Mig Chat", by: "lin@example.com",
+    timeout: { kind: "idle", seconds: 3600 }, at: nowSecs - 3000, exp: nowSecs + 7200, device: devId,
+  });
+
+  await writeFile(join(rigDir, "rig/grants.json"), JSON.stringify({
+    chains: { [owner.genesis]: owner.chain },
+    devices: { "ws-home": { [devHome]: dHome }, "ws-joined": { [devJoined]: dJoined } },
+    scopedGrants: {
+      "ws-home": {
+        "req-mig-owned": { signed: makeIdleGrant("ws-home", "req-mig-owned", devHome), usedAt: homeSnapSecs * 1000 },
+        "req-mig-unowned": { signed: makeIdleGrant("ws-home", "req-mig-unowned", devHome), usedAt: homeSnapSecs * 1000 },
+      },
+      "ws-joined": {
+        "req-mig-owned": { signed: makeIdleGrant("ws-joined", "req-mig-owned", devJoined), usedAt: joinedSnapSecs * 1000 },
+        "req-mig-unowned": { signed: makeIdleGrant("ws-joined", "req-mig-unowned", devJoined), usedAt: joinedSnapSecs * 1000 },
+      },
+    },
+  }));
+
+  const child = spawnMig();
+  const ended = once(child, "exit");
+
+  try {
+    const mcpPort = await until(async () => JSON.parse(await readFile(join(rigDir, "run/mcp.json"), "utf8")).port);
+    await until(async () => {
+      const h = await (await fetch(`http://127.0.0.1:${mcpPort}/rigs?workspace=ws-home`)).json();
+      const j = await (await fetch(`http://127.0.0.1:${mcpPort}/rigs?workspace=ws-joined`)).json();
+      assert.equal(h.rigs.length, 1);
+      assert.equal(j.rigs.length, 1);
+      assert.equal(h.rigs[0].grants.length, 2);
+      assert.equal(j.rigs[0].grants.length, 2);
+    });
+
+    const homeDoc = await (await fetch(`http://127.0.0.1:${mcpPort}/rigs?workspace=ws-home`)).json();
+    const joinedDoc = await (await fetch(`http://127.0.0.1:${mcpPort}/rigs?workspace=ws-joined`)).json();
+    const byReq = (grants) => Object.fromEntries(grants.map((g) => [g.request, g.until]));
+    const homeUntil = byReq(homeDoc.rigs[0].grants);
+    const joinedUntil = byReq(joinedDoc.rigs[0].grants);
+
+    // 1. Uniquely owned `req-mig-owned` -> `ws-home` keeps migrated SQLite renewal; `ws-joined` is untouched!
+    assert.equal(homeUntil["req-mig-owned"], ownedUsedSecs + 3600, "ws-home must keep uniquely-owned migrated renewal");
+    assert.equal(joinedUntil["req-mig-owned"], joinedSnapSecs + 3600, "ws-joined must NOT be polluted by ws-home bare row");
+    // 2. Unowned `req-mig-unowned` -> NEITHER workspace uses bare row; both keep their own snapshot `usedAt`!
+    assert.equal(homeUntil["req-mig-unowned"], homeSnapSecs + 3600, "ws-home must keep snapshot usedAt for unowned bare row");
+    assert.equal(joinedUntil["req-mig-unowned"], joinedSnapSecs + 3600, "ws-joined must keep snapshot usedAt for unowned bare row");
+
+    // 3. Stop Pion and verify production Node `RigGrants.view` reads back exact same `until` for both workspaces!
+    child.kill("SIGTERM");
+    assert.deepEqual(await ended, [0, null]);
+
+    const wsHomeSelf = { id: rigId, workspace: "ws-home", owner: "user-lin", person: owner.genesis };
+    const wsJoinedSelf = { id: rigId, workspace: "ws-joined", owner: "user-lin", person: owner.genesis };
+    const nodeGrants = new RigGrants({
+      path: join(rigDir, "rig/grants.json"),
+      selfFor: (ws) => (ws === "ws-home" ? wsHomeSelf : ws === "ws-joined" ? wsJoinedSelf : null),
+      workspaces: () => [wsHomeSelf, wsJoinedSelf],
+      busy: () => false,
+      stop: () => {},
+      running: () => [],
+      ended: () => {},
+      changed: () => {},
+    });
+    const nh = byReq(nodeGrants.view("ws-home").grants);
+    const nj = byReq(nodeGrants.view("ws-joined").grants);
+    assert.equal(nh["req-mig-owned"], ownedUsedSecs + 3600, "Node RigGrants ws-home owned until");
+    assert.equal(nj["req-mig-owned"], joinedSnapSecs + 3600, "Node RigGrants ws-joined owned until untouched");
+    assert.equal(nh["req-mig-unowned"], homeSnapSecs + 3600, "Node RigGrants ws-home unowned until");
+    assert.equal(nj["req-mig-unowned"], joinedSnapSecs + 3600, "Node RigGrants ws-joined unowned until");
+    nodeGrants.close();
+  } finally {
+    if (child.exitCode === null && child.signalCode === null) {
+      child.kill("SIGTERM");
+      await ended;
+    }
+    for (const c of wss.clients) c.terminate();
+    wss.close();
+    httpServer.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});
