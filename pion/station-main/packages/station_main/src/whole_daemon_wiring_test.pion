@@ -608,8 +608,25 @@ test "wave17c2 R4: dual-workspace personal vault lock preserves owner/admin role
     panic("cloud sid revocation on sid-shared must filter GET /vault/boxes")
   }
 
-  // Also verify cloud `sub` revocation list filters even if still present in seen_members
+  // Also verify cloud `sub` revocation list filters EVEN WHEN u-owner is still in seen_members,
+  // in `cloud.person_chains_heard` for `ws-A`, AND in a retained shared vault alongside active `u-admin`!
   record_seen_member(seen_members, "ws-A", "u-owner", seen_member_session_key("sid-owner-2", 11L), "owner@a.test", "owner", 1700000010L, "sid-owner-2", 1700005000L)
+  record_seen_member(seen_members, "ws-A", "u-admin", seen_member_session_key("sid-admin-active", 14L), "admin@a.test", "admin", 1700000010L, "sid-admin-active", 1700005000L)
+  cloud.person_chains_heard = Some(form::Json::Obj([
+    (c_owner.0, form::Json::Arr([form::Json::Str("ws-A")])),
+  ]))
+  let shared_with_revoked = form::Json::Obj([
+    ("id", form::Json::Str("v-shared-rev")),
+    ("ws", form::Json::Str("ws-A")),
+    ("owner", form::Json::Str("u-owner")),
+    ("members", form::Json::Arr([form::Json::Str("u-owner"), form::Json::Str("u-admin")])),
+    ("version", form::Json::Num(1.0)),
+    ("deleted", form::Json::Bool(false)),
+  ])
+  match vs.put_vault(shared_with_revoked) {
+    Ok(_) => ()
+    Err(e) => panic("put_vault shared_with_revoked failed: " + e)
+  }
   match cloud.state {
     Some(st_cloud) => {
       st_cloud.revocations = [station_cloud::Revocation::{ kind: "sub", id: "u-owner", at: 1700000050L }]
@@ -617,14 +634,36 @@ test "wave17c2 R4: dual-workspace personal vault lock preserves owner/admin role
     None => ()
   }
   match resolve_vault_lock_for_ws(cloud, Some(vs), known_at(t1), "ws-A", t1, vf) {
-    Some(ls) => if ls.members.contains("u-owner") || ls.persons.contains("u-owner") {
-      panic("cloud-revoked u-owner must not appear in personal_vault_lock")
+    Some(ls) => {
+      if ls.members.contains("u-owner") || ls.persons.contains("u-owner") {
+        panic("cloud-revoked u-owner must not appear in personal_vault_lock even via person_chains_heard or shared vault")
+      }
+      if !ls.members.contains("u-admin") || !ls.persons.contains("u-admin") {
+        panic("active co-member u-admin must remain in personal_vault_lock")
+      }
     }
-    None => ()
+    None => panic("expected personal_vault_lock for active u-admin")
   }
   let chains_cloud_rev = resolve_vault_chains_for_ws(cloud, Some(vs), known_at(t1), "ws-A", t1, vf)
   if !(form::json_field(Some(chains_cloud_rev), "u-owner") is None) {
-    panic("cloud-revoked u-owner must not appear in GET /vault/boxes chains")
+    panic("cloud-revoked u-owner must not appear in GET /vault/boxes chains even via person_chains_heard or shared vault")
+  }
+  if form::json_field(Some(chains_cloud_rev), "u-admin") is None {
+    panic("active co-member u-admin must remain in GET /vault/boxes chains")
+  }
+  // Re-inviting u-owner with a fresh unrevoked credential (`iat > r.at`) restores admission!
+  record_seen_member(seen_members, "ws-A", "u-owner", seen_member_session_key("sid-owner-reinvite", 15L), "owner@a.test", "owner", 1700000060L, "sid-owner-reinvite", 1700005000L)
+  match resolve_vault_lock_for_ws(cloud, Some(vs), known_at(t1), "ws-A", t1, vf) {
+    Some(ls) => if !ls.members.contains("u-owner") || !ls.persons.contains("u-owner") {
+      panic("re-invited u-owner with fresh iat > r.at must be admitted again")
+    }
+    None => panic("expected personal_vault_lock after u-owner re-invite")
+  }
+  // Clean up test state before sections 5-7
+  cloud.person_chains_heard = None
+  match cloud.state {
+    Some(st_cloud) => st_cloud.revocations = []
+    None => ()
   }
 
   // 5. Unknown workspace returns None / {}
@@ -679,6 +718,116 @@ test "wave17c2 R4: dual-workspace personal vault lock preserves owner/admin role
       panic("waiting moved-chain lock must admit nobody")
     }
     None => panic("waiting moved-chain lock must return non-null empty LockState (fail-closed for plain vault)")
+  }
+}
+
+test "personalVaultLock member-input parity (Node 1:1): active workspace vault unseen members and person_chains_heard included; orphaned historical vaults excluded" {
+  let cloud_fs = station_cloud::CloudFs::{
+    read_text: fn(_p : String) -> Result[Option[String], String] { Ok(None) },
+    write_private_text: fn(_p : String, _s : String) -> Result[Unit, String] { Ok(()) },
+    remove_file: fn(_p : String) -> Result[Unit, String] { Ok(()) },
+    rename_file: fn(_a : String, _b : String) -> Result[Unit, String] { Ok(()) },
+    mkdir_p: fn(_p : String) -> Result[Unit, String] { Ok(()) },
+    exists: fn(_p : String) -> Bool { false },
+  }
+  let vf = Some(fn(_alg : String, _key : Bytes, _sig : Bytes, _msg : Bytes) -> Bool { true })
+  let cloud = station_cloud::CloudStore::open("/tmp/w17c2-parity-lock", cloud_fs, verify_fn=vf)
+  cloud.state = Some(station_cloud::CloudState::{
+    provider: None,
+    origin: "https://cloud.example",
+    station: "st-parity",
+    workspace: "ws-A",
+    workspace_name: "Workspace A",
+    workspace_emoji: None,
+    workspace_icon: None,
+    name: "parity",
+    relay_url: "",
+    relay_urls: [],
+    stillfail_relays: None,
+    relay_entries: [],
+    relay_entry_targets: Map::new(),
+    mesh_relays: None,
+    grant_keys: base_codec::json_null(),
+    peers: [],
+    revocations: [],
+    gateway_keys: None,
+    removed_at: None,
+    removed_code: None,
+    joined: [],
+    rigs: [],
+    ways: None,
+    rig: None,
+    rig_pending: Map::new(),
+    rig_due: [],
+    full_pending: Map::new(),
+  })
+  let c_active = w17c2_person_genesis("u-active", "1111111111111111111111111111111111111111111111111111111111111111")
+  let c_unseen = w17c2_person_genesis("u-unseen", "2222222222222222222222222222222222222222222222222222222222222222")
+  let c_departed = w17c2_person_genesis("u-departed", "3333333333333333333333333333333333333333333333333333333333333333")
+  let c_heard_a = w17c2_person_genesis("u-heard-a", "4444444444444444444444444444444444444444444444444444444444444444")
+  let c_heard_b = w17c2_person_genesis("u-heard-b", "5555555555555555555555555555555555555555555555555555555555555555")
+  cloud.set_person_chains([c_active, c_unseen, c_departed, c_heard_a, c_heard_b])
+  cloud.person_chains_heard = Some(form::Json::Obj([
+    (c_heard_a.0, form::Json::Arr([form::Json::Str("ws-A")])),
+    (c_heard_b.0, form::Json::Arr([form::Json::Str("ws-B")])),
+  ]))
+
+  let vs = stub_vault_store()
+  // Shared workspace vault owned by unseen member `u-unseen`, with active `u-active` in `members` (e.g. copied by admin).
+  let shared_vault = form::Json::Obj([
+    ("id", form::Json::Str("v-shared")),
+    ("ws", form::Json::Str("ws-A")),
+    ("owner", form::Json::Str("u-unseen")),
+    ("members", form::Json::Arr([form::Json::Str("u-unseen"), form::Json::Str("u-active")])),
+    ("version", form::Json::Num(1.0)),
+    ("deleted", form::Json::Bool(false)),
+  ])
+  // Orphaned historical vault of departed member `u-departed` only.
+  let departed_vault = form::Json::Obj([
+    ("id", form::Json::Str("v-hist")),
+    ("ws", form::Json::Str("ws-A")),
+    ("owner", form::Json::Str("u-departed")),
+    ("members", form::Json::Arr([form::Json::Str("u-departed")])),
+    ("version", form::Json::Num(1.0)),
+    ("deleted", form::Json::Bool(false)),
+  ])
+  let _ = vs.put_vault(shared_vault)
+  let _ = vs.put_vault(departed_vault)
+
+  let seen_members : Map[String, Map[String, Map[String, SeenMember]]] = Map::new()
+  record_seen_member(seen_members, "ws-A", "u-active", seen_member_session_key("sid-1", 1L), "active@a.test", "admin", 1700000000L, "sid-1", 1700005000L)
+  let t1 = 1700000100.0
+  let known = fn(ws : String) -> (Map[String, String], Map[String, String]) {
+    active_seen_members_for_ws(seen_members, cloud, ws, t1)
+  }
+
+  match resolve_vault_lock_for_ws(cloud, Some(vs), known, "ws-A", t1, vf) {
+    Some(ls) => {
+      if !ls.members.contains("u-active") || !ls.persons.contains("u-active") {
+        panic("active member u-active missing")
+      }
+      if !ls.members.contains("u-unseen") || !ls.persons.contains("u-unseen") {
+        panic("unseen owner of active workspace vault u-unseen must be included (Node 1:1 parity)")
+      }
+      if !ls.members.contains("u-heard-a") || !ls.persons.contains("u-heard-a") {
+        panic("chain heard in ws-A (u-heard-a) must be included (Node 1:1 parity)")
+      }
+      if ls.members.contains("u-departed") || ls.persons.contains("u-departed") {
+        panic("orphaned historical vault owner u-departed must stay excluded")
+      }
+      if ls.members.contains("u-heard-b") || ls.persons.contains("u-heard-b") {
+        panic("chain heard only in ws-B (u-heard-b) must not leak into ws-A")
+      }
+    }
+    None => panic("expected personal vault lock for ws-A")
+  }
+
+  let chains = resolve_vault_chains_for_ws(cloud, Some(vs), known, "ws-A", t1, vf)
+  if form::json_field(Some(chains), "u-active") is None || form::json_field(Some(chains), "u-unseen") is None || form::json_field(Some(chains), "u-heard-a") is None {
+    panic("expected u-active, u-unseen, and u-heard-a in GET /vault/boxes chains")
+  }
+  if !(form::json_field(Some(chains), "u-departed") is None) || !(form::json_field(Some(chains), "u-heard-b") is None) {
+    panic("u-departed and u-heard-b must be excluded from GET /vault/boxes chains")
   }
 }
 

@@ -1788,6 +1788,9 @@ pub fn handle_get_boxes(
   chains_fn : Option[(String) -> form::Json] = None,
   own_chains_fn : Option[(String, String) -> Array[form::Json]] = None,
   chain_paths_fn : Option[(String) -> form::Json] = None,
+  conflicts_fn : Option[(String) -> form::Json] = None,
+  superseded_fn : Option[(String) -> form::Json] = None,
+  incomplete_fn : Option[(String) -> form::Json] = None,
 ) -> VaultRouteResponse {
   let l = match locked_for(ctx, viewer) {
     Ok(x) => x
@@ -1837,19 +1840,65 @@ pub fn handle_get_boxes(
       }
       None => ()
     }
-    let resp_fields : Array[(String, form::Json)] = [
-      ("boxes", form::Json::Arr(kept)),
-      ("chains", form::Json::Obj(chain_fields)),
-      ("roles", form::Json::Obj(role_fields)),
-    ]
-    match own_chains_fn {
-      Some(ofn) if viewer.sub != "" => {
-        let oc = ofn(l.ws, viewer.sub)
-        if oc.length() > 0 {
-          resp_fields.push(("ownChains", form::Json::Arr(oc)))
+    let conflict_fields : Array[(String, form::Json)] = []
+    match conflicts_fn {
+      Some(f) => match f(l.ws) {
+        form::Json::Obj(entries) => {
+          for i in 0..<entries.length() {
+            let (k, v) = entries[i]
+            match v {
+              form::Json::Arr(items) => if l.members.contains(k) && items.length() > 0 {
+                conflict_fields.push((k, v))
+              }
+              _ => ()
+            }
+          }
         }
+        _ => ()
       }
-      _ => ()
+      None => ()
+    }
+    let superseded_fields : Array[(String, form::Json)] = []
+    match superseded_fn {
+      Some(f) => match f(l.ws) {
+        form::Json::Obj(entries) => {
+          for i in 0..<entries.length() {
+            let (k, v) = entries[i]
+            match v {
+              form::Json::Arr(items) => if l.members.contains(k) && items.length() > 0 {
+                superseded_fields.push((k, v))
+              }
+              _ => ()
+            }
+          }
+        }
+        _ => ()
+      }
+      None => ()
+    }
+    let incomplete_subs : Array[String] = []
+    let seen_incomplete : Map[String, Bool] = Map::new()
+    match incomplete_fn {
+      Some(f) => match f(l.ws) {
+        form::Json::Arr(items) => {
+          for i in 0..<items.length() {
+            match items[i] {
+              form::Json::Str(sub) => if l.members.contains(sub) && !seen_incomplete.contains(sub) {
+                seen_incomplete.set(sub, true)
+                incomplete_subs.push(sub)
+              }
+              _ => ()
+            }
+          }
+        }
+        _ => ()
+      }
+      None => ()
+    }
+    incomplete_subs.sort()
+    let incomplete_items : Array[form::Json] = []
+    for i in 0..<incomplete_subs.length() {
+      incomplete_items.push(form::Json::Str(incomplete_subs[i]))
     }
     let path_fields : Array[(String, form::Json)] = []
     match chain_paths_fn {
@@ -1868,10 +1917,31 @@ pub fn handle_get_boxes(
       }
       None => ()
     }
-    if path_fields.length() > 0 {
-      resp_fields.push(("chainPaths", form::Json::Obj(path_fields)))
+    let fields : Array[(String, form::Json)] = [
+      ("boxes", form::Json::Arr(kept)),
+      ("chains", form::Json::Obj(chain_fields)),
+      ("roles", form::Json::Obj(role_fields)),
+      ("conflicts", form::Json::Obj(conflict_fields)),
+    ]
+    if superseded_fields.length() > 0 {
+      fields.push(("superseded", form::Json::Obj(superseded_fields)))
     }
-    return route_ok(form::Json::Obj(resp_fields))
+    if incomplete_items.length() > 0 {
+      fields.push(("incomplete", form::Json::Arr(incomplete_items)))
+    }
+    match own_chains_fn {
+      Some(ofn) if viewer.sub != "" => {
+        let oc = ofn(l.ws, viewer.sub)
+        if oc.length() > 0 {
+          fields.push(("ownChains", form::Json::Arr(oc)))
+        }
+      }
+      _ => ()
+    }
+    if path_fields.length() > 0 {
+      fields.push(("chainPaths", form::Json::Obj(path_fields)))
+    }
+    return route_ok(form::Json::Obj(fields))
   }
   route_ok(form::Json::Obj([("boxes", form::Json::Arr(kept))]))
 }

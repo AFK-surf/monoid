@@ -20,7 +20,7 @@ import {
   recoveryWsTag,
   signedBytes as lockSignedBytes,
 } from "../../shared/lock.ts";
-import { type VaultsHeld, personalOwnVaultChains, personalVaultChainPaths, personalVaultChains, personalVaultLock } from "../src/cloud/vault-lock.ts";
+import { type VaultsHeld, personalOwnVaultChains, personalVaultChainPaths, personalVaultChains, personalVaultConflicts, personalVaultLock } from "../src/cloud/vault-lock.ts";
 import { type BoxCert, type Item, TAG, type Vault, certOk, signedBytes } from "../src/vault/crypto.ts";
 import { VaultStore } from "../src/vault/store.ts";
 import { routes as vaultRoutes } from "../src/api/routes/vault.ts";
@@ -80,7 +80,8 @@ function makeStationFixture(ws: string, sub: string) {
   const chainsFn = (w: string) => personalVaultChains(w, sources, held);
   const ownChainsFn = (w: string, s: string) => personalOwnVaultChains(w, sources, s);
   const chainPathsFn = (w: string) => personalVaultChainPaths(w, sources, held);
-  const routes = vaultRoutes({ vaults: store, lock: lockFn, chains: chainsFn, ownChains: ownChainsFn, chainPaths: chainPathsFn });
+  const conflictsFn = (w: string) => personalVaultConflicts(w, sources, held);
+  const routes = vaultRoutes({ vaults: store, lock: lockFn, chains: chainsFn, ownChains: ownChainsFn, chainPaths: chainPathsFn, conflicts: conflictsFn });
   const callRoute = async (method: string, path: string, viewer: Viewer, body?: unknown) => {
     const url = new URL(`http://local${path}`);
     const route = routes.find((rt) => rt.method === method && rt.pattern.test(url.pathname));
@@ -113,6 +114,7 @@ function makeStationFixture(ws: string, sub: string) {
     },
     ownChains: () => ownChainsFn(ws, sub),
     chainPaths: () => chainPathsFn(ws),
+    conflicts: () => conflictsFn(ws),
     callRoute,
   };
 }
@@ -176,9 +178,8 @@ test("chosen() advances A -> B -> C, enforces single immutable recovery_pub per 
 
   const st = makeStationFixture(ws, sub);
   st.addChain([gA, a1]);
-  st.addChain([gOther, o1]);
 
-  // High-epoch vault + tombstone on A must NOT keep chosen() on A once B succeeds A, nor let unrelated rootOther win.
+  // High-epoch vault + tombstone on A must NOT keep chosen() on A once B succeeds A.
   const certA: BoxCert = signRecord({ v: 1 as const, ws, device: baseA, box: `x25519:${makeEdKey().hex}`, at: 1000 }, TAG.box, dA);
   const junkHighEpoch: Vault = signRecord({
     v: 1 as const, ws, id: "v_01HZZZZZZZZZZZZZZZZZZZZZ01", seq: 0, owner: sub, name: "High",
@@ -191,21 +192,31 @@ test("chosen() advances A -> B -> C, enforces single immutable recovery_pub per 
   st.store.putVault(junkHighEpoch);
   st.store.putVault(tombA);
 
-  assert.equal(st.chosenRoot(), rootA, "before B arrives, A owns existing vaults and ignores unrelated newer rootOther");
+  assert.equal(st.chosenRoot(), rootA, "before B arrives, A is the sole root");
   assert.equal(personFold([gA, a1], sub).recovery_pubs?.[t], rec.id, "A pins one immutable recovery key under tag t");
   assert.throws(() => personFold([gA, a1, a2Second], sub), "second/different recovery_pub on A is rejected");
 
   st.addChain([gB, b1]);
   assert.equal(st.chosenRoot(), rootB, "once B succeeds A, chosen() switches to B despite high-epoch vault/tombstone on A");
-  assert.equal(st.ownChains().length, 3, "ownChains returns all valid kept chains of sub");
+  assert.equal(st.ownChains().length, 2, "ownChains returns all valid kept chains of sub");
 
   st.addChain([gC, c1]);
   assert.equal(st.chosenRoot(), rootC, "A -> B -> C advances chosen() to C even with 0 vaults on C");
   const viewerC: Viewer = { sub, email: `${sub}@example.com`, name: sub, role: "owner", workspace: ws, device: baseC };
   const boxesRes = await st.callRoute("GET", "/vault/boxes", viewerC);
   assert.equal(boxesRes.status, 200);
-  assert.equal(boxesRes.body.ownChains.length, 4, "GET /vault/boxes includes all ownChains");
+  assert.equal(boxesRes.body.ownChains.length, 3, "GET /vault/boxes includes all ownChains");
   assert.equal(boxesRes.body.chainPaths[sub].length, 2, "GET /vault/boxes includes intermediate chainPaths [B, A] for multi-hop teammates");
+
+  // Adding an unrelated root with a different recovery key (no supersedes, no recovery_succeeds) fails closed as a conflict (#9639).
+  st.addChain([gOther, o1]);
+  assert.equal(st.chosenRoot(), undefined, "unrelated rootOther with different recovery_pub triggers fail-closed conflict");
+  const conflictRoots = (st.conflicts()[sub] ?? []).map((c) => entryHash((c as Entry[])[0]!)).sort();
+  assert.deepEqual(conflictRoots, [rootC, rootOther].sort(), "conflicts surfaces only unsuperseded roots [rootC, rootOther]");
+  const conflictRes = await st.callRoute("GET", "/vault/boxes", viewerC);
+  assert.equal(conflictRes.status, 200);
+  assert.equal(conflictRes.body.ownChains.length, 4, "GET /vault/boxes still includes all ownChains under conflict");
+  assert.equal(conflictRes.body.conflicts[sub].length, 2, "GET /vault/boxes exposes conflicts[sub]");
 
   // Unsigned "revoked" entry is rejected by personFold (old device cannot break or revert succession).
   const a2Rev = makePersonEntry({

@@ -289,24 +289,73 @@ fn is_full_membership_ws(
   false
 }
 
+fn person_chain_heard_in(
+  heard : Option[form::Json],
+  genesis : String,
+  ws : String,
+) -> Bool {
+  match heard {
+    Some(doc) => {
+      match form::json_field(Some(doc), genesis) {
+        Some(form::Json::Arr(xs)) => {
+          for i in 0..<xs.length() {
+            match xs[i] {
+              form::Json::Str(w) if w == ws => return true
+              _ => ()
+            }
+          }
+          false
+        }
+        _ => false
+      }
+    }
+    None => false
+  }
+}
+
 fn build_personal_lock_sources(
   cloud : station_cloud::CloudStore,
   vault_store : Option[station_vault::VaultStore],
   known_members : (String) -> (Map[String, String], Map[String, String]),
   ws : String,
+  now_secs : Double,
   verify_fn : Option[(String, Bytes, Bytes, Bytes) -> Bool],
 ) -> station_cloud::PersonalLockSources {
   let (member_emails, member_roles) = known_members(ws)
-  // Active authorized subjects ONLY (never merge historical departed vault owners/members).
+  // Active authorized subjects (`ws_subs`) and `allowed_subs` (active subjects plus unrevoked owners/members of
+  // non-deleted vaults in `ws` that still include at least one active subject, 1:1 with Node `vault-lock.ts`;
+  // orphaned historical vaults and revoked/departed members stay excluded).
   let ws_subs : Map[String, Bool] = Map::new()
+  let allowed_subs : Map[String, Bool] = Map::new()
   let ek = member_emails.keys()
   for i in 0..<ek.length() {
     ws_subs.set(ek[i], true)
+    allowed_subs.set(ek[i], true)
   }
   let rk = member_roles.keys()
   for i in 0..<rk.length() {
     ws_subs.set(rk[i], true)
+    allowed_subs.set(rk[i], true)
   }
+  // Subjects revoked in `ws` (`kind == "sub"`) without a newer active non-revoked session in `ws_subs`:
+  // must NEVER be re-admitted via `person_chains_heard`, `cloud.needs`, or a retained vault alongside an active member.
+  let revoked_subs : Map[String, Bool] = Map::new()
+  let ms = cloud.full_memberships(now_secs)
+  for i in 0..<ms.length() {
+    if ms[i].workspace == ws {
+      let ws_revs = ms[i].revocations
+      for ri in 0..<ws_revs.length() {
+        let r = ws_revs[ri]
+        if r.kind == "sub" && r.id != "" && !ws_subs.contains(r.id) {
+          revoked_subs.set(r.id, true)
+        }
+      }
+      break
+    }
+  }
+  let home_ws = cloud.home().unwrap_or("")
+  let joined_ws : Option[String] = if ws == home_ws { None } else { Some(ws) }
+  let needed = cloud.needs(now_secs, ws=joined_ws)
   let vault_summaries : Array[station_cloud::VaultRecordSummary] = []
   let box_summaries : Array[station_cloud::BoxCertSummary] = []
   match vault_store {
@@ -318,34 +367,58 @@ fn build_personal_lock_sources(
             let owner = match form::json_field(Some(v), "owner") { Some(form::Json::Str(s)) => s, _ => "" }
             let del = match form::json_field(Some(v), "deleted") { Some(form::Json::Bool(true)) => true, _ => false }
             let sk = match form::json_field(form::json_field(Some(v), "sig"), "key") { Some(form::Json::Str(s)) => s, _ => "" }
-            // Only keep vault records for currently active authorized subjects so historical
-            // departed members can never re-enter `personal_vault_lock` or `GET /vault/boxes`.
-            // Keep tombstones of active members so deleting a vault never drops its owner's base root.
-            if ws_subs.contains(owner) {
+            if del {
+              if ws_subs.contains(owner) && !revoked_subs.contains(owner) {
+                vault_summaries.push(station_cloud::VaultRecordSummary::{
+                  owner: owner,
+                  deleted: true,
+                  sig_key: sk,
+                  members: [],
+                })
+              }
+            } else {
               let mem_arr : Array[String] = []
-              if !del {
-                match form::json_field(Some(v), "members") {
-                  Some(form::Json::Arr(xs)) => {
-                    for j in 0..<xs.length() {
-                      match xs[j] {
-                        form::Json::Str(s) => {
-                          if ws_subs.contains(s) {
-                            mem_arr.push(s)
-                          }
+              let mut touches_active = ws_subs.contains(owner)
+              match form::json_field(Some(v), "members") {
+                Some(form::Json::Arr(xs)) => {
+                  for j in 0..<xs.length() {
+                    match xs[j] {
+                      form::Json::Str(s) => {
+                        mem_arr.push(s)
+                        if ws_subs.contains(s) {
+                          touches_active = true
                         }
-                        _ => ()
                       }
+                      _ => ()
                     }
                   }
-                  _ => ()
                 }
+                _ => ()
               }
-              vault_summaries.push(station_cloud::VaultRecordSummary::{
-                owner: owner,
-                deleted: del,
-                sig_key: sk,
-                members: mem_arr,
-              })
+              // Only keep vault records that still touch at least one active member so orphaned
+              // historical vaults of departed members never re-enter `personal_vault_lock` or `GET /vault/boxes`,
+              // and strip any revoked/departed `sub` so they are never re-admitted via a shared vault.
+              if touches_active {
+                let kept_owner = if owner != "" && !revoked_subs.contains(owner) {
+                  allowed_subs.set(owner, true)
+                  owner
+                } else {
+                  ""
+                }
+                let kept_members : Array[String] = []
+                for j in 0..<mem_arr.length() {
+                  if mem_arr[j] != "" && !revoked_subs.contains(mem_arr[j]) {
+                    allowed_subs.set(mem_arr[j], true)
+                    kept_members.push(mem_arr[j])
+                  }
+                }
+                vault_summaries.push(station_cloud::VaultRecordSummary::{
+                  owner: kept_owner,
+                  deleted: false,
+                  sig_key: sk,
+                  members: kept_members,
+                })
+              }
             }
           }
         }
@@ -365,14 +438,17 @@ fn build_personal_lock_sources(
     }
     None => ()
   }
-  // Filter `person_chains` strictly to currently active members of target workspace `ws`
-  // so revoked/expired/departed/other-workspace personal chains never leak into vault lock or GET /vault/boxes.
+  // Scope `person_chains` to `allowed_subs` (active members + unrevoked members of active workspace vaults)
+  // or chains explicitly heard/needed in `ws` (`person_chains_heard` / `cloud.needs`, matching Node `heardIn(ws)` 1:1),
+  // while always excluding revoked/departed subjects (`revoked_subs`).
   let filtered_chains : Array[(String, Array[form::Json])] = []
   for ci in 0..<cloud.person_chains.length() {
     let (g, ch) = cloud.person_chains[ci]
     match person_chain_sub(ch) {
       Some(sub) => {
-        if ws_subs.contains(sub) {
+        if !revoked_subs.contains(sub)
+        && (allowed_subs.contains(sub) || person_chain_heard_in(cloud.person_chains_heard, g, ws) || needed.contains(g))
+        {
           filtered_chains.push((g, ch))
         }
       }
@@ -429,7 +505,7 @@ pub fn resolve_vault_lock_for_ws(
       // 1:1 with Node `cloud/state.ts:683` & `cloud/vault-lock.ts:32,130`: any joined workspace
       // outside security mode ALWAYS returns a non-null personal `LockState` (even with empty
       // sources, admitting nobody), so plain-vault decisions never fail-open on joined stations.
-      let sources = build_personal_lock_sources(cloud, vault_store, known_members, ws, verify_fn)
+      let sources = build_personal_lock_sources(cloud, vault_store, known_members, ws, now_secs, verify_fn)
       Some(station_cloud::personal_vault_lock(ws, sources, verify_fn=verify_fn))
     }
   }
@@ -454,7 +530,7 @@ pub fn resolve_vault_chains_for_ws(
   match cloud.locked(now_secs, ws=joined_ws) {
     Some(_) => form::Json::Obj([])
     None => {
-      let sources = build_personal_lock_sources(cloud, vault_store, known_members, ws, verify_fn)
+      let sources = build_personal_lock_sources(cloud, vault_store, known_members, ws, now_secs, verify_fn)
       let picked = station_cloud::personal_vault_chains(ws, sources, verify_fn=verify_fn)
       let fields : Array[(String, form::Json)] = []
       let ks = picked.keys()
@@ -486,7 +562,7 @@ pub fn resolve_vault_chain_paths_for_ws(
   match cloud.locked(now_secs, ws=joined_ws) {
     Some(_) => form::Json::Obj([])
     None => {
-      let sources = build_personal_lock_sources(cloud, vault_store, known_members, ws, verify_fn)
+      let sources = build_personal_lock_sources(cloud, vault_store, known_members, ws, now_secs, verify_fn)
       let paths = station_cloud::personal_vault_chain_paths(ws, sources, verify_fn=verify_fn)
       let fields : Array[(String, form::Json)] = []
       let ks = paths.keys()
@@ -525,13 +601,82 @@ pub fn resolve_vault_own_chains_for_ws(
   match cloud.locked(now_secs, ws=joined_ws) {
     Some(_) => []
     None => {
-      let sources = build_personal_lock_sources(cloud, vault_store, known_members, ws, verify_fn)
+      let sources = build_personal_lock_sources(cloud, vault_store, known_members, ws, now_secs, verify_fn)
       let all = station_cloud::personal_own_vault_chains(sources, sub, verify_fn=verify_fn)
       let out : Array[form::Json] = []
       for i in 0..<all.length() {
         out.push(form::Json::Arr(all[i]))
       }
       out
+    }
+  }
+}
+
+/// Resolve conflicted member candidate chains (`GET /vault/boxes` `conflicts` outside security mode), 1:1 with `Cloud.vaultConflicts`.
+pub fn resolve_vault_conflicts_for_ws(
+  cloud : station_cloud::CloudStore,
+  vault_store : Option[station_vault::VaultStore],
+  known_members : (String) -> (Map[String, String], Map[String, String]),
+  ws : String,
+  now_secs : Double,
+  verify_fn : Option[(String, Bytes, Bytes, Bytes) -> Bool],
+) -> form::Json {
+  if !is_full_membership_ws(cloud, ws, now_secs) {
+    return form::Json::Obj([])
+  }
+  let home_ws = cloud.home().unwrap_or("")
+  let joined_ws : Option[String] = if ws == home_ws { None } else { Some(ws) }
+  match cloud.locked(now_secs, ws=joined_ws) {
+    Some(_) => form::Json::Obj([])
+    None => {
+      let sources = build_personal_lock_sources(cloud, vault_store, known_members, ws, now_secs, verify_fn)
+      station_cloud::personal_vault_conflicts(ws, sources, verify_fn=verify_fn)
+    }
+  }
+}
+
+/// Resolve superseded witness chains for selected members (`GET /vault/boxes` `superseded` outside security mode), 1:1 with `Cloud.vaultSuperseded`.
+pub fn resolve_vault_superseded_for_ws(
+  cloud : station_cloud::CloudStore,
+  vault_store : Option[station_vault::VaultStore],
+  known_members : (String) -> (Map[String, String], Map[String, String]),
+  ws : String,
+  now_secs : Double,
+  verify_fn : Option[(String, Bytes, Bytes, Bytes) -> Bool],
+) -> form::Json {
+  if !is_full_membership_ws(cloud, ws, now_secs) {
+    return form::Json::Obj([])
+  }
+  let home_ws = cloud.home().unwrap_or("")
+  let joined_ws : Option[String] = if ws == home_ws { None } else { Some(ws) }
+  match cloud.locked(now_secs, ws=joined_ws) {
+    Some(_) => form::Json::Obj([])
+    None => {
+      let sources = build_personal_lock_sources(cloud, vault_store, known_members, ws, now_secs, verify_fn)
+      station_cloud::personal_vault_superseded(ws, sources, verify_fn=verify_fn)
+    }
+  }
+}
+
+/// Resolve members with truncated/incomplete candidate sets (`GET /vault/boxes` `incomplete` outside security mode), 1:1 with `Cloud.vaultIncomplete`.
+pub fn resolve_vault_incomplete_for_ws(
+  cloud : station_cloud::CloudStore,
+  vault_store : Option[station_vault::VaultStore],
+  known_members : (String) -> (Map[String, String], Map[String, String]),
+  ws : String,
+  now_secs : Double,
+  verify_fn : Option[(String, Bytes, Bytes, Bytes) -> Bool],
+) -> form::Json {
+  if !is_full_membership_ws(cloud, ws, now_secs) {
+    return form::Json::Arr([])
+  }
+  let home_ws = cloud.home().unwrap_or("")
+  let joined_ws : Option[String] = if ws == home_ws { None } else { Some(ws) }
+  match cloud.locked(now_secs, ws=joined_ws) {
+    Some(_) => form::Json::Arr([])
+    None => {
+      let sources = build_personal_lock_sources(cloud, vault_store, known_members, ws, now_secs, verify_fn)
+      station_cloud::personal_vault_incomplete(ws, sources, verify_fn=verify_fn)
     }
   }
 }
@@ -699,6 +844,30 @@ pub fn wire_whole_core_runtime_hooks(
       active_seen_members_for_ws(seen_members, ctx.cloud, target_ws, now_s)
     }
     resolve_vault_chain_paths_for_ws(ctx.cloud, core.store.vault_store, known_members, ws, now_s, core.api.auth_policy.verify_fn)
+  })
+  core.api.hooks.conflicts_of = Some(fn(ws : String) -> form::Json {
+    let now_s = host_shim::wall_ms().to_double() / 1000.0
+    let _ = prune_expired_seen_members(seen_members, now_s)
+    let known_members = fn(target_ws : String) -> (Map[String, String], Map[String, String]) {
+      active_seen_members_for_ws(seen_members, ctx.cloud, target_ws, now_s)
+    }
+    resolve_vault_conflicts_for_ws(ctx.cloud, core.store.vault_store, known_members, ws, now_s, core.api.auth_policy.verify_fn)
+  })
+  core.api.hooks.superseded_of = Some(fn(ws : String) -> form::Json {
+    let now_s = host_shim::wall_ms().to_double() / 1000.0
+    let _ = prune_expired_seen_members(seen_members, now_s)
+    let known_members = fn(target_ws : String) -> (Map[String, String], Map[String, String]) {
+      active_seen_members_for_ws(seen_members, ctx.cloud, target_ws, now_s)
+    }
+    resolve_vault_superseded_for_ws(ctx.cloud, core.store.vault_store, known_members, ws, now_s, core.api.auth_policy.verify_fn)
+  })
+  core.api.hooks.incomplete_of = Some(fn(ws : String) -> form::Json {
+    let now_s = host_shim::wall_ms().to_double() / 1000.0
+    let _ = prune_expired_seen_members(seen_members, now_s)
+    let known_members = fn(target_ws : String) -> (Map[String, String], Map[String, String]) {
+      active_seen_members_for_ws(seen_members, ctx.cloud, target_ws, now_s)
+    }
+    resolve_vault_incomplete_for_ws(ctx.cloud, core.store.vault_store, known_members, ws, now_s, core.api.auth_policy.verify_fn)
   })
   core.api.hooks.on_restart = Some(fn() -> Result[Unit, station_api::ApiError] {
     let os = station_sys::os_name()

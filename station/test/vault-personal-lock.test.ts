@@ -1,8 +1,9 @@
 // A workspace's vault where the workspace is not in security mode (src/cloud/vault-lock.ts, Cloud `vaultLock`): its
 // members' own locks as one lock of no chain (`genesis` ""), so that a vault is always encrypted and kept by its person's
-// own devices; who of a person's logs is theirs (the one their vaults are signed by, then the one their box certificate
-// checks against, then the newest); its devices let in by their own proof alone; a secret to keep for someone whose own
-// lock is not heard here yet waiting, sealed to their device as it comes; turned down from their app before any vault.
+// own devices; of a person's multiple logs, only an authorized `supersedes` edge drops an older root (unattested
+// multi-root conflicts fail closed and are reported in `personalVaultConflicts` / `GET /vault/boxes` `conflicts`); its
+// devices let in by their own proof alone; a secret to keep for someone whose own lock is not heard here yet waiting,
+// sealed to their device as it comes; turned down from their app before any vault.
 import assert from "node:assert/strict";
 import { createHash, createPublicKey, generateKeyPairSync, sign as nodeSign } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -13,7 +14,7 @@ import { test } from "node:test";
 import { type Entry, LockRefusal, admit, deviceEntriesFor, endpointBytes, entryHash, genesis as makeGenesis, memberWithEmail, signedBytes as lockBytes, stateWord } from "../../shared/lock.ts";
 import { signedBytes as rigSignedBytes } from "../../client/core-ts/src/rig-form.ts";
 import { addRefusal } from "../src/rigs/adds.ts";
-import { personalVaultChains, personalVaultLock } from "../src/cloud/vault-lock.ts";
+import { personalVaultChains, personalVaultConflicts, personalVaultIncomplete, personalVaultLock, personalVaultSuperseded } from "../src/cloud/vault-lock.ts";
 import { Cloud, personChainsOf, seenDevicesOf, writeState } from "../src/cloud/state.ts";
 import { routes as requestRoutes } from "../src/api/routes/vault-requests.ts";
 import { routes as vaultRoutes } from "../src/api/routes/vault.ts";
@@ -86,21 +87,29 @@ test("a workspace not in security mode: its vault's lock is its members' own, of
   assert.equal(after.devices.get(bob.base.hex)?.sub, "bob");
 });
 
-test("of a person's two logs, the one their vault is signed by is theirs, then the one their box certificate checks against, then the newest: a log brought later takes neither", () => {
+test("of a person's two unsuperseded logs, neither is chosen (fails closed with conflict) regardless of vaults, box certificates, or timestamps", () => {
   const first = person("alice", 1000);
   const later = { ...person("alice", 2000) };
   const s = sources([first, later], { alice: "alice@x.com" });
   const devicesOf = (l: ReturnType<typeof personalVaultLock>) => [...l.devices.keys()];
-  // Neither said by anything of the vault's: the newest.
-  assert.deepEqual(devicesOf(personalVaultLock({}, WS, s)), [later.base.hex]);
-  // Their box certificate, signed by the first log's device.
-  assert.deepEqual(devicesOf(personalVaultLock({}, WS, s, held([], [first.cert()]))), [first.base.hex]);
-  // Their vault, signed by the first log's device's signer, over a certificate of the later one's.
+  // Neither supersedes the other: fails closed (`devices` empty, `alice` reported in conflicts with both candidate chains).
+  assert.deepEqual(devicesOf(personalVaultLock({}, WS, s)), []);
+  assert.deepEqual(
+    (personalVaultConflicts(WS, s).alice ?? []).map((c) => entryHash(c[0] as Entry)),
+    [first.genesis, later.genesis].sort(),
+  );
+  assert.equal(personalVaultChains(WS, s).alice, undefined);
+  // Box certificates and vaults do NOT override an unattested root conflict.
+  assert.deepEqual(devicesOf(personalVaultLock({}, WS, s, held([], [first.cert()]))), []);
   const vault: Vault = signed(
     { v: 1 as const, ws: WS, id: VAULT, seq: 0, owner: "alice", name: "Personal", members: ["alice"], epoch: 0, keys: [{ cert: first.cert(), wrapped: seal(first.box.pub, fill(4), keyContext(WS, VAULT, 0)) }], at: 1000 },
     TAG.vault, first.signer,
   );
-  assert.deepEqual(devicesOf(personalVaultLock({}, WS, s, held([vault], [later.cert(3000)]))), [first.base.hex]);
+  assert.deepEqual(devicesOf(personalVaultLock({}, WS, s, held([vault], [later.cert(3000)]))), []);
+  assert.deepEqual(
+    (personalVaultConflicts(WS, s, held([vault], [later.cert(3000)])).alice ?? []).map((c) => entryHash(c[0] as Entry)),
+    [first.genesis, later.genesis].sort(),
+  );
 });
 
 test("its devices let in by their own proof alone: a person's app device on their own lock; another's, a key not on it, or a proof that does not hold, not", () => {
@@ -553,6 +562,93 @@ test("non-security mode PUT /vault/vaults: owner/admin creates & copies workspac
   assert.match(JSON.parse(String(safeRes.body)).error, /member carol is not in the lock/);
 });
 
+test("Round 4: >32 roots overflow fails closed as conflict, GET /vault/boxes emits superseded witness chains, and cross-sub duplicate device IDs use sorted-sub first-wins", async () => {
+  // 1. P1 #6: 33 distinct valid roots for alice — even when roots 0..31 form a linear supersedes chain to root 31,
+  //    overflowing PERSON_CHAIN_CANDIDATES_MAX (32) MUST fail closed as an explicit conflict (never a false singleton)!
+  const logKey = ed();
+  const baseKey = ed();
+  const signerKey = ed();
+  const mkRoot = (at: number, supersedes?: string[]): Entry => {
+    const raw: Omit<Entry, "sig"> = {
+      v: 1, ws: "person:alice", seq: 0, prev: null, at, kind: "genesis",
+      body: {
+        sub: "alice",
+        device: {
+          key: logKey.id, id: baseKey.hex, label: `r-${at}`, sign_key: signerKey.id,
+          ...(supersedes ? { supersedes } : {}),
+        },
+      },
+    };
+    return { ...raw, sig: { key: logKey.id, alg: "Ed25519", sig: logKey.sign(lockBytes(entryHash(raw as Entry))) } };
+  };
+  const linear33: Entry[][] = [];
+  let prevHash: string | undefined = undefined;
+  for (let i = 0; i < 33; i++) {
+    const e = mkRoot(1000 + i, prevHash ? [prevHash] : undefined);
+    linear33.push([e]);
+    prevHash = entryHash(e);
+  }
+  const sOver = {
+    chains: { version: () => 1, every: () => linear33.map((ch) => [entryHash(ch[0]!), ch] as [string, Entry[]]) },
+    members: { version: () => 0, members: () => new Map([["alice", "alice@x.com"]]), roles: () => new Map([["alice", "owner"]]) },
+  };
+  assert.equal(personalVaultLock({}, WS, sOver).persons?.get("alice"), undefined, ">32 roots must never pick a false singleton");
+  assert.equal(personalVaultChains(WS, sOver).alice, undefined);
+  assert.ok((personalVaultConflicts(WS, sOver).alice?.length ?? 0) >= 1, ">32 roots must report explicit conflict");
+
+  // 2. P2: Transitive A -> B -> C emits superseded witness chains on personalVaultSuperseded & GET /vault/boxes!
+  const a0 = mkRoot(1000);
+  const b0 = mkRoot(1010, [entryHash(a0)]);
+  const c0 = mkRoot(1020, [entryHash(b0)]);
+  const sTrans = {
+    chains: { version: () => 1, every: () => [[entryHash(a0), [a0]], [entryHash(b0), [b0]], [entryHash(c0), [c0]]] as [string, Entry[]][] },
+    members: { version: () => 0, members: () => new Map([["alice", "alice@x.com"]]), roles: () => new Map([["alice", "owner"]]) },
+  };
+  assert.equal(personalVaultLock({}, WS, sTrans).persons?.get("alice"), entryHash(c0));
+  const supMap = personalVaultSuperseded(WS, sTrans);
+  assert.deepEqual(new Set((supMap.alice ?? []).map((ch) => entryHash(ch[0]! as Entry))), new Set([entryHash(a0), entryHash(b0)]));
+  const db = new DatabaseSync(":memory:");
+  const vaults = new VaultStore(db);
+  const getBoxes = vaultRoutes({
+    vaults,
+    lock: () => personalVaultLock({}, WS, sTrans),
+    chains: () => personalVaultChains(WS, sTrans),
+    conflicts: () => personalVaultConflicts(WS, sTrans),
+    superseded: () => personalVaultSuperseded(WS, sTrans),
+  }).find((x) => x.method === "GET" && x.pattern.test("/vault/boxes"))!;
+  const res = await getBoxes.handle({
+    method: "GET", path: "/vault/boxes", query: [], headers: {}, body: Buffer.alloc(0),
+    viewer: { sub: "alice", workspace: WS, email: "alice@x.com", name: "Alice", role: "owner", device: baseKey.hex }, lang: "en",
+  } as never, []);
+  assert.equal(res.status, 200);
+  const body = JSON.parse(String(res.body));
+  assert.equal(entryHash(body.chains.alice[0]), entryHash(c0));
+  assert.deepEqual(new Set(body.superseded.alice.map((ch: Entry[]) => entryHash(ch[0]!))), new Set([entryHash(a0), entryHash(b0)]));
+
+  // 3. P2: Cross-sub duplicate device ID uses deterministic sorted-`sub` first-wins regardless of chain order!
+  const dupDev = ed().hex;
+  const mkDup = (sub: string): Entry => {
+    const lk = ed(), sk = ed();
+    const raw: Omit<Entry, "sig"> = {
+      v: 1, ws: `person:${sub}`, seq: 0, prev: null, at: 1000, kind: "genesis",
+      body: { sub, device: { key: lk.id, id: dupDev, label: sub, sign_key: sk.id } },
+    };
+    return { ...raw, sig: { key: lk.id, alg: "Ed25519", sig: lk.sign(lockBytes(entryHash(raw as Entry))) } };
+  };
+  const aliceDup = mkDup("alice");
+  const bobDup = mkDup("bob");
+  const sDupBA = {
+    chains: { version: () => 1, every: () => [[entryHash(bobDup), [bobDup]], [entryHash(aliceDup), [aliceDup]]] as [string, Entry[]][] },
+    members: { version: () => 0, members: () => new Map([["bob", "bob@x.com"], ["alice", "alice@x.com"]]), roles: () => new Map() },
+  };
+  const sDupAB = {
+    chains: { version: () => 1, every: () => [[entryHash(aliceDup), [aliceDup]], [entryHash(bobDup), [bobDup]]] as [string, Entry[]][] },
+    members: { version: () => 0, members: () => new Map([["alice", "alice@x.com"], ["bob", "bob@x.com"]]), roles: () => new Map() },
+  };
+  assert.equal(personalVaultLock({}, WS, sDupBA).devices.get(dupDev)?.sub, "alice");
+  assert.equal(personalVaultLock({}, WS, sDupAB).devices.get(dupDev)?.sub, "alice");
+});
+
 test("FB-85: non-security mode personalVaultLock scopes chains to the workspace so another workspace's account on the same device cannot overwrite the signer", async () => {
   const WS_B = "01HYYYYYYYYYYYYYYYYYYYYYYY";
   const data = mkdtempSync(join(tmpdir(), "vault-lock-fb85-"));
@@ -687,7 +783,7 @@ test("personalVaultLock preserves sign_key across duplicate device ids of the sa
   assert.equal(lockSame.devices.get(base.hex)?.sign_key, signer1.id);
   assert.deepEqual(lockSame.signKeys.get(base.hex), [signer1.id]);
 
-  // Two distinct members in the same workspace sharing one base device id: signKeys must not mix accounts.
+  // Two distinct members in the same workspace sharing one base device id: deterministic sorted-sub first-wins, signKeys must not mix accounts.
   const signer2 = ed(), logB = ed();
   const b0 = { v: 1, ws: "person:bob", seq: 0, prev: null, at: 1002, kind: "genesis", body: { sub: "bob", device: { key: logB.id, id: base.hex, label: "Mac", sign_key: signer2.id } } } as Omit<Entry, "sig">;
   const sb0 = { ...b0, sig: { key: logB.id, alg: "Ed25519" as const, sig: logB.sign(lockBytes(entryHash(b0 as Entry))) } } as Entry;
@@ -1175,6 +1271,387 @@ test("R4 (Astra P1-1 & P1-3): signer-isolated vault_box_signers/vault_ask_signer
       at: 1104,
     }, TAG.vault, alice.signer);
     assert.equal(vaultOk(lock3, prevV, okSelfRotateSameEpoch), null, "same active member rotating own box key at same epoch must remain accepted");
+  } finally {
+    db.close();
+  }
+});
+
+test("personalVaultLock: pure directed supersession, fail-closed conflicts, GET /vault/boxes conflicts, and anti-Eve defenses (#9639)", async () => {
+  const mkEntry = (signer: Key, seq: number, prev: string | null, at: number, kind: string, body: unknown): Entry => {
+    const e = { v: 1, ws: "person:alice", seq, prev, at, kind, body } as Omit<Entry, "sig">;
+    return { ...e, sig: { key: signer.id, alg: "Ed25519" as const, sig: signer.sign(lockBytes(entryHash(e as Entry))) } } as Entry;
+  };
+  const mkDevice = (label: string) => ({ log: ed(), base: ed(), signer: ed(), box: newBoxPair(), label });
+  const certOf = (d: ReturnType<typeof mkDevice>, boxAt = 1000): BoxCert =>
+    signed({ v: 1 as const, ws: WS, device: d.base.hex, box: d.box.pub, at: boxAt }, TAG.box, d.signer);
+  const wrapKey = (d: ReturnType<typeof mkDevice>, vid = VAULT) => ({
+    cert: certOf(d),
+    wrapped: seal(d.box.pub, fill(5), keyContext(WS, vid, 0)),
+  });
+  const devBody = (d: ReturnType<typeof mkDevice>, extra: Record<string, unknown> = {}) => ({
+    key: d.log.id, id: d.base.hex, label: d.label, sign_key: d.signer.id, ...extra,
+  });
+  const mkGenesis = (d: ReturnType<typeof mkDevice>, at: number, extra: Record<string, unknown> = {}) =>
+    mkEntry(d.log, 0, null, at, "genesis", { sub: "alice", device: devBody(d, extra) });
+  const mkSources = (chains: [string, Entry[]][]) => ({
+    chains: { version: () => 0, every: () => chains as [string, unknown[]][] },
+    members: { version: () => 0, members: () => new Map([["alice", "alice@x.com"], ["bob", "bob@x.com"]]) },
+  });
+  const choose = (chains: [string, Entry[]][], vaults: Vault[] = [], boxes: BoxCert[] = []) =>
+    personalVaultLock({}, WS, mkSources(chains), held(vaults, boxes));
+
+  const d1 = mkDevice("d1"), d2 = mkDevice("d2"), d3 = mkDevice("d3"), eve = mkDevice("eve");
+  const vaultShared: Vault = signed(
+    {
+      v: 1 as const, ws: WS, id: VAULT, seq: 0, owner: "alice", name: "Personal", members: ["alice"], epoch: 0,
+      keys: [wrapKey(d1), wrapKey(d2), wrapKey(d3)], at: 1200,
+    },
+    TAG.vault, d1.signer,
+  );
+
+  // 1. Unattested multi-root conflict ALWAYS fails closed (`undefined`, omitted from chains, listed in conflicts),
+  //    regardless of chain order, vaults, shared vaults, BoxCerts, or newer timestamps — Eve can never win by heuristics.
+  const a0 = mkGenesis(d1, 1000);
+  const gA = entryHash(a0);
+  const e0 = mkGenesis(eve, 9000);
+  const e1 = mkEntry(eve.log, 1, entryHash(e0), 9001, "device", devBody(d1));
+  const e2 = mkEntry(eve.log, 2, entryHash(e1), 9002, "device", devBody(d2));
+  const gE = entryHash(e0);
+  const bob = mkDevice("bob");
+  const teamVault: Vault = signed(
+    {
+      v: 1 as const, ws: WS, id: "v_01HZZZZZZZZZZZZZZZZZZZZZTM", seq: 0, owner: "bob", name: "Team",
+      members: ["bob", "alice"], epoch: 0,
+      keys: [wrapKey(bob, "v_01HZZZZZZZZZZZZZZZZZZZZZTM"), wrapKey(d1, "v_01HZZZZZZZZZZZZZZZZZZZZZTM")], at: 1300,
+    },
+    TAG.vault, bob.signer,
+  );
+  assert.equal(choose([[gE, [e0, e1, e2]], [gA, [a0]]], [vaultShared, teamVault], [certOf(d1, 1000), certOf(eve, 9_999_999_999)]).persons.get("alice"), undefined);
+  assert.equal(choose([[gA, [a0]], [gE, [e0, e1, e2]]], [vaultShared, teamVault], [certOf(d1, 1000), certOf(eve, 9_999_999_999)]).persons.get("alice"), undefined);
+  assert.deepEqual(
+    (personalVaultConflicts(WS, mkSources([[gA, [a0]], [gE, [e0, e1, e2]]])).alice ?? []).map((c) => entryHash(c[0] as Entry)),
+    [gA, gE].sort(),
+  );
+  assert.equal(personalVaultChains(WS, mkSources([[gA, [a0]], [gE, [e0, e1, e2]]])).alice, undefined);
+
+  // 2. Forged supersession by Eve (signer eve.log is NOT active on A2, and body.key !== sig.key) is ignored -> fails closed.
+  const a2_0 = mkGenesis(d1, 2800);
+  const gA2 = entryHash(a2_0);
+  const a2_1 = mkEntry(d1.log, 1, gA2, 2900, "device", devBody(d2));
+  const a2Chain = [a2_0, a2_1];
+  const f0 = mkGenesis(eve, 2500);
+  const f1 = mkEntry(eve.log, 1, entryHash(f0), 2501, "device", devBody(d1, { supersedes: [gA2] }));
+  assert.equal(choose([[entryHash(f0), [f0, f1]], [gA2, a2Chain]]).persons.get("alice"), undefined);
+  assert.deepEqual(
+    (personalVaultConflicts(WS, mkSources([[entryHash(f0), [f0, f1]], [gA2, a2Chain]])).alice ?? []).map((c) => entryHash(c[0] as Entry)),
+    [entryHash(f0), gA2].sort(),
+  );
+
+  // 3. Single surviving device d1 of multi-device root [d1, d2] (when d2 was lost) joins new chain P (begun by d3)
+  //    and self-signs `supersedes: [gA2]` -> P strictly supersedes A2 regardless of order, clearing conflicts.
+  const p0 = mkGenesis(d3, 2600);
+  const gP = entryHash(p0);
+  const p1 = mkEntry(d3.log, 1, gP, 2601, "device", devBody(d1));
+  const p2 = mkEntry(d1.log, 2, entryHash(p1), 2602, "device", devBody(d1, { supersedes: [gA2] }));
+  const pChain = [p0, p1, p2];
+  assert.equal(choose([[gA2, a2Chain], [gP, pChain]]).persons.get("alice"), gP);
+  assert.equal(choose([[gP, pChain], [gA2, a2Chain]]).persons.get("alice"), gP);
+  assert.deepEqual(personalVaultConflicts(WS, mkSources([[gA2, a2Chain], [gP, pChain]])), {});
+
+  // 4. restart() key reuse non-reversal and transitivity: oldR -> midR -> newR selects newR regardless of order.
+  const oldR = [mkGenesis(d1, 3000)];
+  const gOldR = entryHash(oldR[0]!);
+  const midR = [mkGenesis(d1, 3100, { supersedes: [gOldR] })];
+  const gMidR = entryHash(midR[0]!);
+  const newR = [mkGenesis(d1, 3200, { supersedes: [gMidR] })];
+  const gNewR = entryHash(newR[0]!);
+  assert.equal(choose([[gOldR, oldR], [gMidR, midR], [gNewR, newR]]).persons.get("alice"), gNewR);
+  assert.equal(choose([[gNewR, newR], [gOldR, oldR], [gMidR, midR]]).persons.get("alice"), gNewR);
+  assert.deepEqual(personalVaultConflicts(WS, mkSources([[gOldR, oldR], [gMidR, midR], [gNewR, newR]])), {});
+
+  // 5. Mutual cycle (c1 <-> c2): neither is strictly dropped -> fails closed (`undefined`, conflict reported).
+  const c1_0 = mkGenesis(d1, 4000);
+  const gC1 = entryHash(c1_0);
+  const c2_0 = mkGenesis(d1, 4100, { supersedes: [gC1] });
+  const gC2 = entryHash(c2_0);
+  const c1_1 = mkEntry(d1.log, 1, gC1, 4050, "device", devBody(d1, { supersedes: [gC2] }));
+  assert.equal(choose([[gC1, [c1_0, c1_1]], [gC2, [c2_0]]]).persons.get("alice"), undefined);
+  assert.deepEqual(
+    (personalVaultConflicts(WS, mkSources([[gC1, [c1_0, c1_1]], [gC2, [c2_0]]])).alice ?? []).map((c) => entryHash(c[0] as Entry)),
+    [gC1, gC2].sort(),
+  );
+
+  // 6. GET /vault/boxes surfaces full conflicting candidate chains in `conflicts` and always includes `conflicts: {}`
+  //    once resolved (distinguishing upgraded zero-conflict stations from legacy stations that omit `conflicts`).
+  const db = new DatabaseSync(":memory:");
+  try {
+    const vaults = new VaultStore(db);
+    let currentChains: [string, Entry[]][] = [[gA, [a0]], [gE, [e0, e1, e2]]];
+    const getBoxes = vaultRoutes({
+      vaults,
+      lock: () => choose(currentChains),
+      chains: () => personalVaultChains(WS, mkSources(currentChains)),
+      conflicts: () => personalVaultConflicts(WS, mkSources(currentChains)),
+      superseded: () => personalVaultSuperseded(WS, mkSources(currentChains)),
+      incomplete: () => personalVaultIncomplete(WS, mkSources(currentChains)),
+      boxed: () => {},
+    }).find((r) => r.method === "GET" && r.pattern.test("/vault/boxes"))!;
+    const req = { method: "GET", path: "/vault/boxes", query: [], headers: {}, body: Buffer.alloc(0), viewer: { sub: "bob", workspace: WS, email: "bob@x.com", name: "Bob", role: "member", device: d1.base.hex }, lang: "en" } as never;
+    const conflictedAns = await getBoxes.handle(req, []);
+    assert.equal(conflictedAns.status, 200);
+    const conflicted = JSON.parse(String(conflictedAns.body)) as {
+      chains?: Record<string, unknown[]>;
+      conflicts?: Record<string, Entry[][]>;
+      incomplete?: string[];
+    };
+    assert.deepEqual(
+      (conflicted.conflicts?.alice ?? []).map((c) => entryHash(c[0]!)),
+      [gA, gE].sort(),
+    );
+    assert.equal(conflicted.chains?.alice, undefined);
+    assert.equal(conflicted.incomplete, undefined);
+
+    currentChains = [[gA2, a2Chain], [gP, pChain]];
+    const resolvedAns = await getBoxes.handle(req, []);
+    assert.equal(resolvedAns.status, 200);
+    const resolved = JSON.parse(String(resolvedAns.body)) as {
+      chains?: Record<string, unknown[]>;
+      conflicts?: Record<string, Entry[][]>;
+      incomplete?: string[];
+    };
+    assert.deepEqual(resolved.conflicts, {});
+    assert.equal(entryHash((resolved.chains?.alice as Entry[])[0]!), gP);
+    assert.equal(resolved.incomplete, undefined);
+
+    // 7. Round 6 P1 #3: 32-root linear supersession chain selects R31 with empty `incomplete`;
+    //    33-root linear chain overflows cap -> fails closed (`chains.alice` omitted, `incomplete: ["alice"]` emitted
+    //    even though the retained 32-root prefix itself has a linear winner).
+    const linear33: [string, Entry[]][] = [];
+    let prevRoot = "";
+    for (let i = 0; i < 33; i++) {
+      const ge = mkGenesis(d1, 20000 + i, prevRoot === "" ? {} : { supersedes: [prevRoot] });
+      const gh = entryHash(ge);
+      linear33.push([gh, [ge]]);
+      prevRoot = gh;
+    }
+    currentChains = linear33.slice(0, 32);
+    assert.equal(choose(currentChains).persons.get("alice"), linear33[31]![0]);
+    assert.deepEqual(personalVaultIncomplete(WS, mkSources(currentChains)), []);
+    const ok32 = JSON.parse(String((await getBoxes.handle(req, [])).body)) as {
+      chains?: Record<string, unknown[]>;
+      incomplete?: string[];
+    };
+    assert.equal(entryHash((ok32.chains?.alice as Entry[])[0]!), linear33[31]![0]);
+    assert.equal(ok32.incomplete, undefined);
+
+    currentChains = linear33;
+    assert.equal(choose(currentChains).persons.get("alice"), undefined);
+    assert.deepEqual(personalVaultIncomplete(WS, mkSources(currentChains)), ["alice"]);
+    const over33 = JSON.parse(String((await getBoxes.handle(req, [])).body)) as {
+      chains?: Record<string, unknown[]>;
+      conflicts?: Record<string, Entry[][]>;
+      incomplete?: string[];
+    };
+    assert.equal(over33.chains?.alice, undefined, "overflowed 33-root chain must omit chains.alice");
+    assert.deepEqual(over33.incomplete, ["alice"], "GET /vault/boxes must emit explicit incomplete: ['alice']");
+    assert.ok((over33.conflicts?.alice ?? []).length > 0, "conflicts.alice still exported for older clients");
+  } finally {
+    db.close();
+  }
+});
+
+test("personalVaultLock member-input parity: orphaned historical vaults excluded; active workspace vaults and heardIn(ws) included", () => {
+  const active = person("u-active", 10);
+  const unseen = person("u-unseen", 20);
+  const departed = person("u-departed", 30);
+  const heardWs = person("u-heard", 40);
+  const otherWs = person("u-other", 50);
+
+  const activeSharedVault: Vault = signed(
+    { v: 1 as const, id: "v_shared", ws: WS, seq: 1, name: "Shared", owner: "u-unseen", epoch: 1, at: 10, members: ["u-unseen", "u-active"], keys: [] },
+    TAG.vault,
+    unseen.signer,
+  );
+  const orphanedDepartedVault: Vault = signed(
+    { v: 1 as const, id: "v_hist", ws: WS, seq: 1, name: "Hist", owner: "u-departed", epoch: 1, at: 10, members: ["u-departed"], keys: [] },
+    TAG.vault,
+    departed.signer,
+  );
+
+  const src = {
+    chains: {
+      version: () => 0,
+      every: () => [active, unseen, departed, heardWs, otherWs].map((p) => [p.genesis, p.chain] as [string, unknown[]]),
+      heardIn: (w: string) => (w === WS ? [[heardWs.genesis, heardWs.chain] as [string, unknown[]]] : []),
+    },
+    members: {
+      version: () => 0,
+      members: () => new Map([["u-active", "active@x.test"]]),
+    },
+  };
+  const vHeld = {
+    version: () => 0,
+    vaults: () => [activeSharedVault, orphanedDepartedVault],
+    boxes: () => [],
+    certOk: okCert,
+  };
+
+  const lock = personalVaultLock({}, WS, src, vHeld);
+  const chains = personalVaultChains(WS, src, vHeld);
+
+  assert.ok(lock.members.has("u-active") && chains["u-active"], "active member stays included");
+  assert.ok(lock.members.has("u-unseen") && chains["u-unseen"], "unseen owner/member of active workspace vault stays included");
+  assert.ok(lock.members.has("u-heard") && chains["u-heard"], "chain explicitly heardIn(ws) stays included");
+  assert.equal(lock.members.has("u-departed"), false, "orphaned historical vault of departed member must be excluded from lock.members");
+  assert.equal(chains["u-departed"], undefined, "orphaned historical vault of departed member must be excluded from chains");
+  assert.equal(lock.members.has("u-other"), false, "other-workspace member must stay excluded");
+  assert.equal(chains["u-other"], undefined, "other-workspace member must stay excluded from chains");
+
+  // Once the last active member leaves (`members` empty), the active workspace vault is no longer active either.
+  const emptyMembersSrc = {
+    chains: src.chains,
+    members: { version: () => 1, members: () => new Map<string, string>() },
+  };
+  const emptyLock = personalVaultLock({}, WS, emptyMembersSrc, vHeld);
+  const emptyChains = personalVaultChains(WS, emptyMembersSrc, vHeld);
+  assert.equal(emptyLock.members.has("u-unseen"), false, "vault with no active members must not re-admit unseen/departed subjects");
+  assert.equal(emptyChains["u-unseen"], undefined);
+  assert.equal(emptyLock.members.has("u-departed"), false);
+  assert.ok(emptyLock.members.has("u-heard") && emptyChains["u-heard"], "heardIn(ws) remains included");
+});
+
+test("Round 8: legacy same-key restart shim, security boundaries, and heard-only subject conflict/incomplete visibility", async () => {
+  const mkEntry = (sub: string, signer: Key, seq: number, prev: string | null, at: number, kind: string, body: unknown): Entry => {
+    const e = { v: 1, ws: `person:${sub}`, seq, prev, at, kind, body } as Omit<Entry, "sig">;
+    return { ...e, sig: { key: signer.id, alg: "Ed25519" as const, sig: signer.sign(lockBytes(entryHash(e as Entry))) } } as Entry;
+  };
+  const mkDevice = (label: string) => ({ log: ed(), base: ed(), signer: ed(), box: newBoxPair(), label });
+  const certOf = (d: ReturnType<typeof mkDevice>, boxAt = 1000): BoxCert =>
+    signed({ v: 1 as const, ws: WS, device: d.base.hex, box: d.box.pub, at: boxAt }, TAG.box, d.signer);
+  const devBody = (d: ReturnType<typeof mkDevice>, extra: Record<string, unknown> = {}) => ({
+    key: d.log.id, id: d.base.hex, label: d.label, sign_key: d.signer.id, ...extra,
+  });
+  const mkGenesis = (sub: string, d: ReturnType<typeof mkDevice>, at: number, extra: Record<string, unknown> = {}) =>
+    mkEntry(sub, d.log, 0, null, at, "genesis", { sub, device: devBody(d, extra) });
+  const mkSources = (chains: [string, Entry[]][], members = new Map([["alice", "alice@x.com"]]), heard: [string, Entry[]][] = []) => ({
+    chains: {
+      version: () => 0,
+      every: () => chains as [string, unknown[]][],
+      heardIn: (w: string) => (w === WS ? (heard as [string, unknown[]][]) : []),
+    },
+    members: { version: () => 0, members: () => members },
+  });
+
+  const d1 = mkDevice("d1"), d2 = mkDevice("d2"), eve = mkDevice("eve");
+
+  // 1. Legacy OLDEST_CORE same-personal-key restart (same active genesisKey, no supersedes):
+  //    selects deterministically regardless of chain order, clears conflicts, and NEVER leaks un-superseded sibling into superseded.
+  const legOld0 = mkGenesis("alice", d1, 1000);
+  const gLegOld = entryHash(legOld0);
+  const legNew0 = mkGenesis("alice", d1, 2000);
+  const gLegNew = entryHash(legNew0);
+  const legThird0 = mkGenesis("alice", d1, 1500);
+  const gLegThird = entryHash(legThird0);
+  const ab = personalVaultLock({}, WS, mkSources([[gLegOld, [legOld0]], [gLegNew, [legNew0]], [gLegThird, [legThird0]]]), held([], []));
+  const ba = personalVaultLock({}, WS, mkSources([[gLegThird, [legThird0]], [gLegNew, [legNew0]], [gLegOld, [legOld0]]]), held([], []));
+  assert.equal(ab.persons.get("alice"), gLegNew, "newest legacy same-key root wins when no vault/box certs exist");
+  assert.equal(ba.persons.get("alice"), gLegNew, "selection is order-independent");
+  assert.deepEqual(personalVaultConflicts(WS, mkSources([[gLegOld, [legOld0]], [gLegNew, [legNew0]]])), {});
+  assert.deepEqual(personalVaultSuperseded(WS, mkSources([[gLegOld, [legOld0]], [gLegNew, [legNew0]]])), {}, "un-superseded legacy sibling must not appear in superseded");
+
+  // 2. Legacy same-key tie-breaking: own vault > newest valid box cert > newest timestamp.
+  const d1SignerOld = mkDevice("d1-old-signer");
+  const legVault0 = mkEntry("alice", d1.log, 0, null, 1000, "genesis", {
+    sub: "alice",
+    device: { key: d1.log.id, id: d1.base.hex, label: "d1", sign_key: d1SignerOld.signer.id },
+  });
+  const gLegVault = entryHash(legVault0);
+  const ownVault: Vault = signed(
+    { v: 1 as const, ws: WS, id: VAULT, seq: 0, owner: "alice", name: "Personal", members: ["alice"], epoch: 0, keys: [], at: 1100 },
+    TAG.vault, d1SignerOld.signer,
+  );
+  assert.equal(
+    personalVaultLock({}, WS, mkSources([[gLegNew, [legNew0]], [gLegVault, [legVault0]]]), held([ownVault], [])).persons.get("alice"),
+    gLegVault,
+    "legacy same-key root with own vault wins over newer root without vault",
+  );
+  const boxCertOld: BoxCert = signed(
+    { v: 1 as const, ws: WS, device: d1.base.hex, box: d1.box.pub, at: 5000 },
+    TAG.box, d1SignerOld.signer,
+  );
+  assert.equal(
+    personalVaultLock({}, WS, mkSources([[gLegNew, [legNew0]], [gLegVault, [legVault0]]]), held([], [boxCertOld])).persons.get("alice"),
+    gLegVault,
+    "legacy same-key root with valid box cert wins over newer root without cert",
+  );
+
+  // 3. Security boundaries: revoked genesisKey, Eve chain alongside legacy restart, distinct genesis keys,
+  //    and concurrent upgraded forks with supersedes ALL fail closed into conflicts.
+  const revAdd = mkEntry("alice", d1.log, 1, gLegOld, 1001, "device", devBody(d2));
+  const revDel = mkEntry("alice", d1.log, 2, entryHash(revAdd), 1002, "device.remove", { key: d1.log.id });
+  assert.equal(
+    personalVaultLock({}, WS, mkSources([[gLegOld, [legOld0, revAdd, revDel]], [gLegNew, [legNew0]]]), held([], [])).persons.get("alice"),
+    undefined,
+    "revoked genesis key on one chain must NOT trigger legacy same-key shim",
+  );
+  const eve0 = mkGenesis("alice", eve, 3000);
+  const gEve = entryHash(eve0);
+  assert.equal(
+    personalVaultLock({}, WS, mkSources([[gLegOld, [legOld0]], [gLegNew, [legNew0]], [gEve, [eve0]]]), held([], [])).persons.get("alice"),
+    undefined,
+    "Eve chain alongside legacy same-key restart must fail closed",
+  );
+  const base0 = mkGenesis("alice", d1, 500);
+  const gBase = entryHash(base0);
+  const forkA0 = mkGenesis("alice", d1, 600, { supersedes: [gBase] });
+  const forkB0 = mkGenesis("alice", d1, 700, { supersedes: [gBase] });
+  assert.equal(
+    personalVaultLock({}, WS, mkSources([[gBase, [base0]], [entryHash(forkA0), [forkA0]], [entryHash(forkB0), [forkB0]]]), held([], [])).persons.get("alice"),
+    undefined,
+    "concurrent upgraded restarts both carrying supersedes must still fail closed",
+  );
+
+  // 4. Fix 4 (P2 #2): heard-only subject (not in members or vaults) with conflicts or >32 incomplete
+  //    stays in lock.members (with 0 devices/persons) so GET /vault/boxes exports its conflicts & incomplete.
+  const h1 = mkGenesis("heard-only", d1, 1000);
+  const h2 = mkGenesis("heard-only", d2, 1001);
+  const heardConflict: [string, Entry[]][] = [[entryHash(h1), [h1]], [entryHash(h2), [h2]]];
+  const emptyMembers = new Map([["viewer", "viewer@x.com"]]);
+  const heardSrc = mkSources(heardConflict, emptyMembers, heardConflict);
+  const heardLock = personalVaultLock({}, WS, heardSrc, held([], []));
+  assert.ok(heardLock.members.has("heard-only"), "heard-only conflicted sub must be in lock.members");
+  assert.equal(heardLock.persons.get("heard-only"), undefined, "heard-only conflicted sub has no selected person root");
+  assert.equal(heardLock.devices.size, 0, "heard-only conflicted sub admits zero devices");
+
+  const db = new DatabaseSync(":memory:");
+  try {
+    const vaults = new VaultStore(db);
+    let currentSrc = heardSrc;
+    const getBoxes = vaultRoutes({
+      vaults,
+      lock: () => personalVaultLock({}, WS, currentSrc, held([], [])),
+      chains: () => personalVaultChains(WS, currentSrc, held([], [])),
+      conflicts: () => personalVaultConflicts(WS, currentSrc, held([], [])),
+      superseded: () => personalVaultSuperseded(WS, currentSrc, held([], [])),
+      incomplete: () => personalVaultIncomplete(WS, currentSrc, held([], [])),
+      boxed: () => {},
+    }).find((r) => r.method === "GET" && r.pattern.test("/vault/boxes"))!;
+    const req = { method: "GET", path: "/vault/boxes", query: [], headers: {}, body: Buffer.alloc(0), viewer: { sub: "viewer", workspace: WS, email: "viewer@x.com", name: "V", role: "member", device: d1.base.hex }, lang: "en" } as never;
+    const res1 = JSON.parse(String((await getBoxes.handle(req, [])).body)) as { conflicts?: Record<string, Entry[][]>; incomplete?: string[] };
+    assert.equal((res1.conflicts?.["heard-only"] ?? []).length, 2, "GET /vault/boxes must export conflicts for heard-only subject");
+
+    const over33: [string, Entry[]][] = [];
+    let prevR = "";
+    for (let i = 0; i < 33; i++) {
+      const ge = mkGenesis("heard-over", d1, 30000 + i, prevR === "" ? {} : { supersedes: [prevR] });
+      const gh = entryHash(ge);
+      over33.push([gh, [ge]]);
+      prevR = gh;
+    }
+    currentSrc = mkSources(over33, emptyMembers, over33);
+    const res2 = JSON.parse(String((await getBoxes.handle(req, [])).body)) as { conflicts?: Record<string, Entry[][]>; incomplete?: string[] };
+    assert.deepEqual(res2.incomplete, ["heard-over"], "GET /vault/boxes must export incomplete for heard-only subject");
+    assert.ok((res2.conflicts?.["heard-over"] ?? []).length > 0, "GET /vault/boxes must export conflicts for heard-only overflowed subject");
   } finally {
     db.close();
   }
