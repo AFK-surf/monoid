@@ -14,35 +14,12 @@ test "machine_logins: darwin prefers keychain and falls back only on exit 44" {
     Unreadable => ()
     _ => panic("expected Unreadable on exit 36")
   }
-  // Darwin: keychain Found wins without touching file
-  let mut file_called = false
-  let ok_kc = decide_claude_creds(
-    "darwin",
-    fn() -> KeychainRead { KeychainRead::Found(valid_kc) },
-    fn() -> Option[String] { file_called = true; Some(valid_file) },
-  )
-  debug_assert(ok_kc && !file_called, "darwin keychain hit does not read file")
-  // Darwin: keychain Missing (exit 44) falls back to file
-  let ok_fb = decide_claude_creds(
-    "darwin",
-    fn() -> KeychainRead { KeychainRead::Missing },
-    fn() -> Option[String] { Some(valid_file) },
-  )
-  debug_assert(ok_fb, "darwin exit 44 falls back to credentials file")
-  // Darwin: keychain Unreadable (locked/denied) fails closed and never falls back to file
-  let mut file_called_locked = false
-  let ok_locked = decide_claude_creds(
-    "darwin",
-    fn() -> KeychainRead { KeychainRead::Unreadable },
-    fn() -> Option[String] { file_called_locked = true; Some(valid_file) },
-  )
-  debug_assert(!ok_locked && !file_called_locked, "darwin unreadable keychain fails closed")
-  // Linux: skips keychain and reads file directly
-  let mut kc_called_linux = false
-  let ok_linux = decide_claude_creds(
-    "linux",
-    fn() -> KeychainRead { kc_called_linux = true; KeychainRead::Unreadable },
-    fn() -> Option[String] { Some(valid_file) },
-  )
-  debug_assert(ok_linux && !kc_called_linux, "linux reads file directly without keychain")
+  // Darwin: an item read decides; locked or denied fails closed; only exit 44 goes on to the file
+  debug_assert(keychain_decides(Some(KeychainRead::Found(valid_kc))) == Some(true), "darwin keychain hit decides")
+  debug_assert(keychain_decides(Some(KeychainRead::Found("{}"))) == Some(false), "darwin keychain item without a token is unusable")
+  debug_assert(keychain_decides(Some(KeychainRead::Unreadable)) == Some(false), "darwin unreadable keychain fails closed")
+  debug_assert(keychain_decides(Some(KeychainRead::Missing)).is_none(), "darwin exit 44 falls back to credentials file")
+  // Not macOS: no Keychain, the file decides
+  debug_assert(keychain_decides(None).is_none(), "linux reads file directly without keychain")
+  debug_assert(parse_claude_creds_json(valid_file), "file credentials parsed")
 }

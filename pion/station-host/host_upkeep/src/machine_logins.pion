@@ -231,30 +231,26 @@ fn read_claude_keychain(w : World, t : host_runtime::CancelToken, path : String)
   }
 }
 
-fn decide_claude_creds(os : String, read_kc : () -> KeychainRead, read_file : () -> Option[String]) -> Bool {
-  if os == "darwin" {
-    match read_kc() {
-      Found(text) => return parse_claude_creds_json(text)
-      Unreadable => return false
-      Missing => ()
-    }
-  }
-  match read_file() {
-    Some(raw) => parse_claude_creds_json(raw)
-    None => false
+// What Claude Code's Keychain item settles (`None`: read `.credentials.json`): an item read decides, one that cannot be
+// read (locked, denied) fails closed, and only one missing (exit 44) or no Keychain at all (not macOS) goes on to the file.
+// (No closures over `World` here: a probe's closures over it crashed the contract host in glibc's mutex code.)
+fn keychain_decides(kc : Option[KeychainRead]) -> Option[Bool] {
+  match kc {
+    Some(Found(text)) => Some(parse_claude_creds_json(text))
+    Some(Unreadable) => Some(false)
+    Some(Missing) | None => None
   }
 }
 
 fn claude_creds_usable_for(w : World, t : host_runtime::CancelToken, os : String, path : String) -> Bool {
-  decide_claude_creds(
-    os,
-    fn() -> KeychainRead { read_claude_keychain(w, t, path) },
-    fn() -> Option[String] {
-      let home = env_get(w, "HOME").unwrap_or("")
-      if home == "" { return None }
-      match fs_read(w, home + "/.claude/.credentials.json") { Ok(s) => Some(s); Err(_) => None }
-    },
-  )
+  let kc = if os == "darwin" { Some(read_claude_keychain(w, t, path)) } else { None }
+  match keychain_decides(kc) {
+    Some(v) => return v
+    None => ()
+  }
+  let home = env_get(w, "HOME").unwrap_or("")
+  if home == "" { return false }
+  match fs_read(w, home + "/.claude/.credentials.json") { Ok(raw) => parse_claude_creds_json(raw); Err(_) => false }
 }
 
 // Last machine logins reading for `GET /admin-api/overview` (non-blocking; triggers background refresh if stale).
