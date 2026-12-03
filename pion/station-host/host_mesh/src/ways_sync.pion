@@ -284,6 +284,7 @@ fn Plane::sync_ways_look(self : Plane, now : Int64, secs : Int64) -> Unit {
   let listed = store.memberships(secs.to_double())
   let active_keys : Map[String, Bool] = Map::new()
   let mut capped = false
+  let mut deferred = false
   for m in listed {
     let ws = m.workspace
     let fp = ways_fingerprint(self.ways, ws)
@@ -297,7 +298,10 @@ fn Plane::sync_ways_look(self : Plane, now : Int64, secs : Int64) -> Unit {
       if pid == self.client.key.id { continue }
       let k = ways_sync_key(ws, pid)
       active_keys.set(k, true)
-      if self.ways_sync.inflight.contains(k) { continue }
+      if self.ways_sync.inflight.contains(k) {
+        if self.ways_sync.level.get(k) != Some(fp) { deferred = true }
+        continue
+      }
       if self.ways_sync.level.get(k) == Some(fp) { continue }
       match self.ways_sync.retries.get(k) {
         Some((_, due)) if now < due => continue
@@ -321,7 +325,7 @@ fn Plane::sync_ways_look(self : Plane, now : Int64, secs : Int64) -> Unit {
     for k in self.ways_sync.retries.keys() { if !active_keys.contains(k) { drop_retries.push(k) } }
     for k in drop_retries { let _ = self.ways_sync.retries.remove(k) }
   }
-  self.ways_sync.dirty = capped
+  self.ways_sync.dirty = capped || deferred
 }
 
 fn Plane::sync_ways_tick(self : Plane, now : Int64, secs : Int64) -> Unit {
@@ -428,5 +432,5 @@ fn Plane::drain_ways_sync_replies(self : Plane, now : Int64, secs : Int64) -> Un
     }
   }
   self.ways_sync.draining = false
-  if any_freed { self.sync_ways_look(now, secs) }
+  if any_freed && self.ways_sync.dirty { self.sync_ways_look(now, secs) }
 }

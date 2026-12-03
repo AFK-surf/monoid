@@ -383,6 +383,7 @@ fn Plane::sync_locks_look(self : Plane, now : Int64, secs : Int64) -> Unit {
   }
   let active_keys : Map[String, Bool] = Map::new()
   let mut capped = false
+  let mut deferred = false
   for tgt in targets {
     let (ws, ws_opt, roster) = tgt
     // One read of what is kept a round: a lock read as broken (it or its `.off` unreadable now) or a `.off` that
@@ -421,8 +422,12 @@ fn Plane::sync_locks_look(self : Plane, now : Int64, secs : Int64) -> Unit {
           match allowed { Some(ap) if !ap.contains(pid) => continue; _ => () }
           let k = lock_sync_key(ws, pid)
           active_keys.set(k, true)
+          if self.lock_sync.inflight.contains(k) {
+            if self.lock_sync.level.get(k) != Some(kept_fp) { deferred = true }
+            continue
+          }
+          if self.lock_sync.level.get(k) == Some(kept_fp) { continue }
           if self.lock_sync.inflight.length() >= LOCK_SYNC_MAX_INFLIGHT { capped = true; continue }
-          if self.lock_sync.level.get(k) == Some(kept_fp) || self.lock_sync.inflight.contains(k) { continue }
           match self.lock_sync.retries.get(k) {
             Some((_, due_at)) if now < due_at => continue
             _ => ()
@@ -443,8 +448,12 @@ fn Plane::sync_locks_look(self : Plane, now : Int64, secs : Int64) -> Unit {
           if pid.length() == 0 || pid == self.client.key.id || !named.contains(pid) { continue }
           let k = lock_sync_key(ws, pid)
           active_keys.set(k, true)
+          if self.lock_sync.inflight.contains(k) {
+            if self.lock_sync.level.get(k) != Some(word) { deferred = true }
+            continue
+          }
+          if self.lock_sync.level.get(k) == Some(word) { continue }
           if self.lock_sync.inflight.length() >= LOCK_SYNC_MAX_INFLIGHT { capped = true; continue }
-          if self.lock_sync.level.get(k) == Some(word) || self.lock_sync.inflight.contains(k) { continue }
           match self.lock_sync.retries.get(k) {
             Some((_, due_at)) if now < due_at => continue
             _ => ()
@@ -462,7 +471,7 @@ fn Plane::sync_locks_look(self : Plane, now : Int64, secs : Int64) -> Unit {
       let _ = self.lock_sync.retries.remove(rk)
     }
   }
-  self.lock_sync.dirty = capped
+  self.lock_sync.dirty = capped || deferred
 }
 
 // Drain completed lock-sync peer replies without blocking (called on every Plane loop tick).
@@ -700,5 +709,5 @@ fn Plane::drain_lock_sync_replies(self : Plane, now : Int64, secs : Int64) -> Un
     }
   }
   self.lock_sync.draining = false
-  if any_freed { self.sync_locks_look(now, secs) }
+  if any_freed && self.lock_sync.dirty { self.sync_locks_look(now, secs) }
 }

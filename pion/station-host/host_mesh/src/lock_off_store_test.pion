@@ -500,7 +500,7 @@ test "a pinned moved chain whose root's log turned it off still exchanges lock.k
   debug_assert(!a.lock_sync.retries.contains(key) && a.lock_sync.level.get(key) is Some(_), "A done with B")
 }
 
-test "a local lock change arriving while lock.put is in flight syncs as soon as the put answers" {
+test "a local lock change arriving while lock.offer is in flight syncs as soon as the offer answers" {
   let st_a = lp_pub_hex(lp_seed(330))
   let st_b = lp_pub_hex(lp_seed(331))
   let st_c = lp_pub_hex(lp_seed(332))
@@ -521,21 +521,21 @@ test "a local lock change arriving while lock.put is in flight syncs as soon as 
   let b = lo_plane(store_b, 331, st_b, true)
   let key = lock_sync_key(ws, st_b)
   a.sync_locks_look(1000L, 1700000110L)
-  // Carry lock.kept -> A transitions to LockSyncPhase::Put sending e1 to B.
+  // Carry lock.kept -> A transitions to LockSyncPhase::Offer sending e1 to B.
   debug_assert(lo_carry(a, b, 1000L, 1700000110L) == 1, "carry lock.kept")
   a.drain_lock_sync_replies(1000L, 1700000110L)
-  let mut putting = false
+  let mut offering = false
   for t in a.lock_sync.pending.keys() {
-    match a.lock_sync.pending.get(t) { Some(p) if p.phase is LockSyncPhase::Put => putting = true; _ => () }
+    match a.lock_sync.pending.get(t) { Some(p) if p.phase is LockSyncPhase::Offer(_) => offering = true; _ => () }
   }
-  debug_assert(putting && a.lock_sync.inflight.contains(key), "lock.put(e1) in flight")
-  // A newer local lock entry e2 arrives while lock.put(e1) is still in flight; sync_locks_look skips the peer and clears dirty.
+  debug_assert(offering && a.lock_sync.inflight.contains(key), "lock.offer(e1) in flight")
+  // A newer local lock entry e2 arrives while lock.offer(e1) is still in flight; sync_locks_look skips the peer but keeps dirty set.
   debug_assert(store_a.keep_lock([lo_entry(e2.raw_json)], Some(1700000105.0), ws=None, fork=false).is_ok(), "A adds e2")
   a.mark_lock_sync_dirty()
   a.sync_locks_look(1000L, 1700000110L)
-  debug_assert(a.lock_sync.inflight.contains(key) && !a.lock_sync.dirty, "dirty cleared while lock.put is still in flight")
-  // Completing lock.put(e1) must immediately start a follow-up sync for e2 even though dirty was cleared.
-  debug_assert(lo_carry(a, b, 1000L, 1700000110L) == 1, "carry lock.put(e1)")
+  debug_assert(a.lock_sync.inflight.contains(key) && a.lock_sync.dirty, "dirty kept while lock.offer is still in flight")
+  // Completing lock.offer(e1) must immediately start a follow-up sync for e2.
+  debug_assert(lo_carry(a, b, 1000L, 1700000110L) == 1, "carry lock.offer(e1)")
   a.drain_lock_sync_replies(1000L, 1700000110L)
   debug_assert(a.lock_sync.inflight.contains(key) && a.net.active.length() == 1, "follow-up lock.kept started immediately")
   lo_settle(a, b, 1000L, 1700000110L)
