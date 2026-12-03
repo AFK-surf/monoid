@@ -36,7 +36,7 @@ struct MachineLoginsStore {
   opened : Map[String, Bool]
   owed : Map[String, Bool]
   wanted : Map[String, Bool]
-  reading : Map[String, Bool]
+  reading : Map[String, Int64]
   /// The latest read or word of each: an older read landing after it is dropped.
   seqs : Map[String, Int64]
   mut epoch : Int64
@@ -149,12 +149,13 @@ fn ClientCore::machine_login_screen(self : ClientCore, st : String, id : String)
 fn ClientCore::read_machine_logins(self : ClientCore, st : String, then : (Int) -> Unit = fn(_ : Int) -> Unit { () }) -> Bool {
   let seq = self.ml_next_seq(st)
   let epoch = self.machine_logins.epoch
+  // (a read let go of as it lands, by its own number: a word told meanwhile moves `seqs` on, never this)
   let landed = fn() -> Unit {
-    if self.machine_logins.epoch == epoch && self.machine_logins.seqs.get(st) == Some(seq) {
+    if self.machine_logins.epoch == epoch && self.machine_logins.reading.get(st) == Some(seq) {
       self.machine_logins.reading.remove(st)
     }
   }
-  self.machine_logins.reading.set(st, true)
+  self.machine_logins.reading.set(st, seq)
   let asked = self.station_get_k(st, "/machine-logins", "machine-logins", fn(got : StationGot) -> Unit {
     landed()
     match got {
@@ -184,7 +185,7 @@ fn ClientCore::read_machine_logins(self : ClientCore, st : String, then : (Int) 
     then(-1)
   })
   if !asked {
-    self.machine_logins.reading.remove(st)
+    landed()
     self.machine_logins.owed.set(st, true)
     then(-1)
   }

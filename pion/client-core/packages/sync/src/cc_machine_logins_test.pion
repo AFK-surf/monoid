@@ -272,3 +272,22 @@ test "machine logins: a card waiting for its station says it is offline as its l
   let after = base_codec::json_stringify(base_codec::json_arr(ops_frames(core)))
   mlc_must(!after.contains("\"state\":\"code\""), "nothing more once held: " + after)
 }
+
+test "machine logins: a read a word overtook still lets go of its turn, so a new authorization reads them again" {
+  let rt = effect::Runtime::new()
+  let st = HeldStation::new()
+  let core = mlc_core(rt, st)
+  let station = OPS_WS + "/st1"
+  let _ = mlc_sub(core, 1, "machineLogins", "")
+  core.machine_logins_stream_opened(station)
+  let _ = rt.run_ready()
+  // a word told while the read is on its way: the read lands for nothing, its turn let go of all the same
+  core.station_memory_told(station, "machine-logins", mlc_json("{\"login\":{\"id\":\"l1\",\"state\":\"code\"}}"))
+  rdc_answer(st, "GET /machine-logins", 0, 200, "{\"logins\":[]}")
+  let _ = rt.run_ready()
+  mlc_must(core.machine_logins.reading.length() == 0, "no read left on its way")
+  let _ = core.auth.bump_workspace(OPS_WS)
+  let _ = mlc_sub(core, 2, "machineLogins", "")
+  let _ = rt.run_ready()
+  mlc_must(rdc_asked(st, "GET /machine-logins") == 2, "read again in the new authorization: " + st.seen.join(" | "))
+}
