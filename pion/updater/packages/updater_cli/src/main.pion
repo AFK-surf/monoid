@@ -873,6 +873,19 @@ fn cmd_stage_slot(args : Array[String]) -> Int {
         return 1
       }
       if base_prev > 0L {
+        let prev_dir = join_path(releases_dir, base_prev.to_string())
+        let prev_marker = join_path(prev_dir, ".updater-slot-verified")
+        if !updater_sys::exists(prev_marker) {
+          match updater_sys::file_sha256(slot_exe_path(root, base_prev, rel_exe)) {
+            Some(ph) => {
+              let _ = updater_sys::write_text_atomic(
+                prev_marker,
+                "build=" + base_prev.to_string() + "\nsha256=" + updater_core::ascii_lower(ph) + "\n",
+              )
+            }
+            None => ()
+          }
+        }
         let init_st = updater_core::initial_state(base_prev, now_unix=now_unix)
         match updater_core::mark_staged(init_st, build, slot_dir, now_unix, allow_downgrade=allow_downgrade, staged_sha256=exe_sha) {
           Ok(ns) => {
@@ -905,6 +918,52 @@ fn cmd_stage_slot(args : Array[String]) -> Int {
       }
     }
     Some(cur_st) => {
+      // If `state.json` references a `current_build` whose slot no longer exists under `root`
+      // (e.g. after uninstall+reinstall or changing install root), never stage with a broken rollback
+      // target: preserve `bad_builds` quarantine and re-initialize `build` cleanly (or over `--prev-build`).
+      let cur_slot_ok = cur_st.current_build > 0L && updater_sys::is_exec(slot_exe_path(root, cur_st.current_build, rel_exe))
+      if !cur_slot_ok {
+        if !allow_downgrade && updater_core::is_bad_build(cur_st, build) {
+          log_msg(state_dir, "stage-slot: refused quarantined build=" + build.to_string())
+          let _ = updater_sys::lock_release(lock_h)
+          updater_sys::write_stderr("stage-slot: build " + build.to_string() + " is quarantined\n")
+          return 1
+        }
+        if !updater_sys::write_text_atomic(join_path(slot_dir, ".updater-slot-verified"), marker_body) {
+          let _ = updater_sys::lock_release(lock_h)
+          updater_sys::write_stderr("stage-slot: failed to write slot verification marker\n")
+          return 1
+        }
+        let reset_base = updater_core::initial_state(build, now_unix=now_unix)
+        let reset_st = updater_core::UpdaterState::{
+          schema_version: reset_base.schema_version,
+          phase: reset_base.phase,
+          current_build: build,
+          previous_build: 0L,
+          pending_build: 0L,
+          trial_build: 0L,
+          trial_nonce: "",
+          trial_pid: 0L,
+          trial_attempts: 0,
+          max_trial_attempts: reset_base.max_trial_attempts,
+          staged_path: "",
+          staged_sha256: "",
+          backup_path: "",
+          target_path: "",
+          bad_builds: cur_st.bad_builds,
+          last_error: "",
+          updated_at: now_unix,
+        }
+        if !save_state(state_dir, reset_st) {
+          let _ = updater_sys::lock_release(lock_h)
+          updater_sys::write_stderr("stage-slot: failed to persist reset state.json\n")
+          return 1
+        }
+        let _ = save_lkg(state_dir, build)
+        log_msg(state_dir, "stage-slot: previous slot missing under root; initialized fresh slot build=" + build.to_string())
+        let _ = updater_sys::lock_release(lock_h)
+        return 0
+      }
       if cur_st.current_build == build &&
       (updater_core::phase_eq(cur_st.phase, updater_core::Phase::Idle) ||
         updater_core::phase_eq(cur_st.phase, updater_core::Phase::Committed)) {
@@ -1470,6 +1529,42 @@ fn gc_old_slots(root : String, st : updater_core::UpdaterState, state_dir : Stri
       log_msg(state_dir, "launch-slot: GC removed old slot build=" + b.to_string())
     }
   }
+  // Also reclaim interrupted `<build>.staging-<pid>` / `<build>.replaced-<pid>` / `.staging.<pid>` dirs whose owner PID exited.
+  let all_entries = updater_sys::list_dir(releases_dir)
+  for i in 0..<all_entries.length() {
+    let name = all_entries[i]
+    let mut pid_str = ""
+    let n = name.length()
+    for j in 0..<n {
+      if j + 9 < n && name.slice(j, j + 9) == ".staging-" {
+        pid_str = name.slice(j + 9, n)
+        break
+      }
+      if j + 10 < n && name.slice(j, j + 10) == ".replaced-" {
+        pid_str = name.slice(j + 10, n)
+        break
+      }
+      if j + 9 < n && name.slice(j, j + 9) == ".staging." {
+        pid_str = name.slice(j + 9, n)
+        break
+      }
+      if j + 10 < n && name.slice(j, j + 10) == ".replaced." {
+        pid_str = name.slice(j + 10, n)
+        break
+      }
+    }
+    if pid_str.length() > 0 {
+      match updater_core::parse_nonneg_i64(pid_str) {
+        Some(owner_pid) => if owner_pid > 0L && !updater_sys::pid_alive(owner_pid) {
+          let p = join_path(releases_dir, name)
+          if updater_sys::rm_rf(p) {
+            log_msg(state_dir, "launch-slot: GC removed stale temp dir " + name)
+          }
+        }
+        None => ()
+      }
+    }
+  }
 }
 
 fn cmd_launch_slot(args : Array[String]) -> Int {
@@ -1620,14 +1715,13 @@ fn cmd_launch_slot(args : Array[String]) -> Int {
         if st.trial_pid > 0L && updater_sys::pid_alive(st.trial_pid) {
           log_msg(state_dir, "launch-slot: trial build=" + st.trial_build.to_string() + " pid=" + st.trial_pid.to_string() + " is already running; leaving state untouched")
           let _ = updater_sys::lock_release(lock_h)
-          // Forward protocol/URL passthrough arguments (if any) without mutating state or injecting trial nonce.
-          if app_args.length() > 0 {
-            let fwd_exe = slot_exe_path(root, st.trial_build, rel_exe)
-            let fwd_argv : Array[String] = [fwd_exe]
-            for i in 0..<app_args.length() { fwd_argv.push(app_args[i]) }
-            let _ = updater_sys::setenv("STILLFAIL_UPDATER_NONCE", "")
-            let _ = updater_sys::spawn_detached(fwd_exe, fwd_argv, cwd=join_path(releases_dir, st.trial_build.to_string()))
-          }
+          // Forward launch (window focus and/or protocol/URL passthrough args) to the live trial binary
+          // without mutating state or injecting trial nonce so single-instance IPC activates the window.
+          let fwd_exe = slot_exe_path(root, st.trial_build, rel_exe)
+          let fwd_argv : Array[String] = [fwd_exe]
+          for i in 0..<app_args.length() { fwd_argv.push(app_args[i]) }
+          let _ = updater_sys::setenv("STILLFAIL_UPDATER_NONCE", "")
+          let _ = updater_sys::spawn_detached(fwd_exe, fwd_argv, cwd=join_path(releases_dir, st.trial_build.to_string()))
           return 0
         }
         // Previous trial process exited without committing health!
@@ -1720,7 +1814,10 @@ fn cmd_launch_slot(args : Array[String]) -> Int {
   }
 
   let child_pid = match updater_sys::spawn_detached(exe, spawn_argv, cwd=slot_dir) {
-    Ok(p) => p
+    Ok(p) => {
+      log_msg(state_dir, "launch-slot: launched build=" + run_build.to_string() + " pid=" + p.to_string())
+      p
+    }
     Err(e) => {
       log_msg(state_dir, "launch-slot: failed to spawn " + exe + ": " + e)
       if in_trial && st.previous_build > 0L {

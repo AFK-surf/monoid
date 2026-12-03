@@ -213,12 +213,9 @@ check "in the desktop app's folder under its program's name: mbui's 0.1.$N ($(ve
 IFS='|' read -r KEY2 INTO2 NOW <<< "$(entry)"
 check "the uninstall entry the desktop app's installer made taken over ($KEY2: $NAME $NOW)" \
   '[ "$KEY2" = "$KEY" ] && [ "$NOW" = 0.1.$N ] && [ "$(cygpath -u "$INTO2")" = "$INTO" ]'
-opened=""
-for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
-  opened=$(ps_paths "$NAME")
-  case "$opened" in *"$(w "$INTO")\\releases\\$N\\$NAME.exe"*) break ;; esac
-  sleep 0.5
-done
+node "$ROOT/scripts/waitfor.mjs" --deadline 30 --what "stillfail-updater launch-slot" \
+  --log "$(w "$LOCAL/$ID/updater/updater.log")" --line "launch-slot: launched build=$N" > /dev/null
+opened=$(ps_paths "$NAME")
 check "opened from immutable slot ($opened)" 'case "$opened" in *"$(w "$INTO")\\releases\\$N\\$NAME.exe"*) true ;; *) false ;; esac'
 # where its core keeps its files: the desktop app's data, not a place of its own (src/host/win_core.c). Its core says
 # so as it starts, on the app's output, which the one the installer opened gives nobody; and what it writes there is no

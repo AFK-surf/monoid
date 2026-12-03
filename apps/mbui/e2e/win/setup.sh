@@ -34,7 +34,30 @@ if [ -f "$SETUP.raw" ]; then
   "$SETUP" --raw "$(w "$OUT/again.raw")" > "$OUT/raw.log" 2>&1
   raw_rc=$?
   check "its raw form as packed, the same bytes as --raw makes" '[ $raw_rc = 0 ] && [ -s "$SETUP.raw" ] && cmp -s "$SETUP.raw" "$OUT/again.raw"'
-  rm -f "$OUT/again.raw"
+  # Simulate an Authenticode-signed installer (8-byte padded PE Attribute Certificate Table appended at EOF with
+  # IMAGE_DIRECTORY_ENTRY_SECURITY set) and verify payload_read + --raw still reconstruct the exact same raw bytes.
+  cp "$SETUP" "$OUT/signed-sim.exe"
+  node -e '
+    const fs = require("fs");
+    const p = process.argv[1];
+    let buf = fs.readFileSync(p);
+    const pe = buf.readUInt32LE(0x3c);
+    const magic = buf.readUInt16LE(pe + 24);
+    const dd = pe + 24 + (magic === 0x20b ? 144 : 128);
+    const pad = (8 - (buf.length % 8)) % 8;
+    const certOff = buf.length + pad;
+    const cert = Buffer.alloc(64, 0xaa);
+    cert.writeUInt32LE(cert.length, 0);
+    buf = Buffer.concat([buf, Buffer.alloc(pad), cert]);
+    buf.writeUInt32LE(certOff, dd);
+    buf.writeUInt32LE(cert.length, dd + 4);
+    fs.writeFileSync(p, buf);
+  ' "$(w "$OUT/signed-sim.exe")"
+  "$OUT/signed-sim.exe" --raw "$(w "$OUT/signed.raw")" > "$OUT/signed-raw.log" 2>&1
+  sraw_rc=$?
+  check "Authenticode-signed PE Security Directory still unpacks identical --raw bytes" \
+    '[ $sraw_rc = 0 ] && [ -s "$OUT/signed.raw" ] && cmp -s "$SETUP.raw" "$OUT/signed.raw"'
+  rm -f "$OUT/again.raw" "$OUT/signed-sim.exe" "$OUT/signed.raw"
 fi
 
 "$SETUP" /S --updated "/D=$(w "$INTO")" > "$OUT/install.log" 2>&1
@@ -109,6 +132,91 @@ wait $setup_run
 check "put in again over a file held a while, waited for till it was let go (it exited 0)" \
   '[ $? = 0 ] && grep -q "held by" "$OUT/held-update.log" && grep -q "its files in place" "$OUT/held-update.log" && ! grep -q "not written" "$OUT/held-update.log"'
 wait $holder 2> /dev/null
+
+# Real Windows trial / env-nonce propagation / commit-health / GC / crash-rollback / quarantine E2E against the
+# bundled `stillfail-updater.exe` on windows-2025 (verifying `win_spawn_impl` CreateEnvironmentBlock inheritance).
+if command -v cl.exe > /dev/null 2>&1; then
+  SLOTE2E=$RUNNER_TEMP/win-slot-e2e
+  rm -rf "$SLOTE2E"
+  mkdir -p "$SLOTE2E/src" "$SLOTE2E/root/releases/1999" "$SLOTE2E/root/releases/1999.staging-999999" \
+    "$SLOTE2E/root/releases/2000" "$SLOTE2E/root/releases/2001" "$SLOTE2E/state"
+  cp "$INTO/stillfail-updater.exe" "$SLOTE2E/root/stillfail-updater.exe"
+  cat > "$SLOTE2E/src/slot_probe.c" <<'CEOF'
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+int wmain(void) {
+  wchar_t self[MAX_PATH * 2], dir[MAX_PATH * 2], cfg[MAX_PATH * 2], root[MAX_PATH * 2], logp[MAX_PATH * 2];
+  GetModuleFileNameW(NULL, self, MAX_PATH * 2);
+  lstrcpynW(dir, self, MAX_PATH * 2);
+  wchar_t *s = wcsrchr(dir, L'\\'); if (s) *s = 0;
+  lstrcpynW(root, dir, MAX_PATH * 2);
+  s = wcsrchr(root, L'\\'); if (s) *s = 0;
+  s = wcsrchr(root, L'\\'); if (s) *s = 0;
+  _snwprintf(cfg, MAX_PATH * 2, L"%ls\\slot.cfg", dir);
+  char mode[64] = "ok"; int build = 0;
+  FILE *f = _wfopen(cfg, L"r");
+  if (f) { fscanf(f, "%d %63s", &build, mode); fclose(f); }
+  wchar_t nonce[256] = L"", sdir[MAX_PATH * 2] = L"";
+  GetEnvironmentVariableW(L"STILLFAIL_UPDATER_NONCE", nonce, 256);
+  GetEnvironmentVariableW(L"STILLFAIL_UPDATER_STATE_DIR", sdir, MAX_PATH * 2);
+  _snwprintf(logp, MAX_PATH * 2, L"%ls\\ran.log", root);
+  FILE *lf = _wfopen(logp, L"a");
+  if (lf) { fprintf(lf, "run-%d mode=%s nonce=%ls\n", build, mode, nonce); fclose(lf); }
+  if (!strcmp(mode, "crash")) return 1;
+  if (!strcmp(mode, "commit") && nonce[0] && sdir[0]) {
+    wchar_t updater[MAX_PATH * 2], cmd[MAX_PATH * 6];
+    _snwprintf(updater, MAX_PATH * 2, L"%ls\\stillfail-updater.exe", root);
+    _snwprintf(cmd, MAX_PATH * 6, L"\"%ls\" commit-health --state-dir \"%ls\" --build %d --pid %lu",
+               updater, sdir, build, (unsigned long)GetCurrentProcessId());
+    STARTUPINFOW si = {sizeof si}; PROCESS_INFORMATION pi = {0};
+    if (CreateProcessW(updater, cmd, NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, sdir, &si, &pi)) {
+      WaitForSingleObject(pi.hProcess, 10000);
+      CloseHandle(pi.hThread); CloseHandle(pi.hProcess);
+    }
+    Sleep(300);
+  }
+  return 0;
+}
+CEOF
+  (cd "$SLOTE2E/src" && cl.exe -nologo -O2 -W3 slot_probe.c -Fe"$(w "$SLOTE2E/src/slot_probe.exe")" > "$OUT/slot-probe-build.log" 2>&1)
+  cp "$SLOTE2E/src/slot_probe.exe" "$SLOTE2E/root/releases/2000/slot_probe.exe"
+  cp "$SLOTE2E/src/slot_probe.exe" "$SLOTE2E/root/releases/2001/slot_probe.exe"
+  printf '2000 ok\n' > "$SLOTE2E/root/releases/2000/slot.cfg"
+  printf '2001 commit\n' > "$SLOTE2E/root/releases/2001/slot.cfg"
+
+  "$SLOTE2E/root/stillfail-updater.exe" stage-slot --root "$(w "$SLOTE2E/root")" --state-dir "$(w "$SLOTE2E/state")" \
+    --build 2000 --exe slot_probe.exe > "$OUT/slot-e2e.log" 2>&1
+  "$SLOTE2E/root/stillfail-updater.exe" stage-slot --root "$(w "$SLOTE2E/root")" --state-dir "$(w "$SLOTE2E/state")" \
+    --build 2001 --exe slot_probe.exe >> "$OUT/slot-e2e.log" 2>&1
+  "$SLOTE2E/root/stillfail-updater.exe" launch-slot --root "$(w "$SLOTE2E/root")" --state-dir "$(w "$SLOTE2E/state")" \
+    --exe slot_probe.exe --health-timeout-ms 8000 >> "$OUT/slot-e2e.log" 2>&1
+  win_commit_rc=$?
+  check "real Windows launch-slot propagated env nonce, committed build 2001, preserved 2000, and GC'd 1999 + stale staging" \
+    '[ $win_commit_rc = 0 ] && grep -q "\"phase\":\"committed\"" "$SLOTE2E/state/state.json" && grep -q "\"currentBuild\":2001" "$SLOTE2E/state/state.json" && grep -q "\"build\":2001" "$SLOTE2E/state/lkg.json" && [ -d "$SLOTE2E/root/releases/2000" ] && [ ! -d "$SLOTE2E/root/releases/1999" ] && [ ! -d "$SLOTE2E/root/releases/1999.staging-999999" ]'
+
+  mkdir -p "$SLOTE2E/root/releases/2002"
+  cp "$SLOTE2E/src/slot_probe.exe" "$SLOTE2E/root/releases/2002/slot_probe.exe"
+  printf '2002 crash\n' > "$SLOTE2E/root/releases/2002/slot.cfg"
+  "$SLOTE2E/root/stillfail-updater.exe" stage-slot --root "$(w "$SLOTE2E/root")" --state-dir "$(w "$SLOTE2E/state")" \
+    --build 2002 --exe slot_probe.exe >> "$OUT/slot-e2e.log" 2>&1
+  "$SLOTE2E/root/stillfail-updater.exe" launch-slot --root "$(w "$SLOTE2E/root")" --state-dir "$(w "$SLOTE2E/state")" \
+    --exe slot_probe.exe --health-timeout-ms 5000 >> "$OUT/slot-e2e.log" 2>&1
+  win_rb_rc=$?
+  node "$(w "$D/../../scripts/waitfor.mjs")" --deadline 15 --what "rollback relaunch of 2001" \
+    --log "$(w "$SLOTE2E/root/ran.log")" --line 'run-2001 mode=commit nonce=$' > /dev/null
+  if "$SLOTE2E/root/stillfail-updater.exe" stage-slot --root "$(w "$SLOTE2E/root")" --state-dir "$(w "$SLOTE2E/state")" \
+    --build 2002 --exe slot_probe.exe >> "$OUT/slot-e2e.log" 2>&1; then
+    quarantine_rejected=0
+  else
+    quarantine_rejected=1
+  fi
+  check "real Windows crashing build 2002 rolled back to 2001, quarantined 2002, and refused restaging 2002" \
+    '[ $win_rb_rc = 0 ] && [ $quarantine_rejected = 1 ] && grep -q "\"currentBuild\":2001" "$SLOTE2E/state/state.json" && grep -q "\"badBuilds\":\[2002\]" "$SLOTE2E/state/state.json"'
+  rm -rf "$SLOTE2E"
+fi
 
 cp "$INTO/Uninstall $NAME.exe" "$RUNNER_TEMP/setup-uninstall.exe"
 "$RUNNER_TEMP/setup-uninstall.exe" --uninstall-from "$(w "$INTO")" /S > "$OUT/uninstall.log" 2>&1

@@ -25,8 +25,8 @@
 
 static char *own_exe;  // the program's path as it started (inside `$XDG_DATA_HOME/<id>/releases/<build>/`)
 static const char *update_phase = "idle";  // idle | downloading | retrying | ready | installing | failed
-// the build asked for (its file's name), and once ready, its archive (main thread's)
-static char *update_file, *update_ready;
+// the build asked for (its file's name), and once ready, its archive and expected SHA-256 (main thread's)
+static char *update_file, *update_ready, *update_ready_sha256;
 static int update_percent = -1;
 static char *update_error;
 static int update_working, update_told = 1;
@@ -431,7 +431,8 @@ static int update_made_bytes(void *out, const unsigned char *b, size_t n) { retu
 // The release's raw tar made from the delta the core says (`json`: url, sha256, size, makes_sha256, makes_size) and the
 // installed folder, in `dir` beside what update_download keeps: its path, or NULL and why not (NULL and no why: the
 // archive is here already, the delta not wanted).
-static char *update_by_delta(const char *dir, const char *json, const char *name, char **why) {
+static char *update_by_delta(const char *dir, const char *json, const char *name, char **out_sha, char **why) {
+  *out_sha = NULL;
   const char *p = json;
   jv d;
   char *out = NULL;
@@ -461,6 +462,7 @@ static char *update_by_delta(const char *dir, const char *json, const char *name
       char *said = g_strdup_printf("%s made before, sha256 %s as the feed says", made, makes);
       update_log(said);
       g_free(said);
+      *out_sha = g_strdup(makes);
       out = g_strdup(path);
       goto end;
     }
@@ -496,6 +498,7 @@ static char *update_by_delta(const char *dir, const char *json, const char *name
     char *said = g_strdup_printf("%s made from a delta of %" G_GINT64_FORMAT " bytes, sha256 %s as the feed says", made, size, sum);
     update_log(said);
     g_free(said);
+    *out_sha = g_strdup(makes);
     out = g_strdup(path);
   }
   g_free(sum);
@@ -523,9 +526,17 @@ static int update_for_here(const char *name) {
   return here;
 }
 
-// The archive (gzipped as released, or the tar a delta made) unpacked beside it, checked to be this app's newer build,
-// and its installer run: NULL, or why not.
-static char *update_put(const char *tgz) {
+// The archive (gzipped as released, or the tar a delta made) re-verified against its signed SHA-256,
+// unpacked beside it, checked to be this app's newer build, and its installer run: NULL, or why not.
+static char *update_put(const char *tgz, const char *want_sha256) {
+  if (!want_sha256 || !*want_sha256) return g_strdup("missing expected SHA-256");
+  char *cur_sha = update_sha256(tgz);
+  int sha_ok = cur_sha && !g_ascii_strcasecmp(cur_sha, want_sha256);
+  g_free(cur_sha);
+  if (!sha_ok) {
+    g_unlink(tgz);
+    return g_strdup("archive changed before apply (SHA-256)");
+  }
   char *why = NULL;
   char *dir = g_path_get_dirname(tgz), *stage = g_build_filename(dir, "stage", NULL);
   char *exe = g_path_get_basename(own_exe), *folder = NULL, *program = NULL, *installer = NULL, *version = NULL;
@@ -592,56 +603,73 @@ static gboolean update_again(gpointer data) {
   char *exe = own_exe ? g_path_get_basename(own_exe) : g_strdup("app");
   char pidbuf[32];
   snprintf(pidbuf, sizeof pidbuf, "%d", (int)getpid());
+  int spawned = 0;
   if (helper && root && sdir) {
     char *argv[] = {
       helper, "launch-slot", "--root", root, "--state-dir", sdir, "--exe", exe, "--wait-pid", pidbuf, NULL,
     };
-    g_spawn_async(root, argv, NULL, G_SPAWN_DEFAULT, NULL, NULL, NULL, NULL);
-    update_log("handed off relaunch to slot updater");
+    spawned = g_spawn_async(root, argv, NULL, G_SPAWN_DEFAULT, NULL, NULL, NULL, NULL) ? 1 : 0;
+    update_log(spawned ? "handed off relaunch to slot updater" : "failed to spawn slot updater");
   } else {
     char *log = update_dir("update.log");
     char *script = g_strdup_printf("while kill -0 %s 2>/dev/null; do sleep 0.2; done; "
                                    "echo \"$(date -Iseconds) opened $0\" >> \"$1\"; exec \"$0\"",
                                    pidbuf);
     char *argv[] = {"/bin/sh", "-c", script, own_exe, log, NULL};
-    g_spawn_async(NULL, argv, NULL, G_SPAWN_DEFAULT, NULL, NULL, NULL, NULL);
+    spawned = g_spawn_async(NULL, argv, NULL, G_SPAWN_DEFAULT, NULL, NULL, NULL, NULL) ? 1 : 0;
     g_free(script), g_free(log);
   }
   g_free(helper), g_free(root), g_free(sdir), g_free(exe);
+  if (!spawned) {
+    update_applying_now = 0;
+    update_say("failed", -1, "could not launch updater");
+    return G_SOURCE_REMOVE;
+  }
   quit();
   return G_SOURCE_REMOVE;
 }
 
-// Clean quit-time staging (called explicitly after GTK main loop exits, NEVER from `atexit()`):
-// extracts and registers the new immutable slot via `install.sh` without touching the running slot;
+typedef struct {
+  char *tgz;
+  char *sha256;
+} update_ready_item;
+
+// Clean quit-time staging (called explicitly on clean quit, NEVER from `atexit()`):
+// re-verifies SHA-256, extracts and registers the new immutable slot via `install.sh` without touching the running slot;
 // the next launch via the slot launcher activates it under full watchdog + auto-rollback.
 static void update_on_quit(void) {
   if (update_applying_now || update_is_child_window() || !update_ready || strcmp(update_phase, "ready")) return;
   char *tgz = update_ready;
+  char *sha = update_ready_sha256;
   update_ready = NULL;
-  char *why = update_put(tgz);
+  update_ready_sha256 = NULL;
+  char *why = update_put(tgz, sha);
   update_log(why ? why : "staged immutable slot as this one quits");
   if (!why) g_unlink(tgz);
-  g_free(why), g_free(tgz);
+  g_free(why), g_free(tgz), g_free(sha);
 }
 
 // the archive downloaded and checked: kept as ready (on the main thread, where it is read)
-static gboolean update_readied(gpointer tgz) {
+static gboolean update_readied(gpointer p) {
+  update_ready_item *it = p;
   g_free(update_ready);
-  update_ready = tgz;
+  g_free(update_ready_sha256);
+  update_ready = it->tgz;
+  update_ready_sha256 = it->sha256;
+  g_free(it);
   return G_SOURCE_REMOVE;
 }
 
 static gpointer update_work(gpointer data) {
   update_ask *a = data;
-  char *dir = update_dir("updates"), *why = NULL, *tgz = NULL;
+  char *dir = update_dir("updates"), *why = NULL, *tgz = NULL, *ready_sha = NULL;
   // (another machine's not downloaded at all)
   if (!update_for_here(a->name)) {
     why = g_strdup_printf("another machine's (%s)", a->name);
   } else {
     // the delta first, where there is one: on any trouble, said and left for the archive downloaded whole
     if (*a->delta) {
-      tgz = update_by_delta(dir, a->delta, a->name, &why);
+      tgz = update_by_delta(dir, a->delta, a->name, &ready_sha, &why);
       if (why) {
         char *said = g_strdup_printf("delta not used: %s", why);
         update_log(said);
@@ -649,19 +677,26 @@ static gpointer update_work(gpointer data) {
         g_clear_pointer(&why, g_free);
       }
     }
-    if (!tgz) tgz = update_download(dir, a->url, a->sha256, a->size, a->name, &why);
+    if (!tgz) {
+      g_clear_pointer(&ready_sha, g_free);
+      tgz = update_download(dir, a->url, a->sha256, a->size, a->name, &why);
+      if (tgz) ready_sha = g_strdup(a->sha256);
+    }
   }
   if (why) {
     char *said = g_strdup_printf("failed: %s", why);
     update_log(said);
     g_free(said);
     update_say("failed", -1, why);
-    g_free(tgz);
+    g_free(tgz), g_free(ready_sha);
   } else {
     char *said = g_strdup_printf("%s ready", tgz);
     update_log(said);
     g_free(said);
-    g_main_context_invoke(NULL, update_readied, tgz);
+    update_ready_item *it = g_new0(update_ready_item, 1);
+    it->tgz = tgz;
+    it->sha256 = ready_sha;
+    g_main_context_invoke(NULL, update_readied, it);
     update_say("ready", -1, NULL);
   }
   g_free(why), g_free(dir);
@@ -697,6 +732,8 @@ void mb_host_update_fetch(moonbit_string_t url, moonbit_string_t sha256, double 
   update_file = g_strdup(a->name);
   g_free(update_ready);
   update_ready = NULL;
+  g_free(update_ready_sha256);
+  update_ready_sha256 = NULL;
   update_working = 1;
   update_phase = "downloading";
   update_percent = -1;
@@ -707,34 +744,38 @@ void mb_host_update_fetch(moonbit_string_t url, moonbit_string_t sha256, double 
   g_thread_unref(g_thread_new("update", update_work, a));
 }
 
-// the archive ready unpacked, checked and installed; in place, opened again as this one quits
-static gpointer update_put_work(gpointer tgz) {
-  char *why = update_put(tgz);
+// the archive ready re-verified, unpacked, checked and installed; in place, opened again as this one quits
+static gpointer update_put_work(gpointer p) {
+  update_ready_item *it = p;
+  char *why = update_put(it->tgz, it->sha256);
   if (why) {
     char *said = g_strdup_printf("failed: %s", why);
     update_log(said);
     g_free(said);
     update_say("failed", -1, why);
   } else {
-    g_unlink(tgz);
+    g_unlink(it->tgz);
     update_log("in place; opened again as this one quits");
     g_main_context_invoke(NULL, update_again, NULL);
   }
-  g_free(why), g_free(tgz);
+  g_free(why), g_free(it->tgz), g_free(it->sha256), g_free(it);
   return NULL;
 }
 
 void mb_host_update_apply(moonbit_string_t said) {
   (void)said;  // (opened again here: nothing to say)
   if (!update_ready || strcmp(update_phase, "ready")) return;
-  char *tgz = update_ready;
+  update_ready_item *it = g_new0(update_ready_item, 1);
+  it->tgz = update_ready;
+  it->sha256 = update_ready_sha256;
   update_ready = NULL;
+  update_ready_sha256 = NULL;
   update_working = 1;
   update_phase = "installing";
   update_percent = -1;
   update_told = 0;
   schedule();
-  g_thread_unref(g_thread_new("update", update_put_work, tgz));
+  g_thread_unref(g_thread_new("update", update_put_work, it));
 }
 
 moonbit_string_t mb_host_update_state(void) {

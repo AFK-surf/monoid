@@ -154,8 +154,44 @@ static int write_all(const wchar_t *path, const void *b, size_t n) {
   return put == n;
 }
 
+// Locate the logical end of the appended payload inside `b[0..n)`. For unsigned installers the trailer sits
+// directly at physical EOF `n`; for Authenticode-signed installers, `signtool` appends the PE Attribute
+// Certificate Table (DataDirectory[4], `IMAGE_DIRECTORY_ENTRY_SECURITY`, padded to 8-byte alignment) after the
+// payload, so fall back to scanning up to 7 alignment bytes before the Security Directory's file offset.
+// When `sec_dir_off` is non-NULL and a PE Security Directory was stripped, stores the byte offset of that
+// 8-byte DataDirectory entry so callers writing an unsigned copy (`--raw`, uninstaller) can zero it cleanly.
+static size_t payload_end_offset(const unsigned char *b, size_t n, size_t *sec_dir_off) {
+  if (sec_dir_off) *sec_dir_off = 0;
+  if (!b || n < 16) return 0;
+  if (payload_mark(b + n - 8)) return n;
+  if (n < 0x40 || b[0] != 'M' || b[1] != 'Z') return 0;
+  uint32_t pe = 0;
+  memcpy(&pe, b + 0x3C, 4);
+  if ((size_t)pe + 26 > n || memcmp(b + pe, "PE\0\0", 4) != 0) return 0;
+  size_t opt = (size_t)pe + 24;
+  uint16_t magic = 0;
+  memcpy(&magic, b + opt, 2);
+  size_t num_rva_off = (magic == 0x20b) ? (opt + 108) : (magic == 0x10b) ? (opt + 92) : 0;
+  size_t dd_off = (magic == 0x20b) ? (opt + 144) : (magic == 0x10b) ? (opt + 128) : 0;
+  if (!dd_off || dd_off + 8 > n) return 0;
+  uint32_t num_rva = 0, sec_off = 0, sec_size = 0;
+  memcpy(&num_rva, b + num_rva_off, 4);
+  if (num_rva <= 4) return 0;
+  memcpy(&sec_off, b + dd_off, 4);
+  memcpy(&sec_size, b + dd_off + 4, 4);
+  if (sec_off < 16 || sec_size == 0 || (size_t)sec_off > n) return 0;
+  for (size_t pad = 0; pad < 8 && (size_t)sec_off >= 16 + pad; pad++) {
+    size_t end = (size_t)sec_off - pad;
+    if (payload_mark(b + end - 8)) {
+      if (sec_dir_off) *sec_dir_off = dd_off;
+      return end;
+    }
+  }
+  return 0;
+}
+
 // The payload after this program: MAGIC, its count, then each: its name's length (u16) and name (UTF-16), its size and
-// its packed size (u64 each), its packed bytes; at the program's very end the payload's offset (u64) and MAGIC. A raw
+// its packed size (u64 each), its packed bytes; at the payload end the payload's offset (u64) and MAGIC. A raw
 // installer's is the same with MAGIC_RAW at both ends, each file's packed size its size and its bytes as they are.
 // *stub: where the program itself ends (what an uninstaller copies). 1 when read.
 static int payload_read(size_t *stub) {
@@ -163,19 +199,20 @@ static int payload_read(size_t *stub) {
   GetModuleFileNameW(NULL, self, MAX_PATH * 2);
   size_t n = 0;
   unsigned char *b = read_all(self, &n);
-  int kind = b && n >= 16 ? payload_mark(b + n - 8) : 0;
+  size_t pend = payload_end_offset(b, n, NULL);
+  int kind = pend >= 16 ? payload_mark(b + pend - 8) : 0;
   if (!kind) {
     free(b);
     return 0;
   }
   uint64_t at;
-  memcpy(&at, b + n - 16, 8);
+  memcpy(&at, b + pend - 16, 8);
   *stub = (size_t)at;
-  if (at > n - 16 || n - 16 - at < 12 || payload_mark(b + at) != kind) {
+  if (at > pend - 16 || pend - 16 - at < 12 || payload_mark(b + at) != kind) {
     free(b);
     return 0;
   }
-  size_t p = (size_t)at + 8, end = n - 16;
+  size_t p = (size_t)at + 8, end = pend - 16;
   uint32_t count;
   memcpy(&count, b + p, 4);
   p += 4;
@@ -309,8 +346,13 @@ static int pack(int argc, wchar_t **argv) {
   size_t sn = 0;
   unsigned char *me = read_all(self, &sn);
   if (!me) return 1;
-  // (this program as built, not one with a payload already, packed or stored)
-  if (sn >= 16 && payload_mark(me + sn - 8)) memcpy(&sn, me + sn - 16, 8);
+  // (this program as built, not one with a payload already, packed or stored, signed or unsigned)
+  size_t sec_dd = 0;
+  size_t pend = payload_end_offset(me, sn, &sec_dd);
+  if (pend >= 16) {
+    memcpy(&sn, me + pend - 16, 8);
+    if (sec_dd && sec_dd + 8 <= sn) memset(me + sec_dd, 0, 8);
+  }
   int count = argc - 3, rc = 1;
   pack_item *items = (pack_item *)calloc((size_t)count, sizeof(pack_item));
   int *order = (int *)calloc((size_t)count, sizeof(int));
@@ -398,6 +440,8 @@ static int raw(const wchar_t *to) {
     free(me);
     return 1;
   }
+  size_t sec_dd = 0;
+  if (payload_end_offset(me, sn, &sec_dd) && sec_dd && sec_dd + 8 <= stub) memset(me + sec_dd, 0, 8);
   int n = nentries ? nentries : 1;
   const wchar_t **names = (const wchar_t **)calloc((size_t)n, sizeof(wchar_t *));
   size_t *sizes = (size_t *)calloc((size_t)n, sizeof(size_t));
@@ -568,8 +612,15 @@ static void let_go(const wchar_t *dir) {
   }
 }
 
-// `dir` and everything in it gone, as far as it can be: 1 when it is
+// `dir` and everything in it gone, as far as it can be: 1 when it is. Never recurses into a top-level or nested
+// directory junction / reparse point (only removes the reparse point itself).
 static int remove_tree(const wchar_t *dir) {
+  DWORD attr = GetFileAttributesW(dir);
+  if (attr == INVALID_FILE_ATTRIBUTES) return 1;
+  if (attr & FILE_ATTRIBUTE_REPARSE_POINT) {
+    if (attr & FILE_ATTRIBUTE_DIRECTORY) return RemoveDirectoryW(dir) || GetFileAttributesW(dir) == INVALID_FILE_ATTRIBUTES;
+    return DeleteFileW(dir) || GetFileAttributesW(dir) == INVALID_FILE_ATTRIBUTES;
+  }
   wchar_t glob[MAX_PATH * 2];
   _snwprintf(glob, MAX_PATH * 2, L"%ls\\*", dir);
   WIN32_FIND_DATAW e;
@@ -758,8 +809,12 @@ static void cleanup_stale_root_artifacts(const wchar_t *dir) {
     int is_stray_dll = !(e.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) && len > 4 && !_wcsicmp(e.cFileName + len - 4, L".dll");
     if (!is_legacy && !is_old_exe && !is_stray_dll) continue;
     _snwprintf(p, MAX_PATH * 2, L"%ls\\%ls", dir, e.cFileName);
-    if (e.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) remove_tree(p);
-    else DeleteFileW(p);
+    if (e.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
+      if (e.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) RemoveDirectoryW(p);
+      else remove_tree(p);
+    } else {
+      DeleteFileW(p);
+    }
   } while (FindNextFileW(h, &e));
   FindClose(h);
 }
@@ -794,6 +849,46 @@ static void move_legacy_flat_aside(const wchar_t *dir, const wchar_t *legacy_dir
     MoveFileExW(src, dst, MOVEFILE_REPLACE_EXISTING);
   } while (FindNextFileW(h, &e));
   FindClose(h);
+}
+
+// Parse `VERSION=0.1.<N>` from a legacy `<install_dir>\setup.env` file, returning `<N>` or 0 if absent/invalid.
+static uint64_t read_legacy_setup_env_build(const wchar_t *dir) {
+  wchar_t envp[MAX_PATH * 2];
+  _snwprintf(envp, MAX_PATH * 2, L"%ls\\setup.env", dir);
+  size_t en = 0;
+  unsigned char *eb = read_all(envp, &en);
+  if (!eb) return 0;
+  wchar_t buf[4096];
+  int w = MultiByteToWideChar(CP_UTF8, 0, (const char *)eb, (int)en, buf, 4095);
+  free(eb);
+  buf[w > 0 ? w : 0] = 0;
+  uint64_t found = 0;
+  for (const wchar_t *l = buf; *l;) {
+    const wchar_t *end = wcschr(l, L'\n');
+    size_t n = end ? (size_t)(end - l) : wcslen(l);
+    if (n > 8 && !wcsncmp(l, L"VERSION=", 8)) {
+      wchar_t ver[64];
+      size_t v = n - 8;
+      if (v >= 64) v = 63;
+      wcsncpy_s(ver, 64, l + 8, v);
+      while (v > 0 && (ver[v - 1] == L'\r' || ver[v - 1] == L' ')) ver[--v] = 0;
+      found = parse_build_number(ver);
+      break;
+    }
+    l += n + (end ? 1 : 0);
+  }
+  return found;
+}
+
+// Whether two files on disk have identical byte contents.
+static int files_equal(const wchar_t *a, const wchar_t *b) {
+  size_t na = 0, nb = 0;
+  unsigned char *ba = read_all(a, &na);
+  unsigned char *bb = ba ? read_all(b, &nb) : NULL;
+  int same = ba && bb && na == nb && (na == 0 || memcmp(ba, bb, na) == 0);
+  free(ba);
+  free(bb);
+  return same;
 }
 
 static int run_hidden(wchar_t *command, DWORD ms);
@@ -875,18 +970,28 @@ static int install(int silent, int run_after, const wchar_t *dir_given, DWORD wa
   wchar_t slot_replaced[MAX_PATH * 2] = L"";
   int created_new_slot = 0;
   if (GetFileAttributesW(slot_final) != INVALID_FILE_ATTRIBUTES) {
-    _snwprintf(slot_replaced, MAX_PATH * 2, L"%ls\\%llu.replaced-%lu", releases_dir, (unsigned long long)build_num, GetCurrentProcessId());
-    remove_tree(slot_replaced);
-    if (!MoveFileExW(slot_final, slot_replaced, 0)) {
-      // Same build is currently running from `slot_final`: keep existing immutable slot intact and clean staging.
-      say(L"slot %llu already in place and active; keeping immutable slot", (unsigned long long)build_num);
+    // Same-build reinstall: if existing verified slot already holds the exact same app binary, keep it untouched
+    // in place (zero window where `releases\<build>` disappears); otherwise replace atomically via side backup.
+    wchar_t cur_exe[MAX_PATH * 2], new_exe[MAX_PATH * 2], cur_mark[MAX_PATH * 2];
+    _snwprintf(cur_exe, MAX_PATH * 2, L"%ls\\%ls.exe", slot_final, exe_name);
+    _snwprintf(new_exe, MAX_PATH * 2, L"%ls\\%ls.exe", slot_stage, exe_name);
+    _snwprintf(cur_mark, MAX_PATH * 2, L"%ls\\.updater-slot-verified", slot_final);
+    if (GetFileAttributesW(cur_mark) != INVALID_FILE_ATTRIBUTES && files_equal(cur_exe, new_exe)) {
       remove_tree(slot_stage);
-      slot_replaced[0] = 0;
-    } else if (!MoveFileExW(slot_stage, slot_final, 0)) {
-      MoveFileExW(slot_replaced, slot_final, 0);
-      remove_tree(slot_stage);
-      say(L"failed to promote slot %llu (%lu)", (unsigned long long)build_num, GetLastError());
-      goto done;
+    } else {
+      _snwprintf(slot_replaced, MAX_PATH * 2, L"%ls\\%llu.replaced-%lu", releases_dir, (unsigned long long)build_num, GetCurrentProcessId());
+      remove_tree(slot_replaced);
+      if (!MoveFileExW(slot_final, slot_replaced, 0)) {
+        // Same build is currently running from `slot_final`: keep existing immutable slot intact and clean staging.
+        say(L"slot %llu already in place and active; keeping immutable slot", (unsigned long long)build_num);
+        remove_tree(slot_stage);
+        slot_replaced[0] = 0;
+      } else if (!MoveFileExW(slot_stage, slot_final, 0)) {
+        MoveFileExW(slot_replaced, slot_final, 0);
+        remove_tree(slot_stage);
+        say(L"failed to promote slot %llu (%lu)", (unsigned long long)build_num, GetLastError());
+        goto done;
+      }
     }
   } else {
     if (!MoveFileExW(slot_stage, slot_final, 0)) {
@@ -897,16 +1002,45 @@ static int install(int silent, int run_after, const wchar_t *dir_given, DWORD wa
     created_new_slot = 1;
   }
 
+  // First-time migration from a legacy flat mbui install (NOT Electron `resources\`): preserve the existing
+  // working flat install into `releases\<legacy_build>\` BEFORE calling `stage-slot --prev-build <legacy_build>`
+  // so a crashing first slot upgrade rolls back cleanly instead of deleting the only working build.
+  uint64_t legacy_prev_build = 0;
+  wchar_t electron_probe[MAX_PATH * 2], legacy_exe_probe[MAX_PATH * 2];
+  _snwprintf(electron_probe, MAX_PATH * 2, L"%ls\\resources", install_dir);
+  _snwprintf(legacy_exe_probe, MAX_PATH * 2, L"%ls\\%ls.exe", install_dir, exe_name);
+  if (!fresh && has_legacy_flat_files(install_dir) &&
+      GetFileAttributesW(electron_probe) == INVALID_FILE_ATTRIBUTES &&
+      GetFileAttributesW(legacy_exe_probe) != INVALID_FILE_ATTRIBUTES) {
+    uint64_t lb = read_legacy_setup_env_build(install_dir);
+    if (lb > 0 && lb < build_num) {
+      wchar_t prev_slot[MAX_PATH * 2], prev_exe[MAX_PATH * 2];
+      _snwprintf(prev_slot, MAX_PATH * 2, L"%ls\\%llu", releases_dir, (unsigned long long)lb);
+      _snwprintf(prev_exe, MAX_PATH * 2, L"%ls\\%ls.exe", prev_slot, exe_name);
+      if (GetFileAttributesW(prev_exe) == INVALID_FILE_ATTRIBUTES) {
+        let_go(install_dir);
+        move_legacy_flat_aside(install_dir, prev_slot);
+      }
+      if (GetFileAttributesW(prev_exe) != INVALID_FILE_ATTRIBUTES) legacy_prev_build = lb;
+    }
+  }
+
   // Register and validate the immutable slot BEFORE modifying any root files (`<exe>.exe`, `stillfail-updater.exe`,
-  // `setup.env`, `Uninstall`, or legacy flat files): computes SHA-256, writes `.updater-slot-verified`, enforces
+  // `setup.env`, `Uninstall`, or legacy Electron files): computes SHA-256, writes `.updater-slot-verified`, enforces
   // monotonic build & `badBuilds` quarantine, and updates durable WAL `state.json`.
   wchar_t state_dir[MAX_PATH * 2], slot_updater[MAX_PATH * 2], stage_cmd[MAX_PATH * 6];
   if (app_id[0] && local[0]) _snwprintf(state_dir, MAX_PATH * 2, L"%ls\\%ls\\updater", local, app_id);
   else _snwprintf(state_dir, MAX_PATH * 2, L"%ls\\state", install_dir);
   _snwprintf(slot_updater, MAX_PATH * 2, L"%ls\\stillfail-updater.exe", slot_final);
-  _snwprintf(stage_cmd, MAX_PATH * 6,
-             L"\"%ls\" stage-slot --root \"%ls\" --state-dir \"%ls\" --build %llu --exe \"%ls.exe\"",
-             slot_updater, install_dir, state_dir, (unsigned long long)build_num, exe_name);
+  if (legacy_prev_build > 0) {
+    _snwprintf(stage_cmd, MAX_PATH * 6,
+               L"\"%ls\" stage-slot --root \"%ls\" --state-dir \"%ls\" --build %llu --prev-build %llu --exe \"%ls.exe\"",
+               slot_updater, install_dir, state_dir, (unsigned long long)build_num, (unsigned long long)legacy_prev_build, exe_name);
+  } else {
+    _snwprintf(stage_cmd, MAX_PATH * 6,
+               L"\"%ls\" stage-slot --root \"%ls\" --state-dir \"%ls\" --build %llu --exe \"%ls.exe\"",
+               slot_updater, install_dir, state_dir, (unsigned long long)build_num, exe_name);
+  }
   int st_rc = run_hidden(stage_cmd, 30000);
   if (st_rc != 0) {
     say(L"stage-slot rejected build %llu (exit %d); preserving previous release", (unsigned long long)build_num, st_rc);
@@ -948,11 +1082,15 @@ static int install(int silent, int run_after, const wchar_t *dir_given, DWORD wa
     atomic_place_root_file(path, setup_env_entry->data, setup_env_entry->size);
   }
 
-  // the uninstaller: this program alone (what it carries left out)
+  // the uninstaller: this program alone (what it carries left out; zero Security Directory if signed)
   GetModuleFileNameW(NULL, self, MAX_PATH * 2);
-  size_t sn = 0, stub = 0;
+  size_t sn = 0, stub = 0, sec_dd = 0;
   unsigned char *me = read_all(self, &sn);
-  if (me && sn >= 16 && payload_mark(me + sn - 8)) memcpy(&stub, me + sn - 16, 8);
+  size_t pend = me ? payload_end_offset(me, sn, &sec_dd) : 0;
+  if (me && pend >= 16) {
+    memcpy(&stub, me + pend - 16, 8);
+    if (sec_dd && sec_dd + 8 <= stub) memset(me + sec_dd, 0, 8);
+  }
   if (me) atomic_place_root_file(uninstaller, me, stub ? stub : sn);
   free(me);
 
@@ -1003,35 +1141,44 @@ static int install(int silent, int run_after, const wchar_t *dir_given, DWORD wa
   if (run_after || !silent) {
     // Wait for the previous app process (if handed off via `--wait-pid`), or stop any already-running slot
     // on a manual/interactive reinstall so the newly launched slot does not hand focus back to an older slot.
+    // If `--wait-pid` times out, abort relaunch cleanly (leaving the slot staged for the next launch) so the
+    // new trial never races the live old instance and gets falsely quarantined.
+    int launch_ok = 1;
     if (wait_pid) {
       HANDLE wp = OpenProcess(SYNCHRONIZE, FALSE, wait_pid);
       if (wp) {
-        WaitForSingleObject(wp, 15000);
+        DWORD wr = WaitForSingleObject(wp, 15000);
         CloseHandle(wp);
+        if (wr == WAIT_TIMEOUT) {
+          say(L"previous process %lu did not exit in 15s; leaving slot %llu staged for next launch", (unsigned long)wait_pid, (unsigned long long)build_num);
+          launch_ok = 0;
+        }
       }
     } else if (!fresh) {
       end_running(install_dir);
     }
-    STARTUPINFOW si = {sizeof si};
-    PROCESS_INFORMATION pi;
-    wchar_t command[MAX_PATH * 2 + 4];
-    _snwprintf(command, MAX_PATH * 2 + 4, L"\"%ls\"", exe);
-    // opened as the person opens it (through the thin stub -> `stillfail-updater launch-slot`): with their own
-    // environment, not the one of what ran this installer.
-    void *env = NULL;
-    HANDLE token = NULL;
-    if (OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY | TOKEN_DUPLICATE, &token)) {
-      if (!CreateEnvironmentBlock(&env, token, FALSE)) env = NULL;
-      CloseHandle(token);
-    }
-    BOOL opened = CreateProcessW(exe, command, NULL, NULL, FALSE, env ? CREATE_UNICODE_ENVIRONMENT : 0, env, install_dir, &si, &pi);
-    if (env) DestroyEnvironmentBlock(env);
-    if (opened) {
-      CloseHandle(pi.hThread);
-      CloseHandle(pi.hProcess);
-      say(L"%ls opened", exe);
-    } else {
-      say(L"%ls not opened (%lu)", exe, GetLastError());
+    if (launch_ok) {
+      STARTUPINFOW si = {sizeof si};
+      PROCESS_INFORMATION pi;
+      wchar_t command[MAX_PATH * 2 + 4];
+      _snwprintf(command, MAX_PATH * 2 + 4, L"\"%ls\"", exe);
+      // opened as the person opens it (through the thin stub -> `stillfail-updater launch-slot`): with their own
+      // environment, not the one of what ran this installer.
+      void *env = NULL;
+      HANDLE token = NULL;
+      if (OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY | TOKEN_DUPLICATE, &token)) {
+        if (!CreateEnvironmentBlock(&env, token, FALSE)) env = NULL;
+        CloseHandle(token);
+      }
+      BOOL opened = CreateProcessW(exe, command, NULL, NULL, FALSE, env ? CREATE_UNICODE_ENVIRONMENT : 0, env, install_dir, &si, &pi);
+      if (env) DestroyEnvironmentBlock(env);
+      if (opened) {
+        CloseHandle(pi.hThread);
+        CloseHandle(pi.hProcess);
+        say(L"%ls opened", exe);
+      } else {
+        say(L"%ls not opened (%lu)", exe, GetLastError());
+      }
     }
   }
   rc = 0;
@@ -1186,6 +1333,17 @@ static int uninstall_from(const wchar_t *dir, int silent, DWORD after) {
   }
   station_with_app(dir);
   remove_tree(dir);
+  // Clear install-slot metadata (`state.json`, `lkg.json`) since `releases\` was removed, keeping user chats/settings.
+  if (app_id[0]) {
+    wchar_t local[MAX_PATH], sp[MAX_PATH * 2];
+    known(&FOLDERID_LocalAppData, local);
+    if (local[0]) {
+      _snwprintf(sp, MAX_PATH * 2, L"%ls\\%ls\\updater\\state.json", local, app_id);
+      DeleteFileW(sp);
+      _snwprintf(sp, MAX_PATH * 2, L"%ls\\%ls\\updater\\lkg.json", local, app_id);
+      DeleteFileW(sp);
+    }
+  }
   SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, NULL, NULL);
   say(L"%ls removed", dir);
   // this copy goes as the system next cleans the temporary folder

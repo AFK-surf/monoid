@@ -1302,6 +1302,7 @@ void mb_host_run(moonbit_string_t title, mb_frame_fn frame, mb_pointer_fn pointe
   g_signal_connect(ws->win, "notify::visible", G_CALLBACK(on_active), NULL);
   g_signal_connect_after(ws->win, "realize", G_CALLBACK(on_win_realize), NULL);
   life_start(t);
+  auto_launch_heal();
   g_free(t);
   win_parts();
   g_signal_connect(ws->area, "realize", G_CALLBACK(on_realize), NULL);

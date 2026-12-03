@@ -1318,7 +1318,7 @@ static LRESULT wndproc_here(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_IME_ENDCOMPOSITION:
       if (ws->marked_len) ime_compose(NULL, 0, 0);
       return 0;
-    case WM_DESTROY: place_keep(); exit(0);
+    case WM_DESTROY: place_keep(); update_on_quit(); exit(0);
   }
   return DefWindowProcW(h, msg, wp, lp);
 }
@@ -1480,6 +1480,7 @@ void mb_host_run(moonbit_string_t title, mb_frame_fn frame, mb_pointer_fn pointe
   if (window_held && !window_shown && !cloak(hwnd, TRUE)) window_shown = 1;
   ShowWindow(hwnd, show);
   life_start(t);
+  auto_launch_heal();
   drop_start(0);
   free(given);
   ws->want_frame = 1;

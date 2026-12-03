@@ -693,12 +693,12 @@ fi
 echo "E2E 4q PASS: stage-slot + launch-slot --wait-pid happy commit, GC, rollback, and quarantine verified"
 
 if [ "$(uname -s)" = "Linux" ] && [ -f "$ROOT/apps/mbui/linux/install.sh" ]; then
-  echo "=== [4r] Linux E2E: apps/mbui/linux/install.sh legacy migration -> immutable slots -> rollback + quarantine ==="
+  echo "=== [4r] Linux E2E: apps/mbui/linux/install.sh rollbackable legacy migration -> immutable slots -> rollback + quarantine + reinstall ==="
   T19="$work/e2e-linux-install"
   XDG_TEST="$T19/xdg"
   mkdir -p "$XDG_TEST/fail.still.mbui/app" "$T19/pkg200" "$T19/pkg201" "$T19/pkg202"
-  # Simulate legacy flat install
-  printf '#!/bin/sh\necho legacy\n' > "$XDG_TEST/fail.still.mbui/app/stillfail"
+  # Simulate working legacy flat install 199
+  printf '#!/bin/sh\necho ran-199 >> "%s/ran.log"\n' "$T19" > "$XDG_TEST/fail.still.mbui/app/stillfail"
   chmod +x "$XDG_TEST/fail.still.mbui/app/stillfail"
   printf '0.1.199\n' > "$XDG_TEST/fail.still.mbui/app/VERSION"
 
@@ -714,39 +714,65 @@ if [ "$(uname -s)" = "Linux" ] && [ -f "$ROOT/apps/mbui/linux/install.sh" ]; the
     printf 'stub-png\n' > "$dir/icon.png"
     printf '0.1.%s\n' "$ver" > "$dir/VERSION"
   }
-  make_linux_pkg "$T19/pkg200" 200 "$(printf '#!/bin/sh\necho ran-200 >> "%s/ran.log"' "$T19")"
+  # 200 crashes on first migration -> must roll back to preserved legacy slot 199 and quarantine 200!
+  make_linux_pkg "$T19/pkg200" 200 "$(printf '#!/bin/sh\necho crash-200 >> "%s/ran.log"\nexit 1' "$T19")"
   make_linux_pkg "$T19/pkg201" 201 "$(printf '#!/bin/sh\necho ran-201 >> "%s/ran.log"\n"%s/fail.still.mbui/stillfail-updater" commit-health --state-dir "%s/fail.still.mbui/updater" --build 201\nsleep 1' "$T19" "$XDG_TEST" "$XDG_TEST")"
   make_linux_pkg "$T19/pkg202" 202 "$(printf '#!/bin/sh\necho crash-202 >> "%s/ran.log"\nexit 1' "$T19")"
 
-  # 1. Migrate legacy flat install -> immutable slot 200
+  # 1. Crashing first-time migration from legacy flat 199 -> 200 MUST preserve 199, roll back to 199, and quarantine 200
   XDG_DATA_HOME="$XDG_TEST" sh "$T19/pkg200/install.sh" >/dev/null
+  [ -x "$XDG_TEST/fail.still.mbui/releases/199/stillfail" ]
+  [ -f "$XDG_TEST/fail.still.mbui/releases/199/.updater-slot-verified" ]
   [ -f "$XDG_TEST/fail.still.mbui/releases/200/.updater-slot-verified" ]
   [ -f "$XDG_TEST/fail.still.mbui/app/.updater-wrapper" ]
   grep -q 'launch-slot' "$XDG_TEST/applications/fail.still.mbui.desktop"
-  grep -q '"currentBuild":200' "$XDG_TEST/fail.still.mbui/updater/state.json"
+  grep -q '"phase":"staged"' "$XDG_TEST/fail.still.mbui/updater/state.json"
+  grep -q '"currentBuild":199' "$XDG_TEST/fail.still.mbui/updater/state.json"
+  grep -q '"build":199' "$XDG_TEST/fail.still.mbui/updater/lkg.json"
+  "$XDG_TEST/fail.still.mbui/stillfail-updater" launch-slot --root "$XDG_TEST/fail.still.mbui" \
+    --state-dir "$XDG_TEST/fail.still.mbui/updater" --exe stillfail --health-timeout-ms 2000
+  for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do grep -q 'ran-199' "$T19/ran.log" 2>/dev/null && break; sleep 0.05; done
+  grep -q 'ran-199' "$T19/ran.log"
+  grep -q '"currentBuild":199' "$XDG_TEST/fail.still.mbui/updater/state.json"
+  grep -q '"badBuilds":\[200\]' "$XDG_TEST/fail.still.mbui/updater/state.json"
+  if XDG_DATA_HOME="$XDG_TEST" sh "$T19/pkg200/install.sh" >/dev/null 2>&1; then
+    echo "FAIL: install.sh must refuse quarantined first-migration build 200" >&2
+    exit 1
+  fi
 
-  # 2. Upgrade 200 -> 201 (healthy commit, GC older slot 198 while keeping previous 200)
-  mkdir -p "$XDG_TEST/fail.still.mbui/releases/198"
+  # 2. Upgrade 199 -> 201 (healthy commit, GC older slot 198 + dead staging dir while keeping previous 199)
+  mkdir -p "$XDG_TEST/fail.still.mbui/releases/198" "$XDG_TEST/fail.still.mbui/releases/198.staging.999999"
   XDG_DATA_HOME="$XDG_TEST" sh "$T19/pkg201/install.sh" >/dev/null
   grep -q '"phase":"staged"' "$XDG_TEST/fail.still.mbui/updater/state.json"
-  [ -d "$XDG_TEST/fail.still.mbui/releases/200" ]
+  [ -d "$XDG_TEST/fail.still.mbui/releases/199" ]
   "$XDG_TEST/fail.still.mbui/app/stillfail"
   grep -q '"phase":"committed"' "$XDG_TEST/fail.still.mbui/updater/state.json"
   grep -q '"currentBuild":201' "$XDG_TEST/fail.still.mbui/updater/state.json"
-  [ -d "$XDG_TEST/fail.still.mbui/releases/200" ]
+  [ -d "$XDG_TEST/fail.still.mbui/releases/199" ]
   [ ! -d "$XDG_TEST/fail.still.mbui/releases/198" ]
+  [ ! -d "$XDG_TEST/fail.still.mbui/releases/198.staging.999999" ]
 
   # 3. Upgrade 201 -> 202 (crashing build -> rollback to 201 + quarantine 202 -> install.sh refuses 202)
   XDG_DATA_HOME="$XDG_TEST" sh "$T19/pkg202/install.sh" >/dev/null
   "$XDG_TEST/fail.still.mbui/stillfail-updater" launch-slot --root "$XDG_TEST/fail.still.mbui" \
     --state-dir "$XDG_TEST/fail.still.mbui/updater" --exe stillfail --health-timeout-ms 2000
   grep -q '"currentBuild":201' "$XDG_TEST/fail.still.mbui/updater/state.json"
-  grep -q '"badBuilds":\[202\]' "$XDG_TEST/fail.still.mbui/updater/state.json"
+  grep -q '202' "$XDG_TEST/fail.still.mbui/updater/state.json"
   if XDG_DATA_HOME="$XDG_TEST" sh "$T19/pkg202/install.sh" >/dev/null 2>&1; then
     echo "FAIL: install.sh must refuse quarantined build 202" >&2
     exit 1
   fi
-  echo "E2E 4r PASS: Linux install.sh legacy migration, immutable slots, commit+GC, crash rollback, and quarantine verified"
+
+  # 4. Reinstall after wiping releases/ (simulating uninstall+reinstall): resets cleanly without broken rollback target while keeping badBuilds
+  rm -rf "$XDG_TEST/fail.still.mbui/releases"
+  XDG_DATA_HOME="$XDG_TEST" sh "$T19/pkg201/install.sh" >/dev/null
+  grep -q '"phase":"idle"' "$XDG_TEST/fail.still.mbui/updater/state.json"
+  grep -q '"currentBuild":201' "$XDG_TEST/fail.still.mbui/updater/state.json"
+  if XDG_DATA_HOME="$XDG_TEST" sh "$T19/pkg202/install.sh" >/dev/null 2>&1; then
+    echo "FAIL: reinstall must preserve badBuilds quarantine for 202" >&2
+    exit 1
+  fi
+  echo "E2E 4r PASS: Linux install.sh rollbackable legacy migration, immutable slots, commit+GC, crash rollback, quarantine, and reinstall verified"
 fi
 
 echo "ALL pion/updater TESTS PASSED"

@@ -59,8 +59,9 @@ static SRWLOCK update_lock = SRWLOCK_INIT;
 static char update_phase[16] = "idle";  // idle | downloading | retrying | ready | installing | failed
 static int update_percent = -1;
 static WCHAR update_error[300];
-// the build asked for (its file's name), and once ready, where its installer is and the folder it runs in
+// the build asked for (its file's name), and once ready, where its installer is, its expected SHA-256, and its folder
 static WCHAR update_file[MAX_PATH], update_ready[MAX_PATH * 2], update_ready_dir[MAX_PATH];
+static char update_ready_sha256[65];
 static volatile LONG update_working, update_untold;
 static volatile LONG update_app_ready, update_health_sent, update_applying_now;
 static volatile LONG system_powering_off;
@@ -272,10 +273,18 @@ static DWORD WINAPI update_commit_health_thread(void *arg) {
   PROCESS_INFORMATION pi;
   memset(&pi, 0, sizeof pi);
   if (CreateProcessW(helper, cmd, NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, sdir, &si, &pi)) {
-    WaitForSingleObject(pi.hProcess, 10000);
+    DWORD wr = WaitForSingleObject(pi.hProcess, 10000);
+    DWORD ec = 1;
+    int got_ec = (wr == WAIT_OBJECT_0) && GetExitCodeProcess(pi.hProcess, &ec);
     CloseHandle(pi.hThread);
     CloseHandle(pi.hProcess);
-    update_log(L"committed health for build %d (pid %lu)", (int)cur, (unsigned long)GetCurrentProcessId());
+    if (got_ec && ec == 0) {
+      update_log(L"committed health for build %d (pid %lu)", (int)cur, (unsigned long)GetCurrentProcessId());
+    } else if (wr == WAIT_TIMEOUT) {
+      update_log(L"commit-health timed out after 10s for build %d", (int)cur);
+    } else {
+      update_log(L"commit-health failed for build %d (wait=%lu exit=%lu)", (int)cur, (unsigned long)wr, (unsigned long)ec);
+    }
   } else {
     update_log(L"commit-health spawn failed (%lu)", GetLastError());
   }
@@ -533,7 +542,8 @@ static int update_made_bytes(void *out, const unsigned char *b, size_t n) {
 // The release's raw installer made from the delta the core says (`json`: url, sha256, size, makes_sha256, makes_size)
 // and the installed folder, in the updates' folder beside what the installer's download keeps, into `made`: 1, or 0
 // and why not (0 and no why: the installer is here already, the delta not wanted).
-static int update_by_delta(update_job *j, WCHAR *made, WCHAR *why) {
+static int update_by_delta(update_job *j, WCHAR *made, char made_sha[65], WCHAR *why) {
+  made_sha[0] = 0;
   const char *p = j->delta;
   jv d;
   int ok = 0;
@@ -576,6 +586,7 @@ static int update_by_delta(update_job *j, WCHAR *made, WCHAR *why) {
   char sum[65];
   file_sha256(made, sum);
   if (sum[0] && !_stricmp(sum, makes)) {
+    lstrcpynA(made_sha, makes, 65);
     update_log(L"%ls made before, sha256 %hs as the signed words say", raw, makes);
     jv_free(&d);
     return 1;
@@ -632,6 +643,7 @@ static int update_by_delta(update_job *j, WCHAR *made, WCHAR *why) {
     _snwprintf(why, 300, L"%hs", e);
     why[299] = 0;
   } else {
+    lstrcpynA(made_sha, makes, 65);
     update_log(L"%ls made from a delta of %.0f bytes, sha256 %hs as the signed words say", raw, size, sum);
     ok = 1;
   }
@@ -679,9 +691,10 @@ static DWORD WINAPI update_thread(void *arg) {
   }
   update_log(L"%ls: %llu bytes to %ls", j->url, j->size, file);
   int got = 0;
+  char expected_sha[65] = "";
   // the delta first, where there is one: on any trouble, said and left for the installer downloaded whole
   if (j->delta && j->delta[0]) {
-    got = update_by_delta(j, file, why);
+    got = update_by_delta(j, file, expected_sha, why);
     if (!got && why[0]) update_log(L"delta not used: %ls", why);
     why[0] = 0;
     if (!got && !update_fmt_path(file, MAX_PATH * 2, L"%ls\\%ls", j->dir, j->name)) {
@@ -700,6 +713,7 @@ static DWORD WINAPI update_thread(void *arg) {
     const WCHAR *keep[] = {j->name, part, NULL};
     update_leave_only(j->dir, keep);
     got = update_get(j->url, j->size, j->sha256, file, why);
+    if (got) lstrcpynA(expected_sha, j->sha256, 65);
   }
   if (!got) {
     update_log(L"failed: %ls", why);
@@ -708,6 +722,7 @@ static DWORD WINAPI update_thread(void *arg) {
     AcquireSRWLockExclusive(&update_lock);
     lstrcpynW(update_ready, file, MAX_PATH * 2);
     lstrcpynW(update_ready_dir, j->dir, MAX_PATH);
+    lstrcpynA(update_ready_sha256, expected_sha, 65);
     ReleaseSRWLockExclusive(&update_lock);
     update_log(L"%ls ready", file);
     update_say("ready", -1, NULL);
@@ -725,13 +740,23 @@ static DWORD WINAPI update_thread(void *arg) {
 static void update_on_quit(void) {
   if (update_powering_off_now() || InterlockedCompareExchange(&update_applying_now, 0, 0) != 0 || window_run()) return;
   WCHAR file[MAX_PATH * 2], dir[MAX_PATH], command[MAX_PATH * 3];
+  char want_sha[65] = "";
   AcquireSRWLockExclusive(&update_lock);
   int ready = !strcmp(update_phase, "ready") && update_ready[0];
   lstrcpynW(file, update_ready, MAX_PATH * 2);
   lstrcpynW(dir, update_ready_dir, MAX_PATH);
+  lstrcpynA(want_sha, update_ready_sha256, 65);
   update_ready[0] = 0;
+  update_ready_sha256[0] = 0;
   ReleaseSRWLockExclusive(&update_lock);
   if (!ready) return;
+  char sum[65];
+  file_sha256(file, sum);
+  if (!want_sha[0] || !sum[0] || _stricmp(sum, want_sha) != 0) {
+    DeleteFileW(file);
+    update_log(L"refusing quit-time stage of %ls: SHA-256 mismatch before exec", file);
+    return;
+  }
   if (!update_fmt_path(command, MAX_PATH * 3, L"\"%ls\" --updated /S", file)) {
     update_log(L"not run as this one quits: update path too long");
     return;
@@ -825,13 +850,26 @@ void mb_host_update_apply(moonbit_string_t said) {
     return;
   }
   WCHAR file[MAX_PATH * 2], dir[MAX_PATH];
+  char want_sha[65] = "";
   AcquireSRWLockExclusive(&update_lock);
   int ready = !strcmp(update_phase, "ready") && update_ready[0];
   lstrcpynW(file, update_ready, MAX_PATH * 2);
   lstrcpynW(dir, update_ready_dir, MAX_PATH);
-  if (ready) update_ready[0] = 0;
+  lstrcpynA(want_sha, update_ready_sha256, 65);
+  if (ready) {
+    update_ready[0] = 0;
+    update_ready_sha256[0] = 0;
+  }
   ReleaseSRWLockExclusive(&update_lock);
   if (!ready) return;
+  char sum[65];
+  file_sha256(file, sum);
+  if (!want_sha[0] || !sum[0] || _stricmp(sum, want_sha) != 0) {
+    DeleteFileW(file);
+    update_log(L"refusing apply of %ls: SHA-256 mismatch before exec", file);
+    update_say("failed", -1, L"installer changed before apply (SHA-256)");
+    return;
+  }
   update_say("installing", -1, NULL);
   // Run the slot installer with `--wait-pid` so it stages the immutable slot, waits for this process to exit,
   // and launches the thin stub -> slot launcher watchdog.

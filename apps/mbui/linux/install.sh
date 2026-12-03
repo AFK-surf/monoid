@@ -30,6 +30,58 @@ esac
 
 mkdir -p "$releases" "$state_dir" "$data/applications" "$data/icons/hicolor/512x512/apps"
 
+# Serialize concurrent installs so two installers never race on `releases/<build>` or `stage-slot`.
+lock_dir="$state_dir/install.lock.d"
+cleanup_lock() { [ -z "${lock_owned:-}" ] || rm -rf "$lock_dir"; }
+if command -v flock >/dev/null 2>&1; then
+  exec 9>"$state_dir/install.lock"
+  flock -w 30 9 || { echo "install.sh: another installer is running" >&2; exit 1; }
+else
+  waited=0
+  until mkdir "$lock_dir" 2>/dev/null; do
+    holder=$(cat "$lock_dir/pid" 2>/dev/null || true)
+    if [ -n "$holder" ] && ! kill -0 "$holder" 2>/dev/null; then
+      rm -rf "$lock_dir"
+      continue
+    fi
+    waited=$((waited + 1))
+    [ "$waited" -lt 30 ] || { echo "install.sh: another installer is running" >&2; exit 1; }
+    sleep 1
+  done
+  printf '%s\n' "$$" > "$lock_dir/pid"
+  lock_owned=1
+  trap cleanup_lock EXIT INT TERM
+fi
+
+# Preserve a working legacy flat `$root/app` install as an immutable rollback slot BEFORE staging the first
+# versioned slot so a crashing first migration rolls back cleanly instead of deleting the only working build.
+prev_build_args=""
+if [ -d "$app" ] && [ ! -f "$app/.updater-wrapper" ] && [ -x "$app/stillfail" ] && [ -f "$app/VERSION" ]; then
+  legacy_ver=$(tr -d ' \t\r\n' < "$app/VERSION" 2>/dev/null || true)
+  legacy_build=${legacy_ver##*.}
+  case "$legacy_build" in
+    ''|*[!0-9]*|0) legacy_build="" ;;
+  esac
+  if [ -n "$legacy_build" ] && [ "$legacy_build" -lt "$build" ]; then
+    legacy_slot="$releases/$legacy_build"
+    if [ ! -x "$legacy_slot/stillfail" ]; then
+      legacy_stage="$releases/$legacy_build.staging.$$"
+      rm -rf "$legacy_stage"
+      mkdir -p "$legacy_stage"
+      cp -a "$app"/. "$legacy_stage/"
+      chmod +x "$legacy_stage/stillfail"
+      if [ ! -e "$legacy_slot" ]; then
+        mv "$legacy_stage" "$legacy_slot"
+      else
+        rm -rf "$legacy_stage"
+      fi
+    fi
+    if [ -x "$legacy_slot/stillfail" ]; then
+      prev_build_args="--prev-build $legacy_build"
+    fi
+  fi
+fi
+
 # Stage into a brand-new immutable slot directory (never touching any running slot!).
 slot_stage="$releases/$build.staging.$$"
 slot_final="$releases/$build"
@@ -39,17 +91,33 @@ mkdir -p "$slot_stage"
 cp "$from/stillfail" "$from/stillfail-updater" "$from"/lib*.so* "$from/core.hbc" "$from/VERSION" "$slot_stage/"
 chmod +x "$slot_stage/stillfail" "$slot_stage/stillfail-updater"
 
+sha256_of() {
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum "$1" | awk '{print $1}'
+  elif command -v shasum >/dev/null 2>&1; then
+    shasum -a 256 "$1" | awk '{print $1}'
+  fi
+}
+
 slot_old=""
 created_new_slot=0
 if [ -d "$slot_final" ]; then
-  # Same build already present: swap atomically via side backup so an active slot is never half-written.
-  slot_old="$releases/$build.replaced.$$"
-  rm -rf "$slot_old"
-  mv "$slot_final" "$slot_old"
-  if ! mv "$slot_stage" "$slot_final"; then
-    mv "$slot_old" "$slot_final" || true
+  # Same-build reinstall: if existing verified slot already matches the extracted binary, keep it untouched in
+  # place (zero window where `$slot_final` disappears); otherwise replace atomically via side backup.
+  new_sha=$(sha256_of "$slot_stage/stillfail")
+  cur_sha=""
+  [ -f "$slot_final/stillfail" ] && cur_sha=$(sha256_of "$slot_final/stillfail")
+  if [ -n "$new_sha" ] && [ "$new_sha" = "$cur_sha" ] && [ -f "$slot_final/.updater-slot-verified" ] && grep -q "sha256=$new_sha" "$slot_final/.updater-slot-verified" 2>/dev/null; then
     rm -rf "$slot_stage"
-    exit 1
+  else
+    slot_old="$releases/$build.replaced.$$"
+    rm -rf "$slot_old"
+    mv "$slot_final" "$slot_old"
+    if ! mv "$slot_stage" "$slot_final"; then
+      mv "$slot_old" "$slot_final" || true
+      rm -rf "$slot_stage"
+      exit 1
+    fi
   fi
 else
   mv "$slot_stage" "$slot_final"
@@ -58,7 +126,8 @@ fi
 
 # Register and validate the slot BEFORE updating `$root/stillfail-updater` or `$root/app` (computes SHA-256,
 # writes `.updater-slot-verified`, enforces monotonic build & `badBuilds` quarantine; preserves previous slot).
-if ! "$slot_final/stillfail-updater" stage-slot --root "$root" --state-dir "$state_dir" --build "$build" --exe stillfail; then
+# shellcheck disable=SC2086
+if ! "$slot_final/stillfail-updater" stage-slot --root "$root" --state-dir "$state_dir" --build "$build" $prev_build_args --exe stillfail; then
   if [ "$created_new_slot" = 1 ]; then
     rm -rf "$slot_final"
   elif [ -n "$slot_old" ] && [ -d "$slot_old" ]; then
@@ -111,6 +180,12 @@ Categories=Network;Chat;Development;
 StartupWMClass=$id
 ENTRY
 mv -f "$desktop_tmp" "$data/applications/$id.desktop"
+# Self-heal any legacy autostart entry that pointed directly into a versioned slot under `$releases/`.
+autostart_file="${XDG_CONFIG_HOME:-$HOME/.config}/autostart/$id.desktop"
+if [ -f "$autostart_file" ] && grep -q "$releases/" "$autostart_file" 2>/dev/null; then
+  as_tmp="$autostart_file.new.$$"
+  sed "s|Exec=.*|Exec=\"$app/stillfail\"|" "$autostart_file" > "$as_tmp" && mv -f "$as_tmp" "$autostart_file" || rm -f "$as_tmp"
+fi
 command -v update-desktop-database > /dev/null && update-desktop-database -q "$data/applications" || true
 command -v gtk-update-icon-cache > /dev/null && gtk-update-icon-cache -q -t "$data/icons/hicolor" 2> /dev/null || true
 echo "still.fail preview $ver installed: $slot_final (in your applications as still.fail preview)"
