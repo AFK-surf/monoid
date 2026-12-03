@@ -291,6 +291,12 @@ fn handle_command(
     DeviceCommand::PostMode(req, reply) => {
       handle_post_mode(rigs, rig_tunnels, req, reply)
     }
+    DeviceCommand::HandleRigPeerRpc(workspace, peer, req_json, reply) => {
+      handle_rig_peer_rpc(w, cfg, store, rigs, rig_tunnels, event_subs, now_ms, now_secs, workspace, peer, req_json, reply)
+    }
+    DeviceCommand::CheckRigSessionAccess(workspace, rig_id, station, session, touch, reply) => {
+      handle_check_rig_session_access(w, cfg, store, rigs, now_secs, workspace, rig_id, station, session, touch, reply)
+    }
   }
 }
 

@@ -14,8 +14,8 @@ import "station_sys"
 // SessionsApp's `#remote` and `#jobs` programs (jobs/remote.ts's), their asks answered by the hosts of
 // station_sessions_host over the ports below, requests between stations carried by host_mesh.
 
-// Methods of other stations' requests the remote tasks answer (jobs/remote.ts `answer` + comma/peer.ts).
-let SERVED : Array[String] = ["task.", "sync.", "file.put", "file.get", "session.size", "session.close", "vault.", "login.", "move.vault.", "outflow.read", "comma.say", "comma.read_file", "comma.changed"]
+// Methods of other stations' requests the remote tasks answer (jobs/remote.ts `answer` + comma/peer.ts + rig/module.ts).
+let SERVED : Array[String] = ["rig.", "task.", "sync.", "file.put", "file.get", "session.size", "session.close", "vault.", "login.", "move.vault.", "outflow.read", "comma.say", "comma.read_file", "comma.changed"]
 // The system event telling this actor the mesh queued a request or an answer for it.
 let MESH_WAKE : Int64 = 2L
 // Event ids of the processes of tasks run here.
@@ -75,8 +75,8 @@ struct Remoting {
   outflow_reads : Array[(host_mesh::PeerRequest, Channel[Result[String,String]])]
   // Authoritative rig-grant service for mixed-role & pure-rig peer RPC authorization.
   devices : Option[host_devices::DevicesService]
-  // Active rig-workspace `(ws, peer, session)` tuples tracked for revocation/leave cancellation.
-  rig_active : Map[String, (String, String, String)]
+  // Pre-spool rig authorization check channel (closed on `Remoting::close`).
+  mut spool_check : Option[Channel[(String, String, String, Channel[Result[Unit, String]])]]
 }
 
 fn remote_now() -> Int64 { host_shim::wall_ms() }
@@ -84,7 +84,7 @@ fn remote_now() -> Int64 { host_shim::wall_ms() }
 fn open_remoting(w : World, engine : SessionEngine, data : String, assets : String, door : Int, db : sql_db::Db, jobs : station_jobs::JobManager, plane : Option[host_mesh::PlaneInbox], box : host_runtime::Mailbox[Request], admin : host_runtime::Mailbox[host_http::Publication], copies : Option[host_upkeep::CopiesHandle], comma : host_connects::CommaBridge, devices : Option[host_devices::DevicesService] = None) -> Remoting {
   let argv = world_args(w)
   let exe = if argv.length() > 0 { argv[0] } else { "" }
-  let r = Remoting::{w:w,data:data,assets:assets,exe:exe,door:door,root:data+"/remote",db:db,jobs:jobs,fs:station_jobs::sys_fs(),plane:plane,box:box,job_sandboxes:Map::new(),peer_in:Channel::new(128),peer_out:Channel::new(128),members_in:Channel::new(64),asks:Map::new(),next_ask:0L,procs:Map::new(),next_proc:0L,seen_at:Map::new(),seen_written:Map::new(),timers:Map::new(),landed:0,notified:false,hosts:None,vault:None,logins:open_logins(data),events:open_member_events(data,db,previous_pid(data)),outflow_reads:[],devices:devices,rig_active:Map::new()}
+  let r = Remoting::{w:w,data:data,assets:assets,exe:exe,door:door,root:data+"/remote",db:db,jobs:jobs,fs:station_jobs::sys_fs(),plane:plane,box:box,job_sandboxes:Map::new(),peer_in:Channel::new(128),peer_out:Channel::new(128),members_in:Channel::new(64),asks:Map::new(),next_ask:0L,procs:Map::new(),next_proc:0L,seen_at:Map::new(),seen_written:Map::new(),timers:Map::new(),landed:0,notified:false,hosts:None,vault:None,logins:open_logins(data),events:open_member_events(data,db,previous_pid(data)),outflow_reads:[],devices:devices,spool_check:None}
   hydrate_job_sandboxes(db, r.job_sandboxes)
   let transport = engine.tr.as_transport()
   let actors = station_sessions_host::ActorsHost::new(transport,remote_now)
@@ -120,20 +120,22 @@ fn open_remoting(w : World, engine : SessionEngine, data : String, assets : Stri
 }
 
 // Starts the remote tasks once the station serves (jobs/remote.ts constructor and `started`).
-fn Remoting::start(self : Remoting) -> Unit {
+fn Remoting::start(self : Remoting, s : Scope) -> Unit {
   let hosts = match self.hosts { Some(h) => h; None => return }
-  for name in ["incoming","outgoing","sessions","used","prepared"] { let _ = station_sys::mkdir_p(self.root+"/"+name) }
+  for name in ["incoming","outgoing","sessions","used","prepared","spool"] { let _ = station_sys::mkdir_p(self.root+"/"+name) }
   let _ = hosts.remote.start(self.root,fn(_ : Result[base_codec::Json,String]) -> Unit { () })
   let _ = hosts.actors.call_raw("#remote","attached",[],None,fn(_ : Result[base_codec::Json,String]) -> Unit { () })
   match self.plane {
     None => ()
     Some(p) => {
+      let (ch, gate) = spawn_rig_spool_checker(self.w, s, self.data, self.devices)
+      self.spool_check = Some(ch)
       let described = base_codec::json_obj([
         ("tasks",base_codec::json_bool(true)),("files",base_codec::json_bool(true)),("sync",base_codec::json_int(1)),
         ("smallTasks",base_codec::json_int(1)),("fileChunkBytes",base_codec::json_int(262144)),("maxFileBytes",base_codec::json_int64(1073741824L)),
         ("os",base_codec::json_str(station_sys::os_name())),("arch",base_codec::json_str(station_sys::arch_name())),
       ])
-      let _ = p.serve(SERVED,described,self.peer_in,MESH_WAKE)
+      let _ = p.serve(SERVED,described,self.peer_in,MESH_WAKE,spooled=["file.put"],spool_dir="remote/spool",gate=Some(gate))
       let _ = p.members(self.members_in,MESH_WAKE)
     }
   }
@@ -253,10 +255,13 @@ fn Remoting::drain(self : Remoting, w : World, s : Scope, engine : SessionEngine
 fn Remoting::serve(self : Remoting, w : World, s : Scope, engine : SessionEngine, owner : TurnOwner, req : host_mesh::PeerRequest) -> Unit {
   let hosts = match self.hosts { Some(h) => h; None => { req.answer(Err("station stopping")); return } }
   let request = match base_codec::json_parse(req.request) { Ok(v) => v; Err(_) => { req.answer(Err("invalid request")); return } }
-  match check_rig_peer_gate(w, self.data, self.devices, req.workspace, req.peer, request) {
+  match check_rig_peer_gate(self.data, self.devices, req.workspace, req.peer, request, allow_rig=req.allow_rig) {
     Err(e) => { req.answer(Err(e)); return }
-    Ok(true) => self.track_rig_session(req.workspace, req.peer, request)
-    Ok(false) => ()
+    Ok(_) => ()
+  }
+  if req.method().starts_with("rig.") {
+    handle_rig_rpc_request(self.devices, req)
+    return
   }
   if req.method().starts_with("vault.") {
     let heard = match self.vault {
@@ -348,17 +353,26 @@ fn Remoting::serve(self : Remoting, w : World, s : Scope, engine : SessionEngine
     })
     return
   }
+  let mut spooled_path : Option[String] = None
+  match req.spool {
+    Some(sp) => {
+      if sp.error != "" { req.answer(Err(sp.error)); return }
+      spooled_path = Some(sp.path)
+    }
+    None => ()
+  }
   let data_dir = self.data
   let devs = self.devices
+  let was_rig = req.allow_rig
   let recheck = fn(ws : String, peer : String, _m : String, req_j : base_codec::Json) -> Result[Unit, String] {
-    match check_rig_peer_gate(w, data_dir, devs, ws, peer, req_j) {
+    match check_rig_peer_gate(data_dir, devs, ws, peer, req_j, allow_rig=was_rig) {
       Ok(_) => Ok(())
       Err(e) => Err(e)
     }
   }
   hosts.remote.handle_peer_request(req.workspace,req.peer,request,req.bytes(),fn(r : Result[station_sessions_host::HandleResult,station_sessions_host::RpcError]) -> Unit {
     req.answer(match r { Ok(h) => Ok(host_mesh::PeerAnswer::of(h.response,h.out_bytes)); Err(e) => Err(e.message) })
-  },recheck_peer_auth=Some(recheck))
+  },recheck_peer_auth=Some(recheck),spooled_path=spooled_path)
 }
 
 // A tool of the remote tasks (station_task, station_file), answered on `done` once the program has.
@@ -429,5 +443,6 @@ fn Remoting::close(self : Remoting) -> Unit {
   // Tasks' processes go on across a restart, their exits read from their files by the next station.
   for id in self.procs.keys() { self.procs[id].child.close() }
   self.procs.clear()
+  match self.spool_check { Some(ch) => { ch.close(); self.spool_check = None }; None => () }
   self.logins.stop()
 }

@@ -91,3 +91,32 @@ test "rig RPC allowlist and UNGATED invariants match station/src/rig/module.ts" 
   debug_assert(!host_sessions::is_rig_ungated_method("task.start"), "task.start gated")
   debug_assert(!host_sessions::is_rig_ungated_method("file.put"), "file.put gated")
 }
+
+test "parse_remote_job_owner preserves colons inside session key" {
+  match host_sessions::parse_remote_job_owner("remote:ws1:peer1:chat:c-123:sub") {
+    Some((ws, peer, sess)) => {
+      debug_assert(ws == "ws1" && peer == "peer1" && sess == "chat:c-123:sub", "split only first 3 colons")
+    }
+    None => debug_assert(false, "expected Some")
+  }
+  debug_assert(host_sessions::parse_remote_job_owner("local:chat:1") is None, "non-remote ignored")
+  debug_assert(host_sessions::parse_remote_job_owner("remote:ws1:peer1:") is None, "empty session ignored")
+}
+
+test "check_rig_peer_gate fails closed when cloud.json is missing, corrupt, or workspace not listed" {
+  let req = base_codec::json_obj([("method", base_codec::json_str("task.prepare")), ("session", base_codec::json_str("chat:1"))])
+  // 1. Missing cloud.json -> Err (fail-closed)
+  debug_assert(host_sessions::check_rig_peer_gate("/nonexistent/rig-gate-missing", None, "ws1", "peer1", req).is_err(), "missing cloud.json must fail closed")
+  let base = "/tmp/n3c2-r9-gate-" + host_shim::pid().to_string()
+  let _ = station_sys::mkdir_p(base + "/mesh")
+  // 2. Corrupt cloud.json -> Err (fail-closed)
+  let _ = station_sys::write_file_atomic(base + "/mesh/cloud.json", "{not-json".to_bytes())
+  debug_assert(host_sessions::check_rig_peer_gate(base, None, "ws1", "peer1", req).is_err(), "corrupt cloud.json must fail closed")
+  // 3. Valid cloud.json without ws2 -> Err (fail-closed)
+  let _ = station_sys::write_file_atomic(base + "/mesh/cloud.json", "{\"station\":\"st1\",\"workspace\":\"ws1\"}".to_bytes())
+  debug_assert(host_sessions::check_rig_peer_gate(base, None, "ws2", "peer1", req).is_err(), "unlisted workspace must fail closed")
+  // 4. Valid full workspace ws1 with allow_rig=false -> Ok(false); with allow_rig=true -> Err (no devices)
+  debug_assert(host_sessions::check_rig_peer_gate(base, None, "ws1", "peer1", req, allow_rig=false) == Ok(false), "verified full workspace passes")
+  debug_assert(host_sessions::check_rig_peer_gate(base, None, "ws1", "peer1", req, allow_rig=true).is_err(), "allow_rig=true must still enforce rig gate")
+  let _ = station_sys::unlink(base + "/mesh/cloud.json")
+}

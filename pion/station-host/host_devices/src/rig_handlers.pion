@@ -181,6 +181,7 @@ fn reload_one_rig(
     }
   }
   rig.open = rebuilt.open
+  rig.settings_seq = rebuilt.settings_seq
   for rid in rig.revoked_grants.keys() { let _ = rig.revoked_grants.remove(rid) }
   for rid in rebuilt.revoked_grants.keys() {
     match rebuilt.revoked_grants.get(rid) { Some(exp) => rig.revoked_grants.set(rid, exp); None => () }

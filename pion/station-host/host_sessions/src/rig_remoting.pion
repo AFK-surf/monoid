@@ -1,7 +1,6 @@
 // Single-source rig-workspace authorization gate and lightweight pure-rig `RemoteHost` runner.
 // Shared by both whole/mixed-role stations (`Remoting::serve`) and pure-rig daemons (`serve_rig`),
-// delegating all `task.*`, `file.*`, `sync.*`, `session.*` RPCs, startup recovery, and `O_NOFOLLOW`
-// range streaming to `station_sessions_host::RemoteHost` + `JobsHost`.
+// delegating `task.*`, `file.*`, `sync.*`, `session.*` to `RemoteHost` + `JobsHost` and `rig.*` to `DevicesService`.
 
 import "base_codec"
 import "host_connects"
@@ -14,7 +13,13 @@ import "station_common"
 import "station_sessions_host"
 import "station_sys"
 
-let RIG_SERVED : Array[String] = ["task.", "sync.", "file.put", "file.get", "session.size", "session.close"]
+let RIG_SERVED : Array[String] = ["rig.", "task.", "sync.", "file.put", "file.get", "session.size", "session.close"]
+
+pub enum WorkspaceRole {
+  Full(String)
+  Rig(String)
+  Unknown(String)
+}
 
 pub fn is_rig_allowed_method(method : String) -> Bool {
   method == "describe" || method == "session.close" || method == "session.size" ||
@@ -48,15 +53,18 @@ fn rig_obj_has_valid_self(raw : Option[base_codec::Json]) -> Bool {
   }
 }
 
-/// Returns `(is_rig_ws, station_id)` for `ws` according to `<data>/mesh/cloud.json`.
-fn rig_workspace_info(w : World, data : String, ws : String) -> (Bool, String) {
-  let raw = match fs_read(w, data + "/mesh/cloud.json") {
-    Ok(s) => s
-    Err(_) => return (false, "")
+/// Fail-closed 3-state workspace role lookup from `<data>/mesh/cloud.json`.
+pub fn rig_workspace_role(data : String, ws : String) -> WorkspaceRole {
+  if ws.length() == 0 {
+    return WorkspaceRole::Unknown("empty workspace")
+  }
+  let raw = match station_sys::read_file_strict(data + "/mesh/cloud.json") {
+    Ok(b) => b.to_string()
+    Err(_) => return WorkspaceRole::Unknown("cannot read cloud.json")
   }
   let fs = match base_codec::json_parse(raw) {
     base_codec::JsonParseResult::Ok(base_codec::Json::Obj(fs)) => fs
-    _ => return (false, "")
+    _ => return WorkspaceRole::Unknown("invalid cloud.json")
   }
   let station_id = match base_codec::json_obj_get(fs, "station") {
     Some(base_codec::Json::Str(s)) => s
@@ -66,8 +74,11 @@ fn rig_workspace_info(w : World, data : String, ws : String) -> (Bool, String) {
     Some(base_codec::Json::Str(s)) => s
     _ => ""
   }
-  if home_ws == ws && ws.length() > 0 {
-    return (rig_obj_has_valid_self(base_codec::json_obj_get(fs, "rig")), station_id)
+  if home_ws == ws {
+    if rig_obj_has_valid_self(base_codec::json_obj_get(fs, "rig")) {
+      return WorkspaceRole::Rig(station_id)
+    }
+    return WorkspaceRole::Full(station_id)
   }
   match base_codec::json_obj_get(fs, "joined") {
     Some(base_codec::Json::Arr(items)) => {
@@ -78,8 +89,11 @@ fn rig_workspace_info(w : World, data : String, ws : String) -> (Bool, String) {
               Some(base_codec::Json::Str(s)) => s
               _ => ""
             }
-            if jws == ws && ws.length() > 0 {
-              return (rig_obj_has_valid_self(base_codec::json_obj_get(jfs, "rig")), station_id)
+            if jws == ws {
+              if rig_obj_has_valid_self(base_codec::json_obj_get(jfs, "rig")) {
+                return WorkspaceRole::Rig(station_id)
+              }
+              return WorkspaceRole::Full(station_id)
             }
           }
           _ => ()
@@ -88,7 +102,7 @@ fn rig_workspace_info(w : World, data : String, ws : String) -> (Bool, String) {
     }
     _ => ()
   }
-  (false, station_id)
+  WorkspaceRole::Unknown("workspace not found in cloud.json")
 }
 
 fn check_rig_session_grant_auth(
@@ -97,6 +111,7 @@ fn check_rig_session_grant_auth(
   ws : String,
   peer : String,
   session : String,
+  touch : Bool,
 ) -> Result[Unit, String] {
   if session.length() == 0 {
     return Err("missing session")
@@ -105,112 +120,127 @@ fn check_rig_session_grant_auth(
     Some(d) => d
     None => return Err("rig devices service unavailable")
   }
-  let raw = match dev.get_rigs(ws) {
-    Ok(s) => s
-    Err(e) => return Err(e)
-  }
-  let doc = match base_codec::json_parse(raw) {
-    base_codec::JsonParseResult::Ok(j) => j
-    _ => return Err("invalid rig state")
-  }
-  let rigs = match base_codec::json_get(doc, "rigs") {
-    Some(base_codec::Json::Arr(arr)) => arr
-    _ => return Err("rig not active in workspace")
-  }
-  for r in rigs {
-    if station_common::json_str_field(r, "rigId").unwrap_or("") != station_id { continue }
-    let held = match base_codec::json_get(r, "held") { Some(base_codec::Json::Bool(b)) => b; _ => false }
-    if held { return Err("the rig is starting") }
-    let is_open = match base_codec::json_get(r, "open") { Some(base_codec::Json::Bool(b)) => b; _ => false }
-    if is_open { return Ok(()) }
-    match base_codec::json_get(r, "grants") {
-      Some(base_codec::Json::Arr(gs)) => {
-        for g in gs {
-          let g_st = station_common::json_str_field(g, "station").unwrap_or("")
-          let g_sess = station_common::json_str_field(g, "session").unwrap_or("")
-          let g_dev = match station_common::json_str_field(g, "device") {
-            Some(s) if s.length() > 0 => Some(s)
-            _ => None
-          }
-          if g_st == peer && g_sess == session && g_dev is None {
-            return Ok(())
-          }
-        }
-      }
-      _ => ()
-    }
-    return Err("this chat has no owner-signed grant of this rig: ask for one with station_use")
-  }
-  Err("rig not active in workspace")
+  dev.check_rig_session_access(ws, station_id, peer, session, touch)
 }
 
 /// Authoritative per-request rig-workspace gate shared by whole/mixed hosts and pure rigs.
-/// Returns `Ok(true)` when `ws` is a rig workspace and the request passed rig authorization,
-/// `Ok(false)` when `ws` is a full workspace (bypassing rig checks), or `Err(why)` on refusal.
-fn check_rig_peer_gate(
-  w : World,
+/// Returns `Ok(true)` when `ws` is a rig workspace (or `allow_rig == true`) and authorized,
+/// `Ok(false)` when `ws` is a verified full workspace and `!allow_rig`, or `Err(why)` (fail-closed on Unknown).
+pub fn check_rig_peer_gate(
   data : String,
   devices : Option[host_devices::DevicesService],
   ws : String,
   peer : String,
   request : base_codec::Json,
+  allow_rig : Bool = false,
 ) -> Result[Bool, String] {
-  let (is_rig_ws, station_id) = rig_workspace_info(w, data, ws)
-  if !is_rig_ws { return Ok(false) }
+  let station_id = match rig_workspace_role(data, ws) {
+    WorkspaceRole::Unknown(why) => return Err("cannot verify workspace role: " + why)
+    WorkspaceRole::Full(sid) => {
+      if !allow_rig { return Ok(false) }
+      sid
+    }
+    WorkspaceRole::Rig(sid) => sid
+  }
   let method = station_common::json_str_field(request, "method").unwrap_or("")
   if !is_rig_allowed_method(method) {
     return Err("method not allowed on rig: " + method)
   }
   if !is_rig_ungated_method(method) && !method.starts_with("rig.") {
     let session = station_common::json_str_field(request, "session").unwrap_or("")
-    check_rig_session_grant_auth(devices, station_id, ws, peer, session)?
+    check_rig_session_grant_auth(devices, station_id, ws, peer, session, true)?
   }
   Ok(true)
 }
 
-fn Remoting::track_rig_session(self : Remoting, ws : String, peer : String, request : base_codec::Json) -> Unit {
-  let session = station_common::json_str_field(request, "session").unwrap_or("")
-  if session.length() == 0 { return }
-  let method = station_common::json_str_field(request, "method").unwrap_or("")
-  if method == "task.prepare" || method == "task.start" || method == "file.put" || method.starts_with("sync.") {
-    self.rig_active.set(ws + "\u{0}" + peer + "\u{0}" + session, (ws, peer, session))
-  }
+/// Parses `"remote:<ws>:<peer>:<session>"` splitting ONLY the first 3 `:` delimiters so `session` may contain `:`.
+pub fn parse_remote_job_owner(owner_key : String) -> Option[(String, String, String)] {
+  if !owner_key.starts_with("remote:") { return None }
+  let rest = owner_key.slice(7, owner_key.length())
+  let c1 = rest.index_of(":")
+  if c1 <= 0 { return None }
+  let ws = rest.slice(0, c1)
+  let after1 = rest.slice(c1 + 1, rest.length())
+  let c2 = after1.index_of(":")
+  if c2 <= 0 { return None }
+  let peer = after1.slice(0, c2)
+  let session = after1.slice(c2 + 1, after1.length())
+  if session.length() == 0 { return None }
+  Some((ws, peer, session))
 }
 
-fn Remoting::reconcile_rig_revocations(self : Remoting, w : World) -> Unit {
-  if self.rig_active.length() == 0 { return }
-  let hosts = match self.hosts { Some(h) => h; None => return }
-  let stale : Array[String] = []
-  for k in self.rig_active.keys() {
-    match self.rig_active.get(k) {
-      Some((ws, peer, session)) => {
-        let (is_rig_ws, station_id) = rig_workspace_info(w, self.data, ws)
-        let still_ok = if !is_rig_ws {
-          false
-        } else {
-          check_rig_session_grant_auth(self.devices, station_id, ws, peer, session) is Ok(_)
-        }
-        if !still_ok {
-          stale.push(k)
-          // 1:1 with `station/src/rig/main.ts:120-124`: stop only running/queued jobs for this session;
-          // preserve the work directory and output files so UNGATED `task.get`/`task.log`/`file.get` remain readable.
-          let owner_key = "remote:" + ws + ":" + peer + ":" + session
-          for j in self.jobs.list(Some(owner_key)) {
-            if j.state is Running || j.state is Queued {
-              let _ = hosts.jobs.stop(j.id, fn(_ : Result[base_codec::Json, String]) -> Unit { () })
-            }
-          }
-        }
-      }
-      None => ()
+fn Remoting::has_active_rig_jobs(self : Remoting) -> Bool {
+  for j in self.jobs.list(None) {
+    if (j.state is Running || j.state is Queued) && j.session.starts_with("remote:") {
+      return true
     }
   }
-  for k in stale { let _ = self.rig_active.remove(k) }
+  false
 }
 
-fn Remoting::start_rig(self : Remoting) -> Unit {
+/// Derives active rig-workspace jobs directly from `self.jobs.list(None)` (covering adopted jobs after restart,
+/// zero overhead when no remote jobs are running/queued). Renews `idle` grants (`touch = true`, 1:1 with
+/// `station/src/rig/grants.ts:758`) while tasks are active, and stops only running/queued jobs on revocation,
+/// expiry, workspace leave, or unreadable `cloud.json` while preserving the work directory.
+fn Remoting::reconcile_rig_revocations(self : Remoting, w : World) -> Unit {
   let hosts = match self.hosts { Some(h) => h; None => return }
-  for name in ["incoming", "outgoing", "sessions", "used", "prepared"] {
+  let checked : Map[String, Bool] = Map::new()
+  for j in self.jobs.list(None) {
+    if !(j.state is Running || j.state is Queued) { continue }
+    let (ws, peer, session) = match parse_remote_job_owner(j.session) {
+      Some(t) => t
+      None => continue
+    }
+    let still_ok = match checked.get(j.session) {
+      Some(v) => v
+      None => {
+        let ok = match rig_workspace_role(self.data, ws) {
+          WorkspaceRole::Full(_) => true
+          WorkspaceRole::Unknown(_) => false
+          WorkspaceRole::Rig(station_id) =>
+          check_rig_session_grant_auth(self.devices, station_id, ws, peer, session, true) is Ok(_)
+        }
+        checked.set(j.session, ok)
+        ok
+      }
+    }
+    if !still_ok {
+      let _ = hosts.jobs.stop(j.id, fn(_ : Result[base_codec::Json, String]) -> Unit { () })
+    }
+  }
+}
+
+fn spawn_rig_spool_checker(
+  w : World,
+  s : Scope,
+  data : String,
+  devices : Option[host_devices::DevicesService],
+) -> (Channel[(String, String, String, Channel[Result[Unit, String]])], host_mesh::SpoolGate) {
+  let ch : Channel[(String, String, String, Channel[Result[Unit, String]])] = Channel::new(16)
+  let gate = host_mesh::SpoolGate::for_rig_check(ch)
+  let dev_opt = match devices { Some(d) => Some(d.clone()); None => None }
+  spawn(s, fn() -> Unit {
+    let devs = move dev_opt
+    while true {
+      match ch.recv() {
+        None => break
+        Some((ws, peer, session, ans)) => {
+          let res = match rig_workspace_role(data, ws) {
+            WorkspaceRole::Unknown(why) => Err("cannot verify workspace role: " + why)
+            WorkspaceRole::Full(sid) => check_rig_session_grant_auth(devs, sid, ws, peer, session, false)
+            WorkspaceRole::Rig(sid) => check_rig_session_grant_auth(devs, sid, ws, peer, session, false)
+          }
+          let _ = ans.send(res)
+        }
+      }
+    }
+  })
+  (ch, gate)
+}
+
+fn Remoting::start_rig(self : Remoting, spool_gate : Option[host_mesh::SpoolGate]) -> Unit {
+  let hosts = match self.hosts { Some(h) => h; None => return }
+  for name in ["incoming", "outgoing", "sessions", "used", "prepared", "spool"] {
     let _ = station_sys::mkdir_p(self.root + "/" + name)
   }
   let _ = hosts.remote.start(self.root, fn(_ : Result[base_codec::Json, String]) -> Unit { () })
@@ -228,8 +258,22 @@ fn Remoting::start_rig(self : Remoting) -> Unit {
         ("os", base_codec::json_str(station_sys::os_name())),
         ("arch", base_codec::json_str(station_sys::arch_name())),
       ])
-      let _ = p.serve(RIG_SERVED, described, self.peer_in, MESH_WAKE)
+      let _ = p.serve(RIG_SERVED, described, self.peer_in, MESH_WAKE, spooled=["file.put"], spool_dir="remote/spool", gate=spool_gate)
     }
+  }
+}
+
+fn handle_rig_rpc_request(devices : Option[host_devices::DevicesService], req : host_mesh::PeerRequest) -> Unit {
+  let dev = match devices {
+    Some(d) => d
+    None => { req.answer(Err("rig devices service unavailable")); return }
+  }
+  match dev.handle_rig_peer_rpc(req.workspace, req.peer, req.request) {
+    Ok(raw) => {
+      let parsed = match base_codec::json_parse(raw) { Ok(v) => v; Err(_) => base_codec::json_obj([]) }
+      req.answer(Ok(host_mesh::PeerAnswer::of(parsed, None)))
+    }
+    Err(e) => req.answer(Err(e))
   }
 }
 
@@ -239,15 +283,28 @@ fn Remoting::serve_rig_only(self : Remoting, w : World, req : host_mesh::PeerReq
     Ok(v) => v
     Err(_) => { req.answer(Err("invalid request")); return }
   }
-  match check_rig_peer_gate(w, self.data, self.devices, req.workspace, req.peer, request) {
+  match check_rig_peer_gate(self.data, self.devices, req.workspace, req.peer, request, allow_rig=req.allow_rig) {
     Err(e) => { req.answer(Err(e)); return }
-    Ok(true) => self.track_rig_session(req.workspace, req.peer, request)
+    Ok(true) => ()
     Ok(false) => { req.answer(Err("rig not active in workspace")); return }
+  }
+  if req.method().starts_with("rig.") {
+    handle_rig_rpc_request(self.devices, req)
+    return
+  }
+  let mut spooled_path : Option[String] = None
+  match req.spool {
+    Some(sp) => {
+      if sp.error != "" { req.answer(Err(sp.error)); return }
+      spooled_path = Some(sp.path)
+    }
+    None => ()
   }
   let data_dir = self.data
   let devs = self.devices
+  let was_rig = req.allow_rig
   let recheck = fn(ws : String, peer : String, _m : String, req_j : base_codec::Json) -> Result[Unit, String] {
-    match check_rig_peer_gate(w, data_dir, devs, ws, peer, req_j) {
+    match check_rig_peer_gate(data_dir, devs, ws, peer, req_j, allow_rig=was_rig) {
       Ok(true) => Ok(())
       Ok(false) => Err("rig not active in workspace")
       Err(e) => Err(e)
@@ -262,6 +319,7 @@ fn Remoting::serve_rig_only(self : Remoting, w : World, req : host_mesh::PeerReq
       req.answer(match r { Ok(h) => Ok(host_mesh::PeerAnswer::of(h.response, h.out_bytes)); Err(e) => Err(e.message) })
     },
     recheck_peer_auth=Some(recheck),
+    spooled_path=spooled_path,
   )
 }
 
@@ -298,12 +356,13 @@ pub fn run_rig_remoting(
   let jobs = open_jobs(w, data, mcp_port, db, schedule)
   let comma_bridge = host_connects::CommaBridge::new()
   let remoting = open_remoting(w, engine, data, "", mcp_port, db, jobs, Some(plane), dummy_box, dummy_admin, None, comma_bridge, devices=Some(devices.clone()))
-  remoting.start_rig()
-  let _ = ready.send(true)
   let dev_ev = host_devices::DeviceEventsQueue::new()
   devices.subscribe_device_events(dev_ev)
   let mut last_reconcile = 0L
   scope(w, fn(s : Scope) -> Unit {
+    let (spool_ch, spool_gate) = spawn_rig_spool_checker(w, s, data, Some(devices.clone()))
+    remoting.start_rig(Some(spool_gate))
+    let _ = ready.send(true)
     spawn(s, fn() -> Unit {
       while true {
         match dev_ev.wait() {
@@ -317,12 +376,13 @@ pub fn run_rig_remoting(
       let now = remote_now()
       remoting.fire(now)
       let had_dev_ev = dev_ev.drain().length() > 0
-      if had_dev_ev || now - last_reconcile >= 250L {
+      if had_dev_ev || (remoting.has_active_rig_jobs() && now - last_reconcile >= 250L) {
         last_reconcile = now
         remoting.reconcile_rig_revocations(w)
       }
       let due = remoting.delay(now)
-      let base_wait = if due >= 0L && due < 250L { due } else { 250L }
+      let active = remoting.has_active_rig_jobs()
+      let base_wait = if active { if due >= 0L && due < 250L { due } else { 250L } } else { due }
       let wait_ms = schedule.delay(jobs, clock_now_ms(w), base_wait)
       match engine.wait(wait_ms) {
         None => ()
@@ -358,6 +418,7 @@ pub fn run_rig_remoting(
         Some(ev) => engine.app.host.dispatch_event(ev)
       }
     }
+    spool_ch.close()
     dev_ev.close()
     remoting.close()
     jobs.detach_all_for_handover()

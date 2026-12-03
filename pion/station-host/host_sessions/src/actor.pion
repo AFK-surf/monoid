@@ -197,7 +197,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         let to_j = base_codec::json_obj([("workspace", base_codec::json_str(ev.workspace)), ("email", base_codec::json_str(ev.email))])
         remoting.events.tell(ev.name, data_j, to_j, Some(ev.key))
       }
-      if had_dev_ev || (remoting.rig_active.length() > 0 && now_tick - last_rig_reconcile >= 250L) {
+      if had_dev_ev || (remoting.has_active_rig_jobs() && now_tick - last_rig_reconcile >= 250L) {
         last_rig_reconcile = now_tick
         remoting.reconcile_rig_revocations(w)
       }
@@ -206,7 +206,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       let login_due = profile_logins.delay(remote_now())
       let base_due = if due>=0L && (warm<0L || due<warm) { due } else { warm }
       let mut wait_ms = schedule.delay(jobs,now_tick,if login_due>=0L && (base_due<0L || login_due<base_due) { login_due } else { base_due })
-      if remoting.rig_active.length() > 0 && (wait_ms < 0L || 250L < wait_ms) { wait_ms = 250L }
+      if remoting.has_active_rig_jobs() && (wait_ms < 0L || 250L < wait_ms) { wait_ms = 250L }
       if auto_iv > 0L && (wait_ms < 0L || auto_iv < wait_ms) { wait_ms = auto_iv }
       let round_ms = profiles.round_delay(clock_now_ms(w))
       if wait_ms < 0L || round_ms < wait_ms { wait_ms = round_ms }
@@ -291,7 +291,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
             match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () }
           }
           Some(Serving) => {
-            remoting.start()
+            remoting.start(s)
             expire_archived_workspaces(w, db, jobs, owner, data, clock_now_ms(w))
             publish_overview(w, db, data, connects, owner, admin, events, member_events=Some(remoting.events), profile_logins=Some(profile_logins), machine_logins=machine_logins)
             match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () }

@@ -315,8 +315,9 @@ fn apply_rig_grants_json_for_rig(
           if auth_keys.length() == 0 {
             return Err("cannot verify signed rig settings without verified personal lock chain")
           }
-          let (open, _seq) = verify_signed_rig_settings(s_entry, rebuilt.workspace, rebuilt.rig_id, rebuilt.owner, None, auth_keys)?
+          let (open, seq) = verify_signed_rig_settings(s_entry, rebuilt.workspace, rebuilt.rig_id, rebuilt.owner, None, auth_keys)?
           rebuilt.open = open
+          rebuilt.settings_seq = seq
         }
         None => ()
       }

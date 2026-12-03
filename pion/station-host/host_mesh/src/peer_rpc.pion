@@ -79,6 +79,8 @@ pub struct PeerRequest {
   // Where they were written instead, for a method its part takes as a file (`serve`'s `spooled`), with their hash:
   // the part takes the file away (a rename), or it is removed once answered.
   pub spool : Option[Spooled]
+  // True when the plane admitted this request via rig-workspace membership (`eligible_rig_peer`).
+  pub allow_rig : Bool
   token : Int64
   inbox : PlaneInbox
 }
@@ -362,11 +364,8 @@ fn Plane::start_body_duplex(self : Plane, q : Exchange, now : Int64) -> Unit {
 // Start dialing `id` with `request` without touching `answer` on synchronous pre-dial refusal.
 fn Plane::ask_start(self : Plane,wanted : Option[String],id : String,request : base_codec::Json,body : Option[Bytes],listed : Option[String],answer : Reply,now : Int64,secs : Int64,source : Option[station_sys::ReadOnlyFile]=None,allow_lock_off : Bool=false,allow_rig : Bool=false) -> Result[Unit,(String,Bool)] {
   let store=self.client.store
-  let ws=match shared_workspace(store,wanted,id,secs) { Some(ws) => ws; None => return Err(("that station is not another station of this chat's workspace",false)) }
-  let peer=match peer_exchange_eligible(store,self.client.key.id,ws,id,secs,allow_lock_off) {
-    Some(p) => p
-    None => match if allow_rig { rig_peer(store,ws,id,secs) } else { None } { Some(p) => p; None => return Err(("station has no current admitted peer",false)) }
-  }
+  let method=station_common::json_str_field(request,"method").unwrap_or("")
+  let (ws,peer,used_rig)=match resolve_ask_target(store,self.client.key.id,wanted,id,method,secs,allow_lock_off,allow_rig) { Ok(v) => v; Err(e) => return Err((e,false)) }
   if self.net.endpoint<0L { return Err(("peer transport unavailable: the station is not on the mesh yet",true)) }
   if self.net.busy()>=MAX_EXCHANGES { return Err(("peer transport busy",true)) }
   let env=station_mesh::PeerRequestEnvelope::{workspace:ws,request:request,has_bytes:body.is_some() || source.is_some()}
@@ -375,9 +374,7 @@ fn Plane::ask_start(self : Plane,wanted : Option[String],id : String,request : b
   match base_codec::json_get(peer,"ips") { Some(Arr(values)) => { for v in values { match v { Str(s) => ips.push(s); _ => () } } }; _ => () }
   let addr=self.dial_addr(ws,id,secs)
   let q=exchange_for(id,ws,head,body,listed,Some(answer),-1L,Connect,now+(if listed.is_some() { LIST_MS } else { CONNECT_MS }))
-  q.source=source
-  q.allow_lock_off=allow_lock_off
-  q.allow_rig=allow_rig
+  q.source=source; q.allow_lock_off=allow_lock_off; q.allow_rig=used_rig
   self.exchange(q,Connect,mesh_door::direct_iroh_connect(self.net.endpoint,id,station_mesh::PEER_BYTES_ALPN,[],addr.relays,ips=ips,disabled_relays=addr.disabled_relays))
   Ok(())
 }
@@ -782,7 +779,7 @@ fn Plane::request_head(self : Plane,q : Exchange,head : base_codec::Json,now : I
     (true,None) => (Some(q.frame.body().to_string()),None)
   }
   q.detach_gate()
-  let asked = PeerRequest::{workspace:env.workspace,peer:q.peer,request:base_codec::json_stringify(env.request),raw:raw,spool:spool,token:token,inbox:self.inbox}
+  let asked = PeerRequest::{workspace:env.workspace,peer:q.peer,request:base_codec::json_stringify(env.request),raw:raw,spool:spool,allow_rig:q.allow_rig,token:token,inbox:self.inbox}
   match dispatch_peer_request(self.net.sinks, method, move asked) {
     Some(true) => {
       self.serial = token

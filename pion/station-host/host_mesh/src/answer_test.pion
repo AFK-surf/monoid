@@ -72,7 +72,7 @@ test "R10 P1-1: MoveHandle and remote move.vault.* coexist on PlaneInbox::serve 
     }
   }
   debug_assert(registered.length() == 2, "PlaneInbox::serve enqueued both sinks")
-  let req_vault = PeerRequest::{ workspace: "w1", peer: "st-2", request: "{\"method\":\"move.vault.put\"}", raw: None, spool: None, token: 1L, inbox: plane }
+  let req_vault = PeerRequest::{ workspace: "w1", peer: "st-2", request: "{\"method\":\"move.vault.put\"}", raw: None, spool: None, allow_rig: false, token: 1L, inbox: plane }
   debug_assert(dispatch_peer_request(registered, "move.vault.put", move req_vault) == Some(true), "dispatch_peer_request delivered move.vault.put")
   match q_vault.try_recv() {
     Ok(Some(r)) => debug_assert(r.method() == "move.vault.put", "move.vault.put arrived in vault queue")
@@ -82,7 +82,7 @@ test "R10 P1-1: MoveHandle and remote move.vault.* coexist on PlaneInbox::serve 
     Ok(Some(_)) => panic("move.vault.put must NOT arrive in move queue")
     _ => ()
   }
-  let req_open = PeerRequest::{ workspace: "w1", peer: "st-2", request: "{\"method\":\"move.open\"}", raw: None, spool: None, token: 2L, inbox: plane }
+  let req_open = PeerRequest::{ workspace: "w1", peer: "st-2", request: "{\"method\":\"move.open\"}", raw: None, spool: None, allow_rig: false, token: 2L, inbox: plane }
   debug_assert(dispatch_peer_request(registered, "move.open", move req_open) == Some(true), "dispatch_peer_request delivered move.open")
   match q_move.try_recv() {
     Ok(Some(r)) => debug_assert(r.method() == "move.open", "move.open arrived in move queue")
