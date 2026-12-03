@@ -64,11 +64,14 @@ void upkeep_search_close(void) {
 // station_cloud's files are read and removed strictly: only a file that is not there is none. Any other failure (no
 // permission, a directory, a path through a file, I/O) is told, never taken for a file that is absent.
 
-// The whole of a regular file (malloc'd, its size in *len), or NULL with *len 0 when it is not there and -1 else.
+#define HOST_READ_MOST (16 * 1024 * 1024)
+
+// The whole of a regular file of at most HOST_READ_MOST bytes (malloc'd, its size in *len), or NULL with *len 0 when
+// it is not there and -1 else. O_NONBLOCK keeps a FIFO from holding the open; fstat then refuses it.
 char *host_read_regular(const char *path, int64_t *len) {
     *len = -1;
     int fd;
-    do fd = open(path, O_RDONLY | O_CLOEXEC); while (fd < 0 && errno == EINTR);
+    do fd = open(path, O_RDONLY | O_CLOEXEC | O_NONBLOCK); while (fd < 0 && errno == EINTR);
     if (fd < 0) {
         if (errno == ENOENT) *len = 0;
         return NULL;
@@ -76,11 +79,12 @@ char *host_read_regular(const char *path, int64_t *len) {
     struct stat st;
     size_t cap = 0, n = 0;
     char *buf = NULL;
-    if (fstat(fd, &st) == 0 && S_ISREG(st.st_mode)) {
+    if (fstat(fd, &st) == 0 && S_ISREG(st.st_mode) && st.st_size <= HOST_READ_MOST) {
         cap = (size_t)st.st_size + 1;
         buf = malloc(cap);
         while (buf) {
             if (n == cap) {
+                if (cap > HOST_READ_MOST) { free(buf); buf = NULL; break; }
                 char *more = realloc(buf, cap * 2);
                 if (!more) { free(buf); buf = NULL; break; }
                 buf = more;
@@ -89,6 +93,7 @@ char *host_read_regular(const char *path, int64_t *len) {
             ssize_t got = read(fd, buf + n, cap - n);
             if (got < 0 && errno == EINTR) continue;
             if (got < 0) { free(buf); buf = NULL; break; }
+            if (got == 0 && n > HOST_READ_MOST) { free(buf); buf = NULL; break; }
             if (got == 0) { *len = (int64_t)n; break; }
             n += (size_t)got;
         }

@@ -360,36 +360,31 @@ fn Plane::lock_sync_hold(self : Plane, ws : String, peers : Array[base_codec::Js
 }
 
 // P1-3 + P1-5 + P2-2: Reconcile pinned workspaces AND locally-disabled (`lock_off`) workspaces
-// (including joined workspaces left out of `memberships()`), pre-draining `replies` and capping
-// global in-flight requests to `LOCK_SYNC_MAX_INFLIGHT` (32 << 128).
+// (joined ones too), pre-draining `replies` and capping global in-flight requests to `LOCK_SYNC_MAX_INFLIGHT`.
 fn Plane::sync_locks_look(self : Plane, now : Int64, secs : Int64) -> Unit {
   if !self.lock_sync.draining { self.drain_lock_sync_replies(now, secs) }
   let store = self.client.store
   let now_d = secs.to_double()
-  // Each target: the workspace, its lock's key, the peers to reach (filtered by its lock) and its whole roster.
-  let targets : Array[(String, Option[String], Array[base_codec::Json], Array[base_codec::Json])] = []
-  let seen_ws : Map[String, Bool] = Map::new()
-  for m in store.memberships(now_d) {
-    let ws_opt : Option[String] = if store.is_home(Some(m.workspace)) { None } else { Some(m.workspace) }
-    targets.push((m.workspace, ws_opt, m.peers, store.roster_peers(ws_opt)))
-    seen_ws.set(m.workspace, true)
-  }
+  // Each target (the workspace, its lock's key, its roster as the plane told it) is taken without reading a lock:
+  // whom to reach is decided below from the one read of what is kept, never from a roster a lock filtered earlier.
+  let targets : Array[(String, Option[String], Array[base_codec::Json])] = []
   match store.state {
-    Some(st) => {
-      // Joined workspaces left out of `memberships()` (a lock turned off, or one unreadable now) are looked at too.
+    Some(st) if st.workspace != "" && !store.removed() => {
+      targets.push((st.workspace, None, store.roster_peers(None)))
+      let seen_ws : Map[String, Bool] = Map::new()
       for j in st.joined {
         if j.workspace != st.workspace && !seen_ws.contains(j.workspace) {
-          targets.push((j.workspace, Some(j.workspace), j.peers, j.peers))
+          targets.push((j.workspace, Some(j.workspace), j.peers))
           seen_ws.set(j.workspace, true)
         }
       }
     }
-    None => ()
+    _ => ()
   }
   let active_keys : Map[String, Bool] = Map::new()
   let mut capped = false
   for tgt in targets {
-    let (ws, ws_opt, peers, roster) = tgt
+    let (ws, ws_opt, roster) = tgt
     // One read of what is kept a round: a lock read as broken (it or its `.off` unreadable now) or a `.off` that
     // cannot be read holds every roster peer's retry; nothing below reads the disk again.
     let kept = store.chain(ws=ws_opt)
@@ -416,11 +411,13 @@ fn Plane::sync_locks_look(self : Plane, now : Int64, secs : Int64) -> Unit {
           }
           None => None
         }
+        // A lock in force that names no stations here (none to filter by) admits nobody: hold, never dial all.
+        let allowed = match allowed { Some(a) => a; None => { self.lock_sync_hold(ws, roster, active_keys, now); continue } }
         let _ = kl
-        for p in peers {
+        for p in roster {
           let pid = station_common::json_str_field(p, "id").unwrap_or("")
           if pid.length() == 0 || pid == self.client.key.id { continue }
-          match allowed { Some(ap) if !ap.contains(pid) => continue; _ => () }
+          if !allowed.contains(pid) { continue }
           let k = lock_sync_key(ws, pid)
           active_keys.set(k, true)
           if self.lock_sync.inflight.length() >= LOCK_SYNC_MAX_INFLIGHT { capped = true; continue }
@@ -440,7 +437,7 @@ fn Plane::sync_locks_look(self : Plane, now : Int64, secs : Int64) -> Unit {
         let named = stations_of_off(off)
         if !named.contains(self.client.key.id) { continue }
         let word = match lock_off_fingerprint(off) { Some(w) => w; None => continue }
-        for p in peers {
+        for p in roster {
           let pid = station_common::json_str_field(p, "id").unwrap_or("")
           if pid.length() == 0 || pid == self.client.key.id || !named.contains(pid) { continue }
           let k = lock_sync_key(ws, pid)

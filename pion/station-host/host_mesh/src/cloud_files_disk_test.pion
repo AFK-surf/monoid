@@ -32,6 +32,11 @@ test "host_native reads and removes strictly: none only for a missing file, a di
   debug_assert(host_native::remove_file_strict(file + "/x").is_err(), "ENOTDIR removal refused")
   debug_assert(host_native::remove_file_strict(dir).is_err(), "a directory is not removed as a file")
   debug_assert(host_native::remove_file_strict(file).is_ok() && station_sys::lstat_raw_err(file).is_err(), "removed")
+  // Past 16 MiB a file is refused, never read whole.
+  let big = dir + "/big"
+  debug_assert(station_sys::write_file_atomic(big, Bytes::new(16 * 1024 * 1024 + 1)), "big file written")
+  debug_assert(host_native::read_text_strict(big).is_err(), "a file past the cap is refused")
+  debug_assert(host_native::remove_file_strict(big).is_ok(), "big file removed")
   debug_assert(station_sys::rmdir(dir), "scratch removed")
 }
 
