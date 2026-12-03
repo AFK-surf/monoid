@@ -136,6 +136,7 @@ pub fn OwnProcessStopGuard::exit_outcome(self : OwnProcessStopGuard, said : Stri
   TurnOutcome::Failed(
     FailureReason::Exited,
     runtime_kind_to_str(self.kind) + " exited (" + said + ") during the turn" + why,
+    false,
   )
 }
 
@@ -156,22 +157,35 @@ pub fn OwnProcessStopGuard::on_handover_or_dispose(self : OwnProcessStopGuard) -
 // 2. AcpSession silent-turn stall guard (`4c40d123d8` #9057)
 // ---------------------------------------------------------------------------
 
+pub fn acp_auto_reopen_on_stall(kind : RuntimeKind) -> Bool {
+  match kind {
+    RuntimeKind::Agy => true
+    _ => false
+  }
+}
+
 pub struct AcpTurnGuard {
   pub stop : OwnProcessStopGuard
+  pub stall_ms : Int64
   pub open_calls : Array[String]
   pub mut background_count : Int
   pub mut stall_deadline_at : Option[Int64]
   pub mut stalled : Bool
 }
 
-pub fn AcpTurnGuard::new(kind : RuntimeKind) -> AcpTurnGuard {
+pub fn AcpTurnGuard::with_stall_ms(kind : RuntimeKind, stall_ms : Int64) -> AcpTurnGuard {
   AcpTurnGuard::{
     stop: OwnProcessStopGuard::new(kind),
+    stall_ms: stall_ms,
     open_calls: [],
     background_count: 0,
     stall_deadline_at: None,
     stalled: false,
   }
+}
+
+pub fn AcpTurnGuard::new(kind : RuntimeKind) -> AcpTurnGuard {
+  AcpTurnGuard::with_stall_ms(kind, acp_stall_ms(kind))
 }
 
 fn acp_clear_calls(calls : Array[String]) -> Unit {
@@ -186,7 +200,7 @@ pub fn AcpTurnGuard::arm_stall(self : AcpTurnGuard, now_ms : Int64) -> Option[In
   if self.stop.closed || !self.stop.busy || self.stop.is_stop_asked() || self.open_calls.length() > 0 || self.background_count > 0 {
     return None
   }
-  let dl = now_ms + acp_stall_ms(self.stop.kind)
+  let dl = now_ms + self.stall_ms
   self.stall_deadline_at = Some(dl)
   Some(dl)
 }
@@ -232,7 +246,7 @@ pub fn AcpTurnGuard::tick(self : AcpTurnGuard, now_ms : Int64) -> Option[String]
         self.stall_deadline_at = None
         if !self.stop.closed && self.stop.busy && !self.stop.is_stop_asked() && self.open_calls.length() == 0 && self.background_count == 0 {
           self.stalled = true
-          let mins = acp_stall_ms(self.stop.kind) / 60000L
+          let mins = self.stall_ms / 60000L
           let why = "its turn heard nothing for " + mins.to_string() + " min with no call open"
           self.stop.kill_requested = true
           self.stop.kill_reason = Some(why)
@@ -255,12 +269,13 @@ pub fn AcpTurnGuard::on_exited(self : AcpTurnGuard, said : String, why : String)
   let was_stopped = self.stop.is_stop_asked()
   let base = self.stop.on_exited(said, why)
   match base {
-    Some(TurnOutcome::Failed(_, _)) => {
+    Some(TurnOutcome::Failed(_, _, _)) => {
       if was_stalled && !was_stopped {
-        let mins = acp_stall_ms(self.stop.kind) / 60000L
+        let mins = self.stall_ms / 60000L
         return Some(TurnOutcome::Failed(
           FailureReason::Network,
           runtime_label(self.stop.kind) + " heard nothing from its model for " + mins.to_string() + " minutes with no tool running: its process was ended",
+          acp_auto_reopen_on_stall(self.stop.kind),
         ))
       }
       base

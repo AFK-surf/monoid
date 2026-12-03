@@ -223,6 +223,11 @@ export abstract class AcpSession extends OwnProcessSession<AcpTurn> {
   protected stallMs(): number {
     return ACP_STALL_MS;
   }
+  /// Whether a silent stall sets `stalled: true` so `sessions_actors` automatically reopens and continues it.
+  /// Only `agy` opts in; runtimes at the 15-minute ceiling surface the failure notice right away instead of waiting 45 minutes.
+  protected autoReopenOnStall(): boolean {
+    return false;
+  }
   /// What a snapshot keeps besides the protocol's (the runtime's own), and takes back.
   protected kept(): Record<string, unknown> {
     return {};
@@ -411,7 +416,10 @@ export abstract class AcpSession extends OwnProcessSession<AcpTurn> {
   protected override exitOutcome(said: string, why: string): TurnOutcome {
     const outcome = super.exitOutcome(said, why);
     if (outcome.kind !== "failed" || !this.#stalled) return outcome;
-    return { kind: "failed", reason: "network", message: `${runtimeLabel(this.kind)} heard nothing from its model for ${this.stallMs() / 60_000} minutes with no tool running: its process was ended`, stalled: true };
+    const message = `${runtimeLabel(this.kind)} heard nothing from its model for ${this.stallMs() / 60_000} minutes with no tool running: its process was ended`;
+    return this.autoReopenOnStall()
+      ? { kind: "failed", reason: "network", message, stalled: true }
+      : { kind: "failed", reason: "network", message };
   }
 
   protected override exited(said: string, stderr: string): void | Promise<void> {

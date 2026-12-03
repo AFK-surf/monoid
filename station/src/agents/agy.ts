@@ -1222,6 +1222,9 @@ export class AgySession extends AcpSession {
   protected override stallMs(): number {
     return AGY_STALL_MS;
   }
+  protected override autoReopenOnStall(): boolean {
+    return true;
+  }
   /// What session/new or session/load said it offers.
   availableModels: string[] = [];
   /// The raw ACP `modelId` currently active in the process.

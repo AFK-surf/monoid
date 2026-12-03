@@ -555,7 +555,58 @@ test("an agy turn that hears nothing for AGY_STALL_MS with no call open fails as
   assert.equal(keptEnd(options.profile.home, s.id()).status, "error");
 });
 
-test("hub automatically reopens and continues a silently stalled agy turn up to STALL_RETRY_MOST times before posting a network notice", async () => {
+test("non-agy ACP session keeps 15-minute stall timeout and omits stalled flag so it surfaces the failure notice immediately", async () => {
+  const { AcpDriver, AcpSession } = await import("../src/agents/acp.ts");
+  const { driverCapabilities } = await import("../src/agents/runtime.ts");
+  const time = testClock();
+  class PlainAcpSession extends AcpSession {}
+  class PlainAcpDriver extends AcpDriver<PlainAcpSession> {
+    runtime(): "devin" {
+      return "devin";
+    }
+    capabilities() {
+      return driverCapabilities("devin");
+    }
+    protected session(_options: OpenOptions, events: (event: RuntimeEvent) => void) {
+      return new PlainAcpSession(this, events);
+    }
+    protected starting(options: OpenOptions) {
+      const profileEnv = (options.profile.env as Record<string, string> | undefined) ?? {};
+      return {
+        command: "agy",
+        args: ["acp"],
+        env: { ...(process.env as Record<string, string>), ...profileEnv },
+      };
+    }
+  }
+  const plainDriver = new PlainAcpDriver(data, undefined, time.clock);
+  try {
+    const plain = setup();
+    const s = await plainDriver.open(plain.options, (e) => plain.events.push(e));
+    await s.prompt("deaf");
+    await until(() => heardDelta(plain.events, "first "));
+    await settle(5);
+    await time.adjust(AGY_STALL_MS);
+    await settle(20);
+    assert.deepEqual(ended(plain.events), [], "non-agy ACP runtime does not stall at AGY_STALL_MS");
+    await time.adjust(ACP_STALL_MS - AGY_STALL_MS - 1);
+    await settle(20);
+    assert.deepEqual(ended(plain.events), [], "still open 1 ms before ACP_STALL_MS");
+    await time.adjust(1);
+    await until(() => closed(plain.events));
+    const endEvents = ended(plain.events);
+    assert.equal(endEvents.length, 1);
+    const outcome = endEvents[0]!.outcome;
+    assert.equal(outcome.kind, "failed");
+    assert.equal(outcome.reason, "network");
+    assert.equal("stalled" in outcome, false, "non-agy stall must not set stalled: true");
+    assert.match(outcome.message, /15 minutes/);
+  } finally {
+    await plainDriver.shutdown();
+  }
+});
+
+test("hub automatically reopens and continues silently stalled agy turns (zero-output, mid-turn, and cap exhaustion)", async () => {
   const { Hub } = await import("../src/sessions/hub.ts");
   const { InternalChat } = await import("../src/sessions/internal.ts");
   const { FakeChat, message, reply, settle: hubSettle } = await import("./hub-fakes.ts");
@@ -574,11 +625,19 @@ test("hub automatically reopens and continues a silently stalled agy turn up to 
   const time = testClock();
   const driver = new AgyDriver({ data: hubDir, clock: time.clock });
   let endedTurns = 0;
+  let openedSessions = 0;
+  let closedSessions = 0;
+  let heardFirstChunks = 0;
   const open = driver.open.bind(driver);
-  driver.open = (options, events) => open(options, (event) => {
-    if (event.type === "turnEnded") endedTurns++;
-    events(event);
-  });
+  driver.open = (options, events) => {
+    openedSessions++;
+    return open(options, (event) => {
+      if (event.type === "turnEnded") endedTurns++;
+      if (event.type === "closed") closedSessions++;
+      if (event.type === "live" && event.event.kind === "delta" && event.event.text.includes("first ")) heardFirstChunks++;
+      events(event);
+    });
+  };
   const hub = new Hub({ config: () => cfg, store, chats: (id) => (id === "cl" ? chat : undefined), drivers: [driver], mcpUrl: "http://127.0.0.1:1/mcp", internal: new InternalChat() });
   hub.skillsLinker = async () => "";
   try {
@@ -591,38 +650,59 @@ test("hub automatically reopens and continues a silently stalled agy turn up to 
     const loads = () => safeRpc().filter((m) => m.method === "session/load").length;
     const prompts = () => safeRpc().filter((m) => m.method === "session/prompt").map((m) => m.params.prompt[0].text as string);
 
-    // 1. Single mid-turn silent stall: killed at AGY_STALL_MS, reopened via session/load, prompted GO_ON_AFTER_STALL, zero failure notices.
-    writeFileSync(dump + ".deaf-times", "1");
-    const m1 = message({ text: "analyze logs" });
-    await hub.accept("cl", m1);
-    await until(() => opens() === 1 && !existsSync(dump + ".deaf-times"));
+    // 1. Zero-output silent stall: killed at AGY_STALL_MS before any chunk arrives, reopened via session/load, resends original prompt.
+    writeFileSync(dump + ".deaf-silent-times", "1");
+    const m0 = message({ text: "zero-output-check" });
+    await hub.accept("cl", m0);
+    await until(() => opens() === 1 && prompts().length === 1);
     await settle(20);
+    assert.equal(heardFirstChunks, 0, "no output emitted before zero-output stall");
     await time.adjust(AGY_STALL_MS);
     await until(() => endedTurns >= 2 && opens() === 2 && !store.listSessions()[0]!.running);
     await hubSettle();
     assert.equal(loads(), 1);
-    assert.ok(prompts().some((p) => p.includes(GO_ON_AFTER_STALL)), "mid-turn stall auto-reopens with GO_ON_AFTER_STALL");
+    assert.equal(prompts().length, 2);
+    assert.ok(prompts()[1]!.includes("zero-output-check"), "zero-output stall resends original prompt");
+    assert.equal(prompts()[1]!.includes(GO_ON_AFTER_STALL), false, "zero-output stall does not use GO_ON_AFTER_STALL");
     assert.equal(chat.texts().some((t) => t.includes("heard nothing") || t.includes("网络")), false);
 
-    // 2. Three consecutive silent stalls: auto-retries twice (opens 3 and 4), then fails with network notice on the 3rd.
+    // 2. Mid-turn silent stall after output: killed at AGY_STALL_MS, reopened via session/load, prompted GO_ON_AFTER_STALL.
+    const endedMidBefore = endedTurns;
+    const chunksMidBefore = heardFirstChunks;
+    writeFileSync(dump + ".deaf-times", "1");
+    await hub.accept("cl", reply(m0, "2000.1", "<@UBOT> analyze logs", { addressed: true }));
+    await until(() => heardFirstChunks > chunksMidBefore);
+    await settle(10);
+    await time.adjust(AGY_STALL_MS);
+    await until(() => endedTurns >= endedMidBefore + 2 && opens() === 3 && !store.listSessions()[0]!.running);
+    await hubSettle();
+    assert.equal(loads(), 2);
+    assert.ok(prompts()[prompts().length - 1]!.includes(GO_ON_AFTER_STALL), "mid-turn stall auto-reopens with GO_ON_AFTER_STALL");
+    assert.equal(chat.texts().some((t) => t.includes("heard nothing") || t.includes("网络")), false);
+
+    // 3. Three consecutive silent stalls: auto-retries twice (opens 4 and 5), then fails with network notice on the 3rd.
     const endedBefore = endedTurns;
     writeFileSync(dump + ".deaf-times", "3");
-    await hub.accept("cl", reply(m1, "2000.2", "<@UBOT> keep checking", { addressed: true }));
-    await until(() => prompts().length === 3 && existsSync(dump + ".deaf-times") && readFileSync(dump + ".deaf-times", "utf8").trim() === "2");
-    await settle(20);
+    let chunksBefore = heardFirstChunks;
+    await hub.accept("cl", reply(m0, "2000.2", "<@UBOT> keep checking", { addressed: true }));
+    await until(() => heardFirstChunks > chunksBefore);
+    await settle(10);
+    chunksBefore = heardFirstChunks;
     await time.adjust(AGY_STALL_MS);
-    await until(() => opens() === 3 && existsSync(dump + ".deaf-times") && readFileSync(dump + ".deaf-times", "utf8").trim() === "1");
-    await settle(20);
+    await until(() => opens() === 4 && heardFirstChunks > chunksBefore);
+    await settle(10);
+    chunksBefore = heardFirstChunks;
     await time.adjust(AGY_STALL_MS);
-    await until(() => opens() === 4 && !existsSync(dump + ".deaf-times"));
-    await settle(20);
+    await until(() => opens() === 5 && heardFirstChunks > chunksBefore);
+    await settle(10);
     await time.adjust(AGY_STALL_MS);
     await until(() => endedTurns >= endedBefore + 3 && !store.listSessions()[0]!.running && chat.texts().some((t) => t.includes("heard nothing") || t.includes("4 minutes")));
     await hubSettle();
-    assert.equal(opens(), 4, "exhausted after STALL_RETRY_MOST (2) retries");
+    assert.equal(opens(), 5, "exhausted after STALL_RETRY_MOST (2) retries");
   } finally {
     await hub.shutdown();
     await driver.shutdown();
+    await until(() => closedSessions >= openedSessions);
     store.close();
   }
 });

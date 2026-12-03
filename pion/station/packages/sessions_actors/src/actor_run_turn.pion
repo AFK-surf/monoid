@@ -2257,7 +2257,7 @@ pub fn ActorsGen::start_turn_k(
             if kind != "model_retry" {
               a.model_unsupported_tried = []
             }
-            if kind != "stall_retry" {
+            if kind != "stall_retry" && a.overloads == 0 {
               a.stall_retries = 0
             }
             self.start_turn_body_k(
@@ -4796,8 +4796,9 @@ fn ActorsGen::on_turn_ended_body_k(
   if !model_unsupported_init {
     a.model_unsupported_tried = []
   }
+  let overloaded_init = init_kind == "failed" && reason == "overloaded" && !stop_requested
   let stalled_init = init_kind == "failed" && reason == "network" && is_opt_json_true(sessions_core::jget(outcome, "stalled")) && !stop_requested && turn_undeclared
-  if !stalled_init {
+  if !stalled_init && !overloaded_init {
     a.stall_retries = 0
   }
   let had_steered = a.steered.length() > 0
@@ -5099,7 +5100,11 @@ fn ActorsGen::on_turn_ended_record_k(
           } else {
             None
           }
-          if !overloaded {
+          let stalled_end = kind == "failed" &&
+          reason == "network" &&
+          is_opt_json_true(sessions_core::jget(outcome, "stalled")) &&
+          !stop_requested
+          if !overloaded && !stalled_end {
             a.overloads = 0
           }
           let ends = match retry {
@@ -5578,6 +5583,7 @@ fn ActorsGen::on_turn_ended_codex_auth_k(
                                   effect::Exit::Failed(e) => finish(effect::Exit::Failed(e))
                                   effect::Exit::Succeeded(true) => {
                                     a.stall_retries = 0
+                                    a.overloads = 0
                                     continue_to_notices()
                                   }
                                   effect::Exit::Succeeded(false) => {
@@ -5676,6 +5682,7 @@ fn ActorsGen::on_turn_ended_codex_auth_k(
                       }
                       if stalled_outcome {
                         a.stall_retries = 0
+                        a.overloads = 0
                       }
                       continue_to_notices()
                     }

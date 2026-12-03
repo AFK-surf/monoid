@@ -1489,24 +1489,32 @@ test "wave17b3: stuck process stop-grace and ACP silent-turn stall guard (#9057)
   let _ = acp.on_output_heard(40000L)
   expect(acp.tick(40000L + AGY_STALL_MS).is_some(), "silent 4m with no tool/bg kills agy process")
   match acp.on_exited("SIGTERM", "") {
-    Some(TurnOutcome::Failed(FailureReason::Network, msg)) => {
+    Some(TurnOutcome::Failed(FailureReason::Network, msg, stalled)) => {
       expect(station_common::str_contains(msg, "4 minutes"), "stalled agy turn fails with Network reason (4 minutes)")
+      expect(stalled, "stalled agy turn marks stalled=true for auto-reopen")
     }
     _ => panic("expected Failed(Network) for stalled agy turn")
   }
 
-  // Non-Agy ACP runtimes retain ACP_STALL_MS (15m)
+  // Non-Agy ACP runtimes retain ACP_STALL_MS (15m) and do not opt in to auto-reopen
   let devin = AcpTurnGuard::new(RuntimeKind::Devin)
   let _ = devin.on_prompt(10000L)
   expect(devin.tick(10000L + AGY_STALL_MS).is_none(), "devin does not stall at AGY_STALL_MS")
   expect(devin.tick(10000L + ACP_STALL_MS - 1L).is_none(), "devin no stall before 15m")
   expect(devin.tick(10000L + ACP_STALL_MS).is_some(), "devin stalls at 15m")
   match devin.on_exited("SIGTERM", "") {
-    Some(TurnOutcome::Failed(FailureReason::Network, msg)) => {
+    Some(TurnOutcome::Failed(FailureReason::Network, msg, stalled)) => {
       expect(station_common::str_contains(msg, "15 minutes"), "stalled devin turn fails with 15 minutes")
+      expect(!stalled, "non-agy ACP runtime does not set stalled=true")
     }
     _ => panic("expected Failed(Network) for stalled devin turn")
   }
+
+  // Custom ceiling (used by host_sessions until it wires stall reopen)
+  let host_agy = AcpTurnGuard::with_stall_ms(RuntimeKind::Agy, ACP_STALL_MS)
+  let _ = host_agy.on_prompt(10000L)
+  expect(host_agy.tick(10000L + AGY_STALL_MS).is_none(), "with_stall_ms respects explicit 15m ceiling")
+  expect(host_agy.tick(10000L + ACP_STALL_MS).is_some(), "with_stall_ms fires at explicit 15m ceiling")
 }
 
 test "wave17b3: Agy Stop hook, background eviction guard, and stateDir removal race (#9058, #9120)" {

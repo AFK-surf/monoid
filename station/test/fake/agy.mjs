@@ -351,6 +351,16 @@ for await (const line of createInterface({ input: process.stdin })) {
     if (text === 'bg-hold') { runStopHooks(sessionId, false); update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'waiting on subagent' } }); reply(m.id, { stopReason: 'end_turn', usage: { totalTokens: 100, inputTokens: 80, outputTokens: 20 } }); held = null; continue; }
     if (text === 'bg-subagent-stop') { runStopHooks(randomUUID(), true); update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'subagent done' } }); reply(m.id, { stopReason: 'end_turn', usage: { totalTokens: 100, inputTokens: 80, outputTokens: 20 } }); held = null; continue; }
     if (text === 'bg-clear') { runStopHooks(sessionId, true); update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'all background done' } }); reply(m.id, { stopReason: 'end_turn', usage: { totalTokens: 100, inputTokens: 80, outputTokens: 20 } }); held = null; continue; }
+    // Stall silently BEFORE emitting any output when `<dump>.deaf-silent-times` holds N > 0.
+    if (dump && existsSync(dump + '.deaf-silent-times')) {
+      const left = Number.parseInt(readFileSync(dump + '.deaf-silent-times', 'utf8').trim(), 10);
+      if (Number.isFinite(left) && left > 0) {
+        if (left === 1) { try { unlinkSync(dump + '.deaf-silent-times'); } catch {} }
+        else writeFileSync(dump + '.deaf-silent-times', String(left - 1));
+        deaf = true;
+        continue;
+      }
+    }
     update({ sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'thinking' } });
     update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'first ' } });
     if (text === 'hold' || text === 'hold-steer' || text.includes('hold-turn')) continue;
