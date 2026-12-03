@@ -158,6 +158,7 @@ export class StationBrowser implements ScreenBrowser {
   /// Whether a Chrome was found on the machine, and when it was looked for.
   #installed: { at: number; is: boolean } | null = null;
   #helper: HelperApp | null;
+  readonly #isolatedContexts = new Set<string>();
 
   constructor(o: BrowserOptions) {
     this.#o = o;
@@ -185,12 +186,28 @@ export class StationBrowser implements ScreenBrowser {
     if (this.#closed || this.#up || this.#starting) return;
     const found = await this.#o.chrome.find().catch(() => null);
     if (found === null || this.#closed || this.#up || this.#starting) return;
+    const taking = this.#take(found).finally(() => {
+      if (this.#starting === taking) this.#starting = null;
+    });
+    this.#starting = taking;
     try {
-      await this.#take(found);
+      await taking;
       log.info("browser", "took up the Chrome left running", { port: found.port, pid: found.pid });
     } catch (e) {
       log.warn("browser", "the Chrome left running could not be taken up", { error: (e as Error).message });
     }
+  }
+
+  /// Detaches published screens and closes active views for Chrome `browserContextId` `ctx` fail-closed.
+  isolateContext(ctx: string) {
+    this.#isolatedContexts.add(ctx);
+    this.#up?.tabs.isolateContext(ctx);
+  }
+
+  /// Re-publishes screens for Chrome `browserContextId` `ctx` once clean.
+  restoreContext(ctx: string) {
+    this.#isolatedContexts.delete(ctx);
+    this.#up?.tabs.restoreContext(ctx);
   }
 
   /// The browser, started if it is not running: what an agent connects to.
@@ -503,6 +520,7 @@ export class StationBrowser implements ScreenBrowser {
     try {
       await keys.start();
       await this.#o.beforePublish?.({ ws: running.ws, cdp, keys });
+      for (const ctx of this.#isolatedContexts) tabs.isolateContext(ctx);
       await tabs.start();
       this.#userTabs.attached(tabs);
     } catch (e) {

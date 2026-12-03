@@ -150,6 +150,8 @@ export class VaultStore {
   /// Moves on with each vault or box certificate written here (`version`).
   #version = 0;
   readonly #listeners = new Set<(ws: string) => void>();
+  readonly #pendingNotify = new Set<string>();
+  #notifyQueued = false;
 
   constructor(db: DatabaseSync) {
     this.#db = db;
@@ -164,7 +166,16 @@ export class VaultStore {
   }
 
   #notify(ws: string) {
-    for (const f of [...this.#listeners]) f(ws);
+    if (this.#listeners.size === 0) return;
+    this.#pendingNotify.add(ws);
+    if (this.#notifyQueued) return;
+    this.#notifyQueued = true;
+    queueMicrotask(() => {
+      this.#notifyQueued = false;
+      const workspaces = [...this.#pendingNotify];
+      this.#pendingNotify.clear();
+      for (const w of workspaces) for (const f of [...this.#listeners]) f(w);
+    });
   }
 
   /// Moves on as a vault or a box certificate is written here: what is made of them (the vault's lock where the

@@ -347,6 +347,7 @@ export class Secrets {
         current: (h) => {
           if (h.request.vault !== PLAIN) {
             if (!hasValidSigner(h)) return false;
+            if (h.grant.mode !== "browser") return null;
             const lock = d.lock(h.request.ws);
             if (lock === null || !lock.members.has(h.signer!.sub)) return false;
             const active = signersOf(lock, h.signer!.signKey).some((s) => s.sub === h.signer!.sub && s.device === h.signer!.device);
@@ -357,12 +358,27 @@ export class Secrets {
               const item = d.vaults.item(h.request.ws, h.request.vault, h.request.item);
               const l = item?.listing;
               if (item === null || item.deleted || l === undefined
-                || !l.modes.includes(h.grant.mode)
-                || !allows(l.lasts ?? v.lasts, h.grant.scope)
+                || !l.modes.includes("browser")
                 || !h.grant.hosts.every((host) => l.hosts.includes(host) || (!host.startsWith("*.") && hostAllowed(host, l.hosts)))) return false;
             } else {
               const owner = typeof h.request.owner === "string" ? h.request.owner.toLowerCase() : "";
               if (owner !== "" && lock.members.get(h.signer!.sub)?.email?.toLowerCase() !== owner) return false;
+              const srcWs = h.request.cross.workspace;
+              if (h.request.vault === PLAIN) {
+                const srcItem = d.plain.item(srcWs, h.request.item);
+                const sl = srcItem?.listing;
+                if (srcItem !== null && (srcItem.deleted || sl === undefined
+                  || !sl.modes.includes("browser")
+                  || !h.grant.hosts.every((host) => sl.hosts.includes(host) || (!host.startsWith("*.") && hostAllowed(host, sl.hosts))))) return false;
+              } else {
+                const srcVault = d.vaults.vault(srcWs, h.request.vault);
+                if (srcVault !== null && srcVault.deleted) return false;
+                const srcItem = d.vaults.item(srcWs, h.request.vault, h.request.item);
+                const sl = srcItem?.listing;
+                if (srcItem !== null && (srcItem.deleted || sl === undefined
+                  || !sl.modes.includes("browser")
+                  || !h.grant.hosts.every((host) => sl.hosts.includes(host) || (!host.startsWith("*.") && hostAllowed(host, sl.hosts))))) return false;
+              }
             }
             return null;
           }
@@ -373,19 +389,19 @@ export class Secrets {
           if (!Number.isSafeInteger(stored.uses) || stored.uses < 0
             || (stored.until !== undefined && !Number.isSafeInteger(stored.until))
             || JSON.stringify(stored.request) !== JSON.stringify(h.request) || JSON.stringify(stored.grant) !== JSON.stringify(grant)) return false;
-          if (!this.#plainHeld(h.request.ws)) {
-            d.db.prepare("DELETE FROM vault_grants WHERE ws = ? AND id = ? AND body = ?").run(h.request.ws, h.request.id, row.body);
-            return false;
-          }
-          const item = d.plain.item(h.request.ws, h.request.item);
-          const l = item?.listing;
-          const limit = item && l?.lasts === undefined ? d.plain.lasts(h.request.ws, item.owner) : undefined;
-          if (item === null || item.deleted || l === undefined
-            || !l.modes.includes(h.grant.mode)
-            || !allows(l.lasts ?? limit?.lasts, h.grant.scope)
-            || !h.grant.hosts.every((host) => l.hosts.includes(host) || (!host.startsWith("*.") && hostAllowed(host, l.hosts)))) {
-            d.db.prepare("DELETE FROM vault_grants WHERE ws = ? AND id = ? AND body = ?").run(h.request.ws, h.request.id, row.body);
-            return false;
+          if (h.grant.mode === "browser") {
+            if (!this.#plainHeld(h.request.ws)) {
+              d.db.prepare("DELETE FROM vault_grants WHERE ws = ? AND id = ? AND body = ?").run(h.request.ws, h.request.id, row.body);
+              return false;
+            }
+            const item = d.plain.item(h.request.ws, h.request.item);
+            const l = item?.listing;
+            if (item === null || item.deleted || l === undefined
+              || !l.modes.includes("browser")
+              || !h.grant.hosts.every((host) => l.hosts.includes(host) || (!host.startsWith("*.") && hostAllowed(host, l.hosts)))) {
+              d.db.prepare("DELETE FROM vault_grants WHERE ws = ? AND id = ? AND body = ?").run(h.request.ws, h.request.id, row.body);
+              return false;
+            }
           }
           return { uses: stored.uses, ...(stored.until === undefined ? {} : { until: stored.until }) };
         },
@@ -614,10 +630,24 @@ export class Secrets {
   }
 
   /// Reconciles persisted browser sign-ins against the live keeper after startup/handover, stripping any sign-in
-  /// whose grant was lost in a crash or revoked before/during handover.
+  /// whose grant was lost in a crash or revoked before/during handover. Always releases the startup gate fail-closed.
   async reconcileBrowsers(): Promise<void> {
-    this.recheck();
-    await this.#d.browsers?.reconcileSignIns?.((session, request) => this.keeper.active(session, request));
+    let recheckFailed = false;
+    try {
+      this.recheck();
+    } catch (e) {
+      recheckFailed = true;
+      log.warn("vault", "recheck failed during browser reconciliation; failing closed", { error: (e as Error).message });
+    }
+    await this.#d.browsers?.reconcileSignIns?.((session, request) => {
+      if (recheckFailed) return false;
+      try {
+        return this.keeper.active(session, request);
+      } catch (e) {
+        log.warn("vault", "active grant check failed during browser reconciliation; failing closed", { session, request, error: (e as Error).message });
+        return false;
+      }
+    });
   }
 
   async close(): Promise<void> {
@@ -2617,7 +2647,8 @@ export class Secrets {
   #renewSealed(r: Request, cookies: string) {
     const lock = this.#d.lock(r.ws);
     const vault = lock === null ? null : this.#d.vaults.vault(lock.ws, r.vault);
-    if (lock === null || vault === null) return;
+    const item = vault === null ? null : this.#d.vaults.item(lock!.ws, r.vault, r.item);
+    if (lock === null || vault === null || vault.deleted || item === null || item.deleted) return;
     const certs = vault.members.flatMap((sub) => this.#certsOf(lock, sub));
     if (certs.length === 0) return;
     const id = `n_${ulid(this.#d.now())}`;

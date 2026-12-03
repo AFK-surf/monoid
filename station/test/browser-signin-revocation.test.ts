@@ -61,14 +61,6 @@ const settle = async (n = 15) => {
   for (let i = 0; i < n; i++) await new Promise((r) => setImmediate(r));
 };
 
-async function waitUntil(pred: () => boolean | Promise<boolean>, timeoutMs = 2000): Promise<void> {
-  const deadline = Date.now() + timeoutMs;
-  while (!(await pred())) {
-    if (Date.now() >= deadline) break;
-    await new Promise((r) => setTimeout(r, 10));
-  }
-}
-
 function makeEd25519() {
   const { publicKey, privateKey } = generateKeyPairSync("ed25519");
   const rawPub = publicKey.export({ type: "spki", format: "der" }).subarray(-32);
@@ -279,9 +271,13 @@ fs.writeFileSync(path.join(dir, "url"), url);
 const cookiesFile = path.join(profile, "cookies.json");
 const passkeysFile = path.join(profile, "passkeys.json");
 const logFile = path.join(profile, "ops.log");
+const launchLogFile = path.join(profile, "launches.log");
 const failClearFile = path.join(profile, "fail-clear.flag");
+const failPasskeysSetFile = path.join(profile, "fail-passkeys-set.flag");
+const indeterminateEvalFile = path.join(profile, "indeterminate-eval.flag");
 const readArr = (f) => { try { return JSON.parse(fs.readFileSync(f, "utf8")); } catch { return []; } };
 const writeArr = (f, a) => fs.writeFileSync(f, JSON.stringify(a));
+fs.appendFileSync(launchLogFile, JSON.stringify({ url, cookiesAtStart: readArr(cookiesFile).length }) + "\\n");
 const ofHost = (h, d) => {
   const a = String(h || "").toLowerCase().replace(/^\\./, "");
   const b = String(d || "").toLowerCase().replace(/^\\./, "");
@@ -303,11 +299,15 @@ const listen = (on) => new Promise((r) => { const s = net.createServer(on); s.li
         const str = () => { const k = int(); const v = body.subarray(i, i + k).toString("utf8"); i += k; return v; };
         const kind = int();
         const value = (v) => { const b = Buffer.from(v, "utf8"); const out = [66]; let n = b.length * 2; while (n >= 0x80) { out.push((n & 0x7f) | 0x80); n >>>= 7; } out.push(n); const msg = Buffer.concat([Buffer.from(out), b]); const head = Buffer.alloc(4); head.writeUInt32BE(msg.length); s.write(Buffer.concat([head, msg])); };
-        if (kind === 32) { str(); value("true"); continue; }
+        if (kind === 32) { str(); value(fs.existsSync(indeterminateEvalFile) ? "maybe" : "true"); continue; }
         const verb = str(), arg = str();
         fs.appendFileSync(logFile, (kind === 42 ? "passkeys " : "cookies ") + verb + " " + arg + "\\n");
         if (verb === "clear" && fs.existsSync(failClearFile)) {
           value("error: injected transient clear failure");
+          continue;
+        }
+        if (kind === 42 && verb === "set" && fs.existsSync(failPasskeysSetFile)) {
+          value("error: injected passkeys set failure");
           continue;
         }
         if (kind === 35) {
@@ -449,7 +449,8 @@ test("proactive revocation: device removal, vault membership removal, item delet
     assert.equal(chrome.jars.get(ctx)!.size, 1);
     assert.equal(chrome.passkeys.get(ctx)!.size, 1);
     vaults.putItem({ ...g1.it, version: 1, deleted: true, listing: undefined });
-    await waitUntil(() => chrome.jars.get(ctx)!.size === 0 && chrome.passkeys.get(ctx)!.size === 0);
+    await settle();
+    await browsers.whenIdle(session);
     assert.equal(chrome.jars.get(ctx)!.size, 0, "deleted item immediately evicted Chrome cookies");
     assert.equal(chrome.passkeys.get(ctx)!.size, 0, "deleted item immediately evicted Chrome passkeys");
     assert.equal(secrets.keeper.active(session, "r_itemdel"), false);
@@ -458,7 +459,8 @@ test("proactive revocation: device removal, vault membership removal, item delet
     const g2 = await makeEncVaultAndGrant("v_01BBBBBBBBBBBBBBBBBBBBBBBB", "i_01BBBBBBBBBBBBBBBBBBBBBBBB", "r_memrem", "gitlab.com");
     assert.equal(chrome.jars.get(ctx)!.size, 1);
     vaults.putVault({ ...g2.v, seq: 1, members: ["bob"] });
-    await waitUntil(() => chrome.jars.get(ctx)!.size === 0);
+    await settle();
+    await browsers.whenIdle(session);
     assert.equal(chrome.jars.get(ctx)!.size, 0, "removed vault member immediately evicted Chrome cookies");
     assert.equal(secrets.keeper.active(session, "r_memrem"), false);
 
@@ -467,7 +469,8 @@ test("proactive revocation: device removal, vault membership removal, item delet
     assert.equal(chrome.jars.get(ctx)!.size, 1);
     currentLock = { ...currentLock!, devices: new Map() };
     secrets.recheck(ws);
-    await waitUntil(() => chrome.jars.get(ctx)!.size === 0 && chrome.passkeys.get(ctx)!.size === 0);
+    await settle();
+    await browsers.whenIdle(session);
     assert.equal(chrome.jars.get(ctx)!.size, 0, "removed device immediately evicted Chrome cookies");
     assert.equal(chrome.passkeys.get(ctx)!.size, 0, "removed device immediately evicted Chrome passkeys");
     assert.equal(secrets.keeper.active(session, "r_devrem"), false);
@@ -491,7 +494,8 @@ test("proactive revocation: device removal, vault membership removal, item delet
     await browsers.signIn(session, { request: "r_plain", workspace: ws, sites: ["example.org"], cookies: plainItem.fields.cookies!, until: Math.floor(nowMs / 1000) + 86400 });
     assert.equal(chrome.jars.get(ctx)!.size, 1);
     plain.put({ ...plainItem, version: 1, deleted: true, listing: undefined, fields: {} });
-    await waitUntil(() => chrome.jars.get(ctx)!.size === 0);
+    await settle();
+    await browsers.whenIdle(session);
     assert.equal(chrome.jars.get(ctx)!.size, 0, "deleted plain item immediately evicted Chrome cookies");
     assert.equal(secrets.keeper.active(session, "r_plain"), false);
     assert.equal(db.prepare("SELECT COUNT(*) AS n FROM vault_grants WHERE id = ?").get("r_plain")?.n, 0, "stale plain vault_grants row removed");
@@ -789,4 +793,335 @@ test("concurrent signIn vs revokeSignIn race leaves zero cookies/passkeys behind
   } finally {
     await browsers.close();
   }
+});
+
+test("durable contexts.json write failure refuses signIn before injecting; partial injection failure rolls back", async () => {
+  const dir = await scratch("bsr-durable-");
+  const chrome = fakeChrome();
+  const { clock } = testClock();
+  const session = "chat:durable";
+  // Create a directory at contexts.json so rename fails with EISDIR/ENOTEMPTY.
+  await mkdir(join(dir, "contexts.json"), { recursive: true });
+  await writeFile(join(dir, "contexts.json", "keep"), "1");
+  const browsers = new Browsers({ later: () => () => {}, dir, chrome: chrome.host, clock });
+  try {
+    const ctx = await browsers.context(session);
+    chrome.addTab("t-dur", ctx);
+    await settle();
+    await assert.rejects(
+      browsers.signIn(session, {
+        request: "r_dur", workspace: "ws1", sites: ["github.com"],
+        cookies: JSON.stringify([{ name: "sid", value: "v1", domain: "github.com", path: "/" }]),
+        until: 999999,
+      }),
+    );
+    assert.equal(chrome.jars.get(ctx)!.size, 0, "no cookies injected when contexts.json write fails");
+
+    // Remove the blocking directory so writes succeed; now inject a passkeys.put failure after cookies succeeded.
+    await rm(join(dir, "contexts.json"), { recursive: true, force: true });
+    const keys = await browsers.station.passkeys();
+    const origPut = keys.put.bind(keys);
+    keys.put = async () => { throw new Error("injected passkeys.put failure"); };
+    await assert.rejects(
+      browsers.signIn(session, {
+        request: "r_partial", workspace: "ws1", sites: ["github.com"],
+        cookies: keptOf({
+          cookies: [{ name: "sid", value: "partial", domain: "github.com", path: "/" }],
+          passkeys: [{ credentialId: "pk-p", rpId: "github.com", privateKey: "cGs=", signCount: 0 }],
+        }),
+        until: 999999,
+      }),
+      /injected passkeys.put failure/,
+    );
+    assert.equal(chrome.jars.get(ctx)!.size, 0, "partial signIn failure rolled back already-injected cookies");
+    keys.put = origPut;
+  } finally {
+    await browsers.close();
+  }
+});
+
+test("engine switch Farview -> Chrome keeps both (request, engine) entries and revokes both; legacy engine-undefined survives Chrome restart", { skip: process.platform === "win32" && "fake host uses #! script" }, async () => {
+  const root = await scratch("bsr-dual-eng-");
+  const session = "chat:dual";
+  const fv = await makeFakeFarviewEnv(root, [session]);
+  const chrome = fakeChrome();
+  const { clock } = testClock();
+
+  const b = new Browsers({ later: () => () => {}, dir: join(root, "browser"), chrome: chrome.host, clock });
+  const tabs = fv.makeTabs();
+  b.useFarview(tabs);
+  try {
+    // Sign in with request r_same on Farview.
+    await b.signIn(session, {
+      request: "r_same", workspace: "ws1", sites: ["github.com"],
+      cookies: JSON.stringify([{ name: "gh", value: "fv-tok", domain: "github.com", path: "/" }]),
+      until: 999999,
+    });
+    const profile = join(root, "fv-data", chatDir(session), "profile");
+    assert.equal(JSON.parse(await readFile(join(profile, "cookies.json"), "utf8")).length, 1);
+
+    // Switch chat to Chrome and sign in the SAME request r_same into Chrome (as onFresh -> signInAgain does).
+    await tabs.choose(session, "chrome");
+    const ctx = await b.context(session);
+    await b.signIn(session, {
+      request: "r_same", workspace: "ws1", sites: ["github.com"],
+      cookies: JSON.stringify([{ name: "gh", value: "ch-tok", domain: "github.com", path: "/" }]),
+      until: 999999,
+    });
+    assert.equal(chrome.jars.get(ctx)!.size, 1);
+
+    // Revoking r_same MUST scrub BOTH Chrome AND the offline Farview profile!
+    await b.revokeSignIn(session, "r_same");
+    assert.equal(chrome.jars.get(ctx)!.size, 0, "Chrome cookies cleared on revoke");
+    assert.deepEqual(JSON.parse(await readFile(join(profile, "cookies.json"), "utf8")), [], "Farview profile cookies ALSO cleared on revoke");
+  } finally {
+    await tabs.closeOf(session).catch(() => {});
+    await b.close();
+  }
+
+  // Legacy contexts.json entry (without `engine` field) MUST survive Chrome restart and clean Farview profile.
+  const root2 = await scratch("bsr-legacy-");
+  const fv2 = await makeFakeFarviewEnv(root2, [session]);
+  const profile2 = join(root2, "fv-data", chatDir(session), "profile");
+  await mkdir(profile2, { recursive: true });
+  await writeFile(join(profile2, "cookies.json"), JSON.stringify([{ name: "leg", value: "1", domain: "github.com", path: "/" }]));
+  await mkdir(join(root2, "browser"), { recursive: true });
+  await writeFile(join(root2, "browser", "contexts.json"), JSON.stringify({
+    ws: "ws://127.0.0.1:9999/old-chrome",
+    contexts: { [session]: "old-ctx" },
+    signedIn: { [session]: [{ request: "r_legacy", workspace: "ws1", sites: ["github.com"], until: 999999 }] },
+  }));
+  const chrome2 = fakeChrome();
+  const b2 = new Browsers({ later: () => () => {}, dir: join(root2, "browser"), chrome: chrome2.host, clock, awaitReconcile: true });
+  const tabs2 = fv2.makeTabs();
+  b2.useFarview(tabs2);
+  try {
+    // Launching a new Chrome (different ws) must NOT drop the legacy entry from Farview tracking.
+    await b2.context("chat:other");
+    await b2.reconcileSignIns(() => false);
+    assert.deepEqual(JSON.parse(await readFile(join(profile2, "cookies.json"), "utf8")), [], "legacy engine-undefined entry survived Chrome restart and scrubbed Farview");
+  } finally {
+    await tabs2.closeOf(session).catch(() => {});
+    await b2.close();
+  }
+});
+
+test("Chrome isolation severs in-flight WebSocket handshake and detaches published tab screens until clean", async () => {
+  const dir = await scratch("bsr-chrome-screen-iso-");
+  const chrome = fakeChrome();
+  const { clock, adjust } = testClock();
+  const session = "chat:scr-iso";
+  const shown: ScreenSource[] = [];
+  const screens: Screens = {
+    ...makeScreens(),
+    add: (s) => {
+      shown.push(s);
+      return () => {
+        const idx = shown.indexOf(s);
+        if (idx >= 0) shown.splice(idx, 1);
+      };
+    },
+  };
+
+  // Hold upstream WS upgrade until we trigger isolation mid-handshake.
+  const upstreamWss = new WebSocketServer({ host: "127.0.0.1", port: 0 });
+  await new Promise<void>((res, rej) => { upstreamWss.once("listening", () => res()); upstreamWss.once("error", rej); });
+  const upPort = (upstreamWss.address() as { port: number }).port;
+  const origLaunch = chrome.host.launch.bind(chrome.host);
+  chrome.host.launch = async () => {
+    const r = await origLaunch();
+    return { ...r, ws: `ws://127.0.0.1:${upPort}` };
+  };
+
+  const browsers = new Browsers({ later: () => () => {}, dir, chrome: chrome.host, clock, screens });
+  let releaseOpen!: () => void;
+  let openEntered!: () => void;
+  const enteredOpen = new Promise<void>((r) => (openEntered = r));
+  const origOpen = browsers.open.bind(browsers);
+  let holdNextOpen = false;
+  browsers.open = async (s: string) => {
+    if (holdNextOpen) {
+      holdNextOpen = false;
+      const res = await origOpen(s);
+      openEntered();
+      await new Promise<void>((r) => (releaseOpen = r));
+      return res;
+    }
+    return origOpen(s);
+  };
+
+  const route = browserDoor(browsers);
+  let door: Awaited<ReturnType<typeof openAgentsDoor>> | null = null;
+  try {
+    door = await openAgentsDoor({ port: 0 }, new McpEndpoint(() => undefined, []), () => ({ status: 404, body: {} }), () => null, () => [route]);
+    const ctx = await browsers.context(session);
+    chrome.addTab("t-scr", ctx);
+    await settle();
+    assert.equal(shown.length, 1, "tab screen initially published");
+
+    await browsers.signIn(session, {
+      request: "r_scr", workspace: "ws1", sites: ["github.com"],
+      cookies: JSON.stringify([{ name: "sid", value: "1", domain: "github.com", path: "/" }]),
+      until: 999999,
+    });
+
+    // Start an agent WebSocket upgrade and pause mid-open() handshake.
+    holdNextOpen = true;
+    const agentWs = new WebSocket(`ws://127.0.0.1:${door.port}${sessionPath(session)}`);
+    const wsError = new Promise<Error>((res) => agentWs.once("error", (e) => res(e as Error)));
+    await enteredOpen;
+
+    // Trigger a transient cleanup error -> isolation fires WHILE WebSocket is still in open()!
+    let fail = true;
+    chrome.hooks.beforeSetCookies = () => { if (fail) throw new Error("transient tab iso"); };
+    await assert.rejects(browsers.revokeSignIn(session, "r_scr"), /transient tab iso/);
+
+    // 1. Published tab screen MUST be detached immediately!
+    assert.equal(shown.length, 0, "published Chrome tab screen detached while isolated");
+    // 2. Release paused open() -> in-flight WebSocket handshake MUST fail closed (503)!
+    releaseOpen();
+    const err = await wsError;
+    assert.match(err.message, /503/);
+
+    // 3. Once transient error clears and retry succeeds, tab screen is restored!
+    fail = false;
+    await adjust(250);
+    await settle();
+    await browsers.whenIdle(session);
+    assert.equal(chrome.jars.get(ctx)!.size, 0);
+    assert.equal(shown.length, 1, "Chrome tab screen restored once clean");
+  } finally {
+    await door?.close();
+    upstreamWss.close();
+    await browsers.close();
+  }
+});
+
+test("Farview pre-start cleans on about:blank before non-blank URL, reaps orphan .clean-* on resume, fails closed on indeterminate probe, and retries missing binary", { skip: process.platform === "win32" && "fake host uses #! script" }, async () => {
+  const root = await scratch("bsr-fv-hard-");
+  const session = "chat:fv-hard";
+  const fv = await makeFakeFarviewEnv(root, [session]);
+  const chrome = fakeChrome();
+  const { clock, adjust } = testClock();
+
+  // Seed dirty Farview sign-in + offline profile + saved non-blank URL + orphan .clean-99 dir.
+  const chatPath = join(root, "fv-data", chatDir(session));
+  const profile = join(chatPath, "profile");
+  await mkdir(profile, { recursive: true });
+  await mkdir(join(chatPath, "tabs", "0"), { recursive: true });
+  await mkdir(join(chatPath, "tabs", ".clean-999-1"), { recursive: true });
+  await writeFile(join(chatPath, "session"), session);
+  await writeFile(join(chatPath, "tabs", "0", "url"), "https://secret.example.test/dashboard");
+  await writeFile(join(profile, "cookies.json"), JSON.stringify([{ name: "sec", value: "1", domain: "secret.example.test", path: "/" }]));
+  await mkdir(join(root, "browser"), { recursive: true });
+  await writeFile(join(root, "browser", "contexts.json"), JSON.stringify({
+    ws: "",
+    contexts: {},
+    signedIn: { [session]: [{ request: "r_prestart", workspace: "ws1", sites: ["secret.example.test"], until: 999999, engine: "farview", revoked: true }] },
+  }));
+
+  const b = new Browsers({ later: () => () => {}, dir: join(root, "browser"), chrome: chrome.host, clock });
+  const tabs = fv.makeTabs();
+  b.useFarview(tabs);
+  try {
+    // 1. resume() reaps orphan .clean-* directory.
+    await tabs.resume();
+    await assert.rejects(readFile(join(chatPath, "tabs", ".clean-999-1", "host.json")));
+
+    // 2. Starting tab 0 with saved URL https://secret.example.test/dashboard MUST first scrub cookies on about:blank!
+    await tabs.endpoint(session);
+    const launches = (await readFile(join(profile, "launches.log"), "utf8")).trim().split("\n").map((l) => JSON.parse(l));
+    assert.ok(launches.length >= 2, `expected ephemeral about:blank then target launch, got ${JSON.stringify(launches)}`);
+    assert.equal(launches[0].url, "about:blank");
+    const targetLaunch = launches.find((l) => l.url === "https://secret.example.test/dashboard");
+    assert.ok(targetLaunch, "target URL host eventually launched");
+    assert.equal(targetLaunch.cookiesAtStart, 0, "revoked cookies were already scrubbed before non-blank URL launched");
+
+    // 3. Indeterminate authenticator probe MUST fail closed (never silently drop passkey revocation).
+    await b.signIn(session, {
+      request: "r_probe", workspace: "ws1", sites: ["github.com"],
+      cookies: keptOf({
+        cookies: [{ name: "gh", value: "1", domain: "github.com", path: "/" }],
+        passkeys: [{ credentialId: "pk-1", rpId: "github.com", privateKey: "cGs=", signCount: 0 }],
+      }),
+      until: 999999,
+    });
+    // Restart host so cached `host.authenticator` is cleared, then enable indeterminate probe flag.
+    await tabs.stop(session);
+    const indetFlag = join(profile, "indeterminate-eval.flag");
+    await writeFile(indetFlag, "1");
+    await assert.rejects(b.revokeSignIn(session, "r_probe"), /indeterminate authenticator probe/);
+    assert.equal(JSON.parse(await readFile(join(profile, "passkeys.json"), "utf8")).length, 1, "passkey not forgotten on indeterminate probe");
+    await rm(indetFlag);
+    await settle();
+    await adjust(250);
+    await settle();
+    await b.whenIdle(session);
+    assert.deepEqual(
+      JSON.parse(await readFile(join(profile, "passkeys.json"), "utf8")),
+      [],
+      `backoff retry cleared passkeys once probe recovered (ops=${await readFile(join(profile, "ops.log"), "utf8").catch(() => "")})`,
+    );
+
+    // 4. Missing Farview host binary schedules backoff retry instead of silently giving up!
+    await b.signIn(session, {
+      request: "r_nobin", workspace: "ws1", sites: ["github.com"],
+      cookies: JSON.stringify([{ name: "gh", value: "2", domain: "github.com", path: "/" }]),
+      until: 999999,
+    });
+    await tabs.stop(session);
+    fv.setConfig({ browser: { farview: join(root, "missing-release"), sessions: [session] } });
+    await assert.rejects(b.revokeSignIn(session, "r_nobin"), /host binary is unavailable/);
+    // Restore binary config and advance backoff timer -> retry scrubs profile automatically!
+    fv.setConfig({ browser: { farview: join(root, "release"), sessions: [session] } });
+    await adjust(250);
+    await settle();
+    await b.whenIdle(session);
+    assert.deepEqual(JSON.parse(await readFile(join(profile, "cookies.json"), "utf8")), [], "missing-binary retry scrubbed Farview profile once binary returned");
+  } finally {
+    await tabs.closeOf(session).catch(() => {});
+    await b.close();
+  }
+});
+
+test("reconcileSignIns throwing isActive never hangs #reconciled; rolled-back SQLite tx does not emit spurious onChange", async () => {
+  const dir = await scratch("bsr-reconcile-err-");
+  const chrome = fakeChrome();
+  const { clock } = testClock();
+  const session = "chat:rec-err";
+
+  await mkdir(dir, { recursive: true });
+  await writeFile(join(dir, "contexts.json"), JSON.stringify({
+    ws: "ws://127.0.0.1:9301/devtools/browser/b1",
+    contexts: { [session]: "ctx-1" },
+    signedIn: { [session]: [{ request: "r_boom", workspace: "ws1", sites: ["github.com"], until: 999999, engine: "chrome" }] },
+  }));
+  const browsers = new Browsers({ later: () => () => {}, dir, chrome: chrome.host, clock, awaitReconcile: true });
+  try {
+    // Even if isActive throws, reconcileSignIns treats the entry as revoked (fail-closed) and ALWAYS resolves #reconciled.
+    await browsers.reconcileSignIns(() => { throw new Error("keeper lookup failed"); });
+    // open() MUST not hang waiting on #reconciled!
+    const opened = await browsers.open(session);
+    assert.ok(opened.gate.context);
+  } finally {
+    await browsers.close();
+  }
+
+  // Verify deferred onChange fires only once and skips rolled-back transactions.
+  const db = new DatabaseSync(":memory:");
+  const vaults = vaultStore(db);
+  const events: string[] = [];
+  vaults.onChange((ws) => events.push(ws));
+  const dev = makeEd25519();
+  const v: Vault = {
+    v: 1, ws: "ws_tx", id: "v_01AAAAAAAAAAAAAAAAAAAAAAAA", seq: 0, epoch: 0, name: "tx", owner: "alice", members: ["alice"], lasts: "chat", keys: [], at: 1,
+    sig: { key: dev.key, alg: "Ed25519", sig: "00".repeat(64) },
+  };
+  db.exec("BEGIN");
+  vaults.putVault(v);
+  assert.deepEqual(events, [], "onChange must not fire synchronously mid-transaction");
+  db.exec("COMMIT");
+  await settle(2);
+  assert.deepEqual(events, ["ws_tx"], "onChange fires once after commit");
+  db.close();
 });

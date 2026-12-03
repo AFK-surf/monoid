@@ -449,7 +449,7 @@ export class Keeper {
   recheck(ws?: string): Held[] {
     const evicted: Held[] = [];
     for (const h of [...this.#held.values()]) {
-      if (ws !== undefined && h.request.ws !== ws) continue;
+      if (ws !== undefined && h.request.ws !== ws && h.request.cross?.workspace !== ws) continue;
       if (this.#held.get(h.request.id) !== h) continue;
       if (!this.#refresh(h)) {
         evicted.push(h);

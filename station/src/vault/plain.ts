@@ -98,6 +98,8 @@ export class PlainStore {
   #itemRead: ReturnType<DatabaseSync["prepare"]> | undefined;
   #lastsRead: ReturnType<DatabaseSync["prepare"]> | undefined;
   readonly #listeners = new Set<(ws: string) => void>();
+  readonly #pendingNotify = new Set<string>();
+  #notifyQueued = false;
 
   constructor(db: DatabaseSync) {
     this.#db = db;
@@ -111,7 +113,16 @@ export class PlainStore {
   }
 
   #notify(ws: string) {
-    for (const f of [...this.#listeners]) f(ws);
+    if (this.#listeners.size === 0) return;
+    this.#pendingNotify.add(ws);
+    if (this.#notifyQueued) return;
+    this.#notifyQueued = true;
+    queueMicrotask(() => {
+      this.#notifyQueued = false;
+      const workspaces = [...this.#pendingNotify];
+      this.#pendingNotify.clear();
+      for (const w of workspaces) for (const f of [...this.#listeners]) f(w);
+    });
   }
 
   /// `owner`'s items in a workspace (deleted ones too: a version saying so).
