@@ -1085,8 +1085,7 @@ jobs:
   # Windows on ARM64's station (its native parts cross-built on Linux: scripts/native.ts *:win32-arm64) where it runs,
   # GitHub's windows-11-arm: its release laid out (scripts/station-bundle.sh, which checks every program of it is
   # ARM64's and needs no Visual C++ redistributable, agent-desktop.exe apart), each of its programs started from there
-  # (the runner's ghostty-vt.dll found beside it, and missed without it), the runner keeping terminals for the station's
-  # tests, and the installer taking the machine's architecture. For a change to the station.
+  # (the runner's ghostty-vt.dll found beside it, and missed without it). For a change to the station.
   station-win-arm64:
     needs: [plan, natives]
     if: ${{ !cancelled() && !failure() && contains(fromJSON('["success","skipped"]'), needs.natives.result) && github.ref != 'refs/heads/main' && needs.plan.outputs.station == 'true' }}
@@ -1139,10 +1138,31 @@ jobs:
           alone="$RUNNER_TEMP/runner-alone"
           mkdir -p "$alone" && cp "$app/station/stillfail-runner.exe" "$alone/"
           if started "$alone/stillfail-runner.exe"; then echo "::error::the runner started without ghostty-vt.dll"; exit 1; fi
-      - name: Agents' runners and terminals on Windows on ARM64
-        run: cd station && node ../scripts/native.ts run runner pion-reader -- node --import ./test/setup-env.mjs --test test/runner-windows.test.ts test/terminals.test.ts
+
+  # The same machine's tests beside it (each job its 5 minutes: PowerShell and WMI start slowly there): the installer's
+  # architecture, and agents' runners and terminals on the runner as its copy runs it, ghostty-vt.dll beside it.
+  station-win-arm64-tests:
+    needs: [plan, natives]
+    if: ${{ !cancelled() && !failure() && contains(fromJSON('["success","skipped"]'), needs.natives.result) && github.ref != 'refs/heads/main' && needs.plan.outputs.station == 'true' }}
+    runs-on: windows-11-arm
+    timeout-minutes: 5
+    defaults:
+      run:
+        shell: bash
+    env:
+      GH_TOKEN: ${{ github.token }} # read-only API fallback if the public release download fails
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v5
+      - uses: ./.github/actions/setup
+      - uses: ./.github/actions/natives
+        with: { manifests: "${{ needs.plan.outputs.branch_manifests }}" }
       - name: The installer's architecture on Windows on ARM64
         run: node --test --test-name-pattern='architecture|PeMachine|PeSubsystem|PowerShell parses' cloud/test/install-windows.test.ts
+      - name: Agents' runners and terminals on Windows on ARM64
+        run: |
+          (cd station && pnpm install --frozen-lockfile --prefer-offline > /dev/null)
+          cd station && node ../scripts/native.ts run runner pion-reader -- node --import ./test/setup-env.mjs --test test/runner-windows.test.ts test/terminals.test.ts
 
   # main: the prebuilt natives in the releases bucket's natives/ (what `prebuild --release` put in the release
   # native-artifacts, the prebuild workflow's or a Mac's, copied over: nothing is built here), once the API (which serves
@@ -1790,7 +1810,7 @@ jobs:
   # 2026-10-22): every job a branch runs, one skipped as passing, one failed or cancelled failing it. Its list
   # is the branch's jobs: a job added to them goes here too, or the protection does not wait for it.
   gate:
-    needs: [plan, natives-build, natives-linux-readers, natives, natives-win-reader, natives-harness, natives-mac, natives-mac-reader, natives-mac-shell-station, natives-mac-station-pion, windows-natives, launcher-windows, ui-windows, station-win-arm64, check-base, check-rust, check, check-mac, check-linux, check-station, check-core, check-mbui, check-comma-ui, check-sf-ui, check-cold-start, station-host-macos, bundle, mac-build, mbui-web, static, desktop-updater-mac, desktop-build, desktop]
+    needs: [plan, natives-build, natives-linux-readers, natives, natives-win-reader, natives-harness, natives-mac, natives-mac-reader, natives-mac-shell-station, natives-mac-station-pion, windows-natives, launcher-windows, ui-windows, station-win-arm64, station-win-arm64-tests, check-base, check-rust, check, check-mac, check-linux, check-station, check-core, check-mbui, check-comma-ui, check-sf-ui, check-cold-start, station-host-macos, bundle, mac-build, mbui-web, static, desktop-updater-mac, desktop-build, desktop]
     if: always() && github.ref != 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 2

@@ -430,22 +430,30 @@ test("the Windows installer's architecture: the machine's, STILLFAIL_ARCH's, or 
       if (machine !== null) writeFileSync(join(data, "app", "mesh", "target", "release", "stillfail-station.exe"), launcher(machine));
       return data;
     };
-    const run = (data: string, env: Record<string, string>) => {
-      const done = spawnSync(powershell!, ["-NoProfile", "-Command", `function Fail([string]$m) { Write-Output "fail $m"; exit 0 }\n$data = '${data}'\n${block}\nWrite-Output "$platform $nodeArch $('{0:X}' -f $wantMachine)"`], {
-        encoding: "utf8", env: { ...process.env, STILLFAIL_RELEASE_SHA256: "", ...env },
-      });
-      assert.equal(done.status, 0, done.stderr);
-      return done.stdout.trim();
-    };
+    // Every case in one PowerShell, each in a script block of its own (a PowerShell's start is seconds on some machines)
+    type Case = [data: string, env: Record<string, string>, want: string | RegExp];
+    const cases: Case[] = [];
     const fresh = station("fresh", null);
-    assert.equal(run(fresh, { STILLFAIL_ARCH: "ARM64" }), "win32-arm64 arm64 AA64");
-    assert.equal(run(fresh, { STILLFAIL_ARCH: "AMD64" }), "win32-x64 x64 8664");
-    assert.match(run(fresh, { STILLFAIL_ARCH: "x86" }), /^fail /);
+    cases.push([fresh, { STILLFAIL_ARCH: "ARM64" }, "win32-arm64 arm64 AA64"]);
+    cases.push([fresh, { STILLFAIL_ARCH: "AMD64" }, "win32-x64 x64 8664"]);
+    cases.push([fresh, { STILLFAIL_ARCH: "x86" }, /^fail /]);
     // A station's own update keeps what it runs: an x64 one on ARM64 stays x64; ARM64's stays ARM64
-    assert.equal(run(station("x64", 0x8664), { STILLFAIL_ARCH: "ARM64", STILLFAIL_RELEASE_SHA256: "0".repeat(64) }), "win32-x64 x64 8664");
-    assert.equal(run(station("arm64", 0xaa64), { STILLFAIL_ARCH: "AMD64", STILLFAIL_RELEASE_SHA256: "0".repeat(64) }), "win32-arm64 arm64 AA64");
+    cases.push([station("x64", 0x8664), { STILLFAIL_ARCH: "ARM64", STILLFAIL_RELEASE_SHA256: "0".repeat(64) }, "win32-x64 x64 8664"]);
+    cases.push([station("arm64", 0xaa64), { STILLFAIL_ARCH: "AMD64", STILLFAIL_RELEASE_SHA256: "0".repeat(64) }, "win32-arm64 arm64 AA64"]);
     // Run by hand (no signed hash), the machine's own, whatever is installed
-    assert.equal(run(station("byhand", 0x8664), { STILLFAIL_ARCH: "ARM64" }), "win32-arm64 arm64 AA64");
+    cases.push([station("byhand", 0x8664), { STILLFAIL_ARCH: "ARM64" }, "win32-arm64 arm64 AA64"]);
+    const each = cases.map(([data, env]) => {
+      const set = ["STILLFAIL_ARCH", "STILLFAIL_RELEASE_SHA256"].map((k) => `$env:${k} = '${env[k] ?? ""}'`).join("\n");
+      return `& {\n${set}\n$data = '${data}'\ntry {\n${block}\nWrite-Output "$platform $nodeArch $('{0:X}' -f $wantMachine)"\n} catch { Write-Output "fail $($_.Exception.Message)" }\n}`;
+    });
+    const done = spawnSync(powershell!, ["-NoProfile", "-Command", `function Fail([string]$m) { throw $m }\n${each.join("\n")}`], { encoding: "utf8" });
+    assert.equal(done.status, 0, done.stderr);
+    const lines = done.stdout.trim().split(/\r?\n/);
+    assert.equal(lines.length, cases.length, done.stdout);
+    cases.forEach(([, env, want], i) => {
+      if (typeof want === "string") assert.equal(lines[i], want, JSON.stringify(env));
+      else assert.match(lines[i]!, want, JSON.stringify(env));
+    });
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
