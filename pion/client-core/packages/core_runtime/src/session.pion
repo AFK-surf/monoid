@@ -256,6 +256,9 @@ fn stop_runtime_session(sess : RuntimeSession) -> Unit {
   sess.ws_detail_inflight.clear()
   sess.inflight_ws_confirm.clear()
   clear_all_ws_confirm_401_state(sess)
+  // (what the changelog said and could not write yet, written before the shell goes: `Device`'s `close`)
+  sess.core.changelog_flush()
+  let _ = sess.core.rt.run_ready()
   match sess.cloud {
     Some(cs) => cs.stop()
     None => ()

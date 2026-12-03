@@ -204,6 +204,12 @@ test "runtime: dev.signIn of a dev cloud asks at once, takes the account as acco
   h.reply(match h.take_fetch("http://127.0.0.1:8787/__dev/account?user=a") { Some(c) => c; None => panic("held") }, 200, "{\"sub\":\"u-a\",\"email\":\"alice@example.com\",\"access\":\"acc-a2\",\"refresh\":\"ref-a2\",\"accessExpires\":500}")
   let renewed = rat_accounts(sess)
   rat_must(renewed.contains("acc-a2") && renewed.contains("s-a"), "newer tokens, session kept: " + renewed)
+  // (the account mounted: the cloud asked with its newer token from here on)
+  read_me(h, sess)
+  match h.take_fetch(IT_ORIGIN + "/v1/me") {
+    Some(c) => rat_must(call_header(c, "authorization") == "Bearer acc-a2", "the cloud's bearer: " + call_header(c, "authorization"))
+    None => panic("no /v1/me asked")
+  }
   rat_send_bare(sess, "{\"id\":97,\"call\":\"dev.signIn\",\"params\":{\"user\":\"a\"}}")
   h.reply(match h.take_fetch("http://127.0.0.1:8787/__dev/account?user=a") { Some(c) => c; None => panic("held") }, 200, "{\"sub\":\"u-a\",\"email\":\"alice@example.com\",\"access\":\"acc-old\",\"refresh\":\"ref-old\",\"accessExpires\":1}")
   rat_must(!rat_accounts(sess).contains("acc-old") && emitted("\"id\":97,\"ok\":null") == 1, "older tokens left out")
@@ -216,4 +222,47 @@ test "runtime: dev.signIn of a dev cloud asks at once, takes the account as acco
   rat_send_bare(sess, "{\"id\":99,\"call\":\"dev.signIn\",\"params\":{\"user\":\"d\"}}")
   h.reply(match h.take_fetch("http://127.0.0.1:8787/__dev/account?user=d") { Some(c) => c; None => panic("held") }, 200, "{\"sub\":\"u-d\"}")
   rat_must(emitted("\"id\":99,\"ok\":null") == 1 && !rat_accounts(sess).contains("u-d"), "skipped")
+}
+
+test "runtime: dev.signIn keeps out of memory what a 401 refused, as it keeps it off the disk" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  sess.origin = "http://127.0.0.1:8787"
+  wire_asks_host(sess.core, h.sh, false)
+  let a = views::StoredAccount::{ sub: "u-a", email: "alice@example.com", name: "Alice", picture: "", access: "acc-a", refresh: "ref-a", access_expires: 0L }
+  let x = views::StoredAccount::{ sub: "u-x", email: "x@example.com", name: "X", picture: "", access: "acc-x", refresh: "ref-x", access_expires: 0L }
+  let sids : Map[String, String] = Map::new()
+  sids.set("u-a", "s-a")
+  sids.set("u-x", "s-x")
+  set_accounts_file(base_codec::json_stringify(sync::serialize_stored_accounts([a, x], sessions=Some(sids))))
+  sess.rejected_tuples_in_memory.set("u-x", ("s-x", "ref-x"))
+  pion_rt_test_emitted_clear()
+  rat_send_bare(sess, "{\"id\":100,\"call\":\"dev.signIn\",\"params\":{\"user\":\"b\"}}")
+  h.reply(match h.take_fetch("http://127.0.0.1:8787/__dev/account?user=b") { Some(c) => c; None => panic("held") }, 200, "{\"sub\":\"u-b\",\"email\":\"bob@example.com\",\"access\":\"acc-b\",\"refresh\":\"ref-b\",\"accessExpires\":100}")
+  rat_must(emitted("\"id\":100,\"ok\":null") == 1, "answered: " + emitted_text())
+  let disk = rat_accounts(sess)
+  rat_must(!disk.contains("u-x") && disk.contains("u-b"), "off the disk: " + disk)
+  let mut in_memory = false
+  for acct in sess.accounts {
+    if acct.sub == "u-x" {
+      in_memory = true
+    }
+  }
+  rat_must(!in_memory && sess.accounts.length() == 2, "out of memory too")
+}
+
+test "runtime: still.fail's own app or one of its own as the device last said, its own device/prefs first" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  let none : Map[String, base_codec::Json] = Map::new()
+  rat_must(startup_own_app(none, sess.db), "nothing said: still.fail's own")
+  let theirs : Map[String, base_codec::Json] = Map::new()
+  theirs.set("device", base_codec::json_obj([("app", base_codec::json_str("desktop")), ("client", base_codec::json_str("acme"))]))
+  rat_must(!startup_own_app(theirs, sess.db), "an app of its own, of the device's prefs")
+  // the account's copy only where the device's says nothing
+  h.docs.set("prefs", "{\"device\":{\"app\":\"web\",\"client\":\"acme\"}}")
+  rat_must(!startup_own_app(none, sess.db), "of the account's copy")
+  let own : Map[String, base_codec::Json] = Map::new()
+  own.set("device", base_codec::json_obj([("app", base_codec::json_str("desktop"))]))
+  rat_must(startup_own_app(own, sess.db), "the device's own word first")
 }

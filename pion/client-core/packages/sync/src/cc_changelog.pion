@@ -106,6 +106,14 @@ fn ClientCore::changelog_put(self : ClientCore, key : String, value : Option[bas
   self.changelog_write()
 }
 
+/// What waits to be written, written now (the core closing: `Device`'s `close`); a record whose first read failed read
+/// again first.
+pub fn ClientCore::changelog_flush(self : ClientCore) -> Unit {
+  if self.changelog.dirty {
+    self.changelog_write()
+  }
+}
+
 /// The record written whole, one write at a time, the latest after it; never over one that could not be read.
 fn ClientCore::changelog_write(self : ClientCore) -> Unit {
   if !self.changelog.loaded || !self.changelog.dirty {

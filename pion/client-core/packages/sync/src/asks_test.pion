@@ -746,3 +746,21 @@ test "changelog: a write that failed is written with the next; a first read that
   // (what this run said stays over what was kept, as `#applyLoadedTable` merges; the rest of the disk's kept)
   ak_must(after.contains("\"other\":1") && after.contains("\"seen\":1300") && after.contains("\"device\""), "read again, then written over what it kept: " + after)
 }
+
+test "changelog: what waits to be written is written as the core closes" {
+  let h = AkHost::new()
+  h.answer = fn(_u : String, _h : Array[(String, String)]) -> Option[Result[AskReply, String]] { Some(ak_json(500, "{}")) }
+  h.set_fails = true
+  let core = ak_core(h)
+  core.changelog_start()
+  let _ = ak_ok(core, 1, "client.device", "{\"app\":\"web\",\"build\":\"0.1.42\"}")
+  ak_must(h.storage.get(CHANGELOG_KEY).is_none(), "not written while the disk refuses")
+  h.set_fails = false
+  core.changelog_flush()
+  let kept = match h.storage.get(CHANGELOG_KEY) { Some(b) => vault_core::utf8_text(b); None => "" }
+  ak_must(kept.contains("\"seen\":42"), "written as it closes: " + kept)
+  // a next run reads it
+  let next = ak_core(h)
+  next.changelog_start()
+  ak_must(ak_s(ak_changelog(next, 2, ""), "build") == "42", "read again")
+}

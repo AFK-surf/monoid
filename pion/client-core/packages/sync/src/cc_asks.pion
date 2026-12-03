@@ -302,13 +302,12 @@ fn release_slot(feed : String, keys : Array[String]) -> String {
       }
     }
   }
-  let sb = StringBuilder::new()
-  sb.write_string(feed)
+  let ks : Array[base_codec::Json] = []
   for k in sorted {
-    sb.write_string("\n")
-    sb.write_string(k)
+    ks.push(base_codec::json_str(k))
   }
-  sb.to_string()
+  // (as JSON: no feed or key can make another's slot)
+  base_codec::json_stringify(base_codec::json_arr([base_codec::json_str(feed), base_codec::json_arr(ks)]))
 }
 
 /// What was kept of a feed, when newer than `version` and not past its words' time (`#newest`'s `newer`).

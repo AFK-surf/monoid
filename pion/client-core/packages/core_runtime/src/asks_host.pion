@@ -131,10 +131,14 @@ fn handle_dev_sign_in_call(sess : RuntimeSession, id : Int64, params : base_code
 /// runtime's accounts taken from what was written, the `accounts` topic told, answered `null`.
 fn dev_migrate_k(sess : RuntimeSession, id : Int64, req_login_gen : Int64, stored : views::StoredAccount) -> Unit {
   let lang = sess_lang(sess)
+  let written : Array[Option[base_codec::Json]] = [None]
   sess.refresh_coord.migrate_account_cas_k(
     fn(rk : (sync::HostStorageRead) -> Unit) -> Unit { rk(read_accounts_file_state(sess.dir)) },
     fn(doc : base_codec::Json, wk : (Result[Unit, String]) -> Unit) -> Unit {
-      let rc = write_accounts_file_raw(sess.dir, filter_rejected_tuples_from_doc(sess.rejected_tuples_in_memory, doc, exempt_sub=stored.sub))
+      // (what a 401 refused stays out, on the disk and in memory alike)
+      let filtered = filter_rejected_tuples_from_doc(sess.rejected_tuples_in_memory, doc, exempt_sub=stored.sub)
+      written[0] = Some(filtered)
+      let rc = write_accounts_file_raw(sess.dir, filtered)
       if rc == 0 || (rc == -2 && sync_accounts_dir(sess.dir) == 0) {
         wk(Ok(()))
       } else {
@@ -147,8 +151,32 @@ fn dev_migrate_k(sess : RuntimeSession, id : Int64, req_login_gen : Int64, store
     fn(r : Result[(Array[views::StoredAccount], Map[String, String]), String]) -> Unit {
       match r {
         Err(msg) => emit_call_err(id, if msg == "login_expired" { "login_expired" } else { "storage_error" }, if msg == "login_expired" { i18n::tr(lang, "core-logic.accounts.login.expired") } else { msg })
-        Ok((list, sessions)) => {
+        Ok((all_list, all_sessions)) => {
+          let (list, sessions) = match written[0] {
+            Some(doc) => match sync::parse_stored_accounts_strict(doc) {
+              Some(l) => (l, sync::parse_stored_account_sessions(doc))
+              None => (all_list, all_sessions)
+            }
+            None => (all_list, all_sessions)
+          }
           sync_mem_accounts_from_list(sess, list, sessions)
+          persist_accounts_doc(sess.db, sess.core)
+          // (the account mounted given newer tokens: the cloud asked with them, as `on_adopt_or_update` does)
+          let active_sub = sess.core.membership.effective_sub()
+          if !sess.core.membership.is_unauthenticated() && stored.sub == active_sub {
+            for a in list {
+              if a.sub == stored.sub && a.access == stored.access && a.access.length() > 0 {
+                sess.bearer_gen += 1L
+                match sess.cloud {
+                  Some(cs) => {
+                    cs.set_origin_and_token("", a.access)
+                    requeue_pending_cloud_confirmations(sess)
+                  }
+                  None => ()
+                }
+              }
+            }
+          }
           emit_topic_refresh(sess, "accounts")
           emit_reply(protocol::CoreEvent::Ok(id, base_codec::Json::Null, None))
         }

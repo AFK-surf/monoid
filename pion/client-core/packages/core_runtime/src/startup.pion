@@ -119,7 +119,7 @@ fn start_runtime(dir : String, origin : String, beta : Bool = false) -> Int {
   core.utc_offset_min = pion_core_utc_offset_min(pion_core_wall_now_ms())
   seed_core_prefs(db, prefs_map, core)
   // (the brand as the device last said what app it is, till it says so again: `prefs.followApp`)
-  core.asks_follow_app(device_client_said(db) == "")
+  core.asks_follow_app(startup_own_app(prefs_map, db))
   wire_core_storage(core, sh, prefs_map)
   wire_drive_kept(core, sh)
   wire_adb_kept(core, sh)
@@ -728,17 +728,30 @@ fn start_startup_dir_sync_retry(sess : RuntimeSession) -> Unit {
   sess.startup_sync_fiber = Some(fib)
 }
 
-/// The app other than still.fail's own the device last said runs this core (`prefs.ts` `deviceSaid(data, "client")`),
-/// "" where none.
-fn device_client_said(db : sql::Sql) -> String {
-  match store::get_device_prefs(db) {
-    sql::SqlResult::Ok(pj) => match base_codec::json_get(pj, "device") {
+/// Whether this core runs in still.fail's own app as the device last said (`prefs.ts` `followApp`: no `client` in what
+/// it said of itself, `deviceSaid(data, "client")`): the device's own `device/prefs` first, else the account's copy.
+fn startup_own_app(prefs_map : Map[String, base_codec::Json], db : sql::Sql) -> Bool {
+  let said = fn(prefs : base_codec::Json) -> Option[String] {
+    match base_codec::json_get(prefs, "device") {
       Some(d) => match base_codec::json_get(d, "client") {
-        Some(base_codec::Json::Str(c)) => c
-        _ => ""
+        Some(base_codec::Json::Str(c)) => Some(c)
+        _ => Some("")
       }
-      None => ""
+      None => None
     }
-    _ => ""
+  }
+  let client = match prefs_map.get("device") {
+    Some(d) => said(base_codec::json_obj([("device", d)]))
+    None => None
+  }
+  let from_db = fn() -> String {
+    match store::get_device_prefs(db) {
+      sql::SqlResult::Ok(pj) => match said(pj) { Some(c) => c; None => "" }
+      _ => ""
+    }
+  }
+  match client {
+    Some(c) => c.length() == 0
+    None => from_db().length() == 0
   }
 }
