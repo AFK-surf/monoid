@@ -26,11 +26,14 @@ cuts in-flight tunnels immediately on revoke, and publishes `adb-grant`/`adb-rev
 non-blocking `DeviceEventsQueue`. MCP calls that block (a grant's command, a station looked up, an answer another actor gives)
 run on host_sessions' fixed pools (`WaitPool`), refused once full, never a thread a call.
 
-host_sessions serves members' event streams (`member_events.pion`, the log in host_http's `event_log.pion`) and keeps
-the `<data>/run/events.json` handover in Node's format both ways: what it does not make (overviews, the chat list as told) is
-handed on as it came. It runs the machine's logins (`logins.pion`, the `login` tool and `login.call`/`login.told`
-between stations). At a handover it leaves agents' runners running and takes up those it finds (`warm.pion`
-`left_runner`), and adopts jobs the store lists as running.
+host_sessions serves members' event streams (`member_events.pion`, the log in host_http's `event_log.pion`), including
+local-admin `GET /admin-api/events` (via hijack) and `PUT /admin-api/threads/:id/title`, and keeps the
+`<data>/run/events.json` handover in Node's format both ways: what it does not make (overviews, the chat list as told) is
+handed on as it came. It runs the machine's CLI logins (`logins.pion`, the `login` tool and `login.call`/`login.told`
+between stations), admin profile sign-ins (`profile_logins.pion`: `POST /admin-api/logins`, `DELETE /admin-api/logins/:id`,
+`overview.logins`), and machine-login profiles (`host_upkeep::MachineLogins::overview_json`/`refresh_now`,
+`POST /admin-api/profiles/machine`). At a handover it leaves agents' runners running and takes up those it finds
+(`warm.pion` `left_runner`), and adopts jobs the store lists as running.
 
 Profiles shared between stations are host_upkeep's share actor (`share*.pion`, its own thread): it serves `share.*`
 over `PlaneInbox::serve`, tells borrowers on the plane's roster watch, keeps `<data>/share/state.json` and the borrowed
@@ -104,8 +107,12 @@ a hand-over carries every transcript of a chat whichever home wrote it; a file t
 never taken for another.
 
 Sessions drives the SessionsApp's `#remote` and `#jobs` programs (station_task,
-station_file) through station_sessions_host's hosts; their asks are answered in
-host_sessions over host_mesh and the station's `JobManager` records.
+station_file, `bring_back`) through station_sessions_host's hosts; their asks are answered in
+host_sessions over host_mesh (and in-process for `self`/local `sandbox:*` targets) and the station's `JobManager`
+records. Configured l4es sandboxes (`sandbox.pion`) appear in `station_list` (`host_mesh/src/directory.pion`, with
+`here.version`) and run through the host's own sandbox bridge (`sandbox_bridge.pion`, invoked as
+`<exe> <...>/sandbox-bridge.mjs host '<json>'`). Peer admission in `host_mesh` follows `peers_current` (allowing
+offline `cloud.json` static peers when the control plane is unreachable).
 
 host_native compiles the station shell shim and SQLite shim once. Sessions
 owns the completion queue. Synchronous search users acquire the shared shell

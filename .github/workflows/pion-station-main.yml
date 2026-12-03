@@ -191,6 +191,10 @@ jobs:
           pnpm --dir station install --frozen-lockfile --prefer-offline
           set -euo pipefail
           # (the two-station suites, pion/station-host/tests/e2e, run in station-host-e2e's shards)
+          node --import ./station/test/setup-env.mjs --test --test-reporter=tap --test-concurrency=2 \
+            pion/station-host/tests/e2e/live-accounts-handover.test.ts pion/station-host/tests/e2e/live-p5-3.test.ts \
+            pion/station-host/tests/r2-regressions.test.ts \
+            > "$RUNNER_TEMP/live.tap" 2>&1 & p_live=$!
           # Provide a self-contained replica-export protocol stub (places, an empty pass, close) instead of downloading the
           # reader from pipeline.yml.
           exporter="$RUNNER_TEMP/replica-export-stub"
@@ -226,6 +230,10 @@ jobs:
           grep -Fx '# pass 10' "$RUNNER_TEMP/host.tap"
           grep -Fx '# skipped 0' "$RUNNER_TEMP/host.tap"
           grep -Fx '# fail 0' "$RUNNER_TEMP/host.tap"
+          wait "$p_live" || { cat "$RUNNER_TEMP/live.tap"; exit 1; }
+          grep -Fx '# fail 0' "$RUNNER_TEMP/live.tap"
+          grep -Fx '# pass 24' "$RUNNER_TEMP/live.tap"
+          grep -Fx '# skipped 1' "$RUNNER_TEMP/live.tap"
       - if: always() && !cancelled()
         uses: ./.github/actions/pion-cas
         timeout-minutes: 1
