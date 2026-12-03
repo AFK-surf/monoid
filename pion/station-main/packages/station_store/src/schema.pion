@@ -336,7 +336,7 @@ pub fn core_schema_ddl() -> String {
   "  id TEXT PRIMARY KEY, ctx TEXT NOT NULL" +
   ");" +
   "CREATE TABLE IF NOT EXISTS rig_adds (" +
-  "  ws TEXT NOT NULL, rig TEXT NOT NULL, body TEXT NOT NULL, PRIMARY KEY (ws, rig)" +
+  "  ws TEXT NOT NULL, rig TEXT NOT NULL, body TEXT NOT NULL, pin TEXT, PRIMARY KEY (ws, rig)" +
   ");" +
   "CREATE TABLE IF NOT EXISTS rig_outbox (" +
   "  n INTEGER PRIMARY KEY AUTOINCREMENT, ws TEXT NOT NULL, rig TEXT NOT NULL, kind TEXT NOT NULL, body TEXT NOT NULL" +
@@ -1421,6 +1421,7 @@ fn run_v13_migrations(db : sql_db::Db, now_ms : Int64) -> Result[Unit, sql_db::S
   match install_remote_runs(db) { Ok(_) => (), Err(e) => return Err(e) }
   match install_job_ended_time(db) { Ok(_) => (), Err(e) => return Err(e) }
   install_usage_files_session(db)?
+  match add_column_if_missing(db, "rig_adds", "pin", "TEXT") { Ok(_) => (), Err(e) => return Err(e) }
   match rename_own_chats(db) { Ok(_) => (), Err(e) => return Err(e) }
   match repair_conversations(db) { Ok(_) => (), Err(e) => return Err(e) }
   Ok(())

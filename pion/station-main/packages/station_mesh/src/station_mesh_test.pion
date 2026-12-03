@@ -59,6 +59,8 @@ fn sample_cloud() -> CloudRoster {
       },
     ],
     moved_offered: Map::new(),
+    rig_pinning_peers: Map::new(),
+    syncing_moved_ws: Map::new(),
   }
 }
 
@@ -72,6 +74,8 @@ test "route_incoming_peer fails closed when roster is not current even with hear
     stillfail_relays: [],
     memberships: sample_cloud().memberships,
     moved_offered: Map::new(),
+    rig_pinning_peers: Map::new(),
+    syncing_moved_ws: Map::new(),
   }
   let env = PeerRequestEnvelope::{
     workspace: "ws-home",
@@ -104,6 +108,8 @@ test "route_incoming_peer fails closed when station has no home workspace" {
       },
     ],
     moved_offered: Map::new(),
+    rig_pinning_peers: Map::new(),
+    syncing_moved_ws: Map::new(),
   }
   let env = PeerRequestEnvelope::{
     workspace: "ws-joined",
@@ -822,6 +828,8 @@ test "outbound_workspace_for: unvouched rig refused except rig.proof with explic
       },
     ],
     moved_offered: Map::new(),
+    rig_pinning_peers: Map::new(),
+    syncing_moved_ws: Map::new(),
   }
 
   // Unvouched rig: refused for task/file/describe RPCs
@@ -881,6 +889,8 @@ test "R2 P2-1 & P2-2: moved_offered enforces per-workspace peer allowlist and ri
       },
     ],
     moved_offered: offered,
+    rig_pinning_peers: Map::new(),
+    syncing_moved_ws: Map::new(),
   }
 
   // moved_offered: lock.* allowed ONLY for listed peer in ws-moved, with has_bytes=false
@@ -893,4 +903,123 @@ test "R2 P2-1 & P2-2: moved_offered enforces per-workspace peer allowlist and ri
   assert(outbound_workspace_for(cloud, "peer-offered-a", Some("ws-moved"), "lock.head", has_bytes=true) is Err(_))
   assert(outbound_workspace_for(cloud, "rig-unvouched", Some("ws-home"), "rig.proof", has_bytes=true) is Err(_))
   assert(outbound_workspace_for(cloud, "rig-unvouched", Some("ws-home"), "rig.proof", has_bytes=false) == Ok("ws-home"))
+}
+
+test "route_incoming_peer bootstraps post-move waiting peers and joined-rig pinning peers without widening outsider or post-waiting boundaries" {
+  let pinning : Map[String, Array[String]] = Map::new()
+  pinning.set("ws-pin", ["peer-pin"])
+  let cloud = CloudRoster::{
+    origin: "https://app.still.fail",
+    station_id: "st-self",
+    peers_current: true,
+    stillfail_relays: [],
+    memberships: [
+      WorkspaceMembership::{
+        workspace: "ws-home",
+        name: "home",
+        home: true,
+        is_rig_here: false,
+        waiting: false,
+        peers: [],
+        unprotected: [],
+        rigs: [],
+        rigs_named: [],
+      },
+      WorkspaceMembership::{
+        workspace: "ws-moved",
+        name: "rig-moved",
+        home: false,
+        is_rig_here: true,
+        waiting: true,
+        peers: [],
+        unprotected: [PeerInfo::{ id: "peer-post-move", name: "peer-a" }],
+        rigs: [],
+        rigs_named: [],
+      },
+      WorkspaceMembership::{
+        workspace: "ws-active",
+        name: "active-rig",
+        home: false,
+        is_rig_here: true,
+        waiting: false,
+        peers: [PeerInfo::{ id: "peer-ok", name: "ok" }],
+        unprotected: [PeerInfo::{ id: "peer-removed", name: "removed" }],
+        rigs: [],
+        rigs_named: [],
+      },
+    ],
+    moved_offered: Map::new(),
+    rig_pinning_peers: pinning,
+    syncing_moved_ws: Map::new(),
+  }
+
+  let mk_env = fn(ws : String, method : String) -> PeerRequestEnvelope {
+    PeerRequestEnvelope::{
+      workspace: ws,
+      request: base_codec::json_obj([("method", base_codec::json_str(method))]),
+      has_bytes: false,
+    }
+  }
+
+  // 1. Moved-chain waiting rig: post-move peer (in unprotected) gets LockSyncBootstrap for head-only person/bodies
+  //    sync and BusBootstrap for rig.added/rig.proof, NOT workspace-chain lock.*, read lock.*.get, describe, settings, or ways.
+  match route_incoming_peer(cloud, "peer-post-move", mk_env("ws-moved", "lock.person.kept"), true, false) {
+    Ok(PeerRouteTarget::LockSyncBootstrap(ws)) => assert(ws == "ws-moved")
+    _ => panic("expected LockSyncBootstrap for lock.person.kept while waiting")
+  }
+  match route_incoming_peer(cloud, "peer-post-move", mk_env("ws-moved", "lock.bodies.offer"), false, false) {
+    Ok(PeerRouteTarget::LockSyncBootstrap(ws)) => assert(ws == "ws-moved")
+    _ => panic("expected LockSyncBootstrap for lock.bodies.offer while waiting")
+  }
+  match route_incoming_peer(cloud, "peer-post-move", mk_env("ws-moved", "rig.added"), true, false) {
+    Ok(PeerRouteTarget::BusBootstrap(ws)) => assert(ws == "ws-moved")
+    _ => panic("expected BusBootstrap for rig.added while waiting")
+  }
+  match route_incoming_peer(cloud, "peer-post-move", mk_env("ws-moved", "rig.proof"), true, false) {
+    Ok(PeerRouteTarget::BusBootstrap(ws)) => assert(ws == "ws-moved")
+    _ => panic("expected BusBootstrap for rig.proof while waiting")
+  }
+  for m in ["lock.head", "lock.kept", "lock.get", "lock.put", "lock.offer", "lock.person.get", "lock.bodies.get", "rig.settings", "ways.get"] {
+    match route_incoming_peer(cloud, "peer-post-move", mk_env("ws-moved", m), true, false) {
+      Err(e) => assert(e == NOT_GIVEN)
+      Ok(_) => panic("expected NOT_GIVEN for " + m + " from unverified bootstrap peer")
+    }
+  }
+  // Outsider not listed in ws-moved is still rejected as outside workspace.
+  match route_incoming_peer(cloud, "peer-outsider", mk_env("ws-moved", "rig.added"), true, false) {
+    Err(e) => assert(e == "a rig does not serve outside workspaces")
+    Ok(_) => panic("expected outside workspace refusal for outsider")
+  }
+
+  // 2. Joined rig awaiting lock pin (`ws-pin`): listed peer can ONLY send rig.added / rig.proof (BusBootstrap), NOT lock.* or rig.settings.
+  match route_incoming_peer(cloud, "peer-pin", mk_env("ws-pin", "rig.added"), true, false) {
+    Ok(PeerRouteTarget::BusBootstrap(ws)) => assert(ws == "ws-pin")
+    _ => panic("expected BusBootstrap for rig.added while rig-pinning")
+  }
+  match route_incoming_peer(cloud, "peer-pin", mk_env("ws-pin", "rig.proof"), false, false) {
+    Ok(PeerRouteTarget::BusBootstrap(ws)) => assert(ws == "ws-pin")
+    _ => panic("expected BusBootstrap for rig.proof while rig-pinning")
+  }
+  match route_incoming_peer(cloud, "peer-pin", mk_env("ws-pin", "lock.person.kept"), true, false) {
+    Err(e) => assert(e == NOT_GIVEN)
+    Ok(_) => panic("expected NOT_GIVEN for lock.person.kept while rig-pinning")
+  }
+  match route_incoming_peer(cloud, "peer-pin", mk_env("ws-pin", "rig.describe"), true, false) {
+    Err(e) => assert(e == NOT_GIVEN)
+    Ok(_) => panic("expected NOT_GIVEN for rig.describe while rig-pinning")
+  }
+  match route_incoming_peer(cloud, "peer-outsider", mk_env("ws-pin", "rig.added"), true, false) {
+    Err(e) => assert(e == "a rig does not serve outside workspaces")
+    Ok(_) => panic("expected outside workspace refusal for outsider on ws-pin")
+  }
+
+  // 3. Active (non-waiting) rig: removed/unprotected peer MUST remain rejected even for lock.* and rig.added.
+  match route_incoming_peer(cloud, "peer-removed", mk_env("ws-active", "lock.person.kept"), true, false) {
+    Err(e) => assert(e == "a rig does not serve outside workspaces")
+    Ok(_) => panic("expected refusal for removed peer after waiting")
+  }
+  match route_incoming_peer(cloud, "peer-removed", mk_env("ws-active", "rig.added"), true, false) {
+    Err(e) => assert(e == "a rig does not serve outside workspaces")
+    Ok(_) => panic("expected refusal for removed peer rig.added after waiting")
+  }
 }

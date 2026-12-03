@@ -194,7 +194,7 @@ fn authorize_whole_peer_task(
     let form_req = station_rules_bridge::base_to_form(req)
     match core.rig.guard_request(ws, peer, form_req) {
       Ok(_) => return Ok(true)
-      Err(r) => return Err(station_rig::refusal_code_str(r.code) + ": " + r.message)
+      Err(r) => return Err(r.message)
     }
   }
   if role != 1 {

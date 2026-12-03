@@ -9,10 +9,10 @@
 import { wall } from "../ops/fibers.ts";
 import { log } from "../ops/log.ts";
 import { type Cloud, NOT_GIVEN, UNPROTECTED, personChainsOf } from "../cloud/state.ts";
-import { BYTES, CHECK_BYTES, type Bytes, NoBytes, NoLink, type PeerBus, type PeerCall, Refused, type Rtt, bytesOf } from "./bus.ts";
+import { BOOTSTRAP_PEER, BYTES, CHECK_BYTES, type Bytes, NoBytes, NoLink, type PeerBus, type PeerCall, Refused, type Rtt, bytesOf } from "./bus.ts";
 import { LocalStreamHandoffError } from "./front.ts";
 import type { Addr, Connection, Endpoint, Stream } from "./native.ts";
-import { answerLock } from "./lock-sync.ts";
+import { answerLock, answerLockBootstrap } from "./lock-sync.ts";
 import { answerMarks, stationMarksOf } from "./station-marks.ts";
 import { answerWays, waysOf } from "./ways.ts";
 import { goesThrough, onRelaysChanged, stationAddr } from "./relays.ts";
@@ -51,6 +51,25 @@ export function heardWaiting(cloud: Cloud, method: unknown, workspace?: string |
   if (typeof method !== "string") return false;
   const ws = workspace ?? cloud.home() ?? "";
   return method.startsWith("lock.") || (ws !== "" && cloud.rigIn(ws) !== null && (method === "rig.added" || method === "rig.proof"));
+}
+
+/// Subset of `heardWaiting` allowed from an unverified control-plane peer during moved-lock bootstrap: head-only
+/// personal-log and commitment-verified body sync (no reads of local logs/bodies, no workspace-chain writes, no fork
+/// switching), plus owner-verified `rig.added`/`rig.proof` on a rig.
+const BOOTSTRAP_LOCK_METHODS: ReadonlySet<string> = new Set([
+  "lock.person.kept",
+  "lock.person.heads",
+  "lock.person.offer",
+  "lock.person.put",
+  "lock.bodies.kept",
+  "lock.bodies.offer",
+]);
+
+export function heardBootstrapWaiting(cloud: Cloud, method: unknown, workspace?: string | null): boolean {
+  if (typeof method !== "string") return false;
+  if (BOOTSTRAP_LOCK_METHODS.has(method)) return true;
+  const ws = workspace ?? cloud.home() ?? "";
+  return ws !== "" && cloud.rigIn(ws) !== null && (method === "rig.added" || method === "rig.proof");
 }
 
 export function member(cloud: Cloud, peer: string, workspace: string | null): string {
@@ -674,11 +693,26 @@ export async function servePeer(
   };
   /// Whether it is a rig of one of this station's workspaces now (a station that only runs tasks): heard for what it tells of itself alone.
   const rig = () => cloud.peersCurrent && cloud.rigOf(peer) !== null;
-  // Not to be heard at all: the connection ends. A roster not current yet ends nothing: its requests are refused meanwhile.
-  try {
-    if (!rig()) inside();
-  } catch (error) {
-    if (cloud.peersCurrent) throw error;
+  /// Whether `peer` is a control-plane peer allowed to bootstrap safe-mode state (moved-chain `waiting` or joined-rig
+  /// `unpinned`/`pending`), so pure rigs and waiting stations do not drop its connection before the first stream.
+  const bootstrapAny = () => cloud.peersCurrent && (cloud.bootstrapPeer?.(peer) ?? null) !== null;
+  // Not to be heard at all: the connection ends. Check normal workspace membership first so the hot path never runs
+  // `bootstrapAny()`; only fall back to safe-mode bootstrap admission when `inside()` rejects.
+  if (!rig()) {
+    try {
+      inside();
+    } catch (error) {
+      if (cloud.peersCurrent && !bootstrapAny()) {
+        // If an unvouched control-plane-listed rig attempted to connect (e.g. `rig.hello` after promoting its proof),
+        // kick an immediate `rig.proof` re-probe while still refusing the inbound connection fail-closed.
+        for (const m of cloud.fullMemberships()) {
+          if (cloud.rigOf(peer, m.workspace) === null && cloud.rigsNamed(m.workspace).some((r) => r.id === peer)) {
+            cloud.onUnvouchedRig?.(m.workspace, peer);
+          }
+        }
+        throw error;
+      }
+    }
   }
   // Each request answered on its own, as it comes: answered one after another, a slow one (a sync while the station
   // was loaded) held up every other one of the caller's, whose chats all share the connection; each timed out at 30 s,
@@ -741,14 +775,32 @@ export async function servePeer(
       const localIsRig = cloud.rigIn(envelope.workspace) !== null;
       const inPeers = cloud.peersCurrent && cloud.membership(envelope.workspace)?.peers.some((p) => p?.id === peer) === true;
       const asRig = !inPeers && cloud.peersCurrent ? cloud.rigOf(peer, envelope.workspace) : null;
-      if (!inPeers && asRig === null && rig() && !remote.hearsOutside?.()) throw new Error("a rig asks nothing of a station");
-      const ours = asRig === null && inside();
+      const bootstrap = !inPeers && asRig === null && cloud.peersCurrent ? (cloud.bootstrapPeer?.(peer, envelope.workspace) ?? null) : null;
+      if (!inPeers && asRig === null && bootstrap === null && rig() && !remote.hearsOutside?.()) throw new Error("a rig asks nothing of a station");
+      const ours = asRig === null && bootstrap === null && inside();
       const there = ours && inPeers;
       let result: unknown;
       if (asRig !== null) {
         const method = envelope.request?.method;
         if (method !== "task.changed" && !(typeof method === "string" && RIG_TELLS.has(method))) throw new Error("a rig asks nothing of a station");
         result = await remote.handle(envelope.workspace, peer, envelope.request ?? null);
+      } else if (bootstrap !== null) {
+        const method = envelope.request?.method;
+        const tagged = envelope.request !== null && typeof envelope.request === "object"
+          ? Object.assign(envelope.request, { [BOOTSTRAP_PEER]: true })
+          : envelope.request ?? null;
+        if (bootstrap === "waiting") {
+          if (!heardBootstrapWaiting(cloud, method, envelope.workspace)) throw new Error(NOT_GIVEN);
+          result = typeof method === "string" && method.startsWith("lock.")
+            ? answerLockBootstrap(cloud, envelope.request, envelope.workspace, peer)
+            : await remote.handle(envelope.workspace, peer, tagged);
+          if (method === "lock.person.put" || method === "lock.person.offer") await personChainsOf(cloud).written();
+        } else {
+          // Joined rig awaiting its workspace lock (`unpinned`/`pending`): only owner-verified `rig.added` and
+          // `rig.proof` are heard until the lock is pinned.
+          if (method !== "rig.added" && method !== "rig.proof") throw new Error(NOT_GIVEN);
+          result = await remote.handle(envelope.workspace, peer, tagged);
+        }
       } else if (there || (ours && !remote.hearsOutside?.())) {
         member(cloud, peer, envelope.workspace);
         const method = envelope.request?.method;
@@ -770,6 +822,18 @@ export async function servePeer(
       } else {
         if (localIsRig) throw new Error("a rig does not serve outside workspaces");
         if (cloud.membership(envelope.workspace) === null) throw new Error("station is outside this workspace");
+        // Production full stations register an outside handler (`hearsOutside() === true`), so an unvouched
+        // control-plane-listed rig's `rig.hello`/`rig.changed` lands here instead of failing `inside()` at accept:
+        // trigger an immediate `rig.proof` re-probe while `handleOutside` still refuses the tell fail-closed.
+        const method = envelope.request?.method;
+        if (
+          cloud.peersCurrent
+          && (method === "rig.hello" || method === "rig.changed")
+          && cloud.rigOf(peer, envelope.workspace) === null
+          && cloud.rigsNamed(envelope.workspace).some((r) => r.id === peer)
+        ) {
+          cloud.onUnvouchedRig?.(envelope.workspace, peer);
+        }
         result = await remote.handleOutside(peer, envelope.request ?? null, envelope.workspace);
       }
       outgoing = bytesOf(result);

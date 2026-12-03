@@ -297,6 +297,8 @@ test "peer_out_pool: outbound PEER_ALPN, 6 bind ALPNs, ways.json + cloud waysSai
       },
     ],
     moved_offered: Map::new(),
+    rig_pinning_peers: Map::new(),
+    syncing_moved_ws: Map::new(),
   }
   let bound = resolve_bind_relays(roster, eff, updated_cloud_relays)
   assert_true(bound.length() == 5, "wanted_relays merges ws-1 (ways.json) + ws-2 (cloud waysSaid) + live r3")
