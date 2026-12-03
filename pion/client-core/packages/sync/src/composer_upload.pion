@@ -195,10 +195,13 @@ fn ClientCore::composer_added(self : ClientCore, key : String, st : String, sour
     let goes_to = if is_fresh_key(key) { "" } else { st }
     if wait {
       self.composer_uploads.sources.set(id, ComposerSource::{ station: goes_to, name, size, bytes })
-    }
-    self.composer_keep_whole(id, goes_to, name, bytes)
-    if !wait {
-      let _ = self.composer_upload(st, id, name, bytes)
+      self.composer_keep_whole(id, goes_to, name, bytes)
+    } else {
+      // (set going first, so it is held here as its parts are kept; one refused at once keeps nothing)
+      let u = self.composer_upload(st, id, name, bytes)
+      if u.done.is_none() && (u.error.is_none() || self.composer_uploads.sources.get(id).is_some()) {
+        self.composer_keep_whole(id, goes_to, name, bytes)
+      }
     }
   }
 }

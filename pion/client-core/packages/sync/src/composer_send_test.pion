@@ -326,3 +326,52 @@ test "outbox: the files a message waits for are its composer's, never its words'
   cs_must(due.length() == 1 && due[0].0 == "f1", "the composer's alone")
   cs_must(upload_ids_of(msg.raw_json) == ["f1", "agi-1"], "every file it has going up")
 }
+
+test "composer: a file going up from here is kept whole as it goes, and after a restart goes up again from what was kept" {
+  let rt = effect::Runtime::new()
+  let st1 = ChStation::new()
+  let core = ch_core(rt, st1)
+  let kept = KeptSim::new(rt)
+  core.drive_kept = kept.drive_kept(rt)
+  let st = ch_st("st1")
+  core.note_station_link(st, ConnectionState::Connected)
+  let _ = fc_add(core, 1, st + ":c-1", st, "f1", "kept bytes")
+  let _ = rt.run_ready()
+  cs_must(fc_count(st1, "POST", "/uploads/parts?") == 1, "going up")
+  cs_must(kept.parts_of(outbox_kept_id("f1")).length() == 1, "kept whole as it goes")
+  // the app ends before it is up: nothing of it in memory, its message asks for it
+  core.composer_uploads.clear()
+  let got : Array[String] = []
+  core.composer_uploaded_k(st, [("f1", "f1.txt")], false, fn(r : Result[Array[base_codec::Json], protocol::CoreError]) -> Unit {
+    match r {
+      Ok(files) => got.push(base_codec::json_stringify(base_codec::json_arr(files)))
+      Err(e) => got.push("error " + e.code)
+    }
+  })
+  let _ = rt.run_ready()
+  cs_must(fc_count(st1, "POST", "/uploads/parts?") == 2, "sent up again from what was kept: " + got.join(","))
+  let (_, body) = fc_held(st1, "POST", "/uploads/parts?")
+  let _ = body
+  fc_answer(st1, "POST", "/uploads/parts?", 0, "")
+  let _ = rt.run_ready()
+  let (_, again) = fc_held(st1, "POST", "/uploads/parts?")
+  cs_must(again == "kept bytes", "its bytes as kept: " + again)
+  fc_answer(st1, "POST", "/uploads/parts?", 200, "{\"file\":{\"path\":\"uploads/f1.txt\"}}")
+  let _ = rt.run_ready()
+  cs_must(got.length() == 1 && got[0].contains("uploads/f1.txt"), "its message has it: " + got.join(","))
+}
+
+test "composer: one refused at once by its station keeps nothing on the device" {
+  let rt = effect::Runtime::new()
+  let st1 = ChStation::new()
+  let core = ch_core(rt, st1)
+  let kept = KeptSim::new(rt)
+  core.drive_kept = kept.drive_kept(rt)
+  let st = ch_st("st1")
+  core.note_station_link(st, ConnectionState::Connected)
+  let gen = core.auth.workspace_auth_gen(CH_WS).to_int64()
+  let _ = core.membership.install_pending_auth_confirm(CH_WS, gen, 2L)
+  let _ = fc_add(core, 1, st + ":c-1", st, "f1", "refused")
+  let _ = rt.run_ready()
+  cs_must(kept.uploads.get("f1").is_none() && kept.parts_of(outbox_kept_id("f1")).length() == 0, "nothing written down or kept of it")
+}
