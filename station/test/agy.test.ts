@@ -627,14 +627,28 @@ test("hub automatically reopens and continues silently stalled agy turns (zero-o
   let openedSessions = 0;
   let closedSessions = 0;
   let heardFirstChunks = 0;
+  // How many waits were begun on the clock as the station heard each "first " chunk: a turn's stall deadline is armed
+  // after what it heard (acp.ts `heardHosted`), and moving the clock reaches only a deadline already armed.
+  const askedAtFirstChunk: number[] = [];
   const open = driver.open.bind(driver);
   driver.open = (options, events) => {
     openedSessions++;
     return open(options, (event) => {
       if (event.type === "closed") closedSessions++;
-      if (event.type === "live" && event.event.kind === "delta" && event.event.text.includes("first ")) heardFirstChunks++;
+      if (event.type === "live" && event.event.kind === "delta" && event.event.text.includes("first ")) {
+        heardFirstChunks++;
+        askedAtFirstChunk.push(time.asked());
+      }
       events(event);
     });
+  };
+  // The `n`th "first " chunk heard, counted from the test's start, and the stall deadline armed after it on the clock.
+  // Counted from the start, not from a count read when the last turn ended: the chunks reach the station apart from
+  // the turn's end (sessions_actors), so a chunk of the turn before can come after it.
+  const armedAfterChunk = async (n: number) => {
+    await until(() => heardFirstChunks >= n);
+    assert.equal(heardFirstChunks, n, "no chunk beyond the one waited for");
+    await time.begun(askedAtFirstChunk[n - 1]! + 1);
   };
   const hub = new Hub({ config: () => cfg, store, chats: (id) => (id === "cl" ? chat : undefined), drivers: [driver], mcpUrl: "http://127.0.0.1:1/mcp", internal: new InternalChat() });
   hub.skillsLinker = async () => "";
@@ -668,12 +682,11 @@ test("hub automatically reopens and continues silently stalled agy turns (zero-o
     assert.equal(t0Entries.filter((e) => e.type === "user" && String(e.text).includes("zero-output-check")).length, 1, "zero-output resend does not duplicate user line in kept transcript");
 
     // 2. Mid-turn silent stall after output: killed at AGY_STALL_MS, reopened via session/load, prompted GO_ON_AFTER_STALL.
-    const chunksMidBefore = heardFirstChunks;
+    // (the resent prompt's answer: chunk 1)
     const promptsMidBefore = prompts().length;
     writeFileSync(dump + ".deaf-times", "1");
     await hub.accept("cl", reply(m0, "2000.1", "<@UBOT> analyze logs", { addressed: true }));
-    await until(() => heardFirstChunks > chunksMidBefore);
-    await settle(10);
+    await armedAfterChunk(2);
     await time.adjust(AGY_STALL_MS);
     await until(() => opens() === 3 && prompts().length >= promptsMidBefore + 2 && !store.listSessions()[0]!.running);
     await hubSettle();
@@ -682,19 +695,16 @@ test("hub automatically reopens and continues silently stalled agy turns (zero-o
     assert.equal(chat.texts().some((t) => t.includes("heard nothing") || t.includes("网络")), false);
 
     // 3. Three consecutive silent stalls: auto-retries twice (opens 4 and 5), then fails with network notice on the 3rd.
+    // (the GO_ON_AFTER_STALL answer: chunk 3)
     writeFileSync(dump + ".deaf-times", "3");
-    let chunksBefore = heardFirstChunks;
     await hub.accept("cl", reply(m0, "2000.2", "<@UBOT> keep checking", { addressed: true }));
-    await until(() => heardFirstChunks > chunksBefore);
-    await settle(10);
-    chunksBefore = heardFirstChunks;
+    await armedAfterChunk(4);
     await time.adjust(AGY_STALL_MS);
-    await until(() => opens() === 4 && heardFirstChunks > chunksBefore);
-    await settle(10);
-    chunksBefore = heardFirstChunks;
+    await until(() => opens() === 4);
+    await armedAfterChunk(5);
     await time.adjust(AGY_STALL_MS);
-    await until(() => opens() === 5 && heardFirstChunks > chunksBefore);
-    await settle(10);
+    await until(() => opens() === 5);
+    await armedAfterChunk(6);
     await time.adjust(AGY_STALL_MS);
     await until(() => !store.listSessions()[0]!.running && chat.texts().some((t) => t.includes("heard nothing") || t.includes("4 minutes")));
     await hubSettle();
@@ -819,11 +829,15 @@ test("hub stall recovery does not re-run a real tool that completed within 5s of
   const driver = new AgyDriver({ data: hubDir, clock: time.clock });
   let openedSessions = 0;
   let closedSessions = 0;
+  // How many waits were begun on the clock when the station heard the real tool's end: its stall deadline is armed
+  // after that (acp.ts `heardHosted`), and moving the clock reaches only a deadline already armed.
+  let askedAtToolEnd: number | null = null;
   const open = driver.open.bind(driver);
   driver.open = (options, events) => {
     openedSessions++;
     return open(options, (event) => {
       if (event.type === "closed") closedSessions++;
+      if (event.type === "live" && event.event.kind === "end" && event.event.id === "call:real_t1") askedAtToolEnd = time.asked();
       events(event);
     });
   };
@@ -847,7 +861,10 @@ test("hub stall recovery does not re-run a real tool that completed within 5s of
     // Stall #1 (zero output) -> Reopen #1 resends original prompt; fake executes real tool once (<5s) and stalls.
     await time.adjust(AGY_STALL_MS);
     await until(() => opens() === 2 && prompts().length === 2 && existsSync(dump + ".tool-runs"));
-    await settle(20);
+    // The fake writes `.tool-runs` before it says the tool's start and end. Until the station hears the end, the call is
+    // open and no stall deadline is armed, so moving the clock then reaches none and the turn waits for good.
+    await until(() => askedAtToolEnd !== null);
+    await time.begun(askedAtToolEnd! + 1);
     assert.ok(prompts()[1]!.includes("append-once-side-effect"), "zero-output stall resends original prompt");
 
     // Stall #2 (after real fast tool completed) -> Reopen #2 MUST send GO_ON_AFTER_STALL, NOT resend original prompt.
