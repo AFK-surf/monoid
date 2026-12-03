@@ -280,5 +280,6 @@ export function rescuePlatformKey(os: unknown, arch: unknown): string | null {
   if (o === "linux" && (a === "x86_64" || a === "x64")) return "linux-x64";
   if (o === "linux" && (a === "aarch64" || a === "arm64")) return "linux-arm64";
   if ((o === "windows" || o === "win32") && (a === "x86_64" || a === "x64")) return "win32-x64";
+  if ((o === "windows" || o === "win32") && (a === "aarch64" || a === "arm64")) return "win32-arm64";
   return null;
 }

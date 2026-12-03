@@ -278,6 +278,8 @@ const TRIPLES: Record<string, string> = {
   "linux-x64": "x86_64-unknown-linux-gnu",
   "linux-arm64": "aarch64-unknown-linux-gnu",
   "win32-x64": "x86_64-pc-windows-gnu",
+  // (LLVM's MinGW, what zig's aarch64-windows-gnu links: Rust has no aarch64-pc-windows-gnu)
+  "win32-arm64": "aarch64-pc-windows-gnullvm",
   "android-arm64": "aarch64-linux-android",
 };
 const TRIPLE = (t: Target): string => TRIPLES[t] ?? fail(`no Rust target for ${t}`);
@@ -288,9 +290,9 @@ function fail(message: string): never {
   throw new Error(message);
 }
 const STATION: Target[] = ["darwin-arm64", "linux-x64", "linux-arm64"];
-/// The station's own executables: Windows' too ("Windows"), named as it names them.
-const STATION_BINS: Target[] = [...STATION, "win32-x64"];
-const exe = (name: string) => (t: Target) => (t === "win32-x64" ? `${name}.exe` : name);
+/// The station's own executables: Windows' too ("Windows", x64 and ARM64), named as it names them.
+const STATION_BINS: Target[] = [...STATION, "win32-x64", "win32-arm64"];
+const exe = (name: string) => (t: Target) => (WIN(t) ? `${name}.exe` : name);
 
 /// A Rust crate of its own (station/native/*), for a station platform: Linux from a Mac with cargo-zigbuild, for
 /// glibc 2.28 and later (Debian 10, Ubuntu 20.04, RHEL 8 on); Windows with it too, as MinGW's (napi-rs finds Node's
@@ -304,7 +306,7 @@ function stationCrate(dir: string, artifact: (t: Target) => string, name: string
     recipe: (t) => ({ cargo: cargoCommand(t), artifact: artifact(t), name: named(t) }),
     build(t, out) {
       const target = stationTargetDir(dir, t);
-      cargo(cargoCommand(t), join(ROOT, dir), { CARGO_TARGET_DIR: target, ...(t === "win32-x64" ? noLibnode(target) : {}) });
+      cargo(cargoCommand(t), join(ROOT, dir), { CARGO_TARGET_DIR: target, ...(WIN(t) ? noLibnode(target) : {}) });
       copyFileSync(join(target, TRIPLE(t), "release", artifact(t)), join(out, named(t)));
     },
   };
@@ -325,7 +327,7 @@ function noLibnode(target: string): Record<string, string> {
 const cargoCommand = (t: Target, more: string[] = []) =>
   t === "darwin-arm64"
     ? ["build", "--release", "--locked", ...more, "--target", TRIPLE(t)]
-    : ["zigbuild", "--release", "--locked", ...more, "--target", t === "win32-x64" ? TRIPLE(t) : `${TRIPLE(t)}.2.28`];
+    : ["zigbuild", "--release", "--locked", ...more, "--target", WIN(t) ? TRIPLE(t) : `${TRIPLE(t)}.2.28`];
 
 /// The launcher's part: Windows' has its windowless start beside it (station/native/launcher/src/hidden.rs).
 function withHidden(part: Part): Part {
@@ -334,10 +336,10 @@ function withHidden(part: Part): Part {
     ...part,
     targets: STATION_BINS,
     env: "STILLFAIL_LAUNCHER",
-    files: (t) => (t === "win32-x64" ? [...part.files(t), hidden] : part.files(t)),
+    files: (t) => (WIN(t) ? [...part.files(t), hidden] : part.files(t)),
     build(t, out) {
       part.build(t, out);
-      if (t === "win32-x64") copyFileSync(join(stationTargetDir("station/native/launcher", t), TRIPLE(t), "release", hidden), join(out, hidden));
+      if (WIN(t)) copyFileSync(join(stationTargetDir("station/native/launcher", t), TRIPLE(t), "release", hidden), join(out, hidden));
     },
   };
 }
@@ -347,7 +349,7 @@ function withScreenService(part: Part): Part {
   const svc = "stillfail-screen-svc.exe";
   return {
     ...part,
-    targets: ["win32-x64"],
+    targets: ["win32-x64", "win32-arm64"],
     env: "STILLFAIL_SCREEN",
     files: (t) => [...part.files(t), svc],
     build(t, out) {
@@ -357,7 +359,7 @@ function withScreenService(part: Part): Part {
   };
 }
 
-const MESH_LIB = (t: Target) => (t === "darwin-arm64" ? "libstillfail_mesh.dylib" : t === "win32-x64" ? "stillfail_mesh.dll" : "libstillfail_mesh.so");
+const MESH_LIB = (t: Target) => (t === "darwin-arm64" ? "libstillfail_mesh.dylib" : WIN(t) ? "stillfail_mesh.dll" : "libstillfail_mesh.so");
 
 /// libghostty-vt (the app's terminal, the runner's copy of one's screen): Ghostty's source and dependency tarballs of a
 /// release, whose minisign signatures (Ghostty's key, RWQlAjJC23149WL2sEpT/l0QKy7hMIFhYdQOFy0Z7z7PbneUgvlsnYcV) were
@@ -445,16 +447,24 @@ function ghosttyVt(): Part {
 }
 
 /// A crate that links libghostty-vt where it is made for macOS, Linux or Windows: that build of it is in its key, and
-/// its build is told where it is (GHOSTTY_VT_DIR, which the crate's build.rs reads).
+/// its build is told where it is (GHOSTTY_VT_DIR, which the crate's build.rs reads). Windows on ARM64's is the DLL the
+/// app carries (ghosttyVtMore), which the crate's build.rs links by its import library: the DLL goes beside the
+/// executable in the artifact.
 function withGhosttyVt(part: Part): Part {
-  const linked = (t: Target) => t === "darwin-arm64" || LINUX(t) || t === "win32-x64";
+  const linked = (t: Target) => t === "darwin-arm64" || LINUX(t) || WIN(t);
+  const dll = "ghostty-vt.dll";
   return {
     ...part,
-    recipe: (t) => ({ ...(part.recipe(t) as object), ...(linked(t) ? { ghosttyVt: key("ghostty-vt", t) } : {}) }),
+    files: (t) => (t === "win32-arm64" ? [...part.files(t), dll] : part.files(t)),
+    recipe: (t) => ({ ...(part.recipe(t) as object), ...(linked(t) ? { ghosttyVt: key("ghostty-vt", t) } : {}), ...(t === "win32-arm64" ? { ghosttyVtDll: dll } : {}) }),
     build(t, out) {
       const before = process.env.GHOSTTY_VT_DIR;
-      if (linked(t)) process.env.GHOSTTY_VT_DIR = ensure("ghostty-vt", t);
-      try { part.build(t, out); } finally { if (before === undefined) delete process.env.GHOSTTY_VT_DIR; else process.env.GHOSTTY_VT_DIR = before; }
+      const dir = linked(t) ? ensure("ghostty-vt", t) : null;
+      if (dir) process.env.GHOSTTY_VT_DIR = dir;
+      try {
+        part.build(t, out);
+        if (dir && t === "win32-arm64") copyFileSync(join(dir, "bin", dll), join(out, dll));
+      } finally { if (before === undefined) delete process.env.GHOSTTY_VT_DIR; else process.env.GHOSTTY_VT_DIR = before; }
     },
   };
 }
@@ -650,7 +660,7 @@ const PARTS: Record<string, Part> = {
   // Mac with zig, as the station's crates are (Linux for glibc 2.28 on, Windows MinGW's).
   "shell-station": {
     files: () => ["libstillfail_shell.a"],
-    targets: ["linux-x64", "linux-arm64", "win32-x64"],
+    targets: ["linux-x64", "linux-arm64", "win32-x64", "win32-arm64"],
     inputs: ["client/shell", "libs/mesh-transport/src", "libs/mesh-transport/Cargo.toml", "client/Cargo.toml", "client/Cargo.lock", "vendor/libadb", ...VENDORED],
     recipe: (t) => ({ cargo: shellStation(t) }),
     build(t, out) {
@@ -795,8 +805,8 @@ const PARTS: Record<string, Part> = {
   // ("Agents on a screen"). Its release's own build, checked against the SHA-256 its
   // checksums.txt gives: still.fail Helper carries macOS's, the station Windows' beside stillfail-screen.exe.
   "agent-desktop": {
-    files: (t) => (t === "win32-x64" ? AGENT_DESKTOP_FILES.win32 : AGENT_DESKTOP_FILES.darwin),
-    targets: ["darwin-arm64", "win32-x64"],
+    files: (t) => (WIN(t) ? AGENT_DESKTOP_FILES.win32 : AGENT_DESKTOP_FILES.darwin),
+    targets: ["darwin-arm64", "win32-x64", "win32-arm64"],
     env: "STILLFAIL_AGENT_DESKTOP",
     rust: false,
     recipe: (t) => AGENT_DESKTOP[t] ?? null,
@@ -861,6 +871,7 @@ const AGENT_DESKTOP_URL = (triple: string) => `https://github.com/vercel-labs/ag
 const AGENT_DESKTOP: Record<string, { url: string; sha256: string }> = {
   "darwin-arm64": { url: AGENT_DESKTOP_URL("aarch64-apple-darwin"), sha256: "7bee385196d7b478de80cf05ca4304aaa38f0eba593b3406ad3c247c1773be19" },
   "win32-x64": { url: AGENT_DESKTOP_URL("x86_64-pc-windows-msvc"), sha256: "2186c76e7df197c0e67365e45d36d869f74714c56bb8a73817e2a66f3e18e222" },
+  "win32-arm64": { url: AGENT_DESKTOP_URL("aarch64-pc-windows-msvc"), sha256: "a0ecd6e17e60a0bcfbb45533a72f2d3a7a73508769588273ef08b0477d2b9687" },
 };
 /// What its archives hold: the command, and on macOS the helper it starts beside itself (the clipboard's).
 const AGENT_DESKTOP_FILES = { darwin: ["agent-desktop", "agent-desktop-macos-helper"], win32: ["agent-desktop.exe"] };
@@ -895,7 +906,7 @@ const shellAppleStation = (t: Target) => [
 /// manifest says, a cdylib and an rlib; Linux for glibc 2.28 on). Includes `--features station` (`image.thumb`).
 const shellStation = (t: Target) => [
   "rustc", "--locked", "--release", "-p", "stillfail-shell", "--features", "station", "--lib", "--crate-type", "staticlib",
-  "--target", t === "win32-x64" ? TRIPLE(t) : `${TRIPLE(t)}.2.28`,
+  "--target", WIN(t) ? TRIPLE(t) : `${TRIPLE(t)}.2.28`,
 ];
 const SHELL_RUSTFLAGS = "-C link-arg=-Wl,-z,max-page-size=16384";
 const shellCommand = () => [
@@ -1248,7 +1259,9 @@ function globRe(glob: string): RegExp | null {
 }
 export function key(part: string, target: Target, of: (paths: string[]) => [string, string][] = inputs): string {
   const p = P(part);
-  const zig = target.startsWith("linux") || (target === "win32-x64" && !onWindows(part, target)) ? (p.zig ?? ZIG) : undefined;
+  // (Windows on ARM64's station parts, cargo-zigbuild's and pionc's from Linux, have it too; its MSVC parts and the
+  // prebuilt ghostty-vt, built elsewhere, never had it in their keys)
+  const zig = target.startsWith("linux") || (target === "win32-x64" && !onWindows(part, target)) || (target === "win32-arm64" && !onWindows(part, target) && !p.prebuilt) ? (p.zig ?? ZIG) : undefined;
   const what = { part, target, toolchain: p.rust === false ? undefined : TOOLCHAIN, zig, recipe: p.recipe(target), files: p.files(target), inputs: of(inputsFor(p, target)) };
   return createHash("sha256").update(JSON.stringify(what)).digest("hex").slice(0, 24);
 }
@@ -2197,6 +2210,14 @@ async function main(argv: string[]) {
   useTree = ["status", "missing", "ensure", "prebuild", "store-sync"].includes(cmd ?? "") || (cmd === "run" && args.indexOf("--") > 1);
   switch (cmd) {
     case "key": { const [p, t] = pair(args); console.log(key(p, t)); return; }
+    // A Windows release's programs (scripts/station-bundle.sh): check-win DIR TARGET [--redist NAME]…
+    case "check-win": {
+      const [dir, t, ...more] = args;
+      if (!dir || !t || !WIN(t as Target)) throw new Error("usage: native.ts check-win <dir> <win32-x64|win32-arm64> [--redist <file name>]…");
+      const redist = more.flatMap((a, i) => (more[i - 1] === "--redist" ? [a] : []));
+      for (const line of checkWinPrograms(resolve(dir), t as Target, redist)) console.log(line);
+      return;
+    }
     case "path": { const [p, t] = pair(args); console.log(await get(p, t)); return; }
     case "file": { const [p, t] = pair(args); console.log(mainFile(p, t, await get(p, t))); return; }
     case "file-key": {
@@ -2474,22 +2495,24 @@ async function main(argv: string[]) {
   }
 }
 
-/// A Windows part's programs and libraries (.exe, .dll, anywhere in `dir`), each for its target's machine (PE's
+/// A Windows part's programs and libraries (.exe, .dll, a Node addon's .node, anywhere in `dir`), each for its target's machine (PE's
 /// IMAGE_FILE_MACHINE: x64's 0x8664, ARM64's 0xAA64) and naming no Visual C++ redistributable's DLL (MSVCP*, VCRUNTIME*)
 /// among its imports: a clean Windows has the UCRT, not those. Throws naming each that is not; else says each.
-export function checkWinPrograms(dir: string, t: Target): string[] {
+/// `redist`: the file names allowed the redistributable all the same (a release's agent-desktop.exe, its upstream's MSVC
+/// build: every Windows station has carried it so).
+export function checkWinPrograms(dir: string, t: Target, redist: string[] = []): string[] {
   const want = t === "win32-arm64" ? 0xaa64 : t === "win32-x64" ? 0x8664 : fail(`no Windows machine for ${t}`);
   const said: string[] = [], bad: string[] = [];
   const walk = (d: string): string[] => readdirSync(d, { withFileTypes: true }).flatMap((e) =>
-    e.isDirectory() ? walk(join(d, e.name)) : /\.(exe|dll)$/i.test(e.name) ? [join(d, e.name)] : []);
+    e.isDirectory() ? walk(join(d, e.name)) : /\.(exe|dll|node)$/i.test(e.name) ? [join(d, e.name)] : []);
   for (const f of walk(dir).sort()) {
     const rel = f.slice(dir.length + 1).replaceAll("\\", "/");
     const pe = peOf(readFileSync(f));
     if (!pe) { bad.push(`${rel}: not a PE program`); continue; }
-    const redist = pe.imports.filter((i) => /^(msvcp|vcruntime)\d*(_\w+)?\.dll$/i.test(i));
+    const needs = pe.imports.filter((i) => /^(msvcp|vcruntime)\d*(_\w+)?\.dll$/i.test(i));
     said.push(`${rel}: machine 0x${pe.machine.toString(16).toUpperCase()}, ${pe.imports.length} DLLs imported`);
     if (pe.machine !== want) bad.push(`${rel}: machine 0x${pe.machine.toString(16)}, not ${t}'s 0x${want.toString(16)}`);
-    if (redist.length) bad.push(`${rel}: needs the Visual C++ redistributable (${redist.join(", ")})`);
+    if (needs.length && !redist.includes(basename(f))) bad.push(`${rel}: needs the Visual C++ redistributable (${needs.join(", ")})`);
   }
   if (said.length === 0) bad.push("no .exe or .dll in it");
   if (bad.length) throw new Error(`${t}'s programs: ${bad.join("; ")}`);

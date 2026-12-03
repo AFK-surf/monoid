@@ -67,6 +67,7 @@ runs:
                   Linux:ARM64) resolved+=(linux-arm64) ;;
                   macOS:*) resolved+=(darwin-arm64) ;;
                   Windows:X64) resolved+=(win32-x64) ;;
+                  Windows:ARM64) resolved+=(win32-arm64) ;;
                   *) use_all=1; break ;;
                 esac
               else
@@ -90,6 +91,9 @@ runs:
                   ;;
                 win32-x64)
                   patterns+=("natives-win32-x64-$GITHUB_SHA" "natives-win32-x64-*-$GITHUB_SHA" "natives-win-reader-$GITHUB_SHA")
+                  ;;
+                win32-arm64)
+                  patterns+=("natives-win32-arm64-$GITHUB_SHA" "natives-win32-arm64-*-$GITHUB_SHA")
                   ;;
                 darwin-*|ios-*)
                   patterns+=("natives-mac-$GITHUB_SHA" "natives-mac-*-$GITHUB_SHA")

@@ -39,6 +39,9 @@ env:
   # The parts a branch consumes, split between GitHub Linux and the Apple runners.
   BRANCH_NATIVES: archive-rs:linux-x64 shell-station:linux-x64 pion-reader:linux-x64 iroh-wasm:wasm32 shell:android-arm64 engine:android-arm64 mesh:linux-x64 runner:linux-x64 launcher:linux-x64 rescue:linux-x64 mesh:win32-x64 launcher:win32-x64 runner:win32-x64 rescue:win32-x64 screen:win32-x64 agent-desktop:win32-x64
   BRANCH_WIN_READER: pion-reader:win32-x64 station-pion:win32-x64
+  # Windows on ARM64's station, cross-built on Linux (aarch64-pc-windows-gnullvm, zig's aarch64-windows-gnu) as x64's
+  # is, its readers too: a branch that changes the station builds it all, for station-win-arm64 to run on that machine.
+  BRANCH_WIN_ARM64: shell-station:win32-arm64 mesh:win32-arm64 launcher:win32-arm64 runner:win32-arm64 rescue:win32-arm64 screen:win32-arm64 agent-desktop:win32-arm64 pion-reader:win32-arm64 station-pion:win32-arm64
   BRANCH_MAC_NATIVES: mesh:darwin-arm64 launcher:darwin-arm64 runner:darwin-arm64 rescue:darwin-arm64 archive-rs:darwin-arm64 shell-apple:darwin-arm64 helper:darwin-arm64
   # The Mac's readers, built in a job of their own (natives-mac-reader) beside natives-mac: desktop-build uses none of them
   # and waits for natives-mac alone, never for the reader's minutes; check-mac, mac-build and the station wait for both.
@@ -145,7 +148,7 @@ jobs:
           else
             want="$BRANCH_NATIVES $BRANCH_WIN_READER $BRANCH_HARNESS"
             if grep -qE '^station=true$' "$RUNNER_TEMP/plan"; then
-              want="$want rescue:linux-arm64 pion-reader:linux-x64 pion-reader:linux-arm64 station-pion:linux-x64 station-pion:linux-arm64 shell-station:linux-arm64 shell-station:win32-x64 $BRANCH_MAC_SHELL_STATION $BRANCH_MAC_STATION_PION"
+              want="$want rescue:linux-arm64 pion-reader:linux-x64 pion-reader:linux-arm64 station-pion:linux-x64 station-pion:linux-arm64 shell-station:linux-arm64 shell-station:win32-x64 $BRANCH_WIN_ARM64 $BRANCH_MAC_SHELL_STATION $BRANCH_MAC_STATION_PION"
             fi
             if grep -qE '^(check_mac|station|release_smoke)=true$' "$RUNNER_TEMP/plan"; then want="$want --mac"; fi
             all=$(node scripts/native.ts missing $want)
@@ -164,7 +167,7 @@ jobs:
           else
             missing_want="$BRANCH_NATIVES"
             if grep -qE '^station=true$' "$RUNNER_TEMP/plan"; then
-              missing_want="$missing_want rescue:linux-arm64 pion-reader:linux-x64 pion-reader:linux-arm64 station-pion:linux-x64 station-pion:linux-arm64 shell-station:linux-arm64 shell-station:win32-x64"
+              missing_want="$missing_want rescue:linux-arm64 pion-reader:linux-x64 pion-reader:linux-arm64 station-pion:linux-x64 station-pion:linux-arm64 shell-station:linux-arm64 shell-station:win32-x64 $BRANCH_WIN_ARM64"
               missing_win=$(pick $BRANCH_WIN_READER)
               missing_mac_shell_station=$(pick $BRANCH_MAC_SHELL_STATION)
               missing_mac_station_pion=$(pick $BRANCH_MAC_STATION_PION)
@@ -1079,6 +1082,140 @@ jobs:
           $since = (Get-Process -Id $PID).StartTime.AddMinutes(-10)
           Get-Process | Where-Object { $_.StartTime -gt $since } | Sort-Object StartTime | Format-Table -AutoSize Id, ProcessName, StartTime, Path | Out-String -Width 200
 
+  # Windows on ARM64's station (its native parts cross-built on Linux: scripts/native.ts *:win32-arm64) where it runs,
+  # GitHub's windows-11-arm: its release laid out (scripts/station-bundle.sh, which checks every program of it is
+  # ARM64's and needs no Visual C++ redistributable, agent-desktop.exe apart), each of its programs started from there
+  # (the runner's ghostty-vt.dll found beside it, and missed without it). For a change to the station.
+  station-win-arm64:
+    needs: [plan, natives]
+    if: ${{ !cancelled() && !failure() && contains(fromJSON('["success","skipped"]'), needs.natives.result) && github.ref != 'refs/heads/main' && needs.plan.outputs.station == 'true' }}
+    runs-on: windows-11-arm
+    timeout-minutes: 5
+    defaults:
+      run:
+        shell: bash
+    env:
+      GH_TOKEN: ${{ github.token }} # read-only API fallback if the public release download fails
+    steps:
+      # (the natives' keys are git's blobs: the checkout as git has it)
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v5
+      - uses: ./.github/actions/setup
+      - uses: ./.github/actions/natives
+        with: { manifests: "${{ needs.plan.outputs.branch_manifests }}" }
+      - name: The release laid out for win32-arm64
+        # (the station's build script is a POSIX one, as the Macs that release it run it: pnpm runs it in Git's bash)
+        env:
+          npm_config_script_shell: C:\Program Files\Git\bin\bash.exe
+        run: |
+          (cd station && pnpm install --frozen-lockfile --prefer-offline > /dev/null)
+          sh scripts/station-bundle.sh "$RUNNER_TEMP/bundle" win32-arm64
+      - name: Its programs started on Windows on ARM64
+        run: |
+          set -euo pipefail
+          # (the machine's own, as the registry keeps it: Git's bash is x64's, which emulation tells AMD64)
+          reg query 'HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Environment' //v PROCESSOR_ARCHITECTURE | grep -q ARM64
+          app="$RUNNER_TEMP/bundle/stillfail"
+          # Each started as Windows starts it, held to the one exit it must give (a DLL it lacks ends it at once with
+          # STATUS_DLL_NOT_FOUND, 0xC0000135), its first lines kept in $RUNNER_TEMP/said for what it must say.
+          expect() { node -e '
+            const { spawnSync } = require("node:child_process");
+            const [want, exe, ...args] = process.argv.slice(1);
+            const r = spawnSync(exe, args, { encoding: "utf8", timeout: 30000 });
+            const out = `${r.stdout ?? ""}${r.stderr ?? ""}`.trim();
+            console.log(`${exe.split(/[\\/]/).pop()} ${args.join(" ")}: exit ${r.status}${r.error ? ` (${r.error.message})` : ""}: ${out.split("\n").slice(0, 3).join(" | ")}`);
+            require("node:fs").writeFileSync(process.env.RUNNER_TEMP + "/said", out);
+            process.exit(!r.error && String(r.status) === want ? 0 : 1);
+          ' "$1" "$(cygpath -w "$2")" "${@:3}"; }
+          node scripts/native.ts check-win "$app" win32-arm64 --redist agent-desktop.exe
+          expect 0 "$app/station/stillfail-pion.exe" --version
+          grep -q 'target=win32-arm64' "$RUNNER_TEMP/said"
+          expect 0 "$app/station/stillfail-station-pion.exe" --version
+          expect 0 "$app/mesh/target/release/stillfail-station.exe" handoff-version
+          grep -qx '4' "$RUNNER_TEMP/said"
+          expect 0 "$app/rescue/stillfail-rescue.exe" --version
+          expect 0 "$app/rescue/stillfail-rescue.exe" --self-check
+          expect 2 "$app/station/stillfail-runner.exe"
+          grep -q 'usage: stillfail-runner' "$RUNNER_TEMP/said"
+          expect 0 "$app/station/agent-desktop.exe" --version
+          node -e 'const m = require(process.argv[1]); console.log(`mesh.node: ${process.platform}-${process.arch}, ${Object.keys(m).length} exports`); if (process.arch !== "arm64" || Object.keys(m).length === 0) process.exit(1)' "$(cygpath -w "$app/station/mesh.node")"
+          # The release's station, on this machine's Node, as its command line: a station's id in a data directory of its own
+          expect 0 "$(command -v node)" "$(cygpath -w "$app/station/main.js")" id --data "$(cygpath -w "$RUNNER_TEMP/station-data")"
+          grep -qE '[0-9a-f]{12}' "$RUNNER_TEMP/said"
+          # The runner without the ghostty-vt.dll beside it does not start: the DLL is what it links
+          alone="$RUNNER_TEMP/runner-alone"
+          mkdir -p "$alone" && cp "$app/station/stillfail-runner.exe" "$alone/"
+          expect 3221225781 "$alone/stillfail-runner.exe"
+      - name: The release's station run by its launcher, as installed
+        run: |
+          set -euo pipefail
+          app="$RUNNER_TEMP/bundle/stillfail"
+          data="$RUNNER_TEMP/station-run"
+          # Its Node where install.ps1 puts it (<app>\node\node.exe, the launcher's NODE_IN_APP): this machine's ARM64 one
+          mkdir -p "$app/node" "$data"
+          cp "$(command -v node)" "$app/node/node.exe"
+          port=47613
+          "$app/mesh/target/release/stillfail-station.exe" run --app "$(cygpath -w "$app")" --data "$(cygpath -w "$data")" --port "$port" > "$RUNNER_TEMP/station-run.log" 2>&1 &
+          # Up when its loopback port says so (/healthz: src/ops/loopback.ts), 90 s at most
+          for _ in $(seq 1 90); do
+            code=$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$port/healthz" || true)
+            [ "$code" = 200 ] && break
+            sleep 1
+          done
+          echo "healthz: $code"
+          tail -30 "$RUNNER_TEMP/station-run.log" || true
+          cat "$data/run/station.json"
+          test "$code" = 200
+          pid=$(node -p 'JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).pid' "$(cygpath -w "$data/run/station.json")")
+          "$app/mesh/target/release/stillfail-station.exe" status --data "$(cygpath -w "$data")"
+          tasklist //FI "PID eq $pid"
+          # Ended whole: the launcher and every process it started
+          # taskkill ends 255 when a process of the tree went by itself as its children were ended (its Node does):
+          # what is left after says whether the tree ended, node.exe too (no other runs during this step)
+          taskkill //PID "$pid" //T //F || true
+          left='"(stillfail-station|stillfail-runner|node)\.exe"'
+          for _ in $(seq 1 20); do tasklist //FO CSV //NH | grep -qiE "$left" || break; sleep 1; done
+          if tasklist //FO CSV //NH | grep -iE "$left"; then echo "::error::the station left processes behind"; exit 1; fi
+
+  # The same machine's tests beside it, each set a job of its own (each job its 5 minutes: a PowerShell takes 20-30 s to
+  # start there, WMI as long): agents' runners and terminals on the runner as its copy runs it, ghostty-vt.dll beside it.
+  station-win-arm64-tests:
+    needs: [plan, natives]
+    if: ${{ !cancelled() && !failure() && contains(fromJSON('["success","skipped"]'), needs.natives.result) && github.ref != 'refs/heads/main' && needs.plan.outputs.station == 'true' }}
+    runs-on: windows-11-arm
+    timeout-minutes: 5
+    defaults:
+      run:
+        shell: bash
+    env:
+      GH_TOKEN: ${{ github.token }} # read-only API fallback if the public release download fails
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v5
+      - uses: ./.github/actions/setup
+      - uses: ./.github/actions/natives
+        with: { manifests: "${{ needs.plan.outputs.branch_manifests }}" }
+      - name: Agents' runners and terminals on Windows on ARM64
+        run: |
+          (cd station && pnpm install --frozen-lockfile --prefer-offline > /dev/null)
+          cd station && node ../scripts/native.ts run runner pion-reader -- node --import ./test/setup-env.mjs --test test/runner-windows.test.ts test/terminals.test.ts
+
+  # And the installer's PowerShell there: the machine it takes, its fallback to x64's release, the programs it keeps.
+  station-win-arm64-installer:
+    needs: plan
+    if: ${{ needs.plan.outputs.station == 'true' && github.ref != 'refs/heads/main' }}
+    runs-on: windows-11-arm
+    timeout-minutes: 5
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v5
+      - uses: ./.github/actions/node
+      - name: The installer's architecture on Windows on ARM64
+        run: node --test --test-name-pattern='architecture|PeMachine|PeSubsystem|PowerShell parses|its own is not out|RescueTakesOver' cloud/test/install-windows.test.ts
+
   # main: the prebuilt natives in the releases bucket's natives/ (what `prebuild --release` put in the release
   # native-artifacts, the prebuild workflow's or a Mac's, copied over: nothing is built here), once the API (which serves
   # natives/) is out, and once the natives jobs published this commit's, the readers too: the release keeps 20 of a
@@ -1725,7 +1862,7 @@ jobs:
   # 2026-10-22): every job a branch runs, one skipped as passing, one failed or cancelled failing it. Its list
   # is the branch's jobs: a job added to them goes here too, or the protection does not wait for it.
   gate:
-    needs: [plan, natives-build, natives-linux-readers, natives, natives-win-reader, natives-harness, natives-mac, natives-mac-reader, natives-mac-shell-station, natives-mac-station-pion, windows-natives, launcher-windows, ui-windows, check-base, check-rust, check, check-mac, check-linux, check-station, check-core, check-mbui, check-comma-ui, check-sf-ui, check-cold-start, station-host-macos, bundle, mac-build, mbui-web, static, desktop-updater-mac, desktop-build, desktop]
+    needs: [plan, natives-build, natives-linux-readers, natives, natives-win-reader, natives-harness, natives-mac, natives-mac-reader, natives-mac-shell-station, natives-mac-station-pion, windows-natives, launcher-windows, ui-windows, station-win-arm64, station-win-arm64-tests, station-win-arm64-installer, check-base, check-rust, check, check-mac, check-linux, check-station, check-core, check-mbui, check-comma-ui, check-sf-ui, check-cold-start, station-host-macos, bundle, mac-build, mbui-web, static, desktop-updater-mac, desktop-build, desktop]
     if: always() && github.ref != 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 2
@@ -2128,7 +2265,8 @@ jobs:
   # at them yet); the station's (named the same each time: what installs get) go in at once under staged/, and with
   # every feed they are put by `put` once the check passed and the API is out (scripts/release-put.sh).
 
-  # The station's (darwin-arm64, linux-x64, linux-arm64, win32-x64): what a station on the test channel updates to.
+  # The station's (darwin-arm64, linux-x64, linux-arm64, win32-x64, win32-arm64): what a station on the test channel
+  # updates to.
   station:
     needs: [plan, natives, natives-win-reader, natives-win-reader-main, natives-mac, natives-mac-reader, natives-mac-shell-station, natives-mac-station-pion]
     if: ${{ !cancelled() && !failure() && contains(fromJSON('["success","skipped"]'), needs.natives.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac-reader.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac-shell-station.result) && contains(fromJSON('["success","skipped"]'), needs.natives-mac-station-pion.result) && contains(fromJSON('["success","skipped"]'), needs.natives-win-reader.result) && contains(fromJSON('["success","skipped"]'), needs.natives-win-reader-main.result) && github.ref == 'refs/heads/main' && needs.plan.outputs.station == 'true' }}
@@ -2146,7 +2284,7 @@ jobs:
       - run: bash scripts/git-history.sh # the release's number is the commits in the history
       - uses: ./.github/actions/setup
       - uses: ./.github/actions/natives
-      # (no MoonBit: this job waits for every natives job, which published the four platforms' readers, so it only
+      # (no MoonBit: this job waits for every natives job, which published the five platforms' readers, so it only
       # downloads them)
       # (the Node each platform's release names, kept by scripts/node-dist.sh: nodejs.org's tarballs and the packages
       # made of them)
@@ -2154,7 +2292,7 @@ jobs:
         with:
           path: ~/Library/Caches/stillfail-build/station-ts/node
           key: station-node-dist-${{ hashFiles('.node-version') }}
-      - name: Build the station's release (darwin-arm64, linux-x64, linux-arm64, win32-x64)
+      - name: Build the station's release (darwin-arm64, linux-x64, linux-arm64, win32-x64, win32-arm64)
         env:
           # (the native parts this commit's natives jobs published, downloaded by scripts/native.ts with GitHub's token)
           GH_TOKEN: ${{ github.token }}
@@ -3530,7 +3668,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        platform: [darwin-arm64, linux-x64, linux-arm64, win32-x64]
+        platform: [darwin-arm64, linux-x64, linux-arm64, win32-x64, win32-arm64]
     env:
       PART: station-${{ matrix.platform }}
       PLATFORM: ${{ matrix.platform }}
