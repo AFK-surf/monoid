@@ -83,7 +83,14 @@ int mb_core_screen_input(double call, const uint8_t *json, size_t len) {
 
 void mb_core_route_media(mb_core_media_fn take) { S.media = take; }
 
+#if (defined(__GNUC__) || defined(__clang__)) && !defined(_WIN32)
+extern __attribute__((visibility("hidden"))) uint32_t pion_mt_flag;
+#else
+extern uint32_t pion_mt_flag;
+#endif
+
 /* What the test reads. */
+int64_t pion_sf_ts_test_mt_flag(void) { return (int64_t)pion_mt_flag; }
 int64_t pion_sf_ts_test_starts(void) { return S.starts; }
 int64_t pion_sf_ts_test_sends(void) { return S.sends; }
 int64_t pion_sf_ts_test_stops(void) { return S.stops; }
