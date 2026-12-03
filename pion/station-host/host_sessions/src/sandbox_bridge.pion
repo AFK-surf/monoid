@@ -1,0 +1,417 @@
+import "base_codec"
+import "host_runtime"
+import "host_shim"
+import "nodepath"
+import "proc"
+import "station_common"
+import "station_jobs"
+import "station_sys"
+
+// Host side of `sandbox-bridge.mjs` (`<exe> <...>/sandbox-bridge.mjs host '<json>'`),
+// matching `station/assets/agents/sandbox-bridge.mjs` `host` / `connect`.
+
+let SBX_T_INIT : Int = 0
+let SBX_T_STDIN_END : Int = 2
+let SBX_T_PING : Int = 4
+let SBX_T_CLOSE : Int = 6
+let SBX_T_PREPARE : Int = 7
+let SBX_T_PUT : Int = 8
+let SBX_T_WANT : Int = 9
+let SBX_T_STDOUT : Int = 10
+let SBX_T_STDERR : Int = 11
+let SBX_T_EXIT : Int = 12
+let SBX_T_OPEN : Int = 13
+let SBX_T_ERROR : Int = 14
+let SBX_T_SYNCED : Int = 16
+let SBX_T_MANIFEST : Int = 17
+let SBX_T_FILE : Int = 18
+
+let SBX_MAX_FILE : Int64 = 67108864L
+let SBX_MAX_PUSH : Int64 = 536870912L
+let SBX_LOST_EXIT : Int = 75
+
+fn sbx_u32_be(n : Int) -> Bytes {
+  let b = Bytes::new(4)
+  b[0] = ((n >> 24) & 255) as Byte
+  b[1] = ((n >> 16) & 255) as Byte
+  b[2] = ((n >> 8) & 255) as Byte
+  b[3] = (n & 255) as Byte
+  b
+}
+
+fn sbx_u32_at(b : Bytes, at : Int) -> Int {
+  ((b[at].to_int() & 255) << 24) |
+  ((b[at + 1].to_int() & 255) << 16) |
+  ((b[at + 2].to_int() & 255) << 8) |
+  (b[at + 3].to_int() & 255)
+}
+
+fn sbx_frame(kind : Int, stream : Int, payload : Bytes) -> Bytes {
+  let head = Bytes::new(9)
+  head[0] = (kind & 255) as Byte
+  let s = sbx_u32_be(stream)
+  let l = sbx_u32_be(payload.length())
+  for i in 0..<4 {
+    head[1 + i] = s[i]
+    head[5 + i] = l[i]
+  }
+  station_common::bytes_concat_all([head, payload])
+}
+
+fn sbx_packed(header : base_codec::Json, body : Bytes) -> Bytes {
+  let h = base_codec::json_stringify(header).to_bytes()
+  station_common::bytes_concat_all([sbx_u32_be(h.length()), h, body])
+}
+
+fn sbx_unpacked(payload : Bytes) -> (base_codec::Json, Bytes) {
+  if payload.length() < 4 { return (base_codec::json_null(), Bytes::new(0)) }
+  let n = sbx_u32_at(payload, 0)
+  if n < 0 || payload.length() < 4 + n { return (base_codec::json_null(), Bytes::new(0)) }
+  let h = match base_codec::json_parse(payload.slice(4, 4 + n).to_string()) { Ok(v) => v; Err(_) => base_codec::json_null() }
+  (h, payload.slice(4 + n, payload.length()))
+}
+
+fn sbx_norm_parts(path : String) -> Array[String] {
+  let out : Array[String] = []
+  for part in path.split("/") {
+    if part == "" || part == "." { continue }
+    if part == ".." {
+      if out.length() > 0 { let _ = out.pop() }
+    } else {
+      out.push(part)
+    }
+  }
+  out
+}
+
+fn sbx_relative(from : String, to : String) -> String {
+  let a = sbx_norm_parts(from)
+  let b = sbx_norm_parts(to)
+  let mut i = 0
+  while i < a.length() && i < b.length() && a[i] == b[i] { i += 1 }
+  let out : Array[String] = []
+  for _ in i..<a.length() { out.push("..") }
+  for j in i..<b.length() { out.push(b[j]) }
+  out.join("/")
+}
+
+fn sbx_within(dir : String, path : String) -> Bool {
+  let r = sbx_relative(dir, path)
+  r == "" || (!r.starts_with("..") && !r.starts_with("/"))
+}
+
+fn sbx_join(a : String, b : String) -> String {
+  if b == "" { a } else { nodepath::join("/", [a, b]) }
+}
+
+struct SyncEntry {
+  path : String
+  to : String
+  mode : String
+  push : Bool
+  back : Bool
+  is_dir : Bool
+  skip : Array[String]
+}
+
+struct ScannedFile {
+  size : Int64
+  mtime_ms : Int64
+  exec : Bool
+}
+
+fn sbx_scan(w : World, e : SyncEntry) -> Map[String, ScannedFile] {
+  let out : Map[String, ScannedFile] = Map::new()
+  let todo : Array[(String, Int)] = [(e.path, 0)]
+  while todo.length() > 0 {
+    let (p, depth) = todo.pop().unwrap_or(("", 0))
+    let raw = match station_sys::stat_raw(p) { Some(r) => r; None => continue }
+    let st = match station_jobs::parse_lstat_str(raw) { Some(s) => s; None => continue }
+    if st.is_dir() {
+      if depth > 32 { continue }
+      for name in fs_list_dir(w, p) {
+        if !e.skip.contains(name) { todo.push((sbx_join(p, name), depth + 1)) }
+      }
+    } else if st.is_file() && st.size <= SBX_MAX_FILE {
+      out.set(p, ScannedFile::{ size: st.size, mtime_ms: st.mtime_ms, exec: (st.mode & 64) != 0 })
+    }
+  }
+  out
+}
+
+fn sbx_str_arr(v : Option[base_codec::Json]) -> Array[String] {
+  let out : Array[String] = []
+  match v {
+    Some(Arr(xs)) => { for x in xs { match x { Str(s) => out.push(s); _ => () } } }
+    _ => ()
+  }
+  out
+}
+
+pub fn run_sandbox_bridge(w : World, bridge_path : String, spec_json : String) -> Int {
+  let spec = match base_codec::json_parse(spec_json) {
+    Ok(v) => v
+    Err(_) => { io_eprintln(w, "sandbox: invalid spec JSON"); return 255 }
+  }
+  let create_argv = sbx_str_arr(base_codec::json_get(spec, "create"))
+  if create_argv.length() > 0 {
+    let opts = proc::spawn_options()
+    match host_runtime::with_child(w, create_argv, opts, fn(child : proc::Child) -> Result[Unit, String] {
+      match proc::child_wait(w, child)? {
+        Exited(0) => Ok(())
+        Exited(code) => Err("exit " + code.to_string())
+        _ => Err("terminated")
+      }
+    }) {
+      Ok(_) => ()
+      Err(e) => { io_eprintln(w, "sandbox: the sandbox was not made: " + e); return 255 }
+    }
+  }
+  let source = match station_sys::read_file_strict(bridge_path) {
+    Ok(b) => b
+    Err(_) => { io_eprintln(w, "sandbox: cannot read bridge: " + bridge_path); return 255 }
+  }
+  let ssh_argv = sbx_str_arr(base_codec::json_get(spec, "ssh"))
+  if ssh_argv.length() == 0 { io_eprintln(w, "sandbox: missing ssh command"); return 255 }
+  let remote_cmd = "exec node --input-type=module -e \"$(printf %s " + base_codec::base64_encode(source) + " | base64 -d)\" remote"
+  let ssh_args : Array[String] = []
+  for i in 1..<ssh_argv.length() { ssh_args.push(ssh_argv[i]) }
+  ssh_args.push(remote_cmd)
+
+  let root_path = match base_codec::json_get(spec, "root") { Some(r) => field(r, "path"); None => "" }
+  let shell_dir = if root_path != "" { root_path + "/shell" } else { "/tmp/stillfail-bridge-shell" }
+  let _ = station_sys::mkdir_p(shell_dir)
+  if !host_shim::start(shell_dir, false) { io_eprintln(w, "sandbox: cannot start event loop"); return 255 }
+
+  let sync_entries : Array[SyncEntry] = []
+  let prep_sync : Array[base_codec::Json] = []
+  match base_codec::json_get(spec, "sync") {
+    Some(Arr(items)) => {
+      for item in items {
+        let p = field(item, "path")
+        let to = match base_codec::json_get(item, "to") { Some(Str(s)) if s != "" => s; _ => p }
+        let mode = match base_codec::json_get(item, "mode") { Some(Str(s)) if s != "" => s; _ => "whole" }
+        let push = match base_codec::json_get(item, "push") { Some(Bool(false)) => false; _ => true }
+        let back = match base_codec::json_get(item, "back") { Some(Bool(false)) => false; _ => true }
+        let is_dir = match base_codec::json_get(item, "dir") {
+          Some(Bool(b)) => b
+          _ => match station_sys::stat_raw(p) { Some(r) => r.starts_with("dir|"); None => true }
+        }
+        let skip = sbx_str_arr(base_codec::json_get(item, "skip"))
+        sync_entries.push(SyncEntry::{ path: p, to: to, mode: mode, push: push, back: back, is_dir: is_dir, skip: skip })
+        let skip_j : Array[base_codec::Json] = []
+        for s in skip { skip_j.push(base_codec::json_str(s)) }
+        prep_sync.push(base_codec::json_obj([
+          ("path", base_codec::json_str(to)),
+          ("mode", base_codec::json_str(mode)),
+          ("skip", base_codec::json_arr(skip_j)),
+          ("back", base_codec::json_bool(back)),
+          ("dir", base_codec::json_bool(is_dir)),
+        ]))
+      }
+    }
+    _ => ()
+  }
+  let run = match base_codec::json_get(spec, "program") { Some(Str(s)) if s != "" => true; _ => false }
+  let opts = station_sys::SpawnOptions::{
+    program: ssh_argv[0],
+    args: ssh_args,
+    env: None,
+    cwd: station_sys::getcwd().unwrap_or("/tmp"),
+    new_pgid: false,
+    strip_malloc_space_efficient: true,
+    pipe_stdin: true,
+    pipe_stdout: true,
+    pipe_stderr: true,
+  }
+  let child = match station_sys::proc_spawn(1L, opts) {
+    Ok(c) => c
+    Err(e) => { host_shim::stop(); io_eprintln(w, "sandbox: ssh did not start: " + e); return 255 }
+  }
+  let send = fn(kind : Int, stream : Int, payload : Bytes) -> Unit {
+    let _ = child.write_stdin(sbx_frame(kind, stream, payload))
+  }
+  let prep = base_codec::json_obj([
+    ("root", base_codec::json_get(spec, "root").unwrap_or(base_codec::json_null())),
+    ("dirs", base_codec::json_get(spec, "dirs").unwrap_or(base_codec::json_arr([]))),
+    ("sync", base_codec::json_arr(prep_sync)),
+  ])
+  send(SBX_T_PREPARE, 0, base_codec::json_stringify(prep).to_bytes())
+
+  let mut buf = Bytes::new(0)
+  let mut reached = false
+  let mut synced = false
+  let mut exit_code : Option[Int] = None
+  let mut ssh_exited = false
+  let mut ssh_code = 255
+  let mut out_eof = false
+  let mut err_eof = false
+  let mut last_ping = host_shim::wall_ms()
+
+  while !(ssh_exited && out_eof && err_eof) {
+    let now = host_shim::wall_ms()
+    if now - last_ping >= 10000L {
+      last_ping = now
+      send(SBX_T_PING, 0, Bytes::new(0))
+    }
+    match host_shim::wait(1000L) {
+      None => ()
+      Some(Sys(_, bytes)) => {
+        match station_sys::decode_sys_event(bytes) {
+          Some(ProcStderr(b)) => { let _ = host_shim::write_stderr(b) }
+          Some(ProcStderrEof) => err_eof = true
+          Some(ProcStdoutEof) => out_eof = true
+          Some(ProcExit(st)) => { ssh_exited = true; ssh_code = st.code }
+          Some(ProcStdout(chunk)) => {
+            buf = if buf.length() == 0 { chunk } else { station_common::bytes_concat_all([buf, chunk]) }
+            let mut at = 0
+            while buf.length() - at >= 9 {
+              let length = sbx_u32_at(buf, at + 5)
+              if length < 0 || buf.length() - at < 9 + length { break }
+              let kind = buf[at].to_int() & 255
+              let stream = sbx_u32_at(buf, at + 1)
+              let payload = buf.slice(at + 9, at + 9 + length)
+              at = at + 9 + length
+              reached = true
+              if kind == SBX_T_STDOUT {
+                let _ = host_shim::write_stdout(payload)
+              } else if kind == SBX_T_STDERR {
+                let _ = host_shim::write_stderr(payload)
+              } else if kind == SBX_T_MANIFEST {
+                let theirs = match base_codec::json_parse(payload.to_string()) { Ok(v) => v; Err(_) => base_codec::json_obj([]) }
+                let mut pushed = 0L
+                for e in sync_entries {
+                  let mine = sbx_scan(w, e)
+                  let there_obj = base_codec::json_get(theirs, e.to).unwrap_or(base_codec::json_obj([]))
+                  let asked : Array[String] = []
+                  for path in mine.keys() {
+                    let info = mine[path]
+                    let mapped = sbx_join(e.to, sbx_relative(e.path, path))
+                    let other = base_codec::json_get(there_obj, mapped)
+                    let mut newer = ""
+                    match other {
+                      None | Some(Null) => newer = "here"
+                      Some(Arr(ov)) if ov.length() >= 3 => {
+                        let osize = match ov[1] { Num(n, _) => n.to_int64(); _ => 0L }
+                        let omtime = match ov[2] { Num(n, _) => n.to_int64(); _ => 0L }
+                        if info.mtime_ms / 1000L > omtime / 1000L { newer = "here" }
+                        else if info.mtime_ms / 1000L < omtime / 1000L { newer = "there" }
+                        else if info.size != osize { newer = "here" }
+                      }
+                      _ => newer = "here"
+                    }
+                    if newer == "here" && e.push && pushed + info.size <= SBX_MAX_PUSH {
+                      match station_sys::read_file_strict(path) {
+                        Ok(fbytes) => {
+                          let hdr = base_codec::json_obj([
+                            ("path", base_codec::json_str(mapped)),
+                            ("mtime", base_codec::json_int64(info.mtime_ms)),
+                            ("exec", base_codec::json_bool(info.exec)),
+                          ])
+                          send(SBX_T_PUT, 0, sbx_packed(hdr, fbytes))
+                          pushed += info.size
+                        }
+                        Err(_) => ()
+                      }
+                    } else if newer == "there" && e.back {
+                      asked.push(mapped)
+                    }
+                  }
+                  if e.back {
+                    match there_obj {
+                      Obj(tfields) => {
+                        for kv in tfields {
+                          let (tpath, tv) = kv
+                          let unmapped = sbx_join(e.path, sbx_relative(e.to, tpath))
+                          let is_f = match tv { Arr(ov) if ov.length() > 0 => match ov[0] { Str("f") => true; _ => false }; _ => false }
+                          if is_f && !mine.contains(unmapped) { asked.push(tpath) }
+                        }
+                      }
+                      _ => ()
+                    }
+                  }
+                  for ap in asked {
+                    send(SBX_T_WANT, 0, base_codec::json_stringify(base_codec::json_obj([("path", base_codec::json_str(ap)), ("have", base_codec::json_int(0))])).to_bytes())
+                  }
+                }
+                if run {
+                  let env_fs : Array[(String, base_codec::Json)] = []
+                  for entry in station_sys::env_all() {
+                    let eq = entry.index_of("=")
+                    if eq <= 0 { continue }
+                    let k = entry.slice(0, eq)
+                    if k == "STILLFAIL_SANDBOX_BRIDGE" { continue }
+                    env_fs.push((k, base_codec::json_str(entry.slice(eq + 1, entry.length()))))
+                  }
+                  let init_obj = base_codec::json_obj([
+                    ("program", base_codec::json_get(spec, "program").unwrap_or(base_codec::json_null())),
+                    ("args", base_codec::json_get(spec, "args").unwrap_or(base_codec::json_arr([]))),
+                    ("cwd", base_codec::json_get(spec, "cwd").unwrap_or(base_codec::json_str("/tmp"))),
+                    ("env", base_codec::json_obj(env_fs)),
+                    ("ports", base_codec::json_get(spec, "ports").unwrap_or(base_codec::json_arr([]))),
+                    ("agent", base_codec::json_bool(false)),
+                    ("silentMs", base_codec::json_int(30000)),
+                  ])
+                  send(SBX_T_INIT, 0, base_codec::json_stringify(init_obj).to_bytes())
+                  send(SBX_T_STDIN_END, 0, Bytes::new(0))
+                } else {
+                  send(SBX_T_SYNCED, 0, Bytes::new(0))
+                }
+              } else if kind == SBX_T_FILE {
+                let (hdr, fbytes) = sbx_unpacked(payload)
+                let hpath = field(hdr, "path")
+                for e in sync_entries {
+                  if e.back && sbx_within(e.to, hpath) {
+                    let local_path = sbx_join(e.path, sbx_relative(e.to, hpath))
+                    let _ = station_sys::mkdir_p(nodepath::dirname("/", local_path))
+                    let _ = station_sys::write_file_atomic(local_path, fbytes)
+                    break
+                  }
+                }
+              } else if kind == SBX_T_SYNCED {
+                synced = true
+                let _ = child.close_stdin()
+              } else if kind == SBX_T_EXIT {
+                match base_codec::json_parse(payload.to_string()) {
+                  Ok(j) => {
+                    let code = match base_codec::json_get(j, "code") { Some(Num(n, _)) => n.to_int(); _ => 1 }
+                    exit_code = Some(code)
+                  }
+                  Err(_) => exit_code = Some(1)
+                }
+              } else if kind == SBX_T_ERROR {
+                io_eprintln(w, "sandbox: " + payload.to_string())
+              } else if kind == SBX_T_OPEN {
+                send(SBX_T_CLOSE, stream, Bytes::new(0))
+              }
+            }
+            if at > 0 { buf = buf.slice(at, buf.length()) }
+          }
+          _ => ()
+        }
+      }
+      _ => ()
+    }
+  }
+  child.close()
+  host_shim::stop()
+  if !run {
+    if synced { return 0 }
+    io_eprintln(w, "sandbox: the files were not copied (ssh exited " + ssh_code.to_string() + ")")
+    return 255
+  }
+  match exit_code {
+    Some(c) => c
+    None => {
+      if reached {
+        io_eprintln(w, "sandbox: the connection to the sandbox was lost (ssh exited " + ssh_code.to_string() + ")")
+        let lost = field(spec, "lostFile")
+        if lost != "" { let _ = station_sys::write_file_atomic(lost, Bytes::new(0)) }
+        SBX_LOST_EXIT
+      } else {
+        io_eprintln(w, "sandbox: the sandbox could not be reached (ssh exited " + ssh_code.to_string() + ")")
+        255
+      }
+    }
+  }
+}

@@ -293,7 +293,7 @@ fn Plane::exchange(self : Plane,q : Exchange,stage : Step,op : mesh_door::ShellE
 }
 
 fn eligible(store : station_cloud::CloudStore,ws : String,id : String,secs : Int64) -> Option[base_codec::Json] {
-  if !store.reached || !store.peers_current || store.removed() { return None }
+  if !store.peers_current || store.removed() { return None }
   for m in store.full_memberships(secs.to_double()) {
     if m.workspace!=ws || waiting_for_lock(store,ws,secs) || (m.locked && store.chain(ws=Some(ws)).is_none()) { continue }
     for peer in m.peers {
@@ -329,7 +329,7 @@ fn Plane::ask(self : Plane,wanted : Option[String],id : String,request : base_co
 
 fn Plane::lookup(self : Plane,wanted : Option[String],name : String,answer : Reply,now : Int64,secs : Int64) -> Unit {
   let store=self.client.store
-  let text=match directory(store,self.client.key.id,wanted,name,secs) { Ok(v) => v; Err(e) => { deliver(answer,Err(e)); return } }
+  let text=match directory(store,self.client.key.id,wanted,name,secs,version=self.version) { Ok(v) => v; Err(e) => { deliver(answer,Err(e)); return } }
   let row=decoded(text)
   let id=station_common::json_str_field(row,"id").unwrap_or("")
   if id=="" || id==self.client.key.id { deliver(answer,Ok(PeerAnswer::of(row,None))); return }

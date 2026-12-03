@@ -1,0 +1,412 @@
+import "base_codec"
+import "host_http"
+import "host_shim"
+import "host_upkeep"
+import "station_common"
+import "station_jobs"
+import "station_sys"
+
+// Admin sign-ins for new subscription profiles (`POST /admin-api/logins`, `DELETE /admin-api/logins/:id`,
+// `overview.logins`, matching `station/src/accounts/login.ts` and `station/src/accounts/index.ts`).
+
+let PROFILE_LOGIN_EVENTS : Int64 = 137438953472L
+let PROFILE_LOGIN_TIMEOUT_MS : Int64 = 900000L
+
+struct ProfileLogin {
+  id : String
+  runtime : String
+  home : String
+  mut state : String
+  mut url : Option[String]
+  mut user_code : Option[String]
+  mut error : Option[String]
+  started_at : Int64
+  expires_at : Int64
+  mut created : Option[String]
+  mut create_error : Option[String]
+  mut child : Option[station_sys::ChildProcess]
+  event_id : Int64
+  mut out_eof : Bool
+  mut err_eof : Bool
+  mut exited : Bool
+  mut exit_code : Option[Int]
+  mut output : String
+}
+
+struct ProfileLogins {
+  data : String
+  pending : Map[String, ProfileLogin]
+  events : Map[Int64, String]
+  mut next_event : Int64
+}
+
+fn open_profile_logins(data : String) -> ProfileLogins {
+  ProfileLogins::{
+    data: data,
+    pending: Map::new(),
+    events: Map::new(),
+    next_event: PROFILE_LOGIN_EVENTS,
+  }
+}
+
+fn profile_login_job_json(p : ProfileLogin) -> base_codec::Json {
+  let url_j = match p.url { Some(u) => base_codec::json_str(u); None => base_codec::json_null() }
+  let code_j = match p.user_code { Some(c) => base_codec::json_str(c); None => base_codec::json_null() }
+  let err_j = match p.error { Some(e) => base_codec::json_str(e); None => base_codec::json_null() }
+  base_codec::json_obj([
+    ("profile", base_codec::json_str(p.id)),
+    ("runtime", base_codec::json_str(p.runtime)),
+    ("state", base_codec::json_str(p.state)),
+    ("url", url_j),
+    ("userCode", code_j),
+    ("error", err_j),
+    ("startedAt", base_codec::json_int64(p.started_at)),
+    ("expiresAt", base_codec::json_int64(p.expires_at)),
+  ])
+}
+
+fn ProfileLogins::overview_json(self : ProfileLogins) -> Array[base_codec::Json] {
+  let out : Array[base_codec::Json] = []
+  for id in self.pending.keys() {
+    let p = self.pending[id]
+    let created_j = match p.created { Some(c) => base_codec::json_str(c); None => base_codec::json_null() }
+    let cerr_j = match p.create_error { Some(e) => base_codec::json_str(e); None => base_codec::json_null() }
+    out.push(base_codec::json_obj([
+      ("id", base_codec::json_str(p.id)),
+      ("runtime", base_codec::json_str(p.runtime)),
+      ("job", profile_login_job_json(p)),
+      ("created", created_j),
+      ("error", cerr_j),
+    ]))
+  }
+  out
+}
+
+fn is_upper_alnum(s : String, min_len : Int, max_len : Int) -> Bool {
+  if s.length() < min_len || s.length() > max_len { return false }
+  for i in 0..<s.length() {
+    let c = s.code_unit_at(i)
+    let ok = (c >= 48 && c <= 57) || (c >= 65 && c <= 90)
+    if !ok { return false }
+  }
+  true
+}
+
+// Matches `station/src/accounts/login.ts` `deviceCode`.
+fn parse_device_code(output : String) -> Option[String] {
+  let words : Array[String] = []
+  let mut cur = StringBuilder::new()
+  for i in 0..<output.length() {
+    let c = output.code_unit_at(i)
+    let ok = (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95 || c == 45
+    if ok {
+      cur.write_string(output.slice(i, i + 1))
+    } else {
+      let w = cur.to_string()
+      if w != "" { words.push(w) }
+      cur = StringBuilder::new()
+    }
+  }
+  let tail = cur.to_string()
+  if tail != "" { words.push(tail) }
+  for word in words {
+    let parts = word.split("-")
+    for i in 0..<parts.length() - 1 {
+      if is_upper_alnum(parts[i], 4, 4) && is_upper_alnum(parts[i + 1], 4, 6) {
+        return Some(parts[i] + "-" + parts[i + 1])
+      }
+    }
+  }
+  None
+}
+
+fn find_device_url(output : String, site : String) -> Option[String] {
+  let mut i = 0
+  while i < output.length() {
+    let rest = output.slice(i, output.length())
+    let at = rest.index_of(site)
+    if at < 0 { break }
+    let start = i + at
+    let mut end = start
+    while end < output.length() {
+      let c = output.code_unit_at(end)
+      if c <= 32 || c == 34 || c == 39 || c == 60 || c == 62 || c == 41 { break }
+      end += 1
+    }
+    let u = output.slice(start, end)
+    if u.contains("device") { return Some(u) }
+    i = end + 1
+  }
+  None
+}
+
+fn slugify_profile_id(raw : String, max_len : Int) -> String {
+  let lower = station_common::ascii_lower(raw.trim())
+  let sb = StringBuilder::new()
+  let mut prev_dash = true
+  let mut n = 0
+  for i in 0..<lower.length() {
+    if n >= max_len { break }
+    let c = lower.code_unit_at(i)
+    let alnum = (c >= 48 && c <= 57) || (c >= 97 && c <= 122)
+    if alnum {
+      sb.write_string(lower.slice(i, i + 1))
+      prev_dash = false
+      n += 1
+    } else if !prev_dash && n < max_len {
+      sb.write_string("-")
+      prev_dash = true
+      n += 1
+    }
+  }
+  let mut s = sb.to_string()
+  while s.ends_with("-") { s = s.slice(0, s.length() - 1) }
+  s
+}
+
+fn unique_profile_id(w : World, data : String, base_in : String) -> String {
+  let base = if base_in == "" { "account" } else { base_in }
+  let taken : Map[String, Bool] = Map::new()
+  let cfg = base_codec::json_obj(read_config_obj(w, data))
+  match base_codec::json_get(cfg, "profiles") {
+    Some(Arr(ps)) => { for p in ps { let id = field(p, "id"); if id != "" { taken.set(id, true) } } }
+    _ => ()
+  }
+  for name in fs_list_dir(w, data + "/homes") { taken.set(name, true) }
+  if !taken.contains(base) { return base }
+  let mut n = 2
+  while n < 1000 {
+    let cand = base + "-" + n.to_string()
+    if !taken.contains(cand) { return cand }
+    n += 1
+  }
+  base + "-" + station_sys::random_hex(4).unwrap_or("x")
+}
+
+fn is_scrubbed_login_var(k : String) -> Bool {
+  k == "ANTHROPIC_API_KEY" || k == "ANTHROPIC_AUTH_TOKEN" || k == "ANTHROPIC_BASE_URL" ||
+  k == "CLAUDE_CONFIG_DIR" || k == "CLAUDECODE" || k == "CLAUDE_CODE_ENTRYPOINT" ||
+  k == "CODEX_HOME" || k == "OPENAI_API_KEY" || k == "CODEX_API_KEY" ||
+  k == "GROK_HOME" || k == "GROK_AUTH" || k == "GROK_AUTH_PATH" || k == "XAI_API_KEY" ||
+  k == "BROWSER" || k == "GH_BROWSER" || k == "TERM"
+}
+
+fn ProfileLogins::start_login(self : ProfileLogins, body : String) -> host_http::Reply {
+  let parsed = match base_codec::json_parse(body) { Ok(v) => v; Err(_) => return reply(400, "{\"error\":\"invalid JSON\"}") }
+  let runtime = field(parsed, "runtime").trim()
+  if runtime != "codex" && runtime != "claude" && runtime != "grok" {
+    return reply(400, base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str("unknown runtime " + runtime))])))
+  }
+  let now = host_shim::wall_ms()
+  let id = "login-" + station_sys::random_hex(4).unwrap_or(now.to_string())
+  let home = self.data + "/homes/" + id
+  let _ = station_sys::mkdir_p(home)
+  let run_dir = self.data + "/run"
+  let shims = run_dir + "/login-shims"
+  for d in [run_dir, shims] { let _ = station_sys::mkdir_mode(d, mode=448) }
+  let shim = "#!/bin/sh\nexit 0\n".to_bytes()
+  for name in ["browser", "open", "xdg-open"] { let _ = station_sys::write_file_atomic(shims + "/" + name, shim, mode=493) }
+  let env : Array[String] = []
+  let mut has_path = false
+  for entry in station_sys::env_all() {
+    let eq = entry.index_of("=")
+    if eq <= 0 { continue }
+    let k = entry.slice(0, eq)
+    let v = entry.slice(eq + 1, entry.length())
+    if is_scrubbed_login_var(k) { continue }
+    if k == "PATH" { has_path = true; env.push("PATH=" + shims + ":" + v) } else { env.push(entry) }
+  }
+  if !has_path { env.push("PATH=" + shims) }
+  env.push("TERM=xterm-256color")
+  env.push("BROWSER=" + shims + "/browser")
+  env.push("GH_BROWSER=" + shims + "/browser")
+  let (prog, args) = if runtime == "codex" {
+    env.push("CODEX_HOME=" + home)
+    ("codex", ["login", "--device-auth"])
+  } else if runtime == "grok" {
+    let ghome = home + "/grok"
+    let _ = station_sys::mkdir_p(ghome)
+    env.push("GROK_HOME=" + ghome)
+    ("grok", ["login", "--device-auth"])
+  } else {
+    env.push("CLAUDE_CONFIG_DIR=" + home)
+    ("claude", ["auth", "login"])
+  }
+  let ev_id = self.next_event
+  self.next_event += 1L
+  let opts = station_sys::SpawnOptions::{
+    program: prog,
+    args: args,
+    env: Some(env),
+    cwd: home,
+    new_pgid: true,
+    strip_malloc_space_efficient: true,
+    pipe_stdin: true,
+    pipe_stdout: true,
+    pipe_stderr: true,
+  }
+  match station_sys::proc_spawn(ev_id, opts) {
+    Err(e) => {
+      let _ = (station_jobs::sys_fs().remove_dir_all)(home)
+      reply(500, base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str("cannot start login: " + e))])))
+    }
+    Ok(child) => {
+      let p = ProfileLogin::{
+        id: id,
+        runtime: runtime,
+        home: home,
+        state: "starting",
+        url: None,
+        user_code: None,
+        error: None,
+        started_at: now,
+        expires_at: now + PROFILE_LOGIN_TIMEOUT_MS,
+        created: None,
+        create_error: None,
+        child: Some(child),
+        event_id: ev_id,
+        out_eof: false,
+        err_eof: false,
+        exited: false,
+        exit_code: None,
+        output: "",
+      }
+      self.pending.set(id, p)
+      self.events.set(ev_id, id)
+      reply(200, base_codec::json_stringify(base_codec::json_obj([
+        ("id", base_codec::json_str(id)),
+        ("job", profile_login_job_json(p)),
+      ])))
+    }
+  }
+}
+
+fn ProfileLogins::drop_login(self : ProfileLogins, id : String) -> host_http::Reply {
+  let p = match self.pending.get(id) {
+    Some(x) => x
+    None => return reply(404, base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str("no route DELETE /logins/" + id))])))
+  }
+  let _ = self.pending.remove(id)
+  let _ = self.events.remove(p.event_id)
+  p.state = "cancelled"
+  match p.child {
+    Some(ch) => {
+      let _ = ch.kill(station_sys::SIG_KILL, true)
+      ch.close()
+      p.child = None
+    }
+    None => ()
+  }
+  if p.created.is_none() {
+    let _ = (station_jobs::sys_fs().remove_dir_all)(p.home)
+  }
+  reply(200, "{\"ok\":true}")
+}
+
+fn ProfileLogins::settle_done(self : ProfileLogins, w : World, p : ProfileLogin) -> Unit {
+  if p.created.is_some() || p.create_error.is_some() { return }
+  let email : Option[String] = if p.runtime == "codex" {
+    let (e, _, _) = host_upkeep::codex_auth_email_plan(w, p.home)
+    e
+  } else {
+    None
+  }
+  let base_raw = match email { Some(e) => e; None => p.runtime + "-subscription" }
+  let slug = slugify_profile_id(base_raw, 40)
+  let profile_id = unique_profile_id(w, self.data, if slug == "" { p.runtime } else { slug })
+  let dest = self.data + "/homes/" + profile_id
+  if !station_sys::rename(p.home, dest) {
+    p.create_error = Some("cannot move login home")
+    return
+  }
+  let display_name = match email { Some(e) => e; None => p.runtime }
+  let made = base_codec::json_obj([
+    ("id", base_codec::json_str(profile_id)),
+    ("name", base_codec::json_str(display_name)),
+    ("runtime", base_codec::json_str(p.runtime)),
+    ("access", base_codec::json_obj([("kind", base_codec::json_str("subscription"))])),
+    ("home", base_codec::json_str("homes/" + profile_id)),
+    ("env", base_codec::json_obj([])),
+  ])
+  let saved = host_upkeep::update_config(w, self.data, fn(cfg : Array[(String, base_codec::Json)]) -> Result[Bool, String] {
+    let next : Array[base_codec::Json] = []
+    match base_codec::json_get(base_codec::json_obj(cfg), "profiles") {
+      Some(Arr(ps)) => { for item in ps { next.push(item) } }
+      _ => ()
+    }
+    next.push(made)
+    base_codec::json_obj_set(cfg, "profiles", base_codec::json_arr(next))
+    Ok(true)
+  })
+  match saved {
+    Ok(_) => p.created = Some(profile_id)
+    Err(e) => {
+      let _ = (station_jobs::sys_fs().remove_dir_all)(dest)
+      p.create_error = Some(e)
+    }
+  }
+}
+
+// Returns `(handled, changed)`.
+fn ProfileLogins::on_sys(self : ProfileLogins, w : World, event_id : Int64, bytes : Bytes) -> (Bool, Bool) {
+  if event_id < PROFILE_LOGIN_EVENTS || event_id >= PROFILE_LOGIN_EVENTS + 4294967296L { return (false, false) }
+  let id = match self.events.get(event_id) { Some(i) => i; None => return (true, false) }
+  let p = match self.pending.get(id) { Some(x) => x; None => return (true, false) }
+  let mut changed = false
+  match station_sys::decode_sys_event(bytes) {
+    Some(ProcStdout(b)) | Some(ProcStderr(b)) => {
+      p.output = p.output + b.to_string()
+      if p.state == "starting" && (p.runtime == "codex" || p.runtime == "grok") {
+        let site = if p.runtime == "grok" { "https://accounts.x.ai/" } else { "https://auth.openai.com/" }
+        match (find_device_url(p.output, site), parse_device_code(p.output)) {
+          (Some(u), Some(code)) => {
+            p.url = Some(u)
+            p.user_code = Some(code)
+            p.state = "needs_approval"
+            changed = true
+          }
+          _ => ()
+        }
+      }
+    }
+    Some(ProcStdoutEof) => p.out_eof = true
+    Some(ProcStderrEof) => p.err_eof = true
+    Some(ProcExit(status)) => {
+      p.exited = true
+      p.exit_code = if status.signal == 0 { Some(status.code) } else { None }
+    }
+    _ => ()
+  }
+  if p.exited && p.out_eof && p.err_eof {
+    let _ = self.events.remove(event_id)
+    match p.child { Some(ch) => { ch.close(); p.child = None }; None => () }
+    if p.state != "cancelled" {
+      if p.exit_code == Some(0) {
+        p.state = "done"
+        self.settle_done(w, p)
+      } else {
+        p.state = "failed"
+        p.error = Some("sign-in command failed")
+        if p.created.is_none() { let _ = (station_jobs::sys_fs().remove_dir_all)(p.home) }
+      }
+      changed = true
+    }
+  }
+  (true, changed)
+}
+
+fn ProfileLogins::close(self : ProfileLogins) -> Unit {
+  for id in self.pending.keys() {
+    let p = self.pending[id]
+    match p.child {
+      Some(ch) => {
+        let _ = ch.kill(station_sys::SIG_KILL, true)
+        ch.close()
+        p.child = None
+      }
+      None => ()
+    }
+  }
+  self.pending.clear()
+  self.events.clear()
+}
