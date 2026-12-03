@@ -242,6 +242,21 @@ reports() {
   check_crt "$out/reports_test_win.exe" || return 1
   "$out/reports_test_win.exe"
 }
+# reports-build: cross-build ARM64 and x64 reports_test_win executables (for windows-11-arm to run both native ARM64
+# and x64-under-Prism watchdog stack capture tests without needing a compiler on the ARM64 runner)
+reports_build() {
+  local out=$A/out/reports-arm64
+  mkdir -p "$out/arm64" "$out/x64"
+  (. "$AD/win-compiler.sh" && arm64_env > /dev/null && cd "$A" && "$MBC_REAL_CC" -nologo -O2 -W4 -WX -utf-8 -Isrc/host \
+    core/reports_test_win.c -Fe"$(cygpath -w "$out/reports_test_win-arm64.exe")" -Fo"$(cygpath -w "$out/arm64/")" \
+    > "$out/build-arm64.log" 2>&1) || { cat "$out/build-arm64.log"; return 1; }
+  check_machine "$out/reports_test_win-arm64.exe" || return 1
+  check_crt "$out/reports_test_win-arm64.exe" || return 1
+  (cd "$A" && cl.exe -nologo -O2 -W4 -WX -utf-8 -Isrc/host core/reports_test_win.c \
+    -Fe"$(cygpath -w "$out/reports_test_win-x64.exe")" -Fo"$(cygpath -w "$out/x64/")" > "$out/build-x64.log" 2>&1) ||
+    { cat "$out/build-x64.log"; return 1; }
+  check_crt "$out/reports_test_win-x64.exe" || return 1
+}
 # setup: the installer (windows/setup.c) with the app as built and put (put: the program, its engine and shell, core.hbc)
 # packed after it, as MBUI_VARIANT has it: <MBUI_SETUP_OUT, else out/setup>/<name> (MBUI_SETUP_NAME, else
 # stillfail-setup-0.1.<n>.exe); with MBUI_SETUP_RAW (a path) its raw form (setup.c --raw's) written there as it is packed
@@ -341,6 +356,7 @@ app_cmd() {
     sealed) sealed ;;
     hello) hello ;;
     reports) reports ;;
+    reports-build) reports_build ;;
     setup) setup ;;
     setup-bare) setup_bare ;;
     *) echo "win.sh: no command $1" >&2; exit 1 ;;

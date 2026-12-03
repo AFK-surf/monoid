@@ -420,9 +420,19 @@ static void sf_test_wd_block_inner(sf_test_wd_worker *w) {
   w->sink += 1;
 }
 
+#ifdef _MSC_VER
+__declspec(noinline)
+#else
+__attribute__((noinline))
+#endif
+static void sf_test_wd_block_outer(sf_test_wd_worker *w) {
+  sf_test_wd_block_inner(w);
+  w->sink += 2;
+}
+
 static DWORD WINAPI sf_test_wd_worker_proc(LPVOID lp) {
   sf_test_wd_worker *w = (sf_test_wd_worker *)lp;
-  sf_test_wd_block_inner(w);
+  sf_test_wd_block_outer(w);
   return (DWORD)w->sink;
 }
 
@@ -449,6 +459,13 @@ static void test_watchdog_live_capture(void) {
     SetEvent(w.release_ev);
     check("live capture worker exited", WaitForSingleObject(th, 5000) == WAIT_OBJECT_0);
     CloseHandle(th);
+
+    printf("stillfail_reports_win_test: live capture depth=%zu", depth);
+    for (size_t i = 0; i < depth && i < 8; i++) {
+      printf(" [%zu]=%s+0x%llx(fn=0x%llx)", i, captured[i].module, (unsigned long long)captured[i].offset,
+             (unsigned long long)captured[i].func_offset);
+    }
+    printf("\n");
 
     check("live capture depth >= 2", depth >= 2);
     check("live capture frame 0 module", depth > 0 && captured[0].module[0] != '\0');
