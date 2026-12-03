@@ -2,6 +2,7 @@ import "base_codec"
 import "host_http"
 import "js_json"
 import "sql_db"
+import "station_jobs"
 import "station_sys"
 
 // Files a person sends in a chat (station/src/api/routes/hub.ts `POST /uploads`, `attachments`): each waits in the
@@ -28,8 +29,17 @@ fn head_chars(s : String, max : Int) -> String {
   s
 }
 
-// An upload's name made safe (hub.ts `uploadPath`): its last part, no control characters, no leading dots, its first
-// 120 characters.
+// `s` cut to its first `max` bytes at most, at a character's start, never inside one.
+fn head_utf8_bytes(s : String, max : Int) -> String {
+  if s.length() <= max { return s }
+  let mut i = max
+  while i > 0 && (s.code_unit_at(i) & 0xC0) == 0x80 { i -= 1 }
+  s.slice(0, i)
+}
+
+// An upload's name made safe (hub.ts `uploadPath`): its last part, no control characters, no leading dots, at most 120
+// bytes of whole characters (hub.ts keeps 120 characters, which with the stamp before it can pass a file name's 255
+// bytes).
 fn safe_upload_name(name : String) -> String {
   let parts = name.replace("\\", "/").split("/")
   let base = parts[parts.length() - 1]
@@ -41,7 +51,7 @@ fn safe_upload_name(name : String) -> String {
     lead = false
     if c < 0x20 { out.write_string("_") } else { out.write_string(base.slice(i, i + 1)) }
   }
-  let s = head_chars(out.to_string(), 120)
+  let s = head_utf8_bytes(out.to_string(), 120)
   if s == "" { "file" } else { s }
 }
 
@@ -125,7 +135,19 @@ fn uploads_of(data : String, ws : String) -> Option[String] {
   match station_sys::lstat_raw(real) { Some(t) if t.starts_with("dir|") => (); _ => return None }
   // (never the station's own uploads, where files wait for a message and are swept after a day: a file taken "into"
   // them would be let go of as it is taken)
-  if real != staged && in_own_room(data, ws, real) { Some(real) } else { None }
+  if !same_dir(real, staged) && in_own_room(data, ws, real) { Some(real) } else { None }
+}
+
+// Whether `a` and `b` are one directory: one path, or one device and inode (a bind mount of it under another name).
+fn same_dir(a : String, b : String) -> Bool {
+  if a == b { return true }
+  match (station_sys::stat_raw(a), station_sys::stat_raw(b)) {
+    (Some(x), Some(y)) => match (station_jobs::parse_lstat_str(x), station_jobs::parse_lstat_str(y)) {
+      (Some(p), Some(q)) => p.dev == q.dev && p.ino == q.ino
+      _ => false
+    }
+    _ => false
+  }
 }
 
 // `path` under `dir` (as said, or as `real`, `dir` as it really is), as a path relative to it; None where it is not a

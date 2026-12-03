@@ -8,10 +8,12 @@ fn times(s : String, n : Int) -> String {
 }
 
 test "upload and attachment names are cut at whole characters, never inside one" {
-  // (45 characters, 125 bytes: kept whole)
-  let name = "a" + times("文", 40) + ".txt"
-  debug_assert(safe_upload_name(name) == name, "125 bytes kept whole: " + safe_upload_name(name))
-  debug_assert(safe_upload_name(times("文", 121)) == times("文", 120), "cut at 120 characters")
+  // (at most 120 bytes, at a character's start: with the stamp and a part's prefix, well within a file name's 255)
+  debug_assert(safe_upload_name("a" + times("文", 40) + ".txt") == "a" + times("文", 39), "125 bytes cut at 118")
+  debug_assert(safe_upload_name(times("文", 80) + ".txt") == times("文", 40), "244 bytes cut at 120")
+  debug_assert(safe_upload_name(times("文", 39) + ".txt") == times("文", 39) + ".tx", "121 bytes cut at 120")
+  debug_assert(safe_upload_name(times("文", 38) + ".txt") == times("文", 38) + ".txt", "118 bytes kept whole")
+  debug_assert(safe_upload_name("ab" + times("文", 40)) == "ab" + times("文", 39), "never inside a character")
   debug_assert(safe_upload_name("a/..b.txt") == "b.txt", "its last part, no leading dots")
   debug_assert(safe_upload_name("dir/") == "file", "no name left")
   debug_assert(head_chars(times("文", 201), 200) == times("文", 200), "a shown name at 200 characters")
@@ -25,5 +27,8 @@ test "a chat's uploads are never the station's own uploads, where files wait and
   debug_assert(uploads_of(data, data).is_none(), "a workspace at the data directory")
   debug_assert(uploads_of(data, data + "/named").is_none(), "a workspace named through a link to it")
   debug_assert(uploads_of(data, data + "/elsewhere").is_some(), "a workspace of its own")
+  // (one directory by its device and inode, however it is named)
+  debug_assert(same_dir(data + "/uploads", data + "/named/uploads"), "one directory under two names")
+  debug_assert(!same_dir(data + "/uploads", data + "/elsewhere/uploads"), "two directories")
   let _ = (station_jobs::sys_fs().remove_dir_all)(data)
 }
