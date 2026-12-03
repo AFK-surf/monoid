@@ -508,6 +508,19 @@ test "a text card at 320 wide and at 390 with the words at 1.3, and at 760: its 
     t.run_for(@ui.move_most_ms)
     assert_true(t.find("比如：对话页更顺滑了") is Some(_), msg=name)
     assert_true(t.query(Button, label="回复") is Some(_), msg=name)
+    // Two-zone liquid glass card shell (kind==6) + full-bleed 0.5pt ask_tray hairline + aligned 24pt left rail
+    let glass = t.drawn_glass().filter(fn(g) { g.4 == 6 && g.2 >= 200.0 })
+    assert_eq(glass.length(), 1, msg=name + ": expected 1 liquid glass text reply card")
+    let card = glass[0]
+    assert_true(
+      t.drawn_rects().iter().any(fn(r) {
+        (r.0 - card.0).abs() < 0.5 && (r.2 - card.2).abs() < 0.5 && (r.3 - 0.5).abs() < 0.1
+      }),
+      msg=name + ": expected full-bleed 0.5pt ask_tray hairline",
+    )
+    let (hint_x, _, _, _) = t.rect_of("比如：对话页更顺滑了").unwrap()
+    let (reply_x, _, _, _) = t.rect_of("回复").unwrap()
+    assert_true((hint_x - reply_x).abs() < 0.5, msg=name + ": placeholder and 回复 share 24pt left rail")
     let cut = t.words().filter(fn(x) { x.0.has_suffix("…") })
     assert_true(cut.is_empty(), msg="\{name}: \{Repr(cut.map(fn(x) { x.0 }))}")
     dec_audit(t, name)
