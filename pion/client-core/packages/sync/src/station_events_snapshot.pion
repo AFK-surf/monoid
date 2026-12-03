@@ -442,15 +442,26 @@ pub fn StationEvents::apply_snapshot(
     }
     _ => (false, [])
   }
+  // (the station's rows read for the first time: where its notices start from, `account.ts` `#markListed`)
+  let first : Array[Bool] = [false]
+  self.rows_told.clear()
   let burst = sql::Burst::new(self.db)
   let res = burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Int] {
     let mut count = 0
     if has_chats_arr {
+      match chats_listed_in_burst(b, self.station) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(l) => first[0] = !l
+      }
       for i in 0..<chats_arr.length() {
         let item = chats_arr[i]
-        match upsert_chat_in_burst(b, self.station, item) {
+        match upsert_chat_change_in_burst(b, self.station, item) {
           sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-          sql::SqlResult::Ok(cid) => {
+          sql::SqlResult::Ok(put) => {
+            let cid = put.id
+            if !put.archived {
+              self.tell_row(cid, put.before, Some(put.after))
+            }
             changed_chats.push(cid)
             count += 1
             match j_opt_str(item, "clientKey") {
@@ -462,6 +473,17 @@ pub fn StationEvents::apply_snapshot(
             }
           }
         }
+      }
+    }
+    if has_chats_arr {
+      let changed = if self.rows_told.length() > 0 { 1 } else { 0 }
+      match b.run("INSERT INTO list (station, list, confirmed, rev) VALUES (?, 'chats', NULL, ?) ON CONFLICT (station, list) DO UPDATE SET rev = rev + ?", params=[
+        base_codec::json_str(self.station),
+        base_codec::json_int(changed),
+        base_codec::json_int(changed),
+      ]) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(_) => ()
       }
     }
     match base_codec::json_get(snapshot, "threads") {
@@ -563,11 +585,15 @@ pub fn StationEvents::apply_snapshot(
     sql::SqlResult::Ok(count)
   })
   match res {
-    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Err(e) => {
+      self.rows_told.clear()
+      sql::SqlResult::Err(e)
+    }
     sql::SqlResult::Ok(count) => {
       if changed_chats.length() > 0 {
         self.outbox.tell(CoreEvent::ChatsChanged(self.station, changed_chats))
       }
+      self.take_rows_told(first[0])
       for i in 0..<added_entries.length() {
         let (th, entry, ck) = added_entries[i]
         self.outbox.tell(CoreEvent::EntryAdded(self.station, th, entry, ck))

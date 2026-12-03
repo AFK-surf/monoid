@@ -206,7 +206,7 @@ fn upsert_chat_shared_in_burst(
   viewer_email : String,
   viewer_selves : Array[String],
   payload : base_codec::Json,
-) -> sql::SqlResult[String] {
+) -> sql::SqlResult[ChatPut] {
   let cid = j_str(payload, "id")
   match j_opt_str(payload, "digest") {
     Some(digest) => {
@@ -315,7 +315,7 @@ fn upsert_chat_shared_in_burst(
     }
     None => ()
   }
-  upsert_chat_in_burst(b, station, merged)
+  upsert_chat_change_in_burst(b, station, merged)
 }
 
 /// Upsert a `chat` row aligned 1:1 with `client/core-ts/src/db/chats.ts:125-149`:
@@ -324,6 +324,88 @@ fn upsert_chat_shared_in_burst(
 ///   `running`, `tone`, `asks`, `desk`) and viewer JSON marks (`hidden`, `muted`, `kept`, `pinned`);
 /// - Derives `running`, `tone`, and `asks` when omitted so `chat_marks` index stays accurate.
 fn upsert_chat_in_burst(b : sql::Burst, station : String, payload : base_codec::Json) -> sql::SqlResult[String] {
+  match upsert_chat_change_in_burst(b, station, payload) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(put) => sql::SqlResult::Ok(put.id)
+  }
+}
+
+/// A chat row that changed in a burst (`db/collection.ts` `RowChange`): as it was and as it is (none: not there).
+pub struct RowTold {
+  id : String
+  before : Option[base_codec::Json]
+  mut after : Option[base_codec::Json]
+}
+
+/// A row as `upsert_chat_change_in_burst` wrote it: its id, whether archived, and the row before and after.
+struct ChatPut {
+  id : String
+  archived : Bool
+  before : Option[base_codec::Json]
+  after : base_codec::Json
+}
+
+/// `#tellChat`: a sidebar row changed, put with what this burst changed already (its first `before`, its last `after`).
+fn StationEvents::tell_row(self : StationEvents, id : String, before : Option[base_codec::Json], after : Option[base_codec::Json]) -> Unit {
+  for r in self.rows_told {
+    if r.id == id {
+      r.after = after
+      return
+    }
+  }
+  self.rows_told.push(RowTold::{ id, before, after })
+}
+
+/// A sidebar row as the account's database holds it (`chats.ts` `#chatRow`: its record with `unread` of its column).
+fn chat_row_held(json : String, unread : Option[Int64]) -> Option[base_codec::Json] {
+  match base_codec::json_parse(json) {
+    base_codec::JsonParseResult::Ok(j) => match unread {
+      Some(u) => Some(j_set_field(j, "unread", base_codec::json_bool(u == 1L)))
+      None => Some(j)
+    }
+    base_codec::JsonParseResult::Err(_) => None
+  }
+}
+
+/// The sidebar rows a delete takes (`#deleteChatRow`), each told gone; `cond` names them after `station = ?`.
+fn StationEvents::tell_rows_gone(self : StationEvents, b : sql::Burst, cond : String, params : Array[base_codec::Json]) -> sql::SqlResult[Unit] {
+  let all = [base_codec::json_str(self.station)]
+  for p in params {
+    all.push(p)
+  }
+  match b.all("SELECT id, json, unread FROM chat WHERE station = ? AND archived = 0 AND " + cond, params=all) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(rows) => {
+      for r in rows {
+        self.tell_row(sql::col_text(r, 0), chat_row_held(sql::col_text(r, 1), sql::col_opt_int64(r, 2)), None)
+      }
+      sql::SqlResult::Ok(())
+    }
+  }
+}
+
+/// What this burst told of the rows, handed on once it committed (`data.ts` `#chatsChanged`; `first`: the station's
+/// rows read for the first time).
+fn StationEvents::take_rows_told(self : StationEvents, first : Bool) -> Unit {
+  if self.rows_told.length() == 0 {
+    return
+  }
+  let rows = self.rows_told.copy()
+  self.rows_told.clear()
+  let cb = self.on_rows_changed
+  cb(self.station, rows, first)
+}
+
+/// Whether the station's rows were ever read whole (`list` of `chats`, `account.ts` `listed`).
+fn chats_listed_in_burst(b : sql::Burst, station : String) -> sql::SqlResult[Bool] {
+  match b.all("SELECT 1 FROM list WHERE station = ? AND list = 'chats'", params=[base_codec::json_str(station)]) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(rows) => sql::SqlResult::Ok(rows.length() > 0)
+  }
+}
+
+/// Upsert a `chat` row (`upsert_chat_in_burst`), saying it as it was and as it is now.
+fn upsert_chat_change_in_burst(b : sql::Burst, station : String, payload : base_codec::Json) -> sql::SqlResult[ChatPut] {
   let cid = j_str(payload, "id")
   let archived = match base_codec::json_get(payload, "archived") {
     Some(base_codec::Json::Bool(true)) => 1
@@ -486,7 +568,13 @@ fn upsert_chat_in_burst(b : sql::Burst, station : String, payload : base_codec::
     base_codec::json_str(raw),
   ]) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(_) => sql::SqlResult::Ok(cid)
+    sql::SqlResult::Ok(_) => {
+      let before = match existing {
+        Some(r) => chat_row_held(sql::col_text(r, 8), sql::col_opt_int64(r, 1))
+        None => None
+      }
+      sql::SqlResult::Ok(ChatPut::{ id: cid, archived: archived != 0, before, after: merged })
+    }
   }
 }
 

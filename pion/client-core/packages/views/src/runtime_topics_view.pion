@@ -557,6 +557,16 @@ pub fn project_notices(
   base_codec::json_obj([("items", base_codec::json_arr(out))])
 }
 
+/// The `notices` topic of notices in the order given (`notices.ts` `value`: already a workspace's, or the latest `KEEP`
+/// of all of them).
+pub fn notices_in_order(items : Array[NoticeItemInput], lang : String = "zh") -> base_codec::Json {
+  let out : Array[base_codec::Json] = []
+  for n in items {
+    out.push(notice_to_json_rtv(n, false, lang))
+  }
+  base_codec::json_obj([("items", base_codec::json_arr(out))])
+}
+
 fn str_in_rtv(xs : Array[String], s : String) -> Bool {
   for i in 0..<xs.length() {
     if xs[i] == s {
@@ -603,6 +613,7 @@ pub fn project_notify(
   pending_notices : Array[NoticeItemInput],
   lang : String = "zh",
   allow_workspace : Option[(String) -> Bool] = None,
+  as_given : Bool = false,
 ) -> sql::SqlResult[base_codec::Json] {
   let ws_rows = match store::list_workspaces(db) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
@@ -656,10 +667,11 @@ pub fn project_notify(
       if !n_ok {
         continue
       }
-      if str_in_rtv(state.muted, n.workspace) {
+      // (`as_given`: what `attend.ts` `noticed` chose to show as it came, `value` showing it as it stands)
+      if !as_given && str_in_rtv(state.muted, n.workspace) {
         continue
       }
-      if !notice_kind_enabled_rtv(state.kinds, n.kind, state.in_front) {
+      if !as_given && !notice_kind_enabled_rtv(state.kinds, n.kind, state.in_front) {
         continue
       }
       show_out.push(notice_to_json_rtv(n, !state.preview, lang))

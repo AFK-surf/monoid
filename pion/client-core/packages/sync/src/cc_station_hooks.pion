@@ -173,6 +173,9 @@ fn ClientCore::wire_station_hooks(
   events.set_on_memory_event(fn(name : String, data : base_codec::Json) -> Unit {
     self.station_memory_told(station, name, data)
   })
+  events.set_on_rows_changed(fn(st : String, rows : Array[RowTold], first : Bool) -> Unit {
+    self.notices_rows_changed(st, rows, first)
+  })
   events.set_on_overview_written(fn(st : String) -> Unit {
     self.choose_overview_came(st)
     self.forms_station_changed(st)
