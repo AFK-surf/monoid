@@ -1,0 +1,69 @@
+import "base_codec"
+import "host_upkeep"
+
+fn jparse(text : String) -> base_codec::Json { match base_codec::json_parse(text) { Ok(j) => j; Err(e) => panic(e) } }
+
+test "a pasted setup token: wrapped whitespace taken out, anything else refused before Anthropic is asked" {
+  debug_assert(claude_token_of("  sk-ant-oat01-abcdefghij\n0123456789 ") == Some("sk-ant-oat01-abcdefghij0123456789"), "a wrapped token")
+  debug_assert(claude_token_of("sk-ant-oat-abcdefghijklmnop") == Some("sk-ant-oat-abcdefghijklmnop"), "no digits after oat")
+  debug_assert(claude_token_of("not a token").is_none(), "no token at all")
+  debug_assert(claude_token_of("sk-ant-api03-abcdefghijklmnopqrst").is_none(), "an API key is not a setup token")
+  debug_assert(claude_token_of("sk-ant-oat01-short").is_none(), "too short")
+  debug_assert(claude_token_of("sk-ant-oat01-abcdefghijklmnop!").is_none(), "a character no token has")
+  debug_assert(claude_token_of("sk-ant-oat01-abcdefghijklmnopé").is_none(), "nothing past ASCII")
+}
+
+test "a probe's line: the rate_limit_event's info alone" {
+  let info = probe_line_told("{\"type\":\"rate_limit_event\",\"rate_limit_info\":{\"status\":\"allowed\",\"unifiedWindows\":{}}}")
+  debug_assert(match info { Some(j) => field(j,"status") == "allowed"; None => false }, "the info told")
+  debug_assert(probe_line_told("{\"type\":\"assistant\",\"text\":\"rate_limit_event\"}").is_none(), "another frame naming it")
+  debug_assert(probe_line_told("{\"type\":\"rate_limit_event\"").is_none(), "a line cut short")
+  debug_assert(claude_probe_args().contains("--no-session-persistence") && claude_probe_args().contains("claude-haiku-4-5-20251001"), "one turn of Haiku, nothing kept")
+}
+
+test "a token login's allowance is probed as accounts/index.ts #probeDue says" {
+  let t = TokenQuotas::new()
+  let now = 10000000L
+  let ok = jparse("{\"state\":\"ok\",\"windows\":[{\"label\":\"5 小时\",\"usedPercent\":8}],\"checkedAt\":" + now.to_string() + "}")
+  debug_assert(t.due("p","g1",false,now,None,None,"",false), "never probed, nothing told: at once")
+  debug_assert(!t.due("p","g1",false,now,None,None,"failed",false) && !t.due("p","g1",true,now,None,None,"login",false), "signed out or failing: never")
+  debug_assert(!t.due("p","g1",true,now,None,Some(jparse("{\"state\":\"blocked\",\"restricted\":true}")),"",false), "restricted: never")
+  t.probed_at.set("p",("g1",now))
+  debug_assert(!t.due("p","g1",true,now + 59999L,None,None,"",false) && t.due("p","g1",true,now + 60000L,None,None,"",false), "by hand: a minute after the last")
+  debug_assert(t.due("p","g2",true,now + 1L,None,None,"",false), "a new login's: at once")
+  debug_assert(!t.due("p","g1",false,now + 1000L,Some(ok),Some(ok),"ok",false), "what was told stands within the hour")
+  debug_assert(t.due("p","g1",false,now + 3600000L,Some(ok),Some(ok),"ok",false), "asked again once it is an hour old")
+  debug_assert(!t.due("p","g1",false,now + 3600000L,Some(ok),Some(ok),"ok",true), "not while a turn of its own runs, which tells it")
+  let full = jparse("{\"state\":\"ok\",\"windows\":[{\"label\":\"5 小时\",\"usedPercent\":100,\"resetsAt\":" + (now + 7200000L).to_string() + "}],\"checkedAt\":" + now.to_string() + "}")
+  debug_assert(!t.due("p","g1",false,now + 3600000L,Some(full),Some(full),"ok",false), "a window used up until later: not asked before it resets")
+  t.probing.set("p",("g1",0))
+  debug_assert(!t.due("p","g1",true,now + 7200000L,None,None,"",false), "one on its way: none more")
+}
+
+test "an allowance its copies go by otherwise: usable no longer, or again" {
+  let ok8 = jparse("{\"state\":\"ok\",\"windows\":[{\"usedPercent\":8}]}")
+  let ok9 = jparse("{\"state\":\"ok\",\"windows\":[{\"usedPercent\":9}]}")
+  let full = jparse("{\"state\":\"ok\",\"windows\":[{\"usedPercent\":100}]}")
+  debug_assert(!quota_moved(Some(ok8),ok9), "a window's use alone reaches them with their next round")
+  debug_assert(quota_moved(Some(ok8),full) && quota_moved(Some(full),ok8), "used up, or back")
+  debug_assert(quota_moved(None,ok8) && quota_moved(Some(jparse("{\"state\":\"unsupported\",\"windows\":[]}")),ok8), "told where none was")
+}
+
+test "a profile's sharing as the overview says it: of the stations it names only this one and the viewer's workspace's" {
+  let of : Map[String,Array[String]] = Map::new()
+  of.set("peer-w1",["w1"])
+  of.set("peer-w2",["w2"])
+  let seen = host_upkeep::ShareSeen::{station:"me",of:of}
+  let state = jparse("{\"hosted\":{\"sh-1\":{\"told\":{\"peer-w1\":3,\"peer-w2\":3,\"gone\":-1}}},\"borrowed\":{\"sh-2\":{\"allow\":[\"me\",\"peer-w2\"]}}}")
+  let hosted = jparse("{\"id\":\"p\",\"share\":{\"id\":\"sh-1\",\"allow\":[\"me\",\"peer-w1\",\"peer-w2\"]}}")
+  let mine = share_view(hosted,state,seen,Some("w1"))
+  debug_assert(field(mine,"role") == "host" && field(mine,"host") == "me", "this station's own")
+  debug_assert(base_codec::json_stringify(prop(mine,"users")) == "[\"peer-w1\"]" && base_codec::json_stringify(prop(mine,"allow")) == "[\"me\",\"peer-w1\"]", "the viewer's workspace's stations alone: " + base_codec::json_stringify(mine))
+  debug_assert(base_codec::json_stringify(prop(share_view(hosted,state,seen,None),"users")) == "[\"peer-w1\",\"peer-w2\"]", "the station's own view: every one told")
+  let copy = share_view(jparse("{\"id\":\"c\",\"share\":{\"id\":\"sh-2\",\"borrowed\":true,\"host\":\"peer-w2\"}}"),state,seen,Some("w2"))
+  debug_assert(field(copy,"role") == "user" && field(copy,"host") == "peer-w2" && prop(copy,"pausable") is Bool(true), "a copy: its host's, pausable")
+  debug_assert(base_codec::json_stringify(prop(copy,"allow")) == "[\"me\",\"peer-w2\"]", "its host's allowance, as seen here")
+  let off = share_view(jparse("{\"id\":\"c\",\"enabled\":false,\"share\":{\"id\":\"sh-2\",\"borrowed\":true,\"host\":\"peer-w2\"}}"),state,seen,None)
+  debug_assert(!(prop(off,"pausable") is Bool(true)), "turned off by its host: not pausable here")
+  debug_assert(share_view(jparse("{\"id\":\"q\"}"),state,seen,None) is Null, "not shared")
+}

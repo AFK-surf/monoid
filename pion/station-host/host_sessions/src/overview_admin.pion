@@ -2,6 +2,7 @@ import "base_codec"
 import "builders_requested"
 import "host_connects"
 import "host_http"
+import "host_mesh"
 import "host_runtime"
 import "host_upkeep"
 import "sql_db"
@@ -44,31 +45,6 @@ fn read_presence_online(w : World, data : String) -> Bool {
   }
 }
 
-fn redacted_profiles_json(w : World, data : String) -> Array[base_codec::Json] {
-  let out : Array[base_codec::Json] = []
-  let cfg = base_codec::json_obj(read_config_obj(w, data))
-  match base_codec::json_get(cfg, "profiles") {
-    Some(Arr(ps)) => {
-      for p in ps {
-        match p {
-          Obj(fs) => {
-            let clean : Array[(String, base_codec::Json)] = []
-            for pair in fs {
-              let k = pair.0
-              if k == "key" || k == "apiKey" || k == "token" || k == "secret" || k == "env" { continue }
-              clean.push(pair)
-            }
-            out.push(base_codec::json_obj(clean))
-          }
-          _ => ()
-        }
-      }
-    }
-    _ => ()
-  }
-  out
-}
-
 fn connect_session_counts(db : sql_db::Db) -> Map[String, Int] {
   let out : Map[String, Int] = Map::new()
   match db.all("SELECT connect, COUNT(*) AS n FROM sessions WHERE archived_at IS NULL GROUP BY connect", []) {
@@ -93,6 +69,7 @@ fn build_overview_json(
   owner : TurnOwner,
   profile_logins : Option[ProfileLogins] = None,
   machine_logins : Option[host_upkeep::MachineLogins] = None,
+  viewer : Option[host_mesh::Viewer] = None,
 ) -> base_codec::Json {
   let (ptext, popts) = read_decision_policy(w, db, data, ws)
   let arch_base = read_archiving_json(w, data)
@@ -108,6 +85,7 @@ fn build_overview_json(
     _ => 0
   }
   let cloud = read_cloud_doc(w, data)
+  let cfg = base_codec::json_obj(read_config_obj(w, data))
   let ws_id = field(cloud, "workspace")
   let ws_name = field(cloud, "workspace_name")
   let reached = read_presence_online(w, data)
@@ -120,13 +98,15 @@ fn build_overview_json(
   let machine_arr = match machine_logins { Some(ml) => ml.overview_json(w); None => [] }
   base_codec::json_obj([
     ("connects", base_codec::json_arr(connects_arr)),
-    ("profiles", base_codec::json_arr(redacted_profiles_json(w, data))),
+    ("profiles", base_codec::json_arr(profiles_view(w, db, data, owner.borrow.share, match viewer { Some(v) => Some(v.workspace); None => None }))),
     ("counts", base_codec::json_obj([
       ("sessions", base_codec::json_int(total_sessions)),
       ("running", base_codec::json_int(owner.active.length())),
       ("warm", base_codec::json_int(owner.warm.length())),
     ])),
-    ("features", base_codec::json_arr([base_codec::json_str("stationMove")])),
+    // (the station's `beta` features on here, as station/src/features.ts says them: a terminal opened by a member only on
+    // a station updated on the test channel; moving to another station graduated, said for apps from before)
+    ("features", base_codec::json_arr(if terminal_offered(w, data, app_of(owner.assets)) { [base_codec::json_str("terminal"), base_codec::json_str("stationMove")] } else { [base_codec::json_str("stationMove")] })),
     ("archiving", base_codec::json_obj(arch_fields)),
     ("autoChats", base_codec::json_obj([
       ("enabled", base_codec::json_bool(false)),
@@ -145,9 +125,15 @@ fn build_overview_json(
       ("workspaceName", base_codec::json_str(ws_name)),
       ("reached", base_codec::json_bool(reached)),
     ])),
-    ("viewer", base_codec::json_obj([("via", base_codec::json_str("mesh"))])),
+    ("viewer", match viewer {
+      Some(v) => base_codec::json_obj([("via", base_codec::json_str("mesh")), ("email", base_codec::json_str(v.email)), ("name", base_codec::json_str(v.name)), ("role", base_codec::json_str(v.role)), ("workspace", base_codec::json_str(v.workspace)), ("home", base_codec::json_bool(v.home))])
+      None => base_codec::json_obj([("via", base_codec::json_str("mesh"))])
+    }),
     ("updates", base_codec::json_arr(updates_arr)),
     ("processes", base_codec::json_arr([])),
+    // (the Slack people and teams of the viewer this host knows: none yet)
+    ("slackUsers", base_codec::json_arr([])),
+    ("slackTeams", base_codec::json_arr([])),
     ("disk", disk_space_json(data)),
     ("logins", base_codec::json_arr(logins_arr)),
     ("apiProviders", base_codec::json_arr([])),
@@ -160,15 +146,23 @@ fn build_overview_json(
     ("claudeTui", base_codec::json_bool(true)),
     ("continueFailed", base_codec::json_bool(true)),
     ("consoleSignIn", base_codec::json_bool(true)),
+    // A Claude subscription can be given a token `claude setup-token` made rather than signed in (profiles_member.pion:
+    // POST /profiles/claude-token, POST /profiles/:id/login-token).
+    ("claudeTokenSignIn", base_codec::json_bool(true)),
     ("sharing", base_codec::json_bool(true)),
     ("agentEnv", base_codec::json_arr([])),
     ("modelMakers", base_codec::json_obj([])),
     ("contextCaps", base_codec::json_obj([])),
-    ("context", base_codec::json_obj([])),
-    ("diagnostics", base_codec::json_obj([])),
-    ("network", base_codec::json_obj([])),
+    // (how a session whose prompt cache is over goes on, whether its log goes to the cloud, the mesh's congestion
+    // control: config.json, as routes/context.ts, routes/diagnostics.ts and mesh/settings.ts read it)
+    ("context", base_codec::json_obj([
+      ("afreshWhenCold", base_codec::json_bool(prop(cfg, "afreshWhenCold") is Bool(true))),
+      ("afreshAbove", match prop(cfg, "afreshAbove") { Num(n, _) if n >= 0.0 => base_codec::json_num(n); _ => base_codec::json_int(1) }),
+    ])),
+    ("diagnostics", base_codec::json_obj([("logs", base_codec::json_bool(!(prop(prop(cfg, "telemetry"), "logs") is Bool(false))))])),
+    ("network", base_codec::json_obj([("congestion", base_codec::json_str(if field(prop(cfg, "network"), "congestion") == "cubic" { "cubic" } else { "bbr" }))])),
     ("drive", base_codec::json_obj([("roots", base_codec::json_arr([]))])),
-    ("search", base_codec::json_obj([("ready", base_codec::json_bool(true))])),
+    ("search", base_codec::json_obj([("ready", base_codec::json_bool(true)), ("files", base_codec::json_str("walk")), ("personal", base_codec::json_bool(prop(prop(cfg, "search"), "personal") is Bool(true)))])),
     ("move", base_codec::json_obj([("offered", base_codec::json_bool(true))])),
   ])
 }
@@ -190,7 +184,13 @@ fn publish_overview(
   // Publish only to the local-admin SessionEvents stream so the numbered Admin
   // event history (`ready`/`health`, verified by tests/events.mjs) keeps exact IDs.
   let _ = events.send(host_http::Publication::{ name: "overview", data: payload })
-  match member_events { Some(me) => me.tell_overview(payload); None => () }
+  match member_events {
+    Some(me) => {
+      me.tell_overview(payload)
+      me.tell_member_overviews(fn(v : host_mesh::Viewer) -> String { base_codec::json_stringify(build_overview_json(w, db, data, Some(v.workspace), connects, owner, profile_logins=profile_logins, machine_logins=machine_logins, viewer=Some(v))) })
+    }
+    None => ()
+  }
 }
 
 fn admin_get_overview_full(

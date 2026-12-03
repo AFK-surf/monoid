@@ -48,6 +48,8 @@ struct MemberEvents {
   // When someone last followed (or what was taken up was told): a stream may come back within the log's keep.
   mut listened : Int64
   mut next_ping : Int64
+  // What each device's streams were told last of their overview, by device and language (events.ts `overviewKey`).
+  told_overviews : Map[String,String]
 }
 
 fn events_now() -> Int64 { host_shim::wall_ms() }
@@ -67,7 +69,7 @@ fn previous_pid(data : String) -> Option[Int64] {
 // before (`from`) and it is recent; else a run of its own.
 fn open_member_events(data : String, db : sql_db::Db, from : Option[Int64]) -> MemberEvents {
   let run = match station_sys::random_hex(4) { Ok(h) => h; Err(_) => "0" + host_shim::pid().to_string() }
-  let ev = MemberEvents::{data:data,db:db,log:host_http::EventLog::new(run),clients:Map::new(),local_clients:Map::new(),next_local:1L,last_overview:None,overview_seq:0L,live_now:Map::new(),handed:Map::new(),listened:0L,next_ping:0L}
+  let ev = MemberEvents::{data:data,db:db,log:host_http::EventLog::new(run),clients:Map::new(),local_clients:Map::new(),next_local:1L,last_overview:None,overview_seq:0L,live_now:Map::new(),handed:Map::new(),listened:0L,next_ping:0L,told_overviews:Map::new()}
   let file = data + "/run/events.json"
   let text = match station_sys::read_file_strict(file) { Ok(raw) => raw.to_string(); Err(_) => return ev }
   let _ = station_sys::unlink(file)
@@ -176,9 +178,14 @@ fn MemberEvents::open_local(self : MemberEvents, query : String, last_id : Optio
       match self.last_overview { Some(ov) => first.write_string("event: overview\ndata: " + ov + "\n\n"); None => () }
     }
   }
-  // What each session it follows is doing now, before what it does next (sessions/live.ts `subscribe`).
+  // What each session it follows is doing now, before what it does next (sessions/live.ts `subscribe`). Coming back,
+  // one with nothing in flight any more is told to clear: its turn may have ended while it was away, and what it held
+  // of it would stand.
   for key in live {
-    match self.live_now.get(key) { Some(now) => first.write_string("event: live\ndata: " + now.message(key,events_now()) + "\n\n"); None => () }
+    match self.live_now.get(key) {
+      Some(now) => first.write_string("event: live\ndata: " + now.message(key,events_now()) + "\n\n")
+      None => if resumes { first.write_string("event: live\ndata: " + live_clear(key) + "\n\n") }
+    }
   }
   if !out.try_send(first.to_string()) { return 0L }
   let token = self.next_local
@@ -247,7 +254,31 @@ fn MemberEvents::tell_live(self : MemberEvents, session : String, message : Stri
 // and its followers told so (`#live`'s `live_turn_end_k`: `{type:"clear"}`, its `key` beside it).
 fn MemberEvents::end_live(self : MemberEvents, session : String) -> Unit {
   let _ = self.live_now.remove(session)
-  self.tell_live(session, "{\"type\":\"clear\",\"key\":" + base_codec::json_stringify(base_codec::json_str(session)) + "}")
+  self.tell_live(session, live_clear(session))
+}
+
+// Nothing of session `key` in flight (`#live`'s `{type:"clear"}`, its `key` beside it).
+fn live_clear(key : String) -> String { "{\"type\":\"clear\",\"key\":" + base_codec::json_stringify(base_codec::json_str(key)) + "}" }
+
+// Each member stream told its viewer's overview where it changed for them (events.ts `overviewTold`, full overviews:
+// what a stream that asks `overviewPatch` would be told as a patch it is told whole): `of` makes a viewer's, once a
+// device and language however many streams it has.
+fn MemberEvents::tell_member_overviews(self : MemberEvents, of : (host_mesh::Viewer) -> String) -> Unit {
+  let made : Map[String,String] = Map::new()
+  for token in self.clients.keys() {
+    let c = self.clients[token]
+    let key = c.ask.viewer.email + "\u{0}" + c.ask.viewer.workspace + "\u{0}" + c.lang + "\u{0}" + c.ask.viewer.device
+    if !made.contains(key) { made.set(key,of(c.ask.viewer)) }
+  }
+  for token in self.clients.keys() {
+    let c = self.clients[token]
+    let key = c.ask.viewer.email + "\u{0}" + c.ask.viewer.workspace + "\u{0}" + c.lang + "\u{0}" + c.ask.viewer.device
+    let payload = made[key]
+    match self.told_overviews.get(key) { Some(before) if before == payload => (); _ => { let _ = c.ask.more("event: overview\ndata: " + payload + "\n\n",false) } }
+  }
+  // (only of the devices whose streams are open: one that comes again reads its overview as it links)
+  self.told_overviews.clear()
+  for key in made.keys() { self.told_overviews.set(key,made[key]) }
 }
 
 // A stream gone (the plane told it).

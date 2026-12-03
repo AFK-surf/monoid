@@ -2,7 +2,9 @@ import "base_codec"
 import "crypto"
 import "sql_db"
 
-fn usage_reading(info : RateLimitInfo, before : Option[ProfileReading], at : Int64) -> Option[ProfileReading] {
+// The allowance `info` tells at `at`, over what was told of the same login before: seen in a chat (a turn's) or read
+// now (a probe's, accounts/index.ts `#keepTold`).
+fn usage_reading(info : RateLimitInfo, before : Option[ProfileReading], at : Int64, seen : Bool) -> Option[ProfileReading] {
   let windows : Array[QuotaWindow] = []
   let mut changed = false
   let unified = info.unified_windows.unwrap_or(base_codec::json_null())
@@ -34,30 +36,37 @@ fn usage_reading(info : RateLimitInfo, before : Option[ProfileReading], at : Int
   let extra = if info.is_using_overage==Some(true) || info.overage_status==Some("allowed") || info.overage_status==Some("allowed_warning") { Some(true) }
   else if info.overage_disabled_reason.unwrap_or("")!="" { Some(false) }
   else { match before { Some(prev) => prev.extra_usage; None => None } }
-  Some(ProfileReading::{state:"ok",detail:None,windows:windows,checked_at:at,seen_at:at,extra_usage:extra})
+  Some(ProfileReading::{state:"ok",detail:None,windows:windows,checked_at:at,seen_at:if seen { Some(at) } else { None },extra_usage:extra})
 }
 
-fn keep_usage(w : World, db : sql_db::Db, owner : TurnOwner, key : String, turn : String, generation : String, raw : String) -> Result[Unit,sql_db::SqlError] {
+// What a turn's `rate_limit_event` told of its token login's allowance, kept as seen in a chat now: the profile it is
+// of and whether its copies on other stations go by it otherwise now (None: nothing kept).
+fn keep_usage(w : World, db : sql_db::Db, owner : TurnOwner, tokens : TokenQuotas, key : String, turn : String, generation : String, raw : String) -> Result[Option[(String,Bool)],sql_db::SqlError] {
   let info = match RateLimitInfo::from_json(raw) { Ok(info) => info; Err(e) => return Err(reject(e)) }
-  match owner.active.get(key) { Some(r) if r.turn==turn => (); _ => return Ok(()) }
-  let row = match db.first("SELECT profile FROM sessions WHERE key=? AND archived_at IS NULL",[base_codec::json_str(key)])? { Some(r) => r; None => return Ok(()) }
+  match owner.active.get(key) { Some(r) if r.turn==turn => (); _ => return Ok(None) }
+  let row = match db.first("SELECT profile FROM sessions WHERE key=? AND archived_at IS NULL",[base_codec::json_str(key)])? { Some(r) => r; None => return Ok(None) }
   let id = text_column(row,"profile")
-  let profile = match profile_config(w,owner.data,id,"claude") { Ok(p) if !p.machine => p; _ => return Ok(()) }
-  match claude_token(w,profile) { Ok(Some(token)) if crypto::sha256_hex(token.to_bytes()) == generation => (); _ => return Ok(()) }
+  let profile = match profile_config(w,owner.data,id,"claude") { Ok(p) if !p.machine => p; _ => return Ok(None) }
+  match claude_token(w,profile) { Ok(Some(token)) if crypto::sha256_hex(token.to_bytes()) == generation => (); _ => return Ok(None) }
   let pid = base_codec::json_str(id)
   let at = clock_now_ms(w)
+  // (what the transaction kept: whether its copies go by it otherwise now)
+  let moved : Array[Bool] = []
   db.tx(fn(t : sql_db::Db) -> Result[Unit,sql_db::SqlError] {
+    let mut stored : Option[base_codec::Json] = None
     let previous = match t.first("SELECT quota_json FROM profile_status WHERE profile=?",[pid])? {
       Some(r) => match base_codec::json_parse(text_column(r,"quota_json")) {
         Ok(j) => {
           if prop(j,"restricted") is Bool(true) { return Ok(()) }
+          stored = Some(j)
           match ProfileReading::from_json_value(j) { Ok(q) if owner.quota_generation.get(id)==Some(generation) && q.state=="ok" => Some(q); _ => None }
         }
         _ => None
       }
       None => None
     }
-    let q = match usage_reading(info,previous,at) { Some(r) => r; None => return Ok(()) }
+    let q = match usage_reading(info,previous,at,true) { Some(r) => r; None => return Ok(()) }
+    moved.push(quota_moved(stored,q.to_json_value()))
     let ts = sql_db::int64_to_json(at)
     let hh = sql_db::int64_to_json(at/3600000L)
     let _ = t.run("INSERT INTO profile_status(profile,quota_json,quota_at) VALUES(?,?,?) ON CONFLICT(profile) DO UPDATE SET quota_json=excluded.quota_json,quota_at=excluded.quota_at",[pid,base_codec::json_str(q.to_json()),ts])?
@@ -67,6 +76,7 @@ fn keep_usage(w : World, db : sql_db::Db, owner : TurnOwner, key : String, turn 
     let _ = t.run("DELETE FROM profile_quota_hours WHERE profile=? AND hour<?-192",[pid,hh])?
     Ok(())
   })?
-  owner.quota_generation.set(id,generation)
-  Ok(())
+  if moved.length() == 0 { return Ok(None) }
+  tokens.told_now(owner,id,generation)
+  Ok(Some((id,moved[0])))
 }

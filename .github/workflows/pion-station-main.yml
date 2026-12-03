@@ -50,6 +50,7 @@ on:
       - "station/test/mb-fault-lock-and-mesh.test.ts"
       - "station/test/mb-fault-net-and-backpressure.test.ts"
       - "station/side/login-peer-e2e.ts"
+      - "station/side/claude-token-e2e.ts"
       - "station/side/multi-workspace-lock-e2e.ts"
       - "scripts/native.ts"
       - "scripts/acquire-shell-station.sh"
@@ -353,6 +354,90 @@ jobs:
         run: |
           elapsed=$(( $(date +%s) - JOB_START_EPOCH ))
           if [ "$elapsed" -gt 60 ]; then echo "::warning title=CI duration > 60s::station-host-e2e (${{ matrix.shard }}) took ${elapsed}s"; fi
+
+  # A Claude subscription signed in by a `claude setup-token` token on two hosts (station/side/claude-token-e2e.ts with
+  # STILLFAIL_MB_STATION_BIN, its checks unchanged): a dev cloud, a real iroh relay, the owner's real core, a fake
+  # Anthropic and the fake Claude Code. About 30 s once the host is built; apart from station-host-e2e's shards, which
+  # take their 3 minutes.
+  station-host-token:
+    needs: [wait-shell]
+    if: ${{ !cancelled() && contains(fromJSON('["success","skipped"]'), needs.wait-shell.result) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - name: Record job start time
+        run: |
+          now=$(date +%s)
+          echo "JOB_START_EPOCH=$now" >> "$GITHUB_ENV"
+          echo "JOB_END=$(( now + 3 * 60 - 5 ))" >> "$GITHUB_ENV"
+      - uses: actions/checkout@v5
+      - uses: ./.github/actions/setup
+      - id: pion-cas
+        uses: ./.github/actions/pion-cas
+        with: { slot: station-host-token, seed: station-host-engines }
+      - name: Restore pinned host compiler
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/pion-station-toolchain
+          key: pion-station-host-toolchain-${{ runner.os }}-${{ hashFiles('pion/station-host/pion.lock') }}
+          restore-keys: pion-station-host-toolchain-${{ runner.os }}-
+      - name: Build the host and sign a Claude subscription in by a token on two of them
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PION_TOKEN: ${{ secrets.PION_TOKEN }}
+        run: |
+          set -euo pipefail
+          (
+            missing=""
+            for pkg in libcurl4-openssl-dev libsqlite3-dev libssl-dev; do dpkg -s "$pkg" >/dev/null 2>&1 || missing="$missing $pkg"; done
+            if [ -n "$missing" ]; then
+              if [ -f /etc/apt/sources.list.d/ubuntu.sources ]; then
+                apt_parts="$(mktemp -d)"
+                ln -s /etc/apt/sources.list.d/ubuntu.sources "$apt_parts/ubuntu.sources"
+                sudo DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l apt-get -o Dir::Etc::sourcelist=/dev/null -o Dir::Etc::sourceparts="$apt_parts" \
+                  -o APT::Get::List-Cleanup=0 -o Acquire::Retries=1 -o Acquire::http::Timeout=10 update -qq
+              else
+                sudo DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=10 update -qq
+              fi
+              sudo DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l apt-get install -y --no-install-recommends $missing
+            fi
+          ) > "$RUNNER_TEMP/apt.log" 2>&1 & p_apt=$!
+          ( pnpm --dir cloud install --frozen-lockfile --prefer-offline && pnpm --dir client/core-ts install --frozen-lockfile --prefer-offline ) > "$RUNNER_TEMP/pnpm.log" 2>&1 & p_pnpm=$!
+          bash scripts/acquire-shell-station.sh linux-x64 70 > "$RUNNER_TEMP/acq-shell.log" 2>&1 & p_shell=$!
+          export PION_TOOLCHAIN_FILE="$RUNNER_TEMP/host-toolchain"
+          python3 -c 'import tomllib; print(next(p["rev"] for p in tomllib.load(open("pion/station-host/pion.lock","rb"))["package"] if p["name"] == "net"))' > "$PION_TOOLCHAIN_FILE"
+          compiler=$(sh pion/station/scripts/ensure-pionc.sh --print-path)
+          if [ -n "$PION_TOKEN" ]; then
+            export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.https://github.com/.extraheader
+            GIT_CONFIG_VALUE_0="Authorization: Basic $(printf 'x-access-token:%s' "$PION_TOKEN" | base64 -w0)"
+            export GIT_CONFIG_VALUE_0
+          fi
+          export PATH="$(dirname "$compiler"):$PATH"
+          at() { echo "$1 at $(( $(date +%s) - JOB_START_EPOCH ))s"; }
+          wait "$p_shell" || { cat "$RUNNER_TEMP/acq-shell.log"; exit 1; }
+          node scripts/native.ts ensure shell-station:linux-x64 runner:linux-x64 mesh:linux-x64 launcher:linux-x64 pion-reader:linux-x64 iroh-relay:linux-x64 > "$RUNNER_TEMP/natives.log" 2>&1 || { cat "$RUNNER_TEMP/natives.log"; exit 1; }
+          "$(node scripts/native.ts path iroh-relay linux-x64)/iroh-relay" --dev > "$RUNNER_TEMP/relay.log" 2>&1 &
+          at "natives ready"
+          wait "$p_apt" || { cat "$RUNNER_TEMP/apt.log"; exit 1; }
+          export LIBRARY_PATH="$(node scripts/native.ts path shell-station linux-x64)"
+          host_bin="$RUNNER_TEMP/stillfail-station-host-linux-x64"
+          pionc build pion/station-host/host_main -o "$host_bin"
+          at "host built"
+          wait "$p_pnpm" || { cat "$RUNNER_TEMP/pnpm.log"; exit 1; }
+          # (a short WORK: a runner's socket path is at most 108 bytes)
+          STILLFAIL_MB_STATION_BIN="$host_bin" WORK=/tmp/ct node station/side/claude-token-e2e.ts > "$RUNNER_TEMP/token.log" 2>&1 || { cat "$RUNNER_TEMP/token.log"; tail -40 /tmp/ct/token-a/station.log /tmp/ct/token-b/station.log || true; exit 1; }
+          at "checks ended"
+          grep -c '^PASS ' "$RUNNER_TEMP/token.log" | grep -Fx 24
+          ! grep -q '^FAIL ' "$RUNNER_TEMP/token.log"
+      - if: always() && !cancelled()
+        uses: ./.github/actions/pion-cas
+        timeout-minutes: 1
+        with: { mode: save, slot: station-host-token, key: "${{ steps.pion-cas.outputs.key }}", hit: "${{ steps.pion-cas.outputs.hit }}" }
+      - name: Warn if job exceeded 60s budget
+        if: always()
+        run: |
+          elapsed=$(( $(date +%s) - JOB_START_EPOCH ))
+          if [ "$elapsed" -gt 60 ]; then echo "::warning title=CI duration > 60s::station-host-token took ${elapsed}s"; fi
 
   station-host-upkeep:
     needs: [wait-shell]

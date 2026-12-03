@@ -35,6 +35,17 @@ between stations), admin profile sign-ins (`profile_logins.pion`: `POST /admin-a
 `POST /admin-api/profiles/machine`). At a handover it leaves agents' runners running and takes up those it finds
 (`warm.pion` `left_runner`), and adopts jobs the store lists as running.
 
+The overview is one for the station's own door and a member's (`overview_admin.pion`, `profiles_view.pion`: Node's
+`profilesView` shape, which the core's `Overview` shape checks, a member of a joined workspace shown only the copies
+and stations of theirs), told to each member stream's device whenever it changes for them. Members' profile routes
+(`profiles_member.pion`: `GET /overview`, `POST /profiles/claude-token`, `/profiles/:id/login-token`, `/check`,
+`/quota`, `/share`) keep what comes of them on the sessions actor, the store's one writer; what blocks (Anthropic asked
+of a token, `claude auth status`, a `claude setup-token` login's one-turn `claude -p` probe, a copy's host asked
+`share.status`) runs on the wait pool (`profile_jobs.pion`, `claude_token.pion`) and names the member it answers by a
+token alone. A token login's allowance follows accounts/index.ts (`TokenQuotas`: probed at once when none was told of
+this login, by hand a minute after the last, else hourly and not while a turn tells it); one used up or usable again
+raises its share's version (host_upkeep `share_status.pion`) so every copy asks its host again at once.
+
 Profiles shared between stations are host_upkeep's share actor (`share*.pion`, its own thread): it serves `share.*`
 over `PlaneInbox::serve`, tells borrowers on the plane's roster watch, keeps `<data>/share/state.json` and the borrowed
 copies in `config.json` in Node's format, and lends a subscription's login for each process a borrower starts
@@ -153,4 +164,6 @@ CLI cases, to keep each in its 3 minutes) runs the cases the host passes, skippi
 directories named through links, a room outside the data directory, uploads linked to another disk). The cross-engine ones (`cross-engine-*.test.ts`: the real launcher handing a station between
 Node and this host, a chat moved between a Node station and this host) run in its `station-host-engines` job, as does
 `whole-move-workspaces.test.ts`, whose member's door takes the mesh addon (STILLFAIL_MESH_NATIVE); Node's reader is
-given in the release's `main.js`, never as STILLFAIL_PION_READER, which the launcher takes for a front's.
+given in the release's `main.js`, never as STILLFAIL_PION_READER, which the launcher takes for a front's. `station/side/claude-token-e2e.ts`
+with `STILLFAIL_MB_STATION_BIN` (a dev cloud, a real iroh relay, the owner's real core) runs in its own
+`station-host-token` job.
