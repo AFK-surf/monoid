@@ -608,7 +608,9 @@ export const AgentsLive = (control: Control) =>
       const xshare = new ChatShares({
         data, store, cloud,
         prepareIndex: () => shareIndex.request(),
-        previousGone: previous,
+        // Its state.json is read once the one before has exited, not once it was waited for long enough: one still
+        // there may yet write a reply grant.
+        previousGone: prior.exited,
         ask: (station, request) => remote.ask(station, request),
         link: (chat) => hub.link(chat) ?? null,
         linkAt: (station, ws, chat) => hub.linkAt(station, ws, chat) ?? null,

@@ -426,12 +426,13 @@ export class ChatShares {
     return this.time.now() - (state.answered[session]?.[grant] ?? 0) < XSHARE_IDLE_MS;
   }
 
-  /// `station` answered session `session` here for its workspace `as`, and the answer was taken: a kept grant goes on
-  /// from now (one only pending is written once its send returns).
+  /// `station` answered session `session` here for its workspace `as` under a grant kept when it came, and the answer
+  /// was taken: that grant goes on from now (one only pending is written once its send returns).
   private answered(session: string, station: string, as: string) {
     const grant = `${as}/${station}`;
-    if (!this.kept(session, grant)) return;
-    (this.readState().answered[session] ??= {})[grant] = this.time.now();
+    const state = this.readState();
+    if (!(state.replies[session] ?? []).includes(grant)) return;
+    (state.answered[session] ??= {})[grant] = this.time.now();
     void this.writeState().catch(() => undefined);
   }
 
@@ -884,9 +885,13 @@ export class ChatShares {
           throw new Error(this.movedError(handed, to));
         }
       } else if (this.chatWs(to) === targetWs && this.canAnswer(to, peer, as)) {
-        // The grant goes on only once the answer is taken (not one refused, as by an archived chat).
+        // Whether the grant that let it in was kept and live then: one that lapses while the answer is taken still goes
+        // on, or the next answer would be refused.
+        const kept = this.kept(to, `${as}/${peer}`);
         const taken = await this.deps.inbox(peer, request, targetWs);
-        this.answered(to, peer, as);
+        // The grant goes on only once an answer is taken (not one refused, as by an archived chat), and never by a file
+        // staged for it (session.put): the message naming it may still be refused.
+        if (kept && method === "session.message") this.answered(to, peer, as);
         return taken;
       }
     }
