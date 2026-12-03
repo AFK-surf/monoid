@@ -684,13 +684,47 @@ fn ClientCore::roster_added_k(
 /// What `check_added_binding` says in the turn of one the lock has by then as the same person: nothing signed for them.
 let ADDED_ALREADY : String = "lock_added_already"
 
+/// The head an enrollment names of the lock held on (`enrolled`'s `heads`): as a station the lock names last said it
+/// this run, where that is on the chain held (`onChain`: of its genesis, and the very entry where the chain has its
+/// seq, or past the chain's head); else the head held.
+fn ClientCore::enrolled_station_head(self : ClientCore, ws : String, st : lock::LockState) -> String {
+  let entries = self.lock_kept_entries_for(ws)
+  if entries.length() == 0 {
+    return st.head
+  }
+  let c = native_lock_crypto()
+  let genesis = lock_entry_hash(entries[0], c)
+  let top = lock_entry_seq(entries[entries.length() - 1])
+  let heads = self.lock_read_part(ws).heads
+  let ids = st.stations.keys()
+  for i in 0..<ids.length() {
+    match heads.get(ids[i]) {
+      Some(Some(h)) => if h.genesis == genesis {
+        let mut found = false
+        let mut same = false
+        for j in 0..<entries.length() {
+          if lock_entry_seq(entries[j]) == h.seq {
+            found = true
+            same = lock_entry_hash(entries[j], c) == h.hash
+          }
+        }
+        if (found && same) || (!found && h.seq > top) {
+          return h.hash
+        }
+      }
+      _ => ()
+    }
+  }
+  st.head
+}
+
 /// A station's enrollment in a locked workspace (`enrolled`): its commands name the lock's head, which it pins
 /// (`--lock`): the head held here, of a lock on or moved; where none is held on, as the workspace's view says it where
 /// it says it is locked; a head that is no 64-hex hash never.
 fn ClientCore::enrolled_with_head(self : ClientCore, ws : String, made : base_codec::Json) -> base_codec::Json {
   // (the lock held on, or moved, decides; none held on, the view's word where it says the workspace is locked)
   let held = match self.held_lock_state(ws) {
-    Some(st) => if !st.disabled || st.moved.is_some() { Some(st.head) } else { None }
+    Some(st) => if !st.disabled || st.moved.is_some() { Some(self.enrolled_station_head(ws, st)) } else { None }
     None => None
   }
   let head = match held {

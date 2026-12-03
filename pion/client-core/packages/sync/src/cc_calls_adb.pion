@@ -207,6 +207,7 @@ fn ClientCore::adb_sign_k(
   bodies : Array[Array[(String, base_codec::Json)]],
   reason : String,
   k : (Result[Array[base_codec::Json], protocol::CoreError]) -> Unit,
+  may : () -> Option[protocol::CoreError] = fn() -> Option[protocol::CoreError] { None },
 ) -> Unit {
   let host = match self.lock_writes.personal_host {
     Some(h) => h
@@ -232,6 +233,14 @@ fn ClientCore::adb_sign_k(
       finish(Err(signed_out_error(self.lang)))
       return
     }
+    // (what the caller asked under gone while the person was asked: nothing said again, put on or signed)
+    match may() {
+      Some(e) => {
+        finish(Err(e))
+        return
+      }
+      None => ()
+    }
     self.personal_sign_again_k(fence, handle, fn() -> Unit { self.personal_restate_k(fence, handle, fn() -> Unit { self.personal_add_approved_k(fence, handle, fn() -> Unit {
       if self.personal_fence_broken(fence).is_some() {
         finish(Err(signed_out_error(self.lang)))
@@ -251,6 +260,13 @@ fn ClientCore::adb_sign_k(
           finish(Err(self.personal_no_key_err()))
           return
         }
+      }
+      match may() {
+        Some(e) => {
+          finish(Err(e))
+          return
+        }
+        None => ()
       }
       let out : Array[base_codec::Json] = []
       for i in 0..<bodies.length() {

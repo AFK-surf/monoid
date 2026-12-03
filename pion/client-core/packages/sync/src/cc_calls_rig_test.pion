@@ -592,6 +592,7 @@ test "4H-22a R2 rig call: a write carries a key of its own, a 2xx that is no JSO
   rg_must(rg_err(rg_frame(core, 1)) == ("bad_response", i18n::tr("zh", "station.core.invalidReply")), "a 200 that is no JSON is no answer")
   let key = rg_head(heads[heads.length() - 1], "idempotency-key")
   rg_must(match key { Some(k) => k.length() == 32; None => false }, "a write's key of its own")
+  rg_must(rg_head(heads[heads.length() - 1], "stillfail-lang") == Some("zh"), "the person's language")
   let _ = lw_call(core, 2, "device.pairFinish", finish)
   let _ = rt.run_ready()
   rg_must(rg_head(heads[heads.length() - 1], "idempotency-key").is_some(), "each write a key")
@@ -703,9 +704,12 @@ test "4H-22a R2 station.join from a rig: the workspace joined confirmed again an
   // (its permissions moved on and are no longer waiting to be confirmed)
   core.auth.bump_workspace(RG_WS2)
   rg_must(!core.membership.has_pending_auth_confirm(RG_WS2), "not waiting")
+  let cloud = LwCloud::new(rt)
+  cloud.wire(core)
   (h.unseal_held[0])()
   let _ = rt.run_ready()
   rg_must(rg_err(rg_frame(core, 1)).0 == "auth_stale" && rg_held(st, "POST /rigs/") == 0, "stale: nothing sent")
+  rg_must(h.signs == 0 && cloud.asked.length() == 0, "nothing said again, nothing signed: " + h.signs.to_string())
 }
 
 test "4H-22a R2 station.join from a rig: a workspace joined that its view says is locked: the join names its lock's head; a token missing is invalid" {
@@ -792,4 +796,119 @@ test "4H-22a R2 station.join from a rig: the workspace joined confirmed again af
   let _ = rt.run_ready()
   rg_must(rg_held(st, "POST /rigs/") == 0, "nothing sent: " + st.seen.join(" | "))
   rg_must(rg_err(rg_frame(core, 1)).0 == ClientCore::pending_confirm_err().code, "confirmed again")
+}
+
+test "4H-22a R3 rig.decide: her own lock begun anew while the person is asked: nothing said again or signed" {
+  let rt = effect::Runtime::new()
+  let st = LwStation::new(rt)
+  let pseed = lw_seed(223)
+  let (core, h, g) = rg_core(rt, "rg-root-unseal", pseed, st)
+  let cloud = LwCloud::new(rt)
+  cloud.wire(core)
+  h.hold_unseal = true
+  let _ = lw_call(core, 1, "rig.decide", "{\"station\":\"" + LW_WS + "/" + LW_ST + "\",\"request\":\"r1\",\"allow\":true,\"ask\":{\"rig\":\"" + RG_RIG + "\"}}")
+  let _ = rt.run_ready()
+  let _ = rg_person_reads(st, [g])
+  rg_must(h.unseal_held.length() == 1, "asked")
+  let dev : Array[(String, form::Json)] = [("key", lw_s(ed25519_key_id(pseed))), ("id", lw_s(lw_pub_hex(lw_keys().a1_base))), ("label", lw_s("Alice Mac again"))]
+  let g2 = lw_entry(pseed, "person:u-alice", 0, None, 0.0, "genesis", form::Json::Obj([("sub", lw_s("u-alice")), ("device", form::Json::Obj(dev))]))
+  core.person_lock_entries = [form_to_codec(g2)]
+  (h.unseal_held[0])()
+  let _ = rt.run_ready()
+  rg_must(rg_err(rg_frame(core, 1)).0 == "personal_replaced", "replaced")
+  rg_must(h.signs == 0 && cloud.asked.length() == 0 && rg_held(st, "POST /rigs/") == 0, "nothing said again, signed or sent")
+}
+
+test "4H-22a R3 rig.decide: a request refused, its workspace confirmed again before it went: nothing sent" {
+  let rt = effect::Runtime::new()
+  let st = LwStation::new(rt)
+  let (core, _, _) = rg_core(rt, "rg-deny-may", lw_seed(224), st)
+  rg_must(lw_call(core, 1, "rig.decide", "{\"station\":\"" + LW_WS + "/" + LW_ST + "\",\"request\":\"r1\",\"allow\":false}").is_none(), "later")
+  // (its task not run yet)
+  core.auth.bump_workspace(LW_WS)
+  let _ = rt.run_ready()
+  rg_must(rg_held(st, "POST /rigs/") == 0, "nothing sent: " + st.seen.join(" | "))
+  rg_must(rg_err(rg_frame(core, 1)).0.length() > 0, "refused")
+}
+
+test "4H-22a R3 enrollment: the lock held on names the head a station of it said this run where that is on the chain held" {
+  let rt = effect::Runtime::new()
+  let st = LwStation::new(rt)
+  let (core, _, _) = rg_core(rt, "rg-enroll-head", lw_seed(225), st)
+  let held = match core.held_lock_state(LW_WS) { Some(s) => s; None => panic("a lock held") }
+  let g = lw_genesis(lw_keys(), LW_WS)
+  let gh = lw_hash(g)
+  let made = base_codec::json_obj([("command", base_codec::json_str("stillfail join abc"))])
+  let lock_of = fn() -> String { rg_str(core.enrolled_with_head(LW_WS, made), "lock") }
+  rg_must(lock_of() == held.head, "none said: the head held")
+  let ahead = "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+  let heads = core.lock_read_part(LW_WS).heads
+  heads.set(LW_ST, Some(LockHeadSaid::{ seq: 1, hash: ahead, genesis: gh }))
+  rg_must(lock_of() == ahead, "a station's head past the chain held: its own")
+  heads.set(LW_ST, Some(LockHeadSaid::{ seq: 0, hash: ahead, genesis: gh }))
+  rg_must(lock_of() == held.head, "a head off the chain: the head held")
+  heads.set(LW_ST, Some(LockHeadSaid::{ seq: 1, hash: ahead, genesis: ahead }))
+  rg_must(lock_of() == held.head, "another lock's: the head held")
+  heads.set(LW_ST, Some(LockHeadSaid::{ seq: 0, hash: gh, genesis: gh }))
+  rg_must(lock_of() == gh, "the genesis, on the chain: it")
+}
+
+test "4H-22a R3 rig.decide: what it was asked under gone while this device is said again: the grant never signed" {
+  let rt = effect::Runtime::new()
+  let st = LwStation::new(rt)
+  let (core, h, g) = rg_core(rt, "rg-restate-fence", lw_seed(226), st)
+  let cloud = LwCloud::new(rt)
+  cloud.wire(core)
+  let _ = lw_call(core, 1, "rig.decide", "{\"station\":\"" + LW_WS + "/" + LW_ST + "\",\"request\":\"r1\",\"allow\":true,\"ask\":{\"rig\":\"" + RG_RIG + "\"}}")
+  let _ = rt.run_ready()
+  let _ = rg_person_reads(st, [g])
+  rg_must(cloud.asked.length() == 1 && h.signs == 1, "this device said again first")
+  core.auth.bump_workspace(LW_WS)
+  cloud.reply(200, base_codec::json_obj([]))
+  while rg_held(st, "POST /lock/person") > 0 {
+    let _ = rg_answer(st, "POST /lock/person", 200, "{}")
+  }
+  rt.advance(5000)
+  let _ = rt.run_ready()
+  rg_must(h.signs == 1 && rg_held(st, "POST /rigs/") == 0, "the grant never signed: " + h.signs.to_string())
+  rg_must(rg_err(rg_frame(core, 1)).0 == "auth_stale", "stale")
+}
+
+test "4H-22a R3 rig.decide: a request refused, her own lock begun anew before it went: nothing sent" {
+  let rt = effect::Runtime::new()
+  let st = LwStation::new(rt)
+  let pseed = lw_seed(227)
+  let (core, _, _) = rg_core(rt, "rg-deny-root", pseed, st)
+  rg_must(lw_call(core, 1, "rig.decide", "{\"station\":\"" + LW_WS + "/" + LW_ST + "\",\"request\":\"r1\",\"allow\":false}").is_none(), "later")
+  let dev : Array[(String, form::Json)] = [("key", lw_s(ed25519_key_id(pseed))), ("id", lw_s(lw_pub_hex(lw_keys().a1_base))), ("label", lw_s("Alice Mac again"))]
+  let g2 = lw_entry(pseed, "person:u-alice", 0, None, 0.0, "genesis", form::Json::Obj([("sub", lw_s("u-alice")), ("device", form::Json::Obj(dev))]))
+  core.person_lock_entries = [form_to_codec(g2)]
+  let _ = rt.run_ready()
+  rg_must(rg_held(st, "POST /rigs/") == 0, "nothing sent")
+}
+
+test "4H-22a R3 station.join from a rig: the lock of a workspace joined read as `read` reads it, of the cloud where no station answers" {
+  let rt = effect::Runtime::new()
+  let st = LwStation::new(rt)
+  let (core, _, _) = rg_join_core(rt, "rg-join-read", lw_seed(228), st)
+  let hh = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+  let two = "{\"id\":\"" + RG_WS2 + "\",\"name\":\"Two\",\"role\":\"owner\",\"locked\":true,\"lock\":{\"seq\":1,\"hash\":\"" + hh + "\",\"genesis\":\"" + hh + "\"},\"stations\":[{\"id\":\"c1\",\"name\":\"Cedar\"}]}"
+  let _ = core.db.run(sql_workspace_put(), params=[base_codec::json_str(RG_WS2), base_codec::json_str(two), base_codec::json_int64(1001L)])
+  core.set_cloud_op_executor(fn(_sub : String, _m : String, _path : String, _body : Option[base_codec::Json], _may : () -> Bool, k : (Result[base_codec::Json, protocol::CoreError]) -> Unit) -> Unit {
+    k(Ok(base_codec::json_obj([("token", base_codec::json_str("t"))])))
+  })
+  let cloud = LwCloud::new(rt)
+  cloud.wire(core)
+  let _ = lw_call(core, 1, "station.join", "{\"workspace\":\"" + RG_WS2 + "\",\"station\":\"" + LW_WS + "/" + RG_RIG + "\"}")
+  let _ = rt.run_ready()
+  rt.advance(2500)
+  let _ = rt.run_ready()
+  let mut read = false
+  for i in 0..<cloud.asked.length() {
+    let (_, m, path, _) = cloud.asked[i]
+    if m == "GET" && path.contains(RG_WS2) && path.contains("/lock") {
+      read = true
+    }
+  }
+  rg_must(read, "the cloud asked for its lock: " + cloud.asked.length().to_string())
 }

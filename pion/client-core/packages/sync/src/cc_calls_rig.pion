@@ -58,6 +58,10 @@ fn ClientCore::rig_fence_err(self : ClientCore, f : RigFence) -> Option[protocol
   if self.auth.workspace_auth_gen(f.ws) != f.gen {
     return Some(protocol::CoreError::{ code: "auth_stale", message: i18n::tr(self.lang, "core-misc.auth.stale") })
   }
+  // (the person's own lock read as another root than the call was asked under)
+  if f.root.length() > 0 && personal_root_of(self.personal_pinned()) != f.root {
+    return Some(personal_err("personal_replaced", i18n::tr(self.lang, "core-misc.personal.replaced")))
+  }
   match f.target {
     Some((t, gen)) => {
       if !self.choose_ws_held(t) {
@@ -204,7 +208,7 @@ fn ClientCore::rig_sign_k(
       return
     }
     f.root = root
-    self.adb_sign_k(tag, [fields], reason, fn(r : Result[Array[base_codec::Json], protocol::CoreError]) -> Unit {
+    self.adb_sign_k(tag, [fields], reason, may=fn() -> Option[protocol::CoreError] { self.rig_fence_err(f) }, fn(r : Result[Array[base_codec::Json], protocol::CoreError]) -> Unit {
       match r {
         Err(e) => k(Err(self.rig_outside(f.ws, e)))
         Ok(list) => {
@@ -292,6 +296,7 @@ fn ClientCore::rig_call_k(
     headers.push(("content-type", "application/json"))
     headers.push(("idempotency-key", base_codec::hex_encode(self.db.shell.random(16))))
   }
+  headers.push(("stillfail-lang", self.lang))
   let bytes = if read { Bytes::new(0) } else { base_codec::json_stringify(body).to_bytes() }
   let stands = fn() -> Bool { self.account_epoch == epoch && self.auth.workspace_auth_gen(ws) == gen && self.station_read_open(st) && may() }
   let ended = [false]
@@ -301,7 +306,8 @@ fn ClientCore::rig_call_k(
       return
     }
     ended[0] = true
-    // (its timer let go, and with it what it holds of this request)
+    // (its timer let go, and with it what it holds of this request; a request given up on is not taken however it
+    // ends: a transport's request has no way to be cut short from here, `StationTransport.request_k`)
     match timer[0] {
       Some(t) => t.interrupt()
       None => ()
@@ -713,13 +719,14 @@ fn ClientCore::call_rig(self : ClientCore, id : Int64, name : String, params : b
       let request = match self.rig_need(params, "request", false) { Ok(v) => v; Err(e) => return refused(e) }
       let ask = match base_codec::json_get(params, "ask") { Some(base_codec::Json::Null) | None => base_codec::json_obj([]); Some(a) => a }
       let path = "/rigs/requests/" + present::encode_uri_component(request) + "/decide"
+      let f = self.rig_fence(ws)
+      let may = fn() -> Bool { self.rig_fence_err(f).is_none() }
       if !allow {
-        self.rig_call_k(st, "POST", path, base_codec::json_obj([("allow", base_codec::json_bool(false))]), "rig-decide", later)
+        self.rig_call_k(st, "POST", path, base_codec::json_obj([("allow", base_codec::json_bool(false))]), "rig-decide", later, may=may)
         return None
       }
       let text = fn(k : String) -> String { match base_codec::json_get(ask, k) { Some(base_codec::Json::Str(s)) => s; _ => "" } }
       let rig = text("rig")
-      let f = self.rig_fence(ws)
       let (_, rname) = match self.rig_mine(ws, rig) {
         Ok(m) => m
         Err(e) => return refused(e)
@@ -751,7 +758,7 @@ fn ClientCore::call_rig(self : ClientCore, id : Int64, name : String, params : b
         match s {
           Err(e) => later(Err((e, 0)))
           Ok(signed) =>
-          self.rig_call_k(st, "POST", path, base_codec::json_obj([("allow", base_codec::json_bool(true)), ("signed", signed), ("chain", self.rig_chain())]), "rig-decide", later)
+          self.rig_call_k(st, "POST", path, base_codec::json_obj([("allow", base_codec::json_bool(true)), ("signed", signed), ("chain", self.rig_chain())]), "rig-decide", later, may=may)
         }
       })
       None

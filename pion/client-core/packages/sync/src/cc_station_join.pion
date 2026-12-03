@@ -339,7 +339,8 @@ fn ClientCore::join_rig(self : ClientCore, id : Int64, home : String, sid : Stri
 }
 
 /// `enrolled`'s read of the lock first: where workspace `ws` has a lock to read (`lockToRead`: one held on, or its
-/// view naming one), its stations read for `LOCK_ASKED_MS` at most, `k` after (once, whatever the read came to).
+/// view naming one), read as `read` reads it (its stations, the cloud where none of them answered, `read_lock_k`) for
+/// `LOCK_ASKED_MS` at most, `k` after (once, whatever the read came to).
 fn ClientCore::enroll_lock_read_k(self : ClientCore, ws : String, k : () -> Unit) -> Unit {
   let held = match self.held_lock_state(ws) {
     Some(st) => st.head.length() > 0 && !st.disabled
@@ -384,7 +385,7 @@ fn ClientCore::enroll_lock_read_k(self : ClientCore, ws : String, k : () -> Unit
       dk(effect::Exit::Succeeded(()))
     })
   }))
-  self.read_lock_of_k(ws, self.lock_stations(ws), fn(_o : LockReadOut) -> Unit { end() })
+  self.read_lock_k(ws, fn(_o : LockReadOut) -> Unit { end() })
 }
 
 /// What a rig said it joined (`get(answer, "joined") ?? …`): its `joined`, else, where it names its `workspace`, that
