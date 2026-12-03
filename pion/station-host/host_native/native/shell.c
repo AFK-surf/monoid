@@ -60,3 +60,51 @@ void upkeep_search_close(void) {
     notices = -1;
     host_release_shell();
 }
+
+// station_cloud's files are read and removed strictly: only a file that is not there is none. Any other failure (no
+// permission, a directory, a path through a file, I/O) is told, never taken for a file that is absent.
+
+// The longest a Pion String (an Int) can hold: whatever write_private_text wrote reads back whole.
+#define HOST_READ_MOST ((size_t)INT32_MAX)
+
+// The whole of a regular file of at most HOST_READ_MOST bytes (malloc'd, its size in *len), or NULL with *len 0 when
+// it is not there and -1 else. O_NONBLOCK keeps a FIFO from holding the open; fstat then refuses it.
+char *host_read_regular(const char *path, int64_t *len) {
+    *len = -1;
+    int fd;
+    do fd = open(path, O_RDONLY | O_CLOEXEC | O_NONBLOCK); while (fd < 0 && errno == EINTR);
+    if (fd < 0) {
+        if (errno == ENOENT) *len = 0;
+        return NULL;
+    }
+    struct stat st;
+    size_t cap = 0, n = 0;
+    char *buf = NULL;
+    if (fstat(fd, &st) == 0 && S_ISREG(st.st_mode) && st.st_size >= 0 && (uint64_t)st.st_size <= HOST_READ_MOST) {
+        cap = (size_t)st.st_size + 1;
+        buf = malloc(cap);
+        while (buf) {
+            if (n == cap) {
+                if (cap > HOST_READ_MOST) { free(buf); buf = NULL; break; }
+                size_t grown = cap > (HOST_READ_MOST + 1) / 2 ? HOST_READ_MOST + 1 : cap * 2;
+                char *more = realloc(buf, grown);
+                if (!more) { free(buf); buf = NULL; break; }
+                buf = more;
+                cap = grown;
+            }
+            ssize_t got = read(fd, buf + n, cap - n);
+            if (got < 0 && errno == EINTR) continue;
+            if (got < 0) { free(buf); buf = NULL; break; }
+            if (got == 0 && n > HOST_READ_MOST) { free(buf); buf = NULL; break; }
+            if (got == 0) { *len = (int64_t)n; break; }
+            n += (size_t)got;
+        }
+    }
+    close(fd);
+    return buf;
+}
+
+// 1 when `path` is gone (removed now or not there), 0 when it could not be removed.
+int host_remove_file(const char *path) {
+    return unlink(path) == 0 || errno == ENOENT;
+}

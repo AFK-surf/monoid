@@ -777,7 +777,7 @@ pub fn handle_whole_peer_lock_sync(
     fn(entries : Array[base_codec::Json]) -> Result[station_mesh::LockWriteResult, String] {
       let form_entries = parse_wire_entries(entries)?
       if locked_opt is None {
-        match cloud.lock_off(ws=ws_opt) {
+        match cloud.lock_off_checked(ws=ws_opt)? {
           Some(off) => {
             if off.entries.length() == 0 || form_entries.length() == 0 || (station_cloud::entry_prev(form_entries[0]) is None) {
               return Err("this station has no workspace lock")

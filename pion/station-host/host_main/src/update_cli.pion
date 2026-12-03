@@ -1,0 +1,266 @@
+import "base_codec"
+import "host_http"
+import "host_upkeep"
+import "json"
+import "station_cli"
+import "station_common"
+import "station_ops"
+import "station_sys"
+
+extern "C" fn usleep(us : Int) -> Int
+
+fn sleep_ms_posix(ms : Int64) -> Unit {
+  let mut left = ms
+  while left > 0L {
+    let step = if left > 100L { 100L } else { left }
+    let _ = usleep((step * 1000L).to_int())
+    left = left - step
+  }
+}
+
+fn ops_fs_err(code : Int, msg : String) -> station_ops::FsErr {
+  if code == -2 {
+    station_ops::FsErr::NotFound
+  } else if code == -3 {
+    station_ops::FsErr::PermissionDenied(msg)
+  } else {
+    station_ops::FsErr::Other(msg)
+  }
+}
+
+fn parse_stat_meta(raw : String) -> Result[station_ops::FileMeta, station_ops::FsErr] {
+  let parts = raw.split("|")
+  if parts.length() < 7 {
+    return Err(station_ops::FsErr::Other("invalid stat: " + raw))
+  }
+  let kind = parts[0]
+  let size = base_codec::parse_int64_str(parts[1]).unwrap_or(0L)
+  let mtime = base_codec::parse_int64_str(parts[3]).unwrap_or(0L)
+  let ino = base_codec::parse_int64_str(parts[5]).unwrap_or(0L)
+  let mode = base_codec::parse_int64_str(parts[6]).unwrap_or(0L).to_int()
+  Ok(station_ops::FileMeta::{
+    size: size,
+    mtime_ms: mtime,
+    mtime_exact: parts[3],
+    ino: ino,
+    mode: mode,
+    is_dir: kind == "dir",
+    is_file: kind == "file",
+    is_link: kind == "link",
+  })
+}
+
+fn build_host_ops_fs(w : World) -> station_ops::OpsFs {
+  station_ops::OpsFs::{
+    read_bytes: fn(p : String) -> Result[Bytes, station_ops::FsErr] {
+      match station_sys::read_file_strict(p) {
+        Ok(b) => Ok(b)
+        Err(station_sys::StrictReadErr::NotFound) => Err(station_ops::FsErr::NotFound)
+        Err(station_sys::StrictReadErr::PermissionDenied) => Err(station_ops::FsErr::PermissionDenied("read denied: " + p))
+        Err(_) => Err(station_ops::FsErr::Other("read failed: " + p))
+      }
+    },
+    write_bytes: fn(p : String, data : Bytes, mode : Int) -> Result[Unit, station_ops::FsErr] {
+      if station_sys::write_file_atomic(p, data, mode=mode) {
+        Ok(())
+      } else {
+        Err(station_ops::FsErr::Other("write failed: " + p))
+      }
+    },
+    stat: fn(p : String) -> Result[station_ops::FileMeta, station_ops::FsErr] {
+      match station_sys::stat_raw_err(p) {
+        Ok(raw) => parse_stat_meta(raw)
+        Err(c) => Err(ops_fs_err(c, "stat failed: " + p))
+      }
+    },
+    lstat: fn(p : String) -> Result[station_ops::FileMeta, station_ops::FsErr] {
+      match station_sys::lstat_raw_err(p) {
+        Ok(raw) => parse_stat_meta(raw)
+        Err(c) => Err(ops_fs_err(c, "lstat failed: " + p))
+      }
+    },
+    readlink: fn(p : String) -> Result[String, station_ops::FsErr] {
+      match station_sys::readlink(p) {
+        Some(t) => Ok(t)
+        None => Err(station_ops::FsErr::Other("readlink failed: " + p))
+      }
+    },
+    realpath: fn(p : String) -> Result[String, station_ops::FsErr] {
+      match station_sys::realpath_err(p) {
+        Ok(t) => Ok(t)
+        Err(c) => Err(ops_fs_err(c, "realpath failed: " + p))
+      }
+    },
+    mkdir_p: fn(p : String) -> Result[Unit, station_ops::FsErr] {
+      if fs_mkdir_p(w, p) { Ok(()) } else { Err(station_ops::FsErr::Other("mkdir failed: " + p)) }
+    },
+    rename: fn(src : String, dst : String) -> Result[Unit, station_ops::FsErr] {
+      if fs_rename(w, src, dst) { Ok(()) } else { Err(station_ops::FsErr::Other("rename failed: " + src)) }
+    },
+    remove: fn(p : String) -> Result[Unit, station_ops::FsErr] {
+      if station_sys::unlink(p) || station_sys::rmdir(p) || !fs_exists(w, p) {
+        Ok(())
+      } else {
+        Err(station_ops::FsErr::Other("remove failed: " + p))
+      }
+    },
+    truncate: fn(p : String, size : Int64) -> Result[Unit, station_ops::FsErr] {
+      if station_sys::truncate_in_place(p, size=size) {
+        Ok(())
+      } else {
+        Err(station_ops::FsErr::Other("truncate failed: " + p))
+      }
+    },
+    readdir: fn(p : String) -> Result[Array[String], station_ops::FsErr] {
+      if !fs_exists(w, p) { return Err(station_ops::FsErr::NotFound) }
+      Ok(fs_list_dir(w, p))
+    },
+    rotate_in_place_native: None,
+  }
+}
+
+fn cli_http_via_curl(req : station_cli::CliHttpRequest) -> Result[station_cli::CliHttpResponse, String] {
+  let hb = StringBuilder::new()
+  for i in 0..<req.headers.length() {
+    let (k, v) = req.headers[i]
+    if i > 0 { hb.write_string("\n") }
+    hb.write_string(k + ": " + v)
+  }
+  let body_str = match req.body {
+    Some(b) => b.to_string()
+    None => ""
+  }
+  let len = ptr_alloc(4L)
+  let code = ptr_alloc(4L)
+  ptr_write_i32(len, 0L, 0)
+  ptr_write_i32(code, 0L, 0)
+  let p = host_cli_http(req.url.as_cstr(), hb.to_string().as_cstr(), body_str.as_cstr(), len, code)
+  let status = ptr_read_i32(code, 0L)
+  let n = ptr_read_i32(len, 0L)
+  ptr_free(len)
+  ptr_free(code)
+  if ptr_is_null(p) {
+    return Err(req.url + ": network error")
+  }
+  let raw = bytes_from_ptr(p, n)
+  ptr_free(p)
+  Ok(station_cli::CliHttpResponse::{ status: status, headers: [], body: raw })
+}
+
+fn build_host_cli_ports(w : World, default_app : String) -> station_cli::CliPorts {
+  let ops_fs = build_host_ops_fs(w)
+  let cloud_fs = station_cli::cloud_fs_from_ops(ops_fs)
+  let key_fs = station_cli::key_fs_from_ops(ops_fs, fn(n : Int) -> Result[Bytes, String] { station_sys::random_bytes(n) })
+  let os = match station_sys::os_name() {
+    "darwin" => station_ops::PlatformOs::Macos
+    "win32" => station_ops::PlatformOs::Windows
+    _ => station_ops::PlatformOs::Linux
+  }
+  let arch = station_sys::arch_name()
+  let tmp = env_get(w, "TMPDIR").unwrap_or("/tmp")
+  station_cli::CliPorts::{
+    fs: ops_fs,
+    cloud_fs: cloud_fs,
+    key_fs: key_fs,
+    http: cli_http_via_curl,
+    now_ms: fn() -> Int64 { clock_now_ms(w) },
+    pid_alive: fn(pid : Int) -> Bool { pid > 0 && station_sys::proc_kill(pid, station_sys::SIG_PROBE, false) == 0 },
+    is_launcher: fn(_pid : Int) -> Bool { false },
+    ask_launcher_hup: fn(_pid : Int) -> Result[Unit, String] { Err("no launcher") },
+    wait_for_file: fn(_p : String, _ms : Int64) -> Option[String] { None },
+    touch_file: fn(_p : String, _ms : Int64) -> Unit { () },
+    sleep_ms: sleep_ms_posix,
+    self_pid: getpid(),
+    platform_os: os,
+    arch: arch,
+    sep: "/",
+    default_app: default_app,
+    verify_fn: None,
+    random_hex: fn(n : Int) -> String {
+      match station_sys::random_bytes(n) {
+        Ok(b) => station_sys::hex_encode(b)
+        Err(_) => "0000000000000000"
+      }
+    },
+    tmpdir: tmp,
+    copy_dir: None,
+    extract_archive: None,
+    remove_tree: None,
+    mkdir_exclusive: Some(fn(dir : String, _mode : Int) -> Result[Unit, String] {
+      if station_sys::mkdir_exclusive(dir) {
+        Ok(())
+      } else {
+        Err("mkdir_exclusive failed: " + dir)
+      }
+    }),
+    symlink_dir: None,
+    heap_stats: None,
+    caller_cwd: station_sys::getcwd().unwrap_or("."),
+    run_git: None,
+    same_cloneable_volume: None,
+    clone_file: None,
+    clone_tree: None,
+    is_executable: None,
+    warm_os: None,
+  }
+}
+
+fn collect_update_env(w : World) -> Map[String, String] {
+  let env : Map[String, String] = Map::new()
+  for k in ["STILLFAIL_RELEASE_KEYS", "STILLFAIL_CONFIG", "STILLFAIL_LANG", "LANG", "LC_ALL", "HOME", "TMPDIR"] {
+    match env_get(w, k) {
+      Some(v) if v.length() > 0 => env.set(k, v)
+      _ => ()
+    }
+  }
+  env
+}
+
+fn strip_trailing_nl(s : String) -> String {
+  if s.ends_with("\n") { s.slice(0, s.length() - 1) } else { s }
+}
+
+fn update_i18n_for(w : World, data : String, env : Map[String, String]) -> station_ops::I18nState {
+  let i18n = station_ops::I18nState::new()
+  let cfg_path = env.get("STILLFAIL_CONFIG").unwrap_or(data + "/config.json")
+  let cfg_lang = match fs_read(w, cfg_path) {
+    Ok(t) => match base_codec::json_parse(t) {
+      Ok(j) => station_common::json_str_field(j, "language")
+      Err(_) => None
+    }
+    Err(_) => None
+  }
+  let raw = match cfg_lang {
+    Some(l) if l.length() > 0 => l
+    _ => env.get("STILLFAIL_LANG").unwrap_or(env.get("LANG").unwrap_or("en"))
+  }
+  i18n.lang = if raw.starts_with("zh") { station_ops::Lang::Zh } else { station_ops::Lang::En }
+  i18n
+}
+
+/// Delegate `stillfail update` directly to `station_cli::run_update_command` (supports delta,
+/// OVERRIDE, `--apply-delta`, `--replace-*`, `--beta`/`--stable`, `--json`, i18n, 15 s/16 MiB).
+fn run_update_cli(w : World, args : Array[String], data : String) -> Int {
+  let cli_args : Array[String] = []
+  for i in 1..<args.length() { cli_args.push(args[i]) }
+  let env = collect_update_env(w)
+  let as_json = args.contains("--json")
+  let i18n = update_i18n_for(w, data, env)
+  let ports = build_host_cli_ports(w, opt(args, "--app").unwrap_or("."))
+  let res = station_cli::run_update_command(cli_args, data, env, i18n, as_json, ports)
+  if res.stdout.length() > 0 { io_println(w, strip_trailing_nl(res.stdout)) }
+  if res.stderr.length() > 0 { io_eprintln(w, strip_trailing_nl(res.stderr)) }
+  res.exit_code
+}
+
+/// Off-HTTP-actor `POST /admin-api/updates/check` via `Handler::Later` -> `AdminPool` -> `UpkeepHandle`.
+fn register_updates_check(w : World, routes : host_http::Routes, data : String, pool : AdminPool, local_admin : Bool) -> Unit {
+  if !local_admin { return }
+  routes.add("POST", "/admin-api/updates/check", host_http::Route::Handle(fn(_ : host_http::Request) -> host_http::Handler {
+    host_http::Handler::Later(fn(_ : json::JsonValue, done : host_http::Pending) -> Unit {
+      let home = parts_home_ws(w, data)
+      let viewer = host_upkeep::UpkeepViewer::{ workspace: home, home: true, scopes: ["write"], email: "", lang: "", manage: true }
+      submit_or_503(pool, AdminTask::CheckUpdates(viewer, done), done)
+    })
+  }))
+}

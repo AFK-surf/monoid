@@ -2678,3 +2678,237 @@ test("Sub-suite 16: fonts, files' tabs, share-in and a preset whole TS vs Pion (
   setCurrent("zh");
   counts.suite16 = n;
 });
+
+// ---------------------------------------------------------------------------
+// Sub-suite 17 (4H-16a): a station's files as they are browsed (`drive-browse.ts` `Browsing`: the `driveBrowse` topic's
+// value and `drive.browse` / `drive.arrange` / `drive.name` / `drive.moves` / `files.go`, run step by step through
+// one Browsing on each side, with whom each call tells), the `connects` topic of a live TypeScript `Core` fed the same
+// station, a station's login as its card shows it (`machine-logins.ts` `loginShown`, #9987's `stationOnly`) and what a
+// UI says of itself (`calls.ts` `client.metric`'s attributes, `ui-faults.ts`' categories).
+// ---------------------------------------------------------------------------
+test("Sub-suite 17: driveBrowse, connects, loginShown and client reports TS vs Pion (fixed + fuzz, all 5 languages)", async () => {
+  const browseTs = await import("../../../client/core-ts/src/drive-browse.ts");
+  const driveTs = await import("../../../client/core-ts/src/drive.ts");
+  const loginsTs = await import("../../../client/core-ts/src/station/machine-logins.ts");
+  const faultsTs = await import("../../../client/core-ts/src/ui-faults.ts");
+  const callsTs = await import("../../../client/core-ts/src/core/calls.ts");
+  const rng = makeRng(Number(process.env.L3_SEED ?? 0x17a));
+  const per = Number(process.env.L3_BROWSE_N ?? 60);
+  const n = { runs: 0, steps: 0, connects: 0, logins: 0, reports: 0 };
+  const LANGS = ["zh", "zh-TW", "en", "ja", "ko"];
+  // ── driveBrowse ──
+  const NAMES = ["a.txt", "B.txt", "file10.md", "file2.md", "file02.md", "File1.MD", ".env", ".git", "src", "docs", "中文.pdf", "x", "img.png", "img.PNG", "a b", "zeta", "Alpha", "2020", "10", "readme", "v1.2.3.tar.gz", "..", "ä.txt"];
+  const ST = "ws/a";
+  const entriesOf = () => {
+    const out = [];
+    const used = new Set();
+    for (let k = rng.int(0, 9); k > 0; k--) {
+      const name = rng.pick(NAMES);
+      if (used.has(name)) continue;
+      used.add(name);
+      out.push({ name, dir: rng.next() < 0.35, size: rng.pick([0, 1, 10, 4096, rng.int(0, 1e6)]), mtime: rng.pick([0, 1, 1700000000000, rng.int(0, 1e12)]) });
+    }
+    return out;
+  };
+  const folderTree = (root) => {
+    const folders = {};
+    const fill = (path, depth) => {
+      if (rng.next() < 0.12) return;
+      const es = entriesOf();
+      folders[`${ST}\n${root}\n${path}`] = es;
+      if (depth < 2) for (const e of es) if (e.dir && rng.next() < 0.7) fill(path ? `${path}/${e.name}` : e.name, depth + 1);
+    };
+    fill("", 0);
+    return folders;
+  };
+  const pathsOf = (folders) => Object.keys(folders).map((k) => k.split("\n")[2]);
+  const KEYS = [...browseTs.KEYS, "mod+x", "Tab", "shift+Period"];
+  for (const lang of LANGS) {
+    for (let i = 0; i < per; i++) {
+      const root = rng.pick(["/", "/home/lin", "C:\\"]);
+      const folders = folderTree(root);
+      const paths = pathsOf(folders);
+      const pathPick = () => rng.pick([...paths, "nope", "src/zz", ""]);
+      const owner = rng.pick(["page", "tab"]);
+      const place = rng.pick(["left", "right"]);
+      const topic = () => ({ topic: "driveBrowse", owner, place, view: rng.pick(["columns", "tree", "list", "grid"]), station: ST, root, path: pathPick(), ...(rng.next() < 0.5 ? { write: true } : {}) });
+      const probes = [topic(), topic(), { ...topic(), owner: "other" }, { ...topic(), place: "elsewhere" }, { ...topic(), root: "/other" }];
+      const stations = { ws: [{ station: ST, name: "Mac", home: "/Users/lin" }, { station: "ws/b", name: "Linux box", home: null }, { station: "ws/c", name: "c", home: "C:\\Users\\lin" }] };
+      let views = rng.pick([{}, { sort: "time" }, { sort: "size-down", hidden: "shown" }, { sort: "kind" }, { sort: "bogus-down" }, { hidden: "no" }]);
+      const steps = [];
+      let now = 1_000_000;
+      const nameIn = (folder) => rng.pick([...(folders[`${ST}\n${root}\n${folder}`] ?? []).map((e) => e.name), "nope"]);
+      const add = (s) => steps.push({ now, ...s });
+      add({ op: "started", place });
+      for (let k = rng.int(4, 18); k > 0; k--) {
+        now += rng.pick([0, 50, 400, 999, 1001, 5000]);
+        const t = topic();
+        const roll = rng.next();
+        if (roll < 0.25) add({ op: "view", topic: t });
+        else if (roll < 0.75) {
+          const act = rng.pick(["at", "press", "press", "choose", "menu", "clear", "key", "key", "key", "type", "opened", "tree", "width", "widths", "bogus", ""]);
+          const folder = rng.pick([t.path, ...paths]);
+          const params = { ...t, act, folder, name: nameIn(folder), key: rng.pick(KEYS), letter: rng.pick(["a", "F", "z", "中", "1", "."]), mod: rng.next() < 0.3, shift: rng.next() < 0.3, open: rng.pick([true, false, undefined, "x"]), width: rng.pick([120, 0, -3, 240.5, "9", 99.4999]) };
+          if (rng.next() < 0.05) delete params.owner;
+          if (rng.next() < 0.05) delete params.station;
+          if (rng.next() < 0.05) params.root = 4;
+          if (rng.next() < 0.05) delete params.place;
+          if (rng.next() < 0.05) delete params.name;
+          add({ op: "call", name: "drive.browse", params });
+        } else if (roll < 0.82) add({ op: "call", name: "drive.arrange", params: { by: rng.pick(["name", "time", "size", "kind", "zzz", undefined]), down: rng.pick([true, false, undefined, 1]), hidden: rng.pick([true, false, undefined]) } });
+        else if (roll < 0.88) {
+          const folder = rng.pick(paths);
+          add({ op: "call", name: "drive.name", params: { name: rng.pick(["新建文件夹", "untitled folder", "a.txt", "file2.md", "src", "", 3]), ...(rng.next() < 0.7 ? { station: ST, root, path: folder } : {}), taken: rng.pick([undefined, ["untitled folder", "Untitled Folder 2", 4], ["a 2.txt"]]), beside: rng.next() < 0.5, dir: rng.next() < 0.3 } });
+        } else if (roll < 0.94) {
+          const win = root === "C:\\";
+          const abs = () => rng.pick(win ? ["C:\\a\\b.txt", "C:\\src", "D:\\x\\y", "c:\\SRC\\z", "C:\\"] : ["/home/lin/a.txt", "/home/lin/src", "/tmp/x", "/home/lin", "/home/lin/src/deep/q"]);
+          const items = Array.from({ length: rng.int(0, 4) }, () => ({ station: rng.pick([ST, ST, "ws/b"]), root: rng.pick([root, "/tmp", "C:\\src", "D:\\"]), abs: abs(), name: rng.pick(["b.txt", "src", "y", "z", "q"]) }));
+          add({ op: "call", name: "drive.moves", params: { items, into: rng.next() < 0.05 ? {} : { station: ST, root, path: pathPick() }, anywhere: rng.next() < 0.5 } });
+        } else if (roll < 0.98) {
+          const typed = rng.pick(["~", "", "~/Projects", "mac:~/x", "Linux box:/etc", "lin:", "c:", "C:", "C:\\Win", "C:/a", "sub/dir/", "/abs/path", "Mac: /x/y/", "nope:/a", "~\\w", "  ~/z  ", "x:abc"]);
+          add({ op: "call", name: "files.go", params: { workspace: rng.pick(["ws", "ws", "", "zz"]), station: rng.pick([ST, "ws/b", "ws/c", ""]), abs: rng.pick(["/home/lin/src", "C:\\Users", "", "/"]), typed } });
+        } else add({ op: rng.pick(["started", "stopped"]), place: rng.pick([place, "elsewhere"]) });
+      }
+      add({ op: "stopped", place });
+      add({ op: "view", topic: topic() });
+      // The TypeScript Browsing, step by step.
+      const ts = [];
+      let told = [];
+      let kept = false;
+      let clock = 0;
+      const b = new browseTs.Browsing({
+        prefs: () => ({ driveViews: views }),
+        setPrefs: (patch) => {
+          kept = true;
+          const next = { ...views };
+          for (const [k, v] of Object.entries(patch.driveViews)) {
+            if (v === null) delete next[k];
+            else next[k] = v;
+          }
+          views = next;
+        },
+        entries: (station, r, path) => folders[`${station}\n${r}\n${path}`]?.map((e) => ({ ...e, kind: e.dir ? "folder" : driveTs.kindOf(e.name) })) ?? null,
+        stations: (ws) => stations[ws] ?? [],
+        now: () => clock,
+        newId: () => "n",
+        invalid: (what) => new Error(what),
+        changed: (pick) => {
+          probes.forEach((p, i) => {
+            if (pick(p) && !told.includes(i)) told.push(i);
+          });
+        },
+        countText: (folders_, files, hiddenOnly) => driveTs.driveCount(folders_, files, hiddenOnly, lang),
+      });
+      const firstViews = views;
+      for (const s of steps) {
+        clock = s.now;
+        if (s.op === "view") ts.push(b.view(s.topic));
+        else if (s.op === "started") (b.started(s.place), ts.push(null));
+        else if (s.op === "stopped") (b.stopped(s.place), ts.push(null));
+        else {
+          told = [];
+          kept = false;
+          try {
+            const ok = b.call(s.name, s.params);
+            const out = { ok: ok === undefined ? null : ok, told: told.sort((x, y) => x - y) };
+            ts.push(kept ? { ...out, viewsChanged: true } : out);
+          } catch (e) {
+            ts.push({ error: e.message });
+          }
+        }
+      }
+      const pi = await rpc.call("browse.run", { lang, views: firstViews, folders, stations, probes, steps: steps.map((s) => JSON.parse(JSON.stringify(s))) });
+      // (whether the order was kept anew is said by both: Pion by the patch it gives, TS by the prefs it set)
+      for (let k = 0; k < steps.length; k++) {
+        const t = ts[k];
+        const p = pi[k];
+        const tsKept = !!(t && typeof t === "object" && "viewsChanged" in t);
+        const piKept = !!(p && typeof p === "object" && "views" in p);
+        assert.equal(piKept, tsKept, `step ${k} the order kept anew ${JSON.stringify(steps[k])}`);
+        if (tsKept) delete t.viewsChanged;
+        if (piKept) delete p.views;
+        assertExact(t, p, `browse ${lang} step ${k} ${JSON.stringify(steps[k])} of ${JSON.stringify({ root, folders: Object.keys(folders) })}`);
+        n.steps++;
+      }
+      n.runs++;
+    }
+  }
+  // ── connects, of a live TypeScript core ──
+  for (const lang of LANGS) {
+    for (let i = 0; i < 4; i++) {
+      const variant = { st: i % 3, mine: rng.next() < 0.5, none: i === 3 && lang === "en", offline: i === 2 && lang === "ja" };
+      setCurrent(lang);
+      const answers = stationBase();
+      const first = await stationStarted(stationBase());
+      const s0 = first.host.nowMs();
+      first.core.close();
+      const ov = variant.none ? null : overviewOf(s0, variant.st);
+      if (ov !== null) {
+        // (the ways a list reads one: a creator the viewer is, another's, none; Slack apps no connect took; no profiles)
+        ov.connects = ov.connects.map((c, k) => (k === 1 ? { ...c, createdBy: { id: "A@X.com", name: "Me" } } : k === 2 ? { ...c, createdBy: undefined } : k === 3 ? { ...c, createdBy: { id: "bo@example.com", name: "Bo" } } : c));
+        if (rng.next() < 0.3) ov.slackApps = [];
+        if (rng.next() < 0.3) ov.profiles = [];
+        answers["GET /overview"] = ov;
+      } else delete answers["GET /overview"];
+      const members = [{ sub: "s1", email: "a@x.com", name: "Lin", picture: "https://p/l.png" }, { sub: "s2", email: "Bo@Example.com", name: "" }];
+      const { host, core } = await stationStarted(answers, 0, undefined, (s) => {
+        s.cloud.also = { members };
+        if (variant.offline) {
+          s.gate.stream = "fail";
+          s.cloud.online = false;
+        }
+      });
+      try {
+        await host.settle();
+        await host.time.pass(60_000 - (host.nowMs() % 60_000) + 1);
+        host.takeEmitted();
+        const ui = core.connect();
+        core.receive(ui, { kind: "subscribe", id: 2, subscribe: { topic: "connects", scope: "ws", ...(variant.mine ? { mine: true } : {}) } });
+        await host.settle();
+        await host.settle();
+        let got;
+        for (const [, m] of host.takeEmitted()) {
+          if (m.id !== 2) continue;
+          if ("value" in m) got = m.value;
+          else if ("delta" in m) got = applyOps(got, m.delta);
+        }
+        const now = host.nowMs();
+        const pi = await rpc.call("connects.view", { lang, now, offsetMin: host.utcOffsetMin(now), me: got?.me?.email ?? null, members, mine: variant.mine, stations: [{ station: "ws/st", name: "studio", online: !variant.offline, overview: variant.offline ? null : ov, ...(variant.none ? { refused: { status: 404, body: JSON.stringify({ error: "no" }) } } : {}) }] });
+        assertSame(got, pi, `connects ${lang} ${JSON.stringify(variant)}`);
+        n.connects++;
+      } finally {
+        core.close();
+      }
+    }
+  }
+  setCurrent("zh");
+  // ── a station's login as its card shows it ──
+  const URLS = ["https://accounts.google.com/o/oauth2/auth?x=1", "http://127.0.0.1:53682/auth?state=S7aTe", "https://localhost:8443/start", "https://LOCALHOST/x", "https://user@127.0.0.1:9/", "https://[::1]:80", "https://[::1]x", "https://localhost.evil.com/", "https://127.0.0.1.nip.io/", "http://idp.lan/", "https://u:p@localhost", "https://x@y@localhost/", "https://localhost?q", "https://localhost#h", "https://localhost:abc/", "ftp://localhost", undefined, 3];
+  for (const lang of LANGS) {
+    for (let i = 0; i < per * 2; i++) {
+      const l = { id: rng.pick(["l1", 4]), name: rng.pick(["rclone", "gcloud", ""]), command: rng.pick([["rclone", "config"], "x y", undefined]), state: rng.pick(["browser", "starting", "code", "done", "failed", "cancelled", "verifying", "input"]), step: rng.pick(["open", "loopback", "device", "terminal", undefined]), url: rng.pick(URLS), codeUrl: rng.pick(URLS), domain: rng.pick(["127.0.0.1:53682", undefined]), code: rng.pick(["ABCD-1234", undefined]), waiting: rng.next() < 0.3, paste: rng.next() < 0.3, browser: rng.next() < 0.5, screen: rng.pick(["s1", undefined]), endedAt: rng.pick([undefined, null, 5]), timedOut: rng.next() < 0.2, by: { email: "a@x.com", name: rng.pick(["张三", ""]) }, startedAt: 3, expiresAt: 4, callback: rng.pick([undefined, { port: 8085 }]), byCode: rng.next() < 0.2, error: rng.pick([undefined, "boom"]) };
+      setCurrent(lang);
+      const ts = loginsTs.loginShown(l, "ws/st", "studio", 1_700_000_000_000, 480, false, null);
+      assertExact(ts, await rpc.call("machine.loginShown", { lang, login: l, station: "ws/st", stationName: "studio", now: 1_700_000_000_000, offsetMin: 480 }), `loginShown ${lang} ${JSON.stringify(l)}`);
+      n.logins++;
+    }
+  }
+  setCurrent("zh");
+  // ── what a UI says of itself ──
+  for (const cat of faultsTs.UI_FAULT_CATEGORIES) {
+    assert.deepEqual(await rpc.call("client.errorSaid", { source: "ui_fault", message: cat }), ["ui_fault", cat], `ui fault category ${cat}`);
+    n.reports++;
+  }
+  for (const message of ["chat sent unseen: listed=2 row=0 staged=0 held=0 sending=0", "chat sent unseen: listed=1 row=0 staged=0 held=0 sending=0 ", "Ctx::editor: one Field", "", "/Users/lin/secret.txt"]) {
+    assert.deepEqual(await rpc.call("client.errorSaid", { source: "ui_fault", message }), ["ui_fault", faultsTs.UI_FAULT_CATEGORIES.includes(message) ? message : faultsTs.UI_FAULT_OTHER], `ui fault ${message}`);
+    n.reports++;
+  }
+  for (let i = 0; i < per * 2; i++) {
+    const attrs = rng.next() < 0.1 ? rng.pick([null, "x", [1]]) : {};
+    if (attrs && typeof attrs === "object" && !Array.isArray(attrs)) for (let k = rng.int(0, 6); k > 0; k--) attrs[rng.pick(["from", "to", "cut", "hangs", "stalls", "path", "session", "bytes", "waited", "text"])] = rng.pick([true, false, 3, 2.5, -1, "short", "😀".repeat(70), "x".repeat(80), null, { a: 1 }, [1]]);
+    const call = callsTs.parseCall("client.metric", { kind: "bar_switch", attrs });
+    assertExact(call.attrs, await rpc.call("client.metricAttrs", { attrs }), `metric attrs ${JSON.stringify(attrs)}`);
+    n.reports++;
+  }
+  counts.suite17 = n;
+});

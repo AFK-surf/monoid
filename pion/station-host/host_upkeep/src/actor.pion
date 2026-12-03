@@ -21,6 +21,7 @@ pub struct Patrol {
 pub struct UpkeepConfig {
   pub data : String
   pub database : String
+  pub app : String
   pub routes : Option[UpkeepRoutes]
   pub patrol : Option[Patrol]
 }
@@ -66,7 +67,14 @@ fn UpkeepHandle::serve(self : UpkeepHandle,w : World,cfg : UpkeepConfig,ready : 
     let stopped = host_runtime::cancelled(self.token)
     match msg {
       Route(req,reply) => { let result = if stopped { Err("upkeep stopped") } else {
-        match cfg.routes { Some(r) => r.dispatch(w,self.token,db,cfg.data,req); None => match req { Search(v,raw) => local_search(w,db,cfg.data,self.token,v,raw); _ => Err("upkeep routes unavailable") } }
+        match cfg.routes {
+          Some(r) => r.dispatch(w,self.token,db,cfg.data,req)
+          None => match req {
+            Search(v,raw) => local_search(w,db,cfg.data,self.token,v,raw)
+            Check(v) => if !v.manage { Err("station management required") } else { check_station_updates(w,cfg.data,cfg.app,self.token) }
+            _ => Err("upkeep routes unavailable")
+          }
+        }
       }; let _ = reply.send(result) }
       Mark(key,id,at,tokens,reply) => { let _ = reply.send(if stopped { Err("upkeep stopped") } else { sql_result(mark_handed(db,key,id,at,tokens.to_array())) }) }
       Confirm(key,id,reply) => { let _ = reply.send(if stopped { Err("upkeep stopped") } else { sql_result(confirm_handed(db,key,id)) }) }
@@ -116,8 +124,8 @@ fn daily_upkeep(w : World,t : host_runtime::CancelToken,db : sql_db::Db,data : S
 pub fn UpkeepHandle::start(w : World,s : Scope,cfg : UpkeepConfig) -> Result[UpkeepHandle,String] {
   let h = UpkeepHandle::{database:cfg.database,input:Channel::new(32),token:host_runtime::CancelToken::new(),memory:MemoryWatch::new(),limits:WorkspaceWatch::new(cfg.data),state_lock:Mutex::new(0),started_ms:clock_now_ms(w),archive_cursor:Mutex::new((0L,""))}
   let ready : Channel[Result[Unit,String]] = Channel::new(1)
-  let service = UpkeepConfig::{database:cfg.database,data:cfg.data,routes:cfg.routes,patrol:None}
-  let inspection = UpkeepConfig::{database:cfg.database,data:cfg.data,routes:None,patrol:None}
+  let service = UpkeepConfig::{database:cfg.database,data:cfg.data,app:cfg.app,routes:cfg.routes,patrol:None}
+  let inspection = UpkeepConfig::{database:cfg.database,data:cfg.data,app:cfg.app,routes:None,patrol:None}
   spawn(s,fn() -> Unit { h.serve(w,move service,ready) })
   ready.recv().unwrap_or(Err("upkeep failed to start"))?
   match cfg.patrol {

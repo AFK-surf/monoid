@@ -257,6 +257,8 @@ pub fn rail_go(@ui.Ctx, @sfbase.Source, @sfbase.Workspace, String) -> Unit
 
 pub fn rail_items(@sfbase.Source, String) -> Array[String]
 
+pub let rail_lifted : @signals.Signal[String]
+
 pub fn rail_overlays(@ui.Ctx, @sfbase.Source, @sfbase.Workspace) -> Unit
 
 pub let rail_pitch : Double

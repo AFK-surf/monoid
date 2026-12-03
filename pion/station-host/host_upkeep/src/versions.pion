@@ -1,6 +1,9 @@
 import "base_codec"
+import "host_runtime"
+import "station_cloud"
 import "station_common"
 import "station_cli"
+import "station_sys"
 import "upkeep_release_wire"
 
 // A verified release feed supplies both the offer and earlier versions.
@@ -21,4 +24,96 @@ fn station_version(w : World,data : String,app : String,source : ReleaseSource,i
   let newer = build.is_some() && latest.build > build.unwrap_or(0L)
   let down = source.channel == "stable" && installed_channel == "beta" && latest.build < build.unwrap_or(0L)
   Ok(upkeep_release_wire::StationVersion::{id:"station",name:"Station",installed:current.is_some(),version:current,latest:latest.version,newer:newer,downgrade:down,earlier:earlier,channel:source.channel,auto:auto,auto_after:if auto { None } else { station_common::json_str_field(config,"autoUpdateAfter") },overridden:if override { Some(true) } else { None },updatable:!override && fs_exists(w,app + "/bin/install.en.sh"),uninstallable:false,state:if running { "updating" } else if failed { "failed" } else { "idle" },checked_at:clock_now_ms(w)})
+}
+
+fn release_source_for_data(w : World, data : String, app : String) -> (Option[ReleaseSource], String, base_codec::Json) {
+  let cfg_path = match env_get(w, "STILLFAIL_CONFIG") { Some(p) if p.length() > 0 => p; _ => data + "/config.json" }
+  let config = match fs_read(w, cfg_path) {
+    Ok(t) => match base_codec::json_parse(t) { Ok(j) => j; Err(_) => base_codec::json_obj([]) }
+    Err(_) => base_codec::json_obj([])
+  }
+  let cfg_ch = station_common::json_str_field(config, "updateChannel").unwrap_or("")
+  let app_ch = match fs_read(w, app + "/CHANNEL") { Ok(t) => t.trim(); Err(_) => "" }
+  let ch = if cfg_ch == "beta" || cfg_ch == "stable" { cfg_ch } else if app_ch == "beta" || app_ch == "stable" { app_ch } else { "stable" }
+  let installed_ch = if app_ch == "beta" || app_ch == "stable" { app_ch } else { ch }
+  let origin_base : Option[String] = match fs_read(w, data + "/mesh/cloud.json") {
+    Ok(raw) => match base_codec::json_parse(raw) {
+      Ok(j) => {
+        let mut origin = station_common::trim_ascii(station_common::json_str_field(j, "origin").unwrap_or(""))
+        while origin.ends_with("/") { origin = origin.slice(0, origin.length() - 1) }
+        if origin == "" { None } else {
+          let prov = station_cloud::provider_of(station_common::json_str_field(j, "provider").unwrap_or("stillfail"))
+          Some(station_cloud::release_base_for(station_cloud::spec_of(prov), origin))
+        }
+      }
+      Err(_) => None
+    }
+    Err(_) => None
+  }
+  let env : Map[String, String] = Map::new()
+  match env_get(w, "STILLFAIL_RELEASE_KEYS") {
+    Some(v) if v.length() > 0 => env.set("STILLFAIL_RELEASE_KEYS", v)
+    _ => ()
+  }
+  let trusted = station_cli::trusted_release_keys(env)
+  let plat = station_sys::os_name() + "-" + station_sys::arch_name()
+  let src = match origin_base {
+    Some(base) => Some(ReleaseSource::{ origin: base, channel: ch, platform: plat, trusted: trusted })
+    None => None
+  }
+  (src, installed_ch, config)
+}
+
+/// Check the station release feed off the HTTP actor (using `ReleaseSource::feed`'s 15 s timeout,
+/// 16 MiB cap, and `CancelToken`). Returns the `StationVersion` array JSON; unverified or failed
+/// feeds omit `latest` and log why so the running station stays serving.
+pub fn check_station_updates(w : World, data : String, app : String, token : host_runtime::CancelToken) -> Result[String, String] {
+  let (src_opt, installed_ch, config) = release_source_for_data(w, data, app)
+  let build = match fs_read(w, app + "/BUILD") {
+    Ok(t) => station_cli::version_build(Some("0.1." + t.trim()))
+    Err(_) => None
+  }
+  let current = match build { Some(n) => Some("0.1." + n.to_string()); None => None }
+  let override = fs_exists(w, app + "/OVERRIDE")
+  let auto = station_common::json_bool_field(config, "autoUpdate").unwrap_or(false)
+  let dir = data + "/run"
+  let running = fs_exists(w, dir + "/update.started") && !fs_exists(w, dir + "/update.exit")
+  let failed = match fs_read(w, dir + "/update.exit") { Ok(raw) => raw.trim() != "0"; Err(_) => false }
+  let mut ch = installed_ch
+  match src_opt {
+    Some(src) => {
+      ch = src.channel
+      match src.feed(w, token) {
+        Ok(feed) => match station_version(w, data, app, src, installed_ch, feed) {
+          Ok(sv) => return Ok(base_codec::json_stringify(base_codec::json_arr([sv.to_json_value()])))
+          Err(why) => io_eprintln(w, "station release feed does not verify: not offered (" + why + ")")
+        }
+        Err(_) => ()
+      }
+    }
+    None => ()
+  }
+  let fields : Array[(String, base_codec::Json)] = [
+    ("id", base_codec::json_str("station")),
+    ("name", base_codec::json_str("Station")),
+    ("installed", base_codec::json_bool(current.is_some())),
+    ("newer", base_codec::json_bool(false)),
+    ("downgrade", base_codec::json_bool(false)),
+    ("earlier", base_codec::json_arr([])),
+    ("channel", base_codec::json_str(ch)),
+    ("auto", base_codec::json_bool(auto)),
+    ("updatable", base_codec::json_bool(!override && fs_exists(w, app + "/bin/install.en.sh"))),
+    ("uninstallable", base_codec::json_bool(false)),
+    ("state", base_codec::json_str(if running { "updating" } else if failed { "failed" } else { "idle" })),
+    ("checkedAt", base_codec::json_int64(clock_now_ms(w))),
+  ]
+  match current { Some(v) => fields.push(("version", base_codec::json_str(v))); None => () }
+  if !auto {
+    match station_common::json_str_field(config, "autoUpdateAfter") {
+      Some(v) => fields.push(("autoAfter", base_codec::json_str(v)))
+      None => ()
+    }
+  }
+  if override { fields.push(("overridden", base_codec::json_bool(true))) }
+  Ok(base_codec::json_stringify(base_codec::json_arr([base_codec::json_obj(fields)])))
 }

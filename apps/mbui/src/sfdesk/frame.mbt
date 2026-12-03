@@ -222,6 +222,7 @@ fn wide_reset() -> Unit {
   rail_menus_reset()
   attention_shown.val = 0
   wide.rail_drag.set(None)
+  rail_lifted.set("")
   attention_from.val = None
   transfers_from.val = None
   wide.editing.set(false)

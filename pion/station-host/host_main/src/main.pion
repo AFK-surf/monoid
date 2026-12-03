@@ -131,7 +131,7 @@ fn serve_station(w : World, data : String, dir : String, ver : String, mcp : Int
   open_schema(w,data + "/stillfail.db")?
   let result : Channel[Result[Unit,String]] = Channel::new(1)
   let id = public_id(seed(w,data + "/mesh")?)?
-  with_actors(w,data,id,fn(actors : Actors) -> Unit {
+  with_actors(w,data,app,id,fn(actors : Actors) -> Unit {
     let _ = result.send(serve_doors(w,data,dir,ver,mcp,api,status,control,signals,watch,reader,assets,app,actors))
   })?
   result.recv().unwrap_or(Err("station actors stopped"))
@@ -233,6 +233,7 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
               host_mesh::register_peer_door(routes,plane)
               register_preview(w,routes,data,local_admin)
               register_host_routes(w,routes,data,local_admin,parts)
+              register_updates_check(w,routes,data,admin_pool,local_admin)
               register_admin_parts(w,routes,data,assets,sessions,token,admin_pool,local_admin,parts,share=Some(share))
               register_admin_handover(w,routes,data,sessions,control_fd,local_admin,parts)
               register_drive_routes(w,routes,data,admin_pool,drive_state,local_admin)
