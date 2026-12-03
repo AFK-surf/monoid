@@ -412,10 +412,9 @@ export class Accounts {
   private poolFor(row: SessionRow, candidates: Profile[]): [Profile[], string[] | null] {
     const kept = new Set(row.profiles ?? []);
     const subset = candidates.filter((p) => kept.has(p.id));
-    // Its set, where one of it runs its model (or none here does: a connect bound before models were enabled); else
-    // those that do, the set kept for when one of it runs it again (`keptPool`).
-    const runsIt = (p: Profile) => row.model === null || serves(p, row.model);
-    const own = subset.length > 0 && (subset.some(runsIt) || !candidates.some(runsIt));
+    // Its set, where one of it can take its model as `runOn` judges it (`fitsModel`: none here running it, any not
+    // refusing it); else the others, the set kept for when one of it can again (`keptPool`).
+    const own = subset.some((p) => fitsModel(candidates, p, row.model));
     const allowed = own ? subset : candidates;
     const pool = row.speed === "ultrafast" ? allowed.filter((p) => this.supportsUltrafast(p, row.model)) : allowed;
     return [pool, own ? row.profiles ?? null : null];
