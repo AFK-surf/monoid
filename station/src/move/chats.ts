@@ -53,7 +53,7 @@ export type ChatsDeps = {
   /// What a plan of `ws` reads once (move/station.ts), where the scheduler gave none.
   reads: (ws: string) => PlanReads;
   /// What a move would send of each chat (sizes.ts): told each chat here the plan read, its sessions as they are now.
-  sizes?: { seen(id: string, sessions: { key: string; stamp: string }[]): void; read(): void; historyOf?(keys: string[]): Promise<number | null> };
+  sizes?: { seen(id: string, sessions: { key: string; stamp: string }[]): void; read(): void; historyOf?(keys: string[], fresh?: boolean): Promise<number | null> };
   /// What a chat's history may weigh before a move asked to asks (`HISTORY_ASK_BYTES`; a test's less).
   historyAskBytes?: () => number;
 };
@@ -67,14 +67,15 @@ export const HISTORY_ASK_BYTES = 1024 ** 3;
 /// goes (`opts.askHistory` with no `history`, and more than `most` bytes of it); null: it goes. Both ways: here on a
 /// move, on the station it is on on a move back (move/station.ts `move.back`).
 export async function historyAsked(
-  sizes: { historyOf?(keys: string[]): Promise<number | null> } | undefined,
+  sizes: { historyOf?(keys: string[], fresh?: boolean): Promise<number | null> } | undefined,
   keys: string[],
   label: string,
   most: number,
   opts: { history?: "with" | "without"; askHistory?: boolean } | undefined,
+  fresh = false,
 ): Promise<string | null> {
   if (opts?.askHistory !== true || opts.history !== undefined) return null;
-  const bytes = (await sizes?.historyOf?.(keys)) ?? null;
+  const bytes = (await sizes?.historyOf?.(keys, fresh)) ?? null;
   if (bytes === null || bytes <= most) return null;
   return tr(stationLang(), "station.move.askHistory", { chat: label, size: `${(bytes / 1024 ** 3).toFixed(1)} GB` });
 }

@@ -901,7 +901,7 @@ export class Moves {
               const o = this.handover.outOf(id);
               if (o !== null && o.to === peer && o.ended !== true && (o.step === "gone" || o.step === "done")) return { ok: true };
               const history = request.history === "with" || request.history === "without" ? request.history : undefined;
-              const asked = await historyAsked(this.sizes, this.handover.together(id), this.#d.store.getSession(id)?.title ?? id.replace(/^chat:/, ""), this.historyAskBytes, { history, askHistory: request.askHistory === true });
+              const asked = await historyAsked(this.sizes, this.handover.together(id), this.#d.store.getSession(id)?.title ?? id.replace(/^chat:/, ""), this.historyAskBytes, { history, askHistory: request.askHistory === true }, true);
               if (asked !== null) throw new Refused(asked);
               await this.handover.handOver(id, peer, { wait: true, stoppedFor, ...(history === "without" ? { noHistory: true } : {}) });
               return { ok: true };
