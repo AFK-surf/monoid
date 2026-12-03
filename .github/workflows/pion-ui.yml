@@ -1621,6 +1621,7 @@ jobs:
           key: pion-ui-cas-host-win-x64-v1-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
           restore-keys: |
             pion-ui-cas-host-win-x64-v1-${{ steps.pin.outputs.pion_sha }}-
+            pion-ui-cas-host-win-x64-v1-
 
       - name: Build pinned Pion toolchain (MinGW-w64) and check out git dependencies, on cache misses
         env:
@@ -1867,6 +1868,7 @@ jobs:
           key: pion-ui-cas-host-win-arm64-v1-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
           restore-keys: |
             pion-ui-cas-host-win-arm64-v1-${{ steps.pin.outputs.pion_sha }}-
+            pion-ui-cas-host-win-arm64-v1-
 
       - name: Build pinned Pion toolchain (MinGW-w64) and check out git dependencies, on cache misses
         env:
@@ -2051,6 +2053,7 @@ jobs:
           key: pion-ui-cas-ui-win-arm64-v1-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
           restore-keys: |
             pion-ui-cas-ui-win-arm64-v1-${{ steps.pin.outputs.pion_sha }}-
+            pion-ui-cas-ui-win-arm64-v1-
 
       - name: Build pinned Pion toolchain (MinGW-w64) and check out git dependencies, on cache misses
         env:
