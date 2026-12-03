@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [0fced3b90](https://github.com/AFK-surf/monoid/commit/0fced3b9014e89653cc21613472054804808a9db) perf(ui): eliminate GIF list full-window redraws,  | 0 | 0 | 0 | 31.94 |  | 36.04 | 72.78 | 124.83 | 118.63 |
 | [54f7d9c6f](https://github.com/AFK-surf/monoid/commit/54f7d9c6fe4aefc2b70fc26ccd8b2ac84e086bd3) fix(ui,mbui): rasterize SVG images to PNG before c | 0 | 0 | 0 | 31.94 |  | 36.03 | 72.77 | 124.75 | 140.43 |
 | [c2e029fa8](https://github.com/AFK-surf/monoid/commit/c2e029fa89d3f467ccdf286d3c3c12f53e175b4d) feat(mbui): unify remaining chat request cards to  | 0 | 0 | 0 | 31.94 |  | 36.03 | 72.77 | 124.98 | 122.17 |
 | [784b68334](https://github.com/AFK-surf/monoid/commit/784b68334bfa51d13147c9cf2d8d6b65f18ee7b0) feat(pion-core): a chat's opened chats and the tra | 0 | 0 | 0 | 31.94 |  | 36.02 | 72.75 | 124.67 | 124.62 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [8b7f77194](https://github.com/AFK-surf/monoid/commit/8b7f77194a6cce88b00efc2bf04ee23d237ee473) fix(mbui): remove fixed 120pt cap on profile stati | 3.08 | 4.22 | 17.99 | 31.81 |  | 35.8 | 72.64 | 124.27 | 114.87 |
 | [5dbd2dbf6](https://github.com/AFK-surf/monoid/commit/5dbd2dbf6051ef07da37b03a06c3295790f70b00) feat(pion/client-core): workspace settings, agy fi | 3.08 | 4.22 | 17.99 | 31.81 |  | 35.8 | 72.64 | 124.27 | 114.87 |
 | [a4a3dbc92](https://github.com/AFK-surf/monoid/commit/a4a3dbc92171747d5429b8ba649fce78ea7180e4) feat(sync): read transcripts only while shown and  | 3.08 | 4.22 | 17.99 | 31.81 |  | 35.8 | 72.64 | 124.27 | 114.87 |
-| [54c6a95dd](https://github.com/AFK-surf/monoid/commit/54c6a95dde20ac0358d861b371812d417ec1ba52) feat(pion/station-host): add Comma real-time WebSo | 3.08 | 4.22 | 17.99 | 31.81 |  | 35.79 | 72.64 | 124.24 | 118.05 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [0fced3b90](https://github.com/AFK-surf/monoid/commit/0fced3b9014e89653cc21613472054804808a9db) perf(ui): eliminate GIF list full-window redraws,  | 0.62 | 0.82 | 3.15 | 4.16 | 7.71 | 2.33 | 6.51 | 59.23 |
 | [54f7d9c6f](https://github.com/AFK-surf/monoid/commit/54f7d9c6fe4aefc2b70fc26ccd8b2ac84e086bd3) fix(ui,mbui): rasterize SVG images to PNG before c | 0.62 | 0.82 | 3.15 | 4.15 | 7.71 | 2.33 | 6.51 | 59.48 |
 | [c2e029fa8](https://github.com/AFK-surf/monoid/commit/c2e029fa89d3f467ccdf286d3c3c12f53e175b4d) feat(mbui): unify remaining chat request cards to  | 0.62 | 0.82 | 3.15 | 4.15 | 7.7 | 2.33 | 6.51 | 58.95 |
 | [784b68334](https://github.com/AFK-surf/monoid/commit/784b68334bfa51d13147c9cf2d8d6b65f18ee7b0) feat(pion-core): a chat's opened chats and the tra | 0.62 | 0.82 | 3.15 | 4.15 | 7.7 | 2.33 | 6.51 | 59.31 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [8b7f77194](https://github.com/AFK-surf/monoid/commit/8b7f77194a6cce88b00efc2bf04ee23d237ee473) fix(mbui): remove fixed 120pt cap on profile stati | 0.62 | 0.82 | 3.15 | 4.15 | 7.7 | 2.32 | 6.49 | 58.85 |
 | [5dbd2dbf6](https://github.com/AFK-surf/monoid/commit/5dbd2dbf6051ef07da37b03a06c3295790f70b00) feat(pion/client-core): workspace settings, agy fi | 0.62 | 0.82 | 3.15 | 4.15 | 7.7 | 2.32 | 6.49 | 59.21 |
 | [a4a3dbc92](https://github.com/AFK-surf/monoid/commit/a4a3dbc92171747d5429b8ba649fce78ea7180e4) feat(sync): read transcripts only while shown and  | 0.62 | 0.82 | 3.15 | 4.15 | 7.7 | 2.32 | 6.49 | 59.08 |
-| [54c6a95dd](https://github.com/AFK-surf/monoid/commit/54c6a95dde20ac0358d861b371812d417ec1ba52) feat(pion/station-host): add Comma real-time WebSo | 0.62 | 0.82 | 3.15 | 4.15 | 7.7 | 2.32 | 6.49 | 58.97 |
