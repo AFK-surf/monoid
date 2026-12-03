@@ -156,6 +156,7 @@ pub extern "C" fn pion_core_runtime_send(
     }
     protocol::ParseRequestResult::Ok(r) => r
   }
+  sess.core.note_call_auth(raw)
   match req {
     protocol::CoreRequest::Subscribe(id, topic, keyed, _from_id, have) => {
       if runtime_subscribe(sess, id, topic, keyed, have) {

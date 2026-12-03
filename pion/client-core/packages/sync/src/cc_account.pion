@@ -188,6 +188,7 @@ pub fn ClientCore::clear_account_scoped_runtime_state(self : ClientCore) -> Unit
   self.notify_kinds = default_notify_kinds()
   self.lock_pairing_prompts.clear()
   self.vault_key_asks.clear()
+  self.vault_let_go_account()
   self.lock_pending.items.clear()
   self.vault_approvals.requests.clear()
   self.station_workloads.clear()

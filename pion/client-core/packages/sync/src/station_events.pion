@@ -924,7 +924,8 @@ fn is_memory_event(name : String) -> Bool {
   name == "rigs" ||
   name == "devices" ||
   name == "machine-logins" ||
-  name == "login-screen"
+  name == "login-screen" ||
+  is_vault_event(name)
 }
 
 pub fn StationEvents::set_on_workload_changed(self : StationEvents, cb : () -> Unit) -> Unit {

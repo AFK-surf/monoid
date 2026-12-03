@@ -973,3 +973,51 @@ test "runtime: a wait behind the workspace in view dials nothing once its sessio
   let _ = h.rt.run_ready()
   runtime_integration_must(!linked(sess, IT_WS2, IT_ST2), "not dialed for another account")
 }
+
+test "runtime: the vault's host wired as the device's keys are read; vault calls answered through the host's send, later waves' refused" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  read_me(h, sess)
+  answer_me(h, [IT_WS1])
+  answer_workspace(h, IT_WS1, [IT_ST1])
+  send(h, sess, "{\"id\":19,\"call\":\"prefs.set\",\"params\":{\"workspace\":\"" + IT_WS1 + "\"}}")
+  // (no host yet: this app keeps no keys)
+  send(h, sess, "{\"id\":30,\"call\":\"vault.state\",\"params\":{\"workspace\":\"" + IT_WS1 + "\"}}")
+  runtime_integration_must(emitted("\"id\":30,\"ok\":{\"available\":false") == 1, "no keys kept before the host: " + emitted_text())
+  start_device_identity(sess)
+  let _ = h.rt.run_ready()
+  // the box key's public half read with nobody asked (`vault-box-pub`), its private half never in the background
+  let gets = pion_rt_test_secure_gets()
+  reply_storage(h, "vault-box-pub", None)
+  runtime_integration_must(pion_rt_test_secure_gets() == gets, "the box key never read unasked")
+  send(h, sess, "{\"id\":31,\"call\":\"vault.state\",\"params\":{\"workspace\":\"" + IT_WS1 + "\"}}")
+  runtime_integration_must(emitted("\"id\":31,\"ok\":{\"available\":true") == 1, "this app keeps keys: " + emitted_text())
+  send(h, sess, "{\"id\":32,\"subscribe\":{\"topic\":\"vaults\",\"workspace\":\"" + IT_WS1 + "\"},\"keyed\":true}")
+  runtime_integration_must(emitted("\"id\":32,") >= 1, "the vaults topic answered")
+  send(h, sess, "{\"id\":33,\"call\":\"vault.addDevice\",\"params\":{\"workspace\":\"" + IT_WS1 + "\",\"vault\":\"v_x\"}}")
+  runtime_integration_must(emitted("\"id\":33,\"error\":{\"code\":\"unknown_call\"") == 1, "a later wave's call refused: " + emitted_text())
+  // (no signer on any lock yet: made nowhere, said why, nothing sent)
+  // (outside safe mode it waits for the person's own lock as read from the device: `lockRead`)
+  send(h, sess, "{\"id\":34,\"call\":\"vault.create\",\"params\":{\"workspace\":\"" + IT_WS1 + "\",\"name\":\"P\"}}")
+  runtime_integration_must(emitted("\"id\":34,") == 0, "waits for the person's own lock to be read: " + emitted_text())
+  // (what is kept beside it read: nothing kept)
+  let mut answered = true
+  while answered {
+    answered = false
+    for i in 0..<h.held.length() {
+      let c = h.held[i]
+      if !c.taken && c.op == "storage.get" {
+        c.taken = true
+        answered = true
+        h.sh.answer(c.id, base_codec::json_obj([("none", base_codec::json_bool(true))]))
+        let _ = h.rt.run_ready()
+      }
+    }
+  }
+  let _ = drain_and_emit(sess)
+  runtime_integration_must(emitted("\"id\":34,\"error\"") == 1 && emitted("PUT /vault/vaults") == 0, "refused: " + emitted_text())
+  match sess.identity {
+    Some(id) => id.forget()
+    None => ()
+  }
+}
