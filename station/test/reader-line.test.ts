@@ -937,3 +937,113 @@ test("slow changed read warning includes inner list field while non-changed read
     await open([]);
   }
 });
+
+test("sharedOf, turnNotices, saidNotices, and searchChatList run beside a held usageWorkload bulk read", { timeout: 30_000 }, async () => {
+  const { readers, state, args, started, open } = gated(2);
+  // Two bulk usageWorkload reads: one holds the bulk slot, the second waits, leaving the reserved slot for interactive reads.
+  const asked = [readers.read("usageWorkload", args(true), "en"), readers.read("usageWorkload", args(true), "en")];
+  try {
+    await started(1);
+    for (const op of ["sharedOf", "turnNotices", "saidNotices", "searchChatList"] as const) {
+      assert.equal(await readers.read(op, args(false), "en"), "{}", `${op} must not queue behind usageWorkload`);
+    }
+    assert.equal(Atomics.load(state, 0), 5, "all four interactive ops ran while the second usageWorkload stayed queued");
+  } finally {
+    const settled = await open(asked);
+    assert.ok(settled.every((s) => s.status === "fulfilled"));
+  }
+  assert.equal(Atomics.load(state, 0), 6);
+});
+
+test("memory runs on the places line, leaves a places slot for interactive sessionPlace, and never starves moved DB reads", { timeout: 30_000 }, async () => {
+  // 1. Reference routing path (`mbReader === null`): `memory` uses `places`, leaves room for `sessionPlace`, and keeps `asked` free.
+  const ref = gated(2);
+  const refAsked = [ref.readers.read("memory", ref.args(true), "en"), ref.readers.read("memory", ref.args(true), "en")];
+  try {
+    await ref.started(1);
+    assert.equal(await ref.readers.read("sessionPlace", { ...ref.args(false), key: "s-mem", path: "a.ts" }, "en"), "{}");
+    assert.equal(await ref.readers.read("usageWorkload", ref.args(false), "en"), "{}");
+    assert.equal(await ref.readers.read("sharedOf", ref.args(false), "en"), "{}");
+    assert.equal(Atomics.load(ref.state, 0), 4, "second memory stayed queued on places while interactive sessionPlace and DB reads completed");
+    const lines = ref.readers as any;
+    assert.equal(lines.places.slots.length, 2, "memory spawned places slots, not moved/asked slots");
+  } finally {
+    const settled = await ref.open(refAsked);
+    assert.ok(settled.every((s) => s.status === "fulfilled"));
+  }
+
+  // 2. Native `--data` routing path (`mbReader !== null`): two held `memory` reads on `places` leave `moved` (`sharedOf`, `usageWorkload`) completely free.
+  const dir = mkdtempSync(join(tmpdir(), "reader-memory-lane-"));
+  const fake = join(dir, "fake-memory-reader");
+  writeFileSync(
+    fake,
+    `#!/usr/bin/env node
+const net = require("node:net");
+const rl = require("node:readline").createInterface({ input: process.stdin });
+process.stdout.write(JSON.stringify({ ready: { engine: "pion" } }) + "\\n");
+rl.on("line", (line) => {
+  if (!line.trim()) return;
+  const req = JSON.parse(line);
+  const done = () => process.stdout.write(JSON.stringify({ id: req.id, text: JSON.stringify({ op: req.op }) }) + "\\n");
+  if (req.args && req.args.gatePort) {
+    const s = net.connect(req.args.gatePort, "127.0.0.1");
+    s.on("data", () => { s.end(); done(); });
+  } else {
+    done();
+  }
+});
+`,
+    "utf8",
+  );
+  chmodSync(fake, 0o755);
+  const sockets: Socket[] = [];
+  let heldCount = 0;
+  let releasing = false;
+  let notifyHeld: (() => void) | null = null;
+  const server = createServer((s) => {
+    sockets.push(s);
+    heldCount++;
+    notifyHeld?.();
+    notifyHeld = null;
+    if (releasing) s.write("go\n");
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const gatePort = (server.address() as { port: number }).port;
+  const waitHeld = async (n: number) => {
+    while (heldCount < n) await new Promise<void>((resolve) => { notifyHeld = resolve; });
+  };
+  const readers = new Readers(dir, 2);
+  readers.mbReader = fake;
+  const asked: Promise<string>[] = [];
+  try {
+    // Hold 1st `memory` on `places`, queue 2nd `memory` (bulk), verify interactive `sessionPlace` still uses reserved `places` slot.
+    asked.push(readers.read("memory", { gatePort }, "en"));
+    asked.push(readers.read("memory", { gatePort }, "en"));
+    await waitHeld(1);
+    const spRes = JSON.parse(await readers.read("sessionPlace", { key: "s-1", path: "a.ts" }, "en")) as { op: string };
+    assert.equal(spRes.op, "sessionPlace");
+    assert.equal(heldCount, 1, "second memory waited on places while interactive sessionPlace ran");
+
+    // Hold a `usageWorkload` on `moved` (bulk) AND verify `sharedOf` + `turnNotices` + `saidNotices` + `searchChatList` all run immediately on `moved`'s reserved slot.
+    asked.push(readers.read("usageWorkload", { gatePort }, "en"));
+    asked.push(readers.read("usageWorkload", { gatePort }, "en"));
+    await waitHeld(2);
+    for (const [op, opts] of [
+      ["sharedOf", { told: true }],
+      ["turnNotices", {}],
+      ["saidNotices", {}],
+      ["searchChatList", {}],
+    ] as const) {
+      const res = JSON.parse(await readers.read(op, {}, "en", opts)) as { op: string };
+      assert.equal(res.op, op, `${op} ran on moved's reserved interactive slot while usageWorkload and memory were held`);
+    }
+    assert.equal(heldCount, 2, "second memory and second usageWorkload both stayed queued");
+  } finally {
+    releasing = true;
+    for (const s of sockets) if (!s.destroyed) s.write("go\n");
+    await Promise.allSettled(asked);
+    readers.close();
+    server.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
