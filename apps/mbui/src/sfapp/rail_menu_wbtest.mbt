@@ -223,7 +223,7 @@ test "a finger swiping a rail workspace at once does not reorder it, and a mouse
     t.touch_at(1, sx, sy + d, t.time())
     t.frame()
   }
-  assert_eq(@sfdesk.wide.rail_drag.get() != "", true, msg="dragged workspace stays lifted over its start point")
+  assert_eq(@sfdesk.rail_lifted.get() != "", true, msg="dragged workspace stays lifted over its start point")
   assert_true((center("个人").1 - sy).abs() < 0.01, msg="drawn where the pointer is, its start point")
   for d in [-10.0, -20.0, -30.0, dy - sy] {
     t.touch_at(1, sx, sy + d, t.time())

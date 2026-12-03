@@ -1050,7 +1050,6 @@ pub fn View::drawn_scale(self : View) -> Double {
 pub fn Tree::went_down(self : Tree, at : Double, x? : Double = -1.0, y? : Double = -1.0) -> Unit {
   self.event(at, fn() {
     let (count, _, _) = self.pressed_anywhere.untracked()
-    self.joined_now = false
     self.pressed_anywhere.set((count + 1, x, y))
     self.held_anywhere.set(true)
   })
@@ -1059,20 +1058,13 @@ pub fn Tree::went_down(self : Tree, at : Double, x? : Double = -1.0, y? : Double
 ///|
 /// What went down in the window let go (or called off) at `at`, wherever it is: nothing held anywhere from then, told to
 /// what follows it (View::window_held).
-/// `called_off`: the host called it off (the system took the touch, the pointer left the window), not let go.
+/// `called_off`: the host called it off (the system took the touch, the pointer left the window, another finger came
+/// down while it was down), not one finger let go alone.
 pub fn Tree::went_up(self : Tree, at : Double, called_off? : Bool = false) -> Unit {
   self.event(at, fn() {
-    self.called_off_last = called_off || self.joined_now
-    self.joined_now = false
+    let_go_called_off.val = called_off
     self.held_anywhere.set(false)
   })
-}
-
-///|
-/// Another finger came down while the first is (the host's): what goes up last is no one finger let go where it held
-/// (View::window_called_off).
-pub fn Tree::finger_joined(self : Tree) -> Unit {
-  self.joined_now = true
 }
 
 ///|
@@ -1080,14 +1072,6 @@ pub fn Tree::finger_joined(self : Tree) -> Unit {
 /// waits for the hand to carry no press (a hover card opens only on a pointer carrying none, from when it was let go).
 pub fn View::window_held(self : View) -> Bool {
   self.tree.held_anywhere.get()
-}
-
-///|
-/// Whether what was let go in the window last (Tree::went_up) was called off, or joined by another finger while it was
-/// down (Tree::finger_joined), rather than one finger let go alone, as of that change: what acts as the hand lets go
-/// (View::window_held gone false) acts on nothing then. Not followed.
-pub fn View::window_called_off(self : View) -> Bool {
-  self.tree.called_off_last
 }
 
 ///|
@@ -1431,4 +1415,19 @@ fn Tree::margins_placed(self : Tree) -> Unit {
       foot = y + hs[i]
     }
   }
+}
+
+///|
+/// Whether what was let go last (Tree::went_up) was called off, as it said: set in that change and read in it, by what
+/// follows the window's hold (View::window_held), so no other window's comes between.
+// kept across runs: said by each let go, before anything reads it
+let let_go_called_off : Ref[Bool] = Ref(false)
+
+///|
+/// Whether what was let go in the window last (Tree::went_up) was called off (the system took the touch, the pointer
+/// left the window, another finger came down while it was down) rather than one finger let go alone, as of that change:
+/// what acts as the hand lets go (View::window_held gone false) acts on nothing then. Not followed.
+pub fn View::window_called_off(self : View) -> Bool {
+  ignore(self)
+  let_go_called_off.val
 }

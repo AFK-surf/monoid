@@ -1103,10 +1103,6 @@ pub struct Tree {
   pressed_anywhere : @signals.Signal[(Int, Double, Double)]
   /// Whether a finger or a button is down anywhere in the window now (Tree::went_down, Tree::went_up).
   held_anywhere : @signals.Signal[Bool]
-  /// whether what was let go in the window last was called off, or joined by another finger, rather than let go alone
-  /// (Tree::went_up); whether another finger came down since the first did (Tree::finger_joined)
-  mut called_off_last : Bool
-  mut joined_now : Bool
   /// how many taps there have been anywhere in the window, as the host tells each (Tree::tapped): what a tap anywhere
   /// lets go of follows it
   tapped_anywhere : @signals.Signal[Int]
@@ -1897,8 +1893,6 @@ pub fn Tree::new(
     away_band: false,
     pressed_anywhere: @signals.signal((0, -1.0, -1.0), same=fn(a, b) { a == b }),
     held_anywhere: @signals.signal(false, same=fn(a, b) { a == b }),
-    called_off_last: false,
-    joined_now: false,
     tapped_anywhere: @signals.signal(0, same=fn(a, b) { a == b }),
     words_redone: @signals.signal(0, same=fn(a, b) { a == b }),
     face_redone: FixedArray::makei(32, fn(_) { @signals.signal(0, same=fn(a, b) { a == b }) }),
@@ -6355,30 +6349,6 @@ pub fn View::drawn_clear_of(self : View, by : View) -> View {
   guard self.live() is Some(n) else { return self }
   n.drawn_clear = Some(by.id())
   self.tree.marked()
-  self
-}
-
-///|
-/// Drawn clear of how `by` (what holds it) draws what it holds, as View::drawn_clear_of, only while `on` holds: a key
-/// lifted out of its list and held at the edge of what scrolls it drawn whole there, faded again as it rests in its
-/// slot. Paint's.
-pub fn View::drawn_clear_while(self : View, by : View, on : Live[Bool]) -> View {
-  let set = fn(v : Bool) {
-    guard self.live() is Some(n) else { return }
-    let now = if v { Some(by.id()) } else { None }
-    if n.drawn_clear != now {
-      n.drawn_clear = now
-      // (drawn otherwise: painted again)
-      self.tree.draws_rev = self.tree.draws_rev + 1
-      self.tree.draws_any_rev = self.tree.draws_any_rev + 1
-      self.tree.drawn_due = true
-      self.tree.marked()
-    }
-  }
-  match on {
-    Is(v) => set(v)
-    By(f) => self.reacts(f, set)
-  }
   self
 }
 
@@ -20860,4 +20830,28 @@ fn Tree::flip_in_by(
       tree.composed.push({ at, gen: tree.nodes[at].gen })
     }
   })
+}
+
+///|
+/// Drawn clear of how `by` (what holds it) draws what it holds, as View::drawn_clear_of, only while `on` holds: a key
+/// lifted out of its list and held at the edge of what scrolls it drawn whole there, faded again as it rests in its
+/// slot. Paint's.
+pub fn View::drawn_clear_while(self : View, by : View, on : Live[Bool]) -> View {
+  let set = fn(v : Bool) {
+    guard self.live() is Some(n) else { return }
+    let now = if v { Some(by.id()) } else { None }
+    if n.drawn_clear != now {
+      n.drawn_clear = now
+      // (drawn otherwise: painted again)
+      self.tree.draws_rev = self.tree.draws_rev + 1
+      self.tree.draws_any_rev = self.tree.draws_any_rev + 1
+      self.tree.drawn_due = true
+      self.tree.marked()
+    }
+  }
+  match on {
+    Is(v) => set(v)
+    By(f) => self.reacts(f, set)
+  }
+  self
 }

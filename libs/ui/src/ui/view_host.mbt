@@ -6173,13 +6173,14 @@ fn view_pointer_now(tree : @view.Tree, kind : Int, x : Double, y : Double, butto
   }
   // (a press anywhere, told before it goes to what takes it: what closes at the next press follows it)
   if kind == 0 {
+    view_touch_joined.val = false
     tree.went_down(at, x~, y~)
   } else if kind == 4 || kind == 15 {
     // (another finger with it: what goes up last no one finger's let go)
-    tree.finger_joined()
+    view_touch_joined.val = true
   } else if kind == 2 || kind == 3 || kind == 18 {
     // (let go or called off: nothing held anywhere)
-    tree.went_up(at, called_off=kind == 3)
+    tree.went_up(at, called_off=kind == 3 || view_touch_joined.val)
   }
   // (a hold waited for on a gesture answering a hold alone (hold_in.mbt): moved within its slop, still its; let go,
   // called off, or a second finger, not)
@@ -10505,3 +10506,9 @@ fn view_hand_at(tree : @view.Tree, at : Double) -> Unit {
     _ => ()
   }
 }
+
+///|
+/// Whether another finger came down while the first of this press was down (what goes up last no one finger's let go:
+/// Tree::went_up's `called_off`).
+// kept across runs: a window's, put back with it (window_kept.mbt); begun anew by each press
+let view_touch_joined : Ref[Bool] = Ref(false)

@@ -196,7 +196,7 @@ fn rr_drag(
         seen.most_step = d
       }
       before[o] = y
-      if @sfdesk.wide.rail_drag.get() != "" && !rr_drawn_over(t, label, o) {
+      if @sfdesk.rail_lifted.get() != "" && !rr_drawn_over(t, label, o) {
         seen.under = seen.under + 1
       }
     }
@@ -230,7 +230,7 @@ fn rr_drag(
     if off > seen.most_off {
       seen.most_off = off
     }
-    if taken && @sfdesk.wide.rail_drag.get() == "" {
+    if taken && @sfdesk.rail_lifted.get() == "" {
       seen.unlifted = seen.unlifted + 1
     }
     step(dt)
@@ -311,7 +311,7 @@ test "a workspace dragged by a mouse (1280x800) or a finger after a long press (
     assert_true(rr_ws_order(calls) is Some(_), msg="\{tag}: kept")
     assert_true(rr_mid(t, "个人").1 < rr_mid(t, "星火工作室").1, msg="\{tag}: moved")
     assert_eq(rr_mid(t, "个人").1, lo, msg="\{tag}: in the first slot")
-    assert_eq(@sfdesk.wide.rail_drag.get(), "", msg="\{tag}: set down")
+    assert_eq(@sfdesk.rail_lifted.get(), "", msg="\{tag}: set down")
   }
 }
 
@@ -375,12 +375,12 @@ test "a place held by a finger a long press and moved a slot down while the rail
   let (x, y) = rr_mid(t, "远程")
   t.touch_at(0, x, y, t.time())
   t.run_for(@ui.long_press_ms + 1.0)
-  assert_eq(@sfdesk.wide.rail_drag.get(), "remote", msg="lifted")
+  assert_eq(@sfdesk.rail_lifted.get(), "remote", msg="lifted")
   assert_true(@sfdesk.wide.rail_menu.get() is None, msg="no menu while held")
   t.touch_at(2, x, y, t.time())
   t.run_for(@ui.move_most_ms)
   assert_true(@sfdesk.wide.rail_menu.get() is Some(("remote", _)), msg="its menu once let go")
-  assert_eq(@sfdesk.wide.rail_drag.get(), "", msg="set down")
+  assert_eq(@sfdesk.rail_lifted.get(), "", msg="set down")
   assert_eq(named(calls, "prefs.set").filter(fn(c) { field(Some(c.params), "rails") is Some(_) }).length(), 1)
   // the rail not being changed: a finger's long press on a place is the tree's, its menu while it is held, nothing lifted
   @sfdesk.wide.rail_menu.set(None)
@@ -389,7 +389,7 @@ test "a place held by a finger a long press and moved a slot down while the rail
   let (x, y) = rr_mid(t, "文件")
   t.touch_at(0, x, y, t.time())
   t.run_for(@ui.long_press_ms + 50.0)
-  assert_eq(@sfdesk.wide.rail_drag.get(), "", msg="not lifted outside the rail being changed")
+  assert_eq(@sfdesk.rail_lifted.get(), "", msg="not lifted outside the rail being changed")
   assert_true(@sfdesk.wide.rail_menu.get() is Some(("files", _)), msg="its menu at the hold")
   t.touch_at(2, x, y, t.time())
   t.run_for(@ui.move_most_ms)
@@ -406,7 +406,7 @@ test "a workspace a finger swipes at once (an iPad): not lifted, not moved, no m
   for d in rr_line((0.0, 0.0), (0.0, -40.0), 8) {
     t.touch_at(1, sx, sy + d.1, t.time())
     t.frame()
-    assert_eq(@sfdesk.wide.rail_drag.get(), "", msg="not lifted by a swipe")
+    assert_eq(@sfdesk.rail_lifted.get(), "", msg="not lifted by a swipe")
   }
   t.touch_at(2, sx, sy - 40.0, t.time())
   t.run_for(@ui.move_most_ms)
@@ -420,7 +420,7 @@ test "a workspace a finger swipes at once (an iPad): not lifted, not moved, no m
   let picked = app.picked.get()
   t.touch_at(0, sx, sy, t.time())
   t.run_for(@ui.long_press_ms + 100.0)
-  assert_eq(@sfdesk.wide.rail_drag.get(), "", msg="a mouse lifts nothing by holding")
+  assert_eq(@sfdesk.rail_lifted.get(), "", msg="a mouse lifts nothing by holding")
   t.touch_at(2, sx, sy, t.time())
   t.run_for(@ui.move_most_ms)
   assert_true(app.picked.get() != picked, msg="pressed: switched to it")
@@ -735,7 +735,7 @@ test "a workspace a finger lifts by a long press (an iPad): let go still, the ra
   let picked = app.picked.get()
   t.touch_at(0, x, y, t.time())
   t.run_for(@ui.long_press_ms + 1.0)
-  assert_true(@sfdesk.wide.rail_drag.get() != "", msg="lifted by the hold")
+  assert_true(@sfdesk.rail_lifted.get() != "", msg="lifted by the hold")
   t.touch_at(2, x, y, t.time())
   t.run_for(@ui.move_most_ms)
   assert_true(@sfdesk.wide.rail_menu.get() is Some(_), msg="its menu once let go")
@@ -744,10 +744,10 @@ test "a workspace a finger lifts by a long press (an iPad): let go still, the ra
   t.run_for(@ui.move_most_ms)
   t.touch_at(0, x, y, t.time())
   t.run_for(@ui.long_press_ms + 1.0)
-  assert_true(@sfdesk.wide.rail_drag.get() != "", msg="lifted by the hold again")
+  assert_true(@sfdesk.rail_lifted.get() != "", msg="lifted by the hold again")
   t.touch_at(3, x, y, t.time())
   t.run_for(@ui.move_most_ms)
-  assert_eq(@sfdesk.wide.rail_drag.get(), "", msg="set down")
+  assert_eq(@sfdesk.rail_lifted.get(), "", msg="set down")
   assert_true(@sfdesk.wide.rail_menu.get() is None, msg="a touch called off asked for the rail's menu")
   assert_true(app.picked.get() == picked, msg="not pressed")
   assert_true(rr_ws_order(calls) is None, msg="nothing moved")
@@ -770,10 +770,10 @@ test "a place held as another workspace comes into view: set down, nothing kept 
     t.touch_at(1, sx, sy + d.1, t.time())
     t.frame()
   }
-  assert_eq(@sfdesk.wide.rail_drag.get(), "remote", msg="held")
+  assert_eq(@sfdesk.rail_lifted.get(), "remote", msg="held")
   @sfbase.switch_workspace_to(srcs[0], "ws2")
   t.run_for(@sfbase.switch_wait_ms + @ui.move_most_ms)
-  assert_eq(@sfdesk.wide.rail_drag.get(), "", msg="set down as the rail became another's")
+  assert_eq(@sfdesk.rail_lifted.get(), "", msg="set down as the rail became another's")
   t.touch_at(2, sx, sy + 31.0, t.time())
   t.run_for(@ui.move_most_ms)
   assert_eq(named(calls, "prefs.set").filter(fn(c) { field(Some(c.params), "rails") is Some(_) }).length(), 0, msg="no rail kept")
@@ -803,7 +803,7 @@ test "a workspace let go quickly past where it last moved: the slot where the ha
 }
 
 ///|
-test "a place held as one above it is taken out, or at rest as one is taken out and it is put first in the same change: none jumps a slot" {
+test "a place held as one above it is taken out: still under the hand; at rest, one taken out and another put first in the same change: each in its slot at once" {
   let calls : Array[Made] = []
   let srcs : Array[Source] = []
   let t = wide_tester(calls, before=fn(s) { srcs.push(s) })
@@ -831,25 +831,14 @@ test "a place held as one above it is taken out, or at rest as one is taken out 
   assert_true(offs.iter().all(fn(o) { o.abs() < 0.01 }), msg="off the hand: \{Repr(offs)}")
   t.touch_at(2, sx, sy + 16.0, t.time())
   t.run_for(@ui.move_most_ms * 2.0)
-  // at rest: 远程 put first as 连接 is taken out, in one change
+  // at rest: 远程 put first as 连接 is taken out, in one change: each in its slot at once, with what comes and goes
+  // (none gliding apart from the rest of the column)
   let names = ["待处理", "对话", "远程", "Station：Station", "Profile", "用量"]
-  let before = Map::from_array(names.map(fn(n) { (n, rr_mid(t, n).1) }))
   (src.call)("prefs.set", { "rails": { "ws1": ["remote", "attention", "chats", "stations", "profiles", "usage"] } }, fn(_) {  })
-  let mut most = 0.0
-  let mut last = t.time()
-  t.each_frame(Some(fn() {
-    let dt = t.time() - last
-    last = t.time()
-    for n in names {
-      let y = rr_mid(t, n).1
-      most = dmax(most, rr_step((y - before.get(n).unwrap()).abs(), dt))
-      before[n] = y
-    }
-  }))
-  t.run_shown(@ui.move_most_ms + 100.0)
-  t.each_frame(None)
-  // (one going two slots up steps up to twice what one slot's glide does; a jump steps a slot or more at once)
-  assert_true(most <= @sfdesk.rail_pitch * 0.5, msg="a place stepped \{most} in a frame")
+  t.frame()
+  let first = names.map(fn(n) { rr_mid(t, n).1 })
+  t.run_for(@ui.move_most_ms * 2.0)
+  assert_eq(first, names.map(fn(n) { rr_mid(t, n).1 }), msg="in its slot at once")
   assert_eq(rr_mid(t, "远程").1, rr_mid(t, "待处理").1 - @sfdesk.rail_pitch, msg="first")
   @sfdesk.wide.editing.set(false)
 }
@@ -888,14 +877,91 @@ test "a workspace a finger lifts by a long press (an iPad), joined by a second f
   let (x, y) = rr_mid(t, "个人")
   t.touch_raw(0, 1, x, y, t.time())
   t.run_for(@ui.long_press_ms + 1.0)
-  assert_true(@sfdesk.wide.rail_drag.get() != "", msg="lifted by the hold")
+  assert_true(@sfdesk.rail_lifted.get() != "", msg="lifted by the hold")
   t.touch_raw(0, 2, 600.0, 400.0, t.time())
   t.frame()
   t.touch_raw(2, 2, 600.0, 400.0, t.time())
   t.frame()
   t.touch_raw(2, 1, x, y, t.time())
   t.run_for(@ui.move_most_ms)
-  assert_eq(@sfdesk.wide.rail_drag.get(), "", msg="set down")
+  assert_eq(@sfdesk.rail_lifted.get(), "", msg="set down")
   assert_true(@sfdesk.wide.rail_menu.get() is None, msg="a touch joined by another finger asked for the rail's menu")
   assert_true(rr_ws_order(calls) is None, msg="nothing moved")
+}
+
+///|
+test "a workspace hidden or shown with none held: each key and the ＋ in its slot at once, none drawn over another" {
+  let calls : Array[Made] = []
+  let srcs : Array[Source] = []
+  let t = wide_tester(calls, before=fn(s) { srcs.push(s) })
+  t.host_says_finger(Some(false))
+  t.run_for(@ui.move_most_ms)
+  let src = srcs[0]
+  let plus = @sf.t("web-main.rail.addWorkspace")
+  // 个人 in view, so 星火工作室 may be hidden
+  let (x, y) = rr_mid(t, "个人")
+  t.move_to(x, y)
+  t.frame()
+  t.touch_at(0, x, y, t.time())
+  t.frame()
+  t.touch_at(2, x, y, t.time())
+  t.run_for(@ui.move_most_ms * 2.0)
+  for hidden in [true, false] {
+    (src.call)("prefs.set", { "hiddenWorkspaces": { "ws1": if hidden { Json::boolean(true) } else { Json::null() } } }, fn(_) {  })
+    t.frame()
+    let keys = if hidden { [plus, "个人"] } else { [plus, "星火工作室", "个人"] }
+    let first = keys.map(fn(k) { rr_mid(t, k).1 })
+    t.run_for(@ui.move_most_ms * 2.0)
+    assert_eq(first, keys.map(fn(k) { rr_mid(t, k).1 }), msg="hidden=\{hidden}: in its slot at once")
+  }
+}
+
+///|
+test "a key held as its list has it no more (hidden, taken out): set down, the others each in its slot" {
+  let calls : Array[Made] = []
+  let srcs : Array[Source] = []
+  let t = wide_tester(calls, before=fn(s) { srcs.push(s) })
+  t.host_says_finger(Some(false))
+  t.run_for(@ui.move_most_ms)
+  let src = srcs[0]
+  let foot = rr_mid(t, "个人").1
+  // 个人 held a slot up, hidden as it is held
+  let (sx, sy) = rr_mid(t, "个人")
+  t.move_to(sx, sy)
+  t.frame()
+  t.touch_at(0, sx, sy, t.time())
+  t.frame()
+  for d in rr_line((0.0, 0.0), (0.0, -30.0), 8) {
+    t.touch_at(1, sx, sy + d.1, t.time())
+    t.frame()
+  }
+  (src.call)("prefs.set", { "hiddenWorkspaces": { "ws2": true } }, fn(_) {  })
+  t.run_for(@ui.move_most_ms * 2.0)
+  assert_eq(@sfdesk.rail_lifted.get(), "", msg="set down")
+  assert_eq(rr_mid(t, "星火工作室").1, foot, msg="the one left in its slot, the last")
+  t.touch_at(2, sx, sy - 30.0, t.time())
+  t.run_for(@ui.move_most_ms)
+  assert_true(rr_ws_order(calls) is None, msg="nothing kept")
+  // places, the rail being changed: 远程 held two slots down, taken out as it is held
+  @sfdesk.wide.editing.set(true)
+  t.run_for(@ui.move_most_ms)
+  let names = ["待处理", "对话", "文件", "远程", "Station：Station", "Profile", "连接", "用量"]
+  let at = names.map(fn(n) { rr_mid(t, n).1 })
+  let (px, py) = rr_mid(t, "远程")
+  t.move_to(px, py)
+  t.frame()
+  t.touch_at(0, px, py, t.time())
+  t.frame()
+  for d in rr_line((0.0, 0.0), (0.0, 50.0), 10) {
+    t.touch_at(1, px, py + d.1, t.time())
+    t.frame()
+  }
+  (src.call)("prefs.set", { "rails": { "ws1": ["attention", "chats", "files", "stations", "profiles", "connects", "usage"] } }, fn(_) {  })
+  t.run_for(@ui.move_most_ms * 2.0)
+  assert_eq(@sfdesk.rail_lifted.get(), "", msg="the place set down")
+  let left = names.filter(fn(n) { n != "远程" })
+  assert_eq(left.map(fn(n) { rr_mid(t, n).1 }), [at[0], at[1], at[2], at[3], at[4], at[5], at[6]], msg="each in its slot")
+  t.touch_at(2, px, py + 50.0, t.time())
+  t.run_for(@ui.move_most_ms)
+  @sfdesk.wide.editing.set(false)
 }

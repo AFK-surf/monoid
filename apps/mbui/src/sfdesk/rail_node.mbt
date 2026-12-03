@@ -220,7 +220,7 @@ fn rail_node(
             guard @signals.untracked(ws) is Some(w) else { return done(false) }
             let next = rail_items(src, w.id).filter(fn(x) { x != place })
             next.insert(to, place)
-            rail_keep(src, w.id, next, answered=fn(r) {
+            rail_keep_told(src, w.id, next, fn(r) {
               @sfbase.answer_unread(r)
               done(r is Ok(_))
             })
@@ -316,8 +316,9 @@ priv struct RailKey {
 /// them (140 ms, lit while `on`); read out as a button saying `label`, beside it on hover its tip in `tips` (none while
 /// a key of the rail is lifted to be moved, nor after till the hand leaves it). Pressed, `press`. What it draws in its
 /// ground by `body`; where the native input is a finger, over all of it while the hand is one, what `cover` makes (a
-/// list's hold that lifts it: RailReorder::cover). While `solid` says so (lifted over the others, or gliding into its
-/// slot over them), its ground on what the rail stands on, whole: what it passes over not seen through it. Its node.
+/// list's hold that lifts it: RailReorder::cover). Its ground on what `solid_under` gives, where it gives one (lifted over
+/// the others, or gliding into its slot over them: what the rail stands on, rail_ground_under), so what it passes over
+/// is not seen through it. Its node.
 fn rail_key_node(
   parent : @view.View,
   tips : @sf.TipLayer,
@@ -333,7 +334,7 @@ fn rail_key_node(
   lit? : Bool = true,
   cover? : (@view.View) -> Unit,
   cover_on? : () -> Bool = fn() { true },
-  solid? : () -> Bool = fn() { false },
+  solid_under? : () -> Int64 = fn() { 0L },
 ) -> @view.View {
   // (the library's block pressed as a whole, @headless.button's: read out a button, Enter and Space pressing it, its
   // focus ring round it)
@@ -346,7 +347,7 @@ fn rail_key_node(
       }
     }
     // (pointed at: none while a key of the rail is lifted, the pointer the held key's alone)
-    let pointed = fn() { able() && @sf.lit_node(item) && wide.rail_drag.get() == "" }
+    let pointed = fn() { able() && @sf.lit_node(item) && rail_lifted.get() == "" }
     let hover = @motion.hover_fade(item, pointed, duration_ms=@sf.dur_ms)
     let chosen = if lit {
       @motion.hover_fade(item, on, duration_ms=@sf.dur_ms)
@@ -355,7 +356,7 @@ fn rail_key_node(
     }
     let ink = @motion.hover_fade(item, fn() { on() || pointed() }, duration_ms=@sf.dur_ms)
     if tipped {
-      @sf.tip_node(tips, item, label, side=Right, pressed=fn() { item.pressed() || wide.rail_drag.get() != "" }) |> ignore
+      @sf.tip_node(tips, item, label, side=Right, pressed=fn() { item.pressed() || rail_lifted.get() != "" }) |> ignore
     }
     let grounded = fn(sq : @view.View) {
       rail_round_node(sq, at)
@@ -371,8 +372,9 @@ fn rail_key_node(
         } else {
           @sf.over(@sf.alpha(t.p.hover, h * (1.0 - o)), @sf.alpha(lit, o))
         }
-        if solid() {
-          @sf.over(at().under, g)
+        let u = solid_under()
+        if u != 0L {
+          @sf.over(u, g)
         } else {
           g
         }
@@ -446,27 +448,7 @@ fn rail_hung_node(
           }
         }
         ring
-        .ground(By(fn() {
-          let base = match under {
-            Some(u) => u()
-            None => at().under
-          }
-          let g = if ring.glass_solid() {
-            0.0
-          } else {
-            match glass {
-              Some(gf) => gf()
-              None => 0.0
-            }
-          }
-          if g <= 0.001 {
-            base
-          } else if g >= 0.999 {
-            0L
-          } else {
-            @sf.alpha(base, 1.0 - g)
-          }
-        }))
+        .ground(By(fn() { rail_ground_under(ring, at, under, glass) }))
         .alpha(By(fn() { @sf.seen_at(scale()) }))
         .scale(By(scale))
         |> ignore
@@ -589,8 +571,12 @@ fn rail_place_node(
   let cover = if added { None } else { Some(fn(c : @view.View) { moved.cover(place, c) }) }
   let key = rail_key_node(item, tips, at, on, label, press, rest=fn() { moved.lifted(place) }, cover?, cover_on=fn() {
     wide.editing.get()
-  }, solid=fn() {
-    moved.solid(place)
+  }, solid_under=fn() {
+    if moved.solid(place) {
+      rail_ground_under(item, at, under, glass)
+    } else {
+      0L
+    }
   }, fn(k) {
     if place == "stations" {
       // the stations at a glance (20)
@@ -866,7 +852,7 @@ fn rail_workspaces_node(
         // (standing on the rail's foot: one hidden or shown moves those above it)
         let moved = RailReorder::new(col, cap, list, fn() { by_id.keys() }, pitch=rail_ws_pitch, side=rail_sq_side, from_foot=true, save=fn(id, to, done) {
           guard @signals.untracked(fn() { by_id.keys() }).get(to) is Some(onto) else { return done(false) }
-          @sfbase.move_workspace(src, id, onto, done~)
+          @sfbase.move_workspace_told(src, id, onto, done)
         })
         col.each(
           fn() { by_id.keys() },
@@ -901,7 +887,13 @@ fn rail_workspaces_node(
               lit=false,
               rest=fn() { moved.lifted(id) },
               cover=fn(c) { moved.cover(id, c) },
-              solid=fn() { moved.solid(id) },
+              solid_under=fn() {
+                if moved.solid(id) {
+                  rail_ground_under(row, at, under, glass)
+                } else {
+                  0L
+                }
+              },
               fn(k) {
                 // a letter's square or a mark: bare at rest as the switcher's rows have it, pointed at only the rail's
                 // hover ground, no hairline ring round it (as every other key of the rail)
@@ -1001,3 +993,29 @@ let rail_bar_out : Double = 6.0
 
 ///|
 let rail_bar_down : Double = 8.0
+
+///|
+/// What the rail stands on under node `v`, where `at` says the rail is drawn: `under`'s where it is given, else the
+/// rail's; as clear as the glass under it is whole (`glass`: the folded bar on its floating glass), none once it is
+/// (a drawn glass solid, no glass).
+fn rail_ground_under(v : @view.View, at : () -> RailAt, under : (() -> Int64)?, glass : (() -> Double)?) -> Int64 {
+  let base = match under {
+    Some(u) => u()
+    None => at().under
+  }
+  let g = if v.glass_solid() {
+    0.0
+  } else {
+    match glass {
+      Some(gf) => gf()
+      None => 0.0
+    }
+  }
+  if g <= 0.001 {
+    base
+  } else if g >= 0.999 {
+    0L
+  } else {
+    @sf.alpha(base, 1.0 - g)
+  }
+}

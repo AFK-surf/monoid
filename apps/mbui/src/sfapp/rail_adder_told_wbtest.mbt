@@ -203,7 +203,7 @@ test "大屏: 文件 on the rail held with ⌘ and moved down past the slop, let
   t.frame()
   t.touch_at(1, x, y + 10.0, t.time())
   // (moved past the slop with ⌘ held as it was pressed: lifted, its drag begun)
-  assert_eq(@sfdesk.wide.rail_drag.get(), "files", msg="its drag begun")
+  assert_eq(@sfdesk.rail_lifted.get(), "files", msg="its drag begun")
   t.touch_at(2, x, y + 10.0, t.time())
   t.hold_mods(0)
   t.draw()
