@@ -436,3 +436,599 @@ test "wide: doc_notes_side_node uses single-layer liquid panel glass with outsid
   assert_true(hit_bottom, msg="Tab reached bottom 回到输入框发送 button; last focused=\{t.focus_said()}")
   @ui.set_glass_solid(None)
 }
+
+///|
+/// How far apart a double tap's two taps are let go (well within a double tap's: View::twice), how far into a wheel's
+/// notch easing in a key is pressed, and how long after a flick is let go where the pages are is read
+/// (the review's 50 ms).
+let pdf_taps_apart_ms : Double = 100.0
+
+///|
+let pdf_notch_part_ms : Double = 30.0
+
+///|
+/// How long a pick is held still at the stage's side (the review's 500 ms).
+let pdf_hold_still_ms : Double = 500.0
+
+///|
+let pdf_flick_look_ms : Double = 50.0
+
+///|
+/// How long after a flick is let go a finger is put on the pages still gliding (the review's 100 ms).
+let pdf_catch_after_ms : Double = 100.0
+
+///|
+/// Where the point (`u`, `v`) of the first page (shares of it) is drawn now.
+fn pdf_point(t : @ui.Tester, u : Double, v : Double) -> (Double, Double) {
+  let p = t.drawn_images()[0]
+  (p[0] + u * p[2], p[1] + v * p[3])
+}
+
+///|
+/// Whether `a` and `b` are within 1.5 points of each other each way.
+fn pdf_near(a : (Double, Double), b : (Double, Double)) -> Bool {
+  (a.0 - b.0).abs() < 1.5 && (a.1 - b.1).abs() < 1.5
+}
+
+///|
+test "two fingers zoom the pages round the point between them on Android and iOS; one finger then pans them across, and up and down as ever" {
+  for platform in [2, 1] {
+    let at = "platform \{platform}"
+    let (t, v, x0, y0, w0, h0) = pdf_marks_tester(platform~)
+    let awake = v.awake
+    let (u, uv) = ((195.0 - x0) / w0, (400.0 - y0) / h0)
+    // (100 apart to 200, the point between them from 195 to 245)
+    t.touch(0, 145.0, 400.0)
+    t.draw()
+    t.touch(4, 245.0, 400.0)
+    t.draw()
+    t.touch(5, 345.0, 400.0)
+    t.draw()
+    t.touch(6, 345.0, 400.0)
+    t.draw()
+    t.touch(2, 145.0, 400.0)
+    t.draw()
+    let p = t.drawn_images()[0]
+    assert_true((p[2] - 2.0 * w0).abs() < 1.5 && (p[3] - 2.0 * h0).abs() < 1.5, msg="\{at}: twice as large: \{Repr(p)}")
+    assert_true(pdf_near(pdf_point(t, u, uv), (245.0, 400.0)), msg="\{at}: the point under the fingers stayed under them: \{Repr(pdf_point(t, u, uv))}")
+    assert_eq(v.awake, awake, msg="\{at}: the bars as they were")
+    assert_true(v.pdf_marks.picked.get() is None, msg="\{at}: nothing picked")
+    assert_eq(t.audit(), [], msg="\{at}: zoomed")
+    // (one finger across: the pages across, flung on to their edge, the gap past it as large as they are: 24)
+    let (x1, y1) = (p[0], p[1])
+    t.drag(300.0, 500.0, 150.0, 500.0)
+    t.run_for(pdf_fling_over_ms)
+    let q = t.drawn_images()[0]
+    assert_true(q[0] < x1 - 100.0 && (q[0] + q[2] - (390.0 - 24.0)).abs() < 0.5, msg="\{at}: panned across to its edge: \{Repr(q)}")
+    assert_true((q[1] - y1).abs() < 0.5, msg="\{at}: not up or down: \{q[1]} from \{y1}")
+    // (and both ways at once: across back and up)
+    t.drag(200.0, 600.0, 300.0, 480.0)
+    let r = t.drawn_images()[0]
+    assert_true(r[0] > q[0] + 50.0 && r[1] < q[1] - 50.0, msg="\{at}: moved both ways: \{Repr(r)} from \{Repr(q)}")
+    t.run_for(pdf_fling_over_ms)
+    // (pinched back in past fitted: fitted, centred again)
+    t.touch(0, 95.0, 400.0)
+    t.draw()
+    t.touch(4, 295.0, 400.0)
+    t.draw()
+    t.touch(5, 135.0, 400.0)
+    t.draw()
+    t.touch(6, 135.0, 400.0)
+    t.draw()
+    t.touch(2, 95.0, 400.0)
+    t.draw()
+    let s = t.drawn_images()[0]
+    assert_true((s[2] - w0).abs() < 0.5 && (s[0] - x0).abs() < 0.5, msg="\{at}: fitted again: \{Repr(s)}")
+  }
+}
+
+///|
+test "a finger's double tap zooms in to 2.5 times round it at once, high or low on a page; another, back" {
+  for ty in [300.0, 470.0, 520.0] {
+    let (t, _, x0, y0, w0, h0) = pdf_marks_tester(platform=2)
+    let tx = 120.0
+    let (u, uv) = ((tx - x0) / w0, (ty - y0) / h0)
+    t.tap(tx, ty)
+    t.advance(pdf_taps_apart_ms)
+    t.tap(tx, ty)
+    let p = t.drawn_images()[0]
+    assert_true((p[2] - 2.5 * w0).abs() < 1.5, msg="\{ty}: 2.5 times at once: \{p[2]}")
+    t.run_for(@ui.move_most_ms)
+    assert_true(pdf_near(pdf_point(t, u, uv), (tx, ty)), msg="\{ty}: round the tap: \{Repr(pdf_point(t, u, uv))}")
+    assert_eq(t.audit(), [])
+    t.tap(tx, ty)
+    t.advance(pdf_taps_apart_ms)
+    t.tap(tx, ty)
+    t.run_for(@ui.move_most_ms)
+    let q = t.drawn_images()[0]
+    assert_true((q[2] - w0).abs() < 0.5 && (q[0] - x0).abs() < 0.5, msg="\{ty}: back: \{Repr(q)}")
+    assert_true(pdf_near(pdf_point(t, u, uv), (tx, ty)), msg="\{ty}: back round the tap: \{Repr(pdf_point(t, u, uv))}")
+    t.assert_idle()
+  }
+}
+
+///|
+test "zoomed in, a finger held picks the word under it" {
+  let (t, v, x0, y0, w0, h0) = pdf_marks_tester(platform=2)
+  t.tap(x0 + 130.0 / 600.0 * w0, y0 + 100.0 / 800.0 * h0)
+  t.advance(pdf_taps_apart_ms)
+  t.tap(x0 + 130.0 / 600.0 * w0, y0 + 100.0 / 800.0 * h0)
+  t.run_for(@ui.move_most_ms)
+  let (hx, hy) = pdf_point(t, 130.0 / 600.0, 100.0 / 800.0)
+  assert_true(hx > 0.0 && hx < 390.0 && hy > 0.0 && hy < 844.0, msg="the word in sight: \{Repr((hx, hy))}")
+  t.touch(0, hx, hy)
+  t.run_for(@ui.long_press_ms + tap_hold_extra_ms)
+  t.touch(2, hx, hy)
+  t.draw()
+  match v.pdf_marks.picked.get() {
+    Some(what) => assert_eq(@sfbase.pdf_words_of(v.pdf_marks.doc, what), "first")
+    None => fail("held at \{Repr((hx, hy))}: nothing picked")
+  }
+  assert_true(t.find("复制") is Some(_), msg="what can be done with it")
+  assert_eq(t.audit(), [])
+}
+
+///|
+test "the wheel with ctrl zooms round the pointer, a plain one scrolls; + - 0 zoom round the middle at once; a mouse's double click zooms nothing" {
+  let (t, v, x0, y0, w0, h0) = pdf_marks_tester(w=1280.0)
+  let (px, py) = (x0 + 0.3 * w0, y0 + 0.4 * h0)
+  t.tap(px, py)
+  t.tap(px, py)
+  t.run_for(@ui.move_most_ms)
+  assert_true((t.drawn_images()[0][2] - w0).abs() < 0.5, msg="a double click: as it was")
+  t.wheel_with(px, py, 0.0, -300.0, @ui.wheel_mod_ctrl)
+  let k = @dmath.exp(300.0 * @sfbase.desk_wheel_rate)
+  let o = t.drawn_images()[0]
+  assert_true((o[2] - k * w0).abs() < 1.5, msg="zoomed by the wheel: \{o[2]} of \{w0}")
+  assert_true(pdf_near(pdf_point(t, 0.3, 0.4), (px, py)), msg="round the pointer: \{Repr(pdf_point(t, 0.3, 0.4))}")
+  t.wheel_with(px, py, 0.0, -200.0, @ui.wheel_mod_ctrl)
+  let p = t.drawn_images()[0]
+  assert_true((p[2] - k * @dmath.exp(200.0 * @sfbase.desk_wheel_rate) * w0).abs() < 1.5, msg="zoomed on: \{p[2]}")
+  assert_true(pdf_near(pdf_point(t, 0.3, 0.4), (px, py)), msg="round the pointer on: \{Repr(pdf_point(t, 0.3, 0.4))}")
+  // (a wheel across: the pages across)
+  t.wheel_with(px, py, 120.0, 0.0, 0)
+  assert_true((t.drawn_images()[0][0] - (p[0] - 120.0)).abs() < 0.5, msg="across by the wheel")
+  t.wheel_with(px, py, -120.0, 0.0, 0)
+  // (a plain wheel: up and down, as ever)
+  t.wheel(px, py, 120.0)
+  t.run_for(@ui.move_most_ms)
+  let q = t.drawn_images()[0]
+  assert_true(q[1] < p[1] - 50.0 && (q[0] - p[0]).abs() < 0.5 && (q[2] - p[2]).abs() < 0.5, msg="scrolled: \{Repr(q)}")
+  // (+ round the middle, a quarter larger, at once)
+  let mid = (1280.0 / 2.0, 844.0 / 2.0)
+  let um = ((mid.0 - q[0]) / q[2], (mid.1 - q[1]) / q[3])
+  t.key(@ui.key_of_char('='))
+  let s = t.drawn_images()[0]
+  assert_true((s[2] - 1.25 * q[2]).abs() < 1.5, msg="a quarter larger: \{s[2]} of \{q[2]}")
+  assert_true(pdf_near((s[0] + um.0 * s[2], s[1] + um.1 * s[3]), mid), msg="round the middle")
+  t.key(@ui.key_of_char('-'))
+  t.run_for(@ui.move_most_ms)
+  assert_true((t.drawn_images()[0][2] - q[2]).abs() < 1.5, msg="- back")
+  t.key(@ui.key_of_char('0'))
+  t.run_for(@ui.move_most_ms)
+  let f = t.drawn_images()[0]
+  assert_true((f[2] - w0).abs() < 0.5 && (f[0] - x0).abs() < 0.5, msg="0 fitted: \{Repr(f)}")
+  assert_eq(t.audit(), [])
+  ignore(v)
+}
+
+
+///|
+test "unzoomed, one finger scrolls the pages as the list does: let go as fast, past the top pulled and back, as before zooming came" {
+  // (what main drew before the pages could zoom, d9415c3b4e: a flick of a point a ms let go, the first page's top then,
+  // 50 and 100 ms on; pulled 150 down from the top, held, 50 ms after it is let go, and at rest)
+  for case in [
+    (1, (-100.5, -148.0, -191.5), (132.5, 139.5)),
+    (2, (-98.5, -147.0, -187.5), (61.459338153673635, 61.971049739977296)),
+  ] {
+    let (platform, flick, pulled) = case
+    let at = "platform \{platform}"
+    let (t, _, _, y0, _, _) = pdf_marks_tester(platform~)
+    t.drag(195.0, 600.0, 195.0, 600.0 - @ui.input_step_ms * 10.0)
+    let let_go = t.drawn_images()[0][1]
+    t.run_for(pdf_flick_look_ms)
+    let after = t.drawn_images()[0][1]
+    t.run_for(pdf_flick_look_ms)
+    let later = t.drawn_images()[0][1]
+    assert_eq((let_go, after, later), flick, msg="\{at}: flicked")
+    let (t, _, _, _, _, _) = pdf_marks_tester(platform~)
+    t.touch(0, 195.0, 300.0)
+    t.draw()
+    for k in [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0] {
+      t.advance(@ui.input_step_ms)
+      t.touch(1, 195.0, 300.0 + k * 15.0)
+      t.draw()
+    }
+    let held = t.drawn_images()[0][1]
+    t.touch(2, 195.0, 450.0)
+    t.draw()
+    t.run_for(pdf_flick_look_ms)
+    let back = t.drawn_images()[0][1]
+    t.run_for(pdf_fling_over_ms)
+    assert_eq((held, back), pulled, msg="\{at}: pulled past the top")
+    assert_eq(t.drawn_images()[0][1], y0, msg="\{at}: back at rest")
+  }
+}
+
+///|
+test "unzoomed, a finger put on the pages as they glide catches them and moves them with it from its first move, as before zooming came" {
+  // (main, d9415c3b4e: a finger down 100 ms after a flick, moved 3 up a step, takes the pages 3 a step from the first)
+  for platform in [1, 2] {
+    let (t, _, _, _, _, _) = pdf_marks_tester(platform~)
+    t.drag(195.0, 600.0, 195.0, 600.0 - @ui.input_step_ms * 10.0)
+    t.run_for(pdf_catch_after_ms)
+    t.touch(0, 195.0, 500.0)
+    t.draw()
+    let y = t.drawn_images()[0][1]
+    let went : Array[Double] = []
+    for k in [1.0, 2.0, 3.0, 8.0] {
+      t.advance(@ui.input_step_ms)
+      t.touch(1, 195.0, 500.0 - 3.0 * k)
+      t.draw()
+      went.push(y - t.drawn_images()[0][1])
+    }
+    t.touch(2, 195.0, 476.0)
+    t.draw()
+    assert_eq(went, [3.0, 6.0, 9.0, 24.0], msg="platform \{platform}: with the finger from its first move")
+  }
+}
+
+///|
+test "two fingers: one let go, the other scrolls on from where it is; another put down pinches again" {
+  let (t, _, _, _, w0, _) = pdf_marks_tester(platform=2)
+  t.touch(0, 145.0, 400.0)
+  t.draw()
+  t.touch(4, 245.0, 400.0)
+  t.draw()
+  t.touch(5, 345.0, 400.0)
+  t.draw()
+  t.touch(6, 345.0, 400.0)
+  t.draw()
+  let p = t.drawn_images()[0]
+  assert_true((p[2] - 2.0 * w0).abs() < 1.5, msg="twice as large: \{Repr(p)}")
+  // (the first left: moved up 150, the pages with it)
+  for k in [1.0, 2.0, 3.0, 4.0, 5.0] {
+    t.advance(@ui.input_step_ms)
+    t.touch(1, 145.0, 400.0 - 30.0 * k)
+    t.draw()
+  }
+  let q = t.drawn_images()[0]
+  assert_true(q[1] < p[1] - 100.0, msg="scrolled on: \{Repr(q)} from \{Repr(p)}")
+  // (another down beside it, spread: larger again)
+  t.touch(4, 245.0, 250.0)
+  t.draw()
+  t.touch(5, 345.0, 250.0)
+  t.draw()
+  t.touch(6, 345.0, 250.0)
+  t.touch(2, 145.0, 250.0)
+  t.draw()
+  t.run_for(pdf_fling_over_ms)
+  let r = t.drawn_images()
+  assert_true(r.length() > 0 && r[0][2] > p[2] + 1.0, msg="pinched again: \{Repr(r)}")
+}
+
+///|
+test "zoomed in and moved across, a note opened from the list is brought into sight both ways" {
+  let (t, v, x, y, w, h) = pdf_marks_tester(platform=2)
+  let (px, py) = (x + 100.5 / 600.0 * w, y + 100.0 / 800.0 * h)
+  t.touch(0, px, py)
+  t.run_for(@ui.long_press_ms + tap_hold_extra_ms)
+  t.hold_move(x + 199.5 / 600.0 * w, py)
+  t.touch(2, x + 199.5 / 600.0 * w, py)
+  t.draw()
+  t.tap_text("批注")
+  t.type_text("这里")
+  let (kx, ky, kw, kh) = t.get(Button, label="完成").rect
+  t.tap(kx + kw / 2.0, ky + kh / 2.0)
+  t.draw()
+  t.tap(x + 0.8 * w, y + 0.5 * h)
+  t.advance(pdf_taps_apart_ms)
+  t.tap(x + 0.8 * w, y + 0.5 * h)
+  t.run_for(@ui.move_most_ms)
+  let zoomed = t.drawn_images()[0]
+  t.drag(300.0, 500.0, 100.0, 500.0)
+  t.run_for(pdf_fling_over_ms)
+  assert_true(t.drawn_images()[0][0] < zoomed[0] - 100.0, msg="moved across by a finger after a double tap")
+  let (nx, _) = pdf_point(t, 100.5 / 600.0, 100.0 / 800.0)
+  assert_true(nx < 0.0, msg="the note out of sight across: \{nx}")
+  t.tap_text("1 条标注")
+  t.run_for(@ui.move_most_ms)
+  t.tap_text("这里")
+  t.run_for(@ui.move_most_ms)
+  assert_eq(v.pdf_marks.writing.get(), v.pdf_notes()[0].id, msg="the row opened its note")
+  let (mx, my) = pdf_point(t, 100.5 / 600.0, 100.0 / 800.0)
+  assert_true(mx > 0.0 && mx < 390.0 && my > 0.0 && my < 844.0, msg="the note in sight: \{Repr((mx, my))}")
+}
+
+///|
+test "zoomed in on a wide window, the pages go across no further than their own edges" {
+  let (t, _, x0, y0, w0, h0) = pdf_marks_tester(w=2560.0)
+  t.wheel_with(x0 + 0.5 * w0, y0 + 0.3 * h0, 0.0, -1000.0, @ui.wheel_mod_ctrl)
+  for dx in [3000.0, 3000.0, -3000.0, -3000.0, -3000.0] {
+    t.wheel_with(1280.0, 400.0, dx, 0.0, 0)
+    let p = t.drawn_images()[0]
+    assert_true(p[0] <= 20.0 * 5.0 + 0.5 && p[0] + p[2] >= 2560.0 - 20.0 * 5.0 - 0.5, msg="its edges no further in than its gap: \{Repr(p)}")
+  }
+}
+
+///|
+test "a pinch let go one finger after the other flings nothing across; a third finger on and off leaves the two pinching" {
+  let (t, _, _, _, w0, _) = pdf_marks_tester(platform=2)
+  let t0 = t.time()
+  let step = fn(i : Int, e : (Int, Int, Double, Double)) {
+    t.touch_raw(e.0, e.1, e.2, e.3, t0 + @ui.input_step_ms * (i + 1).to_double())
+    t.draw()
+  }
+  // (spread, the still one let go first, the moving one at once after it)
+  for i, e in [(0, 7, 145.0, 400.0), (0, 9, 245.0, 400.0), (1, 9, 295.0, 400.0), (1, 9, 345.0, 400.0), (2, 7, 145.0, 400.0), (2, 9, 345.0, 400.0)] {
+    step(i, e)
+  }
+  let p = t.drawn_images()[0]
+  t.run_for(pdf_fling_over_ms)
+  let q = t.drawn_images()[0]
+  assert_true((p[2] - 2.0 * w0).abs() < 1.5, msg="twice as large: \{Repr(p)}")
+  assert_eq(q[0], p[0], msg="nothing flung across")
+  // (two down and spread; a third on and off; the two spread on: larger)
+  let t1 = t.time()
+  let step = fn(i : Int, e : (Int, Int, Double, Double)) {
+    t.touch_raw(e.0, e.1, e.2, e.3, t1 + @ui.input_step_ms * (i + 1).to_double())
+    t.draw()
+  }
+  for i, e in [(0, 11, 145.0, 400.0), (0, 12, 245.0, 400.0), (1, 12, 295.0, 400.0), (0, 13, 200.0, 600.0), (2, 13, 200.0, 600.0), (1, 12, 345.0, 400.0)] {
+    step(i, e)
+  }
+  let r = t.drawn_images()[0]
+  for i, e in [(2, 12, 345.0, 400.0), (2, 11, 145.0, 400.0)] {
+    step(i + 6, e)
+  }
+  assert_true(r[2] > q[2] * 1.9, msg="the two pinched on past the third: \{r[2]} from \{q[2]}")
+}
+
+///|
+test "a zoom said as a wheel's notch eases in keeps what shows where it shows" {
+  let (t, _, x0, y0, w0, h0) = pdf_marks_tester(w=1280.0)
+  t.wheel_phase(x0 + 0.5 * w0, y0 + 0.5 * h0, 100.0, 4)
+  t.run_for(pdf_notch_part_ms)
+  let p = t.drawn_images()[0]
+  let mid = (1280.0 / 2.0, 844.0 / 2.0)
+  let (u, uv) = ((mid.0 - p[0]) / p[2], (mid.1 - p[1]) / p[3])
+  t.key(@ui.key_of_char('='))
+  t.run_for(@ui.move_most_ms)
+  assert_true(pdf_near(pdf_point(t, u, uv), mid), msg="what was in the middle still there: \{Repr(pdf_point(t, u, uv))}")
+}
+
+///|
+test "a wide window: two fingers spread across with the first on the margin pinch" {
+  let (t, _, x0, _, w0, _) = pdf_marks_tester(w=1280.0, platform=1)
+  assert_true(x0 > 100.0, msg="a margin: \{x0}")
+  let t1 = t.time()
+  for i, e in [(0, 21, x0 - 60.0, 400.0), (0, 22, x0 + 40.0, 400.0), (1, 22, x0 + 90.0, 400.0), (1, 22, x0 + 140.0, 400.0), (2, 22, x0 + 140.0, 400.0), (2, 21, x0 - 60.0, 400.0)] {
+    t.touch_raw(e.0, e.1, e.2, e.3, t1 + @ui.input_step_ms * (i + 1).to_double())
+    t.draw()
+  }
+  assert_true(t.drawn_images()[0][2] > w0 * 1.9, msg="pinched: \{t.drawn_images()[0][2]} of \{w0}")
+}
+
+///|
+test "zoomed, a finger flung across comes to rest at the pages' edge, never stopped dead there" {
+  let (t, _, _, _, w0, _) = pdf_marks_tester(platform=2)
+  t.tap(120.0, 300.0)
+  t.advance(pdf_taps_apart_ms)
+  t.tap(120.0, 300.0)
+  t.run_for(@ui.move_most_ms)
+  // (a fast flick to the left: as far as the right edge and its gap, no further)
+  t.drag(300.0, 500.0, 100.0, 500.0, steps=4)
+  t.run_for(pdf_fling_over_ms)
+  let p = t.drawn_images()[0]
+  assert_true((p[2] - 2.5 * w0).abs() < 1.5 && (p[0] + p[2] - (390.0 - 12.0 * 2.5)).abs() < 0.5, msg="at the edge: \{Repr(p)}")
+}
+
+
+///|
+test "wide, a note at the pages' side: zoomed in, the pages are cut clear of the column" {
+  let (t, _, x, y, w, h) = pdf_marks_tester(w=1280.0)
+  pdf_note_made(t, x, y, w, h, said="改短一点")
+  t.draw()
+  let p = t.drawn_images()[0]
+  t.wheel_with(p[0] + 0.5 * p[2], p[1] + 0.3 * p[3], 0.0, -600.0, @ui.wheel_mod_ctrl)
+  let q = t.drawn_images()[0]
+  let ((_, _, right, _), _) = t.drawn_image_clips()[0]
+  assert_true(q[2] > p[2] * 2.0, msg="zoomed: \{Repr(q)}")
+  assert_true(right <= 1280.0 - @sfbase.doc_notes_side_w, msg="cut clear of the column: \{right}")
+}
+
+///|
+test "zoomed, a pick held still at the stage's side moves the pages no more than a move's worth when the pointer moves again" {
+  let (t, v, x, y, w, h) = pdf_marks_tester(w=1280.0)
+  // (round the first line's words: they stay under the pointer, the pick starting on them)
+  t.wheel_with(x + 0.3 * w, y + 100.0 / 800.0 * h, 0.0, -600.0, @ui.wheel_mod_ctrl)
+  let (px, py) = pdf_point(t, 0.3, 100.0 / 800.0)
+  t.touch(0, px, py)
+  t.draw()
+  t.advance(@ui.input_step_ms)
+  t.touch(1, 1274.0, py)
+  t.draw()
+  t.run_for(pdf_hold_still_ms)
+  let before = t.drawn_images()[0][0]
+  t.advance(@ui.input_step_ms)
+  t.touch(1, 1275.0, py)
+  t.draw()
+  let after = t.drawn_images()[0][0]
+  assert_true(v.pdf_marks.picked.get() is Some(_), msg="picking: \{Repr((px, py))}")
+  t.touch(2, 1275.0, py)
+  t.draw()
+  assert_true((after - before).abs() <= @ui.input_step_ms + 0.5, msg="a move's worth: \{after - before}")
+}
+
+///|
+test "zoomed, a finger put back on a page flung across catches it there" {
+  for platform in [1, 2] {
+    let (t, _, _, _, _, _) = pdf_marks_tester(platform~)
+    t.tap(120.0, 300.0)
+    t.advance(pdf_taps_apart_ms)
+    t.tap(120.0, 300.0)
+    t.run_for(@ui.move_most_ms)
+    t.drag(300.0, 500.0, 200.0, 500.0, steps=4)
+    t.run_for(pdf_flick_look_ms)
+    t.touch(0, 200.0, 500.0)
+    t.draw()
+    let held = t.drawn_images()[0][0]
+    t.run_for(pdf_catch_after_ms)
+    assert_eq(t.drawn_images()[0][0], held, msg="platform \{platform}: caught where it was")
+    t.touch(2, 200.0, 500.0)
+    t.draw()
+  }
+}
+
+///|
+test "a pinch: a third finger already down takes the place of one of the two let go" {
+  for lifted in [7, 9] {
+    let (t, _, _, _, w0, _) = pdf_marks_tester(platform=2)
+    let t0 = t.time()
+    let step = fn(i : Int, e : (Int, Int, Double, Double)) {
+      t.touch_raw(e.0, e.1, e.2, e.3, t0 + @ui.input_step_ms * (i + 1).to_double())
+      t.draw()
+    }
+    let left = if lifted == 7 { 245.0 } else { 145.0 }
+    for i, e in [
+      (0, 7, 145.0, 400.0),
+      (0, 9, 245.0, 400.0),
+      (1, 9, 295.0, 400.0),
+      (0, 11, 195.0, 600.0),
+      (2, lifted, if lifted == 7 { 145.0 } else { 295.0 }, 400.0),
+      (1, 11, 195.0, 700.0),
+      (1, 11, 195.0, 800.0),
+    ] {
+      step(i, e)
+    }
+    let w1 = t.drawn_images()[0][2]
+    ignore(left)
+    assert_true(w1 > w0 * 1.6, msg="lifted \{lifted}: the third pinched on with the one left: \{w1} of \{w0}")
+  }
+}
+
+///|
+/// The pages' left and right edges drawn once moved across as far as they go each way by the wheel (`at`: where).
+fn pdf_across_most(t : @ui.Tester, at : (Double, Double)) -> (Double, Double) {
+  t.wheel_with(at.0, at.1, -6000.0, 0.0, 0)
+  let l = t.drawn_images()[0][0]
+  t.wheel_with(at.0, at.1, 6000.0, 0.0, 0)
+  let p = t.drawn_images()[0]
+  (l, p[0] + p[2])
+}
+
+///|
+test "zoomed, the window narrowed or a note's column come: the pages go across to their own edges, as large as they were" {
+  // (narrowed: 2 times, to 1000 wide)
+  let (t, _, x0, y0, w0, h0) = pdf_marks_tester(w=1280.0)
+  let k = 2.0
+  t.wheel_with(x0 + 0.5 * w0, y0 + 0.3 * h0, 0.0, -@dmath.ln(k) / @sfbase.desk_wheel_rate, @ui.wheel_mod_ctrl)
+  t.resize(1000.0, 844.0)
+  t.draw()
+  let w1 = @sfbase.desk_pdf_width(1000.0)
+  assert_true((t.drawn_images()[0][2] - k * w1).abs() < 1.5, msg="as large as it was: \{t.drawn_images()[0][2]} of \{w1}")
+  let (l, r) = pdf_across_most(t, (500.0, 400.0))
+  let g = @sfbase.desk_pdf_gap * k
+  assert_true((l - g).abs() < 0.5 && (r - (1000.0 - g)).abs() < 0.5, msg="narrowed: to its edges: \{l} … \{r}")
+  // (widened back, then a note's column come: 1.3 times)
+  let (t, _, x, y, w, h) = pdf_marks_tester(w=1280.0)
+  pdf_note_made(t, x, y, w, h, said="改短一点")
+  t.draw()
+  let p = t.drawn_images()[0]
+  let k = 1.3
+  t.wheel_with(p[0] + 0.5 * p[2], p[1] + 0.3 * p[3], 0.0, -@dmath.ln(k) / @sfbase.desk_wheel_rate, @ui.wheel_mod_ctrl)
+  let room = 1280.0 - @sfbase.doc_notes_side_room
+  let (l, r) = pdf_across_most(t, (room / 2.0, 400.0))
+  let g = @sfbase.desk_pdf_gap * k
+  assert_true((l - g).abs() < 0.5 && (r - (room - g)).abs() < 0.5, msg="beside the notes: to its edges: \{l} … \{r} in \{room}")
+}
+
+///|
+test "zoomed in, a window narrowed past the phone's width keeps the pages as much larger than fitted, the zoom with them" {
+  let (t, _, _, _, _, _) = pdf_marks_tester(platform=2, w=844.0)
+  t.tap(300.0, 300.0)
+  t.advance(pdf_taps_apart_ms)
+  t.tap(300.0, 300.0)
+  t.run_for(@ui.move_most_ms)
+  t.resize(390.0, 844.0)
+  t.draw()
+  let w1 = 390.0 - 2.0 * @sfbase.pdf_small_in
+  assert_true((t.drawn_images()[0][2] - 2.5 * w1).abs() < 1.5, msg="2.5 times still: \{t.drawn_images()[0][2]} of \{w1}")
+  let (l, r) = pdf_across_most(t, (195.0, 400.0))
+  let g = @sfbase.pdf_small_in * 2.5
+  assert_true((l - g).abs() < 0.5 && (r - (390.0 - g)).abs() < 0.5, msg="to its edges at that scale: \{l} … \{r}")
+}
+
+///|
+test "zoomed, a tap that catches the pages flung across is no tap: the bars stay, and the next tap is a first" {
+  let (t, v, _, _, w0, _) = pdf_marks_tester(platform=2)
+  t.tap(120.0, 300.0)
+  t.advance(pdf_taps_apart_ms)
+  t.tap(120.0, 300.0)
+  t.run_for(@ui.move_most_ms)
+  t.drag(300.0, 500.0, 200.0, 500.0, steps=4)
+  t.run_for(pdf_flick_look_ms)
+  let awake = v.awake
+  t.tap(200.0, 500.0)
+  assert_eq(v.awake, awake, msg="the bars as they were")
+  t.advance(pdf_taps_apart_ms)
+  t.tap(200.0, 500.0)
+  t.run_for(@ui.move_most_ms)
+  assert_true((t.drawn_images()[0][2] - 2.5 * w0).abs() < 1.5, msg="no double tap: still zoomed: \{t.drawn_images()[0][2]}")
+}
+
+///|
+test "zoomed, a finger moved across moves the pages by what it moved past the slop, as up and down" {
+  let (t, _, _, _, _, _) = pdf_marks_tester(platform=2)
+  t.tap(120.0, 300.0)
+  t.advance(pdf_taps_apart_ms)
+  t.tap(120.0, 300.0)
+  t.run_for(@ui.move_most_ms)
+  let x1 = t.drawn_images()[0][0]
+  t.touch(0, 200.0, 500.0)
+  t.draw()
+  for i in 1..=6 {
+    t.advance(@ui.input_step_ms)
+    t.touch(1, 200.0 - 3.0 * i.to_double(), 500.0)
+    t.draw()
+  }
+  let moved = x1 - t.drawn_images()[0][0]
+  assert_true((moved - (18.0 - @ui.touch_slop())).abs() < 0.5, msg="past the slop alone: \{moved}")
+  t.touch(2, 182.0, 500.0)
+  t.draw()
+}
+
+///|
+test "a pinch let go keeps where its fingers were let go: 100 apart, moved to 150, lifted at 170 is 1.7 times" {
+  for platform in [1, 2] {
+    let (t, _, _, _, w, _) = pdf_marks_tester(platform~)
+    let t0 = t.time()
+    for i, e in [(0, 17, 145.0), (0, 18, 245.0), (1, 18, 295.0), (2, 18, 315.0), (2, 17, 145.0)] {
+      t.touch_raw(e.0, e.1, e.2, 400.0, t0 + @ui.input_step_ms * i.to_double())
+      t.draw()
+    }
+    let k = t.drawn_images()[0][2] / w
+    assert_true((k - 1.7).abs() < 0.01, msg="platform \{platform}: \{k} times")
+  }
+}
+
+///|
+test "a second finger beside the pages, on the notes, pinches nothing: the first on a page or the list scrolled by it" {
+  for moved in [false, true] {
+    let (t, _, x, y, w, h) = pdf_marks_tester(w=1280.0)
+    pdf_note_made(t, x, y, w, h, said="note")
+    t.draw()
+    let p = t.drawn_images()[0]
+    let t0 = t.time()
+    let steps = if moved {
+      [(0, 17, 600.0, 400.0), (1, 17, 600.0, 360.0), (1, 17, 600.0, 330.0), (0, 18, 1100.0, 330.0), (1, 18, 1200.0, 330.0), (2, 18, 1200.0, 330.0), (2, 17, 600.0, 330.0)]
+    } else {
+      [(0, 17, 600.0, 400.0), (0, 18, 1100.0, 400.0), (1, 18, 1200.0, 400.0), (2, 18, 1200.0, 400.0), (2, 17, 600.0, 400.0)]
+    }
+    for i, e in steps {
+      t.touch_raw(e.0, e.1, e.2, e.3, t0 + @ui.input_step_ms * i.to_double())
+      t.draw()
+    }
+    assert_eq(t.drawn_images()[0][2], p[2], msg="moved first \{moved}")
+  }
+}

@@ -80,3 +80,26 @@ test "ov_refill_minutes: zero-alloc scanner matches reference across zh/en/edge 
     assert_eq(got, ref_val, msg="input=\{Repr(input)} vs ref")
   }
 }
+
+///|
+test "ov_needed_words: names the tier when known and falls back to generic wording when empty" {
+  @sf.set_language(Some("zh"))
+  assert_eq(ov_needed_words(3, "Max 20x"), "按当前消耗速度，还需约 3 个 Max 20x 账号才能不断档")
+  assert_eq(ov_needed_words(28, "Pro"), "按当前消耗速度，还需约 28 个 Pro 账号才能不断档")
+  assert_eq(ov_needed_words(2, ""), "按当前消耗速度，还需约 2 个同档账号才能不断档")
+  @sf.set_language(Some("zh-TW"))
+  assert_eq(ov_needed_words(3, "Ultra"), "依目前消耗速度，還需約 3 個 Ultra 帳號才能不斷檔")
+  assert_eq(ov_needed_words(3, ""), "依目前消耗速度，還需約 3 個同級帳號才能不斷檔")
+  @sf.set_language(Some("ja"))
+  assert_eq(ov_needed_words(3, "Ultra"), "現在の消費ペースでは Ultra アカウントがあと約 3 件必要です")
+  assert_eq(ov_needed_words(3, ""), "現在の消費ペースでは同プランのアカウントがあと約 3 件必要です")
+  @sf.set_language(Some("ko"))
+  assert_eq(ov_needed_words(3, "Ultra"), "현재 소모 속도 기준 Ultra 계정이 약 3개 더 필요합니다")
+  assert_eq(ov_needed_words(3, ""), "현재 소모 속도 기준 동일 요금제 계정이 약 3개 더 필요합니다")
+  @sf.set_language(Some("en"))
+  assert_eq(ov_needed_words(1, "Pro"), "Needs ~1 more Pro account at current pace")
+  assert_eq(ov_needed_words(3, "Max 20x"), "Needs ~3 more Max 20x accounts at current pace")
+  assert_eq(ov_needed_words(1, ""), "Needs ~1 more account of this plan at current pace")
+  assert_eq(ov_needed_words(3, ""), "Needs ~3 more accounts of this plan at current pace")
+  @sf.set_language(None)
+}

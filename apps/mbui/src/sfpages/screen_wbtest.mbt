@@ -5133,3 +5133,20 @@ test "paused ScreenSess suppresses screen.keyframe when decoder reports broken" 
   assert_eq(r.t.stream_fed(st.id()).last(), Some("flush drain=false"))
   assert_eq(r.t.stream_fed(pst.id()).last(), Some("flush drain=false"))
 }
+
+///|
+test "screen Control Center 退出全屏 exits u.full even without soft_keyboard" {
+  let r = screen_rig(w=1280.0, h=800.0, platform=0)
+  r.live(others=[])
+  let u = r.ui()
+  u.full.set(true)
+  r.t.draw()
+  assert_true(u.full.get(), msg="entered screen full mode")
+  assert_true(!@sf.soft_keyboard(), msg="desktop window has no soft keyboard")
+  r.tap_label("工具")
+  open_center(r)
+  r.t.tap_text("退出全屏")
+  r.t.run_for(@motion.presence_out_ms + @sf.later_ms)
+  assert_true(!u.full.get(), msg="Control Center 退出全屏 must exit u.full on non-soft-keyboard windows")
+  assert_true(!u.fulled, msg="exiting u.full must not toggle host fullscreen on")
+}

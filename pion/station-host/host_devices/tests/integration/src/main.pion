@@ -378,6 +378,7 @@ fn test_fail_closed_and_4tuple_gating(w : World) -> Unit {
     card_ts: Some("100.1"),
     why: None,
     last_used_at: None,
+    signed: None,
     link: None,
     told_link: None,
   }
@@ -396,6 +397,7 @@ fn test_fail_closed_and_4tuple_gating(w : World) -> Unit {
     card_ts: Some("100.1"),
     why: None,
     last_used_at: Some(now_ms),
+    signed: None,
     link: None,
     told_link: None,
   }
@@ -536,6 +538,7 @@ fn test_revoke_and_phone_send_fetch_protocol(w : World) -> Unit {
       card_ts: Some("1.0"),
       why: None,
       last_used_at: None,
+      signed: None,
       link: None,
       told_link: None,
     }
@@ -602,5 +605,8 @@ pub fn main(w : World) -> Int {
   test_rig_signed_grants_off_actor_dial_reauth_and_mode(w)
   test_mcp_device_use_station_use_and_cancel(w)
   test_rig_device_detach_rebind_held_and_linked_cancel(w)
+  test_rig_cloud_json_persistence_isolation_probe_and_leave(w)
+  test_phone_reverse_tunnel_control_plane_revokes_and_fd_hygiene(w)
+  test_phone_r4_cold_start_and_slow_reader_backpressure(w)
   0
 }

@@ -1000,6 +1000,11 @@ export const AGY_LENT_EXPIRE_MARGIN_MS = 5 * 60_000;
 /// Minimum time a process must have been open on its borrowed sign-in before another mid-turn expiry reopens it past
 /// the one-shot `auth_retried` guard, so even severe clock skew cannot loop retries.
 export const AGY_LENT_MIN_RUN_MS = 5 * 60_000;
+/// How long an Antigravity CLI turn may hear nothing with no tool call or background task open before its process is
+/// ended: `agy` streams thinking and text chunks incrementally during normal model calls, whereas its own HTTP/2 stream
+/// idle timeout waits 10 minutes silently when a connection blackholes. Four minutes cuts silent hangs well below 10
+/// minutes while leaving headroom for large-context prompt prefill, and lets `sessions_actors` reopen and continue.
+export const AGY_STALL_MS = 4 * 60_000;
 
 export class AgyDriver extends AcpDriver<AgySession> {
   protected readonly keepsTranscript = true;
@@ -1214,6 +1219,12 @@ export class AgyDriver extends AcpDriver<AgySession> {
 }
 
 export class AgySession extends AcpSession {
+  protected override stallMs(): number {
+    return AGY_STALL_MS;
+  }
+  protected override autoReopenOnStall(): boolean {
+    return true;
+  }
   /// What session/new or session/load said it offers.
   availableModels: string[] = [];
   /// The raw ACP `modelId` currently active in the process.
@@ -1554,11 +1565,11 @@ export class AgySession extends AcpSession {
 
   /// Refreshes hard-linked `.agent/skills/<name>/SKILL.md` entries before sending a turn so atomic renames to shared
   /// skills never leave a warm Antigravity CLI session reading a stale inode.
-  override async prompt(text: string) {
+  override async prompt(text: string, options?: { resend?: boolean }) {
     if (!this.turn.closed && !this.turn.busy && this.#skillsDir !== undefined) {
       await refreshAgySkillLinks(this.#cwd, this.#skillsDir).catch(() => {});
     }
-    return super.prompt(text);
+    return super.prompt(text, options);
   }
 
   /// Into the running turn: Antigravity CLI immediately resolves the superseded prompt and finishes on the new one.

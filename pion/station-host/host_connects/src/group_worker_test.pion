@@ -247,3 +247,14 @@ test "group bridge close_and_unregister_worker clears stop and ended before resp
   bridge.reconcile_connects()
   debug_assert(bridge.reconcile_ver.load() == v0 + 1, "reconcile_connects increments version")
 }
+
+test "group link connect aborts immediately when cancelled before or during bind" {
+  let tr = GroupShellTransport::new()
+  let link = GroupLink::new(tr, Bytes::new(32), "1111111111111111111111111111111111111111111111111111111111111111", ["http://127.0.0.1:1"], [])
+  let tok = host_runtime::CancelToken::new()
+  host_runtime::cancel(tok)
+  match link.connect("", None, cancel=Some(tok)) {
+    Unreached(msg) => debug_assert(msg == "cancelled", "expected cancelled, got: " + msg)
+    _ => debug_assert(false, "cancelled connect must return Unreached(cancelled)")
+  }
+}

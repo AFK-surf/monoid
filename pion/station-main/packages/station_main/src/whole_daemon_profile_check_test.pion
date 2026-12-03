@@ -93,6 +93,15 @@ test "profile.check plan: never fabricates ok; enforces limit=100, opencode-go, 
     }
     _ => panic("openrouter expected Http")
   }
+
+  // 7. A server the station starts itself (Portato): its check asks nothing of it (no request, so it is never started
+  // for one) and says it is fine.
+  match plan_profile_check_non_claude("p-portato", empty_obj, "api-provider", "", "portato", "claude", ant, lang, now) {
+    ProfileCheckPlan::Sync(j) => if station_common::json_str_field(j, "state").unwrap_or("") != "ok" {
+      panic("a served profile's check must be ok without a request, got: " + base_codec::json_stringify(j))
+    }
+    _ => panic("a served profile's check must not ask anything of its server")
+  }
 }
 
 test "profile.check OAuth refresh error: only auth rejection (reauth=true) yields login; network/cancel yield failed" {

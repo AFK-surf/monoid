@@ -71,7 +71,8 @@ struct ManagedTerminal {
   by_email : String
   at : Int64
   chat : Option[String]
-  cwd : String
+  mut cwd : String
+  mut osc_tail : String
   tx_box : host_runtime::Mailbox[RunnerTx]
   reader_stop : host_runtime::CancelToken
   abort_flag : AtomicInt
@@ -353,6 +354,7 @@ fn run_terminals_hub_pump(
         at: ar.at,
         chat: match ar.chat { Some(c) => Some(own_str(c)); None => None },
         cwd: own_str(ar.cwd),
+        osc_tail: "",
         tx_box: tx_box,
         reader_stop: r_stop,
         abort_flag: abort_flag,
@@ -466,6 +468,7 @@ fn run_terminals_hub_pump(
                       at: created_at,
                       chat: match chat { Some(c) => Some(own_str(c)); None => None },
                       cwd: own_str(cwd),
+                      osc_tail: "",
                       tx_box: tx_box,
                       reader_stop: r_stop,
                       abort_flag: abort_flag,
@@ -653,6 +656,17 @@ fn run_terminals_hub_pump(
           HubCmd::RunnerOut(term_id, at, data) => {
             match terms.get(term_id) {
               Some(t) => {
+                let (parsed_cwd, next_tail) = parse_osc_cwd(t.osc_tail + data)
+                t.osc_tail = next_tail
+                match parsed_cwd {
+                  Some(new_cwd) if new_cwd != t.cwd => {
+                    t.cwd = own_str(new_cwd)
+                    let _ = save_terminal_meta(data_dir, t.id, t.workspace, t.by, t.by_email, t.cwd, t.chat, t.at)
+                    broadcast_state(t)
+                    notify_terminals_changed(terms, events_sink, t.workspace)
+                  }
+                  _ => ()
+                }
                 for v in t.views {
                   if v.want_screen_gen >= 0 {
                     if v.pending.length() >= TERM_VIEW_PENDING_MAX {

@@ -515,6 +515,43 @@ pub fn AuthGenTracker::bump_all(self : AuthGenTracker) -> (Int, Int) {
   (next_ag, next_vg)
 }
 
+/// Advance every vault's `vaultGen` at once (`bumpAllVaults`): the global vault generation past every one seen, each
+/// workspace's and vault's moved to it; `authGen` left as it is.
+pub fn AuthGenTracker::bump_all_vaults(self : AuthGenTracker) -> Int {
+  let mut max_vg = self.vault_global_gen
+  for k in self.vault_item_gens.keys() {
+    match self.vault_item_gens.get(k) {
+      Some(v) => if v > max_vg { max_vg = v }
+      None => ()
+    }
+  }
+  for k in self.vault_ws_gens.keys() {
+    match self.vault_ws_gens.get(k) {
+      Some(v) => if v > max_vg { max_vg = v }
+      None => ()
+    }
+  }
+  for k in self.vault_ws_all_gens.keys() {
+    match self.vault_ws_all_gens.get(k) {
+      Some(v) => if v > max_vg { max_vg = v }
+      None => ()
+    }
+  }
+  let next = max_vg + 1
+  self.vault_global_gen = next
+  for k in self.vault_item_gens.keys() {
+    self.vault_item_gens.set(k, next)
+  }
+  for k in self.vault_ws_gens.keys() {
+    self.vault_ws_gens.set(k, next)
+  }
+  for k in self.vault_ws_all_gens.keys() {
+    self.vault_ws_all_gens.set(k, next)
+  }
+  self.notify(AuthBoundaryEvent::VaultAll(next))
+  next
+}
+
 /// Lock a vault (or all vaults of `ws`) and bump its `vaultGen` without bumping non-vault `authGen`.
 pub fn AuthGenTracker::lock_vault(
   self : AuthGenTracker,

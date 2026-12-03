@@ -60,7 +60,8 @@ export function installChoose(inner: Inner): Choose {
       checked.add(key);
       const op = ops.request("profile.check", { station, id });
       if (op === null) continue;
-      inner.scheduler.enqueue(station, `${station} profile.check/${id}`, Priority.background, Effect.asVoid(inner.stations.perform(op, null)));
+      // (nobody pressed it: sent without `byPerson`, so it starts no model server)
+      inner.scheduler.enqueue(station, `${station} profile.check/${id}`, Priority.background, Effect.asVoid(inner.stations.perform({ ...op, body: null }, null)));
     }
   });
   handlers.choose = (_inner, call, progress, at, ctx) => {

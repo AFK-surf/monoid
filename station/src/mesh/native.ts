@@ -29,6 +29,10 @@ export type Mesh = Endpoints & {
   /// an addon from before.
   verify?(alg: "Ed25519" | "ES256" | "ES256-der", key: Buffer, signature: Buffer, message: Buffer): boolean;
   processUsage?(pids: number[]): ({ cpuNs: number; footprint: number; wakeups: number; energyNj: number; diskRead?: number; diskWritten?: number } | null)[];
+  /// local.rs `local_pipe_serve` (Windows only): a local-only named pipe server (`PIPE_REJECT_REMOTE_CLIENTS` and
+  /// `FILE_FLAG_FIRST_PIPE_INSTANCE`) speaking `[u32be len][payload]` frames. `close()` stops accepting and drops all
+  /// active client connections.
+  localPipeServe?(path: string, callback: (msg: Buffer) => Buffer): { close(): void };
   /// Where the endpoint is the front's (mesh/front.ts `withFront`): whether this process is linked to it now, or is
   /// linking to it again. Absent where this process binds the endpoint itself.
   frontLink?(): "ok" | "reconnecting";
@@ -99,6 +103,7 @@ export function loadMesh(): Mesh {
     fileURLToPath(new URL("./mesh.node", import.meta.url)),
     fileURLToPath(new URL("../../native/mesh/target/release/libstillfail_mesh.dylib", import.meta.url)),
     fileURLToPath(new URL("../../native/mesh/target/release/libstillfail_mesh.so", import.meta.url)),
+    fileURLToPath(new URL("../../native/mesh/target/release/stillfail_mesh.dll", import.meta.url)),
   ];
   loaded = loadAddon<Mesh>(candidates);
   return loaded;

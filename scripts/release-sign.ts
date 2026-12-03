@@ -83,9 +83,12 @@ async function hashOut(program: string, list: string[]): Promise<string> {
   return hashed.sha256;
 }
 
-/// The Node binary in a Node of scripts/node-dist.sh: bin/node in its tarball; node.exe in nodejs.org's zip.
+/// The Node binary in a Node of scripts/node-dist.sh: bin/node in its tarball; node.exe in nodejs.org's zip (x64's or
+/// ARM64's, node-v<version>-win-<arch>.zip, under the directory of its name).
 const nodeBinarySha = (dist: string, version: string) =>
-  dist.endsWith(".zip") ? hashOut("unzip", ["-p", dist, `node-v${version}-win-x64/node.exe`]) : hashOut("tar", ["-xzOf", dist, "bin/node"]);
+  dist.endsWith(".zip")
+    ? hashOut("unzip", ["-p", dist, `node-v${version}-win-${/-win-arm64\.zip$/.test(dist) ? "arm64" : "x64"}/node.exe`])
+    : hashOut("tar", ["-xzOf", dist, "bin/node"]);
 
 /// What a build with no Node says of its Node binary: 64 hex digits, as stations from before require of every build.
 const NO_NODE = "0".repeat(64);
@@ -173,7 +176,7 @@ switch (positional[0]) {
     given.forEach(([, platform, file, bucketPath], i) => {
       const h = hashed[i]!;
       if (h.size !== statSync(file!).size) fail(`${file} changed while it was read`);
-      const ext = platform === "win32-x64" ? ".exe" : "";
+      const ext = platform!.startsWith("win32-") ? ".exe" : "";
       const bucket = bucketPath ?? `rescue/stillfail-rescue-${version}-${platform}${ext}`;
       builds[platform!] = { file: bucket, sha256: h.sha256, size: h.size };
     });

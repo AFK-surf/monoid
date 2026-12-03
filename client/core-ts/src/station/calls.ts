@@ -774,8 +774,7 @@ export function install(): void {
       yield* parse(c.station);
       const login = logins.held(inner.stations.link(c.station)).logins.find((l) => l.id === c.id);
       if (login === undefined) return yield* Effect.fail(new CoreError("http_404", t("core-logic.machineLogin.gone"), 404));
-      const page = (v: unknown) => (typeof v === "string" && v.startsWith("https://") ? v : null);
-      const url = page(login.codeUrl) ?? page(login.url);
+      const url = logins.devicePage(login.codeUrl) ?? logins.devicePage(login.url);
       if (url === null) return yield* Effect.fail(CoreError.invalid(t("core-logic.machineLogin.noPage")));
       const expect = logins.expectOf(login);
       if (login.step === "loopback" && expect !== null && !c.here && typeof login.endedAt !== "number") yield* inner.stations.relays.start(c.station, c.id, expect);

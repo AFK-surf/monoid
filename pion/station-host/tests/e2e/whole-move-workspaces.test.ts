@@ -5,11 +5,11 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { join } from "node:path";
 import { mkdirSync, writeFileSync } from "node:fs";
-import { generateKeyPairSync, randomBytes, sign as cryptoSign } from "node:crypto";
-import { loadAddon, type Connection, type Endpoint, type Stream } from "../../../../station/src/mesh/endpoint.ts";
+import { randomBytes } from "node:crypto";
+import { loadAddon } from "../../../../station/src/mesh/endpoint.ts";
+import { adminCall, makeGrantKeysAndSigner, openAdminConn } from "./member-door.ts";
 import { stationDir, fresh, plane, launch, given, readJson, binOf, setupRetireHarness, skip } from "./fault-replica-retire-harness.ts";
 type Launched=Awaited<ReturnType<typeof launch>>;
-const ADMIN_ALPN = Buffer.from("stillfail/admin/1");
 setupRetireHarness();
 async function pairInBoth(grantKeys: object, names: [string, string], configs: [object, object], env: [Record<string, string>, Record<string, string>] = [{}, {}]) {
   const [a, b] = [stationDir(configs[0]), stationDir(configs[1])];
@@ -87,98 +87,6 @@ async function pairInBoth(grantKeys: object, names: [string, string], configs: [
   for (const d of [a.data, b.data]) await given("online at the plane", () => readJson(join(d, "run", "presence.json"))?.online === true, () => `${first.err()}\n${second.err()}`);
   return { a,b,first,second };
 }
-class LineReader {
-  private stream: Stream;
-  private buf = Buffer.alloc(0);
-  constructor(stream: Stream) {
-    this.stream = stream;
-  }
-  async line(): Promise<any> {
-    for (;;) {
-      const nl = this.buf.indexOf(10);
-      if (nl >= 0) {
-        const raw = this.buf.subarray(0, nl).toString("utf8").trim();
-        this.buf = this.buf.subarray(nl + 1);
-        return JSON.parse(raw);
-      }
-      const chunk = await this.stream.read();
-      if (chunk === null) throw new Error("unexpected EOF waiting for JSON line");
-      this.buf = Buffer.concat([this.buf, chunk]);
-    }
-  }
-  async rest(): Promise<Buffer> {
-    const parts: Buffer[] = this.buf.length > 0 ? [this.buf] : [];
-    this.buf = Buffer.alloc(0);
-    for (;;) {
-      const chunk = await this.stream.read();
-      if (chunk === null) break;
-      parts.push(chunk);
-    }
-    return Buffer.concat(parts);
-  }
-}
-
-async function writeLine(stream: Stream, obj: unknown): Promise<void> {
-  await stream.write(Buffer.from(JSON.stringify(obj) + "\n", "utf8"));
-}
-
-function makeGrantKeysAndSigner() {
-  const { publicKey, privateKey } = generateKeyPairSync("ed25519");
-  const pubJwk = publicKey.export({ format: "jwk" }) as { kty: string; crv: string; x: string };
-  const grantKeys = {
-    keys: [{ kty: pubJwk.kty, crv: pubJwk.crv, x: pubJwk.x, kid: "k1" }],
-  };
-  const signMemberJwt = (ws: string, device: string) => {
-    const nowSec = Math.floor(Date.now() / 1000);
-    const head = Buffer.from(JSON.stringify({ alg: "EdDSA", typ: "stillfail-member+jwt", kid: "k1" })).toString("base64url");
-    const body = Buffer.from(
-      JSON.stringify({
-        iss: "stillfail-cloud",
-        ws,
-        device,
-        sub: "user-lin",
-        email: "lin@example.com",
-        name: "Lin",
-        role: "owner",
-        iat: nowSec - 10,
-        exp: nowSec + 3600,
-        sid: "sid-sessions-e2e",
-      }),
-    ).toString("base64url");
-    const sig = cryptoSign(null, Buffer.from(`${head}.${body}`), privateKey).toString("base64url");
-    return `${head}.${body}.${sig}`;
-  };
-  return { grantKeys, signMemberJwt };
-}
-
-async function openAdminConn(ep: Endpoint, stationId: string, addr: string, credential: string) {
-  const conn = await ep.connect({ id: stationId, relays: [], ips: [addr] }, ADMIN_ALPN);
-  const ctrl = await conn.openBi();
-  await writeLine(ctrl, { credential });
-  const ctrlReader = new LineReader(ctrl);
-  const helloReply = await ctrlReader.line();
-  return { conn, ctrl, ctrlReader, helloReply };
-}
-
-async function adminCall(
-  conn: Connection,
-  method: string,
-  path: string,
-  headers: Record<string, string> = {},
-  body?: Buffer,
-): Promise<{ status: number; body: string }> {
-  const stream = await conn.openBi();
-  await writeLine(stream, { method, path:"/admin/api"+path, headers });
-  if (body && body.length > 0) await stream.write(body);
-  await stream.finish();
-  const reader = new LineReader(stream);
-  const head = await reader.line();
-  assert.ok(head && typeof head.status === "number", `expected admin head, got ${JSON.stringify(head)}`);
-  const respBody = await reader.rest();
-  return { status: head.status, body: respBody.toString("utf8") };
-}
-
-
 test("a whole move of the second workspace two stations are in binds its connect to the login moved there", {skip,timeout:45000}, async()=>{
   const {grantKeys,signMemberJwt}=makeGrantKeysAndSigner();
   const login=(name:string)=>({id:"p",name,runtime:"claude",home:"homes/p",access:{kind:"anthropic-api",key:name+"-fixture"},models:["claude-opus-5-5"]});

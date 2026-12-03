@@ -32,18 +32,25 @@ between stations, forwarded ports, and the PeerAuth, Joined-Lock, `stationFile` 
   every workspace's stations at once; `watch_rosters` tells a part each time the control plane's word on them may have
   changed, so it reads them again then instead of on a timer.
 - `src/peer_stream.pion` carries a request's bytes of any size a piece at a time both ways (peer.ts `sendBytes`,
-  `Incoming`): `PlaneInbox::ask_file` sends a file the asker opened, read as the stream takes it; the bytes after a
-  request of a method `serve` names `spooled` go as they come, hashed as they are written, into a file of their own in
-  the part's `spool_dir` under the data directory as it really is (`PeerRequest.spool`: path and SHA-256, or why
-  nothing was kept), which its part takes away by a rename or is removed once answered, all of it as the part
-  registers. Only a request the part's `SpoolGate` admits (by station, workspace and the request's `id`, set by the part
-  before it answers what opens it) has a byte written, and none past leaving 1 GiB free on its disk. Only an admitted
-  file's bytes move a read's deadline on (a head, a body in memory or refused bytes keep their 30 s); a stop
-  answers every ask still queued and closes its file. Never hold a file's bytes whole in the plane. `station_sys.c` is compiled in this package alone, the lowest of
-  the workspace's packages that uses `station_sys`: one above that lists it again links it twice.
-- `src/forward_plane.pion` is peer_forward (station/src/mesh/peer-forward.ts) on `stillfail/http/1` `tcp: true`
-  tunnels. The bytes go through shell calls a chunk at a time each way: `istream.pipe` frames what it writes for
-  the mesh front, so it cannot carry a plain TCP socket.
+  `Incoming`): `PlaneInbox::ask_file` sends a file the asker opened, read as the stream takes it while concurrently
+  listening for an early peer answer (`Promise.race([sending, answered])` via duplex `read_call_id`/`write_call_id`),
+  aborting immediately on early structured errors without degrading to `unreached`; the bytes after a request of a
+  method `serve` names `spooled` go as they come, hashed as they are written, into a file of their own in the part's
+  `spool_dir` under the data directory as it really is (`PeerRequest.spool`: path and SHA-256, or why nothing was
+  kept), which its part takes away by a rename or is removed once answered, all of it as the part registers. Only a
+  request the part's `SpoolGate` admits (by station, workspace and the request's `id`, set by the part before it
+  answers what opens it) has a byte written; `SpoolBudget` enforces the 1 GiB free-space floor pre-write across
+  concurrent writers on the same filesystem (`st_dev`) and fails closed if `disk_of_json`/`lstat_raw` fails. Early
+  refusals, disk-budget breaches, write failures, handover drops (`SpoolGate::set(..., false)`/`reset` firing the
+  in-flight stream's `CancelToken`), and peer membership revocations (`peer_exchanges_check`) abort immediately without
+  draining EOF, cleaning up `.part` files, fds, gate watches, and reserved budget (in mixed-version runs, a legacy
+  pre-duplex Pion sender that only reads after `Finish` may hit flow-control timeout on early rejection until upgraded;
+  current Pion and Node `peer.ts:534` senders read concurrently and receive the structured error immediately). Only an
+  admitted file's bytes move a
+  read's deadline on (a head, a body in memory or refused bytes keep their 30 s); a stop answers every ask still queued
+  and closes its file. Never hold a file's bytes whole in the plane. `station_sys.c` is compiled in this package alone,
+  the lowest of the workspace's packages that uses `station_sys`: one above that lists it again links it twice.
+- `src/forward_plane.pion` serves multi-stream `stillfail/http/1` connections (station/src/mesh/peer-http.ts): `serve_forwarded` keeps an `acceptBi` loop per control connection (`Forwards.conns`) so single-stream reclamation never closes the parent connection. `head.device` + `tcp: true` streams are admitted across both full and rig workspaces (`eligible_peer_http`) and handed non-blockingly via `DuplexQueue::try_reserve` into `MemberDuplexKind::PeerRig` (`member_duplex_plane.pion`), cut immediately on workspace leave or peer eviction (`peer_duplex_check`). `port` forwards (`tcp: true`) carry bytes a chunk at a time each way: `istream.pipe` frames what it writes for the mesh front, so it cannot carry a plain TCP socket.
 - `src/front_link.pion` speaks the launcher's mesh front (`STILLFAIL_MESH_FRONT`, station/src/mesh/front.ts) in
   place of the shell's iroh, connection and stream calls. Its answers are queued and given after the call that
   made them returns (`front_drain`): the plane registers a call only once `issue` returned its id.
@@ -54,9 +61,9 @@ between stations, forwarded ports, and the PeerAuth, Joined-Lock, `stationFile` 
   hello's `lock.person`, kept once brought). A pending lock file that cannot be read counts as one named. Admitted
   requests go to the part registered with `PlaneInbox::members` as a `MemberNote::Asked` carrying the `Viewer`; never
   trust a header or body for who asks. An answer told as it goes (an event stream) is `MemberAsk::stream` then
-  `more` (`src/member_stream.pion`), bounded behind its reader and ended once its door's member is another (a renewal or check changing their workspace, role or person); its end is told back as `MemberNote::Gone`. Full-duplex member streams (currently `head.terminal` Terminal; `head.adb` Phone and `head.rig` Rig are planned for follow-up single-protocol tracks) are classified on the first head line in `src/member.pion` and handed to `PlaneInbox::member_duplex` (`MemberDuplexOpen` in `src/member_duplex_pump.pion`) with per-stream bounded backpressure, FIN half-close preservation, and immediate cut on `streams_held` / `member_close`. The plane answers itself what its
-  store holds: `GET/POST /lock` and `GET /workspaces`, `POST /workspaces/join` (`src/member_lock.pion`, the
-  control plane's redemption fetched through the shell, never blocking the plane).
+  `more` (`src/member_stream.pion`), bounded behind its reader and ended once its door's member is another (a renewal or check changing their workspace, role or person); its end is told back as `MemberNote::Gone`. Full-duplex member streams (`head.terminal` Terminal and `head.adb` Phone; `head.rig` Rig is planned for a follow-up single-protocol track) are classified on the first head line in `src/member.pion` and handed to `PlaneInbox::member_duplex` (`MemberDuplexOpen` in `src/member_duplex_pump.pion`) with per-stream bounded backpressure, FIN half-close preservation, immediate cut on `streams_held` / `member_close`, and authorized reverse QUIC bi-stream opening (`ReverseBiOpener::open` -> `conn.openBi()`) for Phone shares. The plane answers itself what its
+  store holds: `GET/POST /lock` (including moved-workspace `pinBrought`, `builds`, and Ed25519 reset receipts), `GET/POST /lock/person`, `GET/POST /lock/bodies`, and `GET /workspaces`, `POST /workspaces/join` (`src/member_lock.pion`, `src/member_moved.pion`, `src/member_builds.pion`, `src/member_refusal.pion`, the
+  control plane's redemption fetched through the shell, never blocking the plane); peer `lock.*` sync (`src/peer_lock_sync.pion`) and presence `person_lock` sync (`src/presence.pion`) keep workspace and personal locks converged across stations and reconnects.
 - `src/peer_door.pion` is the agents' door's `/peer/<station>/<port>/…` (tools/http.ts): the door's thread sends the
   request through the plane's loopback gateway, which carries it as a forwarded connection (`tcp: true`), one request
   a connection; the gateway takes only a door's JSON line, so a web page's request is refused there too.

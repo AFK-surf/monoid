@@ -1525,6 +1525,9 @@ test "W27a-P0: ClientCore constructed with offline_transport routes SSE chat-sha
   core.attach_station_transport("ws-prod/st-prod-1", tr)
   core.start()
   let _ = rt.run_ready()
+  // (the chat-mark's marks read `EVENTS_COALESCE_MS` after it: sync.ts `#marksRead`)
+  rt.advance(400)
+  let _ = rt.run_ready()
 
   // 1. SSE chat-shared arrived over mesh link and persisted into SQLite `chat` table!
   cloud_sync_must(mesh_get_events_count == 1, "GET /events opened over mesh link")

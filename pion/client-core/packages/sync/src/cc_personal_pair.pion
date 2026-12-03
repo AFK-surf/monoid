@@ -4,7 +4,7 @@
 // `client/core-ts/src/views/lock.ts` `putOnBound` / `takeOffBound` / `signsBound`: this device on the lock (an app of
 // the account mounted) signs the new one on with its own key, the person asked once for all of it, then puts it in each
 // workspace's lock that binds the person and that this device signs for them. The answer carries the whole lock for the
-// new device to pin. The vaults' handover (`handoverForApproved`) is not here: this core holds no vault keys yet.
+// new device to pin, its vaults handed over beside it (`cc_vault_handover.pion`).
 
 import "base_codec"
 import "form"
@@ -96,6 +96,9 @@ fn personal_later_of(a : PairAsking, later : Option[base_codec::Json]) -> Bool {
   }
   a.label = label
   a.sign_key = if a.kind == "app" { pair_jstr(l, "sign_key") } else { None }
+  if a.kind == "app" && vj_is_obj(base_codec::json_get(l, "boxCerts")) {
+    a.box_certs = base_codec::json_get(l, "boxCerts")
+  }
   true
 }
 

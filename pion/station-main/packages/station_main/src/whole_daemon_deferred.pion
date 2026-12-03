@@ -142,7 +142,6 @@ fn def_serve_ready_waiter(
     None => station_api::json_error(404, "station.files.notFound")
   }
   send_resp(ctx, waiter.sid, resp)
-  astream.mode = AdminStreamMode::Done
 }
 
 fn def_fail_waiter(
@@ -186,7 +185,6 @@ fn def_fail_waiter(
     station_api::json_error(502, err_msg)
   }
   send_resp(ctx, waiter.sid, resp)
-  astream.mode = AdminStreamMode::Done
 }
 
 fn def_finish_flight_err(

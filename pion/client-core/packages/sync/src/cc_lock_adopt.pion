@@ -449,6 +449,7 @@ fn ClientCore::adopt_begin_k(self : ClientCore, a : PairAdopt, approvers : Array
     active: 0,
     credentialed: [],
     hello: None,
+    boxed: None,
     oversized: false,
     on_signed: None,
     personal: Some(PairTryPersonal::{ subs: [], elsewhere: None, told: [], unverified: Map::new(), later: Some(base_codec::json_obj([("label", base_codec::json_str(self.lock_device_name())), ("sub", base_codec::json_str(sub))])) }),

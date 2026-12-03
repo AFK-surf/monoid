@@ -446,6 +446,38 @@ pub fn unwrapped(text : String, cols : Int) -> String {
   station_common::join_strings(out, "\n")
 }
 
+/// Whether an `http://` or `https://` address starts at byte `i`.
+fn url_starts_at(raw : Bytes, i : Int) -> Bool {
+  let len = raw.length()
+  let is_http = i + 7 <= len &&
+  (raw[i].to_int() & 0xFF) == 0x68 &&
+  (raw[i + 1].to_int() & 0xFF) == 0x74 &&
+  (raw[i + 2].to_int() & 0xFF) == 0x74 &&
+  (raw[i + 3].to_int() & 0xFF) == 0x70 &&
+  (raw[i + 4].to_int() & 0xFF) == 0x3A &&
+  (raw[i + 5].to_int() & 0xFF) == 0x2F &&
+  (raw[i + 6].to_int() & 0xFF) == 0x2F
+  let is_https = i + 8 <= len &&
+  (raw[i].to_int() & 0xFF) == 0x68 &&
+  (raw[i + 1].to_int() & 0xFF) == 0x74 &&
+  (raw[i + 2].to_int() & 0xFF) == 0x74 &&
+  (raw[i + 3].to_int() & 0xFF) == 0x70 &&
+  (raw[i + 4].to_int() & 0xFF) == 0x73 &&
+  (raw[i + 5].to_int() & 0xFF) == 0x3A &&
+  (raw[i + 6].to_int() & 0xFF) == 0x2F &&
+  (raw[i + 7].to_int() & 0xFF) == 0x2F
+  is_http || is_https
+}
+
+/// Where the address starting at byte `i` ends: at what it cannot hold (a space, a quote, `<>`, a backtick).
+fn url_end_at(raw : Bytes, i : Int) -> Int {
+  let mut end = i
+  while end < raw.length() && !is_url_delim(raw[end].to_int() & 0xFF) {
+    end = end + 1
+  }
+  end
+}
+
 /// Extract all `http://` and `https://` URLs from text, stripping trailing sentence punctuation.
 pub fn urls_in(text : String) -> Array[String] {
   let raw = text.to_bytes()
@@ -453,30 +485,9 @@ pub fn urls_in(text : String) -> Array[String] {
   let found : Array[String] = []
   let mut i = 0
   while i < len {
-    let matched_http = i + 7 <= len &&
-    (raw[i].to_int() & 0xFF) == 0x68 &&
-    (raw[i + 1].to_int() & 0xFF) == 0x74 &&
-    (raw[i + 2].to_int() & 0xFF) == 0x74 &&
-    (raw[i + 3].to_int() & 0xFF) == 0x70 &&
-    (raw[i + 4].to_int() & 0xFF) == 0x3A &&
-    (raw[i + 5].to_int() & 0xFF) == 0x2F &&
-    (raw[i + 6].to_int() & 0xFF) == 0x2F
-    let matched_https = i + 8 <= len &&
-    (raw[i].to_int() & 0xFF) == 0x68 &&
-    (raw[i + 1].to_int() & 0xFF) == 0x74 &&
-    (raw[i + 2].to_int() & 0xFF) == 0x74 &&
-    (raw[i + 3].to_int() & 0xFF) == 0x70 &&
-    (raw[i + 4].to_int() & 0xFF) == 0x73 &&
-    (raw[i + 5].to_int() & 0xFF) == 0x3A &&
-    (raw[i + 6].to_int() & 0xFF) == 0x2F &&
-    (raw[i + 7].to_int() & 0xFF) == 0x2F
-    if matched_http || matched_https {
-      let start = i
-      let mut end = i
-      while end < len && !is_url_delim(raw[end].to_int() & 0xFF) {
-        end = end + 1
-      }
-      let mut url = strip_trailing_url_punct(station_common::slice_bytes_str(raw, start, end))
+    if url_starts_at(raw, i) {
+      let end = url_end_at(raw, i)
+      let url = strip_trailing_url_punct(station_common::slice_bytes_str(raw, i, end))
       if url.length() > 8 {
         found.push(url)
       }
@@ -486,6 +497,37 @@ pub fn urls_in(text : String) -> Array[String] {
     i = i + 1
   }
   found
+}
+
+/// `text` with each address in it put as `mark`: all of it up to the next (ASCII) space, but the quotes and
+/// punctuation it ends in (`"http://x/" in` is `"<link>" in`; `?u=o'brien&state=…` hidden whole). A scheme with
+/// nothing after it is left.
+pub fn urls_marked(text : String, mark : String) -> String {
+  let raw = text.to_bytes()
+  let len = raw.length()
+  let out = StringBuilder::new()
+  let mut i = 0
+  while i < len {
+    if url_starts_at(raw, i) {
+      let mut end = i
+      while end < len && !is_ascii_space(raw[end].to_int() & 0xFF) {
+        end = end + 1
+      }
+      let found = station_common::slice_bytes_str(raw, i, end)
+      let bare = strip_trailing_url_punct(found)
+      if bare == "http://" || bare == "https://" {
+        out.write_string(found)
+      } else {
+        out.write_string(mark)
+        out.write_string(station_common::slice_bytes_str(raw, i + bare.to_bytes().length(), end))
+      }
+      i = end
+      continue
+    }
+    out.write_byte(raw[i])
+    i = i + 1
+  }
+  out.to_string()
 }
 
 fn strip_trailing_url_punct(input : String) -> String {
@@ -507,7 +549,10 @@ fn strip_trailing_url_punct(input : String) -> String {
     last == 0x5D ||
     last == 0x7D ||
     last == 0x27 ||
-    last == 0x22 {
+    last == 0x22 ||
+    last == 0x3C ||
+    last == 0x3E ||
+    last == 0x60 {
       url = station_common::slice_bytes_str(raw, 0, n - 1)
       continue
     }
@@ -695,6 +740,68 @@ fn loopback_of_depth(url : String, depth : Int) -> Option[Loopback] {
   None
 }
 
+/// Whether a page is on this machine's own loopback (localhost, 127.0.0.1 or [::1], on a port of 1 to 65535): a login
+/// command's own page (rclone's start page, sending the browser on to its provider's), never one for a person's device
+/// to open. One with no port named (80, 443) is no command's own: they listen on ports of their own, as `loopback_of`
+/// asks of a callback.
+pub fn loopback_page(url : String) -> Bool {
+  match parse_url_simple(url) {
+    Some(p) =>
+    (p.scheme == "http" || p.scheme == "https") &&
+    is_loopback_host(p.hostname) &&
+    (match p.port {
+      Some(n) => n > 0 && n <= 65535
+      None => false
+    })
+    None => false
+  }
+}
+
+/// Where a provider's page `url` comes back to, when that is the command's own start page `start` (`loopback_page`):
+/// its port, and its state where the start page names one (an earlier login's page, or another port's, is not). Only a
+/// page a person's device opens (`device_page`): one it cannot (http, or on a loopback host) is no step of theirs, and
+/// the start page is what there is to open (in the station's browser).
+pub fn back_to(url : String, start : String) -> Option[Loopback] {
+  if !device_page(Some(url)) {
+    return None
+  }
+  let page = match parse_url_simple(start) {
+    Some(p) => p
+    None => return None
+  }
+  match loopback_of(url) {
+    Some(b) => {
+      let same_port = match page.port {
+        Some(n) => n == b.port
+        None => false
+      }
+      let same_state = match query_get(page.query, "state") {
+        Some(s) =>
+        match b.state {
+          Some(t) => t == s
+          None => false
+        }
+        None => true
+      }
+      if same_port && same_state { Some(b) } else { None }
+    }
+    None => None
+  }
+}
+
+/// A page a person's device opens: https, on no loopback host whatever its port (one there is the station's to open), as
+/// the client core's own `devicePage` has it.
+pub fn device_page(url : Option[String]) -> Bool {
+  match url {
+    Some(u) =>
+    match parse_url_simple(u) {
+      Some(p) => p.scheme == "https" && !is_loopback_host(p.hostname)
+      None => false
+    }
+    None => false
+  }
+}
+
 /// Host (and port if explicit) of a URL.
 pub fn domain_of(url : String) -> Option[String] {
   match parse_url_simple(url) {
@@ -795,28 +902,9 @@ fn strip_urls(text : String) -> String {
   let out = StringBuilder::new()
   let mut i = 0
   while i < len {
-    let is_http = i + 7 <= len &&
-    (raw[i].to_int() & 0xFF) == 0x68 &&
-    (raw[i + 1].to_int() & 0xFF) == 0x74 &&
-    (raw[i + 2].to_int() & 0xFF) == 0x74 &&
-    (raw[i + 3].to_int() & 0xFF) == 0x70 &&
-    (raw[i + 4].to_int() & 0xFF) == 0x3A &&
-    (raw[i + 5].to_int() & 0xFF) == 0x2F &&
-    (raw[i + 6].to_int() & 0xFF) == 0x2F
-    let is_https = i + 8 <= len &&
-    (raw[i].to_int() & 0xFF) == 0x68 &&
-    (raw[i + 1].to_int() & 0xFF) == 0x74 &&
-    (raw[i + 2].to_int() & 0xFF) == 0x74 &&
-    (raw[i + 3].to_int() & 0xFF) == 0x70 &&
-    (raw[i + 4].to_int() & 0xFF) == 0x73 &&
-    (raw[i + 5].to_int() & 0xFF) == 0x3A &&
-    (raw[i + 6].to_int() & 0xFF) == 0x2F &&
-    (raw[i + 7].to_int() & 0xFF) == 0x2F
-    if is_http || is_https {
+    if url_starts_at(raw, i) {
       out.write_char(' ')
-      while i < len && !is_url_delim(raw[i].to_int() & 0xFF) {
-        i = i + 1
-      }
+      i = url_end_at(raw, i)
       continue
     }
     out.write_byte(raw[i])

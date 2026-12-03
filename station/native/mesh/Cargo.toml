@@ -51,7 +51,7 @@ zune-jpeg = "=0.5.15"
 zune-core = "=0.5.3"
 image-webp = "=0.2.4"
 moxcms = "=0.8.1"
-tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "macros"] }
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "macros", "net", "io-util"] }
 
 [build-dependencies]
 napi-build = "2"

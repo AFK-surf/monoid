@@ -566,6 +566,17 @@ pub fn fm_profile_view(station : String, draft : base_codec::Json, overview : ba
     set("submitLabel", s(i18n::tr(lang, "core-views.flow.add")))
     return base_codec::json_obj(fields)
   }
+  // A model server the station starts itself (Portato): nothing to fill in, no address and no key.
+  let served = match fm_find(fm_str(tile, "id")) {
+    Some(found) => found.served
+    None => false
+  }
+  if served {
+    set("usesLine", s(i18n::tr(lang, "core-views.flow.uses_served", [("uses", fm_uses_text(ch_strings(cj_arr(tile, "uses")), lang))])))
+    set("canSubmit", base_codec::json_bool(!draft_pending))
+    set("submitLabel", s(i18n::tr(lang, "core-views.flow.add")))
+    return base_codec::json_obj(fields)
+  }
   let tile_regions = cj_arr(tile, "regions")
   let regions : Array[String] = []
   for i in 0..<tile_regions.length() {

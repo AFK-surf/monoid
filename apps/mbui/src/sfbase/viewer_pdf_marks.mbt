@@ -45,8 +45,21 @@ pub(all) struct PdfMarks {
   mut area_from : (Int, Double, Double)?
   /// a finger's hold picked the word it began on
   mut held : Bool
-  /// brings page `page` into sight, `v` (a fraction of it) down it near the stage's top: the stage's, said as it is made
-  mut locate : (Int, Double) -> Unit
+  /// brings page `page` into sight, `v` (a fraction of it) down it near the stage's top and, zoomed, `u` across it in
+  /// the middle: the stage's, said as it is made
+  mut locate : (Int, Double, Double) -> Unit
+  /// a finger's second tap of two on a page, at a point of the window at its moment: the stage's (its zoom), said as it
+  /// is made
+  mut twice : (Double, Double, Double) -> Unit
+  /// a pick dragged at a point across the window at its moment (or let go: -1): the stage's, moving the pages across
+  /// near its sides where they are zoomed; how far it moved them (window points, to the right)
+  mut across_edge : (Double, Double) -> Double
+  /// a finger or the pointer down on a page at its moment: the stage's (what moves the pages across by itself stopped);
+  /// whether it stopped them (that press caught them, no tap)
+  mut pressed : (Double) -> Bool
+  /// how much larger than fitted the pages are laid out, and how far across (viewer_pdf_zoom.mbt): kept here, beside
+  /// what the stage tells, not on the Viewer (whose every user would be built again for a field of the PDF's)
+  zoom : @motion.Zoom
 }
 
 ///|
@@ -62,7 +75,11 @@ fn PdfMarks::new() -> PdfMarks {
     words_from: None,
     area_from: None,
     held: false,
-    locate: fn(_, _) {  },
+    locate: fn(_, _, _) {  },
+    twice: fn(_, _, _) {  },
+    across_edge: fn(_, _) { 0.0 },
+    pressed: fn(_) { false },
+    zoom: pdf_zoom(),
   }
 }
 
@@ -501,15 +518,15 @@ fn Viewer::pdf_note_open(self : Viewer, id : String) -> Unit {
   guard found is Some(x) else { return }
   self.pdf_note_done()
   m.let_go()
-  let (page, v) = match x.what {
+  let (page, v, u) = match x.what {
     Words(pa, _, _, _) =>
       match pdf_rects_of(m.doc, x.what, pa).get(0) {
-        Some((_, y0, _, _)) => (pa, y0)
-        None => (pa, 0.0)
+        Some((x0, y0, _, _)) => (pa, y0, x0)
+        None => (pa, 0.0, 0.5)
       }
-    Area(j, _, y0, _, _) => (j, y0)
+    Area(j, x0, y0, _, _) => (j, y0, x0)
   }
-  (m.locate)(page, v)
+  (m.locate)(page, v, u)
   m.note.set(x.comment)
   m.writing.set(id)
   m.note.focus()
@@ -701,7 +718,9 @@ fn pdf_page_marks_node(
         _ => ()
       }
     }
-    let edge = fn(wy : Double) {
+    let edge = fn(wx : Double, wy : Double, at : Double) -> Double {
+      // (zoomed, the pages moved across as it nears the stage's sides too: how far, given back)
+      let across = (m.across_edge)(wx, at)
       match o.scroll_holding() {
         Some(s) => {
           let (top, high) = match s.shown_by() {
@@ -722,12 +741,14 @@ fn pdf_page_marks_node(
         }
         None => ()
       }
+      across
     }
     let edge_off = fn() {
       match o.scroll_holding() {
         Some(s) => s.edge_toward(0.0)
         None => ()
       }
+      (m.across_edge)(-1.0, -1.0) |> ignore
     }
     let finish = fn() {
       edge_off()
@@ -738,13 +759,20 @@ fn pdf_page_marks_node(
         None => m.let_go()
       }
     }
+    // (a press that caught the pages flung across: that alone, no tap, as one catching the list's fling)
+    let caught = Ref(false)
     o
     .over(Is(true))
     .cursor(Is(Some(IBeam)))
     .gesture(
       @ui.touch_slop(),
-      tap=fn(_) {
-        if m.picked.untracked() is Some(_) {
+      press=fn(d) { caught.val = (m.pressed)(d.at) },
+      tap=fn(d) {
+        guard !caught.val else { return }
+        // (a finger's second tap of two: the stage zoomed round it; a mouse's clicks each as one, as before)
+        if @sf.drags_once_held(d) && o.twice(d) {
+          (m.twice)(d.wx, d.wy, d.at)
+        } else if m.picked.untracked() is Some(_) {
           m.let_go()
         } else if m.writing.untracked() != "" {
           vw.pdf_note_done()
@@ -786,12 +814,13 @@ fn pdf_page_marks_node(
             if !m.held {
               begin(d.ox, d.oy)
             }
-            pick_to(d.x, d.y)
-            edge(d.wy)
+            // (where it is on the page once the page moved across under it)
+            let across = edge(d.wx, d.wy, d.at)
+            pick_to(d.x - across, d.y)
           }
           Moved => {
-            pick_to(d.x, d.y)
-            edge(d.wy)
+            let across = edge(d.wx, d.wy, d.at)
+            pick_to(d.x - across, d.y)
           }
           Up => finish()
           Off => {

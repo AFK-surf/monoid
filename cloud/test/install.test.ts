@@ -71,7 +71,17 @@ test("the releases bucket serves the station's releases and the apps' builds, an
   assert.equal(releaseType("desktop/web/../station.json"), null);
   assert.equal(releaseType("desktop/stillfail-0.1.2400-x64-win.exe"), "application/vnd.microsoft.portable-executable");
   assert.equal(releaseType("desktop/stillfail-beta-0.1.2400-x64-win.exe.blockmap"), "application/octet-stream");
-  assert.equal(releaseType("desktop/stillfail-0.1.2400-arm64-win.exe"), null);
+  // Windows on ARM64's (desktop-win-arm64): its installer, its signature, its raw form and deltas, beside x64's; no
+  // blockmap (no Electron app of its own ever had one)
+  assert.equal(releaseType("desktop/stillfail-0.1.2400-arm64-win.exe"), "application/vnd.microsoft.portable-executable");
+  assert.equal(releaseType("desktop/stillfail-beta-0.1.2400-arm64-win.exe.sig"), "application/json");
+  assert.equal(releaseType("desktop/monoid-beta-0.1.2400-arm64-win.exe.raw.zst"), "application/zstd");
+  assert.equal(releaseType("desktop/stillfail-0.1.2400-arm64-win.exe.from-2399.delta"), "application/octet-stream");
+  assert.equal(releaseType("desktop/stillfail-beta-0.1.2400-arm64-win.exe.blockmap"), null);
+  assert.equal(releaseType("desktop/stillfail-0.1.2400-riscv64-win.exe"), null);
+  for (const feed of ["win-arm64/latest.json", "win-arm64/beta/latest.json", "win-arm64/mbui/latest.json"]) assert.equal(releaseType(feed), "application/json", feed);
+  for (const feed of ["win-arm64/other/latest.json", "win-x86/latest.json", "win-arm64/beta/beta/latest.json"]) assert.equal(releaseType(feed), null, feed);
+  assert.equal(releaseType("win/stillfail-mbui-8147-arm64-win.exe"), "application/vnd.microsoft.portable-executable");
   assert.equal(releaseType("desktop/other.yml"), null);
   // The old app's feed is not served: it is replaced by hand.
   assert.equal(releaseType("desktop/latest-mac.yml"), null);
@@ -82,6 +92,9 @@ test("the releases bucket serves the station's releases and the apps' builds, an
   // The prebuilt native parts (scripts/native.ts prebuild / --publish-store), by part, target and key.
   assert.equal(releaseType("natives/shell-win32-x64-e873ee4f2e77b28f78c16a38.tar.gz"), "application/gzip");
   assert.equal(releaseType("natives/engine-win32-x64-95311552b24140105c1a54aa.tar.gz"), "application/gzip");
+  assert.equal(releaseType("natives/shell-win32-arm64-4ba2cc5ac5d9329e644c1d6e.tar.gz"), "application/gzip");
+  assert.equal(releaseType("natives/engine-win32-arm64-85a157ed45fbabe0ffa6a002.tar.gz"), "application/gzip");
+  assert.equal(releaseType("natives/ghostty-vt-win32-arm64-48a70fb6d46d0e20a8b0ce0a.tar.gz"), "application/gzip");
   assert.equal(releaseType("natives/shell-apple-ios-arm64-8c6004703d257fe6647bfbf4.tar.gz"), "application/gzip");
   assert.equal(releaseType("natives/shell-apple-ios-sim-arm64-1f35f3549d224a71d4f46a5b.tar.gz"), "application/gzip");
   assert.equal(releaseType("natives/ghostty-vt-ios-arm64-8f7b0b02bd7ae453ab1000ef.tar.gz"), "application/gzip");
@@ -119,8 +132,9 @@ test("the releases bucket serves the station's releases and the apps' builds, an
   assert.equal(releaseType("rescue/stillfail-rescue-0.1.12345-linux-arm64"), "application/octet-stream");
   assert.equal(releaseType("rescue/stillfail-rescue-0.1.12345-darwin-arm64"), "application/octet-stream");
   assert.equal(releaseType("rescue/stillfail-rescue-0.1.12345-win32-x64.exe"), "application/vnd.microsoft.portable-executable");
+  assert.equal(releaseType("rescue/stillfail-rescue-0.1.12345-win32-arm64.exe"), "application/vnd.microsoft.portable-executable");
   assert.equal(sharedRelease("rescue/stillfail-rescue-0.1.12345-linux-x64"), true);
-  for (const bad of ["rescue/../station.json", "rescue/stillfail-rescue-0.1.12345-win32-x64", "rescue/other-linux-x64"]) {
+  for (const bad of ["rescue/../station.json", "rescue/stillfail-rescue-0.1.12345-win32-x64", "rescue/stillfail-rescue-0.1.12345-win32-arm64", "rescue/stillfail-rescue-0.1.12345-win32-x86.exe", "rescue/other-linux-x64"]) {
     assert.equal(releaseType(bad), null, bad);
   }
 });
@@ -1592,5 +1606,26 @@ test("install.lock reclaims stale locks on boot_id or process-signature mismatch
     assert.equal(existsSync(lockDir), false, "lock dir cleaned up on exit");
   } finally {
     m.done();
+  }
+});
+
+// Windows on ARM64's station (scripts/release.sh win32-arm64): its release, the test channel's, its Node (nodejs.org's
+// ARM64 zip), each served as x64's are, and still.fail's for another cloud to read.
+test("Windows on ARM64's station release, its kept archives and deltas, and its Node are served as x64's", () => {
+  const sha = "0123456789abcdef".repeat(4);
+  const zips = [
+    "stillfail-station-win32-arm64.zip", "beta/stillfail-station-win32-arm64.zip",
+    `station/archive/stable/8100-${sha}-win32-arm64.zip`, `station/archive/beta/8100-${sha}-win32-arm64.zip`,
+    "node/node-v24.22.1-win-arm64.zip",
+  ];
+  for (const file of zips) {
+    assert.equal(releaseType(file), "application/zip", file);
+    assert.ok(sharedRelease(file), `${file}: still.fail's`);
+  }
+  assert.equal(releaseType(`station/archive/beta/8164-${sha}-win32-arm64.from-8163-${sha.slice(0, 16)}.delta`), "application/octet-stream");
+  assert.equal(releaseType("node/node-v24.22.1-win-arm64.zip.sha256"), "text/plain; charset=utf-8");
+  for (const bad of ["stillfail-station-win32-arm64.tar.gz", "beta/stillfail-station-win32-x86.zip", "node/node-v24.22.1-win-x86.zip",
+    `station/archive/beta/8164-${sha}-win32-arm64.tar.gz`, "stillfail-station-win32-ia32.zip"]) {
+    assert.equal(releaseType(bad), null, bad);
   }
 });

@@ -75,7 +75,7 @@ fn personal_merge_same_root(sub : String, root : String, a : Array[form::Json], 
   }
   add(a)
   add(b)
-  match lock::person_chain(all, root, c) {
+  match lock::person_chain(all, root, native_person_crypto()) {
     Ok(ch) => if ch.entries.length() > 0 && personal_check(ch.entries, sub).is_some() { ch.entries } else { a }
     Err(_) => if a.length() >= b.length() { a } else { b }
   }

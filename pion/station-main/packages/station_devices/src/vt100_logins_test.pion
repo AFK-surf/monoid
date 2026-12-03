@@ -292,3 +292,159 @@ test "LoginRun::set_opened_text, finish_timeout history, and remote login_told c
   t_assert(timed is Some(_), "finish_timeout must return LoginView")
   t_assert(mgr.history_views().length() == 1 && mgr.history_views()[0].id == v1.id && mgr.history_views()[0].timed_out, "finish_timeout must append to history")
 }
+
+fn t_step_of(run : LoginRun) -> String {
+  match run.step {
+    Some(s) => s.as_str()
+    None => ""
+  }
+}
+
+fn t_back_is(run : LoginRun, host : String, port : Int, path : String, state : String) -> Bool {
+  match run.loopback {
+    Some(b) => b.host == host && b.port == port && b.path == path && t_opt_str(b.state, Some(state)) && !b.post
+    None => false
+  }
+}
+
+test "logins: a page it opens on this machine's loopback (rclone's start page) is its own; the provider's page that comes back to it, printed or opened before, is the person's" {
+  let local = "http://127.0.0.1:53682/auth?state=S7aTe"
+  let google = "https://accounts.google.com/o/oauth2/auth?access_type=offline&client_id=202264815644.apps.googleusercontent.com&redirect_uri=http%3A%2F%2F127.0.0.1%3A53682%2F&response_type=code&scope=drive&state=S7aTe"
+  // rclone run by a script that prints Google's page: its start page opened, Google's printed.
+  let printed = LoginRun::new("login-rclone-printed", ["rclone", "config", "create", "gdrive", "drive"], 1000L)
+  printed.set_opened_text(local + "\n")
+  printed.output("Visit " + google + "\r\nWaiting for code...\r\n")
+  t_assert(t_step_of(printed) == "loopback", "printed: loopback")
+  t_assert(t_opt_str(printed.url, Some(google)), "printed: Google's page, not the start page")
+  t_assert(t_back_is(printed, "127.0.0.1", 53682, "/", "S7aTe"), "printed: comes back to rclone")
+  // Google's page opened before its start page.
+  let opened = LoginRun::new("login-rclone-opened", ["rclone", "config", "create", "gdrive", "drive"], 1000L)
+  opened.set_opened_text(google + "\n" + local + "\n")
+  t_assert(t_step_of(opened) == "loopback", "opened: loopback")
+  t_assert(t_opt_str(opened.url, Some(google)), "opened: Google's page")
+  // rclone as it is: only its start page, opened and printed: a page to open (in the station's browser), never a loopback.
+  let plain = LoginRun::new("login-rclone-plain", ["rclone", "config", "create", "gdrive", "drive"], 1000L)
+  plain.set_opened_text(local + "\n")
+  plain.output("NOTICE: If your browser doesn't open automatically go to the following link: " + local + "\r\nNOTICE: Waiting for code...\r\n")
+  t_assert(t_step_of(plain) == "open", "plain: a page to open")
+  t_assert(t_opt_str(plain.url, Some(local)), "plain: its own page")
+  t_assert(plain.loopback is None, "plain: no loopback")
+  // A provider's page no device opens (http, on a host of the station's network) coming back to it, printed or opened
+  // before: no step of the person's; its start page is what there is to open.
+  let lan = "http://idp.lan/?redirect_uri=http%3A%2F%2F127.0.0.1%3A53682%2F&state=S7aTe"
+  let lan_printed = LoginRun::new("login-rclone-lan", ["rclone", "config", "create", "gdrive", "drive"], 1000L)
+  lan_printed.set_opened_text(local + "\n")
+  lan_printed.output("Visit " + lan + "\r\n")
+  t_assert(t_step_of(lan_printed) == "open", "lan printed: a page to open")
+  t_assert(t_opt_str(lan_printed.url, Some(local)), "lan printed: its own page")
+  t_assert(lan_printed.loopback is None, "lan printed: no loopback")
+  let lan_opened = LoginRun::new("login-rclone-lan-opened", ["rclone", "config", "create", "gdrive", "drive"], 1000L)
+  lan_opened.set_opened_text(lan + "\n" + local + "\n")
+  t_assert(t_step_of(lan_opened) == "open", "lan opened: a page to open")
+  t_assert(t_opt_str(lan_opened.url, Some(local)), "lan opened: its own page")
+  t_assert(lan_opened.loopback is None, "lan opened: no loopback")
+  // Claude Code's (its loopback page opened, its paste-a-code page printed) as before.
+  let claude_page = "https://claude.ai/oauth/authorize?code=true&client_id=c&response_type=code&redirect_uri=http%3A%2F%2Flocalhost%3A54545%2Fcallback&state=st4"
+  let pasted = "https://claude.ai/oauth/authorize?code=true&client_id=c&response_type=code&redirect_uri=https%3A%2F%2Fconsole.anthropic.com%2Foauth%2Fcode%2Fcallback&state=st4"
+  let claude = LoginRun::new("login-claude", ["claude", "auth", "login"], 1000L)
+  claude.set_opened_text(claude_page + "\n")
+  claude.output("Browser didn't open? Use the url below to sign in:\r\n\r\n" + pasted + "\r\n")
+  t_assert(t_step_of(claude) == "loopback", "claude: loopback")
+  t_assert(t_opt_str(claude.url, Some(claude_page)), "claude: the page it opened")
+  t_assert(t_back_is(claude, "localhost", 54545, "/callback", "st4"), "claude: comes back to it")
+}
+
+test "logins: a page on this machine's loopback is told from a provider's page that comes back to it" {
+  t_assert(loopback_page("http://127.0.0.1:53682/auth?state=x"), "127.0.0.1 with a port")
+  t_assert(loopback_page("http://localhost:8085/"), "localhost with a port")
+  t_assert(loopback_page("http://[::1]:1455/start"), "[::1] with a port")
+  t_assert(!loopback_page("http://localhost/"), "no port named")
+  t_assert(!loopback_page("https://accounts.google.com/o/oauth2/auth?redirect_uri=http%3A%2F%2F127.0.0.1%3A53682%2F"), "a provider's page")
+  t_assert(!loopback_page("not a page"), "not a page")
+  // Only a page a person's device opens comes back to its start page: never an http one, nor one on a loopback host.
+  let start = "http://127.0.0.1:53682/auth?state=S"
+  let to = fn(page : String) -> String { page + "?redirect_uri=http%3A%2F%2F127.0.0.1%3A53682%2F&state=S" }
+  match back_to(to("https://accounts.google.com/o/oauth2/auth"), start) {
+    Some(b) => t_assert(b.host == "127.0.0.1" && b.port == 53682 && b.path == "/" && t_opt_str(b.state, Some("S")), "a provider's page comes back to it")
+    None => t_assert(false, "a provider's page comes back to it")
+  }
+  t_assert(back_to(to("http://idp.lan/"), start) is None, "an http page on the station's network")
+  t_assert(back_to(to("http://accounts.example.com/auth"), start) is None, "an http page")
+  t_assert(back_to(to("https://localhost:8443/auth"), start) is None, "an https page on the loopback")
+  t_assert(back_to(to("http://127.0.0.1:53682/next"), start) is None, "its own loopback")
+}
+
+test "logins: the agent's screen hides a page up to the next space, the quotes, <>, backticks or sentence's punctuation it ends in kept" {
+  t_assert(hide_login_secrets("token \"http://x/\" in", None) == "token \"<link>\" in", "quotes kept")
+  t_assert(hide_login_secrets("see <https://a.example/p?q=1>, or `https://b.example/c`.", None) == "see <<link>>, or `<link>`.", "<> and backticks kept")
+  t_assert(hide_login_secrets("(at https://c.example/d). code AB12-CD34", Some("AB12-CD34")) == "(at <link>). code <code>", "a sentence's punctuation kept")
+  t_assert(urls_marked("'http://127.0.0.1:53682/auth?state=x' and https://a.example/p...", "<link>") == "'<link>' and <link>...", "urls_marked")
+}
+
+test "logins: a provider's page counts only for its own start page (its port, its state), the newest first; its card never pastes from a page on the station's loopback" {
+  let google = "https://accounts.google.com/o/oauth2/auth?client_id=c&redirect_uri=http%3A%2F%2F127.0.0.1%3APORT%2F&response_type=code&scope=drive&state=STATE"
+  let google_with = fn(port : String, state : String) -> String {
+    replace_all_substr(replace_all_substr(google, "PORT", port), "STATE", state)
+  }
+  // A command run after another: the earlier one's page (another port, another state) is not this start page's.
+  let old = google_with("8085", "OLD")
+  let fresh = "http://127.0.0.1:53682/auth?state=NEW"
+  let chained = LoginRun::new("login-chained", ["rclone", "config", "create", "gdrive", "drive"], 1000L)
+  chained.set_opened_text(old + "\n")
+  chained.output("Visit " + old + "\r\n")
+  t_assert(t_back_is(chained, "127.0.0.1", 8085, "/", "OLD"), "chained: the earlier one's loopback first")
+  chained.set_opened_text(old + "\n" + fresh + "\n")
+  t_assert(t_step_of(chained) == "open", "chained: a page to open")
+  t_assert(chained.code is None && chained.code_url is None, "chained: no code of a step before")
+  t_assert(t_opt_str(chained.url, Some(fresh)), "chained: its own start page")
+  t_assert(chained.loopback is None, "chained: not the earlier one's loopback")
+  t_assert(!chained.ask_paste(true), "chained: no code pasted from a page on the station's loopback")
+  // Tried again: its second start page, and the page printed for it, not the first's.
+  let again = LoginRun::new("login-again", ["rclone", "config", "create", "gdrive", "drive"], 1000L)
+  again.set_opened_text("http://127.0.0.1:53682/auth?state=A\nhttp://127.0.0.1:53682/auth?state=B\n")
+  again.output("Visit " + google_with("53682", "A") + "\r\nVisit " + google_with("53682", "B") + "\r\n")
+  t_assert(t_opt_str(again.url, Some(google_with("53682", "B"))), "again: the second start page's")
+  // A start page naming no state: the newest page printed for its port.
+  let newest = LoginRun::new("login-newest", ["rclone", "config", "create", "gdrive", "drive"], 1000L)
+  newest.set_opened_text("http://127.0.0.1:53682/auth\n")
+  newest.output("Visit " + google_with("53682", "S1") + "\r\nVisit " + google_with("53682", "S2") + "\r\n")
+  t_assert(t_opt_str(newest.url, Some(google_with("53682", "S2"))), "newest: the newer page")
+  t_assert(!loopback_page("http://localhost:0/"), "no port 0")
+  t_assert(!loopback_page("https://localhost:443/"), "443 named is no port named")
+  t_assert(!device_page(Some("https://localhost:8443/start")), "an https page on the loopback")
+  t_assert(!device_page(Some("https://localhost/start")), "a loopback host with no port named")
+  t_assert(!device_page(Some("https://localhost:443/start")), "a loopback host on 443")
+  t_assert(!device_page(Some("http://login.example.com/x")), "an http page")
+  t_assert(device_page(Some("https://accounts.google.com/o/oauth2/auth")), "a provider's page")
+}
+
+test "logins: the agent's mask hides a quote inside a query with the rest of it, and leaves a scheme with nothing after it" {
+  t_assert(hide_login_secrets("open https://a.example/cb?u=o'brien@x.com&state=SECRET now", None) == "open <link> now", "a quote in a query")
+  t_assert(urls_marked("see http:// and https://", "<link>") == "see http:// and https://", "a bare scheme")
+}
+
+test "logins: its agent told when its page is the command's own on the station and the station has no browser to open it" {
+  let mgr = LoginsManager::new(None)
+  let starter = LoginStarter::{ by: LoginPerson::{ email: "a@x.com", name: "A" }, workspace: None, chat: None, chat_title: None }
+  let v = match mgr.start_words(["rclone", "config", "create", "gdrive", "drive"], starter, None, false, 1000L) {
+    Ok(v) => v
+    Err(e) => panic("start_words failed: " + e.message)
+  }
+  match mgr.get_run(v.id) {
+    Some(run) => run.set_opened_text("http://127.0.0.1:53682/auth?state=x\n")
+    None => panic("missing run")
+  }
+  let view = match mgr.get(v.id) {
+    Some(view) => view
+    None => panic("missing view")
+  }
+  t_assert(!view.browser, "no station browser in this test")
+  let told = login_told(view, mgr.screen(v.id), None)
+  t_assert(told.contains("log in another way, one that gives a link or a code"), "told to log in another way")
+  t_assert(told.contains("or tell the person this tool cannot be logged in this way"), "or that it cannot be")
+  let elsewhere = login_told(view, mgr.screen(v.id), None, where_station=Some(("st-b", "willow")))
+  t_assert(elsewhere.contains("Its page is the command's own on willow") && elsewhere.contains("no browser on willow"), "names its station")
+  t_assert(!told.contains("The person's browser step is ready"), "not told to post the card")
+  let with_browser = login_told(LoginView::{ ..view, browser: true }, mgr.screen(v.id), None)
+  t_assert(with_browser.contains("The person's browser step is ready"), "with a station browser: post the card")
+}

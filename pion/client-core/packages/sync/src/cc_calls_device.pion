@@ -65,6 +65,10 @@ fn ClientCore::call_prefs_set(self : ClientCore, req : protocol::CoreRequest, id
         Some(base_codec::Json::Str(ws)) => if ws.length() > 0 { self.switch_workspace(ws) }
         _ => ()
       }
+      // (the workspace last open, which says the one in view while no page does: the histories follow it)
+      if base_codec::json_get(params, "workspace").is_some() {
+        self.history_focus_moved()
+      }
       return Some(protocol::CoreEvent::Ok(id, base_codec::json_null(), None))
     }
   }
@@ -192,6 +196,10 @@ fn ClientCore::call_client_device(self : ClientCore, req : protocol::CoreRequest
     Some(hook) => { let _ = hook(next_prefs) }
     None => ()
   }
+  // (an app of its own names itself: its builds are not the product's beta feed, `brand.setOwnApp`; and the changelog
+  // takes what the device is, `hooks.device`)
+  self.asks.own_app = client_name.length() == 0
+  self.changelog_device(params)
   return Some(protocol::CoreEvent::Ok(id, base_codec::json_null(), None))
   self.router.handle(req)
 }

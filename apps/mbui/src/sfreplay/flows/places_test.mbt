@@ -17,14 +17,14 @@ test "31-places" {
     f.run_for(@ui.move_most_ms)
     f.see("端到端测试")
     // the last slot: the menu, 用量 picked in it
-    f.tap("icon:chevron-up")
+    f.tap("icon:chevrons-up-down")
     f.run_for(@ui.move_most_ms)
     f.tap("用量")
     f.run_for(@sfapp.switch_fade_ms)
     f.see("=用量")
     // the menu again, 已归档 picked
     f.run_for(@ui.move_most_ms)
-    f.tap("icon:chevron-up")
+    f.tap("icon:chevrons-up-down")
     f.run_for(@ui.move_most_ms)
     f.tap("已归档")
     f.run_for(@ui.move_most_ms)

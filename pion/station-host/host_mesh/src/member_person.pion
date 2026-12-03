@@ -19,9 +19,10 @@ let BROUGHT_MOST : Int = 64
 struct PersonKept {
   quarantined : Map[String,Array[form::Json]]
   mut anew : Bool
+  mut lock_id : Option[String]
 }
 
-fn person_kept(quarantined : Map[String,Array[form::Json]]) -> PersonKept { PersonKept::{quarantined:quarantined,anew:false} }
+fn person_kept(quarantined : Map[String,Array[form::Json]]) -> PersonKept { PersonKept::{quarantined:quarantined,anew:false,lock_id:None} }
 
 fn personal_role(store : station_cloud::CloudStore, state : lock::LockState, viewer : Viewer, named : String, hello : Option[base_codec::Json], kept : PersonKept, secs : Int64) -> Result[String,(String,String)] {
   let refused = fn(why : String) -> Result[String,(String,String)] { Err((why,"lock_unconfirmed")) }
@@ -52,7 +53,8 @@ fn personal_role(store : station_cloud::CloudStore, state : lock::LockState, vie
   let _ = secs
   match lock::admit_person(state,viewer.sub,viewer.device,viewer.lock_base,viewer.lock_proof,chosen,c) {
     Err(Refused(why)) | Err(Refusal(why)) => refused(why)
-    Ok((_,role,_)) => {
+    Ok((dev,role,_)) => {
+      if dev.id.length() > 0 { kept.lock_id = Some(dev.id) }
       if brought {
         let before = store.person_chains
         let chains : Array[(String,Array[form::Json])] = []

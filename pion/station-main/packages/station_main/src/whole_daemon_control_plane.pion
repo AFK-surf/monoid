@@ -713,6 +713,8 @@ fn cp_trigger_native_quota_probes(ctx : DaemonCtx, st : WholeRuntimeState, ids :
           mode: AdminStreamMode::WaitingAsyncOp(async_st),
           rx_buf: Bytes::new(0),
           last_sse_ping_ms: 0L,
+          wants_zstd: false,
+          sse_zstd: None,
         })
       }
       Some(Err(resp)) if resp.status >= 400 => {
@@ -1178,7 +1180,7 @@ fn cp_handle_cmft_inbound_unified(
         None => cp_pick_channel_runtime(st.core, eff_cfg)
       }
       let title_opt = Some(if msg.title.length() > 0 { msg.title } else { msg.thread_key })
-      let namespaced_sender = Some("channel:" + (if msg.sender.length() > 0 { msg.sender } else { "unknown" }))
+      let namespaced_sender = Some("channel:" + station_connects::resolve_cloud_channel_sender(msg))
       let mut used_fallback = false
       let created_res = match st.core.agents.create_session(st.core.store, chat_key, "channel", title_opt, namespaced_sender, rt, want_profile, want_model, "", Some(target_ws), wall_ms) {
         Ok(v) => Ok(v)
@@ -1211,10 +1213,12 @@ fn cp_handle_cmft_inbound_unified(
   }
   if tid <= 0L { return Err("missing channel thread") }
   let att_opt = if msg.attachments.length() > 0 { Some(base_codec::json_stringify(base_codec::json_arr(msg.attachments))) } else { None }
-  let author = "channel:" + (if msg.sender.length() > 0 { msg.sender } else { "unknown" })
+  let author = "channel:" + station_connects::resolve_cloud_channel_sender(msg)
+  let prompt_text = station_connects::format_cloud_channel_text(msg)
+  let display_text = station_connects::format_cloud_channel_display_text(msg)
   let new_msg = station_store::NewMessage::{
     thread: tid, ts: Some(msg.id), author_kind: "person", author: author,
-    agent_identity: None, text: Some(station_connects::format_cloud_channel_text(msg)),
+    agent_identity: None, text: Some(display_text),
     attachments: att_opt, quotes: None, declared: None, client: Some(msg.id),
     card: None, options: None, proposal: None, at: wall_ms,
   }
@@ -1240,8 +1244,8 @@ fn cp_handle_cmft_inbound_unified(
       applied_target_sig=applied_sig,
     )?
     let _ = t.run(
-      "INSERT INTO cloud_channel_inbound (id, chat_key, thread_key, metadata_json, at) VALUES (?1, ?2, ?3, ?4, ?5)",
-      [base_codec::json_str(msg.id), base_codec::json_str(chat_key), base_codec::json_str(msg.thread_key), base_codec::json_str(meta_json), sql_db::int64_to_json(wall_ms)],
+      "INSERT INTO cloud_channel_inbound (id, chat_key, thread_key, metadata_json, prompt_text, at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+      [base_codec::json_str(msg.id), base_codec::json_str(chat_key), base_codec::json_str(msg.thread_key), base_codec::json_str(meta_json), base_codec::json_str(prompt_text), sql_db::int64_to_json(wall_ms)],
     )?
     let _ = station_store::insert_message_in_tx(t, new_msg, deliver_to=[chat_key])?
     Ok((false, instr_changed))

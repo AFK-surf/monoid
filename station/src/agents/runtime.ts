@@ -21,7 +21,7 @@ export const runtimeLabel = (r: RuntimeKind) => (r === "claude" ? "Claude Code" 
 /// (`context`), else the model's own error; the process gone (`exited`), or the station's (`other`).
 export type FailureReason = "auth" | "refused" | "blocked" | "denied" | "rate_limit" | "overloaded" | "network" | "context" | "model" | "exited" | "other";
 
-export type TurnOutcome = { kind: "completed" } | { kind: "aborted" } | { kind: "failed"; reason: FailureReason; message: string };
+export type TurnOutcome = { kind: "completed" } | { kind: "aborted" } | { kind: "failed"; reason: FailureReason; message: string; stalled?: boolean };
 
 /// A turn's steps as they happen (runtime/mod.rs `LiveEvent`, the same JSON).
 export type LiveEvent =
@@ -113,7 +113,7 @@ export interface AgentSession {
   runtimeUpdateMatchesStation?(): Promise<boolean>;
   busy(): boolean;
   /// Starts a turn. Fails when a turn is already running (or the runtime cannot take one as it is).
-  prompt(text: string): Promise<void>;
+  prompt(text: string, options?: { resend?: boolean }): Promise<void>;
   /// Adds input to the running turn. False when nothing is running or the turn cannot take it.
   steer(text: string): Promise<boolean>;
   /// Moves the tool calls the running turn waits on to the background (Claude's ctrl+b); nothing for a runtime that
@@ -182,7 +182,7 @@ export function accountRestricted(text: string): boolean {
   return ACCOUNT_RESTRICTED.some((s) => lower.includes(s));
 }
 /// What its messages (any runtime's) say when it is the account: signed out, a key refused, not allowed, or restricted.
-const AUTH = ["unauthorized", "authenticat", "not logged in", "sign in", "log in", "api key", "permission_denied", "invalid credential", ...ACCOUNT_RESTRICTED];
+const AUTH = ["unauthorized", "authenticat", "not logged in", "sign in", "log in", "api key", "permission_denied", "invalid credential", "bearer token", "invalid_token", "token expired", "expired token", "expiredtoken", ...ACCOUNT_RESTRICTED];
 /// What they say when the provider turns away where the request comes from, whoever asks: its region. Only what says
 /// so: a 403 that does not is `denied`, its cause not known.
 const REFUSED = ["request not allowed", "unsupported_country", "unsupported country", "not available in your region", "region is not supported", "not authorized in this region", "user location is not supported"];

@@ -111,6 +111,16 @@ pub fn plan_profile_check_non_claude(
     let str_opt = fn(k : String) -> Option[String] {
       match acc_obj { Some(a) => match live_json_str_f(a, k) { Some(s) if s.trim().length() > 0 => Some(s.trim()), _ => None }, None => None }
     }
+    // A server the station starts for its sessions: nothing is asked of it for a check, which would start it and
+    // load its model, and it is fine as it is. (Its address is never in config.json.)
+    if src.served {
+      return ProfileCheckPlan::Sync(station_whole::make_profile_check_json(
+        "ok",
+        station_ops::tr(ops_lang, "station.profile.servedCold", args=[("provider", src.name)]),
+        None,
+        now_w,
+      ))
+    }
     let ep_opt = str_opt("endpoint")
     let proto_opt = str_opt("protocol")
     let endpoints = match station_drivers::resolve_endpoints(src, ep_opt, proto_opt) {

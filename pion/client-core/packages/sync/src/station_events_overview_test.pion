@@ -63,6 +63,32 @@ test "station events: overview-patch sets and drops fields of the overview held;
   station_events_overview_must(ov_doc(sim, station) == "none", "a read answered after access moved on is dropped")
 }
 
+test "station events: workload callback fires on workload SSE, not on session or job SSE" {
+  let rt = effect::Runtime::new()
+  let sim = SimAccountDb::new(rt)
+  let st = HeldStation::new()
+  let core = ops_core(rt, sim, st)
+  let calls : Array[Int] = [0]
+  core.events.set_on_workload_changed(fn() -> Unit { calls[0] = calls[0] + 1 })
+  match core.events.apply_sse_batch([
+    wire::Event::{ id: Some("w1"), name: "session", data: "{\"key\":\"k1\",\"running\":true}" },
+    wire::Event::{ id: Some("w2"), name: "job", data: "{\"id\":\"j1\",\"session\":\"k1\",\"state\":\"running\"}" },
+    wire::Event::{ id: Some("w3"), name: "job-removed", data: "{\"id\":\"j1\",\"session\":\"k1\"}" },
+    wire::Event::{ id: Some("w4"), name: "session-removed", data: "{\"key\":\"k2\"}" },
+  ]) {
+    sql::SqlResult::Ok(n) => station_events_overview_must(n > 0, "session/job events applied")
+    sql::SqlResult::Err(e) => station_events_overview_must(false, "batch: " + e.to_string())
+  }
+  station_events_overview_must(calls[0] == 0, "session/job SSE must not trigger workload refresh: " + calls[0].to_string())
+  match core.events.apply_sse_batch([
+    wire::Event::{ id: Some("w5"), name: "workload", data: "{}" },
+  ]) {
+    sql::SqlResult::Ok(n) => station_events_overview_must(n == 1, "workload event applied")
+    sql::SqlResult::Err(e) => station_events_overview_must(false, "workload batch: " + e.to_string())
+  }
+  station_events_overview_must(calls[0] == 1, "workload SSE triggers workload refresh once: " + calls[0].to_string())
+}
+
 /// A check kept in `--release` builds too.
 fn station_events_overview_must(cond : Bool, msg : String) -> Unit {
   if !cond {

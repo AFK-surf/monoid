@@ -35,6 +35,7 @@ pub enum Command {
   Open(String)
   Entries(String)
   CloseCard(String,String)
+  SetTitle(String,String)
   Settings(String,String)
   JobNotify(String,String)
   Compact(String)
@@ -42,6 +43,10 @@ pub enum Command {
   Archive(String)
   Message(String, String)
   SignInAction(String, String, String, String)
+  PostLogin(String)
+  DeleteLogin(String)
+  SubmitLoginCode(String, String)
+  PostMachineProfile(String)
 }
 
 pub enum Request {
@@ -83,6 +88,13 @@ pub enum Request {
   ConnectsPause(String,Channel[Bool])
   // Those paused to run again as config.json says.
   ConnectsResume
+  // Local-admin HTTP SSE stream opened/closed on `/admin-api/events`.
+  LocalEventsOpen(String, Option[String], host_runtime::Mailbox[String], Channel[Int64])
+  LocalEventsGone(Int64)
+  LiveEvent(String, String)
+  MachineProfileFinish(String, String, host_http::Pending)
+  // What a profiles' job came to (profile_jobs.pion), kept and answered by the actor.
+  Profiled(ProfileDone)
 }
 
 fn call(box : host_runtime::Mailbox[Request], command : Command) -> host_http::Reply {
@@ -117,7 +129,13 @@ pub fn register(routes : host_http::Routes, box : host_runtime::Mailbox[Request]
     routes.pattern("GET","/admin-api/threads/:id/entries",host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
       host_http::Handler::Respond(call(box,Command::Entries(req.path.split("/")[3])))
     }))
-    routes.get("/admin-api/events",host_http::Route::SessionEvents)
+    routes.get("/admin-api/events",host_http::Route::Hijack(fn(req : host_http::Request) -> host_http::HijackDecision {
+      let query = req.query
+      let last_id = req.head.header("last-event-id")
+      host_http::HijackDecision::Accept(fn(hw : World, fd : Int, _initial : Bytes, tok : host_runtime::CancelToken) -> Unit {
+        serve_local_events_fd(hw, box, query, last_id, fd, tok)
+      })
+    }))
     if data != "" {
       routes.add("POST","/admin-api/uploads",host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
         let name = query_param(req.raw_path,"name").unwrap_or("file")
@@ -149,6 +167,10 @@ pub fn register(routes : host_http::Routes, box : host_runtime::Mailbox[Request]
     routes.pattern("PUT","/admin-api/threads/:id/closed-card",host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
       let id = req.path.split("/")[3]
       host_http::Handler::Json(fn(body : json::JsonValue) -> host_http::Reply { call(box,Command::CloseCard(id,json::stringify(body))) })
+    }))
+    routes.pattern("PUT","/admin-api/threads/:id/title",host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
+      let id = req.path.split("/")[3]
+      host_http::Handler::Json(fn(body : json::JsonValue) -> host_http::Reply { call(box,Command::SetTitle(id,json::stringify(body))) })
     }))
     routes.pattern("POST","/admin-api/threads/:id/messages",host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
       let id = req.path.split("/")[3]
@@ -193,6 +215,20 @@ pub fn register(routes : host_http::Routes, box : host_runtime::Mailbox[Request]
       }))
       None => ()
     }
+    routes.add("POST","/admin-api/logins",host_http::Route::Handle(fn(_ : host_http::Request) -> host_http::Handler {
+      host_http::Handler::LaterText(fn(text : String, done : host_http::Pending) -> Unit { dispatch_later(box, Command::PostLogin(text), done) })
+    }))
+    routes.pattern("DELETE","/admin-api/logins/:id",host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
+      let id = http::url_decode(req.path.split("/")[3].replace("+","%2B"))
+      host_http::Handler::LaterText(fn(_ : String, done : host_http::Pending) -> Unit { dispatch_later(box, Command::DeleteLogin(id), done) })
+    }))
+    routes.pattern("POST","/admin-api/logins/:id/code",host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
+      let id = http::url_decode(req.path.split("/")[3].replace("+","%2B"))
+      host_http::Handler::LaterText(fn(text : String, done : host_http::Pending) -> Unit { dispatch_later(box, Command::SubmitLoginCode(id, text), done) })
+    }))
+    routes.add("POST","/admin-api/profiles/machine",host_http::Route::Handle(fn(_ : host_http::Request) -> host_http::Handler {
+      host_http::Handler::LaterText(fn(text : String, done : host_http::Pending) -> Unit { dispatch_later(box, Command::PostMachineProfile(text), done) })
+    }))
     routes.get("/admin-api/overview",host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
       let ws = req.params.get("ws")
       host_http::Handler::LaterText(fn(_ : String, done : host_http::Pending) -> Unit { dispatch_later(box, Command::GetOverview(ws), done) })

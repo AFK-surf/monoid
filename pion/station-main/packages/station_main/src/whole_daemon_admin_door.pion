@@ -33,36 +33,131 @@ fn WholeDaemonRuntime::pump_admin_body_chunk(self : WholeDaemonRuntime, ctx : Da
   astream.mode = AdminStreamMode::Done
 }
 
+/// Answer an admin request whole and finish its stream: compressed (`zstd.compress`, off the main thread) for a request
+/// that asked so when the answer is one zstd is for, as it is otherwise or if compressing fails. Sets the stream's mode
+/// itself (`CompressingBody`, `SendingBody` or `Done`): callers never set it after.
 fn WholeDaemonRuntime::send_admin_resp_and_finish(self : WholeDaemonRuntime, ctx : DaemonCtx, sid : Int64, resp : station_http::HttpResponse) -> Unit {
-  let head_b = encode_admin_head_line(resp.status, resp.headers, Some(resp.body.length().to_int64()))
-  ctx.write_peer_http_chunk(sid, head_b)
-  if resp.body.length() <= WHOLE_DRIVE_READ_CHUNK {
-    if resp.body.length() > 0 {
-      ctx.write_peer_http_chunk(sid, resp.body)
-    }
-    ctx.finish_peer_http(sid)
-    return
-  }
   match self.state_opt {
-    Some(st) => {
-      match st.admin_streams.get(sid) {
-        Some(astream) => {
-          let bs = AdminBodySendingState::{ body: resp.body, offset: 0 }
-          astream.mode = AdminStreamMode::SendingBody(bs)
-          self.pump_admin_body_chunk(ctx, astream, bs)
+    Some(st) => match st.admin_streams.get(sid) {
+      Some(astream) => {
+        if astream.wants_zstd && resp.body.length() >= ADMIN_ZSTD_SMALL && admin_zstd_compressible(resp.headers) {
+          let call_id = AdminZstdIo::from_daemon(ctx, sid).call(ADMIN_ZSTD_TOK_COMPRESS, "zstd.compress", ADMIN_ZSTD_ARGS, Some(resp.body))
+          astream.mode = AdminStreamMode::CompressingBody(AdminCompressState::{
+            status: resp.status,
+            headers: resp.headers,
+            body: resp.body,
+            call_id: call_id,
+          })
           return
         }
-        None => ()
       }
+      None => ()
+    }
+    None => ()
+  }
+  self.send_admin_whole(ctx, sid, resp.status, resp.headers, resp.body, Some(resp.body.length().to_int64()))
+}
+
+/// A `zstd.compress` answer for a whole answer: sent compressed, or as it was if compressing failed (fail-open). A late
+/// answer (the stream ended or moved on) is dropped.
+fn WholeDaemonRuntime::on_admin_compress_done(self : WholeDaemonRuntime, ctx : DaemonCtx, st : WholeRuntimeState, sid : Int64, d : host_shim::ShellDone) -> Unit {
+  match st.admin_streams.get(sid) {
+    Some(astream) => match astream.mode {
+      AdminStreamMode::CompressingBody(cs) if cs.call_id == d.id => {
+        match admin_zstd_bytes(d) {
+          Some(packed) => self.send_admin_whole(ctx, sid, cs.status, admin_zstd_headers(cs.headers), packed, None)
+          None => self.send_admin_whole(ctx, sid, cs.status, cs.headers, cs.body, Some(cs.body.length().to_int64()))
+        }
+      }
+      _ => ()
+    }
+    None => ()
+  }
+}
+
+/// A `zstd.stream` / `zstd.push` answer for an event stream going compressed. An encoder no stream waits for any more is
+/// closed at once; one that could not open sends the stream plain; a push that failed ends the stream.
+fn WholeDaemonRuntime::on_admin_sse_zstd_done(self : WholeDaemonRuntime, ctx : DaemonCtx, st : WholeRuntimeState, kind : Int, sid : Int64, d : host_shim::ShellDone) -> Unit {
+  let io = AdminZstdIo::from_daemon(ctx, sid)
+  match st.admin_streams.get(sid) {
+    Some(astream) => match astream.sse_zstd {
+      Some(z) => {
+        let step = if kind == ADMIN_ZSTD_TOK_STREAM { z.on_open_done(io, d) } else { z.on_push_done(io, d) }
+        match step {
+          AdminSseZstdStep::Stale => {
+            if kind == ADMIN_ZSTD_TOK_STREAM {
+              admin_zstd_close_orphan(io, d)
+            }
+          }
+          AdminSseZstdStep::Opened | AdminSseZstdStep::Pushed => self.pump_admin_sse_now(ctx, st, astream)
+          AdminSseZstdStep::Plain(head, first) => {
+            astream.sse_zstd = None
+            ctx.write_peer_http_chunk(sid, head)
+            for i in 0..<first.length() {
+              ctx.write_peer_http_chunk(sid, first[i])
+            }
+            self.pump_admin_sse_now(ctx, st, astream)
+          }
+          AdminSseZstdStep::Failed => {
+            self.on_peer_http_close(ctx, sid)
+            ctx.close_peer_http(sid)
+          }
+        }
+      }
+      None => if kind == ADMIN_ZSTD_TOK_STREAM { admin_zstd_close_orphan(io, d) }
+    }
+    None => if kind == ADMIN_ZSTD_TOK_STREAM { admin_zstd_close_orphan(io, d) }
+  }
+}
+
+fn WholeDaemonRuntime::pump_admin_sse_now(self : WholeDaemonRuntime, ctx : DaemonCtx, st : WholeRuntimeState, astream : AdminStreamState) -> Unit {
+  match astream.mode {
+    AdminStreamMode::SseStreaming(cid) => self.pump_admin_sse(ctx, st, astream.sid, astream, cid, host_shim::now_ms())
+    _ => ()
+  }
+}
+
+/// Write an answer's head and body and finish the stream, a body over 64 KiB in backpressured pieces (`SendingBody`).
+fn WholeDaemonRuntime::send_admin_whole(
+  self : WholeDaemonRuntime,
+  ctx : DaemonCtx,
+  sid : Int64,
+  status : Int,
+  headers : Array[http1::Header],
+  body : Bytes,
+  body_len : Option[Int64],
+) -> Unit {
+  ctx.write_peer_http_chunk(sid, encode_admin_head_line(status, headers, body_len))
+  let astream_opt = match self.state_opt {
+    Some(st) => st.admin_streams.get(sid)
+    None => None
+  }
+  if body.length() <= WHOLE_DRIVE_READ_CHUNK {
+    if body.length() > 0 {
+      ctx.write_peer_http_chunk(sid, body)
+    }
+    ctx.finish_peer_http(sid)
+    match astream_opt {
+      Some(astream) => astream.mode = AdminStreamMode::Done
+      None => ()
+    }
+    return
+  }
+  match astream_opt {
+    Some(astream) => {
+      let bs = AdminBodySendingState::{ body: body, offset: 0 }
+      astream.mode = AdminStreamMode::SendingBody(bs)
+      self.pump_admin_body_chunk(ctx, astream, bs)
+      return
     }
     None => ()
   }
   // Fallback if stream entry is absent: still chunk by 64 KiB.
   let mut off = 0
-  while off < resp.body.length() {
-    let rem = resp.body.length() - off
+  while off < body.length() {
+    let rem = body.length() - off
     let take = if rem > WHOLE_DRIVE_READ_CHUNK { WHOLE_DRIVE_READ_CHUNK } else { rem }
-    ctx.write_peer_http_chunk(sid, slice_bytes_local(resp.body, off, off + take))
+    ctx.write_peer_http_chunk(sid, slice_bytes_local(body, off, off + take))
     off = off + take
   }
   ctx.finish_peer_http(sid)
@@ -535,7 +630,6 @@ fn WholeDaemonRuntime::finish_admin_drive_upload(self : WholeDaemonRuntime, ctx 
     Some(de) => {
       up.pending_commit_chunk = None
       self.send_admin_resp_and_finish(ctx, astream.sid, drive_err_http_resp(de))
-      astream.mode = AdminStreamMode::Done
       return
     }
     None => ()
@@ -545,7 +639,6 @@ fn WholeDaemonRuntime::finish_admin_drive_upload(self : WholeDaemonRuntime, ctx 
       if up.received_bytes != exp {
         up.pending_commit_chunk = None
         self.send_admin_resp_and_finish(ctx, astream.sid, station_api::json_error(400, "content-length mismatch"))
-        astream.mode = AdminStreamMode::Done
         return
       }
     }
@@ -612,7 +705,6 @@ fn WholeDaemonRuntime::finish_admin_drive_upload(self : WholeDaemonRuntime, ctx 
       self.send_admin_resp_and_finish(ctx, astream.sid, resp)
     }
   }
-  astream.mode = AdminStreamMode::Done
 }
 
 fn WholeDaemonRuntime::reset_and_clear_early_streams(self : WholeDaemonRuntime, ctx : DaemonCtx, st : WholeRuntimeState, aconn : AdminConnState) -> Unit {
@@ -638,14 +730,12 @@ fn WholeDaemonRuntime::process_admin_request_stream_rx(self : WholeDaemonRuntime
       if nl < 0 {
         if astream.rx_buf.length() > WHOLE_MAX_ADMIN_HEAD {
           self.send_admin_resp_and_finish(ctx, astream.sid, station_api::json_error(431, "request header too large"))
-          astream.mode = AdminStreamMode::Done
           astream.rx_buf = Bytes::new(0)
         }
         return Ok(())
       }
       if nl > WHOLE_MAX_ADMIN_HEAD {
         self.send_admin_resp_and_finish(ctx, astream.sid, station_api::json_error(431, "request header too large"))
-        astream.mode = AdminStreamMode::Done
         astream.rx_buf = Bytes::new(0)
         return Ok(())
       }
@@ -656,7 +746,6 @@ fn WholeDaemonRuntime::process_admin_request_stream_rx(self : WholeDaemonRuntime
         base_codec::JsonParseResult::Ok(j) => j
         base_codec::JsonParseResult::Err(e) => {
           self.send_admin_resp_and_finish(ctx, astream.sid, station_api::json_error(400, "invalid request head json: " + e))
-          astream.mode = AdminStreamMode::Done
           return Ok(())
         }
       }
@@ -668,13 +757,11 @@ fn WholeDaemonRuntime::process_admin_request_stream_rx(self : WholeDaemonRuntime
         Some(base_codec::Json::Str(p)) => p
         _ => {
           self.send_admin_resp_and_finish(ctx, astream.sid, station_api::json_error(400, "path is required"))
-          astream.mode = AdminStreamMode::Done
           return Ok(())
         }
       }
       if !path.starts_with("/") {
         self.send_admin_resp_and_finish(ctx, astream.sid, station_api::json_error(400, "path must start with /"))
-        astream.mode = AdminStreamMode::Done
         return Ok(())
       }
       let headers = parse_admin_headers(base_codec::json_get(head_j, "headers"))
@@ -683,12 +770,10 @@ fn WholeDaemonRuntime::process_admin_request_stream_rx(self : WholeDaemonRuntime
         Some(cls) => match base_codec::parse_int64_str(cls.trim()) {
           Some(n) => if n >= 0L { Some(n) } else {
             self.send_admin_resp_and_finish(ctx, astream.sid, station_api::json_error(400, "invalid content-length"))
-            astream.mode = AdminStreamMode::Done
             return Ok(())
           }
           None => {
             self.send_admin_resp_and_finish(ctx, astream.sid, station_api::json_error(400, "invalid content-length"))
-            astream.mode = AdminStreamMode::Done
             return Ok(())
           }
         }
@@ -708,19 +793,16 @@ fn WholeDaemonRuntime::process_admin_request_stream_rx(self : WholeDaemonRuntime
           Some(t) => t
           None => {
             self.send_admin_resp_and_finish(ctx, astream.sid, station_api::json_error(404, "only a preview's WebSocket is opened over the mesh"))
-            astream.mode = AdminStreamMode::Done
             return Ok(())
           }
         }
         if !is_socket && !is_valid_preview_method(method) {
           self.send_admin_resp_and_finish(ctx, astream.sid, station_api::json_error(400, "invalid HTTP method: " + method))
-          astream.mode = AdminStreamMode::Done
           return Ok(())
         }
         match self.check_oldest_core_fast(st, method, path, headers) {
           Some(old_resp) => {
             self.send_admin_resp_and_finish(ctx, astream.sid, old_resp)
-            astream.mode = AdminStreamMode::Done
             return Ok(())
           }
           None => ()
@@ -729,21 +811,18 @@ fn WholeDaemonRuntime::process_admin_request_stream_rx(self : WholeDaemonRuntime
           station_whole::PeerIdentity::AuthenticatedMember(v, _) => {
             if v.workspace.length() == 0 {
               self.send_admin_resp_and_finish(ctx, astream.sid, station_api::json_error(401, "unauthorized"))
-              astream.mode = AdminStreamMode::Done
               return Ok(())
             }
             (v.workspace, v.is_read_only())
           }
           _ => {
             self.send_admin_resp_and_finish(ctx, astream.sid, station_api::json_error(401, "unauthorized"))
-            astream.mode = AdminStreamMode::Done
             return Ok(())
           }
         }
         match preview_member_allowed(caller_ro, is_socket, method) {
           Err((code, why)) => {
             self.send_admin_resp_and_finish(ctx, astream.sid, station_api::json_error(code, why))
-            astream.mode = AdminStreamMode::Done
             return Ok(())
           }
           Ok(()) => ()
@@ -752,7 +831,6 @@ fn WholeDaemonRuntime::process_admin_request_stream_rx(self : WholeDaemonRuntime
           Ok(p) => p
           Err(why) => {
             self.send_admin_resp_and_finish(ctx, astream.sid, station_api::json_error(400, why))
-            astream.mode = AdminStreamMode::Done
             return Ok(())
           }
         }
@@ -774,14 +852,12 @@ fn WholeDaemonRuntime::process_admin_request_stream_rx(self : WholeDaemonRuntime
         match authorize_preview_port(st.core, caller_ws, pv_port, own_ports) {
           Err(why) => {
             self.send_admin_resp_and_finish(ctx, astream.sid, station_api::json_error(404, why))
-            astream.mode = AdminStreamMode::Done
             return Ok(())
           }
           Ok(()) => ()
         }
         if tail.length() > WHOLE_MAX_PRE_CONNECT_BODY {
           self.send_admin_resp_and_finish(ctx, astream.sid, station_api::json_error(413, "pre-connect payload too large"))
-          astream.mode = AdminStreamMode::Done
           return Ok(())
         }
         let pmode = if is_socket {
@@ -839,7 +915,6 @@ fn WholeDaemonRuntime::process_admin_request_stream_rx(self : WholeDaemonRuntime
         match self.begin_admin_drive_upload(st, astream, req_head) {
           Err(resp) => {
             self.send_admin_resp_and_finish(ctx, astream.sid, resp)
-            astream.mode = AdminStreamMode::Done
             return Ok(())
           }
           Ok(up) => {
@@ -861,7 +936,6 @@ fn WholeDaemonRuntime::process_admin_request_stream_rx(self : WholeDaemonRuntime
         Some(cl) => {
           if cl > max_body {
             self.send_admin_resp_and_finish(ctx, astream.sid, station_api::json_error(413, "payload too large"))
-            astream.mode = AdminStreamMode::Done
             return Ok(())
           }
         }
@@ -870,7 +944,6 @@ fn WholeDaemonRuntime::process_admin_request_stream_rx(self : WholeDaemonRuntime
       let tail_len = tail.length().to_int64()
       if tail_len > max_body {
         self.send_admin_resp_and_finish(ctx, astream.sid, station_api::json_error(413, "payload too large"))
-        astream.mode = AdminStreamMode::Done
         return Ok(())
       }
       let init_chunks : Array[Bytes] = []
@@ -887,7 +960,6 @@ fn WholeDaemonRuntime::process_admin_request_stream_rx(self : WholeDaemonRuntime
       let next_len = total_len + astream.rx_buf.length().to_int64()
       if next_len > max_body {
         self.send_admin_resp_and_finish(ctx, astream.sid, station_api::json_error(413, "payload too large"))
-        astream.mode = AdminStreamMode::Done
         astream.rx_buf = Bytes::new(0)
         return Ok(())
       }
@@ -920,13 +992,14 @@ fn WholeDaemonRuntime::handle_admin_request_stream_eof(self : WholeDaemonRuntime
   let sid = astream.sid
   match astream.mode {
     AdminStreamMode::ReadingHeadLine => {
-      if astream.rx_buf.length() > 0 {
+      let partial = astream.rx_buf.length() > 0
+      astream.rx_buf = Bytes::new(0)
+      astream.mode = AdminStreamMode::Done
+      if partial {
         self.send_admin_resp_and_finish(ctx, sid, station_api::json_error(400, "incomplete request head"))
       } else {
         ctx.finish_peer_http(sid)
       }
-      astream.rx_buf = Bytes::new(0)
-      astream.mode = AdminStreamMode::Done
     }
     AdminStreamMode::ReadingBody(req_head, chunks, total_len, max_body) => {
       let mut final_len = total_len
@@ -935,7 +1008,6 @@ fn WholeDaemonRuntime::handle_admin_request_stream_eof(self : WholeDaemonRuntime
         if final_len > max_body {
           self.send_admin_resp_and_finish(ctx, sid, station_api::json_error(413, "payload too large"))
           astream.rx_buf = Bytes::new(0)
-          astream.mode = AdminStreamMode::Done
           return
         }
         chunks.push(astream.rx_buf)
@@ -946,7 +1018,6 @@ fn WholeDaemonRuntime::handle_admin_request_stream_eof(self : WholeDaemonRuntime
         Some(exp) => {
           if body.length().to_int64() != exp {
             self.send_admin_resp_and_finish(ctx, sid, station_api::json_error(400, "content-length mismatch"))
-            astream.mode = AdminStreamMode::Done
             return
           }
         }
@@ -1150,7 +1221,8 @@ fn WholeDaemonRuntime::process_admin_stream_rx(self : WholeDaemonRuntime, ctx : 
     | AdminStreamMode::WaitingLinkPreview(_)
     | AdminStreamMode::WaitingFeedbackReport(_)
     | AdminStreamMode::WaitingRead
-    | AdminStreamMode::SendingBody(_) => {
+    | AdminStreamMode::SendingBody(_)
+    | AdminStreamMode::CompressingBody(_) => {
       astream.rx_buf = Bytes::new(0)
       return Ok(())
     }
@@ -1292,6 +1364,7 @@ fn WholeDaemonRuntime::on_admin_conn_close(self : WholeDaemonRuntime, ctx : Daem
         conn_id,
         fn(sid : Int64) -> Unit { ctx.close_peer_http(sid) },
         fn(astream : AdminStreamState) -> Unit {
+          release_admin_zstd(ctx, astream)
           match astream.mode {
             AdminStreamMode::WaitingRead => self.read_forget_sid(astream.sid)
             AdminStreamMode::SseStreaming(cid) => {

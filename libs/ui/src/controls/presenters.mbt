@@ -267,7 +267,8 @@ priv struct Presented {
   /// in its place (sheet_node: there at once that tall, on to its own height, the scrim as it was), not from below as
   /// that one sinks across it
   /// (or a bare sheet (floating_sheet_nodes) closed so, or this one bare with any closed so: from none tall at the
-  /// window's foot, its scrim as that one's was, that one going as it goes: no glass to stand in the place of)
+  /// window's foot, that one going as it goes, no glass to stand in the place of; and no scrim to take on, a bare
+  /// sheet drawing none, so the one with glass fades its own in or out: sheet_node's)
   in_place : Double?
   /// the serial of the one presented in its place (`in_place`'s; 0 none): drawn no more once that one is a sheet in it
   mut taken_by : Int
@@ -1658,15 +1659,17 @@ fn back_under(p : Presented) -> Bool {
 
 ///|
 /// Which one presented dims what is under it (its serial; 0 none): one scrim however many are over one another (the
-/// person's 2026-11-02: no darker for each). The lowest of those that dim (a sheet; a dialog in the middle, not a
-/// stage, whose night is its own) open now, so what is over it is no darker and, it closed under one still open, the
-/// one over it dims at once as it goes; none open, the lowest still drawn as it goes, its scrim fading with it. Read
-/// as one is presented, closed or let go (`sheet`: whether they are drawn as sheets, the window Small).
+/// person's 2026-11-02: no darker for each). The lowest of those that dim (a sheet, not a bare one; a dialog in the
+/// middle, not a stage, whose night is its own) open now, so what is over it is no darker and, it closed under one
+/// still open, the one over it dims at once as it goes; none open, the lowest still drawn as it goes, its scrim fading
+/// with it. Read as one is presented, closed or let go (`sheet`: whether they are drawn as sheets, the window Small).
 fn scrim_owner(sheet : Bool) -> Int {
   presented_said.val.get() |> ignore
   let dims = fn(p : Presented) {
     match p.shows {
-      Panel(x) if x.stage => false
+      // (a stage's night its own; a bare sheet's parts float over the page as it is: neither holds the scrim, so the
+      // sheet presented as a bare one closes, or closing as one comes back, fades its own in or out whole)
+      Panel(x) if x.stage || x.nodes.bare => false
       _ => presented_how_of(p, sheet) != AsPopover
     }
   }

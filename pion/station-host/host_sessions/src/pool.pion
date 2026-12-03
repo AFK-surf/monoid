@@ -105,6 +105,7 @@ enum Job {
   ConnectPost(ConnectPostJob)
   ConnectFetch(ConnectFetchJob)
   MoveAsked(MemberMove)
+  Profile(ProfileJob)
 }
 
 // A member's move request (members.pion), answered once the mover answers it.
@@ -227,6 +228,7 @@ fn WaitPool::start(self : WaitPool, w : World, s : Scope, grants : Option[VaultR
           Some(ConnectPost(job)) => run_connect_post_job(w, job)
           Some(ConnectFetch(job)) => run_connect_fetch_job(w, job)
           Some(MoveAsked(job)) => job.run()
+          Some(Profile(job)) => job.run(w)
         }
         let _ = held.fetch_add(-1)
       }

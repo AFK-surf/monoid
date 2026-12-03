@@ -749,22 +749,15 @@ pub fn TerminalEventsQueue::push(self : TerminalEventsQueue, workspace : String,
   if workspace == "" { return }
   let m = self.pending.lock()
   m.set(own_str(workspace), own_str(body))
-  let should_wake = self.notified.load() == 0
-  if should_wake { self.notified.store(1) }
+  if self.notified.load() == 0 {
+    self.notified.store(1)
+    let _ = self.wake.send(())
+  }
   self.pending.unlock()
-  if should_wake { let _ = self.wake.send(()) }
 }
 
 pub fn TerminalEventsQueue::wait(self : TerminalEventsQueue) -> Option[Unit] {
-  match self.wake.recv() {
-    None => None
-    Some(_) => {
-      let _ = self.pending.lock()
-      self.notified.store(0)
-      self.pending.unlock()
-      Some(())
-    }
-  }
+  self.wake.recv()
 }
 
 pub fn TerminalEventsQueue::drain(self : TerminalEventsQueue) -> Array[(String, String)] {
@@ -772,6 +765,8 @@ pub fn TerminalEventsQueue::drain(self : TerminalEventsQueue) -> Array[(String, 
   let m = self.pending.lock()
   for k in m.keys() { match m.get(k) { Some(v) => out.push((own_str(k), own_str(v))), None => () } }
   m.clear()
+  let _ = self.wake.try_recv()
+  self.notified.store(0)
   self.pending.unlock()
   out
 }

@@ -623,10 +623,10 @@ fn screen_unfull(u : ScreenUi) -> Unit {
 /// keyboard and mouse the window made to fill the screen, the bar kept (as the web's page in its browser's full screen).
 fn full_asked(u : ScreenUi) -> Unit {
   screen_panels_close(u)
-  if @sf.soft_keyboard() {
-    if u.full.untracked() {
-      screen_unfull(u)
-    } else if u.in_tab && u.at is Some(at) {
+  if u.full.untracked() {
+    screen_unfull(u)
+  } else if @sf.soft_keyboard() {
+    if u.in_tab && u.at is Some(at) {
       // beside its chat: the page of it on top over all of it, the whole window (the system's bars put away:
       // screen_native_acts), not the panel's room alone
       u.full_from_tab = true

@@ -31,7 +31,7 @@ pub let LIVE_OP_TOK_HTTP_READ : Int = 5211
 pub let ACCOUNTS_TOK_HTTP_OPEN : Int = 5320
 pub let ACCOUNTS_TOK_HTTP_READ : Int = 5321
 
-/// Dynamic platform string matching release manifest keys (`darwin-arm64`, `linux-x64`, `linux-arm64`, `win32-x64`).
+/// Dynamic platform string matching release manifest keys (`darwin-arm64`, `linux-x64`, `linux-arm64`, `win32-x64`, `win32-arm64`).
 pub fn live_current_platform(os_name : String, arch_name : String) -> String {
   let a = if arch_name == "aarch64" || arch_name == "arm64" { "arm64" } else { "x64" }
   if os_name == "darwin" {
@@ -585,6 +585,8 @@ pub fn trigger_post_login_profile_quota(ctx : DaemonCtx, st : WholeRuntimeState,
           mode: AdminStreamMode::WaitingAsyncOp(async_st),
           rx_buf: Bytes::new(0),
           last_sse_ping_ms: 0L,
+          wants_zstd: false,
+          sse_zstd: None,
         })
       }
       None => ()
@@ -616,6 +618,8 @@ pub fn trigger_post_login_profile_quota(ctx : DaemonCtx, st : WholeRuntimeState,
           mode: AdminStreamMode::WaitingAsyncOp(async_st),
           rx_buf: Bytes::new(0),
           last_sse_ping_ms: 0L,
+          wants_zstd: false,
+          sse_zstd: None,
         })
       }
       None => ()
@@ -1181,6 +1185,8 @@ fn live_attach_or_start_claude_refresh(
     mode: AdminStreamMode::WaitingAsyncOp(bg_state),
     rx_buf: Bytes::new(0),
     last_sse_ping_ms: 0L,
+    wants_zstd: false,
+    sse_zstd: None,
   })
   true
 }
@@ -1387,6 +1393,15 @@ pub fn live_after_sign_in(
       }
       Err(_) => ()
     }
+  }
+  match live_find_profile_by_id(ctx.config_file.raw(), pid) {
+    Some(entry) => {
+      let rt = match live_json_str_f(entry, "runtime") { Some(r) => r, None => "" }
+      if should_restart_sessions_on_login_change(rt) {
+        let _ = st.sessions_host.profile_login_changed(st, pid)
+      }
+    }
+    None => ()
   }
   st.core.api.events.overview_changed("profiles")
   trigger_post_login_profile_quota(ctx, st, pid)
@@ -2255,6 +2270,11 @@ pub fn try_intercept_async_admin_op(
           None => return Some(Err(station_api::json_error(400, station_ops::tr(ops_lang, "station.profile.unknownProvider"))))
         }
         None => return Some(Err(station_api::json_error(400, station_ops::tr(ops_lang, "station.profile.unknownProvider"))))
+      }
+      // A model server the station starts itself (Portato): this engine does not start one yet, so no profile is made
+      // on it here (and its tile is not offered: `overview_providers`).
+      if src.served {
+        return Some(Err(station_api::json_error(400, station_ops::tr(ops_lang, "station.modelServer.none"))))
       }
       let chosen_proto = if src.endpoint_required {
         match proto_opt {
