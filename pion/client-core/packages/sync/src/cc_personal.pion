@@ -913,11 +913,11 @@ fn ClientCore::personal_pin_k(
       k(Err(personal_err("storage", "the person's own lock was not kept on this device")))
       return
     }
-    // (the genesis kept, pinned now and not the root a restart goes in place of: let go of)
+    // (the genesis kept, let go of once this pin's own root is written and is not the root a restart goes in place of:
+    // never by what is pinned now, a restart pinned meanwhile whose own write is still to come)
     match st.cloud_genesis {
       Some((rep, _)) => {
-        let now_root = self.person_lock_root()
-        if now_root.length() > 0 && (match rep { None => true; Some(r) => now_root != r }) {
+        if new_root.length() > 0 && (match rep { None => true; Some(r) => new_root != r }) {
           self.personal_clear_genesis(fence)
         }
       }

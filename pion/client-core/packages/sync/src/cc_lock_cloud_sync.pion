@@ -186,7 +186,9 @@ fn ClientCore::person_write_of(self : ClientCore, sub : String) -> PersonWrite {
 
 /// What waits of the person's own lock written, one write at a time (`w.writing`): its aside first, then its chain
 /// (`Effect.andThen(keptAside, kept(...))`), each as it is when its turn comes; the latest pinned meanwhile written
-/// after it. A write that fails leaves what waits for the next retry, a pin's own failure taking that pin back.
+/// after it. A lock let go of (`forget`) has its chain's deletion written first and its aside let go of after, a
+/// failure of that never failing the deletion. A write that fails leaves what waits for the next retry, a pin's own
+/// failure taking that pin back.
 fn ClientCore::flush_person_write(self : ClientCore, sub : String, w : PersonWrite) -> Unit {
   if w.writing {
     return
@@ -199,12 +201,19 @@ fn ClientCore::flush_person_write(self : ClientCore, sub : String, w : PersonWri
     }
     return
   }
-  if !w.aside_kept {
+  // (a lock let go of: its chain's deletion first, what was aside let go of after it as it may be, `forget`)
+  if !w.aside_kept && (!w.deleting || w.kept) {
     w.writing = true
     w.again = false
     let snap = w.aside.copy()
     let fp = person_lock_entries_fingerprint(snap)
     let this_rb = w.rollback_to
+    // (who waits on this write alone: told by the chain written after it only while that chain is still theirs)
+    let step_told = w.waiting.copy()
+    w.waiting.clear()
+    let step_fp = person_lock_entries_fingerprint(w.latest)
+    let step_root = person_chain_root(w.latest)
+    let step_rb = this_rb is Some(_)
     self.personal_write(personal_aside_key(sub), if snap.length() == 0 { None } else { Some(base_codec::json_arr(snap)) }, fn(r : Result[Unit, String]) -> Unit {
       w.writing = false
       match r {
@@ -212,11 +221,29 @@ fn ClientCore::flush_person_write(self : ClientCore, sub : String, w : PersonWri
           if person_lock_entries_fingerprint(w.aside) == fp {
             w.aside_kept = true
           }
+          if !w.deleting && (person_lock_entries_fingerprint(w.latest) == step_fp || (!step_rb && person_chain_root(w.latest) == step_root)) {
+            let rest = w.waiting.copy()
+            w.waiting.clear()
+            for i in 0..<step_told.length() {
+              w.waiting.push(step_told[i])
+            }
+            for i in 0..<rest.length() {
+              w.waiting.push(rest[i])
+            }
+          } else {
+            for i in 0..<step_told.length() {
+              (step_told[i])(false)
+            }
+          }
           self.flush_person_write(sub, w)
         }
         Err(_) =>
         if w.again {
-          // (a pin came meanwhile: its own write goes now, with its own way back)
+          // (a pin came meanwhile: those of this write told it failed, the new one's write goes now, with its own
+          // way back)
+          for i in 0..<step_told.length() {
+            (step_told[i])(false)
+          }
           w.again = false
           self.flush_person_write(sub, w)
         } else {
@@ -224,10 +251,8 @@ fn ClientCore::flush_person_write(self : ClientCore, sub : String, w : PersonWri
             Some(rb) => if rb.fp == person_lock_entries_fingerprint(w.latest) { self.take_person_pin_back(sub, w, rb) }
             None => ()
           }
-          let told = w.waiting.copy()
-          w.waiting.clear()
-          for i in 0..<told.length() {
-            (told[i])(false)
+          for i in 0..<step_told.length() {
+            (step_told[i])(false)
           }
         }
       }
@@ -243,7 +268,7 @@ fn ClientCore::flush_person_write(self : ClientCore, sub : String, w : PersonWri
   // (what this write writes and was asked under: each answer settled by its own write alone)
   let snap = w.latest.copy()
   let snap_fp = person_lock_entries_fingerprint(snap)
-  let snap_root = if snap.length() > 0 { lock_entry_hash(codec_to_form(snap[0]), native_lock_crypto()) } else { "" }
+  let snap_root = person_chain_root(snap)
   let this_rb = w.rollback_to
   let told = w.waiting.copy()
   w.waiting.clear()
@@ -254,7 +279,7 @@ fn ClientCore::flush_person_write(self : ClientCore, sub : String, w : PersonWri
       if !w.again {
         w.kept = true
         w.rollback_to = None
-      } else if snap_root.length() > 0 && w.latest.length() > 0 && lock_entry_hash(codec_to_form(w.latest[0]), native_lock_crypto()) == snap_root {
+      } else if snap_root.length() > 0 && person_chain_root(w.latest) == snap_root {
         // (its root written: what goes on from it is no pin to take back)
         w.rollback_to = None
       }
@@ -273,10 +298,15 @@ fn ClientCore::flush_person_write(self : ClientCore, sub : String, w : PersonWri
       (told[i])(ok)
     }
     // (the next pin's write, or what a pin taken back goes back to on the disk where it is not there)
-    if w.again || (back && !w.aside_kept && self.lock_writes.person_writes.get(sub) is Some(_)) {
+    if w.again || (!w.aside_kept && (back || (w.deleting && w.kept)) && self.lock_writes.person_writes.get(sub) is Some(_)) {
       self.flush_person_write(sub, w)
     }
   })
+}
+
+/// The root of a chain of the person's own lock, "" where it has none.
+fn person_chain_root(es : Array[base_codec::Json]) -> String {
+  if es.length() == 0 { "" } else { lock_entry_hash(codec_to_form(es[0]), native_lock_crypto()) }
 }
 
 /// A pin taken back where its write fails (`rollbackPendingGenesis`), only by the write of that pin: what it went in

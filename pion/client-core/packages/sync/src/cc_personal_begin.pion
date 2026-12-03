@@ -657,8 +657,8 @@ fn ClientCore::personal_forget_k(self : ClientCore, fence : PersonalFence, reaso
     }
     st.cloud_seen = []
     self.wake_paused_stations_on_lock_change("")
-    // (what is kept beside it is this person's, by `sub`: its aside let go of before the chain, whichever account is
-    // mounted by now)
+    // (what is kept beside it is this person's, by `sub`: the chain let go of first, its aside after it as it may be,
+    // whichever account is mounted by now)
     self.keep_person_lock_pinned_k(sub, aside_changed=true, fn(ok : Bool) -> Unit {
       if !ok {
         k(Err(personal_err("storage", "the person's own lock was not let go of on this device")))
