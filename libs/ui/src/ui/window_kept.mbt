@@ -569,6 +569,7 @@ fn window_kept_ui_6() -> Array[WindowKept] {
     kept_map(@view.shadows_out_kept()),
     kept_map(@view.cuts_across_kept()),
     kept_map(@view.magnifiers_kept()),
+    kept_map(@view.clip_outs_kept()),
     kept_ref(tree_fields_rev, fn() { 0 }),
     kept_ref(tree_fields_drawn, fn() { @signals.signal(0) }),
     kept_ref(tree_field_hovered, fn() { None }),

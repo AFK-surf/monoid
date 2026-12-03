@@ -3157,9 +3157,75 @@ jobs:
   # cache (what is the same is not compiled again: mbui's scripts/mbc), packed in its installer (windows/setup.c) and
   # signed: its .sig (scripts/release-sign.ts), which the Electron app and mbui's core check; not code-signed. The stable
   # one is built the same way (stable.yml).
-  desktop-win:
+  # Cross-build the Windows Pion updater (`stillfail-updater.exe`, win32-x64 + win32-arm64 via Zig) in parallel on Linux so
+  # `desktop-win` and `desktop-win-arm64` never spend time building Pion inside their tight 5-minute Windows budgets.
+  desktop-updater-win:
     needs: [plan]
     if: ${{ !cancelled() && !failure() && github.ref == 'refs/heads/main' && needs.plan.outputs.win_beta == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          sparse-checkout: |
+            pion/updater
+            pion/base
+            pion/station/TOOLCHAIN
+            pion/station/scripts/ensure-pionc.sh
+      - id: updater-cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            apps/mbui/out/win-updater
+            ~/.cache/pion-station-toolchain
+          key: mbui-win-updater-v2-${{ hashFiles('pion/updater/pion.toml', 'pion/updater/pion.lock', 'pion/updater/packages/**', 'pion/updater/scripts/build.sh', 'pion/base/packages/base_codec/**', 'pion/station/TOOLCHAIN') }}
+          restore-keys: mbui-win-updater-v2-
+      - if: steps.updater-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.tool_cache }}/zig-0.16.0
+          key: zig-linux-x64-0.16.0-zb-0.24.1
+      - if: steps.updater-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.cache/pion/git
+          key: pion-updater-git-v1-${{ hashFiles('pion/updater/pion.lock') }}
+          restore-keys: |
+            pion-updater-git-v1-
+            pion-station-git-v1-
+      - name: Build stillfail-updater (win32-x64, win32-arm64)
+        env:
+          PION_TOKEN: ${{ secrets.PION_TOKEN }}
+        run: |
+          set -eu
+          mkdir -p apps/mbui/out/win-updater
+          out_x64=apps/mbui/out/win-updater/stillfail-updater-win32-x64.exe
+          out_arm64=apps/mbui/out/win-updater/stillfail-updater-win32-arm64.exe
+          if [ "${{ steps.updater-cache.outputs.cache-hit }}" != "true" ] || [ ! -s "$out_x64" ] || [ ! -s "$out_arm64" ]; then
+            if [ -x "$RUNNER_TOOL_CACHE/zig-0.16.0/zig-x86_64-linux-0.16.0/zig" ]; then
+              mkdir -p "$HOME/.cache/pion-station-zig/0.16.0"
+              rm -rf "$HOME/.cache/pion-station-zig/0.16.0/zig-x86_64-linux-0.16.0"
+              mv "$RUNNER_TOOL_CACHE/zig-0.16.0/zig-x86_64-linux-0.16.0" "$HOME/.cache/pion-station-zig/0.16.0/zig-x86_64-linux-0.16.0"
+            fi
+            if [ -n "${PION_TOKEN:-}" ]; then
+              auth_b64="$(printf 'x-access-token:%s' "$PION_TOKEN" | base64 | tr -d '\n\r')"
+              git config --global http.https://github.com/.extraheader "AUTHORIZATION: basic $auth_b64"
+            fi
+            bash pion/updater/scripts/build.sh win32-x64 "$out_x64.tmp"
+            mv "$out_x64.tmp" "$out_x64"
+            bash pion/updater/scripts/build.sh win32-arm64 "$out_arm64.tmp"
+            mv "$out_arm64.tmp" "$out_arm64"
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: desktop-updater-win-${{ github.sha }}
+          path: apps/mbui/out/win-updater/
+          if-no-files-found: error
+          retention-days: 1
+
+  desktop-win:
+    needs: [plan, desktop-updater-win]
+    if: ${{ !cancelled() && !failure() && contains(fromJSON('["success","skipped"]'), needs.desktop-updater-win.result) && github.ref == 'refs/heads/main' && needs.plan.outputs.win_beta == 'true' }}
     runs-on: windows-2025
     environment: production
     # (a run by hand, or the day's, compiles what main's store has none of whole: once the units' commands named mbui at
@@ -3251,6 +3317,11 @@ jobs:
       - if: steps.node.outputs.kept != 'true'
         uses: actions/setup-node@v5
         with: { node-version-file: .node-version, package-manager-cache: false }
+      - uses: actions/download-artifact@v4
+        with:
+          name: desktop-updater-win-${{ github.sha }}
+          path: ${{ runner.temp }}/updater
+      - run: echo "MBUI_UPDATER_BIN=$(cygpath -u "$RUNNER_TEMP")/updater/stillfail-updater-win32-x64.exe" >> "$GITHUB_ENV"
       - uses: ./.github/actions/msvc
       # (mbc, chk and pack alone: the other tools' keys and caches were 12-15 s of the job; pack is the packager win.sh
       # runs (`scripts/mbui meta`), built there from nothing on each run, 36 tasks, when not kept)
@@ -3563,8 +3634,8 @@ jobs:
   # be ARM64's and to need no Visual C++ redistributable, and signed: its .sig, --kind stillfail-desktop-win as x64's.
   # Never holds another part's beta back (put takes what it finished); monoid's from the same build, as desktop-win's.
   desktop-win-arm64:
-    needs: [plan]
-    if: ${{ !cancelled() && !failure() && github.ref == 'refs/heads/main' && needs.plan.outputs.win_beta == 'true' }}
+    needs: [plan, desktop-updater-win]
+    if: ${{ !cancelled() && !failure() && contains(fromJSON('["success","skipped"]'), needs.desktop-updater-win.result) && github.ref == 'refs/heads/main' && needs.plan.outputs.win_beta == 'true' }}
     runs-on: windows-2025
     environment: production
     timeout-minutes: ${{ github.event_name == 'push' && 5 || 10 }}
@@ -3674,6 +3745,11 @@ jobs:
           cygpath -w "$LLVM" >> "$GITHUB_PATH"
           { echo "CC=aarch64-pc-windows-msvc-clang"; echo "CXX=aarch64-pc-windows-msvc-clang++"; echo "AR=llvm-ar"; } >> "$GITHUB_ENV"
           test "$("$LLVM/aarch64-pc-windows-msvc-clang.exe" -dumpmachine | tr -d '\r')" = aarch64-pc-windows-msvc
+      - uses: actions/download-artifact@v4
+        with:
+          name: desktop-updater-win-${{ github.sha }}
+          path: ${{ runner.temp }}/updater
+      - run: echo "MBUI_UPDATER_BIN=$(cygpath -u "$RUNNER_TEMP")/updater/stillfail-updater-win32-arm64.exe" >> "$GITHUB_ENV"
       - run: touch "$RUNNER_TEMP/start"
       - name: Build (the beta Windows app for ARM64), started
         id: started

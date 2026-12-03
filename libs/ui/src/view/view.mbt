@@ -5270,6 +5270,7 @@ priv enum Prop {
   ContentLens
   CutMiddle
   QuietCycles
+  ClipOut
 }
 
 ///|
@@ -5393,6 +5394,7 @@ impl Show for Prop with output(self, logger) {
       ContentLens => "ContentLens"
       CutMiddle => "CutMiddle"
       QuietCycles => "QuietCycles"
+      ClipOut => "ClipOut"
     },
   )
 }
@@ -5551,6 +5553,7 @@ fn Prop::ord(self : Prop) -> Int {
     FitKeeps => 110
     CutMiddle => 111
     QuietCycles => 112
+    ClipOut => 113
   }
 }
 
@@ -7101,6 +7104,43 @@ pub fn View::cut_across(self : View, across : Live[(Double, Double)?], loc~ : So
 }
 
 ///|
+/// A rounded capsule/rect excluded (punched out) from descendants painted inside `self` (like `View::clips` and
+/// `View::cut_across`, not `self`'s own ground/glass; visual-only, does not alter pointer hit-testing). Shares the
+/// single outer-clip slot (`40..51`) with ancestor rounded outer clips, so an instance intersecting the exclusion hole
+/// replaces any ancestor rounded outer clip with this cutout (and nested `clip_out` cutouts do not stack), while
+/// preserving its inner clip (`16..19` / `24..31`) and leaving disjoint siblings' ancestor rounded outer clip intact:
+/// `Some((x, y, w, h, r))` in `self`'s local coordinates (scaled with `self` like `ground_drawn`; `w > 0 && h > 0`, `r`
+/// clamped to `[1e-4, min(w, h) / 2]`), `None` for no exclusion. Paint's.
+#callsite(autofill(loc))
+pub fn View::clip_out(
+  self : View,
+  cutout : Live[(Double, Double, Double, Double, Double)?],
+  loc~ : SourceLoc,
+) -> View {
+  let id = self.id()
+  let tree = self.tree
+  self.owns(fn() {
+    if clip_outs.contains(id) {
+      clip_outs.remove(id)
+      tree.paint_map_clear(id.at, PAINT_MAP_CLIP_OUT)
+    }
+  }) |> ignore
+  self.bind(loc~, ClipOut, cutout, Paint, fn(a) {
+    match a {
+      Some(a) => {
+        clip_outs[id] = a
+        tree.paint_map_set(id.at, PAINT_MAP_CLIP_OUT)
+      }
+      None => {
+        clip_outs.remove(id)
+        tree.paint_map_clear(id.at, PAINT_MAP_CLIP_OUT)
+      }
+    }
+  })
+  self
+}
+
+///|
 /// What the frame drew before it round (`x`, `y`) in the window (points), `zoom` times as large, shown in it over its
 /// ground, cut to it (None: nothing), as it changes, as an old view's Ctx::magnified (a loupe over what a finger hides):
 /// drawn anew each frame it is drawn, what is under it drawn before it (said last of what the root holds:
@@ -7146,6 +7186,9 @@ let cuts_across : Map[NodeId, (Double, Double)] = Map([])
 let magnifiers : Map[NodeId, (Double, Double, Double)] = Map([])
 
 ///|
+let clip_outs : Map[NodeId, (Double, Double, Double, Double, Double)] = Map([])
+
+///|
 /// What ui keeps of each window's of those (its window_kept), as one window or another comes in.
 pub fn notches_kept() -> Map[NodeId, (Double, Double, Double)] {
   notches
@@ -7164,6 +7207,11 @@ pub fn cuts_across_kept() -> Map[NodeId, (Double, Double)] {
 ///|
 pub fn magnifiers_kept() -> Map[NodeId, (Double, Double, Double)] {
   magnifiers
+}
+
+///|
+pub fn clip_outs_kept() -> Map[NodeId, (Double, Double, Double, Double, Double)] {
+  clip_outs
 }
 
 ///|
@@ -7201,6 +7249,15 @@ pub fn Tree::magnifies_of(self : Tree, id : NodeId) -> (Double, Double, Double)?
     return None
   }
   magnifiers.get(id)
+}
+
+///|
+/// Rounded capsule/rect excluded from what node `id` paints (View::clip_out; None: no exclusion).
+pub fn Tree::clip_out_of(self : Tree, id : NodeId) -> (Double, Double, Double, Double, Double)? {
+  if clip_outs.is_empty() || !self.paint_map_has(id.at, PAINT_MAP_CLIP_OUT) || !self.alive_id(id) {
+    return None
+  }
+  clip_outs.get(id)
 }
 
 ///|

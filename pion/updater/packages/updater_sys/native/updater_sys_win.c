@@ -521,6 +521,7 @@ static int win_spawn_impl(
     int64_t argv_len,
     const char *cwd,
     DWORD extra_flags,
+    BOOL inherit_handles,
     PROCESS_INFORMATION *pi_out,
     char *err_buf,
     int64_t err_cap) {
@@ -560,7 +561,7 @@ static int win_spawn_impl(
       }
     }
   }
-  BOOL ok = CreateProcessW(app_name, wcmd, NULL, NULL, FALSE, flags, env, wcwd, &si, pi_out);
+  BOOL ok = CreateProcessW(app_name, wcmd, NULL, NULL, inherit_handles, flags, env, wcwd, &si, pi_out);
   DWORD gle = ok ? 0 : GetLastError();
   if (env) DestroyEnvironmentBlock(env);
   free(wprog); free(wcmd); free(wcwd);
@@ -578,8 +579,14 @@ int64_t up_spawn_detached(
     const char *cwd,
     char *err_buf,
     int64_t err_cap) {
+  // Preserve redirected stdout/stderr pipes/files (e.g. CLI/E2E harnesses reading `[core] started`)
+  // while keeping normal desktop GUI launches detached with zero console flash.
+  HANDLE h_out = GetStdHandle(STD_OUTPUT_HANDLE);
+  DWORD ft = (h_out && h_out != INVALID_HANDLE_VALUE) ? GetFileType(h_out) : FILE_TYPE_UNKNOWN;
+  BOOL inherit = (ft == FILE_TYPE_PIPE || ft == FILE_TYPE_DISK);
+  DWORD flags = inherit ? CREATE_NEW_PROCESS_GROUP : (DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP);
   PROCESS_INFORMATION pi;
-  if (win_spawn_impl(program, argv_nul, argv_len, cwd, DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP, &pi, err_buf, err_cap) != 0) {
+  if (win_spawn_impl(program, argv_nul, argv_len, cwd, flags, inherit, &pi, err_buf, err_cap) != 0) {
     return -1;
   }
   int64_t pid = (int64_t)pi.dwProcessId;
@@ -599,7 +606,7 @@ int32_t up_spawn_wait(
     int64_t err_cap) {
   if (out_exit_code) *out_exit_code = -1;
   PROCESS_INFORMATION pi;
-  if (win_spawn_impl(program, argv_nul, argv_len, cwd, CREATE_NO_WINDOW, &pi, err_buf, err_cap) != 0) {
+  if (win_spawn_impl(program, argv_nul, argv_len, cwd, CREATE_NO_WINDOW, FALSE, &pi, err_buf, err_cap) != 0) {
     return -1;
   }
   DWORD w = WaitForSingleObject(pi.hProcess, timeout_ms < 0 ? INFINITE : (DWORD)timeout_ms);

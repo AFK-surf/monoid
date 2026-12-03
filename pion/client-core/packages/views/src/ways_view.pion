@@ -342,11 +342,12 @@ pub fn ways_view(
 
 /// The `workspaceWays` value (`WorkspaceWaysView`): the ways, how many are off, its words, and whether the
 /// workspace's messages to Antigravity chats go as pasted-text files (`agyFileInput`).
-pub fn workspace_ways_json(rows : Array[base_codec::Json], n_off : Int, label : String, agy_file_input : Bool) -> base_codec::Json {
+pub fn workspace_ways_json(rows : Array[base_codec::Json], n_off : Int, label : String, git_identity : base_codec::Json, agy_file_input : Bool) -> base_codec::Json {
   base_codec::json_obj([
     ("ways", base_codec::json_arr(rows)),
     ("off", base_codec::json_int(n_off)),
     ("offLabel", base_codec::json_str(label)),
+    ("gitIdentity", git_identity),
     ("agyFileInput", base_codec::json_bool(agy_file_input)),
   ])
 }
