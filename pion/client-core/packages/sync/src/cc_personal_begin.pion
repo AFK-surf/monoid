@@ -664,7 +664,7 @@ fn ClientCore::personal_forget_k(self : ClientCore, fence : PersonalFence, reaso
         k(Err(personal_err("storage", "the person's own lock was not let go of on this device")))
         return
       }
-      self.personal_write(personal_genesis_key(sub), None, fn(_ : Result[Unit, String]) -> Unit {
+      let done = fn(_ : Result[Unit, String]) -> Unit {
         match self.personal_fence_broken(fence) {
           Some(e) => {
             k(Err(e))
@@ -674,7 +674,17 @@ fn ClientCore::personal_forget_k(self : ClientCore, fence : PersonalFence, reaso
         }
         self.pair_told(false, true)
         k(Ok(()))
-      })
+      }
+      // (its genesis kept let go of only while the lock is still let go of: one kept since is a pin's that came after)
+      let still = match self.lock_writes.person_writes.get(sub) {
+        Some(pw) => pw.deleting
+        None => true
+      }
+      if still {
+        self.personal_write(personal_genesis_key(sub), None, done)
+      } else {
+        done(Ok(()))
+      }
     })
   })
 }

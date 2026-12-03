@@ -217,49 +217,48 @@ fn ClientCore::flush_person_write(self : ClientCore, sub : String, w : PersonWri
     w.waiting.clear()
     let landed = fn(r : Result[Unit, String]) -> Unit {
       w.writing = false
-      match r {
-        Ok(_) => {
-          if person_lock_entries_fingerprint(w.aside) == fp {
-            w.aside_kept = true
+      let ok = r is Ok(_)
+      if ok && person_lock_entries_fingerprint(w.aside) == fp {
+        w.aside_kept = true
+      }
+      if ok || w.again {
+        // (written, or a pin came meanwhile whose write goes now: those of the root written next wait for it, the
+        // rest told it failed; all put in place before anyone is told, so one told that pins again finds them so)
+        let now = person_write_root(w)
+        let rest = w.waiting.copy()
+        w.waiting.clear()
+        let failed : Array[(String, (Bool) -> Unit)] = []
+        for i in 0..<step_told.length() {
+          if step_told[i].0 == now {
+            w.waiting.push(step_told[i])
+          } else {
+            failed.push(step_told[i])
           }
-          let now = person_write_root(w)
-          let rest = w.waiting.copy()
-          w.waiting.clear()
-          for i in 0..<step_told.length() {
-            if step_told[i].0 == now {
-              w.waiting.push(step_told[i])
-            } else {
-              (step_told[i].1)(false)
-            }
-          }
-          for i in 0..<rest.length() {
-            w.waiting.push(rest[i])
-          }
+        }
+        for i in 0..<rest.length() {
+          w.waiting.push(rest[i])
+        }
+        w.again = false
+        for i in 0..<failed.length() {
+          (failed[i].1)(false)
+        }
+        if !w.writing {
           self.flush_person_write(sub, w)
         }
-        Err(_) =>
-        if w.again {
-          // (a pin came meanwhile: those of this write told it failed, the new one's write goes now, with its own
-          // way back)
-          for i in 0..<step_told.length() {
-            (step_told[i].1)(false)
-          }
-          w.again = false
-          self.flush_person_write(sub, w)
-        } else {
-          match this_rb {
-            Some(rb) => if rb.fp == person_lock_entries_fingerprint(w.latest) { self.take_person_pin_back(sub, w, rb) }
-            None => ()
-          }
-          for i in 0..<step_told.length() {
-            (step_told[i].1)(false)
-          }
+      } else {
+        match this_rb {
+          Some(rb) => if rb.fp == person_lock_entries_fingerprint(w.latest) { self.take_person_pin_back(sub, w, rb) }
+          None => ()
+        }
+        for i in 0..<step_told.length() {
+          (step_told[i].1)(false)
         }
       }
     }
     self.personal_write(personal_aside_key(sub), if snap.length() == 0 { None } else { Some(base_codec::json_arr(snap)) }, fn(r : Result[Unit, String]) -> Unit {
       match r {
-        Ok(_) => if cleanup { self.personal_write(personal_genesis_key(sub), None, landed) } else { landed(r) }
+        // (still let go of: a genesis kept meanwhile is a pin's that came after, never let go of here)
+        Ok(_) => if cleanup && w.deleting { self.personal_write(personal_genesis_key(sub), None, landed) } else { landed(r) }
         Err(_) => landed(r)
       }
     })
