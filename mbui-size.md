@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [b7a39b8d7](https://github.com/AFK-surf/monoid/commit/b7a39b8d76005e8c4f8c811649e8d2270093aff8) fix(telemetry): unwind Windows x64-under-Prism (AR | 0 | 0 | 0 | 31.9 |  | 36.05 | 72.78 | 124.83 | 128.76 |
 | [b126c0891](https://github.com/AFK-surf/monoid/commit/b126c0891cdedb8ddfcf6f60bd1d5661c11f4809) feat(pion/station-host): wire multi-stream stillfa | 0 | 0 | 0 | 31.9 |  | 36.05 | 72.78 | 124.83 | 128.76 |
 | [ae061f581](https://github.com/AFK-surf/monoid/commit/ae061f581b1456b0892b756a6ddf8012a752b478) chore(pion-station): bump station-host and station | 0 | 0 | 0 | 31.89 |  | 36.04 | 72.77 | 124.83 | 120.4 |
 | [7c02b03ba](https://github.com/AFK-surf/monoid/commit/7c02b03ba57d2a34183c4d3a7901caf92d7e9e53) perf(station): isolate memory disk walks on places | 0 | 0 | 0 | 31.89 |  | 36.04 | 72.77 | 124.83 | 120.4 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [4921a0c3b](https://github.com/AFK-surf/monoid/commit/4921a0c3bb169d0d29ebbde1d0d4d85e4f6510aa) feat(mbui): float the touch attach sheet as liquid | 0 | 0 | 0 | 31.94 |  | 36 | 72.69 | 124.65 | 133.05 |
 | [da1fdeb1e](https://github.com/AFK-surf/monoid/commit/da1fdeb1e4c79214777cbf86d5b8e00b0efbe39b) vault: 24-word recovery re-anchoring after persona | 0 | 0 | 0 | 31.94 |  | 36 | 72.69 | 124.65 | 133.05 |
 | [f1ed696b5](https://github.com/AFK-surf/monoid/commit/f1ed696b5b40cd25ba41cf1aa7639c1c8e05407d) test(pion/station-host): set SQLite busy timeout o | 0 | 0 | 0 | 31.89 |  | 35.95 | 72.67 | 124.6 | 121.29 |
-| [8b4c398c1](https://github.com/AFK-surf/monoid/commit/8b4c398c13bb7a298c649134b2555031b057b753) perf(ci): recalibrate scripts/core-slice.sh weight | 0 | 0 | 0 | 31.89 |  | 35.95 | 72.67 | 124.6 | 121.29 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [b7a39b8d7](https://github.com/AFK-surf/monoid/commit/b7a39b8d76005e8c4f8c811649e8d2270093aff8) fix(telemetry): unwind Windows x64-under-Prism (AR | 0.62 | 0.82 | 3.15 | 4.16 | 7.71 | 2.33 | 6.51 | 59.08 |
 | [b126c0891](https://github.com/AFK-surf/monoid/commit/b126c0891cdedb8ddfcf6f60bd1d5661c11f4809) feat(pion/station-host): wire multi-stream stillfa | 0.62 | 0.82 | 3.15 | 4.16 | 7.71 | 2.33 | 6.51 | 58.89 |
 | [ae061f581](https://github.com/AFK-surf/monoid/commit/ae061f581b1456b0892b756a6ddf8012a752b478) chore(pion-station): bump station-host and station | 0.62 | 0.82 | 3.15 | 4.16 | 7.71 | 2.33 | 6.51 | 59.15 |
 | [7c02b03ba](https://github.com/AFK-surf/monoid/commit/7c02b03ba57d2a34183c4d3a7901caf92d7e9e53) perf(station): isolate memory disk walks on places | 0.62 | 0.82 | 3.15 | 4.16 | 7.71 | 2.33 | 6.51 | 59.23 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [4921a0c3b](https://github.com/AFK-surf/monoid/commit/4921a0c3bb169d0d29ebbde1d0d4d85e4f6510aa) feat(mbui): float the touch attach sheet as liquid | 0.62 | 0.82 | 3.15 | 4.15 | 7.7 | 2.33 | 6.51 | 58.9 |
 | [da1fdeb1e](https://github.com/AFK-surf/monoid/commit/da1fdeb1e4c79214777cbf86d5b8e00b0efbe39b) vault: 24-word recovery re-anchoring after persona | 0.62 | 0.82 | 3.15 | 4.15 | 7.7 | 2.33 | 6.51 | 58.67 |
 | [f1ed696b5](https://github.com/AFK-surf/monoid/commit/f1ed696b5b40cd25ba41cf1aa7639c1c8e05407d) test(pion/station-host): set SQLite busy timeout o | 0.62 | 0.82 | 3.15 | 4.15 | 7.7 | 2.33 | 6.51 | 59.18 |
-| [8b4c398c1](https://github.com/AFK-surf/monoid/commit/8b4c398c13bb7a298c649134b2555031b057b753) perf(ci): recalibrate scripts/core-slice.sh weight | 0.62 | 0.82 | 3.15 | 4.15 | 7.7 | 2.33 | 6.51 | 59.15 |
