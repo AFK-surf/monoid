@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [e49c791ad](https://github.com/AFK-surf/monoid/commit/e49c791ad041f95eb7008c7a4ab7d892de8e9a59) feat(pion-station-main): compress admin door answe | 0 | 0 | 0 | 31.89 |  | 36.04 | 72.77 | 124.83 | 120.4 |
 | [62b162876](https://github.com/AFK-surf/monoid/commit/62b162876253315fc41e15ff01ccb6556404704d) chore(pion-ui): pin invar@c7db5749f0 + pion@1e29d9 | 0 | 0 | 0 | 31.89 |  | 36.04 | 72.77 | 124.83 | 120.4 |
 | [4dcf83663](https://github.com/AFK-surf/monoid/commit/4dcf83663a4d8cfffc5c43b4320efd6648172c93) perf(core): sync only first history layer off focu | 0 | 0 | 0 | 31.89 |  | 36.04 | 72.77 | 121 | 141.04 |
 | [da86c27f8](https://github.com/AFK-surf/monoid/commit/da86c27f8d93d7db0901a294d7ee603454f33270) feat(pion-core): vault foundation in one package ( | 0 | 0 | 0 | 31.88 |  | 36.04 | 72.77 | 124.8 | 123.37 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [77f0d93d3](https://github.com/AFK-surf/monoid/commit/77f0d93d307a40c9a9c6078335bc531bc59d9076) feat(pion/station-host): add Group iroh im/2 real- | 0 | 0 | 0 | 31.87 |  | 35.95 | 72.67 | 124.6 | 115.16 |
 | [c4aa97550](https://github.com/AFK-surf/monoid/commit/c4aa975505b0fb390cbba61666939cea0d166796) test(replica): await handover.settle() instead of  | 0 | 0 | 0 | 31.87 |  | 35.95 | 72.67 | 124.6 | 115.16 |
 | [3933ac5b6](https://github.com/AFK-surf/monoid/commit/3933ac5b6a1ccf5d98f69de932ccce1ac891404b) fix(station): forward valid peer ips from shared r | 0 | 0 | 0 | 31.87 |  | 35.95 | 72.67 | 124.6 | 115.16 |
-| [178d230a9](https://github.com/AFK-surf/monoid/commit/178d230a9ff974c085100bab3119489c944e109e) feat(pion-core): add host, way, silence and the ag | 0 | 0 | 0 | 31.87 |  | 35.95 | 72.67 | 124.6 | 115.16 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [e49c791ad](https://github.com/AFK-surf/monoid/commit/e49c791ad041f95eb7008c7a4ab7d892de8e9a59) feat(pion-station-main): compress admin door answe | 0.62 | 0.82 | 3.15 | 4.16 | 7.71 | 2.33 | 6.51 | 59.05 |
 | [62b162876](https://github.com/AFK-surf/monoid/commit/62b162876253315fc41e15ff01ccb6556404704d) chore(pion-ui): pin invar@c7db5749f0 + pion@1e29d9 | 0.62 | 0.82 | 3.15 | 4.16 | 7.71 | 2.33 | 6.51 | 58.89 |
 | [4dcf83663](https://github.com/AFK-surf/monoid/commit/4dcf83663a4d8cfffc5c43b4320efd6648172c93) perf(core): sync only first history layer off focu | 0.62 | 0.82 | 3.15 | 4.16 | 7.71 | 2.33 | 6.51 | 68.75 |
 | [da86c27f8](https://github.com/AFK-surf/monoid/commit/da86c27f8d93d7db0901a294d7ee603454f33270) feat(pion-core): vault foundation in one package ( | 0.62 | 0.82 | 3.15 | 4.16 | 7.71 | 2.33 | 6.51 | 59.26 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [77f0d93d3](https://github.com/AFK-surf/monoid/commit/77f0d93d307a40c9a9c6078335bc531bc59d9076) feat(pion/station-host): add Group iroh im/2 real- | 0.62 | 0.82 | 3.15 | 4.15 | 7.7 | 2.33 | 6.51 | 68.06 |
 | [c4aa97550](https://github.com/AFK-surf/monoid/commit/c4aa975505b0fb390cbba61666939cea0d166796) test(replica): await handover.settle() instead of  | 0.62 | 0.82 | 3.15 | 4.15 | 7.7 | 2.33 | 6.51 | 58.89 |
 | [3933ac5b6](https://github.com/AFK-surf/monoid/commit/3933ac5b6a1ccf5d98f69de932ccce1ac891404b) fix(station): forward valid peer ips from shared r | 0.62 | 0.82 | 3.15 | 4.15 | 7.7 | 2.33 | 6.51 | 58.92 |
-| [178d230a9](https://github.com/AFK-surf/monoid/commit/178d230a9ff974c085100bab3119489c944e109e) feat(pion-core): add host, way, silence and the ag | 0.62 | 0.82 | 3.15 | 4.15 | 7.7 | 2.33 | 6.51 | 58.97 |
