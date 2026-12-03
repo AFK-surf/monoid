@@ -40,6 +40,10 @@ struct ScreensStore {
   /// How many times each was said by its station (`#screensConfirmSeq`, `#terminalsConfirmSeq`): a refusal of a read
   /// begun before the latest is no word against it.
   confirms : Map[String, Int64]
+  /// What its stream's opening did not read, nothing showing it then: read once something does (`Link.owed`); and
+  /// what was shown before its stream opened, read as it opens (`Link.wanted`). Its link's: let go of with it.
+  owed : Map[String, Bool]
+  wanted : Map[String, Bool]
 }
 
 fn ScreensStore::new() -> ScreensStore {
@@ -53,6 +57,8 @@ fn ScreensStore::new() -> ScreensStore {
     denied: Map::new(),
     seqs: Map::new(),
     confirms: Map::new(),
+    owed: Map::new(),
+    wanted: Map::new(),
   }
 }
 
@@ -66,6 +72,17 @@ fn ScreensStore::clear(self : ScreensStore) -> Unit {
   self.denied.clear()
   self.seqs.clear()
   self.confirms.clear()
+  self.owed.clear()
+  self.wanted.clear()
+}
+
+/// A station's link let go of: what its stream's opening owed and what was asked before it opened go with it.
+fn ScreensStore::let_go_link(self : ScreensStore, st : String) -> Unit {
+  let kinds = ["screens", "terminals"]
+  for i in 0..<kinds.length() {
+    self.owed.remove(screens_key(kinds[i], st))
+    self.wanted.remove(screens_key(kinds[i], st))
+  }
 }
 
 fn screens_key(kind : String, st : String) -> String {
@@ -154,6 +171,8 @@ fn ClientCore::station_memory_said(self : ClientCore, kind : String, st : String
     return
   }
   let _ = self.screens.next_seq(screens_key(kind, st))
+  // (the whole list, as a read would bring it)
+  self.screens.owed.remove(screens_key(kind, st))
   self.hold_station_memory(kind, st, data, false)
 }
 
@@ -169,12 +188,58 @@ fn ClientCore::station_memory_denied(self : ClientCore, kind : String, st : Stri
   self.screens.denied.get(screens_key(kind, st)) == Some(self.station_gen(st))
 }
 
-/// A station's screens or terminals shown: read where nothing is held of them in this authorization.
+/// A station's screens or terminals shown (`owedShown`): what its stream's opening left owed read now; one whose stream
+/// has not opened yet read as it opens (`wanted`); else read where nothing is held of them in this authorization.
 fn ClientCore::station_memory_shown(self : ClientCore, topic : protocol::Topic) -> Unit {
   let st = topic_text(topic, "station")
-  if st.length() > 0 && self.station_memory_now(topic.name, st).is_none() && !self.station_memory_denied(topic.name, st) {
-    self.read_station_memory(topic.name, st)
+  let kind = match views::owed_read_of(topic.name) {
+    Some(k) => k
+    None => return
   }
+  if st.length() == 0 || (kind != "screens" && kind != "terminals") {
+    return
+  }
+  let k = screens_key(kind, st)
+  let held = self.station_memory_now(kind, st).is_some()
+  if self.screens.owed.get(k).is_none() && !held {
+    self.screens.wanted.set(k, true)
+  }
+  if self.screens.owed.get(k).is_some() {
+    if self.station_transport_of(st).is_some() && self.station_read_open(st) {
+      self.screens.owed.remove(k)
+      self.read_station_memory(kind, st)
+    }
+    return
+  }
+  if !held && !self.station_memory_denied(kind, st) {
+    self.read_station_memory(kind, st)
+  }
+}
+
+/// Whether a topic showing `kind` of `st` is in use now (`#shown`, `SHOWN_BY`).
+fn ClientCore::station_memory_in_use(self : ClientCore, kind : String, st : String) -> Bool {
+  let names = views::owed_shown_by(kind)
+  let subs = self.router.active_subs_snapshot()
+  for i in 0..<subs.length() {
+    if names.contains(subs[i].1.name) && topic_text(subs[i].1, "station") == st {
+      return true
+    }
+  }
+  false
+}
+
+/// `kind` of `st` read as its stream opens where something shows it (or showed it before it opened), else owed till
+/// something does (`#readOrOwe`).
+fn ClientCore::station_memory_read_or_owe(self : ClientCore, kind : String, st : String) -> Unit {
+  let k = screens_key(kind, st)
+  let wanted = self.screens.wanted.get(k).is_some()
+  self.screens.wanted.remove(k)
+  if !wanted && !self.station_memory_in_use(kind, st) {
+    self.screens.owed.set(k, true)
+    return
+  }
+  self.screens.owed.remove(k)
+  self.read_station_memory(kind, st)
 }
 
 /// The viewer's role in the station's workspace allows driving its screens (`mayDrive`): a read-only member only sees.

@@ -1253,6 +1253,7 @@ pub fn history_topic_value(
   chat_title : (String) -> Option[String],
   agy_text : (String) -> Option[String],
   md_of : (String) -> (base_codec::Json, String),
+  slack_names : Array[(String, String)] = [],
 ) -> base_codec::Json {
   let session = hw_at(detail, "session")
   let threads = hw_arr(detail, "threads")
@@ -1281,7 +1282,7 @@ pub fn history_topic_value(
     slack_users,
     bot_user_id: if signed_in { hw_str(connection, "botUserId") } else { None },
     bot_name: match hw_str(connect, "name") { Some(n) => n; None => hw_str(session, "connect").unwrap_or("") },
-    slack_names: [],
+    slack_names,
     runtime: hw_str(session, "runtime").unwrap_or("claude"),
     started: hw_str(session, "runtimeSessionId").is_some(),
     offset_min,

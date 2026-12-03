@@ -2281,3 +2281,58 @@ test("Sub-suite 13: a chat's opened chats (openedState, rowStateLine, presentRow
   counts.suite13Opened = n;
   counts.suite13Lists = lists;
 });
+
+// Sub-suite 14: what agents said in Slack, read from their transcripts (`elsewhere.ts` `markdownOf`, `heardFiles`,
+// `safeUploadName` through it, `readItem`), who said it (`views.ts` `elsewhereSenderName`) and a connect's bot
+// (`present.ts` `botOf`): `present`'s `elsewhere.pion` / `elsewhere_shown.pion`, exactly, in all 5 languages.
+test("Sub-suite 14: Slack elsewhere (markdownOf, heardFiles, readItem, elsewhereSenderName, botOf) TS vs Pion (fixed + fuzz, all 5 languages)", async () => {
+  const elsewhereTs = await import("../../../client/core-ts/src/elsewhere.ts");
+  const viewsTs = await import("../../../client/core-ts/src/views/views.ts");
+  const { makeRng: slackRng, slackItem } = await import("./slack-fuzz.mjs");
+  const rng = slackRng(Number(process.env.L3_SEED ?? 0x5ac4));
+  const per = Number(process.env.L3_SLACK_N ?? 400);
+  let items = 0;
+  let said = 0;
+  let words = 0;
+  const kinds = new Set();
+  for (const lang of ["zh", "zh-TW", "en", "ja", "ko"]) {
+    setCurrent(lang);
+    const calls = [];
+    for (let i = 0; i < per; i++) {
+      const e = slackItem(rng, calls);
+      const ts = elsewhereTs.readItem(i, structuredClone(e));
+      kinds.add(ts === null ? "none" : "said" in ts ? "said" : "result");
+      if (ts !== null && "said" in ts) said += ts.said.length;
+      assertExact(ts, await rpc.call("elsewhere.readItem", { i, e }), `readItem ${lang} #${i} ${JSON.stringify(e).slice(0, 500)}`);
+      if (ts !== null && "said" in ts) {
+        for (const s of ts.said) {
+          const bots = [["U0BOT1", "stillbot"], ["U0ALICE1", "Alice A"]];
+          const members = [{ email: "lin@example.com", name: "Lin", slack: "U0BOB22" }];
+          assertExact(viewsTs.elsewhereSenderName(s, bots, members), await rpc.call("elsewhere.senderName", { said: s, bots, members }), `senderName ${lang} ${JSON.stringify(s)}`);
+        }
+      }
+      items++;
+    }
+  }
+  setCurrent("zh");
+  // Words alone: every mrkdwn mark at random, files listed after them.
+  const PIECES = ["*", "~", "`", "```", " ", "\n", "a", "Z9", "_", "•", "• ", "<https://x.example/p|L>", "<#C1|c>", "&lt;", "&gt;", "&amp;", "中", "😀", "\r", " ", "(", "**", "~~"];
+  for (let i = 0; i < per * 5; i++) {
+    let text = "";
+    for (let k = rng.int(0, 14); k > 0; k--) text += rng.pick(PIECES);
+    assert.equal(await rpc.call("elsewhere.markdownOf", { text }), elsewhereTs.markdownOf(text), `markdownOf ${JSON.stringify(text)}`);
+    words++;
+  }
+  for (const tail of ["", "\n\nAttached files:\n- /w/a (x, 1 bytes)", "\n\nUnfetched files:\n- id=F1 (" + "é".repeat(120) + "." + "x".repeat(30) + ", 3 bytes)", "\n\nUnfetched files:\n- id=" + "/".repeat(70) + " (a\u0001b.txt)", "\n\nUnfetched files:\n- id= (n)"]) {
+    const text = `hi *there*${tail}`;
+    assertExact(elsewhereTs.heardFiles(text), await rpc.call("elsewhere.heardFiles", { text }), `heardFiles ${JSON.stringify(text)}`);
+  }
+  for (const connect of [null, {}, { connection: { state: "connected", botUserId: "U1" }, name: "bot" }, { connection: { state: "reconnecting", botUserId: "U1" } }, { connection: { state: "off", botUserId: "U1" } }, { connection: { state: "connected" } }]) {
+    assertExact(presentTs.botOf(connect), await rpc.call("elsewhere.botOf", { connect }), `botOf ${JSON.stringify(connect)}`);
+  }
+  assert.deepEqual([...kinds].sort(), ["none", "result", "said"], "every kind of item met");
+  assert.ok(said > per, `said things met: ${said}`);
+  counts.suite14Items = items;
+  counts.suite14Said = said;
+  counts.suite14Words = words;
+});

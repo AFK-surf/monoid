@@ -148,6 +148,15 @@ const ICU_LINUX = ["libicuuc.so.74", "libicui18n.so.74", "libicudata.so.74"];
 /// How Hermes and the engine are built on Windows: clang-cl (MSVC's own fails on HadesGC.cpp at this tag), CMake and
 /// Ninja, as a release with no debugger and the CRT linked in (a clean Windows install need not have VC++ redist).
 const HERMES_CMAKE = ["-G", "Ninja", "-DCMAKE_C_COMPILER=clang-cl", "-DCMAKE_CXX_COMPILER=clang-cl", "-DCMAKE_BUILD_TYPE=Release", "-DCMAKE_POLICY_DEFAULT_CMP0091=NEW", "-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded", "-DCMAKE_CXX_FLAGS=/DWIN32 /D_WINDOWS /W3 /GR /EHsc /D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH", "-DHERMES_ENABLE_DEBUGGER=OFF", "-DHERMES_ENABLE_TEST_SUITE=OFF"];
+/// Windows ARM64's: the same, built on an ARM64 Windows machine (GitHub's windows-11-arm, MSVC's arm64 environment),
+/// clang-cl told the target outright, whatever machine its own program is for.
+const HERMES_CMAKE_ARM64 = HERMES_CMAKE.map((a) =>
+  a.startsWith("-DCMAKE_CXX_FLAGS=") ? `${a} --target=aarch64-pc-windows-msvc` : a).concat(["-DCMAKE_C_FLAGS=--target=aarch64-pc-windows-msvc", "-DCMAKE_SYSTEM_PROCESSOR=ARM64"]);
+/// apps/mbui/engine/CMakeLists.txt makes the shell's import library for x64 (`/machine:x64`): that line, and what an
+/// ARM64 build puts in its place in its own copy of the engine's sources (hermesSource). Not changed in the file itself:
+/// the file is in every engine's key (Android's, Linux', Windows x64's), and a change to it alone would make all of them
+/// anew. The next change to the engine's sources takes the machine from CMake there and drops this.
+const ENGINE_MACHINE_ARM64 = { from: "/machine:x64", to: "/machine:arm64" };
 /// The bsdtar Windows has (Git Bash's GNU tar takes C:\… for a remote host).
 const TAR = osPlatform() === "win32" ? join(process.env.SystemRoot ?? "C:\\Windows", "System32", "tar.exe") : "tar";
 
@@ -229,7 +238,7 @@ const PION_HARNESS_INPUTS = [
   ":(exclude,glob)pion/station-test-harness/**/CLAUDE.md",
   ":(exclude,glob)pion/station-test-harness/**/README.md",
 ];
-type Target = "darwin-arm64" | "linux-x64" | "linux-arm64" | "win32-x64" | "wasm32" | "android-arm64" | "ios-arm64" | "ios-sim-arm64";
+type Target = "darwin-arm64" | "linux-x64" | "linux-arm64" | "win32-x64" | "win32-arm64" | "wasm32" | "android-arm64" | "ios-arm64" | "ios-sim-arm64";
 type Part = {
   /// What the artifact holds.
   files: (target: Target) => string[];
@@ -244,7 +253,8 @@ type Part = {
   /// Built with no Rust: the toolchain is not in its key. With its own zig: that one is (not ZIG).
   rust?: false;
   zig?: string;
-  /// Its win32-x64 is MSVC's (clang-cl's), built on a Windows machine, not MinGW's from a Mac: CI's natives-win job.
+  /// Its win32-x64 (and win32-arm64) is MSVC's (clang-cl's), built on a Windows machine, not MinGW's from a Mac: CI's
+  /// prebuild workflow (win32-arm64 on GitHub's windows-11-arm, natively, its tests run there).
   msvc?: true;
   /// Built only by hand (`prebuild`), never by CI: a build of all its targets takes longer than a job may (ghostty-vt's
   /// eight, ~10 min), and what it is made of changes only as its pinned release does. CI's jobs fetch it, or fail saying
@@ -260,6 +270,7 @@ const host = (): Target => {
   if (os === "linux" && cpu === "x64") return "linux-x64";
   if (os === "linux" && cpu === "arm64") return "linux-arm64";
   if (os === "win32" && cpu === "x64") return "win32-x64";
+  if (os === "win32" && cpu === "arm64") return "win32-arm64";
   throw new Error(`no native parts for ${os}-${cpu}`);
 };
 const TRIPLES: Record<string, string> = {
@@ -271,6 +282,8 @@ const TRIPLES: Record<string, string> = {
 };
 const TRIPLE = (t: Target): string => TRIPLES[t] ?? fail(`no Rust target for ${t}`);
 const LINUX = (t: Target): boolean => t === "linux-x64" || t === "linux-arm64";
+/// Windows', x64 or ARM64 (the mbui app's, MSVC's: the shell, the engine; ghostty-vt's MinGW build).
+const WIN = (t: Target): boolean => t === "win32-x64" || t === "win32-arm64";
 function fail(message: string): never {
   throw new Error(message);
 }
@@ -373,13 +386,17 @@ const GHOSTTY_VT_TARGETS: Partial<Record<Target, string>> = {
   "linux-x64": "x86_64-linux-gnu.2.28",
   "linux-arm64": "aarch64-linux-gnu.2.28",
   "win32-x64": "x86_64-windows-gnu",
+  "win32-arm64": "aarch64-windows-gnu",
   wasm32: "wasm32-freestanding",
 };
 const GHOSTTY_VT_FLAGS = (t: Target): string[] =>
   t === "wasm32"
     ? ["-Doptimize=ReleaseSmall", "-Dvt-features=-all,+render-state,+input-encode,+selection,+color"]
     : ["-Doptimize=ReleaseFast", "-Dcpu=baseline"];
-const ghosttyVtLib = (t: Target) => (t === "wasm32" ? "bin/ghostty-vt.wasm" : t === "win32-x64" ? "lib/ghostty-vt-static.lib" : "lib/libghostty-vt.a");
+const ghosttyVtLib = (t: Target) => (t === "wasm32" ? "bin/ghostty-vt.wasm" : t === "win32-x64" ? "lib/ghostty-vt-static.lib" : t === "win32-arm64" ? "lib/ghostty-vt.lib" : "lib/libghostty-vt.a");
+/// What else a target's archive must hold: Windows ARM64's DLL, which the app carries beside it (apps/mbui/scripts/win.sh
+/// put; its import library, ghostty-vt.lib, is what terminal_ghostty.c's #pragma links). x64's list is as it was: its key.
+const ghosttyVtMore = (t: Target): string[] => (t === "win32-arm64" ? ["bin/ghostty-vt.dll"] : []);
 /// A file fetched into `dir` once, by its sha256.
 function fetched(dir: string, url: string, sha256: string): string {
   const file = join(dir, basename(url));
@@ -396,7 +413,7 @@ function fetched(dir: string, url: string, sha256: string): string {
 function ghosttyVt(): Part {
   const v = GHOSTTY_VT;
   return {
-    files: (t) => [ghosttyVtLib(t), ...(t === "wasm32" ? [] : ["include/ghostty/vt.h"])],
+    files: (t) => [ghosttyVtLib(t), ...ghosttyVtMore(t), ...(t === "wasm32" ? [] : ["include/ghostty/vt.h"])],
     targets: Object.keys(GHOSTTY_VT_TARGETS) as Target[],
     rust: false,
     zig: v.zig,
@@ -545,17 +562,17 @@ const PARTS: Record<string, Part> = {
   // library the app links beside the engine).
   shell: {
     // Windows': with its tests, built beside it, for a Windows machine to run (CI's natives-win)
-    files: (t) => (t === "win32-x64" ? ["stillfail_shell.dll", "stillfail_shell.dll.lib", "tests"] : ["libstillfail_shell.so"]),
-    targets: ["android-arm64", "win32-x64", "linux-x64", "linux-arm64"],
+    files: (t) => (WIN(t) ? ["stillfail_shell.dll", "stillfail_shell.dll.lib", "tests"] : ["libstillfail_shell.so"]),
+    targets: ["android-arm64", "win32-x64", "win32-arm64", "linux-x64", "linux-arm64"],
     msvc: true,
     inputs: ["client/shell", "libs/mesh-transport/src", "libs/mesh-transport/Cargo.toml", "client/Cargo.toml", "client/Cargo.lock", "vendor/libadb", ...VENDORED],
     recipe: (t) =>
-      t === "win32-x64" ? { cargo: SHELL_TESTS, rustflags: SHELL_WIN_RUSTFLAGS, xwin: XWIN }
+      WIN(t) ? { cargo: shellTests(t), rustflags: SHELL_WIN_RUSTFLAGS, xwin: XWIN }
       : LINUX(t) ? { cargo: shellLinux(t) }
       : { ndk: NDK, api: ANDROID_API, cargo: shellCommand(), rustflags: SHELL_RUSTFLAGS },
     build(t, out) {
       const target = targetDir(join(ROOT, "client/target"), "shell");
-      if (t === "win32-x64") return shellWin(out);
+      if (WIN(t)) return shellWin(t, out);
       if (LINUX(t)) return shellLinuxBuild(t, target, out);
       cargo(shellCommand(), join(ROOT, "client"), { CARGO_TARGET_DIR: target, ...ndkEnv() });
       copyFileSync(join(target, "aarch64-linux-android/release/libstillfail_shell.so"), join(out, "libstillfail_shell.so"));
@@ -707,17 +724,21 @@ const PARTS: Record<string, Part> = {
     // With the NDK's C++ runtime it was linked against, which the CMake build packs.
     files: (t) =>
       t === "win32-x64" ? ["stillfail_engine.dll", "stillfail_engine.lib", "hermesc.exe"]
+      // (no hermesc of its own: the core's bytecode is the same whatever machine compiles it, and the arm64 app is
+      // built on x64 Windows, which runs win32-x64's: apps/mbui/scripts/win.sh)
+      : t === "win32-arm64" ? ["stillfail_engine.dll", "stillfail_engine.lib"]
       : LINUX(t) ? ["libstillfail_engine.so", "hermesc", ...ICU_LINUX]
       : ["libjsi.so", "libstillfail_hermes.so", "libc++_shared.so"],
-    targets: ["android-arm64", "win32-x64", "linux-x64", "linux-arm64"],
+    targets: ["android-arm64", "win32-x64", "win32-arm64", "linux-x64", "linux-arm64"],
     msvc: true,
     inputs: ["apps/mbui/engine"],
     recipe: (t) =>
       t === "win32-x64" ? { hermes: HERMES, cmake: HERMES_CMAKE, targets: ["stillfail_engine", "hermesc"] }
+      : t === "win32-arm64" ? { hermes: HERMES, cmake: HERMES_CMAKE_ARM64, targets: ["stillfail_engine"], machine: ENGINE_MACHINE_ARM64 }
       : LINUX(t) ? { hermes: HERMES, cmake: HERMES_LINUX_CMAKE, targets: ["stillfail_engine", "hermesc"] }
       : { ndk: NDK, api: ANDROID_API, hermes: HERMES.rn, cmake: ENGINE_ANDROID_CMAKE },
     build(t, out) {
-      if (t === "win32-x64") return engineWin(out);
+      if (WIN(t)) return engineWin(t, out);
       if (LINUX(t)) return engineLinux(t, out);
       engineAndroid(out);
     },
@@ -897,7 +918,10 @@ function shellLinuxBuild(t: Target, target: string, out: string) {
 /// The Windows shell: the crate's cdylib (a DLL with its import library, which the engine links) and its tests, in one
 /// build, the tests' (whose library is the DLL: the crate has no dev-dependency to build what is below it with other
 /// features), not run (a Mac builds them; CI's Windows runs them). Two builds took 2 of the 8 minutes, 2026-10-23.
-const SHELL_TESTS = ["test", "--release", "--locked", "-p", "stillfail-shell", "--target", "x86_64-pc-windows-msvc", "--no-run", "--message-format=json-render-diagnostics"];
+/// Rust's target of each Windows one (MSVC's).
+const WIN_TRIPLES: Partial<Record<Target, string>> = { "win32-x64": "x86_64-pc-windows-msvc", "win32-arm64": "aarch64-pc-windows-msvc" };
+const WIN_TRIPLE = (t: Target): string => WIN_TRIPLES[t] ?? fail(`no Windows target for ${t}`);
+const shellTests = (t: Target) => ["test", "--release", "--locked", "-p", "stillfail-shell", "--target", WIN_TRIPLE(t), "--no-run", "--message-format=json-render-diagnostics"];
 const SHELL_WIN_RUSTFLAGS = "-C target-feature=+crt-static";
 /// cargo-xwin, which cross-builds the Windows parts on a Mac with the Windows SDK and MSVC's CRT (Microsoft's, which it
 /// downloads: xwin), clang-cl and lld-link (Homebrew's llvm and lld).
@@ -917,16 +941,21 @@ function xwinEnv(): { XWIN_CACHE_DIR: string; PATH: string } {
   }
   return env;
 }
-/// The Windows shell and its tests, here: natively on Windows, with cargo-xwin on a Mac.
-function shellWin(out: string) {
+/// The Windows shell and its tests, here: natively on Windows (ARM64's on an ARM64 machine, where its tests run), with
+/// cargo-xwin on a Mac.
+function shellWin(t: Target, out: string) {
   const cross = osPlatform() === "darwin";
-  const target = cross ? join(BUILD(), "target") : targetDir(join(ROOT, "client/target"), "shell");
-  const env = { CARGO_TARGET_DIR: target, CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: SHELL_WIN_RUSTFLAGS, ...(cross ? xwinEnv() : {}) };
+  if (!cross && host() !== t) throw new Error(`shell ${t} is built on a ${t} Windows machine (the prebuild workflow's), or cross on a Mac`);
+  const triple = WIN_TRIPLE(t);
+  // (x64's where they always were; ARM64's beside them, not over them)
+  const target = cross ? join(BUILD(), t === "win32-x64" ? "target" : `target-${t}`) : targetDir(join(ROOT, "client/target"), t === "win32-x64" ? "shell" : `shell-${t}`);
+  const env = { CARGO_TARGET_DIR: target, [`CARGO_TARGET_${triple.toUpperCase().replaceAll("-", "_")}_RUSTFLAGS`]: SHELL_WIN_RUSTFLAGS, ...(cross ? xwinEnv() : {}) };
   const xwin = (args: string[]) => (cross ? ["xwin", ...args] : args);
+  const tests = shellTests(t);
   // the library and the tests' executables, from cargo's own account of what it built
-  rustTarget("x86_64-pc-windows-msvc");
-  const done = spawnSync("cargo", xwin(SHELL_TESTS), { cwd: join(ROOT, "client"), env: rustEnv(env), encoding: "utf8", maxBuffer: 256 << 20, stdio: ["ignore", "pipe", "inherit"] });
-  if (done.status !== 0) throw new Error(`cargo ${xwin(SHELL_TESTS).join(" ")}: exit ${done.status}`);
+  rustTarget(triple);
+  const done = spawnSync("cargo", xwin(tests), { cwd: join(ROOT, "client"), env: rustEnv(env), encoding: "utf8", maxBuffer: 256 << 20, stdio: ["ignore", "pipe", "inherit"] });
+  if (done.status !== 0) throw new Error(`cargo ${xwin(tests).join(" ")}: exit ${done.status}`);
   mkdirSync(join(out, "tests"));
   for (const line of done.stdout.split("\n")) {
     if (!line.startsWith("{")) continue;
@@ -945,20 +974,24 @@ function shellWin(out: string) {
 /// linked to the shell by name (an import library made from the shell's C ABI, stillfail_shell.def: the shell itself
 /// is not needed to build it). The checkout and the build stay in the part's target directory, so a change to the loop
 /// alone compiles only it.
-function engineWin(out: string) {
-  // natively on Windows; on a Mac with clang-cl and xwin's SDK (cargo-xwin's), Hermes's own tools built for the Mac
+function engineWin(t: Target, out: string) {
+  // natively on Windows (ARM64's on an ARM64 machine); on a Mac with clang-cl and xwin's SDK (cargo-xwin's), Hermes's
+  // own tools built for the Mac
   const cross = osPlatform() === "darwin";
-  const work = cross ? join(BUILD(), "hermes") : targetDir(join(ROOT, "apps/mbui/engine/target"), "engine");
-  const src = hermesSource(work);
+  if (!cross && host() !== t) throw new Error(`engine ${t} is built on a ${t} Windows machine (the prebuild workflow's), or cross on a Mac`);
+  const x64 = t === "win32-x64";
+  const work = cross ? join(BUILD(), x64 ? "hermes" : `hermes-${t}`) : targetDir(join(ROOT, "apps/mbui/engine/target"), x64 ? "engine" : `engine-${t}`);
+  const src = hermesSource(work, x64 ? null : ENGINE_MACHINE_ARM64);
   const build = join(work, "build");
-  run("cmake", ["-S", src, "-B", build, ...(cross ? hermesCross(src, work) : HERMES_CMAKE)]);
-  run("cmake", ["--build", build, "--target", "stillfail_engine", "hermesc"]);
+  run("cmake", ["-S", src, "-B", build, ...(cross ? hermesCross(src, work, t) : x64 ? HERMES_CMAKE : HERMES_CMAKE_ARM64)]);
+  run("cmake", ["--build", build, "--target", "stillfail_engine", ...(x64 ? ["hermesc"] : [])]);
   for (const f of ["stillfail_engine.dll", "stillfail_engine.lib"]) copyFileSync(join(build, "stillfail-engine", f), join(out, f));
-  copyFileSync(join(build, "bin", "hermesc.exe"), join(out, "hermesc.exe"));
+  if (x64) copyFileSync(join(build, "bin", "hermesc.exe"), join(out, "hermesc.exe"));
 }
 /// Hermes's source at HERMES.tag in `work`/hermes (got once), with the engine's in it as one of its directories (it
-/// links Hermes's own targets), put there afresh: its checkout.
-function hermesSource(work: string): string {
+/// links Hermes's own targets), put there afresh: its checkout. `machine`: its CMakeLists.txt's line said so in the copy
+/// (ENGINE_MACHINE_ARM64), once exactly, or the build stops.
+function hermesSource(work: string, machine: { from: string; to: string } | null = null): string {
   const src = join(work, "hermes");
   mkdirSync(work, { recursive: true });
   if (!existsSync(join(src, ".stillfail-tag")) || readFileSync(join(src, ".stillfail-tag"), "utf8") !== HERMES.tag) {
@@ -976,6 +1009,12 @@ function hermesSource(work: string): string {
   mkdirSync(join(src, "stillfail-engine"));
   for (const e of readdirSync(join(ROOT, "apps/mbui/engine"), { withFileTypes: true })) {
     if (e.isFile()) copyFileSync(join(ROOT, "apps/mbui/engine", e.name), join(src, "stillfail-engine", e.name));
+  }
+  if (machine) {
+    const lists = join(src, "stillfail-engine", "CMakeLists.txt");
+    const text = readFileSync(lists, "utf8");
+    if (text.split(machine.from).length !== 2) throw new Error(`apps/mbui/engine/CMakeLists.txt: not one ${machine.from} to make ${machine.to}`);
+    writeFileSync(lists, text.replace(machine.from, machine.to));
   }
   return src;
 }
@@ -1052,28 +1091,30 @@ function hermesAar(work: string): string {
 /// Hermes for Windows from a Mac: the hermesc it compiles its own JS with built for the Mac first (Hermes's cross build
 /// imports it), then a CMake toolchain of clang-cl, lld-link and llvm-lib on xwin's SDK and CRT (the release CRT: xwin
 /// has no debug one, so CMake's own test compiles are release builds too).
-function hermesCross(src: string, work: string): string[] {
+function hermesCross(src: string, work: string, t: Target = "win32-x64"): string[] {
   const env = xwinEnv();
   const sdk = join(env.XWIN_CACHE_DIR, "xwin");
-  if (!existsSync(join(sdk, "crt"))) run("cargo", ["xwin", "env", "--target", "x86_64-pc-windows-msvc"], { env: rustEnv(env), stdio: ["ignore", "ignore", process.stderr] });
-  if (!existsSync(join(sdk, "crt"))) throw new Error(`no Windows SDK in ${sdk} (cargo-xwin's)`);
+  const triple = WIN_TRIPLE(t);
+  const arch = t === "win32-x64" ? "x86_64" : "aarch64";
+  if (!existsSync(join(sdk, "crt", "lib", arch))) run("cargo", ["xwin", "env", "--target", triple], { env: rustEnv(env), stdio: ["ignore", "ignore", process.stderr] });
+  if (!existsSync(join(sdk, "crt", "lib", arch))) throw new Error(`no Windows SDK for ${arch} in ${sdk} (cargo-xwin's)`);
   const host = join(work, "hermesc-host");
   run("cmake", ["-S", src, "-B", host, "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release", "-DHERMES_ENABLE_DEBUGGER=OFF", "-DHERMES_ENABLE_TEST_SUITE=OFF"]);
   run("cmake", ["--build", host, "--target", "hermesc"]);
   const inc = ["crt/include", "sdk/include/ucrt", "sdk/include/um", "sdk/include/shared"].map((d) => `/imsvc${join(sdk, d)}`).join(" ");
-  const libs = ["crt/lib/x86_64", "sdk/lib/um/x86_64", "sdk/lib/ucrt/x86_64"].map((d) => `/libpath:${join(sdk, d)}`).join(" ");
+  const libs = [`crt/lib/${arch}`, `sdk/lib/um/${arch}`, `sdk/lib/ucrt/${arch}`].map((d) => `/libpath:${join(sdk, d)}`).join(" ");
   const toolchain = join(work, "clang-cl-windows.cmake");
   writeFileSync(toolchain, [
     "set(CMAKE_SYSTEM_NAME Windows)",
-    "set(CMAKE_SYSTEM_PROCESSOR AMD64)",
+    `set(CMAKE_SYSTEM_PROCESSOR ${t === "win32-x64" ? "AMD64" : "ARM64"})`,
     `set(CMAKE_C_COMPILER ${LLVM}/clang-cl)`,
     `set(CMAKE_CXX_COMPILER ${LLVM}/clang-cl)`,
     `set(CMAKE_LINKER ${existsSync(join(LLVM, "lld-link")) ? join(LLVM, "lld-link") : "/opt/homebrew/bin/lld-link"})`,
     `set(CMAKE_AR ${LLVM}/llvm-lib)`,
     `set(CMAKE_RC_COMPILER ${LLVM}/llvm-rc)`,
     `set(CMAKE_MT ${LLVM}/llvm-mt)`,
-    `set(CMAKE_C_FLAGS_INIT "--target=x86_64-pc-windows-msvc ${inc}")`,
-    `set(CMAKE_CXX_FLAGS_INIT "--target=x86_64-pc-windows-msvc ${inc}")`,
+    `set(CMAKE_C_FLAGS_INIT "--target=${triple} ${inc}")`,
+    `set(CMAKE_CXX_FLAGS_INIT "--target=${triple} ${inc}")`,
     ...["EXE", "SHARED", "MODULE"].map((k) => `set(CMAKE_${k}_LINKER_FLAGS_INIT "${libs} /manifest:no")`),
     "set(CMAKE_FIND_ROOT_PATH_MODE_PROGRAM NEVER)",
     "set(CMAKE_TRY_COMPILE_CONFIGURATION Release)",
@@ -1086,7 +1127,7 @@ function hermesCross(src: string, work: string): string[] {
 const P = (name: string): Part => PARTS[name] ?? fail(`no such part: ${name} (${Object.keys(PARTS).join(", ")})`);
 const inputsFor = (p: Part, t: Target): string[] => (typeof p.inputs === "function" ? p.inputs(t) : p.inputs ?? []);
 /// Built only on Windows (msvc).
-const onWindows = (part: string, t: Target): boolean => t === "win32-x64" && P(part).msvc === true;
+const onWindows = (part: string, t: Target): boolean => WIN(t) && P(part).msvc === true;
 /// Built only on Linux, a machine of the target's (msvc's Linux targets: the prebuild workflow's Ubuntu): never by the
 /// Mac's natives job nor Windows'.
 const onLinux = (part: string, t: Target): boolean => LINUX(t) && P(part).msvc === true;
@@ -2360,7 +2401,9 @@ async function main(argv: string[]) {
       const toRelease = args.includes("--release");
       const wanted: [string, Target][] = [];
       for (const a of args.filter((a) => a !== "--release")) { const [p, t] = a.split(":"); wanted.push(pair(t ? [p!, t] : [p!])); }
-      if (wanted.length === 0) for (const [p, t] of ours()) if (onWindows(p, t)) wanted.push([p, t]);
+      // (none named: Windows' parts this machine builds, a Windows one's own machine's alone (x64 Windows builds no
+      // ARM64 shell or engine), a Mac's all of them, cross)
+      if (wanted.length === 0) for (const [p, t] of ours()) if (onWindows(p, t) && (osPlatform() !== "win32" || t === host())) wanted.push([p, t]);
       const work = join(tmpdir(), `stillfail-prebuild-${process.pid}`);
       mkdirSync(join(work, "natives"), { recursive: true });
       let any = false;
@@ -2371,6 +2414,8 @@ async function main(argv: string[]) {
         if ((await inStore(name)) || (await exists(name))) { console.log(`${p} ${t} ${k}: there already`); continue; }
         const started = Date.now();
         const dir = await get(p, t, "prebuild");
+        // (a Windows part's programs checked before anything of it is put: one put is never built again)
+        if (WIN(t)) for (const line of checkWinPrograms(dir, t)) console.log(`${p} ${t}: ${line}`);
         pack(dir, name, join(work, "natives"));
         console.log(`${p} ${t} ${k}: ready (${((Date.now() - started) / 1000).toFixed(0)} s), putting it in the ${toRelease ? "release" : "store"}`);
         any = true;
@@ -2427,6 +2472,59 @@ async function main(argv: string[]) {
       process.stderr.write(readFileSync(new URL(import.meta.url), "utf8").split("\n").filter((l) => l.startsWith("//")).map((l) => l.slice(3)).join("\n") + "\n");
       process.exit(cmd ? 2 : 0);
   }
+}
+
+/// A Windows part's programs and libraries (.exe, .dll, anywhere in `dir`), each for its target's machine (PE's
+/// IMAGE_FILE_MACHINE: x64's 0x8664, ARM64's 0xAA64) and naming no Visual C++ redistributable's DLL (MSVCP*, VCRUNTIME*)
+/// among its imports: a clean Windows has the UCRT, not those. Throws naming each that is not; else says each.
+export function checkWinPrograms(dir: string, t: Target): string[] {
+  const want = t === "win32-arm64" ? 0xaa64 : t === "win32-x64" ? 0x8664 : fail(`no Windows machine for ${t}`);
+  const said: string[] = [], bad: string[] = [];
+  const walk = (d: string): string[] => readdirSync(d, { withFileTypes: true }).flatMap((e) =>
+    e.isDirectory() ? walk(join(d, e.name)) : /\.(exe|dll)$/i.test(e.name) ? [join(d, e.name)] : []);
+  for (const f of walk(dir).sort()) {
+    const rel = f.slice(dir.length + 1).replaceAll("\\", "/");
+    const pe = peOf(readFileSync(f));
+    if (!pe) { bad.push(`${rel}: not a PE program`); continue; }
+    const redist = pe.imports.filter((i) => /^(msvcp|vcruntime)\d*(_\w+)?\.dll$/i.test(i));
+    said.push(`${rel}: machine 0x${pe.machine.toString(16).toUpperCase()}, ${pe.imports.length} DLLs imported`);
+    if (pe.machine !== want) bad.push(`${rel}: machine 0x${pe.machine.toString(16)}, not ${t}'s 0x${want.toString(16)}`);
+    if (redist.length) bad.push(`${rel}: needs the Visual C++ redistributable (${redist.join(", ")})`);
+  }
+  if (said.length === 0) bad.push("no .exe or .dll in it");
+  if (bad.length) throw new Error(`${t}'s programs: ${bad.join("; ")}`);
+  return said;
+}
+/// A PE file's machine and the DLLs its import table names (null when it is no PE file).
+export function peOf(b: Buffer): { machine: number; imports: string[] } | null {
+  if (b.length < 64 || b.readUInt16LE(0) !== 0x5a4d) return null;
+  const pe = b.readUInt32LE(0x3c);
+  if (pe + 24 > b.length || b.readUInt32LE(pe) !== 0x4550) return null;
+  const machine = b.readUInt16LE(pe + 4), sections = b.readUInt16LE(pe + 6), optSize = b.readUInt16LE(pe + 20);
+  const opt = pe + 24, magic = b.readUInt16LE(opt);
+  // (the data directories after the optional header's fixed part: PE32+'s at 112, PE32's at 96; the import table second)
+  const dirs = opt + (magic === 0x20b ? 112 : 96);
+  const sectionAt = opt + optSize;
+  const toOffset = (rva: number): number | null => {
+    for (let i = 0; i < sections; i++) {
+      const sh = sectionAt + i * 40;
+      const va = b.readUInt32LE(sh + 12), size = Math.max(b.readUInt32LE(sh + 8), b.readUInt32LE(sh + 16)), raw = b.readUInt32LE(sh + 20);
+      if (rva >= va && rva < va + size) return rva - va + raw;
+    }
+    return null;
+  };
+  const imports: string[] = [];
+  const importRva = dirs + 16 <= sectionAt ? b.readUInt32LE(dirs + 8) : 0;
+  let at = importRva ? toOffset(importRva) : null;
+  for (; at !== null && at + 20 <= b.length; at += 20) {
+    const nameRva = b.readUInt32LE(at + 12);
+    if (nameRva === 0) break;
+    const o = toOffset(nameRva);
+    if (o === null) break;
+    const end = b.indexOf(0, o);
+    imports.push(b.toString("latin1", o, end < 0 ? b.length : end));
+  }
+  return { machine, imports };
 }
 
 /// What `missing` asks of the release: each flag's defaults (--windows, --mac, --linux) and each part named, in that

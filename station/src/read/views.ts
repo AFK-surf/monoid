@@ -8,6 +8,7 @@ import * as store from "./store.ts";
 import { Refused as HttpError } from "../api/request.ts";
 import { entryJson } from "../store/archive.ts";
 import * as titles from "../../../client/core-ts/src/titles.ts";
+import { CMFT_CHANNEL_PREFIX, cmftChannelAuthorName, extractLegacyCmftDisplay, isGenericChannelAuthor } from "../../../client/core-ts/src/cmft-display.ts";
 import type { KnownNames, Person } from "./slack-known.ts";
 import { type AuthorKind, type EntryRow, type Json, type SessionRow, type Store, type ThreadRow, STILLFAIL_SURFACE } from "./store.ts";
 import { STATION_AUTHOR, STILLFAIL_CONNECT } from "../store/rows.ts";
@@ -114,6 +115,8 @@ export function authorNames(api: Api, thread: number, admin: string | null = nul
         } else {
           name = api.store.names.get(author) ?? author;
         }
+      } else if (author.startsWith(CMFT_CHANNEL_PREFIX)) {
+        name = cmftChannelAuthorName(author);
       } else {
         name = api.store.names.get(author) ?? author;
       }
@@ -157,6 +160,13 @@ export function entryViews(api: Api, thread: number, entries: EntryRow[]): Json[
   return entries.map((e) => {
     const v = entryJson(e);
     v.authorName = names(e.authorKind, e.author);
+    if (e.authorKind === "person" && typeof v.text === "string" && v.text.startsWith("<cmft-event ")) {
+      const legacy = extractLegacyCmftDisplay(v.text);
+      if (legacy !== null) {
+        v.text = legacy.text;
+        if (isGenericChannelAuthor(e.author)) v.authorName = legacy.sender;
+      }
+    }
     pictureView(v, names, e.authorKind, e.author);
     if (e.authorKind === "agent") {
       if (!sessions.has(e.author)) sessions.set(e.author, store.getSession(api.store, e.author));

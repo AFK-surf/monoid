@@ -28,6 +28,7 @@ pub struct PersonalKeep {
   set_sealed : (String, Bytes, (Result[Unit, String]) -> Unit) -> Unit
   get_plain : (String, (Result[Option[Bytes], String]) -> Unit) -> Unit
   set_plain : (String, Bytes, (Result[Unit, String]) -> Unit) -> Unit
+  delete_plain : (String, (Result[Unit, String]) -> Unit) -> Unit
   ask : (String, (Result[Unit, String]) -> Unit) -> Unit
 }
 
@@ -98,7 +99,9 @@ fn DeviceIdentity::personal_id_read_k(self : DeviceIdentity, k : (Result[Option[
 /// one (no handle: reading its seed asks the person); where none is, `reason` asked first (where given), a seed drawn,
 /// sealed for the person, its id kept, and the seed in hand under a handle, so the act that made it signs with no
 /// second ask. Never where the id could not be read.
-pub fn DeviceIdentity::make_personal_k(self : DeviceIdentity, reason : Option[String], k : (Result[(String, Option[Int]), String]) -> Unit) -> Unit {
+/// `quietly`: made for a begin with nobody asked (`beginQuietly`), which may forget it while nothing else takes it up
+/// (`personal_fresh`); one given out again (made, or found kept, not quietly) is no longer its to forget.
+pub fn DeviceIdentity::make_personal_k(self : DeviceIdentity, reason : Option[String], k : (Result[(String, Option[Int]), String]) -> Unit, quietly : Bool = false) -> Unit {
   let keep = match self.personal_keep {
     Some(x) => x
     None => {
@@ -122,6 +125,10 @@ pub fn DeviceIdentity::make_personal_k(self : DeviceIdentity, reason : Option[St
     self.personal_id_read_k(fn(read : Result[Option[String], String]) -> Unit {
       match read {
         Ok(Some(id)) => {
+          // (given out to one that goes by it, in this op: a quiet begin's seed let go of before any other op runs)
+          if !quietly {
+            self.clear_fresh_personal()
+          }
           finish(Ok((id, None)))
           return
         }
@@ -170,6 +177,11 @@ pub fn DeviceIdentity::make_personal_k(self : DeviceIdentity, reason : Option[St
                 }
                 Ok(_) => {
                   self.personal_id = Ok(Some(id))
+                  self.clear_fresh_personal()
+                  if quietly {
+                    self.personal_fresh = Some(id)
+                    self.personal_fresh_seed = Some((id, copy_seed(seed)))
+                  }
                   finish(Ok((id, Some(self.keep_personal_seed(seed)))))
                 }
               }
@@ -247,6 +259,8 @@ pub fn DeviceIdentity::unseal_personal_k(self : DeviceIdentity, reason : String,
             }
             match signer_id_of(seed) {
               Some(id) => if id == want {
+                // (unsealed for an act of the person's: taken up, no longer one to forget)
+                self.clear_fresh_personal()
                 finish(Ok(self.keep_personal_seed(seed)))
               } else {
                 wipe(seed)
@@ -278,6 +292,105 @@ pub fn DeviceIdentity::sign_personal(self : DeviceIdentity, handle : Int, bytes 
   }
 }
 
+/// The key of id `id`, made with nobody asked and taken up by nothing (`beginQuietly`'s `#keyFresh`), forgotten: its id
+/// no longer kept, so the next quiet begin makes another (the sealed seed left as `personal-lock.ts` leaves it, read by
+/// nothing without its id). Nothing where another id is kept now, or the id's removal failed; `k` with whether it went.
+pub fn DeviceIdentity::forget_fresh_personal_k(self : DeviceIdentity, id : String, k : (Bool) -> Unit) -> Unit {
+  let keep = match self.personal_keep {
+    Some(x) => x
+    None => {
+      k(false)
+      return
+    }
+  }
+  if self.closed {
+    k(false)
+    return
+  }
+  self.run(fn(done : () -> Unit) -> Unit {
+    let finish = fn(gone : Bool) -> Unit {
+      done()
+      k(gone)
+    }
+    // (only the key made with nobody asked and taken up by nothing since, still the one kept)
+    if self.personal_fresh != Some(id) {
+      finish(false)
+      return
+    }
+    match self.personal_id {
+      Ok(Some(had)) => if had != id {
+        finish(false)
+        return
+      }
+      _ => {
+        finish(false)
+        return
+      }
+    }
+    // (its seed kept beside it wiped first, whatever the id's removal comes to)
+    self.clear_fresh_seed_personal()
+    keep.delete_plain(PERSONAL_KEY_ID, fn(r : Result[Unit, String]) -> Unit {
+      match r {
+        Ok(_) => {
+          if !self.closed {
+            self.personal_id = Ok(None)
+          }
+          self.clear_fresh_personal()
+          finish(true)
+        }
+        Err(_) => finish(false)
+      }
+    })
+  })
+}
+
+/// The key made with nobody asked taken up (`beginQuietly` began its lock): no longer one to forget, its seed kept
+/// beside it given out once under a handle of its own for what it approves (`#addApproved`), None where it is no longer
+/// that key's (given out, unsealed, forgotten or closed meanwhile; any other id lets both go). `id` "" lets the seed go
+/// alone (`forget`, the account gone), the key still one to forget by a begin on its way.
+pub fn DeviceIdentity::keep_fresh_personal(self : DeviceIdentity, id : String) -> Option[Int] {
+  if id.length() == 0 {
+    self.clear_fresh_seed_personal()
+    return None
+  }
+  if self.closed || self.personal_fresh != Some(id) {
+    self.clear_fresh_personal()
+    return None
+  }
+  let taken = match self.personal_fresh_seed {
+    Some((kk, seed)) => if kk == id { Some(copy_seed(seed)) } else { None }
+    None => None
+  }
+  self.clear_fresh_personal()
+  match taken {
+    Some(seed) => Some(self.keep_personal_seed(seed))
+    None => None
+  }
+}
+
+/// The quiet key's mark and the seed kept beside it let go of together, the seed wiped.
+fn DeviceIdentity::clear_fresh_personal(self : DeviceIdentity) -> Unit {
+  self.clear_fresh_seed_personal()
+  self.personal_fresh = None
+}
+
+/// The seed kept beside the quiet key wiped and let go of, its mark left (`#clearFreshSeed`).
+fn DeviceIdentity::clear_fresh_seed_personal(self : DeviceIdentity) -> Unit {
+  match self.personal_fresh_seed {
+    Some((_, seed)) => wipe(seed)
+    None => ()
+  }
+  self.personal_fresh_seed = None
+}
+
+fn copy_seed(b : Bytes) -> Bytes {
+  let c = Bytes::new(b.length())
+  for i in 0..<b.length() {
+    c[i] = b[i]
+  }
+  c
+}
+
 /// The seed under `handle` let go of, wiped (the act that unsealed it is over).
 pub fn DeviceIdentity::release_personal(self : DeviceIdentity, handle : Int) -> Unit {
   match self.personal_seeds.get(handle) {
@@ -299,6 +412,7 @@ fn DeviceIdentity::forget_personal(self : DeviceIdentity) -> Unit {
     }
   }
   self.personal_seeds.clear()
+  self.clear_fresh_personal()
   self.personal_id = Err("closed")
 }
 
@@ -334,6 +448,7 @@ fn runtime_personal_keep(sh : shell::Shell) -> PersonalKeep {
     set_sealed: fn(key : String, v : Bytes, k : (Result[Unit, String]) -> Unit) -> Unit { secure_set_k(key, true, v, k) },
     get_plain: fn(key : String, k : (Result[Option[Bytes], String]) -> Unit) -> Unit { storage_get_k(sh, key, k) },
     set_plain: fn(key : String, v : Bytes, k : (Result[Unit, String]) -> Unit) -> Unit { storage_set_k(sh, key, v, k) },
+    delete_plain: fn(key : String, k : (Result[Unit, String]) -> Unit) -> Unit { storage_delete_k(sh, key, k) },
     ask: fn(reason : String, k : (Result[Unit, String]) -> Unit) -> Unit { secure_ask_k(reason, k) },
   }
 }

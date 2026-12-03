@@ -1206,7 +1206,7 @@ describe("remote", { concurrency: true }, () => {
     await turn();
     assert.equal(asked.filter((r) => r.method === "task.get").length, asked.slice(0, before).filter((r) => r.method === "task.get").length, "not followed");
     await assert.rejects(use("station_task", { station: "B", key: "", action: "get" }), /station and key are required/);
-    await assert.rejects(use("station_task", { station: "B", key: "k", action: "run" }), /unknown task action/);
+    await assert.rejects(use("station_task", { station: "B", key: "k", action: "launch" }), /unknown task action/);
   });
 
   test("a station is named by its id or by the name station_list shows it by", async () => {

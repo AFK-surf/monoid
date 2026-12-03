@@ -141,15 +141,32 @@ fn ClientCore::pair_approve_personal_k(
       Some(x) => if is_personal_sign_key(x) { Some(x) } else { None }
       None => None
     }
-    self.personal_add_device_k(fence, handle, p.key, a.device, a.label, sk, true, fn(r : Result[Array[base_codec::Json], protocol::CoreError]) -> Unit {
-      release()
-      match r {
-        Err(e) => k([], [(ws, e)])
-        Ok(chain) => {
-          a.chains.push((sub, chain))
-          self.personal_put_on_bound_k(fence, a.device, a.label, a.sign_key, fn() -> Unit { k([ws], []) })
+    self.personal_add_device_k(fence, handle, p.key, a.device, a.label, sk, true, fn(r0 : Result[Array[base_codec::Json], protocol::CoreError]) -> Unit {
+      // (put on: the devices approved in workspaces' locks too, the seed in hand, `#addApproved`; the chain as it is then)
+      let after = fn(then : (Result[Array[base_codec::Json], protocol::CoreError]) -> Unit) -> Unit {
+        match r0 {
+          Ok(_) =>
+          self.personal_add_approved_k(fence, handle, fn() -> Unit {
+            let now : Array[base_codec::Json] = []
+            let pinned = self.personal_pinned()
+            for i in 0..<pinned.length() {
+              now.push(form_to_codec(pinned[i]))
+            }
+            then(if now.length() > 0 { Ok(now) } else { r0 })
+          })
+          Err(_) => then(r0)
         }
       }
+      after(fn(r : Result[Array[base_codec::Json], protocol::CoreError]) -> Unit {
+        release()
+        match r {
+          Err(e) => k([], [(ws, e)])
+          Ok(chain) => {
+            a.chains.push((sub, chain))
+            self.personal_put_on_bound_k(fence, a.device, a.label, a.sign_key, fn() -> Unit { k([ws], []) })
+          }
+        }
+      })
     })
   })
 }
@@ -400,7 +417,8 @@ fn ClientCore::personal_remove_device_k(self : ClientCore, fence : PersonalFence
             (Ok(_), Some(id)) => if itself {
               finish(Ok(()))
             } else {
-              self.personal_take_off_bound_k(fence, id, fn() -> Unit { finish(Ok(())) })
+              // (another of theirs taken off: the devices approved in workspaces' locks put on after, `#addApproved`)
+              self.personal_add_approved_k(fence, handle, fn() -> Unit { self.personal_take_off_bound_k(fence, id, fn() -> Unit { finish(Ok(())) }) })
             }
             _ => finish(r)
           }

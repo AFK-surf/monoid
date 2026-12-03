@@ -13,6 +13,10 @@ import "views"
 
 struct MarksWanted {
   mut in_flight : Bool
+  /// A read waits for the burst of events asking it to end (`EVENTS_COALESCE_MS`, sync.ts `marksFlushing`).
+  mut gathering : Bool
+  /// Let go of with its link, its workspace or the account: a read gathered for it asks nothing.
+  mut gone : Bool
   mut whole : Bool
   sessions : Array[String]
   threads : Array[Int]
@@ -153,6 +157,8 @@ pub struct ClientCore {
   mut on_stars_changed : Option[(String) -> Unit]
   /// Files of stations kept on this device (`drive_kept.pion`; nothing kept until the host gives its database).
   pub mut drive_kept : DriveKept
+  /// The composer's files going up or waiting to (`composer_upload.pion`).
+  composer_uploads : ComposerUploads
   /// The reads of stations' files under way (`cc_station_files.pion`).
   station_files : StationFiles
   /// What each station's transport carries beside whole answers, as it was attached (`station_streams.pion`).
@@ -343,6 +349,7 @@ pub fn ClientCore::new(
     station_links: Map::new(),
     on_stars_changed: None,
     drive_kept: DriveKept::none(fn() -> Int64 { rt.now() }),
+    composer_uploads: ComposerUploads::new(),
     station_files: StationFiles::new(),
     station_streams: Map::new(),
     open_calls: OpenCalls::new(),
@@ -442,6 +449,17 @@ pub fn ClientCore::new(
   })
   // (a message's words gone up as a file: kept by the file's path for every page, `deliver`'s `agyTexts.put`)
   core.local_outbox.on_inline_uploaded = fn(st : String, path : String, text : String) -> Unit { core.agy_text_put(st, path, text) }
+  // (a message sent before its files were up waits for them, `deliver`'s `composers.uploaded`; its station down, it
+  // waits for it, #9811)
+  core.local_outbox.uploads_k = fn(
+    st : String,
+    files : Array[(String, String)],
+    k : (Result[Array[base_codec::Json], protocol::CoreError]) -> Unit,
+  ) -> Unit {
+    core.composer_uploaded_k(st, files, true, k)
+  }
+  core.local_outbox.station_down = fn(st : String) -> Bool { core.station_down(st) }
+  core.local_outbox.on_uploads_sent = fn(ids : Array[String]) -> Unit { core.composer_release(ids) }
   core.wire_station_hooks(station, events, sync)
   core.restore_lock_state()
   core.restore_notify_state()

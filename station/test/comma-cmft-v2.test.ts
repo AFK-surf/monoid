@@ -15,14 +15,22 @@ import {
   CmftConnectRuntime,
   cmftConnectSessionKey,
   escapeCmftTags,
+  formatCmftDisplayText,
   formatCmftInboundText,
   parseCmftInbound,
+  readCmftInboundPromptText,
+  resolveCmftConnectTarget,
+  resolveCmftSender,
   strictUrlOrigin,
   validateConnectSessionMcp,
 } from "../src/comma/cmft.ts";
 import { CommaSurface } from "../src/comma/surface.ts";
 import { CommaTasks } from "../src/comma/tasks.ts";
+import * as readStore from "../src/read/store.ts";
+import * as views from "../src/read/views.ts";
+import { formatDelivery } from "../src/sessions/actor.ts";
 import { Store } from "../src/store/store.ts";
+import * as refViews from "./reference/views.ts";
 import type { McpClient, UpstreamTool } from "../src/tools/managed-mcp-client.ts";
 import { McpEndpoint, type Tool } from "../src/tools/mcp.ts";
 
@@ -592,6 +600,470 @@ test("CmftConnectRuntime + CommaSurface + McpEndpoint full CMFT v2 lifecycle, is
     await surface.stop();
     await cmft.close();
     await fakeWs.close();
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("resolveCmftConnectTarget inherits connect.bind and respects explicit Cue overrides without cross-model leakage", () => {
+  const bind = {
+    runtime: "claude",
+    model: "claude-opus-5-5",
+    effort: "medium",
+    profileIds: ["prof-opus"],
+  };
+
+  // Case 1: Cue omits runtime/model/effort -> inherit connect.bind wholesale
+  assert.deepEqual(
+    resolveCmftConnectTarget({ runtime: "", model: "", effort: "" }, bind),
+    {
+      runtime: "claude",
+      model: "claude-opus-5-5",
+      effort: "medium",
+      profileIds: ["prof-opus"],
+      fromConnectBind: true,
+    },
+  );
+
+  // Case 2: Cross-runtime override -> never leak claude model/effort/profiles
+  assert.deepEqual(
+    resolveCmftConnectTarget({ runtime: "codex", model: "gpt-6.2-sol", effort: "" }, bind),
+    {
+      runtime: "codex",
+      model: "gpt-6.2-sol",
+      effort: "",
+      profileIds: null,
+      fromConnectBind: true,
+    },
+  );
+
+  // Case 3a: Same runtime, different model -> do not leak opus effort or pinned profile
+  assert.deepEqual(
+    resolveCmftConnectTarget({ runtime: "claude", model: "claude-sonnet-5-5", effort: "" }, bind),
+    {
+      runtime: "claude",
+      model: "claude-sonnet-5-5",
+      effort: "",
+      profileIds: null,
+      fromConnectBind: true,
+    },
+  );
+
+  // Case 3b: Same runtime, omitted model -> inherit connect.bind model & effort
+  assert.deepEqual(
+    resolveCmftConnectTarget({ runtime: "claude", model: "", effort: "" }, bind),
+    {
+      runtime: "claude",
+      model: "claude-opus-5-5",
+      effort: "medium",
+      profileIds: ["prof-opus"],
+      fromConnectBind: true,
+    },
+  );
+
+  // Case 4: Model only without runtime -> infer runtime via callback
+  assert.deepEqual(
+    resolveCmftConnectTarget(
+      { runtime: "", model: "gpt-6.2-sol", effort: "high" },
+      bind,
+      (m) => (m === "gpt-6.2-sol" ? "codex" : "claude"),
+    ),
+    {
+      runtime: "codex",
+      model: "gpt-6.2-sol",
+      effort: "high",
+      profileIds: null,
+      fromConnectBind: true,
+    },
+  );
+});
+
+test("CmftConnectRuntime.dispatch inherits Comma connect.bind for new and existing sessions and honors Cue overrides", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "sf-node-cmft-bind-"));
+  const store = Store.open(join(dir, "stillfail.db"));
+  const restarted: { key: string; restart: boolean }[] = [];
+
+  let connectBind: { runtime: string; model?: string; effort?: string; profiles?: string[] } = {
+    runtime: "claude",
+    model: "claude-opus-5-5",
+    effort: "medium",
+    profiles: ["prof-opus"],
+  };
+
+  const fakeHub = {
+    config: () => ({
+      dataDir: dir,
+      connects: [
+        {
+          id: "comma-2",
+          kind: "comma",
+          enabled: true,
+          bind: connectBind,
+        },
+      ],
+      profiles: [
+        { id: "prof-opus", enabled: true, runtimes: ["claude"], models: ["claude-opus-5-5"], named: [] },
+        { id: "prof-sonnet", enabled: true, runtimes: ["claude"], models: ["claude-sonnet-5-5"], named: [] },
+        { id: "prof-codex", enabled: true, runtimes: ["codex"], models: ["gpt-6.2-sol"], named: [] },
+      ],
+    }),
+    workspaces: () => ["ws-1"],
+    projectsOn: () => false,
+    accounts: {
+      pick: (fits: any[]) => fits[0]!,
+    },
+    deliver: (thread: number, n: number) => {
+      store.db.prepare("UPDATE deliveries SET delivered_at = ?1 WHERE thread = ?2 AND n = ?3").run(store.now(), thread, n);
+    },
+    notifySessionChanged: async (key: string, restart = true) => {
+      restarted.push({ key, restart });
+    },
+    unarchiveSession: () => {},
+    live: {
+      addHeldListener: () => () => {},
+      flushUsage: async () => {},
+    },
+  } as any;
+
+  const cmft = new CmftConnectRuntime({
+    hub: fakeHub,
+    store,
+    dataDir: dir,
+    sendNotification: () => true,
+    connectServerUrl: () => "https://salix-staging.comma.surf",
+  });
+  cmft.start();
+
+  try {
+    // 1. New Worker session with no runtime/model/effort in frame -> inherits connect.bind
+    const workerKey = cmftConnectSessionKey("comma-2", "cmft:worker:p1:a1:s1");
+    await cmft.dispatch("comma-2", "https://salix-staging.comma.surf", "ws-1", {
+      id: "bind-w1",
+      thread_key: "cmft:worker:p1:a1:s1",
+      text: "Check logs",
+    });
+    const wRow1 = store.getSession(workerKey)!;
+    assert.equal(wRow1.runtime, "claude");
+    assert.equal(wRow1.model, "claude-opus-5-5");
+    assert.equal(wRow1.effort, "medium");
+    assert.equal(wRow1.profile, "prof-opus");
+    assert.equal(wRow1.profilePinned, true);
+    assert.deepEqual(wRow1.profiles, ["prof-opus"]);
+
+    // Next turn with unchanged connect.bind -> NO spurious session restart
+    await cmft.dispatch("comma-2", "https://salix-staging.comma.surf", "ws-1", {
+      id: "bind-w2",
+      thread_key: "cmft:worker:p1:a1:s1",
+      text: "Follow up",
+    });
+    assert.equal(restarted.length, 0);
+
+    // 2. Explicit Cue override to same runtime + different model served by prof-sonnet -> switches profile & clears opus effort
+    await cmft.dispatch("comma-2", "https://salix-staging.comma.surf", "ws-1", {
+      id: "bind-w3",
+      thread_key: "cmft:worker:p1:a1:s1",
+      text: "Use sonnet",
+      runtime: "claude",
+      model: "claude-sonnet-5-5",
+    });
+    const wRow3 = store.getSession(workerKey)!;
+    assert.equal(wRow3.runtime, "claude");
+    assert.equal(wRow3.model, "claude-sonnet-5-5");
+    assert.equal(wRow3.effort, null);
+    assert.equal(wRow3.profile, "prof-sonnet");
+    assert.equal(wRow3.profilePinned, false);
+    assert.equal(wRow3.profiles, null);
+    assert.equal(restarted.length, 1);
+
+    // 3. Explicit Cue override to codex -> switches runtime, records ranIn, preserves runtimeSessionId (configure/afresh semantics), clears contextBefore
+    store.setRuntimeSessionId(workerKey, "claude-old-sid");
+    store.setSessionContextBefore(workerKey, 50000);
+    await cmft.dispatch("comma-2", "https://salix-staging.comma.surf", "ws-1", {
+      id: "bind-w4",
+      thread_key: "cmft:worker:p1:a1:s1",
+      text: "Use codex",
+      runtime: "codex",
+      model: "gpt-6.2-sol",
+      effort: "high",
+    });
+    const wRow4 = store.getSession(workerKey)!;
+    assert.equal(wRow4.runtime, "codex");
+    assert.equal(wRow4.model, "gpt-6.2-sol");
+    assert.equal(wRow4.effort, "high");
+    assert.equal(wRow4.profile, "prof-codex");
+    assert.equal(wRow4.runtimeSessionId, "claude-old-sid", "runtime switch preserves runtimeSessionId for afresh handoff");
+    assert.equal(wRow4.contextBefore, null, "runtime switch clears contextBefore");
+    assert.equal(store.runtimeSessions(workerKey).includes("claude-old-sid"), true, "prior runtimeSessionId recorded in ranIn");
+    assert.equal(restarted.length, 2);
+
+    // 4. Clearing Cue override -> reverts back to connect.bind (claude / claude-opus-5-5 / medium)
+    await cmft.dispatch("comma-2", "https://salix-staging.comma.surf", "ws-1", {
+      id: "bind-w5",
+      thread_key: "cmft:worker:p1:a1:s1",
+      text: "Back to connect default",
+    });
+    const wRow5 = store.getSession(workerKey)!;
+    assert.equal(wRow5.runtime, "claude");
+    assert.equal(wRow5.model, "claude-opus-5-5");
+    assert.equal(wRow5.effort, "medium");
+    assert.equal(wRow5.profile, "prof-opus");
+    assert.equal(restarted.length, 3);
+
+    // 4b. Cross-runtime failover (`accounts.takeAcross`) or manual station model change MUST NOT be
+    // overwritten by subsequent dispatches while `connect.bind` and Cue frame target remain unchanged!
+    store.setSessionRuntime(workerKey, "codex", "prof-codex", false, "gpt-6.2-sol", null, null, null, null);
+    store.setRuntimeSessionId(workerKey, "codex-takeacross-sid");
+    await cmft.dispatch("comma-2", "https://salix-staging.comma.surf", "ws-1", {
+      id: "bind-w6",
+      thread_key: "cmft:worker:p1:a1:s1",
+      text: "Next turn after takeAcross",
+      metadata: { _applied_target_sig: "spoofed-sig" },
+    });
+    const wRow6 = store.getSession(workerKey)!;
+    assert.equal(wRow6.runtime, "codex", "unchanged bind must not fight takeAcross");
+    assert.equal(wRow6.model, "gpt-6.2-sol");
+    assert.equal(wRow6.runtimeSessionId, "codex-takeacross-sid", "takeAcross runtimeSessionId preserved");
+    assert.equal(restarted.length, 3, "no restart when target signature unchanged");
+
+    // 5. Existing legacy Router session with model=null, effort=null converges to connect.bind on next turn
+    const routerKey = cmftConnectSessionKey("comma-2", "cmft:router:p1");
+    store.insertSession({
+      key: routerKey,
+      connect: "channel",
+      scope: "all",
+      title: "Router",
+      createdBy: "channel:user",
+      runtime: "claude",
+      profile: "prof-opus",
+      profilePinned: false,
+      profiles: null,
+      model: null,
+      effort: null,
+      fast: null,
+      workspace: dir,
+      cwd: null,
+      runtimeSessionId: "existing-router-sid",
+      token: "router-tok",
+      createdAt: store.now(),
+      lastActiveAt: store.now(),
+      ws: "ws-1",
+      toldNotes: 0,
+    });
+    await cmft.dispatch("comma-2", "https://salix-staging.comma.surf", "ws-1", {
+      id: "bind-r1",
+      thread_key: "cmft:router:p1",
+      text: "Hello router",
+    });
+    const rRow1 = store.getSession(routerKey)!;
+    assert.equal(rRow1.model, "claude-opus-5-5");
+    assert.equal(rRow1.effort, "medium");
+    assert.equal(rRow1.runtimeSessionId, "existing-router-sid", "same-runtime model update preserves runtimeSessionId");
+    assert.equal(restarted.length, 4);
+
+    // 5b. Manual model override on Router persists while connect.bind is unchanged
+    store.setSessionModel(routerKey, "claude-sonnet-5-5", "low");
+    await cmft.dispatch("comma-2", "https://salix-staging.comma.surf", "ws-1", {
+      id: "bind-r1b",
+      thread_key: "cmft:router:p1",
+      text: "Keep manual model",
+    });
+    const rRow1b = store.getSession(routerKey)!;
+    assert.equal(rRow1b.model, "claude-sonnet-5-5", "manual model override preserved when bind unchanged");
+    assert.equal(rRow1b.effort, "low");
+    assert.equal(restarted.length, 4);
+
+    // 6. Live connect.bind cleared (model & effort removed) -> target signature changes -> session converges to null model/effort & unpins
+    connectBind = { runtime: "claude" };
+    await cmft.dispatch("comma-2", "https://salix-staging.comma.surf", "ws-1", {
+      id: "bind-r2",
+      thread_key: "cmft:router:p1",
+      text: "After bind cleared",
+    });
+    const rRow2 = store.getSession(routerKey)!;
+    assert.equal(rRow2.model, null);
+    assert.equal(rRow2.effort, null);
+    assert.equal(rRow2.profiles, null);
+    assert.equal(restarted.length, 5);
+  } finally {
+    await cmft.close();
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("CMFT display/sender separation stores clean entries, keeps <cmft-event> prompt_text, and cleans legacy rows", async () => {
+  // 1. Sender resolution & display formatting across Router IM, Worker task, and non-user events
+  const routerMsg = parseCmftInbound({
+    id: "cft_disp_1",
+    thread_key: "cmft:router:proj-1",
+    channel: "slack",
+    sender: "user",
+    text:
+      "<system-reminder>Context: CFT workspace.</system-reminder>\n" +
+      "<system-reminder>User identity: Alice.</system-reminder>\n" +
+      "Slack message from Alice in #release (C123):\nShip the staging build please",
+    metadata: {
+      event_kind: "user_message",
+      trusted_origin: {
+        provider: "slack",
+        source_actor_type: "user",
+        provider_context: { sender_name: "Alice" },
+      },
+    },
+  });
+  assert.equal(resolveCmftSender(routerMsg), "Alice");
+  assert.equal(formatCmftDisplayText(routerMsg), "Ship the staging build please");
+  const routerPrompt = formatCmftInboundText(routerMsg);
+  assert.ok(routerPrompt.startsWith('<cmft-event id="cft_disp_1"'));
+  assert.ok(routerPrompt.includes("<system-reminder>Context: CFT workspace.</system-reminder>"));
+  assert.ok(routerPrompt.includes("Ship the staging build please"));
+
+  // Mid-message <system-reminder> mentioned by user must NOT be stripped
+  const midTagMsg = parseCmftInbound({
+    id: "cft_disp_mid",
+    thread_key: "cmft:router:proj-1",
+    channel: "slack",
+    sender: "user",
+    text: "Slack message from Bob in DM:\nWhy did <system-reminder>foo</system-reminder> appear?",
+    metadata: { event_kind: "user_message" },
+  });
+  assert.equal(resolveCmftSender(midTagMsg), "Bob");
+  assert.equal(formatCmftDisplayText(midTagMsg), "Why did <system-reminder>foo</system-reminder> appear?");
+
+  // Worker task dispatched by Router (source_actor_type=agent, generic sender="user")
+  const workerMsg = parseCmftInbound({
+    id: "cft_disp_worker",
+    thread_key: "cmft:worker:proj-1:ag-1:s-1",
+    channel: "slack",
+    sender: "user",
+    text: "Check the failing staging deploy logs",
+    metadata: {
+      event_kind: "user_message",
+      trusted_origin: {
+        provider: "slack",
+        source_actor_type: "agent",
+      },
+    },
+  });
+  assert.equal(resolveCmftSender(workerMsg), "Router");
+  assert.equal(formatCmftDisplayText(workerMsg), "Check the failing staging deploy logs");
+
+  // Non-user event with empty text falls back to sender="Comma" and "[cron_tick]"
+  const cronMsg = parseCmftInbound({
+    id: "cft_disp_cron",
+    thread_key: "cmft:router:proj-1",
+    channel: "slack",
+    sender: "user",
+    text: "",
+    metadata: { event_kind: "cron_tick" },
+  });
+  assert.equal(resolveCmftSender(cronMsg), "Comma");
+  assert.equal(formatCmftDisplayText(cronMsg), "[cron_tick]");
+
+  // 2. End-to-end dispatch persistence: entries.text is clean, prompt_text has <cmft-event>, views strip channel:
+  const dir = mkdtempSync(join(tmpdir(), "sf-node-cmft-disp-"));
+  const store = Store.open(join(dir, "stillfail.db"));
+  const delivered: { thread: number; n: number; text: string }[] = [];
+  const fakeHub = {
+    config: () => ({
+      dataDir: dir,
+      profiles: [{ id: "prof-claude", enabled: true, runtimes: ["claude"], models: [], named: [] }],
+    }),
+    workspaces: () => ["ws-1"],
+    projectsOn: () => false,
+    accounts: { pick: (fits: any[]) => fits[0]! },
+    deliver: (thread: number, n: number, _sessions: string[], text: string) => {
+      delivered.push({ thread, n, text });
+      store.db.prepare("UPDATE deliveries SET delivered_at = ?1 WHERE thread = ?2 AND n = ?3").run(store.now(), thread, n);
+    },
+    notifySessionChanged: async () => {},
+    unarchiveSession: () => {},
+    live: { addHeldListener: () => () => {}, flushUsage: async () => {} },
+  } as any;
+  const cmft = new CmftConnectRuntime({
+    hub: fakeHub,
+    store,
+    dataDir: dir,
+    sendNotification: () => true,
+    connectServerUrl: () => "https://salix-staging.comma.surf",
+  });
+  cmft.start();
+  try {
+    const chatKey = cmftConnectSessionKey("comma-2", "cmft:router:proj-disp");
+    await cmft.dispatch("comma-2", "https://salix-staging.comma.surf", "ws-1", {
+      id: "cft_disp_live_1",
+      thread_key: "cmft:router:proj-disp",
+      channel: "slack",
+      title: "Staging Bot · Router",
+      sender: "user",
+      text:
+        "<system-reminder>Internal prompt context</system-reminder>\n" +
+        "Slack message from Alice in #ops (C99):\nDeploy status?",
+      metadata: {
+        event_kind: "user_message",
+        trusted_origin: { provider: "slack", provider_context: { sender_name: "Alice" } },
+      },
+    });
+    const session = store.getSession(chatKey)!;
+    assert.equal(session.createdBy, "channel:Alice");
+    const threadRow = store.db.prepare("SELECT id FROM threads WHERE home = ?1").get(chatKey) as { id: number } | undefined;
+    assert.ok(threadRow !== undefined);
+    const threadId = threadRow.id;
+    const rows = store.db.prepare("SELECT author, text, ts FROM entries WHERE thread = ?1 ORDER BY n ASC").all(threadId) as any[];
+    assert.equal(rows.length, 1);
+    assert.equal(rows[0].author, "channel:Alice");
+    assert.equal(rows[0].text, "Deploy status?");
+    assert.equal(delivered[0]!.text, "Deploy status?");
+    const storedPrompt = readCmftInboundPromptText(store.db, chatKey, "cft_disp_live_1");
+    assert.ok(storedPrompt !== null && storedPrompt.startsWith('<cmft-event id="cft_disp_live_1"'));
+    assert.ok(storedPrompt.includes("<system-reminder>Internal prompt context</system-reminder>"));
+
+    // 2b. Verify formatDelivery delivers full <cmft-event> prompt_text to the agent while entries.text stays clean!
+    store.db.prepare("UPDATE deliveries SET delivered_at = NULL WHERE thread = ?1 AND session = ?2").run(threadId, chatKey);
+    const pending = store.pendingMessages(chatKey);
+    assert.equal(pending.length, 1);
+    assert.equal(pending[0]!.message.text, "Deploy status?");
+    const [formattedToAgent] = await formatDelivery(
+      {
+        store,
+        chat: () => null,
+        deliveryCardState: async () => null,
+        channelPromptText: (k: string, id: string) => readCmftInboundPromptText(store.db, k, id),
+      } as any,
+      chatKey,
+      pending,
+      new AbortController().signal,
+    );
+    assert.ok(formattedToAgent.includes('<cmft-event id="cft_disp_live_1"'), "agent must receive full <cmft-event> envelope");
+    assert.ok(formattedToAgent.includes("<system-reminder>Internal prompt context</system-reminder>"));
+    assert.ok(formattedToAgent.includes("Deploy status?"));
+
+    // 3. Legacy raw <cmft-event> + channel:user row is cleaned on read by views.ts
+    const legacyRaw = formatCmftInboundText(routerMsg);
+    const [legN, legInserted] = store.insertMessage({
+      thread: threadId,
+      ts: "cft_legacy_1",
+      authorKind: "person",
+      author: "channel:user",
+      text: legacyRaw,
+      attachments: [],
+      quotes: [],
+    });
+    assert.ok(legN > 0 && legInserted);
+    const rstore = readStore.makeStore(store.db, dir);
+    const api = { store: rstore, connects: [], reviews: false, person: () => null };
+    const names = views.authorNames(api, threadId, null);
+    assert.equal(names("person", "channel:Alice"), "Alice");
+    assert.equal(names("person", "channel:user"), "Comma");
+    const evRes = refViews.entries(rstore, { kind: "admin" } as any, threadId, {});
+    const evs = evRes.entries as any[];
+    assert.equal(evs.length, 2);
+    assert.equal(evs[0]!.authorName, "Alice");
+    assert.equal(evs[0]!.text, "Deploy status?");
+    assert.equal(evs[1]!.authorName, "Alice");
+    assert.equal(evs[1]!.text, "Ship the staging build please");
+  } finally {
+    await cmft.close();
     store.close();
     rmSync(dir, { recursive: true, force: true });
   }

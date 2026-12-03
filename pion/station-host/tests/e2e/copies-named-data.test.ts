@@ -52,9 +52,12 @@ test("a chat's files kept by the other station where its room is outside the dat
   const outside = await chat(alpha.door, storeA, "cc", "a chat whose room is elsewhere", both);
   const room = join(fresh("room"), "project");
   mkdirSync(room, { recursive: true });
-  const db = new DatabaseSync(join(a.data, "stillfail.db"));
-  db.prepare("UPDATE sessions SET workspace = ? WHERE key = ?").run(room, outside.key);
-  db.close();
+  const db = new DatabaseSync(join(a.data, "stillfail.db"), { timeout: 5000 });
+  try {
+    db.prepare("UPDATE sessions SET workspace = ? WHERE key = ?").run(room, outside.key);
+  } finally {
+    db.close();
+  }
   // (a chat whose uploads directory is a link to another disk)
   const mounted = await chat(alpha.door, storeA, "cc", "a chat whose uploads are on another disk", both);
   const ws = storeA.getSession(mounted.key)!.workspace;

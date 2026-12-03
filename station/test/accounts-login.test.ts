@@ -710,6 +710,8 @@ test("a Kiro sign-in under way is never put back by recovery, account check, or 
 
   const store = Store.open(":memory:", null);
   const config = new ConfigFile(dir);
+  const restarted: string[] = [];
+  let onRestart: (() => void) | null = null;
   const accounts = new Accounts({
     data: dir,
     store,
@@ -719,6 +721,13 @@ test("a Kiro sign-in under way is never put back by recovery, account check, or 
     loginCommands: { claude: "claude", codex: "codex", kiro: exe(join(dir, "kiro-cli")) },
     check: async () => ({ state: "ok", detail: "ok", models: null, checkedAt: 0 }),
     quota: async () => ({ state: "unsupported", windows: [], detail: null, checkedAt: 0 }),
+    hub: {
+      accounts: { setHealth() {}, healthOf: () => ({}) as never },
+      profileLoginChanged: (id) => {
+        restarted.push(id);
+        onRestart?.();
+      },
+    },
   });
   const viewer = { email: "owner@example.com" } as never;
   const wait = (state: LoginState) => upon((wake) => accounts.logins.changes(wake), () => (accounts.logins.get("k")?.state === state ? accounts.logins.get("k")! : undefined), `k ${state}`);
@@ -743,12 +752,16 @@ test("a Kiro sign-in under way is never put back by recovery, account check, or 
     assert.deepEqual(files.names(), ["data.sqlite3", "data.sqlite3-wal"]);
     assert.equal(files.db(), "signed in before");
     assert.equal(readFileSync(join(files.dir, "data.sqlite3-wal"), "utf8"), "old wal");
+    assert.equal(restarted.length, 0);
 
-    // Finishing done: an immediate check chains behind kiroDropAside and never overwrites the new sign-in.
+    // Finishing done: an immediate check chains behind kiroDropAside and never overwrites the new sign-in,
+    // and live Kiro sessions are told to restart onto the new SQLite database.
     await accounts.startLogin("k", viewer, "en");
     await wait("needs_approval");
     await approved.approve();
     await wait("done");
+    await upon((wake) => { onRestart = wake; return () => { onRestart = null; }; }, () => (restarted.includes("k") ? true : undefined), "k restarted");
+    assert.deepEqual(restarted, ["k"]);
     await accounts.check("k", "en");
     assert.deepEqual([files.names(), files.db()], [["data.sqlite3"], "signed in with Google"]);
   } finally {

@@ -77,28 +77,49 @@ try {
   const session = JSON.parse(made.text);
   const thread = session.thread?.id ?? session.thread?.thread?.id;
   assert.ok(Number.isInteger(thread), made.text);
-  // (names of 125 and 244 bytes: kept as at most 120 bytes of whole characters, so the stamp before it and a part's
-  // prefix never pass a file name's 255 bytes, and sent as answered; shown as the sender named it)
-  const db = new DatabaseSync(join(data, "stillfail.db"));
-  const ws = db.prepare("SELECT workspace FROM sessions WHERE key = ?").get(session.key).workspace;
-  for (const [wide, safe] of [["a" + "文".repeat(40) + ".txt", "a" + "文".repeat(39)], ["文".repeat(80) + ".txt", "文".repeat(40)]]) {
-    const upWide = await post(port, `/admin-api/uploads?name=${encodeURIComponent(wide)}`, Buffer.from(wide));
-    assert.equal(upWide.status, 200, upWide.text);
-    const saidWide = JSON.parse(upWide.text);
-    assert.equal(saidWide.name, safe);
-    assert.ok(saidWide.path.endsWith("-" + safe) && !saidWide.path.includes("\uFFFD"), saidWide.path);
-    assert.ok(existsSync(saidWide.path), saidWide.path);
-    const sentWide = await json(`/admin-api/threads/${thread}/messages`, { text: wide, attachments: [{ path: saidWide.path, name: wide }] });
-    assert.ok(sentWide.status < 300, sentWide.text);
-    const kept = join(ws, "uploads", basename(saidWide.path));
-    assert.deepEqual(await readFile(kept), Buffer.from(wide));
-    assert.equal(existsSync(saidWide.path), false, "moved out of the station's uploads");
-    const shown = db.prepare("SELECT attachments FROM entries WHERE kind = 'message' AND text = ?").get(wide);
-    assert.deepEqual(JSON.parse(shown.attachments).map((x) => [x.name, x.path]), [[wide, kept]]);
+  // (names of 125, 244 and 141 bytes: kept on disk as at most 120 bytes of whole characters, so the stamp before it and
+  // a part's prefix never pass a file name's 255 bytes; answered at 120 characters as hub.ts names them, and shown so)
+  const db = new DatabaseSync(join(data, "stillfail.db"), { timeout: 5000 });
+  try {
+    const ws = db.prepare("SELECT workspace FROM sessions WHERE key = ?").get(session.key).workspace;
+    for (const [wide, safe] of [["a" + "文".repeat(40) + ".txt", "a" + "文".repeat(39)], ["文".repeat(80) + ".txt", "文".repeat(40)]]) {
+      const upWide = await post(port, `/admin-api/uploads?name=${encodeURIComponent(wide)}`, Buffer.from(wide));
+      assert.equal(upWide.status, 200, upWide.text);
+      const saidWide = JSON.parse(upWide.text);
+      assert.equal(saidWide.name, wide);
+      assert.ok(saidWide.path.endsWith("-" + safe) && !saidWide.path.includes("\uFFFD"), saidWide.path);
+      assert.ok(existsSync(saidWide.path), saidWide.path);
+      const sentWide = await json(`/admin-api/threads/${thread}/messages`, { text: wide, attachments: [{ path: saidWide.path, name: wide }] });
+      assert.ok(sentWide.status < 300, sentWide.text);
+      const kept = join(ws, "uploads", basename(saidWide.path));
+      assert.deepEqual(await readFile(kept), Buffer.from(wide));
+      assert.equal(existsSync(saidWide.path), false, "moved out of the station's uploads");
+      const shown = db.prepare("SELECT attachments FROM entries WHERE kind = 'message' AND text = ?").get(wide);
+      assert.deepEqual(JSON.parse(shown.attachments).map((x) => [x.name, x.path]), [[wide, kept]]);
+    }
+    // (the answer sent back as it came, as the app sends it: a PDF of 47 Chinese characters keeps `.pdf` in the message,
+    // its bytes moved whole)
+    {
+      const pdfName = "文".repeat(47) + ".pdf";
+      const pdf = randomBytes(64 * 1024);
+      const upPdf = await post(port, `/admin-api/uploads?name=${encodeURIComponent(pdfName)}`, pdf);
+      assert.equal(upPdf.status, 200, upPdf.text);
+      const saidPdf = JSON.parse(upPdf.text);
+      assert.equal(saidPdf.name, pdfName);
+      assert.ok(saidPdf.path.endsWith("-" + "文".repeat(40)), saidPdf.path);
+      const sentPdf = await json(`/admin-api/threads/${thread}/messages`, { text: "the pdf", attachments: [saidPdf] });
+      assert.ok(sentPdf.status < 300, sentPdf.text);
+      const kept = join(ws, "uploads", basename(saidPdf.path));
+      assert.deepEqual(await readFile(kept), pdf);
+      const shown = JSON.parse(db.prepare("SELECT attachments FROM entries WHERE kind = 'message' AND text = ?").get("the pdf").attachments);
+      assert.deepEqual(shown.map((x) => [x.name, x.path]), [[pdfName, kept]]);
+      assert.ok(shown[0].name.endsWith(".pdf"), shown[0].name);
+    }
+    // (a chat whose workspace is the data directory: its uploads would be the station's own, refused, the file kept)
+    db.prepare("UPDATE sessions SET workspace = ? WHERE key = ?").run(data, session.key);
+  } finally {
+    db.close();
   }
-  // (a chat whose workspace is the data directory: its uploads would be the station's own, refused, the file kept)
-  db.prepare("UPDATE sessions SET workspace = ? WHERE key = ?").run(data, session.key);
-  db.close();
   const upSame = await post(port, "/admin-api/uploads?name=same.txt", Buffer.from("same\n"));
   assert.equal(upSame.status, 200, upSame.text);
   const saidSame = JSON.parse(upSame.text);
