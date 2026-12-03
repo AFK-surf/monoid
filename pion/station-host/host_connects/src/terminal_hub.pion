@@ -100,7 +100,7 @@ pub enum HubCmd {
   Control(String, Int, Bool, Bool, Int, Int, Bool, Channel[Bool])
   EndTerminal(String, String, Channel[Bool])
   ListTerminals(String, Channel[String])
-  SetEventsSink(Channel[(String, String)])
+  SetEventsSink(TerminalEventsQueue)
   KillAll(Channel[Int])
   LiveCount(Channel[Int])
   PendingInBytes(String, Channel[Int])
@@ -199,9 +199,9 @@ fn terminals_list_json_for_ws(terms : Map[String, ManagedTerminal], workspace : 
   base_codec::json_stringify(base_codec::json_obj([("terminals", base_codec::json_arr(arr))]))
 }
 
-fn notify_terminals_changed(terms : Map[String, ManagedTerminal], events_sink : Option[Channel[(String, String)]], workspace : String) -> Unit {
+fn notify_terminals_changed(terms : Map[String, ManagedTerminal], events_sink : Option[TerminalEventsQueue], workspace : String) -> Unit {
   match events_sink {
-    Some(ch) if workspace != "" => { let _ = ch.send((own_str(workspace), own_str(terminals_list_json_for_ws(terms, workspace)))) }
+    Some(q) if workspace != "" => q.push(workspace, terminals_list_json_for_ws(terms, workspace))
     _ => ()
   }
 }
@@ -328,7 +328,7 @@ fn run_terminals_hub_pump(
 ) -> Unit {
   let terms : Map[String, ManagedTerminal] = Map::new()
   let reserved : Map[String, Bool] = Map::new()
-  let mut events_sink : Option[Channel[(String, String)]] = None
+  let mut events_sink : Option[TerminalEventsQueue] = None
   let mut next_view = 1
   scope(w, fn(s : Scope) -> Unit {
     // Re-adopt live runners that survived a station restart / handover.
@@ -495,7 +495,7 @@ fn run_terminals_hub_pump(
           }
           HubCmd::Attach(term_id, workspace, viewer_name, cols, rows, ask_control, ask_taken, read_only, out_box, queued_bytes, evict_tok, reply) => {
             match terms.get(term_id) {
-              Some(t) if !t.detached && t.workspace == workspace => {
+              Some(t) if !t.detached && !t.ended && t.workspace == workspace => {
                 let view_id = next_view
                 next_view += 1
                 let types = !read_only && ask_control && (ask_taken || t.typing_view == 0)
@@ -684,6 +684,7 @@ fn run_terminals_hub_pump(
                   t.cols = cols
                   t.rows = rows
                   broadcast_state(t)
+                  notify_terminals_changed(terms, events_sink, t.workspace)
                 }
                 let mut need_more = false
                 for v in t.views {
@@ -760,7 +761,6 @@ fn run_terminals_hub_pump(
                 t.ended = true
                 t.ended_code = exit_code
                 t.ended_signal = exit_signal
-                t.detached = true
                 broadcast_state(t)
                 for v in t.views { send_view_nb(v, "") }
                 if t.views.length() == 0 {

@@ -393,7 +393,7 @@ pub fn ConnectsHandle::list_terminals_json(self : ConnectsHandle, workspace : St
   ch.recv().unwrap_or("{\"terminals\":[]}")
 }
 
-pub fn ConnectsHandle::subscribe_terminal_events(self : ConnectsHandle, sink : Channel[(String, String)]) -> Unit {
+pub fn ConnectsHandle::subscribe_terminal_events(self : ConnectsHandle, sink : TerminalEventsQueue) -> Unit {
   let _ = self.hub_cmds.send(HubCmd::SetEventsSink(sink))
 }
 

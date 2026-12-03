@@ -732,3 +732,48 @@ fn run_term_runner_io(
   }
   let _ = hc_fs_close_root(sock_fd)
 }
+
+// Coalescing, non-blocking per-workspace snapshot queue (Mutex + 1-slot wake channel).
+// `push` never blocks waiting on any consumer, eliminating Hub <-> forwarder <-> sessions cycles.
+pub struct TerminalEventsQueue {
+  pending : Mutex[Map[String, String]]
+  wake : Channel[Unit]
+  notified : AtomicInt
+}
+
+pub fn TerminalEventsQueue::new() -> TerminalEventsQueue {
+  TerminalEventsQueue::{ pending: Mutex::new(Map::new()), wake: Channel::new(1), notified: AtomicInt::new(0) }
+}
+
+pub fn TerminalEventsQueue::push(self : TerminalEventsQueue, workspace : String, body : String) -> Unit {
+  if workspace == "" { return }
+  let m = self.pending.lock()
+  m.set(own_str(workspace), own_str(body))
+  let should_wake = self.notified.load() == 0
+  if should_wake { self.notified.store(1) }
+  self.pending.unlock()
+  if should_wake { let _ = self.wake.send(()) }
+}
+
+pub fn TerminalEventsQueue::wait(self : TerminalEventsQueue) -> Option[Unit] {
+  match self.wake.recv() {
+    None => None
+    Some(_) => {
+      let _ = self.pending.lock()
+      self.notified.store(0)
+      self.pending.unlock()
+      Some(())
+    }
+  }
+}
+
+pub fn TerminalEventsQueue::drain(self : TerminalEventsQueue) -> Array[(String, String)] {
+  let out : Array[(String, String)] = []
+  let m = self.pending.lock()
+  for k in m.keys() { match m.get(k) { Some(v) => out.push((own_str(k), own_str(v))), None => () } }
+  m.clear()
+  self.pending.unlock()
+  out
+}
+
+pub fn TerminalEventsQueue::close(self : TerminalEventsQueue) -> Unit { self.wake.close() }
