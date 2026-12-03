@@ -6,6 +6,7 @@ import "station_common"
 import "station_conv"
 import "station_ops"
 import "station_store"
+import "station_sys"
 
 // A chat handed here by another station of the workspace (station/src/replica/handover.ts `answers`, the side that
 // takes it): `handover.begin`, its files (`lacking`, `put`, `place`), its rows a page at a time, hidden as coming
@@ -224,12 +225,39 @@ fn rows_of(j : base_codec::Json) -> Option[Array[Map[String,base_codec::Json]]] 
 }
 
 pub fn HandIns::answer(self : HandIns, w : World, req : host_mesh::PeerRequest) -> Result[base_codec::Json,String] {
-  self.answer_from(w,req.peer,req.workspace,req.request,req.raw)
+  self.answer_from(w,req.peer,req.workspace,req.request,req.raw,spool=req.spool)
 }
 
-// A request of station `peer` admitted in workspace `ws` by the mesh (its JSON text and its bytes).
-pub fn HandIns::answer_from(self : HandIns, w : World, peer : String, ws : String, text : String, raw : Option[String]) -> Result[base_codec::Json,String] {
-  let req = HandoverAsk::{peer:peer,workspace:ws,raw:raw}
+// Where the mesh writes a hand-over's files as they come, under the data directory beside where they are put
+// (`in/<id>/files`): one disk, so each is put in place by a rename.
+pub let HANDOVER_SPOOL : String = "replica/handover/spool"
+
+// Whether hand-over `id` here takes files now (begun, coming or shown): its station and workspace; None when it has no
+// record here.
+pub fn hand_in_taking(w : World, data : String, id : String) -> Option[(String,String,Bool)] {
+  // (only a hand-over's id names a record: never a path made of what a request said)
+  if !valid_handover_id(id) { return None }
+  match read_meta(w,data,id) {
+    Some(m) => Some((jstr(m,"origin"),jstr(m,"ws"),jstr(m,"step") == "coming" || jstr(m,"step") == "shown"))
+    None => None
+  }
+}
+
+// The hand-overs here that take files now: their station, workspace and id.
+pub fn hand_ins_taking(w : World, data : String) -> Array[(String,String,String)] {
+  let out : Array[(String,String,String)] = []
+  for name in fs_list_dir(w,handover_dir(data) + "/in") {
+    if !name.ends_with(".json") { continue }
+    let id = name.slice(0,name.length() - 5)
+    match hand_in_taking(w,data,id) { Some((o,ws,true)) => out.push((o,ws,id)); _ => () }
+  }
+  out
+}
+
+// A request of station `peer` admitted in workspace `ws` by the mesh (its JSON text and its bytes, or the file the
+// mesh wrote them into as they came: `spool`).
+pub fn HandIns::answer_from(self : HandIns, w : World, peer : String, ws : String, text : String, raw : Option[String], spool : Option[host_mesh::Spooled]=None) -> Result[base_codec::Json,String] {
+  let req = HandoverAsk::{peer:peer,workspace:ws,raw:raw,spool:spool}
   let request = match base_codec::json_parse(text) { Ok(v) => v; Err(_) => return Err(why_in(self.lang,"badRequest",[("detail","not JSON")])) }
   let method = jstr(request,"method")
   let id = jstr(request,"id")
@@ -282,7 +310,7 @@ pub fn HandIns::answer_from(self : HandIns, w : World, peer : String, ws : Strin
   }
   let r = match method {
     "handover.lacking" => self.lacking(w,id,request)
-    "handover.put" => self.put(id,request,req.raw)
+    "handover.put" => self.put(id,request,req.raw,req.spool)
     "handover.place" => self.place(w,id,m,request)
     // (one pass of its files, its chat held: nothing there that this one's lists no longer name)
     "handover.prune" => prune_carried(w,self.data,id,jstr(m,"carry"),strs(jget(m,"keys")),jget(m,"runtimeSessions"))
@@ -292,8 +320,9 @@ pub fn HandIns::answer_from(self : HandIns, w : World, peer : String, ws : Strin
     _ => Err(why_in(self.lang,"badRequest",[("detail","no such hand-over request")]))
   }
   match r {
-    // (this station's own disk failing what it is sent: nothing of the chat kept here, dropped by this station itself)
-    Err(e) if method != "handover.show" && jstr(m,"step") == "coming" => {
+    // (this station's own disk failing what it is sent: nothing of the chat kept here, dropped by this station itself;
+    // a file that changed as it was read is only refused, left for its sender's next pass)
+    Err(e) if method != "handover.show" && jstr(m,"step") == "coming" && !e.starts_with(CHANGED_THERE) => {
       let _ = self.drop(w,id,m)
       Err(e)
     }
@@ -305,6 +334,7 @@ struct HandoverAsk {
   peer : String
   workspace : String
   raw : Option[String]
+  spool : Option[host_mesh::Spooled]
 }
 
 fn HandIns::begin(self : HandIns, w : World, req : HandoverAsk, request : base_codec::Json, id : String) -> Result[base_codec::Json,String] {
@@ -402,13 +432,29 @@ fn HandIns::lacking(self : HandIns, w : World, id : String, request : base_codec
   Ok(base_codec::json_obj([("lacking",base_codec::json_arr(lacking))]))
 }
 
-// One file of it, kept by its hash once its bytes are that hash (sending.ts `receiveFile`).
-fn HandIns::put(self : HandIns, id : String, request : base_codec::Json, raw : Option[String]) -> Result[base_codec::Json,String] {
+// What a file whose bytes are not its name is refused with (sending.ts `receiveFile`): its sender leaves it for its
+// next pass, by these words.
+let CHANGED_THERE : String = "changed: its bytes are not what its name says"
+// One file of it, kept by its hash once its bytes are that hash (sending.ts `receiveFile`): the file the mesh wrote
+// them into as they came, hashed as they were written, put in place by a rename or removed; never a file in place
+// that is not whole. The mesh not keeping them (this station's disk failing what came) is said as it is.
+fn HandIns::put(self : HandIns, id : String, request : base_codec::Json, raw : Option[String], spool : Option[host_mesh::Spooled]) -> Result[base_codec::Json,String] {
   let name = jstr(request,"name")
-  let bytes = match raw { Some(b) => b; None => return Err(why_in(self.lang,"badRequest",[("detail","not a file's hash")])) }
-  if !valid_hash(name) || jstr(request,"pack") != "" { return Err(why_in(self.lang,"badRequest",[("detail","not a file's hash")])) }
-  if crypto::sha256_hex(bytes.to_bytes()) != name { return Err(why_in(self.lang,"badRequest",[("detail","a file's bytes are not its hash")])) }
-  write_private(in_files(self.data,id) + "/" + name,bytes)?
+  if !valid_hash(name) || jstr(request,"pack") != "" || (raw.is_none() && spool.is_none()) { return Err(why_in(self.lang,"badRequest",[("detail","not a file's hash")])) }
+  let to = in_files(self.data,id) + "/" + name
+  match spool {
+    Some(s) if s.error != "" => return Err(s.error)
+    Some(s) => {
+      let gone = fn(why : String) -> Result[base_codec::Json,String] { let _ = station_sys::unlink(s.path); Err(why) }
+      if s.sha256 != name { return gone(CHANGED_THERE) }
+      if !station_sys::rename(s.path,to) { return gone("cannot write " + to) }
+    }
+    None => {
+      let bytes = raw.unwrap_or("")
+      if crypto::sha256_hex(bytes.to_bytes()) != name { return Err(CHANGED_THERE) }
+      write_private(to,bytes)?
+    }
+  }
   Ok(base_codec::json_obj([("ok",base_codec::json_bool(true))]))
 }
 
