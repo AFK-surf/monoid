@@ -1,4 +1,5 @@
 import "base_codec"
+import "host_http"
 
 fn wp(pid : Int, ppid : Int, pgid : Int, command : String) -> WatchedProc {
   WatchedProc::{pid:pid,ppid:ppid,pgid:pgid,bytes:1024L,command:command}
@@ -90,4 +91,61 @@ test "a look counts what each used since the last, the chat's own processes enda
   // (a long while after: only counted from)
   watch.look(60000L, again, whose, own, again, [used_of(1.5), used_of(0.0)], None)
   debug_assert(base_codec::json_stringify(watch.snapshot()).contains("\"at\":5000"), "the last look kept")
+}
+
+fn told(ch : Channel[host_http::Reply]) -> Int {
+  match ch.try_recv() { Ok(Some(r)) => r.status; _ => 0 }
+}
+
+fn ask_of(ch : Channel[host_http::Reply]) -> host_http::Pending { host_http::Pending::waiting(ch) }
+
+test "a page's ask never waits on the watch: one past the list's room, or after it stopped, is refused at once" {
+  let h = ProcessWatchHandle::new(2)
+  let a : Channel[host_http::Reply] = Channel::new(1)
+  let b : Channel[host_http::Reply] = Channel::new(1)
+  let c : Channel[host_http::Reply] = Channel::new(1)
+  // (no thread takes them: a look under way, or one stopped)
+  h.want(ask_of(a))
+  h.want(ask_of(b))
+  h.want(ask_of(c))
+  debug_assert(told(a) == 0 && told(b) == 0, "two kept for the thread")
+  debug_assert(told(c) == 503, "the third refused at once")
+  h.stop()
+  let d : Channel[host_http::Reply] = Channel::new(1)
+  h.want(ask_of(d))
+  debug_assert(told(d) == 503, "after the stop, refused at once")
+  // (the thread, run once it stopped: it ends, and those it was left are told, never left waiting)
+  let looks = AtomicInt::new(0)
+  drive_process_watch(h, WatchLoop::new(), fn() -> Int64 { 0L }, fn() -> Unit { let _ = looks.fetch_add(1) })
+  debug_assert(told(a) == 503 && told(b) == 503 && looks.load() == 0, "ended, the asks left told it stops")
+}
+
+test "a look falls due however often a page asks meanwhile, and those asking between are answered from the last" {
+  let lp = WatchLoop::new()
+  let looks = AtomicInt::new(0)
+  let look = fn() -> Unit { let _ = looks.fetch_add(1) }
+  let first : Channel[host_http::Reply] = Channel::new(1)
+  lp.asked(ask_of(first), 0L, look)
+  debug_assert(looks.load() == 1 && told(first) == 0 && lp.due == FIRST_MS, "woken: looked at, the second look FIRST_MS on")
+  lp.due_now(FIRST_MS, look)
+  debug_assert(looks.load() == 2 && told(first) == 200 && lp.due == FIRST_MS + LOOK_MS, "answered after the second")
+  // (asked every second: each answered at once, and each look still made when due)
+  let mut t = 2000L
+  while t <= 12000L {
+    lp.due_now(t, look)
+    let ch : Channel[host_http::Reply] = Channel::new(1)
+    lp.asked(ask_of(ch), t, look)
+    debug_assert(told(ch) == 200, "answered at once while looks go on")
+    t = t + 1000L
+  }
+  debug_assert(looks.load() == 4 && lp.due == 11000L + LOOK_MS, "looked at 6 s and 11 s: " + looks.load().to_string())
+  // (asked no more: looks stop WANTED_MS after the last ask)
+  lp.due_now(16000L, look)
+  lp.due_now(21000L, look)
+  lp.due_now(26000L, look)
+  lp.due_now(31000L, look)
+  lp.due_now(36000L, look)
+  lp.due_now(41000L, look)
+  lp.due_now(46000L, look)
+  debug_assert(lp.due == -1L, "none going once no page asks")
 }

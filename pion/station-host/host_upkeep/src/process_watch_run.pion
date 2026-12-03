@@ -12,54 +12,102 @@ import "station_sys"
 extern "C" fn upkeep_net_bytes(rx : Ptr, tx : Ptr) -> Int
 extern "C" fn getpid() -> Int
 
-pub struct ProcessWatchHandle { asks : Channel[host_http::Pending] }
+// Asks wait in a short-locked list, the thread woken by a channel of one: a page's ask never waits on the thread (a
+// look under way, the station stopping), and is refused at once when the list is full or the watch has stopped.
+pub struct ProcessWatchHandle {
+  queue : Mutex[Array[host_http::Pending]]
+  stopped : AtomicInt
+  woken : AtomicInt
+  wake : Channel[Bool]
+  most : Int
+}
+
+let ASKS_MOST : Int = 64
+
+pub fn ProcessWatchHandle::new(most : Int) -> ProcessWatchHandle {
+  ProcessWatchHandle::{queue:Mutex::new([]),stopped:AtomicInt::new(0),woken:AtomicInt::new(0),wake:Channel::new(1),most:most}
+}
 
 pub fn ProcessWatchHandle::start(w : World, s : Scope, data : String, token : host_runtime::CancelToken) -> ProcessWatchHandle {
-  let h = ProcessWatchHandle::{asks:Channel::new(64)}
-  spawn(s, fn() -> Unit { run_process_watch(w, data, token, h.asks) })
+  let h = ProcessWatchHandle::new(ASKS_MOST)
+  spawn(s, fn() -> Unit {
+    let lp = WatchLoop::new()
+    drive_process_watch(h, lp, fn() -> Int64 { clock_now_ms(w) }, fn() -> Unit { look_once(w, data, token, lp.watch) })
+  })
   h
 }
 
-// A page asks: answered with the snapshot once the looks it wakes have been made (none if they are going).
-pub fn ProcessWatchHandle::want(self : ProcessWatchHandle, done : host_http::Pending) -> Unit {
-  if !self.asks.send(done) { let _ = done.send(host_http::Reply::{status:503,body:"{\"error\":\"the station is stopping\"}"}) }
+fn watch_refused(done : host_http::Pending) -> Unit {
+  let _ = done.send(host_http::Reply::{status:503,body:"{\"error\":\"the station is stopping or busy: ask again\"}"})
 }
 
-pub fn ProcessWatchHandle::stop(self : ProcessWatchHandle) -> Unit { self.asks.close() }
+// A page asks: answered with the snapshot once the looks it wakes have been made (at once if they are going).
+pub fn ProcessWatchHandle::want(self : ProcessWatchHandle, done : host_http::Pending) -> Unit {
+  let q = self.queue.lock()
+  if self.stopped.load() != 0 || q.length() >= self.most { self.queue.unlock(); watch_refused(done); return }
+  q.push(done)
+  self.queue.unlock()
+  // (only the sender that finds `woken` at nought sends, into a channel of one the thread empties before it clears
+  // `woken`: no send waits)
+  if self.woken.fetch_add(1) == 0 { let _ = self.wake.send(true) }
+}
 
-fn run_process_watch(w : World, data : String, token : host_runtime::CancelToken, asks : Channel[host_http::Pending]) -> Unit {
-  let watch = ProcessWatch::new()
-  let waiting : Array[host_http::Pending] = []
-  let mut wanted_at = -1L
-  // When the next look is due (-1: none going), and whether it answers those waiting.
-  let mut due = -1L
-  while !host_runtime::cancelled(token) {
-    let now = clock_now_ms(w)
+// What was asked since the thread last took it; with `stop`, the watch stopped too (nothing taken after).
+fn ProcessWatchHandle::take(self : ProcessWatchHandle, stop : Bool) -> Array[host_http::Pending] {
+  let q = self.queue.lock()
+  let out : Array[host_http::Pending] = []
+  // (once stopped, nothing more looked at for any ask: those left are refused at the end)
+  if !stop && self.stopped.load() != 0 { self.queue.unlock(); return out }
+  if stop { self.stopped.store(1) }
+  for d in q { out.push(d) }
+  q.clear()
+  self.queue.unlock()
+  out
+}
+
+pub fn ProcessWatchHandle::stop(self : ProcessWatchHandle) -> Unit {
+  let _ = self.queue.lock()
+  self.stopped.store(1)
+  self.queue.unlock()
+  self.wake.close()
+}
+
+// The looks' timing (watch.ts `want`): `due` the next look (-1: none going); those waiting are answered after it.
+struct WatchLoop { watch : ProcessWatch; waiting : Array[host_http::Pending]; mut wanted_at : Int64; mut due : Int64 }
+
+fn WatchLoop::new() -> WatchLoop { WatchLoop::{watch:ProcessWatch::new(),waiting:[],wanted_at:-1L,due:-1L} }
+
+// A look due by `now` made first, before any ask is taken: asks coming faster than LOOK_MS never keep it back.
+fn WatchLoop::due_now(self : WatchLoop, now : Int64, look : () -> Unit) -> Unit {
+  if self.due < 0L || now < self.due { return }
+  look()
+  answer(self.waiting, self.watch)
+  self.due = if now - self.wanted_at < WANTED_MS { now + LOOK_MS } else { -1L }
+}
+
+fn WatchLoop::asked(self : WatchLoop, done : host_http::Pending, now : Int64, look : () -> Unit) -> Unit {
+  self.wanted_at = now
+  if self.due >= 0L && self.waiting.length() == 0 { let _ = done.send(snapshot_reply(self.watch)); return }
+  self.waiting.push(done)
+  if self.due >= 0L { return }
+  // (woken: looked at now, then again FIRST_MS later; a recent last look counts from at once)
+  let fresh = self.watch.fresh(now)
+  look()
+  if fresh { answer(self.waiting, self.watch); self.due = now + LOOK_MS } else { self.due = now + FIRST_MS }
+}
+
+fn drive_process_watch(h : ProcessWatchHandle, lp : WatchLoop, now : () -> Int64, look : () -> Unit) -> Unit {
+  while true {
+    lp.due_now(now(), look)
+    let at = now()
     // timer: local machine sampling, only while a page asks (WANTED_MS) or the second look of one asked
-    let got = if due < 0L { match asks.recv() { Some(a) => Ok(Some(a)); None => Ok(None) } } else { asks.recv_timeout(if due > now { due - now } else { 0L }) }
-    match got {
-      Ok(None) => break
-      Ok(Some(done)) => {
-        wanted_at = clock_now_ms(w)
-        if due >= 0L && waiting.length() == 0 { let _ = done.send(snapshot_reply(watch)); continue }
-        waiting.push(done)
-        if due >= 0L { continue }
-        // (woken: looked at now, then again FIRST_MS later; a recent last look counts from at once)
-        let at = clock_now_ms(w)
-        let fresh = watch.fresh(at)
-        look_once(w, data, token, watch)
-        if fresh { answer(waiting, watch); due = at + LOOK_MS } else { due = at + FIRST_MS }
-      }
-      Err(_) => {
-        let at = clock_now_ms(w)
-        if at < due { continue }
-        look_once(w, data, token, watch)
-        answer(waiting, watch)
-        due = if at - wanted_at < WANTED_MS { at + LOOK_MS } else { -1L }
-      }
-    }
+    let got = if lp.due < 0L { match h.wake.recv() { Some(_) => Ok(Some(true)); None => Ok(None) } } else { h.wake.recv_timeout(if lp.due > at { lp.due - at } else { 0L }) }
+    match got { Ok(None) => break; Ok(Some(_)) => h.woken.store(0); Err(_) => () }
+    for done in h.take(false) { lp.asked(done, now(), look) }
   }
-  for done in waiting { let _ = done.send(host_http::Reply::{status:503,body:"{\"error\":\"the station is stopping\"}"}) }
+  for done in h.take(true) { watch_refused(done) }
+  for done in lp.waiting { watch_refused(done) }
+  lp.waiting.clear()
 }
 
 fn snapshot_reply(watch : ProcessWatch) -> host_http::Reply {

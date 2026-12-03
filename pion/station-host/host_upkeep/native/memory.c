@@ -8,9 +8,9 @@
 #include <string.h>
 #include <unistd.h>
 #ifdef __APPLE__
-#include <ifaddrs.h>
 #include <mach/mach.h>
 #include <net/if.h>
+#include <net/if_mib.h>
 #include <sys/socket.h>
 #include <sys/sysctl.h>
 #endif
@@ -77,20 +77,26 @@ void upkeep_read_memory(const char *meminfo, const char *psi, int64_t *avail,
 }
 
 // The bytes this machine took in and sent out on its networks so far, every interface but its loopback summed (the
-// resources' looks, process_watch.pion): macOS's link-level `if_data`, Linux's /proc/net/dev. 0 where read, -1 not.
+// resources' looks, process_watch.pion): macOS's 64-bit counts of each interface's MIB (IFDATA_GENERAL: getifaddrs'
+// `if_data` holds 32 bits, and NET_RT_IFLIST2's `if_msghdr2` is cut to them too for a process without entitlements,
+// both wrapped at 4 GiB), Linux's /proc/net/dev. 0 where read, -1 not.
 int upkeep_net_bytes(double *in, double *out) {
     double rx = 0, tx = 0;
 #ifdef __APPLE__
-    struct ifaddrs *list = NULL;
-    if (getifaddrs(&list) != 0) return -1;
-    for (struct ifaddrs *a = list; a != NULL; a = a->ifa_next) {
-        if (a->ifa_addr == NULL || a->ifa_addr->sa_family != AF_LINK || a->ifa_data == NULL) continue;
-        if ((a->ifa_flags & IFF_LOOPBACK) != 0) continue;
-        const struct if_data *d = (const struct if_data *)a->ifa_data;
-        rx += (double)d->ifi_ibytes;
-        tx += (double)d->ifi_obytes;
+    int count = 0;
+    size_t size = sizeof count;
+    int cm[5] = {CTL_NET, PF_LINK, NETLINK_GENERIC, IFMIB_SYSTEM, IFMIB_IFCOUNT};
+    if (sysctl(cm, 5, &count, &size, NULL, 0) != 0) return -1;
+    // (interfaces by index, 1 to the highest; one gone meanwhile is left out)
+    for (int i = 1; i <= count; i++) {
+        struct ifmibdata d;
+        size_t dl = sizeof d;
+        int m[6] = {CTL_NET, PF_LINK, NETLINK_GENERIC, IFMIB_IFDATA, i, IFDATA_GENERAL};
+        if (sysctl(m, 6, &d, &dl, NULL, 0) != 0) continue;
+        if ((d.ifmd_flags & IFF_LOOPBACK) != 0) continue;
+        rx += (double)d.ifmd_data.ifi_ibytes;
+        tx += (double)d.ifmd_data.ifi_obytes;
     }
-    freeifaddrs(list);
 #else
     FILE *f = open_ro_cloexec("/proc/net/dev");
     if (!f) return -1;
