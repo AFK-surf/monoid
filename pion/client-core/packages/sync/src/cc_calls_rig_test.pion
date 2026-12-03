@@ -874,17 +874,27 @@ test "4H-22a R3 rig.decide: what it was asked under gone while this device is sa
   rg_must(rg_err(rg_frame(core, 1)).0 == "auth_stale", "stale")
 }
 
-test "4H-22a R3 rig.decide: a request refused, her own lock begun anew before it went: nothing sent" {
+test "4H-22a R4 rig.decide refused and rig.log: signing nothing, her own lock begun anew meanwhile holds neither back" {
   let rt = effect::Runtime::new()
   let st = LwStation::new(rt)
   let pseed = lw_seed(227)
   let (core, _, _) = rg_core(rt, "rg-deny-root", pseed, st)
-  rg_must(lw_call(core, 1, "rig.decide", "{\"station\":\"" + LW_WS + "/" + LW_ST + "\",\"request\":\"r1\",\"allow\":false}").is_none(), "later")
   let dev : Array[(String, form::Json)] = [("key", lw_s(ed25519_key_id(pseed))), ("id", lw_s(lw_pub_hex(lw_keys().a1_base))), ("label", lw_s("Alice Mac again"))]
   let g2 = lw_entry(pseed, "person:u-alice", 0, None, 0.0, "genesis", form::Json::Obj([("sub", lw_s("u-alice")), ("device", form::Json::Obj(dev))]))
+  rg_must(lw_call(core, 1, "rig.decide", "{\"station\":\"" + LW_WS + "/" + LW_ST + "\",\"request\":\"r1\",\"allow\":false}").is_none(), "later")
+  let _ = lw_call(core, 2, "rig.log", "{\"workspace\":\"" + LW_WS + "\",\"rig\":\"" + RG_RIG + "\"}")
   core.person_lock_entries = [form_to_codec(g2)]
   let _ = rt.run_ready()
-  rg_must(rg_held(st, "POST /rigs/") == 0, "nothing sent")
+  let _ = rg_answer(st, "POST /rigs/requests/r1/decide", 200, "{\"ok\":true}")
+  let _ = rg_answer(st, "GET /rigs/", 200, "{\"entries\":[]}")
+  let fr = lw_frames(core)
+  rg_must(lw_ok(lw_frame(fr, 1)) && lw_ok(lw_frame(fr, 2)), "both answered")
+  // (a grant, which signs, is held to the root it was read as)
+  core.person_lock_entries = [form_to_codec(pl_genesis(pseed, None))]
+  rg_must(lw_call(core, 3, "rig.decide", "{\"station\":\"" + LW_WS + "/" + LW_ST + "\",\"request\":\"r2\",\"allow\":false}").is_none(), "later")
+  core.auth.bump_workspace(LW_WS)
+  let _ = rt.run_ready()
+  rg_must(rg_err(rg_frame(core, 3)).0 == "auth_stale" && rg_held(st, "POST /rigs/requests/r2") == 0, "stale, said as it is, nothing sent")
 }
 
 test "4H-22a R3 station.join from a rig: the lock of a workspace joined read as `read` reads it, of the cloud where no station answers" {
@@ -911,4 +921,116 @@ test "4H-22a R3 station.join from a rig: the lock of a workspace joined read as 
     }
   }
   rg_must(read, "the cloud asked for its lock: " + cloud.asked.length().to_string())
+}
+
+test "4H-22a R4 rig.decide: what it was asked under gone while this device is said again: no device put on, the grant never signed" {
+  let rt = effect::Runtime::new()
+  let st = LwStation::new(rt)
+  let pseed = lw_seed(229)
+  let (core, h, g) = rg_core(rt, "rg-approved-fence", pseed, st)
+  let cloud = LwCloud::new(rt)
+  cloud.wire(core)
+  let _ = lw_call(core, 1, "rig.decide", "{\"station\":\"" + LW_WS + "/" + LW_ST + "\",\"request\":\"r1\",\"allow\":true,\"ask\":{\"rig\":\"" + RG_RIG + "\"}}")
+  let _ = rt.run_ready()
+  let _ = rg_person_reads(st, [g])
+  rg_must(cloud.asked.length() == 1 && h.signs == 1, "said again first")
+  // (her own lock begun anew while the cloud takes it: nothing after it)
+  let dev : Array[(String, form::Json)] = [("key", lw_s(ed25519_key_id(pseed))), ("id", lw_s(lw_pub_hex(lw_keys().a1_base))), ("label", lw_s("Alice Mac again"))]
+  let g2 = lw_entry(pseed, "person:u-alice", 0, None, 0.0, "genesis", form::Json::Obj([("sub", lw_s("u-alice")), ("device", form::Json::Obj(dev))]))
+  core.person_lock_entries = [form_to_codec(g2)]
+  cloud.reply(200, base_codec::json_obj([]))
+  while rg_held(st, "POST /lock/person") > 0 {
+    let _ = rg_answer(st, "POST /lock/person", 200, "{}")
+  }
+  rt.advance(5000)
+  let _ = rt.run_ready()
+  rg_must(h.signs == 1 && cloud.asked.length() == 1 && rg_held(st, "POST /rigs/") == 0, "nothing more signed or sent: " + h.signs.to_string() + " " + cloud.asked.length().to_string())
+  rg_must(rg_err(rg_frame(core, 1)).0 == "personal_replaced", "replaced, said as it is")
+}
+
+test "4H-22a R4 enrollment: a moved lock waiting names no station: the head held, not one a station said before" {
+  let rt = effect::Runtime::new()
+  let k = lw_keys()
+  let fx = mv_fixture(k, [mv_st()])
+  let core = mv_core(rt, mv_db(rt, "rg-enroll-moved"), k, MvStation::new(rt), mv_st(), fx.chain)
+  let held = match core.held_lock_state(LW_WS) { Some(s) => s; None => panic("a lock held") }
+  rg_must(held.moved.is_some(), "moved")
+  let ahead = "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+  core.lock_read_part(LW_WS).heads.set(mv_st(), Some(LockHeadSaid::{ seq: 99, hash: ahead, genesis: lw_hash(fx.chain[0]) }))
+  rg_must(core.enrolled_station_head(LW_WS, held) == held.head, "the head held: " + core.enrolled_station_head(LW_WS, held))
+}
+
+/// Alice's phones put in her workspace's lock by this device, each saying the key it would be on her own lock with:
+/// the devices approved, which an act with the seed in hand puts on her lock (`#addApproved`).
+fn rg_phones(core : ClientCore, n : Int) -> Unit {
+  let k = lw_keys()
+  let g = lw_genesis(k, LW_WS)
+  // (her phone of the genesis saying its key; then a tablet this device put in, saying its own)
+  let phone = lw_entry(k.a2_sign, LW_WS, 1, Some(lw_hash(g)), 1.0, "device", form::Json::Obj([
+    ("id", lw_s(lw_pub_hex(lw_seed(29)))),
+    ("sub", lw_s("u-alice")),
+    ("kind", lw_s("app")),
+    ("label", lw_s("Alice Phone")),
+    ("sign_key", lw_s(ed25519_key_id(k.a2_sign))),
+    ("person_key", lw_s(ed25519_key_id(lw_seed(77)))),
+  ]))
+  let chain = [g, phone]
+  if n > 1 {
+    let tablet = fn(seed : Bytes, seq : Int, prev : form::Json, person : Bool) -> form::Json {
+      let fs : Array[(String, form::Json)] = [
+        ("id", lw_s(lw_pub_hex(lw_seed(30)))),
+        ("sub", lw_s("u-alice")),
+        ("kind", lw_s("app")),
+        ("label", lw_s("Alice Tablet")),
+        ("sign_key", lw_s(ed25519_key_id(lw_seed(61)))),
+      ]
+      if person {
+        fs.push(("person_key", lw_s(ed25519_key_id(lw_seed(78)))))
+      }
+      lw_entry(seed, LW_WS, seq, Some(lw_hash(prev)), 1.0, "device", form::Json::Obj(fs))
+    }
+    let admitted = tablet(k.a1_sign, 2, phone, false)
+    chain.push(admitted)
+    chain.push(tablet(lw_seed(61), 3, admitted, true))
+  }
+  match core.apply_lock_chain(chain, lw_hash(g)) {
+    Ok(_) => ()
+    Err(e) => panic("the devices' entries: " + e)
+  }
+}
+
+test "4H-22a R4 rig.decide: the devices approved put on with the seed in hand only while what it was asked under stands" {
+  let rt = effect::Runtime::new()
+  let st = LwStation::new(rt)
+  let (core, h, g) = rg_core(rt, "rg-approved", lw_seed(230), st)
+  rg_phones(core, 2)
+  let cloud = LwCloud::new(rt)
+  cloud.wire(core)
+  let _ = lw_call(core, 1, "rig.decide", "{\"station\":\"" + LW_WS + "/" + LW_ST + "\",\"request\":\"r1\",\"allow\":true,\"ask\":{\"rig\":\"" + RG_RIG + "\"}}")
+  let _ = rt.run_ready()
+  let _ = rg_person_reads(st, [g])
+  // (this device said again first, then the first phone put on)
+  let steps = fn() -> Unit {
+    cloud.reply(200, base_codec::json_obj([]))
+    while rg_held(st, "POST /lock/person") > 0 {
+      let _ = rg_answer(st, "POST /lock/person", 200, "{}")
+    }
+    let _ = rt.run_ready()
+  }
+  rg_must(cloud.asked.length() == 1, "said again: " + cloud.asked.length().to_string())
+  steps()
+  rg_must(cloud.asked.length() == 2 && h.signs == 2, "the first phone put on: " + cloud.asked.length().to_string() + " " + h.signs.to_string() + " " + st.seen.join(" | "))
+  // (the workspace's authorization moved while the first phone is with the cloud: no second phone, no grant)
+  core.auth.bump_workspace(LW_WS)
+  steps()
+  rt.advance(5000)
+  let _ = rt.run_ready()
+  let mut posts = 0
+  for i in 0..<cloud.asked.length() {
+    if cloud.asked[i].1 == "POST" {
+      posts += 1
+    }
+  }
+  rg_must(posts == 2 && h.signs == 2 && rg_held(st, "POST /rigs/") == 0, "nothing more put on or signed: " + posts.to_string() + " " + h.signs.to_string())
+  rg_must(rg_err(rg_frame(core, 1)).0 == "auth_stale", "stale")
 }

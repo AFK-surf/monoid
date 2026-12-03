@@ -38,6 +38,11 @@ fn ClientCore::rig_fence(self : ClientCore, ws : String) -> RigFence {
   }
 }
 
+/// `rig_fence` of `ws` for what signs nothing: the person's own lock's root not looked at.
+fn ClientCore::rig_fence_unsigned(self : ClientCore, ws : String) -> RigFence {
+  RigFence::{ ..self.rig_fence(ws), root: "" }
+}
+
 /// `rig_fence` of `ws` that also stands only while workspace `target` does as it was asked (a rig's join).
 fn ClientCore::rig_fence_with(self : ClientCore, ws : String, target : String) -> RigFence {
   let f = self.rig_fence(ws)
@@ -268,7 +273,7 @@ fn ClientCore::rig_call_k(
   body : base_codec::Json,
   label : String,
   k : (Result[base_codec::Json, (protocol::CoreError, Int)]) -> Unit,
-  may : () -> Bool = fn() -> Bool { true },
+  may : () -> Option[protocol::CoreError] = fn() -> Option[protocol::CoreError] { None },
 ) -> Unit {
   let read = method == "GET"
   let refused = fn() -> protocol::CoreError {
@@ -298,7 +303,13 @@ fn ClientCore::rig_call_k(
   }
   headers.push(("stillfail-lang", self.lang))
   let bytes = if read { Bytes::new(0) } else { base_codec::json_stringify(body).to_bytes() }
-  let stands = fn() -> Bool { self.account_epoch == epoch && self.auth.workspace_auth_gen(ws) == gen && self.station_read_open(st) && may() }
+  // (what it was asked under gone: the caller's own words for it where it has them, else the gate's)
+  let gone = fn() -> Option[protocol::CoreError] {
+    match may() {
+      Some(e) => Some(e)
+      None => if self.account_epoch == epoch && self.auth.workspace_auth_gen(ws) == gen && self.station_read_open(st) { None } else { Some(self.gate_err()) }
+    }
+  }
   let ended = [false]
   let timer : Array[Option[effect::Fiber[Unit]]] = [None]
   let end = fn(r : Result[base_codec::Json, (protocol::CoreError, Int)]) -> Unit {
@@ -317,10 +328,13 @@ fn ClientCore::rig_call_k(
   }
   let _ = self.rt.fork_quiet_named(label + ":" + st, fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
     // (looked at again as its task runs: what moved on before it went sends nothing)
-    if !stands() {
-      end(Err((self.gate_err(), 0)))
-      fk(effect::Exit::Succeeded(()))
-      return
+    match gone() {
+      Some(e) => {
+        end(Err((e, 0)))
+        fk(effect::Exit::Succeeded(()))
+        return
+      }
+      None => ()
     }
     timer[0] = Some(self.rt.fork_quiet_named(label + "-deadline:" + st, fn(dk : (effect::Exit[Unit]) -> Unit) -> Unit {
       // timer: a deadline on a station's answer (`JSON_IDLE_MS`)
@@ -333,9 +347,9 @@ fn ClientCore::rig_call_k(
       })
     }))
     (tr.request_k)(method, path, headers, bytes, fn(ex : effect::Exit[HttpReply]) -> Unit {
-      if !stands() {
-        end(Err((self.gate_err(), 0)))
-      } else {
+      match gone() {
+        Some(e) => end(Err((e, 0)))
+        None =>
         match ex {
           effect::Exit::Succeeded(reply) => end(self.rig_answer_of(reply))
           effect::Exit::Failed(e) => end(Err((protocol::CoreError::{ code: "offline", message: effect_error_text(e) }, 0)))
@@ -489,7 +503,7 @@ fn ClientCore::rig_via_k(
   after(LOCK_TAKEN_MS, 1, "rig-via-taken")
   // (each asked only while what it was asked under stands; one still going when the wait ended goes on, as
   // `answersOf`'s asks do, so its answer says the station is not silent)
-  let may = fn() -> Bool { self.rig_fence_err(f).is_none() }
+  let may = fn() -> Option[protocol::CoreError] { self.rig_fence_err(f) }
   for i in 0..<stations.length() {
     let at = i
     self.rig_call_k(stations[i], method, path, body, label, fn(r : Result[base_codec::Json, (protocol::CoreError, Int)]) -> Unit {
@@ -719,12 +733,13 @@ fn ClientCore::call_rig(self : ClientCore, id : Int64, name : String, params : b
       let request = match self.rig_need(params, "request", false) { Ok(v) => v; Err(e) => return refused(e) }
       let ask = match base_codec::json_get(params, "ask") { Some(base_codec::Json::Null) | None => base_codec::json_obj([]); Some(a) => a }
       let path = "/rigs/requests/" + present::encode_uri_component(request) + "/decide"
-      let f = self.rig_fence(ws)
-      let may = fn() -> Bool { self.rig_fence_err(f).is_none() }
       if !allow {
-        self.rig_call_k(st, "POST", path, base_codec::json_obj([("allow", base_codec::json_bool(false))]), "rig-decide", later, may=may)
+        // (refused with no signature: the person's own lock not looked at)
+        let f0 = self.rig_fence_unsigned(ws)
+        self.rig_call_k(st, "POST", path, base_codec::json_obj([("allow", base_codec::json_bool(false))]), "rig-decide", later, may=fn() -> Option[protocol::CoreError] { self.rig_fence_err(f0) })
         return None
       }
+      let f = self.rig_fence(ws)
       let text = fn(k : String) -> String { match base_codec::json_get(ask, k) { Some(base_codec::Json::Str(s)) => s; _ => "" } }
       let rig = text("rig")
       let (_, rname) = match self.rig_mine(ws, rig) {
@@ -758,7 +773,7 @@ fn ClientCore::call_rig(self : ClientCore, id : Int64, name : String, params : b
         match s {
           Err(e) => later(Err((e, 0)))
           Ok(signed) =>
-          self.rig_call_k(st, "POST", path, base_codec::json_obj([("allow", base_codec::json_bool(true)), ("signed", signed), ("chain", self.rig_chain())]), "rig-decide", later, may=may)
+          self.rig_call_k(st, "POST", path, base_codec::json_obj([("allow", base_codec::json_bool(true)), ("signed", signed), ("chain", self.rig_chain())]), "rig-decide", later, may=fn() -> Option[protocol::CoreError] { self.rig_fence_err(f) })
         }
       })
       None
@@ -766,7 +781,7 @@ fn ClientCore::call_rig(self : ClientCore, id : Int64, name : String, params : b
     "rig.log" => {
       let ws = match self.rig_need(params, "workspace", false) { Ok(v) => v; Err(e) => return refused(e) }
       let rig = match self.rig_need(params, "rig", false) { Ok(v) => v; Err(e) => return refused(e) }
-      let f = self.rig_fence(ws)
+      let f = self.rig_fence_unsigned(ws)
       match self.rig_fence_err(f) {
         Some(e) => return refused(e)
         None => ()

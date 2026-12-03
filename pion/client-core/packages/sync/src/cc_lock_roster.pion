@@ -696,7 +696,8 @@ fn ClientCore::enrolled_station_head(self : ClientCore, ws : String, st : lock::
   let genesis = lock_entry_hash(entries[0], c)
   let top = lock_entry_seq(entries[entries.length() - 1])
   let heads = self.lock_read_part(ws).heads
-  let ids = st.stations.keys()
+  // (the stations the state in force names: where the chain moved, its logs', none while it waits)
+  let ids = self.lock_named_stations(ws, self.lock_was(ws))
   for i in 0..<ids.length() {
     match heads.get(ids[i]) {
       Some(Some(h)) => if h.genesis == genesis {
