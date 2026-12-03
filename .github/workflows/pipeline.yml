@@ -1170,9 +1170,12 @@ jobs:
           "$app/mesh/target/release/stillfail-station.exe" status --data "$(cygpath -w "$data")"
           tasklist //FI "PID eq $pid"
           # Ended whole: the launcher and every process it started
-          taskkill //PID "$pid" //T //F
-          for _ in $(seq 1 20); do tasklist //FO CSV //NH | grep -qiE '"(stillfail-station|stillfail-runner)\.exe"' || break; sleep 1; done
-          if tasklist //FO CSV //NH | grep -iE '"(stillfail-station|stillfail-runner)\.exe"'; then echo "::error::the station left processes behind"; exit 1; fi
+          # taskkill ends 255 when a process of the tree went by itself as its children were ended (its Node does):
+          # what is left after says whether the tree ended, node.exe too (no other runs during this step)
+          taskkill //PID "$pid" //T //F || true
+          left='"(stillfail-station|stillfail-runner|node)\.exe"'
+          for _ in $(seq 1 20); do tasklist //FO CSV //NH | grep -qiE "$left" || break; sleep 1; done
+          if tasklist //FO CSV //NH | grep -iE "$left"; then echo "::error::the station left processes behind"; exit 1; fi
 
   # The same machine's tests beside it, each set a job of its own (each job its 5 minutes: a PowerShell takes 20-30 s to
   # start there, WMI as long): agents' runners and terminals on the runner as its copy runs it, ghostty-vt.dll beside it.
