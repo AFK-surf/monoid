@@ -329,6 +329,7 @@ jobs:
           export PATH="$(dirname "$compiler"):$PATH"
           at() { echo "$1 at $(( $(date +%s) - JOB_START_EPOCH ))s"; }
           wait "$p_shell" || { cat "$RUNNER_TEMP/acq-shell.log"; exit 1; }
+          export STILLFAIL_NATIVE_INBOX="${RUNNER_TEMP:-/tmp}/natives"
           node scripts/native.ts ensure shell-station:linux-x64 runner:linux-x64 mesh:linux-x64 > "$RUNNER_TEMP/natives.log" 2>&1 || { cat "$RUNNER_TEMP/natives.log"; exit 1; }
           at "natives ready"
           wait "$p_apt" || { cat "$RUNNER_TEMP/apt.log"; exit 1; }
@@ -417,6 +418,7 @@ jobs:
           export PATH="$(dirname "$compiler"):$PATH"
           at() { echo "$1 at $(( $(date +%s) - JOB_START_EPOCH ))s"; }
           wait "$p_shell" || { cat "$RUNNER_TEMP/acq-shell.log"; exit 1; }
+          export STILLFAIL_NATIVE_INBOX="${RUNNER_TEMP:-/tmp}/natives"
           node scripts/native.ts ensure shell-station:linux-x64 runner:linux-x64 mesh:linux-x64 launcher:linux-x64 pion-reader:linux-x64 iroh-relay:linux-x64 > "$RUNNER_TEMP/natives.log" 2>&1 || { cat "$RUNNER_TEMP/natives.log"; exit 1; }
           "$(node scripts/native.ts path iroh-relay linux-x64)/iroh-relay" --dev > "$RUNNER_TEMP/relay.log" 2>&1 &
           at "natives ready"
