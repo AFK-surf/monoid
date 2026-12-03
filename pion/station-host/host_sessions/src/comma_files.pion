@@ -94,7 +94,7 @@ fn comma_said_remember(data : String, eff_ws : String, home_ws : String, key : S
   if key == "" { return }
   let db_path = comma_said_db_path(data, eff_ws, home_ws)
   if eff_ws != "" && eff_ws != home_ws {
-    let _ = station_sys::mkdir_p(data + "/comma-indexes")
+    comma_indexes_dir(data)
   }
   let sdb = match sql_db::Db::create(db_path, wait_ms=2000) {
     Ok(d) => d

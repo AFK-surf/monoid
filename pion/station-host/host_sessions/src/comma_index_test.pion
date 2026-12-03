@@ -110,3 +110,19 @@ test "a page holds at most 200 rows and 60 KiB of them, a short one bringing Com
   let n = match prop(p, "rows") { Arr(rs) => rs.length(); _ => 0 }
   debug_assert(n > 0 && n < 40 && ix_num(p, "through") == n.to_int64() && base_codec::json_stringify(prop(p, "rows")).to_bytes().length() <= 61440, "cut by 60 KiB at a row's revision: " + n.to_string())
 }
+
+test "a chats-only build looks at no Stats row beyond those it gives: none tombstoned" {
+  let db = ix_db()
+  let index = match RevIndex::open(db, "stats_index") { Ok(i) => i; Err(e) => panic(e) }
+  let _ = index.write([("u1", "usage", "{\"day\":\"2026-12-01\"}"), ("t1", "task", "{\"thread\":1}")], fn(_r : base_codec::Json) -> Bool { false })
+  debug_assert(index.write([("t1", "task", "{\"thread\":1,\"title\":\"x\"}")], fn(_r : base_codec::Json) -> Bool { true }, scan=false) == Ok(1), "the given row written, the usage row not looked at though `drop` would take it")
+  debug_assert(match index.since(0L, 10) { Ok(r) => r.length() == 2 && !r[0].removed && !r[1].removed; Err(_) => false }, "nothing tombstoned")
+}
+
+test "a read here moving on has the workspaces' other stations told within a second, a telling already due kept" {
+  let active : Map[String, String] = Map::new()
+  let at = take_active(active, "{\"w1\":{\"at\":1795200000000}}", 0L, 5000L)
+  debug_assert(at == 6000L, "told a second after: " + at.to_string())
+  debug_assert(active.get("w1") == Some("{\"at\":1795200000000}") && active.length() == 1, "what w1's stations are told")
+  debug_assert(take_active(active, "{}", 5500L, 5200L) == 5500L && active.length() == 0, "one already due kept; the reads as they are now replace those before")
+}

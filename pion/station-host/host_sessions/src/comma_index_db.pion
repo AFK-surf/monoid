@@ -121,9 +121,10 @@ fn RevIndex::hold(self : RevIndex, token : Int64, through : Int64) -> Unit {
 
 fn RevIndex::gone(self : RevIndex, token : Int64) -> Unit { let _ = self.held.remove(token) }
 
-// The rows `given` (key -> (kind, json)), written where they changed; a row not given is tombstoned where `drop` says.
+// The rows `given` (key -> (kind, json)), written where they changed; a row not given is tombstoned where `drop` says
+// (`scan`: false looks at none, a chats-only build's Stats rows: stats.ts `write(stats, () => false, () => [])`).
 // Inside the caller's transaction; how many rows changed.
-fn RevIndex::write(self : RevIndex, given : Array[(String, String, String)], drop : (base_codec::Json) -> Bool) -> Result[Int, String] {
+fn RevIndex::write(self : RevIndex, given : Array[(String, String, String)], drop : (base_codec::Json) -> Bool, scan : Bool = true) -> Result[Int, String] {
   let mut rev = self.rev()
   let mut changed = 0
   let keys : Map[String, Bool] = Map::new()
@@ -141,7 +142,7 @@ fn RevIndex::write(self : RevIndex, given : Array[(String, String, String)], dro
     let _ = ix(self.db.run("INSERT INTO " + self.name + " (key, source, kind, rev, json, removed) VALUES (?1, ?2, ?3, ?4, ?5, 0) ON CONFLICT (key) DO UPDATE SET rev = excluded.rev, json = excluded.json, removed = 0", [base_codec::json_str(key), base_codec::json_str(COMMA_SOURCE), base_codec::json_str(kind), sql_db::int64_to_json(rev), base_codec::json_str(json)]))?
     changed = changed + 1
   }
-  let kept = ix(self.db.all("SELECT lower(hex(CAST(key AS BLOB))) AS k, json FROM " + self.name + " WHERE removed = 0", []))?
+  let kept = if scan { ix(self.db.all("SELECT lower(hex(CAST(key AS BLOB))) AS k, json FROM " + self.name + " WHERE removed = 0", []))? } else { [] }
   for k in kept {
     let hex = match sql_db::row_val(k, "k") { Str(s) => s; _ => continue }
     if keys.contains(hex) { continue }

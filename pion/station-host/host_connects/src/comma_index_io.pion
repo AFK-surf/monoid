@@ -36,8 +36,8 @@ pub enum CommaIndexAsk {
 enum IndexStep {
   // the page is sent at this time
   SendAt(Int64)
-  // sent as this request, its answer awaited
-  Asked(String)
+  // sent as this request, its answer awaited until then (surface.ts `ask`: 30 s, after which the sending ends)
+  Asked(String, Int64)
   // Comma holds all; a change after `seen` is waited for, then a second
   Idle
   SettleUntil(Int64)
@@ -92,6 +92,7 @@ fn index_tick(ws_fd : Int64, bridge : CommaBridge, ws : String, connect : String
   for f in follows {
     match f.step {
       Idle => if ver != f.seen { f.seen = ver; f.step = IndexStep::SettleUntil(now + INDEX_SETTLE_MS) }
+      Asked(_, until) if now >= until => f.step = IndexStep::Ended
       SettleUntil(at) if now >= at => match index_ask(bridge, ws, f, connect, INDEX_NEXT_OR_PROBE) {
         Ok(p) if p != "" => { f.page = p; f.step = IndexStep::SendAt(now) }
         _ => f.step = IndexStep::Ended
@@ -106,7 +107,7 @@ fn index_tick(ws_fd : Int64, bridge : CommaBridge, ws : String, connect : String
         if !ws_send_json(ws_fd, base_codec::json_obj([("type", base_codec::json_str("request")), ("id", base_codec::json_str(rid)), ("method", base_codec::json_str(f.method)), ("params", params)])) {
           return (nid, false)
         }
-        f.step = IndexStep::Asked(rid)
+        f.step = IndexStep::Asked(rid, now + COMMA_ASK_TIMEOUT_MS)
       }
       _ => ()
     }
@@ -119,7 +120,7 @@ fn index_answered(bridge : CommaBridge, ws : String, connect : String, follows :
   let rid = j_str(msg, "id")
   for f in follows {
     match f.step {
-      Asked(r) if r == rid => {
+      Asked(r, _) if r == rid => {
         if mtype == "error" {
           // (`rate_limited`: the same page a second later; any other refusal ends it until the next connection)
           f.step = if j_str(msg, "error") == "rate_limited" { IndexStep::SendAt(now + INDEX_RATE_LIMITED_MS) } else { IndexStep::Ended }
