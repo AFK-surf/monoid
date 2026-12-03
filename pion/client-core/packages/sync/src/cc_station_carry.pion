@@ -135,8 +135,18 @@ fn ClientCore::station_presets_forget(self : ClientCore, ws : Option[String]) ->
 
 /// One request of station `st` with a body (`requests.call`), sent only where the station may be read and written now
 /// and its transport mounted (false returned, nothing sent, otherwise); `k` called only while what it was asked under
-/// stands.
-fn ClientCore::station_send_k(self : ClientCore, st : String, method : String, path : String, body : base_codec::Json, label : String, k : (StationGot) -> Unit) -> Bool {
+/// stands, `on_drop` where it moved on before the answer came or before it went (`may` false as its task runs).
+fn ClientCore::station_send_k(
+  self : ClientCore,
+  st : String,
+  method : String,
+  path : String,
+  body : base_codec::Json,
+  label : String,
+  k : (StationGot) -> Unit,
+  on_drop : () -> Unit = fn() -> Unit { () },
+  may : () -> Bool = fn() -> Bool { true },
+) -> Bool {
   if !self.station_read_open(st) || self.write_refused(st).is_some() {
     return false
   }
@@ -150,6 +160,12 @@ fn ClientCore::station_send_k(self : ClientCore, st : String, method : String, p
   let bytes = base_codec::json_stringify(body).to_bytes()
   let headers = [("accept", "application/json"), ("content-type", "application/json")]
   let _ = self.rt.fork_quiet_named(label + ":" + st, fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+    // (looked at again as its task runs: what moved on before it went sends nothing, `on_drop` told)
+    if self.account_epoch != epoch || self.auth.workspace_auth_gen(ws) != gen || !self.station_read_open(st) || !may() {
+      on_drop()
+      fk(effect::Exit::Succeeded(()))
+      return
+    }
     (tr.request_k)(method, path, headers, bytes, fn(ex : effect::Exit[HttpReply]) -> Unit {
       let stands = self.account_epoch == epoch && self.auth.workspace_auth_gen(ws) == gen && self.station_read_open(st)
       if stands {
@@ -168,6 +184,8 @@ fn ClientCore::station_send_k(self : ClientCore, st : String, method : String, p
           effect::Exit::Failed(e) => k(StationGot::NotAnswered(effect_error_text(e)))
           effect::Exit::Interrupted => k(StationGot::NotAnswered("interrupted"))
         }
+      } else {
+        on_drop()
       }
       fk(effect::Exit::Succeeded(()))
     })

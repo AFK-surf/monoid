@@ -3199,7 +3199,7 @@ test "E2E 12: ClientCore wired to packages/views projects chats, chat, workspace
     None => sim_station_must(false, "expected lock")
   }
   match core.handle_wire("{\"id\":106,\"subscribe\":{\"topic\":\"vaults\",\"workspace\":\"ws-views\"},\"keyed\":true}") {
-    Some((txt, _)) => sim_station_must(txt.contains("\"vaults\"") && txt.contains("Personal") && !txt.contains("个人锁"), "vaults view")
+    Some((txt, _)) => sim_station_must(txt.contains("\"vaults\":[]") && !txt.contains("Personal") && !txt.contains("个人锁"), "vaults view: what is held of the vaults alone, never a stand-in account document")
     None => sim_station_must(false, "expected vaults")
   }
 

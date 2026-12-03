@@ -435,6 +435,8 @@ fn ClientCore::apply_lock_chain_for_workspace(
       let ws_chain_changed = cur_state.is_none() || prev_head != v.state.head || !active_same
       if ws_chain_changed {
         self.wake_paused_stations_on_lock_change(target_ws)
+        // (a vault's version told before the lock that takes it came: held now)
+        self.vault_come(target_ws)
       }
       Ok(v)
     }

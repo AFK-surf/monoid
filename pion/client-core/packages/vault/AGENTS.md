@@ -1,7 +1,7 @@
 # Working in `pion/client-core/packages/vault` (for agents)
 
 `vault_core` (its directory `packages/vault`; the rules' own package is `vault`): the vault's cryptography, its checks,
-its sign-in's pure half, what it keeps on the device and its words, 1:1 with `client/core-ts/src/vault/{crypto,lock-check,verified,oauth}.ts`, `client/core-ts/src/vault-words.ts` and the records `client/core-ts/src/views/vault.ts` keeps. No IO, no clock, no state of its own but `VerifiedCache`; it builds for `wasm32`.
+its sign-in's pure half, what it keeps on the device and its words, 1:1 with `client/core-ts/src/vault/{crypto,lock-check,verified,oauth}.ts`, `client/core-ts/src/vault-words.ts`, the records `client/core-ts/src/views/vault.ts` keeps, what a call gives an item there (`given.pion`) and its pages' rows (`shown.pion`, made of what they are given, times said already). No IO, no clock, no state of its own but `VerifiedCache`; it builds for `wasm32`.
 
 - It is the one place of these: `sync`'s `lock_bridge.pion` and `views`' `lock_view_crypto.pion` / `vault_crypto_view.pion` only hand on to it. Never write a signature check, a seal, a context or a key derivation anywhere else in `pion/client-core`.
 - Two lock cryptographies, as the TypeScript core has them: a workspace's own chain is checked by `lock_crypto` (`lock-check.ts`: passkeys, ES256, a signature's hex read as `parseInt` pairs); a person's own lock, a moved workspace's state and roster, its statements and its hand-over by `person_lock_crypto` (`personal-lock.ts` `crypto`, which `lock-moved.ts`, `lock-statements.ts` and `lock-handover.ts` use too: Ed25519 alone, lower-case hex alone). Never hand a person's log to `lock_crypto`.
