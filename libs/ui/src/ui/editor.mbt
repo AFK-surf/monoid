@@ -2182,6 +2182,7 @@ let field_sets : Ref[Array[(EditorState, (String) -> Array[WordsSet])]] = Ref([]
 ///|
 fn field_sets_forget() -> Unit {
   field_sets.val = []
+  field_rooms_forget()
 }
 
 ///|

@@ -70,7 +70,7 @@ pub fn drive_time(ms : Int64, now_ms : Int64, utc_offset_min : Int) -> String {
 }
 
 /// A folder's entries in words (`driveCount`).
-pub fn drive_count(folders : Int, files : Int, lang : String) -> String {
+pub fn drive_count(folders : Int, files : Int, lang : String, hidden_only : Bool = false) -> String {
   let parts : Array[String] = []
   if folders > 0 {
     parts.push(i18n::tr(lang, "core-logic.drive.folders", [("n", folders.to_string())]))
@@ -80,6 +80,8 @@ pub fn drive_count(folders : Int, files : Int, lang : String) -> String {
   }
   if parts.length() > 0 {
     parts.join(" · ")
+  } else if hidden_only {
+    i18n::tr(lang, "core-logic.drive.noVisible")
   } else {
     i18n::tr(lang, "core-logic.drive.empty")
   }

@@ -19,6 +19,8 @@ base_codec = { path = "../../base/packages/base_codec" }
 lock = { path = "../../rules/packages/lock" }
 form = { path = "../../rules/packages/form" }
 station_rules_bridge = { path = "../../station-main/packages/station_rules_bridge" }
+station_devices = { path = "../../station-main/packages/station_devices" }
+proc = { workspace = true }
 crypto = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "crypto-v0.4.1", subdir = "packages/crypto" }
 net = { git = "https://github.com/AFK-surf/pion.git", rev = "1e29d9e1f0b61af3386d70aba2cde128fd3f316a", subdir = "std/net" }
 http = { git = "https://github.com/AFK-surf/pion.git", rev = "1e29d9e1f0b61af3386d70aba2cde128fd3f316a", subdir = "std/http" }

@@ -216,8 +216,9 @@ fn drain_and_emit(sess : RuntimeSession) -> Option[Int64] {
         Some(changed_chat_keys)
       }
       emit_topic_refresh(sess, "chats", changed_keys=ck_opt)
-      // (a chat's sub-chats are of its rows: `views.ts` `#chatSubchats`' sources)
+      // (a chat's sub-chats are of its rows: `views.ts` `#chatSubchats`' sources; so are where a shared thing goes)
       emit_topic_refresh(sess, "chatSubchats")
+      emit_topic_refresh(sess, "shareIn")
       // (what the chats are filed under and tagged with, counted from them)
       emit_topic_refresh(sess, "projects")
       emit_topic_refresh(sess, "project")
@@ -230,6 +231,11 @@ fn drain_and_emit(sess : RuntimeSession) -> Option[Int64] {
     if refresh_stations {
       emit_topic_refresh(sess, "stations")
       emit_topic_refresh(sess, "settings")
+      // (a shared thing's sheet lists the stations up: `share-in.ts` `#stations`)
+      emit_topic_refresh(sess, "shareIn")
+      // (the connects' list is made of each station's overview; a typed path finds a station's drive: `views.ts`
+      // `#connects`, `browse.ts` `stations`)
+      emit_topic_refresh(sess, "connects")
       // (the forms read their station's overview: `forms.ts` `overviewOf`)
       emit_form_topics_refresh(sess)
     }
@@ -275,12 +281,20 @@ fn drain_and_emit(sess : RuntimeSession) -> Option[Int64] {
   if choose_touched {
     emit_topic_refresh(sess, "newChat")
     emit_topic_refresh(sess, "pick")
+    // (a preset's page reads the person's records and the pick of one; a shared thing's sheet, where new chats start)
+    emit_topic_refresh(sess, "preset")
+    emit_topic_refresh(sess, "shareIn")
     // (a wizard's model control changed: where its bot was made by scanning, the connect is added, `hooks.ready`)
     sess.core.forms_station_changed("")
   }
   // a form changed, or what it reads did (its station's overview, the model control of the connect being added)
   if sess.core.take_forms_touched() || choose_touched {
     emit_form_topics_refresh(sess)
+  }
+  // the faces' files, the files' tabs, where a drive's files were left, a shared thing's sheet and the composer it
+  // went into (`cc_fonts.pion`, `cc_files_place.pion`, `cc_share_in.pion`)
+  for name in sess.core.take_device_touched() {
+    emit_topic_refresh(sess, name)
   }
   // what changed in still.fail read, or what the device said or saw of it (`cc_changelog.pion`)
   if sess.core.take_changelog_touched() {

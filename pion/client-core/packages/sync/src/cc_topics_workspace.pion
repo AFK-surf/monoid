@@ -193,6 +193,7 @@ fn ClientCore::evaluate_prefs_topic(self : ClientCore, id : Int64, topic : proto
     device_app=self.device_app,
     device_locale=self.device_locale,
     device_phone=self.device_phone,
+    font_origin_of=self.cloud_origin,
   ) {
     sql::SqlResult::Ok(j) => return Some(protocol::CoreEvent::Value(id, j, None))
     sql::SqlResult::Err(e) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))

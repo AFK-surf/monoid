@@ -100,6 +100,12 @@ pub struct ClientCore {
   mut feedback_touched : Bool
   // links' cards of screens and terminals, jobs' logs, connections' figures, previews (cc_station_cards.pion)
   station_cards : StationCardsState
+  // the faces' files, where a drive's files were left, and the topics they tell (cc_fonts.pion, cc_files_place.pion)
+  device_pages : DevicePages
+  // a station's files as they are browsed: places, trees, widths (cc_drive_browse.pion)
+  browse_held : present::BrowseHeld
+  // what a UI said of itself (cc_calls_client.pion)
+  client_reports : ClientReports
   // the transcripts read as shown, the sessions' live views, details and lists (cc_transcript.pion): the account's
   transcripts : TranscriptState
   // jobs over kept few and the cards of those not held read (cc_jobs_kept.pion): the account's
@@ -324,6 +330,9 @@ pub fn ClientCore::new(
     chat_page_reads: ChatPagesState::new(),
     feedback_touched: false,
     station_cards: StationCardsState::new(),
+    device_pages: DevicePages::new(),
+    browse_held: present::BrowseHeld::new(),
+    client_reports: ClientReports::new(rt.now()),
     transcripts: TranscriptState::new(),
     jobs_kept: JobsKeptState::new(),
     history: HistoryState::new(),

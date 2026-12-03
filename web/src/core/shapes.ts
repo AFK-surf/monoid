@@ -305,7 +305,7 @@ export interface Job {
 }
 
 /** An action keys do (keymap.ts ACTIONS). */
-export type KeyActionName = "chat.switch" | "chat.new" | "chat.prev" | "chat.next" | "sidebar.toggle" | "nav.back" | "nav.forward" | "settings" | "shortcuts" | "zoom.in" | "zoom.out" | "zoom.reset" | "composer.focus" | "composer.file" | "chat.stop" | "chat.history" | "chat.jobs" | "chat.screen" | "chat.latest" | "chat.find" | "chat.outline" | "chat.said.prev" | "chat.said.next" | "chat.archive" | "panel.close" | "panel.tab.close" | "panel.tab.reopen" | "panel.tab.prev" | "panel.tab.next" | "files.preview";
+export type KeyActionName = "chat.switch" | "chat.new" | "chat.prev" | "chat.next" | "sidebar.toggle" | "nav.back" | "nav.forward" | "settings" | "shortcuts" | "zoom.in" | "zoom.out" | "zoom.reset" | "composer.focus" | "composer.file" | "chat.stop" | "chat.history" | "chat.jobs" | "chat.screen" | "chat.latest" | "chat.find" | "chat.outline" | "chat.said.prev" | "chat.said.next" | "composer.recall.older" | "composer.recall.newer" | "chat.archive" | "panel.close" | "panel.tab.close" | "panel.tab.reopen" | "panel.tab.prev" | "panel.tab.next" | "files.preview";
 
 /** Where an action works: anywhere in the app, in a chat, or in a folder of the files. */
 export type KeyGroupName = "global" | "chat" | "files";

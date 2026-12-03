@@ -362,15 +362,15 @@ test "stage, 大屏 keyboard and mouse in a tall and a short window, touch in a 
     out.push("(\{at.0}, \{at.1}, \{at.2}): \{stage_said(t)}")
     drawn.push(stage_drawn())
   }
-  // (as main has it, 435d3ba8, its buttons 0.2 wider since a small icon's strokes are (sf/icons.mbt stroke_k); the looks each their picture drawn small, 2026-11-02; 34 of them since 千恋＊万花's: their
+  // (as main has it, 435d3ba8, its buttons as wide again since a small icon's strokes go as its size (they were 0.2 wider while sf/icons.mbt widened them); the looks each their picture drawn small, 2026-11-02; 34 of them since 千恋＊万花's: their
   // strip as wide as the picture is laid out, from its start, scrolled, the stage as wide; in sets since, their names
   // over the strip: the stage a line taller where the window has the room, 840 by 1100; its line where it is drawn,
   // as large, since the picture is made as nodes: its old body's words were said where they were laid out)
   assert_eq(out, [
-    "(1440, 1000, 0): dialog Some((分享卡片, (540, 24, 360, 952))) line [(576.3, 703.5, 287.4, 19.3)] look Some((540, 799.2, 78, 124.8)) close Some((639.2, 944, 54, 32)) copy Some((701.2, 944, 99.6, 32)) save None squeeze 0",
-    "(1280, 640, 0): dialog Some((分享卡片, (460, 24, 360, 592))) line [(568, 364.2, 143.9, 9.7)] look Some((460, 439.2, 78, 124.8)) close Some((559.2, 584, 54, 32)) copy Some((621.2, 584, 99.6, 32)) save None squeeze 0",
-    "(840, 1100, 1): dialog Some((分享卡片, (240, 43.2, 360, 1013.6))) line [(264, 780.8, 312, 21)] look Some((240, 880, 78, 124.8)) close Some((325.4, 1024.8, 58, 32)) copy None save Some((391.4, 1024.8, 123.2, 32)) squeeze 0",
-    "(390, 844, 2): dialog Some((分享卡片, (24, 24, 342, 796))) line [(82.4, 556.5, 225.2, 15.2)] look Some((15, 643.2, 78, 124.8)) close Some((100.4, 788, 58, 32)) copy None save Some((166.4, 788, 123.2, 32)) squeeze 0",
+    "(1440, 1000, 0): dialog Some((分享卡片, (540, 24, 360, 952))) line [(576.3, 703.5, 287.4, 19.3)] look Some((540, 799.2, 78, 124.8)) close Some((639.3, 944, 54, 32)) copy Some((701.3, 944, 99.3, 32)) save None squeeze 0",
+    "(1280, 640, 0): dialog Some((分享卡片, (460, 24, 360, 592))) line [(568, 364.2, 143.9, 9.7)] look Some((460, 439.2, 78, 124.8)) close Some((559.3, 584, 54, 32)) copy Some((621.3, 584, 99.3, 32)) save None squeeze 0",
+    "(840, 1100, 1): dialog Some((分享卡片, (240, 43.2, 360, 1013.6))) line [(264, 780.8, 312, 21)] look Some((240, 880, 78, 124.8)) close Some((325.5, 1024.8, 58, 32)) copy None save Some((391.5, 1024.8, 123, 32)) squeeze 0",
+    "(390, 844, 2): dialog Some((分享卡片, (24, 24, 342, 796))) line [(82.4, 556.5, 225.2, 15.2)] look Some((15, 643.2, 78, 124.8)) close Some((100.5, 788, 58, 32)) copy None save Some((166.5, 788, 123, 32)) squeeze 0",
   ])
   assert_eq(drawn, [true, true, true, true])
 }
@@ -390,16 +390,16 @@ test "stage, 大屏 keyboard and mouse: the window made shorter and taller again
     out.push("\{h}: \{stage_said(t)}")
     ink.push("\{h}: \{stage_ink(t, 1280.0, h)}")
   }
-  // (as main has it, 435d3ba8, its buttons 0.2 wider since a small icon's strokes are (sf/icons.mbt stroke_k); the looks each their picture drawn small, 2026-11-02; 34 of them since 千恋＊万花's: their
+  // (as main has it, 435d3ba8, its buttons as wide again since a small icon's strokes go as its size (they were 0.2 wider while sf/icons.mbt widened them); the looks each their picture drawn small, 2026-11-02; 34 of them since 千恋＊万花's: their
   // strip as wide as the picture is laid out, from its start, scrolled, the stage as wide; its line where it is drawn, as large,
   // since the picture is made as nodes: its old body's words were said where they were laid out)
   assert_eq(out, [
-    "800: dialog Some((分享卡片, (460, 24, 360, 752))) line [(536.1, 515, 207.7, 14)] look Some((460, 599.2, 78, 124.8)) close Some((559.2, 744, 54, 32)) copy Some((621.2, 744, 99.6, 32)) save None squeeze 0",
-    "560: dialog Some((分享卡片, (460, 24, 360, 512))) line [(584, 288.8, 112, 7.5)] look Some((460, 359.2, 78, 124.8)) close Some((559.2, 504, 54, 32)) copy Some((621.2, 504, 99.6, 32)) save None squeeze 0",
-    "800: dialog Some((分享卡片, (460, 24, 360, 752))) line [(536.1, 515, 207.7, 14)] look Some((460, 599.2, 78, 124.8)) close Some((559.2, 744, 54, 32)) copy Some((621.2, 744, 99.6, 32)) save None squeeze 0",
+    "800: dialog Some((分享卡片, (460, 24, 360, 752))) line [(536.1, 515, 207.7, 14)] look Some((460, 599.2, 78, 124.8)) close Some((559.3, 744, 54, 32)) copy Some((621.3, 744, 99.3, 32)) save None squeeze 0",
+    "560: dialog Some((分享卡片, (460, 24, 360, 512))) line [(584, 288.8, 112, 7.5)] look Some((460, 359.2, 78, 124.8)) close Some((559.3, 504, 54, 32)) copy Some((621.3, 504, 99.3, 32)) save None squeeze 0",
+    "800: dialog Some((分享卡片, (460, 24, 360, 752))) line [(536.1, 515, 207.7, 14)] look Some((460, 599.2, 78, 124.8)) close Some((559.3, 744, 54, 32)) copy Some((621.3, 744, 99.3, 32)) save None squeeze 0",
   ])
   // (what it paints: its night over the window, the picture as large as it is drawn)
-  // (as main has it, 435d3ba8, its buttons 0.2 wider since a small icon's strokes are (sf/icons.mbt stroke_k); the looks each their picture drawn small, 2026-11-02; the stage's own words alone since
+  // (as main has it, 435d3ba8, its buttons as wide again since a small icon's strokes go as its size (they were 0.2 wider while sf/icons.mbt widened them); the looks each their picture drawn small, 2026-11-02; the stage's own words alone since
   // the looks are in sets (main counted the page's under the picture too: 360 and 336, the stage's 327 both): the
   // picture a line smaller for the sets' names, all of its words in it)
   assert_eq(ink, [

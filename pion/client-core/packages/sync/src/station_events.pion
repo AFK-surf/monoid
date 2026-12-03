@@ -797,6 +797,9 @@ pub struct StationEvents {
   mut overview_unread : Bool
   // the stream (`stream_epoch`) whose `GET /overview` is out
   mut overview_fetch : Option[Int64]
+  /// Why its overview's read was refused (its status and what it said), while none came since: what the `connects`
+  /// list says of it (`views.ts` `connectsPartOf`'s `err`).
+  pub mut overview_refused : Option[(Int, Bytes)]
   mut stream_epoch : Int64
   mut stream_fiber : Option[effect::Fiber[Unit]]
   mut active_stream_fiber : Option[effect::Fiber[Unit]]
@@ -884,6 +887,7 @@ pub fn StationEvents::new(
     paused_for_admission: false,
     overview_unread: false,
     overview_fetch: None,
+    overview_refused: None,
     stream_epoch: 1L,
     stream_fiber: None,
     active_stream_fiber: None,
@@ -1121,6 +1125,7 @@ pub fn StationEvents::resume_after_admission(self : StationEvents, rt : effect::
 /// and bump `stream_epoch` so late callbacks from prior streams are discarded.
 pub fn StationEvents::reset_state(self : StationEvents) -> Unit {
   self.stream_epoch += 1L
+  self.overview_refused = None
   self.clear_handover()
   self.heard_at = -1L
   self.last_event_id = None

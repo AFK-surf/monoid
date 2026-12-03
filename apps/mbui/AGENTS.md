@@ -2,6 +2,8 @@
 
 still.fail's single app on every platform (`apps/mbui/README.md`), in MoonBit on `libs/ui` (unpinned, changed in the same PR). `libs/ui/AGENTS.md` applies here too.
 
+Every beta channel ships the pure-Pion UI instead (`pion/app`, `STILLFAIL_UI=pion`: `pipeline.yml`'s `WEB_UI`, `DESKTOP_UI`, `WIN_UI` and `android`, `mbui-testflight.yml`'s `ui`, `preview.yml`'s `LINUX_UI`); stable ships this one. New features and performance work go to the Pion app first and are verified there (`pion/app/AGENTS.md`); bring them here where that is easy, and never hold the Pion change back for this app.
+
 Narrower rules:
 
 - `apps/mbui/src/sfbase/AGENTS.md`: data readiness, SWR, open gates, kept roots, workspace switch < 300 ms, ahead reads, `press_wait`, beside-chat tabs, topics, feature registry

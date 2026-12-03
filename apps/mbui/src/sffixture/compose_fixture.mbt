@@ -42,6 +42,10 @@ pub(all) struct FixWrite {
   mut version : Int
   /// what `composer.take` took (words, quotes, files), for `composer.restore`
   mut taken : (String, Array[Json], Array[Json])?
+  /// taken with words of their own (`composer.take`'s `text`): put back, its quotes and files alone
+  mut taken_kept : Bool
+  /// what the composer's history has changed (`composer.recall`)
+  recall : Map[String, Json]
 }
 
 ///|
@@ -62,6 +66,8 @@ pub fn fix_write(f : Fixture, key : String) -> FixWrite {
         error: "",
         version: 0,
         taken: None,
+        taken_kept: false,
+        recall: {},
       }
       fix_writes[key] = w
       // its files up already, as the core keeps them in the draft (after what a screen put in first: a station's file,
@@ -228,10 +234,28 @@ pub fn fix_compose_call(f : Fixture, name : String, params : Json) -> Result[Jso
       w.starting = flag(p, "starting")
       changed()
     }
+    "composer.recall" => {
+      match field(p, "edits") {
+        Some(Object(m)) => {
+          w.recall.clear()
+          for k, x in m {
+            w.recall[k] = x
+          }
+        }
+        _ => ()
+      }
+      Some(Ok({ "version": Json::number(w.version.to_double()), "edits": Json::object(w.recall) }))
+    }
     "composer.take" => {
       let files = fix_composers.get(key).unwrap_or([])
-      w.taken = Some((w.text, w.quotes, files))
-      let taken = w.text.trim(chars=" \n\t").to_owned()
+      // (words of their own: the draft's left as they are, composer.ts take's `text`)
+      let own = match field(p, "text") {
+        Some(String(t)) => Some(t)
+        _ => None
+      }
+      w.taken = Some((own.unwrap_or(w.text), w.quotes, files))
+      w.taken_kept = own is Some(_)
+      let taken = own.unwrap_or(w.text).trim(chars=" \n\t").to_owned()
       // As the core does (composer.ts sentQuote and upOnce): each quote names its own file, and a file quoted more
       // than once goes with the message only once. The draft's quote ids do not go with the message.
       let sent = files.filter(fn(f) { field(Some(f), "link") is None && text(field(Some(f), "ref"), "mode") != "path" })
@@ -271,8 +295,10 @@ pub fn fix_compose_call(f : Fixture, name : String, params : Json) -> Result[Jso
           None => None
         }
       })
-      w.text = ""
-      w.rev += 1
+      if own is None {
+        w.text = ""
+        w.rev += 1
+      }
       w.quotes = []
       w.focus = ""
       w.error = ""
@@ -301,6 +327,14 @@ pub fn fix_compose_call(f : Fixture, name : String, params : Json) -> Result[Jso
     }
     "composer.restore" =>
       match w.taken {
+        Some((_, quotes, files)) if w.taken_kept => {
+          w.taken = None
+          w.taken_kept = false
+          w.quotes = w.quotes + quotes
+          fix_composers[key] = fix_composers.get(key).unwrap_or([]) + files
+          w.error = text(p, "error")
+          said_back(changed(), true)
+        }
         // (with unlessWritten, only while nothing new is written there: composer.ts restore)
         Some(_) if flag(p, "unlessWritten") &&
           (w.text.trim(chars=" \n\t").to_owned() != "" ||

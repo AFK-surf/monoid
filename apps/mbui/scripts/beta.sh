@@ -90,9 +90,13 @@ released() {
   [ -z "$n" ] || git -C "$REPO" rev-list --reverse HEAD | sed -n "${n}p"
 }
 changed() {
-  local prev
+  local prev src=("${APP_SRC[@]}")
   prev=$(released "$1")
-  if [ -n "$prev" ] && git -C "$REPO" diff --quiet --no-renames "$prev" HEAD -- "${APP_SRC[@]}"; then echo no; else echo yes; fi
+  # (an app whose UI is the pure-Pion one, STILLFAIL_UI=pion, is made of pion/app and pion/ui too, their invar pin and
+  # the pionc they are built with)
+  [ "${STILLFAIL_UI:-mbui}" != pion ] || src+=(pion/app/packages pion/app/scripts pion/app/pion.toml pion/app/pion.lock
+    pion/ui/packages pion/ui/pion.toml pion/ui/pion.lock pion/tools/mbt2pion-monoid/manifest.toml)
+  if [ -n "$prev" ] && git -C "$REPO" diff --quiet --no-renames "$prev" HEAD -- "${src[@]}"; then echo no; else echo yes; fi
 }
 
 # The latest MoonBit, in $C/moon/<its ETag's hash>, MBUI_TOOLS=$C/tools (tools/moon: that one) for mbui's env.sh: the
@@ -351,8 +355,14 @@ linux() {
   local MBUI_DIR
   MBUI_DIR=$(sh "$A/scripts/mbui.sh")
   . "$MBUI_DIR/scripts/env.sh"
-  dir=$MBUI_DIR/out/linux/app/$(cd "$MBUI_DIR/out/linux/app" && pkg_build stillfail native release)
-  [ -f "$dir/stillfail.exe" ] || { echo "beta: no stillfail.exe in $dir (linux.sh build, put)" >&2; exit 1; }
+  # (STILLFAIL_UI=pion: the pure-Pion UI's program, linux.sh's out/pion-ui/linux/stillfail, as mbui's is tarred)
+  local exe
+  if [ "${STILLFAIL_UI:-mbui}" = pion ]; then
+    dir=$A/out/pion-ui/linux exe=$A/out/pion-ui/linux/stillfail
+  else
+    dir=$MBUI_DIR/out/linux/app/$(cd "$MBUI_DIR/out/linux/app" && pkg_build stillfail native release) exe=$dir/stillfail.exe
+  fi
+  [ -f "$exe" ] || { echo "beta: no $exe (linux.sh build, put)" >&2; exit 1; }
   icon=$A/linux/AppIcon-$(sha256sum "$A/scripts/mac-icon.swift" | cut -c1-12).png
   [ -f "$icon" ] || { echo "beta: no $icon (scripts/mac-icon.swift changed: swift scripts/mac-icon.swift --png $icon, on a Mac)" >&2; exit 1; }
   arch=$(uname -m | sed 's/x86_64/x64/; s/aarch64/arm64/')
@@ -361,7 +371,7 @@ linux() {
   [ "$arch" = x64 ] || part=linux-$arch
   stage=$C/linux-stage/still.fail-mbui
   rm -rf "$C/linux-stage" && mkdir -p "$stage"
-  cp "$dir/stillfail.exe" "$stage/stillfail"
+  cp "$exe" "$stage/stillfail"
   cp "$dir"/lib*.so* "$dir/core.hbc" "$A/linux/install.sh" "$stage/"
   cp "$icon" "$stage/icon.png"
   echo "0.1.$n" > "$stage/VERSION"
