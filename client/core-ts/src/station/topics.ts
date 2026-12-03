@@ -227,6 +227,9 @@ export class StationTopics implements Owner {
     // An agent's session its station's list has not: read now, what it is or that the station has none (sync.ts
     // `unlisted`).
     if (topic.topic === "session") this.#sync.unlisted(station, topic.key as string);
+    // A job's card none of which is held (one over its station told of before, or let go of here): read now (sync.ts
+    // `jobUnheld`).
+    if (topic.topic === "job" && typeof topic.id === "string") this.#sync.jobUnheld(station, topic.id);
     // Shown: read from now on (`resume`); let go for room before, it is the sync's again from now on.
     if (topic.topic === "live") this.#core.data.opened("transcript", station, topic.key as string, true);
     if (topic.topic === "net" || topic.topic === "way") this.#sampleNet(station, topic.topic);
@@ -356,8 +359,7 @@ export class StationTopics implements Owner {
         link !== undefined &&
         !link.errors.has(topicKey(topic)) &&
         !down(link.state) &&
-        !link.jobsRead &&
-        !(link.state.state !== "online" && this.#core.data.listed(topic.station, "jobs"))
+        ((!link.jobsRead && !(link.state.state !== "online" && this.#core.data.listed(topic.station, "jobs"))) || this.#sync.jobAsked(topic.station, topic.id))
       );
     }
     return false;
@@ -530,14 +532,18 @@ export class StationTopics implements Owner {
       }
       case "job": {
         // Held: what is held goes out (the store reads it). Nothing held: a station down or not in the list says so at
-        // once, and one up whose jobs' list was answered on this link has no such job (gone, or never its): an answer
-        // either way, so what waits for it (a card in a chat as it opens: the app's chat_opens) waits only while it can
-        // come soon; till that list is answered, nothing (it comes within a lateness). The station up again, its list
-        // answered, or the job told, makes it again.
-        if (error) return { err: error };
+        // once; one up whose jobs' list was answered on this link is asked for the job itself (sync.ts `jobUnheld`: one
+        // over is held only while among the latest kept), and its no (or a list answered before, the link not up yet)
+        // says it is gone: an answer either way, so what waits for it (a card in a chat as it opens: the app's
+        // chat_opens) waits only while it can come soon; till that list is answered, nothing (it comes within a
+        // lateness). The station up again, its list answered, or the job told, makes it again.
         const name = this.#core.views.stationName(station);
+        // (its station has none: gone, as one not in its list is)
+        if (error) return { err: error.status === 404 ? new CoreError("not_found", t("core-views.station.job_gone", { name })) : error };
         if (!link) return { err: new CoreError("not_found", t("core-views.station.not_listed")) };
         if (down(link.state)) return { err: new CoreError("offline", downWords(link.state, name)) };
+        // (being read, not held: `jobUnheld`)
+        if (typeof topic.id === "string" && this.#sync.jobAsked(station, topic.id)) return undefined;
         // Its list answered here before and the link not up yet (waking, coming back): what that list said holds till
         // the stream tells otherwise, so a job not in it is gone, not one to wait on.
         if (link.jobsRead || (link.state.state !== "online" && this.#core.data.listed(station, "jobs"))) return { err: new CoreError("not_found", t("core-views.station.job_gone", { name })) };
