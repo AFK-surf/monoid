@@ -953,13 +953,25 @@ fn ClientCore::personal_pin_k(
     match r {
       Ok(_) => write_chain()
       Err(e) => {
-        // (the aside not written, the chain never asked: the pin taken back here, while it is still the one pinned)
+        // (the aside not written, the chain never asked: the pin taken back here, while it is still the one pinned; one
+        // not taken back waits, chain and aside, to be written again whichever account is mounted)
         if rollback && person_lock_entries_fingerprint(self.person_lock_entries) == pinned_fp {
           self.person_lock_entries = was
           self.person_lock_aside = had
           self.refresh_all_moved_effective()
           self.wake_paused_stations_on_lock_change("")
           self.pair_told(false, true)
+        } else if !rollback && person_lock_entries_fingerprint(self.person_lock_entries) == pinned_fp {
+          let w = self.person_write_of(sub)
+          w.latest = self.person_lock_entries.copy()
+          w.aside = self.person_lock_aside.copy()
+          w.deleting = false
+          w.kept = false
+          w.aside_kept = false
+          w.rollback_to = None
+          if w.writing {
+            w.again = true
+          }
         }
         k(Err(personal_err("storage", e)))
       }
