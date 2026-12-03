@@ -418,11 +418,26 @@ fn ClientCore::choose_save(self : ClientCore, station : String, of_name : String
         Some(base_codec::Json::Arr(xs)) => if xs.length() > 1 { bind.push(("profiles", base_codec::json_arr(xs))) }
         _ => ()
       }
-      // (Workers' own run always names its runtime: none may be kept yet)
+      // (Workers' own run always names its runtime: none may be kept yet; picked back to the connect's own, they follow
+      // it again)
       if worker || !present::cj_eq(present::cj_at(next, "runtime"), present::cj_at(value, "runtime")) {
         bind.push(("runtime", present::cj_at(next, "runtime")))
       }
-      let input = base_codec::json_obj([(if worker { "workerBind" } else { "bind" }, base_codec::json_obj(bind))])
+      let follows = if worker {
+        match self.choose_now_of(station, present::ChooseOf::Connect(cid, false)) {
+          Ok(Some(n)) => present::choose_same_run(next, n.value)
+          _ => false
+        }
+      } else {
+        false
+      }
+      let input = if !worker {
+        base_codec::json_obj([("bind", base_codec::json_obj(bind))])
+      } else if follows {
+        base_codec::json_obj([("workerBind", base_codec::Json::Null)])
+      } else {
+        base_codec::json_obj([("workerBind", base_codec::json_obj(bind))])
+      }
       ChooseSaved::Op("connect.put", base_codec::json_obj([("station", base_codec::json_str(station)), ("id", base_codec::json_str(cid)), ("input", input)]), None)
     }
   }

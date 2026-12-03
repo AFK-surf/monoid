@@ -1675,7 +1675,7 @@ test("a connect can switch runtime through its model control when its station su
   core.close();
 });
 
-test("a Comma connect's Workers get a model control of their own (connect-worker:), from bind until set, saved as workerBind", async () => {
+test("a Comma connect's Workers get a model control of their own (connect-worker:), from bind until set, saved as workerBind, cleared when picked back to bind", async () => {
   const comma = (id: string, workerBind: J) => ({ id, name: id, kind: "comma", mode: "multi-session", requireMention: true, enabled: true, bind: { runtime: "claude", model: "claude-opus-5-5", effort: "high" }, workerBind, connection: { state: "connected" }, slack: { appToken: "", botToken: "" }, sessions: 0 });
   const { host, core } = await started({
     ...base(),
@@ -1689,6 +1689,7 @@ test("a Comma connect's Workers get a model control of their own (connect-worker
       ],
       profiles: [profile("p2", "claude", ["claude-opus-5-5"], true, 80), profile("p3", "codex", ["gpt-6-astra"], true, 0)],
     },
+    "PUT /connects/c1": { ok: true },
     "PUT /connects/c2": { ok: true },
   });
   const ui = core.connect();
@@ -1710,6 +1711,11 @@ test("a Comma connect's Workers get a model control of their own (connect-worker
   await ask(host, core, ui, 6, "pick.save", { station: "ws/st", of: "connect-worker:c2" });
   const put = host.requests.filter((r) => r.method === "PUT" && r.url.endsWith("/admin/api/connects/c2")).map((r) => JSON.parse(new TextDecoder().decode(r.body!)));
   assert.deepEqual(put, [{ workerBind: { model: "claude-opus-5-5", effort: "low", profile: null, runtime: "claude" } }]);
+  // Picked back to the connect's own run: its Workers follow it again (workerBind cleared).
+  await ask(host, core, ui, 8, "pick.set", { station: "ws/st", of: "connect-worker:c1", model: "claude-opus-5-5", runtime: "claude", effort: "high" });
+  await ask(host, core, ui, 9, "pick.save", { station: "ws/st", of: "connect-worker:c1" });
+  const back = host.requests.filter((r) => r.method === "PUT" && r.url.endsWith("/admin/api/connects/c1")).map((r) => JSON.parse(new TextDecoder().decode(r.body!)));
+  assert.deepEqual(back, [{ workerBind: null }]);
   core.close();
 });
 

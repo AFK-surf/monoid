@@ -842,32 +842,43 @@ test "Comma: a connect's page says Comma's words, no way of making sessions and 
 }
 
 ///|
-test "Comma: a connect's Workers on a model of their own, switched under its model and back; none for a Slack or Feishu connect" {
+test "Comma: a connect's Workers' model under its own, picked in one step and back; none for a Slack, Feishu or group connect" {
   for w in [390.0, 1280.0] {
     let t = settings_tester("connect:ws1/st1#k1", mode="settings-connect-comma", w~)
     let said = fn() { t.words().map(fn(x) { x.0 }).join("|") }
-    // off: the switch under the model, the Workers' own model not shown
-    assert_true(t.query(Switch, label="Worker 单独设置模型") is Some(_), msg="its switch at \{w}: " + said())
-    assert_true(t.find("Worker 模型") is None, msg="no Worker model while off at \{w}")
-    assert_true(t.find("GPT-6.2 Sol") is None)
-    assert_true(t.find("模型").unwrap().1 < t.find("Worker 单独设置模型").unwrap().1, msg="under its model at \{w}")
-    // on: the connect's run asked for its Workers, their own model (a control of its own) under the switch
-    t.click(Switch, label="Worker 单独设置模型")
+    // the Workers' model under the connect's, the same till picked: no switch, no words of its own
+    let worker_y = t.find("Worker 模型").unwrap().1
+    assert_true(t.words().iter().find_first(fn(x) { x.0 == "模型" }).unwrap().2 < worker_y, msg="under its model at \{w}: " + said())
+    assert_true(t.query(Switch) is None, msg="no switch at \{w}")
+    let worker_value = fn(name : String) {
+      t.words().iter().find_first(fn(x) { x.0 == name && (x.2 - worker_y).abs() < 30.0 })
+    }
+    assert_true(worker_value("Opus 5.5") is Some(_), msg="the connect's model at \{w}: " + said())
+    // picked in one step: its control's panel, another model
+    let (_, x, y, ww, hh, _) = worker_value("Opus 5.5").unwrap()
+    t.tap(x + ww / 2.0, y + hh / 2.0)
     t.run_for(@ui.move_most_ms)
-    assert_true(t.find("Worker 模型") is Some(_), msg="its Worker model at \{w}: " + said())
-    assert_true(t.find("GPT-6.2 Sol") is Some(_), msg="the Workers' own model at \{w}: " + said())
-    assert_true(t.find("Worker 单独设置模型").unwrap().1 < t.find("Worker 模型").unwrap().1)
-    assert_true(t.find("已开启 Worker 单独设置模型") is Some(_), msg="told at \{w}: " + said())
-    // off again: back to the connect's model
-    t.click(Switch, label="Worker 单独设置模型")
+    t.tap_text("GPT-6.2 Sol")
     t.run_for(@ui.move_most_ms)
-    assert_true(t.find("Worker 模型") is None, msg="its Worker model gone at \{w}: " + said())
-    assert_true(t.find("GPT-6.2 Sol") is None)
+    assert_true(worker_value("GPT-6.2 Sol") is Some(_), msg="the Workers' own at \{w}: " + said())
+    // and back to the connect's: they follow it again
+    let (_, x2, y2, w2, h2, _) = worker_value("GPT-6.2 Sol").unwrap()
+    t.tap(x2 + w2 / 2.0, y2 + h2 / 2.0)
+    t.run_for(@ui.move_most_ms)
+    let model_y = t.words().iter().find_first(fn(x) { x.0 == "模型" }).unwrap().2
+    // (the panel's models' list: its Opus 5.5 is the row over its Sonnet 5)
+    let sonnet_y = t.words().iter().find_first(fn(x) { x.0 == "Sonnet 5" }).unwrap().2
+    let (_, ox, oy, ow, oh, _) = t.words()
+      .filter(fn(x) { x.0 == "Opus 5.5" && x.2 < sonnet_y && (x.2 - worker_y).abs() > 30.0 && (x.2 - model_y).abs() > 30.0 })
+      .last()
+      .unwrap()
+    t.tap(ox + ow / 2.0, oy + oh / 2.0)
+    t.run_for(@ui.move_most_ms)
+    assert_true(worker_value("Opus 5.5") is Some(_) && worker_value("GPT-6.2 Sol") is None, msg="followed again at \{w}: " + said())
   }
   for mode in ["settings-connect", "settings-connect-feishu", "settings-connect-group"] {
     let t = settings_tester("connect:ws1/st1#k1", mode~, w=1280.0)
     assert_true(t.find("运行方式") is Some(_), msg=mode)
-    assert_true(t.query(Switch, label="Worker 单独设置模型") is None, msg=mode)
     assert_true(t.find("Worker 模型") is None, msg=mode)
   }
 }

@@ -113,6 +113,16 @@ function of(o: string): Of {
   throw CoreError.invalid(t("core-logic.choose.error.no_such", { of: o }));
 }
 
+/// Whether two values of a model control run the same: runtime, model, effort and account(s).
+const sameRun = (a: J, b: J): boolean => {
+  const accounts = (v: J): string => {
+    const ps = normProfiles(get(v, "profiles"));
+    return JSON.stringify(ps !== null && ps.length > 0 ? ps : text(get(v, "profile")) !== null ? [get(v, "profile")] : []);
+  };
+  return (get(a, "runtime") ?? null) === (get(b, "runtime") ?? null) && text(get(a, "model")) === text(get(b, "model")) &&
+    text(get(a, "effort")) === text(get(b, "effort")) && accounts(a) === accounts(b);
+};
+
 const stationId = (address: string) => address.slice(address.lastIndexOf("/") + 1);
 const address = (scope: string, id: string) => `${scope}/${id}`;
 const text = (v: J): string | null => (typeof v === "string" && v !== "" ? v : null);
@@ -2501,9 +2511,12 @@ export class Choose implements Owner {
       case "connect": {
         const bind: J = { model: next.model, effort: textOf("effort"), profile: next.profile };
         if (Array.isArray(next.profiles) && next.profiles.length > 1) bind.profiles = next.profiles;
-        // (Workers' own run always names its runtime: none may be kept yet)
+        // (Workers' own run always names its runtime: none may be kept yet; picked back to the connect's own, they
+        // follow it again)
         if (o.worker || next.runtime !== v.value.runtime) bind.runtime = next.runtime;
-        const op = ops.request("connect.put", { station, id: o.id, input: o.worker ? { workerBind: bind } : { bind } });
+        const follows = o.worker ? this.#now(station, { kind: "connect", id: o.id, worker: false }) : undefined;
+        const input = !o.worker ? { bind } : follows !== undefined && sameRun(next, follows[1]) ? { workerBind: null } : { workerBind: bind };
+        const op = ops.request("connect.put", { station, id: o.id, input });
         if (op === null) throw CoreError.invalid("connect.put");
         saved = { op };
         break;

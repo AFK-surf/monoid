@@ -409,29 +409,10 @@ fn cd_run_node(b : @view.View, src : Source, core : Core, here : () -> Here, sta
           })
         }
       })
-      // a Comma connect's Workers on a model of their own, or on the one above (as its Routers always are): only where
-      // its station says the switch (`workerBindOn`, false too), as one from before would take it and do nothing; on, it
-      // starts from the model above
-      g.show(fn() { field(cv(), "workerBindOn") is Some(True | False) }, fn(w) {
-        @sf.switch_row_node(
-          w,
-          fn() { @sf.t("web-pages.connect.workerBind") },
-          fn() { flag(cv(), "workerBindOn") },
-          fn(on) {
-            let bind = if on { field(@signals.untracked(cv), "bind").unwrap_or(Json::null()) } else { Json::null() }
-            cd_put(
-              core,
-              station,
-              id,
-              obj([("workerBind", bind)]),
-              done=@sf.t(if on { "web-pages.connect.workerBindOn" } else { "web-pages.connect.workerBindOff" }),
-            )
-          },
-          note=fn() { @sf.t("web-pages.connect.workerBindNote") },
-          busy=fn() { is_doing(core, ["connect.put"], [("station", station), ("id", id)]) },
-        )
-      })
-      g.show(fn() { flag(cv(), "workerBindOn") }, fn(w) {
+      // a Comma connect's Workers' model, picked in one step: the one above till another is (`connect-worker:<id>` falls
+      // back to its bind; picked back to it, they follow it again); only where its station takes it (`workerBindOn`,
+      // false too) and runs a model for it
+      g.show(fn() { field(cv(), "workerBindOn") is Some(True | False) && !runs_none() }, fn(w) {
         @sf.said_row_node(w, fn() { @sf.t("web-pages.connect.workerModel") }, fn(e) {
           model_triple_node(e, src, station, "connect-worker:" + id, saved=@sf.t("web-pages.connect.workerBindSaved"))
         })

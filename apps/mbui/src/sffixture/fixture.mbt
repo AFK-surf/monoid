@@ -2673,7 +2673,8 @@ pub fn fixture_topic_inner(f : Fixture, name : String, params : Map[String, Json
       Some({ "title": "共享调试", "line": "仅安卓 app 支持共享调试", "sharing": false, "lendable": false })
     "screenCard" | "adbCard" | "terminalCard" => fixture_link_card(name, params)
     "pick" if params.get("of") is Some(String(o)) && o.has_prefix("session:") => Some(fix_session_pick())
-    "pick" if params.get("of") is Some(String(o)) && o.has_prefix("connect-worker:") => Some(fix_worker_pick())
+    "pick" if params.get("of") is Some(String(o)) && o.has_prefix("connect-worker:") =>
+      Some(fix_worker_pick(@settings.fixture_worker_model()))
     "pick" if params.get("of") is Some(String("connect-new:preset")) && preset_model_cleared.val =>
       match fix_pick() {
         Object(o) => {

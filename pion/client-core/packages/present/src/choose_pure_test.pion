@@ -230,3 +230,18 @@ test "choose_of: a connect's control and its Comma Workers' own (connect-worker:
     Ok(_) => panic("connect-worker: names none")
   }
 }
+
+test "choose_same_run: a Workers' pick picked back to the connect's own run follows it" {
+  let j = fn(s : String) -> base_codec::Json {
+    match base_codec::json_parse(s) {
+      base_codec::JsonParseResult::Ok(v) => v
+      base_codec::JsonParseResult::Err(e) => panic("bad JSON: " + e)
+    }
+  }
+  let bind = j("{\"runtime\":\"claude\",\"model\":\"claude-opus-5-5\",\"effort\":\"high\",\"profile\":null}")
+  if !choose_same_run(j("{\"runtime\":\"claude\",\"model\":\"claude-opus-5-5\",\"effort\":\"high\"}"), bind) { panic("same run") }
+  if choose_same_run(j("{\"runtime\":\"claude\",\"model\":\"claude-opus-5-5\",\"effort\":\"low\"}"), bind) { panic("another effort") }
+  if choose_same_run(j("{\"runtime\":\"codex\",\"model\":\"gpt-6.2-sol\",\"effort\":\"high\"}"), bind) { panic("another model") }
+  if choose_same_run(j("{\"runtime\":\"claude\",\"model\":\"claude-opus-5-5\",\"effort\":\"high\",\"profile\":\"p1\"}"), bind) { panic("another account") }
+  if !choose_same_run(j("{\"runtime\":\"claude\",\"profiles\":[\"p1\",\"p2\"]}"), j("{\"runtime\":\"claude\",\"profiles\":[\"p1\",\"p2\"]}")) { panic("same accounts") }
+}

@@ -1191,23 +1191,39 @@ pub fn fix_pick() -> Json {
 }
 
 ///|
-/// A Comma connect's Workers' model control (`connect-worker:<id>`): the new chat's, on Codex's GPT-6.2 Sol at medium,
-/// apart from the connect's own above it.
-fn fix_worker_pick() -> Json {
+/// A Comma connect's Workers' model control (`connect-worker:<id>`): the new chat's (the connect's own, Opus 5.5)
+/// while they follow it, else on `model` at medium; GPT-6.2 Sol offered beside its models.
+fn fix_worker_pick(model : String) -> Json {
   match fix_pick() {
     Object(o) => {
       let m = o.copy()
-      let value : Json = { "model": "gpt-6.2-sol", "runtime": "codex", "effort": "medium" }
-      m["value"] = value
-      m["draft"] = value
-      m["option"] = "gpt-6.2-sol"
-      m["valueOption"] = fix_model("gpt-6.2-sol")
-      m["modelText"] = "GPT-6.2 Sol"
-      m["runtimes"] = ["codex"]
-      m["efforts"] = ["low", "medium", "high"]
-      m["contexts"] = []
-      m["claudeModeAvailable"] = false
-      m["changed"] = false
+      if m.get("options") is Some(Array(xs)) {
+        m["options"] = Json::array(xs + [fix_model("gpt-6.2-sol")])
+      }
+      if model != "" {
+        let runtime = match fix_model(model) {
+          Object(fm) =>
+            match fm.get("runtimes") {
+              Some(Array(rs)) if rs.length() > 0 => rs[0]
+              _ => Json::string("codex")
+            }
+          _ => Json::string("codex")
+        }
+        let value : Json = { "model": Json::string(model), "runtime": runtime, "effort": "medium" }
+        m["value"] = value
+        m["draft"] = value
+        m["option"] = Json::string(model)
+        m["valueOption"] = fix_model(model)
+        m["modelText"] = match fix_model(model) {
+          Object(fm) => fm.get("name").unwrap_or(Json::string(model))
+          _ => Json::string(model)
+        }
+        m["runtimes"] = [runtime]
+        m["efforts"] = ["low", "medium", "high"]
+        m["contexts"] = []
+        m["claudeModeAvailable"] = false
+        m["changed"] = false
+      }
       Json::object(m)
     }
     other => other

@@ -676,9 +676,16 @@ let fx_connect_stations : Map[String, Array[String]] = Map([])
 let fx_connect_auto : Map[String, Bool] = Map([])
 
 ///|
-// kept across runs: whether the Comma connect's Workers run on a model of their own (`workerBindOn`, the switch under
-// its model: settings-connect-comma); fixture_reset clears it
-let fx_worker_bind : Ref[Bool] = Ref(false)
+// kept across runs: the model the Comma connect's Workers run on of their own ("": the connect's, `workerBindOn`
+// false; settings-connect-comma); fixture_reset clears it
+let fx_worker_model : Ref[String] = Ref("")
+
+///|
+/// The model the Comma connect's Workers run on of their own, "" while they follow the connect's (its `connect-worker:`
+/// pick, sffixture's).
+pub fn fixture_worker_model() -> String {
+  fx_worker_model.val
+}
 
 ///|
 // kept across runs: fixture per-workspace Git commit identity (`workspaceWays.gitIdentity`); fixture_reset resets it
@@ -724,7 +731,7 @@ fn fixture_reset() -> Unit {
   fx.names.clear()
   fx_connect_stations.clear()
   fx_connect_auto.clear()
-  fx_worker_bind.val = false
+  fx_worker_model.val = ""
   rigs_fixture_reset()
   move_fixture_reset()
   devices_fixture_reset()
@@ -2931,7 +2938,7 @@ fn fx_connect_as(kind : String) -> Json {
       o["sessions"] = Json::number(0.0)
       o["placeText"] = str(if feishu { tr("web-pages.connect.feishu.name") } else if group { "Group" } else { "Comma" })
       if kind == "comma" {
-        o["workerBindOn"] = Json::boolean(fx_worker_bind.val)
+        o["workerBindOn"] = Json::boolean(fx_worker_model.val != "")
       }
       if group {
         o["group"] = obj([
@@ -6597,12 +6604,17 @@ pub fn fixture_call(name : String, params : Json) -> Result[Json, Json]? {
       fx_changed()
       Some(Ok(obj([("id", str("k1"))])))
     }
-    // the Comma connect's Workers on a model of their own, or on the connect's again (null)
-    "connect.put" if field(field(p, "input"), "workerBind") is Some(_) => {
-      fx_worker_bind.val = field(field(p, "input"), "workerBind") is Some(Object(_))
+    // the Comma connect's Workers' model picked in one step (as the core saves it: their own, or picked back to the
+    // connect's Opus 5.5, following it again)
+    "pick.save" if text(p, "of").has_prefix("connect-worker:") => {
+      let model = text(p, "model")
+      if model != "" {
+        fx_worker_model.val = if model == "claude-opus-5-5" { "" } else { model }
+      }
       fx_changed()
-      Some(Ok(obj([])))
+      Some(Ok(obj([("saved", Json::boolean(true))])))
     }
+    "pick.set" if text(p, "of").has_prefix("connect-worker:") => Some(Ok(obj([])))
     "connect.put" if has(field(p, "input"), "autoStation") || has(field(p, "input"), "stations") => {
       let id = text(p, "id")
       let inp = field(p, "input")
