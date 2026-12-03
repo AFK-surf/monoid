@@ -792,7 +792,7 @@ fn ClientCore::personal_take_kept(
     st.cloud_genesis = Some((rep, form_to_codec(fe)))
   } else if may_write {
     // (a genesis of this person's for a root no longer pinned: let go of, as `refresh` lets it go)
-    self.personal_write(personal_genesis_key(sub), None, fn(_ : Result[Unit, String]) -> Unit { () })
+    self.personal_genesis_write_k(sub, None, Some(self.person_genesis_gen(sub)), fn(_ : Result[Unit, String]) -> Unit { () })
   }
 }
 
@@ -948,7 +948,7 @@ fn ClientCore::personal_clear_genesis(self : ClientCore, fence : PersonalFence) 
     return
   }
   self.lock_writes.personal.cloud_genesis = None
-  self.personal_write(personal_genesis_key(fence.sub), None, fn(_ : Result[Unit, String]) -> Unit { () })
+  self.personal_genesis_write_k(fence.sub, None, Some(self.person_genesis_gen(fence.sub)), fn(_ : Result[Unit, String]) -> Unit { () })
 }
 
 /// The genesis kept as not known taken (`#putPendingGenesis`): on the disk first, then held, the act's account's alone.
@@ -970,7 +970,7 @@ fn ClientCore::personal_put_genesis_k(
     ("replace", match replace { Some(r) => base_codec::json_str(r); None => base_codec::json_null() }),
     ("entry", form_to_codec(entry)),
   ])
-  self.personal_write(personal_genesis_key(fence.sub), Some(doc), fn(r : Result[Unit, String]) -> Unit {
+  self.personal_genesis_write_k(fence.sub, Some(doc), None, fn(r : Result[Unit, String]) -> Unit {
     match self.personal_fence_broken(fence) {
       Some(e) => {
         k(Err(e))

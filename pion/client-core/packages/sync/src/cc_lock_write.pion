@@ -31,6 +31,8 @@ struct LockWrites {
   // the person's own lock as pinned here written to the host (`keptAs`), by person: one write at a time, the latest
   // after it, kept across account switches (a write begun for one account still writes that person's latest)
   person_writes : Map[String, PersonWrite]
+  // the genesis kept as not known taken (`genesisAs`) written by person, one write at a time in the order asked
+  person_genesis : Map[String, PersonGenesisWrite]
   ws_pulling : Map[String, Bool]
   ws_again : Map[String, Bool]
   // the last authGen move holding a lock made of each workspace (`apply_lock_chain_for_workspace`): from, to, whether
@@ -83,6 +85,7 @@ fn LockWrites::new() -> LockWrites {
     person_again: false,
     on_person_lock_pinned: None,
     person_writes: Map::new(),
+    person_genesis: Map::new(),
     ws_pulling: Map::new(),
     ws_again: Map::new(),
     last_gen_move: Map::new(),
@@ -156,9 +159,20 @@ struct PersonWrite {
   // (written before the chain, by the same one write at a time)
   mut aside : Array[base_codec::Json]
   mut aside_kept : Bool
+  // the genesis writes asked by the time this deletion was (`PersonGenesisWrite.gen`): what it lets go of beside the
+  // chain lets go of a genesis kept no later than that
+  mut deleting_gen : Int
   // what a pin goes in place of where its write fails (`rollbackPendingGenesis`: a first pin, none; a restart, the
   // root before), for the write of that pin alone
   mut rollback_to : Option[PersonRollback]
+}
+
+/// One person's genesis kept as not known taken (`genesisAs`), written one write at a time in the order asked: `gen`
+/// counts the genesis put (a deletion asked under an older count is let be), `queue` what waits.
+struct PersonGenesisWrite {
+  mut gen : Int
+  mut writing : Bool
+  queue : Array[(Option[base_codec::Json], Option[Int], (Result[Unit, String]) -> Unit)]
 }
 
 /// What a pin taken back on its write's failure goes back to: the chain and aside before it, whether that chain was

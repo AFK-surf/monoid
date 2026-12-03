@@ -163,6 +163,9 @@ fn ClientCore::keep_person_lock_pinned_k(self : ClientCore, sub : String, k : (B
   w.aside_kept = aside_kept
   // (none pinned: the lock let go of, `forget`, is the latest word, written as none and never taken back by the disk)
   w.deleting = w.latest.length() == 0
+  if w.deleting {
+    w.deleting_gen = self.person_genesis_gen(sub)
+  }
   w.kept = false
   w.waiting.push((person_write_root(w), k))
   if w.writing {
@@ -177,7 +180,7 @@ fn ClientCore::person_write_of(self : ClientCore, sub : String) -> PersonWrite {
   match self.lock_writes.person_writes.get(sub) {
     Some(x) => x
     None => {
-      let x = PersonWrite::{ latest: [], writing: false, again: false, kept: true, waiting: [], deleting: false, aside: [], aside_kept: true, rollback_to: None }
+      let x = PersonWrite::{ latest: [], writing: false, again: false, kept: true, waiting: [], deleting: false, deleting_gen: 0, aside: [], aside_kept: true, rollback_to: None }
       self.lock_writes.person_writes.set(sub, x)
       x
     }
@@ -210,8 +213,9 @@ fn ClientCore::flush_person_write(self : ClientCore, sub : String, w : PersonWri
     let snap = w.aside.copy()
     let fp = person_lock_entries_fingerprint(snap)
     let this_rb = w.rollback_to
-    // (a deletion written: its genesis kept let go of with its aside, a retry's too)
+    // (a deletion written: its genesis kept let go of with its aside, a retry's too, unless one was kept since)
     let cleanup = w.deleting && w.kept
+    let cleanup_gen = w.deleting_gen
     // (who waits on this write alone: told by the chain written after it only while that chain is still of their root)
     let step_told = w.waiting.copy()
     w.waiting.clear()
@@ -257,8 +261,7 @@ fn ClientCore::flush_person_write(self : ClientCore, sub : String, w : PersonWri
     }
     self.personal_write(personal_aside_key(sub), if snap.length() == 0 { None } else { Some(base_codec::json_arr(snap)) }, fn(r : Result[Unit, String]) -> Unit {
       match r {
-        // (still let go of: a genesis kept meanwhile is a pin's that came after, never let go of here)
-        Ok(_) => if cleanup && w.deleting { self.personal_write(personal_genesis_key(sub), None, landed) } else { landed(r) }
+        Ok(_) => if cleanup { self.personal_genesis_write_k(sub, None, Some(cleanup_gen), landed) } else { landed(r) }
         Err(_) => landed(r)
       }
     })
@@ -310,6 +313,63 @@ fn ClientCore::flush_person_write(self : ClientCore, sub : String, w : PersonWri
       self.flush_person_write(sub, w)
     }
   })
+}
+
+/// The genesis kept of a person (`genesisAs`) written, one write at a time in the order asked: a genesis put counts
+/// at once (`gen`), and a deletion asked under an older count (`only_if_gen`) is let be, never letting go of a genesis
+/// kept after it was asked.
+fn ClientCore::personal_genesis_write_k(self : ClientCore, sub : String, v : Option[base_codec::Json], only_if_gen : Option[Int], k : (Result[Unit, String]) -> Unit) -> Unit {
+  let g = self.person_genesis_of(sub)
+  if v is Some(_) {
+    g.gen += 1
+  }
+  g.queue.push((v, only_if_gen, k))
+  if !g.writing {
+    self.flush_person_genesis(sub, g)
+  }
+}
+
+/// How many genesis puts were asked of a person so far: what a deletion asked now is asked under.
+fn ClientCore::person_genesis_gen(self : ClientCore, sub : String) -> Int {
+  self.person_genesis_of(sub).gen
+}
+
+fn ClientCore::person_genesis_of(self : ClientCore, sub : String) -> PersonGenesisWrite {
+  match self.lock_writes.person_genesis.get(sub) {
+    Some(g) => g
+    None => {
+      let g = PersonGenesisWrite::{ gen: 0, writing: false, queue: [] }
+      self.lock_writes.person_genesis.set(sub, g)
+      g
+    }
+  }
+}
+
+fn ClientCore::flush_person_genesis(self : ClientCore, sub : String, g : PersonGenesisWrite) -> Unit {
+  while !g.writing && g.queue.length() > 0 {
+    let (v, only_if_gen, k) = g.queue[0]
+    let left = g.queue.copy()
+    g.queue.clear()
+    for i in 1..<left.length() {
+      g.queue.push(left[i])
+    }
+    match only_if_gen {
+      Some(want) => if g.gen != want {
+        // (a genesis put since it was asked: let be)
+        k(Ok(()))
+        continue
+      }
+      None => ()
+    }
+    g.writing = true
+    self.personal_write(personal_genesis_key(sub), v, fn(r : Result[Unit, String]) -> Unit {
+      g.writing = false
+      k(r)
+      if !g.writing {
+        self.flush_person_genesis(sub, g)
+      }
+    })
+  }
 }
 
 /// The root what waits of a person is written as: none for a lock let go of.

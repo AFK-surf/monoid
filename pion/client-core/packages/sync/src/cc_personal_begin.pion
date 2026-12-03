@@ -648,6 +648,7 @@ fn ClientCore::personal_forget_k(self : ClientCore, fence : PersonalFence, reaso
     self.refresh_all_moved_effective()
     st.pins += 1
     st.cloud_genesis = None
+    let forget_gen = self.person_genesis_gen(sub)
     // (the seed a quiet begin kept for that genesis let go of with it, where `DeviceIdentity` keeps it)
     match self.lock_writes.personal_host {
       Some(host) => {
@@ -675,16 +676,8 @@ fn ClientCore::personal_forget_k(self : ClientCore, fence : PersonalFence, reaso
         self.pair_told(false, true)
         k(Ok(()))
       }
-      // (its genesis kept let go of only while the lock is still let go of: one kept since is a pin's that came after)
-      let still = match self.lock_writes.person_writes.get(sub) {
-        Some(pw) => pw.deleting
-        None => true
-      }
-      if still {
-        self.personal_write(personal_genesis_key(sub), None, done)
-      } else {
-        done(Ok(()))
-      }
+      // (its genesis kept let go of, never one kept since it was forgotten: a pin's that came after)
+      self.personal_genesis_write_k(sub, None, Some(forget_gen), done)
     })
   })
 }

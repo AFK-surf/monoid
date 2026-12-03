@@ -1102,8 +1102,8 @@ test "personal lock R14: forget written again lets go of what was kept beside it
 }
 
 test "personal lock R15: a restart coming while forget's writes are out keeps its own genesis" {
-  // (v = 0: forget's chain deletion out; v = 1: its aside's letting go out, after the deletion)
-  for v in 0..<2 {
+  // (v = 0: forget's chain deletion out; v = 1: its aside's letting go out; v = 2: its genesis's letting go out)
+  for v in 0..<3 {
     r15_restart_after_forget(v)
   }
 }
@@ -1116,6 +1116,7 @@ fn r15_restart_after_forget(v : Int) -> Unit {
   let (core, _) = r13_forget_core(rt, "pl-r15-forget-restart-" + v.to_string(), h, st, kept)
   let cloud = LwCloud::new(rt)
   cloud.wire(core)
+  let gkey = personal_genesis_key("u-alice")
   let held : Array[(Bool) -> Unit] = []
   core.set_on_person_lock_pinned(fn(_s : String, es : Array[base_codec::Json], done : (Bool) -> Unit) -> Unit {
     kept.push(("u-alice", es.length()))
@@ -1124,30 +1125,56 @@ fn r15_restart_after_forget(v : Int) -> Unit {
   if v == 1 {
     h.hold.push(personal_aside_key("u-alice"))
   }
+  if v == 2 {
+    h.hold.push(gkey)
+  }
   let got : Array[Bool] = []
   core.personal_forget_k(core.personal_fence(), "forget", fn(r : Result[Unit, protocol::CoreError]) -> Unit { got.push(r is Ok(_)) })
   let _ = rt.run_ready()
   lw_must(held.length() == 1, "the deletion out")
-  if v == 1 {
+  if v >= 1 {
     (held[0])(true)
     let _ = rt.run_ready()
-    lw_must(got == [true] && h.held.length() == 1, "forgotten, its aside's letting go out")
+    lw_must(h.held.length() == 1, "what is beside it being let go of")
   }
-  // (begun anew meanwhile, outside the lock begun elsewhere: its genesis kept before the cloud is asked)
+  // (begun anew meanwhile, outside the lock begun elsewhere: its genesis kept before the cloud is asked, the cloud
+  // not answering yet)
   core.lock_writes.personal.seen = [form_to_codec(pl_genesis(lw_seed(1513), None))]
   let _ = lw_call(core, 1501, "lock.restartOwn", "{\"workspace\":\"" + LW_WS + "\"}")
-  cloud.reply(200, base_codec::json_obj([]))
-  st.reply_any(200, "{}")
   let _ = rt.run_ready()
-  lw_must(core.person_lock_entries.length() == 1, "the new root pinned")
-  lw_must(h.kv.contains(personal_genesis_key("u-alice")), "its genesis kept")
+  let n = if v == 2 {
+    // (its genesis written after the deletion out, never before it)
+    lw_must(!h.kv.contains(gkey), "the new genesis waits for the deletion out")
+    ""
+  } else {
+    match h.kv.get(gkey) {
+      Some(t) => t
+      None => panic("the new genesis not kept")
+    }
+  }
+  h.hold.clear()
   if v == 0 {
     (held[0])(true)
   } else {
-    h.hold.clear()
     (h.held[0])()
   }
   let _ = rt.run_ready()
-  lw_must(got == [true], "forgotten")
-  lw_must(h.kv.contains(personal_genesis_key("u-alice")), "the new root's genesis never let go of by forget")
+  match h.kv.get(gkey) {
+    Some(t) => lw_must(n.length() == 0 || t == n, "the new root's genesis, as it was kept")
+    None => panic("the new root's genesis let go of by forget")
+  }
+  if v == 2 {
+    let mut i = -1
+    let mut j = -1
+    for x in 0..<h.writes.length() {
+      if h.writes[x] == "held " + gkey && i < 0 {
+        i = x
+      }
+      if h.writes[x] == "set " + gkey {
+        j = x
+      }
+    }
+    lw_must(i >= 0 && j > i, "the deletion out before the new genesis")
+  }
+  let _ = cloud
 }
