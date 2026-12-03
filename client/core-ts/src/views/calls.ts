@@ -20,7 +20,7 @@ import { StationAddr } from "../station/addr.ts";
 import { ofAddress } from "../workspace.ts";
 import { MOVED } from "../station/requests.ts";
 import type { SendTraceHandle } from "../station/send-trace.ts";
-import { arr as arrU, get as getU, hex, utf8 } from "../util.ts";
+import { arr as arrU, get as getU, hex, isObject, utf8 } from "../util.ts";
 import { PENDING_PREFIX, sentAs } from "./local.ts";
 import type { Views } from "./views.ts";
 import type { AccountDb } from "../db/account.ts";
@@ -66,6 +66,11 @@ export class ViewCalls {
   readonly #deliveries = new Map<string, Deferred.Deferred<unknown, CoreError>>();
   readonly #tails = new Map<string, Deferred.Deferred<unknown, CoreError>>();
   readonly #writes = new Map<string, Deferred.Deferred<unknown, CoreError>>();
+  readonly #profileModels = new Map<string, {
+    tail: Deferred.Deferred<unknown, CoreError>;
+    tailDone: boolean;
+    pending: { op: ops.Request; body: Record<string, unknown>; done: Deferred.Deferred<unknown, CoreError> } | null;
+  }>();
   readonly #pendingTraces = new Map<string, { trace: SendTraceHandle; queueKey: string }>();
 
   #sessionFor(station: string, thread: number): string | null {
@@ -722,13 +727,71 @@ export class ViewCalls {
     };
     handlers.profileModels = (_inner, call, progress, at, ctx) => {
       const c = call as Of<"profileModels">;
-      return Effect.gen(function* () {
-        if (!("station" in c.op.target)) return yield* Effect.fail(CoreError.invalid(t("core-misc.params.missing_station")));
+      const self = this;
+      return Effect.suspend((): Effect.Effect<unknown, CoreError> => {
+        if (!("station" in c.op.target)) return Effect.fail(CoreError.invalid(t("core-misc.params.missing_station")));
         const station = c.op.target.station;
-        if (!inner.data.beginModels(station, c.id, c.models, c.disabledModels)) return yield* Effect.fail(CoreError.invalid(t("core-misc.call.models_saving")));
-        const result = yield* Effect.result(handlers.op!(inner, { kind: "op", op: c.op }, progress, at, ctx));
-        inner.data.endModels(station, c.id);
-        return yield* settle(result);
+        const key = JSON.stringify([station, c.id]);
+        inner.data.beginModels(station, c.id, c.models, c.disabledModels);
+        const slot = self.#profileModels.get(key);
+        if (slot !== undefined) {
+          const patch = isObject(c.op.body) ? c.op.body : {};
+          if (slot.pending !== null) {
+            slot.pending.body = { ...slot.pending.body, ...patch };
+            slot.pending.op = { ...c.op, body: slot.pending.body };
+            return Deferred.await(slot.pending.done);
+          }
+          const body = { ...patch };
+          const batch = {
+            op: { ...c.op, body },
+            body,
+            done: Deferred.makeUnsafe<unknown, CoreError>(),
+          };
+          slot.pending = batch;
+          const wait = slot.tail;
+          let started = false;
+          return Effect.andThen(
+            Effect.ignore(Deferred.await(wait)),
+            Effect.suspend(() => {
+              started = true;
+              if (slot.pending === batch) slot.pending = null;
+              slot.tail = batch.done;
+              slot.tailDone = false;
+              return handlers.op!(inner, { kind: "op", op: batch.op }, progress, at, ctx);
+            }),
+          ).pipe(
+            Effect.onExit((exit) => Effect.sync(() => {
+              if (!started) {
+                if (slot.pending === batch) slot.pending = null;
+                Deferred.doneUnsafe(batch.done, exit);
+                if (slot.tailDone && slot.pending === null && self.#profileModels.get(key) === slot) {
+                  self.#profileModels.delete(key);
+                  inner.data.endModels(station, c.id);
+                }
+                return;
+              }
+              slot.tailDone = true;
+              Deferred.doneUnsafe(batch.done, exit);
+              if (slot.tail === batch.done && slot.pending === null && self.#profileModels.get(key) === slot) {
+                self.#profileModels.delete(key);
+                inner.data.endModels(station, c.id);
+              }
+            })),
+          );
+        }
+        const done = Deferred.makeUnsafe<unknown, CoreError>();
+        const own = { tail: done, tailDone: false, pending: null };
+        self.#profileModels.set(key, own);
+        return handlers.op!(inner, { kind: "op", op: c.op }, progress, at, ctx).pipe(
+          Effect.onExit((exit) => Effect.sync(() => {
+            own.tailDone = true;
+            Deferred.doneUnsafe(done, exit);
+            if (own.tail === done && own.pending === null && self.#profileModels.get(key) === own) {
+              self.#profileModels.delete(key);
+              inner.data.endModels(station, c.id);
+            }
+          })),
+        );
       });
     };
     handlers.profilesReorder = (_inner, call, progress, at, ctx) => {
