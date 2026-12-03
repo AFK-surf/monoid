@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [c27248cf9](https://github.com/AFK-surf/monoid/commit/c27248cf9abf738cd9cb88b06a43ec67be395c17) feat(pion-core): chat pages, station cards, job lo | 0 | 0 | 0 | 31.96 |  | 36.13 | 73.18 | 124.85 | 117.01 |
 | [0ad2e2677](https://github.com/AFK-surf/monoid/commit/0ad2e26772fcad82255b525786a2e8e5df3132b5) feat(core,mbui): name the subscription tier in ove | 0 | 0 | 0 | 31.96 |  | 36.13 | 73.18 | 124.85 | 117.01 |
 | [11c502aee](https://github.com/AFK-surf/monoid/commit/11c502aee6949dccc98886b01280ce83e78efd49) feat(ui,mbui): unify chat options, login, and phon | 0 | 0 | 0 | 31.96 |  | 36.12 | 73.17 | 124.63 | 124.82 |
 | [fd92f58d6](https://github.com/AFK-surf/monoid/commit/fd92f58d671720eb494dbe5028c7ba82718c785f) fix(ui): move button and way_in leading icon/spinn | 0 | 0 | 0 | 31.96 |  | 36.13 | 73.17 | 124.55 | 120.97 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [05000e52a](https://github.com/AFK-surf/monoid/commit/05000e52af760cc836d955e35f8b7ba77728eec8) fix(mbui): slide back when a sub-chat crumb opens  | 0 | 0 | 0 | 31.87 |  | 36.03 | 72.77 | 124.67 | 121.88 |
 | [00ce277f6](https://github.com/AFK-surf/monoid/commit/00ce277f68cb5b953c0dbee266c59b392f53b5ea) fix(station): restart Kiro sessions after re-login | 0 | 0 | 0 | 31.87 |  | 36.03 | 72.77 | 124.63 | 128.09 |
 | [b373739b2](https://github.com/AFK-surf/monoid/commit/b373739b2a337614033f4bf3f4e5c7b1484733a1) ci: update deployed tags via GitHub API in done jo | 0 | 0 | 0 | 31.87 |  | 36.03 | 72.77 | 124.63 | 128.09 |
-| [271ecf552](https://github.com/AFK-surf/monoid/commit/271ecf552e573adef60f96298b997d8fdbf0c831) feat(pion-core): show what a chat's agents said in | 0 | 0 | 0 | 31.87 |  | 36.03 | 72.77 | 124.63 | 128.09 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [c27248cf9](https://github.com/AFK-surf/monoid/commit/c27248cf9abf738cd9cb88b06a43ec67be395c17) feat(pion-core): chat pages, station cards, job lo | 0.62 | 0.82 | 3.16 | 4.16 | 7.73 | 2.34 | 6.53 | 59.13 |
 | [0ad2e2677](https://github.com/AFK-surf/monoid/commit/0ad2e26772fcad82255b525786a2e8e5df3132b5) feat(core,mbui): name the subscription tier in ove | 0.62 | 0.82 | 3.16 | 4.16 | 7.73 | 2.34 | 6.53 | 59.03 |
 | [11c502aee](https://github.com/AFK-surf/monoid/commit/11c502aee6949dccc98886b01280ce83e78efd49) feat(ui,mbui): unify chat options, login, and phon | 0.62 | 0.82 | 3.16 | 4.16 | 7.73 | 2.34 | 6.53 | 59.2 |
 | [fd92f58d6](https://github.com/AFK-surf/monoid/commit/fd92f58d671720eb494dbe5028c7ba82718c785f) fix(ui): move button and way_in leading icon/spinn | 0.62 | 0.82 | 3.16 | 4.16 | 7.73 | 2.34 | 6.53 | 59.08 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [05000e52a](https://github.com/AFK-surf/monoid/commit/05000e52af760cc836d955e35f8b7ba77728eec8) fix(mbui): slide back when a sub-chat crumb opens  | 0.62 | 0.82 | 3.15 | 4.16 | 7.71 | 2.33 | 6.51 | 59.07 |
 | [00ce277f6](https://github.com/AFK-surf/monoid/commit/00ce277f68cb5b953c0dbee266c59b392f53b5ea) fix(station): restart Kiro sessions after re-login | 0.62 | 0.82 | 3.15 | 4.15 | 7.71 | 2.33 | 6.51 | 58.97 |
 | [b373739b2](https://github.com/AFK-surf/monoid/commit/b373739b2a337614033f4bf3f4e5c7b1484733a1) ci: update deployed tags via GitHub API in done jo | 0.62 | 0.82 | 3.15 | 4.15 | 7.71 | 2.33 | 6.51 | 59.05 |
-| [271ecf552](https://github.com/AFK-surf/monoid/commit/271ecf552e573adef60f96298b997d8fdbf0c831) feat(pion-core): show what a chat's agents said in | 0.62 | 0.82 | 3.15 | 4.15 | 7.71 | 2.33 | 6.51 | 58.95 |
