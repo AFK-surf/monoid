@@ -226,6 +226,8 @@ pub fn writings_reset() -> Unit {
   writing_seeds.clear()
   writing_user_seq.clear()
   writing_n.val = 0
+  writing_recalled.clear()
+  writing_taken_kept.clear()
 }
 
 ///|
@@ -439,7 +441,8 @@ fn writing_adopt(key : String, w : WritingState, v : Json?, version : Int, gener
           w.moves_by_user = false
         }
         w.text.set(words)
-        if w.field.text() != words {
+        // (the field shows a message of its history meanwhile: the draft's words go back in it as it comes back)
+        if w.field.text() != words && !writing_recalled.contains(key) {
           w.field.set(words)
         }
       }
@@ -1073,6 +1076,7 @@ pub fn writing_take(
   src : Source,
   w : Writing,
   station? : String = "",
+  words? : String,
   on_error? : (String) -> Unit,
   done : (Json?) -> Unit,
 ) -> Unit {
@@ -1082,9 +1086,21 @@ pub fn writing_take(
   if station != "" {
     params["station"] = Json::string(station)
   }
+  // (words of their own (a message of the composer's history sent again: composer.take's `text`): the draft's words
+  // left as they are, its quotes and files alone taken with them, and alone put back)
+  match words {
+    Some(t) => {
+      params["text"] = Json::string(t)
+      writing_taken_kept.insert(w.key)
+    }
+    None => writing_taken_kept.remove(w.key)
+  }
+  let kept_words = words is Some(_)
   let clear_local = fn(w : Writing) {
-    w.state.text.set("")
-    w.field.set("")
+    if !kept_words {
+      w.state.text.set("")
+      w.field.set("")
+    }
     w.state.quotes.set([])
     w.state.files.set([])
     w.state.focus.set("")
@@ -1092,6 +1108,21 @@ pub fn writing_take(
     w.state.ready.set(false)
   }
   let fail_take = fn(msg : String, next_sync : CoreSync, keep_attachments : Bool) {
+    if kept_words {
+      // (its quotes and files back where nothing came in their place meanwhile; the draft's words never left)
+      writing_taken_kept.remove(w.key)
+      w.taken = None
+      if keep_attachments && w.state.quotes.untracked().is_empty() && w.state.files.untracked().is_empty() {
+        w.state.quotes.set(snap.1)
+        w.state.files.set(snap.2)
+      }
+      match on_error {
+        Some(f) => f(msg)
+        None => ()
+      }
+      done(None)
+      return
+    }
     let restored = if keep_attachments { snap } else { (snap.0, [], []) }
     if !keep_attachments {
       // Release picture/upload state for dropped unrecoverable attachments and quotes.
@@ -1224,6 +1255,7 @@ pub fn writing_by_user(w : Writing) -> Bool {
 pub fn writing_committed(w : Writing) -> Unit {
   guard w.taken is Some((_, quotes, files)) else { return }
   w.taken = None
+  writing_taken_kept.remove(w.key)
   let ids = files.map(fn(f) { text(Some(f), "id") }) +
     quotes.map(fn(q) { text(field(Some(q), "own"), "id") })
   for id in ids {
@@ -1257,9 +1289,14 @@ pub fn writing_committed(w : Writing) -> Unit {
 /// What `take` took put back (a chat that could not be made, a message never sent), saying why; with `unless_written`,
 /// only while nothing new is written there (`composer.restore`).
 pub fn writing_restore(src : Source, w : Writing, error : String, unless_written? : Bool = false) -> Unit {
-  if unless_written && (w.state.text.get().trim(chars=" \n\t").to_owned() != "" || w.state.files.get().length() > 0 || w.state.quotes.get().length() > 0) {
+  // (taken with words of their own: its quotes and files back after what is there, whatever is written meanwhile)
+  let words_kept = writing_taken_kept.contains(w.key)
+  if !words_kept &&
+    unless_written &&
+    (w.state.text.get().trim(chars=" \n\t").to_owned() != "" || w.state.files.get().length() > 0 || w.state.quotes.get().length() > 0) {
     return
   }
+  writing_taken_kept.remove(w.key)
   let kept = w.taken
   w.taken = None
   writing_act(
@@ -1272,6 +1309,15 @@ pub fn writing_restore(src : Source, w : Writing, error : String, unless_written
     },
     show=fn(w) {
       match kept {
+        Some((_, quotes, files)) if words_kept => {
+          w.state.quotes.set(writing_joined(w.state.quotes.untracked(), quotes, fn(q) { text(Some(q), "id") }))
+          w.state.files.set(writing_joined(w.state.files.untracked(), files, fn(f) { text(Some(f), "id") }))
+          w.state.ready.set(
+            w.state.text.untracked().trim(chars=" \n\t").to_owned() != "" ||
+            !w.state.quotes.untracked().is_empty() ||
+            !w.state.files.untracked().is_empty(),
+          )
+        }
         Some((words, quotes, files)) => {
           w.state.text.set(words)
           w.field.set(words)
@@ -1307,6 +1353,7 @@ pub fn writing_restore(src : Source, w : Writing, error : String, unless_written
 pub fn writing_back_or_said(src : Source, w : Writing, why : String) -> Unit {
   let kept = w.taken
   w.taken = None
+  writing_taken_kept.remove(w.key)
   writing_act(
     src,
     w,
@@ -1541,14 +1588,4 @@ pub fn drafts_given_now(key : String) -> Bool {
 // kept across runs: what the app says once as it starts
 pub let drag_carried : Ref[() -> Dragged?] = Ref(fn() { None })
 
-///|
-/// The chat before (-1) or after (1) the one open, gone to by a composer's ↑ or ↓ (empty, focused), as the shell
-/// says as the app starts (its list's order); none while the shell has the arrows itself (its switcher open).
-// kept across runs: what the app says once as it starts
-pub let neighbour_go : Ref[(Source, Workspace, Int) -> Unit] = Ref(fn(_, _, _) {  })
-
-///|
-/// Whether the shell has the arrows now (neighbour_go).
-// kept across runs: what the app says once as it starts
-pub let neighbour_held : Ref[() -> Bool] = Ref(fn() { false })
 

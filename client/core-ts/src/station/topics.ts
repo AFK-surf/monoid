@@ -1201,6 +1201,25 @@ export class StationTopics implements Owner {
     );
   }
 
+  /// One more page of a chat's entries not on the device read onto it (the composer's history going further back than
+  /// is held, `chat.said.mine`), while its station answers, a person waiting on it as `bring`: whether any came. None
+  /// where the station is not reached now, or nothing is left to read.
+  bringPage(station: string, id: number): Effect.Effect<boolean, CoreError> {
+    const reading = Effect.gen({ self: this }, function* () {
+      const channel = entriesOf(station, id);
+      if (!this.#sync.link(station) || !this.#sync.reachable(station)) return false;
+      const read = this.#sync.channels.next(channel);
+      if (read === null) return false;
+      const came = yield* Effect.result(this.#sync.channels.read(channel, read, { quiet: true }));
+      return came._tag === "Success" && came.success > 0;
+    });
+    return Effect.acquireUseRelease(
+      Effect.sync(() => this.#core.scheduler.foregroundBegin(station)),
+      () => reading,
+      (end) => Effect.sync(end),
+    );
+  }
+
   /// The messages of a chat that have every word of `query`, oldest first, with their words and how many times the
   /// words are in them (`chat.find`, `chat.outline.find`); and how much of the chat was looked in (`held`). `bring`:
   /// what is not on the device is read first (`bring`).

@@ -578,9 +578,12 @@ fn flying_key(v : Json?, going : Bool, pictured : Bool) -> String {
 /// composer. Not taken in at all (the core refused it, or went away with it): back in the composer unless something new
 /// is written there, saying why; one the station did not take waits in the outbox, which says so.
 fn sent_into_chat(src : Source, r : ChatRef, v : ChatView, w : Writing, rk : String, row : String) -> Unit {
+  // (sent from a message of its history: those words, the draft's own left as they are: composer_recall.mbt)
+  let recalled = recall_sending.get(w.key)
   writing_take(
     src,
     w,
+    words?=recalled,
     on_error=fn(err) {
       @ui.haptic(Reject)
       if err != "" {
@@ -597,6 +600,10 @@ fn sent_into_chat(src : Source, r : ChatRef, v : ChatView, w : Writing, rk : Str
       None => ToSession(r.session)
     }
     send_taken(src, r.station, to, taken.unwrap(), fn(said) {
+      // (in the chat or its outbox: what was changed of its history this round let go of)
+      if recalled is Some(_) && !(said is SentRefused(_)) {
+        recall_committed(src, w)
+      }
       match said {
         // (gone for good: what it took of the draft, its files' bytes, let go of)
         SentTaken => @sfbase.writing_committed(w)
