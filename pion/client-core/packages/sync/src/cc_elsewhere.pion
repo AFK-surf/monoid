@@ -50,23 +50,14 @@ pub fn chat_ident(topic : protocol::Topic) -> String {
 
 /// The transcripts the chats shown read what was said in Slack of (`$slack-said`, `#sources`' `live`), each once.
 pub fn ClientCore::chat_watched_pairs(self : ClientCore) -> Array[(String, String)] {
+  // (each chat shown keeps what it reads from as it is first said, before its subscription is listed, until the last
+  // subscription of it goes: `chat_reads_hidden`; with the account, `clear`; with its stations, `drop_stations`)
   let out : Array[(String, String)] = []
-  if self.transcripts.chat_reads.keys().length() == 0 {
-    return out
-  }
-  for t in self.all_active_topics() {
-    if t.name != "chat" {
-      continue
-    }
-    match self.transcripts.chat_reads.get(chat_ident(t)) {
-      Some(pairs) => {
-        for p in pairs {
-          if !out.contains(p) {
-            out.push(p)
-          }
-        }
+  for ident in self.transcripts.chat_reads.keys() {
+    for p in self.transcripts.chat_reads.get(ident).unwrap_or([]) {
+      if !out.contains(p) {
+        out.push(p)
       }
-      None => ()
     }
   }
   out
@@ -80,6 +71,12 @@ pub fn ClientCore::slack_said_read(self : ClientCore, st : String, key : String)
 /// A chat topic no longer shown: the transcripts it read let go of as shown, and the streams ask for the rest alone.
 pub fn ClientCore::chat_reads_hidden(self : ClientCore, topic : protocol::Topic) -> Unit {
   let ident = chat_ident(topic)
+  // (another subscription of the same chat still shown keeps what it reads: a split view, a compact one beside)
+  for t in self.all_active_topics() {
+    if t.name == "chat" && chat_ident(t) == ident {
+      return
+    }
+  }
   self.transcripts.chat_agents.remove(ident)
   let was = match self.transcripts.chat_reads.get(ident) { Some(p) => p; None => return }
   self.transcripts.chat_reads.remove(ident)

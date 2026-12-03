@@ -295,12 +295,11 @@ fn drain_and_emit(sess : RuntimeSession) -> Option[Int64] {
   if slack || sess.core.chat_reads_any(sessions_touched) {
     emit_topic_refresh(sess, "chat")
   }
-  if slack {
+  if slack || sessions_touched.length() > 0 {
     emit_topic_refresh(sess, "history")
   }
   if sessions_touched.length() > 0 {
     emit_topic_refresh(sess, "live")
-    emit_topic_refresh(sess, "history")
     emit_topic_refresh(sess, "session")
     emit_topic_refresh(sess, "agentCard")
   }

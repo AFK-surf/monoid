@@ -514,7 +514,7 @@ fn ClientCore::transcript_read_k(self : ClientCore, st : String, key : String, r
             items.push(it)
           }
         }
-        let _ = store::transcript_put(self.db, st, key, items, None)
+        self.transcript_put_db(st, key, items, None)
         self.transcript_room_written()
         if !filter {
           match transcript_last(body) {
@@ -794,7 +794,7 @@ fn ClientCore::transcript_told(self : ClientCore, st : String, key : String, ite
     self.transcript_raise(st, key, newest)
   }
   if items.length() > 0 || cut_after.is_some() {
-    let _ = store::transcript_put(self.db, st, key, items, cut_after, slack=self.transcript_slack(st, key))
+    self.transcript_put_db(st, key, items, cut_after)
     self.transcript_room_written()
   }
   if self.transcript_behind(st, key) {
@@ -802,14 +802,25 @@ fn ClientCore::transcript_told(self : ClientCore, st : String, key : String, ite
   }
 }
 
+/// `putLog` of a transcript: its items written, what is past `cut_after` cut, and what they say of Slack kept with them in
+/// the same transaction (`cc_elsewhere.pion` `transcript_slack`). The one way this core writes a transcript.
+fn ClientCore::transcript_put_db(self : ClientCore, st : String, key : String, items : Array[(Int, base_codec::Json)], cut_after : Option[Int]) -> Unit {
+  let _ = store::transcript_put(self.db, st, key, items, cut_after, slack=self.transcript_slack(st, key))
+}
+
+/// `forgetLog` of a transcript: its items and what they said in Slack gone.
+fn ClientCore::transcript_forget_db(self : ClientCore, st : String, key : String) -> Unit {
+  store::transcript_forget(self.db, st, key)
+  self.slack_forget_session(st, key)
+}
+
 /// `skipTranscript`: the station wrote a transcript anew from `start` while nothing showed it: what is held past it
 /// goes, and a read under way of it answers nothing (its revision).
 fn ClientCore::transcript_skip(self : ClientCore, st : String, key : String, start : Int, end : Int) -> Unit {
   if start > 0 {
-    let _ = store::transcript_put(self.db, st, key, [], Some(start - 1), slack=self.transcript_slack(st, key))
+    self.transcript_put_db(st, key, [], Some(start - 1))
   } else {
-    store::transcript_forget(self.db, st, key)
-    self.slack_forget_session(st, key)
+    self.transcript_forget_db(st, key)
   }
   let k = tk(st, key)
   let head = match self.transcripts.heads.get(k) { Some(h) => h; None => 0 }

@@ -176,6 +176,8 @@ fn runtime_unsubscribe(sess : RuntimeSession, id : Int64, keep : Bool) -> Bool {
     Some(removed) => {
       sess.core.close_chat_sub_snapshot(id)
       sess.core.host_topics_moved(removed.topic)
+      // (what it read let go of, as the core's own subscriptions are: a chat's agents' transcripts, `cc_elsewhere.pion`)
+      sess.core.transcript_topic_hidden(removed.topic)
       if keep {
         let allow_keep = !protocol::is_sensitive_topic(removed.topic) && !sync::is_vault_topic(removed.topic.name)
         if allow_keep {
