@@ -40,8 +40,9 @@ pub let bar_more_chevron_idle : Double = 24.0
 pub let bar_more_chevron_small : Double = 14.0
 
 ///|
-/// Opacity multiplier for the small `chevrons-up-down` beside the active icon when selected (matching iOS native 0.42).
-pub let bar_more_chevron_muted : Double = 0.42
+/// Opacity multiplier for the small `chevrons-up-down` beside the active icon when selected (`0.50` keeps >= 3:1
+/// contrast over the light selection pill while remaining subtly muted next to the 100% active icon).
+pub let bar_more_chevron_muted : Double = 0.50
 
 ///|
 /// Horizontal shift (pt) of the 28 pt active icon (left) and small chevron (right) from slot center when selected.
