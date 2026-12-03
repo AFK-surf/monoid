@@ -25,7 +25,7 @@ pub fn branded_products() -> Array[BrandedProduct] {
   ]
 }
 
-pub let CATALOG_COUNT : Int = 1716
+pub let CATALOG_COUNT : Int = 1717
 
 pub fn catalog_entries(key : String) -> Option[LangEntries] {
   match key {
@@ -899,6 +899,7 @@ pub fn catalog_entries(key : String) -> Option[LangEntries] {
     "core-misc.vault.removeOffline" => Some(LangEntries::{ zh: CatalogEntry::Plain("团队密钥库主 station 当前离线，暂不能移除成员，请待 station 在线后重试"), zh_tw: CatalogEntry::Plain("團隊金鑰庫主 station 目前離線，暫不能移除成員，請待 station 上線後重試"), en: CatalogEntry::Plain("The workspace vault's primary station is offline, so members cannot be removed right now"), ja: CatalogEntry::Plain("ワークスペースのキー保管庫のプライマリ station がオフラインのため、現在メンバーを削除できません。station がオンラインになってからやり直してください"), ko: CatalogEntry::Plain("워크스페이스 키 보관함의 기본 station이 오프라인 상태여서 지금 멤버를 제거할 수 없습니다. station이 온라인 상태가 되면 다시 시도하세요") })
     "core-misc.vault.scopeTooLong" => Some(LangEntries::{ zh: CatalogEntry::Plain("这个密钥不给这么长的授权"), zh_tw: CatalogEntry::Plain("這個金鑰不給這麼長的授權"), en: CatalogEntry::Plain("This secret is not granted for that long"), ja: CatalogEntry::Plain("このシークレットにはそこまで長い期間の許可を与えられません"), ko: CatalogEntry::Plain("이 시크릿은 그렇게 긴 기간 동안 승인할 수 없습니다") })
     "core-misc.vault.signerUnsaid" => Some(LangEntries::{ zh: CatalogEntry::Plain("此设备需完成一次验证后才能使用密钥库"), zh_tw: CatalogEntry::Plain("此裝置需完成一次驗證後才能使用金鑰庫"), en: CatalogEntry::Plain("This device needs to be verified once before it can use the vault"), ja: CatalogEntry::Plain("キー保管庫を使用するには、このデバイスを一度検証する必要があります"), ko: CatalogEntry::Plain("키 보관함을 사용하려면 이 기기에서 한 번 인증을 완료해야 합니다") })
+    "core-misc.vault.stationsUnreachable" => Some(LangEntries::{ zh: CatalogEntry::Plain("部分 station 暂不可达：请待所有 station 在线后重试"), zh_tw: CatalogEntry::Plain("部分 station 暫時無法連線：請待所有 station 上線後重試"), en: CatalogEntry::Plain("Some stations are unreachable right now: try again once all stations are online"), ja: CatalogEntry::Plain("一部の station に接続できません。すべての station がオンラインになってからやり直してください"), ko: CatalogEntry::Plain("일부 station에 현재 연결할 수 없습니다. 모든 station이 온라인 상태가 되면 다시 시도하세요") })
     "core-misc.vault.typedEmpty" => Some(LangEntries::{ zh: CatalogEntry::Plain("请先填入要存的密钥"), zh_tw: CatalogEntry::Plain("請先填入要存的金鑰"), en: CatalogEntry::Plain("Type in the secret to keep first"), ja: CatalogEntry::Plain("保存するシークレットを入力してください"), ko: CatalogEntry::Plain("저장할 시크릿을 먼저 입력하세요") })
     "core-misc.vault.unavailable" => Some(LangEntries::{ zh: CatalogEntry::Plain("网页版不保管密钥，请在 still.fail 客户端中处理"), zh_tw: CatalogEntry::Plain("網頁版不保管金鑰，請在 still.fail 用戶端中處理"), en: CatalogEntry::Plain("The web app keeps no keys. Use the still.fail app for this"), ja: CatalogEntry::Plain("Web 版ではキーを保管しません。still.fail アプリで操作してください"), ko: CatalogEntry::Plain("웹 버전에서는 키를 보관하지 않습니다. still.fail 앱에서 처리하세요") })
     "core-misc.vault.unknown" => Some(LangEntries::{ zh: CatalogEntry::Plain("库不存在，或你不是其成员"), zh_tw: CatalogEntry::Plain("金鑰庫不存在，或你不是其成員"), en: CatalogEntry::Plain("No such vault, or not one of yours"), ja: CatalogEntry::Plain("キー保管庫が存在しないか、メンバーではありません"), ko: CatalogEntry::Plain("키 보관함이 없거나 회원님이 멤버가 아닙니다") })
@@ -1428,7 +1429,6 @@ pub fn catalog_entries(key : String) -> Option[LangEntries] {
     "core-views.station.not_listed" => Some(LangEntries::{ zh: CatalogEntry::Plain("此 station 不在列表中"), zh_tw: CatalogEntry::Plain("此 station 不在列表中"), en: CatalogEntry::Plain("This station isn't in the list"), ja: CatalogEntry::Plain("この station はリストにありません"), ko: CatalogEntry::Plain("이 station은 목록에 없습니다") })
     "core-views.station.offline" => Some(LangEntries::{ zh: CatalogEntry::Plain("{name} 离线"), zh_tw: CatalogEntry::Plain("{name} 離線"), en: CatalogEntry::Plain("{name} offline"), ja: CatalogEntry::Plain("{name} はオフライン"), ko: CatalogEntry::Plain("{name} 오프라인") })
     "core-views.station.offline_network" => Some(LangEntries::{ zh: CatalogEntry::Plain("网络不可用，连不上 {name}"), zh_tw: CatalogEntry::Plain("網路不可用，連不上 {name}"), en: CatalogEntry::Plain("No network: can't reach {name}"), ja: CatalogEntry::Plain("ネットワーク未接続のため {name} に接続できません"), ko: CatalogEntry::Plain("네트워크 없음: {name}에 연결할 수 없음") })
-    "core-views.station.offline_short" => Some(LangEntries::{ zh: CatalogEntry::Plain("离线"), zh_tw: CatalogEntry::Plain("離線"), en: CatalogEntry::Plain("Offline"), ja: CatalogEntry::Plain("オフライン"), ko: CatalogEntry::Plain("오프라인") })
     _ => catalog_entries_2(key)
   }
 }

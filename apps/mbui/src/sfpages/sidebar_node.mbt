@@ -1191,7 +1191,7 @@ fn chats_pane_node(
           )
         }
         "wait" => list_waiting_node(line, src, read, frame.at, tips, stint)
-        "empty" => list_empty_node(line, read, filter, frame.at)
+        "empty" => list_empty_node(line, read, filter, frame.at, unread=fn() { query().unread })
         "load_more" =>
           @sf.action_box_node(line, fn() { @sf.t("web-pages.projects.load_more") }, fn(_) {
             @sfbase.chats_grow_query(src, id, @signals.untracked(query), @signals.untracked(fn() { held_rows.get() }), @signals.untracked(fn() { more.get() }))
@@ -1391,7 +1391,13 @@ fn list_waiting_node(
 /// A list with nothing in it (list_empty's) in `v`: across the whole screen, the phone's illustration and what to do (a
 /// new chat; with no station, the stations); in a side column (`at`), the sidebar's words (with no station, its link to
 /// them).
-fn list_empty_node(v : @view.View, read : () -> (ChatsView?, String?), filter : String, at : @sf.ListAt) -> Unit {
+fn list_empty_node(
+  v : @view.View,
+  read : () -> (ChatsView?, String?),
+  filter : String,
+  at : @sf.ListAt,
+  unread? : () -> Bool = fn() { false },
+) -> Unit {
   let stations = fn() {
     match read().0 {
       Some(v) => v.stations
@@ -1400,9 +1406,11 @@ fn list_empty_node(v : @view.View, read : () -> (ChatsView?, String?), filter : 
   }
   v.switch_by(fn() {
     if at != Whole {
-      0
-    } else if stations() == 0 && filter == "all" {
+      if unread() { 3 } else { 0 }
+    } else if stations() == 0 && filter == "all" && !unread() {
       1
+    } else if unread() {
+      4
     } else {
       2
     }
@@ -1434,6 +1442,19 @@ fn list_empty_node(v : @view.View, read : () -> (ChatsView?, String?), filter : 
           @sf.drawable_node(b, if @sf.theme().dark { "illus_no_station_dark" } else { "illus_no_station" }, illustration_w) |> ignore
           @sf.words_node(b, fn() { @sf.t("android-settings.station.first") }, fn() { empty_title }) |> ignore
           @sf.words_node(b, fn() { @sf.t("android-settings.station.firstNote") }, fn() { empty_note }) |> ignore
+        })
+        |> ignore
+      3 =>
+        p.box(fn(b) {
+          @sf.style_node(b, fn() { said_box })
+          @sf.words_node(b, fn() { @sf.t("web-main.filter.unreadEmpty") }, fn() { said_words }) |> ignore
+        })
+        |> ignore
+      4 =>
+        p.box(fn(b) {
+          @sf.style_node(b, fn() { empty_box })
+          @sf.drawable_node(b, if @sf.theme().dark { "illus_new_chat_dark" } else { "illus_new_chat" }, illustration_w) |> ignore
+          @sf.words_node(b, fn() { @sf.t("web-main.filter.unreadEmpty") }, fn() { empty_words }) |> ignore
         })
         |> ignore
       _ =>

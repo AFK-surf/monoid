@@ -13,34 +13,11 @@ import "form"
 import "i18n"
 import "lock"
 import "protocol"
+import "vault_core"
 
-/// The tag a genesis's `base_sig` is signed under (`shared/tofu-form.ts` `TAG_TOFU_GENESIS_BASE`).
-let TOFU_GENESIS_BASE_TAG : String = "stillfail-tofu-genesis-base/1"
-
-/// What this device's base key signs in a genesis it begins (`tofuGenesisBaseBytes`): the tag, a NUL, then the SHA-256
-/// of `{v: 1, sub, base, key, sign_key}`'s canonical text.
+/// What this device's base key signs in a genesis it begins (`tofuGenesisBaseBytes`, `vault_core`'s).
 fn personal_genesis_base_bytes(sub : String, base : String, key : String, sign_key : String) -> Option[Bytes] {
-  let form_text = match form::canonical(form::Json::Obj([
-    ("v", form::Json::Num(1.0)),
-    ("sub", form::Json::Str(sub)),
-    ("base", form::Json::Str(base)),
-    ("key", form::Json::Str(key)),
-    ("sign_key", form::Json::Str(sign_key)),
-  ])) {
-    Ok(t) => t
-    Err(_) => return None
-  }
-  let tag = TOFU_GENESIS_BASE_TAG.to_bytes()
-  let digest = crypto::sha256(form_text.to_bytes())
-  // (the tag, a NUL, the digest: `Bytes::new` is zeroed, so the byte after the tag is the NUL)
-  let out = Bytes::new(tag.length() + 1 + digest.length())
-  for i in 0..<tag.length() {
-    out[i] = tag[i]
-  }
-  for i in 0..<digest.length() {
-    out[tag.length() + 1 + i] = digest[i]
-  }
-  Some(out)
+  Some(vault_core::tofu_genesis_base_bytes(sub, base, key, sign_key))
 }
 
 /// The refusal of a genesis whose lock was begun or pinned meanwhile (`#begunMeanwhile`).
@@ -666,8 +643,10 @@ fn ClientCore::personal_restart_k(self : ClientCore, fence : PersonalFence, reas
 /// The person says their own lock was begun anew elsewhere (`forget`): asked first, then this device lets go of the
 /// lock it pinned (the chain, what is aside, a genesis not known taken), the chain's letting go written before it
 /// answers. It then stands outside the lock it was shown, to ask to join it.
-fn ClientCore::personal_forget_k(self : ClientCore, fence : PersonalFence, reason : String, k : (Result[Unit, protocol::CoreError]) -> Unit) -> Unit {
-  self.ask_person_k(reason, fn(asked : Result[Unit, protocol::CoreError]) -> Unit {
+/// `asked`: the person asked already by this act (a set-up retired first).
+fn ClientCore::personal_forget_k(self : ClientCore, fence : PersonalFence, reason : String, k : (Result[Unit, protocol::CoreError]) -> Unit, asked~ : Bool = false) -> Unit {
+  let ask = fn(then : (Result[Unit, protocol::CoreError]) -> Unit) -> Unit { if asked { then(Ok(())) } else { self.ask_person_k(reason, then) } }
+  ask(fn(asked : Result[Unit, protocol::CoreError]) -> Unit {
     match asked {
       Err(e) => {
         k(Err(e))
@@ -681,6 +660,17 @@ fn ClientCore::personal_forget_k(self : ClientCore, fence : PersonalFence, reaso
         return
       }
       None => ()
+    }
+    // (a set-up under way retired first, its words kept `unverified` where a vault may hold them: never left to be
+    // pinned again once the lock is let go of)
+    if self.lock_writes.personal.tofu_wal_rec.is_some() {
+      self.tofu_wal_retire_k(fence.sub, fn() { self.personal_fence_broken(fence).is_none() }, fn(r : Result[Unit, protocol::CoreError]) -> Unit {
+        match r {
+          Err(e) => k(Err(e))
+          Ok(_) => self.personal_forget_k(fence, reason, k, asked=true)
+        }
+      })
+      return
     }
     let sub = fence.sub
     let st = self.lock_writes.personal
@@ -1100,7 +1090,9 @@ fn ClientCore::call_personal_lock(self : ClientCore, id : Int64, name : String, 
     }
     // (what is kept here this core does not take up, or a genesis kept that could not be read: nothing done that
     // begins the lock anew or lets go of it, the disk as it is)
-    if name != "lock.confirmSigner" {
+    // (a set-up under way holds every act back but its lock's letting go, which retires it first, `forget`)
+    let forgetting = name == "lock.forgetOwn" && self.lock_writes.personal.blocked.is_none()
+    if name != "lock.confirmSigner" && !forgetting {
       match self.personal_blocked_err() {
         Some(e) => {
           answer(Err(e))

@@ -157,6 +157,9 @@ pub fn filter_summary(src : Source, ws : String, shown : String) -> String {
     _ => ()
   }
   if norm != "archive" && @sfbase.has_active_list_filters(ws) && @sfbase.workspace_projects_on(src, ws) {
+    if @sfbase.unread_filter_of(ws) {
+      parts.push(@sf.t("web-main.projects.filter_unread_pill"))
+    }
     match @sfbase.project_filter_of(ws) {
       Named(name) => parts.push(name)
       Unclassified => parts.push(@sf.t("web-main.projects.unclassified"))
@@ -567,7 +570,7 @@ fn chats_view_panel(
               |> ignore
             })
             |> ignore
-            sec.show(at_once=true, fn() { @sfbase.project_filter_of(ws) != All }, fn(h) {
+            sec.show(fn() { @sfbase.project_filter_of(ws) != All }, fn(h) {
               h.padding(Is((body_px + cvp_in, 6.0, body_px + cvp_in, 0.0))).width_share(Is(1.0)) |> ignore
               @sf.words_node(h, fn() { @sf.t("web-main.projects.group_by_project_clears_filter") }, fn() { cvp_hint_look }) |> ignore
             })
@@ -622,6 +625,32 @@ fn chats_view_panel(
               }, tone=Accent)
               |> ignore
             })
+          })
+          |> ignore
+          // Unread-only toggle row (orthogonal to grouping, scope, project, and tag)
+          sec.box(fn(urow) {
+            urow
+            .row(Is(true))
+            .lines_up(Is(Some(Middle)))
+            .min_height(By(fn() { Some(@sf.theme().items.least) }))
+            .padding(Is((cvp_in, 0.0, cvp_in, 2.0)))
+            .gap(Is(8.0))
+            .width_share(Is(1.0))
+            |> ignore
+            @sf.words_node(urow, fn() { @sf.t("web-main.projects.filter_unread") }, fn() { cvp_nav_words })
+            .grow(Is(1.0))
+            .shrink(Is(1.0))
+            .basis(Is(Some(0.0)))
+            .min_width(Is(Some(0.0)))
+            .cuts(Is(true))
+            .allow_ellipsis(Is(true))
+            |> ignore
+            @sf.switch_node(
+              urow,
+              fn() { @sfbase.unread_filter_of(ws) },
+              fn(on) { @sfbase.set_unread_filter(ws, on) },
+              fn() { @sf.t("web-main.projects.filter_unread") },
+            )
           })
           |> ignore
           // Projects quick-pick (top 6 + Unclassified, pinning currently selected project)
@@ -1168,9 +1197,36 @@ pub fn active_filter_bar_node(
       |> ignore
       let pill_max_w = fn() -> Double? {
         let avail = dmax(140.0, given.width() - 2.0 * px)
-        let both = @sfbase.project_filter_of(ws()) != All && @sfbase.tag_filter_of(ws()) is Some(_)
-        Some(if both { dmin(avail, dmax(150.0, avail * 0.62)) } else { avail })
+        let n = (if @sfbase.unread_filter_of(ws()) { 1 } else { 0 }) +
+          (if @sfbase.project_filter_of(ws()) != All { 1 } else { 0 }) +
+          (if @sfbase.tag_filter_of(ws()) is Some(_) { 1 } else { 0 })
+        Some(if n > 1 { dmin(avail, dmax(150.0, avail * 0.62)) } else { avail })
       }
+      bar.show(at_once=true, fn() { @sfbase.unread_filter_of(ws()) }, fn(slot) {
+        slot.shrink(Is(0.0)).max_width(By(pill_max_w)) |> ignore
+        @sf.filter_pill_node(
+          slot,
+          fn() { @sf.t("web-main.projects.filter_unread_pill") },
+          fn(_) { @sfbase.set_unread_filter(@signals.untracked(ws), false) },
+          picked=fn() { true },
+          chevron=false,
+          lead=fn(b) {
+            b.box(fn(dot) {
+              dot
+              .width(Is(Some(6.0)))
+              .height(Is(Some(6.0)))
+              .radius(Is(1.0e6))
+              .ground(By(fn() { @ui.tree_theme().color(@sf.mark_blue) }))
+              .shrink(Is(0.0))
+              |> ignore
+            })
+            |> ignore
+          },
+          clear=fn() { @sfbase.set_unread_filter(@signals.untracked(ws), false) },
+          clear_label=fn() { @sf.t("web-main.projects.clear_unread_filter") },
+        )
+        |> ignore
+      })
       bar.show(at_once=true, fn() { @sfbase.project_filter_of(ws()) != All }, fn(slot) {
         slot.shrink(Is(0.0)).max_width(By(pill_max_w)) |> ignore
         let label = fn() {

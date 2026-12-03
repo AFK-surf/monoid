@@ -584,3 +584,101 @@ test "panel_link_button_node centers retry capsule vertically with error text un
   t.key(@ui.key_escape)
   t.run_for(@ui.move_most_ms)
 }
+
+///|
+test "unread filter toggle in chats_view_panel, active_filter_bar_node pill, summary, and clear_list_filters" {
+  @sf.set_words(@sfbase.fill)
+  @sfbase.projects_reset()
+  sidebar_reset()
+  let subs : Map[String, Bool] = Map([])
+  let projs : Array[Json] = [
+    { "name": "Monoid", "chatCount": 12.0, "latestActiveAt": 500.0 },
+  ]
+  let tags : Array[Json] = [
+    { "name": "ui", "chatCount": 5.0, "latestActiveAt": 500.0 },
+  ]
+  let src = fp_source_with_leases(projs, tags, subs)
+  defer {
+    @sfbase.projects_reset()
+    sidebar_reset()
+  }
+  let t = @ui.Tester::new(
+    fn(_) {  },
+    tree=fp_tree(fn(root) {
+      root.row(Is(false)).width_share(Is(1.0)) |> ignore
+      @sf.action_box_node(root, fn() { "open-unread-filter" }, fn(btn) {
+        filter_menu(Node(btn), "all", fn(_) {  }, src=Some(src), ws="ws1")
+      }, fn(b) { b.width(Is(Some(44.0))).height(Is(Some(44.0))) |> ignore })
+      |> ignore
+      root.box(fn(bar_host) {
+        bar_host.width(Is(Some(240.0))) |> ignore
+        active_filter_bar_node(bar_host, src, fn() { "ws1" }, px=8.0)
+      })
+      |> ignore
+    }),
+    w=800.0,
+    h=700.0,
+  )
+  t.run_for(@ui.move_most_ms)
+  assert_false(filter_narrowed(src, "ws1", "all"))
+  assert_eq(filter_summary(src, "ws1", "all"), "")
+  assert_eq(active_filter_bar_h(src, "ws1"), 0.0)
+
+  t.click(Button, label="open-unread-filter")
+  t.run_for(@ui.move_most_ms)
+  let (_, fy0, _, _) = t.rect_of(@sf.t("web-main.projects.filter_section")).unwrap()
+  let (ux0, uy0, _, _) = t.rect_of(@sf.t("web-main.projects.filter_unread")).unwrap()
+  let (fx0, _, _, _) = t.rect_of(@sf.t("web-main.projects.filter_section")).unwrap()
+  let (_, py0, _, _) = t.rect_of(@sf.t("web-main.projects.filter_project")).unwrap()
+  assert_true((ux0 - fx0).abs() <= 0.5, msg="unread label left edge must align with filter section header: \{ux0} vs \{fx0}")
+
+  // Toggle unread switch ON inside chats_view_panel
+  t.click(Switch, label=@sf.t("web-main.projects.filter_unread"))
+  t.run_for(@ui.move_most_ms)
+  assert_true(@sfbase.unread_filter_of("ws1"))
+  assert_true(filter_narrowed(src, "ws1", "all"))
+  assert_eq(filter_summary(src, "ws1", "all"), @sf.t("web-main.projects.filter_unread_pill"))
+  assert_true(active_filter_bar_h(src, "ws1") > 0.0)
+  let q_pane = @sfbase.pane_list_query(src, "ws1", "all")
+  assert_true(q_pane.unread)
+  assert_eq(@sfbase.chats_params_query("ws1", q_pane).get("unread"), Some(Json::boolean(true)))
+  let q_board = @sfbase.board_list_query(src, "ws1")
+  assert_true(q_board.unread)
+
+  // Header & sub-header Y must not shift when "清除筛选" appears
+  let (_, fy1, _, _) = t.rect_of(@sf.t("web-main.projects.filter_section")).unwrap()
+  let (_, uy1, _, _) = t.rect_of(@sf.t("web-main.projects.filter_unread")).unwrap()
+  let (_, py1, _, _) = t.rect_of(@sf.t("web-main.projects.filter_project")).unwrap()
+  assert_eq(fy1, fy0, msg="filter section Y shifted on unread toggle: \{fy0} -> \{fy1}")
+  assert_eq(uy1, uy0, msg="unread row Y shifted on unread toggle: \{uy0} -> \{uy1}")
+  assert_eq(py1, py0, msg="project sub-header Y shifted on unread toggle: \{py0} -> \{py1}")
+  assert_eq(t.audit(), [], msg="audit with unread filter active: " + t.audit().join("; "))
+
+  // Combine unread + project + tag -> summary & 240px active_filter_bar_node audit
+  t.click(Button, label="Monoid")
+  t.click(Button, label="#ui")
+  t.run_for(@ui.move_most_ms)
+  assert_eq(
+    filter_summary(src, "ws1", "mine"),
+    @sf.t("web-main.filter.chats.mine") + ", " + @sf.t("web-main.projects.filter_unread_pill") + ", Monoid, #ui",
+  )
+
+  // Click "清除筛选" inside panel -> clears unread, project, and tag together
+  t.click(Button, label=@sf.t("web-main.projects.filter_clear"))
+  t.run_for(@ui.move_most_ms)
+  assert_false(@sfbase.unread_filter_of("ws1"))
+  assert_true(@sfbase.project_filter_of("ws1") == All)
+  assert_eq(@sfbase.tag_filter_of("ws1"), None)
+  assert_false(@sfbase.has_active_list_filters("ws1"))
+
+  // Turn unread ON again, close panel, and clear via active_filter_bar_node's × button
+  t.click(Switch, label=@sf.t("web-main.projects.filter_unread"))
+  t.run_for(@ui.move_most_ms)
+  t.key(@ui.key_escape)
+  t.run_for(@ui.move_most_ms)
+  assert_eq(t.audit(), [], msg="240px bar with unread pill audit: " + t.audit().join("; "))
+  t.click(Button, label=@sf.t("web-main.projects.clear_unread_filter"))
+  t.run_for(@ui.move_most_ms)
+  assert_false(@sfbase.unread_filter_of("ws1"))
+  assert_eq(active_filter_bar_h(src, "ws1"), 0.0)
+}

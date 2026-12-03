@@ -4050,4 +4050,8 @@ let en : Map[String, String] = {
   "web-pages.vault.askedPerson": "Authorization request sent to {name}",
   "web-pages.vault.askedToSelf": "Request sent to your other devices. You can resend or choose another approver.",
   "web-pages.vault.askedToPerson": "Request sent to {name}. You can resend or choose another approver.",
+  "web-main.projects.filter_unread": "Unread only",
+  "web-main.projects.filter_unread_pill": "Unread",
+  "web-main.projects.clear_unread_filter": "Clear unread filter",
+  "web-main.filter.unreadEmpty": "No unread chats",
 }

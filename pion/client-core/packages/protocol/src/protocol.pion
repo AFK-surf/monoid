@@ -246,6 +246,7 @@ fn topic_spec_fields(name : String) -> Option[Array[(String, ParamKind, ParamHow
       ("mine", ParamKind::PBool, ParamHow::HDef),
       ("watching", ParamKind::PBool, ParamHow::HSkipFalse),
       ("hidden", ParamKind::PBool, ParamHow::HSkipFalse),
+      ("unread", ParamKind::PBool, ParamHow::HSkipFalse),
       ("project", ParamKind::PStr, ParamHow::HSkip),
       ("unclassified", ParamKind::PBool, ParamHow::HSkipFalse),
       ("tag", ParamKind::PStr, ParamHow::HSkip),
