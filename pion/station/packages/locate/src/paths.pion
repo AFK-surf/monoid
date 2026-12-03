@@ -37,6 +37,49 @@ struct SaidById {
 struct Rollouts {
   files : Array[(String, String)]
   failed : Array[String]
+  /// For each id length looked up, the first file (by its place in `files`) whose name without `.jsonl` or
+  /// `.jsonl.zst` ends in each such tail: a lookup is one probe, whatever the id (the station's ids are any suffix).
+  by_tail : Map[Int, Map[String, Int]]
+}
+
+/// The first rollout whose name ends in `id` + `.jsonl` (that path) or `id` + `.jsonl.zst` (that path without `.zst`),
+/// as a look through `files` in order finds it.
+fn Rollouts::find(self : Rollouts, id : String) -> Option[String] {
+  let n = id.length()
+  let tails = match self.by_tail.get(n) {
+    Some(t) => t
+    None => {
+      let t : Map[String, Int] = Map::new()
+      for i in 0..<self.files.length() {
+        let stem = rollout_stem(self.files[i].0)
+        if stem.length() >= n {
+          let tail = stem.slice(stem.length() - n, stem.length())
+          if t.get(tail).is_none() {
+            t.set(tail, i)
+          }
+        }
+      }
+      self.by_tail.set(n, t)
+      t
+    }
+  }
+  match tails.get(id) {
+    Some(i) => {
+      let (name, path) = self.files[i]
+      if name.ends_with(".jsonl.zst") {
+        Some(path.slice(0, path.length() - 4))
+      } else {
+        Some(path)
+      }
+    }
+    None => None
+  }
+}
+
+/// A gathered rollout's name without `.jsonl` or `.jsonl.zst`.
+fn rollout_stem(name : String) -> String {
+  let ext = if name.ends_with(".jsonl.zst") { 10 } else { 6 }
+  name.slice(0, name.length() - ext)
 }
 
 /// A Claude transcripts directory read once: keyed by ASCII-lowercased session id stem,
@@ -556,23 +599,13 @@ fn Finder::rollout_indexed(self : Finder, dir : String, id : String) -> Option[S
       known
     }
     None => {
-      let r = Rollouts::{ files: [], failed: [] }
+      let r = Rollouts::{ files: [], failed: [], by_tail: Map::new() }
       self.gather_rollouts(dir, r)
       self.rollout_cache.set(dir, r)
       r
     }
   }
-  let plain = id + ".jsonl"
-  let packed = id + ".jsonl.zst"
-  for i in 0..<found.files.length() {
-    let (name, path) = found.files[i]
-    if name.ends_with(plain) {
-      return Some(path)
-    } else if name.ends_with(packed) {
-      return Some(path.slice(0, path.length() - 4))
-    }
-  }
-  None
+  found.find(id)
 }
 
 /// Every rollout file under `dir`, through all its directories, in the order `Finder::rollout` goes through them.

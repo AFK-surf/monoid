@@ -532,7 +532,7 @@ int32_t sfc_lstat(const char *path, double *out) {
 #else
     if (path == NULL || out == NULL) return 0;
     struct stat st;
-    if (lstat(path, &st) != 0) return 0;
+    if (lstat(path, &st) != 0) return (errno == ENOENT || errno == ENOTDIR) ? 0 : -1;
 #ifdef __APPLE__
     int64_t m_sec = (int64_t)st.st_mtimespec.tv_sec;
     long m_nsec = st.st_mtimespec.tv_nsec;
