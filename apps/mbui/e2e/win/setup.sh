@@ -16,7 +16,7 @@ NAME=${SETUP_NAME:-still.fail preview}
 EXE=${SETUP_EXE:-stillfail}
 ID=${SETUP_ID:-fail.still.mbui}
 INTO=$RUNNER_TEMP/setup-into
-OUT=$(dirname "$SETUP")
+OUT=$(cd "$(dirname "$SETUP")" && pwd)
 rm -rf "$INTO"
 : > "$OUT/result.txt"
 fails=0
@@ -75,8 +75,10 @@ check "its Chinese words compiled as written" 'LC_ALL=C grep -qaF "$zh_words" "$
 check "its uninstall entry, at the folder ($(entry DisplayName))" '[ "$(entry InstallLocation)" = "$(w "$INTO")" ]'
 check "the start menu's shortcut" '[ -f "$(cygpath -u "$menu")/$NAME.lnk" ]'
 
-# again over it, a file of the old one's that the new one does not carry gone with it
+# again over it, a file of the old one's that the new one does not carry gone with it, and a missing runtime file
+# inside the same-build slot (`core.hbc`) repaired by reinstalling the same build
 echo old > "$INTO/left-from-before.dll"
+rm -f "$SLOT/core.hbc"
 # A shortcut made by an older preview installer has the old name. Preserve its target and make it findable by the new
 # name on update; do not overwrite a pre-existing shortcut or touch another application's link.
 if [ "$ID" = fail.still.mbui ] && [ "$NAME" = 'still.fail preview' ]; then
@@ -87,7 +89,7 @@ if [ "$ID" = fail.still.mbui ] && [ "$NAME" = 'still.fail preview' ]; then
 fi
 "$SETUP" /S --updated "/D=$(w "$INTO")" > "$OUT/update.log" 2>&1
 check "put in again over what was there (it exited 0)" '[ $? = 0 ] && [ -f "$INTO/$EXE.exe" ]'
-check "what the one before had and this does not, gone" '[ ! -f "$INTO/left-from-before.dll" ]'
+check "what the one before had and this does not, gone, and missing core.hbc repaired" '[ ! -f "$INTO/left-from-before.dll" ] && [ -f "$SLOT/core.hbc" ]'
 if [ "$ID" = fail.still.mbui ] && [ "$NAME" = 'still.fail preview' ]; then
   current="$(cygpath -u "$menu")/$NAME.lnk"
   check "the older shortcut is moved intact to the current app name" \
@@ -135,13 +137,12 @@ wait $holder 2> /dev/null
 
 # Real Windows trial / env-nonce propagation / commit-health / GC / crash-rollback / quarantine E2E against the
 # bundled `stillfail-updater.exe` on windows-2025 (verifying `win_spawn_impl` CreateEnvironmentBlock inheritance).
-if command -v cl.exe > /dev/null 2>&1; then
-  SLOTE2E=$RUNNER_TEMP/win-slot-e2e
-  rm -rf "$SLOTE2E"
-  mkdir -p "$SLOTE2E/src" "$SLOTE2E/root/releases/1999" "$SLOTE2E/root/releases/1999.staging-999999" \
-    "$SLOTE2E/root/releases/2000" "$SLOTE2E/root/releases/2001" "$SLOTE2E/state"
-  cp "$INTO/stillfail-updater.exe" "$SLOTE2E/root/stillfail-updater.exe"
-  cat > "$SLOTE2E/src/slot_probe.c" <<'CEOF'
+SLOTE2E=$RUNNER_TEMP/win-slot-e2e
+rm -rf "$SLOTE2E"
+mkdir -p "$SLOTE2E/src" "$SLOTE2E/root/releases/1999" "$SLOTE2E/root/releases/1999.staging-999999" \
+  "$SLOTE2E/root/releases/2000" "$SLOTE2E/root/releases/2001" "$SLOTE2E/state"
+cp "$INTO/stillfail-updater.exe" "$SLOTE2E/root/stillfail-updater.exe"
+cat > "$SLOTE2E/src/slot_probe.c" <<'CEOF'
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <stdio.h>
@@ -181,7 +182,10 @@ int wmain(void) {
   return 0;
 }
 CEOF
-  (cd "$SLOTE2E/src" && cl.exe -nologo -O2 -W3 slot_probe.c -Fe"$(w "$SLOTE2E/src/slot_probe.exe")" > "$OUT/slot-probe-build.log" 2>&1)
+(cd "$SLOTE2E/src" && cl.exe -nologo -O2 -W3 slot_probe.c -Fe"$(w "$SLOTE2E/src/slot_probe.exe")" > "$OUT/slot-probe-build.log" 2>&1)
+probe_rc=$?
+check "compiled real Windows slot_probe.exe for updater E2E" '[ $probe_rc = 0 ] && [ -f "$SLOTE2E/src/slot_probe.exe" ]'
+if [ $probe_rc = 0 ]; then
   cp "$SLOTE2E/src/slot_probe.exe" "$SLOTE2E/root/releases/2000/slot_probe.exe"
   cp "$SLOTE2E/src/slot_probe.exe" "$SLOTE2E/root/releases/2001/slot_probe.exe"
   printf '2000 ok\n' > "$SLOTE2E/root/releases/2000/slot.cfg"
@@ -207,20 +211,56 @@ CEOF
   win_rb_rc=$?
   node "$(w "$D/../../scripts/waitfor.mjs")" --deadline 15 --what "rollback relaunch of 2001" \
     --log "$(w "$SLOTE2E/root/ran.log")" --line 'run-2001 mode=commit nonce=$' > /dev/null
+  wait_rb_rc=$?
   if "$SLOTE2E/root/stillfail-updater.exe" stage-slot --root "$(w "$SLOTE2E/root")" --state-dir "$(w "$SLOTE2E/state")" \
     --build 2002 --exe slot_probe.exe >> "$OUT/slot-e2e.log" 2>&1; then
     quarantine_rejected=0
   else
     quarantine_rejected=1
   fi
-  check "real Windows crashing build 2002 rolled back to 2001, quarantined 2002, and refused restaging 2002" \
-    '[ $win_rb_rc = 0 ] && [ $quarantine_rejected = 1 ] && grep -q "\"currentBuild\":2001" "$SLOTE2E/state/state.json" && grep -q "\"badBuilds\":\[2002\]" "$SLOTE2E/state/state.json"'
-  rm -rf "$SLOTE2E"
+  check "real Windows crashing build 2002 rolled back to 2001, relaunched 2001, quarantined 2002, and refused restaging 2002" \
+    '[ $win_rb_rc = 0 ] && [ $wait_rb_rc = 0 ] && [ $quarantine_rejected = 1 ] && grep -q "\"currentBuild\":2001" "$SLOTE2E/state/state.json" && grep -q "\"badBuilds\":\[2002\]" "$SLOTE2E/state/state.json"'
 fi
 
 cp "$INTO/Uninstall $NAME.exe" "$RUNNER_TEMP/setup-uninstall.exe"
 "$RUNNER_TEMP/setup-uninstall.exe" --uninstall-from "$(w "$INTO")" /S > "$OUT/uninstall.log" 2>&1
 check "taken away: the folder, its uninstall entry, its shortcut" '[ ! -d "$INTO" ] && [ -z "$(entry InstallLocation)" ] && [ ! -f "$(cygpath -u "$menu")/$NAME.lnk" ]'
+
+# Real Windows Electron-shaped first migration rollback E2E: run actual `setup.exe` over a legacy flat folder with
+# `resources/app.asar` + runnable `$EXE.exe`, confirm `setup.exe` copies the legacy Electron tree into fallback slot 1
+# and stages `$B` over `currentBuild=1`, then confirm a crashing candidate rolls back and relaunches `releases/1/$EXE.exe`.
+B=$(basename "${SLOT:-}")
+if [ $probe_rc = 0 ] && [ -n "$B" ]; then
+  MIG=$RUNNER_TEMP/setup-electron-mig
+  MIG_STATE=$(cygpath -u "$LOCALAPPDATA")/$ID/updater
+  rm -rf "$MIG" "$MIG_STATE"
+  mkdir -p "$MIG/resources"
+  cp "$SLOTE2E/src/slot_probe.exe" "$MIG/$EXE.exe"
+  printf '1 ok\n' > "$MIG/slot.cfg"
+  printf 'fake-electron-asar\n' > "$MIG/resources/app.asar"
+  "$SETUP" /S --updated "/D=$(w "$MIG")" > "$OUT/mig-install.log" 2>&1
+  mig_rc=$?
+  check "setup.exe migrated Electron-shaped install into rollback slot 1 and staged build $B over it" \
+    '[ $mig_rc = 0 ] && [ ! -e "$MIG/resources" ] && [ -f "$MIG/releases/1/$EXE.exe" ] && [ -f "$MIG/releases/1/resources/app.asar" ] && grep -q "\"phase\":\"staged\"" "$MIG_STATE/state.json" && grep -q "\"currentBuild\":1" "$MIG_STATE/state.json" && grep -q "\"pendingBuild\":$B" "$MIG_STATE/state.json" && grep -q "\"build\":1" "$MIG_STATE/lkg.json"'
+  CRASH_B=$((B + 1))
+  mkdir -p "$MIG/releases/$CRASH_B"
+  cp "$SLOTE2E/src/slot_probe.exe" "$MIG/releases/$CRASH_B/$EXE.exe"
+  printf '%s crash\n' "$CRASH_B" > "$MIG/releases/$CRASH_B/slot.cfg"
+  "$MIG/stillfail-updater.exe" stage-slot --root "$(w "$MIG")" --state-dir "$(w "$MIG_STATE")" \
+    --build "$CRASH_B" --exe "$EXE.exe" > "$OUT/mig-rb.log" 2>&1
+  "$MIG/stillfail-updater.exe" launch-slot --root "$(w "$MIG")" --state-dir "$(w "$MIG_STATE")" \
+    --exe "$EXE.exe" --health-timeout-ms 5000 >> "$OUT/mig-rb.log" 2>&1
+  mig_rb_rc=$?
+  node "$(w "$D/../../scripts/waitfor.mjs")" --deadline 15 --what "Electron legacy rollback relaunch" \
+    --log "$(w "$MIG/ran.log")" --line 'run-1 mode=ok nonce=$' > /dev/null
+  mig_wait_rc=$?
+  check "crashing post-migration build rolled back to preserved Electron slot 1 and relaunched it" \
+    '[ $mig_rb_rc = 0 ] && [ $mig_wait_rc = 0 ] && [ -f "$MIG/releases/1/resources/app.asar" ] && grep -q "\"currentBuild\":1" "$MIG_STATE/state.json" && grep -q "\"badBuilds\":\['"$CRASH_B"'\]" "$MIG_STATE/state.json"'
+  cp "$MIG/Uninstall $NAME.exe" "$RUNNER_TEMP/mig-uninstall.exe" 2> /dev/null &&
+    "$RUNNER_TEMP/mig-uninstall.exe" --uninstall-from "$(w "$MIG")" /S > "$OUT/mig-uninstall.log" 2>&1
+  rm -rf "$MIG" "$MIG_STATE"
+fi
+rm -rf "$SLOTE2E"
 for f in install update held held-update uninstall; do echo "== $f.log"; tail -15 "$OUT/$f.log"; done
 echo "setup: $fails failed" | tee -a "$OUT/result.txt"
 [ $fails = 0 ]

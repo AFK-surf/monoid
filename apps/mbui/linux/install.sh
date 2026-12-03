@@ -99,44 +99,37 @@ sha256_of() {
   fi
 }
 
-slot_old=""
-created_new_slot=0
-if [ -d "$slot_final" ]; then
-  # Same-build reinstall: if existing verified slot already matches the extracted binary, keep it untouched in
-  # place (zero window where `$slot_final` disappears); otherwise replace atomically via side backup.
+slot_identical=0
+if [ -d "$slot_final" ] && [ -f "$slot_final/.updater-slot-verified" ]; then
+  # Same-build reinstall: reuse `$slot_final` in place ONLY when EVERY runtime file in `$slot_stage`
+  # (stillfail, stillfail-updater, lib*.so*, core.hbc, VERSION) is present and byte-identical in `$slot_final`
+  # AND `.updater-slot-verified` matches; otherwise promote `$slot_stage` atomically under `updater.lock` to repair.
   new_sha=$(sha256_of "$slot_stage/stillfail")
-  cur_sha=""
-  [ -f "$slot_final/stillfail" ] && cur_sha=$(sha256_of "$slot_final/stillfail")
-  if [ -n "$new_sha" ] && [ "$new_sha" = "$cur_sha" ] && [ -f "$slot_final/.updater-slot-verified" ] && grep -q "sha256=$new_sha" "$slot_final/.updater-slot-verified" 2>/dev/null; then
-    rm -rf "$slot_stage"
-  else
-    slot_old="$releases/$build.replaced.$$"
-    rm -rf "$slot_old"
-    mv "$slot_final" "$slot_old"
-    if ! mv "$slot_stage" "$slot_final"; then
-      mv "$slot_old" "$slot_final" || true
-      rm -rf "$slot_stage"
-      exit 1
-    fi
+  if [ -n "$new_sha" ] && grep -q "sha256=$new_sha" "$slot_final/.updater-slot-verified" 2>/dev/null; then
+    slot_identical=1
+    for sf in "$slot_stage"/*; do
+      bn=$(basename "$sf")
+      if [ ! -f "$slot_final/$bn" ] || ! cmp -s "$sf" "$slot_final/$bn"; then
+        slot_identical=0
+        break
+      fi
+    done
   fi
-else
-  mv "$slot_stage" "$slot_final"
-  created_new_slot=1
 fi
 
-# Register and validate the slot BEFORE updating `$root/stillfail-updater` or `$root/app` (computes SHA-256,
-# writes `.updater-slot-verified`, enforces monotonic build & `badBuilds` quarantine; preserves previous slot).
-# shellcheck disable=SC2086
-if ! "$slot_final/stillfail-updater" stage-slot --root "$root" --state-dir "$state_dir" --build "$build" $prev_build_args --exe stillfail; then
-  if [ "$created_new_slot" = 1 ]; then
-    rm -rf "$slot_final"
-  elif [ -n "$slot_old" ] && [ -d "$slot_old" ]; then
-    rm -rf "$slot_final"
-    mv "$slot_old" "$slot_final" || true
+# Register and atomically promote `$slot_stage` -> `$slot_final` under `updater.lock` (using `$from/stillfail-updater`
+# outside `$slot_stage`), eliminating any GC race between directory promotion and `state.json` persistence.
+if [ "$slot_identical" = 1 ]; then
+  rm -rf "$slot_stage"
+  # shellcheck disable=SC2086
+  "$from/stillfail-updater" stage-slot --root "$root" --state-dir "$state_dir" --build "$build" $prev_build_args --exe stillfail
+else
+  # shellcheck disable=SC2086
+  if ! "$from/stillfail-updater" stage-slot --root "$root" --state-dir "$state_dir" --build "$build" $prev_build_args --promote-from "$slot_stage" --exe stillfail; then
+    rm -rf "$slot_stage"
+    exit 1
   fi
-  exit 1
 fi
-[ -z "$slot_old" ] || rm -rf "$slot_old"
 
 # Atomically install root `stillfail-updater` binary (POSIX rename preserves any running old inode).
 updater_tmp="$root/stillfail-updater.new.$$"
@@ -144,8 +137,14 @@ cp "$from/stillfail-updater" "$updater_tmp"
 chmod 755 "$updater_tmp"
 mv -f "$updater_tmp" "$root/stillfail-updater"
 
+# its machine's builds' feed (x64's linux/mbui, arm64's linux-arm64/mbui: apps/mbui/scripts/beta.sh linux)
+feed=linux/mbui
+case $(uname -m) in aarch64 | arm64) feed=linux-arm64/mbui ;; esac
+
 # Seamless migration from legacy flat `$root/app/stillfail`: move legacy dir aside only AFTER the new slot and
-# updater are verified, and place a thin compatibility wrapper script at `$root/app/stillfail`.
+# updater are verified, and place a thin compatibility wrapper script at `$root/app/stillfail` that exports the
+# app's identity environment (`MBUI_APP_ID`, `MBUI_APP_NAME`, `MBUI_UPDATE_FEED`, `MBUI_BETA`) so CLI and login
+# autostart launches commit update health identically to the `.desktop` launcher.
 legacy_moved=""
 if [ -d "$app" ] && [ ! -f "$app/.updater-wrapper" ]; then
   legacy_moved="$root/.legacy-app.$$"
@@ -156,6 +155,10 @@ mkdir -p "$app"
 wrapper_tmp="$app/stillfail.new.$$"
 cat > "$wrapper_tmp" <<WRAP
 #!/bin/sh
+export MBUI_APP_ID="\${MBUI_APP_ID:-$id}"
+export MBUI_APP_NAME="\${MBUI_APP_NAME:-still.fail preview}"
+export MBUI_UPDATE_FEED="\${MBUI_UPDATE_FEED:-$feed}"
+export MBUI_BETA="\${MBUI_BETA:-1}"
 exec "$root/stillfail-updater" launch-slot --root "$root" --state-dir "$state_dir" --exe stillfail --initial-build "$build" -- "\$@"
 WRAP
 chmod 755 "$wrapper_tmp"
@@ -164,9 +167,6 @@ printf '1\n' > "$app/.updater-wrapper"
 [ -z "$legacy_moved" ] || rm -rf "$legacy_moved"
 
 cp "$from/icon.png" "$data/icons/hicolor/512x512/apps/$id.png"
-# its machine's builds' feed (x64's linux/mbui, arm64's linux-arm64/mbui: apps/mbui/scripts/beta.sh linux)
-feed=linux/mbui
-case $(uname -m) in aarch64 | arm64) feed=linux-arm64/mbui ;; esac
 desktop_tmp="$data/applications/$id.desktop.new.$$"
 cat > "$desktop_tmp" <<ENTRY
 [Desktop Entry]

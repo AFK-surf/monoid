@@ -740,24 +740,30 @@ if [ "$(uname -s)" = "Linux" ] && [ -f "$ROOT/apps/mbui/linux/install.sh" ]; the
     exit 1
   fi
 
-  # 2. Upgrade 199 -> 201 (healthy commit, GC older slot 198 + dead staging dir while keeping previous 199)
+  # 2. Upgrade 199 -> 201 (healthy commit via clean-env wrapper simulating autostart, GC older 198 + dead staging while keeping 199)
   mkdir -p "$XDG_TEST/fail.still.mbui/releases/198" "$XDG_TEST/fail.still.mbui/releases/198.staging.999999"
   XDG_DATA_HOME="$XDG_TEST" sh "$T19/pkg201/install.sh" >/dev/null
   grep -q '"phase":"staged"' "$XDG_TEST/fail.still.mbui/updater/state.json"
   [ -d "$XDG_TEST/fail.still.mbui/releases/199" ]
-  "$XDG_TEST/fail.still.mbui/app/stillfail"
+  grep -q 'export MBUI_APP_ID=' "$XDG_TEST/fail.still.mbui/app/stillfail"
+  env -i PATH="$PATH" HOME="$HOME" "$XDG_TEST/fail.still.mbui/app/stillfail"
   grep -q '"phase":"committed"' "$XDG_TEST/fail.still.mbui/updater/state.json"
   grep -q '"currentBuild":201' "$XDG_TEST/fail.still.mbui/updater/state.json"
   [ -d "$XDG_TEST/fail.still.mbui/releases/199" ]
   [ ! -d "$XDG_TEST/fail.still.mbui/releases/198" ]
   [ ! -d "$XDG_TEST/fail.still.mbui/releases/198.staging.999999" ]
 
+  # 2b. Same-build repair: deleting `core.hbc` inside active slot 201 and reinstalling 201 restores `core.hbc`
+  rm -f "$XDG_TEST/fail.still.mbui/releases/201/core.hbc"
+  XDG_DATA_HOME="$XDG_TEST" sh "$T19/pkg201/install.sh" >/dev/null
+  [ -f "$XDG_TEST/fail.still.mbui/releases/201/core.hbc" ]
+
   # 3. Upgrade 201 -> 202 (crashing build -> rollback to 201 + quarantine 202 -> install.sh refuses 202)
   XDG_DATA_HOME="$XDG_TEST" sh "$T19/pkg202/install.sh" >/dev/null
   "$XDG_TEST/fail.still.mbui/stillfail-updater" launch-slot --root "$XDG_TEST/fail.still.mbui" \
     --state-dir "$XDG_TEST/fail.still.mbui/updater" --exe stillfail --health-timeout-ms 2000
   grep -q '"currentBuild":201' "$XDG_TEST/fail.still.mbui/updater/state.json"
-  grep -q '202' "$XDG_TEST/fail.still.mbui/updater/state.json"
+  grep -q '"badBuilds":\[200,202\]' "$XDG_TEST/fail.still.mbui/updater/state.json"
   if XDG_DATA_HOME="$XDG_TEST" sh "$T19/pkg202/install.sh" >/dev/null 2>&1; then
     echo "FAIL: install.sh must refuse quarantined build 202" >&2
     exit 1
@@ -772,7 +778,23 @@ if [ "$(uname -s)" = "Linux" ] && [ -f "$ROOT/apps/mbui/linux/install.sh" ]; the
     echo "FAIL: reinstall must preserve badBuilds quarantine for 202" >&2
     exit 1
   fi
-  echo "E2E 4r PASS: Linux install.sh rollbackable legacy migration, immutable slots, commit+GC, crash rollback, quarantine, and reinstall verified"
+
+  # 5. Stale state.json (pointing to deleted slot 205) + legacy flat 199 -> install.sh still respects --prev-build 199 for rollback
+  T19B="$work/e2e-linux-stale-state"
+  mkdir -p "$T19B/xdg/fail.still.mbui/app" "$T19B/xdg/fail.still.mbui/updater"
+  printf '#!/bin/sh\necho ran-199-stale >> "%s/ran.log"\n' "$T19B" > "$T19B/xdg/fail.still.mbui/app/stillfail"
+  chmod +x "$T19B/xdg/fail.still.mbui/app/stillfail"
+  printf '0.1.199\n' > "$T19B/xdg/fail.still.mbui/app/VERSION"
+  printf '{"schemaVersion":1,"phase":"committed","currentBuild":205,"previousBuild":0,"pendingBuild":0,"trialBuild":0,"trialNonce":"","trialPid":0,"trialAttempts":0,"maxTrialAttempts":2,"stagedPath":"","stagedSha256":"","backupPath":"","targetPath":"","badBuilds":[],"lastError":"","updatedAt":1}\n' > "$T19B/xdg/fail.still.mbui/updater/state.json"
+  XDG_DATA_HOME="$T19B/xdg" sh "$T19/pkg202/install.sh" >/dev/null
+  grep -q '"phase":"staged"' "$T19B/xdg/fail.still.mbui/updater/state.json"
+  grep -q '"currentBuild":199' "$T19B/xdg/fail.still.mbui/updater/state.json"
+  grep -q '"build":199' "$T19B/xdg/fail.still.mbui/updater/lkg.json"
+  "$T19B/xdg/fail.still.mbui/stillfail-updater" launch-slot --root "$T19B/xdg/fail.still.mbui" \
+    --state-dir "$T19B/xdg/fail.still.mbui/updater" --exe stillfail --health-timeout-ms 2000
+  grep -q '"currentBuild":199' "$T19B/xdg/fail.still.mbui/updater/state.json"
+  grep -q '"badBuilds":\[202\]' "$T19B/xdg/fail.still.mbui/updater/state.json"
+  echo "E2E 4r PASS: Linux install.sh rollbackable legacy migration, autostart wrapper env, same-build repair, stale-state reset over prev, rollback, and quarantine verified"
 fi
 
 echo "ALL pion/updater TESTS PASSED"

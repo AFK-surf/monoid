@@ -59,6 +59,7 @@
 #pragma comment(lib, "user32.lib")
 #pragma comment(lib, "userenv.lib")
 #pragma comment(lib, "uuid.lib")
+#pragma comment(lib, "version.lib")
 #pragma comment(linker, "/SUBSYSTEM:WINDOWS /ENTRY:wmainCRTStartup")
 #pragma comment(linker, "\"/manifestdependency:type='win32' name='Microsoft.Windows.Common-Controls' version='6.0.0.0' processorArchitecture='*' publicKeyToken='6595b64144ccf1df' language='*'\"")
 
@@ -880,6 +881,63 @@ static uint64_t read_legacy_setup_env_build(const wchar_t *dir) {
   return found;
 }
 
+// Recursively copy legacy flat install files from `src_dir` into `dst_dir` (excluding `releases`, `.legacy-*`,
+// `*.old-*`, `*.new-*`, and never following reparse points), checking every copy result. Used during first-time
+// migration so the working flat install stays 100% intact if `stage-slot` or root placement fails.
+static int copy_legacy_flat_tree(const wchar_t *src_dir, const wchar_t *dst_dir, int top_level) {
+  if (SHCreateDirectoryExW(NULL, dst_dir, NULL) != ERROR_SUCCESS &&
+      GetFileAttributesW(dst_dir) == INVALID_FILE_ATTRIBUTES) {
+    return 0;
+  }
+  wchar_t glob[MAX_PATH * 2], src[MAX_PATH * 2], dst[MAX_PATH * 2];
+  _snwprintf(glob, MAX_PATH * 2, L"%ls\\*", src_dir);
+  WIN32_FIND_DATAW e;
+  HANDLE h = FindFirstFileW(glob, &e);
+  if (h == INVALID_HANDLE_VALUE) return 0;
+  int ok = 1;
+  do {
+    if (!wcscmp(e.cFileName, L".") || !wcscmp(e.cFileName, L"..")) continue;
+    if (e.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) continue;
+    if (top_level) {
+      if (!_wcsicmp(e.cFileName, L"releases")) continue;
+      if (!_wcsnicmp(e.cFileName, L".legacy-", 8)) continue;
+      if (wcsstr(e.cFileName, L".old-") || wcsstr(e.cFileName, L".new-")) continue;
+    }
+    _snwprintf(src, MAX_PATH * 2, L"%ls\\%ls", src_dir, e.cFileName);
+    _snwprintf(dst, MAX_PATH * 2, L"%ls\\%ls", dst_dir, e.cFileName);
+    if (e.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
+      if (!copy_legacy_flat_tree(src, dst, 0)) {
+        ok = 0;
+        break;
+      }
+    } else {
+      if (!CopyFileW(src, dst, FALSE)) {
+        ok = 0;
+        break;
+      }
+    }
+  } while (FindNextFileW(h, &e));
+  FindClose(h);
+  return ok;
+}
+
+// Restore files previously moved into `legacy_dir` back into `dir` on a post-stage root placement failure.
+static void restore_legacy_flat_from(const wchar_t *legacy_dir, const wchar_t *dir) {
+  wchar_t glob[MAX_PATH * 2], src[MAX_PATH * 2], dst[MAX_PATH * 2];
+  _snwprintf(glob, MAX_PATH * 2, L"%ls\\*", legacy_dir);
+  WIN32_FIND_DATAW e;
+  HANDLE h = FindFirstFileW(glob, &e);
+  if (h == INVALID_HANDLE_VALUE) return;
+  do {
+    if (!wcscmp(e.cFileName, L".") || !wcscmp(e.cFileName, L"..")) continue;
+    _snwprintf(src, MAX_PATH * 2, L"%ls\\%ls", legacy_dir, e.cFileName);
+    _snwprintf(dst, MAX_PATH * 2, L"%ls\\%ls", dir, e.cFileName);
+    MoveFileExW(src, dst, MOVEFILE_REPLACE_EXISTING);
+  } while (FindNextFileW(h, &e));
+  FindClose(h);
+  RemoveDirectoryW(legacy_dir);
+}
+
 // Whether two files on disk have identical byte contents.
 static int files_equal(const wchar_t *a, const wchar_t *b) {
   size_t na = 0, nb = 0;
@@ -889,6 +947,46 @@ static int files_equal(const wchar_t *a, const wchar_t *b) {
   free(ba);
   free(bb);
   return same;
+}
+
+// Whether every file in `slot_stage` already exists and is byte-identical in `slot_final` (with marker present).
+static int slot_matches_stage(const wchar_t *slot_final, const wchar_t *slot_stage) {
+  wchar_t mark[MAX_PATH * 2], glob[MAX_PATH * 2], sf[MAX_PATH * 2], df[MAX_PATH * 2];
+  _snwprintf(mark, MAX_PATH * 2, L"%ls\\.updater-slot-verified", slot_final);
+  if (GetFileAttributesW(mark) == INVALID_FILE_ATTRIBUTES) return 0;
+  _snwprintf(glob, MAX_PATH * 2, L"%ls\\*", slot_stage);
+  WIN32_FIND_DATAW e;
+  HANDLE h = FindFirstFileW(glob, &e);
+  if (h == INVALID_HANDLE_VALUE) return 0;
+  int same = 1;
+  do {
+    if (!wcscmp(e.cFileName, L".") || !wcscmp(e.cFileName, L"..")) continue;
+    if (e.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
+    _snwprintf(sf, MAX_PATH * 2, L"%ls\\%ls", slot_stage, e.cFileName);
+    _snwprintf(df, MAX_PATH * 2, L"%ls\\%ls", slot_final, e.cFileName);
+    if (!files_equal(sf, df)) {
+      same = 0;
+      break;
+    }
+  } while (FindNextFileW(h, &e));
+  FindClose(h);
+  return same;
+}
+
+// Read numeric build (`HIWORD(dwFileVersionLS)`) from a PE executable's VS_FIXEDFILEINFO (0 if unreadable).
+static uint64_t read_pe_build_number(const wchar_t *exe_path) {
+  DWORD ignored = 0, n = GetFileVersionInfoSizeW(exe_path, &ignored);
+  if (!n) return 0;
+  void *info = malloc(n);
+  if (!info) return 0;
+  VS_FIXEDFILEINFO *fixed = NULL;
+  UINT fn = 0;
+  uint64_t out = 0;
+  if (GetFileVersionInfoW(exe_path, 0, n, info) && VerQueryValueW(info, L"\\", (void **)&fixed, &fn) && fixed) {
+    out = (uint64_t)HIWORD(fixed->dwFileVersionLS);
+  }
+  free(info);
+  return out;
 }
 
 static int run_hidden(wchar_t *command, DWORD ms);
@@ -966,96 +1064,96 @@ static int install(int silent, int run_after, const wchar_t *dir_given, DWORD wa
     goto done;
   }
 
-  // Atomically promote `releases\<build>.staging-<pid>` -> `releases\<build>` without ever deleting older slots!
-  wchar_t slot_replaced[MAX_PATH * 2] = L"";
-  int created_new_slot = 0;
-  if (GetFileAttributesW(slot_final) != INVALID_FILE_ATTRIBUTES) {
-    // Same-build reinstall: if existing verified slot already holds the exact same app binary, keep it untouched
-    // in place (zero window where `releases\<build>` disappears); otherwise replace atomically via side backup.
-    wchar_t cur_exe[MAX_PATH * 2], new_exe[MAX_PATH * 2], cur_mark[MAX_PATH * 2];
-    _snwprintf(cur_exe, MAX_PATH * 2, L"%ls\\%ls.exe", slot_final, exe_name);
-    _snwprintf(new_exe, MAX_PATH * 2, L"%ls\\%ls.exe", slot_stage, exe_name);
-    _snwprintf(cur_mark, MAX_PATH * 2, L"%ls\\.updater-slot-verified", slot_final);
-    if (GetFileAttributesW(cur_mark) != INVALID_FILE_ATTRIBUTES && files_equal(cur_exe, new_exe)) {
-      remove_tree(slot_stage);
-    } else {
-      _snwprintf(slot_replaced, MAX_PATH * 2, L"%ls\\%llu.replaced-%lu", releases_dir, (unsigned long long)build_num, GetCurrentProcessId());
-      remove_tree(slot_replaced);
-      if (!MoveFileExW(slot_final, slot_replaced, 0)) {
-        // Same build is currently running from `slot_final`: keep existing immutable slot intact and clean staging.
-        say(L"slot %llu already in place and active; keeping immutable slot", (unsigned long long)build_num);
-        remove_tree(slot_stage);
-        slot_replaced[0] = 0;
-      } else if (!MoveFileExW(slot_stage, slot_final, 0)) {
-        MoveFileExW(slot_replaced, slot_final, 0);
-        remove_tree(slot_stage);
-        say(L"failed to promote slot %llu (%lu)", (unsigned long long)build_num, GetLastError());
-        goto done;
-      }
-    }
-  } else {
-    if (!MoveFileExW(slot_stage, slot_final, 0)) {
-      remove_tree(slot_stage);
-      say(L"failed to promote slot %llu (%lu)", (unsigned long long)build_num, GetLastError());
-      goto done;
-    }
-    created_new_slot = 1;
-  }
-
-  // First-time migration from a legacy flat mbui install (NOT Electron `resources\`): preserve the existing
-  // working flat install into `releases\<legacy_build>\` BEFORE calling `stage-slot --prev-build <legacy_build>`
-  // so a crashing first slot upgrade rolls back cleanly instead of deleting the only working build.
+  // First-time migration from ANY legacy flat install (pre-slot mbui OR Electron `resources\`): COPY (never move!)
+  // the existing working install into `releases\<legacy_build>\` BEFORE calling `stage-slot --prev-build <lb>` so
+  // (1) if `stage-slot` fails, the original root install stays 100% untouched and runnable, and (2) if the first
+  // slot build crashes on launch, `launch-slot` automatically rolls back and relaunches the preserved legacy app.
   uint64_t legacy_prev_build = 0;
-  wchar_t electron_probe[MAX_PATH * 2], legacy_exe_probe[MAX_PATH * 2];
-  _snwprintf(electron_probe, MAX_PATH * 2, L"%ls\\resources", install_dir);
+  int created_legacy_slot = 0;
+  wchar_t legacy_prev_slot[MAX_PATH * 2] = L"";
+  wchar_t legacy_exe_probe[MAX_PATH * 2];
   _snwprintf(legacy_exe_probe, MAX_PATH * 2, L"%ls\\%ls.exe", install_dir, exe_name);
   if (!fresh && has_legacy_flat_files(install_dir) &&
-      GetFileAttributesW(electron_probe) == INVALID_FILE_ATTRIBUTES &&
       GetFileAttributesW(legacy_exe_probe) != INVALID_FILE_ATTRIBUTES) {
     uint64_t lb = read_legacy_setup_env_build(install_dir);
+    if (lb == 0 || lb >= build_num) lb = read_pe_build_number(legacy_exe_probe);
+    if ((lb == 0 || lb >= build_num) && build_num > 1) lb = 1;
     if (lb > 0 && lb < build_num) {
-      wchar_t prev_slot[MAX_PATH * 2], prev_exe[MAX_PATH * 2];
-      _snwprintf(prev_slot, MAX_PATH * 2, L"%ls\\%llu", releases_dir, (unsigned long long)lb);
-      _snwprintf(prev_exe, MAX_PATH * 2, L"%ls\\%ls.exe", prev_slot, exe_name);
+      wchar_t prev_stage[MAX_PATH * 2], prev_exe[MAX_PATH * 2];
+      _snwprintf(legacy_prev_slot, MAX_PATH * 2, L"%ls\\%llu", releases_dir, (unsigned long long)lb);
+      _snwprintf(prev_stage, MAX_PATH * 2, L"%ls\\%llu.staging-%lu", releases_dir, (unsigned long long)lb, GetCurrentProcessId());
+      _snwprintf(prev_exe, MAX_PATH * 2, L"%ls\\%ls.exe", legacy_prev_slot, exe_name);
       if (GetFileAttributesW(prev_exe) == INVALID_FILE_ATTRIBUTES) {
-        let_go(install_dir);
-        move_legacy_flat_aside(install_dir, prev_slot);
+        remove_tree(prev_stage);
+        if (copy_legacy_flat_tree(install_dir, prev_stage, 1)) {
+          if (MoveFileExW(prev_stage, legacy_prev_slot, 0)) {
+            created_legacy_slot = 1;
+          } else {
+            remove_tree(prev_stage);
+          }
+        } else {
+          say(L"warning: failed to copy legacy build %llu into rollback slot", (unsigned long long)lb);
+          remove_tree(prev_stage);
+        }
       }
       if (GetFileAttributesW(prev_exe) != INVALID_FILE_ATTRIBUTES) legacy_prev_build = lb;
     }
   }
 
-  // Register and validate the immutable slot BEFORE modifying any root files (`<exe>.exe`, `stillfail-updater.exe`,
-  // `setup.env`, `Uninstall`, or legacy Electron files): computes SHA-256, writes `.updater-slot-verified`, enforces
-  // monotonic build & `badBuilds` quarantine, and updates durable WAL `state.json`.
-  wchar_t state_dir[MAX_PATH * 2], slot_updater[MAX_PATH * 2], stage_cmd[MAX_PATH * 6];
-  if (app_id[0] && local[0]) _snwprintf(state_dir, MAX_PATH * 2, L"%ls\\%ls\\updater", local, app_id);
-  else _snwprintf(state_dir, MAX_PATH * 2, L"%ls\\state", install_dir);
-  _snwprintf(slot_updater, MAX_PATH * 2, L"%ls\\stillfail-updater.exe", slot_final);
-  if (legacy_prev_build > 0) {
-    _snwprintf(stage_cmd, MAX_PATH * 6,
-               L"\"%ls\" stage-slot --root \"%ls\" --state-dir \"%ls\" --build %llu --prev-build %llu --exe \"%ls.exe\"",
-               slot_updater, install_dir, state_dir, (unsigned long long)build_num, (unsigned long long)legacy_prev_build, exe_name);
-  } else {
-    _snwprintf(stage_cmd, MAX_PATH * 6,
-               L"\"%ls\" stage-slot --root \"%ls\" --state-dir \"%ls\" --build %llu --exe \"%ls.exe\"",
-               slot_updater, install_dir, state_dir, (unsigned long long)build_num, exe_name);
-  }
-  int st_rc = run_hidden(stage_cmd, 30000);
-  if (st_rc != 0) {
-    say(L"stage-slot rejected build %llu (exit %d); preserving previous release", (unsigned long long)build_num, st_rc);
-    if (created_new_slot) {
-      remove_tree(slot_final);
-    } else if (slot_replaced[0]) {
-      remove_tree(slot_final);
-      MoveFileExW(slot_replaced, slot_final, 0);
-    }
+  // Check whether `slot_final` already holds a verified, byte-identical copy of EVERY file in `slot_stage`.
+  // Only then reuse `slot_final` in place; otherwise promote `slot_stage` -> `slot_final` atomically INSIDE
+  // `stage-slot --promote-from` under `updater.lock` (eliminating any GC race and repairing missing/corrupt files).
+  int slot_identical = (GetFileAttributesW(slot_final) != INVALID_FILE_ATTRIBUTES) && slot_matches_stage(slot_final, slot_stage);
+  if (slot_identical) remove_tree(slot_stage);
+
+  // Run `stage-slot` from a temporary helper binary outside `slot_stage` so Windows never holds a directory lock
+  // on `slot_stage` while `stage-slot --promote-from` atomically renames it into `releases\<build>` under lock.
+  wchar_t tmp_dir[MAX_PATH], tmp_updater[MAX_PATH * 2];
+  GetTempPathW(MAX_PATH, tmp_dir);
+  _snwprintf(tmp_updater, MAX_PATH * 2, L"%lsmbui-stage-updater-%lu.exe", tmp_dir, GetCurrentProcessId());
+  if (!write_all(tmp_updater, updater_entry->data, updater_entry->size)) {
+    say(L"failed to write temporary updater helper %ls (%lu)", tmp_updater, GetLastError());
+    if (!slot_identical) remove_tree(slot_stage);
+    if (created_legacy_slot && legacy_prev_slot[0]) remove_tree(legacy_prev_slot);
     goto done;
   }
-  if (slot_replaced[0]) remove_tree(slot_replaced);
+
+  wchar_t state_dir[MAX_PATH * 2], stage_cmd[MAX_PATH * 8];
+  if (app_id[0] && local[0]) _snwprintf(state_dir, MAX_PATH * 2, L"%ls\\%ls\\updater", local, app_id);
+  else _snwprintf(state_dir, MAX_PATH * 2, L"%ls\\state", install_dir);
+  if (slot_identical) {
+    if (legacy_prev_build > 0) {
+      _snwprintf(stage_cmd, MAX_PATH * 8,
+                 L"\"%ls\" stage-slot --root \"%ls\" --state-dir \"%ls\" --build %llu --prev-build %llu --exe \"%ls.exe\"",
+                 tmp_updater, install_dir, state_dir, (unsigned long long)build_num, (unsigned long long)legacy_prev_build, exe_name);
+    } else {
+      _snwprintf(stage_cmd, MAX_PATH * 8,
+                 L"\"%ls\" stage-slot --root \"%ls\" --state-dir \"%ls\" --build %llu --exe \"%ls.exe\"",
+                 tmp_updater, install_dir, state_dir, (unsigned long long)build_num, exe_name);
+    }
+  } else {
+    if (legacy_prev_build > 0) {
+      _snwprintf(stage_cmd, MAX_PATH * 8,
+                 L"\"%ls\" stage-slot --root \"%ls\" --state-dir \"%ls\" --build %llu --prev-build %llu --promote-from \"%ls\" --exe \"%ls.exe\"",
+                 tmp_updater, install_dir, state_dir, (unsigned long long)build_num, (unsigned long long)legacy_prev_build, slot_stage, exe_name);
+    } else {
+      _snwprintf(stage_cmd, MAX_PATH * 8,
+                 L"\"%ls\" stage-slot --root \"%ls\" --state-dir \"%ls\" --build %llu --promote-from \"%ls\" --exe \"%ls.exe\"",
+                 tmp_updater, install_dir, state_dir, (unsigned long long)build_num, slot_stage, exe_name);
+    }
+  }
+  int st_rc = run_hidden(stage_cmd, 30000);
+  DeleteFileW(tmp_updater);
+  if (st_rc != 0) {
+    say(L"stage-slot rejected build %llu (exit %d); preserving previous release", (unsigned long long)build_num, st_rc);
+    if (!slot_identical) remove_tree(slot_stage);
+    if (created_legacy_slot && legacy_prev_slot[0]) remove_tree(legacy_prev_slot);
+    goto done;
+  }
 
   // Seamless migration from legacy flat installs (Electron or pre-slot mbui): stop old processes and move
-  // flat files aside into `.legacy-<pid>\` while keeping `releases\` untouched.
+  // flat files aside into `.legacy-<pid>\` while keeping `releases\` untouched. If placing root files fails,
+  // restore the legacy flat files back into `install_dir` so the installation stays runnable.
   wchar_t legacy_dir[MAX_PATH * 2] = L"";
   if (!fresh && has_legacy_flat_files(install_dir)) {
     let_go(install_dir);
@@ -1071,10 +1169,12 @@ static int install(int silent, int run_after, const wchar_t *dir_given, DWORD wa
 
   if (!atomic_place_root_file(updater_dst, updater_entry->data, updater_entry->size)) {
     say(L"failed to install %ls (%lu)", updater_dst, GetLastError());
+    if (legacy_dir[0]) restore_legacy_flat_from(legacy_dir, install_dir);
     goto done;
   }
   if (!atomic_place_root_file(exe, stub_entry->data, stub_entry->size)) {
     say(L"failed to install launcher stub %ls (%lu)", exe, GetLastError());
+    if (legacy_dir[0]) restore_legacy_flat_from(legacy_dir, install_dir);
     goto done;
   }
   if (setup_env_entry) {

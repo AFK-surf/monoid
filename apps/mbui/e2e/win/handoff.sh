@@ -217,6 +217,12 @@ node "$ROOT/scripts/waitfor.mjs" --deadline 30 --what "stillfail-updater launch-
   --log "$(w "$LOCAL/$ID/updater/updater.log")" --line "launch-slot: launched build=$N" > /dev/null
 opened=$(ps_paths "$NAME")
 check "opened from immutable slot ($opened)" 'case "$opened" in *"$(w "$INTO")\\releases\\$N\\$NAME.exe"*) true ;; *) false ;; esac'
+# Wait for the first-boot trial to commit health before terminating it below; killing the trial before health
+# commit would intentionally trigger automatic rollback to the preserved Electron fallback slot.
+node "$ROOT/scripts/waitfor.mjs" --deadline 45 --what "mbui trial health commit" \
+  --log "$(w "$LOCAL/$ID/updater/updater.log")" --line "(launch-slot: health confirmed for|commit-health: self-committed trial) build=$N" > /dev/null
+check "first Electron -> mbui trial committed health (build $N active, Electron fallback slot preserved)" \
+  'grep -q "\"phase\":\"committed\"" "$LOCAL/$ID/updater/state.json" && grep -q "\"currentBuild\":$N" "$LOCAL/$ID/updater/state.json" && grep -qE "\"previousBuild\":[1-9][0-9]*" "$LOCAL/$ID/updater/state.json"'
 # where its core keeps its files: the desktop app's data, not a place of its own (src/host/win_core.c). Its core says
 # so as it starts, on the app's output, which the one the installer opened gives nobody; and what it writes there is no
 # sign of it (one signed out may write nothing: what it would, the desktop app's core wrote already). So that one
