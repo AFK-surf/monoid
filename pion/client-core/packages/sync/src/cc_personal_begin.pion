@@ -743,7 +743,13 @@ fn ClientCore::personal_acts_of(self : ClientCore, e : form::Json) -> Array[Stri
 /// stands as the person last did it) or it was signed again AGAIN_MOST times. A statement of a moved workspace is signed
 /// again by what its body kept here is about, with that body as `restated` makes it (`#again_`); one whose body is not
 /// kept here is let be (`lock_unkept`). In the person's turn, one after another.
-fn ClientCore::personal_sign_again_k(self : ClientCore, fence : PersonalFence, handle : Int, k : () -> Unit) -> Unit {
+fn ClientCore::personal_sign_again_k(
+  self : ClientCore,
+  fence : PersonalFence,
+  handle : Int,
+  k : () -> Unit,
+  may : () -> Bool = fn() -> Bool { true },
+) -> Unit {
   let c = native_lock_crypto()
   let st = self.lock_writes.personal
   let my = match self.personal_key() {
@@ -770,7 +776,8 @@ fn ClientCore::personal_sign_again_k(self : ClientCore, fence : PersonalFence, h
   }
   let step : Array[(Int) -> Unit] = [fn(_i : Int) -> Unit { () }]
   step[0] = fn(i : Int) -> Unit {
-    if i >= lost.length() || self.personal_fence_broken(fence).is_some() {
+    // (`may`: what the act it rides on was asked under, looked at before each one is signed again)
+    if i >= lost.length() || self.personal_fence_broken(fence).is_some() || !may() {
       k()
       return
     }
@@ -799,7 +806,7 @@ fn ClientCore::personal_sign_again_k(self : ClientCore, fence : PersonalFence, h
         done()
         step[0](i + 1)
       }
-      if self.personal_fence_broken(fence).is_some() {
+      if self.personal_fence_broken(fence).is_some() || !may() {
         next()
         return
       }
@@ -832,7 +839,7 @@ fn ClientCore::personal_sign_again_k(self : ClientCore, fence : PersonalFence, h
               Err(err) => self.personal_let_be(fence, e, if err.message == self.personal_changed_err(e).message || err.code == "lock_unkept" { None } else { Some(err.message) })
             }
             next()
-          }, restate=if kind == "ws" { Some(e) } else { None })
+          }, stands=Some(may), restate=if kind == "ws" { Some(e) } else { None })
         }
         views::AgainDecision::Otherwise => {
           if others() {

@@ -1034,3 +1034,69 @@ test "4H-22a R4 rig.decide: the devices approved put on with the seed in hand on
   rg_must(posts == 2 && h.signs == 2 && rg_held(st, "POST /rigs/") == 0, "nothing more put on or signed: " + posts.to_string() + " " + h.signs.to_string())
   rg_must(rg_err(rg_frame(core, 1)).0 == "auth_stale", "stale")
 }
+
+/// The person's own lock's turn held by another write until `held` is let go of.
+fn rg_hold_turn(core : ClientCore) -> Array[() -> Unit] {
+  let held : Array[() -> Unit] = []
+  core.in_personal_turn(fn(done : () -> Unit) -> Unit { held.push(done) })
+  held
+}
+
+fn rg_posts(cloud : LwCloud) -> Int {
+  let mut n = 0
+  for i in 0..<cloud.asked.length() {
+    if cloud.asked[i].1 == "POST" {
+      n += 1
+    }
+  }
+  n
+}
+
+test "4H-22a R5 rig.decide: this device said again waiting its turn behind another write, its workspace moving meanwhile: nothing said or signed" {
+  let rt = effect::Runtime::new()
+  let st = LwStation::new(rt)
+  let (core, h, g) = rg_core(rt, "rg-restate-turn", lw_seed(231), st)
+  let cloud = LwCloud::new(rt)
+  cloud.wire(core)
+  let held = rg_hold_turn(core)
+  let _ = lw_call(core, 1, "rig.decide", "{\"station\":\"" + LW_WS + "/" + LW_ST + "\",\"request\":\"r1\",\"allow\":true,\"ask\":{\"rig\":\"" + RG_RIG + "\"}}")
+  let _ = rt.run_ready()
+  let _ = rg_person_reads(st, [g])
+  rg_must(h.asked.length() == 1 && rg_posts(cloud) == 0, "the person asked, the turn waited for")
+  core.auth.bump_workspace(LW_WS)
+  (held[0])()
+  let _ = rt.run_ready()
+  rt.advance(5000)
+  let _ = rt.run_ready()
+  rg_must(h.signs == 0 && rg_posts(cloud) == 0 && rg_held(st, "POST /rigs/") == 0, "nothing said again, signed or sent: " + h.signs.to_string())
+  rg_must(rg_err(rg_frame(core, 1)).0 == "auth_stale", "stale")
+}
+
+test "4H-22a R5 rig.decide: what lost its place signed again waiting its turn, her own lock begun anew meanwhile: nothing signed again" {
+  let rt = effect::Runtime::new()
+  let st = LwStation::new(rt)
+  let pseed = lw_seed(232)
+  let h = PlHost::new(pseed)
+  h.id = Some(ed25519_key_id(pseed))
+  let kept : Array[(String, Int)] = []
+  let core = pl_core(rt, "rg-again-turn", h, st, kept)
+  let _ = core.db.run(sql_workspace_put(), params=[base_codec::json_str(LW_WS), base_codec::json_str(rg_view(true)), base_codec::json_int64(1000L)])
+  let cloud = LwCloud::new(rt)
+  cloud.wire(core)
+  let c = pr_chain(pseed)
+  let add_x = pr_device_entry(pseed, 2, lw_hash(c.dz), "device", lw_seed(287))
+  h.kv.set(pr_hex_key("personal-lock-aside-"), base_codec::json_stringify(lw_codec([add_x])))
+  pl_pin(core, [c.g, c.dz, c.oth])
+  let held = rg_hold_turn(core)
+  let _ = lw_call(core, 1, "rig.decide", "{\"station\":\"" + LW_WS + "/" + LW_ST + "\",\"request\":\"r1\",\"allow\":true,\"ask\":{\"rig\":\"" + RG_RIG + "\"}}")
+  let _ = rt.run_ready()
+  let _ = rg_person_reads(st, [c.g, c.dz, c.oth])
+  rg_must(h.asked.length() == 1 && rg_posts(cloud) == 0, "the person asked, X's signing again waiting its turn")
+  core.auth.bump_workspace(LW_WS)
+  (held[0])()
+  let _ = rt.run_ready()
+  rt.advance(5000)
+  let _ = rt.run_ready()
+  rg_must(h.signs == 0 && rg_posts(cloud) == 0 && rg_held(st, "POST /rigs/") == 0, "nothing signed again or sent: " + h.signs.to_string() + " " + rg_posts(cloud).to_string())
+  rg_must(rg_err(rg_frame(core, 1)).0 == "auth_stale", "stale")
+}
