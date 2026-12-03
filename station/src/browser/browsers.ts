@@ -899,6 +899,17 @@ export class Browsers {
       if (seenRequests.has(x.request)) multiEngineRequests.add(x.request);
       else seenRequests.add(x.request);
     }
+    // Pin renewal suppression across retries and restarts: once a multi-engine grant enters expiry cleanup,
+    // mark inactive-engine entries revoked so a failed cleanup retry never later mistakes itself for a sole copy
+    // and overwrites the newer active-engine renewal with stale cookies.
+    let suppressedStale = false;
+    for (const x of all) {
+      if (!x.revoked && this.#isDirty(x, now) && multiEngineRequests.has(x.request) && x.engine !== activeEngine) {
+        x.revoked = true;
+        suppressedStale = true;
+      }
+    }
+    if (suppressedStale) this.#write();
     const chromeDirty = opts?.engine === "farview" ? [] : dirty.filter((x) => this.#matchesEngine(x, "chrome"));
     const farviewDirty = opts?.engine === "chrome" ? [] : dirty.filter((x) => this.#matchesEngine(x, "farview"));
     let failed: unknown = null;

@@ -1335,15 +1335,31 @@ test("R3 hardening: non-browser env revocation intact, browser lasts tightening 
       cookies: JSON.stringify([{ name: "gh", value: "fresh-chrome-val", domain: "github.com", path: "/" }]),
       until,
     });
+    // Simulate Farview host failing on the first cleanup attempt for r_dual_exp while Chrome succeeds and removes its entry:
+    // the 250ms retry must scrub Farview WITHOUT emitting stale-fv-val over fresh-chrome-val!
+    const origTakeOut = tabsDual.takeOut.bind(tabsDual);
+    let failFirstDual = true;
+    tabsDual.takeOut = async (s, sites, opts) => {
+      if (failFirstDual && sites.includes("github.com")) {
+        failFirstDual = false;
+        throw new Error("simulated temporary Farview host outage");
+      }
+      return origTakeOut(s, sites, opts);
+    };
     await adjust(2000);
     await settle();
     await bDual.whenIdle(sessionDual);
-    assert.equal(renewals.length, 2, "active Chrome copy for dual-engine request AND sole Farview request both emit renewal");
+    // Advance past the 250ms retry backoff so Farview scrubs the remaining stale copy.
+    await adjust(500);
+    await settle();
+    await bDual.whenIdle(sessionDual);
+    assert.equal(failFirstDual, false, "first Farview cleanup attempt failed and triggered retry");
+    assert.equal(renewals.length, 2, "active Chrome copy for dual-engine request AND sole Farview request both emit renewal (retry never re-emits stale Farview copy)");
     assert.ok(renewals.some((r) => r.includes("fresh-chrome-val")), "dual-engine renewal comes from active Chrome engine, not stale Farview copy");
-    assert.ok(!renewals.some((r) => r.includes("stale-fv-val")), "stale Farview copy suppressed when Chrome copy also exists");
+    assert.ok(!renewals.some((r) => r.includes("stale-fv-val")), "stale Farview copy stays suppressed across cleanup retries");
     assert.ok(renewals.some((r) => r.includes("sole-fv-val")), "sole Farview copy still renews even after preferred engine switched to Chrome");
     const profileDual = join(rootDual, "fv-data", chatDir(sessionDual), "profile");
-    assert.deepEqual(JSON.parse(await readFile(join(profileDual, "cookies.json"), "utf8")), [], "Farview profile scrubbed on expiry");
+    assert.deepEqual(JSON.parse(await readFile(join(profileDual, "cookies.json"), "utf8")), [], "Farview profile scrubbed on expiry retry");
   } finally {
     await tabsDual.closeOf(sessionDual).catch(() => {});
     await bDual.close();
