@@ -1449,10 +1449,12 @@ test "words_select_all: ⌘A reading a document on picks nothing once a modal is
   let can = Ref(true)
   let reads = Ref(0)
   let modal = @signals.signal(false)
+  let doc_v : Ref[@view.View?] = Ref(None)
   set_view_app(fn(root) {
     root.box(fn(doc) {
       doc.width(Is(Some(400.0))).height(Is(Some(200.0))) |> ignore
       words_picked(doc)
+      doc_v.val = Some(doc)
       words_select_all(doc, fn() { (whole, "") }, has_text=fn() { read.val }, read_on={
         come: fn() { come.get() },
         can: fn() { can.val },
@@ -1469,6 +1471,7 @@ test "words_select_all: ⌘A reading a document on picks nothing once a modal is
   t.draw()
   assert_eq(reads.val, 1, msg="read on")
   assert_false(picked_is_all())
+  assert_true(@signals.untracked(fn() { picked_all_waits(doc_v.val.unwrap()) }), msg="said to be reading")
   // a part comes, not the last: read on again
   come.set(2)
   t.draw()
@@ -1519,4 +1522,40 @@ test "words_select_all: rows scrolled through while all of a document is picked 
   }
   assert_true(picked_is_all())
   assert_true(most < 200, msg="held \{most}")
+}
+
+///|
+test "words_select_all: a field given the keys after a press in a document (by a key, not a press) keeps its own ⌘A" {
+  let f = Field::new(text="find me")
+  let t = Tester::new(fn(_c) {  }, w=500.0, h=200.0)
+  t.check_looks(false)
+  let look : @view.WordsLook = { size: 15.0, weight: 400, line: 22.0, wrap: true, tracking: @view.letters_own, balance: false, max_lines: 0 }
+  set_view_app(fn(root) {
+    root.box(fn(row) {
+      row.row(Is(true)).width(Is(Some(500.0))).height(Is(Some(200.0))) |> ignore
+      row.box(fn(left) {
+        left.width(Is(Some(220.0))).height(Is(Some(200.0))) |> ignore
+        field(left, f, placeholder="find") |> ignore
+      })
+      |> ignore
+      row.box(fn(doc) {
+        doc.width(Is(Some(280.0))).height(Is(Some(200.0))).padding(Is((20.0, 20.0, 20.0, 20.0))) |> ignore
+        words_picked(doc)
+        words_select_all(doc, fn() { ("alpha line\nbeta line", "") })
+        doc.box(fn(p) { p.words_runs(Is([plain("alpha line\nbeta line")]), ink=0x333333FFL, look~) |> ignore }) |> ignore
+      })
+      |> ignore
+    })
+    |> ignore
+  })
+  t.draw()
+  // a press in the document, no field focused; then the field given the keys (as a find's key opens its field)
+  t.tap(480.0, 180.0)
+  t.draw()
+  f.focus()
+  t.draw()
+  t.key(key_code_select_all, mods=mod_cmd)
+  t.draw()
+  assert_false(picked_is_all(), msg="the document not picked")
+  assert_eq(f.selection(), (0, 7), msg="the field's own ⌘A")
 }

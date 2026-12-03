@@ -706,34 +706,23 @@ fn flow_stage_node(parent : @view.View, stage : @view.View, src : Source, vw : V
     fn() {
       match f.failed.get() {
         Some(e) => Some(@sf.t("web-main.preview.loadFailed", args=[("error", e)]))
-        None => None
+        // (⌘A reading on to its end to pick all of it: said so till it is)
+        None => if @ui.picked_all_waits(stage) { Some(@sf.t("web-main.preview.loadingLabel")) } else { None }
       }
     },
     told,
-    // (picked whole only once read through, ⌘A reading on to its end: what has come of it is not all of it,
-    // flow_whole_text)
+    // (picked whole only once read through, ⌘A reading on to its end, where it is no bigger than show_limit: what has
+    // come of it is not all of it, Flow::whole_text)
     (
-      fn() { flow_whole_text(f) },
-      fn() { f.whole() && f.failed.get() is None && (f.lines.length() > 0 || f.tail != "") },
-      Some({ come: fn() { f.parts.get() }, can: fn() { f.failed.get() is None }, read: fn() { vw.read_on(src) } }),
+      fn() { f.whole_text() },
+      fn() { f.whole() && f.whole_pickable() && (f.lines.length() > 0 || f.tail != "") },
+      Some({ come: fn() { f.parts.get() }, can: fn() { f.whole_pickable() }, read: fn() { vw.read_on(src) } }),
     ),
     near=(flow_near, fn() {
       f.parts.get() |> ignore
       !f.reading && !f.whole() && f.failed.get() is None
     }, fn() { vw.read_on(src) }),
   )
-}
-
-///|
-/// All the words of flow `f` read through, as the file has them: each line ended, and the last one, ended or not.
-fn flow_whole_text(f : Flow) -> String {
-  let sb = StringBuilder()
-  for l in f.lines {
-    sb.write_string(l)
-    sb.write_char('\n')
-  }
-  sb.write_string(f.tail)
-  sb.to_string()
 }
 
 ///|

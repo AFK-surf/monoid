@@ -164,7 +164,7 @@ let select_all_scopes : Map[@view.NodeId, SelectAllDoc] = Map([])
 /// finger asked: picked once all of it is (as its parts come: words_select_all), let go by a press, a key or what lets
 /// go of what is picked.
 // kept across runs: put back as a run begins (view_forget)
-let select_all_owed : Ref[(@view.NodeId, Bool)?] = Ref(None)
+let select_all_owed : Ref[@signals.Signal[(@view.NodeId, Bool)?]] = Ref(@signals.signal(None))
 
 ///|
 /// The words picked with the pointer in node `v`'s scope (words_picked: the one `v` is in, else `v`'s own) are a
@@ -194,12 +194,23 @@ pub fn words_select_all(
   match read_on {
     Some(r) =>
       v.reacts(fn() { (r.come)() }, at_start=false, fn(_) {
-        match select_all_owed.val {
+        match select_all_owed.val.untracked() {
           Some((s, finger)) if s == scope_id => tree_select_all(scope_id, finger~) |> ignore
           _ => ()
         }
       })
     None => ()
+  }
+}
+
+///|
+/// Whether ⌘A waits for all of the document node `v` is in (words_picked) to be read to pick it whole (words_select_all's
+/// `read_on`), followed as that changes: what says it is reading.
+pub fn picked_all_waits(v : @view.View) -> Bool {
+  guard v.lent(words_picks) is Some(scope) else { return false }
+  match select_all_owed.val.get() {
+    Some((s, _)) => s == scope
+    None => false
   }
 }
 
@@ -405,9 +416,10 @@ fn words_picked_span(v : @view.View) -> @view.Live[(Int, Int)] {
 
 ///|
 /// Where a mouse's press went down last of the window's tree, as it went down: the selection scope (words_picked) of
-/// the words or the room round them it went down on (tree_press_scope), none on a control or outside any scope.
+/// the words or the room round them it went down on (tree_press_scope), and what had the keys as it went down (the
+/// field a press in a document leaves its focus to, Ctx::focus; 0 none); none on a control or outside any scope.
 // kept across runs: put back as a run begins (view_forget)
-let select_all_pressed : Ref[@view.NodeId?] = Ref(None)
+let select_all_pressed : Ref[(@view.NodeId, Int)?] = Ref(None)
 
 ///|
 /// The selection scope (words_picked) of what a mouse is over (tree_scope_hit), found as it is told where it is
@@ -454,7 +466,7 @@ fn tree_front_document(tree : @view.Tree, at? : (Double, Double)? = None) -> @vi
 /// (select_all_pointed), or where it takes no input now.
 fn tree_select_all_target(tree : @view.Tree) -> @view.NodeId? {
   let within = match select_all_pressed.val {
-    Some(s) if tree_scope_live(s) => Some(s)
+    Some((s, _)) if tree_scope_live(s) => Some(s)
     // (no press: over words that are no document's, as a chat's, none; else the frontmost)
     _ =>
       match select_all_pointed.val {
@@ -470,11 +482,13 @@ fn tree_select_all_target(tree : @view.Tree) -> @view.NodeId? {
 
 ///|
 /// The document ⌘A (Edit › Select All) picks whole over field `focus` that has the keys: the one the last press went
-/// down in (select_all_pressed), where the field is not in it (a chat's composer beside a file, which a press in the
-/// file leaves its focus, as ever: Ctx::select_press); none once the field is written in or pressed (those let go of
-/// select_all_pressed), or where it takes no input now.
+/// down in (select_all_pressed), where that press left this very field its focus (a chat's composer beside a file, as
+/// a press in the file leaves it, Ctx::select_press) and the field is not in the document; none once the field is
+/// written in or pressed, where the keys came to it after the press (a find field opened by its key), or where the
+/// document takes no input now.
 fn tree_select_all_over(tree : @view.Tree, focus : Int) -> @view.NodeId? {
-  guard select_all_pressed.val is Some(s) &&
+  guard select_all_pressed.val is Some((s, kept)) &&
+    kept == focus &&
     select_all_scopes.contains(s) &&
     tree_scope_live(s) &&
     tree.allows(s) else {
@@ -526,20 +540,20 @@ fn tree_select_all(scope : @view.NodeId, finger? : Bool = false) -> Bool {
     select_all_scopes.get(scope) is Some(d) &&
     tree_scope_live(scope) &&
     tree.allows(scope) else {
-    select_all_owed.val = None
+    select_all_owed.val.set(None)
     return false
   }
   guard @signals.untracked(d.has_text) else {
     // (not all of it there: read on where more can be read, picked once all of it is, words_select_all)
     guard d.read_on is Some(r) && @signals.untracked(r.can) else {
-      select_all_owed.val = None
+      select_all_owed.val.set(None)
       return false
     }
-    select_all_owed.val = Some((scope, finger))
+    select_all_owed.val.set(Some((scope, finger)))
     @signals.untracked(r.read)
     return true
   }
-  select_all_owed.val = None
+  select_all_owed.val.set(None)
   let (words, html) = @signals.untracked(d.all)
   guard words != "" else { return false }
   // (a state of its own: no paragraph's span, no end, no handle; every paragraph of it drawn picked, picked_all_in;

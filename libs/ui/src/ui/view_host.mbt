@@ -737,7 +737,7 @@ fn view_forget() -> Unit {
   select_all_scopes.clear()
   select_all_pressed.val = None
   select_all_pointed.val = None
-  select_all_owed.val = None
+  select_all_owed.val.set(None)
   view_fingers[0] = -1
   view_fingers[1] = -1
   view_fingers[2] = 0
@@ -6327,9 +6327,9 @@ fn view_pointer_now(tree : @view.Tree, kind : Int, x : Double, y : Double, butto
   // (the words' scope a press goes down in, not on a control: the document ⌘A picks whole, tree_select_all_target;
   // looked for only where a document says so, words_select_all)
   if kind == 0 && button != 2 {
-    select_all_owed.val = None
+    select_all_owed.val.set(None)
     select_all_pressed.val = if !select_all_scopes.is_empty() && tree.target_at(x, y) is Nothing {
-      tree_press_scope(tree, x, y)
+      tree_press_scope(tree, x, y).map(fn(s) { (s, g().focus) })
     } else {
       None
     }

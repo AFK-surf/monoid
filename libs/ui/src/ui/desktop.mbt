@@ -1102,7 +1102,7 @@ fn select_none() -> Unit {
 /// Nothing picked with the pointer, not told yet (picked_told): what picks anew starts from (select_none,
 /// tree_select_all).
 fn picked_reset() -> Unit {
-  select_all_owed.val = None
+  select_all_owed.val.set(None)
   picked.from = no_spot
   picked.to = no_spot
   picked.spans.clear()

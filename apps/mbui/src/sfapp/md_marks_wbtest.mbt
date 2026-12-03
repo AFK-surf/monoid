@@ -300,3 +300,29 @@ test "Markdown viewer: 批注 over all of it picked by Cmd+A keeps a note of the
     assert_true(v.md_lits(k).length() > 0, msg="block \{k} marked")
   }
 }
+
+///|
+test "a phone: all of the file picked by Cmd+A has its bar above the notes' foot, never over it" {
+  let t = preview_tester("md", platform=2)
+  t.run_for(@ui.move_most_ms)
+  let v = viewer.get().unwrap()
+  let (x, y, _, h) = md_words_at(t, "安卓和 mac 的包都签名")
+  t.press_at(x + 4.0, y + h / 2.0)
+  t.run_for(@ui.long_press_ms + md_hold_extra_ms)
+  t.release(x + 4.0, y + h / 2.0)
+  t.frame()
+  t.tap_text("批注")
+  t.type_text("这里")
+  let (sx, sy, _, _) = md_words_at(t, "会把新截图和旧的比一遍")
+  t.tap(sx + 4.0, sy + 120.0)
+  t.run_for(@ui.move_most_ms)
+  assert_eq(v.md_marks.writing.get(), "")
+  guard t.rect_of("1 条标注") is Some((_, fy, _, _)) else { fail("the notes' foot not shown") }
+  t.key(@ui.key_code_select_all, mods=@ui.mod_cmd)
+  t.run_for(@ui.move_most_ms)
+  assert_true(@ui.picked_is_all())
+  guard t.query(Button, label="引用") is Some(b) else { fail("no bar over all of it") }
+  let (_, by, _, bh) = b.rect
+  assert_true(by + bh <= fy, msg="the bar (\{by}..\{by + bh}) above the notes' foot (\{fy})")
+  assert_true(t.find("1 条标注") is Some(_), msg="the foot still there")
+}

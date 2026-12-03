@@ -2637,7 +2637,7 @@ fn key_in(code : Int, mods : Int) -> Unit {
     (Some(st), Some(s)) => {
       // (the field written in: ⌘A its own again, tree_select_all_over)
       select_all_pressed.val = None
-      select_all_owed.val = None
+      select_all_owed.val.set(None)
       st.step(s, h_now())
       h_request_frame()
       return
@@ -2651,7 +2651,7 @@ fn key_in(code : Int, mods : Int) -> Unit {
   match c.editors.get(focus) {
     Some(st) => {
       select_all_pressed.val = None
-      select_all_owed.val = None
+      select_all_owed.val.set(None)
       st.key(code, mods, h_now())
       // (its words given up by it: told what its build said that does, now: Ctx::editor's on_submit)
       st.submit_told()
@@ -2732,7 +2732,7 @@ fn on_text_now(kind : Int, s : String, a : Int, b : Int) -> Unit {
     Some(st) => {
       // (the field written in: ⌘A its own again, tree_select_all_over)
       select_all_pressed.val = None
-      select_all_owed.val = None
+      select_all_owed.val.set(None)
       st.text_input(kind, s, a, b, h_now())
       h_request_frame()
     }

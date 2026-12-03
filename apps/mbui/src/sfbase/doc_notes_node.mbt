@@ -221,6 +221,11 @@ let doc_note_corner : Double = 24.0
 let doc_note_w : Double = 320.0
 
 ///|
+/// How high the notes' bar stands at the stage's foot (doc_notes_foot_node: a pick bar's 40, 16 under it): what a bar
+/// placed at the foot of what is seen of the stage (a whole file's pick bar, @ui.picked_end_piece) stands above.
+pub let doc_notes_foot_room : Double = 56.0
+
+///|
 /// The notes at the foot of `parent` (the stage), as the pick bar over words is (the same glass, the same buttons):
 /// how many (pressed, them in a sheet: doc_notes_sheet) and 发送; while one is written, its card there in their place,
 /// as a picture's note is written at its viewer's foot (note_box_node), never over the words round it. While `side()`,

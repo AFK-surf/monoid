@@ -562,7 +562,19 @@ fn md_pick_bar_node(stage : @view.View, vw : Viewer) -> Unit {
     })
     holds.box(fn(b) {
       @ui.keeps_picked(b)
-      .beside(p.ends_in, side=Top, offset=md_pick_bar_over, piece=@ui.picked_end_piece(p), while_seen=true)
+      // (a whole file's: at the foot of what is seen of it, above the notes' bar where it stands there)
+      .beside(
+        p.ends_in,
+        side=Top,
+        offset=md_pick_bar_over +
+          (if @ui.picked_is_all() && @signals.untracked(fn() { vw.md_notes() }).length() > 0 {
+            doc_notes_foot_room
+          } else {
+            0.0
+          }),
+        piece=@ui.picked_end_piece(p),
+        while_seen=true,
+      )
       |> ignore
       @sf.pick_bar_node(b, items) |> ignore
     })
