@@ -730,5 +730,5 @@ let story_panel_card : @ui.Style = @ui.css("w=Full px=S4 py=S3 gap=S1 bg=A(Fg,O5
 
 ///|
 let story_panel_popover_card : @ui.Style = @ui.css("w=Full py=S1 gap=S1").then(
-  @ui.style(px=@sf.room_of(@sf.text_in - @sf.panel_pad)),
+  @ui.style(px=@sf.room_of(@sf.text_in)),
 )
