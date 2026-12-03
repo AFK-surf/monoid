@@ -517,7 +517,7 @@ let spoke_alpha : Array[Double] = [1.0, 0.75, 0.55, 0.42, 0.32, 0.25, 0.2, 0.2]
 pub fn ring_shapes(size : Double, part : Double, color : Int64) -> Array[@ui.Shape] {
   let share = if part < 0.0 { 0.0 } else if part > 1.0 { 1.0 } else { part }
   let r = coming_ring / 2.0 * size / 24.0
-  let width = icon_stroke * stroke_k(size / 24.0)
+  let width = icon_stroke * size / 24.0
   let mid = size / 2.0
   let pi = 3.141592653589793
   let circle = fn(from : Double, to : Double, n : Int) -> Array[Double] {

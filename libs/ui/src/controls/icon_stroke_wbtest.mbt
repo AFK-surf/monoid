@@ -35,7 +35,7 @@ test "download-ring arrow stays inside coming_ring and ring_shapes matches the 2
   let size = 20.0
   let shapes = ring_shapes(size, 0.25, 0xFFFFFFFFL)
   assert_eq(shapes.length(), 2)
-  let expected_w = icon_stroke * stroke_k(size / 24.0)
+  let expected_w = icon_stroke * size / 24.0
   assert_true((shapes[0].width - expected_w).abs() < 1.0e-9, msg="ring_shapes width \{shapes[0].width} != \{expected_w}")
   let pts = shapes[0].outlines[0].0
   let r0 = ((pts[0] - size / 2.0) * (pts[0] - size / 2.0) + (pts[1] - size / 2.0) * (pts[1] - size / 2.0)).sqrt()
