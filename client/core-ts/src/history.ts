@@ -1760,9 +1760,9 @@ function pair(timeline: J[]): { steps: Step[]; stepAt: Map<number, number> } {
     }
     const isLoop = /\b(?:for|while)\s*\(|\.\s*(?:map|forEach)\s*\(/.test(callText);
     const allPostOrMark = innerSteps.length > 0 && innerSteps.every((j) => beginsItem(timeline[steps[j].call]));
-    // A script that failed after its one call went well (the station says so: transcript.ts `printedWell`) keeps both:
-    // folded, the call would show the script's failure.
-    const innerResult = innerSteps.length === 1 ? steps[innerSteps[0]].result : null;
+    // A script that failed after the call it would fold into went well (the station says so: transcript.ts
+    // `printedWell`) keeps both: folded, the call would show the script's failure.
+    const innerResult = innerSteps.length > 0 ? steps[innerSteps[innerSteps.length - 1]].result : null;
     const failedAfter = st.result !== null && timeline[st.result]?.ok === false && innerResult !== null && timeline[innerResult]?.ok === true;
     if (((innerSteps.length === 1 && !isLoop) || allPostOrMark) && !failedAfter) {
       st.unwrapped = true;

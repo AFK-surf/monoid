@@ -873,6 +873,18 @@ test("a Codex script that failed after its one call went well shows both, the ca
     presentHistory({ timeline: [{ kind: "user", text: '<message via="web" thread="CHAT/1" from="a@b.com" ts="1">go</message>' }, ...timeline] }, cx([], [], [])).items.map((it: J) => it.body.kind);
   assert.deepEqual(kinds(post), ["received", "group", "post"]);
   assert.deepEqual(kinds(post.map((e) => (e.callId === "c4" && e.kind === "tool_result" ? { ...e, ok: true } : e))), ["received", "post"]);
+  // Two posts done well and the script failed after them: the script's step stays beside them.
+  const posts: J[] = [
+    post[0],
+    post[1],
+    post[2],
+    { kind: "tool_call", tool: "mcp__stillfail__chat_post", callId: "c4#1", text: JSON.stringify({ to: "CHAT/1", text: "Again" }) },
+    { kind: "tool_result", callId: "c4#1", ok: true, text: "", inScript: true },
+    post[3],
+  ];
+  const folded = (timeline: J[]) => kinds(timeline).filter((k: string) => k !== "post");
+  assert.deepEqual(folded(posts), ["received", "group"]);
+  assert.deepEqual(folded(posts.map((e) => (e.callId === "c4" && e.kind === "tool_result" ? { ...e, ok: true } : e))), ["received"]);
 });
 
 test("codex_exec_wrappers_and_multi_runtime_tools_are_unwrapped_and_labeled", () => {

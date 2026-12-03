@@ -34,3 +34,21 @@ test "a Codex script that failed after its one call went well keeps both steps (
   hst_must(!hst_folded(hst_timeline("mcp__stillfail__chat_post", post, true, false)), "a post done well, the script failed: both kept")
   hst_must(hst_folded(hst_timeline("mcp__stillfail__chat_post", post, true, true)), "a post done well: folded")
 }
+
+test "a Codex script of two posts that failed after them keeps its step (history.ts failedAfter)" {
+  let two = fn(outer_ok : Bool) -> Array[base_codec::Json] {
+    let post = base_codec::json_stringify(base_codec::Json::Str("{\"to\":\"CHAT/1\",\"text\":\"Done\"}"))
+    let src = "[{\"kind\":\"tool_call\",\"tool\":\"exec\",\"callId\":\"c1\",\"text\":\"await tools.a({}); await tools.b({}); text(x.y);\"}," +
+    "{\"kind\":\"tool_call\",\"tool\":\"mcp__stillfail__chat_post\",\"callId\":\"c1#0\",\"text\":" + post + "}," +
+    "{\"kind\":\"tool_result\",\"callId\":\"c1#0\",\"ok\":true,\"text\":\"\",\"inScript\":true}," +
+    "{\"kind\":\"tool_call\",\"tool\":\"mcp__stillfail__chat_post\",\"callId\":\"c1#1\",\"text\":" + post + "}," +
+    "{\"kind\":\"tool_result\",\"callId\":\"c1#1\",\"ok\":true,\"text\":\"\",\"inScript\":true}," +
+    "{\"kind\":\"tool_result\",\"callId\":\"c1\",\"ok\":" + outer_ok.to_string() + ",\"text\":\"\"}]"
+    match base_codec::json_parse(src) {
+      base_codec::JsonParseResult::Ok(base_codec::Json::Arr(xs)) => xs
+      _ => panic("bad test JSON")
+    }
+  }
+  hst_must(!hst_folded(two(false)), "two posts done well, the script failed: kept")
+  hst_must(hst_folded(two(true)), "two posts done well: folded")
+}
