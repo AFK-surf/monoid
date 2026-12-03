@@ -124,6 +124,17 @@ fn pp_issue(title : String, detail : String, next : String, action : String, lab
   ])
 }
 
+/// The name of the provider a profile is on, as `SOURCES` says it ("" where it names none known).
+fn pp_served_name(p : base_codec::Json) -> String {
+  match cj_string(cj_at(p, "access"), "provider") {
+    Some(id) => match fm_find(id) {
+      Some(source) => source.name
+      None => ""
+    }
+    None => ""
+  }
+}
+
 /// `profileTrouble`: a provider's or a check's state, with a safe next step; none where all is well.
 pub fn profile_trouble(p : base_codec::Json, lang : String) -> base_codec::Json {
   let check = cj_at(p, "check")
@@ -145,7 +156,7 @@ pub fn profile_trouble(p : base_codec::Json, lang : String) -> base_codec::Json 
     return pp_issue(
       title,
       pp_detail(base_codec::json_obj([("detail", cj_at(serving, "error"))]), title),
-      tr("core-views.present.trouble.serving_next"),
+      i18n::tr(lang, "core-views.present.trouble.serving_next", [("name", pp_served_name(p))]),
       "check",
       tr("core-views.present.trouble.check_label"),
     )

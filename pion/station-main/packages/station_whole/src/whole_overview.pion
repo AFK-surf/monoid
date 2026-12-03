@@ -231,7 +231,7 @@ fn overview_providers(hooks : WholeApiRuntimeHooks, lang : station_api::Lang) ->
     let group = match source.id {
       "openrouter" | "vercel-ai-gateway" | "opencode" | "command-code" | "open-design" | "cloudflare-ai-gateway" => "gateways"
       "azure-openai" | "groq" | "together" | "fireworks" | "cerebras" | "huggingface" | "nvidia" | "baseten" | "cloudflare-workers-ai" => "hosted"
-      "ollama" | "custom" | "portato" => "local"
+      "ollama" | "custom" | "portato" | "ollama-local" | "llama-cpp" | "lmstudio" => "local"
       _ => "labs"
     }
     providers.push(base_codec::json_obj([

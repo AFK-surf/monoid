@@ -89,6 +89,9 @@ fn fm_sources() -> Array[FmSource] {
     fm_src("ollama", "Ollama", "local", Some("ollama"), endpoint_required=true, protocols=["chat_completions"], key_optional=true),
     fm_src("custom", "Custom", "local", None, endpoint_required=true, protocols=["chat_completions", "responses", "anthropic"], key_optional=true),
     fm_src("portato", "Portato", "local", Some("portato"), protocols=["anthropic"], key_optional=true, served=true),
+    fm_src("ollama-local", "Ollama (local)", "local", Some("ollama"), protocols=["anthropic"], key_optional=true, served=true),
+    fm_src("llama-cpp", "llama.cpp", "local", Some("llamacpp"), protocols=["anthropic"], key_optional=true, served=true),
+    fm_src("lmstudio", "LM Studio", "local", Some("lmstudio"), protocols=["anthropic"], key_optional=true, served=true),
   ]
 }
 
