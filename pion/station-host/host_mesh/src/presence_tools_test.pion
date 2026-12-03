@@ -91,7 +91,8 @@ test "presence proc ffi: 1 MiB cat echo through a non-blocking stdin + SIGTERM-i
   let h3 = match pt_spawn_sh("exec sleep 600", "", [].to_imm(), [].to_imm()) { Ok(v) => v; Err(e) => { debug_assert(false, e); return } }
   let fd3 = mesh_stdin_writer_of(pt_proc_pid(h3))
   let stop_now = AtomicInt::new(1)
-  debug_assert(fd3 >= 0 && !pt_write_all(h3, fd3, payload, stop_now), "a stopped writer gives up on a full pipe")
+  debug_assert(fd3 >= 0 && !pt_write_all(fd3, payload, stop_now), "a stopped writer gives up on a full pipe")
+  debug_assert(!pt_write_all(-1, payload, AtomicInt::new(0)), "without the pipe's non-blocking end nothing is written, never a blocking write")
   pt_signal_tree_force(h3)
   for _ in 0..<100 { match pt_try_wait(h3) { Ok(Some(_)) => break; _ => { let _ = usleep(10000) } } }
   pt_proc_close(h3)

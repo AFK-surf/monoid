@@ -7,7 +7,7 @@ import { existsSync, watch } from "node:fs";
 import { access, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, stat, symlink, utimes, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { createServer as httpsServer } from "node:https";
-import { createServer as tcpServer } from "node:net";
+import { connect as tcpConnect, createServer as tcpServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { promisify } from "node:util";
@@ -530,19 +530,35 @@ test("a cloud entry dialed a second after the direct route, or at once when it f
   const ca = join(root, "ca.pem");
   await writeFile(ca, TEST_CA + "\n");
   const heard = [];
-  const tls = (name, delay) => httpsServer({ cert: TEST_LEAF, key: TEST_KEY }, (req, res) => {
+  const tls = (name) => httpsServer({ cert: TEST_LEAF, key: TEST_KEY }, (req, res) => {
     heard.push(name);
     res.end(name);
-  }).on("connection", (socket) => { if (delay) { socket.pause(); setTimeout(() => socket.resume(), delay); } });
+  });
   // (one that takes the connection and never answers its handshake)
   const hang = tcpServer((socket) => { heard.push("hang"); t.after(() => socket.destroy()); });
-  const servers = { direct: tls("direct", 0), entry: tls("entry", 0), slow: tls("slow", 1500), hang };
+  const servers = { direct: tls("direct"), entry: tls("entry"), slowTls: tls("slow"), hang };
   const port = {};
   for (const [name, s] of Object.entries(servers)) {
     await new Promise((ok) => s.listen(0, "127.0.0.1", ok));
     port[name] = s.address().port;
     t.after(() => s.close());
   }
+  // (a direct route whose connection is taken 1.5 s late: its bytes held, then carried to a TLS server as they come)
+  const slow = tcpServer((socket) => {
+    socket.pause();
+    const held = setTimeout(() => {
+      const up = tcpConnect(port.slowTls, "127.0.0.1");
+      socket.pipe(up);
+      up.pipe(socket);
+      socket.resume();
+      up.on("error", () => socket.destroy());
+      socket.on("error", () => up.destroy());
+    }, 1500);
+    socket.on("close", () => clearTimeout(held));
+  });
+  await new Promise((ok) => slow.listen(0, "127.0.0.1", ok));
+  port.slow = slow.address().port;
+  t.after(() => slow.close());
   const closed = await new Promise((ok) => { const s = tcpServer().listen(0, "127.0.0.1", () => { const p = s.address().port; s.close(() => ok(p)); }); });
   const fetch = async (direct, entry, ms = 5000) => {
     heard.length = 0;
@@ -567,9 +583,13 @@ test("a cloud entry dialed a second after the direct route, or at once when it f
   assert.ok(got.ms < 900, `a refused direct route dials the entry at once: ${got.ms} ms`);
   got = await fetch(port.slow, port.hang);
   assert.equal(got.body, "slow", "an entry that never answers leaves the direct route to carry the request");
+  assert.ok(got.heard.includes("hang"), `the entry dialed a second in while the direct route was slow: ${got.heard}`);
   assert.deepEqual(got.heard.filter((h) => h !== "hang"), ["slow"], "the request sent once");
+  assert.ok(got.ms >= 1400, `carried once the direct route came up: ${got.ms} ms`);
   got = await fetch(port.slow, closed);
   assert.equal(got.body, "slow", "an entry refused leaves the direct route to carry the request");
+  assert.deepEqual(got.heard, ["slow"], "the request sent once");
+  assert.ok(got.ms >= 1400, `carried once the direct route came up: ${got.ms} ms`);
   got = await fetch(port.hang, port.hang, 2000);
   assert.equal(got.body, null, "neither route answering fails, within its budget");
   assert.match(got.error, /release download failed/);

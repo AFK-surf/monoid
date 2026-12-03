@@ -473,7 +473,7 @@ fn Plane::tick(self : Plane,w : World,now : Int64,secs : Int64) -> Unit {
         Some(state) if state.station==self.client.key.id => ()
         _ => { self.next=now+station_cloud::BACKOFF_MAX_MS; return }
       }
-      let entry = match self.cloud_entry.read(w, self.tools.data_dir) {
+      let entry = match self.cloud_entry.read() {
         Ok(e) => e
         Err(ce_err) => {
           self.client.last_presence_json = station_cloud::format_presence_json(false, secs, Some(ce_err), false)
@@ -616,7 +616,7 @@ pub fn run_presence(w : World,data : String,version : String,fs : station_cloud:
 fn run_presence_in(w : World,proc_scope : Scope,data : String,version : String,fs : station_cloud::CloudFs,key : station_cloud::StationKey,inbox : PlaneInbox) -> Unit {
   let store=station_cloud::CloudStore::open(data,fs)
   let ways=load_ways_store(data,key.id,store,clock_now_ms(w)/1000L,fs)
-  let p=Plane::{net:PeerTransport::new(),front:match env_get(w,"STILLFAIL_MESH_FRONT") { Some(path) if path!="" => Some(FrontLink::new(path,host_shim::pid())); _ => None },forwards:Forwards::new(),members:Members::new(),gate:Gate::new(),own:[],inbox:inbox,client:station_cloud::PresenceClient::new(store,key),version:version,serial:0L,stale_open:false,opening:0L,reading:0L,sending:0L,queued:[],next:0L,last:"",said:[],watchers:[],roster_latches:[],said_watchers:[],synced_person_roots:Map::new(),person_lock_retries:station_cloud::PersonLockRetries::new(),lock_sync:LockSyncState::new(),ways:ways,ways_sync:WaysSyncState::new(),tools:PresenceTools::new(data,proc_scope=Some(proc_scope)),cloud_entry:CloudEntryWatch::new()}
+  let p=Plane::{net:PeerTransport::new(),front:match env_get(w,"STILLFAIL_MESH_FRONT") { Some(path) if path!="" => Some(FrontLink::new(path,host_shim::pid())); _ => None },forwards:Forwards::new(),members:Members::new(),gate:Gate::new(),own:[],inbox:inbox,client:station_cloud::PresenceClient::new(store,key),version:version,serial:0L,stale_open:false,opening:0L,reading:0L,sending:0L,queued:[],next:0L,last:"",said:[],watchers:[],roster_latches:[],said_watchers:[],synced_person_roots:Map::new(),person_lock_retries:station_cloud::PersonLockRetries::new(),lock_sync:LockSyncState::new(),ways:ways,ways_sync:WaysSyncState::new(),tools:PresenceTools::new(data,proc_scope=Some(proc_scope)),cloud_entry:CloudEntryWatch::new(config_path(w,data))}
   p.net.data=spool_root(data)
   let path=station_cloud::presence_status_path(data)
   let _=(fs.remove_file)(path)

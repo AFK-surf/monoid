@@ -289,6 +289,7 @@ fn fetch_feed_json(channel : String, base : String, ports : CliPorts) -> Result[
       proxy: None,
       ca_pem: None,
       redirect: "follow",
+      max_bytes: Some(MAX_FEED_BYTES + 1L),
     }
     let res = (ports.http)(req)
     let retry_err : Option[String] = match res {
@@ -412,6 +413,7 @@ fn download_verified(
       proxy: None,
       ca_pem: None,
       redirect: "follow",
+      max_bytes: Some(expected_size + 1L),
     }
     let retry_err : Option[String] = match (ports.http)(req) {
       Ok(resp) => {

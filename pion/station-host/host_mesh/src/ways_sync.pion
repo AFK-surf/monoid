@@ -36,8 +36,12 @@ struct WaysSyncState {
   mut told : Map[String, String]
   // What still.fail's cloud said of each workspace's ways when last read (`look_ways_said`).
   said : Map[String, String]
-  // The relays the endpoint was bound to or last kept (`sync_bound_relays`).
+  // The relays the endpoint was bound to or took since (`sync_bound_relays`), the calls it has not answered yet (by
+  // serial: the op and its relay, or a keep's relays), whether one of them failed, and when they are made again.
   mut bound : Array[String]
+  relay_calls : Map[Int64, (String, String)]
+  mut relay_failed : Bool
+  mut relay_retry : Int64
 }
 
 fn WaysSyncState::new() -> WaysSyncState {
@@ -53,6 +57,9 @@ fn WaysSyncState::new() -> WaysSyncState {
     told: Map::new(),
     said: Map::new(),
     bound: [],
+    relay_calls: Map::new(),
+    relay_failed: false,
+    relay_retry: 0L,
   }
 }
 
@@ -137,9 +144,6 @@ fn Plane::ways_route(
     Ok(Obj(fs)) => base_codec::json_obj(fs)
     _ => return (400, ways_err_json("invalid ways request"))
   }
-  let prev = self.ways.record(ws)
-  // (a change starts from the ways as they are gone by, the cloud's included: its record the newer)
-  match (prev, seen.record(ws)) { (None, Some(said)) => { let _ = self.ways.take(ws, said) }; _ => () }
   let who : Option[String] = if viewer.name.length() > 0 {
     Some(viewer.name)
   } else if viewer.email.length() > 0 {
@@ -147,22 +151,30 @@ fn Plane::ways_route(
   } else {
     None
   }
-  let res : Result[station_mesh::WaysRecord, String] = match base_codec::json_get(j, "relays") {
+  // (the change's shape checked whole before anything is kept: a refused one leaves no copy of the cloud's word)
+  let urls : Array[String] = []
+  let mut way : Option[(String, Bool)] = None
+  match base_codec::json_get(j, "relays") {
     Some(Arr(xs)) => {
-      let urls : Array[String] = []
       for item in xs {
         match item {
           Str(s) => urls.push(s)
           _ => return (400, ways_err_json("relays must be an array of URLs"))
         }
       }
-      self.ways.set_relays(ws, urls, who, now_ms)
     }
     Some(_) => return (400, ways_err_json("relays must be an array of URLs"))
     None => match (base_codec::json_get(j, "way"), base_codec::json_get(j, "on")) {
-      (Some(Str(way)), Some(Bool(on))) => self.ways.set_way(ws, way, on, now_ms)
+      (Some(Str(w)), Some(Bool(on))) => way = Some((w, on))
       _ => return (400, ways_err_json("expected relays or way and on"))
     }
+  }
+  let prev = self.ways.record(ws)
+  // (a change starts from the ways as they are gone by, the cloud's included: its record the newer)
+  match (prev, seen.record(ws)) { (None, Some(said)) => { let _ = self.ways.take(ws, said) }; _ => () }
+  let res : Result[station_mesh::WaysRecord, String] = match way {
+    Some((w, on)) => self.ways.set_way(ws, w, on, now_ms)
+    None => self.ways.set_relays(ws, urls, who, now_ms)
   }
   match res {
     Err(msg) => {
@@ -307,6 +319,10 @@ fn Plane::sync_ways_look(self : Plane, now : Int64, secs : Int64) -> Unit {
 }
 
 fn Plane::sync_ways_tick(self : Plane, now : Int64, secs : Int64) -> Unit {
+  if self.ways_sync.relay_retry != 0L && now >= self.ways_sync.relay_retry {
+    self.ways_sync.relay_retry = 0L
+    self.sync_bound_relays(secs)
+  }
   if self.ways_sync.dirty {
     self.sync_ways_look(now, secs)
     return

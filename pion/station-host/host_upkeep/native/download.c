@@ -112,10 +112,12 @@ int upkeep_cloud_perform(CURL *easy, const char *connect_to, int wake, long hedg
         while ((msg = curl_multi_info_read(multi, &left))) {
             if (msg->msg != CURLMSG_DONE) continue;
             CURL *h = msg->easy_handle;
+            // (the message is the multi's own until the handle is removed: its result read first)
+            int done_rc = msg->data.result;
             curl_multi_remove_handle(multi, h);
             if (h == easy) easy_live = 0; else twin_live = 0;
             if (race.won == h || (race.won == NULL && !easy_live && !twin_live && (twin_started || !twin))) {
-                result = msg->data.result;
+                result = done_rc;
                 carrier = h;
             }
         }

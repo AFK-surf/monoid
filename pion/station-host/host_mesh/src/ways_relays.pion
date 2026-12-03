@@ -1,4 +1,5 @@
 import "base_codec"
+import "host_shim"
 import "mesh_door"
 import "station_cloud"
 import "station_common"
@@ -56,26 +57,6 @@ fn Plane::effective_ways(self : Plane, secs : Int64) -> station_mesh::WaysStore 
   out
 }
 
-/// The rigs of `ws` this station sends work to (cloud/state.ts `rigs`): none where it is a rig itself, and none in a
-/// workspace under a lock, where only those their person signed for are, which this host does not check yet.
-fn rigs_of(store : station_cloud::CloudStore, ws : String, secs : Int64) -> Array[String] {
-  let self_id = match store.state { Some(s) => s.station; None => return [] }
-  for m in store.memberships(secs.to_double()) {
-    if m.workspace != ws { continue }
-    if m.rig.is_some() || store.locked(secs.to_double(), ws=if m.home { None } else { Some(ws) }).is_some() { return [] }
-    let out : Array[String] = []
-    match m.rigs { Some(rs) => { for r in rs { if r.id != "" && r.id != self_id { out.push(r.id) } } }; None => () }
-    return out
-  }
-  []
-}
-
-/// A rig of `ws` asked as a station is (peer.ts: `rigOf`), for what it answers a station alone (`ways.*`).
-fn rig_peer(store : station_cloud::CloudStore, ws : String, id : String, secs : Int64) -> Option[base_codec::Json] {
-  if !store.peers_current || store.removed() || !rigs_of(store, ws, secs).contains(id) { return None }
-  Some(base_codec::json_obj([("id", base_codec::json_str(id))]))
-}
-
 /// The station's memberships as relays.ts reads them: each workspace's peers and rigs.
 fn Plane::ways_roster(self : Plane, secs : Int64) -> station_mesh::CloudRoster {
   let store = self.client.store
@@ -121,35 +102,77 @@ fn among(urls : Array[String], url : String) -> Bool {
   false
 }
 
+// The same relays, in any order.
 fn same_relays(a : Array[String], b : Array[String]) -> Bool {
   if a.length() != b.length() { return false }
-  for i in 0..<a.length() { if station_mesh::same_url(a[i]) != station_mesh::same_url(b[i]) { return false } }
+  for u in a { if !among(b, u) { return false } }
   true
 }
 
-fn relay_op(op : String, fields : Array[(String, base_codec::Json)]) -> mesh_door::ShellEnvelope {
-  mesh_door::ShellEnvelope::{ op: op, args: base_codec::json_obj(fields), bytes: None }
+/// The endpoint bound anew: to the relays the ways want now, no call to the one before still awaited.
+fn Plane::bind_anew(self : Plane, secs : Int64) -> Unit {
+  self.ways_sync.bound = self.bind_relays(secs)
+  self.ways_sync.relay_calls.clear()
+  self.ways_sync.relay_failed = false
+  self.ways_sync.relay_retry = 0L
+}
+
+fn Plane::relay_call(self : Plane, op : String, ep : base_codec::Json, url : String, urls : Array[String]) -> Unit {
+  let fields = [("id", ep)]
+  if op == "iroh.keep" {
+    let arr : Array[base_codec::Json] = []
+    for u in urls { arr.push(base_codec::json_str(u)) }
+    fields.push(("urls", base_codec::json_arr(arr)))
+  } else {
+    fields.push(("url", base_codec::json_str(url)))
+  }
+  let serial = self.issue(mesh_door::ShellEnvelope::{ op: op, args: base_codec::json_obj(fields), bytes: None })
+  self.ways_sync.relay_calls.set(serial, (op, if op == "iroh.keep" { urls.join("\n") } else { url }))
 }
 
 /// The endpoint kept on the relays the ways want now (relays.ts `keepRelays`): those added put in, those turned off
-/// or gone taken out, and the whole set kept.
+/// or gone taken out, and the whole set kept. What the endpoint took is kept as it answers (`relay_completed`), so a
+/// call that failed is made again, and a change while the endpoint binds or answers is made once it is done.
 fn Plane::sync_bound_relays(self : Plane, secs : Int64) -> Unit {
-  if self.net.endpoint < 0L { return }
+  if self.net.endpoint < 0L || self.ways_sync.relay_calls.length() > 0 { return }
   let next = self.bind_relays(secs)
   let was = self.ways_sync.bound
   if next.length() == 0 || same_relays(was, next) { return }
   let ep = base_codec::json_int64(self.net.endpoint)
-  for u in next {
-    if !among(was, u) { let _ = self.issue(relay_op("iroh.insertRelay", [("id", ep), ("url", base_codec::json_str(u))])) }
-  }
-  for u in was {
-    if !among(next, u) { let _ = self.issue(relay_op("iroh.removeRelay", [("id", ep), ("url", base_codec::json_str(u))])) }
-  }
-  let urls : Array[base_codec::Json] = []
-  for u in next { urls.push(base_codec::json_str(u)) }
-  let _ = self.issue(relay_op("iroh.keep", [("id", ep), ("urls", base_codec::json_arr(urls))]))
-  self.ways_sync.bound = next
+  for u in next { if !among(was, u) { self.relay_call("iroh.insertRelay", ep, u, []) } }
+  for u in was { if !among(next, u) { self.relay_call("iroh.removeRelay", ep, u, []) } }
+  self.relay_call("iroh.keep", ep, "", next)
 }
+
+/// An answer to a relay call (`sync_bound_relays`), else false. Once all are answered: kept again as the ways want
+/// now, or tried again a while after one failed.
+fn Plane::relay_completed(self : Plane, d : host_shim::ShellDone, now : Int64) -> Bool {
+  let (op, url) = match self.ways_sync.relay_calls.get(d.id) { Some(c) => c; None => return false }
+  let _ = self.ways_sync.relay_calls.remove(d.id)
+  if d.error != "" {
+    self.ways_sync.relay_failed = true
+  } else if op == "iroh.insertRelay" {
+    if !among(self.ways_sync.bound, url) { self.ways_sync.bound.push(url) }
+  } else if op == "iroh.removeRelay" {
+    let kept : Array[String] = []
+    for u in self.ways_sync.bound { if station_mesh::same_url(u) != station_mesh::same_url(url) { kept.push(u) } }
+    self.ways_sync.bound = kept
+  } else if !self.ways_sync.relay_failed {
+    self.ways_sync.bound = url.split("\n")
+  }
+  if self.ways_sync.relay_calls.length() > 0 { return true }
+  if self.ways_sync.relay_failed {
+    self.ways_sync.relay_failed = false
+    // timer: a relay call that failed made again after a while (the endpoint's own failure, retried with a pause)
+    self.ways_sync.relay_retry = now + RELAY_RETRY_MS
+  } else {
+    self.sync_bound_relays(host_shim::wall_ms() / 1000L)
+  }
+  true
+}
+
+// How long after a failed relay call the endpoint is asked again.
+let RELAY_RETRY_MS : Int64 = 5000L
 
 /// Each workspace's record told to still.fail's cloud on the presence socket (presence.ts `waysTeller`): as it opens
 /// and as one changes, each record once a socket. Only told, never waited on; Comma's plane and a rig's memberships

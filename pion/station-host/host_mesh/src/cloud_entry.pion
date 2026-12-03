@@ -111,20 +111,20 @@ pub fn config_path(w : World, data : String) -> String {
   }
 }
 
-/// The entry `config.json` names, read again only when the file changed (its stat): an unreadable or unparsable file
-/// names none, as Node's config reader keeps the last good one and starts with none.
+/// The entry `config.json` (at `path`) names, read again only when the file changed (its stat): an unreadable or
+/// unparsable file names none, as Node's config reader keeps the last good one and starts with none.
 pub struct CloudEntryWatch {
+  path : String
   mut stat_sig : String
   mut last : Result[Option[CloudEntry], String]
 }
 
-pub fn CloudEntryWatch::new() -> CloudEntryWatch {
-  CloudEntryWatch::{ stat_sig: "", last: Ok(None) }
+pub fn CloudEntryWatch::new(path : String) -> CloudEntryWatch {
+  CloudEntryWatch::{ path: path, stat_sig: "", last: Ok(None) }
 }
 
-pub fn CloudEntryWatch::read(self : CloudEntryWatch, w : World, data : String) -> Result[Option[CloudEntry], String] {
-  let path = config_path(w, data)
-  let sig = match station_sys::stat_raw_err(path) {
+pub fn CloudEntryWatch::read(self : CloudEntryWatch) -> Result[Option[CloudEntry], String] {
+  let sig = match station_sys::stat_raw_err(self.path) {
     Ok(s) => s
     Err(_) => {
       self.stat_sig = ""
@@ -134,8 +134,8 @@ pub fn CloudEntryWatch::read(self : CloudEntryWatch, w : World, data : String) -
   }
   if sig == self.stat_sig { return self.last }
   self.stat_sig = sig
-  self.last = match fs_read(w, path) {
-    Ok(text) => match base_codec::json_parse(text) {
+  self.last = match station_sys::read_file_strict(self.path) {
+    Ok(raw) => match base_codec::json_parse(raw.to_string()) {
       Ok(doc) => cloud_entry_of(doc)
       Err(_) => Ok(None)
     }
@@ -144,14 +144,9 @@ pub fn CloudEntryWatch::read(self : CloudEntryWatch, w : World, data : String) -
   self.last
 }
 
-/// The entry as last read (None while `config.json` names a malformed one).
-pub fn CloudEntryWatch::entry(self : CloudEntryWatch) -> Option[CloudEntry] {
-  match self.last { Ok(e) => e; Err(_) => None }
-}
-
 /// Read once (a command, a request off the station's loop): `config.json`'s entry, refused when malformed.
 pub fn cloud_entry_in(w : World, data : String) -> Result[Option[CloudEntry], String] {
-  CloudEntryWatch::new().read(w, data)
+  CloudEntryWatch::new(config_path(w, data)).read()
 }
 
 /// curl's `CURLOPT_CONNECT_TO` for a request to `url` as `config.json` names its entry ("": the direct route alone):
