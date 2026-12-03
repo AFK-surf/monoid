@@ -360,6 +360,16 @@ for await (const line of createInterface({ input: process.stdin })) {
       if (text.includes('deaf-call')) update({ sessionUpdate: 'tool_call', toolCallId: 'd1', title: 'run_command', kind: 'execute', status: 'in_progress', rawInput: { CommandLine: 'sleep 3600' } });
       continue;
     }
+    // Stall silently for the first N prompts across process restarts when `<dump>.deaf-times` holds N > 0.
+    if (dump && existsSync(dump + '.deaf-times')) {
+      const left = Number.parseInt(readFileSync(dump + '.deaf-times', 'utf8').trim(), 10);
+      if (Number.isFinite(left) && left > 0) {
+        if (left === 1) { try { unlinkSync(dump + '.deaf-times'); } catch {} }
+        else writeFileSync(dump + '.deaf-times', String(left - 1));
+        deaf = true;
+        continue;
+      }
+    }
     // Held once: the marker is consumed here, so the test sees the hold only after this process read the prompt.
     if (dump && existsSync(dump + '.hold-auth-retry') && text.includes('authentication error')) { try { unlinkSync(dump + '.hold-auth-retry'); } catch {} continue; }
     update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text } });

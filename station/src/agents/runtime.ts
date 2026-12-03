@@ -21,7 +21,7 @@ export const runtimeLabel = (r: RuntimeKind) => (r === "claude" ? "Claude Code" 
 /// (`context`), else the model's own error; the process gone (`exited`), or the station's (`other`).
 export type FailureReason = "auth" | "refused" | "blocked" | "denied" | "rate_limit" | "overloaded" | "network" | "context" | "model" | "exited" | "other";
 
-export type TurnOutcome = { kind: "completed" } | { kind: "aborted" } | { kind: "failed"; reason: FailureReason; message: string };
+export type TurnOutcome = { kind: "completed" } | { kind: "aborted" } | { kind: "failed"; reason: FailureReason; message: string; stalled?: boolean };
 
 /// A turn's steps as they happen (runtime/mod.rs `LiveEvent`, the same JSON).
 export type LiveEvent =

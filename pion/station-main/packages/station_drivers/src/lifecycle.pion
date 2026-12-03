@@ -16,6 +16,17 @@ pub let KILL_GRACE_MS : Int64 = 5000L
 /// before its process is ended (`acp.ts`).
 pub let ACP_STALL_MS : Int64 = 900000L
 
+/// Shorter silent-turn stall threshold for Antigravity CLI (`agy.ts`), whose own stream idle
+/// timeout waits 10 minutes silently while normal calls stream chunks incrementally.
+pub let AGY_STALL_MS : Int64 = 240000L
+
+pub fn acp_stall_ms(kind : RuntimeKind) -> Int64 {
+  match kind {
+    RuntimeKind::Agy => AGY_STALL_MS
+    _ => ACP_STALL_MS
+  }
+}
+
 // ---------------------------------------------------------------------------
 // 1. OwnProcessSession stop-grace state machine (`4c40d123d8` #9057)
 // ---------------------------------------------------------------------------
@@ -175,7 +186,7 @@ pub fn AcpTurnGuard::arm_stall(self : AcpTurnGuard, now_ms : Int64) -> Option[In
   if self.stop.closed || !self.stop.busy || self.stop.is_stop_asked() || self.open_calls.length() > 0 || self.background_count > 0 {
     return None
   }
-  let dl = now_ms + ACP_STALL_MS
+  let dl = now_ms + acp_stall_ms(self.stop.kind)
   self.stall_deadline_at = Some(dl)
   Some(dl)
 }
@@ -221,7 +232,7 @@ pub fn AcpTurnGuard::tick(self : AcpTurnGuard, now_ms : Int64) -> Option[String]
         self.stall_deadline_at = None
         if !self.stop.closed && self.stop.busy && !self.stop.is_stop_asked() && self.open_calls.length() == 0 && self.background_count == 0 {
           self.stalled = true
-          let mins = ACP_STALL_MS / 60000L
+          let mins = acp_stall_ms(self.stop.kind) / 60000L
           let why = "its turn heard nothing for " + mins.to_string() + " min with no call open"
           self.stop.kill_requested = true
           self.stop.kill_reason = Some(why)
@@ -246,7 +257,7 @@ pub fn AcpTurnGuard::on_exited(self : AcpTurnGuard, said : String, why : String)
   match base {
     Some(TurnOutcome::Failed(_, _)) => {
       if was_stalled && !was_stopped {
-        let mins = ACP_STALL_MS / 60000L
+        let mins = acp_stall_ms(self.stop.kind) / 60000L
         return Some(TurnOutcome::Failed(
           FailureReason::Network,
           runtime_label(self.stop.kind) + " heard nothing from its model for " + mins.to_string() + " minutes with no tool running: its process was ended",

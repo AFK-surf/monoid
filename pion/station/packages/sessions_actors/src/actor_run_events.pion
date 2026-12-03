@@ -85,6 +85,9 @@ pub fn ActorsGen::on_live(self : ActorsGen, a : Actor, event : base_codec::Json)
         Some(_) => ()
       }
       t.last_live_at = self.gen.counters.now
+      if kind == "start" || kind == "delta" {
+        a.turn_had_output = true
+      }
       if kind == "start" &&
       opt_str_is(sessions_core::str_of(sessions_core::jget(event, "step")), "tool") {
         t.tools_count = t.tools_count + 1

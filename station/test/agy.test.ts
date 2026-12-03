@@ -6,7 +6,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { DatabaseSync } from "node:sqlite";
 import { tmpdir } from "node:os";
 import { after, test } from "node:test";
-import { AGY_SKILL_BUDGET, AGY_STOP_COMMAND, AGY_STOP_HOOK, agySkillBytes, agySkills, agySkillsFitted, agyWithOmittedSkills, refreshAgySkillLinks, AGY_CATALOG_RETRY_MS, AGY_FILE_TOKENS, AGY_TOOL_BUDGET, AGY_TOOL_CEILING, AGY_TOOL_WRAP, AgyDriver, AgyNoCatalog, SESSIONS, agyAccountFile, agyBringIn, agyRebase, agyRebased, agyLentFile, agyPlan, agyPlanIn, agyRenew, agySessionPlan, agyTakeBack, agyTokenReady, agyKeychain, goKeyringValue, readLinuxAgyKeyring, agyBaseModel, agyCatalog, agyConversations, agyEnv, agyHome, agyToken, agyVariant, classifyFailure, geminiDir, noticeFailure } from "../src/agents/agy.ts";
+import { AGY_SKILL_BUDGET, AGY_STALL_MS, AGY_STOP_COMMAND, AGY_STOP_HOOK, agySkillBytes, agySkills, agySkillsFitted, agyWithOmittedSkills, refreshAgySkillLinks, AGY_CATALOG_RETRY_MS, AGY_FILE_TOKENS, AGY_TOOL_BUDGET, AGY_TOOL_CEILING, AGY_TOOL_WRAP, AgyDriver, AgyNoCatalog, SESSIONS, agyAccountFile, agyBringIn, agyRebase, agyRebased, agyLentFile, agyPlan, agyPlanIn, agyRenew, agySessionPlan, agyTakeBack, agyTokenReady, agyKeychain, goKeyringValue, readLinuxAgyKeyring, agyBaseModel, agyCatalog, agyConversations, agyEnv, agyHome, agyToken, agyVariant, classifyFailure, geminiDir, noticeFailure } from "../src/agents/agy.ts";
 import { REPO_RULES_HOOK } from "../src/agents/repo-rules.ts";
 import { ACP_STALL_MS } from "../src/agents/acp.ts";
 import { STOP_GRACE_MS } from "../src/agents/own-process.ts";
@@ -504,18 +504,20 @@ test("a turn asked to stop whose process never stops it ends aborted, its proces
   assert.equal(keptEnd(again.options.profile.home, s2.id()).status, "cancelled");
 });
 
-test("an ACP turn that hears nothing for ACP_STALL_MS with no call open fails, its process ended; one with a call open may be quiet for longer (FB-80)", async () => {
+test("an agy turn that hears nothing for AGY_STALL_MS with no call open fails as stalled, its process ended; one with a call open may be quiet for longer (FB-80)", async () => {
+  assert.equal(ACP_STALL_MS, 15 * 60_000);
+  assert.equal(AGY_STALL_MS, 4 * 60_000);
   const time = testClock();
   const driver = new AgyDriver({ data, clock: time.clock });
   drivers.push(driver);
   // A call open (a long command), taken over across a handover too: quiet for twice as long while open, then ended once
-  // the call completes and ACP_STALL_MS passes with nothing else heard.
+  // the call completes and AGY_STALL_MS passes with nothing else heard.
   const busy = setup();
   const s1 = await driver.open(busy.options, (e) => busy.events.push(e));
   await s1.prompt("deaf-call");
   await until(() => busy.events.some((e) => e.type === "live" && e.event.kind === "start" && e.event.step === "tool"));
   await settle(5);
-  await time.adjust(ACP_STALL_MS * 2);
+  await time.adjust(AGY_STALL_MS * 2);
   await settle(20);
   assert.deepEqual(ended(busy.events), []);
   assert.equal(closed(busy.events), false);
@@ -528,29 +530,101 @@ test("an ACP turn that hears nothing for ACP_STALL_MS with no call open fails, i
   const later: RuntimeEvent[] = [];
   const adopted = await next.adopt(busy.options, snap, (e) => later.push(e));
   await settle(5);
-  await time.adjust(ACP_STALL_MS * 2);
+  await time.adjust(AGY_STALL_MS * 2);
   await settle(20);
   assert.deepEqual(ended(later), [], "seeded open call still holds off the stall deadline");
   adopted.hostedProc().write(JSON.stringify({ jsonrpc: "2.0", method: "test/finish-call" }));
   await until(() => later.some((e) => e.type === "live" && e.event.kind === "end" && e.event.id === "call:d1"));
   await settle(5);
-  await time.adjust(ACP_STALL_MS);
+  await time.adjust(AGY_STALL_MS);
   await until(() => closed(later));
-  assert.deepEqual(ended(later), [{ type: "turnEnded", outcome: { kind: "failed", reason: "network", message: `Antigravity CLI heard nothing from its model for ${ACP_STALL_MS / 60_000} minutes with no tool running: its process was ended` } }]);
+  assert.deepEqual(ended(later), [{ type: "turnEnded", outcome: { kind: "failed", reason: "network", message: `Antigravity CLI heard nothing from its model for ${AGY_STALL_MS / 60_000} minutes with no tool running: its process was ended`, stalled: true } }]);
 
-  // Nothing open: ended once ACP_STALL_MS passes since it heard something last.
+  // Nothing open: ended once AGY_STALL_MS passes since it heard something last.
   const { options, events } = setup();
   const s = await driver.open(options, (e) => events.push(e));
   await s.prompt("deaf");
   await until(() => heardDelta(events, "first "));
   await settle(5);
-  await time.adjust(ACP_STALL_MS - 1);
+  await time.adjust(AGY_STALL_MS - 1);
   await settle(20);
   assert.deepEqual(ended(events), [], "not yet");
   await time.adjust(1);
   await until(() => closed(events));
-  assert.deepEqual(ended(events), [{ type: "turnEnded", outcome: { kind: "failed", reason: "network", message: `Antigravity CLI heard nothing from its model for ${ACP_STALL_MS / 60_000} minutes with no tool running: its process was ended` } }]);
+  assert.deepEqual(ended(events), [{ type: "turnEnded", outcome: { kind: "failed", reason: "network", message: `Antigravity CLI heard nothing from its model for ${AGY_STALL_MS / 60_000} minutes with no tool running: its process was ended`, stalled: true } }]);
   assert.equal(keptEnd(options.profile.home, s.id()).status, "error");
+});
+
+test("hub automatically reopens and continues a silently stalled agy turn up to STALL_RETRY_MOST times before posting a network notice", async () => {
+  const { Hub } = await import("../src/sessions/hub.ts");
+  const { InternalChat } = await import("../src/sessions/internal.ts");
+  const { FakeChat, message, reply, settle: hubSettle } = await import("./hub-fakes.ts");
+  const hubDir = mkdtempSync(join(data, "hub-agy-stall-"));
+  const dump = join(hubDir, "dump");
+  const home = join(hubDir, "homes", "ag");
+  mkdirSync(home, { recursive: true });
+  const raw = {
+    askToName: false,
+    profiles: [{ id: "ag", runtime: "agy", home, access: { kind: "api-provider", provider: "google", key: "gemini-key" }, env: { PATH: fake, FAKE_DUMP: dump } }],
+    connects: [{ id: "cl", bind: { runtime: "agy" } }],
+  };
+  const cfg = hubConfig(raw, hubDir);
+  const store = Store.open(join(hubDir, "stillfail.db"));
+  const chat = new FakeChat("UBOT");
+  const time = testClock();
+  const driver = new AgyDriver({ data: hubDir, clock: time.clock });
+  let endedTurns = 0;
+  const open = driver.open.bind(driver);
+  driver.open = (options, events) => open(options, (event) => {
+    if (event.type === "turnEnded") endedTurns++;
+    events(event);
+  });
+  const hub = new Hub({ config: () => cfg, store, chats: (id) => (id === "cl" ? chat : undefined), drivers: [driver], mcpUrl: "http://127.0.0.1:1/mcp", internal: new InternalChat() });
+  hub.skillsLinker = async () => "";
+  try {
+    cfg.maxNudges = 0;
+    const { GO_ON_AFTER_STALL } = await import("../src/agents/instructions.ts");
+    const safeRpc = () => {
+      try { return rpc(dump); } catch { return []; }
+    };
+    const opens = () => safeRpc().filter((m) => m.method === "initialize").length;
+    const loads = () => safeRpc().filter((m) => m.method === "session/load").length;
+    const prompts = () => safeRpc().filter((m) => m.method === "session/prompt").map((m) => m.params.prompt[0].text as string);
+
+    // 1. Single mid-turn silent stall: killed at AGY_STALL_MS, reopened via session/load, prompted GO_ON_AFTER_STALL, zero failure notices.
+    writeFileSync(dump + ".deaf-times", "1");
+    const m1 = message({ text: "analyze logs" });
+    await hub.accept("cl", m1);
+    await until(() => opens() === 1 && !existsSync(dump + ".deaf-times"));
+    await settle(20);
+    await time.adjust(AGY_STALL_MS);
+    await until(() => endedTurns >= 2 && opens() === 2 && !store.listSessions()[0]!.running);
+    await hubSettle();
+    assert.equal(loads(), 1);
+    assert.ok(prompts().some((p) => p.includes(GO_ON_AFTER_STALL)), "mid-turn stall auto-reopens with GO_ON_AFTER_STALL");
+    assert.equal(chat.texts().some((t) => t.includes("heard nothing") || t.includes("网络")), false);
+
+    // 2. Three consecutive silent stalls: auto-retries twice (opens 3 and 4), then fails with network notice on the 3rd.
+    const endedBefore = endedTurns;
+    writeFileSync(dump + ".deaf-times", "3");
+    await hub.accept("cl", reply(m1, "2000.2", "<@UBOT> keep checking", { addressed: true }));
+    await until(() => prompts().length === 3 && existsSync(dump + ".deaf-times") && readFileSync(dump + ".deaf-times", "utf8").trim() === "2");
+    await settle(20);
+    await time.adjust(AGY_STALL_MS);
+    await until(() => opens() === 3 && existsSync(dump + ".deaf-times") && readFileSync(dump + ".deaf-times", "utf8").trim() === "1");
+    await settle(20);
+    await time.adjust(AGY_STALL_MS);
+    await until(() => opens() === 4 && !existsSync(dump + ".deaf-times"));
+    await settle(20);
+    await time.adjust(AGY_STALL_MS);
+    await until(() => endedTurns >= endedBefore + 3 && !store.listSessions()[0]!.running && chat.texts().some((t) => t.includes("heard nothing") || t.includes("4 minutes")));
+    await hubSettle();
+    assert.equal(opens(), 4, "exhausted after STALL_RETRY_MOST (2) retries");
+  } finally {
+    await hub.shutdown();
+    await driver.shutdown();
+    store.close();
+  }
 });
 
 test("a borrowed Google account: a process opens on a sign-in lent anew once the one it has runs out soon, and goes on with one that lasts", async () => {

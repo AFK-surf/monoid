@@ -2235,6 +2235,7 @@ pub fn ActorsGen::adopt(
     }
     _ => None
   }
+  a.turn_had_output = is_some(a.turn)
   a.phase = if is_some(a.turn) { "running" } else { "idle" }
   a.deferred_end = match sessions_core::jget(snap, "deferredEnd") {
     Some(base_codec::Json::Obj(_)) => {
@@ -2468,6 +2469,7 @@ pub fn ActorsGen::stop_waiting_k(
         }
         if !is_json_null(last) && retrying(last) {
           a.overloads = 0
+          a.stall_retries = 0
           after_jobs(effect::Exit::Succeeded(()))
         } else if !keep_jobs {
           self.deps_k(a, "stopJobs", [sessions_core::jstr(a.key)], fn(
