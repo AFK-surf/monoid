@@ -17,6 +17,13 @@
 #include <stdlib.h>
 #include <string.h>
 
+#ifndef SF_REPORTS_PURE
+// `boot_ready` (`packages/stillfail`'s `run_app`, once the core answered `accounts` with no fatal) marks the app
+// ready for invar's Windows updater (`mb_host_update_mark_ready` in `invar/packages/host/native/win_update.h`).
+extern void mb_host_update_mark_ready(void);
+#define MB_SF_ON_BOOT_READY() mb_host_update_mark_ready()
+#endif
+
 // ── compact dynamic string buffer & RFC 8259 JSON encoding (pure C) ──
 
 typedef struct {
@@ -2391,6 +2398,13 @@ int64_t pion_sf_win_tell(
   if (strcmp(what, "crash_pending") == 0) {
     free(what);
     return sf_win_pending_crash_mask();
+  }
+  if (strcmp(what, "boot_ready") == 0) {
+    free(what);
+#ifdef MB_SF_ON_BOOT_READY
+    MB_SF_ON_BOOT_READY();
+#endif
+    return 1;
   }
   free(what);
   return 0;

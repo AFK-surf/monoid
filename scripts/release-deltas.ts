@@ -54,9 +54,9 @@ import { fileURLToPath } from "node:url";
 import { gunzipSync, inflateRawSync, zstdCompressSync, zstdDecompressSync } from "node:zlib";
 import { ensureNativeDelta, makeApk, makeTreeFromBuffer, rawOf, storedZip, type Range } from "./delta.ts";
 
-/** What apps/mbui/linux/install.sh copies into the app's folder (`stillfail`, `lib*.so*`, `core.hbc`, `VERSION`): the
- * files an installed Linux app has, which its deltas are made from. The two change together. */
-export const LINUX_INSTALLED = /^(stillfail|lib[^/]*\.so[^/]*|core\.hbc|VERSION)$/;
+/** What apps/mbui/linux/install.sh copies into each immutable release slot (`stillfail`, `stillfail-updater`,
+ * `lib*.so*`, `core.hbc`, `VERSION`): the files an installed Linux slot has, which its deltas are made from. */
+export const LINUX_INSTALLED = /^(stillfail|stillfail-updater|lib[^/]*\.so[^/]*|core\.hbc|VERSION)$/;
 /** `file`, a feed's of `build`, as build `from`'s was named: the name a base is fetched by, and kept by
  * (scripts/release-prune.ts). The build's number where it stands alone in the file's own name. */
 export const baseFile = (file: string, build: number, from: number) => file.replace(new RegExp(`(?<![0-9])${build}(?![0-9])(?=[^/]*$)`), String(from));
@@ -206,7 +206,9 @@ function extractInstalled(kind: Exclude<Kind, "android">, path: string, put: (re
     case "win": {
       const raw = zstdDecompressSync(readFileSync(path));
       const { stub, files } = rawInstaller(raw);
-      for (const f of files) if (fine(f.name)) put(f.name, f.data);
+      // `_launcher_stub.exe` is placed at `<install_dir>\<exe>.exe` (not inside immutable `releases\<build>\`),
+      // so omit it from the base file set; every other file lives immutably in `releases\<build>\` (and Uninstall in `<install_dir>\`).
+      for (const f of files) if (f.name !== "_launcher_stub.exe" && fine(f.name)) put(f.name, f.data);
       const env = files.find((f) => f.name === "setup.env")?.data.toString("utf8") ?? "";
       const name = /^APP_NAME=(.*)$/m.exec(env)?.[1]?.replace(/[\r ]+$/, "");
       if (!name) throw new Error("the installer's setup.env says no APP_NAME");

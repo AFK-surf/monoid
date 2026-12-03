@@ -11,11 +11,11 @@ import "updater_core"
 import "updater_sys"
 
 pub fn version_line() -> String {
-  "stillfail-updater 0.1.0 commands:verify-manifest,stage,apply-mac,launch-slot,commit-health,recover"
+  "stillfail-updater 0.1.0 commands:verify-manifest,stage,stage-slot,apply-mac,launch-slot,commit-health,recover"
 }
 
 pub fn usage_line() -> String {
-  "usage: stillfail-updater --version | verify-manifest ... | stage ... | apply-mac ... | launch-slot ... | commit-health ... | recover ..."
+  "usage: stillfail-updater --version | verify-manifest ... | stage ... | stage-slot ... | apply-mac ... | launch-slot ... | commit-health ... | recover ..."
 }
 
 pub fn join_path(a : String, b : String) -> String {
@@ -784,6 +784,379 @@ fn cmd_stage(args : Array[String]) -> Int {
   0
 }
 
+// ---- Command: stage-slot ----
+// Registers an already-extracted immutable slot `<root>/releases/<build>/<exe>` in WAL `state.json`
+// with its cryptographic `.updater-slot-verified` marker bound to the executable's SHA-256.
+// Used by platform installers (`setup.c` on Windows, `install.sh` on Linux) after verifying the
+// signed release package so the next `launch-slot` runs the new slot under full watchdog + rollback.
+
+fn cmd_stage_slot(args : Array[String]) -> Int {
+  let root = match parse_flag(args, "--root") {
+    Some(p) => p
+    None => {
+      updater_sys::write_stderr("stage-slot: missing --root\n")
+      return 2
+    }
+  }
+  let state_dir = match parse_flag(args, "--state-dir") {
+    Some(p) => p
+    None => join_path(root, "state")
+  }
+  let build = parse_i64_flag(args, "--build", 0L)
+  let prev_build = parse_i64_flag(args, "--prev-build", 0L)
+  let promote_from_opt = parse_flag(args, "--promote-from")
+  let rel_exe = match parse_flag(args, "--exe") {
+    Some(e) => e
+    None => {
+      updater_sys::write_stderr("stage-slot: missing --exe\n")
+      return 2
+    }
+  }
+  let allow_downgrade = has_flag(args, "--allow-downgrade")
+  if build <= 0L {
+    updater_sys::write_stderr("stage-slot: --build must be positive\n")
+    return 2
+  }
+  let releases_dir = join_path(root, "releases")
+  let slot_dir = join_path(releases_dir, build.to_string())
+  let source_dir = match promote_from_opt {
+    Some(pf) => pf
+    None => slot_dir
+  }
+  let exe_path = join_path(source_dir, rel_exe)
+  if !updater_sys::is_dir(source_dir) || !updater_sys::is_exec(exe_path) {
+    updater_sys::write_stderr("stage-slot: missing or non-executable slot binary " + exe_path + "\n")
+    return 1
+  }
+  let exe_sha = match updater_sys::file_sha256(exe_path) {
+    Some(h) => updater_core::ascii_lower(h)
+    None => {
+      updater_sys::write_stderr("stage-slot: failed to hash " + exe_path + "\n")
+      return 1
+    }
+  }
+  let _ = updater_sys::mkdir_p(state_dir)
+  let lock_h = match acquire_lock_wait(state_dir, 3000L) {
+    updater_sys::LockResult::Acquired(h) => h
+    updater_sys::LockResult::Busy => {
+      log_msg(state_dir, "stage-slot: updater lock busy")
+      updater_sys::write_stderr("stage-slot: updater lock busy\n")
+      return 2
+    }
+    updater_sys::LockResult::Error(e) => {
+      log_msg(state_dir, "stage-slot: lock error " + e.to_string())
+      return 1
+    }
+  }
+
+  // Restore any interrupted same-build replacement (`<build>.replaced-<dead_pid>`) BEFORE reading `state.json`
+  // or checking whether `current_build`'s slot is executable, so staging a newer build after a crashed repair
+  // preserves the prior LKG rollback target instead of resetting `current_build`.
+  recover_interrupted_replacements(releases_dir, state_dir)
+
+  let now_unix = updater_sys::wall_unix()
+  let marker_body = "build=" + build.to_string() + "\nsha256=" + exe_sha + "\n"
+  let loaded = match load_state_strict(state_dir) {
+    StateLoad::Loaded(s) => Some(s)
+    StateLoad::Missing => None
+    StateLoad::Corrupt(e) => {
+      log_msg(state_dir, "stage-slot: corrupt state.json: " + e)
+      let _ = updater_sys::lock_release(lock_h)
+      updater_sys::write_stderr("stage-slot: corrupt state.json: " + e + "\n")
+      return 1
+    }
+  }
+
+  // Promote `--promote-from <staging_dir>` into `<releases>/<build>` atomically WHILE HOLDING `updater.lock`,
+  // eliminating any race with concurrent `launch-slot` GC. Only called AFTER WAL/quarantine rules accept `build`.
+  let promote_into_slot = fn() -> Bool {
+    match promote_from_opt {
+      None => true
+      Some(pf) => {
+        if pf == slot_dir {
+          return true
+        }
+        if updater_sys::exists(slot_dir) {
+          let backup = join_path(releases_dir, build.to_string() + ".replaced-" + updater_sys::pid().to_string())
+          let _ = updater_sys::rm_rf(backup)
+          if !updater_sys::rename(slot_dir, backup) {
+            // Existing slot could not be replaced (e.g. locked by a running process); fail closed rather than
+            // claiming a same-build repair succeeded while leaving missing/corrupt sibling files untouched.
+            let _ = updater_sys::rm_rf(pf)
+            return false
+          }
+          if !updater_sys::rename(pf, slot_dir) {
+            let _ = updater_sys::rename(backup, slot_dir)
+            let _ = updater_sys::rm_rf(pf)
+            return false
+          }
+          let _ = updater_sys::rm_rf(backup)
+          return true
+        }
+        updater_sys::rename(pf, slot_dir)
+      }
+    }
+  }
+
+  match loaded {
+    None => {
+      let base_prev = if prev_build > 0L && prev_build < build && updater_sys::is_exec(slot_exe_path(root, prev_build, rel_exe)) {
+        prev_build
+      } else {
+        match load_lkg(state_dir) {
+          Some(lb) => if lb > 0L && lb < build && updater_sys::is_exec(slot_exe_path(root, lb, rel_exe)) { lb } else { 0L }
+          None => 0L
+        }
+      }
+      if base_prev > 0L {
+        let init_st = updater_core::initial_state(base_prev, now_unix=now_unix)
+        match updater_core::mark_staged(init_st, build, slot_dir, now_unix, allow_downgrade=allow_downgrade, staged_sha256=exe_sha) {
+          Ok(ns) => {
+            if !promote_into_slot() {
+              let _ = updater_sys::lock_release(lock_h)
+              updater_sys::write_stderr("stage-slot: failed to promote staged slot\n")
+              return 1
+            }
+            let prev_dir = join_path(releases_dir, base_prev.to_string())
+            let prev_marker = join_path(prev_dir, ".updater-slot-verified")
+            if !updater_sys::exists(prev_marker) {
+              match updater_sys::file_sha256(slot_exe_path(root, base_prev, rel_exe)) {
+                Some(ph) => {
+                  let _ = updater_sys::write_text_atomic(
+                    prev_marker,
+                    "build=" + base_prev.to_string() + "\nsha256=" + updater_core::ascii_lower(ph) + "\n",
+                  )
+                }
+                None => ()
+              }
+            }
+            if !updater_sys::write_text_atomic(join_path(slot_dir, ".updater-slot-verified"), marker_body) {
+              let _ = updater_sys::lock_release(lock_h)
+              updater_sys::write_stderr("stage-slot: failed to write slot verification marker\n")
+              return 1
+            }
+            if !save_state(state_dir, ns) {
+              let _ = updater_sys::lock_release(lock_h)
+              updater_sys::write_stderr("stage-slot: failed to persist state.json\n")
+              return 1
+            }
+            if load_lkg(state_dir) == None {
+              let _ = save_lkg(state_dir, base_prev)
+            }
+            log_msg(state_dir, "stage-slot: staged build=" + build.to_string() + " over prev=" + base_prev.to_string())
+          }
+          Err(why) => {
+            log_msg(state_dir, "stage-slot: refused: " + why)
+            let _ = updater_sys::lock_release(lock_h)
+            updater_sys::write_stderr("stage-slot: " + why + "\n")
+            return 1
+          }
+        }
+      } else {
+        if !promote_into_slot() {
+          let _ = updater_sys::lock_release(lock_h)
+          updater_sys::write_stderr("stage-slot: failed to promote initial slot\n")
+          return 1
+        }
+        if !updater_sys::write_text_atomic(join_path(slot_dir, ".updater-slot-verified"), marker_body) {
+          let _ = updater_sys::lock_release(lock_h)
+          updater_sys::write_stderr("stage-slot: failed to write slot verification marker\n")
+          return 1
+        }
+        let init_st = updater_core::initial_state(build, now_unix=now_unix)
+        if !save_state(state_dir, init_st) {
+          let _ = updater_sys::lock_release(lock_h)
+          updater_sys::write_stderr("stage-slot: failed to persist initial state.json\n")
+          return 1
+        }
+        let _ = save_lkg(state_dir, build)
+        log_msg(state_dir, "stage-slot: initialized fresh slot build=" + build.to_string())
+      }
+    }
+    Some(cur_st) => {
+      // If `state.json` references a `current_build` whose slot no longer exists under `root`
+      // (e.g. after uninstall+reinstall, stale journal, or changing install root), never stage with a broken
+      // rollback target: preserve `bad_builds` quarantine, respect `--prev-build` if an executable fallback
+      // slot exists on disk, otherwise initialize `build` cleanly as fresh.
+      let cur_slot_ok = cur_st.current_build > 0L && updater_sys::is_exec(slot_exe_path(root, cur_st.current_build, rel_exe))
+      if !cur_slot_ok {
+        if !allow_downgrade && updater_core::is_bad_build(cur_st, build) {
+          log_msg(state_dir, "stage-slot: refused quarantined build=" + build.to_string())
+          let _ = updater_sys::lock_release(lock_h)
+          updater_sys::write_stderr("stage-slot: build " + build.to_string() + " is quarantined\n")
+          return 1
+        }
+        let fallback_prev = if prev_build > 0L && prev_build < build && updater_sys::is_exec(slot_exe_path(root, prev_build, rel_exe)) {
+          prev_build
+        } else {
+          0L
+        }
+        if fallback_prev > 0L {
+          let seed_base = updater_core::initial_state(fallback_prev, now_unix=now_unix)
+          let seed_st = updater_core::UpdaterState::{
+            schema_version: seed_base.schema_version,
+            phase: seed_base.phase,
+            current_build: fallback_prev,
+            previous_build: 0L,
+            pending_build: 0L,
+            trial_build: 0L,
+            trial_nonce: "",
+            trial_pid: 0L,
+            trial_attempts: 0,
+            max_trial_attempts: seed_base.max_trial_attempts,
+            staged_path: "",
+            staged_sha256: "",
+            backup_path: "",
+            target_path: "",
+            bad_builds: cur_st.bad_builds,
+            last_error: "",
+            updated_at: now_unix,
+          }
+          let staged_ns = match updater_core::mark_staged(
+            seed_st,
+            build,
+            slot_dir,
+            now_unix,
+            allow_downgrade=allow_downgrade,
+            staged_sha256=exe_sha,
+          ) {
+            Ok(ns) => ns
+            Err(why) => {
+              log_msg(state_dir, "stage-slot: reset over prev refused: " + why)
+              let _ = updater_sys::lock_release(lock_h)
+              updater_sys::write_stderr("stage-slot: " + why + "\n")
+              return 1
+            }
+          }
+          if !promote_into_slot() {
+            let _ = updater_sys::lock_release(lock_h)
+            updater_sys::write_stderr("stage-slot: failed to promote staged slot\n")
+            return 1
+          }
+          let prev_dir = join_path(releases_dir, fallback_prev.to_string())
+          let prev_marker = join_path(prev_dir, ".updater-slot-verified")
+          if !updater_sys::exists(prev_marker) {
+            match updater_sys::file_sha256(slot_exe_path(root, fallback_prev, rel_exe)) {
+              Some(ph) => {
+                let _ = updater_sys::write_text_atomic(
+                  prev_marker,
+                  "build=" + fallback_prev.to_string() + "\nsha256=" + updater_core::ascii_lower(ph) + "\n",
+                )
+              }
+              None => ()
+            }
+          }
+          if !updater_sys::write_text_atomic(join_path(slot_dir, ".updater-slot-verified"), marker_body) {
+            let _ = updater_sys::lock_release(lock_h)
+            updater_sys::write_stderr("stage-slot: failed to write slot verification marker\n")
+            return 1
+          }
+          if !save_state(state_dir, staged_ns) {
+            let _ = updater_sys::lock_release(lock_h)
+            updater_sys::write_stderr("stage-slot: failed to persist reset staged state.json\n")
+            return 1
+          }
+          let _ = save_lkg(state_dir, fallback_prev)
+          log_msg(state_dir, "stage-slot: previous slot missing under root; staged build=" + build.to_string() + " over prev=" + fallback_prev.to_string())
+          let _ = updater_sys::lock_release(lock_h)
+          return 0
+        }
+        if !promote_into_slot() {
+          let _ = updater_sys::lock_release(lock_h)
+          updater_sys::write_stderr("stage-slot: failed to promote reset slot\n")
+          return 1
+        }
+        if !updater_sys::write_text_atomic(join_path(slot_dir, ".updater-slot-verified"), marker_body) {
+          let _ = updater_sys::lock_release(lock_h)
+          updater_sys::write_stderr("stage-slot: failed to write slot verification marker\n")
+          return 1
+        }
+        let reset_base = updater_core::initial_state(build, now_unix=now_unix)
+        let reset_st = updater_core::UpdaterState::{
+          schema_version: reset_base.schema_version,
+          phase: reset_base.phase,
+          current_build: build,
+          previous_build: 0L,
+          pending_build: 0L,
+          trial_build: 0L,
+          trial_nonce: "",
+          trial_pid: 0L,
+          trial_attempts: 0,
+          max_trial_attempts: reset_base.max_trial_attempts,
+          staged_path: "",
+          staged_sha256: "",
+          backup_path: "",
+          target_path: "",
+          bad_builds: cur_st.bad_builds,
+          last_error: "",
+          updated_at: now_unix,
+        }
+        if !save_state(state_dir, reset_st) {
+          let _ = updater_sys::lock_release(lock_h)
+          updater_sys::write_stderr("stage-slot: failed to persist reset state.json\n")
+          return 1
+        }
+        let _ = save_lkg(state_dir, build)
+        log_msg(state_dir, "stage-slot: previous slot missing under root; initialized fresh slot build=" + build.to_string())
+        let _ = updater_sys::lock_release(lock_h)
+        return 0
+      }
+      if cur_st.current_build == build &&
+      (updater_core::phase_eq(cur_st.phase, updater_core::Phase::Idle) ||
+        updater_core::phase_eq(cur_st.phase, updater_core::Phase::Committed)) {
+        if !promote_into_slot() {
+          let _ = updater_sys::lock_release(lock_h)
+          updater_sys::write_stderr("stage-slot: failed to promote repaired same-build slot\n")
+          return 1
+        }
+        if !updater_sys::write_text_atomic(join_path(slot_dir, ".updater-slot-verified"), marker_body) {
+          let _ = updater_sys::lock_release(lock_h)
+          updater_sys::write_stderr("stage-slot: failed to write slot verification marker\n")
+          return 1
+        }
+        log_msg(state_dir, "stage-slot: build=" + build.to_string() + " already active")
+        let _ = updater_sys::lock_release(lock_h)
+        return 0
+      }
+      let next_st = match updater_core::mark_staged(
+        cur_st,
+        build,
+        slot_dir,
+        now_unix,
+        allow_downgrade=allow_downgrade,
+        staged_sha256=exe_sha,
+      ) {
+        Ok(ns) => ns
+        Err(why) => {
+          log_msg(state_dir, "stage-slot: mark_staged refused: " + why)
+          let _ = updater_sys::lock_release(lock_h)
+          updater_sys::write_stderr("stage-slot: " + why + "\n")
+          return 1
+        }
+      }
+      if !promote_into_slot() {
+        let _ = updater_sys::lock_release(lock_h)
+        updater_sys::write_stderr("stage-slot: failed to promote staged slot\n")
+        return 1
+      }
+      if !updater_sys::write_text_atomic(join_path(slot_dir, ".updater-slot-verified"), marker_body) {
+        let _ = updater_sys::lock_release(lock_h)
+        updater_sys::write_stderr("stage-slot: failed to write slot verification marker\n")
+        return 1
+      }
+      if !save_state(state_dir, next_st) {
+        log_msg(state_dir, "stage-slot: failed to persist state.json")
+        let _ = updater_sys::lock_release(lock_h)
+        updater_sys::write_stderr("stage-slot: failed to persist state.json\n")
+        return 1
+      }
+      log_msg(state_dir, "stage-slot: staged build=" + build.to_string() + " path=" + slot_dir)
+    }
+  }
+  let _ = updater_sys::lock_release(lock_h)
+  0
+}
+
 // ---- Command: apply-mac ----
 
 fn launch_target_app(
@@ -1294,6 +1667,7 @@ fn slot_exe_path(root : String, build : Int64, rel_exe : String) -> String {
 
 fn gc_old_slots(root : String, st : updater_core::UpdaterState, state_dir : String) -> Unit {
   let releases_dir = join_path(root, "releases")
+  recover_interrupted_replacements(releases_dir, state_dir)
   let installed = find_installed_builds(releases_dir)
   let deletable = updater_core::gc_deletable_builds(st, installed)
   for i in 0..<deletable.length() {
@@ -1301,6 +1675,75 @@ fn gc_old_slots(root : String, st : updater_core::UpdaterState, state_dir : Stri
     let p = join_path(releases_dir, b.to_string())
     if updater_sys::rm_rf(p) {
       log_msg(state_dir, "launch-slot: GC removed old slot build=" + b.to_string())
+    }
+  }
+  // Also reclaim interrupted `<build>.staging-<pid>` / `<build>.replaced-<pid>` / `.staging.<pid>` dirs whose owner PID exited.
+  let all_entries = updater_sys::list_dir(releases_dir)
+  for i in 0..<all_entries.length() {
+    let name = all_entries[i]
+    let mut pid_str = ""
+    let n = name.length()
+    for j in 0..<n {
+      if j + 9 < n && name.slice(j, j + 9) == ".staging-" {
+        pid_str = name.slice(j + 9, n)
+        break
+      }
+      if j + 10 < n && name.slice(j, j + 10) == ".replaced-" {
+        pid_str = name.slice(j + 10, n)
+        break
+      }
+      if j + 9 < n && name.slice(j, j + 9) == ".staging." {
+        pid_str = name.slice(j + 9, n)
+        break
+      }
+      if j + 10 < n && name.slice(j, j + 10) == ".replaced." {
+        pid_str = name.slice(j + 10, n)
+        break
+      }
+    }
+    if pid_str.length() > 0 {
+      match updater_core::parse_nonneg_i64(pid_str) {
+        Some(owner_pid) => if owner_pid > 0L && !updater_sys::pid_alive(owner_pid) {
+          let p = join_path(releases_dir, name)
+          if updater_sys::rm_rf(p) {
+            log_msg(state_dir, "launch-slot: GC removed stale temp dir " + name)
+          }
+        }
+        None => ()
+      }
+    }
+  }
+}
+
+// Recover any slot whose in-place repair (`<build>` -> `<build>.replaced-<pid>`) was interrupted by crash/power loss
+// before `<staging>` could be renamed into `<build>`. Must be called while holding `updater.lock`.
+fn recover_interrupted_replacements(releases_dir : String, state_dir : String) -> Unit {
+  let entries = updater_sys::list_dir(releases_dir)
+  for i in 0..<entries.length() {
+    let name = entries[i]
+    let n = name.length()
+    let mut build_str = ""
+    let mut pid_str = ""
+    for j in 0..<n {
+      if j + 10 < n && (name.slice(j, j + 10) == ".replaced-" || name.slice(j, j + 10) == ".replaced.") {
+        build_str = name.slice(0, j)
+        pid_str = name.slice(j + 10, n)
+        break
+      }
+    }
+    if build_str.length() > 0 && pid_str.length() > 0 {
+      match (updater_core::parse_nonneg_i64(build_str), updater_core::parse_nonneg_i64(pid_str)) {
+        (Some(b), Some(owner_pid)) => if b > 0L && owner_pid > 0L && !updater_sys::pid_alive(owner_pid) {
+          let target = join_path(releases_dir, build_str)
+          if !updater_sys::exists(target) {
+            let backup = join_path(releases_dir, name)
+            if updater_sys::rename(backup, target) {
+              log_msg(state_dir, "launch-slot: restored interrupted replacement slot build=" + build_str + " from " + name)
+            }
+          }
+        }
+        _ => ()
+      }
     }
   }
 }
@@ -1326,8 +1769,19 @@ fn cmd_launch_slot(args : Array[String]) -> Int {
   }
   let health_timeout_ms = parse_i64_flag(args, "--health-timeout-ms", 20000L)
   let initial_build_flag = parse_i64_flag(args, "--initial-build", 0L)
+  let wait_pid = parse_i64_flag(args, "--wait-pid", 0L)
   let app_args = passthrough_args(args)
   let _ = updater_sys::mkdir_p(state_dir)
+
+  // If invoked by an updating app (`--wait-pid <pid>`), wait for the old process to exit cleanly
+  // before touching state or spawning the new slot so two cores never contend on the same DB.
+  if wait_pid > 0L {
+    if !updater_sys::wait_pid_gone(wait_pid, 15000L) {
+      log_msg(state_dir, "launch-slot: old pid " + wait_pid.to_string() + " did not exit in 15s; aborting launch")
+      updater_sys::write_stderr("launch-slot: old process did not exit in time\n")
+      return 1
+    }
+  }
 
   let releases_dir = join_path(root, "releases")
 
@@ -1345,6 +1799,7 @@ fn cmd_launch_slot(args : Array[String]) -> Int {
     }
   }
 
+  recover_interrupted_replacements(releases_dir, state_dir)
   let installed = find_installed_builds(releases_dir)
   let mut st = match load_state_strict(state_dir) {
     StateLoad::Loaded(s) => s
@@ -1442,14 +1897,13 @@ fn cmd_launch_slot(args : Array[String]) -> Int {
         if st.trial_pid > 0L && updater_sys::pid_alive(st.trial_pid) {
           log_msg(state_dir, "launch-slot: trial build=" + st.trial_build.to_string() + " pid=" + st.trial_pid.to_string() + " is already running; leaving state untouched")
           let _ = updater_sys::lock_release(lock_h)
-          // Forward protocol/URL passthrough arguments (if any) without mutating state or injecting trial nonce.
-          if app_args.length() > 0 {
-            let fwd_exe = slot_exe_path(root, st.trial_build, rel_exe)
-            let fwd_argv : Array[String] = [fwd_exe]
-            for i in 0..<app_args.length() { fwd_argv.push(app_args[i]) }
-            let _ = updater_sys::setenv("STILLFAIL_UPDATER_NONCE", "")
-            let _ = updater_sys::spawn_detached(fwd_exe, fwd_argv, cwd=join_path(releases_dir, st.trial_build.to_string()))
-          }
+          // Forward launch (window focus and/or protocol/URL passthrough args) to the live trial binary
+          // without mutating state or injecting trial nonce so single-instance IPC activates the window.
+          let fwd_exe = slot_exe_path(root, st.trial_build, rel_exe)
+          let fwd_argv : Array[String] = [fwd_exe]
+          for i in 0..<app_args.length() { fwd_argv.push(app_args[i]) }
+          let _ = updater_sys::setenv("STILLFAIL_UPDATER_NONCE", "")
+          let _ = updater_sys::spawn_detached(fwd_exe, fwd_argv, cwd=join_path(releases_dir, st.trial_build.to_string()))
           return 0
         }
         // Previous trial process exited without committing health!
@@ -1542,7 +1996,10 @@ fn cmd_launch_slot(args : Array[String]) -> Int {
   }
 
   let child_pid = match updater_sys::spawn_detached(exe, spawn_argv, cwd=slot_dir) {
-    Ok(p) => p
+    Ok(p) => {
+      log_msg(state_dir, "launch-slot: launched build=" + run_build.to_string() + " pid=" + p.to_string())
+      p
+    }
     Err(e) => {
       log_msg(state_dir, "launch-slot: failed to spawn " + exe + ": " + e)
       if in_trial && st.previous_build > 0L {
@@ -2291,6 +2748,8 @@ fn main() -> Unit {
     cmd_verify_manifest(sub)
   } else if cmd == "stage" {
     cmd_stage(sub)
+  } else if cmd == "stage-slot" {
+    cmd_stage_slot(sub)
   } else if cmd == "apply-mac" {
     cmd_apply_mac(sub)
   } else if cmd == "launch-slot" {
