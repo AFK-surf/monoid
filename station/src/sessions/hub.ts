@@ -3377,6 +3377,17 @@ export class Hub {
       reposDir: () => this.reposDir(),
       siteInstructions: () => this.options.siteInstructions ?? "",
       extraInstructions: (key) => this.extraInstructionsReader?.(key) ?? "",
+      channelPromptText: (key, msgId) => {
+        if (!key.startsWith("channel:") || msgId === "") return null;
+        try {
+          const row = this.store.db
+            .prepare("SELECT prompt_text FROM cloud_channel_inbound WHERE id = ?1 AND chat_key = ?2 LIMIT 1")
+            .get(msgId, key) as { prompt_text?: string } | undefined;
+          return typeof row?.prompt_text === "string" && row.prompt_text !== "" ? row.prompt_text : null;
+        } catch {
+          return null;
+        }
+      },
       moveOn: () => this.options.moveOn?.() ?? true,
       projectsOn: () => this.projectsOn(),
       homeWorkspace: () => this.homeWorkspace(),

@@ -2,6 +2,7 @@
 // latest edit's text, attachments and quotes, marked edited.
 import { get, isObject, sharedValue } from "./util.ts";
 import { t } from "./i18n.ts";
+import { CMFT_CHANNEL_PREFIX, cmftChannelAuthorName, extractLegacyCmftDisplay, isGenericChannelAuthor } from "./cmft-display.ts";
 
 /// The message each entry makes (an entry held is the same object while it does not change: data.ts): made once, so the
 /// messages of what did not change are the objects they were, which what is made of them keeps (views.ts).
@@ -87,15 +88,26 @@ function messageOf(n: number, entry: Record<string, unknown>): Record<string, un
   const once = made.get(entry);
   if (once !== undefined) return once;
   const field = (name: string) => (entry[name] === undefined ? null : entry[name]);
+  const authorKind = field("authorKind");
+  const author = field("author");
+  const rawText = entry.text === undefined ? "" : entry.text;
+  const legacyCmft = authorKind === "person" && typeof rawText === "string" && rawText.startsWith("<cmft-event ")
+    ? extractLegacyCmftDisplay(rawText)
+    : null;
+  const baseAuthorName = authorNameOf(authorKind, author, field("authorName"));
+  const authorName =
+    legacyCmft !== null && typeof author === "string" && isGenericChannelAuthor(author)
+      ? legacyCmft.sender
+      : baseAuthorName;
   const message: Record<string, unknown> = {
     seq: n,
     thread: field("thread"),
     ts: field("ts"),
-    authorKind: field("authorKind"),
-    author: field("author"),
+    authorKind,
+    author,
     agentIdentity: field("agentIdentity"),
-    authorName: authorNameOf(field("authorKind"), field("author"), field("authorName")),
-    text: entry.text === undefined ? "" : entry.text,
+    authorName,
+    text: legacyCmft !== null ? legacyCmft.text : rawText,
     attachments: entry.attachments === undefined ? [] : entry.attachments,
     quotes: entry.quotes === undefined ? [] : entry.quotes,
     declared: field("declared"),
@@ -130,6 +142,9 @@ export function authorNameOf(kind: unknown, author: unknown, named: unknown): un
     const rest = author.slice(6);
     const colon = rest.indexOf(":");
     if (colon > 0 && colon < rest.length - 1) return rest.slice(colon + 1);
+  }
+  if (kind === "person" && typeof author === "string" && (named === author || named === null || named === undefined) && author.startsWith(CMFT_CHANNEL_PREFIX)) {
+    return cmftChannelAuthorName(author);
   }
   return named;
 }

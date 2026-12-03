@@ -113,6 +113,8 @@ pub fn ClientCore::clear_account_scoped_runtime_state(self : ClientCore) -> Unit
   self.ws_settings_read.clear()
   self.ways_let_go()
   self.station_host.clear()
+  self.transcripts.clear()
+  self.history.clear()
   self.agy_texts.clear()
   self.memory_docs.clear()
   self.projects_info.clear()
@@ -611,8 +613,9 @@ pub fn ClientCore::absorb_mesh_admission_lock(
 /// live station in `ws` (or all workspaces when `ws == ""`) currently paused for admission.
 pub fn ClientCore::wake_paused_stations_on_lock_change(self : ClientCore, ws : String) -> Unit {
   // (a lock held, or the person's own lock moved: the chain handed over by itself where it is to be, a turn after,
-  // `movedBySelf`)
+  // `movedBySelf`; and the person's own lock for them, `ownLockFor`)
   self.moved_by_self_soon(ws)
+  self.own_lock_soon(ws)
   match self.on_workspace_lock_changed {
     Some(cb) => cb(ws)
     None => ()

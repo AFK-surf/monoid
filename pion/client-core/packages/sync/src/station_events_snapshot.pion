@@ -582,3 +582,45 @@ pub fn StationEvents::apply_snapshot(
     }
   }
 }
+
+/// A station's threads as its list says them (`GET /threads`, `sessions-threads.ts` `setThreads`): each one it lists
+/// put listed, those it lists no more out of the list (their rows kept), in one transaction. Whether it was written.
+pub fn StationEvents::put_threads_listed(self : StationEvents, list : Array[base_codec::Json]) -> Bool {
+  let burst = sql::Burst::new(self.db)
+  let res = burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Int] {
+    let seen : Map[Int, Bool] = Map::new()
+    for view in list {
+      let id = match j_opt_u64(view, "id") {
+        Some(v) => v.to_int()
+        None => continue
+      }
+      if seen.get(id).is_some() {
+        continue
+      }
+      seen.set(id, true)
+      match put_thread_in_burst(b, self.station, view, Some(1)) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(_) => ()
+      }
+    }
+    match b.all("SELECT id FROM thread WHERE station = ? AND listed = 1", params=[base_codec::json_str(self.station)]) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(rows) => {
+        for r in rows {
+          let id = sql::col_int(r, 0)
+          if seen.get(id).is_none() {
+            match b.run("UPDATE thread SET listed = 0 WHERE station = ? AND id = ?", params=[base_codec::json_str(self.station), base_codec::json_int(id)]) {
+              sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+              sql::SqlResult::Ok(_) => ()
+            }
+          }
+        }
+      }
+    }
+    sql::SqlResult::Ok(seen.length())
+  })
+  match res {
+    sql::SqlResult::Ok(_) => true
+    sql::SqlResult::Err(_) => false
+  }
+}

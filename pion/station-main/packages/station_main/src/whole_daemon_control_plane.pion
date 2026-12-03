@@ -159,7 +159,13 @@ pub fn cp_load_channel_system_instructions(db : sql_db::Db, chat_key : String) -
   }
 }
 
-fn cp_merge_session_meta_json(prev_json : String, incoming_meta : base_codec::Json) -> String {
+let cp_applied_target_sig_key : String = "_applied_target_sig"
+
+fn cp_merge_session_meta_json(
+  prev_json : String,
+  incoming_meta : base_codec::Json,
+  applied_target_sig~ : Option[String] = None,
+) -> String {
   let prev_obj = match base_codec::json_parse(prev_json) {
     base_codec::JsonParseResult::Ok(base_codec::Json::Obj(fs)) => fs
     _ => []
@@ -175,6 +181,7 @@ fn cp_merge_session_meta_json(prev_json : String, incoming_meta : base_codec::Js
     base_codec::Json::Obj(fs) => {
       for i in 0..<fs.length() {
         let (k, v) = fs[i]
+        if k == cp_applied_target_sig_key { continue }
         let keep = match v {
           base_codec::Json::Null => false
           base_codec::Json::Str(s) => s.length() > 0
@@ -188,12 +195,26 @@ fn cp_merge_session_meta_json(prev_json : String, incoming_meta : base_codec::Js
     }
     _ => ()
   }
+  match applied_target_sig {
+    Some(sig) => {
+      if !merged.contains(cp_applied_target_sig_key) { order.push(cp_applied_target_sig_key) }
+      merged.set(cp_applied_target_sig_key, base_codec::json_str(sig))
+    }
+    None => ()
+  }
   let out : Array[(String, base_codec::Json)] = []
   for i in 0..<order.length() {
     let k = order[i]
     match merged.get(k) { Some(v) => out.push((k, v)), None => () }
   }
   base_codec::json_stringify(base_codec::json_obj(out))
+}
+
+pub fn cp_read_applied_target_sig(meta_json : String) -> Option[String] {
+  match base_codec::json_parse(meta_json) {
+    base_codec::JsonParseResult::Ok(j) => station_common::json_str_field(j, cp_applied_target_sig_key)
+    _ => None
+  }
 }
 
 /// Resolve persisted `(context_rev, system_instructions, instr_changed)` for CMFT v2.
@@ -234,6 +255,7 @@ pub fn cp_upsert_channel_session_in_tx(
   transport : String,
   connect_id : String,
   wall_ms : Int64,
+  applied_target_sig~ : Option[String] = None,
 ) -> Result[Bool, sql_db::SqlError] {
   let existing = cp_load_channel_session(t, chat_key)
   let existing_pair : Option[(Int64, String)] = match existing {
@@ -250,7 +272,7 @@ pub fn cp_upsert_channel_session_in_tx(
     None => match existing { Some(prev) => prev.session_mcp_json, None => "{}" }
   }
   let prev_meta = match existing { Some(prev) => prev.meta_json, None => "{}" }
-  let next_meta_json = cp_merge_session_meta_json(prev_meta, msg.metadata)
+  let next_meta_json = cp_merge_session_meta_json(prev_meta, msg.metadata, applied_target_sig=applied_target_sig)
   let _ = t.run(
     "INSERT INTO cloud_channel_sessions (chat_key, thread_key, outbound_mode, context_rev, system_instructions, session_mcp_json, meta_json, transport, connect_id, updated_at) " +
     "VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10) " +
@@ -846,6 +868,169 @@ fn control_plane_on_session_closed(
   cp.active_turns.remove(session_key)
 }
 
+fn cp_opt_str_eq(a : Option[String], b : Option[String]) -> Bool {
+  match (a, b) {
+    (Some(x), Some(y)) => x == y
+    (None, None) => true
+    _ => false
+  }
+}
+
+pub struct CmftConnectBind {
+  runtime : String
+  model : Option[String]
+  effort : Option[String]
+  profile : String
+}
+
+pub struct CmftSessionTarget {
+  runtime : Option[String]
+  model : Option[String]
+  effort : Option[String]
+  profile : String
+  from_connect_bind : Bool
+}
+
+/// Extract a Comma connect's `bind` (`runtime`, `model`, `effort`, `profile`) from live `config.json`.
+pub fn cp_connect_bind_from_config(cfg_raw : base_codec::Json, connect_id : String) -> Option[CmftConnectBind] {
+  let cid = connect_id.trim()
+  if cid.length() == 0 { return None }
+  match base_codec::json_get(cfg_raw, "connects") {
+    Some(base_codec::Json::Arr(items)) => {
+      for i in 0..<items.length() {
+        let item = items[i]
+        let id = station_common::json_str_field(item, "id").unwrap_or("").trim()
+        if id != cid { continue }
+        match base_codec::json_get(item, "bind") {
+          Some(bind) => {
+            let rt = station_common::json_str_field(bind, "runtime").unwrap_or("").trim()
+            let mdl = match station_common::json_str_field(bind, "model") {
+              Some(m) if m.trim().length() > 0 => Some(m.trim())
+              _ => None
+            }
+            let eff = match station_common::json_str_field(bind, "effort") {
+              Some(e) => cp_normalize_effort(e)
+              None => None
+            }
+            // Only pin a single profile when `bind.profiles` has exactly 1 entry (or `bind.profile` is set);
+            // a multi-account pool (`profiles.length() > 1`) stays unpinned so account rotation works.
+            let prof = match base_codec::json_get(bind, "profiles") {
+              Some(base_codec::Json::Arr(ps)) => {
+                if ps.length() == 1 {
+                  match ps[0] {
+                    base_codec::Json::Str(s) => s.trim()
+                    _ => ""
+                  }
+                } else if ps.length() > 1 {
+                  ""
+                } else {
+                  station_common::json_str_field(bind, "profile").unwrap_or("").trim()
+                }
+              }
+              _ => station_common::json_str_field(bind, "profile").unwrap_or("").trim()
+            }
+            return Some(CmftConnectBind::{ runtime: rt, model: mdl, effort: eff, profile: prof })
+          }
+          None => return None
+        }
+      }
+      None
+    }
+    _ => None
+  }
+}
+
+/// Canonical fingerprint of a resolved `CmftSessionTarget` so existing sessions only converge when
+/// `connect.bind` or explicit Cue frame overrides actually change (avoiding fighting `takeAcross`
+/// or manual per-session model changes).
+pub fn cp_cmft_target_signature(target : CmftSessionTarget) -> String {
+  let rt_s = match target.runtime { Some(r) => r, None => "" }
+  let mdl_s = match target.model { Some(m) => m, None => "" }
+  let eff_s = match target.effort { Some(e) => e, None => "" }
+  base_codec::json_stringify(
+    base_codec::json_arr([
+      base_codec::json_str(rt_s),
+      base_codec::json_str(mdl_s),
+      base_codec::json_str(eff_s),
+      base_codec::json_str(target.profile),
+    ]),
+  )
+}
+
+/// Resolve effective `(runtime, model, effort, profile, from_connect_bind)` for CMFT `/v1/connect`.
+/// Mirrors Node `resolveCmftConnectTarget` (single-profile pinning in Pion; multi-profile pools stay unpinned).
+pub fn cp_resolve_cmft_connect_target(
+  msg_runtime : String,
+  msg_model : String,
+  msg_effort : String,
+  connect_bind : Option[CmftConnectBind],
+) -> CmftSessionTarget {
+  let mr = msg_runtime.trim()
+  let mm = msg_model.trim()
+  let me = cp_normalize_effort(msg_effort)
+  match connect_bind {
+    None => CmftSessionTarget::{
+      runtime: if mr.length() > 0 { Some(mr) } else { None },
+      model: if mm.length() > 0 { Some(mm) } else { None },
+      effort: me,
+      profile: "",
+      from_connect_bind: false,
+    }
+    Some(b) => {
+      let br = b.runtime.trim()
+      // Case 1: Cue omitted both runtime and model -> inherit connect.bind wholesale.
+      if mr.length() == 0 && mm.length() == 0 {
+        return CmftSessionTarget::{
+          runtime: if br.length() > 0 { Some(br) } else { None },
+          model: b.model,
+          effort: match me { Some(e) => Some(e), None => b.effort },
+          profile: b.profile,
+          from_connect_bind: true,
+        }
+      }
+      // Case 2: Cue requested a different runtime than connect.bind -> never leak connect.bind's model/effort/profile.
+      if mr.length() > 0 && mr != br {
+        return CmftSessionTarget::{
+          runtime: Some(mr),
+          model: if mm.length() > 0 { Some(mm) } else { None },
+          effort: me,
+          profile: "",
+          from_connect_bind: true,
+        }
+      }
+      // Case 3: Cue requested the same runtime as connect.bind.
+      if mr.length() > 0 {
+        if mm.length() > 0 {
+          let same_model = match b.model { Some(bm) => bm == mm, None => false }
+          return CmftSessionTarget::{
+            runtime: Some(mr),
+            model: Some(mm),
+            effort: match me { Some(e) => Some(e), None => if same_model { b.effort } else { None } },
+            profile: if same_model { b.profile } else { "" },
+            from_connect_bind: true,
+          }
+        }
+        return CmftSessionTarget::{
+          runtime: Some(mr),
+          model: b.model,
+          effort: match me { Some(e) => Some(e), None => b.effort },
+          profile: b.profile,
+          from_connect_bind: true,
+        }
+      }
+      // Case 4: Cue specified a model without runtime -> default to connect.bind.runtime.
+      let same_bind_model = match b.model { Some(bm) => bm == mm, None => false }
+      CmftSessionTarget::{
+        runtime: if br.length() > 0 { Some(br) } else { None },
+        model: Some(mm),
+        effort: match me { Some(e) => Some(e), None => if same_bind_model { b.effort } else { None } },
+        profile: if same_bind_model { b.profile } else { "" },
+        from_connect_bind: true,
+      }
+    }
+  }
+}
+
 /// Unified CMFT v2 & Cloud-Channel inbound handler shared by `/v1/station` (`channel_inbound`)
 /// and `/v1/connect` (`cmft.dispatch`).
 fn cp_handle_cmft_inbound_unified(
@@ -907,40 +1092,80 @@ fn cp_handle_cmft_inbound_unified(
   } else {
     control_plane_effective_config(st.core, ctx.cfg_raw, st.control_plane)
   }
-  let want_rt = if msg.runtime.length() > 0 && cp_runtime_supported(st.core, eff_cfg, msg.runtime) {
-    Some(msg.runtime)
+  let connect_bind = if transport == "connect" {
+    cp_connect_bind_from_config(eff_cfg, connect_id)
   } else {
     None
   }
-  let want_model : Option[String] = if msg.model.length() > 0 { Some(msg.model) } else { None }
-  let want_effort = cp_normalize_effort(msg.effort)
+  let target = cp_resolve_cmft_connect_target(msg.runtime, msg.model, msg.effort, connect_bind)
+  let next_target_sig = cp_cmft_target_signature(target)
+  let prev_target_sig = match existing_cc_row {
+    Some(cc) => cp_read_applied_target_sig(cc.meta_json)
+    None => None
+  }
+  let target_sig_changed = !cp_opt_str_eq(prev_target_sig, Some(next_target_sig))
+  let target_rt_supported = match target.runtime {
+    Some(r) => cp_runtime_supported(st.core, eff_cfg, r)
+    None => true
+  }
+  let want_rt = match target.runtime {
+    Some(r) if target_rt_supported => Some(r)
+    _ => None
+  }
+  let want_model = target.model
+  let want_effort = target.effort
+  let want_profile = target.profile
   let mut tid : Int64 = 0L
   let mut existed_before = false
   let mut session_cfg_changed = false
+  let mut target_applied = target_rt_supported
   match existing_srow {
     Some(srow) => {
       existed_before = true
       if srow.archived_at.is_some() { let _ = station_store::unarchive_session(st_db.db, chat_key, shown_at=Some(wall_ms)) }
-      match want_rt {
-        Some(rt) if rt != srow.runtime => {
-          let _ = st_db.db.run("UPDATE sessions SET runtime = ?1 WHERE key = ?2", [base_codec::json_str(rt), base_codec::json_str(chat_key)])
-          session_cfg_changed = true
+      // Only converge when the resolved target fingerprint changed (and requested runtime is supported);
+      // never fight cross-runtime automatic failovers (`takeAcross`) or manual session overrides, and
+      // never clear `runtime_session_id` on runtime switches (preserve afresh handoff semantics).
+      if target_sig_changed && target_rt_supported {
+        let mut runtime_switched = false
+        match want_rt {
+          Some(rt) if rt != srow.runtime => {
+            let _ = st_db.db.run(
+              "UPDATE sessions SET runtime = ?1, context_before = NULL WHERE key = ?2",
+              [base_codec::json_str(rt), base_codec::json_str(chat_key)],
+            )
+            runtime_switched = true
+            session_cfg_changed = true
+          }
+          _ => ()
         }
-        _ => ()
-      }
-      match want_model {
-        Some(m) if Some(m) != srow.model => {
-          let _ = st_db.db.run("UPDATE sessions SET model = ?1 WHERE key = ?2", [base_codec::json_str(m), base_codec::json_str(chat_key)])
-          session_cfg_changed = true
+        if target.from_connect_bind || runtime_switched {
+          if !cp_opt_str_eq(want_model, srow.model) {
+            let mv = match want_model { Some(m) => base_codec::json_str(m), None => base_codec::json_null() }
+            let _ = st_db.db.run("UPDATE sessions SET model = ?1 WHERE key = ?2", [mv, base_codec::json_str(chat_key)])
+            session_cfg_changed = true
+          }
+          if !cp_opt_str_eq(want_effort, srow.effort) {
+            let ev = match want_effort { Some(ef) => base_codec::json_str(ef), None => base_codec::json_null() }
+            let _ = st_db.db.run("UPDATE sessions SET effort = ?1 WHERE key = ?2", [ev, base_codec::json_str(chat_key)])
+            session_cfg_changed = true
+          }
+        } else {
+          match want_model {
+            Some(m) if !cp_opt_str_eq(Some(m), srow.model) => {
+              let _ = st_db.db.run("UPDATE sessions SET model = ?1 WHERE key = ?2", [base_codec::json_str(m), base_codec::json_str(chat_key)])
+              session_cfg_changed = true
+            }
+            _ => ()
+          }
+          match want_effort {
+            Some(ef) if !cp_opt_str_eq(Some(ef), srow.effort) => {
+              let _ = st_db.db.run("UPDATE sessions SET effort = ?1 WHERE key = ?2", [base_codec::json_str(ef), base_codec::json_str(chat_key)])
+              session_cfg_changed = true
+            }
+            _ => ()
+          }
         }
-        _ => ()
-      }
-      match want_effort {
-        Some(ef) if Some(ef) != srow.effort => {
-          let _ = st_db.db.run("UPDATE sessions SET effort = ?1 WHERE key = ?2", [base_codec::json_str(ef), base_codec::json_str(chat_key)])
-          session_cfg_changed = true
-        }
-        _ => ()
       }
       match st_db.db.first("SELECT id FROM threads WHERE home = ?1 ORDER BY id ASC LIMIT 1", [base_codec::json_str(chat_key)]) {
         Ok(Some(row)) => match row.get("id") { Some(base_codec::Json::Num(n, _)) => tid = n.to_int64(), _ => () }
@@ -953,11 +1178,14 @@ fn cp_handle_cmft_inbound_unified(
         None => cp_pick_channel_runtime(st.core, eff_cfg)
       }
       let title_opt = Some(if msg.title.length() > 0 { msg.title } else { msg.thread_key })
-      let namespaced_sender = Some("channel:" + (if msg.sender.length() > 0 { msg.sender } else { "unknown" }))
-      let created_res = match st.core.agents.create_session(st.core.store, chat_key, "channel", title_opt, namespaced_sender, rt, "", want_model, "", Some(target_ws), wall_ms) {
+      let namespaced_sender = Some("channel:" + station_connects::resolve_cloud_channel_sender(msg))
+      let mut used_fallback = false
+      let created_res = match st.core.agents.create_session(st.core.store, chat_key, "channel", title_opt, namespaced_sender, rt, want_profile, want_model, "", Some(target_ws), wall_ms) {
         Ok(v) => Ok(v)
         Err(first_err) => {
-          if want_model.is_some() || want_rt.is_some() {
+          if want_profile.length() > 0 || want_model.is_some() || want_rt.is_some() {
+            used_fallback = true
+            target_applied = false
             let fallback_rt = cp_pick_channel_runtime(st.core, eff_cfg)
             st.core.agents.create_session(st.core.store, chat_key, "channel", title_opt, namespaced_sender, fallback_rt, "", None, "", Some(target_ws), wall_ms)
           } else {
@@ -968,11 +1196,13 @@ fn cp_handle_cmft_inbound_unified(
       match created_res {
         Ok((_, created_tid)) => {
           tid = created_tid
-          match want_effort {
-            Some(ef) => {
-              let _ = st_db.db.run("UPDATE sessions SET effort = ?1 WHERE key = ?2", [base_codec::json_str(ef), base_codec::json_str(chat_key)])
+          if !used_fallback {
+            match want_effort {
+              Some(ef) => {
+                let _ = st_db.db.run("UPDATE sessions SET effort = ?1 WHERE key = ?2", [base_codec::json_str(ef), base_codec::json_str(chat_key)])
+              }
+              None => ()
             }
-            None => ()
           }
         }
         Err(e) => return Err(e)
@@ -981,10 +1211,12 @@ fn cp_handle_cmft_inbound_unified(
   }
   if tid <= 0L { return Err("missing channel thread") }
   let att_opt = if msg.attachments.length() > 0 { Some(base_codec::json_stringify(base_codec::json_arr(msg.attachments))) } else { None }
-  let author = "channel:" + (if msg.sender.length() > 0 { msg.sender } else { "unknown" })
+  let author = "channel:" + station_connects::resolve_cloud_channel_sender(msg)
+  let prompt_text = station_connects::format_cloud_channel_text(msg)
+  let display_text = station_connects::format_cloud_channel_display_text(msg)
   let new_msg = station_store::NewMessage::{
     thread: tid, ts: Some(msg.id), author_kind: "person", author: author,
-    agent_identity: None, text: Some(station_connects::format_cloud_channel_text(msg)),
+    agent_identity: None, text: Some(display_text),
     attachments: att_opt, quotes: None, declared: None, client: Some(msg.id),
     card: None, options: None, proposal: None, at: wall_ms,
   }
@@ -999,10 +1231,19 @@ fn cp_handle_cmft_inbound_unified(
       }
       None => ()
     }
-    let instr_changed = cp_upsert_channel_session_in_tx(t, chat_key, msg, transport, connect_id, wall_ms)?
+    let applied_sig = if target_applied { Some(next_target_sig) } else { prev_target_sig }
+    let instr_changed = cp_upsert_channel_session_in_tx(
+      t,
+      chat_key,
+      msg,
+      transport,
+      connect_id,
+      wall_ms,
+      applied_target_sig=applied_sig,
+    )?
     let _ = t.run(
-      "INSERT INTO cloud_channel_inbound (id, chat_key, thread_key, metadata_json, at) VALUES (?1, ?2, ?3, ?4, ?5)",
-      [base_codec::json_str(msg.id), base_codec::json_str(chat_key), base_codec::json_str(msg.thread_key), base_codec::json_str(meta_json), sql_db::int64_to_json(wall_ms)],
+      "INSERT INTO cloud_channel_inbound (id, chat_key, thread_key, metadata_json, prompt_text, at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+      [base_codec::json_str(msg.id), base_codec::json_str(chat_key), base_codec::json_str(msg.thread_key), base_codec::json_str(meta_json), base_codec::json_str(prompt_text), sql_db::int64_to_json(wall_ms)],
     )?
     let _ = station_store::insert_message_in_tx(t, new_msg, deliver_to=[chat_key])?
     Ok((false, instr_changed))

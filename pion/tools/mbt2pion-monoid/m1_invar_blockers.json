@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
-  "monoid_source_commit": "178d230a9ff974c085100bab3119489c944e109e",
-  "invar_target_commit": "86238cb2783e532eea264bda226e7f7d8d97f56e",
+  "monoid_source_commit": "f4ba00cf858b3c117b88d42365de5e2d28eb1331",
+  "invar_target_commit": "a27921f6e39abcca476b6b90244eb7d89efc8e32",
   "summary": {
     "strict_invar_blockers": 13,
     "pure_logic_escape_hatch_candidates": 35,
@@ -27,7 +27,7 @@
       "source_sig": "pub fn liquid_loupe_node(@view.View, () -> Bool, () -> (Double, Double)?, bg? : () -> Int64, solid? : () -> Int64, shadow_color? : () -> Int64, width? : Double, height? : Double, zoom? : Double, lift? : Double, side_inset? : Double, grow? : Double, shadow_blur? : Double, shadow_y? : Double, loc~ : SourceLoc) -> Unit",
       "call_count": 1,
       "locations": [
-        "libs/ui/src/controls/loupe_node.mbt:15"
+        "libs/ui/src/controls/loupe_node.mbt:12"
       ],
       "note": "Requires invar internal state, draw hook, or host/event wiring (no local workaround allowed)"
     },
@@ -204,7 +204,7 @@
       "call_count": 2,
       "locations": [
         "libs/ui/src/controls/accent_pick.mbt:235",
-        "libs/ui/src/controls/reader_layout_node.mbt:514"
+        "libs/ui/src/controls/reader_layout_node.mbt:515"
       ],
       "note": "Pure-logic builder/helper; upstream to invar preferred, temporary 100%-real-logic overlay allowed if upstream PR is in flight"
     },
@@ -274,7 +274,7 @@
       "call_count": 2,
       "locations": [
         "libs/ui/src/controls/accent_pick.mbt:277",
-        "libs/ui/src/controls/reader_layout_node.mbt:532"
+        "libs/ui/src/controls/reader_layout_node.mbt:533"
       ],
       "note": "Pure-logic builder/helper; upstream to invar preferred, temporary 100%-real-logic overlay allowed if upstream PR is in flight"
     },
@@ -336,7 +336,7 @@
       "source_sig": null,
       "call_count": 1,
       "locations": [
-        "libs/ui/src/controls/sheet_node.mbt:1728"
+        "libs/ui/src/controls/sheet_node.mbt:1777"
       ],
       "note": "Pure-logic builder/helper; upstream to invar preferred, temporary 100%-real-logic overlay allowed if upstream PR is in flight"
     },

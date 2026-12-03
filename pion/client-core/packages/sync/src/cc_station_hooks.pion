@@ -67,6 +67,8 @@ fn ClientCore::wire_station_hooks(
     })
     self.schedule_marks_read(station, sync, [], [], true)
     sync.schedule_lock_refresh(rt)
+    // (its stream missed what changed: read afresh, its lists and its history as a stream opening reads them)
+    self.history_stream_opened(station)
   })
   events.set_chat_peek_invalidate_hook(fn(
     sessions : Array[String],

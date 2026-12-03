@@ -86,6 +86,10 @@ pub struct ClientCore {
   ways : WaysRun
   // the stations' machines and how each is reached (cc_station_host.pion): the account's
   station_host : StationHostState
+  // the transcripts read as shown, the sessions' live views, details and lists (cc_transcript.pion): the account's
+  transcripts : TranscriptState
+  // a station's history brought in the background and its catching up (cc_history.pion): the account's
+  history : HistoryState
   // how many times this run a newer build of the app may have come out (the `releases` topic, cc_releases.pion)
   mut releases_told : Int64
   ws_settings_read : Map[String, Bool]
@@ -289,6 +293,8 @@ pub fn ClientCore::new(
     ws_settings_seq: 1,
     ways: WaysRun::new(),
     station_host: StationHostState::new(),
+    transcripts: TranscriptState::new(),
+    history: HistoryState::new(),
     releases_told: 0L,
     ws_settings_read: Map::new(),
     agy_texts: AgyTexts::new(),

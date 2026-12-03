@@ -31,6 +31,8 @@ struct LockWrites {
   // the person's own lock as pinned here written to the host (`keptAs`), by person: one write at a time, the latest
   // after it, kept across account switches (a write begun for one account still writes that person's latest)
   person_writes : Map[String, PersonWrite]
+  // the genesis kept as not known taken (`genesisAs`) written by person, one write at a time in the order asked
+  person_genesis : Map[String, PersonGenesisWrite]
   ws_pulling : Map[String, Bool]
   ws_again : Map[String, Bool]
   // the last authGen move holding a lock made of each workspace (`apply_lock_chain_for_workspace`): from, to, whether
@@ -59,6 +61,18 @@ struct LockWrites {
   mut said_seq : Int
   // the workspaces whose `moved` is being signed here by itself (`moving`, `movedBySelf`): one at a time each
   moving : Map[String, Bool]
+  // the stations that did not answer a read of the locks in time, by `ws/id`, until they answer one (`answersOf`'s
+  // `silentOf`): not waited on again meanwhile; the core's, as the TypeScript core keeps it, never the account's
+  silent : Map[String, Bool]
+  // the one read of each workspace's devices that came, by `ws`, account and authGen (`readSeen`'s `seenReads`)
+  seen_reads : Map[String, Array[(Option[Array[base_codec::Json]]) -> Unit]]
+  // the account, its run and the authGen the `seen` kept of each workspace was read under (`readSeen`): what another
+  // standing kept is never merged into a read of this one
+  seen_of : Map[String, (String, Int64, Int)]
+  // the one try at a time of each person's own lock for them (`ownLockFor`'s `owning`: asked again meanwhile, once
+  // more after) and the tries done, by what they were of (`ownTried`)
+  owning : Map[String, Bool]
+  own_tried : Map[String, Bool]
 }
 
 fn LockWrites::new() -> LockWrites {
@@ -71,6 +85,7 @@ fn LockWrites::new() -> LockWrites {
     person_again: false,
     on_person_lock_pinned: None,
     person_writes: Map::new(),
+    person_genesis: Map::new(),
     ws_pulling: Map::new(),
     ws_again: Map::new(),
     last_gen_move: Map::new(),
@@ -86,6 +101,11 @@ fn LockWrites::new() -> LockWrites {
     said_again: Map::new(),
     said_seq: 0,
     moving: Map::new(),
+    silent: Map::new(),
+    seen_reads: Map::new(),
+    seen_of: Map::new(),
+    owning: Map::new(),
+    own_tried: Map::new(),
   }
 }
 
@@ -100,7 +120,17 @@ fn LockWrites::reset_account(self : LockWrites) -> Unit {
   self.drafts.clear()
   self.draft_touched = true
   self.cloud_only.clear()
+  // (a quiet begin's seed kept for its retry let go of with the account, where `DeviceIdentity` keeps it, `#freshSeed`)
+  match self.personal_host {
+    Some(host) => {
+      let _ = (host.keep_fresh)("")
+    }
+    None => ()
+  }
   self.personal = PersonalState::new()
+  // (the reads of the devices that came under the account before end with it: their answers given to nobody, kept nowhere)
+  self.seen_reads.clear()
+  self.seen_of.clear()
   self.reads.clear()
   self.said_read.clear()
   self.said_again.clear()
@@ -120,11 +150,45 @@ struct PersonWrite {
   mut writing : Bool
   mut again : Bool
   mut kept : Bool
-  // who waits for the latest to be written (`#pin`'s own write): told once a write of it, or of one pinned after it,
-  // ends
-  waiting : Array[(Bool) -> Unit]
+  // who waits for the latest to be written (`#pin`'s own write), each with the root its pin is written as (none for a
+  // deletion): told once a write of it, or of one pinned after it, ends, true only where that write is of its root
+  waiting : Array[(String, (Bool) -> Unit)]
   // the latest is the lock let go of (`forget`), written as none: a disk read after it never pins what it kept again
   mut deleting : Bool
+  // the aside beside the latest (`#aside`), what a mount again puts up with it, and whether it is written as it is
+  // (written before the chain, by the same one write at a time)
+  mut aside : Array[base_codec::Json]
+  mut aside_kept : Bool
+  // the genesis puts asked by the time this deletion was (`PersonGenesisWrite.next_id`): what it lets go of beside the
+  // chain lets go of the genesis kept unless one put after it was written
+  mut deleting_gen : Int
+  // what a pin goes in place of where its write fails (`rollbackPendingGenesis`: a first pin, none; a restart, the
+  // root before), for the write of that pin alone
+  mut rollback_to : Option[PersonRollback]
+}
+
+/// One person's genesis kept as not known taken (`genesisAs`), written one write at a time in the order asked: each
+/// genesis put numbered as it is asked (`next_id`), the last of them written (`last_ok_id`): a deletion asked when
+/// `next_id` was `n` is let be only where one put after it was written; `queue` what waits, each with its put's number
+/// (0 for a deletion).
+struct PersonGenesisWrite {
+  mut next_id : Int
+  mut last_ok_id : Int
+  mut writing : Bool
+  queue : Array[(Option[base_codec::Json], Option[Int], Int, (Result[Unit, String]) -> Unit)]
+}
+
+/// What a pin taken back on its write's failure goes back to: the chain and aside before it, whether that chain was
+/// written then, and the pin's own chain (by its fingerprint), the one write it is taken back for.
+struct PersonRollback {
+  fp : String
+  was : Array[base_codec::Json]
+  had : Array[base_codec::Json]
+  was_kept : Bool
+  // (whether the aside it goes back to was written as it is then)
+  was_aside_kept : Bool
+  // (none before it but a lock let go of whose deletion waits: that deletion the word again)
+  was_deleting : Bool
 }
 
 /// What a lock write was asked under: the account (`epoch`, `sub`) and the workspace's authorization as it stood

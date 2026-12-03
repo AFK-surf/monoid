@@ -24,10 +24,13 @@ pub enum RefreshCause {
 /// The topics a workspace's view is read in: its page, its stations and each one's page and parts, a new chat's page and a
 /// model control (`choose.ts`),
 /// the add-profile pages and the connect wizard (its role, its stations), its ways (`/v1/me`'s relays and those it
-/// turned off, said only while the workspace is readable), an agent's card (its stations' names), and its stations'
-/// machines and ways (said while its stations are confirmed).
+/// turned off, said only while the workspace is readable), an agent's card and history (its stations' names, its
+/// members) and its transcript, detail and sessions (none once the workspace is not readable), its stations' machines and ways (said while its stations are confirmed), and a chat's page (the chats its agent opened named by their stations, `views.ts` `#openedEntries`' `#stationsOr`).
 fn workspace_view_topics() -> Array[String] {
-  ["workspace", "stations", "station", "stationPart", "newChat", "pick", "profileFlow", "connectFlow", "memberships", "stationDiag", "workspaceWays", "agentCard", "host", "way"]
+  [
+    "workspace", "stations", "station", "stationPart", "newChat", "pick", "profileFlow", "connectFlow", "memberships", "stationDiag",
+    "workspaceWays", "agentCard", "host", "way", "history", "live", "session", "sessions", "chat",
+  ]
 }
 
 /// The topics read again as `cause` comes.
@@ -65,6 +68,11 @@ pub fn form_topic_names() -> Array[String] {
   ["decisionForm", "policyForm", "agentEnvForm", "profileFlow", "connectFlow", "slackTokens"]
 }
 
+/// What a station's sessions are read for as they are shown (`cc_transcript.pion`): a transcript, a detail, the list.
+pub fn transcript_topic_names() -> Array[String] {
+  ["live", "history", "session", "sessions", "agentCard"]
+}
+
 /// What a station answers itself, read as it is shown (`cc_station_reads.pion`).
 fn station_read_topic_names() -> Array[String] {
   ["stationSearch", "screens", "terminals", "drive", "driveTransfers", "presets", "memory", "memberships"]
@@ -84,7 +92,7 @@ pub fn topics_for_confirmed_key(key : String) -> Array[String] {
     [
       "chats", "chatRow", "chatPeek", "chat", "chatJobs", "longJobs", "archive", "search", "chatSearch", "workspaceMarks",
       "profiles", "profilesOverview", "stationUpdates", "fleet", "usage", "usageWorkload", "agentRates", "settings",
-      "projects", "project", "tags", "station", "stationPart", "agentCard",
+      "projects", "project", "tags", "station", "stationPart", "agentCard", "live", "history", "session", "sessions",
     ]
   } else if key.starts_with("chat:") {
     ["chat", "chatOutline"]

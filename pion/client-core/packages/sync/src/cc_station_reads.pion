@@ -158,12 +158,13 @@ fn ClientCore::shown_again_on_confirm(self : ClientCore, topic : protocol::Topic
   if topic.name == "driveTransfers" {
     return topic_text(topic, "workspace") == ws
   }
-  is_station_read_topic(topic.name) && resource_key == "chats:" + topic_text(topic, "station")
+  (is_station_read_topic(topic.name) || transcript_topic_names().contains(topic.name)) && resource_key == "chats:" + topic_text(topic, "station")
 }
 
 /// A topic subscribed to (`topics.ts` `resume`): what its station is asked as it is shown.
 fn ClientCore::topic_shown(self : ClientCore, topic : protocol::Topic) -> Unit {
   self.host_topics_moved(topic)
+  self.transcript_topic_shown(topic)
   if topic.name == "stationSearch" {
     self.search_shown(topic, false)
   } else if topic.name == "driveTransfers" {
@@ -181,6 +182,10 @@ fn ClientCore::topic_shown(self : ClientCore, topic : protocol::Topic) -> Unit {
     }
   } else if topic.name == "memberships" {
     self.memberships_shown(topic)
+  } else if topic.name == "lock" {
+    // (the devices that came to its stations, each one's last use shown there: `readSeen`)
+    let ws = topic_text(topic, "workspace")
+    self.read_seen_k(if ws.length() > 0 { ws } else { self.workspace }, fn(_ : Option[Array[base_codec::Json]]) -> Unit { () })
   } else if topic.name == "presets" {
     // (read each time shown: the folders offered move as chats work)
     let st = topic_text(topic, "station")
@@ -204,6 +209,10 @@ fn ClientCore::station_stream_opened(self : ClientCore, st : String) -> Unit {
   self.ws_settings_opened(st)
   self.ways_opened(st)
   self.memberships_station_back(st)
+  // (the transcripts shown read up to date: a first read may have failed while it was away, `#catchUpShown`)
+  self.transcript_stream_opened(st)
+  // (its threads and sessions listed, then its history brought in the background: `snapshot`, `#historyStart`)
+  self.history_stream_opened(st)
   // (this person's chats' grants of their phone, read whole as the station is reached: `adb.ts` `readGrants`)
   if self.adb_owner_at(st).is_some() {
     // (the person's own lock read of that station alone as it is reached: `readGrants`' `#readPersonal`)
@@ -240,6 +249,9 @@ pub fn ClientCore::station_memory_told(self : ClientCore, st : String, name : St
     // (the person's own lock changed on that station: read of it alone, an answer sent after it, views/lock.ts
     // `event` `person`)
     self.personal_read_soon(Some(st), join=false)
+  } else if name == "live" {
+    // (a session's live events, of those shown alone: `sync.ts` `#onLive`)
+    self.transcript_live_told(st, data)
   } else if name == "host" {
     // (its machine's reading: kept in its link's memory, `sync.ts` `#event`)
     self.host_told(st, data)
@@ -254,6 +266,7 @@ pub fn ClientCore::station_memory_told(self : ClientCore, st : String, name : St
 /// A topic no longer subscribed to (`topics.ts` `stop`): what was read for it let go.
 fn ClientCore::topic_hidden(self : ClientCore, topic : protocol::Topic) -> Unit {
   self.host_topics_moved(topic)
+  self.transcript_topic_hidden(topic)
   if topic.name == "stationSearch" {
     self.search_hidden(topic)
   } else if topic.name == "drive" {

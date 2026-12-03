@@ -2594,7 +2594,7 @@ pub fn Viewer::request_whole(self : Viewer) -> Unit {
 pub fn Viewer::ask_copy(self : Viewer) -> Bool {
   match self.whole_here() {
     Some(b) => {
-      @hostapi.clipboard_set_image(b)
+      if !@ui.clipboard_set_image(b, natural_side=self.copy_natural_side()) { return false }
       @ui.haptic(KeyboardTap)
       self.copied += 1
       true
@@ -2618,7 +2618,7 @@ pub fn Viewer::copy_came(self : Viewer) -> Unit {
     match self.whole_here() {
       Some(b) => {
         self.copy_after = false
-        @hostapi.clipboard_set_image(b)
+        if !@ui.clipboard_set_image(b, natural_side=self.copy_natural_side()) { return }
         @ui.haptic(KeyboardTap)
         self.copied += 1
         toast_later(@sf.t("common.copied"))
@@ -3745,4 +3745,18 @@ fn pv_first_clear() -> Unit {
     }
   }
   pv_first.clear()
+}
+
+///|
+/// The longer natural side of the viewer's picture (for rasterizing vector pictures at crisp scale when copied).
+fn Viewer::copy_natural_side(self : Viewer) -> Double {
+  if self.file.width > 0.0 || self.file.height > 0.0 {
+    if self.file.width >= self.file.height {
+      self.file.width
+    } else {
+      self.file.height
+    }
+  } else {
+    0.0
+  }
 }

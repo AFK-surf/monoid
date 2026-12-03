@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 import { tmpdir } from "node:os";
 import { after, test } from "node:test";
 import { Accounts } from "../src/accounts/index.ts";
-import { isLegacyMacKiro, KiroDriver, kiroArgs, kiroCatalog, kiroData, kiroEffortAsked, kiroEffortOptions, kiroEffortSet, kiroLevels, kiroMacAuthHome, kiroMacSessionHome, kiroOption, kiroOptionCatalog, noteKiroAccount, prepareKiroMacAuthHome, prepareKiroMacSessionHome } from "../src/agents/kiro.ts";
+import { classifyFailure, isLegacyMacKiro, KiroDriver, kiroArgs, kiroCatalog, kiroData, kiroEffortAsked, kiroEffortOptions, kiroEffortSet, kiroLevels, kiroMacAuthHome, kiroMacSessionHome, kiroOption, kiroOptionCatalog, noteKiroAccount, outcomeOf, prepareKiroMacAuthHome, prepareKiroMacSessionHome } from "../src/agents/kiro.ts";
 import type { OpenOptions, RuntimeEvent } from "../src/agents/runtime.ts";
 import { ConfigFile } from "../src/ops/config.ts";
 import { availableEfforts } from "../src/sessions/pool.ts";
@@ -389,4 +389,15 @@ test("KiroDriver on macOS sets isolated HOME for probe and live sessions, and ho
   // Once re-signed in (mac-home created), it permanently switches to isolated mode.
   await prepareKiroMacAuthHome(legacyHome);
   assert.equal(await isLegacyMacKiro(legacyHome, fakeRealHome), false);
+});
+
+test("Kiro invalid bearer token and expired token responses classify as auth failures", () => {
+  const detail = "Encountered an error in the response stream: The bearer token included in the request is invalid. (request_id: req-1)";
+  const invalidBearer = `Internal error: ${detail}`;
+  assert.equal(classifyFailure(invalidBearer), "auth");
+  assert.deepEqual(
+    outcomeOf({ jsonrpc: "2.0", id: "prompt:1", error: { code: -32603, message: invalidBearer } }),
+    { kind: "failed", reason: "auth", message: detail },
+  );
+  assert.equal(classifyFailure("ExpiredTokenException: The security token included in the request is expired"), "auth");
 });

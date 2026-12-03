@@ -1434,3 +1434,291 @@ test("late POST reply from a superseded configEpoch is discarded in Phase B befo
     await run(Fiber.interrupt(f));
   }
 });
+
+test("hung initial /events config yields ownership to waiting replacement link instead of wedging prepare in leaf ingress timed out",async()=>{
+  const time=new SimTime();
+  const runner=new Runner(time.clock);
+  const started=time.now();
+  const ingress2="21".repeat(32), ingress3="22".repeat(32);
+  const issuer2={binding:binding(33,true),address:{id:ingress2,addrs:[]}};
+  const issuer3={binding:binding(34,true),address:{id:ingress3,addrs:[]}};
+  const config:IrohMeshScope={scope,transit:false,relayUrls:[],peers:[issuer,issuer2,issuer3,destination]};
+  const events1=await runner.run(Queue.unbounded<Uint8Array|null>()), reading1=await runner.run(Queue.unbounded<void>());
+  const events3=await runner.run(Queue.unbounded<Uint8Array|null>()), reading3=await runner.run(Queue.unbounded<void>());
+  const events2Entered=Deferred.makeUnsafe<void>();
+  const holdEvents2=Deferred.makeUnsafe<Reply>();
+  let removed=0, signedOn3=0;
+  const endpoint={
+    meshConfigure:()=>Effect.succeed(leaf),
+    meshRemove:()=>Effect.sync(()=>{removed++;}),
+    meshUseLeaf:()=>Effect.void,
+    meshDetachLeaf:()=>Effect.void,
+  } as unknown as IrohEndpoint;
+  const signReply=(iss:typeof issuer.binding,idByte:number)=>Effect.gen(function*(){
+    const attachment={scope:bytes(19),policy:bytes(0),issuer:iss,leaf:leaf.binding,target:bytes(21),id:bytes(idByte),expires_unix_ms:9000,signature:[]} satisfies IrohLeafAttachment;
+    const response=yield* Queue.unbounded<Uint8Array|null>();
+    Queue.offerUnsafe(response,new TextEncoder().encode(JSON.stringify({attachment})));Queue.offerUnsafe(response,null);
+    return {status:200,body:{take:Queue.take(response)},cancel:()=>{}} as unknown as Reply;
+  });
+  const link1={answer:{meshLeaf:true},closed:()=>null,conn:{remoteId:()=>ingress},request:(h:{method:string})=>Effect.gen(function*(){
+    if(h.method==="GET")return {status:200,body:{take:Effect.suspend(()=>{Queue.offerUnsafe(reading1,undefined);return Queue.take(events1);})},cancel:()=>{}} as unknown as Reply;
+    return yield* signReply(issuer.binding,1);
+  })} as unknown as Link;
+  // link2 stays open (closed() === null) but its GET /events hangs forever before delivering an initial config.
+  const link2={answer:{meshLeaf:true},closed:()=>null,conn:{remoteId:()=>ingress2},request:(h:{method:string})=>Effect.gen(function*(){
+    if(h.method==="GET"){Deferred.doneUnsafe(events2Entered,Effect.void);return yield* Deferred.await(holdEvents2);}
+    return yield* Effect.fail(new CoreError("mesh","unexpected POST on hung link2"));
+  })} as unknown as Link;
+  const link3={answer:{meshLeaf:true},closed:()=>null,conn:{remoteId:()=>ingress3},request:(h:{method:string})=>Effect.gen(function*(){
+    if(h.method==="GET")return {status:200,body:{take:Effect.suspend(()=>{Queue.offerUnsafe(reading3,undefined);return Queue.take(events3);})},cancel:()=>{}} as unknown as Reply;
+    signedOn3++;
+    return yield* signReply(issuer3.binding,10+signedOn3);
+  })} as unknown as Link;
+
+  const manager=new LeafLinks();
+  const f1=runner.fork(manager.linked(`workspace/${ingress}`,link1,endpoint));
+  const f2=runner.fork(manager.linked(`workspace/${ingress2}`,link2,endpoint));
+  const f3=runner.fork(manager.linked(`workspace/${ingress3}`,link3,endpoint));
+  try {
+    await runner.run(Queue.take(reading1));
+    Queue.offerUnsafe(events1,new TextEncoder().encode(JSON.stringify(config)+"\n"));
+    await runner.run(Queue.take(reading1));
+    assert.equal(await runner.run(manager.prepare(`workspace/${target}`,endpoint)),scope);
+
+    // Retire link1: link2 takes over as owner and hangs in GET /events; link3 is waiting in slot.waiters.
+    await runner.run(Fiber.interrupt(f1));
+    await runner.run(Deferred.await(events2Entered));
+
+    // A prepare arriving 500ms later waits in wait-handover while link2 is hung; once link2's initial config times out
+    // at ATTACH_TIMEOUT_MS, link2 must yield ownership to link3 without calling meshRemove or wedging the workspace.
+    await time.pass(500);
+    const t1:PrepareTrace={now:()=>time.now()-started,stage:"enter",doneMs:-1};
+    const p1=runner.fork(manager.prepare(`workspace/${target}`,endpoint,t1));
+    await time.pass(ATTACH_TIMEOUT_MS - 500);
+
+    // On unmodified code link2 never yields, so reading3 stays empty and p1 times out 500ms later with "leaf ingress timed out".
+    if(await runner.run(Queue.size(reading3))===0){
+      await time.pass(500);
+      await runner.run(Fiber.join(p1));
+    }
+    await runner.run(Queue.take(reading3));
+    Queue.offerUnsafe(events3,new TextEncoder().encode(JSON.stringify(config)+"\n"));
+    await runner.run(Queue.take(reading3));
+    assert.equal(await runner.run(Fiber.join(p1)),scope,"waiting prepare must attach on healthy replacement link3, never wedge in leaf ingress timed out");
+    assert.equal(removed,0,"handover from hung initial /events to waiting replacement must preserve live scope runtime");
+    assert.ok(signedOn3>=1);
+  } finally {
+    await runner.run(Fiber.interrupt(f1));
+    await runner.run(Fiber.interrupt(f2));
+    await runner.run(Fiber.interrupt(f3));
+  }
+
+  // Also verify prepare() wait-handover timeout does NOT falsely abort a freshly promoted healthy owner
+  // that has only had a fraction of FOLLOW_INIT_TIMEOUT_MS (analogous to #postAndCommit's postElapsed guard).
+  const events4=await runner.run(Queue.unbounded<Uint8Array|null>()), reading4=await runner.run(Queue.unbounded<void>());
+  const events5=await runner.run(Queue.unbounded<Uint8Array|null>()), reading5=await runner.run(Queue.unbounded<void>());
+  const events6=await runner.run(Queue.unbounded<Uint8Array|null>()), reading6=await runner.run(Queue.unbounded<void>());
+  const post4Entered=Deferred.makeUnsafe<void>(), holdPost4=Deferred.makeUnsafe<Reply>();
+  let signedOn5=0, signedOn6=0;
+  const link4={answer:{meshLeaf:true},closed:()=>null,conn:{remoteId:()=>ingress},request:(h:{method:string})=>Effect.gen(function*(){
+    if(h.method==="GET")return {status:200,body:{take:Effect.suspend(()=>{Queue.offerUnsafe(reading4,undefined);return Queue.take(events4);})},cancel:()=>{}} as unknown as Reply;
+    Deferred.doneUnsafe(post4Entered,Effect.void);
+    return yield* Deferred.await(holdPost4);
+  })} as unknown as Link;
+  const link5={answer:{meshLeaf:true},closed:()=>null,conn:{remoteId:()=>ingress2},request:(h:{method:string})=>Effect.gen(function*(){
+    if(h.method==="GET")return {status:200,body:{take:Effect.suspend(()=>{Queue.offerUnsafe(reading5,undefined);return Queue.take(events5);})},cancel:()=>{}} as unknown as Reply;
+    signedOn5++;
+    return yield* signReply(issuer2.binding,20+signedOn5);
+  })} as unknown as Link;
+  const link6={answer:{meshLeaf:true},closed:()=>null,conn:{remoteId:()=>ingress3},request:(h:{method:string})=>Effect.gen(function*(){
+    if(h.method==="GET")return {status:200,body:{take:Effect.suspend(()=>{Queue.offerUnsafe(reading6,undefined);return Queue.take(events6);})},cancel:()=>{}} as unknown as Reply;
+    signedOn6++;
+    return yield* signReply(issuer3.binding,30+signedOn6);
+  })} as unknown as Link;
+  const f4=runner.fork(manager.linked(`workspace/${ingress}`,link4,endpoint));
+  const f5=runner.fork(manager.linked(`workspace/${ingress2}`,link5,endpoint));
+  const f6=runner.fork(manager.linked(`workspace/${ingress3}`,link6,endpoint));
+  try {
+    await runner.run(Queue.take(reading4));
+    Queue.offerUnsafe(events4,new TextEncoder().encode(JSON.stringify(config)+"\n"));
+    await runner.run(Queue.take(reading4));
+    const pEarly=runner.fork(manager.prepare(`workspace/${target}`,endpoint));
+    await runner.run(Deferred.await(post4Entered));
+    // Spend 2400ms on link4's stalled POST, then retire link4 so link5 takes over with link6 waiting.
+    await time.pass(ATTACH_TIMEOUT_MS - 100);
+    await runner.run(Fiber.interrupt(f4));
+    await runner.run(Queue.take(reading5));
+    // 100ms later pEarly hits its 2500ms deadline, but link5 has only been starting for 100ms (< FOLLOW_INIT_TIMEOUT_MS),
+    // so pEarly must NOT prematurely abort healthy link5.
+    await time.pass(100);
+    await assert.rejects(()=>runner.run(Fiber.join(pEarly)),/leaf ingress timed out/);
+    assert.equal(await runner.run(Queue.size(reading6)),0,"prepare timeout after 100ms on fresh owner must not abort healthy link5");
+    Queue.offerUnsafe(events5,new TextEncoder().encode(JSON.stringify(config)+"\n"));
+    await runner.run(Queue.take(reading5));
+    assert.equal(await runner.run(manager.prepare(`workspace/${target}`,endpoint)),scope);
+    assert.equal(signedOn5,1);
+    assert.equal(signedOn6,0);
+  } finally {
+    await runner.run(Fiber.interrupt(f4));
+    await runner.run(Fiber.interrupt(f5));
+    await runner.run(Fiber.interrupt(f6));
+  }
+});
+
+test("sole remaining link persistently failing initial /events exits retry loop and tears down dead slot instead of deadlocking prepare in leaf ingress timed out",async()=>{
+  const time=new SimTime();
+  const runner=new Runner(time.clock);
+  const ingress2="23".repeat(32);
+  const issuer2={binding:binding(35,true),address:{id:ingress2,addrs:[]}};
+  const config:IrohMeshScope={scope,transit:false,relayUrls:[],peers:[issuer,issuer2,destination]};
+  const events1=await runner.run(Queue.unbounded<Uint8Array|null>()), reading1=await runner.run(Queue.unbounded<void>());
+  let removed=0, events2Attempts=0;
+  const endpoint={
+    meshConfigure:()=>Effect.succeed(leaf),
+    meshRemove:()=>Effect.sync(()=>{removed++;}),
+    meshUseLeaf:()=>Effect.void,
+    meshDetachLeaf:()=>Effect.void,
+  } as unknown as IrohEndpoint;
+  const link1={answer:{meshLeaf:true},closed:()=>null,conn:{remoteId:()=>ingress},request:(h:{method:string})=>Effect.gen(function*(){
+    if(h.method==="GET")return {status:200,body:{take:Effect.suspend(()=>{Queue.offerUnsafe(reading1,undefined);return Queue.take(events1);})},cancel:()=>{}} as unknown as Reply;
+    const attachment={scope:bytes(19),policy:bytes(0),issuer:issuer.binding,leaf:leaf.binding,target:bytes(21),id:bytes(1),expires_unix_ms:9000,signature:[]} satisfies IrohLeafAttachment;
+    const response=yield* Queue.unbounded<Uint8Array|null>();
+    Queue.offerUnsafe(response,new TextEncoder().encode(JSON.stringify({attachment})));Queue.offerUnsafe(response,null);
+    return {status:200,body:{take:Queue.take(response)},cancel:()=>{}} as unknown as Reply;
+  })} as unknown as Link;
+  // link2 stays open (closed() === null) but every GET /events fails immediately with 500.
+  const link2={answer:{meshLeaf:true},closed:()=>null,conn:{remoteId:()=>ingress2},request:(h:{method:string})=>Effect.gen(function*(){
+    if(h.method==="GET"){
+      events2Attempts++;
+      return {status:500,body:{take:Effect.succeed(null)},cancel:()=>{}} as unknown as Reply;
+    }
+    return yield* Effect.fail(new CoreError("mesh","unexpected POST on broken link2"));
+  })} as unknown as Link;
+
+  const manager=new LeafLinks();
+  const f1=runner.fork(manager.linked(`workspace/${ingress}`,link1,endpoint));
+  const f2=runner.fork(manager.linked(`workspace/${ingress2}`,link2,endpoint));
+  try {
+    await runner.run(Queue.take(reading1));
+    Queue.offerUnsafe(events1,new TextEncoder().encode(JSON.stringify(config)+"\n"));
+    await runner.run(Queue.take(reading1));
+    assert.equal(await runner.run(manager.prepare(`workspace/${target}`,endpoint)),scope);
+
+    // Retire link1: link2 is now the sole open link, immediately fails attempt 1, and sleeps 2s before retry.
+    await runner.run(Fiber.interrupt(f1));
+    await time.pass(100);
+    assert.equal(events2Attempts,1);
+    assert.equal(removed,0,"first transient /events failure must not tear down scope yet");
+
+    // A prepare arriving during the retry gap does not downgrade mid-dial; once link2 fails its 2nd consecutive
+    // initial-config attempt at t=2s, link2 exits linked(), tears down the dead slot, and unblocks future dials.
+    // Advancing the full ATTACH_TIMEOUT_MS ensures unmodified code fails cleanly with "leaf ingress timed out" instead of hanging.
+    const tGap:PrepareTrace={now:()=>0,stage:"enter",doneMs:-1};
+    const pGap=runner.fork(manager.prepare(`workspace/${target}`,endpoint,tGap));
+    await time.pass(ATTACH_TIMEOUT_MS);
+    await assert.rejects(()=>runner.run(Fiber.join(pGap)),/leaf ingress unavailable/);
+    assert.equal(tGap.stage,"no-ingress");
+    assert.equal(removed,1,"exhausted sole broken ingress must tear down dead scope and clear stale handoverPolicy");
+
+    // Subsequent dial to target is no longer permanently wedged in leaf ingress timed out: returns undefined so target
+    // can be dialled directly (authenticated via TLS endpoint key + cloud credential) and become the new healthy ingress.
+    const tNext:PrepareTrace={now:()=>0,stage:"enter",doneMs:-1};
+    assert.equal(await runner.run(manager.prepare(`workspace/${target}`,endpoint,tNext)),undefined);
+    assert.equal(tNext.stage,"skip:no-state");
+
+    // Broken link2 must stop retrying rather than spinning every 2s forever.
+    await time.pass(10_000);
+    assert.equal(events2Attempts,2);
+  } finally {
+    await runner.run(Fiber.interrupt(f1));
+    await runner.run(Fiber.interrupt(f2));
+  }
+});
+
+test("initial /events body timeout cancels reply stream and subsequent config pushes preserve POST-stalled flag",async()=>{
+  const time=new SimTime();
+  const runner=new Runner(time.clock);
+  const ingress2="24".repeat(32);
+  const issuer2={binding:binding(36,true),address:{id:ingress2,addrs:[]}};
+  const config:IrohMeshScope={scope,transit:false,relayUrls:[],peers:[issuer,issuer2,destination]};
+  const endpoint={
+    meshConfigure:()=>Effect.succeed(leaf),
+    meshRemove:()=>Effect.void,
+    meshUseLeaf:()=>Effect.void,
+    meshDetachLeaf:()=>Effect.void,
+  } as unknown as IrohEndpoint;
+
+  // Part 1: GET /events returns 200 OK but hangs before sending the first config line; waitInit timeout must cancel reply.
+  let cancelledHungBody=0;
+  const bodyReadEntered=Deferred.makeUnsafe<void>();
+  const holdBody=Deferred.makeUnsafe<Uint8Array|null>();
+  const eventsOk=await runner.run(Queue.unbounded<Uint8Array|null>()), readingOk=await runner.run(Queue.unbounded<void>());
+  const linkHungBody={answer:{meshLeaf:true},closed:()=>null,conn:{remoteId:()=>ingress},request:(h:{method:string})=>Effect.gen(function*(){
+    if(h.method==="GET")return {status:200,body:{take:Effect.suspend(()=>{Deferred.doneUnsafe(bodyReadEntered,Effect.void);return Deferred.await(holdBody);})},cancel:()=>{cancelledHungBody++;}} as unknown as Reply;
+    return yield* Effect.fail(new CoreError("mesh","unexpected POST"));
+  })} as unknown as Link;
+  const linkHealthy={answer:{meshLeaf:true},closed:()=>null,conn:{remoteId:()=>ingress2},request:(h:{method:string})=>Effect.gen(function*(){
+    if(h.method==="GET")return {status:200,body:{take:Effect.suspend(()=>{Queue.offerUnsafe(readingOk,undefined);return Queue.take(eventsOk);})},cancel:()=>{}} as unknown as Reply;
+    const attachment={scope:bytes(19),policy:bytes(0),issuer:issuer2.binding,leaf:leaf.binding,target:bytes(21),id:bytes(42),expires_unix_ms:9000,signature:[]} satisfies IrohLeafAttachment;
+    const response=yield* Queue.unbounded<Uint8Array|null>();
+    Queue.offerUnsafe(response,new TextEncoder().encode(JSON.stringify({attachment})));Queue.offerUnsafe(response,null);
+    return {status:200,body:{take:Queue.take(response)},cancel:()=>{}} as unknown as Reply;
+  })} as unknown as Link;
+  const m1=new LeafLinks();
+  const fHung=runner.fork(m1.linked(`workspace/${ingress}`,linkHungBody,endpoint));
+  const fOk=runner.fork(m1.linked(`workspace/${ingress2}`,linkHealthy,endpoint));
+  try {
+    await runner.run(Deferred.await(bodyReadEntered));
+    await time.pass(ATTACH_TIMEOUT_MS);
+    await runner.run(Queue.take(readingOk));
+    assert.equal(cancelledHungBody,1,"timed-out initial /events 200 reply must be cancelled to avoid leaking server streams");
+  } finally {
+    await runner.run(Fiber.interrupt(fHung));
+    await runner.run(Fiber.interrupt(fOk));
+  }
+
+  // Part 2: Once #postAndCommit marks an owner stalled, a later SSE policy push must NOT clear state.stalled.
+  const eventsStalled=await runner.run(Queue.unbounded<Uint8Array|null>()), readingStalled=await runner.run(Queue.unbounded<void>());
+  const eventsRepl=await runner.run(Queue.unbounded<Uint8Array|null>()), readingRepl=await runner.run(Queue.unbounded<void>());
+  const postEntered=Deferred.makeUnsafe<void>(), holdPost=Deferred.makeUnsafe<Reply>();
+  let signedOnRepl=0;
+  const linkPostStalled={answer:{meshLeaf:true},closed:()=>null,conn:{remoteId:()=>ingress},request:(h:{method:string})=>Effect.gen(function*(){
+    if(h.method==="GET")return {status:200,body:{take:Effect.suspend(()=>{Queue.offerUnsafe(readingStalled,undefined);return Queue.take(eventsStalled);})},cancel:()=>{}} as unknown as Reply;
+    Deferred.doneUnsafe(postEntered,Effect.void);
+    return yield* Deferred.await(holdPost);
+  })} as unknown as Link;
+  const linkRepl={answer:{meshLeaf:true},closed:()=>null,conn:{remoteId:()=>ingress2},request:(h:{method:string})=>Effect.gen(function*(){
+    if(h.method==="GET")return {status:200,body:{take:Effect.suspend(()=>{Queue.offerUnsafe(readingRepl,undefined);return Queue.take(eventsRepl);})},cancel:()=>{}} as unknown as Reply;
+    signedOnRepl++;
+    const attachment={scope:bytes(19),policy:bytes(0),issuer:issuer2.binding,leaf:leaf.binding,target:bytes(21),id:bytes(43),expires_unix_ms:9000,signature:[]} satisfies IrohLeafAttachment;
+    const response=yield* Queue.unbounded<Uint8Array|null>();
+    Queue.offerUnsafe(response,new TextEncoder().encode(JSON.stringify({attachment})));Queue.offerUnsafe(response,null);
+    return {status:200,body:{take:Queue.take(response)},cancel:()=>{}} as unknown as Reply;
+  })} as unknown as Link;
+  const m2=new LeafLinks();
+  const fStalled=runner.fork(m2.linked(`workspace/${ingress}`,linkPostStalled,endpoint));
+  let fRepl:Fiber.Fiber<void,CoreError>|null=null;
+  try {
+    await runner.run(Queue.take(readingStalled));
+    Queue.offerUnsafe(eventsStalled,new TextEncoder().encode(JSON.stringify(config)+"\n"));
+    await runner.run(Queue.take(readingStalled));
+    // Trigger a POST timeout so state.stalled becomes true while waiters === 0.
+    const pTimedOut=runner.fork(m2.prepare(`workspace/${target}`,endpoint));
+    await runner.run(Deferred.await(postEntered));
+    await time.pass(ATTACH_TIMEOUT_MS);
+    await assert.rejects(()=>runner.run(Fiber.join(pTimedOut)),/leaf attach timed out/);
+    // Push another SSE config on the POST-stalled owner; this must NOT wipe state.stalled.
+    Queue.offerUnsafe(eventsStalled,new TextEncoder().encode(JSON.stringify(config)+"\n"));
+    await runner.run(Queue.take(readingStalled));
+    // A replacement link arriving now must still see state.stalled === true and take over immediately.
+    fRepl=runner.fork(m2.linked(`workspace/${ingress2}`,linkRepl,endpoint));
+    await runner.run(Queue.take(readingRepl));
+    Queue.offerUnsafe(eventsRepl,new TextEncoder().encode(JSON.stringify(config)+"\n"));
+    await runner.run(Queue.take(readingRepl));
+    assert.equal(await runner.run(m2.prepare(`workspace/${target}`,endpoint)),scope);
+    assert.equal(signedOnRepl,1);
+  } finally {
+    await runner.run(Fiber.interrupt(fStalled));
+    if(fRepl)await runner.run(Fiber.interrupt(fRepl));
+  }
+});

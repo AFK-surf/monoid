@@ -933,6 +933,12 @@ pub fn floating_capsule_decorate(@view.View, sharing? : Bool, tint? : () -> Int6
 
 pub fn floating_host_lend(@view.View) -> Unit
 
+pub let floating_sheet_leave_ms : Double
+
+pub fn floating_sheet_moves(@view.View, @motion.NodeWay) -> Unit
+
+pub fn floating_sheet_nodes((@view.View, () -> Unit, () -> Bool) -> Unit, from~ : Anchor, w? : Double) -> Unit
+
 pub let floating_surface_gap : Double
 
 pub let floating_trigger_gap : Double

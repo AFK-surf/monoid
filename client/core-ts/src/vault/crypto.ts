@@ -2,7 +2,7 @@
 // in, an item's ciphertext, the recovery words. The stations check the same (station/src/vault/crypto.ts, on node's
 // crypto); both are tested on the same values (station/test/fixtures/vault-vectors.json).
 import { chacha20poly1305 } from "@noble/ciphers/chacha.js";
-import { x25519 } from "@noble/curves/ed25519.js";
+import { ed25519, x25519 } from "@noble/curves/ed25519.js";
 import { hkdf } from "@noble/hashes/hkdf.js";
 import { sha256 } from "@noble/hashes/sha2.js";
 import { wordlist } from "@scure/bip39/wordlists/english.js";
@@ -481,6 +481,54 @@ export function decrypt(key: Uint8Array, ct: string, context: string): Uint8Arra
 export function recoveryPair(entropy: Uint8Array): { pub: string; priv: Uint8Array } {
   const priv = hkdf(sha256, entropy, new Uint8Array(0), utf8("stillfail-vault-recovery/1"), 32);
   return { pub: boxPublic(priv), priv };
+}
+
+export const PERSON_RECOVERY_PUB_TAG = "stillfail-person-recovery-pub/1";
+export const PERSON_RECOVERY_SUCCEED_TAG = "stillfail-person-succeed/1";
+
+/// Per-workspace recovery tag (`t`, 64-hex) stored on `person:<sub>`. Omits the literal workspace id from personal-lock
+/// entries; Cloud (which already knows `(sub, ws)` membership) can still link `t` to a workspace.
+export function recoveryWsTag(sub: string, ws: string): string {
+  return hex(sha256(utf8(`stillfail-person-recovery-ws/1:${sub}:${ws}`)));
+}
+
+/// The Ed25519 signing key pair derived from the 24 recovery words' entropy (attests `recovery_pub` and
+/// `recovery_succeeds` on `person:<sub>` for per-workspace post-replace recovery without trusting Cloud).
+export function recoverySignPair(entropy: Uint8Array): { pub: string; seed: Uint8Array } {
+  const seed = hkdf(sha256, entropy, new Uint8Array(0), utf8("stillfail-vault-recovery-sign/1"), 32);
+  return { pub: `ed25519:${hex(ed25519.getPublicKey(seed))}`, seed };
+}
+
+/// Signs `recovery_pub` on `person:<sub>` (`seq >= 1`) binding `(sub, wsTag, genesis, pub)` to the 24-word private key.
+export function signPersonRecoveryPub(seed: Uint8Array, sub: string, wsTag: string, genesis: string): string {
+  const pub = `ed25519:${hex(ed25519.getPublicKey(seed))}`;
+  const digest = sha256(utf8(canonical({ v: 1, sub, t: wsTag, genesis, pub })));
+  return hex(ed25519.sign(concat(utf8(`${PERSON_RECOVERY_PUB_TAG}\0`), digest), seed));
+}
+
+/// Signs `recovery_succeeds` on `person:<sub>` (`seq >= 1`) proving `newRoot` supersedes `prevRoot` under `(sub, wsTag)`.
+export function signPersonSucceed(seed: Uint8Array, sub: string, wsTag: string, prevRoot: string, newRoot: string): string {
+  const digest = sha256(utf8(canonical({ v: 1, sub, t: wsTag, root: prevRoot, genesis: newRoot })));
+  return hex(ed25519.sign(concat(utf8(`${PERSON_RECOVERY_SUCCEED_TAG}\0`), digest), seed));
+}
+
+/// Deterministic replacement DEK for post-replace 24-word re-anchoring: binds both the 24-word entropy (unknown to
+/// compromised old devices) and the previous epoch's DEK so concurrent recoveries on partitioned stations from the
+/// same epoch derive the exact same `nextEpoch` key and never orphan items across tie-breaks.
+export function recoveryNextKey(
+  entropy: Uint8Array,
+  oldKey: Uint8Array,
+  ws: string,
+  vault: string,
+  nextEpoch: number,
+): Uint8Array {
+  return hkdf(
+    sha256,
+    concat(entropy, oldKey),
+    new Uint8Array(0),
+    utf8(`stillfail-vault-recover-key/1\0${ws}\0${vault}\0${nextEpoch}`),
+    32,
+  );
 }
 
 /// 32 bytes as BIP-39's 24 English words (the last carries 8 bits of their sha256).

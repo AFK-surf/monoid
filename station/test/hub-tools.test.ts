@@ -2142,6 +2142,76 @@ test("station_* reach the transport, pretty-printed; adb_devices and feedback_se
   await r.close();
 });
 
+/// A target station as station_task's run meets it: a key prepared again with the same inputs is nothing new, with
+/// others refused; a key starts once (`launched` counts what really began); `syncing` starts answer that the directory
+/// is still syncing first.
+function taskTarget(syncing = 0) {
+  const calls: string[] = [];
+  const specs = new Map<string, string>();
+  const started = new Set<string>();
+  let launched = 0;
+  const remote = {
+    tool: async (_name: string, _session: string, given: Json) => {
+      const args = given as Record<string, unknown>;
+      calls.push(`${String(args.action)}:${String(args.key)}`);
+      const key = String(args.key);
+      if (args.action === "prepare") {
+        const spec = JSON.stringify([args.command, args.name ?? null, args.dir ?? null]);
+        if (specs.has(key) && specs.get(key) !== spec) throw new Error("task key already used with different inputs; choose a new key for new work");
+        specs.set(key, spec);
+        return { key, prepared: true };
+      }
+      if (args.action === "start") {
+        if (!specs.has(key)) throw new Error("unknown task");
+        if (syncing > 0) {
+          syncing--;
+          return { key, syncing: true, note: "call start again with the same key" };
+        }
+        if (!started.has(key)) launched++;
+        started.add(key);
+        return { key, started: true };
+      }
+      return { key, state: "running" };
+    },
+  } as unknown as Remote;
+  return { remote, calls, launched: () => launched };
+}
+
+test("station_task run prepares then starts one key, once however often it is run", async () => {
+  const t = taskTarget();
+  const task = remoteTools(t.remote).find((x) => x.name === "station_task")!;
+  const args = { station: "b", key: "build", action: "run", command: "make", name: "build" };
+  assert.deepEqual(JSON.parse(await task.run("s", args)), { key: "build", started: true });
+  assert.deepEqual(t.calls, ["prepare:build", "start:build"]);
+  // Run again with the same inputs (an uncertain answer): nothing new, and the task does not begin twice.
+  await task.run("s", args);
+  assert.deepEqual(t.calls, ["prepare:build", "start:build", "prepare:build", "start:build"]);
+  assert.equal(t.launched(), 1);
+  // Another command under the same key is refused at prepare, and nothing is started.
+  await assert.rejects(task.run("s", { ...args, command: "make clean" }), /task key already used with different inputs/);
+  assert.deepEqual(t.calls.slice(4), ["prepare:build"]);
+  assert.equal(t.launched(), 1);
+  // prepare and start go to the program as they did.
+  await task.run("s", { ...args, key: "two", action: "prepare" });
+  assert.deepEqual(JSON.parse(await task.run("s", { ...args, key: "two", action: "start" })), { key: "two", started: true });
+  assert.deepEqual(t.calls.slice(5), ["prepare:two", "start:two"]);
+  // run needs a key and a command, asked before anything.
+  await assert.rejects(task.run("s", { ...args, key: "" }), /key is required for run/);
+  await assert.rejects(task.run("s", { ...args, command: " " }), /command is required for run/);
+  assert.equal(t.calls.length, 7);
+});
+
+test("station_task run gives back that its directory still syncs, and run again with the key starts it once", async () => {
+  const t = taskTarget(1);
+  const task = remoteTools(t.remote).find((x) => x.name === "station_task")!;
+  const args = { station: "b", key: "test", action: "run", command: "pnpm test", name: "test", dir: "/work" };
+  assert.deepEqual(JSON.parse(await task.run("s", args)), { key: "test", syncing: true, note: "call start again with the same key" });
+  assert.equal(t.launched(), 0);
+  assert.deepEqual(JSON.parse(await task.run("s", args)), { key: "test", started: true });
+  assert.deepEqual(t.calls, ["prepare:test", "start:test", "prepare:test", "start:test"]);
+  assert.equal(t.launched(), 1);
+});
+
 test("a sender's first line does not construct a summary or count the chat's growing history", async () => {
   const r = new Rig({ link: true });
   try {
