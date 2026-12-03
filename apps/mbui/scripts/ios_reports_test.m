@@ -2,6 +2,8 @@
 // JSONRepresentation have it) turned into the `$exception` event PostHog is sent. Run on a Mac by
 // scripts/ios-reports-test.sh (Foundation's alone: no MetricKit, no device).
 #define SF_REPORTS_PURE 1
+#define SF_REPORTS_CAPTURE_TEST 1
+#include <pthread.h>
 #include "../src/host/apple_reports.m"
 
 static int failed;
@@ -187,7 +189,93 @@ int main(void) {
 
     NSDictionary *wd_ios = sf_report_event(@{@"kind" : @"watchdog_hang", @"at" : @1794030000500.0, @"hang_ms" : @2100}, wd_rid, @"108123", const_here());
     SAME(wd_ios[@"properties"][@"$exception_fingerprint"], @"ios:MainThreadHang:watchdog");
+    CHECK(wd_ios[@"properties"][@"frames"] == nil);
+    CHECK(wd_ios[@"properties"][@"trace"] == nil);
     CHECK(sf_report_event(@{@"kind" : @"watchdog_hang", @"at" : @0, @"hang_ms" : @0}, wd_rid, @"108123", mac_here) == nil);
+
+    // watchdog_hang with captured frames: emits frames, trace (with optional symbol), and top-6 fingerprint
+    {
+      NSMutableArray *many = [NSMutableArray array];
+      for (int i = 0; i < 8; i++) {
+        NSMutableDictionary *f = [@{
+          @"binary" : i == 0 ? @"libsystem_kernel.dylib" : @"mbui",
+          @"offset" : @(0x1000 + i * 0x10),
+          @"address" : @(0x100001000ULL + (unsigned long long)(i * 0x10)),
+          @"uuid" : i == 0 ? KERNEL_UUID : APP_UUID,
+        } mutableCopy];
+        if (i == 0) f[@"symbol"] = @"__psynch_mutexwait";
+        [many addObject:f];
+      }
+      // Malformed entries (missing binary / wrong type) are silently ignored
+      [many addObject:@{@"offset" : @123}];
+      [many addObject:@"not-a-dict"];
+      NSDictionary *wd_st = sf_report_event(
+          @{@"kind" : @"watchdog_hang", @"at" : @1794030000500.0, @"hang_ms" : @2350, @"frames" : many},
+          wd_rid, @"108123", const_here());
+      CHECK(wd_st != nil);
+      CHECK([NSJSONSerialization isValidJSONObject:wd_st]);
+      NSDictionary *wp = wd_st[@"properties"];
+      NSArray *wf = wp[@"frames"];
+      SAME(@(wf.count), @8);
+      SAME(wf[0][@"binary"], @"libsystem_kernel.dylib");
+      SAME(wf[0][@"symbol"], @"__psynch_mutexwait");
+      CHECK(wf[1][@"symbol"] == nil);
+      SAME(wp[@"$exception_fingerprint"],
+           @"ios:MainThreadHang:libsystem_kernel.dylib + 0x1000|mbui + 0x1010|mbui + 0x1020|mbui + 0x1030|mbui + 0x1040|mbui + 0x1050");
+      NSString *wt = wp[@"trace"];
+      CHECK([wt hasPrefix:@"the main thread did not respond for 2.4 s\nMain thread:\n0   libsystem_kernel.dylib"]);
+      CHECK([wt containsString:@"__psynch_mutexwait"]);
+      CHECK([wt containsString:@"7   mbui"]);
+    }
+
+    // Live Mach stack capture + symbolication on a blocked worker thread (verifies zero-deadlock capture & resume)
+    {
+      // Capturing current thread is refused (returns 0, never self-suspends)
+      uintptr_t self_addrs[4];
+      mach_port_t self_thr = mach_thread_self();
+      CHECK(sf_wd_capture_addrs(self_thr, self_addrs, 4) == 0);
+      mach_port_deallocate(mach_task_self(), self_thr);
+
+      dispatch_semaphore_t ready = dispatch_semaphore_create(0);
+      dispatch_semaphore_t release = dispatch_semaphore_create(0);
+      __block mach_port_t worker_port = MACH_PORT_NULL;
+      dispatch_queue_t q = dispatch_queue_create("sf-wd-capture-test", DISPATCH_QUEUE_SERIAL);
+      dispatch_async(q, ^{
+        worker_port = mach_thread_self();
+        dispatch_semaphore_signal(ready);
+        dispatch_semaphore_wait(release, DISPATCH_TIME_FOREVER);
+      });
+      CHECK(dispatch_semaphore_wait(ready, dispatch_time(DISPATCH_TIME_NOW, 5LL * NSEC_PER_SEC)) == 0);
+      CHECK(worker_port != MACH_PORT_NULL);
+
+      uintptr_t addrs[64];
+      size_t depth = sf_wd_capture_addrs(worker_port, addrs, 64);
+      dispatch_semaphore_signal(release);
+      // Drain worker before deallocating port
+      dispatch_sync(q, ^{});
+      mach_port_deallocate(mach_task_self(), worker_port);
+
+      CHECK(depth >= 2);
+      NSArray<NSDictionary *> *sym_frames = sf_wd_symbolize_addrs(addrs, depth);
+      SAME(@(sym_frames.count), @(depth));
+      CHECK([sf_string(sym_frames[0][@"binary"]) length] > 0);
+      CHECK([sym_frames[0][@"address"] unsignedLongLongValue] != 0);
+      BOOL saw_uuid = NO;
+      for (NSDictionary *f in sym_frames) {
+        if ([sf_string(f[@"uuid"]) length] == 36) {
+          saw_uuid = YES;
+          break;
+        }
+      }
+      CHECK(saw_uuid);
+      NSDictionary *live_ev = sf_report_event(
+          @{@"kind" : @"watchdog_hang", @"at" : @1794030000500.0, @"hang_ms" : @2150, @"frames" : sym_frames},
+          wd_rid, @"108123", mac_here);
+      CHECK(live_ev != nil);
+      CHECK([NSJSONSerialization isValidJSONObject:live_ev]);
+      CHECK([live_ev[@"properties"][@"trace"] containsString:@"Main thread:\n"]);
+      CHECK([live_ev[@"properties"][@"$exception_fingerprint"] hasPrefix:@"macos:MainThreadHang:"]);
+    }
 
     // watchdog state machine: normal ticks, background reset, >=2s & 2-miss trigger, dedup within stall, 5/10min cap
     sf_wd_state wd;

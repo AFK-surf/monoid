@@ -5,6 +5,9 @@
 // (CI: `pion-ui-check` on Linux, `pion-app-host-windows` with clang for x86_64-pc-windows-msvc).
 
 #define SF_REPORTS_PURE
+#ifdef _WIN32
+#define SF_WIN_CAPTURE_TEST 1
+#endif
 #include "stillfail_reports_win.c"
 
 static int bad = 0;
@@ -251,7 +254,39 @@ static void test_exception_names_and_crash_json(void) {
   check("wd batch hang_ms", wbatch && strstr(wbatch, "\"hang_ms\":3100") != NULL);
   check("wd batch type", wbatch && strstr(wbatch, "\"type\":\"MainThreadHang\"") != NULL);
   check("wd batch mechanism", wbatch && strstr(wbatch, "\"type\":\"watchdog\"") != NULL);
+  check("wd batch frameless omits frames", wbatch && strstr(wbatch, "\"frames\":[") == NULL);
+  check("wd batch frameless omits trace", wbatch && strstr(wbatch, "\"trace\":") == NULL);
   free(wbatch);
+
+  // watchdog_hang record with captured frames: roundtrip, top-6 fingerprint, frames & trace in batch
+  sf_win_crash_rec wdf;
+  memset(&wdf, 0, sizeof wdf);
+  snprintf(wdf.kind, sizeof wdf.kind, "watchdog_hang");
+  snprintf(wdf.uuid, sizeof wdf.uuid, "bbbbbbbb-cccc-4ddd-8eee-ffffffffffff");
+  snprintf(wdf.at, sizeof wdf.at, "2026-12-03T03:18:48.000Z");
+  wdf.hang_ms = 2501;
+  wdf.frame_count = 8;
+  for (size_t i = 0; i < 8; i++) {
+    snprintf(wdf.frames[i].module, sizeof wdf.frames[i].module, i == 0 ? "ntdll.dll" : "stillfail.exe");
+    wdf.frames[i].offset = 0x1000u + (uint64_t)(i * 0x10u);
+  }
+  size_t wfn = sf_win_write_crash_json_buf(&wdf, json_buf, sizeof json_buf);
+  check("watchdog frames json written", wfn > 0);
+  sf_win_crash_rec wfp;
+  check("watchdog frames json parse ok", sf_win_parse_crash_json(json_buf, &wfp) == 1);
+  check("wfp frame_count", wfp.frame_count == 8);
+  check_eq("wfp frame 0 mod", wfp.frames[0].module, "ntdll.dll");
+  check("wfp frame 7 off", wfp.frames[7].offset == 0x1070u);
+  sf_win_build_crash_fingerprint(&wfp, fp, sizeof fp);
+  check_eq("wfp top-6 fingerprint", fp,
+           "windows:MainThreadHang:ntdll.dll + 0x1000|stillfail.exe + 0x1010|stillfail.exe + 0x1020|stillfail.exe + 0x1030|stillfail.exe + 0x1040|stillfail.exe + 0x1050");
+  char *wfbatch = sf_win_build_batch_crash("phc_key", "acct-1", &wfp, here);
+  check("wfp batch non-null", wfbatch != NULL);
+  check("wfp batch frames", wfbatch && strstr(wfbatch, "\"frames\":[{\"binary\":\"ntdll.dll\",\"offset\":4096}") != NULL);
+  check("wfp batch trace header", wfbatch && strstr(wfbatch, "\"trace\":\"the main thread did not respond for 2.5 s\\nMain thread:\\n0   ntdll.dll + 0x1000\\n") != NULL);
+  check("wfp batch fp", wfbatch && strstr(wfbatch, "\"$exception_fingerprint\":\"windows:MainThreadHang:ntdll.dll + 0x1000|stillfail.exe + 0x1010|stillfail.exe + 0x1020|stillfail.exe + 0x1030|stillfail.exe + 0x1040|stillfail.exe + 0x1050\"") != NULL);
+  check("wfp batch error level", wfbatch && strstr(wfbatch, "\"$exception_level\":\"error\"") != NULL);
+  free(wfbatch);
 
   // Invalid crash JSON rejected
   check("reject bad kind", sf_win_parse_crash_json("{\"kind\":\"other\",\"uuid\":\"u\",\"at\":\"t\"}", &parsed) == 0);
@@ -359,6 +394,70 @@ static void test_utf8_slices(void) {
   free(d);
 }
 
+#ifdef _WIN32
+typedef struct {
+  HANDLE ready_ev;
+  HANDLE release_ev;
+  volatile int sink;
+} sf_test_wd_worker;
+
+#ifdef _MSC_VER
+__declspec(noinline)
+#else
+__attribute__((noinline))
+#endif
+static void sf_test_wd_block_inner(sf_test_wd_worker *w) {
+  SetEvent(w->ready_ev);
+  WaitForSingleObject(w->release_ev, 5000);
+  w->sink += 1;
+}
+
+static DWORD WINAPI sf_test_wd_worker_proc(LPVOID lp) {
+  sf_test_wd_worker *w = (sf_test_wd_worker *)lp;
+  sf_test_wd_block_inner(w);
+  return (DWORD)w->sink;
+}
+
+static void test_watchdog_live_capture(void) {
+  sf_win_frame self_frames[4];
+  check("live capture refuses self", sf_win_capture_thread_frames(GetCurrentThreadId(), self_frames, 4) == 0);
+
+  sf_test_wd_worker w;
+  w.ready_ev = CreateEventW(NULL, TRUE, FALSE, NULL);
+  w.release_ev = CreateEventW(NULL, TRUE, FALSE, NULL);
+  w.sink = 0;
+  check("live capture events created", w.ready_ev != NULL && w.release_ev != NULL);
+  if (!w.ready_ev || !w.release_ev) return;
+
+  DWORD worker_tid = 0;
+  HANDLE th = CreateThread(NULL, 0, sf_test_wd_worker_proc, &w, 0, &worker_tid);
+  check("live capture worker created", th != NULL && worker_tid != 0);
+  if (th) {
+    check("live capture worker ready", WaitForSingleObject(w.ready_ev, 5000) == WAIT_OBJECT_0);
+    Sleep(20);
+    sf_win_frame captured[SF_WIN_MAX_FRAMES];
+    memset(captured, 0, sizeof captured);
+    size_t depth = sf_win_capture_thread_frames(worker_tid, captured, SF_WIN_MAX_FRAMES);
+    SetEvent(w.release_ev);
+    check("live capture worker exited", WaitForSingleObject(th, 5000) == WAIT_OBJECT_0);
+    CloseHandle(th);
+
+    check("live capture depth >= 2", depth >= 2);
+    check("live capture frame 0 module", depth > 0 && captured[0].module[0] != '\0');
+    int saw_exe = 0;
+    for (size_t i = 0; i < depth; i++) {
+      if (strstr(captured[i].module, ".exe") != NULL || strstr(captured[i].module, ".EXE") != NULL) {
+        saw_exe = 1;
+        break;
+      }
+    }
+    check("live capture includes test exe caller", saw_exe);
+  }
+  CloseHandle(w.ready_ev);
+  CloseHandle(w.release_ev);
+}
+#endif
+
 int main(void) {
   test_utf8_slices();
   test_json_escape();
@@ -368,6 +467,9 @@ int main(void) {
   test_reports_json_roundtrip();
   test_exception_names_and_crash_json();
   test_watchdog_state();
+#ifdef _WIN32
+  test_watchdog_live_capture();
+#endif
   if (!bad) printf("stillfail_reports_win_test: ok\n");
   return bad;
 }
