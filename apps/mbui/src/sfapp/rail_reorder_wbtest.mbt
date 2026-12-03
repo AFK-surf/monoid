@@ -965,3 +965,89 @@ test "a key held as its list has it no more (hidden, taken out): set down, the o
   t.run_for(@ui.move_most_ms)
   @sfdesk.wide.editing.set(false)
 }
+
+///|
+test "the first of three workspaces held as the last is hidden and shown again, in short windows the list fits or no more as it does: under the hand all along; let go, the slot nearest where it is drawn" {
+  for h in [500.0, 550.0, 600.0, 800.0] {
+    let calls : Array[Made] = []
+    let srcs : Array[Source] = []
+    // (screen modes hold three workspaces: 星火工作室 (ws1, in view), another 星火工作室 (ws-1), 个人 (ws2))
+    let t = wide_tester(calls, mode="screen-live", h~, before=fn(s) { srcs.push(s) })
+    t.host_says_finger(Some(false))
+    t.run_for(@ui.move_most_ms)
+    let src = srcs[0]
+    let (sx, sy) = rr_mid(t, "星火工作室")
+    let last = rr_mid(t, "个人").1
+    let middle = (sy + last) / 2.0
+    // held down to just past the middle slot
+    let down = middle - sy + 4.0
+    t.move_to(sx, sy)
+    t.frame()
+    t.touch_at(0, sx, sy, t.time())
+    t.frame()
+    for d in rr_line((0.0, 0.0), (0.0, down), 10) {
+      t.touch_at(1, sx, sy + d.1, t.time())
+      t.frame()
+    }
+    assert_eq(@sfdesk.rail_lifted.get(), "ws1", msg="\{h}: lifted")
+    let held = rr_mid(t, "星火工作室").1
+    let mut most = 0.0
+    t.each_frame(Some(fn() { most = dmax(most, (rr_mid(t, "星火工作室").1 - held).abs()) }))
+    for hidden in [true, false] {
+      (src.call)("prefs.set", { "hiddenWorkspaces": { "ws2": if hidden { Json::boolean(true) } else { Json::null() } } }, fn(_) {  })
+      t.run_shown(100.0)
+    }
+    t.run_shown(@ui.move_most_ms * 2.0)
+    t.each_frame(None)
+    assert_true(most < 0.5, msg="\{h}: held drawn \{most} off the hand as 个人 was hidden and shown")
+    t.touch_at(2, sx, sy + down, t.time())
+    t.run_for(@ui.move_most_ms * 2.0)
+    assert_eq(rr_ws_order(calls), Some(["ws-1", "ws1", "ws2"]), msg="\{h}: kept in the middle slot")
+  }
+}
+
+///|
+test "a workspace let go, lifted again before its order is kept, then refused: those that made way for it make way still, under the hand" {
+  let calls : Array[Made] = []
+  let held : Array[(Bool) -> Unit] = []
+  let t = rr_held_tester(calls, held)
+  let (top, foot) = (rr_mid(t, "星火工作室").1, rr_mid(t, "个人").1)
+  let (sx, sy) = rr_mid(t, "个人")
+  t.move_to(sx, sy)
+  t.frame()
+  t.touch_at(0, sx, sy, t.time())
+  t.frame()
+  for d in rr_line((0.0, 0.0), (0.0, -36.0), 12) {
+    t.touch_at(1, sx, sy + d.1, t.time())
+    t.frame()
+  }
+  t.touch_at(2, sx, sy - 36.0, t.time())
+  t.run_for(@ui.move_most_ms)
+  assert_eq((rr_mid(t, "个人").1, rr_mid(t, "星火工作室").1), (top, foot), msg="glided into the first slot")
+  // lifted again where it is drawn, held still past the slop
+  t.move_to(sx, top)
+  t.frame()
+  t.touch_at(0, sx, top, t.time())
+  t.frame()
+  for d in rr_line((0.0, 0.0), (0.0, 8.0), 4) {
+    t.touch_at(1, sx, top + d.1, t.time())
+    t.frame()
+  }
+  let hand = rr_mid(t, "个人").1
+  for h in held {
+    h(false)
+  }
+  held.clear()
+  let mut most = 0.0
+  let mut off = 0.0
+  t.each_frame(Some(fn() {
+    most = dmax(most, (rr_mid(t, "星火工作室").1 - foot).abs())
+    off = dmax(off, (rr_mid(t, "个人").1 - hand).abs())
+  }))
+  t.run_shown(@ui.move_most_ms * 2.0)
+  t.each_frame(None)
+  assert_true(off < 0.5, msg="个人 drawn \{off} off the hand")
+  assert_true(most < 0.5, msg="星火工作室 moved \{most} out of the slot it made way to, under the held one")
+  t.touch_at(2, sx, top + 8.0, t.time())
+  t.run_for(@ui.move_most_ms * 2.0)
+}

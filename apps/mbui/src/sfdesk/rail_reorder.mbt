@@ -63,9 +63,8 @@ priv struct RailReorder {
   side : Double
   save : (String, Int, (Bool) -> Unit) -> Unit
   // (what the list is of (the workspace whose rail it is: "" one list ever), followed: a key held as it changes set
-  // down where it was, nothing kept; whether the list stands on its foot (a key come or gone moving those above it))
+  // down where it was, nothing kept)
   scope : () -> String
-  from_foot : Bool
   rows : Map[String, RailMovedRow]
   // (each key's way, made as its row is or as its key asks for it first (RailReorder::solid, its ground's binding made
   // before its row is told): the row's)
@@ -105,7 +104,6 @@ fn RailReorder::new(
   side~ : Double,
   save~ : (String, Int, (Bool) -> Unit) -> Unit,
   scope? : () -> String = fn() { "" },
-  from_foot? : Bool = false,
 ) -> RailReorder {
   let rr : RailReorder = {
     host,
@@ -116,7 +114,6 @@ fn RailReorder::new(
     side,
     save,
     scope,
-    from_foot,
     rows: Map([]),
     ways: Map([]),
     held: @signals.signal("", same=fn(a, b) { a == b }),
@@ -136,10 +133,6 @@ fn RailReorder::new(
     vh: 0.0,
     edge_off: fn() {  },
   }
-  // (the order come back, or changed by another: each row's way moved by as much as its slot moved, in that change)
-  // (or another list in its place (another workspace's rail): a key held set down where it was, nothing kept; one
-  // reaction for both, so a switch that brings another order is told as the switch it is)
-  host.reacts(fn() { (scope(), order()) }, at_start=false, fn(now) { rr.rebase(now.1) })
   // (let go anywhere: a key held still and let go, not moved, its menu or its press)
   host.reacts(fn() { host.window_held() }, at_start=false, fn(down) {
     if !down {
@@ -157,6 +150,15 @@ fn RailReorder::new(
   })
   |> ignore
   rr
+}
+
+///|
+/// Its order followed, told once its rows are made (after the structure that makes them, so a change is told it as the
+/// column lays it out: RailReorder::relaid): the order come back, or changed by another, each row's way moved by as much
+/// as its slot moved in that change; or another list in its place (another workspace's rail), a key held set down where
+/// it was, nothing kept. One reaction for both, so a switch that brings another order is told as the switch it is.
+fn RailReorder::follow_order(self : RailReorder) -> Unit {
+  self.host.reacts(fn() { ((self.scope)(), (self.order)()) }, at_start=false, fn(now) { self.rebase(now.1) })
 }
 
 ///|
@@ -484,9 +486,18 @@ fn RailReorder::drop(
   if to != from {
     (self.save)(id, to, fn(ok) {
       // (not kept: each back to its slot, from where it is drawn)
+      // (one held meanwhile, lifted again or another: those between its slot and where the hand has it making way
+      // for it still, the rest back in theirs)
       if !ok {
-        for _, r in self.rows {
-          r.way.go(r.row, 0.0, @motion.move_damped)
+        match self.rows.get(self.held.untracked()) {
+          Some(h) => {
+            let s = self.scroll.at(h.row.tree)
+            self.make_way(self.held.untracked(), self.slot_of(self.offset_at(s)))
+          }
+          None =>
+            for _, r in self.rows {
+              r.way.go(r.row, 0.0, @motion.move_damped)
+            }
         }
       }
     })
@@ -517,17 +528,10 @@ fn RailReorder::rebase(self : RailReorder, now : Array[String]) -> Unit {
   let held = self.held.untracked()
   let same_keys = was.length() == now.length() && was.iter().all(fn(k) { now.contains(k) })
   if !same_keys {
-    // (where the held key's slot is: counted from the list's foot while it stands on it, a key come or gone above
-    // moving those above it; else from its top)
-    match (was.search(held), now.search(held)) {
-      (Some(i), Some(j)) if held != "" => {
-        let foot = self.from_foot && !@signals.untracked(fn() { self.scroll.goes() })
-        let place = fn(k : Int, n : Int) { if foot { k - n } else { k } }
-        let shift = (place(j, now.length()) - place(i, was.length())).to_double() * self.pitch
-        self.k0 = self.k0 + shift
-        self.lead = self.lead - shift
-        self.from = j
-      }
+    // (where the held key's slot is now: where the column lays its row out with what else came or went (the ＋, what
+    // scrolls it fitting the list or no more, its foot), read of the layout, never worked out from pitches)
+    match (self.rows.get(held), now.search(held)) {
+      (Some(r), Some(j)) if held != "" => self.relaid(r.row, j)
       _ => ()
     }
     for id, r in self.rows {
@@ -584,6 +588,26 @@ fn RailReorder::rebase(self : RailReorder, now : Array[String]) -> Unit {
       None => ()
     }
   }
+}
+
+///|
+/// The held key (row `row`) in slot `j` of an order with keys come or gone: where the hand has it stays where it is
+/// drawn, from where its row is laid out now and where what scrolls it is now (each as the layout has them as of this
+/// change: what scrolls it may have grown or shrunk as the list came to fit it or no more).
+fn RailReorder::relaid(self : RailReorder, row : @view.View, j : Int) -> Unit {
+  // (where the hand has it, in the window: as it is drawn whatever what scrolls it is scrolled to; where its row is
+  // laid out now, the offset it is drawn off by as yet (where the hand had it, in the order before) taken out of it)
+  let at = self.k0 + self.lead
+  let s = self.scroll.at(row.tree)
+  let off = @signals.untracked(fn() { self.offset_at(s) })
+  let (_, ky, _, _) = row.laid_window_now()
+  let (_, vy, _, vh) = self.viewport.laid_window_now()
+  self.s0 = s
+  self.k0 = ky - off
+  self.lead = at - self.k0
+  self.vy = vy
+  self.vh = vh
+  self.from = j
 }
 
 ///|

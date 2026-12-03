@@ -238,6 +238,7 @@ fn rail_node(
               rail_place_node(item, src, tips, moved, place, added, at, under?, glass?=rail_glass)
             },
           )
+          moved.follow_order()
         })
         |> ignore
       })
@@ -849,8 +850,7 @@ fn rail_workspaces_node(
         let by_id = col.keyed_by(fn() { @sfbase.workspace_in_view(src).1 }, fn(x) { x.id })
         let here_is = col.selected(fn() { ws().map(fn(w) { w.id }) })
         // (put in another order by the hand, kept per device: @sfbase.move_workspace, into the slot of the one there)
-        // (standing on the rail's foot: one hidden or shown moves those above it)
-        let moved = RailReorder::new(col, cap, list, fn() { by_id.keys() }, pitch=rail_ws_pitch, side=rail_sq_side, from_foot=true, save=fn(id, to, done) {
+        let moved = RailReorder::new(col, cap, list, fn() { by_id.keys() }, pitch=rail_ws_pitch, side=rail_sq_side, save=fn(id, to, done) {
           guard @signals.untracked(fn() { by_id.keys() }).get(to) is Some(onto) else { return done(false) }
           @sfbase.move_workspace_told(src, id, onto, done)
         })
@@ -935,6 +935,7 @@ fn rail_workspaces_node(
             key.on_menu(fn(_) { wide.rail_menu.set(Some(("", Some(key.placed_window_now())))) }) |> ignore
           },
         )
+        moved.follow_order()
       })
       |> ignore
     })
