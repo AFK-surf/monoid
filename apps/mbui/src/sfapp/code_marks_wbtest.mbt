@@ -265,24 +265,15 @@ test "code viewer: Cmd+A selects all code without line numbers, copies full text
 }
 
 ///|
-test "a long log read in parts: Select All neither offered nor done till it is read through, then all of it" {
+test "a long log read in parts: Cmd+A reads on to its end, then picks all of it" {
   let t = named_tester("logs/build.log")
+  let reads = fn() { fix_fetches.filter(fn(f) { f.0 == "file.open" && field(Some(f.1), "kept") is None }).length() }
+  assert_eq(reads(), 1, msg="its first part alone")
   assert_false(t.ctx().field_focused())
-  assert_eq(t.edit_can() & @hostapi.text_menu_select_all, 0, msg="not offered while parts are still to come")
+  assert_true((t.edit_can() & @hostapi.text_menu_select_all) != 0, msg="offered: it reads on")
   t.key(@ui.key_code_select_all, mods=@ui.mod_cmd)
-  t.draw()
-  assert_false(@ui.picked_is_all())
-  assert_eq(t.ctx().selected_text(), "")
-  // read on to its end
-  for _ in 0..<600 {
-    if (t.edit_can() & @hostapi.text_menu_select_all) != 0 {
-      break
-    }
-    t.wheel(195.0, 400.0, 3000.0)
-  }
-  assert_true((t.edit_can() & @hostapi.text_menu_select_all) != 0, msg="offered once read through")
-  t.key(@ui.key_code_select_all, mods=@ui.mod_cmd)
-  t.draw()
+  t.run_for(@ui.move_most_ms)
+  assert_true(reads() > 1, msg="read on to its end")
   assert_true(@ui.picked_is_all())
   let lines = t.ctx().selected_text().split("\n").map(fn(l) { l.to_owned() }).to_array()
   assert_eq(lines.length(), 12000)

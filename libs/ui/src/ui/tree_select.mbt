@@ -134,28 +134,67 @@ let picked_spans_said : Map[SelKey, (@signals.Signal[(Int, Int)], @view.NodeId)]
 let picked_row_said : Map[(Int, @view.NodeId, Int), (@signals.Signal[Bool], @view.NodeId)] = Map([])
 
 ///|
-/// The documents picked whole by ⌘A (Edit › Select All: tree_select_all), by their scope's root (words_picked): the node
-/// that said so (words_select_all), what is copied of all of it, and whether it has all its words now.
+/// A document picked whole by ⌘A (words_select_all): the node that said so, what is copied of all of it, whether all of
+/// it is there now, and how more of it is read where it is not (none: it is all there, or nothing reads more).
+priv struct SelectAllDoc {
+  owner : @view.NodeId
+  all : () -> (String, String)
+  has_text : () -> Bool
+  read_on : (() -> Unit)?
+}
+
+///|
+/// The documents picked whole by ⌘A (Edit › Select All: tree_select_all), by their scope's root (words_picked).
 // kept across runs: let go with the node that said each (View::owns), all at once as a run begins (view_forget)
-let select_all_scopes : Map[@view.NodeId, (@view.NodeId, () -> (String, String), () -> Bool)] = Map([])
+let select_all_scopes : Map[@view.NodeId, SelectAllDoc] = Map([])
+
+///|
+/// The document ⌘A asked to pick whole while not all of it was there (words_select_all's `read_on`), and whether a
+/// finger asked: picked once all of it is (as its parts come: words_select_all), let go by a press, a key or what lets
+/// go of what is picked.
+// kept across runs: put back as a run begins (view_forget)
+let select_all_owed : Ref[(@view.NodeId, Bool)?] = Ref(None)
 
 ///|
 /// The words picked with the pointer in node `v`'s scope (words_picked: the one `v` is in, else `v`'s own) are a
-/// document's, picked whole by ⌘A (Ctrl+A) or Edit › Select All where no field has the keys, its rows out of sight
-/// too: `all` says what is copied of all of it (its words, as a drag over all of it copies them, and their HTML, ""
-/// none), asked once as it is picked; `has_text`, whether all of it is there to pick now (some words, and none still
-/// to come: a file read in parts picks nothing whole till it is read through), asked as the menu's item is told.
-pub fn words_select_all(v : @view.View, all : () -> (String, String), has_text? : () -> Bool = fn() { true }) -> Unit {
+/// document's, picked whole by ⌘A (Ctrl+A) or Edit › Select All, its rows out of sight too: `all` says what is copied of
+/// all of it (its words, as a drag over all of it copies them, and their HTML, "" none), asked once as it is picked;
+/// `has_text`, whether all of it is there to pick now (some words, and none still to come), asked as the menu's item
+/// is told. Where not all of it is there, ⌘A has `read_on` read more of it (its second; its first, how many parts have
+/// come, followed: asked again as each comes, till all of it is) and picks it whole once all of it is; with no
+/// `read_on`, it picks nothing.
+pub fn words_select_all(
+  v : @view.View,
+  all : () -> (String, String),
+  has_text? : () -> Bool = fn() { true },
+  read_on? : (() -> Int, () -> Unit),
+) -> Unit {
   let scope_id = v.lent(words_picks).unwrap_or_else(fn() { v.id() })
   let owner = v.id()
-  select_all_scopes[scope_id] = (owner, all, has_text)
+  select_all_scopes[scope_id] = { owner, all, has_text, read_on: read_on.map(fn(r) { r.1 }) }
   v.owns(fn() {
     match select_all_scopes.get(scope_id) {
-      Some((o, _, _)) if o == owner => select_all_scopes.remove(scope_id)
+      Some(d) if d.owner == owner => select_all_scopes.remove(scope_id)
       _ => ()
     }
   })
   |> ignore
+  // (as each part comes while ⌘A waits for all of it: picked once all of it is, else read on, select_all_owed)
+  match read_on {
+    Some((come, more)) =>
+      v.reacts(fn() { come() }, at_start=false, fn(_) {
+        match select_all_owed.val {
+          Some((s, finger)) if s == scope_id =>
+            if @signals.untracked(has_text) {
+              tree_select_all(scope_id, finger~) |> ignore
+            } else {
+              more()
+            }
+          _ => ()
+        }
+      })
+    None => ()
+  }
 }
 
 ///|
@@ -357,15 +396,10 @@ let select_all_pressed : Ref[@view.NodeId?] = Ref(None)
 /// The selection scope (words_picked) at window point (x, y): of what is there (Tree::drop_at), else of the frontmost
 /// document picked whole by ⌘A whose room holds it (words_select_all); none outside any.
 fn tree_press_scope(tree : @view.Tree, x : Double, y : Double) -> @view.NodeId? {
-  match tree.drop_at(x, y) {
-    Some(OnNode(id)) =>
-      match tree.view_of(id).bind(fn(v) { v.lent(words_picks) }) {
-        Some(s) => return Some(s)
-        None => ()
-      }
-    _ => ()
+  match tree_scope_hit(tree, x, y) {
+    Some(s) => Some(s)
+    None => tree_front_document(tree, at=Some((x, y)))
   }
-  tree_front_document(tree, at=Some((x, y)))
 }
 
 ///|
@@ -377,13 +411,7 @@ fn tree_front_document(tree : @view.Tree, at? : (Double, Double)? = None) -> @vi
   select_all_scopes.each(fn(sid, _) {
     guard tree.view_of(sid) is Some(v) && !v.shown_nowhere() && tree.allows(sid) else { return }
     match at {
-      Some((x, y)) => {
-        let (rx, ry, rw, rh) = v.rect()
-        let (bx0, by0, bx1, by1) = tree.seen_bounds(sid)
-        guard x >= dmax(rx, bx0) && x < dmin(rx + rw, bx1) && y >= dmax(ry, by0) && y < dmin(ry + rh, by1) else {
-          return
-        }
-      }
+      Some((x, y)) => if !tree_seen_holds(tree, v, x, y) { return }
       None => ()
     }
     let stack = tree.stack_of(sid)
@@ -417,12 +445,44 @@ fn tree_select_all_target(tree : @view.Tree) -> @view.NodeId? {
 }
 
 ///|
-/// Whether ⌘A picks a document whole now (Edit › Select All's item offered): there is one to pick and all of it is
-/// there (words_select_all's `has_text`).
-fn tree_select_all_can() -> Bool {
-  guard view_app.val is Some(tree) && tree_select_all_target(tree) is Some(sid) else { return false }
+/// The document ⌘A (Edit › Select All) picks whole over field `focus` that has the keys: the one the last press went
+/// down in (select_all_pressed), where the field is not in it (a chat's composer beside a file, which a press in the
+/// file leaves its focus, as ever: Ctx::select_press); none once the field is written in or pressed (those let go of
+/// select_all_pressed), or where it takes no input now.
+fn tree_select_all_over(tree : @view.Tree, focus : Int) -> @view.NodeId? {
+  guard select_all_pressed.val is Some(s) &&
+    select_all_scopes.contains(s) &&
+    tree_scope_live(s) &&
+    tree.allows(s) else {
+    return None
+  }
+  let field_scope = tree_said_ids.get(focus).bind(fn(id) { tree.view_of(id) }).bind(fn(v) { v.lent(words_picks) })
+  if field_scope == Some(s) {
+    None
+  } else {
+    Some(s)
+  }
+}
+
+///|
+/// The document ⌘A (Edit › Select All) picks whole now: over field `focus` where one has the keys
+/// (tree_select_all_over), else tree_select_all_target's.
+fn tree_select_all_now(c : Ctx, focus : Int) -> @view.NodeId? {
+  guard view_app.val is Some(tree) else { return None }
+  if c.editors.contains(focus) {
+    tree_select_all_over(tree, focus)
+  } else {
+    tree_select_all_target(tree)
+  }
+}
+
+///|
+/// Whether ⌘A picks a document whole now (Edit › Select All's item offered, field `focus` having the keys or none):
+/// there is one to pick, and all of it is there (words_select_all's `has_text`) or it reads on till it is (`read_on`).
+fn tree_select_all_can(c : Ctx, focus : Int) -> Bool {
+  guard tree_select_all_now(c, focus) is Some(sid) else { return false }
   match select_all_scopes.get(sid) {
-    Some((_, _, has_text)) => @signals.untracked(has_text)
+    Some(d) => d.read_on is Some(_) || @signals.untracked(d.has_text)
     None => false
   }
 }
@@ -433,9 +493,16 @@ fn tree_select_all_can() -> Bool {
 /// (picked_all_in), and what is copied of it all of it (words_select_all's `all`, asked once now). `finger`: picked by a
 /// finger, its handles and the system's text menu over it. Whether it was picked (none where it has nothing to pick).
 fn tree_select_all(scope : @view.NodeId, finger? : Bool = false) -> Bool {
-  guard view_app.val is Some(tree) && select_all_scopes.get(scope) is Some((_, all, has_text)) else { return false }
-  guard @signals.untracked(has_text) else { return false }
-  let (words, html) = @signals.untracked(all)
+  guard view_app.val is Some(tree) && select_all_scopes.get(scope) is Some(d) else { return false }
+  guard @signals.untracked(d.has_text) else {
+    // (not all of it there: read on, picked once it is, words_select_all)
+    guard d.read_on is Some(read_on) else { return false }
+    select_all_owed.val = Some((scope, finger))
+    @signals.untracked(read_on)
+    return true
+  }
+  select_all_owed.val = None
+  let (words, html) = @signals.untracked(d.all)
   guard words != "" else { return false }
   let laid = tree_sels(finger=true).filter(fn(t) { t.layer is TreeScope(_, within) && within == scope })
   picked_reset()
@@ -445,8 +512,43 @@ fn tree_select_all(scope : @view.NodeId, finger? : Bool = false) -> Bool {
   picked.finger = finger
   picked.all = Some((scope, words, html))
   pick_whole(laid, Map([]))
+  // (its ends its own, not those of the rows laid out now: a list's first or last row not made, an end past them)
+  guard tree.view_of(scope) is Some(sv) else { return true }
+  let place = tree_place_with_row(sv).0
+  let past = fn(last : Bool) -> SelSpot {
+    {
+      base: SelKey::Words(view_tree_made.val, scope.at, scope.gen, None, if last { "end" } else { "start" }),
+      off: 0,
+      at: place + [if last { 0x3fffffff } else { -1 }],
+      row_depth: -1,
+    }
+  }
+  if !tree_row_ends(tree, picked.from, false) {
+    picked.from = past(false)
+  }
+  if !tree_row_ends(tree, picked.to, true) {
+    picked.to = past(true)
+  }
   picked_told()
   true
+}
+
+///|
+/// Whether paragraph spot `s` is in the first (`last`: the last) row of the page's list it is in, or in none (all of
+/// what holds it laid out): where a document picked whole begins (ends) when it is the first (last) laid out.
+fn tree_row_ends(tree : @view.Tree, s : SelSpot, last : Bool) -> Bool {
+  match s.base {
+    NoSel => false
+    _ if s.row_depth < 0 => true
+    SelKey::Words(_, list_at, list_gen, Some(row), _) => {
+      let list = @view.NodeId::{ at: list_at, gen: list_gen }
+      match (tree.row_order_of(list, row), tree.rows_count_of(list)) {
+        (Some(k), Some(n)) => if last { k == n - 1 } else { k == 0 }
+        _ => false
+      }
+    }
+    _ => false
+  }
 }
 
 ///|
@@ -477,11 +579,7 @@ fn tree_sels(finger? : Bool = false) -> Array[SelTarget] {
             let x1 = dmin(x + c.w * s, bx1)
             let y1 = dmin(y + c.h * s, by1)
             let (hx0, hy0, hx1, hy1) = match v.lent(words_hit_boxes).bind(fn(bid) { tree.view_of(bid) }) {
-              Some(box_v) => {
-                let (rx, ry, rw, rh) = box_v.rect()
-                let (hbx0, hby0, hbx1, hby1) = tree.seen_bounds(box_v.id())
-                (dmax(rx, hbx0), dmax(ry, hby0), dmin(rx + rw, hbx1), dmin(ry + rh, hby1))
-              }
+              Some(box_v) => tree_seen_box(tree, box_v)
               None => (x0, y0, x1, y1)
             }
             if (hx1 <= hx0 || hy1 <= hy0) && (x1 <= x0 || y1 <= y0) {
@@ -588,20 +686,33 @@ fn tree_sel_at(x : Double, y : Double, finger? : Bool = false) -> SelTarget? {
 /// different `words_picked` scope (a sibling pane or an `apart=true` sub-scope).
 fn tree_in_scope(tree : @view.Tree, within : @view.NodeId, x : Double, y : Double) -> Bool {
   guard tree.view_of(within) is Some(v) && !v.shown_nowhere() && tree.allows(within) else { return false }
-  match tree.drop_at(x, y) {
-    Some(OnNode(hit_id)) =>
-      match tree.view_of(hit_id).bind(fn(hv) { hv.lent(words_picks) }) {
-        Some(hit_scope) => return hit_scope == within
-        None => ()
-      }
-    _ => ()
+  match tree_scope_hit(tree, x, y) {
+    Some(hit_scope) => hit_scope == within
+    None => tree_seen_holds(tree, v, x, y)
   }
+}
+
+///|
+/// The selection scope (words_picked) of what is at window point (x, y) (Tree::drop_at), if it is in one.
+fn tree_scope_hit(tree : @view.Tree, x : Double, y : Double) -> @view.NodeId? {
+  match tree.drop_at(x, y) {
+    Some(OnNode(id)) => tree.view_of(id).bind(fn(v) { v.lent(words_picks) })
+    _ => None
+  }
+}
+
+///|
+/// What of node `v`'s box is seen (its laid out box cut by what holds it: Tree::seen_bounds), in the window.
+fn tree_seen_box(tree : @view.Tree, v : @view.View) -> (Double, Double, Double, Double) {
   let (rx, ry, rw, rh) = v.rect()
-  let (bx0, by0, bx1, by1) = tree.seen_bounds(within)
-  let x0 = dmax(rx, bx0)
-  let y0 = dmax(ry, by0)
-  let x1 = dmin(rx + rw, bx1)
-  let y1 = dmin(ry + rh, by1)
+  let (bx0, by0, bx1, by1) = tree.seen_bounds(v.id())
+  (dmax(rx, bx0), dmax(ry, by0), dmin(rx + rw, bx1), dmin(ry + rh, by1))
+}
+
+///|
+/// Whether window point (x, y) is in what of node `v`'s box is seen (tree_seen_box).
+fn tree_seen_holds(tree : @view.Tree, v : @view.View, x : Double, y : Double) -> Bool {
+  let (x0, y0, x1, y1) = tree_seen_box(tree, v)
   x >= x0 && x < x1 && y >= y0 && y < y1
 }
 

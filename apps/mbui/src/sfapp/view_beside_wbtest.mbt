@@ -1765,3 +1765,26 @@ test "大屏: beside tab copy and mark on previewed image trigger whole fetch an
   assert_true(vw2.marks_after is None)
   assert_eq(t2.marks_drawn().length(), 1, msg="tab marks drawn once whole arrived")
 }
+
+///|
+test "大屏: a file's tab beside the chat: a press in it keeps the composer's focus, and ⌘A then picks the file whole; the composer written in, ⌘A its own again" {
+  let t = beside_tester(mode="chat-view-side")
+  let src = beside_src.val.unwrap()
+  assert_true(t.ctx().field_focused(), msg="the composer focused as the chat opens")
+  guard t.run_rects("发布前要做的").filter(fn(r) { r.0 > 640.0 }) is [(x, y, _, h), ..] else {
+    fail("the file's words not drawn in its tab")
+  }
+  t.tap(x + 4.0, y + h / 2.0)
+  t.draw()
+  assert_true(t.ctx().field_focused(), msg="the press keeps the composer's focus, as ever")
+  assert_true((t.edit_can() & @hostapi.text_menu_select_all) != 0, msg="Select All offered for the file")
+  t.key(@ui.key_code_select_all, mods=@ui.mod_cmd)
+  t.draw()
+  assert_true(@ui.picked_is_all(), msg="⌘A picked the file whole")
+  assert_true(t.ctx().selected_text().has_prefix("发布前要做的"), msg="\{t.ctx().selected_text()}")
+  let composer = @sfbase.writing(src, "ws1/st1:s-c1").field
+  t.type_text(".")
+  t.key(@ui.key_code_select_all, mods=@ui.mod_cmd)
+  t.draw()
+  assert_eq(composer.selection(), (0, composer.text().length()), msg="written in: ⌘A the composer's")
+}

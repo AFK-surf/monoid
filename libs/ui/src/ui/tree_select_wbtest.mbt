@@ -964,7 +964,7 @@ test "words_select_all: Cmd/Ctrl+A selects whole virtualized document, highlight
 
 
 ///|
-test "words_select_all works with hardware keyboard when pointing is Finger (e.g. iPad)" {
+test "words_select_all: ⌘A where no field has the keys picks a document whole while the pointing is a finger's" {
   let t = Tester::new(fn(_c) {  }, w=400.0, h=200.0, platform=2, pointing=Finger)
   t.check_looks(false)
   let look : @view.WordsLook = { size: 15.0, weight: 400, line: 22.0, wrap: true, tracking: @view.letters_own, balance: false, max_lines: 0 }
@@ -1177,7 +1177,7 @@ test "words_select_all: of two documents, ⌘A picks the one the last press went
 }
 
 ///|
-test "words_select_all: a press that picks in a document keeps a field's focus outside it (as before), and ⌘A then is the field's; let go, the document's; a modal over it, none" {
+test "words_select_all: a press that picks in a document keeps a field's focus outside it (as before); ⌘A the field's till then; let go, the document's; a modal over it, none" {
   let f = Field::new(text="composer draft")
   let modal = @signals.signal(false)
   let t = Tester::new(fn(_c) {  }, w=500.0, h=200.0)
@@ -1221,10 +1221,6 @@ test "words_select_all: a press that picks in a document keeps a field's focus o
   t.tap(480.0, 180.0)
   t.draw()
   assert_true(t.ctx().field_focused(), msg="the field keeps its focus through a press beside the words")
-  t.key(key_code_select_all, mods=mod_cmd)
-  t.draw()
-  assert_eq(f.selection(), (0, 14), msg="⌘A the field's while it has the keys")
-  assert_false(picked_is_all())
   // the field let go of: ⌘A the document's
   t.ctx().blur()
   t.draw()
@@ -1293,4 +1289,140 @@ test "words_copied: paragraphs copied whole as a drag over them copies them: on 
     "<h1>Title</h1><ul><li>one</li></ul><p><strong>bold</strong> end</p><table><tr><th>a</th><th>b</th></tr><tr><td>c</td></tr></table>",
   )
   assert_eq(words_copied([{ shape: None, runs: [plain("plain")], text: "plain" }]), ("plain", ""))
+}
+
+///|
+/// Whether every words node `nodes` shows that is drawn picked has its words in `copied`, and the rows `none` names are
+/// drawn picked by none: what is lit is what is copied.
+fn select_all_lit_copied(nodes : Map[Int, @view.View], copied : String, none : Array[Int]) -> Unit raise {
+  for i, node in nodes {
+    if !node.shown_nowhere() && node.runs_picked_now().0 < node.runs_picked_now().1 {
+      assert_true(copied.contains("line \{i} payload"), msg="row \{i} lit and copied")
+      assert_false(none.contains(i), msg="row \{i} not lit")
+    }
+  }
+}
+
+///|
+test "words_select_all: a finger's handle taken after its select all picks from where it is taken, no longer all: what is lit what is copied" {
+  let t = Tester::new(fn(_c) {  }, w=400.0, h=140.0, platform=2, pointing=Finger)
+  t.check_looks(false)
+  let place : @view.ListPlace[Int] = @view.ListPlace::new()
+  let nodes : Map[Int, @view.View] = Map([])
+  let whole = select_all_doc_text()
+  set_view_app(fn(root) { select_all_doc(root, place, nodes, all=Some(fn() { (whole, "") })) })
+  t.draw()
+  let (x, y, _, h) = t.rect_of("line 1 payload").unwrap()
+  t.press_at(x + 4.0, y + h / 2.0)
+  t.draw()
+  t.run_for(long_press_ms)
+  t.release(x + 4.0, y + h / 2.0)
+  t.draw()
+  t.key(key_select_all)
+  t.draw()
+  assert_true(picked_is_all())
+  // the start's drop (Android's: under the first line, left of the start: the document's start, row 0) taken down to
+  // row 2
+  let (sx, sy, _, sh) = t.rect_of("line 0 payload").unwrap()
+  let hx = sx - 12.5
+  let hy = sy + sh + 12.5
+  let (x2, y2, _, h2) = t.rect_of("line 2 payload").unwrap()
+  t.press_at(hx, hy)
+  t.draw()
+  t.move_to(hx - 10.0, hy + 10.0)
+  t.draw()
+  t.move_to(x2 - 10.0, y2 + h2 + 12.5)
+  t.draw()
+  t.release(x2 - 10.0, y2 + h2 + 12.5)
+  t.draw()
+  assert_false(picked_is_all(), msg="taken by the handle: no longer all")
+  let copied = t.ctx().selected_text()
+  assert_true(copied.has_prefix("line 2 payload"), msg="from where the handle went: \{copied}")
+  select_all_lit_copied(nodes, copied, [0, 1])
+  t.key(key_code_copy, mods=mod_cmd)
+  assert_eq(t.clipboard(), copied)
+}
+
+///|
+test "words_select_all: picked whole while scrolled, Shift+click goes from the document's start (none of it before the rows laid out known, so none of it picked), no longer all; what is lit what is copied" {
+  let t = Tester::new(fn(_c) {  }, w=400.0, h=140.0)
+  t.check_looks(false)
+  let place : @view.ListPlace[Int] = @view.ListPlace::new()
+  let nodes : Map[Int, @view.View] = Map([])
+  let whole = select_all_doc_text()
+  set_view_app(fn(root) { select_all_doc(root, place, nodes, all=Some(fn() { (whole, "") })) })
+  t.draw()
+  // (once laid out from its start, then scrolled down past it)
+  place.bring(25)
+  t.draw()
+  t.key(key_code_select_all, mods=mod_cmd)
+  t.draw()
+  assert_true(picked_is_all())
+  let (x, y, w, h) = t.rect_of("line 27 payload").unwrap()
+  t.hold_mods(mod_shift_key)
+  t.tap(x + w - 1.0, y + h / 2.0)
+  t.hold_mods(0)
+  t.frame()
+  assert_false(picked_is_all())
+  let copied = t.ctx().selected_text()
+  let lines = copied.split("\n").map(fn(l) { l.to_owned() }).to_array()
+  assert_eq(lines[lines.length() - 1], "line 27 payload")
+  // (the anchor the document's start, before every row: the first row laid out picked from its start, whole)
+  assert_true(spot_cmp(picked.from, picked.to) < 0 && picked.from.row_depth < 0, msg="anchored at the document's start")
+  assert_eq(lines[0], "line 25 payload")
+  select_all_lit_copied(nodes, copied, [])
+}
+
+///|
+test "words_select_all: a press in a document with a field outside it focused gives it ⌘A and the menu's Select All, the field keeping its focus; written in or pressed, the field's again" {
+  let f = Field::new(text="composer draft")
+  let t = Tester::new(fn(_c) {  }, w=500.0, h=200.0)
+  t.check_looks(false)
+  let look : @view.WordsLook = { size: 15.0, weight: 400, line: 22.0, wrap: true, tracking: @view.letters_own, balance: false, max_lines: 0 }
+  set_view_app(fn(root) {
+    root.box(fn(row) {
+      row.row(Is(true)).width(Is(Some(500.0))).height(Is(Some(200.0))) |> ignore
+      row.box(fn(left) {
+        left.width(Is(Some(220.0))).height(Is(Some(200.0))) |> ignore
+        words_picked(left)
+        field(left, f, placeholder="draft") |> ignore
+      })
+      |> ignore
+      row.box(fn(doc) {
+        doc.width(Is(Some(280.0))).height(Is(Some(200.0))).padding(Is((20.0, 20.0, 20.0, 20.0))) |> ignore
+        words_picked(doc, apart=true)
+        words_select_all(doc, fn() { ("alpha line\nbeta line", "") })
+        doc.box(fn(p) { p.words_runs(Is([plain("alpha line\nbeta line")]), ink=0x333333FFL, look~) |> ignore }) |> ignore
+      })
+      |> ignore
+    })
+    |> ignore
+  })
+  t.draw()
+  f.focus()
+  t.draw()
+  t.tap(480.0, 180.0)
+  t.draw()
+  assert_true(t.ctx().field_focused(), msg="the field keeps its focus")
+  assert_true((t.edit_can() & @hostapi.text_menu_select_all) != 0)
+  t.key(key_code_select_all, mods=mod_cmd)
+  t.draw()
+  assert_true(picked_is_all())
+  assert_eq(t.ctx().selected_text(), "alpha line\nbeta line")
+  t.key(key_code_copy, mods=mod_cmd)
+  assert_eq(t.clipboard(), "alpha line\nbeta line", msg="⌘C the document's, the field having none picked")
+  // written in: ⌘A the field's again
+  t.type_text("!")
+  t.key(key_code_select_all, mods=mod_cmd)
+  t.draw()
+  assert_eq(f.selection(), (0, f.text().length()), msg="written in: the field's")
+  // a press in the document again, then on the field: the field's
+  t.tap(480.0, 180.0)
+  t.draw()
+  let (fx, fy, fw, fh) = t.rect_of("draft").unwrap()
+  t.tap(fx + fw / 2.0, fy + fh / 2.0)
+  t.draw()
+  t.key(key_code_select_all, mods=mod_cmd)
+  t.draw()
+  assert_eq(f.selection(), (0, f.text().length()), msg="pressed: the field's")
 }

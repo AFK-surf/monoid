@@ -1102,6 +1102,7 @@ fn select_none() -> Unit {
 /// Nothing picked with the pointer, not told yet (picked_told): what picks anew starts from (select_none,
 /// tree_select_all).
 fn picked_reset() -> Unit {
+  select_all_owed.val = None
   picked.from = no_spot
   picked.to = no_spot
   picked.spans.clear()
@@ -1469,6 +1470,8 @@ fn sel_spot_at(laid : Array[SelTarget], x : Double, y : Double) -> (SelTarget, I
 /// those not laid out now (scrolled out of view) kept as they were while they lie between, let go once they do not
 /// (the one the press went down in kept, empty).
 fn Ctx::select_to(self : Ctx, x : Double, y : Double) -> Unit {
+  // (what the pointer picks now its own: a document picked whole no more, tree_select_all)
+  picked.all = None
   // (a finger's handle: the end where it was off the finger, not under it)
   let x = x + picked.grab_x
   let y = y + picked.grab_y
@@ -1803,7 +1806,6 @@ fn Ctx::select_press(self : Ctx, x : Double, y : Double, clicks : Int, mods? : I
     picked.dragging = true
     picked.word = None
     picked.snap = false
-    picked.all = None
     self.select_to(x, y)
     picked.list = outer_scroll(self, x, y)
     picked.across = across_scroll(self, x, y)

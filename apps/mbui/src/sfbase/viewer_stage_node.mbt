@@ -432,7 +432,7 @@ fn text_stage_node(parent : @view.View, stage : @view.View, src : Source, vw : V
   let told = @signals.signal(0)
   lines_stage_node(parent, stage, src, vw, kind, width, fn() { lines.length() }, fn(k) { lines[k] }, fn(k) { colored.get().get(k) }, fn() {
     cut
-  }, told, (fn() { words }, fn() { words != "" }))
+  }, told, (fn() { words }, fn() { words != "" }, None))
 }
 
 ///|
@@ -454,7 +454,7 @@ fn lines_stage_node(
   colored : (Int) -> Array[@ui.Run]?,
   cut : () -> String?,
   told : @signals.Signal[Int],
-  whole : (() -> String, () -> Bool),
+  whole : (() -> String, () -> Bool, (() -> Int, () -> Unit)?),
   near? : (Double, () -> Bool, () -> Unit),
 ) -> Unit {
   let code = kind != KText && kind != KCsv
@@ -493,8 +493,8 @@ fn lines_stage_node(
   }
   let shell = parent.box(fn(r) { r.over(Is(true)).row(Is(true)) |> ignore })
   let holds = shell.box(fn(h) { h.grow(Is(1.0)).basis(Is(Some(0.0))).min_width(Is(Some(0.0))) |> ignore })
-  // (picked whole by ⌘A, as `whole` says it is there: Viewer's select all)
-  @ui.words_select_all(holds, fn() { ((whole.0)(), "") }, has_text=whole.1)
+  // (picked whole by ⌘A, as `whole` says it is there, reading on till it is where it says how)
+  @ui.words_select_all(holds, fn() { ((whole.0)(), "") }, has_text=whole.1, read_on?=whole.2)
   shell.box(fn(g) { g.width(By(fn() { Some(side_room()) })) |> ignore }) |> ignore
   holds.scrolls_window(
     @view.Scroll::list(),
@@ -710,8 +710,13 @@ fn flow_stage_node(parent : @view.View, stage : @view.View, src : Source, vw : V
       }
     },
     told,
-    // (picked whole only once read through: what has come of it is not all of it, flow_whole_text)
-    (fn() { flow_whole_text(f) }, fn() { f.whole() && f.failed.get() is None && (f.lines.length() > 0 || f.tail != "") }),
+    // (picked whole only once read through, ⌘A reading on to its end: what has come of it is not all of it,
+    // flow_whole_text)
+    (
+      fn() { flow_whole_text(f) },
+      fn() { f.whole() && f.failed.get() is None && (f.lines.length() > 0 || f.tail != "") },
+      Some((fn() { f.parts.get() }, fn() { vw.read_on(src) })),
+    ),
     near=(flow_near, fn() {
       f.parts.get() |> ignore
       !f.reading && !f.whole() && f.failed.get() is None

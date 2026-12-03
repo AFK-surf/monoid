@@ -180,16 +180,23 @@ pub fn Viewer::lines_notes(self : Viewer) -> Array[LinesMark] {
 }
 
 ///|
+/// The 1-based lines what `p` says is picked (in rows `from_row`..=`to_row`) is on: all of them where the file is picked
+/// whole (@ui.picked_is_all), else lines_span_of's.
+fn lines_picked_span(m : LinesMarks, p : @ui.WordsPicked, from_row : Int, to_row : Int) -> (Int, Int) {
+  let n = (m.count)()
+  if @ui.picked_is_all() {
+    (1, md_max(1, n))
+  } else {
+    lines_span_of(n, m.line_at, from_row, p.first_at, to_row, p.last_at)
+  }
+}
+
+///|
 /// What `p` says is picked (in rows `from_row`..=`to_row`) quoted into the draft at once with its 1-based line range,
 /// and let go.
 fn Viewer::lines_quote_picked(self : Viewer, p : @ui.WordsPicked, from_row : Int, to_row : Int) -> Unit {
   let words = p.text.trim(chars="\r\n").to_owned()
-  let n = (self.lines_marks.count)()
-  let lines = if @ui.picked_is_all() {
-    (1, md_max(1, n))
-  } else {
-    lines_span_of(n, self.lines_marks.line_at, from_row, p.first_at, to_row, p.last_at)
-  }
+  let lines = lines_picked_span(self.lines_marks, p, from_row, to_row)
   @ui.picked_let_go()
   self.md_give([md_quote(self.file.name, lines, "", words, "")])
 }
@@ -204,12 +211,7 @@ fn Viewer::lines_mark_picked(self : Viewer, p : @ui.WordsPicked, from_row : Int,
   }
   self.lines_note_done()
   let words = p.text.trim(chars="\r\n").to_owned()
-  let n = (m.count)()
-  let lines = if @ui.picked_is_all() {
-    (1, md_max(1, n))
-  } else {
-    lines_span_of(n, m.line_at, from_row, p.first_at, to_row, p.last_at)
-  }
+  let lines = lines_picked_span(m, p, from_row, to_row)
   let (whose, said, _) = md_quote(self.file.name, lines, "", words, "")
   let mark = self.lines_mark_whose() + lines_mark_of(lines)
   writing_quote(src, w, {

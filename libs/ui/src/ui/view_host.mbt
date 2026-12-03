@@ -736,6 +736,7 @@ fn view_forget() -> Unit {
   cmd_hover_clear()
   select_all_scopes.clear()
   select_all_pressed.val = None
+  select_all_owed.val = None
   view_fingers[0] = -1
   view_fingers[1] = -1
   view_fingers[2] = 0
@@ -6322,9 +6323,15 @@ fn view_pointer_now(tree : @view.Tree, kind : Int, x : Double, y : Double, butto
   // (a tap of the tree's, as what took it says it was one: a node's press run, a gesture's tap, a press on nothing let go
   // where it went down; told the tree once that is done, after what it landed on: Tree::tapped)
   let tapped = Ref(false)
-  // (the words' scope a press goes down in, not on a control: the document ⌘A picks whole, tree_select_all_target)
+  // (the words' scope a press goes down in, not on a control: the document ⌘A picks whole, tree_select_all_target;
+  // looked for only where a document says so, words_select_all)
   if kind == 0 && button != 2 {
-    select_all_pressed.val = if tree.target_at(x, y) is Nothing { tree_press_scope(tree, x, y) } else { None }
+    select_all_owed.val = None
+    select_all_pressed.val = if !select_all_scopes.is_empty() && tree.target_at(x, y) is Nothing {
+      tree_press_scope(tree, x, y)
+    } else {
+      None
+    }
   }
   let took = match (kind, view_held.val) {
     (0, _) if over => {
