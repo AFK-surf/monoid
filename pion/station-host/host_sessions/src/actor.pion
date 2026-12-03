@@ -92,6 +92,21 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         }
       }
     })
+    let dev_ev = host_devices::DeviceEventsQueue::new()
+    match devices {
+      Some(d) => {
+        d.subscribe_device_events(dev_ev)
+        spawn(s, fn() -> Unit {
+          while true {
+            match dev_ev.wait() {
+              None => break
+              Some(_) => wake()
+            }
+          }
+        })
+      }
+      None => ()
+    }
     let term_ev = host_connects::TerminalEventsQueue::new()
     match connects {
       Some(c) => {
@@ -159,6 +174,11 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         let (ws, body) = item
         let data_j = match base_codec::json_parse(body) { Ok(v) => v; Err(_) => base_codec::json_obj([("terminals", base_codec::json_arr([]))]) }
         remoting.events.tell("terminals", data_j, base_codec::json_obj([("workspace", base_codec::json_str(ws))]), Some("terminals\u{0}" + ws))
+      }
+      for ev in dev_ev.drain() {
+        let data_j = match base_codec::json_parse(ev.data_json) { Ok(v) => v; Err(_) => base_codec::json_obj([]) }
+        let to_j = base_codec::json_obj([("workspace", base_codec::json_str(ev.workspace)), ("email", base_codec::json_str(ev.email))])
+        remoting.events.tell(ev.name, data_j, to_j, Some(ev.key))
       }
       let warm = trim_warm(w,owner)
       let due = remoting.delay(remote_now())
@@ -486,6 +506,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
     group_shell.req_tx.close()
     group_router.close_all()
     overview_dirty.close()
+    dev_ev.close()
     term_ev.close()
     connects_reload.close()
     counter.wake.close()

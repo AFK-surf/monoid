@@ -19,12 +19,23 @@ test "member duplex: classification and role/path authorization for Terminal" {
     match base_codec::json_parse(s) { Ok(v) => v; Err(_) => base_codec::json_null() }
   }
   debug_assert(classify_member_duplex(parse("{\"method\":\"POST\",\"path\":\"/admin/api/terminals/new/view\",\"terminal\":{\"cols\":80,\"rows\":24}}")) is Some(MemberDuplexKind::Terminal), "terminal classified")
+  debug_assert(classify_member_duplex(parse("{\"method\":\"POST\",\"path\":\"/admin/api/adb\",\"adb\":{\"op\":\"share\"}}")) is Some(MemberDuplexKind::Phone), "phone head.adb classified")
   debug_assert(classify_member_duplex(parse("{\"method\":\"POST\",\"path\":\"/admin/api/rigs/r1/devices/d1/tunnel\",\"rig\":{\"rig\":\"r1\",\"device\":\"d1\"}}")).is_none(), "rig head must not be classified on member door")
   debug_assert(classify_member_duplex(parse("{\"method\":\"GET\",\"path\":\"/admin/api/sessions\"}")).is_none(), "ordinary request not duplex")
 
   let rw = duplex_test_viewer("member", "w1")
   let ro = duplex_test_viewer("viewer", "w1")
   let no_ws = duplex_test_viewer("member", "")
+
+  debug_assert(authorize_member_duplex(MemberDuplexKind::Phone, rw, "POST", "/admin/api/adb").is_ok(), "rw phone allowed")
+  match authorize_member_duplex(MemberDuplexKind::Phone, ro, "POST", "/admin/api/adb") {
+    Err((403, _)) => ()
+    _ => panic("read-only phone must be 403")
+  }
+  match authorize_member_duplex(MemberDuplexKind::Phone, no_ws, "POST", "/admin/api/adb") {
+    Err((401, _)) => ()
+    _ => panic("empty workspace phone must be 401")
+  }
 
   debug_assert(authorize_member_duplex(MemberDuplexKind::Terminal, rw, "POST", "/admin/api/terminals/new/view").is_ok(), "rw terminal new allowed")
   debug_assert(authorize_member_duplex(MemberDuplexKind::Terminal, ro, "POST", "/admin/api/terminals/term-1/view").is_ok(), "read-only viewer may spectate existing terminal")
