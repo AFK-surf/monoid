@@ -36,6 +36,12 @@ pub fn system_bars() -> SystemBars {
 ///|
 /// A message on the system's channel, as it comes: the bars, the size classes and the fold it says kept.
 fn system_took(json : String) -> Unit {
+  if json.contains("\"memory_warning\"") {
+    match (try Some(@json.parse(json)) catch { _ => None }) {
+      Some(Object(m)) if m.get("memory_warning") is Some(True) => g().trim_images_pressure()
+      _ => ()
+    }
+  }
   for said in @hostapi.system_said(json) {
     match said {
       Bars(top~, bottom~, left~, right~) => {

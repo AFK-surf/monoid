@@ -46,6 +46,31 @@ pub fn View::in_use(self : View, on : Live[Bool]) -> View {
 }
 
 ///|
+/// Whether ambient endless cycles (`View::cycle`, `View::cycle_resident`) under this node are silenced from waking the
+/// host while it remains drawn (e.g. a peeking panel covered behind the active panel on a medium-screen tape).
+pub fn View::quiet_cycles(self : View, quiet : Live[Bool]) -> View {
+  guard self.live() is Some(n) else { return self }
+  n.prop_stop(Prop::QuietCycles.ord())
+  self.tree.quiet_cycles_ensure() |> ignore
+  let set = fn(q : Bool) {
+    guard self.live() is Some(n) else { return }
+    guard n.quiet_cycles != q else { return }
+    n.quiet_cycles = q
+    self.tree.quiet_cycles_delta(if q { 1 } else { -1 })
+    self.tree.marked()
+  }
+  match quiet {
+    Is(v) => set(v)
+    By(f) =>
+      self.owning(fn() {
+        let stop = self.tree.structured(f, fn(v) { self.owning(fn() { set(v) }) })
+        n.prop_set(Prop::QuietCycles.ord(), stop)
+      })
+  }
+  self
+}
+
+///|
 /// Whether node `at` is in use: neither it nor what holds it said not (View::in_use).
 fn Tree::in_use_at(self : Tree, at : Int) -> Bool {
   if self.behind_set == 0 {

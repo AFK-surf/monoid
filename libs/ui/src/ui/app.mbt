@@ -2907,6 +2907,7 @@ fn app_state_taken(s : Int) -> Unit {
   // (true falling edge to not shown: the window thread's interval closed as the event that said so ends, journal.mbt)
   if was_shown && !now_shown {
     journal_hidden.val = true
+    g().trim_images_pressure()
   }
   app_state_is(s)
   // (no longer in front: the fingers down called off, all of it (touches.mbt); a finger held on the window's tree let

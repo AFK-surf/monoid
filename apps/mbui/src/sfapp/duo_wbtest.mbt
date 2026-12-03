@@ -1985,3 +1985,20 @@ test "an iPhone Duo upright or on its side: sub-chats stays on the composer caps
     assert_eq(t.audit().filter(fn(f) { !f.contains("edge_node.mbt") }), [], msg=at)
   }
 }
+
+///|
+test "an iPhone Duo upright with covered peeking sidebar at rest stays idle with zero resident or wait-cycle wakes" {
+  let t = native_chat(669.0, 951.0, true, mode="chat-subchats-jobs")
+  t.post(@hostapi.system_channel, "{\"bars\":{\"top\":59,\"bottom\":90,\"left\":0,\"right\":0}}")
+  t.run_for(@ui.move_most_ms)
+  if @sfdesk.wide.tape_at.get() != @sfdesk.TapePane::Page {
+    guard covered(t, "收起侧边栏") is Some((px, _)) else { fail("page strip missing") }
+    t.tap(px + 20.0, 400.0)
+    t.run_for(@ui.move_most_ms)
+  }
+  assert_eq(@sfdesk.wide.tape_at.get(), @sfdesk.TapePane::Page)
+  t.run_for(@ui.move_most_ms)
+  let tree = @ui.view_tree().unwrap()
+  assert_false(tree.cycle_read(), msg="covered peeking sidebar at rest must not wake wait cycles")
+  assert_false(tree.resident_read(), msg="covered peeking sidebar at rest must not wake resident cycles")
+}
