@@ -2,6 +2,7 @@ import "base_codec"
 import "builders_requested"
 import "host_connects"
 import "host_http"
+import "host_mesh"
 import "host_runtime"
 import "host_upkeep"
 import "sql_db"
@@ -44,42 +45,20 @@ fn read_presence_online(w : World, data : String) -> Bool {
   }
 }
 
-fn redacted_profiles_json(w : World, data : String) -> Array[base_codec::Json] {
+// A policy's options, each with what the checks of the last days put under it: none counted here.
+fn counted_options(options : Array[base_codec::Json]) -> Array[base_codec::Json] {
   let out : Array[base_codec::Json] = []
-  let cfg = base_codec::json_obj(read_config_obj(w, data))
-  match base_codec::json_get(cfg, "profiles") {
-    Some(Arr(ps)) => {
-      for p in ps {
-        match p {
-          Obj(fs) => {
-            let clean : Array[(String, base_codec::Json)] = []
-            for pair in fs {
-              let k = pair.0
-              if k == "key" || k == "apiKey" || k == "token" || k == "secret" || k == "env" { continue }
-              clean.push(pair)
-            }
-            out.push(base_codec::json_obj(clean))
-          }
-          _ => ()
-        }
+  for o in options {
+    match o {
+      Obj(fs) => {
+        let f : Array[(String, base_codec::Json)] = []
+        for kv in fs { if kv.0 != "count" && kv.0 != "chats" { f.push(kv) } }
+        f.push(("count", base_codec::json_int(0)))
+        f.push(("chats", base_codec::json_arr([])))
+        out.push(base_codec::json_obj(f))
       }
+      _ => ()
     }
-    _ => ()
-  }
-  out
-}
-
-fn connect_session_counts(db : sql_db::Db) -> Map[String, Int] {
-  let out : Map[String, Int] = Map::new()
-  match db.all("SELECT connect, COUNT(*) AS n FROM sessions WHERE archived_at IS NULL GROUP BY connect", []) {
-    Ok(rows) => {
-      for r in rows {
-        let c = text_column(r, "connect")
-        let n = match sql_db::row_val(r, "n") { Num(d, _) => d.to_int(); _ => 0 }
-        if c != "" { out.set(c, n) }
-      }
-    }
-    Err(_) => ()
   }
   out
 }
@@ -93,23 +72,25 @@ fn build_overview_json(
   owner : TurnOwner,
   profile_logins : Option[ProfileLogins] = None,
   machine_logins : Option[host_upkeep::MachineLogins] = None,
+  viewer : Option[host_mesh::Viewer] = None,
 ) -> base_codec::Json {
   let (ptext, popts) = read_decision_policy(w, db, data, ws)
   let arch_base = read_archiving_json(w, data)
   let arch_fields = match arch_base { Obj(fs) => fs; _ => [] }
-  base_codec::json_obj_set(arch_fields, "canEdit", base_codec::json_bool(true))
-  let counts_map = connect_session_counts(db)
-  let connects_arr = match connects {
-    Some(h) => host_connects::build_connects_overview(w, data, h, counts_map)
-    None => []
-  }
-  let total_sessions = match db.first("SELECT COUNT(*) AS n FROM sessions WHERE archived_at IS NULL", []) {
-    Ok(Some(r)) => match sql_db::row_val(r, "n") { Num(d, _) => d.to_int(); _ => 0 }
-    _ => 0
+  base_codec::json_obj_set(arch_fields, "canEdit", base_codec::json_bool(match viewer { Some(v) => v.role == "owner" || v.role == "admin"; None => true }))
+  // (what is of the viewer's workspace alone: overview_scope.pion)
+  let sight = scope_of(viewer)
+  let manages = match viewer { Some(v) => v.role == "owner" || v.role == "admin"; None => true }
+  let cfg = base_codec::json_obj(read_config_obj(w, data))
+  let (total_sessions, counts_map) = scoped_session_counts(db, sight)
+  let seen_connects = scoped_connect_ids(cfg, sight)
+  let connects_arr : Array[base_codec::Json] = []
+  match connects {
+    Some(h) => { for c in host_connects::build_connects_overview(w, data, h, counts_map) { if seen_connects.contains(field(c, "id")) { connects_arr.push(c) } } }
+    None => ()
   }
   let cloud = read_cloud_doc(w, data)
-  let ws_id = field(cloud, "workspace")
-  let ws_name = field(cloud, "workspace_name")
+  let (ws_id, ws_name) = scoped_mesh(cloud, sight)
   let reached = read_presence_online(w, data)
   let updates_arr : Array[base_codec::Json] = []
   match read_cached_release(w, data) {
@@ -120,24 +101,37 @@ fn build_overview_json(
   let machine_arr = match machine_logins { Some(ml) => ml.overview_json(w); None => [] }
   base_codec::json_obj([
     ("connects", base_codec::json_arr(connects_arr)),
-    ("profiles", base_codec::json_arr(redacted_profiles_json(w, data))),
+    ("profiles", base_codec::json_arr(profiles_view(w, db, data, owner.borrow.share, viewer))),
     ("counts", base_codec::json_obj([
       ("sessions", base_codec::json_int(total_sessions)),
-      ("running", base_codec::json_int(owner.active.length())),
-      ("warm", base_codec::json_int(owner.warm.length())),
+      ("running", base_codec::json_int(scoped_sessions(db, sight, owner.active.keys()))),
+      ("warm", base_codec::json_int(scoped_sessions(db, sight, owner.warm.keys()))),
     ])),
-    ("features", base_codec::json_arr([base_codec::json_str("stationMove")])),
+    // (the station's `beta` features on here, as station/src/features.ts says them: a terminal opened by a member only on
+    // a station updated on the test channel; moving to another station graduated, said for apps from before)
+    ("features", base_codec::json_arr(if terminal_offered(w, data, app_of(owner.assets)) { [base_codec::json_str("terminal"), base_codec::json_str("stationMove")] } else { [base_codec::json_str("stationMove")] })),
     ("archiving", base_codec::json_obj(arch_fields)),
+    // (whether it takes chats assigned automatically, config.json `acceptAutoChats`; its managers change it)
     ("autoChats", base_codec::json_obj([
-      ("enabled", base_codec::json_bool(false)),
-      ("canEdit", base_codec::json_bool(true)),
+      ("enabled", base_codec::json_bool(prop(cfg, "acceptAutoChats") is Bool(true))),
+      ("canEdit", base_codec::json_bool(manages)),
     ])),
+    // (the archive policy and what its checks of the last days came to, in the shape the core takes: this host keeps no
+    // checks of its own yet, so none counted; its station's managers change it: api/overview.ts `decisionsView`)
     ("automaticDecisions", base_codec::json_obj([
+      ("canEdit", base_codec::json_bool(manages)),
+      ("canReview", base_codec::json_bool(false)),
+      ("settings", base_codec::json_obj([("completion", base_codec::json_null())])),
+      ("models", base_codec::json_arr([])),
+      ("recent", base_codec::json_arr([])),
       ("policy", base_codec::json_obj([
         ("text", base_codec::json_str(ptext)),
-        ("options", base_codec::json_arr(popts)),
+        ("options", base_codec::json_arr(counted_options(popts))),
+        ("days", base_codec::json_int(7)),
+        ("failed", base_codec::json_int(0)),
+        ("checked", base_codec::json_int(0)),
       ])),
-      ("canEditPolicy", base_codec::json_bool(true)),
+      ("canEditPolicy", base_codec::json_bool(manages)),
     ])),
     ("mesh", base_codec::json_obj([
       ("state", base_codec::json_str("running")),
@@ -145,9 +139,15 @@ fn build_overview_json(
       ("workspaceName", base_codec::json_str(ws_name)),
       ("reached", base_codec::json_bool(reached)),
     ])),
-    ("viewer", base_codec::json_obj([("via", base_codec::json_str("mesh"))])),
+    ("viewer", match viewer {
+      Some(v) => base_codec::json_obj([("via", base_codec::json_str("mesh")), ("email", base_codec::json_str(v.email)), ("name", base_codec::json_str(v.name)), ("role", base_codec::json_str(v.role)), ("workspace", base_codec::json_str(v.workspace)), ("home", base_codec::json_bool(v.home))])
+      None => base_codec::json_obj([("via", base_codec::json_str("mesh"))])
+    }),
     ("updates", base_codec::json_arr(updates_arr)),
     ("processes", base_codec::json_arr([])),
+    // (the Slack people and teams of the viewer this host knows: none yet)
+    ("slackUsers", base_codec::json_arr([])),
+    ("slackTeams", base_codec::json_arr([])),
     ("disk", disk_space_json(data)),
     ("logins", base_codec::json_arr(logins_arr)),
     ("apiProviders", base_codec::json_arr([])),
@@ -160,15 +160,23 @@ fn build_overview_json(
     ("claudeTui", base_codec::json_bool(true)),
     ("continueFailed", base_codec::json_bool(true)),
     ("consoleSignIn", base_codec::json_bool(true)),
+    // A Claude subscription can be given a token `claude setup-token` made rather than signed in (profiles_member.pion:
+    // POST /profiles/claude-token, POST /profiles/:id/login-token).
+    ("claudeTokenSignIn", base_codec::json_bool(true)),
     ("sharing", base_codec::json_bool(true)),
     ("agentEnv", base_codec::json_arr([])),
     ("modelMakers", base_codec::json_obj([])),
     ("contextCaps", base_codec::json_obj([])),
-    ("context", base_codec::json_obj([])),
-    ("diagnostics", base_codec::json_obj([])),
-    ("network", base_codec::json_obj([])),
+    // (how a session whose prompt cache is over goes on, whether its log goes to the cloud, the mesh's congestion
+    // control: config.json, as routes/context.ts, routes/diagnostics.ts and mesh/settings.ts read it)
+    ("context", base_codec::json_obj([
+      ("afreshWhenCold", base_codec::json_bool(prop(cfg, "afreshWhenCold") is Bool(true))),
+      ("afreshAbove", match prop(cfg, "afreshAbove") { Num(n, _) if n >= 0.0 => base_codec::json_num(n); _ => base_codec::json_int(1) }),
+    ])),
+    ("diagnostics", base_codec::json_obj([("logs", base_codec::json_bool(!(prop(prop(cfg, "telemetry"), "logs") is Bool(false))))])),
+    ("network", base_codec::json_obj([("congestion", base_codec::json_str(if field(prop(cfg, "network"), "congestion") == "cubic" { "cubic" } else { "bbr" }))])),
     ("drive", base_codec::json_obj([("roots", base_codec::json_arr([]))])),
-    ("search", base_codec::json_obj([("ready", base_codec::json_bool(true))])),
+    ("search", base_codec::json_obj([("ready", base_codec::json_bool(true)), ("files", base_codec::json_str("walk")), ("personal", base_codec::json_bool(prop(prop(cfg, "search"), "personal") is Bool(true)))])),
     ("move", base_codec::json_obj([("offered", base_codec::json_bool(true))])),
   ])
 }
@@ -190,7 +198,13 @@ fn publish_overview(
   // Publish only to the local-admin SessionEvents stream so the numbered Admin
   // event history (`ready`/`health`, verified by tests/events.mjs) keeps exact IDs.
   let _ = events.send(host_http::Publication::{ name: "overview", data: payload })
-  match member_events { Some(me) => me.tell_overview(payload); None => () }
+  match member_events {
+    Some(me) => {
+      me.tell_overview(payload)
+      me.tell_member_overviews(fn(v : host_mesh::Viewer) -> String { base_codec::json_stringify(build_overview_json(w, db, data, Some(v.workspace), connects, owner, profile_logins=profile_logins, machine_logins=machine_logins, viewer=Some(v))) })
+    }
+    None => ()
+  }
 }
 
 fn admin_get_overview_full(

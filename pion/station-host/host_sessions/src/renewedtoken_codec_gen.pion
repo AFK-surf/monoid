@@ -4,10 +4,7 @@ import "base_codec"
 
 pub fn RenewedToken::to_json_value(self : RenewedToken) -> base_codec::Json {
   let _fields : Array[(String, base_codec::Json)] = []
-  match self.access_token {
-    Some(_v) => _fields.push(("accessToken", base_codec::json_str(_v)))
-    None => ()
-  }
+  _fields.push(("accessToken", self.access_token))
   match self.reason {
     Some(_v) => _fields.push(("reason", base_codec::json_str(_v)))
     None => ()
@@ -25,11 +22,10 @@ fn RenewedToken::_from_json_at(v : base_codec::Json, path : String) -> Result[Re
     Err(e) => return Err(e)
   }
   let f_access_token = match base_codec::json_obj_get(_fs, "accessToken") {
-    None => None
-    Some(base_codec::Json::Null) => None
+    None => return Err(path + "." + "accessToken" + ": missing required field")
     Some(_raw) =>
-    match _cg_str(_raw, path + "." + "accessToken") {
-      Ok(_x) => Some(_x)
+    match Ok(_raw) {
+      Ok(_x) => _x
       Err(e) => return Err(e)
     }
   }
