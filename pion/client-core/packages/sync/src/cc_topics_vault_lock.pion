@@ -55,7 +55,10 @@ fn ClientCore::evaluate_vaults_topic(self : ClientCore, id : Int64, topic : prot
   if self.vault_lock_unread(ws) {
     return Some(protocol::CoreEvent::Waiting(id))
   }
-  self.vault_shaped(id, "VaultsView", self.vaults_view(ws))
+  match self.vaults_view(ws) {
+    Ok(j) => self.vault_shaped(id, "VaultsView", j)
+    Err(e) => Some(protocol::CoreEvent::Err(id, e))
+  }
 }
 
 /// The `vaultItems` and `vaultUses` topics (`itemsView`, `usesView`). The vault is always encrypted: its items are

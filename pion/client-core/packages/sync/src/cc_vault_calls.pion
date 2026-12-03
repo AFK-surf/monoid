@@ -55,14 +55,18 @@ fn ClientCore::call_vault(self : ClientCore, id : Int64, call_name : String, par
   if ws.length() == 0 {
     return Some(protocol::CoreEvent::Err(id, vault_err("invalid_params", i18n::tr(self.lang, "core-misc.params.missing", [("field", "workspace")]))))
   }
+  // (a workspace not the account's own is answered as the gate answers, nothing of it done: never a lock of all)
+  if !self.vault_ws_owned(ws) {
+    return Some(protocol::CoreEvent::Err(id, self.gate_err()))
+  }
   let t = vault_call_target(call_name, ws, params)
   match self.vault_verify_call_auth(t) {
     Some(e) => return Some(protocol::CoreEvent::Err(id, e))
     None => ()
   }
-  // (a write, or a plaintext read, waits while the workspace's permissions are confirmed again: `protectedWrite`;
-  // locking, which only takes keys away, never waits)
-  if t.protected_write && call_name != "vault.lock" && self.membership.has_pending_auth_confirm(ws) {
+  // (nothing of the workspace's vaults is read or written while its permissions are confirmed again, as its topics
+  // wait (`cc_topics_vault_lock.pion`); locking, which only takes keys away, never waits)
+  if call_name != "vault.lock" && self.membership.has_pending_auth_confirm(ws) {
     return Some(protocol::CoreEvent::Err(id, ClientCore::pending_confirm_err()))
   }
   let gen = self.vault_answer_gen(t)
@@ -74,10 +78,24 @@ fn ClientCore::call_vault(self : ClientCore, id : Int64, call_name : String, par
   }
   // (pressed at start: what is done goes by the person's own lock as read from the device, waited for: `lockRead`)
   let waits = call_name != "vault.state" && call_name != "vault.prompts" && call_name != "vault.browseCandidates" && call_name != "vault.lock"
-  if waits && self.can_read_workspace(ws) && self.vault_lock_unread(ws) {
+  // (a personal vault made waits too for what is kept beside the person's own lock, a first set-up's record among it,
+  // in safe mode as well: `tofu_setup_pending` is decided of it read)
+  let unread_kept = call_name == "vault.create" && self.lock_writes.personal_host.is_some() && !self.lock_writes.personal.loaded
+  if waits && self.can_read_workspace(ws) && (self.vault_lock_unread(ws) || unread_kept) {
     let epoch = self.account_epoch
+    // (what it was asked under taken before it waits, its vault's and the workspace's vaults' generations with it: a
+    // `vault.lock` meanwhile leaves it unanswered but `auth_stale`, nothing written or unsealed)
+    let sub = self.membership.effective_sub()
+    let ws_cap = self.auth.capture_workspace(ws, track_vault_global=true, track_ws_vault=true, sub=Some(sub))
+    let v_cap = match t.vault {
+      Some(v) => Some(self.auth.capture_vault(ws, v, sub=Some(sub)))
+      None => None
+    }
     self.personal_loaded_k(self.personal_fence(), fn() -> Unit {
-      let ev = if self.account_epoch != epoch || !self.can_read_workspace(ws) {
+      let now_sub = Some(self.membership.effective_sub())
+      let stands = ws_cap.is_valid(self.auth, current_sub=now_sub) &&
+      (match v_cap { Some(c) => c.is_valid(self.auth, current_sub=now_sub); None => true })
+      let ev = if self.account_epoch != epoch || !self.can_read_workspace(ws) || !stands {
         Some(protocol::CoreEvent::Err(id, self.vault_stale()))
       } else {
         self.vault_run(id, call_name, params, ws, later)
@@ -113,7 +131,11 @@ fn ClientCore::vault_run(
 ) -> Option[protocol::CoreEvent] {
   let ok = fn(v : base_codec::Json) -> Option[protocol::CoreEvent] { Some(protocol::CoreEvent::Ok(id, v, None)) }
   match call_name {
-    "vault.state" => ok(self.vaults_view(ws))
+    "vault.state" =>
+    match self.vaults_view(ws) {
+      Ok(j) => ok(j)
+      Err(e) => Some(protocol::CoreEvent::Err(id, e))
+    }
     "vault.lock" => {
       self.vault_lock_all(ws)
       ok(base_codec::json_null())
@@ -461,6 +483,23 @@ fn ClientCore::vault_create_k(
         if vj_field(here_cert, "box") != Some(pub_key) {
           k(Err(not_set_up))
           return
+        }
+        // (a workspace's vault told by a station while the box key was read: never a second one)
+        if is_ws {
+          match self.vault_held(ws) {
+            Ok(x) => {
+              for f in VaultHeldEdit::of(x).map("vaults") {
+                if !vj_true(f.1, "deleted") && vault_is_ws(f.1) && vault_trusted(lock, f.1) {
+                  k(Err(vault_err("vault_exists", "a workspace vault already exists")))
+                  return
+                }
+              }
+            }
+            Err(e) => {
+              k(Err(e))
+              return
+            }
+          }
         }
         // (narrowed to the vault made, taken while the workspace's still stands)
         let id = self.vault_new_id("v_")

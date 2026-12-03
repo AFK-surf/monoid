@@ -177,6 +177,18 @@ fn ClientCore::vault_item_receipt_ok(self : ClientCore, ws : String, vid : Strin
   (vj_true(raw, "deleted") || (vj_num(raw, "epoch") >= vj_num(next, "epoch") && vj_num(raw, "version") >= vj_num(next, "version")))
 }
 
+/// Whether item `it`'s version, or a later one, is what is kept here now (a write answered as done only where it is).
+fn ClientCore::vault_item_kept(self : ClientCore, ws : String, vid : String, it : base_codec::Json) -> Bool {
+  match self.vault_items(ws, vid) {
+    Ok(all) =>
+    match base_codec::json_obj_get(all, vj_text(it, "id")) {
+      Some(had) => vj_num(had, "version") >= vj_num(it, "version")
+      None => false
+    }
+    Err(_) => false
+  }
+}
+
 /// An item's version taken by its station (`#putItem`): one that was not the next (written elsewhere meanwhile) has
 /// the vault's items read again before it fails; where no station can take it now, held here alone and brought to
 /// each as it can be. `strict` (`allowLocalFallback: false`): only a receipt that holds it (`vault_item_receipt_ok`)
@@ -251,7 +263,7 @@ fn ClientCore::vault_put_item_k(
         k(Err(stale()))
         return
       }
-      if !keep(next, "") {
+      if !keep(next, "") || !self.vault_item_kept(ws, vid, next) {
         k(Err(self.vault_unwritten()))
         return
       }
@@ -280,21 +292,35 @@ fn ClientCore::vault_put_item_k(
                 None => None
               }
             } else {
+              // (the item it says it holds, of the shape kept, or none said: the version sent; one of this item that is
+              // not of the shape kept is a broken receipt, never taken as done)
               match raw {
-                Some(r) => if vj_field(r, "ws") == Some(ws) && vj_field(r, "vault") == Some(vid) && vj_field(r, "id") == Some(iid) { Some(r) } else { Some(next) }
+                Some(r) =>
+                if vj_field(r, "ws") == Some(ws) && vj_field(r, "vault") == Some(vid) && vj_field(r, "id") == Some(iid) {
+                  if vault_core::item_record_shape_ok(ws, vid, r) { Some(r) } else { None }
+                } else {
+                  Some(next)
+                }
                 None => Some(next)
               }
             }
             match item {
               Some(it) => {
-                if !keep(it, s) {
+                if !keep(it, s) || !self.vault_item_kept(ws, vid, it) {
                   k(Err(self.vault_unwritten()))
                   return
                 }
                 k(Ok(answer(it)))
               }
               None => {
-                last[0] = Some(vault_err("vault_invalid", i18n::tr(self.lang, "core-misc.vault.untrusted", [])))
+                let broken = vault_err("vault_invalid", i18n::tr(self.lang, "core-misc.vault.untrusted", []))
+                // (a station saying it holds this item by a record that is none: never held here alone as if it
+                // could not be reached; a move's write tries the next that holds the vault)
+                if !strict {
+                  k(Err(broken))
+                  return
+                }
+                last[0] = Some(broken)
                 (step[0])(n + 1)
               }
             }

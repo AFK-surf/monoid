@@ -506,10 +506,10 @@ fn vault_no_key(here : VaultHere, h : VaultHeldEdit, r : Option[base_codec::Json
 }
 
 /// The `vaults` topic (`vaultsView`).
-fn ClientCore::vaults_view(self : ClientCore, ws : String) -> base_codec::Json {
+fn ClientCore::vaults_view(self : ClientCore, ws : String) -> Result[base_codec::Json, protocol::CoreError] {
   let h = match self.vault_held(ws) {
     Ok(x) => VaultHeldEdit::of(x)
-    Err(_) => VaultHeldEdit::of(vault_core::VaultHeld::{ fields: [] })
+    Err(e) => return Err(e)
   }
   let lang = self.lang
   let names : Array[(String, String)] = []
@@ -551,7 +551,7 @@ fn ClientCore::vaults_view(self : ClientCore, ws : String) -> base_codec::Json {
       if safe {
         base_codec::json_obj_set(base, "locked", base_codec::json_bool(true))
       }
-      return vault_core::vault_with_status(lang, base, [], 0)
+      return Ok(vault_core::vault_with_status(lang, base, [], 0))
     }
   }
   let here = self.vault_here(ws, h, lock)
@@ -616,7 +616,9 @@ fn ClientCore::vaults_view(self : ClientCore, ws : String) -> base_codec::Json {
           let listing = self.vault_listing_of(src, vid, vj_text(r, "item"))
           let lasts = self.vault_lasts_of(src, vid, vj_text(r, "item"))
           let row = vault_core::vault_request_row(lang, r, match listing { Some(l) => vj_field(l, "name"); None => None }, vj_text(c, "vaultName"), lasts, station)
-          if self.vault_cross_no_key(src, Some(r)) { vault_merge(row, [("noKey", base_codec::json_bool(true))]) } else { row }
+          // (no key here where this device is none of this workspace's either: `crossNoKey`'s `self === null`)
+          let no_key = (here.me.is_none() && !self.vault_lock_unread(src)) || self.vault_cross_no_key(src, Some(r))
+          if no_key { vault_merge(row, [("noKey", base_codec::json_bool(true))]) } else { row }
         }
         None => {
           let listing = self.vault_listing_of(ws, vid, vj_text(r, "item"))
@@ -710,7 +712,7 @@ fn ClientCore::vaults_view(self : ClientCore, ws : String) -> base_codec::Json {
   if plain_left > 0 {
     base_codec::json_obj_set(base, "plainLeft", base_codec::json_int(plain_left))
   }
-  vault_core::vault_with_status(lang, base, vaults, requests.length())
+  Ok(vault_core::vault_with_status(lang, base, vaults, requests.length()))
 }
 
 fn vault_name_of(names : Array[(String, String)], id : String) -> Option[String] {
@@ -733,7 +735,7 @@ fn vault_merge(row : base_codec::Json, extra : Array[(String, base_codec::Json)]
 /// An item's listing as held, none where it has none or its workspace (another's, as a request across workspaces
 /// names it) is not the account's to read.
 fn ClientCore::vault_listing_of(self : ClientCore, ws : String, vault_id : String, item : String) -> Option[base_codec::Json] {
-  if !self.can_read_workspace(ws) {
+  if !self.vault_ws_shown(ws) {
     return None
   }
   match base_codec::json_obj_get(self.vault_items_or_none(ws, vault_id), item) {
@@ -749,7 +751,7 @@ fn ClientCore::vault_lasts_of(self : ClientCore, ws : String, vault_id : String,
     Some(l) => match vj_field(l, "lasts") { Some(x) => return x; None => () }
     None => ()
   }
-  if !self.can_read_workspace(ws) {
+  if !self.vault_ws_shown(ws) {
     return "chat"
   }
   match self.vault_held(ws) {

@@ -33,10 +33,30 @@ struct VtStation {
   mut no_vaults : Bool
   held : Array[() -> Unit]
   mut hold : Bool
+  // (a plain item's read answered 2xx with no item; an item's write or copy answered 2xx with no item, or with one
+  // missing its ciphertext and signature)
+  mut plain_no_item : Bool
+  mut items_no_receipt : Bool
+  mut broken_receipt : Bool
 }
 
 fn VtStation::new() -> VtStation {
-  VtStation::{ vaults: Map::new(), items: Map::new(), boxes: [], plain: Map::new(), requests: [], seen: [], bodies: [], down: false, no_vaults: false, held: [], hold: false }
+  VtStation::{
+    vaults: Map::new(),
+    items: Map::new(),
+    boxes: [],
+    plain: Map::new(),
+    requests: [],
+    seen: [],
+    bodies: [],
+    down: false,
+    no_vaults: false,
+    held: [],
+    hold: false,
+    plain_no_item: false,
+    items_no_receipt: false,
+    broken_receipt: false,
+  }
 }
 
 fn vt_reply(status : Int, body : base_codec::Json) -> effect::Exit[HttpReply] {
@@ -93,9 +113,13 @@ fn VtStation::answer(self : VtStation, m : String, p : String, body : base_codec
       vt_reply(200, base_codec::json_obj([("items", base_codec::json_arr(rows))]))
     }
     ("GET", "/vault/plain/item") =>
-    match self.plain.get(match vt_query(p, "id") { Some(x) => x; None => "" }) {
-      Some(r) => vt_reply(200, base_codec::json_obj([("item", r)]))
-      None => vt_reply(404, base_codec::json_obj([("error", base_codec::json_str("no item")), ("code", base_codec::json_str("vault_unknown"))]))
+    if self.plain_no_item {
+      vt_reply(200, base_codec::json_obj([]))
+    } else {
+      match self.plain.get(match vt_query(p, "id") { Some(x) => x; None => "" }) {
+        Some(r) => vt_reply(200, base_codec::json_obj([("item", r)]))
+        None => vt_reply(404, base_codec::json_obj([("error", base_codec::json_str("no item")), ("code", base_codec::json_str("vault_unknown"))]))
+      }
     }
     ("PUT", "/vault/plain") => {
       let id = vj_text(body, "id")
@@ -147,6 +171,12 @@ fn VtStation::answer(self : VtStation, m : String, p : String, body : base_codec
       }
       if !next_ok {
         return vt_reply(409, base_codec::json_obj([("error", base_codec::json_str("not the next")), ("code", base_codec::json_str("vault_conflict"))]))
+      }
+      if self.items_no_receipt {
+        return vt_reply(200, base_codec::json_obj([]))
+      }
+      if self.broken_receipt {
+        return vt_reply(200, base_codec::json_obj([("item", base_codec::json_obj([("v", base_codec::json_int(1)), ("ws", base_codec::json_str(vj_text(body, "ws"))), ("vault", base_codec::json_str(vj_text(body, "vault"))), ("id", base_codec::json_str(vj_text(body, "id"))), ("version", base_codec::json_int64(vj_num(body, "version"))), ("epoch", base_codec::json_int64(vj_num(body, "epoch")))]))]))
       }
       self.items.set(key, body)
       vt_reply(200, base_codec::json_obj([("item", body)]))
@@ -205,17 +235,30 @@ struct VtHost {
   mut hold : Bool
   held : Array[() -> Unit]
   mut drawn : Int
+  // (the storage's writes refused with these words while set)
+  mut fail_set : Option[String]
 }
 
 fn VtHost::new() -> VtHost {
-  VtHost::{ storage: Map::new(), secure: Map::new(), asked: [], refuse: None, hold: false, held: [], drawn: 0 }
+  VtHost::{ storage: Map::new(), secure: Map::new(), asked: [], refuse: None, hold: false, held: [], drawn: 0, fail_set: None }
 }
 
 fn VtHost::host(self : VtHost) -> VaultHost {
   VaultHost::{
     storage_get: fn(key : String, k : (Result[Option[Bytes], String]) -> Unit) -> Unit { k(Ok(self.storage.get(key))) },
     storage_set: fn(key : String, v : Bytes, k : (Result[Unit, String]) -> Unit) -> Unit {
+      match self.fail_set {
+        Some(w) => {
+          k(Err(w))
+          return
+        }
+        None => ()
+      }
       self.storage.set(key, v)
+      k(Ok(()))
+    },
+    storage_delete: fn(key : String, k : (Result[Unit, String]) -> Unit) -> Unit {
+      self.storage.remove(key)
       k(Ok(()))
     },
     secure_get: fn(key : String, reason : String, k : (Result[Option[Bytes], String]) -> Unit) -> Unit {
@@ -527,7 +570,7 @@ test "vault: a record kept that cannot be read is never written over; the pages 
   let _ = store::put_workspace_pref(core.db, LW_WS, "vault", bad)
   let shown = vt_topic(core, 1, "vaults", "")
   let _ = rt.run_ready()
-  vt_must(shown.contains("\"vaults\":[]") && !shown.contains("v_x"), "nothing of it shown: " + shown)
+  vt_must(shown.contains("vault_disk_unreadable") && !shown.contains("\"vaults\":[]"), "the page's error, never none: " + shown)
   match store::get_workspace_pref(core.db, LW_WS, "vault") {
     sql::SqlResult::Ok(Some(t)) => vt_must(t == bad, "kept as it was after a station's read: " + t)
     _ => panic("gone")

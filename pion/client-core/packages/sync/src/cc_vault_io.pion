@@ -20,6 +20,7 @@ fn ClientCore::vault_get(
   path : String,
   k : (Int, base_codec::Json) -> Unit,
   on_drop : () -> Unit = fn() -> Unit { () },
+  may : () -> Bool = fn() -> Bool { true },
 ) -> Bool {
   self.station_get_k(
     address,
@@ -32,6 +33,7 @@ fn ClientCore::vault_get(
       }
     },
     on_drop~,
+    may~,
   )
 }
 
@@ -738,12 +740,13 @@ fn ClientCore::vault_spread_run(self : ClientCore, address : String, only : Opti
       }
       let i = items[m]
       let sent = self.vault_send(address, "PUT", "/vault/items?copy=1", i, fn(st : Int, said : base_codec::Json) -> Unit {
+        // (said held there only by a receipt that holds the copy sent or later: an empty 2xx or another item holds
+        // nothing, so a plain row is never deleted on it)
         if vault_ok_status(st) && ok() {
-          let kept = match base_codec::json_get(said, "item") {
-            Some(r) => if vj_field(r, "ws") == Some(ws) && vj_field(r, "vault") == Some(id) && vj_field(r, "id") == vj_field(i, "id") { r } else { i }
-            None => i
+          match base_codec::json_get(said, "item") {
+            Some(r) => if self.vault_item_receipt_ok(ws, id, i, r) { holds_item(id, r) }
+            None => ()
           }
-          holds_item(id, kept)
         }
         (next_item[0])(m + 1)
       }, on_drop=done, may=ok)

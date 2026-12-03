@@ -51,6 +51,18 @@ fn ClientCore::signed_in_here(self : ClientCore, sub : String) -> Bool {
   false
 }
 
+/// Whether workspace `ws` is one of the mounted account's own (`workspaces.owner(ws)` the account): readable and known
+/// of its `/v1/me` or view, never one merely not refused.
+fn ClientCore::vault_ws_owned(self : ClientCore, ws : String) -> Bool {
+  ws.length() > 0 && self.can_read_workspace(ws) && self.membership.known_workspaces().contains(ws)
+}
+
+/// Whether what is kept of workspace `ws`'s vaults may be read for a page or a call now: the account's to read, its
+/// permissions not being confirmed again (`PendingAuthConfirm`, as its topics wait).
+fn ClientCore::vault_ws_shown(self : ClientCore, ws : String) -> Bool {
+  self.can_read_workspace(ws) && !self.membership.has_pending_auth_confirm(ws)
+}
+
 /// The vault's generation a call goes by (`vaultGen` of its workspace and vault, else of its workspace).
 fn ClientCore::vault_call_gen(self : ClientCore, t : VaultCallTarget) -> Int {
   match t.vault {
@@ -77,8 +89,8 @@ fn ClientCore::vault_verify_call_auth(self : ClientCore, t : VaultCallTarget) ->
       if !self.signed_in_here(acc) {
         return Some(self.auth_stale_err())
       }
-      // (the workspace's owner: the account mounted, where it may read it)
-      if acc != self.membership.effective_sub() || !self.can_read_workspace(t.workspace) {
+      // (the workspace's owner: the account mounted, where the workspace is one of its own)
+      if acc != self.membership.effective_sub() || !self.vault_ws_owned(t.workspace) {
         return Some(self.auth_stale_err())
       }
     }

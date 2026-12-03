@@ -42,7 +42,7 @@ fn ClientCore::vault_browse(self : ClientCore, ws : String) -> VaultBrowse {
     return VaultBrowse::{ workspaces: out, unkeyed, unread }
   }
   for other in self.membership.known_workspaces() {
-    if other == ws || !self.can_read_workspace(other) {
+    if other == ws || !self.vault_ws_shown(other) {
       continue
     }
     if self.vault_lock_unread(other) {
@@ -170,7 +170,7 @@ fn vault_browse_json(c : VaultBrowse) -> base_codec::Json {
 /// Whether this device holds no key to the source workspace's vault a cross request names (`crossNoKey`).
 fn ClientCore::vault_cross_no_key(self : ClientCore, src : String, r : Option[base_codec::Json]) -> Bool {
   let sub = self.membership.effective_sub()
-  if !self.can_read_workspace(src) {
+  if !self.vault_ws_shown(src) {
     return true
   }
   if self.vault_lock_unread(src) {
@@ -209,7 +209,7 @@ fn ClientCore::vault_asks_rows(self : ClientCore) -> Array[base_codec::Json] {
   let now_s = self.rt.now() / 1000L
   let skew = now_s + VAULT_ASK_SKEW_S
   for ws in self.membership.known_workspaces() {
-    if !self.can_read_workspace(ws) {
+    if !self.vault_ws_shown(ws) {
       continue
     }
     let lock = match self.vault_lock_of(ws) {

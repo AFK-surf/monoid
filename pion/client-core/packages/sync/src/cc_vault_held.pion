@@ -30,6 +30,7 @@ pub struct VaultHost {
   /// What is kept under a key with nobody asked: none where nothing is, Err where it could not be read.
   storage_get : (String, (Result[Option[Bytes], String]) -> Unit) -> Unit
   storage_set : (String, Bytes, (Result[Unit, String]) -> Unit) -> Unit
+  storage_delete : (String, (Result[Unit, String]) -> Unit) -> Unit
   /// The secret kept for the person under a key, the person asked with `reason`: none where nothing is.
   secure_get : (String, String, (Result[Option[Bytes], String]) -> Unit) -> Unit
   secure_set : (String, Bytes, (Result[Unit, String]) -> Unit) -> Unit
@@ -51,7 +52,12 @@ struct VaultMem {
   mut box : Option[Option[String]]
   /// One making of the box key at a time (`boxInit`), and those waiting on it.
   mut box_making : Bool
-  box_waiters : Array[(Result[String, protocol::CoreError]) -> Unit]
+  /// The box key's makings asked, one at a time in the order asked (`boxInit`'s permit): an ensure (None) or a renewal
+  /// of the dead key it names (`Some(dead)`), never one folded into another.
+  box_waiters : Array[(Option[Option[String]], (Result[String, protocol::CoreError]) -> Unit)]
+  /// The public halves the system could no longer open the private one of (`key_invalidated`): never taken as this
+  /// device's box key again, whatever is still kept on the disk.
+  dead_boxes : Array[String]
   /// A version refused as no vault by a station (`refused`): `<ws>/<vault>` to its seq.
   refused : Map[String, Int64]
   /// Requests answered here, never shown as waiting again (`settledRequests`).
@@ -67,7 +73,7 @@ struct VaultMem {
 }
 
 fn VaultMem::new() -> VaultMem {
-  VaultMem::{ keys: Map::new(), box: None, box_making: false, box_waiters: [], refused: Map::new(), settled: [], came_read: Map::new(), host: None, spreads: Map::new(), chats_touched: false }
+  VaultMem::{ keys: Map::new(), box: None, box_making: false, box_waiters: [], dead_boxes: [], refused: Map::new(), settled: [], came_read: Map::new(), host: None, spreads: Map::new(), chats_touched: false }
 }
 
 /// Give the core its host for the vault (once, as the session starts): this app keeps keys from then on.
@@ -81,7 +87,7 @@ pub fn ClientCore::set_vault_host(self : ClientCore, host : VaultHost) -> Unit {
       _ => ()
     }
     self.vault.box = match r {
-      Ok(Some(b)) => Some(Some(bytes_to_str(b)))
+      Ok(Some(b)) => if self.vault.dead_boxes.contains(bytes_to_str(b)) { Some(None) } else { Some(Some(bytes_to_str(b))) }
       Ok(None) => Some(None)
       Err(_) => Some(None)
     }
@@ -566,32 +572,50 @@ fn ClientCore::vault_ensure_box_k(self : ClientCore, k : (Result[String, protoco
 
 /// The box key, made anew where `dead` (the public half kept as the system could no longer open its private one,
 /// `renewBoxKey`) is what is still kept or nothing is; one kept that is another is the one made meanwhile, kept.
-/// Without `dead`, `ensureBoxKey`. One making at a time, those asking meanwhile told its end.
+/// Without `dead`, `ensureBoxKey`: the one kept, else made now. One making at a time in the order asked, each its
+/// own (`boxInit.withPermits(1)`); a public half said dead is never taken again, made anew in its place.
 fn ClientCore::vault_box_made_k(self : ClientCore, dead : Option[Option[String]], k : (Result[String, protocol::CoreError]) -> Unit) -> Unit {
+  if self.vault.host.is_none() {
+    k(Err(vault_err("vault_unavailable", self.vault_unavailable_word())))
+    return
+  }
+  match dead {
+    Some(Some(d)) => if !self.vault.dead_boxes.contains(d) { self.vault.dead_boxes.push(d) }
+    _ => ()
+  }
+  self.vault.box_waiters.push((dead, k))
+  if !self.vault.box_making {
+    self.vault_box_next()
+  }
+}
+
+fn ClientCore::vault_box_next(self : ClientCore) -> Unit {
   let host = match self.vault.host {
     Some(h) => h
     None => {
-      k(Err(vault_err("vault_unavailable", self.vault_unavailable_word())))
+      self.vault.box_making = false
       return
     }
   }
-  self.vault.box_waiters.push(k)
-  if self.vault.box_making {
+  if self.vault.box_waiters.length() == 0 {
+    self.vault.box_making = false
     return
+  }
+  let (dead, k) = self.vault.box_waiters[0]
+  let rest = self.vault.box_waiters.copy()
+  self.vault.box_waiters.clear()
+  for i in 1..<rest.length() {
+    self.vault.box_waiters.push(rest[i])
   }
   self.vault.box_making = true
   let done = fn(r : Result[String, protocol::CoreError]) -> Unit {
-    self.vault.box_making = false
     match r {
       Ok(pub_key) => self.vault.box = Some(Some(pub_key))
       Err(_) => ()
     }
-    let ws = self.vault.box_waiters.copy()
-    self.vault.box_waiters.clear()
-    for w in ws {
-      w(r)
-    }
+    k(r)
     self.vault_touched_all()
+    self.vault_box_next()
   }
   let make = fn() -> Unit {
     let priv_key = host.random(32)
@@ -617,24 +641,29 @@ fn ClientCore::vault_box_made_k(self : ClientCore, dead : Option[Option[String]]
       }
     })
   }
+  // (the dead one's public half taken off the disk and no longer said before the new one is made: nothing is sealed to
+  // it meanwhile, and one not made leaves none kept, never the dead one)
+  let renew = fn() -> Unit {
+    self.vault.box = Some(None)
+    self.vault_touched_all()
+    host.storage_delete(VAULT_BOX_PUB, fn(_d : Result[Unit, String]) -> Unit { make() })
+  }
   host.storage_get(VAULT_BOX_PUB, fn(r : Result[Option[Bytes], String]) -> Unit {
     match r {
       Err(e) => done(Err(vault_err("vault_refused", e)))
       Ok(Some(b)) => {
         let now = bytes_to_str(b)
-        match dead {
-          Some(d) => if d == Some(now) {
-            // (the dead one's public half no longer said: nothing is sealed to it while the new one is made)
-            self.vault.box = Some(None)
-            self.vault_touched_all()
-            make()
-          } else {
-            done(Ok(now))
-          }
-          None => done(Ok(now))
+        if self.vault.dead_boxes.contains(now) {
+          renew()
+        } else {
+          done(Ok(now))
         }
       }
-      Ok(None) => make()
+      Ok(None) =>
+      match dead {
+        Some(_) => renew()
+        None => make()
+      }
     }
   })
 }

@@ -53,7 +53,8 @@ fn ClientCore::station_read_open(self : ClientCore, st : String) -> Bool {
 /// One GET of station `st` for a topic. Sent only where the station may be read now (`station_read_open`) and its
 /// transport mounted (false returned, nothing sent, `k` never called, otherwise). `k` is
 /// called only while the account, the station's readability and its workspace's `authGen` are what they were as it
-/// was asked: an answer arriving after any of them changed is dropped (`on_drop` called then).
+/// was asked: an answer arriving after any of them changed is dropped (`on_drop` called then), and nothing is asked
+/// where `may` says no as its task runs (`on_drop` then too).
 fn ClientCore::station_get_k(
   self : ClientCore,
   st : String,
@@ -61,6 +62,7 @@ fn ClientCore::station_get_k(
   label : String,
   k : (StationGot) -> Unit,
   on_drop : () -> Unit = fn() -> Unit { () },
+  may : () -> Bool = fn() -> Bool { true },
 ) -> Bool {
   if !self.station_read_open(st) {
     return false
@@ -75,6 +77,13 @@ fn ClientCore::station_get_k(
   // (waited on until it is answered: what is brought after everything else yields to it)
   let waiting = self.status_begin(st, "GET", path)
   let _ = self.rt.fork_quiet_named(label + ":" + st, fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+    // (looked at again as its task runs: what moved on before it went asks nothing, `on_drop` told)
+    if !may() {
+      self.status_end(waiting, 0L)
+      on_drop()
+      fk(effect::Exit::Succeeded(()))
+      return
+    }
     (tr.request_k)("GET", path, [("accept", "application/json")], Bytes::new(0), fn(ex : effect::Exit[HttpReply]) -> Unit {
       self.status_end(waiting, match ex {
         effect::Exit::Succeeded(r) => r.body.length().to_int64()

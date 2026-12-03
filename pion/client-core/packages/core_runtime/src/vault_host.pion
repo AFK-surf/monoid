@@ -1,7 +1,7 @@
 // The core's host for the vault (`ClientCore::set_vault_host`), 1:1 with what `client/core-ts/src/views/vault.ts`
 // asks of `Host`: this device's box key's private half kept for the person (`secure.*` `vault-box`, `user: true`: read
 // only as the person acts, the person asked with what it is for), its public half kept with nobody asked (host storage
-// `vault-box-pub`), and the randomness keys, seals and ids are drawn of. What is answered goes to the core at once,
+// `vault-box-pub`, taken off as a dead key is made anew), and the randomness keys, seals and ids are drawn of. What is answered goes to the core at once,
 // its pages told after (`drain_and_emit`).
 
 import "sync"
@@ -16,6 +16,12 @@ fn runtime_vault_host(sess : RuntimeSession) -> sync::VaultHost {
     },
     storage_set: fn(key : String, v : Bytes, k : (Result[Unit, String]) -> Unit) -> Unit {
       storage_set_k(sess.sh, key, v, fn(r : Result[Unit, String]) -> Unit {
+        k(r)
+        let _ = drain_and_emit(sess)
+      })
+    },
+    storage_delete: fn(key : String, k : (Result[Unit, String]) -> Unit) -> Unit {
+      storage_delete_k(sess.sh, key, fn(r : Result[Unit, String]) -> Unit {
         k(r)
         let _ = drain_and_emit(sess)
       })
