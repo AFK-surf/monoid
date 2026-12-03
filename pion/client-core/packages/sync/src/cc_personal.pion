@@ -252,7 +252,7 @@ fn personal_check(entries : Array[form::Json], sub : String) -> Option[form::Ord
   if entries.length() == 0 {
     return Some(form::OrderedMap::new())
   }
-  match lock::fold_person(entries, sub, native_lock_crypto()) {
+  match lock::fold_person(entries, sub, native_person_crypto()) {
     Ok(p) => Some(p.devices)
     Err(_) => None
   }

@@ -1,6 +1,7 @@
 // Lock, vault and status view topics. The vault is always encrypted: no topic reads a plain secret.
 
 import "base_codec"
+import "present"
 import "protocol"
 import "sql"
 import "views"
@@ -72,7 +73,14 @@ fn ClientCore::evaluate_vaults_topic(self : ClientCore, id : Int64, topic : prot
     self.current_safe_mode_view()
   }
   match views::project_vaults(self.db, ws, sm, self.lock_available, self.vaults_set_up, lang=self.lang) {
-    sql::SqlResult::Ok(j) => return Some(protocol::CoreEvent::Value(id, j, None))
+    // (through `VaultsView`'s shape as the TypeScript core's output conforms it: nothing it does not name goes out, and
+    // what does not fit it is refused, never sent as it is)
+    sql::SqlResult::Ok(j) =>
+    match present::as_shaped("VaultsView", j) {
+      base_codec::Json::Null =>
+      return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "shape", message: "the vaults do not fit VaultsView" }))
+      shaped => return Some(protocol::CoreEvent::Value(id, shaped, None))
+    }
     sql::SqlResult::Err(e) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
   }
 }

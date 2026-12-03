@@ -322,7 +322,7 @@ pub fn ClientCore::moved_roster_covered(self : ClientCore, ws : String, entries 
             Some(x) => x
             None => return false
           }
-          match lock::fold_person(es, sub, c) {
+          match lock::fold_person(es, sub, native_person_crypto()) {
             Ok(p) => if p.genesis != g { return false }
             Err(_) => return false
           }

@@ -148,7 +148,7 @@ pub fn keep_entries(
   }
 
   let ch = if is_person {
-    match lock::person_chain(all, root_hash, c) {
+    match lock::person_chain(all, root_hash, views_person_crypto()) {
       Ok(x) => x
       Err(e) => return Err(lock::error_msg(e))
     }
@@ -355,7 +355,7 @@ pub fn append_entry(
       Some(w) => if w.starts_with("person:") { w.slice(7, w.length()) } else { "" }
       None => ""
     }
-    match lock::fold_person(next_entries, sub, c) {
+    match lock::fold_person(next_entries, sub, views_person_crypto()) {
       Ok(_) => ()
       Err(e) => return Err(lock::error_msg(e))
     }
@@ -537,7 +537,7 @@ pub fn effective_state(
   }
   match st.moved {
     Some(root) => {
-      let s4 = lock::state4_moved(ws, chain, person_chains, bodies, now_secs, c)
+      let s4 = lock::state4_moved(ws, chain, person_chains, bodies, now_secs, views_person_crypto())
       let mut root_sub : Option[String] = None
       let ps = s4.lock.persons.entries()
       for i in 0..<ps.length() {

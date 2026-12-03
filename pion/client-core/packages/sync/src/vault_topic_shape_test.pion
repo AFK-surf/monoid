@@ -1,0 +1,47 @@
+// The `vaults` topic as it goes out: through `VaultsView`'s shape (`present::as_shaped`), as the TypeScript core's
+// output conforms every topic value, so what is kept beside the vaults and their requests and refusals goes out only
+// where the shape names it.
+
+import "base_codec"
+import "effect"
+import "protocol"
+import "sql"
+import "store"
+
+fn vts_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("check failed: " + msg)
+  }
+}
+
+fn vts_vaults_text(core : ClientCore, id : Int64) -> String {
+  match core.handle_request(protocol::CoreRequest::Subscribe(id, protocol::Topic::{ name: "vaults", params: [] }, false, None, None)) {
+    Some(protocol::CoreEvent::Value(_, v, _)) => base_codec::json_stringify(v)
+    Some(protocol::CoreEvent::Err(_, e)) => "error " + e.code
+    Some(_) => "not a value"
+    None => "none"
+  }
+}
+
+test "vaults topic: what is held beside the requests, refusals and members goes out only where VaultsView names it" {
+  let rt = effect::Runtime::new()
+  let sim_db = SimAccountDb::new(rt)
+  let db = match sql::Sql::open(sim_db.sh, "vault-topic-shape") {
+    sql::SqlResult::Ok(d) => d
+    sql::SqlResult::Err(e) => panic("open: " + e.to_string())
+  }
+  let core = ClientCore::new("ws-vts", "ws-vts/st-1", rt, db, core_offline_transport(), fn() -> Unit {})
+  core.set_viewer("lin@example.com", sub="lin", role="owner")
+  let request = "{\"id\":\"r1\",\"vault\":\"v1\",\"vaultName\":\"V\",\"item\":\"i1\",\"session\":\"s1\",\"chat\":\"c1\",\"mode\":\"proxy\",\"reason\":\"why\",\"hosts\":[],\"at\":5,\"howText\":\"how\",\"heldBeside\":\"MARK-REQUEST\"}"
+  let refused = "{\"station\":\"st-1\",\"name\":\"Studio\",\"code\":\"vault_needs_lock\",\"heldBeside\":\"MARK-REFUSED\"}"
+  let member = "{\"sub\":\"lin\",\"name\":\"Lin\",\"heldBeside\":\"MARK-MEMBER\"}"
+  let vault = "{\"id\":\"v1\",\"name\":\"V\",\"owner\":\"lin\",\"ownerName\":\"Lin\",\"mine\":true,\"members\":[" + member + "],\"station\":\"ws-vts/st-1\",\"stationName\":\"Studio\",\"items\":1,\"devices\":1,\"open\":false,\"keyed\":true,\"missing\":0,\"recoverable\":false}"
+  let _ = store::put_account_doc(db, "vaults:ws-vts", "{\"vaults\":[" + vault + "],\"requests\":[" + request + "],\"refused\":[" + refused + "]}")
+  let text = vts_vaults_text(core, 7L)
+  vts_must(text.contains("\"r1\"") && text.contains("vault_needs_lock") && text.contains("\"Lin\""), "what the shape names goes out: " + text)
+  vts_must(!text.contains("MARK-"), "nothing else of what is held: " + text)
+  // a value that does not fit the shape is refused, never sent as it is
+  let _ = store::put_account_doc(db, "vaults:ws-vts", "{\"vaults\":[],\"requests\":[{\"id\":7,\"heldBeside\":\"MARK-WRONG\"}],\"refused\":[]}")
+  let wrong = vts_vaults_text(core, 8L)
+  vts_must(!wrong.contains("MARK-"), "a misfit not sent as it is: " + wrong)
+}

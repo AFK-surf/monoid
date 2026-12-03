@@ -4299,3 +4299,33 @@ fn sim_station_must(cond : Bool, msg : String) -> Unit {
     panic("check failed: " + msg)
   }
 }
+
+fn b64url_val(c : Int) -> Int {
+  if c >= 65 && c <= 90 {
+    c - 65
+  } else if c >= 97 && c <= 122 {
+    c - 97 + 26
+  } else if c >= 48 && c <= 57 {
+    c - 48 + 52
+  } else if c == 45 {
+    62
+  } else if c == 95 {
+    63
+  } else {
+    -1
+  }
+}
+
+fn b64url_char(v : Int) -> Byte {
+  if v < 26 {
+    (65 + v) as Byte
+  } else if v < 52 {
+    (97 + (v - 26)) as Byte
+  } else if v < 62 {
+    (48 + (v - 52)) as Byte
+  } else if v == 62 {
+    45 as Byte
+  } else {
+    95 as Byte
+  }
+}
