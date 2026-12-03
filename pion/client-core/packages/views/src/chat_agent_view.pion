@@ -447,6 +447,12 @@ fn status_of(s : base_codec::Json, lang : String) -> (String, String, Option[Str
   (text, tone, lead, rest)
 }
 
+/// `present.ts` `agentStated`'s words: where a session stands in words, what leads them and what follows the lead.
+pub fn agent_status(s : base_codec::Json, lang : String) -> (String, Option[String], String) {
+  let (text, _, lead, rest) = status_of(s, lang)
+  (text, lead, rest)
+}
+
 /// `badgeText`.
 fn badge_words(b : String, lang : String) -> String {
   if b == "block" {

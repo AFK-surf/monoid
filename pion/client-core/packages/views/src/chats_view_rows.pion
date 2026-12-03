@@ -313,6 +313,11 @@ pub fn session_status(s : base_codec::Json) -> String {
   }
 }
 
+/// `present.ts` `waiting(s) !== null`: it waits on work it started.
+pub fn session_waiting(s : base_codec::Json) -> Bool {
+  is_session_waiting(s)
+}
+
 fn is_session_waiting(s : base_codec::Json) -> Bool {
   let turn = base_codec::json_get(s, "lastTurn")
   if !j_is_obj(turn) || !opt_str_is_cv(session_ending(s), "waiting") {
