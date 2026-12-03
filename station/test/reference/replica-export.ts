@@ -536,6 +536,7 @@ export class Exporter {
     // A pass that fails leaves what it was to do as it found it: it may have said the transcripts were done.
     const known = this.#known;
     const pending = this.#transcriptsPending;
+    const noTranscripts = this.#noTranscripts;
     const prevSeenHead = new Map(this.#seenHead);
     this.#state.exec("BEGIN IMMEDIATE");
     try {
@@ -552,6 +553,7 @@ export class Exporter {
       this.#seenHead = prevSeenHead;
       this.#known = known;
       this.#transcriptsPending = pending;
+      this.#noTranscripts = noTranscripts;
       throw e;
     }
   }

@@ -1037,6 +1037,7 @@ pub fn Exporter::pass(self : Exporter, told : js_json::JValue) -> Result[js_json
   }
   let prev_known = self.known
   let prev_transcripts_pending = self.transcripts_pending
+  let prev_no_transcripts = self.no_transcripts
   let prev_seen_head : Map[String, (String, Double)] = Map::new()
   let prev_seen_head_keys : Array[String] = []
   for i in 0..<self.seen_head_keys.length() {
@@ -1066,6 +1067,7 @@ pub fn Exporter::pass(self : Exporter, told : js_json::JValue) -> Result[js_json
     Err(e) => {
       self.known = prev_known
       self.transcripts_pending = prev_transcripts_pending
+      self.no_transcripts = prev_no_transcripts
       self.forget_sweep()
       self.seen_head = prev_seen_head
       self.seen_head_keys = prev_seen_head_keys

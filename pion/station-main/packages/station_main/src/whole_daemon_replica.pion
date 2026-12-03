@@ -1190,6 +1190,9 @@ pub struct ReplicaDaemonRunner {
   pub targets : Map[String, ReplicaTargetSyncState]
   pub peer_offline : Map[String, Bool]
   pub mut stale_plan_drops : Int
+  /// What the last tick found of `replica_wants_transcripts`: a change brings a pass told of it (`copies.ts`
+  /// `configChanged`).
+  pub mut transcripts_wanted : Bool
   mut bulk_submit : Option[(String, String, Int64, (station_pool::Done) -> Unit) -> Option[Int64]]
   mut bulk_forget : Option[(Int64) -> Unit]
   active_s3_jobs : Map[Int64, ActiveS3UploadJob]
@@ -1237,6 +1240,7 @@ pub fn ReplicaDaemonRunner::new() -> ReplicaDaemonRunner {
     targets: Map::new(),
     peer_offline: Map::new(),
     stale_plan_drops: 0,
+    transcripts_wanted: false,
     bulk_submit: None,
     bulk_forget: None,
     active_s3_jobs: Map::new(),
@@ -3925,6 +3929,11 @@ pub fn replica_daemon_tick(ctx : DaemonCtx, st : WholeRuntimeState, now_ms : Int
   let cfg = replica_current_backup_cfg(ctx, st)
   let enabled = replica_backup_has_targets(cfg)
   let ro = replica_is_read_only(st)
+  let wants = replica_wants_transcripts(cfg)
+  if wants != st.replica_runner.transcripts_wanted {
+    st.replica_runner.transcripts_wanted = wants
+    st.replica_runner.notify_change(true, now_ms)
+  }
   if st.replica_runner.next_periodic_sweep_ms == 0L && enabled && !ro {
     st.replica_runner.next_periodic_sweep_ms = now_ms + REPLICA_GATHER_MS
   }
