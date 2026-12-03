@@ -223,8 +223,10 @@ jobs:
           PY
           } > "$exporter"
           chmod +x "$exporter"
+          STILLFAIL_MESH_NATIVE="$(node scripts/native.ts path mesh linux-x64)/mesh.node" node pion/station-host/tests/rig_tunnel.mjs "$STILLFAIL_MB_STATION_BIN" > "$RUNNER_TEMP/rig_tunnel.log" 2>&1 & p_rig=$!
           STILLFAIL_MB_READER="$exporter" node pion/station-host/tests/peers.mjs "$STILLFAIL_MB_STATION_BIN"
-          STILLFAIL_MESH_NATIVE="$(node scripts/native.ts path mesh linux-x64)/mesh.node" node pion/station-host/tests/rig_tunnel.mjs "$STILLFAIL_MB_STATION_BIN"
+          if ! wait "$p_rig"; then cat "$RUNNER_TEMP/rig_tunnel.log"; exit 1; fi
+          cat "$RUNNER_TEMP/rig_tunnel.log"
           # Run all host CLI/lifecycle tests that exercise STILLFAIL_MB_STATION_BIN directly
           # (the combined lifecycle case needs additional MCP tools).
           # Using --test-skip-pattern ensures any new host test runs by default rather than being skipped.
