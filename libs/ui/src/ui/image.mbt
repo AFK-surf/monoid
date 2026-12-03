@@ -801,13 +801,13 @@ fn Ctx::image_px(self : Ctx, src : String, bw : Double, bh : Double, fit : Fit) 
 
 ///|
 /// Drops images not drawn this frame, least recently drawn first, until
-/// what is kept fits the budget.
-fn Ctx::trim_images(self : Ctx) -> Unit {
+/// what is kept fits `budget`.
+fn Ctx::trim_images_to(self : Ctx, budget : Double) -> Unit {
   images_said_trim()
   // (the frames of GIFs that move made past their first, by their own budget: gif.mbt)
-  trim_gif_frames(self.frame_no)
+  trim_gif_frames(self.frame_no, budget=if budget == 0.0 { 0 } else { gif_frames_budget.val })
   let mut total = image_bytes.val
-  if total <= image_budget {
+  if total <= budget {
     return
   }
   let all : Array[(String, ImageEntry)] = []
@@ -820,7 +820,7 @@ fn Ctx::trim_images(self : Ctx) -> Unit {
   }
   all.sort_by(fn(a, b) { a.1.used.compare(b.1.used) })
   for item in all {
-    if total <= image_budget {
+    if total <= budget {
       break
     }
     let (src, e) = item
@@ -838,6 +838,23 @@ fn Ctx::trim_images(self : Ctx) -> Unit {
       None => ()
     }
   }
+}
+
+///|
+/// Drops images not drawn this frame, least recently drawn first, until
+/// what is kept fits the budget.
+fn Ctx::trim_images(self : Ctx) -> Unit {
+  self.trim_images_to(image_budget)
+}
+
+///|
+/// Drops all decoded images and animated GIF frames not used in the current frame (memory warning / background entry),
+/// preserving everything currently shown on screen.
+fn Ctx::trim_images_pressure(self : Ctx) -> Unit {
+  if self.frame_no <= 0 {
+    return
+  }
+  self.trim_images_to(0.0)
 }
 
 ///|
