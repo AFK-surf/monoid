@@ -329,7 +329,9 @@ test "7. P1-2 atomic closed_cards + card_outbox rollback/replay + shown chatTitl
     Err(e) => { debug_assert(false, e); return }
   }
   // Prepare sessions (with title) and entries table matching Node phone-outcome-outbox.test.ts
-  let _ = store.db.exec("DROP TABLE IF EXISTS sessions; DROP TABLE IF EXISTS entries; DELETE FROM adb_requests; DELETE FROM closed_cards; DELETE FROM card_outbox; DELETE FROM card_outbox_head; UPDATE card_outbox_meta SET next_id=0 WHERE id=1;")
+  let _ = store.db.exec("DROP TABLE IF EXISTS sessions; DROP TABLE IF EXISTS entries; DELETE FROM adb_requests; DELETE FROM closed_cards;")
+  debug_assert(store.ensure_card_outbox().is_ok(), "install card_outbox lazily")
+  let _ = store.db.exec("DELETE FROM card_outbox; DELETE FROM card_outbox_head; UPDATE card_outbox_meta SET next_id=0 WHERE id=1;")
   debug_assert(store.db.exec("CREATE TABLE sessions (key TEXT PRIMARY KEY, workspace TEXT NOT NULL, ws TEXT, archived_at INTEGER, title TEXT);").is_ok(), "create sessions")
   debug_assert(store.db.exec("INSERT INTO sessions(key, workspace, ws, archived_at, title) VALUES('sess-c1', '/tmp', 'ws-a', NULL, 'Phone Debug Chat');").is_ok(), "insert sess-c1")
   debug_assert(store.db.exec("CREATE TABLE entries (thread INTEGER NOT NULL, n INTEGER NOT NULL, kind TEXT NOT NULL, target INTEGER, ts TEXT, author_kind TEXT, author TEXT, text TEXT, at INTEGER, card TEXT, PRIMARY KEY(thread, n));").is_ok(), "create entries")

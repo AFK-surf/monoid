@@ -66,6 +66,20 @@ fn resolve_card_entry_n_in_tx(db : sqlite_ffi::Db, thread : Int64, card_ts : Str
   out
 }
 
+pub fn ensure_card_outbox_in_tx(db : sqlite_ffi::Db) -> Result[Unit, String] {
+  if table_exists_in_tx(db, "card_outbox_meta") && table_exists_in_tx(db, "card_outbox") && table_exists_in_tx(db, "card_outbox_head") {
+    return Ok(())
+  }
+  match db.exec(card_outbox_ddl()) {
+    Ok(_) => Ok(())
+    Err(e) => Err(sql_err(e))
+  }
+}
+
+pub fn DevicesStore::ensure_card_outbox(self : DevicesStore) -> Result[Unit, String] {
+  self.with_immediate_tx(fn() -> Result[Unit, String] { ensure_card_outbox_in_tx(self.db) })
+}
+
 pub fn enqueue_card_outcome_in_tx(
   db : sqlite_ffi::Db,
   thread : Int64,
@@ -74,6 +88,7 @@ pub fn enqueue_card_outcome_in_tx(
   close_card : Bool,
   outcome_json : String,
 ) -> Result[Int64, String] {
+  ensure_card_outbox_in_tx(db)?
   let upd = match db.prepare(
     "UPDATE card_outbox_meta SET next_id = next_id + 1 WHERE id = 1 AND next_id < 9223372036854775807 RETURNING next_id",
   ) {
@@ -206,7 +221,7 @@ fn merge_card_adb_outcome(card_json : String, outcome_json : String) -> String {
 // Replays ordered `card_outbox` heads onto `entries` (1:1 `CardOutcomeWorker` / `completeCardOutcome`),
 // returning the number of outcomes applied.
 pub fn DevicesStore::replay_card_outcomes(self : DevicesStore, now_ms : Int64) -> Result[Int, String] {
-  if !table_exists_in_tx(self.db, "entries") { return Ok(0) }
+  if !table_exists_in_tx(self.db, "entries") || !table_exists_in_tx(self.db, "card_outbox_head") { return Ok(0) }
   let mut applied = 0
   while true {
     let stmt = match self.db.prepare(
@@ -338,6 +353,7 @@ pub fn DevicesStore::replay_card_outcomes(self : DevicesStore, now_ms : Int64) -
 }
 
 pub fn DevicesStore::card_outcome_heads_count(self : DevicesStore) -> Result[Int, String] {
+  if !table_exists_in_tx(self.db, "card_outbox_head") { return Ok(0) }
   let stmt = match self.db.prepare("SELECT COUNT(*) FROM card_outbox_head") {
     Ok(s) => s
     Err(e) => return Err(sql_err(e))
