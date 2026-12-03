@@ -8,7 +8,8 @@ pub fn led_subchats(opened : Array[@sfbase.OpenedChat]) -> Array[@sfbase.OpenedC
 }
 
 ///|
-/// Highest-priority status tone across led sub-chats for the bar entry dot: `"fail"` > `"need"` > `"run"` > `""`.
+/// Highest-priority status tone across led sub-chats for the bar entry mark: `"fail"` > `"need"` > `"run"` > `""`,
+/// following each row's own `opened_tone` so bar marks and row marks always agree.
 pub fn opened_summary_tone(opened : Array[@sfbase.OpenedChat]) -> String {
   let mut has_need = false
   let mut has_run = false
@@ -16,13 +17,11 @@ pub fn opened_summary_tone(opened : Array[@sfbase.OpenedChat]) -> String {
     if !o.led || o.archived {
       continue
     }
-    if o.mark == "failed" {
-      return "fail"
-    }
-    if o.state_lead is ("need" | "decision") || o.mark == "block" {
-      has_need = true
-    } else if o.mark == "run" {
-      has_run = true
+    match @sfbase.opened_tone(o) {
+      "alert" => return "fail"
+      "wait" => has_need = true
+      "busy" => has_run = true
+      _ => ()
     }
   }
   if has_need {
@@ -35,11 +34,11 @@ pub fn opened_summary_tone(opened : Array[@sfbase.OpenedChat]) -> String {
 }
 
 ///|
-/// Count of active led sub-chats currently running (`mark == "run"`).
+/// Count of active led sub-chats currently running (`opened_tone == "busy"`).
 pub fn subchats_running_count(subchats : Array[@sfbase.OpenedChat]) -> Int {
   let mut n = 0
   for o in subchats {
-    if !o.archived && o.mark == "run" {
+    if !o.archived && @sfbase.opened_tone(o) == "busy" {
       n += 1
     }
   }
@@ -47,11 +46,11 @@ pub fn subchats_running_count(subchats : Array[@sfbase.OpenedChat]) -> Int {
 }
 
 ///|
-/// Count of active led sub-chats waiting on a person or blocked (`state_lead` is `"need"`/`"decision"` or `mark == "block"`).
+/// Count of active led sub-chats waiting on a person or blocked (`opened_tone == "wait"`).
 pub fn subchats_need_count(subchats : Array[@sfbase.OpenedChat]) -> Int {
   let mut n = 0
   for o in subchats {
-    if !o.archived && (o.state_lead is ("need" | "decision") || o.mark == "block") {
+    if !o.archived && @sfbase.opened_tone(o) == "wait" {
       n += 1
     }
   }
@@ -128,17 +127,6 @@ pub fn subchat_row_state_text(o : @sfbase.OpenedChat) -> String {
 }
 
 ///|
-/// Secondary line for a search hit: shows message body excerpt (`found_text`) when present (including for archived
-/// rows), otherwise falls back to `subchat_row_state_text`.
-pub fn subchat_hit_row_text(hit : @sfbase.SubchatHit) -> String {
-  if hit.found_text != "" {
-    hit.found_text
-  } else {
-    subchat_row_state_text(hit.opened)
-  }
-}
-
-///|
 /// Local fallback filter over already-loaded `OpenedChat` items by title and state text (used when core has not yet
 /// answered `chatSubchats`, or in unit tests without a core `Source`).
 pub fn subchats_filter_local(items : Array[@sfbase.OpenedChat], q : String) -> Array[@sfbase.SubchatHit] {
@@ -205,7 +193,26 @@ pub fn subchats_search_results(
       match @sfbase.subchats_search_view(t.value) {
         Some(sv) => {
           let hits = if include_opened { sv.items } else { sv.items.filter(fn(h) { h.opened.led }) }
-          (hits, sv.reading)
+          // (its station's name and mark as the chat's own `opened` says them: chatSubchats says none)
+          let all = all_items()
+          let placed = hits.map(fn(h) {
+            match all.search_by(fn(o) { o.chat.station == h.opened.chat.station && o.chat.session == h.opened.chat.session }) {
+              Some(i) => {
+                let o = all[i]
+                {
+                  ..h,
+                  opened: {
+                    ..h.opened,
+                    chat: { ..h.opened.chat, station_name: o.chat.station_name },
+                    station_emoji: o.station_emoji,
+                    station_icon: o.station_icon,
+                  },
+                }
+              }
+              None => h
+            }
+          })
+          (placed, sv.reading)
         }
         None => (subchats_filter_local(all_items(), trimmed), true)
       }
@@ -215,29 +222,43 @@ pub fn subchats_search_results(
 }
 
 ///|
-/// Status mark kind for a sub-chat row: 0=run dot, 1=need dot, 2=fail dot, 3=archived icon, 4=done icon, 5=spawned icon.
-pub fn subchat_mark_kind(o : @sfbase.OpenedChat?) -> Int {
-  match o {
-    Some(o) =>
-      if o.archived {
-        3
-      } else if o.mark == "failed" {
-        2
-      } else if o.state_lead is ("need" | "decision") || o.mark == "block" {
-        1
-      } else if o.mark == "run" {
-        0
-      } else if o.state_lead == "done" {
-        4
-      } else {
-        5
+/// Summary status mark on a chat's sub-chats composer pill (`chat_bar_wide_node`, Small `chat_bar_node`), matching
+/// `chat_mark_node`, collapsed sidebar headers, and project rows: `"fail"` -> red dot, `"need"` -> blue dot,
+/// `"run"` -> yellow spokes, `""` -> nothing.
+pub fn subchats_summary_mark_node(parent : @view.View, tone : () -> String) -> Unit {
+  parent.show(at_once=true, fn() { tone() != "" }, fn(m) {
+    m.shrink(Is(0.0)).lines_up(Is(Some(Middle))).lies_along(Is(Middle)) |> ignore
+    m.pick(at_once=true, fn() {
+      match tone() {
+        "fail" => 1
+        "need" => 2
+        "run" => 3
+        _ => 0
       }
-    None => 5
-  }
+    }, fn(d, which) {
+      match which {
+        1 | 2 =>
+          d
+          .width(Is(Some(6.0)))
+          .height(Is(Some(6.0)))
+          .radius(Is(1.0e6))
+          .ground(By(fn() { @ui.tree_theme().color(if which == 1 { @sf.mark_red } else { @sf.mark_blue }) }))
+          .shrink(Is(0.0))
+          |> ignore
+        3 => {
+          d.shrink(Is(0.0)) |> ignore
+          @sf.spokes_node(d, 10.0, @sf.mark_yellow) |> ignore
+        }
+        _ => ()
+      }
+    })
+  })
 }
 
 ///|
-/// Live running / waiting counts as separate nodes (never `·`-joined), shared by the popover header and Small sheet `head_end`.
+/// Live running / waiting counts as separate nodes (never `·`-joined), shared by the popover header, side panel, and
+/// Small sheet `head_end`. Uses the top-level chat mark palette's contrast-safe inks (`warn_ink` for busy/yellow,
+/// `blue` for wait/blue) so counts match the row marks below them.
 pub fn subchats_counts_node(parent : @view.View, opened : () -> Array[@sfbase.OpenedChat]) -> Unit {
   let subchats = fn() { led_subchats(opened()) }
   let running_count = fn() { subchats_running_count(subchats()) }
@@ -250,7 +271,7 @@ pub fn subchats_counts_node(parent : @view.View, opened : () -> Array[@sfbase.Op
         fn() { @sf.t("web-pages.chat.subchatsRunning", args=[("n", running_count().to_string())]) },
         fn() { subchats_count_words },
       )
-      .ink(By(fn() { @sf.theme().p.green_ink }))
+      .ink(By(fn() { @sf.theme().p.warn_ink }))
       |> ignore
     })
     // (none at work, the list not empty: said so, quietly, so a look tells nothing runs)
@@ -265,7 +286,7 @@ pub fn subchats_counts_node(parent : @view.View, opened : () -> Array[@sfbase.Op
         fn() { @sf.t("web-pages.chat.subchatsNeed", args=[("n", need_count().to_string())]) },
         fn() { subchats_count_words },
       )
-      .ink(By(fn() { @sf.theme().p.warn_ink }))
+      .ink(By(fn() { @sf.theme().p.blue }))
       |> ignore
     })
   })
@@ -533,13 +554,17 @@ pub fn subchats_list_node(
         foot.box(fn(l) { @sf.style_node(l, fn() { subchats_divider }) }) |> ignore
         let words = fn() { @sf.t("web-main.jobs.inPanel") }
         @sf.action_box_node(foot, words, fn(_) { open_panel() }, fn(b) {
-          @sf.style_node(b, fn() { subchats_foot_btn.then(subchats_round) }, in_row=true)
+          @sf.style_node(b, fn() { subchats_foot_btn.then(@sf.list_row_in(Side)) }, in_row=true)
           b.min_height(By(fn() { Some(@sf.row_least()) })) |> ignore
           @sf.hover_ground_node(b)
           @sf.focus_ring_node(b)
-          @sf.icon_node(b, "panel-open", 14.0, By(fn() { if @sf.lit_node(b) { @sf.theme().p.text } else { @sf.theme().p.muted } }))
-          |> ignore
-          @sf.words_node(b, words, fn() { if @sf.lit_node(b) { subchats_foot_hot } else { subchats_foot_words } }) |> ignore
+          subchats_fold_lead_node(
+            b,
+            fn() { "panel-open" },
+            fn() { if @sf.lit_node(b) { @sf.theme().p.text } else { @sf.theme().p.muted } },
+            words,
+            fn() { if @sf.lit_node(b) { subchats_foot_hot } else { subchats_foot_words } },
+          )
         })
         |> ignore
       })
@@ -577,18 +602,18 @@ fn subchats_collapsible_group_node(
       fn(_) { folded_open.set(!folded_open.untracked()) },
       expanded=open,
       fn(h) {
-        @sf.style_node(h, fn() { subchats_section_head.then(subchats_round) })
+        @sf.style_node(h, fn() { subchats_section_head.then(@sf.list_row_in(Side)) })
         h.min_height(By(fn() { Some(@sf.row_least()) })) |> ignore
         @sf.hover_ground_node(h)
         let hot = fn() { @sf.lit_node(h) || open() }
         // (its mark and words on the rows' axes, muted: what folds stays under what is led with)
-        h.box(fn(l) {
-          @sf.style_node(l, fn() { subchats_section_left }, in_row=true)
-          l.shrink(Is(1.0)).min_width(Is(Some(0.0))) |> ignore
-          @sf.icon_node(l, icon, 14.0, By(fn() { if hot() { @sf.theme().p.text } else { @sf.theme().p.muted } })) |> ignore
-          @sf.words_node(l, label, fn() { if hot() { subchats_section_hot } else { subchats_section_words } }) |> ignore
-        })
-        |> ignore
+        subchats_fold_lead_node(
+          h,
+          fn() { icon },
+          fn() { if hot() { @sf.theme().p.text } else { @sf.theme().p.muted } },
+          label,
+          fn() { if hot() { subchats_section_hot } else { subchats_section_words } },
+        )
         h.box(fn(end) {
           @sf.style_node(end, fn() { subchats_section_end }, in_row=true)
           end.shrink(Is(0.0)) |> ignore
@@ -607,6 +632,36 @@ fn subchats_collapsible_group_node(
       })
     })
   })
+}
+
+///|
+/// What leads a folding row of a sub-chats list (已完成, 已归档, 展开其余) in `h`: its `icon` in the rows' marks' column
+/// (as wide as a row's mark's, 14 across standing 2 out of it each side, as a state line's lead does), its `label` where
+/// the rows' titles start (a row's first line's gap after it), both in `ink` / `look` as they are now. Its rows' own
+/// padding the caller's (list_row_in).
+pub fn subchats_fold_lead_node(
+  h : @view.View,
+  icon : () -> String,
+  ink : () -> Int64,
+  label : () -> String,
+  look : () -> @ui.TextStyle,
+) -> Unit {
+  h.box(fn(l) {
+    l.row(Is(true)).lines_up(Is(Some(Middle))).shrink(Is(1.0)).min_width(Is(Some(0.0))) |> ignore
+    l.gap(By(fn() { @sf.theme().chat_list.head.base.gap.map(fn(g) { g.px() }).unwrap_or(0.0) })) |> ignore
+    l.box(fn(c) {
+      @sf.style_node(c, fn() { mark_slot }, in_row=true)
+      c.shrink(Is(0.0)).lines_up(Is(Some(Middle))).lies_along(Is(Middle)) |> ignore
+      c.box(fn(i) {
+        i.offset(Is((-state_icon_out, 0.0))) |> ignore
+        @sf.icon_node(i, "", state_icon, By(ink), name_now=icon) |> ignore
+      })
+      |> ignore
+    })
+    |> ignore
+    @sf.words_node(l, label, look) |> ignore
+  })
+  |> ignore
 }
 
 ///|
@@ -632,31 +687,26 @@ fn subchats_chevron_node(h : @view.View, open : () -> Bool, lit : () -> Bool) ->
 fn subchats_more_node(m : @view.View, past : () -> Int, open : () -> Bool, press : () -> Unit) -> Unit {
   let words = fn() { subchats_more_words(past(), open()) }
   @sf.action_box_node(m, words, fn(_) { press() }, expanded=open, fn(b) {
-    @sf.style_node(b, fn() { subchats_more_row.then(subchats_round) })
+    @sf.style_node(b, fn() { subchats_more_row.then(@sf.list_row_in(Side)) })
     b.min_height(By(fn() { Some(@sf.row_least()) })) |> ignore
     @sf.hover_ground_node(b)
     let lit = fn() { @sf.lit_node(b) }
-    b.box(fn(c) {
-      c.width(Is(Some(14.0))).shrink(Is(0.0)).lines_up(Is(Some(Middle))).lies_along(Is(Middle)) |> ignore
-      @sf.icon_node(
-        c,
-        "",
-        14.0,
-        By(fn() { if lit() { @sf.theme().p.text } else { @sf.theme().p.subtle } }),
-        name_now=fn() { if open() { "chevron-up" } else { "chevron-down" } },
-      )
-      |> ignore
-    })
-    |> ignore
-    @sf.words_node(b, words, fn() { if lit() { subchats_more_words_hot } else { subchats_more_words_rest } }) |> ignore
+    subchats_fold_lead_node(
+      b,
+      fn() { if open() { "chevron-up" } else { "chevron-down" } },
+      fn() { if lit() { @sf.theme().p.text } else { @sf.theme().p.subtle } },
+      words,
+      fn() { if lit() { subchats_more_words_hot } else { subchats_more_words_rest } },
+    )
   })
   |> ignore
 }
 
 ///|
-/// A single sub-chat search hit row: delegates to `subchat_row_node_with_text` using `subchat_hit_row_text`.
+/// A single sub-chat search hit row: its line the message's words that matched (`found_text`) where it has them, else a
+/// row's own (subchat_row_node).
 fn subchat_hit_row_node(row : @view.View, hit : () -> @sfbase.SubchatHit?, close? : () -> Unit) -> Unit {
-  subchat_row_node_with_text(
+  subchat_row_node(
     row,
     fn() {
       match hit() {
@@ -664,9 +714,9 @@ fn subchat_hit_row_node(row : @view.View, hit : () -> @sfbase.SubchatHit?, close
         None => None
       }
     },
-    fn() {
+    found=fn() {
       match hit() {
-        Some(h) => subchat_hit_row_text(h)
+        Some(h) => h.found_text
         None => ""
       }
     },
@@ -675,26 +725,12 @@ fn subchat_hit_row_node(row : @view.View, hit : () -> @sfbase.SubchatHit?, close
 }
 
 ///|
-/// A single sub-chat row: first-line aligned status mark, title + optional state summary, first-line aligned chevron.
-fn subchat_row_node(row : @view.View, item : () -> @sfbase.OpenedChat?, close? : () -> Unit) -> Unit {
-  subchat_row_node_with_text(
-    row,
-    item,
-    fn() {
-      match item() {
-        Some(o) => subchat_row_state_text(o)
-        None => ""
-      }
-    },
-    close?=close,
-  )
-}
-
-///|
-fn subchat_row_node_with_text(
+/// A single sub-chat row, pressed its chat (`close` first): a chat list's row (subchat_row_body_node) on a ground lit
+/// under the hand, its corners a side column's row's.
+fn subchat_row_node(
   row : @view.View,
   item : () -> @sfbase.OpenedChat?,
-  state_text : () -> String,
+  found? : () -> String = fn() { "" },
   close? : () -> Unit,
 ) -> Unit {
   let title = fn() {
@@ -703,13 +739,6 @@ fn subchat_row_node_with_text(
       None => ""
     }
   }
-  let is_archived = fn() {
-    match item() {
-      Some(o) => o.archived
-      None => false
-    }
-  }
-  let mark_kind = fn() { subchat_mark_kind(item()) }
   @sf.action_box_node(row, title, fn(_) {
     match @signals.untracked(item) {
       Some(o) => {
@@ -722,46 +751,10 @@ fn subchat_row_node_with_text(
       None => ()
     }
   }, fn(b) {
-    @sf.style_node(b, fn() { subchats_row.then(subchats_round) })
-    b.min_height(By(fn() { Some(@sf.row_least()) })) |> ignore
-    // (a single-line row centers in its least height; a two-line row aligns at Start so first_line_node pins mark and chevron to the title line)
-    b.lines_up(By(fn() { Some(if state_text() != "" { Start } else { Middle }) })) |> ignore
-    @sf.hover_ground_node(b)
-    @sf.focus_ring_node(b)
-    b.box(fn(on) {
-      @sf.style_node(on, fn() { subchats_row_on }, in_row=true)
-      on.grow(Is(1.0)).basis(Is(Some(0.0))).min_width(Is(Some(0.0))) |> ignore
-      @sf.first_line_node(on, Ui, leading=L6, fn(d) {
-        d.width(Is(Some(14.0))).lines_up(Is(Some(Middle))).lies_along(Is(Middle)) |> ignore
-        d.pick(at_once=true, mark_kind, fn(m, kind) {
-          match kind {
-            0 => @sf.state_dot_node(m, size=8.0, breathes=true, fn() { "live" })
-            1 => @sf.state_dot_node(m, size=8.0, breathes=true, fn() { "restart" })
-            2 => @sf.state_dot_node(m, size=8.0, breathes=false, fn() { "fail" })
-            3 => @sf.icon_node(m, "archive", 14.0, By(fn() { @sf.theme().p.muted })) |> ignore
-            4 => @sf.icon_node(m, "check", 14.0, By(fn() { @sf.theme().p.green_ink })) |> ignore
-            _ => @sf.icon_node(m, "spawned", 14.0, By(fn() { @sf.theme().p.muted })) |> ignore
-          }
-        })
-      })
-      |> ignore
-      on.box(fn(w) {
-        @sf.style_node(w, fn() { subchats_row_text }, in_row=true)
-        w.grow(Is(1.0)).basis(Is(Some(0.0))).min_width(Is(Some(0.0))) |> ignore
-        @sf.words_node(w, title, fn() { if is_archived() { subchats_title_archived } else { subchats_title } })
-        .allow_ellipsis(Is(true))
-        |> ignore
-        w.show(at_once=true, fn() { state_text() != "" }, fn(st) {
-          @sf.words_node(st, state_text, fn() { subchats_state_words }).allow_ellipsis(Is(true)) |> ignore
-        })
-      })
-      |> ignore
-    })
-    |> ignore
-    @sf.first_line_node(b, Ui, leading=L6, fn(e) {
-      e.width(Is(Some(16.0))).lines_up(Is(Some(Middle))).lies_along(Is(Middle)) |> ignore
-      @sf.icon_node(e, "chevron-right", 14.0, By(fn() { if @sf.lit_node(b) { @sf.theme().p.text } else { @sf.theme().p.subtle } }))
-      |> ignore
+    @sf.style_node(b, fn() { @sf.theme().chat_list.side_drop })
+    b.box(fn(inner) {
+      @sf.hover_ground_node(inner, by=b)
+      subchat_row_body_node(inner, item, Side, found~)
     })
     |> ignore
   })
@@ -769,8 +762,151 @@ fn subchat_row_node_with_text(
 }
 
 ///|
-// kept across runs: a value (no field of it changes)
-let subchats_round : @ui.Style = @ui.style(radius=@sf.panel_in)
+/// What a sub-chat's row says, as a chat list's row (chat_row_node's) where its list stands (`at`), in `row`: its mark
+/// (opened_tone's: at work its yellow spokes, asking or waiting a blue dot, failed a red one; none ended or archived)
+/// before its title (muted archived), its station's mark at its first line's end (its name its tip); its second line
+/// the message's words a search matched (`found`), else where it stands (subchat_row_state_text, its lead a mark of its
+/// own), else its last message; its agents' marks in its foot's end corner (their models their tip). As high as a chat's
+/// row unless it was archived as it was made (nothing under its title but what a search matched). Tips in the panel's
+/// tip layer, else the window's.
+pub fn subchat_row_body_node(
+  row : @view.View,
+  item : () -> @sfbase.OpenedChat?,
+  at : @sf.ListAt,
+  found? : () -> String = fn() { "" },
+) -> Unit {
+  let tips = @sf.panel_tips_of(row).unwrap_or(@sf.window_tips())
+  let none : @sfbase.OpenedChat = {
+    chat: { station: "", session: "", title: "", station_name: "" },
+    mark: "",
+    state_lead: "",
+    state_text: "",
+    archived: false,
+    note: "",
+    led: false,
+    tone: "",
+    state_lead_text: "",
+    state_rest: "",
+    last: "",
+    station_emoji: "",
+    station_icon: "",
+    agents: [],
+  }
+  let o = fn() { item().unwrap_or(none) }
+  let tone = fn() { @sfbase.opened_tone(o()) }
+  let agents = fn() { if o().archived { [] } else { o().agents } }
+  let state = fn() { subchat_row_state_text(o()) }
+  // (what leads its line, said as a mark of its own only where the core said what follows it: a core before
+  // `stateRest` said the line whole, so it shows whole)
+  let lead = fn() {
+    let x = o()
+    if x.state_lead != "" && x.state_lead != "done" && x.state_rest == "" && x.state_lead_text == "" {
+      ""
+    } else {
+      x.state_lead
+    }
+  }
+  // (0 none, 1 what a search matched, 2 where it stands, 3 its last message)
+  let line_kind = fn() {
+    if found() != "" {
+      1
+    } else if state() != "" {
+      2
+    } else if !o().archived && o().last != "" {
+      3
+    } else {
+      0
+    }
+  }
+  let t = fn() { @sf.theme() }
+  // (archived as it is made: it stays so, its row made again under another group's head as that changes)
+  let made_archived = @signals.untracked(fn() { o().archived })
+  @sf.list_row_node(
+    row,
+    at,
+    high=!made_archived,
+    corner?=if at != Whole {
+      Some(fn(k : @view.View) { row_agents_node(k, tips, agents) })
+    } else {
+      None
+    },
+    corner_shown=fn() { !agents().is_empty() },
+    corner_w=fn() { row_agents_w_node(row, agents()) },
+    end_slot=kind_slot_w,
+    corner_end=fn() { row_agents_end_w_node(row, agents()) },
+    fn(h) {
+      h.show(fn() { tone() != "" }, along_row=true, fn(m) {
+        @sf.style_node(m, fn() { mark_slot }, in_row=true)
+        chat_mark_node(m, tone)
+      })
+      h.box(fn(n) {
+        n.grow(Is(1.0)).shrink(Is(1.0)).basis(Is(Some(0.0))).min_width(Is(Some(0.0))) |> ignore
+        @sf.words_node(n, fn() { o().chat.title }, fn() {
+          let title = t().chat_list.title
+          if o().archived {
+            title.then(title_dim)
+          } else {
+            title
+          }
+        })
+        |> ignore
+      })
+      |> ignore
+      // the station it runs on, by its mark: last, in the same column at every row's end (chat_row_node's)
+      h.pick(fn() {
+        if @sf.has_station_mark(o().station_emoji, o().station_icon) {
+          Some(kind_mark_of(o().station_icon))
+        } else {
+          None
+        }
+      }, fn(s, size) {
+        guard size is Some(size) else {
+          s.laid_nowhere(Is(true)) |> ignore
+          return
+        }
+        @sf.style_node(s, fn() { kind_slot }, in_row=true)
+        s.gone_empty(Is(true)) |> ignore
+        s.says(By(fn() { Some(@view.said(Image, label=o().chat.station_name)) })) |> ignore
+        @sf.station_mark_node(
+          s,
+          fn() { o().station_emoji },
+          fn() { o().station_icon },
+          size,
+          fn() { t().p.muted },
+          fn() { 0 },
+          visible_only=true,
+        )
+        @sf.tip_node(tips, s, fn() { o().chat.station_name }, within=true) |> ignore
+      })
+    },
+    fn(u) {
+      // (archived, none under its title but the words a search matched)
+      u.show(fn() { !made_archived || line_kind() != 0 }, fn(l) {
+        @sf.list_row_line_node(l, fn(m) {
+          m.box(fn(s) {
+            s.grow(Is(1.0)).shrink(Is(1.0)).basis(Is(Some(0.0))) |> ignore
+            s.switch_by(line_kind, fn(p, kind) {
+              match kind {
+                2 =>
+                  p.box(fn(b) {
+                    @sf.style_node(b, fn() { state_box })
+                    state_line_node(b, tips, state, lead, fn() { o().state_lead_text }, fn() { o().state_rest }, fn() {
+                      false
+                    })
+                  })
+                  |> ignore
+                1 => @sf.words_node(p, found, fn() { t().chat_list.last }) |> ignore
+                3 => @sf.words_node(p, fn() { o().last }, fn() { t().chat_list.last }) |> ignore
+                _ => ()
+              }
+            })
+          })
+          |> ignore
+        })
+      })
+    },
+  )
+}
 
 ///|
 // kept across runs: a value (no field of it changes)
@@ -826,10 +962,6 @@ let subchats_section_head : @ui.Style = @ui.css("row w=Full px=S2_5 py=S1_5 gap=
 
 ///|
 // kept across runs: a value (no field of it changes)
-let subchats_section_left : @ui.Style = @ui.css("row gap=S2_5 align=ACenter")
-
-///|
-// kept across runs: a value (no field of it changes)
 let subchats_section_end : @ui.Style = @ui.css("row gap=S1_5 align=ACenter")
 
 ///|
@@ -859,30 +991,6 @@ let subchats_more_words_hot : @ui.TextStyle = @ui.text_style(size=Meta, weight=M
 ///|
 // kept across runs: a value (no field of it changes)
 let subchats_section_count : @ui.TextStyle = @ui.text_style(size=Meta, weight=Medium, color=Muted, tabular=true, wrap=false)
-
-///|
-// kept across runs: a value (no field of it changes)
-let subchats_row : @ui.Style = @ui.css("row w=Full py=S2 px=S2_5 gap=S2_5")
-
-///|
-// kept across runs: a value (no field of it changes)
-let subchats_row_on : @ui.Style = @ui.css("row gap=S2_5 align=AStart")
-
-///|
-// kept across runs: a value (no field of it changes)
-let subchats_row_text : @ui.Style = @ui.css("gap=SPx")
-
-///|
-// kept across runs: a value (no field of it changes)
-let subchats_title : @ui.TextStyle = @ui.text_style(size=Ui, weight=Medium, color=Fg, leading=L6, wrap=false, w=Cut)
-
-///|
-// kept across runs: a value (no field of it changes)
-let subchats_title_archived : @ui.TextStyle = @ui.text_style(size=Ui, weight=Medium, color=Muted, leading=L6, wrap=false, w=Cut)
-
-///|
-// kept across runs: a value (no field of it changes)
-let subchats_state_words : @ui.TextStyle = @ui.text_style(size=Meta, color=Muted, wrap=false, w=Cut)
 
 ///|
 // kept across runs: a value (no field of it changes)

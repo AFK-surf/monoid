@@ -98,6 +98,7 @@ fn ClientCore::lock_station_ask_k(
   k : (StationSaid) -> Unit,
   may : Option[() -> Bool] = None,
   failed : Option[(effect::EffectError) -> Unit] = None,
+  refused : Option[(base_codec::Json) -> Unit] = None,
 ) -> Unit {
   let tr = match self.lock_station_transport(ws, id) {
     Some(t) => t
@@ -155,6 +156,11 @@ fn ClientCore::lock_station_ask_k(
           match failed {
             Some(f) => f(e)
             None => ()
+          }
+          // (this request's own refusal, as its station said it: `failure.data`)
+          match (refused, station_mesh_refusal_json(e)) {
+            (Some(r), Some(j)) => r(j)
+            _ => ()
           }
           once(StationSaid::NoAnswer(effect_error_text(e)))
         }

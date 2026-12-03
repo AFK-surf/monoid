@@ -368,7 +368,7 @@ test "adb: grants taken only under the account and authorization they were read 
   ad_must(!written.contains("\"k1\"") && written.contains("\"new\""), "this account's as the station says now: " + written)
 }
 
-test "adb: this core lends nowhere and says so; what it does not do yet is not answered" {
+test "adb: this core lends nowhere and says so; joining the person's own lock is answered after its read" {
   let rt = effect::Runtime::new()
   let pseed = lw_seed(213)
   let st = LwStation::new(rt)
@@ -394,7 +394,7 @@ test "adb: this core lends nowhere and says so; what it does not do yet is not a
   ad_must(lw_err(lw_frame(fr, 6)) == "invalid_params", "no switch given")
   ad_must(lw_err(lw_frame(fr, 7)) == "invalid_params", "no request")
   ad_must(lw_err(lw_frame(fr, 8)) == "invalid_params", "a station of no workspace of the account's")
-  ad_must(lw_err(lw_frame(fr, 9)) == "unknown_call", "joining the person's own lock is not answered here")
+  ad_must(lw_err(lw_frame(fr, 9)) != "unknown_call", "joining the person's own lock is answered here (after its read)")
   ad_must(lw_err(lw_frame(fr, 10)) == "invalid_params", "another account's lock")
   match core.handle_wire("{\"id\":11,\"subscribe\":{\"topic\":\"adbCard\",\"station\":\"" + station + "\"}}") {
     Some((txt, _)) => ad_must(txt.contains("\"lendable\":false") && txt.contains("\"sharing\":false"), "the card says only the Android app can: " + txt)

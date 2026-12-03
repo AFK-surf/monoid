@@ -302,3 +302,111 @@ test "rounded: words of two sizes on one baseline, on whole points" {
   @flex.compute(root, width=400.0)
   assert_eq(big.top + 18.0, small.top + 12.0)
 }
+
+///|
+/// A leaf whose natural width is fractional (`nat_w`, off the pixel grid), telling baseline `base` and first-line
+/// middle `line / 2.0`.
+fn frac_words_node(nat_w : Double, line : Double, base : Double) -> @flex.Node {
+  let n = @flex.Node::new()
+  n.measure = Some(fn(width, wm, _h, _hm) {
+    let w = match wm {
+      Exactly => width
+      AtMost => if width < nat_w { width } else { nat_w }
+      Undefined => nat_w
+    }
+    @flex.first_line_told(base, line / 2.0)
+    (w, line)
+  })
+  n
+}
+
+///|
+/// Build a baseline/first-line-center row holding a tall primary leaf beside a single-leaf wrapper box with the given
+/// direction, align, padding, border, child margin and fractional tag width. Setting `force_slow=true` marks `fits`
+/// on the wrapper (with `drop == 0`, layout-identical) so `first_line_at` runs its slow `size_uncached` path.
+fn single_leaf_wrapper_row(
+  row_align : @flex.Align,
+  wrap_dir : @flex.FlexDirection,
+  wrap_align : @flex.Align,
+  pad_t : Double,
+  bor_t : Double,
+  mar_t : Double,
+  nat_w : Double,
+  scale : Double,
+  force_slow : Bool,
+) -> (@flex.Node, @flex.Node, @flex.Node) {
+  let title = frac_words_node(91.37 * scale, 22.0 * scale, 17.6 * scale)
+  let tag = frac_words_node(nat_w * scale, 16.0 * scale, 12.4 * scale)
+  tag.style.set_margin_top(Pt(mar_t))
+  let wrap = @flex.Node::new()
+  wrap.style.direction = wrap_dir
+  wrap.style.align_items = wrap_align
+  wrap.style.set_padding_top(Pt(pad_t))
+  wrap.style.set_padding_bottom(Pt(1.0))
+  wrap.style.set_padding_left(Pt(2.0))
+  wrap.style.set_padding_right(Pt(2.0))
+  wrap.style.set_border_top(Pt(bor_t))
+  wrap.style.set_border_bottom(Pt(bor_t))
+  wrap.style.fits = force_slow
+  wrap.add(tag)
+  let root = row_of(row_align, [title, wrap])
+  (root, title, wrap)
+}
+
+///|
+test "first_line_at single-leaf wrapper fast path matches slow path bit-for-bit and avoids redundant leaf re-measure" {
+  let dirs : Array[(String, @flex.FlexDirection)] = [("col", Column), ("row", Row)]
+  let aligns : Array[(String, @flex.Align)] = [("start", FlexStart), ("stretch", Stretch), ("base", Baseline)]
+  let row_aligns : Array[(String, @flex.Align)] = [("base", Baseline), ("flc", FirstLineCenter)]
+  for row_align in row_aligns {
+    for wrap_dir in dirs {
+      for wrap_align in aligns {
+        for pad_t in [0.0, 2.5] {
+          for bor_t in [0.0, 1.0] {
+            for mar_t in [0.0, 1.5] {
+              for scale in [1.0, 1.3] {
+                for nat_w in [34.27, 51.73] {
+                  let (fast_root, fast_title, fast_wrap) = single_leaf_wrapper_row(
+                    row_align.1, wrap_dir.1, wrap_align.1, pad_t, bor_t, mar_t, nat_w, scale, false,
+                  )
+                  let before_fast = @flex.counters[2]
+                  @flex.compute(fast_root, width=320.0)
+                  let fast_measured = @flex.counters[2] - before_fast
+                  let (slow_root, slow_title, slow_wrap) = single_leaf_wrapper_row(
+                    row_align.1, wrap_dir.1, wrap_align.1, pad_t, bor_t, mar_t, nat_w, scale, true,
+                  )
+                  @flex.compute(slow_root, width=320.0)
+                  let ctx = "row=\{row_align.0} dir=\{wrap_dir.0} align=\{wrap_align.0} pad=\{pad_t} bor=\{bor_t} mar=\{mar_t} scale=\{scale} w=\{nat_w}"
+                  assert_eq(fast_root.height, slow_root.height, msg="root h (\{ctx})")
+                  assert_eq(fast_title.top, slow_title.top, msg="title top (\{ctx})")
+                  assert_eq(fast_wrap.top, slow_wrap.top, msg="wrap top (\{ctx})")
+                  assert_eq(fast_wrap.children[0].top, slow_wrap.children[0].top, msg="tag top (\{ctx})")
+                  // Each of the 2 leaves is measured at most once on the fast path (no extra re-measure in first_line_at)
+                  assert_true(fast_measured <= 2, msg="fast_measured=\{fast_measured} (\{ctx})")
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+///|
+test "first_line_at falls back to slow path when a fits wrapper drops its sole child" {
+  let title = frac_words_node(120.0, 22.0, 18.0)
+  let tag = frac_words_node(80.0, 16.0, 12.0)
+  tag.style.drop = 1
+  let wrap = @flex.Node::new()
+  wrap.style.direction = Row
+  wrap.style.fits = true
+  wrap.style.set_width(Pt(40.0))
+  wrap.style.set_height(Pt(20.0))
+  wrap.add(tag)
+  let root = row_of(Baseline, [title, wrap])
+  @flex.compute(root, width=320.0)
+  // (tag was dropped inside fits wrap, so wrap has no kept flow child and aligns by its foot 20.0, not tag's 12.0)
+  assert_true(tag.left_out(), msg="tag dropped")
+  assert_eq(wrap.top + wrap.height, title.top + 18.0)
+}

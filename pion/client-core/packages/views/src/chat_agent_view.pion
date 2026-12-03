@@ -3,22 +3,23 @@
 // put on it), its session said as `client/core-ts/src/present.ts` `session` says it (`statusOf`, `markOf`, `waiting`,
 // `watching`, `client/core-ts/src/format.ts` `statusText`, `processText`, `failureText`, `efforts`, `cleanText`) and
 // every field shaped as `Session` and `ChatAgent` say, nothing more and nothing left out: what `conform` would strip or
-// fill in is neither here. What is read of the station's overview (its connects and profiles: `connect`, `profile`,
-// `account`, `attention`) is not kept beside a chat here, so it is said as none; the model's short name and the speed
-// mark are the sync's (`ChatReads`).
+// fill in is neither here. What is read of the station's overview (`connect`, `profile`, `account`, `attention` and the
+// speed mark, `views.ts` `agent(…, forChat)`), and the model's short name, are the sync's (`ChatReads`).
 
 import "base_codec"
 import "i18n"
 import "regex"
 
 /// What a chat's page is said with that this package does not hold: the model's short name (`model.ts`
-/// `shortIfShorter`), the speed mark next to the composer (`choose.ts` `sessionSpeedMarkText`), and the words of a
+/// `shortIfShorter`), what the station's overview says of an agent (`overview_parts`: of its row's agent and the row's
+/// connect, the fields `fastText`, `connect`, `profile`, `account` and `attention` as `ChatAgent` shapes them, each
+/// left out where none is said), and the words of a
 /// message sent as a file (`client/core-ts/src/agy-file-input.ts` `AgyFileTexts.get`, by the path its station keeps
 /// that file at), with `agy_wanted` told of such a file whose words are not here (the path and the session to read it
 /// of, `views.ts` `#agyWords`).
 pub struct ChatReads {
   pub model_short : (String) -> Option[String]
-  pub fast_text : (base_codec::Json) -> Option[String]
+  pub overview_parts : (base_codec::Json, Option[String]) -> Array[(String, base_codec::Json)]
   pub agy_text : (String) -> Option[String]
   pub agy_wanted : (String, Option[String]) -> Unit
 }
@@ -27,7 +28,7 @@ pub struct ChatReads {
 pub fn ChatReads::none() -> ChatReads {
   ChatReads::{
     model_short: fn(_ : String) -> Option[String] { None },
-    fast_text: fn(_ : base_codec::Json) -> Option[String] { None },
+    overview_parts: fn(_ : base_codec::Json, _ : Option[String]) -> Array[(String, base_codec::Json)] { [] },
     agy_text: fn(_ : String) -> Option[String] { None },
     agy_wanted: fn(_ : String, _ : Option[String]) -> Unit { () },
   }
@@ -604,17 +605,24 @@ pub fn chat_agent_shown(raw : base_codec::Json, connect : Option[String], env : 
     }
     _ => base_codec::json_null()
   }
+  let parts = (env.overview_parts)(raw, connect)
+  let part = fn(k : String, none : base_codec::Json) -> base_codec::Json {
+    match base_codec::json_obj_get(parts, k) {
+      Some(v) => v
+      None => none
+    }
+  }
   let out : Array[(String, base_codec::Json)] = [("session", session)]
-  match (env.fast_text)(raw) {
-    Some(f) => out.push(("fastText", base_codec::json_str(f)))
-    None => ()
+  match base_codec::json_obj_get(parts, "fastText") {
+    Some(base_codec::Json::Str(f)) => out.push(("fastText", base_codec::json_str(f)))
+    _ => ()
   }
   out.push(("status", base_codec::json_str(status)))
   out.push(("badge", ca_opt_str(badge_of_status(status))))
-  out.push(("connect", base_codec::json_null()))
-  out.push(("profile", base_codec::json_null()))
-  out.push(("account", base_codec::json_null()))
-  out.push(("attention", base_codec::json_arr([])))
+  out.push(("connect", part("connect", base_codec::json_null())))
+  out.push(("profile", part("profile", base_codec::json_null())))
+  out.push(("account", part("account", base_codec::json_null())))
+  out.push(("attention", part("attention", base_codec::json_arr([]))))
   out.push(("since", since))
   out.push(("wait", agent_wait(raw, lang)))
   out.push(("started", base_codec::json_null()))

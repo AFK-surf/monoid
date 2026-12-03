@@ -218,7 +218,8 @@ test "wide: sub-chats bar entry excludes non-led chats, opens popover, navigates
   t2.run_for(@ui.move_most_ms)
   assert_eq(t2.query(Button, label="已完成").unwrap().expanded, Some(true))
   assert_true(t2.query(Button, label="给设置页加一个深色模式开关") is Some(_))
-  assert_true(t2.find("做完了：开关和三处颜色都改好了") is Some(_))
+  // (its line as a chat list's row says it: the check its lead, what follows it in words)
+  assert_true(t2.find("开关和三处颜色都改好了") is Some(_))
   t2.click(Button, label="已完成")
   t2.run_for(@ui.move_most_ms)
   assert_eq(t2.query(Button, label="已完成").unwrap().expanded, Some(false))
@@ -622,7 +623,7 @@ test "wide: tall subchats popover stands in the room above its pill, collapses d
   assert_eq(t.audit().filter(fn(f) { !f.contains("edge_node.mbt") }), [])
   assert_eq(t.query(Button, label="已完成").unwrap().expanded, Some(true))
   assert_true(t.query(Button, label="给设置页加一个深色模式开关") is Some(_))
-  assert_true(t.find("已完成：开关和三处颜色都改好了") is Some(_))
+  assert_true(t.find("开关和三处颜色都改好了") is Some(_), msg="what follows its check")
   // Bare "已完成" appears only once (the section heading), never duplicated as a row secondary line
   let bare_done_words = t.words().filter(fn(w) { w.0 == "已完成" && w.5 > 0.5 })
   assert_eq(bare_done_words.length(), 1, msg="bare 已完成 must only appear as section heading: \{Repr(bare_done_words)}")
@@ -767,7 +768,7 @@ test "wide: done-only subchats popover leads with its 3 done ones (no 已完成 
   for title in ["给设置页加一个深色模式开关", "排查首页列表滚动掉帧", "补齐弹窗无障碍语义标签"] {
     assert_true(t.query(Button, label=title) is Some(_), msg=title)
   }
-  assert_true(t.find("已完成：开关和三处颜色都改好了") is Some(_))
+  assert_true(t.find("开关和三处颜色都改好了") is Some(_), msg="what follows its check")
   let bare_done = t.words().filter(fn(w) { w.0 == "已完成" && w.5 > 0.5 })
   assert_eq(bare_done.length(), 0, msg="bare 已完成 must not show on done rows: \{Repr(bare_done)}")
   assert_eq(t.query(Button, label="已归档").unwrap().expanded, Some(false))

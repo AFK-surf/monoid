@@ -697,6 +697,9 @@ pub fn ClientCore::commit_cloud_workspace(
       None => ()
     }
   }
+  // (its stations may have changed, one taken out: what is pending of the person's own lock brought as they stand now,
+  // `stationsChanged`)
+  self.personal_stations_changed()
   // (the view saying how far the cloud's lock went: read as `read` reads it, `readSaid`, the stations then the cloud)
   match base_codec::json_get(ws.raw, "lock") {
     // (`cloudSays`: any `lock` the view has, `null` too, says how far: its hash, else none)

@@ -32,7 +32,7 @@ import { digest } from "../digest.ts";
 import { logged } from "../log-lines.ts";
 import { type Channel, Channels } from "../channels/channels.ts";
 import { ENTRIES, LETTERS, PAGE, TRANSCRIPT, TRANSCRIPT_PAGE, entriesOf, heldIn, lettersOf, transcriptOf } from "./channel-kinds.ts";
-import { type HistoryRead, type Link, Links, type LiveView, LAST_SEEN, LOG_KEY, MEMORY, RECONNECT_MAX_MS, PRESETS, PACE, CHAT_PEEK_KEY, chatPeekKey, filePeekKey, linkPreviewKey, logKey, messagePeekKey, workloadKey } from "./link.ts";
+import { type HistoryRead, type Link, Links, type LiveView, type OwedRead, LAST_SEEN, LOG_KEY, MEMORY, RECONNECT_MAX_MS, PRESETS, PACE, CHAT_PEEK_KEY, chatPeekKey, filePeekKey, linkPreviewKey, logKey, messagePeekKey, workloadKey } from "./link.ts";
 import { concat, readAll, replyHeader, type StationWire } from "./wire.ts";
 import { SseParser } from "../sse.ts";
 import * as logins from "./machine-logins.ts";
@@ -166,7 +166,8 @@ export function mergePace(prev: unknown, said: unknown, prevRev: string | null):
   return { kind: "merged", changed: true, value, rev };
 }
 
-/// A burst of `thread` events becomes one read of each thread's summary.
+/// A burst of `thread` events becomes one read of each thread's summary, and a burst of events naming the viewer's
+/// marks one read of them.
 export const EVENTS_COALESCE_MS = 400;
 export { PAGE, TRANSCRIPT_PAGE };
 export const RECHECK_MS = 5 * 60 * 1000;
@@ -213,6 +214,17 @@ const SEARCHED = new Set(["session", "session-removed", "thread", "thread-remove
 /// (retold.ts).
 const RETOLD = new Set(["session", "session-pending", "session-removed", "thread-removed", "read", "chat-shared", "chat-shared-removed", "job", "job-removed", "overview", "overview-patch", "pin", "dismiss", "kept", "hidden", "muted"]);
 const SHARED_RETOLD = new Set(["chat-shared", "chat-shared-removed"]);
+/// What no log of a station's events keeps and the topics that show it: read as the stream opens only where one of them
+/// is in use (a page or card shows it, or a view made of it is watched: a chat's bar its station's screens, Home's long
+/// jobs the screens and terminals of its workspace's), else owed and read once one is (`owedShown`). A device following
+/// several workspaces read every station's of all of them at every start for nothing shown.
+const SHOWN_BY: Record<OwedRead, readonly string[]> = {
+  screens: ["screens", "screenCard"],
+  terminals: ["terminals", "terminalCard"],
+  machineLogins: ["machineLogins", "machineLogin", "machineLoginScreen"],
+};
+/// Where each is held in a link's memory: read on this link once there.
+const HELD_AT: Record<OwedRead, string> = { screens: "screens", terminals: "terminals", machineLogins: logins.HELD };
 
 function overviewPatchTouches(data: unknown, key: string): boolean {
   const set = get(data, "set");
@@ -367,6 +379,7 @@ export class StationsSync {
         this.channels.forget(address);
       },
       links: (workspace) => this.linksWorkspace(workspace),
+      later: (workspace) => this.#later(workspace),
     });
     // A thread caught up on brought its latest: one less to catch up on.
     core.data.onLogChange((table, station, id) => {
@@ -498,6 +511,16 @@ export class StationsSync {
     return last === null || last === workspace;
   }
 
+  /// Whether `workspace`'s stations are dialed `OTHER_WORKSPACE_DELAY_MS` after those of the workspace in view (or last
+  /// open while no UI says): only while the device follows the others too and one is known.
+  #later(workspace: string): boolean {
+    if (!prefs.otherWorkspacesOn(this.#core.data)) return false;
+    const current = this.#core.attention?.attend.currentWorkspaces() ?? null;
+    if (current !== null) return !current.has(workspace);
+    const last = prefs.lastWorkspace(this.#core.data);
+    return last !== null && last !== workspace && this.#core.workspaces.owned().some(([id]) => id === last);
+  }
+
   /// The workspaces in view as links were last kept for them (`focusMoved`).
   #linkedFor = "";
 
@@ -507,6 +530,8 @@ export class StationsSync {
     this.#core.meshNow()?.refreshIdle?.();
     if (prefs.otherWorkspacesOn(this.#core.data)) {
       this.#linkedFor = "";
+      // (a workspace switched to whose stations wait behind the one in view: dialed now)
+      if (this.#links.waiting()) this.reconcile();
       return;
     }
     const current = this.#core.attention?.attend.currentWorkspaces() ?? null;
@@ -568,10 +593,10 @@ export class StationsSync {
     // Its screens and its logins are held in its link's memory, not its log of events (what was kept of them shows
     // meanwhile): its screens read again whenever the stream was not there to hear them change, both once a run.
     const memory = link?.memory;
-    if (how.away || how.restored || memory?.fresh("screens") !== true) this.#enqueue(address, "screens", Priority.background, this.#screens(address, null, true));
+    if (how.away || how.restored || memory?.fresh("screens") !== true) this.#readOrOwe(address, "screens");
     // Its terminals: once a run; a stream that comes back is told the list it missed (the station keeps its latest).
-    if (memory?.fresh("terminals") !== true) this.#enqueue(address, "terminals", Priority.background, this.#terminals(address, null, true));
-    if (memory?.fresh(logins.HELD) !== true) this.#enqueue(address, "machineLogins", Priority.background, this.#machineLogins(address, null, true));
+    if (memory?.fresh("terminals") !== true) this.#readOrOwe(address, "terminals");
+    if (memory?.fresh(logins.HELD) !== true) this.#readOrOwe(address, "machineLogins");
     // A part's kept data may have been written by an older core or station. A resumed stream only tells what changed
     // since its cursor; parts that need a fresh whole read ask for one after an absence.
     if (how.away || how.restored) {
@@ -610,8 +635,9 @@ export class StationsSync {
     }
     this.#catchingFrom(address);
     this.checkRestores(address);
-    const unread = () => link?.cursor.unread();
-    const read = (topic: Topic, path: string) => this.#read(address, topic, path, undefined, ctx, 0, unread);
+    const epoch = link?.cursor.epoch ?? 0;
+    const unread = (list: string) => () => link?.cursor.owe(list, epoch);
+    const read = (topic: Topic, path: string) => this.#read(address, topic, path, undefined, ctx, 0, unread(topic.topic));
     // The chats a UI has open, first: what was said in them after what is held, in the room kept for what is open. The
     // lists and the history behind them take a slow link a minute, and what an agent said while the stream was away
     // waited on them.
@@ -621,8 +647,8 @@ export class StationsSync {
     // and thread, whose reads are the largest and start the history sweep once both arrive.
     const first = [
       this.#enqueue(address, "overview", p, read({ topic: "overview", station: address }, "/overview")),
-      this.#enqueue(address, "chats", p, Effect.andThen(this.#chats(address, ctx, unread), Effect.sync(() => this.openEvents(address, false)))),
-      this.#enqueue(address, "shared", p, this.#sharedWhole(address, ctx, unread)),
+      this.#enqueue(address, "chats", p, Effect.andThen(this.#chats(address, ctx, unread("chats")), Effect.sync(() => this.openEvents(address, false)))),
+      this.#enqueue(address, "shared", p, this.#sharedWhole(address, ctx, unread("shared"))),
       this.#enqueue(address, "jobs", p, read({ topic: "jobs", station: address }, JOBS)),
     ];
     const sessions = this.#enqueue(address, "sessions", p, read({ topic: "sessions", station: address }, "/sessions"));
@@ -636,9 +662,9 @@ export class StationsSync {
     // What no event of the station's log keeps current (its screens, terminals and logins in its link's memory, a Slack
     // app's, the parts' own: each read again after an absence) is read in the background, behind everything else, and
     // where the device is in the log is not held back for it: a read in sight that hangs holds the background back.
-    this.#enqueue(address, "screens", Priority.background, this.#screens(address, ctx, true));
-    this.#enqueue(address, "terminals", Priority.background, this.#terminals(address, ctx, true));
-    this.#enqueue(address, "machineLogins", Priority.background, this.#machineLogins(address, ctx, true));
+    this.#readOrOwe(address, "screens", ctx);
+    this.#readOrOwe(address, "terminals", ctx);
+    this.#readOrOwe(address, "machineLogins", ctx);
     for (const id of this.#slackConnects(address)) this.#enqueue(address, `slackApp/${id}`, Priority.background, this.#read(address, { topic: "slackApp", station: address, connect: id }, `/connects/${encode(id)}/slack-app`, undefined, ctx, 0, undefined, true));
     for (const [i, part] of this.also.entries()) this.#enqueue(address, `also/${i}`, Priority.background, part.read(address));
     // All read (what the events keep current: the lists' reads say where they could not be), where the device is.
@@ -817,6 +843,40 @@ export class StationsSync {
   isDenied(key: "screens" | "terminals", address: string): boolean {
     const map = key === "screens" ? this.#screensDeniedGen : this.#terminalsDeniedGen;
     return map.get(address) === this.#core.store.authGen.workspaceAuthGen(ofAddress(address));
+  }
+
+  /// Whether a topic showing `what` of `address` is in use (`SHOWN_BY`).
+  #shown(address: string, what: OwedRead): boolean {
+    const store = this.#core.store;
+    return store.liveTopics().some((t) => t.station === address && SHOWN_BY[what].includes(t.topic) && store.inUse(t));
+  }
+
+  /// `what` of `address`, read in the background where something shows it, else owed till something does (`SHOWN_BY`).
+  #readOrOwe(address: string, what: OwedRead, ctx: SpanContext | null = null): void {
+    const link = this.#links.get(address);
+    if (!link) return;
+    if (!link.wanted.delete(what) && !this.#shown(address, what)) {
+      link.owed.add(what);
+      return;
+    }
+    link.owed.delete(what);
+    this.#enqueue(address, what, Priority.background, this.#owedRead(address, what, ctx, true));
+  }
+
+  #owedRead(address: string, what: OwedRead, ctx: SpanContext | null, noHedge: boolean): Effect.Effect<void, CoreError> {
+    return what === "screens" ? this.#screens(address, ctx, noHedge) : what === "terminals" ? this.#terminals(address, ctx, noHedge) : this.#machineLogins(address, ctx, noHedge);
+  }
+
+  /// A topic showing `what` of `address` is shown (topics.ts `resume`), or a view needs what it holds (a login's card
+  /// in 待处理): what its stream's opening left owed is read now. One not reached reads it as its stream opens.
+  owedShown(address: string, what: OwedRead, priority: number = Priority.shown): void {
+    const link = this.#links.get(address);
+    if (!link) return;
+    // (not read on this link and its stream not opened yet: read as it opens, `#readOrOwe`)
+    if (!link.owed.has(what) && !link.memory.fresh(HELD_AT[what])) link.wanted.add(what);
+    if (!link.owed.has(what) || !this.reachable(address)) return;
+    link.owed.delete(what);
+    this.#enqueue(address, what, priority, this.#owedRead(address, what, null, priority < Priority.shown));
   }
 
   /// The station's screens as it has them now, in its link's memory (kept: what was said last
@@ -1592,6 +1652,7 @@ export class StationsSync {
     return this.#asked((read) => Effect.gen({ self: this }, function* () {
       if (!this.reachable(address) || !this.#links.has(address)) return unread?.();
       const link = this.#links.get(address)!;
+      const epoch = link.cursor.epoch;
       const gen = this.#core.store.readGen(topic);
       const answer = yield* Effect.result(shape ? Effect.map(this.requests.call(link.addr, "GET", path, null, { quiet: true, ctx, noHedge }), (value) => ({ value: shape(value), changed: undefined })) : this.#whole(link, topic, path, ctx, noHedge));
       const key = topicKey(topic);
@@ -1606,6 +1667,7 @@ export class StationsSync {
         }
         this.#retell(address, read);
         if (topic.topic === "sessions") this.unlisted(address);
+        this.#paid(address, link, topic.topic, epoch);
         return;
       }
       // Not answered (a station's no is how it stands, read again or not).
@@ -2689,6 +2751,8 @@ export class StationsSync {
         const gen = effectiveReadGen ?? this.#core.store.authGen.workspaceAuthGen(ofAddress(address));
         if (this.#core.store.authGen.workspaceAuthGen(ofAddress(address)) === gen) {
           this.#nextSeq(this.#screensSeq, address);
+          // (the whole list, as a read would bring it)
+          this.#links.get(address)?.owed.delete("screens");
           this.#heldScreens(address, { screens: Array.isArray(get(data, "screens")) ? (get(data, "screens") as unknown[]) : [], outdated: false, ...(get(data, "browser") === true ? { browser: true } : {}) }, gen);
         }
         return;
@@ -2698,6 +2762,7 @@ export class StationsSync {
         const gen = effectiveReadGen ?? this.#core.store.authGen.workspaceAuthGen(ofAddress(address));
         if (this.#core.store.authGen.workspaceAuthGen(ofAddress(address)) === gen) {
           this.#nextSeq(this.#terminalsSeq, address);
+          this.#links.get(address)?.owed.delete("terminals");
           this.#heldTerminals(address, { terminals: Array.isArray(get(data, "terminals")) ? (get(data, "terminals") as unknown[]) : [], outdated: false }, gen);
         }
         return;
@@ -3046,6 +3111,7 @@ export class StationsSync {
     return this.#asked((asked) => Effect.gen({ self: this }, function* () {
       const link = this.#links.get(address);
       if (!link || !this.reachable(address) || this.#core.data.of(address) === undefined) return unread?.();
+      const epoch = link.cursor.epoch;
       const seq = ++link.sharedReadSeq;
       const ws = ofAddress(address);
       const readGen = this.#core.store.authGen.workspaceAuthGen(ws);
@@ -3144,6 +3210,7 @@ export class StationsSync {
                 this.#retell(address, asked, true);
                 this.#made(address, { whole: true });
                 this.#core.confirmWorkspaceAuth?.(ws, { topic: "chatRows", station: address }, readGen);
+                this.#paid(address, link, "shared", epoch);
                 return;
               }
             }
@@ -3171,6 +3238,7 @@ export class StationsSync {
       this.#retell(address, asked, true);
       this.#made(address, { whole: true });
       this.#core.confirmWorkspaceAuth?.(ws, { topic: "chatRows", station: address }, readGen);
+      this.#paid(address, link, "shared", epoch);
     }));
   }
 
@@ -3179,6 +3247,7 @@ export class StationsSync {
       const link = this.#links.get(address);
       if (!link || !this.reachable(address)) return unread?.();
       const gen = link.generation;
+      const epoch = link.cursor.epoch;
       const readGen = this.#core.store.authGen.workspaceAuthGen(ofAddress(address));
       const answer = yield* Effect.result(this.requests.call(link.addr, "GET", "/chats?marks=1&own=1", null, { quiet: true, ctx }));
       if (this.#links.get(address) !== link || this.#core.data.of(address) === undefined) return;
@@ -3209,20 +3278,47 @@ export class StationsSync {
       link.own = new OwnHeld(marks, this.#me(address) ?? "");
       this.#retell(address, asked, false, false);
       this.#made(address, { whole: true });
+      this.#paid(address, link, "chats", epoch);
     }));
   }
 
+  /// A list of a station read afresh read, by a read begun in its reading `epoch` (cursor.ts `paid`): where it was the
+  /// last that reading could not read (tried again since), where the device is in its events is written down now.
+  #paid(address: string, link: Link, list: string, epoch: number): void {
+    const keep = link.cursor.paid(list, epoch);
+    if (keep !== null && this.#links.get(address) === link) this.#core.data.put("heard", address, keep);
+  }
+
   /// What the station keeps beside the summaries of some chats (or all: `whole`), read again: what it asks is gathered
-  /// while the read waits, one read for all of it. Then the sidebar made again.
+  /// over the burst of events asking it (`EVENTS_COALESCE_MS`) and while the read waits, one read for all of it. Then
+  /// the sidebar made again.
   #marksRead(address: string, of: { sessions?: string[]; threads?: number[]; whole?: boolean }): void {
     const link = this.#links.get(address);
     if (!link?.own) return;
     for (const key of of.sessions ?? []) link.marksWanted.sessions.add(key);
     for (const id of of.threads ?? []) link.marksWanted.threads.add(id);
     if (of.whole) link.marksWanted.whole = true;
+    if (link.marksFlushing) return;
+    link.marksFlushing = true;
+    // (the link's scope ends with it: a link made again gathers afresh, and reads all its marks as its stream opens)
+    this.#core.runner.fork(
+      Effect.sleep(EVENTS_COALESCE_MS).pipe( // timer: debounce a burst of events naming the viewer's marks
+        Effect.andThen(
+          Effect.sync(() => {
+            link.marksFlushing = false;
+            if (this.#links.get(address) === link) this.#marksAsk(address);
+          }),
+        ),
+      ),
+      link.scoped,
+    );
+  }
+
+  #marksAsk(address: string): void {
     this.#enqueue(address, "marks", Priority.shown, this.#asked((asked) => Effect.gen({ self: this }, function* () {
       const link = this.#links.get(address);
       if (!link?.own || !this.reachable(address)) return;
+      const epoch = link.cursor.epoch;
       const whole = link.marksWanted.whole;
       const scope = { sessions: [...link.marksWanted.sessions], threads: [...link.marksWanted.threads] };
       link.marksWanted.sessions.clear();
@@ -3238,6 +3334,8 @@ export class StationsSync {
       if (whole) {
         link.marksPending = false;
         link.own = new OwnHeld(read, this.#me(address) ?? "");
+        // (all the marks: what a reading's read of them could not bring, as `#marksWhole`'s)
+        this.#paid(address, link, "chats", epoch);
       } else {
         if (!link.own.scoped(read, scope)) remakeWhole = true;
         for (const s of scope.sessions) link.pendingScopedMarks.sessions.add(s);

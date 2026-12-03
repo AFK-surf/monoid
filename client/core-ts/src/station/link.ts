@@ -175,6 +175,9 @@ export type LinkDiag = {
   cloudDown: boolean;
 };
 
+/// What of a station is read only while a page shows it (or a view made of it is watched): sync.ts `SHOWN_BY`.
+export type OwedRead = "screens" | "terminals" | "machineLogins";
+
 /// One station's link and what is held of it beyond the records.
 export class Link {
   readonly address: string;
@@ -250,6 +253,8 @@ export class Link {
   readonly rowsWanted = { ids: new Set<string>(), threads: new Set<number>(), whole: false };
   /// The marks to read again: those of some chats, or all of them (`whole`).
   readonly marksWanted = { sessions: new Set<string>(), threads: new Set<number>(), whole: false };
+  /// A read of them waits for the burst of events asking it to end (sync.ts `#marksRead`).
+  marksFlushing = false;
   /// Pending single-key / scoped mark updates held in memory until `#made` commits them in the same SQLite transaction
   /// as the re-projected `chat` row(s).
   readonly pendingMarks = new Map<string, { kind: SharedMarkKind; k: string; v: string | null }>();
@@ -286,6 +291,11 @@ export class Link {
   /// Whether its open jobs' list was answered on this link (sync.ts `#read` of `jobs`): only then is a job it has not
   /// one it has none of (topics.ts `job`: gone), not one still to come.
   jobsRead = false;
+  /// What no log of the station's events keeps (its screens, terminals, logins) and was not read as the stream opened,
+  /// nothing showing it then: read once something does (sync.ts `owedShown`). `wanted`: asked for before its stream
+  /// opened (a login card made before it): read as it opens.
+  readonly owed = new Set<OwedRead>();
+  readonly wanted = new Set<OwedRead>();
   /// Its last host reading is not one this core can read (a station newer than the app).
   hostUnreadable = false;
 
@@ -319,7 +329,15 @@ export type Told = {
   gone(address: string): void;
   /// Whether the stations of `workspace` are linked now (all unless the device follows only the ones in view).
   links(workspace: string): boolean;
+  /// Whether the stations of `workspace`, linked, wait `OTHER_WORKSPACE_DELAY_MS` before they are dialed: another
+  /// workspace is in view (or was last open), so its stations have the device's network first.
+  later(workspace: string): boolean;
 };
+
+/// How long the stations of a workspace not in view wait to be dialed while those of the one in view are: a device
+/// following every workspace dialed some 16 stations at once as it started, those not shown taking the relay's
+/// bandwidth from the ones shown. Switched to, a workspace's wait ends at once (`Links.reconcile`).
+export const OTHER_WORKSPACE_DELAY_MS = 3_000;
 
 const str = (v: unknown): string | null => (typeof v === "string" ? v : null);
 
@@ -328,6 +346,8 @@ export class Links {
   readonly #requests: Requests;
   readonly #told: Told;
   readonly #links = new Map<string, Link>();
+  /// Stations waiting `OTHER_WORKSPACE_DELAY_MS` to be dialed, by address.
+  readonly #waiting = new Map<string, Fiber.Fiber<unknown, unknown>>();
 
   constructor(core: Inner, requests: Requests, told: Told) {
     this.#core = core;
@@ -495,8 +515,37 @@ export class Links {
         if (owned.has(ws) && !this.#told.links(ws)) mesh.dropLink(address);
       }
     }
-    for (const address of wanted) if (!this.#links.has(address)) this.#start(address);
+    for (const [address, fiber] of [...this.#waiting]) {
+      if (wanted.has(address) && this.#told.later(ofAddress(address))) continue;
+      this.#waiting.delete(address);
+      core.runner.interrupt(fiber);
+    }
+    for (const address of wanted) {
+      if (this.#links.has(address) || this.#waiting.has(address)) continue;
+      if (!this.#told.later(ofAddress(address))) {
+        this.#start(address);
+        continue;
+      }
+      const fiber = core.runner.fork(
+        Effect.andThen(
+          // (what it waits for is shown, the other workspaces' unread and marks: Effect.sleep, not laterSleep)
+          Effect.sleep(OTHER_WORKSPACE_DELAY_MS), // timer: a bounded wait behind the workspace in view as the device starts
+          Effect.sync(() => {
+            if (this.#waiting.get(address) !== fiber) return;
+            this.#waiting.delete(address);
+            if (!this.#links.has(address)) this.#start(address);
+            this.recause();
+          }),
+        ),
+      );
+      this.#waiting.set(address, fiber);
+    }
     this.recause();
+  }
+
+  /// Whether any station waits to be dialed behind the workspace in view.
+  waiting(): boolean {
+    return this.#waiting.size > 0;
   }
 
   /// Discard the in-memory event position and row projections of a failed transaction. The new link starts from

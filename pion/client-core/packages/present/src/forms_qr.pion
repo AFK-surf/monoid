@@ -390,7 +390,7 @@ fn QrGrid::penalty(self : QrGrid) -> Int {
 
 /// `qr`: a text's QR code, `{ size, rows }`, each row a string of `1` (dark) and `0`, without the quiet zone; none for
 /// a text longer than a QR code holds.
-fn qr_code(text : String) -> Option[base_codec::Json] {
+pub fn qr_code(text : String) -> Option[base_codec::Json] {
   let bytes : Array[Int] = []
   for i in 0..<text.length() {
     bytes.push(text.code_unit_at(i))

@@ -21,11 +21,13 @@ struct Borrowing {
   lent_at : Map[String,Int64]
   // Codex logins of this station's the share actor asked to have renewed by the Codex running on each.
   renewals : Channel[String]
+  // Word from the share actor that it made a profile home here (its transcripts are linked to the shared place).
+  homes : Channel[Bool]
 }
 
 fn Borrowing::new(share : Option[host_upkeep::ShareHandle]) -> Borrowing {
-  let b = Borrowing::{share:share,replies:Channel::new(64),asked:Map::new(),next:0L,lent:Map::new(),lent_at:Map::new(),renewals:Channel::new(16)}
-  match share { Some(sh) => { let _ = sh.send(host_upkeep::ShareMsg::Sessions(b.renewals,MESH_WAKE)) }; None => () }
+  let b = Borrowing::{share:share,replies:Channel::new(64),asked:Map::new(),next:0L,lent:Map::new(),lent_at:Map::new(),renewals:Channel::new(16),homes:Channel::new(64)}
+  match share { Some(sh) => { let _ = sh.send(host_upkeep::ShareMsg::Sessions(b.renewals,b.homes,MESH_WAKE)) }; None => () }
   b
 }
 
@@ -114,6 +116,14 @@ fn Borrowing::renew(self : Borrowing, owner : TurnOwner) -> Unit {
       _ => break
     }
   }
+}
+
+// Profile homes the share actor made here: every home's transcripts linked to the shared place again
+// (agenthome/module.ts, at each change of the config).
+fn Borrowing::homes_made(self : Borrowing, w : World, data : String) -> Unit {
+  let mut any = false
+  while true { match self.homes.try_recv() { Ok(Some(_)) => any = true; _ => break } }
+  if any { link_transcripts(data,fs_read(w,data + "/config.json").unwrap_or(""),fn(said : String) -> Unit { io_eprintln(w,said) }) }
 }
 
 fn Borrowing::renewed(self : Borrowing, profile : String, why : String) -> Unit {

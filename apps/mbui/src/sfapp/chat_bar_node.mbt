@@ -725,21 +725,30 @@ fn bar_end_node(
     pill.box(fn(k) {
       slides(k)
       k.row(Is(true)) |> ignore
-      k.box(fn(more) {
-        @sf.round_key_node(
-          more,
-          "more",
-          fn() { tr("common.more") },
-          fn() {
-            let w = match workspace_in_view(src).0 {
-              Some(w) => w.id
-              None => ""
-            }
-            let chat = src.topic("chat", chat_params(r)).get().value
-            @sfpages.open_chat_menu(src, w, r, @sfpages.chat_extra_items(src, r, chat), from=Node(more), along=End)
-          },
-          icon_size=18.0,
-        )
+      let more_btn = @sf.round_key_opens_node(
+        k,
+        "more",
+        fn() { tr("common.more") },
+        fn(more) {
+          let w = match workspace_in_view(src).0 {
+            Some(w) => w.id
+            None => ""
+          }
+          let chat = src.topic("chat", chat_params(r)).get().value
+          @sfpages.open_chat_menu(src, w, r, @sfpages.chat_extra_items(src, r, chat), from=Node(more), along=End)
+        },
+        icon_size=18.0,
+      )
+      @sf.menu_drag_button(more_btn, count=fn() {
+        let w = match workspace_in_view(src).0 {
+          Some(w) => w.id
+          None => ""
+        }
+        let chat = src.topic("chat", chat_params(r)).get().value
+        @sfpages.chat_menu_of(src, w, r, @sfpages.chat_extra_items(src, r, chat), share_from=fn() { Node(more_btn) })
+        .iter()
+        .filter(fn(x) { x is Some(_) })
+        .count()
       })
       |> ignore
     })
@@ -946,6 +955,7 @@ fn bar_small_breadcrumb_node(s : @view.View, openers : () -> Array[@sfbase.Opene
         |> ignore
       })
       more_ref.val = Some(more_btn)
+      @sf.menu_drag_button(more_btn, count=fn() { middle.length() }) |> ignore
       chevron(bc)
       crumb_item(bc, list[n - 1])
     }
@@ -1274,20 +1284,7 @@ fn chat_composer_bar_node(o : @view.View, src : Source, r : ChatRef, shows : () 
           @sf.hover_ground_node(k)
           @sf.icon_node(k, "spawned", 14.0, By(fn() { @sf.theme().p.muted })) |> ignore
           @sf.words_node(k, fn() { led_subchats().length().to_string() }, fn() { small_composer_pill_count }) |> ignore
-          k.show(fn() { tone() != "" }, at_once=true, fn(d) {
-            d
-            .width(Is(Some(6.0)))
-            .height(Is(Some(6.0)))
-            .radius(Is(3.0))
-            .ground(By(fn() {
-              match tone() {
-                "fail" => @sf.theme().p.red
-                "need" => @ui.tree_theme().color(Warn)
-                _ => @sf.theme().p.online
-              }
-            }))
-            |> ignore
-          })
+          @sfpages.subchats_summary_mark_node(k, tone)
         })
         |> ignore
       })

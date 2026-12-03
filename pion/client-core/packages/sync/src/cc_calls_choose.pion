@@ -8,6 +8,7 @@ import "base_codec"
 import "effect"
 import "i18n"
 import "protocol"
+import "present"
 
 /// What a pick's save does (`Saved`): done here, or a request to the station (`ops.ts` name and params) with the
 /// words to say beside it.
@@ -18,7 +19,7 @@ enum ChooseSaved {
 
 /// A field of `params` there (`get(params, f) !== undefined`: null counts).
 fn ch_given(params : base_codec::Json, f : String) -> Bool {
-  cj_in(params, f)
+  present::cj_in(params, f)
 }
 
 fn ch_any_field(params : base_codec::Json, fields : Array[String]) -> Bool {
@@ -156,7 +157,7 @@ fn ClientCore::choose_others_found(self : ClientCore, id : String) -> Option[bas
     let dirs : Array[base_codec::Json] = []
     for j in 0..<r.dirs.length() {
       let d = r.dirs[j]
-      dirs.push(base_codec::json_obj([("path", base_codec::json_str(d.path)), ("repo", cj_opt_str(d.repo)), ("station", base_codec::json_str(d.station))]))
+      dirs.push(base_codec::json_obj([("path", base_codec::json_str(d.path)), ("repo", present::cj_opt_str(d.repo)), ("station", base_codec::json_str(d.station))]))
     }
     let fields : Array[(String, base_codec::Json)] = [
       ("id", base_codec::json_str(r.id)),
@@ -178,12 +179,12 @@ fn ClientCore::choose_others_found(self : ClientCore, id : String) -> Option[bas
       None => ()
     }
     if r.stations.length() > 0 {
-      fields.push(("stations", ch_str_arr(r.stations)))
+      fields.push(("stations", present::ch_str_arr(r.stations)))
     }
     match r.model {
       Some(m) =>
       match base_codec::json_parse(m) {
-        base_codec::JsonParseResult::Ok(j) => if cj_is_obj(j) { fields.push(("model", j)) } else { fields.push(("model", base_codec::json_str(m))) }
+        base_codec::JsonParseResult::Ok(j) => if present::cj_is_obj(j) { fields.push(("model", j)) } else { fields.push(("model", base_codec::json_str(m))) }
         base_codec::JsonParseResult::Err(_) => fields.push(("model", base_codec::json_str(m)))
       }
       None => ()
@@ -197,11 +198,11 @@ fn ClientCore::choose_others_found(self : ClientCore, id : String) -> Option[bas
 /// runs there.
 fn ClientCore::choose_pick_new(self : ClientCore, scope_ws : String, params : base_codec::Json) -> Result[Unit, protocol::CoreError] {
   let lang = self.lang
-  let station = cj_text(params, "station")
-  let auto_station = cj_true(params, "autoStation")
-  let any_field = ch_any_field(params, CHOOSE_FIELDS)
+  let station = present::cj_text(params, "station")
+  let auto_station = present::cj_true(params, "autoStation")
+  let any_field = ch_any_field(params, present::CHOOSE_FIELDS)
   // (what the preset picked binds is not changed here: one asked for is refused saying how to have it)
-  let bound = match cj_get(params, "preset") {
+  let bound = match present::cj_get(params, "preset") {
     Some(base_codec::Json::Str(_)) => None
     _ => self.choose_bound(scope_ws)
   }
@@ -211,15 +212,15 @@ fn ClientCore::choose_pick_new(self : ClientCore, scope_ws : String, params : ba
         return Err(invalid_params(i18n::tr(lang, "core-logic.choose.error.preset_model", args=[("name", name)])))
       }
       match stations {
-        Some(ss) => if auto_station || (match station { Some(s) => !ch_has(ss, s); None => false }) {
+        Some(ss) => if auto_station || (match station { Some(s) => !present::ch_has(ss, s); None => false }) {
           return Err(invalid_params(i18n::tr(lang, "core-logic.choose.error.preset_station", args=[("name", name)])))
         }
         None => ()
       }
       match (model, station) {
         (Some(pm), Some(s)) => if !self.choose_runs_bound(choose_address(scope_ws, s), pm) {
-          let mm = match cj_get(pm, "model") { Some(base_codec::Json::Str(x)) => x; Some(x) => base_codec::json_stringify(x); None => "undefined" }
-          return Err(invalid_params(i18n::tr(lang, "core-logic.choose.error.preset_model_station", args=[("name", name), ("model", model_name(mm, lang))])))
+          let mm = match present::cj_get(pm, "model") { Some(base_codec::Json::Str(x)) => x; Some(x) => base_codec::json_stringify(x); None => "undefined" }
+          return Err(invalid_params(i18n::tr(lang, "core-logic.choose.error.preset_model_station", args=[("name", name), ("model", present::model_name(mm, lang))])))
         }
         _ => ()
       }
@@ -227,7 +228,7 @@ fn ClientCore::choose_pick_new(self : ClientCore, scope_ws : String, params : ba
     None => ()
   }
   if auto_station {
-    self.choose_keep_station(scope_ws, AUTO_STATION)
+    self.choose_keep_station(scope_ws, present::AUTO_STATION)
   } else {
     match station {
       Some(s) => self.choose_keep_station(scope_ws, s)
@@ -235,13 +236,13 @@ fn ClientCore::choose_pick_new(self : ClientCore, scope_ws : String, params : ba
     }
   }
   // the preset, whichever station it is of (`presetStation`, its address; "" for none)
-  match cj_get(params, "preset") {
+  match present::cj_get(params, "preset") {
     Some(base_codec::Json::Str(preset)) => {
       let prev = match self.choose_record("ws:" + scope_ws + ":preset") {
-        Some(r) => match cj_text(r, "id") { Some(x) => x; None => "" }
+        Some(r) => match present::cj_text(r, "id") { Some(x) => x; None => "" }
         None => ""
       }
-      let preset_station = match cj_text(params, "presetStation") {
+      let preset_station = match present::cj_text(params, "presetStation") {
         Some(x) => x
         None => ""
       }
@@ -266,7 +267,7 @@ fn ClientCore::choose_pick_new(self : ClientCore, scope_ws : String, params : ba
         match self.choose_picked_one(scope_ws) {
           Some((p, at, before)) => {
             let picked = Some((p, at, before))
-            let (pm, _) = preset_binds(p)
+            let (pm, _) = present::preset_binds(p)
             let runs = fn(s : base_codec::Json) -> Bool {
               match pm {
                 None => true
@@ -274,8 +275,8 @@ fn ClientCore::choose_pick_new(self : ClientCore, scope_ws : String, params : ba
               }
             }
             let mut target : Option[String] = None
-            let single = cj_text(p, "station")
-            let subset = ch_strings(cj_arr(p, "stations"), empty=false)
+            let single = present::cj_text(p, "station")
+            let subset = present::ch_strings(present::cj_arr(p, "stations"), empty=false)
             match single {
               Some(one) => {
                 let mut hit : Option[base_codec::Json] = None
@@ -286,8 +287,8 @@ fn ClientCore::choose_pick_new(self : ClientCore, scope_ws : String, params : ba
                   }
                 }
                 target = match hit {
-                  Some(h) => match cj_string(h, "id") { Some(x) => Some(x); None => Some(choose_station_id(one)) }
-                  None => Some(choose_station_id(one))
+                  Some(h) => match cj_string(h, "id") { Some(x) => Some(x); None => Some(present::choose_station_id(one)) }
+                  None => Some(present::choose_station_id(one))
                 }
               }
               None =>
@@ -296,7 +297,7 @@ fn ClientCore::choose_pick_new(self : ClientCore, scope_ws : String, params : ba
                 for i in 0..<online.length() {
                   let sid = match cj_string(online[i], "id") { Some(x) => x; None => "\u{0}" }
                   let sst = match cj_string(online[i], "station") { Some(x) => x; None => "\u{0}" }
-                  if ch_has(subset, sid) || ch_has(subset, sst) {
+                  if present::ch_has(subset, sid) || present::ch_has(subset, sst) {
                     pool.push(online[i])
                   }
                 }
@@ -304,9 +305,9 @@ fn ClientCore::choose_pick_new(self : ClientCore, scope_ws : String, params : ba
                   Some(b) => cj_string(b, "id")
                   None => None
                 }
-              } else if cj_true(p, "autoStation") {
+              } else if present::cj_true(p, "autoStation") {
                 // Strictly the workspace's allowlist: never one off it.
-                target = Some(AUTO_STATION)
+                target = Some(present::AUTO_STATION)
               } else {
                 match pm {
                   Some(_) =>
@@ -354,10 +355,10 @@ fn ClientCore::choose_pick_new(self : ClientCore, scope_ws : String, params : ba
       }
     }
     let addr = choose_address(scope_ws, id)
-    match norm_profiles(cj_get(params, "profiles")) {
+    match present::norm_profiles(present::cj_get(params, "profiles")) {
       Some(ps) => if ps.length() > 1 {
         match self.choose_overview(addr) {
-          Some(ov) => if !cj_true(ov, "accountSubsets") { return Err(invalid_params(i18n::tr(lang, "core-logic.choose.error.station_account_subsets"))) }
+          Some(ov) => if !present::cj_true(ov, "accountSubsets") { return Err(invalid_params(i18n::tr(lang, "core-logic.choose.error.station_account_subsets"))) }
           None => ()
         }
       }
@@ -365,18 +366,18 @@ fn ClientCore::choose_pick_new(self : ClientCore, scope_ws : String, params : ba
     }
     let (options, now) = self.choose_on_station(addr)
     let next : Array[(String, base_codec::Json)] = [
-      ("runtime", cj_opt_str(now.runtime)),
-      ("model", match now.entry { Some(e) => cj_at(e, "model"); None => base_codec::Json::Null }),
-      ("effort", cj_opt_str(now.effort)),
-      ("fast", cj_opt_bool(now.fast)),
+      ("runtime", present::cj_opt_str(now.runtime)),
+      ("model", match now.entry { Some(e) => present::cj_at(e, "model"); None => base_codec::Json::Null }),
+      ("effort", present::cj_opt_str(now.effort)),
+      ("fast", present::cj_opt_bool(now.fast)),
     ]
-    push_speed(next, now.speed)
+    present::push_speed(next, now.speed)
     if now.tui {
       next.push(("tui", base_codec::json_bool(true)))
     }
-    next.push(("context", cj_opt_num(now.context)))
-    next.push(("profile", cj_opt_str(now.profile)))
-    next.push(("profiles", match now.profiles { Some(ps) => ch_str_arr(ps); None => base_codec::Json::Null }))
+    next.push(("context", present::cj_opt_num(now.context)))
+    next.push(("profile", present::cj_opt_str(now.profile)))
+    next.push(("profiles", match now.profiles { Some(ps) => present::ch_str_arr(ps); None => base_codec::Json::Null }))
     let set = fn(k : String, v : base_codec::Json) -> Unit { base_codec::json_obj_set(next, k, v) }
     let drop = fn(k : String) -> Unit {
       let kept : Array[(String, base_codec::Json)] = []
@@ -390,17 +391,17 @@ fn ClientCore::choose_pick_new(self : ClientCore, scope_ws : String, params : ba
         next.push(kept[i])
       }
     }
-    let m = cj_text(params, "model")
+    let m = present::cj_text(params, "model")
     match m {
       Some(mm) => {
-        let runs = match option_of(options, Some(mm), lang) {
-          Some(o) => cj_arr(o, "runtimes")
+        let runs = match present::option_of(options, Some(mm), lang) {
+          Some(o) => present::cj_arr(o, "runtimes")
           None => []
         }
         let cur_rt = match base_codec::json_obj_get(next, "runtime") { Some(x) => x; None => base_codec::Json::Null }
         let mut runs_cur = false
         for i in 0..<runs.length() {
-          if cj_eq(runs[i], cur_rt) {
+          if present::cj_eq(runs[i], cur_rt) {
             runs_cur = true
           }
         }
@@ -412,7 +413,7 @@ fn ClientCore::choose_pick_new(self : ClientCore, scope_ws : String, params : ba
       }
       None => ()
     }
-    match cj_text(params, "runtime") {
+    match present::cj_text(params, "runtime") {
       Some(rt) => {
         if cj_string(base_codec::json_obj(next), "runtime") != Some(rt) {
           set("effort", base_codec::Json::Null)
@@ -420,7 +421,7 @@ fn ClientCore::choose_pick_new(self : ClientCore, scope_ws : String, params : ba
         set("runtime", base_codec::json_str(rt))
         if rt != "devin" && m.is_none() {
           match cj_string(base_codec::json_obj(next), "model") {
-            Some(nm) => match split_devin_fusion(nm) { Some((_, lead, _)) => set("model", base_codec::json_str(lead)); None => () }
+            Some(nm) => match present::split_devin_fusion(nm) { Some((_, lead, _)) => set("model", base_codec::json_str(lead)); None => () }
             None => ()
           }
         }
@@ -436,7 +437,7 @@ fn ClientCore::choose_pick_new(self : ClientCore, scope_ws : String, params : ba
     let given = ["effort", "profile", "profiles", "fast", "speed", "tui", "context"]
     for i in 0..<given.length() {
       if ch_given(params, given[i]) {
-        set(given[i], cj_at(params, given[i]))
+        set(given[i], present::cj_at(params, given[i]))
       }
     }
     if ch_given(params, "fast") && !ch_given(params, "speed") {
@@ -448,21 +449,21 @@ fn ClientCore::choose_pick_new(self : ClientCore, scope_ws : String, params : ba
     let nj = base_codec::json_obj(next)
     if cj_string(nj, "speed") == Some("ultrafast") && !ch_given(params, "speed") {
       let ov = self.choose_overview_or_null(addr)
-      let accounts = match option_of(options, cj_text(nj, "model"), lang) {
-        Some(o) => cj_arr(cj_at(o, "accounts"), "codex")
+      let accounts = match present::option_of(options, present::cj_text(nj, "model"), lang) {
+        Some(o) => present::cj_arr(present::cj_at(o, "accounts"), "codex")
         None => []
       }
-      let allowed = match norm_profiles(cj_get(nj, "profiles")) {
+      let allowed = match present::norm_profiles(present::cj_get(nj, "profiles")) {
         Some(ps) => Some(ps)
-        None => match cj_text(nj, "profile") { Some(p) => Some([p]); None => None }
+        None => match present::cj_text(nj, "profile") { Some(p) => Some([p]); None => None }
       }
-      if cj_string(nj, "runtime") != Some("codex") || !offers_ultrafast(ov, cj_string(nj, "model"), accounts, allowed=allowed) {
+      if cj_string(nj, "runtime") != Some("codex") || !present::offers_ultrafast(ov, cj_string(nj, "model"), accounts, allowed=allowed) {
         drop("speed")
       }
     }
     let final_next = base_codec::json_obj(next)
     if cj_string(final_next, "runtime") == Some("claude") {
-      match cj_bool(params, "tui") {
+      match present::cj_bool(params, "tui") {
         Some(t) => self.choose_pending(scope_ws).tui = Some(t)
         None => ()
       }
@@ -488,7 +489,7 @@ fn ClientCore::choose_assert_create_station(self : ClientCore, station : String,
   if !self.choose_is_auto_mode(scope_ws, online, picked) {
     return Ok(())
   }
-  let sid = choose_station_id(station)
+  let sid = present::choose_station_id(station)
   let allowlisted = choose_allowlisted(online)
   for i in 0..<allowlisted.length() {
     if cj_string(allowlisted[i], "station") == Some(station) || cj_string(allowlisted[i], "id") == Some(sid) {
@@ -503,17 +504,17 @@ fn ClientCore::choose_assert_create_station(self : ClientCore, station : String,
 fn ClientCore::choose_create(self : ClientCore, station : String, of_name : String) -> Result[base_codec::Json, protocol::CoreError] {
   let lang = self.lang
   if of_name != "new" {
-    match choose_of(of_name, lang) {
-      Ok(ChooseOf::Board(_)) => ()
+    match present::choose_of(of_name, lang) {
+      Ok(present::ChooseOf::Board(_)) => ()
       _ => return Err(invalid_params(i18n::tr(lang, "core-logic.choose.error.no_such", args=[("of", of_name)])))
     }
   }
   let scope_ws = choose_scope_of(station)
-  let sid = choose_station_id(station)
+  let sid = present::choose_station_id(station)
   match self.choose_lent_for(station, of_name) {
     Some(lent) => {
-      let mm = match cj_get(lent, "model") { Some(base_codec::Json::Str(x)) => x; Some(x) => base_codec::json_stringify(x); None => "undefined" }
-      return Err(invalid_params(i18n::tr(lang, "core-logic.choose.borrow.coming", args=[("model", model_name(mm, lang))])))
+      let mm = match present::cj_get(lent, "model") { Some(base_codec::Json::Str(x)) => x; Some(x) => base_codec::json_stringify(x); None => "undefined" }
+      return Err(invalid_params(i18n::tr(lang, "core-logic.choose.borrow.coming", args=[("model", present::model_name(mm, lang))])))
     }
     None => ()
   }
@@ -547,36 +548,36 @@ fn ClientCore::choose_create(self : ClientCore, station : String, of_name : Stri
         Err(_) => base_codec::Json::Null
       }
     }
-    runtime = Some(match cj_text(saved, "runtime") { Some(x) => x; None => "claude" })
-    chosen_model = cj_text(saved, "model")
-    effort = cj_text(saved, "effort")
-    profile = cj_text(saved, "profile")
-    profiles = match cj_get(saved, "profiles") { Some(base_codec::Json::Arr(xs)) => Some(ch_strings(xs)); _ => None }
-    fast = cj_bool(saved, "fast")
-    tui = cj_true(saved, "tui")
-    speed = model_speed_of(cj_get(saved, "speed"))
-    context = cj_num(saved, "context")
+    runtime = Some(match present::cj_text(saved, "runtime") { Some(x) => x; None => "claude" })
+    chosen_model = present::cj_text(saved, "model")
+    effort = present::cj_text(saved, "effort")
+    profile = present::cj_text(saved, "profile")
+    profiles = match present::cj_get(saved, "profiles") { Some(base_codec::Json::Arr(xs)) => Some(present::ch_strings(xs)); _ => None }
+    fast = present::cj_bool(saved, "fast")
+    tui = present::cj_true(saved, "tui")
+    speed = present::model_speed_of(present::cj_get(saved, "speed"))
+    context = present::cj_num(saved, "context")
   } else if r.entry.is_none() || runtime.is_none() {
     return Err(invalid_params(i18n::tr(lang, "core-logic.choose.error.enable_models")))
   }
   if speed == Some("ultrafast") {
-    if !cj_true(ov, "modelSpeeds") {
+    if !present::cj_true(ov, "modelSpeeds") {
       return Err(invalid_params(i18n::tr(lang, "core-logic.choose.error.station_model_speeds")))
     }
     let allowed = match profiles {
       Some(ps) => Some(ps)
       None => match profile { Some(p) => if p.length() > 0 { Some([p]) } else { None }; None => None }
     }
-    if runtime != Some("codex") || !offers_ultrafast(ov, chosen_model, r.accounts, allowed=allowed) {
+    if runtime != Some("codex") || !present::offers_ultrafast(ov, chosen_model, r.accounts, allowed=allowed) {
       return Err(invalid_params(i18n::tr(lang, "core-logic.choose.error.ultrafast_unavailable")))
     }
   }
-  let ask : Array[(String, base_codec::Json)] = [("runtime", cj_opt_str(runtime)), ("model", cj_opt_str(chosen_model))]
-  if cj_true(ov, "modelSpeeds") {
-    push_speed(ask, speed)
+  let ask : Array[(String, base_codec::Json)] = [("runtime", present::cj_opt_str(runtime)), ("model", present::cj_opt_str(chosen_model))]
+  if present::cj_true(ov, "modelSpeeds") {
+    present::push_speed(ask, speed)
   }
   if tui && runtime == Some("claude") {
-    if !cj_true(ov, "claudeTui") {
+    if !present::cj_true(ov, "claudeTui") {
       return Err(invalid_params(i18n::tr(lang, "core-logic.choose.error.station_claude_tui")))
     }
     ask.push(("tui", base_codec::json_bool(true)))
@@ -587,29 +588,29 @@ fn ClientCore::choose_create(self : ClientCore, station : String, of_name : Stri
   }
   match profile {
     Some(p) => ask.push(("profile", base_codec::json_str(p)))
-    None => match profiles { Some(ps) => if ps.length() > 1 { ask.push(("profiles", ch_str_arr(ps))) }; None => () }
+    None => match profiles { Some(ps) => if ps.length() > 1 { ask.push(("profiles", present::ch_str_arr(ps))) }; None => () }
   }
   match fast {
     Some(f) => ask.push(("fast", base_codec::json_bool(f)))
     None => ()
   }
   match context {
-    Some(c) => ask.push(("context", cj_opt_num(Some(c))))
+    Some(c) => ask.push(("context", present::cj_opt_num(Some(c))))
     None => ()
   }
   // The preset picked: all of it as the device holds it (`presetCopy`), with what it binds; by its id only on a
   // station from before that lists it.
   let bound = self.choose_bound(scope_ws)
   match bound {
-    Some((name, _, Some(ss))) => if !ch_has(ss, sid) {
+    Some((name, _, Some(ss))) => if !present::ch_has(ss, sid) {
       return Err(invalid_params(i18n::tr(lang, "core-logic.choose.error.preset_station", args=[("name", name)])))
     }
     _ => ()
   }
   match (overview, bound) {
     (Some(_), Some((name, Some(pm), _))) => if !self.choose_runs_bound(station, pm) {
-      let mm = match cj_get(pm, "model") { Some(base_codec::Json::Str(x)) => x; Some(x) => base_codec::json_stringify(x); None => "undefined" }
-      return Err(invalid_params(i18n::tr(lang, "core-logic.choose.error.preset_model_station", args=[("name", name), ("model", model_name(mm, lang))])))
+      let mm = match present::cj_get(pm, "model") { Some(base_codec::Json::Str(x)) => x; Some(x) => base_codec::json_stringify(x); None => "undefined" }
+      return Err(invalid_params(i18n::tr(lang, "core-logic.choose.error.preset_model_station", args=[("name", name), ("model", present::model_name(mm, lang))])))
     }
     _ => ()
   }
@@ -617,19 +618,19 @@ fn ClientCore::choose_create(self : ClientCore, station : String, of_name : Stri
   let picked = self.choose_picked_one(scope_ws)
   match picked {
     Some((p, at, before_at)) => {
-      let id = cj_text(p, "id")
+      let id = present::cj_text(p, "id")
       let (_, before) = self.choose_presets_held(scope_ws)
       let mut there = before_at == Some(station)
       if !there {
         let lb = self.choose_listed_before(station, before)
         for i in 0..<lb.length() {
-          if cj_text(lb[i], "id") == id {
+          if present::cj_text(lb[i], "id") == id {
             there = true
           }
         }
       }
       if there {
-        ask.push(("preset", cj_opt_str(id)))
+        ask.push(("preset", present::cj_opt_str(id)))
       } else {
         // each folder where it is: this station's as they are, another's said to be there (by its name)
         let names : Map[String, String] = Map::new()
@@ -637,35 +638,35 @@ fn ClientCore::choose_create(self : ClientCore, station : String, of_name : Stri
           names.set(match cj_string(listed[i], "station") { Some(x) => x; None => "" }, match cj_string(listed[i], "name") { Some(n) => n; None => "" })
         }
         let dirs : Array[base_codec::Json] = []
-        let ds = cj_arr(p, "dirs")
+        let ds = present::cj_arr(p, "dirs")
         for i in 0..<ds.length() {
           let d = ds[i]
-          let d_at = match cj_text(d, "station") { Some(x) => x; None => at }
+          let d_at = match present::cj_text(d, "station") { Some(x) => x; None => at }
           let fields : Array[(String, base_codec::Json)] = [
-            ("path", cj_at(d, "path")),
-            ("repo", match cj_get(d, "repo") { Some(base_codec::Json::Null) | None => base_codec::Json::Null; Some(x) => x }),
+            ("path", present::cj_at(d, "path")),
+            ("repo", match present::cj_get(d, "repo") { Some(base_codec::Json::Null) | None => base_codec::Json::Null; Some(x) => x }),
           ]
           if d_at != station {
-            let elsewhere = match cj_text(d, "stationName") {
+            let elsewhere = match present::cj_text(d, "stationName") {
               Some(n) => n
-              None => match names.get(d_at) { Some(n) => if n.length() > 0 { n } else { choose_station_id(d_at) }; None => choose_station_id(d_at) }
+              None => match names.get(d_at) { Some(n) => if n.length() > 0 { n } else { present::choose_station_id(d_at) }; None => present::choose_station_id(d_at) }
             }
             fields.push(("elsewhere", base_codec::json_str(elsewhere)))
           }
           dirs.push(base_codec::json_obj(fields))
         }
         let copy : Array[(String, base_codec::Json)] = [
-          ("id", cj_at(p, "id")),
-          ("name", cj_at(p, "name")),
+          ("id", present::cj_at(p, "id")),
+          ("name", present::cj_at(p, "name")),
           ("dirs", base_codec::json_arr(dirs)),
-          ("instructions", match cj_get(p, "instructions") { Some(base_codec::Json::Null) | None => base_codec::json_str(""); Some(x) => x }),
+          ("instructions", match present::cj_get(p, "instructions") { Some(base_codec::Json::Null) | None => base_codec::json_str(""); Some(x) => x }),
         ]
         match bound {
           Some((_, Some(pm), _)) => copy.push(("model", pm))
           _ => ()
         }
         match bound {
-          Some((_, _, Some(ss))) => copy.push(("stations", ch_str_arr(ss)))
+          Some((_, _, Some(ss))) => copy.push(("stations", present::ch_str_arr(ss)))
           _ => ()
         }
         ask.push(("presetCopy", base_codec::json_obj(copy)))
@@ -704,19 +705,19 @@ fn ClientCore::choose_used(self : ClientCore, station : String, choice : base_co
   }
   match self.choose_online(scope_ws) {
     Ok((up, _)) => if self.choose_is_auto_mode(scope_ws, up, self.choose_picked_one(scope_ws)) {
-      self.choose.auto_recent.set(scope_ws, choose_station_id(station))
+      self.choose.auto_recent.set(scope_ws, present::choose_station_id(station))
     }
     Err(_) => ()
   }
   let key = "ws:" + scope_ws + ":frequent"
   let history = match self.choose_record(key) {
-    Some(h) => cj_arr_of(h)
+    Some(h) => present::cj_arr_of(h)
     None => []
   }
-  self.choose_put(key, Some(record_combo(history, choice, self.choose_now())))
+  self.choose_put(key, Some(present::record_combo(history, choice, self.choose_now())))
   match self.choose_picked_one(scope_ws) {
     Some((p, _, _)) =>
-    match cj_text(p, "id") {
+    match present::cj_text(p, "id") {
       Some(pid) => self.choose_record_preset_usage(scope_ws, pid, 2)
       None => ()
     }
@@ -729,19 +730,19 @@ fn ClientCore::choose_used(self : ClientCore, station : String, choice : base_co
 /// `migrate` (`newChat.migrate`): what a client kept before the core did, each taken only where the core keeps
 /// nothing yet.
 fn ClientCore::choose_migrate(self : ClientCore, params : base_codec::Json) -> Unit {
-  let choices = cj_at(params, "choices")
-  if cj_is_obj(choices) {
-    let fs = cj_fields(choices)
+  let choices = present::cj_at(params, "choices")
+  if present::cj_is_obj(choices) {
+    let fs = present::cj_fields(choices)
     for i in 0..<fs.length() {
       let (id, choice) = fs[i]
-      if cj_is_obj(choice) && self.choose_record("station:" + id).is_none() {
+      if present::cj_is_obj(choice) && self.choose_record("station:" + id).is_none() {
         self.choose_keep_choice("", id, choice, key=Some("station:" + id))
       }
     }
   }
-  let last_in = cj_at(params, "lastIn")
-  if cj_is_obj(last_in) {
-    let fs = cj_fields(last_in)
+  let last_in = present::cj_at(params, "lastIn")
+  if present::cj_is_obj(last_in) {
+    let fs = present::cj_fields(last_in)
     for i in 0..<fs.length() {
       let (scope_ws, id) = fs[i]
       match id {
@@ -750,7 +751,7 @@ fn ClientCore::choose_migrate(self : ClientCore, params : base_codec::Json) -> U
       }
     }
   }
-  match cj_text(params, "last") {
+  match present::cj_text(params, "last") {
     Some(l) => if self.choose_record("last").is_none() { self.choose_put("last", Some(base_codec::json_str(l))) }
     None => ()
   }
@@ -774,13 +775,13 @@ fn ClientCore::choose_like(self : ClientCore, station : String, m : String, like
     return Err(invalid_params(i18n::tr(self.lang, "core-misc.params.missing", [("field", "model")])))
   }
   let scope_ws = choose_scope_of(station)
-  let key = model_key(m)
+  let key = present::model_key(m)
   // (the defaults, where none is kept, as each starred once: kept from now on)
   let was = match stars_held(self.choose_record("ws:" + scope_ws + ":liked")) {
     Some(x) => x
     None => {
       let firsts = self.choose_liked_first(scope_ws, Some(station))
-      match stars_held(Some(ch_str_arr(firsts))) {
+      match stars_held(Some(present::ch_str_arr(firsts))) {
         Some(x) => x
         None => []
       }
@@ -803,8 +804,8 @@ fn ClientCore::choose_like(self : ClientCore, station : String, m : String, like
   // (it and its tiers from before unstarred, one change more each; then it starred, where it is)
   for i in 0..<was.length() {
     let (k, on, rev, kat) = was[i]
-    let split = split_agy_tier(k)
-    let of_it = k == key || model_key(k) == key || (match split { Some((b, _)) => model_key(b) == key; None => false })
+    let split = present::split_agy_tier(k)
+    let of_it = k == key || present::model_key(k) == key || (match split { Some((b, _)) => present::model_key(b) == key; None => false })
     if !of_it {
       continue
     }
@@ -829,7 +830,7 @@ fn ClientCore::choose_like(self : ClientCore, station : String, m : String, like
   let fields : Array[(String, base_codec::Json)] = []
   for i in 0..<next.length() {
     let (k, on, rev, kat) = next[i]
-    fields.push((k, base_codec::json_obj([("on", base_codec::json_bool(on)), ("rev", cj_opt_num(Some(rev))), ("at", cj_opt_num(Some(kat)))])))
+    fields.push((k, base_codec::json_obj([("on", base_codec::json_bool(on)), ("rev", present::cj_opt_num(Some(rev))), ("at", present::cj_opt_num(Some(kat)))])))
   }
   self.choose_put("ws:" + scope_ws + ":liked", Some(base_codec::json_obj(fields)))
   match self.on_stars_changed {
@@ -844,16 +845,16 @@ fn ClientCore::choose_like(self : ClientCore, station : String, m : String, like
 /// `forget` (`pick.forget`): the combination `choice` no longer among those used most in the control's workspace.
 fn ClientCore::choose_forget(self : ClientCore, station : String, choice : base_codec::Json) -> Result[Unit, protocol::CoreError] {
   let lang = self.lang
-  if cj_text(choice, "model").is_none() {
+  if present::cj_text(choice, "model").is_none() {
     return Err(invalid_params(i18n::tr(lang, "core-misc.params.missing", [("field", "model")])))
   }
   let key = "ws:" + choose_scope_of(station) + ":frequent"
   let history = match self.choose_record(key) {
-    Some(h) => cj_arr_of(h)
+    Some(h) => present::cj_arr_of(h)
     None => []
   }
   let opts = match self.choose_overview(station) {
-    Some(o) => station_models(o, self.choose_now(), lang)
+    Some(o) => present::station_models(o, self.choose_now(), lang)
     None => []
   }
   let norm_entry = fn(v : base_codec::Json) -> base_codec::Json {
@@ -863,28 +864,28 @@ fn ClientCore::choose_forget(self : ClientCore, station : String, choice : base_
       None => return v
     }
     if rt != Some("agy") && rt != Some("devin") {
-      return match option_of(opts, Some(vm), lang) {
-        Some(e) => cj_with(v, "model", cj_at(e, "model"))
+      return match present::option_of(opts, Some(vm), lang) {
+        Some(e) => present::cj_with(v, "model", present::cj_at(e, "model"))
         None => v
       }
     }
-    match match_tiered(opts, Some(vm), lang) {
+    match present::match_tiered(opts, Some(vm), lang) {
       Some((entry, te, trt)) => {
         if Some(trt) != rt {
           return v
         }
-        let eff = match cj_text(v, "effort") {
+        let eff = match present::cj_text(v, "effort") {
           Some(e) => base_codec::json_str(e)
-          None => if ch_has(ch_strings(cj_arr(cj_at(entry, "efforts"), trt)), te) { base_codec::json_str(te) } else { base_codec::Json::Null }
+          None => if present::ch_has(present::ch_strings(present::cj_arr(present::cj_at(entry, "efforts"), trt)), te) { base_codec::json_str(te) } else { base_codec::Json::Null }
         }
-        cj_with(cj_with(v, "model", cj_at(entry, "model")), "effort", eff)
+        present::cj_with(present::cj_with(v, "model", present::cj_at(entry, "model")), "effort", eff)
       }
       None => v
     }
   }
   let left : Array[base_codec::Json] = []
   for i in 0..<history.length() {
-    if !same_combo(history[i], choice) && !same_combo(norm_entry(history[i]), choice) {
+    if !present::same_combo(history[i], choice) && !present::same_combo(norm_entry(history[i]), choice) {
       left.push(history[i])
     }
   }

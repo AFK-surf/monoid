@@ -220,8 +220,12 @@ fn pt_random(seed : Int) -> (Int) -> Bytes {
 }
 
 /// A core signed in as `sub` with `role` in `PT_WS`, its lock held as `chain`, this device `base` signing with `sign`.
+/// Each core's stood-in database by its name, for a test to make one of its writes fail.
+let PT_SIMS : Map[String, SimAccountDb] = Map::new()
+
 fn pt_core(rt : effect::Runtime, name : String, sub : String, email : String, role : String, chain : Array[form::Json], base : Bytes, sign : Option[Bytes], st : LwStation) -> ClientCore {
   let sim_db = SimAccountDb::new(rt)
+  PT_SIMS.set(name, sim_db)
   let db = match sql::Sql::open(sim_db.sh, name) {
     sql::SqlResult::Ok(d) => d
     sql::SqlResult::Err(e) => panic("open: " + e.to_string())
@@ -259,6 +263,7 @@ struct PtWorld {
   t_cloud : LwCloud
   t_station : LwStation
   fresh : ClientCore
+  fresh_station : LwStation
   n_cloud : LwCloud
   dials : Array[String]
   ends : Array[(PtEnd, PtEnd)]
@@ -276,7 +281,8 @@ fn pt_world(name : String, who : String, email : String, role : String, chain : 
   let trusted = pt_core(rt, name + "-t", "u-alice", "alice@example.com", "owner", chain, k.a1_base, Some(k.a1_sign), t_station)
   let t_cloud = LwCloud::new(rt)
   t_cloud.wire(trusted)
-  let fresh = pt_core(rt, name + "-n", who, email, role, chain, k.n_base, Some(k.n_sign), LwStation::new(rt))
+  let fresh_station = LwStation::new(rt)
+  let fresh = pt_core(rt, name + "-n", who, email, role, chain, k.n_base, Some(k.n_sign), fresh_station)
   let n_cloud = LwCloud::new(rt)
   n_cloud.wire(fresh)
   let w = PtWorld::{
@@ -286,6 +292,7 @@ fn pt_world(name : String, who : String, email : String, role : String, chain : 
     t_cloud: t_cloud,
     t_station: t_station,
     fresh: fresh,
+    fresh_station: fresh_station,
     n_cloud: n_cloud,
     dials: [],
     ends: [],

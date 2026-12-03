@@ -23,6 +23,7 @@ import { badgeOf, Counts, failureOf } from "../../../client/core-ts/src/views/ma
 import { parse as parseMdTs } from "../../../client/core-ts/src/markdown.ts";
 import { conform } from "../../../client/core-ts/src/conform.ts";
 import { sessionSpeedMarkText } from "../../../client/core-ts/src/choose.ts";
+import { attention as attentionTs, find as findTs, runnableOn as runnableOnTs, quotaFor as quotaForTs } from "../../../client/core-ts/src/views/models.ts";
 import { AGY_FILE_INPUT_NAME, isThreadCommand, makeAgyFileInputName } from "../../../client/core-ts/src/agy-file-input.ts";
 import { cleanReceivedMessageText } from "../../../client/core-ts/src/history.ts";
 import { newerWorkspaceSettings, workspaceSettingsOf } from "../../../client/core-ts/src/workspace-settings.ts";
@@ -75,6 +76,7 @@ members = ["."]
 base_codec = { workspace = true }
 effect = { workspace = true }
 outbox = { workspace = true }
+present = { workspace = true }
 shell = { workspace = true }
 sql = { workspace = true }
 store = { workspace = true }
@@ -86,6 +88,7 @@ wire = { workspace = true }
   const mainPion = `import "base_codec"
 import "effect"
 import "outbox"
+import "present"
 import "shell"
 import "sql"
 import "store"
@@ -605,7 +608,7 @@ fn handle(world : World, req : base_codec::Json) -> String {
         base_codec::JsonParseResult::Err(x) => panic(x)
       }
     }
-    let chat_v = match views::project_chat(db, store::MdStore::new(db, st), st, 7, "alice@still.fail", 1795460000000L, lang=jstr(args, "lang"), chat_meta=Some(parse("meta")), reads=sync::chat_agent_reads(parse("overview"), jstr(args, "lang"))) {
+    let chat_v = match views::project_chat(db, store::MdStore::new(db, st), st, 7, "alice@still.fail", 1795460000000L, lang=jstr(args, "lang"), chat_meta=Some(parse("meta")), reads=sync::chat_agent_reads(parse("overview"), present::PresentClock::{ now: 1795460000000L, offset_min: 0, lang: jstr(args, "lang"), origin: "" })) {
       sql::SqlResult::Ok(v) => v
       sql::SqlResult::Err(x) => panic(x.message)
     }
@@ -894,7 +897,7 @@ test("Real Pion project_chat with still.fail's notices conforms strictly to TOPI
   assert.equal(ms.at(-1).reportable, true);
 });
 
-test("A chat's agents (`build_chat_agent` → `chat_agent_shown`) match TS `views.ts` `agent(…, forChat)` of its row's agents and conform to ChatAgent whole, nothing stripped", () => {
+test("A chat's agents (`build_chat_agent` → `chat_agent_shown`) match TS `views.ts` `agent(…, forChat)` of its row's agents and the station's overview, and conform to ChatAgent whole, nothing stripped", () => {
   const creator = { id: "alice@still.fail", name: "Alice", email: "alice@still.fail", via: "cloud", shown: { name: "Alice", display: "你", mine: true }, extra: 1 };
   const agents = [
     // a Codex agent at rest, its turn done, kept to one account that runs fast
@@ -915,7 +918,15 @@ test("A chat's agents (`build_chat_agent` → `chat_agent_shown`) match TS `view
     { key: "s-ultra", runtime: "codex", model: "gpt-6-astra", process: "cold", pending: 0, speed: "ultrafast" },
   ];
   const meta = { agents, connect: "slack-1" };
-  const overview = { profiles: [{ id: "p1", runtime: "codex", fast: false, model: "gpt-6.1-sol", access: { kind: "subscription" } }] };
+  const overview = {
+    connects: [{ id: "slack-1", name: "Acme bot", kind: "slack", connection: { state: "connected" } }],
+    disk: { freeBytes: 2 * 1024 ** 3, totalBytes: 100 * 1024 ** 3 },
+    profiles: [
+      { id: "p1", name: "Lin's Pro", runtime: "codex", runtimes: ["codex"], fast: false, model: "gpt-6.1-sol", models: ["gpt-6.1-sol"], access: { kind: "subscription" }, check: { state: "ok", plan: "pro" }, quota: { state: "ok", checkedAt: 1795459000000, windows: [{ label: "5 小时", usedPercent: 91, resetsAt: 1795463600000 }] } },
+      { id: "p2", runtime: "claude", access: { kind: "subscription" } },
+    ],
+  };
+  const NOW = 1795460000000;
   for (const lang of ["zh", "en"]) {
     const [resp] = callDriver([{ op: "chat_agents", args: { meta: JSON.stringify(meta), overview: JSON.stringify(overview), lang } }]);
     const chat = resp.ok;
@@ -928,16 +939,24 @@ test("A chat's agents (`build_chat_agent` → `chat_agent_shown`) match TS `view
       const session = presentTs.session({ ...structuredClone(raw), connect: meta.connect });
       const lastTurn = raw.lastTurn;
       const since = lastTurn && typeof lastTurn === "object" && (lastTurn.endedAt === undefined || lastTurn.endedAt === null) ? (lastTurn.startedAt ?? null) : null;
-      const fastText = sessionSpeedMarkText(session, null, (id) => overview.profiles.find((p) => p.id === id));
+      // (`#chatOverviewFor`: the overview with the agent's profile alone)
+      const own = overview.profiles.find((p) => p.id === session.profile);
+      const part = { ...overview, profiles: own === undefined ? [] : [own] };
+      const profile = presentTs.profile(findTs(part.profiles, session.profile));
+      let account = runnableOnTs(part, session, NOW).find((p) => p.current === true) ?? null;
+      if (account === null && profile !== null && typeof profile === "object") {
+        account = { id: profile.id, name: presentTs.profileName(profile), current: true, kind: profile.access?.kind, runtime: profile.runtime || null, quota: quotaForTs(profile.quota ?? null, session.model ?? profile.model ?? null) };
+        if (typeof profile.providerMark === "string") account.mark = profile.providerMark;
+        if (typeof profile.planText === "string" && profile.planText !== "") account.planText = profile.planText;
+      }
+      const fastText = sessionSpeedMarkText(session, account, (id) => overview.profiles.find((p) => p.id === id));
+      const timed = presentTs.times({ connect: presentTs.connect(findTs(part.connects, session.connect)), profile, account, attention: attentionTs(part, session, NOW) }, { now: NOW, offsetMin: 0 });
       const agent = {
         status: presentTs.shownStatus(session),
         badge: presentTs.markOf(session),
         session,
         ...(fastText !== null ? { fastText } : {}),
-        connect: null,
-        profile: null,
-        account: null,
-        attention: [],
+        ...timed,
         since,
         wait: presentTs.watching(session) ? null : presentTs.waiting(session),
         jobs: [],

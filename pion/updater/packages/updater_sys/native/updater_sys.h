@@ -160,8 +160,17 @@ int64_t up_mac_open_app(
 // matched process failed to exit (returns 0 on non-macOS).
 int32_t up_mac_terminate_bundle(const char *app_path, int64_t grace_ms);
 
+// Returns 1 if `pid` is alive and (on macOS) its executable path lies inside `app_path/`
+// or its NSRunningApplication bundleURL matches `app_path`; returns 0 otherwise.
+// On non-macOS returns up_pid_alive(pid).
+int32_t up_mac_pid_in_bundle(int64_t pid, const char *app_path);
+
 // Read integer CFBundleVersion from a macOS .app bundle's Contents/Info.plist (returns > 0 on success, -1 otherwise).
 int64_t up_mac_bundle_build(const char *app_path);
+
+// Count running processes (excluding self) whose executable path lies inside `app_path/` on macOS.
+// Returns >= 0 on complete enumeration, -1 on enumeration/allocation failure (0 on non-macOS).
+int32_t up_mac_bundle_running_count(const char *app_path);
 
 #ifdef __cplusplus
 }

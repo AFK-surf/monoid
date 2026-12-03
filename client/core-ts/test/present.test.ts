@@ -1258,7 +1258,7 @@ test("devin_fusion_pairings_factor_by_lead_and_sidekick_stay_removable_when_tick
       { id: "claude-opus-5-5", name: "Opus 5.5", maker: { id: "anthropic", name: "Anthropic" }, sides: [0] },
       { id: "gpt-6-sol", name: "GPT-6 Sol", maker: { id: "openai", name: "OpenAI" }, sides: [0] },
     ],
-    sides: [{ id: "swe-2-medium", name: "SWE-2 · 中", maker: { id: "devin", name: "Cognition" } }],
+    sides: [{ id: "swe-2-medium", name: "SWE-2 · Medium", maker: { id: "devin", name: "Cognition" } }],
   });
   assert.equal(p.buildFusion(null), null);
 });

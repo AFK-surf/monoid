@@ -47,8 +47,12 @@ test("a_chat_opens_by_what_it_shows_whatever_else_the_device_holds", async () =>
   const again = await Core.create(host, { clock: host.time.clock, sample: 0, wire: () => new HostWire(host) });
   try {
     await host.time.pass(10_000, 100);
-    host.takeEmitted();
+    // (Home's long jobs shown, as the app keeps them: its stations' screens, which a chat's bar shows, read as they
+    // are shown, sync.ts `SHOWN_BY`, not as the chat opens)
     const ui = again.connect();
+    subscribe(again, ui, 8, { topic: "longJobs", scope: "ws" });
+    await host.time.pass(1_000, 100);
+    host.takeEmitted();
     const [rows, md, checked, asked] = [rowsRead.count, readAfresh.chars, verifies.count, host.requests.length];
     rowsRead.by = new Map();
     subscribe(again, ui, 1, { topic: "chat", station: ST, thread: 7, session: null });

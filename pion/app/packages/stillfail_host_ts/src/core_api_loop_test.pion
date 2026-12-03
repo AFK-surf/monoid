@@ -15,6 +15,8 @@ import "stillfail"
 
 extern "C" fn c_ts_send(json : Ptr, json_len : Int64) -> Unit = "pion_mbc_send"
 
+extern "C" fn c_ts_mt_flag() -> Int64 = "pion_sf_ts_test_mt_flag"
+
 extern "C" fn c_ts_starts() -> Int64 = "pion_sf_ts_test_starts"
 
 extern "C" fn c_ts_sends() -> Int64 = "pion_sf_ts_test_sends"
@@ -54,6 +56,7 @@ fn ts_check(cond : Bool, msg : String) -> Unit {
 test "STILLFAIL_CORE=ts: attach, core::start, mb_core_send, mb_post, screen acks and stop over core_api.h alone" {
   host::install()
   pion_stillfail_host_attach()
+  ts_check(c_ts_mt_flag() == 0L, "STILLFAIL_CORE=ts must stay single-threaded (pion_mt_flag == 0) to keep inline RC/slab fast paths")
   ts_check(stillfail::host_core_linked() == 1, "core_linked() == 1 after attach")
   let plat = hostapi::platform()
   let apple = plat == 0 || plat == 1

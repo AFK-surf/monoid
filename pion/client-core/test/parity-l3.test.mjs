@@ -28,7 +28,15 @@ import { Core } from "../../../client/core-ts/src/core.ts";
 import { FakeHost, jsonResponse } from "../../../client/core-ts/src/testing.ts";
 import { STORAGE_KEY } from "../../../client/core-ts/src/accounts.ts";
 import { holdLanguage, setCurrent } from "../../../client/core-ts/src/i18n.ts";
+import { HostWire } from "../../../client/core-ts/src/station/wire.ts";
+import { apply as applyOps } from "../../../client/core-ts/src/delta.ts";
 import { usageWorkloadView, workloadWindow } from "../../../client/core-ts/src/views/usage-workload.ts";
+import { waysView } from "../../../client/core-ts/src/views/ways.ts";
+import { keptOf } from "../../../client/core-ts/src/views/ways-stations.ts";
+import * as presentTs from "../../../client/core-ts/src/present.ts";
+import { STATION_PARTS } from "../../../client/core-ts/src/protocol.ts";
+import { hostReading, overviewOf, overviewMoved } from "../../../client/core-ts/test/real-size.ts";
+import { base as stationBase, started as stationStarted } from "../../../client/core-ts/test/station-fixture.ts";
 import { ed25519 } from "../../../client/core-ts/node_modules/@noble/curves/ed25519.js";
 
 holdLanguage();
@@ -61,6 +69,8 @@ function makeRng(seed) {
 class ParityClient {
   constructor(binPath) {
     this.proc = spawn(binPath, [], { stdio: ["pipe", "pipe", "pipe"] });
+    // (decoded as one text, so a character cut between two chunks stays whole)
+    this.proc.stdout.setEncoding("utf8");
     this.buf = "";
     this.queue = [];
     this.stderr = "";
@@ -114,6 +124,13 @@ const counts = {
   suite2Lock: 0,
   suite3Shapes: 0,
   suite4Core: 0,
+  suite6Ways: 0,
+  suite7Conform: 0,
+  suite7Present: 0,
+  suite7Station: 0,
+  suite7Agent: 0,
+  suite8Host: 0,
+  suite8Way: 0,
 };
 
 before(() => {
@@ -1109,4 +1126,632 @@ test("Sub-suite 5: usageWorkloadView TS vs Pion head-to-head parity across rigs,
     }
   }
   setCurrent("zh");
+});
+
+// ---------------------------------------------------------------------------
+// Sub-suite 6: a workspace's ways (`waysView`, `keptOf`) and the `workspaceWays` / `releases` topics
+// ---------------------------------------------------------------------------
+test("Sub-suite 6: waysView / keptOf TS vs Pion head-to-head (fixed + 300 fuzz, all 5 languages) and workspaceWays / releases strict TOPIC_SHAPES", async () => {
+  const urls = [
+    "https://tokyo.relay.example.com", "https://tokyo.relay.example.com/", "https://TOKYO.relay.example.com:443/",
+    "https://fra.relay.example.com:8443", "https://fra.relay.example.com:08443/", "http://fra.relay.example.com:80",
+    "wss://own.example.net/path/", "https://user@own.example.net/x?y#z", "https://own.example.net",
+    "https://user@own.example.net", "https://user:pw@own.example.net/", "https://own.example.net:65536",
+    "https://own.example.net:65535/", "https://own example.net", " https://own.example.net\t/ ",
+    "not a url", "relay/", "ours", "lan", "",
+  ];
+  const fixed = [
+    { relays: ["https://a.example.com/", "https://A.example.com:443"], names: { "https://a.example.com": "Tokyo" }, own: ["https://own.example.net/"], off: ["tailnet"], by: { "https://own.example.net": "Ash" } },
+    { relays: ["https://a.example.com"], names: {}, own: ["https://a.example.com/", "https://b.example.com"], off: ["ours", "https://b.example.com/"], by: {} },
+    { relays: [], names: {}, own: [], off: ["lan", "tailnet", "direct"], by: {} },
+    { relays: ["not a url", "relay/"], names: { relay: "R" }, own: ["relay"], off: ["not a url"], by: { relay: "" } },
+  ];
+  const rng = makeRng(0x5eed6);
+  const pickSome = (n) => Array.from({ length: rng.int(0, n) }, () => rng.pick(urls));
+  const cases = [...fixed];
+  for (let i = 0; i < 300; i++) {
+    const names = Object.fromEntries(pickSome(3).map((u) => [u, rng.pick(["", "东京", "Frankfurt", 3])]));
+    const by = Object.fromEntries(pickSome(2).map((u) => [u, rng.pick(["", "Ash", "lin@example.com"])]));
+    cases.push({ relays: pickSome(4), names, own: pickSome(3), off: pickSome(4), by });
+  }
+  for (const lang of ["zh", "zh-TW", "en", "ja", "ko"]) {
+    setCurrent(lang);
+    for (const c of cases) {
+      const ts = waysView(c.relays, c.names, c.own, c.off, Object.fromEntries(Object.entries(c.by).filter(([, v]) => typeof v === "string")));
+      const pi = await rpc.call("views.waysView", { ...c, lang });
+      assert.deepEqual(pi, JSON.parse(JSON.stringify(ts)), `waysView mismatch lang=${lang} ${JSON.stringify(c)}`);
+      counts.suite6Ways++;
+    }
+  }
+  setCurrent("zh");
+  const keptCases = [
+    { relays: [{ url: "https://own.example.net", by: "Ash" }, { url: "https://two.example.net", by: "" }, { nourl: 1 }, "x"], off: ["lan", 3], at: 1700, station: "st2" },
+    { relays: [], at: 0, station: "" },
+    { relays: [], off: "lan", at: 1.5, station: "s" },
+    { relays: {}, at: 1, station: "s" },
+    { relays: [], station: "s" },
+    { relays: [], at: "1", station: "s" },
+    { relays: [], at: 1 },
+    null, [], "ways",
+  ];
+  for (const raw of keptCases) {
+    assert.deepEqual(await rpc.call("views.keptWays", { raw }), keptOf(raw), `keptOf mismatch ${JSON.stringify(raw)}`);
+    counts.suite6Ways++;
+  }
+
+  // The topics as a seeded core answers them: strictly as TOPIC_SHAPES says, and as waysView makes them.
+  await rpc.call("core.reset", { workspace: "ws1", station: "ws1/s1", seedDefault: true, nowMs: 1795442000000 });
+  const me = {
+    sub: "user-alice", email: "alice@example.com",
+    relay_urls: ["https://tokyo.relay.example.com/", "https://fra.relay.example.com"],
+    relay_names: { "https://tokyo.relay.example.com": "东京" },
+    workspaces: [{ id: "ws1", name: "Acme Lab", role: "owner", relays: ["https://own.example.net:8443/"], ways_off: ["lan"] }],
+  };
+  const kept = { relays: [{ url: "https://team.example.org", by: "Ash" }], off: ["ours", "direct"], at: 2000, station: "s1" };
+  const got = await rpc.call("core.waysTopics", { me, kept });
+  const expectOf = (relays, own, off, by) => ({ ...JSON.parse(JSON.stringify(waysView(relays, me.relay_names, own, off, by))), agyFileInput: false });
+  assert.deepEqual(got.ofMe, expectOf(me.relay_urls, me.workspaces[0].relays, me.workspaces[0].ways_off, {}), "workspaceWays of /v1/me");
+  assert.deepEqual(got.kept, expectOf(me.relay_urls, ["https://team.example.org"], kept.off, { "https://team.example.org": "Ash" }), "workspaceWays of the kept ways");
+  assertConformsStrict("workspaceWays", got.ofMe);
+  assertConformsStrict("workspaceWays", got.kept);
+  assert.deepEqual(got.releases, { told: 2 }, "releases told twice");
+  assertConformsStrict("releases", got.releases);
+  counts.suite6Ways += 5;
+});
+
+// ---------------------------------------------------------------------------
+// Sub-suite 7: a station's overview as the clients show it (`present.ts` `profile`, `connect`, `decorate` of the
+// `overview` topic and `Overview`'s shape), the `station` and `stationPart` topics and a chat's agent's overview fields
+// (`views.ts` `#stationsOf`, `agent(…, forChat)`), against the TypeScript core: its functions, and a `Core` fed the same
+// station (client/core-ts/test/station-fixture.ts) answering the same topics.
+// ---------------------------------------------------------------------------
+
+/// A deep difference of two values, as a path and both sides (none: equal).
+function firstDiff(a, b, at = "") {
+  if (JSON.stringify(a) === JSON.stringify(b)) return null;
+  if (a && b && typeof a === "object" && typeof b === "object" && Array.isArray(a) === Array.isArray(b)) {
+    for (const k of new Set([...Object.keys(a), ...Object.keys(b)])) {
+      const d = firstDiff(a[k], b[k], `${at}.${k}`);
+      if (d !== null) return d;
+    }
+    return null;
+  }
+  return `${at}: ts=${JSON.stringify(a)?.slice(0, 300)} pion=${JSON.stringify(b)?.slice(0, 300)}`;
+}
+
+/// The same, byte for byte: what `assertSame` finds and the key order besides.
+function assertExact(ts, pi, what) {
+  assertSame(ts, pi, what);
+  const a = JSON.stringify(pi ?? null);
+  const b = JSON.stringify(JSON.parse(JSON.stringify(ts ?? null)));
+  if (a !== b) {
+    let i = 0;
+    while (i < a.length && a[i] === b[i]) i++;
+    assert.fail(`${what}: key order at ${i}: pion=${a.slice(Math.max(0, i - 120), i + 120)} ts=${b.slice(Math.max(0, i - 120), i + 120)}`);
+  }
+}
+
+function assertSame(ts, pi, what) {
+  const d = firstDiff(JSON.parse(JSON.stringify(ts ?? null)), pi ?? null);
+  assert.equal(d, null, `${what}: ${d}`);
+}
+
+/// Overviews as stations say them: the real-size fixture's, some of its moved states, and each mutated at random in the
+/// ways the decorations read (a profile's check, access, quota and its windows, credits and resets; a connect's kind and
+/// mode; software; a Mac's grants, Windows' elevation and screen service; copies; decisions; archiving).
+function overviewCases(now, rng, n) {
+  const cases = [0, 1, 2, 3].map((st) => overviewOf(now, st % 3));
+  for (const what of ["decided", "updating", "machine", "login", "archiving", "off"]) cases.push(overviewMoved(now, now, what));
+  const providers = ["openrouter", "jev", "custom", "deepseek", "kimi-code", "cloudflare-ai-gateway", "azure-openai", "nope"];
+  const windowOf = () => rng.pick([
+    { label: "5 小时", usedPercent: rng.int(0, 100), resetsAt: now + rng.int(-3, 300) * 60_000 },
+    { kind: "rolling", minutes: rng.pick([300, 600, 4320]), usedPercent: rng.int(80, 100), resetsAt: now + rng.int(0, 9000) * 60_000 },
+    { kind: "weekly", group: rng.pick(["", "Gemini", " Opus "]), usedPercent: rng.int(0, 100) },
+    { kind: "monthly", label: "每月", usedPercent: rng.pick([90, 100, 12.5]), resetsAt: now + 3 * 86_400_000 },
+    { label: "每周 · Fable", usedPercent: rng.int(60, 100), resetsAt: now + rng.int(1, 9) * 86_400_000 + 7 },
+    { kind: "trial", label: "试用" },
+    { kind: "weird", label: "3 天 · x", usedPercent: 50 },
+  ]);
+  const quotaOf = () => rng.pick([
+    null,
+    { state: "blocked", detail: rng.pick(["", "banned"]) },
+    { state: "unavailable" },
+    { state: rng.pick(["unavailable", "blocked"]), detail: `codex {"status":${rng.pick([401, 403, 429, 500])}}` },
+    {
+      state: "ok", plan: rng.pick(["max_20x", "prolite", "unknown", "pro", "team plus"]), checkedAt: now - 60_000,
+      windows: Array.from({ length: rng.int(0, 3) }, windowOf),
+      ...(rng.next() < 0.5 ? { scoped: [windowOf()] } : {}),
+      ...(rng.next() < 0.5 ? { credits: rng.pick([{ balance: "62500.0000000000" }, { balance: "12 CU" }, { unlimited: true }, { overage: true }, { hasCredits: false }, {}]) } : {}),
+      ...(rng.next() < 0.5 ? { resetCount: rng.int(0, 3), resetExpiries: [now + 86_400_000 * 3, now - 5, now + 3_600_000 * 7 + 60_000 * 5, 1.5] } : {}),
+      ...(rng.next() < 0.3 ? { resets: [{ kind: rng.pick(["session", "weekly", "full", "model", "credit", "odd"]), model: rng.pick([undefined, "Opus"]), left: rng.int(0, 3), usable: rng.next() < 0.5, id: "r1", expiries: [now + 90_000_000] }, "x"] } : {}),
+    },
+  ]);
+  const mutateProfile = (p) => {
+    const o = structuredClone(p);
+    switch (rng.int(0, 11)) {
+      case 0: o.check = rng.pick([undefined, null, { state: "login", detail: "" }, { state: "failed", detail: "key refused" }, { state: "unknown" }, { state: "ok", plan: "ultra", detail: `可用，${o.name}，max` }, { state: "ok", detail: "Works, a@example.com", models: ["m1"] }]); break;
+      case 1: o.enabled = false; break;
+      case 2: o.quota = quotaOf(); break;
+      case 3: o.access = { kind: "api-provider", provider: rng.pick(providers), endpoint: rng.pick([undefined, "https://gw.example.com/v1", "nope"]), protocol: rng.pick([undefined, "responses", "anthropic"]) }; break;
+      case 4: o.access = rng.pick([{ kind: "env", provider: "deepseek" }, { kind: "env" }, { kind: "service", service: "colab" }, { kind: "service" }, { kind: "opencode-go", login: true }, { kind: "api-provider", provider: "kimi-code", login: true }, { kind: "anthropic-api" }, { kind: "subscription" }, "odd"]); break;
+      case 5: o.runtime = rng.pick(["", "kiro", "agy", "codex", undefined]); o.access = { ...(o.access ?? {}), kind: "subscription", ...(o.runtime === "kiro" ? { provider: "kiro-github" } : {}) }; break;
+      case 6: o.priority = rng.pick([0, 2, 1.5, -1, undefined]); o.access = { kind: "api-provider", provider: "openrouter" }; o.trouble = undefined; break;
+      case 7: o.machine = true; o.check = { state: rng.pick(["login", "ok"]) }; break;
+      case 8: o.models = ["claude-opus-5-5", "gpt-6-astra", "", 3, "deepseek-v4"]; o.disabledModels = ["claude-haiku-4-5", "gpt-6-astra"]; o.named = ["deepseek-v4", "x-1"]; o.model = rng.pick(["x-1", undefined, ""]); break;
+      case 9: delete o.name; o.label = rng.pick(["", "Labelled"]); if (rng.next() < 0.5) delete o.id; break;
+      case 10: o.check = { state: "ok", decision: { state: rng.pick(["ready", "off"]), models: ["m"], reason: rng.pick(["found", "changed", "odd", undefined]), detail: rng.pick(["", "said so"]) } }; o.access = { kind: "api-provider", provider: "jev" }; break;
+      default: o.share = { role: rng.pick(["user", "host"]), host: rng.pick(["maple", "willow", "gone"]), reachable: rng.next() < 0.5 }; o.workspaces = rng.pick([[], ["ws"]]); o.serves = rng.pick([true, false, undefined]);
+    }
+    return o;
+  };
+  const connectOf = (c) => {
+    const o = structuredClone(c);
+    o.kind = rng.pick(["slack", "feishu", "comma", "group", undefined]);
+    o.mode = rng.pick(["multi-session", "single-session", undefined]);
+    o.requireMention = rng.pick([true, false, undefined]);
+    o.connection = rng.pick([{ state: "connected" }, { state: "reconnecting" }, { state: "error" }, { state: "disabled" }, null, { state: "?" }]);
+    if (o.kind === "feishu") o.feishu = { appId: rng.pick(["cli_a1", "", "a b"]), domain: rng.pick(["lark", "feishu", undefined]), threads: rng.next() < 0.5 };
+    if (o.kind === "comma") { o.comma = rng.pick([{ product: "cft" }, { server: "https://comma.example.com/x" }, {}, null]); o.name = rng.pick(["Comma for Teams", "Personal Comma", "c"]); }
+    if (rng.next() < 0.3) delete o.team;
+    o.bind = rng.pick([null, { runtime: "codex", model: "gpt-6-astra", effort: "high" }, { model: "" }]);
+    return o;
+  };
+  for (let i = 0; i < n; i++) {
+    const ov = structuredClone(cases[rng.int(0, cases.length - 1)]);
+    ov.profiles = (ov.profiles ?? []).map((p) => (rng.next() < 0.6 ? mutateProfile(p) : p));
+    ov.connects = (ov.connects ?? []).map((c) => (rng.next() < 0.5 ? connectOf(c) : c));
+    if (rng.next() < 0.3) ov.processes = rng.pick([[], [{ rssMb: 900 }, { rssMb: 300.5 }], [{ rssMb: 2000 }]]);
+    if (rng.next() < 0.3) ov.updates = [{ id: "station", installed: rng.next() < 0.5, version: rng.pick([null, "0.1.9"]), latest: rng.pick([null, "0.1.10"]), checkedAt: 5, overridden: rng.next() < 0.2, overrideBase: rng.pick(["", "0.1.8"]), progress: rng.pick([undefined, "50%"]), channel: rng.pick(["beta", "stable", undefined]) }, { id: "codex", installed: true, newer: true, latest: "1" }];
+    if (rng.next() < 0.3) ov.permissions = { grants: [{ grant: "capture", state: "granted" }, { grant: "localNetwork", state: "denied" }, { grant: "control", state: "unknown" }, { grant: "bogus" }], asking: ["control"], screen: rng.next() < 0.5, request: true, ...(rng.next() < 0.5 ? { localNetworkName: "Helper" } : {}) };
+    if (rng.next() < 0.3) ov.elevation = { on: rng.next() < 0.5, elevated: rng.next() < 0.5, canElevate: rng.next() < 0.7, step: rng.pick([undefined, "asking", "applying", "restarting", "odd"]), want: true, failed: rng.pick([undefined, "declined", "error", "nope"]), message: rng.pick(["", "denied"]), manage: true };
+    if (rng.next() < 0.3) ov.screenService = { on: rng.next() < 0.5, running: false, canChange: rng.next() < 0.7, available: rng.next() < 0.8, step: rng.pick([undefined, "asking"]), failed: rng.pick([undefined, "unanswered", "error"]), message: "x", manage: rng.next() < 0.5 };
+    if (rng.next() < 0.4 && ov.copies) {
+      ov.copies = { ...ov.copies, ...rng.pick([
+        { stopped: { reason: "full" } },
+        { restored: { name: "Old", origin: "o1234567890", at: now - 120_000, pending: true, left: 3, reason: "offline" } },
+        { restored: { origin: "o1", at: now - 1, rows: { threads: 4 }, missing: 2 } },
+        { empty: true, chats: 0, restorable: { copies: [{ station: "gone1", gen: "g1", name: "", chats: 9, from: [{ s3: "r2", name: "R2" }] }, { station: "gone2", gen: "g2", chats: 1 }] }, restoring: { origin: "gone2", gen: "g2", done: 1, total: 3 } },
+        { retiring: { to: "cedar12345", step: rng.pick(["sending", "sent", "quiet", "accounts", "done"]), error: rng.pick([undefined, "x"]), reason: "full", total: 5_400_000, done: 1200, accountsLeft: [{ name: "A" }, { id: "id-123456789" }], cancellable: true, retriable: true } },
+        { taking: [{ origin: "o1", step: "placing" }, { origin: "o2", name: "Two", step: "failed" }] },
+        { keepers: [{ station: "k1", at: null, error: "x", reason: "old" }, { station: "k2", name: "K2", at: now - 600_000, to: 0 }] },
+      ]) };
+    }
+    if (rng.next() < 0.3) ov.automaticDecisions = { ...(ov.automaticDecisions ?? {}), recent: [{ at: now - 3_600_000 }, { x: 1 }], policy: { checked: 12, days: 3, failed: rng.int(0, 2), change: rng.pick([{ by: { kind: "agent", runtime: "codex", title: "t" }, at: now - 7_200_000, summary: "tightened" }, { by: { email: "lin@example.com" }, at: now }, { by: {} }]) } };
+    if (rng.next() < 0.3) ov.archiving = { days: rng.pick([0, 1, 5, 7]), slackDays: rng.pick([0, 14]), reviewed: rng.next() < 0.5, canEdit: true };
+    if (rng.next() < 0.2) ov.machineLogins = [{ runtime: "claude", loggedIn: true, plan: rng.pick(["max", "unknown", ""]), email: " Lin@Example.com " }, { runtime: "codex", loggedIn: false }];
+    cases.push(ov);
+  }
+  return cases;
+}
+
+test("Sub-suite 7: present.profile / connect / overview, Overview's shape and conform TS vs Pion (fixed + fuzz, all 5 languages)", async () => {
+  const now = 1795442000000;
+  const rng = makeRng(Number(process.env.L3_SEED ?? 0x7a7e));
+  const cases = overviewCases(now, rng, 200);
+  for (const lang of ["zh", "zh-TW", "en", "ja", "ko"]) {
+    setCurrent(lang);
+    for (const [i, ov] of cases.entries()) {
+      for (const p of ov.profiles ?? []) {
+        assertSame(presentTs.profile(structuredClone(p)), await rpc.call("present.profile", { p, lang }), `profile ${lang} #${i} ${p?.id}`);
+        counts.suite7Present++;
+      }
+      for (const c of ov.connects ?? []) {
+        assertSame(presentTs.connect(structuredClone(c)), await rpc.call("present.connect", { c, lang }), `connect ${lang} #${i} ${c?.id}`);
+        counts.suite7Present++;
+      }
+      const offsetMin = rng.pick([480, 0, -300]);
+      const decorated = presentTs.decorate({ topic: "overview", station: "ws/st" }, structuredClone(ov), { now, offsetMin });
+      const shown = conform("Overview", decorated);
+      const pi = await rpc.call("present.overview", { value: ov, station: "ws/st", now, offsetMin, lang });
+      assertSame(decorated, pi.decorated, `decorated overview ${lang} #${i}`);
+      assertSame("ok" in shown ? shown.ok : null, pi.shown, `Overview's shape ${lang} #${i}`);
+      counts.suite7Present++;
+    }
+  }
+  setCurrent("zh");
+  // The shapes the Pion core puts its values through, of values that fit, values that do not, and words of an open set
+  // this core does not know (left out where something holds them).
+  const tys = ["Overview", "StationView", "ChatAgent", "Profile", "Connect", "Quota", { opt: "AgentProfile" }, { vec: "RuntimeModels" }, { map: "ProfileState" }, "RuntimeModels"];
+  const values = [null, 3, "x", [], {}, { runtime: "nova", models: [] }, { runtime: "claude", models: ["m", 2] }, [{ runtime: "claude", models: [] }, { runtime: "nova", models: [] }], { a: { text: "t", tone: "amber" }, b: { text: 3 } }, { name: "n", quota: { state: "ok", windows: "x" } }];
+  for (const ty of tys) {
+    for (const v of [...values, ...cases.slice(0, 12)]) {
+      const ts = conform(ty, v);
+      const pi = await rpc.call("conform", { ty, value: v });
+      assertSame("ok" in ts ? { ok: ts.ok } : { error: true }, pi, `conform ${JSON.stringify(ty)} ${JSON.stringify(v)?.slice(0, 80)}`);
+      counts.suite7Conform++;
+    }
+  }
+});
+
+test("Sub-suite 7: station / stationPart topics and a chat's agent's overview fields: a TS Core fed the station vs Pion ClientCore (all 5 languages)", async () => {
+  const view = { id: "ws", stations: [{ id: "st", name: "studio", online: true, last_seen: null }] };
+  const unreadable = { ...overviewOf(1795442000000, 0), counts: "many" };
+  const variants = [
+    { st: 0, role: "owner" }, { st: 1, role: "member" }, { st: 2, role: "admin" }, { unreadable: true, role: "owner" }, { none: true, role: "member" },
+    { st: 0, role: "owner", offline: true }, { st: 1, role: "member", offline: true, seen: 1795400000 },
+    // (its machine as its stream says it, one this core cannot read, one gone silent, and how it is reached)
+    { st: 0, role: "owner", host: 0 }, { st: 1, role: "member", host: 1, way: { path: "direct", relay: null } }, { st: 2, role: "admin", host: "unreadable" },
+    { st: 0, role: "owner", silent: true }, { st: 1, role: "owner", host: 2, way: { path: "relay", relay: "relay.example.com" } }, { unreadable: true, role: "owner", host: 3 },
+    { st: 2, role: "member", way: { path: "tailnet", relay: null }, silent: true },
+  ];
+  for (const lang of ["zh", "zh-TW", "en", "ja", "ko"]) {
+    setCurrent(lang);
+    for (const v of variants) {
+      const answers = stationBase();
+      const first = await stationStarted(stationBase());
+      const s0 = first.host.nowMs();
+      first.core.close();
+      const ov = v.unreadable ? unreadable : v.none ? null : overviewOf(s0, v.st);
+      if (ov !== null) answers["GET /overview"] = ov;
+      else delete answers["GET /overview"];
+      const sessions = (ov?.profiles ?? []).map((p, i) => ({ key: `k${i}`, connect: i % 2 ? "c-slack-1" : "ember", scope: "thread", runtime: p.runtime ?? "claude", profile: p.id, model: i % 3 === 0 ? null : (p.models?.[0] ?? null), ...(i % 4 === 1 ? { speed: "fast" } : {}), process: "cold", turns: 0, pending: 0, lastTurn: null, createdAt: 1, lastActiveAt: 1 }));
+      sessions.push({ key: "kx", runtime: "claude", profile: "nope", connect: "nope", process: "cold", pending: 0 });
+      answers["GET /sessions"] = sessions;
+      const wire = v.way ? (h) => Object.assign(new HostWire(h), { way: () => v.way }) : undefined;
+      const reading = v.host === undefined ? null : v.host === "unreadable" ? { ...hostReading(s0, 2), checkedAt: "late" } : hostReading(s0, v.host);
+      const { host, core, push, streams } = await stationStarted(answers, 0, wire, (s) => {
+        s.cloud.role = v.role;
+        if (v.offline) {
+          // (its stream refused: the station not reached)
+          s.gate.stream = "fail";
+          s.cloud.online = false;
+          if (v.seen !== undefined) s.cloud.also = { stations: [{ id: "st", name: "studio", online: false, last_seen: v.seen }] };
+        }
+      });
+      try {
+        await host.settle();
+        // (at a minute's start: what a decorated overview says of the clock is made again then, `present.ts` `made`)
+        await host.time.pass(60_000 - (host.nowMs() % 60_000) + 1);
+        host.takeEmitted();
+        const ui = core.connect();
+        core.receive(ui, { kind: "subscribe", id: 2, subscribe: { topic: "station", scope: "ws", station: "ws/st" } });
+        STATION_PARTS.forEach((part, i) => core.receive(ui, { kind: "subscribe", id: 10 + i, subscribe: { topic: "stationPart", scope: "ws", station: "ws/st", part } }));
+        await host.settle();
+        // (a page shown asks its station's stream for its machine's readings: `host=1`, the old one gone once it has)
+        await host.settle();
+        const early = host.takeEmitted().map(([, m]) => m);
+        const asked = streams.filter((x) => !x.closed).at(-1)?.path ?? "";
+        if (reading !== null) {
+          push("host", reading);
+          await host.settle();
+          await host.settle();
+        }
+        if (v.silent) {
+          await host.time.pass(15_001);
+          await host.settle();
+        }
+        const now = host.nowMs();
+        const offsetMin = host.utcOffsetMin(now);
+        const emitted = [...early, ...host.takeEmitted().map(([, m]) => m)];
+        const valueOf = (id) => {
+          let got;
+          for (const m of emitted) {
+            if (m.id !== id) continue;
+            if ("value" in m) got = m.value;
+            else if ("delta" in m) got = applyOps(got, m.delta);
+          }
+          return got;
+        };
+        const pi = await rpc.call("core.stationTopics", { view: { ...view, role: v.role, ...(v.offline ? { stations: [{ ...view.stations[0], online: false, last_seen: v.seen ?? null }] } : {}) }, overview: v.offline ? null : ov, role: v.role, lang, now, offsetMin, online: !v.offline, link: v.offline ? "offline" : "online", parts: STATION_PARTS, host: reading, way: v.way ?? null, earlier: v.silent ? 15_001 : 0 });
+        const tsPage = valueOf(2);
+        if (!v.offline) {
+          assert.equal(asked.includes("host=1"), true, `TS asks host=1 ${JSON.stringify(v)}`);
+          assert.equal(pi.wantsHost, true, `Pion asks host=1 ${JSON.stringify(v)}`);
+        }
+        if (v.silent && !v.offline) assert.equal(tsPage?.problems?.[0]?.key, "silent", "the TS page says it went silent");
+        if (v.offline) {
+          // The one thing of a station down this core does not say: why its link went down, in the link's own words
+          // (`link.ts`'s message of its failure), which its stream does not keep. Everything else is the same.
+          assert.equal(typeof tsPage?.link?.message, "string", "the TS link says why it is down");
+          assert.equal(pi.station?.link?.message, undefined, "Pion keeps no link message");
+          tsPage.link = { ...tsPage.link };
+          delete tsPage.link.message;
+        }
+        assertSame(tsPage, pi.station, `station ${lang} ${JSON.stringify(v)}`);
+        assertConformsStrict("station", pi.station);
+        counts.suite7Station++;
+        for (const [i, part] of STATION_PARTS.entries()) {
+          assertSame(valueOf(10 + i), pi.parts[part], `stationPart ${part} ${lang} ${JSON.stringify(v)}`);
+          counts.suite7Station++;
+        }
+        for (const sess of v.offline ? [] : sessions) {
+          const a = core.inner.views.agent("ws/st", sess.key, true);
+          if (a === null) continue;
+          const shaped = conform("ChatAgent", presentTs.decorate({ topic: "chat", station: "ws/st" }, { agents: [a] }, { now, offsetMin }).agents[0]);
+          assert.ok("ok" in shaped, `TS ChatAgent ${sess.key}: ${shaped.error}`);
+          const parts = await rpc.call("present.agentParts", { overview: v.unreadable ? unreadable : ov, raw: sess, now, offsetMin, lang });
+          for (const k of ["fastText", "connect", "profile", "account", "attention"]) {
+            assertSame(shaped.ok[k] ?? null, parts[k] ?? null, `agent ${sess.key}.${k} ${lang} ${JSON.stringify(v)}`);
+          }
+          counts.suite7Agent++;
+        }
+      } finally {
+        core.close();
+      }
+    }
+  }
+  setCurrent("zh");
+});
+
+// ---------------------------------------------------------------------------
+// Sub-suite 8: a station's machine and how it is reached (present.ts `host`, `hostFits`, `way`; format.ts `fixed1`,
+// `gb`, `gb1`, `round`; looks.ts `stationLine`; `#stationShownOf`'s `host` and `hostRow`)
+// ---------------------------------------------------------------------------
+function hostCases(now, rng, n) {
+  const cases = [null, 3, "x", [], {}, { cpus: 4 }, { ...hostReading(now, 0), checkedAt: "late" }];
+  for (let st = 0; st < 5; st++) cases.push(hostReading(now, st));
+  // (each meter at its levels' edges: 75 and 90 percent, and a step short of each)
+  for (const used of [0.74, 0.75, 0.89, 0.9]) {
+    cases.push({ ...hostReading(now, 1), cpuBusy: used, memory: { totalBytes: 100 * 1024 ** 3, usedBytes: used * 100 * 1024 ** 3, swapUsedBytes: 0 }, disk: { path: "/", totalBytes: 1000, freeBytes: 1000 - used * 1000 } });
+  }
+  const gpuShapes = [
+    [], [{ name: "  " }], [{ name: " Apple M4 Max ", cores: 40, busy: 0.5 }], [{ busy: 1.5, memoryTotalBytes: 0 }],
+    [{ name: "A", memoryTotalBytes: 8 * 1024 ** 3, memoryUsedBytes: 9 * 1024 ** 3 }, { name: "B", memoryUsedBytes: 1.5 * 1024 ** 3 }],
+    [{ name: "C", memoryTotalBytes: 24_564 * 1024 ** 2 }, "x", null, { cores: 2.5 }],
+    [{ name: "D", memoryTotalBytes: 16 * 1024 ** 3, memoryUsedBytes: 4.25 * 1024 ** 3 }],
+  ];
+  for (let i = 0; i < n; i++) {
+    const h = hostReading(now, rng.int(0, 4), rng.pick([0, 0.05, 0.15, 0.25, 0.35, 1.05, 1.15, 2.5, -0.1]));
+    if (rng.next() < 0.3) delete h.cpuBusy;
+    else if (rng.next() < 0.2) h.cpuBusy = rng.pick([0, 0.745, 0.755, 1.2, -0.3, 0.995]);
+    if (rng.next() < 0.2) h.cpuModel = rng.pick(["", "Intel Xeon"]);
+    if (rng.next() < 0.2) { delete h.stationRssBytes; if (rng.next() < 0.5) h.emberRssBytes = 99 * 1024 ** 2 + 524288; }
+    if (rng.next() < 0.2) h.uptimeSec = rng.pick([0, 3599, 3600, 86399, 86400.5, 1e6]);
+    if (rng.next() < 0.2) h.memory = { totalBytes: rng.pick([0, 8 * 1024 ** 3, 128 * 1024 ** 3, 100.04 * 1024 ** 3]), usedBytes: rng.pick([0, 1.15 * 1024 ** 3, 7.95 * 1024 ** 3]), swapUsedBytes: rng.pick([0, 1024 ** 3]) };
+    if (rng.next() < 0.2) h.disk = { totalBytes: rng.pick([0, 1e12, 250 * 1024 ** 3]), freeBytes: rng.pick([0, 1.25 * 1024 ** 3, 99.95 * 1024 ** 3, 101 * 1024 ** 3]) };
+    if (rng.next() < 0.4) h.gpus = rng.pick(gpuShapes);
+    if (rng.next() < 0.2) h.egress = rng.pick([undefined, { country: "cn" }, { country: "HK" }, { country: "ZZ" }, { colo: "x" }, { country: 3 }]);
+    if (rng.next() < 0.1) h.os = rng.pick([undefined, "", 7]);
+    if (rng.next() < 0.1) h.cpus = rng.pick([0, 1, 2.5, "8"]);
+    cases.push(h);
+  }
+  return cases;
+}
+
+test("Sub-suite 8: present.host / hostFits / hostRow / stationLine / way and format's figures TS vs Pion (fixed + fuzz, all 5 languages)", async () => {
+  const now = 1795442000000;
+  const rng = makeRng(Number(process.env.L3_SEED ?? 0x4057));
+  const cases = hostCases(now, rng, 160);
+  const figures = [0, 0.05, 0.15, 0.25, 0.35, 0.45, 1.05, 1.15, 1.25, 2.675, 9.95, 99.95, 100.05, 1e-7, 123456.789, -0.04, -1.25, -0.5, 0.5, 1.5, 2.5,
+    1024 ** 3, 1.05 * 1024 ** 3, 99.95 * 1024 ** 3, 100 * 1024 ** 3, 100.5 * 1024 ** 3, 512.5 * 1024 ** 3, 1e12];
+  for (let i = 0; i < 300; i++) figures.push(rng.next() * 10 ** rng.int(0, 13));
+  const pf = await rpc.call("present.fixed1", { xs: figures });
+  const { fixed1, gb, gb1, round } = await import("../../../client/core-ts/src/format.ts");
+  figures.forEach((x, i) => {
+    assertExact([fixed1(x), gb(x), gb1(x), round(x)], pf[i], `format figures of ${x}`);
+    counts.suite8Host++;
+  });
+  const looks = await import("../../../client/core-ts/src/looks.ts");
+  for (const lang of ["zh", "zh-TW", "en", "ja", "ko"]) {
+    setCurrent(lang);
+    for (const [i, h] of cases.entries()) {
+      const name = (await import("../../../client/core-ts/src/brand.ts")).name();
+      const ts = presentTs.host(structuredClone(h));
+      const shaped = conform("Host", ts);
+      const tsShaped = "ok" in shaped ? shaped.ok : null;
+      const pi = await rpc.call("present.host", { h, lang, name });
+      assertExact(ts, pi.host, `host ${lang} #${i}`);
+      assertExact(tsShaped, pi.shaped, `host shaped ${lang} #${i}`);
+      assert.equal(pi.fits, presentTs.hostFits(structuredClone(h)), `hostFits ${lang} #${i}`);
+      const row = tsShaped === null ? null : conform("HostRow", { identity: tsShaped.identity, os: tsShaped.os, meters: tsShaped.meters, egressText: tsShaped.egressText ?? "" });
+      assertExact(row === null ? null : ("ok" in row ? row.ok : null), pi.row, `hostRow ${lang} #${i}`);
+      assert.equal(pi.lineOn, looks.stationLine(true, tsShaped), `stationLine on ${lang} #${i}`);
+      assert.equal(pi.lineOff, looks.stationLine(false, tsShaped), `stationLine off ${lang} #${i}`);
+      counts.suite8Host++;
+    }
+    const names = { "relay.example.com": "Tokyo", "r2.example.com:8443": "Paris" };
+    const ways = [null, 1, "x", {}, { path: "direct", relay: null }, { path: "tailnet" }, { path: "relay", relay: "relay.example.com" }, { path: "relay", relay: "r2.example.com:8443" },
+      { path: "relay", relay: "other.example.com" }, { path: "relay", relay: "" }, { path: "relay" }, { path: null, relay: null }, { path: "lan" }];
+    for (const w of ways) {
+      assertExact(presentTs.way(structuredClone(w), (h) => names[h] ?? null), await rpc.call("present.way", { raw: w, names, lang }), `way ${lang} ${JSON.stringify(w)}`);
+      counts.suite8Way++;
+    }
+  }
+  setCurrent("zh");
+});
+
+// ---------------------------------------------------------------------------
+// Sub-suite 9: an agent in brief (views/brief.ts `card`, `latestOf`, `usageNow`, `cacheCold`) and the words it reads
+// a call with (activity.ts `toolName`, `kindOf`, `args`, `told`, `doing`, `tasksOf`; tool-step.ts `summaryCommand`,
+// `cleanCommand`, `cleanPath`, `isOpaqueId`, `closeCut`; views/usage.ts `money`)
+// ---------------------------------------------------------------------------
+const WS_ROOT = "/Users/lin/.stillfail/sessions/chat/c-12ab34cd/workspace";
+const VALUE_POOL = [
+  "", "  ", "ls -la", "git status && git log --oneline -3", `cd ${WS_ROOT}/monoid && pnpm test`, "export A=1\ncd /tmp/x\nnode run.mjs",
+  "set -e\n# setup\nexec 2>&1\npython3 - <<'PY'\nimport os\nprint(1)\nPY", "bash -c '\nnpm run build\n'", `${WS_ROOT}/stillfail/src/app.ts`, "/Users/lin/notes/todo.md",
+  "~/.stillfail/agent/skills/pion/SKILL.md", "/home/lin/.stillfail/repos/monoid/README.md", "/private/var/folders/ab/cd/T/devin-overflows-1/out.txt",
+  "src/views/brief.ts", "../../x/y.ts", "deadbeefcafebabe1234", "0123456789abcdef0123456789abcdef", "c-0123abcd4567", "toolu_0123456789ab",
+  "https://app.still.fail/o/w1/s1/c-0123abcd4567", "https://app.still.fail/w/w1/s/s1/chats/my%20chat", "@<https://app.still.fail/o/w1/s1/review-notes>", "chat:design-review-for-the-new-checkout-flow",
+  "多行\n文字第二行", "  first line\n\nsecond", "Fix the flaky test in sync", "gAAAAABsecret", "main", "select:Read,mcp__stillfail__chat_post, Write",
+  "Tell reviewer to check", "让 审阅者 看一下", "😀 emoji text that is rather long for a snippet and goes on", "a\r\nb",
+];
+const KEYS_POOL = ["action", "station", "key", "name", "command", "cmd", "CommandLine", "path", "Path", "file_path", "target_file", "query", "description", "toolSummary", "summary",
+  "direction", "mirror", "title", "text", "withdraw", "send", "chat", "to", "watch", "port", "id", "item", "done", "request", "url", "limit_gib", "method", "arguments",
+  "Action", "TaskId", "seconds", "job_id", "cell_id", "session_id", "chars", "skill", "search_query", "open", "Recipient", "recipient", "Message", "message", "content",
+  "task_name", "Role", "Name", "pattern", "target_directory", "prompt", "reason", "Target", "old_string", "file", "queries"];
+const TOOLS_POOL = ["Read", "Bash", "bash", "Edit", "Write", "Grep", "Glob", "WebFetch", "WebSearch", "Task", "Agent", "swarm", "TodoWrite", "apply_patch", "exec_command", "write_stdin",
+  "wait", "job_output", "run_command", "read_file", "edit_file", "write_to_file", "view_file_outline", "list_dir", "File src/a.ts", "File  ../../b.md", "Run git push", "Run ls",
+  "mcp__stillfail__station_task", "mcp__stillfail__station_file", "mcp_stillfail_station_list", "stillfail__skill_read", "stillfail.chat_post", "mcp__ember__chat_read",
+  "chat_history", "session_history", "session_send", "chat_archive", "chat_leave", "chat_list", "search", "job_start", "job_list", "job_log", "job_stop", "screen", "browser",
+  "secret_list", "secret_describe", "secret_reask", "secret_delete", "secret_cancel", "phone_use", "phone_send", "adb_devices", "device_list", "permissions", "relays",
+  "workspace_limit", "feishu_api", "station_tool", "ToolSearch", "search_tool", "mcp_list_tools", "manage_task", "sleep", "get_output", "skill", "web__run",
+  "clock__curr_time", "list_agents", "wait_agent", "send_message", "SendMessage", "followup_task", "manage_subagents", "define_subagent", "spawn_agent", "subagent",
+  "invoke_subagent", "\"cats\" on Web", "Best pizza on Web", "git", "pnpm install", "curl", "gitx", "unknown_tool", "chat_state", "chat_post"];
+
+function fuzzValue(rng, key) {
+  const r = rng.next();
+  if (key === "action" || key === "Action") return rng.pick(["prepare", "start", "get", "log", "stop", "list", "mirrors", "clean", "release", "status", "kill", "kill_all", "send_input", "add", "remove", "models", "model", "title", "take_control", "endpoint", "x"]);
+  if (key === "station") return rng.pick(["st1", "", "0123456789abcdef0123", "unknown-st", 7]);
+  if (key === "search_query") return rng.pick([[], [{ q: "pion regex" }], [{ q: "a" }, { q: "b" }], [{}], "x"]);
+  if (key === "open") return rng.pick([[], [{ ref_id: "https://example.com/a" }], [{ ref_id: "turn8search2" }], [{ ref_id: "a" }, { ref_id: "b" }]]);
+  if (key === "queries") return rng.pick([["a", "b"], ["x", 3], "q"]);
+  if (r < 0.08) return rng.pick([true, false]);
+  if (r < 0.14) return rng.pick([0, 8080, 2.5, 30, 12]);
+  if (r < 0.17) return null;
+  if (r < 0.2) return { nested: rng.pick(VALUE_POOL) };
+  return rng.pick(VALUE_POOL);
+}
+
+function fuzzCall(rng) {
+  const tool = rng.pick(TOOLS_POOL);
+  const a = {};
+  const n = rng.int(0, 5);
+  for (let i = 0; i < n; i++) {
+    const k = rng.pick(KEYS_POOL);
+    if (!(k in a)) a[k] = fuzzValue(rng, k);
+  }
+  let input = JSON.stringify(a);
+  const r = rng.next();
+  if (r < 0.12 && input.length > 4) input = input.slice(0, rng.int(2, input.length - 1));
+  else if (r < 0.2 && input.length > 4) input = `${input.slice(0, rng.int(2, input.length - 1))}\n… (${rng.int(1, 999)} more characters)`;
+  else if (r < 0.24) input = rng.pick(["not json", "  {\"a\":", "[1,2]", "", "{\"description\":\"cut", "\"x\""]);
+  else if (r < 0.3) input = JSON.stringify(a, null, 2);
+  return { tool, input };
+}
+
+function fuzzLive(rng, calls) {
+  const timeline = [];
+  const n = rng.int(0, 8);
+  for (let i = 0; i < n; i++) {
+    const r = rng.next();
+    if (r < 0.55) {
+      const c = rng.pick(calls);
+      timeline.push({ kind: "tool_call", tool: c.tool, text: c.input, ...(rng.next() < 0.15 ? { subagent: true } : {}) });
+    } else if (r < 0.7) timeline.push({ kind: "assistant", text: rng.pick(VALUE_POOL) });
+    else if (r < 0.8) timeline.push({ kind: "thinking", text: rng.pick(VALUE_POOL) });
+    else if (r < 0.88) timeline.push({ kind: "tool_call", tool: "mcp__stillfail__station_task", text: JSON.stringify({ action: "prepare", station: "st1", key: rng.pick(["k1", "k2"]), name: rng.pick(["build", "", "test\nmore"]), command: "cd /x && make" }) });
+    else if (r < 0.94) timeline.push({ kind: "tool_call", tool: "chat_post", text: JSON.stringify({ text: rng.pick(["进度：完成\n下一步", "", "hello"]) }) });
+    else timeline.push({ kind: "user", text: "hi" });
+  }
+  const live = { timeline };
+  if (rng.next() < 0.7) live.first = rng.pick([0, 40, 120]);
+  if (rng.next() < 0.5) live.activity = { now: { key: "x", text: rng.pick(["Running tests", "", "hello", timeline.at(-1)?.text ?? "z"]) } };
+  if (rng.next() < 0.5) live.usage = { modelCalls: rng.int(0, 9), inputTokens: rng.int(0, 2_000_000), cachedTokens: rng.int(0, 1_000_000), outputTokens: rng.int(0, 90_000), ...(rng.next() < 0.7 ? { contextTokens: rng.int(0, 400_000), contextWindow: rng.pick([0, 200_000, 1_000_000]) } : {}), ...(rng.next() < 0.6 ? { cost: rng.pick([0, 0.004, 0.015, 0.125, 1.005, 12.345, 99.995, 1234.5]), unpricedCalls: rng.int(0, 3) } : {}) };
+  if (rng.next() < 0.4) live.tasks = [{ id: "t1", kind: "agent", description: rng.pick(["Review the diff\nmore", "  ", undefined]), since: 1795442000000 }, { id: "t2", kind: "command", since: "x" }, { kind: "agent" }];
+  if (rng.next() < 0.4) live.plan = [{ text: "one", status: "completed" }, { text: "two\nmore", status: rng.pick(["in_progress", "pending", undefined]) }, { text: "", status: "pending" }, { text: "three" }];
+  return live;
+}
+
+function fuzzAgent(rng) {
+  const status = rng.pick(["running", "queued", "idle", "block", "failed"]);
+  const session = { key: rng.pick(["k1", "k2", "k3"]), process: status === "running" ? "running" : rng.pick(["cold", "warm"]), pending: status === "queued" ? 1 : 0 };
+  if (rng.next() < 0.5) session.turns = rng.int(0, 5);
+  if (rng.next() < 0.5) session.workMs = rng.pick([null, 0, 29_999, 30_000, 89_999, 3_600_000, 5_430_000]);
+  if (rng.next() < 0.5) session.usage = { modelCalls: rng.int(0, 5), inputTokens: rng.int(0, 900_000), cachedTokens: rng.int(0, 800_000), outputTokens: rng.int(0, 20_000), contextTokens: rng.int(0, 300_000), contextWindow: rng.pick([200_000, 0]), cost: rng.pick([0.5, 0.009]), unpricedCalls: rng.int(0, 2), lastCallAt: 1795441000000 - rng.int(0, 900_000), cacheMs: rng.pick([300_000, 3_600_000]), rereadCost: rng.pick([undefined, 0.2, 3]) };
+  if (rng.next() < 0.3) session.context = rng.pick([128_000, 0, 1_000_000]);
+  if (rng.next() < 0.2) session.contextBefore = 1_000_000;
+  if (rng.next() < 0.3) session.compactions = rng.pick([0, 1, 4]);
+  if (rng.next() < 0.5) session.runtimeSessionId = "rs-1";
+  if (rng.next() < 0.3) session.afresh = rng.pick([true, false]);
+  const agent = { status, session };
+  if (rng.next() < 0.7) agent.turns = [{ startedAt: 1795440000000, endedAt: 1795440000000 + rng.int(0, 7_200_000) }, { startedAt: 5, endedAt: 4 }, { startedAt: 1 }];
+  if (rng.next() < 0.7) agent.jobs = [{ name: "web", port: 3000, state: "running" }, { name: "ci", watch: true, state: "running" }, { name: "build", state: "running" }, { name: "", state: "running" }, { name: 42, state: "running" }, { name: "old", state: "exited", exitCode: 0 }].filter(() => rng.next() < 0.7);
+  if (rng.next() < 0.5) agent.attention = [{ kind: "quota", text: "q" }, { kind: "disk", text: "disk full" }, { kind: "login", text: null }, { text: 3 }].filter(() => rng.next() < 0.7);
+  return agent;
+}
+
+test("Sub-suite 9: an agent in brief and the words it reads a call with TS vs Pion (fixed + fuzz, all 5 languages)", async () => {
+  const briefTs = await import("../../../client/core-ts/src/views/brief.ts");
+  const activityTs = await import("../../../client/core-ts/src/activity.ts");
+  const stepTs = await import("../../../client/core-ts/src/tool-step.ts");
+  const { money } = await import("../../../client/core-ts/src/views/usage.ts");
+  const rng = makeRng(Number(process.env.L3_SEED ?? 0xb41ef));
+  const stationsObj = { st1: "studio", "0123456789abcdef0123": "lab" };
+  const stations = new Map(Object.entries(stationsObj));
+  const tasksObj = { "st1/k1": "nightly build" };
+  const calls = [];
+  for (const tool of TOOLS_POOL) for (let i = 0; i < 4; i++) calls.push({ tool, input: fuzzCall(rng).input });
+  for (let i = 0; i < 1200; i++) calls.push(fuzzCall(rng));
+  // (each of still.fail's own tools' words at least once, with what they read known and not)
+  const st = (a) => ({ tool: "mcp__stillfail__station_task", input: JSON.stringify(a) });
+  for (const action of ["prepare", "start", "get", "log", "stop", "list", "mirrors", "clean", "release", "nope"]) {
+    calls.push(st({ action, station: "st1", key: "k1", name: action === "prepare" ? "deploy" : undefined }), st({ action, station: "0123456789abcdef0123", key: "k9" }), st({ action, station: "fffffffffffffffff1", key: "" }), st({ action, mirror: "m1", station: "x" }));
+  }
+  for (const direction of ["download", "upload"]) calls.push({ tool: "station_file", input: JSON.stringify({ station: "st1", direction, path: "/a/b/c.txt", key: "k" }) }, { tool: "station_file", input: JSON.stringify({ station: "st1", direction, key: "k" }) });
+  const texts = [...VALUE_POOL, "{\"a\":\"x", "{\"a\":[1,{\"b\":\"c\\", "{\"a\":1,", "{\"k\":", "[{\"x\":\"y\" ", "0.015", "0.025", "1.005", "99.995", "100", "1234.5", "0.009", "12.345", "0.125", "1e3"];
+  for (let i = 0; i < 300; i++) texts.push(rng.pick(VALUE_POOL) + rng.pick(["", "\n", " && ", "; "]) + rng.pick(VALUE_POOL));
+  let words = 0;
+  let briefs = 0;
+  for (const lang of ["zh", "zh-TW", "en", "ja", "ko"]) {
+    setCurrent(lang);
+    const known = { stations, tasks: new Map(Object.entries(tasksObj)) };
+    const pi = await rpc.call("activity.words", { calls, stations: stationsObj, tasks: tasksObj, lang });
+    calls.forEach((c, i) => {
+      const a = activityTs.args(c.input);
+      assertExact({ name: activityTs.toolName(c.tool), kind: activityTs.kindOf(c.tool, c.input), args: a, told: activityTs.told(c.tool, c.input, known), doing: activityTs.doing(c.tool, c.input, known) }, pi[i], `activity ${lang} ${JSON.stringify(c).slice(0, 160)}`);
+      words++;
+    });
+    if (lang === "zh") {
+      const ps = await rpc.call("toolStep.words", { texts, lang });
+      texts.forEach((t, i) => {
+        const n = Number(t);
+        const first = (t.split(/\r?\n/).find((l) => l.trim() !== "") ?? "").trim();
+        assertExact({ summary: stepTs.summaryCommand(t), clean: stepTs.cleanCommand(t), path: stepTs.cleanPath(t), opaque: stepTs.isOpaqueId(t), closed: stepTs.closeCut(t), first, money: money(t.trim() !== "" && Number.isFinite(n) && /^[0-9.e+-]+$/.test(t) ? n : -1) }, ps[i], `toolStep ${JSON.stringify(t)}`);
+        words++;
+      });
+      const tl = fuzzLive(rng, calls).timeline.concat(calls.slice(0, 200).map((c) => ({ kind: "tool_call", tool: c.tool, text: c.input })));
+      assertExact(Object.fromEntries(activityTs.tasksOf(tl)), await rpc.call("activity.tasksOf", { timeline: tl }), "tasksOf");
+    }
+    for (let i = 0; i < 220; i++) {
+      const agent = fuzzAgent(rng);
+      const live = rng.next() < 0.2 ? null : fuzzLive(rng, calls);
+      const agents = [agent, fuzzAgent(rng), fuzzAgent(rng)];
+      // (one whose cache ends just now: over, not to come)
+      if (i % 7 === 0) agents.push({ status: "idle", session: { key: "k-edge", runtimeSessionId: "rs", process: "cold", pending: 0, usage: { lastCallAt: 1795441000000 - 300_000, cacheMs: 300_000, contextTokens: 60_000 } } });
+      const now = 1795441000000;
+      const station = rng.next() < 0.5;
+      const threshold = rng.pick([undefined, 0, 1, 2.5]);
+      const [cold, coldIn] = briefTs.cacheCold(agents, now, station, threshold);
+      const got = await rpc.call("brief.card", { agent, live, stations: stationsObj, lang, agents, now, station, ...(threshold !== undefined ? { threshold } : {}) });
+      assertExact(briefTs.card(structuredClone(agent), structuredClone(live), stations), got.card, `card ${lang} #${i}`);
+      assertExact(briefTs.latestOf(agent, live, stations), got.latest, `latestOf ${lang} #${i}`);
+      assertExact(briefTs.usageNow(agent.session, live), got.usage, `usageNow ${lang} #${i}`);
+      assertExact(cold, got.cold, `cacheCold ${lang} #${i}`);
+      assert.equal(Number.isFinite(coldIn) ? coldIn : null, got.coldIn, `cacheCold in ${lang} #${i}`);
+      briefs++;
+    }
+  }
+  setCurrent("zh");
+  counts.suite9Words = words;
+  counts.suite9Brief = briefs;
+});
+
+// ---------------------------------------------------------------------------
+// Sub-suite 10: the `agentCard` topic of a chat's agent as its row lists it (views.ts `agentCard` over `agent()`'s
+// `#rowAgent` with no session detail or live transcript read, `decorate`'s `times`, `AgentCardView`'s shape): the
+// TypeScript core's own functions composed as its view composes them vs Pion `ClientCore`
+// ---------------------------------------------------------------------------
+test("Sub-suite 10: agentCard topic of a chat's row agent TS vs Pion ClientCore (fixed + fuzz, all 5 languages)", async () => {
+  const briefTs = await import("../../../client/core-ts/src/views/brief.ts");
+  const modelsTs = await import("../../../client/core-ts/src/views/models.ts");
+  const rng = makeRng(Number(process.env.L3_SEED ?? 0xa9e7));
+  const now = 1795442000000;
+  const view = { id: "ws", stations: [{ id: "st", name: "studio", online: true, last_seen: null }] };
+  let n = 0;
+  for (const lang of ["zh", "zh-TW", "en", "ja", "ko"]) {
+    setCurrent(lang);
+    for (let i = 0; i < 40; i++) {
+      const ov = rng.next() < 0.15 ? null : overviewOf(now, rng.int(0, 2));
+      const profiles = ov?.profiles ?? [{ id: "p0", runtime: "claude" }];
+      const p = rng.pick(profiles);
+      const agent = fuzzAgent(rng);
+      const raw = { ...agent.session, key: "k-card", runtime: p.runtime ?? "claude", profile: rng.next() < 0.9 ? p.id : "nope", model: rng.next() < 0.5 ? null : (p.models?.[0] ?? null), lastTurn: rng.next() < 0.5 ? null : { startedAt: now - 60_000, endedAt: rng.next() < 0.5 ? null : now - 1000 } };
+      if (raw.model === null) delete raw.model;
+      // (another agent of the same chat first: the card is of the one asked for)
+      const row = { id: "k-card", session: "k-card", thread: null, agents: [{ ...fuzzAgent(rng).session, key: "k-other", runtime: "codex" }, raw], ...(rng.next() < 0.5 ? { connect: "c-slack-1" } : {}) };
+      const withConnect = typeof row.connect === "string" ? { ...raw, connect: row.connect } : raw;
+      const offsetMin = rng.pick([480, 0, -300]);
+      const session = presentTs.session(structuredClone(withConnect));
+      const tsAgent = { status: presentTs.shownStatus(session), session, turns: [], jobs: [], attention: modelsTs.attention(ov, session, now) };
+      const card = briefTs.card(tsAgent, null, new Map([["st", "studio"]]));
+      const shown = conform("AgentCardView", presentTs.decorate({ topic: "agentCard", station: "ws/st", key: "k-card" }, card, { now, offsetMin }));
+      assert.ok("ok" in shown, `TS AgentCardView ${shown.error}`);
+      const pi = await rpc.call("core.agentCard", { view, overview: ov, row, key: "k-card", lang, now, offsetMin });
+      assertSame(shown.ok, pi, `agentCard ${lang} #${i}`);
+      assertConformsStrict("agentCard", pi);
+      n++;
+    }
+  }
+  setCurrent("zh");
+  counts.suite10AgentCard = n;
 });

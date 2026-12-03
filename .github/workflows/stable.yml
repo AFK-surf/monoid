@@ -33,7 +33,7 @@ jobs:
     steps:
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
       - uses: actions/checkout@v5
-        with: { fetch-depth: 0, fetch-tags: true, filter: "blob:none" }
+      - run: bash scripts/git-history.sh --tags main 'release/*'
       - uses: ./.github/actions/setup
       - id: plan
         name: Pin a reviewed release with a successful pipeline
@@ -221,7 +221,8 @@ jobs:
     steps:
       - run: sudo -n sysctl -w net.inet.tcp.keepinit=15000 || true
       - uses: actions/checkout@v5
-        with: { ref: '${{ needs.plan.outputs.sha }}', fetch-depth: 0, filter: "blob:none" } # its build is the commits in the history
+        with: { ref: '${{ needs.plan.outputs.sha }}' }
+      - run: bash scripts/git-history.sh # its build is the commits in the history
       - uses: ./.github/actions/setup
       - name: Fetch and verify the unsigned stable Mac app
         env:
@@ -293,7 +294,8 @@ jobs:
       # (the natives' keys are git's blobs: the checkout as git has it)
       - run: git config --global core.autocrlf false
       - uses: actions/checkout@v5
-        with: { ref: '${{ needs.plan.outputs.sha }}', fetch-depth: 0, filter: "blob:none" } # its build is the commits in the history
+        with: { ref: '${{ needs.plan.outputs.sha }}' }
+      - run: bash scripts/git-history.sh # its build is the commits in the history
       - id: node
         run: |
           d="$(cygpath -u "$RUNNER_TOOL_CACHE")/node/$(tr -d 'v[:space:]' < .node-version)/x64"
@@ -463,7 +465,8 @@ jobs:
     steps:
       - run: sudo -n sysctl -w net.inet.tcp.keepinit=15000 || true
       - uses: actions/checkout@v5
-        with: { ref: '${{ needs.plan.outputs.sha }}', fetch-depth: 0, filter: "blob:none" } # its build is the commits in the history
+        with: { ref: '${{ needs.plan.outputs.sha }}' }
+      - run: bash scripts/git-history.sh # its build is the commits in the history
       - uses: ./.github/actions/setup
       - name: Rename, sign and notarize still.fail's stable Mac app as monoid's, and put it in monoid's bucket
         env:
@@ -524,7 +527,8 @@ jobs:
     steps:
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
       - uses: actions/checkout@v5
-        with: { ref: '${{ needs.plan.outputs.sha }}', fetch-depth: 0, filter: "blob:none" }
+        with: { ref: '${{ needs.plan.outputs.sha }}' }
+      - run: bash scripts/git-history.sh main
       - uses: ./.github/actions/setup
       - run: cd cloud && pnpm install --frozen-lockfile --prefer-offline
       # web=build: built from the release's revision as the pipeline's static job builds main's (deploy.py, with the
@@ -745,7 +749,8 @@ jobs:
     steps:
       - run: sudo -n sysctl -w net.inet.tcp.keepinit=15000 || true
       - uses: actions/checkout@v5
-        with: { ref: '${{ needs.plan.outputs.sha }}', fetch-depth: 0, filter: "blob:none" } # the release's number is the commits in the history
+        with: { ref: '${{ needs.plan.outputs.sha }}' }
+      - run: bash scripts/git-history.sh # the release's number is the commits in the history
       - uses: ./.github/actions/setup
       - uses: ./.github/actions/natives
       # (the Node each platform's release names, kept by scripts/node-dist.sh: nodejs.org's tarballs and the packages

@@ -623,6 +623,7 @@ fn main {
     out
   })
   @ui.perf_also("screens", @sfpages.screens_perf)
+  let boot_ready_sent : Ref[Bool] = Ref(false)
   @ui.run_legacy_ctx(
     run_title(),
     fn(c) {
@@ -633,9 +634,24 @@ fn main {
       report_signed_in(c, accounts)
       report_bar_tick()
       @sfapp.view(c, core_source)
+      if !boot_ready_sent.val && is_boot_ready(accounts.value, (core_source.fatal)()) {
+        boot_ready_sent.val = true
+        host_tell("boot_ready", "", "", 1, 0) |> ignore
+      }
     },
     tree=@sfapp.app_tree(core_source),
   )
+}
+
+///|
+/// Whether the app has completed local core initialization cleanly enough to confirm update health:
+/// matches `sfapp`'s `SignedOut | SignedIn` (`accounts` hydrated as a JSON array with no core `fatal`),
+/// excluding `Starting` (async worker still booting) and `Failed` (`mbc_start` or async worker reported fatal).
+fn is_boot_ready(accounts_value : Json?, fatal : String?) -> Bool {
+  match (accounts_value, fatal) {
+    (Some(Array(_)), None) => true
+    _ => false
+  }
 }
 
 ///|

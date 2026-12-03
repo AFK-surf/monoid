@@ -21,6 +21,13 @@ bash "$D/assets" "$MBUI_APP_MOD" "$out/assets" > /dev/null
 if [ "${STILLFAIL_UI:-mbui}" = pion ]; then
   # (what the other UI's build left there goes: a page loads only one app.js beside one host.js)
   find "$out" -mindepth 1 -maxdepth 1 ! -name assets -exec rm -rf {} +
-  exec sh "$SF_SRC/pion/app/scripts/build-stillfail.sh" web "$out"
+  sh "$SF_SRC/pion/app/scripts/build-stillfail.sh" web "$out"
+  # (its index.html is the bundle's own page without still.fail's core: served at /mbui/ it would be an app that signs
+  # no one in, where the single-page fallback gives the app's page)
+  rm -f "$out/index.html"
+  # Cloudflare's static assets take no file over 25 MiB: a deploy with one fails at upload, after the build
+  big=$(find "$out" -type f -size +25600k)
+  [ -z "$big" ] || { echo "web-app.sh: over Cloudflare's 25 MiB a file: $big" >&2; exit 1; }
+  exit 0
 fi
 APP=stillfail exec bash "$MBUI_DIR/scripts/web.sh" bundle "$out"

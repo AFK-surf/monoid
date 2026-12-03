@@ -2,8 +2,10 @@
  *
  * Bridges:
  *   - `pion_enter_mt()` on the main thread BEFORE `mb_core_start()` spawns the
- *     core's worker thread (so both UI and core Pion code run with
- *     thread-local slab allocators and atomic RC handoff).
+ *     Pion core's worker thread (only when `!defined(STILLFAIL_CORE_TS)`: under
+ *     `STILLFAIL_CORE_TS` the core runs in Hermes/C++ and only calls pure-C
+ *     `mb_post`, so only the UI thread executes Pion code; leaving `pion_mt_flag`
+ *     at 0 keeps inline RC and inline slab alloc/free fast paths enabled).
  *   - `pion/app/packages/core` (`pion_core_engine.h`) -> the core `apps/mbui/src/host/core_api.h` names:
  *       - default (`STILLFAIL_CORE=pion`, zero Hermes): `pion/client-core`
  *         (`core_runtime` + `core_pion.c` + `shell_pion.c` + Rust `libstillfail_shell`), `pion_mbc_attach_pion_core`;
@@ -38,8 +40,10 @@
 
 #include "pion_core_engine.h"
 
+#if !defined(STILLFAIL_CORE_TS)
 /* Exported by `libpionrt.a` (`runtime/pion_rt.h`). */
 extern void pion_enter_mt(void);
+#endif
 
 /* Exported by `pion/app/packages/stillfail/native/pion_stillfail_stub.c`. */
 typedef int64_t (*pion_stillfail_tell_fn)(
@@ -309,8 +313,12 @@ __attribute__((constructor)) static void stillfail_host_pre_init(void) {
 #endif
 
 void pion_stillfail_host_attach(void) {
-    /* Must run on main thread before `mb_core_start()` spawns the core's worker thread. */
+#if !defined(STILLFAIL_CORE_TS)
+    /* Must run on main thread before `mb_core_start()` spawns the Pion core's worker thread.
+     * Under `STILLFAIL_CORE_TS` the Hermes core never executes Pion code (its worker only calls
+     * pure-C `mb_post`), so staying single-threaded preserves inline RC and slab fast paths. */
     pion_enter_mt();
+#endif
 
 #if !defined(__GNUC__) && !defined(__clang__)
     /* Plain MSVC lacks `__attribute__((constructor))`: fallback init before starting the core thread. */

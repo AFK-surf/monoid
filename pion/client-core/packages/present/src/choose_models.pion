@@ -10,7 +10,7 @@ import "i18n"
 let CH_FOREVER : Double = 1.0e300
 
 /// A station of the workspace as a model's choice reads it (`models.ts` `StationOf`).
-struct ChooseStation {
+pub struct ChooseStation {
   station : String
   id : String
   name : String
@@ -180,7 +180,7 @@ fn profile_efforts(p : base_codec::Json, runtime : String, m : Option[String]) -
 
 /// `effortDefault`: the model's own reasoning level on `runtime` (its account's where `allow` names it, else the
 /// first account's that says one).
-fn effort_default(overview : base_codec::Json, runtime : String, m : Option[String], allow : Option[Array[String]]) -> Option[String] {
+pub fn effort_default(overview : base_codec::Json, runtime : String, m : Option[String], allow : Option[Array[String]]) -> Option[String] {
   let id = match m {
     Some(x) => x
     None => return None
@@ -220,7 +220,7 @@ fn effort_default(overview : base_codec::Json, runtime : String, m : Option[Stri
 }
 
 /// `subsetEfforts`: the levels a chosen subset of accounts (`PickProfile` rows) share on `runtime`.
-fn subset_efforts(accounts : Array[base_codec::Json], runtime : String) -> Array[String] {
+pub fn subset_efforts(accounts : Array[base_codec::Json], runtime : String) -> Array[String] {
   let lists : Array[Array[String]] = []
   for i in 0..<accounts.length() {
     let xs = ch_strings(cj_arr(accounts[i], "efforts"))
@@ -302,7 +302,7 @@ fn profiles_running(overview : base_codec::Json, runtime : String, m : Option[St
 }
 
 /// `runnableOn`: the profiles a session can run on.
-fn runnable_on(overview : base_codec::Json, session : base_codec::Json, now : Int64, lang : String) -> Array[base_codec::Json] {
+pub fn runnable_on(overview : base_codec::Json, session : base_codec::Json, now : Int64, lang : String) -> Array[base_codec::Json] {
   profiles_running(
     overview,
     match cj_string(session, "runtime") { Some(r) => r; None => "" },
@@ -357,7 +357,7 @@ fn profile_lines(profiles : Array[base_codec::Json], runtime : String, m : Optio
 }
 
 /// `servingIn`: the overview as the chats of `workspace` run on it, with only the profiles that may serve them.
-fn serving_in(overview : base_codec::Json, workspace : String, joined : Bool) -> base_codec::Json {
+pub fn serving_in(overview : base_codec::Json, workspace : String, joined : Bool) -> base_codec::Json {
   match cj_get(overview, "profiles") {
     Some(base_codec::Json::Arr(ps)) => {
       let kept : Array[base_codec::Json] = []
@@ -437,7 +437,7 @@ fn gather_profiles_of(g : ModelGather, r : String) -> Array[base_codec::Json] {
 
 /// `models`: the models the station can run, each with the runtimes it runs on, the levels, contexts and accounts
 /// of each, and whether every account of it has used up its allowance.
-fn station_models(overview : base_codec::Json, now : Int64, lang : String) -> Array[base_codec::Json] {
+pub fn station_models(overview : base_codec::Json, now : Int64, lang : String) -> Array[base_codec::Json] {
   let keys : Array[String] = []
   let on : Map[String, ModelGather] = Map::new()
   let profiles = enabled_profiles_of(overview)
@@ -569,7 +569,7 @@ fn station_models(overview : base_codec::Json, now : Int64, lang : String) -> Ar
 }
 
 /// Unique strings in the order they come (`[...new Set(xs)]`).
-fn sorted_set_keep(xs : Array[String]) -> Array[String] {
+pub fn sorted_set_keep(xs : Array[String]) -> Array[String] {
   let out : Array[String] = []
   for i in 0..<xs.length() {
     if !ch_has(out, xs[i]) {
@@ -599,7 +599,7 @@ fn stable_sorted_profiles(xs : Array[base_codec::Json]) -> Array[base_codec::Jso
 }
 
 /// `choices`: the models a session can move to, as a model control offers them (its runtime alone).
-fn session_choices(overview : base_codec::Json, session : base_codec::Json, now : Int64, lang : String) -> Array[base_codec::Json] {
+pub fn session_choices(overview : base_codec::Json, session : base_codec::Json, now : Int64, lang : String) -> Array[base_codec::Json] {
   let runtime = match cj_string(session, "runtime") {
     Some(r) => r
     None => ""
@@ -710,7 +710,7 @@ fn model_words(s : String) -> Array[String] {
 
 /// `quotaFor`: an allowance as it holds for model `m`: the windows it has to itself with the account's, the other
 /// models' left out.
-fn quota_for(quota : base_codec::Json, m : Option[String]) -> base_codec::Json {
+pub fn quota_for(quota : base_codec::Json, m : Option[String]) -> base_codec::Json {
   if !cj_is_obj(quota) {
     return quota
   }
@@ -938,7 +938,7 @@ fn station_mark_of(s : Option[ChooseStation], name : String) -> base_codec::Json
 }
 
 /// `sourced`: each option said where its accounts are: `here`, else `borrowed` from the station that shares them.
-fn sourced_options(options : Array[base_codec::Json], overview : base_codec::Json, stations : Array[ChooseStation], lang : String) -> Array[base_codec::Json] {
+pub fn sourced_options(options : Array[base_codec::Json], overview : base_codec::Json, stations : Array[ChooseStation], lang : String) -> Array[base_codec::Json] {
   let profiles = enabled_profiles_of(overview)
   let out : Array[base_codec::Json] = []
   for i in 0..<options.length() {
@@ -1023,7 +1023,7 @@ fn profile_lent(p : base_codec::Json, own_here : Array[String]) -> Bool {
 
 /// `borrowable`: the models the workspace's other stations up now offer that `here` does not, each with the profile
 /// it would borrow.
-fn borrowable_options(stations : Array[ChooseStation], here : String, have : Array[base_codec::Json], runtime : Option[String], now : Int64, lang : String) -> Array[base_codec::Json] {
+pub fn borrowable_options(stations : Array[ChooseStation], here : String, have : Array[base_codec::Json], runtime : Option[String], now : Int64, lang : String) -> Array[base_codec::Json] {
   let mut self_st : Option[ChooseStation] = None
   for i in 0..<stations.length() {
     if stations[i].station == here && self_st.is_none() {
@@ -1120,7 +1120,7 @@ fn borrowable_options(stations : Array[ChooseStation], here : String, have : Arr
 
 /// `lends`: whether `borrowable` would offer station `here` any model at all, a yes or no of the rows and the
 /// overviews of those up (`overview_of`), none of their models made.
-fn station_lends(stations : Array[base_codec::Json], here : String, overview_of : (String) -> base_codec::Json) -> Bool {
+pub fn station_lends(stations : Array[base_codec::Json], here : String, overview_of : (String) -> base_codec::Json) -> Bool {
   let all : Array[base_codec::Json] = []
   for i in 0..<stations.length() {
     if cj_string(stations[i], "station").is_some() && cj_string(stations[i], "id").is_some() {
