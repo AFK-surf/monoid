@@ -167,8 +167,9 @@ class Tally {
 /// the gathering before that has the same size and time is not read again (its hash from that session's list then).
 /// `agent`: the workspace's agent home here, whose own files go along too (`homeFiles`). `keys`: those sessions alone,
 /// not the workspace's (a chat handed over: its scratch is its own).
-export function gather(dataDir: string, db: string, ws: string, home: boolean, scratch: string, agent: string | null = null, keys: readonly string[] | null = null): Gathered {
-  return walked(dataDir, db, ws, home, scratch, agent, keys, null) as Gathered;
+/// `history: false`: none of what the runtimes ran by (a chat moved alone, `noHistory`).
+export function gather(dataDir: string, db: string, ws: string, home: boolean, scratch: string, agent: string | null = null, keys: readonly string[] | null = null, history = true): Gathered {
+  return walked(dataDir, db, ws, home, scratch, agent, keys, null, history) as Gathered;
 }
 
 /// The sessions `keys` sized as a move would gather them (`Sizing`); with `places`, what this station has where those
@@ -177,7 +178,7 @@ export function sizes(dataDir: string, db: string, keys: readonly string[], sizi
   return walked(dataDir, db, "", false, "", null, keys, sizing) as Sized[];
 }
 
-function walked(dataDir: string, db: string, ws: string, home: boolean, scratch: string, agent: string | null, keys: readonly string[] | null, sizing: Sizing | null): Gathered | Sized[] {
+function walked(dataDir: string, db: string, ws: string, home: boolean, scratch: string, agent: string | null, keys: readonly string[] | null, sizing: Sizing | null, history = true): Gathered | Sized[] {
   const d = sizing?.places !== undefined ? null : new DatabaseSync(db, { readOnly: true, timeout: 30_000 });
   const gits: CarriedGit[] = [];
   const sessions: CarriedSession[] = [];
@@ -402,6 +403,7 @@ function walked(dataDir: string, db: string, ws: string, home: boolean, scratch:
       const tally = new Tally();
       list = tally;
       let complete = true;
+      let trBytes: number | null = null;
       try {
         for (const t of p.transcripts.slice(0, SIZED_TRANSCRIPTS)) {
           let st;
@@ -413,13 +415,15 @@ function walked(dataDir: string, db: string, ws: string, home: boolean, scratch:
           if (st.isDirectory()) whole(t);
           else add(t);
         }
+        trBytes = tally.bytes;
         if (p.room !== null) roomWalk(p.room);
       } catch (e) {
         if (e !== CUT) throw e;
         complete = false;
       }
       list = null;
-      sized.push({ ...p, bytes: tally.bytes, files: tally.files, complete });
+      // (cut among the transcripts: what was walked of them, as the program says it)
+      sized.push({ ...p, bytes: tally.bytes, transcriptBytes: trBytes ?? tally.bytes, files: tally.files, complete });
     }
     return sized;
   }
@@ -447,6 +451,8 @@ function walked(dataDir: string, db: string, ws: string, home: boolean, scratch:
       let complete = true;
       /// (a sizing's: where its transcripts are, which the other station is asked to size of its own)
       const tplaces: string[] = [];
+      /// (a sizing's: the bytes of what the runtimes ran by, its transcripts and an Antigravity CLI's own store)
+      let trBytes: number | null = null;
       try {
         // Its transcripts: each runtime session's, where the station keeps them (its shared place), and a Claude one's
         // subagents beside it.
@@ -455,7 +461,7 @@ function walked(dataDir: string, db: string, ws: string, home: boolean, scratch:
         // (looked for first where the runtime resumes it: under the project of the room's real path; another of the same
         // id elsewhere is an older copy)
         const places = sessionPlaces(s);
-        const found = transcriptSources(dataDir, [], ids.filter((r) => runtimeKind(r.runtime) !== null), [...new Set([...places.map(realOf), ...places])]);
+        const found = history ? transcriptSources(dataDir, [], ids.filter((r) => runtimeKind(r.runtime) !== null), [...new Set([...places.map(realOf), ...places])]) : { paths: [] };
         for (const t of found.paths) {
           add(storage(t.path));
           if (tplaces.length < SIZED_TRANSCRIPTS) tplaces.push(storage(t.path));
@@ -466,12 +472,13 @@ function walked(dataDir: string, db: string, ws: string, home: boolean, scratch:
           }
         }
         // An Antigravity CLI conversation's own store in its profile's home: what `session/load` takes it up from.
-        for (const r of ids) {
+        for (const r of history ? ids : []) {
           if (r.runtime !== "agy" || r.profile === null) continue;
           const kept = cliKeptOf(dataDir, r.profile, r.id);
           for (const f of kept.files) add(f);
           for (const dir of kept.dirs) if (existsSync(dir)) whole(dir);
         }
+        trBytes = list!.bytes;
         // Its room, whole (an archived one's workspace packed in it): one that is not the station's goes nowhere.
         const room = roomFor(dataDir, realData, s.workspace);
         if (room === null) skipped.push(s.key);
@@ -485,7 +492,7 @@ function walked(dataDir: string, db: string, ws: string, home: boolean, scratch:
       const done = list!;
       if (sizing !== null) {
         list = null;
-        sized.push({ key: s.key, room: roomFor(dataDir, realData, s.workspace), transcripts: tplaces, bytes: done.bytes, files: done.files, complete });
+        sized.push({ key: s.key, room: roomFor(dataDir, realData, s.workspace), transcripts: tplaces, bytes: done.bytes, transcriptBytes: trBytes ?? done.bytes, files: done.files, complete });
         continue;
       }
       list = null;

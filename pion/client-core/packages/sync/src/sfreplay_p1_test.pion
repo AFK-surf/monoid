@@ -769,6 +769,12 @@ test "sfreplay_p1: chatRow overlays & menu rules, chat.place DB persistence & re
   sfreplay_p1_must(base_codec::json_get(md1, "md").is_some(), "markdown returns md AST")
   let _ = core.md_store.flush_turn()
   sfreplay_p1_must(core.md_store.has(store::md_key("# Hello **world**")), "md_kept cached parsed markdown")
+  // `code.ink`: a code block's colours as `highlight.ts` writes them, null for plain text, `code` and `lang` asked for
+  let ink1 = sf_call_ok(core, 51L, "code.ink", base_codec::json_obj([("code", base_codec::json_str("const x = 1")), ("lang", base_codec::json_str("ts"))]))
+  sfreplay_p1_must(base_codec::json_stringify(ink1) == "{\"ink\":\"h6j2c2f\"}", "code.ink colours TypeScript as highlight.ts does")
+  let ink2 = sf_call_ok(core, 52L, "code.ink", base_codec::json_obj([("code", base_codec::json_str("plain")), ("lang", base_codec::json_str("text"))]))
+  sfreplay_p1_must(base_codec::json_stringify(ink2) == "{\"ink\":null}", "code.ink leaves plain text uncoloured")
+  sfreplay_p1_must(sf_call_err_code(core, 53L, "code.ink", base_codec::json_obj([("code", base_codec::json_str("x"))])) == "invalid_params", "code.ink asks for its lang")
 
   // 6. `link.parse` resolves replaced station via overview's `copies.formerly` on every hop
   let _ = store::upsert_station_doc(

@@ -121,6 +121,7 @@ fn ClientCore::evaluate_profiles_topic(self : ClientCore, id : Int64, topic : pr
     allow_station=Some(fn(st : String) -> Bool { scope_ok && self.can_read_station_key(st, "chats:" + st) }),
     lang=self.lang,
     decorate=Some(self.profile_decorator()),
+    shown=Some(fn(st : String, p : base_codec::Json) -> base_codec::Json { self.profile_shown(st, p) }),
   ) {
     sql::SqlResult::Ok(j) => return Some(protocol::CoreEvent::Value(id, j, None))
     sql::SqlResult::Err(e) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
@@ -147,6 +148,7 @@ fn ClientCore::evaluate_profiles_overview_topic(self : ClientCore, id : Int64, t
     allow_station=Some(fn(st : String) -> Bool { scope_ok && self.can_read_station_key(st, "chats:" + st) }),
     lang=self.lang,
     decorate=Some(self.profile_decorator()),
+    shown=Some(fn(st : String, p : base_codec::Json) -> base_codec::Json { self.profile_shown(st, p) }),
   ) {
     // (its stations' last hours, `GET /profiles/pace`'s `profilePace`, are not read by this core: its pools are
     // reckoned of the accounts' rows alone, as the TypeScript core's are before a station says them)

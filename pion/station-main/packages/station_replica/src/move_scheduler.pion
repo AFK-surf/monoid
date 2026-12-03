@@ -56,6 +56,10 @@ pub struct MoveSelection {
   pub with_needs : Bool
   pub follow : Array[String]
   pub arrive_stopped : Bool
+  /// A chat with (`"with"`) or without (`"without"`) its execution history, as the person chose; `ask_history`: one
+  /// of more than a gigabyte of it refused until they chose (`station/src/move/chats.ts` `HISTORY_ASK_BYTES`).
+  pub history : Option[String]
+  pub ask_history : Bool
 }
 
 pub struct MoveRefused {

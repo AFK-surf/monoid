@@ -826,9 +826,9 @@ test "Comma: a connect's page says Comma's words, no way of making sessions and 
     assert_true(t.find(w) is Some(_), msg=w + ": " + t.words().map(fn(x) { x.0 }).join("|"))
   }
   assert_true(t.query(Link, label="会话") is None, msg="its way of making sessions is one: no row to change it")
-  // (its note under the model: no single session to switch)
-  assert_true(t.find("运行于 Claude Code，创建后无法更改；如需使用其他运行时，请新建连接。") is Some(_))
-  assert_true(t.find("单会话的当前会话下一条起用新模型") is None)
+  // (its note under the model, of a station that lets its runtime change: no single session to switch)
+  assert_true(t.find("运行于 Claude Code。新会话用新设置。") is Some(_), msg=t.words().map(fn(x) { x.0 }).join("|"))
+  assert_true(t.find("单会话") is None)
   assert_true(t.find("Slack") is None, msg=t.words().map(fn(x) { x.0 }).join("|"))
   t.click(Button, label="更多")
   t.frame()
@@ -839,6 +839,71 @@ test "Comma: a connect's page says Comma's words, no way of making sessions and 
     msg=t.words().map(fn(x) { x.0 }).join("|"),
   )
   assert_true(t.find("Slack") is None)
+}
+
+///|
+test "Comma: a connect's Workers on the Router's model, said so; their own picked in one step beside its ×, which puts them back; none for a Slack, Feishu or group connect" {
+  for w in [390.0, 1280.0] {
+    let t = settings_tester("connect:ws1/st1#k1", mode="settings-connect-comma", w~)
+    let said = fn() { t.words().map(fn(x) { x.0 }).join("|") }
+    let worker_y = t.find("Worker 模型").unwrap().1
+    let model_y = t.words().iter().find_first(fn(x) { x.0 == "模型" }).unwrap().2
+    assert_true(model_y < worker_y, msg="under its model at \{w}: " + said())
+    let worker_value = fn(name : String) {
+      t.words().iter().find_first(fn(x) { x.0 == name && (x.2 - worker_y).abs() < 30.0 })
+    }
+    let cross = fn() { t.query(Button, label="恢复使用 Router 模型") }
+    // (the page's own rules for what this row draws: none broken; another part's aside)
+    let row_faults = fn() {
+      t.audit().filter(fn(f) { f.contains("Worker") || f.contains("Router") || f.contains("GPT-6.2") || f.contains("sfpages/connect.mbt") || f.contains("sfpages/model_triple.mbt") })
+    }
+    // by default: the Router's, said so, no ×
+    assert_true(worker_value("使用 Router 模型") is Some(_), msg="the Router's at \{w}: " + said())
+    assert_true(cross() is None, msg="no × at \{w}")
+    assert_eq(row_faults(), [], msg="by default at \{w}")
+    // picked in one step: its control's panel, another model; the × beside it
+    let (_, x, y, ww, hh, _) = worker_value("使用 Router 模型").unwrap()
+    t.tap(x + ww / 2.0, y + hh / 2.0)
+    t.run_for(@ui.move_most_ms)
+    t.tap_text("GPT-6.2 Sol")
+    t.run_for(@ui.move_most_ms)
+    assert_true(worker_value("GPT-6.2 Sol") is Some(_), msg="the Workers' own at \{w}: " + said())
+    assert_true(worker_value("使用 Router 模型") is None)
+    let (cx, cy, cw, ch) = cross().unwrap().rect
+    assert_true(cw >= 28.0 && ch >= 28.0, msg="its × at \{w}: \{cw}x\{ch}")
+    assert_eq(row_faults(), [], msg="with its own at \{w}")
+    // its ×: back on the Router's, the × gone
+    t.tap(cx + cw / 2.0, cy + ch / 2.0)
+    t.run_for(@ui.move_most_ms)
+    assert_true(worker_value("使用 Router 模型") is Some(_) && worker_value("GPT-6.2 Sol") is None, msg="the Router's again at \{w}: " + said())
+    assert_true(cross() is None, msg="its × gone at \{w}")
+  }
+  for mode in ["settings-connect", "settings-connect-feishu", "settings-connect-group"] {
+    let t = settings_tester("connect:ws1/st1#k1", mode~, w=1280.0)
+    assert_true(t.find("运行方式") is Some(_), msg=mode)
+    assert_true(t.find("Worker 模型") is None, msg=mode)
+  }
+}
+
+///|
+test "Comma: with nothing to run on its station, the Workers' own model still shows with its ×, which puts them back" {
+  for w in [390.0, 1280.0] {
+    let t = settings_tester("connect:ws1/st1#k1", mode="settings-connect-comma", w~)
+    let said = fn() { t.words().map(fn(x) { x.0 }).join("|") }
+    // none of their own: no row while nothing runs here
+    @settings.fixture_runs_none("")
+    t.run_for(@ui.move_most_ms)
+    assert_true(t.find("Worker 模型") is None, msg="no row without one of their own at \{w}: " + said())
+    @settings.fixture_runs_none("gpt-6.2-sol")
+    t.run_for(@ui.move_most_ms)
+    assert_true(t.find("Worker 模型") is Some(_), msg="their own still shown at \{w}: " + said())
+    let (cx, cy, cw, ch) = t.query(Button, label="恢复使用 Router 模型").unwrap().rect
+    assert_true(cw >= 28.0 && ch >= 28.0, msg="its × at \{w}")
+    t.tap(cx + cw / 2.0, cy + ch / 2.0)
+    t.run_for(@ui.move_most_ms)
+    assert_eq(@settings.fixture_worker_model(), "", msg="× put them back at \{w}")
+    assert_true(t.find("Worker 模型") is None, msg="back on the Router's, nothing runs here: no row at \{w}: " + said())
+  }
 }
 
 ///|

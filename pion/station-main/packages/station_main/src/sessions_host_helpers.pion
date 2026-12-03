@@ -75,7 +75,7 @@ fn resolve_launch_policy_for_session(
     Ok(Some(r)) => match r.get("profile_pinned") { Some(base_codec::Json::Num(n, _)) => n.to_int() != 0, _ => false }
     _ => false
   }
-  resolve_session_launch_policy(
+  let policy = resolve_session_launch_policy(
     live_cfg,
     sys_realpath_checked,
     row,
@@ -90,7 +90,13 @@ fn resolve_launch_policy_for_session(
     profile_pinned=pinned,
     host_workspaces=host_workspaces,
     revoked_borrowed=revoked_borrowed,
-  )
+    among=cp_read_session_profiles(sdb.db, row.key),
+  )?
+  // Gone on another account than its own (`resolve_authorized_profile`'s `elsewhere`): it is on that one now.
+  if row.profile.length() > 0 && row.profile != "default" && policy.profile.id != row.profile {
+    let _ = sdb.db.run("UPDATE sessions SET profile = ?1 WHERE key = ?2", [base_codec::json_str(policy.profile.id), base_codec::json_str(row.key)])
+  }
+  Ok(policy)
 }
 
 // ---------------------------------------------------------------------------

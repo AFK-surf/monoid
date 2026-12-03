@@ -127,6 +127,7 @@ int wmain(int argc, wchar_t **argv) {
   size_t clen = 0, ccap = 0;
   const wchar_t *target_app = NULL;
   wchar_t work_dir[MAX_PATH * 4];
+  wchar_t direct[MAX_PATH * 4];
   lstrcpynW(work_dir, self, MAX_PATH * 4);
 
   if (GetFileAttributesW(updater) != INVALID_FILE_ATTRIBUTES) {
@@ -149,7 +150,6 @@ int wmain(int argc, wchar_t **argv) {
     }
   } else if (build_s[0]) {
     // Fallback if helper was removed externally: launch our embedded slot directly.
-    wchar_t direct[MAX_PATH * 4];
     _snwprintf(direct, MAX_PATH * 4, L"%ls\\releases\\%ls\\%ls", self, build_s, exe_name);
     _snwprintf(work_dir, MAX_PATH * 4, L"%ls\\releases\\%ls", self, build_s);
     target_app = direct;

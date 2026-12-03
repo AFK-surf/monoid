@@ -317,6 +317,11 @@ pub fn ClientCore::station_memory_told(self : ClientCore, st : String, name : St
     if cj_string(data, "workspace") == Some(choose_scope_of(st)) {
       self.carry_stars(st)
     }
+  } else if name == "presetProjects" {
+    // (its person's preset projects of this workspace changed: `views/presets.ts` as `stars`)
+    if cj_string(data, "workspace") == Some(choose_scope_of(st)) {
+      self.carry_preset_projects(st)
+    }
   }
 }
 

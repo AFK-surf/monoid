@@ -716,12 +716,13 @@ pub fn carry_gather(
   agent : Option[String],
   keys : Option[Array[String]],
   own : Array[String],
+  history~ : Bool = true,
 ) -> Result[js_json::JValue, String] {
   let db = match sql_db::Db::attach(db_path, wait_ms=30000) {
     Ok(d) => d
     Err(e) => return Err(e.message)
   }
-  let res = carry_gather_in(files, db, data, ws, home, scratch, agent, keys, own)
+  let res = carry_gather_in(files, db, data, ws, home, scratch, agent, keys, own, history)
   db.close()
   res
 }
@@ -736,6 +737,7 @@ fn carry_gather_in(
   agent : Option[String],
   keys : Option[Array[String]],
   own : Array[String],
+  history : Bool,
 ) -> Result[js_json::JValue, String] {
   let g = Gathering::{
     files: files,
@@ -850,7 +852,8 @@ fn carry_gather_in(
         valid_ids.push(ids[i])
       }
     }
-    let (found, _) = finder.sources(data, [], valid_ids, looked, anywhere=true)
+    // (none of what the runtimes ran by where a move takes the chat alone: it goes on afresh there, `resumeLost`)
+    let (found, _) = if history { finder.sources(data, [], valid_ids, looked, anywhere=true) } else { ([], false) }
     for fi in 0..<found.length() {
       let (path, kind) = found[fi]
       let actual = if files.exists(path) { path } else { path + ".zst" }
@@ -881,7 +884,7 @@ fn carry_gather_in(
         }
       }
     }
-    match g.cli_kept_of(ids) {
+    match if history { g.cli_kept_of(ids) } else { Ok(()) } {
       Ok(()) => ()
       Err(e) => {
         list.out.close()
@@ -1056,12 +1059,13 @@ pub fn carry_sizes(
     walked: 0,
   }
   let out : Array[js_json::JValue] = []
-  let sized = fn(key : String, room : Option[String], tplaces : Array[String], t : Tally, complete : Bool) -> js_json::JValue {
+  let sized = fn(key : String, room : Option[String], tplaces : Array[String], t : Tally, tr_bytes : Double, complete : Bool) -> js_json::JValue {
     jval_obj([
       ("key", jval_str(key)),
       ("room", jval_opt_str(room)),
       ("transcripts", strs_jval(tplaces)),
       ("bytes", jval_num(t.bytes)),
+      ("transcriptBytes", jval_num(tr_bytes)),
       ("files", jval_num(t.files.to_double())),
       ("complete", jval_bool(complete)),
     ])
@@ -1115,6 +1119,7 @@ pub fn carry_sizes(
           Some(e) => return Err(e)
           None => ()
         }
+        let tr_bytes = t.bytes
         if complete {
           match room {
             Some(r) => {
@@ -1128,7 +1133,7 @@ pub fn carry_sizes(
           }
         }
         g.tally = None
-        out.push(sized(key, room, transcripts, t, complete))
+        out.push(sized(key, room, transcripts, t, tr_bytes, complete))
       }
       return Ok(jval_arr(out))
     }
@@ -1149,7 +1154,7 @@ fn carry_sizes_in_db(
   g : Gathering,
   data : String,
   keys : Array[String],
-  sized : (String, Option[String], Array[String], Tally, Bool) -> js_json::JValue,
+  sized : (String, Option[String], Array[String], Tally, Double, Bool) -> js_json::JValue,
   out : Array[js_json::JValue],
 ) -> Result[js_json::JValue, String] {
   let real_data = match files.real(data) {
@@ -1263,6 +1268,8 @@ fn carry_sizes_in_db(
         Err(CarryError::Other(e)) => return Err(e)
       }
     }
+    // (what the runtimes ran by, apart: a move asks before taking more than a gigabyte of it, move/chats.ts)
+    let tr_bytes = t.bytes
     if complete {
       match files.room_for(data, real_data, workspace) {
         Some(dir) => {
@@ -1276,7 +1283,7 @@ fn carry_sizes_in_db(
       }
     }
     g.tally = None
-    out.push(sized(key, files.room_for(data, real_data, workspace), tplaces, t, complete))
+    out.push(sized(key, files.room_for(data, real_data, workspace), tplaces, t, tr_bytes, complete))
   }
   Ok(jval_arr(out))
 }

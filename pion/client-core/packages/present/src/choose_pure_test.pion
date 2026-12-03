@@ -215,3 +215,33 @@ test "a preset's summary, maker, runtime and first folder; how wide words are" {
   cpt_must(usual_text_span("200K") > usual_text_span("1.1M"), "200K wider")
   cpt_must(usual_text_span("CC / Codex · High · TUI · Fast") > usual_text_span("Codex / CC · High · Ultrafast"), "mixed")
 }
+
+test "choose_of: a connect's control and its Comma Workers' own (connect-worker:)" {
+  match choose_of("connect:c1", "en") {
+    Ok(ChooseOf::Connect(id, worker)) => if id != "c1" || worker { panic("connect:c1") }
+    _ => panic("connect:c1 not a connect")
+  }
+  match choose_of("connect-worker:c1", "en") {
+    Ok(ChooseOf::Connect(id, worker)) => if id != "c1" || !worker { panic("connect-worker:c1") }
+    _ => panic("connect-worker:c1 not a connect's Workers")
+  }
+  match choose_of("connect-worker:", "en") {
+    Err(_) => ()
+    Ok(_) => panic("connect-worker: names none")
+  }
+}
+
+test "choose_same_run: a Workers' pick picked back to the connect's own run follows it" {
+  let j = fn(s : String) -> base_codec::Json {
+    match base_codec::json_parse(s) {
+      base_codec::JsonParseResult::Ok(v) => v
+      base_codec::JsonParseResult::Err(e) => panic("bad JSON: " + e)
+    }
+  }
+  let bind = j("{\"runtime\":\"claude\",\"model\":\"claude-opus-5-5\",\"effort\":\"high\",\"profile\":null}")
+  if !choose_same_run(j("{\"runtime\":\"claude\",\"model\":\"claude-opus-5-5\",\"effort\":\"high\"}"), bind) { panic("same run") }
+  if choose_same_run(j("{\"runtime\":\"claude\",\"model\":\"claude-opus-5-5\",\"effort\":\"low\"}"), bind) { panic("another effort") }
+  if choose_same_run(j("{\"runtime\":\"codex\",\"model\":\"gpt-6.2-sol\",\"effort\":\"high\"}"), bind) { panic("another model") }
+  if choose_same_run(j("{\"runtime\":\"claude\",\"model\":\"claude-opus-5-5\",\"effort\":\"high\",\"profile\":\"p1\"}"), bind) { panic("another account") }
+  if !choose_same_run(j("{\"runtime\":\"claude\",\"profiles\":[\"p1\",\"p2\"]}"), j("{\"runtime\":\"claude\",\"profiles\":[\"p2\",\"p1\"]}")) { panic("same accounts in another order") }
+}

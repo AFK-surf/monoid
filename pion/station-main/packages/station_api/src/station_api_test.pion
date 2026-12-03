@@ -220,9 +220,12 @@ test "overview_never_leaks_plaintext_secrets" {
         workspace: Some("ws-1"),
         enabled: true,
         mode: "multi-session",
-        runtime: "claude",
-        model: Some("claude-opus-5-5"),
-        profile: Some("p1"),
+        bind: base_codec::json_obj([
+          ("runtime", base_codec::json_str("claude")),
+          ("model", base_codec::json_str("claude-opus-5-5")),
+          ("profile", base_codec::json_str("p1")),
+        ]),
+        worker_bind: base_codec::Json::Null,
         slack_app_token: "xapp-1-SUPERSECRET-SLACK-APP-999",
         slack_bot_token: "xoxb-SUPERSECRET-SLACK-BOT-888",
         feishu_app_secret: "FEISHU_PLAIN_SECRET_777",
@@ -1720,4 +1723,31 @@ fn SeenStore::empty() -> SeenStore {
     job_session: fn(_id : String) -> Option[String] { None },
     handed_to: fn(_k : String) -> Option[HandedRecord] { None },
   }
+}
+
+test "sanitize_connect says workerBind of a Comma connect alone (null while its Workers follow bind)" {
+  let base = ConnectOverviewInput::{
+    id: "cm",
+    name: "Comma",
+    kind: "comma",
+    workspace: None,
+    enabled: true,
+    mode: "multi-session",
+    bind: base_codec::json_obj([("runtime", base_codec::json_str("claude"))]),
+    worker_bind: base_codec::Json::Null,
+    slack_app_token: "",
+    slack_bot_token: "",
+    feishu_app_secret: "",
+    sessions: 0,
+    connection_state: "connected",
+    connection_error: None,
+  }
+  assert(base_codec::json_stringify(sanitize_connect(base)).contains("\"workerBind\":null"))
+  let set = ConnectOverviewInput::{
+    ..base,
+    worker_bind: base_codec::json_obj([("runtime", base_codec::json_str("codex"))]),
+  }
+  assert(base_codec::json_stringify(sanitize_connect(set)).contains("\"workerBind\":{\"runtime\":\"codex\"}"))
+  let slack = ConnectOverviewInput::{ ..set, kind: "slack" }
+  assert(!base_codec::json_stringify(sanitize_connect(slack)).contains("workerBind"))
 }

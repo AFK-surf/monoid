@@ -2272,3 +2272,61 @@ test("a chunk whose file cannot be removed stays marked and goes once it can be"
     }
   }
 });
+
+test("a chunk whose file cannot be looked at (chunks/ 0444) is not taken for gone and goes once it can be", async (t) => {
+  const bins = resolveDualBinaries(t);
+  if (!bins) return;
+  if (process.platform === "win32" || process.getuid?.() === 0) {
+    t.skip("a directory without search permission does not refuse a look here");
+    return;
+  }
+  for (const grace of [0, 600_000]) {
+    const { made, wFile } = makeTwoBrainStation(`nx-${grace}`);
+    writeFileSync(wFile, "home transcript " + "n".repeat(1500));
+    const rep = join(made.data, `replica-gc-nx-${grace}`);
+    const exp = new ExportClient(bins.pion, made.db, rep, made.data, ["--chunk-bytes", "1024", "--chunk-gc-grace-ms", String(grace)]);
+    await exp.ask({ type: "places", places: PLACES });
+    const sweep = async (now: number) => {
+      exp.now = now;
+      let p = await exp.ask({ type: "pass", told: { ...nothingTold(), transcripts: true } });
+      while (p.more) p = await exp.ask({ type: "pass", told: nothingTold() });
+    };
+    const gcOf = (ch: string) => {
+      const db = new DatabaseSync(join(rep, "export.db"), { readOnly: true });
+      try {
+        const rows = (db.prepare("SELECT COUNT(*) AS n FROM transcript_chunks WHERE chunk_hash = ?").get(ch) as { n: number }).n;
+        const marks = (db.prepare("SELECT COUNT(*) AS n FROM transcript_chunk_gc WHERE chunk_hash = ?").get(ch) as { n: number }).n;
+        return { rows, marks };
+      } finally {
+        db.close();
+      }
+    };
+    await sweep(NOW); // the exporter's first, whole GC
+    const gone = chunksOfRow(rep, wFile);
+    assert.ok(gone.length > 0);
+    rmSync(wFile);
+    const chunks = join(rep, "chunks");
+    if (grace > 0) {
+      await sweep(NOW + 1000); // marked, kept for the grace
+      for (const ch of gone) assert.deepEqual(gcOf(ch), { rows: 1, marks: 1 }, `grace ${grace}: ${ch} marked`);
+    }
+    // Readable but not searchable: listing works, lstat of a chunk in it fails with EACCES.
+    chmodSync(chunks, 0o444);
+    try {
+      await sweep(NOW + 1000 + grace);
+      for (const ch of gone) {
+        assert.deepEqual(gcOf(ch), { rows: 1, marks: grace > 0 ? 1 : 0 }, `grace ${grace}: ${ch}'s row (and mark) stay while it cannot be looked at`);
+      }
+    } finally {
+      chmodSync(chunks, 0o755);
+    }
+    for (const ch of gone) assert.ok(existsSync(join(chunks, ch)), `grace ${grace}: ${ch} is still on disk`);
+    await sweep(NOW + 2000 + grace);
+    await sweep(NOW + 3000 + grace);
+    await exp.close();
+    for (const ch of gone) {
+      assert.ok(!existsSync(join(chunks, ch)), `grace ${grace}: ${ch} goes at a later GC once it can be looked at`);
+      assert.deepEqual(gcOf(ch), { rows: 0, marks: 0 }, `grace ${grace}: and its row and mark with it`);
+    }
+  }
+});
