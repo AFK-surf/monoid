@@ -1,5 +1,6 @@
 import "base_codec"
 import "crypto"
+import "host_runtime"
 
 extern "C" fn renameat(olddirfd : Int, oldpath : Ptr, newdirfd : Int, newpath : Ptr) -> Int
 
@@ -147,13 +148,24 @@ fn GroupLink::write_json_line(self : GroupLink, stream_id : Int64, j : base_code
   Ok(())
 }
 
+fn token_cancelled(tok : Option[host_runtime::CancelToken]) -> Bool {
+  match tok {
+    Some(t) => host_runtime::cancelled(t)
+    None => false
+  }
+}
+
 pub fn GroupLink::connect(
   self : GroupLink,
   credential : String,
   bot_name : Option[String],
   conn_slot : Option[Mutex[Array[Int64]]] = None,
+  cancel : Option[host_runtime::CancelToken] = None,
+  stop : Option[host_runtime::CancelToken] = None,
 ) -> GroupConnectOutcome {
-  if self.closed { return GroupConnectOutcome::Unreached("link is closed") }
+  if self.closed || token_cancelled(cancel) || token_cancelled(stop) {
+    return GroupConnectOutcome::Unreached("cancelled")
+  }
   self.drop("dialled again")
   let eid = match self.ensure_bound() {
     Ok(id) => id
@@ -162,6 +174,9 @@ pub fn GroupLink::connect(
   match conn_slot {
     Some(mu) => { let a = mu.lock(); a[1] = eid; mu.unlock() }
     None => ()
+  }
+  if token_cancelled(cancel) || token_cancelled(stop) {
+    return GroupConnectOutcome::Unreached("cancelled")
   }
   let relay_arr : Array[base_codec::Json] = []
   for r in self.relays { relay_arr.push(base_codec::json_str(r)) }
@@ -185,6 +200,10 @@ pub fn GroupLink::connect(
   match conn_slot {
     Some(mu) => { let a = mu.lock(); a[0] = conn_id; mu.unlock() }
     None => ()
+  }
+  if token_cancelled(cancel) || token_cancelled(stop) {
+    let _ = self.transport.call("conn.close", base_codec::json_obj([("id", base_codec::json_int64(conn_id)), ("code", base_codec::json_int(0)), ("reason", base_codec::json_str("cancelled"))]), None)
+    return GroupConnectOutcome::Unreached("cancelled")
   }
   let ctrl = match self.transport.call("conn.openBi", base_codec::json_obj([("id", base_codec::json_int64(conn_id))]), None) {
     Ok((Some(j), _)) => match base_codec::json_get(j, "id") { Some(Num(d, _)) => d.to_int64(); _ => -1L }
