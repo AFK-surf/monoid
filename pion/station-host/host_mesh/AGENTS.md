@@ -32,15 +32,24 @@ between stations, forwarded ports, and the PeerAuth, Joined-Lock, `stationFile` 
   every workspace's stations at once; `watch_rosters` tells a part each time the control plane's word on them may have
   changed, so it reads them again then instead of on a timer.
 - `src/peer_stream.pion` carries a request's bytes of any size a piece at a time both ways (peer.ts `sendBytes`,
-  `Incoming`): `PlaneInbox::ask_file` sends a file the asker opened, read as the stream takes it; the bytes after a
-  request of a method `serve` names `spooled` go as they come, hashed as they are written, into a file of their own in
-  the part's `spool_dir` under the data directory as it really is (`PeerRequest.spool`: path and SHA-256, or why
-  nothing was kept), which its part takes away by a rename or is removed once answered, all of it as the part
-  registers. Only a request the part's `SpoolGate` admits (by station, workspace and the request's `id`, set by the part
-  before it answers what opens it) has a byte written, and none past leaving 1 GiB free on its disk. Only an admitted
-  file's bytes move a read's deadline on (a head, a body in memory or refused bytes keep their 30 s); a stop
-  answers every ask still queued and closes its file. Never hold a file's bytes whole in the plane. `station_sys.c` is compiled in this package alone, the lowest of
-  the workspace's packages that uses `station_sys`: one above that lists it again links it twice.
+  `Incoming`): `PlaneInbox::ask_file` sends a file the asker opened, read as the stream takes it while concurrently
+  listening for an early peer answer (`Promise.race([sending, answered])` via duplex `read_call_id`/`write_call_id`),
+  aborting immediately on early structured errors without degrading to `unreached`; the bytes after a request of a
+  method `serve` names `spooled` go as they come, hashed as they are written, into a file of their own in the part's
+  `spool_dir` under the data directory as it really is (`PeerRequest.spool`: path and SHA-256, or why nothing was
+  kept), which its part takes away by a rename or is removed once answered, all of it as the part registers. Only a
+  request the part's `SpoolGate` admits (by station, workspace and the request's `id`, set by the part before it
+  answers what opens it) has a byte written; `SpoolBudget` enforces the 1 GiB free-space floor pre-write across
+  concurrent writers on the same filesystem (`st_dev`) and fails closed if `disk_of_json`/`lstat_raw` fails. Early
+  refusals, disk-budget breaches, write failures, handover drops (`SpoolGate::set(..., false)`/`reset` firing the
+  in-flight stream's `CancelToken`), and peer membership revocations (`peer_exchanges_check`) abort immediately without
+  draining EOF, cleaning up `.part` files, fds, gate watches, and reserved budget (in mixed-version runs, a legacy
+  pre-duplex Pion sender that only reads after `Finish` may hit flow-control timeout on early rejection until upgraded;
+  current Pion and Node `peer.ts:534` senders read concurrently and receive the structured error immediately). Only an
+  admitted file's bytes move a
+  read's deadline on (a head, a body in memory or refused bytes keep their 30 s); a stop answers every ask still queued
+  and closes its file. Never hold a file's bytes whole in the plane. `station_sys.c` is compiled in this package alone,
+  the lowest of the workspace's packages that uses `station_sys`: one above that lists it again links it twice.
 - `src/forward_plane.pion` serves multi-stream `stillfail/http/1` connections (station/src/mesh/peer-http.ts): `serve_forwarded` keeps an `acceptBi` loop per control connection (`Forwards.conns`) so single-stream reclamation never closes the parent connection. `head.device` + `tcp: true` streams are admitted across both full and rig workspaces (`eligible_peer_http`) and handed non-blockingly via `DuplexQueue::try_reserve` into `MemberDuplexKind::PeerRig` (`member_duplex_plane.pion`), cut immediately on workspace leave or peer eviction (`peer_duplex_check`). `port` forwards (`tcp: true`) carry bytes a chunk at a time each way: `istream.pipe` frames what it writes for the mesh front, so it cannot carry a plain TCP socket.
 - `src/front_link.pion` speaks the launcher's mesh front (`STILLFAIL_MESH_FRONT`, station/src/mesh/front.ts) in
   place of the shell's iroh, connection and stream calls. Its answers are queued and given after the call that
