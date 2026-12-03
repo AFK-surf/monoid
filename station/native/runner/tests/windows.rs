@@ -7,7 +7,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{BufRead, BufReader, Write};
 use std::os::windows::io::AsRawHandle;
 use std::os::windows::process::CommandExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 
 use base64::Engine;
@@ -25,10 +25,21 @@ const BIN: &str = env!("CARGO_BIN_EXE_stillfail-runner");
 /// The runner as a command, Windows on ARM64's ghostty-vt.dll found on its PATH (runner/build.rs GHOSTTY_VT_BIN_DIR).
 fn runner_command() -> Command {
     let mut command = Command::new(BIN);
-    if let Some(dir) = option_env!("GHOSTTY_VT_BIN_DIR") {
-        command.env("PATH", format!("{dir};{}", std::env::var("PATH").unwrap_or_default()));
-    }
+    command.env("PATH", runner_path(None));
     command
+}
+
+/// PATH for the runner: `extra` first, then Windows on ARM64's ghostty-vt.dll directory, then the test's own PATH.
+fn runner_path(extra: Option<&Path>) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    if let Some(dir) = extra {
+        parts.push(dir.display().to_string());
+    }
+    if let Some(dir) = option_env!("GHOSTTY_VT_BIN_DIR") {
+        parts.push(dir.to_string());
+    }
+    parts.push(std::env::var("PATH").unwrap_or_default());
+    parts.join(";")
 }
 
 fn tmpdir(name: &str) -> PathBuf {
@@ -488,7 +499,7 @@ fn a_bare_name_is_found_on_path_as_a_shell_would_a_cmd_too() {
     // As npm's shims pass them on: `%*`, the arguments as Rust quoted them for cmd.
     fs::write(bin.join("sayit.cmd"), "@echo said %*\r\n").unwrap();
     let dir = tmpdir("pathext");
-    let path = format!("{};{}", bin.display(), std::env::var("PATH").unwrap());
+    let path = runner_path(Some(&bin));
     let mut child = runner_command()
         .args(["--dir", dir.to_str().unwrap(), "--id", "a", "--", "sayit", "a b&c"])
         .env("PATH", path)
@@ -518,7 +529,7 @@ fn an_npm_shim_runs_its_script_with_node_so_a_newline_in_an_argument_gets_throug
     fs::write(npm.join("said.cmd"), NPM_SHIM).unwrap();
     fs::write(bin.join("said.cmd"), format!("@echo off\r\n\"{}\" %*\r\nexit /b %ERRORLEVEL%\r\n", npm.join("said.cmd").display())).unwrap();
     let dir = tmpdir("shim");
-    let path = format!("{};{}", bin.display(), std::env::var("PATH").unwrap());
+    let path = runner_path(Some(&bin));
     let mut child = runner_command()
         .args(["--dir", dir.to_str().unwrap(), "--id", "a", "--", "said", "two\nlines", "100%", "\"quoted\""])
         .env("PATH", path)
@@ -551,7 +562,7 @@ fn a_bat_call_forwarder_with_comments_and_endlocal_unshims_multiline_args() {
     )
     .unwrap();
     let dir = tmpdir("bat-shim");
-    let path = format!("{};{}", bin.display(), std::env::var("PATH").unwrap());
+    let path = runner_path(Some(&bin));
     let mut child = runner_command()
         .args(["--dir", dir.to_str().unwrap(), "--id", "a", "--", "said", "two\nlines", "three\r\nlines"])
         .env("PATH", path)
