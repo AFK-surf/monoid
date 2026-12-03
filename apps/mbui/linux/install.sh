@@ -77,16 +77,19 @@ if [ -d "$app" ] && [ ! -f "$app/.updater-wrapper" ] && [ -x "$app/stillfail" ];
     exit 1
   fi
   legacy_slot="$releases/$legacy_build"
-  if [ ! -x "$legacy_slot/stillfail" ]; then
+  # Only reuse an existing `$legacy_slot` if it already has BOTH an executable binary AND `.updater-slot-verified`;
+  # an unverified partial leftover (e.g. exe present without `core.hbc` / sibling libs) MUST be refreshed from the
+  # complete runnable flat `$app` before `$app` is replaced.
+  if [ ! -f "$legacy_slot/.updater-slot-verified" ] || [ ! -x "$legacy_slot/stillfail" ]; then
     legacy_stage="$releases/$legacy_build.staging.$$"
     rm -rf "$legacy_stage"
     mkdir -p "$legacy_stage"
-    if ! cp -a "$app"/. "$legacy_stage/" || ! chmod +x "$legacy_stage/stillfail"; then
+    if ! cp -a "$app"/. "$legacy_stage/" || ! chmod +x "$legacy_stage/stillfail" || ! printf 'build=%s\nsource=legacy-flat\n' "$legacy_build" > "$legacy_stage/.updater-slot-verified"; then
       rm -rf "$legacy_stage"
       echo "install.sh: failed to copy existing flat install into rollback slot $legacy_build; preserving $app" >&2
       exit 1
     fi
-    # Replace any partial/empty leftover directory at `$legacy_slot` (verified non-executable above).
+    # Replace any partial/unverified leftover directory at `$legacy_slot`.
     if [ -e "$legacy_slot" ]; then
       rm -rf "$legacy_slot"
     fi
@@ -96,7 +99,7 @@ if [ -d "$app" ] && [ ! -f "$app/.updater-wrapper" ] && [ -x "$app/stillfail" ];
       exit 1
     fi
   fi
-  if [ ! -x "$legacy_slot/stillfail" ]; then
+  if [ ! -f "$legacy_slot/.updater-slot-verified" ] || [ ! -x "$legacy_slot/stillfail" ]; then
     echo "install.sh: rollback slot $legacy_build is not executable; refusing destructive migration" >&2
     exit 1
   fi

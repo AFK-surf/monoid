@@ -1095,14 +1095,23 @@ static int install(int silent, int run_after, const wchar_t *dir_given, DWORD wa
     if (lb == 0 || lb >= build_num) lb = read_pe_build_number(legacy_exe_probe);
     if ((lb == 0 || lb >= build_num) && build_num > 1) lb = 1;
     if (lb > 0 && lb < build_num) {
-      wchar_t prev_stage[MAX_PATH * 2], prev_exe[MAX_PATH * 2];
+      wchar_t prev_stage[MAX_PATH * 2], prev_exe[MAX_PATH * 2], prev_marker[MAX_PATH * 2], prev_stage_marker[MAX_PATH * 2];
       _snwprintf(legacy_prev_slot, MAX_PATH * 2, L"%ls\\%llu", releases_dir, (unsigned long long)lb);
       _snwprintf(prev_stage, MAX_PATH * 2, L"%ls\\%llu.staging-%lu", releases_dir, (unsigned long long)lb, GetCurrentProcessId());
       _snwprintf(prev_exe, MAX_PATH * 2, L"%ls\\%ls.exe", legacy_prev_slot, exe_name);
-      if (GetFileAttributesW(prev_exe) == INVALID_FILE_ATTRIBUTES) {
+      _snwprintf(prev_marker, MAX_PATH * 2, L"%ls\\.updater-slot-verified", legacy_prev_slot);
+      _snwprintf(prev_stage_marker, MAX_PATH * 2, L"%ls\\.updater-slot-verified", prev_stage);
+      // Only reuse an existing `legacy_prev_slot` if it has BOTH the executable AND `.updater-slot-verified`;
+      // an unverified partial leftover (e.g. exe present without `core.hbc` / DLLs / `resources\`) MUST be
+      // refreshed from the complete runnable flat install before removing flat files.
+      if (GetFileAttributesW(prev_exe) == INVALID_FILE_ATTRIBUTES ||
+          GetFileAttributesW(prev_marker) == INVALID_FILE_ATTRIBUTES) {
         remove_tree(prev_stage);
-        if (copy_legacy_flat_tree(install_dir, prev_stage, 1)) {
-          // Clear any partial/empty leftover directory at `legacy_prev_slot` (verified without exe above).
+        char marker_text[128];
+        int mlen = snprintf(marker_text, sizeof marker_text, "build=%llu\nsource=legacy-flat\n", (unsigned long long)lb);
+        if (copy_legacy_flat_tree(install_dir, prev_stage, 1) &&
+            mlen > 0 && write_all(prev_stage_marker, (const uint8_t *)marker_text, (size_t)mlen)) {
+          // Clear any partial/unverified leftover directory at `legacy_prev_slot`.
           if (GetFileAttributesW(legacy_prev_slot) != INVALID_FILE_ATTRIBUTES) {
             remove_tree(legacy_prev_slot);
           }
@@ -1117,7 +1126,8 @@ static int install(int silent, int run_after, const wchar_t *dir_given, DWORD wa
           remove_tree(prev_stage);
         }
       }
-      if (GetFileAttributesW(prev_exe) != INVALID_FILE_ATTRIBUTES) legacy_prev_build = lb;
+      if (GetFileAttributesW(prev_exe) != INVALID_FILE_ATTRIBUTES &&
+          GetFileAttributesW(prev_marker) != INVALID_FILE_ATTRIBUTES) legacy_prev_build = lb;
     }
     if (legacy_prev_build == 0) {
       say(L"refusing destructive migration without a verified rollback slot; preserving existing install");

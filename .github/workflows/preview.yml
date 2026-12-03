@@ -1227,11 +1227,6 @@ jobs:
           echo "units: $(find .ci/mbc-store -mindepth 2 -maxdepth 2 -type d | wc -l)"
       # (each file of the app, mbui and the library given its content's mtime, as the other jobs do
       # before moon builds over a build restored: apps/mbui/scripts/moon-mtimes.sh)
-      - uses: actions/download-artifact@v4
-        with:
-          name: preview-updater-${{ github.sha }}
-          path: ${{ runner.temp }}/updater
-      - run: echo "MBUI_UPDATER_BIN=$(cygpath -u "$RUNNER_TEMP")/updater/stillfail-updater-win32-arm64.exe" >> "$GITHUB_ENV"
       - run: bash apps/mbui/scripts/moon-mtimes.sh
       - run: touch "$RUNNER_TEMP/start"
       # The app (APP=stillfail) built in the background from here on: cl /O2 of its C (some 46 MB) is ~55 s on the
@@ -2050,8 +2045,14 @@ jobs:
             apps/mbui/scripts/waitfor.mjs
             scripts/download-artifact.sh
           sparse-checkout-cone-mode: false
-      - run: bash scripts/download-artifact.sh "$GITHUB_RUN_ID" "mbui-windows-arm64-${{ github.sha }}" "$RUNNER_TEMP/setup"
-      - run: bash scripts/download-artifact.sh "$GITHUB_RUN_ID" "mbui-windows-arm64-reports-${{ github.sha }}" "$RUNNER_TEMP/reports"
+      - uses: actions/download-artifact@v4
+        with:
+          name: mbui-windows-arm64-${{ github.sha }}
+          path: ${{ runner.temp }}/setup
+      - uses: actions/download-artifact@v4
+        with:
+          name: mbui-windows-arm64-reports-${{ github.sha }}
+          path: ${{ runner.temp }}/reports
       - name: Watchdog stack capture tests (native ARM64 and x64 under Prism) on ARM64 Windows
         run: |
           "$RUNNER_TEMP/reports/reports_test_win-arm64.exe"

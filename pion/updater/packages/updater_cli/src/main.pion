@@ -849,6 +849,11 @@ fn cmd_stage_slot(args : Array[String]) -> Int {
     }
   }
 
+  // Restore any interrupted same-build replacement (`<build>.replaced-<dead_pid>`) BEFORE reading `state.json`
+  // or checking whether `current_build`'s slot is executable, so staging a newer build after a crashed repair
+  // preserves the prior LKG rollback target instead of resetting `current_build`.
+  recover_interrupted_replacements(releases_dir, state_dir)
+
   let now_unix = updater_sys::wall_unix()
   let marker_body = "build=" + build.to_string() + "\nsha256=" + exe_sha + "\n"
   let loaded = match load_state_strict(state_dir) {
