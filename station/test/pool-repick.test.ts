@@ -194,3 +194,149 @@ test("auth failure triggers recheck to failed and auth_retry switches to a healt
     await r.close();
   }
 });
+
+test("a session kept to a pool none of which runs borrows another and keeps its pool, back onto it once one runs again", async () => {
+  const r = new Rig({});
+  try {
+    const m = message();
+    await r.accept(m);
+    await settle();
+    const agent = r.claude.last();
+    const key = agent.options.route;
+    await r.call(key, "chat_post", { to: `C1/${m.threadTs}`, text: "done", kind: "all_done", done: "The requested change is checked." });
+    agent.complete();
+    await settle();
+    const on = (ids: string[]) =>
+      r.edit((raw) => {
+        for (const p of raw.profiles) if (["cc", "A", "B", "C"].includes(p.id)) p.enabled = ids.includes(p.id);
+      });
+    r.edit((raw) => {
+      raw.profiles[0].models = ["opus", "sonnet"];
+      for (const id of ["A", "B", "C"]) raw.profiles.push({ ...raw.profiles[0], id, name: id, home: `homes/${id}` });
+    });
+    r.store.setSessionProfile(key, "A", false, ["A", "B"]);
+    // A and B off: on C, borrowed, its pool kept
+    on(["C"]);
+    assert.equal(r.hub.accounts.runOn(key).id, "C");
+    assert.deepEqual(r.session(key).profiles, ["A", "B"], "its pool kept while borrowing");
+    // B back: onto B
+    on(["B", "C"]);
+    assert.equal(r.hub.accounts.runOn(key).id, "B");
+    assert.deepEqual(r.session(key).profiles, ["A", "B"]);
+  } finally {
+    await r.close();
+  }
+});
+
+/// A chat ended once, its account `cc` and accounts A, B, C, D of its runtime added, kept to [A, B]; `on(ids)` turns on
+/// those named alone.
+async function keptToAB() {
+  const r = new Rig({});
+  const m = message();
+  await r.accept(m);
+  await settle();
+  const agent = r.claude.last();
+  const key = agent.options.route;
+  await r.call(key, "chat_post", { to: `C1/${m.threadTs}`, text: "done", kind: "all_done", done: "The requested change is checked." });
+  agent.complete();
+  await settle();
+  r.edit((raw) => {
+    raw.profiles[0].models = ["opus", "sonnet"];
+    for (const id of ["A", "B", "C", "D"]) raw.profiles.push({ ...raw.profiles[0], id, name: id, home: `homes/${id}` });
+  });
+  r.store.setSessionProfile(key, "A", false, ["A", "B"]);
+  const on = (ids: string[], edit?: (raw: any) => void) =>
+    r.edit((raw) => {
+      for (const p of raw.profiles) if (["cc", "A", "B", "C", "D"].includes(p.id)) p.enabled = ids.includes(p.id);
+      edit?.(raw);
+    });
+  return { r, key, on };
+}
+
+test("a session borrowing C for its pool's model keeps there while the one of its pool back does not run that model", async () => {
+  const { r, key, on } = await keptToAB();
+  try {
+    r.store.setSessionModel(key, "sonnet", null);
+    on(["C"]);
+    assert.equal(r.hub.accounts.runOn(key).id, "C");
+    // B back, Sonnet turned off on it: stays on C, its pool kept
+    on(["B", "C"], (raw) => {
+      const b = raw.profiles.find((p: any) => p.id === "B");
+      b.models = ["opus"];
+      b.disabledModels = ["sonnet"];
+    });
+    assert.equal(r.hub.accounts.runOn(key).id, "C");
+    assert.deepEqual(r.session(key).profiles, ["A", "B"]);
+    // Sonnet on B again: back on B
+    on(["B", "C"], (raw) => {
+      const b = raw.profiles.find((p: any) => p.id === "B");
+      b.models = ["opus", "sonnet"];
+      b.disabledModels = [];
+    });
+    assert.equal(r.hub.accounts.runOn(key).id, "B");
+    assert.equal(r.session(key).model, "sonnet", "its model as it was");
+  } finally {
+    await r.close();
+  }
+});
+
+for (const [how, move] of [
+  ["its allowance spent", (r: Rig, key: string) => r.hub.accounts.spend(key, "C")],
+  ["its model refused", (r: Rig, key: string) => r.hub.accounts.modelUnsupported(key, "C")],
+] as const) {
+  test(`a session borrowing C moved on to D (${how}) keeps its pool, back onto B once B runs`, async () => {
+    const { r, key, on } = await keptToAB();
+    try {
+      on(["C", "D"]);
+      assert.equal(r.hub.accounts.runOn(key).id, "C");
+      const moved = await move(r, key);
+      assert.ok(Array.isArray(moved), `moved: ${JSON.stringify(moved)}`);
+      assert.equal(r.session(key).profile, "D");
+      assert.deepEqual(r.session(key).profiles, ["A", "B"], "its pool kept");
+      on(["B", "C", "D"]);
+      assert.equal(r.hub.accounts.runOn(key).id, "B");
+    } finally {
+      await r.close();
+    }
+  });
+}
+
+test("a session on its default model borrowing C keeps there while the one of its pool back has every model off", async () => {
+  const { r, key, on } = await keptToAB();
+  try {
+    r.store.setSessionModel(key, null, null);
+    on(["C"]);
+    assert.equal(r.hub.accounts.runOn(key).id, "C");
+    on(["B", "C"], (raw) => {
+      const b = raw.profiles.find((p: any) => p.id === "B");
+      b.disabledModels = ["opus", "sonnet"];
+    });
+    assert.equal(r.hub.accounts.runOn(key).id, "C");
+    assert.deepEqual(r.session(key).profiles, ["A", "B"]);
+    on(["B", "C"], (raw) => {
+      raw.profiles.find((p: any) => p.id === "B").disabledModels = [];
+    });
+    assert.equal(r.hub.accounts.runOn(key).id, "B");
+  } finally {
+    await r.close();
+  }
+});
+
+test("a session on a model no account lists borrowing C keeps there while the one of its pool back turned it off", async () => {
+  const { r, key, on } = await keptToAB();
+  try {
+    // (a catalog from before: no account lists its models)
+    r.store.setSessionModel(key, "haiku", null);
+    on(["C"], (raw) => {
+      for (const p of raw.profiles) p.models = [];
+    });
+    assert.equal(r.hub.accounts.runOn(key).id, "C");
+    on(["B", "C"], (raw) => {
+      raw.profiles.find((p: any) => p.id === "B").disabledModels = ["haiku"];
+    });
+    assert.equal(r.hub.accounts.runOn(key).id, "C");
+    assert.deepEqual(r.session(key).profiles, ["A", "B"]);
+  } finally {
+    await r.close();
+  }
+});

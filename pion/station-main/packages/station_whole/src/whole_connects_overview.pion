@@ -20,6 +20,48 @@ pub fn resolve_feishu_base_url(cfg_base : String) -> Option[String] {
   }
 }
 
+/// A connect's `bind` or `workerBind` as `GET /overview` shows it (`overview.ts` `shownBind`): its runtime (Claude
+/// where none), model, effort, the profile it keeps to, and its profiles when more than one.
+fn connect_overview_bind(b : base_codec::Json) -> base_codec::Json {
+  let opt = fn(key : String) -> base_codec::Json {
+    match station_common::json_str_field(b, key) {
+      Some(v) if v.length() > 0 => base_codec::json_str(v)
+      _ => base_codec::Json::Null
+    }
+  }
+  let profiles : Array[String] = []
+  match base_codec::json_get(b, "profiles") {
+    Some(base_codec::Json::Arr(xs)) => {
+      for i in 0..<xs.length() {
+        match xs[i] {
+          base_codec::Json::Str(raw) => {
+            let id = raw.trim()
+            if id.length() > 0 && !profiles.contains(id) {
+              profiles.push(id)
+            }
+          }
+          _ => ()
+        }
+      }
+    }
+    _ => ()
+  }
+  let profile = match station_common::json_str_field(b, "profile") {
+    Some(p) if p.length() > 0 => base_codec::json_str(p)
+    _ => if profiles.length() == 1 { base_codec::json_str(profiles[0]) } else { base_codec::Json::Null }
+  }
+  let fields : Array[(String, base_codec::Json)] = [
+    ("runtime", match opt("runtime") { base_codec::Json::Null => base_codec::json_str("claude"); r => r }),
+    ("model", opt("model")),
+    ("effort", opt("effort")),
+    ("profile", profile),
+  ]
+  if profiles.length() > 1 {
+    fields.push(("profiles", jstr_arr(profiles)))
+  }
+  base_codec::json_obj(fields)
+}
+
 /// Build sanitized `ConnectOverviewInput` rows for `GET /overview` from `config.json` and live
 /// `ConnectsOsRuntime::status_pair` state (1:1 with `station/src/api/overview.ts`).
 pub fn build_connect_overview_inputs(
@@ -51,21 +93,10 @@ pub fn build_connect_overview_inputs(
     let enabled = station_common::json_bool_field(ce, "enabled") != Some(false)
     let raw_mode = jstr_trim(ce, "mode")
     let mode = if raw_mode.length() > 0 { raw_mode } else { "multi-session" }
-    let bind_obj = base_codec::json_get(ce, "bind")
-    let runtime = match bind_obj {
-      Some(b) => {
-        let r = jstr_trim(b, "runtime")
-        if r.length() > 0 { r } else { "claude" }
-      }
-      None => "claude"
-    }
-    let model = match bind_obj {
-      Some(b) => station_common::json_str_field(b, "model")
-      None => None
-    }
-    let profile = match bind_obj {
-      Some(b) => station_common::json_str_field(b, "profile")
-      None => None
+    let bind = connect_overview_bind(match base_codec::json_get(ce, "bind") { Some(b) => b; None => base_codec::json_obj([]) })
+    let worker_bind = match base_codec::json_get(ce, "workerBind") {
+      Some(base_codec::Json::Obj(fs)) => connect_overview_bind(base_codec::json_obj(fs))
+      _ => base_codec::Json::Null
     }
     let slack_obj = base_codec::json_get(ce, "slack")
     let slack_app = match slack_obj {
@@ -97,9 +128,8 @@ pub fn build_connect_overview_inputs(
         workspace: cws_opt,
         enabled: enabled,
         mode: mode,
-        runtime: runtime,
-        model: model,
-        profile: profile,
+        bind: bind,
+        worker_bind: worker_bind,
         slack_app_token: slack_app,
         slack_bot_token: slack_bot,
         feishu_app_secret: feishu_sec,
@@ -202,6 +232,7 @@ fn handle_comma_connects_create(
   cfg_opt : Option[station_ops::ConfigFile],
   cfg_open_err : Option[station_ops::ConfigError],
   hooks : WholeApiRuntimeHooks,
+  accounts_of~ : Option[(base_codec::Json) -> LiveAccounts] = None,
 ) -> Result[base_codec::Json, station_api::ApiError] {
   if !req.viewer.manages_station() {
     return Err(api_forbid("only workspace owners and admins can create Comma connects"))
@@ -227,7 +258,7 @@ fn handle_comma_connects_create(
       ]),
     ),
   ])
-  upsert_connect_in_config(req, id, cbody, "comma", home_workspace, cfg_opt, cfg_open_err, hooks)
+  upsert_connect_in_config(req, id, cbody, "comma", home_workspace, cfg_opt, cfg_open_err, hooks, accounts_of~)
 }
 
 fn handle_feishu_connects_secret_put(

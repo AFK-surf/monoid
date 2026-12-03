@@ -103,6 +103,82 @@ export function connectEdits(deps: ConnectEditDeps) {
     return id;
   };
 
+  /// A connect's `bind` (or a Comma connect's `workerBind`) from what was given (`bind`) and what it had (`oldBind`; none:
+  /// `was0` is the runtime it is taken to have run on): a runtime, model, effort or profile(s) not given kept as they were
+  /// (but what went with a runtime left), each checked against the station's profiles. Never a `cwd`: none is taken over
+  /// the pages.
+  const bindOf = (raw: Json, lang: Lang, bind: unknown, oldBind: Json, was0: RuntimeKind | null) => {
+    const named = get(bind, "runtime");
+    const was = oldBind === null ? was0 : (runtimeKind(oldBind.runtime) ?? "claude");
+    let runtime: RuntimeKind;
+    if (named !== undefined) {
+      const kind = runtimeKind(named);
+      if (kind === undefined) throw new Error(`unknown runtime ${typeof named === "string" ? named : JSON.stringify(named)}`);
+      runtime = kind;
+    } else if (was !== null) runtime = was;
+    else throw new Error("runtime is required");
+    const moved = was !== null && runtime !== was;
+    // (what went with the old runtime is not kept on another)
+    const kept = (key: string) => {
+      const [given, value] = field(bind, key);
+      return given ? value : !moved && typeof oldBind?.[key] === "string" ? (oldBind[key] as string) : null;
+    };
+    const model = kept("model");
+    const effort = kept("effort");
+    const listOf = (v: unknown): string[] | null => {
+      if (!Array.isArray(v)) return null;
+      const out = [...new Set(v.filter((x): x is string => typeof x === "string" && x.trim() !== "").map((x) => x.trim()))];
+      return out.length > 0 ? out : null;
+    };
+    const oldProfiles = listOf(oldBind?.profiles) ?? (typeof oldBind?.profile === "string" && oldBind.profile !== "" ? [oldBind.profile] : null);
+    const rawBindProfiles = get(bind, "profiles");
+    if (rawBindProfiles !== undefined && rawBindProfiles !== null && (!Array.isArray(rawBindProfiles) || rawBindProfiles.some((x) => typeof x !== "string"))) {
+      throw new Refused(400, "profiles must be a list of profile ids or null");
+    }
+    const [profileGiven, profileValue] = field(bind, "profile");
+    const profiles = rawBindProfiles !== undefined
+      ? listOf(rawBindProfiles)
+      : profileGiven
+        ? (profileValue !== null ? [profileValue] : null)
+        : !moved
+          ? oldProfiles
+          : null;
+    if (moved) {
+      const available = (deps.hub()?.config() ?? hubConfig(raw, deps.data)).profiles.filter((p) => p.enabled !== false && p.runtimes.includes(runtime));
+      if (available.length === 0) throw new Error(tr(lang, "station.session.noProfileHere", { runtime: runtimeTitle(runtime) }));
+      if (!available.some((p) => serves(p, model))) {
+        throw new Error(model !== null ? tr(lang, "station.session.noProfileForModel", { model, runtime: runtimeTitle(runtime) }) : `no profile has any model enabled for ${runtimeTitle(runtime)}`);
+      }
+    }
+    // The profile(s) its sessions keep to (null: the pool's pick), each running its runtime and model. Only a bind this
+    // edit gives is checked: one left as it was (a `workerBind: null` beside it) stands as kept, even where an account
+    // of it since stopped running it.
+    if (profiles !== null && bind !== undefined && bind !== null) {
+      const allProfiles = (deps.hub()?.config() ?? hubConfig(raw, deps.data)).profiles;
+      const explicit = moved || rawBindProfiles !== undefined || get(bind, "profile") !== undefined;
+      for (const id of profiles) {
+        const p = allProfiles.find((x) => x.id === id);
+        if (!p || !p.runtimes.includes(runtime)) throw new Error(tr(lang, "station.profile.cannotRun", { profile: id, runtime }));
+        if (p.enabled === false && explicit) throw new Error(tr(lang, "station.profile.disabled", { profile: p.name }));
+        if (!serves(p, model)) {
+          throw new Error(model !== null ? tr(lang, "station.profile.modelOff", { profile: p.name, model }) : `profile "${p.name}" has all models disabled`);
+        }
+      }
+    }
+    if (effort !== null && (moved || ["model", "effort", "profile", "profiles"].some((f) => get(bind, f) !== undefined))) {
+      const allowed = deps.hub()?.accounts.modelEfforts(runtime, model, profiles);
+      if (allowed !== undefined && !allowed.includes(effort)) {
+        throw new Error(tr(lang, "station.profile.efforts", { runtime, efforts: allowed.join(tr(lang, "station.list.separator")) }));
+      }
+    }
+    const b: Json = { runtime };
+    if (model !== null) b.model = model;
+    if (effort !== null) b.effort = effort;
+    if (profiles !== null && profiles.length === 1) b.profile = profiles[0]!;
+    else if (profiles !== null && profiles.length > 1) b.profiles = profiles;
+    return { bind: b, runtime, moved, model, effort, profiles, oldProfiles, oldBind };
+  };
+
   /// A connect added or edited: its kind's part as `deps.entry` makes it. Another runtime, model,
   /// effort or profile is what its new sessions start on, and reaches a single-session connect's session too, from its
   /// next turn on, as a chat's own change does (lifecycle.ts `configure`).
@@ -121,69 +197,8 @@ export function connectEdits(deps: ConnectEditDeps) {
       const connects = connectsRaw(raw);
       const existing = connects.find((c) => c?.id === id);
       if (existing !== undefined && !ofViewer(r, existing)) throw new Refused(404, `unknown connect ${id}`);
-      const bind = i.bind;
-      const oldBind: Json = existing && isObject(existing.bind) ? existing.bind : null;
-      const given = get(bind, "runtime");
-      const was = oldBind === null ? null : (runtimeKind(oldBind.runtime) ?? "claude");
-      let runtime: RuntimeKind;
-      if (given !== undefined) {
-        const named = runtimeKind(given);
-        if (named === undefined) throw new Error(`unknown runtime ${typeof given === "string" ? given : JSON.stringify(given)}`);
-        runtime = named;
-      } else if (was !== null) runtime = was;
-      else throw new Error("runtime is required");
-      const moved = was !== null && runtime !== was;
-      // (what went with the old runtime is not kept on another)
-      const kept = (key: string) => {
-        const [given, value] = field(bind, key);
-        return given ? value : !moved && typeof oldBind?.[key] === "string" ? (oldBind[key] as string) : null;
-      };
-      const model = kept("model");
-      const effort = kept("effort");
-      const listOf = (v: unknown): string[] | null => {
-        if (!Array.isArray(v)) return null;
-        const out = [...new Set(v.filter((x): x is string => typeof x === "string" && x.trim() !== "").map((x) => x.trim()))];
-        return out.length > 0 ? out : null;
-      };
-      const oldProfiles = listOf(oldBind?.profiles) ?? (typeof oldBind?.profile === "string" && oldBind.profile !== "" ? [oldBind.profile] : null);
-      const rawBindProfiles = get(bind, "profiles");
-      if (rawBindProfiles !== undefined && rawBindProfiles !== null && (!Array.isArray(rawBindProfiles) || rawBindProfiles.some((x) => typeof x !== "string"))) {
-        throw new Refused(400, "profiles must be a list of profile ids or null");
-      }
-      const [profileGiven, profileValue] = field(bind, "profile");
-      const profiles = rawBindProfiles !== undefined
-        ? listOf(rawBindProfiles)
-        : profileGiven
-          ? (profileValue !== null ? [profileValue] : null)
-          : !moved
-            ? oldProfiles
-            : null;
-      if (moved) {
-        const available = (deps.hub()?.config() ?? hubConfig(raw, deps.data)).profiles.filter((p) => p.enabled !== false && p.runtimes.includes(runtime));
-        if (available.length === 0) throw new Error(tr(lang, "station.session.noProfileHere", { runtime: runtimeTitle(runtime) }));
-        if (!available.some((p) => serves(p, model))) {
-          throw new Error(model !== null ? tr(lang, "station.session.noProfileForModel", { model, runtime: runtimeTitle(runtime) }) : `no profile has any model enabled for ${runtimeTitle(runtime)}`);
-        }
-      }
-      // The profile(s) its sessions keep to (null: the pool's pick), each running its runtime and model.
-      if (profiles !== null) {
-        const allProfiles = (deps.hub()?.config() ?? hubConfig(raw, deps.data)).profiles;
-        const explicit = moved || rawBindProfiles !== undefined || get(bind, "profile") !== undefined;
-        for (const id of profiles) {
-          const p = allProfiles.find((x) => x.id === id);
-          if (!p || !p.runtimes.includes(runtime)) throw new Error(tr(lang, "station.profile.cannotRun", { profile: id, runtime }));
-          if (p.enabled === false && explicit) throw new Error(tr(lang, "station.profile.disabled", { profile: p.name }));
-          if (!serves(p, model)) {
-            throw new Error(model !== null ? tr(lang, "station.profile.modelOff", { profile: p.name, model }) : `profile "${p.name}" has all models disabled`);
-          }
-        }
-      }
-      if (effort !== null && (moved || ["model", "effort", "profile", "profiles"].some((f) => get(bind, f) !== undefined))) {
-        const allowed = deps.hub()?.accounts.modelEfforts(runtime, model, profiles);
-        if (allowed !== undefined && !allowed.includes(effort)) {
-          throw new Error(tr(lang, "station.profile.efforts", { runtime, efforts: allowed.join(tr(lang, "station.list.separator")) }));
-        }
-      }
+      const made = bindOf(raw, lang, i.bind, existing && isObject(existing.bind) ? existing.bind : null, null);
+      const { runtime, moved, model, effort, profiles, oldProfiles, oldBind } = made;
       const next: Json = { id };
       const owner = ownerOf(existing?.createdBy ?? null, i.owner, r.viewer, lang);
       next.enabled = typeof i.enabled === "boolean" ? i.enabled : typeof existing?.enabled === "boolean" ? existing.enabled : true;
@@ -265,12 +280,18 @@ export function connectEdits(deps: ConnectEditDeps) {
       }
       // Added in a workspace the station joined: that workspace's (one of the home workspace says none, as before).
       if (existing === undefined && home() !== null && r.viewer.workspace !== home()) next.workspace = r.viewer.workspace;
-      const b: Json = { runtime };
-      if (model !== null) b.model = model;
-      if (effort !== null) b.effort = effort;
-      if (profiles !== null && profiles.length === 1) b.profile = profiles[0]!;
-      else if (profiles !== null && profiles.length > 1) b.profiles = profiles;
+      const b = made.bind;
       next.bind = b;
+      // A Comma connect's Workers' own run (comma/cmft.ts): kept as it was unless given (gone once it is no Comma
+      // connect), cleared by null, else checked as `bind` is, from what they ran on before (none: from `bind`).
+      const oldWorker: Json = isObject(existing?.workerBind) ? existing.workerBind : null;
+      if (i.workerBind === null) {
+        // (cleared: its Workers follow `bind` again)
+      } else if (i.workerBind !== undefined) {
+        if (!isObject(i.workerBind)) throw new Refused(400, "workerBind must be an object or null");
+        if (next.kind !== "comma") throw new Refused(400, "workerBind is for a Comma connect");
+        next.workerBind = bindOf(raw, lang, i.workerBind, oldWorker, oldWorker === null ? runtime : null).bind;
+      } else if (oldWorker !== null && next.kind === "comma") next.workerBind = oldWorker;
       // (checked before it is saved: a model its session cannot run is refused for both)
       const bound = hub !== undefined && oldBind !== null && next.mode === "single-session" ? hub.store.binding(id) : null;
       if (hub !== undefined && bound !== null) {
@@ -287,7 +308,7 @@ export function connectEdits(deps: ConnectEditDeps) {
         }
       }
       // What this station does not know of it is kept (but its kind's part, and the part of a kind it was).
-      const known = new Set(["id", "enabled", "kind", "mode", "requireMention", "createdBy", "bind", "station", "stations", "autoStation", next.kind, typeof existing?.kind === "string" ? existing.kind : "slack"]);
+      const known = new Set(["id", "enabled", "kind", "mode", "requireMention", "createdBy", "bind", "workerBind", "station", "stations", "autoStation", next.kind, typeof existing?.kind === "string" ? existing.kind : "slack"]);
       for (const [k, v] of Object.entries(existing ?? {})) if (!known.has(k)) next[k] = v;
       const at = connects.findIndex((c) => c?.id === id);
       if (at >= 0) connects[at] = next;

@@ -21,7 +21,6 @@ pub struct HubCounters {
   pub mut sealed : Bool
   pub mut draining_cap : Bool
   pub mut drain_cap_again : Bool
-  pub mut max_concurrent_turns : Int
   pub mut seen : Int
   pub mut active : Int
   pub mut now : Double
@@ -41,7 +40,6 @@ pub fn HubCounters::new(
     sealed: false,
     draining_cap: false,
     drain_cap_again: false,
-    max_concurrent_turns: 0,
     seen: 0,
     active: 0,
     now: 0.0,
@@ -90,7 +88,6 @@ pub fn HubCounters::note(self : HubCounters, text : String) -> Unit {
 /// ZERO `Deferred`, ZERO `Task`, ZERO `HubGen`, ZERO `EffectScope`, ZERO `SessionHost`.
 pub struct HubGenResources {
   pub mut db : Option[sql_db::Db]
-  pub turn_wait_queue : Array[String]
   pub cap_wait_queue : Array[String]
   pub mut retired : Bool
   pub mut retire_count : Int
@@ -101,7 +98,6 @@ pub struct HubGenResources {
 pub fn HubGenResources::new(close_db : (sql_db::Db) -> Unit) -> HubGenResources {
   HubGenResources::{
     db: None,
-    turn_wait_queue: [],
     cap_wait_queue: [],
     retired: false,
     retire_count: 0,
@@ -133,7 +129,6 @@ pub fn HubGenResources::retire(self : HubGenResources) -> Unit {
     }
     None => ()
   }
-  self.turn_wait_queue.clear()
   self.cap_wait_queue.clear()
   for i in 0..<self.on_retire.length() {
     (self.on_retire[i])()
@@ -488,7 +483,6 @@ pub fn actors_line(line : String) -> Bool {
   line.starts_with("{\"answer\":") ||
   line.starts_with("{\"due\":") ||
   line.starts_with("{\"db\":") ||
-  line.starts_with("{\"maxConcurrentTurns\":") ||
   line.starts_with("{\"drainCapQueue\":") ||
   line.starts_with("{\"runtime\":") ||
   line.starts_with("{\"event\":") ||

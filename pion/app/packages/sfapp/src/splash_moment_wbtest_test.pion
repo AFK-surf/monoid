@@ -26,7 +26,7 @@ import "ui"
 /// it reads them.
 fn splash_src(accounts : signals::Signal[Bool]) -> sfbase::Source {
   let base = sffixture::fixture("home")
-  { let __mbt_su_b_27811 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
+  { let __mbt_su_b_27846 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
     if name == "workspaces" {
       sfbase::Topic::{ value: Option::None, error: Option::None, version: 0 }
     } else if name == "accounts" {
@@ -38,7 +38,7 @@ fn splash_src(accounts : signals::Signal[Bool]) -> sfbase::Source {
     } else {
       base.topic(name, params).get().snapshot()
     }
-  }, topic_key: __mbt_su_b_27811.topic_key, topic_keyed: __mbt_su_b_27811.topic_keyed, topic_scope: __mbt_su_b_27811.topic_scope, topic_alive: __mbt_su_b_27811.topic_alive, topic_lease_own: __mbt_su_b_27811.topic_lease_own, waits: __mbt_su_b_27811.waits, generation: __mbt_su_b_27811.generation, call: __mbt_su_b_27811.call, call_bytes: __mbt_su_b_27811.call_bytes, read_bytes: __mbt_su_b_27811.read_bytes, read_going: __mbt_su_b_27811.read_going, stream: __mbt_su_b_27811.stream, cancel: __mbt_su_b_27811.cancel, sign_in: __mbt_su_b_27811.sign_in, signing_in: __mbt_su_b_27811.signing_in, sign_in_step: __mbt_su_b_27811.sign_in_step, picture: __mbt_su_b_27811.picture, picture_waits: __mbt_su_b_27811.picture_waits, fatal: __mbt_su_b_27811.fatal, file: __mbt_su_b_27811.file, poster: __mbt_su_b_27811.poster, draft_picture: __mbt_su_b_27811.draft_picture, images: __mbt_su_b_27811.images, now: __mbt_su_b_27811.now, leave: __mbt_su_b_27811.leave, release: __mbt_su_b_27811.release, refresh: __mbt_su_b_27811.refresh, read_only: __mbt_su_b_27811.read_only, reads_ahead: __mbt_su_b_27811.reads_ahead, asks_devices: __mbt_su_b_27811.asks_devices, asks_outline: __mbt_su_b_27811.asks_outline, switches_ahead: __mbt_su_b_27811.switches_ahead, asks_station_updates: __mbt_su_b_27811.asks_station_updates, asks_station_move: __mbt_su_b_27811.asks_station_move, asks_station_workspaces: __mbt_su_b_27811.asks_station_workspaces, asks_terminals: __mbt_su_b_27811.asks_terminals, asks_agent_rates: __mbt_su_b_27811.asks_agent_rates, swr_views: __mbt_su_b_27811.swr_views, gates_opens: __mbt_su_b_27811.gates_opens } }
+  }, topic_key: __mbt_su_b_27846.topic_key, topic_keyed: __mbt_su_b_27846.topic_keyed, topic_scope: __mbt_su_b_27846.topic_scope, topic_alive: __mbt_su_b_27846.topic_alive, topic_lease_own: __mbt_su_b_27846.topic_lease_own, waits: __mbt_su_b_27846.waits, generation: __mbt_su_b_27846.generation, call: __mbt_su_b_27846.call, call_bytes: __mbt_su_b_27846.call_bytes, read_bytes: __mbt_su_b_27846.read_bytes, read_going: __mbt_su_b_27846.read_going, stream: __mbt_su_b_27846.stream, cancel: __mbt_su_b_27846.cancel, sign_in: __mbt_su_b_27846.sign_in, signing_in: __mbt_su_b_27846.signing_in, sign_in_step: __mbt_su_b_27846.sign_in_step, picture: __mbt_su_b_27846.picture, picture_waits: __mbt_su_b_27846.picture_waits, fatal: __mbt_su_b_27846.fatal, file: __mbt_su_b_27846.file, poster: __mbt_su_b_27846.poster, draft_picture: __mbt_su_b_27846.draft_picture, images: __mbt_su_b_27846.images, now: __mbt_su_b_27846.now, leave: __mbt_su_b_27846.leave, release: __mbt_su_b_27846.release, refresh: __mbt_su_b_27846.refresh, read_only: __mbt_su_b_27846.read_only, reads_ahead: __mbt_su_b_27846.reads_ahead, asks_devices: __mbt_su_b_27846.asks_devices, asks_outline: __mbt_su_b_27846.asks_outline, switches_ahead: __mbt_su_b_27846.switches_ahead, asks_station_updates: __mbt_su_b_27846.asks_station_updates, asks_station_move: __mbt_su_b_27846.asks_station_move, asks_station_workspaces: __mbt_su_b_27846.asks_station_workspaces, asks_terminals: __mbt_su_b_27846.asks_terminals, asks_agent_rates: __mbt_su_b_27846.asks_agent_rates, swr_views: __mbt_su_b_27846.swr_views, gates_opens: __mbt_su_b_27846.gates_opens } }
 }
 
 ///|
@@ -71,7 +71,7 @@ test "the splash's words a second after the app's first splash, the accounts rea
     t.run_for(t0 + splash_label_ms + splash_side - t.time())
     let after = (frame_bare.v, reads_workspaces(t), t.window_shows())
     // (the window held shown once, as the words come: not for the ground alone)
-    { let __mbt_aa_27812 = (starting, before, after); let __mbt_aa_27813 = (true, (true, false, 0), (false, true, 1)); let __mbt_aa_27814 : String = "at \{mbt_compat::double_to_string(w)}"; if !(__mbt_aa_27812 == __mbt_aa_27813) { panic("assert_eq failed at splash_moment_wbtest.mbt:60" + ": " + __mbt_aa_27814) } }
+    { let __mbt_aa_27847 = (starting, before, after); let __mbt_aa_27848 = (true, (true, false, 0), (false, true, 1)); let __mbt_aa_27849 : String = "at \{mbt_compat::double_to_string(w)}"; if !(__mbt_aa_27847 == __mbt_aa_27848) { panic("assert_eq failed at splash_moment_wbtest.mbt:60" + ": " + __mbt_aa_27849) } }
   }
 }
 
@@ -85,7 +85,7 @@ test "signed in from the start, the workspaces not read: the ground alone just b
   t.run_for(splash_label_ms - splash_side)
   let bare = frame_bare.v && !reads_workspaces(t)
   t.run_for(t0 + splash_label_ms + splash_side - t.time())
-  { let __mbt_aa_27815 = (app_is(src) == SignedIn, bare, !frame_bare.v && reads_workspaces(t)); let __mbt_aa_27816 = (true, true, true); if !(__mbt_aa_27815 == __mbt_aa_27816) { panic("assert_eq failed at splash_moment_wbtest.mbt:74") } }
+  { let __mbt_aa_27850 = (app_is(src) == SignedIn, bare, !frame_bare.v && reads_workspaces(t)); let __mbt_aa_27851 = (true, true, true); if !(__mbt_aa_27850 == __mbt_aa_27851) { panic("assert_eq failed at splash_moment_wbtest.mbt:74") } }
 }
 
 ///|
@@ -104,17 +104,17 @@ test "the splash's second come with no frame drawn: said waited as it comes (an 
   t.touch_at(2, 200.0, 400.0, at)
   let waited = splash_waited.get()
   t.frame()
-  { let __mbt_aa_27817 = (before, waited, !frame_bare.v, t.window_shows(), t.built_why().contains("set again as it was built")); let __mbt_aa_27818 = ((false, 0), true, true, 1, false); if !(__mbt_aa_27817 == __mbt_aa_27818) { panic("assert_eq failed at splash_moment_wbtest.mbt:93") } }
+  { let __mbt_aa_27852 = (before, waited, !frame_bare.v, t.window_shows(), t.built_why().contains("set again as it was built")); let __mbt_aa_27853 = ((false, 0), true, true, 1, false); if !(__mbt_aa_27852 == __mbt_aa_27853) { panic("assert_eq failed at splash_moment_wbtest.mbt:93") } }
 }
 
 ///|
 test "the core failed: said at once, the ground not alone from the first frame" {
   new_run()
   let base = sffixture::fixture("home")
-  let src : sfbase::Source = { let __mbt_su_b_27819 : sfbase::Source = base; sfbase::Source::{ topic_read: __mbt_su_b_27819.topic_read, topic_key: __mbt_su_b_27819.topic_key, topic_keyed: __mbt_su_b_27819.topic_keyed, topic_scope: __mbt_su_b_27819.topic_scope, topic_alive: __mbt_su_b_27819.topic_alive, topic_lease_own: __mbt_su_b_27819.topic_lease_own, waits: __mbt_su_b_27819.waits, generation: __mbt_su_b_27819.generation, call: __mbt_su_b_27819.call, call_bytes: __mbt_su_b_27819.call_bytes, read_bytes: __mbt_su_b_27819.read_bytes, read_going: __mbt_su_b_27819.read_going, stream: __mbt_su_b_27819.stream, cancel: __mbt_su_b_27819.cancel, sign_in: __mbt_su_b_27819.sign_in, signing_in: __mbt_su_b_27819.signing_in, sign_in_step: __mbt_su_b_27819.sign_in_step, picture: __mbt_su_b_27819.picture, picture_waits: __mbt_su_b_27819.picture_waits, fatal: fn() { Some("still.fail's core stopped") }, file: __mbt_su_b_27819.file, poster: __mbt_su_b_27819.poster, draft_picture: __mbt_su_b_27819.draft_picture, images: __mbt_su_b_27819.images, now: __mbt_su_b_27819.now, leave: __mbt_su_b_27819.leave, release: __mbt_su_b_27819.release, refresh: __mbt_su_b_27819.refresh, read_only: __mbt_su_b_27819.read_only, reads_ahead: __mbt_su_b_27819.reads_ahead, asks_devices: __mbt_su_b_27819.asks_devices, asks_outline: __mbt_su_b_27819.asks_outline, switches_ahead: __mbt_su_b_27819.switches_ahead, asks_station_updates: __mbt_su_b_27819.asks_station_updates, asks_station_move: __mbt_su_b_27819.asks_station_move, asks_station_workspaces: __mbt_su_b_27819.asks_station_workspaces, asks_terminals: __mbt_su_b_27819.asks_terminals, asks_agent_rates: __mbt_su_b_27819.asks_agent_rates, swr_views: __mbt_su_b_27819.swr_views, gates_opens: __mbt_su_b_27819.gates_opens } }
+  let src : sfbase::Source = { let __mbt_su_b_27854 : sfbase::Source = base; sfbase::Source::{ topic_read: __mbt_su_b_27854.topic_read, topic_key: __mbt_su_b_27854.topic_key, topic_keyed: __mbt_su_b_27854.topic_keyed, topic_scope: __mbt_su_b_27854.topic_scope, topic_alive: __mbt_su_b_27854.topic_alive, topic_lease_own: __mbt_su_b_27854.topic_lease_own, waits: __mbt_su_b_27854.waits, generation: __mbt_su_b_27854.generation, call: __mbt_su_b_27854.call, call_bytes: __mbt_su_b_27854.call_bytes, read_bytes: __mbt_su_b_27854.read_bytes, read_going: __mbt_su_b_27854.read_going, stream: __mbt_su_b_27854.stream, cancel: __mbt_su_b_27854.cancel, sign_in: __mbt_su_b_27854.sign_in, signing_in: __mbt_su_b_27854.signing_in, sign_in_step: __mbt_su_b_27854.sign_in_step, picture: __mbt_su_b_27854.picture, picture_waits: __mbt_su_b_27854.picture_waits, fatal: fn() { Some("still.fail's core stopped") }, file: __mbt_su_b_27854.file, poster: __mbt_su_b_27854.poster, draft_picture: __mbt_su_b_27854.draft_picture, images: __mbt_su_b_27854.images, now: __mbt_su_b_27854.now, leave: __mbt_su_b_27854.leave, release: __mbt_su_b_27854.release, refresh: __mbt_su_b_27854.refresh, read_only: __mbt_su_b_27854.read_only, reads_ahead: __mbt_su_b_27854.reads_ahead, asks_devices: __mbt_su_b_27854.asks_devices, asks_outline: __mbt_su_b_27854.asks_outline, switches_ahead: __mbt_su_b_27854.switches_ahead, asks_station_updates: __mbt_su_b_27854.asks_station_updates, asks_station_move: __mbt_su_b_27854.asks_station_move, asks_station_workspaces: __mbt_su_b_27854.asks_station_workspaces, asks_terminals: __mbt_su_b_27854.asks_terminals, asks_agent_rates: __mbt_su_b_27854.asks_agent_rates, swr_views: __mbt_su_b_27854.swr_views, gates_opens: __mbt_su_b_27854.gates_opens } }
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=800.0, platform=2, loc="src/sfapp/splash_moment_wbtest.mbt:104:11-104:100@stillfail")
   t.frame()
-  { let __mbt_aa_27820 = (app_is(src) == Failed, !frame_bare.v, t.find("still.fail's core stopped") is Some(_)); let __mbt_aa_27821 = (true, true, true); if !(__mbt_aa_27820 == __mbt_aa_27821) { panic("assert_eq failed at splash_moment_wbtest.mbt:106") } }
+  { let __mbt_aa_27855 = (app_is(src) == Failed, !frame_bare.v, t.find("still.fail's core stopped") is Some(_)); let __mbt_aa_27856 = (true, true, true); if !(__mbt_aa_27855 == __mbt_aa_27856) { panic("assert_eq failed at splash_moment_wbtest.mbt:106") } }
 }
 
 ///|
@@ -139,7 +139,7 @@ test "a run let go while its splash waits: what kept its moment let go with it; 
   t.run_for(t1_0 + splash_label_ms + splash_side - t.time())
   let past_first = (splash_waited.get(), frame_bare.v)
   t.run_for(t2_0 + splash_label_ms + splash_side - t.time())
-  { let __mbt_aa_27822 = (gone, past_first, splash_waited.get(), !frame_bare.v); let __mbt_aa_27823 = (true, (false, true), true, true); if !(__mbt_aa_27822 == __mbt_aa_27823) { panic("assert_eq failed at splash_moment_wbtest.mbt:131") } }
+  { let __mbt_aa_27857 = (gone, past_first, splash_waited.get(), !frame_bare.v); let __mbt_aa_27858 = (true, (false, true), true, true); if !(__mbt_aa_27857 == __mbt_aa_27858) { panic("assert_eq failed at splash_moment_wbtest.mbt:131") } }
 }
 
 ///|
@@ -149,8 +149,8 @@ test "splash_from is recorded at the first sized frame rather than during set_vi
   let start = 100.0
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=0, time=start, loc="src/sfapp/splash_moment_wbtest.mbt:139:11-139:113@stillfail")
   let t0 = t.time()
-  { let __mbt_aa_27824 = t0 > start; let __mbt_aa_27825 : String = "first frame advances past construction time"; if !(__mbt_aa_27824) { panic("assertion failed at splash_moment_wbtest.mbt:141: " + __mbt_aa_27825) } }
-  { let __mbt_aa_27826 = splash_from.v; let __mbt_aa_27827 = t0; let __mbt_aa_27828 : String = "splash_from should equal first sized frame time \{mbt_compat::double_to_string(t0)}, not construction time \{mbt_compat::double_to_string(start)}"; if !(__mbt_aa_27826 == __mbt_aa_27827) { panic("assert_eq failed at splash_moment_wbtest.mbt:142" + ": " + __mbt_aa_27828) } }
+  { let __mbt_aa_27859 = t0 > start; let __mbt_aa_27860 : String = "first frame advances past construction time"; if !(__mbt_aa_27859) { panic("assertion failed at splash_moment_wbtest.mbt:141: " + __mbt_aa_27860) } }
+  { let __mbt_aa_27861 = splash_from.v; let __mbt_aa_27862 = t0; let __mbt_aa_27863 : String = "splash_from should equal first sized frame time \{mbt_compat::double_to_string(t0)}, not construction time \{mbt_compat::double_to_string(start)}"; if !(__mbt_aa_27861 == __mbt_aa_27862) { panic("assert_eq failed at splash_moment_wbtest.mbt:142" + ": " + __mbt_aa_27863) } }
 }
 
 ///|
@@ -166,26 +166,26 @@ test "cold-start auth handshake leaves app_tree reactive so accounts transitions
     })
   })
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=0, loc="src/sfapp/splash_moment_wbtest.mbt:157:11-157:101@stillfail")
-  { let __mbt_aa_27829 = app_is(src) == Starting; if !(__mbt_aa_27829) { panic("assertion failed at splash_moment_wbtest.mbt:158: expected true") } }
-  { let __mbt_aa_27830 = ui::journal_shown(); let __mbt_aa_27831 = "Starting"; if !(__mbt_aa_27830 == __mbt_aa_27831) { panic("assert_eq failed at splash_moment_wbtest.mbt:159") } }
+  { let __mbt_aa_27864 = app_is(src) == Starting; if !(__mbt_aa_27864) { panic("assertion failed at splash_moment_wbtest.mbt:158: expected true") } }
+  { let __mbt_aa_27865 = ui::journal_shown(); let __mbt_aa_27866 = "Starting"; if !(__mbt_aa_27865 == __mbt_aa_27866) { panic("assert_eq failed at splash_moment_wbtest.mbt:159") } }
   let acc_id = mbt_compat::opt_unwrap(client.peek_topic("accounts")).id
   // First-handshake `{ id: 0, auth }` snapshot emitted by production Core before deferred topic values
   client.receive_json(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None)), ("auth", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("conn", mbt_compat::MbtJson::Number(Double::from_bits(0x431984F491AA0D00UL.reinterpret_as_int64()), Option::None)), ("global", mbt_compat::MbtJson::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("aggregate", mbt_compat::MbtJson::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("vaultGlobal", mbt_compat::MbtJson::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("scopes", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_new())), ("vaults", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_new()))])))])))
   // Empty accounts -> must transition off Starting to SignedOut ("Sign in")
   client.receive_json(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::Number(acc_id.to_double(), Option::None)), ("value", mbt_compat::MbtJson::Array([])), ("conn", mbt_compat::MbtJson::Number(Double::from_bits(0x431984F491AA0D00UL.reinterpret_as_int64()), Option::None)), ("authGen", mbt_compat::MbtJson::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None))])))
   t.frame()
-  { let __mbt_aa_27832 = app_is(src) == SignedOut; let __mbt_aa_27833 : String = "accounts=[] after first auth handshake must leave Starting"; if !(__mbt_aa_27832) { panic("assertion failed at splash_moment_wbtest.mbt:181: " + __mbt_aa_27833) } }
-  { let __mbt_aa_27834 = ui::journal_shown(); let __mbt_aa_27835 = "Sign in"; let __mbt_aa_27836 : String = "app_tree journal must update from Starting to Sign in"; if !(__mbt_aa_27834 == __mbt_aa_27835) { panic("assert_eq failed at splash_moment_wbtest.mbt:182" + ": " + __mbt_aa_27836) } }
+  { let __mbt_aa_27867 = app_is(src) == SignedOut; let __mbt_aa_27868 : String = "accounts=[] after first auth handshake must leave Starting"; if !(__mbt_aa_27867) { panic("assertion failed at splash_moment_wbtest.mbt:181: " + __mbt_aa_27868) } }
+  { let __mbt_aa_27869 = ui::journal_shown(); let __mbt_aa_27870 = "Sign in"; let __mbt_aa_27871 : String = "app_tree journal must update from Starting to Sign in"; if !(__mbt_aa_27869 == __mbt_aa_27870) { panic("assert_eq failed at splash_moment_wbtest.mbt:182" + ": " + __mbt_aa_27871) } }
   // Subsequent Global auth boundary (sign-in -> sign-out) must also keep app_tree reactive
   client.receive_json(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None)), ("auth", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("conn", mbt_compat::MbtJson::Number(Double::from_bits(0x431984F491AA0D00UL.reinterpret_as_int64()), Option::None)), ("global", mbt_compat::MbtJson::Number(Double::from_bits(0x4000000000000000UL.reinterpret_as_int64()), Option::None)), ("aggregate", mbt_compat::MbtJson::Number(Double::from_bits(0x4000000000000000UL.reinterpret_as_int64()), Option::None))])))])))
   client.receive_json(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::Number(acc_id.to_double(), Option::None)), ("value", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("sub", mbt_compat::MbtJson::String("u1")), ("email", mbt_compat::MbtJson::String("a@example.com")), ("name", mbt_compat::MbtJson::String("Alice"))]))])), ("conn", mbt_compat::MbtJson::Number(Double::from_bits(0x431984F491AA0D00UL.reinterpret_as_int64()), Option::None)), ("authGen", mbt_compat::MbtJson::Number(Double::from_bits(0x4000000000000000UL.reinterpret_as_int64()), Option::None))])))
   t.frame()
-  { let __mbt_aa_27837 = app_is(src) == SignedIn; let __mbt_aa_27838 : String = "signed-in accounts after global auth boundary must reach SignedIn"; if !(__mbt_aa_27837) { panic("assertion failed at splash_moment_wbtest.mbt:195: " + __mbt_aa_27838) } }
+  { let __mbt_aa_27872 = app_is(src) == SignedIn; let __mbt_aa_27873 : String = "signed-in accounts after global auth boundary must reach SignedIn"; if !(__mbt_aa_27872) { panic("assertion failed at splash_moment_wbtest.mbt:195: " + __mbt_aa_27873) } }
   client.receive_json(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None)), ("auth", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("conn", mbt_compat::MbtJson::Number(Double::from_bits(0x431984F491AA0D00UL.reinterpret_as_int64()), Option::None)), ("global", mbt_compat::MbtJson::Number(Double::from_bits(0x4008000000000000UL.reinterpret_as_int64()), Option::None)), ("aggregate", mbt_compat::MbtJson::Number(Double::from_bits(0x4008000000000000UL.reinterpret_as_int64()), Option::None))])))])))
   client.receive_json(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::Number(acc_id.to_double(), Option::None)), ("value", mbt_compat::MbtJson::Array([])), ("conn", mbt_compat::MbtJson::Number(Double::from_bits(0x431984F491AA0D00UL.reinterpret_as_int64()), Option::None)), ("authGen", mbt_compat::MbtJson::Number(Double::from_bits(0x4008000000000000UL.reinterpret_as_int64()), Option::None))])))
   t.frame()
-  { let __mbt_aa_27839 = app_is(src) == SignedOut; let __mbt_aa_27840 : String = "sign-out after global auth boundary must return to SignedOut"; if !(__mbt_aa_27839) { panic("assertion failed at splash_moment_wbtest.mbt:207: " + __mbt_aa_27840) } }
-  { let __mbt_aa_27841 = ui::journal_shown(); let __mbt_aa_27842 = "Sign in"; if !(__mbt_aa_27841 == __mbt_aa_27842) { panic("assert_eq failed at splash_moment_wbtest.mbt:208") } }
+  { let __mbt_aa_27874 = app_is(src) == SignedOut; let __mbt_aa_27875 : String = "sign-out after global auth boundary must return to SignedOut"; if !(__mbt_aa_27874) { panic("assertion failed at splash_moment_wbtest.mbt:207: " + __mbt_aa_27875) } }
+  { let __mbt_aa_27876 = ui::journal_shown(); let __mbt_aa_27877 = "Sign in"; if !(__mbt_aa_27876 == __mbt_aa_27877) { panic("assert_eq failed at splash_moment_wbtest.mbt:208") } }
   unsub()
 }
 
@@ -205,52 +205,52 @@ test "D4: Android splash mark gathers and scales up centered from t=0 while load
   let src_and = splash_src(accounts)
   let t_and = ui::Tester::new(fn(c) { view(c, src_and) }, tree=app_tree(src_and), w=win_w, h=win_h, platform=2, loc="src/sfapp/splash_moment_wbtest.mbt:226:15-226:112@stillfail")
   let m0 = mbt_compat::opt_unwrap(mark_box())
-  { let __mbt_aa_27843 = (m0.x, m0.y, m0.w, m0.h); let __mbt_aa_27844 = (cx, cy, 56.0, 56.0); let __mbt_aa_27845 : String = "frame-0 mark must match Android system splash exactly"; if !(__mbt_aa_27843 == __mbt_aa_27844) { panic("assert_eq failed at splash_moment_wbtest.mbt:228" + ": " + __mbt_aa_27845) } }
+  { let __mbt_aa_27878 = (m0.x, m0.y, m0.w, m0.h); let __mbt_aa_27879 = (cx, cy, 56.0, 56.0); let __mbt_aa_27880 : String = "frame-0 mark must match Android system splash exactly"; if !(__mbt_aa_27878 == __mbt_aa_27879) { panic("assert_eq failed at splash_moment_wbtest.mbt:228" + ": " + __mbt_aa_27880) } }
   t_and.run_for(launch_intro_ms * 0.10)
   let m_gather = mbt_compat::opt_unwrap(mark_box())
-  { let __mbt_aa_27846 = m_gather.w < 50.0; let __mbt_aa_27847 : String = "Starting frame must already gather (<50pt) from t=0: w=\{mbt_compat::double_to_string(m_gather.w)}"; if !(__mbt_aa_27846) { panic("assertion failed at splash_moment_wbtest.mbt:231: " + __mbt_aa_27847) } }
+  { let __mbt_aa_27881 = m_gather.w < 50.0; let __mbt_aa_27882 : String = "Starting frame must already gather (<50pt) from t=0: w=\{mbt_compat::double_to_string(m_gather.w)}"; if !(__mbt_aa_27881) { panic("assertion failed at splash_moment_wbtest.mbt:231: " + __mbt_aa_27882) } }
   t_and.run_for(launch_intro_ms * 0.35)
   let m_grow = mbt_compat::opt_unwrap(mark_box())
-  { let __mbt_aa_27848 = m_grow.w > 180.0; let __mbt_aa_27849 : String = "Starting frame must keep growing continuously (>180pt) before SignedIn: w=\{mbt_compat::double_to_string(m_grow.w)}"; if !(__mbt_aa_27848) { panic("assertion failed at splash_moment_wbtest.mbt:234: " + __mbt_aa_27849) } }
-  { let __mbt_aa_27850 = (m_grow.x + m_grow.w / 2.0 - win_w / 2.0).abs() < 0.5; let __mbt_aa_27851 : String = "grown mark must stay horizontally centered"; if !(__mbt_aa_27850) { panic("assertion failed at splash_moment_wbtest.mbt:235: " + __mbt_aa_27851) } }
+  { let __mbt_aa_27883 = m_grow.w > 180.0; let __mbt_aa_27884 : String = "Starting frame must keep growing continuously (>180pt) before SignedIn: w=\{mbt_compat::double_to_string(m_grow.w)}"; if !(__mbt_aa_27883) { panic("assertion failed at splash_moment_wbtest.mbt:234: " + __mbt_aa_27884) } }
+  { let __mbt_aa_27885 = (m_grow.x + m_grow.w / 2.0 - win_w / 2.0).abs() < 0.5; let __mbt_aa_27886 : String = "grown mark must stay horizontally centered"; if !(__mbt_aa_27885) { panic("assertion failed at splash_moment_wbtest.mbt:235: " + __mbt_aa_27886) } }
   accounts.set(true)
   t_and.frame()
-  { let __mbt_aa_27852 = frame_bare.v; let __mbt_aa_27853 : String = "Android frame_bare stays true before splash_label_ms"; if !(__mbt_aa_27852) { panic("assertion failed at splash_moment_wbtest.mbt:238: " + __mbt_aa_27853) } }
-  { let __mbt_aa_27854 = splash_waited.get(); if __mbt_aa_27854 { panic("assertion failed at splash_moment_wbtest.mbt:239: expected false") } }
-  { let __mbt_aa_27855 = reads_workspaces(t_and); let __mbt_aa_27856 : String = "progress/label hidden before splash_label_ms"; if __mbt_aa_27855 { panic("assertion failed at splash_moment_wbtest.mbt:240: " + __mbt_aa_27856) } }
+  { let __mbt_aa_27887 = frame_bare.v; let __mbt_aa_27888 : String = "Android frame_bare stays true before splash_label_ms"; if !(__mbt_aa_27887) { panic("assertion failed at splash_moment_wbtest.mbt:238: " + __mbt_aa_27888) } }
+  { let __mbt_aa_27889 = splash_waited.get(); if __mbt_aa_27889 { panic("assertion failed at splash_moment_wbtest.mbt:239: expected false") } }
+  { let __mbt_aa_27890 = reads_workspaces(t_and); let __mbt_aa_27891 : String = "progress/label hidden before splash_label_ms"; if __mbt_aa_27890 { panic("assertion failed at splash_moment_wbtest.mbt:240: " + __mbt_aa_27891) } }
 
   // 2) Past 1s (splash_waited=true): one-shot scale-up settled at exact centered rest_side with status label >=16pt below
   t_and.run_for(splash_label_ms)
-  { let __mbt_aa_27857 = splash_waited.get(); if !(__mbt_aa_27857) { panic("assertion failed at splash_moment_wbtest.mbt:244: expected true") } }
-  { let __mbt_aa_27858 = reads_workspaces(t_and); let __mbt_aa_27859 : String = "label shown after splash_label_ms"; if !(__mbt_aa_27858) { panic("assertion failed at splash_moment_wbtest.mbt:245: " + __mbt_aa_27859) } }
+  { let __mbt_aa_27892 = splash_waited.get(); if !(__mbt_aa_27892) { panic("assertion failed at splash_moment_wbtest.mbt:244: expected true") } }
+  { let __mbt_aa_27893 = reads_workspaces(t_and); let __mbt_aa_27894 : String = "label shown after splash_label_ms"; if !(__mbt_aa_27893) { panic("assertion failed at splash_moment_wbtest.mbt:245: " + __mbt_aa_27894) } }
   let m_late = mbt_compat::opt_unwrap(mark_box())
-  { let __mbt_aa_27860 = (m_late.x - cx_rest).abs() < 0.01 &&
+  { let __mbt_aa_27895 = (m_late.x - cx_rest).abs() < 0.01 &&
     (m_late.y - cy_rest).abs() < 0.01 &&
     (m_late.w - rest_side).abs() < 0.01 &&
-    (m_late.h - rest_side).abs() < 0.01; let __mbt_aa_27861 : String = "mark must rest at exact centered \{mbt_compat::double_to_string(rest_side)} after one-shot scale-up: got (\{mbt_compat::double_to_string(m_late.x)}, \{mbt_compat::double_to_string(m_late.y)}, \{mbt_compat::double_to_string(m_late.w)}, \{mbt_compat::double_to_string(m_late.h)})"; if !(__mbt_aa_27860) { panic("assertion failed at splash_moment_wbtest.mbt:247: " + __mbt_aa_27861) } }
-  { let __mbt_aa_27862 = mbt_compat::arr_iter(mbt_compat::opt_unwrap(ui::view_tree()).drawn()).any(fn(d) { d.w == 120.0 }); let __mbt_aa_27863 : String = "splash must not draw a progress bar"; if __mbt_aa_27862 { panic("assertion failed at splash_moment_wbtest.mbt:254: " + __mbt_aa_27863) } }
+    (m_late.h - rest_side).abs() < 0.01; let __mbt_aa_27896 : String = "mark must rest at exact centered \{mbt_compat::double_to_string(rest_side)} after one-shot scale-up: got (\{mbt_compat::double_to_string(m_late.x)}, \{mbt_compat::double_to_string(m_late.y)}, \{mbt_compat::double_to_string(m_late.w)}, \{mbt_compat::double_to_string(m_late.h)})"; if !(__mbt_aa_27895) { panic("assertion failed at splash_moment_wbtest.mbt:247: " + __mbt_aa_27896) } }
+  { let __mbt_aa_27897 = mbt_compat::arr_iter(mbt_compat::opt_unwrap(ui::view_tree()).drawn()).any(fn(d) { d.w == 120.0 }); let __mbt_aa_27898 : String = "splash must not draw a progress bar"; if __mbt_aa_27897 { panic("assertion failed at splash_moment_wbtest.mbt:254: " + __mbt_aa_27898) } }
   let wait_label = mbt_compat::opt_unwrap(mbt_compat::arr_iter(t_and.words()).find_first(fn(w) { w.0.contains("workspace") }))
   let wait_gap = wait_label.2 - (m_late.y + m_late.h)
-  { let __mbt_aa_27864 = wait_gap >= 16.0 && wait_gap <= 24.0; let __mbt_aa_27865 : String = "waiting label top must sit ~16pt below grown mark bottom, got \{mbt_compat::double_to_string(wait_gap)}"; if !(__mbt_aa_27864) { panic("assertion failed at splash_moment_wbtest.mbt:260: " + __mbt_aa_27865) } }
+  { let __mbt_aa_27899 = wait_gap >= 16.0 && wait_gap <= 24.0; let __mbt_aa_27900 : String = "waiting label top must sit ~16pt below grown mark bottom, got \{mbt_compat::double_to_string(wait_gap)}"; if !(__mbt_aa_27899) { panic("assertion failed at splash_moment_wbtest.mbt:260: " + __mbt_aa_27900) } }
 
   // 3) Failed frame 0: error text appears >=16pt below mark with 0.0 shift to mark y
   new_run()
   let base = sffixture::fixture("home")
-  let src_fail : sfbase::Source = { let __mbt_su_b_27866 : sfbase::Source = base; sfbase::Source::{ topic_read: __mbt_su_b_27866.topic_read, topic_key: __mbt_su_b_27866.topic_key, topic_keyed: __mbt_su_b_27866.topic_keyed, topic_scope: __mbt_su_b_27866.topic_scope, topic_alive: __mbt_su_b_27866.topic_alive, topic_lease_own: __mbt_su_b_27866.topic_lease_own, waits: __mbt_su_b_27866.waits, generation: __mbt_su_b_27866.generation, call: __mbt_su_b_27866.call, call_bytes: __mbt_su_b_27866.call_bytes, read_bytes: __mbt_su_b_27866.read_bytes, read_going: __mbt_su_b_27866.read_going, stream: __mbt_su_b_27866.stream, cancel: __mbt_su_b_27866.cancel, sign_in: __mbt_su_b_27866.sign_in, signing_in: __mbt_su_b_27866.signing_in, sign_in_step: __mbt_su_b_27866.sign_in_step, picture: __mbt_su_b_27866.picture, picture_waits: __mbt_su_b_27866.picture_waits, fatal: fn() { Some("still.fail's core stopped") }, file: __mbt_su_b_27866.file, poster: __mbt_su_b_27866.poster, draft_picture: __mbt_su_b_27866.draft_picture, images: __mbt_su_b_27866.images, now: __mbt_su_b_27866.now, leave: __mbt_su_b_27866.leave, release: __mbt_su_b_27866.release, refresh: __mbt_su_b_27866.refresh, read_only: __mbt_su_b_27866.read_only, reads_ahead: __mbt_su_b_27866.reads_ahead, asks_devices: __mbt_su_b_27866.asks_devices, asks_outline: __mbt_su_b_27866.asks_outline, switches_ahead: __mbt_su_b_27866.switches_ahead, asks_station_updates: __mbt_su_b_27866.asks_station_updates, asks_station_move: __mbt_su_b_27866.asks_station_move, asks_station_workspaces: __mbt_su_b_27866.asks_station_workspaces, asks_terminals: __mbt_su_b_27866.asks_terminals, asks_agent_rates: __mbt_su_b_27866.asks_agent_rates, swr_views: __mbt_su_b_27866.swr_views, gates_opens: __mbt_su_b_27866.gates_opens } }
+  let src_fail : sfbase::Source = { let __mbt_su_b_27901 : sfbase::Source = base; sfbase::Source::{ topic_read: __mbt_su_b_27901.topic_read, topic_key: __mbt_su_b_27901.topic_key, topic_keyed: __mbt_su_b_27901.topic_keyed, topic_scope: __mbt_su_b_27901.topic_scope, topic_alive: __mbt_su_b_27901.topic_alive, topic_lease_own: __mbt_su_b_27901.topic_lease_own, waits: __mbt_su_b_27901.waits, generation: __mbt_su_b_27901.generation, call: __mbt_su_b_27901.call, call_bytes: __mbt_su_b_27901.call_bytes, read_bytes: __mbt_su_b_27901.read_bytes, read_going: __mbt_su_b_27901.read_going, stream: __mbt_su_b_27901.stream, cancel: __mbt_su_b_27901.cancel, sign_in: __mbt_su_b_27901.sign_in, signing_in: __mbt_su_b_27901.signing_in, sign_in_step: __mbt_su_b_27901.sign_in_step, picture: __mbt_su_b_27901.picture, picture_waits: __mbt_su_b_27901.picture_waits, fatal: fn() { Some("still.fail's core stopped") }, file: __mbt_su_b_27901.file, poster: __mbt_su_b_27901.poster, draft_picture: __mbt_su_b_27901.draft_picture, images: __mbt_su_b_27901.images, now: __mbt_su_b_27901.now, leave: __mbt_su_b_27901.leave, release: __mbt_su_b_27901.release, refresh: __mbt_su_b_27901.refresh, read_only: __mbt_su_b_27901.read_only, reads_ahead: __mbt_su_b_27901.reads_ahead, asks_devices: __mbt_su_b_27901.asks_devices, asks_outline: __mbt_su_b_27901.asks_outline, switches_ahead: __mbt_su_b_27901.switches_ahead, asks_station_updates: __mbt_su_b_27901.asks_station_updates, asks_station_move: __mbt_su_b_27901.asks_station_move, asks_station_workspaces: __mbt_su_b_27901.asks_station_workspaces, asks_terminals: __mbt_su_b_27901.asks_terminals, asks_agent_rates: __mbt_su_b_27901.asks_agent_rates, swr_views: __mbt_su_b_27901.swr_views, gates_opens: __mbt_su_b_27901.gates_opens } }
   let t_fail = ui::Tester::new(fn(c) { view(c, src_fail) }, tree=app_tree(src_fail), w=win_w, h=win_h, platform=2, loc="src/sfapp/splash_moment_wbtest.mbt:266:16-266:115@stillfail")
   t_fail.frame()
-  { let __mbt_aa_27867 = t_fail.find("still.fail's core stopped") is Some(_); if !(__mbt_aa_27867) { panic("assertion failed at splash_moment_wbtest.mbt:268: expected true") } }
+  { let __mbt_aa_27902 = t_fail.find("still.fail's core stopped") is Some(_); if !(__mbt_aa_27902) { panic("assertion failed at splash_moment_wbtest.mbt:268: expected true") } }
   let m_fail = mbt_compat::opt_unwrap(mark_box())
-  { let __mbt_aa_27868 = (m_fail.x, m_fail.y, m_fail.w, m_fail.h); let __mbt_aa_27869 = (cx, cy, 56.0, 56.0); let __mbt_aa_27870 : String = "mark must stay centered 56x56 on Failed frame 0"; if !(__mbt_aa_27868 == __mbt_aa_27869) { panic("assert_eq failed at splash_moment_wbtest.mbt:270" + ": " + __mbt_aa_27870) } }
+  { let __mbt_aa_27903 = (m_fail.x, m_fail.y, m_fail.w, m_fail.h); let __mbt_aa_27904 = (cx, cy, 56.0, 56.0); let __mbt_aa_27905 : String = "mark must stay centered 56x56 on Failed frame 0"; if !(__mbt_aa_27903 == __mbt_aa_27904) { panic("assert_eq failed at splash_moment_wbtest.mbt:270" + ": " + __mbt_aa_27905) } }
   let fail_label = mbt_compat::opt_unwrap(mbt_compat::arr_iter(t_fail.words()).find_first(fn(w) { w.0.contains("still.fail's core stopped") }))
   let fail_gap = fail_label.2 - (m_fail.y + m_fail.h)
-  { let __mbt_aa_27871 = fail_gap >= 16.0; let __mbt_aa_27872 : String = "Failed text top must sit >=16pt below mark bottom, got \{mbt_compat::double_to_string(fail_gap)}"; if !(__mbt_aa_27871) { panic("assertion failed at splash_moment_wbtest.mbt:273: " + __mbt_aa_27872) } }
+  { let __mbt_aa_27906 = fail_gap >= 16.0; let __mbt_aa_27907 : String = "Failed text top must sit >=16pt below mark bottom, got \{mbt_compat::double_to_string(fail_gap)}"; if !(__mbt_aa_27906) { panic("assertion failed at splash_moment_wbtest.mbt:273: " + __mbt_aa_27907) } }
 
   // 4) Desktop (platform=0): unchanged — ground alone before splash_label_ms
   new_run()
   let src_desk = splash_src(signals::signal(false, same=fn(a, b) { a == b }))
   let t_desk = ui::Tester::new(fn(c) { view(c, src_desk) }, tree=app_tree(src_desk), w=1280.0, h=800.0, platform=0, loc="src/sfapp/splash_moment_wbtest.mbt:278:16-278:116@stillfail")
   t_desk.run_for(splash_side)
-  { let __mbt_aa_27873 = frame_bare.v; if !(__mbt_aa_27873) { panic("assertion failed at splash_moment_wbtest.mbt:280: expected true") } }
-  { let __mbt_aa_27874 = t_desk.drawn_shapes().length(); let __mbt_aa_27875 = 0; let __mbt_aa_27876 : String = "Desktop splash draws no shapes before splash_label_ms"; if !(__mbt_aa_27874 == __mbt_aa_27875) { panic("assert_eq failed at splash_moment_wbtest.mbt:281" + ": " + __mbt_aa_27876) } }
+  { let __mbt_aa_27908 = frame_bare.v; if !(__mbt_aa_27908) { panic("assertion failed at splash_moment_wbtest.mbt:280: expected true") } }
+  { let __mbt_aa_27909 = t_desk.drawn_shapes().length(); let __mbt_aa_27910 = 0; let __mbt_aa_27911 : String = "Desktop splash draws no shapes before splash_label_ms"; if !(__mbt_aa_27909 == __mbt_aa_27910) { panic("assert_eq failed at splash_moment_wbtest.mbt:281" + ": " + __mbt_aa_27911) } }
 }

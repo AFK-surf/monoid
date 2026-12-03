@@ -52,6 +52,8 @@ export type ConnectMode = "multi-session" | "single-session";
 /// AFK-surf/group (src/group: a member of it).
 export type ConnectKind = "slack" | "feishu" | "comma" | "group";
 
+export type ConnectBind = { runtime: Runtime; profile?: string; profiles?: string[]; model?: string; effort?: string };
+
 export type Connect = {
   id: string;
   kind: ConnectKind;
@@ -60,7 +62,10 @@ export type Connect = {
   /// single-session only: whether starting on a new thread needs an @mention (multi-session: always).
   requireMention: boolean;
   slack: { botName?: string; [key: string]: unknown };
-  bind: { runtime: Runtime; profile?: string; profiles?: string[]; model?: string; effort?: string };
+  bind: ConnectBind;
+  /// A Comma connect's Workers' own run (CMFT `/v1/connect`, comma/cmft.ts): absent, they run as `bind` says, as its
+  /// Routers always do.
+  workerBind?: ConnectBind;
   /// The workspace it was added in, whose chats its sessions are; absent: the home one.
   workspace?: string;
   /// One of another station whose chats run here (connects/remote.ts), not config.json's.
@@ -87,8 +92,6 @@ export type HubConfig = {
   warmMs: number;
   /// Maximum number of idle claude processes kept warm; any beyond this count are evicted immediately, oldest first.
   maxWarmClaude: number;
-  /// Maximum number of concurrent running turns across all sessions on this station; 0: unlimited.
-  maxConcurrentTurns: number;
   /// Chats idle this long, and done (auto archive), are archived by the station; 0: never.
   autoArchiveMs: number;
   /// How many conversations of each workspace, the most lately active, the auto archive leaves in the lists however long
@@ -123,6 +126,22 @@ const machineName = (name: string | undefined) => name?.replace(/（本机）$| 
 /// found (accounts/index.ts), which it runs besides those config.json names; none for one that runs no runtime (a
 /// provider of the automatic decisions alone: its models are not chat models). `allowed`: the models that check lets
 /// config.json name (`found` and opt-in ones such as Devin Fusion combinations, accounts/index.ts `allowedModels`).
+/// A connect's `bind` (or a Comma connect's `workerBind`) as config.json has it: its runtime (Claude if none), model,
+/// effort and the profile(s) its sessions keep to.
+function connectBindOf(bind: any): ConnectBind {
+  const bindProfiles: string[] = Array.isArray(bind.profiles)
+    ? [...new Set<string>(bind.profiles.filter((x: unknown): x is string => typeof x === "string" && x.trim() !== "").map((x: string) => x.trim()))]
+    : [];
+  const singleProfile = nonEmpty(bind.profile) ?? (bindProfiles.length === 1 ? bindProfiles[0] : undefined);
+  return {
+    runtime: runtimeKind(bind.runtime) ?? "claude",
+    profile: singleProfile,
+    ...(bindProfiles.length > 0 ? { profiles: bindProfiles } : singleProfile !== undefined ? { profiles: [singleProfile] } : {}),
+    model: nonEmpty(bind.model),
+    effort: nonEmpty(bind.effort),
+  };
+}
+
 export function hubConfig(
   raw: any,
   dataDir: string,
@@ -267,25 +286,17 @@ export function hubConfig(
   });
   const connects: Connect[] = (Array.isArray(raw?.connects) ? raw.connects : []).map((c: any): Connect => {
     const mode: ConnectMode = c.mode === "single-session" ? "single-session" : "multi-session";
-    const bind = c.bind ?? {};
-    const bindProfiles: string[] = Array.isArray(bind.profiles)
-      ? [...new Set<string>(bind.profiles.filter((x: unknown): x is string => typeof x === "string" && x.trim() !== "").map((x: string) => x.trim()))]
-      : [];
-    const singleProfile = nonEmpty(bind.profile) ?? (bindProfiles.length === 1 ? bindProfiles[0] : undefined);
+    const kind: ConnectKind = c.kind === "feishu" || c.kind === "comma" || c.kind === "group" ? c.kind : "slack";
+    const workerBind = kind === "comma" && c.workerBind !== null && typeof c.workerBind === "object" ? connectBindOf(c.workerBind) : undefined;
     return {
       id: c.id,
-      kind: c.kind === "feishu" || c.kind === "comma" || c.kind === "group" ? c.kind : "slack",
+      kind,
       enabled: c.enabled !== false,
       mode,
       requireMention: mode === "multi-session" ? true : c.requireMention !== false,
       slack: { ...(c.slack ?? {}), botName: nonEmpty(c.slack?.botName) },
-      bind: {
-        runtime: runtimeKind(bind.runtime) ?? "claude",
-        profile: singleProfile,
-        ...(bindProfiles.length > 0 ? { profiles: bindProfiles } : singleProfile !== undefined ? { profiles: [singleProfile] } : {}),
-        model: nonEmpty(bind.model),
-        effort: nonEmpty(bind.effort),
-      },
+      bind: connectBindOf(c.bind ?? {}),
+      ...(workerBind !== undefined ? { workerBind } : {}),
       ...(nonEmpty(c.workspace) !== undefined ? { workspace: nonEmpty(c.workspace) } : {}),
     };
   });
@@ -301,7 +312,6 @@ export function hubConfig(
     automaticDecisions: { completion: { enabled: completion.enabled === true, model: str(completion.model) ?? null } },
     warmMs: Math.trunc((typeof raw?.warmMinutes === "number" ? raw.warmMinutes : 30) * 60_000),
     maxWarmClaude: typeof raw?.maxWarmClaude === "number" ? raw.maxWarmClaude : 4,
-    maxConcurrentTurns: typeof raw?.maxConcurrentTurns === "number" && Number.isFinite(raw.maxConcurrentTurns) ? Math.max(0, Math.trunc(raw.maxConcurrentTurns)) : 0,
     autoArchiveMs: Math.trunc(Math.max(0, typeof raw?.autoArchiveDays === "number" ? raw.autoArchiveDays : 1) * 86_400_000),
     autoArchiveKeep: typeof raw?.autoArchiveKeep === "number" && Number.isFinite(raw.autoArchiveKeep) ? Math.max(0, Math.trunc(raw.autoArchiveKeep)) : 20,
     slackArchiveMs: Math.trunc(Math.max(0, typeof raw?.slackArchiveDays === "number" ? raw.slackArchiveDays : 3) * 86_400_000),
