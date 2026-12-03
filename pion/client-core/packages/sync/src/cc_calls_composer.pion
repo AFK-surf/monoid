@@ -272,7 +272,15 @@ fn ClientCore::call_composer_take(self : ClientCore, req : protocol::CoreRequest
     None => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "bad_params", message: "missing key" }))
   }
   let st_opt = proto_str(params, "station")
-  return Some(protocol::CoreEvent::Ok(id, self.composers.take(key, station=st_opt, lang=self.lang), None))
+  // (a new chat's files go up to the station its message goes to now: `#toward`)
+  let down = match st_opt {
+    Some(st) => {
+      self.composer_toward(key, st)
+      self.station_down(st)
+    }
+    None => false
+  }
+  return Some(protocol::CoreEvent::Ok(id, self.composers.take(key, station=st_opt, lang=self.lang, station_down=down), None))
   self.router.handle(req)
 }
 
@@ -290,8 +298,14 @@ fn ClientCore::call_composer_add(self : ClientCore, req : protocol::CoreRequest,
     Some(base_codec::Json::Arr(xs)) => xs
     _ => []
   }
-  match self.composers.add(key, st, files, bytes=bytes) {
-    Ok(v) => return Some(protocol::CoreEvent::Ok(id, base_codec::json_obj([("version", base_codec::json_int(v))]), None))
+  // (a new chat's, or one added while its station is down, waits here: `#waitsFor`)
+  let wait = self.composer_waits_for(key, st)
+  let sources : Array[(String, Bytes)] = []
+  match self.composers.add(key, st, files, bytes=bytes, wait=wait, sources=sources, lang=self.lang) {
+    Ok(v) => {
+      self.composer_added(key, st, sources, wait)
+      return Some(protocol::CoreEvent::Ok(id, base_codec::json_obj([("version", base_codec::json_int(v))]), None))
+    }
     Err(msg) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "unsupported", message: msg }))
   }
 }
@@ -402,6 +416,8 @@ fn ClientCore::call_composer_remove(self : ClientCore, req : protocol::CoreReque
     None => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "bad_params", message: "missing id" }))
   }
   let v = self.composers.remove(key, fid)
+  // (nothing more of it kept: `remove`'s `release`)
+  self.composer_release([fid])
   return Some(protocol::CoreEvent::Ok(id, base_codec::json_obj([("version", base_codec::json_int(v))]), None))
   self.router.handle(req)
 }

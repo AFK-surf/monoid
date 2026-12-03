@@ -6,12 +6,19 @@
 // dialled with other ways than it now has is dialled again, and every station this dialled that is no longer
 // listed (taken out, its workspace left or revoked) is let go. What this dialled is `sess.autodialed`;
 // stations a host connected itself (`station.connect`, `sess.desired_mesh_stations`) are never let go here.
+// The stations of a workspace not in view, where the device follows the others too, wait OTHER_WORKSPACE_DELAY_MS
+// behind those of the one in view before they are dialed (`link.ts` `Links.reconcile`'s `#waiting`, `sync.ts`
+// `#later`); switched to, a workspace's wait ends at once. A link whose station's own relays or ways turned off
+// changed, as its stations keep them (`views/ways-stations.ts` `keep`, else the workspace's view), is told them at once
+// (`mesh.setWays`), not dialled again (`retune_station_ways`).
 // Off on a loopback test cloud (no mesh there).
 
 import "base_codec"
 import "effect"
 import "sql"
 import "store"
+import "sync"
+import "views"
 
 fn autodial_enabled(sess : RuntimeSession) -> Bool {
   !sess.stopped && !is_loopback_http_url(sess.origin)
@@ -83,13 +90,35 @@ fn reconcile_station_autodial(sess : RuntimeSession) -> Int {
     let (theirs, off) = workspace_ways(sess, t.workspace)
     let sig = autodial_sig(t.peer_id, t.relays, theirs, off)
     match (sess.mesh_transports.get(canon), sess.autodialed.get(canon)) {
-      (Some(_), Some(was)) => if was == sig { continue } else { let_go_autodialed(sess, canon) }
+      (Some(ctrl), Some(was)) => if was == sig {
+        continue
+      } else if autodial_same_link(was, sig) {
+        // (only its ways moved: told them, `mesh.setWays`, not dialled again)
+        ctrl.set_ways(theirs, off)
+        sess.autodialed.set(canon, sig)
+        continue
+      } else {
+        let_go_autodialed(sess, canon)
+      }
       (Some(_), None) => continue
       _ => ()
     }
+    // (behind the workspace in view, where the device follows the others too: dialed a while later, `#later`)
+    if autodial_later(sess, t.workspace) {
+      autodial_wait(sess, t, canon)
+      continue
+    }
+    sess.autodial_waiting.remove(canon)
     runtime_attach_mesh_station(sess, t.workspace, canon, t.peer_id, t.relays)
     sess.autodialed.set(canon, sig)
     dialled += 1
+  }
+  // (one waiting that is no longer listed waits for nothing)
+  let waiting = sess.autodial_waiting.keys()
+  for i in 0..<waiting.length() {
+    if wanted.get(waiting[i]).is_none() {
+      sess.autodial_waiting.remove(waiting[i])
+    }
   }
   if dialled > 0 {
     let _ = sess.core.membership.persist_station_bindings(sess.db)
@@ -101,6 +130,95 @@ fn reconcile_station_autodial(sess : RuntimeSession) -> Int {
     let _ = drain_and_emit(sess)
   }
   dialled
+}
+
+/// Whether two of what stations are dialled with name the same link (its endpoint and the mesh's relays), only its own
+/// relays or the ways turned off for it differing.
+fn autodial_same_link(was : String, now : String) -> Bool {
+  let a = was.split("\n")
+  let b = now.split("\n")
+  a.length() >= 2 && b.length() >= 2 && a[0] == b[0] && a[1] == b[1]
+}
+
+/// Whether `ws`'s stations wait behind the workspace in view (`sync.ts` `#later`): the device follows the others too
+/// (`prefs.otherWorkspaces` not `"off"`) and the one in view (`prefs.workspace`, else the core's) is another the account
+/// links.
+fn autodial_later(sess : RuntimeSession, ws : String) -> Bool {
+  let prefs = match store::get_device_prefs(sess.db) {
+    sql::SqlResult::Ok(p) => p
+    sql::SqlResult::Err(_) => base_codec::json_obj([])
+  }
+  let other_on = match base_codec::json_get(prefs, "otherWorkspaces") {
+    Some(base_codec::Json::Str("off")) => false
+    _ => true
+  }
+  let in_view = match base_codec::json_get(prefs, "workspace") {
+    Some(base_codec::Json::Str(w)) => if w.length() > 0 { w } else { sess.core.workspace }
+    _ => sess.core.workspace
+  }
+  views::workspace_later(other_on, in_view, sess.core.linked_workspaces().contains(in_view), ws)
+}
+
+/// Station `t` dialed `OTHER_WORKSPACE_DELAY_MS` from now, where it is still listed, not linked and its wait is the
+/// latest then (`link.ts` `#waiting`).
+fn autodial_wait(sess : RuntimeSession, t : sync::AutodialTarget, canon : String) -> Unit {
+  if sess.autodial_waiting.get(canon).is_some() {
+    return
+  }
+  sess.autodial_wait_turn += 1
+  let turn = sess.autodial_wait_turn
+  sess.autodial_waiting.set(canon, turn)
+  let _ = sess.core.rt.fork_quiet_named("autodial-later:" + canon, fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+    // timer: a bounded wait behind the workspace in view as the device starts (`OTHER_WORKSPACE_DELAY_MS`)
+    effect::sleep_k(views::OTHER_WORKSPACE_DELAY_MS, fn(_ex : effect::Exit[Unit]) -> Unit {
+      fk(effect::Exit::Succeeded(()))
+      if sess.autodial_waiting.get(canon) != Some(turn) {
+        return
+      }
+      sess.autodial_waiting.remove(canon)
+      if !autodial_enabled(sess) || sess.mesh_transports.get(canon).is_some() || sess.desired_mesh_stations.get(canon).is_some() {
+        return
+      }
+      let (theirs, off) = workspace_ways(sess, t.workspace)
+      runtime_attach_mesh_station(sess, t.workspace, canon, t.peer_id, t.relays)
+      sess.autodialed.set(canon, autodial_sig(t.peer_id, t.relays, theirs, off))
+      let _ = sess.core.membership.persist_station_bindings(sess.db)
+      sess.desired_live_sync = true
+      if !sess.live_sync_enabled {
+        sess.live_sync_enabled = true
+        sess.core.start()
+      }
+      let _ = drain_and_emit(sess)
+    })
+  })
+}
+
+/// A workspace's ways as its stations keep them moved (`views/ways-stations.ts` `keep`): every mesh link to one of its
+/// stations told them at once (`mesh.setWays`), those this dialled noted as dialled with them.
+fn retune_station_ways(sess : RuntimeSession) -> Unit {
+  let addrs = sess.mesh_transports.keys()
+  for i in 0..<addrs.length() {
+    let addr = addrs[i]
+    let ws = sess.core.membership.station_workspace(addr, fallback_ws="")
+    if ws.length() == 0 {
+      continue
+    }
+    let (theirs, off) = workspace_ways(sess, ws)
+    match sess.mesh_transports.get(addr) {
+      Some(ctrl) => ctrl.set_ways(theirs, off)
+      None => ()
+    }
+    match sess.autodialed.get(addr) {
+      Some(was) => {
+        let parts = was.split("\n")
+        if parts.length() >= 2 {
+          let relays = if parts[1].length() == 0 { [] } else { parts[1].split(" ") }
+          sess.autodialed.set(addr, autodial_sig(parts[0], relays, theirs, off))
+        }
+      }
+      None => ()
+    }
+  }
 }
 
 /// Read each linked workspace's view after a `/v1/me` (`sync/cloud.ts` `refreshAccount`): one read a
@@ -127,9 +245,20 @@ fn read_linked_workspaces(sess : RuntimeSession) -> Unit {
   }
 }
 
-/// A workspace's own relays and the ways it turned off, as its cloud view keeps them (`sync/cloud.ts`
-/// `workspaceRelays`, `workspaceOff`): what a link to one of its stations is dialled with besides the mesh's.
+/// A workspace's own relays and the ways it turned off, as its stations keep them (`views/ways-stations.ts`
+/// `keptWays`), else as its cloud view keeps them (`sync/cloud.ts` `workspaceRelays`, `workspaceOff`): what a link to
+/// one of its stations is dialled with besides the mesh's.
 fn workspace_ways(sess : RuntimeSession, ws : String) -> (Array[String], Array[String]) {
+  match sess.core.kept_ways(ws) {
+    Some(k) => {
+      let relays : Array[String] = []
+      for i in 0..<k.relays.length() {
+        relays.push(k.relays[i].url)
+      }
+      return (relays, k.off)
+    }
+    None => ()
+  }
   let strs = fn(j : base_codec::Json, key : String) -> Array[String] {
     let out : Array[String] = []
     match base_codec::json_get(j, key) {

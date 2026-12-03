@@ -8,8 +8,10 @@
 // while the workspace is the account's and let go of with it (its `workspace_pref` rows dropped). The view goes by it
 // before `/v1/me`. Every read of a station goes over its mounted transport and is taken only while the account, the
 // station's readability and its workspace's `authGen` stand (`station_get_k`).
-// Not here yet: the mesh retuned to the ways kept (`mesh.setWays`; the runtime's autodial goes by the workspace's view)
-// and `workspace.setRelays` / `workspace.setWay` made on a station (they go to the cloud, `ops_screen_cloud.pion`).
+// The ways kept are what the runtime dials a workspace's stations with, each link told them at once as they move
+// (`core_runtime` `retune_station_ways`, `mesh.setWays`). `workspace.setRelays` / `workspace.setWay` (`run`) are made
+// on a station of the workspace that keeps them, the first reached that answers, which tells the others; where none
+// does (all from before, or none reached), on still.fail cloud as before (`ops_screen_cloud.pion`).
 
 import "base_codec"
 import "protocol"
@@ -248,4 +250,89 @@ fn ClientCore::evaluate_workspace_ways_topic(self : ClientCore, id : Int64, topi
     self.lang,
   )
   Some(protocol::CoreEvent::Value(id, views::workspace_ways_json(rows, n_off, label, self.agy_file_input(ws)), None))
+}
+
+/// `run`: `workspace.setRelays` / `workspace.setWay` made on the first station of the workspace reached that keeps its
+/// ways (`POST /ways`), what it answers kept; refused for what was asked (a 4xx but a station from before), said as it
+/// is; one that did not answer, the next asked, none answering said so, as a change made on the cloud alone would not
+/// reach the stations that keep them; where none keeps them, on still.fail cloud. Answered later.
+fn ClientCore::call_ways_set(self : ClientCore, id : Int64, call_name : String, params : base_codec::Json) -> Option[protocol::CoreEvent] {
+  let ws = match base_codec::json_get(params, "workspace") {
+    Some(base_codec::Json::Str(w)) => w
+    _ => ""
+  }
+  // (not said of a workspace: refused as the cloud's operation refuses it)
+  if ws.length() == 0 {
+    return match self.call_station_op(id, call_name, params) {
+      Some(answer) => answer
+      None => Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "bad_params", message: "missing workspace" }))
+    }
+  }
+  let body = if call_name == "workspace.setRelays" {
+    let relays = match base_codec::json_get(params, "relays") {
+      Some(base_codec::Json::Arr(xs)) => base_codec::json_arr(xs)
+      _ => base_codec::json_arr([])
+    }
+    base_codec::json_obj([("relays", relays)])
+  } else {
+    let field = fn(k : String) -> base_codec::Json {
+      match base_codec::json_get(params, k) { Some(v) => v; None => base_codec::json_null() }
+    }
+    base_codec::json_obj([("way", field("way")), ("on", field("on"))])
+  }
+  let reached : Array[String] = []
+  let listed = list_workspace_stations(self.db, ws)
+  for i in 0..<listed.length() {
+    let address = ws + "/" + listed[i].id
+    if listed[i].id.length() > 0 && self.stars_reached(address) {
+      reached.push(address)
+    }
+  }
+  let lost : Array[protocol::CoreError] = []
+  let ask : Array[(Int) -> Unit] = []
+  ask.push(fn(i : Int) -> Unit {
+    if i >= reached.length() {
+      if lost.length() > 0 {
+        self.reply_later(protocol::CoreEvent::Err(id, lost[0]))
+        return
+      }
+      // (none keeps them: on still.fail cloud, as before)
+      match self.call_station_op(id, call_name, params) {
+        Some(Some(ev)) => self.reply_later(ev)
+        _ => ()
+      }
+      return
+    }
+    let address = reached[i]
+    let sent = self.station_send_k(address, "POST", "/ways", body, "ways-set", fn(got : StationGot) -> Unit {
+      match got {
+        StationGot::Answered(status, said) =>
+        if status >= 200 && status < 300 {
+          match views::kept_ways_of(said) {
+            Some(kept) => self.ways_keep(ws, kept)
+            None => ()
+          }
+          self.reply_later(protocol::CoreEvent::Ok(id, said, None))
+        } else if status >= 400 && status < 500 && status != 404 {
+          self.reply_later(protocol::CoreEvent::Err(id, self.station_refusal(status, said)))
+        } else {
+          if status != 404 {
+            lost.clear()
+            lost.push(self.station_refusal(status, said))
+          }
+          (ask[0])(i + 1)
+        }
+        StationGot::NotAnswered(why) => {
+          lost.clear()
+          lost.push(protocol::CoreError::{ code: "mesh", message: why })
+          (ask[0])(i + 1)
+        }
+      }
+    })
+    if !sent {
+      (ask[0])(i + 1)
+    }
+  })
+  (ask[0])(0)
+  None
 }

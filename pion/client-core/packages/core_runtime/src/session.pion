@@ -45,6 +45,10 @@ struct RuntimeSession {
   /// The stations linked because the cloud lists them (`station_autodial.pion`), by what they were dialled
   /// with; `station.connect`'s are in `desired_mesh_stations` instead.
   autodialed : Map[String, String]
+  /// The stations of workspaces not in view waiting `OTHER_WORKSPACE_DELAY_MS` to be dialed, by the turn they wait in
+  /// (`link.ts` `#waiting`): a wait whose turn moved on dials nothing.
+  autodial_waiting : Map[String, Int]
+  mut autodial_wait_turn : Int
   /// The workspaces whose `/v1/workspaces/<ws>` is being read after a `/v1/me`, as `<session_gen>|<ws>` (`station_autodial.pion`).
   ws_detail_inflight : Map[String, Bool]
   inflight_ws_confirm : Map[String, Bool]
@@ -298,6 +302,8 @@ fn new_runtime_session(
     mesh_transports: Map::new(),
     desired_mesh_stations: Map::new(),
     autodialed: Map::new(),
+    autodial_waiting: Map::new(),
+    autodial_wait_turn: 0,
     ws_detail_inflight: Map::new(),
     inflight_ws_confirm: Map::new(),
     pending_live_ws_replay_seq: Map::new(),

@@ -86,6 +86,9 @@ pub let KEPT_SAVED_PUT : String = "INSERT OR REPLACE INTO saved (id, at, size, t
 pub let KEPT_DOWNLOADS : String = "SELECT json FROM download ORDER BY rowid"
 pub let KEPT_DOWNLOAD_PUT : String = "INSERT OR REPLACE INTO download (id, json) VALUES (?, ?)"
 pub let KEPT_DOWNLOAD_DROP : String = "DELETE FROM download WHERE id = ?"
+pub let KEPT_UPLOAD_PUT : String = "INSERT OR REPLACE INTO upload (id, json, at) VALUES (?, ?, ?)"
+pub let KEPT_UPLOAD_OF : String = "SELECT json FROM upload WHERE id = ?"
+pub let KEPT_UPLOAD_DROP : String = "DELETE FROM upload WHERE id = ?"
 pub let KEPT_ORIGIN_PUT : String = "INSERT OR REPLACE INTO origin (id, json) VALUES (?, ?)"
 pub let KEPT_ORIGIN_OF : String = "SELECT json FROM origin WHERE id = ?"
 pub let KEPT_IDS_BETWEEN : String = "SELECT id FROM kept WHERE id > ? AND id < ?"
@@ -104,6 +107,11 @@ pub fn chat_kept_id(station : String, key : String, name : String) -> String {
 /// A file sent up from here, among those kept (`sentKeptId`).
 pub fn sent_kept_id(station : String, name : String) -> String {
   "sent\n" + station + "\n" + name
+}
+
+/// A file going up with a message, kept whole on the device while it waits or goes (`outboxKeptId`).
+pub fn outbox_kept_id(id : String) -> String {
+  "outbox\n" + id
 }
 
 pub struct DriveKept {
@@ -875,4 +883,39 @@ pub fn DriveKept::forget_station_k(self : DriveKept, st : String, k : () -> Unit
     }
   }
   self.drop_all_k(db, ids, 0, k)
+}
+
+/// What is said of the file going up as upload `id` (`noteUpload`): where it goes, its name, size and type, and once it
+/// is up what its station said of it (`done`).
+pub fn DriveKept::note_upload(self : DriveKept, id : String, value : base_codec::Json) -> Unit {
+  match self.sql {
+    Some(db) => kept_run(db, KEPT_UPLOAD_PUT, [kj_str(id), kj_str(base_codec::json_stringify(value)), kj_int((self.now)())])
+    None => ()
+  }
+}
+
+/// What is written down of the file going up as upload `id` (`uploadNoted`), or None.
+pub fn DriveKept::upload_noted(self : DriveKept, id : String) -> Option[base_codec::Json] {
+  match self.sql {
+    None => None
+    Some(db) => {
+      let rows = kept_rows(db, KEPT_UPLOAD_OF, [kj_str(id)])
+      if rows.length() == 0 {
+        return None
+      }
+      match base_codec::json_parse(sql::col_text(rows[0], 0)) {
+        base_codec::JsonParseResult::Ok(j) => Some(j)
+        base_codec::JsonParseResult::Err(_) => None
+      }
+    }
+  }
+}
+
+/// The file going up as upload `id` no longer written down, and its bytes kept for its message let go (`dropUpload`).
+pub fn DriveKept::drop_upload_k(self : DriveKept, id : String, k : () -> Unit) -> Unit {
+  match self.sql {
+    Some(db) => kept_run(db, KEPT_UPLOAD_DROP, [kj_str(id)])
+    None => ()
+  }
+  self.forget_k(outbox_kept_id(id), k)
 }
