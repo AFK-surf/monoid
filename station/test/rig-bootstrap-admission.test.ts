@@ -21,9 +21,10 @@ import { bodiesSyncWith, personSyncWith } from "../src/mesh/person-sync.ts";
 import { personChainsOf } from "../src/mesh/serve.ts";
 import { wall } from "../src/ops/fibers.ts";
 import { Rig } from "../src/rig/module.ts";
+import { RIG_ADD_NEEDS_PIN } from "../src/rig/grants.ts";
 import { RigAdds } from "../src/rigs/adds.ts";
-import { RigOutbox } from "../src/rigs/carry.ts";
-import { chainForRigAdd, enqueueRigAddRecovery } from "../src/rigs/module.ts";
+import { RigOutbox, isTransientRigRefusal } from "../src/rigs/carry.ts";
+import { RigMeetLoop, chainForRigAdd, enqueueRigAddRecovery } from "../src/rigs/module.ts";
 import { Log, WS, WS2, type Key, bring, ed, handover, signed as signEntry, station, world } from "./lock-moved-world.ts";
 import { memoryMesh } from "./memory-mesh.ts";
 
@@ -149,7 +150,7 @@ test("mixed-mode rig joining a moved workspace accepts rig.proof, rig.added, and
       const forgedAdd = says("add", addBody, ed());
       await assert.rejects(
         g1Call(rigKey, WS, { method: "rig.added", signed: forgedAdd, chain: w.alice.entries }),
-        (e: unknown) => e instanceof Refused && /not on this rig's person's own lock/.test(e.message),
+        (e: unknown) => e instanceof Refused && e.message === RIG_ADD_NEEDS_PIN,
       );
       assert.deepEqual(await g1Call(rigKey, WS, { method: "rig.proof" }), { add: null }, "forged add never persisted");
       assert.deepEqual(await g1Call(rigKey, WS, { method: "rig.added", signed: signedAdd, chain: w.alice.entries }), { ok: true });
@@ -743,9 +744,14 @@ test("enqueueRigAddRecovery selects matching owner personal lock across multiple
       // Before workspace lock is pinned, outer workspace-key `wsSigned` is NOT exposed as proof yet.
       assert.deepEqual(await g1Call(rigKey, WS, { method: "rig.proof" }), { add: null }, "unverified outer add stays held until workspace lock is pinned");
 
-      // Now the rig pins the workspace lock `[w.first, addS3]` (where third station `s3` is a member of the workspace
-      // lock, NOT `g1`): pending workspace-key `wsSigned` is verified via `addRefusal` and promoted automatically, so
-      // an offline third station (`s3`) coming online later dials `rig.proof` over real mesh and accepts the rig!
+      // Now test the FULL production third-station recovery sequence (Astra #3):
+      // 1. Third station `s3` comes online BEFORE the rig pins its workspace lock & promotes its proof.
+      // 2. `s3`'s production `RigMeetLoop` runs `look()`, calls `rig.proof` over real memory mesh, gets `{ add: null }`,
+      //    and schedules a retry (WITHOUT leaving `s3` stuck in `asked`).
+      // 3. The rig then pins `[w.first, s3Entry]`, promoting `wsSigned` via `addRefusal`.
+      // 4. When the scheduled retry fires (zero restart!), `s3`'s `RigMeetLoop` automatically re-dials `rig.proof`,
+      //    vouches the rig, and completes `rig.describe`.
+      // 5. Meanwhile, a normal post-pin workspace peer attempting to overwrite proof with an unauthorized key is REFUSED!
       const s3Ep = await bind();
       const s3Key = s3Ep.id();
       const s3Entry = signEntry(
@@ -753,8 +759,6 @@ test("enqueueRigAddRecovery selects matching owner personal lock across multiple
         w.alice.app.signer,
       );
       rigCloud.state!.joined![0]!.peers.push({ id: s3Key, name: "peer-s3" });
-      rigCloud.takeLock([w.first, s3Entry], WS);
-      // Update rig's joined peer list to include `s3` so `s3` is in `rigCloud`'s roster.
       const s3Dir = mkdtempSync(join(tmpdir(), "rig-rec-s3-"));
       try {
         writeState(s3Dir, {
@@ -775,13 +779,53 @@ test("enqueueRigAddRecovery selects matching owner personal lock across multiple
         s3Cloud.peersCurrent = true;
         const s3Db = new DatabaseSync(":memory:");
         const s3Adds = new RigAdds({ db: s3Db, cloud: s3Cloud, chain: (g) => personChainsOf(s3Cloud).kept(g), now: () => NOW });
+        s3Cloud.rigVouched = (ws, r) => s3Adds.holds(ws, r);
         const s3Call = peerCall(s3Ep, s3Cloud, (id) => ({ id, relays: [], addrs: [] }));
+        const scheduledRetries: (() => void)[] = [];
+        let s3Described = false;
+        let s3NoProofCount = 0;
+        const s3Meet = new RigMeetLoop({
+          cloud: s3Cloud,
+          adds: s3Adds,
+          ask: (r, req) => s3Call(r, WS, req),
+          after: (_ms, f) => {
+            scheduledRetries.push(f);
+            return () => {};
+          },
+          onDescribed: () => { s3Described = true; },
+          onDescribeRefused: () => {},
+          onUnreached: () => {},
+          onNoProof: () => { s3NoProofCount++; },
+          onForget: () => {},
+        });
         try {
-          const gotProof = await s3Call(rigKey, WS, { method: "rig.proof" });
-          assert.equal(gotProof.add?.sig.key, wsSigned.sig.key, "third station receives promoted workspace-key proof over real mesh");
-          assert.equal(s3Adds.take(WS, rigMeta, gotProof.add), null, "third station accepts promoted rig.proof");
-          assert.equal(s3Adds.holds(WS, rigMeta), true, "third station vouches rig from promoted proof");
+          // Step 1: s3 comes online BEFORE rig pins lock -> gets `{ add: null }` and schedules retry!
+          s3Meet.look();
+          for (let i = 0; i < 40 && scheduledRetries.length === 0; i++) await new Promise((r) => setTimeout(r, 10));
+          assert.equal(s3NoProofCount, 1, "s3 initially saw empty proof while rig was still unpinned");
+          assert.equal(scheduledRetries.length, 1, "s3 RigMeetLoop scheduled automatic proof retry");
+          assert.equal(s3Adds.holds(WS, rigMeta), false);
+
+          // Step 2: Rig pins workspace lock -> pending `wsSigned` promotes automatically!
+          rigCloud.takeLock([w.first, s3Entry], WS);
+
+          // Step 3: Scheduled retry fires on s3 (no restart!) -> s3 fetches promoted proof, vouches rig, and describes it!
+          scheduledRetries.shift()!();
+          for (let i = 0; i < 40 && !s3Described; i++) await new Promise((r) => setTimeout(r, 10));
+          assert.equal(s3Adds.holds(WS, rigMeta), true, "third station automatically vouched rig after retry without restart");
+          assert.equal(s3Described, true, "third station completed rig.describe after vouching");
+
+          // Step 4 (Astra #2): Post-pin normal workspace peer sending unauthorized `rig.added` MUST be refused and
+          // MUST NOT overwrite the valid proof!
+          const forgedPostPin = says("add", addBody, ed());
+          await assert.rejects(
+            s3Call(rigKey, WS, { method: "rig.added", signed: forgedPostPin }),
+            /does not know as that member's own/,
+            "normal post-pin peer cannot overwrite proof with unauthorized signer",
+          );
+          assert.equal((await s3Call(rigKey, WS, { method: "rig.proof" })).add?.sig.key, wsSigned.sig.key, "valid proof intact after unauthorized post-pin rig.added");
         } finally {
+          s3Meet.close();
           s3Call.close?.();
         }
       } finally {
@@ -851,20 +895,48 @@ test("legacy pin-less rig_adds permanently refused by unpinned rig clears via dr
         db,
         (r, req) => g1Call(r, WS, req),
         () => {},
-        (ws, rig, kind, body) => {
-          if (kind === "added" && adds.dropIfMatches(ws, rig, body?.signed)) dropped = true;
+        (ws, rig, kind, body, errMsg) => {
+          if (
+            kind === "added"
+            && errMsg === RIG_ADD_NEEDS_PIN
+            && (body?.pin === undefined || body?.pin === null)
+            && adds.dropIfMatches(ws, rig, body?.signed, true)
+          ) {
+            dropped = true;
+          }
         },
       );
       assert.equal(enqueueRigAddRecovery(WS, rigMeta, adds, outbox, g1Cloud), true);
-      assert.equal(await outbox.flush(WS, rigKey), true, "permanent refusal drains outbox row");
-      assert.equal(dropped, true, "onRefused dropped undeliverable legacy pin-less rig_adds row");
+      assert.equal(await outbox.flush(WS, rigKey), true, "RIG_ADD_NEEDS_PIN drains outbox row");
+      assert.equal(dropped, true, "onRefused dropped undeliverable legacy pin-less rig_adds row on RIG_ADD_NEEDS_PIN");
       assert.equal(adds.holds(WS, rigMeta), false, "vouched flips to false so owner sees re-vouch UI");
 
-      // Guard: dropIfMatches MUST NOT drop a newer re-vouched entry!
-      const freshWsSigned = says("add", { ...addBody, at: NOW + 10 }, w.alice.app.signer);
-      const freshPin = says("add", { ...addBody, at: NOW + 10 }, aliceRigLog.app.key);
-      assert.equal(adds.take(WS, rigMeta, freshWsSigned, freshPin), null);
-      assert.equal(adds.dropIfMatches(WS, rigKey, wsSigned), false, "stale refusal must never drop newer re-vouch");
+      // Guard 1 (Astra #4): if the SAME `signed` already had a `pin` added, `dropIfMatches(..., true)` MUST NOT drop it!
+      const freshPin = says("add", addBody, aliceRigLog.app.key);
+      assert.equal(adds.take(WS, rigMeta, wsSigned, freshPin), null);
+      assert.equal(adds.dropIfMatches(WS, rigKey, wsSigned, true), false, "stale refusal must NEVER drop same signed once pin is present");
+      assert.equal(adds.holds(WS, rigMeta), true);
+      assert.ok(adds.getPin(WS, rigKey) !== null, "pin preserved");
+
+      // Guard 2 (Opus P1): rolling-upgrade refusal (`a rig does not serve outside workspaces`) and launcher handover
+      // refusal (`this rig is stopping: ask again once it is back`) MUST NEVER delete owner-signed `rig_adds`!
+      assert.equal(isTransientRigRefusal("this rig is stopping: ask again once it is back"), true, "handover refusal is transient");
+      assert.equal(isTransientRigRefusal("the rig is starting"), true, "rig starting refusal is transient");
+      assert.equal(adds.take(WS, rigMeta, wsSigned, null), null);
+      let droppedOnOldRig = false;
+      const oldRigOutbox = new RigOutbox(
+        db,
+        async () => { throw new Refused("a rig does not serve outside workspaces"); },
+        () => {},
+        (ws, rig, kind, body, errMsg) => {
+          if (kind === "added" && errMsg === RIG_ADD_NEEDS_PIN && (body?.pin == null) && adds.dropIfMatches(ws, rig, body?.signed, true)) {
+            droppedOnOldRig = true;
+          }
+        },
+      );
+      oldRigOutbox.queue(WS, rigKey, "added", { signed: wsSigned });
+      assert.equal(await oldRigOutbox.flush(WS, rigKey), true);
+      assert.equal(droppedOnOldRig, false, "old pre-fix rig refusal during rolling upgrade MUST NOT delete rig_adds");
       assert.equal(adds.holds(WS, rigMeta), true);
     } finally {
       g1Call.close?.();
@@ -960,4 +1032,55 @@ test("6-hop transitive admin delegation chain converges in a single personSyncWi
     rmSync(g1Dir, { recursive: true, force: true });
     rmSync(rigDir, { recursive: true, force: true });
   }
+});
+
+test("bodiesSyncWith re-offers incomplete earlier chunk when a second chunk binds its author (2-chunk out-of-order sync)", async () => {
+  const peerKey = ed().hex;
+  // Construct 2 chunks (using >512 KiB total so chunkBodiesForOffer produces 2 batches):
+  // chunk 0 has a body whose author is only bound when chunk 1 arrives!
+  const bodiesMap = new Map<string, unknown>();
+  const pad = "x".repeat(12_000);
+  bodiesMap.set("admin-station", { kind: "station", key: peerKey, pad, needsAdmin: true });
+  for (let i = 0; i < 45; i++) bodiesMap.set(`filler-${i}`, { kind: "filler", i, pad });
+  bodiesMap.set("bind-admin", { kind: "member", role: "admin", pad, bindsAdmin: true });
+  const fakeCloud = {
+    home: () => WS,
+    chain: () => ({ state: { head: "h" } }),
+    bodies: () => ({ all: () => bodiesMap, has: () => true }),
+    givenTo: () => "all" as const,
+    takeBodies: () => ({ taken: 0 }),
+  } as unknown as Cloud;
+
+  let adminBound = false;
+  const accepted = new Set<string>();
+  let offerCalls = 0;
+  await bodiesSyncWith(
+    fakeCloud,
+    async (_peer, _ws, req) => {
+      if (req.method === "lock.bodies.kept") return { hashes: [] };
+      if (req.method === "lock.bodies.offer") {
+        offerCalls++;
+        let taken = 0;
+        for (const b of req.bodies as any[]) {
+          if (b.bindsAdmin) {
+            adminBound = true;
+            if (!accepted.has("bind-admin")) { accepted.add("bind-admin"); taken++; }
+          } else if (b.needsAdmin) {
+            if (adminBound && !accepted.has("admin-station")) { accepted.add("admin-station"); taken++; }
+          } else {
+            const k = `filler-${b.i}`;
+            if (!accepted.has(k)) { accepted.add(k); taken++; }
+          }
+        }
+        return { taken };
+      }
+      throw new Error(`unexpected ${req.method}`);
+    },
+    peerKey,
+    WS,
+  );
+  assert.equal(adminBound, true);
+  assert.equal(accepted.has("admin-station"), true, "earlier incomplete chunk MUST be re-offered after chunk 2 binds its admin");
+  assert.equal(accepted.size, bodiesMap.size, "all bodies across both chunks converged in a single bodiesSyncWith call");
+  assert.equal(offerCalls, 3, "pass 0 sends chunk 0 + chunk 1; pass 1 re-offers incomplete chunk 0");
 });

@@ -842,7 +842,21 @@ test "rig_bootstrap: dual-sig workspace-key add promotes after lock pin, forged 
     None => panic("valid proof must remain")
   }
 
-  // 4. RigAdds::drop_if_matches clears legacy row on exact match and preserves newer re-vouch!
+  // 3b. Normal (non-bootstrap) peer sending unauthorized outer `rig.added` after lock pinned MUST be refused and
+  //     MUST NOT overwrite the promoted proof!
+  let normal_forged = form::Json::Obj([("signed", forged_outer)])
+  match core.handle_peer_rpc(peer_a, ws_join, "rig.added", normal_forged, now_ms, require_person_trust=false) {
+    Err(_) => ()
+    Ok(_) => panic("normal post-pin peer must not overwrite proof with unauthorized signer")
+  }
+  match core.rig.grants.proof(ws_join) {
+    Some(p) => test_wd_assert(p.sig.key == "ed25519:" + ws_dev_pub, "valid proof remains intact after unauthorized post-pin rig.added")
+    None => panic("valid proof lost")
+  }
+
+  // 4. RigAdds::drop_if_matches respects pin-absence guard & transient refusal includes handover stopping!
+  test_wd_assert(is_transient_rig_refusal("this rig is stopping: ask again once it is back"), "handover stopping is transient")
+  test_wd_assert(is_transient_rig_refusal("the rig is starting"), "rig starting is transient")
   let lock_state = match cloud.locked(now_s.to_double(), ws=Some(ws_join)) {
     Some(eff) => match eff.state { Some(ls) => ls, None => panic("lock state") }
     None => panic("locked")
@@ -858,9 +872,18 @@ test "rig_bootstrap: dual-sig workspace-key add promotes after lock pin, forged 
     get_persisted: None,
     put_persisted: None,
   })
-  test_wd_assert(adds.take(ws_join, st_pub, "sub-lin", ws_signed) is None, "take legacy ws_signed")
+  let mut has_pin = true
+  let _ = adds.set_persistence(
+    fn(_w, _r) { Ok(Some(ws_signed)) },
+    fn(_w, _r, _s) { Ok(()) },
+    delete_fn=Some(fn(_w, _r) { Ok(!has_pin) }),
+  )
+  test_wd_assert(adds.take(ws_join, st_pub, "sub-lin", ws_signed) is None, "take ws_signed")
   test_wd_assert(adds.holds(ws_join, st_pub, "sub-lin"), "initially vouched")
+  test_wd_assert(!adds.drop_if_matches(ws_join, st_pub, ws_signed), "same signed with pin populated MUST NOT be dropped")
+  test_wd_assert(adds.holds(ws_join, st_pub, "sub-lin"), "vouched preserved while pin exists")
+  has_pin = false
   test_wd_assert(!adds.drop_if_matches(ws_join, st_pub, forged_outer), "mismatched signed must not drop")
-  test_wd_assert(adds.drop_if_matches(ws_join, st_pub, ws_signed), "exact match drops legacy add")
+  test_wd_assert(adds.drop_if_matches(ws_join, st_pub, ws_signed), "exact match without pin drops legacy add")
   test_wd_assert(!adds.holds(ws_join, st_pub, "sub-lin"), "vouched flips to false after drop_if_matches")
 }

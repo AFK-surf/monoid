@@ -106,14 +106,19 @@ export class RigAdds {
     return null;
   }
 
-  /// Remove a stored `rig_adds` entry if it still matches `signed` (used when an unpinned rig permanently refuses a
-  /// legacy pin-less `rig.added`, so `vouched` flips back to `false` and the owner gets the re-vouch UI without racing
-  /// against a newer re-vouch).
-  dropIfMatches(ws: string, rig: string, signed: unknown): boolean {
+  /// Remove a stored `rig_adds` entry if it still matches `signed` (and when `onlyWithoutPin` is true, also has
+  /// `pin IS NULL`): used strictly when an upgraded unpinned rig returns `RIG_ADD_NEEDS_PIN` for a pin-less legacy
+  /// `rig.added`, so `vouched` flips back to `false` without racing against a newer re-vouch or pin addition.
+  dropIfMatches(ws: string, rig: string, signed: unknown, onlyWithoutPin = false): boolean {
     if (signed === undefined || signed === null) return false;
-    const row = this.#db.prepare("SELECT body FROM rig_adds WHERE ws = ? AND rig = ?").get(ws, rig) as { body: string } | undefined;
+    const row = this.#db.prepare("SELECT body, pin FROM rig_adds WHERE ws = ? AND rig = ?").get(ws, rig) as { body: string; pin: string | null } | undefined;
     if (row === undefined || row.body !== JSON.stringify(signed)) return false;
-    this.#db.prepare("DELETE FROM rig_adds WHERE ws = ? AND rig = ?").run(ws, rig);
+    if (onlyWithoutPin && row.pin !== null) return false;
+    const sql = onlyWithoutPin
+      ? "DELETE FROM rig_adds WHERE ws = ? AND rig = ? AND pin IS NULL"
+      : "DELETE FROM rig_adds WHERE ws = ? AND rig = ?";
+    const res = this.#db.prepare(sql).run(ws, rig);
+    if (res.changes === 0) return false;
     this.#checked.delete(`${ws}\0${rig}`);
     this.#cloud.rigsChanged?.();
     return true;

@@ -142,6 +142,11 @@ export type GrantsDeps = {
 
 export class Refusal extends Error {}
 
+/// Explicit refusal returned by an unpinned rig on bootstrap when a pin-less `rig.added` is not signed by the
+/// owner's personal lock (proves the peer is upgraded and genuinely needs a fresh owner `pin` rather than being an
+/// old pre-fix rig during rolling upgrade or a transient handover refusal).
+export const RIG_ADD_NEEDS_PIN = "this rig has not pinned the workspace lock yet: its owner's personal lock signature (pin) is required";
+
 export class RigGrants {
   readonly #d: GrantsDeps;
   readonly #fibers: Fibers;
@@ -464,9 +469,40 @@ export class RigGrants {
     return null;
   }
 
+  /// Unified authorization gate for storing an outer `rig.added` proof (`adds[workspace]`):
+  /// only persists `s` when authorized by `self.person` (`personVerified`) OR by `verifyAdd` (`addRefusal` against the
+  /// ready workspace lock). When the workspace lock is not ready yet (`verifyAdd === null`), holds `s` ephemerally in
+  /// `#pendingAdds` (never persisted/exposed unverified) until `promotePendingAdd` verifies it. When the ready
+  /// workspace lock rejects `s` (`verifyAdd === false`), never overwrites any existing proof and throws if `rejectInvalid`.
+  #storeAdd(workspace: string, s: Signed<AddBody>, personVerified: boolean, requirePersonTrust: boolean, rejectInvalid: boolean): void {
+    if (personVerified) {
+      this.#pendingAdds.delete(workspace);
+      this.#kept.adds[workspace] = s;
+      this.#save();
+      return;
+    }
+    if (this.#d.verifyAdd === undefined) {
+      if (!requirePersonTrust) {
+        this.#pendingAdds.delete(workspace);
+        this.#kept.adds[workspace] = s;
+        this.#save();
+      }
+      return;
+    }
+    const verdict = this.#d.verifyAdd(workspace, s);
+    if (verdict === true) {
+      this.#pendingAdds.delete(workspace);
+      this.#kept.adds[workspace] = s;
+      this.#save();
+    } else if (verdict === false) {
+      if (rejectInvalid) throw new Refusal("signed by a key the workspace's lock does not know as that member's own");
+    } else {
+      this.#pendingAdds.set(workspace, s);
+    }
+  }
+
   /// What the person signed taking this rig into `workspace` in security mode (`AddBody`).
-  /// When `requirePersonTrust` is true (unverified bootstrap peer), refuses unless `signed` itself or a matching `pin`
-  /// verifies against the owner's pinned personal lock; never overwrites a stored proof before trust checks pass.
+  /// Every persisted proof must pass either owner personal-lock verification or workspace-lock `verifyAdd`.
   added(workspace: string, signed: unknown, pin?: unknown, chain?: unknown, requirePersonTrust = false): { lock: string | null } {
     const self = this.#selfFor(workspace);
     if (!wellFormed("add", signed)) throw new Refusal("not a rig's add");
@@ -480,46 +516,28 @@ export class RigGrants {
       if (s.body.lock !== undefined && p.body.lock !== s.body.lock) throw new Refusal("the pin names another lock");
       if (chain !== undefined && chain !== null) this.takeChain(workspace, chain);
       const checked = this.#checked<AddBody>(workspace, "add", p);
-      // On an unverified bootstrap peer, verifying `pin` authorizes pinning the workspace lock, NOT publishing an
-      // unverified outer `signed` as this rig's proof (which could overwrite a valid proof with a forged key).
-      // Only persist `s` on bootstrap when `s` itself also verifies against the owner's personal lock.
-      let saveOuter = !requirePersonTrust;
-      if (requirePersonTrust) {
-        try {
-          this.#checked<AddBody>(workspace, "add", s);
-          saveOuter = true;
-        } catch {
-          saveOuter = false;
-        }
+      let outerPersonVerified = false;
+      try {
+        this.#checked<AddBody>(workspace, "add", s);
+        outerPersonVerified = true;
+      } catch {
+        outerPersonVerified = false;
       }
-      if (saveOuter) {
-        this.#pendingAdds.delete(workspace);
-        this.#kept.adds[workspace] = s;
-        this.#save();
-      } else {
-        // Hold the outer workspace-key `signed` in memory only (never persisted or served unverified) so once the
-        // workspace lock is pinned & synced, `promotePendingAdd` can verify it against workspace rules and publish it
-        // for any station that missed the initial broadcast.
-        this.#pendingAdds.set(workspace, s);
-        this.promotePendingAdd(workspace);
-      }
+      this.#storeAdd(workspace, s, outerPersonVerified, requirePersonTrust, false);
       return { lock: checked.body.lock ?? null };
     }
     let lock: string | null = null;
     let personVerified = false;
-    let personError: unknown = null;
     try {
       if (chain !== undefined && chain !== null) this.takeChain(workspace, chain);
       const checked = this.#checked<AddBody>(workspace, "add", s);
       personVerified = true;
       lock = typeof checked.body.lock === "string" ? checked.body.lock : null;
-    } catch (error) {
-      personError = error;
+    } catch {
+      personVerified = false;
     }
-    if (!personVerified && requirePersonTrust) throw personError;
-    this.#pendingAdds.delete(workspace);
-    this.#kept.adds[workspace] = s;
-    this.#save();
+    if (!personVerified && requirePersonTrust) throw new Refusal(RIG_ADD_NEEDS_PIN);
+    this.#storeAdd(workspace, s, personVerified, requirePersonTrust, true);
     return { lock };
   }
 

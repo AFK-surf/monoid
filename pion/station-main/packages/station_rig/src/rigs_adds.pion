@@ -140,7 +140,7 @@ pub struct RigAdds {
   missing_order : Array[String]
   mut get_persisted_override : Option[(String, String) -> Result[Option[form::Json], String]]
   mut put_persisted_override : Option[(String, String, form::Json) -> Result[Unit, String]]
-  mut delete_persisted_override : Option[(String, String) -> Result[Unit, String]]
+  mut delete_persisted_override : Option[(String, String) -> Result[Bool, String]]
 }
 
 pub fn RigAdds::new(deps : RigAddsDeps) -> RigAdds {
@@ -164,7 +164,7 @@ pub fn RigAdds::set_persistence(
   self : RigAdds,
   get_fn : (String, String) -> Result[Option[form::Json], String],
   put_fn : (String, String, form::Json) -> Result[Unit, String],
-  delete_fn : Option[(String, String) -> Result[Unit, String]] = None,
+  delete_fn : Option[(String, String) -> Result[Bool, String]] = None,
 ) -> Array[String] {
   self.get_persisted_override = Some(get_fn)
   self.put_persisted_override = Some(put_fn)
@@ -366,7 +366,8 @@ pub fn RigAdds::drop_if_matches(
   }
   match self.delete_persisted_override {
     Some(del_fn) => match del_fn(ws, rig_id) {
-      Ok(_) => ()
+      Ok(true) => ()
+      Ok(false) => return false
       Err(_) => return false
     }
     None => ()

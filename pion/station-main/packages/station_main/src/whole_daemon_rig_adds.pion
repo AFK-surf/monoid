@@ -46,7 +46,9 @@ pub fn rig_outbox_kind_from_req(req : base_codec::Json) -> String {
 pub fn is_transient_rig_refusal(msg : String) -> Bool {
   msg == station_mesh::NOT_GIVEN ||
   msg == "workspace peer roster is not current; waiting for the control plane" ||
-  msg == "station is starting"
+  msg == "station is starting" ||
+  msg == "this rig is stopping: ask again once it is back" ||
+  msg == "the rig is starting"
 }
 
 /// Map structured transport `PeerAskOutcome` into `RigOutboxSendResult` without string guessing,
@@ -171,10 +173,10 @@ pub fn attach_rig_adds_sqlite_persistence(
         Err(e) => Err(e)
       }
     },
-    delete_fn=Some(fn(ws : String, rig_id : String) -> Result[Unit, String] {
+    delete_fn=Some(fn(ws : String, rig_id : String) -> Result[Bool, String] {
       match core.store.require_open() {
-        Ok(sdb) => match sdb.delete_rig_add(ws, rig_id) {
-          Ok(_) => Ok(())
+        Ok(sdb) => match sdb.delete_rig_add_if_no_pin(ws, rig_id) {
+          Ok(deleted) => Ok(deleted)
           Err(e) => Err(e.message)
         }
         Err(e) => Err(e)
@@ -656,17 +658,26 @@ pub fn rig_outbox_flush_one_with(
         RigOutboxSendResult::Ack => true
         RigOutboxSendResult::PermanentReject(why) => {
           log_fn("[rigs] warn: dropping rig_outbox rig." + row.kind + " for " + rig_id + ": " + why)
-          // When an unpinned rig permanently refuses a `rig.added` (e.g. legacy pre-fix DB row missing `pin`),
-          // clear the matching undeliverable `rig_adds` row so `vouched` flips back to `false` for owner re-vouch.
-          if row.kind == "added" {
+          // Only clear an undeliverable legacy pin-less `rig_adds` row when an upgraded unpinned rig explicitly
+          // replies `RIG_ADD_NEEDS_PIN` AND the sent payload had no `pin` AND the stored row still has `pin IS NULL`
+          // (never on rolling-upgrade refusals from older rigs, transient handover refusals, or rows with a pin).
+          if row.kind == "added" && why == station_rig::RIG_ADD_NEEDS_PIN {
             match base_codec::json_parse(row.body) {
-              base_codec::JsonParseResult::Ok(j) => match base_codec::json_get(j, "signed") {
-                Some(sj) => {
-                  if rig_adds.drop_if_matches(ws, rig_id, station_rules_bridge::base_to_form(sj)) {
-                    tracker.forget(ws, rig_id)
+              base_codec::JsonParseResult::Ok(j) => {
+                let sent_has_pin = match base_codec::json_get(j, "pin") {
+                  Some(base_codec::Json::Obj(_)) => true
+                  _ => false
+                }
+                if !sent_has_pin {
+                  match base_codec::json_get(j, "signed") {
+                    Some(sj) => {
+                      if rig_adds.drop_if_matches(ws, rig_id, station_rules_bridge::base_to_form(sj)) {
+                        tracker.forget(ws, rig_id)
+                      }
+                    }
+                    None => ()
                   }
                 }
-                None => ()
               }
               _ => ()
             }

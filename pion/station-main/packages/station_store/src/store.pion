@@ -1868,14 +1868,25 @@ pub fn Store::put_rig_add(
   })
 }
 
-pub fn Store::delete_rig_add(
+/// Delete a `rig_adds` row ONLY if its `pin` column is still NULL (prevents a stale pin-less refusal from clearing
+/// a record that already received a valid `pin`). Returns `Ok(true)` if a row was deleted, `Ok(false)` otherwise.
+pub fn Store::delete_rig_add_if_no_pin(
   self : Store,
   ws : String,
   rig : String,
-) -> Result[Unit, sql_db::SqlError] {
-  with_write_tx(self.db, "st_delete_rig_add", fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
-    match t.run("DELETE FROM rig_adds WHERE ws = ?1 AND rig = ?2", [base_codec::json_str(ws), base_codec::json_str(rig)]) {
-      Ok(_) => Ok(())
+) -> Result[Bool, sql_db::SqlError] {
+  with_write_tx(self.db, "st_delete_rig_add_if_no_pin", fn(t : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
+    match t.first("SELECT pin FROM rig_adds WHERE ws = ?1 AND rig = ?2", [base_codec::json_str(ws), base_codec::json_str(rig)]) {
+      Ok(Some(row)) => {
+        if row_str(row, "pin").length() > 0 {
+          return Ok(false)
+        }
+        match t.run("DELETE FROM rig_adds WHERE ws = ?1 AND rig = ?2 AND pin IS NULL", [base_codec::json_str(ws), base_codec::json_str(rig)]) {
+          Ok(_) => Ok(true)
+          Err(e) => Err(e)
+        }
+      }
+      Ok(None) => Ok(false)
       Err(e) => Err(e)
     }
   })

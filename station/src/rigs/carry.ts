@@ -151,7 +151,9 @@ CREATE INDEX IF NOT EXISTS rig_outbox_by_rig ON rig_outbox (ws, rig, n);`;
 export function isTransientRigRefusal(message: string): boolean {
   return message === NOT_GIVEN
     || message === "workspace peer roster is not current; waiting for the control plane"
-    || message === "station is starting";
+    || message === "station is starting"
+    || message === "this rig is stopping: ask again once it is back"
+    || message === "the rig is starting";
 }
 
 /// What a rig's person signed for it, kept until the rig took or refused it: brought in order, each gone once there.

@@ -15,6 +15,7 @@ import type { Device, GrantBody, Timeout } from "../../../client/core-ts/src/rig
 import { wellFormed } from "../../../client/core-ts/src/rig-form.ts";
 import { grantChatTitle } from "../adb/title.ts";
 import { personFold, shortCode } from "../../../shared/lock.ts";
+import { RIG_ADD_NEEDS_PIN } from "../rig/grants.ts";
 import { type Cloud, NOT_GIVEN, type Rig } from "../cloud/state.ts";
 import { Refused as PeerRefused } from "../mesh/bus.ts";
 import { PeerStopped } from "../mesh/peer.ts";
@@ -166,6 +167,180 @@ export class RigSnapshotOrder {
   }
 }
 
+/// Initial and maximum backoff delays (ms) when retrying `rig.proof` on a rig that has not promoted its proof yet.
+export const RIG_PROOF_RETRY_MS = 2_000;
+export const RIG_PROOF_RETRY_MOST_MS = 60_000;
+
+/// Production rig-discovery & proof-fetch scheduler (`look` / `meet` / `onUnvouchedTell`), exported for direct
+/// end-to-end testing of multi-station recovery when a third station comes online before proof promotion.
+export class RigMeetLoop {
+  readonly #cloud: Cloud;
+  readonly #adds: RigAdds;
+  readonly #ask: (rig: string, request: Json) => Promise<Json>;
+  readonly #after: (ms: number, f: () => void) => () => void;
+  readonly #onDescribed: (ws: string, rig: string, answer: Json) => void;
+  readonly #onDescribeRefused: (ws: string, rig: Rig, error: unknown) => void;
+  readonly #onUnreached: (ws: string, rig: Rig, error: unknown) => void;
+  readonly #onNoProof: (ws: string) => void;
+  readonly #onForget: (ws: string, rig: string) => void;
+  readonly #askMs: number;
+  readonly #retryMs: number;
+  readonly #asked = new Set<string>();
+  readonly #proofRetries = new Map<string, { wait: number; cancel: () => void }>();
+  readonly #queue: { ws: string; rig: Rig; k: string }[] = [];
+  #meeting = 0;
+  #stopped = false;
+
+  constructor(opts: {
+    cloud: Cloud;
+    adds: RigAdds;
+    ask: (rig: string, request: Json) => Promise<Json>;
+    after: (ms: number, f: () => void) => () => void;
+    onDescribed: (ws: string, rig: string, answer: Json) => void;
+    onDescribeRefused: (ws: string, rig: Rig, error: unknown) => void;
+    onUnreached: (ws: string, rig: Rig, error: unknown) => void;
+    onNoProof: (ws: string) => void;
+    onForget: (ws: string, rig: string) => void;
+    askMs?: number;
+    retryMs?: number;
+  }) {
+    this.#cloud = opts.cloud;
+    this.#adds = opts.adds;
+    this.#ask = opts.ask;
+    this.#after = opts.after;
+    this.#onDescribed = opts.onDescribed;
+    this.#onDescribeRefused = opts.onDescribeRefused;
+    this.#onUnreached = opts.onUnreached;
+    this.#onNoProof = opts.onNoProof;
+    this.#onForget = opts.onForget;
+    this.#askMs = opts.askMs ?? ASK_MS;
+    this.#retryMs = opts.retryMs ?? RIG_PROOF_RETRY_MS;
+  }
+
+  static key(ws: string, rig: string): string {
+    return `${ws}\0${rig}`;
+  }
+
+  markAsked(ws: string, rig: string): void {
+    this.#asked.add(RigMeetLoop.key(ws, rig));
+  }
+
+  forget(ws: string, rig: string): void {
+    const k = RigMeetLoop.key(ws, rig);
+    this.#asked.delete(k);
+    this.#clearProofRetry(k);
+  }
+
+  /// Called when an unvouched `rig.hello`/`rig.changed` arrives from a rig the control plane names in `ws`:
+  /// immediately re-probes `rig.proof` while the caller still refuses the unvouched tell fail-closed.
+  kickUnvouched(ws: string, rig: string): void {
+    if (this.#stopped) return;
+    if (!this.#cloud.rigsNamed(ws).some((r) => r.id === rig)) return;
+    const k = RigMeetLoop.key(ws, rig);
+    this.#clearProofRetry(k);
+    this.#asked.delete(k);
+    this.look();
+  }
+
+  close(): void {
+    this.#stopped = true;
+    for (const r of this.#proofRetries.values()) r.cancel();
+    this.#proofRetries.clear();
+  }
+
+  #clearProofRetry(k: string): void {
+    const r = this.#proofRetries.get(k);
+    if (r !== undefined) {
+      r.cancel();
+      this.#proofRetries.delete(k);
+    }
+  }
+
+  #scheduleProofRetry(k: string): void {
+    if (this.#stopped) return;
+    const prev = this.#proofRetries.get(k);
+    const wait = prev === undefined ? this.#retryMs : Math.min(prev.wait * 2, RIG_PROOF_RETRY_MOST_MS);
+    prev?.cancel();
+    // timer: retry `rig.proof` with bounded backoff when a rig has not promoted its proof yet
+    const cancel = this.#after(wait, () => {
+      this.#proofRetries.delete(k);
+      this.#asked.delete(k);
+      this.look();
+    });
+    this.#proofRetries.set(k, { wait, cancel });
+  }
+
+  #pump(): void {
+    while (!this.#stopped && this.#meeting < MEET_CONCURRENCY && this.#queue.length > 0) {
+      const next = this.#queue.shift()!;
+      if (!this.#asked.has(next.k)) continue;
+      this.#meeting++;
+      void this.#meet(next.ws, next.rig).finally(() => {
+        this.#meeting--;
+        this.#pump();
+      });
+    }
+  }
+
+  look(): void {
+    if (this.#stopped || !this.#cloud.peersCurrent) return;
+    const now = new Set<string>();
+    for (const m of this.#cloud.fullMemberships()) {
+      for (const rig of this.#cloud.rigsNamed(m.workspace)) {
+        const k = RigMeetLoop.key(m.workspace, rig.id);
+        now.add(k);
+        if (this.#asked.has(k)) continue;
+        this.#asked.add(k);
+        this.#queue.push({ ws: m.workspace, rig, k });
+      }
+    }
+    for (const k of this.#asked) {
+      if (now.has(k)) continue;
+      this.#asked.delete(k);
+      this.#clearProofRetry(k);
+      const [ws, rig] = k.split("\0") as [string, string];
+      this.#onForget(ws, rig);
+    }
+    for (const k of [...this.#proofRetries.keys()]) {
+      if (!now.has(k)) this.#clearProofRetry(k);
+    }
+    this.#pump();
+  }
+
+  async #meet(ws: string, rig: Rig): Promise<void> {
+    const k = RigMeetLoop.key(ws, rig.id);
+    try {
+      if (this.#cloud.locked(ws === this.#cloud.home() ? null : ws) !== null && !this.#adds.holds(ws, rig)) {
+        let got: Json;
+        try {
+          got = await wall.within(this.#askMs, this.#ask(rig.id, { method: "rig.proof", workspace: ws }), "the rig did not answer");
+        } catch (error) {
+          this.#scheduleProofRetry(k);
+          throw error;
+        }
+        const why = got?.add == null ? "it has none" : this.#adds.take(ws, rig, got.add);
+        if (why !== null) {
+          log.info("rigs", "a rig the control plane names is not taken: its person has not signed for it here", { rig: rig.id.slice(0, 12), why });
+          if (got?.add == null) this.#scheduleProofRetry(k);
+          this.#onNoProof(ws);
+          return;
+        }
+        this.#clearProofRetry(k);
+      } else {
+        this.#clearProofRetry(k);
+      }
+      try {
+        this.#onDescribed(ws, rig.id, await wall.within(this.#askMs, this.#ask(rig.id, { method: "rig.describe", workspace: ws }), "the rig did not answer"));
+      } catch (error) {
+        this.#onDescribeRefused(ws, rig, error);
+        throw error;
+      }
+    } catch (error) {
+      this.#onUnreached(ws, rig, error);
+    }
+  }
+}
+
 export const RigsLive = Layer.effectDiscard(
   Effect.gen(function* () {
     const plane = yield* ControlPlane;
@@ -197,11 +372,17 @@ export const RigsLive = Layer.effectDiscard(
       db,
       ask,
       (ws, rig) => carry.later(ws, rig),
-      (ws, rig, kind, body) => {
-        // When an unpinned rig permanently refuses a `rig.added` (e.g. legacy pre-fix DB row missing `pin`), clear the
-        // matching undeliverable `rig_adds` row so `vouched` flips back to `false` and the owner gets the re-vouch UI.
-        if (kind === "added" && adds.dropIfMatches(ws, rig, body?.signed)) {
-          asked.delete(key(ws, rig));
+      (ws, rig, kind, body, errMsg) => {
+        // Only clear an undeliverable legacy pin-less `rig_adds` row when an upgraded unpinned rig explicitly replies
+        // `RIG_ADD_NEEDS_PIN` AND the sent payload had no `pin` AND the stored row still has `pin IS NULL` (never on
+        // rolling-upgrade refusals from older rigs, transient handover refusals, or rows already updated with a pin).
+        if (
+          kind === "added"
+          && errMsg === RIG_ADD_NEEDS_PIN
+          && (body?.pin === undefined || body?.pin === null)
+          && adds.dropIfMatches(ws, rig, body?.signed, true)
+        ) {
+          meetLoop.forget(ws, rig);
           tell(ws);
         }
       },
@@ -320,84 +501,51 @@ export const RigsLive = Layer.effectDiscard(
       else tell(ws);
     };
 
-    /// A rig asked how it is, once: as this station starts, or first hears the control plane name it. In security mode
-    /// one not signed for yet is asked what its person signed first (`rig.proof`), and for nothing else until that holds.
-    const asked = new Set<string>();
-    const meetQueue: { ws: string; rig: Rig; k: string }[] = [];
-    let meeting = 0;
-    const pumpMeet = () => {
-      while (meeting < MEET_CONCURRENCY && meetQueue.length > 0) {
-        const next = meetQueue.shift()!;
-        if (!asked.has(next.k)) continue;
-        meeting++;
-        void meet(next.ws, next.rig).finally(() => {
-          meeting--;
-          pumpMeet();
-        });
-      }
-    };
-    const look = () => {
-      if (!cloud.peersCurrent) return;
-      const now = new Set<string>();
-      for (const m of cloud.fullMemberships()) {
-        for (const rig of cloud.rigsNamed(m.workspace)) {
-          const k = key(m.workspace, rig.id);
-          now.add(k);
-          if (asked.has(k)) continue;
-          asked.add(k);
-          meetQueue.push({ ws: m.workspace, rig, k });
-        }
-      }
-      for (const k of asked) {
-        if (now.has(k)) continue;
-        asked.delete(k);
-        heard.delete(k);
-        order.forget(k);
-        const [ws, rig] = k.split("\0") as [string, string];
-        for (const pk of proofHealed) if (pk.startsWith(`${ws}\0${rig}\0`)) proofHealed.delete(pk);
-        carry.forget(ws, rig);
-      }
-      pumpMeet();
-    };
-    const meet = async (ws: string, rig: Rig) => {
-      try {
-        if (cloud.locked(ws === cloud.home() ? null : ws) !== null && !adds.holds(ws, rig)) {
-          const got = await wall.within(ASK_MS, ask(rig.id, { method: "rig.proof", workspace: ws }), "the rig did not answer");
-          const why = got?.add == null ? "it has none" : adds.take(ws, rig, got.add);
-          if (why !== null) {
-            log.info("rigs", "a rig the control plane names is not taken: its person has not signed for it here", { rig: rig.id.slice(0, 12), why });
-            return tellSoon(ws);
+    const meetLoop = new RigMeetLoop({
+      cloud,
+      adds,
+      ask,
+      after: (ms, f) => time.after(ms, f),
+      onDescribed: (ws, rigId, answer) => take(ws, rigId, answer, true),
+      onDescribeRefused: (ws, rig, error) => {
+        // If the rig answered NOT_GIVEN (still pinning its workspace lock or waiting for moved-lock state) and this
+        // station already holds its owner-signed add, persist a recovery `rig.added` into `rig_outbox` and hand it to
+        // `RigCarry` (retries with backoff, survives restarts, and flushes immediately on `station_list`).
+        if (error instanceof PeerRefused && error.message === NOT_GIVEN) {
+          if (enqueueRigAddRecovery(ws, rig, adds, outbox, cloud)) {
+            carry.later(ws, rig.id);
+            void outbox.flush(ws, rig.id);
           }
         }
-        try {
-          take(ws, rig.id, await wall.within(ASK_MS, ask(rig.id, { method: "rig.describe", workspace: ws }), "the rig did not answer"), true);
-        } catch (error) {
-          // If the rig answered NOT_GIVEN (still pinning its workspace lock or waiting for moved-lock state) and this
-          // station already holds its owner-signed add, persist a recovery `rig.added` into `rig_outbox` and hand it to
-          // `RigCarry` (retries with backoff, survives restarts, and flushes immediately on `station_list`).
-          if (error instanceof PeerRefused && error.message === NOT_GIVEN) {
-            if (enqueueRigAddRecovery(ws, rig, adds, outbox, cloud)) {
-              carry.later(ws, rig.id);
-              void outbox.flush(ws, rig.id);
-            }
-          }
-          throw error;
-        }
-      } catch (error) {
+      },
+      onUnreached: (ws, rig, error) => {
         const was = heard.get(key(ws, rig.id));
         heard.set(key(ws, rig.id), { workspace: ws, rig: was?.rig ?? null, at: was?.at ?? 0, reached: false });
         log.info("rigs", "a rig was not reached; it tells when it is back", { rig: rig.id.slice(0, 12), error: (error as Error).message });
         tellSoon(ws);
-      }
-    };
+      },
+      onNoProof: (ws) => tellSoon(ws),
+      onForget: (ws, rig) => {
+        const k = key(ws, rig);
+        heard.delete(k);
+        order.forget(k);
+        for (const pk of proofHealed) if (pk.startsWith(`${ws}\0${rig}\0`)) proofHealed.delete(pk);
+        carry.forget(ws, rig);
+      },
+    });
+    yield* Effect.addFinalizer(() => Effect.sync(() => meetLoop.close()));
+    const look = () => meetLoop.look();
     remote.bus.whenAttached(look);
     yield* Effect.acquireRelease(Effect.sync(() => cloud.listen(look)), (off) => Effect.sync(off));
 
     // What a rig tells of itself: taken only from a machine that is a rig of that workspace.
     remote.bus.on(["rig.hello", "rig.changed"], async (peer, request, workspace) => {
       const ws = workspace ?? "";
-      if (cloud.rigOf(peer, ws) === null) throw new Error("not a rig of this workspace");
-      asked.add(key(ws, peer));
+      if (cloud.rigOf(peer, ws) === null) {
+        meetLoop.kickUnvouched(ws, peer);
+        throw new Error("not a rig of this workspace");
+      }
+      meetLoop.markAsked(ws, peer);
       take(ws, peer, request);
       return { ok: true };
     });
@@ -529,7 +677,7 @@ export const RigsLive = Layer.effectDiscard(
       if (rig === undefined) throw new Error("no such rig in this workspace");
       const why = adds.take(ws, rig, request.signed);
       if (why !== null) throw new Error(why);
-      asked.delete(key(ws, rig.id));
+      meetLoop.forget(ws, rig.id);
       look();
       tell(ws);
       return { vouched: true };
@@ -647,7 +795,7 @@ export const RigsLive = Layer.effectDiscard(
           if (why !== null) return error(422, why);
           queue(ws, rig.id, "added", { signed: op.signed, ...(op.pin != null ? { pin: op.pin } : {}), ...(op.chain != null ? { chain: op.chain } : {}) });
           vouchedElsewhere(ws, rig.id, op.signed);
-          asked.delete(key(ws, rig.id));
+          meetLoop.forget(ws, rig.id);
           look();
           tell(ws);
           return answered({ vouched: true });

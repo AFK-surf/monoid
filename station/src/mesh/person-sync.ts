@@ -175,9 +175,9 @@ export async function bodiesSyncWith(cloud: Cloud, call: PeerCall, peer: string,
   const lacks = [...given].filter(([h]) => !theirs.has(h)).map(([, b]) => b);
   let pending = chunkBodiesForOffer(ws, lacks);
   // If `lacks` spans multiple chunks and a later chunk binds an admin whose bodies were in an earlier chunk,
-  // re-offer incomplete earlier chunks until a full pass makes zero new progress (bounded by chunk count).
-  for (let pass = 0; pass < pending.length || pass === 0; pass++) {
-    if (pending.length === 0) break;
+  // re-offer incomplete earlier chunks until a full pass makes zero new progress (bounded by initial chunk count).
+  const maxPasses = pending.length;
+  for (let pass = 0; pass < maxPasses && pending.length > 0; pass++) {
     const incomplete: unknown[][] = [];
     let progress = 0;
     for (const batch of pending) {
@@ -186,7 +186,7 @@ export async function bodiesSyncWith(cloud: Cloud, call: PeerCall, peer: string,
       progress += taken;
       if (taken < batch.length) incomplete.push(batch);
     }
-    if (incomplete.length === 0 || progress === 0 || pending.length === 1) break;
+    if (incomplete.length === 0 || progress === 0 || (pass === 0 && pending.length === 1)) break;
     pending = incomplete;
   }
   const have = cloud.bodies(w);
