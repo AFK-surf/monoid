@@ -202,6 +202,10 @@ fn handle_op(op : String, args : base_codec::Json, sess : ParityCoreSession, wor
     Some(r) => return r
     None => ()
   }
+  match handle_l3_md_op(op, args) {
+    Some(r) => return r
+    None => ()
+  }
   match handle_l3_device_op(op, args) {
     Some(r) => return r
     None => ()

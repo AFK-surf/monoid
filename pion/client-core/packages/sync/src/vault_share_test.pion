@@ -273,6 +273,8 @@ test "vault 6B-2: a device set up since given the vault's key; one whose id two 
   let _ = vt_topic(core, 1, "vaults", "")
   let _ = rt.run_ready()
   let id = vt_made(core, st)
+  // (its key let go of first: a key in hand would be given as the certificate comes, nobody asked, `giveKept`)
+  let _ = vt_call(core, 69, "vault.lock", "{" + vt_ws() + "}")
   st.boxes.push(vs_cert(k.a2_sign, vs_phone_device(), 63, 300))
   let _ = vt_topic(core, 2, "vaults", "")
   let _ = rt.run_ready()
@@ -529,4 +531,39 @@ test "vault 6B-2: a request asked of a station that never answers is answered as
     }
   }
   vt_must(answer.contains("vault_no_request"), "none: " + answer)
+}
+
+test "vault W6D-1: a device set up since given the key in hand as its certificate comes, nobody asked; a vault locked first gives nothing" {
+  let rt = effect::Runtime::new()
+  let st = VtStation::new()
+  let h = VtHost::new()
+  let core = vt_core(rt, "vs-give-kept", st, h)
+  let k = lw_keys()
+  let _ = vt_topic(core, 1, "vaults", "")
+  let _ = rt.run_ready()
+  let id = vt_made(core, st)
+  let asked = h.asked.length()
+  st.boxes.push(vs_cert(k.a2_sign, vs_phone_device(), 63, 300))
+  let _ = vt_topic(core, 2, "vaults", "")
+  let _ = rt.run_ready()
+  let v = match st.vaults.get(id) { Some(v) => v; None => panic("none") }
+  vt_must(vault_keyed_to(v, vs_phone_device(), vs_box_of(63)), "given by itself: " + base_codec::json_stringify(v))
+  vt_must(h.asked.length() == asked, "nobody asked")
+  // (another world: the vault locked before the phone's certificate comes gives nothing, asks nobody)
+  let rt2 = effect::Runtime::new()
+  let st2 = VtStation::new()
+  let h2 = VtHost::new()
+  let core2 = vt_core(rt2, "vs-give-kept-locked", st2, h2)
+  let _ = vt_topic(core2, 1, "vaults", "")
+  let _ = rt2.run_ready()
+  let id2 = vt_made(core2, st2)
+  let _ = vt_call(core2, 3, "vault.lock", "{" + vt_ws() + "}")
+  let asked2 = h2.asked.length()
+  let seq = match st2.vaults.get(id2) { Some(v) => vj_num(v, "seq"); None => panic("none") }
+  st2.boxes.push(vs_cert(k.a2_sign, vs_phone_device(), 63, 300))
+  let _ = vt_topic(core2, 4, "vaults", "")
+  let _ = rt2.run_ready()
+  let v2 = match st2.vaults.get(id2) { Some(v) => v; None => panic("none") }
+  vt_must(vj_num(v2, "seq") == seq && !vault_keyed_to(v2, vs_phone_device(), vs_box_of(63)), "locked: nothing given: " + base_codec::json_stringify(v2))
+  vt_must(h2.asked.length() == asked2, "nobody asked")
 }

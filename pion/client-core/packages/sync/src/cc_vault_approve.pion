@@ -728,9 +728,19 @@ fn ClientCore::vault_approve_browse_k(self : ClientCore, ws : String, r : base_c
 }
 
 /// An item of another workspace's personal vault this device may read (`crossItemReadable`): the vault's version its
-/// key is of (the vault's, else the last kept of the earlier key it was written under), taken by the lock and keyed to
-/// this device's box key; none otherwise.
-fn vault_cross_readable(lock : vault::LockView, h : VaultHeldEdit, v : base_codec::Json, device : String, my_box : Option[String], i : base_codec::Json) -> Option[base_codec::Json] {
+/// key is of and the lock it is read by. Of the vault's own key, the vault as it is read (`readAs`: as the lock takes
+/// it, or as it took it where it waits to be keyed anew) keyed to this device's box key; of an earlier key, the last
+/// version kept of it as the lock took it then (`tookAs`) keyed to it; none otherwise.
+fn ClientCore::vault_cross_readable(
+  self : ClientCore,
+  ws : String,
+  lock : vault::LockView,
+  h : VaultHeldEdit,
+  v : base_codec::Json,
+  device : String,
+  my_box : Option[String],
+  i : base_codec::Json,
+) -> Option[(base_codec::Json, vault::LockView)] {
   let b = match my_box {
     Some(x) => x
     None => return None
@@ -738,20 +748,23 @@ fn vault_cross_readable(lock : vault::LockView, h : VaultHeldEdit, v : base_code
   if vj_true(i, "deleted") || base_codec::json_get(i, "listing").is_none() {
     return None
   }
-  let of = if vj_num(i, "epoch") == vj_num(v, "epoch") {
-    v
-  } else if vj_num(i, "epoch") < vj_num(v, "epoch") {
-    match h.get_in("before", vj_text(v, "id")) {
+  if vj_num(i, "epoch") == vj_num(v, "epoch") {
+    return match self.vault_read_as(ws, lock, v, Some(device)) {
+      Some(as_) => if vault_keyed_to(v, device, b) { Some((v, as_)) } else { None }
+      None => None
+    }
+  }
+  if vj_num(i, "epoch") < vj_num(v, "epoch") {
+    let was = match h.get_in("before", vj_text(v, "id")) {
       Some(m) => match base_codec::json_get(m, vj_num(i, "epoch").to_string()) { Some(x) => x; None => return None }
       None => return None
     }
-  } else {
-    return None
+    return match self.vault_took_as(ws, was) {
+      Some(as_) => if vault_keyed_to(was, device, b) { Some((was, as_)) } else { None }
+      None => None
+    }
   }
-  if !vault_trusted(lock, of) || !vault_keyed_to(of, device, b) || !vault_item_trusted(lock, of, i) {
-    return None
-  }
-  Some(of)
+  None
 }
 
 fn ClientCore::vault_approve_browse_read(
@@ -839,7 +852,7 @@ fn ClientCore::vault_approve_browse_read(
       }
     }
     let v = match h.get_in("vaults", vid) {
-      Some(x) => if vj_true(x, "deleted") || vault_is_ws(x) || vj_text(x, "owner") != sub || !vault_trusted(lock, x) { k(Err(unknown)); return } else { x }
+      Some(x) => if vj_true(x, "deleted") || vault_is_ws(x) || vj_text(x, "owner") != sub || self.vault_read_as(other, lock, x, Some(device)).is_none() { k(Err(unknown)); return } else { x }
       None => {
         k(Err(unknown))
         return
@@ -859,7 +872,7 @@ fn ClientCore::vault_approve_browse_read(
         return
       }
     }
-    if vault_cross_readable(lock, h, v, device, my_box, i).is_none() {
+    if self.vault_cross_readable(other, lock, h, v, device, my_box, i).is_none() {
       k(Err(unknown_item))
       return
     }
@@ -988,7 +1001,15 @@ fn ClientCore::vault_approve_cross_k(self : ClientCore, ws : String, r : base_co
       }
     }
     let v = match h.get_in("vaults", vid) {
-      Some(v) => if vj_true(v, "deleted") || vault_is_ws(v) || vj_text(v, "owner") != sub || !vault_trusted(lock, v) { k(Err(unknown)); return } else { v }
+      Some(v) => if vj_true(v, "deleted") || vault_is_ws(v) || vj_text(v, "owner") != sub { k(Err(unknown)); return } else { v }
+      None => {
+        k(Err(unknown))
+        return
+      }
+    }
+    // (read as the lock takes it, or as it took it where it waits to be keyed anew, `readAs`)
+    let as_ = match self.vault_read_as(src, lock, v, Some(device)) {
+      Some(x) => x
       None => {
         k(Err(unknown))
         return
@@ -1009,14 +1030,15 @@ fn ClientCore::vault_approve_cross_k(self : ClientCore, ws : String, r : base_co
         return
       }
     }
-    // (the version its key is of: the vault's, else the last of an earlier key the lock takes as it is)
-    let key_vault = if vj_num(item, "epoch") == vj_num(v, "epoch") {
-      v
+    // (the version its key is of and the lock its item is read by: the vault's as it is read, else the last kept of an
+    // earlier key as the lock took it then, `tookAs`)
+    let (key_vault, item_lock) = if vj_num(item, "epoch") == vj_num(v, "epoch") {
+      (v, as_)
     } else if vj_num(item, "epoch") < vj_num(v, "epoch") {
       match h.get_in("before", vid) {
         Some(m) =>
         match base_codec::json_get(m, vj_num(item, "epoch").to_string()) {
-          Some(b) => if vault_trusted(lock, b) { b } else { k(Err(unknown_item)); return }
+          Some(b) => match self.vault_took_as(src, b) { Some(was) => (b, was); None => { k(Err(unknown_item)); return } }
           None => {
             k(Err(unknown_item))
             return
@@ -1031,7 +1053,7 @@ fn ClientCore::vault_approve_cross_k(self : ClientCore, ws : String, r : base_co
       k(Err(unknown_item))
       return
     }
-    if !vault_item_trusted(lock, key_vault, item) {
+    if !vault_item_trusted(item_lock, key_vault, item) {
       k(Err(vault_err("vault_untrusted", i18n::tr(self.lang, "core-misc.vault.untrusted", []))))
       return
     }

@@ -400,7 +400,7 @@ pub fn ClientCore::personal_signer_unsaid(self : ClientCore) -> Bool {
 // ── what is kept beside the chain, read once (`refresh`'s first part) ──
 
 /// What the TypeScript core keeps of a person's lock that this core does not take up yet (`personal-lock.ts`: a
-/// claimed pre-registration key, `preregMetaAs`; a TOFU set-up under way, `tofuWalAs`; a recovery keep, `tofuRecoveryKeepAs`):
+/// claimed pre-registration key, `preregMetaAs`; a TOFU set-up under way, `tofuWalAs`):
 /// where one is kept, or could not be looked at, the key this device signs with may be another than the one read here,
 /// so nothing that begins the lock anew or lets go of it is done (`blocked`).
 fn personal_prereg_key(sub : String) -> String {
@@ -595,7 +595,9 @@ fn ClientCore::personal_loaded_k(self : ClientCore, fence : PersonalFence, k : (
                         }
                         // (decided before anything kept is let go of: while what an app from before keeps holds acts back, the
                         // disk stays as it is)
-                        let foreign = present(prereg) || present(wal) || present(keep)
+                        // (recovery words kept to be saved are the vault's, written and let go of by this core too,
+                        // `cc_vault_recovery.pion`: they hold no act back, as they hold none in the TypeScript core)
+                        let foreign = present(prereg) || present(wal)
                         if foreign {
                           st.blocked = Some("kept by an app from before: a pre-registration or a vault set-up of this lock's")
                         }

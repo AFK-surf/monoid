@@ -551,6 +551,11 @@ fn ClientCore::vaults_view(self : ClientCore, ws : String) -> Result[base_codec:
     base.push(("thisDeviceCode", base_codec::json_str(pair_device_code(self.device_id))))
   }
   base.push(("thisDeviceText", base_codec::json_str(self.lock_device_text(self.device_kind, self.lock_device_name(), false))))
+  // (said before the lock is: words waiting are shown whatever the person's own lock stands as, `vaultsView`)
+  match self.vault_setup_pending(ws, safe) {
+    Some(p) => base_codec::json_obj_set(base, "setupPending", base_codec::json_str(p))
+    None => ()
+  }
   let lock = match locked {
     Ok(l) => l
     Err(_) => {
@@ -850,11 +855,14 @@ fn ClientCore::vault_row(
   }
   let authorized : Array[(Bool, Int64, String, base_codec::Json)] = []
   let keyed_subs : Array[String] = []
+  let keyed_here = here.keyed(v)
   for k in vault_keys(v) {
     match base_codec::json_get(k, "cert") {
       Some(c) => {
         let ks = key_sub_of(c)
-        if ks.length() > 0 && !keyed_subs.contains(ks) {
+        // (this device's own key not keyed here, its box made anew since: not its person's key, #9990)
+        let own_unkeyed = here.me.is_some() && ks == me_sub && vj_field(c, "device") == Some(me_device) && !keyed_here
+        if ks.length() > 0 && !keyed_subs.contains(ks) && !own_unkeyed {
           keyed_subs.push(ks)
         }
         let row = device_row(vj_text(c, "device"), ks, vj_num(c, "at"), None)
@@ -920,10 +928,37 @@ fn ClientCore::vault_row(
       items += 1
     }
   }
+  let is_ws = vault_is_ws(v)
+  // (a workspace vault's approvers: managing members whose keyed device the lock vouches for, this device itself never
+  // one while not keyed here; and this device's latest ask of it, `askedTo`)
+  let approvers = if is_ws {
+    Some(vault_approvers_of(lock, vouched, v, if !keyed_here && here.me.is_some() { Some((me_sub, me_device)) } else { None }))
+  } else {
+    None
+  }
+  let asked_to = match (keyed_here, here.me, here.mine) {
+    (false, Some((_, ms)), Some(mine)) =>
+    match vault_asked(lock, h, ws, id, mine, Some(ms)) {
+      Some(a) => vj_field(a, "to")
+      None => None
+    }
+    _ => None
+  }
   let member_rows : Array[base_codec::Json] = []
   for m in members {
-    let (name, _) = self.vault_member_info(ws, m)
-    let fs : Array[(String, base_codec::Json)] = [("sub", base_codec::json_str(m)), ("name", base_codec::json_str(name)), ("keyed", base_codec::json_bool(keyed_subs.contains(m)))]
+    let (name, email) = self.vault_member_info(ws, m)
+    let fs : Array[(String, base_codec::Json)] = [("sub", base_codec::json_str(m)), ("name", base_codec::json_str(name))]
+    if is_ws && email.length() > 0 {
+      fs.push(("email", base_codec::json_str(email)))
+    }
+    fs.push(("keyed", base_codec::json_bool(keyed_subs.contains(m))))
+    match approvers {
+      Some(a) => if a.contains(m) { fs.push(("approves", base_codec::json_bool(true))) }
+      None => ()
+    }
+    if sub.length() > 0 && m == sub {
+      fs.push(("self", base_codec::json_bool(true)))
+    }
     for p in pending_by {
       if p.0 == m && p.1 > 0 {
         fs.push(("pendingDevices", base_codec::json_int(p.1)))
@@ -946,7 +981,6 @@ fn ClientCore::vault_row(
   for p in pending {
     pend_rows.push(p.2)
   }
-  let is_ws = vault_is_ws(v)
   let out : Array[(String, base_codec::Json)] = [
     ("id", base_codec::json_str(id)),
     ("name", base_codec::json_str(vj_text(v, "name"))),
@@ -961,7 +995,7 @@ fn ClientCore::vault_row(
     ("items", base_codec::json_int(items)),
     ("devices", base_codec::json_int(vault_keys(v).length())),
     ("open", base_codec::json_bool(self.vault_kept_key(ws, v).is_some())),
-    ("keyed", base_codec::json_bool(here.keyed(v))),
+    ("keyed", base_codec::json_bool(keyed_here)),
     ("missing", base_codec::json_int(pend_rows.length())),
     ("recoverable", base_codec::json_bool(base_codec::json_get(v, "recovery").is_some())),
     ("lasts", base_codec::json_str(match vj_field(v, "lasts") { Some(l) => l; None => "chat" })),
@@ -1002,6 +1036,13 @@ fn ClientCore::vault_row(
       }
     }
     out.push(("unjoinedCount", base_codec::json_int(unjoined)))
+  }
+  match asked_to {
+    Some(t) => out.push(("askedTo", base_codec::json_str(t)))
+    None => ()
+  }
+  if is_ws && !keyed_here && self.vault.ask_fallback.contains(ws + "/" + id) {
+    out.push(("askFallback", base_codec::json_bool(true)))
   }
   base_codec::json_obj(out)
 }

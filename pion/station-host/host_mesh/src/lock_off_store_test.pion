@@ -499,3 +499,48 @@ test "a pinned moved chain whose root's log turned it off still exchanges lock.k
   lo_settle(a, b, 1000L, 1700001010L)
   debug_assert(!a.lock_sync.retries.contains(key) && a.lock_sync.level.get(key) is Some(_), "A done with B")
 }
+
+test "a local lock change arriving while lock.offer is in flight syncs as soon as the offer answers" {
+  let st_a = lp_pub_hex(lp_seed(330))
+  let st_b = lp_pub_hex(lp_seed(331))
+  let st_c = lp_pub_hex(lp_seed(332))
+  let st_d = lp_pub_hex(lp_seed(334))
+  let ws = "ws-lo-inflight-change"
+  let (fs_a, fs_b) = lo_pair_files(ws, st_a, st_b)
+  let owner = lp_seed(333)
+  let gen = match make_signed_genesis(ws, "alice", "alice@x", [st_a, st_b], owner) { Ok(g) => g; Err(_) => { debug_assert(false, "gen"); return } }
+  let e1 = match make_signed_station_add(ws, 1L, gen.hash, st_c, "gamma", owner) { Ok(e) => e; Err(_) => { debug_assert(false, "e1"); return } }
+  let e2 = match make_signed_station_add(ws, 2L, e1.hash, st_d, "delta", owner) { Ok(e) => e; Err(_) => { debug_assert(false, "e2"); return } }
+  let store_a = station_cloud::CloudStore::open("/a", fs_a.as_fs())
+  let store_b = station_cloud::CloudStore::open("/b", fs_b.as_fs())
+  store_a.peers_current = true
+  store_b.peers_current = true
+  debug_assert(store_a.keep_lock([lo_entry(gen.raw_json), lo_entry(e1.raw_json)], Some(1700000100.0), ws=None, fork=false).is_ok(), "A pins gen+e1")
+  debug_assert(store_b.keep_lock([lo_entry(gen.raw_json)], Some(1700000100.0), ws=None, fork=false).is_ok(), "B pins gen")
+  let a = lo_plane(store_a, 330, st_a, true)
+  let b = lo_plane(store_b, 331, st_b, true)
+  let key = lock_sync_key(ws, st_b)
+  a.sync_locks_look(1000L, 1700000110L)
+  // Carry lock.kept -> A transitions to LockSyncPhase::Offer sending e1 to B.
+  debug_assert(lo_carry(a, b, 1000L, 1700000110L) == 1, "carry lock.kept")
+  a.drain_lock_sync_replies(1000L, 1700000110L)
+  let mut offering = false
+  for t in a.lock_sync.pending.keys() {
+    match a.lock_sync.pending.get(t) { Some(p) if p.phase is LockSyncPhase::Offer(_) => offering = true; _ => () }
+  }
+  debug_assert(offering && a.lock_sync.inflight.contains(key), "lock.offer(e1) in flight")
+  // Re-scanning while lock.offer(e1) is in flight with no new change must keep dirty false (no main-loop spin).
+  a.sync_locks_look(1000L, 1700000110L)
+  debug_assert(!a.lock_sync.dirty, "no main-loop spin while lock.offer is in flight")
+  // A newer local lock entry e2 arrives while lock.offer(e1) is still in flight; sync_locks_look keeps dirty false and arms rescan_on_free.
+  debug_assert(store_a.keep_lock([lo_entry(e2.raw_json)], Some(1700000105.0), ws=None, fork=false).is_ok(), "A adds e2")
+  a.mark_lock_sync_dirty()
+  a.sync_locks_look(1000L, 1700000110L)
+  debug_assert(a.lock_sync.inflight.contains(key) && !a.lock_sync.dirty && a.lock_sync.rescan_on_free, "rescan_on_free armed with dirty false while lock.offer is in flight")
+  // Completing lock.offer(e1) must immediately start a follow-up sync for e2.
+  debug_assert(lo_carry(a, b, 1000L, 1700000110L) == 1, "carry lock.offer(e1)")
+  a.drain_lock_sync_replies(1000L, 1700000110L)
+  debug_assert(a.lock_sync.inflight.contains(key) && a.net.active.length() == 1, "follow-up lock.kept started immediately")
+  lo_settle(a, b, 1000L, 1700000110L)
+  debug_assert(lo_kept(store_b, None) == lo_kept(store_a, None) && lo_kept(store_b, None).length() == 3, "B converged to gen + e1 + e2")
+}

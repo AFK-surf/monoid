@@ -3226,6 +3226,214 @@ test("Sub-suite 20: words.ts (ref.*, skill.at, paste.info, drive.check) and chat
 });
 
 // ---------------------------------------------------------------------------
+// Sub-suite 22 (4H-20): a code block's colours (`highlight.ts` `ink`, `views`' `highlight_view.pion` `code_ink`: every
+// language family, every place and length in UTF-16 units) and the Markdown tree (`markdown.ts` `parse`, `views`'
+// `parse_md_ast`): its formulas (`$$` fences, `\[ \]` and `$$…$$` blocks, `\( \)`, #10043's `$…$` where neither dollar
+// is money, a code span stopping one), a code block's `ink`, a table's `md` / `csv` and its bars within a formula or a
+// code span, bare addresses, code chips' paths, CJK emphasis and a line holding a link alone. The TypeScript tree's
+// runs are read as their words (`[start, end]` the text's slice, neighbouring words one), its formulas' `drawing`
+// (MathJax's, not this wave's) left out.
+// ---------------------------------------------------------------------------
+test("Sub-suite 22: highlight.ts ink and markdown.ts parse TS vs Pion (fixed + fuzz)", async () => {
+  const { ink } = await import("../../../client/core-ts/src/highlight.ts");
+  const rng = makeRng(Number(process.env.L3_SEED ?? 0x22a1));
+  const n = { ink: 0, md: 0 };
+  // a code block's colours
+  const SAMPLES = {
+    ts: "import { a } from \"b\";\nconst x: number = 0x1F + 1.5e3; // hi\n/* block */ function f<T>(y?: T): void { return this.y ?? null; }\nclass A extends B { k: 1, `t ${v}` }\nlet o = { key: 'v', n: undefined };\n",
+    python: "def f(x):\n    # comment\n    return print(len(x)) if x is not None else True\nclass A: pass\ns = '''multi\nline''' + \"x\"\n",
+    rust: "fn main() { let mut v: Vec<i32> = Vec::new(); println!(\"{}\", v.len()); Foo::bar(); }\n// c\nimpl Trait for S {}\n",
+    go: "package main\nfunc main() { var x int = 5; fmt.Println(x, nil) }\n",
+    kotlin: "fun main(args: Array<String>) { val x: Int? = null; println(x ?: 1) }\n",
+    java: "public class A { public static void main(String[] a) { System.out.println(\"x\"); } }",
+    c: "#include <stdio.h>\nint main(void) { return NULL; }",
+    cpp: "std::vector<int> v; auto x = nullptr;",
+    swift: "func f() -> Int { guard let x = y else { return 0 }; defer {} }",
+    sh: "#!/bin/bash\nexport FOO=bar\nif [ -f \"$HOME/x\" ]; then echo ${FOO} --flag 42 | grep -v x > out; fi\ncd /tmp && ./run.sh arg\n",
+    sql: "SELECT id, COUNT(*) FROM t WHERE x = 'a' AND y IS NULL -- c\nORDER BY id DESC LIMIT 10;",
+    json: "{\n  \"a\": 1, \"b\": [true, null, -2.5e3], \"c\": \"s\" // c\n}",
+    yaml: "key: value\nlist:\n  - 1\n  - \"two\" # c\n  - true\nblock: |\n  text\nemptykey:\n",
+    toml: "[sec]\nname = \"x\" # c\nn = 5\n",
+    html: "<!-- c --><div class=\"a\" id=b><br/><?xml v?></div>",
+    css: ".a > b:hover, #id { color: #fff; margin: 1.5em 0; --var: 2px } @media x { p { top: 1% } }",
+    diff: "--- a/x\n+++ b/x\n@@ -1,2 +1,2 @@ ctx\n-old\n+new\n same",
+    pion: "fn f(x : Int) -> Int { let y = x + 1; y }",
+    moonbit: "fn main { let a = [1, 2]; println(a) }",
+    geisha: "def f x = printLn (intToChar 65) in Nil",
+    "": "x", text: "x", md: "# x", weird: "中文 😀 a = 'é' // 注释\n😀x",
+  };
+  const BITS = ["a", "Ab", "_x", "$y", "0x1f", "0x", "1_000", "1.5", "1e5", "2E-3", "9.", " ", "  ", "\t", "\n", "\r\n", "\"", "'", "`", "\"\"\"", "'''", "\\", "//", "/*", "*/", "#", "--", "-x", "--f", "=", "==", ":", "::", "->", "=>", "?", "?:", "<", ">", "<<", "|", "||", "&&", ";", ",", ".", "(", ")", "{", "}", "[", "]", "${", "$HOME", "@@", "+", "-", "+++", "---", "<!--", "-->", "</", "<a", "/>", "&", "~", "!", "println!", "this", "self", "Self", "null", "None", "True", "true", "fn", "def", "class", "new", "if", "SELECT", "select", "Int", "String", "中", "😀", "é", "\u212A", "key: ", "- ", "# c", "{}", "%", "px", "#fff", ".5"];
+  const LANGS = Object.keys(SAMPLES).concat(["js", "TS", " Python ", "yml", "htm", "xml", "svg", "scss", "patch", "zsh", "golang", "kts", "\u212Ats", "json5", "ini", "conf", "plaintext", "txt"]);
+  const askInk = async (code, lang) => {
+    assert.equal(await rpc.call("highlight.ink", { code, lang }), ink(code, lang), `ink ${JSON.stringify(lang)} ${JSON.stringify(code)}`);
+    n.ink++;
+  };
+  for (const [lang, code] of Object.entries(SAMPLES)) await askInk(code, lang);
+  await askInk("@@\n".repeat(20000), "diff");
+  await askInk("@@ x\n-a\n".repeat(5000), "diff");
+  for (let i = 0; i < Number(process.env.L3_INK_N ?? 4000); i++) {
+    let s = "";
+    for (let k = rng.int(0, 30); k > 0; k--) s += rng.pick(BITS);
+    await askInk(s, rng.pick(LANGS));
+  }
+  // the Markdown tree, read as its words
+  const words = (node, src) => {
+    if (typeof node === "string") return node;
+    if (typeof node[0] === "number") return src.slice(node[0], node[1]);
+    const [kind, first, second] = node;
+    const attrs = (a) => Object.fromEntries(Object.entries(a).filter(([k]) => k !== "drawing").map(([k, v]) => [k, Array.isArray(v) && typeof v[0] === "number" ? src.slice(v[0], v[1]) : v]));
+    const kids = (xs) => {
+      const out = [];
+      for (const x of xs.map((c) => words(c, src))) {
+        if (typeof x === "string" && typeof out[out.length - 1] === "string") out[out.length - 1] += x;
+        else if (x !== "") out.push(x);
+      }
+      return out;
+    };
+    if (first === undefined) return [kind];
+    if (Array.isArray(first)) return second !== undefined ? [kind, kids(first), attrs(second)] : [kind, kids(first)];
+    return [kind, attrs(first)];
+  };
+  const askMd = async (text) => {
+    const ts = markdownTs.parse(text).map((node) => words(node, text));
+    assertExact(ts, await rpc.call("md.ast", { text }), `parse ${JSON.stringify(text)}`);
+    n.md++;
+  };
+  const FIXED = [
+    // the marks' own characters written in the words (never read as marks), a picture's hard line end, and what read
+    // ahead or again would take a word's square: deep labels, open formulas line after line, marks by the thousand
+    "$\u{E000}0\u{E001}$",
+    "$x$ and $\u{E000}0\u{E001}$",
+    "```ts\n$\u{E000}0\u{E001}$\n```\n\n$x$",
+    "$x$\n\n```\u{E000}math\n0\n```",
+    "$\u{E000}m0\u{E000}$ `a` $\u{E002}c0\u{E003}$ \u{E000}",
+    "![a  \nb](https://e.com/i.png)",
+    "`a.ts:1234567890123456789` `b.ts:123456789012345` `c.ts#L99999999999`",
+    "[".repeat(5000),
+    "![".repeat(5000),
+    "\\[ a\n".repeat(2000),
+    "[*".repeat(5000),
+    "$$x\n".repeat(2000),
+    "https://a.b/" + ")".repeat(5000),
+    "![~a~ ~~b~~ c](u) and `/srv/aa/bb/cc/dd/eeeeeeeeeeeeeeeeeeeeeeeeeeee.ts` `/srv/aa/bb/cc/dd/eeeeeeeeeeeeeeeeeeeeeeeeeeeee.ts`",
+    "Hello **bold** and *italic* and ~~strike~~ text.",
+    "```ts\nconst x = 1\n```",
+    "```pion\nlet x = 1\n```\n\n```\nplain block\n```",
+    "```text\nplain\n```",
+    "$B$-bit 整数 $q$",
+    "costs $5 and $10",
+    "$HOME/$PATH",
+    "$100–$200",
+    "inline \\(x^2\\) here",
+    "$$\nx^2\n$$",
+    "\\[\na+b\n\\]",
+    "$$x = 1$$",
+    "| a | $x|y$ |\n| --- | --- |\n| `p|q` | \\(|z|\\) |",
+    "| **Name** | Score |\n| :--- | ---: |\n| a \\| b | 1 |",
+    "see https://x.com/a and `src/app.ts:12`",
+    "run `echo $x$` and $a$",
+    "- item $\\alpha$\n- $$y$$",
+    "> $$\n> z\n> $$",
+    "# Heading 1\n\n### Heading 3",
+    "Check `src/app.ts:42` and `/Users/alice/work/a/b/c/d/file.pion` and `plain_var`.",
+    "> Quoted paragraph\n>\n> Second quote",
+    "- apple\n- banana\n- cherry",
+    "1. first\n2. second",
+    "5. fifth\n6. sixth",
+    "- [x] completed task\n- [ ] pending task",
+    "| Name | Score | Align |\n| :--- | :---: | ---: |\n| Alice | 100 | right |\n| Bob | 95 | left |",
+    "![logo](https://still.fail/logo.png) and ![](https://still.fail/blank.png)",
+    "[docs](https://still.fail/docs \"Docs\") and [https://still.fail/bare](https://still.fail/bare)",
+    "Visit https://still.fail/guide and （https://still.fail/zh）继续",
+    "Above\n\n---\n\nBelow",
+    "打开 [监控面板](https://app.still.fail/o/ws1/st1/c-1?service=job_1) 或 https://app.still.fail/o/ws1/st1/c-1?service=job_1，见 [对话](https://app.still.fail/o/ws1/st1/c-1)",
+    "$\\mu_{\\text{lo}}$ 和 $B$-bit",
+    "价格 $5 和 $10，变量 $HOME/$PATH，区间 $100–$200",
+    "$a$2 and $a $ and $ a$ and foo$bar$",
+    "escaped \\$5$ and \\(x\\) here",
+    "$$5 和 $10",
+    "$$x$$ inline? no: text $$x$$ mid",
+    "text before\n$$\na \\\\ b\n$$\ntext after",
+    "para\n\\[\nE=mc^2\n\\]\nmore",
+    "目标：\\[J=\\sum_t r_t\\] 以及 a\\[0\\] 和 \\[1\\]",
+    "\\(a\n  b\\) multi-line",
+    "$a\nb$ across lines",
+    "code `$x$` then $y$",
+    "cost $5, run `echo x$` done",
+    "| x | y |\n|---|---|\n| $a|b$ | \\(c|d\\) |\n| `e|f` | g \\| h |",
+    "| 公式 | 值 |\n| --- | --- |\n| $\\alpha$ | 1 |\n| 金额 $5 | $10 |",
+    "- $$\n  x^2\n  $$\n- next",
+    "1. step $q$\n   $$y$$\n2. two",
+    "> a $x$\n> \\[\n> y_1\n> \\]",
+    "```js\nconst a = `t ${b}`; // c\n```",
+    "```python title=\"x\"\nprint(1)\n```",
+    "```Rust\nfn main() {}\n```",
+    "```diff\n-a\n+b\n```",
+    "```json\n{\"a\": 1}\n```",
+    "~~~yaml\nk: v\n~~~",
+    "    indented $x$ code",
+    "```\n$$\nnot math\n$$\n```",
+    "see https://github.com/a/b/pull/12. and https://x.y/(a)) and http://localhost:3000/x…",
+    "`~/notes.md#L3` `./a/b.ts` `C:\\Users\\a\\x.ts` `../x` `README.md` `v1.2/x` `a.js`",
+    "[file](src/a.ts#L10) [x](./notes.md) [y](https://e.com/a%20b)",
+    "emoji 😀 $x$ 中文 $y_2$。",
+    "$x$",
+    "$$\n$$",
+    "$$\nunclosed",
+    "\\[ unclosed",
+    "| a |\n| - |\n| `x` $y$ |",
+    "[$x$](https://e.com/$a$)",
+    "**$x$** and *$y$*",
+    "## Title $T$ ##",
+    "Setext $h$\n---",
+    "line one $a\n\nline two b$",
+    "see this\n[t](https://e.com/a)\nmore",
+    "![p](https://e.com/p.png)\nnext line",
+    "a\nhttps://e.com/bare\nb",
+    "x\n  [t](https://e.com/a)  \ny",
+    "- a\n\n  line\n  [t](https://e.com/a)",
+    "para [inline](https://e.com) words\nnext",
+    "[only](https://e.com)",
+    "这是**加粗**的文字",
+    "**「引用」**后面",
+    "中文*斜体*中文",
+    "**加粗：**内容",
+    "这个**`code`**很好",
+    "a**b**c",
+    "**粗体。**接着",
+    "（**括号**）",
+    "*(x)*中文",
+    "中**文**字",
+    "**测试**test",
+    "test**测试**",
+    "这是**测试，**好的",
+    "**$x$**中文",
+    "$x$*中文*",
+    "「**a**」",
+    "**a.**b",
+    "*a*.b",
+    "好*a.*文",
+  ];
+  for (const text of FIXED) await askMd(text);
+  // code chips and links naming files, bare addresses
+  const P = ["src", "a", "b.ts", ".env", "~", ".", "..", "/", "\\", "C:", "c:", "Users", "home", "alice", "x.md", "README", "1.2", "v1", "node.js", "Vue.js", "a.JS", "中文.ts", "😀", "…", "...", ":12", ":3:4", "#L5", "#L5-L9", "#L5-9", ":", "-", "@", "_", "lib", "a b", "x.gsa", "x.unknown", "tar.gz", "/Users/alice/work/a/b/c/d/e/f/file.pion", "C:\\Users\\a\\b\\c\\d\\e\\f.ts", "\\\\server\\share", "%20", "%E4%B8%AD", "%E4", "%zz", "%", "?q", "(", ")"];
+  for (let i = 0; i < Number(process.env.L3_PATHS_N ?? 600); i++) {
+    let s = "";
+    for (let k = rng.int(1, 6); k > 0; k--) s += rng.pick(P);
+    await askMd("`" + s + "` and [l](" + s.replace(/[ ()]/g, "") + ") and https://x.co/" + s.replace(/ /g, "") + " end");
+  }
+  for (const u of ["https://a.b", "http://x.y/(a)", "https://x.y/a).", "HTTPS://X.Y/(a)]", "xhttps://a.b/https://c.d", "1https://a.b", "https://…", "https://a.b/…x", "https://a.b…", "（https://x.com/a）继续", "http://", "https://_x", "https://a.b/~_*", "https://a.b/'q'", "see https://a.b/c, and https://d.e/f; ok", "a@https://x.y"]) await askMd(u);
+  // fuzz: formulas, code spans, tables, lists, quotes, links, emphasis and CJK words together
+  const MD_BITS = ["$", "$$", "$x$", "$B$-bit", "$5", " $10", "$HOME", "/$PATH", "\\(", "\\)", "\\(x^2\\)", "\\[", "\\]", "\\[a_1\\]", "\\$", "\\\\", "`", "``", "`$x$`", "`a|b`", "|", " | ", "\\|", "x", "abc", " ", "  ", "\n", "\n", "\n\n", "- ", "1. ", "> ", "# ", "**", "*", "_", "~~", "[", "]", "(", ")", "[t](https://e.com/a)", "https://e.com/x", "中文", "😀", "，", "。", "\\alpha", "^", "_1", "{", "}", "```\n", "```ts\n", "| a | b |\n| --- | --- |\n", "$$\n", "\n$$\n", "-", "e"];
+  for (let i = 0; i < Number(process.env.L3_MD_N ?? 3000); i++) {
+    let s = "";
+    for (let k = rng.int(1, 25); k > 0; k--) s += rng.pick(MD_BITS);
+    await askMd(s);
+  }
+  counts.suite22 = n;
+});
+
+// ---------------------------------------------------------------------------
 // Sub-suite 21 (4H-19): what a page's pickers show of what it gives them (`chat-find.ts` `findGo`, `relay-pick.ts`
 // `relayView` / `mentionView` of what `readConnects` / `readPeople` take, `commands.ts` `find`), a chat's side panel
 // (`chat-tabs.ts` `tabsOf` / `changed`) and a book as the reader shows it (`reader.ts` `book`, `bookAnswer`,
