@@ -25,8 +25,8 @@ work="$(mktemp -d "${TMPDIR:-/tmp}/station-host-build-$target.XXXXXX")"
 trap 'rm -rf "$work"' EXIT
 
 # The host's compiler is the revision its pion.lock pins for std/net (as pion-station-main.yml's jobs take it).
-python3 -c 'import sys, tomllib; print(next(p["rev"] for p in tomllib.load(open(sys.argv[1], "rb"))["package"] if p["name"] == "net"))' \
-  "$HOST_DIR/pion.lock" > "$work/toolchain"
+node -e 'const m = require("fs").readFileSync(process.argv[1], "utf8").match(/name = "net"\n[\s\S]*?rev = "([0-9a-f]{40})"/);
+  if (!m) process.exit(1); console.log(m[1]);' "$HOST_DIR/pion.lock" > "$work/toolchain"
 ENV_OUT="$(PION_TOOLCHAIN_FILE="$work/toolchain" sh "$ROOT/pion/station/scripts/ensure-pionc.sh" --print-env)" || exit $?
 eval "$ENV_OUT"
 
