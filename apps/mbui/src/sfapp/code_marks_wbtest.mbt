@@ -282,3 +282,69 @@ test "a long log read in parts: Cmd+A reads on to its end, then picks all of it"
   assert_eq(lines[0], "[build] 第 1 行：编译 src/module_1.mbt 完成，用时 1 ms")
   assert_eq(lines[11999], "[build] 第 12000 行：编译 src/module_69.mbt 完成，用时 1 ms")
 }
+
+///|
+test "a long log read in parts: a read that fails while Cmd+A reads on says so at the stage's foot, where 正在读取 stood, till the next press" {
+  let t = named_tester("logs/build.log")
+  @sffixture.fix_named_refused.val = Some("断了")
+  let failed = "无法载入：断了"
+  let at_foot = fn() { t.locate(failed).filter(fn(p) { p.1 > 600.0 }) }
+  t.key(@ui.key_code_select_all, mods=@ui.mod_cmd)
+  t.run_for(@ui.move_most_ms)
+  assert_false(@ui.picked_is_all(), msg="nothing picked: not all of it could be read")
+  assert_eq(t.locate("正在读取"), [], msg="reading no more said")
+  assert_eq(at_foot().length(), 1, msg="the failure said at the foot: \{Repr(t.locate(failed))}")
+  assert_eq(t.edit_can() & @hostapi.text_menu_select_all, 0, msg="Select All offered no more")
+  // a press in it: said no more at the foot (its head still says it)
+  t.tap(200.0, 400.0)
+  t.run_for(@ui.move_most_ms)
+  assert_eq(at_foot(), [], msg="said till the next press")
+}
+
+///|
+test "code viewer wide: a whole file's bar stands at the foot as with no notes where its notes stand beside it" {
+  let (t, _) = code_marks_tester()
+  let (x, y, w, h) = md_words_at(t, "export const estimate = 66;")
+  let ys = fn() { t.locate(@sf.t("common.copy")).map(fn(p) { p.1 }) }
+  t.tap(x + 1.0, y + h / 2.0)
+  t.key(@ui.key_code_select_all, mods=@ui.mod_cmd)
+  t.run_for(@ui.move_most_ms)
+  assert_true(@ui.picked_is_all())
+  let none = ys()
+  assert_eq(none.length(), 1, msg="its bar: \{Repr(none)}")
+  t.key(@ui.key_escape)
+  t.draw()
+  // a note, listed beside the code
+  t.drag(x + 1.0, y + h / 2.0, x + w - 1.0, y + h / 2.0)
+  t.frame()
+  t.tap_text("批注")
+  t.type_text("改成常量配置")
+  let (kx, ky, kw, kh) = t.get(Button, label="完成").rect
+  t.tap(kx + kw / 2.0, ky + kh / 2.0)
+  t.draw()
+  assert_true(t.find("1 条标注") is Some(_), msg="listed beside the code")
+  let (x, y, _, h) = md_words_at(t, "export const estimate = 66;")
+  t.tap(x + 1.0, y + h / 2.0)
+  t.key(@ui.key_code_select_all, mods=@ui.mod_cmd)
+  t.run_for(@ui.move_most_ms)
+  assert_true(@ui.picked_is_all())
+  assert_eq(ys(), none, msg="no higher for notes beside it")
+}
+
+///|
+test "a quote of a long file puts no more than md_quote_most of its words into the draft, cut at a line's end, naming all its lines, and says so" {
+  let (t, _) = code_marks_tester()
+  let long = Array::makei(400, fn(i) { "[build] 第 \{i + 1} 行：编译完成，用时 \{i % 13} ms" }).join("\n")
+  assert_true(long.length() > @sfbase.md_quote_most)
+  let (whose, said, _) = @sfbase.md_quote("build.log", (1, 400), "", long, "")
+  t.run_for(@ui.move_most_ms)
+  assert_eq(whose, "build.log 第 1–400 行", msg="all its lines named")
+  assert_true(said.length() <= @sfbase.md_quote_most + 1, msg="\{said.length()}")
+  assert_true(said.has_suffix("\n…"), msg="cut at a line's end")
+  let kept = said.unsafe_substring(start=0, end=said.length() - 1)
+  assert_true(long.has_prefix(kept), msg="its first lines as they are")
+  assert_true(@sfbase.toast_words().has_prefix("引用太长"), msg="said: \{@sfbase.toast_words()}")
+  // a short one: whole, nothing said
+  let short = "export const estimate = 66;"
+  assert_eq(@sfbase.md_quote("list.ts", (8, 8), "", short, "").1, short)
+}

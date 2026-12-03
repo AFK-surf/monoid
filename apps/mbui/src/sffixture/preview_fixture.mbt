@@ -174,6 +174,14 @@ pub fn fixture_fetch(
       }
       return
     }
+    // (the station failing to read on: a part past the first refused)
+    match fix_named_refused.val {
+      Some(why) if number(p, "offset") > 0.0 => {
+        done(Err({ "code": "read_failed", "message": Json::string(why) }))
+        return
+      }
+      _ => ()
+    }
     if fix_station_for.val <= 0.0 {
       fix_named_kept[path] = true
       fixture_named(path, p, done)
@@ -215,6 +223,12 @@ pub fn fixture_fetch(
     _ => done(Err({ "code": "unknown_call", "message": "这份假数据没有 " + name }))
   }
 }
+
+///|
+/// What the made-up station says as it fails to read on a file a message names (`file.open` with an `offset` past its
+/// start); none, it reads.
+// kept across runs: put back as a fixture is made (made.mbt)
+pub let fix_named_refused : Ref[String?] = Ref(None)
 
 ///|
 /// The files a message names that the made-up device kept, read once (`file.open` with `kept`).

@@ -596,6 +596,7 @@ fn window_kept_ui_7() -> Array[WindowKept] {
     kept_map(select_all_scopes),
     kept_ref(select_all_pressed, fn() { NotYet }),
     kept_ref(select_all_owed, fn() { @signals.signal(None) }),
+    kept_ref(select_all_failed, fn() { @signals.signal(None) }),
     kept_ref(cmd_hover, fn() { None }),
     kept_ref(cmd_pick_down, fn() { None }),
     kept_ref(cmd_pick_snapping, fn() { false }),

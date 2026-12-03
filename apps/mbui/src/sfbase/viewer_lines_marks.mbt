@@ -423,7 +423,8 @@ fn Viewer::lines_doc_notes(self : Viewer) -> DocNotes {
 ///|
 /// Over words picked in the code/text stage (`stage` holds `@ui.words_picked`), show 引用, 批注 (where the viewer has
 /// a chat draft) and 复制 right beside where the selection ends.
-fn lines_pick_bar_node(stage : @view.View, vw : Viewer) -> Unit {
+/// `notes_side`: whether its notes stand beside it.
+fn lines_pick_bar_node(stage : @view.View, vw : Viewer, notes_side : () -> Bool) -> Unit {
   @ui.picked_bar(stage) |> ignore
   let host = match (@sf.window_tips().layer)() {
     Some(l) => l.box(fn(h) { h.over(Is(true)) |> ignore }).lives_with(stage)
@@ -462,12 +463,15 @@ fn lines_pick_bar_node(stage : @view.View, vw : Viewer) -> Unit {
     })
     holds.box(fn(b) {
       @ui.keeps_picked(b)
-      // (a whole file's: at the foot of what is seen of it, above the notes' bar where it stands there)
+      // (a whole file's: at the foot of what is seen of it, above the notes' bar where they stand at its foot, not
+      // beside it: notes_side)
       .beside(
         p.ends_in,
         side=Top,
         offset=md_pick_bar_over +
-          (if @ui.picked_is_all() && @signals.untracked(fn() { vw.lines_notes() }).length() > 0 {
+          (if @ui.picked_is_all() &&
+            @signals.untracked(fn() { vw.lines_notes() }).length() > 0 &&
+            !@signals.untracked(notes_side) {
             doc_notes_foot_room
           } else {
             0.0

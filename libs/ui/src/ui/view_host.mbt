@@ -737,6 +737,7 @@ fn view_forget() -> Unit {
   select_all_scopes.clear()
   select_all_pressed.val = NotYet
   select_all_owed.val.set(None)
+  select_all_failed.val.set(None)
   view_fingers[0] = -1
   view_fingers[1] = -1
   view_fingers[2] = 0
@@ -6324,14 +6325,12 @@ fn view_pointer_now(tree : @view.Tree, kind : Int, x : Double, y : Double, butto
   // where it went down; told the tree once that is done, after what it landed on: Tree::tapped)
   let tapped = Ref(false)
   // (where a press goes down, in a document or not: what ⌘A picks whole, tree_select_all_target; a document picked
-  // whole let go of by any press, the secondary button's too, but on what keeps what is picked, as ever by the
-  // primary's: Ctx::select_press)
+  // whole kept through the secondary button's, its menu over it as over words dragged over, let go of by the
+  // primary's as they are: Ctx::select_press)
   if kind == 0 {
     select_all_owed.val.set(None)
+    select_all_failed.val.set(None)
     select_all_press_at(tree, x, y)
-    if button == 2 && picked.all is Some(_) && !tree_keeps_picked_at(tree, x, y) {
-      select_none()
-    }
   }
   let took = match (kind, view_held.val) {
     (0, _) if over => {

@@ -1553,7 +1553,7 @@ test "words_select_all: a field given the keys after a press in a document (by a
 }
 
 ///|
-test "words_select_all: a secondary click lets go of a document picked whole, as any press does" {
+test "words_select_all: a secondary click keeps a document picked whole, as it keeps words dragged over (its menu over them); a primary press lets it go" {
   let t = Tester::new(fn(_c) {  }, w=400.0, h=140.0)
   t.check_looks(false)
   let place : @view.ListPlace[Int] = @view.ListPlace::new()
@@ -1566,8 +1566,117 @@ test "words_select_all: a secondary click lets go of a document picked whole, as
   assert_true(picked_is_all())
   t.right_click(390.0, 130.0)
   t.draw()
-  assert_false(picked_is_all(), msg="let go of by a secondary click")
+  assert_true(picked_is_all(), msg="kept through a secondary click")
+  assert_eq(t.ctx().selected_text(), whole)
+  t.tap(390.0, 130.0)
+  t.draw()
+  assert_false(picked_is_all(), msg="let go of by a primary press")
   assert_eq(t.ctx().selected_text(), "")
+}
+
+///|
+test "words_select_all: reading failing while ⌘A reads a document on lets the wait go at once and says it failed, till the next press" {
+  let t = Tester::new(fn(_c) {  }, w=400.0, h=200.0)
+  t.check_looks(false)
+  let place : @view.ListPlace[Int] = @view.ListPlace::new()
+  let nodes : Map[Int, @view.View] = Map([])
+  let whole = select_all_doc_text()
+  let come = @signals.signal(1)
+  let can = @signals.signal(true)
+  let reads = Ref(0)
+  let doc_v : Ref[@view.View?] = Ref(None)
+  set_view_app(fn(root) {
+    root.box(fn(doc) {
+      doc.width(Is(Some(400.0))).height(Is(Some(200.0))) |> ignore
+      words_picked(doc)
+      doc_v.val = Some(doc)
+      words_select_all(doc, fn() { (whole, "") }, has_text=fn() { false }, read_on={
+        come: fn() { come.get() },
+        can: fn() { can.get() },
+        read: fn() { reads.val = reads.val + 1 },
+      })
+      select_all_doc(doc, place, nodes)
+    })
+    |> ignore
+  })
+  t.draw()
+  let doc = doc_v.val.unwrap()
+  t.key(key_code_select_all, mods=mod_cmd)
+  t.draw()
+  assert_eq(reads.val, 1, msg="read on")
+  assert_true(@signals.untracked(fn() { picked_all_waits(doc) }), msg="said to be reading")
+  assert_false(@signals.untracked(fn() { picked_all_failed(doc) }))
+  // its next part refused: no part comes, reading can go on no more
+  can.set(false)
+  t.draw()
+  assert_false(@signals.untracked(fn() { picked_all_waits(doc) }), msg="reading no more said")
+  assert_true(@signals.untracked(fn() { picked_all_failed(doc) }), msg="failing said instead")
+  assert_false(picked_is_all())
+  assert_eq(t.edit_can() & @hostapi.text_menu_select_all, 0, msg="not offered once reading failed")
+  assert_eq(reads.val, 1, msg="nothing read again")
+  // the next press: said no more
+  t.tap(200.0, 100.0)
+  t.draw()
+  assert_false(@signals.untracked(fn() { picked_all_failed(doc) }), msg="said till the next press")
+}
+
+///|
+test "words_select_all: a document inside a scope that holds other words is found by its own box: a press on those words, then ⌘A, picks nothing; picked whole, those words never lit" {
+  let t = Tester::new(fn(_c) {  }, w=800.0, h=140.0)
+  t.check_looks(false)
+  let look : @view.WordsLook = { size: 15.0, weight: 400, line: 22.0, wrap: false, tracking: @view.letters_own, balance: false, max_lines: 0 }
+  let place : @view.ListPlace[Int] = @view.ListPlace::new()
+  let nodes : Map[Int, @view.View] = Map([])
+  let whole = select_all_doc_text(name="doc")
+  let chat_n : Ref[@view.View?] = Ref(None)
+  set_view_app(fn(root) {
+    root.box(fn(row) {
+      row.row(Is(true)).width(Is(Some(800.0))).height(Is(Some(140.0))) |> ignore
+      // (one scope for both, as a page's context_node lends its words_picked to all it holds)
+      words_picked(row)
+      row.box(fn(chat) {
+        chat.width(Is(Some(400.0))) |> ignore
+        chat.box(fn(n) {
+          n.words_runs(Is([plain("chat words beside it")]), ink=0x333333FFL, look~) |> ignore
+          chat_n.val = Some(n)
+        })
+        |> ignore
+      })
+      |> ignore
+      row.box(fn(doc) {
+        doc.width(Is(Some(400.0))).height(Is(Some(140.0))) |> ignore
+        words_select_all(doc, fn() { (whole, "") })
+        doc.scrolls_window(@view.Scroll::list(), fn() { Array::makei(40, fn(i) { i }) }, est=24.0, place~, fn(r, i) {
+          r.height(Is(Some(24.0))) |> ignore
+          r.box(fn(b) {
+            b.words_runs(Is([plain("doc \{i} payload")]), ink=0x333333FFL, look~) |> ignore
+            nodes[i] = b
+          })
+          |> ignore
+        })
+        |> ignore
+      })
+      |> ignore
+    })
+    |> ignore
+  })
+  t.draw()
+  let (x, y, _, h) = t.rect_of("chat words beside it").unwrap()
+  t.tap(x + 4.0, y + h / 2.0)
+  t.draw()
+  assert_eq(t.edit_can() & @hostapi.text_menu_select_all, 0, msg="not offered after a press on the other words")
+  t.key(key_code_select_all, mods=mod_cmd)
+  t.draw()
+  assert_false(picked_is_all(), msg="the other words pressed: nothing picked")
+  let (dx, dy, _, dh) = t.rect_of("doc 0 payload").unwrap()
+  t.tap(dx + 4.0, dy + dh / 2.0)
+  t.draw()
+  t.key(key_code_select_all, mods=mod_cmd)
+  t.draw()
+  assert_true(picked_is_all(), msg="a press in the document: picked whole")
+  assert_eq(t.ctx().selected_text(), whole)
+  assert_eq(chat_n.val.unwrap().runs_picked_now(), (0, 0), msg="the other words of its scope not lit")
+  assert_true(nodes[0].runs_picked_now().0 < nodes[0].runs_picked_now().1, msg="its own lit")
 }
 
 ///|

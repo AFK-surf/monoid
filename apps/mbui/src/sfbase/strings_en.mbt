@@ -178,6 +178,7 @@ let en : Map[String, String] = {
   "android-chat.marks.write": "Type here",
   "android-chat.md.note.line": "Line {line}",
   "android-chat.md.note.lines": "Lines {from}–{to}",
+  "android-chat.md.quote.cut": "Quote too long: only its first {count} characters went into the draft, still naming all its lines",
   "android-chat.md.quote.line": "{name}, line {line}",
   "android-chat.md.quote.lines": "{name}, lines {from}–{to}",
   "android-chat.new.account": "Account",

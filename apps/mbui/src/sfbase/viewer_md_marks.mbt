@@ -236,8 +236,35 @@ fn md_lines_label(lines : (Int, Int)) -> String {
 }
 
 ///|
+/// The most of a file's words a quote of it puts into the chat's draft (code units), a whole file picked by ⌘A or a
+/// drag over a long one alike: what the draft keeps and sends stays small, and the quote names all it is of by its
+/// lines.
+pub let md_quote_most : Int = 4000
+
+///|
+/// Words `words` quoted: past md_quote_most, cut at the end of the last line that fits (in the middle of one where
+/// none does), ended with "…", and that said in the toast.
+fn md_quote_words(words : String) -> String {
+  guard words.length() > md_quote_most else { return words }
+  let mut end = md_quote_most
+  while end > 0 && words.unsafe_get(end - 1).to_int() != 10 {
+    end -= 1
+  }
+  if end == 0 {
+    end = md_quote_most
+    // (not in the middle of a character told in two code units)
+    let u = words.unsafe_get(end - 1).to_int()
+    if u >= 0xD800 && u < 0xDC00 {
+      end -= 1
+    }
+  }
+  toast_later(pv_fill("android-chat.md.quote.cut", [("count", "\{end}")]))
+  words.unsafe_substring(start=0, end~) + "…"
+}
+
+///|
 /// A quote of lines `lines` (under heading `section`) of file `name`: whose (the file, its lines, its heading), what it
-/// says, what was said of it.
+/// says (no more than md_quote_most of it: md_quote_words), what was said of it.
 pub fn md_quote(
   name : String,
   lines : (Int, Int),
@@ -250,7 +277,7 @@ pub fn md_quote(
   } else {
     pv_fill("android-chat.md.quote.lines", [("name", name), ("from", "\{lines.0}"), ("to", "\{lines.1}")])
   }
-  (if section == "" { whose } else { whose + " · " + section }, words, comment)
+  (if section == "" { whose } else { whose + " · " + section }, md_quote_words(words), comment)
 }
 
 ///|
@@ -523,7 +550,8 @@ let md_pick_bar_over : Double = 12.0
 /// Over words picked in the reader that `stage` holds (its words picked with the pointer: @ui.words_picked), what can be
 /// done with them beside where they end: 引用 and 批注 (where the viewer has a chat to put them in), 复制. A finger's pick
 /// has this bar, not the system's text menu (@ui.picked_bar). In the layer over the window, clear of the reader's list.
-fn md_pick_bar_node(stage : @view.View, vw : Viewer) -> Unit {
+/// `notes_side`: whether its notes stand beside it.
+fn md_pick_bar_node(stage : @view.View, vw : Viewer, notes_side : () -> Bool) -> Unit {
   @ui.picked_bar(stage) |> ignore
   let host = match (@sf.window_tips().layer)() {
     Some(l) => l.box(fn(h) { h.over(Is(true)) |> ignore }).lives_with(stage)
@@ -563,7 +591,7 @@ fn md_pick_bar_node(stage : @view.View, vw : Viewer) -> Unit {
     holds.box(fn(b) {
       @ui.keeps_picked(b) |> ignore
       // (a whole file's: above the reader's own card at its foot on a phone while it shows; else at the foot of what is
-      // seen of it, above the notes' bar where it stands there)
+      // seen of it, above the notes' bar where they stand at its foot, not beside it: notes_side)
       let r = @sf.reading_for(vw.read_key())
       match r.foot_card {
         Some(card) if @ui.picked_is_all() && r.chrome.untracked() =>
@@ -573,7 +601,9 @@ fn md_pick_bar_node(stage : @view.View, vw : Viewer) -> Unit {
             p.ends_in,
             side=Top,
             offset=md_pick_bar_over +
-              (if @ui.picked_is_all() && @signals.untracked(fn() { vw.md_notes() }).length() > 0 {
+              (if @ui.picked_is_all() &&
+                @signals.untracked(fn() { vw.md_notes() }).length() > 0 &&
+                !@signals.untracked(notes_side) {
                 doc_notes_foot_room
               } else {
                 0.0

@@ -143,7 +143,7 @@ doc_notes_side(width(), vw.md_notes().length())
             )
             |> ignore
             if notes {
-              md_pick_bar_node(n, vw)
+              md_pick_bar_node(n, vw, side)
               // (its foot clear of the reader's phone bars: away while they show, a note's card taking them away)
               doc_notes_foot_node(p, vw.md_doc_notes(), side, hidden=fn() { (vw.md_marks.bars_on)() })
               doc_notes_side_node(p, vw.md_doc_notes(), side, fn() { md_side_top }, fn() { md_side_foot })
@@ -626,7 +626,7 @@ fn lines_stage_node(
     foot=fn(f) { f.height(By(fn() { Some(if small() { plain_small_foot } else { desk_text_foot }) })) |> ignore },
   )
   |> ignore
-  lines_pick_bar_node(stage, vw)
+  lines_pick_bar_node(stage, vw, side)
   doc_notes_foot_node(parent, vw.lines_doc_notes(), side)
   doc_notes_side_node(
     parent,
@@ -722,13 +722,31 @@ fn flow_stage_node(parent : @view.View, stage : @view.View, src : Source, vw : V
       !f.reading && !f.whole() && f.failed.get() is None
     }, fn() { vw.read_on(src) }),
   )
-  // (⌘A reading on to its end to pick all of it: said so at the stage's foot, where it is read, till it is)
-  parent.show(fn() { @ui.picked_all_waits(stage) }, fn(l) {
+  // (⌘A reading on to its end to pick all of it: said so at the stage's foot, where it is read, till it is; its reading
+  // failing meanwhile, that said there instead, where the person looks, till the next press or ⌘A)
+  let failed_here = fn() {
+    if @ui.picked_all_failed(stage) {
+      f.failed.get()
+    } else {
+      None
+    }
+  }
+  parent.show(fn() { @ui.picked_all_waits(stage) || failed_here() is Some(_) }, fn(l) {
     l.over(Is(true)).lines_up(Is(Some(Middle))) |> ignore
     l.box(fn(g) { g.grow(Is(1.0)) |> ignore }) |> ignore
     l.box(fn(r) {
       r.padding(Is((12.0, 0.0, 12.0, 16.0))) |> ignore
-      cut_line_node(r, fn() { @sf.t("web-main.preview.loadingLabel") })
+      // (on the page's own ground: the lines under it never seen through its tint)
+      r.box(fn(o) {
+        o.ground(By(fn() { @sf.theme().p.canvas })) |> ignore
+        cut_line_node(o, fn() {
+          match failed_here() {
+            Some(e) => @sf.t("web-main.preview.loadFailed", args=[("error", e)])
+            None => @sf.t("web-main.preview.loadingLabel")
+          }
+        })
+      })
+      |> ignore
     })
     |> ignore
   })
