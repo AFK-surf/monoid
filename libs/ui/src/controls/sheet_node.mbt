@@ -1132,10 +1132,10 @@ fn sheet_node(
                   Down => ()
                   Moved => tall_held.set(Some(now))
                   Up | Off => {
-                    let cur_dim = @signals.untracked(fn() {
+                    let (cur_dim, cur_foot) = @signals.untracked(fn() {
                       let lo = sheet_grows_to[0] * win_h()
                       let f = if lo > 0.0 { dclamp(now / lo, 0.0, 1.0) } else { 1.0 }
-                      dim.value_at(layer.cause_at()) * f
+                      (dim.value_at(layer.cause_at()) * f, foot_held.value_at(layer.cause_at()) * f)
                     })
                     tall_held.set(None)
                     let at = if d.kind == Up && dy.abs() < @ui.touch_slop() { from_h.val } else { now }
@@ -1148,8 +1148,10 @@ fn sheet_node(
                         tall.go(sheet, if at > (lo + hi) / 2.0 * total { lo * total } else { hi * total }, @motion.moved())
                       }
                     } else if @motion.sheet_goes_to(sheet_grows_to, at, speed, total, sheet_close_below) is None {
-                      // (hand the live scrim alpha to `dim` before leaving fades it to 0, avoiding a jump back to 1)
+                      // (hand the live scrim alpha to `dim`, and how hidden the page's foot is to `foot_held`, before
+                      // leaving fades them to 0, avoiding a jump back to 1)
                       dim.put(cur_dim)
+                      foot_held.put(cur_foot)
                       // (sinking away from where it is, as fast as it was going down)
                       let_go_speed.val = Some(dmax(0.0, speed))
                       cancel()
@@ -1168,15 +1170,18 @@ fn sheet_node(
                   Down => held.set(Some(0.0))
                   Moved => held.set(Some(down))
                   Up | Off => {
-                    let cur_dim = @signals.untracked(fn() {
+                    let (cur_dim, cur_foot) = @signals.untracked(fn() {
                       let own = dmax(drawn.val.1, sheet_drag_close)
-                      dim.value_at(layer.cause_at()) * dclamp(1.0 - down / own, 0.0, 1.0)
+                      let f = dclamp(1.0 - down / own, 0.0, 1.0)
+                      (dim.value_at(layer.cause_at()) * f, foot_held.value_at(layer.cause_at()) * f)
                     })
                     held.set(None)
                     back.put(down)
                     if d.kind == Up && @motion.sheet_drag_closes(down, speed, sheet_drag_close) {
-                      // (hand the live scrim alpha to `dim` before leaving fades it to 0, avoiding a jump back to 1)
+                      // (hand the live scrim alpha to `dim`, and how hidden the page's foot is to `foot_held`, before
+                      // leaving fades them to 0, avoiding a jump back to 1)
                       dim.put(cur_dim)
+                      foot_held.put(cur_foot)
                       // (closed from where it is: it sinks away from there, as fast as it was going down)
                       let_go_speed.val = Some(dmax(0.0, speed))
                       cancel()

@@ -609,7 +609,19 @@ test "small touch ＋: 文件 over Station 文件 in one card as wide whatever t
     assert_true(t.find(@sf.t("web-pages.chat.files")) is Some(_), msg="\{station}: Station 文件 cut")
     // (its name at its end, seen, cut short where long)
     assert_true(t.drawn_of(seen) is Some(_), msg="\{station}: its name not seen")
+    if seen == "Willow" {
+      // (the same name as the narrow window's below finds it, seen here)
+      assert_true(t.drawn_words_found().iter().any(fn(e) { e.3 == "Willow" && e.0.alpha > 0.01 }), msg="Willow not found")
+    }
     assert_eq(t.squeeze_faults(), [], msg=station)
     assert_eq(t.audit(), [], msg=station)
   }
+  // (320 wide, in Japanese at 1.3x: the row leaves the name less than attach_card_name_least, so it is not seen at
+  // all, never an ellipsis alone, and nothing is squeezed)
+  let (t, _) = attach_sheet_tester(320.0, 4, lang="ja", scale=1.3)
+  let name_seen = t.drawn_words_found().iter().any(fn(e) { e.3 == "Willow" && e.0.alpha > 0.01 })
+  assert_true(!name_seen, msg="Willow seen where the row has no room for it")
+  assert_true(t.find("Station ファイル") is Some(_), msg="Station ファイル cut")
+  assert_eq(t.squeeze_faults(), [], msg="320 ja 1.3x: \{Repr(t.squeeze_faults())}")
+  assert_eq(t.audit(), [], msg="320 ja 1.3x")
 }
