@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [b169d83aa](https://github.com/AFK-surf/monoid/commit/b169d83aacc6aabae6dac19d4a9b26b8085bf46e) fix(pion/station-host): match macOS behavior for s | 0 | 0 | 0 | 31.99 |  | 30.79 | 59.07 | 133.47 | 137.76 |
 | [0d16105ee](https://github.com/AFK-surf/monoid/commit/0d16105eeff28295dcfd5f693766aa36aac38ad4) feat(pion-core): key vaults anew without a removed | 0 | 0 | 0 | 31.99 |  | 30.79 | 59.07 | 125.76 | 125.98 |
 | [15355fa45](https://github.com/AFK-surf/monoid/commit/15355fa45db9ef7fac8742d4ccf85544c8e2bcec) test(station): move the clock in agy stall tests o | 0 | 0 | 0 | 31.99 |  | 30.79 | 59.07 | 125.76 | 125.98 |
 | [aa0788b2f](https://github.com/AFK-surf/monoid/commit/aa0788b2ffce1ce1243f587e3dced71517f4be85) fix(ci): sparse-checkout Windows pion-ui git cache | 0 | 0 | 0 | 31.99 |  | 30.79 | 59.07 | 125.83 | 123.6 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [c1fd38872](https://github.com/AFK-surf/monoid/commit/c1fd388728b9ad8a941328a5540c506eb428885e) feat(pion/station-host): sign Claude subscriptions | 0 | 0 | 0 | 31.96 |  | 36.12 | 73.17 | 124.88 | 112.72 |
 | [c7e754205](https://github.com/AFK-surf/monoid/commit/c7e754205e8381e146480d90b0dfe471ee6b9e76) feat(pion-core): changelog, app.update with Ed2551 | 0 | 0 | 0 | 31.96 |  | 36.12 | 73.17 | 124.88 | 112.72 |
 | [154db1337](https://github.com/AFK-surf/monoid/commit/154db1337bfceab4b02588076892608296716095) fix(ios,mbui): align iPhone Duo tab bar and More s | 0 | 0 | 0 | 31.96 |  | 36.12 | 73.17 | 124.88 | 112.72 |
-| [c9a7699be](https://github.com/AFK-surf/monoid/commit/c9a7699bef747a220377d544d269b8aabf8a6719) fix(core): read $…$ in a line as a formula where n | 0 | 0 | 0 | 31.96 |  | 36.12 | 73.15 | 124.78 | 119.21 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [b169d83aa](https://github.com/AFK-surf/monoid/commit/b169d83aacc6aabae6dac19d4a9b26b8085bf46e) fix(pion/station-host): match macOS behavior for s | 0.63 | 0.82 | 3.17 | 4.17 | 7.78 | 2.35 | 6.56 | 58.9 |
 | [0d16105ee](https://github.com/AFK-surf/monoid/commit/0d16105eeff28295dcfd5f693766aa36aac38ad4) feat(pion-core): key vaults anew without a removed | 0.63 | 0.82 | 3.17 | 4.17 | 7.78 | 2.35 | 6.56 | 58.98 |
 | [15355fa45](https://github.com/AFK-surf/monoid/commit/15355fa45db9ef7fac8742d4ccf85544c8e2bcec) test(station): move the clock in agy stall tests o | 0.63 | 0.82 | 3.17 | 4.17 | 7.78 | 2.35 | 6.56 | 59.1 |
 | [aa0788b2f](https://github.com/AFK-surf/monoid/commit/aa0788b2ffce1ce1243f587e3dced71517f4be85) fix(ci): sparse-checkout Windows pion-ui git cache | 0.63 | 0.82 | 3.17 | 4.17 | 7.78 | 2.35 | 6.56 | 58.84 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [c1fd38872](https://github.com/AFK-surf/monoid/commit/c1fd388728b9ad8a941328a5540c506eb428885e) feat(pion/station-host): sign Claude subscriptions | 0.62 | 0.82 | 3.16 | 4.16 | 7.73 | 2.34 | 6.53 | 58.92 |
 | [c7e754205](https://github.com/AFK-surf/monoid/commit/c7e754205e8381e146480d90b0dfe471ee6b9e76) feat(pion-core): changelog, app.update with Ed2551 | 0.62 | 0.82 | 3.16 | 4.16 | 7.73 | 2.34 | 6.53 | 59.23 |
 | [154db1337](https://github.com/AFK-surf/monoid/commit/154db1337bfceab4b02588076892608296716095) fix(ios,mbui): align iPhone Duo tab bar and More s | 0.62 | 0.82 | 3.16 | 4.16 | 7.73 | 2.34 | 6.53 | 59.05 |
-| [c9a7699be](https://github.com/AFK-surf/monoid/commit/c9a7699bef747a220377d544d269b8aabf8a6719) fix(core): read $…$ in a line as a formula where n | 0.62 | 0.82 | 3.16 | 4.16 | 7.73 | 2.34 | 6.53 | 58.9 |
