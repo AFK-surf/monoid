@@ -2912,7 +2912,7 @@ jobs:
         uses: ./.github/actions/pion-ui
         timeout-minutes: 1
         continue-on-error: true
-        with: { mode: save, slot: desktop-mac, key: "${{ steps.pion-ui.outputs.cas-key }}", hit: "${{ steps.pion-ui.outputs.cas-hit }}" }
+        with: { mode: save, slot: desktop-mac, key: "${{ steps.pion-ui.outputs.cas-key }}", hit: "${{ steps.pion-ui.outputs.cas-hit }}", git-hit: "${{ steps.pion-ui.outputs.git-hit }}" }
       - name: core.hbc's key, by what it holds
         if: env.DESKTOP_UI == 'pion' && github.ref == 'refs/heads/main' && steps.bundle.outcome == 'success'
         run: |
@@ -3189,13 +3189,35 @@ jobs:
           echo "STILLFAIL_UI=$WIN_UI" >> "$GITHUB_ENV"
           # (less the 3-5 s of "Set up job" before this step: preview's windows, 43998071944)
           echo "JOB_END=$(( $(date +%s) + ${{ github.event_name == 'push' && 5 || 10 }} * 60 - 5 ))" >> "$GITHUB_ENV"
-      # Defender's real-time scan kept off what the job writes and runs (preview.yml's windows: 12-25 s of MoonBit's put
-      # in, 2026-10-30)
+      # Defender's real-time scan disabled (or kept off what the job writes, caches, compiles and links — including
+      # ~/.cache for pionc/git/CAS, Visual Studio and Windows Kits); also exports VS_LLVM_DIR so clang setup avoids a
+      # second vswhere.exe call.
       - shell: pwsh
         run: |
           $t = Get-Date
-          Add-MpPreference -ExclusionPath $env:GITHUB_WORKSPACE, $env:RUNNER_TEMP, $env:RUNNER_TOOL_CACHE, $env:LOCALAPPDATA, "$env:USERPROFILE\.cargo", "$env:USERPROFILE\.rustup"
-          "Defender kept off them in $([int]((Get-Date) - $t).TotalMilliseconds) ms"
+          $paths = @($env:GITHUB_WORKSPACE, $env:RUNNER_TEMP, $env:LOCALAPPDATA, "$env:USERPROFILE\.cache", "$env:USERPROFILE\.cargo", "$env:USERPROFILE\.rustup")
+          if ($env:RUNNER_TOOL_CACHE -and (Test-Path $env:RUNNER_TOOL_CACHE)) { $paths += $env:RUNNER_TOOL_CACHE }
+          $kits = "${env:ProgramFiles(x86)}\Windows Kits"
+          if (Test-Path $kits) { $paths += $kits }
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          if (Test-Path $vswhere) {
+            $vs = (& $vswhere -latest -products * -property installationPath | Select-Object -First 1)
+            if ($vs) {
+              $vsRoot = $vs.Trim()
+              if (Test-Path $vsRoot) { $paths += $vsRoot }
+              $llvm = Join-Path $vsRoot "VC\Tools\Llvm\x64\bin"
+              if (Test-Path $llvm) {
+                Add-Content -Path $env:GITHUB_ENV -Value "VS_LLVM_DIR=$llvm"
+              }
+            }
+          }
+          Add-MpPreference -ExclusionPath $paths
+          $rt = "exclusions-only"
+          try {
+            Set-MpPreference -DisableRealtimeMonitoring $true -ErrorAction Stop
+            if ((Get-MpPreference).DisableRealtimeMonitoring) { $rt = "disabled" }
+          } catch {}
+          "Defender real-time scan ($rt) configured in $([int]((Get-Date) - $t).TotalMilliseconds) ms"
       - uses: actions/checkout@v5
       # Node alone first, the image's (or the Actions cache's) as preview.yml's windows job takes it: the setup's pnpm and
       # its store only for a core.hbc not kept, below
@@ -3228,7 +3250,7 @@ jobs:
       # (mbc, chk and pack alone: the other tools' keys and caches were 12-15 s of the job; pack is the packager win.sh
       # runs (`scripts/mbui meta`), built there from nothing on each run, 36 tasks, when not kept)
       - uses: ./.github/actions/mbui-moonbit
-        with: { tools: 'mbc chk pack' }
+        with: { tools: "${{ env.WIN_UI == 'pion' && 'pack' || 'mbc chk pack' }}" }
       - name: The Windows natives' keys
         id: native-keys
         run: |
@@ -3270,12 +3292,16 @@ jobs:
       - id: pion-ui
         if: env.WIN_UI == 'pion'
         uses: ./.github/actions/pion-ui
-        with: { slot: desktop-win-x64, seed: pion-ui-cas-host-win-x64-v1-, token: "${{ secrets.PION_TOKEN }}" }
+        with: { slot: desktop-win-x64, seed: pion-ui-cas-host-win-x64-v2-, token: "${{ secrets.PION_TOKEN }}" }
       - name: Visual Studio's clang for the pure-Pion UI
         if: env.WIN_UI == 'pion'
         run: |
-          VS="$("/c/Program Files (x86)/Microsoft Visual Studio/Installer/vswhere.exe" -latest -products '*' -property installationPath | tr -d '\r')"
-          LLVM="$(cygpath -u "$VS")/VC/Tools/Llvm/x64/bin"
+          if [ -n "${VS_LLVM_DIR:-}" ]; then
+            LLVM="$(cygpath -u "$VS_LLVM_DIR")"
+          else
+            VS="$("/c/Program Files (x86)/Microsoft Visual Studio/Installer/vswhere.exe" -latest -products '*' -property installationPath | tr -d '\r')"
+            LLVM="$(cygpath -u "$VS")/VC/Tools/Llvm/x64/bin"
+          fi
           test -x "$LLVM/clang.exe"
           cygpath -w "$LLVM" >> "$GITHUB_PATH"
           { echo "CC=clang"; echo "CXX=clang++"; echo "AR=llvm-ar"; } >> "$GITHUB_ENV"
@@ -3471,7 +3497,7 @@ jobs:
         uses: ./.github/actions/pion-ui
         timeout-minutes: 1
         continue-on-error: true
-        with: { mode: save, slot: desktop-win-x64, key: "${{ steps.pion-ui.outputs.cas-key }}", hit: "${{ steps.pion-ui.outputs.cas-hit }}" }
+        with: { mode: save, slot: desktop-win-x64, key: "${{ steps.pion-ui.outputs.cas-key }}", hit: "${{ steps.pion-ui.outputs.cas-hit }}", git-hit: "${{ steps.pion-ui.outputs.git-hit }}" }
       - name: The units, the core's bytecode and the build, by what they hold
         if: always() && github.ref == 'refs/heads/main' && steps.started.outcome == 'success'
         run: |
@@ -3554,12 +3580,36 @@ jobs:
           echo "STILLFAIL_UI=$WIN_UI" >> "$GITHUB_ENV"
           echo "JOB_END=$(( $(date +%s) + ${{ github.event_name == 'push' && 5 || 10 }} * 60 - 5 ))" >> "$GITHUB_ENV"
       - shell: pwsh
-        run: Add-MpPreference -ExclusionPath $env:GITHUB_WORKSPACE, $env:RUNNER_TEMP, $env:RUNNER_TOOL_CACHE, $env:LOCALAPPDATA
+        run: |
+          $t = Get-Date
+          $paths = @($env:GITHUB_WORKSPACE, $env:RUNNER_TEMP, $env:LOCALAPPDATA, "$env:USERPROFILE\.cache")
+          if ($env:RUNNER_TOOL_CACHE -and (Test-Path $env:RUNNER_TOOL_CACHE)) { $paths += $env:RUNNER_TOOL_CACHE }
+          $kits = "${env:ProgramFiles(x86)}\Windows Kits"
+          if (Test-Path $kits) { $paths += $kits }
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          if (Test-Path $vswhere) {
+            $vs = (& $vswhere -latest -products * -property installationPath | Select-Object -First 1)
+            if ($vs) {
+              $vsRoot = $vs.Trim()
+              if (Test-Path $vsRoot) { $paths += $vsRoot }
+              $llvm = Join-Path $vsRoot "VC\Tools\Llvm\x64\bin"
+              if (Test-Path $llvm) {
+                Add-Content -Path $env:GITHUB_ENV -Value "VS_LLVM_DIR=$llvm"
+              }
+            }
+          }
+          Add-MpPreference -ExclusionPath $paths
+          $rt = "exclusions-only"
+          try {
+            Set-MpPreference -DisableRealtimeMonitoring $true -ErrorAction Stop
+            if ((Get-MpPreference).DisableRealtimeMonitoring) { $rt = "disabled" }
+          } catch {}
+          "Defender real-time scan ($rt) configured in $([int]((Get-Date) - $t).TotalMilliseconds) ms"
       - uses: actions/checkout@v5
       - uses: ./.github/actions/node
       - uses: ./.github/actions/msvc
       - uses: ./.github/actions/mbui-moonbit
-        with: { tools: 'mbc chk pack' }
+        with: { tools: "${{ env.WIN_UI == 'pion' && 'pack' || 'mbc chk pack' }}" }
       - name: The Windows natives' keys
         id: native-keys
         run: echo "key=natives-win32-arm64-$(node scripts/native.ts key shell win32-arm64)-$(node scripts/native.ts key engine win32-arm64)-$(node scripts/native.ts key ghostty-vt win32-arm64)-$(node scripts/native.ts key engine win32-x64)" >> "$GITHUB_OUTPUT"
@@ -3599,12 +3649,16 @@ jobs:
       - id: pion-ui
         if: env.WIN_UI == 'pion'
         uses: ./.github/actions/pion-ui
-        with: { slot: desktop-win-arm64, seed: pion-ui-cas-ui-win-arm64-v1-, token: "${{ secrets.PION_TOKEN }}" }
+        with: { slot: desktop-win-arm64, seed: pion-ui-cas-ui-win-arm64-v2-, token: "${{ secrets.PION_TOKEN }}" }
       - name: Visual Studio's clang for the pure-Pion UI, for ARM64
         if: env.WIN_UI == 'pion'
         run: |
-          VS="$("/c/Program Files (x86)/Microsoft Visual Studio/Installer/vswhere.exe" -latest -products '*' -property installationPath | tr -d '\r')"
-          LLVM="$(cygpath -u "$VS")/VC/Tools/Llvm/x64/bin"
+          if [ -n "${VS_LLVM_DIR:-}" ]; then
+            LLVM="$(cygpath -u "$VS_LLVM_DIR")"
+          else
+            VS="$("/c/Program Files (x86)/Microsoft Visual Studio/Installer/vswhere.exe" -latest -products '*' -property installationPath | tr -d '\r')"
+            LLVM="$(cygpath -u "$VS")/VC/Tools/Llvm/x64/bin"
+          fi
           test -x "$LLVM/clang.exe"
           for n in clang clang++; do
             ln -f "$LLVM/clang.exe" "$LLVM/aarch64-pc-windows-msvc-$n.exe" 2>/dev/null || cp -f "$LLVM/clang.exe" "$LLVM/aarch64-pc-windows-msvc-$n.exe"
@@ -3656,8 +3710,27 @@ jobs:
       - name: The core's bytecode (Hermes) and the installer's two programs
         run: |
           export MBUI_BUILD="$STILLFAIL_BUILD"
-          bash apps/mbui/scripts/win.sh setup-bare
-          STILLFAIL_POSTHOG=${POSTHOG_FILE:-} bash apps/mbui/scripts/win.sh core | awk 'length($0) <= 500'
+          bash apps/mbui/scripts/win.sh setup-bare > "$RUNNER_TEMP/setup-bare.log" 2>&1 &
+          setup_bare=$!
+          monoid_core=""
+          if [ "${{ vars.MONOID_CI }}" = on ] && [ -n "${POSTHOG_FILE:-}" ] && [ "${{ steps.hbc.outputs.kept }}" != true ]; then
+            (unset STILLFAIL_POSTHOG; MBUI_CORE_OUT="$RUNNER_TEMP/core-monoid" bash apps/mbui/scripts/win.sh core) > "$RUNNER_TEMP/monoid-core.log" 2>&1 &
+            monoid_core=$!
+          fi
+          core_rc=0
+          STILLFAIL_POSTHOG=${POSTHOG_FILE:-} bash apps/mbui/scripts/win.sh core | awk 'length($0) <= 500' || core_rc=$?
+          monoid_rc=0
+          if [ -n "$monoid_core" ]; then
+            wait "$monoid_core" || monoid_rc=$?
+            cat "$RUNNER_TEMP/monoid-core.log"
+            rm -rf "$RUNNER_TEMP/core-monoid"
+          fi
+          setup_rc=0
+          wait "$setup_bare" || setup_rc=$?
+          cat "$RUNNER_TEMP/setup-bare.log"
+          [ "$core_rc" -eq 0 ] || exit "$core_rc"
+          [ "$monoid_rc" -eq 0 ] || exit "$monoid_rc"
+          [ "$setup_rc" -eq 0 ] || exit "$setup_rc"
       - name: Build, pack and sign the beta Windows app for ARM64
         id: build
         env:
@@ -3711,7 +3784,7 @@ jobs:
         uses: ./.github/actions/pion-ui
         timeout-minutes: 1
         continue-on-error: true
-        with: { mode: save, slot: desktop-win-arm64, key: "${{ steps.pion-ui.outputs.cas-key }}", hit: "${{ steps.pion-ui.outputs.cas-hit }}" }
+        with: { mode: save, slot: desktop-win-arm64, key: "${{ steps.pion-ui.outputs.cas-key }}", hit: "${{ steps.pion-ui.outputs.cas-hit }}", git-hit: "${{ steps.pion-ui.outputs.git-hit }}", max-mb: '352' }
       - name: The units, by what they hold
         if: always() && env.WIN_UI != 'pion' && steps.started.outcome == 'success'
         run: |
