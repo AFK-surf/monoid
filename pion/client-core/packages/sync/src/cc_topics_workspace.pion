@@ -133,15 +133,19 @@ fn ClientCore::evaluate_profiles_overview_topic(self : ClientCore, id : Int64, t
     _ => self.workspace
   }
   let scope_ok = !self.membership.is_unauthenticated() && !self.membership.is_session_invalidated() && (ws_scope.length() == 0 || self.can_read_workspace(ws_scope))
-  match views::project_profiles_overview(
+  match views::profiles_overview_items(
     self.db,
     ws_scope,
-    self.rt.now(),
     present::fm_served,
     allow_station=Some(fn(st : String) -> Bool { scope_ok && self.can_read_station_key(st, "chats:" + st) }),
     lang=self.lang,
   ) {
-    sql::SqlResult::Ok(j) => return Some(protocol::CoreEvent::Value(id, j, None))
+    // (its stations' last hours, `GET /profiles/pace`'s `profilePace`, are not read by this core: its pools are
+    // reckoned of the accounts' rows alone, as the TypeScript core's are before a station says them)
+    sql::SqlResult::Ok(items) => {
+      let pools = present::profiles_overview(items, fn(_st : String) -> base_codec::Json { base_codec::Json::Null }, self.rt.now(), self.utc_offset_min)
+      return Some(protocol::CoreEvent::Value(id, present::as_shaped("ProfilesOverviewView", pools), None))
+    }
     sql::SqlResult::Err(e) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
   }
 }

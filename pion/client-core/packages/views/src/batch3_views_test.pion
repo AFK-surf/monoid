@@ -287,15 +287,16 @@ test "Batch 3: project_models merges station models + stars; project_profiles & 
   assert(!profs_txt.contains("top-secret"))
   assert(!profs_txt.contains("Bearer leak"))
 
-  let ov_j = match project_profiles_overview(db, "ws-1", 1000000.to_int64(), fn(id : String) -> Bool { id == "portato" }) {
+  // The overview's pools read each account whole (`profilesWhole`'s items): its members and its windows' times, never a
+  // secret.
+  let ov_items = match profiles_overview_items(db, "ws-1", fn(id : String) -> Bool { id == "portato" }) {
     sql::SqlResult::Ok(v) => v
-    sql::SqlResult::Err(_) => panic("project_profiles_overview failed")
+    sql::SqlResult::Err(_) => panic("profiles_overview_items failed")
   }
-  let ov_txt = base_codec::json_stringify(ov_j)
-  assert(ov_txt.contains("Claude") && !ov_txt.contains("sk-live-secret"))
-  let pools = j_arr(ov_j, "pools")
-  assert(pools.length() >= 1)
-  assert_opt_eq(j_opt_int(pools[0], "nowPct"), Some(80))
+  let ov_txt = base_codec::json_stringify(base_codec::json_arr(ov_items))
+  if !(ov_txt.contains("\"group\":\"claude\"") && ov_txt.contains("\"members\":[{") && !ov_txt.contains("sk-live-secret") && !ov_txt.contains("SECRET_SUB_TOK")) {
+    panic("overview items: " + ov_txt)
+  }
 }
 
 test "Batch 3: search, chatSearch, settings, stationUpdates, archive (archived=1 only)" {

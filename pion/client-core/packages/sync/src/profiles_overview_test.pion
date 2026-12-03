@@ -1,0 +1,30 @@
+// The `profilesOverview` topic of a workspace's accounts (`cc_topics_workspace.pion` on `present`'s
+// `profiles_overview.pion`): each pool reckoned of the accounts' rows (their windows' times among them), through
+// `ProfilesOverviewView`'s shape, never a secret; none of a workspace this account may not read.
+
+import "base_codec"
+import "effect"
+
+test "4H-16b profilesOverview: a pool of its accounts' rows, shaped, its windows' refills read, no secret" {
+  let rt = effect::Runtime::new()
+  let st1 = ChStation::new()
+  let core = ch_core(rt, st1)
+  let reset = (1000000L + 30L * 3600000L).to_string()
+  ch_overview(core, "st1", "{\"profiles\":[" +
+    "{\"id\":\"p1\",\"name\":\"Work\",\"email\":\"a@x.com\",\"runtime\":\"claude\",\"planText\":\"Max 20x\",\"enabled\":true,\"access\":{\"kind\":\"subscription\",\"token\":\"SECRET_TOK\"},\"quota\":{\"state\":\"ok\",\"windows\":[" +
+    "{\"label\":\"每周\",\"usedPercent\":40,\"resetsAt\":" + reset + ",\"minutes\":10080,\"kind\":\"weekly\"}," +
+    "{\"label\":\"5 小时\",\"usedPercent\":10,\"minutes\":300,\"kind\":\"rolling\"}]}}," +
+    "{\"id\":\"p2\",\"name\":\"Codex\",\"email\":\"b@x.com\",\"runtime\":\"codex\",\"planText\":\"Pro\",\"enabled\":true,\"access\":{\"kind\":\"subscription\"},\"quota\":{\"state\":\"ok\",\"windows\":[{\"label\":\"Weekly\",\"usedPercent\":100,\"minutes\":10080}]}}]}")
+  let v = ch_topic(core, 1, "{\"topic\":\"profilesOverview\",\"scope\":\"" + CH_WS + "\"}")
+  let s = base_codec::json_stringify(v)
+  let pools = match base_codec::json_get(v, "pools") { Some(base_codec::Json::Arr(xs)) => xs; _ => panic("no pools: " + s) }
+  ch_must(pools.length() == 2 && ch_s(pools[0], "title") == "Claude" && ch_s(pools[1], "title") == "Codex", "Claude then Codex: " + s)
+  ch_must(base_codec::json_stringify(pools[0]).contains("\"ready\":1,\"total\":1,\"nowPct\":60,"), "its week's left: " + s)
+  let traj = match base_codec::json_get(pools[0], "traj") { Some(base_codec::Json::Arr(xs)) => xs; _ => [] }
+  ch_must(traj.length() == 217, "two days back to a week on: " + traj.length().to_string())
+  ch_must(base_codec::json_stringify(pools[1]).contains("\"ready\":0,\"total\":1,\"nowPct\":0,\"exhaustHours\":0,"), "a spent week: " + s)
+  ch_must(!s.contains("currentBurnPerHour") && !s.contains("sustainablePerHour") && !s.contains("SECRET_TOK") && !s.contains("members"), "shaped, no secret: " + s)
+  // a workspace this account does not hold: none of it
+  let other = base_codec::json_stringify(ch_topic(core, 2, "{\"topic\":\"profilesOverview\",\"scope\":\"01ARZ3NDEKTSV4RRFFQ69G5FXX\"}"))
+  ch_must(!other.contains("Claude"), "none of another workspace: " + other)
+}
