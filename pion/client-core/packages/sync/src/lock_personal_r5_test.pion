@@ -616,3 +616,48 @@ test "personal lock R11: a restart's aside written back where that write fails i
   let _ = rt.run_ready()
   lw_must(h.kv.contains(personal_aside_key("u-alice")), "written back as the disk takes it")
 }
+
+test "personal lock R11: a pin whose aside's write is out as another account is mounted is still the word, both written as the disk takes them" {
+  for v in 0..<2 {
+    let rt = effect::Runtime::new()
+    let mine = lw_seed(1142)
+    let h = PlHost::new(mine)
+    let kept : Array[(String, Int)] = []
+    let core = pl_core(rt, "pl-r11-away-" + v.to_string(), h, LwStation::new(rt), kept)
+    let other = lw_seed(1143)
+    let o0 = pl_genesis(other, None)
+    pl_pin(core, [o0])
+    let written : Array[Array[base_codec::Json]] = []
+    core.set_on_person_lock_pinned(fn(_s : String, es : Array[base_codec::Json], done : (Bool) -> Unit) -> Unit {
+      written.push(es)
+      done(true)
+    })
+    let o1 = lw_person_add(other, "u-alice", 1, lw_hash(o0), lw_seed(1144))
+    let x = lw_person_add(other, "u-alice", 1, lw_hash(o0), lw_seed(1145))
+    h.hold.push(personal_aside_key("u-alice"))
+    h.hold_fails = v == 1
+    core.personal_pin_k(core.personal_fence(), [o0, o1], Some([x]), fn(_ : Result[Unit, protocol::CoreError]) -> Unit { () })
+    let _ = rt.run_ready()
+    lw_must(h.held.length() == 1, "the aside's write out")
+    // (another account mounted as it is out; then it ends)
+    core.account_epoch += 1L
+    core.person_lock_entries = []
+    core.person_lock_aside = []
+    (h.held[0])()
+    let _ = rt.run_ready()
+    // (this one mounted again: what went on and its aside put up, not the disk's)
+    h.hold.clear()
+    h.hold_fails = false
+    // (a write again of the aside out meanwhile ends as the disk takes it)
+    let mut i = 1
+    while i < h.held.length() {
+      (h.held[i])()
+      i += 1
+    }
+    let _ = core.load_person_lock_json(lw_codec([o0]), "u-alice")
+    let _ = rt.run_ready()
+    lw_must(core.person_lock_entries.length() == 2 && core.person_lock_aside.length() == 1, "what went on and its aside: " + v.to_string())
+    lw_must(h.kv.contains(personal_aside_key("u-alice")), "the aside written: " + v.to_string() + " " + h.held.length().to_string())
+    lw_must(written.length() > 0 && written[written.length() - 1].length() == 2, "the chain written: " + v.to_string())
+  }
+}

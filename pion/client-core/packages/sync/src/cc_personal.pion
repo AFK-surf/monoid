@@ -942,9 +942,33 @@ fn ClientCore::personal_pin_k(
     write_chain()
     return
   }
+  // (a pin not taken back is this run's word before any disk is waited on, chain and aside, whichever account is
+  // mounted as the aside's write ends, `#pinned.set` before `kept`)
+  let off_fp = person_lock_entries_fingerprint(off)
+  if !rollback {
+    let w = self.person_write_of(sub)
+    w.latest = next.copy()
+    w.aside = off.copy()
+    w.deleting = false
+    w.kept = false
+    w.aside_kept = false
+    w.rollback_to = None
+    if w.writing {
+      w.again = true
+    }
+  }
   self.personal_write(personal_aside_key(sub), if off.length() == 0 { None } else { Some(base_codec::json_arr(off)) }, fn(r : Result[Unit, String]) -> Unit {
+    if !rollback && r is Ok(_) {
+      match self.lock_writes.person_writes.get(sub) {
+        Some(w) => if person_lock_entries_fingerprint(w.aside) == off_fp { w.aside_kept = true }
+        None => ()
+      }
+    }
     match self.personal_fence_broken(fence) {
       Some(e) => {
+        if !rollback {
+          self.retry_person_write(sub)
+        }
         k(Err(e))
         return
       }
@@ -961,17 +985,6 @@ fn ClientCore::personal_pin_k(
           self.refresh_all_moved_effective()
           self.wake_paused_stations_on_lock_change("")
           self.pair_told(false, true)
-        } else if !rollback && person_lock_entries_fingerprint(self.person_lock_entries) == pinned_fp {
-          let w = self.person_write_of(sub)
-          w.latest = self.person_lock_entries.copy()
-          w.aside = self.person_lock_aside.copy()
-          w.deleting = false
-          w.kept = false
-          w.aside_kept = false
-          w.rollback_to = None
-          if w.writing {
-            w.again = true
-          }
         }
         k(Err(personal_err("storage", e)))
       }
