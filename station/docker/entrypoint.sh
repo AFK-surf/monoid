@@ -76,6 +76,13 @@ tailer=$!
 station=""
 rescue_sup=""
 stopping=""
+trial_lock_held=""
+release_trial_lock() {
+  if [ -n "$trial_lock_held" ]; then
+    [ "$(cat "$data/run/install.lock/pid" 2>/dev/null || true)" = "$$" ] && rm -rf "$data/run/install.lock"
+    trial_lock_held=""
+  fi
+}
 stop() {
   stopping=yes
   [ -z "$station" ] || kill -TERM "$station" 2>/dev/null || true
@@ -180,24 +187,42 @@ prune_unused_node() {
 while [ -z "$stopping" ]; do
   install_done
   [ -z "$stopping" ] || break
-  if [ ! -x "$data/app/bin/stillfail" ]; then
-    [ -f "$data/uninstalled" ] && { say "the station was uninstalled; its data is kept in the volume"; break; }
-    if [ -x "$data/app.old/bin/stillfail" ] && rollback_app_old; then
-      say "new station binary missing; rolled back to previous release"
-      continue
-    fi
-    say "no release in $data/app; installing it again"
-    install || { sleep 10; continue; }
-  fi
   pending_prev=""
   have_rollback=""
   if [ -d "$data/app.old" ]; then
-    have_rollback=yes
-    if [ -f "$data/run/rollback-pending" ]; then
-      pending_prev=$(tr -d ' \t\r\n' < "$data/run/rollback-pending" 2>/dev/null || true)
-    else
-      pending_prev=$(said_field startedAt)
+    # Hold run/install.lock for the entire trial window so no concurrent installer can overwrite $data/app
+    # or $data/app.old until this trial either commits or rolls back.
+    mkdir -p "$data/run"
+    if ! mkdir "$data/run/install.lock" 2>/dev/null; then
+      continue
     fi
+    printf '%s\n' "$$" > "$data/run/install.lock/pid.tmp" && mv "$data/run/install.lock/pid.tmp" "$data/run/install.lock/pid"
+    trial_lock_held=yes
+    if [ -d "$data/app.old" ]; then
+      have_rollback=yes
+      if [ -f "$data/run/rollback-pending" ]; then
+        pending_prev=$(tr -d ' \t\r\n' < "$data/run/rollback-pending" 2>/dev/null || true)
+      else
+        pending_prev=$(said_field startedAt)
+      fi
+    else
+      release_trial_lock
+    fi
+  fi
+  if [ ! -x "$data/app/bin/stillfail" ]; then
+    if [ -f "$data/uninstalled" ]; then
+      release_trial_lock
+      say "the station was uninstalled; its data is kept in the volume"
+      break
+    fi
+    if [ -x "$data/app.old/bin/stillfail" ] && rollback_app_old; then
+      release_trial_lock
+      say "new station binary missing; rolled back to previous release"
+      continue
+    fi
+    release_trial_lock
+    say "no release in $data/app; installing it again"
+    install || { sleep 10; continue; }
   fi
   started=$(date +%s)
   # (its data named, as the installer is told it: never what bin/stillfail makes of the path it is called by)
@@ -221,6 +246,7 @@ while [ -z "$stopping" ]; do
     if [ -n "$start_ok" ]; then
       rm -rf "$data/app.old" "$data/app.before-replace" "$data/run/rollback-pending"
       prune_unused_node
+      release_trial_lock
     elif [ -z "$stopping" ]; then
       if kill -0 "$station" 2>/dev/null; then
         kill "$station" 2>/dev/null || true
@@ -230,11 +256,15 @@ while [ -z "$stopping" ]; do
       wait "$station" 2>/dev/null || true
       station=""
       if rollback_app_old; then
+        release_trial_lock
         say "new station failed to start; rolled back to previous release"
         continue
       else
+        release_trial_lock
         say "new station failed to start and rollback of $data/app.old failed"
       fi
+    else
+      release_trial_lock
     fi
   fi
   # (wait returns at a signal too: waited for again until the station has ended)
@@ -244,5 +274,6 @@ while [ -z "$stopping" ]; do
   # Ended at once, again and again: not started faster than every 10 s.
   [ $(($(date +%s) - started)) -ge 10 ] || sleep 10
 done
+release_trial_lock
 [ -z "$rescue_sup" ] || { kill -TERM "$rescue_sup" 2>/dev/null || true; wait "$rescue_sup" 2>/dev/null || true; }
 kill "$tailer" 2>/dev/null || true

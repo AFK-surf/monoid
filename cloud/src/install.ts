@@ -530,47 +530,60 @@ lock_mtime() {
   stat -c %Y "$1" 2>/dev/null || stat -f %m "$1" 2>/dev/null || true
 }
 cur_boot=$(lock_boot_id)
-waited=0
-until mkdir "$lock_dir" 2>/dev/null; do
-  holder=$(cat "$lock_dir/pid" 2>/dev/null || true)
-  if [ -n "$holder" ]; then
-    stale=""
-    if ! kill -0 "$holder" 2>/dev/null; then
-      stale=1
-    elif [ -f "$lock_dir/meta" ]; then
-      h_boot=$(sed -n '1p' "$lock_dir/meta" 2>/dev/null || true)
-      h_sig=$(sed -n '2p' "$lock_dir/meta" 2>/dev/null || true)
-      if [ -n "$h_boot" ] && [ -n "$cur_boot" ] && [ "$h_boot" != "$cur_boot" ]; then
+acquire_install_lock() {
+  waited=0
+  until mkdir "$lock_dir" 2>/dev/null; do
+    holder=$(cat "$lock_dir/pid" 2>/dev/null || true)
+    if [ -n "$holder" ]; then
+      stale=""
+      if ! kill -0 "$holder" 2>/dev/null; then
         stale=1
-      elif [ -n "$h_sig" ]; then
-        cur_sig=$(lock_proc_sig "$holder")
-        if [ -n "$cur_sig" ] && [ "$cur_sig" != "$h_sig" ]; then
+      elif [ -f "$lock_dir/meta" ]; then
+        h_boot=$(sed -n '1p' "$lock_dir/meta" 2>/dev/null || true)
+        h_sig=$(sed -n '2p' "$lock_dir/meta" 2>/dev/null || true)
+        if [ -n "$h_boot" ] && [ -n "$cur_boot" ] && [ "$h_boot" != "$cur_boot" ]; then
           stale=1
+        elif [ -n "$h_sig" ]; then
+          cur_sig=$(lock_proc_sig "$holder")
+          if [ -n "$cur_sig" ] && [ "$cur_sig" != "$h_sig" ]; then
+            stale=1
+          fi
         fi
       fi
+      if [ -n "$stale" ]; then
+        next_h=$(cat "$lock_dir/next_pid" 2>/dev/null || true)
+        cur_h=$(cat "$lock_dir/pid" 2>/dev/null || true)
+        if [ -n "$next_h" ] && kill -0 "$next_h" 2>/dev/null; then
+          stale=""
+        elif [ -n "$cur_h" ] && [ "$cur_h" != "$holder" ]; then
+          stale=""
+        fi
+      fi
+      if [ -n "$stale" ]; then
+        rm -rf "$lock_dir"
+        continue
+      fi
+      if [ "$waited" -ge 900 ]; then
+        echo "stillfail install: another installer (pid $holder) is still running after 900 s" >&2
+        return 1
+      fi
+    else
+      lmt=$(lock_mtime "$lock_dir")
+      now_s=$(date +%s 2>/dev/null || true)
+      if [ -n "$lmt" ] && [ -n "$now_s" ] && [ $((now_s - lmt)) -ge 30 ]; then
+        rm -rf "$lock_dir"
+        continue
+      fi
     fi
-    if [ -n "$stale" ]; then
-      rm -rf "$lock_dir"
-      continue
-    fi
-    if [ "$waited" -ge 900 ]; then
-      echo "stillfail install: another installer (pid $holder) is still running after 900 s" >&2
-      exit 1
-    fi
-  else
-    lmt=$(lock_mtime "$lock_dir")
-    now_s=$(date +%s 2>/dev/null || true)
-    if [ -n "$lmt" ] && [ -n "$now_s" ] && [ $((now_s - lmt)) -ge 30 ]; then
-      rm -rf "$lock_dir"
-      continue
-    fi
-  fi
-  sleep 1
-  waited=$((waited + 1))
-done
-printf '%s\\n%s\\n' "$cur_boot" "$(lock_proc_sig "$$")" > "$lock_dir/meta.tmp" && mv "$lock_dir/meta.tmp" "$lock_dir/meta"
-printf '%s\\n' "$$" > "$lock_dir/pid.tmp" && mv "$lock_dir/pid.tmp" "$lock_dir/pid"
-trap 'rm -rf "$tmp" "$app.new"; [ "$(cat "$lock_dir/pid" 2>/dev/null || true)" = "$$" ] && rm -rf "$lock_dir"' EXIT
+    sleep 1
+    waited=$((waited + 1))
+  done
+  lock_self="$1"
+  printf '%s\\n%s\\n' "$cur_boot" "$(lock_proc_sig "$lock_self")" > "$lock_dir/meta.tmp" && mv "$lock_dir/meta.tmp" "$lock_dir/meta"
+  printf '%s\\n' "$lock_self" > "$lock_dir/pid.tmp" && mv "$lock_dir/pid.tmp" "$lock_dir/pid"
+}
+acquire_install_lock "$$" || exit 1
+trap 'rm -rf "$tmp"; [ "$(cat "$lock_dir/pid" 2>/dev/null || true)" = "$$" ] && rm -rf "$app.new" "$lock_dir"' EXIT
 
 # Independent out-of-band rescue daemon (station/native/rescue): installed outside $app under $data/rescue/bin/current/.
 # Seeds the initial binary ONLY when missing (passing --self-check) and idempotently registers its separate OS service.
@@ -771,7 +784,7 @@ if [ -n "$pid" ] && [ -n "$(said handoff)" ] && [ -n "$(said renew)" ] && same_s
   cur_started=$(said startedAt)
   cur_pid=$(said pid)
   if [ -n "$handed" ]; then
-    rm -rf "$app.old" "$data/app.before-replace"
+    rm -rf "$app.old" "$data/app.before-replace" "$cur/run/rollback-pending"
     prune_node
   elif [ -f "$data/run/handoff-failed" ] && kill -0 "$pid" 2>/dev/null && [ "$cur_started" = "$started" ]; then
     # The new release did not come up or take over, and the station is the launcher it was: the release before goes
@@ -1034,26 +1047,63 @@ else
     elif [ -d "$app.old" ] && [ "\${STILLFAIL_START_WAIT:-150}" != "0" ]; then
       # Older container image whose entrypoint does not know \`rollback-pending\`: mark \`rollback-pending\` so any
       # concurrent installer preserves \`$app.old\`, release \`install.lock\` so the entrypoint starts the new release,
-      # wait for fresh \`startedAt\`, then clean up or re-lock and roll back.
+      # wait for fresh \`startedAt\`, then re-acquire \`install.lock\` before cleaning up or rolling back.
       if [ ! -f "$cur/run/rollback-pending" ]; then
         mkdir -p "$cur/run"
         printf '%s\\n' "\${prev_started:-}" > "$cur/run/rollback-pending"
       fi
       lock_holder=$(cat "$lock_dir/pid" 2>/dev/null || true)
+      [ -n "$lock_holder" ] || lock_holder="$$"
       rm -rf "$lock_dir"
       if ! wait_station_ready container; then
-        if mkdir "$lock_dir" 2>/dev/null; then
-          [ -n "$lock_holder" ] && printf '%s\\n' "$lock_holder" > "$lock_dir/pid" 2>/dev/null || true
+        if ! acquire_install_lock "$lock_holder"; then
+          echo "stillfail install: container station did not become ready and could not re-acquire install.lock" >&2
+          exit 1
         fi
-        bad_pid=$(said pid)
-        if [ -n "$bad_pid" ] && kill -0 "$bad_pid" 2>/dev/null; then
-          kill "$bad_pid" 2>/dev/null || true
-          for _ in 1 2 3 4 5; do kill -0 "$bad_pid" 2>/dev/null || break; sleep 1; done
+        if [ ! -d "$app.old" ]; then
+          echo "stillfail install: container station did not become ready and $app.old is no longer present" >&2
+          exit 1
         fi
-        rollback_restart "container station did not become ready"
+        # Stop any hung trial process launched from $app (even if it never updated station.json) so the old
+        # container entrypoint restarts the restored release once install.lock is released.
+        trial_pids=$(ps -eo pid=,args= 2>/dev/null | awk -v pat="$app/" -v self="$$" -v hold="$lock_holder" 'index($0, pat) && $1 != self && $1 != hold { print $1 }' || true)
+        if [ -n "$trial_pids" ]; then
+          kill $trial_pids 2>/dev/null || true
+          for _ in 1 2 3 4 5; do
+            alive=""
+            for tp in $trial_pids; do kill -0 "$tp" 2>/dev/null && alive=1; done
+            [ -n "$alive" ] || break
+            sleep 1
+          done
+          kill -9 $trial_pids 2>/dev/null || true
+        fi
+        rb_restored=""
+        rm -rf "$app.failed"
+        if mv "$app" "$app.failed"; then
+          if mv "$app.old" "$app"; then
+            rm -rf "$app.failed" "$cur/run/rollback-pending"
+            rb_restored=yes
+          else
+            mv "$app.failed" "$app" 2>/dev/null || true
+          fi
+        fi
+        if [ -z "$rb_restored" ]; then
+          echo "stillfail install: container station did not become ready and rollback of $app.old failed" >&2
+          exit 1
+        fi
+        # Release install.lock so the old entrypoint launches the restored release, then wait for it to take over.
+        rm -rf "$lock_dir"
+        if wait_station_ready container; then
+          echo "${say("cloud.install.restart.rolledBack", { why: "container station did not become ready" })}" >&2
+        else
+          echo "stillfail install: rolled back $app to previous release, but it did not become ready" >&2
+        fi
+        exit 1
       fi
-      rm -rf "$app.old" "$data/app.before-replace" "$cur/run/rollback-pending"
-      prune_node
+      if acquire_install_lock "$lock_holder"; then
+        rm -rf "$app.old" "$data/app.before-replace" "$cur/run/rollback-pending"
+        prune_node
+      fi
     else
       rm -rf "$app.old" "$data/app.before-replace" "$cur/run/rollback-pending"
       prune_node
@@ -1118,14 +1168,16 @@ if [ -z "$handed" ] && [ -n "$pid" ] && inside_station; then
   echo "  ${say("cloud.install.insideLog", { log: "$data/run/update.log" })}"
   trap - EXIT
   set -m
-  # (the lock held on by what goes on, clearing meta before swapping pid so a competitor never sees mismatched pid+sig)
+  # (the lock held on by what goes on: publish next_pid while parent is still alive so a concurrent reaper
+  # observing parent exit sees next_pid alive and never deletes the handed-off lock)
   ( trap '' HUP
     for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do [ -f "$lock_dir/bg" ] && break; sleep 0.1 2>/dev/null || sleep 1; done
     my_lock_pid=$(cat "$lock_dir/pid" 2>/dev/null || true)
-    trap 'rm -rf "$tmp" "$app.new"; [ -n "\${my_lock_pid:-}" ] && [ "$(cat "$lock_dir/pid" 2>/dev/null || true)" = "$my_lock_pid" ] && rm -rf "$lock_dir"' EXIT
+    trap 'rm -rf "$tmp"; [ -n "\${my_lock_pid:-}" ] && [ "$(cat "$lock_dir/pid" 2>/dev/null || true)" = "$my_lock_pid" ] && rm -rf "$app.new" "$lock_dir"' EXIT
     restart_and_finish
   ) > "$cur/run/update.log" 2>&1 < /dev/null &
   bg_pid=$!
+  printf '%s\\n' "$bg_pid" > "$lock_dir/next_pid.tmp" && mv "$lock_dir/next_pid.tmp" "$lock_dir/next_pid"
   rm -f "$lock_dir/meta"
   printf '%s\\n' "$bg_pid" > "$lock_dir/pid.tmp" && mv "$lock_dir/pid.tmp" "$lock_dir/pid"
   printf '%s\\n%s\\n' "$cur_boot" "$(lock_proc_sig "$bg_pid")" > "$lock_dir/meta.tmp" && mv "$lock_dir/meta.tmp" "$lock_dir/meta"

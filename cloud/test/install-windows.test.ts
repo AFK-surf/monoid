@@ -613,6 +613,10 @@ test("the Windows non-handoff restart holds install.lock\\pid, backs up the Sche
   const exportIdx = script.indexOf("Export-ScheduledTask -TaskName $task");
   const handoffSwapIdx = script.indexOf("Step 'handoff'");
   assert.ok(exportIdx > 0 && handoffSwapIdx > exportIdx, "Scheduled Task XML must be backed up before first Swap");
+  // WriteCmd must throw (not call Fail/exit 1) so the enclosing try/catch triggers RollbackRestart on post-swap failure.
+  const writeCmdFn = /^function WriteCmd\([\s\S]*?^\}$/m.exec(script)?.[0] ?? "";
+  assert.match(writeCmdFn, /throw\s*\(/, "WriteCmd throws on unencodable OEM path so RollbackRestart catches it");
+  assert.doesNotMatch(writeCmdFn, /\bFail\b/, "WriteCmd must not bypass catch via Fail/exit 1");
   // CleanupOld must be called ONLY after the non-handoff start block (never right after Swap!).
   const startIdx = script.indexOf("Register-ScheduledTask -TaskName $task -Action $action");
   const cleanupCallIdx = script.indexOf("\nCleanupOld\n");

@@ -277,6 +277,15 @@ while (-not $installLock) {
   }
 }
 
+# Refresh persisted task/bin/admin settings under the lock so a queued installer never overwrites a preceding
+# update's windows.json settings with a stale pre-lock snapshot.
+$apart = @{}
+try { $apart = Get-Content (Join-Path $data 'windows.json') -Raw | ConvertFrom-Json } catch {}
+$task = if ($env:STILLFAIL_TASK) { $env:STILLFAIL_TASK } elseif ($apart.task) { $apart.task } else { "$productName station" }
+$binApart = if ($env:STILLFAIL_BIN) { $env:STILLFAIL_BIN } elseif ($apart.bin) { $apart.bin } else { '' }
+$adminRun = $Admin -or ($apart.admin -eq $true) -or ($env:STILLFAIL_ADMIN -eq '1')
+$runLevel = if ($adminRun) { 'Highest' } else { 'Limited' }
+
 # What runs now, by run\\station.json: still that launcher (a pid is reused once its process is gone).
 $station = $null
 $said = $null
@@ -629,7 +638,7 @@ function WriteCmd([string]$file, [string]$target) {
   if ($named -and $null -ne $namedData) { Set-Content -Path $file -Encoding ASCII -Value ((& $own $namedData) + '@"' + $named + '" %*'); return }
   $said = (& $own $data) + '@"' + $target + '" %*'
   $oem = [Text.Encoding]::GetEncoding([Globalization.CultureInfo]::CurrentCulture.TextInfo.OEMCodePage)
-  if ($oem.GetString($oem.GetBytes($said)) -cne $said) { Fail (__SAY(cloud.install.win.cmdPath, path=$target)) }
+  if ($oem.GetString($oem.GetBytes($said)) -cne $said) { throw (__SAY(cloud.install.win.cmdPath, path=$target)) }
   [IO.File]::WriteAllText($file, $said + [char]13 + [char]10, $oem)
 }
 
@@ -653,7 +662,7 @@ try {
   }
 } catch {
   if (-not $handed -and $swap.aside -and (Test-Path -LiteralPath $swap.aside)) { RollbackRestart ('post-swap setup failed: ' + $_.Exception.Message) }
-  throw
+  Fail $_.Exception.Message
 }
 
 if ($Token) {
