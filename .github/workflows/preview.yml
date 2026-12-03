@@ -47,6 +47,16 @@ on:
       - ".github/actions/setup/**"
       - ".github/actions/msvc/**"
       - ".github/actions/apt/**"
+      # (the Linux app's UI, the pure-Pion one: LINUX_UI below)
+      - "pion/app/packages/**"
+      - "pion/app/scripts/**"
+      - "pion/app/pion.toml"
+      - "pion/app/pion.lock"
+      - "pion/ui/packages/**"
+      - "pion/ui/pion.toml"
+      - "pion/ui/pion.lock"
+      - "pion/tools/mbt2pion-monoid/manifest.toml"
+      - ".github/actions/pion-ui/**"
   # (the Windows app run end to end, once a day: below, the windows job's E2E)
   schedule:
     - cron: "23 4 * * *"
@@ -57,6 +67,12 @@ concurrency:
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 permissions:
   contents: read
+env:
+  # The Linux app's UI (linux.sh, x64 and arm64: Linux's only channel, a test app): pion, the pure-Pion one
+  # (STILLFAIL_UI=pion, on the same Hermes core, identity and feeds), or mbui to go back to mbui's, this line alone. The
+  # Windows and iOS apps here stay mbui's: their builds are what stable.yml's Windows apps restore (mbui-win-build-mono-,
+  # mbui-win-store-m-, mbui-win-arm64-*), the beta's Windows apps being the pure-Pion UI's (pipeline.yml's WIN_UI).
+  LINUX_UI: pion
 jobs:
   # Which packages main's push makes: those whose app changed since the build their feed names (beta.sh changed: its
   # code, not its tests, docs, scripts or CI; a push of those alone is no new package, 2026-10-21). iOS has no
@@ -92,13 +108,25 @@ jobs:
       - id: what
         run: |
           branch=; [ "$GITHUB_REF" = refs/heads/main ] || [ "$GITHUB_EVENT_NAME" != push ] || branch=1
+          # (a push of the pure-Pion UI alone, pion/app and pion/ui, changes the Linux app alone (LINUX_UI): the Windows
+          # and iOS apps here are mbui's)
+          only_pion=no
+          if [ "$GITHUB_EVENT_NAME" = push ]; then
+            base=${{ github.event.before }}
+            [ -z "$branch" ] || base=$(git merge-base origin/main HEAD)
+            if git cat-file -e "$base^{commit}" 2>/dev/null && [ -n "$(git diff --name-only "$base" HEAD)" ] &&
+              ! git diff --name-only "$base" HEAD | grep -qvE '^(pion/(app|ui|tools/mbt2pion-monoid)/|\.github/actions/pion-ui/)'; then only_pion=yes; fi
+          fi
+          echo "only_pion: $only_pion"
           for p in win linux ios; do
             # (the day's run: the Windows app alone, built and run end to end, nothing put)
             if [ "$GITHUB_EVENT_NAME" = schedule ]; then v=no; [ $p = win ] && v=yes; echo "$p=$v" >> "$GITHUB_OUTPUT"; echo "$p: $v"; continue; fi
             # iOS has no feed: build every matching main push.
-            if [ "$p" != ios ] && [ "$GITHUB_REF" = refs/heads/main ] && [ "$GITHUB_EVENT_NAME" = push ]; then v=$(bash apps/mbui/scripts/beta.sh changed "$p"); else v=yes; fi
+            ui=mbui; [ "$p" != linux ] || ui=$LINUX_UI
+            if [ "$p" != ios ] && [ "$GITHUB_REF" = refs/heads/main ] && [ "$GITHUB_EVENT_NAME" = push ]; then v=$(STILLFAIL_UI=$ui bash apps/mbui/scripts/beta.sh changed "$p"); else v=yes; fi
             # (Linux's two machines each have a feed: a package for both when either's is behind, as arm64's before its first)
-            if [ "$p" = linux ] && [ "$v" = no ]; then v=$(bash apps/mbui/scripts/beta.sh changed linux-arm64); fi
+            if [ "$p" = linux ] && [ "$v" = no ]; then v=$(STILLFAIL_UI=$ui bash apps/mbui/scripts/beta.sh changed linux-arm64); fi
+            [ "$only_pion" = no ] || [ "$p" = linux ] || v=no
             case "$branch$p" in 1ios) v=no ;; esac
             echo "$p=$v" >> "$GITHUB_OUTPUT"
             echo "$p: $v"
@@ -108,7 +136,7 @@ jobs:
           # (mbui-win-arm64-store-m-, which a branch reads): with none, it compiles all of the app's, ~4 minutes past its
           # setup, more than a push's 5, as main's first run did before it kept them; a run by hand has 10)
           v=yes
-          if [ "$GITHUB_EVENT_NAME" = schedule ]; then v=no
+          if [ "$GITHUB_EVENT_NAME" = schedule ] || [ "$only_pion" = yes ]; then v=no
           elif [ "$GITHUB_REF" = refs/heads/main ] && [ "$GITHUB_EVENT_NAME" = push ]; then v=$(bash apps/mbui/scripts/beta.sh changed win-arm64)
           elif [ -n "$branch" ]; then
             kept=$(gh api "repos/$GITHUB_REPOSITORY/actions/caches?key=mbui-win-arm64-store-m-&ref=refs/heads/main&per_page=1" --jq '.total_count' 2>/dev/null || echo 0)
@@ -185,6 +213,8 @@ jobs:
           git config --global http.lowSpeedLimit 1024
           git config --global http.lowSpeedTime 20
           [ "$GITHUB_REF" = refs/heads/main ] || echo "MBC_LIGHT_TESTS=stillfail/stillfail" >> "$GITHUB_ENV"
+          # (the UI linux.sh and beta.sh build and tar: LINUX_UI's)
+          echo "STILLFAIL_UI=$LINUX_UI" >> "$GITHUB_ENV"
           # (a SYN lost to github.com waits 135 s on Linux's 6 retries, most of a job's 5 minutes; 3 retries give up in 15 s and connect again: 44991143294)
           sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
       - uses: actions/checkout@v5
@@ -239,6 +269,7 @@ jobs:
       # newest, saved below; mbc's units are the store's below, left out here)
       - uses: actions/cache/restore@v4
         id: moon
+        if: env.LINUX_UI != 'pion'
         with:
           path: |
             libs/ui/out/linux/mod
@@ -251,7 +282,14 @@ jobs:
       # (each file of the app, mbui and the library given its content's mtime, so moon builds over the
       # build restored only what changed: without it every checkout's new mtimes had moon build sf-ui's
       # packages and all over them again, 75-90 s of moonc, Linux cut at its 5 minutes, 44365395131, 2026-11-18)
-      - run: bash apps/mbui/scripts/moon-mtimes.sh
+      - if: env.LINUX_UI != 'pion'
+        run: bash apps/mbui/scripts/moon-mtimes.sh
+      # LINUX_UI=pion: the pure-Pion UI's pionc, its checkouts and this job's CAS (.github/actions/pion-ui; x64's main
+      # falls back to pion-ui.yml's pion-app-host-build's), for linux.sh's link (link-stillfail-ts.sh linux)
+      - id: pion-ui
+        if: env.LINUX_UI == 'pion'
+        uses: ./.github/actions/pion-ui
+        with: { slot: "preview-linux-${{ matrix.arch }}", seed: "${{ matrix.arch == 'x64' && 'pion-ui-cas-host-linux-x64-v2-' || '' }}", token: "${{ secrets.PION_TOKEN }}" }
       # The app built in the background from here on (MBUI_LINUX_CORE=0: the core's bytecode is the steps' below, put
       # beside it once built), as mbui-check.yml's app build and the windows job's: moonc's 50-80 s needs nothing of
       # git's history, the units' store, core.hbc or pnpm, which were 68 s before it one after another, the build left
@@ -291,6 +329,7 @@ jobs:
       # its own cache alone: hbc below)
       - uses: actions/cache/restore@v4
         id: store
+        if: env.LINUX_UI != 'pion'
         with:
           path: |
             .ci/mbc-store
@@ -302,11 +341,11 @@ jobs:
           restore-keys: |
             mbui-linux-${{ matrix.arch }}-m-${{ env.IMG }}-
             mbui-linux-${{ matrix.arch }}-m-
-      - if: github.ref != 'refs/heads/main'
+      - if: env.LINUX_UI != 'pion' && github.ref != 'refs/heads/main'
         run: mkdir -p .ci/mbc-store && mv .ci/mbc-store "$RUNNER_TEMP/store-main"
       - uses: actions/cache/restore@v4
         id: own
-        if: github.ref != 'refs/heads/main'
+        if: env.LINUX_UI != 'pion' && github.ref != 'refs/heads/main'
         with:
           path: |
             .ci/mbc-store
@@ -373,8 +412,14 @@ jobs:
       # (what a cut build left running stopped on main and a branch alike; a branch's store saved only of a build that
       # went through: a job that needs longer is made faster, never finished over several pushes, .github/AGENTS.md;
       # main's cut keeps what it compiled)
+      # (LINUX_UI=pion's CAS, main's, where it changed; no units of its own, its core.hbc kept below as mbui's is)
+      - if: always() && !cancelled() && env.LINUX_UI == 'pion' && github.ref == 'refs/heads/main'
+        uses: ./.github/actions/pion-ui
+        timeout-minutes: 1
+        continue-on-error: true
+        with: { mode: save, slot: "preview-linux-${{ matrix.arch }}", key: "${{ steps.pion-ui.outputs.cas-key }}", hit: "${{ steps.pion-ui.outputs.cas-hit }}" }
       - name: The caches' keys, by what they hold
-        if: always() && steps.start.outcome == 'success'
+        if: always() && env.LINUX_UI != 'pion' && steps.start.outcome == 'success'
         run: |
           ok=${{ steps.build.outcome == 'success' && '1' || '' }}
           if [ -z "$ok" ]; then
@@ -450,7 +495,7 @@ jobs:
       # 44310664729, 44312202811). Keyed by that C, as pipeline.yml's "Moon's build, once moonc made the app's C": one
       # the same is not saved again; mbc's units are not moon's.)
       - id: moon-room
-        if: always() && github.ref == 'refs/heads/main' && steps.start.outcome == 'success'
+        if: always() && env.LINUX_UI != 'pion' && github.ref == 'refs/heads/main' && steps.start.outcome == 'success'
         run: |
           c=libs/ui/out/linux/app/_build/native/release/build/stillfail/stillfail/stillfail.c
           left=$(( JOB_END - $(date +%s) ))

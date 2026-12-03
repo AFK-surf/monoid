@@ -33,6 +33,14 @@ env:
   # says: its beta artifacts are named apart (cloud-web-pion-<sha>), which .github/stable-plan.py and
   # scripts/promote-web.py never take, so stable.yml builds its own (mbui-web, web=build).
   WEB_UI: pion
+  # The UI of the Mac's beta (desktop-build: fail.still.desktop.beta, and monoid's renamed from it) and of Windows'
+  # (desktop-win, desktop-win-arm64: x64 and ARM64, monoid's relinked from the same build): pion, the pure-Pion one
+  # (STILLFAIL_UI=pion: apps/mbui/scripts/mac-app.sh, win.sh, on the same Hermes core, identity, updater and feeds), or
+  # mbui to go back to mbui's, each line alone. Stable's apps stay mbui's whatever they say: stable.yml builds its own
+  # from the release's checkout and takes no beta's program (its desktop, desktop-win and desktop-win-arm64 jobs run
+  # mac-app.sh and win.sh with no STILLFAIL_UI, mbui's default).
+  DESKTOP_UI: pion
+  WIN_UI: pion
   # Bound stalled Git HTTPS pack transfers so actions/checkout@v5 retries instead of hanging until 5m cancel (46936425596).
   GIT_HTTP_LOW_SPEED_LIMIT: '1024'
   GIT_HTTP_LOW_SPEED_TIME: '20'
@@ -2466,7 +2474,7 @@ jobs:
       # two Moon build directories cannot be overlaid, so fall back to main's only if there is no next build.
       - uses: actions/cache/restore@v4
         id: moon-next
-        if: steps.arch-base.outputs.next == 'true'
+        if: env.DESKTOP_UI != 'pion' && steps.arch-base.outputs.next == 'true'
         with:
           path: |
             apps/mbui/_build
@@ -2476,7 +2484,7 @@ jobs:
           restore-keys: mbui-next-moon-mac-
       - uses: actions/cache/restore@v4
         id: moon
-        if: steps.moon-next.outputs.cache-matched-key == ''
+        if: env.DESKTOP_UI != 'pion' && steps.moon-next.outputs.cache-matched-key == ''
         with:
           path: |
             apps/mbui/_build
@@ -2484,8 +2492,10 @@ jobs:
             !apps/mbui/_build/**/*.mbc/**
           key: mbui-mac-moon-${{ github.sha }}
           restore-keys: mbui-mac-moon-
+      # (mbui's MoonBit build alone: DESKTOP_UI=pion's program is linked in the bundling step, below)
       - name: Start the Mac app build
         id: start
+        if: env.DESKTOP_UI != 'pion'
         env:
           # the PostHog project the app's core sends what people use to (mac-release-prebuild.sh), as the bundling
           # step below gives it, so that core.hbc is made once
@@ -2562,6 +2572,15 @@ jobs:
           mv .ci/mbc-store "$MBC_STORE"
           mv .ci/hbc "$HBC_CACHE"
           bash .github/mac-release-prebuild.sh store
+      # (DESKTOP_UI=pion: core.hbc kept apart from mbui's store, which a pure-Pion build neither uses nor saves; laid
+      # over what that store had of it)
+      - id: pion-hbc
+        if: env.DESKTOP_UI == 'pion'
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/ci-live/hbc
+          key: mbui-mac-pion-hbc-${{ github.sha }}
+          restore-keys: mbui-mac-pion-hbc-
       # Restore Hermes, Node, Apple natives, and libmbui_core.a while moonc is already compiling, then release MBC_PASS_WAIT.
       - id: hermes
         run: echo "key=$(grep -E '^HERMES_(RN|APPLE_URL|APPLE_SHA256)=' apps/mbui/scripts/core.sh | shasum -a 256 | cut -c1-16)" >> "$GITHUB_OUTPUT"
@@ -2669,12 +2688,22 @@ jobs:
           name: desktop-updater-mac-${{ github.sha }}
           path: ${{ runner.temp }}/updater
       - run: chmod +x "$RUNNER_TEMP/updater/stillfail-updater-darwin-arm64"
+      # DESKTOP_UI=pion: the pure-Pion UI's pionc, its checkouts and this job's CAS (.github/actions/pion-ui), for
+      # mac-app.sh's link (pion/app/scripts/link-stillfail-ts.sh macos) in the bundling step below. (The core's parts
+      # above were made for macOS 12.0, which _build/.macos-min says, so mac-app.sh keeps them.)
+      - id: pion-ui
+        if: env.DESKTOP_UI == 'pion'
+        uses: ./.github/actions/pion-ui
+        with: { slot: desktop-mac, token: "${{ secrets.PION_TOKEN }}" }
+      - if: env.DESKTOP_UI == 'pion'
+        run: mkdir -p apps/mbui/_build && echo 12.0 > apps/mbui/_build/.macos-min
       # Leave 40 s before JOB_END (computed after Set up job, so ~2-3 s before the 5 m job timeout).
       # Unavoidable post-success tail (bundle + upload + cache-key + post + Complete job) reaches 33-39 s on slow
       # runners (140884789818, 136144444377); Moon's build now checks `left` before hashing stillfail.c (~2-4 s saved
       # on tight runs), and STORE_KEY / MOON_KEY saves are guarded below (14 s / 20 s) so a tight success still ships.
       - name: Finish the Mac app build
         id: finish
+        if: env.DESKTOP_UI != 'pion'
         run: |
           reserve=40
           bash scripts/with-timeout.sh @$((JOB_END - reserve)) bash .github/mac-release-prebuild.sh wait || {
@@ -2716,7 +2745,19 @@ jobs:
             export MBUI_BUILD="${{ needs.plan.outputs.build_number }}"
             case "$MBUI_BUILD" in ''|*[!0-9]*|0*) echo "::error::desktop-build: missing/invalid plan.outputs.build_number: '$MBUI_BUILD'"; exit 1 ;; esac
           fi
-          MBUI_VARIANT=beta MBUI_SIGN_AFTER_BUILD=1 MBUI_UPDATER_BIN="$RUNNER_TEMP/updater/stillfail-updater-darwin-arm64" bash apps/mbui/scripts/mac-app.sh build
+          # (DESKTOP_UI=pion: the pure-Pion UI linked here, over the core's parts and core.hbc as mbui's build has them)
+          STILLFAIL_UI="$DESKTOP_UI" MBUI_VARIANT=beta MBUI_SIGN_AFTER_BUILD=1 MBUI_UPDATER_BIN="$RUNNER_TEMP/updater/stillfail-updater-darwin-arm64" \
+            bash scripts/with-timeout.sh @$((JOB_END - 40)) bash apps/mbui/scripts/mac-app.sh build
+          if [ "$DESKTOP_UI" = pion ]; then
+            exe=apps/mbui/out/mac/youdid.wtf.app/Contents/MacOS/youdid.wtf
+            # (the pure-Pion UI's, not mbui's: Pion's runtime in it, none of MoonBit's generated code; the engine's own
+            # _moonbit_make_string and the like are its C helpers, in either program)
+            syms=$(nm "$exe")
+            printf '%s\n' "$syms" | grep -q ' _pion_rc_inc$' || { echo "::error::$exe has no Pion runtime: not the pure-Pion UI"; exit 1; }
+            ! printf '%s\n' "$syms" | grep -q 'moonbitlang\$core' || { echo "::error::$exe has MoonBit's generated code: not the pure-Pion UI"; exit 1; }
+            lipo -archs "$exe"
+            ls -l "$exe"
+          fi
           mkdir -p "$RUNNER_TEMP/mac-unsigned"
           ditto -c -k --sequesterRsrc --keepParent apps/mbui/out/mac/youdid.wtf.app "$RUNNER_TEMP/mac-unsigned/bundle.zip"
       - uses: actions/upload-artifact@v4
@@ -2726,6 +2767,27 @@ jobs:
           if-no-files-found: error
           retention-days: 1
           compression-level: 0
+      # (DESKTOP_UI=pion, main's: the UI's CAS and core.hbc as this build left them, where they changed)
+      - if: always() && !cancelled() && env.DESKTOP_UI == 'pion' && github.ref == 'refs/heads/main'
+        uses: ./.github/actions/pion-ui
+        timeout-minutes: 1
+        continue-on-error: true
+        with: { mode: save, slot: desktop-mac, key: "${{ steps.pion-ui.outputs.cas-key }}", hit: "${{ steps.pion-ui.outputs.cas-hit }}" }
+      - name: core.hbc's key, by what it holds
+        if: env.DESKTOP_UI == 'pion' && github.ref == 'refs/heads/main' && steps.bundle.outcome == 'success'
+        run: |
+          left=$(( JOB_END - $(date +%s) ))
+          [ "$left" -ge 14 ] || { echo "core.hbc not saved: ${left} s left"; exit 0; }
+          key="mbui-mac-pion-hbc-$(cd "$HBC_CACHE" && find . -type f | LC_ALL=C sort | xargs shasum -a 256 | shasum -a 256 | cut -c1-16)"
+          [ "$key" != "${{ steps.pion-hbc.outputs.cache-matched-key }}" ] || { echo "core.hbc unchanged ($key)"; exit 0; }
+          echo "PION_HBC_KEY=$key" >> "$GITHUB_ENV"
+      - if: env.PION_HBC_KEY != ''
+        uses: actions/cache/save@v4
+        continue-on-error: true
+        timeout-minutes: 1
+        with:
+          path: ${{ runner.temp }}/ci-live/hbc
+          key: ${{ env.PION_HBC_KEY }}
       # (main's, when it built the shell here)
       - if: github.ref == 'refs/heads/main' && steps.shell.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
@@ -2828,7 +2890,7 @@ jobs:
       # (so core.sh's pnpm install finished cleanly) and when >=25 s remain before JOB_END.
       - name: Room for core-ts node_modules save
         id: core-nm-save-room
-        if: github.ref == 'refs/heads/main' && steps.finish.outcome == 'success' && steps.hbc.outputs.kept != 'true' && steps.core-nm.outputs.cache-hit != 'true'
+        if: github.ref == 'refs/heads/main' && (steps.finish.outcome == 'success' || (env.DESKTOP_UI == 'pion' && steps.bundle.outcome == 'success')) && steps.hbc.outputs.kept != 'true' && steps.core-nm.outputs.cache-hit != 'true'
         run: |
           [ -x client/core-ts/node_modules/.bin/esbuild ] && [ -d client/core-ts/node_modules/@babel/core ] && [ -d client/core-ts/node_modules/@babel/plugin-transform-classes ] || { echo "core-ts node_modules incomplete: not saved"; exit 0; }
           left=$(( JOB_END - $(date +%s) ))
@@ -2983,6 +3045,8 @@ jobs:
           git config --global http.lowSpeedLimit 1024
           git config --global http.lowSpeedTime 20
           echo "JOB_BEGAN=$(date +%s)" >> "$GITHUB_ENV"
+          # (the UI every win.sh and release.sh below builds, packs and relinks: WIN_UI's)
+          echo "STILLFAIL_UI=$WIN_UI" >> "$GITHUB_ENV"
           # (less the 3-5 s of "Set up job" before this step: preview's windows, 43998071944)
           echo "JOB_END=$(( $(date +%s) + ${{ github.event_name == 'push' && 5 || 10 }} * 60 - 5 ))" >> "$GITHUB_ENV"
       # Defender's real-time scan kept off what the job writes and runs (preview.yml's windows: 12-25 s of MoonBit's put
@@ -3042,9 +3106,10 @@ jobs:
           node scripts/native.ts fetch shell win32-x64
           node scripts/native.ts fetch engine win32-x64
           node scripts/native.ts fetch ghostty-vt win32-x64
-      # (main's build, preview.yml's windows job's or this job's, saved below)
+      # (main's build, preview.yml's windows job's or this job's, saved below; mbui's alone)
       - uses: actions/cache/restore@v4
         id: build-cache
+        if: env.WIN_UI != 'pion'
         with:
           path: |
             libs/ui/_build
@@ -3057,14 +3122,31 @@ jobs:
       # below), not before the build, one after the other.
       # (each file of the app, mbui and the library given its content's mtime, so moon builds over the
       # build restored only what changed, as desktop-build's: apps/mbui/scripts/moon-mtimes.sh)
-      - run: bash apps/mbui/scripts/moon-mtimes.sh
+      - if: env.WIN_UI != 'pion'
+        run: bash apps/mbui/scripts/moon-mtimes.sh
+      # WIN_UI=pion: the pure-Pion UI's pionc, its checkouts and this job's CAS (.github/actions/pion-ui; main's falls
+      # back to pion-ui.yml's pion-app-host-windows', which builds the same library), and Visual Studio's own clang, whose
+      # MSVC STL alone it takes, for the UI's C and C++ and lld-link (win.sh's link, apps/mbui/scripts/win.sh)
+      - id: pion-ui
+        if: env.WIN_UI == 'pion'
+        uses: ./.github/actions/pion-ui
+        with: { slot: desktop-win-x64, seed: pion-ui-cas-host-win-x64-v1-, token: "${{ secrets.PION_TOKEN }}" }
+      - name: Visual Studio's clang for the pure-Pion UI
+        if: env.WIN_UI == 'pion'
+        run: |
+          VS="$("/c/Program Files (x86)/Microsoft Visual Studio/Installer/vswhere.exe" -latest -products '*' -property installationPath | tr -d '\r')"
+          LLVM="$(cygpath -u "$VS")/VC/Tools/Llvm/x64/bin"
+          test -x "$LLVM/clang.exe"
+          cygpath -w "$LLVM" >> "$GITHUB_PATH"
+          { echo "CC=clang"; echo "CXX=clang++"; echo "AR=llvm-ar"; } >> "$GITHUB_ENV"
+          "$LLVM/clang.exe" --version | head -n 1
       - name: Build (the beta Windows app), started
         id: started
         env:
           POSTHOG_JSON: ${{ secrets.POSTHOG_JSON }}
         run: |
           touch "$RUNNER_TEMP/start"
-          moon version --all
+          [ "$WIN_UI" = pion ] || moon version --all
           # the PostHog project its core and host reports send to (written here before win.sh build embeds MBUI_ENV)
           PH=""
           if [ -n "${POSTHOG_JSON:-}" ]; then
@@ -3086,6 +3168,7 @@ jobs:
           cat "/proc/$!/winpid" > "$B/winpid" 2>/dev/null || true
       - uses: actions/cache/restore@v4
         id: store
+        if: env.WIN_UI != 'pion'
         with:
           path: .ci/mbc-store
           key: mbui-win-store-m-${{ github.sha }}
@@ -3181,9 +3264,11 @@ jobs:
           cat "$B/log"
           [ "$(cat "$B/status")" = 0 ] || exit 1
           bash apps/mbui/scripts/win.sh put
-          # the build cache's key: the app's C by its content (one as the restored one was is not saved again)
-          d=$(sh apps/mbui/scripts/mbui.sh)
-          echo "BUILD_KEY=mbui-win-build-mono-$(sha256sum "$d/out/win/app/_build/native/release/build/stillfail/stillfail/stillfail.c" | cut -c1-16)" >> "$GITHUB_ENV"
+          # the build cache's key: the app's C by its content (one as the restored one was is not saved again; mbui's)
+          if [ "$WIN_UI" != pion ]; then
+            d=$(sh apps/mbui/scripts/mbui.sh)
+            echo "BUILD_KEY=mbui-win-build-mono-$(sha256sum "$d/out/win/app/_build/native/release/build/stillfail/stillfail/stillfail.c" | cut -c1-16)" >> "$GITHUB_ENV"
+          fi
           export STILLFAIL_POSTHOG=${POSTHOG_FILE:-}
           MBUI_WIN_BUILT="beta:$(cat "$B/build")" bash scripts/with-timeout.sh @$((JOB_END - 25)) sh scripts/release.sh --beta desktop-win
       # Its files put (named by its version, nothing points at them until put writes the feeds), beside monoid's beta
@@ -3241,10 +3326,24 @@ jobs:
       # whole (mbc had split it), as mbui-win-build-mono-moon-<its key>: the next run, preview's or this, restores it
       # and goes on from that C, moonc's ~60 s not done again, and its build whole is saved under the key without
       # -moon-)
+      # (WIN_UI=pion's CAS, main's, where it changed)
+      - if: always() && !cancelled() && env.WIN_UI == 'pion' && github.ref == 'refs/heads/main'
+        uses: ./.github/actions/pion-ui
+        timeout-minutes: 1
+        continue-on-error: true
+        with: { mode: save, slot: desktop-win-x64, key: "${{ steps.pion-ui.outputs.cas-key }}", hit: "${{ steps.pion-ui.outputs.cas-hit }}" }
       - name: The units, the core's bytecode and the build, by what they hold
         if: always() && github.ref == 'refs/heads/main' && steps.started.outcome == 'success'
         run: |
           B=$RUNNER_TEMP/build
+          if [ "$WIN_UI" = pion ]; then
+            # (no units nor MoonBit build of its own: the core's bytecode alone, which stable.yml's falls back to too)
+            if [ "${{ steps.build.outcome }}" != success ]; then
+              [ ! -s "$B/winpid" ] || taskkill //F //T //PID "$(cat "$B/winpid")" > /dev/null 2>&1 || true
+            fi
+            [ ! -d .ci/hbc ] || echo "HBC_KEY=mbui-win-posthog-hbc-$(ls .ci/hbc | sha256sum | cut -c1-16)" >> "$GITHUB_ENV"
+            exit 0
+          fi
           if [ "${{ steps.build.outcome }}" = success ]; then
             sh apps/mbui/scripts/used.sh "$RUNNER_TEMP/start" .ci/mbc-store
           else
@@ -3312,6 +3411,7 @@ jobs:
           git config --global http.lowSpeedLimit 1024
           git config --global http.lowSpeedTime 20
           echo "JOB_BEGAN=$(date +%s)" >> "$GITHUB_ENV"
+          echo "STILLFAIL_UI=$WIN_UI" >> "$GITHUB_ENV"
           echo "JOB_END=$(( $(date +%s) + ${{ github.event_name == 'push' && 5 || 10 }} * 60 - 5 ))" >> "$GITHUB_ENV"
       - shell: pwsh
         run: Add-MpPreference -ExclusionPath $env:GITHUB_WORKSPACE, $env:RUNNER_TEMP, $env:RUNNER_TOOL_CACHE, $env:LOCALAPPDATA
@@ -3336,17 +3436,39 @@ jobs:
       # (main's ARM64 build and units, preview.yml's windows-arm64's or this job's)
       - uses: actions/cache/restore@v4
         id: build-cache
+        if: env.WIN_UI != 'pion'
         with:
           path: libs/ui/out/win-arm64
           key: mbui-win-arm64-build-${{ github.sha }}
           restore-keys: mbui-win-arm64-build-
       - uses: actions/cache/restore@v4
         id: store
+        if: env.WIN_UI != 'pion'
         with:
           path: .ci/mbc-store
           key: mbui-win-arm64-store-m-${{ github.sha }}
           restore-keys: mbui-win-arm64-store-m-
-      - run: bash apps/mbui/scripts/moon-mtimes.sh
+      - if: env.WIN_UI != 'pion'
+        run: bash apps/mbui/scripts/moon-mtimes.sh
+      # WIN_UI=pion: as desktop-win's, for aarch64-pc-windows-msvc (pionc's arm64_win), cross-built here: Visual Studio's
+      # x64 clang named aarch64-pc-windows-msvc-clang(++) beside itself, which takes its target from that prefix (win.sh
+      # picks it up); main's CAS falls back to pion-ui.yml's pion-app-ui-windows-arm64', the same library's
+      - id: pion-ui
+        if: env.WIN_UI == 'pion'
+        uses: ./.github/actions/pion-ui
+        with: { slot: desktop-win-arm64, seed: pion-ui-cas-ui-win-arm64-v1-, token: "${{ secrets.PION_TOKEN }}" }
+      - name: Visual Studio's clang for the pure-Pion UI, for ARM64
+        if: env.WIN_UI == 'pion'
+        run: |
+          VS="$("/c/Program Files (x86)/Microsoft Visual Studio/Installer/vswhere.exe" -latest -products '*' -property installationPath | tr -d '\r')"
+          LLVM="$(cygpath -u "$VS")/VC/Tools/Llvm/x64/bin"
+          test -x "$LLVM/clang.exe"
+          for n in clang clang++; do
+            ln -f "$LLVM/clang.exe" "$LLVM/aarch64-pc-windows-msvc-$n.exe" 2>/dev/null || cp -f "$LLVM/clang.exe" "$LLVM/aarch64-pc-windows-msvc-$n.exe"
+          done
+          cygpath -w "$LLVM" >> "$GITHUB_PATH"
+          { echo "CC=aarch64-pc-windows-msvc-clang"; echo "CXX=aarch64-pc-windows-msvc-clang++"; echo "AR=llvm-ar"; } >> "$GITHUB_ENV"
+          test "$("$LLVM/aarch64-pc-windows-msvc-clang.exe" -dumpmachine | tr -d '\r')" = aarch64-pc-windows-msvc
       - run: touch "$RUNNER_TEMP/start"
       - name: Build (the beta Windows app for ARM64), started
         id: started
@@ -3442,8 +3564,13 @@ jobs:
         timeout-minutes: 1
         with: { name: "monoid-desktop-win-arm64-${{ github.sha }}", path: "${{ runner.temp }}/monoid", retention-days: 1 }
       # (main's units however the build ended, as desktop-win's: one cut short keeps what it compiled)
+      - if: always() && !cancelled() && env.WIN_UI == 'pion' && github.ref == 'refs/heads/main'
+        uses: ./.github/actions/pion-ui
+        timeout-minutes: 1
+        continue-on-error: true
+        with: { mode: save, slot: desktop-win-arm64, key: "${{ steps.pion-ui.outputs.cas-key }}", hit: "${{ steps.pion-ui.outputs.cas-hit }}" }
       - name: The units, by what they hold
-        if: always() && steps.started.outcome == 'success'
+        if: always() && env.WIN_UI != 'pion' && steps.started.outcome == 'success'
         run: |
           B=$RUNNER_TEMP/build
           if [ "${{ steps.build.outcome }}" = success ]; then

@@ -21,6 +21,10 @@ env:
   # private repository, read by its deploy key). Stable runs this file from main against an older release's checkout;
   # remove once no release before #8534 is published.
   FARVIEW_DEPLOY_KEY: ${{ secrets.FARVIEW_DEPLOY_KEY }}
+  # Stable's apps are mbui's (apps/mbui), each built here from the release's checkout: the betas' pure-Pion UI
+  # (pipeline.yml's DESKTOP_UI, WIN_UI, android; mbui-testflight.yml's ui; preview.yml's LINUX_UI) never reaches
+  # them, no beta program being taken (only the web's cloud-web-<sha>, which a pure-Pion web is never named).
+  STILLFAIL_UI: mbui
 jobs:
   plan:
     if: github.repository_owner == 'AFK-surf' && github.ref == 'refs/heads/main'
