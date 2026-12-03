@@ -163,6 +163,21 @@ test("station_tool reads an undeclared tool's parameters, runs it as any call, a
   assert.deepEqual([(await call({ name: "slack_api", arguments: {} })).content[0].text], [UNBOUND_REFUSAL]);
 });
 
+test("a tool refused through station_tool says its parameters with the refusal; called directly, it does not", async () => {
+  const strict: Tool = {
+    name: "secret_save",
+    description: "Keep a secret.",
+    inputSchema: { type: "object", properties: { name: { type: "string", description: "Its name." }, description: { type: "string", description: "What it is." } }, required: ["name"] },
+    run: async () => { throw new Error("name is required"); },
+  };
+  const e = new McpEndpoint(() => "s", [...station().filter((t) => t.name !== "secret_save"), strict, sized("slack_api", 3000)], undefined, () => ({ budget: AGY_TOOL_BUDGET }));
+  const via = ((await rpc(e, "t", { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: INDIRECT, arguments: { name: "secret_save", arguments: {} } } })).body as any).result;
+  assert.equal(via.isError, true);
+  assert.equal(via.content[0].text, 'name is required\n\nsecret_save takes: {"type":"object","properties":{"name":{"type":"string"},"description":{"type":"string"}},"required":["name"]}');
+  const direct = ((await rpc(e, "t", { jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "secret_save", arguments: {} } })).body as any).result;
+  assert.equal(direct.content[0].text, "name is required");
+});
+
 test("hidden tools are omitted from tools/list and station_tool, yet remain callable for older sessions", async () => {
   const all = [sized("chat_post", 400), sized("chat_list", 400), ...HIDDEN.map((n) => sized(n, 300))];
   const e = new McpEndpoint(() => "s", all);

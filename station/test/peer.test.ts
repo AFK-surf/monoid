@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
 import { test } from "node:test";
 import { Refused } from "../src/jobs/remote.ts";
-import { PEER_ALPN, PEER_BYTES_ALPN, member, peerCall, roster, servePeer } from "../src/mesh/peer.ts";
+import { PEER_ALPN, PEER_BYTES_ALPN, lateWords, member, peerCall, roster, servePeer } from "../src/mesh/peer.ts";
 import { LocalStreamHandoffError } from "../src/mesh/front.ts";
 import { NoBytes, PeerBus, bytesOf, withBytes } from "../src/mesh/bus.ts";
 import { oneBytes, readBytes, stopBytes } from "../src/mesh/files.ts";
@@ -584,4 +584,10 @@ test("LocalStreamHandoffError from openBi fails only the request without closing
     call.close?.();
     await Promise.all([source.close(), target.close()]);
   }
+});
+
+test("a timeout names the task key only for a task, says a read can be asked again, and keeps its prefix", () => {
+  for (const m of ["task.start", "file.get", "sync.changes"]) assert.equal(lateWords(m), "peer request timed out; execution may have happened — query the same task key", m);
+  for (const m of ["session.read", "session.list", "skill.read", "search.query", "outflow.read", "share.get", "session.size"]) assert.equal(lateWords(m), "peer request timed out; it only reads: ask again", m);
+  for (const m of ["session.message", "session.create", "session.archive", "connect.event", "replica.put", undefined]) assert.equal(lateWords(m), "peer request timed out; execution may have happened", String(m));
 });

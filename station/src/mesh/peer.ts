@@ -206,6 +206,17 @@ function workspaceFor(cloud: Cloud, target: string, workspace: string | null, ou
 
 /// How long a request's answer is waited for.
 const ANSWER_MS = 30_000;
+
+/// What a request that got no answer in time says (each starts "peer request timed out", as callers match): a task's
+/// (`task.*`, `file.*`, `sync.*`) is asked again by its task key; a read's (`*.read`, `*.list`, `*.get`, `*.size`,
+/// `*.query`) is simply asked again; any other may have run there. Every one said the task key's (2026-12: agents asked
+/// a `session.read` or `session.message` again "by the same task key", which neither has).
+export function lateWords(method: unknown): string {
+  const m = typeof method === "string" ? method : "";
+  if (/^(task|file|sync)\./.test(m)) return "peer request timed out; execution may have happened — query the same task key";
+  if (/\.(read|list|get|size|query)$/.test(m)) return "peer request timed out; it only reads: ask again";
+  return "peer request timed out; execution may have happened";
+}
 /// How long the receiving station waits to read a request's head line (aligned with ANSWER_MS so weak links carrying
 /// large JSON heads do not fail earlier than the caller's own deadline).
 const HEAD_READ_MS = ANSWER_MS;
@@ -486,7 +497,7 @@ export function peerCall(
         opening = false;
       }
     };
-    const late = "peer request timed out; execution may have happened — query the same task key";
+    const late = lateWords(request?.method);
     // What goes after the request (a file): sent as the other end takes it, however long that is; the answer is
     // waited for answerMs once they all went.
     const body = bytesOf(request);

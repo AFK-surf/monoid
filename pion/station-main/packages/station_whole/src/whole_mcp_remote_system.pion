@@ -1988,7 +1988,9 @@ fn handle_station_version_tool(
   port : McpRemoteSystemPort,
   args : base_codec::Json,
 ) -> station_tools::ToolReply {
-  let action = jstr_trim(args, "action")
+  // Left out, it lists: what agents most often meant by calling it bare.
+  let given = jstr_trim(args, "action")
+  let action = if given.length() == 0 { "list" } else { given }
   if action == "list" {
     return mcp_json_reply(build_version_line(port))
   }

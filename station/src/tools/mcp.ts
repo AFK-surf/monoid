@@ -181,6 +181,19 @@ export function indirectTool(rest: readonly Tool[], room = Infinity): Tool {
   };
 }
 
+/// A refusal of a tool called through INDIRECT, with the tool's parameters as its schema says them, descriptions left
+/// out (Pion `mcp_server.pion` `with_parameters`).
+export function withParameters(message: string, tool: Tool): string {
+  return `${message}\n\n${tool.name} takes: ${JSON.stringify(undescribed(tool.inputSchema))}`;
+}
+
+const undescribed = (schema: unknown): unknown => {
+  if (Array.isArray(schema)) return schema.map(undescribed);
+  if (schema === null || typeof schema !== "object") return schema;
+  // (a description's text, never a parameter named description)
+  return Object.fromEntries(Object.entries(schema).filter(([k, v]) => !(k === "description" && typeof v === "string")).map(([k, v]) => [k, undescribed(v)]));
+};
+
 const firstSentence = (text: string) => {
   const m = /^.*?[.:](?=\s|$)/s.exec(text);
   return (m ? m[0] : text).replace(/\s+/g, " ").slice(0, 160);
@@ -395,7 +408,10 @@ export class McpEndpoint {
         } catch (error) {
           if (span && traces) traces.endInternal(span, "mcp.tool", toolAttrs(signal?.aborted ? "aborted" : "error"), true, { alwaysKeep: false, slowMs: 500 });
           if (!signal?.aborted) log.warn("mcp", "tool call failed", { session, tool: name, error: (error as Error).message });
-          return reply({ result: { content: [{ type: "text", text: (error as Error).message }], isError: true } });
+          // Reached through INDIRECT, its parameters were never declared: said with the refusal, so the next try is not
+          // a guess (agents guessed 6 to 12 times).
+          const said = reached !== undefined && !signal?.aborted ? withParameters((error as Error).message, reached) : (error as Error).message;
+          return reply({ result: { content: [{ type: "text", text: said }], isError: true } });
         }
       }
       default:

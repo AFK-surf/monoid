@@ -698,3 +698,31 @@ test "pr9825 round-3 P1 + round-5 P1-2: ps_write_ws_check and ps_target_ws_allow
   wps_assert(ps_target_ws_allowed("W3", "W3", same_as_w3), "same-workspace as=W3 with toWorkspace=W3 allowed")
   wps_assert(ps_target_ws_allowed("W3", "W3", omitted_as_w3), "omitted as with matching toWorkspace=W3 allowed")
 }
+
+test "skill_read finds a file named in another case or without .md, and a missing one is refused with the files there" {
+  let listed = ["SKILL.md", "office-host-2.md", "pvg-office-2.md"]
+  let read = fn(f : String) -> Option[String] {
+    if f == "SKILL.md" { Some("index") } else if f == "office-host-2.md" { Some("host notes") } else { None }
+  }
+  let want = "Skill \"machines\", file \"office-host-2.md\"\nAvailable files: \"SKILL.md\", \"office-host-2.md\", \"pvg-office-2.md\"\n\nhost notes"
+  let asked = ["office-host-2.md", "Office-Host-2.md", "office-host-2", "OFFICE-HOST-2"]
+  for i in 0..<asked.length() {
+    match skill_read_answer("machines", asked[i], Some(listed), read) {
+      Ok(text) => wps_assert(text == want, "read " + asked[i] + ": " + text)
+      Err(e) => panic("read " + asked[i] + ": " + e)
+    }
+  }
+  match skill_read_answer("machines", "skill.md", Some(listed), read) {
+    Ok(text) => wps_assert(text.contains("file \"SKILL.md\"") && text.ends_with("\n\nindex"), "skill.md is SKILL.md: " + text)
+    Err(e) => panic("skill.md: " + e)
+  }
+  match skill_read_answer("machines", "zuo@x.com.md", Some(listed), read) {
+    Ok(_) => panic("a missing file is refused")
+    Err(e) => wps_assert(e == "No file \"zuo@x.com.md\" in skill \"machines\". Available files: \"SKILL.md\", \"office-host-2.md\", \"pvg-office-2.md\"", "missing names the files: " + e)
+  }
+  match skill_read_answer("people", "SKILL.md", None, read) {
+    Ok(_) => panic("a missing skill is refused")
+    Err(e) => wps_assert(e.contains("No skill \"people\""), "missing skill: " + e)
+  }
+  wps_assert(pick_skill_file(listed, "../SKILL.md").is_none(), "only listed files are picked")
+}

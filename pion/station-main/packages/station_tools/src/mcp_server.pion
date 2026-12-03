@@ -276,6 +276,52 @@ fn mcp_str_in_list(list : Array[String], needle : String) -> Bool {
   str_in_list(list, needle)
 }
 
+/// A refusal of a tool called through `station_tool`, with the tool's parameters as its schema says them, descriptions
+/// left out (Node `mcp.ts` `withParameters`): its parameters were never declared, so the next try is not a guess.
+pub fn with_parameters(reply : ToolReply, tool : ToolDecl) -> ToolReply {
+  let said = "\n\n" + tool.name + " takes: " + base_codec::json_stringify(undescribed(tool.input_schema))
+  let content : Array[ContentItem] = []
+  let mut added = false
+  for i in 0..<reply.content.length() {
+    match reply.content[i] {
+      ContentItem::Text(t) if !added => {
+        content.push(ContentItem::Text(t + said))
+        added = true
+      }
+      other => content.push(other)
+    }
+  }
+  if !added {
+    content.push(ContentItem::Text(said.trim()))
+  }
+  ToolReply::{ content: content, is_error: reply.is_error, ends_turn: reply.ends_turn }
+}
+
+/// A schema without its descriptions' texts (a parameter named `description` stays).
+fn undescribed(schema : base_codec::Json) -> base_codec::Json {
+  match schema {
+    base_codec::Json::Obj(fields) => {
+      let out : Array[(String, base_codec::Json)] = []
+      for i in 0..<fields.length() {
+        let (k, v) = fields[i]
+        match v {
+          base_codec::Json::Str(_) if k == "description" => ()
+          _ => out.push((k, undescribed(v)))
+        }
+      }
+      base_codec::Json::Obj(out)
+    }
+    base_codec::Json::Arr(items) => {
+      let out : Array[base_codec::Json] = []
+      for i in 0..<items.length() {
+        out.push(undescribed(items[i]))
+      }
+      base_codec::Json::Arr(out)
+    }
+    _ => schema
+  }
+}
+
 /// Handle one HTTP request to `/mcp` using the injected `ToolsHost`, optionally deferring
 /// specific tool names (after ALL auth, notification, `station_tool` unwrapping, schema
 /// coercion, `bump_heard`, and `outward` call-guard checks have succeeded).
@@ -379,6 +425,7 @@ pub fn McpServer::handle_or_defer(
       Some(base_codec::Json::Obj(f)) => base_codec::json_obj(f)
       _ => base_codec::json_obj([])
     }
+    let mut indirect = false
 
     // Handle `station_tool` meta-tool introspection and indirect forwarding (`mcp.ts:281-289`).
     if tool_name == INDIRECT_TOOL && find_tool(all_tools, INDIRECT_TOOL).is_none() {
@@ -405,6 +452,7 @@ pub fn McpServer::handle_or_defer(
         Some(base_codec::Json::Obj(inner_args)) => {
           tool_name = named.name
           given = base_codec::json_obj(inner_args)
+          indirect = true
         }
         Some(_) => {
           return McpResolveResult::Immediate(
@@ -438,7 +486,8 @@ pub fn McpServer::handle_or_defer(
       return McpResolveResult::DeferredCall(session_key, tool.name, coerced, req_id, ended_meta)
     }
 
-    let reply = (host.call_tool)(session_key, tool.name, coerced)
+    let called = (host.call_tool)(session_key, tool.name, coerced)
+    let reply = if indirect && called.is_error { with_parameters(called, tool) } else { called }
     let ended_meta = match (host.listing_of)(session_key) {
       Some(l) => l.ended
       None => None

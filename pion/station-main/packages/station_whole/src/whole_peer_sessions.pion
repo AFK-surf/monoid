@@ -2496,114 +2496,133 @@ pub fn ps_ws_rel_prefix_checked(ws : String, home_ws : String) -> Result[String,
   }
 }
 
-fn read_skill_from_root_nofollow(
-  anchor_root : String,
-  rel_prefix : String,
-  name : String,
-  file : String,
-  sep : String,
-) -> Option[(String, Array[String])] {
-  let rel = rel_prefix + "skills/" + name + "/" + file
-  let full = nodepath::join(sep, [anchor_root, rel])
-  // Reject symlinks and owner-only 0600 private files!
+/// Whether `full` is a skill file that may be read: a regular file (no symlink), not owner-only 0600 private.
+fn is_public_skill_file(full : String) -> Bool {
   match station_sys::lstat_raw(full) {
     Some(raw) => {
       let (kind, _, _, mode) = ps_parse_stat_pipe(raw)
-      if kind != "file" || station_replica::is_private_mode(mode) {
-        return None
-      }
+      kind == "file" && !station_replica::is_private_mode(mode)
     }
-    None => return None
+    None => false
   }
-  let bytes = match station_sys::read_under_nofollow(anchor_root, rel, 0L, PEER_MEMORY_FILE_MOST.to_int64()) {
-    Some((b, _)) => b
-    None => return None
+}
+
+/// A skill file's text at `rel` under `anchor_root`, refusing symlinks and private files.
+fn read_skill_text_nofollow(anchor_root : String, rel : String, sep : String) -> Option[String] {
+  if !is_public_skill_file(nodepath::join(sep, [anchor_root, rel])) {
+    return None
   }
-  let skill_dir = nodepath::join(sep, [anchor_root, rel_prefix + "skills/" + name])
+  match station_sys::read_under_nofollow(anchor_root, rel, 0L, PEER_MEMORY_FILE_MOST.to_int64()) {
+    Some((b, _)) => Some(b.to_string())
+    None => None
+  }
+}
+
+/// A skill's files as `skill_read` lists them: `SKILL.md`, then the readable Markdown reference files in `skill_dir`.
+fn skill_files_listed(skill_dir : String, sep : String) -> Array[String] {
   let avail : Array[String] = ["SKILL.md"]
   match station_sys::read_dir(skill_dir) {
     Some(entries) => {
       for i in 0..<entries.length() {
         let e = entries[i]
-        if e != "SKILL.md" && e.ends_with(".md") && is_safe_skill_component(e) {
-          let ep = nodepath::join(sep, [skill_dir, e])
-          match station_sys::lstat_raw(ep) {
-            Some(eraw) => {
-              let (ekind, _, _, emode) = ps_parse_stat_pipe(eraw)
-              if ekind == "file" && !station_replica::is_private_mode(emode) {
-                avail.push(e)
-              }
-            }
-            None => ()
-          }
+        if e != "SKILL.md" && e.ends_with(".md") && is_safe_skill_component(e) && is_public_skill_file(nodepath::join(sep, [skill_dir, e])) {
+          avail.push(e)
         }
       }
     }
     None => ()
   }
-  Some((bytes.to_string(), avail))
+  avail
 }
 
-/// Read a built-in skill from the station release assets root (`<assets_root>/skills/<name>.md` for `SKILL.md`,
-/// and `<assets_root>/skills/<name>/<file>` for reference files), rejecting symlinks and 0600 private files.
-fn read_builtin_skill_from_assets_nofollow(
-  assets_root : String,
+/// A station-own skill's files in the release assets, whose `SKILL.md` is `<assets_root>/skills/<name>.md`.
+fn builtin_skill_files(assets_root : String, name : String, sep : String) -> Array[String] {
+  let listed = skill_files_listed(nodepath::join(sep, [assets_root, "skills/" + name]), sep)
+  if is_public_skill_file(nodepath::join(sep, [assets_root, "skills/" + name + ".md"])) {
+    return listed
+  }
+  let refs : Array[String] = []
+  for i in 1..<listed.length() {
+    refs.push(listed[i])
+  }
+  refs
+}
+
+/// The listed file `file` names (Node `search/skills.ts` `pickSkillFile`): itself, else the one equal to it, with
+/// `.md` added where it has none, ignoring ASCII case (every listed file ends in `.md`).
+pub fn pick_skill_file(listed : Array[String], file : String) -> Option[String] {
+  for i in 0..<listed.length() {
+    if listed[i] == file { return Some(listed[i]) }
+  }
+  let low = station_common::ascii_lower(file)
+  let want = if low.ends_with(".md") { low } else { low + ".md" }
+  for i in 0..<listed.length() {
+    if station_common::ascii_lower(listed[i]) == want { return Some(listed[i]) }
+  }
+  None
+}
+
+fn quoted_list(items : Array[String]) -> String {
+  let sb = StringBuilder::new()
+  for i in 0..<items.length() {
+    if i > 0 { sb.write_string(", ") }
+    sb.write_string("\"" + items[i] + "\"")
+  }
+  sb.to_string()
+}
+
+/// `skill_read`'s answer from a skill's files (Node `formatSkillFromCatalog`): `listed` its files (`None`: no such
+/// skill), `read` one listed file's text. A file named in another case, or without `.md`, is the listed one it names; a
+/// missing one is refused with the files there, so no second call is needed to learn them.
+pub fn skill_read_answer(
+  name : String,
+  file : String,
+  listed : Option[Array[String]],
+  read : (String) -> Option[String],
+) -> Result[String, String] {
+  let files = match listed {
+    Some(l) => l
+    None => return Err("No skill \"" + name + "\" in this workspace on this station")
+  }
+  let missing = "No file \"" + file + "\" in skill \"" + name + "\". Available files: " + quoted_list(files)
+  let real = match pick_skill_file(files, file) {
+    Some(f) => f
+    None => return Err(missing)
+  }
+  match read(real) {
+    Some(text) => Ok("Skill \"" + name + "\", file \"" + real + "\"\nAvailable files: " + quoted_list(files) + "\n\n" + text)
+    None => Err(missing)
+  }
+}
+
+/// `skill_read` in workspace `ws_rel` of `agent_home`, else among the station's own skills in `assets_dir`.
+fn skill_read_nofollow(
+  agent_home : String,
+  ws_rel : String,
+  assets_dir : String,
   name : String,
   file : String,
   sep : String,
-) -> Option[(String, Array[String])] {
-  let rel = if file == "SKILL.md" {
-    "skills/" + name + ".md"
-  } else {
-    "skills/" + name + "/" + file
+) -> Result[String, String] {
+  if !is_safe_skill_component(name) {
+    return Err("invalid skill name")
   }
-  let full = nodepath::join(sep, [assets_root, rel])
-  match station_sys::lstat_raw(full) {
-    Some(raw) => {
-      let (kind, _, _, mode) = ps_parse_stat_pipe(raw)
-      if kind != "file" || station_replica::is_private_mode(mode) {
-        return None
-      }
-    }
-    None => return None
+  if !is_safe_skill_component(file) {
+    return Err("file must be a listed Markdown filename")
   }
-  let bytes = match station_sys::read_under_nofollow(assets_root, rel, 0L, PEER_MEMORY_FILE_MOST.to_int64()) {
-    Some((b, _)) => b
-    None => return None
+  let rel = ws_rel + "skills/" + name
+  if is_public_skill_file(nodepath::join(sep, [agent_home, rel + "/SKILL.md"])) {
+    return skill_read_answer(name, file, Some(skill_files_listed(nodepath::join(sep, [agent_home, rel]), sep)), fn(f : String) -> Option[String] {
+      read_skill_text_nofollow(agent_home, rel + "/" + f, sep)
+    })
   }
-  let avail : Array[String] = []
-  let main_full = nodepath::join(sep, [assets_root, "skills/" + name + ".md"])
-  match station_sys::lstat_raw(main_full) {
-    Some(mraw) => {
-      let (mkind, _, _, mmode) = ps_parse_stat_pipe(mraw)
-      if mkind == "file" && !station_replica::is_private_mode(mmode) {
-        avail.push("SKILL.md")
-      }
-    }
-    None => ()
+  let builtin = if assets_dir.length() > 0 { builtin_skill_files(assets_dir, name, sep) } else { [] }
+  if builtin.length() == 0 {
+    return skill_read_answer(name, file, None, fn(_f : String) -> Option[String] { None })
   }
-  let skill_dir = nodepath::join(sep, [assets_root, "skills/" + name])
-  match station_sys::read_dir(skill_dir) {
-    Some(entries) => {
-      for i in 0..<entries.length() {
-        let e = entries[i]
-        if e != "SKILL.md" && e.ends_with(".md") && is_safe_skill_component(e) {
-          let ep = nodepath::join(sep, [skill_dir, e])
-          match station_sys::lstat_raw(ep) {
-            Some(eraw) => {
-              let (ekind, _, _, emode) = ps_parse_stat_pipe(eraw)
-              if ekind == "file" && !station_replica::is_private_mode(emode) {
-                avail.push(e)
-              }
-            }
-            None => ()
-          }
-        }
-      }
-    }
-    None => ()
-  }
-  Some((bytes.to_string(), avail))
+  skill_read_answer(name, file, Some(builtin), fn(f : String) -> Option[String] {
+    read_skill_text_nofollow(assets_dir, if f == "SKILL.md" { "skills/" + name + ".md" } else { "skills/" + name + "/" + f }, sep)
+  })
 }
 
 fn handle_skill_read(
@@ -2624,44 +2643,20 @@ fn handle_skill_read(
     }
     None => "SKILL.md"
   }
-  if !is_safe_skill_component(name) {
-    return PeerSessionRpcOutcome::Err("invalid skill name")
-  }
-  if !is_safe_skill_component(file) || !file.ends_with(".md") {
-    return PeerSessionRpcOutcome::Err("file must be a listed Markdown filename")
-  }
   let sep = core.agents.jobs.fs.sep
   let home_ws = core.config.home_workspace
   let agent_home = ps_agent_home(core, hooks)
-  let ws_home = match station_sessions::workspace_agent_home_path(agent_home, Some(ws), Some(home_ws)) {
-    Ok(p) => p
+  match station_sessions::workspace_agent_home_path(agent_home, Some(ws), Some(home_ws)) {
+    Ok(_) => ()
     Err(e) => return PeerSessionRpcOutcome::Err(e)
   }
   let ws_rel = match ps_ws_rel_prefix_checked(ws, home_ws) {
     Ok(r) => r
     Err(e) => return PeerSessionRpcOutcome::Err(e)
   }
-  let found = match read_skill_from_root_nofollow(agent_home, ws_rel, name, file, sep) {
-    Some(res) => Some(res)
-    None => if core.config.assets_dir.length() > 0 {
-      read_builtin_skill_from_assets_nofollow(core.config.assets_dir, name, file, sep)
-    } else {
-      None
-    }
-  }
-  match found {
-    Some((content, avail)) => {
-      let sb = StringBuilder::new()
-      sb.write_string("Skill \"" + name + "\", file \"" + file + "\"\nAvailable files: ")
-      for i in 0..<avail.length() {
-        if i > 0 { sb.write_string(", ") }
-        sb.write_string("\"" + avail[i] + "\"")
-      }
-      sb.write_string("\n\n")
-      sb.write_string(content)
-      PeerSessionRpcOutcome::Ok(base_codec::json_obj([("text", base_codec::json_str(sb.to_string()))]), None)
-    }
-    None => PeerSessionRpcOutcome::Err("No skill \"" + name + "\" or file \"" + file + "\" in this workspace on this station")
+  match skill_read_nofollow(agent_home, ws_rel, core.config.assets_dir, name, file, sep) {
+    Ok(text) => PeerSessionRpcOutcome::Ok(base_codec::json_obj([("text", base_codec::json_str(text))]), None)
+    Err(e) => PeerSessionRpcOutcome::Err(e)
   }
 }
 
@@ -2898,8 +2893,8 @@ fn whole_search_local(
                   for i in 0..<names.length() {
                     let sname = names[i]
                     if !is_safe_skill_component(sname) { continue }
-                    match read_skill_from_root_nofollow(agent_home, ws_rel, sname, "SKILL.md", sep) {
-                      Some((text, _)) => {
+                    match read_skill_text_nofollow(agent_home, ws_rel + "skills/" + sname + "/SKILL.md", sep) {
+                      Some(text) => {
                         let sc = station_api::skill_match_score(sname, station_api::skill_front_description(text), text, words, sub_tokens)
                         if sc > 0 { scored.push((sc, sname, text)) }
                       }
@@ -2932,8 +2927,8 @@ fn whole_search_local(
                   for i in 0..<names.length() {
                     let sname = names[i]
                     if !is_safe_skill_component(sname) { continue }
-                    match read_skill_from_root_nofollow(agent_home, ws_rel, sname, "SKILL.md", sep) {
-                      Some((text, _)) if station_api::has_all_terms(sname + " " + text, words) => {
+                    match read_skill_text_nofollow(agent_home, ws_rel + "skills/" + sname + "/SKILL.md", sep) {
+                      Some(text) if station_api::has_all_terms(sname + " " + text, words) => {
                         if hits.length() >= limit { more = true; break }
                         hits.push(base_codec::json_obj([
                           ("title", base_codec::json_str(sname)),

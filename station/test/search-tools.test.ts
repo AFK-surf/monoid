@@ -109,6 +109,17 @@ test("local and peer readers use only the selected workspace catalog and listed 
   await assert.rejects(read.run("unknown", { name: "mbui" }), /unknown session/);
 });
 
+test("skill_read finds a file named in another case or without .md, and a missing one is refused with the files there", () => {
+  const catalog: SkillCatalog = { skills: [{ name: "machines", text: "index", files: [{ name: "office-host-2.md", text: "host notes" }, { name: "pvg-office-2.md", text: "pvg notes" }] }] };
+  for (const file of ["office-host-2.md", "Office-Host-2.md", "office-host-2", "OFFICE-HOST-2"]) {
+    assert.equal(formatSkillFromCatalog(catalog, "machines", file), 'Skill "machines", file "office-host-2.md"\nAvailable files: "SKILL.md", "office-host-2.md", "pvg-office-2.md"\n\nhost notes', file);
+  }
+  assert.match(formatSkillFromCatalog(catalog, "machines", "skill.md"), /file "SKILL.md"[^]*\n\nindex$/);
+  assert.throws(() => formatSkillFromCatalog(catalog, "machines", "zuo@x.com.md"), (e: Error) =>
+    e.message === 'No file "zuo@x.com.md" in skill "machines". Available files: "SKILL.md", "office-host-2.md", "pvg-office-2.md"');
+  assert.throws(() => formatSkillFromCatalog(catalog, "people", "SKILL.md"), /No skill "people"/);
+});
+
 test("remote failures, old stations and ambiguous station names are explicit", async (t) => {
   const d = deps(fixture(t));
   const read = tool(d, "skill_read");

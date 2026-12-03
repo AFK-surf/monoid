@@ -9,6 +9,7 @@ import "form"
 import "http1"
 import "jscase"
 import "station_api"
+import "station_common"
 import "station_http"
 import "station_jobs"
 import "station_ops"
@@ -1592,4 +1593,16 @@ fn is_builtin_skill(name : String) -> Bool {
     }
   }
   false
+}
+
+test "session_send and session_history read the names agents often give their arguments" {
+  let send = aliased_tool_args("session_send", base_codec::json_obj([("chat", base_codec::json_str("s:1")), ("message", base_codec::json_str("hi"))]))
+  wc_assert(station_common::json_str_field(send, "to") == Some("s:1"), "chat is to")
+  wc_assert(station_common::json_str_field(send, "text") == Some("hi"), "message is text")
+  let given = aliased_tool_args("session_send", base_codec::json_obj([("to", base_codec::json_str("s:2")), ("chat", base_codec::json_str("s:1")), ("text", base_codec::json_str("a"))]))
+  wc_assert(station_common::json_str_field(given, "to") == Some("s:2"), "a given to stands")
+  let history = aliased_tool_args("session_history", base_codec::json_obj([("session", base_codec::json_str("s:3"))]))
+  wc_assert(station_common::json_str_field(history, "chat") == Some("s:3"), "session is chat")
+  let other = aliased_tool_args("chat_post", base_codec::json_obj([("message", base_codec::json_str("x"))]))
+  wc_assert(station_common::json_str_field(other, "text").is_none(), "other tools are left as given")
 }
