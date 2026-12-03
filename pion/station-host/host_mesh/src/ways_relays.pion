@@ -112,6 +112,7 @@ fn same_relays(a : Array[String], b : Array[String]) -> Bool {
 /// The endpoint bound anew: to the relays the ways want now, no call to the one before still awaited.
 fn Plane::bind_anew(self : Plane, secs : Int64) -> Unit {
   self.ways_sync.bound = self.bind_relays(secs)
+  self.ways_sync.kept = []
   self.ways_sync.relay_calls.clear()
   self.ways_sync.relay_failed = false
   self.ways_sync.relay_retry = 0L
@@ -131,17 +132,18 @@ fn Plane::relay_call(self : Plane, op : String, ep : base_codec::Json, url : Str
 }
 
 /// The endpoint kept on the relays the ways want now (relays.ts `keepRelays`): those added put in, those turned off
-/// or gone taken out, and the whole set kept. What the endpoint took is kept as it answers (`relay_completed`), so a
-/// call that failed is made again, and a change while the endpoint binds or answers is made once it is done.
+/// or gone taken out, and the whole set kept. What the endpoint took is kept as it answers (`relay_completed`: the
+/// relays bound by each insert and removal, those kept by the keep, apart, as the front answers them in any order), so
+/// a call that failed is made again alone, and a change while the endpoint binds or answers is made once it is done.
 fn Plane::sync_bound_relays(self : Plane, secs : Int64) -> Unit {
   if self.net.endpoint < 0L || self.ways_sync.relay_calls.length() > 0 { return }
   let next = self.bind_relays(secs)
   let was = self.ways_sync.bound
-  if next.length() == 0 || same_relays(was, next) { return }
+  if next.length() == 0 || (same_relays(was, next) && same_relays(self.ways_sync.kept, next)) { return }
   let ep = base_codec::json_int64(self.net.endpoint)
   for u in next { if !among(was, u) { self.relay_call("iroh.insertRelay", ep, u, []) } }
   for u in was { if !among(next, u) { self.relay_call("iroh.removeRelay", ep, u, []) } }
-  self.relay_call("iroh.keep", ep, "", next)
+  if !same_relays(self.ways_sync.kept, next) { self.relay_call("iroh.keep", ep, "", next) }
 }
 
 /// An answer to a relay call (`sync_bound_relays`), else false. Once all are answered: kept again as the ways want
@@ -157,8 +159,8 @@ fn Plane::relay_completed(self : Plane, d : host_shim::ShellDone, now : Int64) -
     let kept : Array[String] = []
     for u in self.ways_sync.bound { if station_mesh::same_url(u) != station_mesh::same_url(url) { kept.push(u) } }
     self.ways_sync.bound = kept
-  } else if !self.ways_sync.relay_failed {
-    self.ways_sync.bound = url.split("\n")
+  } else {
+    self.ways_sync.kept = url.split("\n")
   }
   if self.ways_sync.relay_calls.length() > 0 { return true }
   if self.ways_sync.relay_failed {

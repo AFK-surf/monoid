@@ -39,6 +39,9 @@ struct WaysSyncState {
   // The relays the endpoint was bound to or took since (`sync_bound_relays`), the calls it has not answered yet (by
   // serial: the op and its relay, or a keep's relays), whether one of them failed, and when they are made again.
   mut bound : Array[String]
+  // The relays the endpoint was last told to keep (`iroh.keep`) and took, apart from those bound: their answers come
+  // apart.
+  mut kept : Array[String]
   relay_calls : Map[Int64, (String, String)]
   mut relay_failed : Bool
   mut relay_retry : Int64
@@ -57,6 +60,7 @@ fn WaysSyncState::new() -> WaysSyncState {
     told: Map::new(),
     said: Map::new(),
     bound: [],
+    kept: [],
     relay_calls: Map::new(),
     relay_failed: false,
     relay_retry: 0L,

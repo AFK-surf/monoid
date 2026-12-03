@@ -36,7 +36,8 @@ fn rigs_of(store : station_cloud::CloudStore, ws : String, secs : Int64) -> Arra
   let self_id = match store.state { Some(s) => s.station; None => return [] }
   for m in store.memberships(secs.to_double()) {
     if m.workspace != ws { continue }
-    if m.rig.is_some() || store.locked(secs.to_double(), ws=if m.home { None } else { Some(ws) }).is_some() { return [] }
+    // (as a station of it is not asked while its lock waits to be checked or is named but not here: `eligible`)
+    if m.rig.is_some() || waiting_for_lock(store, ws, secs) || (m.locked && store.chain(ws=Some(ws)).is_none()) || store.locked(secs.to_double(), ws=if m.home { None } else { Some(ws) }).is_some() { return [] }
     let out : Array[String] = []
     match m.rigs { Some(rs) => { for r in rs { if r.id != "" && r.id != self_id { out.push(r.id) } } }; None => () }
     return out

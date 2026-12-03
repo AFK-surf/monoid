@@ -182,7 +182,7 @@ test "ways: relays turned off while the endpoint binds are taken out once it is 
   debug_assert(p.ways_sync.bound == [WR_R1, WR_R2, WR_OWN], "the relay put in kept, the one not taken out still bound")
   debug_assert(p.ways_sync.relay_retry == 5000L + RELAY_RETRY_MS, "asked again after a while")
   p.sync_ways_tick(5000L + RELAY_RETRY_MS, WR_SECS)
-  debug_assert(p.ways_sync.relay_calls.length() == 2, "R1's removal and the keep asked again")
+  debug_assert(p.ways_sync.relay_calls.length() == 1, "R1's removal alone asked again: the keep was taken")
   for id in p.ways_sync.relay_calls.keys() {
     debug_assert(p.relay_completed(host_shim::ShellDone::{ id: id, error: "", json: "{}", bytes: None }, 11000L), "answered")
   }
@@ -198,4 +198,72 @@ test "ways: a refused change keeps no copy of the cloud's word" {
   debug_assert(bad2 == 400 && p.ways.record("w1").is_none(), "a way without on refused, nothing kept")
   let (refused, _) = p.ways_route(viewer, "POST", "{\"way\":\"https://nowhere.example\",\"on\":false}", 1000L, WR_SECS, 1000L)
   debug_assert(refused == 400 && p.ways.record("w1").is_none(), "no such way: nothing kept")
+}
+
+// The relay calls answered as `errs` says (op -> error), each as it is.
+fn wr_answer(p : Plane, errs : Array[(String, String)], now : Int64) -> Unit {
+  for id in p.ways_sync.relay_calls.keys() {
+    let (op, _) = p.ways_sync.relay_calls.get(id).unwrap_or(("", ""))
+    let mut error = ""
+    for e in errs { if e.0 == op { error = e.1 } }
+    let _ = p.relay_completed(host_shim::ShellDone::{ id: id, error: error, json: "{}", bytes: None }, now)
+  }
+}
+
+fn wr_bound_plane(tag : Int) -> Plane {
+  let p = wr_plane(wr_cloud(""), front=Some(FrontLink::new("/nonexistent/front-keep-" + tag.to_string() + ".sock", tag)))
+  p.net.endpoint = 7L
+  p.ways_sync.bound = [WR_R1, WR_R2]
+  p.ways_sync.kept = [WR_R1, WR_R2]
+  match p.ways.set_relays("w1", [WR_OWN], Some("Ada"), 1000L) { Ok(_) => (); Err(e) => debug_assert(false, e) }
+  match p.ways.set_way("w1", WR_R1, false, 2000L) { Ok(_) => (); Err(e) => debug_assert(false, e) }
+  p
+}
+
+fn wr_ops(p : Plane) -> Array[String] {
+  let out : Array[String] = []
+  for id in p.ways_sync.relay_calls.keys() { out.push(p.ways_sync.relay_calls.get(id).unwrap_or(("", "")).0) }
+  out
+}
+
+test "ways: a removal failed after its keep was taken is made again alone, until bound and kept are the ways'" {
+  let p = wr_bound_plane(5)
+  p.sync_bound_relays(WR_SECS)
+  debug_assert(p.ways_sync.relay_calls.length() == 3, "insert, remove, keep")
+  wr_answer(p, [("iroh.removeRelay", "refused")], 1000L)
+  debug_assert(same_relays(p.ways_sync.kept, [WR_R2, WR_OWN]) && same_relays(p.ways_sync.bound, [WR_R1, WR_R2, WR_OWN]), "kept as asked, R1 still bound")
+  p.sync_ways_tick(1000L + RELAY_RETRY_MS, WR_SECS)
+  debug_assert(wr_ops(p) == ["iroh.removeRelay"], "R1's removal alone made again")
+  wr_answer(p, [], 7000L)
+  debug_assert(same_relays(p.ways_sync.bound, [WR_R2, WR_OWN]) && same_relays(p.ways_sync.kept, [WR_R2, WR_OWN]) && p.ways_sync.relay_calls.length() == 0, "bound and kept as the ways want")
+}
+
+test "ways: a keep failed after insert and removal were taken is made again alone, until bound and kept are the ways'" {
+  let p = wr_bound_plane(6)
+  p.sync_bound_relays(WR_SECS)
+  wr_answer(p, [("iroh.keep", "refused")], 1000L)
+  debug_assert(same_relays(p.ways_sync.bound, [WR_R2, WR_OWN]) && same_relays(p.ways_sync.kept, [WR_R1, WR_R2]), "bound as asked, the keep not taken")
+  p.sync_ways_tick(1000L + RELAY_RETRY_MS, WR_SECS)
+  debug_assert(wr_ops(p) == ["iroh.keep"], "the keep alone made again")
+  wr_answer(p, [], 7000L)
+  debug_assert(same_relays(p.ways_sync.bound, [WR_R2, WR_OWN]) && same_relays(p.ways_sync.kept, [WR_R2, WR_OWN]) && p.ways_sync.relay_calls.length() == 0, "bound and kept as the ways want")
+}
+
+test "ways: a rig is asked nothing while its workspace's lock waits to be checked or is named but not here" {
+  let rigs = ",\"rigs\":[{\"id\":\"" + WR_RIG + "\",\"name\":\"R\",\"owner\":\"o\",\"owner_email\":\"o@example.com\",\"owner_name\":\"O\"}]"
+  let open = wr_plane(wr_cloud(rigs))
+  debug_assert(rig_peer(open.client.store, "w1", WR_RIG, WR_SECS).is_some(), "no lock: its rig asked")
+  // A joined workspace whose lock the control plane names but this station does not hold.
+  let joined = ",\"joined\":[{\"workspace\":\"w2\",\"workspace_name\":\"J\",\"name\":\"alpha\",\"peers\":[],\"revocations\":[],\"grant_keys\":{\"keys\":[]}," + rigs.slice(1, rigs.length())
+  let named = wr_plane(wr_cloud(rigs + joined + ",\"locked\":true}]"))
+  let unnamed = wr_plane(wr_cloud(rigs + joined + "}]"))
+  debug_assert(rig_peer(unnamed.client.store, "w2", WR_RIG, WR_SECS).is_some(), "a joined workspace with no lock: its rig asked")
+  debug_assert(rigs_of(named.client.store, "w2", WR_SECS).length() == 0 && rig_peer(named.client.store, "w2", WR_RIG, WR_SECS).is_none(), "a lock named but not here: none")
+  // A lock brought here and not checked yet.
+  let fs = FaultFs::new()
+  fs.files.set("/d/mesh/cloud.json", wr_cloud(rigs))
+  fs.files.set(station_cloud::pending_lock_path("/d"), "{}")
+  let store = station_cloud::CloudStore::open("/d", fs.as_fs())
+  store.peers_current = true
+  debug_assert(rigs_of(store, "w1", WR_SECS).length() == 0 && rig_peer(store, "w1", WR_RIG, WR_SECS).is_none(), "a lock waiting to be checked: none")
 }
