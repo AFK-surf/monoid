@@ -269,6 +269,9 @@ pub fn eval_node_words(
   if name == "GO_ON_AFTER_SPENT" {
     return Ok(base_codec::json_str(station_drivers::GO_ON_AFTER_SPENT))
   }
+  if name == "GO_ON_AFTER_STALL" {
+    return Ok(base_codec::json_str(station_drivers::GO_ON_AFTER_STALL))
+  }
   if name == "NUDGE" {
     return Ok(base_codec::json_str(station_drivers::NUDGE))
   }

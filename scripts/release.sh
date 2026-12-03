@@ -1,8 +1,8 @@
 #!/bin/sh
 # Builds the still.fail station's releases (the station in TypeScript, laid out by scripts/station-bundle.sh) and puts
 # them in the cloud's releases bucket, where install.sh (cloud/src/install.ts) gets them: darwin-arm64, linux-x64 and
-# linux-arm64, each with its Node and its native parts (prebuilt for that platform: scripts/native.ts); and win32-x64,
-# a zip, which install.ps1 gets (cloud/src/install-windows.ts), its Node nodejs.org's zip.
+# linux-arm64, each with its Node and its native parts (prebuilt for that platform: scripts/native.ts); and win32-x64 and
+# win32-arm64, each a zip, which install.ps1 gets (cloud/src/install-windows.ts), its Node nodejs.org's zip.
 # The apps too, for their updaters: `desktop` (the Mac app: apps/mbui's in the Electron app's place, scripts/beta.sh mac
 # MBUI_VARIANT=stable: its zip in desktop/, its feeds mac/latest.json and stillfail-mac.yml, below),
 # `desktop-win` (the Windows app: apps/mbui's in the Electron app's place, built on Windows, scripts/win.sh
@@ -14,7 +14,7 @@
 # beta: its APK and latest.json, in android/; still.fail's with its native library's symbols, symbols/android/). Their
 # version is the commits in the history, so a release is made from a new commit; the latest is put last, once its files
 # are there.
-#   release.sh [--beta] [PLATFORM…]   (default: the station's four; desktop, desktop-win(-arm64) and android only when named)
+#   release.sh [--beta] [PLATFORM…]   (default: the station's five; desktop, desktop-win(-arm64) and android only when named)
 #   release.sh promote [station]
 # --beta: to the test channel instead (cloud/src/install.ts): the station's tarballs in beta/ and station-beta.json; the
 # beta apps, apps of their own beside the released ones (fail.still.desktop.beta: apps/mbui's MBUI_VARIANT=beta, its
@@ -125,7 +125,7 @@ if [ "${1:-}" = promote ]; then
       # channel's builds), with the deltas from the stable channel's own builds before it (put_feed).
       station)
         for platform in darwin-arm64 linux-x64 linux-arm64; do copy "beta/stillfail-station-$platform.tar.gz" "stillfail-station-$platform.tar.gz" application/gzip; done
-        copy beta/stillfail-station-win32-x64.zip stillfail-station-win32-x64.zip application/zip
+        for platform in win32-x64 win32-arm64; do copy "beta/stillfail-station-$platform.zip" "stillfail-station-$platform.zip" application/zip; done
         if [ -n "${RELEASE_DIR:-}" ]; then cp "$RELEASE_DIR/station-beta.json" "$out/station.json"; else r2 get station-beta.json --file "$out/station.json"; fi
         node -e 'const fs = require("fs"), f = JSON.parse(fs.readFileSync(process.argv[1], "utf8")); delete f.deltas; fs.writeFileSync(process.argv[1], JSON.stringify(f) + "\n")' "$out/station.json"
         put_feed "$out/station.json" station.json application/json
@@ -145,7 +145,7 @@ case $product in stillfail | monoid) ;; *) echo "release.sh: --product is stillf
 [ "$product" = stillfail ] || deltas_from=${RELEASES:-https://app.$product.build/releases}
 beta=""
 if [ "${1:-}" = --beta ]; then beta=yes; shift; fi
-platforms=${*:-darwin-arm64 linux-x64 linux-arm64 win32-x64}
+platforms=${*:-darwin-arm64 linux-x64 linux-arm64 win32-x64 win32-arm64}
 for platform in $platforms; do
   case "$product $platform" in
     "monoid android" | "monoid desktop" | "monoid desktop-win" | "monoid desktop-win-arm64") ;;
@@ -182,7 +182,7 @@ for platform in $platforms; do
   case $platform in desktop | desktop-win | desktop-win-arm64 | android | rescue) continue ;; esac
   parts="launcher mesh runner rescue reader pion-reader station-pion"
   [ "$platform" = darwin-arm64 ] && parts="$parts helper"
-  [ "$platform" = win32-x64 ] && parts="$parts screen agent-desktop"
+  case $platform in win32-*) parts="$parts screen agent-desktop" ;; esac
   case $platform in linux-*) parts="$parts screen-linux" ;; esac
   for part in $parts; do node "$root/scripts/native.ts" fetch "$part" "$platform" > /dev/null || : & done
 done
@@ -381,17 +381,21 @@ for platform in $platforms; do
       # never coupled to daily station beta/stable releases.
       mkdir -p "$out/rescue"
       rescue_signing=""
-      for rp in darwin-arm64 linux-x64 linux-arm64 win32-x64; do
+      for rp in darwin-arm64 linux-x64 linux-arm64 win32-x64 win32-arm64; do
         rsrc=$(node "$root/scripts/native.ts" file rescue "$rp")
-        rext=; [ "$rp" = win32-x64 ] && rext=.exe
+        rext=; case $rp in win32-*) rext=.exe ;; esac
         rlocal="$out/rescue/stillfail-rescue-0.1.$build-$rp$rext"
         cp "$rsrc" "$rlocal"
         if [ "$rp" = darwin-arm64 ] && [ -n "${STILLFAIL_SIGN_STATION:-}" ]; then
           sh "$root/.github/sign-station.sh" "$rlocal" fail.still.rescue >&2 || { echo "release.sh: failed to sign $rlocal" >&2; exit 1; }
         fi
         rkey="rescue/stillfail-rescue-0.1.$build-$rp$rext"
-        rtype=application/octet-stream; [ "$rp" = win32-x64 ] && rtype=application/vnd.microsoft.portable-executable
+        rtype=application/octet-stream; case $rp in win32-*) rtype=application/vnd.microsoft.portable-executable ;; esac
         put "$rlocal" "$rkey" "$rtype"
+        # (win32-arm64's put but left out of the signed words until STILLFAIL_RESCUE_WIN_ARM64=1: a station from before
+        # shared/release-signed.ts named it refuses a rescue.json naming a file it does not know, every platform's
+        # upgrade with it. Turned on 7 days after the stations that take it ship, by the root AGENTS.md's rule.)
+        [ "$rp" != win32-arm64 ] || [ "${STILLFAIL_RESCUE_WIN_ARM64:-}" = 1 ] || continue
         rescue_signing="$rescue_signing $rp=$rlocal,$rkey"
       done
       # shellcheck disable=SC2086
@@ -405,7 +409,7 @@ for platform in $platforms; do
       # once; into the bucket only with the feed, once every platform is packed (put_feed): put here, one by one, a
       # release cut on the way left the new packages beside the old feed's hashes and signatures (stable.yml's station,
       # cut at its 10 minutes, 2026-11-19).
-      if [ "$platform" = win32-x64 ]; then
+      if [ "${platform#win32-}" != "$platform" ]; then
         file="stillfail-station-$platform.zip"
       else
         file="stillfail-station-$platform.tar.gz"
@@ -413,10 +417,10 @@ for platform in $platforms; do
       station_files="${station_files:-} ${beta:+beta/}$file=$out/$file"
       (
         sh "$root/scripts/station-bundle.sh" "$out/$platform" "$platform"
-        if [ "$platform" = win32-x64 ]; then
+        if [ "${platform#win32-}" != "$platform" ]; then
           rm -f "$out/$file" && (cd "$out/$platform" && zip -qr "$out/$file" stillfail)
           [ -z "${RELEASE_DIR:-}" ] || put "$out/$file" "${beta:+beta/}$file" application/zip
-          node_file="node/node-v$(cat "$root/.node-version")-win-x64.zip"
+          node_file="node/node-v$(cat "$root/.node-version")-win-${platform#win32-}.zip"
         else
           tar -czf "$out/$file" -C "$out/$platform" stillfail
           [ -z "${RELEASE_DIR:-}" ] || put "$out/$file" "${beta:+beta/}$file" application/gzip
@@ -427,7 +431,7 @@ for platform in $platforms; do
           # put unless the releases have that version already.
           dist=$(sh "$root/scripts/node-dist.sh" "$out/node-$platform" "$platform")
           if ! released "$node_file"; then
-            node_type=application/gzip; [ "$platform" = win32-x64 ] && node_type=application/zip
+            node_type=application/gzip; [ "${platform#win32-}" = "$platform" ] || node_type=application/zip
             put "$dist" "$node_file" "$node_type"
             put "$dist.sha256" "$node_file.sha256" "text/plain; charset=utf-8"
           fi

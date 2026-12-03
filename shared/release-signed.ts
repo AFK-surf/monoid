@@ -60,7 +60,7 @@ export class Unverified extends Error {}
 
 const SHA = /^[0-9a-f]{64}$/;
 const INCLUDED_FILE = /^station\/included\/[0-9]+-[0-9a-f]{16}\.json$/;
-const RESCUE_FILE = /^rescue\/stillfail-rescue-[0-9.]+-(darwin-arm64|linux-x64|linux-arm64|win32-x64)(\.exe)?$/;
+const RESCUE_FILE = /^rescue\/stillfail-rescue-[0-9.]+-(darwin-arm64|linux-x64|linux-arm64|win32-x64|win32-arm64)(\.exe)?$/;
 
 const publicKey = (raw: string) => createPublicKey({ key: { kty: "OKP", crv: "Ed25519", x: Buffer.from(raw, "base64").toString("base64url") }, format: "jwk" });
 

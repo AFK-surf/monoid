@@ -35,10 +35,12 @@ jobs:
           - { target: linux-x64, slot: shell, part: shell-station, family: client, lockfile: client/Cargo.lock }
           - { target: linux-arm64, slot: shell, part: shell-station, family: client, lockfile: client/Cargo.lock }
           - { target: win32-x64, slot: shell, part: shell-station, family: client, lockfile: client/Cargo.lock }
+          - { target: win32-arm64, slot: shell, part: shell-station, family: client, lockfile: client/Cargo.lock }
           - { target: android-arm64, slot: shell, part: shell, family: client, lockfile: client/Cargo.lock }
           - { target: linux-x64, slot: mesh, part: mesh, family: mesh, lockfile: station/native/mesh/Cargo.lock }
           - { target: linux-arm64, slot: mesh, part: mesh, family: mesh, lockfile: station/native/mesh/Cargo.lock }
           - { target: win32-x64, slot: mesh, part: mesh, family: mesh, lockfile: station/native/mesh/Cargo.lock }
+          - { target: win32-arm64, slot: mesh, part: mesh, family: mesh, lockfile: station/native/mesh/Cargo.lock }
     steps:
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
       - uses: actions/checkout@v5

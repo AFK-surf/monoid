@@ -163,6 +163,8 @@ pub struct Actor {
   pub mut nudges : Int
   pub asked_to_name : Array[String]
   pub mut overloads : Int
+  pub mut stall_retries : Int
+  pub mut stall_reopens : Int
   pub mut tools_lost : Option[String]
   pub mut tools_lost_heard : Option[Double]
   pub mut tools_restarts : Int
@@ -173,6 +175,8 @@ pub struct Actor {
   pub mut saying : Option[(String, String)]
   pub mut last_said : String
   pub mut turn_text : String
+  pub mut turn_had_output : Bool
+  pub mut turn_stall_retries_start : Int
   pub mut posted : Bool
   pub mut stop_requested : Bool
   pub mut resume_lost : Bool
@@ -714,6 +718,8 @@ pub fn ActorsGen::actor(self : ActorsGen, key : String, runtime : String) -> Act
         nudges: 0,
         asked_to_name: [],
         overloads: 0,
+        stall_retries: 0,
+        stall_reopens: 0,
         tools_lost: None,
         tools_lost_heard: None,
         tools_restarts: 0,
@@ -724,6 +730,8 @@ pub fn ActorsGen::actor(self : ActorsGen, key : String, runtime : String) -> Act
         saying: None,
         last_said: "",
         turn_text: "",
+        turn_had_output: false,
+        turn_stall_retries_start: 0,
         posted: false,
         stop_requested: false,
         resume_lost: false,
