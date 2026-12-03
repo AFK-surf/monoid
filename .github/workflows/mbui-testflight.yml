@@ -266,7 +266,7 @@ jobs:
         uses: ./.github/actions/pion-ui
         timeout-minutes: 1
         continue-on-error: true
-        with: { mode: save, slot: testflight-ios, key: "${{ steps.pion-ui.outputs.cas-key }}", hit: "${{ steps.pion-ui.outputs.cas-hit }}" }
+        with: { mode: save, slot: testflight-ios, key: "${{ steps.pion-ui.outputs.cas-key }}", hit: "${{ steps.pion-ui.outputs.cas-hit }}", git-hit: "${{ steps.pion-ui.outputs.git-hit }}" }
       # Each successful upload starts its distribution, even if the other app fails or is still building.
       # Apple's processing runs apart from this job, leaving the upload standing if distribution fails.
       - name: Distribute the uploaded app

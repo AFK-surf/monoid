@@ -417,7 +417,7 @@ jobs:
         uses: ./.github/actions/pion-ui
         timeout-minutes: 1
         continue-on-error: true
-        with: { mode: save, slot: "preview-linux-${{ matrix.arch }}", key: "${{ steps.pion-ui.outputs.cas-key }}", hit: "${{ steps.pion-ui.outputs.cas-hit }}" }
+        with: { mode: save, slot: "preview-linux-${{ matrix.arch }}", key: "${{ steps.pion-ui.outputs.cas-key }}", hit: "${{ steps.pion-ui.outputs.cas-hit }}", git-hit: "${{ steps.pion-ui.outputs.git-hit }}" }
       - name: The caches' keys, by what they hold
         if: always() && env.LINUX_UI != 'pion' && steps.start.outcome == 'success'
         run: |
