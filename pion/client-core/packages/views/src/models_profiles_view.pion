@@ -602,6 +602,7 @@ pub fn project_profiles(
   lang : String = "zh",
   whole : Bool = false,
   decorate : Option[(base_codec::Json) -> base_codec::Json] = None,
+  shown : Option[(String, base_codec::Json) -> base_codec::Json] = None,
 ) -> sql::SqlResult[base_codec::Json] {
   let rows = match store::list_workspace_stations_merged(db, ws_scope) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
@@ -662,7 +663,9 @@ pub fn project_profiles(
     for pi in 0..<profs.length() {
       // (as the station's overview is decorated before its rows are made of it, `present.ts` `profile`: its plan and
       // its check's tone among it)
-      let raw_p = match decorate { Some(d) => d(profs[pi]); None => profs[pi] }
+      // (a profile whose models are being saved shown as asked, `data.ts` `shown`)
+      let held_p = match shown { Some(f) => f(r.address, profs[pi]); None => profs[pi] }
+      let raw_p = match decorate { Some(d) => d(held_p); None => held_p }
       let conformed = conform_profile_row(raw_p, lang=lang)
       let p_id = j_str(conformed, "id")
       let p_name = j_str(conformed, "name")
@@ -751,7 +754,7 @@ pub fn project_profiles(
         ("checkTone", base_codec::json_str(check_tone)),
         ("usedBy", base_codec::json_int(used_n)),
       ])
-      let mem_whole = match j_opt_bool(raw_p, "serves") {
+      let mem_whole0 = match j_opt_bool(raw_p, "serves") {
         Some(sv) => base_codec::json_obj([
           ("station", base_codec::json_str(r.address)),
           ("profileId", base_codec::json_str(p_id)),
@@ -759,6 +762,19 @@ pub fn project_profiles(
           ("serves", base_codec::json_bool(sv)),
         ])
         None => mem_obj
+      }
+      // (whose it is and whether its station is up, as `profiles.reorder` reads a member, `profiles.ts` `memberOf`)
+      let mem_whole = match mem_whole0 {
+        base_codec::Json::Obj(fs) => {
+          let o : Array[(String, base_codec::Json)] = []
+          for f in fs {
+            o.push(f)
+          }
+          base_codec::json_obj_set(o, "role", base_codec::json_str(if is_owned { "own" } else { "user" }))
+          base_codec::json_obj_set(o, "online", base_codec::json_bool(st_online))
+          base_codec::json_obj(o)
+        }
+        other => other
       }
       match buckets.get(acct_key) {
         Some(b) => {
@@ -871,6 +887,7 @@ pub fn project_profiles(
         ("usable", base_codec::json_bool(b.usable)),
         ("look", base_codec::json_bool(b.look)),
         ("members", base_codec::json_arr(b.members)),
+        ("editable", base_codec::json_bool(b.rep_owned)),
       ]
       if b.look && b.working.length() > 0 {
         fs.push(("poolProfile", b.working[0]))
@@ -928,8 +945,9 @@ pub fn profiles_overview_items(
   allow_station : Option[(String) -> Bool] = None,
   lang : String = "zh",
   decorate : Option[(base_codec::Json) -> base_codec::Json] = None,
+  shown : Option[(String, base_codec::Json) -> base_codec::Json] = None,
 ) -> sql::SqlResult[Array[base_codec::Json]] {
-  match project_profiles(db, ws_scope, served, allow_station=allow_station, lang=lang, whole=true, decorate=decorate) {
+  match project_profiles(db, ws_scope, served, allow_station=allow_station, lang=lang, whole=true, decorate=decorate, shown=shown) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
     sql::SqlResult::Ok(v) => sql::SqlResult::Ok(j_arr(v, "items"))
   }

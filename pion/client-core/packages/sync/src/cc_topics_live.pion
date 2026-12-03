@@ -153,14 +153,14 @@ fn ClientCore::evaluate_sessions_topic(self : ClientCore, id : Int64, topic : pr
   Some(protocol::CoreEvent::Value(id, base_codec::json_arr(out), None))
 }
 
-/// `views.ts` `chatTitleOfLink`: the title of a chat a link names (`here`: the history's station), as the device's
-/// lists have it (where it is now).
+/// `views.ts` `chatTitleOfLink`: the title of a chat a link names (`here`: the history's station; none, `""`, for a
+/// link alone, as `history.tool` asks), as the device's lists have it (where it is now).
 pub fn ClientCore::chat_title_of_link(self : ClientCore, link : String, here : String) -> Option[String] {
   // (a link naming no station of its own, `…/chats/<id>`, is one of the history's station's: `chatsLinked`'s `ownChat`)
   let (station0, id) = match present::chat_of_link(link) {
     Some((ws, st, id)) => (ws + "/" + st, id)
     None =>
-    if views::is_chat_link(link) && !tl_has_space(link) {
+    if here.length() > 0 && views::is_chat_link(link) && !tl_has_space(link) {
       match tl_own_chat(link) {
         Some(raw) => match views::decode_uri_component(raw) { Some(d) => (here, d); None => return None }
         None => return None
