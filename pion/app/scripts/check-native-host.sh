@@ -136,9 +136,12 @@ print(next(p["dir"] for p in json.load(sys.stdin)["packages"] if p["name"] == "h
       mb_post mb_host_run mb_stream_route_take mb_stream_route_acks mb_stream_route_acks_wait \
       stillfail_host_station_win_init invar_host_app_calls_utf8 bsh_start bsh_random
 
-    "$CC" -O2 -c "$RT_SRC" -o "$OUT_DIR/pion_rt.obj"
+    # Link-only symbol gate (never executed): skip -O2 optimization on the runtime and no-op stub
+    # so slow Windows runners do not spend ~20 s optimizing unexecuted C before lld-link.
+    # shellcheck disable=SC2086 # PION_RT_CFLAGS may hold multiple compiler flags
+    "$CC" ${PION_RT_CFLAGS:--O0} -c "$RT_SRC" -o "$OUT_DIR/pion_rt.obj"
     write_shell_stub "$OUT_DIR/sf_shell_stub.c"
-    "$CC" -O2 -c "$OUT_DIR/sf_shell_stub.c" -o "$OUT_DIR/sf_shell_stub.obj"
+    "$CC" -O0 -c "$OUT_DIR/sf_shell_stub.c" -o "$OUT_DIR/sf_shell_stub.obj"
     WV2_LIB="$(ls "$HOST_DIR"/native/webview2/*/build/native/$WIN_ARCH/WebView2LoaderStatic.lib | head -n 1)"
     # `main` comes from the archive; lld-link pulls the rest by reference and fails on any unresolved symbol.
     "$CXX" -fuse-ld=lld -o "$OUT_DIR/stillfail.exe" \
