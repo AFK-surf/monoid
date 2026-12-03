@@ -57,6 +57,13 @@ extern "C" fn pt_proc_signal_tree(
 
 extern "C" fn pt_proc_close(h : Int64) -> Unit = "pion_proc_close"
 
+extern "C" fn mesh_stdin_writer_of(pid : Int) -> Int
+extern "C" fn mesh_write_some(fd : Int, buf : Ptr, len : Int) -> Int
+extern "C" fn mesh_wait_writable(fd : Int, ms : Int) -> Unit
+
+// How long a writer whose child takes nothing waits before it looks at whether it is to stop.
+let STDIN_FULL_WAIT_MS : Int = 100
+
 fn pt_alloc_cstrs(items : Array[String]) -> Ptr {
   let n = items.length()
   if n == 0 { return ptr_null() }
@@ -127,7 +134,10 @@ fn pt_read_stream(h : Int64, stream : Int, max_bytes : Int, timeout_ms : Int) ->
   }
 }
 
-fn pt_write_all(h : Int64, data : Bytes, stop_flag : AtomicInt) -> Bool {
+/// Writes all of `data` to the child's stdin: through `fd`, its pipe made non-blocking (`mesh_stdin_writer_of`), a full
+/// pipe waited on only while `stop_flag` is not set, so a child that reads nothing (or a grandchild of another session
+/// holding the pipe) never holds its writer past a stop; else (-1: not found) a blocking write.
+fn pt_write_all(h : Int64, fd : Int, data : Bytes, stop_flag : AtomicInt) -> Bool {
   let len = data.length()
   if len == 0 { return true }
   let chunk_cap = if len < 65536 { len } else { 65536 }
@@ -142,7 +152,12 @@ fn pt_write_all(h : Int64, data : Bytes, stop_flag : AtomicInt) -> Bool {
     }
     let take = if len - off < chunk_cap { len - off } else { chunk_cap }
     bytes_copy_to_ptr(data, off, buf, take)
-    let n = pt_proc_write(h, buf, take, err_buf, 256)
+    let n = if fd >= 0 { mesh_write_some(fd, buf, take) } else { pt_proc_write(h, buf, take, err_buf, 256) }
+    if n == 0 && fd >= 0 {
+      // timer: a full pipe's wait, bounded so a stop is seen (only while the child takes nothing)
+      mesh_wait_writable(fd, STDIN_FULL_WAIT_MS)
+      continue
+    }
     if n <= 0 {
       ok = false
       break

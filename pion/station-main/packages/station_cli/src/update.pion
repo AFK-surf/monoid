@@ -158,6 +158,16 @@ fn mkdir_exclusive_0700(ports : CliPorts, dir : String) -> Result[Unit, String] 
   }
 }
 
+/// Where releases of the control plane `cloud.json`'s state names are served (none before it is enrolled).
+pub fn release_base_of(state : base_codec::Json) -> Option[String] {
+  let origin = cli_strip_trailing_slashes(cli_json_str(base_codec::json_get(state, "origin"), ""))
+  if origin == "" {
+    return None
+  }
+  let prov = station_cloud::provider_of(cli_json_str(base_codec::json_get(state, "provider"), "stillfail"))
+  Some(station_cloud::release_base_for(station_cloud::spec_of(prov), origin))
+}
+
 /// Where releases of the station's enrolled control plane are served (`releaseBaseIn`).
 pub fn release_base_in(
   data : String,
@@ -167,15 +177,7 @@ pub fn release_base_in(
   let path = station_cloud::state_path(data, sep=ports.sep)
   match ports.fs.read_text(path) {
     Ok(text) => match station_ops::parse_json_text(path, text, i18n.lang, i18n.product, i18n.product.id) {
-      Ok(j) => {
-        let origin = cli_strip_trailing_slashes(cli_json_str(base_codec::json_get(j, "origin"), ""))
-        if origin == "" {
-          return Ok(None)
-        }
-        let prov = station_cloud::provider_of(cli_json_str(base_codec::json_get(j, "provider"), "stillfail"))
-        let spec = station_cloud::spec_of(prov)
-        Ok(Some(station_cloud::release_base_for(spec, origin)))
-      }
+      Ok(j) => Ok(release_base_of(j))
       Err(inv) => Err(inv.message)
     }
     Err(station_ops::FsErr::NotFound) => Ok(None)

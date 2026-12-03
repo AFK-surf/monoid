@@ -9,7 +9,7 @@ fn actors(w : World,data : String) -> Result[Unit,String] {
   let setup = db.exec("CREATE TABLE deliveries(session TEXT,thread INTEGER,n INTEGER,delivered_at INTEGER);CREATE TABLE letter_deliveries(session TEXT,thread INTEGER,n INTEGER,delivered_at INTEGER);INSERT INTO deliveries VALUES('s',1,1,NULL)")
   db.close()
   match setup { Err(e) => return Err(e.message); Ok(_) => () }
-  let cfg = host_upkeep::UpkeepConfig::{data:data,database:path,app:"",routes:None,patrol:None}
+  let cfg = host_upkeep::UpkeepConfig::{data:data,database:path,routes:None,patrol:None}
   let errors : Channel[String] = Channel::new(1)
   scope(w,fn(s : Scope) -> Unit {
     let h = match host_upkeep::UpkeepHandle::start(w,s,cfg) { Ok(h) => h; Err(e) => { let _ = errors.send(e); return } }

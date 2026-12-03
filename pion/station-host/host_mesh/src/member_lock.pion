@@ -216,7 +216,10 @@ fn Plane::workspaces_route(self : Plane, door : Door, sid : Int64, viewer : View
 }
 
 fn Plane::join_ask(self : Plane, j : Joining) -> Unit {
-  let args = base_codec::json_obj([("method", base_codec::json_str("POST")), ("url", base_codec::json_str(j.prep.url)), ("headers", base_codec::json_arr([base_codec::json_arr([base_codec::json_str("content-type"), base_codec::json_str("application/json")])])), ("timeoutMs", base_codec::json_int(30000))])
+  let fields = [("method", base_codec::json_str("POST")), ("url", base_codec::json_str(j.prep.url)), ("headers", base_codec::json_arr([base_codec::json_arr([base_codec::json_str("content-type"), base_codec::json_str("application/json")])])), ("timeoutMs", base_codec::json_int(30000))]
+  // (the control plane's own origin through its entry, the request's bytes sent once: cloud_entry.pion)
+  match self.cloud_entry.entry() { Some(ce) if station_cloud::provider_eq(j.prep.provider, station_cloud::Provider::Stillfail) => { for f in ce.race_fields(j.prep.url) { fields.push(f) } }; _ => () }
+  let args = base_codec::json_obj(fields)
   self.serial -= 1L
   host_shim::shell_call(self.serial, "fetch", base_codec::json_stringify(args), Some(j.prep.bodies[j.at].to_bytes()))
   self.members.joins.set(self.serial, j)

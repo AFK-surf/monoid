@@ -1,0 +1,113 @@
+import "base_codec"
+import "station_cloud"
+import "station_common"
+import "station_mesh"
+
+let WR_R1 : String = "https://r1.example"
+let WR_R2 : String = "https://r2.example"
+let WR_OWN : String = "https://own.example"
+let WR_SECS : Int64 = 1700000000L
+let WR_RIG : String = "abababababababababababababababababababababababababababababababab"
+
+fn wr_plane(cloud_json : String, front : Option[FrontLink] = None) -> Plane {
+  let fs = FaultFs::new()
+  fs.files.set("/d/mesh/cloud.json", cloud_json)
+  let store = station_cloud::CloudStore::open("/d", fs.as_fs())
+  store.peers_current = true
+  let p = Plane::{
+    net: PeerTransport::new(), front: front, forwards: Forwards::new(), members: Members::new(), gate: Gate::new(), own: [],
+    inbox: PlaneInbox::new(), client: station_cloud::PresenceClient::new(store, station_cloud::StationKey::{ seed: Bytes::new(32), id: "st-a" }),
+    version: "0.1.9300", serial: 0L, stale_open: false, opening: 0L, reading: 0L, sending: 0L, queued: [], next: 0L, last: "",
+    said: [], watchers: [], roster_latches: [], said_watchers: [], synced_person_roots: Map::new(),
+    person_lock_retries: station_cloud::PersonLockRetries::new(), lock_sync: LockSyncState::new(),
+    ways: load_ways_store("/d", "st-a", store, WR_SECS, fs.as_fs()), ways_sync: WaysSyncState::new(), tools: PresenceTools::new(""), cloud_entry: CloudEntryWatch::new(),
+  }
+  p
+}
+
+fn wr_cloud(extra : String) -> String {
+  "{\"origin\":\"https://app.still.fail\",\"station\":\"st-a\",\"workspace\":\"w1\",\"workspace_name\":\"W\",\"name\":\"alpha\"," +
+  "\"relay_url\":\"" + WR_R1 + "\",\"relay_urls\":[\"" + WR_R1 + "\",\"" + WR_R2 + "\"],\"stillfail_relays\":[\"" + WR_R1 + "\",\"" + WR_R2 + "\"]," +
+  "\"grant_keys\":{\"keys\":[]},\"peers\":[{\"id\":\"st-b\",\"name\":\"beta\",\"ips\":[]}],\"revocations\":[]" + extra + "}"
+}
+
+test "ways: a relay turned off is neither kept nor dialed, and the relays kept follow the change" {
+  let p = wr_plane(wr_cloud(""), front=Some(FrontLink::new("/nonexistent/front.sock", 1)))
+  debug_assert(p.bind_relays(WR_SECS) == [WR_R1, WR_R2], "still.fail's relays kept at first")
+  match p.ways.set_relays("w1", [WR_OWN], Some("Ada"), 1000L) { Ok(_) => (); Err(e) => { debug_assert(false, e); return } }
+  match p.ways.set_way("w1", WR_R1, false, 2000L) { Ok(_) => (); Err(e) => { debug_assert(false, e); return } }
+  debug_assert(p.bind_relays(WR_SECS) == [WR_R2, WR_OWN], "the endpoint keeps the workspace's own relay and not the one turned off")
+  let addr = p.dial_addr("w1", "st-b", WR_SECS)
+  debug_assert(addr.relays == [WR_R2, WR_OWN] && addr.disabled_relays == [WR_R1], "a peer dialed through the relays on, never the one off")
+  // The endpoint bound to still.fail's relays takes the change as the front carries it.
+  p.net.endpoint = 7L
+  p.ways_sync.bound = [WR_R1, WR_R2]
+  p.sync_bound_relays(WR_SECS)
+  let held = match p.front { Some(f) => f.held; None => [] }
+  debug_assert(held.length() == 3, "insert, remove and keep asked of the front")
+  debug_assert(held[0].contains("\"op\":\"insertRelay\"") && held[0].contains(WR_OWN), "the own relay put in")
+  debug_assert(held[1].contains("\"op\":\"removeRelay\"") && held[1].contains(WR_R1), "the relay turned off taken out")
+  debug_assert(held[2].contains("\"op\":\"keep\"") && held[2].contains(WR_R2) && !held[2].contains(WR_R1), "the rest kept")
+  debug_assert(p.ways_sync.bound == [WR_R2, WR_OWN], "kept as bound")
+  p.sync_bound_relays(WR_SECS)
+  debug_assert(match p.front { Some(f) => f.held.length() == 3; None => false }, "nothing asked again while the ways stay")
+}
+
+test "ways: each record told to still.fail's cloud once a socket, and members told as it changes" {
+  let p = wr_plane(wr_cloud(""))
+  p.tell_ways_cloud(WR_SECS)
+  debug_assert(p.queued.length() == 0, "nothing told without a socket")
+  p.client.ws_handle = Some(5)
+  // (a send under way: what is told waits in the queue)
+  p.sending = -99L
+  p.tell_ways_cloud(WR_SECS)
+  debug_assert(p.queued.length() == 0, "no record kept, nothing told")
+  match p.ways.set_relays("w1", [WR_OWN], Some("Ada"), 1000L) { Ok(_) => (); Err(e) => { debug_assert(false, e); return } }
+  p.tell_ways_cloud(WR_SECS)
+  debug_assert(p.queued.length() == 1, "the record told")
+  match base_codec::json_parse(p.queued[0]) {
+    Ok(f) => {
+      debug_assert(station_common::json_str_field(f, "type") == Some("ways.put") && station_common::json_str_field(f, "workspace") == Some("w1"), "ways.put of w1")
+      debug_assert(base_codec::json_stringify(base_codec::json_get(f, "relays").unwrap_or(base_codec::json_null())) == "[\"" + WR_OWN + "\"]", "its relays' URLs")
+      debug_assert(station_common::json_int64_field(f, "at") == Some(1000L) && station_common::json_str_field(f, "station") == Some("st-a"), "at and station")
+    }
+    Err(_) => debug_assert(false, "a JSON frame")
+  }
+  p.tell_ways_cloud(WR_SECS)
+  debug_assert(p.queued.length() == 1, "told once a socket")
+  let q : Channel[MemberNote] = Channel::new(4)
+  p.members.sink = Some((q, 0L))
+  p.tell_ways_members("w1")
+  match q.try_recv() {
+    Ok(Some(Told(name, data, ws, key))) => debug_assert(name == "ways" && data == "{\"workspace\":\"w1\"}" && ws == "w1" && key == "ways\u{0}w1", "the ways event of w1")
+    _ => debug_assert(false, "devices told")
+  }
+}
+
+test "ways: the cloud's word of a workspace kept nowhere yet is told to its devices and gone by" {
+  let p = wr_plane(wr_cloud(",\"ways\":{\"relays\":[\"" + WR_OWN + "\"],\"off\":[]}"))
+  let q : Channel[MemberNote] = Channel::new(4)
+  p.members.sink = Some((q, 0L))
+  p.look_ways_said(WR_SECS)
+  debug_assert(q.try_recv() is Err(_), "the first word read tells nothing")
+  let seen = p.effective_ways(WR_SECS)
+  debug_assert(seen.view("w1").relays.length() == 1 && seen.view("w1").at == 0L, "gone by as the cloud kept it")
+  debug_assert(p.bind_relays(WR_SECS) == [WR_R1, WR_R2, WR_OWN], "its relay kept as a workspace's own")
+  p.ways_sync.said.set("w1", "before")
+  p.look_ways_said(WR_SECS)
+  debug_assert(q.try_recv() is Ok(Some(Told(_, _, _, _))), "a changed word told")
+}
+
+test "ways: a station from before is level, a rig is brought level as a station is" {
+  debug_assert(ways_before("unknown method ways.get") && ways_before("Unknown ways method") && ways_before("no such method") && ways_before("not found"), "before()")
+  debug_assert(!ways_before("peer request timed out"), "a timeout is tried again")
+  let p = wr_plane(wr_cloud(",\"rigs\":[{\"id\":\"" + WR_RIG + "\",\"name\":\"R\",\"owner\":\"o\",\"owner_email\":\"o@example.com\",\"owner_name\":\"O\"}]"))
+  debug_assert(rigs_of(p.client.store, "w1", WR_SECS) == [WR_RIG], "the workspace's rig")
+  debug_assert(rig_peer(p.client.store, "w1", WR_RIG, WR_SECS).is_some() && rig_peer(p.client.store, "w1", "st-x", WR_SECS).is_none(), "only its rig asked")
+  let k = ways_sync_key("w1", "st-b")
+  p.ways_sync.inflight.set(k, true)
+  p.ways_sync.pending.set(1L, WaysSyncPending::{ ws: "w1", peer: "st-b", fp: "0:", phase: WaysSyncPhase::Get })
+  let _ = p.ways_sync.replies.send(PeerReply::{ token: 1L, result: Err("unknown method ways.get"), unreached: false })
+  p.drain_ways_sync_replies(1000L, WR_SECS)
+  debug_assert(p.ways_sync.level.get(k) == Some("0:") && !p.ways_sync.retries.contains(k), "level with a station from before, not tried again")
+}

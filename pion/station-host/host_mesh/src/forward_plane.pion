@@ -230,9 +230,9 @@ fn Plane::tunnel(self : Plane, ws : String, station : String, port : Int, local 
   if self.net.endpoint<0L { refuse("this station is not on the mesh yet; try again shortly"); return }
   let ips : Array[String]=[]
   match base_codec::json_get(peer,"ips") { Some(Arr(values)) => { for v in values { match v { Str(s) => ips.push(s); _ => () } } }; _ => () }
-  let relays=match store.state { Some(st) => st.relay_urls; None => [] }
+  let addr=self.dial_addr(ws,station,secs)
   let t=Tunnel::{peer:station,workspace:ws,port:port,local:local,tcp:tcp,told:told,conn:-1L,stream:-1L,stage:TConnect,deadline:now+(if tcp<0L { PROBE_MS } else { TUNNEL_MS }),frame:Frame::new(),gone:false,greet:greet}
-  self.fwd_issue(Tunneling(t),mesh_door::direct_iroh_connect(self.net.endpoint,station,station_mesh::PEER_HTTP_ALPN,[],relays,ips=ips))
+  self.fwd_issue(Tunneling(t),mesh_door::direct_iroh_connect(self.net.endpoint,station,station_mesh::PEER_HTTP_ALPN,[],addr.relays,ips=ips,disabled_relays=addr.disabled_relays))
 }
 
 fn Plane::end_tunnel(self : Plane, t : Tunnel, why : String) -> Unit {
