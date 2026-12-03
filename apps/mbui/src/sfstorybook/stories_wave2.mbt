@@ -288,10 +288,10 @@ fn stories_wave2(_tips : @sf.TipLayer) -> Array[Story] {
         ("panel_parts_node.mbt", "panel_switch_row_node"),
       ],
       play: None,
-      about: "小面板与抽屉内部的专用组合件：panel_group_node 为行提供小标题分组；panel_switch_row_node 把开关对齐在首行行尾；panel_note_node 给出对齐行内边距的说明；panel_button_node 是 24 高的面板迷你胶囊按钮。",
+      about: "小面板与抽屉内部的专用组合件：panel_group_node 为行提供小标题分组；panel_switch_row_node 把开关对齐在首行行尾；panel_note_node 给出对齐行内边距的说明；panel_button_node 是 24 高的面板内联迷你胶囊按钮（面板底部操作走 panel_nodes 的 foot= 槽位，避免迷你胶囊贴近底角破坏同心圆角）。",
       cases: [
         (
-          "打开小面板（分组、开关行、说明与按钮）",
+          "打开小面板（分组、开关行、说明与底栏）",
           fn(card) {
             let auto_sync = kept(true)
             let wifi_only = kept(false)
@@ -319,16 +319,16 @@ fn stories_wave2(_tips : @sf.TipLayer) -> Array[Story] {
                     @sf.panel_note_node(body, fn() { "关闭自动同步后，仅在手动刷新时拉取远端变更。" })
                   },
                   foot=fn(f, close) {
-                    @sf.button_node(f, fn() { "立即同步" }, fn() {
-                      said.set("已触发立即同步")
-                      close()
-                    }, tone=Primary)
-                    |> ignore
                     @sf.button_node(f, fn() { "恢复默认" }, fn() {
                       auto_sync.set(true)
                       wifi_only.set(false)
                       said.set("已恢复默认")
                     })
+                    |> ignore
+                    @sf.button_node(f, fn() { "立即同步" }, fn() {
+                      said.set("已触发立即同步")
+                      close()
+                    }, tone=Primary)
                     |> ignore
                   },
                   from=@sf.Anchor::Node(b),

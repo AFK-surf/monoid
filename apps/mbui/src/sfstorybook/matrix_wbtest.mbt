@@ -54,8 +54,8 @@ test "环境 switches the size of words, the input and the language at once, and
     // reader)
     t.key(@ui.key_escape)
     t.run_for(@ui.move_most_ms)
-    // (at 2× words the library's segmented draws its words taller than its track: its own, seg_node.mbt's, not the
-    // workbench's, as the panel's three are)
+    // (at 2× words the library's segmented draws its words taller than its track: its own, seg_node.mbt /
+    // liquid_segmented.mbt's, not the workbench's, as the panel's three are)
     let faults = page_faults(t).filter(fn(f) { !f.contains("ui/src/controls/seg_node.mbt") && !f.contains("ui/src/glass/liquid_segmented.mbt") })
     assert_true(faults.is_empty(), msg="\{w} at 2.0: \{faults.join("\n")}")
     assert_true(t.query(Button, label="2.0× · 触屏 · EN") is Some(_), msg="\{w}: \{t.semantics_dump()}")
@@ -128,11 +128,12 @@ test "the overview and a part's page started at 1.3 with a finger in English kee
 
 ///|
 test "a finger's native input draws the matrix's controls at its sizes, a mouse's at its own" {
+  // Smallest drawn rect enclosing the TextField semantic text line is its `field_frame` (`min_height = theme().control_h`).
   let input_frame_h = fn(t : @ui.Tester) {
     let r = t.get(TextField, label="名字").rect
     let mut best = 0.0
     for d in t.drawn_rects() {
-      if d.0 <= r.0 + 0.5 && d.1 <= r.1 + 0.5 && d.0 + d.2 >= r.0 + r.2 - 0.5 && d.1 + d.3 >= r.1 + r.3 - 0.5 && d.3 > r.3 && d.3 < 60.0 {
+      if d.0 <= r.0 + 0.5 && d.1 <= r.1 + 0.5 && d.0 + d.2 >= r.0 + r.2 - 0.5 && d.1 + d.3 >= r.1 + r.3 - 0.5 && d.3 > r.3 {
         if best == 0.0 || d.3 < best {
           best = d.3
         }
@@ -141,12 +142,16 @@ test "a finger's native input draws the matrix's controls at its sizes, a mouse'
     best
   }
   let mouse = env_tester("matrix", 1280.0, [], native=Mouse)
+  let m_ctrl = @sf.theme().control_h
   let m_h = input_frame_h(mouse)
   let m_sw = mouse.get(Switch, label="开着的开关").rect
   let finger = env_tester("matrix", 1280.0, [], native=Finger)
+  let f_ctrl = @sf.theme().control_h
   let f_h = input_frame_h(finger)
   let f_sw = finger.get(Switch, label="开着的开关").rect
-  assert_true(m_h > 0.0 && f_h > m_h, msg="a finger's input frame taller: \{m_h} → \{f_h}")
+  assert_true((m_h - m_ctrl).abs() < 0.5, msg="mouse input frame matches control_h: \{m_h} vs \{m_ctrl}")
+  assert_true((f_h - f_ctrl).abs() < 0.5, msg="finger input frame matches control_h: \{f_h} vs \{f_ctrl}")
+  assert_true(f_h > m_h, msg="a finger's input frame taller: \{m_h} → \{f_h}")
   // Per libs/ui/src/controls/parts.mbt (`switch_size`), switch dimensions follow `Look` (Narrow 63x28), not `native_pointing()`.
   assert_eq((f_sw.2, f_sw.3), (m_sw.2, m_sw.3), msg="switch follows Look across mouse and finger: \{m_sw.2}x\{m_sw.3} vs \{f_sw.2}x\{f_sw.3}")
   let faults = env_faults(finger)

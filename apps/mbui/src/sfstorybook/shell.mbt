@@ -337,8 +337,10 @@ fn bar_node(
       @sf.seg_node(w, fn() { widths.map(fn(w) { w.0 }) }, fn() { width.get() }, fn(i) { width.set(i) }, said="宽度") |> ignore
     })
     bar.show(env_worded, at_once=true, fn(e) {
-      // (env.words() changes with font_scale / pointing / language: snap with the rest of the bar so its reshape never
-      // trails over the width seg beside it)
+      // Workaround (#10035): `button_node` animates label changes via `moves_for` from its old rect while siblings in
+      // `bar` reflow immediately, trailing "环境" over the width `seg_node` on reset. `transitions_only()` snaps the
+      // toolbar button with the rest of `bar` (side effect: disables label-reshape motion on all env toggles, not only
+      // 恢复默认). Remove once library-level sibling coordination in #10035 lands.
       e.transitions_only() |> ignore
       @sf.button_opens_node(e, fn() { env.words() }, fn(opener) { env_open(opener, env) }, tone=Ghost, icon="devices")
       |> ignore
