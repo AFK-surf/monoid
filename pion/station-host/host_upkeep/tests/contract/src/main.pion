@@ -134,10 +134,18 @@ pub fn main(w : World) -> Int {
       Ok(n) => { io_println(w,n.to_string()); return 0 }; Err(e) => { io_eprintln(w,e); return 1 }
     }
   }
+  // (a request racing its cloud entry: host_upkeep/tests/integration.mjs' mock servers)
+  if args.length() == 6 && args[1] == "cloud-fetch" {
+    let at = clock_monotonic_us() / 1000L
+    match host_upkeep::fetch_file(w,host_runtime::CancelToken::new(),args[2],args[3],args[4],1048576L,"",base_codec::parse_int64_str(args[5]).unwrap_or(5000L).to_int()) {
+      Ok(_) => { io_println(w,(clock_monotonic_us() / 1000L - at).to_string()); return 0 }
+      Err(e) => { io_eprintln(w,e + " after " + (clock_monotonic_us() / 1000L - at).to_string() + " ms"); return 1 }
+    }
+  }
   if args.length() == 6 && args[1] == "release" {
     let trust : Map[String,String] = Map::new()
     trust.set("test",args[4])
-    let source = host_upkeep::ReleaseSource::{ origin:args[3],channel:"stable",platform:"linux-x64",trusted:trust }
+    let source = host_upkeep::ReleaseSource::{ origin:args[3],channel:"stable",platform:"linux-x64",trusted:trust,entry:Ok(None) }
     let token = host_runtime::CancelToken::new()
     match host_upkeep::check_release(w,source,token) {
       Ok(latest) => if latest.version != "0.1.4" { return 2 }

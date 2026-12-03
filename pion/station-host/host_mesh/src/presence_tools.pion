@@ -13,7 +13,6 @@ import "station_sys"
 extern "C" fn usleep(us : Int) -> Int
 
 let PRESENCE_STDIN_MOST : Int = 67108864
-let CLOUD_ENTRY_ERR : String = "cloudEntry needs origin https://app.still.fail or https://app.monoid.build, a host and a TCP port (1\u{2013}65535); correct config.json"
 
 struct StdinBox {
   chunks : ImmArray[String]
@@ -32,16 +31,6 @@ struct OutSnap {
   exit_code : Option[Int]
 }
 
-struct CloudEntryCache {
-  mut has_stat : Bool
-  mut stat_sig : String
-  mut cached_err : Option[String]
-}
-
-fn CloudEntryCache::new() -> CloudEntryCache {
-  CloudEntryCache::{ has_stat: false, stat_sig: "", cached_err: None }
-}
-
 struct KeptPresenceProc {
   id : String
   command : String
@@ -54,21 +43,19 @@ struct KeptPresenceProc {
   kill_mu : Mutex[Bool]
 }
 
-struct PresenceTools {
+pub struct PresenceTools {
   data_dir : String
   proc_scope : Option[Scope]
   procs : Map[String, KeptPresenceProc]
   mut next_id : Int64
-  ce_cache : CloudEntryCache
 }
 
-fn PresenceTools::new(data_dir : String, proc_scope : Option[Scope] = None) -> PresenceTools {
+pub fn PresenceTools::new(data_dir : String, proc_scope : Option[Scope] = None) -> PresenceTools {
   PresenceTools::{
     data_dir: data_dir,
     proc_scope: proc_scope,
     procs: Map::new(),
     next_id: 1L,
-    ce_cache: CloudEntryCache::new(),
   }
 }
 
@@ -140,11 +127,7 @@ fn signal_proc_group_guarded(pid : Int, kill_mu : Mutex[Bool], sig : Int) -> Uni
 }
 
 fn read_tools_config_json(w : World, data_dir : String) -> base_codec::Json {
-  let path = match env_get(w, "STILLFAIL_CONFIG") {
-    Some(p) if p.length() > 0 => p
-    _ => data_dir + "/config.json"
-  }
-  match fs_read(w, path) {
+  match fs_read(w, config_path(w, data_dir)) {
     Ok(text) => match base_codec::json_parse(text) {
       Ok(j) => j
       Err(_) => base_codec::json_obj([])
@@ -153,75 +136,13 @@ fn read_tools_config_json(w : World, data_dir : String) -> base_codec::Json {
   }
 }
 
-/// Pure `cloudEntry` validator matching `station/src/cloud/transport.ts:31-38` verbatim:
-/// absent -> None; `null` or malformed -> Some(error); exact canonical origin, non-empty host, int port 1..65535.
-fn validate_cloud_entry_json(doc : base_codec::Json) -> Option[String] {
-  let ce = match base_codec::json_get(doc, "cloudEntry") {
-    None => return None
-    Some(v) => v
-  }
-  match ce {
-    Obj(_) => {
-      let origin = match base_codec::json_get(ce, "origin") {
-        Some(Str(s)) => s
-        _ => ""
-      }
-      let host = match base_codec::json_get(ce, "host") {
-        Some(Str(s)) => s
-        _ => ""
-      }
-      let port_ok = match base_codec::json_get(ce, "port") {
-        Some(Num(d, _)) => d >= 1.0 && d <= 65535.0 && d.to_int().to_double() == d
-        _ => false
-      }
-      if (origin != "https://app.still.fail" && origin != "https://app.monoid.build") || host.length() == 0 || !port_ok {
-        return Some(CLOUD_ENTRY_ERR)
-      }
-      None
-    }
-    _ => Some(CLOUD_ENTRY_ERR)
-  }
-}
-
-/// Cached `config.json` `cloudEntry` check: only re-reads and re-parses when file stat changes.
-fn validate_cloud_entry_config(w : World, data_dir : String, cache : CloudEntryCache) -> Option[String] {
-  let path = match env_get(w, "STILLFAIL_CONFIG") {
-    Some(p) if p.length() > 0 => p
-    _ => data_dir + "/config.json"
-  }
-  match station_sys::stat_raw_err(path) {
-    Err(_) => {
-      cache.has_stat = false
-      cache.stat_sig = ""
-      cache.cached_err = None
-      return None
-    }
-    Ok(sig) => {
-      if cache.has_stat && cache.stat_sig == sig {
-        return cache.cached_err
-      }
-      let res = match fs_read(w, path) {
-        Ok(text) => match base_codec::json_parse(text) {
-          Ok(doc) => validate_cloud_entry_json(doc)
-          Err(_) => None
-        }
-        Err(_) => None
-      }
-      cache.has_stat = true
-      cache.stat_sig = sig
-      cache.cached_err = res
-      res
-    }
-  }
-}
-
 /// Dedicated per-process stdin writer thread: sole owner of `pt_proc_write` and `pt_proc_close_stdin`.
 /// Decoupled from stdout/stderr/wait so a full pipe never deadlocks `cat` or delays `SIGKILL` escalation.
 fn run_presence_stdin_writer(
   h : Int64,
+  fd : Int,
   stdin_mu : Mutex[StdinBox],
   stdin_wake : RosterLatch,
-  stdin_done : AtomicInt,
   stdin_stop : AtomicInt,
 ) -> Unit {
   while true {
@@ -257,7 +178,7 @@ fn run_presence_stdin_writer(
       Some(s) => {
         let raw = s.to_bytes()
         let n = raw.length()
-        let ok = pt_write_all(h, raw, stdin_stop)
+        let ok = pt_write_all(fd, raw, stdin_stop)
         let box = stdin_mu.lock()
         let next_q = if box.queued_bytes > n { box.queued_bytes - n } else { 0 }
         if !ok {
@@ -270,12 +191,12 @@ fn run_presence_stdin_writer(
           stdin_mu.unlock()
         }
       }
+      // (nothing to write: woken by the next write, its end, a stop or the child's exit, never on a clock)
       None => {
-        let _ = stdin_wake.wait_timeout(15L)
+        let _ = stdin_wake.wait()
       }
     }
   }
-  stdin_done.store(1)
 }
 
 fn drain_proc_stream_nonblocking(h : Int64, stream : Int, out_mu : Mutex[OutSnap]) -> Unit {
@@ -311,12 +232,12 @@ fn run_presence_proc_worker(
     }
   }
   let pid = pt_proc_pid(h)
+  let stdin_fd = mesh_stdin_writer_of(pid)
   let _ = started.send(Ok(pid))
-  let stdin_done = AtomicInt::new(0)
   let stdin_stop = AtomicInt::new(0)
   scope(w, fn(inner : Scope) -> Unit {
     spawn(inner, fn() -> Unit {
-      run_presence_stdin_writer(h, stdin_mu, stdin_wake, stdin_done, stdin_stop)
+      run_presence_stdin_writer(h, stdin_fd, stdin_mu, stdin_wake, stdin_stop)
     })
     let mut stdout_eof = false
     let mut stderr_eof = false
@@ -410,14 +331,8 @@ fn run_presence_proc_worker(
         }
       }
     }
-    // Wait briefly for stdin writer to exit; if a grandchild holds stdin open, kill its process group so write gets EPIPE.
-    for _ in 0..<10 {
-      if stdin_done.load() != 0 { break }
-      let _ = usleep(5000)
-    }
-    if stdin_done.load() == 0 {
-      let _ = station_sys::proc_kill(pid, station_sys::SIG_KILL, true)
-    }
+    // (the stdin writer, told to stop, leaves within a full pipe's wait even where a grandchild of another session
+    // still holds the pipe: the scope's join waits for no reader)
   })
   // Only close the proc handle AFTER `scope(inner)` has joined `run_presence_stdin_writer`.
   pt_proc_close(h)
@@ -444,7 +359,7 @@ fn PresenceTools::evict_exited(self : PresenceTools) -> Unit {
   for k in drop { let _ = self.procs.remove(k) }
 }
 
-fn PresenceTools::stop_all(self : PresenceTools, _w : World) -> Unit {
+pub fn PresenceTools::stop_all(self : PresenceTools, _w : World) -> Unit {
   for k in self.procs.keys() {
     match self.procs.get(k) {
       Some(p) => {
@@ -460,7 +375,7 @@ fn PresenceTools::stop_all(self : PresenceTools, _w : World) -> Unit {
   self.procs.clear()
 }
 
-fn PresenceTools::dispatch_process_op(
+pub fn PresenceTools::dispatch_process_op(
   self : PresenceTools,
   w : World,
   op : String,

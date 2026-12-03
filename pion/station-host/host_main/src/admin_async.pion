@@ -35,7 +35,7 @@ enum AdminTask {
   Search(AdminSearchReq, host_http::Pending)
   Drive(host_connects::DriveViewer, String, ImmArray[(String, String)], String, host_http::Pending)
   UiAsk(String, host_http::Pending)
-  CheckUpdates(host_upkeep::UpkeepViewer, host_http::Pending)
+  CheckUpdates(String, host_http::Pending)
 }
 
 struct AdminPool {
@@ -258,14 +258,11 @@ fn run_admin_task(
     UiAsk(raw, done) => {
       let _ = done.send(execute_ui_ask(w, s, ui_ctx, raw))
     }
-    CheckUpdates(viewer, done) => {
-      let reply = match upkeep.dispatch(viewer, "updates.check", Map::new(), "") {
-        Ok(ch) => match ch.recv() {
-          Some(Ok(body)) => host_http::Reply::{ status: 200, body: body }
-          Some(Err(e)) => upkeep_err(500, e)
-          None => upkeep_err(503, "upkeep stopped")
-        }
-        Err(e) => upkeep_err(503, e)
+    // (on this pool's thread, never the upkeep actor's: its feed and runtimes' versions take seconds)
+    CheckUpdates(app, done) => {
+      let reply = match host_upkeep::check_station_updates(w, data, app, stop) {
+        Ok(body) => host_http::Reply::{ status: 200, body: body }
+        Err(e) => upkeep_err(500, e)
       }
       let _ = done.send(reply)
     }
