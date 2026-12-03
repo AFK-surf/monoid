@@ -207,6 +207,7 @@ export const NOTES: [number, string][] = [
   [200, "chat_post now also accepts a Feishu user's open_id (to=\"ou_…\") or email (to=\"alice@example.com\") to send them a proactive Feishu direct message even if they have never messaged the bot: with directThreads on it joins your session, and with directThreads off it records a cross-session note without taking over their flat DM (replies come via session_send)."],
   [201, "Per-member Git commit identity on shared stations: new tool git_identity inspects, sets, or clears a member's Git user.name and user.email (injected per session via GIT_CONFIG_*). Keep a dedicated bot/machine GitHub account signed in once on the station instead of personal tokens."],
   [202, "A small station_task (small: true) holds the target's small-task slot for at most 10 minutes: one still running after that goes on, and the next small task starts beside it. Keep small for brief offscreen work; never for builds, test suites or waiting on CI."],
+  [203, "station_task has action run (prepare and start in one call, same key and inputs; on syncing: true run again with the same key) and, on run, wait {for, seconds}, which ends your turn waiting as chat_state does once the task has started; prepare, station_file, start remain for uploading inputs first."],
 ];
 
 /// The last note that replaces every one before it (the instructions rewritten whole): a session behind it hears only

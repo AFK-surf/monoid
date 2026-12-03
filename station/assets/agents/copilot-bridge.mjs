@@ -112,6 +112,10 @@ export function refusal(input, silent) {
   if (!name.startsWith(prefix)) return null
   const tool = name.slice(prefix.length)
   const instead = 'Nothing was sent or changed. Do not retry, and do not look for another way to do it: finish your task and give what you did or found as your final answer. The agent that started you reads it and posts what people need.'
+  if (tool === 'station_task') {
+    if (input?.toolArgs?.wait === undefined || input?.toolArgs?.wait === null) return null
+    return 'Refused: you are a subagent, and station_task\'s wait ends the turn of the agent that started you. Nothing was started: call station_task again without wait, and give what you did or found as your final answer.'
+  }
   if (tool === 'slack_api') {
     const method = typeof input?.toolArgs?.method === 'string' ? input.toolArgs.method.trim() : ''
     if (!(silent?.slackWrites ?? []).some((w) => w !== '' && method.startsWith(w))) return null

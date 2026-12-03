@@ -1,5 +1,5 @@
 // A PreToolUse hook of Claude Code's: a subagent's call of a tool by which a session speaks or acts in chats as itself
-// (tools/mcp.ts `SPEAKS`, and slack_api where its method writes; Claude Code runs this for those alone, by the matcher
+// (tools/mcp.ts `SPEAKS`, slack_api where its method writes, and station_task with wait; Claude Code runs this for those alone, by the matcher
 // agents/claude.ts makes of them) is refused before it is made. A subagent (Claude Code's Agent tool, a skill that
 // runs forked) is given its session's tools and none of the station's instructions, and its call reaches the station
 // with its session's token, as its parent's does: the station cannot tell them apart, Claude Code can. What it gives a
@@ -29,7 +29,11 @@ if (agent === undefined || agent === null || agent === "") process.exit(0);
 const tool = typeof input.tool_name === "string" ? input.tool_name.split("__").at(-1) : "this tool";
 const instead = "Nothing was sent or changed. Do not retry, and do not look for another way to do it: finish your task and give what you did or found as your final answer. The agent that started you reads it and posts what people need.";
 let reason = `Refused: you are a subagent, and ${tool} is only for the agent that started you. A subagent does not post to the chat, end the turn, write to another chat's agent, or open, leave or archive a chat. ${instead}`;
-if (tool === "slack_api") {
+if (tool === "station_task") {
+  // A subagent runs tasks as its parent does; only `wait`, which ends the turn, is its parent's alone.
+  if (input.tool_input?.wait === undefined || input.tool_input?.wait === null) process.exit(0);
+  reason = "Refused: you are a subagent, and station_task's wait ends the turn of the agent that started you. Nothing was started: call station_task again without wait, and give what you did or found as your final answer.";
+} else if (tool === "slack_api") {
   // A subagent reads Slack as its parent does; only a write is its parent's alone. The method as the station reads it
   // (tools/slack.ts trims it; one that is no text is no method there, and is left to the station to refuse).
   const method = typeof input.tool_input?.method === "string" ? input.tool_input.method.trim() : "";

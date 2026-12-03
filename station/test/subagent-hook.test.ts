@@ -126,3 +126,16 @@ test("the tools a session speaks by are tools the station has", () => {
   for (const tool of SPEAKS) assert.ok(names.includes(tool), tool);
   assert.deepEqual(SPEAKS, ["chat_post", "chat_state", "session_send", "chat_create", "chat_leave", "chat_archive", "chat_configure", "project_manage"]);
 });
+
+test("station_task is a subagent's too, but not its wait, which ends its parent's turn", () => {
+  const call = (tool_input: Record<string, unknown>, agent?: { agent_id: string; agent_type: string }) => hook({ ...given("station_task", agent), tool_input });
+  const sub = { agent_id: "a9f69f7989c7a17a7", agent_type: "general-purpose" };
+  const run = { station: "b", key: "k", action: "run", command: "make", name: "build" };
+  assert.deepEqual(call(run, sub), silent, "a run without wait");
+  assert.deepEqual(call({ ...run, wait: { for: "CI", seconds: 600 } }), silent, "the session's own agent's wait");
+  const said = call({ ...run, wait: { for: "CI", seconds: 600 } }, sub);
+  const answer = JSON.parse(said.out).hookSpecificOutput;
+  assert.equal(answer.permissionDecision, "deny");
+  assert.match(answer.permissionDecisionReason, /^Refused: you are a subagent, and station_task's wait ends the turn/);
+  assert.match(answer.permissionDecisionReason, /Nothing was started: call station_task again without wait/);
+});

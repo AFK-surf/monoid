@@ -1180,3 +1180,45 @@ test "managed MCP choose: option id decides, the label only without an id" {
     _ => panic("unknown label without id must decline")
   }
 }
+
+test "station_task declares run first and wait as chat_state waiting's for and seconds" {
+  let all = station_tools()
+  let mut decl : Option[ToolDecl] = None
+  for i in 0..<all.length() {
+    if all[i].name == "station_task" {
+      decl = Some(all[i])
+    }
+  }
+  let t = match decl {
+    Some(d) => d
+    None => panic("station_task declared")
+  }
+  let s = base_codec::json_stringify(t.input_schema)
+  assert_true(s.contains("\"enum\":[\"run\",\"prepare\",\"start\","), "run first in action enum: " + s)
+  assert_true(
+    s.contains("\"wait\":{\"type\":\"object\",\"properties\":{\"for\":{\"type\":\"string\"},\"seconds\":{\"type\":\"integer\"}},\"description\":\"run: chat_state waiting's for and seconds.\"}"),
+    "wait property: " + s,
+  )
+  assert_true(t.description.contains("action run starts command once under a key you choose"), "description names run")
+}
+
+test "station_task_refusal checks wait, key and command before anything runs" {
+  let w = base_codec::json_obj([("for", base_codec::json_str("ci")), ("seconds", base_codec::json_int(60))])
+  let ask = fn(fields : Array[(String, base_codec::Json)]) -> String {
+    station_task_refusal(base_codec::json_obj(fields)).unwrap_or("")
+  }
+  assert_eq_str(ask([("action", base_codec::json_str("log")), ("wait", w)]), "wait goes with action run alone: end the turn with chat_state", "wait with log")
+  assert_eq_str(
+    ask([("action", base_codec::json_str("run")), ("key", base_codec::json_str("k")), ("command", base_codec::json_str("true")), ("wait", w)]),
+    "wait is not supported on this station yet: leave it out and end the turn with chat_state",
+    "wait on run",
+  )
+  assert_eq_str(ask([("action", base_codec::json_str("run")), ("command", base_codec::json_str("true"))]), "key is required for run", "run key")
+  assert_eq_str(ask([("action", base_codec::json_str("run")), ("key", base_codec::json_str("k"))]), "command is required for run", "run command")
+  assert_eq_str(ask([("action", base_codec::json_str("run")), ("key", base_codec::json_str("k")), ("command", base_codec::json_str("true"))]), "", "run ok")
+  assert_eq_str(ask([("action", base_codec::json_str("start")), ("key", base_codec::json_str("k"))]), "", "start untouched")
+  let step = base_codec::json_stringify(
+    station_task_step(base_codec::json_obj([("station", base_codec::json_str("b")), ("action", base_codec::json_str("run")), ("wait", w)]), "prepare"),
+  )
+  assert_eq_str(step, "{\"station\":\"b\",\"action\":\"prepare\"}", "step")
+}

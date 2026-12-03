@@ -79,6 +79,9 @@ export const SPEAKS = ["chat_post", "chat_state", "session_send", "chat_create",
 /// Slack bot): its own agent's alone as those above are, while a subagent reads Slack as its parent does, so a driver
 /// keeps its subagents from the writes and lets the rest through.
 export const SPEAKS_WRITING = "slack_api";
+/// The one that speaks only with `wait`, by which a run ends its session's turn as chat_state does: a subagent runs tasks
+/// as its parent would, without it.
+export const SPEAKS_WAITING = "station_task";
 /// The Slack methods that write, each a method or the start of some: they land in a thread, so the threads rule
 /// applies to them (sessions/conversations.ts `slackApi`), and they are what a subagent is kept from. One list for
 /// both: what is added here for the one holds for the other.

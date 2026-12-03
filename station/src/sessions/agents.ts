@@ -69,6 +69,7 @@ import { Refused } from "../mesh/bus.ts";
 import { STILLFAIL_SURFACE } from "../store/rows.ts";
 import { type CardHub, postCard } from "./card-place.ts";
 import { remoteTools } from "../tools/remote.ts";
+import { chatState, nothingUnread } from "./conversations.ts";
 import { workspaceSizeTools } from "../tools/workspace-size.ts";
 import { relayTools } from "../tools/relays.ts";
 import { versionTools } from "../tools/version.ts";
@@ -655,7 +656,7 @@ export const AgentsLive = (control: Control) =>
       const tools = [
         ...chatTools(hub),
         ...archiveTools(hub),
-        ...remoteTools(remote),
+        ...remoteTools(remote, { wait: (key, args) => chatState(hub, key, args), idle: (key) => nothingUnread(hub, key) }),
         ...workspaceSizeTools(workspaceWatch, remote),
         ...jobTools(jobs, (key) => store.getSession(key)?.workspace ?? null, hub.places),
         ...screenTools(screens, () => {

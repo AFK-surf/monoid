@@ -214,3 +214,46 @@ pub fn dispatch_tool(
     ToolDomain::System => (handlers.system)(session, tool, args)
   }
 }
+
+/// Refusal of a `station_task` call before anything is prepared or started (`station/src/tools/remote.ts` `run`):
+/// `wait` goes with `run` alone, and is not taken here yet (recording chat_state's waiting after an async start is
+/// not wired on this station); `run` needs `key` and `command`.
+pub fn station_task_refusal(args : base_codec::Json) -> Option[String] {
+  let action = match base_codec::json_get(args, "action") {
+    Some(base_codec::Json::Str(s)) => s.trim()
+    _ => ""
+  }
+  let has_wait = base_codec::json_get(args, "wait") is Some(_)
+  if action != "run" {
+    return if has_wait { Some("wait goes with action run alone: end the turn with chat_state") } else { None }
+  }
+  if has_wait {
+    return Some("wait is not supported on this station yet: leave it out and end the turn with chat_state")
+  }
+  match base_codec::json_get(args, "key") {
+    Some(base_codec::Json::Str(k)) if k.length() > 0 => ()
+    _ => return Some("key is required for run")
+  }
+  match base_codec::json_get(args, "command") {
+    Some(base_codec::Json::Str(c)) if c.trim().length() > 0 => ()
+    _ => return Some("command is required for run")
+  }
+  None
+}
+
+/// `args` of a `station_task` call as one of its steps: `action` replaced, `wait` left out.
+pub fn station_task_step(args : base_codec::Json, action : String) -> base_codec::Json {
+  let out : Array[(String, base_codec::Json)] = []
+  match args {
+    base_codec::Json::Obj(kvs) => {
+      for i in 0..<kvs.length() {
+        if kvs[i].0 != "action" && kvs[i].0 != "wait" {
+          out.push(kvs[i])
+        }
+      }
+    }
+    _ => ()
+  }
+  out.push(("action", base_codec::json_str(action)))
+  base_codec::json_obj(out)
+}

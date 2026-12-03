@@ -481,20 +481,30 @@ fn append_ops_tools(out : Array[ToolDecl]) -> Unit {
   out.push(
     make_tool_decl(
       "station_task",
-      "Run a shell task on another station of this workspace, or in a sandbox of this station's (station_list lists both). action prepare records command and name under a key you choose; upload inputs with station_file; action start runs it once, queued there when it must be, and you are told here when it ends. After an uncertain answer use the same key again; a new key is new work. On a station it runs as that station's OS user, not confined. All tasks of this session there share one directory, removed with anything still running when this chat is archived or deleted, or after 14 days unused: bring back what must last. With dir, each start first syncs that directory to a mirror there and runs the command in it; when start answers syncing: true, call start again with the same key. action clean deletes a mirror with everything in it, results not brought back included. Skill stillfail-jobs (Another station) says the rest: the queue, the screen, small tasks, mirrors, what comes back.",
+      "Run a shell task on another station of this workspace, or in a sandbox of this station's (station_list lists both). action run starts command once under a key you choose, queued there when it must be; you are told here when it ends. With wait it then ends your turn waiting as chat_state does. To upload inputs: prepare, station_file, start. After an uncertain answer use the same key again; a new key is new work. On a station it runs as its OS user, unconfined. All tasks of this session there share one directory, removed with anything still running when this chat is archived or deleted, or after 14 days unused: bring back what must last. With dir, each start first syncs that directory to a mirror there and runs the command in it; on syncing: true call again with the same key. action clean deletes a mirror, results not brought back included. Skill stillfail-jobs (Another station) says the rest.",
       s_obj(
         [
           ("station", s_str("")),
           ("key", s_str("")),
-          ("action", s_str_enum(["prepare", "start", "get", "log", "stop", "release", "list", "mirrors", "clean"], "get, log (lines) and stop address the task of key. release, on a task some of whose results could not be saved, lets another task use its mirror: keep them with station_file first. list and mirrors need only station; clean, station and mirror.")),
+          ("action", s_str_enum(["run", "prepare", "start", "get", "log", "stop", "release", "list", "mirrors", "clean"], "get, log (lines) and stop address the task of key. release, on a task some of whose results could not be saved, frees its mirror for others: keep them with station_file first. list and mirrors need only station; clean also mirror.")),
           ("mirror", s_str("Name returned by action mirrors; action clean removes this one mirror.")),
           ("command", s_str("")),
           ("name", s_str("")),
           ("lines", s_int("")),
-          ("dir", s_str("prepare: an absolute path of a directory here, synced before each start (what Git tracks or would add, only what changed).")),
-          ("back", s_str_arr("prepare: paths relative to where the command runs, downloaded when it ends into station-back/<key> of this workspace (removed once nothing in it changed for 6 hours: move what you keep).")),
-          ("screen", s_bool("prepare: the task has the screen (windows, simulators) from start to end. For one command of it, run that as `stillfail-job screen <command>` instead.")),
+          ("dir", s_str("An absolute path here, synced before each start (what Git tracks or would add, only what changed).")),
+          ("back", s_str_arr("Paths relative to where the command runs, downloaded when it ends into station-back/<key> here (removed once unchanged for 6 hours: move what you keep).")),
+          ("screen", s_bool("The task has the screen (windows, simulators) from start to end. For one command of it, run that as `stillfail-job screen <command>` instead.")),
           ("small", s_bool("A brief one-CPU offscreen task (not a build, test suite, video or screen work).")),
+          (
+            "wait",
+            base_codec::json_obj(
+              [
+                ("type", base_codec::json_str("object")),
+                ("properties", base_codec::json_obj([("for", s_str("")), ("seconds", s_int(""))])),
+                ("description", base_codec::json_str("run: chat_state waiting's for and seconds.")),
+              ],
+            ),
+          ),
         ],
         ["station", "action"],
       ),

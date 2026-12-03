@@ -1368,10 +1368,41 @@ pub fn handle_remote_domain_tool(
     if target_name.length() == 0 {
       return station_tools::error_reply("station is required (station_list lists them)")
     }
-    if action != "prepare" && action != "start" && action != "get" && action != "log" &&
+    if action != "run" && action != "prepare" && action != "start" && action != "get" && action != "log" &&
     action != "stop" && action != "release" && action != "list" && action != "mirrors" &&
     action != "clean" {
-      return station_tools::error_reply("action must be one of prepare, start, get, log, stop, release, list, mirrors, clean")
+      return station_tools::error_reply("action must be one of run, prepare, start, get, log, stop, release, list, mirrors, clean")
+    }
+    match station_tools::station_task_refusal(args) {
+      Some(why) => return station_tools::error_reply(why)
+      None => ()
+    }
+    // run: prepare, then start under the same key, each through its own path below; start only once prepare took.
+    // Where the call is deferred, start's intent (carrying the spec prepare recorded) takes the place of prepare's.
+    if action == "run" {
+      let prepared = handle_remote_domain_tool(
+        port,
+        data_dir,
+        store_port,
+        caller_ws,
+        session,
+        tool,
+        station_tools::station_task_step(args, "prepare"),
+        now_ms,
+      )
+      if prepared.is_error {
+        return prepared
+      }
+      return handle_remote_domain_tool(
+        port,
+        data_dir,
+        store_port,
+        caller_ws,
+        session,
+        tool,
+        station_tools::station_task_step(args, "start"),
+        now_ms,
+      )
     }
     let key = jstr_trim(args, "key")
     if (action == "prepare" || action == "start" || action == "get" || action == "log" ||

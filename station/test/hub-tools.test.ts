@@ -34,6 +34,7 @@ import { archiveTools } from "../src/tools/archive.ts";
 import { chatTools } from "../src/tools/chat.ts";
 import { feedbackTools } from "../src/tools/feedback.ts";
 import { remoteTools } from "../src/tools/remote.ts";
+import { chatState, nothingUnread } from "../src/sessions/conversations.ts";
 import type { Remote } from "../src/jobs/remote.ts";
 import { defaultPolicy } from "../src/sessions/archive-policy.ts";
 import { hubConfig } from "../src/sessions/config.ts";
@@ -2140,6 +2141,154 @@ test("station_* reach the transport, pretty-printed; adb_devices and feedback_se
   assert.deepEqual([sent[0].area, sent[0].context.session, sent[0].context.thread, sent[0].context.link], ["station", key, "CHAT/1.1", "https://x/o/1"]);
   await assert.rejects(feedbackTools(r.store, () => null, () => null)[0]!.run(key, { title: "a", body: "b" }), /not connected to still.fail cloud/);
   await r.close();
+});
+
+/// A target station as station_task's run meets it: a key prepared again with the same inputs is nothing new, with
+/// others refused; a key starts once (`launched` counts what really began); `syncing` starts answer that the directory
+/// is still syncing first.
+function taskTarget(syncing = 0) {
+  const calls: string[] = [];
+  const specs = new Map<string, string>();
+  const started = new Set<string>();
+  let launched = 0;
+  const remote = {
+    tool: async (_name: string, _session: string, given: Json) => {
+      const args = given as Record<string, unknown>;
+      assert.equal(args.wait, undefined, "wait never reaches the program");
+      calls.push(`${String(args.action)}:${String(args.key)}`);
+      const key = String(args.key);
+      if (args.action === "prepare") {
+        const spec = JSON.stringify([args.command, args.name ?? null, args.dir ?? null]);
+        if (specs.has(key) && specs.get(key) !== spec) throw new Error("task key already used with different inputs; choose a new key for new work");
+        specs.set(key, spec);
+        return { key, prepared: true };
+      }
+      if (args.action === "start") {
+        if (!specs.has(key)) throw new Error("unknown task");
+        if (syncing > 0) {
+          syncing--;
+          return { key, syncing: true, note: "call start again with the same key" };
+        }
+        if (!started.has(key)) launched++;
+        started.add(key);
+        return { key, started: true };
+      }
+      return { key, state: "running" };
+    },
+  } as unknown as Remote;
+  return { remote, calls, launched: () => launched };
+}
+
+/// TurnWaits as a test sees them: what was recorded, and whether anything is unread.
+function turnWaits(fail?: string) {
+  const recorded: unknown[] = [];
+  let unread = false;
+  return {
+    waits: {
+      wait: async (_session: string, args: unknown) => {
+        if (fail !== undefined) throw new Error(fail);
+        recorded.push(args);
+        return "Recorded state waiting: you are asked again in 600 seconds unless something brings you back first.";
+      },
+      idle: () => !unread,
+    },
+    recorded,
+    unread: (u: boolean) => (unread = u),
+  };
+}
+
+test("station_task run prepares then starts one key, once however often it is run", async () => {
+  const t = taskTarget();
+  const w = turnWaits();
+  const task = remoteTools(t.remote, w.waits).find((x) => x.name === "station_task")!;
+  const args = { station: "b", key: "build", action: "run", command: "make", name: "build" };
+  const said = JSON.parse(await task.run("s", args));
+  assert.deepEqual(said, { key: "build", started: true });
+  assert.deepEqual(t.calls, ["prepare:build", "start:build"]);
+  // Run again with the same inputs (an uncertain answer): nothing new, and the task does not begin twice.
+  await task.run("s", args);
+  assert.deepEqual(t.calls, ["prepare:build", "start:build", "prepare:build", "start:build"]);
+  assert.equal(t.launched(), 1);
+  // Another command under the same key is refused at prepare, and nothing is started.
+  await assert.rejects(task.run("s", { ...args, command: "make clean" }), /task key already used with different inputs/);
+  assert.deepEqual(t.calls.slice(4), ["prepare:build"]);
+  assert.equal(t.launched(), 1);
+  // Without wait a run records nothing and ends no turn; nor do prepare and start.
+  assert.deepEqual(w.recorded, []);
+  assert.equal(task.endsTurn!("s", args, JSON.stringify(said)), false);
+  assert.equal(task.endsTurn!("s", { ...args, action: "start" }, JSON.stringify(said)), false);
+  // prepare and start go to the program as they did.
+  await task.run("s", { ...args, key: "two", action: "prepare" });
+  assert.deepEqual(JSON.parse(await task.run("s", { ...args, key: "two", action: "start" })), { key: "two", started: true });
+  assert.deepEqual(t.calls.slice(5), ["prepare:two", "start:two"]);
+  // run needs a key and a command, asked before anything.
+  await assert.rejects(task.run("s", { ...args, key: "" }), /key is required for run/);
+  await assert.rejects(task.run("s", { ...args, command: " " }), /command is required for run/);
+  assert.equal(t.calls.length, 7);
+});
+
+test("station_task run with wait ends the turn waiting once the task has started, not while its directory syncs", async () => {
+  const t = taskTarget(1);
+  const w = turnWaits();
+  const task = remoteTools(t.remote, w.waits).find((x) => x.name === "station_task")!;
+  const args = { station: "b", key: "test", action: "run", command: "pnpm test", name: "test", dir: "/work", wait: { for: "测试跑完", seconds: 600 } };
+  // Still syncing: given back as it is, nothing recorded, the turn goes on; run again with the same key.
+  const first = await task.run("s", args);
+  assert.equal(JSON.parse(first).syncing, true);
+  assert.deepEqual(w.recorded, []);
+  assert.equal(task.endsTurn!("s", args, first), false);
+  const second = await task.run("s", args);
+  assert.deepEqual(t.calls, ["prepare:test", "start:test", "prepare:test", "start:test"]);
+  assert.equal(t.launched(), 1);
+  assert.deepEqual(JSON.parse(second), { key: "test", started: true, wait: "Recorded state waiting: you are asked again in 600 seconds unless something brings you back first." });
+  assert.deepEqual(w.recorded, [{ kind: "waiting", for: "测试跑完", seconds: 600 }]);
+  assert.equal(task.endsTurn!("s", args, second), true);
+  // A message not yet read keeps the turn going, as after chat_state.
+  w.unread(true);
+  assert.equal(task.endsTurn!("s", args, second), false);
+});
+
+test("station_task run's wait is checked before anything starts, and one not recorded leaves the started task said", async () => {
+  const t = taskTarget();
+  const task = remoteTools(t.remote, turnWaits().waits).find((x) => x.name === "station_task")!;
+  const args = { station: "b", key: "k", action: "run", command: "make", name: "build" };
+  for (const wait of [{ seconds: 60 }, { for: " ", seconds: 60 }, { for: "CI" }, { for: "CI", seconds: "soon" }, "CI"]) {
+    await assert.rejects(task.run("s", { ...args, wait }), /wait\.(for|seconds) is required/, JSON.stringify(wait));
+  }
+  await assert.rejects(task.run("s", { ...args, action: "start", wait: { for: "CI", seconds: 60 } }), /wait goes with action run alone/);
+  assert.deepEqual(t.calls, [], "nothing prepared or started");
+  // Where no turn state can be recorded (a tool list without the hub), wait is refused before anything too.
+  await assert.rejects(remoteTools(t.remote).find((x) => x.name === "station_task")!.run("s", { ...args, wait: { for: "CI", seconds: 60 } }), /wait is not supported here/);
+  assert.deepEqual(t.calls, []);
+  // Recording failed after the start: the start's answer, and what to do, never an error.
+  const failing = turnWaits("the turn ended before its state was recorded; its state was not recorded");
+  const late = remoteTools(t.remote, failing.waits).find((x) => x.name === "station_task")!;
+  const withWait = { ...args, wait: { for: "CI", seconds: "60" } };
+  const said = await late.run("s", withWait);
+  assert.deepEqual(JSON.parse(said), { key: "k", started: true, waitNotRecorded: "the turn ended before its state was recorded; its state was not recorded: the task started; end the turn with chat_state" });
+  assert.equal(late.endsTurn!("s", withWait, said), false);
+  assert.equal(t.launched(), 1);
+});
+
+test("station_task run's wait is chat_state's: the hub records the turn waiting", async () => {
+  const r = new Rig();
+  try {
+    const [key, thread] = await newSession(r.hub, web());
+    sayIn(r.hub, thread.id, "ada@x.com", "跑一下测试");
+    await settle();
+    const t = taskTarget();
+    const task = remoteTools(t.remote, { wait: (k, a) => chatState(r.hub, k, a), idle: (k) => nothingUnread(r.hub, k) }).find((x) => x.name === "station_task")!;
+    const args = { station: "b", key: "t", action: "run", command: "pnpm test", name: "test", wait: { for: "测试跑完", seconds: 600 } };
+    const said = await task.run(key, args);
+    assert.equal(JSON.parse(said).wait, "Recorded state waiting: you are asked again in 600 seconds unless something brings you back first.");
+    assert.equal(task.endsTurn!(key, args, said), true);
+    r.claude.last().complete();
+    await settle();
+    const turn = r.store.lastTurn(key)!;
+    assert.deepEqual([turn.declared, turn.waitFor, turn.waitSeconds], ["waiting", "测试跑完", 600]);
+  } finally {
+    await r.close();
+  }
 });
 
 test("a sender's first line does not construct a summary or count the chat's growing history", async () => {

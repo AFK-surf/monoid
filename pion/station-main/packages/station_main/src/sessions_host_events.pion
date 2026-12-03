@@ -8,6 +8,7 @@ import "station_http"
 import "station_sessions_host"
 import "station_sys"
 import "station_whole"
+import "station_tools"
 
 /// Dispatch `HostEvent::Sys` events for `SessionsWorker`, `SessionsLiveWatch`, and `SessionsJobs`.
 pub fn WholeSessionsHostBridge::handle_sys_event(
@@ -983,6 +984,37 @@ pub fn WholeSessionsHostBridge::handle_deferred_mcp_tool(
       }
     })
     return finish_defer()
+  }
+  if tool == "station_task" {
+    match station_tools::station_task_refusal(args) {
+      Some(why) => {
+        reply_tool(why, true, 200)
+        return finish_defer()
+      }
+      None => ()
+    }
+    // run: prepare, then start under the same key (`station/src/tools/remote.ts` `run`); start's answer is given
+    // back as it is, a syncing one included.
+    if station_common::json_str_field(args, "action").unwrap_or("").trim() == "run" {
+      let _ = b.remote.tool(tool, sess_key, station_tools::station_task_step(args, "prepare"), fn(
+        prepared : Result[base_codec::Json, String],
+      ) -> Unit {
+        match prepared {
+          Err(e) => reply_tool(e, true, 200)
+          Ok(_) => {
+            let _ = b.remote.tool(tool, sess_key, station_tools::station_task_step(args, "start"), fn(
+              res : Result[base_codec::Json, String],
+            ) -> Unit {
+              match res {
+                Ok(v) => reply_tool(base_codec::json_stringify(v), false, 200)
+                Err(e) => reply_tool(e, true, 200)
+              }
+            })
+          }
+        }
+      })
+      return finish_defer()
+    }
   }
   if tool == "station_task" || tool == "station_file" {
     let _ = b.remote.tool(tool, sess_key, args, fn(res : Result[base_codec::Json, String]) -> Unit {

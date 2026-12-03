@@ -5,13 +5,15 @@
 // the list.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { SLACK_WRITES, SPEAKS, SPEAKS_WRITING, isSlackWrite } from "../src/tools/mcp.ts";
+import { SLACK_WRITES, SPEAKS, SPEAKS_WAITING, SPEAKS_WRITING, isSlackWrite } from "../src/tools/mcp.ts";
 import { stationTools } from "./station-tools.ts";
 
 /// By these a session says or does something in a chat as itself: a subagent's call is refused.
 const SPEAK = ["chat_post", "chat_state", "session_send", "chat_create", "chat_leave", "chat_archive", "chat_configure", "project_manage"];
 /// Speaks where its method writes, reads otherwise: a subagent's writes are refused.
 const SPEAKS_IN_WRITES = "slack_api";
+/// Speaks only with wait (a run that ends the turn waiting): a subagent's call with it is refused.
+const SPEAKS_IN_WAIT = "station_task";
 /// These put a card before a person (a request to approve, a sign-in, a login, a retirement's step, a whole station's
 /// move: station_move, which also moves one chat or item with no card), close or renew
 /// one, or send a report to the still.fail team: no message of the caller's own in the chat, though a card says its
@@ -23,13 +25,13 @@ const ASKS = [
 /// These say nothing in any chat: they read, or work on the station, its jobs, its screens, its devices and its other
 /// stations. feishu_api among them: it refuses to send, answer or change a message, and adds only reactions.
 const QUIET = [
-  "chat_history", "chat_list", "chat_read", "session_history", "archive_policy", "station_list", "station_task", "station_file", "station_rescue", "workspace_limit",
+  "chat_history", "chat_list", "chat_read", "session_history", "archive_policy", "station_list", "station_file", "station_rescue", "workspace_limit",
   "job_start", "job_list", "job_log", "job_stop", "screen", "permissions", "computer", "peer_forward", "relays", "phone_send", "adb_devices", "browser",
   "device_list", "device_control", "feishu_api", "skill_read", "search", "secret_list", "secret_run", "password_run", "station_version", "git_identity",
 ];
 
 test("every tool the station declares is sorted: a session speaks by it, or it does not", () => {
-  const sorted = [...SPEAK, SPEAKS_IN_WRITES, ...ASKS, ...QUIET];
+  const sorted = [...SPEAK, SPEAKS_IN_WRITES, SPEAKS_IN_WAIT, ...ASKS, ...QUIET];
   assert.equal(new Set(sorted).size, sorted.length, "a tool is sorted twice");
   assert.deepEqual(
     stationTools().map((t) => t.name).sort(),
@@ -39,6 +41,7 @@ test("every tool the station declares is sorted: a session speaks by it, or it d
   // What the drivers go by is what is sorted here.
   assert.deepEqual(SPEAKS, SPEAK);
   assert.equal(SPEAKS_WRITING, SPEAKS_IN_WRITES);
+  assert.equal(SPEAKS_WAITING, SPEAKS_IN_WAIT);
 });
 
 test("a Slack method writes by one list, the threads rule's: what it names and what begins with it", () => {
