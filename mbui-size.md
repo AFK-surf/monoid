@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [4dcf83663](https://github.com/AFK-surf/monoid/commit/4dcf83663a4d8cfffc5c43b4320efd6648172c93) perf(core): sync only first history layer off focu | 0 | 0 | 0 | 31.89 |  | 36.04 | 72.77 | 121 | 141.04 |
 | [da86c27f8](https://github.com/AFK-surf/monoid/commit/da86c27f8d93d7db0901a294d7ee603454f33270) feat(pion-core): vault foundation in one package ( | 0 | 0 | 0 | 31.88 |  | 36.04 | 72.77 | 124.8 | 123.37 |
 | [3e6c1a116](https://github.com/AFK-surf/monoid/commit/3e6c1a116eea65a7391c6e7a27478ff1129a48b8) ci(pion-station-main): run the host's two-station  | 0 | 0 | 0 | 31.88 |  | 36.04 | 72.77 | 124.8 | 123.37 |
 | [1905667c4](https://github.com/AFK-surf/monoid/commit/1905667c44eafc4d320d3030951bf8dd7457d29d) fix(cmft): separate human display text from <cmft- | 0 | 0 | 0 | 31.88 |  | 36.04 | 72.77 | 124.42 | 106.94 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [3933ac5b6](https://github.com/AFK-surf/monoid/commit/3933ac5b6a1ccf5d98f69de932ccce1ac891404b) fix(station): forward valid peer ips from shared r | 0 | 0 | 0 | 31.87 |  | 35.95 | 72.67 | 124.6 | 115.16 |
 | [178d230a9](https://github.com/AFK-surf/monoid/commit/178d230a9ff974c085100bab3119489c944e109e) feat(pion-core): add host, way, silence and the ag | 0 | 0 | 0 | 31.87 |  | 35.95 | 72.67 | 124.6 | 115.16 |
 | [515f51b3a](https://github.com/AFK-surf/monoid/commit/515f51b3a5dcf7089f12ab9fa61589a92e6b7098) perf(pion-app): keep STILLFAIL_CORE=ts single-thre | 0 | 0 | 0 | 31.87 |  | 35.95 | 72.67 | 124.6 | 115.16 |
-| [e63960ccb](https://github.com/AFK-surf/monoid/commit/e63960ccb62d039888f5a03d01c2976d226cc8fa) fix(ci): avoid unretried promisor checkouts in pip | 0 | 0 | 0 | 31.88 |  | 35.95 | 72.67 | 124.6 | 128.62 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [4dcf83663](https://github.com/AFK-surf/monoid/commit/4dcf83663a4d8cfffc5c43b4320efd6648172c93) perf(core): sync only first history layer off focu | 0.62 | 0.82 | 3.15 | 4.16 | 7.71 | 2.33 | 6.51 | 68.75 |
 | [da86c27f8](https://github.com/AFK-surf/monoid/commit/da86c27f8d93d7db0901a294d7ee603454f33270) feat(pion-core): vault foundation in one package ( | 0.62 | 0.82 | 3.15 | 4.16 | 7.71 | 2.33 | 6.51 | 59.26 |
 | [3e6c1a116](https://github.com/AFK-surf/monoid/commit/3e6c1a116eea65a7391c6e7a27478ff1129a48b8) ci(pion-station-main): run the host's two-station  | 0.62 | 0.82 | 3.15 | 4.16 | 7.71 | 2.33 | 6.51 | 59.13 |
 | [1905667c4](https://github.com/AFK-surf/monoid/commit/1905667c44eafc4d320d3030951bf8dd7457d29d) fix(cmft): separate human display text from <cmft- | 0.62 | 0.82 | 3.15 | 4.16 | 7.71 | 2.33 | 6.51 | 59 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [3933ac5b6](https://github.com/AFK-surf/monoid/commit/3933ac5b6a1ccf5d98f69de932ccce1ac891404b) fix(station): forward valid peer ips from shared r | 0.62 | 0.82 | 3.15 | 4.15 | 7.7 | 2.33 | 6.51 | 58.92 |
 | [178d230a9](https://github.com/AFK-surf/monoid/commit/178d230a9ff974c085100bab3119489c944e109e) feat(pion-core): add host, way, silence and the ag | 0.62 | 0.82 | 3.15 | 4.15 | 7.7 | 2.33 | 6.51 | 58.97 |
 | [515f51b3a](https://github.com/AFK-surf/monoid/commit/515f51b3a5dcf7089f12ab9fa61589a92e6b7098) perf(pion-app): keep STILLFAIL_CORE=ts single-thre | 0.62 | 0.82 | 3.15 | 4.15 | 7.7 | 2.33 | 6.51 | 59.38 |
-| [e63960ccb](https://github.com/AFK-surf/monoid/commit/e63960ccb62d039888f5a03d01c2976d226cc8fa) fix(ci): avoid unretried promisor checkouts in pip | 0.62 | 0.82 | 3.15 | 4.15 | 7.7 | 2.33 | 6.51 | 59.07 |
