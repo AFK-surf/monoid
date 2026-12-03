@@ -4242,6 +4242,7 @@ test "E2E 21: W25b multi-station attach_station_transport auto-flush and clear r
   let st2 = SimStation::new(rt)
   let core = ClientCore::new("ws-multi", "st1", rt, db, st1.transport(), fn() -> Unit {})
   core.set_online(true)
+  core.set_lang("en")
 
   // 1. Send message targeting unattached station `st2` -> marked unreached with clear user-actionable hint
   let _ = core.local_outbox.send_message(rt, 99, "ck-st2-1", "alice", "hello st2", 1000.to_int64(), station=Some("st2"))
@@ -4251,7 +4252,7 @@ test "E2E 21: W25b multi-station attach_station_transport auto-flush and clear r
   for i in 0..<evs1.length() {
     match evs1[i] {
       CoreEvent::OverlayRolledBack(st, _, _, code, recovery) => {
-        if st == "st2" && code == "station_unregistered" && recovery.contains("st2") && recovery.contains("reconnect") {
+        if st == "st2" && code == "station_unregistered" && recovery == i18n::tr("en", "core-views.refused.stationNotConnected") {
           saw_unreg_hint = true
         }
       }
@@ -4259,6 +4260,13 @@ test "E2E 21: W25b multi-station attach_station_transport auto-flush and clear r
     }
   }
   sim_station_must(saw_unreg_hint, "station_unregistered emits clear user-actionable recovery hint")
+  // The hints say the change is kept and what to do, not "no longer in this workspace" or a bare "network failed".
+  sim_station_must(core.local_outbox.station_unregistered_hint() == "This station isn't connected yet; your change is kept and sends once it connects", "en: station not connected hint")
+  sim_station_must(core.local_outbox.network_error_hint() == "Couldn't reach the station; your change is kept and will be sent again by itself. Check your connection, or tap Retry", "en: network hint")
+  core.set_lang("zh")
+  sim_station_must(core.local_outbox.station_unregistered_hint() == "这台 station 还没有连上；你的改动已保留，连上后会自动发送", "zh: station not connected hint")
+  sim_station_must(core.local_outbox.network_error_hint() == "没能连上 station；你的改动已保留，会自动再发送。可以检查网络，或点「重试」", "zh: network hint")
+  core.set_lang("en")
   sim_station_must(core.local_outbox.has_unreached_for_station("st2"), "st2 has unreached backlog")
   sim_station_must(st1.requests_seen.length() == 0, "st2 message MUST NOT leak to st1")
 

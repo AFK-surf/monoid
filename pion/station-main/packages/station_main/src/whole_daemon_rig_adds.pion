@@ -70,7 +70,7 @@ pub fn peer_outcome_to_rig_outbox_result(kind : String, outcome : PeerAskOutcome
         RigOutboxSendResult::PermanentReject("unknown rig_outbox kind: " + kind)
       }
     }
-    PeerAskOutcome::Refused(e) => RigOutboxSendResult::PermanentReject(e)
+    PeerAskOutcome::Refused(e, _) => RigOutboxSendResult::PermanentReject(e)
     PeerAskOutcome::Transport(e) => RigOutboxSendResult::TransientError(e)
   }
 }
@@ -678,12 +678,13 @@ pub fn handle_rig_add_http_with(
   send_peer_rpc : (String, String, base_codec::Json) -> Unit,
   outbox : Option[RigOutboxPort] = None,
   ask_outbox_fn : Option[(String, String, base_codec::Json, (RigOutboxSendResult) -> Unit) -> Unit] = None,
+  lang : station_api::Lang = station_api::Lang::En,
 ) -> station_http::HttpResponse {
   if viewer_role != "owner" && viewer_role != "admin" && viewer_role != "member" {
-    return station_api::json_error(403, "read-only member cannot add rigs")
+    return station_api::json_refused(403, lang, "station.refused.readOnly")
   }
   if body.length() > RIG_SIGNED_MAX {
-    return station_api::json_error(413, "too large")
+    return station_api::json_generic(413, "too large")
   }
   let op = match base_codec::json_parse(body.to_string()) {
     base_codec::JsonParseResult::Ok(j) => j
@@ -691,8 +692,8 @@ pub fn handle_rig_add_http_with(
   }
   let roster = build_cloud_roster(cloud, now_secs, cloud.peers_current, rig_adds=Some(rig_adds))
   let m = match roster.membership(viewer_ws) {
-    Some(mem) => if mem.is_rig_here { return station_api::json_error(404, "no such rig in this workspace") } else { mem }
-    None => return station_api::json_error(404, "no such rig in this workspace")
+    Some(mem) => if mem.is_rig_here { return station_api::json_generic(404, "no such rig in this workspace") } else { mem }
+    None => return station_api::json_generic(404, "no such rig in this workspace")
   }
   let mut found : Option[station_mesh::RigInfo] = None
   for i in 0..<m.rigs_named.length() {
@@ -703,14 +704,14 @@ pub fn handle_rig_add_http_with(
   }
   let rig = match found {
     Some(r) => r
-    None => return station_api::json_error(404, "no such rig in this workspace")
+    None => return station_api::json_generic(404, "no such rig in this workspace")
   }
   if rig.owner != viewer_sub {
-    return station_api::json_error(403, "only the rig's owner takes it into the workspace")
+    return station_api::json_refused(403, lang, "station.refused.rig.ownerOnly")
   }
   let signed_j = match base_codec::json_get(op, "signed") {
     Some(s) => s
-    None => return station_api::json_error(422, "not a rig's add")
+    None => return station_api::json_generic(422, "not a rig's add")
   }
   let signed_form = station_rules_bridge::base_to_form(signed_j)
 
@@ -745,8 +746,13 @@ pub fn handle_rig_add_http_with(
     None => None
   }
   match rig_adds.take_result(viewer_ws, rig.id, rig.owner, signed_form, persist_override=atomic_persist) {
-    Err(station_rig::RigAddTakeError::Persist(why)) => return station_api::json_error(500, why)
-    Err(station_rig::RigAddTakeError::Validation(why)) => return station_api::json_error(422, why)
+    Err(station_rig::RigAddTakeError::Persist(why)) => return station_api::json_generic(500, why)
+    Err(station_rig::RigAddTakeError::Validation(why)) => {
+      return match why.key {
+        Some(key) => station_api::json_refused(422, lang, key)
+        None => station_api::json_generic(422, why.text)
+      }
+    }
     Ok(_) => ()
   }
 

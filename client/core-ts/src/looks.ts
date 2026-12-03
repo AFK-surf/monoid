@@ -3,6 +3,7 @@
 import { t } from "./i18n.ts";
 import { bytes as size, relativeTime } from "./format.ts";
 import { arr as arrU, get as getU, utf8 } from "./util.ts";
+import { wordsOf } from "./notice-code.ts";
 
 // deno-lint-ignore no-explicit-any
 type J = any;
@@ -308,7 +309,7 @@ export function outboxShown(outbox: J[]): J[] {
 export function outboxHeld(outbox: J[]): J[] {
   return outbox.map((e) => {
     if (get(e, "state") !== "failed" || get(e, "unreached") !== true || get(e, "final") === true) return e;
-    const { error: _error, ...rest } = e as Record<string, unknown>;
+    const { error: _error, errorCode: _errorCode, ...rest } = e as Record<string, unknown>;
     const { unsure: _unsure, ...left } = rest;
     return { ...left, state: "sending", waits: t("core-logic.looks.outbox.held"), ...(!outboxUnsure(e) ? { held: true } : {}) };
   });
@@ -387,7 +388,7 @@ export function stationUpdate(overview: J, chat: J, dismissed: string | null, op
     return { tone: "busy", label: t("core-logic.looks.update.updating"), text: t("core-logic.looks.update.updating.text", { name: station }), detail, ...said, percent, open, canUpdate: false, dismissible: false };
   }
   if (update.state === "failed") {
-    const detail = typeof update.message === "string" ? update.message : t("core-logic.looks.update.retry");
+    const detail = wordsOf(update.message, update.messageCode) ?? t("core-logic.looks.update.retry");
     return { tone: "trouble", label: t("core-logic.looks.update.failed"), text: t("core-logic.looks.update.failed.text", { name: station }), detail, ...said, open, canUpdate: manager && !offline && update.updatable === true, dismissible: false };
   }
   if (update.newer === true && update.updatable === true) {

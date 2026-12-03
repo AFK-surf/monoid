@@ -225,7 +225,7 @@ test("inferSelectionIntent rejects empty selection and failed helper turns clean
     const [key, thread] = await newSession(r.hub, { runtime: "claude", createdBy: "a@x" });
     await assert.rejects(
       inferSelectionIntent(r.hub, thread.id, [r.session(key)], { selection: "   " }),
-      (e: unknown) => e instanceof IntentError && e.problem === "empty",
+      (e: unknown) => e instanceof IntentError && e.problem === "empty" && e.errorCode.key === "station.intent.empty",
     );
     const pending = inferSelectionIntent(r.hub, thread.id, [r.session(key)], { selection: "报错" });
     await settle();

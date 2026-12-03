@@ -716,9 +716,9 @@ fn WholeDaemonRuntime::on_tick(self : WholeDaemonRuntime, ctx : DaemonCtx, now :
                 cancel_async_admin_op(ctx, st, async_st)
                 astream.mode = AdminStreamMode::Done
                 if asid < 0L {
-                  finish_detached_admin(st, asid, station_api::json_error(504, "admin request timed out"))
+                  finish_detached_admin(st, asid, station_api::json_generic(504, "admin request timed out"))
                 } else {
-                  self.send_admin_resp_and_finish(ctx, asid, station_api::json_error(504, "request timed out"))
+                  self.send_admin_resp_and_finish(ctx, asid, station_api::json_generic(504, "request timed out"))
                 }
               }
             }

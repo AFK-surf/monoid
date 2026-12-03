@@ -405,7 +405,17 @@ fn wps_codex_cfg(id : String, kind : String) -> base_codec::Json {
     ("enabled", base_codec::json_bool(true)),
     ("model", base_codec::json_str("gpt-6.2-astra")),
     ("models", base_codec::json_arr([base_codec::json_str("gpt-6.1-terra"), base_codec::json_str("gpt-6.2-astra")])),
-    ("access", base_codec::json_obj([("kind", base_codec::json_str(kind)), ("key", base_codec::json_str("k"))])),
+    // (an API key names its provider: without one it runs no runtime, `profile_runtimes`)
+    (
+      "access",
+      base_codec::json_obj(
+        if kind == "api-provider" {
+          [("kind", base_codec::json_str(kind)), ("key", base_codec::json_str("k")), ("provider", base_codec::json_str("openai"))]
+        } else {
+          [("kind", base_codec::json_str(kind)), ("key", base_codec::json_str("k"))]
+        },
+      ),
+    ),
   ])
 }
 
@@ -505,11 +515,11 @@ test "tier models: a profile asked for by name refuses a model its tier does not
   wps_assert(parsed[1].model == Some("gpt-6.2-astra") && parsed[1].models.contains("gpt-6.2-astra"), "an API key keeps what it names")
   match pick_profile_id_from_config(cfg, "free-cx", "codex", [], None, None, Some("gpt-6.2-astra"), "/data", "/", 1000L, discovered_models=listed) {
     Ok(_) => panic("local create naming free-cx must refuse gpt-6.2-astra")
-    Err(e) => wps_assert(e.contains("gpt-6.2-astra"), "local refusal names the model: " + e)
+    Err(e) => wps_assert(e.cause.contains("gpt-6.2-astra"), "local refusal names the model: " + e.cause)
   }
   match pick_profile_id_from_config(cfg, "key-cx", "codex", [], None, None, Some("gpt-6.2-astra"), "/data", "/", 1000L, discovered_models=listed) {
     Ok(pid) => wps_assert(pid == "key-cx", "an API key runs what it names")
-    Err(e) => panic("expected key-cx for gpt-6.2-astra: " + e)
+    Err(e) => panic("expected key-cx for gpt-6.2-astra: " + e.cause)
   }
   // Devin: a Fusion pair at a level runs on a profile naming the pair; an old name with the lead's level is one key.
   let devin = station_drivers::Profile::{

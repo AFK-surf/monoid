@@ -16,6 +16,7 @@ import { connect as tlsConnect } from "node:tls";
 import { type Entry, entryHash, genesis, signedBytes as lockBytes } from "../../shared/lock.ts";
 import { type BoxCert, type Grant, type Item, type Request, type Sig, type Vault, TAG, encryptWith, grantContext, itemContext, keyContext, newBoxPair, seal, signedBytes } from "../src/vault/crypto.ts";
 import { Keeper, hostAllowed } from "../src/vault/keeper.ts";
+import { textOf } from "../src/vault/why.ts";
 import { Proxy, placeholder, swap } from "../src/secret-run/proxy.ts";
 import { platform } from "../src/platform/index.ts";
 import { runWithGrant } from "../src/secret-run/run.ts";
@@ -78,6 +79,9 @@ function grantOf(r: Request, by: Person, secret: unknown, o: Partial<Grant> = {}
   return signed(g, TAG.grant, by.signer);
 }
 
+/// A grant taken, or the words of why not.
+const acceptText = (keeper: Keeper, ...a: Parameters<Keeper["accept"]>) => textOf(keeper.accept(...a));
+
 test("a prepared grant checks its box and expiry again when it is taken", () => {
   const w = world();
   let now = 1000;
@@ -86,14 +90,14 @@ test("a prepared grant checks its box and expiry again when it is taken", () => 
   const takeOld = keeper.prepareAccept(w.state, w.vault, w.item, old, grantOf(old, w.alice, w.plain));
   assert.equal(typeof takeOld, "function");
   keeper.open(old.id);
-  assert.match((takeOld as () => string | null)()!, /no longer holds the request's box/);
+  assert.equal((takeOld as () => { code: { key: string } } | null)()?.code.key, "station.refused.request.lostOnRestart");
   assert.equal(typeof keeper.usable(old.session, old.id), "string");
 
   const expiring = requestOf("r_expiring", keeper.open("r_expiring"));
   const takeExpiring = keeper.prepareAccept(w.state, w.vault, w.item, expiring, grantOf(expiring, w.alice, w.plain));
   assert.equal(typeof takeExpiring, "function");
   now = 1500;
-  assert.match((takeExpiring as () => string | null)()!, /expiry/);
+  assert.match((takeExpiring as () => { text: string } | null)()!.text, /expiry/);
   assert.equal(keeper.waiting(expiring.id), true);
   assert.equal(typeof keeper.usable(expiring.session, expiring.id), "string");
 });
@@ -105,8 +109,8 @@ test("idle grants renew on use while fixed grants expire at the approved deadlin
   const idle = requestOf("r_idle", keeper.open("r_idle"));
   const fixed = requestOf("r_fixed", keeper.open("r_fixed"));
   const policy = (kind: string) => ({ scope: "hour", exp: 4600, timeout: { kind, seconds: 3600 } }) as unknown as Partial<Grant>;
-  assert.equal(keeper.accept(w.state, w.vault, w.item, idle, grantOf(idle, w.alice, w.plain, policy("idle"))), null);
-  assert.equal(keeper.accept(w.state, w.vault, w.item, fixed, grantOf(fixed, w.alice, w.plain, policy("fixed"))), null);
+  assert.equal(acceptText(keeper, w.state, w.vault, w.item, idle, grantOf(idle, w.alice, w.plain, policy("idle"))), null);
+  assert.equal(acceptText(keeper, w.state, w.vault, w.item, fixed, grantOf(fixed, w.alice, w.plain, policy("fixed"))), null);
   now = 4000;
   keeper.spend(idle.id);
   keeper.spend(fixed.id);
@@ -120,11 +124,11 @@ test("idle grants renew on use while fixed grants expire at the approved deadlin
   keeper.renew("s1", idle.id);
   assert.match(keeper.usable("s1", idle.id) as string, /no such grant/);
   const tooLong = requestOf("r_long", keeper.open("r_long"));
-  assert.match(keeper.accept(w.state, w.vault, w.item, tooLong, grantOf(tooLong, w.alice, w.plain, {
+  assert.match(acceptText(keeper, w.state, w.vault, w.item, tooLong, grantOf(tooLong, w.alice, w.plain, {
     scope: "chat", at: now, exp: now + 30 * 86400 + 1, timeout: { kind: "idle", seconds: 30 * 86400 + 1 },
   }))!, /invalid grant timeout/);
   const asked = requestOf("r_old_app", keeper.open("r_old_app"), { timeout: { kind: "idle", seconds: 3600 } });
-  assert.match(keeper.accept(w.state, w.vault, w.item, asked, grantOf(asked, w.alice, w.plain, { scope: "chat", at: now, exp: now + 3600 }))!, /update the app/);
+  assert.match(acceptText(keeper, w.state, w.vault, w.item, asked, grantOf(asked, w.alice, w.plain, { scope: "chat", at: now, exp: now + 3600 }))!, /update the app/);
 });
 
 test("hidden output: the value and its usual encodings, however the output is cut into chunks", () => {
@@ -153,7 +157,7 @@ test("the keeper takes a grant only as asked, signed by a member of the vault, w
   let now = 1000;
   const keeper = new Keeper(() => now);
   const fresh = (id: string, o: Partial<Request> = {}) => requestOf(id, keeper.open(id), o);
-  const take = (r: Request, g: Grant) => keeper.accept(w.state, w.vault, w.item, r, g);
+  const take = (r: Request, g: Grant) => acceptText(keeper, w.state, w.vault, w.item, r, g);
 
   const r1 = fresh("r_1");
   assert.equal(take(r1, grantOf(r1, w.alice, w.plain)), null);
@@ -163,7 +167,7 @@ test("the keeper takes a grant only as asked, signed by a member of the vault, w
   assert.ok(typeof held !== "string" && held.secret.fields.value === TOKEN);
   keeper.spend("r_1");
   assert.match(keeper.usable("s1", "r_1") as string, /one use/);
-  assert.match(take(r1, grantOf(r1, w.alice, w.plain))!, /no longer holds|pending/, "taken once");
+  assert.equal(keeper.accept(w.state, w.vault, w.item, r1, grantOf(r1, w.alice, w.plain))?.code.key, "station.refused.request.lostOnRestart", "taken once");
 
   // Another member of the vault may grant; one outside it, or a forged signature, may not.
   const r2 = fresh("r_2");
@@ -200,13 +204,13 @@ test("the keeper takes a grant only as asked, signed by a member of the vault, w
   assert.equal(take(r5, grantOf(r5, w.alice, w.plain, { scope: "chat", exp: 1000 + 30 * 86400 })), null);
   const short = { ...w.item, listing: { ...w.item.listing!, lasts: "hour" as const } };
   const r6 = fresh("r_6");
-  assert.match(keeper.accept(w.state, w.vault, short, r6, grantOf(r6, w.alice, w.plain, { scope: "chat", exp: 1000 + 600 }))!, /hour at most/);
-  assert.equal(keeper.accept(w.state, w.vault, short, r6, grantOf(r6, w.alice, w.plain, { scope: "hour", exp: 1000 + 600 })), null);
+  assert.match(acceptText(keeper, w.state, w.vault, short, r6, grantOf(r6, w.alice, w.plain, { scope: "chat", exp: 1000 + 600 }))!, /hour at most/);
+  assert.equal(acceptText(keeper, w.state, w.vault, short, r6, grantOf(r6, w.alice, w.plain, { scope: "hour", exp: 1000 + 600 })), null);
   // An item that says none follows its vault's; one that says its own, its own.
   const once = { ...w.vault, lasts: "once" as const };
   const r7 = fresh("r_7");
-  assert.match(keeper.accept(w.state, once, w.item, r7, grantOf(r7, w.alice, w.plain, { scope: "hour", exp: 1000 + 600 }))!, /once at most/);
-  assert.equal(keeper.accept(w.state, once, { ...w.item, listing: { ...w.item.listing!, lasts: "chat" } }, r7, grantOf(r7, w.alice, w.plain, { scope: "hour", exp: 1000 + 600 })), null);
+  assert.match(acceptText(keeper, w.state, once, w.item, r7, grantOf(r7, w.alice, w.plain, { scope: "hour", exp: 1000 + 600 }))!, /once at most/);
+  assert.equal(acceptText(keeper, w.state, once, { ...w.item, listing: { ...w.item.listing!, lasts: "chat" } }, r7, grantOf(r7, w.alice, w.plain, { scope: "hour", exp: 1000 + 600 })), null);
 
   assert.ok(hostAllowed("api.github.com", ["api.github.com"]));
   assert.ok(hostAllowed("a.b.example.com", ["*.example.com"]));
@@ -421,7 +425,7 @@ test("a command run with a grant in its environment: its output comes back with 
   const w = world();
   const keeper = new Keeper(() => 1000);
   const r = requestOf("r_env", keeper.open("r_env"), { mode: "env" });
-  assert.equal(keeper.accept(w.state, w.vault, w.item, r, grantOf(r, w.alice, w.plain, { mode: "env", hosts: [] })), null);
+  assert.equal(acceptText(keeper, w.state, w.vault, w.item, r, grantOf(r, w.alice, w.plain, { mode: "env", hosts: [] })), null);
   const held = keeper.usable("s1", "r_env");
   assert.ok(typeof held !== "string");
   const dir = mkdtempSync(join(tmpdir(), "vault-run-"));
@@ -506,8 +510,8 @@ for (const action of ["grant", "save"] as const) test(`a failed queued vault ${a
   db.prepare("INSERT INTO vault_requests(ws,id,session,status,body,thread,card_ts) VALUES(?,?,?,?,?,1,'card')")
     .run(request.ws, request.id, request.session, request.status, JSON.stringify(request));
   const grant = grantOf(request, w.alice, w.plain);
-  const decide = () => action === "grant" ? secrets.grant(w.state, "alice", grant)
-    : secrets.saved(w.state, "alice", { request: id, vault: VAULT, grant });
+  const decide = () => action === "grant" ? textOf(secrets.grantWhy(w.state, "alice", grant))
+    : textOf(secrets.savedWhy(w.state, "alice", { request: id, vault: VAULT, grant }));
   try {
     assert.throws(decide, /queue failed/);
     assert.equal(secrets.keeper.waiting(id), true);
@@ -548,9 +552,9 @@ for (const action of ["grant", "save"] as const) for (const changed of ["vault",
       .run(request.ws, request.id, request.session, request.status, JSON.stringify(request));
     const grant = grantOf(request, w.alice, w.plain);
     try {
-      const why = action === "grant" ? secrets.grant(w.state, "alice", grant)
-        : secrets.saved(w.state, "alice", { request: id, vault: VAULT, grant });
-      assert.match(why!, /vault or item changed/);
+      const why = action === "grant" ? secrets.grantWhy(w.state, "alice", grant)
+        : secrets.savedWhy(w.state, "alice", { request: id, vault: VAULT, grant });
+      assert.equal(why?.code.key, "station.refused.vault.itemChanged");
       assert.equal(secrets.keeper.waiting(id), true);
       assert.equal(secrets.held("s1").length, 0);
       assert.equal(db.prepare("SELECT status FROM vault_requests WHERE ws=? AND id=?").get(WS, id)?.status, "pending");
@@ -596,17 +600,17 @@ test("a request from secret_use to the grant: listed for the chat's starter, dec
     const [request] = secrets.pending(w.state.ws, w.state, { sub: "alice", email: "alice@x.com" });
     assert.ok(request && request.status === "pending" && request.command === "gh run rerun 1" && request.hosts?.join() === "api.github.com,*.example.com");
     assert.deepEqual(secrets.pending(w.state.ws, w.state, { sub: "carol", email: "carol@x.com" }), [], "only the vault's members see it");
-    assert.match(secrets.grant(w.state, "carol", grantOf(request, w.carol, w.plain, { exp: 1000 + 600 }))!, /members decide/);
+    assert.equal(secrets.grantWhy(w.state, "carol", grantOf(request, w.carol, w.plain, { exp: 1000 + 600 }))?.code.key, "station.refused.request.notYours");
     assert.equal(notified.length, 0);
     // Granted by alice: the agent is told in its session.
-    assert.equal(secrets.grant(w.state, "alice", grantOf(request, w.alice, w.plain, { exp: 1000 + 600 })), null);
+    assert.equal(textOf(secrets.grantWhy(w.state, "alice", grantOf(request, w.alice, w.plain, { exp: 1000 + 600 }))), null);
     assert.equal(notified.length, 1);
     assert.equal(notified[0]![0], "s1");
     assert.match(notified[0]![1], /^Granted: 「GitHub」, grant r_/);
     assert.deepEqual(secrets.held("s1").map((h) => h.request.id), [request.id]);
     assert.deepEqual(seen.map((r) => r.status), ["pending", "granted"]);
     assert.deepEqual(secrets.pending(w.state.ws, w.state, { sub: "alice", email: "alice@x.com" }), []);
-    assert.match(secrets.grant(w.state, "alice", grantOf(request, w.alice, w.plain, { exp: 1000 + 600 }))!, /granted/);
+    assert.equal(secrets.grantWhy(w.state, "alice", grantOf(request, w.alice, w.plain, { exp: 1000 + 600 }))?.code.key, "station.refused.request.granted");
     assert.equal(notified.length, 1, "told once");
 
     // Still waiting when the station restarted: its box went with the old process, so it gets a new one, told to the
@@ -618,8 +622,8 @@ test("a request from secret_use to the grant: listed for the chat's starter, dec
     const [again] = secrets.pending(w.state.ws, w.state, { sub: "alice", email: "alice@x.com" });
     assert.ok(again && again.id === lost.id && again.box !== "" && again.box !== lost.box, JSON.stringify(again));
     assert.deepEqual(seen.map((r) => [r.id, r.box]), [[lost.id, again.box]]);
-    assert.match(secrets.grant(w.state, "alice", grantOf(lost, w.alice, w.plain, { exp: 1000 + 600 }))!, /does not open/);
-    assert.equal(secrets.grant(w.state, "alice", grantOf(again, w.alice, w.plain, { exp: 1000 + 600 })), null);
+    assert.match(textOf(secrets.grantWhy(w.state, "alice", grantOf(lost, w.alice, w.plain, { exp: 1000 + 600 })))!, /does not open/);
+    assert.equal(textOf(secrets.grantWhy(w.state, "alice", grantOf(again, w.alice, w.plain, { exp: 1000 + 600 }))), null);
     assert.deepEqual(secrets.held("s1").map((h) => h.request.id).sort(), [request.id, lost.id].sort());
     // Told in its session, as every decision is.
     assert.deepEqual(notified.map(([k]) => k), ["s1", "s1"]);
@@ -654,7 +658,7 @@ test("at a handover a vault's grants and the requests still waiting go over to t
     const asked = before.ask("s1", { item: "github", reason: "rerun CI" });
     await new Promise((r) => setImmediate(r));
     const [first] = before.pending(w.state.ws, w.state, alice);
-    assert.equal(before.grant(w.state, "alice", grantOf(first!, w.alice, w.plain, { scope: "chat", exp: 1000 + 3600, timeout: { kind: "idle", seconds: 3600 } })), null);
+    assert.equal(textOf(before.grantWhy(w.state, "alice", grantOf(first!, w.alice, w.plain, { scope: "chat", exp: 1000 + 3600, timeout: { kind: "idle", seconds: 3600 } }))), null);
     await asked;
     // Asked again, not decided yet as the process hands over.
     void before.ask("s1", { item: "github", reason: "and again" });
@@ -672,7 +676,7 @@ test("at a handover a vault's grants and the requests still waiting go over to t
     const held = after.keeper.usable("s1", first!.id);
     assert.ok(typeof held !== "string" && held.secret.fields.value === TOKEN, String(held));
     assert.deepEqual(after.pending(w.state.ws, w.state, alice).map((r) => r.id), [second!.id]);
-    assert.equal(after.grant(w.state, "alice", grantOf(second!, w.alice, w.plain, { exp: 1000 + 600 })), null);
+    assert.equal(textOf(after.grantWhy(w.state, "alice", grantOf(second!, w.alice, w.plain, { exp: 1000 + 600 }))), null);
     assert.deepEqual(after.held("s1").map((h) => h.request.id).sort(), [first!.id, second!.id].sort());
 
     // Nothing of the value is in the database; a restart (nothing carried) forgets them, as ever.
@@ -718,8 +722,8 @@ test("the plain library (no security mode): listed for its owner's chats, decide
     const [request] = secrets.pending(ws, null, bob);
     assert.ok(request && request.vault === PLAIN && request.owner === "bob@x.com" && request.box === "");
     assert.deepEqual(secrets.pending(ws, null, { sub: "carol", email: "carol@x.com" }), [], "only its owner sees it");
-    assert.match(secrets.grantPlain(ws, null, "carol@x.com", { request: request.id, scope: "once" })!, /owner decides/);
-    assert.equal(secrets.grantPlain(ws, null, bob.email, { request: request.id, scope: "once" }), null);
+    assert.equal(secrets.grantPlainWhy(ws, null, "carol@x.com", { request: request.id, scope: "once" })?.code.key, "station.refused.request.notYours");
+    assert.equal(textOf(secrets.grantPlainWhy(ws, null, bob.email, { request: request.id, scope: "once" })), null);
     await asked;
     assert.match(notified.at(-1)![1], /^Granted: 「GitHub」, grant r_/);
     const held = secrets.held("s1")[0]!;
@@ -730,7 +734,7 @@ test("the plain library (no security mode): listed for its owner's chats, decide
     const again = secrets.ask("s1", { item: "GitHub", reason: "again" });
     await new Promise((r) => setImmediate(r));
     const [second] = secrets.pending(ws, null, bob);
-    assert.equal(secrets.denyPlain(ws, bob.email, { request: second!.id }), null);
+    assert.equal(textOf(secrets.denyPlainWhy(ws, bob.email, { request: second!.id })), null);
     await again;
     assert.match(notified.at(-1)![1], /refused/);
     const uses = await secrets.uses(ws, null, PLAIN, bob);
@@ -743,8 +747,8 @@ test("the plain library (no security mode): listed for its owner's chats, decide
     await new Promise((r) => setImmediate(r));
     const [pending] = secrets.pending(ws, null, bob);
     lock = world().state;
-    assert.match(secrets.grantPlain(ws, lock, bob.email, { request: pending!.id, scope: "once" })!, /moved into the encrypted vault/);
-    assert.equal(secrets.denyPlain(ws, bob.email, { request: pending!.id }), null);
+    assert.equal(secrets.grantPlainWhy(ws, lock, bob.email, { request: pending!.id, scope: "once" })?.code.key, "station.refused.vault.nowEncrypted");
+    assert.equal(textOf(secrets.denyPlainWhy(ws, bob.email, { request: pending!.id })), null);
     await third;
   } finally {
     rmSync(dir, { recursive: true, force: true });
@@ -783,9 +787,9 @@ test("a grant for the chat: offered as far as the item allows, kept across a res
     const asked = secrets.ask(session, { item: "Slack", reason: "backfill" });
     await new Promise((r) => setImmediate(r));
     const [request] = secrets.pending(ws, null, { sub: "bob", email: "bob@x.com" });
-    const why = secrets.grantPlain(ws, null, "bob@x.com", { request: request!.id, scope, ...(scope === "once" ? {} : { timeout: { kind: "fixed", seconds: scope === "hour" ? 3600 : 30 * 86400 } }) });
+    const why = textOf(secrets.grantPlainWhy(ws, null, "bob@x.com", { request: request!.id, scope, ...(scope === "once" ? {} : { timeout: { kind: "fixed", seconds: scope === "hour" ? 3600 : 30 * 86400 } }) }));
     // Refused: turned down, so nothing is left waiting.
-    if (why !== null) secrets.denyPlain(ws, "bob@x.com", { request: request!.id });
+    if (why !== null) textOf(secrets.denyPlainWhy(ws, "bob@x.com", { request: request!.id }));
     await asked;
     return [why, request!.id] as const;
   };
@@ -836,7 +840,7 @@ test("a grant for the chat: offered as far as the item allows, kept across a res
     const waiting = secrets.ask("s2", { item: "Slack", reason: "daily check", timeout: { kind: "idle", seconds: 3600 } });
     await new Promise((r) => setImmediate(r));
     const [idleRequest] = secrets.pending(ws, null, { sub: "bob", email: "bob@x.com" });
-    assert.equal(secrets.grantPlain(ws, null, "bob@x.com", { request: idleRequest!.id, scope: "hour", timeout: { kind: "idle", seconds: 3600 } }), null);
+    assert.equal(textOf(secrets.grantPlainWhy(ws, null, "bob@x.com", { request: idleRequest!.id, scope: "hour", timeout: { kind: "idle", seconds: 3600 } })), null);
     await waiting;
     now += 3500_000;
     secrets.keeper.renew("s2", idleRequest!.id);

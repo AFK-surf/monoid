@@ -300,8 +300,10 @@ test("the pages share a chat (its starter or a manager) and say which station to
     return [a.status, JSON.parse(String(a.body))] as const;
   };
   const to = [{ workspace: W2, name: "Home", stations: [{ id: P, name: "laptop" }] }];
-  assert.equal((await ask("b@x", "member", "PUT", "/sessions/s1/xshare", { to, write: false }))[0], 403);
-  assert.equal((await ask("a@x", "member", "PUT", "/sessions/nope/xshare", { to, write: false }))[0], 404);
+  const notStarter = await ask("b@x", "member", "PUT", "/sessions/s1/xshare", { to, write: false });
+  assert.deepEqual([notStarter[0], notStarter[1].errorCode], [403, { key: "station.refused.share.starterOnly" }]);
+  const noChat = await ask("a@x", "member", "PUT", "/sessions/nope/xshare", { to, write: false });
+  assert.deepEqual([noChat[0], noChat[1].errorCode], [404, { key: "station.refused.xshare.noChat" }]);
   assert.equal((await ask("a@x", "member", "PUT", "/sessions/s1/xshare", { to: [{ workspace: W1, name: "self", stations: [{ id: P, name: "x" }] }], write: false }))[0], 400);
   const [status, body] = await ask("a@x", "member", "PUT", "/sessions/s1/xshare", { to, write: true });
   assert.equal(status, 200);

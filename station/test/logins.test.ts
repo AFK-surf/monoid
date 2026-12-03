@@ -25,6 +25,9 @@ import { holding } from "../src/updates/holds.ts";
 
 type Json = any;
 
+/// A refusal that carries the code of `key` (the words are the station's language, the code the same for every one).
+const refusedWith = (key: string) => (e: unknown) => e instanceof Refused && e.errorCode?.key === key;
+
 // ── what output and pages say ──
 
 test("pages, loopback callbacks and device codes are read as the CLIs say them", () => {
@@ -331,16 +334,16 @@ echo "You are now logged in as [a@x.com]."
     assert.deepEqual([asks.step, asks.url, asks.waiting, asks.paste], ["open", page, true, undefined]);
     assert.match(first, /unless it asks for what the page it gave hands out \(a code to paste back\): then do not answer it; login \{id, paste: true\}/);
     // Not before its agent says so: nothing is to be entered on the card yet.
-    assert.throws(() => m.logins.answer(id, "4/abc"), /does not wait for a code/);
+    assert.throws(() => m.logins.answer(id, "4/abc"), refusedWith("station.refused.login.noCodeWait"));
     const told = await tool!.run("chat:c-1", { id, paste: true });
     assert.equal(m.logins.get(id)!.paste, true);
     assert.match(told, /enter what it gives \(a code\) in the login card's field/);
     assert.match(told, /do not answer its prompt yourself/);
     assert.throws(() => m.logins.answer(id, "  "), /text/);
-    assert.throws(() => m.logins.answer(id, "a\nb"), /one line/);
+    assert.throws(() => m.logins.answer(id, "a\nb"), refusedWith("station.refused.login.oneLine"));
     const answered = m.logins.answer(id, " 4/0AXlq-code ", { email: "b@x.com", name: "李四" });
     assert.deepEqual([answered.doneBy?.name, answered.paste, answered.state], ["李四", true, "verifying"], "entered: the field stays, what was entered checked in place");
-    assert.throws(() => m.logins.answer(id, "4/again"), /being checked/);
+    assert.throws(() => m.logins.answer(id, "4/again"), refusedWith("station.refused.login.codeChecking"));
     await m.until(id, (l) => l.state === "done", "done");
     assert.ok(m.screen(id).includes("got [4/0AXlq-code]"), m.screen(id));
   } finally {
@@ -449,7 +452,7 @@ process.stdin.on("data", (d) => {
     assert.deepEqual([login.step, login.state, login.url, login.code, login.paste], ["open", "browser", DEVIN_PAGE, undefined, undefined]);
     assert.match(first, /if the screen says the page gives a code to paste back here, first login \{id, paste: true\}/);
     assert.ok(first.includes("copy the code and paste it below") && !first.includes("app.devin.ai"), first);
-    assert.throws(() => m.logins.answer(id, "abc"), /does not wait for a code/);
+    assert.throws(() => m.logins.answer(id, "abc"), refusedWith("station.refused.login.noCodeWait"));
     // Its agent says so: the card's field, and what the person enters typed at its masked field with Enter.
     assert.match(await tool!.run("chat:c-1", { id, paste: true }), /in the login card's field/);
     assert.equal(m.logins.get(id)!.paste, true);
@@ -884,7 +887,7 @@ test("a callback is refused when the port is not the command's, or the command h
     await m.until(taken.id, (l) => l.step === "loopback", "loopback");
     await assert.rejects(
       m.logins.callback(taken.id, { method: "GET", path: "/cb?state=s1&code=x", headers: { host: `127.0.0.1:${port}` } }),
-      (e: unknown) => e instanceof Refused && e.status === 409 && e.message.includes(`does not listen on port ${port}`),
+      (e: unknown) => e instanceof Refused && e.status === 409 && e.errorCode?.key === "station.refused.login.notListening" && JSON.stringify(e.errorCode.args) === JSON.stringify({ port }),
     );
     assert.equal(reached, 0, "the code never went to the other program");
     const cancelled = m.logins.cancel(taken.id);
@@ -1148,8 +1151,9 @@ test("the routes: a read-only member's list has no pages or codes; no route star
     assert.deepEqual([theirs.code, theirs.url, theirs.step, theirs.domain], [undefined, undefined, "device", "example.com"]);
     // A page's code: not a read-only member's, and only while it waits for one (this one waits for nothing typed).
     assert.equal((await read(ask(answer!, "viewer", { text: "x" }, [started.id]))).status, 403);
+    assert.deepEqual(((await read(ask(answer!, "viewer", { text: "x" }, [started.id]))).body as { errorCode: unknown }).errorCode, { key: "station.refused.readOnly" });
     const typed = await read(ask(answer!, "member", { text: "x" }, [started.id]));
-    assert.deepEqual([typed.status, typed.body.error], [409, "this login does not wait for a code from its page"]);
+    assert.deepEqual([typed.status, typed.body.errorCode], [409, { key: "station.refused.login.noCodeWait" }]);
     // Nor may its agent say it does, with a device code and no page to sign in on and come back from.
     assert.throws(() => m.logins.paste(started.id, true), /only once it has given a page to open/);
     // Switching to its code-pasting login: not a read-only member's, and only for one its agent gave one for.

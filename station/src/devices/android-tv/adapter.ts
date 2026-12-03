@@ -1,6 +1,7 @@
 // Unified LocalAndroidTvAdapter combining mDNS/probe discovery, Remote v2 TLS client, and isolated ADB client.
 import { randomBytes } from "node:crypto";
 import type net from "node:net";
+import { code, genericCode } from "../../ops/notice-code.ts";
 import { AndroidTvAdbClient } from "./adb-client.ts";
 import { parseHostSpec, scanAndroidTv } from "./discovery.ts";
 import { AndroidTvRemoteClient } from "./remote-client.ts";
@@ -56,7 +57,7 @@ export class LocalAndroidTvAdapter implements AndroidTvAdapter {
   }): Promise<AndroidTvPairStartResult> {
     const rawHost = params.address?.trim() || params.identifier.trim();
     const { host, explicitPort } = parseHostSpec(rawHost);
-    if (!host) throw new AndroidTvError("invalid_params", "device host/IP is required");
+    if (!host) throw new AndroidTvError("invalid_params", "device host/IP is required", { errorCode: genericCode(422) });
 
     if (params.protocol === "atv_remote") {
       const pairPort = params.pairPort ?? 6467;
@@ -70,7 +71,7 @@ export class LocalAndroidTvAdapter implements AndroidTvAdapter {
     }
 
     if (!this.#adb.isAvailable()) {
-      throw new AndroidTvError("adb_missing", "adb is not installed on this station");
+      throw new AndroidTvError("adb_missing", code("station.refused.device.adbMissing"));
     }
     const adbPort = params.adbPort ?? explicitPort ?? 5555;
     const adbMode: AndroidTvAdbMode = params.adbMode ?? (params.pairPort !== undefined ? "tls_wireless" : "legacy_tcp");
@@ -114,13 +115,13 @@ export class LocalAndroidTvAdapter implements AndroidTvAdapter {
 
     const adbPair = this.#adbPairs.get(params.pairToken);
     if (!adbPair) {
-      throw new AndroidTvError("invalid_pair_token", "ADB pairing session not found or expired");
+      throw new AndroidTvError("invalid_pair_token", code("station.refused.device.pairSessionLost"));
     }
 
     if (adbPair.adbMode === "tls_wireless") {
       const pairPort = params.pairPort ?? adbPair.pairPort;
       if (!pairPort) {
-        throw new AndroidTvError("invalid_params", "pairPort is required for wireless ADB pairing");
+        throw new AndroidTvError("invalid_params", "pairPort is required for wireless ADB pairing", { errorCode: genericCode(422) });
       }
       const connectPort = params.adbPort ?? adbPair.adbPort;
       const res = await this.#adb.pairWireless({

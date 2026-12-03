@@ -9,6 +9,7 @@ import {
 } from "node:crypto";
 import { promisify } from "node:util";
 import { wall } from "../../ops/fibers.ts";
+import { CodedRefusal, genericCode } from "../../ops/notice-code.ts";
 
 const generateKeyPairAsync = promisify(generateKeyPair);
 
@@ -197,7 +198,7 @@ export function extractRsaModulusExponent(cert: X509Certificate | string | Buffe
   const x509 = cert instanceof X509Certificate ? cert : new X509Certificate(cert);
   const jwk = x509.publicKey.export({ format: "jwk" });
   if (jwk.kty !== "RSA" || typeof jwk.n !== "string" || typeof jwk.e !== "string") {
-    throw new Error("certificate public key is not RSA");
+    throw new CodedRefusal("certificate public key is not RSA", { errorCode: genericCode(500) });
   }
   const modulus = stripLeadingZeros(Buffer.from(jwk.n, "base64url"));
   const exponent = stripLeadingZeros(Buffer.from(jwk.e, "base64url"));

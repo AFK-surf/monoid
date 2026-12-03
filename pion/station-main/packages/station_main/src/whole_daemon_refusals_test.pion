@@ -1,0 +1,63 @@
+// What an update refused for answers: its words in the requester's language and their code in `errorCode`, byte for
+// byte as Node `updates/release.ts` and `updates/updates.ts` say them (plan §8.2).
+
+import "base_codec"
+import "station_cli"
+import "station_ops"
+
+fn refusal_test_release(version : String, build : Int64) -> station_cli::SignedRelease {
+  station_cli::SignedRelease::{ version, build, commit: "abc", node: "22.0.0", builds: Map::new(), included: None }
+}
+
+test "an update refused for a local OVERRIDE is said in the requester's language beside its code" {
+  let ov = station_cli::OverrideMeta::{
+    base_version: Some("0.1.400"), base_build: Some(400L), base_commit: None, kind: "dev", replaced_at: 0L, note: None,
+  }
+  match upd_restore_check_update_allowed(refusal_test_release("0.1.300", 300L), Some(500L), "stable", None, Some(ov), true, "0.1.500") {
+    Err(code) => {
+      assert(base_codec::json_stringify(code) == "{\"key\":\"station.refused.update.localOverride\"}")
+      assert(station_ops::valid_code(code))
+      assert(
+        station_api::json_refused_code(400, station_ops::Lang::En, code).body.to_string() ==
+        "{\"error\":\"This station runs a locally replaced build; remove its OVERRIDE and try again\",\"errorCode\":{\"key\":\"station.refused.update.localOverride\"}}",
+      )
+    }
+    Ok(_) => panic("a rollback over a local OVERRIDE is refused")
+  }
+}
+
+test "going back to a release that is not older names both versions, as Node's backNotOlder" {
+  match upd_restore_check_update_allowed(refusal_test_release("0.1.600", 600L), Some(500L), "stable", None, None, true, "0.1.500") {
+    Err(code) => {
+      assert(
+        base_codec::json_stringify(code) ==
+        "{\"key\":\"station.updates.backNotOlder\",\"args\":{\"version\":\"0.1.600\",\"current\":\"0.1.500\"}}",
+      )
+      assert(station_ops::valid_code(code))
+    }
+    Ok(_) => panic("going back to a newer release is refused")
+  }
+}
+
+test "an update refused while another runs names what is updating" {
+  let resp = station_api::json_refused_in(400, station_ops::Lang::En, "station.updates.alreadyUpdating", args=[("name", base_codec::json_str("Station"))])
+  assert(resp.body.to_string() == "{\"error\":\"Station is updating\",\"errorCode\":{\"key\":\"station.updates.alreadyUpdating\",\"args\":{\"name\":\"Station\"}}}")
+  let zh = station_api::ApiError::refused_in(400, station_ops::Lang::Zh, "station.updates.alreadyUpdating", args=[("name", base_codec::json_str("Station"))])
+  assert(zh.message == station_ops::tr(station_ops::Lang::Zh, "station.updates.alreadyUpdating", [("name", "Station")]))
+}
+
+test "a quota failure carries its code to the answer, each asker worded in its own language; a cause has the generic code" {
+  let en = station_ops::Lang::En
+  let zh = station_ops::Lang::Zh
+  let said = live_said(en, "station.quota.unreachable")
+  assert(base_codec::json_stringify(said.1.unwrap_or(base_codec::json_null())) == "{\"key\":\"station.quota.unreachable\"}")
+  assert(said.0 == station_ops::tr(en, "station.quota.unreachable"))
+  // a waiter asking in another language gets its own words beside the same code
+  let for_zh = live_fail_answer(502, zh, said)
+  assert(for_zh.body.to_string() == "{\"error\":" + base_codec::json_stringify(base_codec::json_str(station_ops::tr(zh, "station.quota.unreachable"))) + ",\"errorCode\":{\"key\":\"station.quota.unreachable\"}}")
+  // a renewal refused with its status: Node's `refreshUnavailable` carries `{status}`
+  let unavailable = live_said(en, "station.claudeAuth.refreshUnavailable", args=[("status", base_codec::json_int(503))])
+  assert(live_fail_answer(502, en, unavailable).body.to_string().contains("\"errorCode\":{\"key\":\"station.claudeAuth.refreshUnavailable\",\"args\":{\"status\":503}}"))
+  let cause = live_fail_answer(502, en, ("ECONNRESET", None))
+  assert(cause.body.to_string() == "{\"error\":\"ECONNRESET\",\"errorCode\":{\"key\":\"station.refused.failed\",\"args\":{\"status\":502}}}")
+}

@@ -447,17 +447,28 @@ pub fn WholeStore::is_primary_open(self : WholeStore) -> Bool {
   }
 }
 
-/// Returns the open primary `station_store::Store` or fails closed if still in `PreHandover` or `Closed`.
-pub fn WholeStore::require_open(self : WholeStore) -> Result[station_store::Store, String] {
+/// `require_open`'s words before the predecessor is gone and after close (`require_open_api` codes them).
+let STORE_NOT_OPEN_YET : String = "primary SQLite store not open: predecessor exit must be confirmed before writing"
+let STORE_CLOSED : String = "primary SQLite store is closed"
+
+/// The open primary `station_store::Store`, or the refusal an API answers while it is not: 503 with the code of a
+/// station still starting (`station.refused.station.starting`) or stopping (`.stopping`), the English as its cause.
+pub fn WholeStore::require_open_api(self : WholeStore) -> Result[station_store::Store, station_api::ApiError] {
   match self.phase {
     StorePhase::PrimaryOpen => match self.store {
       Some(st) => Ok(st)
-      None => Err("primary SQLite store handle missing")
+      None => Err(station_api::ApiError::generic(503, "primary SQLite store handle missing"))
     }
-    StorePhase::PreHandover => Err(
-      "primary SQLite store not open: predecessor exit must be confirmed before writing",
-    )
-    StorePhase::Closed => Err("primary SQLite store is closed")
+    StorePhase::PreHandover => Err(station_api::ApiError::new(503, STORE_NOT_OPEN_YET).with_code(station_ops::notice_code("station.refused.station.starting")))
+    StorePhase::Closed => Err(station_api::ApiError::new(503, STORE_CLOSED).with_code(station_ops::notice_code("station.refused.station.stopping")))
+  }
+}
+
+/// `require_open_api` for a caller that answers with its own words.
+pub fn WholeStore::require_open(self : WholeStore) -> Result[station_store::Store, String] {
+  match self.require_open_api() {
+    Ok(st) => Ok(st)
+    Err(e) => Err(e.message)
   }
 }
 

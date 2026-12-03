@@ -1,0 +1,58 @@
+// The codes of the replica and retirement peer refusals (`whole_replica_rpc.pion`), sent beside their words as
+// `errorCode` (`station_mesh::encode_peer_answer_err_coded`). Only another station reads these answers, and Node's
+// `replica/copies.ts` matches their words, so the words stay English; a refusal of something else has no code.
+
+import "base_codec"
+import "station_api"
+import "station_ops"
+import "station_replica"
+
+/// Why a replica peer request is refused: the English `text` (Node's `replica/copies.ts` matches it, so it stays the
+/// answer's `error`) and the `code` beside it, if it has one.
+pub struct ReplicaRefusal {
+  pub text : String
+  pub code : Option[base_codec::Json]
+}
+
+/// A refusal no app causes and nothing matches: its words alone.
+fn replica_refusal_plain(text : String) -> ReplicaRefusal {
+  ReplicaRefusal::{ text: text, code: None }
+}
+
+/// A refusal with the generic code of its `status`.
+fn replica_refusal_generic(status : Int, text : String) -> ReplicaRefusal {
+  ReplicaRefusal::{ text: text, code: Some(station_api::generic_code(status)) }
+}
+
+/// A refusal a person causes: its catalog `key` as the code (the words stay English).
+fn replica_refusal_keyed(text : String, key : String) -> ReplicaRefusal {
+  ReplicaRefusal::{ text: text, code: Some(station_ops::notice_code(key)) }
+}
+
+/// A refused `Result[Unit, String]` of the replica store's own check, its words alone.
+fn replica_said(r : Result[Unit, String]) -> Result[Unit, ReplicaRefusal] {
+  match r {
+    Ok(_) => Ok(())
+    Err(e) => Err(replica_refusal_plain(e))
+  }
+}
+
+fn replica_refused_generic(status : Int, text : String) -> ReplicaRpcReply {
+  ReplicaRpcReply::Refused(text, Some(station_api::generic_code(status)))
+}
+
+/// A refusal a person causes: its catalog `key` as the code (the words stay English).
+fn replica_refused_keyed(text : String, key : String) -> ReplicaRpcReply {
+  let r = replica_refusal_keyed(text, key)
+  ReplicaRpcReply::Refused(r.text, r.code)
+}
+
+/// A refused backup setting (`station_replica::apply_backup_update`, `normalize_s3_target`) as a 400 answer: a person's
+/// in the requester's language with its key (Node `replica/backup-config.ts` `said`), a shape the app never sends as its
+/// English cause beside the generic code (`shape`).
+pub fn backup_refusal_error(r : station_replica::BackupRefusal, lang : station_ops::Lang) -> station_api::ApiError {
+  match r {
+    station_replica::BackupRefusal::Said(key) => station_api::ApiError::refused_in(400, lang, key)
+    station_replica::BackupRefusal::Shape(cause) => station_api::ApiError::generic(400, cause)
+  }
+}

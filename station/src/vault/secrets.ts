@@ -40,6 +40,8 @@ import { CROSS_USES, UseIndex } from "./use-index.ts";
 import { hasVaultMembers, initializePendingIndex, pendingAuditComplete, pendingIndexComplete, pendingIndexStarted, PENDING_BODIES, PENDING_CROSS_OWN, PENDING_DUE, PENDING_DUPLICATES, PENDING_MEMBER, PENDING_NO_TIME, PENDING_NUL_FIELDS, PENDING_OTHER_TIME, PENDING_OWN, PENDING_SEED, PENDING_SEED_FIRST, PENDING_SESSION } from "./pending-index.ts";
 import { hasInvalidVaultMembers, vaultMembersComplete, vaultMembersStarted } from "./member-index.ts";
 import { reboxIndexComplete, REBOX_LEGACY, REBOX_READY } from "./rebox-index.ts";
+import { CodedRefusal } from "../ops/notice-code.ts";
+import { type Why, cause, keyed, requestIs, thrown, whyOf } from "./why.ts";
 
 export const CARRIED_SAVE_PENDING = "SELECT body FROM vault_requests WHERE ws = ? AND id = ? AND status = 'pending'";
 const LISTING_PREFIX = 32;
@@ -211,7 +213,8 @@ type Kept = { request: Request; thread: number | null; cardTs: string | null; ra
 type PostedCard = { thread: number; ts: string | null };
 
 /// What a tool or a route is told when it cannot go on.
-class Refused extends Error {}
+/// (a code beside its words when it has one: ops/notice-code.ts `CodedRefusal`)
+class Refused extends CodedRefusal {}
 class DecisionChanged extends Error {}
 class DecisionCardMoved extends Error {}
 
@@ -1241,10 +1244,10 @@ export class Secrets {
       });
   }
 
-  #expireIfEnded(r: Request): string | null {
+  #expireIfEnded(r: Request): Why | null {
     if (!this.#ended(r.session)) return null;
     if (!this.#settle(r, "expired")) return this.#decisionChanged(r);
-    return "the request is expired";
+    return requestIs("expired");
   }
 
   #requestLive(r: Request, now: number): boolean {
@@ -1697,46 +1700,46 @@ export class Secrets {
 
   /// POST vault/described `{request}`: a request to rename an item of a vault, approved by a member of it whose app wrote
   /// the item's next version (and brought it here): taken once the item here says what was asked. Why not, or null.
-  described(lock: LockState, sub: string, d: { request?: unknown }): string | null {
+  describedWhy(lock: LockState, sub: string, d: { request?: unknown }): Why | null {
     const k = typeof d?.request === "string" ? this.#kept(lock.ws, d.request) : null;
-    if (k === null || !k.request.describe || k.request.vault === PLAIN) return "no such request to rename an item of a vault";
-    if (k.request.status !== "pending") return `the request is ${k.request.status}`;
+    if (k === null || !k.request.describe || k.request.vault === PLAIN) return keyed("station.refused.request.gone");
+    if (k.request.status !== "pending") return requestIs(k.request.status);
     const vault = this.#d.vaults.vault(lock.ws, k.request.vault);
-    if (vault === null || !vault.members.includes(sub)) return "only the vault's members decide its requests";
+    if (vault === null || !vault.members.includes(sub)) return keyed("station.refused.request.notYours");
     const expired = this.#expireIfEnded(k.request);
     if (expired !== null) return expired;
     const item = this.#d.vaults.item(lock.ws, vault.id, k.request.item);
     const want = k.request.describe;
-    if (item === null || item.deleted || item.listing?.name !== want.name || (item.listing.about ?? "") !== want.about) return "the item does not say so here: bring its copy first";
+    if (item === null || item.deleted || item.listing?.name !== want.name || (item.listing.about ?? "") !== want.about) return keyed("station.refused.vault.copyFirst");
     if (!this.#settle(k.request, "granted")) return this.#decisionChanged(k.request);
     return null;
   }
 
   /// POST vault/plain/described `{request}`: a request to rename an item of the plain library, approved by its owner:
   /// its next version written here. The item as written, or why not.
-  describedPlain(ws: string, lock: LockState | null, email: string, d: { request?: unknown }): PlainItem | string {
+  describedPlainWhy(ws: string, lock: LockState | null, email: string, d: { request?: unknown }): PlainItem | Why {
     const k = typeof d?.request === "string" ? this.#kept(ws, d.request) : null;
-    if (k === null || !k.request.describe || k.request.vault !== PLAIN) return "no such request to rename an item of the plain library";
-    if (k.request.owner !== email.toLowerCase()) return "only the item's owner decides its requests";
-    if (lock !== null) return "the item is in the encrypted vault, changed by the app";
-    if (k.request.status !== "pending") return `the request is ${k.request.status}`;
+    if (k === null || !k.request.describe || k.request.vault !== PLAIN) return keyed("station.refused.request.gone");
+    if (k.request.owner !== email.toLowerCase()) return keyed("station.refused.request.notYours");
+    if (lock !== null) return keyed("station.refused.vault.nowEncrypted");
+    if (k.request.status !== "pending") return requestIs(k.request.status);
     const expired = this.#expireIfEnded(k.request);
     if (expired !== null) return expired;
     const snapshot = this.#d.plain.itemSnapshot(ws, k.request.item);
     const prev = snapshot?.value ?? null;
-    if (prev === null || prev.deleted || prev.listing === undefined) return "the item is gone, or not one agents may ask for";
+    if (prev === null || prev.deleted || prev.listing === undefined) return keyed("station.refused.vault.itemGone");
     const want = k.request.describe;
     const { about: _, ...listing } = prev.listing;
     const next: PlainItem = { ...prev, version: prev.version + 1, name: want.name, notes: want.about, listing: { ...listing, name: want.name, ...(want.about ? { about: want.about } : {}) }, at: Math.floor(this.#d.now() / 1000) };
     const why = plainOk(prev, next, prev.owner);
-    if (why !== null) return why;
+    if (why !== null) return cause(why);
     try {
       const settled = this.#settle(k.request, "granted", undefined, undefined, () => {
-        if (this.#d.db.prepare("SELECT 1 FROM vault_plain WHERE ws=? AND id=? AND body=?").get(ws, prev.id, snapshot!.body) === undefined) throw new Refused("the item changed; try again");
+        if (this.#d.db.prepare("SELECT 1 FROM vault_plain WHERE ws=? AND id=? AND body=?").get(ws, prev.id, snapshot!.body) === undefined) throw thrown(Refused, keyed("station.refused.vault.itemChanged"));
         this.#d.plain.put(next);
       });
       if (!settled) return this.#decisionChanged(k.request);
-    } catch (error) { if (error instanceof Refused) return error.message; throw error; }
+    } catch (error) { if (error instanceof Refused) return whyOf(error); throw error; }
     return this.#d.plain.item(ws, next.id)!;
   }
 
@@ -1806,42 +1809,42 @@ export class Secrets {
 
   /// POST vault/removed `{request}`: a request to delete an item of a vault, approved by a member of it whose app wrote
   /// the item's deleted version (and brought it here): taken once the item here is deleted. Why not, or null.
-  removed(lock: LockState, sub: string, d: { request?: unknown }): string | null {
+  removedWhy(lock: LockState, sub: string, d: { request?: unknown }): Why | null {
     const k = typeof d?.request === "string" ? this.#kept(lock.ws, d.request) : null;
-    if (k === null || !k.request.remove || k.request.vault === PLAIN) return "no such request to delete an item of a vault";
-    if (k.request.status !== "pending") return `the request is ${k.request.status}`;
+    if (k === null || !k.request.remove || k.request.vault === PLAIN) return keyed("station.refused.request.gone");
+    if (k.request.status !== "pending") return requestIs(k.request.status);
     const vault = this.#d.vaults.vault(lock.ws, k.request.vault);
-    if (vault === null || !vault.members.includes(sub)) return "only the vault's members decide its requests";
+    if (vault === null || !vault.members.includes(sub)) return keyed("station.refused.request.notYours");
     const expired = this.#expireIfEnded(k.request);
     if (expired !== null) return expired;
     const item = this.#d.vaults.item(lock.ws, vault.id, k.request.item);
-    if (item !== null && !item.deleted) return "the item is not deleted here: bring its copy first";
+    if (item !== null && !item.deleted) return keyed("station.refused.vault.copyFirst");
     if (!this.#settle(k.request, "granted")) return this.#decisionChanged(k.request);
     return null;
   }
 
   /// POST vault/plain/removed `{request}`: a request to delete an item of the plain library, approved by its owner:
   /// its deleted version written here. The item as written, or why not.
-  removedPlain(ws: string, email: string, d: { request?: unknown }): PlainItem | string {
+  removedPlainWhy(ws: string, email: string, d: { request?: unknown }): PlainItem | Why {
     const k = typeof d?.request === "string" ? this.#kept(ws, d.request) : null;
-    if (k === null || !k.request.remove || k.request.vault !== PLAIN) return "no such request to delete an item of the plain library";
-    if (k.request.owner !== email.toLowerCase()) return "only the item's owner decides its requests";
-    if (k.request.status !== "pending") return `the request is ${k.request.status}`;
+    if (k === null || !k.request.remove || k.request.vault !== PLAIN) return keyed("station.refused.request.gone");
+    if (k.request.owner !== email.toLowerCase()) return keyed("station.refused.request.notYours");
+    if (k.request.status !== "pending") return requestIs(k.request.status);
     const expired = this.#expireIfEnded(k.request);
     if (expired !== null) return expired;
     const snapshot = this.#d.plain.itemSnapshot(ws, k.request.item);
     const prev = snapshot?.value ?? null;
-    if (prev === null || prev.deleted) return "the item is gone already";
+    if (prev === null || prev.deleted) return keyed("station.refused.vault.itemGone");
     const next: PlainItem = { ws, id: prev.id, owner: prev.owner, version: prev.version + 1, kind: prev.kind, name: "", fields: {}, notes: "", at: Math.floor(this.#d.now() / 1000), deleted: true };
     const why = plainOk(prev, next, prev.owner);
-    if (why !== null) return why;
+    if (why !== null) return cause(why);
     try {
       const settled = this.#settle(k.request, "granted", undefined, undefined, () => {
-        if (this.#d.db.prepare("SELECT 1 FROM vault_plain WHERE ws=? AND id=? AND body=?").get(ws, prev.id, snapshot!.body) === undefined) throw new Refused("the item changed; try again");
+        if (this.#d.db.prepare("SELECT 1 FROM vault_plain WHERE ws=? AND id=? AND body=?").get(ws, prev.id, snapshot!.body) === undefined) throw thrown(Refused, keyed("station.refused.vault.itemChanged"));
         this.#d.plain.put(next);
       });
       if (!settled) return this.#decisionChanged(k.request);
-    } catch (error) { if (error instanceof Refused) return error.message; throw error; }
+    } catch (error) { if (error instanceof Refused) return whyOf(error); throw error; }
     return this.#d.plain.item(ws, next.id)!;
   }
 
@@ -1920,36 +1923,36 @@ export class Secrets {
   }
 
   /// POST vault/browses: signed BrowseAnswer from the owner's app device.
-  browsed(lock: LockState, sub: string, answer: BrowseAnswer): string | null {
+  browsedWhy(lock: LockState, sub: string, answer: BrowseAnswer): Why | null {
     const a = answer as any;
     if (a === null || typeof a !== "object" || a.v !== 1 || typeof a.request !== "string" || typeof a.ws !== "string") {
-      return "a browse answer is {v: 1, ws, request, items, at, sig}";
+      return cause("a browse answer is {v: 1, ws, request, items, at, sig}");
     }
     const k = this.#kept(lock.ws, a.request);
-    if (k === null || k.request.browse === undefined || k.request.ws !== a.ws) return "no such cross-workspace browse request";
-    if (k.request.status !== "pending") return `the request is ${k.request.status}`;
-    if (!Array.isArray(a.items) || a.items.length < 1 || a.items.length > 500) return "items must contain 1 to 500 cross-workspace listings";
-    if (!Number.isSafeInteger(a.at)) return "at is unix seconds";
+    if (k === null || k.request.browse === undefined || k.request.ws !== a.ws) return keyed("station.refused.request.gone");
+    if (k.request.status !== "pending") return requestIs(k.request.status);
+    if (!Array.isArray(a.items) || a.items.length < 1 || a.items.length > 500) return cause("items must contain 1 to 500 cross-workspace listings");
+    if (!Number.isSafeInteger(a.at)) return cause("at is unix seconds");
     const by = typeof a.sig?.key === "string" ? signersOf(lock, a.sig.key) : [];
     if (!by.some((s) => s.sub === sub) || lock.members.get(sub)?.email?.toLowerCase() !== k.request.owner) {
-      return "only the owner's device in the lock may answer a browse request";
+      return keyed("station.refused.request.notYours");
     }
-    if (!signedOk(a, TAG.browse)) return "the browse answer's signature is invalid";
+    if (!signedOk(a, TAG.browse)) return cause("the browse answer's signature is invalid");
     const expired = this.#expireIfEnded(k.request);
     if (expired !== null) return expired;
     const workspaces = new Set<string>();
     const checked: CrossListing[] = [];
     for (const raw of a.items) {
-      if (raw === null || typeof raw !== "object") return "each cross-workspace listing must be an object";
+      if (raw === null || typeof raw !== "object") return cause("each cross-workspace listing must be an object");
       const e = raw as CrossListing;
-      if (typeof e.sourceWs !== "string" || e.sourceWs.trim() === "" || e.sourceWs === k.request.ws) return "sourceWs must name another workspace";
-      if (typeof e.sourceWsName !== "string" || e.sourceWsName.trim() === "") return "sourceWsName is required";
-      if (typeof e.vault !== "string" || e.vault.trim() === "") return "vault is required";
-      if (typeof e.vaultName !== "string" || e.vaultName.trim() === "") return "vaultName is required";
-      if (typeof e.item !== "string" || e.item.trim() === "") return "item is required";
-      if (e.vaultLasts !== undefined && !SCOPES.includes(e.vaultLasts)) return "vaultLasts must be once, hour or chat";
+      if (typeof e.sourceWs !== "string" || e.sourceWs.trim() === "" || e.sourceWs === k.request.ws) return cause("sourceWs must name another workspace");
+      if (typeof e.sourceWsName !== "string" || e.sourceWsName.trim() === "") return cause("sourceWsName is required");
+      if (typeof e.vault !== "string" || e.vault.trim() === "") return cause("vault is required");
+      if (typeof e.vaultName !== "string" || e.vaultName.trim() === "") return cause("vaultName is required");
+      if (typeof e.item !== "string" || e.item.trim() === "") return cause("item is required");
+      if (e.vaultLasts !== undefined && !SCOPES.includes(e.vaultLasts)) return cause("vaultLasts must be once, hour or chat");
       const whyListing = listingOk(e.listing);
-      if (whyListing !== null) return whyListing;
+      if (whyListing !== null) return cause(whyListing);
       workspaces.add(e.sourceWs);
       checked.push(e);
     }
@@ -1962,7 +1965,7 @@ export class Secrets {
         current.browse = { ...(current.browse ?? {}), workspaces: workspaces.size, items: checked.length };
       }, checked);
       if (!settled) return this.#decisionChanged(k.request);
-    } catch (error) { if (error instanceof Refused) return error.message; throw error; }
+    } catch (error) { if (error instanceof Refused) return whyOf(error); throw error; }
     return null;
   }
 
@@ -2397,59 +2400,59 @@ export class Secrets {
 
   /// POST vault/saves: a secret asked to be kept, written by `sub`'s app into their vault `vault` (under the request's
   /// item id; its copy brought here first); why it is refused, or null.
-  saved(lock: LockState, sub: string, d: { request?: unknown; vault?: unknown; grant?: unknown }): string | null {
+  savedWhy(lock: LockState, sub: string, d: { request?: unknown; vault?: unknown; grant?: unknown }): Why | null {
     const k = typeof d?.request === "string" ? this.#kept(lock.ws, d.request) : null;
-    if (k === null || !k.request.save || k.request.vault === PLAIN) return "no such request to keep a secret in a vault";
-    if (lock.members.get(sub)?.email.toLowerCase() !== k.request.owner) return "only the person it is kept for decides it";
-    if (k.request.status !== "pending") return `the request is ${k.request.status}`;
+    if (k === null || !k.request.save || k.request.vault === PLAIN) return keyed("station.refused.request.gone");
+    if (lock.members.get(sub)?.email.toLowerCase() !== k.request.owner) return keyed("station.refused.request.notYours");
+    if (k.request.status !== "pending") return requestIs(k.request.status);
     const expired = this.#expireIfEnded(k.request);
     if (expired !== null) return expired;
     const vaultSnapshot = typeof d.vault === "string" ? this.#d.vaults.vaultSnapshot(lock.ws, d.vault) : null;
     const vault = vaultSnapshot?.value ?? null;
-    if (vault === null || !vault.members.includes(sub)) return "no such vault of theirs here";
+    if (vault === null || !vault.members.includes(sub)) return cause("no such vault of theirs here");
     const itemSnapshot = this.#d.vaults.itemSnapshot(lock.ws, vault.id, k.request.item);
     const item = itemSnapshot?.value ?? null;
-    if (item === null || item.deleted || item.listing?.name !== k.request.save.name) return "the item is not in that vault here: bring its copy first";
+    if (item === null || item.deleted || item.listing?.name !== k.request.save.name) return keyed("station.refused.vault.copyFirst");
     // Keeping it lets the chat that asked use it (its app's grant, sealed to this request's box): kept all the same if
     // that grant does not hold.
-    const prepared = d.grant === undefined ? "none sent" : this.keeper.prepareAccept(lock, vault, item, { ...k.request, vault: vault.id }, d.grant as Grant, sub);
-    let why: string | null = null;
+    const prepared = d.grant === undefined ? cause("none sent") : this.keeper.prepareAccept(lock, vault, item, { ...k.request, vault: vault.id }, d.grant as Grant, sub);
+    let why: Why | null = null;
     try {
       const settled = this.#settle(k.request, "granted", undefined, vault.id, (current) => {
         this.#checkVaultSnapshot(lock.ws, vault.id, item.id, vaultSnapshot!.body, itemSnapshot!.body);
-        why = typeof prepared === "string" ? prepared : prepared();
+        why = typeof prepared === "function" ? prepared() : prepared;
         if (why !== null && this.keeper.waiting(current.id)) this.keeper.drop(current.id);
       });
       if (!settled) return this.#decisionChanged(k.request);
-    } catch (error) { if (error instanceof Refused) return error.message; throw error; }
-    if (why !== null) log.warn("vault", "a kept secret's grant to its chat not taken", { why });
+    } catch (error) { if (error instanceof Refused) return whyOf(error); throw error; }
+    if (why !== null) log.warn("vault", "a kept secret's grant to its chat not taken", { why: (why as Why).text });
     return null;
   }
 
   /// POST vault/plain/saves: a secret asked to be kept, approved by whoever it is for (no security mode): written into
   /// the plain library here; one they type in, with its `fields` as their app sent them. The item as written, or why not.
-  savedPlain(ws: string, lock: LockState | null, email: string, d: { request?: unknown; fields?: unknown }): PlainItem | string {
+  savedPlainWhy(ws: string, lock: LockState | null, email: string, d: { request?: unknown; fields?: unknown }): PlainItem | Why {
     const k = typeof d?.request === "string" ? this.#kept(ws, d.request) : null;
-    if (k === null || !k.request.save || k.request.vault !== PLAIN) return "no such request to keep a secret";
-    if (k.request.owner !== email.toLowerCase()) return "only the person it is kept for decides it";
-    if (lock !== null) return "secrets now go into the encrypted vault";
-    if (k.request.status !== "pending") return `the request is ${k.request.status}`;
+    if (k === null || !k.request.save || k.request.vault !== PLAIN) return keyed("station.refused.request.gone");
+    if (k.request.owner !== email.toLowerCase()) return keyed("station.refused.request.notYours");
+    if (lock !== null) return keyed("station.refused.vault.nowEncrypted");
+    if (k.request.status !== "pending") return requestIs(k.request.status);
     const expired = this.#expireIfEnded(k.request);
     if (expired !== null) return expired;
     const s = k.request.save;
     const fields = s.typed ? typedFields(s.kind, d.fields) : this.#unsaved.get(k.request.id);
-    if (fields === undefined) return s.typed ? "this secret is typed in on its card, and sent with its fields (an app from before that cannot: update it)" : "the secret is gone (the station restarted): the agent asks again";
+    if (fields === undefined) return s.typed ? cause("this secret is typed in on its card, and sent with its fields (an app from before that cannot: update it)") : keyed("station.refused.request.lostOnRestart");
     const next: PlainItem = {
       ws, id: k.request.item, owner: k.request.owner!, version: 0, kind: s.kind, name: s.name, fields, notes: s.about ?? "",
       listing: { name: s.name, kind: s.kind, modes: s.modes, hosts: s.hosts, ...(s.env ? { env: s.env } : {}), ...(s.about ? { about: s.about } : {}) }, at: Math.floor(this.#d.now() / 1000),
     };
-    if (this.#d.plain.item(ws, next.id) !== null) return "the item is there already";
+    if (this.#d.plain.item(ws, next.id) !== null) return keyed("station.refused.vault.itemExists");
     const why = plainOk(null, next, next.owner);
-    if (why !== null) return why;
-    let held: string | null = null;
+    if (why !== null) return cause(why);
+    let held: Why | null = null;
     try {
       const settled = this.#settle(k.request, "granted", undefined, undefined, (current) => {
-        if (this.#d.plain.item(ws, next.id) !== null) throw new Refused("the item is there already");
+        if (this.#d.plain.item(ws, next.id) !== null) throw thrown(Refused, keyed("station.refused.vault.itemExists"));
         this.#d.plain.put(next);
         // Keeping it lets the chat that asked use it, for as long as the person's items are given.
         const lasts = this.#d.plain.lasts(ws, next.owner)?.lasts ?? null;
@@ -2457,8 +2460,8 @@ export class Secrets {
         held = this.keeper.hold(current, { scope, hosts: hosted(s.modes[0]!) ? s.hosts : [], listing: next.listing!, lasts, ...(scope === "hour" ? { timeout: { kind: "idle" as const, seconds: 3600 } } : {}) }, { kind: s.kind, name: s.name, fields });
       });
       if (!settled) return this.#decisionChanged(k.request);
-    } catch (error) { if (error instanceof Refused) return error.message; throw error; }
-    if (held !== null) log.warn("vault", "a kept secret's grant to its chat not held", { why: held });
+    } catch (error) { if (error instanceof Refused) return whyOf(error); throw error; }
+    if (held !== null) log.warn("vault", "a kept secret's grant to its chat not held", { why: (held as Why).text });
     return this.#d.plain.item(ws, next.id)!;
   }
 
@@ -2546,15 +2549,15 @@ export class Secrets {
     return true;
   }
 
-  #decisionChanged(r: Request): string {
+  #decisionChanged(r: Request): Why {
     const current = this.#kept(r.ws, r.id);
-    return current === null ? "no such request" : current.request.status === "pending" ? "the request changed; try again" : `the request is ${current.request.status}`;
+    return current === null ? keyed("station.refused.request.gone") : current.request.status === "pending" ? keyed("station.refused.request.changed") : requestIs(current.request.status);
   }
 
   #checkVaultSnapshot(ws: string, vault: string, item: string, vaultBody: string, itemBody: string): void {
     const currentVault = this.#d.db.prepare("SELECT 1 FROM vaults WHERE ws=? AND id=? AND body=?").get(ws, vault, vaultBody);
     const currentItem = this.#d.db.prepare("SELECT 1 FROM vault_items WHERE ws=? AND vault=? AND id=? AND body=?").get(ws, vault, item, itemBody);
-    if (currentVault === undefined || currentItem === undefined) throw new Refused("the request's vault or item changed; try again");
+    if (currentVault === undefined || currentItem === undefined) throw thrown(Refused, keyed("station.refused.vault.itemChanged"));
   }
 
   /// A sign-in granted: put into the chat's browser while the grant lasts.
@@ -2677,103 +2680,103 @@ export class Secrets {
   }
 
   /// POST vault/grants: `grant`, sent by `sub`'s app; why it is refused, or null.
-  grant(lock: LockState, sub: string, grant: Grant): string | null {
+  grantWhy(lock: LockState, sub: string, grant: Grant): Why | null {
     const k = typeof grant?.request === "string" ? this.#kept(lock.ws, grant.request) : null;
-    if (k === null) return "no such request";
-    if (k.request.save) return "a secret to keep is approved by POST vault/saves";
-    if (k.request.browse !== undefined) return "a browse request is approved by POST vault/browses";
-    if (k.request.describe) return "a request to rename an item grants nothing: it is approved by POST vault/described";
-    if (k.request.remove) return "a request to delete an item grants nothing: it is approved by POST vault/removed";
-    if (k.request.status !== "pending") return `the request is ${k.request.status}`;
+    if (k === null) return keyed("station.refused.request.gone");
+    if (k.request.save) return cause("a secret to keep is approved by POST vault/saves");
+    if (k.request.browse !== undefined) return cause("a browse request is approved by POST vault/browses");
+    if (k.request.describe) return cause("a request to rename an item grants nothing: it is approved by POST vault/described");
+    if (k.request.remove) return cause("a request to delete an item grants nothing: it is approved by POST vault/removed");
+    if (k.request.status !== "pending") return requestIs(k.request.status);
     if (k.request.cross !== undefined) {
-      if (lock.members.get(sub)?.email?.toLowerCase() !== k.request.owner) return "only the owner decides cross-workspace secret requests";
+      if (lock.members.get(sub)?.email?.toLowerCase() !== k.request.owner) return keyed("station.refused.request.notYours");
       const expired = this.#expireIfEnded(k.request);
       if (expired !== null) return expired;
       const entry = this.#crossListing(lock.ws, k.request.session, k.request.item, k.request.owner);
       if (entry === null || entry.sourceWs !== k.request.cross.workspace || entry.vault !== k.request.vault) {
-        return "the cross-workspace secret is no longer listed for this chat";
+        return keyed("station.refused.vault.crossGone");
       }
       const prepared = this.keeper.prepareAcceptCross(lock, entry, k.request, grant, sub);
-      if (typeof prepared === "string") return prepared;
+      if (typeof prepared !== "function") return prepared;
       try {
         const settled = this.#settle(k.request, "granted", grant.scope, undefined, () => {
           const still = this.#crossListing(lock.ws, k.request.session, k.request.item, k.request.owner);
           if (still === null || still.sourceWs !== k.request.cross!.workspace || still.vault !== k.request.vault) {
-            throw new Refused("the cross-workspace secret is no longer listed for this chat");
+            throw thrown(Refused, keyed("station.refused.vault.crossGone"));
           }
           const why = prepared();
-          if (why !== null) throw new Refused(why);
+          if (why !== null) throw thrown(Refused, why);
         });
         if (!settled) return this.#decisionChanged(k.request);
-      } catch (error) { if (error instanceof Refused) return error.message; throw error; }
+      } catch (error) { if (error instanceof Refused) return whyOf(error); throw error; }
       return null;
     }
     const vaultSnapshot = this.#d.vaults.vaultSnapshot(lock.ws, k.request.vault);
     const itemSnapshot = this.#d.vaults.itemSnapshot(lock.ws, k.request.vault, k.request.item);
     const vault = vaultSnapshot?.value ?? null, item = itemSnapshot?.value ?? null;
-    if (vault === null || item === null) return "the request's vault or item is gone";
-    if (!vault.members.includes(sub)) return "only the vault's members decide its requests";
+    if (vault === null || item === null) return keyed("station.refused.vault.itemGone");
+    if (!vault.members.includes(sub)) return keyed("station.refused.request.notYours");
     const expired = this.#expireIfEnded(k.request);
     if (expired !== null) return expired;
     const prepared = this.keeper.prepareAccept(lock, vault, item, k.request, grant, sub);
-    if (typeof prepared === "string") return prepared;
+    if (typeof prepared !== "function") return prepared;
     try {
       const settled = this.#settle(k.request, "granted", grant.scope, undefined, () => {
         this.#checkVaultSnapshot(lock.ws, vault.id, item.id, vaultSnapshot!.body, itemSnapshot!.body);
         const why = prepared();
-        if (why !== null) throw new Refused(why);
+        if (why !== null) throw thrown(Refused, why);
       });
       if (!settled) return this.#decisionChanged(k.request);
-    } catch (error) { if (error instanceof Refused) return error.message; throw error; }
+    } catch (error) { if (error instanceof Refused) return whyOf(error); throw error; }
     return null;
   }
 
   /// POST vault/plain/grants: the plain library's request `request` granted by `email` (its item's owner) for `scope`;
   /// why it is refused, or null. Security mode on, nothing of the plain library is given out (it is moved into a vault).
-  grantPlain(ws: string, lock: LockState | null, email: string, d: { request?: unknown; scope?: unknown; timeout?: unknown }): string | null {
+  grantPlainWhy(ws: string, lock: LockState | null, email: string, d: { request?: unknown; scope?: unknown; timeout?: unknown }): Why | null {
     const k = typeof d?.request === "string" ? this.#kept(ws, d.request) : null;
-    if (k === null || k.request.vault !== PLAIN) return "no such request of the plain library";
-    if (k.request.save) return "a secret to keep is approved by POST vault/plain/saves";
-    if (k.request.describe) return "a request to rename an item grants nothing: it is approved by POST vault/plain/described";
-    if (k.request.remove) return "a request to delete an item grants nothing: it is approved by POST vault/plain/removed";
-    if (k.request.status !== "pending") return `the request is ${k.request.status}`;
-    if (k.request.owner !== email.toLowerCase()) return "only the item's owner decides its requests";
-    if (lock !== null) return "plain-library secrets are moved into the encrypted vault, not given out";
+    if (k === null || k.request.vault !== PLAIN) return keyed("station.refused.request.gone");
+    if (k.request.save) return cause("a secret to keep is approved by POST vault/plain/saves");
+    if (k.request.describe) return cause("a request to rename an item grants nothing: it is approved by POST vault/plain/described");
+    if (k.request.remove) return cause("a request to delete an item grants nothing: it is approved by POST vault/plain/removed");
+    if (k.request.status !== "pending") return requestIs(k.request.status);
+    if (k.request.owner !== email.toLowerCase()) return keyed("station.refused.request.notYours");
+    if (lock !== null) return keyed("station.refused.vault.nowEncrypted");
     const expired = this.#expireIfEnded(k.request);
     if (expired !== null) return expired;
     const itemSnapshot = this.#d.plain.itemSnapshot(ws, k.request.item);
     const item = itemSnapshot?.value ?? null;
-    if (item === null || item.deleted || item.listing === undefined) return "the item is gone, or not one agents may ask for";
+    if (item === null || item.deleted || item.listing === undefined) return keyed("station.refused.vault.itemGone");
     const hosts = hosted(k.request.mode) ? (k.request.hosts ?? item.listing.hosts) : [];
     const timeout = d.timeout as { kind: "idle" | "fixed"; seconds: number } | undefined;
     try {
       const settled = this.#settle(k.request, "granted", d.scope as Scope, undefined, (current) => {
         if (this.#d.db.prepare("SELECT 1 FROM vault_plain WHERE ws=? AND id=? AND body=?").get(ws, item.id, itemSnapshot!.body) === undefined)
-          throw new Refused("the item changed; try again");
+          throw thrown(Refused, keyed("station.refused.vault.itemChanged"));
         const why = this.keeper.hold(current, { scope: d.scope as Scope, hosts, listing: item.listing!, lasts: this.#lastsOf(current, item.listing!), ...(timeout === undefined ? {} : { timeout }) }, { kind: item.kind, name: item.name, fields: item.fields });
-        if (why !== null) throw new Refused(why);
+        if (why !== null) throw thrown(Refused, why);
       });
       if (!settled) return this.#decisionChanged(k.request);
-    } catch (error) { if (error instanceof Refused) return error.message; throw error; }
+    } catch (error) { if (error instanceof Refused) return whyOf(error); throw error; }
     return null;
   }
 
   /// POST vault/plain/denials: the plain library's request turned down by its item's owner.
-  denyPlain(ws: string, email: string, d: { request?: unknown }): string | null {
+  denyPlainWhy(ws: string, email: string, d: { request?: unknown }): Why | null {
     const k = typeof d?.request === "string" ? this.#kept(ws, d.request) : null;
-    if (k === null || k.request.vault !== PLAIN) return "no such request of the plain library";
-    if (k.request.owner !== email.toLowerCase()) return "only the item's owner decides its requests";
-    if (k.request.status !== "pending") return `the request is ${k.request.status}`;
+    if (k === null || k.request.vault !== PLAIN) return keyed("station.refused.request.gone");
+    if (k.request.owner !== email.toLowerCase()) return keyed("station.refused.request.notYours");
+    if (k.request.status !== "pending") return requestIs(k.request.status);
     if (!this.#settle(k.request, "denied")) return this.#decisionChanged(k.request);
     return null;
   }
 
   /// POST vault/denials: `deny`, sent by `sub`'s app; why it is refused, or null.
-  deny(lock: LockState, sub: string, deny: Deny, email?: string): string | null {
+  denyWhy(lock: LockState, sub: string, deny: Deny, email?: string): Why | null {
     const d = deny as any;
     const k = typeof d?.request === "string" ? this.#kept(lock.ws, d.request) : null;
-    if (k === null) return "no such request";
-    if (d.v !== 1 || d.ws !== lock.ws) return "a refusal is {v: 1, ws, request, at, sig} of this workspace";
+    if (k === null) return keyed("station.refused.request.gone");
+    if (d.v !== 1 || d.ws !== lock.ws) return cause("a refusal is {v: 1, ws, request, at, sig} of this workspace");
     const by = typeof d.sig?.key === "string" ? signersOf(lock, d.sig.key) : [];
     const ownerOnly = Boolean(k.request.save) || k.request.browse !== undefined || k.request.cross !== undefined;
     const reqOwner = typeof k.request.owner === "string" ? k.request.owner.toLowerCase() : "";
@@ -2782,21 +2785,21 @@ export class Secrets {
       // Security mode off (personal locks): whoever it is kept for may turn down a save/browse/cross request from
       // any of their signed-in app devices, even before this device joins their personal lock. Refusing never reads
       // or writes secrets or alters locks; the refusal signature is still verified and may never use another member's key.
-      if (reqOwner === "" || callerEmail !== reqOwner) return "only the person it is kept for decides it";
-      if (by.length > 0 && !by.some((s) => s.sub === sub)) return "a refusal is signed by one of their devices in the lock";
+      if (reqOwner === "" || callerEmail !== reqOwner) return keyed("station.refused.request.notYours");
+      if (by.length > 0 && !by.some((s) => s.sub === sub)) return cause("a refusal is signed by one of their devices in the lock");
     } else if (ownerOnly) {
       // Security mode on: its owner's to turn down, from one of their devices in the lock.
-      if (reqOwner === "" || lock.members.get(sub)?.email.toLowerCase() !== reqOwner) return "only the person it is kept for decides it";
-      if (!by.some((s) => s.sub === sub)) return "a refusal is signed by one of their devices in the lock";
+      if (reqOwner === "" || lock.members.get(sub)?.email.toLowerCase() !== reqOwner) return keyed("station.refused.request.notYours");
+      if (!by.some((s) => s.sub === sub)) return cause("a refusal is signed by one of their devices in the lock");
     } else {
       const vault = this.#d.vaults.vault(lock.ws, k.request.vault);
-      if (vault === null || !vault.members.includes(sub)) return "only the vault's members decide its requests";
+      if (vault === null || !vault.members.includes(sub)) return keyed("station.refused.request.notYours");
       if (by.length > 0 ? !by.some((s) => vault.members.includes(s.sub)) : lock.genesis !== "") {
-        return "a refusal is signed by a vault member's device in the lock";
+        return cause("a refusal is signed by a vault member's device in the lock");
       }
     }
-    if (!signedOk(d, TAG.deny)) return "the refusal's signature is invalid";
-    if (k.request.status !== "pending") return `the request is ${k.request.status}`;
+    if (!signedOk(d, TAG.deny)) return cause("the refusal's signature is invalid");
+    if (k.request.status !== "pending") return requestIs(k.request.status);
     if (!this.#settle(k.request, "denied")) return this.#decisionChanged(k.request);
     return null;
   }

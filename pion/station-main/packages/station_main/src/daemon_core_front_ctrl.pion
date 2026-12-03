@@ -228,11 +228,11 @@ fn DaemonLoop::on_front_ctrl_read_done(self : DaemonLoop, owner_id : Int, kind :
                                                   }
                                                 }
                                               }
-                                              StreamStartAction::Reject(e) => {
+                                              StreamStartAction::Reject(e, code) => {
                                                 pfs.rpc_dispatched = true
                                                 dispatched_now = true
                                                 front_streams.remove(psock)
-                                                let err_b = station_mesh::encode_peer_answer_err(e, v2_bytes)
+                                                let err_b = station_mesh::encode_peer_answer_err_coded(e, code, v2_bytes)
                                                 self.write_peer_reply_to_stream(psock, err_b, None, v2_bytes, true)
                                               }
                                               StreamStartAction::BufferBinary(max_b) => {

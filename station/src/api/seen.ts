@@ -1,6 +1,7 @@
 // What of the station's chats a viewer sees: those of their own workspace. A request that names
 // a session, a chat or a job of another workspace is answered as one naming what is not there.
-import { percentDecode } from "./request.ts";
+import { type Answer, codedError, genericError, percentDecode } from "./request.ts";
+import type { Lang } from "../ops/i18n.ts";
 import type { ScreenSource } from "../screens/source.ts";
 import { type InWorkspace, handedWs, sees, seesMissing } from "../store/rows.ts";
 import type { Store } from "../store/store.ts";
@@ -79,6 +80,13 @@ export function elsewhere(store: Store, path: string, viewer: InWorkspace): stri
     default:
       return jobSeen(store, viewer, id) ? null : `no job ${id}`;
   }
+}
+
+/// The 404 `elsewhere`'s message for `path` is answered with: the chat's gone key's words in `lang` (a job's path: the
+/// generic code, its message the cause).
+export function notHere(lang: Lang, message: string, path: string): Answer {
+  const kind = NAMED.exec(path)?.[1];
+  return kind === "sessions" || kind === "threads" ? codedError(lang, 404, "station.refused.chat.gone") : genericError(404, message);
 }
 
 /// Where a chat a write's path names went (replica/handover.ts), for a viewer it is not seen by here: one of its sessions

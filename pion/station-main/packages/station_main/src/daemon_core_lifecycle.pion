@@ -335,9 +335,9 @@ pub fn authenticate_peer_rpc(
   env : station_mesh::PeerRequestEnvelope,
   hears_outside : Bool = false,
   has_mesh_directory : Bool = false,
-) -> Result[station_mesh::PeerRouteTarget, String] {
+) -> Result[station_mesh::PeerRouteTarget, station_mesh::PeerRefusal] {
   if remote_id.length() == 0 {
-    return Err("peer identity missing")
+    return Err(station_mesh::peer_refusal("peer identity missing"))
   }
   station_mesh::route_incoming_peer(roster, remote_id, env, hears_outside, has_mesh_directory)
 }
@@ -350,12 +350,15 @@ pub fn parse_and_authenticate_peer_line(
   roster : station_mesh::CloudRoster,
   hears_outside : Bool = false,
   has_mesh_directory : Bool = false,
-) -> Result[PeerAuthInfo, String] {
+) -> Result[PeerAuthInfo, station_mesh::PeerRefusal] {
   let parsed = match base_codec::json_parse(line) {
     base_codec::JsonParseResult::Ok(j) => j
-    base_codec::JsonParseResult::Err(e) => return Err("invalid peer json: " + e)
+    base_codec::JsonParseResult::Err(e) => return Err(station_mesh::peer_refusal("invalid peer json: " + e))
   }
-  let env = station_mesh::decode_peer_request(parsed)?
+  let env = match station_mesh::decode_peer_request(parsed) {
+    Ok(env) => env
+    Err(e) => return Err(station_mesh::peer_refusal(e))
+  }
   match authenticate_peer_rpc(roster, remote_id, env, hears_outside=hears_outside, has_mesh_directory=has_mesh_directory) {
     Ok(route) => Ok(PeerAuthInfo::{ remote_id: remote_id, alpn: alpn, route: route, env: env })
     Err(e) => Err(e)

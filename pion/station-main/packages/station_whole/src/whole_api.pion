@@ -32,9 +32,9 @@ import "station_common"
 
 fn config_error_to_api_error(e : station_ops::ConfigError) -> station_api::ApiError {
   match e {
-    station_ops::ConfigError::InvalidJson(inv) => api_bad(inv.message)
-    station_ops::ConfigError::CheckFailed(msg) => api_bad(msg)
-    station_ops::ConfigError::Io(fs_err) => api_internal(station_ops::fs_err_msg(fs_err))
+    station_ops::ConfigError::InvalidJson(inv) => station_api::ApiError::generic(400, inv.message)
+    station_ops::ConfigError::CheckFailed(msg) => station_api::ApiError::generic(400, msg)
+    station_ops::ConfigError::Io(fs_err) => station_api::ApiError::generic(500, station_ops::fs_err_msg(fs_err))
   }
 }
 
@@ -57,24 +57,24 @@ pub fn handle_accounts_runtimes_put_with(
   let ops_lang = api_lang_to_ops(lang)
   let is_manager = viewer.role == "owner" || viewer.role == "admin"
   if !is_manager {
-    return Err(api_forbid(station_ops::tr(ops_lang, "station.runtimes.managersOnly")))
+    return Err(station_api::ApiError::refused_in(403, ops_lang, "station.runtimes.managersOnly"))
   }
   let rt_opt = station_common::json_str_field(body, "runtime")
   let en_opt = station_common::json_bool_field(body, "enabled")
   let (rt, en) = match (rt_opt, en_opt) {
     (Some(r), Some(b)) => (r, b)
-    _ => return Err(api_bad(station_ops::tr(ops_lang, "station.runtimes.badSettings")))
+    _ => return Err(station_api::ApiError::refused_in(400, ops_lang, "station.runtimes.badSettings"))
   }
   // Validate runtime name before touching config file.
   match station_drivers::apply_disabled_runtime_toggle([], rt, en) {
     Ok(_) => ()
-    Err(_) => return Err(api_bad(station_ops::tr(ops_lang, "station.runtimes.badSettings")))
+    Err(_) => return Err(station_api::ApiError::refused_in(400, ops_lang, "station.runtimes.badSettings"))
   }
   let cfg = match cfg_opt {
     Some(c) => c
     None => match cfg_open_err {
       Some(err) => return Err(config_error_to_api_error(err))
-      None => return Err(api_internal("config file is not configured"))
+      None => return Err(station_api::ApiError::generic(500, "config file is not configured"))
     }
   }
   // Fail closed on unreadable or malformed disk config BEFORE attempting any write
@@ -85,11 +85,11 @@ pub fn handle_accounts_runtimes_put_with(
     Err(e) => return Err(config_error_to_api_error(station_ops::ConfigError::Io(e)))
   }
   match cfg.reload_now() { Ok(_) => (), Err(e) => return Err(config_error_to_api_error(e)) }
-  match cfg.invalid { Some(inv) => return Err(api_bad(inv.message)), None => () }
+  match cfg.invalid { Some(inv) => return Err(station_api::ApiError::generic(400, inv.message)), None => () }
   // Reject non-object root JSON so we never wipe a non-object config file.
   match cfg.value {
     base_codec::Json::Obj(_) => ()
-    _ => return Err(api_bad("config.json root must be a JSON object"))
+    _ => return Err(station_api::ApiError::generic(400, "config.json root must be a JSON object"))
   }
   let mut applied_next : Array[String] = []
   let written = match cfg.update(fn(raw : base_codec::Json) -> base_codec::Json {
@@ -141,14 +141,14 @@ pub fn handle_hub_session_create_with(
     } else {
       let raw_id = match (agents.random_bytes_fn)(5) {
         Ok(b) => crypto::bytes_to_hex(b)
-        Err(e) => return Err(api_internal("CSPRNG failed: " + e))
+        Err(e) => return Err(station_api::ApiError::generic(500, "CSPRNG failed: " + e))
       }
       ps_format_chat_session_key(raw_id)
     }
     None => {
       let raw_id = match (agents.random_bytes_fn)(5) {
         Ok(b) => crypto::bytes_to_hex(b)
-        Err(e) => return Err(api_internal("CSPRNG failed: " + e))
+        Err(e) => return Err(station_api::ApiError::generic(500, "CSPRNG failed: " + e))
       }
       ps_format_chat_session_key(raw_id)
     }
@@ -168,9 +168,9 @@ pub fn handle_hub_session_create_with(
     Some(w) => if w.length() > 0 { w } else { agents.config.data_dir }
     None => agents.config.data_dir
   }
-  match agents.check_runtime_enabled_tr(runtime, lang=api_lang_to_ops(req.lang)) {
-    Ok(_) => ()
-    Err(msg) => return Err(api_bad(msg))
+  match agents.runtime_disabled_refusal(runtime, api_lang_to_ops(req.lang)) {
+    Some(e) => return Err(e)
+    None => ()
   }
   let profile = match agents.resolve_profile_for_create(
     requested_profile,
@@ -182,7 +182,10 @@ pub fn handle_hub_session_create_with(
     allowed_models=allowed_models,
   ) {
     Ok(p) => p
-    Err(msg) => return Err(api_bad(msg))
+    Err(r) => return Err(match r.key {
+      Some(key) => station_api::ApiError::refused(400, req.lang, key, args=r.args)
+      None => station_api::ApiError::generic(400, r.cause)
+    })
   }
   match create_fn(key, connect, title, runtime, profile, model, workspace_dir) {
     Ok((_, tid)) => Ok(
@@ -191,7 +194,7 @@ pub fn handle_hub_session_create_with(
         ("thread", base_codec::json_int64(tid)),
       ]),
     )
-    Err(e) => Err(api_internal(e))
+    Err(e) => Err(station_api::ApiError::generic(500, e))
   }
 }
 
@@ -696,16 +699,6 @@ fn drive_entry_to_json(e : station_screens::DriveEntry) -> base_codec::Json {
     ("mtime", base_codec::json_int64(e.mtime)),
     ("mime", base_codec::json_str(e.mime)),
   ])
-}
-
-fn drive_error_response(e : station_screens::DriveError) -> station_http::HttpResponse {
-  let status = station_screens::drive_code_status(e.code)
-  let fields : Array[(String, base_codec::Json)] = [
-    ("error", base_codec::json_str(e.message)),
-    ("code", base_codec::json_str(drive_code_str(e.code))),
-  ]
-  jpush_opt_i64(fields, "have", e.have)
-  station_api::json_status(status, base_codec::json_obj(fields))
 }
 
 struct WholeSkillsContext {
@@ -1390,9 +1383,9 @@ pub fn WholeApi::new(
     req : station_api::ApiRequest,
     args : base_codec::Json,
   ) -> Result[base_codec::Json, station_api::ApiError] {
-    let _ = match whole_store.require_open() {
+    let _ = match whole_store.require_open_api() {
       Ok(s) => s
-      Err(e) => return Err(api_unavail(e))
+      Err(e) => return Err(e)
     }
     if op == "chats" {
       return (runtime_port.readops.read_chats)(req)
@@ -1403,7 +1396,7 @@ pub fn WholeApi::new(
     if op == "session" {
       let key = match station_common::json_str_field(args, "key") {
         Some(v) => v
-        None => return Err(api_bad("missing key"))
+        None => return Err(station_api::ApiError::generic(400, "missing key"))
       }
       return (runtime_port.readops.read_session)(req, key)
     }
@@ -1413,21 +1406,21 @@ pub fn WholeApi::new(
     if op == "thread" {
       let id_s = match station_common::json_str_field(args, "id") {
         Some(v) => v
-        None => return Err(api_bad("missing thread id"))
+        None => return Err(station_api::ApiError::generic(400, "missing thread id"))
       }
       return (runtime_port.readops.read_thread)(req, id_s)
     }
     if op == "thread.entries" {
       let id_s = match station_common::json_str_field(args, "id") {
         Some(v) => v
-        None => return Err(api_bad("missing thread id"))
+        None => return Err(station_api::ApiError::generic(400, "missing thread id"))
       }
       let tid = match base_codec::parse_int64_str(id_s) {
         Some(n) => n
-        None => return Err(api_not_found("unknown thread " + id_s))
+        None => return Err(station_api::ApiError::refused(404, req.lang, "station.refused.chat.gone"))
       }
       if !station_api::thread_seen(seen_store, req.viewer, tid.to_int()) {
-        return Err(api_not_found("unknown thread " + id_s))
+        return Err(station_api::ApiError::refused(404, req.lang, "station.refused.chat.gone"))
       }
       return (runtime_port.readops.read_thread_entries)(req, id_s)
     }
@@ -1437,16 +1430,16 @@ pub fn WholeApi::new(
     if op == "job" {
       let id = match station_common::json_str_field(args, "id") {
         Some(v) => v
-        None => return Err(api_bad("missing job id"))
+        None => return Err(station_api::ApiError::generic(400, "missing job id"))
       }
       match agents.jobs.get(id) {
         Some(rec) => {
           if !station_api::session_seen(seen_store, req.viewer, rec.session) {
-            return Err(api_not_found("no job " + id))
+            return Err(station_api::ApiError::generic(404, "no job " + id))
           }
           return Ok(rec.to_json())
         }
-        None => return Err(api_not_found("no job " + id))
+        None => return Err(station_api::ApiError::generic(404, "no job " + id))
       }
     }
     if op == "skills" {
@@ -1481,21 +1474,21 @@ pub fn WholeApi::new(
       return Ok(listed.to_json())
     }
     if op == "session.skills" {
-      let st = match whole_store.require_open() {
+      let st = match whole_store.require_open_api() {
         Ok(s) => s
-        Err(e) => return Err(api_unavail(e))
+        Err(e) => return Err(e)
       }
       let key = match station_common::json_str_field(args, "key") {
         Some(v) => v
-        None => return Err(api_bad("missing session key"))
+        None => return Err(station_api::ApiError::generic(400, "missing session key"))
       }
       let row = match st.get_session(key) {
         Ok(Some(r)) => r
-        Ok(None) => return Err(api_not_found("unknown session " + key))
-        Err(e) => return Err(api_internal(e.message))
+        Ok(None) => return Err(station_api::ApiError::refused(404, req.lang, "station.refused.chat.gone"))
+        Err(e) => return Err(station_api::ApiError::generic(500, e.message))
       }
       if !station_api::sees_workspace(req.viewer, row.ws) {
-        return Err(api_not_found("unknown session " + key))
+        return Err(station_api::ApiError::refused(404, req.lang, "station.refused.chat.gone"))
       }
       let skill_fs = build_whole_skill_fs(agents)
       let has_custom_cwd = match row.cwd {
@@ -1556,7 +1549,7 @@ pub fn WholeApi::new(
       Some(res) => return res
       None => ()
     }
-    Err(api_not_found("unsupported read op: " + op))
+    Err(station_api::ApiError::generic(404, "unsupported read op: " + op))
   }
 
   let call_op = fn(
@@ -1568,15 +1561,15 @@ pub fn WholeApi::new(
     let now_ms = request_now_cell[0]
     if op == "devices.add" || op == "devices.list" {
       let name = station_common::json_str_field(read_config_raw(config_file), "name").unwrap_or(station_id_str)
-      return devices_admin_op(whole_store, events, op, req.viewer, body, station_id_str, name, host_shim::wall_ms())
+      return devices_admin_op(whole_store, events, op, req.viewer, body, station_id_str, name, host_shim::wall_ms(), lang=req.lang)
     }
     if op == "projects.info.get" {
-      let st = match whole_store.require_open() {
+      let st = match whole_store.require_open_api() {
         Ok(s) => s
-        Err(e) => return Err(api_unavail(e))
+        Err(e) => return Err(e)
       }
       let cfg_override = match config_file { Some(cf) => Some(cf.path), None => None }
-      let jsonl_entries : Array[station_api::ProjectInfoEntry] = match read_workspace_projects_jsonl(agents.jobs.fs, agents.config.data_dir, req.viewer, config_path_override=cfg_override) {
+      let jsonl_entries : Array[station_api::ProjectInfoEntry] = match read_workspace_projects_jsonl(agents.jobs.fs, agents.config.data_dir, req.viewer, lang=req.lang, config_path_override=cfg_override) {
         Ok((_, parsed)) => parsed.entries
         Err(_) => []
       }
@@ -1635,7 +1628,7 @@ pub fn WholeApi::new(
           }
           return Ok(base_codec::json_obj([("projects", base_codec::json_arr(projs))]))
         }
-        Err(e) => return Err(api_internal(e.message))
+        Err(e) => return Err(station_api::ApiError::generic(500, e.message))
       }
     }
     if op == "hub.upload" {
@@ -1650,7 +1643,7 @@ pub fn WholeApi::new(
         disk_free_fn=station_ops::disk_free,
       ) {
         Ok(item) => return Ok(item.to_json())
-        Err((code, msg)) => return Err(station_api::ApiError::new(code, msg))
+        Err((code, msg)) => return Err(upload_refusal(code, msg, req.lang))
       }
     }
     if op == "hub.upload.parts" {
@@ -1662,16 +1655,16 @@ pub fn WholeApi::new(
       let size = match req.param("size") {
         Some(s) => match base_codec::parse_int64_str(s) {
           Some(v) => v
-          None => return Err(api_bad("invalid upload size or offset"))
+          None => return Err(station_api::ApiError::generic(400, "invalid upload size or offset"))
         }
-        None => return Err(api_bad("invalid upload size or offset"))
+        None => return Err(station_api::ApiError::generic(400, "invalid upload size or offset"))
       }
       let offset = match req.param("offset") {
         Some(s) => match base_codec::parse_int64_str(s) {
           Some(v) => v
-          None => return Err(api_bad("invalid upload size or offset"))
+          None => return Err(station_api::ApiError::generic(400, "invalid upload size or offset"))
         }
-        None => return Err(api_bad("invalid upload size or offset"))
+        None => return Err(station_api::ApiError::generic(400, "invalid upload size or offset"))
       }
       let sha256_opt = match req.param("sha256") {
         Some(s) => if s.length() > 0 { Some(s) } else { None }
@@ -1692,17 +1685,17 @@ pub fn WholeApi::new(
         disk_free_fn=station_ops::disk_free,
       ) {
         Ok(j) => return Ok(j)
-        Err((code, msg)) => return Err(station_api::ApiError::new(code, msg))
+        Err((code, msg)) => return Err(upload_refusal(code, msg, req.lang))
       }
     }
     if op == "hub.thread.messages" && params.length() >= 1 {
-      let st = match whole_store.require_open() {
+      let st = match whole_store.require_open_api() {
         Ok(s) => s
-        Err(e) => return Err(api_unavail(e))
+        Err(e) => return Err(e)
       }
       let tid = match base_codec::parse_int64_str(params[0]) {
         Some(n) => n
-        None => return Err(api_not_found("unknown thread " + params[0]))
+        None => return Err(station_api::ApiError::refused(404, req.lang, "station.refused.chat.gone"))
       }
       let text = jstr_trim(body, "text")
       // Query real active member sessions of this thread as delivery recipients (ordered so
@@ -1729,7 +1722,7 @@ pub fn WholeApi::new(
             }
           }
         }
-        Err(e) => return Err(api_internal("lookup recipients failed: " + e.message))
+        Err(e) => return Err(station_api::ApiError::generic(500, "lookup recipients failed: " + e.message))
       }
       let parsed_attachments = match resolve_hub_message_attachments(
         agents.jobs.fs,
@@ -1738,12 +1731,12 @@ pub fn WholeApi::new(
         base_codec::json_get(body, "attachments"),
       ) {
         Ok(xs) => xs
-        Err(msg) => return Err(api_bad(msg))
+        Err(msg) => return Err(attachment_refusal(msg, req.lang))
       }
       let parsed_quotes = parse_quotes_from_json(base_codec::json_get(body, "quotes"))
       let client_opt = clean_client_tag(station_common::json_str_field(body, "client"))
       if text.trim().length() == 0 && parsed_attachments.length() == 0 && parsed_quotes.length() == 0 {
-        return Err(api_bad("text is required"))
+        return Err(station_api::ApiError::generic(400, "text is required"))
       }
       let att_json_arr = attachments_to_json(parsed_attachments)
       let att_json_str = attachments_to_opt_json_str(parsed_attachments)
@@ -1808,22 +1801,22 @@ pub fn WholeApi::new(
             ]),
           )
         }
-        Err(e) => return Err(api_internal(e.message))
+        Err(e) => return Err(station_api::ApiError::generic(500, e.message))
       }
     }
     if op == "projects.thread.classification" && params.length() >= 1 {
-      let st = match whole_store.require_open() {
+      let st = match whole_store.require_open_api() {
         Ok(s) => s
-        Err(e) => return Err(api_unavail(e))
+        Err(e) => return Err(e)
       }
       let tid = match base_codec::parse_int64_str(params[0]) {
         Some(n) => n
-        None => return Err(api_not_found("unknown thread " + params[0]))
+        None => return Err(station_api::ApiError::refused(404, req.lang, "station.refused.chat.gone"))
       }
       let proj_opt = match station_common::json_str_field(body, "project") {
         Some(raw_p) => match station_api::normalize_project_name(raw_p) {
           Ok(clean) => Some(clean)
-          Err(e) => return Err(api_bad(e))
+          Err(e) => return Err(station_api::project_refusal(400, req.lang, e))
         }
         None => None
       }
@@ -1835,7 +1828,7 @@ pub fn WholeApi::new(
             ("thread", base_codec::json_int64(tid)),
           ]),
         )
-        Err(e) => return Err(api_internal(e.message))
+        Err(e) => return Err(station_api::ApiError::generic(500, e.message))
       }
     }
     if op == "hub.session.create" {
@@ -1872,11 +1865,11 @@ pub fn WholeApi::new(
     if op == "hub.thread.create" {
       match station_common::json_str_field(body, "session") {
         Some(skey) if skey.length() > 0 => {
-          let st = match whole_store.require_open() {
+          let st = match whole_store.require_open_api() {
             Ok(s) => s
-            Err(e) => return Err(api_unavail(e))
+            Err(e) => return Err(e)
           }
-          match ensure_conversation_chat_thread(st, skey, req.viewer, station_common::json_str_field(body, "title"), now_ms) {
+          match ensure_conversation_chat_thread(st, skey, req.viewer, station_common::json_str_field(body, "title"), now_ms, lang=req.lang) {
             Ok((tid, created)) => {
               if created {
                 let _ = events.emit(
@@ -1919,7 +1912,7 @@ pub fn WholeApi::new(
             ("key", base_codec::json_str(key)),
           ]),
         )
-        Err(e) => return Err(api_internal(e))
+        Err(e) => return Err(station_api::ApiError::generic(500, e))
       }
     }
     if op == "screens.list" {
@@ -1948,7 +1941,7 @@ pub fn WholeApi::new(
       Some(res) => return res
       None => ()
     }
-    Err(api_not_found("unsupported api op: " + op))
+    Err(station_api::ApiError::generic(404, "unsupported api op: " + op))
   }
 
   let ws_roots : Map[String, Array[String]] = Map::new()
@@ -1997,9 +1990,9 @@ pub fn WholeApi::new(
     offset : Int,
     archived : Bool,
   ) -> Result[station_api::SearchResult, station_api::ApiError] {
-    let st = match whole_store.require_open() {
+    let st = match whole_store.require_open_api() {
       Ok(s) => s
-      Err(e) => return Err(api_unavail(e))
+      Err(e) => return Err(e)
     }
     let words = station_api::search_terms(query)
     if words.length() == 0 {
@@ -2065,7 +2058,7 @@ pub fn WholeApi::new(
             }
             Ok(())
           }
-          Err(e) => Err(api_internal(e.message))
+          Err(e) => Err(station_api::ApiError::generic(500, e.message))
         }
       }
       let body_expr = "COALESCE(t.title, '') || ' ' || COALESCE(t.project, '')"
@@ -2110,7 +2103,7 @@ pub fn WholeApi::new(
             }
             Ok(())
           }
-          Err(e) => Err(api_internal(e.message))
+          Err(e) => Err(station_api::ApiError::generic(500, e.message))
         }
       }
       let msg_expr = "COALESCE(t.title, '') || ' ' || COALESCE(e.text, '')"
@@ -2288,10 +2281,11 @@ fn WholeApi::resolve_drive_root_for_viewer(
   self : WholeApi,
   viewer : station_api::Viewer,
   requested : Option[String],
+  lang : station_api::Lang,
 ) -> Result[String, station_http::HttpResponse] {
   let allowed = self.workspace_drive_roots.get(viewer.workspace).unwrap_or([])
   if allowed.length() == 0 {
-    return Err(station_api::json_error(403, "no drive roots authorized for workspace " + viewer.workspace))
+    return Err(station_api::json_refused(403, lang, "station.drive.not_a_root"))
   }
   match requested {
     Some(r) => {
@@ -2303,7 +2297,7 @@ fn WholeApi::resolve_drive_root_for_viewer(
           return Ok(r)
         }
       }
-      Err(station_api::json_error(403, "drive root not authorized for workspace " + viewer.workspace))
+      Err(station_api::json_refused(403, lang, "station.drive.not_a_root"))
     }
     None => Ok(allowed[0])
   }
@@ -2316,17 +2310,17 @@ fn WholeApi::authenticate_peer(
   peer : PeerIdentity,
 ) -> Result[station_api::Viewer, station_http::HttpResponse] {
   match peer {
-    PeerIdentity::Unknown => Err(station_api::json_error(403, "unauthenticated peer rejected"))
+    PeerIdentity::Unknown => Err(station_api::json_generic(403, "unauthenticated peer rejected"))
     PeerIdentity::LocalOwner(viewer) => Ok(station_api::Viewer::{ ..viewer, home: true })
     PeerIdentity::AuthenticatedMember(viewer, key_id) => {
       if viewer.email.length() == 0 || viewer.workspace.length() == 0 {
-        return Err(station_api::json_error(403, "incomplete member identity"))
+        return Err(station_api::json_generic(403, "incomplete member identity"))
       }
       if !station_rules_bridge::valid_key_id(key_id) {
-        return Err(station_api::json_error(403, "invalid peer cryptographic key id"))
+        return Err(station_api::json_generic(403, "invalid peer cryptographic key id"))
       }
       if !ws_allowed(self.auth_policy.allowed_workspaces, viewer.workspace) {
-        return Err(station_api::json_error(403, "peer workspace not authorized"))
+        return Err(station_api::json_generic(403, "peer workspace not authorized"))
       }
       let is_home = viewer.workspace == self.auth_policy.home_workspace
       Ok(station_api::Viewer::{
@@ -2343,7 +2337,7 @@ fn WholeApi::authenticate_peer(
     }
     PeerIdentity::AuthenticatedStation(station_id, ws, _claimed_home) => {
       if station_id.length() == 0 || !ws_allowed(self.auth_policy.allowed_workspaces, ws) {
-        return Err(station_api::json_error(403, "station peer not authorized"))
+        return Err(station_api::json_generic(403, "station peer not authorized"))
       }
       let is_home = ws == self.auth_policy.home_workspace
       Ok(station_api::Viewer::{
@@ -2405,12 +2399,12 @@ pub fn WholeApi::handle_authenticated_api_with_status(
   self.hooks.read_only_handover_cell[0] = self.read_only_handover
   if viewer.is_read_only() && !station_api::read_only_may(method, norm_path) {
     return station_http::HandlerAction::Respond(
-      station_api::json_error(403, "read-only members cannot change this station"),
+      station_api::json_refused(403, lang, "station.refused.readOnly"),
     )
   }
   if self.read_only_handover && !station_api::read_only_may(method, norm_path) && !norm_path.starts_with("/vault/") {
     return station_http::HandlerAction::Respond(
-      station_api::json_error(403, "station is in read-only handover mode"),
+      station_api::json_refused(403, lang, "station.refused.station.handingOver"),
     )
   }
   match self.managed_profiles_active_fn {
@@ -2474,35 +2468,35 @@ pub fn WholeApi::handle_authenticated_api_with_status(
   // 4. `PUT /drive/upload` (raw binary body + query params, default `overwrite = false`,
   //    1:1 with `client/core-ts/src/station/requests.ts:737-752`).
   if method == "PUT" && norm_path == "/drive/upload" {
-    let root = match self.resolve_drive_root_for_viewer(viewer, http_req.query_get("root")) {
+    let root = match self.resolve_drive_root_for_viewer(viewer, http_req.query_get("root"), lang) {
       Ok(r) => r
       Err(resp) => return station_http::HandlerAction::Respond(resp)
     }
     let rel = match http_req.query_get("path") {
       Some(p) => if p.length() > 0 { p } else {
-        return station_http::HandlerAction::Respond(station_api::json_error(400, "path is required"))
+        return station_http::HandlerAction::Respond(station_api::json_generic(400, "path is required"))
       }
-      None => return station_http::HandlerAction::Respond(station_api::json_error(400, "path is required"))
+      None => return station_http::HandlerAction::Respond(station_api::json_generic(400, "path is required"))
     }
     let up_id = match http_req.query_get("id") {
       Some(u) => if u.length() > 0 { u } else {
-        return station_http::HandlerAction::Respond(station_api::json_error(400, "id is required"))
+        return station_http::HandlerAction::Respond(station_api::json_generic(400, "id is required"))
       }
-      None => return station_http::HandlerAction::Respond(station_api::json_error(400, "id is required"))
+      None => return station_http::HandlerAction::Respond(station_api::json_generic(400, "id is required"))
     }
     let offset = match http_req.query_get("offset") {
       Some(s) => match base_codec::parse_int64_str(s) {
         Some(n) => n
-        None => return station_http::HandlerAction::Respond(station_api::json_error(400, "invalid offset"))
+        None => return station_http::HandlerAction::Respond(station_api::json_generic(400, "invalid offset"))
       }
       None => 0L
     }
     let total = match http_req.query_get("total") {
       Some(s) => match base_codec::parse_int64_str(s) {
         Some(n) => n
-        None => return station_http::HandlerAction::Respond(station_api::json_error(400, "invalid total"))
+        None => return station_http::HandlerAction::Respond(station_api::json_generic(400, "invalid total"))
       }
-      None => return station_http::HandlerAction::Respond(station_api::json_error(400, "total is required"))
+      None => return station_http::HandlerAction::Respond(station_api::json_generic(400, "total is required"))
     }
     // Default overwrite = false; ONLY exact `replace=1` allows overwriting an existing file
     // (1:1 with `station/src/api/routes/drive.ts:152`).
@@ -2527,39 +2521,39 @@ pub fn WholeApi::handle_authenticated_api_with_status(
           .with_header(station_api::BUILD_HEADER, self.auth_policy.station_build),
         )
       }
-      Err(e) => return station_http::HandlerAction::Respond(drive_error_response(e))
+      Err(e) => return station_http::HandlerAction::Respond(drive_refused_response(e, lang))
     }
   }
 
   // 5. `GET /drive/read` (query params `root`, `path`, `offset`, `length` -> raw binary body
   //    + `stillfail-total` & `stillfail-mtime` headers, 1:1 with `requests.ts:710-731`).
   if method == "GET" && norm_path == "/drive/read" {
-    let root = match self.resolve_drive_root_for_viewer(viewer, http_req.query_get("root")) {
+    let root = match self.resolve_drive_root_for_viewer(viewer, http_req.query_get("root"), lang) {
       Ok(r) => r
       Err(resp) => return station_http::HandlerAction::Respond(resp)
     }
     let rel = match http_req.query_get("path") {
       Some(p) => if p.length() > 0 { p } else {
-        return station_http::HandlerAction::Respond(station_api::json_error(400, "path is required"))
+        return station_http::HandlerAction::Respond(station_api::json_generic(400, "path is required"))
       }
-      None => return station_http::HandlerAction::Respond(station_api::json_error(400, "path is required"))
+      None => return station_http::HandlerAction::Respond(station_api::json_generic(400, "path is required"))
     }
     let offset = match http_req.query_get("offset") {
       Some(s) => match base_codec::parse_int64_str(s) {
         Some(n) => n
-        None => return station_http::HandlerAction::Respond(station_api::json_error(400, "invalid offset"))
+        None => return station_http::HandlerAction::Respond(station_api::json_generic(400, "invalid offset"))
       }
       None => 0L
     }
     let length = match http_req.query_get("length") {
       Some(s) => match base_codec::parse_int64_str(s) {
         Some(n) => n.to_int()
-        None => return station_http::HandlerAction::Respond(station_api::json_error(400, "invalid length"))
+        None => return station_http::HandlerAction::Respond(station_api::json_generic(400, "invalid length"))
       }
       None => match http_req.query_get("len") {
         Some(s) => match base_codec::parse_int64_str(s) {
           Some(n) => n.to_int()
-          None => return station_http::HandlerAction::Respond(station_api::json_error(400, "invalid length"))
+          None => return station_http::HandlerAction::Respond(station_api::json_generic(400, "invalid length"))
         }
         None => 65536
       }
@@ -2583,7 +2577,7 @@ pub fn WholeApi::handle_authenticated_api_with_status(
         }
         return station_http::HandlerAction::Respond(resp)
       }
-      Err(e) => return station_http::HandlerAction::Respond(drive_error_response(e))
+      Err(e) => return station_http::HandlerAction::Respond(drive_refused_response(e, lang))
     }
   }
 

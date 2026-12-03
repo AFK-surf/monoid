@@ -61,8 +61,9 @@ pub struct WholeApiRuntimeHooks {
   pub mut on_sessions_resume_interrupted : Option[(station_api::Viewer, Option[Array[String]]) -> Result[Int, station_api::ApiError]]
   pub mut on_sessions_dismiss_interrupted : Option[(station_api::Viewer, Option[Array[String]]) -> Result[Int, station_api::ApiError]]
   pub mut on_git_identity_changed : Option[(String, String) -> Unit]
-  /// `PUT /memory`: a person's edit of workspace `ws`'s memory (`mem_edit_with`), looked at at once by the memory sync.
-  pub mut on_memory_edit : Option[(String, base_codec::Json) -> Result[base_codec::Json, station_api::ApiError]]
+  /// `PUT /memory`: a person's edit of workspace `ws`'s memory (`mem_edit_with`), looked at at once by the memory sync;
+  /// its refusals a person causes said in the requester's language.
+  pub mut on_memory_edit : Option[(String, base_codec::Json, station_api::Lang) -> Result[base_codec::Json, station_api::ApiError]]
   pub mut on_thread_regenerate_title : Option[(Int64, station_api::Viewer, station_api::Lang) -> Result[base_codec::Json, station_api::ApiError]]
   pub mut on_project_rename_merge : Option[(String, String, String, String, Option[String]) -> Result[base_codec::Json, station_api::ApiError]]
   pub mut on_vault_decision_notify : Option[(String, String) -> Unit]

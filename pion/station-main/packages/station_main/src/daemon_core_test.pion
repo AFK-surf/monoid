@@ -239,7 +239,7 @@ test "daemon_core: authenticate_peer_rpc and parse_and_authenticate_peer_line fa
     Ok(_) => panic("parse_and_authenticate_peer_line must reject unknown peer")
   }
   match parse_and_authenticate_peer_line("{bad json", "known-peer", station_mesh::PEER_BYTES_ALPN, roster) {
-    Err(e) => assert_true(e.contains("invalid peer json"), "malformed json rejected")
+    Err(e) => assert_true(e.text.contains("invalid peer json"), "malformed json rejected")
     Ok(_) => panic("malformed json must be rejected")
   }
   match parse_and_authenticate_peer_line(line, "known-peer", station_mesh::PEER_BYTES_ALPN, roster) {
@@ -251,7 +251,7 @@ test "daemon_core: authenticate_peer_rpc and parse_and_authenticate_peer_line fa
         _ => panic("expected BusLocal(ws-1)")
       }
     }
-    Err(e) => panic("known workspace peer must be admitted: " + e)
+    Err(e) => panic("known workspace peer must be admitted: " + e.text)
   }
 }
 

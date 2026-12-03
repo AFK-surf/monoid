@@ -10,6 +10,7 @@ import type { Route, Tools } from "./api/admin.ts";
 import type { Connection, Stream } from "./mesh/native.ts";
 import type { Reader } from "./mesh/serve.ts";
 import type { Lang } from "./ops/i18n.ts";
+import type { Coded } from "./ops/notice-code.ts";
 import { log } from "./ops/log.ts";
 import type { Viewer } from "./mesh/credential.ts";
 import type { Tool } from "./tools/mcp.ts";
@@ -27,12 +28,13 @@ export type DoorRoute = {
 export type MemberAsk = { conn: Connection; viewer: Viewer; head: any; stream: Stream; reader: Reader };
 
 /// What a part says of its own kind of options card (one whose card has an object under the part's key): whether a
-/// member may choose on it (why not, refused before the card closes, else null), and what is done once they did. `at`:
+/// member may choose on it (why not, refused before the card closes: a `Coded` where the part has a code for its words,
+/// else words alone; null: may), and what is done once they did. `at`:
 /// where the card is (its thread, its entry's n and ts), so the part goes by the card it posted itself, never by what
 /// another card says it is.
 export type CardAt = { thread: number; n: number; ts: string | null };
 export type CardChoice = {
-  may(viewer: Viewer, card: any, at: CardAt): string | null;
+  may(viewer: Viewer, card: any, at: CardAt): string | Coded | null;
   /// `option` is the card's own label of the chosen option, `optionId` its id when the card gives one.
   chosen(viewer: Viewer, card: any, option: string, at: CardAt, optionId?: string): void;
 };

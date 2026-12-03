@@ -1356,7 +1356,7 @@ test "wave17b3: disabledRuntimes policy and profile filtering (#8793)" {
     max_sessions_fn: fn(_id : String) -> Option[Int] { None },
   }
   match pick_profile_for_workspace_checked([p_api], RuntimeKind::Claude, ["claude"], None, None, None, signals, false) {
-    Err(e) => expect(station_common::str_has_prefix(e, "station.runtime.disabled:"), "pick_profile_for_workspace_checked refuses disabled runtime")
+    Err(e) => expect(e.key == Some("station.runtime.disabled") && e.args.length() == 1, "pick_profile_for_workspace_checked refuses disabled runtime with its code")
     Ok(_) => panic("must refuse disabled runtime")
   }
 }

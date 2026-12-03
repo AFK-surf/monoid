@@ -2,10 +2,9 @@
 // `screenService` to any member and `PUT /screen-service {on}` to workspace owners and admins. Windows only.
 import { Effect, Layer } from "effect";
 import type { Route } from "../api/admin.ts";
-import { type Answer, type Request, error, json } from "../api/request.ts";
+import { type Answer, type Request, codedError, genericError, json } from "../api/request.ts";
 import { managesStation } from "../mesh/credential.ts";
 import { wall } from "../ops/fibers.ts";
-import { tr } from "../ops/i18n.ts";
 import { log } from "../ops/log.ts";
 import { platform } from "../platform/index.ts";
 import { Events, Parts, Paths } from "../services.ts";
@@ -17,18 +16,18 @@ export function screenServiceRoutes(service: ScreenService): Route[] {
       method: "PUT",
       pattern: /^\/screen-service$/,
       handle: async (r: Request): Promise<Answer> => {
-        if (!managesStation(r.viewer)) return error(403, tr(r.lang, "station.screenService.managersOnly"));
+        if (!managesStation(r.viewer)) return codedError(r.lang, 403, "station.screenService.managersOnly");
         let on: unknown;
         try {
           on = JSON.parse(r.body.toString("utf8") || "{}")?.on;
         } catch {
-          return error(400, "invalid JSON");
+          return genericError(400, "invalid JSON");
         }
-        if (typeof on !== "boolean") return error(400, "on is true or false");
+        if (typeof on !== "boolean") return genericError(400, "on is true or false");
         try {
           await service.change(on);
         } catch (e) {
-          if (e instanceof ChangeRefused) return error(409, tr(r.lang, `station.screenService.${e.key}`));
+          if (e instanceof ChangeRefused) return codedError(r.lang, 409, `station.screenService.${e.key}`);
           throw e;
         }
         log.info("screen-service", "Windows screen service change asked", { on, by: r.viewer.email });

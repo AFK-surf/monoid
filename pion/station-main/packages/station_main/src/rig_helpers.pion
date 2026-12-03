@@ -796,7 +796,7 @@ pub fn begin_streaming_file_put(
   let ws = match station_mesh::route_incoming_peer(roster, peer, env, false, false) {
     Ok(station_mesh::PeerRouteTarget::BusLocal(w)) => w
     Ok(_) => return Err("a rig does not answer this route")
-    Err(e) => return Err(e)
+    Err(e) => return Err(e.text)
   }
   let form_req = station_rules_bridge::base_to_form(env.request)
   match rig.guard_request(ws, peer, form_req) {
@@ -936,7 +936,7 @@ pub fn dispatch_rig_peer_rpc_ext(
       }
     }
     Ok(_) => return Err("a rig does not answer this route")
-    Err(e) => return Err(e)
+    Err(e) => return Err(e.text)
   }
   let form_req = station_rules_bridge::base_to_form(env.request)
   match rig.guard_request(ws, peer, form_req) {

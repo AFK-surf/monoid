@@ -1,10 +1,9 @@
 // Comma connects through the pages: one made of the line Comma's still.fail plugin shows (`comma <server> <token>`), and
 // a Comma connect's part of its config entry (`commaEntry`). Editing, deleting and reconnecting a connect are every
 // connect's (routes/connects.ts).
-import { type Answer, type Request, error } from "../request.ts";
+import { type Answer, type Request, refuse, refusedAnswer, thrownAnswer } from "../request.ts";
 import type { Route } from "../admin.ts";
 import { log } from "../../ops/log.ts";
-import { tr } from "../../ops/i18n.ts";
 import { commaLine } from "../../comma/index.ts";
 import type { EntryEdit } from "../../connects/connections.ts";
 import { type ConnectEditDeps, Refused, connectEdits, field, input, isObject, ok, str } from "./connects.ts";
@@ -38,9 +37,9 @@ export const commaRoutes = (deps: Omit<ConnectEditDeps, "entry">): Route[] => {
     try {
       return await f(r);
     } catch (e) {
-      if (e instanceof Refused) return error(e.status, e.message);
+      if (e instanceof Refused) return refusedAnswer(e);
       log.error("admin", "admin request failed", { path: r.path, error: (e as Error).message });
-      return error(500, (e as Error).message);
+      return thrownAnswer(e, 500);
     }
   };
 
@@ -48,7 +47,7 @@ export const commaRoutes = (deps: Omit<ConnectEditDeps, "entry">): Route[] => {
   const create = async (r: Request) => {
     const i = input(r);
     const line = commaLine(str(i.line) ?? "");
-    if (line === null) throw new Refused(400, tr(r.lang, "station.comma.badLine"));
+    if (line === null) throw refuse(r.lang, 400, "station.comma.badLine");
     const taken = new Set(connectsRaw(raw()).map((c: Json) => c?.id));
     let id = "comma";
     for (let n = 2; taken.has(id); n++) id = `comma-${n}`;

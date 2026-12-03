@@ -9,6 +9,7 @@ import { open, unlink, type FileHandle } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { platform } from "../platform/index.ts";
+import { CodedRefusal, genericCode } from "../ops/notice-code.ts";
 
 const PIECE = 1 << 20;
 const SMALL_LIMIT = 16 << 20;
@@ -17,18 +18,18 @@ async function writeAll(fh: FileHandle, buf: Buffer, pos: number): Promise<numbe
   let off = 0;
   while (off < buf.length) {
     const { bytesWritten } = await fh.write(buf, off, buf.length - off, pos + off);
-    if (bytesWritten <= 0) throw new Error("short write (0 bytes) while snapshotting verified file");
+    if (bytesWritten <= 0) throw new CodedRefusal("short write (0 bytes) while snapshotting verified file", { errorCode: genericCode(500) });
     off += bytesWritten;
   }
   return pos + off;
 }
 
-export class FileDigestMismatchError extends Error {
+export class FileDigestMismatchError extends CodedRefusal {
   readonly path: string;
   readonly expected: string;
   readonly actual: string;
   constructor(path: string, expected: string, actual: string) {
-    super(`refusing to send file whose sha256 changed (${expected} != ${actual}): ${path}`);
+    super(`refusing to send file whose sha256 changed (${expected} != ${actual}): ${path}`, { errorCode: genericCode(500) });
     this.name = "FileDigestMismatchError";
     this.path = path;
     this.expected = expected;
@@ -69,7 +70,7 @@ export async function openVerifiedFile(path: string, expectedHash: string, small
 
   try {
     const st = await src.stat();
-    if (!st.isFile()) throw new Error(`refusing to send non-regular file: ${path}`);
+    if (!st.isFile()) throw new CodedRefusal(`refusing to send non-regular file: ${path}`, { errorCode: genericCode(500) });
     const h = createHash("sha256");
     if (st.size <= smallLimit) {
       const chunks: Buffer[] = [];

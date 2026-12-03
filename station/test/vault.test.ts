@@ -16,7 +16,7 @@ import { PlainStore } from "../src/vault/plain.ts";
 import type { Request } from "../src/api/request.ts";
 import {
   type BoxCert, type Grant, type Item, type KeyAsk, type Sig, type Vault, TAG, askOk, boxPublic, decrypt, encryptWith, grantContext, itemContext, itemOk,
-  certOk, itemSupersedes, keyContext, newBoxPair, openSeal, recoveryPair, seal, sealWith, signedBytes, signedOk, signerOf, vaultOk, vaultSupersedes,
+  certOk, itemSupersedes, keyContext, newBoxPair, openSeal, recoveryPair, seal, sealWith, signedBytes, signedOk, signerOf, vaultOk, vaultSupersedes, whyCode,
 } from "../src/vault/crypto.ts";
 import { VaultStore } from "../src/vault/store.ts";
 import * as rules from "../../shared/rules-runtime.ts";
@@ -569,7 +569,7 @@ test("routes: the plain library (no security mode) is each person's own, version
   const viewers = ["alice", "bob"].map((sub) => viewer(sub));
   const events = { tell: (event: string, data: unknown, _of: string, to: To) => told.push({ event, data, to: viewers.filter((viewer) => isFor(to, { viewer, lang: "en" })).map((v) => v.sub) }) };
   const granted: unknown[] = [];
-  const secrets = { pending: () => [], uses: () => [], grantPlain: (...a: unknown[]) => (granted.push(a), null), denyPlain: () => null };
+  const secrets = { pending: () => [], uses: () => [], grantPlainWhy: (...a: unknown[]) => (granted.push(a), null), denyPlainWhy: () => null };
   const all = requestRoutes({ secrets: secrets as never, plain: new PlainStore(new DatabaseSync(":memory:")), lock: (ws) => (w !== null && ws === WS ? w.state : null), events: events as any });
   const ask = async (method: string, path: string, sub: string, body?: unknown) => {
     const [p, q] = path.split("?");
@@ -704,8 +704,13 @@ test("routes: standalone signed KeyAsk (/vault/asks) isolates per-vault asks fro
   ];
   for (const bad of invalidCases) {
     assert.notEqual(askOk(w.state, bad), null);
+    // (an app signs these: one wrong is a protocol's refusal, generic by the answer's status)
+    assert.deepEqual(whyCode(askOk(w.state, bad)!), { key: "station.refused.badRequest", args: { status: 400 } });
     assert.equal((await askRoute("PUT", "/vault/asks", "bob", bad, bobs)).body.code, "vault_invalid");
   }
+
+  // 4a. A device no longer in the lock is a person's refusal, by its key.
+  assert.deepEqual(whyCode(askOk(w.state, makeAsk(VAULT, 1700, { device: "0".repeat(64) }))!), { key: "station.refused.vault.deviceNotAdmitted" });
 
   // 4b. Invalidated stored ask (e.g. rotated signing key with higher `at`) is replaced even by a lower-`at` compliant ask.
   vaultsStore.pruneAsks(WS, VAULT, [], [bobs]);

@@ -11,6 +11,7 @@ import type { Inner } from "../core.ts";
 import { hooks } from "../core/execute.ts";
 import { CoreError } from "../error.ts";
 import { t } from "../i18n.ts";
+import { codeWords, type NoticeCode } from "../notice-code.ts";
 import type { Iroh } from "../iroh.ts";
 import { claimBy } from "../lock.ts";
 import { BULK_SLOW_BPS, HOT_RELAYS, IDLE_HOT_RELAYS, type CredentialSource, type Link, Mesh, type MeshEnv, type Presented, type Reply, relayHost, SPEED_MIN_BYTES, SPEED_SLOW_MIN_MS } from "../mesh.ts";
@@ -598,15 +599,38 @@ export class LockStation extends CoreError {
   }
 }
 
+/// A refusal of a link's first line said by its code (`errorCode`, valid whole: notice-code.ts) in this device's
+/// language, its text kept as the cause; else as the station said it.
+function saidBy(answer: J, text: string): { reason: string; coded: (e: CoreError) => CoreError } {
+  const words = codeWords(answer.errorCode);
+  return {
+    reason: words ?? text,
+    coded: (e) => {
+      if (words === null) return e;
+      e.coded = answer.errorCode as NoticeCode;
+      e.cause = text;
+      return e;
+    },
+  };
+}
+
 /// A station's refusal of a link's first line for a workspace's lock, as the mesh asks what a refusal is
-/// (`MeshEnv.refusal`): by its answer's `code`; null for any other (the credential's, which the mesh says).
-export function refusedForLock(answer: J, reason: string): CoreError | null {
+/// (`MeshEnv.refusal`): by its answer's `code`; null for any other (the credential's: `credentialRefused`, which the
+/// mesh never names, so it asks for a fresh credential next).
+export function refusedForLock(answer: J, text: string): CoreError | null {
+  const { reason, coded } = saidBy(answer, text);
   // A station with a workspace lock that does not know this device yet: it waits to be confirmed (lock.ts).
-  if (answer.code === "lock_unconfirmed") return new LockUnconfirmed(t("core-logic.mesh.lock_unconfirmed", { reason }), answer.lock ?? null, answer.person, answer.entries, answer.out, answer.left);
+  if (answer.code === "lock_unconfirmed") return coded(new LockUnconfirmed(t("core-logic.mesh.lock_unconfirmed", { reason }), answer.lock ?? null, answer.person, answer.entries, answer.out, answer.left));
   // A station that takes none of this workspace's members for a security mode, its own or this workspace's not
   // brought to it yet (station/src/cloud/state.ts `leftOut`): why, as it said.
-  if (answer.code === "lock_station") return new LockStation(lockStationWords(answer.why, reason), answer.why);
+  if (answer.code === "lock_station") return coded(new LockStation(lockStationWords(answer.why, reason), answer.why));
   return null;
+}
+
+/// The credential's refusal (`MeshEnv.credentialRefused`): in this device's words when the station coded it.
+export function credentialRefused(answer: J, text: string): CoreError {
+  const { reason, coded } = saidBy(answer, text);
+  return coded(new CoreError("credential_refused", t("core-logic.mesh.credential_refused_why", { reason })));
 }
 
 /// The cloud's credential as the mesh presents it (`Presented`): its `lock`, the device's claim, said with it in the
@@ -662,6 +686,7 @@ export function meshEnv(inner: Inner, iroh: Iroh, wireActive?: (addr: string) =>
     hotRelays: HOT_RELAYS,
     ...(inner.host.appKeys ? { idleHotRelays: IDLE_HOT_RELAYS, idle: (addr) => isStationIdle(inner, addr, wireActive) } : {}),
     refusal: refusedForLock,
+    credentialRefused,
   };
 }
 

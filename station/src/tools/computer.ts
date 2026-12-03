@@ -16,6 +16,7 @@ import { type ScreenHub, ScreenRefused, accessShown, viewOn } from "../screens/h
 import { treeText } from "../screens/ui.ts";
 import type { Frame, ScreenInput, ScreenSource, ScreenView } from "../screens/source.ts";
 import type { Content, Tool, ToolReply } from "./mcp.ts";
+import { CodedRefusal } from "../ops/notice-code.ts";
 
 /// A screenshot's longest side at most (the source scales its frames into this box).
 export const SHOT_MAX = 1280;
@@ -212,7 +213,8 @@ export function dragging(from: Point, to: Point, button: keyof typeof BUTTON_BIT
 }
 
 /// A refusal the agent reads (a tool error).
-class Refused extends Error {}
+/// (a code beside its words when it has one: ops/notice-code.ts `CodedRefusal`)
+class Refused extends CodedRefusal {}
 
 /// A session's view of one screen while it uses it: the frames drained as they come, the newest kept (a source sends a
 /// new one only when the screen changed, so the newest is what it shows now).

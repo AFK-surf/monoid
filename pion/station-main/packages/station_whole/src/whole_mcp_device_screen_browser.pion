@@ -685,14 +685,14 @@ pub fn DeviceScreenBrowserRuntime::open_browser_screen(
 ) -> Result[String, station_api::ApiError] {
   let resolved_url = match normalize_open_browser_url(raw_url) {
     Ok(u) => u
-    Err(key) => return Err(api_bad(station_ops::tr(lang, key)))
+    Err(key) => return Err(station_api::ApiError::refused_in(400, lang, key))
   }
   if !(self.ports.browser_available)() {
-    return Err(api_unavail(station_ops::tr(lang, "station.screen.noBrowser")))
+    return Err(station_api::ApiError::refused_in(503, lang, "station.screen.noBrowser"))
   }
   let wake_fn = match self.ports.wake_browser_target {
     Some(f) => f
-    None => return Err(station_api::ApiError::new(501, "screens.browser.open async CDP target creation is not yet wired on Pion station"))
+    None => return Err(station_api::ApiError::generic(501, "screens.browser.open async CDP target creation is not yet wired on Pion station"))
   }
   let key = match tab_id_opt {
     Some(id) => id
@@ -740,7 +740,7 @@ pub fn DeviceScreenBrowserRuntime::open_browser_screen(
     Ok(tid) if tid.trim().length() > 0 => tid.trim()
     Ok(_) => {
       restore_screen()
-      return Err(station_api::ApiError::new(502, "browser target wake returned empty targetId"))
+      return Err(station_api::ApiError::generic(502, "browser target wake returned empty targetId"))
     }
     Err(e) => {
       restore_screen()
@@ -754,7 +754,7 @@ pub fn DeviceScreenBrowserRuntime::open_browser_screen(
     Ok(sid) => Ok(sid)
     Err(err_key) => {
       restore_screen()
-      Err(api_bad(station_ops::tr(lang, err_key)))
+      Err(station_api::ApiError::refused_in(400, lang, err_key))
     }
   }
 }
@@ -763,7 +763,9 @@ pub fn DeviceScreenBrowserRuntime::open_browser_screen(
 // 4. `signins.{self,deny,fill}` + Async CDP Autofill State Machine
 // ---------------------------------------------------------------------------
 
-fn signin_refused_err(msg : String) -> station_api::ApiError {
+/// A sign-in refusal a person causes (tier B), coded by `key`; `msg` stays its words here (the hook that answers has
+/// no requester's language: `api_in_lang` words it where one is at hand).
+fn signin_refused_err(key : String, msg : String) -> station_api::ApiError {
   station_api::ApiError::{
     status: 409,
     message: msg,
@@ -774,6 +776,7 @@ fn signin_refused_err(msg : String) -> station_api::ApiError {
         ("code", base_codec::json_str("signin_refused")),
       ]),
     ),
+    code: Some(station_ops::notice_code("station.refused.signin." + key)),
   }
 }
 
@@ -828,12 +831,12 @@ fn load_and_authorize_signin_ask(
 ) -> Result[(base_codec::Json, String), station_api::ApiError] {
   let (_, raw_body) = match (store_port.get_signin_ask)(ask_id) {
     Ok(Some(pair)) => pair
-    Ok(None) => return Err(signin_refused_err("no such sign-in"))
+    Ok(None) => return Err(signin_refused_err("gone", "no such sign-in"))
     Err(e) => return Err(api_unavail(e))
   }
   let body_j = match base_codec::json_parse(raw_body) {
     base_codec::JsonParseResult::Ok(base_codec::Json::Obj(fs)) => base_codec::Json::Obj(fs)
-    _ => return Err(signin_refused_err("no such sign-in"))
+    _ => return Err(signin_refused_err("gone", "no such sign-in"))
   }
   let session_key = station_common::json_str_field(body_j, "session").unwrap_or("")
   let owner = match station_common::json_str_field(body_j, "owner") {
@@ -844,11 +847,11 @@ fn load_and_authorize_signin_ask(
 
   let sinfo = match (store_port.get_session_info)(session_key) {
     Ok(Some(si)) => si
-    Ok(None) => return Err(signin_refused_err("no such sign-in"))
+    Ok(None) => return Err(signin_refused_err("gone", "no such sign-in"))
     Err(e) => return Err(api_unavail(e))
   }
   if sinfo.ws != viewer_ws {
-    return Err(signin_refused_err("no such sign-in"))
+    return Err(signin_refused_err("gone", "no such sign-in"))
   }
   if sinfo.archived {
     if is_open_signin_status(status) {
@@ -858,13 +861,13 @@ fn load_and_authorize_signin_ask(
         Err(_) => ()
       }
     }
-    return Err(signin_refused_err("the sign-in is ended already"))
+    return Err(signin_refused_err("ended", "the sign-in is ended already"))
   }
   if owner != station_common::ascii_lower(viewer_email) {
-    return Err(signin_refused_err("only the person the chat's agent works for signs it in"))
+    return Err(signin_refused_err("notYours", "only the person the chat's agent works for signs it in"))
   }
   if !is_open_signin_status(status) {
-    return Err(signin_refused_err("the sign-in is " + status + " already"))
+    return Err(signin_refused_err("ended", "the sign-in is " + status + " already"))
   }
   let at_sec : Int64 = ji64_or(body_j, "at", 0L)
   let now_sec = now_ms / 1000L
@@ -874,7 +877,7 @@ fn load_and_authorize_signin_ask(
       Ok(nb) => { let _ = (store_port.settle_signin_ask)(ask_id, nb, true, now_ms) }
       Err(_) => ()
     }
-    return Err(signin_refused_err("the sign-in was let go (a day undecided)"))
+    return Err(signin_refused_err("letGo", "the sign-in was let go (a day undecided)"))
   }
   Ok((body_j, raw_body))
 }
@@ -890,7 +893,7 @@ pub fn DeviceScreenBrowserRuntime::handle_signins_op_with_port(
 ) -> Result[base_codec::Json, station_api::ApiError] {
   let ask_id = if params.length() > 0 { params[0] } else { "" }
   if ask_id.length() == 0 {
-    return Err(signin_refused_err("no such sign-in"))
+    return Err(signin_refused_err("gone", "no such sign-in"))
   }
   let viewer_email = station_common::json_str_field(body, "_viewerEmail").unwrap_or("")
   let viewer_ws = station_common::json_str_field(body, "_viewerWorkspace").unwrap_or("")
@@ -898,20 +901,20 @@ pub fn DeviceScreenBrowserRuntime::handle_signins_op_with_port(
   // P1-2: Pre-body-parse preflight called by `routes_integrations.pion` BEFORE `json_input`.
   if op == "signins.fill.preflight" {
     if !(self.ports.async_signin_driver_available)() || self.ports.step_async_signin_fill is None {
-      return Err(station_api::ApiError::new(501, "signins.fill async CDP autofill driver is not yet wired on Pion station"))
+      return Err(station_api::ApiError::generic(501, "signins.fill async CDP autofill driver is not yet wired on Pion station"))
     }
     return Ok(jok_json())
   }
 
   if op != "signins.self" && op != "signins.deny" && op != "signins.fill" {
-    return Err(station_api::ApiError::new(501, op + " is not yet implemented on Pion station"))
+    return Err(station_api::ApiError::generic(501, op + " is not yet implemented on Pion station"))
   }
 
   // P0-1 FAIL-CLOSED GUARD BEFORE TOUCHING ANY PLAINTEXT CREDENTIALS:
   // If no real async CDP autofill driver is wired on this station, return honest 501 immediately
   // without reading, logging, or holding `username`/`password`/`code`!
   if op == "signins.fill" && (!(self.ports.async_signin_driver_available)() || self.ports.step_async_signin_fill is None) {
-    return Err(station_api::ApiError::new(501, "signins.fill async CDP autofill driver is not yet wired on Pion station"))
+    return Err(station_api::ApiError::generic(501, "signins.fill async CDP autofill driver is not yet wired on Pion station"))
   }
 
   let (ask_j, raw_body) = load_and_authorize_signin_ask(
@@ -983,11 +986,11 @@ pub fn DeviceScreenBrowserRuntime::handle_signins_op_with_port(
 
   // `signins.fill` (only reached when a real non-blocking async CDP driver IS wired)
   if cur_status == "filling" {
-    return Err(signin_refused_err("the sign-in is being filled"))
+    return Err(signin_refused_err("filling", "the sign-in is being filled"))
   }
   // Check browser/tab live BEFORE extracting/storing plaintext credentials
   if !(self.ports.browser_available)() || !(self.ports.has_live_session_tab)(session_key, tab) {
-    return Err(signin_refused_err("this chat's browser tab is not available for autofill"))
+    return Err(signin_refused_err("noTab", "this chat's browser tab is not available for autofill"))
   }
   let extract_field = fn(k : String) -> Option[String] {
     match base_codec::json_get(body, k) {
@@ -999,7 +1002,7 @@ pub fn DeviceScreenBrowserRuntime::handle_signins_op_with_port(
   let p_opt = extract_field("password")
   let c_opt = extract_field("code")
   if u_opt is None && p_opt is None && c_opt is None {
-    return Err(signin_refused_err("nothing to fill: give username, password or code"))
+    return Err(signin_refused_err("nothing", "nothing to fill: give username, password or code"))
   }
   let keep_opt : Option[Bool] = station_common::json_bool_field(body, "keep")
 

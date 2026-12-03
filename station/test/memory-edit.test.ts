@@ -142,10 +142,10 @@ test("text past FILE_MOST bytes or not a string is refused", async () => {
 });
 
 /// `PUT /memory` as a member's device asks it of the admin API (`role` theirs), its status and body.
-async function put(memory: MemorySync, body: unknown, role = "owner"): Promise<{ status: number; body: any }> {
+async function put(memory: MemorySync, body: unknown, role = "owner", lang: Request["lang"] = "en"): Promise<{ status: number; body: any }> {
   const admin = new Admin({ names: new Map(), read: async () => "{}", data: tmpdir() } as any, { agents: { memory } as any });
   const r: Request = {
-    method: "PUT", path: "/memory", query: [], headers: {}, body: Buffer.from(JSON.stringify(body)), lang: "en",
+    method: "PUT", path: "/memory", query: [], headers: {}, body: Buffer.from(JSON.stringify(body)), lang,
     viewer: { sub: "u", email: "lin@example.com", name: "Lin", role, workspace: "w", device: "d", home: true },
   };
   const answer = await admin.handle(r);
@@ -167,7 +167,13 @@ test("PUT /memory through the admin API answers each refusal with its own status
     assert.equal((await put(m, { path: "MEMORY.md", text: "x", baseHash: sha("- old\n") })).status, 409);
     assert.equal((await put(m, { path: "PROJECTS.jsonl", text: "x" })).status, 400);
     assert.equal((await put(m, { path: "MEMORY.md", text: "x" }, "viewer")).status, 403);
-    assert.equal((await put(m, { path: "skills/none/SKILL.md", text: "x" })).status, 404);
+    // (the skill gone: uncoded, its English alone as before codes, in every language, which the generated pure-Pion
+    // app tells it by; code it after the next pion/app regen)
+    for (const lang of ["en", "zh"] as const) {
+      const gone = await put(m, { path: "skills/none/SKILL.md", text: "x" }, "owner", lang);
+      assert.equal(gone.status, 404);
+      assert.deepEqual(gone.body, { error: "no such skill" });
+    }
     assert.equal((await put(m, { path: "MEMORY.md", text: "x".repeat(FILE_MOST + 1) })).status, 413);
     const elsewhere = mkdtempSync(join(tmpdir(), "memory-edit-link-"));
     symlinkSync(elsewhere, join(w.a.home, "skills", "linked"));

@@ -2544,7 +2544,7 @@ fn login_url_query_param(url : String, key : String) -> Option[String] {
 }
 
 /// Validate and normalize pasted Claude auth code (`code#state` or callback URL, `login.ts:1065`).
-pub fn claude_code_of(clean : String, auth_url : Option[String], lang : station_ops::Lang) -> Result[String, String] {
+pub fn claude_code_of(clean : String, auth_url : Option[String], lang : station_ops::Lang) -> Result[String, station_api::ApiError] {
   let expected = match auth_url {
     Some(u) => match login_url_query_param(u, "state") { Some(s) => s, None => "" }
     None => ""
@@ -2563,16 +2563,16 @@ pub fn claude_code_of(clean : String, auth_url : Option[String], lang : station_
   } else {
     let parts = clean.split("#")
     if parts.length() != 2 {
-      return Err(station_ops::tr(lang, "station.login.claudeIncompleteCode"))
+      return Err(station_api::ApiError::refused_in(400, lang, "station.login.claudeIncompleteCode"))
     }
     code = parts[0].trim()
     state = parts[1].trim()
   }
   if code.length() == 0 || state.length() == 0 {
-    return Err(station_ops::tr(lang, "station.login.claudeIncompleteCode"))
+    return Err(station_api::ApiError::refused_in(400, lang, "station.login.claudeIncompleteCode"))
   }
   if expected.length() > 0 && state != expected {
-    return Err(station_ops::tr(lang, "station.login.claudeWrongState"))
+    return Err(station_api::ApiError::refused_in(400, lang, "station.login.claudeWrongState"))
   }
   Ok(code + "#" + state)
 }
@@ -3374,19 +3374,19 @@ pub fn AccountsLoginManager::submit_code(
 ) -> Result[ProfileLoginJob, station_api::ApiError] {
   let running = match self.active.get(profile_id) {
     Some(r) => r
-    None => return Err(api_bad(station_ops::tr(lang, "station.login.notWaitingForCode")))
+    None => return Err(station_api::ApiError::refused_in(400, lang, "station.login.notWaitingForCode"))
   }
   if running.job.state != "needs_code" && running.job.state != "needs_project" {
-    return Err(api_bad(station_ops::tr(lang, "station.login.notWaitingForCode")))
+    return Err(station_api::ApiError::refused_in(400, lang, "station.login.notWaitingForCode"))
   }
   let trimmed = raw_code.trim()
   if trimmed.length() == 0 {
-    return Err(api_bad(station_ops::tr(lang, "station.login.emptyCode")))
+    return Err(station_api::ApiError::refused_in(400, lang, "station.login.emptyCode"))
   }
   let clean = if running.job.runtime == Some("claude") {
     match claude_code_of(trimmed, running.job.url, lang) {
       Ok(c) => c
-      Err(msg) => return Err(api_bad(msg))
+      Err(e) => return Err(e)
     }
   } else {
     trimmed
@@ -3402,7 +3402,7 @@ pub fn AccountsLoginManager::submit_code(
   if !self.type_in(running, payload) {
     let err_msg = station_ops::tr(lang, "station.login.cannotRun", [("error", "stdin closed")])
     let _ = self.terminate_running(running, "failed", Some(err_msg), false, Some(now_mono_ms + 2000L))
-    return Err(api_bad(err_msg))
+    return Err(station_api::ApiError::refused_in(400, lang, "station.login.cannotRun", args=[("error", base_codec::json_str("stdin closed"))]))
   }
   Ok(running.job.clone())
 }
@@ -3657,21 +3657,26 @@ pub fn is_profile_borrowed(entry : base_codec::Json) -> Bool {
   }
 }
 
-fn profile_put_refusal(entry : base_codec::Json, body : base_codec::Json, borrowed : Bool) -> Option[station_api::ApiError] {
+fn profile_put_refusal(
+  entry : base_codec::Json,
+  body : base_codec::Json,
+  borrowed : Bool,
+  ops_lang : station_ops::Lang,
+) -> Option[station_api::ApiError] {
   if station_common::json_bool_field(entry, "machine") == Some(true) && base_codec::json_get(body, "enabled").is_some() {
-    return Some(api_bad("a machine login cannot be paused here"))
+    return Some(station_api::ApiError::refused_in(400, ops_lang, "station.refused.account.machineNoPause"))
   }
   if base_codec::json_get(body, "withheld").is_some() && base_codec::json_get(body, "workspaces").is_some() {
-    return Some(api_bad("cannot specify both withheld and workspaces"))
+    return Some(station_api::ApiError::generic(400, "cannot specify both withheld and workspaces"))
   }
   if borrowed {
     match body {
       base_codec::Json::Obj(fields) => {
         for i in 0..<fields.length() {
-          if fields[i].0 != "enabled" { return Some(station_api::ApiError::new(409, "shared profile can only toggle enabled")) }
+          if fields[i].0 != "enabled" { return Some(station_api::ApiError::refused_in(409, ops_lang, "station.share.borrowedEdit")) }
         }
       }
-      _ => return Some(api_bad("body must be an object"))
+      _ => return Some(station_api::ApiError::generic(400, "body must be an object"))
     }
   }
   None
@@ -3688,12 +3693,12 @@ fn normalized_profile_withheld(value : base_codec::Json) -> Result[Option[base_c
           base_codec::Json::Str(w) if is_valid_workspace_id(w) => {
             if !seen.contains(w) { seen.set(w, true); cleaned.push(ws[i]) }
           }
-          _ => return Err(api_bad("withheld must be workspace ids"))
+          _ => return Err(station_api::ApiError::generic(400, "withheld must be workspace ids"))
         }
       }
       Ok(if cleaned.length() == 0 { None } else { Some(base_codec::json_arr(cleaned)) })
     }
-    _ => Err(api_bad("withheld must be workspace ids"))
+    _ => Err(station_api::ApiError::generic(400, "withheld must be workspace ids"))
   }
 }
 
@@ -3712,11 +3717,11 @@ fn profile_withheld_of_workspaces(
       for i in 0..<ws.length() {
         match ws[i] {
           base_codec::Json::Str(w) if is_valid_workspace_id(w) => given.push(w)
-          _ => return Err(api_bad("workspaces must be workspace ids"))
+          _ => return Err(station_api::ApiError::generic(400, "workspaces must be workspace ids"))
         }
       }
     }
-    _ => return Err(api_bad("workspaces must be workspace ids"))
+    _ => return Err(station_api::ApiError::generic(400, "workspaces must be workspace ids"))
   }
   let eff_home = if home_ws.length() > 0 && all_ws.contains(home_ws) {
     home_ws

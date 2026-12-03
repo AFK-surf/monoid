@@ -63,6 +63,7 @@ import { handlers, hooks } from "../core/execute.ts";
 import type { Call } from "../core/calls.ts";
 import type { Owner } from "../core/routing.ts";
 import { CoreError, asCoreError } from "../error.ts";
+import { refusedWith } from "../notice-code.ts";
 import { t } from "../i18n.ts";
 import { type Entry, Signer, canonical, entryHash } from "../lock.ts";
 import { keep } from "../lock-keep.ts";
@@ -881,9 +882,23 @@ function markSettled(inner: Inner, id: string): void {
   if (s.size > SETTLED_KEEP) s.delete(s.values().next().value!);
 }
 
+const REQUEST_GONE = ["gone", "granted", "denied", "expired", "withdrawn"].map((k) => `station.refused.request.${k}`);
 const requestGone = (e: CoreError): boolean =>
   e.code === "vault_no_request"
+  || refusedWith(e, ...REQUEST_GONE)
   || (e.code === "vault_refused" && (/^no such .*request\b/i.test(e.message) || /^the request is (?:granted|denied|expired|withdrawn)\b/i.test(e.message)));
+
+/// A vault write refused for a member the workspace's lock does not have.
+const notInLock = (e: CoreError): boolean => refusedWith(e, "station.refused.vault.memberNotInLock") || e.message.includes("is not in the lock");
+/// A replaced vault's write refused as its root (its box certificate's device, or its owner's signing device) is not in
+/// the lock the station holds: the root the recovery stands on not delivered there yet.
+export const rootGone = (e: CoreError): boolean =>
+  e.code === "vault_invalid"
+  && (
+    refusedWith(e, "station.refused.vault.keyDeviceGone", "station.refused.vault.signerGone")
+    || e.message.includes("not an app device in the lock")
+    || e.message.includes("signed by one of its owner's devices in the lock")
+  );
 
 const EMPTY: Held = { vaults: {}, at: {}, boxes: {}, requests: {}, asked: {}, refused: {}, on: {}, keeps: [], plain: {}, plainOn: [], uses: {}, hidden: {} };
 const arr = (v: unknown): J[] => (Array.isArray(v) ? v : []);
@@ -7643,7 +7658,7 @@ export class Vaults {
       let v: Vault;
       if (put._tag === "Success") {
         v = put.success;
-      } else if (isWs && buildVault !== null && !safeMode(inner, self.ws) && put.failure.code === "vault_invalid" && put.failure.message.includes("is not in the lock")) {
+      } else if (isWs && buildVault !== null && !safeMode(inner, self.ws) && put.failure.code === "vault_invalid" && notInLock(put.failure)) {
         if (opts?.members !== undefined) {
           return yield* fail("vault_invalid", t("core-misc.vault.memberNotOnStation"));
         }
@@ -7660,7 +7675,7 @@ export class Vaults {
         if (retryBuilt === null) return yield* fail("vault_invalid", t("core-misc.vault.notTrusted"));
         const retry = yield* Effect.result(self.#putVault(retryBuilt, on, vaultCap));
         if (retry._tag === "Failure") {
-          if (retry.failure.code === "vault_invalid" && retry.failure.message.includes("is not in the lock")) {
+          if (retry.failure.code === "vault_invalid" && notInLock(retry.failure)) {
             return yield* fail("vault_invalid", t("core-misc.vault.memberNotOnStation"));
           }
           return yield* Effect.fail(retry.failure);
@@ -8052,7 +8067,7 @@ export class Vaults {
             yield* Effect.ignore(readStation(inner, `${self.ws}/${host}`, { force: true }), { log: "Unhandled", message: "vault station read" });
             continue;
           }
-          if (!safeMode(inner, self.ws) && put.failure.code === "vault_invalid" && put.failure.message.includes("is not in the lock")) {
+          if (!safeMode(inner, self.ws) && put.failure.code === "vault_invalid" && notInLock(put.failure)) {
             return yield* fail("vault_invalid", t("core-misc.vault.memberNotOnStation"));
           }
           return yield* Effect.fail(put.failure);
@@ -8122,7 +8137,7 @@ export class Vaults {
             yield* Effect.ignore(readStation(inner, `${self.ws}/${host}`, { force: true }), { log: "Unhandled", message: "vault station read" });
             continue;
           }
-          if (!safeMode(inner, self.ws) && put.failure.code === "vault_invalid" && put.failure.message.includes("is not in the lock")) {
+          if (!safeMode(inner, self.ws) && put.failure.code === "vault_invalid" && notInLock(put.failure)) {
             return yield* fail("vault_invalid", t("core-misc.vault.memberNotOnStation"));
           }
           return yield* Effect.fail(put.failure);
@@ -8199,7 +8214,7 @@ export class Vaults {
             const next = sign({ ...rest, seq: v.seq + 1, members: nextMembers, keys, at: nextVaultAt(inner, v) }, TAG.vault, signer);
             const put = yield* Effect.result(self.#putVault(next, hostOf(inner, self.ws, v.id), cap));
             if (put._tag === "Failure") {
-              if (!safeMode(inner, self.ws) && put.failure.code === "vault_invalid" && put.failure.message.includes("is not in the lock")) {
+              if (!safeMode(inner, self.ws) && put.failure.code === "vault_invalid" && notInLock(put.failure)) {
                 return yield* fail("vault_invalid", t("core-misc.vault.memberNotOnStation"));
               }
               return yield* Effect.fail(put.failure);
@@ -8232,7 +8247,7 @@ export class Vaults {
           );
           const put = yield* Effect.result(self.#putVault(next, hostOf(inner, self.ws, v.id), cap, { allowLocalFallback: false }));
           if (put._tag === "Failure") {
-            if (!safeMode(inner, self.ws) && put.failure.code === "vault_invalid" && put.failure.message.includes("is not in the lock")) {
+            if (!safeMode(inner, self.ws) && put.failure.code === "vault_invalid" && notInLock(put.failure)) {
               return yield* fail("vault_invalid", t("core-misc.vault.memberNotOnStation"));
             }
             return yield* Effect.fail(put.failure);
@@ -9054,13 +9069,7 @@ export class Vaults {
             let committedKey = newKey;
             if (putRes._tag === "Success") {
               committed = putRes.success;
-            } else if (
-              putRes.failure.code === "vault_invalid"
-              && (
-                putRes.failure.message.includes("not an app device in the lock")
-                || putRes.failure.message.includes("signed by one of its owner's devices in the lock")
-              )
-            ) {
+            } else if (rootGone(putRes.failure)) {
               rootMissing = true;
               continue;
             } else if (putRes.failure.code === "vault_conflict" && host !== "") {

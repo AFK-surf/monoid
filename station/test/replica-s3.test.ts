@@ -705,6 +705,10 @@ test("HTTP routes: /copies/settings secret redaction, key generation, secret pre
 
   // Non-manager gets 403 on all settings / test routes
   assert.equal((await call("GET", "/copies/settings", undefined, "member")).status, 403);
+  assert.deepEqual(JSON.parse(String((await call("GET", "/copies/settings", undefined, "member")).body)), {
+    error: "Only workspace owners and admins can change backup settings; ask one of them",
+    errorCode: { key: "station.refused.copy.settingsManagersOnly" },
+  });
   assert.equal((await call("PUT", "/copies/settings", { mode: "auto" }, "member")).status, 403);
   assert.equal((await call("POST", "/copies/s3/test", {}, "member")).status, 403);
 

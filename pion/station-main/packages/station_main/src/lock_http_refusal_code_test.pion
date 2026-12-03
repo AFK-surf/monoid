@@ -1,0 +1,59 @@
+// A lock route's refusal a person causes: its words in the requester's language and its code beside them
+// (`errorCode`), byte for byte as Node answers the same refusal (station/src/mesh/serve.ts, ways.ts, station-marks.ts).
+
+import "base_codec"
+import "form"
+import "station_api"
+import "station_mesh"
+
+fn lock_refusal_test_assert(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic(msg)
+  }
+}
+
+test "a relay past the most a workspace keeps is refused with the limit as a number" {
+  let r = lock_http_mesh_refused(
+    station_mesh::MeshRefusal::{ status: 400, key: "station.refused.relay.tooMany", args: [("limit", base_codec::json_int(station_mesh::MAX_OWN_RELAYS))] },
+    station_api::Lang::En,
+  )
+  lock_refusal_test_assert(r.status == 400, "status 400")
+  let want = "{\"error\":\"A workspace can have at most 4 relays of its own; remove one first\",\"errorCode\":{\"key\":\"station.refused.relay.tooMany\",\"args\":{\"limit\":4}}}"
+  lock_refusal_test_assert(r.body.to_string() == want, "tooMany body: " + r.body.to_string())
+}
+
+test "the ways store refuses with the key a route words" {
+  let store = station_mesh::WaysStore::new("st-a", [], false)
+  let too_many = ["https://a.example", "https://b.example", "https://c.example", "https://d.example", "https://e.example"]
+  match store.set_relays("ws", too_many, None, 1.to_int64()) {
+    Err(r) => lock_refusal_test_assert(r.status == 400 && r.key == "station.refused.relay.tooMany" && r.args.length() == 1, "tooMany: " + r.key)
+    Ok(_) => panic("five relays kept")
+  }
+  match store.set_relays("ws", ["not a url"], None, 1.to_int64()) {
+    Err(r) => lock_refusal_test_assert(r.key == "station.refused.relay.badUrl", "badUrl: " + r.key)
+    Ok(_) => panic("bad url kept")
+  }
+  match store.set_way("ws", "nope", true, 1.to_int64()) {
+    Err(r) => lock_refusal_test_assert(r.key == "station.refused.relay.noSuchWay", "noSuchWay: " + r.key)
+    Ok(_) => panic("unknown way set")
+  }
+}
+
+test "a station's name refused, and one past a person's locks keeps its machine code after its words" {
+  let name = lock_http_mesh_refused(station_mesh::MeshRefusal::{ status: 400, key: "station.refused.mark.badName", args: [] }, station_api::Lang::En)
+  lock_refusal_test_assert(name.body.to_string() == "{\"error\":\"A station's name must be 1 to 80 characters\",\"errorCode\":{\"key\":\"station.refused.mark.badName\"}}", "badName: " + name.body.to_string())
+  let full = lock_http_person_refused(409, PERSON_FULL, station_api::Lang::En)
+  let want = "{\"error\":\"This station can't keep another security mode of yours; its owner can make room with `stillfail lock reset --person`\",\"errorCode\":{\"key\":\"station.refused.lock.personFull\"},\"code\":\"person_full\"}"
+  lock_refusal_test_assert(full.status == 409 && full.body.to_string() == want, "personFull: " + full.body.to_string())
+  lock_refusal_test_assert(full.headers.length() == station_api::json_error(409, "x").headers.length(), "no header beside a refusal's own")
+}
+
+test "a person lock at odds is refused with its words, its code, then head and off (Node `refusal(409, lang, atOdds, {}, { head, ...off })`)" {
+  let head = form::Json::Obj([("seq", form::Json::Num(2.0)), ("hash", form::Json::Str("h2"))])
+  let off = [("off", form::Json::Arr([form::Json::Str("x")]))]
+  let en = lock_http_at_odds_body(station_api::Lang::En, head, off)
+  let want_en = "{\"error\":\"This device's security mode doesn't match the one this station keeps for you; refresh and try again\",\"errorCode\":{\"key\":\"station.refused.lock.atOdds\"},\"head\":{\"seq\":2,\"hash\":\"h2\"},\"off\":[\"x\"]}"
+  lock_refusal_test_assert(en == want_en, "atOdds en: " + en)
+  let zh = lock_http_at_odds_body(station_api::Lang::Zh, head, [])
+  lock_refusal_test_assert(zh.contains("\"error\":\"这台设备的安全模式") && zh.contains("\"errorCode\":{\"key\":\"station.refused.lock.atOdds\"},\"head\""), "atOdds zh: " + zh)
+}

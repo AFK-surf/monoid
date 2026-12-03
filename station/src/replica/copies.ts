@@ -9,6 +9,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { type DiskTier, nextDiskLowPaused } from "../ops/disk.ts";
 import { log } from "../ops/log.ts";
+import { CodedRefusal, code, genericCode } from "../ops/notice-code.ts";
 import { type Fibers, wall } from "../ops/fibers.ts";
 import type { StoreChange } from "../store/rows.ts";
 import { type Places, type Told, nothingTold } from "./export.ts";
@@ -876,7 +877,7 @@ export class Copies {
     const key = JSON.stringify([ws, origin, newest.gen, head.to, head.made, thread]);
     const had = this.#chats.get(key);
     if (had !== undefined) return had.reading;
-    if (this.#chatsWaiting >= CHAT_READS_WAITING) throw new Refused("busy reading other chats from copies: try again in a minute");
+    if (this.#chatsWaiting >= CHAT_READS_WAITING) throw new Refused("busy reading other chats from copies: try again in a minute", genericCode(503));
     const dir = join(this.kept.dir(ws, origin), newest.gen);
     this.#chatsWaiting++;
     const reading = this.#chatTurn
@@ -1799,9 +1800,9 @@ export class Copies {
   /// Brings `origin`'s copy (`gen`) here from `from` (a station or an S3 target that keeps it), then has the station
   /// start again to put it in before its store opens. Only into a station with no chat of its own, unless `merge` (takeOver).
   restore(ws: string, origin: string, gen: string, from: RestoreFrom, merge: Merge | null = null): Promise<void> {
-    if (!STATION.test(origin) || !GEN.test(gen) || !WORKSPACE.test(ws)) throw new Error("not a copy's name");
+    if (!STATION.test(origin) || !GEN.test(gen) || !WORKSPACE.test(ws)) throw new CodedRefusal("not a copy's name", { errorCode: genericCode(409) });
     if (merge === null && this.#passed?.empty !== true) throw new NotEmpty();
-    if (this.#restoring !== null && this.#restoring.error === null) throw new Error("a restore is under way");
+    if (this.#restoring !== null && this.#restoring.error === null) throw new CodedRefusal(code("station.refused.copy.restoreRunning"));
     const fromLabel = "s3" in from ? `s3:${from.s3}` : from.station;
     const r: Restoring = { origin, name: "", workspace: ws, gen, from: fromLabel, done: 0, total: 0, error: null, reason: null, restart: false };
     this.#restoring = r;

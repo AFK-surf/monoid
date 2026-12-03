@@ -22,6 +22,11 @@ export class CoreError extends Error {
   at?: number;
   /// Optional in-memory structured payload (e.g. 409 lock conflict `{ head, entries }`), never serialized in `toJSON()`.
   data?: unknown;
+  /// The station's refusal as a code (`errorCode`: station/requests.ts `httpError`), which `message` is said from in this
+  /// device's language; in memory only, never in `toJSON()`. What a store keeps of the failure (the outbox) keeps it, to
+  /// say it again in the language then.
+  /// (a notice code of client/i18n/notice-code.ts, said structurally: the base imports nothing of the catalog's.)
+  coded?: { readonly key: string; readonly args?: object };
   constructor(code: string, message: string, status?: number) {
     super(message);
     this.code = code;
@@ -89,7 +94,7 @@ export class CoreError extends Error {
   ///. The first time, the deepest span's: the one that has what the transport said.
   stamped(atMs: number, offsetMin: number): void {
     if (this.at !== undefined) return;
-    if (!(this.code === "mesh" || this.code === "host" || this.code === "timeout" || (this.status ?? 0) >= 500 || typeof this.cause === "string")) return;
+    if (!(this.code === "mesh" || this.code === "host" || this.code === "timeout" || (this.status ?? 0) >= 500 || (typeof this.cause === "string" && this.coded === undefined))) return;
     this.at = atMs;
     this.message = t("core-misc.error.at", { message: this.message, time: dateClockSeconds(atMs, offsetMin) });
   }

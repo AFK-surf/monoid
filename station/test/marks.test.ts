@@ -33,7 +33,7 @@ test("read positions, names, keeping and dismissing", async () => {
   assert.deepEqual(await ask("PUT", `/threads/${chat.id}/read`, { n: 0 }), [200, { viewer: "a@x", thread: chat.id, n: 1 }]);
   assert.equal((await ask("PUT", `/threads/${chat.id}/read`, { n: 1.5 }))[0], 400);
   assert.equal((await ask("PUT", `/threads/${chat.id}/read`, "{")).join(), [400, { error: "invalid JSON" }].join());
-  assert.deepEqual(await ask("PUT", `/threads/999/read`, { n: 1 }), [404, { error: "unknown thread 999" }]);
+  assert.deepEqual(await ask("PUT", `/threads/999/read`, { n: 1 }), [404, { error: "This chat is archived or gone; pick another chat or start a new one", errorCode: { key: "station.refused.chat.gone" } }]);
   assert.deepEqual(await ask("PUT", `/threads/${chat.id}/title`, { title: "  named  " }), [200, { op: "thread", id: String(chat.id) }]);
   assert.equal(store.getThread(chat.id)!.title, "named");
   assert.equal((await ask("PUT", `/threads/${slack.id}/title`, { title: "x" }))[0], 400);
@@ -71,10 +71,10 @@ test("sessions' names, pins and widget states", async () => {
   const { store, ask } = rig();
   assert.deepEqual(await ask("POST", "/sessions/s1/title", { title: "x".repeat(100) }), [200, { ok: true }]);
   assert.equal(store.getSession("s1")!.title, "x".repeat(80));
-  assert.deepEqual(await ask("POST", "/sessions/nope/title", {}), [404, { error: "unknown session nope" }]);
+  assert.deepEqual(await ask("POST", "/sessions/nope/title", {}), [404, { error: "This chat is archived or gone; pick another chat or start a new one", errorCode: { key: "station.refused.chat.gone" } }]);
   assert.deepEqual(await ask("PUT", "/sessions/s1/pin"), [200, { session: "s1", pinned: true }]);
   assert.deepEqual(await ask("DELETE", "/sessions/s1/pin"), [200, { session: "s1", pinned: false }]);
-  assert.deepEqual(await ask("PUT", "/sessions/s1/widget-state", { state: {} }), [400, { error: "path is required" }]);
+  assert.deepEqual(await ask("PUT", "/sessions/s1/widget-state", { state: {} }), [400, { error: "path is required", errorCode: { key: "station.refused.badRequest", args: { status: 400 } } }]);
   assert.deepEqual(await ask("PUT", "/sessions/s1/widget-state", { path: "w.html", state: { modelContent: { a: 1 } } }), [200, { ok: true }]);
   assert.equal(store.widgetState("s1", "w.html"), '{"modelContent":{"a":1}}');
   assert.equal((await ask("PUT", "/sessions/s1/widget-state", { path: "w.html", state: "x".repeat(17000) }))[0], 400);
@@ -115,7 +115,7 @@ test("a card is closed by its option's id when it gives ids, keeping its own lab
   assert.equal((await ask({ n, option: " ", optionId: " " }))[0], 400);
   // Who may choose is asked first: refused, the card stays.
   refused = "Only workspace owners or admins can approve MCP server changes.";
-  assert.deepEqual(await ask({ n, option: "Approve and apply", optionId: "confirm" }), [403, { error: refused }]);
+  assert.deepEqual(await ask({ n, option: "Approve and apply", optionId: "confirm" }), [403, { error: refused, errorCode: { key: "station.refused.forbidden", args: { status: 403 } } }]);
   assert.equal(closed(n), false);
   refused = null;
   // A wrong id closes nothing, even with a label of the card's beside it.

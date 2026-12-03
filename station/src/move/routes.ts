@@ -12,10 +12,10 @@
 // tasks, or with a target that is not a whole station of the workspace. No card: the person pressing is the
 // confirmation, `all` too.
 import type { Route } from "../api/admin.ts";
-import { error, json, ok, param } from "../api/request.ts";
+import { codedError, error, genericError, json, ok, param, thrownAnswer } from "../api/request.ts";
 import type { Request } from "../api/request.ts";
 import { managesStation } from "../mesh/credential.ts";
-import { tr } from "../ops/i18n.ts";
+import { type NoticeCode, validCode } from "../ops/notice-code.ts";
 import { named } from "./module.ts";
 import type { Held, Last, Plan, Planned, Scheduler, Selection } from "./scheduler.ts";
 
@@ -23,6 +23,10 @@ type Json = any;
 
 export const MOVE_PAGE = 50;
 export const MOVE_PAGE_MOST = 200;
+
+/// A sibling `field` of words, their code beside them (plan §8.2): none where there is none or it is not one a client
+/// takes (one kept from before, of a key since gone).
+const codeOf = (field: string, c: NoticeCode | undefined): Record<string, NoticeCode> => (c !== undefined && validCode(c) ? { [field]: c } : {});
 
 /// The answer of GET /move for `plan`: `module`/`after` the page of one module that goes on from `after`.
 /// `name`: what the roster calls a station (`at`, `waitsAt`), its id's start where it names none.
@@ -75,9 +79,9 @@ export function moveView(plan: Plan, order: string[], stopped: { item: { module:
           // (where it is, a station neither this one nor the one the page is toward; where what it waits for is)
           ...(x.at !== undefined ? { at: name(x.at) } : {}),
           ...(x.waitsFor?.at !== undefined ? { waitsAt: name(x.waitsFor.at) } : x.waits === "station" && x.from !== undefined ? { waitsAt: name(x.from) } : {}),
-          ...(x.cannot !== undefined ? { cannot: x.cannot } : {}),
+          ...(x.cannot !== undefined ? { cannot: x.cannot, ...codeOf("cannotCode", x.cannotCode) } : {}),
           ...(x.leaves !== undefined ? { leaves: x.leaves } : {}),
-          ...(x.error ? { error: x.error } : {}),
+          ...(x.error ? { error: x.error, ...codeOf("errorCode", x.errorCode) } : {}),
           ...(x.progress ? { progress: x.progress } : {}),
           // (here, its host, and usable there too: lent for what moved there)
           ...(x.lentTo !== undefined ? { lentTo: name(x.lentTo) } : {}),
@@ -92,10 +96,10 @@ export function moveView(plan: Plan, order: string[], stopped: { item: { module:
     stopped: stopped.map((s) => ({ item: named(s.item), waitsFor: named(s.waitsFor) })),
     last: last === null ? null : {
       at: last.at, by: last.by, how: last.how, station: last.station, ...(last.stoppedBy !== undefined ? { stoppedBy: last.stoppedBy } : {}),
-      done: last.done.map(named), refused: last.refused.map((x) => ({ item: named(x.item), why: x.why })),
+      done: last.done.map(named), refused: last.refused.map((x) => ({ item: named(x.item), why: x.why, ...codeOf("whyCode", x.whyCode) })),
       stopped: last.stopped.map((x) => ({ item: named(x.item), waitsFor: named(x.waitsFor) })), resumed: last.resumed.map(named),
-      failed: last.failed === null ? null : { item: last.failed.item === null ? null : named(last.failed.item), error: last.failed.error },
-      ...((last.failures ?? []).length > 0 ? { failures: last.failures!.map((f) => ({ item: named(f.item), error: f.error })) } : {}),
+      failed: last.failed === null ? null : { item: last.failed.item === null ? null : named(last.failed.item), error: last.failed.error, ...codeOf("errorCode", last.failed.errorCode) },
+      ...((last.failures ?? []).length > 0 ? { failures: last.failures!.map((f) => ({ item: named(f.item), error: f.error, ...codeOf("errorCode", f.errorCode) })) } : {}),
       ...((last.returned ?? []).length > 0 ? { returned: last.returned!.map(named) } : {}),
       ...((last.lent ?? []).length > 0 ? { lent: last.lent!.map(named) } : {}),
     },
@@ -124,23 +128,23 @@ export type MoveRoutesDeps = {
   /// The chat session `key` goes with, as the chats' plan names it (handover.ts `chatOf`).
   chatOf?: (key: string) => string;
   /// move/station.ts `refusal`: switched off here or there.
-  refusal: (ws: string, station: string, lang: Request["lang"]) => Promise<string | null>;
+  refusal: (ws: string, station: string, lang: Request["lang"]) => Promise<{ text: string; code: NoticeCode } | null>;
 };
 
 export function moveRoutes(d: MoveRoutesDeps): Route[] {
   /// A turn asked by a person: checked, begun, answered 202 at once.
   const start = async (r: Request, back: boolean): Promise<ReturnType<typeof ok>> => {
-    if (!managesStation(r.viewer)) return error(403, tr(r.lang, "station.move.managersOnly"));
+    if (!managesStation(r.viewer)) return codedError(r.lang, 403, "station.move.managersOnly");
     const ws = r.viewer.workspace ?? d.home();
-    if (ws === null) return error(404, "this station is in no workspace");
-    if (d.rig()) return error(409, tr(r.lang, "station.move.isRig"));
+    if (ws === null) return genericError(404, "this station is in no workspace");
+    if (d.rig()) return codedError(r.lang, 409, "station.move.isRig");
     const b = bodyOf(r);
-    if (b === null || typeof b !== "object") return error(400, "the body is JSON: {to, module, item} (POST /move/back: {from, …})");
+    if (b === null || typeof b !== "object") return genericError(400, "the body is JSON: {to, module, item} (POST /move/back: {from, …})");
     const given = typeof (back ? b.from : b.to) === "string" ? String(back ? b.from : b.to).trim() : "";
     const at = given === "" ? null : d.station(ws, given);
-    if (at === null) return error(400, tr(r.lang, "station.move.noStation", { station: given }));
-    if (at.id === d.here()) return error(400, tr(r.lang, "station.move.self"));
-    if (at.tasks) return error(409, tr(r.lang, "station.move.notWhole", { station: given }));
+    if (at === null) return codedError(r.lang, 400, "station.move.noStation", { station: given });
+    if (at.id === d.here()) return codedError(r.lang, 400, "station.move.self");
+    if (at.tasks) return codedError(r.lang, 409, "station.move.notWhole", { station: given });
     const module = typeof b.module === "string" && b.module !== "" ? b.module : undefined;
     const item = typeof b.item === "string" && b.item !== "" ? b.item : undefined;
     const sel: Selection = {
@@ -151,11 +155,11 @@ export function moveRoutes(d: MoveRoutesDeps): Route[] {
       // (a move back brings an item stopped where what it needs stays there by itself)
       arriveStopped: !back && b.arriveStopped === true,
     };
-    if (sel.all !== true && (sel.module === undefined || (sel.item === undefined && !back))) return error(400, tr(r.lang, "station.move.pick"));
+    if (sel.all !== true && (sel.module === undefined || (sel.item === undefined && !back))) return codedError(r.lang, 400, "station.move.pick");
     const why = await d.refusal(ws, at.id, r.lang);
-    if (why !== null) return error(409, why);
+    if (why !== null) return error(409, why.text, why.code);
     // (asked meanwhile, while the other station was asked)
-    if (d.scheduler.busy()) return error(409, tr(r.lang, "station.move.running"));
+    if (d.scheduler.busy()) return codedError(r.lang, 409, "station.move.running");
     const follow = sel.all === true || sel.module === "chats" ? ["jobs"] : undefined;
     const run = back ? d.scheduler.back(ws, at.id, { ...sel, follow }, r.viewer.email) : d.scheduler.move(ws, at.id, { ...sel, follow }, r.viewer.email);
     // (what came of it is GET /move's `last`, and the `move` event says it changed)
@@ -170,8 +174,8 @@ export function moveRoutes(d: MoveRoutesDeps): Route[] {
       method: "POST",
       pattern: /^\/move\/stop\/?$/,
       handle: async (r) => {
-        if (!managesStation(r.viewer)) return error(403, tr(r.lang, "station.move.managersOnly"));
-        if (!d.scheduler.stopTurn(r.viewer.email)) return error(409, tr(r.lang, "station.move.notRunning"));
+        if (!managesStation(r.viewer)) return codedError(r.lang, 403, "station.move.managersOnly");
+        if (!d.scheduler.stopTurn(r.viewer.email)) return codedError(r.lang, 409, "station.move.notRunning");
         return ok({ ok: true });
       },
     },
@@ -180,10 +184,10 @@ export function moveRoutes(d: MoveRoutesDeps): Route[] {
       pattern: /^\/move\/?$/,
       handle: async (r) => {
         const ws = r.viewer.workspace ?? d.home();
-        if (ws === null) return error(404, "this station is in no workspace");
+        if (ws === null) return genericError(404, "this station is in no workspace");
         const given = param(r, "to") ?? "";
         const to = given === "" ? "" : (d.station(ws, given)?.id ?? null);
-        if (to === null) return error(400, tr(r.lang, "station.move.noStation", { station: given }));
+        if (to === null) return codedError(r.lang, 400, "station.move.noStation", { station: given });
         try {
           // (a turn under way toward it: its own plan, the page's rows as they stand now; else planned anew)
           const held = d.scheduler.held(ws, to);
@@ -191,7 +195,7 @@ export function moveRoutes(d: MoveRoutesDeps): Route[] {
           const limit = Number(param(r, "limit") ?? MOVE_PAGE);
           return ok(moveView(plan, d.order(), d.scheduler.stopped(), { module: param(r, "module") ?? undefined, after: param(r, "after") ?? undefined, limit: Number.isFinite(limit) ? limit : MOVE_PAGE }, d.scheduler.last(ws), d.scheduler.stopping(), (id) => d.name?.(ws, id) ?? id.slice(0, 12), d.scheduler.current(), held?.view ?? null));
         } catch (e) {
-          return error(409, (e as Error).message);
+          return thrownAnswer(e, 409);
         }
       },
     },

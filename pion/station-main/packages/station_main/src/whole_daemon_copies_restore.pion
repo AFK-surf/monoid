@@ -401,12 +401,12 @@ pub fn start_copies_restore_job(
 ) -> Result[base_codec::Json, station_api::ApiError] {
   match upd_restore_station_is_empty(st) {
     Ok(true) => ()
-    Ok(false) => return Err(station_api::ApiError::new(409, "this station has chats of its own: a copy is taken back only into a new one"))
-    Err(e) => return Err(station_api::ApiError::new(500, e))
+    Ok(false) => return Err(station_api::ApiError::new(409, "this station has chats of its own: a copy is taken back only into a new one").with_code(station_ops::notice_code("station.refused.copy.notEmpty")))
+    Err(e) => return Err(station_api::ApiError::generic(500, e))
   }
   match st.updates_restore.copies.restoring_view {
     Some(rv) if rv.error.is_none() && st.updates_restore.copies.restore_job.is_some() => {
-      return Err(station_api::ApiError::new(409, "a restore is under way"))
+      return Err(station_api::ApiError::new(409, "a restore is under way").with_code(station_ops::notice_code("station.refused.copy.restoreRunning")))
     }
     _ => ()
   }
@@ -414,7 +414,7 @@ pub fn start_copies_restore_job(
   let self_id = match ctx.cloud.state { Some(cs) => cs.station, None => ctx.station_key.id }
   if from_kind != "s3" && from_id != self_id {
     return Err(
-      station_api::ApiError::new(
+      station_api::ApiError::generic(
         501,
         "restoring from a remote keeper station requires PEER_BYTES_ALPN streaming (not yet implemented in Pion station)",
       ),

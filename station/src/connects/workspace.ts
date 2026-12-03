@@ -8,7 +8,7 @@ import { appendFile, mkdir, readFile, rename, rm, writeFile } from "node:fs/prom
 import { dirname, join } from "node:path";
 import { Clock, Duration, Effect, Layer } from "effect";
 import type { Route } from "../api/admin.ts";
-import { error, input, ok, Refused, segment } from "../api/request.ts";
+import { genericRefusal, refusedAnswer, input, ok, Refused, refuse, segment, thrownAnswer } from "../api/request.ts";
 import { type Inbox, NoLink, Refused as Declined } from "../mesh/bus.ts";
 import { PeerStopped, mayHaveRun } from "../mesh/peer.ts";
 import { log } from "../ops/log.ts";
@@ -973,8 +973,8 @@ export class WorkspaceConnects {
     to = this.bareStationId(to);
     const entry = this.entryOf(id);
     const ws = entry === undefined ? null : this.workspaceOf(entry);
-    if (entry === undefined || ws === null || (viewer !== null && this.d.home() !== null && ws !== viewer)) throw new Refused(404, `unknown connect ${id}`);
-    if (to === this.d.here() || !this.inWorkspace(ws, to)) throw new Refused(400, tr(lang, "station.connect.moveWhere"));
+    if (entry === undefined || ws === null || (viewer !== null && this.d.home() !== null && ws !== viewer)) throw genericRefusal(404, `unknown connect ${id}`);
+    if (to === this.d.here() || !this.inWorkspace(ws, to)) throw refuse(lang, 400, "station.connect.moveWhere");
     const known = knownOf(id, this.d.here());
     // (a thread routed elsewhere already, a chat of it handed from here to another station, goes on there)
     const routed = this.d.store.connectThreads(id);
@@ -1046,15 +1046,15 @@ export const WorkspaceConnectsLive = Layer.effectDiscard(
         handle: async (r, [at]) => {
           try {
             const to = input(r).station;
-            if (typeof to !== "string" || to === "") throw new Refused(400, tr(r.lang, "station.connect.moveWhere"));
+            if (typeof to !== "string" || to === "") throw refuse(r.lang, 400, "station.connect.moveWhere");
             const id = segment(at!);
             await connects.move(id, to, r.viewer.workspace, r.lang);
             log.info("admin", "connect moved from the admin page", { connect: id, to, by: r.viewer.email });
             return ok(await agents.overview(r.viewer, r.lang));
           } catch (e) {
-            if (e instanceof Refused) return error(e.status, e.message);
+            if (e instanceof Refused) return refusedAnswer(e);
             log.error("admin", "admin request failed", { path: r.path, error: (e as Error).message });
-            return error(500, (e as Error).message);
+            return thrownAnswer(e, 500);
           }
         },
       },

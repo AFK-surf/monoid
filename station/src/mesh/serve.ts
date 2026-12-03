@@ -18,12 +18,12 @@ import { nowSecs } from "../ops/files.ts";
 import type { Accepted } from "../cloud/provider.ts";
 import { type Admitted, managesStation, readOnly, revoked, verifyMemberOf } from "./credential.ts";
 import { foldChain, takeChain } from "./person-sync.ts";
-import { AT_ODDS, PersonFull } from "./person-chains.ts";
+import { PersonFull } from "./person-chains.ts";
 import { MarkRefusal, stationMarksOf } from "./station-marks.ts";
 import { WaysRefusal, setRelays, setWay, waysOf as workspaceWaysOf } from "./ways.ts";
 import { createHash } from "node:crypto";
 import { join } from "node:path";
-import { FORK, NOT_GIVEN, deviceKeysOf, meshDir, personChainsOf, seenDevicesOf } from "../cloud/state.ts";
+import { FORK, FORK_CODE, NOT_GIVEN, NOT_GIVEN_CODE, deviceKeysOf, meshDir, personChainsOf, seenDevicesOf } from "../cloud/state.ts";
 import { TOFU_MAX_BODY_BYTES } from "../../../shared/tofu-form.ts";
 import { verifyPreRegRecord } from "./device-keys.ts";
 import { hashOf } from "../../../shared/log-keep.ts";
@@ -41,6 +41,8 @@ import { type Admit, door } from "./door.ts";
 import { SLOW_REPLY_BYTES, pathsOf, slowly } from "./reply-watch.ts";
 import { type Answer, type Asked, BodyTooLargeError, HOP, Reader, send, writeLine } from "./wire.ts";
 import type { Served } from "./served.ts";
+import { type NoticeArg, type NoticeCode, code, errorCodeOf, genericCode, render } from "../ops/notice-code.ts";
+import { type Lang, stationLang } from "../ops/i18n.ts";
 
 export const ALPN = Buffer.from("stillfail/admin/1");
 // Keep old clients admitted until protocol-2 clients have reached the stable channel.
@@ -123,6 +125,7 @@ const LEFT_OUT = {
   unpinned: "this workspace turned its lock on after this station joined it: remove the station from it and add it again",
   home: "this station's own workspace is locked and this one is not: it takes none of this one's members",
 } as const;
+const LEFT_OUT_KEY = { pending: "station.refused.lock.leftOutPending", unpinned: "station.refused.lock.leftOutUnpinned", home: "station.refused.lock.leftOutHome" } as const;
 
 /// Why a credential for a workspace this station joined is refused, when it is as the control plane signs them and that
 /// workspace is left out for a lock (Cloud.leftOut); null otherwise (one that does not check out learns nothing of
@@ -149,7 +152,7 @@ function leftOutFor(cloud: Cloud, hello: any, device: string, accepted?: Accepte
 export function refusalOf(cloud: Cloud, hello: any, device: string, e: unknown, accepted?: Accepted, sub: string | null = null): Record<string, unknown> {
   if (e instanceof LockRefusal) {
     const ws = joinedOf(cloud, claimed(hello));
-    if (e.message === NOT_GIVEN) return { error: e.message, code: "lock_station", why: "waiting" };
+    if (e.message === NOT_GIVEN) return { error: e.message, errorCode: NOT_GIVEN_CODE, code: "lock_station", why: "waiting" };
     const chains = sub === null ? [] : ownChainsOf(cloud, sub, ws).map(([genesis, entries]) => ({ genesis, entries }));
     const person = chains.length > 0 && JSON.stringify(chains).length <= REFUSAL_PERSON_BYTES ? { person: chains } : {};
     const tail: Entry[] = [];
@@ -161,12 +164,35 @@ export function refusalOf(cloud: Cloud, hello: any, device: string, e: unknown, 
     }
     const out = sub === null ? null : toldOut(cloud, ws, device, hello);
     const left = sub === null ? null : leftOf(cloud, ws, device, hello, sub);
-    if (left?.first && hello?.admitCheck !== true) return { error: "Update the app on this device to request approval for its first trusted app.", code: "lock_station", why: "update" };
-    return { error: e.message, code: e.code, lock: lockHead(cloud, ws), ...person, ...(tail.length > 0 ? { entries: tail } : {}), ...(out !== null ? { out } : {}), ...(left !== null ? { left } : {}) };
+    if (left?.first && hello?.admitCheck !== true) return { error: "Update the app on this device to request approval for its first trusted app.", errorCode: code("station.refused.lock.updateApp"), code: "lock_station", why: "update" };
+    return { error: e.message, ...coded(e), code: e.code, lock: lockHead(cloud, ws), ...person, ...(tail.length > 0 ? { entries: tail } : {}), ...(out !== null ? { out } : {}), ...(left !== null ? { left } : {}) };
   }
   const left = leftOutFor(cloud, hello, device, accepted);
-  if (left !== null) return { error: LEFT_OUT[left], code: "lock_station", why: left };
-  return { error: (e as Error).message };
+  if (left !== null) return { error: LEFT_OUT[left], errorCode: code(LEFT_OUT_KEY[left]), code: "lock_station", why: left };
+  // (a credential's own check, or another failure of the hello: the station's words, a generic refusal)
+  return { error: (e as Error).message, errorCode: errorCodeOf(e) ?? genericCode(401) };
+}
+
+/// A refusal's code beside its words (`errorCode`, plan §8.2), when it has one a client takes.
+const coded = (e: unknown): { errorCode?: NoticeCode } => {
+  const c = errorCodeOf(e);
+  return c !== undefined ? { errorCode: c } : {};
+};
+
+/// A lock or ways route's refusal a person causes: the words of `key` in the asker's language, its code beside them.
+function refusal(status: number, lang: Lang, key: string, args: Record<string, NoticeArg> = {}, more: Record<string, unknown> = {}): [number, unknown] {
+  const c = code(key, args);
+  return [status, { error: render(c, lang), errorCode: c, ...more }];
+}
+
+/// A lock or ways route's refusal no person causes with a current app: `cause` its words, the generic code of `status`.
+const generic = (status: number, cause: string, more: Record<string, unknown> = {}): [number, unknown] => [status, { error: cause, errorCode: genericCode(status), ...more }];
+
+/// A refusal thrown by a lock's or a part's own check (a LockRefusal, `PersonFull`, a WaysRefusal): in the asker's
+/// language where it has a code, else its words as they are with the generic code of `status`.
+function thrownRefusal(status: number, lang: Lang, e: unknown, more: Record<string, unknown> = {}): [number, unknown] {
+  const c = errorCodeOf(e);
+  return c === undefined ? generic(status, (e as Error).message, more) : [status, { error: render(c, lang), errorCode: c, ...more }];
 }
 
 /// How many devices a refusal names to ask at most (a line of a few KB).
@@ -398,7 +424,7 @@ export function lockHead(cloud: Cloud, ws: string | null = null): { seq: number;
 /// chain's; `off`, for the core of next, says of each entry brought not on it why (`why`: `not on the head`, `refused`
 /// with the rules' `refusal`, `beaten` by `winner` at `step`, `below` one beaten, `under`, `no parent`), and whether it
 /// is kept aside (`kept`).
-export function lockRoute(cloud: Cloud, method: string, query: [string, string][], body: Buffer, viewer: Admitted["viewer"]): [number, unknown] {
+export function lockRoute(cloud: Cloud, method: string, query: [string, string][], body: Buffer, viewer: Admitted["viewer"], lang: Lang = stationLang()): [number, unknown] {
   const ws = viewer.workspace && viewer.workspace !== cloud.home() ? viewer.workspace : null;
   if (method === "GET") {
     const after = Number(query.find(([k]) => k === "after")?.[1] ?? -1);
@@ -422,7 +448,7 @@ export function lockRoute(cloud: Cloud, method: string, query: [string, string][
     const reset = head === null ? cloud.lockReset(ws) : null;
     return [200, { head, entries: cloud.lockAfter(from, ws), ...atHash, ...(reset !== null ? { reset } : {}), takes: ["person"], serves: ["person", "devices", "device-keys", "told", "forks", "bodies", "logs", "builds", "carried", "bind", "rootout", "heads"], builds: deviceBuildsOf(cloud).of(lockDeviceIds(cloud, ws)) }];
   }
-  if (method !== "POST") return [405, { error: "GET or POST" }];
+  if (method !== "POST") return generic(405, "GET or POST");
   let entries: (Entry | null)[];
   let keep = false;
   let withState: { logs: unknown; bodies: unknown } = { logs: undefined, bodies: undefined };
@@ -434,22 +460,22 @@ export function lockRoute(cloud: Cloud, method: string, query: [string, string][
     keep = said?.keep === true;
     // A person's own lock as it stands now (a device taken off it), told by their device: the longest heard is what a
     // chain brought later is judged by.
-    if (Array.isArray(said?.person)) return personTold(cloud, ws, viewer, said.person, keep);
+    if (Array.isArray(said?.person)) return personTold(cloud, ws, viewer, said.person, keep, lang);
     const raw = said?.entries;
     entries = Array.isArray(raw) ? raw.map(asEntry) : [];
   } catch {
-    return [400, { error: "invalid JSON" }];
+    return generic(400, "invalid JSON");
   }
-  if (entries.length === 0 || entries.some((e) => e === null)) return [400, { error: "entries: lock entries" }];
+  if (entries.length === 0 || entries.some((e) => e === null)) return generic(400, "entries: lock entries");
   try {
     if (cloud.chain(ws) === null) {
-      if (viewer.role !== "owner") return [403, { error: "only the workspace's owner turns its lock on" }];
+      if (viewer.role !== "owner") return refusal(403, lang, "station.refused.lock.ownerTurnsOn");
       // A moved chain: by the same door, on the same condition read on its state in force (moved-pin.ts `pinBrought`).
       if ((entries as Entry[]).some((e) => e.kind === "moved")) {
         try {
           pinBrought(cloud, ws, viewer.workspace || cloud.home() || "", entries as Entry[], withState.logs, withState.bodies, { sub: viewer.sub, endpoint: viewer.device, base: viewer.lockDevice?.base, proof: viewer.lockDevice?.proof }, cloud.state?.station ?? "");
         } catch (e) {
-          return [403, { error: (e as Error).message }];
+          return generic(403, (e as Error).message);
         }
         return [200, { taken: entries.length, head: lockHead(cloud, ws) }];
       }
@@ -457,7 +483,7 @@ export function lockRoute(cloud: Cloud, method: string, query: [string, string][
       // the owner takes a station in from the phone they approved since).
       const brought = fold(entries as Entry[], nowSecs());
       admit(brought, { sub: viewer.sub, endpoint: viewer.device, base: viewer.lockDevice?.base, proof: viewer.lockDevice?.proof }, nowSecs());
-      if (brought.members.get(viewer.sub)?.role !== "owner") return [403, { error: "the lock is brought by its owner" }];
+      if (brought.members.get(viewer.sub)?.role !== "owner") return refusal(403, lang, "station.refused.lock.ownerBrings");
     }
     const t = cloud.keepLock(entries as Entry[], ws, keep);
     const head = lockHead(cloud, ws);
@@ -466,36 +492,39 @@ export function lockRoute(cloud: Cloud, method: string, query: [string, string][
     if (cloud.lockAfter(-1, ws).some((e) => hashOf(e) === h)) return [200, { taken: t.taken, head, ...off }];
     const why = t.off.find((o) => o.hash === h)?.why;
     // Kept, or the bound reached (cloud/log-keep.ts), but not on the chain: it lost its place.
-    if (why === "beaten" || why === "below" || why === "again") return [409, { error: FORK, head, ...off }];
+    // (a fork's words stay `FORK`, which other code matches; its code beside them)
+    if (why === "beaten" || why === "below" || why === "again") return [409, { error: FORK, errorCode: FORK_CODE, head, ...off }];
     if (t.taken > 0) return [200, { taken: t.taken, head, ...off }];
-    return [409, { error: t.refusal?.message ?? FORK, head, ...off }];
+    // (the refusal kept: a fork's with its code (cloud/state.ts `refusalOf`), the rules' own words with the generic one)
+    if (t.refusal == null) return [409, { error: FORK, errorCode: FORK_CODE, head, ...off }];
+    return [409, { error: t.refusal.message, errorCode: errorCodeOf(t.refusal) ?? genericCode(409), head, ...off }];
   } catch (e) {
-    return [409, { error: (e as Error).message, head: lockHead(cloud, ws) }];
+    return thrownRefusal(409, lang, e, { head: lockHead(cloud, ws) });
   }
 }
 
 /// GET /ways: the asker's workspace's own relays and the ways turned off, as this station goes by them (`at` 0: as
 /// still.fail cloud kept them, none changed here yet). POST /ways: `{relays}` the whole list of its own relays, or
 /// `{way, on}` one way turned on or off; any member but a read-only one (mesh/ways.ts: nobody approves a relay).
-export function waysRoute(cloud: Cloud, method: string, body: Buffer, viewer: Admitted["viewer"]): [number, unknown] {
+export function waysRoute(cloud: Cloud, method: string, body: Buffer, viewer: Admitted["viewer"], lang: Lang = stationLang()): [number, unknown] {
   const ways = workspaceWaysOf(cloud);
   const ws = viewer.workspace || cloud.home() || "";
   if (method === "GET") return [200, ways.view(ws)];
-  if (method !== "POST") return [405, { error: "GET or POST" }];
-  if (readOnly(viewer)) return [403, { error: "read-only members cannot change this workspace's ways" }];
+  if (method !== "POST") return generic(405, "GET or POST");
+  if (readOnly(viewer)) return refusal(403, lang, "station.refused.readOnly");
   let said: any;
   try {
     said = JSON.parse(body.toString("utf8") || "{}");
   } catch {
-    return [400, { error: "invalid JSON" }];
+    return generic(400, "invalid JSON");
   }
   try {
     const by = viewer.name || viewer.email || null;
     if (Array.isArray(said?.relays)) return [200, setRelays(ways, ws, said.relays, by)];
     if (typeof said?.way === "string" && typeof said?.on === "boolean") return [200, setWay(ways, ws, said.way, said.on)];
-    return [400, { error: "relays: a list of URLs, or way and on" }];
+    return generic(400, "relays: a list of URLs, or way and on");
   } catch (e) {
-    if (e instanceof WaysRefusal) return [e.message.startsWith("the last relay") ? 409 : 400, { error: e.message }];
+    if (e instanceof WaysRefusal) return thrownRefusal(e.lastOn ? 409 : 400, lang, e);
     throw e;
   }
 }
@@ -503,40 +532,40 @@ export function waysRoute(cloud: Cloud, method: string, body: Buffer, viewer: Ad
 /// GET /station-marks: the names and marks this station keeps of the asker's workspace's stations, by id (mesh/
 /// station-marks.ts; one with none kept is as still.fail cloud lists it). PUT /station-mark: this station's own changed,
 /// `{name, emoji, icon}` (each left out stays as it was; "" takes an emoji or an icon away), by an owner or an admin.
-export function stationMarksRoute(cloud: Cloud, method: string, body: Buffer, viewer: Admitted["viewer"], own: boolean): [number, unknown] {
+export function stationMarksRoute(cloud: Cloud, method: string, body: Buffer, viewer: Admitted["viewer"], own: boolean, lang: Lang = stationLang()): [number, unknown] {
   const marks = stationMarksOf(cloud);
   const ws = viewer.workspace || cloud.home() || "";
-  if (!own) return method === "GET" ? [200, { marks: marks.of(ws) }] : [405, { error: "GET" }];
-  if (method !== "PUT") return [405, { error: "PUT" }];
-  if (!managesStation(viewer)) return [403, { error: "only the workspace's owners and admins change a station's name and icon" }];
+  if (!own) return method === "GET" ? [200, { marks: marks.of(ws) }] : generic(405, "GET");
+  if (method !== "PUT") return generic(405, "PUT");
+  if (!managesStation(viewer)) return refusal(403, lang, "station.refused.workspace.managersOnly");
   let said: any;
   try {
     said = JSON.parse(body.toString("utf8") || "{}");
   } catch {
-    return [400, { error: "invalid JSON" }];
+    return generic(400, "invalid JSON");
   }
-  if (said === null || typeof said !== "object") return [400, { error: "name, emoji, icon" }];
+  if (said === null || typeof said !== "object") return generic(400, "name, emoji, icon");
   try {
     // (where it keeps none yet, its name as the cloud lists it here; the device sends all three, so its emoji and icon)
     const was = { name: cloud.membership(ws)?.name || cloud.state?.name || "", emoji: "", icon: "" };
     return [200, marks.change({ name: said.name, emoji: said.emoji, icon: said.icon }, was)];
   } catch (e) {
-    if (e instanceof MarkRefusal) return [400, { error: e.message }];
+    if (e instanceof MarkRefusal) return thrownRefusal(400, lang, e);
     throw e;
   }
 }
 
-function personTold(cloud: Cloud, ws: string | null, viewer: Admitted["viewer"], chain: unknown[], keep = false): [number, unknown] {
+function personTold(cloud: Cloud, ws: string | null, viewer: Admitted["viewer"], chain: unknown[], keep = false, lang: Lang = stationLang()): [number, unknown] {
   const pin = cloud.locked(ws)?.state?.persons.get(viewer.sub);
-  if (pin === undefined) return [409, { error: "no lock of their own bound here" }];
+  if (pin === undefined) return refusal(409, lang, "station.refused.lock.noOwnLockHere");
   try {
-    if (personFold(chain, viewer.sub).genesis !== pin) return [409, { error: "not the lock bound here" }];
+    if (personFold(chain, viewer.sub).genesis !== pin) return refusal(409, lang, "station.refused.lock.notBoundHere");
     const t = takeChain(personChainsOf(cloud), chain, viewer.sub, viewer.workspace, keep);
     const off = t.off.length > 0 ? { off: t.off } : {};
-    if (!t.on) return [409, { error: AT_ODDS, head: personHead(t.chain), ...off }];
+    if (!t.on) return refusal(409, lang, "station.refused.lock.atOdds", {}, { head: personHead(t.chain), ...off });
     return [200, { ...off }];
   } catch (e) {
-    return [409, { error: (e as Error).message, ...(e instanceof PersonFull ? { code: "person_full" } : {}) }];
+    return thrownRefusal(409, lang, e, e instanceof PersonFull ? { code: "person_full" } : {});
   }
 }
 
@@ -569,28 +598,28 @@ const personHead = (chain: unknown[]) => ({ seq: chain.length - 1, hash: chain.l
 /// answered `{genesis, length}` as before where its last entry is on the chain gone by; else 409 with the words of being
 /// at odds as before, `head` the chain gone by's and `off` why for each entry not on it (as POST /lock says them). GET /lock/devices: the members' devices that came to this station in the asker's
 /// workspace (everyone's for its owners and admins, else their own), as the cloud's GET /devices said them.
-export function lockPartRoute(cloud: Cloud, part: string, method: string, body: Buffer, viewer: Admitted["viewer"]): [number, unknown] {
+export function lockPartRoute(cloud: Cloud, part: string, method: string, body: Buffer, viewer: Admitted["viewer"], lang: Lang = stationLang()): [number, unknown] {
   if (part === "person") {
     const chains = personChainsOf(cloud);
     // (with what this station serves of the person's logs and the builds of the app devices on the asker's own log, as
     // seen here: what their core reads before it writes a kind an older station or app refuses, device-builds.ts)
     if (method === "GET") return [200, { chains: ownChainsOf(cloud, viewer.sub, viewer.workspace).map(([genesis, entries]) => ({ genesis, entries })), serves: ["logs", "builds", "carried", "bind", "rootout", "device-keys"], builds: deviceBuildsOf(cloud).of(personDeviceIds(cloud, viewer.sub)) }];
-    if (method !== "POST") return [405, { error: "GET or POST" }];
+    if (method !== "POST") return generic(405, "GET or POST");
     let said: any;
     try {
       said = JSON.parse(body.toString("utf8") || "{}");
     } catch {
-      return [400, { error: "invalid JSON" }];
+      return generic(400, "invalid JSON");
     }
     try {
       const t = takeChain(chains, said?.chain, viewer.sub, viewer.workspace, said?.keep === true);
       const off = t.off.length > 0 ? { off: t.off } : {};
       // (the entries first, then the bodies of the statements among them: one answer)
       const bodies = Array.isArray(said?.bodies) ? bodiesTaken(cloud, viewer, said.bodies) : {};
-      if (!t.on) return [409, { error: AT_ODDS, head: personHead(t.chain), ...off, ...bodies }];
+      if (!t.on) return refusal(409, lang, "station.refused.lock.atOdds", {}, { head: personHead(t.chain), ...off, ...bodies });
       return [200, { genesis: t.genesis, length: t.chain.length, ...off, ...bodies }];
     } catch (e) {
-      return [409, { error: (e as Error).message, ...(e instanceof PersonFull ? { code: "person_full" } : {}) }];
+      return thrownRefusal(409, lang, e, e instanceof PersonFull ? { code: "person_full" } : {});
     }
   }
   const ws = (part === "bodies" || part === "logs" || part === "heads" || part === "given") && viewer.workspace && viewer.workspace !== cloud.home() ? viewer.workspace : null;
@@ -600,14 +629,14 @@ export function lockPartRoute(cloud: Cloud, part: string, method: string, body: 
       if (!givesDevice(cloud, ws)) return [200, { bodies: [], lacking: [] }];
       return [200, { bodies: [...cloud.bodies(ws).all().values()], lacking: cloud.lacking(ws) }];
     }
-    if (method !== "POST") return [405, { error: "GET or POST" }];
+    if (method !== "POST") return generic(405, "GET or POST");
     let said: any;
     try {
       said = JSON.parse(body.toString("utf8") || "{}");
     } catch {
-      return [400, { error: "invalid JSON" }];
+      return generic(400, "invalid JSON");
     }
-    if (!Array.isArray(said?.bodies) || said.bodies.length > BODIES_MOST) return [400, { error: "bodies: the statements' bodies" }];
+    if (!Array.isArray(said?.bodies) || said.bodies.length > BODIES_MOST) return generic(400, "bodies: the statements' bodies");
     return [200, bodiesTaken(cloud, viewer, said.bodies)];
   }
   if (part === "logs" && method === "GET") {
@@ -629,12 +658,12 @@ export function lockPartRoute(cloud: Cloud, part: string, method: string, body: 
   // Of those, the logs of the genesis hashes named and the bodies of the hashes named: only what the whole reads would
   // give this asker (anything else named is not there).
   if (part === "given") {
-    if (method !== "POST") return [405, { error: "POST" }];
+    if (method !== "POST") return generic(405, "POST");
     let said: any;
     try {
       said = JSON.parse(body.toString("utf8") || "{}");
     } catch {
-      return [400, { error: "invalid JSON" }];
+      return generic(400, "invalid JSON");
     }
     const strings = (x: unknown): string[] => (Array.isArray(x) ? x.filter((y): y is string => typeof y === "string") : []);
     const logs = strings(said?.logs), hashes = strings(said?.bodies);
@@ -664,27 +693,27 @@ export function lockPartRoute(cloud: Cloud, part: string, method: string, body: 
       return [200, { devices: store.of(viewer.workspace, viewer.sub, now), revoked: store.revokedOf(viewer.workspace, viewer.sub, now) }];
     }
     if (method === "PUT" || method === "DELETE") {
-      return [500, { error: "PUT/DELETE /lock/device-keys must use lockDeviceKeysDurable" }];
+      return generic(500, "PUT/DELETE /lock/device-keys must use lockDeviceKeysDurable");
     }
-    return [405, { error: "GET, PUT or DELETE" }];
+    return generic(405, "GET, PUT or DELETE");
   }
-  return [404, { error: "no such route" }];
+  return [404, { error: "no such route", errorCode: genericCode(404, { method, path: `/lock/${part}` }) }];
 }
 
 /// Transactional `/lock/device-keys` handler: reads committed state on `GET`, and executes serialized copy-on-write
 /// commits on `PUT`/`DELETE` (disk write succeeds BEFORE committed state swaps; returns 500 without mutating memory
 /// or pruning other slots on write failure).
-export async function lockDeviceKeysDurable(cloud: Cloud, method: string, body: Buffer, viewer: Admitted["viewer"]): Promise<[number, unknown]> {
-  if (method === "GET") return lockPartRoute(cloud, "device-keys", method, body, viewer);
-  if (method !== "PUT" && method !== "DELETE") return [405, { error: "GET, PUT or DELETE" }];
+export async function lockDeviceKeysDurable(cloud: Cloud, method: string, body: Buffer, viewer: Admitted["viewer"], lang: Lang = stationLang()): Promise<[number, unknown]> {
+  if (method === "GET") return lockPartRoute(cloud, "device-keys", method, body, viewer, lang);
+  if (method !== "PUT" && method !== "DELETE") return generic(405, "GET, PUT or DELETE");
   const wsKey = viewer.workspace && viewer.workspace !== cloud.home() ? viewer.workspace : null;
   const lk = cloud.locked(wsKey);
   const inSafeMode = (lk !== null && lk.state?.disabled !== true) || cloud.membership(viewer.workspace)?.locked === true;
   const hasPersonal = personChainsOf(cloud).of(viewer.sub).length > 0;
   const proof = viewer.lockDevice;
   const base = proof && endpointProof(viewer.workspace, proof.base, viewer.device, proof.proof) ? proof.base : null;
-  if (base === null) return [403, { error: "a valid endpoint base proof is required" }];
-  if (body.byteLength > TOFU_MAX_BODY_BYTES) return [413, { error: "pre-registration payload is too large" }];
+  if (base === null) return generic(403, "a valid endpoint base proof is required");
+  if (body.byteLength > TOFU_MAX_BODY_BYTES) return generic(413, "pre-registration payload is too large");
   if (method === "DELETE") {
     let minAt: number | undefined;
     if (body.byteLength > 0) {
@@ -692,7 +721,7 @@ export async function lockDeviceKeysDurable(cloud: Cloud, method: string, body: 
       try {
         said = JSON.parse(body.toString("utf8"));
       } catch {
-        return [400, { error: "invalid JSON" }];
+        return generic(400, "invalid JSON");
       }
       const at = (said as { at?: unknown } | null)?.at;
       if (typeof at === "number" && Number.isSafeInteger(at) && at >= 0) minAt = at;
@@ -701,27 +730,27 @@ export async function lockDeviceKeysDurable(cloud: Cloud, method: string, body: 
       await deviceKeysOf(cloud).remove(viewer.workspace, viewer.sub, base, nowSecs(), minAt);
       return [200, { ok: true }];
     } catch (e) {
-      return [500, { error: `not kept on this station, try again: ${(e as Error).message}` }];
+      return generic(500, `not kept on this station, try again: ${(e as Error).message}`);
     }
   }
-  if (inSafeMode) return [409, { error: "workspace is in security mode" }];
-  if (hasPersonal) return [409, { error: "personal lock already exists" }];
+  if (inSafeMode) return generic(409, "workspace is in security mode");
+  if (hasPersonal) return generic(409, "personal lock already exists");
   let said: unknown;
   try {
     said = JSON.parse(body.toString("utf8") || "{}");
   } catch {
-    return [400, { error: "invalid JSON" }];
+    return generic(400, "invalid JSON");
   }
   const now = nowSecs();
   const why = verifyPreRegRecord(said, { ws: viewer.workspace, sub: viewer.sub, base, nowSecs: now });
-  if (why !== null) return [400, { error: why }];
+  if (why !== null) return generic(400, why);
   try {
     const res = await deviceKeysOf(cloud).put(said as Parameters<ReturnType<typeof deviceKeysOf>["put"]>[0], now);
-    if (res.status === "conflict") return [409, { error: "conflicting pre-registration at the same timestamp" }];
-    if (res.status === "revoked") return [409, { error: "pre-registration was revoked", code: "prereg_revoked", revokedAt: res.revokedAt }];
+    if (res.status === "conflict") return generic(409, "conflicting pre-registration at the same timestamp");
+    if (res.status === "revoked") return generic(409, "pre-registration was revoked", { code: "prereg_revoked", revokedAt: res.revokedAt });
     return [200, { device: res.record }];
   } catch (e) {
-    return [500, { error: `not kept on this station, try again: ${(e as Error).message}` }];
+    return generic(500, `not kept on this station, try again: ${(e as Error).message}`);
   }
 }
 
@@ -745,16 +774,16 @@ export function inLock(cloud: Cloud, admitted: Admitted, named: string, endpoint
   const ws = admitted.viewer.workspace && admitted.viewer.workspace !== cloud.home() ? admitted.viewer.workspace : null;
   const locked = cloud.locked(ws);
   if (locked === null) return { ...admitted, viewer: { ...admitted.viewer, role: named } };
-  if (locked.state === null) throw new LockRefusal("this station's workspace lock is broken; run `stillfail lock reset` on it");
+  if (locked.state === null) throw new LockRefusal("this station's workspace lock is broken; run `stillfail lock reset` on it", code("station.refused.lock.broken"));
   // (moved to its people's logs, and the root's log or its `open` not here yet: nobody, until they come)
-  if (locked.waiting === true) throw new LockRefusal(NOT_GIVEN);
+  if (locked.waiting === true) throw new LockRefusal(NOT_GIVEN, NOT_GIVEN_CODE);
   const v = admitted.viewer;
   const { device, role } = admit(locked.state, { sub: v.sub, endpoint, base: v.lockDevice?.base, proof: v.lockDevice?.proof }, nowSecs());
   // (an app device the chain as it moved still says, its person's log never having put it on, `by` "chain": let in by
   // the state, which no log it brings can say more of than the log kept here does)
   if (device.kind === "app" && locked.state.persons.has(v.sub) && device.by !== "chain") {
     const person = onPersonalLock(cloud, admitted, named, endpoint, hello);
-    if (person === null) throw new LockRefusal("this device goes by its person's own lock in this workspace, and it brought none");
+    if (person === null) throw new LockRefusal("this device goes by its person's own lock in this workspace, and it brought none", code("station.refused.lock.needsPersonLock"));
     return person;
   }
   return { ...admitted, viewer: { ...v, role: lowerRole(role, named), lockId: device.id } };
@@ -1108,24 +1137,24 @@ async function answerRequest(m: Members, stream: Stream, reader: Reader, head: a
   }
   // A core older than this station answers (api/oldest.ts): told to update, whatever it asks.
   const asking: Record<string, unknown> = head.headers !== null && typeof head.headers === "object" ? head.headers : {};
-  if (coreTooOld(asking)) return answer(426, { error: tr(langOfCore(asking as Record<string, string>), "station.admin.updateApp"), update: true });
+  if (coreTooOld(asking)) return answer(426, { error: tr(langOfCore(asking as Record<string, string>), "station.admin.updateApp"), errorCode: code("station.admin.updateApp"), update: true });
   // What build the device ran, kept by its id in the lock (device-builds.ts: written only as it rises or the day changes).
   const build = sawBuild(m.cloud, viewer, asking);
   // A core too old for a workspace whose chain moved (api/moved-from.ts): told to update, as one under OLDEST_CORE is,
   // for that workspace's requests alone.
-  if (movedTooOld(m.cloud, viewer, build)) return answer(426, { error: tr(langOfCore(asking as Record<string, string>), "station.admin.updateApp"), update: true });
+  if (movedTooOld(m.cloud, viewer, build)) return answer(426, { error: tr(langOfCore(asking as Record<string, string>), "station.admin.updateApp"), errorCode: code("station.admin.updateApp"), update: true });
   // One a part answers itself (a phone lent to the agents, adb/link.ts): it says what the member may.
   const part = m.streams?.(head);
   if (part !== undefined) return part({ conn, viewer, head, stream, reader });
   // A view of a screen (mesh/screens.ts): frames both ways for as long as it lasts. A read-only member views only.
   if (head.screen !== null && typeof head.screen === "object" && !Array.isArray(head.screen)) {
-    if (m.screens === undefined) return answer(404, { error: "no screens on this station" });
+    if (m.screens === undefined) return answer(404, { error: "no screens on this station", errorCode: genericCode(404) });
     return answerScreen(m.screens, stream, reader.carry, head, viewer, m.up, undefined, conn, m.canSeeScreen);
   }
   // A preview page's WebSocket (`"socket": true`): no body to wait for, the stream carries its messages both ways.
   if (head.socket === true) {
     // A preview's socket carries whatever its page sends: no viewer's.
-    if (readOnly(viewer)) return answer(403, { error: "read-only members cannot change this station" });
+    if (readOnly(viewer)) return answer(403, { error: tr(langOfCore(asking as Record<string, string>), "station.refused.readOnly"), errorCode: code("station.refused.readOnly") });
     return socket(m, stream, reader, head, path);
   }
   const pathOnly = path.split("?")[0] ?? path;
@@ -1134,23 +1163,23 @@ async function answerRequest(m: Members, stream: Stream, reader: Reader, head: a
   try {
     body = await reader.rest(maxBody);
   } catch (e) {
-    if (e instanceof BodyTooLargeError) return answer(413, { error: "pre-registration payload is too large" });
+    if (e instanceof BodyTooLargeError) return answer(413, { error: "pre-registration payload is too large", errorCode: genericCode(413) });
     throw e;
   }
   if (path === "/admin/api/mesh/leaf/events" && method === "GET") {
-    if (!m.leaves) return answer(404,{error:"no leaf transport"});
+    if (!m.leaves) return answer(404,{error:"no leaf transport",errorCode:genericCode(404)});
     await writeLine(stream,{status:200,headers:{"content-type":"application/x-ndjson"}});
     return m.leaves.follow(conn,viewer.workspace,stream);
   }
   if (path === "/admin/api/mesh/leaf") {
-    if (!m.leaves) return answer(404,{error:"no leaf transport"});
+    if (!m.leaves) return answer(404,{error:"no leaf transport",errorCode:genericCode(404)});
     try {
       if (method === "GET") return answer(200,m.leaves.view(viewer.workspace));
-      if (method !== "POST" || body.length > 16_384) return answer(400,{error:"invalid leaf attachment request"});
+      if (method !== "POST" || body.length > 16_384) return answer(400,{error:"invalid leaf attachment request",errorCode:genericCode(400)});
       const input=JSON.parse(body.toString());
-      if (typeof input?.target!=="string") return answer(400,{error:"missing leaf target"});
+      if (typeof input?.target!=="string") return answer(400,{error:"missing leaf target",errorCode:genericCode(400)});
       return answer(200,await m.leaves.attach(conn,viewer.workspace,input.descriptor,input.target));
-    } catch (error) { return answer(403,{error:String(error)}); }
+    } catch (error) { return answer(403,{error:String(error),errorCode:genericCode(403)}); }
   }
   // A device that stops reading or loses its connection no longer needs its pending reads. Do not cancel writes: their
   // effects and idempotency answers must be finished even when their caller goes away.
@@ -1205,7 +1234,7 @@ async function handledOf(m: Members, method: string, path: string, head: any, bo
     try {
       await personChainsOf(m.cloud).written();
     } catch (e) {
-      return json(500, { error: `not kept on this station, try again: ${(e as Error).message}` });
+      return json(500, { error: `not kept on this station, try again: ${(e as Error).message}`, errorCode: genericCode(500) });
     }
     return json(status, said);
   };
@@ -1218,31 +1247,32 @@ async function handledOf(m: Members, method: string, path: string, head: any, bo
     if (typeof value === "string") headers[name] = value;
   }
   const rest = path.slice("/admin/api".length);
-  if (!m.up()) return { handled: json(502, { error: "station unreachable: not started" }), headers, rest, plain: true };
+  const lang = langOfCore(headers);
+  if (!m.up()) return { handled: json(502, { error: render(code("station.refused.station.starting"), lang), errorCode: code("station.refused.station.starting") }), headers, rest, plain: true };
   const at = rest.indexOf("?");
   const route = at < 0 ? rest : rest.slice(0, at);
   // The workspace lock (cloud/lock.ts): the station's, here where the device that brings it is known.
   if (route === "/lock") {
-    const [status, said] = lockRoute(m.cloud, method, at < 0 ? [] : queryPairs(rest.slice(at + 1)), body, viewer);
+    const [status, said] = lockRoute(m.cloud, method, at < 0 ? [] : queryPairs(rest.slice(at + 1)), body, viewer, lang);
     return { handled: await kept(status, said), headers, rest };
   }
   // The workspace's ways (mesh/ways.ts): read by its members' devices, changed from the app's 连接方式.
   if (route === "/ways") {
-    const [status, said] = waysRoute(m.cloud, method, body, viewer);
+    const [status, said] = waysRoute(m.cloud, method, body, viewer, lang);
     return { handled: json(status, said), headers, rest };
   }
   // The stations' names and marks (mesh/station-marks.ts): read by its members' devices, this station's own changed.
   if (route === "/station-marks" || route === "/station-mark") {
-    const [status, said] = stationMarksRoute(m.cloud, method, body, viewer, route === "/station-mark");
+    const [status, said] = stationMarksRoute(m.cloud, method, body, viewer, route === "/station-mark", lang);
     return { handled: json(status, said), headers, rest };
   }
   const lockPart = /^\/lock\/(person|devices|device-keys|bodies|logs|heads|given)$/.exec(route);
   if (lockPart) {
     if (lockPart[1] === "device-keys" && (method === "PUT" || method === "DELETE")) {
-      const [status, said] = await lockDeviceKeysDurable(m.cloud, method, body, viewer);
+      const [status, said] = await lockDeviceKeysDurable(m.cloud, method, body, viewer, lang);
       return { handled: json(status, said), headers, rest };
     }
-    const [status, said] = lockPartRoute(m.cloud, lockPart[1]!, method, body, viewer);
+    const [status, said] = lockPartRoute(m.cloud, lockPart[1]!, method, body, viewer, lang);
     const handled = await kept(status, said);
     return { handled: lockPart[1] === "person" && method === "GET" ? tagged(handled, headers) : handled, headers, rest };
   }
@@ -1254,7 +1284,7 @@ async function handledOf(m: Members, method: string, path: string, head: any, bo
     headers,
     body,
     viewer,
-    lang: langOfCore(headers),
+    lang,
     ...(signal ? { signal } : {}),
   });
   return { handled, headers, rest };
@@ -1280,23 +1310,27 @@ export async function handledGiven(m: Members, viewer: Admitted["viewer"], head:
 /// A WebSocket of a web service on this machine, for a preview's page (preview.ts `openSocket`): answered 101 once the
 /// service took it, then its messages framed both ways until either side closes. Only a preview's path is opened.
 async function socket(m: Members, stream: Stream, reader: Reader, head: any, path: string) {
-  const refuse = async (status: number, error: string) => {
+  // (`errorCode`: the code of the words, else the generic one of `status`)
+  const refuse = async (status: number, error: string, errorCode: NoticeCode = genericCode(status)) => {
     await writeLine(stream, { status, headers: { "content-type": "application/json" } });
-    await stream.write(Buffer.from(JSON.stringify({ error })));
+    await stream.write(Buffer.from(JSON.stringify({ error, errorCode })));
     await stream.finish();
   };
+  const headers = Object.entries(head.headers ?? {}).flatMap(([k, v]): [string, string][] => (typeof v === "string" ? [[k.toLowerCase(), v]] : []));
+  const lang = langOfCore(Object.fromEntries(headers));
   const rest = path.slice("/admin/api".length);
   const at = rest.indexOf("?");
   const target = previewTarget(at < 0 ? rest : rest.slice(0, at));
   if (target === null) return refuse(404, "only a preview's WebSocket is opened over the mesh");
-  if (!m.up()) return refuse(502, "station unreachable: not started");
-  const headers = Object.entries(head.headers ?? {}).flatMap(([k, v]): [string, string][] => (typeof v === "string" ? [[k.toLowerCase(), v]] : []));
-  const lang = langOfCore(Object.fromEntries(headers));
+  const starting = code("station.refused.station.starting");
+  if (!m.up()) return refuse(502, render(starting, lang), starting);
   let service;
   try {
     service = await openSocket(headers, target[0], target[1] + (at < 0 ? "" : rest.slice(at)), lang);
   } catch (error) {
-    return refuse(error instanceof SocketRefused ? error.status : 502, (error as Error).message);
+    // (a preview's own refusal carries its code, jobs/preview.ts)
+    const status = error instanceof SocketRefused ? error.status : 502;
+    return refuse(status, (error as Error).message, errorCodeOf(error) ?? genericCode(status));
   }
   await writeLine(stream, { status: 101, headers: service.protocol === null ? {} : { "sec-websocket-protocol": service.protocol } });
   // What came with the head line is the first of the client's frames.

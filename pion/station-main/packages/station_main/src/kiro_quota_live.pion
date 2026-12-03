@@ -107,8 +107,9 @@ fn live_kiro_db_path(ctx : DaemonCtx, entry : base_codec::Json, id : String) -> 
   station_whole::kiro_resolve_db_path(home, station_sys::env_get("HOME"), live_kiro_explicit_home(entry), station_sys::os_name(), ctx.sep, exists)
 }
 
+/// `code`: what `detail` says as a station code (`live_said`), sent beside it; none: the generic code of 502.
 fn live_kiro_preserve_if_stands(
-  st : WholeRuntimeState, profile_id : String, detail : String, now_w : Int64, req_seq : Int64,
+  st : WholeRuntimeState, profile_id : String, detail : String, now_w : Int64, req_seq : Int64, code : Option[base_codec::Json],
 ) -> station_http::HttpResponse {
   let prev_stands = match station_whole::load_profile_quota_sql(st.core.store, profile_id) {
     Some(prev) => {
@@ -121,7 +122,39 @@ fn live_kiro_preserve_if_stands(
     let q_new = station_whole::make_quota_json("unavailable", [], Some(detail), now_w)
     match live_save_quota_or_err(st, profile_id, q_new, now_w, req_seq) { Ok(_) => (), Err(db_resp) => return db_resp }
   }
-  station_api::json_error(502, detail)
+  station_api::json_error_coded(502, detail, Some(code.unwrap_or(station_api::generic_code(502))))
+}
+
+/// A quota or Claude renewal failure carried to where its answer is built (Node `Said`): the words in the language of
+/// the request that met it and the code of its key, so each asker is answered in its own language; or `None` for a cause
+/// no person acts on (a provider's or the OS's text, a station's English cause), its answer the generic code of its status.
+fn live_said(lang : station_ops::Lang, key : String, args : Array[(String, base_codec::Json)] = []) -> (String, Option[base_codec::Json]) {
+  let code = station_ops::notice_code(key, args=args)
+  (station_ops::notice_words(lang, code), Some(code))
+}
+
+/// `Ok`/`Err` of a station cause (`live_save_refreshed_claude_creds`'s English words) as a failure with no code.
+fn live_cause_result(r : Result[String, String]) -> Result[String, (String, Option[base_codec::Json])] {
+  match r {
+    Ok(t) => Ok(t)
+    Err(cause) => Err((cause, None))
+  }
+}
+
+/// A carried failure's words for an asker in `lang`: its code's words where it has one, else the cause.
+fn live_fail_words(lang : station_ops::Lang, cause : String, code : Option[base_codec::Json]) -> String {
+  match code {
+    Some(c) => station_ops::notice_words(lang, c)
+    None => cause
+  }
+}
+
+/// A carried failure as the answer of status `status` to an asker in `lang`.
+fn live_fail_answer(status : Int, lang : station_ops::Lang, fail : (String, Option[base_codec::Json])) -> station_http::HttpResponse {
+  match fail.1 {
+    Some(c) => station_api::json_error_coded(status, station_ops::notice_words(lang, c), Some(c))
+    None => station_api::json_generic(status, fail.0)
+  }
 }
 
 fn live_kiro_signed_out_resp(st : WholeRuntimeState, id : String, now_w : Int64, req_seq : Int64, ops_lang : station_ops::Lang) -> station_http::HttpResponse {
@@ -165,7 +198,7 @@ fn live_start_kiro_quota(
   let (tok, region, profile_arn, exp_opt) = match live_read_kiro_auth(db_path) {
     KiroDbRead::Ok(t, r, a, e) => (t, r, a, e)
     KiroDbRead::SignedOut => return Err(live_kiro_signed_out_resp(st, id, now_w, req_seq, ops_lang))
-    KiroDbRead::Error(_) => return Err(live_kiro_preserve_if_stands(st, id, station_ops::tr(ops_lang, "station.quota.unreachable"), now_w, req_seq))
+    KiroDbRead::Error(_) => return Err(live_kiro_preserve_if_stands(st, id, station_ops::tr(ops_lang, "station.quota.unreachable"), now_w, req_seq, Some(station_ops::notice_code("station.quota.unreachable"))))
   }
   let needs_pre = match exp_opt { Some(exp) => exp <= now_w + station_whole::KIRO_REFRESH_LEAD_MS, None => false }
   if needs_pre {
@@ -180,7 +213,7 @@ fn live_start_kiro_quota(
         deadline_ms: host_shim::now_ms() + station_whole::KIRO_REFRESH_TIMEOUT_MS + 15000L, idem_claim: idem_claim,
       })
     }
-    return Err(live_kiro_preserve_if_stands(st, id, station_ops::tr(ops_lang, "station.quota.unreachable"), now_w, req_seq))
+    return Err(live_kiro_preserve_if_stands(st, id, station_ops::tr(ops_lang, "station.quota.unreachable"), now_w, req_seq, Some(station_ops::notice_code("station.quota.unreachable"))))
   }
   let url = station_whole::kiro_quota_url(region, profile_arn, base_override=station_sys::env_get("STILLFAIL_KIRO_API_URL"))
   Ok(start_async_http_stream(
@@ -209,7 +242,7 @@ fn live_handle_kiro_token_rejected(
           live_wait_kiro_refresh(st, profile_id, state.sid)
           return None
         }
-        return Some(finish_idem_claim(st, state, live_kiro_preserve_if_stands(st, profile_id, station_ops::tr(ops_lang, "station.quota.unreachable"), now_w, req_seq)))
+        return Some(finish_idem_claim(st, state, live_kiro_preserve_if_stands(st, profile_id, station_ops::tr(ops_lang, "station.quota.unreachable"), now_w, req_seq, Some(station_ops::notice_code("station.quota.unreachable")))))
       }
       _ => ()
     }
@@ -263,7 +296,7 @@ pub fn live_kiro_refreshes_ended(
                 }
                 station_whole::KiroRefreshNext::Unanswered => {
                   astream.mode = AdminStreamMode::Done
-                  let resp = finish_idem_claim(st, wstate, live_kiro_preserve_if_stands(st, pid, station_ops::tr(ops_lang, "station.quota.unreachable"), now_w, req_seq))
+                  let resp = finish_idem_claim(st, wstate, live_kiro_preserve_if_stands(st, pid, station_ops::tr(ops_lang, "station.quota.unreachable"), now_w, req_seq, Some(station_ops::notice_code("station.quota.unreachable"))))
                   if sid < 0L { st.admin_streams.remove(sid) } else { send_resp(ctx, sid, resp) }
                 }
               }

@@ -12,7 +12,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { type Entry, LockRefusal, endpointBytes, entryHash, fold, signedBytes } from "../../shared/lock.ts";
-import { Cloud, lockPath, writeState } from "../src/cloud/state.ts";
+import { Cloud, FORK, lockPath, writeState } from "../src/cloud/state.ts";
 import { tellLocks } from "../src/mesh/lock-events.ts";
 import { answerLock, syncWith } from "../src/mesh/lock-sync.ts";
 import { PersonChains } from "../src/mesh/person-chains.ts";
@@ -20,8 +20,9 @@ import { inLock, lockRoute } from "../src/mesh/serve.ts";
 import { Refused } from "../src/mesh/bus.ts";
 
 const WS = "01HFORKFORKFORKFORKFORKFOR";
-/// What a fork was answered before every branch was kept, and still is (an app from before reads its words).
-const FORK = "the entry disagrees with this station's lock (a fork)";
+/// What a fork was answered before every branch was kept, and still is (an app from before reads its words), its code
+/// beside them.
+const FORK_CODE = { key: "station.refused.lock.fork" };
 /// The bound on what a log keeps aside (cloud/log-keep.ts), 256 where the station has none.
 const ASIDE_MOST: number = await import("../../shared/log-keep.ts").then((m) => m.ASIDE_MOST, () => 256);
 
@@ -188,10 +189,10 @@ test("a device that says a station took its entries is answered as before where 
   assert.deepEqual(post(c, [w.first, alices], w.alice, true), [200, { taken: 1, head: { seq: 1, hash: entryHash(alices), genesis: g } }]);
   // dan's loses to alice's by weight: kept aside, answered as a fork was, with the head and why.
   const head = { seq: 1, hash: entryHash(alices), genesis: g };
-  assert.deepEqual(post(c, [w.first, dans], w.dan, true), [409, { error: FORK, head, off: [{ why: "beaten", winner: entryHash(alices), step: "weight", hash: entryHash(dans), seq: 1, kept: true }] }]);
+  assert.deepEqual(post(c, [w.first, dans], w.dan, true), [409, { error: FORK, errorCode: FORK_CODE, head, off: [{ why: "beaten", winner: entryHash(alices), step: "weight", hash: entryHash(dans), seq: 1, kept: true }] }]);
   // bob's again, and one of bob's below it: lost, and below one that lost.
   const below = member(bobs, "hal", w.bob.signer);
-  assert.deepEqual(post(c, [w.first, bobs, below], w.bob, true), [409, { error: FORK, head, off: [
+  assert.deepEqual(post(c, [w.first, bobs, below], w.bob, true), [409, { error: FORK, errorCode: FORK_CODE, head, off: [
     { why: "beaten", winner: entryHash(alices), step: "weight", hash: entryHash(bobs), seq: 1, kept: true },
     { why: "below", under: entryHash(bobs), hash: entryHash(below), seq: 2, kept: true },
   ] }]);
@@ -348,7 +349,7 @@ test("what a device brings itself, its hello and the control plane are taken onl
   const other = child(w.first, "device", { id: ed().hex, sub: "carol", kind: "app", label: "laptop" }, w.carol.signer);
   assert.deepEqual(post(c, [w.first, device], w.carol), [200, { taken: 1, head: { seq: 1, hash: entryHash(device), genesis: g } }]);
   const head = { seq: 1, hash: entryHash(device), genesis: g };
-  assert.deepEqual(post(c, [w.first, other], w.carol), [409, { error: FORK, head, off: [{ why: "not on the head", hash: entryHash(other), seq: 1, kept: false }] }]);
+  assert.deepEqual(post(c, [w.first, other], w.carol), [409, { error: FORK, errorCode: FORK_CODE, head, off: [{ why: "not on the head", hash: entryHash(other), seq: 1, kept: false }] }]);
   // Brought in a hello, or by the control plane: not kept either.
   const v = viewerOf({ sub: "carol", base: ed() });
   const third = child(w.first, "device", { id: ed().hex, sub: "carol", kind: "app", label: "phone" }, w.carol.signer);

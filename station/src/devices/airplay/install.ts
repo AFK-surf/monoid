@@ -3,6 +3,7 @@ import { spawn } from "node:child_process";
 import { access, mkdir } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { wall } from "../../ops/fibers.ts";
+import { code, genericCode } from "../../ops/notice-code.ts";
 import { platform } from "../../platform/index.ts";
 import { AirPlayError, type AirPlayEnvStatus } from "./types.ts";
 
@@ -43,7 +44,7 @@ function runCommand(cmd: string, args: string[], timeoutMs: number): Promise<{ c
     child.once("close", (code) => {
       stop();
       if (timedOut) {
-        reject(new AirPlayError("install_timeout", `${cmd} timed out after ${Math.round(timeoutMs / 1000)}s`));
+        reject(new AirPlayError("install_timeout", `${cmd} timed out after ${Math.round(timeoutMs / 1000)}s`, { errorCode: genericCode(502) }));
         return;
       }
       resolve({ code: code ?? -1, stdout: stdout.trim(), stderr: stderr.trim() });
@@ -96,6 +97,7 @@ export async function detectAirPlayEnv(dataDir: string): Promise<AirPlayEnvStatu
     error: foundPython === null
       ? "Python 3.9+ was not found on this station"
       : "pyatv is not installed on this station",
+    errorCode: code(foundPython === null ? "station.refused.device.pythonMissing" : "station.refused.device.pyatvMissing"),
   };
 }
 
@@ -125,9 +127,9 @@ async function doInstall(dataDir: string, timeoutMs: number): Promise<{ ok: true
     const uvCheck = await runCommand("uv", ["--version"], PROBE_TIMEOUT_MS);
     if (uvCheck.code === 0) {
       const mk = await runCommand("uv", ["venv", venvDir], timeoutMs);
-      if (mk.code !== 0) throw new AirPlayError("install_failed", `uv venv failed: ${mk.stderr || mk.stdout}`);
+      if (mk.code !== 0) throw new AirPlayError("install_failed", `uv venv failed: ${mk.stderr || mk.stdout}`, { errorCode: genericCode(502) });
       const pip = await runCommand("uv", ["pip", "install", "--python", venvPy, PYATV_SPEC], timeoutMs);
-      if (pip.code !== 0) throw new AirPlayError("install_failed", `uv pip install failed: ${pip.stderr || pip.stdout}`);
+      if (pip.code !== 0) throw new AirPlayError("install_failed", `uv pip install failed: ${pip.stderr || pip.stdout}`, { errorCode: genericCode(502) });
       usedUv = true;
     }
   } catch (err) {
@@ -139,17 +141,17 @@ async function doInstall(dataDir: string, timeoutMs: number): Promise<{ ok: true
     const pyBin = platform.os === "windows" ? "python" : "python3";
     const mk = await runCommand(pyBin, ["-m", "venv", venvDir], timeoutMs);
     if (mk.code !== 0) {
-      throw new AirPlayError("install_failed", `${pyBin} -m venv failed: ${mk.stderr || mk.stdout}`);
+      throw new AirPlayError("install_failed", `${pyBin} -m venv failed: ${mk.stderr || mk.stdout}`, { errorCode: genericCode(502) });
     }
     const pip = await runCommand(venvPy, ["-m", "pip", "install", "--upgrade", PYATV_SPEC], timeoutMs);
     if (pip.code !== 0) {
-      throw new AirPlayError("install_failed", `pip install ${PYATV_SPEC} failed: ${pip.stderr || pip.stdout}`);
+      throw new AirPlayError("install_failed", `pip install ${PYATV_SPEC} failed: ${pip.stderr || pip.stdout}`, { errorCode: genericCode(502) });
     }
   }
 
   const ver = await probePyatv(venvPy);
   if (ver === null) {
-    throw new AirPlayError("install_failed", "pyatv installation finished but `import pyatv` failed");
+    throw new AirPlayError("install_failed", "pyatv installation finished but `import pyatv` failed", { errorCode: genericCode(502) });
   }
   return { ok: true, pyatvVersion: ver, python: venvPy };
 }

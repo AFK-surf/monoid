@@ -180,9 +180,10 @@ fn handle_whole_lock_device_keys(
   v : station_api::Viewer,
   now_secs : Int64,
   read_only_handover : Bool,
+  lang : station_api::Lang = station_api::Lang::En,
 ) -> (station_http::HttpResponse, Bool) {
   if read_only_handover && method != "GET" {
-    return (station_api::json_error(403, "station is in read-only handover mode"), false)
+    return (station_api::json_refused(403, lang, "station.refused.station.handingOver"), false)
   }
   let home_ws = cloud.home().unwrap_or("")
   let joined_ws : Option[String] = if v.workspace == home_ws { None } else { Some(v.workspace) }
@@ -259,17 +260,18 @@ fn handle_whole_lock_device_keys_durable(
   v : station_api::Viewer,
   now_secs : Int64,
   read_only_handover : Bool,
+  lang : station_api::Lang = station_api::Lang::En,
 ) -> station_http::HttpResponse {
   if method == "PUT" || method == "DELETE" {
     let candidate = device_keys.clone()
-    let (resp, mutated) = handle_whole_lock_device_keys(cloud, candidate, method, body, v, now_secs, read_only_handover)
+    let (resp, mutated) = handle_whole_lock_device_keys(cloud, candidate, method, body, v, now_secs, read_only_handover, lang~)
     if mutated {
       match save_device_keys_file(ops_fs, path, candidate, pid, sep) {
         Ok(_) => {
           device_keys.replace_from(candidate)
           return resp
         }
-        Err(e) => return station_api::json_error(500, e)
+        Err(e) => return station_api::json_generic(500, e)
       }
     }
     return resp
@@ -277,7 +279,7 @@ fn handle_whole_lock_device_keys_durable(
   if method == "GET" && cloud_has_personal_chain(cloud, v.sub) {
     let _ = reconcile_device_keys_with_person_chains(cloud, device_keys, ops_fs, path, pid, sep)
   }
-  let (resp, _) = handle_whole_lock_device_keys(cloud, device_keys, method, body, v, now_secs, read_only_handover)
+  let (resp, _) = handle_whole_lock_device_keys(cloud, device_keys, method, body, v, now_secs, read_only_handover, lang~)
   resp
 }
 
@@ -331,6 +333,10 @@ fn upsert_and_save_person_chain(
   }
 }
 
+/// What a lock refusal says, its catalog key beside it (Node `LockRefusal`; bytes as `mesh/serve.ts` `inLock`).
+let LOCK_BROKEN : String = "this station's workspace lock is broken; run `stillfail lock reset` on it"
+let LOCK_NEEDS_PERSON_LOCK : String = "this device goes by its person's own lock in this workspace, and it brought none"
+
 /// Evaluate personal lock (`station/src/mesh/serve.ts:705-732` `onPersonalLock`):
 /// merges kept + brought chains via `lock::person_chain` fork choice (where `device.remove` beats
 /// pre-removal forks regardless of length), validates via `lock::admit_person`, and persists the
@@ -347,10 +353,10 @@ fn verify_on_personal_lock(
   now_secs : Double = 0.0,
   device_keys : Option[station_vault::PreRegDeviceKeys] = None,
   on_device_keys_cleared : Option[(station_vault::PreRegDeviceKeys) -> Bool] = None,
-) -> Result[String, String] {
+) -> Result[String, (String, Option[String])] {
   let pin = match ls.persons.get(sub) {
     Some(p) => p
-    None => return Err("person has no bound personal lock")
+    None => return Err(("person has no bound personal lock", None))
   }
   let kept_opt = find_kept_person_chain(cloud, pin)
   let mut brought_opt : Option[Array[form::Json]] = None
@@ -394,31 +400,35 @@ fn verify_on_personal_lock(
     None => ()
   }
   if combined.length() == 0 {
-    return Err("this device goes by its person's own lock in this workspace, and it brought none")
+    return Err((LOCK_NEEDS_PERSON_LOCK, Some("station.refused.lock.needsPersonLock")))
   }
   let chosen = match lock::person_chain(combined, pin, crypto_adapter) {
     Ok(ch) => ch.entries
-    Err(_) => return Err("person's own lock chain invalid")
+    Err(_) => return Err(("person's own lock chain invalid", None))
   }
   if chosen.length() == 0 {
-    return Err("person's own lock chain empty")
+    return Err(("person's own lock chain empty", None))
   }
   match lock::admit_person(ls, sub, endpoint, lock_base, lock_proof, chosen, crypto_adapter) {
     Ok((_, lock_role, _)) => {
       // Transactionally persist the winning fork-choice chain before admitting `hello`!
       if brought_opt is Some(_) {
-        let _ = upsert_and_save_person_chain(
+        match upsert_and_save_person_chain(
           cloud,
           pin,
           chosen,
           device_keys=device_keys,
           on_device_keys_cleared=on_device_keys_cleared,
           now_secs=now_secs.to_int64(),
-        )?
+        ) {
+          Ok(_) => ()
+          Err(e) => return Err((e, None))
+        }
       }
       Ok(lock_role)
     }
-    Err(_) => Err("device not admitted by person's own lock")
+    // (the rules' own words, as Node's `admitPerson` throws them)
+    Err(e) => Err((lock::error_msg(e), None))
   }
 }
 
@@ -626,17 +636,17 @@ fn verify_member_lock(
   now_secs : Double,
   device_keys : Option[station_vault::PreRegDeviceKeys] = None,
   on_device_keys_cleared : Option[(station_vault::PreRegDeviceKeys) -> Bool] = None,
-) -> Result[Option[String], String] {
+) -> Result[Option[String], (String, Option[String])] {
   let home_ws = cloud.home().unwrap_or("")
   let joined_ws : Option[String] = if ws == home_ws { None } else { Some(ws) }
   match cloud.locked(now_secs, ws=joined_ws) {
     None => Ok(None)
     Some(eff) => {
       if eff.waiting {
-        return Err(station_mesh::NOT_GIVEN_WAITING)
+        return Err((station_mesh::NOT_GIVEN_WAITING, Some("station.refused.lock.notGiven")))
       }
       match eff.state {
-        None => Err("this station's workspace lock is broken")
+        None => Err((LOCK_BROKEN, Some("station.refused.lock.broken")))
         Some(ls) => {
           let crypto_adapter = station_rules_bridge::lock_crypto()
           match lock::admit(ls, sub, endpoint, lock_base, lock_proof, now_secs, crypto_adapter) {
@@ -669,7 +679,7 @@ fn verify_member_lock(
                 Ok(Some(lock_role))
               }
             }
-            Err(_) => {
+            Err(admit_err) => {
               // Fallback to personal lock when device is only listed on the person's own lock.
               if ls.persons.contains(sub) {
                 match verify_on_personal_lock(
@@ -689,7 +699,7 @@ fn verify_member_lock(
                   Err(e) => Err(e)
                 }
               } else {
-                Err("device not admitted by workspace lock")
+                Err((lock::error_msg(admit_err), None))
               }
             }
           }
@@ -1293,7 +1303,11 @@ fn verify_member_credential(
 ) -> Result[VerifiedMember, mesh_door::Refusal] {
   let refuse = fn(msg : String, code : Int, reason : String) -> Result[VerifiedMember, mesh_door::Refusal] {
     Err(mesh_door::Refusal::{
-      line: base_codec::json_obj([("error", base_codec::json_str(msg))]),
+      // (Node `refusalOf`'s last line: the credential's words, the generic code of 401)
+      line: base_codec::json_obj([
+        ("error", base_codec::json_str(msg)),
+        ("errorCode", station_api::generic_code(401)),
+      ]),
       code: code,
       reason: reason,
       error: msg,
@@ -1573,7 +1587,7 @@ fn verify_member_credential(
         device_keys=device_keys,
         on_device_keys_cleared=on_device_keys_cleared,
       ) {
-        Err(why) => {
+        Err((why, key)) => {
           let extras = if why == station_mesh::NOT_GIVEN_WAITING {
             []
           } else {
@@ -1587,7 +1601,7 @@ fn verify_member_credential(
               now_secs,
             )
           }
-          Err((station_mesh::RefusalKind::LockRefusal(why), extras))
+          Err((station_mesh::RefusalKind::LockRefusal(why, key), extras))
         }
         Ok(Some(lock_role)) => {
           let eff_role = if member_role_rank(lock_role) < member_role_rank(sess.role) { lock_role } else { sess.role }

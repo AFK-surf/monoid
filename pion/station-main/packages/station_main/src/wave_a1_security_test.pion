@@ -767,7 +767,7 @@ test "r2_p1_7_lock_refusal_must_include_code_lock_unconfirmed_and_lock_field" {
   let cloud = r2_make_cloud_with_ws("ws-p1-7", st_pub, "/p17")
   let extras = build_lock_refusal_extras(cloud, "ws-p1-7", "dev-new", None, None, Some("sub-lin"), now_s)
   let ref = station_mesh::refusal_of_lock(
-    station_mesh::RefusalKind::LockRefusal("device is not confirmed on lock"),
+    station_mesh::RefusalKind::LockRefusal("device is not confirmed on lock", None),
     extras,
   )
   // Client `mesh-wire.ts:592` checks `answer.code === "lock_unconfirmed"` and reads `answer.lock ?? null`.

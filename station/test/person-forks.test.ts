@@ -13,6 +13,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { type Entry, LockRefusal, endpointBytes, entryHash, genesis as lockGenesis, signedBytes } from "../../shared/lock.ts";
 import { Cloud, writeState } from "../src/cloud/state.ts";
+import { stationLang, tr } from "../src/ops/i18n.ts";
 import type { Viewer } from "../src/mesh/credential.ts";
 import { Refused } from "../src/mesh/bus.ts";
 import { PersonChains } from "../src/mesh/person-chains.ts";
@@ -20,7 +21,9 @@ import { answerPerson, personSyncWith } from "../src/mesh/person-sync.ts";
 import { inLockBringing, lockPartRoute, lockRoute, personChainsOf, stillIn } from "../src/mesh/serve.ts";
 
 /// What a chain at odds was answered before every branch was kept, and still is.
-const AT_ODDS = "this device brought a lock at odds with the one its person has here";
+// (a chain at odds refused: in the station's language, its code beside it)
+const AT_ODDS = tr(stationLang(), "station.refused.lock.atOdds");
+const AT_ODDS_CODE = { key: "station.refused.lock.atOdds" };
 
 function ed() {
   const { privateKey, publicKey } = generateKeyPairSync("ed25519");
@@ -135,13 +138,13 @@ test("POST /lock/person: a chain whose last entry is on the chain gone by answer
   const post = (chain: Entry[], keep = false) => lockPartRoute(cloud, "person", "POST", body({ chain, ...(keep ? { keep } : {}) }), viewer("carol"));
   assert.deepEqual(post([c.g, c.added, phone]), [200, { genesis: c.genesis, length: 3 }]);
   // Brought by the device itself, it does not go on from the chain gone by: refused as before, nothing kept.
-  assert.deepEqual(post([c.g, c.added, removal]), [409, { error: AT_ODDS, head: { seq: 2, hash: entryHash(phone) }, off: [
+  assert.deepEqual(post([c.g, c.added, removal]), [409, { error: AT_ODDS, errorCode: AT_ODDS_CODE, head: { seq: 2, hash: entryHash(phone) }, off: [
     { why: "not on the head", hash: entryHash(removal), seq: 2, kept: false },
   ] }]);
   assert.equal(personChainsOf(cloud).all(c.genesis).length, 3);
   // Said to be taken by another keeper: kept, and it wins.
   assert.deepEqual(post([c.g, c.added, removal], true), [200, { genesis: c.genesis, length: 3 }]);
-  assert.deepEqual(post([c.g, c.added, phone]), [409, { error: AT_ODDS, head: { seq: 2, hash: entryHash(removal) }, off: [
+  assert.deepEqual(post([c.g, c.added, phone]), [409, { error: AT_ODDS, errorCode: AT_ODDS_CODE, head: { seq: 2, hash: entryHash(removal) }, off: [
     { why: "beaten", winner: entryHash(removal), step: "removal", hash: entryHash(phone), seq: 2, kept: true },
   ] }]);
   // An older chain, part of the one gone by: as before.

@@ -310,10 +310,11 @@ fn WholeDaemonRuntime::on_role_feedback_post_done(self : WholeDaemonRuntime, ctx
   match st.admin_streams.get(sid) {
     None => ()
     Some(astream) => match astream.mode {
-      AdminStreamMode::WaitingFeedbackReport(_) => {
+      AdminStreamMode::WaitingFeedbackReport(_, lang) => {
         match station_http::decode_fetch_done(d) {
           Err(e) => {
-            self.send_admin_resp_and_finish(ctx, sid, station_api::json_error(502, "feedback transport error: " + e.message))
+            let why = "feedback transport error: " + e.message
+            self.send_admin_resp_and_finish(ctx, sid, station_api::json_refused(502, lang, "station.feedback.notSent", args=[("error", base_codec::json_str(why))]))
           }
           Ok(resp) => {
             match station_whole::parse_feedback_cloud_response(resp.status, resp.body_text()) {
@@ -351,7 +352,7 @@ fn WholeDaemonRuntime::on_role_session_tar_file_done(self : WholeDaemonRuntime, 
         }
         if !found_ok {
           let _ = (st.core.agents.jobs.fs.remove_file)(spec.out_path)
-          self.send_admin_resp_and_finish(ctx, sid, station_api::json_error(404, "station.files.notFound"))
+          self.send_admin_resp_and_finish(ctx, sid, station_api::json_error_coded(404, "station.files.notFound", Some(station_ops::notice_code("station.files.notFound"))))
           return
         }
         match (st.core.agents.jobs.fs.stat)(spec.out_path) {
@@ -384,7 +385,7 @@ fn WholeDaemonRuntime::on_role_session_tar_file_done(self : WholeDaemonRuntime, 
             )
           }
           None => {
-            self.send_admin_resp_and_finish(ctx, sid, station_api::json_error(404, "station.files.notFound"))
+            self.send_admin_resp_and_finish(ctx, sid, station_api::json_error_coded(404, "station.files.notFound", Some(station_ops::notice_code("station.files.notFound"))))
           }
         }
       }

@@ -2,7 +2,8 @@
 // followed in the overview, dropped), an app's id and secret checked, a connect made of either, and a Feishu connect's
 // part of its config entry (`feishuEntry`). Editing, deleting and reconnecting a connect are every connect's
 // (routes/connects.ts).
-import { type Answer, type Request, error, percentDecode } from "../request.ts";
+import { type Answer, type Request, genericRefusal, refuse, refusedAnswer, percentDecode, thrownAnswer } from "../request.ts";
+import { quote } from "../../ops/notice-code.ts";
 import type { Route } from "../admin.ts";
 import { log } from "../../ops/log.ts";
 import { tr } from "../../ops/i18n.ts";
@@ -44,9 +45,9 @@ export const feishuRoutes = (deps: FeishuRoutesDeps): Route[] => {
     try {
       return await f(r, args);
     } catch (e) {
-      if (e instanceof Refused) return error(e.status, e.message);
+      if (e instanceof Refused) return refusedAnswer(e);
       log.error("admin", "admin request failed", { path: r.path, error: (e as Error).message });
-      return error(500, (e as Error).message);
+      return thrownAnswer(e, 500);
     }
   };
 
@@ -70,7 +71,7 @@ export const feishuRoutes = (deps: FeishuRoutesDeps): Route[] => {
     const existing = saved();
     if (existing !== undefined) return { id: existing.id, overview: null };
     if (made !== null) {
-      if (made.app === null) throw new Refused(400, tr(r.lang, "station.feishu.notRegistered"));
+      if (made.app === null) throw refuse(r.lang, 400, "station.feishu.notRegistered");
       [appId, appSecret, domain] = [made.app.appId, made.app.appSecret, made.domain];
     }
     const [identity, errors] = await verifyFeishuApp(appId, appSecret, domain, r.lang);
@@ -110,7 +111,7 @@ export const feishuRoutes = (deps: FeishuRoutesDeps): Route[] => {
     const registration = str(get(i.feishu, "registration"));
     if (registration === undefined) return ok(await saveApp(r, i, null));
     const id = await feishu.registrations.complete(registration, idOf(r.viewer), r.viewer.workspace, async (made) => (await saveApp(r, i, made)).id);
-    if (id === null) throw new Refused(400, tr(r.lang, "station.feishu.notRegistered"));
+    if (id === null) throw refuse(r.lang, 400, "station.feishu.notRegistered");
     return ok({ id, overview: await deps.overview(r.viewer, r.lang) });
   };
 
@@ -130,7 +131,7 @@ export const feishuRoutes = (deps: FeishuRoutesDeps): Route[] => {
           const context = isObject(i.bind) ? { viewer, lang: r.lang, input: { bind: i.bind, mode: i.mode, requireMention: i.requireMention, feishu: { threads: i.threads === true } } } : null;
           made = await feishu.registrations.begin(idOf(r.viewer), domainOf(i.domain), name, context, workspace);
         } catch (e) {
-          throw new Refused(502, tr(r.lang, "station.feishu.registerFailed", { error: (e as Error).message }));
+          throw refuse(r.lang, 502, "station.feishu.registerFailed", { error: quote((e as Error).message) });
         }
         return ok({ id: made.id, url: made.url, expiresAt: made.expiresAt, overview: await deps.overview(r.viewer, r.lang) });
       }),
@@ -139,7 +140,7 @@ export const feishuRoutes = (deps: FeishuRoutesDeps): Route[] => {
       method: "DELETE",
       pattern: /^\/*feishu\/+registrations\/+([^/]+)\/*$/,
       handle: answer(async (r, [id]) => {
-        if (!(await feishu.registrations.cancel(percentDecode(id!), idOf(r.viewer), r.viewer.workspace))) throw new Refused(404, tr(r.lang, "station.feishu.notRegistered"));
+        if (!(await feishu.registrations.cancel(percentDecode(id!), idOf(r.viewer), r.viewer.workspace))) throw refuse(r.lang, 404, "station.feishu.notRegistered");
         return ok(await deps.overview(r.viewer, r.lang));
       }),
     },
@@ -152,7 +153,7 @@ export const feishuRoutes = (deps: FeishuRoutesDeps): Route[] => {
         const i = input(r);
         const secret = (str(i.appSecret) ?? "").trim();
         const existing = connectsRaw(deps.config.raw()).find((c: Json) => c?.id === id);
-        if (!existing || existing.kind !== "feishu") throw new Refused(404, `unknown connect ${id}`);
+        if (!existing || existing.kind !== "feishu") throw genericRefusal(404, `unknown connect ${id}`);
         const f = isObject(existing.feishu) ? existing.feishu : {};
         const [, errors] = await verifyFeishuApp(String(f.appId ?? ""), secret, domainOf(f.domain), r.lang);
         if (errors.length > 0) throw new Refused(400, errors.join(tr(r.lang, "station.list.semicolon")));

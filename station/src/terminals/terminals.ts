@@ -11,11 +11,13 @@
 // a new terminal of its size, first, and again as the size changes), `out` (what the program wrote since), `state`
 // (JSON: the terminal's id, size and folder, whether this view types, who does, who looks, its exit once it ended). Client →
 // station: `input` (bytes typed, as its terminal encodes them), `resize` (JSON `{cols, rows}`: the typing view's alone).
+import { langOfCore } from "../api/request.ts";
 import { frame } from "../mesh/screens.ts";
 import { readOnly, type Viewer } from "../mesh/credential.ts";
 import type { Stream } from "../mesh/native.ts";
 import { writeLine } from "../mesh/wire.ts";
 import { log } from "../ops/log.ts";
+import { CodedRefusal, type NoticeArg, type NoticeCode, code, errorCodeOf, genericCode, render } from "../ops/notice-code.ts";
 import { wall } from "../ops/fibers.ts";
 import { type Ended, type Out, type TerminalLink, pastScreen } from "./link.ts";
 
@@ -163,7 +165,7 @@ export class Terminals {
   }
 
   async open(o: Opening): Promise<Terminal> {
-    if ([...this.#terminals.values()].filter((t) => !t.link.over).length >= MOST) throw new TerminalRefused(429, `a station keeps ${MOST} terminals at most: end one first`);
+    if ([...this.#terminals.values()].filter((t) => !t.link.over).length >= MOST) throw new TerminalRefused(429, code("station.refused.terminal.limit", { limit: MOST }));
     const cwd = o.cwd ?? (o.chat ? this.#deps.chatDir(o.chat) : undefined) ?? this.#deps.home;
     const id = this.#deps.newId();
     const at = wall.now();
@@ -209,31 +211,40 @@ export class Terminals {
 
   /// A view of a terminal, for as long as its stream lasts.
   async answer(stream: Stream, carry: Buffer, head: any, viewer: Viewer): Promise<void> {
-    const refuse = async (status: number, error: string) => {
+    const refuse = async (status: number, error: string, errorCode: NoticeCode) => {
       await writeLine(stream, { status, headers: { "content-type": "application/json" } });
-      await stream.write(Buffer.from(JSON.stringify({ error })));
+      await stream.write(Buffer.from(JSON.stringify({ error, errorCode })));
       await stream.finish();
     };
+    // (in the language the viewer's app asks in: its `stillfail-lang`, as a request's)
+    const lang = langOfCore(head.headers !== null && typeof head.headers === "object" ? head.headers : {});
+    const refuseWith = (status: number, key: string, args: Record<string, NoticeArg | undefined> = {}) => {
+      const c = code(key, args);
+      return refuse(status, render(c, lang), c);
+    };
+    const refuseGeneric = (status: number, cause: string) => refuse(status, cause, genericCode(status));
     const method = typeof head.method === "string" ? head.method.toUpperCase() : "GET";
     const found = PATH.exec(typeof head.path === "string" ? head.path : "");
-    if (found === null || method !== "POST") return refuse(404, "a terminal is viewed with POST /admin/api/terminals/<id>/view");
+    if (found === null || method !== "POST") return refuseGeneric(404, "a terminal is viewed with POST /admin/api/terminals/<id>/view");
     const ask = asked(head.terminal);
-    if (ask === null) return refuse(400, `terminal: {cols ${SIZE.cols.join("-")}, rows ${SIZE.rows.join("-")}}`);
+    if (ask === null) return refuseGeneric(400, `terminal: {cols ${SIZE.cols.join("-")}, rows ${SIZE.rows.join("-")}}`);
     const name = viewer.name || viewer.email;
     const looksOnly = readOnly(viewer);
     let t: Terminal | undefined;
     if (found[1] === "new") {
-      if (this.#deps.offered?.() === false) return refuse(404, "no route: terminals are opened on stations updated on the test channel alone");
-      if (looksOnly) return refuse(403, "a read-only member does not open a terminal");
+      if (this.#deps.offered?.() === false) return refuseGeneric(404, "no route: terminals are opened on stations updated on the test channel alone");
+      if (looksOnly) return refuseWith(403, "station.refused.readOnly");
       try {
         t = await this.open({ cols: ask.cols, rows: ask.rows, ...(ask.cwd ? { cwd: ask.cwd } : {}), ...(ask.chat ? { chat: ask.chat } : {}), by: name, byEmail: viewer.email, workspace: viewer.workspace });
       } catch (error) {
-        return refuse(error instanceof TerminalRefused ? error.status : 503, (error as Error).message);
+        const status = error instanceof TerminalRefused ? error.status : 503;
+        const c = errorCodeOf(error);
+        return c !== undefined ? refuse(status, render(c, lang), c) : refuse(status, (error as Error).message, genericCode(status));
       }
     } else {
       t = this.#terminals.get(decodeURIComponent(found[1]!));
       if (t !== undefined && t.workspace !== viewer.workspace) t = undefined;
-      if (t === undefined) return refuse(404, "no such terminal: it ended, or the station was set up anew");
+      if (t === undefined) return refuseWith(404, "station.refused.terminal.gone");
     }
     const terminal = t;
     // Whether it types: asked and let (not read-only); it takes the terminal from another only when asked to (接管), or
@@ -356,9 +367,9 @@ export class Terminals {
   }
 }
 
-export class TerminalRefused extends Error {
+export class TerminalRefused extends CodedRefusal {
   readonly status: number;
-  constructor(status: number, message: string) {
+  constructor(status: number, message: string | NoticeCode) {
     super(message);
     this.status = status;
   }

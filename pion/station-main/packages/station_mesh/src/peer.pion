@@ -4,6 +4,7 @@
 import "base_codec"
 import "station_common"
 import "mesh_wire"
+import "station_ops"
 
 pub fn is_rig_tell(method : String) -> Bool {
   method == "task.changed" || method == "rig.hello" || method == "rig.changed" ||
@@ -277,7 +278,19 @@ pub fn encode_peer_answer_ok(
 }
 
 pub fn encode_peer_answer_err(error : String, v2_bytes_alpn : Bool) -> Bytes {
-  let obj = base_codec::json_obj([("error", base_codec::json_str(error))])
+  encode_peer_answer_err_coded(error, None, v2_bytes_alpn)
+}
+
+/// A refusal's answer with its code beside its words (`errorCode`, Node `mesh/peer.ts`): a station from before reads
+/// `error` alone. `code`: a code this station made or checked (`station_api::ApiError.code`; a peer's is checked where
+/// it is taken, `daemon_core_ctx.pion` `parse_peer_ask_outcome`).
+pub fn encode_peer_answer_err_coded(error : String, code : Option[base_codec::Json], v2_bytes_alpn : Bool) -> Bytes {
+  let fields : Array[(String, base_codec::Json)] = [("error", base_codec::json_str(error))]
+  match code {
+    Some(c) => fields.push(("errorCode", c))
+    None => ()
+  }
+  let obj = base_codec::json_obj(fields)
   if v2_bytes_alpn {
     mesh_wire::encode_line(obj)
   } else {
@@ -308,6 +321,18 @@ pub enum PeerRouteTarget {
   BusOutside(String)
 }
 
+/// Why an incoming peer RPC is refused: its English `text` (what a station from before matches) and the `code` beside it
+/// where a person can cause it (Node `peer.ts`: `CodedRefusal(NOT_GIVEN, { errorCode: NOT_GIVEN_CODE })`).
+pub struct PeerRefusal {
+  pub text : String
+  pub code : Option[base_codec::Json]
+}
+
+/// A refusal with no code: its words alone.
+pub fn peer_refusal(text : String) -> PeerRefusal {
+  PeerRefusal::{ text: text, code: None }
+}
+
 /// Authorize and classify an incoming peer RPC envelope on `stillfail/station/1|2`.
 pub fn route_incoming_peer(
   cloud : CloudRoster,
@@ -315,7 +340,7 @@ pub fn route_incoming_peer(
   env : PeerRequestEnvelope,
   hears_outside : Bool,
   has_mesh_directory : Bool,
-) -> Result[PeerRouteTarget, String] {
+) -> Result[PeerRouteTarget, PeerRefusal] {
   let method = station_common::json_str_field(env.request, "method").unwrap_or("")
   let local_is_rig = cloud.rig_in(env.workspace)
   let in_peers = if cloud.peers_current {
@@ -334,7 +359,7 @@ pub fn route_incoming_peer(
   match as_rig {
     Some(_) => {
       if !is_rig_tell(method) {
-        return Err("a rig asks nothing of a station")
+        return Err(peer_refusal("a rig asks nothing of a station"))
       }
       return Ok(PeerRouteTarget::BusLocal(env.workspace))
     }
@@ -342,20 +367,23 @@ pub fn route_incoming_peer(
   }
   let any_rig = cloud.peers_current && (cloud.rig_of(peer, None) is Some(_))
   if !in_peers && any_rig && !hears_outside {
-    return Err("a rig asks nothing of a station")
+    return Err(peer_refusal("a rig asks nothing of a station"))
   }
   let is_ours = match member(cloud, peer, None) {
     Ok(_) => true
     Err(_) => false
   }
   if in_peers || (is_ours && !hears_outside) {
-    let _ = member(cloud, peer, Some(env.workspace))?
+    match member(cloud, peer, Some(env.workspace)) {
+      Ok(_) => ()
+      Err(e) => return Err(peer_refusal(e))
+    }
     let waiting_ws : Option[String] = match cloud.home() {
       Some(h) => if env.workspace == h { None } else { Some(env.workspace) }
       None => Some(env.workspace)
     }
     if cloud.is_waiting(waiting_ws) && !heard_waiting(cloud, method, Some(env.workspace)) {
-      return Err(NOT_GIVEN)
+      return Err(PeerRefusal::{ text: NOT_GIVEN, code: Some(station_ops::notice_code("station.refused.lock.notGiven")) })
     }
     if station_common::str_has_prefix(method, "lock.") {
       return Ok(PeerRouteTarget::LockSync(env.workspace))
@@ -371,7 +399,7 @@ pub fn route_incoming_peer(
       return Ok(PeerRouteTarget::MeshDirectory(env.workspace))
     }
     if local_is_rig && (method == "projects.names" || method == "thread.classify") {
-      return Err("a rig does not answer " + method)
+      return Err(peer_refusal("a rig does not answer " + method))
     }
     return Ok(PeerRouteTarget::BusLocal(env.workspace))
   }
@@ -379,22 +407,22 @@ pub fn route_incoming_peer(
   // Never fall through to `BusOutside` when roster is not current, no home workspace exists,
   // peer is self, or `hears_outside` is false.
   if !cloud.peers_current {
-    return Err("workspace peer roster is not current; waiting for the control plane")
+    return Err(peer_refusal("workspace peer roster is not current; waiting for the control plane"))
   }
   if !hears_outside {
-    return Err("peer is not another station in this workspace")
+    return Err(peer_refusal("peer is not another station in this workspace"))
   }
   if cloud.home() is None {
-    return Err("station is outside this workspace")
+    return Err(peer_refusal("station is outside this workspace"))
   }
   if peer == cloud.station_id {
-    return Err("peer is not another station in this workspace")
+    return Err(peer_refusal("peer is not another station in this workspace"))
   }
   if local_is_rig {
-    return Err("a rig does not serve outside workspaces")
+    return Err(peer_refusal("a rig does not serve outside workspaces"))
   }
   match cloud.membership(env.workspace) {
-    None => return Err("station is outside this workspace")
+    None => return Err(peer_refusal("station is outside this workspace"))
     Some(_) => Ok(PeerRouteTarget::BusOutside(env.workspace))
   }
 }

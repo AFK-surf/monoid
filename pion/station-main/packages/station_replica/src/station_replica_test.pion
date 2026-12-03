@@ -1792,3 +1792,67 @@ pub fn carry_presets_for_asker(
   }
   CarryPresetsResult::{ kept: after, records: records, refused: refused, changed: changed }
 }
+
+/// A backup refusal as a person's key or a shape's cause.
+fn backup_why(e : BackupRefusal) -> String {
+  match backup_refusal_key(e) {
+    Some(k) => k
+    None => "shape: " + backup_refusal_cause(e)
+  }
+}
+
+fn backup_str_why(r : Result[String, BackupRefusal]) -> String {
+  match r {
+    Ok(_) => "ok"
+    Err(e) => backup_why(e)
+  }
+}
+
+fn backup_target_why(fields : Array[(String, base_codec::Json)]) -> String {
+  match normalize_s3_target(base_codec::json_obj(fields), 0) {
+    Ok(_) => "ok"
+    Err(e) => backup_why(e)
+  }
+}
+
+fn backup_update_why(fields : Array[(String, base_codec::Json)]) -> String {
+  match apply_backup_update(base_codec::json_obj([]), base_codec::json_obj(fields), fn(_n) { test_key_hex }) {
+    Ok(_) => "ok"
+    Err(e) => backup_why(e)
+  }
+}
+
+fn backup_fields_without(fields : Array[(String, base_codec::Json)], name : String) -> Array[(String, base_codec::Json)] {
+  let out : Array[(String, base_codec::Json)] = []
+  for f in fields {
+    if f.0 != name {
+      out.push(f)
+    }
+  }
+  out
+}
+
+test "backup settings refusals carry their catalog key or their English cause" {
+  assert(backup_str_why(validate_endpoint("")) == "station.refused.copy.endpointRequired")
+  assert(backup_str_why(validate_endpoint("ftp://x")) == "station.refused.copy.endpointInvalid")
+  assert(backup_str_why(validate_endpoint("http://s3.example.com")) == "station.refused.copy.endpointHttps")
+  assert(backup_str_why(validate_endpoint("https://s3.example.com/?a=1")) == "station.refused.copy.endpointQuery")
+  assert(backup_str_why(validate_bucket("bad..bucket")) == "station.refused.copy.bucketInvalid")
+  let base = [
+    ("id", base_codec::json_str("r2")),
+    ("name", base_codec::json_str("R2")),
+    ("endpoint", base_codec::json_str("https://s3.example.com")),
+    ("bucket", base_codec::json_str("bucket-one")),
+    ("accessKeyId", base_codec::json_str("AKIA")),
+    ("secretAccessKey", base_codec::json_str("SEC")),
+    ("encryptionKey", base_codec::json_str(test_key_hex)),
+  ]
+  assert(backup_target_why(base) == "ok")
+  assert(backup_target_why(backup_fields_without(base, "name")) == "station.refused.copy.targetNameRequired")
+  assert(backup_target_why(backup_fields_without(base, "accessKeyId")) == "station.refused.copy.accessKeyRequired")
+  assert(backup_target_why(backup_fields_without(base, "secretAccessKey")) == "station.refused.copy.secretKeyRequired")
+  assert(backup_target_why(backup_fields_without(base, "encryptionKey")) == "station.refused.copy.encryptionKeyInvalid")
+  assert(backup_target_why(backup_fields_without(base, "id")) == "shape: backup.s3[0].id must match /^[a-z0-9_-]{1,32}$/")
+  assert(backup_update_why([("uploadMbps", base_codec::json_num(-1.0))]) == "station.refused.copy.uploadSpeedInvalid")
+  assert(backup_update_why([("mode", base_codec::json_str("sometimes"))]) == "shape: mode must be \"auto\" or \"manual\"")
+}

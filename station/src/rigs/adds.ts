@@ -10,6 +10,7 @@ import { type AddBody, type Signed, wellFormed } from "../../../client/core-ts/s
 import { type Entry, type LockState, allDeviceEntries, entryHash, personFold, rank, signer, stateWord } from "../../../shared/lock.ts";
 import type { Cloud, Rig } from "../cloud/state.ts";
 import { signatureHolds } from "../rig/grants.ts";
+import { type Coded, code, coded, genericCode } from "../ops/notice-code.ts";
 
 const SCHEMA = `CREATE TABLE IF NOT EXISTS rig_adds (
   ws TEXT NOT NULL,
@@ -20,21 +21,22 @@ const SCHEMA = `CREATE TABLE IF NOT EXISTS rig_adds (
 
 /// Why what was signed does not take `rig` into the workspace whose lock is `lock`, or null. `personKeys`: the keys on
 /// a person's own lock, by its genesis, as this station has heard it.
-export function addRefusal(signed: unknown, ws: string, rig: Rig, lock: LockState, personKeys: (genesis: string, sub: string) => Set<string>, now: number): string | null {
-  if (!wellFormed("add", signed)) return "not a rig's add";
+export function addRefusal(signed: unknown, ws: string, rig: Rig, lock: LockState, personKeys: (genesis: string, sub: string) => Set<string>, now: number): Coded | null {
+  const bad = (text: string): Coded => ({ text, code: genericCode(422) });
+  if (!wellFormed("add", signed)) return bad("not a rig's add");
   const s = signed as Signed<AddBody>;
-  if (s.body.ws !== ws || s.body.rig !== rig.id) return "signed for another rig or workspace";
-  if (s.body.sub !== rig.owner) return "not signed by the person this rig is said to be of";
+  if (s.body.ws !== ws || s.body.rig !== rig.id) return bad("signed for another rig or workspace");
+  if (s.body.sub !== rig.owner) return bad("not signed by the person this rig is said to be of");
   const member = lock.members.get(s.body.sub);
-  if (member === undefined || rank(member.role) < rank("member")) return "its person is no member who adds rigs here";
+  if (member === undefined || rank(member.role) < rank("member")) return coded(code("station.refused.rig.ownerNotMember"));
   const by = signer(lock, { key: s.sig.key }, now);
   const ownBySigner = by !== null && by.sub === s.body.sub && by.own && !by.passkey;
   const ownInAll = allDeviceEntries(lock).some(({ device: d }) =>
     d.sub === s.body.sub && d.kind === "app" && d.own && d.sign_key === s.sig.key && (d.exp === undefined || d.exp > now));
   const own = ownBySigner || ownInAll;
   const bound = lock.persons.get(s.body.sub);
-  if (!own && !(bound !== undefined && personKeys(bound, s.body.sub).has(s.sig.key))) return "signed by a key the workspace's lock does not know as that member's own";
-  return signatureHolds("add", s) ? null : "the signature does not hold";
+  if (!own && !(bound !== undefined && personKeys(bound, s.body.sub).has(s.sig.key))) return bad("signed by a key the workspace's lock does not know as that member's own");
+  return signatureHolds("add", s) ? null : bad("the signature does not hold");
 }
 
 export class RigAdds {
@@ -75,9 +77,9 @@ export class RigAdds {
   }
 
   /// Why `signed` is not taken for `rig` in `ws` now, or null: kept, the rig one of the workspace's from now on.
-  take(ws: string, rig: Rig, signed: unknown): string | null {
+  take(ws: string, rig: Rig, signed: unknown): Coded | null {
     const lock = this.#cloud.locked(ws === this.#cloud.home() ? null : ws)?.state ?? null;
-    if (lock === null) return "this workspace is not in security mode here: its rigs are the control plane's to say";
+    if (lock === null) return coded(code("station.refused.rig.noSecurityMode"));
     const why = addRefusal(signed, ws, rig, lock, (genesis, sub) => this.#keys(genesis, sub), this.#now());
     if (why !== null) return why;
     this.#db.prepare("INSERT INTO rig_adds (ws, rig, body) VALUES (?, ?, ?) ON CONFLICT (ws, rig) DO UPDATE SET body = excluded.body").run(ws, rig.id, JSON.stringify(signed));

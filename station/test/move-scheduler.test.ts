@@ -16,6 +16,7 @@ import { setStationLang, stationLang, tr } from "../src/ops/i18n.ts";
 import { hearLines } from "../src/ops/log.ts";
 import { Refused } from "../src/mesh/bus.ts";
 import { Said, sayOf } from "../src/move/module.ts";
+import { code, type NoticeCode, render } from "../src/ops/notice-code.ts";
 
 // (the scheduler's words in English here, as this file reads them)
 setStationLang("en");
@@ -323,9 +324,9 @@ test("a need usable there though it is not there (an account the other station b
 });
 
 test("a clone refused for want of a login says to sign in to that host on that station", () => {
-  assert.equal(cloneLogin("fatal: could not read Username for 'https://github.com': terminal prompts disabled", "https://github.com/o/r.git", "Office-Host-2"),
-    tr(stationLang(), "station.move.why.cloneLogin", { station: "Office-Host-2", url: "https://github.com/o/r.git", host: "github.com" }));
-  assert.match(cloneLogin("git@gitlab.com: Permission denied (publickey).", "git@gitlab.com:o/r.git", "B") ?? "", /not signed in to gitlab\.com/);
+  assert.deepEqual(cloneLogin("fatal: could not read Username for 'https://github.com': terminal prompts disabled", "https://github.com/o/r.git", "Office-Host-2"),
+    code("station.move.why.cloneLogin", { station: "Office-Host-2", url: "https://github.com/o/r.git", host: "github.com" }));
+  assert.match(render(cloneLogin("git@gitlab.com: Permission denied (publickey).", "git@gitlab.com:o/r.git", "B")!, "en"), /not signed in to gitlab\.com/);
   assert.equal(cloneLogin("fatal: destination path exists", "https://x/y", "B"), null);
 });
 
@@ -418,12 +419,17 @@ test("a chat asked with what it needs: a login shared as it moves (usable here a
   assert.deepEqual(log.filter((l) => l.startsWith("stop")), []);
 });
 
-test("an item's failure is said in the station's words: its own and the other station's as they are, an error as it came logged and worded by the catalog", () => {
+test("an item's failure is said in the station's words: its own as it is, the other station's by its code or quoted, an error as it came logged and worded by the catalog", () => {
   const lines: string[] = [];
   hearLines((l) => void lines.push(`${l.message} ${JSON.stringify(l.fields ?? {})}`));
   try {
-    assert.equal(sayOf(new Said("its own words"), "chats/x"), "its own words");
-    assert.equal(sayOf(new Refused("the other station's words"), "chats/x"), "the other station's words");
+    assert.equal(sayOf(new Said(code("station.move.why.noSpace")), "chats/x"), render(code("station.move.why.noSpace")));
+    // (a refusal by its code; one off the wire with none, from a station before codes, quoted in the catalog's frame;
+    // this station's own with none, as it is)
+    assert.equal(sayOf(new Refused("其词", code("station.move.why.noSpace"), true), "chats/x"), render(code("station.move.why.noSpace")));
+    assert.equal(sayOf(new Refused("the other station's words", undefined, true), "chats/x"), tr(stationLang(), "station.move.why.failedThere", { said: "the other station's words" }));
+    assert.equal(sayOf(new Refused(render(code("station.move.offThere", { station: "Cedar" })), code("station.move.offThere", { station: "Cedar" })), "chats/x"), tr(stationLang(), "station.move.offThere", { station: "Cedar" }));
+    assert.equal(sayOf(new Refused("this station's words"), "chats/x"), "this station's words");
     assert.equal(lines.length, 0, `nothing logged of words said as they are: ${lines.join(" | ")}`);
     for (const cause of ["the other station answered nothing", "peer request timed out; execution may have happened — query the same task key", "the other station's connection was gone: the request got no answer from it (asked again, it is dialed anew)"])
       assert.equal(sayOf(new Error(cause), "chats/x"), tr(stationLang(), "station.move.why.unanswered"), cause);
@@ -455,7 +461,7 @@ test("single-item move records asked in last even on turn-level refusal/error an
   const log: string[] = [];
   const chats = fake("chats", [], [{ id: "c1", label: "chat one", needs: [] }], log);
   let changes = 0;
-  let refuse: string | null = "target station offline";
+  let refuse: NoticeCode | null = code("station.move.offThere", { station: "B" });
   const data = mkdtempSync(join(process.env.STILLFAIL_TEST_TMP ?? tmpdir(), "move-"));
   const s = new Scheduler({
     data,
@@ -466,7 +472,7 @@ test("single-item move records asked in last even on turn-level refusal/error an
   });
   await assert.rejects(() => s.move("ws", "B", { module: "chats", item: "c1", withNeeds: true }));
   assert.deepEqual(s.last("ws")?.asked, { module: "chats", id: "c1" });
-  assert.deepEqual(s.last("ws")?.failed, { item: null, error: "target station offline" });
+  assert.deepEqual(s.last("ws")?.failed, { item: null, error: render(code("station.move.offThere", { station: "B" })), errorCode: code("station.move.offThere", { station: "B" }) });
   assert.equal(changes, 1);
 
   refuse = null;
@@ -487,7 +493,7 @@ test("chatFailures keeps per-chat failures across other moves and restarts, clea
   ], log);
   const origMove = chats.move.bind(chats);
   chats.move = async (item, to, progress, opts) => {
-    if (item.id === "c1" && c1Fails) throw new Said("disk full on Cedar");
+    if (item.id === "c1" && c1Fails) throw new Said(code("station.move.why.noSpace"));
     return await origMove(item, to, progress, opts);
   };
   const origPlan = chats.plan.bind(chats);
@@ -498,7 +504,7 @@ test("chatFailures keeps per-chat failures across other moves and restarts, clea
   };
   let now = 1000;
   let changes = 0;
-  let refuse: string | null = null;
+  let refuse: NoticeCode | null = null;
   const data = mkdtempSync(join(process.env.STILLFAIL_TEST_TMP ?? tmpdir(), "move-"));
   const s = new Scheduler({
     data,
@@ -510,20 +516,20 @@ test("chatFailures keeps per-chat failures across other moves and restarts, clea
 
   // 1) Single-chat move of c1 fails -> recorded in chatFailures.
   await s.move("ws", "B", { module: "chats", item: "c1" });
-  assert.deepEqual(s.chatFailures("ws"), [{ id: "c1", to: "B", error: "disk full on Cedar", at: 1000 }]);
+  assert.deepEqual(s.chatFailures("ws"), [{ id: "c1", to: "B", error: render(code("station.move.why.noSpace")), at: 1000 }]);
 
   // 2) Moving another chat c2 (and moving it back) does NOT clear c1's failure.
   now = 2000;
   await s.move("ws", "B", { module: "chats", item: "c2" });
   now = 2500;
   await s.back("ws", "B", { module: "chats", item: "c2" });
-  assert.deepEqual(s.chatFailures("ws"), [{ id: "c1", to: "B", error: "disk full on Cedar", at: 1000 }]);
+  assert.deepEqual(s.chatFailures("ws"), [{ id: "c1", to: "B", error: render(code("station.move.why.noSpace")), at: 1000 }]);
 
   // 3) Batch move (all: true) refusal does NOT enter chatFailures.
-  refuse = "batch refused";
+  refuse = code("station.move.off");
   now = 3000;
   await assert.rejects(() => s.move("ws", "B", { all: true }));
-  assert.deepEqual(s.chatFailures("ws"), [{ id: "c1", to: "B", error: "disk full on Cedar", at: 1000 }]);
+  assert.deepEqual(s.chatFailures("ws"), [{ id: "c1", to: "B", error: render(code("station.move.why.noSpace")), at: 1000 }]);
   refuse = null;
 
   // 4) Persists across Scheduler restart.
@@ -535,7 +541,7 @@ test("chatFailures keeps per-chat failures across other moves and restarts, clea
     changed: () => { changes++; },
     overviewChanged: () => { overviewChanges++; },
   });
-  assert.deepEqual(s2.chatFailures("ws"), [{ id: "c1", to: "B", error: "disk full on Cedar", at: 1000 }]);
+  assert.deepEqual(s2.chatFailures("ws"), [{ id: "c1", to: "B", error: render(code("station.move.why.noSpace")), at: 1000 }]);
 
   // 5) Retrying c1 clears its old failure immediately when the turn starts (before plan finishes),
   // notifying overviewChanged without firing a premature move SSE changed() while current() is null.
@@ -562,4 +568,59 @@ test("chatFailures keeps per-chat failures across other moves and restarts, clea
   const out = await retry;
   assert.deepEqual(out.done, [{ module: "chats", id: "c1" }]);
   assert.deepEqual(s2.chatFailures("ws"), []);
+});
+
+test("what a move says in the station's words goes with its code: an item's cannot, a refusal's why, a failure's error (GET /move: cannotCode, whyCode, errorCode)", async () => {
+  const log: string[] = [];
+  const unanswered = code("station.move.sched.unanswered");
+  const machine = code("station.move.sched.machineLogin");
+  const accounts = fake("accounts", [], [
+    { id: "mine", label: "the machine's", needs: [], cannot: render(machine), cannotCode: machine },
+    { id: "asked", label: "a login", needs: [], cannot: render(unanswered), cannotCode: unanswered, again: true },
+    { id: "sub", label: "a subscription", needs: [] },
+  ], log);
+  const chats = fake("chats", ["accounts"], [
+    { id: "c1", label: "chat one", needs: [{ module: "accounts", id: "mine" }] },
+    { id: "c2", label: "chat two", needs: [{ module: "accounts", id: "asked" }] },
+    { id: "c3", label: "chat three", needs: [{ module: "accounts", id: "sub" }] },
+    { id: "c4", label: "chat four", needs: [] },
+  ], log, { fails: new Set(["c4"]) });
+  const s = new Scheduler({ data: mkdtempSync(join(process.env.STILLFAIL_TEST_TMP ?? tmpdir(), "move-")), modules: [accounts, chats] });
+  const accountCalled = (label: string) => code("station.move.called", { what: code("station.move.module.accounts"), label });
+  const whyCode = (out: Json, id: string) => out.refused.find((r: Json) => r.item.id === id)?.whyCode;
+
+  // (the plan: a cycle-free item's own reason and its code, the same words)
+  const plan = await s.plan("ws", "B");
+  const mine = plan.items.find((x) => x.id === "mine")!;
+  assert.deepEqual([mine.cannot, mine.cannotCode], [render(machine), machine]);
+  // (a refusal naming a need that cannot go: that need's reason nested in the frame; the one not of this turn only ends
+  // saying it may go ahead and wait there, `needCannotOrArrive`)
+  const c2 = await s.move("ws", "B", { module: "chats", item: "c2" });
+  assert.deepEqual(whyCode(c2, "c2"), code("station.move.sched.needCannot", { need: accountCalled("a login"), why: unanswered }));
+  assert.equal(c2.refused.find((r) => r.item.id === "c2")!.why, render(whyCode(c2, "c2")));
+  const c1 = await s.move("ws", "B", { module: "chats", item: "c1" });
+  assert.equal(whyCode(c1, "c1")?.key, "station.move.sched.needCannotOrArrive");
+  assert.deepEqual(whyCode(c1, "c1")?.args?.why, machine);
+  assert.equal(c1.refused.find((r) => r.item.id === "c1")!.why, render(whyCode(c1, "c1")));
+  // (a need first)
+  const c3 = await s.move("ws", "B", { module: "chats", item: "c3" });
+  assert.deepEqual(whyCode(c3, "c3"), code("station.move.sched.needsFirst", { need: accountCalled("a subscription") }));
+  assert.equal(c3.refused.find((r) => r.item.id === "c3")!.why, render(whyCode(c3, "c3")));
+  // (a failure: the catalog's words of what it failed with, their code beside)
+  const c4 = await s.move("ws", "B", { module: "chats", item: "c4" });
+  const failed = code("station.move.why.failedHere");
+  assert.deepEqual([c4.failed!.error, c4.failed!.errorCode], [render(failed), failed]);
+  assert.deepEqual(c4.failures![0]!.errorCode, failed);
+  // (all of it as GET /move sends it: a code only where the words have one, and one a client takes)
+  const view = moveView(await s.plan("ws", "B"), ["accounts", "chats"], s.stopped(), {}, s.last("ws"));
+  const item = (m: string, id: string) => view.modules.find((x: Json) => x.id === m).items.find((x: Json) => x.id === id);
+  assert.deepEqual(item("accounts", "mine").cannotCode, machine);
+  assert.equal(item("accounts", "sub").cannotCode, undefined);
+  assert.deepEqual(view.last.failed.errorCode, failed);
+  assert.deepEqual(view.last.failures[0].errorCode, failed);
+  const kept = s.last("ws")!;
+  kept.refused.push({ item: { module: "chats", id: "c3" }, why: "stale", whyCode: { key: "station.no.such.key" } }, { item: { module: "chats", id: "c3" }, why: render(unanswered), whyCode: unanswered });
+  const stale = moveView(await s.plan("ws", "B"), ["accounts", "chats"], s.stopped(), {}, kept);
+  assert.equal(stale.last.refused.find((r: Json) => r.why === "stale").whyCode, undefined, "a code a client would not take is never sent");
+  assert.deepEqual(stale.last.refused.find((r: Json) => r.why === render(unanswered)).whyCode, unanswered);
 });

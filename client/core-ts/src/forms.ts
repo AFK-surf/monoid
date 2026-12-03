@@ -16,6 +16,7 @@ import { qr } from "./qr.ts";
 import type { Store, Value, Watch } from "./store.ts";
 import { equal, get as getU, isObject } from "./util.ts";
 import { ofAddress } from "./workspace.ts";
+import { wordsOf } from "./notice-code.ts";
 
 // deno-lint-ignore no-explicit-any
 type J = any;
@@ -844,7 +845,7 @@ function feishuView(f: J, overview: J, pending: boolean): J {
       : state === "done" ? (f.error === null ? t("core-misc.connect.feishu.made") : t("core-misc.connect.feishu.made_failed"))
       : state === "denied" ? t("core-misc.connect.feishu.denied")
       : state === "expired" ? t("core-misc.connect.feishu.expired")
-      : str(get(reg, "error")) !== "" ? t("core-misc.connect.feishu.failed_because", { error: str(get(reg, "error")) })
+      : str(get(reg, "error")) !== "" ? t("core-misc.connect.feishu.failed_because", { error: wordsOf(get(reg, "error"), get(reg, "errorCode")) ?? "" })
       : t("core-misc.connect.feishu.failed");
   const out: J = {
     way: f.way === "app" ? "app" : "scan",

@@ -24,11 +24,11 @@
 // `own:<profile>@<station>` again, as before it moved.
 import { join } from "node:path";
 import { log } from "../ops/log.ts";
-import { stationLang, tr } from "../ops/i18n.ts";
+import { code } from "../ops/notice-code.ts";
 import type { AccountOf } from "../replica/handover.ts";
 import { shareRefusal } from "../share/index.ts";
 import { KeptSet, LentLog } from "./kept.ts";
-import { type Item, type ItemState, type Module, named, unanswered, notAnswered } from "./module.ts";
+import { type Item, type ItemState, type Module, cannotOf, named, notAnswered, unansweredCode } from "./module.ts";
 
 type Json = any;
 
@@ -162,13 +162,13 @@ export function accountsModule(d: AccountsDeps): Module & { cameHome(share: stri
         if (a !== null) asked[id] = a;
         const p = a === null ? d.profile?.(pid) : undefined;
         if (p?.machine === true && typeof p.runtime === "string") machines[id] = p.runtime;
-        items.push({ module: "accounts", id, label: a?.name ?? pid, needs: [], ...(a === null ? { cannot: tr(stationLang(), "station.move.sched.machineLogin") } : {}) });
+        items.push({ module: "accounts", id, label: a?.name ?? pid, needs: [], ...(a === null ? cannotOf(code("station.move.sched.machineLogin")) : {}) });
       }
       // (not answered: what it has is not guessed, the logins asked of it cannot go this turn, nor what needs them)
       let failed: unknown = null;
       // (no station named, the plan of this one alone: nothing asked of anyone)
       const answer = (Object.keys(asked).length === 0 && Object.keys(machines).length === 0) || to === "" ? null : await d.ask(to, { method: "move.accounts", accounts: asked, machines }).catch((e) => ((failed = notAnswered("move.accounts", to, e)), null));
-      if (failed !== null) for (const x of items) if (x.id in asked) (x.cannot = unanswered(failed)), (x.again = true);
+      if (failed !== null) for (const x of items) if (x.id in asked) (Object.assign(x, cannotOf(unansweredCode())), (x.again = true));
       for (const id of Object.keys(asked)) {
         const pid = answer?.here?.[id];
         there.set(id, typeof pid === "string" ? { id: pid, hosts: typeof answer?.hosts?.[id] === "boolean" ? answer.hosts[id] : null } : null);
@@ -191,7 +191,7 @@ export function accountsModule(d: AccountsDeps): Module & { cameHome(share: stri
           // (borrowed from the other itself: its host, whatever it answered)
           if (!(x.id in asked) || x.cannot !== undefined || share?.borrowed !== true || share.host === to) continue;
           const t = there.get(x.id);
-          if (t == null) x.cannot = tr(stationLang(), "station.share.moveBorrowed");
+          if (t == null) Object.assign(x, cannotOf(code("station.share.moveBorrowed")));
           else if (t.hosts === false) neither.add(x.id);
         }
       }

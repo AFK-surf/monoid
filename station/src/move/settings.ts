@@ -13,7 +13,8 @@ import { mkdir, rename, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { Refused } from "../mesh/bus.ts";
 import { stationLang, tr } from "../ops/i18n.ts";
-import { type Item, type ItemState, type Module, unanswered, notAnswered } from "./module.ts";
+import { type Item, type ItemState, type Module, cannotOf, refused, notAnswered, unansweredCode } from "./module.ts";
+import { code, genericCode, quote } from "../ops/notice-code.ts";
 
 type Json = any;
 
@@ -63,10 +64,10 @@ export class SettingsModule implements Module {
     const there = to === "" || keys.length === 0 ? null : ((await this.#d.ask(to, { method: "move.setting.values", key: "agentEnv", keys }).catch((e) => ((failed = notAnswered("move.setting.values", to, e)), null)))?.values as Record<string, Json> | undefined) ?? null;
     return keys.map((k) => {
       const theirs = there?.[k];
-      const cannot = failed !== null ? unanswered(failed) : theirs === undefined || theirs === null || same(theirs, raw[k]) || (isMap(theirs) && isMap(raw[k])) || this.#moved.has(`setting:${k}`)
+      const cannot = failed !== null ? unansweredCode() : theirs === undefined || theirs === null || same(theirs, raw[k]) || (isMap(theirs) && isMap(raw[k])) || this.#moved.has(`setting:${k}`)
         ? undefined
-        : tr(stationLang(), "station.move.sched.settingThere", { key: k, value: JSON.stringify(theirs).slice(0, 80) });
-      return { module: "settings", id: `setting:${k}`, label: k, needs: [], ...(cannot !== undefined ? { cannot, ...(failed !== null ? { again: true as const } : {}) } : {}) };
+        : code("station.move.sched.settingThere", { key: k, value: quote(JSON.stringify(theirs).slice(0, 80)) });
+      return { module: "settings", id: `setting:${k}`, label: k, needs: [], ...(cannot !== undefined ? { ...cannotOf(cannot), ...(failed !== null ? { again: true as const } : {}) } : {}) };
     });
   }
 
@@ -96,7 +97,7 @@ export class SettingsModule implements Module {
   /// What another station asks of this one's settings (`move.setting.*`).
   async answer(peer: string, request: Json): Promise<Json> {
     const key = String(request.key ?? "");
-    if (!(SETTINGS as readonly string[]).includes(key)) throw new Refused("not a setting that moves");
+    if (!(SETTINGS as readonly string[]).includes(key)) throw new Refused("not a setting that moves", genericCode(400));
     if (request.method === "move.setting.values") {
       const raw = this.#d.config.raw() ?? {};
       const asked: string[] = Array.isArray(request.keys) ? request.keys.filter((k: unknown): k is string => typeof k === "string" && (SETTINGS as readonly string[]).includes(k)) : [];
@@ -125,7 +126,7 @@ export class SettingsModule implements Module {
         });
         return { ok: true };
       }
-      throw new Refused(tr(stationLang(), "station.move.sched.settingHere", { key }));
+      throw refused(code("station.move.sched.settingHere", { key }));
     }
     if (request.method === "move.setting.back") {
       const f = this.#former[key];
@@ -144,6 +145,6 @@ export class SettingsModule implements Module {
       await this.#save();
       return { ok: true };
     }
-    throw new Refused("no such setting request");
+    throw new Refused("no such setting request", genericCode(501));
   }
 }

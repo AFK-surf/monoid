@@ -2,7 +2,7 @@
 // (admin/mod.rs: GET /usage, /machine-sessions, /machine-sessions/:runtime/:id, /memory, /host), and what
 // still.fail uses of the machine (GET /resources, POST /resources/processes/:pid/end).
 import { agyMachineRoot } from "../../read/machine.ts";
-import { type Request, type Answer, error, input, json, param, Refused, segment } from "../request.ts";
+import { type Request, type Answer, codedError, genericError, genericRefusal, input, json, param, refuse, Refused, refusedAnswer, segment, thrownAnswer } from "../request.ts";
 import type { Route, Tools } from "../admin.ts";
 import { cpus, totalmem } from "node:os";
 import { NotEndable, type ResourceWatch } from "../../resources/watch.ts";
@@ -29,9 +29,9 @@ function number(r: Request, name: string): bigint | null {
 function cursorInteger(r: Request, name: string): bigint | null {
   const value = param(r, name);
   if (value === undefined) return null;
-  if (!/^[+-]?\d{1,19}$/.test(value)) throw new Refused(400, `${name} must be an integer`);
+  if (!/^[+-]?\d{1,19}$/.test(value)) throw refuse(r.lang, 400, "station.admin.notInteger", { name });
   const n = BigInt(value);
-  if (n < I64_MIN || n > I64_MAX) throw new Refused(400, `${name} is out of range`);
+  if (n < I64_MIN || n > I64_MAX) throw genericRefusal(400, `${name} is out of range`);
   return n;
 }
 
@@ -57,8 +57,8 @@ export const routes = (tools: Tools): Route[] => {
       pattern: /^\/memory$/,
       handle: async (r: Request): Promise<Answer> => {
         if (r.viewer.home !== false) return read(r, "memory", {});
-        if (!tools.agents) return error(503, "station starting");
-        if (typeof r.viewer.workspace !== "string") return error(400, "not a workspace id");
+        if (!tools.agents) return codedError(r.lang, 503, "station.refused.station.starting");
+        if (typeof r.viewer.workspace !== "string") return genericError(400, "not a workspace id");
         return read(r, "memory", { workspace: r.viewer.workspace });
       },
     },
@@ -69,15 +69,15 @@ export const routes = (tools: Tools): Route[] => {
       pattern: /^\/memory$/,
       handle: async (r: Request): Promise<Answer> => {
         const memory = tools.agents?.memory;
-        if (!memory) return error(503, "station starting");
-        if (r.viewer.home === false && typeof r.viewer.workspace !== "string") return error(400, "not a workspace id");
+        if (!memory) return codedError(r.lang, 503, "station.refused.station.starting");
+        if (r.viewer.home === false && typeof r.viewer.workspace !== "string") return genericError(400, "not a workspace id");
         // (a refusal answered as its status: the admin API takes anything a route throws for a 500)
         try {
           const { path, text, baseHash } = input(r);
-          const done = await memory.edit(r.viewer.home === false ? (r.viewer.workspace as string) : null, path, text, baseHash);
+          const done = await memory.edit(r.viewer.home === false ? (r.viewer.workspace as string) : null, path, text, baseHash, r.lang);
           return json(200, JSON.stringify({ ok: true, ...done }));
         } catch (e) {
-          if (e instanceof Refused) return error(e.status, e.message);
+          if (e instanceof Refused) return refusedAnswer(e);
           throw e;
         }
       },
@@ -90,7 +90,7 @@ export const routes = (tools: Tools): Route[] => {
         try {
           return json(200, JSON.stringify(await host.sample(r.lang)));
         } catch (e) {
-          return error(500, (e as Error).message);
+          return thrownAnswer(e, 500);
         }
       },
     },
@@ -125,12 +125,12 @@ export const usageRoutes = ({ read, host }: Tools, reading: () => boolean): Rout
       const clamped = tz < -1440n ? -1440n : tz > 1440n ? 1440n : tz;
       const remoteFrom = cursorInteger(r, "remoteFrom");
       const historyFrom = cursorInteger(r, "historyFrom"), historyTo = cursorInteger(r, "historyTo");
-      if ((historyFrom === null) !== (historyTo === null)) throw new Refused(400, "history range needs both bounds");
+      if ((historyFrom === null) !== (historyTo === null)) throw genericRefusal(400, "history range needs both bounds");
       if (historyFrom !== null && historyTo !== null) {
         const localEnd = historyTo + clamped * 60_000n;
         if (historyFrom > historyTo || historyTo - historyFrom > 370n * 86_400_000n || historyFrom % 60_000n !== 0n
           || historyTo % 60_000n !== 0n || localEnd % 86_400_000n !== 0n
-          || localEnd < -8_640_000_000_000_000n || localEnd > 8_640_000_000_000_000n) throw new Refused(400, "invalid history range");
+          || localEnd < -8_640_000_000_000_000n || localEnd > 8_640_000_000_000_000n) throw genericRefusal(400, "invalid history range");
       }
       const history = param(r, "history") === "1";
       const args = { lang: r.lang, from: String(from), to: String(to), tz: String(clamped), reading: reading(), viewer: r.viewer, history,
@@ -151,14 +151,14 @@ export const usageRoutes = ({ read, host }: Tools, reading: () => boolean): Rout
       const to = cursorInteger(r, "to");
       const stepMs = cursorInteger(r, "stepMs");
       const rawAsOf = cursorInteger(r, "asOf");
-      if (from === null || to === null || stepMs === null) throw new Refused(400, "from, to and stepMs are required");
+      if (from === null || to === null || stepMs === null) throw genericRefusal(400, "from, to and stepMs are required");
       const quarter = 900_000n;
       const maxSpan = 35n * 86_400_000n;
       if (stepMs < quarter || stepMs % quarter !== 0n || from % quarter !== 0n || to % quarter !== 0n || to <= from || to - from > maxSpan) {
-        throw new Refused(400, "invalid workload window");
+        throw genericRefusal(400, "invalid workload window");
       }
       const buckets = (to - from + stepMs - 1n) / stepMs;
-      if (buckets > 160n) throw new Refused(400, "too many workload buckets");
+      if (buckets > 160n) throw genericRefusal(400, "too many workload buckets");
       const serverNow = BigInt(Math.trunc(wall.now()));
       const upper = to < serverNow ? to : serverNow;
       const requestedAsOf = rawAsOf ?? upper;
@@ -213,7 +213,7 @@ function followedUsage(r: Request, run: (request: Request) => Promise<Answer>): 
   };
   if (r.signal?.aborted) end();
   else r.signal?.addEventListener("abort", end, { once: true });
-  void run({ ...r, signal: controller.signal }).then(tell, (cause) => tell(error(500, (cause as Error).message))).finally(() => {
+  void run({ ...r, signal: controller.signal }).then(tell, (cause) => tell(thrownAnswer(cause, 500))).finally(() => {
     finished = true;
     stopHeartbeat();
     r.signal?.removeEventListener("abort", end);
@@ -332,26 +332,26 @@ export const resourceRoutes = ({ read }: Tools, watch: ResourceWatch | null): Ro
     method: "POST",
     pattern: /^\/resources\/processes\/(\d+)\/end$/,
     handle: async (r: Request, [rawPid]: string[]): Promise<Answer> => {
-      if (!watch) return error(404, "processes are not read here");
+      if (!watch) return genericError(404, "processes are not read here");
       let session: unknown;
       try {
         session = r.body.length > 0 ? (JSON.parse(r.body.toString("utf8")) as { session?: unknown }).session : undefined;
       } catch {
-        return error(400, "invalid JSON");
+        return genericError(400, "invalid JSON");
       }
-      if (typeof session !== "string" || session === "") return error(400, "session required");
+      if (typeof session !== "string" || session === "") return genericError(400, "session required");
       // Its chat as the asker sees it: none (another workspace's), no such process for them.
       const named = await read(r, "resourceChats", { sessions: [session], viewer: r.viewer });
       if (named.status !== 200) return named;
       const chats = JSON.parse((named.body as Buffer).toString("utf8")) as Record<string, unknown>;
-      if (chats[session] == null) return error(404, "no such process");
+      if (chats[session] == null) return genericError(404, "no such process");
       const pid = Number(rawPid);
       try {
         const ended = await watch.end(pid, session);
         log.info("resources", "a chat's process ended from its station's page", { pid, name: ended.name, session, by: r.viewer.email });
         return json(200, JSON.stringify({ pid, ...ended }));
       } catch (e) {
-        if (e instanceof NotEndable) return error(409, e.message);
+        if (e instanceof NotEndable) return thrownAnswer(e, 409);
         throw e;
       }
     },

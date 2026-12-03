@@ -544,7 +544,7 @@ test("a workspace whose chain moved: pinned from what its owner's device brings,
 
   // ── devices the state does not name: told whom to ask, nothing else of the workspace ──
   const holdsNothingElse = (r: any, what: string) => {
-    assert.deepEqual(Object.keys(r).filter((k) => !["error", "code", "lock", "entries", "person", "left"].includes(k)), [], `${what}: no other field (${Object.keys(r)})`);
+    assert.deepEqual(Object.keys(r).filter((k) => !["error", "errorCode", "code", "lock", "entries", "person", "left"].includes(k)), [], `${what}: no other field (${Object.keys(r)})`);
     assert.equal(r.out, undefined, `${what}: nothing of a removal`);
     assert.equal(JSON.stringify(r).includes("dan@x"), false, `${what}: no name only a body says`);
     assert.deepEqual(Object.keys(r.left ?? {}).sort(), ["approvers", "apps", "first", "v"], `${what}: only whom to ask, whether its person has an app, and protocol version`);

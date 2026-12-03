@@ -3,6 +3,7 @@
 // somewhere: `/admin/...` is sent to the same page in the cloud's web app, or, while the station is in no workspace,
 // told how to join one. `/healthz` says whether the station answers. Nothing on it reaches the admin API.
 import { type Lang, langOf, tr } from "./i18n.ts";
+import { code } from "./notice-code.ts";
 
 /// Where the station is, as far as its old links care (cloud.json, as it is now).
 export type Place = { origin: string; workspace: string; workspace_name: string; station: string; removed_at?: number };
@@ -27,7 +28,7 @@ export function langOfBrowser(headers: Record<string, string | string[] | undefi
 export function answer(path: string, query: string | null, ready: boolean, place: Place | null, lang: Lang): Reply {
   if (path === "/healthz") return plain(ready ? 200 : 503, "");
   if (path.startsWith("/admin/api/") || path === "/admin/api") {
-    return { status: 404, headers: { "content-type": "application/json" }, body: JSON.stringify({ error: tr(lang, "station.local.noAdminApi") }) };
+    return { status: 404, headers: { "content-type": "application/json" }, body: JSON.stringify({ error: tr(lang, "station.local.noAdminApi"), errorCode: code("station.local.noAdminApi") }) };
   }
   if (path !== "/" && path !== "/admin" && !path.startsWith("/admin/")) return plain(404, "");
   if (place && place.removed_at === undefined && place.origin !== "" && place.workspace !== "") {

@@ -3,6 +3,7 @@
 // own devices; who of a person's logs is theirs (the one their vaults are signed by, then the one their box certificate
 // checks against, then the newest); its devices let in by their own proof alone; a secret to keep for someone whose own
 // lock is not heard here yet waiting, sealed to their device as it comes; turned down from their app before any vault.
+import { textOf } from "../src/vault/why.ts";
 import assert from "node:assert/strict";
 import { createHash, createPublicKey, generateKeyPairSync, sign as nodeSign } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -382,7 +383,7 @@ test("workspace vault agent tools: secret_use assigns to chat starter member, se
       },
       TAG.grant, bob.signer,
     );
-    assert.equal(secrets.grant(getLock(), "bob", grant), null);
+    assert.equal(textOf(secrets.grantWhy(getLock(), "bob", grant)), null);
 
     // 3. secret_save always defaults to Bob's personal vault (never pre-binds workspace vault, even if extra scope arg is passed).
     await callTool("secret_save", { name: "Shared Token", about: "CI token", kind: "token", reason: "shared", value: "tok_shared", scope: "workspace" });
@@ -550,7 +551,7 @@ test("non-security mode PUT /vault/vaults: owner/admin creates & copies workspac
     body: Buffer.from(JSON.stringify(safeWsVault)), viewer: viewerOf("alice", "owner", alice.base.hex), lang: "en",
   } as never, []);
   assert.equal(safeRes.status, 400);
-  assert.match(JSON.parse(String(safeRes.body)).error, /member carol is not in the lock/);
+  assert.deepEqual(JSON.parse(String(safeRes.body)).errorCode, { key: "station.refused.vault.memberNotInLock", args: { member: "carol" } });
 });
 
 test("FB-85: non-security mode personalVaultLock scopes chains to the workspace so another workspace's account on the same device cannot overwrite the signer", async () => {
@@ -784,7 +785,7 @@ test("non-security mode allows an owner/member's untrusted app device to deny pe
     const ownerlessDeny = signed({ v: 1 as const, ws: WS, request: ownerlessId, at: 1002 }, TAG.deny, homeKey);
     assert.equal((await sendDeny(ownerlessDeny, "alice", "")).status, 409);
     assert.equal((await sendDeny(ownerlessDeny, "alice", "alice@x.com")).status, 409);
-    assert.match(h.secrets.deny(lock(), "alice", ownerlessDeny, "")!, /only the person it is kept for decides it/);
+    assert.equal(h.secrets.denyWhy(lock(), "alice", ownerlessDeny, "")?.code.key, "station.refused.request.notYours");
     h.db.prepare("DELETE FROM vault_requests WHERE ws = ? AND id = ?").run(WS, ownerlessId);
 
     // 3. In security mode (genesis !== ""), an unenrolled device is STILL strictly rejected for both save and use.
@@ -804,7 +805,7 @@ test("non-security mode allows an owner/member's untrusted app device to deny pe
     const [safeSaveReq] = h.secrets.pending(WS, safeLock, { sub: "alice", email: "alice@x.com" });
     assert.ok(safeSaveReq);
     const safeHomeDeny = signed({ v: 1 as const, ws: WS, request: safeSaveReq.id, at: 1003 }, TAG.deny, homeKey);
-    assert.match(h.secrets.deny(safeLock, "alice", safeHomeDeny, "alice@x.com")!, /one of their devices in the lock/);
+    assert.match(textOf(h.secrets.denyWhy(safeLock, "alice", safeHomeDeny, "alice@x.com"))!, /one of their devices in the lock/);
   } finally {
     rmSync(h.dir, { recursive: true, force: true });
   }
@@ -897,7 +898,7 @@ test("cross-member device id and sign_key spoofing on person:bob never DoS Alice
       const [saveReq] = h.secrets.pending(WS, getLock(), { sub: "alice", email: "alice@x.com" });
       assert.ok(saveReq && (saveReq.sealed?.length ?? 0) === 1 && saveReq.sealed![0]!.device === alice.base.hex, "save sealed to Alice's device");
       const denySave: Deny = signed({ v: 1 as const, ws: WS, request: saveReq.id, at: 1030 }, TAG.deny, alice.signer);
-      assert.equal(h.secrets.deny(getLock(), "alice", denySave, "alice@x.com"), null);
+      assert.equal(textOf(h.secrets.denyWhy(getLock(), "alice", denySave, "alice@x.com")), null);
 
       const usePromise = h.secrets.ask("s1", { item: i0.id, mode: "env", reason: "run" });
       await tick();
@@ -908,7 +909,7 @@ test("cross-member device id and sign_key spoofing on person:bob never DoS Alice
         scope: "hour" as const, timeout: { kind: "idle" as const, seconds: 3600 }, exp: 1000 + 3600,
         secret: seal(useReq.box, Buffer.from(JSON.stringify({ kind: "token", name: "API", fields: { value: "sec" } })), grantContext(WS, useReq.id)), at: 1000,
       }, TAG.grant, alice.signer);
-      assert.equal(h.secrets.grant(getLock(), "alice", grant), null);
+      assert.equal(textOf(h.secrets.grantWhy(getLock(), "alice", grant)), null);
       await usePromise.catch(() => {});
     } finally {
       rmSync(h.dir, { recursive: true, force: true });

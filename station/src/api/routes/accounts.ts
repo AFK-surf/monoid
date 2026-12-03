@@ -1,24 +1,24 @@
 // The accounts' part of the admin API (admin/mod.rs): profiles made, edited,
 // checked, signed in and deleted; allowances read and reset; sign-ins for new profiles; the automatic decisions'
 // settings. Edits answer with the overview, as the Rust station's do.
-import { type Request, type Answer, error, segment, ok, input, param } from "../request.ts";
+import { type Request, type Answer, codedError, genericError, genericRefusal, refuse, refusedAnswer, segment, ok, input, param, thrownAnswer, thrownRefusal } from "../request.ts";
 import type { Route } from "../admin.ts";
 import { type Accounts, Refusal } from "../../accounts/index.ts";
 import type { Sharing } from "../../share/index.ts";
 import { type Viewer, managesStation } from "../../mesh/credential.ts";
-import { tr, type Lang } from "../../ops/i18n.ts";
+import type { Lang } from "../../ops/i18n.ts";
 import { portableName } from "../../ops/paths.ts";
 import { savePolicy } from "../../sessions/archive-policy.ts";
 
 /// Who may share: a workspace manager.
 function manager(viewer: Viewer, lang: Lang) {
-  if (!managesStation(viewer)) throw new Refusal(403, tr(lang, "station.share.managersOnly"));
+  if (!managesStation(viewer)) throw refuse(lang, 403, "station.share.managersOnly");
 }
 
 /// Which stations may use a share: null (every one), or station ids.
 function stations(v: unknown): string[] | null {
   if (v === null || v === undefined || v === "all") return null;
-  if (!Array.isArray(v) || !v.every((x) => typeof x === "string" && /^[0-9a-f]{64}$/.test(x))) throw new Refusal(400, "allow must be null or station ids");
+  if (!Array.isArray(v) || !v.every((x) => typeof x === "string" && /^[0-9a-f]{64}$/.test(x))) throw genericRefusal(400, "allow must be null or station ids");
   return v as string[];
 }
 
@@ -44,26 +44,26 @@ const idempotencyKey = (r: Request): string | undefined => {
 
 export const routes = ({ accounts, sharing, overview, policies }: AccountsRouteDeps): Route[] => {
   /// Answered by the accounts, their refusals as `{error}` with their status; 503 while there are none.
-  const answer = async (f: (a: Accounts) => Promise<Answer> | Answer): Promise<Answer> => {
-    if (accounts === undefined) return error(503, "station starting");
+  const answer = async (r: Request, f: (a: Accounts) => Promise<Answer> | Answer): Promise<Answer> => {
+    if (accounts === undefined) return codedError(r.lang, 503, "station.refused.station.starting");
     try {
       return await f(accounts);
     } catch (e) {
-      if (e instanceof Refusal) return error(e.status, e.message);
-      return error(500, (e as Error)?.message ?? String(e));
+      if (e instanceof Refusal) return refusedAnswer(e);
+      return thrownAnswer(e, 500);
     }
   };
   const view = async (r: Request) => overview(r);
   /// The archive policy of the joined workspace the viewer is in, changed by one of its owners or admins.
   const joinedPolicy = (r: Request) => {
-    if (r.viewer.role !== "owner" && r.viewer.role !== "admin") throw new Refusal(403, tr(r.lang, "station.decisions.managersOnlyPolicy"));
-    if (policies === undefined) throw new Refusal(503, "station starting");
+    if (r.viewer.role !== "owner" && r.viewer.role !== "admin") throw refuse(r.lang, 403, "station.decisions.managersOnlyPolicy");
+    if (policies === undefined) throw refuse(r.lang, 503, "station.refused.station.starting");
     let changed: string | null;
     try {
       changed = savePolicy(policies.store, input(r), { kind: "person", email: r.viewer.email, name: r.viewer.name || null }, r.viewer.workspace, r.lang);
     } catch (e) {
       if (e instanceof Refusal) throw e;
-      throw new Refusal(400, (e as Error).message);
+      throw thrownRefusal(e, 400);
     }
     if (changed !== null) policies.review();
   };
@@ -74,78 +74,78 @@ export const routes = ({ accounts, sharing, overview, policies }: AccountsRouteD
   return [
     // A profile on the machine's own login.
     route("POST", /^\/profiles\/machine$/, (r) =>
-      answer(async (a) => {
+      answer(r, async (a) => {
         const id = await a.newMachineProfile(input(r), r.viewer, r.lang);
         return ok({ id, overview: await view(r) });
       }),
     ),
     // A Claude subscription made of a token `claude setup-token` made, once Anthropic takes it (accounts/claude-token.ts).
     route("POST", /^\/profiles\/claude-token$/, (r) =>
-      answer(async (a) => {
+      answer(r, async (a) => {
         const id = await a.newClaudeTokenProfile(input(r), r.viewer, r.lang);
         return ok({ id, overview: await view(r) });
       }),
     ),
     // A keyed profile, made once its key works.
     route("POST", /^\/profiles$/, (r) =>
-      answer(async (a) => {
+      answer(r, async (a) => {
         const id = await a.newKeyedProfile(input(r), r.viewer, r.lang);
         return ok({ id, overview: await view(r) });
       }),
     ),
     // A sign-in that makes a profile once it succeeds.
-    route("POST", /^\/logins$/, (r) => answer(async (a) => ok(await a.newLogin(input(r), r.viewer, r.lang)))),
+    route("POST", /^\/logins$/, (r) => answer(r, async (a) => ok(await a.newLogin(input(r), r.viewer, r.lang)))),
     route("PUT", /^\/*automatic-decisions\/*$/, (r) =>
-      answer(async (a) => {
+      answer(r, async (a) => {
         await a.putAutomaticDecisions(input(r), r.viewer, r.lang);
         return ok(await view(r));
       }),
     ),
     route("PUT", /^\/*archiving\/*$/, (r) =>
-      answer(async (a) => {
+      answer(r, async (a) => {
         await a.putArchiving(input(r), r.viewer, r.lang);
         return ok(await view(r));
       }),
     ),
     route("PUT", /^\/*auto-chats\/*$/, (r) =>
-      answer(async (a) => {
+      answer(r, async (a) => {
         await a.putAutoChats(input(r), r.viewer, r.lang);
         return ok(await view(r));
       }),
     ),
     route("PUT", /^\/*runtimes\/*$/, (r) =>
-      answer(async (a) => {
+      answer(r, async (a) => {
         await a.putDisabledRuntimes(input(r), r.viewer, r.lang);
         return ok(await view(r));
       }),
     ),
     route("PUT", /^\/*automatic-decisions\/+policy\/*$/, (r) =>
-      answer(async (a) => {
+      answer(r, async (a) => {
         if (r.viewer.home === false) joinedPolicy(r);
         else a.putArchivePolicy(input(r), r.viewer, r.lang);
         return ok(await view(r));
       }),
     ),
     route("POST", /^\/*automatic-decisions\/+review\/*$/, (r) =>
-      answer(async (a) => {
+      answer(r, async (a) => {
         const queued = await a.reviewUndecided(r.viewer, r.lang);
         return ok({ queued, overview: await view(r) });
       }),
     ),
     route("POST", /^\/*automatic-decisions\/+refresh\/*$/, (r) =>
-      answer(async (a) => {
+      answer(r, async (a) => {
         await a.refreshDecisionModels(r.viewer, r.lang);
         return ok(await view(r));
       }),
     ),
     route("PUT", /^\/*profiles\/+priorities\/*$/, (r) =>
-      answer(async (a) => {
+      answer(r, async (a) => {
         await a.putPriorities(input(r).priorities, r.viewer, r.lang);
         return ok(await view(r));
       }),
     ),
     route("PUT", /^\/*profiles\/+([^/]+)\/*$/, (r, [id]) =>
-      answer(async (a) => {
+      answer(r, async (a) => {
         const profile = segment(id!);
         const body = input(r);
         await a.putProfile(profile, body, r.viewer, r.lang);
@@ -162,20 +162,20 @@ export const routes = ({ accounts, sharing, overview, policies }: AccountsRouteD
       }),
     ),
     route("DELETE", /^\/*profiles\/+([^/]+)\/*$/, (r, [id]) =>
-      answer(async (a) => {
+      answer(r, async (a) => {
         await a.deleteProfile(segment(id!), r.viewer, r.lang);
         return ok(await view(r));
       }),
     ),
     // Each account's last hours, as the Profile overview draws them (accounts/pace.ts): read off the main thread when
     // the station's readers are wired, else synchronously from the store.
-    route("GET", /^\/*profiles\/+pace\/*$/, (r) => answer(async (a) => ok(await a.paceResponseAsync(r.viewer, { v: param(r, "v"), sinceRev: param(r, "sinceRev") })))),
-    route("POST", /^\/*profiles\/+([^/]+)\/+check(?:\/.*)?$/, (r, [id]) => answer(async (a) => ok(await a.askedCheck(segment(id!), r.lang, input(r).byPerson === true)))),
-    route("GET", /^\/*profiles\/+([^/]+)\/+fusion(?:\/.*)?$/, (_r, [id]) => answer((a) => ok({ fusion: a.fusionView(segment(id!)) }))),
+    route("GET", /^\/*profiles\/+pace\/*$/, (r) => answer(r, async (a) => ok(await a.paceResponseAsync(r.viewer, { v: param(r, "v"), sinceRev: param(r, "sinceRev") })))),
+    route("POST", /^\/*profiles\/+([^/]+)\/+check(?:\/.*)?$/, (r, [id]) => answer(r, async (a) => ok(await a.askedCheck(segment(id!), r.lang, input(r).byPerson === true)))),
+    route("GET", /^\/*profiles\/+([^/]+)\/+fusion(?:\/.*)?$/, (r, [id]) => answer(r, (a) => ok({ fusion: a.fusionView(segment(id!)) }))),
     route("POST", /^\/*profiles\/+([^/]+)\/+reset-quota(?:\/.*)?$/, (r, [id]) =>
-      answer(async (a) => {
+      answer(r, async (a) => {
         const key = idempotencyKey(r);
-        if (key === undefined) throw new Refusal(400, "reset requires an idempotency key");
+        if (key === undefined) throw genericRefusal(400, "reset requires an idempotency key");
         // Which kind of the allowance's resets (`{reset}`), when it lists kinds.
         let kind: string | null = null;
         try {
@@ -185,45 +185,45 @@ export const routes = ({ accounts, sharing, overview, policies }: AccountsRouteD
         return ok(await a.resetQuota(segment(id!), key, r.lang, kind));
       }),
     ),
-    route("POST", /^\/*profiles\/+([^/]+)\/+quota(?:\/.*)?$/, (r, [id]) => answer(async (a) => ok(await a.askedQuota(segment(id!))))),
+    route("POST", /^\/*profiles\/+([^/]+)\/+quota(?:\/.*)?$/, (r, [id]) => answer(r, async (a) => ok(await a.askedQuota(segment(id!))))),
     route("GET", /^\/*profiles\/+([^/]+)\/+login(?:\/.*)?$/, (r, [id]) =>
-      answer((a) => {
-        const profile = known(a, segment(id!));
+      answer(r, (a) => {
+        const profile = known(a, segment(id!), r.lang);
         return ok({ job: a.logins.get(profile) });
       }),
     ),
     route("DELETE", /^\/*profiles\/+([^/]+)\/+login(?:\/.*)?$/, (r, [id]) =>
-      answer((a) => {
-        const profile = known(a, segment(id!));
+      answer(r, (a) => {
+        const profile = known(a, segment(id!), r.lang);
         a.logins.cancel(profile);
         return ok({ job: a.logins.get(profile) });
       }),
     ),
-    route("POST", /^\/*profiles\/+([^/]+)\/+login(?:\/.*)?$/, (r, [id]) => answer(async (a) => ok({ job: await a.startLogin(segment(id!), r.viewer, r.lang) }))),
+    route("POST", /^\/*profiles\/+([^/]+)\/+login(?:\/.*)?$/, (r, [id]) => answer(r, async (a) => ok({ job: await a.startLogin(segment(id!), r.viewer, r.lang) }))),
     // Signed in anew by a token `claude setup-token` made, once Anthropic takes it (accounts/claude-token.ts).
     route("POST", /^\/*profiles\/+([^/]+)\/+login-token\/*$/, (r, [id]) =>
-      answer(async (a) => {
+      answer(r, async (a) => {
         const profile = segment(id!);
         await a.giveClaudeTokenTo(profile, input(r), r.viewer, r.lang);
         return ok({ id: profile, overview: await view(r) });
       }),
     ),
     route("POST", /^\/*profiles\/+([^/]+)\/+login-code(?:\/.*)?$/, (r, [id]) =>
-      answer(async (a) => {
+      answer(r, async (a) => {
         const i = input(r);
         const code = i.code === undefined || i.code === null ? "" : typeof i.code === "string" ? i.code : JSON.stringify(i.code);
         try {
           return ok({ job: await a.logins.submitCode(segment(id!), code, r.lang) });
         } catch (e) {
-          throw new Refusal(400, (e as Error).message);
+          throw thrownRefusal(e, 400);
         }
       }),
     ),
     // Shared with the workspace's other stations (on, and which may use it, of those it chose from), or no longer; moved
     // to another station (any profile of this station's own, shared or not: share/index.ts moveProfile).
     route("POST", /^\/*profiles\/+([^/]+)\/+share\/*$/, (r, [id]) =>
-      answer(async () => {
-        if (!sharing) return error(503, "station starting");
+      answer(r, async () => {
+        if (!sharing) return codedError(r.lang, 503, "station.refused.station.starting");
         manager(r.viewer, r.lang);
         const body = input(r);
         // `among`: the stations the page chose from (a workspace's): only theirs change (share/index.ts shareProfile).
@@ -234,43 +234,43 @@ export const routes = ({ accounts, sharing, overview, policies }: AccountsRouteD
           await sharing.shareProfile(segment(id!), body.on !== false, auto ? null : stations(body.allow), among, r.viewer.email, auto);
         } catch (e) {
           if (e instanceof Refusal) throw e;
-          throw new Refusal(409, (e as Error).message);
+          throw thrownRefusal(e, 409);
         }
         return ok(await view(r));
       }),
     ),
     route("POST", /^\/*profiles\/+([^/]+)\/+move\/*$/, (r, [id]) =>
-      answer(async () => {
-        if (!sharing) return error(503, "station starting");
+      answer(r, async () => {
+        if (!sharing) return codedError(r.lang, 503, "station.refused.station.starting");
         manager(r.viewer, r.lang);
         const to = input(r).station;
-        if (typeof to !== "string" || !/^[0-9a-f]{64}$/.test(to)) throw new Refusal(400, "station must be a station id");
+        if (typeof to !== "string" || !/^[0-9a-f]{64}$/.test(to)) throw genericRefusal(400, "station must be a station id");
         try {
           await sharing.moveProfile(segment(id!), to, r.lang);
         } catch (e) {
-          throw new Refusal(409, (e as Error).message);
+          throw thrownRefusal(e, 409);
         }
         return ok(await view(r));
       }),
     ),
     route("POST", /^\/*skills\/+([^/]+)\/+share\/*$/, (r, [name]) =>
-      answer(async () => {
-        if (!sharing) return error(503, "station starting");
+      answer(r, async () => {
+        if (!sharing) return codedError(r.lang, 503, "station.refused.station.starting");
         manager(r.viewer, r.lang);
         const body = input(r);
         const skill = segment(name!);
-        if (!portableName(skill)) throw new Refusal(400, tr(r.lang, "station.share.skillName"));
+        if (!portableName(skill)) throw refuse(r.lang, 400, "station.share.skillName");
         try {
           await sharing.shareSkill(skill, body.on !== false, stations(body.allow));
         } catch (e) {
-          throw new Refusal(409, (e as Error).message);
+          throw thrownRefusal(e, 409);
         }
         return ok({});
       }),
     ),
     // A sign-in for a new profile: dropped, or given its code. Any other id is no route.
     route("DELETE", /^\/*logins\/+([^/]+)\/*$/, (r, [id]) =>
-      answer(async (a) => {
+      answer(r, async (a) => {
         const login = segment(id!);
         if (!a.hasPending(login)) return noRoute(r);
         await a.dropLogin(login);
@@ -278,7 +278,7 @@ export const routes = ({ accounts, sharing, overview, policies }: AccountsRouteD
       }),
     ),
     route("POST", /^\/*logins\/+([^/]+)\/+code(?:\/.*)?$/, (r, [id]) =>
-      answer(async (a) => {
+      answer(r, async (a) => {
         const login = segment(id!);
         if (!a.hasPending(login)) return noRoute(r);
         const i = input(r);
@@ -286,7 +286,7 @@ export const routes = ({ accounts, sharing, overview, policies }: AccountsRouteD
         try {
           return ok({ job: await a.logins.submitCode(login, code, r.lang) });
         } catch (e) {
-          throw new Refusal(400, (e as Error).message);
+          throw thrownRefusal(e, 400);
         }
       }),
     ),
@@ -294,9 +294,9 @@ export const routes = ({ accounts, sharing, overview, policies }: AccountsRouteD
 };
 
 /// The profile's id, when there is such a profile (404 when not).
-function known(a: Accounts, id: string): string {
-  if (!a.profiles().some((p) => p.id === id)) throw new Refusal(404, `unknown profile ${id}`);
+function known(a: Accounts, id: string, lang: Lang): string {
+  if (!a.profiles().some((p) => p.id === id)) throw refuse(lang, 404, "station.profile.notFound");
   return id;
 }
 
-const noRoute = (r: Request) => error(404, `no route ${r.method} ${r.path}`);
+const noRoute = (r: Request) => genericError(404, `no route ${r.method} ${r.path}`, { method: r.method, path: r.path });

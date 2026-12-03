@@ -223,14 +223,14 @@ fn LocalOutbox::dispatch_pending_chat(self : LocalOutbox, rt : effect::Runtime, 
     None => {
       match op.ask {
         // (its station not reached as it was asked for: asked once it is, `stationBack`)
-        Some(_) => self.pending_failed(op, station_unregistered_hint(op.station), true)
+        Some(_) => self.pending_failed(op, self.station_unregistered_hint(), true)
         None =>
         self.outbox.tell(CoreEvent::OverlayRolledBack(
           op.station,
           op.client_key,
           "session.new",
           "station_unregistered",
-          station_unregistered_hint(op.station),
+          self.station_unregistered_hint(),
         ))
       }
       return
@@ -264,7 +264,7 @@ fn LocalOutbox::dispatch_pending_chat(self : LocalOutbox, rt : effect::Runtime, 
         effect::Exit::Failed(_) => {
           // (the station may have made it before its connection went: it knows this request by its client key)
           match op.ask {
-            Some(_) => self.pending_failed(op, network_error_hint(op.station), true)
+            Some(_) => self.pending_failed(op, self.network_error_hint(), true)
             None => ()
           }
           k(effect::Exit::Succeeded(()))
@@ -287,7 +287,7 @@ fn LocalOutbox::dispatch_pending_chat(self : LocalOutbox, rt : effect::Runtime, 
               }
             }
           } else {
-            let (code, recovery) = parse_station_error(reply.body, reply.status)
+            let (code, recovery) = parse_station_error(reply.body, reply.status, self.lang, self.origin)
             match op.ask {
               // (refused: said, kept, not asked again by itself; 5xx asked again once reached)
               Some(_) => self.pending_failed(op, recovery, reply.status >= 500)

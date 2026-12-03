@@ -204,11 +204,11 @@ fn handle_comma_connects_create(
   hooks : WholeApiRuntimeHooks,
 ) -> Result[base_codec::Json, station_api::ApiError] {
   if !req.viewer.manages_station() {
-    return Err(api_forbid("only workspace owners and admins can create Comma connects"))
+    return Err(station_api::ApiError::refused(403, req.lang, "station.refused.connect.managersOnlyCreate"))
   }
   let (srv, tok) = match parse_comma_connect_line(jstr_trim(body, "line")) {
     Some(p) => p
-    None => return Err(api_bad(station_ops::tr(api_lang_to_ops(req.lang), "station.comma.badLine")))
+    None => return Err(station_api::ApiError::refused(400, req.lang, "station.comma.badLine"))
   }
   let id = unique_connect_id("comma", read_config_raw(cfg_opt))
   let bind_j = match base_codec::json_get(body, "bind") {
@@ -240,11 +240,11 @@ fn handle_feishu_connects_secret_put(
   hooks : WholeApiRuntimeHooks,
 ) -> Result[base_codec::Json, station_api::ApiError] {
   if !req.viewer.manages_station() {
-    return Err(api_forbid("only workspace owners and admins can update Feishu secrets"))
+    return Err(station_api::ApiError::refused(403, req.lang, "station.refused.connect.managersOnlyFeishuSecret"))
   }
   let secret = jstr_trim(body, "appSecret")
   if secret.length() == 0 {
-    return Err(api_bad("appSecret is required"))
+    return Err(station_api::ApiError::generic(400, "appSecret is required"))
   }
   match update_config_with(cfg_opt, cfg_open_err, fn(raw : base_codec::Json) -> Result[base_codec::Json, station_api::ApiError] {
     let connects = jarr_field(raw, "connects")
@@ -254,7 +254,7 @@ fn handle_feishu_connects_secret_put(
       let c = connects[i]
       if station_common::json_str_field(c, "id") == Some(id) {
         if !connect_belongs_to_viewer(c, req.viewer, home_workspace) || station_common::json_str_field(c, "kind") != Some("feishu") {
-          return Err(api_not_found("unknown connect " + id))
+          return Err(station_api::ApiError::generic(404, "unknown connect " + id))
         }
         let cur_f = match base_codec::json_get(c, "feishu") {
           Some(base_codec::Json::Obj(fs)) => base_codec::json_obj(fs)
@@ -268,7 +268,7 @@ fn handle_feishu_connects_secret_put(
       }
     }
     if !found {
-      return Err(api_not_found("unknown connect " + id))
+      return Err(station_api::ApiError::generic(404, "unknown connect " + id))
     }
     Ok(json_obj_set(raw, "connects", Some(base_codec::json_arr(next))))
   }) {

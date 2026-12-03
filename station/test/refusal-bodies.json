@@ -1,0 +1,323 @@
+{
+  "cases": [
+    {
+      "key": "station.refused.readOnly",
+      "args": [],
+      "lang": "en",
+      "status": 403,
+      "body": "{\"error\":\"Read-only members can't change this station; ask a workspace admin\",\"errorCode\":{\"key\":\"station.refused.readOnly\"}}"
+    },
+    {
+      "key": "station.refused.readOnly",
+      "args": [],
+      "lang": "ja",
+      "status": 403,
+      "body": "{\"error\":\"閲覧のみのメンバーはこの station を変更できません。ワークスペース管理者に依頼してください\",\"errorCode\":{\"key\":\"station.refused.readOnly\"}}"
+    },
+    {
+      "key": "station.refused.vault.memberNotInLock",
+      "args": [
+        [
+          "member",
+          "ann@example.com"
+        ]
+      ],
+      "lang": "zh",
+      "status": 400,
+      "body": "{\"error\":\"member ann@example.com is not in the lock\",\"errorCode\":{\"key\":\"station.refused.vault.memberNotInLock\",\"args\":{\"member\":\"ann@example.com\"}}}"
+    },
+    {
+      "key": "station.refused.request.granted",
+      "args": [],
+      "lang": "ko",
+      "status": 409,
+      "body": "{\"error\":\"the request is granted\",\"errorCode\":{\"key\":\"station.refused.request.granted\"}}"
+    },
+    {
+      "key": "station.refused.request.gone",
+      "args": [],
+      "lang": "zh-TW",
+      "status": 409,
+      "body": "{\"error\":\"no such request\",\"errorCode\":{\"key\":\"station.refused.request.gone\"}}"
+    },
+    {
+      "key": "station.refused.rig.tasksOnly",
+      "args": [],
+      "lang": "ja",
+      "status": 403,
+      "body": "{\"error\":\"a rig does not manage workspace projects\",\"errorCode\":{\"key\":\"station.refused.rig.tasksOnly\"}}"
+    },
+    {
+      "key": "station.refused.noRoute",
+      "args": [
+        [
+          "path",
+          "/nope"
+        ],
+        [
+          "method",
+          "GET"
+        ]
+      ],
+      "lang": "en",
+      "status": 404,
+      "body": "{\"error\":\"This station doesn't know this request (GET /nope); update it\",\"errorCode\":{\"key\":\"station.refused.noRoute\",\"args\":{\"method\":\"GET\",\"path\":\"/nope\"}}}"
+    },
+    {
+      "key": "station.refused.busy",
+      "args": [
+        [
+          "status",
+          503
+        ]
+      ],
+      "lang": "zh-TW",
+      "status": 503,
+      "body": "{\"error\":\"這台 station 暫時忙不過來，請稍後再試（503）\",\"errorCode\":{\"key\":\"station.refused.busy\",\"args\":{\"status\":503}}}"
+    },
+    {
+      "key": "station.refused.device.tvUnreachable",
+      "args": [
+        [
+          "port",
+          8009
+        ],
+        [
+          "host",
+          "tv.local"
+        ]
+      ],
+      "lang": "ko",
+      "status": 502,
+      "body": "{\"error\":\"tv.local:8009의 TV에 연결할 수 없습니다. 전원이 켜져 있고 같은 네트워크에 있는지 확인하세요\",\"errorCode\":{\"key\":\"station.refused.device.tvUnreachable\",\"args\":{\"host\":\"tv.local\",\"port\":8009}}}"
+    },
+    {
+      "key": "station.refused.project.tagTooLong",
+      "args": [
+        [
+          "name",
+          "a-very-long-tag"
+        ],
+        [
+          "limit",
+          32
+        ]
+      ],
+      "lang": "zh",
+      "status": 400,
+      "body": "{\"error\":\"标签最多 32 个字符：a-very-long-tag\",\"errorCode\":{\"key\":\"station.refused.project.tagTooLong\",\"args\":{\"limit\":32,\"name\":\"a-very-long-tag\"}}}"
+    },
+    {
+      "key": "station.refused.peer.refused",
+      "args": [
+        [
+          "why",
+          {
+            "key": "station.refused.readOnly"
+          }
+        ],
+        [
+          "station",
+          "Mac mini"
+        ]
+      ],
+      "lang": "en",
+      "status": 409,
+      "body": "{\"error\":\"Station “Mac mini” refused this: Read-only members can't change this station; ask a workspace admin\",\"errorCode\":{\"key\":\"station.refused.peer.refused\",\"args\":{\"station\":\"Mac mini\",\"why\":{\"key\":\"station.refused.readOnly\"}}}}"
+    },
+    {
+      "key": "station.refused.peer.refused",
+      "args": [
+        [
+          "why",
+          {
+            "key": "station.refused.noRoute",
+            "args": {
+              "path": "/x",
+              "method": "POST"
+            }
+          }
+        ],
+        [
+          "station",
+          "工作站 2"
+        ]
+      ],
+      "lang": "ja",
+      "status": 409,
+      "body": "{\"error\":\"station「工作站 2」がこの操作を拒否しました：この station はこのリクエストを認識しません（POST /x）。更新してください\",\"errorCode\":{\"key\":\"station.refused.peer.refused\",\"args\":{\"station\":\"工作站 2\",\"why\":{\"key\":\"station.refused.noRoute\",\"args\":{\"path\":\"/x\",\"method\":\"POST\"}}}}}"
+    },
+    {
+      "key": "station.refused.readOnly",
+      "args": [
+        [
+          "extra",
+          "left out"
+        ]
+      ],
+      "lang": "en",
+      "status": 403,
+      "body": "{\"error\":\"Read-only members can't change this station; ask a workspace admin\",\"errorCode\":{\"key\":\"station.refused.readOnly\"}}"
+    },
+    {
+      "key": "station.refused.memory.tooLarge",
+      "args": [
+        [
+          "most",
+          524288
+        ]
+      ],
+      "lang": "ko",
+      "status": 413,
+      "body": "{\"error\":\"메모리 파일은 최대 524288바이트입니다. 내용을 줄이세요\",\"errorCode\":{\"key\":\"station.refused.memory.tooLarge\",\"args\":{\"most\":524288}}}"
+    },
+    {
+      "key": "station.refused.memory.linkedSkill",
+      "args": [],
+      "lang": "ja",
+      "status": 403,
+      "body": "{\"error\":\"この Skill は別の場所からリンクされています。元の場所で編集してください\",\"errorCode\":{\"key\":\"station.refused.memory.linkedSkill\"}}"
+    },
+    {
+      "key": "station.refused.memory.privateFile",
+      "args": [],
+      "lang": "zh-TW",
+      "status": 403,
+      "body": "{\"error\":\"這個檔案是這台 station 私有的，不能在應用程式裡編輯\",\"errorCode\":{\"key\":\"station.refused.memory.privateFile\"}}"
+    },
+    {
+      "key": "station.refused.memory.changed",
+      "args": [],
+      "lang": "en",
+      "status": 409,
+      "body": "{\"error\":\"This file changed since you opened it; open it again and redo your change\",\"errorCode\":{\"key\":\"station.refused.memory.changed\"}}"
+    },
+    {
+      "key": "station.refused.xshare.noChat",
+      "args": [],
+      "lang": "ja",
+      "status": 404,
+      "body": "{\"error\":\"この station にはこの agent のチャットがありません。チャット自身のページから共有してください\",\"errorCode\":{\"key\":\"station.refused.xshare.noChat\"}}"
+    },
+    {
+      "key": "station.refused.xshare.stopManagersOnly",
+      "args": [],
+      "lang": "zh",
+      "status": 403,
+      "body": "{\"error\":\"只有 workspace 的所有者或管理员可以停止这次分享，请联系他们\",\"errorCode\":{\"key\":\"station.refused.xshare.stopManagersOnly\"}}"
+    },
+    {
+      "key": "station.refused.xshare.notItself",
+      "args": [],
+      "lang": "ko",
+      "status": 409,
+      "body": "{\"error\":\"이 대화는 단독으로 공유할 수 없습니다. 다른 채팅의 agent에 속해 있습니다. 이 작업용 새 채팅을 시작해 공유하세요\",\"errorCode\":{\"key\":\"station.refused.xshare.notItself\"}}"
+    },
+    {
+      "key": "station.refused.xshare.updateApp",
+      "args": [],
+      "lang": "en",
+      "status": 409,
+      "body": "{\"error\":\"This chat's agent has more than one conversation; update the app to share it\",\"errorCode\":{\"key\":\"station.refused.xshare.updateApp\"}}"
+    },
+    {
+      "key": "station.refused.xshare.otherShared",
+      "args": [],
+      "lang": "zh",
+      "status": 409,
+      "body": "{\"error\":\"another chat of this agent is shared: stop sharing that one first\",\"errorCode\":{\"key\":\"station.refused.xshare.otherShared\"}}"
+    },
+    {
+      "key": "station.refused.workspace.managersOnly",
+      "args": [],
+      "lang": "zh-TW",
+      "status": 403,
+      "body": "{\"error\":\"只有 workspace 的擁有者和管理員可以這樣做，請聯絡他們\",\"errorCode\":{\"key\":\"station.refused.workspace.managersOnly\"}}"
+    },
+    {
+      "key": "station.refused.vault.keyDeviceGone",
+      "args": [],
+      "lang": "ja",
+      "status": 400,
+      "body": "{\"error\":\"the box certificate's device is not an app device in the lock\",\"errorCode\":{\"key\":\"station.refused.vault.keyDeviceGone\"}}"
+    },
+    {
+      "key": "station.refused.vault.signerGone",
+      "args": [],
+      "lang": "ko",
+      "status": 400,
+      "body": "{\"error\":\"a vault is signed by one of its owner's devices in the lock\",\"errorCode\":{\"key\":\"station.refused.vault.signerGone\"}}"
+    }
+  ],
+  "relayed": [
+    {
+      "station": "Mac mini",
+      "why": {
+        "key": "station.refused.readOnly"
+      },
+      "code": "{\"key\":\"station.refused.peer.refused\",\"args\":{\"station\":\"Mac mini\",\"why\":{\"key\":\"station.refused.readOnly\"}}}"
+    },
+    {
+      "station": "工作站 2",
+      "why": {
+        "key": "station.refused.noRoute",
+        "args": {
+          "path": "/x",
+          "method": "POST"
+        }
+      },
+      "code": "{\"key\":\"station.refused.peer.refused\",\"args\":{\"station\":\"工作站 2\",\"why\":{\"key\":\"station.refused.noRoute\",\"args\":{\"path\":\"/x\",\"method\":\"POST\"}}}}"
+    },
+    {
+      "station": "Rig",
+      "why": {
+        "key": "station.refused.peer.refused",
+        "args": {
+          "station": "B",
+          "why": {
+            "key": "station.refused.peer.refused",
+            "args": {
+              "station": "C",
+              "why": {
+                "key": "station.refused.readOnly"
+              }
+            }
+          }
+        }
+      },
+      "code": "{\"key\":\"station.refused.peer.refused\",\"args\":{\"station\":\"Rig\",\"why\":{\"key\":\"station.refused.peer.refused\",\"args\":{\"station\":\"B\",\"why\":{\"key\":\"station.refused.peer.refused\",\"args\":{\"station\":\"C\",\"why\":{\"key\":\"station.refused.readOnly\"}}}}}}}"
+    },
+    {
+      "station": "Rig",
+      "why": {
+        "key": "station.refused.peer.refused",
+        "args": {
+          "station": "A",
+          "why": {
+            "key": "station.refused.peer.refused",
+            "args": {
+              "station": "B",
+              "why": {
+                "key": "station.refused.peer.refused",
+                "args": {
+                  "station": "C",
+                  "why": {
+                    "key": "station.refused.readOnly"
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "code": "{\"key\":\"station.refused.peer.refused\",\"args\":{\"station\":\"A\",\"why\":{\"key\":\"station.refused.peer.refused\",\"args\":{\"station\":\"B\",\"why\":{\"key\":\"station.refused.peer.refused\",\"args\":{\"station\":\"C\",\"why\":{\"key\":\"station.refused.readOnly\"}}}}}}}"
+    },
+    {
+      "station": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+      "why": {
+        "key": "station.refused.readOnly"
+      },
+      "code": "{\"key\":\"station.refused.readOnly\"}"
+    }
+  ]
+}

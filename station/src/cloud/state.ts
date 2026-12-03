@@ -9,6 +9,7 @@ import { nowSecs, renameSyncRetrying, writePrivate } from "../ops/files.ts";
 import { wall } from "../ops/fibers.ts";
 import { readJsonFile } from "../ops/json-file.ts";
 import { log } from "../ops/log.ts";
+import { CodedRefusal, type NoticeCode, code } from "../ops/notice-code.ts";
 import { setStationCloud } from "../ops/i18n.ts";
 import { createHash } from "node:crypto";
 import { type Entry, type LockResetReceipt, type LockState, apply, asEntry, bodyHash, canonical, entryHash, fold, genesis, lockChain, lockResetMessage, parseLockResetReceipt, roster4Moved, sayWord, state4, state4Moved, wsTag } from "../../../shared/lock.ts";
@@ -206,6 +207,8 @@ export const bodiesPath = (data: string, ws: string) => join(meshDir(data), "loc
 /// or its `open` in force yet (Cloud `locked`'s `waiting`): nobody is let in until a trusted device or another station
 /// of the workspace brings them, the next one that does mending it.
 export const NOT_GIVEN = "this station has not yet been given this workspace's settings by a trusted device: connect from a device of the workspace's owner, or wait for another of its stations to bring them";
+/// `NOT_GIVEN` as the code a client says in its own words (its English stays what the station matches).
+export const NOT_GIVEN_CODE: NoticeCode = code("station.refused.lock.notGiven");
 
 /// The person logs of each Cloud (mesh/person-chains.ts), made on first use: a Cloud made without its constructor, as
 /// tests make one, has its own too.
@@ -377,6 +380,8 @@ function onAgain(off: { genesis: string[]; logs: Record<string, Kept> }, g: stri
 /// keeps: as it answered a fork before it kept every branch (an app from before calls an answer "taken" whose head is
 /// as far as its entry, so the words and status stay).
 export const FORK = "the entry disagrees with this station's lock (a fork)";
+/// `FORK` as the code a client says in its own words.
+export const FORK_CODE: NoticeCode = code("station.refused.lock.fork");
 
 /// What taking entries of a lock did: how many were kept that were not (on the chain or aside), each one brought that
 /// is not on the chain now and why, and the refusal an answer from before gave (none where all are on it).
@@ -1353,13 +1358,13 @@ export class Cloud {
     if (e === undefined) return null;
     const o = off.find((x) => x.hash === hashOf(e));
     if (o?.why === "refused") return new Error(o.refusal);
-    if (o === undefined || (o.why !== "no parent" && o.why !== "not on the head") || e.seq <= state.seq) return new Error(FORK);
+    if (o === undefined || (o.why !== "no parent" && o.why !== "not on the head") || e.seq <= state.seq) return new CodedRefusal(FORK, { errorCode: FORK_CODE });
     try {
       apply(state, e, now);
     } catch (error) {
       return error as Error;
     }
-    return new Error(FORK);
+    return new CodedRefusal(FORK, { errorCode: FORK_CODE });
   }
 
   /// The lock's entries after `seq` (all of them for -1), in `ws` (the home one when none is named): its active chain.

@@ -105,6 +105,10 @@ pub struct LocalOutbox {
   pub mut uploads_k : (String, Array[(String, String)], (Result[Array[base_codec::Json], protocol::CoreError]) -> Unit) -> Unit
   pub mut station_down : (String) -> Bool
   pub mut on_uploads_sent : (Array[String]) -> Unit
+  /// The language its person reads in and the cloud's origin (`ClientCore.lang`, `cloud_origin`, set with them): what a
+  /// refusal is worded in, and whose name it says.
+  pub mut lang : String
+  pub mut origin : String
 }
 
 fn thread_flight_key(station : String, thread : Int) -> String {
@@ -175,6 +179,8 @@ pub fn LocalOutbox::new(
     ) -> Unit { k(Ok([])) },
     station_down: fn(_st : String) -> Bool { false },
     on_uploads_sent: fn(_ids : Array[String]) -> Unit {},
+    lang: "zh",
+    origin: "https://app.still.fail",
   }
   let _ = ob.load_from_db()
   ob
@@ -215,12 +221,14 @@ pub fn LocalOutbox::set_station(self : LocalOutbox, new_station : String) -> Uni
   self.station = new_station
 }
 
-fn station_unregistered_hint(station : String) -> String {
-  "Station \"" + station + "\" is not connected yet. Your change is saved locally and will send automatically once the station connects; check Station status or reconnect."
+/// What the person is told of a change whose station is not connected (its change is kept, and goes once it is).
+fn LocalOutbox::station_unregistered_hint(self : LocalOutbox) -> String {
+  i18n::tr_branded(self.lang, "core-views.refused.stationNotConnected", self.origin)
 }
 
-fn network_error_hint(station : String) -> String {
-  "Could not reach station \"" + station + "\". Your message is saved locally and will retry automatically when the network recovers; check your connection or tap Retry."
+/// What the person is told of a change that did not reach its station (kept, and sent again when the network is back).
+fn LocalOutbox::network_error_hint(self : LocalOutbox) -> String {
+  i18n::tr_branded(self.lang, "core-views.refused.networkKept", self.origin)
 }
 
 /// Check whether `station` has any queued messages, pending chats, or overlays awaiting delivery
@@ -686,7 +694,9 @@ fn LocalOutbox::remove_queued_overlay(
   found
 }
 
-fn parse_station_error(body : Bytes, status : Int) -> (String, String) {
+/// A station's refusal as its code and what the person is told: its `code` (else `http_<status>`); its `errorCode` said in
+/// `lang` where that is valid (`i18n::tr_code`), else its `recovery`, else its `error` as it wrote it.
+fn parse_station_error(body : Bytes, status : Int, lang : String, origin : String) -> (String, String) {
   let text = bytes_to_str(body)
   let mut code = "http_" + status.to_string()
   let mut recovery = "Retry after checking station permissions or connection."
@@ -703,6 +713,14 @@ fn parse_station_error(body : Bytes, status : Int) -> (String, String) {
           Some(base_codec::Json::Str(msg)) => { recovery = msg }
           _ => ()
         }
+      }
+      match base_codec::json_get(j, "errorCode") {
+        Some(coded) =>
+        match i18n::tr_code(lang, coded, origin) {
+          Some(words) => { recovery = words }
+          None => ()
+        }
+        None => ()
       }
     }
     base_codec::JsonParseResult::Err(_) => ()
@@ -921,7 +939,7 @@ fn LocalOutbox::dispatch_message(self : LocalOutbox, rt : effect::Runtime, msg :
       self.mark_message_transient_failed(
         msg,
         "station_unregistered",
-        station_unregistered_hint(msg.station),
+        self.station_unregistered_hint(),
       )
       return
     }
@@ -929,7 +947,7 @@ fn LocalOutbox::dispatch_message(self : LocalOutbox, rt : effect::Runtime, msg :
   // Its station down: not tried, sent once it is reached (`#deliver`, #9811).
   if (self.station_down)(msg.station) {
     self.in_flight_threads.remove(fk)
-    self.mark_message_transient_failed(msg, "waiting_station", network_error_hint(msg.station))
+    self.mark_message_transient_failed(msg, "waiting_station", self.network_error_hint())
     return
   }
   // (its words go up as a file first: sent once it is up)
@@ -963,7 +981,7 @@ fn LocalOutbox::dispatch_message(self : LocalOutbox, rt : effect::Runtime, msg :
         effect::Exit::Interrupted => k(effect::Exit::Interrupted)
         effect::Exit::Failed(_) => {
           // Transient network drop: mark `failed` + `unreached` and STOP pumping this thread (strict FIFO!).
-          self.mark_message_transient_failed(msg, "network_error", network_error_hint(msg.station))
+          self.mark_message_transient_failed(msg, "network_error", self.network_error_hint())
           k(effect::Exit::Succeeded(()))
         }
         effect::Exit::Succeeded(reply) => {
@@ -1008,7 +1026,7 @@ fn LocalOutbox::dispatch_message(self : LocalOutbox, rt : effect::Runtime, msg :
             }
           } else if reply.status >= 400 && reply.status < 500 {
             // Permanent station refusal: roll back local `outbox` and notify UI with recovery hint.
-            let (code, recovery) = parse_station_error(reply.body, reply.status)
+            let (code, recovery) = parse_station_error(reply.body, reply.status, self.lang, self.origin)
             let _ = self.remove_queued_message(msg.station, msg.client_key)
             let burst = sql::Burst::new(self.db)
             let _ = burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
@@ -1025,7 +1043,7 @@ fn LocalOutbox::dispatch_message(self : LocalOutbox, rt : effect::Runtime, msg :
           } else {
             // 5xx / transient server error: mark `failed` + `unreached` and STOP pumping this thread
             // so later messages NEVER jump ahead of the failed head-of-line message; reconnect `flush_offline` retries in order.
-            let (code, recovery) = parse_station_error(reply.body, reply.status)
+            let (code, recovery) = parse_station_error(reply.body, reply.status, self.lang, self.origin)
             self.mark_message_transient_failed(msg, code, recovery)
           }
           k(effect::Exit::Succeeded(()))
@@ -1135,7 +1153,7 @@ fn LocalOutbox::settle_overlay_reply(self : LocalOutbox, ov : ChangingOverlay, r
     })
     self.outbox.tell(CoreEvent::ChatsChanged(ov.station, [ov.chat_id]))
   } else if reply.status >= 400 && reply.status < 500 {
-    let (code, recovery) = parse_station_error(reply.body, reply.status)
+    let (code, recovery) = parse_station_error(reply.body, reply.status, self.lang, self.origin)
     let _ = self.remove_queued_overlay(ov.station, ov.op_id)
     let burst = sql::Burst::new(self.db)
     let _ = burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
@@ -1178,7 +1196,7 @@ fn LocalOutbox::dispatch_overlay(self : LocalOutbox, rt : effect::Runtime, ov : 
         ov.chat_id,
         ov.op_kind,
         "station_unregistered",
-        station_unregistered_hint(ov.station),
+        self.station_unregistered_hint(),
       ))
       return
     }

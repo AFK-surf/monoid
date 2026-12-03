@@ -1,0 +1,30 @@
+// The serving reader's refusals with their code (`serve.pion`).
+
+import "base_codec"
+import "readops_core"
+import "sql_db"
+
+/// A refusal in the words Node told this program (`word(...)`), beside the code of the catalog key they are.
+fn worded_json(said : String, key : String) -> String {
+  sql_db::stringify_json(worded(said, key))
+}
+
+/// `worded_json`'s body as JSON.
+fn worded(said : String, key : String) -> base_codec::Json {
+  error_coded(said, readops_core::refusal_code(key))
+}
+
+/// The 404 of what a path names in another workspace (`elsewhere`; Node `api/seen.ts` `notHere`): a job's is a
+/// protocol refusal, a chat's or session's the chat's gone words.
+fn not_here(words : base_codec::Json, msg : String) -> String {
+  sql_db::stringify_json(not_here_body(words, msg))
+}
+
+/// `not_here`'s body as JSON.
+fn not_here_body(words : base_codec::Json, msg : String) -> base_codec::Json {
+  if msg.starts_with("no job ") {
+    generic(404, msg)
+  } else {
+    refused(words, "station.refused.chat.gone", [], msg)
+  }
+}

@@ -18,6 +18,9 @@ delete process.env.STILLFAIL_SITE_SKILLS;
 // release would.
 if (!process.env.STILLFAIL_PION_READER?.trim()) process.env.STILLFAIL_PION_READER = UNPINNED_PION;
 
+// A refusal's code a client would not take is a bug stopped on, not dropped as a release drops it (api/request.ts).
+process.env.STILLFAIL_STRICT_CODES = "1";
+
 // Each run its own temporary directory, named to every test file's process (they inherit it from the runner, which
 // makes it) and removed when the run ends: leftover files in a shared directory slow tests that list its parent. Short,
 // under /tmp, for the sockets made in it (104 bytes on macOS).

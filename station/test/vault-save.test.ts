@@ -14,7 +14,7 @@ import { type Entry, apply as applyLock, entryHash, genesis, signedBytes as lock
 import { routes as requestRoutes } from "../src/api/routes/vault-requests.ts";
 import { routes as vaultRoutes } from "../src/api/routes/vault.ts";
 import { type BoxCert, type Deny, type Grant, type Item, type Request, type Sig, type Vault, TAG, encryptWith, grantContext, itemContext, keyContext, newBoxPair, openSeal, saveContext, seal, signedBytes } from "../src/vault/crypto.ts";
-import { PLAIN, PlainStore } from "../src/vault/plain.ts";
+import { PLAIN, type PlainItem, PlainStore } from "../src/vault/plain.ts";
 import { Secrets } from "../src/vault/secrets.ts";
 import { vaultTools } from "../src/vault/tool.ts";
 import { VaultStore } from "../src/vault/store.ts";
@@ -22,6 +22,13 @@ import { MANUAL, STILLFAIL_SURFACE, Store } from "../src/store/store.ts";
 import { INTERNAL_CONNECT, InternalChat, nextTsAt } from "../src/sessions/internal.ts";
 import { isFor } from "../src/api/events.ts";
 import { withoutUseReader } from "./vault-no-reader.ts";
+import { render } from "../src/ops/notice-code.ts";
+import { type Why, isWhy, requestIs, textOf } from "../src/vault/why.ts";
+/// The item a plain decision made (it is not a refusal).
+const plainItem = (v: PlainItem | Why): PlainItem => {
+  assert.ok(!isWhy(v));
+  return v;
+};
 
 const WS = "01HZZZZZZZZZZZZZZZZZZZZZZZ";
 const VAULT = "v_01HZZZZZZZZZZZZZZZZZZZZZZZ";
@@ -239,7 +246,7 @@ test("a still-needed secret save can be asked again without reading the secret a
     h.occupyCard();
     await assert.rejects(tool.run("s1", { request }), /Another card is pending/);
     assert.equal(h.cards.length, 3, "a different question was not replaced");
-    assert.notEqual(typeof h.secrets.savedPlain(WS, null, "alice@x.com", { request }), "string");
+    assert.ok(!isWhy(h.secrets.savedPlainWhy(WS, null, "alice@x.com", { request })));
     await assert.rejects(tool.run("s1", { request }), /no longer pending/i);
   } finally {
     rmSync(h.dir, { recursive: true, force: true });
@@ -259,7 +266,7 @@ test("a secret reask rechecks its decision after old card preparation", async ()
     void reask.catch(() => {});
     const waiting = await Promise.race([started.promise.then(() => true), reask.then(() => false, () => false)]);
     assert.equal(waiting, true, "the reask waits for old card preparation");
-    assert.notEqual(typeof h.secrets.savedPlain(WS, null, "alice@x.com", { request }), "string");
+    assert.ok(!isWhy(h.secrets.savedPlainWhy(WS, null, "alice@x.com", { request })));
     release.resolve();
     await assert.rejects(reask, /no longer pending/);
     assert.equal(h.cards.length, 1);
@@ -302,7 +309,7 @@ test("a secret reask does not record a card decided during final old-card prepar
     void reask.catch(() => {});
     const waiting = await Promise.race([started.promise.then(() => true), reask.then(() => false, () => false)]);
     assert.equal(waiting, true, "the final card check waits for preparation");
-    assert.notEqual(typeof h.secrets.savedPlain(WS, null, "alice@x.com", { request }), "string");
+    assert.ok(!isWhy(h.secrets.savedPlainWhy(WS, null, "alice@x.com", { request })));
     release.resolve();
     await assert.rejects(reask, /no longer pending/);
     assert.equal(h.cards.length, 1, "a card for the decided request was not recorded");
@@ -322,8 +329,8 @@ test("a secret kept for and used by the person the agent names, who wrote in the
     await save.run("s1", { name: "Kimi key", about: "Kimi 的 API key", kind: "token", reason: "keep it", value: "test-key", person: "Bob@x.com" });
     const request = h.cards[0]!.card.vault.request;
     assert.equal(h.cards[0]!.card.assignee, "bob@x.com", "the card is bob's to decide");
-    assert.match(h.secrets.savedPlain(WS, null, "alice@x.com", { request }) as string, /only the person it is kept for/);
-    assert.notEqual(typeof h.secrets.savedPlain(WS, null, "bob@x.com", { request }), "string");
+    assert.equal((h.secrets.savedPlainWhy(WS, null, "alice@x.com", { request }) as { code: { key: string } } | null)?.code.key, "station.refused.request.notYours");
+    assert.ok(!isWhy(h.secrets.savedPlainWhy(WS, null, "bob@x.com", { request })));
 
     // His, not the starter's: listed and asked for only by naming him.
     // (kept, this chat holds its grant either way)
@@ -347,8 +354,7 @@ test("a still-needed secret use can be asked again as the same request", async (
   const h = harness(() => null);
   try {
     await h.secrets.save("s1", { name: "Test key", kind: "token", reason: "keep it", value: "test-key", cwd: h.dir });
-    const saved = h.secrets.savedPlain(WS, null, "alice@x.com", { request: h.cards[0]!.card.vault.request });
-    assert.notEqual(typeof saved, "string");
+    const saved = plainItem(h.secrets.savedPlainWhy(WS, null, "alice@x.com", { request: h.cards[0]!.card.vault.request }));
     await h.secrets.ask("s1", { item: "Test key", reason: "use it", command: "true" });
     const request = h.cards[1]!.card.vault.request;
     h.hideCard();
@@ -383,7 +389,7 @@ test("a decision arriving while a secret card is reissued is not reset", async (
     h.hideCard();
     h.onPost(() => {
       h.onPost(null);
-      assert.notEqual(typeof h.secrets.savedPlain(WS, null, "alice@x.com", { request }), "string");
+      assert.ok(!isWhy(h.secrets.savedPlainWhy(WS, null, "alice@x.com", { request })));
     });
     await assert.rejects(h.secrets.reask("s1", request), /no longer pending/);
     assert.deepEqual(h.withdrawn, ["1"], "the old card was closed");
@@ -471,31 +477,31 @@ test("a secret to keep in a vault: sealed to its owner's devices, decided by the
 
     // bob neither sees nor decides it; alice's word comes only once the item is in her vault here.
     assert.deepEqual(pendingOf(h.secrets, w.state, "bob@x.com"), []);
-    assert.match(h.secrets.saved(w.state, "bob", { request: r.id, vault: VAULT })!, /only the person it is kept for/);
-    assert.match(h.secrets.grant(w.state, "alice", { request: r.id } as never)!, /POST vault\/saves/);
-    assert.match(h.secrets.saved(w.state, "alice", { request: r.id, vault: VAULT })!, /not in that vault here/);
+    assert.equal(h.secrets.savedWhy(w.state, "bob", { request: r.id, vault: VAULT })?.code.key, "station.refused.request.notYours");
+    assert.match(textOf(h.secrets.grantWhy(w.state, "alice", { request: r.id } as never))!, /POST vault\/saves/);
+    assert.equal(h.secrets.savedWhy(w.state, "alice", { request: r.id, vault: VAULT })?.code.key, "station.refused.vault.copyFirst");
     h.vaults.putItem(written(r, w.alice, { username: "demo-user", password: PASSWORD }));
     // Her app's grant to this chat comes with it, sealed to the request's box.
     const grant: Grant = signed(
       { v: 1 as const, ws: WS, request: r.id, vault: VAULT, item: r.item, mode: "env" as const, hosts: [], scope: "chat" as const, exp: 1000 + 30 * 86400, secret: seal(r.box, Buffer.from(JSON.stringify({ kind: "login", name: "测试服务登录", fields: { username: "demo-user", password: PASSWORD } })), grantContext(WS, r.id)), at: 1000 },
       TAG.grant, w.alice.signer,
     );
-    assert.equal(h.secrets.saved(w.state, "alice", { request: r.id, vault: VAULT, grant }), null);
+    assert.equal(textOf(h.secrets.savedWhy(w.state, "alice", { request: r.id, vault: VAULT, grant })), null);
     assert.match(await decided(h, asked), /Kept: 「测试服务登录」 is in alice@x.com's vault now \(item i_\w+\)\. This chat may use it now: secret_run \{grant: "r_/);
     assert.deepEqual(h.secrets.held("s1").map((x) => [x.request.id, x.grant.scope, x.secret.fields.password]), [[r.id, "chat", PASSWORD]]);
     // Now one agents may ask for; the save is no use of it.
     assert.deepEqual(h.secrets.listings("s1").map((l) => l.listing.name), ["测试服务登录"]);
     assert.deepEqual(await h.secrets.uses(WS, w.state, VAULT, { sub: "alice", email: "alice@x.com" }), []);
-    assert.match(h.secrets.saved(w.state, "alice", { request: r.id, vault: VAULT })!, /the request is granted/);
+    assert.equal(h.secrets.savedWhy(w.state, "alice", { request: r.id, vault: VAULT })?.code.key, "station.refused.request.granted");
 
     // Turned down from one of her devices, signed; not by bob.
     const again = h.secrets.save("s1", { name: "Other", kind: "token", reason: "y", value: "tok", cwd: h.dir });
     await tick();
     const [second] = pendingOf(h.secrets, w.state, "alice@x.com");
     const deny = (by: Person): Deny => signed({ v: 1 as const, ws: WS, request: second!.id, at: 1000 }, TAG.deny, by.signer);
-    assert.match(h.secrets.deny(w.state, "bob", deny(w.bob))!, /only the person it is kept for/);
-    assert.match(h.secrets.deny(w.state, "alice", deny(w.bob))!, /one of their devices/);
-    assert.equal(h.secrets.deny(w.state, "alice", deny(w.alice)), null);
+    assert.equal(h.secrets.denyWhy(w.state, "bob", deny(w.bob))?.code.key, "station.refused.request.notYours");
+    assert.match(textOf(h.secrets.denyWhy(w.state, "alice", deny(w.bob)))!, /one of their devices/);
+    assert.equal(textOf(h.secrets.denyWhy(w.state, "alice", deny(w.alice))), null);
     assert.match(await decided(h, again), /chose not to keep 「Other」/);
   } finally {
     rmSync(h.dir, { recursive: true, force: true });
@@ -526,7 +532,7 @@ test("a secret to keep while the vault is not turned on: it waits, sealed to the
     // Turned on now: kept from that device as any.
     h.vaults.putVault(w.vault);
     h.vaults.putItem(written(r!, w.alice, { password: PASSWORD }));
-    assert.equal(h.secrets.saved(w.state, "alice", { request: r!.id, vault: VAULT }), null);
+    assert.equal(textOf(h.secrets.savedWhy(w.state, "alice", { request: r!.id, vault: VAULT })), null);
     assert.match(await decided(h, asked), /Kept: 「测试服务登录」.*When you need it, ask with secret_use/);
 
     // One sealed to no device is gone with a restart; one sealed to a device stays.
@@ -1154,7 +1160,7 @@ for (const legacy of [false, true]) {
       assert.ok(request);
       h.vaults.putItem(written(request, w.alice, { value: "sample" }));
       const grant: Grant = signed({ v: 1 as const, ws: WS, request: request.id, vault: VAULT, item: request.item, mode: "env" as const, hosts: [], scope: "chat" as const, exp: 1000 + 30 * 86400, secret: seal(request.box, Buffer.from(JSON.stringify({ kind: "token", name: "Already approved", fields: { value: "sample" } })), grantContext(WS, request.id)), at: 1000 }, TAG.grant, w.alice.signer);
-      assert.equal(next.saved(w.state, "alice", { request: request.id, vault: VAULT, grant }), null);
+      assert.equal(textOf(next.savedWhy(w.state, "alice", { request: request.id, vault: VAULT, grant })), null);
       assert.equal(next.held("s1").length, 1);
       next.carry(carried);
       exited();
@@ -1334,10 +1340,9 @@ test("a secret to keep without security mode: written into the owner's plain lib
     await tick();
     const [r] = pendingOf(h.secrets, null, "bob@x.com");
     assert.ok(r && r.vault === PLAIN && r.sealed === undefined && !JSON.stringify(r).includes("xoxb-1"));
-    assert.equal(h.secrets.savedPlain(WS, null, "carol@x.com", { request: r.id }), "only the person it is kept for decides it");
-    assert.match(h.secrets.grantPlain(WS, null, "bob@x.com", { request: r.id, scope: "once" })!, /POST vault\/plain\/saves/);
-    const kept = h.secrets.savedPlain(WS, null, "bob@x.com", { request: r.id });
-    assert.ok(typeof kept !== "string");
+    assert.equal((h.secrets.savedPlainWhy(WS, null, "carol@x.com", { request: r.id }) as { code: { key: string } } | null)?.code.key, "station.refused.request.notYours");
+    assert.match(textOf(h.secrets.grantPlainWhy(WS, null, "bob@x.com", { request: r.id, scope: "once" }))!, /POST vault\/plain\/saves/);
+    const kept = plainItem(h.secrets.savedPlainWhy(WS, null, "bob@x.com", { request: r.id }));
     assert.deepEqual([kept.id, kept.owner, kept.fields, kept.listing], [r.item, "bob@x.com", { value: "xoxb-1" }, { name: "Slack", kind: "token", modes: ["proxy"], hosts: ["slack.com"] }]);
     assert.match(await decided(h, asked), /Kept: 「Slack」.*This chat may use it now/);
     assert.deepEqual(h.secrets.listings("s1").map((l) => l.listing.name), ["Slack"]);
@@ -1373,7 +1378,7 @@ test("a secret its owner types in: nothing of it held or sealed here, the card a
     assert.deepEqual(pendingOf(after, w.state, "alice@x.com").map((x) => x.id), [r.id]);
     // Her app writes what she typed into her vault, as for any secret to keep.
     h.vaults.putItem(written(r, w.alice, { value: PASSWORD }));
-    assert.equal(h.secrets.saved(w.state, "alice", { request: r.id, vault: VAULT }), null);
+    assert.equal(textOf(h.secrets.savedWhy(w.state, "alice", { request: r.id, vault: VAULT })), null);
     assert.match(await decided(h, asked), /Kept: 「OpenCode Go」/);
     assert.deepEqual(h.secrets.listings("s1").map((l) => [l.listing.name, l.listing.hosts]), [["OpenCode Go", ["opencode.ai"]]]);
   } finally {
@@ -1402,7 +1407,7 @@ test("a Slack account its owner signs in to on the card: typed in by their app, 
     assert.deepEqual(card.vault.hosts, ["slack.com"]);
     // Her app writes the token it signed in for, as for one typed in.
     h.vaults.putItem(written(r!, w.alice, { value: "xoxp-1" }));
-    assert.equal(h.secrets.saved(w.state, "alice", { request: r!.id, vault: VAULT }), null);
+    assert.equal(textOf(h.secrets.savedWhy(w.state, "alice", { request: r!.id, vault: VAULT })), null);
     assert.match(await decided(h, asked), /Kept: 「Slack · Acme」/);
     assert.deepEqual(h.secrets.listings("s1").map((l) => [l.listing.name, l.listing.hosts]), [["Slack · Acme", ["slack.com"]]]);
   } finally {
@@ -1418,12 +1423,11 @@ test("a secret its owner types in without security mode: written into their plai
     const [r] = pendingOf(h.secrets, null, "bob@x.com");
     assert.ok(r && r.vault === PLAIN && r.save?.typed === true);
     // An app from before sends none; nor is an empty secret, or a field the kind has not, kept.
-    assert.match(h.secrets.savedPlain(WS, null, "bob@x.com", { request: r.id }) as string, /typed in on its card/);
-    assert.match(h.secrets.savedPlain(WS, null, "bob@x.com", { request: r.id, fields: { username: "admin", password: " " } }) as string, /typed in on its card/);
-    assert.match(h.secrets.savedPlain(WS, null, "bob@x.com", { request: r.id, fields: { password: "p", value: "v" } }) as string, /a login's fields are/);
-    assert.equal(h.secrets.savedPlain(WS, null, "carol@x.com", { request: r.id, fields: { password: "p" } }), "only the person it is kept for decides it");
-    const kept = h.secrets.savedPlain(WS, null, "bob@x.com", { request: r.id, fields: { username: "admin", password: PASSWORD } });
-    assert.ok(typeof kept !== "string");
+    assert.match((h.secrets.savedPlainWhy(WS, null, "bob@x.com", { request: r.id }) as Why).text, /typed in on its card/);
+    assert.match((h.secrets.savedPlainWhy(WS, null, "bob@x.com", { request: r.id, fields: { username: "admin", password: " " } }) as Why).text, /typed in on its card/);
+    assert.match((h.secrets.savedPlainWhy(WS, null, "bob@x.com", { request: r.id, fields: { password: "p", value: "v" } }) as Why).text, /a login's fields are/);
+    assert.equal((h.secrets.savedPlainWhy(WS, null, "carol@x.com", { request: r.id, fields: { password: "p" } }) as { code: { key: string } } | null)?.code.key, "station.refused.request.notYours");
+    const kept = plainItem(h.secrets.savedPlainWhy(WS, null, "bob@x.com", { request: r.id, fields: { username: "admin", password: PASSWORD } }));
     assert.deepEqual([kept.id, kept.fields], [r.item, { username: "admin", password: PASSWORD }]);
     assert.match(await decided(h, asked), /Kept: 「Router」.*This chat may use it now.* The login's account is "admin", in STILLFAIL_USERNAME too\./);
     assert.deepEqual(h.secrets.held("s1").map((x) => x.secret.fields.password), [PASSWORD]);
@@ -1446,8 +1450,7 @@ test("a file to keep: read from its path as its bytes, kept as base64 under its 
     assert.deepEqual(r.save, { kind: "file", name: "集群", modes: ["file"], hosts: [], env: "KUBECONFIG", filename: "kube config" });
     assert.equal(h.cards[0]!.text, "申请将「集群」存入密钥库（文件 · kube config）：部署");
     assert.deepEqual(h.cards[0]!.card.vault.save, { kind: "file", filename: "kube config" });
-    const kept = h.secrets.savedPlain(WS, null, "bob@x.com", { request: r.id });
-    assert.ok(typeof kept !== "string");
+    const kept = plainItem(h.secrets.savedPlainWhy(WS, null, "bob@x.com", { request: r.id }));
     assert.deepEqual(kept.fields, { content: bytes.toString("base64"), filename: "kube config" });
     assert.match(await decided(h, asked), /Kept: 「集群」.*as a file/);
 
@@ -1462,7 +1465,7 @@ test("a file to keep: read from its path as its bytes, kept as base64 under its 
     const made = new Promise<Request>((resolve) => h.secrets.listen((x) => x.status === "pending" && x.save?.name === "SA" && resolve(x)));
     const second = h.secrets.save("s1", { name: "SA", kind: "file", reason: "x", path: join(h.dir, "sa.json"), cwd: h.dir });
     const r2 = await made;
-    assert.ok(typeof h.secrets.savedPlain(WS, null, "bob@x.com", { request: r2.id }) !== "string");
+    assert.ok(!isWhy(h.secrets.savedPlainWhy(WS, null, "bob@x.com", { request: r2.id })));
     await second;
     assert.equal(await h.secrets.run("s1", { grant: r2.id, command: 'cat "$STILLFAIL_SECRET"', cwd: h.dir }), "exit code 0\n[已隐藏]\n");
     writeFileSync(join(h.dir, "big"), Buffer.alloc(64 * 1024 + 1));
@@ -1483,12 +1486,11 @@ test("a file its owner picks without security mode: kept with the fields their a
     const [r] = pendingOf(h.secrets, null, "bob@x.com");
     assert.deepEqual(r!.save, { kind: "file", name: "证书", modes: ["file"], hosts: [], env: "CERT", typed: true });
     assert.equal(h.cards[0]!.text, "请填入「证书」（文件）并存入密钥库：签名");
-    assert.match(h.secrets.savedPlain(WS, null, "bob@x.com", { request: r!.id, fields: { content: "not base64!", filename: "a.p12" } }) as string, /base64/);
-    assert.match(h.secrets.savedPlain(WS, null, "bob@x.com", { request: r!.id, fields: { content: Buffer.alloc(64 * 1024 + 1).toString("base64") } }) as string, /at most 64 KB/);
-    assert.match(h.secrets.savedPlain(WS, null, "bob@x.com", { request: r!.id, fields: { content: "eA==", filename: "../a" } }) as string, /not a path/);
+    assert.match((h.secrets.savedPlainWhy(WS, null, "bob@x.com", { request: r!.id, fields: { content: "not base64!", filename: "a.p12" } }) as Why).text, /base64/);
+    assert.match((h.secrets.savedPlainWhy(WS, null, "bob@x.com", { request: r!.id, fields: { content: Buffer.alloc(64 * 1024 + 1).toString("base64") } }) as Why).text, /at most 64 KB/);
+    assert.match((h.secrets.savedPlainWhy(WS, null, "bob@x.com", { request: r!.id, fields: { content: "eA==", filename: "../a" } }) as Why).text, /not a path/);
     const content = Buffer.alloc(64 * 1024, 7).toString("base64");
-    const kept = h.secrets.savedPlain(WS, null, "bob@x.com", { request: r!.id, fields: { content, filename: "a.p12" } });
-    assert.ok(typeof kept !== "string");
+    const kept = plainItem(h.secrets.savedPlainWhy(WS, null, "bob@x.com", { request: r!.id, fields: { content, filename: "a.p12" } }));
     assert.deepEqual(kept.fields, { content, filename: "a.p12" });
     assert.match(await decided(h, asked), /Kept: 「证书」/);
   } finally {
@@ -1511,8 +1513,7 @@ test("a sign-in to keep: its sites' cookies read from the chat's browser (or the
     assert.ok(r && r.mode === "browser" && !JSON.stringify(r).includes("abc"));
     assert.match(h.cards.at(-1)!.text, /登录态/);
     assert.deepEqual(h.cards.at(-1)!.card.vault.hosts, ["github.com"]);
-    const kept = h.secrets.savedPlain(WS, null, "bob@x.com", { request: r.id });
-    assert.ok(typeof kept !== "string");
+    const kept = plainItem(h.secrets.savedPlainWhy(WS, null, "bob@x.com", { request: r.id }));
     assert.deepEqual([kept.kind, kept.fields, kept.listing], ["browser", { cookies: h.browser.jar }, { name: "GitHub · bob", kind: "browser", modes: ["browser"], hosts: ["github.com"] }]);
     assert.match(await decided(h, asked), /Kept/);
     // Kept, the chat that asked has it in its browser, for as long as its grant lasts.
@@ -1525,7 +1526,7 @@ test("a sign-in to keep: its sites' cookies read from the chat's browser (or the
     const [use] = pendingOf(h.secrets, null, "bob@x.com");
     assert.ok(use && use.mode === "browser");
     assert.match(h.cards.at(-1)!.text, /放进这个对话的浏览器（限 github.com/);
-    assert.equal(h.secrets.grantPlain(WS, null, "bob@x.com", { request: use.id, scope: "hour", timeout: { kind: "idle", seconds: 3600 } }), null);
+    assert.equal(textOf(h.secrets.grantPlainWhy(WS, null, "bob@x.com", { request: use.id, scope: "hour", timeout: { kind: "idle", seconds: 3600 } })), null);
     assert.equal(h.browser.signedIn.length, 2);
     assert.equal(h.browser.signedIn[1]![1].until, 1000 + 3600);
     // Taken out with new cookies: the item keeps them; the same again is no new version.
@@ -1581,7 +1582,7 @@ test("a sign-in in a vault: its newer cookies, which the station cannot write, s
       { v: 1 as const, ws: WS, request: req.id, vault: VAULT, item: req.item, mode: "browser" as const, hosts: ["github.com"], scope, exp: 1000 + 3600, ...(req.timeout ? { timeout: { kind: "idle" as const, seconds: 3600 } } : {}), secret: seal(req.box, Buffer.from(JSON.stringify({ kind: "browser", name: "GitHub", fields: { cookies } })), grantContext(WS, req.id)), at: 1000 },
       TAG.grant, w.alice.signer,
     );
-    assert.equal(h.secrets.saved(w.state, "alice", { request: r!.id, vault: VAULT, grant: grantOf(r!, h.browser.jar, "hour") }), null);
+    assert.equal(textOf(h.secrets.savedWhy(w.state, "alice", { request: r!.id, vault: VAULT, grant: grantOf(r!, h.browser.jar, "hour") })), null);
     await decided(h, asked);
     // Taken out with newer cookies: sealed to her device, nothing of them in the clear.
     const renewed = JSON.stringify([{ name: "user_session", value: "renewed", domain: "github.com", path: "/" }]);
@@ -1596,7 +1597,7 @@ test("a sign-in in a vault: its newer cookies, which the station cannot write, s
     assert.deepEqual(next.renewal.sealed.map((x) => x.device), [w.alice.base.hex]);
     assert.deepEqual(JSON.parse(Buffer.from(openSeal(w.alice.box.priv, next.renewal.sealed[0]!.secret, saveContext(WS, next.renewal.id))).toString()), { cookies: renewed });
     // Granted with the cookies it had (an app from before renewals): they stay for the next.
-    assert.equal(h.secrets.grant(w.state, "alice", grantOf(next, h.browser.jar, "hour")), null);
+    assert.equal(textOf(h.secrets.grantWhy(w.state, "alice", grantOf(next, h.browser.jar, "hour"))), null);
     h.browser.at += 3000_000;
     h.secrets.browserUsed("s1", "notgithub.com");
     assert.deepEqual(h.browser.extended, []);
@@ -1606,7 +1607,7 @@ test("a sign-in in a vault: its newer cookies, which the station cannot write, s
     const after = await ask();
     assert.equal(after.renewal?.id, next.renewal.id);
     // Granted with them (the app wrote them as the item's next version): kept no longer.
-    assert.equal(h.secrets.grant(w.state, "alice", grantOf(after, renewed, "hour")), null);
+    assert.equal(textOf(h.secrets.grantWhy(w.state, "alice", grantOf(after, renewed, "hour"))), null);
     assert.deepEqual(h.browser.signedIn.at(-1)![1].cookies, renewed);
     assert.equal((await ask()).renewal, undefined);
   } finally {
@@ -1653,8 +1654,7 @@ test("an item's about: asked with the secret to keep, kept as its notes and its 
     assert.equal(r!.save!.about, about);
     assert.match(h.cards[0]!.text, /说明：家里 UniFi 后台/);
     assert.equal(h.cards[0]!.card.vault.about, about);
-    const kept = h.secrets.savedPlain(WS, null, "bob@x.com", { request: r!.id });
-    assert.ok(typeof kept !== "string");
+    const kept = plainItem(h.secrets.savedPlainWhy(WS, null, "bob@x.com", { request: r!.id }));
     assert.equal(kept.notes, about);
     assert.equal(kept.listing!.about, about);
     await decided(h, asked);
@@ -1674,7 +1674,7 @@ test("an item renamed in the plain library: its card says what would change, its
     void h.secrets.save("s1", { name: "127.0.0.1 登录态", kind: "token", reason: "x", value: "t-1", hosts: ["127.0.0.1"], cwd: h.dir });
     await tick();
     const [saving] = pendingOf(h.secrets, null, "bob@x.com");
-    assert.ok(typeof h.secrets.savedPlain(WS, null, "bob@x.com", { request: saving!.id }) !== "string");
+    assert.ok(!isWhy(h.secrets.savedPlainWhy(WS, null, "bob@x.com", { request: saving!.id })));
     await assert.rejects(h.secrets.describe("s1", { item: "127.0.0.1 登录态", reason: "r" }), /nothing to change/);
     await assert.rejects(h.secrets.describe("s1", { item: "none", name: "x", reason: "r" }), /secret_list/);
     const asked = h.secrets.describe("s1", { item: "127.0.0.1 登录态", name: "UniFi 后台登录态", about: "经 Studio 转发", reason: "认不出来" });
@@ -1686,10 +1686,9 @@ test("an item renamed in the plain library: its card says what would change, its
     assert.deepEqual(card.options.map((o: { label: string }) => o.label), ["确认修改", "保持不变"]);
     assert.deepEqual(card.vault.describe, { name: "UniFi 后台登录态", about: "经 Studio 转发", wasAbout: "" });
     // No grant of the item comes of it, nor anyone's but its owner's word.
-    assert.match(h.secrets.grantPlain(WS, null, "bob@x.com", { request: r!.id, scope: "once" })!, /grants nothing/);
-    assert.match(h.secrets.describedPlain(WS, null, "carol@x.com", { request: r!.id }) as string, /only the item's owner/);
-    const kept = h.secrets.describedPlain(WS, null, "bob@x.com", { request: r!.id });
-    assert.ok(typeof kept !== "string");
+    assert.match(textOf(h.secrets.grantPlainWhy(WS, null, "bob@x.com", { request: r!.id, scope: "once" }))!, /grants nothing/);
+    assert.equal((h.secrets.describedPlainWhy(WS, null, "carol@x.com", { request: r!.id }) as { code: { key: string } } | null)?.code.key, "station.refused.request.notYours");
+    const kept = plainItem(h.secrets.describedPlainWhy(WS, null, "bob@x.com", { request: r!.id }));
     assert.deepEqual([kept.version, kept.name, kept.notes, kept.listing!.name, kept.listing!.about, kept.fields], [1, "UniFi 后台登录态", "经 Studio 转发", "UniFi 后台登录态", "经 Studio 转发", { value: "t-1" }]);
     assert.match(await decided(h, asked), /Changed: the item i_\w+ is 「UniFi 后台登录态」 now, described as: 经 Studio 转发/);
     assert.deepEqual(h.secrets.held("s1").filter((x) => x.request.id === r!.id), []);
@@ -1716,11 +1715,11 @@ test("an item of a vault renamed: decided by its vault's members, taken once the
     const [r] = pendingOf(h.secrets, w.state, "alice@x.com");
     assert.ok(r && r.describe && r.box === "" && r.vault === VAULT);
     assert.equal(h.cards.at(-1)!.card.assignee, "alice@x.com");
-    assert.match(h.secrets.grant(w.state, "alice", { request: r.id } as never)!, /grants nothing/);
-    assert.match(h.secrets.described(w.state, "bob", { request: r.id })!, /vault's members/);
-    assert.match(h.secrets.described(w.state, "alice", { request: r.id })!, /bring its copy first/);
+    assert.match(textOf(h.secrets.grantWhy(w.state, "alice", { request: r.id } as never))!, /grants nothing/);
+    assert.equal(h.secrets.describedWhy(w.state, "bob", { request: r.id })?.code.key, "station.refused.request.notYours");
+    assert.equal(h.secrets.describedWhy(w.state, "alice", { request: r.id })?.code.key, "station.refused.vault.copyFirst");
     h.vaults.putItem(item(1, "UniFi 后台登录态", "经 Studio 转发"));
-    assert.equal(h.secrets.described(w.state, "alice", { request: r.id }), null);
+    assert.equal(textOf(h.secrets.describedWhy(w.state, "alice", { request: r.id })), null);
     assert.match(await decided(h, asked), /Changed: .*「UniFi 后台登录态」/);
     // (a sign-in's request granted puts nothing into the chat's browser)
     assert.deepEqual(h.browser.signedIn, []);
@@ -1735,7 +1734,7 @@ test("an item deleted from the plain library: its card names it, its owner's app
     void h.secrets.save("s1", { name: "旧的管理员密码", kind: "token", reason: "x", value: "t-1", hosts: ["example.com"], cwd: h.dir });
     await tick();
     const [saving] = pendingOf(h.secrets, null, "bob@x.com");
-    assert.ok(typeof h.secrets.savedPlain(WS, null, "bob@x.com", { request: saving!.id }) !== "string");
+    assert.ok(!isWhy(h.secrets.savedPlainWhy(WS, null, "bob@x.com", { request: saving!.id })));
     await assert.rejects(h.secrets.remove("s1", { item: "none", reason: "r" }), /secret_list/);
     await assert.rejects(h.secrets.remove("s1", { item: "旧的管理员密码", reason: " " }), /reason is required/);
     const asked = h.secrets.remove("s1", { item: "旧的管理员密码", reason: "登不上，换了新的" });
@@ -1746,10 +1745,9 @@ test("an item deleted from the plain library: its card names it, its owner's app
     assert.equal(text, "申请删除密钥「旧的管理员密码」：登不上，换了新的");
     assert.deepEqual(card.options.map((o: { label: string }) => o.label), ["删除", "保留"]);
     assert.deepEqual(card.vault.remove, { name: "旧的管理员密码" });
-    assert.match(h.secrets.grantPlain(WS, null, "bob@x.com", { request: r!.id, scope: "once" })!, /grants nothing/);
-    assert.match(h.secrets.removedPlain(WS, "carol@x.com", { request: r!.id }) as string, /only the item's owner/);
-    const gone = h.secrets.removedPlain(WS, "bob@x.com", { request: r!.id });
-    assert.ok(typeof gone !== "string");
+    assert.match(textOf(h.secrets.grantPlainWhy(WS, null, "bob@x.com", { request: r!.id, scope: "once" }))!, /grants nothing/);
+    assert.equal((h.secrets.removedPlainWhy(WS, "carol@x.com", { request: r!.id }) as { code: { key: string } } | null)?.code.key, "station.refused.request.notYours");
+    const gone = plainItem(h.secrets.removedPlainWhy(WS, "bob@x.com", { request: r!.id }));
     assert.deepEqual([gone.deleted, gone.version, gone.fields], [true, 1, {}]);
     assert.match(await decided(h, asked), /Deleted: 「旧的管理员密码」 \(i_\w+\) is no longer in the vault/);
     assert.deepEqual(h.secrets.listings("s1"), []);
@@ -1776,11 +1774,11 @@ test("an item of a vault deleted: decided by its vault's members, taken once the
     const [r] = pendingOf(h.secrets, w.state, "alice@x.com");
     assert.ok(r && r.remove && r.box === "" && r.vault === VAULT);
     assert.equal(h.cards.at(-1)!.card.assignee, "alice@x.com");
-    assert.match(h.secrets.grant(w.state, "alice", { request: r.id } as never)!, /grants nothing/);
-    assert.match(h.secrets.removed(w.state, "bob", { request: r.id })!, /vault's members/);
-    assert.match(h.secrets.removed(w.state, "alice", { request: r.id })!, /bring its copy first/);
+    assert.match(textOf(h.secrets.grantWhy(w.state, "alice", { request: r.id } as never))!, /grants nothing/);
+    assert.equal(h.secrets.removedWhy(w.state, "bob", { request: r.id })?.code.key, "station.refused.request.notYours");
+    assert.equal(h.secrets.removedWhy(w.state, "alice", { request: r.id })?.code.key, "station.refused.vault.copyFirst");
     h.vaults.putItem(signed({ v: 1 as const, ws: WS, vault: VAULT, id, version: 1, epoch: 0, deleted: true as const, ct: "", at: 1001 }, TAG.item, w.alice.signer));
-    assert.equal(h.secrets.removed(w.state, "alice", { request: r.id }), null);
+    assert.equal(textOf(h.secrets.removedWhy(w.state, "alice", { request: r.id })), null);
     assert.match(await decided(h, asked), /Deleted: 「branded」/);
     assert.deepEqual(pendingOf(h.secrets, w.state, "alice@x.com"), []);
   } finally {
@@ -1804,7 +1802,7 @@ test("a request withdrawn by the agent that asked: its card closed, gone from it
     assert.equal(h.notified.length, told);
     assert.throws(() => h.secrets.cancel("s1", r.id), /no longer pending \(withdrawn\)/);
     // (decided once withdrawn: nothing to approve)
-    assert.match(h.secrets.savedPlain(WS, null, "bob@x.com", { request: r.id, fields: { username: "u", password: "p" } }) as string, /withdrawn/);
+    assert.equal((h.secrets.savedPlainWhy(WS, null, "bob@x.com", { request: r.id, fields: { username: "u", password: "p" } }) as { code: { key: string } } | null)?.code.key, "station.refused.request.withdrawn");
   } finally {
     rmSync(h.dir, { recursive: true, force: true });
   }
@@ -1871,7 +1869,7 @@ test("FB-83: vault requests from a Feishu session post interactive cards to the 
     assert.ok(saveCard !== null, "homeChat holds the pending vault save card");
     const saveReqId = (saveCard[1] as { vault: { request: string }; assignee?: string }).vault.request;
     assert.equal((saveCard[1] as { assignee?: string }).assignee, "qiao@hypershell.tech");
-    assert.notEqual(typeof secrets.savedPlain(WS, null, "qiao@hypershell.tech", { request: saveReqId }), "string");
+    assert.ok(!isWhy(secrets.savedPlainWhy(WS, null, "qiao@hypershell.tech", { request: saveReqId })));
     assert.equal(store.pendingCardHeader(home.id), null, "approving settles the card on homeChat");
 
     // 2. User later speaks in homeChat, then speaks in Feishu again so latestThread flips back to Feishu.
@@ -1923,4 +1921,31 @@ test("FB-83: vault requests from a Feishu session post interactive cards to the 
     store.close();
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("a decision refused gives its code beside its words: the request's state, not theirs to decide, gone", async () => {
+  const h = harness(() => null, "bob@x.com");
+  try {
+    const asked = h.secrets.save("s1", { name: "Slack", kind: "token", reason: "post", value: "xoxb-1", hosts: ["slack.com"], cwd: h.dir });
+    await tick();
+    const [r] = pendingOf(h.secrets, null, "bob@x.com");
+    const keyOf = (why: unknown) => (why as { code: { key: string } } | null)?.code.key;
+    assert.equal(keyOf(h.secrets.savedPlainWhy(WS, null, "carol@x.com", { request: r!.id })), "station.refused.request.notYours");
+    assert.equal(keyOf(h.secrets.denyPlainWhy(WS, "bob@x.com", { request: "r_none" })), "station.refused.request.gone");
+    assert.equal(h.secrets.denyPlainWhy(WS, "bob@x.com", { request: r!.id }), null);
+    await decided(h, asked);
+    const again = h.secrets.savedPlainWhy(WS, null, "bob@x.com", { request: r!.id });
+    assert.equal(keyOf(again), "station.refused.request.denied");
+    // (its words are the code's, in the station's language; the plain call keeps them alone for callers from before)
+    const c = (again as { text: string; code: { key: string } }).code;
+    assert.equal((again as { text: string }).text, render(c));
+    assert.equal(textOf(h.secrets.denyPlainWhy(WS, "bob@x.com", { request: r!.id })), render(c));
+  } finally {
+    rmSync(h.dir, { recursive: true, force: true });
+  }
+});
+
+test("a request decided already is refused by its state's key; a state with none keeps its English as the cause", () => {
+  for (const status of ["granted", "denied", "expired", "withdrawn"]) assert.deepEqual(requestIs(status).code, { key: `station.refused.request.${status}` });
+  assert.deepEqual(requestIs("pending"), { text: "the request is pending", code: { key: "station.refused.conflict", args: { status: 409 } } });
 });

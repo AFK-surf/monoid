@@ -23,6 +23,7 @@ fn RigGrants::devices(self : RigGrants, workspace : String) -> Array[Device] {
   out
 }
 import "station_common"
+import "station_ops"
 import "form"
 import "lock"
 
@@ -3551,10 +3552,10 @@ test "RigRequests: ask -> decide -> deliver (away then online) -> revoke -> arch
   let now_s = now_box[0] / 1000.to_int64()
   let t = Timeout::{ kind: TimeoutKind::Fixed, seconds: 600.to_int64() }
   let g1 = sign_rig_stmt(Kind::Grant, make_grant_body("pat", ws, rig_target.id, self_st, "s1", "r1", t, now_s, latest(now_s, t), None), owner_key)
-  assert_true(is_some(reqs.decide("lee", "r1", ws, Some(g1), None)), "non-owner rejected")
+  assert_true(refusal_key(reqs.decide("lee", "r1", ws, Some(g1), None)) == "station.refused.rig.ownerOnly", "non-owner rejected with its key")
 
   // Owner approves while rig is away -> granted, delivered=false, told_away=true
-  assert_true(is_none(reqs.decide("pat", "r1", ws, Some(g1), None)), "owner approve ok")
+  assert_true(reqs.decide("pat", "r1", ws, Some(g1), None) is None, "owner approve ok")
   let got1 = match reqs.get("r1") { Some(x) => x; None => panic("missing r1") }
   assert_true(request_status_eq(got1.status, RequestStatus::Granted), "status granted")
   assert_true(!got1.delivered, "not yet delivered")
@@ -3577,9 +3578,12 @@ test "RigRequests: ask -> decide -> deliver (away then online) -> revoke -> arch
   assert_true(said(r1_got).contains("was granted by"), "said granted")
   assert_int_eq(reqs.undelivered(ws, rig_target.id).length(), 0, "nothing waits")
 
-  // Owner revokes r1
+  // Owner revokes r1 (an unsigned revoke of a grant no current app sends: no key of its own)
+  assert_true(refusal_key(reqs.revoke("pat", "r1", ws, None, None)) == "", "a protocol refusal has no key of its own")
   let rev1 = sign_rig_stmt(Kind::Revoke, make_revoke_body("pat", ws, rig_target.id, "r1", now_s), owner_key)
-  assert_true(is_none(reqs.revoke("pat", "r1", ws, Some(rev1), None)), "revoke ok")
+  assert_true(reqs.revoke("pat", "r1", ws, Some(rev1), None) is None, "revoke ok")
+  assert_true(refusal_key(reqs.revoke("pat", "r1", ws, Some(rev1), None)) == "station.refused.request.ended", "an ended request's key")
+  assert_true(refusal_key(reqs.decide("pat", "r9", ws, None, None)) == "station.refused.request.gone", "no such request's key")
   assert_true(request_status_eq(got1.status, RequestStatus::Ended), "status ended after revoke")
   assert_int_eq(released.length(), 1, "release_remote called")
   assert_true(released[0].1, "marked as revoke")
@@ -3588,8 +3592,17 @@ test "RigRequests: ask -> decide -> deliver (away then online) -> revoke -> arch
   let r2 = match reqs.ask("s2", rig_target, ws, "build", None, None) { Ok(r) => r; Err(e) => panic(e) }
   let g2 = sign_rig_stmt(Kind::Grant, make_grant_body("pat", ws, rig_target.id, self_st, "s2", r2.id, t, now_s, latest(now_s, t), None), owner_key)
   rig_mode[0] = 2
-  assert_true(is_none(reqs.decide("pat", r2.id, ws, Some(g2), None)), "decide runs deliver")
+  assert_true(reqs.decide("pat", r2.id, ws, Some(g2), None) is None, "decide runs deliver")
   assert_true(request_status_eq(r2.status, RequestStatus::Denied), "rig refusal transitions to denied")
+  assert_true(refusal_key(reqs.decide("pat", r2.id, ws, Some(g2), None)) == "station.refused.request.denied", "a denied request's key")
+}
+
+/// The key a rig request's refusal is said with: "" for a protocol refusal (none of its own), "-" for none at all.
+fn refusal_key(r : Option[RigRefusal]) -> String {
+  match r {
+    Some(x) => x.key.unwrap_or("")
+    None => "-"
+  }
 }
 
 test "p0_6_device_refusal_detail_refuses_held_even_when_open_or_granted" {
@@ -3665,4 +3678,10 @@ test "RigRetries: backoff 5s->60s while it fails, due at once when wanted, given
   assert_true(!rr.begin("r1"), "second waits for it")
   rr.done("r1")
   assert_true(rr.begin("r1"), "begins again once done")
+}
+
+test "a rig request refusal's key is a valid code" {
+  let code = station_ops::notice_code("station.refused.request.gone")
+  assert_true(station_ops::valid_code(code), "a valid code")
+  assert_true(station_ops::notice_key(code) == Some("station.refused.request.gone"), "its key in the code")
 }

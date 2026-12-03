@@ -1,7 +1,8 @@
 // Multi-protocol step-by-step AirPlay pairing session manager with TTL auto-cancel.
 import { randomBytes } from "node:crypto";
 import { wall } from "../../ops/fibers.ts";
-import type { DeviceRegistry, Kept } from "../registry.ts";
+import { code, genericCode } from "../../ops/notice-code.ts";
+import { type DeviceFailure, type DeviceRegistry, type Kept, failedGeneric, failedOf, failedWith, refusedOf } from "../registry.ts";
 import type { AirPlayCredentialStore } from "./credentials.ts";
 import {
   AIRPLAY_PROTOCOLS,
@@ -91,7 +92,7 @@ export class AirPlayPairingManager {
 
   async start(input: PairStartInput): Promise<PairStepResponse> {
     const identifier = input.identifier.trim();
-    if (!identifier) throw new AirPlayError("invalid_params", "identifier is required");
+    if (!identifier) throw new AirPlayError("invalid_params", "identifier is required", { errorCode: genericCode(422) });
     const protocols: AirPlayProtocol[] = [];
     for (const p of input.protocols) {
       if (AIRPLAY_PROTOCOLS.includes(p) && !protocols.includes(p)) protocols.push(p);
@@ -157,7 +158,7 @@ export class AirPlayPairingManager {
   async finish(ws: string, pairId: string, opts: { pin?: string; skip?: boolean }): Promise<PairStepResponse> {
     const s = this.#sessions.get(pairId);
     if (s === undefined || s.ws !== ws) {
-      throw new AirPlayError("invalid_pair_id", "pairing session not found or expired");
+      throw new AirPlayError("invalid_pair_id", code("station.refused.device.pairSessionLost"));
     }
     if (s.completed) {
       return { pairId, done: true, protocols: [...s.protocols], pairedProtocols: [...s.pairedProtocols] };
@@ -293,12 +294,12 @@ export async function commitDeviceAdd(
   by: { sub: string; email: string; name: string },
   b: Record<string, unknown>,
   at: number,
-): Promise<{ ok: true; device: Kept } | { ok: false; status: number; message: string }> {
+): Promise<{ ok: true; device: Kept } | DeviceFailure> {
   const pairId = typeof b.pairId === "string" && b.pairId.trim() !== "" ? b.pairId.trim() : null;
   let peeked: CompletedPairing | null = null;
   if (b.kind === "airplay" && pairId !== null) {
     peeked = pairing.peekCredentials(ws, pairId);
-    if (peeked === null) return { ok: false, status: 422, message: "invalid or incomplete pairing session (pairId)" };
+    if (peeked === null) return failedWith(422, code("station.refused.device.pairSessionLost"));
   }
   const given = peeked === null
     ? {
@@ -320,7 +321,7 @@ export async function commitDeviceAdd(
         paired: Object.keys(peeked.credentials).length > 0,
       };
   const made = registry.add(ws, by, given, at);
-  if (typeof made === "string") return { ok: false, status: 422, message: made };
+  if (refusedOf(made)) return failedOf(422, made);
   if (peeked !== null && Object.keys(peeked.credentials).length > 0) {
     try {
       await credentials.set(ws, made.id, peeked.credentials);
@@ -343,20 +344,20 @@ export async function commitAirPlayRebind(
   ws: string,
   id: string,
   pairId: string,
-): Promise<{ ok: true; device: Kept } | { ok: false; status: number; message: string }> {
+): Promise<{ ok: true; device: Kept } | DeviceFailure> {
   const d = registry.get(ws, id);
-  if (d === null) return { ok: false, status: 404, message: "no such device on this station" };
-  if (d.kind !== "airplay") return { ok: false, status: 422, message: "only airplay devices can be re-paired" };
+  if (d === null) return failedGeneric(404, "no such device on this station");
+  if (d.kind !== "airplay") return failedGeneric(422, "only airplay devices can be re-paired");
   const peeked = pairing.peekCredentials(ws, pairId);
-  if (peeked === null) return { ok: false, status: 422, message: "invalid or incomplete pairing session (pairId)" };
+  if (peeked === null) return failedWith(422, code("station.refused.device.pairSessionLost"));
   const targetLow = d.target.toLowerCase();
   const idMatch = peeked.identifier.toLowerCase() === targetLow;
   const addrMatch = typeof peeked.address === "string" && peeked.address !== "" && peeked.address.toLowerCase() === targetLow;
   if (!idMatch && !addrMatch) {
-    return { ok: false, status: 422, message: `pairing session target (${peeked.identifier}) does not match device target (${d.target})` };
+    return failedWith(422, code("station.refused.device.pairMismatch", { pairing: peeked.identifier, device: d.target }));
   }
   if (Object.keys(peeked.credentials).length === 0) {
-    return { ok: false, status: 422, message: "re-pairing produced no credentials; existing device credentials were kept" };
+    return failedWith(422, code("station.refused.device.pairNoCredentials"));
   }
   await credentials.set(ws, id, peeked.credentials);
   const updated = registry.updateMeta(ws, id, {
@@ -364,8 +365,8 @@ export async function commitAirPlayRebind(
     protocols: peeked.protocols,
     paired: true,
   });
-  if (updated === null) return { ok: false, status: 404, message: "no such device on this station" };
-  if (typeof updated === "string") return { ok: false, status: 422, message: updated };
+  if (updated === null) return failedGeneric(404, "no such device on this station");
+  if (refusedOf(updated)) return failedOf(422, updated);
   pairing.consumeCredentials(ws, pairId);
   return { ok: true, device: updated };
 }

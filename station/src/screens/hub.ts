@@ -3,6 +3,7 @@
 // event stream, the agents' `screen` tool) is said here; the views themselves go over the member link (mesh/screens.ts).
 import { wall } from "../ops/fibers.ts";
 import { type Lang, tr } from "../ops/i18n.ts";
+import { CodedRefusal, type NoticeArg, code } from "../ops/notice-code.ts";
 import { type ChromePictures, picturesOf, toldOf } from "./sim-chrome.ts";
 import type { SimDebug } from "./sim-debug.ts";
 import { type ScreenAccess, type ScreenBrowser, type ScreenSource, type ScreenView, type Screens, type ViewOptions, makeScreens } from "./source.ts";
@@ -30,13 +31,13 @@ export function viewOn(v: ViewShown): string {
 export type AccessShown = { capture: boolean; control: boolean; message: string; app?: string; path?: string; asking?: boolean; help?: "linux-desktop" };
 
 /// A source that cannot be opened now, and why, in words a person reads (`key` of client/i18n's station part).
-export class ScreenRefused extends Error {
+export class ScreenRefused extends CodedRefusal {
   readonly status: number;
   readonly key: string;
-  readonly args: Record<string, unknown>;
+  readonly args: Record<string, NoticeArg | undefined>;
   readonly access?: ScreenAccess;
-  constructor(status: number, key: string, args: Record<string, unknown> = {}, access?: ScreenAccess) {
-    super(tr("en", key, args));
+  constructor(status: number, key: string, args: Record<string, NoticeArg | undefined> = {}, access?: ScreenAccess) {
+    super(code(key, args), { lang: "en" });
     this.status = status;
     this.key = key;
     this.args = args;

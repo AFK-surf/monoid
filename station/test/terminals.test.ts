@@ -302,6 +302,14 @@ test("a station keeps so many terminals at most", async () => {
   const s = new FakeStream();
   await terminals.answer(s, Buffer.alloc(0), head("new", { cols: 80, rows: 24 }), viewer("ann"));
   assert.equal(s.answered().head.status, 429);
+  const all = Buffer.concat(s.written);
+  const said = JSON.parse(all.subarray(all.indexOf(10) + 1).toString());
+  assert.deepEqual(said.errorCode, { key: "station.refused.terminal.limit", args: { limit: MOST } });
+  // Said in the language the viewer's app asks in (its stillfail-lang), not the station's.
+  const en = new FakeStream();
+  await terminals.answer(en, Buffer.alloc(0), { ...head("new", { cols: 80, rows: 24 }), headers: { "stillfail-lang": "en" } }, viewer("ann"));
+  const written = Buffer.concat(en.written);
+  assert.equal(JSON.parse(written.subarray(written.indexOf(10) + 1).toString()).error, `A station can keep at most ${MOST} terminals; end one first`);
 });
 
 test("what a view asks is checked", () => {

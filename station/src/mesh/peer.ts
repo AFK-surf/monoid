@@ -8,7 +8,7 @@
 // chunks of base64 inside it, one request each.
 import { wall } from "../ops/fibers.ts";
 import { log } from "../ops/log.ts";
-import { type Cloud, NOT_GIVEN, UNPROTECTED, personChainsOf } from "../cloud/state.ts";
+import { type Cloud, NOT_GIVEN, NOT_GIVEN_CODE, UNPROTECTED, personChainsOf } from "../cloud/state.ts";
 import { BYTES, CHECK_BYTES, type Bytes, NoBytes, NoLink, type PeerBus, type PeerCall, Refused, type Rtt, bytesOf } from "./bus.ts";
 import { LocalStreamHandoffError } from "./front.ts";
 import type { Addr, Connection, Endpoint, Stream } from "./native.ts";
@@ -18,6 +18,7 @@ import { answerWays, waysOf } from "./ways.ts";
 import { goesThrough, onRelaysChanged, stationAddr } from "./relays.ts";
 import { peerRelaysOf } from "./peer-relays.ts";
 import { Reader } from "./serve.ts";
+import { CodedRefusal, errorCodeOf, validCode } from "../ops/notice-code.ts";
 
 export const PEER_ALPN = Buffer.from("stillfail/station/1");
 /// The station transport with bytes after a head: offered first, and listed before `/1` by a station, which picks by its
@@ -511,7 +512,7 @@ export function peerCall(
         const answer = JSON.parse(read.toString("utf8"));
         if (typeof answer?.error === "string") {
           if (answer.timeout === true || answer.error === "peer request timed out") throw new Error(answer.error);
-          throw new Refused(answer.error);
+          throw new Refused(answer.error, validCode(answer.errorCode) ? answer.errorCode : undefined, true);
         }
         return answer?.result ?? null;
       }
@@ -557,7 +558,7 @@ export function peerCall(
       if (answer === null) throw new Error("the other station answered nothing");
       if (typeof answer?.error === "string") {
         if (answer.timeout === true || answer.error === "peer request timed out") throw new Error(answer.error);
-        throw new Refused(answer.error);
+        throw new Refused(answer.error, validCode(answer.errorCode) ? answer.errorCode : undefined, true);
       }
       const result = answer?.result ?? null;
       if (answer?.bytes !== true) return result;
@@ -755,7 +756,7 @@ export async function servePeer(
         // (a workspace whose chain moved, this station waiting for its root's log or `open`: its chain's stations are
         // answered only the lock's own, which bring it what it lacks: Cloud `rosterOf`)
         const w = envelope.workspace && envelope.workspace !== cloud.home() ? envelope.workspace : null;
-        if (cloud.waiting(w) && !heardWaiting(cloud, method, envelope.workspace)) throw new Error(NOT_GIVEN);
+        if (cloud.waiting(w) && !heardWaiting(cloud, method, envelope.workspace)) throw new CodedRefusal(NOT_GIVEN, { errorCode: NOT_GIVEN_CODE });
         result = typeof method === "string" && method.startsWith("lock.") ? answerLock(cloud, envelope.request, envelope.workspace, peer)
           // The workspace's ways (mesh/ways.ts), kept level between its stations.
           : typeof method === "string" && method.startsWith("ways.") ? answerWays(waysOf(cloud), envelope.request, envelope.workspace ?? cloud.home() ?? "")
@@ -776,7 +777,9 @@ export async function servePeer(
       if (outgoing !== null && !bytes) throw new Error("this answer has bytes the caller's transport cannot take");
       answer = outgoing === null ? { result } : { result, bytes: true };
     } catch (error) {
-      answer = headTimedOut ? { error: (error as Error).message, timeout: true } : { error: (error as Error).message };
+      // (its code beside it where the words are the station's own: a station from before codes reads `error` alone)
+      const said = errorCodeOf(error);
+      answer = headTimedOut ? { error: (error as Error).message, timeout: true } : { error: (error as Error).message, ...(said !== undefined ? { errorCode: said } : {}) };
       outgoing = null;
     }
     // A request this slow has callers giving up at 30 s: said, so who held the station up is found (2026-10-20: nothing

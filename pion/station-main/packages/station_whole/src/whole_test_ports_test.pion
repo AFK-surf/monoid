@@ -602,7 +602,7 @@ pub fn ReadOpsPort::in_memory(
     resource_chats: fn(_sessions : Array[String], _ws : String) -> Result[base_codec::Json, station_api::ApiError] {
       Ok(base_codec::json_obj([]))
     },
-    end_session_process: fn(_pid : Int, _session : String, _now : Int64) -> Result[String, station_api::ApiError] {
+    end_session_process: fn(_pid : Int, _session : String, _now : Int64, _lang : station_api::Lang) -> Result[String, station_api::ApiError] {
       Err(station_api::ApiError::new(409, "process is not a tracked process for this session"))
     },
     list_project_rename_events: fn(_ws : String) -> Array[ProjectRenameEventRec] { [] },

@@ -780,6 +780,8 @@ test "r8_runtime_compat_threads_chats_and_p2_checks" {
     Some(r426) => {
       assert(r426.status == 426)
       assert(r426.body.to_string().index_of("\"update\":true") >= 0)
+      // Node `serve.ts`: the catalog's words, its code, then `update`, in that order.
+      assert(r426.body.to_string() == "{\"error\":\"This app is too old for this station. Update the app.\",\"errorCode\":{\"key\":\"station.admin.updateApp\"},\"update\":true}")
     }
     None => panic("expected 426")
   }

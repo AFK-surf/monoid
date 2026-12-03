@@ -16,6 +16,11 @@ import { MOVED_FROM_BUILD } from "../../../shared/moved-from.ts";
 import { RUNTIME_KINDS } from "../agents/runtime.ts";
 import { READS_PENDING } from "../read/pool.ts";
 import { LAST_KNOWN } from "../store/store.ts";
+import { thrownAnswer } from "../api/request.ts";
+import enRefused from "../../../client/i18n/catalog/en/station.refused.json" with { type: "json" };
+
+/// Every refusal's words in `lang` (station.refused.json), as a program serving devices is told them (`#settle`).
+const REFUSED_WORDS = (lang: Lang) => Object.fromEntries(Object.keys(enRefused).map((key) => [key, tr(lang, key)]));
 
 /// The routes answered there (api/routes/chats.ts, sessions.ts), every one a read moved to the reader; `*` a segment.
 export const SERVED_ROUTES = [
@@ -244,6 +249,9 @@ export class Served {
       renameOnlyStillfail: tr(lang, "station.admin.renameOnlyStillfail"), nothingWaiting: tr(lang, "station.admin.nothingWaiting"), updateClientForOption: tr(lang, "station.admin.updateClientForOption"),
       // (a write to a chat handed to another station: seen.ts `went`)
       movedThere: tr(lang, "station.move.movedThere"),
+      // (what a request is refused, by key, its `{names}` left for the program to fill: the words it sends beside a
+      // refusal's code, reader_serve proto.pion `refused_json`; a program from before reads none of them)
+      refused: REFUSED_WORDS(lang),
     }]));
     server.process.postMessage({
       set: { lastKnown: LAST_KNOWN, words, oldestCore: OLDEST_CORE, countedFrom: COUNTED_FROM, movedFromBuild: MOVED_FROM_BUILD, build: stationBuild(), runtimes: RUNTIME_KINDS, pending: READS_PENDING },
@@ -285,7 +293,9 @@ export class Served {
       handled = viewer === null ? { status: 502, headers: { "content-type": "application/json" }, body: Buffer.from('{"error":"the connection is gone"}') }
         : await this.#answer(viewer, said.head, Buffer.from(said.body ?? ""));
     } catch (e) {
-      handled = { status: 500, headers: { "content-type": "application/json" }, body: Buffer.from(JSON.stringify({ error: (e as Error).message })) };
+      // (a refusal's status, words and code; any other failure a 500 with its words, api/request.ts)
+      const a = thrownAnswer(e);
+      handled = { status: a.status, headers: { "content-type": "application/json" }, body: a.body as Buffer };
     }
     server.process.postMessage({ answered: said.fallback, status: handled.status, headers: handled.headers, text: handled.body.toString() });
   }
@@ -300,8 +310,9 @@ export class Served {
       if (viewer === null || this.#stream === undefined) throw new Error("the connection is gone");
       answer = await this.#stream(viewer, said.head, Buffer.from(said.body ?? ""));
     } catch (e) {
-      post({ answered: n, status: 500, headers: { "content-type": "application/json" } });
-      post({ chunk: n, text: JSON.stringify({ error: (e as Error).message }) });
+      const a = thrownAnswer(e);
+      post({ answered: n, status: a.status, headers: { "content-type": "application/json" } });
+      post({ chunk: n, text: (a.body as Buffer).toString() });
       return post({ done: n });
     }
     post({ answered: n, status: answer.status, headers: answer.headers });
@@ -401,7 +412,8 @@ export class Served {
       claims.set(n, got.settle);
       give({ ts: got.ts });
     } catch (e) {
-      give({ refused: { status: 500, headers: { "content-type": "application/json" }, text: JSON.stringify({ error: (e as Error).message }) } });
+      const a = thrownAnswer(e);
+      give({ refused: { status: a.status, headers: { "content-type": "application/json" }, text: (a.body as Buffer).toString() } });
     }
   }
 

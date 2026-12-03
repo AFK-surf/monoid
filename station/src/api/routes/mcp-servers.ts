@@ -2,7 +2,7 @@
 // - GET /mcp-servers: masked config + live status for any workspace member
 // - PUT /mcp-servers: patch `{ servers: { [name]: entry | null } }` for workspace owners and admins (masked values preserved)
 // - POST /mcp-servers/reload (or POST /mcp-servers/:name/reload): reconnect and refresh tools for owners and admins
-import { type Answer, type Request, error, json } from "../request.ts";
+import { type Answer, type Request, codedError, genericError, json, thrownAnswer } from "../request.ts";
 import type { Route } from "../admin.ts";
 import { managesStation } from "../../mesh/credential.ts";
 import type { ConfigFile } from "../../ops/config.ts";
@@ -28,22 +28,22 @@ export const routes = ({ config, managedMcp, changed }: McpServersDeps): Route[]
     method: "PUT",
     pattern: /^\/mcp-servers$/,
     handle: async (r: Request): Promise<Answer> => {
-      if (!managesStation(r.viewer)) return error(403, "Only workspace owners and admins can manage MCP servers.");
+      if (!managesStation(r.viewer)) return codedError(r.lang, 403, "station.refused.mcp.managersOnly");
       let body: Record<string, unknown>;
       try {
         const parsed = JSON.parse(r.body.toString("utf8") || "{}");
         body = isObject(parsed) ? parsed : {};
       } catch {
-        return error(400, "invalid JSON");
+        return genericError(400, "invalid JSON");
       }
       const patch = isObject(body.servers) ? body.servers : null;
-      if (patch === null) return error(400, "servers: a map of server names to configurations, or null to remove");
+      if (patch === null) return genericError(400, "servers: a map of server names to configurations, or null to remove");
       const before = managedMcpConfig(config.raw());
       let next;
       try {
         next = mergeManagedMcpPatch(before, patch);
       } catch (e) {
-        return error(400, (e as Error).message);
+        return thrownAnswer(e, 400);
       }
       try {
         await config.updateSoon((raw) => {
@@ -51,7 +51,7 @@ export const routes = ({ config, managedMcp, changed }: McpServersDeps): Route[]
           else delete raw.mcpServers;
         });
       } catch (e) {
-        return error(400, (e as Error).message);
+        return thrownAnswer(e, 400);
       }
       log.info("mcp", "managed MCP servers updated", { names: Object.keys(next), by: r.viewer.email });
       // `config.listen` reconciles `managedMcp` asynchronously; return immediately with `connecting` status instead of
@@ -64,7 +64,7 @@ export const routes = ({ config, managedMcp, changed }: McpServersDeps): Route[]
     method: "POST",
     pattern: /^\/mcp-servers\/reload$/,
     handle: async (r: Request): Promise<Answer> => {
-      if (!managesStation(r.viewer)) return error(403, "Only workspace owners and admins can reload MCP servers.");
+      if (!managesStation(r.viewer)) return codedError(r.lang, 403, "station.refused.mcp.managersOnly");
       void managedMcp.reload();
       changed?.();
       return json(200, JSON.stringify({ servers: managedMcp.view() }));
@@ -74,15 +74,15 @@ export const routes = ({ config, managedMcp, changed }: McpServersDeps): Route[]
     method: "POST",
     pattern: /^\/mcp-servers\/([^/]+)\/reload$/,
     handle: async (r: Request, [rawName]: string[]): Promise<Answer> => {
-      if (!managesStation(r.viewer)) return error(403, "Only workspace owners and admins can reload MCP servers.");
+      if (!managesStation(r.viewer)) return codedError(r.lang, 403, "station.refused.mcp.managersOnly");
       let name: string;
       try {
         name = decodeURIComponent(rawName ?? "");
       } catch {
-        return error(400, "invalid server name");
+        return genericError(400, "invalid server name");
       }
       const cfg = managedMcpConfig(config.raw());
-      if (!(name in cfg)) return error(404, `unknown MCP server ${name}`);
+      if (!(name in cfg)) return genericError(404, `unknown MCP server ${name}`);
       void managedMcp.reload(name);
       changed?.();
       return json(200, JSON.stringify({ servers: managedMcp.view() }));

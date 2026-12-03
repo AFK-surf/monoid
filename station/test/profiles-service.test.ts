@@ -3,12 +3,13 @@ import { describe, test } from "node:test";
 import { checkConfig } from "../src/accounts/check.ts";
 import { checkProfile } from "../src/accounts/profiles.ts";
 import { checkQuota } from "../src/accounts/quota.ts";
-import { defaultServiceShareRefusal, type ServiceProfileAdapter, type ServiceRegistry } from "../src/accounts/services.ts";
+import { defaultServiceShareRefusalCode, type ServiceProfileAdapter, type ServiceRegistry } from "../src/accounts/services.ts";
 import { hubConfig } from "../src/sessions/config.ts";
 import { shareRefusal, signInFiles } from "../src/share/index.ts";
 import { RUNTIME_KINDS } from "../src/agents/runtime.ts";
 import { PROFILE_SERVICES_HEADER, RUNTIMES_HEADER, runtimeCompatible } from "../src/api/runtime-compat.ts";
 import { json, type Request } from "../src/api/request.ts";
+import { render } from "../src/ops/notice-code.ts";
 
 function fakeServices(overrides: Partial<ServiceProfileAdapter> = {}): ServiceRegistry {
   const adapter: ServiceProfileAdapter = {
@@ -16,7 +17,6 @@ function fakeServices(overrides: Partial<ServiceProfileAdapter> = {}): ServiceRe
     name: "Fake GPU",
     capabilities: () => ["gpu-lease"],
     signInFiles: () => ["service-token.json"],
-    shareRefusal: () => defaultServiceShareRefusal("fake-gpu"),
     identity: async () => "gpu-user@example.com",
     check: async ({ home }) => ({ state: "ok", detail: `checked ${home}`, models: null, checkedAt: 0 }),
     quota: async () => ({ state: "ok", windows: [{ label: "GPU", usedPercent: 25, resetsAt: null, minutes: null }], detail: null, checkedAt: 0 }),
@@ -121,7 +121,7 @@ describe("service profile decoupling", () => {
     ).profiles[0]!;
     assert.deepEqual(signInFiles(gpu, services), ["service-token.json"]);
     assert.deepEqual(signInFiles(gpu, new Map()), []);
-    assert.equal(shareRefusal(gpu, services), defaultServiceShareRefusal("fake-gpu"));
+    assert.equal(shareRefusal(gpu, services), render(defaultServiceShareRefusalCode("fake-gpu")));
     const custom = fakeServices({ shareRefusal: () => "custom refusal" });
     assert.equal(shareRefusal(gpu, custom), "custom refusal");
   });

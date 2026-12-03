@@ -172,11 +172,12 @@ fn dispatch_rig_admin_routes(
   let v = match peer_id {
     station_whole::PeerIdentity::AuthenticatedMember(m, _) => m
     _ => {
-      rt.send_admin_resp_and_finish(ctx, astream.sid, station_api::json_error(403, "unauthenticated peer rejected"))
+      rt.send_admin_resp_and_finish(ctx, astream.sid, station_api::json_generic(403, "unauthenticated peer rejected"))
       return true
     }
   }
   let ws = v.workspace
+  let lang = head_lang(head.headers)
   let now_s = (now_w / 1000L).to_double()
   let reqs = st.rig_reqs
 
@@ -188,7 +189,7 @@ fn dispatch_rig_admin_routes(
 
   // 2. POST /mode
   if head.method == "POST" && norm_path == "/mode" {
-    rt.send_admin_resp_and_finish(ctx, astream.sid, handle_post_mode(ctx, ws, v.sub, v.email, v.name, body, now_w, now_s))
+    rt.send_admin_resp_and_finish(ctx, astream.sid, handle_post_mode(ctx, ws, v.sub, v.email, v.name, body, now_w, now_s, lang))
     return true
   }
 
@@ -196,7 +197,7 @@ fn dispatch_rig_admin_routes(
   if head.method == "POST" && norm_path.starts_with("/rigs/requests/") && norm_path.ends_with("/decide") {
     let req_id = norm_path.slice(15, norm_path.length() - 7)
     let sid = astream.sid
-    handle_rig_request_decide(ctx, st, v, req_id, body, now_w, fn(resp : station_http::HttpResponse) -> Unit {
+    handle_rig_request_decide(ctx, st, v, req_id, body, now_w, lang, fn(resp : station_http::HttpResponse) -> Unit {
       rt.send_admin_resp_and_finish(ctx, sid, resp)
     })
     return true
@@ -205,7 +206,7 @@ fn dispatch_rig_admin_routes(
   // 4. POST /rigs/requests/:id/revoke
   if head.method == "POST" && norm_path.starts_with("/rigs/requests/") && norm_path.ends_with("/revoke") {
     if body.length() > station_rig::rig_request_signed_max {
-      rt.send_admin_resp_and_finish(ctx, astream.sid, station_api::json_error(413, "too large"))
+      rt.send_admin_resp_and_finish(ctx, astream.sid, station_api::json_generic(413, "too large"))
       return true
     }
     let req_id = norm_path.slice(15, norm_path.length() - 7)
@@ -217,7 +218,7 @@ fn dispatch_rig_admin_routes(
     let chain_opt = parse_form_chain_opt(op)
     match reqs.revoke(v.sub, req_id, ws, signed_f, chain_opt) {
       Some(why) => {
-        rt.send_admin_resp_and_finish(ctx, astream.sid, station_api::json_error(422, why))
+        rt.send_admin_resp_and_finish(ctx, astream.sid, rig_request_refused(422, lang, why))
         return true
       }
       None => ()
@@ -244,7 +245,7 @@ fn dispatch_rig_admin_routes(
       }
       if head.method == "POST" && suffix == "/full" {
         if v.role != "owner" && v.role != "admin" {
-          rt.send_admin_resp_and_finish(ctx, astream.sid, station_api::json_error(403, "only the workspace's owners and admins add a whole station"))
+          rt.send_admin_resp_and_finish(ctx, astream.sid, station_api::json_refused(403, lang, "station.refused.workspace.managersOnly"))
           return true
         }
         let rpc_req = base_codec::json_obj([
@@ -257,8 +258,8 @@ fn dispatch_rig_admin_routes(
         let _ = ctx.ask_peer_rpc_outcome(rig_id, ws, rpc_req, fn(outcome : PeerAskOutcome) -> Unit {
           match outcome {
             PeerAskOutcome::Ok(_) => rt.send_admin_resp_and_finish(ctx, sid, station_api::json_status(200, base_codec::json_obj([("ok", base_codec::json_bool(true))])))
-            PeerAskOutcome::Refused(msg) => rt.send_admin_resp_and_finish(ctx, sid, station_api::json_error(422, msg))
-            PeerAskOutcome::Transport(msg) => rt.send_admin_resp_and_finish(ctx, sid, station_api::json_error(504, msg))
+            PeerAskOutcome::Refused(msg, code) => rt.send_admin_resp_and_finish(ctx, sid, peer_refusal_answer(422, msg, code, rig_name_of(ctx, ws, rig_id, now_s)))
+            PeerAskOutcome::Transport(msg) => rt.send_admin_resp_and_finish(ctx, sid, station_api::json_generic(504, msg))
           }
         })
         return true
@@ -277,8 +278,8 @@ fn dispatch_rig_admin_routes(
         let _ = ctx.ask_peer_rpc_outcome(rig_id, ws, rpc_req, fn(outcome : PeerAskOutcome) -> Unit {
           match outcome {
             PeerAskOutcome::Ok(res) => rt.send_admin_resp_and_finish(ctx, sid, station_api::json_status(200, res))
-            PeerAskOutcome::Refused(msg) => rt.send_admin_resp_and_finish(ctx, sid, station_api::json_error(422, msg))
-            PeerAskOutcome::Transport(msg) => rt.send_admin_resp_and_finish(ctx, sid, station_api::json_error(504, msg))
+            PeerAskOutcome::Refused(msg, code) => rt.send_admin_resp_and_finish(ctx, sid, peer_refusal_answer(422, msg, code, rig_name_of(ctx, ws, rig_id, now_s)))
+            PeerAskOutcome::Transport(msg) => rt.send_admin_resp_and_finish(ctx, sid, station_api::json_generic(504, msg))
           }
         })
         return true
@@ -295,8 +296,8 @@ fn dispatch_rig_admin_routes(
         let _ = ctx.ask_peer_rpc_outcome(rig_id, ws, rpc_req, fn(outcome : PeerAskOutcome) -> Unit {
           match outcome {
             PeerAskOutcome::Ok(res) => rt.send_admin_resp_and_finish(ctx, sid, station_api::json_status(200, res))
-            PeerAskOutcome::Refused(msg) => rt.send_admin_resp_and_finish(ctx, sid, station_api::json_error(422, msg))
-            PeerAskOutcome::Transport(msg) => rt.send_admin_resp_and_finish(ctx, sid, station_api::json_error(504, msg))
+            PeerAskOutcome::Refused(msg, code) => rt.send_admin_resp_and_finish(ctx, sid, peer_refusal_answer(422, msg, code, rig_name_of(ctx, ws, rig_id, now_s)))
+            PeerAskOutcome::Transport(msg) => rt.send_admin_resp_and_finish(ctx, sid, station_api::json_generic(504, msg))
           }
         })
         return true
@@ -356,6 +357,41 @@ fn overview_rigs(ctx : DaemonCtx, ws : String, now_s : Double) -> base_codec::Js
   base_codec::json_arr(rigs_arr)
 }
 
+/// A rig request's refusal (`station_rig` `decide`/`revoke`): one a person causes in their words with its key, a
+/// protocol one generic by status.
+fn rig_request_refused(status : Int, lang : station_api::Lang, why : station_rig::RigRefusal) -> station_http::HttpResponse {
+  match why.key {
+    Some(k) => station_api::json_refused(status, lang, k)
+    None => station_api::json_generic(status, why.text)
+  }
+}
+
+/// A peer station's refusal relayed with `status`: its code (checked where it was taken) within words naming that
+/// station `station_ops::notice_relayed` (Node `rigs/module.ts` `relayedCode`), its own words kept as `error`; else
+/// generic by status with its words as the cause (a station from before).
+fn peer_refusal_answer(status : Int, msg : String, code : Option[base_codec::Json], station : String) -> station_http::HttpResponse {
+  match code {
+    Some(c) => station_api::json_error_coded(status, msg, Some(station_ops::notice_relayed(station, c)))
+    None => station_api::json_generic(status, msg)
+  }
+}
+
+/// A rig's name as the roster lists it, else its id (Node `rig.name || rig.id`).
+fn rig_name_of(ctx : DaemonCtx, ws : String, rig_id : String, now_s : Double) -> String {
+  let roster = build_cloud_roster(ctx.cloud, now_s, ctx.cloud.peers_current, rig_adds=Some(ctx.rig_adds))
+  match roster.membership(ws) {
+    Some(rm) => {
+      for i in 0..<rm.rigs.length() {
+        if rm.rigs[i].id == rig_id && rm.rigs[i].name.length() > 0 {
+          return rm.rigs[i].name
+        }
+      }
+    }
+    None => ()
+  }
+  rig_id
+}
+
 fn handle_post_mode(
   ctx : DaemonCtx,
   ws : String,
@@ -365,6 +401,7 @@ fn handle_post_mode(
   body : Bytes,
   now_w : Int64,
   now_s : Double,
+  lang : station_api::Lang,
 ) -> station_http::HttpResponse {
   let op = match base_codec::json_parse(body.to_string()) {
     base_codec::JsonParseResult::Ok(j) => j
@@ -374,13 +411,13 @@ fn handle_post_mode(
   let person_s = match base_codec::json_get(op, "person") { Some(base_codec::Json::Str(s)) => s; _ => "" }
   let cs = match ctx.cloud.state {
     Some(c) => c
-    None => return station_api::json_error(503, "station cloud state is unavailable")
+    None => return station_api::json_generic(503, "station cloud state is unavailable")
   }
   if mode_s != "tasks" || !station_rules_bridge::is_hex32(person_s) {
-    return station_api::json_error(400, "mode tasks, with its person's own lock")
+    return station_api::json_generic(400, "mode tasks, with its person's own lock")
   }
   if ctx.cloud.membership(ws, now_s) is None || ctx.cloud.rig_in(ws) is Some(_) {
-    return station_api::json_error(409, "this station is not a whole station in this workspace")
+    return station_api::json_refused(409, lang, "station.refused.rig.notWholeStation")
   }
   cs.rig_pending.set(ws, station_cloud::RigPendingEntry::{
     rig: station_cloud::RigSelf::{ owner: sub, owner_email: email, owner_name: name, person: person_s },
@@ -390,7 +427,7 @@ fn handle_post_mode(
     Ok(_) => station_api::json_status(200, base_codec::json_obj([("ok", base_codec::json_bool(true))]))
     Err(e) => {
       cs.rig_pending.remove(ws)
-      station_api::json_error(500, "failed to save cloud state: " + e)
+      station_api::json_generic(500, "failed to save cloud state: " + e)
     }
   }
 }
@@ -402,10 +439,11 @@ fn handle_rig_request_decide(
   req_id : String,
   body : Bytes,
   now_w : Int64,
+  lang : station_api::Lang,
   reply : (station_http::HttpResponse) -> Unit,
 ) -> Unit {
   if body.length() > station_rig::rig_request_signed_max {
-    reply(station_api::json_error(413, "too large"))
+    reply(station_api::json_generic(413, "too large"))
     return
   }
   let op = match base_codec::json_parse(body.to_string()) {
@@ -422,7 +460,7 @@ fn handle_rig_request_decide(
   let ws = v.workspace
   match st.rig_reqs.decide(v.sub, req_id, ws, signed_opt, chain_opt) {
     Some(why) => {
-      reply(station_api::json_error(422, why))
+      reply(rig_request_refused(422, lang, why))
       return
     }
     None => ()
@@ -430,7 +468,7 @@ fn handle_rig_request_decide(
   let r = match st.rig_reqs.get(req_id) {
     Some(x) => x
     None => {
-      reply(station_api::json_error(404, "no such request"))
+      reply(station_api::json_refused(404, lang, "station.refused.request.gone"))
       return
     }
   }
@@ -440,7 +478,7 @@ fn handle_rig_request_decide(
       Ok(_) => reply(station_api::json_status(200, base_codec::json_obj([("request", station_whole::rig_req_public_json(r, card_opt))])))
       Err(e) => {
         r.status = station_rig::RequestStatus::Pending
-        reply(station_api::json_error(500, e))
+        reply(station_api::json_generic(500, e))
       }
     }
     return
@@ -450,7 +488,7 @@ fn handle_rig_request_decide(
       Ok(_) => reply(station_api::json_status(200, base_codec::json_obj([("request", station_whole::rig_req_public_json(r, card_opt))])))
       Err(e) => {
         r.status = station_rig::RequestStatus::Pending
-        reply(station_api::json_error(500, e))
+        reply(station_api::json_generic(500, e))
       }
     }
   })
@@ -490,7 +528,7 @@ fn deliver_rig_grant(ctx : DaemonCtx, st : WholeRuntimeState, r : station_rig::R
           _ => ()
         }
       }
-      PeerAskOutcome::Refused(msg) => {
+      PeerAskOutcome::Refused(msg, _) => {
         r.status = station_rig::RequestStatus::Denied
         r.why = Some(station_ops::tr(station_ops::station_lang(), "station.rig.refused", [("said", msg)]))
         r.signed = None
@@ -552,22 +590,23 @@ fn dispatch_local_rig_admin_http(
   let v = match peer_id {
     station_whole::PeerIdentity::AuthenticatedMember(v, _) => v
     station_whole::PeerIdentity::LocalOwner(v) => v
-    _ => return Some(station_http::HandlerAction::Respond(station_api::json_error(403, "unauthenticated peer rejected")))
+    _ => return Some(station_http::HandlerAction::Respond(station_api::json_generic(403, "unauthenticated peer rejected")))
   }
   let ws = v.workspace
+  let lang = station_api::lang_of_core(req)
   let now_s = (now_w / 1000L).to_double()
   if req.method == "GET" && norm_path == "/rigs" {
     return Some(station_http::HandlerAction::Respond(build_rigs_list_resp(ctx, ws, now_s)))
   }
   if req.method == "POST" && norm_path == "/mode" {
-    return Some(station_http::HandlerAction::Respond(handle_post_mode(ctx, ws, v.sub, v.email, v.name, req.body, now_w, now_s)))
+    return Some(station_http::HandlerAction::Respond(handle_post_mode(ctx, ws, v.sub, v.email, v.name, req.body, now_w, now_s, lang)))
   }
   if req.method == "POST" && norm_path.starts_with("/rigs/requests/") && norm_path.ends_with("/decide") {
     let req_id = norm_path.slice(15, norm_path.length() - 7)
     let sync_resp : Array[Option[station_http::HttpResponse]] = [None]
     let deferred : Array[Bool] = [false]
     let conn_id = req.conn_id
-    handle_rig_request_decide(ctx, st, v, req_id, req.body, now_w, fn(resp : station_http::HttpResponse) -> Unit {
+    handle_rig_request_decide(ctx, st, v, req_id, req.body, now_w, lang, fn(resp : station_http::HttpResponse) -> Unit {
       if deferred[0] {
         let _ = st.mcp_srv.respond_with_callbacks(conn_id, station_http::HandlerAction::Respond(resp), st.mcp_cb)
       } else {
@@ -780,7 +819,7 @@ fn handle_station_list_all_deferred(
             _ => ()
           }
         }
-        PeerAskOutcome::Refused(msg) => {
+        PeerAskOutcome::Refused(msg, _) => {
           match base_codec::json_get(cur, "version") { Some(v) => cur = station_whole::rig_json_set_field(cur, "version_seen", v); None => () }
           cur = station_whole::rig_json_set_field(cur, "refused", base_codec::json_str(msg))
         }

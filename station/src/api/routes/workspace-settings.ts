@@ -2,7 +2,7 @@
 // GET /workspace-settings gives the workspace's record (`workspaceSettings`, null before any) to any member; PUT /workspace-settings
 // `{workspaceSettings}` requires workspace owner or admin, keeps the newer of what is kept and what arrived (`newerWorkspaceSettings`),
 // and notifies every connected device of that workspace (`workspaceSettings`, `{workspace}`).
-import { type Answer, type Request, error, json } from "../request.ts";
+import { type Answer, type Request, codedError, genericError, json } from "../request.ts";
 import type { Route } from "../admin.ts";
 import { log } from "../../ops/log.ts";
 import { RecordRefusal, canonical } from "../../../../client/core-ts/src/preset-records.ts";
@@ -27,7 +27,7 @@ export function routes({ kept, told }: { kept: WorkspaceSettingsKept; told?: (ws
       method: "GET",
       pattern: /^\/workspace-settings$/,
       handle: async (r: Request): Promise<Answer> => {
-        if (!r.viewer.workspace || !r.viewer.sub) return error(403, "workspace settings belong to a workspace");
+        if (!r.viewer.workspace || !r.viewer.sub) return genericError(403, "workspace settings belong to a workspace");
         return json(200, JSON.stringify({ workspaceSettings: read(r.viewer.workspace) }));
       },
     },
@@ -35,15 +35,14 @@ export function routes({ kept, told }: { kept: WorkspaceSettingsKept; told?: (ws
       method: "PUT",
       pattern: /^\/workspace-settings$/,
       handle: async (r: Request): Promise<Answer> => {
-        if (!r.viewer.workspace || !r.viewer.sub || (r.viewer.role !== "owner" && r.viewer.role !== "admin")) {
-          return error(403, "only workspace owners and admins can change workspace settings");
-        }
-        if (r.body.length > BODY_MOST) return error(413, "request too large");
+        if (!r.viewer.workspace || !r.viewer.sub) return genericError(403, "workspace settings belong to a workspace");
+        if (r.viewer.role !== "owner" && r.viewer.role !== "admin") return codedError(r.lang, 403, "station.refused.workspace.managersOnly");
+        if (r.body.length > BODY_MOST) return genericError(413, "request too large");
         let given: WorkspaceSettings;
         try {
           given = workspaceSettingsOf((JSON.parse(r.body.toString("utf8") || "{}") as { workspaceSettings?: unknown } | null)?.workspaceSettings);
         } catch (e) {
-          return error(400, e instanceof RecordRefusal ? e.message : "invalid JSON");
+          return genericError(400, e instanceof RecordRefusal ? e.message : "invalid JSON");
         }
         const ws = r.viewer.workspace;
         const was = read(ws);

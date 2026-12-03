@@ -28,7 +28,8 @@ import { Fibers } from "../ops/fibers.ts";
 import { PrivateFile, renameRetrying, writePrivateSoon } from "../ops/files.ts";
 import { FollowedTree, type Watch } from "../ops/follow.ts";
 import { log } from "../ops/log.ts";
-import { Refused } from "../api/request.ts";
+import { genericRefusal, Refused, refuse } from "../api/request.ts";
+import { type Lang, stationLang } from "../ops/i18n.ts";
 import { PROJECTS_INFO_FILE, PROJECTS_INFO_MAX_BYTES, withProjectsFileLock } from "../projects/info.ts";
 import { portableName } from "../ops/paths.ts";
 import { BUILTIN_SKILLS, FEEDBACK_SKILL, RETIRED_SKILLS, workspaceAgentHome, workspaceAgentHomePath } from "../sessions/agent-home.ts";
@@ -111,7 +112,7 @@ async function sameAs(full: string, there: boolean, base: string, memory: boolea
     const f = await open(full, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0)).catch((e: NodeJS.ErrnoException) => {
       if (e.code === "ENOENT") return null;
       // (made a link since it was looked at)
-      if (e.code === "ELOOP") throw new Refused(403, "not a plain file");
+      if (e.code === "ELOOP") throw genericRefusal(403, "not a plain file");
       throw e;
     });
     if (f !== null) {
@@ -785,16 +786,17 @@ export class MemorySync {
   /// `MEMORY.md` or a Markdown file of a team skill this station keeps as its own (not a link: a borrowed skill is
   /// edited where it is shared from). `baseHash`: the SHA-256 of the version the person edited (that of nothing for a
   /// file not there yet), refused with 409 where the file changed since; none writes over whatever is there. Looked at
-  /// at once, so the other stations are brought level without waiting for the watch.
-  async edit(workspace: string | null, path: unknown, text: unknown, baseHash: unknown): Promise<{ hash: string; size: number }> {
-    if (this.#stopped) throw new Refused(503, "station stopping");
+  /// at once, so the other stations are brought level without waiting for the watch. `lang`: the requester's, which a
+  /// refusal a person causes is said in.
+  async edit(workspace: string | null, path: unknown, text: unknown, baseHash: unknown, lang: Lang = stationLang()): Promise<{ hash: string; size: number }> {
+    if (this.#stopped) throw refuse(lang, 503, "station.refused.station.stopping");
     const ws = workspace ?? this.#deps.cloud.home();
-    if (ws === null) throw new Refused(503, "station not enrolled");
-    if (!editablePath(path)) throw new Refused(400, "not a file of the memory a person edits");
-    if (typeof text !== "string") throw new Refused(400, "text must be a string");
+    if (ws === null) throw refuse(lang, 503, "station.refused.station.noWorkspace");
+    if (!editablePath(path)) throw genericRefusal(400, "not a file of the memory a person edits");
+    if (typeof text !== "string") throw genericRefusal(400, "text must be a string");
     const bytes = Buffer.from(text, "utf8");
-    if (bytes.length > FILE_MOST) throw new Refused(413, `a file of the memory is at most ${FILE_MOST} bytes`);
-    if (baseHash !== undefined && baseHash !== null && (typeof baseHash !== "string" || (baseHash !== "" && !HEX64.test(baseHash)))) throw new Refused(400, "baseHash must be a SHA-256");
+    if (bytes.length > FILE_MOST) throw refuse(lang, 413, "station.refused.memory.tooLarge", { most: FILE_MOST });
+    if (baseHash !== undefined && baseHash !== null && (typeof baseHash !== "string" || (baseHash !== "" && !HEX64.test(baseHash)))) throw genericRefusal(400, "baseHash must be a SHA-256");
     const base = typeof baseHash === "string" ? (baseHash === "" ? sha(Buffer.alloc(0)) : baseHash) : null;
     return this.#lane(ws, async () => {
       // No link on the way: not to the agents' home nor a joined workspace's (looked at before anything there is made
@@ -804,7 +806,7 @@ export class MemorySync {
       const outer = homePath === agentHome ? [agentHome] : [agentHome, join(agentHome, "workspaces"), homePath];
       for (const d of outer) {
         const st = await lstat(d).catch(() => null);
-        if (st !== null && (st.isSymbolicLink() || !st.isDirectory())) throw new Refused(403, "the memory's directory is a link");
+        if (st !== null && (st.isSymbolicLink() || !st.isDirectory())) throw genericRefusal(403, "the memory's directory is a link");
       }
       // The workspace's files where they now are first (#placed: a home workspace changed since the last look), so
       // what is written is not taken for another workspace's and moved aside after.
@@ -816,16 +818,18 @@ export class MemorySync {
         const st = await lstat(d).catch(() => null);
         if (st === null) {
           if (parts.length === 1) break;
+          // Uncoded, its English as before codes: the generated pure-Pion app (pion/app memory_edit.pion) tells a skill
+          // gone by this 404's English alone. Code it after the next pion/app regen (regen_app.sh).
           throw new Refused(404, i === dirs.length - 1 ? "no such skill" : "no skills here");
         }
-        if (st.isSymbolicLink() || !st.isDirectory()) throw new Refused(403, "a linked skill is edited where it is kept");
+        if (st.isSymbolicLink() || !st.isDirectory()) throw refuse(lang, 403, "station.refused.memory.linkedSkill");
       }
       const full = join(home, ...parts);
       const now = await lstat(full).catch(() => null);
-      if (now !== null && (now.isSymbolicLink() || !now.isFile())) throw new Refused(403, "not a plain file");
+      if (now !== null && (now.isSymbolicLink() || !now.isFile())) throw genericRefusal(403, "not a plain file");
       // (a file only its owner reads stays this machine's: never widened to be shared)
-      if (now !== null && own(now.mode)) throw new Refused(403, "a private file of this station's");
-      if (base !== null && !(await sameAs(full, now !== null, base, path === "MEMORY.md"))) throw new Refused(409, "the file changed since it was read");
+      if (now !== null && own(now.mode)) throw refuse(lang, 403, "station.refused.memory.privateFile");
+      if (base !== null && !(await sameAs(full, now !== null, base, path === "MEMORY.md"))) throw refuse(lang, 409, "station.refused.memory.changed");
       await mkdir(dirname(full), { recursive: true });
       // (beside it under a short name of its own, made anew: never a name past the system's, never one already there)
       const tmp = join(dirname(full), `.sf-mem-${process.pid}-${randomBytes(6).toString("hex")}.tmp`);

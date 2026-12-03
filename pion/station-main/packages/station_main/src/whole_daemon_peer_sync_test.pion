@@ -892,19 +892,19 @@ test "peer_sync_r2: home lock revocation immediately drops peer from roster and 
   }
   match parse_and_authenticate_peer_line(mk_line("ways.get"), peer_k.id, "stillfail/station/2", roster0, has_mesh_directory=true) {
     Ok(auth) => ps_assert(auth.route is station_mesh::PeerRouteTarget::WaysSync(_), "ways.get routes to WaysSync")
-    Err(e) => panic("expected WaysSync: " + e)
+    Err(e) => panic("expected WaysSync: " + e.text)
   }
   match parse_and_authenticate_peer_line(mk_line("stationMarks.get"), peer_k.id, "stillfail/station/2", roster0, has_mesh_directory=true) {
     Ok(auth) => ps_assert(auth.route is station_mesh::PeerRouteTarget::StationMarksSync(_), "stationMarks.get routes to StationMarksSync")
-    Err(e) => panic("expected StationMarksSync: " + e)
+    Err(e) => panic("expected StationMarksSync: " + e.text)
   }
   match parse_and_authenticate_peer_line(mk_line("lock.person.kept"), peer_k.id, "stillfail/station/2", roster0, has_mesh_directory=true) {
     Ok(auth) => ps_assert(auth.route is station_mesh::PeerRouteTarget::LockSync(_), "lock.person.kept routes to LockSync")
-    Err(e) => panic("expected LockSync: " + e)
+    Err(e) => panic("expected LockSync: " + e.text)
   }
   match parse_and_authenticate_peer_line(mk_line("meshRelays.exchange"), peer_k.id, "stillfail/station/2", roster0, has_mesh_directory=true) {
     Ok(auth) => ps_assert(auth.route is station_mesh::PeerRouteTarget::MeshDirectory(_), "meshRelays.exchange routes to MeshDirectory")
-    Err(e) => panic("expected MeshDirectory: " + e)
+    Err(e) => panic("expected MeshDirectory: " + e.text)
   }
 
   // Pin home lock with ONLY `self_k` (excluding `peer_k` even though control plane still listed `peer_k`).
@@ -1682,7 +1682,7 @@ test "peer_sync_r4: presence state frame atomic home switch and locked wrong_hom
   }
   match parse_and_authenticate_peer_line(mk_line("ws-new", "ways.get"), new_peer_k.id, "stillfail/station/2", roster_a, has_mesh_directory=true) {
     Ok(auth) => ps_assert(auth.route is station_mesh::PeerRouteTarget::WaysSync(_), "new home peer must be admitted on ws-new")
-    Err(e) => panic("expected new home peer to be admitted on ws-new: " + e)
+    Err(e) => panic("expected new home peer to be admitted on ws-new: " + e.text)
   }
   // Verify disk `cloud.json` saved `ws-new` with `new_peer_k` (never `old_peer_k`).
   let reloaded_a = station_cloud::CloudStore::open("/tmp/ps-test", mem_a.as_fs())
@@ -1746,7 +1746,7 @@ test "peer_sync_r4: presence state frame atomic home switch and locked wrong_hom
   }
   match parse_and_authenticate_peer_line(mk_line("ws-locked", "ways.get"), old_peer_k.id, "stillfail/station/2", roster_b, has_mesh_directory=true) {
     Ok(auth) => ps_assert(auth.route is station_mesh::PeerRouteTarget::WaysSync(_), "locked ws-locked must retain its own signed peer")
-    Err(e) => panic("expected locked ws-locked peer to remain admitted: " + e)
+    Err(e) => panic("expected locked ws-locked peer to remain admitted: " + e.text)
   }
 }
 

@@ -23,6 +23,8 @@ import { isPublicSuffix, isSecureAutofillUrl, sameSiteHost } from "../browser/ps
 import type { Request } from "./crypto.ts";
 import type { BackfillOptions } from "../read/mb-reader.ts";
 import { SigninSaveBuilder } from "./signin-save-builder.ts";
+import { CodedRefusal, code } from "../ops/notice-code.ts";
+import { type Why, cause, keyed } from "./why.ts";
 
 const SCHEMA = `CREATE TABLE IF NOT EXISTS signin_asks (
   id TEXT PRIMARY KEY,
@@ -110,11 +112,15 @@ export type SignInDeps = {
   backfill?: BackfillOptions;
 };
 
-export class Refused extends Error {}
+/// (a code beside its words when it has one: ops/notice-code.ts `CodedRefusal`)
+export class Refused extends CodedRefusal {}
 
 /// Refusal message returned when Bitwarden `fill-for` is requested on a Farview chat browser.
 export const FARVIEW_UNSUPPORTED =
   "Bitwarden autofill is not available in Farview yet: switch this chat's browser to Chrome, or sign in on the screen.";
+/// (its English kept as its words: what a log or an older reader sees)
+const FARVIEW: Why = { text: FARVIEW_UNSUPPORTED, code: code("station.refused.signin.farviewUnsupported") };
+const isRefusal = (x: SignInAsk | Why): x is Why => "code" in x && typeof (x as Why).text === "string";
 
 /// What the app gave for an ask, held while it is filled: what was typed of it (`used`), and a password manager's
 /// matched URI rule (`fill-for`), the page decided on by it just before each typing step. One record, replaced whole.
@@ -410,14 +416,14 @@ export class SignIns {
   }
 
   /// The ask `id` as its person may answer it (in their workspace's station), or why not.
-  #theirs(email: string, ws: string, id: string): SignInAsk | string {
+  #theirs(email: string, ws: string, id: string): SignInAsk | Why {
     const x = this.get(id);
-    if (x === null || this.#d.workspace(x.session) !== ws) return "no such sign-in";
-    if (x.owner !== email.toLowerCase()) return "only the person the chat's agent works for signs it in";
-    if (!OPEN.includes(x.status)) return `the sign-in is ${x.status} already`;
+    if (x === null || this.#d.workspace(x.session) !== ws) return keyed("station.refused.signin.gone");
+    if (x.owner !== email.toLowerCase()) return keyed("station.refused.signin.notYours");
+    if (!OPEN.includes(x.status)) return keyed("station.refused.signin.ended");
     if (x.status === "pending" && x.at + PENDING_SECS < this.#secs()) {
       this.#end(x, "expired");
-      return "the sign-in was let go (a day undecided)";
+      return keyed("station.refused.signin.letGo");
     }
     return x;
   }
@@ -430,29 +436,29 @@ export class SignIns {
   /// Farview (where `act:type` cannot verify origin atomically with the write). A sign-in filled so takes no account or
   /// password without it; a code alone (the one the page asks, typed on the card) goes on under the rule held, and none
   /// is typed once it is let go.
-  fill(email: string, ws: string, id: string, values: FormValues & { keep?: boolean }, login?: { site: string; rule: LoginRule }): string | null {
+  fillWhy(email: string, ws: string, id: string, values: FormValues & { keep?: boolean }, login?: { site: string; rule: LoginRule }): Why | null {
     const x = this.#theirs(email, ws, id);
-    if (typeof x === "string") return x;
-    if (x.status === "filling") return "the sign-in is being filled";
+    if (isRefusal(x)) return x;
+    if (x.status === "filling") return keyed("station.refused.signin.filling");
     const given: FormValues = {};
     for (const k of ["username", "password", "code"] as const) {
       const v = values[k];
       if (typeof v === "string" && v !== "" && v.length <= 4096) given[k] = v;
     }
-    if (Object.keys(given).length === 0) return "nothing to fill: give username, password or code";
+    if (Object.keys(given).length === 0) return keyed("station.refused.signin.nothing");
     const before = this.#held.get(id);
     let held: Held;
     if (login !== undefined) {
-      if (this.#d.browser.isFarview?.(x.session) === true) return FARVIEW_UNSUPPORTED;
-      if (!x.origin) return "the sign-in has no exact origin to fill";
-      if (login.site !== x.origin) return `the sign-in is for ${x.origin}, not ${login.site}`;
-      if (given.password === undefined) return "a password manager's login gives its password";
+      if (this.#d.browser.isFarview?.(x.session) === true) return FARVIEW;
+      if (!x.origin) return cause("the sign-in has no exact origin to fill");
+      if (login.site !== x.origin) return cause(`the sign-in is for ${x.origin}, not ${login.site}`);
+      if (given.password === undefined) return cause("a password manager's login gives its password");
       this.#forget(id);
       held = { values: given, used: new Set<FormField>(), drop: () => {}, rule: login.rule };
       x.byLogin = true;
     } else if (x.byLogin === true) {
-      if (given.username !== undefined || given.password !== undefined) return "the sign-in was filled from a password manager's login: only another such login (fill-for) replaces it";
-      if (before?.rule === undefined) return "the password manager's login is no longer held: pick it again on the card";
+      if (given.username !== undefined || given.password !== undefined) return cause("the sign-in was filled from a password manager's login: only another such login (fill-for) replaces it");
+      if (before?.rule === undefined) return keyed("station.refused.signin.loginGone");
       held = before;
     } else {
       held = before ?? { values: {}, used: new Set<FormField>(), drop: () => {} };
@@ -507,9 +513,9 @@ export class SignIns {
   }
 
   /// From the person's app: they sign in themselves on the tab's screen (`screen`), or say they did (`done`).
-  self(email: string, ws: string, id: string, done: boolean): string | null {
+  selfWhy(email: string, ws: string, id: string, done: boolean): Why | null {
     const x = this.#theirs(email, ws, id);
-    if (typeof x === "string") return x;
+    if (isRefusal(x)) return x;
     if (!done) {
       this.#set(x, "person", "self");
       return null;
@@ -519,9 +525,9 @@ export class SignIns {
   }
 
   /// From the person's app: they will not sign in.
-  deny(email: string, ws: string, id: string): string | null {
+  denyWhy(email: string, ws: string, id: string): Why | null {
     const x = this.#theirs(email, ws, id);
-    if (typeof x === "string") return x;
+    if (isRefusal(x)) return x;
     this.#end(x, "denied");
     this.#tell(x.session, `${x.owner} chose not to sign in to ${x.site} (${x.id}).`);
     return null;

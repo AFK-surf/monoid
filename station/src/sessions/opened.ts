@@ -10,6 +10,7 @@ import { modelSpeed } from "../../../client/core-ts/src/model-speed.ts";
 // was uncertain is the agent's to repeat with the same key, which gives the chat made then rather than another.
 import { log } from "../ops/log.ts";
 import { tr, stationLang } from "../ops/i18n.ts";
+import { code, coded, reasonOf } from "../ops/notice-code.ts";
 import { threadAddress } from "../agents/instructions.ts";
 import type { SessionThread } from "../store/store.ts";
 import { type Args, jsString } from "./args.ts";
@@ -216,10 +217,10 @@ function opened(made: Made, station: string | null, again: boolean, led: boolean
 async function sayOpened(hub: Hub, key: string, title: string, link: string | null, led: boolean) {
   const latest = hub.store.latestThread(key);
   if (!latest) return;
-  const text = tr(stationLang(), led ? "station.session.opened" : "station.session.openedForPerson", { chat: chatNamed(latest.thread.surface, title, link) });
+  const { text, code: notice } = coded(code(led ? "station.session.opened" : "station.session.openedForPerson", { chat: chatNamed(latest.thread.surface, title, link) }));
   try {
     const ts = await hub.chat(latest.connect).post({ channel: latest.thread.channel, threadTs: latest.thread.threadTs }, markNotice(text), []);
-    hub.store.insertMessage({ thread: latest.thread.id, ts, authorKind: STATION_AUTHOR, author: STATION_AUTHOR, text, attachments: [] });
+    hub.store.insertMessage({ thread: latest.thread.id, ts, authorKind: STATION_AUTHOR, author: STATION_AUTHOR, text, attachments: [], notice });
   } catch (error) {
     log.warn("hub", "an opened chat was not said in its opener's", { session: key, error: (error as Error).message });
   }
@@ -618,9 +619,10 @@ export function settled(hub: Hub, key: string, state: Settled, words: string | n
     const latest = hub.store.latestThread(key);
     if (!latest) return;
     const text = tr(stationLang(), "station.session.openerNotTold", { error: (error as Error).message });
+    const notice = code("station.session.openerNotTold", { error: reasonOf(error) });
     try {
       const ts = await hub.chat(latest.connect).post({ channel: latest.thread.channel, threadTs: latest.thread.threadTs }, markNotice(text), []);
-      hub.store.insertMessage({ thread: latest.thread.id, ts, authorKind: STATION_AUTHOR, author: STATION_AUTHOR, text, attachments: [] });
+      hub.store.insertMessage({ thread: latest.thread.id, ts, authorKind: STATION_AUTHOR, author: STATION_AUTHOR, text, attachments: [], notice });
     } catch {}
   });
 }

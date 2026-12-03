@@ -21,6 +21,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { type Lang, installerLang, tr } from "../ops/i18n.ts";
 import { log } from "../ops/log.ts";
+import { CodedRefusal, code, quote } from "../ops/notice-code.ts";
 import { platform as machine } from "../platform/index.ts";
 import { type Build, type Release, type ReleaseIncludedRef, Unverified, allowed, expected, sha256, trustedKeys, verifyFeed } from "../../../shared/release-signed.ts";
 import { type OverrideMeta, type ReleaseIncluded, parseReleaseIncluded } from "./override.ts";
@@ -38,7 +39,9 @@ export const FEED_AGAIN_MS = [1_000, 2_000, 4_000];
 /// older release is the same when asked again.
 const onTheWay = (e: unknown) => e instanceof OnTheWay || e instanceof TypeError || (e as Error)?.name === "TimeoutError";
 
-class OnTheWay extends Error {}
+class OnTheWay extends Error {
+  status?: number;
+}
 
 /// The feed of `channel` at `base` (where the releases are: the cloud's origin, Comma's /stations), as served. Given
 /// `wait` (how a pause is waited), a read that failed on the way is tried again after each of `FEED_AGAIN_MS`:
@@ -48,8 +51,8 @@ export async function readFeed(channel: Channel, base: string, ms = 15_000, requ
   const url = feed(channel, base);
   const once = async () => {
     const response = await request(url, { headers: UA, signal: AbortSignal.timeout(ms) });
-    if ([502, 503, 504].includes(response.status)) throw new OnTheWay(`${url}: ${response.status}`);
-    if (!response.ok) throw new Error(`${url}: ${response.status}`);
+    if ([502, 503, 504].includes(response.status)) throw Object.assign(new OnTheWay(`${url}: ${response.status}`), { status: response.status });
+    if (!response.ok) throw Object.assign(new Error(`${url}: ${response.status}`), { status: response.status });
     return response.json();
   };
   for (let i = 0; ; i++) {
@@ -61,6 +64,22 @@ export async function readFeed(channel: Channel, base: string, ms = 15_000, requ
       // timer: a retry after a failure, with a backoff (the caller's clock).
       await wait(FEED_AGAIN_MS[i]!);
     }
+  }
+}
+
+/// `readFeed` for a plan: what fails is refused, in `lang`, as how it failed (a status the feed answered, words that are
+/// not JSON, nothing reached), the cause kept in the log.
+async function feedForPlan(o: { channel: Channel; base: string; lang: Lang; request?: CloudFetch; wait?: (ms: number) => Promise<void> }): Promise<any> {
+  try {
+    return await readFeed(o.channel, o.base, 15_000, o.request, o.wait);
+  } catch (e) {
+    log.warn("updates", "the release feed not read for a plan", { channel: o.channel, error: (e as Error).message });
+    const status = (e as { status?: number }).status;
+    const c =
+      e instanceof SyntaxError ? code("station.refused.update.feedInvalid")
+      : typeof status === "number" ? code("station.refused.update.feedStatus", { status })
+      : code("station.refused.update.feedUnreachable");
+    throw new CodedRefusal(c, { lang: o.lang });
   }
 }
 
@@ -150,23 +169,23 @@ export async function readIncluded(
 /// for this machine, no installer in this release.
 /// `wait`: the feed read again after a failure on the way (readFeed).
 export async function planUpdate(o: { base: string; channel: Channel; app: string; installed: Channel; lang: Lang; override?: OverrideMeta | null; trusted?: Map<string, string>; request?: CloudFetch; wait?: (ms: number) => Promise<void> }): Promise<Plan> {
-  const said = await readFeed(o.channel, o.base, 15_000, o.request, o.wait);
+  const said = await feedForPlan(o);
   const { release, why } = verifiedOrNull(said, o.trusted);
-  if (release === null) throw new Error(tr(o.lang, "station.updates.unverified", { why }));
+  if (release === null) throw new CodedRefusal(code("station.updates.unverified", { why: quote(why ?? "") }), { lang: o.lang });
   const version = (await stationVersionSoon(o.app)) ?? null;
   const current = version === null ? null : Number(/^0\.\d+\.(\d+)$/.exec(version)?.[1] ?? NaN);
   const override = o.override ?? null;
   if (!allowed(release, current, o.channel, o.installed, override?.baseBuild)) {
-    throw new Error(tr(o.lang, "station.updates.older", { version: release.version, current: override?.baseVersion ?? version }));
+    throw new CodedRefusal(code("station.updates.older", { version: release.version, current: override?.baseVersion ?? version ?? "" }), { lang: o.lang });
   }
   let build;
   try {
     build = expected(release, platform());
   } catch {
-    throw new Error(tr(o.lang, "station.updates.noBuild", { version: release.version }));
+    throw new CodedRefusal(code("station.updates.noBuild", { version: release.version }), { lang: o.lang });
   }
   const script = bundledInstaller(o.app, o.lang);
-  if (!(await access(script).then(() => true, () => false))) throw new Error(tr(o.lang, "station.updates.noInstaller"));
+  if (!(await access(script).then(() => true, () => false))) throw new CodedRefusal(code("station.updates.noInstaller"), { lang: o.lang });
   return {
     release,
     script,
@@ -335,22 +354,22 @@ export type Back = Plan & { archive: { url: string; sha256: string; size: number
 /// version it does not name (or not verified), one not older than the build this station runs, none for this machine,
 /// no installer in this release.
 export async function planBack(o: { base: string; channel: Channel; app: string; to: string; lang: Lang; trusted?: Map<string, string>; request?: CloudFetch; wait?: (ms: number) => Promise<void> }): Promise<Back> {
-  const said = await readFeed(o.channel, o.base, 15_000, o.request, o.wait);
+  const said = await feedForPlan(o);
   const { releases, why } = earlierIn(said, o.trusted);
   if (why.length > 0) log.warn("updates", "releases before the latest do not verify: not offered", { channel: o.channel, why });
   const release = releases.find((r) => r.version === o.to);
-  if (release === undefined) throw new Error(tr(o.lang, "station.updates.backUnknown", { version: o.to }));
+  if (release === undefined) throw new CodedRefusal(code("station.updates.backUnknown", { version: o.to }), { lang: o.lang });
   const version = (await stationVersionSoon(o.app)) ?? null;
   const current = version === null ? null : Number(/^0\.\d+\.(\d+)$/.exec(version)?.[1] ?? NaN);
-  if (current === null || !Number.isSafeInteger(current) || release.build >= current) throw new Error(tr(o.lang, "station.updates.backNotOlder", { version: release.version, current: version }));
+  if (current === null || !Number.isSafeInteger(current) || release.build >= current) throw new CodedRefusal(code("station.updates.backNotOlder", { version: release.version, current: version ?? "" }), { lang: o.lang });
   let build;
   try {
     build = expected(release, platform());
   } catch {
-    throw new Error(tr(o.lang, "station.updates.noBuild", { version: release.version }));
+    throw new CodedRefusal(code("station.updates.noBuild", { version: release.version }), { lang: o.lang });
   }
   const script = bundledInstaller(o.app, o.lang);
-  if (!(await access(script).then(() => true, () => false))) throw new Error(tr(o.lang, "station.updates.noInstaller"));
+  if (!(await access(script).then(() => true, () => false))) throw new CodedRefusal(code("station.updates.noInstaller"), { lang: o.lang });
   return {
     release,
     script,

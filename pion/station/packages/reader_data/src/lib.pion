@@ -24,6 +24,8 @@ pub enum ReadResult {
 pub enum Answer {
   OkText(base_codec::Json, String, Option[String], Bool)
   ErrStatus(base_codec::Json, Int, String)
+  /// A refusal with its station code (`readops_core::ReadError::RefusedCoded`).
+  ErrCoded(base_codec::Json, Int, String, base_codec::Json)
 }
 
 /// Reader of a station's SQLite database (`stillfail.db`), holding process-lifetime
@@ -404,6 +406,7 @@ pub fn Reader::answer(self : Reader, line : String) -> Answer {
       match self.read_text(op, ask, signals) {
         Ok(text) => Answer::OkText(id, text, signals.prepare_up_jobs, signals.prepare_workspace_up_jobs)
         Err(readops_core::ReadError::Refused(status, m)) => Answer::ErrStatus(id, status, m)
+        Err(readops_core::ReadError::RefusedCoded(status, m, code)) => Answer::ErrCoded(id, status, m, code)
         Err(e) => Answer::ErrStatus(id, 500, readops_core::read_error_message(e))
       }
     }
@@ -434,6 +437,16 @@ pub fn say_answer(client : builders_core::ShellClient, ans : Answer) -> Bool {
         ("id", id),
         ("status", base_codec::json_int(status)),
         ("error", base_codec::json_str(err)),
+      ])
+      client.say_line(sql_db::stringify_json(obj))
+    }
+    // (Node passes the code on as `errorCode`: station/src/read/pool.ts)
+    Answer::ErrCoded(id, status, err, code) => {
+      let obj = base_codec::json_obj([
+        ("id", id),
+        ("status", base_codec::json_int(status)),
+        ("error", base_codec::json_str(err)),
+        ("errorCode", code),
       ])
       client.say_line(sql_db::stringify_json(obj))
     }

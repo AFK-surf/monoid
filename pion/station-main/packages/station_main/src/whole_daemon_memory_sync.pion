@@ -1436,10 +1436,15 @@ pub fn WholeMemorySyncManager::edit_with(
   body : base_codec::Json,
   on_projects_changed : () -> Unit,
   wall_ms : Int64,
+  lang : station_api::Lang = station_api::Lang::En,
 ) -> Result[base_codec::Json, station_api::ApiError] {
-  // (not before the station before it let go of the files: `start_with` is called once it has)
+  // (stopping, as Node's `#stopped`; else not before the station before it let go of the files: `start_with` is
+  // called once it has)
+  if self.stopped {
+    return Err(station_api::ApiError::refused(503, lang, "station.refused.station.stopping"))
+  }
   if !self.is_active() {
-    return Err(station_api::ApiError::new(503, "station starting"))
+    return Err(station_api::ApiError::refused(503, lang, "station.refused.station.starting"))
   }
   let names = memory_peer_names_for_ws(cloud, ws, (wall_ms / 1000L).to_double())
   // The workspace's files looked at, where they now are (`mem_place_with`: a home workspace changed since the last
@@ -1454,7 +1459,7 @@ pub fn WholeMemorySyncManager::edit_with(
         }
         Ok(())
       }
-      Err(e) => Err(station_api::ApiError::new(500, "the memory's files could not be looked at: " + e))
+      Err(e) => Err(station_api::ApiError::generic(500, "the memory's files could not be looked at: " + e))
     }
   }
   // (no link on the way to the workspace's files: refused before they are looked at through it)
@@ -1466,7 +1471,7 @@ pub fn WholeMemorySyncManager::edit_with(
     Ok(_) => ()
     Err(e) => return Err(e)
   }
-  let res = station_whole::mem_edit_with(cfg, ops, ws, body)
+  let res = station_whole::mem_edit_with(cfg, ops, ws, body, lang=lang)
   match res {
     Ok(_) => {
       self.ws_dirty.set(ws, true)
@@ -1486,6 +1491,7 @@ pub fn WholeMemorySyncManager::edit(
   cloud : station_cloud::CloudStore,
   ws : String,
   body : base_codec::Json,
+  lang : station_api::Lang,
 ) -> Result[base_codec::Json, station_api::ApiError] {
   self.edit_with(
     station_whole::MemFsConfig::from_core(core, self.hooks_for()),
@@ -1495,6 +1501,7 @@ pub fn WholeMemorySyncManager::edit(
     body,
     fn() -> Unit { core.api.events.overview_changed("projects") },
     host_shim::wall_ms(),
+    lang=lang,
   )
 }
 

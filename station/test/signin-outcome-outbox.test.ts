@@ -1,3 +1,4 @@
+import { textOf } from "../src/vault/why.ts";
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -64,7 +65,7 @@ function rig(status = "pending", path = ":memory:") {
 test("a sign-in denial closes immediately and writes its outcome after handover", async () => {
   const r = rig();
   try {
-    assert.equal(r.signIns.deny(r.ask.owner, "work", r.ask.id), null);
+    assert.equal(textOf(r.signIns.denyWhy(r.ask.owner, "work", r.ask.id)), null);
     assert.equal(r.signIns.get(r.ask.id)?.status, "denied");
     assert.equal(r.db.prepare("SELECT COUNT(*) AS n FROM closed_cards WHERE thread=? AND n=201").get(r.thread)?.n, 1);
     assert.equal(r.db.prepare("SELECT COUNT(*) AS n FROM entries WHERE thread=? AND n>201").get(r.thread)?.n, 0);
@@ -103,7 +104,7 @@ test("a failed sign-in outcome queue rolls back its request and card close", asy
   try {
     installCardOutbox(r.db);
     r.db.exec("CREATE TRIGGER fail_signin_outcome BEFORE INSERT ON card_outbox BEGIN SELECT RAISE(ABORT,'queue failed'); END");
-    assert.throws(() => r.signIns.deny(r.ask.owner, "work", r.ask.id), /queue failed/);
+    assert.throws(() => textOf(r.signIns.denyWhy(r.ask.owner, "work", r.ask.id)), /queue failed/);
     assert.equal(r.signIns.get(r.ask.id)?.status, "pending");
     assert.equal(r.db.prepare("SELECT COUNT(*) AS n FROM closed_cards WHERE thread=?").get(r.thread)?.n, 0);
     assert.deepEqual(cardOutcomeHeads(r.db, "0"), []);
@@ -120,7 +121,7 @@ test("sign-in progress is replayed in order without persisting credentials", asy
         seen.push(JSON.parse(String(last.card)).signin.outcome);
       }
     });
-    assert.equal(r.signIns.fill(r.ask.owner, "work", r.ask.id, { username: "private-user", password: "private-password", keep: true }), null);
+    assert.equal(textOf(r.signIns.fillWhy(r.ask.owner, "work", r.ask.id, { username: "private-user", password: "private-password", keep: true })), null);
     await until(() => r.signIns.get(r.ask.id)?.status === "left");
     const saved = JSON.stringify(r.db.prepare("SELECT body FROM signin_asks WHERE id=?").get(r.ask.id));
     const queued = JSON.stringify(r.db.prepare("SELECT outcome FROM card_outbox ORDER BY id").all());
@@ -155,11 +156,11 @@ test("a vault decision retries after its sign-in outcome cannot be queued", asyn
 test("a reissued sign-in queues its current and later state on the new card", async () => {
   const r = rig();
   try {
-    assert.equal(r.signIns.self(r.ask.owner, "work", r.ask.id, false), null);
+    assert.equal(textOf(r.signIns.selfWhy(r.ask.owner, "work", r.ask.id, false)), null);
     r.store.withdrawCard("agent", r.thread, "card");
     await r.signIns.ask("agent", { site: "example.com", reask: true });
     assert.equal(r.signIns.get(r.ask.id)?.cardTs, "replacement");
-    assert.equal(r.signIns.self(r.ask.owner, "work", r.ask.id, true), null);
+    assert.equal(textOf(r.signIns.selfWhy(r.ask.owner, "work", r.ask.id, true)), null);
     const queued = r.db.prepare("SELECT ts,outcome FROM card_outbox ORDER BY id").all();
     assert.deepEqual(queued.map((row) => [row.ts, JSON.parse(String(row.outcome)).status]),
       [["card", "person"], ["replacement", "person"], ["replacement", "left"]]);
@@ -212,7 +213,7 @@ test("a queued sign-in outcome survives restart and follows the previous station
   const r = rig("pending", path), previous = Promise.withResolvers<void>();
   let store: Store | undefined, worker: CardOutcomeWorker | undefined, old: DatabaseSync | undefined;
   try {
-    assert.equal(r.signIns.deny(r.ask.owner, "work", r.ask.id), null);
+    assert.equal(textOf(r.signIns.denyWhy(r.ask.owner, "work", r.ask.id)), null);
     await r.worker.close();
     await r.signIns.close();
     r.store.close();

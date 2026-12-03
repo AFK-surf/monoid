@@ -28,6 +28,7 @@ import type { Call } from "../core/calls.ts";
 import { type Handler, handlers } from "../core/execute.ts";
 import type { Owner } from "../core/routing.ts";
 import { CoreError } from "../error.ts";
+import { noRoute } from "../notice-code.ts";
 import { hasEligibleProjectsStation, isProjectsStationEligible, viewerRoleIn } from "./projects.ts";
 import { stationFeature } from "../features.ts";
 import { t } from "../i18n.ts";
@@ -84,7 +85,7 @@ const stationId = (address: string) => address.slice(address.lastIndexOf("/") + 
 const str = (v: unknown): string | null => (typeof v === "string" && v !== "" ? v : null);
 
 /// Whether a station's refusal says it has no such route: a station from before it (station/requests.ts).
-export const fromBeforeRoute = (e: CoreError) => e.status === 404 && e.message.startsWith("no route ");
+export const fromBeforeRoute = (e: CoreError) => e.status === 404 && noRoute(e);
 
 /// The `choice` record the stars are kept in.
 export const likedKey = (ws: string) => `ws:${ws}:liked`;

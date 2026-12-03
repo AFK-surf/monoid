@@ -5,6 +5,7 @@ import { open, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { plainText } from "../ops/command-output.ts";
 import { type Lang, tr } from "../ops/i18n.ts";
+import { code, type NoticeArg, type NoticeCode, validCode } from "../ops/notice-code.ts";
 import { platform as machine } from "../platform/index.ts";
 
 export { stationVersion } from "../ops/version.ts";
@@ -150,6 +151,15 @@ export function tail(said: string, lang: Lang): string {
 /// Words the pages show, said in whichever language they are read in: a catalog key, or text as a command said it.
 export type Words = { key: string; args?: Record<string, unknown> } | { text: string };
 export const say = (w: Words, lang: Lang) => ("text" in w ? w.text : tr(lang, w.key, w.args));
+/// `w` as a code a client takes (sent beside its words as `messageCode`): that of a catalog key whose values are all
+/// strings or numbers it names; none for text as a command said it (no key frames it) or one a client would not take.
+export function sayCode(w: Words): NoticeCode | undefined {
+  if ("text" in w) return undefined;
+  const args: Record<string, NoticeArg> = {};
+  for (const [name, v] of Object.entries(w.args ?? {})) if (typeof v === "string" || typeof v === "number") args[name] = v;
+  const c = code(w.key, args);
+  return validCode(c) ? c : undefined;
+}
 export const sameWords = (a: Words | null | undefined, b: Words | null | undefined) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
 
 export const INSTALLING: Words = { key: "station.updates.installing" };

@@ -5,6 +5,7 @@
 // say. Only into a station that has no chats of its own yet; the station then says it was that one (`formerly`).
 import { claudeProject } from "../read/transcript.ts";
 import { existsSync } from "node:fs";
+import { CodedRefusal, code } from "../ops/notice-code.ts";
 import { join, sep } from "node:path";
 
 /// Where a restore brings a copy before it is put in: `<data>/restore/`, its generation's batches and files as a
@@ -57,10 +58,11 @@ export function moved(path: string, from: string, to: string): string {
 /// its chats are in and their files not all placed yet (`left` of them), the next start placing them.
 export type Outcome = { origin: string; name: string; from: string; at: number; rows: Record<string, number>; files: number; missing: number; error: string | null; reason: "notEmpty" | "full" | "error" | null; pending: boolean; left: number };
 
-/// A copy is taken back only into a station with no chat of its own.
-export class NotEmpty extends Error {
+/// A copy is taken back only into a station with no chat of its own: its code beside the English the reader's restore
+/// (`--builder replica-restore`) writes into the outcome alike, byte for byte.
+export class NotEmpty extends CodedRefusal {
   constructor() {
-    super("this station has chats of its own: a copy is taken back only into a new one");
+    super("this station has chats of its own: a copy is taken back only into a new one", { errorCode: code("station.refused.copy.notEmpty") });
   }
 }
 export const outcomeFile = (data: string) => join(data, "replica", "restored.json");

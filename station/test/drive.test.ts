@@ -8,6 +8,7 @@ import { test } from "node:test";
 import { Drive, DriveError } from "../src/drive/drive.ts";
 import { routes } from "../src/api/routes/drive.ts";
 import { ConfigFile } from "../src/ops/config.ts";
+import { tr } from "../src/ops/i18n.ts";
 import type { Request } from "../src/api/request.ts";
 import { checkConfig } from "../src/accounts/check.ts";
 import { platform } from "../src/platform/index.ts";
@@ -206,7 +207,11 @@ test("routes: folders pinned by any member who may write, kept in config.json; r
   const table = routes({ drive, config, home: base, changed: () => told++ });
   assert.deepEqual((await ask(table, request("GET", "/drive"))).json, { roots: [], manage: false, write: true, anywhere: true, home: base, ...CAN, zip: true });
   assert.deepEqual((await ask(table, request("GET", "/drive", {}, null, "viewer"))).json, { roots: [], manage: false, write: false, ...CAN });
-  assert.equal((await ask(table, request("PUT", "/drive/roots", {}, { roots: [root] }, "viewer"))).status, 403);
+  const pinned = await ask(table, request("PUT", "/drive/roots", {}, { roots: [root] }, "viewer"));
+  assert.equal(pinned.status, 403);
+  // (the source gives the key: read-only members pin no folder, not the plain permission one)
+  assert.deepEqual(pinned.json.errorCode, { key: "station.drive.manage" });
+  assert.equal(pinned.json.code, "permission");
   assert.equal((await ask(table, request("GET", "/drive/folders", {}, null, "viewer"))).status, 403);
   mkdirSync(join(base, ".hidden"));
   mkdirSync(join(base, "Movies"));
@@ -265,6 +270,29 @@ test("routes: folders pinned by any member who may write, kept in config.json; r
   assert.deepEqual(kept.json.roots.map((r: any) => r.state), ["missing", "ok"]);
   assert.doesNotThrow(() => checkConfig({ drive: { roots: [root] } }, base));
   assert.throws(() => checkConfig({ drive: { roots: [1] } }, base), /drive.roots/);
+});
+
+test("routes: a root a person names that cannot be one is refused with its key (and the words) beside the drive's code; paths that are not paths are a protocol's", async () => {
+  const { base, root, data } = place();
+  const config = new ConfigFile(mkdtempSync(join(tmpdir(), "drive-config-")));
+  const table = routes({ drive: new Drive({ config: () => config.raw(), protect: () => [data] }), config, home: base });
+  const put = async (roots: unknown, role = "owner") => (await ask(table, request("PUT", "/drive/roots", {}, { roots }, role))).json;
+  const refused = (key: string, args: Record<string, unknown> | undefined, legacy: string) => ({ error: tr("en", key, args), code: legacy, errorCode: { key, ...(args === undefined ? {} : { args }) } });
+  // a read-only member pins none (the drive's own key)
+  assert.deepEqual(await put([root], "viewer"), refused("station.drive.manage", undefined, "permission"));
+  assert.deepEqual(await put(["   "]), refused("station.refused.drive.badRoot", undefined, "invalid_request"));
+  assert.deepEqual(await put(["a\0b"]), refused("station.refused.drive.badRoot", undefined, "invalid_request"));
+  assert.deepEqual(await put(["relative/dir"]), refused("station.refused.drive.rootNotAbsolute", { path: "relative/dir" }, "invalid_request"));
+  assert.deepEqual(await put([`${root}/../outside`]), refused("station.refused.drive.rootDotDot", { path: `${root}/../outside` }, "invalid_request"));
+  // A path longer than a code holds (4001..4096 units) is quoted to its first 4000: still a coded refusal (Pion the same).
+  assert.deepEqual(await put([`rel/${"a".repeat(4050)}`]), refused("station.refused.drive.rootNotAbsolute", { path: `rel/${"a".repeat(3996)}` }, "invalid_request"));
+  const many = Array.from({ length: 33 }, (_, i) => join(base, `d${i}`));
+  assert.deepEqual(await put(many), refused("station.refused.drive.tooManyRoots", { limit: 32 }, "invalid_request"));
+  // not paths at all: the cause in English under the generic code of the status
+  const generic = { error: "roots: an array of paths", errorCode: { key: "station.refused.badRequest", args: { status: 400 } } };
+  assert.deepEqual(await put(undefined), generic);
+  assert.deepEqual(await put("x"), generic);
+  assert.deepEqual(await put([root, 3]), generic);
 });
 
 test("anywhere: a member who may write reaches every folder, a read-only one only those pinned; the station's data never", async () => {

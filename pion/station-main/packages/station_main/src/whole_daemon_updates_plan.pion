@@ -177,7 +177,9 @@ pub fn upd_restore_build_installer_env(
   out
 }
 
-/// Evaluate `<app>/OVERRIDE` + `release_allowed` policy for `updates.install`.
+/// Evaluate `<app>/OVERRIDE` + `release_allowed` policy for `updates.install`: a refusal is its code (Node
+/// `release.ts` `station.updates.older` / `backNotOlder`), said by the caller in the requester's language.
+/// `cur_version`: the running version (Node `version`).
 pub fn upd_restore_check_update_allowed(
   release : station_cli::SignedRelease,
   cur_build : Option[Int64],
@@ -185,36 +187,41 @@ pub fn upd_restore_check_update_allowed(
   installed_ch : Option[String],
   override_meta : Option[station_cli::OverrideMeta],
   is_rollback : Bool,
-) -> Result[Unit, String] {
+  cur_version : String,
+) -> Result[Unit, base_codec::Json] {
+  let local_override = station_ops::notice_code("station.refused.update.localOverride")
   match override_meta {
     Some(ov) => {
       if is_rollback {
-        return Err("station has a local OVERRIDE; remove OVERRIDE before rolling back")
+        return Err(local_override)
       }
       match ov.base_build {
         Some(base_b) => {
           if release.build <= base_b {
-            return Err("station has a local OVERRIDE (base build " + base_b.to_string() + "); refusing release build " + release.build.to_string())
+            return Err(local_override)
           }
         }
-        None => {
-          return Err("station has a local OVERRIDE without baseBuild; remove OVERRIDE before updating")
-        }
+        None => return Err(local_override)
       }
     }
     None => ()
   }
+  let version = base_codec::json_str(release.version)
   if is_rollback {
     match cur_build {
       Some(cb) if release.build < cb => Ok(())
-      _ => Err("target version " + release.version + " is not older than the running build")
+      _ => Err(station_ops::notice_code("station.updates.backNotOlder", args=[("version", version), ("current", base_codec::json_str(cur_version))]))
     }
   } else {
     let ov_base = match override_meta { Some(ov) => ov.base_build, None => None }
     if station_cli::release_allowed(release, cur_build, channel, installed_ch, override_base_build=ov_base) {
       Ok(())
     } else {
-      Err("release " + release.version + " is older than the running build")
+      let current = match override_meta {
+        Some(ov) => ov.base_version.unwrap_or(cur_version)
+        None => cur_version
+      }
+      Err(station_ops::notice_code("station.updates.older", args=[("version", version), ("current", base_codec::json_str(current))]))
     }
   }
 }

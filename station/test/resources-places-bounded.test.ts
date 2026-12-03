@@ -48,7 +48,7 @@ test("a resources check does not read unrelated session directories", async () =
       now += 5000;
       await watch.look();
       assert.deepEqual(await watch.end(70, "mine", () => {}), { name: "sh" });
-      await assert.rejects(watch.end(70, "other", () => {}), /not a chat's/);
+      await assert.rejects(watch.end(70, "other", () => {}), (e: any) => e.errorCode?.key === "station.refused.usage.processNotChats");
       observed = false;
       assert.equal(watch.snapshot().groups[0]?.key, "chat:mine");
       const steady = read.size;

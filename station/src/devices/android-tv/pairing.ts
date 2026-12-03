@@ -5,7 +5,8 @@ import type { DeviceProtocol } from "../../../../client/core-ts/src/rig-form.ts"
 import { wall } from "../../ops/fibers.ts";
 import type { DeviceCredentialStore } from "../credentials.ts";
 import type { AirPlayPairingManager } from "../airplay/pairing.ts";
-import type { DeviceRegistry, Kept } from "../registry.ts";
+import { code, genericCode } from "../../ops/notice-code.ts";
+import { type DeviceFailure, type DeviceRegistry, type Kept, failedGeneric, failedOf, failedWith, refusedOf } from "../registry.ts";
 import {
   ANDROID_TV_PROTOCOLS,
   AndroidTvError,
@@ -108,7 +109,7 @@ export class AndroidTvPairingManager {
 
   async start(input: AndroidTvPairStartInput): Promise<AndroidTvPairStepResponse> {
     const identifier = input.identifier.trim();
-    if (!identifier) throw new AndroidTvError("invalid_params", "identifier is required");
+    if (!identifier) throw new AndroidTvError("invalid_params", "identifier is required", { errorCode: genericCode(422) });
     const protocols: AndroidTvProtocol[] = [];
     for (const p of input.protocols) {
       if (ANDROID_TV_PROTOCOLS.includes(p) && !protocols.includes(p)) protocols.push(p);
@@ -187,7 +188,7 @@ export class AndroidTvPairingManager {
   ): Promise<AndroidTvPairStepResponse> {
     const s = this.#sessions.get(pairId);
     if (s === undefined || s.ws !== ws) {
-      throw new AndroidTvError("invalid_pair_id", "pairing session not found or expired");
+      throw new AndroidTvError("invalid_pair_id", code("station.refused.device.pairSessionLost"));
     }
     if (s.completed) {
       return {
@@ -345,19 +346,19 @@ export async function commitAnyDeviceAdd(
   by: { sub: string; email: string; name: string },
   b: Record<string, unknown>,
   at: number,
-): Promise<{ ok: true; device: Kept } | { ok: false; status: number; message: string }> {
+): Promise<{ ok: true; device: Kept } | DeviceFailure> {
   const pairId = typeof b.pairId === "string" && b.pairId.trim() !== "" ? b.pairId.trim() : null;
   let peeked: { model?: string; protocols: DeviceProtocol[]; credentials: Record<string, unknown> } | null = null;
   let consume: (() => void) | null = null;
 
   if (b.kind === "airplay" && pairId !== null) {
     const p = managers.airplay.peekCredentials(ws, pairId);
-    if (p === null) return { ok: false, status: 422, message: "invalid or incomplete pairing session (pairId)" };
+    if (p === null) return failedWith(422, code("station.refused.device.pairSessionLost"));
     peeked = { model: p.model, protocols: p.protocols, credentials: p.credentials as Record<string, unknown> };
     consume = () => managers.airplay.consumeCredentials(ws, pairId);
   } else if (b.kind === "android_tv" && pairId !== null) {
     const p = managers.androidTv.peekCredentials(ws, pairId);
-    if (p === null) return { ok: false, status: 422, message: "invalid or incomplete pairing session (pairId)" };
+    if (p === null) return failedWith(422, code("station.refused.device.pairSessionLost"));
     peeked = { model: p.model, protocols: p.protocols, credentials: p.credentials as Record<string, unknown> };
     consume = () => managers.androidTv.consumeCredentials(ws, pairId);
   }
@@ -382,7 +383,7 @@ export async function commitAnyDeviceAdd(
         paired: Object.keys(peeked.credentials).length > 0,
       };
   const made = registry.add(ws, by, given, at);
-  if (typeof made === "string") return { ok: false, status: 422, message: made };
+  if (refusedOf(made)) return failedOf(422, made);
   if (peeked !== null && Object.keys(peeked.credentials).length > 0) {
     try {
       await credentials.set(ws, made.id, peeked.credentials);
@@ -411,17 +412,17 @@ export async function commitDeviceRebind(
   ws: string,
   id: string,
   pairId: string,
-): Promise<{ ok: true; device: Kept } | { ok: false; status: number; message: string }> {
+): Promise<{ ok: true; device: Kept } | DeviceFailure> {
   const d = registry.get(ws, id);
-  if (d === null) return { ok: false, status: 404, message: "no such device on this station" };
+  if (d === null) return failedGeneric(404, "no such device on this station");
   if (d.kind !== "airplay" && d.kind !== "android_tv") {
-    return { ok: false, status: 422, message: "only airplay and android_tv devices can be re-paired" };
+    return failedGeneric(422, "only airplay and android_tv devices can be re-paired");
   }
 
   const peeked = d.kind === "airplay"
     ? managers.airplay.peekCredentials(ws, pairId)
     : managers.androidTv.peekCredentials(ws, pairId);
-  if (peeked === null) return { ok: false, status: 422, message: "invalid or incomplete pairing session (pairId)" };
+  if (peeked === null) return failedWith(422, code("station.refused.device.pairSessionLost"));
 
   const targetLow = d.target.toLowerCase();
   const targetHost = normalizeHostTarget(d.target);
@@ -429,10 +430,10 @@ export async function commitDeviceRebind(
   const addrMatch = typeof peeked.address === "string" && peeked.address !== ""
     && (peeked.address.toLowerCase() === targetLow || (d.kind === "android_tv" && normalizeHostTarget(peeked.address) === targetHost));
   if (!idMatch && !addrMatch) {
-    return { ok: false, status: 422, message: `pairing session target (${peeked.identifier}) does not match device target (${d.target})` };
+    return failedWith(422, code("station.refused.device.pairMismatch", { pairing: peeked.identifier, device: d.target }));
   }
   if (Object.keys(peeked.credentials).length === 0) {
-    return { ok: false, status: 422, message: "re-pairing produced no credentials; existing device credentials were kept" };
+    return failedWith(422, code("station.refused.device.pairNoCredentials"));
   }
 
   let nextCreds: Record<string, unknown> = peeked.credentials as Record<string, unknown>;
@@ -450,8 +451,8 @@ export async function commitDeviceRebind(
     protocols: nextProtocols,
     paired: true,
   });
-  if (updated === null) return { ok: false, status: 404, message: "no such device on this station" };
-  if (typeof updated === "string") return { ok: false, status: 422, message: updated };
+  if (updated === null) return failedGeneric(404, "no such device on this station");
+  if (refusedOf(updated)) return failedOf(422, updated);
 
   if (d.kind === "airplay") managers.airplay.consumeCredentials(ws, pairId);
   else managers.androidTv.consumeCredentials(ws, pairId);

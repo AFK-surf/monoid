@@ -401,7 +401,8 @@ test("two stations keep one workspace's ways: a relay of its own and still.fail'
     // the last relay on never turned off: refused on either station, nothing changed on either
     const [s3, r3] = await memberAsk(toA, "POST", "/admin/api/ways", { way: OWN, on: false });
     assert.equal(s3, 409, JSON.stringify(r3));
-    assert.match(r3.error, /the last relay stays on/);
+    // (said in the asker's language, Chinese where it says none, as Node's mesh/serve.ts says it: its code is the reason)
+    assert.deepEqual(r3.errorCode, { key: "station.refused.relay.lastOn" }, JSON.stringify(r3));
     const [s3b, r3b] = await memberAsk(toB, "POST", "/admin/api/ways", { way: OWN, on: false });
     assert.equal(s3b, 409, JSON.stringify(r3b));
     for (const conn of [toA, toB]) {

@@ -25,6 +25,7 @@ import { TooBig, zipFolder } from "./zip.ts";
 import { type Lang, tr } from "../ops/i18n.ts";
 import { type Fs, type Grant, type Protected, direct, protectedTopSoon, realOf } from "./fs.ts";
 import type { ConfigFile } from "../ops/config.ts";
+import { CodedRefusal, type NoticeCode, code } from "../ops/notice-code.ts";
 
 /// Why a request was refused (zdrive's codes, and `protected` for the station's own data), each with its status.
 export const CODES = {
@@ -44,7 +45,7 @@ export const CODES = {
 } as const;
 export type Code = keyof typeof CODES;
 
-export class DriveError extends Error {
+export class DriveError extends CodedRefusal {
   readonly code: Code;
   /// For `upload_lost`: how much of the upload the station has, to go on from.
   readonly have?: number;
@@ -53,7 +54,7 @@ export class DriveError extends Error {
   /// For `permission`: still.fail Helper may not open that protected folder yet (its grant, the folder), and what became
   /// of its window asking for it on that Mac (Protected.ask).
   need?: { grant: Grant; top: string; window: "up" | "closed" | "none" };
-  constructor(code: Code, message: string, have?: number) {
+  constructor(code: Code, message: string | NoticeCode, have?: number) {
     super(message);
     this.code = code;
     this.have = have;
@@ -68,7 +69,8 @@ export type Entry = { name: string; dir: boolean; size: number; mtime: number; t
 export type RootView = { path: string; name: string; state: "ok" | "missing" | "not_a_directory" | "unreadable" };
 
 /// Why a file is not sent in a chat (its words are the route's).
-export const TOO_BIG = "too big to send";
+/// A file too big to send in a chat: its code says so (`station.drive.tooBigToSend`; the route words it).
+export const tooBig = () => new DriveError("too_large", code("station.drive.tooBigToSend"));
 /// At most this many roots.
 export const MOST_ROOTS = 32;
 /// A listing stops at this many entries (`truncated`).
@@ -561,11 +563,11 @@ export class Drive {
             return { name: to.safe, path: to.path, size: await zipFolder(at.found, to.path, most, skip, fs) };
           } catch (e) {
             await direct.unlink(to.path).catch(() => {});
-            throw e instanceof TooBig ? new DriveError("too_large", TOO_BIG) : e;
+            throw e instanceof TooBig ? tooBig() : e;
           }
         }
         if (s.dir) throw new DriveError("is_a_directory", "that is a folder");
-        if (s.size > most) throw new DriveError("too_large", TOO_BIG);
+        if (s.size > most) throw tooBig();
         const to = await into(name);
         await fs.copyTo(at.found, to.path);
         return { name: to.safe, path: to.path, size: s.size };
@@ -615,7 +617,7 @@ export class Drive {
         return { root: dir, path: name, name, size };
       } catch (e) {
         await rm(dir, { recursive: true, force: true }).catch(() => {});
-        throw e instanceof TooBig ? new DriveError("too_large", TOO_BIG) : failed(e);
+        throw e instanceof TooBig ? tooBig() : failed(e);
       }
     });
   }

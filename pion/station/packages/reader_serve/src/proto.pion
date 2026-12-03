@@ -885,6 +885,119 @@ pub fn error_json(m : String) -> String {
   sql_db::stringify_json(base_codec::json_obj([("error", base_codec::json_str(m))]))
 }
 
+/// `{"error": m, "errorCode": code}` (plan §8.2; Node `api/request.ts` `error(status, m, code)`): a client from before
+/// reads `error` alone, a new one says the code in its reader's language.
+pub fn error_coded_json(m : String, code : base_codec::Json) -> String {
+  sql_db::stringify_json(error_coded(m, code))
+}
+
+/// `error_coded_json`'s body as JSON (its tests stringify it without SQLite, which `pionc test` does not link).
+pub fn error_coded(m : String, code : base_codec::Json) -> base_codec::Json {
+  base_codec::json_obj([("error", base_codec::json_str(m)), ("errorCode", code)])
+}
+
+/// A refusal no person causes with a current app (tier C; Node `genericError`): `cause` (English) beside the generic
+/// code of `status`.
+pub fn generic_json(status : Int, cause : String) -> String {
+  sql_db::stringify_json(generic(status, cause))
+}
+
+/// `generic_json`'s body as JSON.
+pub fn generic(status : Int, cause : String) -> base_codec::Json {
+  error_coded(cause, readops_core::generic_refusal_code(status))
+}
+
+/// A refusal a person causes (tier A/B; Node `codedError`): the words of `key` in the requester's language, as Node
+/// told this program them (`words.refused`, mesh/served.ts `#settle`; their `{names}` filled from `args`), else
+/// `fallback` (a Node from before), beside its code. `args` in the order of the key's en placeholders.
+pub fn refused_json(words : base_codec::Json, key : String, args : Array[(String, base_codec::Json)], fallback : String) -> String {
+  sql_db::stringify_json(refused(words, key, args, fallback))
+}
+
+/// `refused_json`'s body as JSON.
+pub fn refused(words : base_codec::Json, key : String, args : Array[(String, base_codec::Json)], fallback : String) -> base_codec::Json {
+  let said = match builders_core::json_get_last(words, "refused") {
+    Some(all) => match builders_core::json_get_last(all, key) {
+      Some(base_codec::Json::Str(t)) => fill_names(t, args)
+      _ => fallback
+    }
+    None => fallback
+  }
+  error_coded(said, readops_core::refusal_code(key, args=args))
+}
+
+/// `{name}` in `text` filled with that arg (a string as it is, a number as JSON says it); any other left as it is.
+fn fill_names(text : String, args : Array[(String, base_codec::Json)]) -> String {
+  let n = text.length()
+  let sb = StringBuilder::new()
+  let mut i = 0
+  while i < n {
+    if text.code_unit_at(i) == 123 {
+      let mut j = i + 1
+      while j < n && text.code_unit_at(j) != 125 && text.code_unit_at(j) != 123 {
+        j = j + 1
+      }
+      if j < n && text.code_unit_at(j) == 125 {
+        let name = text.slice(i + 1, j)
+        let mut value : Option[String] = None
+        for k in 0..<args.length() {
+          let (an, av) = args[k]
+          if an == name {
+            value = match av {
+              base_codec::Json::Str(v) => Some(v)
+              base_codec::Json::Num(_, _) => Some(base_codec::json_stringify(av))
+              _ => None
+            }
+            break
+          }
+        }
+        match value {
+          Some(v) => {
+            sb.write_string(v)
+            i = j + 1
+            continue
+          }
+          None => ()
+        }
+      }
+    }
+    sb.write_string(text.slice(i, i + 1))
+    i = i + 1
+  }
+  sb.to_string()
+}
+
+/// The language whose words Node told this program (`words`, keyed by language) a request's `stillfail-lang` asks
+/// for: Node `ops/i18n.ts` `langOf` (Chinese when none is said).
+pub fn words_lang(said : Option[String]) -> String {
+  let raw = match said {
+    Some(s) => jscase::lower(jscase::trim(s))
+    None => ""
+  }
+  let sb = StringBuilder::new()
+  for i in 0..<raw.length() {
+    if raw.code_unit_at(i) == 95 {
+      sb.write_string("-")
+    } else {
+      sb.write_string(raw.slice(i, i + 1))
+    }
+  }
+  let l = sb.to_string()
+  if l == "" || l.starts_with("zh-hans") {
+    "zh"
+  } else if l.starts_with("zh-hant") || l == "zh-tw" || l == "zh-hk" || l == "zh-mo" || l.starts_with("zh-tw-") || l.starts_with("zh-hk-") || l.starts_with("zh-mo-") {
+    "zh-TW"
+  } else if l.starts_with("zh") {
+    "zh"
+  } else if l == "ja" || l.starts_with("ja-") {
+    "ja"
+  } else if l == "ko" || l.starts_with("ko-") {
+    "ko"
+  } else {
+    "en"
+  }
+}
+
 /// Extract SSE `event:` from the opening header lines before `data:` (O(1), never scans the payload body).
 pub fn sse_event_name(frame : String) -> String {
   let n = frame.length()

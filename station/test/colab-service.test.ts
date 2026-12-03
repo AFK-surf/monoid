@@ -25,13 +25,14 @@ import {
 import { checkConfig } from "../src/accounts/check.ts";
 import { makeAccounts } from "../src/accounts/index.ts";
 import { LoginManager } from "../src/accounts/login.ts";
-import { builtInServices, defaultServiceShareRefusal } from "../src/accounts/services.ts";
+import { builtInServices, defaultServiceShareRefusalCode } from "../src/accounts/services.ts";
 import { hubConfig } from "../src/sessions/config.ts";
 import { shareRefusal, signInFiles } from "../src/share/index.ts";
 import { PROFILE_SERVICES_HEADER, RUNTIMES_HEADER, runtimeCompatible } from "../src/api/runtime-compat.ts";
 import { RUNTIME_KINDS } from "../src/agents/runtime.ts";
 import { json, type Request } from "../src/api/request.ts";
 import { ConfigFile } from "../src/ops/config.ts";
+import { render } from "../src/ops/notice-code.ts";
 import { Store } from "../src/store/store.ts";
 
 type MockState = {
@@ -326,7 +327,7 @@ describe("Google Colab service profile adapter", () => {
 
       // Check signInFiles & shareRefusal
       assert.deepEqual(signInFiles(created, services), [COLAB_AUTH_FILE]);
-      assert.equal(shareRefusal(created, services), defaultServiceShareRefusal("colab"));
+      assert.equal(shareRefusal(created, services), render(defaultServiceShareRefusalCode("colab")));
 
       // Credential file persisted with 0600 permissions
       const saved = JSON.parse(await readFile(join(created.home, COLAB_AUTH_FILE), "utf8"));

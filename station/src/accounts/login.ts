@@ -60,6 +60,7 @@ import { AGY_FILE_TOKENS, agyToken, agyTokenIn, agyTokenReady, noteAgyEmail } fr
 import { writePrivateSoon } from "../ops/files.ts";
 import type { Runtime } from "../agents/profiles.ts";
 import { type Lang, stationLang, tr } from "../ops/i18n.ts";
+import { CodedRefusal, code as noticeCode, quote } from "../ops/notice-code.ts";
 import { log } from "../ops/log.ts";
 import { withShellCommand } from "../ops/shell-path.ts";
 import { Fibers, wall } from "../ops/fibers.ts";
@@ -341,21 +342,21 @@ export class LoginManager {
   /// screen.
   async openPage(profile: string, lang: Lang = stationLang(), workspace: string | null = null): Promise<string> {
     const running = this.jobs.get(profile);
-    if (!running) throw new Error(tr(lang, "station.loginPage.nothing"));
-    if (this.pages === null || !this.pages.can()) throw new Error(tr(lang, "station.loginPage.noBrowser"));
+    if (!running) throw new CodedRefusal(noticeCode("station.loginPage.nothing"), { lang });
+    if (this.pages === null || !this.pages.can()) throw new CodedRefusal(noticeCode("station.loginPage.noBrowser"), { lang });
     const url = await this.stationPage(running);
-    if (this.jobs.get(profile) !== running) throw new Error(tr(lang, "station.loginPage.nothing"));
-    if (url === null && this.pages.screenOf(pageKey(profile)) === null) throw new Error(tr(lang, "station.loginPage.nothing"));
+    if (this.jobs.get(profile) !== running) throw new CodedRefusal(noticeCode("station.loginPage.nothing"), { lang });
+    if (url === null && this.pages.screenOf(pageKey(profile)) === null) throw new CodedRefusal(noticeCode("station.loginPage.nothing"), { lang });
     let screen: string;
     try {
       screen = await this.pages.open(pageKey(profile), url ?? "about:blank", { stateFile: () => this.stateFile(profile), workspace });
     } catch (error) {
-      throw new Error(tr(lang, "station.loginPage.failed", { error: (error as Error).message }));
+      throw new CodedRefusal(noticeCode("station.loginPage.failed", { error: quote((error as Error).message) }), { lang });
     }
     // Ended (or started again) meanwhile: its tab goes too.
     if (this.jobs.get(profile) !== running) {
       this.pages.close(pageKey(profile));
-      throw new Error(tr(lang, "station.loginPage.nothing"));
+      throw new CodedRefusal(noticeCode("station.loginPage.nothing"), { lang });
     }
     return screen;
   }
@@ -807,9 +808,9 @@ export class LoginManager {
   /// licence: its Google Cloud project, the same way (`needs_project`).
   async submitCode(profile: string, code: string, lang: Lang = stationLang()): Promise<LoginJob> {
     const running = this.jobs.get(profile);
-    if (!running || (running.job.state !== "needs_code" && running.job.state !== "needs_project")) throw new Error(tr(lang, "station.login.notWaitingForCode"));
+    if (!running || (running.job.state !== "needs_code" && running.job.state !== "needs_project")) throw new CodedRefusal(noticeCode("station.login.notWaitingForCode"), { lang });
     const trimmed = code.trim();
-    if (trimmed === "") throw new Error(tr(lang, "station.login.emptyCode"));
+    if (trimmed === "") throw new CodedRefusal(noticeCode("station.login.emptyCode"), { lang });
     if (running.onCode !== undefined) {
       const clean = running.validateCode ? running.validateCode(trimmed, lang) : trimmed;
       running.stop?.();
@@ -1333,12 +1334,12 @@ export function claudeCodeOf(clean: string, authUrl: string | null, lang: Lang):
     state = pasted.searchParams.get("state")?.trim() ?? "";
   } else {
     const parts = clean.split("#");
-    if (parts.length !== 2) throw new Error(tr(lang, "station.login.claudeIncompleteCode"));
+    if (parts.length !== 2) throw new CodedRefusal(noticeCode("station.login.claudeIncompleteCode"), { lang });
     code = parts[0]!.trim();
     state = parts[1]!.trim();
   }
-  if (code === "" || state === "") throw new Error(tr(lang, "station.login.claudeIncompleteCode"));
-  if (expected !== "" && state !== expected) throw new Error(tr(lang, "station.login.claudeWrongState"));
+  if (code === "" || state === "") throw new CodedRefusal(noticeCode("station.login.claudeIncompleteCode"), { lang });
+  if (expected !== "" && state !== expected) throw new CodedRefusal(noticeCode("station.login.claudeWrongState"), { lang });
   return `${code}#${state}`;
 }
 

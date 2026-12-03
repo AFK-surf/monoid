@@ -3,6 +3,7 @@ import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { wall } from "../../ops/fibers.ts";
 import { log } from "../../ops/log.ts";
+import { code as noticeCode, genericCode } from "../../ops/notice-code.ts";
 import { detectAirPlayEnv, installAirPlayEnv } from "./install.ts";
 import {
   AirPlayError,
@@ -14,6 +15,7 @@ import {
   type AirPlayPairFinishResult,
   type AirPlayPairStartResult,
   type AirPlayProtocol,
+  deviceErrorStatus,
 } from "./types.ts";
 
 const IDLE_MS = 5 * 60_000;
@@ -156,7 +158,7 @@ export class PyAtvAdapter implements AirPlayAdapter {
   }
 
   async #ensureChild(): Promise<ChildProcessWithoutNullStreams> {
-    if (this.#closed) throw new AirPlayError("worker_closed", "AirPlay worker is closed");
+    if (this.#closed) throw new AirPlayError("worker_closed", "AirPlay worker is closed", { errorCode: genericCode(502) });
     if (this.#child !== null && !this.#child.killed && this.#child.exitCode === null) {
       return this.#child;
     }
@@ -169,12 +171,12 @@ export class PyAtvAdapter implements AirPlayAdapter {
       if (python === null) {
         const env = await this.#detectEnv(this.#dataDir);
         if (!env.ready || env.python === null) {
-          throw new AirPlayError("pyatv_missing", env.error ?? "pyatv is not installed on this station");
+          throw new AirPlayError("pyatv_missing", env.errorCode ?? noticeCode("station.refused.device.pyatvMissing"));
         }
         python = env.python;
       }
       if (this.#closed || this.#generation !== gen) {
-        throw new AirPlayError("worker_stopped", "airplay worker stopped during startup");
+        throw new AirPlayError("worker_stopped", "airplay worker stopped during startup", { errorCode: genericCode(502) });
       }
       const child = spawn(python, ["-u", this.#script], {
         stdio: ["pipe", "pipe", "pipe"],
@@ -183,7 +185,7 @@ export class PyAtvAdapter implements AirPlayAdapter {
       if (this.#closed || this.#generation !== gen) {
         try { child.stdin.end(); } catch {}
         try { child.kill("SIGTERM"); } catch {}
-        throw new AirPlayError("worker_stopped", "airplay worker stopped during startup");
+        throw new AirPlayError("worker_stopped", "airplay worker stopped during startup", { errorCode: genericCode(502) });
       }
       this.#child = child;
       this.#buffer = "";
@@ -194,14 +196,14 @@ export class PyAtvAdapter implements AirPlayAdapter {
         if (msg) log.warn("devices", "airplay worker stderr", { msg: msg.slice(0, 500) });
       });
       child.once("error", (err) => {
-        this.#failAll(new AirPlayError("worker_spawn_failed", err.message));
+        this.#failAll(new AirPlayError("worker_spawn_failed", err.message, { errorCode: genericCode(502) }));
         if (this.#child === child) this.#child = null;
       });
       child.once("exit", (code, signal) => {
         if (this.#child === child) this.#child = null;
         this.#cancelIdle();
         this.#activePairings = 0;
-        this.#failAll(new AirPlayError("worker_exited", `airplay worker exited (code=${code}, signal=${signal})`));
+        this.#failAll(new AirPlayError("worker_exited", `airplay worker exited (code=${code}, signal=${signal})`, { errorCode: genericCode(502) }));
       });
       return child;
     })().finally(() => {
@@ -233,7 +235,8 @@ export class PyAtvAdapter implements AirPlayAdapter {
       if (msg.ok === true) {
         p.resolve(msg.result);
       } else {
-        p.reject(new AirPlayError(msg.error?.code ?? "worker_error", msg.error?.message ?? "airplay worker error"));
+        const workerCode = msg.error?.code ?? "worker_error";
+        p.reject(new AirPlayError(workerCode, msg.error?.message ?? "airplay worker error", { errorCode: genericCode(deviceErrorStatus(workerCode)) }));
       }
       this.#scheduleIdle();
     }
@@ -255,7 +258,7 @@ export class PyAtvAdapter implements AirPlayAdapter {
       // timer: RPC request deadline for airplay worker call
       const stopTimeout = wall.after(timeoutMs, () => {
         if (!this.#pending.delete(id)) return;
-        reject(new AirPlayError("timeout", `airplay ${method} timed out after ${Math.round(timeoutMs / 1000)}s`));
+        reject(new AirPlayError("timeout", `airplay ${method} timed out after ${Math.round(timeoutMs / 1000)}s`, { errorCode: genericCode(502) }));
         this.#scheduleIdle();
       });
       this.#pending.set(id, {
@@ -270,7 +273,7 @@ export class PyAtvAdapter implements AirPlayAdapter {
           if (p !== undefined) {
             this.#pending.delete(id);
             p.stopTimeout();
-            p.reject(new AirPlayError("worker_write_failed", err.message));
+            p.reject(new AirPlayError("worker_write_failed", err.message, { errorCode: genericCode(502) }));
           }
         }
       });
@@ -287,7 +290,7 @@ export class PyAtvAdapter implements AirPlayAdapter {
     const child = this.#child;
     this.#child = null;
     this.#activePairings = 0;
-    this.#failAll(new AirPlayError("worker_stopped", "airplay worker stopped"));
+    this.#failAll(new AirPlayError("worker_stopped", "airplay worker stopped", { errorCode: genericCode(502) }));
     if (child === null) return;
     await new Promise<void>((resolve) => {
       let done = false;

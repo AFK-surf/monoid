@@ -1,3 +1,4 @@
+import { genericRefusal } from "../api/request.ts";
 import { ultrafastModel, type ModelSpeed } from "../../../client/core-ts/src/model-speed.ts";
 // Which account a session runs on (spend, pick, health_of, model_efforts, configure): the
 // pool's choice among the station's profiles, kept while usable, moved off one whose allowance ran out, and changed by
@@ -6,14 +7,15 @@ import { ultrafastModel, type ModelSpeed } from "../../../client/core-ts/src/mod
 import type { Clock } from "effect";
 import { log } from "../ops/log.ts";
 import { tr, type Lang, stationLang } from "../ops/i18n.ts";
+import { CodedRefusal, code, type NoticeArg, type NoticeCode, render } from "../ops/notice-code.ts";
 import { CONTEXT_RUNTIMES, checkContext } from "./context-cap.ts";
 import type { Store } from "../store/store.ts";
 import type { SessionRow } from "../store/rows.ts";
-import { type HubConfig, noProfileHere, type Profile, refusesModel, runs, runtimeNamed, runtimeTitle, sameModel, spelling } from "./config.ts";
+import { type HubConfig, noProfileHereCode, type Profile, type Runtime, refusesModel, runs, runtimeNamed, runtimeTitle, sameModel, spelling } from "./config.ts";
 import { modelKey } from "../read/usage.ts";
 import { apiKeyPriority, availableEfforts, canReturnToPaid, cheapToLeave, commonEfforts, fitsModel, hasHeadroom, isSessionCapped, overageCredits, type ProfileHealth, pickProfile, quotaUnavailable, reportedEfforts, serves, signsIn, urgency, usable, windowsOf, withinWindows } from "./pool.ts";
 import { agyScopeForModel } from "../accounts/agy-quota.ts";
-import { accountRestricted, isCreditFailure, type RuntimeKind } from "../agents/runtime.ts";
+import { accountRestricted, isCreditFailure, runtimeLabel, type RuntimeKind } from "../agents/runtime.ts";
 import { accessKind, billedPerUse, FAST_RUNTIMES } from "../agents/profiles.ts";
 
 /// How long a profile a turn ran into the allowance of is passed over when its allowance is not read again.
@@ -52,6 +54,9 @@ export type SessionChange = { runtime?: string; profile?: string | null; profile
 
 /// A profile as a session's runtime starts on it, with its spelling of the session's model.
 export type RunOn = Profile & { spelling(model: string): string | null };
+
+/// A refusal worded by `key` (in `lang`, else the station's) and sent with its code (ops/notice-code.ts `CodedRefusal`).
+const said = (key: string, args: Record<string, NoticeArg | undefined> = {}, lang?: Lang) => new CodedRefusal(code(key, args), { lang });
 
 /// Thrown when every available subscription account is at its configured active-session concurrency cap.
 export class AccountCapError extends Error {
@@ -99,13 +104,18 @@ export function formatCreditsDecimal(text: string): string {
 }
 
 export function formatOverageCreditsNotice(lang: Lang, profileName: string, credits: { unlimited: boolean; balance: string | null; overage?: boolean }): string {
-  if (credits.unlimited) return tr(lang, "station.notice.overageCreditsUnlimited", { profile: profileName });
+  return render(overageCreditsCode(profileName, credits), lang);
+}
+
+/// `formatOverageCreditsNotice` as a code (ops/notice-code.ts): a balance in CU as it is, any other the station's words.
+export function overageCreditsCode(profileName: string, credits: { unlimited: boolean; balance: string | null; overage?: boolean }): NoticeCode {
+  if (credits.unlimited) return code("station.notice.overageCreditsUnlimited", { profile: profileName });
   // An additional budget (Copilot's `overage_permitted`) bills per request past the included ones: there is no balance to tell.
-  if (credits.overage === true) return tr(lang, "station.notice.overageBudget", { profile: profileName });
+  if (credits.overage === true) return code("station.notice.overageBudget", { profile: profileName });
   const raw = credits.balance?.trim() ?? "0";
   const cuMatch = /^(-?\d+(?:\.\d+)?)\s*CU$/i.exec(raw);
-  const creditsText = cuMatch ? `${formatCreditsDecimal(cuMatch[1]!)} CU` : tr(lang, "station.notice.creditsBalance", { balance: formatCreditsDecimal(raw) });
-  return tr(lang, "station.notice.overageCredits", { profile: profileName, credits: creditsText });
+  const creditsArg = cuMatch ? `${formatCreditsDecimal(cuMatch[1]!)} CU` : code("station.notice.creditsBalance", { balance: formatCreditsDecimal(raw) });
+  return code("station.notice.overageCredits", { profile: profileName, credits: creditsArg });
 }
 
 const withSpelling = (p: Profile): RunOn => ({ ...p, spelling: (model: string) => spelling(p, model) });
@@ -584,11 +594,11 @@ export class Accounts {
   runOn(key: string, holding = false, quiet = false, across = false, forceCap = false, excludeCapped?: ReadonlySet<string>): RunOn {
     const { store } = this.deps;
     const row = store.getSession(key);
-    if (!row) throw new Error(`unknown session ${key}`);
+    if (!row) throw genericRefusal(404, `unknown session ${key}`);
     const runtime = runtimeNamed(row.runtime);
-    if (!runtime) throw new Error(`session ${key} runs an unknown runtime ${row.runtime}`);
+    if (!runtime) throw genericRefusal(400, `session ${key} runs an unknown runtime ${row.runtime}`);
     const config = this.deps.config();
-    if (config.disabledRuntimes.includes(runtime)) throw new Error(tr(stationLang(), "station.runtime.disabled", { runtime: runtimeTitle(runtime) }));
+    if (config.disabledRuntimes.includes(runtime)) throw said("station.runtime.disabled", { runtime: runtimeTitle(runtime) });
     const all = config.profiles.filter((p) => p.runtimes.includes(runtime));
     const workspaceCandidates = all.filter((p) => this.allows(key, p));
     // Left to the station, none of its runtime's able to run its model now: one of another runtime's that can.
@@ -602,10 +612,10 @@ export class Accounts {
       if (moved) return moved;
     }
     // Profiles there are, none of them for its workspace: said so, for people to allow one.
-    if (workspaceCandidates.length === 0 && all.length > 0) throw new Error(noProfileHere(stationLang(), runtime, all));
+    if (workspaceCandidates.length === 0 && all.length > 0) throw new CodedRefusal(noProfileHereCode(runtime, all));
     const [pooled, keptProfiles] = this.poolFor(row, workspaceCandidates);
     if (row.speed === "ultrafast" && (pooled.length === 0 || (row.profilePinned && !pooled.some((p) => p.id === row.profile)))) {
-      throw new Error(tr(stationLang(), "station.speed.ultrafast_unavailable"));
+      throw said("station.speed.ultrafast_unavailable");
     }
     // Those whose processes kept missing the station's tools are passed over (FB-66): none other of its runtime's, it goes
     // on on another runtime's paid for already, never one billed per use (as `toolsUnreachable`: what kept them from the
@@ -634,11 +644,7 @@ export class Accounts {
     // `row.model` — or disabled all models when `row.model` is unset — never fits, even when pinned or unstrict.)
     if (current && row.profilePinned) {
       if (refusesModel(current, row.model)) {
-        throw new Error(
-          row.model !== null
-            ? tr(stationLang(), "station.session.modelOff", { profile: current.name, model: row.model })
-            : `profile "${current.name}" has all models disabled; enable a model first`,
-        );
+        throw said(row.model !== null ? "station.session.modelOff" : "station.refused.profile.allModelsOff", row.model !== null ? { profile: current.name, model: row.model } : { name: current.name });
       }
       return withSpelling(current);
     }
@@ -646,11 +652,7 @@ export class Accounts {
     if (!candidates.some(fits)) {
       const moved = elsewhere(keptProfiles);
       if (moved) return moved;
-      throw new Error(
-        row.model !== null
-          ? tr(stationLang(), "station.session.noProfileForModel", { model: row.model, runtime: runtimeTitle(runtime) })
-          : `no profile has any model enabled for ${runtimeTitle(runtime)}; enable a model on a profile first`,
-      );
+      throw said(row.model !== null ? "station.session.noProfileForModel" : "station.refused.profile.noModelEnabled", row.model !== null ? { model: row.model, runtime: runtimeTitle(runtime) } : { runtime: runtimeTitle(runtime) });
     }
     const keeps = current && this.can(current.id, row.model) && fits(current);
     let among = candidates;
@@ -735,7 +737,7 @@ export class Accounts {
         }
       }
     }
-    if (candidates.length === 0) throw new Error(`session ${key}: no profile runs ${row.runtime}`);
+    if (candidates.length === 0) throw genericRefusal(400, `session ${key}: no profile runs ${row.runtime}`);
     const next = this.pick(among, row.model, false, key, excludeCapped);
     if (next.id !== row.profile || keptProfiles !== (row.profiles ?? null)) {
       store.setSessionProfile(key, next.id, false, keptProfiles);
@@ -760,16 +762,16 @@ export class Accounts {
   repick(key: string): void {
     const { store } = this.deps;
     const row = store.getSession(key);
-    if (!row) throw new Error(`unknown session ${key}`);
+    if (!row) throw genericRefusal(404, `unknown session ${key}`);
     const runtime = runtimeNamed(row.runtime);
-    if (!runtime) throw new Error(`session ${key} runs an unknown runtime ${row.runtime}`);
+    if (!runtime) throw genericRefusal(400, `session ${key} runs an unknown runtime ${row.runtime}`);
     const config = this.deps.config();
-    if (config.disabledRuntimes.includes(runtime)) throw new Error(tr(stationLang(), "station.runtime.disabled", { runtime: runtimeTitle(runtime) }));
+    if (config.disabledRuntimes.includes(runtime)) throw said("station.runtime.disabled", { runtime: runtimeTitle(runtime) });
     const all = config.profiles.filter((p) => p.runtimes.includes(runtime));
     const workspaceCandidates = all.filter((p) => this.allows(key, p));
-    if (workspaceCandidates.length === 0) throw new Error(noProfileHere(stationLang(), runtime, all));
+    if (workspaceCandidates.length === 0) throw new CodedRefusal(noProfileHereCode(runtime, all));
     const [candidates, keptProfiles] = this.poolFor(row.profilePinned ? { ...row, profiles: null } : row, workspaceCandidates);
-    if (row.speed === "ultrafast" && candidates.length === 0) throw new Error(tr(stationLang(), "station.speed.ultrafast_unavailable"));
+    if (row.speed === "ultrafast" && candidates.length === 0) throw said("station.speed.ultrafast_unavailable");
     let pool = candidates;
     // After a failed turn, repick moves off the profile that just failed whenever another healthy, uncapped,
     // same-or-better billing tier profile can serve the model (FB-68: an unrecognized failing account has 0% usage
@@ -817,7 +819,7 @@ export class Accounts {
   spend(key: string, ranOn: string | null, model: string | null = null, message = ""): [string, string] | SpendPaused | SpendRetry | null {
     const { store } = this.deps;
     const row = store.getSession(key);
-    if (!row) throw new Error(`unknown session ${key}`);
+    if (!row) throw genericRefusal(404, `unknown session ${key}`);
     const left = ranOn ?? row.profile;
     const config = this.deps.config();
     const now = this.deps.clock.currentTimeMillisUnsafe();
@@ -912,7 +914,7 @@ export class Accounts {
   modelUnsupported(key: string, ranOn: string | null, tried: readonly string[] = []): [string, string] | SpendPaused | null {
     const { store } = this.deps;
     const row = store.getSession(key);
-    if (!row) throw new Error(`unknown session ${key}`);
+    if (!row) throw genericRefusal(404, `unknown session ${key}`);
     const left = ranOn ?? row.profile;
     const config = this.deps.config();
     const now = this.deps.clock.currentTimeMillisUnsafe();
@@ -1217,9 +1219,9 @@ export class Accounts {
     const { store } = this.deps;
     const t = (k: string, args?: Record<string, unknown>) => tr(lang, k, args);
     const row = store.getSession(key);
-    if (!row) throw new Error(`unknown session ${key}`);
+    if (!row) throw genericRefusal(404, `unknown session ${key}`);
     const runtime = runtimeNamed(row.runtime);
-    if (!runtime) throw new Error(`session ${key} runs an unknown runtime ${row.runtime}`);
+    if (!runtime) throw genericRefusal(400, `session ${key} runs an unknown runtime ${row.runtime}`);
     const name = runtimeTitle(runtime);
     const config = this.deps.config();
     const nonEmpty = (v: string | null | undefined) => (v === undefined ? undefined : v === null || v === "" ? null : v);
@@ -1242,19 +1244,19 @@ export class Accounts {
     const allowed = (p: Profile) => this.allows(key, p);
     if (change.runtime !== undefined && change.runtime !== row.runtime) {
       const target = runtimeNamed(change.runtime);
-      if (!target) throw new Error(`unknown runtime ${change.runtime}`);
-      if (config.disabledRuntimes.includes(target)) throw new Error(t("station.runtime.disabled", { runtime: runtimeTitle(target) }));
+      if (!target) throw genericRefusal(400, `unknown runtime ${change.runtime}`);
+      if (config.disabledRuntimes.includes(target)) throw said("station.runtime.disabled", { runtime: runtimeTitle(target) }, lang);
       const model = newModel ?? null;
       const all = config.profiles.filter((p) => p.runtimes.includes(target));
       const candidates = all.filter((p) => this.allows(key, p));
-      if (candidates.length === 0) throw new Error(noProfileHere(lang, target, all));
+      if (candidates.length === 0) throw new CodedRefusal(noProfileHereCode(target, all), { lang });
       if (!candidates.some((p) => serves(p, model))) {
-        throw new Error(model !== null ? t("station.session.noProfileForModel", { model, runtime: runtimeTitle(target) }) : `no profile has any model enabled for ${runtimeTitle(target)}`);
+        throw said(model !== null ? "station.session.noProfileForModel" : "station.refused.profile.noModelEnabled", model !== null ? { model, runtime: runtimeTitle(target) } : { runtime: runtimeTitle(target) }, lang);
       }
       const pick = (pool: Profile[]) => {
         if (target !== "codex" || change.speed !== "ultrafast") return this.pick(pool, model, true, key);
         const eligible = pool.filter((p) => this.supportsUltrafast(p, model));
-        if (eligible.length === 0) throw new Error(t("station.speed.ultrafast_unavailable"));
+        if (eligible.length === 0) throw said("station.speed.ultrafast_unavailable", {}, lang);
         return this.pick(eligible, model, true, key);
       };
       let picked: Profile | undefined;
@@ -1263,9 +1265,9 @@ export class Accounts {
         const subset: Profile[] = [];
         for (const id of nextProfiles) {
           const found = candidates.find((p) => p.id === id);
-          if (!found) throw new Error(`unknown profile ${id}`);
+          if (!found) throw genericRefusal(404, `unknown profile ${id}`);
           if (!serves(found, model)) {
-            throw new Error(model !== null ? t("station.session.modelOff", { profile: found.name, model }) : `profile "${found.name}" has all models disabled`);
+            throw said(model !== null ? "station.session.modelOff" : "station.refused.profile.allModelsOff", model !== null ? { profile: found.name, model } : { name: found.name }, lang);
           }
           subset.push(found);
         }
@@ -1273,28 +1275,28 @@ export class Accounts {
       } else {
         picked = pick(candidates);
       }
-      if (!picked) throw new Error(`unknown profile ${nextProfiles?.[0] ?? ""}`);
+      if (!picked) throw genericRefusal(404, `unknown profile ${nextProfiles?.[0] ?? ""}`);
       const effort = newEffort ?? null;
       if (effort !== null) {
         const efforts = this.modelEfforts(target, model, nextProfiles, allowed);
-        if (!efforts.includes(effort)) throw new Error(t("station.profile.efforts", { runtime: runtimeTitle(target), efforts: efforts.join(t("station.list.separator")) }));
+        if (!efforts.includes(effort)) throw said("station.profile.efforts", { runtime: runtimeTitle(target), efforts: efforts.join(t("station.list.separator")) }, lang);
       }
-      if (change.fast != null && !FAST_RUNTIMES.includes(target)) throw new Error(t("station.session.fastOpenAiOnly"));
+      if (change.fast != null && !FAST_RUNTIMES.includes(target)) throw said("station.session.fastOpenAiOnly", {}, lang);
       checkContext(target, change.context, lang);
       return { row, runtime: target, model, effort, profile: picked.id, profiles: nextProfiles, pinned: nextProfiles?.length === 1, repick: false };
     }
-    if (change.fast !== undefined && change.fast !== null && !FAST_RUNTIMES.includes(runtime)) throw new Error(t("station.session.fastOpenAiOnly"));
+    if (change.fast !== undefined && change.fast !== null && !FAST_RUNTIMES.includes(runtime)) throw said("station.session.fastOpenAiOnly", {}, lang);
     checkContext(runtime, change.context, lang);
     if (Array.isArray(wantedProfiles)) {
       const model = newModel !== undefined ? newModel : row.model;
       for (const id of wantedProfiles) {
         const next = config.profiles.find((p) => p.id === id);
-        if (!next) throw new Error(`unknown profile ${id}`);
-        if (next.enabled === false) throw new Error(t("station.profile.disabled", { profile: next.name }));
-        if (!next.runtimes.includes(runtime)) throw new Error(t("station.profile.cannotRun", { profile: next.name, runtime: name }));
-        if (!allowed(next)) throw new Error(t("station.profile.notHere", { profile: next.name }));
+        if (!next) throw genericRefusal(404, `unknown profile ${id}`);
+        if (next.enabled === false) throw said("station.profile.disabled", { profile: next.name }, lang);
+        if (!next.runtimes.includes(runtime)) throw said("station.profile.cannotRun", { profile: next.name, runtime: name }, lang);
+        if (!allowed(next)) throw said("station.profile.notHere", { profile: next.name }, lang);
         if (!serves(next, model)) {
-          throw new Error(model !== null ? t("station.session.modelOff", { profile: next.name, model }) : `profile "${next.name}" has all models disabled`);
+          throw said(model !== null ? "station.session.modelOff" : "station.refused.profile.allModelsOff", model !== null ? { profile: next.name, model } : { name: next.name }, lang);
         }
       }
     }
@@ -1305,7 +1307,7 @@ export class Accounts {
     const effort = newEffort !== undefined ? newEffort : remodel ? null : row.effort;
     // What changes is checked; what stays is as it was.
     if (typeof newModel === "string" && model !== null && !config.profiles.some((p) => p.runtimes.includes(runtime) && allowed(p) && runs(p, model!))) {
-      throw new Error(t("station.session.noProfileForModel", { model, runtime: name }));
+      throw said("station.session.noProfileForModel", { model, runtime: name }, lang);
     }
     const remodelProfiles = () => {
       if (row.profilePinned || !row.profiles || row.profiles.length === 0) return null;
@@ -1319,7 +1321,7 @@ export class Accounts {
     if (effort !== null && (newEffort !== undefined || wantedProfiles !== undefined || remodel)) {
       const effectiveProfiles = nextProfiles !== undefined ? nextProfiles : (row.profiles ?? (row.profilePinned ? [row.profile] : null));
       const efforts = this.modelEfforts(runtime, model, effectiveProfiles, allowed);
-      if (!efforts.includes(effort)) throw new Error(t("station.profile.efforts", { runtime: name, efforts: efforts.join(t("station.list.separator")) }));
+      if (!efforts.includes(effort)) throw said("station.profile.efforts", { runtime: name, efforts: efforts.join(t("station.list.separator")) }, lang);
     }
     const profile = nextProfiles === undefined ? undefined : nextProfiles !== null && nextProfiles.length === 1 ? nextProfiles[0]! : null;
     const canRepick = change.repick === true && (nextProfiles === undefined ? !row.profilePinned : nextProfiles === null || nextProfiles.length > 1);

@@ -3,6 +3,7 @@
 // runtime. Passed explicitly via ServiceRegistry (no mutable global singleton).
 import type { Env } from "../agents/machine-logins.ts";
 import type { Lang } from "../ops/i18n.ts";
+import { type NoticeCode, code } from "../ops/notice-code.ts";
 import type { Profile } from "../sessions/config.ts";
 import { type ColabUrls, makeColabServiceAdapter } from "./colab.ts";
 import type { LoginJob, LoginManager } from "./login.ts";
@@ -13,7 +14,9 @@ export interface ServiceProfileAdapter {
   readonly name: string;
   capabilities(): readonly string[];
   signInFiles(): string[];
-  shareRefusal(): string | null;
+  /// Its own words for why its login cannot be shared (null: it can); absent: the default, a service account stays on its
+  /// station (`defaultServiceShareRefusalCode`).
+  shareRefusal?(): string | null;
   identity(home: string): Promise<string | null>;
   check(profile: Profile, ctx: { env: Env; lang: Lang }): Promise<ProfileCheck>;
   quota(profile: Profile, ctx: { env: Env; lang: Lang }): Promise<ProfileQuota>;
@@ -42,8 +45,6 @@ export function serviceOf(p: { access?: unknown; service?: unknown } | null | un
   return undefined;
 }
 
-export function defaultServiceShareRefusal(service?: string): string {
-  return service
-    ? `a ${service} service account stays on its host station and cannot be shared with other stations`
-    : "a service account stays on its host station and cannot be shared with other stations";
-}
+/// Why a service account is not shared by default, as a code (station.refused.share.service*): it stays on its station.
+export const defaultServiceShareRefusalCode = (service?: string): NoticeCode =>
+  service ? code("station.refused.share.serviceNamedStays", { service }) : code("station.refused.share.serviceStays");

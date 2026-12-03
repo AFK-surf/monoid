@@ -436,11 +436,12 @@ fn find_first_newline_char(s : String) -> Int {
 
 /// Structured outcome of an outbound peer RPC (`ask`) distinguishing:
 /// - `Ok`: peer succeeded and returned a JSON payload;
-/// - `Refused`: peer explicitly answered with an application-level `{"error": ...}` refusal;
+/// - `Refused`: peer explicitly answered with an application-level `{"error": ...}` refusal, with its `errorCode` when
+///   it sent a valid one (its own words as a code, Node `mesh/peer.ts` `Refused.code`);
 /// - `Transport`: local/network/auth/timeout/malformed-wire failure (peer may not have processed it).
 pub enum PeerAskOutcome {
   Ok(base_codec::Json)
-  Refused(String)
+  Refused(String, Option[base_codec::Json])
   Transport(String)
 }
 
@@ -461,7 +462,11 @@ fn parse_peer_ask_outcome_inner(reply_str : String, allow_legacy_ok_unwrap : Boo
             return PeerAskOutcome::Transport(msg)
           }
           let msg = if e.length() > 0 { e } else { "peer refused request" }
-          return PeerAskOutcome::Refused(msg)
+          let code = match base_codec::json_get(j, "errorCode") {
+            Some(c) if station_ops::valid_code(c) => Some(c)
+            _ => None
+          }
+          return PeerAskOutcome::Refused(msg, code)
         }
         Some(base_codec::Json::Null) | None => {
           if is_timeout {
@@ -515,7 +520,7 @@ fn parse_peer_ask_outcome_inner(reply_str : String, allow_legacy_ok_unwrap : Boo
 pub fn parse_peer_ask_reply(reply_str : String) -> Result[base_codec::Json, String] {
   match parse_peer_ask_outcome_inner(reply_str, true) {
     PeerAskOutcome::Ok(v) => Ok(v)
-    PeerAskOutcome::Refused(e) => Err(e)
+    PeerAskOutcome::Refused(e, _) => Err(e)
     PeerAskOutcome::Transport(e) => Err(e)
   }
 }

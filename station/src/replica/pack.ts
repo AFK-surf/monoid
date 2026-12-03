@@ -6,6 +6,7 @@ import { constants as fsConstants } from "node:fs";
 import { type FileHandle, mkdir, open, rename, rm, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { constants as zlibConstants, createZstdCompress, createZstdDecompress } from "node:zlib";
+import { genericCode } from "../ops/notice-code.ts";
 import { type Bytes, Refused } from "../mesh/bus.ts";
 
 export const WENT = "a file went as it was sent: gathered again";
@@ -185,7 +186,7 @@ export async function receivePack(files: string, bytes: Bytes, opts: { strict: b
   try {
     for await (const piece of bytes) for await (const out of z.push(piece)) await unpack.take(out);
     for await (const out of z.finish()) await unpack.take(out);
-    if (!unpack.ended) throw new Refused("bad pack: it ended before its end");
+    if (!unpack.ended) throw new Refused("bad pack: it ended before its end", genericCode(400));
   } finally {
     z.destroy();
     await unpack.close();
@@ -225,25 +226,25 @@ class Unpacking {
         case "magic":
           at = this.#fill(b, at, 4);
           if (this.#had < 4) break;
-          if (!this.#head.subarray(0, 4).equals(MAGIC)) throw new Refused("bad pack: not a pack");
+          if (!this.#head.subarray(0, 4).equals(MAGIC)) throw new Refused("bad pack: not a pack", genericCode(400));
           this.#had = 0;
           this.#at = "tag";
           break;
         case "tag": {
           const tag = b[at++];
-          if (this.ended) throw new Refused("bad pack: more after its end");
+          if (this.ended) throw new Refused("bad pack: more after its end", genericCode(400));
           if (tag === END) {
-            if (this.#entry !== null) throw new Refused("bad pack: an entry not ended");
+            if (this.#entry !== null) throw new Refused("bad pack: an entry not ended", genericCode(400));
             this.ended = true;
           } else if (tag === ENTRY) {
-            if (this.#entry !== null) throw new Refused("bad pack: an entry not ended");
+            if (this.#entry !== null) throw new Refused("bad pack: an entry not ended", genericCode(400));
             this.#at = "hash";
           } else if (tag === DATA) {
-            if (this.#entry === null) throw new Refused("bad pack: bytes of no entry");
+            if (this.#entry === null) throw new Refused("bad pack: bytes of no entry", genericCode(400));
             this.#at = "length";
           } else if (tag === COMMIT) await this.#commit();
           else if (tag === ABORT) await this.#abort();
-          else throw new Refused("bad pack: an unknown frame");
+          else throw new Refused("bad pack: an unknown frame", genericCode(400));
           break;
         }
         case "hash":
@@ -258,7 +259,7 @@ class Unpacking {
           if (this.#had < 4) break;
           this.#had = 0;
           this.#left = this.#head.readUInt32BE(0);
-          if (this.#left === 0 || this.#left > FRAME_MOST) throw new Refused("bad pack: a frame's length");
+          if (this.#left === 0 || this.#left > FRAME_MOST) throw new Refused("bad pack: a frame's length", genericCode(400));
           this.#at = "data";
           break;
         case "data": {
@@ -274,7 +275,7 @@ class Unpacking {
   }
 
   async #begin(hash: string): Promise<void> {
-    if (this.#opts.count !== undefined && ++this.#entries > this.#opts.count) throw new Refused("bad pack: more files than it said");
+    if (this.#opts.count !== undefined && ++this.#entries > this.#opts.count) throw new Refused("bad pack: more files than it said", genericCode(400));
     this.#opts.onFile?.();
     const path = join(this.#files, hash);
     const entry = { hash, path, bad: this.#opts.name !== undefined && hash !== this.#opts.name, tmp: null as string | null, f: null as FileHandle | null, h: null as ReturnType<typeof createHash> | null };
@@ -294,7 +295,7 @@ class Unpacking {
 
   async #commit(): Promise<void> {
     const e = this.#entry;
-    if (e === null) throw new Refused("bad pack: an end of no entry");
+    if (e === null) throw new Refused("bad pack: an end of no entry", genericCode(400));
     if (e.f !== null) {
       if (this.#opts.flush !== false) await e.f.sync();
       const f = e.f;
@@ -304,7 +305,7 @@ class Unpacking {
     if (e.bad || (e.h !== null && e.h.digest("hex") !== e.hash)) {
       if (e.tmp !== null) await rm(e.tmp, { force: true });
       this.#entry = null;
-      if (this.#opts.strict || e.bad) throw new Refused("changed: its bytes are not what its name says");
+      if (this.#opts.strict || e.bad) throw new Refused("changed: its bytes are not what its name says", genericCode(400));
       return;
     }
     if (e.tmp !== null) await rename(e.tmp, e.path);
@@ -312,7 +313,7 @@ class Unpacking {
   }
 
   async #abort(): Promise<void> {
-    if (this.#entry === null) throw new Refused("bad pack: an end of no entry");
+    if (this.#entry === null) throw new Refused("bad pack: an end of no entry", genericCode(400));
     await this.close();
   }
 

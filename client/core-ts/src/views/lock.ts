@@ -32,6 +32,7 @@ import { type Roster, handlers, hooks } from "../core/execute.ts";
 import type { Call } from "../core/calls.ts";
 import type { Owner } from "../core/routing.ts";
 import { CoreError } from "../error.ts";
+import { noRoute } from "../notice-code.ts";
 import { t } from "../i18n.ts";
 import { CARRY_BYTES, type Entry, type Head, type LockResetReceipt, Signer, WEB_DEVICE_SECS, entryHash, next, readHead, shortCode, signedBytes, verifyLockResetReceipt } from "../lock.ts";
 import * as format from "../format.ts";
@@ -1117,7 +1118,7 @@ function readLockOnce(inner: Inner, ws: string, stations: string[], said?: { ref
             headsMoved = true;
           }
           if (r._tag === "Failure" && r.failure.code === "lock_unconfirmed" && said) said.refused = true;
-          if (r._tag === "Failure" && (r.failure.status === 404 || /404|no route/.test(r.failure.message))) {
+          if (r._tag === "Failure" && (r.failure.status === 404 || (/404|no route/.test(r.failure.message) || noRoute(r.failure)))) {
             if (p.probes.get(id) !== "old") {
               p.probes.set(id, "old");
               probesChanged = true;
@@ -3070,7 +3071,12 @@ function refusalOf<A>(answers: Result.Result<A, CoreError>[]): Result.Result<A, 
 }
 
 function personRefusal(e: CoreError): CoreError {
-  return e.code === "person_full" ? e : new CoreError("lock_refused", e.message, 409);
+  if (e.code === "person_full") return e;
+  // (its code and cause kept: the words are said from the code, the station's text stays telemetry's)
+  const refused = new CoreError("lock_refused", e.message, 409);
+  if (e.coded !== undefined) refused.coded = e.coded;
+  if (e.cause !== undefined) refused.cause = e.cause;
+  return refused;
 }
 
 /// `sub`'s own lock brought to station `at` (POST /lock/person): its `person_full` said with that station named, as
@@ -4009,7 +4015,7 @@ function draft(inner: Inner, ws: string): Effect.Effect<void, CoreError> {
         Effect.gen(function* () {
           const r = yield* Effect.result(inner.stations.requests.call(new StationAddr(ws, s.id), "GET", "/lock", null, { quiet: true }));
           // One that answers with a lock of its own keeps another (turned on before, not off there): reset first.
-          p.probes.set(s.id, r._tag === "Success" ? (readHead(get(r.success, "head")) === null ? "ok" : "other") : r.failure.status === 404 || /404|no route/.test(r.failure.message) ? "old" : "offline");
+          p.probes.set(s.id, r._tag === "Success" ? (readHead(get(r.success, "head")) === null ? "ok" : "other") : r.failure.status === 404 || (/404|no route/.test(r.failure.message) || noRoute(r.failure)) ? "old" : "offline");
           lockSeen(inner).touch(`draft ${ws}`);
           if (r._tag !== "Success" || !arr(get(r.success, "serves")).includes("devices")) return;
           const d = yield* Effect.result(inner.stations.requests.call(new StationAddr(ws, s.id), "GET", "/lock/devices", null, { quiet: true }));
@@ -6784,7 +6790,7 @@ export class Lock {
         }
         // It takes none of them for another reason (its own workspace locked and this one not): why, as it said.
         if (asked.failure.code === "lock_station") return yield* Effect.fail(asked.failure);
-        const old = asked.failure.status === 404 || /404|no route/.test(asked.failure.message);
+        const old = asked.failure.status === 404 || (/404|no route/.test(asked.failure.message) || noRoute(asked.failure));
         if (old) {
           part(self.#inner, self.ws).probes.set(station, "old");
           touch(self.#inner, self.ws);

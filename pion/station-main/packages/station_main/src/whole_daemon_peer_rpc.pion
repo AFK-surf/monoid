@@ -363,7 +363,8 @@ fn WholeDaemonRuntime::on_peer_rpc(self : WholeDaemonRuntime, ctx : DaemonCtx, s
             }
           }
           Err(de) => {
-            ctx.reply_peer_rpc(sid, station_mesh::encode_peer_answer_err(de.message, v2_bytes), None, v2_bytes, is_front)
+            let (words, code) = station_whole::drive_peer_refusal(de)
+            ctx.reply_peer_rpc(sid, station_mesh::encode_peer_answer_err_coded(words, Some(code), v2_bytes), None, v2_bytes, is_front)
           }
         }
         return
@@ -680,7 +681,7 @@ fn WholeDaemonRuntime::on_stream_start(self : WholeDaemonRuntime, ctx : DaemonCt
   match self.state_opt {
     Some(st) => {
       if !ctx.is_role_ready() {
-        return StreamStartAction::Reject("station handover in progress")
+        return StreamStartAction::Reject("station handover in progress", None)
       }
       let req = auth.env.request
       let method = station_common::json_str_field(req, "method").unwrap_or("")
@@ -691,15 +692,15 @@ fn WholeDaemonRuntime::on_stream_start(self : WholeDaemonRuntime, ctx : DaemonCt
           station_common::json_str_field(req, "root"),
         ) {
           Ok(r) => r
-          Err(msg) => return StreamStartAction::Reject(msg)
+          Err(msg) => return StreamStartAction::Reject(msg, None)
         }
         let rel = match base_codec::json_get(req, "path") {
-          Some(base_codec::Json::Str(p)) => if p.length() > 0 { p } else { return StreamStartAction::Reject("path is required") }
-          _ => return StreamStartAction::Reject("path is required")
+          Some(base_codec::Json::Str(p)) => if p.length() > 0 { p } else { return StreamStartAction::Reject("path is required", None) }
+          _ => return StreamStartAction::Reject("path is required", None)
         }
         let up_id = match base_codec::json_get(req, "id") {
-          Some(base_codec::Json::Str(u)) => if u.length() > 0 { u } else { return StreamStartAction::Reject("id is required") }
-          _ => return StreamStartAction::Reject("id is required")
+          Some(base_codec::Json::Str(u)) => if u.length() > 0 { u } else { return StreamStartAction::Reject("id is required", None) }
+          _ => return StreamStartAction::Reject("id is required", None)
         }
         let offset = match base_codec::json_get(req, "offset") {
           Some(base_codec::Json::Num(n, _)) => n.to_int64()
@@ -707,7 +708,7 @@ fn WholeDaemonRuntime::on_stream_start(self : WholeDaemonRuntime, ctx : DaemonCt
         }
         let total = match base_codec::json_get(req, "total") {
           Some(base_codec::Json::Num(n, _)) => n.to_int64()
-          _ => return StreamStartAction::Reject("total is required")
+          _ => return StreamStartAction::Reject("total is required", None)
         }
         let replace = station_common::json_bool_field(req, "replace").unwrap_or(false)
         st.drive_rpc_puts.set(
@@ -731,13 +732,13 @@ fn WholeDaemonRuntime::on_stream_start(self : WholeDaemonRuntime, ctx : DaemonCt
       }
       if method == "sync.put" || method == "file.put" {
         if st.core.remote_disk_gate.is_paused() {
-          return StreamStartAction::Reject(station_jobs::REMOTE_DISK_LOW_REFUSAL)
+          return StreamStartAction::Reject(station_jobs::REMOTE_DISK_LOW_REFUSAL, None)
         }
         return StreamStartAction::BufferBinary(station_jobs::DIRSYNC_PACKED_MAX + 65536)
       }
       StreamStartAction::BufferBinary(station_jobs::REMOTE_CHUNK + 65536)
     }
-    None => StreamStartAction::Reject("whole runtime not initialized")
+    None => StreamStartAction::Reject("whole runtime not initialized", None)
   }
 }
 

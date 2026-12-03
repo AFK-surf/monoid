@@ -82,7 +82,7 @@ test("within a station: files and folders copied, what is there already kept bes
   const asked = transfers.start(spec({ from: { station: null, root: s.root, path: "src", names: ["a.txt"] }, to: { root: s.root, path: "dst" } }));
   await transfers.idle();
   assert.equal(transfers.get(asked.id)!.state, "failed");
-  assert.match(transfers.get(asked.id)!.error!, /already/);
+  assert.deepEqual(transfers.get(asked.id)!.errorCode, { key: "station.refused.drive.nameTaken", args: { name: "a.txt" } });
 });
 
 for (const alias of [false, true]) test(`replacing a local source through ${alias ? "an aliased" : "the same"} root keeps the source`, async () => {
@@ -183,7 +183,8 @@ for (const remote of [false, true]) for (const move of [false, true]) test(`a ${
       destinationOld: existsSync(join(b.root, "dst", "project", "old.txt")),
       destinationShown: existsSync(join(b.root, "dst", "project", "deep", "shown.txt")),
     }, { state: "failed", sourceShown: true, sourceUnseen: true, destinationOld: true, destinationShown: false });
-    assert.match(transfers.get(t.id)!.error!, /project\/deep.*too many entries/);
+    assert.match(transfers.get(t.id)!.error!, /project\/deep/);
+    if (!remote) assert.deepEqual(transfers.get(t.id)!.errorCode, { key: "station.refused.drive.tooManyEntries", args: { path: "project/deep" } });
     assert.deepEqual(transfers.get(t.id)!.items, [], "a partial walk is not kept for retry");
     a.drive.list = list;
     transfers.retry("a@x", t.id);
@@ -339,6 +340,8 @@ test("a grant: this station's own signature, its workspace, not expired, only wh
       await p;
     } catch (e) {
       assert.ok(e instanceof Refused);
+      // (beside the words the other station reads the drive's code from)
+      assert.deepEqual((e as Refused).code, { key: `station.drive.${(e as Error).message.split(":")[0]}` });
       return (e as Error).message.split(":")[0];
     }
     return "ok";

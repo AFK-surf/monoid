@@ -16,6 +16,7 @@ import type { Inner, Progress } from "./core.ts";
 import { handlers } from "./core/execute.ts";
 import { deviceApp, deviceName } from "./prefs.ts";
 import { CoreError, asCoreError } from "./error.ts";
+import { noRoute } from "./notice-code.ts";
 import { t } from "./i18n.ts";
 import { relativeTime } from "./format.ts";
 import { encode } from "./ops.ts";
@@ -641,7 +642,7 @@ type Outcome = { ended: string | null; gone?: true } | { reopen: true } | { drop
 /// 503 not now (no grant, the capture failed), 403 not this member's.
 function verdict(error: CoreError, outdated: boolean): { phase: string; message: string } | null {
   if (error.status === 404) {
-    if (outdated || error.message.startsWith("no route ")) return { phase: "outdated", message: t("core-views.screen.outdated") };
+    if (outdated || noRoute(error)) return { phase: "outdated", message: t("core-views.screen.outdated") };
     return { phase: "gone", message: t("core-views.screen.gone") };
   }
   if (error.status === 401 || error.status === 403 || error.status === 501 || error.status === 503) return { phase: "denied", message: error.message || t("core-views.screen.denied") };

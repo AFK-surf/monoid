@@ -16,8 +16,10 @@ import { AirPlayCredentialStore } from "../src/devices/airplay/credentials.ts";
 import { AirPlayPairingManager, commitAirPlayRebind, commitDeviceAdd } from "../src/devices/airplay/pairing.ts";
 import { AirPlayControlServer, sendAirPlayAction, sendAirPlayAudio } from "../src/devices/airplay/server.ts";
 import { AirPlayError, type AirPlayAdapter, type AirPlayControlAction, type AirPlayCredentials, type AirPlayProtocol } from "../src/devices/airplay/types.ts";
+import { errorCodeOf } from "../src/ops/notice-code.ts";
 import { PyAtvAdapter, airplayWorkerScript } from "../src/devices/airplay/worker.ts";
-import { DeviceRegistry } from "../src/devices/registry.ts";
+import { DEVICES_MAX, DeviceRegistry, refusedOf } from "../src/devices/registry.ts";
+import { ownerOrManagersOnly } from "../src/devices/module.ts";
 import { reachDevice } from "../src/devices/connect.ts";
 import { reachedAt } from "../src/devices/tool.ts";
 import { Forwards } from "../src/mesh/peer-forward.ts";
@@ -64,20 +66,48 @@ function talk(port: number, line: string): Promise<string> {
   });
 }
 
+const codeOf = (made: unknown) => (refusedOf(made) ? made.code : undefined);
+
+test("a station that holds its most devices refuses another with the limit's code", () => {
+  const registry = new DeviceRegistry(new DatabaseSync(":memory:"));
+  for (let i = 0; i < DEVICES_MAX; i++) assert.ok(!refusedOf(registry.add("ws", PAT, { name: `d${i}`, kind: "adb", target: `S${i}` }, i)));
+  assert.deepEqual(codeOf(registry.add("ws", PAT, { name: "one more", kind: "adb", target: "SX" }, 1)), { key: "station.refused.device.limit", args: { limit: DEVICES_MAX } });
+});
+
+test("only a device's owner or a workspace's owner or admin takes it off or re-pairs it, refused with a code in the asker's language", () => {
+  const d = { owner: "pat" };
+  assert.equal(ownerOrManagersOnly("en", { sub: "pat", role: "member" }, d), null);
+  assert.equal(ownerOrManagersOnly("en", { sub: "sam", role: "admin" }, d), null);
+  const refused = ownerOrManagersOnly("en", { sub: "sam", role: "member" }, d)!;
+  assert.equal(refused.status, 403);
+  const body = JSON.parse(refused.body.toString());
+  assert.deepEqual(body.errorCode, { key: "station.refused.device.ownerOrManagers" });
+  assert.equal(body.error, "Only the device's owner, or workspace owners and admins, can do this; ask one of them");
+});
+
+test("a device a person's details refuse says which of its details with a code", () => {
+  const registry = new DeviceRegistry(new DatabaseSync(":memory:"));
+  assert.deepEqual(codeOf(registry.add("ws", PAT, { name: "   ", kind: "adb", target: "S" }, 1)), { key: "station.refused.device.nameInvalid" });
+  assert.deepEqual(codeOf(registry.add("ws", PAT, { name: "x", kind: "adb", target: "has space" }, 1)), { key: "station.refused.device.targetInvalid" });
+  assert.deepEqual(codeOf(registry.add("ws", PAT, { name: "x", kind: "tcp", target: "host:70000" }, 1)), { key: "station.refused.device.tcpPort" });
+  assert.deepEqual(codeOf(registry.add("ws", PAT, { name: "x", kind: "airplay", target: "bad/host" }, 1)), { key: "station.refused.device.airplayTarget" });
+  assert.deepEqual(codeOf(registry.add("ws", PAT, { name: "x", kind: "android_tv", target: "bad/host" }, 1)), { key: "station.refused.device.androidTvTarget" });
+});
+
 test("a device is kept by its station, its adder's, as what it is reached at", () => {
   const registry = new DeviceRegistry(new DatabaseSync(":memory:"));
   const made = registry.add("ws", PAT, { name: "cam", kind: "tcp", target: "192.168.1.20:554" }, 100);
-  assert.ok(typeof made !== "string");
+  assert.ok(!refusedOf(made));
   assert.equal(made.owner, "pat");
   assert.equal(made.owner_email, "pat@example.com");
   assert.match(made.id, /^[0-9a-f]{16}$/);
-  assert.match(registry.add("ws", PAT, { name: "CAM", kind: "tcp", target: "10.0.0.1:80" }, 101) as string, /named CAM is attached here already/);
-  assert.match(registry.add("ws", PAT, { name: "x", kind: "tcp", target: "nohost" }, 101) as string, /host:port/);
-  assert.match(registry.add("ws", PAT, { name: "x", kind: "usb", target: "a" }, 101) as string, /kind: adb, tcp, serial, airplay or android_tv/);
-  assert.match(registry.add("ws", PAT, { name: "x", kind: "serial", target: "ttyUSB0" }, 101) as string, /its path/);
-  assert.match(registry.add("ws", PAT, { name: "x", kind: "serial", target: "/dev/ttyUSB0", baud: 7 }, 101) as string, /baud/);
-  assert.ok(typeof registry.add("ws", PAT, { name: "board", kind: "serial", target: "/dev/ttyUSB0", baud: 9600 }, 101) !== "string");
-  assert.ok(typeof registry.add("ws", PAT, { name: "pixel", kind: "adb", target: "R5CT1234" }, 102) !== "string");
+  assert.deepEqual(codeOf(registry.add("ws", PAT, { name: "CAM", kind: "tcp", target: "10.0.0.1:80" }, 101)), { key: "station.refused.device.nameTaken", args: { name: "CAM" } });
+  assert.deepEqual(codeOf(registry.add("ws", PAT, { name: "x", kind: "tcp", target: "nohost" }, 101)), { key: "station.refused.device.tcpTarget" });
+  assert.deepEqual(codeOf(registry.add("ws", PAT, { name: "x", kind: "usb", target: "a" }, 101)), { key: "station.refused.device.badDetails" });
+  assert.deepEqual(codeOf(registry.add("ws", PAT, { name: "x", kind: "serial", target: "ttyUSB0" }, 101)), { key: "station.refused.device.serialTarget" });
+  assert.deepEqual(codeOf(registry.add("ws", PAT, { name: "x", kind: "serial", target: "/dev/ttyUSB0", baud: 7 }, 101)), { key: "station.refused.device.badDetails" });
+  assert.ok(!refusedOf(registry.add("ws", PAT, { name: "board", kind: "serial", target: "/dev/ttyUSB0", baud: 9600 }, 101)));
+  assert.ok(!refusedOf(registry.add("ws", PAT, { name: "pixel", kind: "adb", target: "R5CT1234" }, 102)));
   assert.deepEqual(registry.of("ws").map((d) => d.name), ["cam", "board", "pixel"]);
   assert.deepEqual(registry.of("other"), []);
   assert.equal(registry.get("other", made.id), null);
@@ -101,7 +131,7 @@ test("a device on another station: forwarded to a port here, its bytes carried t
   const thereCloud = cloudOf(there.id(), "Studio", roster);
   const registry = new DeviceRegistry(new DatabaseSync(":memory:"));
   const d = registry.add("ws", PAT, { name: "cam", kind: "tcp", target: `127.0.0.1:${cam.port}` }, 1);
-  assert.ok(typeof d !== "string");
+  assert.ok(!refusedOf(d));
   const asked: string[] = [];
   void (async () => {
     for (;;) {
@@ -239,17 +269,17 @@ test("airplay: device validation, updateMeta, and reachedAt formatting", () => {
     protocols: ["airplay", "companion"],
     paired: true,
   }, 100);
-  assert.ok(typeof ok !== "string");
+  assert.ok(!refusedOf(ok));
   assert.equal(ok.model, "Apple TV 4K");
   assert.deepEqual(ok.protocols, ["airplay", "companion"]);
   assert.equal(ok.paired, true);
   // Reject invalid airplay targets, duplicate protocols, and bad paired type.
-  assert.match(registry.add("ws", PAT, { name: "bad1", kind: "airplay", target: "bad host/path" }, 101) as string, /target/);
-  assert.match(registry.add("ws", PAT, { name: "bad2", kind: "airplay", target: "192.168.1.50", protocols: ["airplay", "airplay"] }, 101) as string, /protocols/);
-  assert.match(registry.add("ws", PAT, { name: "bad3", kind: "airplay", target: "192.168.1.50", paired: "yes" }, 101) as string, /paired/);
+  assert.deepEqual(codeOf(registry.add("ws", PAT, { name: "bad1", kind: "airplay", target: "bad host/path" }, 101)), { key: "station.refused.device.targetInvalid" });
+  assert.deepEqual(codeOf(registry.add("ws", PAT, { name: "bad2", kind: "airplay", target: "192.168.1.50", protocols: ["airplay", "airplay"] }, 101)), { key: "station.refused.device.badDetails" });
+  assert.deepEqual(codeOf(registry.add("ws", PAT, { name: "bad3", kind: "airplay", target: "192.168.1.50", paired: "yes" }, 101)), { key: "station.refused.device.badDetails" });
   // updateMeta persists new protocols/paired state.
   const updated = registry.updateMeta("ws", ok.id, { protocols: ["airplay", "companion", "raop"], paired: true });
-  assert.ok(updated !== null && typeof updated !== "string");
+  assert.ok(updated !== null && !refusedOf(updated));
   assert.deepEqual(registry.get("ws", ok.id)?.protocols, ["airplay", "companion", "raop"]);
   // reachedAt mentions device_control and /action endpoint.
   const guide = reachedAt({ name: "Living Room TV", kind: "airplay", target: "AA:BB:CC:DD:EE:FF" }, 4123);
@@ -347,7 +377,10 @@ test("airplay pairing: multi-protocol PIN flow, skip, cancel, TTL expiry, no-pai
     const cancelsBeforeTtl = fake.cancelled.length;
     await new Promise((r) => setTimeout(r, 150));
     assert.equal(fake.cancelled.length, cancelsBeforeTtl + 1);
-    await assert.rejects(mgr.finish("ws", t1.pairId, { pin: "1234" }), /not found or expired/);
+    await assert.rejects(
+      mgr.finish("ws", t1.pairId, { pin: "1234" }),
+      (e: unknown) => e instanceof AirPlayError && e.code === "invalid_pair_id" && errorCodeOf(e)?.key === "station.refused.device.pairSessionLost",
+    );
   } finally {
     await mgr.close();
   }
@@ -368,7 +401,7 @@ test("airplay over cross-station mesh: zero-port Duplex control server, all stan
   const thereCloud = cloudOf(there.id(), "LivingRoomHost", roster);
   const registry = new DeviceRegistry(new DatabaseSync(":memory:"));
   const dev = registry.add("ws", PAT, { name: "AppleTV", kind: "airplay", target: "AA:BB:CC:DD:EE:FF", model: "Apple TV 4K", protocols: ["airplay", "companion", "raop"], paired: true }, 1);
-  assert.ok(typeof dev !== "string");
+  assert.ok(!refusedOf(dev));
   await credStore.set("ws", dev.id, { airplay: "secret-ap", companion: "secret-cp" });
 
   void (async () => {
@@ -635,7 +668,7 @@ test("airplay regression #1 & #2: duplicate name preserves pairId for retry; reb
   try {
     // Existing device occupies name "Living Room".
     const existing = registry.add("ws", PAT, { name: "Living Room", kind: "tcp", target: "10.0.0.1:80" }, 10);
-    assert.ok(typeof existing !== "string");
+    assert.ok(!refusedOf(existing));
 
     // Complete pairing for Apple TV.
     const started = await pairing.start({ ws: "ws", identifier: "AA:BB:CC:DD:EE:FF", address: "192.168.1.50", model: "Apple TV 4K", protocols: ["airplay"] });
@@ -647,6 +680,7 @@ test("airplay regression #1 & #2: duplicate name preserves pairId for retry; reb
     const dup = await commitDeviceAdd(registry, pairing, credStore, "ws", PAT, { name: "Living Room", kind: "airplay", target: "AA:BB:CC:DD:EE:FF", pairId: started.pairId }, 11);
     assert.equal(dup.ok, false);
     assert.equal(dup.status, 422);
+    assert.deepEqual(dup.errorCode, { key: "station.refused.device.nameTaken", args: { name: "Living Room" } });
 
     // Retry with a different name reuses the same pairId and succeeds.
     const added = await commitDeviceAdd(registry, pairing, credStore, "ws", PAT, { name: "Living Room TV", kind: "airplay", target: "AA:BB:CC:DD:EE:FF", pairId: started.pairId }, 12);
@@ -662,7 +696,7 @@ test("airplay regression #1 & #2: duplicate name preserves pairId for retry; reb
     const wrongRebind = await commitAirPlayRebind(registry, pairing, credStore, "ws", added.device.id, wrongStart.pairId);
     assert.equal(wrongRebind.ok, false);
     assert.equal(wrongRebind.status, 422);
-    assert.match(wrongRebind.message, /does not match/);
+    assert.deepEqual(wrongRebind.errorCode, { key: "station.refused.device.pairMismatch", args: { pairing: "11:22:33:44:55:66", device: "AA:BB:CC:DD:EE:FF" } });
     assert.deepEqual(await credStore.get("ws", added.device.id), { airplay: "cred-airplay-secret" });
 
     // Rebind #2b: skipping all protocols (empty credentials) is rejected with 422 and keeps old creds intact.
@@ -672,7 +706,7 @@ test("airplay regression #1 & #2: duplicate name preserves pairId for retry; reb
     const emptyRebind = await commitAirPlayRebind(registry, pairing, credStore, "ws", added.device.id, skipStart.pairId);
     assert.equal(emptyRebind.ok, false);
     assert.equal(emptyRebind.status, 422);
-    assert.match(emptyRebind.message, /no credentials/);
+    assert.deepEqual(emptyRebind.errorCode, { key: "station.refused.device.pairNoCredentials" });
     assert.deepEqual(await credStore.get("ws", added.device.id), { airplay: "cred-airplay-secret" });
     assert.equal(registry.get("ws", added.device.id)?.paired, true);
 

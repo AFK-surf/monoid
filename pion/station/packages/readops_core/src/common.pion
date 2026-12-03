@@ -12,15 +12,73 @@ import "locate"
 import "sql_db"
 
 /// Unified error type for all `readops_*` operations.
-/// `Refused(status, message)` maps 1:1 to MB `suberror Refused(Int, String)`.
+/// `Refused(status, message)` maps 1:1 to MB `suberror Refused(Int, String)`. `RefusedCoded(status, message, code)`:
+/// one with its station code (`{key, args?}`, plan §8.2) beside its words, sent on as `errorCode`.
 pub enum ReadError {
   Refused(Int, String)
+  RefusedCoded(Int, String, base_codec::Json)
   Sql(sql_db::SqlError)
   App(String)
 }
 
 pub fn refused(status : Int, message : String) -> ReadError {
   ReadError::Refused(status, message)
+}
+
+/// A refusal with its code: `key` with `args` (in the order of its en placeholders) beside `message`. A reader has
+/// no catalog: its words are the English its site gives, and a client says the code in its reader's language.
+pub fn refused_coded(status : Int, message : String, key : String, args : Array[(String, base_codec::Json)] = []) -> ReadError {
+  ReadError::RefusedCoded(status, message, refusal_code(key, args))
+}
+
+/// A refusal no person causes with a current app (tier C): `cause` (English) beside the generic code of `status`.
+pub fn refused_generic(status : Int, cause : String) -> ReadError {
+  ReadError::RefusedCoded(status, cause, generic_refusal_code(status))
+}
+
+/// `{key, args?}` (args left out when none).
+pub fn refusal_code(key : String, args : Array[(String, base_codec::Json)] = []) -> base_codec::Json {
+  if args.length() == 0 {
+    base_codec::json_obj([("key", base_codec::json_str(key))])
+  } else {
+    base_codec::json_obj([("key", base_codec::json_str(key)), ("args", base_codec::json_obj(args))])
+  }
+}
+
+/// The generic refusal code of an answer's status (plan §8.4): the reader's copy of station-main
+/// `station_api::generic_code` and Node `genericCode` (a reader cannot depend on station-main; a station_whole test
+/// holds the two equal).
+pub fn generic_refusal_code(status : Int) -> base_codec::Json {
+  let name = if status == 401 || status == 403 {
+    "forbidden"
+  } else if status == 404 || status == 410 {
+    "notFound"
+  } else if status == 409 || status == 412 {
+    "conflict"
+  } else if status == 413 {
+    "tooLarge"
+  } else if status == 408 || status == 429 || status == 503 {
+    "busy"
+  } else if status == 501 {
+    "notImplemented"
+  } else if status >= 500 {
+    "failed"
+  } else {
+    "badRequest"
+  }
+  if name == "tooLarge" || name == "notImplemented" {
+    refusal_code("station.refused." + name)
+  } else {
+    refusal_code("station.refused." + name, args=[("status", base_codec::json_int(status))])
+  }
+}
+
+/// A refusal's code, when it has one (None: not a refusal, or one without a code).
+pub fn read_error_code(e : ReadError) -> Option[base_codec::Json] {
+  match e {
+    ReadError::RefusedCoded(_, _, c) => Some(c)
+    _ => None
+  }
 }
 
 pub fn map_sql_err(e : sql_db::SqlError) -> ReadError {
@@ -38,6 +96,7 @@ pub fn map_step_err(e : builders_core::StepError) -> ReadError {
 pub fn read_error_message(e : ReadError) -> String {
   match e {
     ReadError::Refused(_, m) => m
+    ReadError::RefusedCoded(_, m, _) => m
     ReadError::Sql(se) => se.message
     ReadError::App(m) => m
   }

@@ -523,13 +523,15 @@ class Control {
   readonly stream: IrohStream;
   readonly lines: Lines;
   readonly #refusal: MeshEnv["refusal"];
+  readonly #credentialRefused: MeshEnv["credentialRefused"];
   readonly #says: MeshEnv["says"];
   answers = 0;
   #waiting: Deferred.Deferred<void>[] = [];
-  constructor(stream: IrohStream, env: Pick<MeshEnv, "refusal" | "says">) {
+  constructor(stream: IrohStream, env: Pick<MeshEnv, "refusal" | "credentialRefused" | "says">) {
     this.stream = stream;
     this.lines = new Lines(stream);
     this.#refusal = env.refusal;
+    this.#credentialRefused = env.credentialRefused;
     this.#says = env.says;
   }
 
@@ -563,7 +565,8 @@ class Control {
           named.add(other);
           return yield* Effect.fail(other);
         }
-        return yield* Effect.fail(new CoreError("credential_refused", t("core-logic.mesh.credential_refused_why", { reason })));
+        // (never named, whatever words its user gives it: a fresh credential is asked for next)
+        return yield* Effect.fail(this.#credentialRefused?.(answer, reason) ?? new CoreError("credential_refused", t("core-logic.mesh.credential_refused_why", { reason })));
       }
       return answer;
     });
@@ -1119,6 +1122,9 @@ export type MeshEnv = {
   /// it gave, where it refuses for something else than the credential (the still.fail core's: a workspace's lock,
   /// station/mesh-wire.ts); none, or null: the credential refused (`credential_refused`).
   refusal?: (answer: J, reason: string) => CoreError | null;
+  /// The credential's refusal as its user words it (a station's code in this device's language: station/mesh-wire.ts);
+  /// never named, so the next link asks for a fresh credential. None: `credential_refused` with the station's reason.
+  credentialRefused?: (answer: J, reason: string) => CoreError;
 };
 
 /// The links are kept by station address (`"<workspace>/<station>"`, `endpointId`; a bare station id stands for

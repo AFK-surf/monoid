@@ -12,6 +12,8 @@
 // arguments), the same in every ask of it.
 // A station from before told steps answers the request with its result, as it did: the asker takes that as the end.
 import { Refused } from "../mesh/bus.ts";
+import { Said } from "../ops/i18n.ts";
+import { type NoticeCode, code, render, validCode } from "../ops/notice-code.ts";
 import type { Fibers } from "../ops/fibers.ts";
 import { log } from "../ops/log.ts";
 import { RETRY_MOST_MS, RETRY_MS } from "../replica/retire.ts";
@@ -39,7 +41,7 @@ type Waiter = {
   silent: () => void; heard: number; asking: boolean; over: boolean;
 };
 
-type Step = { state: "running" } | { state: "ended"; result?: Json; error?: string };
+type Step = { state: "running" } | { state: "ended"; result?: Json; error?: string; errorCode?: NoticeCode };
 
 export type ToldDeps = {
   fibers: Fibers;
@@ -121,7 +123,8 @@ export class Told {
     if (w === undefined || w.over) return { ok: true };
     w.heard = this.#d.fibers.now();
     if (request.ended === true) {
-      if (typeof request.error === "string") w.reject(new Refused(request.error));
+      // (its code beside it where it is the station's own words: none, a station from before codes, its words quoted)
+      if (typeof request.error === "string") w.reject(new Refused(request.error, validCode(request.errorCode) ? request.errorCode : undefined, true));
       else w.resolve(request.result ?? null);
       return { ok: true };
     }
@@ -153,10 +156,10 @@ export class Told {
     const was = this.#steps.get(at);
     if (was?.state === "running") return { under: true, told: key };
     if (was?.state === "ended") {
-      if (was.error !== undefined) throw new Refused(was.error);
+      if (was.error !== undefined) throw new Refused(was.error, was.errorCode);
       return was.result ?? null;
     }
-    if (this.#closed) throw new Refused("this station is stopping: ask again in a moment");
+    if (this.#closed) throw new Refused(render(code("station.refused.station.stopping")), code("station.refused.station.stopping"));
     this.#steps.set(at, { state: "running" });
     const letGo = this.#d.hold?.() ?? (() => {});
     let told: Json = null;
@@ -169,11 +172,12 @@ export class Told {
     });
     this.#stops.add(beat);
     const ran = (async () => {
-      let end: { result?: Json; error?: string };
+      let end: { result?: Json; error?: string; errorCode?: NoticeCode };
       try {
         end = { result: await work((p) => void (told = p)) };
       } catch (e) {
-        end = { error: (e as Error)?.message ?? String(e) };
+        const c = e instanceof Said || e instanceof Refused ? e.code : undefined;
+        end = { error: (e as Error)?.message ?? String(e), ...(c !== undefined ? { errorCode: c } : {}) };
       } finally {
         beat();
         this.#stops.delete(beat);

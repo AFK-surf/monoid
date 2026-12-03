@@ -92,7 +92,17 @@ test "memory edit: skill files edited, links, private files, missing skills and 
   wms_assert(wme_status(mem_edit_with(cfg, fs.as_ops(), "ws-1", wme_body("skills/release/SKILL.md", "---\nname: release\ndescription: d\n---\n", None))) == 200, "SKILL.md")
   wms_assert(wme_status(mem_edit_with(cfg, fs.as_ops(), "ws-1", wme_body("skills/release/checklist.md", "- tag\n", Some("")))) == 200, "reference")
   wms_assert(wme_has(fs, "/d-edit/agent/skills/release/checklist.md", "- tag\n"), "reference written")
-  wms_assert(wme_status(mem_edit_with(cfg, fs.as_ops(), "ws-1", wme_body("skills/nothing/SKILL.md", "x", None))) == 404, "missing skill 404")
+  match mem_edit_with(cfg, fs.as_ops(), "ws-1", wme_body("skills/nothing/SKILL.md", "x", None), lang=station_api::Lang::Ja) {
+    Ok(_) => panic("missing skill written")
+    Err(e) => {
+      // (Node's bytes: uncoded, its English alone as before codes, in every language, which the generated pure-Pion
+      // app tells it by; code it after the next pion/app regen)
+      let resp = station_api::api_error_response(e)
+      wms_assert(resp.status == 404, "missing skill 404")
+      let want = "{\"error\":\"no such skill\"}"
+      wms_assert(resp.body.to_string() == want, "missing skill body: " + resp.body.to_string())
+    }
+  }
   let bad = ["PROJECTS.jsonl", "skills/release/run.sh", "skills/release/deep/a.md", "skills/.hidden/SKILL.md", "skills/../MEMORY.md", "skills/release/SKILL.conflict-ccvm.md", "skills/stillfail-chats/SKILL.md", "../MEMORY.md", "/etc/passwd"]
   for i in 0..<bad.length() {
     wms_assert(!mem_editable_path(bad[i]), "not editable: " + bad[i])
@@ -130,7 +140,7 @@ test "memory edit: PUT /memory goes to the hook with the viewer's workspace; rea
     Ok(_) => panic("unhooked must fail")
   }
   let asked : Array[String] = []
-  hooks.on_memory_edit = Some(fn(ws : String, b : base_codec::Json) -> Result[base_codec::Json, station_api::ApiError] {
+  hooks.on_memory_edit = Some(fn(ws : String, b : base_codec::Json, _lang : station_api::Lang) -> Result[base_codec::Json, station_api::ApiError] {
     asked.push(ws + ":" + station_common::json_str_field(b, "path").unwrap_or(""))
     Ok(base_codec::json_obj([("ok", base_codec::json_bool(true))]))
   })

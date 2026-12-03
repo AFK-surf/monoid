@@ -7,6 +7,18 @@ import "mesh_wire"
 
 pub let MAX_OWN_RELAYS : Int = 4
 
+/// Why a ways or station-mark change is refused (Node `WaysRefusal` / `MarkRefusal`): the catalog `key` and `args` (in the
+/// key's placeholder order) of what a person causes, with the HTTP `status` it answers; the route words it in their language.
+pub struct MeshRefusal {
+  pub status : Int
+  pub key : String
+  pub args : Array[(String, base_codec::Json)]
+}
+
+fn mesh_refusal(status : Int, key : String) -> MeshRefusal {
+  MeshRefusal::{ status: status, key: key, args: [] }
+}
+
 pub struct OwnRelay {
   pub url : String
   pub by : Option[String]
@@ -524,19 +536,19 @@ pub fn WaysStore::set_relays(
   raws : Array[String],
   by : Option[String],
   now_ms : Int64,
-) -> Result[WaysRecord, String] {
+) -> Result[WaysRecord, MeshRefusal] {
   let urls : Array[String] = []
   for i in 0..<raws.length() {
     let url = match validate_relay_url(raws[i], insecure=self.insecure) {
       Some(u) => u
-      None => return Err("not a relay's URL: https://host[:port][/path], with no account, query or fragment")
+      None => return Err(mesh_refusal(400, "station.refused.relay.badUrl"))
     }
     if !station_common::str_array_contains(self.stillfail_relays, url) && !station_common::str_array_contains(urls, url) {
       urls.push(url)
     }
   }
   if urls.length() > MAX_OWN_RELAYS {
-    return Err("a workspace has at most 4 relays of its own")
+    return Err(MeshRefusal::{ status: 400, key: "station.refused.relay.tooMany", args: [("limit", base_codec::json_int(MAX_OWN_RELAYS))] })
   }
   let was = self.view(ws)
   let next_relays : Array[OwnRelay] = []
@@ -578,7 +590,7 @@ pub fn WaysStore::set_way(
   way : String,
   enabled : Bool,
   now_ms : Int64,
-) -> Result[WaysRecord, String] {
+) -> Result[WaysRecord, MeshRefusal] {
   let was = self.view(ws)
   let all : Array[String] = []
   for i in 0..<self.stillfail_relays.length() {
@@ -598,7 +610,7 @@ pub fn WaysStore::set_way(
     }
   }
   if !is_kind && (matched_relay is None) {
-    return Err("no such way: a registered relay, or ours, lan, tailnet, direct")
+    return Err(mesh_refusal(400, "station.refused.relay.noSuchWay"))
   }
   let id = matched_relay.unwrap_or(way)
   let next_off : Array[String] = []
@@ -627,7 +639,7 @@ pub fn WaysStore::set_way(
     }
   }
   if all_off {
-    return Err("the last relay stays on: the web app and a device new to the workspace reach its stations by relays alone")
+    return Err(mesh_refusal(409, "station.refused.relay.lastOn"))
   }
   let at = if now_ms > was.at { now_ms } else { was.at + 1.to_int64() }
   let rec = WaysRecord::{ relays: was.relays, off: next_off, at: at, station: self.station_id }

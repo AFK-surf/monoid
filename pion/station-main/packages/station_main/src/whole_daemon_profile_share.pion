@@ -1103,7 +1103,7 @@ pub fn profile_share_handle_live_op(
     let auto_ok = station_common::json_bool_field(body, "ok").unwrap_or(false)
     share_auto_peers.set(params[0], auto_ok)
     if !pshare_persist_auto_peer(fs, ctx.data, params[0], auto_ok) {
-      return Some(Err(station_api::ApiError::new(500, "failed to persist autoChats state")))
+      return Some(Err(station_api::ApiError::generic(500, "failed to persist autoChats state")))
     }
     return Some(Ok(base_codec::json_obj([("ok", base_codec::json_bool(true))])))
   }

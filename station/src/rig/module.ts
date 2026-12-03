@@ -15,6 +15,7 @@ import { pendingLock } from "../cloud/presence.ts";
 import { writePrivateSoon } from "../ops/files.ts";
 import { Refused, type PeerBus } from "../mesh/bus.ts";
 import { Fibers } from "../ops/fibers.ts";
+import { code, errorCodeOf, genericCode, render } from "../ops/notice-code.ts";
 import { log } from "../ops/log.ts";
 import { CommandLog } from "./log.ts";
 import { type Ended, Refusal, RigGrants, type RigWs, type Self } from "./grants.ts";
@@ -278,7 +279,7 @@ export class Rig {
   #heard(peer: string, request: Json, workspace: string): Json {
     const method = typeof request?.method === "string" ? request.method : "";
     const self = this.selfFor(workspace);
-    if (self === null) throw new Refused("this rig is of another workspace");
+    if (self === null) throw new Refused("this rig is of another workspace", genericCode(422));
     try {
       switch (method) {
         case "rig.describe":
@@ -311,7 +312,10 @@ export class Rig {
             ? this.#d.join(s.body.token, self.person, s.body.lock, s.body.ws)
             : joinWorkspace(this.#d.data, s.body.token, s.body.lock, { cloud: this.#d.cloud, rig: self.person, expectedWorkspace: s.body.ws });
           return runJoin.then((joined) => {
-            if (joined.workspace !== s.body.ws) throw new Refused(`enrollment token is for workspace ${joined.workspace}, not ${s.body.ws}`);
+            if (joined.workspace !== s.body.ws) {
+              const c = code("station.refused.rig.tokenOtherWorkspace", { workspace: joined.workspace, expected: s.body.ws });
+              throw new Refused(render(c), c);
+            }
             this.#d.cloud.reload(true);
             return { ok: true, workspace: joined.workspace, workspace_name: joined.workspace_name, name: joined.name };
           });
@@ -324,10 +328,10 @@ export class Rig {
           return this.commands.last(limit, workspace, singleRig).then((commands) => ({ commands: commands as unknown as Json }));
         }
         default:
-          throw new Refused(`unknown method ${method}`);
+          throw new Refused(`unknown method ${method}`, genericCode(422));
       }
     } catch (error) {
-      if (error instanceof Refusal) throw new Refused(error.message);
+      if (error instanceof Refusal) throw new Refused(error.message, errorCodeOf(error));
       throw error;
     }
   }

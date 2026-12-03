@@ -76,6 +76,11 @@ function mergeNow(entries: unknown[], source?: (seq: number, entry: object) => v
       out.attachments = edit.attachments === undefined ? [] : edit.attachments;
       out.quotes = edit.quotes === undefined ? [] : edit.quotes;
       if (textChanged) out.editedAt = edit.at === undefined ? null : edit.at;
+      // (a code is of the words it came with: new words say their own, or none)
+      if (textChanged && out.noticeCode !== undefined) {
+        if (isObject(edit.noticeCode)) out.noticeCode = edit.noticeCode;
+        else delete out.noticeCode;
+      }
     }
     const shared = sharedValue(out);
     editedBy.set(entry, { edits, message: shared, heard });
@@ -128,6 +133,8 @@ function messageOf(n: number, entry: Record<string, unknown>): Record<string, un
   if (isObject(entry.letter)) message.letter = entry.letter;
   // The station's notice that a chat's run changed: how it ran and runs (run-change.ts).
   if (isObject(entry.change)) message.change = entry.change;
+  // The station's code of its own notice, said in the viewer's language (notice-code.ts): never sent on (views.ts).
+  if (isObject(entry.noticeCode)) message.noticeCode = entry.noticeCode;
   const shared = sharedValue(message);
   made.set(entry, shared);
   return shared;

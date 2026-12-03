@@ -1,0 +1,305 @@
+// The codes the vault's decisions, the replica's peer answers, the store's phases and uploads send beside their words
+// (`errorCode`): a person's refusal in the requester's language with its key, a protocol refusal generic by status.
+
+import "base_codec"
+import "lock"
+import "station_api"
+import "station_mesh"
+import "station_ops"
+
+fn rc_key(e : station_api::ApiError) -> String {
+  match e.code {
+    Some(c) => station_common::json_str_field(c, "key").unwrap_or("")
+    None => ""
+  }
+}
+
+fn rc_same(a : Option[base_codec::Json], b : base_codec::Json) -> Bool {
+  match a {
+    Some(j) => base_codec::json_stringify(j) == base_codec::json_stringify(b)
+    None => false
+  }
+}
+
+fn rc_body(e : station_api::ApiError) -> base_codec::Json {
+  match base_codec::json_parse(station_api::api_error_response(e).body.to_string()) {
+    base_codec::JsonParseResult::Ok(j) => j
+    _ => panic("an answer that does not parse")
+  }
+}
+
+test "a vault decision's refusal is worded in the requester's language with its code" {
+  let (_, _, api, _, _, hooks, _) = make_mem_whole_api_fixture_full()
+  let ws = "ws-main"
+  let alice = make_test_viewer("alice@example.com", "u-alice", ws, true, "owner")
+  let req = make_test_api_req_as("POST", "/vault/grants", alice)
+  let lang = req.lang.to_ops()
+
+  // No lock pinned: tier B `vault.needsLock`, the body's own `code` kept.
+  hooks.lock_of = None
+  match (api.admin.host.call)("vault.grants.post", req, [], base_codec::json_obj([])) {
+    Err(e) => {
+      assert(e.status == 409)
+      let body = rc_body(e)
+      assert(station_common::json_str_field(body, "code") == Some("vault_needs_lock"))
+      assert(station_common::json_str_field(body, "error") == Some(station_ops::tr(lang, "station.refused.vault.needsLock")))
+      assert(rc_same(base_codec::json_get(body, "errorCode"), station_ops::notice_code("station.refused.vault.needsLock")))
+    }
+    Ok(_) => panic("a decision without a lock must be refused")
+  }
+
+  // A request that is not there: tier B `request.gone`, its words the English an older core matches
+  // (`station_ops::old_core_english`) in every language.
+  let empty_lock = lock::LockState::{
+    ws: ws,
+    seq: 1.0,
+    head: "h1",
+    genesis: "g1",
+    origins: [],
+    rp_id: "",
+    cloud_keys: form::Json::Null,
+    members: form::OrderedMap::new(),
+    devices: form::OrderedMap::new(),
+    extra_devices: [],
+    sign_keys: form::OrderedMap::new(),
+    passkeys: form::OrderedMap::new(),
+    signed: form::OrderedMap::new(),
+    stations: form::OrderedMap::new(),
+    gateways: form::OrderedMap::new(),
+    persons: form::OrderedMap::new(),
+    disabled: false,
+    moved: None,
+  }
+  hooks.lock_of = Some(fn(w : String) -> Option[lock::LockState] { if w == ws { Some(empty_lock) } else { None } })
+  match (api.admin.host.call)("vault.grants.post", req, [], base_codec::json_obj([("request", base_codec::json_str("r-none"))])) {
+    Err(e) => {
+      assert(e.status == 409)
+      assert(rc_key(e) == "station.refused.request.gone")
+      assert(e.message == "no such request")
+      assert(station_common::json_str_field(rc_body(e), "code") == Some("vault_refused"))
+    }
+    Ok(_) => panic("a decision on no request must be refused")
+  }
+
+  // Not a JSON object: tier C, its cause kept beside the generic code.
+  match (api.admin.host.call)("vault.grants.post", req, [], base_codec::json_str("x")) {
+    Err(e) => {
+      assert(e.status == 400)
+      assert(e.message == "a decision, as JSON")
+      assert(base_codec::json_stringify(rc_body(e)) == base_codec::json_stringify(base_codec::json_obj([
+        ("error", base_codec::json_str("a decision, as JSON")),
+        ("errorCode", station_api::generic_code(400)),
+        ("code", base_codec::json_str("vault_invalid")),
+      ])))
+    }
+    Ok(_) => panic("a decision that is not JSON must be refused")
+  }
+}
+
+test "a decided request says how it was decided, and a protocol refusal keeps its cause in any language" {
+  assert(rc_key(vd_status_no("denied")) == "station.refused.request.denied")
+  assert(rc_key(vd_status_no("expired")) == "station.refused.request.expired")
+  // (a status that is not an ended one is the protocol's cause beside the generic conflict, as Node `requestIs`)
+  assert(rc_same(vd_status_no("filling").code, station_api::generic_code(409)))
+  assert(vd_status_no("filling").message == "the request is filling")
+  // (an ended one keeps the English an older core matches, `/^the request is (granted|...)/`, in every language)
+  let worded = api_in_lang(vd_status_no("granted"), station_api::Lang::Zh)
+  assert(worded.message == "the request is granted")
+  assert(rc_key(worded) == "station.refused.request.granted")
+  let gone = api_in_lang(vd_no("station.refused.request.gone", "no such request to keep a secret"), station_api::Lang::Ja)
+  assert(gone.message == "no such request")
+  let kept = api_in_lang(vd_conflict("a grant is {v: 1, ...}"), station_api::Lang::Zh)
+  assert(kept.message == "a grant is {v: 1, ...}")
+  assert(rc_same(kept.code, station_api::generic_code(409)))
+}
+
+test "a replica peer refusal carries its code beside its English words" {
+  let mem = MemReplicaFs::new()
+  let st = ReplicaRpcState::with_fs("/data", "/", mem.as_fs())
+  let origin = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  let in_ws = fn(p : String, w : String) -> Bool { p == origin && w == "ws_alpha_01" }
+  let cross = base_codec::json_obj([("method", base_codec::json_str("replica.list")), ("workspace", base_codec::json_str("ws_beta_02"))])
+  let (msg, code) = match handle_whole_replica_rpc(st, origin, "ws_alpha_01", cross, None, true, in_ws, true, false, 1000L) {
+    ReplicaRpcReply::Refused(m, c) => (m, c)
+    _ => panic("a peer of another workspace must be refused")
+  }
+  let answer = station_mesh::encode_peer_answer_err_coded(msg, code, false).to_string()
+  assert(answer == "{\"error\":\"not a station of this workspace\",\"errorCode\":{\"key\":\"station.move.why.notStationOfWs\"}}")
+  // a name the store refuses comes with the generic code of 400; a failure of the disk's own, none
+  let bad = match replica_put_buffered(st, "ws_alpha_01", origin, "nope", "", "x", Bytes::new(0), 1000L) {
+    Err(r) => r
+    Ok(_) => panic("a kind of copy that is none must be refused")
+  }
+  assert(bad.text == "not a kind of copy" && rc_same(bad.code, station_api::generic_code(400)))
+  let put = base_codec::json_obj([("method", base_codec::json_str("replica.put")), ("workspace", base_codec::json_str("ws_alpha_01")), ("origin", base_codec::json_str(origin)), ("data", base_codec::json_str(""))])
+  match handle_whole_replica_rpc(st, origin, "ws_alpha_01", put, None, true, in_ws, false, false, 1000L) {
+    ReplicaRpcReply::Refused(m, c) => assert(m == "not accepting copies" && rc_same(c, station_ops::notice_code("station.refused.copy.notAccepting")))
+    _ => panic("a station that accepts no copies must refuse a put")
+  }
+  let gone = base_codec::json_obj([("method", base_codec::json_str("replica.nope")), ("workspace", base_codec::json_str("ws_alpha_01")), ("origin", base_codec::json_str(origin))])
+  match handle_whole_replica_rpc(st, origin, "ws_alpha_01", gone, None, true, in_ws, true, false, 1000L) {
+    ReplicaRpcReply::Refused(m, c) => assert(m == "no such replica request" && rc_same(c, station_api::generic_code(501)))
+    _ => panic("an unknown request must be refused")
+  }
+}
+
+test "the store's phase and an upload too large say so by their codes" {
+  let ws = WholeStore::new_pre_handover_with_sep("/nonexistent", "/")
+  match ws.require_open_api() {
+    Err(e) => {
+      assert(e.status == 503)
+      assert(e.message == STORE_NOT_OPEN_YET)
+      assert(rc_key(e) == "station.refused.station.starting")
+    }
+    Ok(_) => assert(false)
+  }
+  // (the phase a close leaves, with no store to close: a test links no SQLite or system natives)
+  ws.phase = StorePhase::Closed
+  match ws.require_open_api() {
+    Err(e) => assert(rc_key(e) == "station.refused.station.stopping")
+    Ok(_) => assert(false)
+  }
+  match ws.require_open() {
+    Err(why) => assert(why == STORE_CLOSED)
+    Ok(_) => assert(false)
+  }
+  assert(rc_same(api_unavail("too many pending vault use requests").code, station_api::generic_code(503)))
+  assert(rc_same(api_internal("disk I/O error").code, station_api::generic_code(500)))
+  let big = upload_refusal(413, UPLOAD_TOO_LARGE, station_api::Lang::En)
+  assert(rc_key(big) == "station.files.tooLarge" && big.message == "File too large (max 50 MB)")
+  assert(rc_same(upload_refusal(400, "invalid upload id", station_api::Lang::En).code, station_api::generic_code(400)))
+  assert(rc_key(attachment_refusal(ATTACHMENT_NOT_UPLOADED, station_api::Lang::Zh)) == "station.files.notUploaded")
+}
+
+fn rc_empty_lock(ws : String) -> lock::LockState {
+  lock::LockState::{
+    ws: ws,
+    seq: 1.0,
+    head: "h1",
+    genesis: "g1",
+    origins: [],
+    rp_id: "",
+    cloud_keys: form::Json::Null,
+    members: form::OrderedMap::new(),
+    devices: form::OrderedMap::new(),
+    extra_devices: [],
+    sign_keys: form::OrderedMap::new(),
+    passkeys: form::OrderedMap::new(),
+    signed: form::OrderedMap::new(),
+    stations: form::OrderedMap::new(),
+    gateways: form::OrderedMap::new(),
+    persons: form::OrderedMap::new(),
+    disabled: false,
+    moved: None,
+  }
+}
+
+fn rc_password_req(id : String, ws : String, status : String) -> WholePasswordReq {
+  WholePasswordReq::{
+    id: id, ws: ws, session: "chat:c-1", chat: "1", owner: "alice@example.com", query: "q", uri: None, kind: None,
+    reason: "r", command: None, mode: "env", hosts: [], env_var: None, timeout_kind: None, timeout_seconds: None,
+    box_pub: "x", at: 1000000L, thread_id: None, card_n: None, card_ts: None, status: status, decided_at: None,
+    matched_provider: None, matched_name: None, matched_kind: None, last_command: None, uses: [],
+  }
+}
+
+test "a password request decided already is refused with the key of how it ended, as Node says it (passwords.test.ts)" {
+  let (store, _, api, _, _, hooks, _) = make_mem_whole_api_fixture_full()
+  let ws = "ws-main"
+  let alice = make_test_viewer("alice@example.com", "u-alice", ws, true, "owner")
+  let req = make_test_api_req_as("POST", "/passwords/grants", alice)
+  let lang = req.lang.to_ops()
+  let lock_state = rc_empty_lock(ws)
+  hooks.lock_of = Some(fn(w : String) -> Option[lock::LockState] { if w == ws { Some(lock_state) } else { None } })
+  let decision = base_codec::json_obj([("request", base_codec::json_str("p_ended"))])
+  for status in ["granted", "denied", "withdrawn", "expired"] {
+    store.passwords.requests.set("p_ended", rc_password_req("p_ended", ws, status))
+    for op in ["passwords.grants.post", "passwords.denials.post"] {
+      match (api.admin.host.call)(op, req, [], decision) {
+        Err(e) => {
+          let key = "station.refused.request." + status
+          assert(e.status == 409)
+          assert(rc_key(e) == key)
+          // (the English an older core matches, `station_ops::old_core_english`)
+          assert(e.message == "the request is " + status)
+        }
+        Ok(_) => panic("a decided request must be refused")
+      }
+    }
+  }
+  // A request that is not there, and one that is not this person's.
+  match (api.admin.host.call)("passwords.denials.post", req, [], base_codec::json_obj([("request", base_codec::json_str("p_none"))])) {
+    Err(e) => assert(rc_key(e) == "station.refused.request.gone")
+    Ok(_) => panic("a request that is not there must be refused")
+  }
+  let theirs = rc_password_req("p_theirs", ws, "pending")
+  store.passwords.requests.set("p_theirs", WholePasswordReq::{ ..theirs, owner: "bob@example.com" })
+  match (api.admin.host.call)("passwords.grants.post", req, [], base_codec::json_obj([("request", base_codec::json_str("p_theirs"))])) {
+    Err(e) => assert(rc_key(e) == "station.refused.request.notYours")
+    Ok(_) => panic("another person's request must be refused")
+  }
+}
+
+test "PUT /drive/roots refuses as Node does: the person's cases by key and the drive's code, paths that are not paths generic" {
+  let (_, _, api, _, _, _, _) = make_mem_whole_api_fixture_full()
+  let ws = "ws-main"
+  let alice = make_test_viewer("alice@example.com", "u-alice", ws, true, "owner")
+  let viewer = make_test_viewer("vera@example.com", "u-vera", ws, true, "viewer")
+  let lang = make_test_api_req_as("PUT", "/drive/roots", alice).lang.to_ops()
+  let put = fn(who : station_api::Viewer, roots : base_codec::Json) -> station_api::ApiError {
+    match (api.admin.host.call)("drive.roots.put", make_test_api_req_as("PUT", "/drive/roots", who), [], base_codec::json_obj([("roots", roots)])) {
+      Err(e) => e
+      Ok(_) => panic("this drive.roots.put must be refused")
+    }
+  }
+  let one = fn(p : String) -> base_codec::Json { base_codec::json_arr([base_codec::json_str(p)]) }
+  let person = fn(e : station_api::ApiError, status : Int, key : String, args : Array[(String, base_codec::Json)], legacy : String) -> Unit {
+    let c = station_ops::notice_code(key, args=args)
+    assert(e.status == status)
+    assert(rc_key(e) == key)
+    assert(rc_same(e.code, c))
+    assert(base_codec::json_stringify(rc_body(e)) == base_codec::json_stringify(base_codec::json_obj([
+      ("error", base_codec::json_str(station_ops::notice_words(lang, c))),
+      ("code", base_codec::json_str(legacy)),
+      ("errorCode", c),
+    ])))
+  }
+  person(put(viewer, one("/ok")), 403, "station.drive.manage", [], "permission")
+  // (a member who may write but manages nothing: Pion's own managers-only check, a difference from Node kept)
+  let bob = make_test_viewer("bob@example.com", "u-bob", ws, true, "member")
+  person(put(bob, one("/ok")), 403, "station.refused.drive.managersOnly", [], "permission")
+  person(put(alice, one("   ")), 400, "station.refused.drive.badRoot", [], "invalid_request")
+  person(put(alice, one("a\x00b")), 400, "station.refused.drive.badRoot", [], "invalid_request")
+  person(put(alice, one("relative/dir")), 400, "station.refused.drive.rootNotAbsolute", [("path", base_codec::json_str("relative/dir"))], "invalid_request")
+  person(put(alice, one("/tmp/../etc")), 400, "station.refused.drive.rootDotDot", [("path", base_codec::json_str("/tmp/../etc"))], "invalid_request")
+  // A path longer than a code holds (4001..4096 units) is quoted to its first 4000: still a coded refusal, as Node's.
+  let mut long = "rel/"
+  let mut quoted = ""
+  for i in 0..<4050 {
+    long = long + "a"
+    if i == 3995 {
+      quoted = long
+    }
+  }
+  assert(long.length() == 4054 && quoted.length() == 4000)
+  person(put(alice, one(long)), 400, "station.refused.drive.rootNotAbsolute", [("path", base_codec::json_str(quoted))], "invalid_request")
+  let many : Array[base_codec::Json] = []
+  for i in 0..<65 {
+    many.push(base_codec::json_str("/d" + i.to_string()))
+  }
+  person(put(alice, base_codec::json_arr(many)), 400, "station.refused.drive.tooManyRoots", [("limit", base_codec::json_int(64))], "invalid_request")
+  // Not paths at all: Node's cause under the generic code of 400.
+  for bad in [base_codec::json_str("x"), base_codec::json_arr([base_codec::json_str("/ok"), base_codec::json_int(3)])] {
+    let e = put(alice, bad)
+    assert(e.status == 400)
+    assert(e.message == "roots: an array of paths")
+    assert(rc_same(e.code, station_api::generic_code(400)))
+  }
+  match (api.admin.host.call)("drive.roots.put", make_test_api_req_as("PUT", "/drive/roots", alice), [], base_codec::json_obj([])) {
+    Err(e) => {
+      assert(e.message == "roots: an array of paths")
+      assert(rc_same(e.code, station_api::generic_code(400)))
+    }
+    Ok(_) => panic("no roots must be refused")
+  }
+}

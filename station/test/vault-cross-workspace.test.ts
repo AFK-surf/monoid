@@ -5,6 +5,7 @@
 // - Security adversarial tests: forged signer, tampered sourceWs, bad sig, describe/remove refused on cross items
 // - secret_cancel, secret_reask, name collision disambiguation, session archive/delete cleans up vault_cross_listings
 // - Legacy upgraded DB (pre-existing vault_pending_add without vault_pending_owner_v4) + EXPLAIN QUERY PLAN index verification.
+import { textOf } from "../src/vault/why.ts";
 import assert from "node:assert/strict";
 import { createPublicKey, generateKeyPairSync, sign as nodeSign } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -165,14 +166,14 @@ test("cross-workspace browse -> list -> use -> grant -> crossUses full flow and 
       { v: 1 as const, ws: WS_B, request: browseReq.id, items: [crossItem], at: 1001 },
       TAG.browse, f.w.bob.signer,
     );
-    assert.match(f.secrets.browsed(f.w.state, "bob", forgedBrowse)!, /owner's device in the lock/);
+    assert.equal(f.secrets.browsedWhy(f.w.state, "bob", forgedBrowse)?.code.key, "station.refused.request.notYours");
 
     // 3. Alice approves with valid BrowseAnswer
     const validBrowse: BrowseAnswer = signed(
       { v: 1 as const, ws: WS_B, request: browseReq.id, items: [crossItem], at: 1001 },
       TAG.browse, f.w.alice.signer,
     );
-    assert.equal(f.secrets.browsed(f.w.state, "alice", validBrowse), null);
+    assert.equal(textOf(f.secrets.browsedWhy(f.w.state, "alice", validBrowse)), null);
     assert.equal(f.notified.length, 1);
     assert.match(f.notified[0]![1], /1 personal secret\(s\) from other workspaces/);
     assert.deepEqual(f.secrets.pending(WS_B, f.w.state, { sub: "alice", email: "alice@x.com" }), []);
@@ -227,18 +228,18 @@ test("cross-workspace browse -> list -> use -> grant -> crossUses full flow and 
     }, TAG.grant, signer);
 
     // 7a. Forged signer (bob) refused
-    assert.match(f.secrets.grant(f.w.state, "bob", makeGrant(f.w.bob.signer))!, /only the owner decides cross-workspace/);
+    assert.equal(f.secrets.grantWhy(f.w.state, "bob", makeGrant(f.w.bob.signer))?.code.key, "station.refused.request.notYours");
     // 7b. Tampered sourceWs refused
-    assert.match(f.secrets.grant(f.w.state, "alice", makeGrant(f.w.alice.signer, { sourceWs: WS_B }))!, /does not match/);
+    assert.match(textOf(f.secrets.grantWhy(f.w.state, "alice", makeGrant(f.w.alice.signer, { sourceWs: WS_B })))!, /does not match/);
     // 7c. Scope exceeding vaultLasts ("hour" -> "chat" refused)
-    assert.match(f.secrets.grant(f.w.state, "alice", makeGrant(f.w.alice.signer, { scope: "chat", timeout: { kind: "idle", seconds: 3600 }, exp: 4602 }))!, /granted for hour at most/);
+    assert.match(textOf(f.secrets.grantWhy(f.w.state, "alice", makeGrant(f.w.alice.signer, { scope: "chat", timeout: { kind: "idle", seconds: 3600 }, exp: 4602 })))!, /granted for hour at most/);
     // 7d. Tampered signature refused
     const badSig = makeGrant(f.w.alice.signer);
     badSig.sig = { ...badSig.sig, sig: "00".repeat(64) };
-    assert.match(f.secrets.grant(f.w.state, "alice", badSig)!, /signature/);
+    assert.match(textOf(f.secrets.grantWhy(f.w.state, "alice", badSig))!, /signature/);
 
     // 8. Valid grant from Alice succeeds
-    assert.equal(f.secrets.grant(f.w.state, "alice", makeGrant(f.w.alice.signer)), null);
+    assert.equal(textOf(f.secrets.grantWhy(f.w.state, "alice", makeGrant(f.w.alice.signer))), null);
     assert.equal(f.secrets.held("s1").length, 1);
     const usable = f.secrets.keeper.usable("s1", useReq.id);
     assert.equal(typeof usable, "object");
@@ -276,10 +277,10 @@ test("name collision disambiguation between local and cross-workspace secrets + 
       item: ITEM_A,
       listing: { name: "SharedName", kind: "token", modes: ["proxy"], hosts: ["api.a.test"] },
     };
-    assert.equal(f.secrets.browsed(f.w.state, "alice", signed(
+    assert.equal(textOf(f.secrets.browsedWhy(f.w.state, "alice", signed(
       { v: 1 as const, ws: WS_B, request: req!.id, items: [colliding], at: 1001 },
       TAG.browse, f.w.alice.signer,
-    )), null);
+    ))), null);
 
     // Asking by ambiguous name must throw disambiguation error
     await assert.rejects(f.secrets.ask("s1", { item: "SharedName", reason: "ambiguous" }), /Multiple secrets named/);

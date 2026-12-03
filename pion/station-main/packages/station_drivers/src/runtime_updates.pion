@@ -81,6 +81,8 @@ pub struct RuntimeSoftwareItem {
   pub mut progress_key : Option[String]
   pub mut failed_key : Option[String]
   pub mut failed_text : Option[String]
+  /// `failed_text` as a code (sent as the update's `messageCode`): set with the words, none where they are a command's own.
+  pub mut failed_code : Option[base_codec::Json]
 }
 
 pub fn RuntimeSoftwareItem::empty(id : String, is_station : Bool) -> RuntimeSoftwareItem {
@@ -99,6 +101,7 @@ pub fn RuntimeSoftwareItem::empty(id : String, is_station : Bool) -> RuntimeSoft
     progress_key: None,
     failed_key: None,
     failed_text: None,
+    failed_code: None,
   }
 }
 
@@ -118,13 +121,32 @@ pub enum UninstallRefusal {
 
 pub fn uninstall_refusal_key(r : UninstallRefusal) -> String {
   match r {
-    UninstallRefusal::Closed => "updates are closed"
+    UninstallRefusal::Closed => "station.refused.station.stopping"
     UninstallRefusal::NoSuchItem(_) => "station.updates.noSuchItem"
     UninstallRefusal::Busy(_) => "station.updates.uninstallBusy"
     UninstallRefusal::StationBusy(_) => "station.updates.stationBusyUninstall"
     UninstallRefusal::NotInstalled(_) => "station.updates.uninstallNotInstalled"
     UninstallRefusal::Unremovable(u) => u.key
     UninstallRefusal::ActiveTurns(_, _) => "station.updates.uninstallTurns"
+  }
+}
+
+/// The args the words of `uninstall_refusal_key(r)` take, in the order of their en placeholders (Node `updates.ts`
+/// `uninstall`: `{id}` of an unknown item, `{name}` of the runtime; a turn count is not in the words).
+pub fn uninstall_refusal_args(r : UninstallRefusal) -> Array[(String, base_codec::Json)] {
+  match r {
+    UninstallRefusal::Closed => []
+    UninstallRefusal::NoSuchItem(id) => [("id", base_codec::json_str(id))]
+    UninstallRefusal::Busy(name) | UninstallRefusal::StationBusy(name) | UninstallRefusal::NotInstalled(name) => [("name", base_codec::json_str(name))]
+    UninstallRefusal::ActiveTurns(name, _) => [("name", base_codec::json_str(name))]
+    UninstallRefusal::Unremovable(u) => {
+      let out : Array[(String, base_codec::Json)] = []
+      for i in 0..<u.args.length() {
+        let (k, v) = u.args[i]
+        out.push((k, base_codec::json_str(v)))
+      }
+      out
+    }
   }
 }
 
@@ -207,6 +229,7 @@ pub fn RuntimeUpdatesManager::begin_uninstall(
   item.progress_key = Some("station.updates.uninstalling")
   item.failed_key = None
   item.failed_text = None
+  item.failed_code = None
   Ok(how)
 }
 
@@ -266,9 +289,10 @@ pub fn is_runtime_disabled(runtime : RuntimeKind, disabled : Array[String]) -> B
 }
 
 /// Refuse if `runtime` is disabled on this station (`station.runtime.disabled`).
-pub fn check_runtime_enabled(runtime : RuntimeKind, disabled : Array[String]) -> Result[Unit, String] {
+pub fn check_runtime_enabled(runtime : RuntimeKind, disabled : Array[String]) -> Result[Unit, ProfileRefusal] {
   if is_runtime_disabled(runtime, disabled) {
-    Err("station.runtime.disabled:" + runtime_label(runtime))
+    let label = runtime_label(runtime)
+    Err(profile_refusal_coded(label + " is disabled on this station", "station.runtime.disabled", args=[("runtime", base_codec::json_str(label))]))
   } else {
     Ok(())
   }

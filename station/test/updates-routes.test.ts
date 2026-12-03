@@ -62,9 +62,9 @@ test("the update channel is said with the versions and set by an admin", async (
   assert.equal(typeof stationOf(lines).checkedAt, "number");
 
   // A member may not; nor a channel that is not one.
-  assert.deepEqual(await ask("POST", "/updates/channel", { channel: "stable" }, "member"), [403, { error: "只有 workspace 的 owner 或管理员能更新 station 和它的运行时" }]);
-  assert.deepEqual(await ask("POST", "/updates/channel", { channel: "nightly" }, "admin"), [400, { error: "channel 必须是 stable 或 beta" }]);
-  assert.deepEqual(await ask("POST", "/updates/channel", "{", "admin"), [400, { error: "invalid JSON" }]);
+  assert.deepEqual(await ask("POST", "/updates/channel", { channel: "stable" }, "member"), [403, { error: "只有 workspace 的 owner 或管理员能更新 station 和它的运行时", errorCode: { key: "station.admin.updatesManagersOnly" } }]);
+  assert.deepEqual(await ask("POST", "/updates/channel", { channel: "nightly" }, "admin"), [400, { error: "channel 必须是 stable 或 beta", errorCode: { key: "station.admin.badChannel" } }]);
+  assert.deepEqual(await ask("POST", "/updates/channel", "{", "admin"), [400, { error: "invalid JSON", errorCode: { key: "station.refused.badRequest", args: { status: 400 } } }]);
 
   const [ok, after] = await ask("POST", "/updates/channel", { channel: "stable" }, "admin");
   assert.equal(ok, 200);
@@ -81,7 +81,7 @@ test("updating by itself is said with the versions and turned on by an admin", a
   await ask("POST", "/updates/check");
   assert.equal(stationOf(updates.get()).auto, false, "off unless turned on");
   assert.equal((await ask("POST", "/updates/auto", { on: true }, "member"))[0], 403);
-  assert.deepEqual(await ask("POST", "/updates/auto", { on: "yes" }, "admin"), [400, { error: "on 必须是 true 或 false" }]);
+  assert.deepEqual(await ask("POST", "/updates/auto", { on: "yes" }, "admin"), [400, { error: "on 必须是 true 或 false", errorCode: { key: "station.admin.badOn" } }]);
   const [status, lines] = await ask("POST", "/updates/auto", { on: true }, "admin");
   assert.equal(status, 200);
   assert.equal(stationOf(lines).auto, true);
@@ -96,8 +96,8 @@ test("an update asked for is refused with what is wrong", async (t) => {
   t.after(() => updates.close());
   const ask = rig(updates);
   await ask("POST", "/updates/check");
-  assert.deepEqual(await ask("POST", "/updates", { id: "nope" }), [400, { error: "不存在 nope" }]);
-  assert.deepEqual(await ask("POST", "/updates", {}), [400, { error: "不存在 " }]);
+  assert.deepEqual(await ask("POST", "/updates", { id: "nope" }), [400, { error: "不存在 nope", errorCode: { key: "station.updates.noSuchItem", args: { id: "nope" } } }]);
+  assert.deepEqual(await ask("POST", "/updates", {}), [400, { error: "不存在 ", errorCode: { key: "station.updates.noSuchItem", args: { id: "" } } }]);
   assert.equal((await ask("POST", "/updates", { id: "codex", repair: true }, "member"))[0], 403);
   assert.equal((await ask("POST", "/updates", { id: "station", repair: true }, "admin"))[0], 400);
   assert.equal((await ask("POST", "/updates", { id: "codex", repair: true }, "admin"))[0], 400, "a repair is not offered without a diagnosed incomplete installation");
@@ -105,7 +105,7 @@ test("an update asked for is refused with what is wrong", async (t) => {
 
 test("a station with nothing to update has no channel to set", async () => {
   const ask = rig(null);
-  assert.deepEqual(await ask("POST", "/updates/channel", { channel: "beta" }), [404, { error: "无法在此更新这台 station" }]);
+  assert.deepEqual(await ask("POST", "/updates/channel", { channel: "beta" }), [404, { error: "无法在此更新这台 station", errorCode: { key: "station.admin.updatesUnavailable" } }]);
   // Managers only, before that.
   assert.equal((await ask("POST", "/updates/check", undefined, "member"))[0], 403);
 });

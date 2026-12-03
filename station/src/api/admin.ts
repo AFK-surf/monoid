@@ -13,7 +13,8 @@ import type { Readers } from "../read/pool.ts";
 import type { PackedProgram } from "../sessions/packed-mb.ts";
 import { HttpError } from "../read/views.ts";
 import { toEntry } from "../store/rows.ts";
-import { type Answer, type Request, error, json, queryPairs } from "./request.ts";
+import { type Answer, type Request, Refused, codedError, genericError, json, queryPairs, refusedAnswer, thrownAnswer } from "./request.ts";
+import { code, quote } from "../ops/notice-code.ts";
 import { routes as chats } from "./routes/chats.ts";
 import { routes as projectRoutes } from "./routes/projects.ts";
 import { routes as usage } from "./routes/usage.ts";
@@ -56,7 +57,7 @@ import { previewTarget, proxyPreview } from "../jobs/preview.ts";
 import type { Clock } from "effect";
 import { liveClock } from "../ops/fibers.ts";
 import { readOnly } from "../mesh/credential.ts";
-import { elsewhere, screenSeen, went } from "./seen.ts";
+import { elsewhere, notHere, screenSeen, went } from "./seen.ts";
 import { reviewUndecided } from "../sessions/review.ts";
 import { tr } from "../ops/i18n.ts";
 
@@ -167,7 +168,8 @@ export class Admin {
           // (as bytes, passed on as the reader gave them; a test's stand-in for the readers may give text alone)
           return json(200, "readBytes" in this.readers ? await this.readers.readBytes(op, args, r.lang, options) : await (this.readers as Readers).read(op, args, r.lang, options));
         } catch (e) {
-          return error(e instanceof HttpError ? e.status : 500, (e as Error).message);
+          // (a reader's refusal with its code, read/pool.ts; any other failure as it was)
+          return thrownAnswer(e, 500);
         }
       },
       host: this.host,
@@ -285,7 +287,7 @@ export class Admin {
     if (r.viewer.name !== "") this.readers.names.set(r.viewer.email, r.viewer.name);
     // Check read-only before idempotency replay so a revoked/read-only viewer never replays a previously cached write.
     if (readOnly(r.viewer) && !readOnlyMay(r) && this.deps.parts?.mayView(r) !== true) {
-      const denied = error(403, "read-only members cannot change this station");
+      const denied = codedError(r.lang, 403, "station.refused.readOnly");
       denied.headers["stillfail-idempotent"] = "1";
       denied.headers[BUILD_HEADER] = stationBuild();
       return runtimeCompatible(r, denied);
@@ -294,7 +296,7 @@ export class Admin {
     const hidden = this.deps.store ? elsewhere(this.deps.store, r.path, r.viewer) : null;
     if (hidden !== null) {
       const there = r.method === "GET" || r.method === "HEAD" ? null : went(this.deps.store!, r.path, r.viewer);
-      const denied = there !== null ? json(409, JSON.stringify({ error: tr(r.lang, "station.move.movedThere"), moved: there })) : error(404, hidden);
+      const denied = there !== null ? movedThere(r.lang, there) : notHere(r.lang, hidden, r.path);
       denied.headers["stillfail-idempotent"] = "1";
       denied.headers[BUILD_HEADER] = stationBuild();
       return runtimeCompatible(r, denied);
@@ -404,11 +406,11 @@ export class Admin {
   /// (the hub's, one clock for every message) and what to settle the key with once answered; refused as POST
   /// /threads/:id/messages refuses (routes/hub.ts: the station starting, or moving away from the asker's workspace).
   async claimSay(viewer: Request["viewer"], path: string, key: string | null, lang: Request["lang"]): Promise<{ kept: Kept } | { refused: Kept } | { ts: string; settle: (answer: Kept | null) => void }> {
-    const refused = (status: number, message: string) => ({ refused: error(status, message) as Kept });
+    const refused = (answer: Answer) => ({ refused: answer as Kept });
     const agents = typeof this.deps.agents === "function" ? this.deps.agents() : this.deps.agents;
     const store = this.deps.store ?? agents?.hub.store;
-    if (store === undefined || agents === undefined) return refused(503, "station starting");
-    if (viewer.workspace !== null && agents.hub.quietIn(viewer.workspace)) return refused(503, tr(lang, "station.retire.moving"));
+    if (store === undefined || agents === undefined) return refused(codedError(lang, 503, "station.refused.station.starting"));
+    if (viewer.workspace !== null && agents.hub.quietIn(viewer.workspace)) return refused(codedError(lang, 503, "station.retire.moving"));
     // (a chat handed to another station: answered where it went, as POST /threads/:id/messages answers it, never written here)
     const thread = SEND_PATH.exec(path)?.[1];
     const moved = thread === undefined || !/^\d+$/.test(decodeURIComponent(thread)) ? null : movedAnswer(store, Number(decodeURIComponent(thread)), lang);
@@ -464,7 +466,7 @@ export class Admin {
       const slot = this.slots.get(key);
       if (slot === undefined) break;
       if (bodyHash !== undefined && slot.bodyHash !== undefined && slot.bodyHash !== bodyHash) {
-        return error(409, "idempotency key already used with different request body");
+        return genericError(409, "idempotency key already used with different request body");
       }
       const kept = await slot.answer;
       if (kept !== null) return { status: kept.status, headers: { ...kept.headers }, body: kept.body };
@@ -502,14 +504,14 @@ export class Admin {
   private async answer(r: Request): Promise<Answer> {
     // A viewer reads: no message sent, nothing changed (previews included); a module says what of its own a viewer
     // changes too (their reading progress, say: its manifest's `viewerWrites`).
-    if (readOnly(r.viewer) && !readOnlyMay(r) && this.deps.parts?.mayView(r) !== true) return error(403, "read-only members cannot change this station");
+    if (readOnly(r.viewer) && !readOnlyMay(r) && this.deps.parts?.mayView(r) !== true) return codedError(r.lang, 403, "station.refused.readOnly");
     if (r.method === "POST" && /^\/*batch$/.test(r.path)) return this.batch(r);
     // A session, chat or job of another workspace than the viewer's is none for them (api/seen.ts).
     const hidden = this.deps.store ? elsewhere(this.deps.store, r.path, r.viewer) : null;
     if (hidden !== null) {
       // (a write to a chat handed to another station: answered where it went, as a message to it is; a read stays not there)
       const there = r.method === "GET" || r.method === "HEAD" ? null : went(this.deps.store!, r.path, r.viewer);
-      return there !== null ? json(409, JSON.stringify({ error: tr(r.lang, "station.move.movedThere"), moved: there })) : error(404, hidden);
+      return there !== null ? movedThere(r.lang, there) : notHere(r.lang, hidden, r.path);
     }
     // A web service on this machine, through its preview's path: any method, its answer as it comes.
     const preview = previewTarget(r.path);
@@ -523,9 +525,16 @@ export class Admin {
     }
     for (const route of [...this.routes, ...(this.deps.parts?.allRoutes(this.tools) ?? [])]) {
       const found = r.method === route.method ? route.pattern.exec(r.path) : null;
-      if (found) return route.handle(r, found.slice(1));
+      if (!found) continue;
+      // (a refusal a route throws, `input`'s or its own: answered with its status, words and code, api/request.ts)
+      try {
+        return await route.handle(r, found.slice(1));
+      } catch (e) {
+        if (e instanceof Refused) return refusedAnswer(e);
+        throw e;
+      }
     }
-    return error(404, `no route ${r.method} ${r.path}`);
+    return genericError(404, `no route ${r.method} ${r.path}`, { method: r.method, path: r.path });
   }
 
   /// Several reads in one (POST /batch `{ gets }`, each a path with its query): each answered as its GET is, all in one
@@ -534,16 +543,16 @@ export class Admin {
   /// compressed on its own (and not at all under 512 bytes). Only the reads in BATCHED. A client that accepts
   /// `application/x-ndjson` is given each answer as a line of its own as soon as it is read (`batchLines`).
   private async batch(r: Request): Promise<Answer> {
-    if (r.body.length > 1_000_000) return error(413, "request too large");
+    if (r.body.length > 1_000_000) return genericError(413, "request too large");
     let gets: unknown;
     try {
       gets = (JSON.parse(r.body.toString("utf8")) as { gets?: unknown }).gets;
     } catch {
       gets = undefined;
     }
-    if (!Array.isArray(gets) || gets.length > BATCH_MOST || gets.some((g) => typeof g !== "string")) return error(400, `gets: at most ${BATCH_MOST} paths to read`);
+    if (!Array.isArray(gets) || gets.length > BATCH_MOST || gets.some((g) => typeof g !== "string")) return genericError(400, `gets: at most ${BATCH_MOST} paths to read`);
     const paths = gets as string[];
-    if (r.signal?.aborted) return error(503, "read cancelled");
+    if (r.signal?.aborted) return genericError(503, "read cancelled");
     const accept = Object.entries(r.headers).find(([k]) => k.toLowerCase() === "accept")?.[1] ?? "";
     const streamType = batchStreamType(accept);
     if (streamType !== null) return this.batchLines(r, paths, streamType);
@@ -557,7 +566,7 @@ export class Admin {
     };
     await Promise.all(Array.from({ length: Math.min(BATCH_AT_ONCE, paths.length) }, work));
     // A cancelled batch has no answer to keep; a retry must read its pages again.
-    if (r.signal?.aborted) return error(503, "read cancelled");
+    if (r.signal?.aborted) return genericError(503, "read cancelled");
     return json(200, `{"answers":[${answers.join(",")}]}`);
   }
 
@@ -600,7 +609,7 @@ export class Admin {
   private async batchRead(r: Request, p: string, signal: AbortSignal | undefined): Promise<Answer> {
     const at = p.indexOf("?");
     const path = pathOf(p);
-    if (!BATCHED.some((b) => b.test(path))) return error(400, `not read in a batch: ${path}`);
+    if (!BATCHED.some((b) => b.test(path))) return genericError(400, `not read in a batch: ${path}`);
     return this.answer({ ...r, signal, background: true, method: "GET", path, query: at < 0 ? [] : queryPairs(p.slice(at + 1)), search: at < 0 ? "" : p.slice(at), body: Buffer.alloc(0) });
   }
 }
@@ -716,17 +725,17 @@ async function screenDebug(screens: ScreenHub, store: Store | undefined, r: Requ
   try {
     id = decodeURIComponent(raw);
   } catch {
-    return error(404, tr(r.lang, "station.screen.notFound"));
+    return codedError(r.lang, 404, "station.screen.notFound");
   }
-  if (!screenVisible(screens, store, r, id)) return error(404, tr(r.lang, "station.screen.notFound"));
-  if (readOnly(r.viewer)) return error(403, "a read-only member does not read an app's logs");
+  if (!screenVisible(screens, store, r, id)) return codedError(r.lang, 404, "station.screen.notFound");
+  if (readOnly(r.viewer)) return codedError(r.lang, 403, "station.refused.readOnly");
   try {
     return json(200, JSON.stringify(await answer(screens.debugOf(id))));
   } catch (e) {
-    if (e instanceof ScreenRefused) return error(e.status, tr(r.lang, e.key, e.args));
+    if (e instanceof ScreenRefused) return codedError(r.lang, e.status, e.key, e.args);
     // (simctl's own last line: what is before it is the command it ran and how it came to that)
     const said = (e as Error).message.split("\n").map((l) => l.trim()).filter(Boolean).at(-1) ?? "";
-    return error(502, tr(r.lang, "station.screen.debugFailed", { said }));
+    return codedError(r.lang, 502, "station.screen.debugFailed", { said: quote(said) });
   }
 }
 
@@ -736,14 +745,14 @@ async function screenChrome(screens: ScreenHub, store: Store | undefined, r: Req
   try {
     id = decodeURIComponent(raw);
   } catch {
-    return error(404, tr(r.lang, "station.screen.notFound"));
+    return codedError(r.lang, 404, "station.screen.notFound");
   }
-  if (!screenVisible(screens, store, r, id)) return error(404, tr(r.lang, "station.screen.notFound"));
+  if (!screenVisible(screens, store, r, id)) return codedError(r.lang, 404, "station.screen.notFound");
   try {
     return json(200, JSON.stringify(await screens.chromeOf(id, panel, turn)));
   } catch (e) {
-    if (e instanceof ScreenRefused) return error(e.status, tr(r.lang, e.key, e.args));
-    return error(502, tr(r.lang, "station.screen.debugFailed", { said: (e as Error).message.split("\n").at(-1) ?? "" }));
+    if (e instanceof ScreenRefused) return codedError(r.lang, e.status, e.key, e.args);
+    return codedError(r.lang, 502, "station.screen.debugFailed", { said: quote((e as Error).message.split("\n").at(-1) ?? "") });
   }
 }
 
@@ -757,14 +766,14 @@ async function screenViews(screens: ScreenHub, store: Store | undefined, r: Requ
   try {
     id = decodeURIComponent(raw);
   } catch {
-    return error(404, tr(r.lang, "station.screen.notFound"));
+    return codedError(r.lang, 404, "station.screen.notFound");
   }
-  if (!screenVisible(screens, store, r, id)) return error(404, tr(r.lang, "station.screen.notFound"));
+  if (!screenVisible(screens, store, r, id)) return codedError(r.lang, 404, "station.screen.notFound");
   try {
     return json(200, JSON.stringify(act(id)));
   } catch (e) {
-    if (e instanceof ScreenRefused) return error(e.status, tr(r.lang, e.key, e.args));
-    if (e instanceof URIError) return error(404, tr(r.lang, "station.screen.notFound"));
+    if (e instanceof ScreenRefused) return codedError(r.lang, e.status, e.key, e.args);
+    if (e instanceof URIError) return codedError(r.lang, 404, "station.screen.notFound");
     throw e;
   }
 }
@@ -779,15 +788,15 @@ async function actScreen(screens: ScreenHub, store: Store | undefined, r: Reques
   try {
     id = decodeURIComponent(raw);
   } catch {
-    return error(404, tr(r.lang, "station.screen.notFound"));
+    return codedError(r.lang, 404, "station.screen.notFound");
   }
-  if (!screenVisible(screens, store, r, id)) return error(404, tr(r.lang, "station.screen.notFound"));
+  if (!screenVisible(screens, store, r, id)) return codedError(r.lang, 404, "station.screen.notFound");
   try {
     await act(id);
     return json(200, "{}");
   } catch (e) {
-    if (e instanceof ScreenRefused) return error(e.status, tr(r.lang, e.key, e.args));
-    return error(502, tr(r.lang, "station.screen.failed", { said: (e as Error).message }));
+    if (e instanceof ScreenRefused) return codedError(r.lang, e.status, e.key, e.args);
+    return codedError(r.lang, 502, "station.screen.failed", { said: quote((e as Error).message) });
   }
 }
 
@@ -797,17 +806,17 @@ async function openBrowserScreen(screens: ScreenHub, r: Request): Promise<Answer
   try {
     ({ url, id } = JSON.parse(r.body.toString("utf8") || "{}") as { url?: unknown; id?: unknown });
   } catch {
-    return error(400, tr(r.lang, "station.screen.badUrl"));
+    return codedError(r.lang, 400, "station.screen.badUrl");
   }
-  if (typeof url !== "string") return error(400, tr(r.lang, "station.screen.badUrl"));
+  if (typeof url !== "string") return codedError(r.lang, 400, "station.screen.badUrl");
   // (the id the app made for it, so its view opened as it was pressed: `u_` and 12 hex digits)
-  if (id !== undefined && (typeof id !== "string" || !USER_TAB_ID.test(id))) return error(400, "id: u_ and 12 hex digits");
+  if (id !== undefined && (typeof id !== "string" || !USER_TAB_ID.test(id))) return genericError(400, "id: u_ and 12 hex digits");
   try {
     const screen = await screens.openBrowser(url, id as string | undefined);
     return json(200, JSON.stringify({ screen }));
   } catch (e) {
-    if (e instanceof ScreenRefused) return error(e.status, tr(r.lang, e.key, e.args));
-    return error(502, tr(r.lang, "station.screen.failed", { said: (e as Error).message }));
+    if (e instanceof ScreenRefused) return codedError(r.lang, e.status, e.key, e.args);
+    return codedError(r.lang, 502, "station.screen.failed", { said: quote((e as Error).message) });
   }
 }
 
@@ -816,15 +825,15 @@ async function openScreenUrl(screens: ScreenHub, store: Store | undefined, r: Re
   try {
     id = decodeURIComponent(raw);
   } catch {
-    return error(404, tr(r.lang, "station.screen.notFound"));
+    return codedError(r.lang, 404, "station.screen.notFound");
   }
-  if (!screenVisible(screens, store, r, id)) return error(404, tr(r.lang, "station.screen.notFound"));
-  if (readOnly(r.viewer)) return error(403, "a read-only member does not open a link on a screen");
+  if (!screenVisible(screens, store, r, id)) return codedError(r.lang, 404, "station.screen.notFound");
+  if (readOnly(r.viewer)) return codedError(r.lang, 403, "station.refused.readOnly");
   let url: unknown;
   try {
     url = (JSON.parse(r.body.toString("utf8") || "{}") as { url?: unknown }).url;
   } catch {
-    return error(400, tr(r.lang, "station.screen.badUrl"));
+    return codedError(r.lang, 400, "station.screen.badUrl");
   }
   const source = screens.get(id);
   try {
@@ -836,11 +845,17 @@ async function openScreenUrl(screens: ScreenHub, store: Store | undefined, r: Re
     await screens.openUrl(id, url);
     return json(200, "{}");
   } catch (e) {
-    if (e instanceof ScreenRefused) return error(e.status, tr(r.lang, e.key, e.args));
+    if (e instanceof ScreenRefused) return codedError(r.lang, e.status, e.key, e.args);
     if (source?.debug !== undefined) {
       const said = (e as Error).message.split("\n").map((l) => l.trim()).filter(Boolean).at(-1) ?? "";
-      return error(502, tr(r.lang, "station.screen.debugFailed", { said }));
+      return codedError(r.lang, 502, "station.screen.debugFailed", { said: quote(said) });
     }
-    return error(502, tr(r.lang, "station.screen.failed", { said: (e as Error).message }));
+    return codedError(r.lang, 502, "station.screen.failed", { said: quote((e as Error).message) });
   }
 }
+
+/// A write to a chat handed to another station, answered where it went (409, `moved`).
+const movedThere = (lang: Request["lang"], moved: unknown): Answer => {
+  const c = code("station.move.movedThere");
+  return json(409, JSON.stringify({ error: tr(lang, c.key), errorCode: c, moved }));
+};

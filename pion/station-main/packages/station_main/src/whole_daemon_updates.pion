@@ -193,6 +193,7 @@ pub fn upd_restore_launch_detached_installer(
       st.updates_restore.last_tried_version = Some(release.version)
       st.core.updates.station.updating = Some(now_w)
       st.core.updates.station.failed_text = None
+      st.core.updates.station.failed_code = None
       st.core.api.events.overview_changed("updates")
       Ok(())
     }
@@ -269,6 +270,7 @@ fn upd_restore_poll_update_follow(ctx : DaemonCtx, st : WholeRuntimeState, now_m
       let _ = station_sys::unlink(step_path)
       if code_s == "0" {
         st.core.updates.station.failed_text = None
+        st.core.updates.station.failed_code = None
         // Refresh installed version from `<app>/BUILD` without misusing `latest`.
         match ctx.args.app {
           Some(app_dir) => {
@@ -284,7 +286,10 @@ fn upd_restore_poll_update_follow(ctx : DaemonCtx, st : WholeRuntimeState, now_m
           }
           Err(_) => "installer exited with code " + code_s
         }
+        // (`updates.ts` `watchStation`: the installer's own words where it said some; else the exit code, in a code)
+        let said = log_tail.length() > 0 && log_tail != "installer exited with code " + code_s
         st.core.updates.station.failed_text = Some(if log_tail.length() > 0 { log_tail } else { "installer exited with code " + code_s })
+        st.core.updates.station.failed_code = if said { None } else { upd_valid_code(station_ops::notice_code("station.updates.installerExit", [("code", base_codec::json_str(code_s))])) }
       }
       st.core.api.events.overview_changed("updates")
     }
@@ -293,6 +298,7 @@ fn upd_restore_poll_update_follow(ctx : DaemonCtx, st : WholeRuntimeState, now_m
         st.updates_restore.following_update_at = None
         st.core.updates.station.updating = None
         st.core.updates.station.failed_text = Some("station update timed out waiting for installer exit")
+        st.core.updates.station.failed_code = upd_valid_code(station_ops::notice_code("station.updates.installerTimedOut"))
         let _ = station_sys::unlink(started_path)
         let _ = station_sys::unlink(step_path)
         st.core.api.events.overview_changed("updates")
@@ -353,7 +359,21 @@ pub fn start_rollback_archive_job(
   Ok(())
 }
 
+/// `c` where a client takes it (`valid_code`), else none: what `failed_code` keeps beside the words.
+fn upd_valid_code(c : base_codec::Json) -> Option[base_codec::Json] {
+  if station_ops::valid_code(c) { Some(c) } else { None }
+}
+
+/// `station.updates.backNotDownloaded` for `version`, `why` quoted as it was said (`updates.ts` `goBack`).
+fn upd_back_not_downloaded(version : String, why : String) -> Option[base_codec::Json] {
+  upd_valid_code(station_ops::notice_code("station.updates.backNotDownloaded", [("version", base_codec::json_str(version)), ("why", base_codec::json_str(station_ops::notice_quote(why)))]))
+}
+
 fn fail_rollback_download_job(ctx : DaemonCtx, st : WholeRuntimeState, msg : String) -> Unit {
+  let back_code = match st.updates_restore.rollback_job {
+    Some(job) => upd_back_not_downloaded(job.release.version, msg)
+    None => None
+  }
   match st.updates_restore.rollback_job {
     Some(job) => {
       match job.stream_id {
@@ -371,6 +391,7 @@ fn fail_rollback_download_job(ctx : DaemonCtx, st : WholeRuntimeState, msg : Str
   }
   st.core.updates.station.updating = None
   st.core.updates.station.failed_text = Some(msg)
+  st.core.updates.station.failed_code = back_code
   st.core.api.events.overview_changed("updates")
 }
 
@@ -393,6 +414,7 @@ fn finish_rollback_archive_download(ctx : DaemonCtx, st : WholeRuntimeState, job
       st.updates_restore.rollback_job = None
       st.core.updates.station.updating = None
       st.core.updates.station.failed_text = Some(e)
+      st.core.updates.station.failed_code = upd_back_not_downloaded(job.release.version, e)
       st.core.api.events.overview_changed("updates")
       return
     }
@@ -415,6 +437,7 @@ fn finish_rollback_archive_download(ctx : DaemonCtx, st : WholeRuntimeState, job
           upd_restore_restore_held_auto(ctx, job.held_auto_left)
           st.core.updates.station.updating = None
           st.core.updates.station.failed_text = Some(e)
+          st.core.updates.station.failed_code = upd_valid_code(station_ops::notice_code("station.updates.couldNotStart"))
           st.core.api.events.overview_changed("updates")
         }
       }
@@ -963,6 +986,7 @@ pub fn upd_restore_handle_role_done(
                         let cur_v = match st.core.updates.station.version { Some(v) => v, None => "" }
                         st.core.updates.station.updatable = live_version_newer(cur_v, rel.version)
                         st.core.updates.station.failed_text = None
+                        st.core.updates.station.failed_code = None
                         st.core.api.events.overview_changed("updates")
                         upd_restore_reconcile_wait_and_auto(ctx, st, Some((req_ch, base_u, rel)))
                       }

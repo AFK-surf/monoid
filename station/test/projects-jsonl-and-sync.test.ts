@@ -5,9 +5,13 @@ import { chmod, mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/pr
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  MAX_PROJECT_NOTE,
+  MAX_PROJECT_REFS,
   PROJECTS_INFO_FILE,
   applyProposalInfoSync,
   checkProposalInfoApplied,
+  normalizeNote,
+  normalizeRefs,
   parseProjectsJsonl,
   projectsInfoPath,
   readProjectsInfoBestEffort,
@@ -716,7 +720,7 @@ test("R3 P1-3 & P2: empty rename throws without side effects; peer 205th project
   try {
     const [sB, tB] = await newSession(rB.hub, { runtime: "claude", model: "claude-opus-4-6", createdBy: "ada@example.com", ws: "ws-1" });
     // Empty workspace rename(from="ghost", to="brand-new") must fail with zero PROJECTS.jsonl created!
-    await assert.rejects(() => projectManage(rB.hub, sB, { action: "rename", args: { from: "ghost", to: "brand-new" } }), /unknown project/);
+    await assert.rejects(() => projectManage(rB.hub, sB, { action: "rename", args: { from: "ghost", to: "brand-new" } }), (e: any) => e.errorCode?.key === "station.refused.project.unknown");
     await assert.rejects(() => stat(join(rB.config.agentHome, "PROJECTS.jsonl")));
 
     // Peer A has 205 distinct projects (> 200 list cap); B classifies against project #205 via exact `check` RPC!
@@ -1567,7 +1571,7 @@ test("R4-4, R4-5, R4-6, R4-7: explicit clear on resolve, tombstone prevents resu
         if (target === "" && req?.method === "peers") return { stations: [{ id: "st-r4", online: true }] };
         return { exists: false };
       });
-      await assert.rejects(() => projectManage(r.hub, s, { action: "rename", args: { from: "ghost", to: "fabricated" } }), /unknown project/);
+      await assert.rejects(() => projectManage(r.hub, s, { action: "rename", args: { from: "ghost", to: "fabricated" } }), (e: any) => e.errorCode?.key === "station.refused.project.unknown");
       await assert.rejects(() => stat(join(r.config.agentHome, PROJECTS_INFO_FILE)));
 
       // (b) External proposal 4 scenarios:
@@ -4190,4 +4194,22 @@ test("R15 final 3 precision fixes: V1 marker ID extraction across encodings, V1-
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
+});
+
+test("a strict note or refs check refuses with the code of what was too much, and a corrupt file with none of its own", () => {
+  const code = (f: () => unknown) => {
+    try {
+      f();
+    } catch (e) {
+      return (e as { errorCode?: unknown }).errorCode;
+    }
+    return undefined;
+  };
+  assert.deepEqual(code(() => normalizeNote("x".repeat(MAX_PROJECT_NOTE + 1), true)), { key: "station.refused.project.noteTooLong", args: { limit: MAX_PROJECT_NOTE } });
+  assert.deepEqual(code(() => normalizeRefs(Array.from({ length: MAX_PROJECT_REFS + 1 }, (_, i) => `r${i}`), true)), { key: "station.refused.project.tooManyRefs", args: { limit: MAX_PROJECT_REFS } });
+  assert.deepEqual(code(() => normalizeRefs(["x".repeat(513)], true)), { key: "station.refused.project.refTooLong", args: { limit: 512 } });
+  assert.deepEqual(code(() => normalizeNote(5, true)), { key: "station.refused.badRequest", args: { status: 400 } });
+  // (a corrupt file is the station's failure, a plain error: each route answers it with its own status, as before codes)
+  assert.throws(() => parseProjectsJsonl("{not json", { strict: true }), /^Error: corrupt PROJECTS\.jsonl at line 1/);
+  assert.equal(code(() => parseProjectsJsonl("{not json", { strict: true })), undefined);
 });

@@ -19,6 +19,8 @@ import { DatabaseSync, type SQLInputValue, type StatementSync } from "node:sqlit
 import { liveClock } from "../ops/fibers.ts";
 import { log } from "../ops/log.ts";
 import { type Lang, stationLang, tr } from "../ops/i18n.ts";
+import { genericRefusal } from "../api/request.ts";
+import { CodedRefusal, asNotice, code } from "../ops/notice-code.ts";
 import { readArchive, threadFile } from "./archive.ts";
 import { matchCloseCardOption } from "./card-choice.ts";
 import {
@@ -3665,6 +3667,7 @@ export class Store {
           at: m.at ?? this.now(),
           ...(m.letter !== undefined ? { letter: m.letter } : {}),
           ...(m.change !== undefined ? { change: m.change } : {}),
+          ...(m.notice !== undefined ? { noticeCode: asNotice(m.text, m.notice) } : {}),
           ...(m.proposal !== undefined ? { proposal: m.proposal } : {}),
         },
         changes,
@@ -6277,9 +6280,9 @@ export class Store {
   #insertEntry(e: EntryRow): void {
     const c = entryColumns(e);
     this.#run(
-      "INSERT INTO entries (thread, n, kind, target, ts, author_kind, author, text, attachments, quotes, declared, client, profile, runtime, options, card, at, agent_identity, letter, change, proposal) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+      "INSERT INTO entries (thread, n, kind, target, ts, author_kind, author, text, attachments, quotes, declared, client, profile, runtime, options, card, at, agent_identity, letter, change, notice, proposal) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
       c.thread, c.n, c.kind, c.target, c.ts, c.author_kind, c.author, c.text, c.attachments, c.quotes, c.declared, c.client, c.profile, c.runtime,
-      c.options, c.card, c.at, c.agent_identity, c.letter, c.change, c.proposal,
+      c.options, c.card, c.at, c.agent_identity, c.letter, c.change, c.notice, c.proposal,
     );
   }
 
@@ -6293,7 +6296,7 @@ export class Store {
       const pending: StoreChange[] = [];
       const result = this.#tx(() => {
         const row = this.#one("SELECT * FROM threads WHERE id = ?", threadId);
-        if (row == null) throw new Error(`unknown thread ${threadId}`);
+        if (row == null) throw genericRefusal(404, `unknown thread ${threadId}`);
         const curProject = typeof row.project === "string" ? row.project : null;
         const curLocked = row.project_locked === 1;
         const curTags = parseThreadTags(row.tags) ?? [];
@@ -6378,14 +6381,14 @@ export class Store {
       const pending: StoreChange[] = [];
       const result = this.#tx(() => {
         const threadRow = this.#one("SELECT * FROM threads WHERE id = ?", threadId);
-        if (threadRow == null) throw new Error(`unknown thread ${threadId}`);
+        if (threadRow == null) throw genericRefusal(404, `unknown thread ${threadId}`);
         const entryRow = this.#one(
           "SELECT e.*, COALESCE(e.proposal, ep.proposal) AS eff_proposal FROM entries e LEFT JOIN entry_proposals ep ON ep.thread = e.thread AND ep.n = e.n WHERE e.thread = ? AND e.n = ?",
           threadId, entryN,
         );
-        if (entryRow == null) throw new Error(`unknown entry ${threadId}:${entryN}`);
+        if (entryRow == null) throw genericRefusal(404, `unknown entry ${threadId}:${entryN}`);
         const cur = proposalOf(entryRow.eff_proposal);
-        if (cur === undefined) throw new Error(`entry ${threadId}:${entryN} has no project proposal`);
+        if (cur === undefined) throw genericRefusal(404, `entry ${threadId}:${entryN} has no project proposal`);
 
         const normalizeAcceptFields = () => normalizeAcceptProposalFields(cur, input);
 
@@ -6460,7 +6463,7 @@ export class Store {
           // Accepting a proposal creates/registers the project without forcibly reassigning or locking the current thread.
         } else if (input.action === "reassign") {
           const target = normalizeProject(input.target ?? input.name ?? "");
-          if (target === "") throw new Error("target project name is required to reassign");
+          if (target === "") throw new CodedRefusal(code("station.refused.project.nameNeeded"));
           status = "reassigned";
           resolvedProject = target;
           if (input.note !== undefined) {
@@ -6964,7 +6967,7 @@ function normalizeAcceptProposalFields(
   outRefs: string[] | null | undefined;
 } {
   const finalName = normalizeProject(input.name ?? cur.name);
-  if (finalName === "") throw new Error("project name is required to accept a proposal");
+  if (finalName === "") throw new CodedRefusal(code("station.refused.project.nameNeeded"));
   let dbNote: string | null = null;
   let outNote: string | null | undefined = undefined;
   if (input.note === undefined) {

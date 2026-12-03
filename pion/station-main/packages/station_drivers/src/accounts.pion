@@ -762,8 +762,27 @@ pub fn profiles_for(
   out
 }
 
+/// Why no profile is picked: a refusal a person causes carries its catalog `key` and `args` (Node `sessions/lifecycle.ts`
+/// `station.profile.*`, `station.runtime.disabled`, `noProfileHereCode`: in the order of the key's placeholders); any
+/// other keeps only its English `cause` (tier C).
+pub struct ProfileRefusal {
+  pub cause : String
+  pub key : Option[String]
+  pub args : Array[(String, base_codec::Json)]
+}
+
+pub fn profile_refusal_plain(cause : String) -> ProfileRefusal {
+  ProfileRefusal::{ cause, key: None, args: [] }
+}
+
+pub fn profile_refusal_coded(cause : String, key : String, args : Array[(String, base_codec::Json)] = []) -> ProfileRefusal {
+  ProfileRefusal::{ cause, key: Some(key), args }
+}
+
 /// Workspace-scoped profile selection: enforces `profiles_for` (enabled + runtime + `allowed_in`)
-/// before ranking candidates via `pick_profile`.
+/// before ranking candidates via `pick_profile`. No profile of the runtime here is refused as Node's
+/// `noProfileHereCode` says it: one lent by another station (`station.session.noProfileLent`, which no admin here can
+/// allow) or one an admin of the home workspace can enable (`station.session.noProfileHere`).
 pub fn pick_profile_for_workspace(
   profiles : Array[Profile],
   runtime : RuntimeKind,
@@ -772,9 +791,53 @@ pub fn pick_profile_for_workspace(
   model : Option[String],
   signals : PoolSignals,
   strict : Bool,
-) -> Result[Profile, String] {
+) -> Result[Profile, ProfileRefusal] {
   let eligible = profiles_for(profiles, runtime, workspace, home_workspace)
-  pick_profile(eligible, model, signals, strict)
+  if eligible.length() == 0 {
+    let all : Array[Profile] = []
+    for i in 0..<profiles.length() {
+      if profile_supports_runtime(profiles[i], runtime) {
+        all.push(profiles[i])
+      }
+    }
+    if all.length() == 0 {
+      return Err(profile_refusal_plain("no " + runtime_kind_to_str(runtime) + " profile configured"))
+    }
+    return Err(no_profile_here_refusal(runtime, all))
+  }
+  match pick_profile(eligible, model, signals, strict) {
+    Ok(p) => Ok(p)
+    Err(e) => Err(profile_refusal_plain(e))
+  }
+}
+
+/// `station.session.noProfileLent` when every enabled profile of `all` is a copy another station lends, else
+/// `station.session.noProfileHere` (Node `noProfileHereCode`).
+pub fn no_profile_here_refusal(runtime : RuntimeKind, all : Array[Profile]) -> ProfileRefusal {
+  let label = runtime_label(runtime)
+  let mut names = ""
+  let mut on = 0
+  let mut lent = true
+  for i in 0..<all.length() {
+    if all[i].enabled {
+      names = if on == 0 { all[i].id } else { names + ", " + all[i].id }
+      on = on + 1
+      lent = lent && all[i].borrowed
+    }
+  }
+  if on > 0 && lent {
+    profile_refusal_coded(
+      "no profile can run " + label + " for this workspace's chats: " + names + " is lent by another station",
+      "station.session.noProfileLent",
+      args=[("runtime", base_codec::json_str(label)), ("profiles", base_codec::json_str(names))],
+    )
+  } else {
+    profile_refusal_coded(
+      "no profile can run " + label + " for this workspace's chats",
+      "station.session.noProfileHere",
+      args=[("runtime", base_codec::json_str(label))],
+    )
+  }
 }
 
 /// Workspace-scoped profile selection enforcing station-level `disabledRuntimes` (`56d3d84e5b` #8793):
@@ -788,7 +851,7 @@ pub fn pick_profile_for_workspace_checked(
   model : Option[String],
   signals : PoolSignals,
   strict : Bool,
-) -> Result[Profile, String] {
+) -> Result[Profile, ProfileRefusal] {
   match check_runtime_enabled(runtime, disabled_runtimes) {
     Ok(_) => ()
     Err(e) => return Err(e)

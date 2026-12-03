@@ -159,10 +159,10 @@ fn paging(args : base_codec::Json) -> Result[Paging, readops_core::ReadError] {
         if js_json::is_integer(n) && n >= 0.0 {
           Ok(Some(as_i64(n)))
         } else {
-          Err(readops_core::refused(400, name + " must be an integer"))
+          Err(readops_core::refused_coded(400, name + " must be an integer", "station.admin.notInteger", args=[("name", base_codec::json_str(name))]))
         }
       }
-      None => Err(readops_core::refused(400, name + " must be an integer"))
+      None => Err(readops_core::refused_coded(400, name + " must be an integer", "station.admin.notInteger", args=[("name", base_codec::json_str(name))]))
     }
   }
   let after = match read_number("after") {
@@ -211,7 +211,7 @@ fn paging(args : base_codec::Json) -> Result[Paging, readops_core::ReadError] {
     None => false
   }
   if has_from != has_to {
-    return Err(readops_core::refused(400, "Provide from and to together"))
+    return Err(readops_core::refused_generic(400, "Provide from and to together"))
   }
   let limit_given = match asked {
     Some(_) => true
@@ -231,6 +231,26 @@ fn change_of(v : base_codec::Json) -> Option[base_codec::Json] {
             (Some(js_json::JValue::Obj(_)), Some(js_json::JValue::Arr(_))) => Some(readops_core::to_json(c))
             (Some(js_json::JValue::Arr(_)), Some(js_json::JValue::Obj(_))) => Some(readops_core::to_json(c))
             (Some(js_json::JValue::Arr(_)), Some(js_json::JValue::Arr(_))) => Some(readops_core::to_json(c))
+            _ => None
+          }
+        }
+        _ => None
+      }
+    }
+    None => None
+  }
+}
+
+/// rows.ts `withNoticeCode`'s reading of a station notice's code (`client/i18n/notice-code.ts` `NoticeCode`): an
+/// object whose `key` is a string, given back as it was stored. A row from before the column, or of a person or an
+/// agent, has none.
+fn notice_code_of(v : base_codec::Json) -> Option[base_codec::Json] {
+  match readops_core::parsed(v) {
+    Some(c) => {
+      match c {
+        js_json::JValue::Obj(_) => {
+          match readops_core::jget(Some(c), "key") {
+            Some(js_json::JValue::Str(_)) => Some(readops_core::to_json(c))
             _ => None
           }
         }
@@ -350,6 +370,10 @@ fn entry_json(r : Map[String, base_codec::Json], letter_log : Bool) -> Array[(St
   if !letter_log {
     match change_of(readops_core::field(r, "change")) {
       Some(c) => v.push(("change", c))
+      None => ()
+    }
+    match notice_code_of(readops_core::field(r, "notice")) {
+      Some(c) => v.push(("noticeCode", c))
       None => ()
     }
     match readops_core::parsed_proposal(readops_core::field(r, "proposal")) {
@@ -760,7 +784,7 @@ fn entry_views(
 fn known_thread(db : sql_db::Db, thread : base_codec::Json) -> Result[Unit, readops_core::ReadError] {
   match readops_core::one(db, "SELECT * FROM threads WHERE id = ?", [thread]) {
     Ok(Some(_)) => Ok(())
-    Ok(None) => Err(readops_core::refused(404, "unknown thread " + readops_core::js_text(thread)))
+    Ok(None) => Err(readops_core::refused_coded(404, "unknown thread " + readops_core::js_text(thread), "station.refused.chat.gone"))
     Err(e) => Err(e)
   }
 }

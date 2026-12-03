@@ -9,7 +9,8 @@ import { appendFile, mkdir, readdir, rename, rm, stat, statfs, writeFile } from 
 import { dirname, join } from "node:path";
 import { cloneFile } from "../../ops/clone.ts";
 import { clean, fileName as nameOf, inside } from "../../ops/paths.ts";
-import { type Answer, type Request, error, json, param, segment, ok, Refused, input } from "../request.ts";
+import { type Answer, type Request, codedError, genericError, genericRefusal, refuse, refusedAnswer, json, param, segment, ok, Refused, input, thrownAnswer, thrownRefusal } from "../request.ts";
+import { code, genericCode, validCode } from "../../ops/notice-code.ts";
 import type { Route, Tools } from "../admin.ts";
 import { stationLang, tr } from "../../ops/i18n.ts";
 import { moveFile } from "../../ops/files.ts";
@@ -52,7 +53,7 @@ async function as<T>(status: number, f: () => T | Promise<T>): Promise<T> {
     return await f();
   } catch (e) {
     if (e instanceof Refused) throw e;
-    throw new Refused(status, (e as Error).message);
+    throw thrownRefusal(e, status);
   }
 }
 
@@ -106,7 +107,7 @@ export async function uploadPath(dir: string, name: string): Promise<{ safe: str
 /// files.rs `save_upload`: a request's body kept in `dir` under its name, made safe and unique.
 async function saveUpload(body: Buffer, dir: string, name: string, lang: Request["lang"]): Promise<Attachment> {
   const { safe, path } = await uploadPath(dir, name);
-  if (body.length > MAX_UPLOAD) throw new Refused(413, tr(lang, "station.files.tooLarge"));
+  if (body.length > MAX_UPLOAD) throw refuse(lang, 413, "station.files.tooLarge");
   await writeFile(path, body, { flag: "wx" });
   await known(dir, createHash("sha256").update(body).digest("hex"), path);
   return { name: safe, path, size: body.length };
@@ -184,11 +185,11 @@ const partTurns = new Map<string, Promise<void>>();
 async function savePartNow(body: Buffer, dir: string, q: PartAsked, lang: Request["lang"]): Promise<{ have: number; file?: Attachment }> {
   const now = wall.now();
   for (const [k, v] of assembled) if (now - v.at > ASSEMBLED_KEEP_MS) assembled.delete(k);
-  if (!/^[A-Za-z0-9_-]{8,64}$/.test(q.id)) throw new Refused(400, "invalid upload id");
-  if (!Number.isSafeInteger(q.size) || q.size < 0 || !Number.isSafeInteger(q.offset) || q.offset < 0 || q.offset > q.size) throw new Refused(400, "invalid upload size or offset");
-  if (q.size > MAX_PARTS_UPLOAD) throw new Refused(413, tr(lang, "station.files.tooLargeParts"));
-  if (body.length > MAX_PART || q.offset + body.length > q.size) throw new Refused(413, "upload part too large");
-  if (q.sha256 !== undefined && !/^[0-9a-f]{64}$/.test(q.sha256)) throw new Refused(400, "invalid sha256");
+  if (!/^[A-Za-z0-9_-]{8,64}$/.test(q.id)) throw genericRefusal(400, "invalid upload id");
+  if (!Number.isSafeInteger(q.size) || q.size < 0 || !Number.isSafeInteger(q.offset) || q.offset < 0 || q.offset > q.size) throw genericRefusal(400, "invalid upload size or offset");
+  if (q.size > MAX_PARTS_UPLOAD) throw refuse(lang, 413, "station.files.tooLargeParts");
+  if (body.length > MAX_PART || q.offset + body.length > q.size) throw genericRefusal(413, "upload part too large");
+  if (q.sha256 !== undefined && !/^[0-9a-f]{64}$/.test(q.sha256)) throw genericRefusal(400, "invalid sha256");
   const done = assembled.get(q.id);
   if (done !== undefined) return { have: q.size, file: done.file };
   await mkdir(dir, { recursive: true });
@@ -208,13 +209,13 @@ async function savePartNow(body: Buffer, dir: string, q: PartAsked, lang: Reques
   }
   if (have > q.size) {
     await rm(part, { force: true });
-    throw new Refused(400, "invalid upload size");
+    throw genericRefusal(400, "invalid upload size");
   }
   if (have === 0 && q.offset === 0) {
     // A new file: refused at once when the disk cannot take it.
     try {
       const fs = await statfs(dir);
-      if (fs.bavail * fs.bsize < q.size + DISK_SPARE) throw new Refused(507, tr(lang, "station.files.noRoom"));
+      if (fs.bavail * fs.bsize < q.size + DISK_SPARE) throw refuse(lang, 507, "station.files.noRoom");
     } catch (e) {
       if (e instanceof Refused) throw e;
     }
@@ -270,8 +271,8 @@ const dimension = (v: unknown) => (typeof v === "number" && Number.isInteger(v) 
 /// `moved`: {session, station, thread, there}): it drops its row here and asks that station, its thread there `there`.
 class Moved extends Refused {
   readonly moved: { session: string; station: string; thread: number | null; there: number | null };
-  constructor(message: string, moved: Moved["moved"]) {
-    super(409, message);
+  constructor(lang: Request["lang"], moved: Moved["moved"]) {
+    super(409, code("station.move.movedThere"), { lang });
     this.moved = moved;
   }
 }
@@ -282,7 +283,7 @@ export function movedAnswer(s: Store, thread: number, lang: Request["lang"]): An
   try {
     movedOf(s, s.threadSessions(thread).map((m) => m.session), { lang } as Request);
   } catch (e) {
-    if (e instanceof Moved) return json(409, JSON.stringify({ error: e.message, moved: e.moved }));
+    if (e instanceof Moved) return json(409, JSON.stringify({ error: e.message, errorCode: e.errorCode, moved: e.moved }));
     throw e;
   }
   return null;
@@ -294,7 +295,7 @@ function movedOf(s: Store, keys: readonly string[], r: Request): void {
     const h = s.handedTo(key);
     // (gone and not shown there yet, it is read here as it went: a device is pointed there once it is there to be read)
     if (h === null || s.sessionWs(key)?.startsWith(handedWs("")) !== true) continue;
-    throw new Moved(tr(r.lang, "station.move.movedThere"), { session: key, station: h.station, thread: h.thread, there: h.there });
+    throw new Moved(r.lang, { session: key, station: h.station, thread: h.thread, there: h.there });
   }
 }
 
@@ -305,38 +306,38 @@ export const routes = (tools: Tools): Route[] => {
     const a = await read(r, "machineSession", { ...agyMachineRoot(r.viewer), lang: r.lang, runtime, id, found: true });
     if (a.status === 404) return null;
     const said = JSON.parse(String(a.body));
-    if (a.status !== 200) throw new Refused(a.status, said.error ?? "machine session not read");
+    if (a.status !== 200) throw new Refused(a.status, said.error ?? "machine session not read", { errorCode: validCode(said.errorCode) ? said.errorCode : genericCode(a.status) });
     return said.session as MachineSession;
   };
   /// Answered with the hub, its refusals as `{error}`; 503 while there is none (a station starting). The agents' side as it
   /// is when asked (made after the admin API: services.ts AgentsSide).
-  const write = async (f: (s: Store, a: AgentsParts) => Promise<Answer> | Answer): Promise<Answer> => {
+  const write = async (r: Request, f: (s: Store, a: AgentsParts) => Promise<Answer> | Answer): Promise<Answer> => {
     const agents = tools.agents;
-    if (store === undefined || agents === undefined) return error(503, "station starting");
+    if (store === undefined || agents === undefined) return codedError(r.lang, 503, "station.refused.station.starting");
     try {
       return await f(store, agents);
     } catch (e) {
-      if (e instanceof Moved) return json(409, JSON.stringify({ error: e.message, moved: e.moved }));
-      if (e instanceof Refused) return error(e.status, e.message);
-      return error(500, (e as Error).message);
+      if (e instanceof Moved) return json(409, JSON.stringify({ error: e.message, errorCode: e.errorCode, moved: e.moved }));
+      if (e instanceof Refused) return refusedAnswer(e);
+      return thrownAnswer(e, 500);
     }
   };
   /// Refused while this station hands the asker's workspace's chats to another (replica/retire.ts): the device keeps
   /// the message as one not sent (the core's outbox sends again by itself only what found no station), and its words
   /// say to send it again in the chat on the station they go to.
   const retiring = (r: Request, a: AgentsParts) => {
-    if (r.viewer.workspace !== null && a.hub.quietIn(r.viewer.workspace)) throw new Refused(503, tr(r.lang, "station.retire.moving"));
+    if (r.viewer.workspace !== null && a.hub.quietIn(r.viewer.workspace)) throw refuse(r.lang, 503, "station.retire.moving");
   };
   /// A session there, and in the asker's workspace (one of another is none for them: api/seen.ts); one handed to
   /// another station is said where it went (`Moved`).
   const session = (s: Store, key: string, r: Request) => {
     movedOf(s, [key], r);
-    if (s.getSession(key) === null || !sessionSeen(s, r.viewer, key)) throw new Refused(404, `unknown session ${key}`);
+    if (s.getSession(key) === null || !sessionSeen(s, r.viewer, key)) throw refuse(r.lang, 404, "station.refused.chat.gone");
   };
-  const thread = (s: Store, id: string) => {
+  const thread = (r: Request, s: Store, id: string) => {
     const n = /^[+-]?\d+$/.test(id) ? Number(id) : NaN;
     const found = Number.isSafeInteger(n) ? s.getThread(n) : null;
-    if (found === null) throw new Refused(404, `unknown thread ${id}`);
+    if (found === null) throw refuse(r.lang, 404, "station.refused.chat.gone");
     return found;
   };
   const threadView = (r: Request, id: number) => read(r, "thread", { id: String(id), viewer: r.viewer, lang: r.lang });
@@ -348,7 +349,7 @@ export const routes = (tools: Tools): Route[] => {
   };
   const runtime = (r: Request, i: Record<string, unknown>) => {
     const named = runtimeKind(text(i.runtime));
-    if (named === undefined) throw new Refused(400, tr(r.lang, "station.admin.badRuntime"));
+    if (named === undefined) throw refuse(r.lang, 400, "station.admin.badRuntime");
     return named;
   };
   /// Where uploaded files wait for the message that sends them.
@@ -369,7 +370,7 @@ export const routes = (tools: Tools): Route[] => {
       const o = item !== null && typeof item === "object" && !Array.isArray(item) ? (item as Record<string, unknown>) : {};
       let path = clean(str(o.path) ?? "");
       const first = dirs[0];
-      if (inside(path, stagedDir) && fileName(path).startsWith(PART_PREFIX)) throw new Refused(400, tr(r.lang, "station.files.notUploaded"));
+      if (inside(path, stagedDir) && fileName(path).startsWith(PART_PREFIX)) throw refuse(r.lang, 400, "station.files.notUploaded");
       if (inside(path, stagedDir) && first !== undefined) {
         const into = join(first.dir, fileName(path));
         // Sent again (a retry after the first try got here): it has moved already.
@@ -393,7 +394,7 @@ export const routes = (tools: Tools): Route[] => {
           }
         }
       }
-      if (owner === undefined || !(await exists(path))) throw new Refused(400, tr(r.lang, "station.files.notUploaded"));
+      if (owner === undefined || !(await exists(path))) throw refuse(r.lang, 400, "station.files.notUploaded");
       // Its size as the sender read it; else, for a picture or a film, as its header says (a sender that could not read
       // it: the desktop's could not, nor a phone's core a JPEG's or any film's, image-size.ts); a film's length and
       // frames as its header says.
@@ -419,15 +420,15 @@ export const routes = (tools: Tools): Route[] => {
     {
       method: "POST",
       pattern: /^\/*threads\/+([^/]+)\/+regenerate-title\/*$/,
-      handle: (r, [raw]) => write(async (s, a) => {
-        const t = thread(s, segment(raw!));
-        if (t.surface !== STILLFAIL_SURFACE) throw new Refused(400, tr(r.lang, "station.admin.renameOnlyStillfail"));
+      handle: (r, [raw]) => write(r, async (s, a) => {
+        const t = thread(r, s, segment(raw!));
+        if (t.surface !== STILLFAIL_SURFACE) throw refuse(r.lang, 400, "station.admin.renameOnlyStillfail");
         const members = s.threadSessions(t.id).map((m) => s.getSession(m.session))
           .filter((row): row is SessionRow => row !== null && sessionSeen(s, r.viewer, row.key));
         try {
           await regenerateTitle(a.hub, t.id, members);
         } catch (e) {
-          if (e instanceof TitleError) throw new Refused(e.problem === "changed" ? 409 : 400, tr(r.lang, `station.title.${e.problem}`));
+          if (e instanceof TitleError) throw new Refused(e.problem === "changed" ? 409 : 400, e.errorCode, { lang: r.lang });
           throw e;
         }
         return threadView(r, t.id);
@@ -436,11 +437,11 @@ export const routes = (tools: Tools): Route[] => {
     {
       method: "POST",
       pattern: /^\/*threads\/+([^/]+)\/+selection-intent\/*$/,
-      handle: (r, [raw]) => write(async (s, a) => {
-        const t = thread(s, segment(raw!));
+      handle: (r, [raw]) => write(r, async (s, a) => {
+        const t = thread(r, s, segment(raw!));
         const i = input(r);
         const selection = said(i.selection).trim();
-        if (selection === "") throw new Refused(400, tr(r.lang, "station.intent.empty"));
+        if (selection === "") throw refuse(r.lang, 400, "station.intent.empty");
         const members = s.threadSessions(t.id).map((m) => s.getSession(m.session))
           .filter((row): row is SessionRow => row !== null && sessionSeen(s, r.viewer, row.key));
         try {
@@ -452,7 +453,7 @@ export const routes = (tools: Tools): Route[] => {
           });
           return ok(result);
         } catch (e) {
-          if (e instanceof IntentError) throw new Refused(400, tr(r.lang, `station.intent.${e.problem}`));
+          if (e instanceof IntentError) throw new Refused(400, e.errorCode, { lang: r.lang });
           throw e;
         }
       }),
@@ -466,8 +467,8 @@ export const routes = (tools: Tools): Route[] => {
             pattern: /^\/dev\/inject$/,
             handle: (r: Request) =>
               r.viewer.role !== "owner" && r.viewer.role !== "admin"
-                ? Promise.resolve(error(404, `no route ${r.method} ${r.path}`))
-                : write(async (_s, a) => {
+                ? Promise.resolve(genericError(404, `no route ${r.method} ${r.path}`, { method: r.method, path: r.path }))
+                : write(r, async (_s, a) => {
                     const i = input(r);
                     const ts = said(i.ts);
                     await a.hub.accept(said(i.connect), {
@@ -488,7 +489,7 @@ export const routes = (tools: Tools): Route[] => {
       method: "POST",
       pattern: /^\/sessions$/,
       handle: (r) =>
-        write(async (_s, a) => {
+        write(r, async (_s, a) => {
           retiring(r, a);
           const i = input(r);
           const given = (k: string) => (typeof i[k] === "string" && i[k] !== "" ? (i[k] as string) : null);
@@ -498,7 +499,7 @@ export const routes = (tools: Tools): Route[] => {
               ? null
               : Array.isArray(i.profiles) && i.profiles.every((x) => typeof x === "string")
                 ? i.profiles
-                : (() => { throw new Refused(400, "profiles must be a list of profile ids or null"); })();
+                : (() => { throw genericRefusal(400, "profiles must be a list of profile ids or null"); })();
           const [key, chat] = await as(400, () =>
             newSession(
               a.hub,
@@ -525,10 +526,10 @@ export const routes = (tools: Tools): Route[] => {
                                 try {
                                   return normalizeProject(i.project);
                                 } catch (e) {
-                                  throw new Refused(400, (e as Error).message);
+                                  throw thrownRefusal(e, 400);
                                 }
                               })()
-                            : (() => { throw new Refused(400, "project must be a string or null"); })(),
+                            : (() => { throw genericRefusal(400, "project must be a string or null"); })(),
                     }
                   : {}),
                 clientKey: given("clientKey"),
@@ -550,13 +551,13 @@ export const routes = (tools: Tools): Route[] => {
       method: "POST",
       pattern: /^\/machine-sessions$/,
       handle: (r) =>
-        write(async (_s, a) => {
+        write(r, async (_s, a) => {
           const i = input(r);
           const kind = runtime(r, i);
           const id = text(i.id);
           const roots = machineRoots();
           const found = kind === "claude" || kind === "codex" || (kind === "agy" && agyMachineRoot(r.viewer).agyRoot) ? await foundMachineSession(r, kind, id) : null;
-          if (found === null) throw new Refused(404, tr(r.lang, "station.admin.noLocalSession", { id }));
+          if (found === null) throw refuse(r.lang, 404, "station.admin.noLocalSession", { id });
           const [key, chat] = await as(400, () => continueMachineSession(a.hub, roots, found, r.viewer.email, r.lang, r.viewer.home === false ? r.viewer.workspace : null));
           log.info("admin", "machine session continued from the admin page", { session: key, from: id, by: r.viewer.email });
           return made(r, key, chat.id);
@@ -567,7 +568,7 @@ export const routes = (tools: Tools): Route[] => {
       method: "GET",
       pattern: /^\/moved$/,
       handle: (r) =>
-        write((s) => {
+        write(r, (s) => {
           const after = param(r, "after") ?? "";
           const limit = Math.min(Math.max(Number(param(r, "limit") ?? 200) || 200, 1), 500);
           // (one gone and not shown there yet is not said: it is read here until it is)
@@ -580,7 +581,7 @@ export const routes = (tools: Tools): Route[] => {
       method: "POST",
       pattern: /^\/threads$/,
       handle: (r) =>
-        write((s, a) => {
+        write(r, (s, a) => {
           const i = input(r);
           const key = text(i.session);
           session(s, key, r);
@@ -594,7 +595,7 @@ export const routes = (tools: Tools): Route[] => {
       method: "POST",
       pattern: /^\/uploads$/,
       handle: (r) =>
-        write(async (_s, a) => {
+        write(r, async (_s, a) => {
           const dir = staged(a);
           await sweepStaged(dir);
           return ok(await saveUpload(r.body, dir, param(r, "name") ?? "file", r.lang));
@@ -605,7 +606,7 @@ export const routes = (tools: Tools): Route[] => {
       method: "POST",
       pattern: /^\/uploads\/parts$/,
       handle: (r) =>
-        write(async (_s, a) => {
+        write(r, async (_s, a) => {
           const dir = staged(a);
           await sweepStaged(dir);
           const num = (name: string) => {
@@ -620,7 +621,7 @@ export const routes = (tools: Tools): Route[] => {
       method: "DELETE",
       pattern: /^\/*sessions\/+([^/]+)\/*$/,
       handle: (r, [k]) =>
-        write(async (s, a) => {
+        write(r, async (s, a) => {
           const key = segment(k!);
           session(s, key, r);
           await deleteSession(a.hub, key);
@@ -632,7 +633,7 @@ export const routes = (tools: Tools): Route[] => {
       method: "DELETE",
       pattern: /^\/*sessions\/+([^/]+)\/+jobs(?:\/.*)?$/,
       handle: (r, [k]) =>
-        write(async (s, a) => {
+        write(r, async (s, a) => {
           const key = segment(k!);
           session(s, key, r);
           const removed = await a.jobs.clearEnded(key);
@@ -646,7 +647,7 @@ export const routes = (tools: Tools): Route[] => {
         method,
         pattern: /^\/*sessions\/+([^/]+)\/+archive(?:\/.*)?$/,
         handle: (r, [k]) =>
-          write(async (s, a) => {
+          write(r, async (s, a) => {
             const key = segment(k!);
             session(s, key, r);
             await archive(a.hub, key, method === "POST");
@@ -659,7 +660,7 @@ export const routes = (tools: Tools): Route[] => {
       method: "POST",
       pattern: /^\/*sessions\/+resume-interrupted\/*$/,
       handle: (r) =>
-        write(async (_s, a) => {
+        write(r, async (_s, a) => {
           const raw = input(r).keys;
           const keys = Array.isArray(raw) ? raw.filter((x): x is string => typeof x === "string" && x !== "") : undefined;
           const resumed = a.hub.resumeInterrupted(r.viewer, keys);
@@ -671,7 +672,7 @@ export const routes = (tools: Tools): Route[] => {
       method: "POST",
       pattern: /^\/*sessions\/+dismiss-interrupted\/*$/,
       handle: (r) =>
-        write(async (_s, a) => {
+        write(r, async (_s, a) => {
           const raw = input(r).keys;
           const keys = Array.isArray(raw) ? raw.filter((x): x is string => typeof x === "string" && x !== "") : undefined;
           const dismissed = a.hub.dismissInterrupted(r.viewer, keys);
@@ -683,7 +684,7 @@ export const routes = (tools: Tools): Route[] => {
       method: "POST",
       pattern: /^\/*sessions\/+([^/]+)\/+(stop|cancel-retry|retry|reassign|evict|warm|compact|clear|settings)(?:\/.*)?$/,
       handle: (r, [k, action]) =>
-        write(async (s, a) => {
+        write(r, async (s, a) => {
           const key = segment(k!);
           switch (action) {
             case "stop":
@@ -692,7 +693,7 @@ export const routes = (tools: Tools): Route[] => {
             case "cancel-retry": {
               session(s, key, r);
               const { thread, seq } = input(r);
-              if (!Number.isSafeInteger(thread) || !Number.isSafeInteger(seq) || (thread as number) <= 0 || (seq as number) <= 0) throw new Refused(400, "invalid retry notice");
+              if (!Number.isSafeInteger(thread) || !Number.isSafeInteger(seq) || (thread as number) <= 0 || (seq as number) <= 0) throw genericRefusal(400, "invalid retry notice");
               await a.hub.cancelRetry(key, thread as number, seq as number);
               return ok({ ok: true });
             }
@@ -700,7 +701,7 @@ export const routes = (tools: Tools): Route[] => {
             case "retry": {
               session(s, key, r);
               const { thread, seq } = input(r);
-              if (!Number.isSafeInteger(thread) || !Number.isSafeInteger(seq) || (thread as number) <= 0 || (seq as number) <= 0) throw new Refused(400, "invalid failure notice");
+              if (!Number.isSafeInteger(thread) || !Number.isSafeInteger(seq) || (thread as number) <= 0 || (seq as number) <= 0) throw genericRefusal(400, "invalid failure notice");
               await a.hub.retryFailed(key, thread as number, seq as number);
               return ok({ ok: true });
             }
@@ -708,7 +709,7 @@ export const routes = (tools: Tools): Route[] => {
             case "reassign": {
               session(s, key, r);
               const { thread, seq } = input(r);
-              if (!Number.isSafeInteger(thread) || !Number.isSafeInteger(seq) || (thread as number) <= 0 || (seq as number) <= 0) throw new Refused(400, "invalid failure notice");
+              if (!Number.isSafeInteger(thread) || !Number.isSafeInteger(seq) || (thread as number) <= 0 || (seq as number) <= 0) throw genericRefusal(400, "invalid failure notice");
               await a.hub.reassign(key, thread as number, seq as number);
               return ok({ ok: true });
             }
@@ -721,7 +722,7 @@ export const routes = (tools: Tools): Route[] => {
             case "clear": {
               session(s, key, r);
               const refused = await (action === "compact" ? a.hub.compact(key) : a.hub.clear(key, input(r).readBack === true));
-              if (refused !== null) throw new Refused(409, refused);
+              if (refused !== null) throw genericRefusal(409, refused);
               log.info("admin", `session ${action === "compact" ? "compacted" : "cleared"} from the admin page`, { session: key, by: r.viewer.email });
               return ok({ ok: true });
             }
@@ -735,7 +736,7 @@ export const routes = (tools: Tools): Route[] => {
               const pick = (name: string): string | null | undefined => (!(name in i) ? undefined : i[name] === null ? null : text(i[name]));
               const change: SessionChange = {};
               if ("runtime" in i) {
-                if (typeof i.runtime !== "string" || i.runtime === "") throw new Refused(400, "runtime must be a name");
+                if (typeof i.runtime !== "string" || i.runtime === "") throw genericRefusal(400, "runtime must be a name");
                 change.runtime = i.runtime;
               }
               const model = pick("model");
@@ -746,7 +747,7 @@ export const routes = (tools: Tools): Route[] => {
               if (typeof i.profile === "string" || i.profile === null) change.profile = i.profile;
               if ("profiles" in i) {
                 if (i.profiles !== null && (!Array.isArray(i.profiles) || i.profiles.some((x) => typeof x !== "string"))) {
-                  throw new Refused(400, "profiles must be a list of profile ids or null");
+                  throw genericRefusal(400, "profiles must be a list of profile ids or null");
                 }
                 change.profiles = i.profiles;
               }
@@ -754,16 +755,16 @@ export const routes = (tools: Tools): Route[] => {
               if (i.repick === true) change.repick = true;
               // Whether it goes on afresh once its cache is over: null gives it back to the station's setting.
               if ("afresh" in i) {
-                if (i.afresh !== null && typeof i.afresh !== "boolean") throw new Refused(400, "afresh is true, false or null");
+                if (i.afresh !== null && typeof i.afresh !== "boolean") throw genericRefusal(400, "afresh is true, false or null");
                 change.afresh = i.afresh;
               }
               if ("tui" in i) {
-                if (typeof i.tui !== "boolean") throw new Refused(400, "tui must be a boolean");
+                if (typeof i.tui !== "boolean") throw genericRefusal(400, "tui must be a boolean");
                 change.tui = i.tui;
               }
               if ("speed" in i) change.speed = speedAsked(i.speed);
               if ("fast" in i) {
-                if (i.fast !== null && typeof i.fast !== "boolean") throw new Refused(400, tr(r.lang, "station.admin.badFast"));
+                if (i.fast !== null && typeof i.fast !== "boolean") throw refuse(r.lang, 400, "station.admin.badFast");
                 change.fast = i.fast;
               }
               // The most context it runs with: null gives it the model's whole window.
@@ -780,7 +781,7 @@ export const routes = (tools: Tools): Route[] => {
       method: "POST",
       pattern: /^\/*jobs\/+([^/]+)\/+stop(?:\/.*)?$/,
       handle: (r, [id]) =>
-        write(async (s, a) => {
+        write(r, async (s, a) => {
           const job = await a.jobs.stopFor(segment(id!), r.viewer.email);
           log.info("admin", "job stopped from the admin page", { job: job.id, by: r.viewer.email });
           return ok(await shown(s, job));
@@ -791,16 +792,16 @@ export const routes = (tools: Tools): Route[] => {
       method: "POST",
       pattern: /^\/*threads\/+([^/]+)\/+messages(?:\/.*)?$/,
       handle: (r, [rawId]) =>
-        write(async (s, a) => {
-          const t = thread(s, segment(rawId!));
-          if (t.surface !== STILLFAIL_SURFACE) throw new Refused(400, tr(r.lang, "station.admin.postOnlyStillfail"));
+        write(r, async (s, a) => {
+          const t = thread(r, s, segment(rawId!));
+          if (t.surface !== STILLFAIL_SURFACE) throw refuse(r.lang, 400, "station.admin.postOnlyStillfail");
           retiring(r, a);
           movedOf(s, s.threadSessions(t.id).map((m) => m.session), r);
           const i = input(r);
           const said = text(i.text).trim();
           const files = await attachments(r, s, a, t.id, i.attachments);
           const quotes = quotesOf(i.quotes);
-          if (said === "" && files.length === 0 && quotes.length === 0) throw new Refused(400, tr(r.lang, "station.admin.emptyMessage"));
+          if (said === "" && files.length === 0 && quotes.length === 0) throw refuse(r.lang, 400, "station.admin.emptyMessage");
           let answeredCard: number | null = null;
           // Only a quote naming a message can match a pending card. Use the original input here, as the legacy
           // option check also considers quotes that quotesOf omits (including ones beyond its display limit).
@@ -808,9 +809,9 @@ export const routes = (tools: Tools): Route[] => {
           const named = originalQuotes.some((q: any) => q !== null && typeof q === "object" && typeof q.ts === "string");
           let pending = named ? s.pendingCardHeaderIfReady(t.id) : null;
           while (pending === undefined) {
-            if (!a.hub.prepareCardPosts) throw new Refused(503, "card lookup is not ready");
+            if (!a.hub.prepareCardPosts) throw genericRefusal(503, "card lookup is not ready");
             await a.hub.prepareCardPosts([t.id]);
-            if (s.getThread(t.id) === null) throw new Refused(404, `unknown thread ${t.id}`);
+            if (s.getThread(t.id) === null) throw refuse(r.lang, 404, "station.refused.chat.gone");
             pending = s.pendingCardHeaderIfReady(t.id);
           }
           if (pending !== null) {
@@ -818,7 +819,7 @@ export const routes = (tools: Tools): Route[] => {
             const options: unknown[] = Array.isArray(card?.options) ? card.options : [];
             const selected = options.some((o: any) => o !== null && typeof o === "object" && o.label === said && o.action === "close");
             const quoted = originalQuotes.some((q: any) => q !== null && typeof q === "object" && q.ts === asked.ts);
-            if (files.length === 0 && selected && quoted) throw new Refused(409, tr(r.lang, "station.admin.updateClientForOption"));
+            if (files.length === 0 && selected && quoted) throw refuse(r.lang, 409, "station.admin.updateClientForOption");
             if (quoted) answeredCard = asked.n;
           }
           // Which app sent it ("android 0.1.1123"): for its agent, never shown. Older apps say nothing.
@@ -840,8 +841,8 @@ export const routes = (tools: Tools): Route[] => {
       method: "POST",
       pattern: /^\/*threads\/+([^/]+)\/+sessions(?:\/.*)?$/,
       handle: (r, [rawId]) =>
-        write(async (s, a) => {
-          const t = thread(s, segment(rawId!));
+        write(r, async (s, a) => {
+          const t = thread(r, s, segment(rawId!));
           const key = text(input(r).session);
           session(s, key, r);
           await as(400, () => addToThread(a.hub, t.id, key));
@@ -854,11 +855,11 @@ export const routes = (tools: Tools): Route[] => {
       method: "GET",
       pattern: /^\/*threads\/+([^/]+)\/+relay\/+people\/*$/,
       handle: (r, [rawId]) =>
-        write(async (s, a) => {
-          const t = thread(s, segment(rawId!));
+        write(r, async (s, a) => {
+          const t = thread(r, s, segment(rawId!));
           const q = (name: string) => (r.query.find(([k]) => k === name)?.[1] ?? "").trim();
           const [connect, channel, link] = [q("connect"), q("channel"), q("link")];
-          if (link === "" && (connect === "" || channel === "")) throw new Refused(400, tr(r.lang, "station.relay.pick"));
+          if (link === "" && (connect === "" || channel === "")) throw refuse(r.lang, 400, "station.relay.pick");
           const target = link !== "" ? { link, ...(connect !== "" ? { connect } : {}) } : { connect, channel };
           return ok({ people: await as(400, () => relayPeople(a.hub, t, target)) });
         }),
@@ -867,9 +868,9 @@ export const routes = (tools: Tools): Route[] => {
     {
       method: "GET",
       pattern: /^\/*threads\/+([^/]+)\/+relay(?:\/.*)?$/,
-      handle: (_r, [rawId]) =>
-        write(async (s, a) => {
-          const t = thread(s, segment(rawId!));
+      handle: (r, [rawId]) =>
+        write(r, async (s, a) => {
+          const t = thread(r, s, segment(rawId!));
           return ok({ connects: await as(400, () => relayPlaces(a.hub, t)) });
         }),
     },
@@ -879,13 +880,13 @@ export const routes = (tools: Tools): Route[] => {
       method: "POST",
       pattern: /^\/*threads\/+([^/]+)\/+relay(?:\/.*)?$/,
       handle: (r, [rawId]) =>
-        write(async (s, a) => {
-          const t = thread(s, segment(rawId!));
+        write(r, async (s, a) => {
+          const t = thread(r, s, segment(rawId!));
           const i = input(r);
           const connect = text(i.connect).trim();
           const channel = text(i.channel).trim();
           const link = text(i.link).trim();
-          if (link === "" && (connect === "" || channel === "")) throw new Refused(400, tr(r.lang, "station.relay.pick"));
+          if (link === "" && (connect === "" || channel === "")) throw refuse(r.lang, 400, "station.relay.pick");
           const by = { name: r.viewer.name.trim() || r.viewer.email, email: r.viewer.email };
           const join = i.join === true;
           return ok(await as(400, () => relay(a.hub, t, by, link !== "" ? { link, ...(connect !== "" ? { connect } : {}) } : { connect, channel, ...(join ? { join } : {}) }, chars(text(i.note), 2000))));
@@ -897,8 +898,8 @@ export const routes = (tools: Tools): Route[] => {
         method,
         pattern: /^\/*threads\/+([^/]+)\/+archive(?:\/.*)?$/,
         handle: (r, [rawId]) =>
-          write(async (s, a) => {
-            const t = thread(s, segment(rawId!));
+          write(r, async (s, a) => {
+            const t = thread(r, s, segment(rawId!));
             await as(400, () => archiveChat(a.hub, t.id, method === "POST"));
             return threadView(r, t.id);
           }),
@@ -910,6 +911,6 @@ export const routes = (tools: Tools): Route[] => {
 function speedAsked(value: unknown) {
   if (value == null) return null;
   const speed = modelSpeed(value);
-  if (speed === null) throw new Refused(400, "speed must be standard, fast, ultrafast or null");
+  if (speed === null) throw genericRefusal(400, "speed must be standard, fast, ultrafast or null");
   return speed;
 }

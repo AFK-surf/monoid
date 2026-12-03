@@ -366,7 +366,7 @@ fn seed_core_prefs(db : sql::Sql, prefs_map : Map[String, base_codec::Json], cor
   }
   match store::get_device_prefs(db) {
     sql::SqlResult::Ok(pj) => match base_codec::json_get(pj, "lang") {
-      Some(base_codec::Json::Str(s)) => { core.lang = i18n::normalize_lang(s) }
+      Some(base_codec::Json::Str(s)) => { core.set_lang(i18n::normalize_lang(s)) }
       _ => ()
     }
     _ => ()

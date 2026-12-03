@@ -18,6 +18,7 @@ import { stationLang, tr } from "../src/ops/i18n.ts";
 import { hearLines } from "../src/ops/log.ts";
 import { PREVIOUS_LIMIT_MS } from "../src/ops/previous.ts";
 import { WS, A, B, C, type Station, world, endTurn, stillfailChat, gitEnv, homeThread, entries, retiredCopy } from "./move-world.ts";
+import { code } from "../src/ops/notice-code.ts";
 
 type Json = any;
 
@@ -319,7 +320,7 @@ test("a chat held as what it needs moved away says so as its process ends, not t
   const lines: string[] = [];
   hearLines((l) => void lines.push(l.message));
   try {
-    await a.rig.hub.holdChat(key, "stopped: waits for accounts own:solo@A, moved away", () => "waits for its account");
+    await a.rig.hub.holdChat(key, "stopped: waits for accounts own:solo@A, moved away", () => code("station.move.stoppedChatHere", { here: "A", item: "waits for its account" }));
     await a.rig.quiet();
   } finally {
     hearLines(null);
@@ -1033,6 +1034,8 @@ test("a chat said gone whose show was never answered, left so by two processes o
       assert.equal(a.rig.store.handedTo(key), null, "no longer said to be on B");
       const after = a.moves.handover.outs().find((x) => x.id === o.id)!;
       assert.equal(after.step, "failed", "the record over as a failure");
+      assert.equal(after.errorCode?.key, "station.move.restartedMidway", "its words' code kept beside them");
+      assert.equal(a.moves.modules.find((m) => m.id === "chats")!.state({ module: "chats", id: key, label: key, needs: [] }).errorCode?.key, "station.move.restartedMidway", "and told by the item's state");
       assert.equal(after.ended, true);
     } else {
       assert.deepEqual(inSight(w, key), ["b"], "in sight on B alone: completed, not taken back");

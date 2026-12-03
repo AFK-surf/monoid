@@ -275,7 +275,7 @@ test("newSession rejects invalid project before creating orphan session or pollu
   try {
     await assert.rejects(
       () => newSession(f.hub, { runtime: "claude", model: "claude-opus-4-6", createdBy: "alice@example.com", ws: "ws-1", clientKey: "ck-bad", project: "bad,comma" }),
-      /comma|invalid/i,
+      (e: any) => e.errorCode?.key === "station.refused.project.nameChars",
     );
     assert.equal(f.hub.store.listSessions().length, 0, "no orphan session created");
     assert.equal(f.hub.clientKeysMade.size, 0, "clientKey cache not polluted");
@@ -474,7 +474,7 @@ test("R5 Node Station regressions: offline peer classify 404 vs rename 503, #tx 
     };
     await assert.rejects(
       () => classifyChat(f.hub, kCls, "self", { project: "nonexistentProj" }),
-      (e: any) => e.status === 404 && /propose/i.test(e.message),
+      (e: any) => e.status === 404 && e.errorCode?.key === "station.refused.project.unknown",
       "classifyChat must return 404 with propose hint even when a peer is offline",
     );
     const rRenOff = await dispatch(routes, makeReq("POST", "/projects/rename", { from: "knownA", to: "targetB" }, { workspace: ws }));

@@ -7,6 +7,7 @@ import { Effect, Layer } from "effect";
 import { routes } from "../api/routes/transfers.ts";
 import { type Bytes, Refused, bytesOf, withBytes } from "../mesh/bus.ts";
 import { nameOf } from "../mesh/peer-http.ts";
+import { code, errorCodeOf, genericCode } from "../ops/notice-code.ts";
 import { wall } from "../ops/fibers.ts";
 import { ControlPlane, Events, Parts, Paths, Peers, StationDrive } from "../services.ts";
 import { CHUNK } from "../jobs/remote.ts";
@@ -64,8 +65,13 @@ export async function driveForPeer(drive: Drive, key: Buffer, request: Json, wor
         throw new DriveError("invalid_request", `unknown method ${String(request?.method)}`);
     }
   } catch (e) {
-    // The other station is told why, as a refusal (not a request that did not get through), with the drive's code.
-    throw new Refused(e instanceof DriveError ? `${e.code}: ${e.message}` : (e as Error).message);
+    // The other station is told why, as a refusal (not a request that did not get through), with the drive's code in its
+    // words (the asker takes the DriveError from them) and as `errorCode`: the drive's own words of it, else the one the
+    // error carries, else the generic refusal.
+    if (e instanceof DriveError) throw new Refused(`${e.code}: ${e.message}`, e.errorCode ?? code(`station.drive.${e.code}`));
+    // (a refusal that carries its status, a request's `Refused`, keeps it in its generic code; any other failure is a 500)
+    const status = typeof (e as { status?: unknown })?.status === "number" ? (e as { status: number }).status : 500;
+    throw new Refused((e as Error).message, errorCodeOf(e) ?? genericCode(status));
   }
 }
 

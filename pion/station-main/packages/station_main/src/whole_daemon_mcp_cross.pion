@@ -849,7 +849,7 @@ fn cross_search_fanout_section(
       }
       station_whole::cs_format_search_station_section(pname, groups, pid)
     }
-    PeerAskOutcome::Refused(e) => "## " + pname + "\nNot searched: " + e
+    PeerAskOutcome::Refused(e, _) => "## " + pname + "\nNot searched: " + e
     PeerAskOutcome::Transport(e) => {
       if !has_conn {
         mcp_pending.mark_search_unreachable(pid, now_mono + station_whole::CROSS_SEARCH_UNREACHABLE_COOLDOWN_MS)
@@ -881,7 +881,7 @@ fn cross_search_one_section(
       }
       station_whole::cs_format_search_station_section(pname, groups, pid)
     }
-    PeerAskOutcome::Refused(e) => {
+    PeerAskOutcome::Refused(e, _) => {
       mcp_pending.clear_search_unreachable(pid)
       "## " + pname + "\nNot searched: " + e
     }

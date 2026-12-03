@@ -66,9 +66,9 @@ test("member Git commit identity CRUD, per-workspace isolation, legacy ignore, a
 
     await assert.rejects(() => setGitIdentity(data, { workspace: "", email: "alice@example.com", gitName: "X" }), /workspace is required/);
     await assert.rejects(() => setGitIdentity(data, { workspace: "ws_company", email: "not-an-email", gitName: "X" }), /invalid member email/);
-    await assert.rejects(() => setGitIdentity(data, { workspace: "ws_company", email: "alice@example.com" }), /provide at least/);
-    await assert.rejects(() => setGitIdentity(data, { workspace: "ws_company", email: "alice@example.com", gitName: "Line1\nLine2" }), /single line/);
-    await assert.rejects(() => setGitIdentity(data, { workspace: "ws_company", email: "alice@example.com", gitEmail: "bad" }), /invalid gitEmail/);
+    await assert.rejects(() => setGitIdentity(data, { workspace: "ws_company", email: "alice@example.com" }), (e: any) => e.errorCode?.key === "station.refused.git.nothing");
+    await assert.rejects(() => setGitIdentity(data, { workspace: "ws_company", email: "alice@example.com", gitName: "Line1\nLine2" }), (e: any) => e.errorCode?.key === "station.refused.git.fieldLine");
+    await assert.rejects(() => setGitIdentity(data, { workspace: "ws_company", email: "alice@example.com", gitEmail: "bad" }), (e: any) => e.errorCode?.key === "station.refused.git.badEmail");
 
     // Same member in two workspaces on the same station keeps distinct identities.
     const savedCo = await setGitIdentity(data, {

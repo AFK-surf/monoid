@@ -9,7 +9,9 @@ import { createHash } from "node:crypto";
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { wall } from "./fibers.ts";
+import { genericRefusal } from "../api/request.ts";
 import { log } from "./log.ts";
+import { CodedRefusal, code } from "./notice-code.ts";
 
 const IDENTITIES_FILE = "git-identities.json";
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -70,8 +72,8 @@ export function normalizeMemberEmail(raw: string | null | undefined): string | n
 
 function checkLine(label: string, value: string): string {
   const trimmed = value.trim();
-  if (trimmed === "") throw new Error(`${label} cannot be empty`);
-  if (trimmed.length > MAX_FIELD || /[\0\r\n]/.test(trimmed)) throw new Error(`${label} must be a single line of at most ${MAX_FIELD} characters`);
+  if (trimmed === "") throw new CodedRefusal(code("station.refused.git.fieldEmpty", { field: label }));
+  if (trimmed.length > MAX_FIELD || /[\0\r\n]/.test(trimmed)) throw new CodedRefusal(code("station.refused.git.fieldLine", { field: label, limit: MAX_FIELD }));
   return trimmed;
 }
 
@@ -214,7 +216,7 @@ export async function memberGitStatus(
   existing?: MemberGitIdentity | null,
 ): Promise<MemberGitStatus> {
   const normalized = normalizeMemberEmail(email);
-  if (normalized === null) throw new Error(`invalid member email: ${email}`);
+  if (normalized === null) throw genericRefusal(400, `invalid member email: ${email}`);
   const entry = existing !== undefined ? existing : await getGitIdentity(dataDir, workspace, normalized);
   return toStatus(normalized, entry);
 }
@@ -222,17 +224,17 @@ export async function memberGitStatus(
 /// Creates or updates a member's Git commit identity for `(workspace, email)` on this station.
 export async function setGitIdentity(dataDir: string, input: GitIdentityInput, now = wall.now()): Promise<MemberGitIdentity> {
   const ws = normalizeWorkspace(input.workspace);
-  if (ws === null) throw new Error("workspace is required");
+  if (ws === null) throw genericRefusal(400, "workspace is required");
   const email = normalizeMemberEmail(input.email);
-  if (email === null) throw new Error(`invalid member email: ${input.email}`);
+  if (email === null) throw genericRefusal(400, `invalid member email: ${input.email}`);
   const all = await readAllWorkspaces(dataDir);
   const wsMap = all[ws] ?? {};
   const prev = wsMap[email];
   const gitName = input.gitName === undefined ? (prev?.gitName ?? "") : input.gitName === null ? "" : checkLine("gitName", input.gitName);
   const gitEmail = input.gitEmail === undefined ? (prev?.gitEmail ?? "") : input.gitEmail === null ? "" : checkLine("gitEmail", input.gitEmail);
-  if (gitEmail !== "" && !EMAIL_RE.test(gitEmail)) throw new Error(`invalid gitEmail: ${gitEmail}`);
+  if (gitEmail !== "" && !EMAIL_RE.test(gitEmail)) throw new CodedRefusal(code("station.refused.git.badEmail", { email: gitEmail }));
   if (gitName === "" && gitEmail === "") {
-    throw new Error("provide at least gitName or gitEmail");
+    throw new CodedRefusal(code("station.refused.git.nothing"));
   }
   const next: MemberGitIdentity = {
     workspace: ws,
@@ -250,9 +252,9 @@ export async function setGitIdentity(dataDir: string, input: GitIdentityInput, n
 /// Removes a member's Git commit identity binding for `(workspace, email)`.
 export async function deleteGitIdentity(dataDir: string, workspace: string | null | undefined, email: string): Promise<boolean> {
   const ws = normalizeWorkspace(workspace);
-  if (ws === null) throw new Error("workspace is required");
+  if (ws === null) throw genericRefusal(400, "workspace is required");
   const normalized = normalizeMemberEmail(email);
-  if (normalized === null) throw new Error(`invalid member email: ${email}`);
+  if (normalized === null) throw genericRefusal(400, `invalid member email: ${email}`);
   const all = await readAllWorkspaces(dataDir);
   const wsMap = all[ws];
   if (!wsMap || !(normalized in wsMap)) return false;

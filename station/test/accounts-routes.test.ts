@@ -352,10 +352,25 @@ describe("the accounts routes", { concurrency: true }, () => {
     } finally { await t.close(); }
   });
 
+  test("a refusal says its code beside its words: a station still starting, a field of the wrong kind", async () => {
+    const starting = routes({ overview: () => ({}) });
+    const put = starting.find((route) => route.method === "PUT" && route.pattern.test("/profiles/cc"))!;
+    const r: Request = { method: "PUT", path: "/profiles/cc", query: [], headers: {}, body: Buffer.from("{}"), viewer: owner, lang: "en" };
+    const a = await put.handle(r, ["cc"]);
+    assert.equal(a.status, 503);
+    assert.deepEqual(JSON.parse(String(a.body)), { error: "This station is still starting; try again in a moment", errorCode: { key: "station.refused.station.starting" } });
+    const t = await rig();
+    try {
+      const [status, body] = await t.call("PUT", "/profiles/cc", { enabled: "no" });
+      assert.equal(status, 400);
+      assert.deepEqual(body, { error: "enabled must be a boolean", errorCode: { key: "station.refused.badRequest", args: { status: 400 } } });
+    } finally { await t.close(); }
+  });
+
   test("invalid edits are refused and leave the config unchanged", async () => {
     const t = await rig();
     const before = readFileSync(t.path, "utf8");
-    assert.deepEqual(await t.call("DELETE", "/profiles/nope"), [400, { error: "unknown profile nope" }]);
+    assert.deepEqual(await t.call("DELETE", "/profiles/nope"), [400, { error: "Profile 不存在", errorCode: { key: "station.profile.notFound" } }]);
     assert.equal(readFileSync(t.path, "utf8"), before);
     await t.close();
   });
@@ -371,7 +386,9 @@ describe("the accounts routes", { concurrency: true }, () => {
     const t = await rig();
     await t.call("PUT", "/profiles/cc", { env: { ANTHROPIC_BASE_URL: null, EXTRA: "1" } });
     assert.deepEqual(profileEnv(t.profile("cc")!, "claude"), { ANTHROPIC_API_KEY: "sk-very-secret-value", EXTRA: "1" });
-    assert.equal((await t.call("PUT", "/profiles/cc", { env: { "BAD NAME": "x" } }))[0], 400);
+    const badName = await t.call("PUT", "/profiles/cc", { env: { "BAD NAME": "x" } });
+    assert.equal(badName[0], 400);
+    assert.deepEqual(badName[1].errorCode, { key: "station.refused.env.badName", args: { name: "BAD NAME" } });
     await t.call("PUT", "/profiles/new-one", { runtime: "codex" });
     assert.equal(t.accounts.profiles().at(-1)!.home, join(t.data, "homes/new-one"));
     // Secrets are masked for the pages.
@@ -451,8 +468,8 @@ describe("the accounts routes", { concurrency: true }, () => {
     assert.equal((await t.call("POST", "/profiles", { access: { kind: "api-provider", provider: "groq" } }))[0], 400, "a key is needed");
     assert.equal((await t.call("POST", "/profiles", { access: { kind: "api-provider", provider: "nope", key: "k" } }))[0], 400);
     assert.equal((await t.call("POST", "/profiles", { access: { kind: "api-provider", provider: "anthropic", key: "k" } }))[0], 400, "Anthropic is its own kind");
-    assert.deepEqual(await t.call("POST", "/profiles", { access: { kind: "subscription" } }), [400, { error: "订阅账号需通过登录添加" }]);
-    assert.deepEqual(await t.call("POST", "/profiles", { access: { kind: "nope" } }), [400, { error: 'unknown access "nope"' }]);
+    assert.deepEqual(await t.call("POST", "/profiles", { access: { kind: "subscription" } }), [400, { error: "订阅账号需通过登录添加", errorCode: { key: "station.profile.subscriptionBySignIn" } }]);
+    assert.deepEqual(await t.call("POST", "/profiles", { access: { kind: "nope" } }), [400, { error: 'unknown access "nope"', errorCode: { key: "station.refused.badRequest", args: { status: 400 } } }]);
     // What an older core is shown: `env`, with the provider beside it; the list leaves out the two kinds from before.
     const view = t.view("groq")!;
     assert.deepEqual([view.access.kind, view.access.provider, view.access.key.includes("123456")], ["env", "groq", false]);
@@ -476,12 +493,12 @@ describe("the accounts routes", { concurrency: true }, () => {
     const wait = (id: string, state: string) => waitFor(t, id, state);
     await t.call("PUT", "/profiles/sub", { runtime: "claude", access: { kind: "subscription" } });
     assert.equal((await t.call("POST", "/profiles/cc/login"))[0], 400, "keyed profiles do not sign in");
-    assert.deepEqual(await t.call("GET", "/profiles/nope/login"), [404, { error: "unknown profile nope" }]);
+    assert.deepEqual(await t.call("GET", "/profiles/nope/login"), [404, { error: "Profile 不存在", errorCode: { key: "station.profile.notFound" } }]);
     await t.call("POST", "/profiles/sub/login");
     const job = await wait("sub", "needs_code");
     assert.ok(job.url.startsWith("https://claude.com/cai/oauth/authorize?"));
     // A code Claude's command would not take: refused at once, saying what to paste; the sign-in waits on.
-    assert.deepEqual(await t.call("POST", "/profiles/sub/login-code", { code: "good-code" }), [400, { error: "授权码不完整，请复制授权页面上的完整授权码（含 # 及后面的部分）" }]);
+    assert.deepEqual(await t.call("POST", "/profiles/sub/login-code", { code: "good-code" }), [400, { error: "授权码不完整，请复制授权页面上的完整授权码（含 # 及后面的部分）", errorCode: { key: "station.login.claudeIncompleteCode" } }]);
     assert.equal((await t.call("POST", "/profiles/sub/login-code", { code: "good-code#other" }))[0], 400);
     assert.equal(t.view("sub")!.login.state, "needs_code");
     await t.call("POST", "/profiles/sub/login-code", { code: "wrong#y" });
@@ -579,7 +596,7 @@ describe("the accounts routes", { concurrency: true }, () => {
     const [, made] = await t.call("POST", "/logins", { runtime: "claude" });
     assert.deepEqual(await t.call("DELETE", `/logins/${made.id}`), [200, { ok: true }]);
     assert.equal((await t.call("DELETE", `/logins/${made.id}`))[0], 404);
-    assert.deepEqual(await t.call("POST", "/logins", { runtime: "nope" }), [400, { error: "unknown runtime nope" }]);
+    assert.deepEqual(await t.call("POST", "/logins", { runtime: "nope" }), [400, { error: "unknown runtime nope", errorCode: { key: "station.refused.badRequest", args: { status: 400 } } }]);
     await t.close();
   });
 
@@ -1124,6 +1141,22 @@ describe("the accounts routes", { concurrency: true }, () => {
     } finally { await t.close(); }
   });
 
+  test("a borrowed profile is deleted on its host: that refusal has its own key, an edit's keeps the edit's", async () => {
+    const data = temp("borrowed-delete");
+    mkdirSync(join(data, "homes", "bx"), { recursive: true });
+    writeFileSync(join(data, "config.json"), JSON.stringify({ profiles: [{ id: "bx", runtime: "codex", home: "homes/bx", access: { kind: "subscription" }, share: { id: "s1", borrowed: true, host: "H" } }], connects: [] }));
+    const t = await rig({ data });
+    try {
+      const [status, body] = await t.call("DELETE", "/profiles/bx");
+      assert.equal(status, 409);
+      assert.deepEqual(body.errorCode, { key: "station.refused.profile.borrowedDelete" });
+      assert.equal(body.error, tr("zh", "station.refused.profile.borrowedDelete"));
+      const [editStatus, edit] = await t.call("PUT", "/profiles/bx", { name: "mine" });
+      assert.equal(editStatus, 409);
+      assert.deepEqual(edit.errorCode, { key: "station.share.borrowedEdit" });
+    } finally { await t.close(); }
+  });
+
   test("a borrowed Codex subscription's allowance is read with the login its host lent while that is good, else its host's", async () => {
     const data = temp("borrowed-quota");
     const home = join(data, "homes", "bx");
@@ -1296,7 +1329,7 @@ describe("the accounts routes", { concurrency: true }, () => {
     });
     await t.call("PUT", "/profiles/cx", { access: { kind: "subscription" } });
     const redeem = async (id: string, key: string) => (await t.call("POST", `/profiles/${id}/reset-quota`, undefined, owner, { "Idempotency-Key": key }))[0];
-    assert.deepEqual(await t.call("POST", "/profiles/cx/reset-quota"), [400, { error: "reset requires an idempotency key" }]);
+    assert.deepEqual(await t.call("POST", "/profiles/cx/reset-quota"), [400, { error: "reset requires an idempotency key", errorCode: { key: "station.refused.badRequest", args: { status: 400 } } }]);
     assert.equal(await redeem("cc", "wrong-provider"), 400);
     assert.equal(await redeem("cx", "one"), 200);
     assert.deepEqual(keys, ["one"]);
@@ -1496,7 +1529,7 @@ describe("the accounts routes", { concurrency: true }, () => {
     assert.equal(t.view("cx")!.fast, true);
     await t.call("PUT", "/profiles/cx", { fast: false });
     assert.equal(t.view("cx")!.fast, false);
-    assert.deepEqual(await t.call("PUT", "/profiles/cx", { fast: "yes" }), [400, { error: "fast must be a boolean" }]);
+    assert.deepEqual(await t.call("PUT", "/profiles/cx", { fast: "yes" }), [400, { error: "fast must be a boolean", errorCode: { key: "station.refused.badRequest", args: { status: 400 } } }]);
     await t.close();
   });
 
@@ -1513,7 +1546,7 @@ describe("the accounts routes", { concurrency: true }, () => {
     await t.call("PUT", "/profiles/ag", { directQuota: false });
     assert.equal(t.profile("ag")!.directQuota, undefined, "only the default's opposite is written");
     assert.equal(t.view("ag")!.directQuota, false);
-    assert.deepEqual(await t.call("PUT", "/profiles/ag", { directQuota: "no" }), [400, { error: "directQuota must be a boolean" }]);
+    assert.deepEqual(await t.call("PUT", "/profiles/ag", { directQuota: "no" }), [400, { error: "directQuota must be a boolean", errorCode: { key: "station.refused.badRequest", args: { status: 400 } } }]);
     await t.close();
   });
 
@@ -1548,10 +1581,10 @@ describe("the accounts routes", { concurrency: true }, () => {
           ? { state: "ready", detail: "", model: "qwen3.8-flash", provider: "chat_logprobs", models: ["qwen3.8-flash"], fingerprint: fingerprint(profile) }
           : { state: "unsupported", detail: "", model: null, provider: null, models: [], fingerprint: fingerprint(profile) },
     });
-    assert.deepEqual(await t.call("PUT", "/automatic-decisions", { completion: { enabled: true, model: "qwen3.8-flash" } }, member), [403, { error: "只有 workspace 管理员能配置自动决策" }]);
-    assert.deepEqual(await t.call("POST", "/automatic-decisions/refresh", undefined, member), [403, { error: "只有 workspace 管理员能刷新决策模型" }]);
-    assert.deepEqual(await t.call("PUT", "/automatic-decisions", { completion: { enabled: true, model: "qwen3.8-flash" } }), [400, { error: "请选择现有 Profile 中已验证可用的决策模型" }]);
-    assert.deepEqual(await t.call("PUT", "/automatic-decisions", { completion: { enabled: "yes" } }), [400, { error: "自动决策配置格式不正确" }]);
+    assert.deepEqual(await t.call("PUT", "/automatic-decisions", { completion: { enabled: true, model: "qwen3.8-flash" } }, member), [403, { error: "只有 workspace 管理员能配置自动决策", errorCode: { key: "station.decisions.managersOnly" } }]);
+    assert.deepEqual(await t.call("POST", "/automatic-decisions/refresh", undefined, member), [403, { error: "只有 workspace 管理员能刷新决策模型", errorCode: { key: "station.decisions.managersOnlyRefresh" } }]);
+    assert.deepEqual(await t.call("PUT", "/automatic-decisions", { completion: { enabled: true, model: "qwen3.8-flash" } }), [400, { error: "请选择现有 Profile 中已验证可用的决策模型", errorCode: { key: "station.decisions.pickVerified" } }]);
+    assert.deepEqual(await t.call("PUT", "/automatic-decisions", { completion: { enabled: "yes" } }), [400, { error: "自动决策配置格式不正确", errorCode: { key: "station.decisions.badSettings" } }]);
     assert.equal((await t.call("POST", "/profiles", { access: { kind: "api-provider", provider: "groq", key: "gsk-123456" } }))[0], 200);
     // What the decisions can use is found after the profile is made.
     await until(() => t.accounts.decisionModels().length > 0, "the decision model found");
@@ -1584,15 +1617,15 @@ describe("the accounts routes", { concurrency: true }, () => {
       await entered.promise;
       t.config.update((raw) => { raw.automaticDecisions.completion.enabled = false; });
       ready.resolve(null);
-      assert.deepEqual(await response, [409, { error: tr("zh", "station.decisions.enableFirst") }]);
+      assert.deepEqual(await response, [409, { error: tr("zh", "station.decisions.enableFirst"), errorCode: { key: "station.decisions.enableFirst" } }]);
     } finally { ready.resolve(null); await t.close(); }
   });
 
   test("automatic archiving is for a workspace manager to change", async () => {
     const t = await rig();
-    assert.deepEqual(await t.call("PUT", "/archiving", { days: 2, slackDays: 3, reviewed: true }, member), [403, { error: "只有 workspace 管理员能修改自动归档" }]);
-    assert.deepEqual(await t.call("PUT", "/archiving", { days: -1, slackDays: 3, reviewed: true }), [400, { error: "自动归档的设置不正确：天数要在 0 到 365 之间" }]);
-    assert.deepEqual(await t.call("PUT", "/archiving", { days: 2, slackDays: 3 }), [400, { error: "自动归档的设置不正确：天数要在 0 到 365 之间" }]);
+    assert.deepEqual(await t.call("PUT", "/archiving", { days: 2, slackDays: 3, reviewed: true }, member), [403, { error: "只有 workspace 管理员能修改自动归档", errorCode: { key: "station.archiving.managersOnly" } }]);
+    assert.deepEqual(await t.call("PUT", "/archiving", { days: -1, slackDays: 3, reviewed: true }), [400, { error: "自动归档的设置不正确：天数要在 0 到 365 之间", errorCode: { key: "station.archiving.badSettings" } }]);
+    assert.deepEqual(await t.call("PUT", "/archiving", { days: 2, slackDays: 3 }), [400, { error: "自动归档的设置不正确：天数要在 0 到 365 之间", errorCode: { key: "station.archiving.badSettings" } }]);
     assert.equal((await t.call("PUT", "/archiving", { days: 2, slackDays: 5, reviewed: true }))[0], 200);
     assert.deepEqual([t.config.raw().autoArchiveDays, t.config.raw().slackArchiveDays, t.config.raw().autoArchiveReviewed], [2, 5, true]);
     await t.close();
@@ -1600,8 +1633,8 @@ describe("the accounts routes", { concurrency: true }, () => {
 
   test("automatic chat allowlist is opt-in and for a workspace manager to change", async () => {
     const t = await rig();
-    assert.deepEqual(await t.call("PUT", "/auto-chats", { enabled: true }, member), [403, { error: "只有 workspace 管理员能修改自动分配白名单" }]);
-    assert.deepEqual(await t.call("PUT", "/auto-chats", { enabled: "yes" }), [400, { error: "自动分配白名单的设置不正确" }]);
+    assert.deepEqual(await t.call("PUT", "/auto-chats", { enabled: true }, member), [403, { error: "只有 workspace 管理员能修改自动分配白名单", errorCode: { key: "station.autoChats.managersOnly" } }]);
+    assert.deepEqual(await t.call("PUT", "/auto-chats", { enabled: "yes" }), [400, { error: "自动分配白名单的设置不正确", errorCode: { key: "station.autoChats.badSettings" } }]);
     assert.equal((await t.call("PUT", "/auto-chats", { enabled: true }))[0], 200);
     assert.equal(t.config.raw().acceptAutoChats, true);
     assert.equal((await t.call("PUT", "/auto-chats", { enabled: false }))[0], 200);
@@ -1611,9 +1644,9 @@ describe("the accounts routes", { concurrency: true }, () => {
 
   test("disabling runtimes is for a workspace manager and filters profile runtimes", async () => {
     const t = await rig();
-    assert.deepEqual(await t.call("PUT", "/runtimes", { runtime: "codex", enabled: false }, member), [403, { error: "只有 workspace 管理员能停用或启用运行时" }]);
-    assert.deepEqual(await t.call("PUT", "/runtimes", { runtime: "nope", enabled: false }), [400, { error: "runtime 开关参数不正确" }]);
-    assert.deepEqual(await t.call("PUT", "/runtimes", { runtime: "codex", enabled: "no" }), [400, { error: "runtime 开关参数不正确" }]);
+    assert.deepEqual(await t.call("PUT", "/runtimes", { runtime: "codex", enabled: false }, member), [403, { error: "只有 workspace 管理员能停用或启用运行时", errorCode: { key: "station.runtimes.managersOnly" } }]);
+    assert.deepEqual(await t.call("PUT", "/runtimes", { runtime: "nope", enabled: false }), [400, { error: "runtime 开关参数不正确", errorCode: { key: "station.runtimes.badSettings" } }]);
+    assert.deepEqual(await t.call("PUT", "/runtimes", { runtime: "codex", enabled: "no" }), [400, { error: "runtime 开关参数不正确", errorCode: { key: "station.runtimes.badSettings" } }]);
 
     // Add a multi-runtime API provider (groq -> dsh + pi)
     assert.equal((await t.call("POST", "/profiles", { access: { kind: "api-provider", provider: "groq", key: "gsk-123456" } }))[0], 200);
@@ -1671,8 +1704,8 @@ describe("the accounts routes", { concurrency: true }, () => {
     assert.equal(policy.options.find((o: any) => o.id === "awaiting_review").count, 0);
     // Changed by a manager: kept by who, with what changed; a member is refused, and so is a policy that cannot be.
     const options = defaultPolicy().options.filter((o) => o.id !== "uncertain");
-    assert.deepEqual(await t.call("PUT", "/automatic-decisions/policy", { policy: "x", options }, member), [403, { error: "只有 workspace 管理员能改归档策略" }]);
-    assert.deepEqual(await t.call("PUT", "/automatic-decisions/policy", { policy: "x", options: options.map((o) => ({ ...o, archive: true })) }), [400, { error: "至少要有一个不推荐的选项" }]);
+    assert.deepEqual(await t.call("PUT", "/automatic-decisions/policy", { policy: "x", options }, member), [403, { error: "只有 workspace 管理员能改归档策略", errorCode: { key: "station.decisions.managersOnlyPolicy" } }]);
+    assert.deepEqual(await t.call("PUT", "/automatic-decisions/policy", { policy: "x", options: options.map((o) => ({ ...o, archive: true })) }).then(([status, body]) => [status, body.error]), [400, "至少要有一个不推荐的选项"]);
     const [status, overview] = await t.call("PUT", "/automatic-decisions/policy", { policy: "只看用户最初要的东西", options });
     assert.equal(status, 200);
     const after = overview.automaticDecisions.policy;

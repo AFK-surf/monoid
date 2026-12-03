@@ -4,7 +4,7 @@
 // when a member's binding changes.
 import { Effect, Layer } from "effect";
 import type { Route } from "../api/admin.ts";
-import { error, input, ok, param, type Answer, type Request } from "../api/request.ts";
+import { codedError, genericError, input, ok, param, thrownAnswer, type Answer, type Request } from "../api/request.ts";
 import { managesStation, readOnly } from "../mesh/credential.ts";
 import {
   deleteGitIdentity,
@@ -123,13 +123,13 @@ export function gitIdentityRoutes(
   const wsOf = (r: Request): string | null => normalizeWorkspace(r.viewer.workspace) ?? normalizeWorkspace(defaultWorkspace?.());
 
   const resolveTarget = (r: Request, given: unknown): { workspace: string; email: string } | Answer => {
-    if (readOnly(r.viewer)) return error(403, "read-only");
+    if (readOnly(r.viewer)) return codedError(r.lang, 403, "station.refused.readOnly");
     const workspace = wsOf(r);
-    if (workspace === null) return error(400, "workspace is required");
+    if (workspace === null) return genericError(400, "workspace is required");
     const viewerEmail = normalizeMemberEmail(r.viewer.email);
     const requested = typeof given === "string" && given.trim() !== "" ? normalizeMemberEmail(given) : viewerEmail;
-    if (requested === null) return error(400, "invalid member email");
-    if (requested !== viewerEmail && !managesStation(r.viewer)) return error(403, "only a station admin may change another member's Git identity");
+    if (requested === null) return genericError(400, "invalid member email");
+    if (requested !== viewerEmail && !managesStation(r.viewer)) return codedError(r.lang, 403, "station.refused.git.managersOnly");
     return { workspace, email: requested };
   };
 
@@ -170,7 +170,7 @@ export function gitIdentityRoutes(
           onChanged(target.email, target.workspace);
           return ok({ workspace: target.workspace, member: await memberGitStatus(data, target.workspace, target.email, saved) });
         } catch (e) {
-          return error(400, (e as Error).message);
+          return thrownAnswer(e, 400);
         }
       },
     },

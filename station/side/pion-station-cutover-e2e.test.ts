@@ -41,7 +41,8 @@ import { DatabaseSync } from "node:sqlite";
 import { after, test } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { WebSocketServer } from "ws";
-import { DeviceRegistry } from "../src/devices/registry.ts";
+import { DeviceRegistry, type Kept, refusedOf } from "../src/devices/registry.ts";
+import type { Coded } from "../src/ops/notice-code.ts";
 import { loadMesh, type Connection, type Endpoint } from "../src/mesh/native.ts";
 import { PEER_BYTES_ALPN } from "../src/mesh/peer.ts";
 import { SCHEMA_VERSION } from "../src/store/schema.ts";
@@ -52,6 +53,12 @@ import { Reader, writeLine } from "../src/mesh/wire.ts";
 import { takeBackSoon } from "../src/replica/restore.ts";
 import { Store } from "../src/store/store.ts";
 import { Exporter, genDir, nothingTold, ownDir } from "../test/reference/replica-export.ts";
+
+/// A device the seed registry kept (a refusal fails the test).
+function seeded(made: Kept | Coded, what: string): Kept {
+  if (refusedOf(made)) assert.fail(`seed ${what} device failed: ${JSON.stringify(made)}`);
+  return made;
+}
 
 const root = fileURLToPath(new URL("../..", import.meta.url));
 const mainTs = fileURLToPath(new URL("../src/main.ts", import.meta.url));
@@ -1086,12 +1093,9 @@ test("W17A.3: SQLite devices + unified 404 + serial 501 + own-port loopback guar
   const seedReg = new DeviceRegistry(seedStore.db);
   const by = { sub: "u-edge", email: "edge@example.com", name: "Edge" };
   const seedAt = Date.now();
-  const addedTcp = seedReg.add("ws-edge", by, { name: "echo-dev", kind: "tcp", target: `127.0.0.1:${echoPort}` }, seedAt);
-  assert.ok(typeof addedTcp === "object", `seed tcp device failed: ${JSON.stringify(addedTcp)}`);
-  const addedOtherWs = seedReg.add("ws-other", by, { name: "other-ws-dev", kind: "tcp", target: `127.0.0.1:${echoPort}` }, seedAt);
-  assert.ok(typeof addedOtherWs === "object", `seed other-ws device failed: ${JSON.stringify(addedOtherWs)}`);
-  const addedSerial = seedReg.add("ws-edge", by, { name: "serial-dev", kind: "serial", target: "/dev/ttyUSB0", baud: 115200 }, seedAt);
-  assert.ok(typeof addedSerial === "object", `seed serial device failed: ${JSON.stringify(addedSerial)}`);
+  const addedTcp = seeded(seedReg.add("ws-edge", by, { name: "echo-dev", kind: "tcp", target: `127.0.0.1:${echoPort}` }, seedAt), "tcp");
+  const addedOtherWs = seeded(seedReg.add("ws-other", by, { name: "other-ws-dev", kind: "tcp", target: `127.0.0.1:${echoPort}` }, seedAt), "other-ws");
+  const addedSerial = seeded(seedReg.add("ws-edge", by, { name: "serial-dev", kind: "serial", target: "/dev/ttyUSB0", baud: 115200 }, seedAt), "serial");
   seedStore.close();
 
   const udpPort = await pickFreeUdpPort();
@@ -1141,10 +1145,8 @@ test("W17A.3: SQLite devices + unified 404 + serial 501 + own-port loopback guar
   liveDb.exec("PRAGMA busy_timeout=5000;");
   const liveReg = new DeviceRegistry(liveDb);
   const liveAt = Date.now();
-  const ownAlias1 = liveReg.add("ws-edge", by, { name: "own-127-2", kind: "tcp", target: `127.0.0.2:${adminPort}` }, liveAt);
-  assert.ok(typeof ownAlias1 === "object");
-  const ownAlias2 = liveReg.add("ws-edge", by, { name: "own-0000", kind: "tcp", target: `0.0.0.0:${adminPort}` }, liveAt);
-  assert.ok(typeof ownAlias2 === "object");
+  const ownAlias1 = seeded(liveReg.add("ws-edge", by, { name: "own-127-2", kind: "tcp", target: `127.0.0.2:${adminPort}` }, liveAt), "ownAlias1");
+  const ownAlias2 = seeded(liveReg.add("ws-edge", by, { name: "own-0000", kind: "tcp", target: `0.0.0.0:${adminPort}` }, liveAt), "ownAlias2");
   liveDb.close();
 
   // 2. Verify `stillfail/http/1` `device:` tunnel authorization, 501, own-port guard, & live revocation.

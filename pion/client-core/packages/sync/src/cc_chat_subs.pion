@@ -371,7 +371,14 @@ fn ClientCore::set_chat_place_mem(
 pub fn ClientCore::set_cloud_origin(self : ClientCore, origin : String) -> Unit {
   if origin.length() > 0 {
     self.cloud_origin = origin
+    self.local_outbox.origin = origin
   }
+}
+
+/// The language the person reads in, said to the outbox too (its refusals are worded in it as they come).
+pub fn ClientCore::set_lang(self : ClientCore, lang : String) -> Unit {
+  self.lang = lang
+  self.local_outbox.lang = lang
 }
 
 fn ClientCore::confirmed_station_briefs(

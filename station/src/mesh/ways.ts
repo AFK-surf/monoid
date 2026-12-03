@@ -20,6 +20,7 @@ import { wall } from "../ops/fibers.ts";
 import { writePrivateSoon } from "../ops/files.ts";
 import { log } from "../ops/log.ts";
 import type { PeerCall } from "./bus.ts";
+import { CodedRefusal, code } from "../ops/notice-code.ts";
 
 /// How long a station waits before it tries a peer again that it could not bring level, at first; each failure after
 /// doubles it, up to RETRY_MOST_MS (as lock-sync.ts's).
@@ -155,7 +156,15 @@ export function waysOf(cloud: Cloud): Ways {
 // ── changes asked of it ──
 
 /// Why a change of the ways is refused: what was wrong, said to the one who asked.
-export class WaysRefusal extends Error {}
+/// A change of the ways refused: its words as the agent's tool and the logs say them, its code what a device is told
+/// (`lastOn`: the last relay turned off, answered 409).
+export class WaysRefusal extends CodedRefusal {
+  readonly lastOn: boolean;
+  constructor(message: string, key: string, args: Record<string, number> = {}, lastOn = false) {
+    super(message, { errorCode: code(key, args) });
+    this.lastOn = lastOn;
+  }
+}
 
 /// Whether still.fail's cloud is on http (a local setup), where a relay on http is taken too.
 const insecure = (cloud: Cloud) => (cloud.state?.origin ?? "").startsWith("http:");
@@ -197,11 +206,11 @@ function relaysOf(ways: Ways, ws: string): { all: string[]; on: string[] } {
 /// `url` added to `ws`'s own relays, by `by`. One already there stays as it is.
 export function addRelay(ways: Ways, ws: string, raw: string, by: string | null): WaysRecord {
   const url = relayUrl(raw, insecure(ways.cloud));
-  if (url === null) throw new WaysRefusal("not a relay's URL: https://host[:port][/path], with no account, query or fragment");
-  if (stillFails(ways.cloud).some((u) => sameUrl(u) === sameUrl(url))) throw new WaysRefusal("that is one of still.fail's own relays, which every workspace has already");
+  if (url === null) throw new WaysRefusal("not a relay's URL: https://host[:port][/path], with no account, query or fragment", "station.refused.relay.badUrl");
+  if (stillFails(ways.cloud).some((u) => sameUrl(u) === sameUrl(url))) throw new WaysRefusal("that is one of still.fail's own relays, which every workspace has already", "station.refused.relay.stillFails");
   return ways.change(ws, (now) => {
     if (now.relays.some((r) => sameUrl(r.url) === sameUrl(url))) return now;
-    if (now.relays.length >= MAX_OWN_RELAYS) throw new WaysRefusal(`a workspace has at most ${MAX_OWN_RELAYS} relays of its own: remove one first`);
+    if (now.relays.length >= MAX_OWN_RELAYS) throw new WaysRefusal(`a workspace has at most ${MAX_OWN_RELAYS} relays of its own: remove one first`, "station.refused.relay.tooMany", { limit: MAX_OWN_RELAYS });
     return { ...now, relays: [...now.relays, by ? { url, by } : { url }] };
   });
 }
@@ -218,7 +227,7 @@ function keepRelayOn(ours: string[], relays: OwnRelay[], off: string[]): string[
 /// `url` taken out of `ws`'s own relays, and out of the ways turned off.
 export function removeRelay(ways: Ways, ws: string, raw: string): WaysRecord {
   const url = relayUrl(raw, true) ?? String(raw);
-  if (!ways.view(ws).relays.some((r) => sameUrl(r.url) === sameUrl(url))) throw new WaysRefusal("not one of this workspace's own relays");
+  if (!ways.view(ws).relays.some((r) => sameUrl(r.url) === sameUrl(url))) throw new WaysRefusal("not one of this workspace's own relays", "station.refused.relay.notOwn");
   const ours = stillFails(ways.cloud);
   return ways.change(ws, (now) => {
     const relays = now.relays.filter((r) => sameUrl(r.url) !== sameUrl(url));
@@ -234,10 +243,10 @@ export function setRelays(ways: Ways, ws: string, raws: unknown[], by: string | 
   const ours = stillFails(ways.cloud);
   for (const raw of raws) {
     const url = relayUrl(raw, insecure(ways.cloud));
-    if (url === null) throw new WaysRefusal("not a relay's URL: https://host[:port][/path], with no account, query or fragment");
+    if (url === null) throw new WaysRefusal("not a relay's URL: https://host[:port][/path], with no account, query or fragment", "station.refused.relay.badUrl");
     if (!ours.some((u) => sameUrl(u) === sameUrl(url)) && !urls.some((u) => sameUrl(u) === sameUrl(url))) urls.push(url);
   }
-  if (urls.length > MAX_OWN_RELAYS) throw new WaysRefusal(`a workspace has at most ${MAX_OWN_RELAYS} relays of its own`);
+  if (urls.length > MAX_OWN_RELAYS) throw new WaysRefusal(`a workspace has at most ${MAX_OWN_RELAYS} relays of its own`, "station.refused.relay.tooMany", { limit: MAX_OWN_RELAYS });
   return ways.change(ws, (now) => {
     const relays = urls.map((url) => now.relays.find((r) => sameUrl(r.url) === sameUrl(url)) ?? (by ? { url, by } : { url }));
     const off = keepRelayOn(
@@ -259,7 +268,7 @@ export function setWay(ways: Ways, ws: string, way: string, on: boolean): WaysRe
   const isKind = (WAY_KINDS as readonly string[]).includes(way);
   const isMesh = /^mesh:[0-9a-f]{64}$/.test(way) && (ways.cloud.state?.mesh_relays ?? []).some(r => `mesh:${r.node}` === way);
   const relay = isKind ? null : relays.find((u) => sameUrl(u) === sameUrl(way)) ?? null;
-  if (!isKind && !isMesh && relay === null) throw new WaysRefusal("no such way: a registered relay, or ours, lan, tailnet, direct");
+  if (!isKind && !isMesh && relay === null) throw new WaysRefusal("no such way: a registered relay, or ours, lan, tailnet, direct", "station.refused.relay.noSuchWay");
   const id = relay ?? way;
   return ways.change(ws, (now) => {
     // `ours` on takes back, with it, what the apps of before its one switch turned off alone and the panel no longer
@@ -268,7 +277,7 @@ export function setWay(ways: Ways, ws: string, way: string, on: boolean): WaysRe
     const off = now.off.filter((w) => (id === "ours" ? w !== "ours" && !(on && legacy(w)) && !ours.some((o) => sameUrl(o) === sameUrl(w)) : isKind ? w !== id : sameUrl(w) !== sameUrl(id)));
     if (!on) off.push(id);
     const isRelayOff = (u: string) => off.some((w) => sameUrl(w) === sameUrl(u)) || (off.includes("ours") && ours.some((o) => sameUrl(o) === sameUrl(u)));
-    if (relays.every(isRelayOff)) throw new WaysRefusal("the last relay stays on: the web app and a device new to the workspace reach its stations by relays alone");
+    if (relays.every(isRelayOff)) throw new WaysRefusal("the last relay stays on: the web app and a device new to the workspace reach its stations by relays alone", "station.refused.relay.lastOn", {}, true);
     return { ...now, off };
   });
 }

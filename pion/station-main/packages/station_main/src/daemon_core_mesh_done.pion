@@ -454,9 +454,9 @@ fn DaemonLoop::on_mesh_read_done(self : DaemonLoop, owner_id : Int, kind : Int, 
                         }
                       }
                     }
-                    StreamStartAction::Reject(e) => {
+                    StreamStartAction::Reject(e, code) => {
                       active_streams.remove(sid)
-                      let err_b = station_mesh::encode_peer_answer_err(e, st.v2_bytes)
+                      let err_b = station_mesh::encode_peer_answer_err_coded(e, code, st.v2_bytes)
                       call_envelope(mux_mesh, 0, MESH_TOK_WRITE, sid, mesh_door::direct_istream_write(sid, err_b))
                     }
                     StreamStartAction::BufferBinary(max_b) => {

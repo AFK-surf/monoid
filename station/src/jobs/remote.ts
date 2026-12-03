@@ -678,7 +678,7 @@ export class Remote {
         try {
           await this.places.directory(a, { lang: "en", agent: true, self: true });
         } catch (e) {
-          if (e instanceof PlaceRefused && (e.code === "gone" || e.code === "not_a_directory")) throw new Error(`${a} is not a directory`);
+          if (e instanceof PlaceRefused && (e.reason === "gone" || e.reason === "not_a_directory")) throw new Error(`${a} is not a directory`);
           throw e;
         }
         return null;

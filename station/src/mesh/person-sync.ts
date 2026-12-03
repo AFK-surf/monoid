@@ -14,7 +14,7 @@ import type { Cloud } from "../cloud/state.ts";
 import { asEntry, type Entry, LockRefusal, personFold } from "../../../shared/lock.ts";
 import { ASIDE_MOST, hashOf } from "../../../shared/log-keep.ts";
 import type { PeerCall } from "./bus.ts";
-import { AT_ODDS, CHAIN_MOST, PERSON_FULL, PersonFull, type PersonChains, subOf } from "./person-chains.ts";
+import { CHAIN_MOST, atOdds, PERSON_FULL, PersonFull, type PersonChains, subOf } from "./person-chains.ts";
 import { RETRY_MOST_MS, RETRY_MS, unknownMethod } from "./lock-sync.ts";
 
 /// A chain as it is brought: checked by the rules for its person, and as going on from the one kept. Its genesis;
@@ -58,7 +58,7 @@ export function answerPerson(chains: PersonChains, request: any, ws: string): un
     }
     case "lock.person.put": {
       const t = takeChain(chains, request.chain, null, ws, true);
-      if (!t.on) throw new LockRefusal(AT_ODDS);
+      if (!t.on) throw atOdds();
       return { length: t.chain.length };
     }
     case "lock.person.kept":
@@ -197,7 +197,7 @@ async function asBefore(chains: PersonChains, call: PeerCall, peer: string, ws: 
     const got: any = await call(peer, ws, { method: "lock.person.get", genesis });
     let on = true;
     await skipFull(async () => void (on = takeChain(chains, got?.chain, null, ws, true).on));
-    if (!on) throw new LockRefusal(AT_ODDS);
+    if (!on) throw atOdds();
   }
 }
 

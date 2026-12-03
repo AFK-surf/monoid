@@ -329,7 +329,12 @@ test "wave17c2 R4: vault structured JSON errors, ConfigFile::try_update atomic a
   // Restore valid config.json for subsequent assertions
   let _ = (mem_fs.ops().write_bytes)("/tmp/w17c2-api-test/config.json", "{}\n".to_bytes(), 384)
 
-  // 5. `drive.roots.put`: non-manager 403, relative 400, traversal 400, POSIX Windows drive-letter 400, normalization
+  // 5. `drive.roots.put`: a read-only member 403, a member who manages nothing 403 too (Pion's own, as before codes)
+  let viewer = make_test_viewer("vera@example.com", "u-vera", "ws-other", false, "viewer")
+  match (api.admin.host.call)("drive.roots.put", make_test_api_req_as("PUT", "/drive/roots", viewer), [], base_codec::json_obj([("roots", base_codec::json_arr([base_codec::json_str("/ok")]))])) {
+    Err(e) => if e.status != 403 { panic("read-only drive.roots.put must return 403") }
+    Ok(_) => panic("read-only drive.roots.put must be rejected")
+  }
   match (api.admin.host.call)("drive.roots.put", make_test_api_req_as("PUT", "/drive/roots", joined_member), [], base_codec::json_obj([("roots", base_codec::json_arr([base_codec::json_str("/ok")]))])) {
     Err(e) => if e.status != 403 { panic("non-manager drive.roots.put must return 403") }
     Ok(_) => panic("non-manager drive.roots.put must be rejected")

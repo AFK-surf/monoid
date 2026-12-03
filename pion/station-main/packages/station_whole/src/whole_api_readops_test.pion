@@ -235,7 +235,7 @@ test "w17c3a R2: drive.mkdir.post workspace isolation, shared transfers, CRDT 41
   let mut aside_count = 0
   let ro = ReadOpsPort::{
     ..ReadOpsPort::in_memory(),
-    end_session_process: fn(pid : Int, session : String, _now : Int64) -> Result[String, station_api::ApiError] {
+    end_session_process: fn(pid : Int, session : String, _now : Int64, _lang : station_api::Lang) -> Result[String, station_api::ApiError] {
       if pid == 4242 && session == "s-main" { stopped_pid = pid; Ok("build-job") }
       else { Err(station_api::ApiError::new(409, "process is not a tracked process for this session")) }
     },

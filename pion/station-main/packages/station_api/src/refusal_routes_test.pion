@@ -1,0 +1,68 @@
+// Refusals a person causes on the station API routes: their words in the requester's language, their code beside
+// them, byte for byte as Node answers them (station/src/api/routes/search.ts `codedError`).
+
+import "base_codec"
+import "http1"
+import "station_ops"
+
+let SEARCH_TOO_LONG_EN : String = "{\"error\":\"A search can be at most 200 characters\",\"errorCode\":{\"key\":\"station.refused.search.tooLong\",\"args\":{\"limit\":200}}}"
+
+let SEARCH_MANAGERS_ONLY_EN : String = "{\"error\":\"Only workspace owners and admins can choose what this station's search finds; ask one of them\",\"errorCode\":{\"key\":\"station.refused.search.managersOnly\"}}"
+
+fn en() -> Array[http1::Header] {
+  [http1::Header::new("stillfail-lang", "en")]
+}
+
+test "a search too long is refused with its limit, in the asker's language" {
+  let api = AdminApi::new(ApiHost::stub(), SeenStore::empty(), "0.1.9000")
+  let owner = test_viewer_owner("owner@example.com", "ws-1")
+  let sb = StringBuilder::new()
+  for i in 0..<201 {
+    let _ = i
+    sb.write_string("a")
+  }
+  let resp = unwrap_resp(api.handle_http(make_req("GET", "/search?q=" + sb.to_string(), en(), ""), owner, 1000L))
+  assert(resp.status == 400)
+  assert(resp.body.to_string() == SEARCH_TOO_LONG_EN)
+  let zh = unwrap_resp(api.handle_http(make_req("GET", "/search?q=" + sb.to_string(), [http1::Header::new("stillfail-lang", "zh")], ""), owner, 1000L))
+  let words = station_ops::tr(station_ops::Lang::Zh, "station.refused.search.tooLong", args=[("limit", "200")])
+  match base_codec::json_parse(zh.body.to_string()) {
+    base_codec::JsonParseResult::Ok(j) => assert(station_common::json_str_field(j, "error") == Some(words))
+    base_codec::JsonParseResult::Err(_) => panic("a refusal is JSON")
+  }
+}
+
+test "a member who does not manage the station is told who sets its search" {
+  let api = AdminApi::new(ApiHost::stub(), SeenStore::empty(), "0.1.9000")
+  let member = Viewer::member("member@example.com", "ws-1")
+  let resp = unwrap_resp(api.handle_http(make_req("PUT", "/search/settings", en(), "{\"personal\":true}"), member, 1000L))
+  assert(resp.status == 403)
+  assert(resp.body.to_string() == SEARCH_MANAGERS_ONLY_EN)
+}
+
+test "a project name or note a person typed wrong is refused with its key and limit" {
+  let long = project_refusal(400, Lang::En, ProjectRefusal::NameTooLong)
+  assert(long.status == 400)
+  assert(base_codec::json_stringify(code_of(long)) == "{\"key\":\"station.refused.project.nameTooLong\",\"args\":{\"limit\":80}}")
+  assert(long.message == "A project name can be at most 80 characters")
+  let note = project_refusal(400, Lang::En, ProjectRefusal::NoteTooLong)
+  assert(base_codec::json_stringify(code_of(note)) == "{\"key\":\"station.refused.project.noteTooLong\",\"args\":{\"limit\":2000}}")
+  let chars = project_refusal(400, Lang::En, ProjectRefusal::NameChars)
+  assert(base_codec::json_stringify(code_of(chars)) == "{\"key\":\"station.refused.project.nameChars\"}")
+  let refs = project_refusal(400, Lang::En, ProjectRefusal::RefTooLong)
+  assert(base_codec::json_stringify(code_of(refs)) == "{\"key\":\"station.refused.project.refTooLong\",\"args\":{\"limit\":512}}")
+  let many = project_refusal(400, Lang::En, ProjectRefusal::TooManyRefs)
+  assert(base_codec::json_stringify(code_of(many)) == "{\"key\":\"station.refused.project.tooManyRefs\",\"args\":{\"limit\":32}}")
+  assert(ProjectRefusal::RefTooLong.cause() == "ref must be at most 512 characters")
+  let all = [long, note, chars, refs, many]
+  for i in 0..<all.length() {
+    assert(station_ops::valid_code(code_of(all[i])))
+  }
+}
+
+fn code_of(e : ApiError) -> base_codec::Json {
+  match e.code {
+    Some(c) => c
+    None => panic("a refusal has its code")
+  }
+}

@@ -1,0 +1,41 @@
+// What a project normalizer refuses (`projects.pion`) and the refusal a request answers with.
+
+import "base_codec"
+
+/// What `normalize_project_name`, `normalize_project_note` and `normalize_project_refs` (strict) refuse (Node
+/// `store/rows.ts` `normalizeProject`, `projects/info.ts` `normalizeNote`/`normalizeRefs`).
+pub enum ProjectRefusal {
+  NameTooLong
+  NameChars
+  NoteTooLong
+  RefTooLong
+  TooManyRefs
+}
+
+/// The refusal's English, as the cause a caller that does not word it keeps (agents' tool errors, internal errors).
+pub fn ProjectRefusal::cause(self : ProjectRefusal) -> String {
+  match self {
+    ProjectRefusal::NameTooLong => "project name must be at most 80 characters"
+    ProjectRefusal::NameChars => "project name must not contain control characters or commas"
+    ProjectRefusal::NoteTooLong => "note must be at most 2000 characters"
+    ProjectRefusal::RefTooLong => "ref must be at most 512 characters"
+    ProjectRefusal::TooManyRefs => "at most 32 refs are allowed"
+  }
+}
+
+/// The catalog key of the refusal and its args (the limit, in the key's placeholder order).
+pub fn ProjectRefusal::key_args(self : ProjectRefusal) -> (String, Array[(String, base_codec::Json)]) {
+  match self {
+    ProjectRefusal::NameTooLong => ("station.refused.project.nameTooLong", [("limit", base_codec::json_int(MAX_PROJECT_NAME))])
+    ProjectRefusal::NameChars => ("station.refused.project.nameChars", [])
+    ProjectRefusal::NoteTooLong => ("station.refused.project.noteTooLong", [("limit", base_codec::json_int(MAX_PROJECT_NOTE))])
+    ProjectRefusal::RefTooLong => ("station.refused.project.refTooLong", [("limit", base_codec::json_int(MAX_PROJECT_REF_LEN))])
+    ProjectRefusal::TooManyRefs => ("station.refused.project.tooManyRefs", [("limit", base_codec::json_int(MAX_PROJECT_REFS))])
+  }
+}
+
+/// The refusal a request is answered with when a project normalizer refused what it gave, said in `lang` with its code.
+pub fn project_refusal(status : Int, lang : Lang, r : ProjectRefusal) -> ApiError {
+  let (key, args) = r.key_args()
+  ApiError::refused(status, lang, key, args=args)
+}

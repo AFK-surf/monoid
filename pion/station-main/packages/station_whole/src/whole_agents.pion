@@ -383,14 +383,23 @@ pub fn WholeAgents::check_runtime_enabled_tr(
   runtime : String,
   lang : station_ops::Lang = station_ops::Lang::Zh,
 ) -> Result[Unit, String] {
-  if self.is_runtime_disabled(runtime) {
-    let label = match station_drivers::runtime_kind_from_str(runtime) {
-      Some(rk) => station_drivers::runtime_label(rk)
-      None => runtime
-    }
-    return Err(station_ops::tr(lang, "station.runtime.disabled", [("runtime", label)]))
+  match self.runtime_disabled_refusal(runtime, lang) {
+    Some(e) => Err(e.message)
+    None => Ok(())
   }
-  Ok(())
+}
+
+/// The refusal (400) of `runtime` when this station has it disabled: `station.runtime.disabled` in `lang`, beside its
+/// code.
+pub fn WholeAgents::runtime_disabled_refusal(self : WholeAgents, runtime : String, lang : station_ops::Lang) -> Option[station_api::ApiError] {
+  if !self.is_runtime_disabled(runtime) {
+    return None
+  }
+  let label = match station_drivers::runtime_kind_from_str(runtime) {
+    Some(rk) => station_drivers::runtime_label(rk)
+    None => runtime
+  }
+  Some(station_api::ApiError::refused_in(400, lang, "station.runtime.disabled", args=[("runtime", base_codec::json_str(label))]))
 }
 
 fn WholeAgents::generate_token_hex(self : WholeAgents) -> Result[String, String] {
@@ -783,6 +792,20 @@ pub fn parse_profiles_from_config(
   out
 }
 
+/// The name of profile `id` as `config.json` gives it (its `name` trimmed, else its id), as the words of a refusal say it.
+fn profile_name_in(cfg_raw : base_codec::Json, id : String) -> String {
+  let list = jarr_field(cfg_raw, "profiles")
+  for i in 0..<list.length() {
+    if station_common::json_str_field(list[i], "id") == Some(id) {
+      match station_common::json_str_field(list[i], "name") {
+        Some(n) if n.trim().length() > 0 => return n.trim()
+        _ => ()
+      }
+    }
+  }
+  id
+}
+
 /// Resolve an effective profile ID for session creation:
 /// - If `config.json` has no `profiles`, keeps `"default"` fallback for minimal test configs.
 /// - If caller specified an explicit profile ID (or `"default"` when a `"default"` profile exists), keeps it.
@@ -801,7 +824,7 @@ pub fn pick_profile_id_from_config(
   discovered_models~ : Map[String, Array[String]] = Map::new(),
   allowed_models~ : Map[String, Array[String]] = Map::new(),
   strict~ : Bool = false,
-) -> Result[String, String] {
+) -> Result[String, station_drivers::ProfileRefusal] {
   let req = requested_profile.trim()
   let profiles = parse_profiles_from_config(
     cfg_raw,
@@ -822,23 +845,60 @@ pub fn pick_profile_id_from_config(
   }
   // One named `default` that config.json has is asked for by name like any other.
   if req.length() > 0 && (req != "default" || named_here) {
-    // A profile asked for by name runs the model asked for (`lifecycle.ts` `station.profile.modelOff`).
+    // A profile asked for by name is one of this runtime (`lifecycle.ts`: none is a generic 400), on and open to this
+    // workspace's chats (`station.profile.disabled` / `station.profile.notHere`) and runs the model asked for
+    // (`station.profile.modelOff`; none asked and every model off: `station.refused.profile.allModelsOff`). The words
+    // name it as the config does (`profile_name_in`).
+    let name = profile_name_in(cfg_raw, req)
+    let mut of_runtime = false
     for i in 0..<profiles.length() {
       if profiles[i].id != req { continue }
+      // One that does not run this runtime is no profile of this one (`lifecycle.ts` looks only among
+      // `p.runtimes.includes(runtime)`): an API or service profile names no runtime of its own, so its access decides.
+      let supports = match station_drivers::runtime_kind_from_str(runtime) {
+        Some(rk) => if station_drivers::profile_supports_runtime(profiles[i], rk) { true } else { continue }
+        None => false
+      }
+      of_runtime = true
+      if supports && !profiles[i].enabled {
+        return Err(station_drivers::profile_refusal_coded(
+          "\u{201c}" + req + "\u{201d} is disabled",
+          "station.profile.disabled",
+          args=[("profile", base_codec::json_str(name))],
+        ))
+      }
+      if supports && !station_drivers::allowed_in(profiles[i], ws, home_ws) {
+        return Err(station_drivers::profile_refusal_coded(
+          "\u{201c}" + req + "\u{201d} isn't available to this workspace's chats",
+          "station.profile.notHere",
+          args=[("profile", base_codec::json_str(name))],
+        ))
+      }
       match model {
         Some(m) if m.length() > 0 => if !profile_runs_model(profiles[i], runtime, m) {
-          return Err("\u{201c}" + req + "\u{201d} can't run " + m)
+          return Err(station_drivers::profile_refusal_coded(
+            "\u{201c}" + req + "\u{201d} can't run " + m,
+            "station.profile.modelOff",
+            args=[("profile", base_codec::json_str(name)), ("model", base_codec::json_str(m))],
+          ))
         }
         _ => if station_drivers::profile_all_models_disabled(profiles[i]) {
-          return Err("\u{201c}" + req + "\u{201d} has all models disabled")
+          return Err(station_drivers::profile_refusal_coded(
+            "\u{201c}" + req + "\u{201d} has all models disabled",
+            "station.refused.profile.allModelsOff",
+            args=[("name", base_codec::json_str(name))],
+          ))
         }
       }
+    }
+    if !of_runtime {
+      return Err(station_drivers::profile_refusal_plain("no " + runtime + " profile " + req))
     }
     return Ok(req)
   }
   let rt_kind = match station_drivers::runtime_kind_from_str(runtime) {
     Some(k) => k
-    None => return Err("unknown runtime: " + runtime)
+    None => return Err(station_drivers::profile_refusal_plain("unknown runtime: " + runtime))
   }
   let eff_disabled = if disabled_runtimes.length() > 0 {
     disabled_runtimes
@@ -887,7 +947,7 @@ pub fn WholeAgents::resolve_profile_for_create(
   now_ms : Int64,
   discovered_models~ : Map[String, Array[String]] = Map::new(),
   allowed_models~ : Map[String, Array[String]] = Map::new(),
-) -> Result[String, String] {
+) -> Result[String, station_drivers::ProfileRefusal] {
   let sep = if self.config.data_dir.contains("\\") { "\\" } else { "/" }
   let home_opt = if self.config.home_ws.length() > 0 { Some(self.config.home_ws) } else { None }
   let ws_opt = match ws {
@@ -961,7 +1021,7 @@ pub fn WholeAgents::create_session(
       allowed_models=allowed_models,
     ) {
       Ok(p) => p
-      Err(e) => return Err(e)
+      Err(e) => return Err(e.cause)
     }
   }
   let token = match self.generate_token_hex() {
@@ -4565,7 +4625,7 @@ pub fn WholeAgents::build_domain_handlers(
       }
       let clean = match station_api::normalize_project_name(raw_name) {
         Ok(c) => if c.length() > 0 { c } else { return station_tools::error_reply("project name must not be empty") }
-        Err(e) => return station_tools::error_reply(e)
+        Err(e) => return station_tools::error_reply(e.cause())
       }
       let store_map = match read_projects_info_map(self.jobs.fs, self.config.data_dir) {
         Ok(m) => m
@@ -4641,7 +4701,7 @@ pub fn WholeAgents::build_domain_handlers(
       }
       let clean = match station_api::normalize_project_name(raw_proj) {
         Ok(c) => c
-        Err(e) => return station_tools::error_reply(e)
+        Err(e) => return station_tools::error_reply(e.cause())
       }
       match st.update_thread_metadata(tid, None, Some(clean), None, None) {
         Ok(updated) => return mcp_json_reply(
@@ -4665,7 +4725,7 @@ pub fn WholeAgents::build_domain_handlers(
       }
       let to_name = match station_api::normalize_project_name(raw_to) {
         Ok(c) => if c.length() > 0 { c } else { return station_tools::error_reply("target project name must not be empty") }
-        Err(e) => return station_tools::error_reply(e)
+        Err(e) => return station_tools::error_reply(e.cause())
       }
       match st.tx(fn(t : sql_db::Db) -> Result[Int, sql_db::SqlError] {
         t.run(

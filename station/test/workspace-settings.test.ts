@@ -31,7 +31,8 @@ test("workspace settings keep newer record per workspace, gate writes to manager
   assert.equal((await ask("GET", undefined, { ...owner, sub: "" })).status, 403);
 
   // Non-managers cannot write.
-  assert.equal((await ask("PUT", { workspaceSettings: rec(true, 1) }, member)).status, 403);
+  const refused = await ask("PUT", { workspaceSettings: rec(true, 1) }, member);
+  assert.deepEqual([refused.status, refused.body.errorCode], [403, { key: "station.refused.workspace.managersOnly" }]);
   assert.equal((await ask("PUT", { workspaceSettings: rec(true, 1) }, viewer)).status, 403);
   assert.deepEqual(told, []);
 

@@ -175,7 +175,7 @@ test "W17H R3: pick_profile_id_from_config merges discovered profile_status.chec
   disc.set("sh-agy-1", ["gemini-4-neon", "gemini-4-pro"])
   match pick_profile_id_from_config(cfg, "", "agy", [], Some("ws-prod"), Some("ws-prod"), Some("gemini-4-neon"), "/data", "/", 1000L, discovered_models=disc, strict=true) {
     Ok(id) => if id != "sh-agy-1" { panic("expected sh-agy-1, got: " + id) }
-    Err(e) => panic("expected sh-agy-1 with discovered models, got Err: " + e)
+    Err(e) => panic("expected sh-agy-1 with discovered models, got Err: " + e.cause)
   }
 }
 
@@ -347,20 +347,93 @@ test "tier models: a local create asking a model no profile's tier runs is refus
   // Only Free accounts left, no profile named: refused, not a Free account picked for gpt-6.2-astra.
   match agents.resolve_profile_for_create("", "codex", Some("ws-prod"), Some("gpt-6.2-astra"), 1000L, discovered_models=free) {
     Ok(pid) => panic("only Free accounts left must refuse gpt-6.2-astra, picked " + pid)
-    Err(e) => if !e.contains("gpt-6.2-astra") { panic("refusal names the model: " + e) }
+    Err(e) => if !e.cause.contains("gpt-6.2-astra") { panic("refusal names the model: " + e.cause) }
   }
   // Without a model any of them still serves.
   match agents.resolve_profile_for_create("", "codex", Some("ws-prod"), None, 1000L, discovered_models=free) {
     Ok(_) => ()
-    Err(e) => panic("a create without a model is served: " + e)
+    Err(e) => panic("a create without a model is served: " + e.cause)
   }
   // A real profile named `default`, asked for by name, is held to its tier like any other.
   match agents.resolve_profile_for_create("default", "codex", Some("ws-prod"), Some("gpt-6.2-astra"), 1000L, discovered_models=free) {
     Ok(_) => panic("the profile named default on a Free tier must refuse gpt-6.2-astra")
-    Err(e) => if !e.contains("default") { panic("refusal names the profile: " + e) }
+    Err(e) => if !e.cause.contains("default") { panic("refusal names the profile: " + e.cause) }
   }
   match agents.resolve_profile_for_create("default", "codex", Some("ws-prod"), Some("gpt-6-luna"), 1000L, discovered_models=free) {
     Ok(pid) => if pid != "default" { panic("default runs gpt-6-luna: " + pid) }
-    Err(e) => panic("default runs its tier's model: " + e)
+    Err(e) => panic("default runs its tier's model: " + e.cause)
+  }
+}
+
+test "a named profile is refused as Node's lifecycle.ts does: another runtime's is none of this one's, every model off asks the coded refusal" {
+  let cfg = base_codec::json_obj([
+    ("profiles", base_codec::json_arr([
+      base_codec::json_obj([
+        ("id", base_codec::json_str("cc")),
+        ("name", base_codec::json_str("Work Claude")),
+        ("runtime", base_codec::json_str("claude")),
+        ("home", base_codec::json_str("homes/cc")),
+        ("models", base_codec::json_arr([base_codec::json_str("claude-opus-5-5")])),
+        ("disabledModels", base_codec::json_arr([base_codec::json_str("claude-opus-5-5")])),
+      ]),
+      base_codec::json_obj([
+        ("id", base_codec::json_str("cx")),
+        ("runtime", base_codec::json_str("codex")),
+        ("home", base_codec::json_str("homes/cx")),
+      ]),
+    ])),
+  ])
+  let pick = fn(profile : String, runtime : String, model : Option[String]) -> station_drivers::ProfileRefusal {
+    match pick_profile_id_from_config(cfg, profile, runtime, [], None, None, model, "/data", "/", 1000L) {
+      Err(e) => e
+      Ok(id) => panic("expected a refusal, got " + id)
+    }
+  }
+  // A profile of another runtime, or none by that name: no profile of this runtime (the model is not asked about).
+  for named in ["cx", "nope"] {
+    let e = pick(named, "claude", Some("claude-opus-5-5"))
+    assert(e.cause == "no claude profile " + named)
+    assert(e.key is None)
+  }
+  // Every model off and none asked: the catalog key, the profile named as config.json names it.
+  let off = pick("cc", "claude", None)
+  assert(off.key == Some("station.refused.profile.allModelsOff"))
+  assert(base_codec::json_stringify(base_codec::json_obj(off.args)) == "{\"name\":\"Work Claude\"}")
+  // A model asked that the profile does not run: its own key, args in its placeholders' order.
+  let model = pick("cc", "claude", Some("claude-opus-5-5"))
+  assert(model.key == Some("station.profile.modelOff"))
+  assert(base_codec::json_stringify(base_codec::json_obj(model.args)) == "{\"profile\":\"Work Claude\",\"model\":\"claude-opus-5-5\"}")
+}
+
+test "a named API or service profile that does not run the runtime asked is no profile of it, model asked or not" {
+  let cfg = base_codec::json_obj([
+    ("profiles", base_codec::json_arr([
+      base_codec::json_obj([
+        ("id", base_codec::json_str("my-anthropic")),
+        ("access", base_codec::json_obj([("kind", base_codec::json_str("anthropic-api"))])),
+        ("models", base_codec::json_arr([base_codec::json_str("claude-opus-5-5")])),
+      ]),
+      base_codec::json_obj([
+        ("id", base_codec::json_str("my-svc")),
+        ("enabled", base_codec::json_bool(false)),
+        ("access", base_codec::json_obj([("kind", base_codec::json_str("service")), ("service", base_codec::json_str("colab"))])),
+      ]),
+    ])),
+  ])
+  for named in ["my-anthropic", "my-svc"] {
+    for model in [Some("gpt-6-luna"), None] {
+      match pick_profile_id_from_config(cfg, named, "codex", [], None, None, model, "/data", "/", 1000L) {
+        Err(e) => {
+          assert(e.cause == "no codex profile " + named)
+          assert(e.key is None)
+        }
+        Ok(id) => panic("a codex session must not take " + id)
+      }
+    }
+  }
+  // The API profile still runs Claude by name.
+  match pick_profile_id_from_config(cfg, "my-anthropic", "claude", [], None, None, None, "/data", "/", 1000L) {
+    Ok(id) => assert(id == "my-anthropic")
+    Err(e) => panic("an Anthropic API profile runs claude: " + e.cause)
   }
 }

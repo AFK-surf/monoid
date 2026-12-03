@@ -3114,7 +3114,7 @@ test("a single-session connect can be pointed at a new or an existing session", 
   await r.call(clKey, "chat_post", { to: `C1/${m.threadTs}`, text: "to cl thread" });
   assert.deepEqual(r.teamChat.texts(), ["to team thread"]);
   assert.deepEqual(r.chat.texts(), ["to cl thread"]);
-  await assert.rejects(async () => await bindSingle(r.hub, "team", sessionKey("gpt", "C1", "1.1"), null, null), /unknown session/);
+  await assert.rejects(async () => await bindSingle(r.hub, "team", sessionKey("gpt", "C1", "1.1"), null, null), (e: { status?: number; errorCode?: { key: string } }) => e.status === 404 && e.errorCode?.key === "station.refused.chat.gone");
   await assert.rejects(async () => await bindSingle(r.hub, "cl", null, null, null), /not single-session/);
   await r.close();
 });

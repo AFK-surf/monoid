@@ -8,6 +8,7 @@
 // goes into B's store, A's chat stays as it is, and nothing comes back when A answers again: the two chats go on apart.
 import { iso } from "../read/transcript.ts";
 import { log } from "../ops/log.ts";
+import { CodedRefusal, type NoticeCode, code, genericCode, quote } from "../ops/notice-code.ts";
 import { type Lang, tr } from "../ops/i18n.ts";
 import type { Hub } from "../sessions/hub.ts";
 import { newSession, say } from "../sessions/lifecycle.ts";
@@ -21,10 +22,12 @@ import { type Ask, PeerPlace, ranked } from "./peers.ts";
 import { type ChatCopy, type ChatEntry, type ChatReading, newestWhole } from "./chat.ts";
 
 /// A refusal of a handoff, in the asker's words, with the status the route answers it with.
-export class HandoffRefused extends Error {
+export class HandoffRefused extends CodedRefusal {
   readonly status: number;
-  constructor(status: number, message: string) {
-    super(message);
+  /// Made of a code, its words in `lang` (the asker's); made of words (an ask the app never makes), they stay the cause
+  /// and the code is the status's generic one.
+  constructor(status: number, message: string | NoticeCode, lang?: Lang) {
+    super(message, typeof message === "string" ? { errorCode: genericCode(status) } : lang !== undefined ? { lang } : {});
     this.status = status;
   }
 }
@@ -94,14 +97,14 @@ export async function handoff(d: HandoffDeps, a: HandoffAsk): Promise<HandedOff>
     throw new HandoffRefused(400, "origin (the station's id) and thread (its chat's id) are needed");
   }
   // (as POST /sessions takes them: a runtime this station knows, and a model only with its runtime)
-  if (a.runtime !== null && runtimeKind(a.runtime) === undefined) throw new HandoffRefused(400, tr(a.lang, "station.admin.badRuntime"));
-  if (a.model !== null && a.runtime === null) throw new HandoffRefused(400, tr(a.lang, "station.copies.handoff.modelAlone"));
-  if (here === null || !d.attached()) throw new HandoffRefused(503, tr(a.lang, "station.copies.handoff.offline"));
+  if (a.runtime !== null && runtimeKind(a.runtime) === undefined) throw new HandoffRefused(400, code("station.admin.badRuntime"), a.lang);
+  if (a.model !== null && a.runtime === null) throw new HandoffRefused(400, code("station.copies.handoff.modelAlone"), a.lang);
+  if (here === null || !d.attached()) throw new HandoffRefused(503, code("station.copies.handoff.offline"), a.lang);
   const roster = d.roster(a.ws) ?? [];
   const nameOf = (id: string) => roster.find((s) => s.id === id)?.name || shortId(id);
-  if (a.origin === here) throw new HandoffRefused(400, tr(a.lang, "station.copies.handoff.here"));
+  if (a.origin === here) throw new HandoffRefused(400, code("station.copies.handoff.here"), a.lang);
   // (it answers: its chat goes on there, or comes here by a hand-over, which takes the chat whole)
-  if (await d.copies.answering(a.ws, a.origin)) throw new HandoffRefused(409, tr(a.lang, "station.copies.handoff.up", { name: nameOf(a.origin) }));
+  if (await d.copies.answering(a.ws, a.origin)) throw new HandoffRefused(409, code("station.copies.handoff.up", { name: nameOf(a.origin) }), a.lang);
   const stations = [here, ...ranked(a.ws, a.origin, roster.map((s) => s.id)).filter((s) => s !== here)];
   const place = (station: string) => (station === here ? d.copies : new PeerPlace(station, d.ask));
   // What each holds of the copy (its heads alone), asked of all at once: the newest copy is read first; one that says
@@ -155,15 +158,15 @@ export async function handoff(d: HandoffDeps, a: HandoffAsk): Promise<HandedOff>
       if (e instanceof HandoffRefused) throw e;
       log.warn("copies", "a handoff's chat not opened", { ws: a.ws, origin: a.origin, error: (e as Error).message });
       // (as POST /sessions refuses a chat it cannot make: no account to run it, a runtime not set up here)
-      throw new HandoffRefused(409, tr(a.lang, "station.copies.handoff.failed", { error: (e as Error).message }));
+      throw new HandoffRefused(409, code("station.copies.handoff.failed", { error: quote((e as Error).message) }), a.lang);
     }
     return { ...opened, title, keptBy: station, until: chat.made };
   }
   const name = nameOf(a.origin);
-  if (unreached) throw new HandoffRefused(503, tr(a.lang, "station.copies.handoff.unreached", { name }));
-  if (newer !== null) throw new HandoffRefused(409, tr(a.lang, "station.copies.handoff.newer", { name, keeper: nameOf(newer) }));
-  if (kept) throw new HandoffRefused(404, tr(a.lang, "station.copies.handoff.noChat", { name }));
-  throw new HandoffRefused(404, tr(a.lang, "station.copies.handoff.none", { name }));
+  if (unreached) throw new HandoffRefused(503, code("station.copies.handoff.unreached", { name }), a.lang);
+  if (newer !== null) throw new HandoffRefused(409, code("station.copies.handoff.newer", { name, keeper: nameOf(newer) }), a.lang);
+  if (kept) throw new HandoffRefused(404, code("station.copies.handoff.noChat", { name }), a.lang);
+  throw new HandoffRefused(404, code("station.copies.handoff.none", { name }), a.lang);
 }
 
 /// The messages of a reading as the prompt says them: each edit put in the message it edits (where that is among them),
@@ -243,7 +246,7 @@ export async function openHandoffChat(hub: Hub, o: HandoffChat): Promise<{ sessi
   const lang = o.lang;
   const runtime = o.runtime !== null && runtimeKind(o.runtime) === undefined ? null : o.runtime;
   const pick = runtimeFor(candidates(hub.profilesIn(o.ws), null), { runtime, model: o.model }, o.was, hub.store.modelsUsedBy(o.createdBy, hub.now() - USED_WITHIN_MS));
-  if (pick === null) throw new HandoffRefused(409, tr(lang, "station.copies.handoff.noProfile"));
+  if (pick === null) throw new HandoffRefused(409, code("station.copies.handoff.noProfile"), lang);
   const clientKey = o.key === null ? null : `handoff:${o.key}`;
   const made = async (model: string | null) => newSession(hub, { runtime: pick.runtime, model, title: o.title, createdBy: o.createdBy, ws: o.ws, clientKey }, lang);
   let key: string;

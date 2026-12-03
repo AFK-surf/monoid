@@ -5,7 +5,9 @@
 import { chmod, mkdir, readFile, rename, stat, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { workspaceAgentHomePath } from "../sessions/agent-home.ts";
+import { genericRefusal } from "../api/request.ts";
 import { log } from "../ops/log.ts";
+import { CodedRefusal, type NoticeArg, code } from "../ops/notice-code.ts";
 import { byBytes, normalizeProject } from "../store/rows.ts";
 
 export const PROJECTS_INFO_FILE = "PROJECTS.jsonl";
@@ -18,6 +20,11 @@ const isProposalReceiptOpId = (id: string): boolean => id.startsWith(PROPOSAL_OP
 /// Shared 512 KiB size ceiling (same constant as `share/memory.ts` `FILE_MOST`).
 export const PROJECTS_INFO_MAX_BYTES = 512 * 1024;
 const FILE_MOST = PROJECTS_INFO_MAX_BYTES;
+
+const refused = (key: string, args: Record<string, NoticeArg | undefined> = {}) => new CodedRefusal(code(key, args));
+/// English stays: routes/projects.ts tells this refusal (500) from a bad request by its words.
+const fileTooBig = () =>
+  new CodedRefusal(`PROJECTS.jsonl exceeds maximum size (${FILE_MOST} bytes)`, { errorCode: code("station.refused.project.fileTooBig", { limit: FILE_MOST }) });
 
 /// Whether a file mode is owner-only private (`0600` / `0700`: no group/other bits).
 export const isOwnPrivateMode = (mode: number): boolean => (mode & 0o077) === 0;
@@ -170,13 +177,13 @@ export async function withProjectsFileLock<T>(path: string, fn: () => Promise<T>
 export function normalizeNote(raw: unknown, strict = false): string | undefined {
   if (raw === undefined || raw === null) return undefined;
   if (typeof raw !== "string") {
-    if (strict) throw new Error("note must be a string or null");
+    if (strict) throw genericRefusal(400, "note must be a string or null");
     return undefined;
   }
   const s = raw.trim();
   if (s === "") return undefined;
   if (s.length > MAX_PROJECT_NOTE) {
-    if (strict) throw new Error(`note must be at most ${MAX_PROJECT_NOTE} characters`);
+    if (strict) throw refused("station.refused.project.noteTooLong", { limit: MAX_PROJECT_NOTE });
     return s.slice(0, MAX_PROJECT_NOTE);
   }
   return s;
@@ -185,27 +192,27 @@ export function normalizeNote(raw: unknown, strict = false): string | undefined 
 export function normalizeRefs(raw: unknown, strict = false): string[] | undefined {
   if (raw === undefined || raw === null) return undefined;
   if (!Array.isArray(raw)) {
-    if (strict) throw new Error("refs must be an array of strings or null");
+    if (strict) throw genericRefusal(400, "refs must be an array of strings or null");
     return undefined;
   }
   const out: string[] = [];
   const seen = new Set<string>();
   for (const item of raw) {
     if (typeof item !== "string") {
-      if (strict) throw new Error("refs must be strings");
+      if (strict) throw genericRefusal(400, "refs must be strings");
       continue;
     }
     const r = item.trim();
     if (r === "") continue;
     if (r.length > MAX_PROJECT_REF_LEN) {
-      if (strict) throw new Error(`ref must be at most ${MAX_PROJECT_REF_LEN} characters`);
+      if (strict) throw refused("station.refused.project.refTooLong", { limit: MAX_PROJECT_REF_LEN });
       continue;
     }
     if (seen.has(r)) continue;
     seen.add(r);
     out.push(r);
     if (out.length >= MAX_PROJECT_REFS) {
-      if (strict && raw.length > MAX_PROJECT_REFS) throw new Error(`at most ${MAX_PROJECT_REFS} refs are allowed`);
+      if (strict && raw.length > MAX_PROJECT_REFS) throw refused("station.refused.project.tooManyRefs", { limit: MAX_PROJECT_REFS });
       break;
     }
   }
@@ -332,7 +339,7 @@ export function parseProjectsJsonlWithRaw(
       name = normalizeProject(obj.name);
       if (name === "") throw new Error("empty name");
     } catch (e) {
-      if (opts.strict) throw new Error(`PROJECTS.jsonl line ${i + 1} has invalid project name: ${(e as Error).message}`);
+      if (opts.strict) throw new Error(`corrupt PROJECTS.jsonl at line ${i + 1}: invalid project name: ${(e as Error).message}`);
       log.warn("projects", "preserving PROJECTS.jsonl line with invalid name", { line: i + 1 });
       preservedRawLines.push(rawLine);
       continue;
@@ -548,7 +555,7 @@ export function serializeProjectsJsonl(
   }
   const text = lines.length === 0 ? "" : `${lines.join("\n")}\n`;
   if (Buffer.byteLength(text, "utf8") > FILE_MOST) {
-    throw new Error(`PROJECTS.jsonl exceeds maximum size (${FILE_MOST} bytes)`);
+    throw fileTooBig();
   }
   return text;
 }
@@ -575,9 +582,9 @@ export async function readProjectsInfoStrict(
     throw e;
   }
   if (opts?.skipPrivate && isOwnPrivateMode(st.mode)) return { projects: emptyProjectsMap() };
-  if (st.size > FILE_MOST) throw new Error(`PROJECTS.jsonl exceeds maximum size (${FILE_MOST} bytes)`);
+  if (st.size > FILE_MOST) throw fileTooBig();
   const text = await readFile(path, "utf8");
-  if (Buffer.byteLength(text, "utf8") > FILE_MOST) throw new Error(`PROJECTS.jsonl exceeds maximum size (${FILE_MOST} bytes)`);
+  if (Buffer.byteLength(text, "utf8") > FILE_MOST) throw fileTooBig();
   return parseProjectsJsonl(text, { strict: true });
 }
 
@@ -623,9 +630,9 @@ export async function readProjectsInfoLenient(
     throw e;
   }
   if (opts?.skipPrivate && isOwnPrivateMode(st.mode)) return { projects: emptyProjectsMap(), corruptLines: 0 };
-  if (st.size > FILE_MOST) throw new Error(`PROJECTS.jsonl exceeds maximum size (${FILE_MOST} bytes)`);
+  if (st.size > FILE_MOST) throw fileTooBig();
   const text = await readFile(path, "utf8");
-  if (Buffer.byteLength(text, "utf8") > FILE_MOST) throw new Error(`PROJECTS.jsonl exceeds maximum size (${FILE_MOST} bytes)`);
+  if (Buffer.byteLength(text, "utf8") > FILE_MOST) throw fileTooBig();
   const { doc, preservedRawLines } = parseProjectsJsonlWithRaw(text, { strict: false });
   return { ...stripInternalProjectInfo(doc), corruptLines: preservedRawLines.length };
 }
@@ -657,9 +664,9 @@ async function readProjectsForWrite(path: string): Promise<{
     }
     throw e;
   }
-  if (st.size > FILE_MOST) throw new Error(`PROJECTS.jsonl exceeds maximum size (${FILE_MOST} bytes)`);
+  if (st.size > FILE_MOST) throw fileTooBig();
   const text = await readFile(path, "utf8");
-  if (Buffer.byteLength(text, "utf8") > FILE_MOST) throw new Error(`PROJECTS.jsonl exceeds maximum size (${FILE_MOST} bytes)`);
+  if (Buffer.byteLength(text, "utf8") > FILE_MOST) throw fileTooBig();
   const { doc, tombstones, tombstoneOpIds, preservedRawLines } = parseProjectsJsonlWithRaw(text, { strict: false });
   return { doc, tombstones, tombstoneOpIds, preservedRawLines, snap: { exists: true, mtimeMs: st.mtimeMs, size: st.size, mode: st.mode & 0o777 } };
 }
@@ -706,7 +713,7 @@ export async function updateProjectInfo(
   input: { name: string; note?: string | null; refs?: string[] | null; delete?: boolean; now: number; keepOpIds?: ReadonlySet<string> },
 ): Promise<{ doc: ProjectsInfoDoc; changed: boolean }> {
   const name = normalizeProject(input.name);
-  if (name === "") throw new Error("project name is required");
+  if (name === "") throw refused("station.refused.project.nameNeeded");
   const path = projectsInfoPath(agentHome, ws, home);
   return withProjectsFileLock(path, async () => {
     for (let attempt = 0; attempt < MAX_STAT_RETRIES; attempt++) {
@@ -802,7 +809,7 @@ export async function updateProjectInfo(
       await writeProjectsFileUnlocked(path, doc, preservedRawLines, snap, tombstones, tombstoneOpIds, input.keepOpIds);
       return { doc, changed: true };
     }
-    throw new Error("PROJECTS.jsonl changed concurrently too many times");
+    throw refused("station.refused.project.infoBusy");
   });
 }
 
@@ -816,7 +823,7 @@ export async function applyProposalInfoSync(
   input: { name: string; note?: string | null; refs?: string[] | null; resolvedAt: number; isReplay: boolean; opId?: string },
 ): Promise<{ doc: ProjectsInfoDoc; changed: boolean; skipped: boolean }> {
   const name = normalizeProject(input.name);
-  if (name === "") throw new Error("project name is required");
+  if (name === "") throw refused("station.refused.project.nameNeeded");
   const path = projectsInfoPath(agentHome, ws, home);
   return withProjectsFileLock(path, async () => {
     for (let attempt = 0; attempt < MAX_STAT_RETRIES; attempt++) {
@@ -875,7 +882,7 @@ export async function applyProposalInfoSync(
       await writeProjectsFileUnlocked(path, doc, preservedRawLines, snap, tombstones, tombstoneOpIds);
       return { doc, changed: true, skipped: false };
     }
-    throw new Error("PROJECTS.jsonl changed concurrently too many times");
+    throw refused("station.refused.project.infoBusy");
   });
 }
 
@@ -935,7 +942,7 @@ export async function renameProjectInfo(
 ): Promise<{ doc: ProjectsInfoDoc; changed: boolean; alreadyApplied?: boolean }> {
   const from = normalizeProject(fromRaw);
   const to = normalizeProject(toRaw);
-  if (from === "") throw new Error("source project name is required");
+  if (from === "") throw refused("station.refused.project.nameNeeded");
   const createIfMissing = opts?.createIfMissing !== false;
   const opId = typeof opts?.opId === "string" && opts.opId.trim() !== "" ? opts.opId.trim() : undefined;
   const keepOpIds = opts?.keepOpIds;
@@ -1038,7 +1045,7 @@ export async function renameProjectInfo(
       await writeProjectsFileUnlocked(path, doc, preservedRawLines, snap, tombstones, tombstoneOpIds, keepOpIds);
       return { doc, changed: true };
     }
-    throw new Error("PROJECTS.jsonl changed concurrently too many times");
+    throw refused("station.refused.project.infoBusy");
   });
 }
 

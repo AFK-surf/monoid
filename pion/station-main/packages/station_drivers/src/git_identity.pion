@@ -269,6 +269,39 @@ pub fn git_identities_get_response(
   base_codec::json_obj(fields)
 }
 
+/// What `git_identities_set_json` refuses: a refusal a person causes carries its catalog `key` and `args` (Node
+/// `ops/git-identity.ts` `station.refused.git.*`); any other keeps only its English `cause` (tier C).
+pub struct GitIdentityRefusal {
+  pub cause : String
+  pub key : Option[String]
+  pub args : Array[(String, base_codec::Json)]
+}
+
+fn git_refusal_plain(cause : String) -> GitIdentityRefusal {
+  GitIdentityRefusal::{ cause, key: None, args: [] }
+}
+
+fn git_refusal_coded(cause : String, key : String, args : Array[(String, base_codec::Json)] = []) -> GitIdentityRefusal {
+  GitIdentityRefusal::{ cause, key: Some(key), args }
+}
+
+/// A `gitName`/`gitEmail` a person gave, trimmed (Node `checkLine`): empty or not a single line of at most 256
+/// characters is refused.
+fn git_check_line(label : String, value : String) -> Result[String, GitIdentityRefusal] {
+  let t = jscase::trim(value)
+  if t.length() == 0 {
+    return Err(git_refusal_coded(label + " cannot be empty", "station.refused.git.fieldEmpty", args=[("field", base_codec::json_str(label))]))
+  }
+  if t.length() > 256 || str_has_line_break_or_nul(t) {
+    return Err(git_refusal_coded(
+      label + " must be a single line of at most 256 characters",
+      "station.refused.git.fieldLine",
+      args=[("field", base_codec::json_str(label)), ("limit", base_codec::json_int(256))],
+    ))
+  }
+  Ok(t)
+}
+
 /// Update `(workspace, email)` in `git-identities.json`; returns `(next_file_json, member_status_json)`.
 pub fn git_identities_set_json(
   raw_json : String,
@@ -276,14 +309,14 @@ pub fn git_identities_set_json(
   email : String,
   body : base_codec::Json,
   now_ms : Int64,
-) -> Result[(base_codec::Json, base_codec::Json), String] {
+) -> Result[(base_codec::Json, base_codec::Json), GitIdentityRefusal] {
   let ws = match normalize_git_workspace(workspace) {
     Some(w) => w
-    None => return Err("workspace is required")
+    None => return Err(git_refusal_plain("workspace is required"))
   }
   let norm_email = match normalize_member_email(email) {
     Some(e) => e
-    None => return Err("invalid member email: " + email)
+    None => return Err(git_refusal_plain("invalid member email: " + email))
   }
   let ws_map = parse_git_workspaces_map(raw_json)
   let mut found_idx = -1
@@ -301,35 +334,23 @@ pub fn git_identities_set_json(
   let git_name = match base_codec::json_get(body, "gitName") {
     None => prev_name
     Some(base_codec::Json::Null) => ""
-    Some(base_codec::Json::Str(s)) => {
-      let t = jscase::trim(s)
-      if t.length() == 0 {
-        return Err("gitName cannot be empty")
-      }
-      if t.length() > 256 || str_has_line_break_or_nul(t) {
-        return Err("gitName must be a single line of at most 256 characters")
-      }
-      t
-    }
+    Some(base_codec::Json::Str(s)) => git_check_line("gitName", s)?
     Some(_) => ""
   }
   let git_email = match base_codec::json_get(body, "gitEmail") {
     None => prev_email
     Some(base_codec::Json::Null) => ""
     Some(base_codec::Json::Str(s)) => {
-      let t = jscase::trim(s)
-      if t.length() == 0 {
-        return Err("gitEmail cannot be empty")
-      }
-      if t.length() > 256 || str_has_line_break_or_nul(t) || normalize_member_email(t).is_none() {
-        return Err("invalid gitEmail: " + t)
+      let t = git_check_line("gitEmail", s)?
+      if normalize_member_email(t).is_none() {
+        return Err(git_refusal_coded("invalid gitEmail: " + t, "station.refused.git.badEmail", args=[("email", base_codec::json_str(t))]))
       }
       t
     }
     Some(_) => ""
   }
   if git_name.length() == 0 && git_email.length() == 0 {
-    return Err("provide at least gitName or gitEmail")
+    return Err(git_refusal_coded("provide at least gitName or gitEmail", "station.refused.git.nothing"))
   }
   let entry = base_codec::json_obj([
     ("email", base_codec::json_str(norm_email)),

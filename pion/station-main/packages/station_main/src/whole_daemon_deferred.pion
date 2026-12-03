@@ -137,9 +137,9 @@ fn def_serve_ready_waiter(
   let resp = match st.core.api.session_binary_fn {
     Some(bin_fn) => match bin_fn(waiter.probe_req, waiter.viewer) {
       Some(r) => r
-      None => station_api::json_error(404, "station.files.notFound")
+      None => station_api::json_error_coded(404, "station.files.notFound", Some(station_ops::notice_code("station.files.notFound")))
     }
-    None => station_api::json_error(404, "station.files.notFound")
+    None => station_api::json_error_coded(404, "station.files.notFound", Some(station_ops::notice_code("station.files.notFound")))
   }
   send_resp(ctx, waiter.sid, resp)
 }
@@ -180,9 +180,9 @@ fn def_fail_waiter(
     }
   }
   let resp = if waiter.spec.poster_only {
-    station_api::json_error(404, "no poster")
+    station_api::json_generic(404, "no poster")
   } else {
-    station_api::json_error(502, err_msg)
+    station_api::json_generic(502, err_msg)
   }
   send_resp(ctx, waiter.sid, resp)
 }

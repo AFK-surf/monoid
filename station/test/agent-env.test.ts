@@ -228,10 +228,11 @@ test("PUT /agent-env: owners and admins change the variables, a secret's value m
   assert.deepEqual(config.raw().agentEnv, { API_TOKEN: "tok-1234567890", NO_PROXY: "x" });
   assert.equal(restarts, restartsBefore + 1);
   const wrong = await ask(owner, { text: "NO_PROXY=y\nnot a pair" });
-  assert.deepEqual(wrong, { status: 400, body: { error: "Line 2 isn't in the form NAME=value" } });
+  assert.deepEqual(wrong, { status: 400, body: { error: "Line 2 isn't in the form NAME=value", errorCode: { key: "station.agentEnv.notPair", args: { line: 2 } } } });
   assert.deepEqual(config.raw().agentEnv, { API_TOKEN: "tok-1234567890", NO_PROXY: "x" });
   await ask(owner, { text: "" });
-  assert.equal((await ask(owner, { env: { "BAD NAME": "x" } })).status, 400);
+  assert.deepEqual((await ask(owner, { env: { "BAD NAME": "x" } })).body.errorCode, { key: "station.refused.env.badName", args: { name: "BAD NAME" } });
+  assert.equal((await ask(owner, { env: { A: 1 } })).body.errorCode.key, "station.refused.badRequest");
   assert.equal((await ask(owner, { env: { A: 1 } })).status, 400);
   assert.equal((await ask(owner, { env: { A: "a\nb" } })).status, 400);
   assert.equal("agentEnv" in config.raw(), false);

@@ -2,7 +2,8 @@
 // once its context holds that much, so a model with a long window (Opus 5.5's 1M) is kept to less of it. Claude Code
 // takes it as its autoCompactWindow setting, Codex as model_auto_compact_token_limit; the other runtimes have no such
 // setting and are not offered it.
-import { tr, type Lang } from "../ops/i18n.ts";
+import type { Lang } from "../ops/i18n.ts";
+import { CodedRefusal, code } from "../ops/notice-code.ts";
 
 /// The runtimes that take a cap.
 export const CONTEXT_RUNTIMES: readonly string[] = ["claude", "codex"];
@@ -16,11 +17,11 @@ const CONTEXT_MOST = 10_000_000;
 export function contextAsked(v: unknown, lang: Lang): number | null | undefined {
   if (v === undefined) return undefined;
   if (v === null) return null;
-  if (typeof v !== "number" || !Number.isInteger(v) || v < CONTEXT_LEAST || v > CONTEXT_MOST) throw new Error(tr(lang, "station.session.badContext", { least: CONTEXT_LEAST }));
+  if (typeof v !== "number" || !Number.isInteger(v) || v < CONTEXT_LEAST || v > CONTEXT_MOST) throw new CodedRefusal(code("station.session.badContext", { least: CONTEXT_LEAST }), { lang });
   return v;
 }
 
 /// Whether `runtime` takes a cap; throws, in `lang`, when one is asked of a runtime that does not.
 export function checkContext(runtime: string, context: number | null | undefined, lang: Lang): void {
-  if (context !== undefined && context !== null && !CONTEXT_RUNTIMES.includes(runtime)) throw new Error(tr(lang, "station.session.contextRuntimes"));
+  if (context !== undefined && context !== null && !CONTEXT_RUNTIMES.includes(runtime)) throw new CodedRefusal(code("station.session.contextRuntimes"), { lang });
 }

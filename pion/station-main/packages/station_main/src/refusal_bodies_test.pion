@@ -1,0 +1,93 @@
+// A refusal's body, byte for byte as Node answers it (station/test/refusal-bodies.json, which
+// station/test/refusal-codes.test.ts checks Node against): each case's args given out of the order of the key's
+// words, which `station_ops::notice_code` orders itself; the English an older core matches kept for its keys.
+
+import "base_codec"
+import "station_api"
+import "station_ops"
+
+fn rb_cases() -> Array[base_codec::Json] {
+  rb_list("cases")
+}
+
+fn rb_list(name : String) -> Array[base_codec::Json] {
+  let candidates = [
+    "station/test/refusal-bodies.json",
+    "../../station/test/refusal-bodies.json",
+    "../../../station/test/refusal-bodies.json",
+    "../../../../station/test/refusal-bodies.json",
+  ]
+  for i in 0..<candidates.length() {
+    match df_try_read_file_libc(candidates[i]) {
+      Some(text) =>
+      match base_codec::json_parse(text) {
+        base_codec::JsonParseResult::Ok(j) =>
+        match base_codec::json_get(j, name) {
+          Some(base_codec::Json::Arr(cases)) => return cases
+          _ => panic("refusal-bodies.json has no " + name)
+        }
+        base_codec::JsonParseResult::Err(e) => panic("refusal-bodies.json: " + e)
+      }
+      None => ()
+    }
+  }
+  panic("could not locate station/test/refusal-bodies.json")
+}
+
+fn rb_str(j : base_codec::Json, name : String) -> String {
+  match base_codec::json_get(j, name) {
+    Some(base_codec::Json::Str(s)) => s
+    _ => panic("refusal-bodies.json: no " + name)
+  }
+}
+
+fn rb_name(j : base_codec::Json) -> String {
+  match j {
+    base_codec::Json::Str(s) => s
+    _ => panic("refusal-bodies.json: an arg's name is a string")
+  }
+}
+
+test "a refusal's body is the bytes Node answers, whatever order its args are given in" {
+  let cases = rb_cases()
+  assert(cases.length() >= 10)
+  for i in 0..<cases.length() {
+    let c = cases[i]
+    let given : Array[(String, base_codec::Json)] = []
+    let pairs = match base_codec::json_get(c, "args") {
+      Some(base_codec::Json::Arr(ps)) => ps
+      _ => []
+    }
+    for p in 0..<pairs.length() {
+      match pairs[p] {
+        base_codec::Json::Arr(pair) => given.push((rb_name(pair[0]), pair[1]))
+        _ => panic("refusal-bodies.json: an arg is a pair")
+      }
+    }
+    let status = match base_codec::json_get(c, "status") {
+      Some(base_codec::Json::Num(n, _)) => n.to_int()
+      _ => panic("refusal-bodies.json: no status")
+    }
+    let lang = station_api::lang_of(rb_str(c, "lang"))
+    let body = station_api::json_refused(status, lang, rb_str(c, "key"), args=given).body.to_string()
+    if body != rb_str(c, "body") {
+      panic("refusal " + rb_str(c, "key") + " in " + rb_str(c, "lang") + ": " + body + " is not " + rb_str(c, "body"))
+    }
+  }
+}
+
+test "a relayed refusal names the other station, and a code too deep to nest is passed on bare" {
+  let cases = rb_list("relayed")
+  assert(cases.length() >= 4)
+  for i in 0..<cases.length() {
+    let c = cases[i]
+    let why = match base_codec::json_get(c, "why") {
+      Some(w) => w
+      None => panic("refusal-bodies.json: no why")
+    }
+    let got = base_codec::json_stringify(station_ops::notice_relayed(rb_str(c, "station"), why))
+    if got != rb_str(c, "code") {
+      panic("relayed: " + got + " is not " + rb_str(c, "code"))
+    }
+  }
+}

@@ -496,6 +496,10 @@ test("mcp-servers HTTP routes enforce owner/admin auth, preserve masked secrets,
     // Plain member cannot PUT or reload.
     assert.equal((await call("PUT", "/mcp-servers", memberViewer, { servers: { a: { command: "echo" } } })).status, 403);
     assert.equal((await call("POST", "/mcp-servers/reload", memberViewer)).status, 403);
+    assert.deepEqual(JSON.parse(String((await call("PUT", "/mcp-servers", memberViewer, { servers: {} })).body)), {
+      error: "Only workspace owners and admins can manage MCP servers; ask one of them",
+      errorCode: { key: "station.refused.mcp.managersOnly" },
+    });
 
     // Manager adds server while handshake is blocked: PUT returns immediately with status "connecting" and masked secret.
     const secret = "secret_api_key_987654321";
@@ -724,8 +728,8 @@ test("mcp_servers agent tool: list is immediate, writes require owner/admin card
 
     const at = { thread: posted[0]!.thread, n: 1, ts: posted[0]!.ts };
     // 4. non-admin or wrong workspace cannot approve
-    assert.ok(asks.may({ role: "member", workspace: "ws-1", email: "m@example.com" }, posted[0]!.card, at) !== null);
-    assert.ok(asks.may({ role: "owner", workspace: "ws-other", email: "o@example.com" }, posted[0]!.card, at) !== null);
+    assert.deepEqual(asks.may({ role: "member", workspace: "ws-1", email: "m@example.com" }, posted[0]!.card, at)?.code, { key: "station.refused.mcp.approveManagersOnly" });
+    assert.deepEqual(asks.may({ role: "owner", workspace: "ws-other", email: "o@example.com" }, posted[0]!.card, at)?.code, { key: "station.refused.mcp.approveManagersOnly" });
     assert.equal(asks.may({ role: "owner", workspace: "ws-1", email: "o@example.com" }, posted[0]!.card, at), null);
 
     // 5. approving writes config and notifies session

@@ -651,6 +651,8 @@ test("the optional usage chart range and the tasks' start reach the reader at on
   assert.equal((captured as { remoteFrom: unknown }).remoteFrom, "50");
   assert.equal(reads, 2, "one read a request: nothing to wait for or settle");
   await assert.rejects(() => route.handle({ ...request, query: [["remoteFrom", "x"]] } as never, []), /remoteFrom must be an integer/);
+  await assert.rejects(() => route.handle({ ...request, query: [["remoteFrom", "x"]] } as never, []), (e: any) => e.errorCode?.key === "station.admin.notInteger" && e.errorCode.args?.name === "remoteFrom");
+  await assert.rejects(() => route.handle({ ...request, query: [["historyFrom", "0"]] } as never, []), (e: any) => e.errorCode?.key === "station.refused.badRequest" && e.errorCode.args?.status === 400);
   await assert.rejects(() => route.handle({ ...request, query: [["historyFrom", "0"]] } as never, []), /both bounds/);
   await assert.rejects(() => route.handle({ ...request, query: [["historyFrom", "0"], ["historyTo", "60000"]] } as never, []), /invalid history range/);
   assert.equal(reads, 2);

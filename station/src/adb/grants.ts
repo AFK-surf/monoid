@@ -11,6 +11,7 @@ import { stationLang, tr } from "../ops/i18n.ts";
 import { CARD_OCCUPIED, cardPlace, postCard } from "../sessions/card-place.ts";
 import { starterOf } from "../sessions/starter.ts";
 import { STILLFAIL_SURFACE, type SessionThread } from "../store/store.ts";
+import { CodedRefusal } from "../ops/notice-code.ts";
 
 /// How long a grant lasts (2026-11-10: a device's timeouts, idle or fixed, as a vault's): `hour` fixed an hour, `idle`
 /// until the chat has used the phone for nothing for an hour, `eight` fixed eight hours, `chat` until the chat is
@@ -133,7 +134,8 @@ export type GrantsDeps = {
   id?(): string;
 };
 
-export class Refused extends Error {}
+/// (a code beside its words when it has one: ops/notice-code.ts `CodedRefusal`)
+export class Refused extends CodedRefusal {}
 
 export class PhoneGrants {
   readonly #d: GrantsDeps;

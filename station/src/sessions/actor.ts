@@ -17,10 +17,12 @@ import type { AgentDriver, AgentSession, BackgroundTask, FailureReason, LiveEven
 import type { SessionGitIdentity } from "../ops/git-identity.ts";
 import { type CommaMemory, afresh as afreshNote, backgroundStopped, cleared, continuedHere, formatCardChoices, formatInbound, formatWidgetModels, personTag, readMemory, resumeLost, sessionInstructions } from "../agents/instructions.ts";
 import { hasUntold, latest as latestNote, nextTold, untold } from "../agents/migrations.ts";
-import { unreadableDirAsync, unreadableDirMessage } from "../ops/files.ts";
+import { unreadableDirAsync, unreadableDirCode } from "../ops/files.ts";
 import { Places } from "../ops/places.ts";
 import { log } from "../ops/log.ts";
+import { chars } from "../agents/live.ts";
 import { Said, tr, stationLang } from "../ops/i18n.ts";
+import { type Coded, code, coded, failedCode, type NoticeCode, render } from "../ops/notice-code.ts";
 import { failureOf, modelLimitOf, runtimeKind, runtimeLabel, type RuntimeKind } from "../agents/runtime.ts";
 import { CommandMissing } from "../agents/runner.ts";
 import { type CardChoice, type DeliveryCardState, type Handed, type MessageRow, type PendingMessage, type RunChange, type SessionRow } from "../store/rows.ts";
@@ -267,8 +269,10 @@ export type SessionDeps = {
   /// Turns are held (the station is about to stop or hand over, or is out of the session's workspace): none starts,
   /// messages stay pending.
   held(key: string): boolean;
-  /// What a chat stopped by a move answers, once a stop, as a person speaks in it (null: nothing now).
-  stoppedNotice?(key: string): string | null;
+  /// What a chat stopped by a move answers, once a stop, as a person speaks in it (null: nothing now): its words, or
+  /// with `coded` (a program that takes codes asks so) its words and their code (ops/notice-code.ts). The program posts
+  /// it "⚠️ " first, its code then marked failed. A program from before asks without `coded` and is given words.
+  stoppedNotice?(key: string, coded?: boolean): string | Coded | null;
   /// Stopped while it waits: ends the session's jobs that would bring it back.
   stopJobs(key: string): Promise<void>;
   /// Archived: ends every job and service of the session.
@@ -352,7 +356,7 @@ export type Actor = MbActor;
 /// The station's own words (not the agent's) go to the thread people spoke in last, and are recorded there; one about
 /// a profile (`profile`, its id) is linked to that profile's page, one about a runtime not installed (`runtime`)
 /// offers to install it; one that its run changed keeps how (`change`).
-export async function postNotice(deps: SessionDeps, key: string, text: string, profile: string | null = null, runtime: RuntimeKind | null = null, recorded?: (where: [number, number, string]) => void, change?: RunChange): Promise<boolean> {
+export async function postNotice(deps: SessionDeps, key: string, text: string, profile: string | null = null, runtime: RuntimeKind | null = null, recorded?: (where: [number, number, string]) => void, change?: RunChange, notice?: NoticeCode | null): Promise<boolean> {
   const store = deps.store;
   const latest = store.latestThread(key);
   const chat = latest ? deps.chat(latest.connect) : undefined;
@@ -362,7 +366,7 @@ export async function postNotice(deps: SessionDeps, key: string, text: string, p
   }
   try {
     const ts = await chat.post({ channel: latest.thread.channel, threadTs: latest.thread.threadTs }, markNotice(text), []);
-    const [n] = store.insertMessage({ thread: latest.thread.id, ts, authorKind: STATION_AUTHOR, author: STATION_AUTHOR, text, profile, runtime, attachments: [], quotes: [], declared: null, client: null, card: null, options: null, agentIdentity: null, ...(change !== undefined ? { change } : {}) });
+    const [n] = store.insertMessage({ thread: latest.thread.id, ts, authorKind: STATION_AUTHOR, author: STATION_AUTHOR, text, profile, runtime, attachments: [], quotes: [], declared: null, client: null, card: null, options: null, agentIdentity: null, ...(change !== undefined ? { change } : {}), ...(notice ? { notice } : {}) });
     recorded?.([latest.thread.id, n, ts]);
     return true;
   } catch (error) {
@@ -510,7 +514,7 @@ export async function openAgent(deps: SessionDeps, key: string, how: OpenHow): P
     // terminal) is looked at as ops/places.ts does, never on this thread in a folder macOS protects (still.fail Helper
     // asked for it, its window put up for a grant it lacks); the session's own workspace is the station's.
     if (row.cwd) await (deps.places ?? defaultPlaces()).directory(row.cwd, { lang: stationLang() });
-    else if (await unreadableDirAsync(base.cwd)) throw new Said(unreadableDirMessage(stationLang(), base.cwd));
+    else if (await unreadableDirAsync(base.cwd)) throw new Said(unreadableDirCode(base.cwd));
     const generation = how.generation();
     let agent: AgentSession;
     // (its signal the driver's too: one opening again after a failure gives up with it, AgyDriver.begin)
@@ -867,13 +871,24 @@ export const codexTooOld = (message: string) => /\bmodel requires a newer versio
 /// alone told people nothing (2026-11-05). A model's own limit names the model: "额度已用完" beside quota bars with room
 /// left read as a mistake (#4365).
 export function failureNotice(outcome: TurnOutcome): string {
-  if (outcome.kind !== "failed") return "";
+  return failureNoticeCoded(outcome).text;
+}
+
+/// `failureNotice`, with its code (ops/notice-code.ts; the runtime's first line a quote in it): none where the turn did
+/// not fail.
+export function failureNoticeCoded(outcome: TurnOutcome): { text: string; code: NoticeCode | null } {
+  if (outcome.kind !== "failed") return { text: "", code: null };
   const reason = outcome.reason as string;
   const model = reason === "rate_limit" ? modelLimitOf(outcome.message) : null;
-  if (model !== null) return `⚠️ ${withSaid(t("station.notice.modelLimit", { model }), outcome.message)}`;
+  if (model !== null) return failedWith(code("station.notice.modelLimit", { model }), outcome.message);
   const key = reason === "rate_limit" ? "rateLimit" : reason === "other" ? "failed" : reason === "model_unsupported" ? "model" : reason;
   const why = reason === "model" || reason === "model_unsupported" || reason === "other" ? firstLine(outcome.message) : "";
-  return `⚠️ ${withSaid(why === "" ? t(`station.notice.${key}`) : t(`station.notice.${key}Why`, { why }), outcome.message)}`;
+  return failedWith(why === "" ? code(`station.notice.${key}`) : code(`station.notice.${key}Why`, { why }), outcome.message);
+}
+
+/// A failure's notice: "⚠️ ", its code's words, what failed said under them (`withSaid`); its code marked failed.
+function failedWith(c: NoticeCode, said: string): Coded {
+  return { text: `⚠️ ${withSaid(render(c), said)}`, code: failedCode(c) };
 }
 
 /// How a turn's detail begins where its failure's words named no limit and its allowance asked again showed one: the
@@ -892,7 +907,12 @@ export function shownLimitOf(detail: string | null): string | null | undefined {
 
 /// The notice of such a failure: what the allowance shows, and the press that moves it (`reassign`).
 export function limitShownNotice(model: string | null, said: string): string {
-  return `⚠️ ${withSaid(model === null ? t("station.notice.limitShownAccount") : t("station.notice.limitShown", { model }), said)}`;
+  return limitShownNoticeCoded(model, said).text;
+}
+
+/// `limitShownNotice`, with its code.
+export function limitShownNoticeCoded(model: string | null, said: string): Coded {
+  return failedWith(model === null ? code("station.notice.limitShownAccount") : code("station.notice.limitShown", { model }), said);
 }
 
 /// The first line of what failed said, short enough for a notice's line and a push.
@@ -911,30 +931,53 @@ export function withSaid(words: string, said: string): string {
 
 /// That its compaction failed, as its chat is told it.
 export function compactFailedNotice(outcome: TurnOutcome & { kind: "failed" }): string {
-  // Claude Code's own reason for compacting nothing is one people can act on.
-  const why = /not enough messages/i.test(outcome.message) ? t("station.context.tooShort") : failureWords(outcome.reason);
-  return `⚠️ ${withSaid(t("station.notice.compactFailed", { why }), outcome.message)}`;
+  return compactFailedNoticeCoded(outcome).text;
 }
 
-/// A failure's reason in a few words, after what failed ("Couldn't compact the context: …").
-const failureWords = (reason: FailureReason | "model_unsupported") =>
-  t(`station.failure.${reason === "rate_limit" ? "rateLimit" : reason === "model_unsupported" ? "model" : reason}`);
+/// `compactFailedNotice`, with its code.
+export function compactFailedNoticeCoded(outcome: TurnOutcome & { kind: "failed" }): Coded {
+  // Claude Code's own reason for compacting nothing is one people can act on.
+  const why = /not enough messages/i.test(outcome.message) ? code("station.context.tooShort") : failureCode(outcome.reason);
+  return failedWith(code("station.notice.compactFailed", { why }), outcome.message);
+}
+
+/// A failure's reason in a few words, after what failed ("Couldn't compact the context: …"), as a code.
+const failureCode = (reason: FailureReason | "model_unsupported"): NoticeCode =>
+  code(`station.failure.${reason === "rate_limit" ? "rateLimit" : reason === "model_unsupported" ? "model" : reason}`);
 
 /// Why its agent could not start, as its chat is told it: the station's own words as they are (`Said`); else what the
 /// error means where that is the account, the provider or the network, and otherwise only that it could not.
 export function cannotStartWords(error: unknown): string {
-  if (error instanceof Said) return t("station.notice.cannotStartWhy", { why: error.message });
+  return cannotStartWordsCoded(error).text;
+}
+
+/// `cannotStartWords`, with its code: a `Said`'s own nested as its reason (its words as it said them in the text).
+export function cannotStartWordsCoded(error: unknown): Coded {
+  if (error instanceof Said) return { text: t("station.notice.cannotStartWhy", { why: error.message }), code: code("station.notice.cannotStartWhy", { why: error.code }) };
   const reason = failureOf((error as Error)?.message ?? "");
-  const words = reason === "auth" || reason === "refused" || reason === "blocked" || reason === "network" ? t("station.notice.cannotStartWhy", { why: failureWords(reason) }) : t("station.notice.cannotStart");
-  return withSaid(words, (error as Error)?.message ?? "");
+  const c = reason === "auth" || reason === "refused" || reason === "blocked" || reason === "network" ? code("station.notice.cannotStartWhy", { why: failureCode(reason) }) : code("station.notice.cannotStart");
+  return { text: withSaid(render(c), (error as Error)?.message ?? ""), code: c };
 }
 
 /// Compaction that could not begin, in words: the station's own as they are, else what kind of failure it was.
 export function compactFailed(error: unknown): string {
-  if (error instanceof Said) return t("station.notice.compactFailed", { why: error.message });
-  log.warn("session", "compaction could not begin", { error: (error as Error)?.message ?? String(error) });
-  return t("station.notice.compactFailed", { why: failureWords(failureOf((error as Error)?.message ?? "")) });
+  return compactFailedCoded(error).text;
 }
+
+/// `compactFailed`, with its code.
+export function compactFailedCoded(error: unknown): Coded {
+  if (error instanceof Said) return { text: t("station.notice.compactFailed", { why: error.message }), code: code("station.notice.compactFailed", { why: error.code }) };
+  log.warn("session", "compaction could not begin", { error: (error as Error)?.message ?? String(error) });
+  return coded(code("station.notice.compactFailed", { why: failureCode(failureOf((error as Error)?.message ?? "")) }));
+}
+
+/// That Codex updated still does not take the model, with what it said: the notice and its code.
+export function codexStillOldCoded(said: string): Coded {
+  return failedWith(code("station.notice.codexStillOld"), said);
+}
+
+/// An agent's last words as a quote (at most FALLBACK_MOST of them).
+export const quoted = (said: string) => chars(said, FALLBACK_MOST).split("\n").map((line) => `> ${line}`).join("\n");
 
 /// Who wrote a message, as a creator reference: their email on the page, their Slack user through the connect it came by.
 export const personRef = (m: any) => (m.surface === STILLFAIL_SURFACE ? m.message.author : `slack:${m.connect}:${m.message.author}`);

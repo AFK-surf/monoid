@@ -34,7 +34,7 @@ fn live_start_claude_token_check(
     None => (station_whole::claude_token_precheck_new(viewer, body, ops_lang), None)
     Some((id, entry)) => (station_whole::claude_token_precheck_give(viewer, entry, id, body, ops_lang), Some(id))
   }
-  let token = match checked { Ok(t) => t, Err(e) => return Err(station_api::json_error(e.status, e.message)) }
+  let token = match checked { Ok(t) => t, Err(e) => return Err(station_api::json_api_error(e)) }
   let op = match op_of { Some(id) => AsyncAdminOpKind::ClaudeTokenGive(id, token), None => AsyncAdminOpKind::ClaudeTokenNew(token) }
   Ok(start_async_http_stream(
     ctx, sid, conn_id, method_name, norm_path, op, viewer, lang,
@@ -53,11 +53,13 @@ fn live_save_check_and_answer(st : WholeRuntimeState, id : String, check_j : bas
 /// only an explicit auth rejection (HTTP 400/401 / `signInExpired`) marks `"login"`;
 /// network errors, 5xx, parse/save errors, or cancellation stay `"failed"`.
 pub fn profile_check_refresh_error(
-  outcome_opt : Option[Result[String, String]],
+  outcome_opt : Option[Result[String, (String, Option[base_codec::Json])]],
   reauth : Bool,
+  lang : station_ops::Lang = station_ops::Lang::En,
 ) -> (String, String) {
   match outcome_opt {
-    Some(Err(d)) => (if reauth { "login" } else { "failed" }, d)
+    // (the code's words in the waiter's language where it has one; else the cause as it is)
+    Some(Err((cause, code))) => (if reauth { "login" } else { "failed" }, live_fail_words(lang, cause, code))
     _ => ("failed", "OAuth refresh cancelled")
   }
 }
@@ -179,7 +181,7 @@ fn live_handle_profile_check(
   let now_w = host_shim::wall_ms()
   if live_json_bool_f(entry, "enabled") == Some(false) {
     let pname = match live_json_str_f(entry, "name") { Some(s) if s.length() > 0 => s, _ => id }
-    return Err(station_api::json_error(409, station_ops::tr(ops_lang, "station.profile.disabled", [("profile", pname)])))
+    return Err(station_api::json_refused(409, lang, "station.profile.disabled", args=[("profile", base_codec::json_str(pname))]))
   }
   if acc_kind == "subscription" && rt == "claude" && !station_whole::is_profile_borrowed(entry) {
     let (tok, rtok_opt, exp_at, cred_path) = match live_read_claude_creds(ctx, entry, id) {
@@ -215,7 +217,7 @@ fn live_handle_profile_check(
       tok_open=ACCOUNTS_TOK_HTTP_OPEN, tok_read=ACCOUNTS_TOK_HTTP_READ,
     ))
     ProfileCheckPlan::Sync(cj) => Err(live_save_check_and_answer(st, id, cj, now_w))
-    ProfileCheckPlan::Unsupported(msg) => Err(station_api::json_error(501, msg))
+    ProfileCheckPlan::Unsupported(msg) => Err(station_api::json_generic(501, msg))
   }
 }
 

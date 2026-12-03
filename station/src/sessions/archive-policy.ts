@@ -5,6 +5,7 @@
 // who changed it last (store `archive_policy`). Until anyone does, the default below.
 import type { ChoiceQuestion, ChoiceResult } from "./decision.ts";
 import { type Lang, stationLang, tr } from "../ops/i18n.ts";
+import { code, CodedRefusal, type NoticeArg } from "../ops/notice-code.ts";
 import type { InWorkspace } from "../store/rows.ts";
 
 export type ArchiveOption = { id: string; name: string; rubric: string; archive: boolean };
@@ -65,7 +66,7 @@ const ID = /^[a-z][a-z0-9_]{0,31}$/;
 /// A policy as given (by a page or an agent), checked; an option without an id gets one from its name's place. Throws
 /// what is wrong, in words for whoever gave it (in `lang`).
 export function checkedPolicy(input: unknown, lang: Lang = stationLang()): ArchivePolicy {
-  const say = (key: string, args: Record<string, unknown> = {}) => new Error(tr(lang, `station.archive.${key}`, args));
+  const say = (key: string, args: Record<string, NoticeArg> = {}) => new CodedRefusal(code(`station.archive.${key}`, args), { lang });
   const raw = input !== null && typeof input === "object" ? (input as Record<string, unknown>) : {};
   const policy = typeof raw.policy === "string" ? raw.policy.trim() : "";
   if (policy === "") throw say("policyEmpty");

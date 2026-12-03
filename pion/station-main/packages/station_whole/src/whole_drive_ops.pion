@@ -12,8 +12,59 @@ import "station_screens"
 
 pub let DRIVE_GRANT_MS : Int64 = 604800000L
 
-fn drive_err_to_api(e : station_screens::DriveError) -> station_api::ApiError {
-  station_api::ApiError::new(station_screens::drive_code_status(e.code), e.message)
+/// A drive refusal as Node `api/routes/drive.ts` `refused` answers it: `error` (the asker's words of
+/// `station.drive.<code>`, after the path it is about if any), `code`, `have`, `errorCode`.
+fn drive_err_to_api(e : station_screens::DriveError, lang : station_api::Lang) -> station_api::ApiError {
+  let inner = station_ops::notice_code("station.drive." + drive_code_str(e.code))
+  // (the path it is about framed with it, `station.drive.about`, as Node `refused` does)
+  let code = match e.about {
+    Some(about) => station_ops::notice_code("station.drive.about", args=[("path", base_codec::json_str(station_ops::notice_quote(about))), ("reason", inner)])
+    None => inner
+  }
+  let said = station_ops::notice_words(lang.to_ops(), code)
+  let fields : Array[(String, base_codec::Json)] = [
+    ("error", base_codec::json_str(said)),
+    ("code", base_codec::json_str(drive_code_str(e.code))),
+  ]
+  jpush_opt_i64(fields, "have", e.have)
+  // (only a code a client takes: Node `refused` sends none past `validCode`)
+  if station_ops::valid_code(code) {
+    fields.push(("errorCode", code))
+  }
+  station_api::ApiError::json(station_screens::drive_code_status(e.code), base_codec::json_obj(fields), no_cache=false).with_code(code)
+}
+
+/// A refusal of `PUT /drive/roots` as Node `routes/drive.ts` answers it (a `DriveError` whose message is a code): `error`
+/// (the words of `key` in the asker's language), the drive's own `code` (`permission`, `invalid_request`), `errorCode`.
+fn drive_roots_refused(
+  lang : station_ops::Lang,
+  status : Int,
+  legacy : String,
+  key : String,
+  args : Array[(String, base_codec::Json)] = [],
+) -> station_api::ApiError {
+  let code = station_ops::notice_code(key, args=args)
+  let fields : Array[(String, base_codec::Json)] = [
+    ("error", base_codec::json_str(station_ops::notice_words(lang, code))),
+    ("code", base_codec::json_str(legacy)),
+  ]
+  if station_ops::valid_code(code) {
+    fields.push(("errorCode", code))
+  }
+  let body = base_codec::json_obj(fields)
+  station_api::ApiError::json(status, body, no_cache=false).with_code(code)
+}
+
+/// `drive_err_to_api` as the answer of a raw route (`GET /drive/read`, `PUT /drive/upload`).
+pub fn drive_refused_response(e : station_screens::DriveError, lang : station_api::Lang) -> station_http::HttpResponse {
+  station_api::api_error_response(drive_err_to_api(e, lang))
+}
+
+/// A drive refusal a peer is answered (Node `drive/module.ts`: `Refused("<code>: <message>", station.drive.<code>)`: the
+/// asker takes the code from the words; the code beside them is what a client words).
+pub fn drive_peer_refusal(e : station_screens::DriveError) -> (String, base_codec::Json) {
+  let c = drive_code_str(e.code)
+  (c + ": " + e.message, station_ops::notice_code("station.drive." + c))
 }
 
 fn drive_root_overview_to_json(r : station_api::DriveRootOverviewInput) -> base_codec::Json {
@@ -94,10 +145,10 @@ pub fn sign_drive_grant(key : Bytes, granted : base_codec::Json) -> String {
   payload + "." + base_codec::base64url_encode(mac)
 }
 
-fn parse_grant_names(v : Option[base_codec::Json]) -> Result[Array[String], station_api::ApiError] {
+fn parse_grant_names(v : Option[base_codec::Json], lang : station_api::Lang) -> Result[Array[String], station_api::ApiError] {
   let arr = match v {
     Some(base_codec::Json::Arr(xs)) if xs.length() > 0 && xs.length() <= 1000 => xs
-    _ => return Err(api_bad("names: 1 to 1000 names of the folder"))
+    _ => return Err(station_api::ApiError::refused(400, lang, "station.drive.invalid_request"))
   }
   let out : Array[String] = []
   let seen : Map[String, Bool] = Map::new()
@@ -109,7 +160,7 @@ fn parse_grant_names(v : Option[base_codec::Json]) -> Result[Array[String], stat
           out.push(n)
         }
       }
-      _ => return Err(api_bad("names: 1 to 1000 names of the folder"))
+      _ => return Err(station_api::ApiError::refused(400, lang, "station.drive.invalid_request"))
     }
   }
   Ok(out)
@@ -159,22 +210,22 @@ pub fn dispatch_drive_op(
   if op == "drive.grant.post" {
     let root = match station_common::json_str_field(body, "root") {
       Some(r) if r.length() > 0 => r
-      _ => return Some(Err(api_bad("root is required")))
+      _ => return Some(Err(station_api::ApiError::refused(400, req.lang, "station.drive.invalid_request")))
     }
     let path = station_common::json_str_field(body, "path").unwrap_or("")
-    let names = match parse_grant_names(base_codec::json_get(body, "names")) {
+    let names = match parse_grant_names(base_codec::json_get(body, "names"), req.lang) {
       Ok(ns) => ns
       Err(e) => return Some(Err(e))
     }
     let move_flag = station_common::json_bool_field(body, "move").unwrap_or(false)
     if move_flag && !anywhere {
-      return Some(Err(api_forbid("a read-only member copies, and does not move")))
+      return Some(Err(station_api::ApiError::refused(403, req.lang, "station.drive.permission")))
     }
     for i in 0..<names.length() {
       let rel = if path.length() == 0 { names[i] } else { path + "/" + names[i] }
       match ws_drive.stat(root, rel, anywhere) {
         Ok(_) => ()
-        Err(e) => return Some(Err(drive_err_to_api(e)))
+        Err(e) => return Some(Err(drive_err_to_api(e, req.lang)))
       }
     }
     let key = match load_or_create_drive_grant_key(ws_drive.fs, agents.random_bytes_fn, agents.config.data_dir, agents.jobs.fs.sep) {
@@ -216,7 +267,7 @@ pub fn dispatch_drive_op(
           ("truncated", base_codec::json_bool(res.truncated)),
         ])))
       }
-      Err(e) => return Some(Err(drive_err_to_api(e)))
+      Err(e) => return Some(Err(drive_err_to_api(e, req.lang)))
     }
   }
 
@@ -225,57 +276,57 @@ pub fn dispatch_drive_op(
     let path = req.http.query_get("path").unwrap_or("")
     match ws_drive.stat(root, path, anywhere) {
       Ok(entry) => return Some(Ok(drive_entry_to_json(entry)))
-      Err(e) => return Some(Err(drive_err_to_api(e)))
+      Err(e) => return Some(Err(drive_err_to_api(e, req.lang)))
     }
   }
 
   if op == "drive.mkdir.post" {
     let root = match station_common::json_str_field(body, "root") {
       Some(r) if r.length() > 0 => r
-      _ => return Some(Err(api_bad("root is required")))
+      _ => return Some(Err(station_api::ApiError::refused(400, req.lang, "station.drive.invalid_request")))
     }
     let rel = match station_common::json_str_field(body, "path") {
       Some(p) if p.length() > 0 => p
-      _ => return Some(Err(api_bad("path is required")))
+      _ => return Some(Err(station_api::ApiError::refused(400, req.lang, "station.drive.invalid_request")))
     }
     match ws_drive.mkdir(root, rel, anywhere) {
       Ok(entry) => return Some(Ok(drive_entry_to_json(entry)))
-      Err(e) => return Some(Err(drive_err_to_api(e)))
+      Err(e) => return Some(Err(drive_err_to_api(e, req.lang)))
     }
   }
 
   if op == "drive.rename.post" {
     let root = match station_common::json_str_field(body, "root") {
       Some(r) if r.length() > 0 => r
-      _ => return Some(Err(api_bad("root is required")))
+      _ => return Some(Err(station_api::ApiError::refused(400, req.lang, "station.drive.invalid_request")))
     }
     let from = match station_common::json_str_field(body, "from") {
       Some(p) if p.length() > 0 => p
-      _ => return Some(Err(api_bad("from is required")))
+      _ => return Some(Err(station_api::ApiError::refused(400, req.lang, "station.drive.invalid_request")))
     }
     let to_name = match station_common::json_str_field(body, "to") {
       Some(p) if p.length() > 0 => p
-      _ => return Some(Err(api_bad("to is required")))
+      _ => return Some(Err(station_api::ApiError::refused(400, req.lang, "station.drive.invalid_request")))
     }
     match ws_drive.rename(root, from, to_name, anywhere) {
       Ok(entry) => return Some(Ok(drive_entry_to_json(entry)))
-      Err(e) => return Some(Err(drive_err_to_api(e)))
+      Err(e) => return Some(Err(drive_err_to_api(e, req.lang)))
     }
   }
 
   if op == "drive.remove.post" {
     let root = match station_common::json_str_field(body, "root") {
       Some(r) if r.length() > 0 => r
-      _ => return Some(Err(api_bad("root is required")))
+      _ => return Some(Err(station_api::ApiError::refused(400, req.lang, "station.drive.invalid_request")))
     }
     let path = match station_common::json_str_field(body, "path") {
       Some(p) if p.length() > 0 => p
-      _ => return Some(Err(api_bad("path is required")))
+      _ => return Some(Err(station_api::ApiError::refused(400, req.lang, "station.drive.invalid_request")))
     }
     let permanent = station_common::json_bool_field(body, "permanent").unwrap_or(false)
     match ws_drive.remove(root, path, anywhere, permanent, now_ms) {
       Ok(_) => return Some(Ok(jok_json()))
-      Err(e) => return Some(Err(drive_err_to_api(e)))
+      Err(e) => return Some(Err(drive_err_to_api(e, req.lang)))
     }
   }
 

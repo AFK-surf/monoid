@@ -288,6 +288,7 @@ pub fn ActorsGen::stop_k(
                               base_codec::json_null(),
                               None,
                               false,
+                              notice_code("station.notice.stopped", base_codec::json_null()),
                               fn(ex_n : effect::Exit[Unit]) -> Unit {
                                 match ex_n {
                                   effect::Exit::Interrupted => finish(effect::Exit::Interrupted)
@@ -364,6 +365,7 @@ pub fn ActorsGen::stop_k(
                                     base_codec::json_null(),
                                     None,
                                     false,
+                                    notice_code("station.notice.stopped", base_codec::json_null()),
                                     fn(ex_n : effect::Exit[Unit]) -> Unit {
                                       match ex_n {
                                         effect::Exit::Interrupted => finish(effect::Exit::Interrupted)
@@ -674,6 +676,7 @@ pub fn ActorsGen::cut_off_by_restart_k(
                                               base_codec::json_null(),
                                               sessions_core::str_of(sessions_core::jget(latest, "id")),
                                               false,
+                                              notice_code("station.notice.cutOffRestart", base_codec::json_null()),
                                               fn(ex_n : effect::Exit[Unit]) -> Unit {
                                                 match ex_n {
                                                   effect::Exit::Interrupted => tk(effect::Exit::Interrupted)
@@ -1193,12 +1196,12 @@ pub fn ActorsGen::compacting_to_cap_k(
                         effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
                         effect::Exit::Succeeded(true) => k(effect::Exit::Succeeded(false))
                         effect::Exit::Succeeded(false) => {
-                          self.begin_compacting_k(a, fn(ex_bc : effect::Exit[Option[String]]) -> Unit {
+                          self.begin_compacting_k(a, fn(ex_bc : effect::Exit[Option[(String, base_codec::Json)]]) -> Unit {
                             match ex_bc {
                               effect::Exit::Interrupted => k(effect::Exit::Interrupted)
                               effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
                               effect::Exit::Succeeded(None) => k(effect::Exit::Succeeded(true))
-                              effect::Exit::Succeeded(Some(refused)) => {
+                              effect::Exit::Succeeded(Some((refused, _))) => {
                                 self.log(a, "info", "could not compact down to its most context", [
                                   ("why", sessions_core::jstr(refused)),
                                 ])
@@ -1242,11 +1245,11 @@ pub fn ActorsGen::compacting_to_cap_k(
 pub fn ActorsGen::begin_compacting_k(
   self : ActorsGen,
   a : Actor,
-  k : (effect::Exit[Option[String]]) -> Unit,
+  k : (effect::Exit[Option[(String, base_codec::Json)]]) -> Unit,
 ) -> Unit {
   let check_busy = fn(is_busy : Bool) -> Unit {
     if is_some(a.turn) || is_some(a.codex_update) || a.compacting || is_busy {
-      self.t_k(a, "station.context.busy", base_codec::json_null(), fn(ex : effect::Exit[String]) -> Unit {
+      self.t_coded_k(a, "station.context.busy", base_codec::json_null(), fn(ex : effect::Exit[(String, base_codec::Json)]) -> Unit {
         match ex {
           effect::Exit::Succeeded(s) => k(effect::Exit::Succeeded(Some(s)))
           effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
@@ -1260,7 +1263,7 @@ pub fn ActorsGen::begin_compacting_k(
         effect::Exit::Interrupted => k(effect::Exit::Interrupted)
         effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
         effect::Exit::Succeeded(true) => {
-          self.t_k(a, "station.context.held", base_codec::json_null(), fn(ex : effect::Exit[String]) -> Unit {
+          self.t_coded_k(a, "station.context.held", base_codec::json_null(), fn(ex : effect::Exit[(String, base_codec::Json)]) -> Unit {
             match ex {
               effect::Exit::Succeeded(s) => k(effect::Exit::Succeeded(Some(s)))
               effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
@@ -1277,8 +1280,8 @@ pub fn ActorsGen::begin_compacting_k(
               effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
               effect::Exit::Succeeded(row) => {
                 if !sessions_core::truthy(sessions_core::field_of(row, "runtimeSessionId")) {
-                  self.t_k(a, "station.context.empty", base_codec::json_null(), fn(
-                    ex : effect::Exit[String],
+                  self.t_coded_k(a, "station.context.empty", base_codec::json_null(), fn(
+                    ex : effect::Exit[(String, base_codec::Json)],
                   ) -> Unit {
                     match ex {
                       effect::Exit::Succeeded(s) => k(effect::Exit::Succeeded(Some(s)))
@@ -1295,7 +1298,7 @@ pub fn ActorsGen::begin_compacting_k(
                       if is_some(open_abort_reason(e)) {
                         k(effect::Exit::Succeeded(None))
                       } else {
-                        self.failed_words_k(a, "compactFailed", e, fn(ex_fw : effect::Exit[String]) -> Unit {
+                        self.failed_words_k(a, "compactFailed", e, fn(ex_fw : effect::Exit[(String, base_codec::Json)]) -> Unit {
                           match ex_fw {
                             effect::Exit::Succeeded(s) => k(effect::Exit::Succeeded(Some(s)))
                             effect::Exit::Failed(e2) => k(effect::Exit::Failed(e2))
@@ -1306,8 +1309,8 @@ pub fn ActorsGen::begin_compacting_k(
                     }
                     effect::Exit::Succeeded(agent) => {
                       if is_some(a.afresh) {
-                        self.t_k(a, "station.context.empty", base_codec::json_null(), fn(
-                          ex : effect::Exit[String],
+                        self.t_coded_k(a, "station.context.empty", base_codec::json_null(), fn(
+                          ex : effect::Exit[(String, base_codec::Json)],
                         ) -> Unit {
                           match ex {
                             effect::Exit::Succeeded(s) => k(effect::Exit::Succeeded(Some(s)))
@@ -1334,11 +1337,11 @@ pub fn ActorsGen::begin_compacting_k(
                                     effect::Exit::Interrupted => k(effect::Exit::Interrupted)
                                     effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
                                     effect::Exit::Succeeded(lbl) => {
-                                      self.t_k(
+                                      self.t_coded_k(
                                         a,
                                         "station.context.cannotCompact",
                                         base_codec::json_obj([("name", lbl)]),
-                                        fn(ex : effect::Exit[String]) -> Unit {
+                                        fn(ex : effect::Exit[(String, base_codec::Json)]) -> Unit {
                                           match ex {
                                             effect::Exit::Succeeded(s) => k(effect::Exit::Succeeded(Some(s)))
                                             effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
@@ -1383,7 +1386,7 @@ pub fn ActorsGen::begin_compacting_k(
                                                         effect::Exit::Failed(e2) => k(effect::Exit::Failed(e2))
                                                         effect::Exit::Succeeded(_) => {
                                                           self.failed_words_k(a, "compactFailed", e, fn(
-                                                            ex_fw : effect::Exit[String],
+                                                            ex_fw : effect::Exit[(String, base_codec::Json)],
                                                           ) -> Unit {
                                                             match ex_fw {
                                                               effect::Exit::Succeeded(s) => k(effect::Exit::Succeeded(Some(s)))
@@ -1544,6 +1547,7 @@ pub fn ActorsGen::compacted_k(
                                 base_codec::json_null(),
                                 None,
                                 false,
+                                notice_code("station.notice.compacted", base_codec::json_null()),
                                 after_notice,
                               )
                             }
@@ -1555,16 +1559,15 @@ pub fn ActorsGen::compacted_k(
                           ("reason", sessions_core::jstr(reason)),
                           ("error", sessions_core::field_of(outcome, "message")),
                         ])
-                        self.rpc_k(
-                          a.key,
-                          "node.words",
-                          [sessions_core::jstr("compactFailedNotice"), outcome],
-                          fn(ex_w : effect::Exit[base_codec::Json]) -> Unit {
+                        self.coded_words_k(
+                          a,
+                          "compactFailedNotice",
+                          [outcome],
+                          fn(ex_w : effect::Exit[(String, base_codec::Json)]) -> Unit {
                             match ex_w {
                               effect::Exit::Interrupted => after_notice(effect::Exit::Interrupted)
                               effect::Exit::Failed(e) => after_notice(effect::Exit::Failed(e))
-                              effect::Exit::Succeeded(wv) => {
-                                let said = str_or(sessions_core::str_of(Some(wv)), "")
+                              effect::Exit::Succeeded((said, said_code)) => {
                                 let prof = if reason == "auth" || reason == "refused" {
                                   a.profile
                                 } else {
@@ -1578,6 +1581,7 @@ pub fn ActorsGen::compacted_k(
                                   base_codec::json_null(),
                                   None,
                                   false,
+                                  said_code,
                                   after_notice,
                                 )
                               }
@@ -1600,6 +1604,7 @@ pub fn ActorsGen::compacted_k(
                                 base_codec::json_null(),
                                 None,
                                 false,
+                                notice_code("station.notice.stopped", base_codec::json_null()),
                                 after_notice,
                               )
                             }
@@ -1627,11 +1632,11 @@ pub fn ActorsGen::clear_now_k(
   said : String,
   by : String,
   keep_jobs : Bool,
-  k : (effect::Exit[Option[String]]) -> Unit,
+  k : (effect::Exit[Option[(String, base_codec::Json)]]) -> Unit,
 ) -> Unit {
   let check_busy = fn(is_busy : Bool) -> Unit {
     if is_some(a.turn) || is_some(a.codex_update) || a.compacting || is_busy {
-      self.t_k(a, "station.context.busy", base_codec::json_null(), fn(ex : effect::Exit[String]) -> Unit {
+      self.t_coded_k(a, "station.context.busy", base_codec::json_null(), fn(ex : effect::Exit[(String, base_codec::Json)]) -> Unit {
         match ex {
           effect::Exit::Succeeded(s) => k(effect::Exit::Succeeded(Some(s)))
           effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
@@ -1649,8 +1654,8 @@ pub fn ActorsGen::clear_now_k(
         effect::Exit::Succeeded(row) => {
           let left = sessions_core::field_of(row, "runtimeSessionId")
           if !sessions_core::truthy(left) {
-            self.t_k(a, "station.context.empty", base_codec::json_null(), fn(
-              ex : effect::Exit[String],
+            self.t_coded_k(a, "station.context.empty", base_codec::json_null(), fn(
+              ex : effect::Exit[(String, base_codec::Json)],
             ) -> Unit {
               match ex {
                 effect::Exit::Succeeded(s) => k(effect::Exit::Succeeded(Some(s)))
@@ -1731,6 +1736,7 @@ pub fn ActorsGen::clear_now_k(
                                                       base_codec::json_null(),
                                                       None,
                                                       false,
+                                                      notice_code(said, base_codec::json_null()),
                                                       fn(ex_n : effect::Exit[Unit]) -> Unit {
                                                         match ex_n {
                                                           effect::Exit::Succeeded(_) => k(effect::Exit::Succeeded(None))
@@ -2430,6 +2436,7 @@ pub fn ActorsGen::stop_waiting_k(
                                       base_codec::json_null(),
                                       None,
                                       false,
+                                      notice_code("station.notice.stopped", base_codec::json_null()),
                                       fn(ex_n : effect::Exit[Unit]) -> Unit {
                                         match ex_n {
                                           effect::Exit::Succeeded(_) => k(effect::Exit::Succeeded(true))
@@ -2927,6 +2934,7 @@ pub fn ActorsGen::called_k(
                                   base_codec::json_null(),
                                   None,
                                   false,
+                                  notice_code("station.notice.retryCanceled", base_codec::json_null()),
                                   fn(ex_n : effect::Exit[Unit]) -> Unit {
                                     match ex_n {
                                       effect::Exit::Interrupted => tk(effect::Exit::Interrupted)
@@ -3492,14 +3500,14 @@ pub fn ActorsGen::called_k(
     self.enqueue_k(
       a,
       fn(tk : (effect::Exit[Unit]) -> Unit) -> Unit {
-        self.begin_compacting_k(a, fn(ex : effect::Exit[Option[String]]) -> Unit {
+        self.begin_compacting_k(a, fn(ex : effect::Exit[Option[(String, base_codec::Json)]]) -> Unit {
           match ex {
             effect::Exit::Interrupted => tk(effect::Exit::Interrupted)
             effect::Exit::Failed(e) => tk(effect::Exit::Failed(e))
             effect::Exit::Succeeded(r_opt) => {
-              refused = r_opt
               match r_opt {
-                Some(r) => {
+                Some((r, r_code)) => {
+                  refused = Some(r)
                   if say {
                     self.notice_k(
                       a,
@@ -3509,6 +3517,7 @@ pub fn ActorsGen::called_k(
                       base_codec::json_null(),
                       None,
                       false,
+                      r_code,
                       tk,
                     )
                   } else {
@@ -3562,15 +3571,15 @@ pub fn ActorsGen::called_k(
       fn(tk : (effect::Exit[Unit]) -> Unit) -> Unit {
         let said_key = if read_back { "station.notice.afresh" } else { "station.notice.cleared" }
         self.clear_now_k(a, read_back, said_key, "by hand", false, fn(
-          ex : effect::Exit[Option[String]],
+          ex : effect::Exit[Option[(String, base_codec::Json)]],
         ) -> Unit {
           match ex {
             effect::Exit::Interrupted => tk(effect::Exit::Interrupted)
             effect::Exit::Failed(e) => tk(effect::Exit::Failed(e))
             effect::Exit::Succeeded(r_opt) => {
-              refused = r_opt
               match r_opt {
-                Some(r) => {
+                Some((r, r_code)) => {
+                  refused = Some(r)
                   if say {
                     self.notice_k(
                       a,
@@ -3580,6 +3589,7 @@ pub fn ActorsGen::called_k(
                       base_codec::json_null(),
                       None,
                       false,
+                      r_code,
                       tk,
                     )
                   } else {

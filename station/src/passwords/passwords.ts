@@ -8,6 +8,7 @@ import type { LockState } from "../../../shared/lock.ts";
 import { postCard } from "../sessions/card-place.ts";
 import { starterOf } from "../sessions/starter.ts";
 import { stationLang, tr } from "../ops/i18n.ts";
+import { code, coded } from "../ops/notice-code.ts";
 import type { CardOutcomeSaver } from "../store/card-outbox.ts";
 import type { SessionThread } from "../store/store.ts";
 import { Proxy, placeholder } from "../secret-run/proxy.ts";
@@ -26,7 +27,7 @@ import {
   passwordAccountOf,
   passwordValueOf,
 } from "./crypto.ts";
-import { type CarriedPasswords, PasswordKeeper } from "./keeper.ts";
+import { type CarriedPasswords, PasswordKeeper, type Refusal } from "./keeper.ts";
 
 const SCHEMA = `CREATE TABLE IF NOT EXISTS password_requests (
   id TEXT PRIMARY KEY,
@@ -45,6 +46,11 @@ const RUN_MS = 10 * 60_000;
 const PENDING_SECS = 86400;
 const MAX_USES_PER_REQUEST = 20;
 const MAX_HISTORY_ROWS = 50;
+
+const GONE = coded(code("station.refused.request.gone"));
+const NOT_TO_APPROVE = coded(code("station.refused.request.notYours"));
+const NOT_TO_DENY = NOT_TO_APPROVE;
+const EXPIRED = coded(code("station.refused.request.expired"));
 
 const CROCK = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
 function ulid(ms: number): string {
@@ -403,11 +409,11 @@ export class Passwords {
   }
 
   /// Accept a signed grant from the owner's device on `lock`.
-  grant(lock: LockState, viewerWorkspace: string, viewerSub: string, viewerEmail: string, grant: PasswordGrant): string | null {
+  grant(lock: LockState, viewerWorkspace: string, viewerSub: string, viewerEmail: string, grant: PasswordGrant): Refusal | null {
     const id = typeof grant?.request === "string" ? grant.request : "";
     const req = this.#get(id);
-    if (req === null || req.ws !== viewerWorkspace) return "no such password request";
-    if (req.owner !== viewerEmail.trim().toLowerCase()) return "only the requested person can approve this password request";
+    if (req === null || req.ws !== viewerWorkspace) return GONE;
+    if (req.owner !== viewerEmail.trim().toLowerCase()) return NOT_TO_APPROVE;
     const nowSec = Math.floor(this.#d.now() / 1000);
     if (req.status === "pending" && nowSec - req.at > PENDING_SECS) {
       const expired: PasswordRequest = { ...req, status: "expired", decidedAt: nowSec };
@@ -415,10 +421,10 @@ export class Passwords {
       this.#save(expired);
       this.#closeCard(expired, true);
       this.#emit(expired);
-      return "the request is expired";
+      return EXPIRED;
     }
     const prepared = this.#keeper.prepareAccept(lock, req, grant, viewerSub);
-    if (typeof prepared === "string") return prepared;
+    if (typeof prepared !== "function") return prepared;
     const committed = prepared();
     if (committed.error !== null || !committed.held) return committed.error ?? "failed to hold grant";
     const updated: PasswordRequest = { ...committed.held.request, decidedAt: nowSec };
@@ -437,11 +443,11 @@ export class Passwords {
   }
 
   /// Record a signed denial from the owner's device on `lock`.
-  deny(lock: LockState, viewerWorkspace: string, viewerSub: string, viewerEmail: string, deny: PasswordDeny): string | null {
+  deny(lock: LockState, viewerWorkspace: string, viewerSub: string, viewerEmail: string, deny: PasswordDeny): Refusal | null {
     const id = typeof deny?.request === "string" ? deny.request : "";
     const req = this.#get(id);
-    if (req === null || req.ws !== viewerWorkspace) return "no such password request";
-    if (req.owner !== viewerEmail.trim().toLowerCase()) return "only the requested person can deny this password request";
+    if (req === null || req.ws !== viewerWorkspace) return GONE;
+    if (req.owner !== viewerEmail.trim().toLowerCase()) return NOT_TO_DENY;
     const err = this.#keeper.verifyDeny(lock, req, deny, viewerSub);
     if (err !== null) return err;
     this.#keeper.dropBox(req.id);

@@ -1801,7 +1801,7 @@ test "R5 RED-1 & RED-2: direct/front real wire refusal settles immediately witho
   )
   rsec_assert(!retry_refused, "RED-1: direct/front must NOT retry peer JSON error reply on RPC ask")
   match out_refused {
-    Some(PeerAskOutcome::Refused(msg)) => rsec_assert(msg == "the pin names no lock", "RED-1: exact Refused reason preserved")
+    Some(PeerAskOutcome::Refused(msg, _)) => rsec_assert(msg == "the pin names no lock", "RED-1: exact Refused reason preserved")
     _ => rsec_assert(false, "RED-1: expected PeerAskOutcome::Refused")
   }
   // Transport error (stream_err=true) STILL retries as expected
@@ -2016,7 +2016,7 @@ test "R6 RED: encode_peer_answer_timeout retries/retains outbox, bare null never
 
   // 2. Empty string `"error"` -> Refused; non-string `"error"` (e.g. 123) -> Transport (malformed, never deletes outbox!)
   match parse_peer_ask_outcome("{\"error\":\"\"}") {
-    PeerAskOutcome::Refused(_) => ()
+    PeerAskOutcome::Refused(_, _) => ()
     _ => rsec_assert(false, "R6-4: empty error string must return Refused")
   }
   match parse_peer_ask_outcome("{\"error\":123}") {

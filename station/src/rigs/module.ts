@@ -10,7 +10,7 @@
 // backoff after a failure, and at once as the rig is heard or answers station_list (carry.ts).
 import { Effect, Layer } from "effect";
 import type { Route } from "../api/admin.ts";
-import { type Answer, type Request, error, json } from "../api/request.ts";
+import { type Answer, type Request, codedError, error, genericError, json } from "../api/request.ts";
 import type { Device, GrantBody, Timeout } from "../../../client/core-ts/src/rig-form.ts";
 import { wellFormed } from "../../../client/core-ts/src/rig-form.ts";
 import { grantChatTitle } from "../adb/title.ts";
@@ -22,6 +22,7 @@ import { managesStation } from "../mesh/credential.ts";
 import { nameOf } from "../mesh/peer-http.ts";
 import { personChainsOf } from "../mesh/serve.ts";
 import { Fibers, wall } from "../ops/fibers.ts";
+import { code, genericCode, relayedCode, wordsIn } from "../ops/notice-code.ts";
 import { log } from "../ops/log.ts";
 import { ControlPlane, type DeviceEntry, DeviceSources, Events, Parts, Store } from "../services.ts";
 import { Agents } from "../sessions/agents.ts";
@@ -171,7 +172,7 @@ export const RigsLive = Layer.effectDiscard(
           order.accept(key(r.ws, r.rig), got?.boot, got?.rev);
           return { until: Number.isSafeInteger(got?.until) ? got.until : (r.signed?.body.exp ?? 0) };
         } catch (error) {
-          if (error instanceof PeerRefused) throw new Refused(error.message);
+          if (error instanceof PeerRefused) throw new Refused(error.message, { errorCode: error.code });
           throw error;
         }
       },
@@ -297,7 +298,7 @@ export const RigsLive = Layer.effectDiscard(
       try {
         if (cloud.locked(ws === cloud.home() ? null : ws) !== null && !adds.holds(ws, rig)) {
           const got = await wall.within(ASK_MS, ask(rig.id, { method: "rig.proof", workspace: ws }), "the rig did not answer");
-          const why = got?.add == null ? "it has none" : adds.take(ws, rig, got.add);
+          const why = got?.add == null ? "it has none" : (adds.take(ws, rig, got.add)?.text ?? null);
           if (why !== null) {
             log.info("rigs", "a rig the control plane names is not taken: its person has not signed for it here", { rig: rig.id.slice(0, 12), why });
             return tellSoon(ws);
@@ -329,16 +330,16 @@ export const RigsLive = Layer.effectDiscard(
       const lower = given.toLowerCase();
       const found = rigs.filter((r) => r.id === given);
       const same = found.length > 0 ? found : rigs.filter((r) => r.name.toLowerCase() === lower);
-      if (same.length > 1) throw new Refused(`${same.length} tasks-only stations are named ${given}: give the id station_list shows for the one meant`);
-      if (same.length === 0) throw new Refused(`no tasks-only station ${given} in this workspace${rigs.length > 0 ? `; those it has: ${rigs.map((r) => r.name || r.id).join(", ")}` : " (it has none; a whole station needs no grant)"}`);
-      if (cloud.rigOf(same[0]!.id, ws) === null) throw new Refused(`the station ${given} is not taken into this workspace yet: its owner ${same[0]!.owner_email || same[0]!.owner} has to check its security code in still.fail first`);
+      if (same.length > 1) throw new Refused(`${same.length} tasks-only stations are named ${given}: give the id station_list shows for the one meant`, { errorCode: genericCode(422) });
+      if (same.length === 0) throw new Refused(`no tasks-only station ${given} in this workspace${rigs.length > 0 ? `; those it has: ${rigs.map((r) => r.name || r.id).join(", ")}` : " (it has none; a whole station needs no grant)"}`, { errorCode: code("station.refused.rig.gone") });
+      if (cloud.rigOf(same[0]!.id, ws) === null) throw new Refused(`the station ${given} is not taken into this workspace yet: its owner ${same[0]!.owner_email || same[0]!.owner} has to check its security code in still.fail first`, { errorCode: code("station.refused.rig.notTaken", { owner: same[0]!.owner_email || same[0]!.owner }) });
       return same[0]!;
     };
     const workspaceOf = (session: string): string => {
       const row = store.getSession(session);
       if (!row) throw new Error("unknown session");
       const ws = row.ws ?? cloud.home();
-      if (ws === null) throw new Refused("this station is in no workspace");
+      if (ws === null) throw new Refused("this station is in no workspace", { errorCode: code("station.refused.station.noWorkspace") });
       return ws;
     };
 
@@ -444,7 +445,7 @@ export const RigsLive = Layer.effectDiscard(
       const rig = cloud.rigsNamed(ws).find((r) => r.id === request?.rig);
       if (rig === undefined) throw new Error("no such rig in this workspace");
       const why = adds.take(ws, rig, request.signed);
-      if (why !== null) throw new Error(why);
+      if (why !== null) throw new Error(why.text);
       asked.delete(key(ws, rig.id));
       look();
       tell(ws);
@@ -465,7 +466,7 @@ export const RigsLive = Layer.effectDiscard(
       try {
         return await run();
       } catch (e) {
-        if (e instanceof Refused) return error(422, e.message);
+        if (e instanceof Refused) return error(422, e.message, e.errorCode);
         throw e;
       }
     };
@@ -482,7 +483,7 @@ export const RigsLive = Layer.effectDiscard(
           try {
             got = await wall.within(ASK_MS, ask(rig.id, { method: "rig.log", workspace: ws, limit: Number.isSafeInteger(limit) ? limit : 50 }), "the rig did not answer");
           } catch (e) {
-            return error(504, (e as Error).message);
+            return codedError(r.lang, 504, "station.refused.rig.noAnswer");
           }
           return answered({ commands: (Array.isArray(got?.commands) ? got.commands : []).map((c: Json) => ({ ...c, stationName: nameOf(cloud, String(c?.station ?? "")) })) });
         }),
@@ -493,9 +494,9 @@ export const RigsLive = Layer.effectDiscard(
         method: "POST", pattern: /^\/rigs\/requests\/([^/]+)\/decide$/,
         handle: (r, [id]) => refusing(async () => {
           const op = body(r);
-          if (r.body.length > SIGNED_MAX) return error(413, "too large");
+          if (r.body.length > SIGNED_MAX) return genericError(413, "too large");
           const why = await requests.decide(r.viewer.sub, id!, r.viewer.workspace, op.allow === true ? op.signed : null, op.chain);
-          return why === null ? answered({ request: publicOf(requests.get(id!)) }) : error(422, why);
+          return why === null ? answered({ request: publicOf(requests.get(id!)) }) : error(422, wordsIn(why, r.lang), why.code);
         }),
       },
       {
@@ -505,15 +506,15 @@ export const RigsLive = Layer.effectDiscard(
         handle: (r, [id]) => refusing(async () => {
           const op = body(r);
           const ws = r.viewer.workspace;
-          if (r.body.length > SIGNED_MAX) return error(413, "too large");
+          if (r.body.length > SIGNED_MAX) return genericError(413, "too large");
           const local = requests.get(id!);
           if (local !== null && local.ws === ws) {
             const why = requests.revoke(r.viewer.sub, id!, ws, op.signed, op.chain);
-            return why === null ? answered({ request: publicOf(requests.get(id!)) }) : error(422, why);
+            return why === null ? answered({ request: publicOf(requests.get(id!)) }) : error(422, wordsIn(why, r.lang), why.code);
           }
           const rig = named(ws, String(op.rig ?? ""));
-          if (rig.owner !== r.viewer.sub) return error(403, "only the rig's owner takes a grant of it back");
-          if (!wellFormed("revoke", op.signed) || op.signed.body.rig !== rig.id || op.signed.body.ws !== ws || op.signed.body.request !== id) return error(422, "not this grant's revoke");
+          if (rig.owner !== r.viewer.sub) return codedError(r.lang, 403, "station.refused.rig.ownerOnly");
+          if (!wellFormed("revoke", op.signed) || op.signed.body.rig !== rig.id || op.signed.body.ws !== ws || op.signed.body.request !== id) return genericError(422, "not this grant's revoke");
           queue(ws, rig.id, "revoke", { signed: op.signed, chain: op.chain ?? null });
           return answered({ delivered: await flush(ws, rig.id) });
         }),
@@ -524,10 +525,10 @@ export const RigsLive = Layer.effectDiscard(
         handle: (r, [id]) => refusing(async () => {
           const op = body(r);
           const ws = r.viewer.workspace;
-          if (r.body.length > SIGNED_MAX) return error(413, "too large");
+          if (r.body.length > SIGNED_MAX) return genericError(413, "too large");
           const rig = named(ws, id!);
-          if (rig.owner !== r.viewer.sub) return error(403, "only the rig's owner changes its settings");
-          if (!wellFormed("settings", op.signed) || op.signed.body.rig !== rig.id || op.signed.body.ws !== ws || op.signed.body.sub !== r.viewer.sub) return error(422, "not this rig's settings");
+          if (rig.owner !== r.viewer.sub) return codedError(r.lang, 403, "station.refused.rig.ownerOnly");
+          if (!wellFormed("settings", op.signed) || op.signed.body.rig !== rig.id || op.signed.body.ws !== ws || op.signed.body.sub !== r.viewer.sub) return genericError(422, "not this rig's settings");
           queue(ws, rig.id, "settings", { signed: op.signed, chain: op.chain ?? null });
           return answered({ delivered: await flush(ws, rig.id) });
         }),
@@ -539,10 +540,10 @@ export const RigsLive = Layer.effectDiscard(
         handle: (r, [id]) => refusing(async () => {
           const op = body(r);
           const ws = r.viewer.workspace;
-          if (r.body.length > SIGNED_MAX) return error(413, "too large");
+          if (r.body.length > SIGNED_MAX) return genericError(413, "too large");
           const rig = named(ws, id!);
-          if (rig.owner !== r.viewer.sub) return error(403, "only the station's owner attaches devices to it");
-          if (!wellFormed("device", op.signed) || op.signed.body.rig !== rig.id || op.signed.body.ws !== ws || op.signed.body.sub !== r.viewer.sub) return error(422, "not this station's device");
+          if (rig.owner !== r.viewer.sub) return codedError(r.lang, 403, "station.refused.rig.ownerOnly");
+          if (!wellFormed("device", op.signed) || op.signed.body.rig !== rig.id || op.signed.body.ws !== ws || op.signed.body.sub !== r.viewer.sub) return genericError(422, "not this station's device");
           queue(ws, rig.id, "device", { signed: op.signed, chain: op.chain ?? null });
           return answered({ delivered: await flush(ws, rig.id) });
         }),
@@ -555,12 +556,12 @@ export const RigsLive = Layer.effectDiscard(
         handle: async (r, [id]) => {
           const op = body(r);
           const ws = r.viewer.workspace;
-          if (r.body.length > SIGNED_MAX) return error(413, "too large");
+          if (r.body.length > SIGNED_MAX) return genericError(413, "too large");
           const rig = cloud.rigsNamed(ws).find((x) => x.id === id);
-          if (rig === undefined) return error(404, "no such rig in this workspace");
-          if (rig.owner !== r.viewer.sub) return error(403, "only the rig's owner takes it into the workspace");
+          if (rig === undefined) return genericError(404, "no such rig in this workspace");
+          if (rig.owner !== r.viewer.sub) return codedError(r.lang, 403, "station.refused.rig.ownerOnly");
           const why = adds.take(ws, rig, op.signed);
-          if (why !== null) return error(422, why);
+          if (why !== null) return error(422, wordsIn(why, r.lang), why.code);
           queue(ws, rig.id, "added", { signed: op.signed, ...(op.pin != null ? { pin: op.pin } : {}), ...(op.chain != null ? { chain: op.chain } : {}) });
           vouchedElsewhere(ws, rig.id, op.signed);
           asked.delete(key(ws, rig.id));
@@ -577,16 +578,16 @@ export const RigsLive = Layer.effectDiscard(
         handle: (r, [id]) => refusing(async () => {
           const op = body(r);
           const ws = r.viewer.workspace;
-          if (r.body.length > SIGNED_MAX) return error(413, "too large");
+          if (r.body.length > SIGNED_MAX) return genericError(413, "too large");
           const rig = named(ws, id!);
-          if (rig.owner !== r.viewer.sub) return error(403, "only its owner makes it a whole station");
-          if (!managesStation(r.viewer)) return error(403, "only the workspace's owners and admins add a whole station");
-          if (!wellFormed("full", op.signed) || op.signed.body.rig !== rig.id || op.signed.body.ws !== ws || op.signed.body.sub !== r.viewer.sub) return error(422, "not signed for this station");
+          if (rig.owner !== r.viewer.sub) return codedError(r.lang, 403, "station.refused.rig.ownerOnly");
+          if (!managesStation(r.viewer)) return codedError(r.lang, 403, "station.refused.workspace.managersOnly");
+          if (!wellFormed("full", op.signed) || op.signed.body.rig !== rig.id || op.signed.body.ws !== ws || op.signed.body.sub !== r.viewer.sub) return genericError(422, "not signed for this station");
           try {
             await wall.within(ASK_MS, ask(rig.id, { method: "rig.full", workspace: ws, signed: op.signed, chain: op.chain ?? null }), "it did not answer");
           } catch (e) {
-            if (e instanceof PeerRefused) throw new Refused(e.message);
-            return error(504, (e as Error).message);
+            if (e instanceof PeerRefused) throw new Refused(e.message, { errorCode: e.code !== undefined ? relayedCode(rig.name || rig.id, e.code) : genericCode(422) });
+            return codedError(r.lang, 504, "station.refused.rig.noAnswer");
           }
           return answered({ ok: true });
         }),
@@ -597,16 +598,16 @@ export const RigsLive = Layer.effectDiscard(
         handle: (r, [id]) => refusing(async () => {
           const op = body(r);
           const ws = r.viewer.workspace;
-          if (r.body.length > SIGNED_MAX) return error(413, "too large");
+          if (r.body.length > SIGNED_MAX) return genericError(413, "too large");
           const rig = named(ws, id!);
-          if (rig.owner !== r.viewer.sub) return error(403, "only its owner adds it to another workspace");
-          if (!wellFormed("join", op.signed) || op.signed.body.rig !== rig.id || op.signed.body.sub !== r.viewer.sub || op.signed.body.ws === ws) return error(422, "not signed for this station");
+          if (rig.owner !== r.viewer.sub) return codedError(r.lang, 403, "station.refused.rig.ownerOnly");
+          if (!wellFormed("join", op.signed) || op.signed.body.rig !== rig.id || op.signed.body.sub !== r.viewer.sub || op.signed.body.ws === ws) return genericError(422, "not signed for this station");
           try {
             const got = await wall.within(ASK_MS, ask(rig.id, { method: "rig.join", workspace: ws, signed: op.signed, chain: op.chain ?? null }), "it did not answer");
             return answered(got ?? { ok: true });
           } catch (e) {
-            if (e instanceof PeerRefused) throw new Refused(e.message);
-            return error(504, (e as Error).message);
+            if (e instanceof PeerRefused) throw new Refused(e.message, { errorCode: e.code !== undefined ? relayedCode(rig.name || rig.id, e.code) : genericCode(422) });
+            return codedError(r.lang, 504, "station.refused.rig.noAnswer");
           }
         }),
       },
@@ -616,9 +617,9 @@ export const RigsLive = Layer.effectDiscard(
         method: "POST", pattern: /^\/mode$/,
         handle: async (r) => {
           const op = body(r);
-          if (op.mode !== "tasks" || typeof op.person !== "string" || !/^[0-9a-f]{64}$/.test(op.person)) return error(400, "mode tasks, with its person's own lock");
+          if (op.mode !== "tasks" || typeof op.person !== "string" || !/^[0-9a-f]{64}$/.test(op.person)) return genericError(400, "mode tasks, with its person's own lock");
           const ws = r.viewer.workspace;
-          if (cloud.membership(ws) === null || cloud.rigIn(ws) !== null) return error(409, "this station is not a whole station in this workspace");
+          if (cloud.membership(ws) === null || cloud.rigIn(ws) !== null) return codedError(r.lang, 409, "station.refused.rig.notWholeStation");
           const sub = r.viewer.sub;
           cloud.update((st) => {
             st.rig_pending = { ...(st.rig_pending ?? {}), [ws]: { owner: sub, owner_email: r.viewer.email, owner_name: r.viewer.name ?? "", person: op.person, at: Math.floor(wall.now() / 1000) } };

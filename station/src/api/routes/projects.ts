@@ -3,7 +3,7 @@
 // None of these write routes are in `OWN_MARKS`, so `admin.ts` automatically rejects read-only members (403).
 import { join } from "node:path";
 import type { Route, Tools } from "../admin.ts";
-import { type Answer, type Request, Refused, error, json } from "../request.ts";
+import { type Answer, type Request, Refused, codedError, error, genericError, refusedAnswer, json, thrownAnswer } from "../request.ts";
 import {
   applyProposalInfoSync,
   checkProposalInfoApplied,
@@ -30,6 +30,12 @@ function parseBody(r: Request): Record<string, unknown> | null {
     return null;
   }
 }
+
+/// A body that is not a JSON object: too large (413), or not JSON (400).
+const badBody = (r: Request): Answer => (r.body.length > BODY_MOST ? genericError(413, "request too large") : genericError(400, "invalid JSON body"));
+
+/// A caught error's answer: its own code if it carries one, else the generic one of `status`.
+const caught = (status: number, e: unknown): Answer => thrownAnswer(e, status);
 
 function agentHomeOf(tools: Tools): string | null {
   const fromHub = tools.agents?.hub.config().agentHome;
@@ -82,25 +88,25 @@ export function routes(tools: Tools, cloud?: Cloud, syncProposalInfo = applyProp
       method: "POST",
       pattern: /^\/threads\/([^/]+)\/proposals\/([^/]+)\/resolve$/,
       handle: async (r: Request, [rawThread, rawEntry]: string[]): Promise<Answer> => {
-        if (!tools.store) return error(503, "station store is not ready");
-        if (!/^\d+$/.test(rawThread!) || !/^\d+$/.test(rawEntry!)) return error(400, "thread and entry must be positive integers");
+        if (!tools.store) return genericError(503, "station store is not ready");
+        if (!/^\d+$/.test(rawThread!) || !/^\d+$/.test(rawEntry!)) return genericError(400, "thread and entry must be positive integers");
         const threadId = Number(rawThread);
         const entryN = Number(rawEntry);
         if (!Number.isSafeInteger(threadId) || threadId <= 0 || !Number.isSafeInteger(entryN) || entryN <= 0) {
-          return error(400, "thread and entry must be positive integers");
+          return genericError(400, "thread and entry must be positive integers");
         }
         const body = parseBody(r);
-        if (body === null) return error(r.body.length > BODY_MOST ? 413 : 400, r.body.length > BODY_MOST ? "request too large" : "invalid JSON body");
+        if (body === null) return badBody(r);
         const action = body.action;
         if (action !== "accept" && action !== "reassign" && action !== "dismiss") {
-          return error(400, 'action must be "accept", "reassign" or "dismiss"');
+          return genericError(400, 'action must be "accept", "reassign" or "dismiss"');
         }
-        if (body.name !== undefined && typeof body.name !== "string") return error(400, "name must be a string");
-        if (body.target !== undefined && typeof body.target !== "string") return error(400, "target must be a string");
+        if (body.name !== undefined && typeof body.name !== "string") return genericError(400, "name must be a string");
+        if (body.target !== undefined && typeof body.target !== "string") return genericError(400, "target must be a string");
         const noteCheck = validateNoteArg(body.note);
-        if (!noteCheck.ok) return error(400, noteCheck.error);
+        if (!noteCheck.ok) return genericError(400, noteCheck.error);
         const refsCheck = validateRefsArg(body.refs);
-        if (!refsCheck.ok) return error(400, refsCheck.error);
+        if (!refsCheck.ok) return genericError(400, refsCheck.error);
         const name = body.name as string | undefined;
         const target = body.target as string | undefined;
         // Distinguish omitted (`undefined` -> inherit proposal's value) from explicit clear (`null` / "" / []).
@@ -122,14 +128,14 @@ export function routes(tools: Tools, cloud?: Cloud, syncProposalInfo = applyProp
             }
           }
         } catch (e) {
-          return error(400, (e as Error).message);
+          return caught(400, e);
         }
         const markCross = body.markCross === true;
         const resolvedBy = r.viewer.email || r.viewer.sub || "member";
 
         const agentHome = agentHomeOf(tools);
         if (action === "accept" && agentHome === null) {
-          return error(503, "agent home is not configured");
+          return genericError(503, "agent home is not configured");
         }
 
         return withProposalLock(`${threadId}:${entryN}`, async () => {
@@ -141,7 +147,7 @@ export function routes(tools: Tools, cloud?: Cloud, syncProposalInfo = applyProp
           const unsynced = tools.store!.getUnsyncedAcceptOutcome(threadId, entryN);
           if (unsynced !== null) {
             if (agentHome === null) {
-              const ans = error(503, "agent home is not configured; cannot verify pending project registration");
+              const ans = genericError(503, "agent home is not configured; cannot verify pending project registration");
               ans.noCache = true;
               return ans;
             }
@@ -149,7 +155,7 @@ export function routes(tools: Tools, cloud?: Cloud, syncProposalInfo = applyProp
             try {
               receiptState = await checkProposalInfoApplied(agentHome, ws, homeWs(), unsynced.opId);
             } catch (e) {
-              const ans = error(503, `cannot verify pending project registration: ${(e as Error).message}`);
+              const ans = genericError(503, `cannot verify pending project registration: ${(e as Error).message}`);
               ans.noCache = true;
               return ans;
             }
@@ -172,7 +178,7 @@ export function routes(tools: Tools, cloud?: Cloud, syncProposalInfo = applyProp
                 ...(normalizedRefs !== undefined ? { refs: normalizedRefs } : {}),
               });
               if (!sameIntent) {
-                const ans = error(503, "PROJECTS.jsonl contains unparseable lines; cannot verify pending project registration before replacing it");
+                const ans = genericError(503, "PROJECTS.jsonl contains unparseable lines; cannot verify pending project registration before replacing it");
                 ans.noCache = true;
                 return ans;
               }
@@ -193,7 +199,7 @@ export function routes(tools: Tools, cloud?: Cloud, syncProposalInfo = applyProp
           } catch (e) {
             const msg = (e as Error).message;
             const status = /^unknown (thread|entry)|has no project proposal/.test(msg) ? 404 : 400;
-            return error(status, msg);
+            return caught(status, e);
           }
 
           // Persist project registration/metadata into shared PROJECTS.jsonl atomically inside file lock
@@ -260,31 +266,31 @@ export function routes(tools: Tools, cloud?: Cloud, syncProposalInfo = applyProp
       method: "PUT",
       pattern: /^\/threads\/([^/]+)\/classification$/,
       handle: async (r: Request, [rawThread]: string[]): Promise<Answer> => {
-        if (!tools.store) return error(503, "station store is not ready");
-        if (!/^\d+$/.test(rawThread!)) return error(400, "thread must be a positive integer");
+        if (!tools.store) return genericError(503, "station store is not ready");
+        if (!/^\d+$/.test(rawThread!)) return genericError(400, "thread must be a positive integer");
         const body = parseBody(r);
-        if (body === null) return error(r.body.length > BODY_MOST ? 413 : 400, r.body.length > BODY_MOST ? "request too large" : "invalid JSON body");
+        if (body === null) return badBody(r);
 
         const change: { project?: string | null; tags?: string[] | null; lock: boolean; force: boolean } = { lock: true, force: true };
         try {
           if ("project" in body) {
-            if (body.project !== null && typeof body.project !== "string") return error(400, "project must be a string or null");
+            if (body.project !== null && typeof body.project !== "string") return genericError(400, "project must be a string or null");
             change.project = body.project === null ? null : normalizeProject(body.project);
           }
           if ("tags" in body) {
-            if (body.tags !== null && !Array.isArray(body.tags)) return error(400, "tags must be an array of strings or null");
+            if (body.tags !== null && !Array.isArray(body.tags)) return genericError(400, "tags must be an array of strings or null");
             change.tags = body.tags === null ? null : normalizeTags(body.tags, true);
           }
         } catch (e) {
-          return error(400, (e as Error).message);
+          return caught(400, e);
         }
 
         let res;
         try {
           res = tools.store.setThreadClassification(Number(rawThread), change);
         } catch (e) {
-          const msg = (e as Error).message;
-          return error(msg.startsWith("unknown thread") ? 404 : 400, msg);
+          // (a thread not there is the store's 404, its status on the refusal)
+          return caught(400, e);
         }
 
         let infoError: string | undefined;
@@ -320,7 +326,7 @@ export function routes(tools: Tools, cloud?: Cloud, syncProposalInfo = applyProp
           const { projects, corruptLines } = await readProjectsInfoLenient(agentHome, viewerWs(r), homeWs());
           return json(200, JSON.stringify({ projects, ...(corruptLines > 0 ? { corruptLines } : {}) }));
         } catch (e) {
-          return error(500, (e as Error).message);
+          return caught(500, e);
         }
       },
     },
@@ -329,14 +335,14 @@ export function routes(tools: Tools, cloud?: Cloud, syncProposalInfo = applyProp
       pattern: /^\/projects\/info$/,
       handle: async (r: Request): Promise<Answer> => {
         const agentHome = agentHomeOf(tools);
-        if (agentHome === null) return error(503, "station agent home is not configured");
+        if (agentHome === null) return genericError(503, "station agent home is not configured");
         const body = parseBody(r);
-        if (body === null) return error(r.body.length > BODY_MOST ? 413 : 400, r.body.length > BODY_MOST ? "request too large" : "invalid JSON body");
-        if (typeof body.name !== "string") return error(400, "provide name (single project update)");
+        if (body === null) return badBody(r);
+        if (typeof body.name !== "string") return genericError(400, "provide name (single project update)");
         const noteCheck = validateNoteArg(body.note);
-        if (!noteCheck.ok) return error(400, noteCheck.error);
+        if (!noteCheck.ok) return genericError(400, noteCheck.error);
         const refsCheck = validateRefsArg(body.refs);
-        if (!refsCheck.ok) return error(400, refsCheck.error);
+        if (!refsCheck.ok) return genericError(400, refsCheck.error);
         const ws = viewerWs(r);
         const now = tools.store?.now() ?? 0;
         const keepOpIds = tools.store?.listPendingRenameInfoOpIds(ws ?? homeWs() ?? "");
@@ -354,7 +360,7 @@ export function routes(tools: Tools, cloud?: Cloud, syncProposalInfo = applyProp
         } catch (e) {
           const msg = (e as Error).message;
           const status = /corrupt|invalid PROJECTS\.jsonl|exceeds/i.test(msg) ? 500 : 400;
-          return error(status, msg);
+          return caught(status, e);
         }
       },
     },
@@ -363,20 +369,20 @@ export function routes(tools: Tools, cloud?: Cloud, syncProposalInfo = applyProp
       pattern: /^\/projects\/(rename|merge)$/,
       handle: async (r: Request, [action]: string[]): Promise<Answer> => {
         const hub = tools.agents?.hub;
-        if (!hub) return error(503, "station hub is not ready");
+        if (!hub) return genericError(503, "station hub is not ready");
         const ws = viewerWs(r);
-        if (ws === null || ws === "") return error(400, "workspace is required");
-        if (hub.isRigIn(ws)) return error(403, "a rig does not manage workspace projects");
-        if (hub.quietIn(ws)) return error(409, "this station is retiring from this workspace");
+        if (ws === null || ws === "") return genericError(400, "workspace is required");
+        if (hub.isRigIn(ws)) return codedError(r.lang, 403, "station.refused.rig.tasksOnly");
+        if (hub.quietIn(ws)) return codedError(r.lang, 409, "station.refused.retire.moving");
         const body = parseBody(r);
-        if (body === null) return error(r.body.length > BODY_MOST ? 413 : 400, r.body.length > BODY_MOST ? "request too large" : "invalid JSON body");
+        if (body === null) return badBody(r);
         if (typeof body.from !== "string" || typeof body.to !== "string") {
-          return error(400, "from and to must be strings");
+          return genericError(400, "from and to must be strings");
         }
         const rawKey = Object.entries(r.headers ?? {}).find(([k]) => k.toLowerCase() === "idempotency-key")?.[1]?.trim() || "";
         const opKey = rawKey !== "" ? `${r.viewer.sub || r.viewer.email || ""}\0${action}\0${rawKey}` : undefined;
         try {
-          const res = await renameOrMergeProject(hub, ws, action as "rename" | "merge", body.from, body.to, { checkKnown: true, skipPrivate: false, ...(opKey ? { opKey } : {}) });
+          const res = await renameOrMergeProject(hub, ws, action as "rename" | "merge", body.from, body.to, { checkKnown: true, skipPrivate: false, lang: r.lang, ...(opKey ? { opKey } : {}) });
           const answer = json(200, JSON.stringify(res));
           if (
             res.infoError !== undefined ||
@@ -387,12 +393,8 @@ export function routes(tools: Tools, cloud?: Cloud, syncProposalInfo = applyProp
           }
           return answer;
         } catch (e) {
-          if (e instanceof Refused) {
-            const ans = error(e.status, e.message);
-            if (e.noCache === true) ans.noCache = true;
-            return ans;
-          }
-          return error(500, (e as Error).message);
+          if (e instanceof Refused) return refusedAnswer(e);
+          return caught(500, e);
         }
       },
     },

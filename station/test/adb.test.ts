@@ -210,11 +210,11 @@ test("an ask about no offer, or an unknown one, is answered in the asker's langu
   const shares = testShares();
   const unknown = new Memory();
   await answerAdb(shares, nowhere, viewer, asking({ op: "what" }), unknown as unknown as Stream);
-  assert.deepEqual(unknown.lines(), [{ status: 400, headers: { "content-type": "application/json" } }, { message: "无法识别的 adb 请求" }]);
+  assert.deepEqual(unknown.lines(), [{ status: 400, headers: { "content-type": "application/json" } }, { message: "无法识别的 adb 请求", errorCode: { key: "station.adb.unknownAsk" } }]);
   assert.ok(unknown.finished);
   const none = new Memory();
   await answerAdb(shares, nowhere, viewer, asking({ op: "pair", code: "123456", phone: PHONE }, { "stillfail-lang": "en", "stillfail-build": "0.1.0" }), none as unknown as Stream);
-  assert.deepEqual(none.lines(), [{ status: 409, headers: { "content-type": "application/json" } }, { message: "This device isn't sharing debugging" }]);
+  assert.deepEqual(none.lines(), [{ status: 409, headers: { "content-type": "application/json" } }, { message: "This device isn't sharing debugging", errorCode: { key: "station.adb.notSharing" } }]);
 });
 
 test("without adb the offer says missing; a phone the station cannot reach says why", async () => {
@@ -611,7 +611,7 @@ test("a phone offered over the mesh: adb connects through its tunnel, asks reach
     // and adbd's plain port is turned on, once a boot, for the phone to be held on off Wi-Fi
     await until(() => adb.calls().some((c) => c.join(" ") === `-s ${serial} tcpip 5555`));
     const wrong = await mesh.answer({ op: "pair", code: "12345", phone }, { "stillfail-lang": "en", "stillfail-build": "0.1.0" });
-    assert.deepEqual(wrong, { head: { status: 422, headers: { "content-type": "application/json" } }, body: { message: "The pairing code is 6 digits" } });
+    assert.deepEqual(wrong, { head: { status: 422, headers: { "content-type": "application/json" } }, body: { message: "The pairing code is 6 digits", errorCode: { key: "station.adb.codeDigits" } } });
     const granted = await mesh.answer({ op: "grant", phone });
     assert.deepEqual(granted.body, { message: "app 现在可以自行开启无线调试" });
     assert.ok(adb.calls().some((c) => c.join(" ") === `-s ${serial} shell pm grant fail.still.android android.permission.WRITE_SECURE_SETTINGS`));
@@ -619,10 +619,10 @@ test("a phone offered over the mesh: adb connects through its tunnel, asks reach
     // on, with the code the app goes by; anything else by its first line, no code.
     adb.say("grant-says", "Exception occurred while executing 'grant':\njava.lang.SecurityException: grantRuntimePermission: Neither user 2000 nor current process has android.permission.GRANT_RUNTIME_PERMISSIONS.\n  at android.app.ContextImpl.enforce(ContextImpl.java:2493)");
     const refused = await mesh.answer({ op: "grant", phone });
-    assert.deepEqual(refused.body, { message: "手机不允许 adb 授权：请在开发者选项中开启「禁止权限监控」（ColorOS）或「USB 调试（安全设置）」（MIUI）后重试", code: "adb_grant_refused" });
+    assert.deepEqual(refused.body, { message: "手机不允许 adb 授权：请在开发者选项中开启「禁止权限监控」（ColorOS）或「USB 调试（安全设置）」（MIUI）后重试", code: "adb_grant_refused", errorCode: { key: "station.adb.grantRefused" } });
     adb.say("grant-says", "Error: Unknown permission\n  at something");
     const failed = await mesh.answer({ op: "grant", phone });
-    assert.deepEqual(failed.body, { message: "授权失败：Error: Unknown permission" });
+    assert.deepEqual(failed.body, { message: "授权失败：Error: Unknown permission", errorCode: { key: "station.adb.grantFailed", args: { said: "Error: Unknown permission" } } });
 
     // The phone stops reading the offer: the phone is kept for GRACE, then adb lets it go and its port closes.
     const disconnects = () => adb.calls().filter((c) => c[0] === "disconnect").length;

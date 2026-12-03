@@ -20,7 +20,7 @@ import { homedir } from "node:os";
 import { randomBytes } from "node:crypto";
 import { protectedPlace } from "../drive/fs.ts";
 import { SKILL_HOMES } from "./agent-home.ts";
-import { type Lang, tr } from "../ops/i18n.ts";
+import { CodedRefusal, type NoticeCode, code, genericCode } from "../ops/notice-code.ts";
 import {
   DIRS_MAX,
   type GoneRecord,
@@ -104,15 +104,14 @@ export function presetRefusal(
   p: { name: string; model?: PresetModel; station?: string; stations?: string[] },
   here: string | null,
   asked: { runtime: string; model: string | null },
-  lang: Lang,
-): string | null {
+): NoticeCode | null {
   const m = p.model;
   if (m !== undefined && (asked.model !== m.model || (m.runtime !== undefined && m.runtime !== asked.runtime))) {
-    return tr(lang, "station.presets.modelBound", { preset: p.name, model: m.model });
+    return code("station.presets.modelBound", { preset: p.name, model: m.model });
   }
   const named = p.station !== undefined ? [p.station] : (p.stations ?? []);
   if (here !== null && named.length > 0 && !named.some((s) => s === here || s.endsWith(`/${here}`))) {
-    return tr(lang, "station.presets.stationBound", { preset: p.name });
+    return code("station.presets.stationBound", { preset: p.name });
   }
   return null;
 }
@@ -575,9 +574,9 @@ export class Presets {
   }
 }
 
-export class NoPreset extends Error {
+export class NoPreset extends CodedRefusal {
   constructor(id: string) {
-    super(`no preset ${id}`);
+    super(`no preset ${id}`, { errorCode: genericCode(404) });
   }
 }
 

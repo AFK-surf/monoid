@@ -1,0 +1,52 @@
+// A session's retry or compact refused: its words in `error`, their code in `errorCode` (plan §8.2), the bytes Node's
+// `station.refused.session.*` refusals answer with.
+
+fn session_refusal_body(r : Result[String, station_api::ApiError]) -> String {
+  match r {
+    Err(e) => station_api::api_error_response(e).body.to_string()
+    Ok(_) => panic("refused")
+  }
+}
+
+fn retry_refused(has_last_turn : Bool, has_pending : Bool) -> Result[String, station_api::ApiError] {
+  validate_retry_candidate(
+    false,
+    false,
+    true,
+    false,
+    has_last_turn,
+    Some("failed"),
+    None,
+    None,
+    Some(7L),
+    Some(3L),
+    has_pending,
+    7L,
+    3L,
+    lang=station_ops::Lang::En,
+  )
+}
+
+test "a retry with nothing to retry, or with messages waiting, is refused with its session code" {
+  assert_str_eq(
+    session_refusal_body(retry_refused(false, false)),
+    "{\"error\":\"There's nothing to retry in this chat; refresh to see its latest state\",\"errorCode\":{\"key\":\"station.refused.session.nothingToRetry\"}}",
+  )
+  assert_str_eq(
+    session_refusal_body(retry_refused(true, true)),
+    "{\"error\":\"This chat has messages waiting to be sent; wait for them before retrying\",\"errorCode\":{\"key\":\"station.refused.session.hasPending\"}}",
+  )
+}
+
+test "a runtime that cannot compact is named in the code's args" {
+  match validate_compact_candidate(false, false, false, "nope", "sid", true, lang=station_ops::Lang::En) {
+    Err(e) => {
+      assert_true(e.status == 409, "409")
+      assert_str_eq(
+        station_api::api_error_response(e).body.to_string(),
+        "{\"error\":\"nope can't compact its context\",\"errorCode\":{\"key\":\"station.context.cannotCompact\",\"args\":{\"name\":\"nope\"}}}",
+      )
+    }
+    Ok(_) => panic("refused")
+  }
+}

@@ -666,31 +666,31 @@ pub fn validate_retry_candidate(
   lang~ : station_ops::Lang = station_ops::station_lang(),
 ) -> Result[String, station_api::ApiError] {
   if is_held {
-    return Err(station_api::ApiError::new(409, station_ops::tr(lang, "station.context.held")))
+    return Err(station_api::ApiError::refused_in(409, lang, "station.context.held"))
   }
   if archived {
-    return Err(station_api::ApiError::new(409, "session is archived"))
+    return Err(station_api::ApiError::refused_in(409, lang, "station.refused.chat.gone"))
   }
   if !is_live_thread_member {
-    return Err(station_api::ApiError::new(404, "thread is not attached to session"))
+    return Err(station_api::ApiError::generic(404, "thread is not attached to session"))
   }
   if is_busy {
-    return Err(station_api::ApiError::new(409, station_ops::tr(lang, "station.context.busy")))
+    return Err(station_api::ApiError::refused_in(409, lang, "station.context.busy"))
   }
   if !has_last_turn {
-    return Err(station_api::ApiError::new(409, "no retryable turn"))
+    return Err(station_api::ApiError::refused_in(409, lang, "station.refused.session.nothingToRetry"))
   }
   if station_sessions::is_cap_paused(outcome_opt, detail_opt) {
-    return Err(station_api::ApiError::new(501, "account session_cap retry is not implemented yet"))
+    return Err(station_api::ApiError::generic(501, "account session_cap retry is not implemented yet"))
   }
   if has_pending {
-    return Err(station_api::ApiError::new(409, "session has pending messages"))
+    return Err(station_api::ApiError::refused_in(409, lang, "station.refused.session.hasPending"))
   }
   if !station_sessions::is_retryable_turn(outcome_opt, declared_opt, detail_opt) {
-    return Err(station_api::ApiError::new(409, "turn is not retryable"))
+    return Err(station_api::ApiError::refused_in(409, lang, "station.refused.session.nothingToRetry"))
   }
   if about_thread_opt != Some(req_thread_id) || about_n_opt != Some(req_seq) {
-    return Err(station_api::ApiError::new(409, "notice does not match latest retryable turn"))
+    return Err(station_api::ApiError::refused_in(409, lang, "station.refused.session.nothingToRetry"))
   }
   let words_key = station_sessions::retry_words_key(outcome_opt, declared_opt, detail_opt)
   let words = if words_key == "RESUME_AFTER_RESTART" {
@@ -715,17 +715,17 @@ pub fn validate_compact_candidate(
   lang~ : station_ops::Lang = station_ops::Lang::En,
 ) -> Result[station_drivers::RuntimeKind, station_api::ApiError] {
   if is_held {
-    return Err(station_api::ApiError::new(409, station_ops::tr(lang, "station.context.held")))
+    return Err(station_api::ApiError::refused_in(409, lang, "station.context.held"))
   }
   if archived {
-    return Err(station_api::ApiError::new(409, "session is archived"))
+    return Err(station_api::ApiError::refused_in(409, lang, "station.refused.chat.gone"))
   }
   if is_busy {
-    return Err(station_api::ApiError::new(409, station_ops::tr(lang, "station.context.busy")))
+    return Err(station_api::ApiError::refused_in(409, lang, "station.context.busy"))
   }
   let rt_kind = match station_drivers::runtime_kind_from_str(runtime_str) {
     Some(k) => k
-    None => return Err(station_api::ApiError::new(409, station_ops::tr(lang, "station.context.cannotCompact", args=[("name", runtime_str)])))
+    None => return Err(station_api::ApiError::refused_in(409, lang, "station.context.cannotCompact", args=[("name", base_codec::json_str(runtime_str))]))
   }
   let supports_compact = match rt_kind {
     station_drivers::RuntimeKind::Claude
@@ -734,13 +734,13 @@ pub fn validate_compact_candidate(
     _ => false
   }
   if !supports_compact {
-    return Err(station_api::ApiError::new(409, station_ops::tr(lang, "station.context.cannotCompact", args=[("name", runtime_str)])))
+    return Err(station_api::ApiError::refused_in(409, lang, "station.context.cannotCompact", args=[("name", base_codec::json_str(runtime_str))]))
   }
   if runtime_session_id.trim().length() == 0 {
-    return Err(station_api::ApiError::new(409, station_ops::tr(lang, "station.context.empty")))
+    return Err(station_api::ApiError::refused_in(409, lang, "station.context.empty"))
   }
   if is_codex_runtime(rt_kind) && !has_ready_runner {
-    return Err(station_api::ApiError::new(409, "Codex session has no live runner to compact"))
+    return Err(station_api::ApiError::refused_in(409, lang, "station.refused.session.noRunner"))
   }
   Ok(rt_kind)
 }
@@ -771,12 +771,12 @@ pub fn WholeSessionsHostBridge::retry_session(
 ) -> Result[Unit, station_api::ApiError] {
   let store = match st.core.store.require_open() {
     Ok(s) => s
-    Err(e) => return Err(station_api::ApiError::new(503, e))
+    Err(e) => return Err(station_api::ApiError::generic(503, e))
   }
   let row = match store.get_session(session_key) {
     Ok(Some(r)) => r
-    Ok(None) => return Err(station_api::ApiError::new(404, "unknown session " + session_key))
-    Err(e) => return Err(station_api::ApiError::new(500, e.message))
+    Ok(None) => return Err(station_api::ApiError::generic(404, "unknown session " + session_key))
+    Err(e) => return Err(station_api::ApiError::generic(500, e.message))
   }
   let is_member = match store.db.first(
     "SELECT 1 AS ok FROM thread_sessions WHERE session = ?1 AND thread = ?2 AND left_at IS NULL LIMIT 1",
@@ -784,14 +784,14 @@ pub fn WholeSessionsHostBridge::retry_session(
   ) {
     Ok(Some(_)) => true
     Ok(None) => false
-    Err(e) => return Err(station_api::ApiError::new(500, e.message))
+    Err(e) => return Err(station_api::ApiError::generic(500, e.message))
   }
   let last_row_opt = match store.db.first(
     "SELECT id, outcome, declared, detail, about_thread, about_n FROM turns WHERE session_key = ?1 ORDER BY started_at DESC, rowid DESC LIMIT 1",
     [base_codec::json_str(session_key)],
   ) {
     Ok(r) => r
-    Err(e) => return Err(station_api::ApiError::new(500, e.message))
+    Err(e) => return Err(station_api::ApiError::generic(500, e.message))
   }
   let mut has_last_turn = false
   let mut outcome_opt : Option[String] = None
@@ -851,16 +851,16 @@ pub fn WholeSessionsHostBridge::retry_session(
     Ok(_) => ()
     Err(e) => return Err(e)
   }
-  match st.core.agents.check_runtime_enabled_tr(row.runtime) {
-    Ok(_) => ()
-    Err(msg) => return Err(station_api::ApiError::new(400, msg))
+  match runtime_disabled_refusal(st, row.runtime, station_ops::station_lang()) {
+    Some(e) => return Err(e)
+    None => ()
   }
   match (self.bundle, self.ensure_actor(ctx, st, session_key)) {
     (Some(b), Some(shell)) => {
       let _ = b.actors.actor_retry_failed(shell, thread_id.to_int(), seq.to_int(), fn(_) { () })
       Ok(())
     }
-    _ => Err(station_api::ApiError::new(503, "sessions host not ready"))
+    _ => Err(station_api::ApiError::generic(503, "sessions host not ready"))
   }
 }
 
@@ -872,12 +872,12 @@ pub fn WholeSessionsHostBridge::compact_session(
 ) -> Result[Unit, station_api::ApiError] {
   let store = match st.core.store.require_open() {
     Ok(s) => s
-    Err(e) => return Err(station_api::ApiError::new(503, e))
+    Err(e) => return Err(station_api::ApiError::generic(503, e))
   }
   let row = match store.get_session(session_key) {
     Ok(Some(r)) => r
-    Ok(None) => return Err(station_api::ApiError::new(404, "unknown session " + session_key))
-    Err(e) => return Err(station_api::ApiError::new(500, e.message))
+    Ok(None) => return Err(station_api::ApiError::generic(404, "unknown session " + session_key))
+    Err(e) => return Err(station_api::ApiError::generic(500, e.message))
   }
   let is_busy = match self.actors_by_key.get(session_key) {
     Some(a) => a.process_state() == "working"
@@ -896,16 +896,16 @@ pub fn WholeSessionsHostBridge::compact_session(
     Ok(_) => ()
     Err(e) => return Err(e)
   }
-  match st.core.agents.check_runtime_enabled_tr(row.runtime) {
-    Ok(_) => ()
-    Err(msg) => return Err(station_api::ApiError::new(400, msg))
+  match runtime_disabled_refusal(st, row.runtime, station_ops::station_lang()) {
+    Some(e) => return Err(e)
+    None => ()
   }
   match (self.bundle, self.ensure_actor(ctx, st, session_key)) {
     (Some(b), Some(shell)) => {
       let _ = b.actors.actor_compact(shell, true, fn(_) { () })
       Ok(())
     }
-    _ => Err(station_api::ApiError::new(503, "sessions host not ready"))
+    _ => Err(station_api::ApiError::generic(503, "sessions host not ready"))
   }
 }
 
@@ -917,12 +917,12 @@ pub fn WholeSessionsHostBridge::evict_session(
 ) -> Result[Unit, station_api::ApiError] {
   let store = match st.core.store.require_open() {
     Ok(s) => s
-    Err(e) => return Err(station_api::ApiError::new(503, e))
+    Err(e) => return Err(station_api::ApiError::generic(503, e))
   }
   match store.get_session(session_key) {
     Ok(Some(_)) => ()
-    Ok(None) => return Err(station_api::ApiError::new(404, "unknown session " + session_key))
-    Err(e) => return Err(station_api::ApiError::new(500, e.message))
+    Ok(None) => return Err(station_api::ApiError::generic(404, "unknown session " + session_key))
+    Err(e) => return Err(station_api::ApiError::generic(500, e.message))
   }
   match (self.bundle, self.ensure_actor(ctx, st, session_key)) {
     (Some(b), Some(shell)) => {
@@ -941,12 +941,12 @@ pub fn WholeSessionsHostBridge::warm_session(
 ) -> Result[Unit, station_api::ApiError] {
   let store = match st.core.store.require_open() {
     Ok(s) => s
-    Err(e) => return Err(station_api::ApiError::new(503, e))
+    Err(e) => return Err(station_api::ApiError::generic(503, e))
   }
   match store.get_session(session_key) {
     Ok(Some(_)) => ()
-    Ok(None) => return Err(station_api::ApiError::new(404, "unknown session " + session_key))
-    Err(e) => return Err(station_api::ApiError::new(500, e.message))
+    Ok(None) => return Err(station_api::ApiError::generic(404, "unknown session " + session_key))
+    Err(e) => return Err(station_api::ApiError::generic(500, e.message))
   }
   match (self.bundle, self.ensure_actor(ctx, st, session_key)) {
     (Some(b), Some(shell)) => {
@@ -967,19 +967,19 @@ pub fn WholeSessionsHostBridge::reassign_session(
 ) -> Result[Unit, station_api::ApiError] {
   let store = match st.core.store.require_open() {
     Ok(s) => s
-    Err(e) => return Err(station_api::ApiError::new(503, e))
+    Err(e) => return Err(station_api::ApiError::generic(503, e))
   }
   match store.get_session(session_key) {
     Ok(Some(_)) => ()
-    Ok(None) => return Err(station_api::ApiError::new(404, "unknown session " + session_key))
-    Err(e) => return Err(station_api::ApiError::new(500, e.message))
+    Ok(None) => return Err(station_api::ApiError::generic(404, "unknown session " + session_key))
+    Err(e) => return Err(station_api::ApiError::generic(500, e.message))
   }
   match (self.bundle, self.ensure_actor(ctx, st, session_key)) {
     (Some(b), Some(shell)) => {
       let _ = b.actors.actor_reassign(shell, thread_id.to_int(), seq.to_int(), fn(_) { () })
       Ok(())
     }
-    _ => Err(station_api::ApiError::new(503, "sessions host not ready"))
+    _ => Err(station_api::ApiError::generic(503, "sessions host not ready"))
   }
 }
 
@@ -993,19 +993,19 @@ pub fn WholeSessionsHostBridge::cancel_retry_session(
 ) -> Result[Unit, station_api::ApiError] {
   let store = match st.core.store.require_open() {
     Ok(s) => s
-    Err(e) => return Err(station_api::ApiError::new(503, e))
+    Err(e) => return Err(station_api::ApiError::generic(503, e))
   }
   match store.get_session(session_key) {
     Ok(Some(_)) => ()
-    Ok(None) => return Err(station_api::ApiError::new(404, "unknown session " + session_key))
-    Err(e) => return Err(station_api::ApiError::new(500, e.message))
+    Ok(None) => return Err(station_api::ApiError::generic(404, "unknown session " + session_key))
+    Err(e) => return Err(station_api::ApiError::generic(500, e.message))
   }
   match (self.bundle, self.ensure_actor(ctx, st, session_key)) {
     (Some(b), Some(shell)) => {
       let _ = b.actors.actor_cancel_retry(shell, thread_id.to_int(), seq.to_int(), fn(_) { () })
       Ok(())
     }
-    _ => Err(station_api::ApiError::new(503, "sessions host not ready"))
+    _ => Err(station_api::ApiError::generic(503, "sessions host not ready"))
   }
 }
 
@@ -1018,19 +1018,19 @@ pub fn WholeSessionsHostBridge::clear_session(
 ) -> Result[Unit, station_api::ApiError] {
   let store = match st.core.store.require_open() {
     Ok(s) => s
-    Err(e) => return Err(station_api::ApiError::new(503, e))
+    Err(e) => return Err(station_api::ApiError::generic(503, e))
   }
   match store.get_session(session_key) {
     Ok(Some(_)) => ()
-    Ok(None) => return Err(station_api::ApiError::new(404, "unknown session " + session_key))
-    Err(e) => return Err(station_api::ApiError::new(500, e.message))
+    Ok(None) => return Err(station_api::ApiError::generic(404, "unknown session " + session_key))
+    Err(e) => return Err(station_api::ApiError::generic(500, e.message))
   }
   match (self.bundle, self.ensure_actor(ctx, st, session_key)) {
     (Some(b), Some(shell)) => {
       let _ = b.actors.actor_clear(shell, true, read_back, fn(_) { () })
       Ok(())
     }
-    _ => Err(station_api::ApiError::new(503, "sessions host not ready"))
+    _ => Err(station_api::ApiError::generic(503, "sessions host not ready"))
   }
 }
 
@@ -1212,4 +1212,18 @@ pub fn WholeSessionsHostBridge::profile_login_changed(
     count = count + 1
   }
   count
+}
+
+/// `station.runtime.disabled {runtime}` when the session's runtime is turned off here (`WholeAgents::check_runtime_enabled_tr`).
+fn runtime_disabled_refusal(st : WholeRuntimeState, runtime : String, lang : station_ops::Lang) -> Option[station_api::ApiError] {
+  match st.core.agents.check_runtime_enabled_tr(runtime) {
+    Ok(_) => None
+    Err(_) => {
+      let label = match station_drivers::runtime_kind_from_str(runtime) {
+        Some(rk) => station_drivers::runtime_label(rk)
+        None => runtime
+      }
+      Some(station_api::ApiError::refused_in(400, lang, "station.runtime.disabled", args=[("runtime", base_codec::json_str(label))]))
+    }
+  }
 }

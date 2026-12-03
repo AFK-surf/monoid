@@ -1,5 +1,5 @@
 // GET /events (admin/mod.rs): every change to what the API shows, pushed as it happens (src/api/events.ts).
-import { type Request, error, param } from "../request.ts";
+import { type Request, genericError, param } from "../request.ts";
 import type { Route, Tools } from "../admin.ts";
 import { jobSeen, sessionSeen } from "../seen.ts";
 import { readOnly } from "../../mesh/credential.ts";
@@ -15,7 +15,7 @@ export const routes = ({ events, sessionExists, store }: Tools): Route[] => [
     method: "GET",
     pattern: /^\/events$/,
     handle: async (r: Request) => {
-      if (events === undefined) return error(503, "events not ready");
+      if (events === undefined) return genericError(503, "events not ready");
       // `live=<key>&from=<n>&last=<m>`, repeated: those sessions as they run, on this same stream (from entry `n`, but
       // no more than the last `m` of the transcript; `last=0`: all of it).
       const froms = all(r, "from");

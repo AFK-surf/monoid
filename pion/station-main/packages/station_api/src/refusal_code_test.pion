@@ -1,0 +1,48 @@
+// A refusal's answer: its words in `error`, their code in `errorCode` (plan §8.2), byte for byte as Node answers them
+// (station/test/refusal-codes.test.ts holds the same bytes).
+
+import "base_codec"
+import "http1"
+import "station_ops"
+
+/// Node's `{"error":"invalid JSON",…}` and its read-only refusal in English.
+let INVALID_JSON_BODY : String = "{\"error\":\"invalid JSON\",\"errorCode\":{\"key\":\"station.refused.badRequest\",\"args\":{\"status\":400}}}"
+
+let READ_ONLY_EN_BODY : String = "{\"error\":\"Read-only members can't change this station; ask a workspace admin\",\"errorCode\":{\"key\":\"station.refused.readOnly\"}}"
+
+test "a protocol's refusal keeps its English beside the generic code of its status" {
+  match parse_json_object("{".to_bytes()) {
+    Err(e) => assert(api_error_response(e).body.to_string() == INVALID_JSON_BODY)
+    Ok(_) => panic("invalid JSON is refused")
+  }
+  assert(json_generic(400, "invalid JSON").body.to_string() == INVALID_JSON_BODY)
+  let statuses = [400, 401, 403, 404, 408, 409, 410, 412, 413, 418, 422, 429, 500, 501, 502, 503]
+  let names = ["badRequest", "forbidden", "forbidden", "notFound", "busy", "conflict", "notFound", "conflict", "tooLarge", "badRequest", "badRequest", "busy", "failed", "notImplemented", "failed", "busy"]
+  for i in 0..<statuses.length() {
+    let c = generic_code(statuses[i])
+    assert(station_ops::valid_code(c))
+    assert(station_ops::notice_key(c) == Some("station.refused." + names[i]))
+  }
+  assert(base_codec::json_stringify(generic_code(413)) == "{\"key\":\"station.refused.tooLarge\"}")
+  assert(base_codec::json_stringify(no_route_code("GET", "/nope")) == "{\"key\":\"station.refused.noRoute\",\"args\":{\"method\":\"GET\",\"path\":\"/nope\"}}")
+  assert(station_ops::valid_code(no_route_code("GET", "/nope")))
+}
+
+test "a refusal a person causes is said in their language beside its code" {
+  assert(json_refused(403, Lang::En, "station.refused.readOnly").body.to_string() == READ_ONLY_EN_BODY)
+  let zh = ApiError::refused(403, Lang::Zh, "station.refused.readOnly")
+  assert(zh.message == station_ops::tr(station_ops::Lang::Zh, "station.refused.readOnly"))
+  let api = AdminApi::new(ApiHost::stub(), SeenStore::empty(), "0.1.9000")
+  let ro = test_viewer_ro("ro@example.com", "ws-1")
+  let resp = unwrap_resp(api.handle_http(make_req("POST", "/sessions", [http1::Header::new("stillfail-lang", "en")], "{}"), ro, 1000L))
+  assert(resp.status == 403)
+  assert(resp.body.to_string() == READ_ONLY_EN_BODY)
+}
+
+test "an answer carries only a valid code, and a raw body gets it after its error" {
+  assert(json_error_coded(400, "x", Some(base_codec::json_obj([("key", base_codec::json_str("station.refused.nope"))]))).body.to_string() == "{\"error\":\"x\"}")
+  assert(json_error_coded(400, "x", Some(station_ops::notice_code("station.refused.badRequest"))).body.to_string() == "{\"error\":\"x\"}")
+  assert(json_api_error(ApiError::new(400, "old words")).body.to_string() == "{\"error\":\"old words\"}")
+  let raw = ApiError::json(409, base_codec::json_obj([("error", base_codec::json_str("no")), ("code", base_codec::json_str("vault_refused"))])).with_code(generic_code(409))
+  assert(api_error_response(raw).body.to_string() == "{\"error\":\"no\",\"errorCode\":{\"key\":\"station.refused.conflict\",\"args\":{\"status\":409}},\"code\":\"vault_refused\"}")
+}
