@@ -1979,9 +1979,9 @@ test("nohup rollback waits for slow-exiting candidate holding flock(run/station.
     writeFileSync(join(mData, "mesh", "cloud.json"), '{"origin": "https://app.still.fail"}');
     writeFileSync(join(mData, "app", "VERSION"), "mac-nohup-old\n");
     const oldExited = join(mm.root, "mac-nohup-exited");
-    const stub = join(mm.root, "stillfail-station");
+    const stub = join(mData, "app", "bin", "stillfail");
     writeFileSync(stub, `#!/bin/sh\ntrap 'touch "${oldExited}"; exit 0' TERM\nwhile :; do sleep 0.1; done\n`, { mode: 0o755 });
-    oldMacPid = Number(execFileSync("sh", ["-c", `"${stub}" </dev/null >/dev/null 2>&1 & echo $!`], { encoding: "utf8" }).trim());
+    oldMacPid = Number(execFileSync("sh", ["-c", `"${stub}" start </dev/null >/dev/null 2>&1 & echo $!`], { encoding: "utf8" }).trim());
     writeFileSync(join(mData, "stillfail.pid"), `${oldMacPid}\n`);
     const mr = mm.run([], { STILLFAIL_START_WAIT: "0" });
     assert.equal(mr.status, 0, mr.out);
@@ -1989,14 +1989,18 @@ test("nohup rollback waits for slow-exiting candidate holding flock(run/station.
     assert.equal(existsSync(join(mData, "stillfail.pid")), false, "stale stillfail.pid removed");
 
     // 3. Stale reused PID in stillfail.pid belonging to an unrelated process, a tail reading our binary path,
-    //    or a sibling station with a shared path prefix (.stillfail-secondary) must NEVER receive TERM or KILL.
+    //    an unrelated program named stillfail-station, or a sibling station with a shared path prefix (.stillfail-secondary)
+    //    must NEVER receive TERM or KILL.
     const sibDir = join(mm.home, ".stillfail-secondary");
     mkdirSync(join(sibDir, "app", "mesh", "target", "release"), { recursive: true });
     const sibBin = join(sibDir, "app", "mesh", "target", "release", "stillfail-station");
     writeFileSync(sibBin, "#!/bin/sh\nwhile :; do sleep 0.2; done\n", { mode: 0o755 });
+    const bareSameName = join(mm.root, "stillfail-station");
+    writeFileSync(bareSameName, "#!/bin/sh\nwhile :; do sleep 0.2; done\n", { mode: 0o755 });
     const bystanders = [
       { label: "sleep", proc: spawn("sleep", ["30"], { stdio: "ignore" }) },
       { label: "tail-bin", proc: spawn("tail", ["-f", join(mData, "app", "bin", "stillfail")], { stdio: "ignore" }) },
+      { label: "unrelated-same-basename", proc: spawn(bareSameName, [], { stdio: "ignore" }) },
       { label: "sibling-prefix-launcher", proc: spawn(sibBin, ["--app", join(sibDir, "app"), "--data", sibDir], { stdio: "ignore" }) },
     ];
     try {
@@ -2014,6 +2018,53 @@ test("nohup rollback waits for slow-exiting candidate holding flock(run/station.
   } finally {
     if (oldMacPid) { try { process.kill(oldMacPid, "SIGKILL"); } catch {} }
     mm.done();
+  }
+
+  // 4. Linux STILLFAIL_DATA containing spaces ("Station Data"): /proc/<pid>/cmdline NUL-delimited argv matching stops A and upgrades to B.
+  const ms = machine("linux", false);
+  const spaceData = join(ms.home, "Station Data");
+  let spaceOldPid = 0;
+  let spaceNewPid = 0;
+  try {
+    mkdirSync(join(spaceData, "mesh"), { recursive: true });
+    mkdirSync(join(spaceData, "run"), { recursive: true });
+    mkdirSync(join(spaceData, "app", "mesh", "target", "release"), { recursive: true });
+    mkdirSync(join(spaceData, "app", "bin"), { recursive: true });
+    writeFileSync(join(spaceData, "mesh", "cloud.json"), '{"origin": "https://app.still.fail"}');
+    writeFileSync(join(spaceData, "app", "VERSION"), "space-A\n");
+    const spaceOldExe = join(spaceData, "app", "mesh", "target", "release", "stillfail-station");
+    writeFileSync(
+      spaceOldExe,
+      `#!/bin/sh\nexec 9>"$STILLFAIL_DATA/run/station.lock"\nflock -n 9 || exit 44\ntrap 'sleep 0.4; exit 0' TERM\nwhile :; do sleep 0.1; done\n`,
+      { mode: 0o755 },
+    );
+    const spaceOldChild = spawn(spaceOldExe, ["run", "--app", join(spaceData, "app"), "--data", spaceData], {
+      env: { ...process.env, STILLFAIL_DATA: spaceData },
+      stdio: "ignore",
+    });
+    spaceOldPid = spaceOldChild.pid!;
+    writeFileSync(join(spaceData, "stillfail.pid"), `${spaceOldPid}\n`);
+    writeFileSync(join(spaceData, "run", "station.json"), `{"pid": ${spaceOldPid}, "startedAt": 1700000000001}\n`);
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 150);
+
+    const bBooted = join(ms.root, "space-b-booted");
+    writeFileSync(join(ms.root, "release", "stillfail", "VERSION"), "space-B\n");
+    writeFileSync(
+      join(ms.root, "release", "stillfail", "bin", "stillfail"),
+      `#!/bin/sh\nexec 9>"$STILLFAIL_DATA/run/station.lock"\nflock -n 9 || exit 45\nprintf '{"pid": %s, "startedAt": 1700000088888}\\n' "$$" > "$STILLFAIL_DATA/run/station.json"\ntouch "${bBooted}"\nsleep 15\n`,
+      { mode: 0o755 },
+    );
+    execFileSync("tar", ["-czf", join(ms.root, "release.tar.gz"), "-C", join(ms.root, "release"), "stillfail"]);
+
+    const sr = ms.run([], { STILLFAIL_DATA: spaceData, STILLFAIL_START_WAIT: "5" }, installScript("https://app.still.fail", "stable", "en"));
+    assert.equal(sr.status, 0, `spaced STILLFAIL_DATA upgrade failed: ${sr.out}`);
+    assert.equal(existsSync(bBooted), true, "spaced STILLFAIL_DATA stopped A and booted B");
+    assert.equal(readFileSync(join(spaceData, "app", "VERSION"), "utf8"), "space-B\n");
+    spaceNewPid = Number(readFileSync(join(spaceData, "stillfail.pid"), "utf8").trim());
+  } finally {
+    if (spaceOldPid) { try { process.kill(spaceOldPid, "SIGKILL"); } catch {} }
+    if (spaceNewPid) { try { process.kill(spaceNewPid, "SIGKILL"); } catch {} }
+    ms.done();
   }
 });
 

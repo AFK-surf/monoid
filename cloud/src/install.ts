@@ -793,24 +793,80 @@ new_pid=""
 service_written=""
 stopped_prev=""
 is_our_station_pid() {
-  cmd_s=$(ps -p "$1" -o command= 2>/dev/null || true)
+  sp_id="$1"
+  if [ -r "/proc/$sp_id/cmdline" ]; then
+    # Linux: /proc/<pid>/cmdline is NUL-delimited exact argv[], preserving spaces in STILLFAIL_DATA / app paths.
+    tr '\\0' '\\n' < "/proc/$sp_id/cmdline" 2>/dev/null | awk -v app="$app" -v data="$data" -v cur="$cur" '
+      { args[++n] = $0 }
+      END {
+        if (n < 1) exit 1
+        has_our = 0
+        for (i = 1; i <= n; i++) {
+          if (args[i] == "--data" && i < n) {
+            if (args[i+1] != data && args[i+1] != cur) exit 1
+            has_our = 1
+          } else if (args[i] == "--app" && i < n) {
+            if (args[i+1] != app && args[i+1] != data "/app") exit 1
+            has_our = 1
+          } else if (index(args[i], "--data=") == 1) {
+            v = substr(args[i], 8)
+            if (v != data && v != cur) exit 1
+            has_our = 1
+          } else if (index(args[i], "--app=") == 1) {
+            v = substr(args[i], 7)
+            if (v != app && v != data "/app") exit 1
+            has_our = 1
+          }
+        }
+        exe = args[1]
+        base = exe; sub(/^.*\\//, "", base)
+        if ((base == "sh" || base == "dash" || base == "bash") && n >= 2) {
+          exe = args[2]
+        }
+        if (exe == app "/bin/stillfail" || exe == data "/app/bin/stillfail" || exe == app "/mesh/target/release/stillfail-station" || exe == data "/app/mesh/target/release/stillfail-station") exit 0
+        ebase = exe; sub(/^.*\\//, "", ebase)
+        if (ebase == "stillfail-station" && has_our == 1) exit 0
+        exit 1
+      }
+    '
+    return $?
+  fi
+  cmd_s=$(ps -ww -p "$sp_id" -o command= 2>/dev/null || true)
   [ -n "$cmd_s" ] || return 1
   printf '%s\\n' "$cmd_s" | awk -v app="$app" -v data="$data" -v cur="$cur" '
+    function starts_exact(s, pfx) {
+      if (index(s, pfx) != 1) return 0
+      rest = substr(s, length(pfx) + 1)
+      return (rest == "" || substr(rest, 1, 1) == " ")
+    }
+    function has_flag_val(s, flag, val) {
+      pat = " " flag " " val
+      pos = index(s, pat)
+      if (pos > 0) {
+        after = substr(s, pos + length(pat))
+        if (after == "" || substr(after, 1, 2) == " -") return 1
+      }
+      pat2 = " " flag "=" val
+      pos2 = index(s, pat2)
+      if (pos2 > 0) {
+        after2 = substr(s, pos2 + length(pat2))
+        if (after2 == "" || substr(after2, 1, 2) == " -") return 1
+      }
+      return 0
+    }
     {
-      for (i = 1; i <= NF; i++) {
-        if ($i == "--data" && i < NF && $(i+1) != data && $(i+1) != cur) exit 1
-        if ($i == "--app" && i < NF && $(i+1) != app && $(i+1) != data "/app") exit 1
-        if (index($i, "--data=") == 1 && substr($i, 8) != data && substr($i, 8) != cur) exit 1
-        if (index($i, "--app=") == 1 && substr($i, 7) != app && substr($i, 7) != data "/app") exit 1
+      s = $0
+      if (index(s, " --data ") > 0 || index(s, " --data=") > 0) {
+        if (!has_flag_val(s, "--data", data) && !has_flag_val(s, "--data", cur)) exit 1
       }
-      exe = $1
-      base = exe; sub(/^.*\\//, "", base)
-      if ((base == "sh" || base == "dash" || base == "bash") && NF >= 2) {
-        exe = $2
+      if (index(s, " --app ") > 0 || index(s, " --app=") > 0) {
+        if (!has_flag_val(s, "--app", app) && !has_flag_val(s, "--app", data "/app")) exit 1
       }
-      if (exe == app "/bin/stillfail" || exe == data "/app/bin/stillfail" || exe == app "/mesh/target/release/stillfail-station" || exe == data "/app/mesh/target/release/stillfail-station") exit 0
-      ebase = exe; sub(/^.*\\//, "", ebase)
-      if (ebase == "stillfail-station" && index(exe, "/app/") == 0) exit 0
+      t = s
+      if (sub(/^(\\/bin\\/|\\/usr\\/bin\\/)?(sh|dash|bash) /, "", t) == 0) t = s
+      if (starts_exact(t, app "/bin/stillfail") || starts_exact(t, data "/app/bin/stillfail") || starts_exact(t, app "/mesh/target/release/stillfail-station") || starts_exact(t, data "/app/mesh/target/release/stillfail-station")) exit 0
+      has_our = (has_flag_val(s, "--data", data) || has_flag_val(s, "--data", cur) || has_flag_val(s, "--app", app) || has_flag_val(s, "--app", data "/app"))
+      if (has_our && (t ~ /(^|\\/)stillfail-station($| )/)) exit 0
       exit 1
     }
   '
@@ -936,7 +992,14 @@ if use_launchd; then
     stop_pid "$(cat "$cur/stillfail.pid" 2>/dev/null || true)"
     rm -f "$cur/stillfail.pid"
   fi
-  [ -n "$pid" ] && stop_pid "$pid"
+  if [ -n "\${STILLFAIL_CONTAINER:-}" ] && [ -n "$pid" ]; then
+    # In still.fail's container: the station is its entrypoint's, which starts the new release once this install lets
+    # go of its lock. Ended here, and waited for: the release is not swapped under a station still running on it.
+    kill "$pid" 2>/dev/null || true
+    for _ in $(seq 1 30); do kill -0 "$pid" 2>/dev/null || break; sleep 1; done
+  elif [ -n "$pid" ]; then
+    stop_pid "$pid"
+  fi
 else
   if user_systemd; then
     systemctl --user stop "$unit" 2>/dev/null || true
@@ -945,7 +1008,14 @@ else
     stop_pid "$(cat "$cur/stillfail.pid" 2>/dev/null || true)"
     rm -f "$cur/stillfail.pid"
   fi
-  [ -n "$pid" ] && stop_pid "$pid"
+  if [ -n "\${STILLFAIL_CONTAINER:-}" ] && [ -n "$pid" ]; then
+    # In still.fail's container: the station is its entrypoint's, which starts the new release once this install lets
+    # go of its lock. Ended here, and waited for: the release is not swapped under a station still running on it.
+    kill "$pid" 2>/dev/null || true
+    for _ in $(seq 1 30); do kill -0 "$pid" 2>/dev/null || break; sleep 1; done
+  elif [ -n "$pid" ]; then
+    stop_pid "$pid"
+  fi
 fi
 # Another product's service for this same data, and its command linked to this release: taken away for good.
 for dp_pair in $dup_products; do
