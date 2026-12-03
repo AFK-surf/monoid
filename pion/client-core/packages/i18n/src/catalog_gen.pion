@@ -25,7 +25,7 @@ pub fn branded_products() -> Array[BrandedProduct] {
   ]
 }
 
-pub let CATALOG_COUNT : Int = 1724
+pub let CATALOG_COUNT : Int = 1726
 
 pub fn catalog_entries(key : String) -> Option[LangEntries] {
   match key {
@@ -516,6 +516,7 @@ pub fn catalog_entries(key : String) -> Option[LangEntries] {
     "core-logic.memory.share.unreadable" => Some(LangEntries::{ zh: CatalogEntry::Plain("无法读取，已暂停同步"), zh_tw: CatalogEntry::Plain("無法讀取，已暫停同步"), en: CatalogEntry::Plain("Couldn't read the skill; syncing is paused"), ja: CatalogEntry::Plain("読み取れないため、同期を一時停止しています"), ko: CatalogEntry::Plain("skill을 읽을 수 없어 동기화가 일시 중지됨") })
     "core-logic.memory.whole" => Some(LangEntries::{ zh: CatalogEntry::Plain("全文"), zh_tw: CatalogEntry::Plain("全文"), en: CatalogEntry::Plain("All of it"), ja: CatalogEntry::Plain("全文"), ko: CatalogEntry::Plain("전체") })
     "core-logic.mesh.lock_station.unpinned" => Some(LangEntries::{ zh: CatalogEntry::Plain("此 workspace 在此 station 加入后才开启安全模式，它暂不接受此 workspace 的成员：请 owner 在受信任设备上打开「设置 › 安全」，点它旁边的「保护」"), zh_tw: CatalogEntry::Plain("此 workspace 在此 station 加入後才開啟安全模式，它暫不接受此 workspace 的成員：請 owner 在受信任裝置上打開「設定 › 安全」，點它旁邊的「保護」"), en: CatalogEntry::Plain("This workspace turned on security mode after the station joined, so the station doesn't accept its members yet. On a trusted device, the owner can press Protect beside it in Settings › Security"), ja: CatalogEntry::Plain("この station の参加後にワークスペースでセキュリティモードが有効になったため、メンバーからの接続をまだ受け付けていません。オーナーが信頼済みデバイスで「設定 › セキュリティ」を開き、対象の横にある「保護」を押してください"), ko: CatalogEntry::Plain("이 워크스페이스는 이 station이 참가한 후에 보안 모드를 켰기 때문에 아직 워크스페이스 멤버를 허용하지 않습니다. 소유자가 신뢰할 수 있는 기기에서 ‘설정 › 보안’을 열고 해당 항목 옆의 ‘보호’를 누르세요") })
+    "core-logic.mesh.timed_out" => Some(LangEntries::{ zh: CatalogEntry::Plain("连接超时"), zh_tw: CatalogEntry::Plain("連線逾時"), en: CatalogEntry::Plain("Timed out"), ja: CatalogEntry::Plain("接続がタイムアウトしました"), ko: CatalogEntry::Plain("연결 시간 초과") })
     "core-logic.refs.untitled" => Some(LangEntries::{ zh: CatalogEntry::Plain("对话"), zh_tw: CatalogEntry::Plain("對話"), en: CatalogEntry::Plain("Chat"), ja: CatalogEntry::Plain("チャット"), ko: CatalogEntry::Plain("대화") })
     "core-logic.shareIn.error.empty" => Some(LangEntries::{ zh: CatalogEntry::Plain("没有要发的内容"), zh_tw: CatalogEntry::Plain("沒有要傳送的內容"), en: CatalogEntry::Plain("Nothing to send"), ja: CatalogEntry::Plain("送信する内容がありません"), ko: CatalogEntry::Plain("보낼 내용이 없습니다") })
     "core-logic.shareIn.kept" => Some(LangEntries::{ zh: CatalogEntry::Plain("{site} 的链接上次发到这里"), zh_tw: CatalogEntry::Plain("{site} 的連結上次傳到這裡"), en: CatalogEntry::Plain("Links from {site} went here last time"), ja: CatalogEntry::Plain("前回 {site} のリンクを送信した先"), ko: CatalogEntry::Plain("{site}의 링크를 지난번에 여기로 보냈습니다") })
@@ -1428,7 +1429,6 @@ pub fn catalog_entries(key : String) -> Option[LangEntries] {
     "core-views.station.incompatible_short" => Some(LangEntries::{ zh: CatalogEntry::Plain("版本不兼容，需要更新"), zh_tw: CatalogEntry::Plain("版本不相容，需要更新"), en: CatalogEntry::Plain("Version mismatch, update needed"), ja: CatalogEntry::Plain("バージョン不一致のためアップデートが必要です"), ko: CatalogEntry::Plain("버전 불일치, 업데이트 필요") })
     "core-views.station.job_gone" => Some(LangEntries::{ zh: CatalogEntry::Plain("{name} 上已没有这个任务"), zh_tw: CatalogEntry::Plain("{name} 上已沒有這個任務"), en: CatalogEntry::Plain("{name} no longer has this job"), ja: CatalogEntry::Plain("{name} にはこのジョブがもうありません"), ko: CatalogEntry::Plain("{name}에 이 작업이 더 이상 없습니다") })
     "core-views.station.last_online" => Some(LangEntries::{ zh: CatalogEntry::Plain("{time}在线"), zh_tw: CatalogEntry::Plain("{time}在線"), en: CatalogEntry::Plain("Online {time}"), ja: CatalogEntry::Plain("最終オンライン: {time}"), ko: CatalogEntry::Plain("{time} 온라인") })
-    "core-views.station.lock" => Some(LangEntries::{ zh: CatalogEntry::Plain("安全模式未放行 {name}"), zh_tw: CatalogEntry::Plain("安全模式未放行 {name}"), en: CatalogEntry::Plain("Security mode is blocking {name}"), ja: CatalogEntry::Plain("セキュリティモードが {name} をブロック中"), ko: CatalogEntry::Plain("보안 모드에서 {name} 차단됨") })
     _ => catalog_entries_2(key)
   }
 }

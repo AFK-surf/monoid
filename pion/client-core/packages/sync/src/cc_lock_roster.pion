@@ -685,12 +685,16 @@ fn ClientCore::roster_added_k(
 let ADDED_ALREADY : String = "lock_added_already"
 
 /// A station's enrollment in a locked workspace (`enrolled`): its commands name the lock's head, which it pins
-/// (`--lock`): the head held here, of a lock not turned off (one turned off: the commands as they were); only where
-/// none is held, as the workspace's view says it where it says it is locked; a head that is no 64-hex hash never.
+/// (`--lock`): the head held here, of a lock on or moved; where none is held on, as the workspace's view says it where
+/// it says it is locked; a head that is no 64-hex hash never.
 fn ClientCore::enrolled_with_head(self : ClientCore, ws : String, made : base_codec::Json) -> base_codec::Json {
-  // (the lock held decides: turned off, the commands as they were; only where none is held, the view's word)
-  let head = match self.held_lock_state(ws) {
-    Some(st) => if st.disabled { None } else { Some(st.head) }
+  // (the lock held on, or moved, decides; none held on, the view's word where it says the workspace is locked)
+  let held = match self.held_lock_state(ws) {
+    Some(st) => if !st.disabled || st.moved.is_some() { Some(st.head) } else { None }
+    None => None
+  }
+  let head = match held {
+    Some(h) => Some(h)
     None => match self.lock_workspace_view(ws) {
       Some(v) => match base_codec::json_get(v, "locked") {
         Some(base_codec::Json::Bool(true)) => match base_codec::json_get(v, "lock") {

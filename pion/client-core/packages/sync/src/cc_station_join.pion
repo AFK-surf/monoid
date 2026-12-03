@@ -10,6 +10,7 @@
 // yet (its beginning: refused as that lock not known).
 
 import "base_codec"
+import "effect"
 import "form"
 import "i18n"
 import "lock"
@@ -135,7 +136,7 @@ fn ClientCore::call_station_join(self : ClientCore, id : Int64, params : base_co
       let token = match present::cj_text(made, "token") {
         Some(t) => t
         None => {
-          fail(invalid_params(i18n::tr(self.lang, "core-misc.join.noToken")))
+          fail(protocol::CoreError::{ code: "invalid", message: i18n::tr(self.lang, "core-misc.join.noToken") })
           return
         }
       }
@@ -280,55 +281,110 @@ fn ClientCore::join_rig(self : ClientCore, id : Int64, home : String, sid : Stri
     Some(e) => e
     None => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "cloud_transport_required", message: "station.join" }))
   }
-  let epoch = self.account_epoch
+  // (both workspaces as asked: the rig's home, whose stations carry it, and the one it joins)
+  let f = self.rig_fence_with(home, ws)
   let fail = fn(e : protocol::CoreError) -> Unit { self.reply_later(protocol::CoreEvent::Err(id, e)) }
   let path = "/v1/workspaces/" + present::encode_uri_component(ws) + "/rigs/enrollments"
-  exec(sub, "POST", path, Some(base_codec::json_obj([("name", base_codec::json_str(name))])), fn() -> Bool { self.account_epoch == epoch }, fn(r : Result[base_codec::Json, protocol::CoreError]) -> Unit {
-    if self.account_epoch != epoch {
-      fail(signed_out_error(self.lang))
-      return
+  exec(sub, "POST", path, Some(base_codec::json_obj([("name", base_codec::json_str(name))])), fn() -> Bool { self.rig_fence_err(f).is_none() }, fn(r : Result[base_codec::Json, protocol::CoreError]) -> Unit {
+    match self.rig_fence_err(f) {
+      Some(e) => {
+        fail(e)
+        return
+      }
+      None => ()
     }
-    let made = match r {
-      Ok(m) => self.enrolled_with_head(ws, m)
+    let got = match r {
+      Ok(m) => m
       Err(e) => {
         fail(e)
         return
       }
     }
-    let token = match present::cj_text(made, "token") {
-      Some(t) => t
-      None => {
-        fail(invalid_params(i18n::tr(self.lang, "core-misc.join.noToken")))
-        return
+    self.enroll_lock_read_k(ws, fn() -> Unit {
+      match self.rig_fence_err(f) {
+        Some(e) => {
+          fail(e)
+          return
+        }
+        None => ()
       }
-    }
-    // (the workspace joined confirmed again meanwhile: nothing signed or sent)
-    if self.membership.has_pending_auth_confirm(ws) {
-      fail(ClientCore::pending_confirm_err())
-      return
-    }
-    self.rig_join_k(home, sid, ws, token, present::cj_text(made, "lock"), fn(a : Result[base_codec::Json, (protocol::CoreError, Int)]) -> Unit {
-      if self.account_epoch != epoch {
-        fail(signed_out_error(self.lang))
-        return
-      }
-      match a {
-        Err((e, status)) => fail(self.join_error(e, status))
-        Ok(answer) => {
-          // (listed in the workspace it joined: `cloudSync.refreshAll`)
-          match self.on_workspace_refresh {
-            Some(f) => {
-              f(ws)
-              f(home)
-            }
-            None => ()
-          }
-          self.reply_later(protocol::CoreEvent::Ok(id, base_codec::json_obj([("joined", rig_joined(answer, name))]), None))
+      let made = self.enrolled_with_head(ws, got)
+      let token = match present::cj_text(made, "token") {
+        Some(t) => t
+        None => {
+          fail(protocol::CoreError::{ code: "invalid", message: i18n::tr(self.lang, "core-misc.join.noToken") })
+          return
         }
       }
+      self.rig_join_k(f, sid, ws, token, present::cj_text(made, "lock"), fn(a : Result[base_codec::Json, (protocol::CoreError, Int)]) -> Unit {
+        match (a, self.rig_fence_err(f)) {
+          (_, Some(e)) => fail(e)
+          (Err((e, status)), None) => fail(self.join_error(e, status))
+          (Ok(answer), None) => {
+            // (listed in the workspace it joined: `cloudSync.refreshAll`)
+            match self.on_workspace_refresh {
+              Some(r) => {
+                r(ws)
+                r(home)
+              }
+              None => ()
+            }
+            self.reply_later(protocol::CoreEvent::Ok(id, base_codec::json_obj([("joined", rig_joined(answer, name))]), None))
+          }
+        }
+      })
     })
   })
   None
+}
+
+/// `enrolled`'s read of the lock first: where workspace `ws` has a lock to read (`lockToRead`: one held on, or its
+/// view naming one), its stations read for `LOCK_ASKED_MS` at most, `k` after (once, whatever the read came to).
+fn ClientCore::enroll_lock_read_k(self : ClientCore, ws : String, k : () -> Unit) -> Unit {
+  let held = match self.held_lock_state(ws) {
+    Some(st) => st.head.length() > 0 && !st.disabled
+    None => false
+  }
+  let said = match self.lock_workspace_view(ws) {
+    Some(v) => match base_codec::json_get(v, "lock") {
+      Some(l) => match base_codec::json_get(l, "hash") {
+        Some(base_codec::Json::Str(h)) => h.length() > 0
+        Some(base_codec::Json::Null) | None => false
+        Some(_) => true
+      }
+      None => false
+    }
+    None => false
+  }
+  if !held && !said {
+    k()
+    return
+  }
+  let ended = [false]
+  let timer : Array[Option[effect::Fiber[Unit]]] = [None]
+  let end = fn() -> Unit {
+    if ended[0] {
+      return
+    }
+    ended[0] = true
+    match timer[0] {
+      Some(t) => t.interrupt()
+      None => ()
+    }
+    timer[0] = None
+    k()
+  }
+  timer[0] = Some(self.rt.fork_quiet_named("enroll-lock-read", fn(dk : (effect::Exit[Unit]) -> Unit) -> Unit {
+    // timer: a deadline on the lock's read for an enrollment (`ASKED_MS`)
+    effect::sleep_k(LOCK_ASKED_MS, fn(ex : effect::Exit[Unit]) -> Unit {
+      match ex {
+        effect::Exit::Succeeded(_) => end()
+        _ => ()
+      }
+      dk(effect::Exit::Succeeded(()))
+    })
+  }))
+  self.read_lock_of_k(ws, self.lock_stations(ws), fn(_o : LockReadOut) -> Unit { end() })
 }
 
 /// What a rig said it joined (`get(answer, "joined") ?? …`): its `joined`, else, where it names its `workspace`, that

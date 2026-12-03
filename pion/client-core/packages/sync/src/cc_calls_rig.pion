@@ -23,6 +23,8 @@ struct RigFence {
   ws : String
   gen : Int
   mut root : String
+  /// A second workspace the call acts on (a join's, the one joined) and its `authGen` as asked.
+  target : Option[(String, Int)]
 }
 
 fn ClientCore::rig_fence(self : ClientCore, ws : String) -> RigFence {
@@ -32,7 +34,14 @@ fn ClientCore::rig_fence(self : ClientCore, ws : String) -> RigFence {
     ws,
     gen: self.auth.workspace_auth_gen(ws),
     root: personal_root_of(self.personal_pinned()),
+    target: None,
   }
+}
+
+/// `rig_fence` of `ws` that also stands only while workspace `target` does as it was asked (a rig's join).
+fn ClientCore::rig_fence_with(self : ClientCore, ws : String, target : String) -> RigFence {
+  let f = self.rig_fence(ws)
+  RigFence::{ ..f, target: Some((target, self.auth.workspace_auth_gen(target))) }
 }
 
 /// Why what `f` was asked under stands no more, None while it stands.
@@ -48,6 +57,20 @@ fn ClientCore::rig_fence_err(self : ClientCore, f : RigFence) -> Option[protocol
   }
   if self.auth.workspace_auth_gen(f.ws) != f.gen {
     return Some(protocol::CoreError::{ code: "auth_stale", message: i18n::tr(self.lang, "core-misc.auth.stale") })
+  }
+  match f.target {
+    Some((t, gen)) => {
+      if !self.choose_ws_held(t) {
+        return Some(self.gate_err())
+      }
+      if self.membership.has_pending_auth_confirm(t) {
+        return Some(ClientCore::pending_confirm_err())
+      }
+      if self.auth.workspace_auth_gen(t) != gen {
+        return Some(protocol::CoreError::{ code: "auth_stale", message: i18n::tr(self.lang, "core-misc.auth.stale") })
+      }
+    }
+    None => ()
   }
   None
 }
@@ -145,6 +168,14 @@ fn ClientCore::rig_sign_k(
       return
     }
   }
+  // (what it was asked under gone already: nothing read, nobody asked)
+  match self.rig_fence_err(f) {
+    Some(e) => {
+      k(Err(e))
+      return
+    }
+    None => ()
+  }
   let pf = self.personal_fence()
   let signed = fn() -> Unit {
     match self.rig_fence_err(f) {
@@ -217,8 +248,14 @@ fn ClientCore::rig_sign_k(
   })
 }
 
-/// One request of station `st` (`call`, `requests.call`): its answer, or its refusal with the status it came with (0:
-/// none, the station not reached or not to be written now).
+/// How long a request waits for each part of its answer (`requests.ts` `JSON_IDLE_MS`).
+let RIG_CALL_MS : Int = 60000
+
+/// One request of station `st` (`call`, `requests.call` with `json`): sent only where the station may be read (and,
+/// a write, written) now, its transport mounted and `may` says so as its task runs; a write with a key of its own
+/// (`IDEMPOTENCY_KEY`); given up after `RIG_CALL_MS` with no answer (`within`). Its answer: what a 2xx said as JSON
+/// (a 204 or 205 none, `{}`; any other that is no JSON `bad_response`), or its refusal with the status it came with
+/// (0: none, the station not reached, not to be asked now, or what it was asked under gone).
 fn ClientCore::rig_call_k(
   self : ClientCore,
   st : String,
@@ -227,25 +264,97 @@ fn ClientCore::rig_call_k(
   body : base_codec::Json,
   label : String,
   k : (Result[base_codec::Json, (protocol::CoreError, Int)]) -> Unit,
+  may : () -> Bool = fn() -> Bool { true },
 ) -> Unit {
-  let got = fn(g : StationGot) -> Unit {
-    match g {
-      StationGot::NotAnswered(why) => k(Err((protocol::CoreError::{ code: "offline", message: why }, 0)))
-      StationGot::Answered(status, said) => if status >= 200 && status < 300 { k(Ok(said)) } else { k(Err((self.station_refusal(status, said), status))) }
-    }
-  }
-  let dropped = fn() -> Unit { k(Err((self.gate_err(), 0))) }
-  let sent = if method == "GET" {
-    self.station_get_k(st, path, label, got, on_drop=dropped)
-  } else {
-    self.station_send_k(st, method, path, body, label, got, on_drop=dropped)
-  }
-  if !sent {
-    let e = match self.write_refused(st) {
+  let read = method == "GET"
+  let refused = fn() -> protocol::CoreError {
+    match self.write_refused(st) {
       Some(e) => e
       None => protocol::CoreError::{ code: "offline", message: i18n::tr(self.lang, "core-views.station.offline", [("name", self.station_display_name(st))]) }
     }
-    k(Err((e, 0)))
+  }
+  if !self.station_read_open(st) || (!read && self.write_refused(st).is_some()) {
+    k(Err((refused(), 0)))
+    return
+  }
+  let tr = match self.station_transport_of(st) {
+    Some(t) => t
+    None => {
+      k(Err((refused(), 0)))
+      return
+    }
+  }
+  let ws = self.membership.station_workspace(st, fallback_ws=self.workspace)
+  let gen = self.auth.workspace_auth_gen(ws)
+  let epoch = self.account_epoch
+  let headers : Array[(String, String)] = [("accept", "application/json")]
+  if !read {
+    headers.push(("content-type", "application/json"))
+    headers.push(("idempotency-key", base_codec::hex_encode(self.db.shell.random(16))))
+  }
+  let bytes = if read { Bytes::new(0) } else { base_codec::json_stringify(body).to_bytes() }
+  let stands = fn() -> Bool { self.account_epoch == epoch && self.auth.workspace_auth_gen(ws) == gen && self.station_read_open(st) && may() }
+  let ended = [false]
+  let timer : Array[Option[effect::Fiber[Unit]]] = [None]
+  let end = fn(r : Result[base_codec::Json, (protocol::CoreError, Int)]) -> Unit {
+    if ended[0] {
+      return
+    }
+    ended[0] = true
+    // (its timer let go, and with it what it holds of this request)
+    match timer[0] {
+      Some(t) => t.interrupt()
+      None => ()
+    }
+    timer[0] = None
+    k(r)
+  }
+  let _ = self.rt.fork_quiet_named(label + ":" + st, fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+    // (looked at again as its task runs: what moved on before it went sends nothing)
+    if !stands() {
+      end(Err((self.gate_err(), 0)))
+      fk(effect::Exit::Succeeded(()))
+      return
+    }
+    timer[0] = Some(self.rt.fork_quiet_named(label + "-deadline:" + st, fn(dk : (effect::Exit[Unit]) -> Unit) -> Unit {
+      // timer: a deadline on a station's answer (`JSON_IDLE_MS`)
+      effect::sleep_k(RIG_CALL_MS, fn(ex : effect::Exit[Unit]) -> Unit {
+        match ex {
+          effect::Exit::Succeeded(_) => end(Err((protocol::CoreError::{ code: "timeout", message: i18n::tr(self.lang, "core-logic.mesh.timed_out") }, 0)))
+          _ => ()
+        }
+        dk(effect::Exit::Succeeded(()))
+      })
+    }))
+    (tr.request_k)(method, path, headers, bytes, fn(ex : effect::Exit[HttpReply]) -> Unit {
+      if !stands() {
+        end(Err((self.gate_err(), 0)))
+      } else {
+        match ex {
+          effect::Exit::Succeeded(reply) => end(self.rig_answer_of(reply))
+          effect::Exit::Failed(e) => end(Err((protocol::CoreError::{ code: "offline", message: effect_error_text(e) }, 0)))
+          effect::Exit::Interrupted => end(Err((protocol::CoreError::{ code: "offline", message: "interrupted" }, 0)))
+        }
+      }
+      fk(effect::Exit::Succeeded(()))
+    })
+  })
+}
+
+/// A station's answer as `requests.call` reads it: a 2xx's JSON (a 204 or 205 with none, `{}`; any other 2xx that is
+/// no JSON, `bad_response`), else its refusal (`httpError`) with its status.
+fn ClientCore::rig_answer_of(self : ClientCore, reply : HttpReply) -> Result[base_codec::Json, (protocol::CoreError, Int)] {
+  let status = reply.status
+  if status < 200 || status >= 300 {
+    return Err((station_http_error(self.lang, status, reply.body), status))
+  }
+  let bad = protocol::CoreError::{ code: "bad_response", message: i18n::tr(self.lang, "station.core.invalidReply") }
+  if reply.body.length() == 0 {
+    return if status == 204 || status == 205 { Ok(base_codec::json_obj([])) } else { Err((bad, status)) }
+  }
+  match base_codec::json_parse(bytes_to_str(reply.body)) {
+    base_codec::JsonParseResult::Ok(j) => Ok(j)
+    base_codec::JsonParseResult::Err(_) => if status == 204 || status == 205 { Ok(base_codec::json_obj([])) } else { Err((bad, status)) }
   }
 }
 
@@ -300,7 +409,6 @@ fn ClientCore::rig_via_k(
       return
     }
     done[0] = true
-    self.lock_wait_over(wait)
     // (its timers let go, and with them what they hold of this wait)
     for i in 0..<timers.length() {
       match timers[i] {
@@ -309,6 +417,7 @@ fn ClientCore::rig_via_k(
       }
       timers[i] = None
     }
+    // (what it was asked under gone: nothing of it said of the stations, whose silence is another account's word)
     match self.rig_fence_err(f) {
       Some(e) => {
         k(Err((e, 0)))
@@ -316,6 +425,7 @@ fn ClientCore::rig_via_k(
       }
       None => ()
     }
+    self.lock_wait_over(wait)
     for i in 0..<got.length() {
       match got[i] {
         Some(Ok(said)) => {
@@ -351,27 +461,53 @@ fn ClientCore::rig_via_k(
       })
     }))
   }
+  // (what came is taken in the order it came, once every station was asked: one refused before it went holds back
+  // none of the others)
+  let asking = [true]
+  let early : Array[Int] = []
+  let take = fn(at : Int) -> Unit {
+    if done[0] {
+      return
+    }
+    let heard = match got[at] {
+      Some(Ok(_)) => true
+      Some(Err((_, status))) => status > 0
+      None => false
+    }
+    let over = self.lock_wait_came(wait, at, heard)
+    match got[at] {
+      Some(Ok(_)) => finish()
+      _ => if over { finish() } else { after(LOCK_OTHERS_MS, 0, "rig-via-others") }
+    }
+  }
   after(LOCK_TAKEN_MS, 1, "rig-via-taken")
+  // (each asked only while what it was asked under stands; one still going when the wait ended goes on, as
+  // `answersOf`'s asks do, so its answer says the station is not silent)
+  let may = fn() -> Bool { self.rig_fence_err(f).is_none() }
   for i in 0..<stations.length() {
     let at = i
-    if done[0] {
-      break
-    }
     self.rig_call_k(stations[i], method, path, body, label, fn(r : Result[base_codec::Json, (protocol::CoreError, Int)]) -> Unit {
-      if done[0] || got[at].is_some() {
+      if got[at].is_some() {
         return
       }
       got[at] = Some(r)
-      let heard = match r {
-        Ok(_) => true
-        Err((_, status)) => status > 0
+      if done[0] {
+        // (an answer after the wait: the station is not silent, where what it was asked under stands)
+        let heard = match r {
+          Ok(_) => true
+          Err((_, status)) => status > 0
+        }
+        if heard && self.rig_fence_err(f).is_none() {
+          self.lock_writes.silent.remove(stations[at])
+        }
+        return
       }
-      let over = self.lock_wait_came(wait, at, heard)
-      match r {
-        Ok(_) => finish()
-        Err(_) => if over { finish() } else { after(LOCK_OTHERS_MS, 0, "rig-via-others") }
-      }
-    })
+      if asking[0] { early.push(at) } else { take(at) }
+    }, may=may)
+  }
+  asking[0] = false
+  for i in 0..<early.length() {
+    take(early[i])
   }
 }
 
@@ -535,7 +671,7 @@ fn ClientCore::rig_device_k(self : ClientCore, ws : String, rig : String, device
       Err(e) => k(Err((e, 0)))
       Ok(signed) => {
         let body = base_codec::json_obj([("signed", signed), ("chain", self.rig_chain())])
-        self.rig_via_k(f, "POST", "/rigs/" + rig + "/devices", body, "rig-device", fn(r : Result[base_codec::Json, (protocol::CoreError, Int)]) -> Unit {
+        self.rig_via_k(f, "POST", "/rigs/" + present::encode_uri_component(rig) + "/devices", body, "rig-device", fn(r : Result[base_codec::Json, (protocol::CoreError, Int)]) -> Unit {
           match r {
             Err(e) => k(Err(e))
             Ok(_) => {
@@ -628,7 +764,7 @@ fn ClientCore::call_rig(self : ClientCore, id : Int64, name : String, params : b
         Some(e) => return refused(e)
         None => ()
       }
-      self.rig_via_k(f, "GET", "/rigs/" + rig + "/log?limit=100", base_codec::json_null(), "rig-log", later)
+      self.rig_via_k(f, "GET", "/rigs/" + present::encode_uri_component(rig) + "/log?limit=100", base_codec::json_null(), "rig-log", later)
       None
     }
     _ => refused(protocol::CoreError::{ code: "unknown_call", message: name })
@@ -636,19 +772,19 @@ fn ClientCore::call_rig(self : ClientCore, id : Int64, name : String, params : b
 }
 
 /// `rigs.join`: a rig of this person's added to another workspace (tasks-only), signed with this device's key on
-/// their own lock (`JoinBody`) and carried to the rig by a station of `source`; what it answered, or its refusal
-/// with its status (for `joinError`).
+/// their own lock (`JoinBody`) and carried to the rig by a station of its home workspace (`f.ws`), every step only
+/// while `f` stands, the workspace joined among it (`rig_fence_with`); what it answered, or its refusal with its
+/// status (for `joinError`).
 fn ClientCore::rig_join_k(
   self : ClientCore,
-  source : String,
+  f : RigFence,
   rig : String,
   target : String,
   token : String,
   lock : Option[String],
   k : (Result[base_codec::Json, (protocol::CoreError, Int)]) -> Unit,
 ) -> Unit {
-  let f = self.rig_fence(source)
-  let (_, rname) = match self.rig_mine(source, rig) {
+  let (_, rname) = match self.rig_mine(f.ws, rig) {
     Ok(m) => m
     Err(e) => {
       k(Err((e, 0)))
@@ -670,13 +806,8 @@ fn ClientCore::rig_join_k(
     match s {
       Err(e) => k(Err((e, 0)))
       Ok(signed) => {
-        // (the workspace joined confirmed again while the person was asked: nothing sent)
-        if self.membership.has_pending_auth_confirm(target) {
-          k(Err((ClientCore::pending_confirm_err(), 0)))
-          return
-        }
         let body = base_codec::json_obj([("signed", signed), ("chain", self.rig_chain())])
-        self.rig_via_k(f, "POST", "/rigs/" + rig + "/join", body, "rig-join", k)
+        self.rig_via_k(f, "POST", "/rigs/" + present::encode_uri_component(rig) + "/join", body, "rig-join", k)
       }
     }
   })
