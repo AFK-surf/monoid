@@ -758,9 +758,11 @@ pub fn loopback_page(url : String) -> Bool {
 }
 
 /// Where a provider's page `url` comes back to, when that is the command's own start page `start` (`loopback_page`):
-/// its port, and its state where the start page names one (an earlier login's page, or another port's, is not).
+/// its port, and its state where the start page names one (an earlier login's page, or another port's, is not). Only a
+/// page a person's device opens (`device_page`): one it cannot (http, or on a loopback host) is no step of theirs, and
+/// the start page is what there is to open (in the station's browser).
 pub fn back_to(url : String, start : String) -> Option[Loopback] {
-  if loopback_page(url) {
+  if !device_page(Some(url)) {
     return None
   }
   let page = match parse_url_simple(start) {

@@ -329,6 +329,20 @@ test "logins: a page it opens on this machine's loopback (rclone's start page) i
   t_assert(t_step_of(plain) == "open", "plain: a page to open")
   t_assert(t_opt_str(plain.url, Some(local)), "plain: its own page")
   t_assert(plain.loopback is None, "plain: no loopback")
+  // A provider's page no device opens (http, on a host of the station's network) coming back to it, printed or opened
+  // before: no step of the person's; its start page is what there is to open.
+  let lan = "http://idp.lan/?redirect_uri=http%3A%2F%2F127.0.0.1%3A53682%2F&state=S7aTe"
+  let lan_printed = LoginRun::new("login-rclone-lan", ["rclone", "config", "create", "gdrive", "drive"], 1000L)
+  lan_printed.set_opened_text(local + "\n")
+  lan_printed.output("Visit " + lan + "\r\n")
+  t_assert(t_step_of(lan_printed) == "open", "lan printed: a page to open")
+  t_assert(t_opt_str(lan_printed.url, Some(local)), "lan printed: its own page")
+  t_assert(lan_printed.loopback is None, "lan printed: no loopback")
+  let lan_opened = LoginRun::new("login-rclone-lan-opened", ["rclone", "config", "create", "gdrive", "drive"], 1000L)
+  lan_opened.set_opened_text(lan + "\n" + local + "\n")
+  t_assert(t_step_of(lan_opened) == "open", "lan opened: a page to open")
+  t_assert(t_opt_str(lan_opened.url, Some(local)), "lan opened: its own page")
+  t_assert(lan_opened.loopback is None, "lan opened: no loopback")
   // Claude Code's (its loopback page opened, its paste-a-code page printed) as before.
   let claude_page = "https://claude.ai/oauth/authorize?code=true&client_id=c&response_type=code&redirect_uri=http%3A%2F%2Flocalhost%3A54545%2Fcallback&state=st4"
   let pasted = "https://claude.ai/oauth/authorize?code=true&client_id=c&response_type=code&redirect_uri=https%3A%2F%2Fconsole.anthropic.com%2Foauth%2Fcode%2Fcallback&state=st4"
@@ -347,6 +361,17 @@ test "logins: a page on this machine's loopback is told from a provider's page t
   t_assert(!loopback_page("http://localhost/"), "no port named")
   t_assert(!loopback_page("https://accounts.google.com/o/oauth2/auth?redirect_uri=http%3A%2F%2F127.0.0.1%3A53682%2F"), "a provider's page")
   t_assert(!loopback_page("not a page"), "not a page")
+  // Only a page a person's device opens comes back to its start page: never an http one, nor one on a loopback host.
+  let start = "http://127.0.0.1:53682/auth?state=S"
+  let to = fn(page : String) -> String { page + "?redirect_uri=http%3A%2F%2F127.0.0.1%3A53682%2F&state=S" }
+  match back_to(to("https://accounts.google.com/o/oauth2/auth"), start) {
+    Some(b) => t_assert(b.host == "127.0.0.1" && b.port == 53682 && b.path == "/" && t_opt_str(b.state, Some("S")), "a provider's page comes back to it")
+    None => t_assert(false, "a provider's page comes back to it")
+  }
+  t_assert(back_to(to("http://idp.lan/"), start) is None, "an http page on the station's network")
+  t_assert(back_to(to("http://accounts.example.com/auth"), start) is None, "an http page")
+  t_assert(back_to(to("https://localhost:8443/auth"), start) is None, "an https page on the loopback")
+  t_assert(back_to(to("http://127.0.0.1:53682/next"), start) is None, "its own loopback")
 }
 
 test "logins: the agent's screen hides a page up to the next space, the quotes, <>, backticks or sentence's punctuation it ends in kept" {

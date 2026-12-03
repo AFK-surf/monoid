@@ -185,10 +185,12 @@ export function loopbackPage(url: string): boolean {
 }
 
 /// Where a provider's page `url` comes back to, when that is the command's own start page `start` (`loopbackPage`):
-/// its port, and its state where the start page names one (an earlier login's page, or another port's, is not).
+/// its port, and its state where the start page names one (an earlier login's page, or another port's, is not). Only a
+/// page a person's device opens (`devicePage`): one it cannot (http, or on a loopback host) is no step of theirs, and
+/// the start page is what there is to open (in the station's browser).
 export function backTo(url: string, start: string): Loopback | null {
   const page = parsed(start);
-  const back = loopbackPage(url) ? null : loopbackOf(url);
+  const back = devicePage(url) ? loopbackOf(url) : null;
   if (page === null || back === null || back.port !== Number(page.port)) return null;
   const state = page.searchParams.get("state");
   return state === null || back.state === state ? back : null;

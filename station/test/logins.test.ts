@@ -12,7 +12,7 @@ import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { type Again, Logins, type Login, Refused, slackPage } from "../src/logins/index.ts";
 import type { Callback } from "../src/logins/relay.ts";
-import { asksEnter, commandWords, deviceCodeIn, deviceUrls, devicePage, loopbackOf, loopbackPage, plainText, programOf, prompts, saysDone, storesSecret, unwrapped, urlsIn, urlsMarked } from "../src/ops/command-output.ts";
+import { asksEnter, backTo, commandWords, deviceCodeIn, deviceUrls, devicePage, loopbackOf, loopbackPage, plainText, programOf, prompts, saysDone, storesSecret, unwrapped, urlsIn, urlsMarked } from "../src/ops/command-output.ts";
 import { COLS, LoginRun, QUIET_MS, STALL_MS, TIMEOUT_MS } from "../src/logins/run.ts";
 import { Fibers } from "../src/ops/fibers.ts";
 import { routes } from "../src/api/routes/logins.ts";
@@ -295,6 +295,11 @@ test("a page it opens on this machine's loopback (rclone's start page) is its ow
     // to rclone there), never a loopback one the person's device would open, nor one to paste a code back from.
     const plain = `NOTICE: If your browser doesn't open automatically go to the following link: ${local}\r\nNOTICE: Log in and authorize rclone for access\r\nNOTICE: Waiting for code...\r\n`;
     assert.deepEqual(await read("plain", [local], plain), { step: "open", url: local, loopback: null, paste: false });
+    // A provider's page no device opens (http, on a host of the station's network) coming back to it, printed or opened
+    // before: no step of the person's (their device could not open it); its start page is what there is to open.
+    const lan = "http://idp.lan/?redirect_uri=http%3A%2F%2F127.0.0.1%3A53682%2F&state=S7aTe";
+    assert.deepEqual(await read("lan", [local], `Visit ${lan}\r\n`), { step: "open", url: local, loopback: null, paste: false });
+    assert.deepEqual(await read("lan-opened", [lan, local], "Waiting for code...\r\n"), { step: "open", url: local, loopback: null, paste: false });
     // A command run after another: the earlier one's page (another port, another state) is not this start page's.
     const old = googleWith(8085, "OLD");
     const fresh = "http://127.0.0.1:53682/auth?state=NEW";
@@ -329,6 +334,11 @@ test("a page on this machine's loopback is told from a provider's page that come
   assert.deepEqual(["https://localhost/start", "https://localhost:443/start", "https://[::1]:8443/", "http://login.example.com/", "https://accounts.google.com/x"].map((u) => devicePage(u)), [false, false, false, false, true]);
   assert.equal(loopbackPage("https://accounts.google.com/o/oauth2/auth?redirect_uri=http%3A%2F%2F127.0.0.1%3A53682%2F"), false);
   assert.equal(loopbackPage("not a page"), false);
+  // Only a page a person's device opens comes back to its start page: never an http one, nor one on a loopback host.
+  const start = "http://127.0.0.1:53682/auth?state=S";
+  const to = (page: string) => `${page}?redirect_uri=http%3A%2F%2F127.0.0.1%3A53682%2F&state=S`;
+  assert.deepEqual(backTo(to("https://accounts.google.com/o/oauth2/auth"), start), { host: "127.0.0.1", port: 53682, path: "/", state: "S", post: false });
+  assert.deepEqual(["http://idp.lan/", "http://accounts.example.com/auth", "https://localhost:8443/auth", "http://127.0.0.1:53682/next"].map((u) => backTo(to(u), start)), [null, null, null, null]);
 });
 
 const skipped = WINDOWS && "logins run in a pseudo-terminal: script is Unix's";
