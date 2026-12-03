@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [c2bb36554](https://github.com/AFK-surf/monoid/commit/c2bb36554c610912cd993c15bf4f2a0ea049feba) fix(ui): keep button content centered during label | 0 | 0 | 0 | 31.96 |  | 36.13 | 73.18 | 124.85 | 117.01 |
 | [6decdfa6d](https://github.com/AFK-surf/monoid/commit/6decdfa6db375da093cc7926e3b029ab8cb7b4cd) feat(ui,mbui): float the touch attach parts with n | 0 | 0 | 0 | 31.96 |  | 36.13 | 73.18 | 124.85 | 117.01 |
 | [61d192168](https://github.com/AFK-surf/monoid/commit/61d1921680b1b00ccf200121598c2ff0c2efb915) fix(pion/station-host): prevent Group dial watchdo | 0 | 0 | 0 | 31.96 |  | 36.13 | 73.18 | 124.85 | 117.01 |
 | [7f152a8e5](https://github.com/AFK-surf/monoid/commit/7f152a8e5eb557c3fcc972f315b7e49e9d3ddd47) fix(mbui): support zooming and 2D panning in PDF p | 0 | 0 | 0 | 31.96 |  | 36.13 | 73.18 | 124.85 | 117.01 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [cd9141c23](https://github.com/AFK-surf/monoid/commit/cd9141c23b036df7627f56448cd868818a246c5a) feat(pion/station-host): add Phone reverse ADB tun | 0 | 0 | 0 | 31.89 |  | 36.04 | 72.77 | 124.83 | 120.4 |
 | [e49c791ad](https://github.com/AFK-surf/monoid/commit/e49c791ad041f95eb7008c7a4ab7d892de8e9a59) feat(pion-station-main): compress admin door answe | 0 | 0 | 0 | 31.89 |  | 36.04 | 72.77 | 124.83 | 120.4 |
 | [62b162876](https://github.com/AFK-surf/monoid/commit/62b162876253315fc41e15ff01ccb6556404704d) chore(pion-ui): pin invar@c7db5749f0 + pion@1e29d9 | 0 | 0 | 0 | 31.89 |  | 36.04 | 72.77 | 124.83 | 120.4 |
-| [4dcf83663](https://github.com/AFK-surf/monoid/commit/4dcf83663a4d8cfffc5c43b4320efd6648172c93) perf(core): sync only first history layer off focu | 0 | 0 | 0 | 31.89 |  | 36.04 | 72.77 | 121 | 141.04 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [c2bb36554](https://github.com/AFK-surf/monoid/commit/c2bb36554c610912cd993c15bf4f2a0ea049feba) fix(ui): keep button content centered during label | 0.62 | 0.82 | 3.17 | 4.17 | 7.74 | 2.34 | 6.54 | 59.62 |
 | [6decdfa6d](https://github.com/AFK-surf/monoid/commit/6decdfa6db375da093cc7926e3b029ab8cb7b4cd) feat(ui,mbui): float the touch attach parts with n | 0.62 | 0.82 | 3.17 | 4.17 | 7.74 | 2.34 | 6.54 | 59.08 |
 | [61d192168](https://github.com/AFK-surf/monoid/commit/61d1921680b1b00ccf200121598c2ff0c2efb915) fix(pion/station-host): prevent Group dial watchdo | 0.62 | 0.82 | 3.17 | 4.17 | 7.74 | 2.34 | 6.54 | 60.25 |
 | [7f152a8e5](https://github.com/AFK-surf/monoid/commit/7f152a8e5eb557c3fcc972f315b7e49e9d3ddd47) fix(mbui): support zooming and 2D panning in PDF p | 0.62 | 0.82 | 3.17 | 4.17 | 7.74 | 2.34 | 6.54 | 59.15 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [cd9141c23](https://github.com/AFK-surf/monoid/commit/cd9141c23b036df7627f56448cd868818a246c5a) feat(pion/station-host): add Phone reverse ADB tun | 0.62 | 0.82 | 3.15 | 4.16 | 7.71 | 2.33 | 6.51 | 59 |
 | [e49c791ad](https://github.com/AFK-surf/monoid/commit/e49c791ad041f95eb7008c7a4ab7d892de8e9a59) feat(pion-station-main): compress admin door answe | 0.62 | 0.82 | 3.15 | 4.16 | 7.71 | 2.33 | 6.51 | 59.05 |
 | [62b162876](https://github.com/AFK-surf/monoid/commit/62b162876253315fc41e15ff01ccb6556404704d) chore(pion-ui): pin invar@c7db5749f0 + pion@1e29d9 | 0.62 | 0.82 | 3.15 | 4.16 | 7.71 | 2.33 | 6.51 | 58.89 |
-| [4dcf83663](https://github.com/AFK-surf/monoid/commit/4dcf83663a4d8cfffc5c43b4320efd6648172c93) perf(core): sync only first history layer off focu | 0.62 | 0.82 | 3.15 | 4.16 | 7.71 | 2.33 | 6.51 | 68.75 |
