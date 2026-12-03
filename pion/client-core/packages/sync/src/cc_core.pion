@@ -332,7 +332,7 @@ pub fn ClientCore::new(
     station_cards: StationCardsState::new(),
     device_pages: DevicePages::new(),
     browse_held: present::BrowseHeld::new(),
-    client_reports: ClientReports::new(),
+    client_reports: ClientReports::new(rt.now()),
     transcripts: TranscriptState::new(),
     jobs_kept: JobsKeptState::new(),
     history: HistoryState::new(),

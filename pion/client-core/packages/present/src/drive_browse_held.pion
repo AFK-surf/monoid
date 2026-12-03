@@ -87,11 +87,11 @@ pub fn BrowseHeld::clear(self : BrowseHeld) -> Unit {
 
 /// What is held of `stations` let go of (their workspace gone): their folders' trees, widths and what was last opened,
 /// and what is chosen in a place last at one of them.
-pub fn BrowseHeld::forget_stations(self : BrowseHeld, stations : Array[String]) -> Unit {
+pub fn BrowseHeld::forget_stations(self : BrowseHeld, gone_station : (String) -> Bool) -> Unit {
   for kept in [self.trees, self.widths, self.opened] {
     for k in kept.order.copy() {
       let parts = k.split("\n")
-      if parts.length() > 1 && stations.contains(parts[1]) {
+      if parts.length() > 1 && gone_station(parts[1]) {
         kept.drop_key(k)
       }
     }
@@ -99,7 +99,7 @@ pub fn BrowseHeld::forget_stations(self : BrowseHeld, stations : Array[String]) 
   let gone : Array[String] = []
   for place in self.live_places() {
     match self.places.get(place) {
-      Some(h) => if stations.contains(h.station) { gone.push(place) }
+      Some(h) => if gone_station(h.station) { gone.push(place) }
       None => ()
     }
   }

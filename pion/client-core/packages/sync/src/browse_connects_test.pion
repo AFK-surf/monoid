@@ -220,6 +220,7 @@ test "4H-16a station.poster: of its station once, kept and answered of the devic
   st1.answer("GET", "/sessions/s1/poster?name=other.mp4", 200, "JPEG2")
   let _ = rt.run_ready()
   ch_must(!bc_s(ch_later(core, 5)).contains("\"ok\""), "not the next account's")
+  ch_must(core.kept_file(ch_st("st1"), "s1", "other.mp4", "poster").is_none(), "nothing of it kept under the next account")
   let (code, _) = ch_refused(core, 6, "station.poster", "{\"station\":\"" + ch_st("st1") + "\"}")
   ch_must(code == "invalid_params", "its key said: " + code)
 }
@@ -253,4 +254,60 @@ test "4H-16a ops of 4H-16a: a read goes once over the station, a write queued, a
     Some(f) => ch_must(bc_s(f).contains("bad_params") && bc_s(f).contains("origin"), "no origin: " + bc_s(f))
     None => panic("copies.handoff not refused")
   }
+}
+
+test "4H-16a composer.picture: its key and id said; a picture kept here answered; asked under one account, answered under another refused" {
+  let rt = effect::Runtime::new()
+  let st1 = ChStation::new()
+  let core = bc_core(rt, st1)
+  let kept = KeptSim::new(rt)
+  core.drive_kept = kept.drive_kept(rt)
+  let st = ch_st("st1")
+  let key = st + ":c-1"
+  // its station down: the file waits, kept whole here
+  core.note_station_link(st, ConnectionState::Reconnecting(1000))
+  let _ = cs_add(core, 1, key, st, "f1", "PNGBYTES")
+  let _ = rt.run_ready()
+  // (kept as a picture: this core is handed no file's type, so one is put here as a host would say it)
+  core.drive_kept.forget_k(outbox_kept_id("f1"), fn() -> Unit {
+    core.drive_kept.keep_k(outbox_kept_id("f1"), "outbox", 0L, 8L, "image/png", 0L, "PNGBYTES".to_bytes(), fn() -> Unit { () })
+  })
+  let _ = rt.run_ready()
+  let (code, msg) = ch_refused(core, 2, "composer.picture", "{\"key\":\"" + key + "\"}")
+  ch_must(code == "invalid_params" && msg.contains("id"), "its id said: " + msg)
+  let (code2, _) = ch_refused(core, 3, "composer.picture", "{\"key\":\"\",\"id\":\"f1\"}")
+  // (a key naming no chat stops at the composer's own gate first, as every composer call does)
+  ch_must(code2 == "access_revoked" || code2 == "invalid_params", "its key said: " + code2)
+  kept.hold_gets = true
+  ch_must(ch_call(core, 4, "composer.picture", "{\"key\":\"" + key + "\",\"id\":\"f1\"}").is_none(), "read later")
+  kept.hold_gets = false
+  for g in kept.held_gets.copy() {
+    g()
+  }
+  kept.held_gets.clear()
+  let _ = rt.run_ready()
+  let got4 = bc_s(ch_later(core, 4))
+  ch_must(got4.contains("\"ok\":{\"type\":\"image/png\"}"), "the picture kept here: " + got4 + " " + kept.parts_of(outbox_kept_id("f1")).length().to_string())
+  // asked under one account, its read landing under another: refused, nothing answered of it
+  kept.hold_gets = true
+  ch_must(ch_call(core, 5, "composer.picture", "{\"key\":\"" + key + "\",\"id\":\"f1\"}").is_none(), "read later")
+  core.account_epoch = core.account_epoch + 1L
+  kept.hold_gets = false
+  for g in kept.held_gets.copy() {
+    g()
+  }
+  let _ = rt.run_ready()
+  let late = bc_s(ch_later(core, 5))
+  ch_must(late.contains("\"error\"") && !late.contains("image/png"), "refused under the next account: " + late)
+}
+
+test "4H-16a client.metric: a first page says how long after the core's first step it was shown" {
+  let rt = effect::Runtime::new()
+  rt.advance(700)
+  let st1 = ChStation::new()
+  let core = bc_core(rt, st1)
+  rt.advance(1500)
+  let _ = ch_call(core, 1, "client.metric", "{\"kind\":\"first_page\",\"duration_ms\":40.4,\"attrs\":{\"first\":\"chats\"}}")
+  let spans = bc_s(base_codec::json_arr(core.take_client_spans()))
+  ch_must(spans.contains("\"name\":\"app.first_page\"") && spans.contains("\"stillfail.duration_ms\":40") && spans.contains("\"stillfail.first\":\"chats\"") && spans.contains("\"stillfail.since_core_ms\":1500"), "since the core: " + spans)
 }

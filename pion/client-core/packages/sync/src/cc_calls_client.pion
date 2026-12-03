@@ -22,10 +22,12 @@ struct ClientReports {
   reported : Map[String, Int64]
   mut bar_switches : Int
   spans : Array[base_codec::Json]
+  /// When this core took its first step (`inner.startedAt`): a first page says how long after it it was shown.
+  started_at : Int64
 }
 
-fn ClientReports::new() -> ClientReports {
-  ClientReports::{ on: None, reported: Map::new(), bar_switches: 0, spans: [] }
+fn ClientReports::new(started_at : Int64) -> ClientReports {
+  ClientReports::{ on: None, reported: Map::new(), bar_switches: 0, spans: [], started_at }
 }
 
 fn ClientCore::client_span(self : ClientCore, name : String, attrs : Array[(String, base_codec::Json)]) -> Unit {
@@ -148,7 +150,10 @@ fn ClientCore::call_client_metric(self : ClientCore, id : Int64, params : base_c
       self.client_span("bar.switch", with_attrs([("stillfail.duration_ms", rounded)]))
     }
   } else if kind == "first_page" {
-    self.client_span("app.first_page", with_attrs([("stillfail.duration_ms", rounded)]))
+    // (from the core's own first step to now, `stillfail.since_core_ms`, after the page's own attributes)
+    let attrs_now = with_attrs([("stillfail.duration_ms", rounded)])
+    attrs_now.push(("stillfail.since_core_ms", base_codec::json_int64(self.rt.now() - self.client_reports.started_at)))
+    self.client_span("app.first_page", attrs_now)
   } else if count("stalls") > 0.0 || count("hangs") >= 3.0 {
     self.client_span("ui.hang_summary", with_attrs([("stillfail.duration_ms", rounded)]))
   }
@@ -192,7 +197,10 @@ fn ClientCore::call_station_poster(self : ClientCore, id : Int64, params : base_
       Err(f) => protocol::CoreEvent::Err(id, f.error)
       Ok(reply) =>
       if reply.status == 200 {
-        self.keep_file(st, key, name, "poster", "image/jpeg", file_base64(reply.body))
+        // (kept only while what it was asked under stands: never another account's, nor a station's no longer read)
+        if self.file_fence_holds(epoch, gen, st) {
+          self.keep_file(st, key, name, "poster", "image/jpeg", file_base64(reply.body))
+        }
         protocol::CoreEvent::Ok(id, base_codec::json_obj([("type", base_codec::json_str("image/jpeg"))]), Some(reply.body))
       } else if reply.status == 404 {
         protocol::CoreEvent::Ok(id, base_codec::Json::Null, None)
@@ -212,14 +220,16 @@ fn ClientCore::call_station_poster(self : ClientCore, id : Int64, params : base_
 /// `composer.picture {key, id}`: a draft's picture as this device keeps it (the one sent, else the one going up), its
 /// bytes beside; null of one pasted or a link, of one not an image, or of one not in the draft.
 fn ClientCore::call_composer_picture(self : ClientCore, id : Int64, params : base_codec::Json) -> Option[protocol::CoreEvent] {
-  let key = match base_codec::json_get(params, "key") {
-    Some(base_codec::Json::Str(k)) => k
-    _ => ""
+  // (`composer.ts` `str`: each a string not empty, else said missing)
+  let need = fn(k : String) -> Result[String, protocol::CoreError] {
+    match base_codec::json_get(params, k) {
+      Some(base_codec::Json::Str(s)) => if s != "" { return Ok(s) }
+      _ => ()
+    }
+    Err(invalid_params(i18n::tr(self.lang, "core-misc.params.missing", [("field", k)])))
   }
-  let fid = match base_codec::json_get(params, "id") {
-    Some(base_codec::Json::Str(f)) => f
-    _ => ""
-  }
+  let key = match need("key") { Ok(k) => k; Err(e) => return client_params_err(id, e) }
+  let fid = match need("id") { Ok(f) => f; Err(e) => return client_params_err(id, e) }
   let none = Some(protocol::CoreEvent::Ok(id, base_codec::Json::Null, None))
   // (a board draft's written on another device is its station's: not kept here, so none)
   let f = match self.composers.draft_file(key, fid) {
@@ -234,6 +244,21 @@ fn ClientCore::call_composer_picture(self : ClientCore, id : Int64, params : bas
     Some(d) => match base_codec::json_get(d, "path") { Some(base_codec::Json::Str(s)) => s; _ => "" }
     None => ""
   }
+  // (each step taken only while the account it was asked under, and the draft's station's reading, stand)
+  let epoch = self.account_epoch
+  let of_station = station != "" && !key.starts_with("new:")
+  let gen = if of_station { self.station_gen(station) } else { 0 }
+  let stands = fn() -> Bool {
+    if self.account_epoch != epoch {
+      self.reply_later(protocol::CoreEvent::Err(id, self.gate_err()))
+      return false
+    }
+    if of_station && !self.file_fence_holds(epoch, gen, station) {
+      self.reply_later(protocol::CoreEvent::Err(id, if self.station_is_accounts(station) { ClientCore::pending_confirm_err() } else { self.gate_err() }))
+      return false
+    }
+    true
+  }
   let answer = fn(got : Option[(KeptBytes, Int64)]) -> Unit {
     let ev = match got {
       Some((g, _)) => if g.type_.starts_with("image/") {
@@ -245,10 +270,19 @@ fn ClientCore::call_composer_picture(self : ClientCore, id : Int64, params : bas
     }
     self.reply_later(ev)
   }
-  let outbox = fn() -> Unit { self.drive_kept.held_k(outbox_kept_id(fid), 0L, FILE_ALL, answer) }
+  let outbox = fn() -> Unit {
+    self.drive_kept.held_k(outbox_kept_id(fid), 0L, FILE_ALL, fn(got : Option[(KeptBytes, Int64)]) -> Unit {
+      if stands() {
+        answer(got)
+      }
+    })
+  }
   if station != "" && path != "" {
     let parts = path.split("/")
     self.drive_kept.held_k(sent_kept_id(station, parts[parts.length() - 1]), 0L, FILE_ALL, fn(got : Option[(KeptBytes, Int64)]) -> Unit {
+      if !stands() {
+        return
+      }
       match got {
         Some(_) => answer(got)
         None => outbox()
@@ -318,4 +352,10 @@ fn ComposerManager::draft_file(self : ComposerManager, key : String, id : String
     None => ()
   }
   None
+}
+
+/// Whether a station's file read may still be taken: the account it was asked under, the station of it, read in the
+/// same authorization and not being confirmed again (`file_answer_later`'s checks).
+fn ClientCore::file_fence_holds(self : ClientCore, epoch : Int64, gen : Int, st : String) -> Bool {
+  self.account_epoch == epoch && self.station_is_accounts(st) && self.station_gen(st) == gen && self.station_read_open(st)
 }

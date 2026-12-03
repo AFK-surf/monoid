@@ -64,22 +64,22 @@ fn DriveFolders::keep(self : DriveFolders, key : String, value : base_codec::Jso
 }
 
 /// What was read of `stations`' folders let go of (their workspace gone).
-fn DriveFolders::forget_stations(self : DriveFolders, stations : Array[String]) -> Unit {
+fn DriveFolders::forget_stations(self : DriveFolders, gone_station : (String) -> Bool) -> Unit {
+  let of_gone = fn(key : String) -> Bool {
+    match base_codec::json_parse(key) {
+      base_codec::JsonParseResult::Ok(j) => match base_codec::json_get(j, "station") { Some(base_codec::Json::Str(st)) => gone_station(st); _ => false }
+      base_codec::JsonParseResult::Err(_) => false
+    }
+  }
   let gone : Array[String] = []
   for key in self.order {
-    for st in stations {
-      if key.contains("\"station\":" + base_codec::json_stringify(base_codec::json_str(st))) {
-        gone.push(key)
-        break
-      }
+    if of_gone(key) {
+      gone.push(key)
     }
   }
   for key in self.refused.keys() {
-    for st in stations {
-      if key.contains("\"station\":" + base_codec::json_stringify(base_codec::json_str(st))) {
-        gone.push(key)
-        break
-      }
+    if of_gone(key) && !gone.contains(key) {
+      gone.push(key)
     }
   }
   let kept : Array[String] = []
