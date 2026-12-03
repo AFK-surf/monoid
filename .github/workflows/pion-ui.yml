@@ -1583,7 +1583,10 @@ jobs:
             $vs = (& $vswhere -latest -products * -property installationPath | Select-Object -First 1)
             if ($vs) {
               $llvm = Join-Path $vs.Trim() "VC\Tools\Llvm\x64\bin"
-              if (Test-Path $llvm) { $paths += $llvm }
+              if (Test-Path $llvm) {
+                $paths += $llvm
+                Add-Content -Path $env:GITHUB_ENV -Value "VS_LLVM_DIR=$llvm"
+              }
             }
           }
           Add-MpPreference -ExclusionPath $paths
@@ -1750,8 +1753,12 @@ jobs:
           T0="$(date +%s)"
           # The MSVC STL of the image's Visual Studio accepts only the Clang it ships (VC/Tools/Llvm), not a newer
           # or older standalone LLVM.
-          VS="$("/c/Program Files (x86)/Microsoft Visual Studio/Installer/vswhere.exe" -latest -products '*' -property installationPath | tr -d '\r')"
-          LLVM="$(cygpath -u "$VS")/VC/Tools/Llvm/x64/bin"
+          if [ -n "${VS_LLVM_DIR:-}" ]; then
+            LLVM="$(cygpath -u "$VS_LLVM_DIR")"
+          else
+            VS="$("/c/Program Files (x86)/Microsoft Visual Studio/Installer/vswhere.exe" -latest -products '*' -property installationPath | tr -d '\r')"
+            LLVM="$(cygpath -u "$VS")/VC/Tools/Llvm/x64/bin"
+          fi
           test -x "$LLVM/clang.exe"
           export PATH="$LLVM:$PATH"
           clang --version | head -n 1
@@ -1787,8 +1794,8 @@ jobs:
             TW0="$(date +%s)"
             mkdir -p "$RUNNER_TEMP/ui-ts"
             STILLFAIL_CORE=ts sh pion/app/scripts/build-stillfail.sh windows "$RUNNER_TEMP/ui-ts/libstillfail_ui_ts_win_x64.a"
-            clang -O2 -c pion/app/packages/stillfail_host_ts/native/core_api_stub_test.c -o "$RUNNER_TEMP/ui-ts/core_api_stub.obj"
-            PION_RT_LIB= STILLFAIL_UI_LIB="$RUNNER_TEMP/ui-ts/libstillfail_ui_ts_win_x64.a" \
+            clang -O0 -c pion/app/packages/stillfail_host_ts/native/core_api_stub_test.c -o "$RUNNER_TEMP/ui-ts/core_api_stub.obj"
+            PION_RT_LIB= PION_RT_CFLAGS=-O0 STILLFAIL_UI_LIB="$RUNNER_TEMP/ui-ts/libstillfail_ui_ts_win_x64.a" \
               sh pion/app/scripts/link-stillfail-ts.sh windows "$RUNNER_TEMP/ui-ts/stillfail.exe" "$RUNNER_TEMP/ui-ts/core_api_stub.obj"
             echo "Phase STILLFAIL_UI=pion Windows UI library and link: $(( $(date +%s) - TW0 ))s"
           ) || RC_TS=$?
@@ -1880,7 +1887,10 @@ jobs:
             $vs = (& $vswhere -latest -products * -property installationPath | Select-Object -First 1)
             if ($vs) {
               $llvm = Join-Path $vs.Trim() "VC\Tools\Llvm\x64\bin"
-              if (Test-Path $llvm) { $paths += $llvm }
+              if (Test-Path $llvm) {
+                $paths += $llvm
+                Add-Content -Path $env:GITHUB_ENV -Value "VS_LLVM_DIR=$llvm"
+              }
             }
           }
           Add-MpPreference -ExclusionPath $paths
@@ -2038,8 +2048,12 @@ jobs:
           T0="$(date +%s)"
           # The MSVC STL of the image's Visual Studio accepts only the Clang it ships (VC/Tools/Llvm), not a newer
           # or older standalone LLVM: its x64 clang, named for ARM64 beside itself (where its resource headers are).
-          VS="$("/c/Program Files (x86)/Microsoft Visual Studio/Installer/vswhere.exe" -latest -products '*' -property installationPath | tr -d '\r')"
-          LLVM="$(cygpath -u "$VS")/VC/Tools/Llvm/x64/bin"
+          if [ -n "${VS_LLVM_DIR:-}" ]; then
+            LLVM="$(cygpath -u "$VS_LLVM_DIR")"
+          else
+            VS="$("/c/Program Files (x86)/Microsoft Visual Studio/Installer/vswhere.exe" -latest -products '*' -property installationPath | tr -d '\r')"
+            LLVM="$(cygpath -u "$VS")/VC/Tools/Llvm/x64/bin"
+          fi
           test -x "$LLVM/clang.exe"
           for n in clang clang++; do
             ln -f "$LLVM/clang.exe" "$LLVM/aarch64-pc-windows-msvc-$n.exe" 2>/dev/null || cp -f "$LLVM/clang.exe" "$LLVM/aarch64-pc-windows-msvc-$n.exe"
@@ -2115,7 +2129,10 @@ jobs:
             $vs = (& $vswhere -latest -products * -property installationPath | Select-Object -First 1)
             if ($vs) {
               $llvm = Join-Path $vs.Trim() "VC\Tools\Llvm\x64\bin"
-              if (Test-Path $llvm) { $paths += $llvm }
+              if (Test-Path $llvm) {
+                $paths += $llvm
+                Add-Content -Path $env:GITHUB_ENV -Value "VS_LLVM_DIR=$llvm"
+              }
             }
           }
           Add-MpPreference -ExclusionPath $paths
@@ -2273,8 +2290,12 @@ jobs:
           T0="$(date +%s)"
           # The MSVC STL of the image's Visual Studio accepts only the Clang it ships (VC/Tools/Llvm), not a newer
           # or older standalone LLVM: its x64 clang, named for ARM64 beside itself (where its resource headers are).
-          VS="$("/c/Program Files (x86)/Microsoft Visual Studio/Installer/vswhere.exe" -latest -products '*' -property installationPath | tr -d '\r')"
-          LLVM="$(cygpath -u "$VS")/VC/Tools/Llvm/x64/bin"
+          if [ -n "${VS_LLVM_DIR:-}" ]; then
+            LLVM="$(cygpath -u "$VS_LLVM_DIR")"
+          else
+            VS="$("/c/Program Files (x86)/Microsoft Visual Studio/Installer/vswhere.exe" -latest -products '*' -property installationPath | tr -d '\r')"
+            LLVM="$(cygpath -u "$VS")/VC/Tools/Llvm/x64/bin"
+          fi
           test -x "$LLVM/clang.exe"
           for n in clang clang++; do
             ln -f "$LLVM/clang.exe" "$LLVM/aarch64-pc-windows-msvc-$n.exe" 2>/dev/null || cp -f "$LLVM/clang.exe" "$LLVM/aarch64-pc-windows-msvc-$n.exe"
@@ -2290,8 +2311,8 @@ jobs:
             mkdir -p "$RUNNER_TEMP/ui-ts"
             STILLFAIL_CORE=ts timeout "$(LEFT)" sh pion/app/scripts/build-stillfail.sh windows "$RUNNER_TEMP/ui-ts/libstillfail_ui_ts_win_arm64.a"
             echo "Phase STILLFAIL_UI=pion Windows ARM64 UI library: $(( $(date +%s) - T0 ))s"
-            "$CC" -O2 -c pion/app/packages/stillfail_host_ts/native/core_api_stub_test.c -o "$RUNNER_TEMP/ui-ts/core_api_stub.obj"
-            PION_RT_LIB= STILLFAIL_UI_LIB="$RUNNER_TEMP/ui-ts/libstillfail_ui_ts_win_arm64.a" \
+            "$CC" -O0 -c pion/app/packages/stillfail_host_ts/native/core_api_stub_test.c -o "$RUNNER_TEMP/ui-ts/core_api_stub.obj"
+            PION_RT_LIB= PION_RT_CFLAGS=-O0 STILLFAIL_UI_LIB="$RUNNER_TEMP/ui-ts/libstillfail_ui_ts_win_arm64.a" \
               timeout "$(LEFT)" sh pion/app/scripts/link-stillfail-ts.sh windows "$RUNNER_TEMP/ui-ts/stillfail.exe" "$RUNNER_TEMP/ui-ts/core_api_stub.obj"
             llvm-readobj --file-headers "$RUNNER_TEMP/ui-ts/stillfail.exe" | tr -d '\r' | grep -E '^ *Machine: ' | tee "$RUNNER_TEMP/ui-ts/machine.txt"
             grep -q IMAGE_FILE_MACHINE_ARM64 "$RUNNER_TEMP/ui-ts/machine.txt"
