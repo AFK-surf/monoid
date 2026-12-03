@@ -997,3 +997,38 @@ test "zoomed, a finger moved across moves the pages by what it moved past the sl
   t.touch(2, 182.0, 500.0)
   t.draw()
 }
+
+///|
+test "a pinch let go keeps where its fingers were let go: 100 apart, moved to 150, lifted at 170 is 1.7 times" {
+  for platform in [1, 2] {
+    let (t, _, _, _, w, _) = pdf_marks_tester(platform~)
+    let t0 = t.time()
+    for i, e in [(0, 17, 145.0), (0, 18, 245.0), (1, 18, 295.0), (2, 18, 315.0), (2, 17, 145.0)] {
+      t.touch_raw(e.0, e.1, e.2, 400.0, t0 + @ui.input_step_ms * i.to_double())
+      t.draw()
+    }
+    let k = t.drawn_images()[0][2] / w
+    assert_true((k - 1.7).abs() < 0.01, msg="platform \{platform}: \{k} times")
+  }
+}
+
+///|
+test "a second finger beside the pages, on the notes, pinches nothing: the first on a page or the list scrolled by it" {
+  for moved in [false, true] {
+    let (t, _, x, y, w, h) = pdf_marks_tester(w=1280.0)
+    pdf_note_made(t, x, y, w, h, said="note")
+    t.draw()
+    let p = t.drawn_images()[0]
+    let t0 = t.time()
+    let steps = if moved {
+      [(0, 17, 600.0, 400.0), (1, 17, 600.0, 360.0), (1, 17, 600.0, 330.0), (0, 18, 1100.0, 330.0), (1, 18, 1200.0, 330.0), (2, 18, 1200.0, 330.0), (2, 17, 600.0, 330.0)]
+    } else {
+      [(0, 17, 600.0, 400.0), (0, 18, 1100.0, 400.0), (1, 18, 1200.0, 400.0), (2, 18, 1200.0, 400.0), (2, 17, 600.0, 400.0)]
+    }
+    for i, e in steps {
+      t.touch_raw(e.0, e.1, e.2, e.3, t0 + @ui.input_step_ms * i.to_double())
+      t.draw()
+    }
+    assert_eq(t.drawn_images()[0][2], p[2], msg="moved first \{moved}")
+  }
+}

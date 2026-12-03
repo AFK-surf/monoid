@@ -65,8 +65,14 @@ fn Scroll::zoom_claims(self : Scroll, dx : Double, dy : Double, slop : Double) -
 /// pinch's), the list kept where its fingers are and moved by none of it. One finger across told as it goes (the move
 /// that took it over past the `slop` alone, as the list's own first one is); let go, how fast across since it was
 /// alone.
-fn Scroll::zoom_hand(self : Scroll, d : Drag, first : Bool, slop : Double) -> Bool {
+fn Scroll::zoom_hand(self : Scroll, d : Drag, tree : Tree, slop : Double) -> Bool {
   guard scroll_zooms.get(self.serial) is Some(z) else { return false }
+  let first = tree.downs.length() <= 1
+  // (a finger down beside the list, on what is not its (a page's notes), is none of its: not paired, nor moving it,
+  // the hold's first let go before it too)
+  if !z.fingers.contains(d.finger) && d.kind != Off && !(d.kind == Down && (first || tree.on_list(d.wx, d.wy, self.serial))) {
+    return true
+  }
   let pinch = fn(kind : DragIs) {
     guard z.pair is Some((a, b)) && z.fingers.get(a) is Some((ax, ay)) && z.fingers.get(b) is Some((bx, by)) else {
       return
@@ -197,6 +203,8 @@ fn Tree::zoom_hand(self : Tree, id : NodeId, finger : Int, x : Double, y : Doubl
     at = self.nodes[at].parent
   }
   guard to is Some(list) else { return false }
+  // (the second finger on what that list holds too: one on what is beside it, as a page's notes are, pinches nothing)
+  guard self.scrolls_at.get(list.at) is Some(sc) && self.on_list(x, y, sc.serial) else { return false }
   let first = self.downs[0]
   // (where the first is: its last event's place)
   let (fx, fy) = match self.held_tracks.get(first) {
@@ -253,4 +261,22 @@ fn Tree::handed_to(self : Tree, id : NodeId) -> NodeId {
     Some(Some(z)) if z.handed == Some(id) => h
     _ => id
   }
+}
+
+///|
+/// Whether a finger at (x, y) in the window is on what the list of scroll `serial` holds (Tree::target_at: what a press
+/// there is for, it or held by it).
+fn Tree::on_list(self : Tree, x : Double, y : Double, serial : Int) -> Bool {
+  let mut at = match self.target_at(x, y) {
+    Pressed(n) | Dragged(n) | Hosted(n) | TopRow(n) => n.at
+    Nothing => -1
+  }
+  while at >= 0 && at < self.nodes.length() {
+    match self.scrolls_at.get(at) {
+      Some(s) if s.serial == serial => return true
+      _ => ()
+    }
+    at = self.nodes[at].parent
+  }
+  false
 }

@@ -436,7 +436,8 @@ fn pdf_stage_node(parent : @view.View, src : Source, vw : Viewer, width : () -> 
         let (x, y) = on_stage(wx, wy)
         match kind {
           Down => pinch.val = (x, y, apart)
-          Moved => {
+          // (let go: where it was let go, its last place, kept as a move to it is)
+          Moved | Up => {
             let (px, py, was) = pinch.val
             if was > 0.0 && apart > 0.0 {
               zoom_from((px, py), (x, y), at, fn() {
@@ -444,9 +445,9 @@ fn pdf_stage_node(parent : @view.View, src : Source, vw : Viewer, width : () -> 
                 true
               })
             }
-            pinch.val = (x, y, apart)
+            pinch.val = if kind is Up { (0.0, 0.0, 0.0) } else { (x, y, apart) }
           }
-          Up | Off => pinch.val = (0.0, 0.0, 0.0)
+          Off => pinch.val = (0.0, 0.0, 0.0)
         }
       }
     }

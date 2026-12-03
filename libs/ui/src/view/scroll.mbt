@@ -1816,7 +1816,7 @@ pub fn View::scrolls(
   }, scrolls=true, for_in?)
   // (held, its own terms: what it holds moved as far as the hand, as big as it is drawn; multiple fingers at once, the
   // last down leading it, others' moves kept without moving it, velocity tracked over cumulative driven deltas)
-  .on_drag(fn(d) { guard !s.zoom_hand(d, self.tree.downs.length() <= 1, slop()) else { return }
+  .on_drag(fn(d) { guard !s.zoom_hand(d, self.tree, slop()) else { return }
     // (where the hand is along it, in its own terms and the window's, and how fast: across, along the row)
     let (hy, hwy) = if across { (d.x, d.wx) } else { (d.y, d.wy) }
     match d.kind {
