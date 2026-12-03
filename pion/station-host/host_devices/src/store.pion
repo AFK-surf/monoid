@@ -29,6 +29,7 @@ pub struct ClosedCard {
 pub struct DevicesStore {
   pub db : sqlite_ffi::Db
   pub home_workspace : String
+  pub mut station_id : String
 }
 
 fn sql_err(e : sqlite_ffi::SqliteError) -> String {
@@ -91,12 +92,12 @@ pub fn is_phone_grant_live(rec : grant_proto::PhoneRequestRecord, now_ms : Int64
   }
 }
 
-pub fn DevicesStore::open(path : String, home_workspace : String) -> Result[DevicesStore, String] {
+pub fn DevicesStore::open(path : String, home_workspace : String, station_id : String = "") -> Result[DevicesStore, String] {
   let db = match sqlite_ffi::Db::open(path, sqlite_ffi::default_rw_flags(), 5000) {
     Ok(d) => d
     Err(e) => return Err(sql_err(e))
   }
-  let store = DevicesStore::{ db: db, home_workspace: home_workspace }
+  let store = DevicesStore::{ db: db, home_workspace: home_workspace, station_id: station_id }
   match store.init_schema() {
     Ok(_) => Ok(store)
     Err(e) => {

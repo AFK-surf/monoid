@@ -50,24 +50,12 @@ pub fn DeviceEventsQueue::push(self : DeviceEventsQueue, ev : DeviceEvent) -> Un
   }
   if !replaced {
     if arr.length() >= 256 {
-      let resync_key = "adb-resync\u{0}" + ev.workspace + "\u{0}" + ev.email
       let kept : Array[DeviceEvent] = []
-      let mut has_resync = false
       for i in 1..<arr.length() {
-        if arr[i].key == resync_key { has_resync = true }
         kept.push(arr[i])
       }
       arr.clear()
       for x in kept { arr.push(x) }
-      if !has_resync {
-        arr.push(DeviceEvent::{
-          name: "adb-resync",
-          data_json: "{\"resync\":true}",
-          workspace: ev.workspace,
-          email: ev.email,
-          key: resync_key,
-        })
-      }
     }
     arr.push(ev)
   }
@@ -257,8 +245,23 @@ pub fn DevicesStore::revokes_of_owner(
   Ok(out)
 }
 
+pub fn signed_revoke_station(body_json : String) -> String {
+  match base_codec::json_parse(body_json) {
+    Ok(v) => match base_codec::json_get(v, "body") {
+      Some(b) => match base_codec::json_get(b, "station") {
+        Some(Str(st)) => st
+        _ => ""
+      }
+      None => ""
+    }
+    Err(_) => ""
+  }
+}
+
 // Fail-closed persisted revocation check across restarts: returns true if an unexpired
-// `adb_revokes` row exists for `(owner_lc, request_id)`.
+// `adb_revokes` row exists for `(owner_lc, request_id)` whose signed `body.station`
+// matches this station (when `station_id` is configured). Relayed revokes targeting
+// another station stay persisted for `revokes_of_owner`, never invalidating local grants.
 pub fn DevicesStore::is_phone_grant_revoked(
   self : DevicesStore,
   owner : String,
@@ -266,15 +269,25 @@ pub fn DevicesStore::is_phone_grant_revoked(
   now_secs : Int64,
 ) -> Result[Bool, String] {
   let row_id = ascii_lower(owner) + " " + request_id
-  let stmt = match self.db.prepare("SELECT 1 FROM adb_revokes WHERE id = ?1 AND exp > ?2 LIMIT 1") {
+  let stmt = match self.db.prepare("SELECT body FROM adb_revokes WHERE id = ?1 AND exp > ?2 LIMIT 1") {
     Ok(s) => s
     Err(e) => return Err(sql_err(e))
   }
   let _ = stmt.bind_text(1, row_id)
   let _ = stmt.bind_int64(2, now_secs)
   let rc = stmt.step()
+  if rc == sqlite_ffi::SQLITE_ROW {
+    let raw = stmt.column_text(0)
+    let _ = stmt.finalize()
+    if self.station_id != "" {
+      let rev_station = signed_revoke_station(raw)
+      if rev_station != "" && rev_station != self.station_id && !rev_station.ends_with("/" + self.station_id) {
+        return Ok(false)
+      }
+    }
+    return Ok(true)
+  }
   let _ = stmt.finalize()
-  if rc == sqlite_ffi::SQLITE_ROW { return Ok(true) }
   if rc == sqlite_ffi::SQLITE_DONE { return Ok(false) }
   Err("is_phone_grant_revoked failed: " + self.db.errmsg())
 }
@@ -429,6 +442,7 @@ fn cut_phone_grant_tunnels(
   match doors.get(id) {
     Some(door) => {
       host_runtime::cancel(door.token)
+      match door.adb_door_token { Some(t) => host_runtime::cancel(t); None => () }
       for ct in door.tunnel_tokens { host_runtime::cancel(ct) }
       let _ = doors.remove(id)
     }
@@ -535,6 +549,7 @@ fn sweep_expired_phone_tunnels(
         }
         let owner_lc = ascii_lower(rec.owner)
         let _ = store.settle_phone_request_atomic(ended, false, true, owner_lc, now_ms, None)
+        let _ = store.replay_card_outcomes(now_ms)
         let ws = store.session_workspace(rec.session).unwrap_or(None).unwrap_or(store.home_workspace)
         emit_device_event(event_subs, DeviceEvent::{
           name: "adb-grant",
@@ -549,6 +564,7 @@ fn sweep_expired_phone_tunnels(
     match doors.get(gid) {
       Some(door) => {
         host_runtime::cancel(door.token)
+        match door.adb_door_token { Some(t) => host_runtime::cancel(t); None => () }
         for ct in door.tunnel_tokens { host_runtime::cancel(ct) }
         let _ = doors.remove(gid)
       }
@@ -593,6 +609,7 @@ fn sweep_expired_phone_tunnels(
           }
           let owner_lc = ascii_lower(rec.owner)
           let _ = store.settle_phone_request_atomic(ended, false, true, owner_lc, now_ms, None)
+          let _ = store.replay_card_outcomes(now_ms)
           emit_device_event(event_subs, DeviceEvent::{
             name: "adb-grant",
             data_json: phone_request_shown_json(store, ended),

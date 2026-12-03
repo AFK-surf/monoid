@@ -44,6 +44,8 @@ struct ActivePhone {
 struct ActiveDoor {
   grant_id : String
   port : Int
+  mut adb_server_port : Int
+  mut adb_door_token : Option[host_runtime::CancelToken]
   token : host_runtime::CancelToken
   tunnel_tokens : Array[host_runtime::CancelToken]
 }
@@ -61,6 +63,8 @@ enum DeviceCommand {
   ResolveAuthorizedPhone(String, String, String, Channel[Result[(String, String), String]])
   PhoneControlOp(String, String, String, String, Channel[PhoneControlReply])
   QueryPhoneControlMeta(String, String, Channel[Result[(Bool, String), String]])
+  SetStationId(String)
+  TouchPhoneGrant(String)
   SubscribeDeviceEvents(DeviceEventsQueue)
   PushPhoneState(String, String, String, Channel[Result[Unit, String]])
   UnsharePhone(String, Channel[Result[Unit, String]])
@@ -626,6 +630,8 @@ fn reject_command(w : World, cmd : DeviceCommand, reason : String) -> Unit {
     DeviceCommand::ResolveAuthorizedPhone(_, _, _, reply) => { let _ = reply.send(Err(reason)) }
     DeviceCommand::PhoneControlOp(_, _, _, _, reply) => { let _ = reply.send(PhoneControlReply::{ status: 503, body: phone_msg_json(reason) }) }
     DeviceCommand::QueryPhoneControlMeta(_, _, reply) => { let _ = reply.send(Err(reason)) }
+    DeviceCommand::SetStationId(_) => ()
+    DeviceCommand::TouchPhoneGrant(_) => ()
     DeviceCommand::SubscribeDeviceEvents(_) => ()
     DeviceCommand::PushPhoneState(_, _, _, reply) => { let _ = reply.send(Err(reason)) }
     DeviceCommand::UnsharePhone(_, reply) => { let _ = reply.send(Err(reason)) }
@@ -705,15 +711,12 @@ fn run_devices_actor(
   let event_subs : Array[DeviceEventsQueue] = []
   let mut next_id : Int64 = 1L
 
+  if store.card_outcome_heads_count().unwrap_or(0) > 0 { let _ = store.replay_card_outcomes(clock_now_ms(w)) }
   let _ = ready.send(Ok(()))
-
   scope(w, fn(s : Scope) -> Unit {
     let mut has_active_tunnels = false
     while !host_runtime::cancelled(token) {
-      let batch = match reactor.wait(w, if has_active_tunnels { 250 } else { 1000 }) {
-        Ok(b) => b
-        Err(_) => break
-      }
+      let batch = match reactor.wait(w, if has_active_tunnels { 250 } else { 1000 }) { Ok(b) => b; Err(_) => break }
       let mut stop = false
       for ev in batch {
         match ev {
@@ -735,25 +738,16 @@ fn run_devices_actor(
       }
       if stop { break }
       let t_ms = clock_now_ms(w)
+      if store.card_outcome_heads_count().unwrap_or(0) > 0 { let _ = store.replay_card_outcomes(t_ms) }
       has_active_tunnels = sweep_expired_phone_tunnels(store, doors, phones, event_subs, t_ms, t_ms / 1000L)
     }
-    // Close mailbox & drain EVERY remaining command directly from the underlying channel via `try_recv()`
-    // BEFORE joining workers, preventing listener/door workers from deadlocking on `reply.recv()`.
     mailbox.stop()
     while true {
-      match mailbox.try_recv() {
-        Ok(Some(cmd)) => reject_command(w, cmd, "devices actor shutting down")
-        Ok(None) => break
-        Err(_) => break
-      }
+      match mailbox.try_recv() { Ok(Some(cmd)) => reject_command(w, cmd, "devices actor shutting down"); _ => break }
     }
     for k in phones.keys() {
       match phones.get(k) {
-        Some(ph) => {
-          host_runtime::cancel(ph.token)
-          ph.state_wake.stop()
-          match ph.reverse_handoff { Some(ch) => ch.close(); None => () }
-        }
+        Some(ph) => { host_runtime::cancel(ph.token); ph.state_wake.stop(); match ph.reverse_handoff { Some(ch) => ch.close(); None => () } }
         None => ()
       }
     }
@@ -761,23 +755,14 @@ fn run_devices_actor(
       match doors.get(k) {
         Some(d) => {
           host_runtime::cancel(d.token)
+          match d.adb_door_token { Some(t) => host_runtime::cancel(t); None => () }
           for ct in d.tunnel_tokens { host_runtime::cancel(ct) }
         }
         None => ()
       }
     }
-    for k in sends.keys() {
-      match sends.get(k) {
-        Some(st) => host_runtime::cancel(st.token)
-        None => ()
-      }
-    }
-    for k in rig_tunnels.keys() {
-      match rig_tunnels.get(k) {
-        Some(t) => host_runtime::cancel(t.token)
-        None => ()
-      }
-    }
+    for k in sends.keys() { match sends.get(k) { Some(st) => host_runtime::cancel(st.token); None => () } }
+    for k in rig_tunnels.keys() { match rig_tunnels.get(k) { Some(t) => host_runtime::cancel(t.token); None => () } }
   })
 
   for k in phones.keys() {

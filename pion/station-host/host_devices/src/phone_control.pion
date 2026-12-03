@@ -72,6 +72,10 @@ fn emit_device_event(subs : Array[DeviceEventsQueue], ev : DeviceEvent) -> Unit 
   }
 }
 
+pub fn DevicesService::set_station_id(self : DevicesService, station_id : String) -> Unit {
+  let _ = self.mailbox.send(DeviceCommand::SetStationId(own_str(station_id)))
+}
+
 pub fn DevicesService::subscribe_device_events(self : DevicesService, q : DeviceEventsQueue) -> Unit {
   let _ = self.mailbox.send(DeviceCommand::SubscribeDeviceEvents(q))
 }
@@ -504,6 +508,12 @@ fn handle_phone_control_op(
       match store.keep_phone_revoke(email_lc, signed, now_secs) {
         Err(why) => { let _ = reply.send(PhoneControlReply::{ status: 422, body: phone_msg_json(why) }) }
         Ok(Some((req_id, kept_json))) => {
+          if store.station_id != "" {
+            let rev_st = signed_revoke_station(kept_json)
+            if rev_st == store.station_id || rev_st.ends_with("/" + store.station_id) {
+              cut_phone_grant_tunnels(doors, phones, req_id, email_lc)
+            }
+          }
           emit_device_event(event_subs, DeviceEvent::{
             name: "adb-revoke",
             data_json: kept_json,
@@ -568,6 +578,7 @@ fn handle_phone_control_op(
     match store.settle_phone_request_atomic(ended, false, true, email_lc, now_ms, None) {
       Err(e) => { let _ = reply.send(PhoneControlReply::{ status: 422, body: phone_msg_json(e) }) }
       Ok(_) => {
+        let _ = store.replay_card_outcomes(now_ms)
         cut_phone_grant_tunnels(doors, phones, id, email_lc)
         let shown = phone_request_shown_json(store, ended)
         emit_device_event(event_subs, DeviceEvent::{
@@ -591,6 +602,7 @@ fn handle_phone_control_op(
     match store.sign_phone_request(email_lc, id, workspace, signed, now_ms=now_ms) {
       Err(why) => { let _ = reply.send(PhoneControlReply::{ status: 422, body: phone_msg_json(why) }) }
       Ok(updated) => {
+        let _ = store.replay_card_outcomes(now_ms)
         let shown = phone_request_shown_json(store, updated)
         emit_device_event(event_subs, DeviceEvent::{
           name: "adb-grant",
@@ -670,6 +682,7 @@ fn handle_phone_control_op(
     match store.settle_phone_request_atomic(updated, true, true, email_lc, now_ms, None) {
       Err(e) => { let _ = reply.send(PhoneControlReply::{ status: 422, body: phone_msg_json(e) }) }
       Ok(_) => {
+        let _ = store.replay_card_outcomes(now_ms)
         let shown = phone_request_shown_json(store, updated)
         emit_device_event(event_subs, DeviceEvent::{
           name: "adb-grant",

@@ -54,91 +54,33 @@ fn parse_mcp_use_timeout(args : base_codec::Json) -> Result[(String, Int64), Str
   }
 }
 
-fn run_reverse_grant_door_loop(
-  w : World,
-  listen_fd : Int,
-  phone_key : String,
-  workspace : String,
-  session_key : String,
-  grant_id : String,
-  actor_mailbox : host_runtime::Mailbox[DeviceCommand],
-  door_token : host_runtime::CancelToken,
-) -> Unit {
-  let _ = tcp_set_nonblock(w, listen_fd, true)
-  let opened : Result[host_runtime::Reactor[Int], String] = host_runtime::Reactor::open(w, door_token)
-  let reactor = match opened {
-    Ok(r) => r
-    Err(_) => { tcp_close(w, listen_fd); return }
-  }
-  if !reactor.add(w, listen_fd, 1, net::EV_READ) {
-    reactor.close(w)
-    tcp_close(w, listen_fd)
-    return
-  }
-  scope(w, fn(s : Scope) -> Unit {
-    while !host_runtime::cancelled(door_token) {
-      let batch = match reactor.wait(w, 250) {
-        Ok(b) => b
-        Err(_) => break
-      }
-      let mut stop = false
-      for ev in batch {
-        match ev {
-          host_runtime::Ready::Cancelled => stop = true
-          host_runtime::Ready::Timeout => ()
-          host_runtime::Ready::Source(_, _) => {
-            while !host_runtime::cancelled(door_token) {
-              let client_fd = tcp_accept(w, listen_fd)
-              if client_fd < 0 { break }
-              let pk = own_str(phone_key)
-              let ws = own_str(workspace)
-              let sk = own_str(session_key)
-              let gid = own_str(grant_id)
-              spawn(s, fn() -> Unit {
-                let rep : Channel[Result[(Int, host_runtime::CancelToken, Channel[Result[Unit, String]]), String]] = Channel::new(1)
-                let cmd = DeviceCommand::OpenPhoneReverseTunnel(pk, ws, sk, gid, "connect", false, Some(door_token), 10000L, rep)
-                if !actor_mailbox.send(cmd) {
-                  tcp_close(w, client_fd)
-                  return
-                }
-                let (local_fd, child_tok, ready) = match rep.recv().unwrap_or(Err("devices actor stopped")) {
-                  Ok(v) => v
-                  Err(_) => { tcp_close(w, client_fd); return }
-                }
-                match await_reverse_tunnel_ready(w, local_fd, child_tok, ready, 10000L) {
-                  Ok((rfd, rtok)) => {
-                    let _ = tcp_set_nonblock(w, client_fd, true)
-                    let _ = tcp_set_nonblock(w, rfd, true)
-                    let _ = host_runtime::io_copy_duplex(w, rtok, host_runtime::Stream::new(client_fd), host_runtime::Stream::new(rfd), 300000)
-                    host_runtime::cancel(rtok)
-                    tcp_close(w, rfd)
-                    tcp_close(w, client_fd)
-                  }
-                  Err(_) => tcp_close(w, client_fd)
-                }
-              })
-            }
-          }
-        }
-        if stop { break }
-      }
-      if stop { break }
-    }
-  })
-  reactor.close(w)
-  tcp_close(w, listen_fd)
-}
-
-fn enrich_granted_phone_json(store : DevicesStore, rec : grant_proto::PhoneRequestRecord, serial : String, adb_state : String) -> String {
+fn enrich_granted_phone_json(
+  store : DevicesStore,
+  rec : grant_proto::PhoneRequestRecord,
+  serial : String,
+  adb_state : String,
+  server_port : Int,
+) -> String {
   let shown = phone_request_shown_json(store, rec)
   match base_codec::json_parse(shown) {
     Ok(Obj(fs)) => {
       let next : Array[(String, base_codec::Json)] = []
       for p in fs {
-        if p.0 != "serial" && p.0 != "adb" { next.push(p) }
+        if p.0 != "serial" && p.0 != "adb" && p.0 != "serverPort" && p.0 != "adbArgs" { next.push(p) }
       }
       next.push(("serial", base_codec::json_str(serial)))
       next.push(("adb", base_codec::json_str(adb_state)))
+      if server_port > 0 {
+        next.push(("serverPort", base_codec::json_int(server_port)))
+        next.push(("adbArgs", base_codec::json_arr([
+          base_codec::json_str("-P"),
+          base_codec::json_str(server_port.to_string()),
+          base_codec::json_str("-s"),
+          base_codec::json_str(serial),
+        ])))
+      } else {
+        next.push(("serverPort", base_codec::json_null()))
+      }
       base_codec::json_stringify(base_codec::json_obj(next))
     }
     _ => shown
@@ -190,7 +132,9 @@ fn handle_ask_phone_grant_for_mcp(
   actor_mailbox : host_runtime::Mailbox[DeviceCommand],
   store : DevicesStore,
   doors : Map[String, ActiveDoor],
+  grant_server_pids : Mutex[Map[String, Int]],
   phones : Map[String, ActivePhone],
+  event_subs : Array[DeviceEventsQueue],
   seq : Int64,
   session : String,
   workspace : String,
@@ -249,8 +193,8 @@ fn handle_ask_phone_grant_for_mcp(
             _ => ()
           }
           if ph.reverse_handoff.is_some() {
-            let port = match doors.get(g.id) {
-              Some(existing) if !host_runtime::cancelled(existing.token) => existing.port
+            let (port, init_server_port, door_ref) = match doors.get(g.id) {
+              Some(existing) if !host_runtime::cancelled(existing.token) => (existing.port, existing.adb_server_port, existing)
               _ => {
                 let lfd = tcp_listen(w, "127.0.0.1", 0)
                 if lfd < 0 {
@@ -259,22 +203,46 @@ fn handle_ask_phone_grant_for_mcp(
                 }
                 let p = tcp_local_port(w, lfd)
                 let dtok = host_runtime::CancelToken::new()
-                doors.set(g.id, ActiveDoor::{ grant_id: own_str(g.id), port: p, token: dtok, tunnel_tokens: [] })
+                let new_door = ActiveDoor::{
+                  grant_id: own_str(g.id),
+                  port: p,
+                  adb_server_port: 0,
+                  adb_door_token: None,
+                  token: dtok,
+                  tunnel_tokens: [],
+                }
+                doors.set(g.id, new_door)
                 let pk = own_str(ph.key)
                 let ws_s = own_str(workspace)
                 let sk = own_str(session)
                 let gid = own_str(g.id)
                 spawn(s, fn() -> Unit {
-                  run_reverse_grant_door_loop(w, lfd, pk, ws_s, sk, gid, actor_mailbox, dtok)
+                  run_reverse_grant_door_loop(w, lfd, pk, ws_s, sk, gid, "", actor_mailbox, dtok)
                 })
-                p
+                (p, 0, new_door)
               }
             }
             let serial = "127.0.0.1:" + port.to_string()
-            let _ = reply.send(Ok(enrich_granted_phone_json(store, g, serial, ph.state.adb)))
+            let mut server_port = init_server_port
+            if server_port == 0 {
+              match find_adb_bin(w) {
+                Some(adb_bin) => {
+                  match start_dedicated_grant_adb_server(w, s, adb_bin, g.id, workspace, serial, "", actor_mailbox, grant_server_pids, door_ref.token) {
+                    Some((sport, _cpid, adb_tok)) => {
+                      door_ref.adb_server_port = sport
+                      door_ref.adb_door_token = Some(adb_tok)
+                      server_port = sport
+                    }
+                    None => ()
+                  }
+                }
+                None => ()
+              }
+            }
+            let _ = reply.send(Ok(enrich_granted_phone_json(store, g, serial, ph.state.adb, server_port)))
             return
           } else {
-            let _ = reply.send(Ok(enrich_granted_phone_json(store, g, ph.serial, ph.state.adb)))
+            let _ = reply.send(Ok(enrich_granted_phone_json(store, g, ph.serial, ph.state.adb, 0)))
             return
           }
         }
@@ -305,8 +273,18 @@ fn handle_ask_phone_grant_for_mcp(
     link: None,
     told_link: None,
   }
-  match store.create_phone_request(pending_req) {
-    Ok(_) => { let _ = reply.send(Ok(phone_request_shown_json(store, pending_req))) }
+  match store.create_phone_request_with_card(pending_req, at_ms) {
+    Ok(saved) => {
+      let shown = phone_request_shown_json(store, saved)
+      emit_device_event(event_subs, DeviceEvent::{
+        name: "adb-grant",
+        data_json: shown,
+        workspace: workspace,
+        email: resolved_owner,
+        key: "adb-grant\u{0}" + saved.id,
+      })
+      let _ = reply.send(Ok(shown))
+    }
     Err(e) => { let _ = reply.send(Err(e)) }
   }
 }

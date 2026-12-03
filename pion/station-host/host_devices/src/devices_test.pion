@@ -419,7 +419,7 @@ test "7. P1-2 atomic closed_cards + card_outbox rollback/replay + shown chatTitl
   debug_assert(last_card.contains("\"status\":\"ended\"") && last_card.contains("\"why\":\"revoked\""), "final replayed outcome: " + last_card)
   store.close()
 
-  // P2-3: DeviceEventsQueue coalesces by key and emits adb-resync on overflow
+  // P1-4d: DeviceEventsQueue coalesces by key, stays strictly <= 256, and never emits unknown adb-resync
   let q = DeviceEventsQueue::new()
   q.push(DeviceEvent::{ name: "adb-grant", data_json: "{\"v\":1}", workspace: "ws-a", email: "lin@example.com", key: "k1" })
   q.push(DeviceEvent::{ name: "adb-grant", data_json: "{\"v\":2}", workspace: "ws-a", email: "lin@example.com", key: "k1" })
@@ -429,8 +429,91 @@ test "7. P1-2 atomic closed_cards + card_outbox rollback/replay + shown chatTitl
     q.push(DeviceEvent::{ name: "adb-grant", data_json: "{}", workspace: "ws-a", email: "lin@example.com", key: "u-" + i.to_string() })
   }
   let d2 = q.drain()
+  debug_assert(d2.length() == 256, "queue must stay strictly bounded at 256, got: " + d2.length().to_string())
   let mut saw_resync = false
   for ev in d2 { if ev.name == "adb-resync" { saw_resync = true } }
-  debug_assert(saw_resync, "overflow emits adb-resync signal")
+  debug_assert(!saw_resync, "must never emit unknown adb-resync event")
+  debug_assert(d2[0].key == "u-4" && d2[255].key == "u-259", "oldest evicted cleanly, newest kept")
   q.close()
+}
+
+test "8. P1-1 workspace-isolated link notify + P1-2 grant_chat_title fallback + P1-4c relay revoke station check" {
+  let db = test_db_path("r3_isolation_title_station")
+  let store = match DevicesStore::open(db, "ws-a", station_id="st-local") {
+    Ok(s) => s
+    Err(e) => { debug_assert(false, e); return }
+  }
+  let _ = store.db.exec("DROP TABLE IF EXISTS sessions; DROP TABLE IF EXISTS threads; DROP TABLE IF EXISTS thread_sessions; DROP TABLE IF EXISTS entries; DELETE FROM adb_requests; DELETE FROM adb_revokes;")
+  debug_assert(store.db.exec("CREATE TABLE sessions (key TEXT PRIMARY KEY, workspace TEXT NOT NULL, ws TEXT, archived_at INTEGER, title TEXT);").is_ok(), "sessions")
+  debug_assert(store.db.exec("CREATE TABLE threads (id INTEGER PRIMARY KEY, surface TEXT, channel TEXT, thread_ts TEXT, title TEXT, auto_title TEXT);").is_ok(), "threads")
+  debug_assert(store.db.exec("CREATE TABLE thread_sessions (thread INTEGER, session TEXT, left_at INTEGER);").is_ok(), "thread_sessions")
+  debug_assert(store.db.exec("CREATE TABLE entries (thread INTEGER NOT NULL, n INTEGER NOT NULL, kind TEXT NOT NULL, target INTEGER, ts TEXT, author_kind TEXT, author TEXT, text TEXT, at INTEGER, card TEXT, PRIMARY KEY(thread, n));").is_ok(), "entries")
+  debug_assert(store.db.exec("INSERT INTO sessions VALUES('sess-a', '/tmp', 'ws-a', NULL, NULL);").is_ok(), "sess-a")
+  debug_assert(store.db.exec("INSERT INTO sessions VALUES('sess-b', '/tmp', 'ws-b', NULL, 'Session B Fallback');").is_ok(), "sess-b")
+  debug_assert(store.db.exec("INSERT INTO threads VALUES(10, 'slack', 'C123', '111.2', NULL, 'Slack Auto Title');").is_ok(), "thread 10")
+  debug_assert(store.db.exec("INSERT INTO thread_sessions VALUES(10, 'sess-a', NULL);").is_ok(), "ts 10")
+  debug_assert(store.db.exec("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at,card) VALUES(10, 1, 'message', '111.2', 'person', 'lin', 'First line of chat\nsecond', 1000, NULL);").is_ok(), "entry 10")
+
+  let now_ms = 1800000000000L
+  let now_secs = now_ms / 1000L
+  let g_a = grant_proto::PhoneRequestRecord::{
+    id: "g-ws-a", session: "sess-a", chat: "C123/111.2", owner: "lin@example.com", reason: "a", at: now_secs,
+    status: grant_proto::GrantStatus::Granted, grant_scope: Some(grant_proto::GrantScope::Hour), exp: Some(now_secs + 3600L),
+    thread: Some(10L), card_ts: None, why: None, last_used_at: Some(now_ms), signed: None, link: None, told_link: None,
+  }
+  let g_b = grant_proto::PhoneRequestRecord::{
+    id: "g-ws-b", session: "sess-b", chat: "sess-b", owner: "lin@example.com", reason: "b", at: now_secs,
+    status: grant_proto::GrantStatus::Granted, grant_scope: Some(grant_proto::GrantScope::Hour), exp: Some(now_secs + 3600L),
+    thread: None, card_ts: None, why: None, last_used_at: Some(now_ms), signed: None, link: None, told_link: None,
+  }
+  debug_assert(store.create_phone_request(grant_proto::PhoneRequestRecord::{ ..g_a, status: grant_proto::GrantStatus::Pending }).is_ok(), "create a")
+  debug_assert(store.decide_phone_request_atomic(g_a, None).is_ok(), "approve a")
+  debug_assert(store.create_phone_request(grant_proto::PhoneRequestRecord::{ ..g_b, status: grant_proto::GrantStatus::Pending }).is_ok(), "create b")
+  debug_assert(store.decide_phone_request_atomic(g_b, None).is_ok(), "approve b")
+
+  // P1-2: grant_chat_title resolves threads.auto_title, then first entry text, then sessions.title fallback
+  debug_assert(store.grant_chat_title(g_a) == Some("Slack Auto Title"), "auto_title from threads")
+  debug_assert(store.db.exec("UPDATE threads SET auto_title = NULL WHERE id = 10;").is_ok(), "clear auto_title")
+  debug_assert(store.grant_chat_title(g_a) == Some("First line of chat"), "first entry text fallback")
+  debug_assert(store.grant_chat_title(g_b) == Some("Session B Fallback"), "sessions.title fallback")
+
+  // P1-1: notify_phone_link_change for ws-a MUST NOT touch or emit events for ws-b!
+  let q = DeviceEventsQueue::new()
+  notify_phone_link_change(store, [q], "LIN@example.com", "ws-a", "connected", now_ms + 1000L)
+  let evs = q.drain()
+  debug_assert(evs.length() == 1 && evs[0].workspace == "ws-a" && evs[0].key == "adb-grant\u{0}g-ws-a", "only ws-a grant event emitted")
+  match store.get_phone_request("g-ws-a") {
+    Ok(Some(ra)) => debug_assert(ra.link == Some("connected"), "ws-a grant link updated")
+    _ => debug_assert(false, "missing g-ws-a")
+  }
+  match store.get_phone_request("g-ws-b") {
+    Ok(Some(rb)) => debug_assert(rb.link == None, "ws-b grant link untouched")
+    _ => debug_assert(false, "missing g-ws-b")
+  }
+  q.close()
+
+  // P1-4c: relayed revoke targeting another station MUST NOT revoke local grant with same id; local station revoke MUST revoke!
+  let rev_other = base_codec::json_obj([
+    ("body", base_codec::json_obj([
+      ("v", base_codec::json_int(1)),
+      ("station", base_codec::json_str("st-remote")),
+      ("request", base_codec::json_str("g-ws-a")),
+      ("exp", base_codec::json_int64(now_secs + 3600L)),
+    ])),
+    ("sig", base_codec::json_obj([("key", base_codec::json_str("k")), ("sig", base_codec::json_str("s1"))])),
+  ])
+  debug_assert(store.keep_phone_revoke("lin@example.com", rev_other, now_secs).is_ok(), "keep remote relay revoke")
+  debug_assert(store.is_phone_grant_revoked("lin@example.com", "g-ws-a", now_secs) == Ok(false), "remote station revoke does not invalidate local grant")
+  let rev_local = base_codec::json_obj([
+    ("body", base_codec::json_obj([
+      ("v", base_codec::json_int(1)),
+      ("station", base_codec::json_str("st-local")),
+      ("request", base_codec::json_str("g-ws-a")),
+      ("exp", base_codec::json_int64(now_secs + 3600L)),
+    ])),
+    ("sig", base_codec::json_obj([("key", base_codec::json_str("k")), ("sig", base_codec::json_str("s2"))])),
+  ])
+  debug_assert(store.keep_phone_revoke("lin@example.com", rev_local, now_secs).is_ok(), "keep local revoke")
+  debug_assert(store.is_phone_grant_revoked("lin@example.com", "g-ws-a", now_secs) == Ok(true), "local station revoke invalidates local grant")
+  store.close()
 }

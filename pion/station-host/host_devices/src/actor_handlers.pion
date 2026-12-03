@@ -46,6 +46,8 @@ fn handle_command(
         _ => { let _ = reply.send(Err("phone is not sharing")) }
       }
     }
+    DeviceCommand::SetStationId(sid) => { store.station_id = sid }
+    DeviceCommand::TouchPhoneGrant(gid) => { let _ = store.touch_phone_grant(gid, now_ms) }
     DeviceCommand::SubscribeDeviceEvents(q) => event_subs.push(q)
     DeviceCommand::PushPhoneState(phone_key, adb_state, message, reply) => {
       match phones.get(phone_key) {
@@ -145,7 +147,7 @@ fn handle_command(
       let _ = reply.send(body)
     }
     DeviceCommand::AskPhoneGrantForMcp(session, workspace, requester, device, reason, at_ms, reply) => {
-      handle_ask_phone_grant_for_mcp(w, s, actor_mailbox, store, doors, phones, seq, session, workspace, requester, device, reason, at_ms, reply)
+      handle_ask_phone_grant_for_mcp(w, s, actor_mailbox, store, doors, grant_server_pids, phones, event_subs, seq, session, workspace, requester, device, reason, at_ms, reply)
     }
     DeviceCommand::AskPhoneGrant(raw_req, reply) => {
       let req = match grant_proto::PhoneRequestRecord::from_json(raw_req) {
@@ -179,7 +181,7 @@ fn handle_command(
       handle_decide_phone_grant(store, now_ms, now_secs, dec, reply)
     }
     DeviceCommand::RevokePhoneGrant(id, email, workspace, reply) => {
-      handle_revoke_phone_grant(store, doors, phones, now_secs, id, email, workspace, reply)
+      handle_revoke_phone_grant(store, doors, phones, now_ms, now_secs, id, email, workspace, reply)
     }
     DeviceCommand::RegisterGrantServerPid(grant_id, pid, reply) => {
       let m = grant_server_pids.lock()
@@ -191,7 +193,7 @@ fn handle_command(
       handle_open_grant_door(w, s, actor_mailbox, doors, grant_id, expected_workspace, backend_port, runners_csv, reply)
     }
     DeviceCommand::AdmitGrantDoorConn(grant_id, expected_workspace, runners_csv, accepted_fd, reply) => {
-      handle_admit_grant_door_conn(cfg, store, doors, now_ms, grant_id, expected_workspace, runners_csv, accepted_fd, reply)
+      handle_admit_grant_door_conn(cfg, store, doors, grant_server_pids, now_ms, grant_id, expected_workspace, runners_csv, accepted_fd, reply)
     }
     DeviceCommand::StartPhoneSend(req, caller_stop, reply) => {
       handle_start_phone_send(w, s, actor_mailbox, store, phones, sends, seq, now_ms, req, caller_stop, reply)
@@ -472,6 +474,7 @@ fn handle_admit_grant_door_conn(
   cfg : DevicesConfig,
   store : DevicesStore,
   doors : Map[String, ActiveDoor],
+  grant_server_pids : Mutex[Map[String, Int]],
   now_ms : Int64,
   grant_id : String,
   expected_workspace : String,
@@ -496,7 +499,10 @@ fn handle_admit_grant_door_conn(
     Ok(None) => { let _ = reply.send(Err("unknown grant")); return }
     Err(e) => { let _ = reply.send(Err(e)); return }
   }
-  match gate_check(store, ctx, grant_id, expected_workspace, holders, now_ms) {
+  let spid_map = grant_server_pids.lock()
+  let extra_pid = spid_map.get(grant_id).unwrap_or(0)
+  grant_server_pids.unlock()
+  match gate_check(store, ctx, grant_id, expected_workspace, holders, now_ms, extra_allowed_pid=extra_pid) {
     Err(e) => { let _ = reply.send(Err(e)); return }
     Ok(_) => ()
   }
@@ -530,7 +536,7 @@ fn handle_open_grant_door(
   }
   let port = tcp_local_port(w, listen_fd)
   let door_token = host_runtime::CancelToken::new()
-  doors.set(grant_id, ActiveDoor::{ grant_id: grant_id, port: port, token: door_token, tunnel_tokens: [] })
+  doors.set(grant_id, ActiveDoor::{ grant_id: grant_id, port: port, adb_server_port: 0, adb_door_token: None, token: door_token, tunnel_tokens: [] })
   let spawn_grant_id = own_str(grant_id)
   let spawn_ws = own_str(expected_workspace)
   let spawn_runners = own_str(runners_csv)
@@ -611,8 +617,11 @@ fn handle_decide_phone_grant(
     (Some(th), Some(cn)) => Some(ClosedCard::{ thread: th, n: cn, viewer: dec.email, at: now_ms })
     _ => None
   }
-  match store.decide_phone_request_atomic(updated, card) {
-    Ok(_) => { let _ = reply.send(Ok(updated.to_json())) }
+  match store.settle_phone_request_atomic(updated, true, true, dec.email, now_ms, card) {
+    Ok(_) => {
+      let _ = store.replay_card_outcomes(now_ms)
+      let _ = reply.send(Ok(updated.to_json()))
+    }
     Err(e) => { let _ = reply.send(Err(e)) }
   }
 }
@@ -621,6 +630,7 @@ fn handle_revoke_phone_grant(
   store : DevicesStore,
   doors : Map[String, ActiveDoor],
   phones : Map[String, ActivePhone],
+  now_ms : Int64,
   now_secs : Int64,
   id : String,
   email : String,
@@ -663,9 +673,10 @@ fn handle_revoke_phone_grant(
     link: existing.link,
     told_link: existing.told_link,
   }
-  match store.revoke_phone_request_atomic(ended, existing.exp.unwrap_or(now_secs), None) {
+  match store.settle_phone_request_atomic(ended, false, true, ascii_lower(email), now_ms, None) {
     Err(e) => { let _ = reply.send(Err(e)) }
     Ok(_) => {
+      let _ = store.replay_card_outcomes(now_ms)
       cut_phone_grant_tunnels(doors, phones, id, ascii_lower(email))
       let _ = reply.send(Ok(()))
     }

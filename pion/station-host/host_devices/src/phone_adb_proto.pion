@@ -209,34 +209,30 @@ pub fn adb_read_msg(
   Ok((cmd, arg0, arg1, payload))
 }
 
-// Performs a real ADB `CNXN` handshake on an established `tunnel: "connect"` reverse stream.
-// Returns `(adb_state, message)` where `adb_state` is `"connected"`, `"unauthorized"`, or `"failed"`.
+// Performs a real ADB `CNXN` + `AUTH` handshake on an established `tunnel: "connect"` reverse stream.
+// Returns `(adb_state, message)` where `adb_state` is `"connected"`, `"unauthorized"`, `"stls_required"`, or `"failed"`.
 pub fn adb_wire_connect_probe(
   w : World,
   fd : Int,
   token : host_runtime::CancelToken,
   timeout_ms : Int,
 ) -> (String, String) {
-  let cnxn = adb_pack_msg(ADB_CMD_CNXN, ADB_VERSION, ADB_MAXDATA, adb_cstr_bytes("host::"))
-  match write_raw_bytes_nosig(w, fd, cnxn, token, timeout_ms) {
-    Err(e) => return ("failed", e)
-    Ok(_) => ()
-  }
-  match adb_read_msg(w, fd, token, timeout_ms) {
-    Ok((cmd, _, _, _)) => {
-      if cmd == ADB_CMD_CNXN {
-        ("connected", "")
-      } else if cmd == ADB_CMD_AUTH {
-        ("unauthorized", "allow debugging prompt on the phone")
+  match adb_wire_authenticate(w, fd, token, timeout_ms) {
+    Ok(_) => ("connected", "")
+    Err(e) => {
+      if e == "stls_required" {
+        ("stls_required", "")
+      } else if e.starts_with("unauthorized:") {
+        ("unauthorized", e.slice(13, e.length()).trim())
       } else {
-        ("failed", "unexpected adb handshake reply")
+        ("failed", e)
       }
     }
-    Err(e) => ("failed", e)
   }
 }
 
-// Executes an ADB shell command (`shell:<cmd>`) over a real `tunnel: "connect"` ADB stream.
+// Executes an ADB shell command (`shell:<cmd>`) over a real `tunnel: "connect"` ADB stream,
+// completing `CNXN` + `AUTH` authentication when challenged by raw `adbd`.
 pub fn adb_wire_shell_command(
   w : World,
   fd : Int,
@@ -244,15 +240,7 @@ pub fn adb_wire_shell_command(
   token : host_runtime::CancelToken,
   timeout_ms : Int,
 ) -> Result[String, String] {
-  let cnxn = adb_pack_msg(ADB_CMD_CNXN, ADB_VERSION, ADB_MAXDATA, adb_cstr_bytes("host::"))
-  write_raw_bytes_nosig(w, fd, cnxn, token, timeout_ms)?
-  let (hcmd, _, _, _) = adb_read_msg(w, fd, token, timeout_ms)?
-  if hcmd == ADB_CMD_AUTH {
-    return Err("phone requires adb authorization")
-  }
-  if hcmd != ADB_CMD_CNXN {
-    return Err("adb handshake failed")
-  }
+  adb_wire_authenticate(w, fd, token, timeout_ms)?
   let local_id = 1
   let open_pkt = adb_pack_msg(ADB_CMD_OPEN, local_id, 0, adb_cstr_bytes("shell:" + shell_cmd))
   write_raw_bytes_nosig(w, fd, open_pkt, token, timeout_ms)?
@@ -498,8 +486,10 @@ fn DevicesService::run_phone_pair_op(
           Ok((local_fd, child_tok)) => {
             let _ = tcp_set_nonblock(w, accepted, true)
             let _ = tcp_set_nonblock(w, local_fd, true)
-            let _ = host_runtime::io_copy_duplex(w, child_tok, host_runtime::Stream::new(accepted), host_runtime::Stream::new(local_fd), 5000)
-            host_runtime::cancel(child_tok)
+            let copy_res = host_runtime::io_copy_duplex(w, child_tok, host_runtime::Stream::new(accepted), host_runtime::Stream::new(local_fd), 5000)
+            if copy_res.is_err() {
+              host_runtime::cancel(child_tok)
+            }
             tcp_close(w, accepted)
             tcp_close(w, local_fd)
           }
@@ -553,9 +543,24 @@ fn DevicesService::run_phone_grant_op(
     Err(e) => return PhoneControlReply::{ status: 422, body: phone_msg_json(e) }
   }
   let cmd = "pm grant " + pkg + " android.permission.WRITE_SECURE_SETTINGS"
-  let said_res = adb_wire_shell_command(w, local_fd, cmd, child_tok, 10000)
-  host_runtime::cancel(child_tok)
+  let mut said_res = adb_wire_shell_command(w, local_fd, cmd, child_tok, 10000)
+  if said_res.is_ok() {
+    let _ = host_runtime::shutdown_write(local_fd)
+  } else {
+    host_runtime::cancel(child_tok)
+  }
   tcp_close(w, local_fd)
+  match said_res {
+    Err(e) if e == "stls_required" => {
+      match find_adb_bin(w) {
+        Some(bin) => {
+          said_res = run_adb_stls_fallback(w, self.mailbox, phone_key, workspace, bin, ["shell", "pm", "grant", pkg, "android.permission.WRITE_SECURE_SETTINGS"], cancel, 10000L)
+        }
+        None => { said_res = Err("adb is not installed on this station for STLS") }
+      }
+    }
+    _ => ()
+  }
   let said = match said_res {
     Ok(s) => s
     Err(e) => return PhoneControlReply::{ status: 422, body: phone_msg_json(e) }
@@ -585,9 +590,32 @@ fn run_phone_connect_probe_sync(
   let (next_adb, next_msg) = match open_phone_reverse_tunnel_internal(mailbox, w, phone_key, workspace, "connect", Some(share_token), 5000L) {
     Ok((local_fd, child_tok)) => {
       let res = adb_wire_connect_probe(w, local_fd, child_tok, 5000)
-      host_runtime::cancel(child_tok)
+      if res.0 == "connected" {
+        let _ = host_runtime::shutdown_write(local_fd)
+      } else {
+        host_runtime::cancel(child_tok)
+      }
       tcp_close(w, local_fd)
-      res
+      if res.0 == "stls_required" {
+        match find_adb_bin(w) {
+          Some(bin) => match run_adb_stls_fallback(w, mailbox, phone_key, workspace, bin, ["get-state"], share_token, 8000L) {
+            Ok(st) => {
+              let line = first_line_trimmed(st)
+              if line == "device" {
+                ("connected", "")
+              } else if line == "unauthorized" {
+                ("unauthorized", "allow debugging prompt on the phone")
+              } else {
+                ("unpaired", "wireless debugging needs pairing")
+              }
+            }
+            Err(e) => ("failed", e)
+          }
+          None => ("unpaired", "adb is not installed on this station for STLS")
+        }
+      } else {
+        res
+      }
     }
     Err(e) => {
       if e.starts_with("unpaired:") {

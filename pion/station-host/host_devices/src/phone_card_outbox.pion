@@ -364,8 +364,138 @@ pub fn DevicesStore::card_outcome_heads_count(self : DevicesStore) -> Result[Int
   Ok(n)
 }
 
-// Reads the chat's current title from `sessions.title` (matching Node `PhoneGrants::shown(r)`),
-// gracefully returning None if the column is absent or NULL.
+fn first_line_capped(s : String, max_len : Int) -> String {
+  let trimmed = s.trim()
+  let nl = trimmed.index_of("\n")
+  let first = (if nl >= 0 { trimmed.slice(0, nl) } else { trimmed }).trim()
+  if first.length() > max_len { first.slice(0, max_len) } else { first }
+}
+
+fn read_opt_text_col(stmt : sqlite_ffi::Stmt, col : Int) -> Option[String] {
+  if stmt.column_type(col) == sqlite_ffi::COL_NULL { return None }
+  let t = stmt.column_text(col).trim()
+  if t == "" { None } else { Some(t) }
+}
+
+fn thread_first_text(db : sqlite_ffi::Db, tid : Int64) -> Option[String] {
+  if !table_exists_in_tx(db, "entries") { return None }
+  let stmt = match db.prepare("SELECT text FROM entries WHERE thread = ?1 AND kind = 'message' AND text IS NOT NULL AND trim(text) != '' ORDER BY n ASC LIMIT 1") {
+    Ok(s) => s
+    Err(_) => return None
+  }
+  let _ = stmt.bind_int64(1, tid)
+  let out = if stmt.step() == sqlite_ffi::SQLITE_ROW {
+    match read_opt_text_col(stmt, 0) {
+      Some(t) => {
+        let cap = first_line_capped(t, 80)
+        if cap == "" { None } else { Some(cap) }
+      }
+      None => None
+    }
+  } else {
+    None
+  }
+  let _ = stmt.finalize()
+  out
+}
+
+fn thread_title_of(db : sqlite_ffi::Db, tid : Int64, surface : String, channel : String, title : Option[String], auto_title : Option[String], allow_first_text : Bool) -> Option[String] {
+  match title { Some(t) => return Some(t); None => () }
+  match auto_title { Some(t) => return Some(t); None => () }
+  if allow_first_text {
+    match thread_first_text(db, tid) { Some(t) => return Some(t); None => () }
+  }
+  if surface != "chat" && surface != "stillfail" && channel != "" {
+    return Some(channel)
+  }
+  None
+}
+
+fn latest_session_thread_row(db : sqlite_ffi::Db, session_key : String) -> Option[(Int64, String, String, Option[String], Option[String])] {
+  if !table_exists_in_tx(db, "thread_sessions") || !table_exists_in_tx(db, "threads") { return None }
+  let stmt = match db.prepare(
+    "SELECT t.id, COALESCE(t.surface, ''), COALESCE(t.channel, ''), t.title, t.auto_title FROM thread_sessions m JOIN threads t ON t.id = m.thread WHERE m.session = ?1 AND m.left_at IS NULL ORDER BY t.id DESC LIMIT 1",
+  ) {
+    Ok(s) => s
+    Err(_) => return None
+  }
+  let _ = stmt.bind_text(1, session_key)
+  let out = if stmt.step() == sqlite_ffi::SQLITE_ROW {
+    Some((
+      stmt.column_int64(0),
+      stmt.column_text(1),
+      stmt.column_text(2),
+      read_opt_text_col(stmt, 3),
+      read_opt_text_col(stmt, 4),
+    ))
+  } else {
+    None
+  }
+  let _ = stmt.finalize()
+  out
+}
+
+// Mirrors Node `station/src/adb/title.ts:7` (`grantChatTitle`), with fallback to `sessions.title`.
+pub fn DevicesStore::grant_chat_title(self : DevicesStore, rec : grant_proto::PhoneRequestRecord) -> Option[String] {
+  if table_exists_in_tx(self.db, "thread_sessions") && table_exists_in_tx(self.db, "threads") {
+    let slash = rec.chat.index_of("/")
+    let latest = latest_session_thread_row(self.db, rec.session)
+    let latest_id = match latest { Some((id, _, _, _, _)) => id; None => -1L }
+    if slash >= 0 {
+      let ch = rec.chat.slice(0, slash)
+      let tts = rec.chat.slice(slash + 1, rec.chat.length())
+      match self.db.prepare(
+        "SELECT t.id, COALESCE(t.surface, ''), COALESCE(t.channel, ''), t.title, t.auto_title FROM thread_sessions m JOIN threads t ON t.id = m.thread WHERE m.session = ?1 AND t.channel = ?2 AND t.thread_ts = ?3 LIMIT 1",
+      ) {
+        Ok(stmt) => {
+          let _ = stmt.bind_text(1, rec.session)
+          let _ = stmt.bind_text(2, ch)
+          let _ = stmt.bind_text(3, tts)
+          let own = if stmt.step() == sqlite_ffi::SQLITE_ROW {
+            Some((
+              stmt.column_int64(0),
+              stmt.column_text(1),
+              stmt.column_text(2),
+              read_opt_text_col(stmt, 3),
+              read_opt_text_col(stmt, 4),
+            ))
+          } else {
+            None
+          }
+          let _ = stmt.finalize()
+          match own {
+            Some((tid, surf, chan, ttl, attl)) => {
+              let is_sf = surf == "chat" || surf == "stillfail"
+              let allow_txt = !is_sf && tid == latest_id
+              match thread_title_of(self.db, tid, surf, chan, ttl, attl, allow_txt) {
+                Some(v) => return Some(v)
+                None => {
+                  if is_sf {
+                    match self.session_title(rec.session) { Some(v) => return Some(v); None => return None }
+                  }
+                }
+              }
+            }
+            None => ()
+          }
+        }
+        Err(_) => ()
+      }
+    }
+    match latest {
+      Some((tid, surf, chan, ttl, attl)) => {
+        match thread_title_of(self.db, tid, surf, chan, ttl, attl, true) {
+          Some(v) => return Some(v)
+          None => ()
+        }
+      }
+      None => ()
+    }
+  }
+  self.session_title(rec.session)
+}
+
+// Reads the chat's current title from `sessions.title`, gracefully returning None if absent or NULL.
 pub fn DevicesStore::session_title(self : DevicesStore, session_key : String) -> Option[String] {
   let stmt = match self.db.prepare("SELECT title FROM sessions WHERE key = ?1 LIMIT 1") {
     Ok(s) => s
@@ -385,7 +515,7 @@ pub fn DevicesStore::session_title(self : DevicesStore, session_key : String) ->
 
 pub fn phone_request_shown_json(store : DevicesStore, rec : grant_proto::PhoneRequestRecord) -> String {
   let raw = rec.to_json()
-  let title_val = match store.session_title(rec.session) {
+  let title_val = match store.grant_chat_title(rec) {
     Some(t) => base_codec::json_str(t)
     None => base_codec::json_null()
   }
@@ -402,12 +532,104 @@ pub fn phone_request_shown_json(store : DevicesStore, rec : grant_proto::PhoneRe
   }
 }
 
+fn build_adb_pending_card_json(req_id : String, owner : String, reason : String) -> String {
+  let opts = base_codec::json_arr([
+    base_codec::json_obj([("label", base_codec::json_str("1 小时")), ("detail", base_codec::json_str("最多 1 小时")), ("action", base_codec::json_str("reply"))]),
+    base_codec::json_obj([("label", base_codec::json_str("8 小时")), ("detail", base_codec::json_str("最多 8 小时")), ("action", base_codec::json_str("reply"))]),
+    base_codec::json_obj([("label", base_codec::json_str("本次对话")), ("detail", base_codec::json_str("直到对话归档")), ("action", base_codec::json_str("reply"))]),
+    base_codec::json_obj([("label", base_codec::json_str("闲置 1 小时失效")), ("detail", base_codec::json_str("1 小时不用自动结束")), ("action", base_codec::json_str("reply")), ("recommended", base_codec::json_bool(true))]),
+    base_codec::json_obj([("label", base_codec::json_str("拒绝")), ("detail", base_codec::json_str("不授权此手机")), ("action", base_codec::json_str("reply"))]),
+  ])
+  let adb_obj = base_codec::json_obj([
+    ("request", base_codec::json_str(req_id)),
+    ("reason", base_codec::json_str(reason)),
+    ("lasts", base_codec::json_str("chat")),
+  ])
+  base_codec::json_stringify(base_codec::json_obj([
+    ("type", base_codec::json_str("options")),
+    ("options", opts),
+    ("assignee", base_codec::json_str(owner)),
+    ("adb", adb_obj),
+  ]))
+}
+
+// Atomically posts the pending ADB approval card into `entries` (when chat tables exist for `req.session`)
+// and persists the pending `adb_requests` row with `thread` + `card_ts` + `chat` populated.
+pub fn DevicesStore::create_phone_request_with_card(
+  self : DevicesStore,
+  req : grant_proto::PhoneRequestRecord,
+  at_ms : Int64,
+) -> Result[grant_proto::PhoneRequestRecord, String] {
+  let mut final_req = req
+  self.with_immediate_tx(fn() -> Result[Unit, String] {
+    if table_exists_in_tx(self.db, "thread_sessions") && table_exists_in_tx(self.db, "threads") && table_exists_in_tx(self.db, "entries") {
+      match self.db.prepare(
+        "SELECT t.id, COALESCE(t.channel, ''), COALESCE(t.thread_ts, '') FROM thread_sessions m JOIN threads t ON t.id = m.thread WHERE m.session = ?1 AND m.left_at IS NULL ORDER BY t.id DESC LIMIT 1",
+      ) {
+        Ok(st) => {
+          let _ = st.bind_text(1, req.session)
+          let found = if st.step() == sqlite_ffi::SQLITE_ROW {
+            Some((st.column_int64(0), st.column_text(1), st.column_text(2)))
+          } else {
+            None
+          }
+          let _ = st.finalize()
+          match found {
+            Some((tid, ch, tts)) => {
+              let s_max = match self.db.prepare("SELECT COALESCE(MAX(n), 0) + 1 FROM entries WHERE thread = ?1") {
+                Ok(s) => s
+                Err(e) => return Err(sql_err(e))
+              }
+              let _ = s_max.bind_int64(1, tid)
+              let next_n = if s_max.step() == sqlite_ffi::SQLITE_ROW { s_max.column_int64(0) } else { 1L }
+              let _ = s_max.finalize()
+              let card_ts = (at_ms / 1000L).to_string() + "." + next_n.to_string()
+              let card_json = build_adb_pending_card_json(req.id, ascii_lower(req.owner), req.reason)
+              let text = "请求使用手机进行 ADB 调试：" + req.reason
+              let ins = match self.db.prepare(
+                "INSERT INTO entries(thread, n, kind, ts, author_kind, author, text, at, card) VALUES (?1, ?2, 'message', ?3, 'agent', ?4, ?5, ?6, ?7)",
+              ) {
+                Ok(s) => s
+                Err(e) => return Err(sql_err(e))
+              }
+              let _ = ins.bind_int64(1, tid)
+              let _ = ins.bind_int64(2, next_n)
+              let _ = ins.bind_text(3, card_ts)
+              let _ = ins.bind_text(4, req.session)
+              let _ = ins.bind_text(5, text)
+              let _ = ins.bind_int64(6, at_ms)
+              let _ = ins.bind_text(7, card_json)
+              let rc = ins.step()
+              let _ = ins.finalize()
+              if rc != sqlite_ffi::SQLITE_DONE {
+                return Err("insert pending adb card failed: " + self.db.errmsg())
+              }
+              let chat_addr = if ch != "" && tts != "" { ch + "/" + tts } else { req.chat }
+              final_req = grant_proto::PhoneRequestRecord::{
+                ..req,
+                chat: chat_addr,
+                thread: Some(tid),
+                card_ts: Some(card_ts),
+              }
+            }
+            None => ()
+          }
+        }
+        Err(_) => ()
+      }
+    }
+    insert_pending_phone_in_tx(self.db, final_req)
+  })?
+  Ok(final_req)
+}
+
 fn is_tracked_adb_link_state(s : String) -> Bool {
   s == "connected" || s == "unpaired" || s == "off" || s == "unauthorized" || s == "missing" || s == "failed" || s == "gone"
 }
 
 // Mirrors Node `PhoneGrants::linked(owner, state)` (`grants.ts:418-435`):
-// updates `link` on live grants of `owner_email` and enqueues `card_outbox` (`close = false`).
+// updates `link` on live grants of `owner_email` STRICTLY within `workspace`,
+// enqueues + replays `card_outbox` (`close = false`), and emits events scoped to each grant's own workspace.
 fn notify_phone_link_change(
   store : DevicesStore,
   event_subs : Array[DeviceEventsQueue],
@@ -423,13 +645,19 @@ fn notify_phone_link_change(
     Err(_) => return
   }
   for g in grants {
+    let grant_ws = match store.session_workspace(g.session) {
+      Ok(Some(w)) => w
+      _ => continue
+    }
+    if grant_ws != workspace { continue }
     if g.link == Some(adb_state) { continue }
     let updated = grant_proto::PhoneRequestRecord::{ ..g, link: Some(adb_state) }
     if store.settle_phone_request_atomic(updated, false, false, owner_lc, now_ms, None).is_ok() {
+      let _ = store.replay_card_outcomes(now_ms)
       emit_device_event(event_subs, DeviceEvent::{
         name: "adb-grant",
         data_json: phone_request_shown_json(store, updated),
-        workspace: workspace,
+        workspace: grant_ws,
         email: owner_lc,
         key: "adb-grant\u{0}" + updated.id,
       })
