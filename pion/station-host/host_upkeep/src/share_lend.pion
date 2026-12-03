@@ -116,6 +116,7 @@ fn Sharing::fresh(self : Sharing, w : World, what : Lending_, result : Result[ho
   let now = match result { Ok(a) => parse_rosters(a.json()); Err(e) => { req.answer(Err(e)); return } }
   if !now.known || now.removed { req.answer(Err(STATIONS_UNKNOWN)); return }
   self.rosters = now
+  self.keep_seen()
   let p = match self.lendable(w,share,req.peer,req.workspace) { Ok(p) => p; Err(e) => { req.answer(Err(e)); return } }
   match jget(p,"enabled") { Bool(false) => { req.answer(Err(HOST_DISABLED)); return }; _ => () }
   match what {

@@ -32,6 +32,8 @@ fn runtime_release_out(sess : RuntimeSession) -> Unit {
 
 /// The account's `/v1/events` socket opened (`cloudSync.onOpen`).
 fn runtime_cloud_opened(sess : RuntimeSession) -> Unit {
+  // (what changed in still.fail read again, a release missed while it was closed too: `cloudSync.onOpen`)
+  sess.core.changelog_cloud_opened()
   runtime_release_out(sess)
   let _ = drain_and_emit(sess)
 }

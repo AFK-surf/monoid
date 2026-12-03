@@ -126,3 +126,69 @@ test "a finite eased motion (drawn_while): drawn at every display frame even thr
   })
   assert_eq(rates.filter(fn(r) { r > 0.0 }), [])
 }
+
+///|
+test "a spinning node inside a grouped Scroll::list still paces below full display rate without rebuilding the list group" {
+  let s = @view.Scroll::list()
+  let active = @signals.signal(true)
+  let t = Tester::new(fn(_c) {  }, platform=2, w=400.0, h=600.0)
+  t.set_groups(true)
+  set_view_app(fn(root) {
+    root.box(fn(col) {
+      col.width(Is(Some(400.0))).height(Is(Some(600.0))) |> ignore
+      col.scrolls_window(s, fn() { Array::makei(20, fn(k) { k }) }, est=48.0, follows=fn() { false }, fn(row, i) {
+        row.height(Is(Some(48.0))).ground(Is(if i % 2 == 0 { 0x3366CCFFL } else { 0xEEEEEEFFL })) |> ignore
+        if i == 2 {
+          row.show(at_once=true, fn() { active.get() }, fn(spin) {
+            spin
+            .width(Is(Some(12.0)))
+            .height(Is(Some(12.0)))
+            .lines(
+              Is([
+                line(arc(6.0, 6.0, 5.0, from=0.0, sweep=2.0 * 3.141592653589793), width=2.0, color=0xCCCCCCFFL),
+                line(arc(6.0, 6.0, 5.0, from=0.0, sweep=0.5 * 3.141592653589793), width=2.0, color=0x3366CCFFL),
+              ]),
+            )
+            .turn(By(fn() { spin.cycle(800.0) * 2.0 * 3.141592653589793 }), drawn=true)
+            |> ignore
+          })
+        }
+      })
+      |> ignore
+    })
+    |> ignore
+  })
+  t.draw()
+  t.check_looks(false)
+  // One warm-up frame after disabling looks_check so Damage compares grouped vs grouped (see gif_wbtest.mbt).
+  t.frame_at(t.time() + 1000.0 / 120.0)
+  let g0 = ride_groups_made.val
+  let t0 = t.time()
+  let mut max_share = 0.0
+  let mut whole_count = 0
+  let rates = Array::makei(6, fn(i) {
+    t.frame_at(t0 + (i + 1).to_double() * 1000.0 / 120.0)
+    if presented_share.val > max_share {
+      max_share = presented_share.val
+    }
+    if presented.why() == 5 {
+      whole_count = whole_count + 1
+    }
+    t.frames_paced()
+  })
+  let g1 = ride_groups_made.val
+  assert_eq(g1 - g0, 0, msg="spinning child in grouped Scroll::list rebuilt \{g1 - g0} host groups")
+  assert_eq(whole_count, 0, msg="spinning child triggered \{whole_count} whole-window redraws (max_share=\{max_share})")
+  assert_true(max_share < 0.05, msg="spinning child damaged \{max_share} of window")
+  assert_eq(rates[5], 30.0, msg="12pt spinner in grouped Scroll::list should pace to 30 Hz, got \{Repr(rates)}")
+  // Scrolling with a live spinner still matches built-whole identically.
+  t.check_looks(true)
+  t.wheel(200.0, 200.0, -80.0)
+  t.frame_at(t.time() + 16.0)
+  // Once the spinner unmounts, the list returns to single-group caching.
+  t.check_looks(false)
+  active.set(false)
+  t.draw()
+  t.frame_at(t.time() + 16.0)
+  assert_eq(list_heads.length(), 1, msg="list should resume single-group caching after spinner unmounts")
+}

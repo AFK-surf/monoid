@@ -2578,24 +2578,7 @@ pub fn claude_code_of(clean : String, auth_url : Option[String], lang : station_
 }
 
 fn login_last_lines(output : String) -> String {
-  let raw_lines = output.trim().split("\n")
-  let non_empty : Array[String] = []
-  for i in 0..<raw_lines.length() {
-    let l = raw_lines[i].trim()
-    if l.length() > 0 {
-      non_empty.push(l)
-    }
-  }
-  let start = if non_empty.length() > 4 { non_empty.length() - 4 } else { 0 }
-  let sb = StringBuilder::new()
-  for i in start..<non_empty.length() {
-    if i > start {
-      sb.write_string("\n")
-    }
-    sb.write_string(non_empty[i])
-  }
-  let s = sb.to_string()
-  if s.length() > 600 { s.slice(0, 600) } else { s }
+  station_common::tail_lines(output, 4, 600)
 }
 
 /// Validate an email address for `--email` (`login.ts` `EMAIL_RE` equivalent: `local@domain.tld`, no whitespace/control chars).
@@ -2831,6 +2814,14 @@ struct RunningProfileLogin {
 }
 
 /// Append bytes to a bounded buffer (cap `max_bytes`), preserving valid UTF-8 start boundary when trimmed.
+fn login_bytes_to_string(buf : Array[Byte]) -> String {
+  let out = Bytes::new(buf.length())
+  for i in 0..<buf.length() {
+    out[i] = buf[i]
+  }
+  out.to_string()
+}
+
 fn login_append_utf8_bytes(buf : Array[Byte], chunk : Bytes, max_bytes : Int) -> String {
   for i in 0..<chunk.length() {
     buf.push(chunk[i])
@@ -2850,11 +2841,7 @@ fn login_append_utf8_bytes(buf : Array[Byte], chunk : Bytes, max_bytes : Int) ->
       buf.push(kept[i])
     }
   }
-  let out = Bytes::new(buf.length())
-  for i in 0..<buf.length() {
-    out[i] = buf[i]
-  }
-  out.to_string()
+  login_bytes_to_string(buf)
 }
 
 /// Non-blocking interactive CLI login manager for subscription profiles.
@@ -3572,7 +3559,11 @@ pub fn AccountsLoginManager::handle_sys_event(
           let _ = self.terminate_running(running, "failed", Some(station_ops::tr(running.lang, err_key)), false, None)
         }
       } else {
-        let said = login_last_lines(running.output)
+        let after = match running.said_after_code {
+          Some(buf) => login_last_lines(login_strip_ansi(login_bytes_to_string(buf)))
+          None => ""
+        }
+        let said = if after.length() > 0 { after } else { login_last_lines(running.output) }
         let msg = if said.length() > 0 {
           said
         } else if exit_st.signal != 0 {

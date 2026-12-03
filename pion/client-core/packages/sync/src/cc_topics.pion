@@ -14,6 +14,7 @@ fn ClientCore::evaluate_view_topic(self : ClientCore, id : Int64, topic : protoc
     "workspace" => self.evaluate_workspace_topic(id, topic)
     "workspaceWays" => self.evaluate_workspace_ways_topic(id, topic)
     "releases" => self.evaluate_releases_topic(id, topic)
+    "changelog" => self.evaluate_changelog_topic(id, topic)
     "stations" => self.evaluate_stations_topic(id, topic)
     "station" => self.evaluate_station_topic(id, topic)
     "host" => self.evaluate_host_topic(id, topic)

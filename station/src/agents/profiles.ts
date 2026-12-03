@@ -143,7 +143,7 @@ function apiEnv(runtime: Runtime, key: string, model: string | undefined, via: V
     // Claude Code's background calls use a small model; where the profile names one, it is that.
     if (model !== undefined) Object.assign(env, { ANTHROPIC_DEFAULT_HAIKU_MODEL: model, ANTHROPIC_SMALL_FAST_MODEL: model });
     env.CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC = "1";
-    return env;
+    return { ...env, ...source.claudeEnv };
   }
   if (runtime === "dsh") {
     const route = dshRoute({ id: "", runtime: "dsh", home: "", access: { kind: "api-provider", ...via } });

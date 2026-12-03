@@ -113,12 +113,14 @@ test "styles: how many values of each kind the app's screens use" {
   // One fewer spacing value once switch_node drops small (26x16) and its 9pt horizontal touch padding: space 22 to 21.
   // One fewer once the bottom bar's last slot opens the bar's own glass as its menu, the panel of its other bars gone:
   // color 87 to 86.
+  // One more text style (10pt medium tab bar labels) and three more colors (muted More-slot chevron + blended tab label
+  // ink) once the self-drawn bottom bar aligns with iOS native UITabBar: text 29 to 30, color 86 to 89.
   inspect(counts.to_string(), content=(
-    #|text 29
+    #|text 30
     #|weight 4
     #|space 21
     #|radius 22
-    #|color 86
+    #|color 89
     #|
 
 

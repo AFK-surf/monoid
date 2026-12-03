@@ -200,6 +200,7 @@ export const PROFILE_SHAPES: Record<string, Shape> = {
     ["workspaces", vec("String"), { default: true, doc: "As Profile's." }],
     ["withheld", vec("String"), { default: true, doc: "As Profile's." }],
     ["serves", opt("bool"), { doc: "As Profile's." }],
+    ["group", "String", { default: true, doc: "As Profile's." }],
     ["kindText", "String", { default: true, doc: "As Profile's." }],
     ["planText", "String", { said: true, default: true, doc: "As Profile's." }],
     ["signInProvider", "String", { default: true, doc: "As Profile's." }],

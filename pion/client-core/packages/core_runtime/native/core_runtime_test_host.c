@@ -1,7 +1,8 @@
 // The host `core_runtime`'s own tests link (`pion.toml` `[link.test]`, never a build's): what the native bridge
 // (`core_runtime_bridge.c`, `core_pion.c`, `core_secure_*`) answers in an app, kept in memory instead, so a
 // `RuntimeSession` runs whole in the test process (`src/runtime_integration_test.pion`):
-// - `mb_core_emit`: every frame kept, one a line, for the test to look for (`pion_rt_test_emitted_count`);
+// - `mb_core_emit`: every frame kept, one a line, for the test to look for (`pion_rt_test_emitted_count`), the bytes
+//   beside one after it as `\tb=<hex>` (what the app's `call_bytes` gets);
 // - `<dir>/accounts`: one in-memory file (`pion_rt_test_accounts_*` to set and read it);
 // - `secure.*`: one value kept (`pion_rt_test_secure_keep`), every other get answered `{"none":true}`, each set `{}`,
 //   answered on the next `pion_core_secure_take` as `core_secure.h` frames them;
@@ -28,10 +29,16 @@ static void put_bytes(char **buf, size_t *len, const char *p, size_t n) {
 }
 
 int32_t mb_core_emit(const char *json, int64_t len, const uint8_t *bytes, int64_t blen) {
-    (void)bytes;
-    (void)blen;
     if (len > 0) {
         put_bytes(&g_emitted, &g_emitted_len, json, (size_t)len);
+    }
+    if (bytes != NULL && blen > 0) {
+        static const char digits[] = "0123456789abcdef";
+        put_bytes(&g_emitted, &g_emitted_len, "\tb=", 3);
+        for (int64_t i = 0; i < blen; i++) {
+            char two[2] = {digits[bytes[i] >> 4], digits[bytes[i] & 15]};
+            put_bytes(&g_emitted, &g_emitted_len, two, 2);
+        }
     }
     put_bytes(&g_emitted, &g_emitted_len, "\n", 1);
     return 1;

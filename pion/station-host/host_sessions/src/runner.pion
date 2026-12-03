@@ -146,7 +146,7 @@ fn stream_turn(w : World, prompt : String, input : RunnerInput, credential : Act
               if got.is_some() && got != credential.token { credential.token = got; got } else { None }
             } else { None }
             refused = response.is_none()
-            let result = RenewedToken::{access_token:response,reason:if refused { Some("refresh_failed") } else { None }}
+            let result = RenewedToken::{access_token:match response { Some(t) => base_codec::json_str(t); None => base_codec::json_null() },reason:if refused { Some("refresh_failed") } else { None }}
             let answer = ControlFrame::{kind:"control_response",response:ControlReply::{subtype:"success",request_id:id,response:result}}
             write(answer.to_json()+"\n")?
             continue
@@ -191,10 +191,8 @@ fn stream_turn(w : World, prompt : String, input : RunnerInput, credential : Act
                   write(user_line("End the turn with chat_state or chat_post and a state."))?
                   continue
                 }
-                if first_answer.trim() != "" {
-                  let text = match credential.token { Some(t) if t!="" => first_answer.replace(t,"[redacted]"); _ => first_answer }
-                  let _ = input.report(Request::Fallback(input.key,input.turn,text))
-                }
+                // (what it said, forwarded as Node forwards it: a token it was handed and says is its own words)
+                if first_answer.trim() != "" { let _ = input.report(Request::Fallback(input.key,input.turn,first_answer)) }
               }
             }
             return Ok(())

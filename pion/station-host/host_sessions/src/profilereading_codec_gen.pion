@@ -11,7 +11,10 @@ pub fn ProfileReading::to_json_value(self : ProfileReading) -> base_codec::Json 
     None => ()
   }
   _fields.push(("checkedAt", base_codec::json_int64(self.checked_at)))
-  _fields.push(("seenAt", base_codec::json_int64(self.seen_at)))
+  match self.seen_at {
+    Some(_v) => _fields.push(("seenAt", base_codec::json_int64(_v)))
+    None => ()
+  }
   match self.extra_usage {
     Some(_v) => _fields.push(("extraUsage", base_codec::json_bool(_v)))
     None => ()
@@ -62,10 +65,11 @@ fn ProfileReading::_from_json_at(v : base_codec::Json, path : String) -> Result[
     }
   }
   let f_seen_at = match base_codec::json_obj_get(_fs, "seenAt") {
-    None => return Err(path + "." + "seenAt" + ": missing required field")
+    None => None
+    Some(base_codec::Json::Null) => None
     Some(_raw) =>
     match _cg_int64(_raw, path + "." + "seenAt") {
-      Ok(_x) => _x
+      Ok(_x) => Some(_x)
       Err(e) => return Err(e)
     }
   }
