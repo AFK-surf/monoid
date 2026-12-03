@@ -1,0 +1,403 @@
+// See net.h. Each call has a pipe its answer is told on, so a waiter polls it beside the caller's wake descriptor.
+#ifdef __APPLE__
+#ifndef _DARWIN_C_SOURCE
+#define _DARWIN_C_SOURCE
+#endif
+#elif !defined(_GNU_SOURCE)
+#define _GNU_SOURCE
+#endif
+#include "net.h"
+
+#include <errno.h>
+#include <fcntl.h>
+#include <poll.h>
+#include <pthread.h>
+#include <stdatomic.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <strings.h>
+#include <time.h>
+#include <unistd.h>
+#ifdef __linux__
+#include <sys/random.h>
+#endif
+
+typedef void (*hn_complete)(void *ctx, uint64_t id, const uint8_t *json, size_t json_len, const uint8_t *error,
+                            size_t error_len, const uint8_t *bytes, size_t bytes_len, uint8_t has_bytes);
+extern void *sf_shell_start(const char *data_dir, hn_complete complete, void *ctx);
+extern void sf_shell_call(const void *shell, uint64_t id, const char *op, const uint8_t *json, size_t json_len,
+                          const uint8_t *bytes, size_t bytes_len, uint8_t has_bytes);
+extern uint8_t *sf_shell_call_sync(const void *shell, const char *op, const uint8_t *json, size_t json_len,
+                                   size_t *out_len);
+extern void sf_free(uint8_t *ptr, size_t len);
+
+struct hn_call {
+  atomic_int refs;  // the caller's and, until it is answered, the shell's
+  uint64_t id;
+  int fds[2];
+  atomic_int done;
+  char *json, *error;
+  size_t json_len;
+  uint8_t *bytes;
+  size_t bytes_len;
+  int has_bytes;
+  struct hn_call *next;
+};
+
+static pthread_once_t once = PTHREAD_ONCE_INIT;
+static void *shell;
+static pthread_mutex_t calls_lock = PTHREAD_MUTEX_INITIALIZER;
+static struct hn_call *calls;
+static uint64_t next_id = 1;
+
+int64_t hn_now_ms(void) {
+  struct timespec t;
+  clock_gettime(CLOCK_MONOTONIC, &t);
+  return (int64_t)t.tv_sec * 1000 + t.tv_nsec / 1000000;
+}
+
+int hn_random(void *out, size_t n) {
+#ifdef __APPLE__
+  if (n) arc4random_buf(out, n);
+  return 1;
+#else
+  for (size_t got = 0; got < n;) {
+    ssize_t r = getrandom((char *)out + got, n - got, 0);
+    if (r < 0 && errno == EINTR) continue;
+    if (r <= 0) return 0;
+    got += (size_t)r;
+  }
+  return 1;
+#endif
+}
+
+static void unref(struct hn_call *c) {
+  if (atomic_fetch_sub(&c->refs, 1) != 1) return;
+  close(c->fds[0]);
+  close(c->fds[1]);
+  free(c->json);
+  free(c->error);
+  free(c->bytes);
+  free(c);
+}
+
+static char *copy(const uint8_t *p, size_t n) {
+  char *out = malloc(n + 1);
+  if (!out) return NULL;
+  if (n) memcpy(out, p, n);
+  out[n] = '\0';
+  return out;
+}
+
+static void completed(void *ctx, uint64_t id, const uint8_t *json, size_t json_len, const uint8_t *error,
+                      size_t error_len, const uint8_t *bytes, size_t bytes_len, uint8_t has_bytes) {
+  (void)ctx;
+  pthread_mutex_lock(&calls_lock);
+  struct hn_call **at = &calls, *c = NULL;
+  for (; *at; at = &(*at)->next) {
+    if ((*at)->id == id) { c = *at; *at = c->next; break; }
+  }
+  pthread_mutex_unlock(&calls_lock);
+  if (!c) return;
+  if (error_len) c->error = copy(error, error_len);
+  else c->json = copy(json, json_len);
+  if (!error_len && !c->json) c->error = copy((const uint8_t *)"out of memory", 13);
+  c->json_len = c->json ? json_len : 0;
+  if (has_bytes) {
+    c->bytes = (uint8_t *)copy(bytes, bytes_len);
+    c->bytes_len = c->bytes ? bytes_len : 0;
+    c->has_bytes = c->bytes != NULL;
+  }
+  atomic_store(&c->done, 1);
+  ssize_t w;
+  do w = write(c->fds[1], "", 1); while (w < 0 && errno == EINTR);
+  unref(c);
+}
+
+static void start_shell(void) {
+  const char *tmp = getenv("TMPDIR");
+  char dir[4096];
+  snprintf(dir, sizeof dir, "%s/stillfail-host-net-%ld", tmp && *tmp ? tmp : "/tmp", (long)getuid());
+  shell = sf_shell_start(dir, completed, NULL);
+}
+
+hn_call *hn_start(const char *op, const char *json, size_t json_len, const void *bytes, size_t bytes_len, int has_bytes) {
+  pthread_once(&once, start_shell);
+  if (!shell) return NULL;
+  struct hn_call *c = calloc(1, sizeof *c);
+  if (!c) return NULL;
+  if (pipe(c->fds) != 0) { free(c); return NULL; }
+  for (int i = 0; i < 2; ++i) fcntl(c->fds[i], F_SETFD, FD_CLOEXEC);
+  atomic_init(&c->refs, 2);
+  atomic_init(&c->done, 0);
+  pthread_mutex_lock(&calls_lock);
+  c->id = next_id++;
+  c->next = calls;
+  calls = c;
+  pthread_mutex_unlock(&calls_lock);
+  sf_shell_call(shell, c->id, op, (const uint8_t *)json, json_len, bytes, bytes_len, has_bytes ? 1 : 0);
+  return c;
+}
+
+int hn_wait(hn_call *const *cs, int n, int wake, int64_t deadline_ms) {
+  struct pollfd fds[9];
+  if (n < 1 || n > 8) return HN_FAILED;
+  for (;;) {
+    for (int i = 0; i < n; ++i) if (atomic_load(&cs[i]->done)) return i;
+    int k = 0;
+    for (; k < n; ++k) fds[k] = (struct pollfd){ .fd = cs[k]->fds[0], .events = POLLIN };
+    if (wake >= 0) fds[k++] = (struct pollfd){ .fd = wake, .events = POLLIN };
+    int ms = -1;
+    if (deadline_ms > 0) {
+      int64_t left = deadline_ms - hn_now_ms();
+      if (left <= 0) return HN_TIMEOUT;
+      ms = left > 60000 ? 60000 : (int)left;
+    }
+    int rc = poll(fds, (nfds_t)k, ms);
+    if (rc < 0 && errno != EINTR) return HN_FAILED;
+    for (int i = 0; i < n; ++i) if (atomic_load(&cs[i]->done)) return i;
+    if (rc > 0 && wake >= 0 && (fds[n].revents & (POLLIN | POLLHUP | POLLERR | POLLNVAL))) return HN_WOKEN;
+  }
+}
+
+void hn_cancel(hn_call *c) {
+  if (!c || atomic_load(&c->done)) return;
+  char json[48];
+  int n = snprintf(json, sizeof json, "{\"id\":%llu}", (unsigned long long)c->id);
+  size_t len = 0;
+  uint8_t *out = sf_shell_call_sync(shell, "fetch.cancel", (const uint8_t *)json, (size_t)n, &len);
+  if (out) sf_free(out, len);
+}
+
+void hn_release(hn_call *c) { if (c) unref(c); }
+const char *hn_error(const hn_call *c) { return c->error; }
+const char *hn_json(const hn_call *c, size_t *len) { *len = c->json_len; return c->json ? c->json : "{}"; }
+const uint8_t *hn_bytes(const hn_call *c, size_t *len) { *len = c->bytes_len; return c->has_bytes ? c->bytes : NULL; }
+
+hn_call *hn_run(const char *op, const char *json, size_t json_len, const void *bytes, size_t bytes_len, int has_bytes,
+                int wake, int64_t timeout_ms, int *status) {
+  *status = HN_FAILED;
+  hn_call *c = hn_start(op, json, json_len, bytes, bytes_len, has_bytes);
+  if (!c) return NULL;
+  int rc = hn_wait(&c, 1, wake, timeout_ms > 0 ? hn_now_ms() + timeout_ms : 0);
+  if (rc == 0) { *status = 0; return c; }
+  *status = rc;
+  hn_cancel(c);
+  hn_release(c);
+  return NULL;
+}
+
+void hn_tell(const char *op, const char *json) { hn_release(hn_start(op, json, strlen(json), NULL, 0, 0)); }
+
+void hn_put(hn_buf *b, const char *s, size_t n) {
+  if (b->oom) return;
+  if (b->len + n + 1 > b->cap) {
+    size_t cap = b->cap ? b->cap : 256;
+    while (cap < b->len + n + 1) cap *= 2;
+    char *p = realloc(b->p, cap);
+    if (!p) { b->oom = 1; return; }
+    b->p = p;
+    b->cap = cap;
+  }
+  memcpy(b->p + b->len, s, n);
+  b->len += n;
+  b->p[b->len] = '\0';
+}
+
+void hn_puts(hn_buf *b, const char *s) { hn_put(b, s, strlen(s)); }
+
+void hn_put_str(hn_buf *b, const char *s, size_t n) {
+  static const char hex[] = "0123456789abcdef";
+  hn_put(b, "\"", 1);
+  size_t from = 0;
+  for (size_t i = 0; i < n; ++i) {
+    unsigned char ch = (unsigned char)s[i];
+    if (ch >= 0x20 && ch != '"' && ch != '\\') continue;
+    hn_put(b, s + from, i - from);
+    char esc[6] = { '\\', 'u', '0', '0', hex[ch >> 4], hex[ch & 15] };
+    if (ch == '"' || ch == '\\') { esc[1] = (char)ch; hn_put(b, esc, 2); }
+    else if (ch == '\n') hn_put(b, "\\n", 2);
+    else if (ch == '\r') hn_put(b, "\\r", 2);
+    else if (ch == '\t') hn_put(b, "\\t", 2);
+    else hn_put(b, esc, 6);
+    from = i + 1;
+  }
+  hn_put(b, s + from, n - from);
+  hn_put(b, "\"", 1);
+}
+
+void hn_put_int(hn_buf *b, int64_t v) {
+  char s[24];
+  hn_put(b, s, (size_t)snprintf(s, sizeof s, "%lld", (long long)v));
+}
+
+void hn_buf_free(hn_buf *b) { free(b->p); *b = (hn_buf){ 0 }; }
+
+// ── Reading the shell's answers (well-formed JSON, written by serde) ──
+
+static size_t skip_ws(const char *s, size_t i, size_t n) {
+  while (i < n && (s[i] == ' ' || s[i] == '\n' || s[i] == '\r' || s[i] == '\t')) ++i;
+  return i;
+}
+
+// The end of the value starting at `i`.
+static size_t value_end(const char *s, size_t i, size_t n) {
+  if (i >= n) return n;
+  if (s[i] == '"') {
+    for (++i; i < n; ++i) {
+      if (s[i] == '\\') ++i;
+      else if (s[i] == '"') return i + 1;
+    }
+    return n;
+  }
+  if (s[i] == '{' || s[i] == '[') {
+    int depth = 0;
+    for (; i < n; ++i) {
+      if (s[i] == '"') { i = value_end(s, i, n) - 1; continue; }
+      if (s[i] == '{' || s[i] == '[') ++depth;
+      else if ((s[i] == '}' || s[i] == ']') && --depth == 0) return i + 1;
+    }
+    return n;
+  }
+  while (i < n && s[i] != ',' && s[i] != '}' && s[i] != ']' && s[i] != ' ' && s[i] != '\n') ++i;
+  return i;
+}
+
+const char *hn_find(const char *s, size_t n, const char *key, size_t *vlen) {
+  size_t i = skip_ws(s, 0, n), klen = strlen(key);
+  if (i >= n || s[i] != '{') return NULL;
+  for (++i;;) {
+    i = skip_ws(s, i, n);
+    if (i >= n || s[i] != '"') return NULL;
+    size_t kend = value_end(s, i, n);
+    int match = kend - i == klen + 2 && memcmp(s + i + 1, key, klen) == 0;
+    i = skip_ws(s, kend, n);
+    if (i >= n || s[i] != ':') return NULL;
+    i = skip_ws(s, i + 1, n);
+    size_t vend = value_end(s, i, n);
+    if (match) { *vlen = vend - i; return s + i; }
+    i = skip_ws(s, vend, n);
+    if (i >= n || s[i] != ',') return NULL;
+    ++i;
+  }
+}
+
+int64_t hn_int(const char *s, size_t n, const char *key, int64_t none) {
+  size_t vlen;
+  const char *v = hn_find(s, n, key, &vlen);
+  if (!v || !vlen || (v[0] != '-' && (v[0] < '0' || v[0] > '9'))) return none;
+  return strtoll(v, NULL, 10);
+}
+
+int hn_true(const char *s, size_t n, const char *key) {
+  size_t vlen;
+  const char *v = hn_find(s, n, key, &vlen);
+  return v && vlen == 4 && memcmp(v, "true", 4) == 0;
+}
+
+static int hex4(const char *p) {
+  int v = 0;
+  for (int i = 0; i < 4; ++i) {
+    char c = p[i];
+    v <<= 4;
+    if (c >= '0' && c <= '9') v |= c - '0';
+    else if (c >= 'a' && c <= 'f') v |= c - 'a' + 10;
+    else if (c >= 'A' && c <= 'F') v |= c - 'A' + 10;
+    else return -1;
+  }
+  return v;
+}
+
+static size_t put_utf8(char *o, uint32_t cp) {
+  if (cp < 0x80) { o[0] = (char)cp; return 1; }
+  if (cp < 0x800) { o[0] = (char)(0xc0 | cp >> 6); o[1] = (char)(0x80 | (cp & 63)); return 2; }
+  if (cp < 0x10000) {
+    o[0] = (char)(0xe0 | cp >> 12); o[1] = (char)(0x80 | ((cp >> 6) & 63)); o[2] = (char)(0x80 | (cp & 63));
+    return 3;
+  }
+  o[0] = (char)(0xf0 | cp >> 18); o[1] = (char)(0x80 | ((cp >> 12) & 63));
+  o[2] = (char)(0x80 | ((cp >> 6) & 63)); o[3] = (char)(0x80 | (cp & 63));
+  return 4;
+}
+
+char *hn_string(const char *v, size_t vlen, size_t *out_len) {
+  if (vlen < 2 || v[0] != '"') return NULL;
+  char *out = malloc(vlen);
+  if (!out) return NULL;
+  size_t o = 0;
+  for (size_t i = 1; i + 1 < vlen; ++i) {
+    if (v[i] != '\\') { out[o++] = v[i]; continue; }
+    char e = v[++i];
+    switch (e) {
+      case 'n': out[o++] = '\n'; break;
+      case 'r': out[o++] = '\r'; break;
+      case 't': out[o++] = '\t'; break;
+      case 'b': out[o++] = '\b'; break;
+      case 'f': out[o++] = '\f'; break;
+      case 'u': {
+        int cp = i + 4 < vlen ? hex4(v + i + 1) : -1;
+        if (cp < 0) { free(out); return NULL; }
+        i += 4;
+        if (cp >= 0xd800 && cp < 0xdc00 && i + 6 < vlen && v[i + 1] == '\\' && v[i + 2] == 'u') {
+          int lo = hex4(v + i + 3);
+          if (lo >= 0xdc00 && lo < 0xe000) {
+            cp = 0x10000 + ((cp - 0xd800) << 10) + (lo - 0xdc00);
+            i += 6;
+          }
+        }
+        o += put_utf8(out + o, (uint32_t)cp);
+        break;
+      }
+      default: out[o++] = e;
+    }
+  }
+  out[o] = '\0';
+  if (out_len) *out_len = o;
+  return out;
+}
+
+char *hn_pairs_lines(const char *v, size_t vlen, size_t *out_len) {
+  hn_buf b = { 0 };
+  hn_put(&b, "", 0);
+  size_t i = skip_ws(v, 0, vlen);
+  if (i < vlen && v[i] == '[') ++i;
+  while (i < vlen) {
+    i = skip_ws(v, i, vlen);
+    if (i >= vlen || v[i] != '[') break;
+    size_t pend = value_end(v, i, vlen), j = skip_ws(v, i + 1, vlen);
+    size_t kend = value_end(v, j, pend);
+    size_t vs = skip_ws(v, kend, pend);
+    if (vs < pend && v[vs] == ',') vs = skip_ws(v, vs + 1, pend);
+    size_t vend = value_end(v, vs, pend), kl = 0, vl = 0;
+    char *k = hn_string(v + j, kend - j, &kl), *val = hn_string(v + vs, vend - vs, &vl);
+    if (k && val) {
+      hn_put(&b, k, kl);
+      hn_put(&b, ": ", 2);
+      hn_put(&b, val, vl);
+      hn_put(&b, "\n", 1);
+    }
+    free(k);
+    free(val);
+    i = skip_ws(v, pend, vlen);
+    if (i < vlen && v[i] == ',') ++i;
+  }
+  if (b.oom) { hn_buf_free(&b); return NULL; }
+  *out_len = b.len;
+  return b.p;
+}
+
+char *hn_env_ca(void) {
+  const char *path = getenv("SSL_CERT_FILE");
+  if (!path || !*path) path = getenv("NODE_EXTRA_CA_CERTS");
+  if (!path || !*path) return NULL;
+  FILE *f = fopen(path, "rb");
+  if (!f) return NULL;
+  hn_buf b = { 0 };
+  char chunk[16384];
+  size_t got;
+  while ((got = fread(chunk, 1, sizeof chunk, f)) > 0 && b.len < (64u << 20)) hn_put(&b, chunk, got);
+  fclose(f);
+  if (b.oom) { hn_buf_free(&b); return NULL; }
+  return b.p;
+}

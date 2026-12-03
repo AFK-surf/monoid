@@ -12,7 +12,7 @@ extern "C" fn host_tcp_connect_host(host : Ptr, port : Int, cancel_fd : Int, tim
 extern "C" fn host_kill_pgid(pgid : Int, sig : Int) -> Int
 
 // Test-only white-box probes for `/ui-ask/` (`STILLFAIL_TEST_UI_ASK`), exercising
-// real host_vault TLS 1.3 proxy, real OpenSSL SSH agent (Ed25519 + RSA), real TCP/Unix
+// real host_vault TLS 1.3 proxy (the shell's rustls), real SSH agent (Ed25519 + RSA), real TCP/Unix
 // sockets, atomic mkdir/utimes, and process-group teardown.
 // Zero hardcoded/preset probe answers.
 

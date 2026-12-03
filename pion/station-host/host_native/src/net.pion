@@ -1,0 +1,68 @@
+// Sockets the shell holds (native/sock.c), for a thread that waits on each step: `wake` (a cancellation's descriptor,
+// -1 for none) and `ms` (0 for none) bound every one, and a read or accept given up closes its socket.
+
+extern "C" fn host_sock_listen_fd(fd : Int) -> Int64
+extern "C" fn host_sock_accept(listener : Int64, wake : Int, ms : Int) -> Int64
+extern "C" fn host_sock_listen_close(listener : Int64) -> Unit
+extern "C" fn host_sock_dial(host : Ptr, port : Int, wake : Int, ms : Int) -> Int64
+extern "C" fn host_sock_tls_dial(host : Ptr, port : Int, name : Ptr, ca_pem : Ptr, wake : Int, ms : Int) -> Int64
+extern "C" fn host_sock_tls_accept(conn : Int64, cert : Ptr, key : Ptr, pre : Ptr, pre_len : Int, wake : Int, ms : Int) -> Int64
+extern "C" fn host_sock_read(h : Int64, wake : Int, ms : Int, len : Ptr) -> Ptr
+extern "C" fn host_sock_write(h : Int64, data : Ptr, len : Int, wake : Int, ms : Int) -> Int
+extern "C" fn host_sock_end(h : Int64) -> Unit
+extern "C" fn host_sock_close(h : Int64) -> Unit
+extern "C" fn host_sock_pipe(a : Int64, b : Int64, wake : Int, ms : Int) -> Int
+
+fn handle(id : Int64, what : String) -> Result[Int64, String] {
+  if id < 0L { Err(what) } else { Ok(id) }
+}
+
+/// A listening socket handed to the shell (a duplicate of `fd`, which stays the caller's to close).
+pub fn sock_listen_fd(fd : Int) -> Result[Int64, String] { handle(host_sock_listen_fd(fd), "cannot hand the listener to the shell") }
+
+pub fn sock_accept(listener : Int64, wake : Int, ms : Int) -> Result[Int64, String] { handle(host_sock_accept(listener, wake, ms), "accept stopped") }
+
+pub fn sock_listen_close(listener : Int64) -> Unit { host_sock_listen_close(listener) }
+
+/// A TCP connection to `host`:`port`, never through a proxy.
+pub fn sock_dial(host : String, port : Int, wake : Int, ms : Int) -> Result[Int64, String] {
+  handle(host_sock_dial(host.as_cstr(), port, wake, ms), "cannot connect to " + host)
+}
+
+/// A TLS connection to `host`:`port` checked for `name` against Mozilla's roots and `ca_pem` ("" for none).
+pub fn sock_tls_dial(host : String, port : Int, name : String, ca_pem : String, wake : Int, ms : Int) -> Result[Int64, String] {
+  handle(host_sock_tls_dial(host.as_cstr(), port, name.as_cstr(), ca_pem.as_cstr(), wake, ms), "TLS to " + host + " failed")
+}
+
+/// The server side of TLS on accepted `conn`, which is taken either way; `pre`: bytes of the ClientHello already read.
+pub fn sock_tls_accept(conn : Int64, cert_pem : String, key_pem : String, pre : Bytes, wake : Int, ms : Int) -> Result[Int64, String] {
+  let raw = pre.to_string()
+  handle(host_sock_tls_accept(conn, cert_pem.as_cstr(), key_pem.as_cstr(), raw.as_cstr(), pre.length(), wake, ms), "TLS handshake failed")
+}
+
+/// What came next ("" at its end).
+pub fn sock_read(h : Int64, wake : Int, ms : Int) -> Result[Bytes, String] {
+  let lp = ptr_alloc(4L)
+  ptr_write_i32(lp, 0L, -1)
+  let p = host_sock_read(h, wake, ms, lp)
+  let n = ptr_read_i32(lp, 0L)
+  ptr_free(lp)
+  if ptr_is_null(p) || n < 0 { return Err("socket read failed") }
+  let out = if n > 0 { bytes_from_ptr(p, n) } else { Bytes::new(0) }
+  ptr_free(p)
+  Ok(out)
+}
+
+pub fn sock_write(h : Int64, data : Bytes, wake : Int, ms : Int) -> Result[Unit, String] {
+  let raw = data.to_string()
+  if host_sock_write(h, raw.as_cstr(), data.length(), wake, ms) == 1 { Ok(()) } else { Err("socket write failed") }
+}
+
+pub fn sock_end(h : Int64) -> Unit { host_sock_end(h) }
+
+pub fn sock_close(h : Int64) -> Unit { host_sock_close(h) }
+
+/// `a` and `b` carried into each other until both ended; neither is closed.
+pub fn sock_pipe(a : Int64, b : Int64, wake : Int, ms : Int) -> Result[Unit, String] {
+  if host_sock_pipe(a, b, wake, ms) == 1 { Ok(()) } else { Err("tunnel stopped") }
+}

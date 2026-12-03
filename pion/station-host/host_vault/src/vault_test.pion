@@ -1,8 +1,7 @@
 import "base_codec"
 import "crypto"
 import "sql_db"
-
-extern "C" fn vault_test_generate_rsa_pem(out_len : Ptr) -> Ptr
+import "station_vault"
 
 test "installed vault indexes need no write permission" {
   let db = match sql_db::Db::create("") {
@@ -211,35 +210,74 @@ test "secret_save, secret_describe, and secret_delete end-to-end member approval
   db.close()
 }
 
-test "production SSH grant pre-check accepts RSA PEM keys via inspect_ssh_pem and signs rsa-sha2-256" {
-  let lp = ptr_alloc(4L)
-  let raw = vault_test_generate_rsa_pem(lp)
-  let n = ptr_read_i32(lp, 0L)
-  ptr_free(lp)
-  debug_assert(!ptr_is_null(raw) && n > 100, "OpenSSL generated RSA-2048 PEM")
-  let pem = bytes_from_ptr(raw, n).to_string()
-  ptr_free(raw)
-  // Ed25519-only parser rejects RSA PEM, while production inspect_ssh_pem accepts it and extracts ssh-rsa pub blob.
-  debug_assert(station_vault::parse_ssh_private_key(pem).is_err(), "ed25519-only parser rejects RSA PEM")
+// A PKCS#1 (`BEGIN RSA PRIVATE KEY`) test key; its blob as `ssh-keygen -y` gives it and its rsa-sha2-256 signature of
+// TEST_RSA_MESSAGE as `openssl dgst -sha256 -sign` gives it (PKCS#1 v1.5 signatures are deterministic).
+fn test_rsa_pem() -> String {
+  "-----BEGIN RSA PRIVATE KEY-----\n" +
+  "MIIEpQIBAAKCAQEAqywRwRlfcc/LNl8wsiaPJTEHCpQM/ZjKqQXy///B+l3sVb0d\n" +
+  "4lWkTyFPBCCEHLcQ4PMJqFnENuAk+9k23cKUR2v1TLB5+OFEHxbGhZb4hxQWaZfm\n" +
+  "0VCQnI9VF/YSRxNKFf/ifL/kzFGkWRKdG+Iooq7kMbP4BTvMd1SIsiqCvIYPI+4F\n" +
+  "BZDZzqVS3JUBZv07ze5UNLex4ZS1DZQd4nhl9XB+3szdmSuWZvNTrBxJOGA/JjKw\n" +
+  "PscNDUMoNr/JvZN291nseTLeHUG8fOS5bFmVwkSEJWd+kpMEUJq4WS2Ab1/5X9kv\n" +
+  "ANwlh3sn84p4X3cIAe5RCVG4ga9pY35nBx2pYQIDAQABAoIBAANNLWxSE6uSQHxv\n" +
+  "G9VLJdk9FQ0PeQwroM4KMQszvkSuAComWdpqQIntAyqEgN59FUM3dieuz+MR50Ng\n" +
+  "ckeBnSKfBWX6JJIdWyxhKrP71ark+JUxt+LwjjzSIr1Rx/1iX3w65B4NRUm/vInM\n" +
+  "xdEPvMJS2VB674Up/PoOEaMOa5jcp3gblE9hAnAFGg48xFkV/sVkewQEAFhGxJW0\n" +
+  "FEkmG8wrXfpAHKj9LtAOwb0ifzgNtsVVs4kpSOukWoH56jBVHUrgtUHRyQw/qrzR\n" +
+  "01wfrylE5DIH3BIFizI2DQCE8i1KNEomfwyz9PsrSNHRORfdr1Bp+bFD6kK4SnvT\n" +
+  "7bFS8uECgYEA5QQZulWuullK1qtinahuQPVIC5OY4d3B3MW4JdDuEd1rmuTwWlXl\n" +
+  "Ynm0WHPyP+s7UbR+mVzOFWX002vCmg8rdAVm7OJUOO15mNtKja+0cNqnFxFNOLDn\n" +
+  "Bp5DQaAyz5NNwca//slBUI5kMQ92Sc5PiYETILyrn3FPSHo7vwP94BECgYEAv1cz\n" +
+  "mtYYhWgqG8oDNZcMGgyn7Cke8Sw61fUciNPia7uiZl6vDjmghLxy4Jv8kLrMvx+i\n" +
+  "yGgjs1MZ8rzg6t+8VFP2dvJpLIReUHFQAqbFm8vd51oUqospgQH+YIpTHMH4MYjs\n" +
+  "QTssSJSvTsQjhkAwcdnQ1HTLZBjycgPm2WkxhFECgYEA0g/lzW2kPFeE9szzQqto\n" +
+  "nfqeH8g9dgejN27ATyeKByby+Xu/Hw0kvyPlETEg5hJNMc9+RAvFGAmR/I8eS5NY\n" +
+  "hy4hT2z2VdU1MMkMZFPjDZTxqI39J9/TuNVX2Y0org9uRiyYlQpi95H0Qq/tDxvH\n" +
+  "Btg3BFMqlLApSdCclsQBjRECgYEAn+uLJxNf5Uh9QUKjUgwPwknno5tu0BWuixrV\n" +
+  "IYsuR+rIPhVO7G2/upEi1pWpD3IBJJCVZjib9gozusygk84xwq12Zk4PF3T+uu8p\n" +
+  "9z1aFe/bZLzGXw/2vWtkJ14VPwjjnssY4yBIz9TtfMC0DEXj95QcVSXUxLGRGTgn\n" +
+  "nnisOTECgYEAmoSm6Hd07L012ZQ0dboWcCWxOJ5FMFAKka2WJ5BiUK5N2r/TRvw7\n" +
+  "bZEsCSnDUiTx3Pata+oLZg6iSfYEmnUFTZG8ZMPI6vW9J30LlNpBNKdfte9pDm1d\n" +
+  "EDrOF92+cdXcWFQ8TLVL6r+7VXa7NXCLmGyMB/eZa4Z6LnU6C+j8NXY=\n" +
+  "-----END RSA PRIVATE KEY-----\n"
+}
+
+let TEST_RSA_BLOB : String = "000000077373682d727361000000030100010000010100ab2c11c1195f71cfcb365f30b2268f2531070a940cfd98caa905f2ffffc1fa5dec55bd1de255a44f214f0420841cb710e0f309a859c436e024fbd936ddc294476bf54cb079f8e1441f16c68596f88714166997e6d150909c8f5517f61247134a15ffe27cbfe4cc51a459129d1be228a2aee431b3f8053bcc775488b22a82bc860f23ee050590d9cea552dc950166fd3bcdee5434b7b1e194b50d941de27865f5707edeccdd992b9666f353ac1c4938603f2632b03ec70d0d432836bfc9bd9376f759ec7932de1d41bc7ce4b96c5995c2448425677e929304509ab8592d806f5ff95fd92f00dc25877b27f38a785f770801ee510951b881af69637e67071da961"
+let TEST_RSA_MESSAGE : String = "hello ssh-rsa challenge"
+let TEST_RSA_SIG : String = "a69aec2e13354fb2cdcb8ca31fa6905a4894161254cde04b7e7b7a45e89bc426e6cdf7966772dec32b77088a760fd3344413348354254df3ee54d1f560ac7fa7415b12abfae1a39ef10618a4751b91f9745a8af07e526f3b901e732d98d01a47d10ab4ef38a8aba3659ec1f706d0f761a4f4f61ddc36d9a3e3fc7e9da1765a51a9831e47ec95b33d9a9c3ea8b77558529f375554570daed45848e6f08f69768f193f3221690794d8363104b8ab6b31e3e8996d4ebc57a5f0015cd1bcaff43476e15bc49a74816e5a0347c18e3a1733be3b5d71fe0c125b853e8ad656e445486ca044474dba4e2ad958689d5cbba6fc73ece96df0c12b9696d29e71a89a7a520d"
+
+test "SSH grants take a PKCS#1 RSA key and sign rsa-sha2-256 as OpenSSL does; rsa-sha2-512 and SHA-1 fail closed" {
+  let pem = test_rsa_pem()
+  // station_vault takes PKCS#8 alone; the vault puts a PKCS#1 key in PKCS#8's envelope first.
+  debug_assert(station_vault::parse_ssh_private_key(pem).is_err(), "PKCS#1 is not station_vault's own format")
   let (kind, blob_hex) = match inspect_ssh_pem(pem) {
     Ok(pair) => pair
     Err(e) => panic("inspect_ssh_pem failed on RSA PEM: " + e)
   }
   debug_assert(kind == "ssh-rsa", "RSA PEM kind must be ssh-rsa, got " + kind)
-  debug_assert(blob_hex.length() > 64, "RSA public key blob hex non-empty")
-  // Verify OpenSSL RSA-SHA2-256 signing path used by evp_ssh_loop
-  let k = vault_ssh_load_pem(pem.as_cstr())
-  debug_assert(!ptr_is_null(k), "vault_ssh_load_pem opens RSA PEM")
-  let payload = "hello ssh-rsa challenge"
-  let sp = ptr_alloc(4L)
-  let sig = vault_ssh_sign(k, payload.as_cstr(), payload.length(), 2, sp)
-  let slen = ptr_read_i32(sp, 0L)
-  ptr_free(sp)
-  debug_assert(!ptr_is_null(sig) && slen > 64, "rsa-sha2-256 signature non-empty")
-  let sig_str = bytes_from_ptr(sig, slen).to_string()
-  ptr_free(sig)
-  vault_ssh_free(k)
-  debug_assert(sig_str.contains("rsa-sha2-256"), "signature encodes rsa-sha2-256 algorithm name")
+  debug_assert(blob_hex == TEST_RSA_BLOB, "the public blob is ssh-keygen's")
+  let key = match ssh_key(pem) { Ok(k) => k; Err(e) => panic(e) }
+  let ask = fn(flags : Int) -> Bytes {
+    let req = station_vault::SshBuf::new()
+    req.write_byte(station_vault::SSH_AGENTC_SIGN_REQUEST)
+    req.write_bytes(key.blob)
+    req.write_bytes(TEST_RSA_MESSAGE.to_bytes())
+    req.write_u32_be(flags)
+    let (answer, _) = station_vault::handle_agent_message(key, req.to_bytes(), true)
+    answer
+  }
+  let answer = ask(2)
+  debug_assert(answer[0].to_int() == station_vault::SSH_AGENT_SIGN_RESPONSE, "rsa-sha2-256 is signed")
+  let r = station_vault::SshReader::new(answer.slice(1, answer.length()))
+  let signed = match r.read_bytes() { Ok(b) => b; Err(e) => panic(e) }
+  let sr = station_vault::SshReader::new(signed)
+  debug_assert(sr.read_string().unwrap_or("") == "rsa-sha2-256", "signature names rsa-sha2-256")
+  let sig = match sr.read_bytes() { Ok(b) => b; Err(e) => panic(e) }
+  debug_assert(crypto::bytes_to_hex(sig) == TEST_RSA_SIG, "the signature is OpenSSL's")
+  for flags in [4, 0] {
+    debug_assert(ask(flags)[0].to_int() == station_vault::SSH_AGENT_FAILURE, "flags " + flags.to_string() + " fail closed")
+  }
+  key.scrub()
 }
 
 test "R2 P1-4: security-mode secret_save seals to device vault_boxes or fails closed; describe/delete search vault_items" {
