@@ -184,8 +184,13 @@ fn ClientCore::vault_approve_k(
   k : (Result[base_codec::Json, protocol::CoreError]) -> Unit,
 ) -> Unit {
   let epoch = self.account_epoch
-  // (what it is asked under taken as it comes, before anything is read: every capability after made of it)
-  let start = self.auth.capture()
+  // (what it is asked under taken as it comes, before anything is read (before the call waited for the person's own
+  // lock, where it did): every capability after made of it)
+  let start = match self.vault.call_start {
+    Some(s) => s
+    None => self.auth.capture()
+  }
+  self.vault.call_start = None
   let ws_cap = self.vault_start_ws(start, ws)
   self.vault_request_k(ws, id, fn(q : Result[(base_codec::Json, String), protocol::CoreError]) -> Unit {
     let (r, station) = match q {
@@ -574,6 +579,7 @@ fn ClientCore::vault_approve_item_k(self : ClientCore, ws : String, r : base_cod
       for i in 1..<known.length() {
         vault_core::zero_bytes(known[i].1)
       }
+      vault_core::zero_bytes(priv_key)
       k(Err(self.vault_stale()))
     })
   })
@@ -804,6 +810,11 @@ fn ClientCore::vault_approve_browse_read(
     }
     if !self.vault_ws_owned(other) {
       k(Err(vault_err("vault_not_owner", i18n::tr(self.lang, "core-misc.vault.notOwner", []))))
+      return
+    }
+    // (its permissions confirmed again: nothing of it read for the browse until they are)
+    if !self.vault_ws_shown(other) {
+      k(Err(ClientCore::pending_confirm_err()))
       return
     }
     let lock = match self.vault_lock_of(other) {

@@ -250,3 +250,35 @@ test "runtime vault: a sign-in begun keeps what began beside the device's prefer
   let written = h.storage_set_text("device/prefs").unwrap_or("")
   rv_must(written.contains("\"device\":{\"lang\":\"zh\"}") && written.contains("\"other\":2") && written.contains("\"vaultOauth\":{"), "merged: " + written)
 }
+
+test "runtime vault: device/prefs written one at a time, each read after the one before wrote, the device's own words put back" {
+  let h = Harness::new()
+  let sess = rv_session(h)
+  let keep = DevicePrefsKeep::new()
+  let done : Array[String] = []
+  merge_device_prefs_k(sess.sh, keep, "vaultOauth", base_codec::json_obj([("n1", base_codec::json_int(1))]), fn(r : Result[Unit, String]) -> Unit { done.push(if r is Ok(_) { "a" } else { "a!" }) })
+  merge_device_prefs_k(sess.sh, keep, "other", base_codec::json_int(2), fn(r : Result[Unit, String]) -> Unit { done.push(if r is Ok(_) { "b" } else { "b!" }) })
+  let _ = h.rt.run_ready()
+  let gets = fn() -> Int {
+    let mut n = 0
+    for c in h.held {
+      if !c.taken && c.op == "storage.get" && (match base_codec::json_get(c.args, "key") { Some(base_codec::Json::Str(k)) => k == "device/prefs"; _ => false }) {
+        n += 1
+      }
+    }
+    n
+  }
+  rv_must(gets() == 1, "the second waits for the first")
+  // (the device's own words said meanwhile: put back over what the first read)
+  keep.device = Some(base_codec::json_obj([("lang", base_codec::json_str("en"))]))
+  match h.take_storage_get("device/prefs") {
+    Some(c) => h.sh.answer(c.id, base_codec::json_obj([]), bytes=Some("{\"device\":{\"lang\":\"zh\"}}".to_bytes()))
+    None => panic("no read")
+  }
+  let _ = h.rt.run_ready()
+  let first = h.storage_set_text("device/prefs").unwrap_or("")
+  rv_must(first.contains("\"n1\":1") && first.contains("\"lang\":\"en\"") && !first.contains("\"zh\""), "the device's latest put back: " + first)
+  rv_must(gets() == 0, "the second reads only once the first wrote")
+  settle_storage(h)
+  rv_must(done.join(",") == "a,b", "both written, in order: " + done.join(","))
+}

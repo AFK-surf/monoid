@@ -1240,7 +1240,7 @@ fn ClientCore::vault_request_join_ready(self : ClientCore, ws : String, vid : St
       }
       None => ()
     }
-    self.vault_certify_k(ws, lock, device, sub, fn(c : Result[Array[String], protocol::CoreError]) -> Unit {
+    self.vault_certify_k(ws, lock, device, sub, fn() -> Bool { self.vault_ws_cap_ok(cap, epoch) }, fn(c : Result[Array[String], protocol::CoreError]) -> Unit {
       match c {
         Ok(_) => send()
         Err(e) => k(Err(e))

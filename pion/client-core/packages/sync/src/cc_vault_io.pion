@@ -590,9 +590,22 @@ fn ClientCore::vault_settle_before(self : ClientCore, ws : String, id : String) 
 
 /// A vault's items read again of a station (`readItems`).
 fn ClientCore::vault_read_items(self : ClientCore, address : String, id : String) -> Unit {
+  self.vault_read_items_k(address, id, fn() -> Unit { () })
+}
+
+/// `vault_read_items`, `done` once it ended, whatever came of it (once only).
+fn ClientCore::vault_read_items_k(self : ClientCore, address : String, id : String, done : () -> Unit) -> Unit {
   let (ws, station) = self.vault_station_of(address)
-  let _ = self.vault_get(address, "/vault/items?vault=" + encode_uri_component(id), fn(st : Int, said : base_codec::Json) -> Unit {
+  let ended = [false]
+  let end = fn() -> Unit {
+    if !ended[0] {
+      ended[0] = true
+      done()
+    }
+  }
+  let sent = self.vault_get(address, "/vault/items?vault=" + encode_uri_component(id), fn(st : Int, said : base_codec::Json) -> Unit {
     if !vault_ok_status(st) {
+      end()
       return
     }
     let all = vj_arr(base_codec::json_get(said, "items"))
@@ -623,7 +636,11 @@ fn ClientCore::vault_read_items(self : ClientCore, address : String, id : String
       }
     })
     self.vault_spread_all(ws)
-  })
+    end()
+  }, on_drop=end)
+  if !sent {
+    end()
+  }
 }
 
 /// The uses of a vault's items a station keeps (`readUses`); one from before keeps none to say.

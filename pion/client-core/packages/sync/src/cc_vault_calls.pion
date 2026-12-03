@@ -98,6 +98,7 @@ fn ClientCore::call_vault(self : ClientCore, id : Int64, call_name : String, par
       Some(v) => Some(self.auth.capture_vault(ws, v, sub=Some(sub)))
       None => None
     }
+    let start = self.auth.capture()
     self.personal_loaded_k(self.personal_fence(), fn() -> Unit {
       let now_sub = Some(self.membership.effective_sub())
       let stands = ws_cap.is_valid(self.auth, current_sub=now_sub) &&
@@ -105,7 +106,11 @@ fn ClientCore::call_vault(self : ClientCore, id : Int64, call_name : String, par
       let ev = if self.account_epoch != epoch || !self.can_read_workspace(ws) || !stands {
         Some(protocol::CoreEvent::Err(id, self.vault_stale()))
       } else {
-        self.vault_run(id, call_name, params, ws, later)
+        // (the call run now as it was asked then: what it acts under made of what was taken before the wait)
+        self.vault.call_start = Some(start)
+        let ev = self.vault_run(id, call_name, params, ws, later)
+        self.vault.call_start = None
+        ev
       }
       match ev {
         Some(e) => self.vault_answer(gen, e)
@@ -1138,8 +1143,52 @@ fn ClientCore::vault_open_k(self : ClientCore, ws : String, item : String, decla
   }
   let reason = i18n::tr(self.lang, "core-misc.vault.reason.open", [("name", name)])
   if vj_num(i, "epoch") < vj_num(v, "epoch") {
-    // (left under an earlier key, as a rekey whose writes did not all land leaves it: carried on first, then found
-    // again, `open`'s `carryOn`)
+    // (left under an earlier key, as a rekey whose writes did not all land leaves it: its items read again of the
+    // station it is written to first, then, still under it, carried on, then found again, `open`'s `carryOn`)
+    let host = self.vault_host_of(ws, vid)
+    if host.length() == 0 {
+      self.vault_open_carried_k(ws, item, declared, vid, device, reason, cap, epoch, k)
+      return
+    }
+    self.vault_read_items_k(ws + "/" + host, vid, fn() -> Unit {
+      if !self.vault_cap_ok(cap, epoch) {
+        k(Err(self.vault_stale()))
+        return
+      }
+      self.vault_open_carried_k(ws, item, declared, vid, device, reason, cap, epoch, k)
+    })
+    return
+  }
+  self.vault_open_found_k(ws, lock, v, i, device, reason, cap, epoch, k)
+}
+
+/// `open` of an item found under an earlier key: found again, and, still under it, carried on first, then found again
+/// and opened (`open`'s `carryOn`); the vault it is found in the same throughout.
+fn ClientCore::vault_open_carried_k(self : ClientCore, ws : String, item : String, declared : Option[String], vid : String, device : String, reason : String, cap : VaultCapability, epoch : Int64, k : (Result[base_codec::Json, protocol::CoreError]) -> Unit) -> Unit {
+  let (lock0, _, _) = match self.vault_ready(ws) {
+    Ok(x) => x
+    Err(e) => {
+      k(Err(e))
+      return
+    }
+  }
+  match self.vault_find(ws, lock0, item, declared) {
+    Ok((v0, i0)) => {
+      if vj_text(v0, "id") != vid {
+        k(Err(self.vault_stale()))
+        return
+      }
+      if vj_num(i0, "epoch") >= vj_num(v0, "epoch") {
+        self.vault_open_found_k(ws, lock0, v0, i0, device, reason, cap, epoch, k)
+        return
+      }
+    }
+    Err(e) => {
+      k(Err(e))
+      return
+    }
+  }
+  {
     self.vault_carry_on_k(ws, vid, device, reason, cap, fn(r : Result[Unit, protocol::CoreError]) -> Unit {
       match r {
         Err(e) => {
@@ -1169,9 +1218,7 @@ fn ClientCore::vault_open_k(self : ClientCore, ws : String, item : String, decla
         Err(e) => k(Err(e))
       }
     })
-    return
   }
-  self.vault_open_found_k(ws, lock, v, i, device, reason, cap, epoch, k)
 }
 
 /// `open` of item `i` of vault `v` once found where it is to be opened: its key, then its plain words.

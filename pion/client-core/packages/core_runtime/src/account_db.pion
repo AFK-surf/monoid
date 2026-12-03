@@ -195,16 +195,20 @@ fn DevicePrefsKeep::new() -> DevicePrefsKeep {
   DevicePrefsKeep::{ busy: false, queue: [], device: None }
 }
 
-/// The device's `prefs.set` written into `device/prefs` at once, the table's other keys as they are kept (a table that
-/// is there and cannot be read, or is not an object, never written over); what it wrote kept for the other writers.
+/// The device's `prefs.set` written into `device/prefs`, the table's other keys as they are kept (a table that is there
+/// and cannot be read, or is not an object, never written over), in the one turn of the table's writes: at once where
+/// none is on its way (the others waiting meanwhile, then let go on), else after those before it, its words kept for
+/// them either way so none writes an older `device` over it.
 fn merge_device_prefs_now(sh : shell::Shell, keep : DevicePrefsKeep, value : base_codec::Json) -> Result[Unit, String] {
-  match merge_device_prefs(sh, "device", value) {
-    Ok(_) => {
-      keep.device = Some(value)
-      Ok(())
-    }
-    Err(e) => Err(e)
+  keep.device = Some(value)
+  if keep.busy {
+    merge_device_prefs_k(sh, keep, "device", value, fn(_r : Result[Unit, String]) -> Unit { () })
+    return Ok(())
   }
+  keep.busy = true
+  let r = merge_device_prefs(sh, "device", value)
+  device_prefs_next(sh, keep)
+  r
 }
 
 /// One key of `device/prefs` other than the device's own written, after any before it (`keep`'s turn), never pumping
@@ -233,6 +237,14 @@ fn device_prefs_next(sh : shell::Shell, keep : DevicePrefsKeep) -> Unit {
     k(r)
     device_prefs_next(sh, keep)
   }
+  // (in a task of its own: it may be begun from a write's end, or from a caller in none)
+  let _ = sh.rt.fork_quiet_named("prefs:device/prefs", fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+    fk(effect::Exit::Succeeded(()))
+    device_prefs_merge(sh, keep, key, value, done)
+  })
+}
+
+fn device_prefs_merge(sh : shell::Shell, keep : DevicePrefsKeep, key : String, value : base_codec::Json, done : (Result[Unit, String]) -> Unit) -> Unit {
   read_storage_json_state_k(sh, "device/prefs", fn(r : sync::HostStorageRead) -> Unit {
     let table : Array[(String, base_codec::Json)] = match r {
       sync::HostStorageRead::Absent => []
