@@ -92,16 +92,19 @@ enum DeviceCommand {
 
   // Rig management, personal lock chain, GET /rigs, station_use, POST /mode, tunnels
   RegisterRig(String, String, String, String, rig_proto::StationMode, Bool, Channel[Result[Unit, String]])
-  SetRigPersonChain(String, String, Channel[Result[Unit, String]])
-  AttachRigDevice(String, rig_proto::RigDeviceSpec, Channel[Result[Unit, String]])
-  DetachRigDevice(String, String, Channel[Result[Int, String]])
-  SetRigHeld(String, Bool, Channel[Result[Unit, String]])
-  ReloadRigGrants(String, Channel[Result[Unit, String]])
+  SetRigPersonChain(Option[String], String, String, Channel[Result[Unit, String]])
+  AttachRigDevice(Option[String], String, rig_proto::RigDeviceSpec, Channel[Result[Unit, String]])
+  DetachRigDevice(Option[String], String, String, Channel[Result[Int, String]])
+  SetRigHeld(Option[String], String, Bool, Channel[Result[Unit, String]])
+  ReloadRigGrants(Option[String], String, Channel[Result[Unit, String]])
+  SyncRigsFromCloud(String, Channel[Result[Int, String]])
+  ClearRigWorkspace(String, Channel[Result[Int, String]])
   GetRigs(String, Channel[Result[String, String]])
   AskStationUse(rig_use_proto::StationUseRequest, String, Channel[Result[String, String]])
   AskStationUseForMcp(String, String, String, Option[String], String, String, Int64, Channel[Result[String, String]])
   DecideStationUse(String, String, Channel[Result[String, String]])
   RevokeStationUse(String, String, String, Channel[Result[Int, String]])
+  ProbeRigTunnel(String, String, String, String, String, Channel[Result[Unit, RigTunnelError]])
   PrepareRigTunnel(String, String, String, String, String, Channel[Result[(String, Int, Int64), RigTunnelError]])
   AttachRigTunnel(String, String, String, String, String, String, Int, Int64, Int, Int, Int, Option[host_runtime::CancelToken], Channel[Result[Int64, RigTunnelError]])
   PostMode(rig_proto::ModeSwitchRequest, Channel[Result[String, String]])
@@ -423,36 +426,37 @@ pub fn DevicesService::attach_rig_device_fields(
     target: target,
     open: open,
     settings: settings,
+    baud: None,
   })
 }
 
 pub fn DevicesService::set_rig_person_chain(self : DevicesService, rig_id : String, chain_json : String) -> Result[Unit, String] {
   let reply : Channel[Result[Unit, String]] = Channel::new(1)
-  if !self.mailbox.send(DeviceCommand::SetRigPersonChain(rig_id, chain_json, reply)) { return Err("devices actor stopped") }
+  if !self.mailbox.send(DeviceCommand::SetRigPersonChain(None, rig_id, chain_json, reply)) { return Err("devices actor stopped") }
   reply.recv().unwrap_or(Err("devices actor stopped"))
 }
 
 pub fn DevicesService::attach_rig_device(self : DevicesService, rig_id : String, spec : rig_proto::RigDeviceSpec) -> Result[Unit, String] {
   let reply : Channel[Result[Unit, String]] = Channel::new(1)
-  if !self.mailbox.send(DeviceCommand::AttachRigDevice(rig_id, spec, reply)) { return Err("devices actor stopped") }
+  if !self.mailbox.send(DeviceCommand::AttachRigDevice(None, rig_id, spec, reply)) { return Err("devices actor stopped") }
   reply.recv().unwrap_or(Err("devices actor stopped"))
 }
 
 pub fn DevicesService::detach_rig_device(self : DevicesService, rig_id : String, device_id : String) -> Result[Int, String] {
   let reply : Channel[Result[Int, String]] = Channel::new(1)
-  if !self.mailbox.send(DeviceCommand::DetachRigDevice(rig_id, device_id, reply)) { return Err("devices actor stopped") }
+  if !self.mailbox.send(DeviceCommand::DetachRigDevice(None, rig_id, device_id, reply)) { return Err("devices actor stopped") }
   reply.recv().unwrap_or(Err("devices actor stopped"))
 }
 
 pub fn DevicesService::set_rig_held(self : DevicesService, rig_id : String, held : Bool) -> Result[Unit, String] {
   let reply : Channel[Result[Unit, String]] = Channel::new(1)
-  if !self.mailbox.send(DeviceCommand::SetRigHeld(rig_id, held, reply)) { return Err("devices actor stopped") }
+  if !self.mailbox.send(DeviceCommand::SetRigHeld(None, rig_id, held, reply)) { return Err("devices actor stopped") }
   reply.recv().unwrap_or(Err("devices actor stopped"))
 }
 
 pub fn DevicesService::reload_rig_grants(self : DevicesService, rig_id : String) -> Result[Unit, String] {
   let reply : Channel[Result[Unit, String]] = Channel::new(1)
-  if !self.mailbox.send(DeviceCommand::ReloadRigGrants(rig_id, reply)) { return Err("devices actor stopped") }
+  if !self.mailbox.send(DeviceCommand::ReloadRigGrants(None, rig_id, reply)) { return Err("devices actor stopped") }
   reply.recv().unwrap_or(Err("devices actor stopped"))
 }
 
@@ -655,16 +659,19 @@ fn reject_command(w : World, cmd : DeviceCommand, reason : String) -> Unit {
     DeviceCommand::StartPhoneSend(_, _, reply) => { let _ = reply.send(Err(reason)) }
     DeviceCommand::CancelPhoneSend(_, reply) => { let _ = reply.send(Err(reason)) }
     DeviceCommand::RegisterRig(_, _, _, _, _, _, reply) => { let _ = reply.send(Err(reason)) }
-    DeviceCommand::SetRigPersonChain(_, _, reply) => { let _ = reply.send(Err(reason)) }
-    DeviceCommand::AttachRigDevice(_, _, reply) => { let _ = reply.send(Err(reason)) }
-    DeviceCommand::DetachRigDevice(_, _, reply) => { let _ = reply.send(Err(reason)) }
-    DeviceCommand::SetRigHeld(_, _, reply) => { let _ = reply.send(Err(reason)) }
-    DeviceCommand::ReloadRigGrants(_, reply) => { let _ = reply.send(Err(reason)) }
+    DeviceCommand::SetRigPersonChain(_, _, _, reply) => { let _ = reply.send(Err(reason)) }
+    DeviceCommand::AttachRigDevice(_, _, _, reply) => { let _ = reply.send(Err(reason)) }
+    DeviceCommand::DetachRigDevice(_, _, _, reply) => { let _ = reply.send(Err(reason)) }
+    DeviceCommand::SetRigHeld(_, _, _, reply) => { let _ = reply.send(Err(reason)) }
+    DeviceCommand::ReloadRigGrants(_, _, reply) => { let _ = reply.send(Err(reason)) }
+    DeviceCommand::SyncRigsFromCloud(_, reply) => { let _ = reply.send(Err(reason)) }
+    DeviceCommand::ClearRigWorkspace(_, reply) => { let _ = reply.send(Err(reason)) }
     DeviceCommand::GetRigs(_, reply) => { let _ = reply.send(Err(reason)) }
     DeviceCommand::AskStationUse(_, _, reply) => { let _ = reply.send(Err(reason)) }
     DeviceCommand::AskStationUseForMcp(_, _, _, _, _, _, _, reply) => { let _ = reply.send(Err(reason)) }
     DeviceCommand::DecideStationUse(_, _, reply) => { let _ = reply.send(Err(reason)) }
     DeviceCommand::RevokeStationUse(_, _, _, reply) => { let _ = reply.send(Err(reason)) }
+    DeviceCommand::ProbeRigTunnel(_, _, _, _, _, reply) => { let _ = reply.send(Err(RigTunnelError::{ status: 503, message: reason })) }
     DeviceCommand::PrepareRigTunnel(_, _, _, _, _, reply) => {
       let _ = reply.send(Err(RigTunnelError::{ status: 503, message: reason }))
     }
@@ -721,7 +728,10 @@ fn run_devices_actor(
   scope(w, fn(s : Scope) -> Unit {
     let mut has_active_tunnels = false
     while !host_runtime::cancelled(token) {
-      let batch = match reactor.wait(w, if has_active_tunnels { 250 } else { 1000 }) { Ok(b) => b; Err(_) => break }
+      let rig_wait = next_rig_expiry_wait_ms(rigs, rig_tunnels, clock_now_ms(w))
+      let phone_wait = if has_active_tunnels { 250 } else { 1000 }
+      let wait_ms = if rig_wait < phone_wait { rig_wait } else { phone_wait }
+      let batch = match reactor.wait(w, wait_ms) { Ok(b) => b; Err(_) => break }
       let mut stop = false
       for ev in batch {
         match ev {
@@ -743,6 +753,9 @@ fn run_devices_actor(
       }
       if stop { break }
       let t_ms = clock_now_ms(w)
+      if rig_tunnels.length() > 0 {
+        let _ = sweep_expired_rig_tunnels(rigs, rig_tunnels, t_ms / 1000L)
+      }
       if store.card_outcome_heads_count().unwrap_or(0) > 0 { let _ = store.replay_card_outcomes(t_ms) }
       has_active_tunnels = sweep_expired_phone_tunnels(store, doors, phones, event_subs, t_ms, t_ms / 1000L)
     }

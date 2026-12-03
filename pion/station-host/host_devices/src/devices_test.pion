@@ -196,7 +196,7 @@ test "4. P0 real Node personFold chain (person:sub, device, device.remove), mono
     rig_proto::StationMode::Tasks,
     false,
   )
-  rig.attach_device(rig_proto::RigDeviceSpec::{ id: "0123456789abcdef", name: "dev", kind: "tcp", target: "127.0.0.1:9999", open: false, settings: 0L })
+  rig.attach_device(rig_proto::RigDeviceSpec::{ id: "0123456789abcdef", name: "dev", kind: "tcp", target: "127.0.0.1:9999", open: false, settings: 0L, baud: None })
   // 1. Advance authoritative genesis-keyed chain to chain2 & accept grant_b at t=1700000350:
   let vc2 = match store.advance_person_chain(genesis, "user-lin", chain2, 1700000350L) {
     Ok(v) => v
@@ -267,10 +267,46 @@ test "5. Node rig_requests DB JSON with chain, RigDialer target parsing, and adb
     Err(e) => debug_assert(false, e)
   }
   debug_assert(parse_rig_target("tcp", "10.0.0.5:8080") == Ok(("10.0.0.5", 8080)), "IPv4 target")
-  debug_assert(parse_rig_target("adb", "[::1]:5555") == Ok(("::1", 5555)), "IPv6 target")
-  debug_assert(parse_rig_target("serial", "/dev/ttyUSB0").is_err(), "non-dialable rejected")
+  debug_assert(parse_rig_target("tcp", "[::1]:5555") == Ok(("::1", 5555)), "IPv6 tcp target")
+  debug_assert(parse_rig_target("adb", "127.0.0.1:5555") == Ok(("127.0.0.1", 5037)), "network ADB serial still dials local ADB server")
+  debug_assert(parse_rig_target("adb", "emulator-5554", adb_port=15037) == Ok(("127.0.0.1", 15037)), "USB ADB serial respects ANDROID_ADB_SERVER_PORT")
+  debug_assert(parse_rig_target("serial", "/dev/pts/4") == Ok(("/dev/pts/4", -115200)), "serial device defaults to 115200")
+  debug_assert(parse_rig_target("serial", "/dev/pts/4", serial_baud=9600) == Ok(("/dev/pts/4", -9600)), "serial device preserves signed baud")
+  debug_assert(parse_rig_target("airplay", "127.0.0.1:7000").is_err(), "airplay returns control server unavailable")
+  debug_assert(parse_rig_target("android_tv", "127.0.0.1:6466").is_err(), "android_tv returns control server unavailable")
+  let ap_rig = RigState::new("rig-ap", "ws-a", "user-lin", "gen", rig_proto::StationMode::Tasks, false)
+  ap_rig.attach_device(rig_proto::RigDeviceSpec::{ id: "1111222233334444", name: "Apple TV", kind: "airplay", target: "127.0.0.1:7000", open: true, settings: 0L, baud: None })
+  match rig_check_device_access(ap_rig, "ws-a", "st-1", "s-1", "1111222233334444", 1000L, false, for_dial=true) {
+    Err(e) => debug_assert(e.status == 502, "airplay dial unavailable returns 502")
+    Ok(_) => debug_assert(false, "airplay dial must fail")
+  }
+  debug_assert(parse_rig_target("unknown_kind", "/dev/ttyUSB0").is_err(), "non-dialable rejected")
   let open_json = adb_wire_proto::AdbTunnelOpen::{ tunnel: "connect" }.to_json()
   debug_assert(open_json.contains("\"tunnel\":\"connect\""), "tunnel open json")
+}
+
+test "6a. Legacy bare rig_grant_usage migration: unique owner migrates, unowned never leaks" {
+  let db_path = "/tmp/host_devices_mig_test_" + os_self_pid().to_string() + ".db"
+  let st0 = match DevicesStore::open(db_path, "ws-a") {
+    Ok(s) => s
+    Err(e) => { debug_assert(false, e); return }
+  }
+  // Seed legacy bare request_id rows directly via SQLite (simulating pre-scoped DB).
+  debug_assert(st0.db.exec("INSERT INTO rig_requests (id, ws, session, rig, owner, status, body) VALUES ('req-owned', 'ws-a', 's1', 'rig-1', 'u1', 'granted', '{}')").is_ok(), "seed rig_requests")
+  debug_assert(st0.db.exec("INSERT INTO rig_grant_usage (request_id, last_used_at) VALUES ('req-owned', 5000)").is_ok(), "seed owned bare")
+  debug_assert(st0.db.exec("INSERT INTO rig_grant_usage (request_id, last_used_at) VALUES ('req-unowned', 6000)").is_ok(), "seed unowned bare")
+  st0.close()
+
+  // Reopen triggers one-time migration on `init_schema`.
+  let st1 = match DevicesStore::open(db_path, "ws-a") {
+    Ok(s) => s
+    Err(e) => { debug_assert(false, e); return }
+  }
+  debug_assert(st1.load_rig_grant_last_used("ws-a", "req-owned") == Ok(Some(5000L)), "ws-a keeps migrated owned usage")
+  debug_assert(st1.load_rig_grant_last_used("ws-b", "req-owned") == Ok(None), "ws-b MUST NOT read ws-a owned usage")
+  debug_assert(st1.load_rig_grant_last_used("ws-a", "req-unowned") == Ok(None), "ws-a MUST NOT fall back to unowned bare row")
+  debug_assert(st1.load_rig_grant_last_used("ws-b", "req-unowned") == Ok(None), "ws-b MUST NOT fall back to unowned bare row")
+  st1.close()
 }
 
 test "6. adb_revokes 1:1 Node format, 256-cap eviction, read-only revokes_of_owner, and restart persistence" {

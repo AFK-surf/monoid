@@ -335,6 +335,24 @@ fn redact_profile_json(p : base_codec::Json) -> base_codec::Json {
   }
 }
 
+/// Why a profile's `access` cannot be kept: one on a model server the station starts itself (`Source.served`, Portato)
+/// takes no endpoint, protocol or key, where it listens being the station's to choose (`station/src/accounts/check.ts`).
+fn served_access_refusal(access : base_codec::Json) -> Option[String] {
+  let source = match station_drivers::find_source(station_common::json_str_field(access, "provider").unwrap_or("")) {
+    Some(s) => s
+    None => return None
+  }
+  if !source.served {
+    return None
+  }
+  for field in ["endpoint", "protocol", "key"] {
+    if station_common::json_str_field(access, field).unwrap_or("").trim().length() > 0 {
+      return Some(source.name + " is started by the station and takes no endpoint, protocol or key")
+    }
+  }
+  None
+}
+
 fn find_profile_index(profiles : Array[base_codec::Json], id : String) -> Int {
   for i in 0..<profiles.length() {
     if station_common::json_str_field(profiles[i], "id") == Some(id) {
@@ -572,6 +590,10 @@ fn dispatch_accounts_op(
             } else {
               return Err(api_bad("unknown access field " + ak))
             }
+          }
+          match served_access_refusal(merged_acc) {
+            Some(why) => return Err(api_bad(why))
+            None => ()
           }
           entry = json_obj_set(entry, "access", Some(merged_acc))
         }

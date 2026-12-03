@@ -9,7 +9,7 @@
 // with a PATH that names no Node, a runtime's command a script of the test's.
 import assert from "node:assert/strict";
 import { type ChildProcess, spawn, spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { request } from "node:http";
 import { createServer, type Server } from "node:net";
 import { tmpdir } from "node:os";
@@ -405,7 +405,10 @@ test("a machine that only runs tasks keeps its own release: `stillfail update --
   await a.next("ready", (m) => m.ready === true);
   const door = (await a.next("the agents' door", (m) => m.serving === "mcp")).port as number;
   assert.equal((await ask(door, "/admin-api/overview")).status, 404, "a rig serves no member");
-  writeFileSync(join(data, "run", "channel-ask"), "beta\n");
+  const askPath = join(data, "run", "channel-ask");
+  const askTmp = `${askPath}.tmp.${process.pid}`;
+  writeFileSync(askTmp, "beta\n");
+  renameSync(askTmp, askPath);
   a.tell({ op: "hup" });
   const answer = await given("run/channel-answer", () => {
     try {

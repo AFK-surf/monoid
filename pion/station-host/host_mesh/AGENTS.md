@@ -41,9 +41,7 @@ between stations, forwarded ports, and the PeerAuth, Joined-Lock, `stationFile` 
   file's bytes move a read's deadline on (a head, a body in memory or refused bytes keep their 30 s); a stop
   answers every ask still queued and closes its file. Never hold a file's bytes whole in the plane. `station_sys.c` is compiled in this package alone, the lowest of
   the workspace's packages that uses `station_sys`: one above that lists it again links it twice.
-- `src/forward_plane.pion` is peer_forward (station/src/mesh/peer-forward.ts) on `stillfail/http/1` `tcp: true`
-  tunnels. The bytes go through shell calls a chunk at a time each way: `istream.pipe` frames what it writes for
-  the mesh front, so it cannot carry a plain TCP socket.
+- `src/forward_plane.pion` serves multi-stream `stillfail/http/1` connections (station/src/mesh/peer-http.ts): `serve_forwarded` keeps an `acceptBi` loop per control connection (`Forwards.conns`) so single-stream reclamation never closes the parent connection. `head.device` + `tcp: true` streams are admitted across both full and rig workspaces (`eligible_peer_http`) and handed non-blockingly via `DuplexQueue::try_reserve` into `MemberDuplexKind::PeerRig` (`member_duplex_plane.pion`), cut immediately on workspace leave or peer eviction (`peer_duplex_check`). `port` forwards (`tcp: true`) carry bytes a chunk at a time each way: `istream.pipe` frames what it writes for the mesh front, so it cannot carry a plain TCP socket.
 - `src/front_link.pion` speaks the launcher's mesh front (`STILLFAIL_MESH_FRONT`, station/src/mesh/front.ts) in
   place of the shell's iroh, connection and stream calls. Its answers are queued and given after the call that
   made them returns (`front_drain`): the plane registers a call only once `issue` returned its id.

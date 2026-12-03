@@ -124,7 +124,7 @@ export const PROFILE_SHAPES: Record<string, Shape> = {
     ["checkText", "String"],
     ["checkTone", "Tone"],
     ["trouble", opt("ProfileTrouble"), { doc: "The first problem to resolve, with its next step; absent when nothing needs attention." }],
-    ["group", "String", { default: true, doc: "The kind of account it is listed under: claude (Claude's subscription), chatgpt, grok (SuperGrok), kimi (Kimi Code signed in), opencode (OpenCode Go signed in), cursor (Cursor), devin (Devin), key (the rest). A station's\nprofiles come by kind, in that order." }],
+    ["group", "String", { default: true, doc: "The kind of account it is listed under: claude (Claude's subscription), chatgpt, grok (SuperGrok), kimi (Kimi Code signed in), opencode (OpenCode Go signed in), cursor (Cursor), devin (Devin), key (the rest), local (a model server its station starts). A station's\nprofiles come by kind, in that order." }],
     ["groupTitle", "String", { default: true, doc: "That kind in words: Claude 订阅." }],
     ["makers", map(opt("Maker")), { doc: "The makers of its models, by model." }],
     ["names", map("String"), { doc: "Its models and its default as people call them (Opus 5.5), by model." }],
@@ -411,7 +411,7 @@ export const PROFILE_SHAPES: Record<string, Shape> = {
   ], { doc: "An allowance as an account's row draws it: its windows' chips, why it has none, its credits." }),
   WorkspaceProfile: struct([
     ["key", "String", { doc: "The share's id, or station/profile for one on a station only." }],
-    ["group", "String", { doc: "The kind of account it is listed under: claude (Claude's subscription), chatgpt, grok (SuperGrok), kimi (Kimi Code signed in), opencode (OpenCode Go signed in), cursor (Cursor), devin (Devin), key (the rest)." }],
+    ["group", "String", { doc: "The kind of account it is listed under: claude (Claude's subscription), chatgpt, grok (SuperGrok), kimi (Kimi Code signed in), opencode (OpenCode Go signed in), cursor (Cursor), devin (Devin), key (the rest), local (a model server its station starts)." }],
     ["groupTitle", "String", { doc: "That kind in words: Claude 订阅." }],
     ["station", "String", { doc: "The station whose copy this is (its page is there)." }],
     ["profile", "ListedProfile"],

@@ -1716,6 +1716,7 @@ jobs:
       - name: The core's bytecode (Hermes) and the installer's two programs (x64's, which packs; ARM64's)
         run: |
           bash apps/mbui/scripts/win.sh setup-bare
+          bash apps/mbui/scripts/win.sh reports-build
           bash apps/mbui/scripts/win.sh core | awk 'length($0) <= 500'
       - name: Build (APP=stillfail, ARM64), its installer, every file checked for ARM64
         id: build
@@ -1765,6 +1766,12 @@ jobs:
             apps/mbui/out/setup-arm64/*.exe
             apps/mbui/out/setup-arm64/*.exe.raw.sha256
           retention-days: 7
+      - if: steps.build.outcome == 'success'
+        uses: actions/upload-artifact@v4
+        with:
+          name: mbui-windows-arm64-reports-${{ github.sha }}
+          path: apps/mbui/out/reports-arm64/*.exe
+          retention-days: 1
       - if: github.ref == 'refs/heads/main' && steps.build.outcome == 'success' && steps.build-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
@@ -1815,6 +1822,11 @@ jobs:
             scripts/download-artifact.sh
           sparse-checkout-cone-mode: false
       - run: bash scripts/download-artifact.sh "$GITHUB_RUN_ID" "mbui-windows-arm64-${{ github.sha }}" "$RUNNER_TEMP/setup"
+      - run: bash scripts/download-artifact.sh "$GITHUB_RUN_ID" "mbui-windows-arm64-reports-${{ github.sha }}" "$RUNNER_TEMP/reports"
+      - name: Watchdog stack capture tests (native ARM64 and x64 under Prism) on ARM64 Windows
+        run: |
+          "$RUNNER_TEMP/reports/reports_test_win-arm64.exe"
+          "$RUNNER_TEMP/reports/reports_test_win-x64.exe"
       - name: Installed, updated and taken away (e2e/win/setup.sh), on ARM64 Windows
         run: |
           # (the system's own, as its registry keeps it: Git Bash is x64's, which Windows runs emulated, and every program

@@ -62,8 +62,13 @@ fn register_devices_connects(
   connects : host_connects::ConnectsHandle,
   _local_admin : Bool,
 ) -> Unit {
-  routes.get("/rigs", host_http::Route::Handle(fn(_req : host_http::Request) -> host_http::Handler {
-    let ws = home_workspace_id(w, data)
+  routes.get("/rigs", host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
+    let raw_q = if req.query.starts_with("?") { req.query.slice(1, req.query.length()) } else { req.query }
+    let mut qws = ""
+    for part in raw_q.split("&") {
+      if part.starts_with("workspace=") { qws = part.slice(10, part.length()) }
+    }
+    let ws = if qws != "" { qws } else { home_workspace_id(w, data) }
     if ws == "" {
       return host_http::Handler::Respond(json_err(403, "workspace not enrolled"))
     }
@@ -115,6 +120,10 @@ fn resolve_session_chat_dir(data : String, chat_key : String) -> Option[String] 
 extern "C" fn mkdir(path : Ptr, mode : Int) -> Int
 extern "C" fn unlink(path : Ptr) -> Int
 extern "C" fn rmdir(path : Ptr) -> Int
+extern "C" fn open(path : Ptr, flags : Int, mode : Int) -> Int
+extern "C" fn read(fd : Int, buf : Ptr, count : Int) -> Int
+extern "C" fn write(fd : Int, buf : Ptr, len : Int) -> Int
+extern "C" fn poll(fds : Ptr, nfds : Int64, timeout : Int) -> Int
 
 test "resolve_session_chat_dir reads cwd ?? workspace from SQLite sessions table" {
   let dir = "/tmp/stillfail-test-chat-dir-" + clock_monotonic_us().to_string()
@@ -141,6 +150,263 @@ test "resolve_session_chat_dir reads cwd ?? workspace from SQLite sessions table
   let _ = unlink((db_path + "-wal").as_cstr())
   let _ = unlink((db_path + "-shm").as_cstr())
   let _ = rmdir(dir.as_cstr())
+}
+
+fn open_serial_device_fd(w : World, path : String, baud : Int) -> Result[Int, String] {
+  // Match Node `station/src/devices/connect.ts:52`: set raw -echo <baud> via `stty` (-f on macOS, -F on Linux).
+  let stty_flag = if fs_exists(w, "/System/Library") { "-f" } else { "-F" }
+  let speed = if baud > 0 { baud } else { 115200 }
+  let child = match proc::child_spawn(w, ["stty", stty_flag, path, "raw", "-echo", speed.to_string()], proc::spawn_options()) {
+    Ok(c) => c
+    Err(e) => return Err("stty spawn failed: " + e)
+  }
+  let wait_res = proc::child_wait(w, child)
+  proc::child_close(w, child)
+  match wait_res {
+    Ok(proc::ExitStatus::Exited(0)) => ()
+    Ok(proc::ExitStatus::Exited(code)) => return Err("stty " + path + " exited with code " + code.to_string())
+    Ok(_) => return Err("stty " + path + " terminated by signal")
+    Err(e) => return Err("stty " + path + " wait failed: " + e)
+  }
+  // POSIX O_RDWR == 2 on both Linux and macOS.
+  let fd = open(path.as_cstr(), 2, 0)
+  let _ = path.length()
+  if fd < 0 {
+    return Err("cannot open serial device: " + path)
+  }
+  let _ = host_fd_set_nonblocking(fd)
+  Ok(fd)
+}
+
+fn write_all_posix(dst_fd : Int, buf : Ptr, n : Int, cancel_fd : Int) -> Bool {
+  let pfs = ptr_alloc(16L)
+  let mut rem = n
+  let mut ok = true
+  while rem > 0 {
+    let w = write(dst_fd, buf, rem)
+    if w > 0 {
+      if w < rem {
+        let mut i = 0
+        while i < rem - w {
+          ptr_write_u8(buf, i.to_int64(), ptr_read_u8(buf, (i + w).to_int64()))
+          i = i + 1
+        }
+      }
+      rem = rem - w
+      continue
+    }
+    ptr_write_i32(pfs, 0L, dst_fd)
+    ptr_write_u8(pfs, 4L, 4) // POLLOUT = 4 on Linux & macOS
+    ptr_write_u8(pfs, 5L, 0)
+    ptr_write_u8(pfs, 6L, 0)
+    ptr_write_u8(pfs, 7L, 0)
+    ptr_write_i32(pfs, 8L, cancel_fd)
+    ptr_write_u8(pfs, 12L, 1) // POLLIN = 1
+    ptr_write_u8(pfs, 13L, 0)
+    ptr_write_u8(pfs, 14L, 0)
+    ptr_write_u8(pfs, 15L, 0)
+    let pr = poll(pfs, 2L, 1000)
+    if pr < 0 { continue }
+    let crev = ptr_read_u8(pfs, 14L)
+    if crev != 0 { ok = false; break }
+    let drev = ptr_read_u8(pfs, 6L)
+    if (drev & 24) != 0 { ok = false; break } // POLLERR|POLLHUP
+  }
+  ptr_free(pfs)
+  ok
+}
+
+fn pump_fd_one_way(src_fd : Int, dst_fd : Int, cancel_fd : Int) -> Unit {
+  let buf = ptr_alloc(16384L)
+  let pfs = ptr_alloc(16L)
+  while true {
+    ptr_write_i32(pfs, 0L, src_fd)
+    ptr_write_u8(pfs, 4L, 1) // POLLIN = 1
+    ptr_write_u8(pfs, 5L, 0)
+    ptr_write_u8(pfs, 6L, 0)
+    ptr_write_u8(pfs, 7L, 0)
+    ptr_write_i32(pfs, 8L, cancel_fd)
+    ptr_write_u8(pfs, 12L, 1) // POLLIN = 1
+    ptr_write_u8(pfs, 13L, 0)
+    ptr_write_u8(pfs, 14L, 0)
+    ptr_write_u8(pfs, 15L, 0)
+    let pr = poll(pfs, 2L, 1000)
+    if pr <= 0 { continue }
+    if ptr_read_u8(pfs, 14L) != 0 { break }
+    let srev = ptr_read_u8(pfs, 6L)
+    if (srev & 1) != 0 {
+      let n = read(src_fd, buf, 16384)
+      if n <= 0 { break }
+      if !write_all_posix(dst_fd, buf, n, cancel_fd) { break }
+    } else if (srev & 24) != 0 {
+      break
+    }
+  }
+  ptr_free(pfs)
+  ptr_free(buf)
+}
+
+fn handle_peer_rig_duplex_open(
+  w : World,
+  station_id : String,
+  devices : host_devices::DevicesService,
+  open : host_mesh::MemberDuplexOpen,
+) -> Unit {
+  if host_runtime::cancelled(open.cancel) {
+    open.release_aborted(w)
+    return
+  }
+  let ws = open.viewer.workspace
+  let peer = open.viewer.device
+  let head = match base_codec::json_parse(open.head_json) {
+    base_codec::JsonParseResult::Ok(j) => j
+    base_codec::JsonParseResult::Err(_) => {
+      open.reply_peer_text(w, 400, "invalid device tunnel head")
+      return
+    }
+  }
+  let dev_id = match base_codec::json_get(head, "device") {
+    Some(base_codec::Json::Str(s)) => s
+    _ => ""
+  }
+  let session = match base_codec::json_get(head, "session") {
+    Some(base_codec::Json::Str(s)) => s
+    _ => ""
+  }
+  let probe = match base_codec::json_get(head, "probe") {
+    Some(base_codec::Json::Bool(b)) => b
+    _ => false
+  }
+  if dev_id == "" {
+    open.reply_peer_text(w, 400, "missing device id")
+    return
+  }
+  if probe {
+    // Probe checks authorization ONLY (`touch = false`, zero dial, zero `last-used` renewal).
+    match devices.probe_rig_tunnel(ws, station_id, peer, session, dev_id) {
+      Ok(_) => open.reply_raw(w, "{\"status\":200}\n")
+      Err(e) => open.reply_peer_text(w, e.status, "that machine refused: " + e.message)
+    }
+    return
+  }
+  let (target_host, target_port, spec_ver) = match devices.prepare_rig_tunnel(ws, station_id, peer, session, dev_id) {
+    Ok(triple) => triple
+    Err(e) => {
+      open.reply_peer_text(w, e.status, "that machine refused: " + e.message)
+      return
+    }
+  }
+  let is_serial = target_port <= 0
+  let serial_baud = if target_port < 0 { -target_port } else { 115200 }
+  let mut serial_raw_fd = -1
+  let mut serial_bridge_fd = -1
+  let target_fd = if is_serial {
+    match open_serial_device_fd(w, target_host, serial_baud) {
+      Err(e) => {
+        open.reply_peer_text(w, 502, "the serial device could not be reached there: " + e)
+        return
+      }
+      Ok(sfd) => {
+        match host_mesh::open_duplex_socketpair() {
+          Err(e) => {
+            tcp_close(w, sfd)
+            open.reply_peer_text(w, 503, e)
+            return
+          }
+          Ok((sa, sb)) => {
+            serial_raw_fd = sfd
+            serial_bridge_fd = sb
+            sa
+          }
+        }
+      }
+    }
+  } else {
+    let cfd = host_runtime::subscribe(open.cancel)
+    let fd = host_tcp_connect_host(target_host.as_cstr(), target_port, cfd, 10000)
+    let _ = target_host.length()
+    host_runtime::unsubscribe(w, open.cancel, cfd)
+    if fd < 0 {
+      if host_runtime::cancelled(open.cancel) {
+        open.release_aborted(w)
+      } else {
+        open.reply_peer_text(w, 502, "the device could not be reached there: connect failed to " + target_host + ":" + target_port.to_string())
+      }
+      return
+    }
+    fd
+  }
+  let (mesh_fd, app_fd) = match host_mesh::open_duplex_socketpair() {
+    Ok(pair) => pair
+    Err(e) => {
+      tcp_close(w, target_fd)
+      if serial_raw_fd >= 0 { tcp_close(w, serial_raw_fd) }
+      if serial_bridge_fd >= 0 { tcp_close(w, serial_bridge_fd) }
+      open.reply_peer_text(w, 503, e)
+      return
+    }
+  }
+  match devices.attach_rig_tunnel_cancellable(
+    w,
+    ws,
+    station_id,
+    peer,
+    session,
+    dev_id,
+    target_host,
+    target_port,
+    spec_ver,
+    app_fd,
+    target_fd,
+    0,
+    Some(open.cancel),
+  ) {
+    Err(e) => {
+      tcp_close(w, mesh_fd)
+      if serial_raw_fd >= 0 { tcp_close(w, serial_raw_fd) }
+      if serial_bridge_fd >= 0 { tcp_close(w, serial_bridge_fd) }
+      open.reply_peer_text(w, e.status, "that machine refused: " + e.message)
+      return
+    }
+    Ok(_) => ()
+  }
+  if is_serial {
+    let cancel = open.cancel
+    let sfd = serial_raw_fd
+    let bfd = serial_bridge_fd
+    scope(w, fn(s : Scope) -> Unit {
+      spawn(s, fn() -> Unit {
+        let c1 = host_runtime::subscribe(cancel)
+        pump_fd_one_way(sfd, bfd, c1)
+        host_runtime::unsubscribe(w, cancel, c1)
+        let _ = host_fd_shutdown_write(bfd)
+      })
+      spawn(s, fn() -> Unit {
+        let c2 = host_runtime::subscribe(cancel)
+        pump_fd_one_way(bfd, sfd, c2)
+        host_runtime::unsubscribe(w, cancel, c2)
+      })
+      let _ = open.pump_socket(
+        w,
+        mesh_fd,
+        prefix_to_app=open.carry,
+        prefix_to_client="{\"status\":200}\n",
+        close_on_app_eof=false,
+      )
+      host_runtime::cancel(cancel)
+    })
+    tcp_close(w, sfd)
+    tcp_close(w, bfd)
+  } else {
+    let _ = open.pump_socket(
+      w,
+      mesh_fd,
+      prefix_to_app=open.carry,
+      prefix_to_client="{\"status\":200}\n",
+      close_on_app_eof=false,
+    )
+    host_runtime::cancel(open.cancel)
+  }
 }
 
 fn is_hex64(s : String) -> Bool {
@@ -272,11 +538,15 @@ fn handle_member_duplex_open(
   w : World,
   data : String,
   app : String,
-  connects : host_connects::ConnectsHandle,
+  station_id : String,
   devices : host_devices::DevicesService,
+  connects : host_connects::ConnectsHandle,
   open : host_mesh::MemberDuplexOpen,
 ) -> Unit {
   match open.kind {
+    host_mesh::MemberDuplexKind::PeerRig => {
+      handle_peer_rig_duplex_open(w, station_id, devices, move open)
+    }
     host_mesh::MemberDuplexKind::Terminal => {
       if host_runtime::cancelled(open.cancel) {
         open.release_aborted(w)
@@ -371,8 +641,9 @@ fn run_member_duplex_dispatcher(
   w : World,
   data : String,
   app : String,
-  connects : host_connects::ConnectsHandle,
+  station_id : String,
   devices : host_devices::DevicesService,
+  connects : host_connects::ConnectsHandle,
   queue : host_mesh::DuplexQueue[host_mesh::MemberDuplexOpen],
 ) -> Unit {
   scope(w, fn(s : Scope) -> Unit {
@@ -384,11 +655,48 @@ fn run_member_duplex_dispatcher(
           let d = devices.clone()
           let q = queue
           spawn(s, fn() -> Unit {
-            handle_member_duplex_open(w, data, app, move c, move d, move open)
+            handle_member_duplex_open(w, data, app, station_id, move d, move c, move open)
             q.done_worker()
           })
         }
       }
     }
   })
+}
+
+fn read_optional_snapshot(w : World, path : String) -> Option[String] {
+  match fs_read(w, path) {
+    Ok(s) => Some(s)
+    Err(_) => None
+  }
+}
+
+fn run_rig_cloud_sync_watcher(
+  w : World,
+  data : String,
+  devices : host_devices::DevicesService,
+  plane : host_mesh::PlaneInbox,
+  stop : host_runtime::CancelToken,
+) -> Unit {
+  let cloud_path = data + "/mesh/cloud.json"
+  let grants_path = data + "/rig/grants.json"
+  let mut last_cloud = read_optional_snapshot(w, cloud_path)
+  let mut last_grants = read_optional_snapshot(w, grants_path)
+  let _ = devices.sync_rigs_from_cloud_json(data)
+  let latch = host_mesh::RosterLatch::new()
+  if !plane.watch_rosters_latch(latch) { return }
+  while !host_runtime::cancelled(stop) {
+    let mut need_sync = latch.wait_timeout(200L)
+    if host_runtime::cancelled(stop) { break }
+    let cur_cloud = read_optional_snapshot(w, cloud_path)
+    let cur_grants = read_optional_snapshot(w, grants_path)
+    if cur_cloud != last_cloud || cur_grants != last_grants {
+      last_cloud = cur_cloud
+      last_grants = cur_grants
+      need_sync = true
+    }
+    if need_sync {
+      let _ = devices.sync_rigs_from_cloud_json(data)
+    }
+  }
 }

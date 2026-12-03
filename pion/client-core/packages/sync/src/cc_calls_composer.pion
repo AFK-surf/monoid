@@ -326,7 +326,24 @@ fn ClientCore::call_composer_mode(self : ClientCore, req : protocol::CoreRequest
   }
   let mode = match proto_str(params, "mode") { Some(m) => m; None => "path" }
   match self.composers.mode(key, fid, mode) {
-    Ok(v) => return Some(protocol::CoreEvent::Ok(id, base_codec::json_obj([("version", base_codec::json_int(v))]), None))
+    Ok(v) => {
+      // (to a file: one of its station's drive staged there, once: one staged before keeps what came of it; or waiting
+      // with the draft, composer_stage.pion)
+      if mode == "file" {
+        let st = match proto_str(params, "station") {
+          Some(s) => if s.length() > 0 { s } else { self.station }
+          None => self.station
+        }
+        match self.composer_uploads.uploads.get(fid) {
+          Some(u) => match u.done {
+            Some(done) => self.composer_told(self.composers.patch_file(fid, fn(f : ComposerFile) -> ComposerFile { file_with(f, Some(f.size), Some(done), None, false) }))
+            None => ()
+          }
+          None => self.composer_stage_due(key, st, self.composer_waits_for(key, st))
+        }
+      }
+      return Some(protocol::CoreEvent::Ok(id, base_codec::json_obj([("version", base_codec::json_int(v))]), None))
+    }
     Err(msg) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "unsupported", message: msg }))
   }
 }

@@ -152,7 +152,7 @@ fn ClientCore::call_chat_send_to(self : ClientCore, id : Int64, params : base_co
   }
   let client = base_codec::json_get(params, "client")
   let uploads = match views::uploads_param(params) {
-    Ok(u) => u
+    Ok(u) => self.uploads_now(u)
     Err(e) => return Some(protocol::CoreEvent::Err(id, invalid_params(e)))
   }
   let no_chat = Some(protocol::CoreEvent::Err(id, invalid_params(i18n::tr(self.lang, "core-misc.call.no_chat"))))
@@ -330,7 +330,7 @@ fn ClientCore::call_decision_reply(self : ClientCore, id : Int64, params : base_
     _ => []
   }
   let uploads = match views::uploads_param(params) {
-    Ok(u) => u
+    Ok(u) => self.uploads_now(u)
     Err(e) => return Some(protocol::CoreEvent::Err(id, invalid_params(e)))
   }
   if text.length() == 0 && attachments.length() == 0 && uploads.length() == 0 && quotes.length() == 0 {

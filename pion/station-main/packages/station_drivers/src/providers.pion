@@ -27,6 +27,9 @@ pub struct Source {
   pub key_optional : Bool
   pub auth : ClaudeAuth
   pub session_header : Bool
+  /// A model server the station starts and ends itself (`station/src/agents/model-servers.ts`): no address or key is
+  /// asked or kept. This engine does not start one yet.
+  pub served : Bool
 }
 
 fn make_source(
@@ -54,14 +57,27 @@ fn make_source(
     key_optional: key_optional,
     auth: auth,
     session_header: session_header,
+    served: false,
   }
 }
+
+/// A source the station serves itself (`Source.served`): no endpoint of its own, no key.
+fn make_served_source(id : String, name : String, protocols : Array[Protocol]) -> Source {
+  Source::{
+    ..make_source(id, name, None, None, None, None, false, protocols, true, ClaudeAuth::Both, false),
+    served: true,
+  }
+}
+
+/// Where a served source's profile points while no session has been given its server's address: nothing listens
+/// there, so what reads it without starting the server (a check, a title) fails at once and wakes nothing.
+pub let UNSERVED : String = "http://127.0.0.1:0"
 
 fn all_protocols() -> Array[Protocol] {
   [Protocol::ChatCompletions, Protocol::Responses, Protocol::Anthropic]
 }
 
-/// Complete API provider catalog in offered order (37 providers).
+/// Complete API provider catalog in offered order (38 providers).
 pub fn provider_sources() -> Array[Source] {
   [
     // Labs
@@ -107,6 +123,8 @@ pub fn provider_sources() -> Array[Source] {
     // Local
     make_source("ollama", "Ollama", None, None, None, None, true, [Protocol::ChatCompletions], true, ClaudeAuth::Bearer, false),
     make_source("custom", "Custom", None, None, None, None, true, all_protocols(), true, ClaudeAuth::Both, false),
+    // Portato's `mlx serve` on this Mac, started by the station for the sessions on it and ended when none is.
+    make_served_source("portato", "Portato", [Protocol::Anthropic]),
   ]
 }
 
@@ -163,6 +181,17 @@ fn has_protocol(list : Array[Protocol], target : Protocol) -> Bool {
 }
 
 pub fn resolve_endpoints(source : Source, endpoint : Option[String], protocol : Option[String]) -> Option[Endpoints] {
+  if source.served {
+    let given = match endpoint {
+      Some(e) => clean_endpoint(e)
+      None => None
+    }
+    let base = match given {
+      Some(b) => b
+      None => UNSERVED
+    }
+    return Some(Endpoints::{ chat: None, responses: None, anthropic: Some(anthropic_root(base)), decision: None })
+  }
   if !source.endpoint_required {
     return Some(Endpoints::{
       chat: source.chat,
@@ -403,6 +432,21 @@ pub fn pi_route(p : Profile) -> Option[PiRoute] {
   }
 }
 
+/// The model server of this station's a profile is on (`Source.served`: its source's id), none for any other.
+pub fn served_by(p : Profile) -> Option[String] {
+  if !access_kind_eq(p.access_kind, AccessKind::ApiProvider) {
+    return None
+  }
+  let pid = match p.access_provider {
+    Some(id) => id
+    None => return None
+  }
+  match find_source(pid) {
+    Some(src) => if src.served { Some(src.id) } else { None }
+    None => None
+  }
+}
+
 pub fn profile_runtimes(p : Profile) -> Array[RuntimeKind] {
   match p.access_kind {
     AccessKind::Service => []
@@ -412,6 +456,10 @@ pub fn profile_runtimes(p : Profile) -> Array[RuntimeKind] {
         None => return []
       }
       if kimi_signed_in(p) {
+        return [RuntimeKind::Claude]
+      }
+      // A server the station starts (Portato) runs Claude Code alone: the one runtime tried on it.
+      if src.served {
         return [RuntimeKind::Claude]
       }
       if src.id == "google-vertex" {

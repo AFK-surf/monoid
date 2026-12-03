@@ -163,6 +163,8 @@ export function checkConfig(raw: any, _data: string, services: ServiceRegistry =
       const source = provider === undefined ? undefined : find(provider);
       if (!source) throw new Error(`profile ${p.id}: api-provider needs a known provider`);
       if (endpoints(source, endpoint, protocol) === undefined) throw new Error(`profile ${p.id}: ${source.name} needs an endpoint address`);
+      // A server the station starts itself: where it listens is the station's to choose, and it asks for no key.
+      if (source.served && (access?.endpoint !== undefined || access?.protocol !== undefined || String(access?.key ?? "").trim() !== "")) throw new Error(`profile ${p.id}: ${source.name} is started by the station and takes no endpoint, protocol or key`);
     } else if (runtimes.length === 0) {
       throw new Error(`profile ${p.id}: ${kind} needs a runtime (claude, codex or dsh)`);
     }

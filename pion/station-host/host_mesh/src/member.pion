@@ -547,4 +547,5 @@ fn Plane::members_changed(self : Plane, secs : Int64) -> Unit {
     if door.viewer.is_none() { continue }
     match self.member_gone(door,secs) { mesh_door::StreamGuardVerdict::Close(code,reason) => self.member_close(door,code,reason); _ => () }
   }
+  self.peer_duplex_check(secs)
 }

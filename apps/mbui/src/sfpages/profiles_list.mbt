@@ -821,7 +821,7 @@ fn pl_account_row_node(
   let fallback_text = fn() {
     if !usable() {
       ""
-    } else if text(ev(), "group") == "key" {
+    } else if text(ev(), "group") is ("key" | "local") {
       match text(p(), "usesText") {
         "" => text(p(), "kindText")
         u => u

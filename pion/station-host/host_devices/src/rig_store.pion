@@ -223,19 +223,25 @@ pub fn DevicesStore::import_legacy_rig_grants_json(
   }
 }
 
+fn rig_usage_key(workspace : String, request_id : String) -> String {
+  workspace + "\n" + request_id
+}
+
 pub fn DevicesStore::save_rig_grant_last_used(
   self : DevicesStore,
+  workspace : String,
   request_id : String,
   last_used_at_secs : Int64,
 ) -> Result[Unit, String] {
+  let key = rig_usage_key(workspace, request_id)
   self.with_immediate_tx(fn() -> Result[Unit, String] {
     let stmt = match self.db.prepare(
-      "INSERT INTO rig_grant_usage (request_id, last_used_at) VALUES (?1, ?2) ON CONFLICT(request_id) DO UPDATE SET last_used_at = excluded.last_used_at",
+      "INSERT INTO rig_grant_usage (request_id, last_used_at) VALUES (?1, ?2) ON CONFLICT(request_id) DO UPDATE SET last_used_at = CASE WHEN excluded.last_used_at > rig_grant_usage.last_used_at THEN excluded.last_used_at ELSE rig_grant_usage.last_used_at END",
     ) {
       Ok(s) => s
       Err(e) => return Err(sql_err(e))
     }
-    let _ = stmt.bind_text(1, request_id)
+    let _ = stmt.bind_text(1, key)
     let _ = stmt.bind_int64(2, last_used_at_secs)
     let rc = stmt.step()
     let _ = stmt.finalize()
@@ -246,12 +252,12 @@ pub fn DevicesStore::save_rig_grant_last_used(
   })
 }
 
-pub fn DevicesStore::load_rig_grant_last_used(self : DevicesStore, request_id : String) -> Result[Option[Int64], String] {
-  let stmt = match self.db.prepare("SELECT last_used_at FROM rig_grant_usage WHERE request_id = ?1") {
+fn load_rig_usage_raw(db : sqlite_ffi::Db, key : String) -> Result[Option[Int64], String] {
+  let stmt = match db.prepare("SELECT last_used_at FROM rig_grant_usage WHERE request_id = ?1") {
     Ok(s) => s
     Err(e) => return Err(sql_err(e))
   }
-  let _ = stmt.bind_text(1, request_id)
+  let _ = stmt.bind_text(1, key)
   let rc = stmt.step()
   if rc == sqlite_ffi::SQLITE_ROW {
     let v = stmt.column_int64(0)
@@ -262,6 +268,87 @@ pub fn DevicesStore::load_rig_grant_last_used(self : DevicesStore, request_id : 
     Ok(None)
   } else {
     let _ = stmt.finalize()
-    Err("load_rig_grant_last_used failed: " + self.db.errmsg())
+    Err("load_rig_grant_last_used failed: " + db.errmsg())
   }
+}
+
+pub fn DevicesStore::load_rig_grant_last_used(
+  self : DevicesStore,
+  workspace : String,
+  request_id : String,
+) -> Result[Option[Int64], String] {
+  load_rig_usage_raw(self.db, rig_usage_key(workspace, request_id))
+}
+
+// One-time deterministic migration for legacy bare `request_id` rows (no workspace prefix `\n`):
+// Migrates a bare row to `(ws, request_id)` and deletes the bare row ONLY when `rig_requests`
+// uniquely identifies its owning workspace; rows with no or ambiguous ownership are never
+// migrated or read (each workspace strictly falls back to its own `<data>/rig/grants.json`).
+fn DevicesStore::migrate_legacy_rig_grant_usage(self : DevicesStore) -> Result[Unit, String] {
+  let stmt = match self.db.prepare(
+    "SELECT request_id, last_used_at FROM rig_grant_usage WHERE instr(request_id, char(10)) = 0",
+  ) {
+    Ok(s) => s
+    Err(e) => return Err(sql_err(e))
+  }
+  let legacy : Array[(String, Int64)] = []
+  while true {
+    let rc = stmt.step()
+    if rc == sqlite_ffi::SQLITE_DONE { break }
+    if rc != sqlite_ffi::SQLITE_ROW {
+      let _ = stmt.finalize()
+      return Err("scan legacy rig_grant_usage failed: " + self.db.errmsg())
+    }
+    legacy.push((stmt.column_text(0), stmt.column_int64(1)))
+  }
+  let _ = stmt.finalize()
+  if legacy.length() == 0 { return Ok(()) }
+  self.with_immediate_tx(fn() -> Result[Unit, String] {
+    for item in legacy {
+      let (bare_id, ts) = item
+      let q = match self.db.prepare("SELECT DISTINCT ws FROM rig_requests WHERE id = ?1") {
+        Ok(s) => s
+        Err(e) => return Err(sql_err(e))
+      }
+      let _ = q.bind_text(1, bare_id)
+      let owners : Array[String] = []
+      while true {
+        let rc = q.step()
+        if rc == sqlite_ffi::SQLITE_DONE { break }
+        if rc != sqlite_ffi::SQLITE_ROW {
+          let _ = q.finalize()
+          return Err("lookup rig_requests owner failed: " + self.db.errmsg())
+        }
+        let ws = q.column_text(0)
+        if ws.length() > 0 { owners.push(ws) }
+      }
+      let _ = q.finalize()
+      if owners.length() == 1 {
+        let up = match self.db.prepare(
+          "INSERT INTO rig_grant_usage (request_id, last_used_at) VALUES (?1, ?2) ON CONFLICT(request_id) DO UPDATE SET last_used_at = CASE WHEN excluded.last_used_at > rig_grant_usage.last_used_at THEN excluded.last_used_at ELSE rig_grant_usage.last_used_at END",
+        ) {
+          Ok(s) => s
+          Err(e) => return Err(sql_err(e))
+        }
+        let _ = up.bind_text(1, rig_usage_key(owners[0], bare_id))
+        let _ = up.bind_int64(2, ts)
+        let rc_up = up.step()
+        let _ = up.finalize()
+        if rc_up != sqlite_ffi::SQLITE_DONE {
+          return Err("migrate rig_grant_usage upsert failed: " + self.db.errmsg())
+        }
+        let del = match self.db.prepare("DELETE FROM rig_grant_usage WHERE request_id = ?1") {
+          Ok(s) => s
+          Err(e) => return Err(sql_err(e))
+        }
+        let _ = del.bind_text(1, bare_id)
+        let rc_del = del.step()
+        let _ = del.finalize()
+        if rc_del != sqlite_ffi::SQLITE_DONE {
+          return Err("migrate rig_grant_usage delete failed: " + self.db.errmsg())
+        }
+      }
+    }
+    Ok(())
+  })
 }
