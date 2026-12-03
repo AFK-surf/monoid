@@ -37,10 +37,8 @@ fn head_utf8_bytes(s : String, max : Int) -> String {
   s.slice(0, i)
 }
 
-// An upload's name made safe (hub.ts `uploadPath`): its last part, no control characters, no leading dots, at most 120
-// bytes of whole characters (hub.ts keeps 120 characters, which with the stamp before it can pass a file name's 255
-// bytes).
-fn safe_upload_name(name : String) -> String {
+// An upload's name as hub.ts `uploadPath` cleans it: its last part, no control characters, no leading dots.
+fn cleaned_upload_name(name : String) -> String {
   let parts = name.replace("\\", "/").split("/")
   let base = parts[parts.length() - 1]
   let out = StringBuilder()
@@ -51,7 +49,20 @@ fn safe_upload_name(name : String) -> String {
     lead = false
     if c < 0x20 { out.write_string("_") } else { out.write_string(base.slice(i, i + 1)) }
   }
-  let s = head_utf8_bytes(out.to_string(), 120)
+  out.to_string()
+}
+
+// An upload's name as kept on disk: cleaned, at most 120 bytes of whole characters (hub.ts keeps 120 characters, which
+// with the stamp before it can pass a file name's 255 bytes).
+fn safe_upload_name(name : String) -> String {
+  let s = head_utf8_bytes(cleaned_upload_name(name), 120)
+  if s == "" { "file" } else { s }
+}
+
+// An upload's name as it is answered and shown (hub.ts `uploadPath`'s `safe`): cleaned, its first 120 characters, so a
+// long name in a wide script keeps its end (`.pdf`) where its file on disk cannot.
+fn shown_upload_name(name : String) -> String {
+  let s = head_chars(cleaned_upload_name(name), 120)
   if s == "" { "file" } else { s }
 }
 
@@ -68,7 +79,7 @@ fn save_upload(data : String, name : String, body : String, now : Int64) -> host
   let path = dir + "/" + stamp + "-" + random + "-" + safe
   if station_sys::lstat_raw(path) is Some(_) { return reply(409, "an upload of that name is there") }
   if !station_sys::write_file_atomic(path, bytes, mode=420) { return reply(500, "cannot keep the upload") }
-  reply(200, base_codec::json_stringify(base_codec::json_obj([("name",base_codec::json_str(safe)),("path",base_codec::json_str(path)),("size",base_codec::json_int(bytes.length()))])))
+  reply(200, base_codec::json_stringify(base_codec::json_obj([("name",base_codec::json_str(shown_upload_name(name))),("path",base_codec::json_str(path)),("size",base_codec::json_int(bytes.length()))])))
 }
 
 // Files that waited a day in the uploads without a message taking them, gone (hub.ts `sweepStaged`).

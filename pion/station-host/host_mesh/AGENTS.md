@@ -31,6 +31,16 @@ between stations, forwarded ports, and the PeerAuth, Joined-Lock, `stationFile` 
   registers there and says what it serves in `describe`; never open a second transport beside it. `rosters_to` gives
   every workspace's stations at once; `watch_rosters` tells a part each time the control plane's word on them may have
   changed, so it reads them again then instead of on a timer.
+- `src/peer_stream.pion` carries a request's bytes of any size a piece at a time both ways (peer.ts `sendBytes`,
+  `Incoming`): `PlaneInbox::ask_file` sends a file the asker opened, read as the stream takes it; the bytes after a
+  request of a method `serve` names `spooled` go as they come, hashed as they are written, into a file of their own in
+  the part's `spool_dir` under the data directory as it really is (`PeerRequest.spool`: path and SHA-256, or why
+  nothing was kept), which its part takes away by a rename or is removed once answered, all of it as the part
+  registers. Only a request the part's `SpoolGate` admits (by station, workspace and the request's `id`, set by the part
+  before it answers what opens it) has a byte written, and none past leaving 1 GiB free on its disk. Only an admitted
+  file's bytes move a read's deadline on (a head, a body in memory or refused bytes keep their 30 s); a stop
+  answers every ask still queued and closes its file. Never hold a file's bytes whole in the plane. `station_sys.c` is compiled in this package alone, the lowest of
+  the workspace's packages that uses `station_sys`: one above that lists it again links it twice.
 - `src/forward_plane.pion` is peer_forward (station/src/mesh/peer-forward.ts) on `stillfail/http/1` `tcp: true`
   tunnels. The bytes go through shell calls a chunk at a time each way: `istream.pipe` frames what it writes for
   the mesh front, so it cannot carry a plain TCP socket.

@@ -197,6 +197,7 @@ jobs:
             pion/station-host/tests/e2e/fault-runtimes-and-lend.test.ts pion/station-host/tests/e2e/fault-move-and-connects.test.ts pion/station-host/tests/e2e/comma-worker.test.ts pion/station-host/tests/e2e/group-worker.test.ts \
             pion/station-host/tests/e2e/fault-replica-retire-move.test.ts pion/station-host/tests/e2e/whole-move.test.ts \
             pion/station-host/tests/e2e/fault-replica-retire.test.ts pion/station-host/tests/e2e/copies-named-data.test.ts \
+            pion/station-host/tests/e2e/fault-replica-retire-faults.test.ts \
             > "$RUNNER_TEMP/e2e.tap" 2>&1 & p_e2e=$!
           node --import ./station/test/setup-env.mjs --test --test-reporter=tap --test-concurrency=2 \
             pion/station-host/tests/e2e/live-accounts-handover.test.ts pion/station-host/tests/e2e/live-p5-3.test.ts \
@@ -239,7 +240,7 @@ jobs:
           grep -Fx '# fail 0' "$RUNNER_TEMP/host.tap"
           wait "$p_e2e" || { cat "$RUNNER_TEMP/e2e.tap"; exit 1; }
           grep -Fx '# fail 0' "$RUNNER_TEMP/e2e.tap"
-          grep -Fx '# pass 28' "$RUNNER_TEMP/e2e.tap"
+          grep -Fx '# pass 29' "$RUNNER_TEMP/e2e.tap"
           wait "$p_live" || { cat "$RUNNER_TEMP/live.tap"; exit 1; }
           grep -Fx '# fail 0' "$RUNNER_TEMP/live.tap"
           grep -Fx '# pass 18' "$RUNNER_TEMP/live.tap"

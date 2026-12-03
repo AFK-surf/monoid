@@ -126,6 +126,7 @@ pub fn handle_l3_history_op(op : String, args : base_codec::Json) -> Option[Stri
       overview_parts: fn(_r : base_codec::Json, _c : Option[String]) -> Array[(String, base_codec::Json)] { [] },
       agy_text: fn(_ : String) -> Option[String] { None },
       agy_wanted: fn(_ : String, _ : Option[String]) -> Unit { () },
+      elsewhere: views::no_elsewhere,
     }
     let detail = get_json(args, "detail")
     let shown = match base_codec::json_get(detail, "session") {

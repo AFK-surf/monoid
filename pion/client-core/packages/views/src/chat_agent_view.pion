@@ -22,6 +22,22 @@ pub struct ChatReads {
   pub overview_parts : (base_codec::Json, Option[String]) -> Array[(String, base_codec::Json)]
   pub agy_text : (String) -> Option[String]
   pub agy_wanted : (String, Option[String]) -> Unit
+  /// What the chat's agents said in Slack and heard from it (`views.ts` `#sentElsewhere`), given its agents as shown and
+  /// as its row has them, its own thread (`channel/threadTs`), its messages shown and whether it goes on before or
+  /// after them: `ChatSentElsewhere` items, each after the message it followed.
+  pub elsewhere : (Array[base_codec::Json], Array[base_codec::Json], Option[String], Array[base_codec::Json], Bool, Bool) -> Array[base_codec::Json]
+}
+
+/// Nothing said elsewhere known.
+pub fn no_elsewhere(
+  _a : Array[base_codec::Json],
+  _r : Array[base_codec::Json],
+  _o : Option[String],
+  _m : Array[base_codec::Json],
+  _more : Bool,
+  _newer : Bool,
+) -> Array[base_codec::Json] {
+  []
 }
 
 /// None known: a short name never said, no speed mark, no message's words read of a file.
@@ -31,6 +47,7 @@ pub fn ChatReads::none() -> ChatReads {
     overview_parts: fn(_ : base_codec::Json, _ : Option[String]) -> Array[(String, base_codec::Json)] { [] },
     agy_text: fn(_ : String) -> Option[String] { None },
     agy_wanted: fn(_ : String, _ : Option[String]) -> Unit { () },
+    elsewhere: no_elsewhere,
   }
 }
 

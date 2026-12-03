@@ -342,3 +342,45 @@ test "runtime: a station refusing this device's link tells what it keeps of the 
   // (what a station says by refusing pins nothing)
   runtime_integration_must(sess.core.personal_standing() != "member", "never on it by a refusal's word")
 }
+
+test "runtime: a key made with nobody asked and taken up by nothing is forgotten through the session's host, one at a time with its making" {
+  let h = Harness::new()
+  let sess = rp_session(h, seed_of_hex(OTHER_SEED))
+  let identity = match sess.identity {
+    Some(id) => id
+    None => panic("no identity")
+  }
+  let host = runtime_personal_host(sess, identity)
+  let made : Array[String] = []
+  let gone : Array[Bool] = []
+  // (made with nobody asked, then forgotten at once: the forget waits for the making, in its turn, as `#keying` has it)
+  (host.make_quiet)(fn(r : Result[(String, Option[Int]), String]) -> Unit {
+    match r {
+      Ok((k, Some(hd))) => {
+        made.push(k)
+        (host.release)(hd)
+        (host.forget_fresh)(k, fn(g : Bool) -> Unit { gone.push(g) })
+      }
+      _ => panic("not made")
+    }
+  })
+  let _ = h.rt.run_ready()
+  let _ = drain_and_emit(sess)
+  runtime_integration_must(h.answer_storage("storage.set", PERSONAL_KEY_ID), "its id kept: " + emitted_text())
+  let _ = drain_and_emit(sess)
+  let _ = h.rt.run_ready()
+  runtime_integration_must(made.length() == 1 && gone.length() == 0, "made, its forgetting waiting on the disk")
+  runtime_integration_must(h.answer_storage("storage.delete", PERSONAL_KEY_ID), "its id let go of on the disk")
+  let _ = drain_and_emit(sess)
+  runtime_integration_must(gone == [true], "forgotten")
+  match identity.personal_id() {
+    Ok(None) => ()
+    _ => panic("the id still held")
+  }
+  runtime_integration_must(sess.core.personal_standing() == "outside", "the core goes by none: outside")
+  // (another id: nothing let go of)
+  let other : Array[Bool] = []
+  (host.forget_fresh)("ed25519:0000000000000000000000000000000000000000000000000000000000000000", fn(g : Bool) -> Unit { other.push(g) })
+  let _ = h.rt.run_ready()
+  runtime_integration_must(other == [false], "another id forgets nothing")
+}

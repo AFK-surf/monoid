@@ -182,6 +182,10 @@ fn ClientCore::topic_shown(self : ClientCore, topic : protocol::Topic) -> Unit {
     }
   } else if topic.name == "memberships" {
     self.memberships_shown(topic)
+  } else if topic.name == "lock" {
+    // (the devices that came to its stations, each one's last use shown there: `readSeen`)
+    let ws = topic_text(topic, "workspace")
+    self.read_seen_k(if ws.length() > 0 { ws } else { self.workspace }, fn(_ : Option[Array[base_codec::Json]]) -> Unit { () })
   } else if topic.name == "presets" {
     // (read each time shown: the folders offered move as chats work)
     let st = topic_text(topic, "station")

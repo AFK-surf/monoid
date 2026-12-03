@@ -686,10 +686,13 @@ setTimeout(main, 120);
     assert.equal((await fake.request("task.read_file", { task: String(extTh.id), seq: 1, file: "ext.txt", offset: 0 })).result.missing, "no longer on its station", "P1-1: external /workspace archive must be ignored");
 
     // P1-1: pre-seed 8-day-old Node comma-stats.db `said` entry (must survive 31-day pruning after normal task.say)
-    const statsDb = new DatabaseSync(join(data, "comma-stats.db"));
-    statsDb.exec("CREATE TABLE IF NOT EXISTS said (key TEXT PRIMARY KEY, n INTEGER NOT NULL, at INTEGER NOT NULL)");
-    statsDb.prepare("INSERT OR REPLACE INTO said(key,n,at) VALUES('cm:rk-node-said',77,?)").run(Date.now() - 8 * 86400_000);
-    statsDb.close();
+    const statsDb = new DatabaseSync(join(data, "comma-stats.db"), { timeout: 5000 });
+    try {
+      statsDb.exec("CREATE TABLE IF NOT EXISTS said (key TEXT PRIMARY KEY, n INTEGER NOT NULL, at INTEGER NOT NULL)");
+      statsDb.prepare("INSERT OR REPLACE INTO said(key,n,at) VALUES('cm:rk-node-said',77,?)").run(Date.now() - 8 * 86400_000);
+    } finally {
+      statsDb.close();
+    }
 
     // P1-2 & P1-3: namespaced key, requester_email in comma_task_participants, station/connect scope key
     const rSay1 = await fake.request("task.say", { task: String(thRow.id), text: "Router hello", key: "rk-idem-1", requester_name: "Router", requester_email: "Bob@Example.Test" });

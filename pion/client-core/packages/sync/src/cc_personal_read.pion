@@ -671,9 +671,14 @@ fn ClientCore::personal_read_stations_k(
   let answered_now : Map[String, Bool] = Map::new()
   let refused_now : Map[String, Bool] = Map::new()
   let ok : Array[Array[Array[form::Json]]] = []
-  let left = [asked.length()]
   let done = [false]
   let timers : Array[effect::Fiber[Unit]] = []
+  // (those gone silent on a read before not waited on, `answersOf`'s `at`)
+  let keys : Array[String] = []
+  for i in 0..<asked.length() {
+    keys.push(asked[i].0 + "/" + asked[i].1)
+  }
+  let wait = self.lock_wait_of(keys)
   let finish = fn() -> Unit {
     if done[0] {
       return
@@ -682,6 +687,7 @@ fn ClientCore::personal_read_stations_k(
     for i in 0..<timers.length() {
       timers[i].interrupt()
     }
+    self.lock_wait_over(wait)
     if self.personal_fence_broken(fence).is_some() {
       k(None)
       return
@@ -714,9 +720,8 @@ fn ClientCore::personal_read_stations_k(
     k(Some(kept))
   }
   let first_came = [false]
-  let came = fn() -> Unit {
-    left[0] -= 1
-    if left[0] == 0 {
+  let came = fn(i : Int, answered : Bool) -> Unit {
+    if self.lock_wait_came(wait, i, answered) {
       finish()
       return
     }
@@ -746,15 +751,17 @@ fn ClientCore::personal_read_stations_k(
   }))
   for i in 0..<asked.length() {
     let (ws, id) = asked[i]
+    let at = i
     let address = ws + "/" + id
     // (one request out a station, `personAsk`: what it hears is the station's word as of its read's number, `said`)
     self.personal_ask_k(ws, id, join, fn(r : PersonAsked) -> Unit {
       if !done[0] && self.personal_fence_broken(fence).is_some() {
         // (the account let go of meanwhile: nothing it said taken, the read ended)
-        came()
+        came(at, person_asked_answered(r))
         return
       }
       if done[0] {
+        let _ = self.lock_wait_came(wait, at, person_asked_answered(r))
         // (a late answer is still the station's word, as `kept` takes it after the read: noted, nothing decided by it)
         match r {
           PersonAsked::Answer(j, n) => if self.personal_fence_broken(fence).is_none() {
@@ -777,20 +784,40 @@ fn ClientCore::personal_read_stations_k(
           answered_now.set(id, true)
           self.personal_noted(fence, ws, id)
         }
-        PersonAsked::Failed => ()
+        PersonAsked::Failed(_) => ()
       }
-      came()
+      came(at, person_asked_answered(r))
     })
+  }
+}
+
+/// Whether a station answered a read of the person's lock (`answersOf`'s `answered`): what it said, or a refusal with a
+/// status of its own; not a link that failed with none.
+fn person_asked_answered(r : PersonAsked) -> Bool {
+  match r {
+    PersonAsked::Answer(_, _) => true
+    PersonAsked::Unconfirmed => true
+    PersonAsked::Failed(a) => a
   }
 }
 
 /// A station answered a read (an answer, or a refusal of this device): noted (`answeredOf`); the last of them to
 /// answer has the one to begin their lock asked again (`ownLockFor`, not here: nothing is begun on a read here).
-fn ClientCore::personal_noted(self : ClientCore, fence : PersonalFence, _ws : String, id : String) -> Unit {
+fn ClientCore::personal_noted(self : ClientCore, fence : PersonalFence, ws : String, id : String) -> Unit {
   if self.personal_fence_broken(fence).is_some() {
     return
   }
-  self.lock_writes.personal.read.answered.set(id, true)
+  let rd = self.lock_writes.personal.read
+  if rd.answered.get(id).is_some() {
+    return
+  }
+  let before = self.personal_answered()
+  rd.answered.set(id, true)
+  // (the last of them to answer, a machine that was asleep reached again: the one to begin their lock, held back for
+  // it alone, asked again now; nothing else would ask it until a lock of theirs next moved)
+  if !before && self.personal_answered() {
+    self.own_lock_soon(ws)
+  }
 }
 
 /// What a station answered kept as its word (`said`) and what it keeps (`carry`'s): an older word says nothing.

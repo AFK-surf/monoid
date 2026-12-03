@@ -25,6 +25,8 @@ struct MovedReadFence {
   genesis : String
   // (the workspace's purge count: one left and joined again under the same root answers nothing of before)
   purge_gen : Int64
+  // (a root's adoption's: the lock held of `genesis`, moved or not, which a moved root may go in place of)
+  held_any : Bool
 }
 
 fn ClientCore::moved_read_fence(self : ClientCore, ws : String, genesis : String) -> MovedReadFence {
@@ -34,6 +36,20 @@ fn ClientCore::moved_read_fence(self : ClientCore, ws : String, genesis : String
     epoch: self.account_epoch,
     genesis: genesis,
     purge_gen: self.membership.workspace_purge_gen_of(ws),
+    held_any: false,
+  }
+}
+
+/// A read of what another root is made of, while the lock of `genesis` held now is the one it would go in place of
+/// (`commitAdoptedRoot`'s and `adoptNewRoot`'s reads): its root held still, moved or not.
+fn ClientCore::adopt_read_fence(self : ClientCore, ws : String, genesis : String) -> MovedReadFence {
+  MovedReadFence::{
+    ws: ws,
+    sub: self.membership.effective_sub(),
+    epoch: self.account_epoch,
+    genesis: genesis,
+    purge_gen: self.membership.workspace_purge_gen_of(ws),
+    held_any: true,
   }
 }
 
@@ -45,6 +61,12 @@ fn ClientCore::moved_read_stands(self : ClientCore, f : MovedReadFence) -> Bool 
   }
   if !self.can_read_workspace(f.ws) || self.membership.role_of(f.ws).is_none() || self.membership.workspace_purge_gen_of(f.ws) != f.purge_gen {
     return false
+  }
+  if f.held_any {
+    return match self.held_lock_of(f.ws) {
+      Some((g, _, _, _)) => g == f.genesis
+      None => false
+    }
   }
   match self.moved_held(f.ws) {
     Some((g, _, _)) => g == f.genesis
@@ -105,6 +127,7 @@ fn ClientCore::moved_given_of_k(
   logs : Bool,
   always : Bool,
   k : (MovedGiven) -> Unit,
+  fresh : Bool = false,
 ) -> Unit {
   let ws = f.ws
   let none = fn(answered : Bool, lacking : Array[String]) -> MovedGiven {
@@ -145,7 +168,17 @@ fn ClientCore::moved_given_of_k(
         }
       }
       let asked_heads = if always || hashes.length() > 0 || lacking.length() > 0 { pairs } else { [] }
-      let (want_logs, want_bodies) = match self.moved_lacked_of(ws, asked_heads, if bodies { hashes } else { [] }) {
+      // (`fresh`: all of it asked, whatever is kept here, as a root not held yet is read: `givenOf`'s `fresh`)
+      let lacked = if fresh {
+        let gs : Array[String] = []
+        for i in 0..<pairs.length() {
+          gs.push(pairs[i].0)
+        }
+        Ok((gs, if bodies { hashes } else { [] }))
+      } else {
+        self.moved_lacked_of(ws, asked_heads, if bodies { hashes } else { [] })
+      }
+      let (want_logs, want_bodies) = match lacked {
         Ok(w) => w
         // (what is kept not read: nothing asked of it, nothing taken)
         Err(_) => {

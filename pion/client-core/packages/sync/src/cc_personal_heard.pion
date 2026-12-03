@@ -316,6 +316,15 @@ fn ClientCore::personal_heard_now_k(
     } else {
       end()
     }
+  } else if holds && stations && entries.length() > 0 && self.personal_wal_heard(entries) {
+    // A set-up of an app from before signed this root (`#tofuWal`): pinned only where this read of the stations proves
+    // its whole batch (or a removal after it), no other root seen; the set-up's own record left as it is (the vault's).
+    self.personal_wal_heard_k(fence, entries, match from.chains { Some(cs) => cs; None => [] }, from.n, end)
+  } else if holds && entries.length() > 0 && stations && st.prereg_claimed.is_some() {
+    // A pre-registration claimed for a root (`#prereg`'s): its chain only seen here, checked and pinned by the vault's
+    // acceptance alone (`#validTofuCandidateFrom`), never by another branch of a read.
+    self.personal_put_seen(entries, Some(from.n))
+    end()
   } else if holds && entries.length() > 0 && self.personal_own_genesis_heard(entries) {
     // (this device's own genesis kept to be sent again, the stations keeping it, or none to ask: pinned)
     if (stations || self.personal_no_stations()) && self.person_lock_entries.length() == 0 && st.beginning.is_none() {
@@ -675,5 +684,93 @@ fn ClientCore::personal_keepers_kept_k(self : ClientCore, fence : PersonalFence,
       Err(_) => rd.keepers_bad = true
     }
     k()
+  })
+}
+
+/// Whether `entries` is of the root a set-up of an app from before signed, not being let go of, with no other root seen
+/// (`#heard`'s TOFU branch).
+fn ClientCore::personal_wal_heard(self : ClientCore, entries : Array[form::Json]) -> Bool {
+  match self.lock_writes.personal.tofu_wal {
+    Some((root, _, stage)) => stage != "cleanup_pending" && personal_root_of(entries) == root && !self.personal_competing(root)
+    None => false
+  }
+}
+
+/// Whether a station's chain proves a set-up's whole batch taken (`#walBatchCoveredBy`): its last entry there, or a
+/// removal after it that the rules choose over it.
+fn personal_wal_covered(sub : String, wal : Array[form::Json], station : Array[form::Json]) -> Bool {
+  if wal.length() == 0 || station.length() == 0 || personal_root_of(wal) != personal_root_of(station) {
+    return false
+  }
+  let tail = person_signed_entry_key(wal[wal.length() - 1])
+  let mut removal = false
+  for i in 0..<station.length() {
+    if person_signed_entry_key(station[i]) == tail {
+      return true
+    }
+    if form_str(station[i], "kind") == Some("device.remove") {
+      removal = true
+    }
+  }
+  if !removal {
+    return false
+  }
+  let merged = personal_merge_same_root(sub, personal_root_of(wal), station, wal)
+  if merged.length() != station.length() {
+    return false
+  }
+  for i in 0..<merged.length() {
+    if person_signed_entry_key(merged[i]) != person_signed_entry_key(station[i]) {
+      return false
+    }
+  }
+  true
+}
+
+/// `#heard`'s TOFU branch: the chains of this read of the stations of the set-up's root merged (never the cloud's or
+/// what was seen before); pinned, in the person's turn and only where nothing changed meanwhile, where they prove its
+/// whole batch, else only seen.
+fn ClientCore::personal_wal_heard_k(self : ClientCore, fence : PersonalFence, entries : Array[form::Json], chains : Array[Array[form::Json]], n : Int, k : () -> Unit) -> Unit {
+  let st = self.lock_writes.personal
+  let (root, wal_chain) = match st.tofu_wal {
+    Some((r, c, _)) => (r, c)
+    None => {
+      k()
+      return
+    }
+  }
+  let mut reconciled = entries
+  for i in 0..<chains.length() {
+    let cand = chains[i]
+    if cand.length() > 0 && personal_root_of(cand) == root && !self.personal_is_left(cand) && personal_check(cand, fence.sub).is_some() {
+      reconciled = personal_merge_same_root(fence.sub, root, reconciled, cand)
+    }
+  }
+  if !personal_wal_covered(fence.sub, wal_chain, reconciled) {
+    self.personal_put_seen(reconciled, Some(n))
+    k()
+    return
+  }
+  self.in_personal_turn(fn(done : () -> Unit) -> Unit {
+    let still = match st.tofu_wal {
+      Some((r, _, stage)) => r == root && stage != "cleanup_pending"
+      None => false
+    }
+    if self.personal_fence_broken(fence).is_some() || !still || self.person_lock_entries.length() > 0 || st.beginning.is_some() || self.personal_competing(root) {
+      done()
+      k()
+      return
+    }
+    self.personal_pin_k(fence, reconciled, None, fn(r : Result[Unit, protocol::CoreError]) -> Unit {
+      match r {
+        Ok(_) => {
+          self.personal_put_seen([], None)
+          rd_clear_candidates(self)
+        }
+        Err(_) => ()
+      }
+      done()
+      k()
+    })
   })
 }
