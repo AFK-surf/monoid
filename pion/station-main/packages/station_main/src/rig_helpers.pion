@@ -798,7 +798,7 @@ fn safe_write_under(
         match (fs.lstat)(target) {
           Some(st) => {
             if st.is_symlink() {
-              return Err("file path contains a symbolic link")
+              return Err("file path contains a symbolic link: " + rel + ". Transfers never follow links: name the file by a path without one")
             }
           }
           None => ()
@@ -847,7 +847,7 @@ pub fn begin_streaming_file_put(
   let rec = match remote.get_scoped(ws, peer, session, key) {
     Some(t) => {
       if t.job_id is Some(_) {
-        return Err("inputs are immutable after a task starts")
+        return Err("inputs are immutable after a task starts: prepare a new task key before uploading new inputs")
       }
       t
     }
@@ -2292,7 +2292,7 @@ pub fn dispatch_rig_peer_rpc_ext(
     let rec = match remote.get_scoped(ws, peer, session, key) {
       Some(t) => {
         if t.job_id is Some(_) {
-          return Err("inputs are immutable after a task starts")
+          return Err("inputs are immutable after a task starts: prepare a new task key before uploading new inputs")
         }
         t
       }
