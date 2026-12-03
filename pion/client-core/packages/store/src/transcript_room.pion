@@ -321,3 +321,21 @@ pub fn transcript_note_opened(db : sql::Sql, st : String, key : String, at : Int
     params=[base_codec::json_str("transcript"), base_codec::json_str(st), base_codec::json_str(key), base_codec::json_int64(at)],
   )
 }
+
+/// `openEvicted`: the transcripts let go of for room as the database keeps them; a chat's messages an older core let go
+/// of are no longer let go of (the sync's to bring again), marked so.
+pub fn load_evicted_transcripts(db : sql::Sql) -> Array[(String, String)] {
+  let out : Array[(String, String)] = []
+  let mut had_entry = false
+  for r in room_rows(db, "SELECT kind, station, id FROM log_use WHERE evicted = 1", []) {
+    if sql::col_text(r, 0) == "entry" {
+      had_entry = true
+    } else if sql::col_text(r, 0) == "transcript" {
+      out.push((sql::col_text(r, 1), sql::col_text(r, 2)))
+    }
+  }
+  if had_entry {
+    let _ = db.run("UPDATE log_use SET evicted = 0 WHERE kind = 'entry' AND evicted = 1")
+  }
+  out
+}

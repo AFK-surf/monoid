@@ -5,8 +5,7 @@
 // of them while its history is shown) and `client/core-ts/src/station/sync.ts` (`#transcriptSpared`,
 // `#transcriptWhole`, `#onLive`, `#transcriptKnown`, `#transcriptFailed`, `detail`, `#onSession`'s `goesTo`, `unlisted`
 // and `#session`). Never swept, never written of what a stream tells while nothing shows it; what was read stays.
-// The room transcripts may take (`#9935`'s `log_bytes`, `transcriptOverBudget`, `evict`) is not kept by this core's
-// database, so none is let go for room.
+// The room transcripts may take (#9935's `log_bytes`, `transcriptOverBudget`, `evict`) is `cc_transcript_room.pion`'s.
 
 import "base_codec"
 import "effect"
@@ -150,6 +149,8 @@ pub fn TranscriptState::drop_stations(self : TranscriptState, stations : Array[S
   for k in self.detail_reading.keys() { if of(k) { self.detail_reading.remove(k) } }
   for k in self.detail_refused.keys() { if of(k) { self.detail_refused.remove(k) } }
   for k in self.touched.keys() { if of(k) { self.touched.remove(k) } }
+  // (`logs.ts` `forgetStation`: what was let go of for room on them, the database's rows gone with them)
+  for k in self.room.evicted.keys() { if of(k) { self.room.evicted.remove(k) } }
   for st in stations {
     self.sessions_listed.remove(st)
     self.sessions_reading.remove(st)
@@ -186,6 +187,7 @@ pub fn ClientCore::transcript_session_removed(self : ClientCore, st : String, ke
   self.transcripts.waiting_again.remove(k)
   self.transcripts.detail_turns.remove(k)
   self.transcripts.detail_reading.remove(k)
+  self.transcripts.room.evicted.remove(k)
   self.transcripts.detail_refused.set(k, terr("http_404", i18n::tr(self.lang, "station.core.sessionDeleted")))
   self.transcripts.stations_touched = true
   self.transcript_touch(st, key)
@@ -821,8 +823,9 @@ pub fn ClientCore::transcript_topic_shown(self : ClientCore, topic : protocol::T
     return
   }
   let key = topic_text(topic, "key")
-  if topic.name == "live" {
-    // (shown: last opened here, kept from now on: `topics.ts` `data.opened("transcript", …)`)
+  if topic.name == "live" || topic.name == "history" || topic.name == "agentCard" {
+    // (shown: last opened here, kept from now on: `topics.ts` `data.opened("transcript", …)` of the `live` topic each
+    // of them watches, `views.ts` `#sources`)
     self.transcript_room_opened(st, key, true)
   }
   if topic.name == "live" || topic.name == "history" || topic.name == "agentCard" {
@@ -848,7 +851,7 @@ pub fn ClientCore::transcript_topic_hidden(self : ClientCore, topic : protocol::
   if topic.name == "live" || topic.name == "history" || topic.name == "agentCard" {
     let st = topic_text(topic, "station")
     let key = topic_text(topic, "key")
-    if topic.name == "live" && st.length() > 0 {
+    if st.length() > 0 {
       self.transcript_room_opened(st, key, false)
     }
     if !self.transcript_watched(st, key) {
