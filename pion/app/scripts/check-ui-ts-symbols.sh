@@ -23,7 +23,8 @@ pid_undef=$!
 rc_def=0; rc_undef=0
 wait "$pid_def" || rc_def=$?
 wait "$pid_undef" || rc_undef=$?
-[ "$rc_def" -eq 0 ] && [ "$rc_undef" -eq 0 ]
+[ "$rc_def" -eq 0 ] || exit "$rc_def"
+[ "$rc_undef" -eq 0 ] || exit "$rc_undef"
 comm -23 "$TMP/undefined" "$TMP/defined" > "$TMP/external"
 
 FORBIDDEN='^(pion_core_runtime_|pion_core_secure_|mb_core_attach_pion_runtime$|sf_shell_|sf_free$|bsh_)'
