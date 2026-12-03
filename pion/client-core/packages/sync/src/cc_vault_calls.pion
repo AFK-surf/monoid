@@ -917,8 +917,19 @@ fn ClientCore::vault_put_item_call_k(
     fs.push(("at", base_codec::json_int64(self.vault_now_s())))
     match self.vault_sign(base_codec::json_obj(fs), vault_core::tag_item) {
       Err(e) => k(Err(e))
-      // (a move of the plain library's, `given_cap` said: only a station's receipt that holds it counts)
-      Ok(next) => self.vault_put_item_k(ws, next, v, cap, given_cap.is_some(), k)
+      // (a move of the plain library's, `given_cap` said: only a station's receipt that holds it counts, and the move
+      // told the very record signed here, never what is held after, which another device's may have gone over)
+      Ok(next) =>
+      if given_cap.is_some() {
+        self.vault_put_item_k(ws, next, v, cap, true, fn(r : Result[base_codec::Json, protocol::CoreError]) -> Unit {
+          match r {
+            Ok(put) => k(Ok(vault_merge(put, [("_version", base_codec::json_int64(vj_num(next, "version"))), ("_sig", base_codec::json_str(vj_sig(next)))])))
+            Err(e) => k(Err(e))
+          }
+        })
+      } else {
+        self.vault_put_item_k(ws, next, v, cap, false, k)
+      }
     }
   })
 }
