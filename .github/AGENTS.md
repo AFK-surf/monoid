@@ -116,5 +116,5 @@
 - Windows on ARM64's app (`preview.yml` `windows-arm64`, `pipeline.yml` and `stable.yml` `desktop-win-arm64`) is
   cross-built on `windows-2025` (`MBUI_WIN_ARCH=arm64`, `libs/ui/scripts/win.sh`); its natives (`*:win32-arm64`) are
   built natively on `windows-11-arm` by `prebuild.yml`, whose shell tests run there in `windows-natives`. Its build
-  (`libs/ui/out/win-arm64`) and units (`mbui-win-arm64-store-*`) never share x64's: the target is in `CL`, which neither
+  (mbui's out/win-arm64, made by the build) and units (`mbui-win-arm64-store-*`) never share x64's: the target is in `CL`, which neither
   moon's nor mbc's keys see, so an x64 object would pass for an ARM64 one.
