@@ -615,6 +615,7 @@ fn window_kept_ui_7() -> Array[WindowKept] {
     kept_ref(view_down, fn() { None }),
     kept_ref(view_down_slot0, fn() { false }),
     kept_ref(view_down2, fn() { None }),
+    kept_ref(view_touch_joined, fn() { false }),
     kept_map(view_down_extra),
     kept_ref(view_handed, fn() { None }),
     kept_ref(downs_made, fn() { 0 }),
