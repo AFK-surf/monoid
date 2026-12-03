@@ -29,7 +29,7 @@ pub enum RefreshCause {
 fn workspace_view_topics() -> Array[String] {
   [
     "workspace", "stations", "station", "stationPart", "newChat", "pick", "profileFlow", "connectFlow", "memberships", "stationDiag",
-    "workspaceWays", "agentCard", "host", "way", "history", "live", "session", "sessions", "chat",
+    "workspaceWays", "agentCard", "host", "way", "history", "live", "session", "sessions", "chat", "rigs", "devices",
   ]
 }
 
@@ -75,7 +75,10 @@ pub fn transcript_topic_names() -> Array[String] {
 
 /// What a station answers itself, read as it is shown (`cc_station_reads.pion`).
 fn station_read_topic_names() -> Array[String] {
-  ["stationSearch", "screens", "terminals", "drive", "driveTransfers", "presets", "memory", "memberships"]
+  [
+    "stationSearch", "screens", "terminals", "drive", "driveTransfers", "presets", "memory", "memberships", "machineLogins",
+    "machineLogin", "machineLoginScreen",
+  ]
 }
 
 /// The topics a `PendingAuthConfirm` resource key confirmed lets be read again (`workspace:<ws>`, `stations:<ws>`,
