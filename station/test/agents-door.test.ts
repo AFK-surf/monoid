@@ -2,6 +2,7 @@
 import assert from "node:assert/strict";
 import { createConnection } from "node:net";
 import { test } from "node:test";
+import { wall } from "../src/ops/fibers.ts";
 import { openAgentsDoor } from "../src/tools/http.ts";
 import { McpEndpoint } from "../src/tools/mcp.ts";
 import { settle } from "./hub-fakes.ts";
@@ -169,4 +170,23 @@ test("door.close aborts a never-returning in-flight MCP call with 503 + Connecti
   assert.equal(res.status, 503);
   assert.equal(res.headers.get("connection")?.toLowerCase(), "close");
   assert.match(await res.text(), /station is closing/i);
+});
+
+test("door.close closes pre-connected sockets immediately when idle", async () => {
+  const door = await openAgentsDoor({ port: 0 }, new McpEndpoint(() => "s1", []), () => ({ status: 404, body: undefined }));
+  const sock = createConnection({ host: "127.0.0.1", port: door.port });
+  try {
+    await new Promise<void>((resolve, reject) => { sock.once("connect", resolve); sock.once("error", reject); });
+    sock.on("error", () => {});
+    await settle();
+    const closed = new Promise<void>((resolve) => {
+      sock.once("close", () => resolve());
+      sock.once("end", () => resolve());
+    });
+    await door.close(0);
+    await wall.within(2_000, closed, "pre-connected socket stayed open after idle door.close()");
+  } finally {
+    sock.destroy();
+    await door.close(0);
+  }
 });

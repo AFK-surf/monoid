@@ -67,8 +67,9 @@ sock.on("error", () => {});
       ended = runRepoGit(dir, ["-c", alias, "slow", process.execPath, "child.cjs"], 300, true);
     } else {
       // On Unix, run a tiny POSIX sleep grandchild instead of spawning a second Node/V8 runtime under
-      // macOS `taskpolicy -b` (`PRIO_DARWIN_BG` + `IOPOL_THROTTLE`), which can starve Node startup >10 s on busy runners.
+      // platform.backgrounded (macOS `taskpolicy -b`), avoiding heavy background-throttled Node startup on busy runners.
       // Git runs `!` aliases from the repository root (`dir`), and `sleep 60` inherits Git's stdout pipe.
+      // (The Windows branch above is kept for local Windows runs; `side.yml` runs `side.sh station` on macOS only.)
       const pidFile = join(dir, "child.pid");
       const checkPid = () => {
         try {
@@ -84,7 +85,7 @@ sock.on("error", () => {});
     }
     try {
       pid = await wall.within(
-        15_000,
+        10_000,
         Promise.race([pidReady, ended.then(() => assert.fail("git ended before its child published a PID"))]),
         "git's grandchild did not report its PID",
       );

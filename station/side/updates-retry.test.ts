@@ -46,7 +46,8 @@ printf '1310\\n' > "$STILLFAIL_DATA/app/BUILD"
   const config = new ConfigFile(data);
   config.update((raw) => (raw.autoUpdate = true));
   const time = testClock();
-  const updates = new Updates({ app, data, config, origin: () => origin, env: { PATH: "/usr/bin:/bin" }, stationOnly: true, trusted, clock: time.clock });
+  // Match the 200 ms TestClock steps below so follow() reads update.exit via followLook even if fs.watch misses or lags.
+  const updates = new Updates({ app, data, config, origin: () => origin, env: { PATH: "/usr/bin:/bin" }, stationOnly: true, timing: { followLook: 200 }, trusted, clock: time.clock });
   t.after(async () => { await updates.close(); await new Promise<void>((resolve) => server.close(() => resolve())); rmSync(data, { recursive: true, force: true }); });
   const until = (predicate: () => boolean) => new Promise<void>((resolve) => {
     const off = updates.changes(() => { if (predicate()) { off(); resolve(); } });
@@ -69,7 +70,7 @@ printf '1310\\n' > "$STILLFAIL_DATA/app/BUILD"
       resolve();
     };
     const watcher = watch(run, observed);
-    // Fallback poll: macOS FSEvents can drop directory events on a freshly created temp directory.
+    // Fallback poll so exit() does not rely solely on fs.watch delivery.
     const poll = setInterval(observed, 50);
     poll.unref();
     const aborted = () => {
