@@ -6176,7 +6176,7 @@ fn view_pointer_now(tree : @view.Tree, kind : Int, x : Double, y : Double, butto
     tree.went_down(at, x~, y~)
   } else if kind == 2 || kind == 3 || kind == 18 {
     // (let go or called off: nothing held anywhere)
-    tree.went_up(at)
+    tree.went_up(at, called_off=kind == 3)
   }
   // (a hold waited for on a gesture answering a hold alone (hold_in.mbt): moved within its slop, still its; let go,
   // called off, or a second finger, not)

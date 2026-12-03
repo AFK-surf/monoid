@@ -1103,6 +1103,8 @@ pub struct Tree {
   pressed_anywhere : @signals.Signal[(Int, Double, Double)]
   /// Whether a finger or a button is down anywhere in the window now (Tree::went_down, Tree::went_up).
   held_anywhere : @signals.Signal[Bool]
+  /// whether what was let go in the window last was called off rather than let go (Tree::went_up)
+  mut called_off_last : Bool
   /// how many taps there have been anywhere in the window, as the host tells each (Tree::tapped): what a tap anywhere
   /// lets go of follows it
   tapped_anywhere : @signals.Signal[Int]
@@ -1893,6 +1895,7 @@ pub fn Tree::new(
     away_band: false,
     pressed_anywhere: @signals.signal((0, -1.0, -1.0), same=fn(a, b) { a == b }),
     held_anywhere: @signals.signal(false, same=fn(a, b) { a == b }),
+    called_off_last: false,
     tapped_anywhere: @signals.signal(0, same=fn(a, b) { a == b }),
     words_redone: @signals.signal(0, same=fn(a, b) { a == b }),
     face_redone: FixedArray::makei(32, fn(_) { @signals.signal(0, same=fn(a, b) { a == b }) }),
@@ -6349,6 +6352,30 @@ pub fn View::drawn_clear_of(self : View, by : View) -> View {
   guard self.live() is Some(n) else { return self }
   n.drawn_clear = Some(by.id())
   self.tree.marked()
+  self
+}
+
+///|
+/// Drawn clear of how `by` (what holds it) draws what it holds, as View::drawn_clear_of, only while `on` holds: a key
+/// lifted out of its list and held at the edge of what scrolls it drawn whole there, faded again as it rests in its
+/// slot. Paint's.
+pub fn View::drawn_clear_while(self : View, by : View, on : Live[Bool]) -> View {
+  let set = fn(v : Bool) {
+    guard self.live() is Some(n) else { return }
+    let now = if v { Some(by.id()) } else { None }
+    if n.drawn_clear != now {
+      n.drawn_clear = now
+      // (drawn otherwise: painted again)
+      self.tree.draws_rev = self.tree.draws_rev + 1
+      self.tree.draws_any_rev = self.tree.draws_any_rev + 1
+      self.tree.drawn_due = true
+      self.tree.marked()
+    }
+  }
+  match on {
+    Is(v) => set(v)
+    By(f) => self.reacts(f, set)
+  }
   self
 }
 
@@ -20681,7 +20708,9 @@ pub fn Tree::raised_blocks(self : Tree) -> Array[(NodeId, NodeId)] {
 ///|
 /// Drawn over the rest of what `list` (a node holding it) draws while `on` holds: a key lifted out of its list and
 /// moved over its neighbours. The paint's order alone, as a page's list's block on its way whole (Tree::raised_blocks):
-/// cut as where it is; found by a press, read out and gone to by Tab where it is in the tree. Let go, as it was.
+/// cut and faded as where it is; found by a press, read out and gone to by Tab where it is in the tree. Let go, as it
+/// was. Never on a page's list (`list` a View::scrolls_window's node): that list sets its own blocks drawn over it
+/// whole (`comes_whole`), and would put this one's out.
 pub fn View::drawn_over_in(self : View, list : View, on : Live[Bool]) -> View {
   let id = self.id()
   let set = fn(v : Bool) {

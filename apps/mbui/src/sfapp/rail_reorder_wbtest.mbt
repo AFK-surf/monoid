@@ -109,6 +109,34 @@ fn rr_cut(t : @ui.Tester, label : String) -> String {
 }
 
 ///|
+/// How much of the ground of the key named `label` shows at its top and foot at least, as it is drawn now, faded as
+/// what scrolls it fades toward an end it goes on past (an instance's 52-55: where the fade at its top begins and how
+/// long it is, the same at its foot); 1 where none of it is faded, 0 where it is not drawn.
+fn rr_shown(t : @ui.Tester, label : String) -> Double {
+  let (kx, ky, kw, kh) = t.query(Button, label~).unwrap().rect
+  let side = if kw > 34.0 { 30.0 * kw / 38.0 } else { kw }
+  let (gx, gy) = (kx + (kw - side) / 2.0, ky + (kh - side) / 2.0)
+  let mut shown = 0.0
+  for a in t.drawn_instances() {
+    if a[5].to_int() == 0 &&
+      a[11] > 0.01 &&
+      a.length() >= 56 &&
+      (a[0] - gx).abs() < 1.0 &&
+      (a[1] - gy).abs() < 1.0 &&
+      (a[2] - side).abs() < 1.0 &&
+      (a[3] - side).abs() < 1.0 {
+      let at = fn(y : Double) {
+        let top = if a[53] > 0.0 { dmax(0.0, dmin(1.0, (y - a[52]) / a[53])) } else { 1.0 }
+        let foot = if a[55] > 0.0 { dmax(0.0, dmin(1.0, (a[54] - y) / a[55])) } else { 1.0 }
+        top * foot
+      }
+      shown = dmin(at(a[1]), at(a[1] + a[3]))
+    }
+  }
+  shown
+}
+
+///|
 /// How far out of its key's left the bar of the workspace in view is drawn (sfdesk's rail_bar_out and its width).
 let rail_bar_room : Double = 10.0
 
@@ -497,7 +525,7 @@ test "the order kept comes back a few frames after the key is let go: nothing ju
 }
 
 ///|
-test "a short window (1280x420): a workspace dragged past the foot of its list is held at the edge of what shows of it, never cut, the list scrolled on under it; let go, the last slot" {
+test "a short window (1280x420): a workspace dragged past the foot of its list is held at the edge of what shows of it, never cut nor faded, the list scrolled on under it; let go, the last slot" {
   let calls : Array[Made] = []
   let t = rr_tester(calls, 1280.0, 420.0, 0, false)
   let (sx, sy) = rr_mid(t, "星火工作室")
@@ -508,10 +536,12 @@ test "a short window (1280x420): a workspace dragged past the foot of its list i
   t.frame()
   let mut cuts = ""
   let mut under = 0
+  let mut faded = 1.0
   let held_at = fn(d : (Double, Double)) {
     t.touch_at(1, sx + d.0, sy + d.1, t.time())
     t.frame() |> ignore
     cuts = cuts + rr_cut(t, "星火工作室")
+    faded = dmin(faded, rr_shown(t, "星火工作室"))
     if !rr_drawn_over(t, "星火工作室", "个人") {
       under = under + 1
     }
@@ -530,14 +560,186 @@ test "a short window (1280x420): a workspace dragged past the foot of its list i
   assert_eq(under, 0, msg="drawn under 个人 where it overlapped it")
   assert_eq(cuts, "", msg="cut while held past the foot: \{cuts}")
   assert_true(rr_mid(t, "个人").1 < foot_before, msg="the list scrolled on under it")
+  assert_true(faded > 0.999, msg="faded out toward the edge while held there: \{faded} of it shows")
   t.touch_at(2, sx + 40.0, sy + 100.0, t.time())
-  let t2 = t.time()
-  while t.time() - t2 < 500.0 {
-    t.frame()
-    cuts = cuts + rr_cut(t, "星火工作室")
-  }
+  t.each_frame(Some(fn() { cuts = cuts + rr_cut(t, "星火工作室") }))
+  t.run_shown(500.0)
+  t.each_frame(None)
   assert_eq(cuts, "", msg="cut as it was let go")
   t.run_for(@ui.move_most_ms)
   assert_true(rr_mid(t, "星火工作室").1 > rr_mid(t, "个人").1, msg="the last slot")
   assert_true(rr_ws_order(calls) is Some(_))
+}
+
+///|
+/// The workspaces' order of the rail in view, as the frame has it now.
+fn rr_ws_ids(src : Source) -> Array[String] {
+  @signals.untracked(fn() { @sfbase.workspace_in_view(src).1.map(fn(w) { w.id }) })
+}
+
+///|
+test "the workspaces' order changed by anything but a drop (another device's order, a workspace hidden on this one): each drawn in its slot in it" {
+  new_run()
+  let base = fixture("home")
+  let t = @ui.Tester::new(fn(c) { view(c, base) }, tree=app_tree(base), w=1280.0, h=800.0)
+  t.host_says_finger(Some(false))
+  t.run_for(@ui.move_most_ms)
+  let (top, foot) = (rr_mid(t, "星火工作室").1, rr_mid(t, "个人").1)
+  // another device's order
+  let rev = rr_ws_ids(base).rev()
+  (base.call)("prefs.set", { "workspaceOrder": Json::array(rev.map(fn(w) { Json::string(w) })) }, fn(_) {  })
+  t.run_for(@ui.move_most_ms * 2.0)
+  assert_eq(rr_ws_ids(base), rev, msg="the order changed")
+  assert_eq((rr_mid(t, "个人").1, rr_mid(t, "星火工作室").1), (top, foot), msg="drawn in the new order")
+  // 星火工作室 hidden on this device, 个人 in view
+  let (x, y) = rr_mid(t, "个人")
+  t.move_to(x, y)
+  t.frame()
+  t.touch_at(0, x, y, t.time())
+  t.frame()
+  t.touch_at(2, x, y, t.time())
+  t.run_for(@ui.move_most_ms * 2.0)
+  (base.call)("prefs.set", { "workspaceOrder": Json::array([]) }, fn(_) {  })
+  t.run_for(@ui.move_most_ms * 2.0)
+  assert_eq((rr_mid(t, "星火工作室").1, rr_mid(t, "个人").1), (top, foot), msg="back in the first order")
+  (base.call)("prefs.set", { "hiddenWorkspaces": { "ws1": true } }, fn(_) {  })
+  t.run_for(@ui.move_most_ms * 2.0)
+  assert_eq(rr_ws_ids(base), ["ws2"], msg="hidden")
+  // (the list stands on the rail's foot: 个人 stays in the last slot, the ＋ coming down a slot to it)
+  let plus = rr_mid(t, @sf.t("web-main.rail.addWorkspace")).1
+  assert_eq((plus, rr_mid(t, "个人").1), (top, foot), msg="个人 drawn in its slot, a slot under the ＋")
+}
+
+///|
+test "the places' order changed by anything but a drop (a place taken out, another order kept): each drawn in its slot in it" {
+  let calls : Array[Made] = []
+  let srcs : Array[Source] = []
+  let t = wide_tester(calls, before=fn(s) { srcs.push(s) })
+  t.host_says_finger(Some(false))
+  t.run_for(@ui.move_most_ms)
+  let src = srcs[0]
+  let names = ["待处理", "对话", "文件", "远程", "Station：Station", "Profile", "连接", "用量"]
+  let at = names.map(fn(n) { rr_mid(t, n).1 })
+  // 文件 taken out: those after it a slot up
+  (src.call)("prefs.set", { "rails": { "ws1": ["attention", "chats", "remote", "stations", "profiles", "connects", "usage"] } }, fn(_) {  })
+  t.run_for(@ui.move_most_ms * 2.0)
+  assert_true(t.query(Button, label="文件") is None, msg="taken out")
+  for i, n in names {
+    if i > 2 {
+      assert_eq(rr_mid(t, n).1, at[i - 1], msg="\{n} a slot up")
+    } else if i < 2 {
+      assert_eq(rr_mid(t, n).1, at[i], msg="\{n} where it was")
+    }
+  }
+  // 对话 put first
+  (src.call)("prefs.set", { "rails": { "ws1": ["chats", "attention", "remote", "stations", "profiles", "connects", "usage"] } }, fn(_) {  })
+  t.run_for(@ui.move_most_ms * 2.0)
+  assert_eq((rr_mid(t, "对话").1, rr_mid(t, "待处理").1, rr_mid(t, "远程").1), (at[0], at[1], at[2]), msg="in the new order")
+}
+
+///|
+test "a workspace taken again before its order came back: still where the hand has it as the order comes" {
+  let calls : Array[Made] = []
+  let held : Array[(Bool) -> Unit] = []
+  let t = rr_held_tester(calls, held)
+  let (sx, sy) = rr_mid(t, "个人")
+  t.move_to(sx, sy)
+  t.frame()
+  t.touch_at(0, sx, sy, t.time())
+  t.frame()
+  for d in rr_line((0.0, 0.0), (0.0, -36.0), 12) {
+    t.touch_at(1, sx, sy + d.1, t.time())
+    t.frame()
+  }
+  t.touch_at(2, sx, sy - 36.0, t.time())
+  t.run_for(@ui.move_most_ms)
+  assert_eq(held.length(), 1, msg="its order not answered yet")
+  // taken again, moved, and the order comes
+  let (gx, gy) = rr_mid(t, "个人")
+  t.move_to(gx, gy)
+  t.frame()
+  t.touch_at(0, gx, gy, t.time())
+  t.frame()
+  for d in [3.0, 6.0, 10.0] {
+    t.touch_at(1, gx, gy + d, t.time())
+    t.frame()
+  }
+  let offs = [rr_mid(t, "个人").1 - (gy + 10.0)]
+  for h in held {
+    h(true)
+  }
+  held.clear()
+  t.frame()
+  offs.push(rr_mid(t, "个人").1 - (gy + 10.0))
+  for d in [14.0, 20.0, 26.0, 30.0] {
+    t.touch_at(1, gx, gy + d, t.time())
+    t.frame()
+    offs.push(rr_mid(t, "个人").1 - (gy + d))
+  }
+  assert_true(offs.iter().all(fn(o) { o.abs() < 0.01 }), msg="off the hand: \{Repr(offs)}")
+  t.touch_at(2, gx, gy + 30.0, t.time())
+  for h in held {
+    h(true)
+  }
+  held.clear()
+  t.run_for(@ui.move_most_ms * 2.0)
+  assert_true(rr_mid(t, "个人").1 > rr_mid(t, "星火工作室").1, msg="back in the last slot")
+}
+
+///|
+test "a workspace held by the mouse as another device's order comes: still where the hand has it" {
+  let calls : Array[Made] = []
+  let srcs : Array[Source] = []
+  let t = wide_tester(calls, before=fn(s) { srcs.push(s) })
+  t.host_says_finger(Some(false))
+  t.run_for(@ui.move_most_ms)
+  let src = srcs[0]
+  let (sx, sy) = rr_mid(t, "个人")
+  t.move_to(sx, sy)
+  t.frame()
+  t.touch_at(0, sx, sy, t.time())
+  t.frame()
+  for d in [-3.0, -6.0, -10.0] {
+    t.touch_at(1, sx, sy + d, t.time())
+    t.frame()
+  }
+  let offs = [rr_mid(t, "个人").1 - (sy - 10.0)]
+  let ids = rr_ws_ids(src)
+  (src.call)("prefs.set", { "workspaceOrder": Json::array(ids.rev().map(fn(w) { Json::string(w) })) }, fn(_) {  })
+  t.frame()
+  offs.push(rr_mid(t, "个人").1 - (sy - 10.0))
+  for d in [-12.0, -20.0, -30.0] {
+    t.touch_at(1, sx, sy + d, t.time())
+    t.frame()
+    offs.push(rr_mid(t, "个人").1 - (sy + d))
+  }
+  assert_true(offs.iter().all(fn(o) { o.abs() < 0.01 }), msg="off the hand: \{Repr(offs)}")
+  t.touch_at(2, sx, sy - 30.0, t.time())
+  t.run_for(@ui.move_most_ms * 2.0)
+}
+
+///|
+test "a workspace a finger lifts by a long press (an iPad): let go still, the rail's menu; the touch called off, set down, nothing asked" {
+  let calls : Array[Made] = []
+  let t = rr_tester(calls, 1024.0, 768.0, 1, true)
+  let (x, y) = rr_mid(t, "个人")
+  let picked = app.picked.get()
+  t.touch_at(0, x, y, t.time())
+  t.run_for(@ui.long_press_ms + 1.0)
+  assert_true(@sfdesk.wide.rail_drag.get() != "", msg="lifted by the hold")
+  t.touch_at(2, x, y, t.time())
+  t.run_for(@ui.move_most_ms)
+  assert_true(@sfdesk.wide.rail_menu.get() is Some(_), msg="its menu once let go")
+  assert_true(app.picked.get() == picked, msg="not pressed")
+  @sfdesk.wide.rail_menu.set(None)
+  t.run_for(@ui.move_most_ms)
+  t.touch_at(0, x, y, t.time())
+  t.run_for(@ui.long_press_ms + 1.0)
+  assert_true(@sfdesk.wide.rail_drag.get() != "", msg="lifted by the hold again")
+  t.touch_at(3, x, y, t.time())
+  t.run_for(@ui.move_most_ms)
+  assert_eq(@sfdesk.wide.rail_drag.get(), "", msg="set down")
+  assert_true(@sfdesk.wide.rail_menu.get() is None, msg="a touch called off asked for the rail's menu")
+  assert_true(app.picked.get() == picked, msg="not pressed")
+  assert_true(rr_ws_order(calls) is None, msg="nothing moved")
 }

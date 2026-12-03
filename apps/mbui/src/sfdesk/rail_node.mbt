@@ -344,13 +344,15 @@ fn rail_key_node(
         None => true
       }
     }
-    let hover = @motion.hover_fade(item, fn() { able() && @sf.lit_node(item) }, duration_ms=@sf.dur_ms)
+    // (pointed at: none while a key of the rail is lifted, the pointer the held key's alone)
+    let pointed = fn() { able() && @sf.lit_node(item) && wide.rail_drag.get() == "" }
+    let hover = @motion.hover_fade(item, pointed, duration_ms=@sf.dur_ms)
     let chosen = if lit {
       @motion.hover_fade(item, on, duration_ms=@sf.dur_ms)
     } else {
       fn() { 0.0 }
     }
-    let ink = @motion.hover_fade(item, fn() { on() || (able() && @sf.lit_node(item)) }, duration_ms=@sf.dur_ms)
+    let ink = @motion.hover_fade(item, fn() { on() || pointed() }, duration_ms=@sf.dur_ms)
     if tipped {
       @sf.tip_node(tips, item, label, side=Right, pressed=fn() { item.pressed() || wide.rail_drag.get() != "" }) |> ignore
     }

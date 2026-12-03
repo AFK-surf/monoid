@@ -155,7 +155,7 @@ fn rail_workspace_shown(t : @ui.Tester, name : String) -> (Double, Double, Doubl
 }
 
 ///|
-test "dragging a workspace reorders only when dropped on another workspace" {
+test "a workspace dragged by the mouse lands in the slot it is let go at (past the ＋, the first), switching to none" {
   let calls : Array[Made] = []
   let t = wide_tester(calls)
   t.host_says_finger(Some(false))

@@ -1755,7 +1755,7 @@ pub fn Tree::ways_end(Self) -> Double
 pub fn Tree::ways_set_out(Self) -> Array[WaySet]
 pub fn Tree::went_down(Self, Double, x? : Double, y? : Double) -> Unit
 pub fn Tree::went_over(Self, NodeId) -> Side?
-pub fn Tree::went_up(Self, Double) -> Unit
+pub fn Tree::went_up(Self, Double, called_off? : Bool) -> Unit
 pub fn Tree::wheel_at(Self, Double, Double, Double, Double, Int32, Double, old? : (NodeId) -> Bool, there? : (NodeId) -> Bool) -> Bool
 pub fn Tree::words_again(Self) -> Unit
 pub fn Tree::words_again_for_face(Self, Int32) -> Unit
@@ -1867,6 +1867,7 @@ pub fn View::default_press(Self, Live[Bool]) -> Self
 pub fn View::drawn_as(Self, Live[String], loc~ : SourceLoc) -> Self
 pub fn View::drawn_at(Self) -> Double
 pub fn View::drawn_clear_of(Self, Self) -> Self
+pub fn View::drawn_clear_while(Self, Self, Live[Bool]) -> Self
 pub fn View::drawn_over_in(Self, Self, Live[Bool]) -> Self
 #callsite(autofill(loc))
 pub fn View::drawn_off(Self, Live[(Double, Double)], exact? : Bool, loc~ : SourceLoc) -> Self
@@ -2238,6 +2239,7 @@ pub fn View::width(Self, Live[Double?], loc~ : SourceLoc) -> Self
 #callsite(autofill(loc))
 pub fn View::width_share(Self, Live[Double], loc~ : SourceLoc) -> Self
 pub fn View::window(Self) -> (Double, Double)
+pub fn View::window_called_off(Self) -> Bool
 pub fn View::window_down_point(Self) -> (Double, Double)
 pub fn View::window_downs(Self) -> Int32
 pub fn View::window_h(Self) -> Double

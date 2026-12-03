@@ -1058,8 +1058,12 @@ pub fn Tree::went_down(self : Tree, at : Double, x? : Double = -1.0, y? : Double
 ///|
 /// What went down in the window let go (or called off) at `at`, wherever it is: nothing held anywhere from then, told to
 /// what follows it (View::window_held).
-pub fn Tree::went_up(self : Tree, at : Double) -> Unit {
-  self.event(at, fn() { self.held_anywhere.set(false) })
+/// `called_off`: the host called it off (the system took the touch, the pointer left the window), not let go.
+pub fn Tree::went_up(self : Tree, at : Double, called_off? : Bool = false) -> Unit {
+  self.event(at, fn() {
+    self.called_off_last = called_off
+    self.held_anywhere.set(false)
+  })
 }
 
 ///|
@@ -1067,6 +1071,13 @@ pub fn Tree::went_up(self : Tree, at : Double) -> Unit {
 /// waits for the hand to carry no press (a hover card opens only on a pointer carrying none, from when it was let go).
 pub fn View::window_held(self : View) -> Bool {
   self.tree.held_anywhere.get()
+}
+
+///|
+/// Whether what was let go in the window last (Tree::went_up) was called off rather than let go, as of that change:
+/// what acts as the hand lets go (View::window_held gone false) acts on nothing for a touch called off. Not followed.
+pub fn View::window_called_off(self : View) -> Bool {
+  self.tree.called_off_last
 }
 
 ///|
