@@ -241,6 +241,8 @@ pub(all) struct Viewer {
   mut pdf : @ui.Pdf?
   /// what is picked and marked in its PDF (viewer_pdf_marks.mbt)
   pdf_marks : PdfMarks
+  /// zoom and horizontal pan of its PDF stage (viewer_pdf_zoom.mbt)
+  pdf_zoom : PdfZoom
   /// what is marked in its Markdown file (viewer_md_marks.mbt)
   md_marks : MdMarks
   /// what is marked in its code or text lines (viewer_lines_marks.mbt)
@@ -984,6 +986,7 @@ pub fn new_viewer(
     page: None,
     pdf: None,
     pdf_marks: PdfMarks::new(),
+    pdf_zoom: PdfZoom::new(),
     md_marks: MdMarks::new(),
     lines_marks: LinesMarks::new(),
     text: None,

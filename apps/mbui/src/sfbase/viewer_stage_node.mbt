@@ -244,37 +244,59 @@ fn pdf_stage_node(parent : @view.View, src : Source, vw : Viewer, width : () -> 
   parent.owns(fn() { vw.pdf_note_done() }) |> ignore
   let side = fn() { doc_notes_side(width(), vw.pdf_notes().length()) }
   let side_room = fn() { if side() { doc_notes_side_room } else { 0.0 } }
-  let page_w = fn() {
-    let w = width() - side_room()
+  let avail_w = fn() { dmax(1.0, width() - side_room()) }
+  let base_w = fn() {
+    let w = avail_w()
     if small() {
       w - 2.0 * pdf_small_in
     } else {
       desk_pdf_width(w)
     }
   }
+  let z = vw.pdf_zoom
+  let page_w_at = fn(s : Double) { base_w() * s }
+  let page_w = fn() { page_w_at(z.scale.get()) }
   let gap = fn() { if small() { pdf_small_in } else { desk_pdf_gap } }
   let keys = Array::makei(pdf.pages, fn(i) { i })
-  let tall_of = fn(i : Int) {
+  let tall_at = fn(i : Int, s : Double) {
     let (pw, ph) = pdf.sizes[i]
-    if pw > 0.0 { page_w() * ph / pw } else { page_w() * pdf_page_share }
+    let w = page_w_at(s)
+    if pw > 0.0 { w * ph / pw } else { w * pdf_page_share }
   }
+  let tall_of = fn(i : Int) { tall_at(i, z.scale.get()) }
+  let scroll_y = @view.Scroll::list()
   let place : @view.ListPlace[Int] = @view.ListPlace::new()
-  m.locate = fn(page, v) { place.bring(page, offset=v * tall_of(page) - pdf_locate_room) }
-  parent.scrolls_window(
-    @view.Scroll::list(),
+  m.locate = fn(page, v) { place.bring(page, offset=v * tall_at(page, z.scale.untracked()) - pdf_locate_room) }
+  let shell = parent.box(fn(r) { r.over(Is(true)).row(Is(true)) |> ignore })
+  let holds = shell.box(fn(h) { h.grow(Is(1.0)).basis(Is(Some(0.0))).min_width(Is(Some(0.0))).clips(Is(true)) |> ignore })
+  shell.box(fn(g) { g.width(By(fn() { Some(side_room()) })) |> ignore }) |> ignore
+  holds.scrolls_window(
+    scroll_y,
     fn() { keys },
     fn(row, i) {
-      let (pw, ph) = pdf.sizes[i]
-      let tall = fn() { if pw > 0.0 { page_w() * ph / pw } else { page_w() * pdf_page_share } }
+      let tall = fn() { tall_of(i) }
       row
       .lines_up(Is(Some(Middle)))
-      .padding(By(fn() { (0.0, 0.0, side_room(), 0.0) }))
       .height(By(fn() { Some(tall() + (if i < pdf.pages - 1 { gap() } else { 0.0 })) }))
       |> ignore
       row.box(fn(page) {
         page
         .width(By(fn() { Some(page_w()) }))
         .height(By(fn() { Some(tall()) }))
+        .shrink(Is(0.0))
+        .moved_by(
+          fn(_w, _h, t) {
+            let s = z.scale.get()
+            let lim = dmax(0.0, (page_w_at(s) - avail_w()) / 2.0)
+            (dclamp(z.pan_x.value_at(t), -lim, lim), 0.0)
+          },
+          fn(_w, _h) {
+            z.pan_x.said()
+            ignore(z.scale.get())
+            ignore(avail_w())
+            z.pan_x.ends_at()
+          },
+        )
         .ground(Is(0xFFFFFFFFL))
         .shadow(Is((@sf.page_raised.sigma, @sf.page_raised.dy, @sf.page_raised.color)))
         |> ignore
@@ -282,12 +304,12 @@ fn pdf_stage_node(parent : @view.View, src : Source, vw : Viewer, width : () -> 
           img
           .grow(Is(1.0))
           .ground(By(fn() { @sf.theme().p.neutral_bg }))
-          .image(By(fn() { Some((pdf.page_src(i), "", (page_w() * img.pixel_scale()).ceil().to_int())) }))
+          .image(By(fn() { Some((pdf.page_src(i), "", stage_max_px())) }))
           |> ignore
         })
         |> ignore
         // (its words picked and marked over the picture)
-        pdf_page_marks_node(page, vw, i, pdf.pages, page_w, tall_of, gap, fn() { @sf.viewer_bar_floats(width()) })
+        pdf_page_marks_node(page, vw, i, page_w, tall_of)
       })
       |> ignore
     },
@@ -315,6 +337,7 @@ fn pdf_stage_node(parent : @view.View, src : Source, vw : Viewer, width : () -> 
     },
   )
   |> ignore
+  pdf_stage_hand_node(holds, vw, pdf, scroll_y, place, width, avail_w, page_w_at, tall_at, gap)
   doc_notes_foot_node(parent, vw.pdf_doc_notes(), side)
   doc_notes_side_node(
     parent,
@@ -323,7 +346,7 @@ fn pdf_stage_node(parent : @view.View, src : Source, vw : Viewer, width : () -> 
     fn() { if small() { page_small_top } else { desk_page_top } },
     fn() { if vw.beside { gap() } else { stage_foot_room(width()) + desk_pdf_foot } },
   )
-  // (⌘C copies what is picked; Esc lets it go, then closes the note being written)
+  // (⌘C copies what is picked; Esc lets it go, then closes the note being written; + / - / 0 zoom)
   parent
   .on_key(fn(k) { vw.pdf_key(k.code, k.mods) })
   |> ignore
