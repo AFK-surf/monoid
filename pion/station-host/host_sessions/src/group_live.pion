@@ -58,6 +58,11 @@ fn insert_group_deferred_files_in_tx(
   for f in xs {
     let fid = field(f, "id").trim()
     if fid == "" { continue }
+    let already_df = t.first(
+      "SELECT 1 FROM deferred_files WHERE thread=?1 AND file_id=?2 LIMIT 1",
+      [sql_db::int64_to_json(tid), base_codec::json_str(fid)],
+    )?
+    if already_df.is_some() { continue }
     let fname = {
       let s = field(f, "name").trim()
       if s != "" { s } else { fid }
@@ -557,6 +562,40 @@ fn handle_group_rpc(
       }) {
         Ok(_) => Ok("ok")
         Err(e) => Err(e)
+      }
+    }
+    LatePost(cws, server, key_hex, space, topic, ts, text, is_edit) => {
+      match verify_group_connect_scope(w, data, rpc.connect_id, cws, server, key_hex) {
+        Err(e) => Err(e)
+        Ok((target_ws, _, _)) => {
+          let (channel, thread_ts) = host_connects::group_thread_of(space, topic)
+          let home_ws = home_workspace(w, data).unwrap_or("")
+          let tws = target_ws.unwrap_or("")
+          let now = clock_now_ms(w)
+          let rec = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+            let (existing_opt, _) = find_workspace_thread_in_tx(t, "group:" + rpc.connect_id, channel, thread_ts, tws, home_ws, rpc.connect_id)?
+            match existing_opt {
+              Some((tid, home_sess)) => {
+                if is_edit {
+                  let _ = append_group_edit_in_tx(t, tid, ts, "agent", home_sess, text, now)?
+                } else {
+                  let has = t.first("SELECT 1 FROM entries WHERE thread=?1 AND ts=?2 LIMIT 1", [sql_db::int64_to_json(tid), base_codec::json_str(ts)])?
+                  if has.is_none() {
+                    let msg = station_store::NewMessage::{
+                      thread: tid, ts: optional(ts), author_kind: "agent", author: home_sess, agent_identity: None,
+                      text: Some(text), attachments: None, quotes: None, declared: None, client: None,
+                      card: None, options: None, proposal: None, at: now,
+                    }
+                    let _ = station_store::insert_message_in_tx(t, msg)?
+                  }
+                }
+              }
+              None => ()
+            }
+            Ok(())
+          })
+          match rec { Ok(_) => Ok("ok"); Err(e) => Err(e.message) }
+        }
       }
     }
   }

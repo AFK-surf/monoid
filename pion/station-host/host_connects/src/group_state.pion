@@ -629,8 +629,14 @@ fn GroupWorkerState::say(
   topic : String,
   kind : String,
   body : base_codec::Json,
+  deadline_ms : Int64 = 0L,
+  cancelled : Option[AtomicInt] = None,
 ) -> Result[GroupSayResult, String] {
   for again in 0..<2 {
+    match cancelled {
+      Some(c) if group_op_expired(deadline_ms, c) => return Err("group post cancelled/timed out")
+      _ => ()
+    }
     let (prev_dseq, prev_id) = match self.threads.space(self.connect_id, space) {
       Some(k) => (k.dseq, k.prev)
       None => (0L, "")

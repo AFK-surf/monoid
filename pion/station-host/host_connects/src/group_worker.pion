@@ -177,7 +177,7 @@ fn execute_post_with_refs(
       match card_opt {
         Some(card) => {
           let (dbody, labels) = group_decision_body(parts[i], card, carried)
-          match st.say(w, link, bridge, space, topic, "decision.ask", dbody)? {
+          match st.say(w, link, bridge, space, topic, "decision.ask", dbody, deadline_ms=deadline_ms, cancelled=Some(cancelled))? {
             Taken(ev_id, aseq) => {
               let ts_s = aseq.to_string()
               st.asks.set(ev_id, (stream, ts_s))
@@ -186,9 +186,10 @@ fn execute_post_with_refs(
               continue
             }
             Refused(_) => {
+              if group_op_expired(deadline_ms, cancelled) { return Err("group post cancelled/timed out") }
               let (words, wlabels) = group_card_words(parts[i], card, lang=lang)
               let wbody = base_codec::json_obj([("text", base_codec::json_str(words)), ("files", base_codec::json_arr(carried))])
-              match st.say(w, link, bridge, space, topic, "msg.post", wbody)? {
+              match st.say(w, link, bridge, space, topic, "msg.post", wbody, deadline_ms=deadline_ms, cancelled=Some(cancelled))? {
                 Taken(ev_id, aseq) => {
                   let ts_s = aseq.to_string()
                   if wlabels.length() > 0 { st.asked.set(stream, GroupAsked::{ ts: ts_s, id: ev_id, options: wlabels }) }
@@ -204,7 +205,7 @@ fn execute_post_with_refs(
       }
     }
     let mbody = base_codec::json_obj([("text", base_codec::json_str(parts[i])), ("files", base_codec::json_arr(carried))])
-    match st.say(w, link, bridge, space, topic, "msg.post", mbody)? {
+    match st.say(w, link, bridge, space, topic, "msg.post", mbody, deadline_ms=deadline_ms, cancelled=Some(cancelled))? {
       Taken(ev_id, aseq) => {
         let ts_s = aseq.to_string()
         let said_rec = GroupSaid::{ id: ev_id, space: space, topic: topic, aseq: aseq, author: st.bot_user_id, text: parts[i], files_json: "", reply_to: "", deleted: false }
@@ -591,6 +592,12 @@ pub fn run_group_worker(
                   let a_op = inflight_since.lock(); a_op[1] = clock_monotonic_us() / 1000L; inflight_since.unlock()
                   let post_res = execute_post_with_refs(w, data, st, link, bridge, space, topic, text, card_raw, refs, deadline_ms, cancelled)
                   let a_op2 = inflight_since.lock(); a_op2[1] = 0L; inflight_since.unlock()
+                  match post_res {
+                    Ok(ts_s) if cancelled.load() != 0 => {
+                      let _ = bridge.call_rpc(cfg.id, GroupRpcKind::LatePost(eff_ws, cfg.group_server, cfg.group_key, space, topic, ts_s, text, false))
+                    }
+                    _ => ()
+                  }
                   let _ = reply.send(post_res)
                 }
               }
@@ -620,6 +627,12 @@ pub fn run_group_worker(
                       let a_op = inflight_since.lock(); a_op[1] = clock_monotonic_us() / 1000L; inflight_since.unlock()
                       let post_res = execute_post_with_refs(w, data, st, link, bridge, space, topic, text, card_raw, [], deadline_ms, cancelled)
                       let a_op2 = inflight_since.lock(); a_op2[1] = 0L; inflight_since.unlock()
+                      match post_res {
+                        Ok(ts_s) if cancelled.load() != 0 => {
+                          let _ = bridge.call_rpc(cfg.id, GroupRpcKind::LatePost(eff_ws, cfg.group_server, cfg.group_key, space, topic, ts_s, text, false))
+                        }
+                        _ => ()
+                      }
                       let _ = reply.send(post_res)
                     }
                   }
@@ -635,10 +648,15 @@ pub fn run_group_worker(
                       }
                       let ebody = base_codec::json_obj([("target", base_codec::json_str(target_id)), ("text", base_codec::json_str(text))])
                       let a_op = inflight_since.lock(); a_op[1] = clock_monotonic_us() / 1000L; inflight_since.unlock()
-                      let edit_res = st.say(w, link, bridge, space, topic, "msg.edit", ebody)
+                      let edit_res = st.say(w, link, bridge, space, topic, "msg.edit", ebody, deadline_ms=deadline_ms, cancelled=Some(cancelled))
                       let a_op2 = inflight_since.lock(); a_op2[1] = 0L; inflight_since.unlock()
                       match edit_res {
-                        Ok(Taken(_, _)) => { let _ = reply.send(Ok(())) }
+                        Ok(Taken(_, _)) => {
+                          if cancelled.load() != 0 {
+                            let _ = bridge.call_rpc(cfg.id, GroupRpcKind::LatePost(eff_ws, cfg.group_server, cfg.group_key, space, topic, target_ts_or_id, text, true))
+                          }
+                          let _ = reply.send(Ok(()))
+                        }
                         Ok(Refused(why)) => { let _ = reply.send(Err("edit refused: " + why)) }
                         Err(e) => { let _ = reply.send(Err(e)) }
                       }

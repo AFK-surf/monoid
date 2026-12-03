@@ -751,6 +751,20 @@ setTimeout(main, 120);
     assert.equal(preFetchRes.result?.isError, undefined, `expected agenda.txt fetch ok, got ${JSON.stringify(preFetchRes)}`);
     const fetchedAgendaPath = join(preSession.workspace, "uploads", preReplyEntry.df.upload_name);
     assert.equal(readFileSync(fetchedAgendaPath, "utf8"), agendaBuf.toString("utf8"), "pre-session quoted attachment matches byte-for-byte");
+    // P2 (R6): quoting the same pre-session parent a second time must NOT insert a duplicate deferred_files row.
+    server.say(spacePre, ada, "Quoting that same note again", { replyTo: preMsg.id });
+    await waitFor("second quote landed in entries", () => {
+      const db = new DatabaseSync(join(data, "stillfail.db"), { readOnly: true });
+      const e2 = db.prepare("SELECT 1 FROM entries WHERE thread=? AND text LIKE '%Quoting that same note again%' LIMIT 1").get(preSession.tid);
+      db.close();
+      return Boolean(e2);
+    });
+    const dfCountDb = new DatabaseSync(join(data, "stillfail.db"), { readOnly: true });
+    const dfCountRow = dfCountDb
+      .prepare("SELECT COUNT(*) AS c FROM deferred_files WHERE thread=? AND file_id=?")
+      .get(preSession.tid, agendaRef.sha256) as { c: number };
+    dfCountDb.close();
+    assert.equal(dfCountRow.c, 1, `re-quoting same parent must keep 1 deferred_files row, got ${dfCountRow.c}`);
 
     // 4. Disable via PUT & Delete via DELETE /admin-api/connects/:id.
     const disableRes = await fetch(`http://127.0.0.1:${host.mcpPort}/admin-api/connects/grp`, {
@@ -790,6 +804,7 @@ setTimeout(main, 120);
     let r5SyncCount = 0;
     let r5ActiveConn: Json = null;
     let r5DelayUploadsMs = 0;
+    let r5DelayDecisionRefuseMs = 0;
     const r5PostedEvents: string[] = [];
     let r5AcceptOpen = true;
     (async () => {
@@ -832,7 +847,19 @@ setTimeout(main, 120);
               });
               await asked.stream.finish().catch(() => {});
             } else if (m === "POST" && p === "/events") {
-              r5PostedEvents.push(body.toString("utf8"));
+              const rawEv = body.toString("utf8");
+              if (r5DelayDecisionRefuseMs > 0 && rawEv.includes('"decision.ask"')) {
+                await new Promise((r) => setTimeout(r, r5DelayDecisionRefuseMs));
+                r5PostedEvents.push(rawEv);
+                await send(asked.stream, {
+                  status: 200,
+                  headers: {},
+                  body: Buffer.from(JSON.stringify({ results: [{ why: "unsupported" }] })),
+                });
+                await asked.stream.finish().catch(() => {});
+                return;
+              }
+              r5PostedEvents.push(rawEv);
               await send(asked.stream, {
                 status: 200,
                 headers: {},
@@ -938,6 +965,19 @@ setTimeout(main, 120);
       // Wait for the delayed POST /files response to return to aux worker; verify NO ghost POST /events is ever sent!
       await new Promise((r) => setTimeout(r, 1800));
       assert.equal(r5PostedEvents.length, 1, `timed-out post must NOT land ghost message (events=${r5PostedEvents.length})`);
+
+      // (c) P1 (R6): delayed decision.ask refusal after caller timeout must NOT send fallback msg.post!
+      r5DelayUploadsMs = 0;
+      r5DelayDecisionRefuseMs = 1800;
+      const cardTimeoutPost = await mcpCall(r5Host.mcpPort, r5Token, "chat_post", {
+        to: "sp_r5/sp_r5",
+        text: "Proceed with rollout?",
+        card: { type: "options", assignee: "ada@example.com", options: [{ label: "Yes" }, { label: "No" }] },
+      });
+      assert.equal(cardTimeoutPost.result?.isError, true, `delayed decision.ask must time out, got ${JSON.stringify(cardTimeoutPost)}`);
+      await new Promise((r) => setTimeout(r, 1200));
+      const fallbackPosts = r5PostedEvents.filter((ev) => ev.includes("Proceed with rollout?") && ev.includes('"msg.post"'));
+      assert.equal(fallbackPosts.length, 0, `timed-out decision.ask must NOT emit fallback msg.post (got ${fallbackPosts.length})`);
     } finally {
       r5AcceptOpen = false;
       await stopHost(r5Host.child);

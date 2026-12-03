@@ -120,14 +120,13 @@ fn group_op_expired(deadline_ms : Int64, cancelled : AtomicInt) -> Bool {
 }
 
 pub enum GroupRpcKind {
-  // (workspace, server, key, space, topic, ts, author, text, addressed, files_json, quoted_ts, quoted_text, quoted_files_json, bind_runtime, bind_profile)
+  // (ws, server, key, space, topic, ts, author, text, addressed, files_json, quoted_ts, quoted_text, quoted_files_json, bind_runtime, bind_profile)
   InboundMessage(String, String, String, String, String, String, String, String, Bool, String, String, String, String, String, String)
-  // (workspace, server, key, space, topic, ts, text)
   InboundEdited(String, String, String, String, String, String, String)
-  // (workspace, server, key, space, topic, ts)
   InboundStop(String, String, String, String, String, String)
-  // (server, key, member_id, bot_name, used_code_hash)
   PersistJoined(String, String, String, String, String)
+  // (ws, server, key, space, topic, ts, text, is_edit)
+  LatePost(String, String, String, String, String, String, String, Bool)
 }
 
 pub struct GroupInboundRpc {
