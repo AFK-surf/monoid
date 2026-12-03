@@ -148,10 +148,18 @@ fn PersonalState::new() -> PersonalState {
 struct PersonalFence {
   sub : String
   epoch : Int64
+  // a begin's: how many times the lock was forgotten as it began (`PersonalState.forgets`), one forgetting since
+  // standing it down
+  forgets : Option[Int]
 }
 
 fn ClientCore::personal_fence(self : ClientCore) -> PersonalFence {
-  PersonalFence::{ sub: self.membership.effective_sub(), epoch: self.account_epoch }
+  PersonalFence::{ sub: self.membership.effective_sub(), epoch: self.account_epoch, forgets: None }
+}
+
+/// The fence of a begin asked under `fence`: it stands only while the lock is not forgotten meanwhile.
+fn ClientCore::personal_begin_fence(self : ClientCore, fence : PersonalFence) -> PersonalFence {
+  PersonalFence::{ sub: fence.sub, epoch: fence.epoch, forgets: Some(self.lock_writes.personal.forgets) }
 }
 
 /// Why the act `f` was asked under stands no more, None while it stands.
@@ -159,7 +167,19 @@ fn ClientCore::personal_fence_broken(self : ClientCore, f : PersonalFence) -> Op
   if self.account_epoch != f.epoch || f.sub.length() == 0 || f.sub != self.membership.effective_sub() || self.membership.is_unauthenticated() || self.membership.is_session_invalidated() {
     return Some(signed_out_error(self.lang))
   }
+  match f.forgets {
+    Some(n) => if self.lock_writes.personal.forgets != n { return Some(self.personal_begun_err()) }
+    None => ()
+  }
   None
+}
+
+/// What the act `f` is told as it stands no more (where it does stand, as though signed out: never asked then).
+fn ClientCore::personal_fence_err(self : ClientCore, f : PersonalFence) -> protocol::CoreError {
+  match self.personal_fence_broken(f) {
+    Some(e) => e
+    None => signed_out_error(self.lang)
+  }
 }
 
 /// Why an act waiting on what is kept beside the lock (`personal_loaded_k`) goes no further: its account let go of, or
@@ -973,7 +993,6 @@ fn ClientCore::personal_put_genesis_k(
     ("replace", match replace { Some(r) => base_codec::json_str(r); None => base_codec::json_null() }),
     ("entry", form_to_codec(entry)),
   ])
-  let forgets = self.lock_writes.personal.forgets
   self.personal_genesis_write_k(fence.sub, Some(doc), None, fn(r : Result[Unit, String]) -> Unit {
     match self.personal_fence_broken(fence) {
       Some(e) => {
@@ -981,11 +1000,6 @@ fn ClientCore::personal_put_genesis_k(
         return
       }
       None => ()
-    }
-    // (the lock forgotten meanwhile: this genesis is no word of the person's any more, never held again)
-    if self.lock_writes.personal.forgets != forgets {
-      k(Err(self.personal_begun_err()))
-      return
     }
     match r {
       Ok(_) => {

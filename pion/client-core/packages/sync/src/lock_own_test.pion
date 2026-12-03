@@ -598,3 +598,23 @@ test "own lock r7: a workspace's view whose stations are not of the shape writte
   put("{\"id\":\"" + ws2 + "\",\"name\":\"W\",\"stations\":[]}")
   ol_must(!w.core.lock_head_unheld(ws2) && w.core.own_lock_known(ws2), "none of its stations now: known none")
 }
+
+test "own lock R17: a quiet begin whose genesis is with the cloud as the lock is forgotten goes no further" {
+  let w = ol_world("ol-r17-forget", false)
+  let _ = w.read()
+  w.core.set_lock_ask_person(fn(_r : String, k : (Result[Unit, String]) -> Unit) -> Unit { k(Ok(())) })
+  let got : Array[Result[Bool, protocol::CoreError]] = []
+  w.core.personal_begin_quietly_k(w.core.personal_fence(), true, None, fn(r : Result[Bool, protocol::CoreError]) -> Unit { got.push(r) })
+  let _ = w.rt.run_ready()
+  ol_must(w.cloud.waiting() == 1, "the genesis to the cloud")
+  let forgot : Array[Bool] = []
+  w.core.personal_forget_k(w.core.personal_fence(), "forget", fn(r : Result[Unit, protocol::CoreError]) -> Unit { forgot.push(r is Ok(_)) })
+  let _ = w.rt.run_ready()
+  let brought = w.s1.count("POST /lock/person") + w.s2.count("POST /lock/person")
+  // (the cloud takes it: the begin, forgotten meanwhile, brings and pins nothing)
+  w.cloud.reply(200, base_codec::json_obj([]))
+  let _ = w.rt.run_ready()
+  ol_must(got.length() == 1 && (match got[0] { Ok(b) => !b; Err(_) => true }), "the begin goes no further, nothing begun")
+  ol_must(w.core.person_lock_entries.length() == 0, "nothing pinned")
+  ol_must(w.s1.count("POST /lock/person") + w.s2.count("POST /lock/person") == brought, "nothing brought to the stations")
+}

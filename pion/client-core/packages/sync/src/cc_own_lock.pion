@@ -653,6 +653,7 @@ fn personal_entry_sig_key(g : base_codec::Json) -> Option[String] {
 /// for a retry of a genesis whose answer was lost) puts on the devices approved in workspaces' locks (`keep_fresh`,
 /// `#addApproved`); where nothing is kept that may still land, the key is forgotten (`forget_fresh`). Whether it began.
 fn ClientCore::personal_begin_quietly_k(self : ClientCore, fence : PersonalFence, acted : Bool, read : Option[LockRead], k : (Result[Bool, protocol::CoreError]) -> Unit) -> Unit {
+  let fence = self.personal_begin_fence(fence)
   let st = self.lock_writes.personal
   if !self.personal_may_begin_quietly() || !self.personal_heard_none(acted, read) || (!acted && !self.personal_answered()) {
     k(Ok(false))

@@ -63,9 +63,12 @@ fn ClientCore::personal_surface_k(self : ClientCore, fence : PersonalFence, rest
   let sub = fence.sub
   let st = self.lock_writes.personal
   let held = fn(yes : Bool) -> Unit {
-    if self.personal_fence_broken(fence).is_some() {
-      k(signed_out_error(self.lang))
-      return
+    match self.personal_fence_broken(fence) {
+      Some(e) => {
+        k(e)
+        return
+      }
+      None => ()
     }
     if yes || restart {
       k(self.personal_begun_err())
@@ -94,9 +97,12 @@ fn ClientCore::personal_surface_k(self : ClientCore, fence : PersonalFence, rest
   }
   self.cloud_lock_req_k(sub, "GET", PERSONAL_LOCK_PATH, None, LOCK_ASKED_MS, fn() -> Bool { self.personal_fence_broken(fence).is_none() }, fn(step : CloudLockStep) -> Unit {
     // (an account let go of meanwhile: nothing of what the cloud said put anywhere)
-    if self.personal_fence_broken(fence).is_some() {
-      k(signed_out_error(self.lang))
-      return
+    match self.personal_fence_broken(fence) {
+      Some(e) => {
+        k(e)
+        return
+      }
+      None => ()
     }
     let entries = match step {
       CloudLockStep::Done(j) =>
@@ -131,7 +137,16 @@ fn ClientCore::personal_surface_k(self : ClientCore, fence : PersonalFence, rest
           _ => false
         }
         if mine {
-          self.personal_put_genesis_k(fence, None, entries[0], fn(_ : Result[Unit, protocol::CoreError]) -> Unit {
+          self.personal_put_genesis_k(fence, None, entries[0], fn(r : Result[Unit, protocol::CoreError]) -> Unit {
+            // (what it was read under gone meanwhile: nothing of it held)
+            match self.personal_fence_broken(fence) {
+              Some(e) => {
+                k(e)
+                return
+              }
+              None => ()
+            }
+            let _ = r
             st.cloud_seen = []
             self.personal_put_seen([], None)
             self.pair_told(false, true)
@@ -237,10 +252,7 @@ fn ClientCore::personal_sign_genesis_k(
     let left = deadline - self.rt.now()
     if left <= 0L { 0 } else if left > CLOUD_WRITE_MS.to_int64() { CLOUD_WRITE_MS } else { left.to_int() }
   }
-  // (the lock forgotten here meanwhile: this begin goes no further, nothing sent, nothing pinned)
-  let forgets = st.forgets
-  let forgotten = fn() -> Bool { st.forgets != forgets }
-  let may = fn() -> Bool { self.rt.now() < deadline && self.personal_fence_broken(fence).is_none() && !forgotten() }
+  let may = fn() -> Bool { self.rt.now() < deadline && self.personal_fence_broken(fence).is_none() }
   // (refused for good: nothing is begun here any more; what the cloud keeps decided on at once)
   let reject = fn() -> Unit {
     self.personal_clear_genesis(fence)
@@ -272,13 +284,12 @@ fn ClientCore::personal_sign_genesis_k(
     })
   }
   let landed = fn() -> Unit {
-    if self.personal_fence_broken(fence).is_some() {
-      k(Err(signed_out_error(self.lang)))
-      return
-    }
-    if forgotten() {
-      k(Err(self.personal_begun_err()))
-      return
+    match self.personal_fence_broken(fence) {
+      Some(e) => {
+        k(Err(e))
+        return
+      }
+      None => ()
     }
     // (in place of the root pinned as it was signed; another pinned since by an act of the person's is that act's)
     let begun_over = match st.beginning {
@@ -310,13 +321,12 @@ fn ClientCore::personal_sign_genesis_k(
     // (a genesis begins a lock no station keeps yet: brought to them, and pinned whether or not one took it, as the
     // cloud took it; one refusing it, or full, is the refusal of the begin, the genesis kept to be sent again)
     self.personal_bring_k(fence, [e], fn(b : PersonalBrought) -> Unit {
-      if self.personal_fence_broken(fence).is_some() {
-        k(Err(signed_out_error(self.lang)))
-        return
-      }
-      if forgotten() {
-        k(Err(self.personal_begun_err()))
-        return
+      match self.personal_fence_broken(fence) {
+        Some(e) => {
+          k(Err(e))
+          return
+        }
+        None => ()
       }
       // (`refusalOf`: a full one first, else a `409`; either is the begin's refusal)
       match b.refusal() {
@@ -344,13 +354,12 @@ fn ClientCore::personal_sign_genesis_k(
       Ok(_) => ()
     }
     post_cloud[0](target, 0, fn(step : CloudLockStep) -> Unit {
-      if self.personal_fence_broken(fence).is_some() {
-        k(Err(signed_out_error(self.lang)))
-        return
-      }
-      if forgotten() {
-        k(Err(self.personal_begun_err()))
-        return
+      match self.personal_fence_broken(fence) {
+        Some(e) => {
+          k(Err(e))
+          return
+        }
+        None => ()
       }
       match step {
         CloudLockStep::Done(_) => after_cloud()
@@ -363,9 +372,12 @@ fn ClientCore::personal_sign_genesis_k(
         } else {
           // The person's own restart where no root was known to them: the cloud's exact root read once, replaced by it.
           self.cloud_lock_req_k(sub, "GET", PERSONAL_LOCK_PATH, None, if remaining() < LOCK_ASKED_MS { remaining() } else { LOCK_ASKED_MS }, may, fn(got : CloudLockStep) -> Unit {
-            if self.personal_fence_broken(fence).is_some() {
-              k(Err(signed_out_error(self.lang)))
-              return
+            match self.personal_fence_broken(fence) {
+              Some(e) => {
+                k(Err(e))
+                return
+              }
+              None => ()
             }
             let genesis = match got {
               CloudLockStep::Done(j) =>
@@ -383,9 +395,12 @@ fn ClientCore::personal_sign_genesis_k(
               None => k(Err(err))
               Some(g) =>
               post_cloud[0](Some(g), 0, fn(again : CloudLockStep) -> Unit {
-                if self.personal_fence_broken(fence).is_some() {
-                  k(Err(signed_out_error(self.lang)))
-                  return
+                match self.personal_fence_broken(fence) {
+                  Some(e) => {
+                    k(Err(e))
+                    return
+                  }
+                  None => ()
                 }
                 match again {
                   CloudLockStep::Done(_) => after_cloud()
@@ -413,6 +428,7 @@ fn ClientCore::personal_begin_here_k(
   k : (Result[Unit, protocol::CoreError]) -> Unit,
   decided_on : Option[Int] = None,
 ) -> Unit {
+  let fence = if fence.forgets is None { self.personal_begin_fence(fence) } else { fence }
   let st = self.lock_writes.personal
   self.in_personal_turn(fn(done : () -> Unit) -> Unit {
     // (its turn come after the account was let go of: nothing begun for it)
@@ -495,6 +511,8 @@ fn ClientCore::personal_begin_here_k(
 /// key's ask where it is made, else its unsealing); the roots it leaves kept as left (`#leave`), the one it was shown
 /// replaced at the cloud.
 fn ClientCore::personal_restart_k(self : ClientCore, fence : PersonalFence, reason : String, k : (Result[Unit, protocol::CoreError]) -> Unit) -> Unit {
+  // (forgotten meanwhile, this begin goes no further: nothing kept, sent, pinned or left)
+  let fence = self.personal_begin_fence(fence)
   let st = self.lock_writes.personal
   let host = match self.lock_writes.personal_host {
     Some(h) => h
@@ -522,7 +540,7 @@ fn ClientCore::personal_restart_k(self : ClientCore, fence : PersonalFence, reas
       k(r)
     }
     if self.personal_fence_broken(fence).is_some() {
-      finish(Err(signed_out_error(self.lang)))
+      finish(Err(self.personal_fence_err(fence)))
       return
     }
     // (as the person was asked, the lock may have moved: begun anew only where this device still stands outside the
@@ -549,7 +567,7 @@ fn ClientCore::personal_restart_k(self : ClientCore, fence : PersonalFence, reas
     }
     let go = fn(sign_key : Option[String], base_sig : Option[String]) -> Unit {
       if self.personal_fence_broken(fence).is_some() {
-        finish(Err(signed_out_error(self.lang)))
+        finish(Err(self.personal_fence_err(fence)))
         return
       }
       let device : Array[(String, form::Json)] = [
@@ -619,7 +637,7 @@ fn ClientCore::personal_restart_k(self : ClientCore, fence : PersonalFence, reas
         Ok((_, Some(h))) => (host.release)(h)
         _ => ()
       }
-      k(Err(signed_out_error(self.lang)))
+      k(Err(self.personal_fence_err(fence)))
       return
     }
     match made {
@@ -974,12 +992,12 @@ fn ClientCore::personal_confirm_signer_k(self : ClientCore, fence : PersonalFenc
       }
     }
     if self.personal_fence_broken(fence).is_some() {
-      finish(Err(signed_out_error(self.lang)))
+      finish(Err(self.personal_fence_err(fence)))
       return
     }
     self.personal_sign_again_k(fence, handle, fn() -> Unit {
       if self.personal_fence_broken(fence).is_some() {
-        finish(Err(signed_out_error(self.lang)))
+        finish(Err(self.personal_fence_err(fence)))
         return
       }
       let my = match self.personal_key() {
@@ -998,7 +1016,7 @@ fn ClientCore::personal_confirm_signer_k(self : ClientCore, fence : PersonalFenc
       }
       let with_signer = fn() -> Unit {
         if self.personal_fence_broken(fence).is_some() {
-          finish(Err(signed_out_error(self.lang)))
+          finish(Err(self.personal_fence_err(fence)))
           return
         }
         let sk = match self.personal_sign_key() {
