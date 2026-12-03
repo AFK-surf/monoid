@@ -152,10 +152,11 @@ test "resolve_session_chat_dir reads cwd ?? workspace from SQLite sessions table
   let _ = rmdir(dir.as_cstr())
 }
 
-fn open_serial_device_fd(w : World, path : String) -> Result[Int, String] {
-  // Match Node `station/src/devices/connect.ts:52`: set raw -echo 115200 via `stty` (-f on macOS, -F on Linux).
+fn open_serial_device_fd(w : World, path : String, baud : Int) -> Result[Int, String] {
+  // Match Node `station/src/devices/connect.ts:52`: set raw -echo <baud> via `stty` (-f on macOS, -F on Linux).
   let stty_flag = if fs_exists(w, "/System/Library") { "-f" } else { "-F" }
-  let child = match proc::child_spawn(w, ["stty", stty_flag, path, "raw", "-echo", "115200"], proc::spawn_options()) {
+  let speed = if baud > 0 { baud } else { 115200 }
+  let child = match proc::child_spawn(w, ["stty", stty_flag, path, "raw", "-echo", speed.to_string()], proc::spawn_options()) {
     Ok(c) => c
     Err(e) => return Err("stty spawn failed: " + e)
   }
@@ -295,11 +296,12 @@ fn handle_peer_rig_duplex_open(
       return
     }
   }
-  let is_serial = target_port == 0
+  let is_serial = target_port <= 0
+  let serial_baud = if target_port < 0 { -target_port } else { 115200 }
   let mut serial_raw_fd = -1
   let mut serial_bridge_fd = -1
   let target_fd = if is_serial {
-    match open_serial_device_fd(w, target_host) {
+    match open_serial_device_fd(w, target_host, serial_baud) {
       Err(e) => {
         open.reply_peer_text(w, 502, "the serial device could not be reached there: " + e)
         return

@@ -129,7 +129,7 @@ fn reload_one_rig(
   for did in rig.runtime_devices.keys() {
     match rig.runtime_devices.get(did) { Some(d) => rebuilt.devices.set(did, d); None => () }
   }
-  match apply_rig_grants_json_for_rig(store, legacy_path, rebuilt, auth_keys, now_secs) {
+  match apply_rig_grants_json_for_rig(w, store, legacy_path, rebuilt, auth_keys, now_secs) {
     Ok(_) => ()
     Err(e) => { rig.held = true; rig.rev = rig.rev + 1L; cut_rig_tunnels_all(rig_tunnels, rig.workspace, rig_id); return Err(e) }
   }
@@ -169,10 +169,12 @@ fn reload_one_rig(
     }
   }
   for old_id in rig.devices.keys() { let _ = rig.devices.remove(old_id) }
+  for old_id in rig.device_bauds.keys() { let _ = rig.device_bauds.remove(old_id) }
   for new_id in rebuilt.devices.keys() {
     match rebuilt.devices.get(new_id) {
       Some(d) => {
         rig.devices.set(new_id, d)
+        match rebuilt.device_bauds.get(new_id) { Some(b) => rig.device_bauds.set(new_id, b); None => () }
         if changed_targets.contains(new_id) {
           rig.device_versions.set(new_id, rig.device_version(new_id) + 1L)
         }

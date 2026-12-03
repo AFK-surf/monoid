@@ -131,6 +131,7 @@ fn apply_grants_bucket(
   bucket : Array[(String, form::Json)],
   auth_keys : Array[String],
   now_secs : Int64,
+  backfill : Array[(String, Int64)],
 ) -> Result[Unit, String] {
   for i in 0..<bucket.length() {
     let (req_id, entry_val) = bucket[i]
@@ -156,12 +157,16 @@ fn apply_grants_bucket(
     }
     if sg.body.ws != rebuilt.workspace || sg.body.rig != rebuilt.rig_id { continue }
     let json_used_secs = used_ms / 1000L
+    let mut need_backfill = false
     let effective_used_secs = match store.load_rig_grant_last_used(rebuilt.workspace, sg.body.request)? {
-      Some(db_ts) if db_ts > json_used_secs => db_ts
+      Some(db_ts) if db_ts > json_used_secs => {
+        need_backfill = true
+        db_ts
+      }
       _ => json_used_secs
     }
     match rebuilt.apply_signed_grant_with_keys(sg.body.station, sg, auth_keys, effective_used_secs, now_secs) {
-      Ok(_) => ()
+      Ok(_) => if need_backfill { backfill.push((sg.body.request, effective_used_secs * 1000L)) }
       Err(e) => {
         if !is_skippable_reload_grant_err(e) {
           return Err("grants.json grant verify failed for " + req_id + ": " + e)
@@ -176,6 +181,7 @@ fn apply_grants_bucket(
 // signed `settings`, signed `deviceSettings`, and `scopedGrants`/`grants`) into `rebuilt` for `(rebuilt.workspace, rebuilt.rig_id)`.
 // Always rebuilds snapshot fields from empty; never copies stale snapshot devices or `open` forward.
 fn apply_rig_grants_json_for_rig(
+  w : World,
   store : DevicesStore,
   path : String,
   rebuilt : RigState,
@@ -273,12 +279,13 @@ fn apply_rig_grants_json_for_rig(
         if auth_keys.length() == 0 {
           return Err("cannot verify signed device " + dev_id + " without verified personal lock chain")
         }
-        let (spec, removed) = verify_signed_rig_device(dv, rebuilt.workspace, rebuilt.rig_id, rebuilt.owner, auth_keys)?
+        let (spec, removed, baud) = verify_signed_rig_device(dv, rebuilt.workspace, rebuilt.rig_id, rebuilt.owner, auth_keys)?
         if spec.id != dev_id {
           return Err("signed device id mismatch for " + dev_id)
         }
         if !removed {
           rebuilt.devices.set(spec.id, spec)
+          rebuilt.device_bauds.set(spec.id, baud)
         }
       }
     }
@@ -351,19 +358,24 @@ fn apply_rig_grants_json_for_rig(
     Some(_) => return Err("corrupt rig/grants.json field deviceSettings: expected JSON object")
   }
   // 5. Persisted signed grants (`scopedGrants[ws]` or legacy `grants`)
+  let backfill : Array[(String, Int64)] = []
   match form::json_obj_get(root, "scopedGrants") {
     Some(form::Json::Obj(sgm)) => {
       match form::json_obj_get(sgm, rebuilt.workspace) {
-        Some(form::Json::Obj(bucket)) => apply_grants_bucket(store, rebuilt, bucket, auth_keys, now_secs)?
+        Some(form::Json::Obj(bucket)) => apply_grants_bucket(store, rebuilt, bucket, auth_keys, now_secs, backfill)?
         _ => ()
       }
     }
     _ => {
       match form::json_obj_get(root, "grants") {
-        Some(form::Json::Obj(gm)) => apply_grants_bucket(store, rebuilt, gm, auth_keys, now_secs)?
+        Some(form::Json::Obj(gm)) => apply_grants_bucket(store, rebuilt, gm, auth_keys, now_secs, backfill)?
         _ => ()
       }
     }
+  }
+  for item in backfill {
+    let (rid, used_ms) = item
+    persist_rig_grant_used_at_json(w, path, rebuilt.workspace, rid, used_ms)
   }
   Ok(has_devices)
 }

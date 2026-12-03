@@ -432,7 +432,7 @@ pub fn verify_signed_rig_device(
   expected_rig : String,
   expected_owner_sub : String,
   owner_keys : Array[String],
-) -> Result[(rig_proto::RigDeviceSpec, Bool), String] {
+) -> Result[(rig_proto::RigDeviceSpec, Bool, Int), String] {
   let body_val = match form::json_field(Some(signed_val), "body") {
     Some(form::Json::Obj(m)) => form::Json::Obj(m)
     _ => return Err("not a rig device statement: missing body")
@@ -474,8 +474,12 @@ pub fn verify_signed_rig_device(
   if target.trim().length() == 0 || target.length() > 256 {
     return Err("invalid device target")
   }
+  let baud = match form_safe_int64(form::json_field(Some(dev_val), "baud")) {
+    Some(n) if n > 0L => n.to_int()
+    _ => 115200
+  }
   verify_form_rig_sig("device", body_val, sig_val, owner_keys)?
-  Ok((rig_proto::RigDeviceSpec::{ id: id, name: name, kind: kind, target: target, open: false, settings: 0L }, removed))
+  Ok((rig_proto::RigDeviceSpec::{ id: id, name: name, kind: kind, target: target, open: false, settings: 0L }, removed, baud))
 }
 
 // Cryptographically verifies `Signed<SettingsBody>` (rig-wide when `expected_device == None`,

@@ -27,6 +27,8 @@ pub struct RigState {
   pub mut mode : rig_proto::StationMode
   pub mut rev : Int64
   pub devices : Map[String, rig_proto::RigDeviceSpec]
+  // Optional baud rate for `kind == "serial"` devices (defaults to 115200 when absent/non-positive).
+  pub device_bauds : Map[String, Int]
   // Programmatically attached devices (kept separate from `rig/grants.json` snapshots so snapshot reloads never leak stale devices).
   pub runtime_devices : Map[String, rig_proto::RigDeviceSpec]
   // Monotonic per-device spec version incremented on every `attach_device` (`spec.target` updates).
@@ -58,6 +60,7 @@ pub fn RigState::new(
     mode: mode,
     rev: 1L,
     devices: Map::new(),
+    device_bauds: Map::new(),
     runtime_devices: Map::new(),
     device_versions: Map::new(),
     verified_grants: Map::new(),
@@ -212,9 +215,10 @@ fn parse_host_port_target(target : String) -> Result[(String, Int), String] {
 
 // Parses `spec.target` strictly by `device.kind` (matching Node `station/src/devices/connect.ts:222`):
 // - `adb`: ALWAYS connects to local ADB server (`127.0.0.1:<adb_port>`), even if serial looks like `host:port` (network ADB).
-// - `serial`: returns `(path, 0)` (port 0 signals a POSIX serial/PTY device path).
-// - `tcp`/`android_tv`/`airplay`: `host:port` or `[ipv6]:port`.
-pub fn parse_rig_target(kind : String, target : String, adb_port : Int = 5037) -> Result[(String, Int), String] {
+// - `serial`: returns `(path, -baud)` (negative port signals a POSIX serial/PTY device path + signed baud rate).
+// - `tcp`: `host:port` or `[ipv6]:port`.
+// - `airplay` / `android_tv`: control server unavailable (not raw TCP).
+pub fn parse_rig_target(kind : String, target : String, adb_port : Int = 5037, serial_baud : Int = 115200) -> Result[(String, Int), String] {
   if kind == "adb" {
     if target.length() == 0 {
       return Err("empty adb device target")
@@ -225,9 +229,13 @@ pub fn parse_rig_target(kind : String, target : String, adb_port : Int = 5037) -
     if target.length() == 0 {
       return Err("empty serial device target")
     }
-    return Ok((target, 0))
+    let b = if serial_baud > 0 { serial_baud } else { 115200 }
+    return Ok((target, -b))
   }
-  if kind != "tcp" && kind != "android_tv" && kind != "airplay" {
+  if kind == "airplay" || kind == "android_tv" {
+    return Err(kind + " control server is not available on this station")
+  }
+  if kind != "tcp" {
     return Err("unsupported dialable device kind: " + kind)
   }
   parse_host_port_target(target)
@@ -301,9 +309,13 @@ pub fn rig_check_device_access(
   if !for_dial {
     return Ok(("", 0, dver, matched_req))
   }
-  let (dhost, dport) = match parse_rig_target(dev.kind, dev.target, adb_port=adb_port) {
+  let sbaud = rig.device_bauds.get(device_id).unwrap_or(115200)
+  let (dhost, dport) = match parse_rig_target(dev.kind, dev.target, adb_port=adb_port, serial_baud=sbaud) {
     Ok(pair) => pair
-    Err(e) => return Err(RigTunnelError::{ status: 400, message: e })
+    Err(e) => {
+      let st = if dev.kind == "airplay" || dev.kind == "android_tv" { 503 } else { 400 }
+      return Err(RigTunnelError::{ status: st, message: e })
+    }
   }
   Ok((dhost, dport, dver, matched_req))
 }

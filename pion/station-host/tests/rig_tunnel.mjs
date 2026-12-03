@@ -384,8 +384,28 @@ test("stillfail/http/1 multi-stream rig tunnel, cloud.json persistence, probe no
 
     conn.close(0, "done");
 
-    // 6. Restart recovery + P1-1 non-regression: stop & restart Rig -> `ws-home` device & renewed `until` survive restart!
+    // 6. Restart recovery + R3 P1-1: after step 5 replaced grants.json with OLD `usedAt`, hot-reload MUST have
+    // backfilled the newer SQLite `usedAt` into `rig/grants.json` so Node `RigGrants` sees `until >= renewedUntil`!
     await stopRig();
+    const nodeGrantsAfterReload = new RigGrants({
+      path: join(rigDir, "rig/grants.json"),
+      selfFor: (ws) => (ws === "ws-home" ? wsSelf : null),
+      workspaces: () => [wsSelf],
+      busy: () => false,
+      stop: () => {},
+      running: () => [],
+      ended: () => {},
+      changed: () => {},
+    });
+    const nodeViewAfterReload = nodeGrantsAfterReload.view("ws-home");
+    assert.ok(nodeViewAfterReload !== null && nodeViewAfterReload.grants.length === 1);
+    assert.equal(nodeViewAfterReload.devices[0].name, "Home Box Renamed", "hot-reload backfill must preserve device rename");
+    assert.ok(
+      nodeViewAfterReload.grants[0].until >= renewedUntil,
+      `R3 P1-1: Node RigGrants until (${nodeViewAfterReload.grants[0].until}) must NOT regress after external snapshot replace (expected >= ${renewedUntil})`,
+    );
+    nodeGrantsAfterReload.close();
+
     const mcpPort2 = await startRig();
     const rigsAfterRestart = await (await fetch(`http://127.0.0.1:${mcpPort2}/rigs?workspace=ws-home`)).json();
     assert.equal(rigsAfterRestart.rigs[0].devices[0].name, "Home Box Renamed");
@@ -511,7 +531,7 @@ while True:
   });
   const dSerialSigned = owner.signRig("device", {
     v: 1, sub: "user-lin", ws: "ws-rig-only", rig: rigId, at: nowSecs - 200, removed: false,
-    device: { id: serialDevId, name: "Serial PTY", kind: "serial", target: ptyPath },
+    device: { id: serialDevId, name: "Serial PTY", kind: "serial", target: ptyPath, baud: 9600 },
   });
   const gSigned = owner.signRig("grant", {
     v: 1, sub: "user-lin", ws: "ws-rig-only", rig: rigId, station: peerId, session: "s-only", chat: "CHAT/s-only",
@@ -637,7 +657,7 @@ while True:
     assert.equal(decoyAccepted, 0, "network ADB serial must NEVER bypass local ADB server to dial host:port directly");
     assert.equal(adbServerAccepted, 2, "both USB and network ADB devices must dial local ADB server");
 
-    // Serial PTY device (`kind: "serial"`) -> real bidirectional byte exchange over POSIX PTY!
+    // Serial PTY device (`kind: "serial"`, signed `baud: 9600`) -> real bidirectional byte exchange + verify stty speed!
     const serialStream = await httpConn.openBi();
     await serialStream.write(Buffer.from(JSON.stringify({ workspace: "ws-rig-only", device: serialDevId, session: "s-adb", tcp: true }) + "\n"));
     const serialHead = await readHead(serialStream);
@@ -645,6 +665,9 @@ while True:
     await serialStream.write(Buffer.from("SERIAL-OK"));
     const serialGot = await serialStream.read();
     assert.equal(serialGot.toString("utf8"), "PTY:SERIAL-OK");
+    const sttyFlag = process.platform === "darwin" ? "-f" : "-F";
+    const sttyOut = execFileSync("stty", [sttyFlag, ptyPath, "-a"], { encoding: "utf8" });
+    assert.match(sttyOut, /\b9600\b/, `R3 P1-2: stty must apply signed baud 9600, got: ${sttyOut}`);
     await serialStream.finish();
 
     // 1c. P1-4: Short-TTL fixed grant opens cleanly, then is AUTOMATICALLY cut on expiry while `devStream` (long grant) stays alive!
