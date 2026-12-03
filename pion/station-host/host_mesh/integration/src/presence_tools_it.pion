@@ -48,6 +48,19 @@ fn pt_wait_exit(tools : host_mesh::PresenceTools, w : World, id : String, ms : I
   (-1, -1)
 }
 
+// Its tail until it says `word` (within `ms`): a child's own word that it is where the test wants it.
+fn pt_wait_said(tools : host_mesh::PresenceTools, w : World, id : String, word : String, ms : Int64) -> Unit {
+  let until = clock_monotonic_us() / 1000L + ms
+  while clock_monotonic_us() / 1000L < until {
+    let r = pt_ok(pt_call(tools, w, "process.tail", [("process_id", base_codec::json_str(id)), ("since", base_codec::json_int(0))]))
+    let said = match base_codec::json_get(r, "data_base64") { Some(Str(b)) => base_codec::base64_decode(b).unwrap_or(Bytes::new(0)).to_string(); _ => "" }
+    if said.contains(word) { return }
+    // timer: a test's look at a child it waits for, bounded by `ms`
+    let _ = sleep_ms(w, 20)
+  }
+  debug_assert(false, "process " + id + " never said " + word)
+}
+
 pub fn test_presence_tools(w : World, tmp_dir : String) -> Unit {
   let began = clock_monotonic_us() / 1000L
   scope(w, fn(s : Scope) -> Unit {
@@ -60,7 +73,9 @@ pub fn test_presence_tools(w : World, tmp_dir : String) -> Unit {
     io_println(w, "    [ok] cat echoes 1 MiB through stdin and stdout")
 
     // 2. ADV-G: a child ignoring TERM that reads none of the 1 MiB on its stdin, stopped: KILL after 200 ms.
-    let stubborn = pt_start(tools, w, "trap '' TERM; exec sleep 600")
+    // (its TERM ignored before it is stopped: it says so once its trap is set)
+    let stubborn = pt_start(tools, w, "trap '' TERM; echo ignoring; exec sleep 600")
+    pt_wait_said(tools, w, stubborn, "ignoring", 5000L)
     pt_write_mib(tools, w, stubborn, false)
     let asked = clock_monotonic_us() / 1000L
     let _ = pt_ok(pt_call(tools, w, "process.stop", [("process_id", base_codec::json_str(stubborn))]))
