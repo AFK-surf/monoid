@@ -347,7 +347,6 @@ export class Secrets {
         current: (h) => {
           if (h.request.vault !== PLAIN) {
             if (!hasValidSigner(h)) return false;
-            if (h.grant.mode !== "browser") return null;
             const lock = d.lock(h.request.ws);
             if (lock === null || !lock.members.has(h.signer!.sub)) return false;
             const active = signersOf(lock, h.signer!.signKey).some((s) => s.sub === h.signer!.sub && s.device === h.signer!.device);
@@ -355,28 +354,26 @@ export class Secrets {
             if (h.request.cross === undefined) {
               const v = d.vaults.vault(h.request.ws, h.request.vault);
               if (v === null || v.deleted || !v.members.includes(h.signer!.sub)) return false;
-              const item = d.vaults.item(h.request.ws, h.request.vault, h.request.item);
-              const l = item?.listing;
-              if (item === null || item.deleted || l === undefined
-                || !l.modes.includes("browser")
-                || !h.grant.hosts.every((host) => l.hosts.includes(host) || (!host.startsWith("*.") && hostAllowed(host, l.hosts)))) return false;
+              if (h.grant.mode === "browser") {
+                const item = d.vaults.item(h.request.ws, h.request.vault, h.request.item);
+                const l = item?.listing;
+                if (item === null || item.deleted || l === undefined
+                  || !l.modes.includes("browser")
+                  || !allows(l.lasts ?? v.lasts, h.grant.scope)
+                  || !h.grant.hosts.every((host) => l.hosts.includes(host) || (!host.startsWith("*.") && hostAllowed(host, l.hosts)))) return false;
+              }
             } else {
               const owner = typeof h.request.owner === "string" ? h.request.owner.toLowerCase() : "";
               if (owner !== "" && lock.members.get(h.signer!.sub)?.email?.toLowerCase() !== owner) return false;
-              const srcWs = h.request.cross.workspace;
-              if (h.request.vault === PLAIN) {
-                const srcItem = d.plain.item(srcWs, h.request.item);
-                const sl = srcItem?.listing;
-                if (srcItem !== null && (srcItem.deleted || sl === undefined
-                  || !sl.modes.includes("browser")
-                  || !h.grant.hosts.every((host) => sl.hosts.includes(host) || (!host.startsWith("*.") && hostAllowed(host, sl.hosts))))) return false;
-              } else {
+              if (h.grant.mode === "browser") {
+                const srcWs = h.request.cross.workspace;
                 const srcVault = d.vaults.vault(srcWs, h.request.vault);
                 if (srcVault !== null && srcVault.deleted) return false;
                 const srcItem = d.vaults.item(srcWs, h.request.vault, h.request.item);
                 const sl = srcItem?.listing;
                 if (srcItem !== null && (srcItem.deleted || sl === undefined
                   || !sl.modes.includes("browser")
+                  || !allows(sl.lasts ?? srcVault?.lasts, h.grant.scope)
                   || !h.grant.hosts.every((host) => sl.hosts.includes(host) || (!host.startsWith("*.") && hostAllowed(host, sl.hosts))))) return false;
               }
             }
@@ -396,8 +393,10 @@ export class Secrets {
             }
             const item = d.plain.item(h.request.ws, h.request.item);
             const l = item?.listing;
+            const limit = item && l?.lasts === undefined ? d.plain.lasts(h.request.ws, item.owner) : undefined;
             if (item === null || item.deleted || l === undefined
               || !l.modes.includes("browser")
+              || !allows(l.lasts ?? limit?.lasts, h.grant.scope)
               || !h.grant.hosts.every((host) => l.hosts.includes(host) || (!host.startsWith("*.") && hostAllowed(host, l.hosts)))) {
               d.db.prepare("DELETE FROM vault_grants WHERE ws = ? AND id = ? AND body = ?").run(h.request.ws, h.request.id, row.body);
               return false;
@@ -2604,10 +2603,10 @@ export class Secrets {
   /// `session`'s chat's context taken up from the station process before: the passkeys of its sign-ins still granted put
   /// in again (they went with that process's connection to the browser; its cookies are there still).
   passkeysAgain(session: string) {
-    for (const h of this.keeper.held(session)) {
+    for (const h of this.keeper.activeHeld(session)) {
       const cookies = h.grant.mode === "browser" ? valueOf(h.secret) : null;
       if (cookies === null || this.#d.browsers?.passkeysIn === undefined) continue;
-      if (h.request.vault === PLAIN && h.grant.scope === "once") {
+      if (h.request.vault === PLAIN && h.grant.scope === "once" && h.uses === 0) {
         this.#signIn(h.request);
         continue;
       }

@@ -444,6 +444,27 @@ export class Keeper {
     return result;
   }
 
+  /// Active grants `session` holds whose expiry has not elapsed and whose backing lock/vault/item is still valid,
+  /// including already-spent `once` grants (for restoring Chrome passkeys across handover without changing `uses`).
+  activeHeld(session: string): Held[] {
+    const result: Held[] = [];
+    for (const id of [...(this.#heldBySession.get(session) ?? [])]) {
+      const h = this.#held.get(id);
+      if (h === undefined || h.request.session !== session) continue;
+      if (!this.#refresh(h)) continue;
+      if (this.#d.ended?.(session)) {
+        this.#forget(id);
+        continue;
+      }
+      if ((h.until ?? h.grant.exp) <= this.#now()) {
+        this.#expire(h);
+        continue;
+      }
+      result.push(h);
+    }
+    return result;
+  }
+
   /// Proactively re-checks held grants (in `ws`, or across all workspaces when omitted) against live lock/vault/item
   /// state, immediately evicting any revoked or ended grant (firing `revoked`) and expiring any due grant.
   recheck(ws?: string): Held[] {

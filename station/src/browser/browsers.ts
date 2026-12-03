@@ -87,6 +87,9 @@ export class Browsers {
   readonly #retryAttempts = new Map<string, number>();
   readonly #isolated = new Set<string>();
   readonly #isolateListeners = new Set<(session: string) => void>();
+  /// Non-null when an existing `contexts.json` could not be read or parsed at startup; refuses publish/overwrite until readable.
+  #readError: string | null = null;
+  #lastIsActive: ((session: string, request: string) => boolean) | null = null;
   #closed = false;
 
   constructor(o: BrowsersOptions) {
@@ -111,12 +114,50 @@ export class Browsers {
       beforePublish: (up) => this.#beforeChromePublish(up),
     });
     const kept = this.#read();
+    if (kept !== null) this.#applyKept(kept);
+  }
+
+  #applyKept(kept: Kept) {
+    this.#ws = kept.ws;
+    this.#contexts = new Map(Object.entries(kept.contexts));
+    this.#signedIn.clear();
+    for (const stop of this.#timers.values()) stop();
+    this.#timers.clear();
+    for (const [session, all] of Object.entries(kept.signedIn ?? {})) {
+      this.#signedIn.set(session, all);
+      for (const x of all) this.#arm(session, x);
+    }
+  }
+
+  /// Ensures `contexts.json` was read cleanly (re-trying if startup hit a transient read/parse error).
+  /// Never overwrites an unreadable ledger; once readable again, reloads and re-applies reconciliation fail-closed.
+  async #ensureReadable(): Promise<void> {
+    if (this.#readError === null) return;
+    const kept = this.#read();
+    if (this.#readError !== null) {
+      throw new Error(`the browser sign-in ledger (contexts.json) could not be read: ${this.#readError}`);
+    }
     if (kept !== null) {
-      this.#ws = kept.ws;
-      this.#contexts = new Map(Object.entries(kept.contexts));
-      for (const [session, all] of Object.entries(kept.signedIn ?? {})) {
-        this.#signedIn.set(session, all);
-        for (const x of all) this.#arm(session, x);
+      this.#applyKept(kept);
+      if (this.#lastIsActive !== null) {
+        let changed = false;
+        for (const [session, list] of this.#signedIn) {
+          for (const x of list) {
+            if (x.revoked) continue;
+            let active = false;
+            try {
+              active = this.#lastIsActive(session, x.request);
+            } catch {
+              active = false;
+            }
+            if (!active) {
+              x.revoked = true;
+              this.#disarm(x.request, x.engine);
+              changed = true;
+            }
+          }
+        }
+        if (changed) await this.#writeDurable();
       }
     }
   }
@@ -161,6 +202,15 @@ export class Browsers {
       (session, host) => this.#beforeFarviewPublish(session, host.agent),
       (session) => this.#beforeFarviewStart(session),
     );
+    if (this.#reconcileDone && this.#readError === null) {
+      for (const session of [...this.#signedIn.keys()]) {
+        if (this.#hasDirty(session, "farview")) {
+          void this.#clean(session).catch((e) =>
+            log.warn("browser", "pending Farview sign-in cleanup failed after Farview attached", { session, error: (e as Error).message }),
+          );
+        }
+      }
+    }
   }
 
   /// Registers a listener called immediately whenever `session` must be isolated fail-closed (e.g. closing active
@@ -253,7 +303,9 @@ export class Browsers {
     }
     if (x.engine === undefined) {
       const other: "chrome" | "farview" = cleanedEngine === "chrome" ? "farview" : "chrome";
-      const otherPossible = other === "farview" ? this.#farview !== null : this.#contexts.has(session);
+      // Always retain legacy engine-agnostic entries on the Farview side even if `useFarview` has not attached yet
+      // (production Browser.layer starts Chrome resume before BrowserLive registers Farview).
+      const otherPossible = other === "farview" ? true : this.#contexts.has(session);
       if (!otherPossible) {
         this.#removeSignedIn(session, x);
         return;
@@ -271,12 +323,11 @@ export class Browsers {
         if (x.engine === "chrome") {
           this.#disarm(x.request, "chrome");
         } else if (x.engine === undefined) {
+          // Preserve legacy engine-undefined entries as Farview regardless of registration order.
           this.#disarm(x.request, undefined);
-          if (this.#farview !== null) {
-            x.engine = "farview";
-            this.#arm(session, x);
-            keep.push(x);
-          }
+          x.engine = "farview";
+          this.#arm(session, x);
+          keep.push(x);
         } else {
           keep.push(x);
         }
@@ -327,9 +378,17 @@ export class Browsers {
   /// Reconciles all persisted `contexts.json` sign-ins against the live `Keeper` after startup or handover.
   /// Entries without an active grant are marked revoked and stripped without returning cookie renewals.
   async reconcileSignIns(isActive: (session: string, request: string) => boolean): Promise<void> {
+    this.#lastIsActive = isActive;
     let changed = false;
     let writeErr: unknown = null;
     try {
+      if (this.#readError !== null) {
+        const kept = this.#read();
+        if (this.#readError !== null) {
+          throw new Error(`the browser sign-in ledger (contexts.json) could not be read: ${this.#readError}`);
+        }
+        if (kept !== null) this.#applyKept(kept);
+      }
       for (const [session, list] of this.#signedIn) {
         for (const x of list) {
           if (x.revoked) continue;
@@ -371,6 +430,7 @@ export class Browsers {
 
   async #beforeChromePublish(up: { ws: string; cdp: Cdp; keys: Authenticators }): Promise<void> {
     const work = (async () => {
+      await this.#ensureReadable();
       if (up.ws !== this.#ws) {
         // Another Chrome than the one the contexts were made in: Chrome contexts and Chrome sign-ins went with it,
         // while any Farview (or legacy engine-agnostic) sign-ins stay tracked independently.
@@ -399,8 +459,9 @@ export class Browsers {
   }
 
   async #beforeFarviewStart(session: string): Promise<void> {
-    if (!this.#reconcileDone && this.#hasSignedIn(session, "farview")) await this.#reconciled;
+    if (!this.#reconcileDone && (this.#readError !== null || this.#hasSignedIn(session, "farview"))) await this.#reconciled;
     if (this.#closed) throw new Error("The station is stopping.");
+    await this.#ensureReadable();
     if (!this.#hasDirty(session, "farview") && !this.#isolated.has(session)) return;
     await this.#serialize(session, () => this.#cleanSessionLocked(session, { engine: "farview", escalate: false }));
     if (this.#hasDirty(session, "farview")) {
@@ -409,8 +470,9 @@ export class Browsers {
   }
 
   async #beforeFarviewPublish(session: string, agent: number): Promise<void> {
-    if (!this.#reconcileDone && this.#hasSignedIn(session, "farview")) await this.#reconciled;
+    if (!this.#reconcileDone && (this.#readError !== null || this.#hasSignedIn(session, "farview"))) await this.#reconciled;
     if (this.#closed) throw new Error("The station is stopping.");
+    await this.#ensureReadable();
     if (!this.#hasDirty(session, "farview")) return;
     await this.#serialize(session, () => this.#cleanSessionLocked(session, { engine: "farview", farviewAgent: agent }));
     if (this.#hasDirty(session, "farview")) {
@@ -419,8 +481,9 @@ export class Browsers {
   }
 
   async #ensureClean(session: string, engine: "chrome" | "farview"): Promise<void> {
-    if (!this.#reconcileDone && this.#hasSignedIn(session, engine)) await this.#reconciled;
+    if (!this.#reconcileDone && (this.#readError !== null || this.#hasSignedIn(session, engine))) await this.#reconciled;
     if (this.#closed) throw new Error("The station is stopping.");
+    await this.#ensureReadable();
     if (this.#hasDirty(session, engine) || this.#isolated.has(session)) {
       await this.#serialize(session, () => this.#cleanSessionLocked(session, { engine, escalate: false }));
     }
@@ -492,8 +555,8 @@ export class Browsers {
 
   /// Takes up the Chrome an earlier station process left running, with the chats' contexts in it.
   async resume(): Promise<void> {
-    await this.station.resume();
-    if (this.station.status().running && this.#reconcileDone) this.passkeysAgain();
+    await this.#inSerialize.exit(() => this.station.resume());
+    if (this.station.status().running && this.#reconcileDone && this.#readError === null) this.passkeysAgain();
   }
 
   /// Each chat with sign-ins in its context: their passkeys asked to be put in again (`onResumed`).
@@ -525,7 +588,8 @@ export class Browsers {
 
   /// `session`'s chat's context in the browser (started if it is not running), made if it has none there.
   async context(session: string): Promise<string> {
-    const status = await this.station.endpoint();
+    await this.#ensureReadable();
+    const status = await this.#inSerialize.exit(() => this.station.endpoint());
     const ws = status.ws ?? "";
     if (ws !== this.#ws) {
       // Another Chrome than the one the contexts were made in: theirs went with it, the Chrome sign-ins in them too
@@ -555,7 +619,8 @@ export class Browsers {
 
   /// The door's way in for `session` (proxy.ts): the browser's DevTools and the gate's parts for its chat's context.
   async open(session: string): Promise<{ ws: string; gate: GateParts }> {
-    if (!this.#reconcileDone && this.#hasSignedIn(session, "chrome")) await this.#reconciled;
+    if (!this.#reconcileDone && (this.#readError !== null || this.#hasSignedIn(session, "chrome"))) await this.#reconciled;
+    await this.#ensureReadable();
     const context = await this.context(session);
     await this.#ensureClean(session, "chrome");
     const ws = this.station.status().ws;
@@ -574,7 +639,8 @@ export class Browsers {
 
   /// What `session`'s agent is told of the browser (its tool): it runs, its chat's context made.
   async endpoint(session: string): Promise<BrowserStatus> {
-    if (!this.#reconcileDone && this.#hasSignedIn(session, "chrome")) await this.#reconciled;
+    if (!this.#reconcileDone && (this.#readError !== null || this.#hasSignedIn(session, "chrome"))) await this.#reconciled;
+    await this.#ensureReadable();
     await this.context(session);
     await this.#ensureClean(session, "chrome");
     return this.status(session);
@@ -660,6 +726,7 @@ export class Browsers {
   /// A sign-in granted (`request`): its cookies and passkeys of `sites` put into `session`'s chat's context (the browser
   /// started if it is not running), taken out again at `until` (unix seconds).
   async signIn(session: string, d: { request: string; workspace?: string; sites: string[]; cookies: string; until: number }): Promise<void> {
+    await this.#ensureReadable();
     const state = stateOf(d.cookies);
     const cookies = siteCookies(state.cookies, d.sites);
     const passkeys = sitePasskeys(state.passkeys, d.sites);
@@ -773,6 +840,7 @@ export class Browsers {
       if (!this.#hasDirty(session)) this.#clearIsolation(session);
       return;
     }
+    const activeEngine: "chrome" | "farview" = this.#fv(session) !== null ? "farview" : "chrome";
     const chromeDirty = opts?.engine === "farview" ? [] : dirty.filter((x) => this.#matchesEngine(x, "chrome"));
     const farviewDirty = opts?.engine === "chrome" ? [] : dirty.filter((x) => this.#matchesEngine(x, "farview"));
     let failed: unknown = null;
@@ -801,7 +869,7 @@ export class Browsers {
                 x.revoked ? "a revoked sign-in taken out of a chat's context" : "a sign-in taken out of a chat's context as its grant ended",
                 { session, request: x.request, sites: x.sites },
               );
-              if (!x.revoked && (cookies.length > 0 || passkeys.length > 0)) {
+              if (!x.revoked && activeEngine === "chrome" && (cookies.length > 0 || passkeys.length > 0)) {
                 this.#takenOut(session, x.request, keptOf({ cookies, passkeys }), x.workspace);
               }
             }
@@ -849,7 +917,7 @@ export class Browsers {
             x.revoked ? "a revoked sign-in taken out of a chat's Farview" : "a sign-in taken out of a chat's Farview as its grant ended",
             { session, request: x.request, sites: x.sites },
           );
-          if (!x.revoked && (res.cookies.length > 0 || res.passkeys.length > 0)) {
+          if (!x.revoked && activeEngine === "farview" && (res.cookies.length > 0 || res.passkeys.length > 0)) {
             this.#takenOut(session, x.request, keptOf({ cookies: res.cookies, passkeys: res.passkeys }), x.workspace);
           }
         } catch (err) {
@@ -887,9 +955,22 @@ export class Browsers {
 
   #read(): Kept | null {
     try {
-      const v = JSON.parse(readFileSync(join(this.#dir, "contexts.json"), "utf8")); // sync: once, as it is made
-      return typeof v?.ws === "string" && v.contexts && typeof v.contexts === "object" ? v : null;
-    } catch {
+      const raw = readFileSync(join(this.#dir, "contexts.json"), "utf8"); // sync: once, as it is made (or retried on recovery)
+      const v = JSON.parse(raw);
+      if (typeof v?.ws === "string" && v.contexts && typeof v.contexts === "object" && !Array.isArray(v.contexts)) {
+        this.#readError = null;
+        return v;
+      }
+      this.#readError = "invalid contexts.json structure";
+      log.warn("browser", "contexts.json is malformed; failing closed until readable", { dir: this.#dir });
+      return null;
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException)?.code === "ENOENT") {
+        this.#readError = null;
+        return null;
+      }
+      this.#readError = (e as Error)?.message ?? String(e);
+      log.warn("browser", "contexts.json could not be read; failing closed until readable", { dir: this.#dir, error: this.#readError });
       return null;
     }
   }
@@ -900,6 +981,10 @@ export class Browsers {
 
   /// What is kept in memory, written down off the station's thread (the latest only).
   #write() {
+    if (this.#readError !== null) {
+      log.warn("browser", "skipping contexts.json write while existing ledger is unreadable", { error: this.#readError });
+      return;
+    }
     this.#file ??= new PrivateFile(join(this.#dir, "contexts.json"));
     void this.#file.write(this.#payload())
       .catch((e) => log.warn("browser", "the chats' contexts could not be written down", { error: (e as Error).message }));
@@ -907,6 +992,9 @@ export class Browsers {
 
   /// Writes `contexts.json` and waits for the atomic rename to finish (propagating I/O errors so callers fail closed).
   async #writeDurable(): Promise<void> {
+    if (this.#readError !== null) {
+      throw new Error(`refusing to overwrite unreadable contexts.json: ${this.#readError}`);
+    }
     this.#file ??= new PrivateFile(join(this.#dir, "contexts.json"));
     await this.#file.write(this.#payload());
   }

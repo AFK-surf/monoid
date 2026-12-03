@@ -6,7 +6,7 @@
 // - Concurrent signIn vs revokeSignIn race + engine-switch & Chrome-restart preservation of Farview entries.
 import assert from "node:assert/strict";
 import { generateKeyPairSync, sign } from "node:crypto";
-import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -800,14 +800,15 @@ test("durable contexts.json write failure refuses signIn before injecting; parti
   const chrome = fakeChrome();
   const { clock } = testClock();
   const session = "chat:durable";
-  // Create a directory at contexts.json so rename fails with EISDIR/ENOTEMPTY.
-  await mkdir(join(dir, "contexts.json"), { recursive: true });
-  await writeFile(join(dir, "contexts.json", "keep"), "1");
   const browsers = new Browsers({ later: () => () => {}, dir, chrome: chrome.host, clock });
   try {
     const ctx = await browsers.context(session);
     chrome.addTab("t-dur", ctx);
     await settle();
+    // Replace contexts.json with a non-empty directory after startup so rename fails with EISDIR/ENOTEMPTY.
+    await rm(join(dir, "contexts.json"), { recursive: true, force: true });
+    await mkdir(join(dir, "contexts.json"), { recursive: true });
+    await writeFile(join(dir, "contexts.json", "keep"), "1");
     await assert.rejects(
       browsers.signIn(session, {
         request: "r_dur", workspace: "ws1", sites: ["github.com"],
@@ -879,7 +880,7 @@ test("engine switch Farview -> Chrome keeps both (request, engine) entries and r
     await b.close();
   }
 
-  // Legacy contexts.json entry (without `engine` field) MUST survive Chrome restart and clean Farview profile.
+  // Legacy contexts.json entry (without `engine` field) MUST survive Chrome restart even BEFORE useFarview() is attached!
   const root2 = await scratch("bsr-legacy-");
   const fv2 = await makeFakeFarviewEnv(root2, [session]);
   const profile2 = join(root2, "fv-data", chatDir(session), "profile");
@@ -894,12 +895,14 @@ test("engine switch Farview -> Chrome keeps both (request, engine) entries and r
   const chrome2 = fakeChrome();
   const b2 = new Browsers({ later: () => () => {}, dir: join(root2, "browser"), chrome: chrome2.host, clock, awaitReconcile: true });
   const tabs2 = fv2.makeTabs();
-  b2.useFarview(tabs2);
   try {
-    // Launching a new Chrome (different ws) must NOT drop the legacy entry from Farview tracking.
+    // Production order: Chrome starts & reconciles BEFORE BrowserLive calls useFarview(tabs2)!
     await b2.context("chat:other");
     await b2.reconcileSignIns(() => false);
-    assert.deepEqual(JSON.parse(await readFile(join(profile2, "cookies.json"), "utf8")), [], "legacy engine-undefined entry survived Chrome restart and scrubbed Farview");
+    b2.useFarview(tabs2);
+    await settle();
+    await b2.whenIdle(session);
+    assert.deepEqual(JSON.parse(await readFile(join(profile2, "cookies.json"), "utf8")), [], "legacy engine-undefined entry survived Chrome restart before useFarview and scrubbed Farview once attached");
   } finally {
     await tabs2.closeOf(session).catch(() => {});
     await b2.close();
@@ -1024,9 +1027,9 @@ test("Farview pre-start cleans on about:blank before non-blank URL, reaps orphan
   const tabs = fv.makeTabs();
   b.useFarview(tabs);
   try {
-    // 1. resume() reaps orphan .clean-* directory.
+    // 1. resume() reaps orphan .clean-* directory itself.
     await tabs.resume();
-    await assert.rejects(readFile(join(chatPath, "tabs", ".clean-999-1", "host.json")));
+    await assert.rejects(stat(join(chatPath, "tabs", ".clean-999-1")));
 
     // 2. Starting tab 0 with saved URL https://secret.example.test/dashboard MUST first scrub cookies on about:blank!
     await tabs.endpoint(session);
@@ -1107,7 +1110,7 @@ test("reconcileSignIns throwing isActive never hangs #reconciled; rolled-back SQ
     await browsers.close();
   }
 
-  // Verify deferred onChange fires only once and skips rolled-back transactions.
+  // Verify deferred onChange fires only after commit and SQLite rollback preserves prior state without false revocation.
   const db = new DatabaseSync(":memory:");
   const vaults = vaultStore(db);
   const events: string[] = [];
@@ -1120,8 +1123,192 @@ test("reconcileSignIns throwing isActive never hangs #reconciled; rolled-back SQ
   db.exec("BEGIN");
   vaults.putVault(v);
   assert.deepEqual(events, [], "onChange must not fire synchronously mid-transaction");
+  db.exec("ROLLBACK");
+  await settle(2);
+  assert.equal(vaults.vault("ws_tx", v.id), null, "rolled-back vault write is not persisted");
+
+  events.length = 0;
+  db.exec("BEGIN");
+  vaults.putVault(v);
+  assert.deepEqual(events, [], "onChange must not fire synchronously mid-transaction");
   db.exec("COMMIT");
   await settle(2);
   assert.deepEqual(events, ["ws_tx"], "onChange fires once after commit");
   db.close();
+});
+
+test("R3 hardening: non-browser env revocation intact, browser lasts tightening revokes live, unreadable contexts.json fails closed & recovers, dual-engine expiry renews active engine only, once passkeys restore on handover", { skip: process.platform === "win32" && "fake host uses #! script" }, async () => {
+  // 1. Non-browser (env) encrypted grant revocation + browser lasts tightening + once passkeysAgain on handover
+  const dir = await scratch("bsr-r3-");
+  const chrome = fakeChrome();
+  const { clock, adjust } = testClock();
+  const browsers = new Browsers({ later: () => () => {}, dir: join(dir, "browser"), chrome: chrome.host, clock });
+  const db = new DatabaseSync(":memory:");
+  const vaults = vaultStore(db);
+  const plain = plainStore(db);
+  const ws = "ws_r3";
+  const session = "chat:r3";
+  const dev = makeEd25519();
+  const currentLock: LockState = makeLock(ws, "alice", "alice@example.test", "dev_1", dev.key);
+  const nowMs = 1_700_000_000_000;
+  const { hub } = makeHub(ws, session);
+  const secrets = new Secrets({
+    db, vaults, plain, hub, data: dir, home: () => ws, lock: () => currentLock, now: () => nowMs,
+    browsers: {
+      cookies: (s, sites, st) => browsers.cookies(s, sites, st),
+      signIn: (s, d) => browsers.signIn(s, d),
+      extendSignIn: (s, r, u) => browsers.extendSignIn(s, r, u),
+      passkeysIn: (s, d) => browsers.passkeysIn(s, d),
+      revokeSignIn: (s, r) => browsers.revokeSignIn(s, r),
+      reconcileSignIns: (fn) => browsers.reconcileSignIns(fn),
+    },
+  });
+  try {
+    const ctx = await browsers.context(session);
+    chrome.addTab("t-r3", ctx);
+    await settle();
+
+    // 1a. Non-browser (env) encrypted grant MUST still revoke when vault member is removed!
+    const vEnv: Vault = {
+      v: 1, ws, id: "v_01EEEEEEEEEEEEEEEEEEEEEEEE", seq: 0, epoch: 0, name: "env-vault", owner: "alice", members: ["alice"], lasts: "chat", keys: [], at: 1,
+      sig: { key: dev.key, alg: "Ed25519", sig: "00".repeat(64) },
+    };
+    vaults.putVault(vEnv);
+    const itEnv: Item = {
+      v: 1, ws, vault: vEnv.id, id: "i_01EEEEEEEEEEEEEEEEEEEEEEEE", version: 0, epoch: 0, ct: "e", at: 1,
+      listing: { name: "API key", kind: "token", modes: ["env"], hosts: [], env: "API_KEY" },
+      sig: { key: dev.key, alg: "Ed25519", sig: "00".repeat(64) },
+    };
+    vaults.putItem(itEnv);
+    const pubEnv = secrets.keeper.open("r_env");
+    const reqEnv: Request = { id: "r_env", ws, vault: vEnv.id, item: itEnv.id, session, chat: "CHAT/1", mode: "env", reason: "t", box: pubEnv, at: Math.floor(nowMs / 1000), status: "pending" };
+    const grantEnv = dev.signObj({
+      v: 1 as const, ws, request: "r_env", vault: vEnv.id, item: itEnv.id, mode: "env" as const, hosts: [], scope: "chat" as const,
+      exp: Math.floor(nowMs / 1000) + 86400, secret: seal(pubEnv, Buffer.from(JSON.stringify({ kind: "token", name: "API key", fields: { value: "tok" } })), grantContext(ws, "r_env")),
+      at: Math.floor(nowMs / 1000),
+    }, TAG.grant) as unknown as Grant;
+    assert.equal(secrets.keeper.accept(currentLock, vEnv, itEnv, reqEnv, grantEnv, "alice"), null);
+    assert.equal(typeof secrets.keeper.usable(session, "r_env"), "object");
+    vaults.putVault({ ...vEnv, seq: 1, members: ["bob"] });
+    await settle();
+    assert.equal(typeof secrets.keeper.usable(session, "r_env"), "string", "non-browser env grant must revoke when approver removed from vault");
+
+    // 1b. Browser lasts tightening on encrypted vault immediately revokes active browser sign-in!
+    const vBr: Vault = {
+      v: 1, ws, id: "v_01FFFFFFFFFFFFFFFFFFFFFFFF", seq: 0, epoch: 0, name: "br-vault", owner: "alice", members: ["alice"], lasts: "chat", keys: [], at: 1,
+      sig: { key: dev.key, alg: "Ed25519", sig: "00".repeat(64) },
+    };
+    vaults.putVault(vBr);
+    const itBr: Item = {
+      v: 1, ws, vault: vBr.id, id: "i_01FFFFFFFFFFFFFFFFFFFFFFFF", version: 0, epoch: 0, ct: "e", at: 1,
+      listing: { name: "gh", kind: "browser", modes: ["browser"], hosts: ["github.com"] },
+      sig: { key: dev.key, alg: "Ed25519", sig: "00".repeat(64) },
+    };
+    vaults.putItem(itBr);
+    const pubBr = secrets.keeper.open("r_br_lasts");
+    const reqBr: Request = { id: "r_br_lasts", ws, vault: vBr.id, item: itBr.id, session, chat: "CHAT/1", mode: "browser", reason: "t", box: pubBr, at: Math.floor(nowMs / 1000), status: "pending" };
+    const cookiesBr = keptOf({ cookies: [{ name: "s", value: "1", domain: "github.com", path: "/" }], passkeys: [] });
+    const grantBr = dev.signObj({
+      v: 1 as const, ws, request: "r_br_lasts", vault: vBr.id, item: itBr.id, mode: "browser" as const, hosts: ["github.com"], scope: "chat" as const,
+      exp: Math.floor(nowMs / 1000) + 86400, secret: seal(pubBr, Buffer.from(JSON.stringify({ kind: "browser", name: "gh", fields: { cookies: cookiesBr } })), grantContext(ws, "r_br_lasts")),
+      at: Math.floor(nowMs / 1000),
+    }, TAG.grant) as unknown as Grant;
+    assert.equal(secrets.keeper.accept(currentLock, vBr, itBr, reqBr, grantBr, "alice"), null);
+    await browsers.signIn(session, { request: "r_br_lasts", workspace: ws, sites: ["github.com"], cookies: cookiesBr, until: grantBr.exp });
+    assert.equal(chrome.jars.get(ctx)!.size, 1);
+    vaults.putVault({ ...vBr, seq: 1, lasts: "hour" });
+    await settle();
+    await browsers.whenIdle(session);
+    assert.equal(chrome.jars.get(ctx)!.size, 0, "tightening vault lasts from chat->hour immediately evicted active browser sign-in");
+
+    // 1c. Spent `once` browser grant restores Chrome passkeys via passkeysAgain without changing uses!
+    const pubOnce = secrets.keeper.open("r_once_pk");
+    const reqOnce: Request = { id: "r_once_pk", ws, vault: vBr.id, item: itBr.id, session, chat: "CHAT/1", mode: "browser", reason: "t", box: pubOnce, at: Math.floor(nowMs / 1000), status: "pending" };
+    const cookiesOnce = keptOf({
+      cookies: [{ name: "s", value: "once", domain: "github.com", path: "/" }],
+      passkeys: [{ credentialId: "pk-once", rpId: "github.com", privateKey: "cGs=", signCount: 0 }],
+    });
+    const grantOnce = dev.signObj({
+      v: 1 as const, ws, request: "r_once_pk", vault: vBr.id, item: itBr.id, mode: "browser" as const, hosts: ["github.com"], scope: "once" as const,
+      exp: Math.floor(nowMs / 1000) + 600, secret: seal(pubOnce, Buffer.from(JSON.stringify({ kind: "browser", name: "gh", fields: { cookies: cookiesOnce } })), grantContext(ws, "r_once_pk")),
+      at: Math.floor(nowMs / 1000),
+    }, TAG.grant) as unknown as Grant;
+    assert.equal(secrets.keeper.accept(currentLock, vBr, itBr, reqOnce, grantOnce, "alice"), null);
+    assert.equal(secrets.keeper.spend("r_once_pk"), true); // spent once (uses=1)
+    assert.equal(chrome.passkeys.get(ctx)!.size, 0);
+    secrets.passkeysAgain(session);
+    await settle();
+    assert.equal(chrome.passkeys.get(ctx)!.size, 1, "spent once browser grant restored passkeys via passkeysAgain");
+  } finally {
+    await secrets.close();
+    await browsers.close();
+    db.close();
+  }
+
+  // 2. Unreadable / malformed contexts.json fails closed without clobbering file, then recovers & reconciles!
+  const rootBad = await scratch("bsr-badledger-");
+  const sessionBad = "chat:bad";
+  const fvBad = await makeFakeFarviewEnv(rootBad, [sessionBad]);
+  const profileBad = join(rootBad, "fv-data", chatDir(sessionBad), "profile");
+  await mkdir(profileBad, { recursive: true });
+  await writeFile(join(profileBad, "cookies.json"), JSON.stringify([{ name: "sec", value: "1", domain: "github.com", path: "/" }]));
+  await mkdir(join(rootBad, "browser"), { recursive: true });
+  const ledgerPath = join(rootBad, "browser", "contexts.json");
+  await writeFile(ledgerPath, "{corrupt json");
+  const chromeBad = fakeChrome();
+  const bBad = new Browsers({ later: () => () => {}, dir: join(rootBad, "browser"), chrome: chromeBad.host, clock, awaitReconcile: true });
+  const tabsBad = fvBad.makeTabs();
+  bBad.useFarview(tabsBad);
+  try {
+    await assert.rejects(bBad.reconcileSignIns(() => false), /contexts\.json/);
+    await assert.rejects(bBad.open(sessionBad), /contexts\.json/);
+    await assert.rejects(tabsBad.endpoint(sessionBad), /contexts\.json/);
+    assert.equal(await readFile(ledgerPath, "utf8"), "{corrupt json", "unreadable contexts.json must never be overwritten");
+    // Restore readable ledger -> next access reloads, reconciles, and scrubs Farview profile before publish!
+    await writeFile(ledgerPath, JSON.stringify({
+      ws: "",
+      contexts: {},
+      signedIn: { [sessionBad]: [{ request: "r_bad", workspace: "ws1", sites: ["github.com"], until: 999999, engine: "farview" }] },
+    }));
+    await tabsBad.endpoint(sessionBad);
+    assert.deepEqual(JSON.parse(await readFile(join(profileBad, "cookies.json"), "utf8")), [], "recovered ledger reconciled and scrubbed Farview profile before publish");
+  } finally {
+    await tabsBad.closeOf(sessionBad).catch(() => {});
+    await bBad.close();
+  }
+
+  // 3. Dual-engine normal expiry renews ONLY from the currently active engine (never clobbering with inactive copy)
+  const rootDual = await scratch("bsr-dual-renew-");
+  const sessionDual = "chat:dual-renew";
+  const fvDual = await makeFakeFarviewEnv(rootDual, [sessionDual]);
+  const chromeDual = fakeChrome();
+  const bDual = new Browsers({ later: () => () => {}, dir: join(rootDual, "browser"), chrome: chromeDual.host, clock });
+  const tabsDual = fvDual.makeTabs();
+  bDual.useFarview(tabsDual);
+  const renewals: string[] = [];
+  bDual.onTakenOut((_s, _req, cookies) => renewals.push(cookies));
+  try {
+    const until = Math.floor(clock.currentTimeMillisUnsafe() / 1000) + 1;
+    await bDual.signIn(sessionDual, {
+      request: "r_dual_exp", workspace: "ws1", sites: ["github.com"],
+      cookies: JSON.stringify([{ name: "gh", value: "stale-fv-val", domain: "github.com", path: "/" }]),
+      until,
+    });
+    await tabsDual.choose(sessionDual, "chrome");
+    await bDual.signIn(sessionDual, {
+      request: "r_dual_exp", workspace: "ws1", sites: ["github.com"],
+      cookies: JSON.stringify([{ name: "gh", value: "fresh-chrome-val", domain: "github.com", path: "/" }]),
+      until,
+    });
+    await adjust(2000);
+    await settle();
+    await bDual.whenIdle(sessionDual);
+    assert.equal(renewals.length, 1, "only active engine emits renewal on expiry");
+    assert.match(renewals[0]!, /fresh-chrome-val/, "renewal comes from active Chrome engine, not stale Farview copy");
+    const profileDual = join(rootDual, "fv-data", chatDir(sessionDual), "profile");
+    assert.deepEqual(JSON.parse(await readFile(join(profileDual, "cookies.json"), "utf8")), [], "inactive Farview profile still scrubbed on expiry");
+  } finally {
+    await tabsDual.closeOf(sessionDual).catch(() => {});
+    await bDual.close();
+  }
 });
