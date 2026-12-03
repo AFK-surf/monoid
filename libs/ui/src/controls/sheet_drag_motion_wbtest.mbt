@@ -777,9 +777,6 @@ test "小屏全宽贴底页原地换成浮岛确认框时，按钮行宽度全�
   t.run_for(@ui.move_most_ms)
   let (dx, _, dw, _) = sheet_glass_box(t)
   assert_true(dx.abs() < 0.5 && (dw - phone.1).abs() < 0.5, msg="the menu docks full-width: \{dx}, \{dw}")
-  if @ui.test_at_a_rate() {
-    return
-  }
   t.tap_text("去删除")
   // (each frame of the morph: the action's right edge as far from the glass's left edge as at rest, the row laid out
   // at the width it ends at, moved across with the glass)
