@@ -19,12 +19,12 @@ on:
       # (which runs at the rates, 120, 60, 24 and 7 frames a second: `no`, a branch's pushes, none; `only`, those alone;
       # unsaid, both, as the day's run and main's own take it)
       rates: { type: string, default: "" }
-  push:
-    branches: [main]
-    paths: ["apps/mbui/**", "libs/ui/**", "libs/ui/**", ".github/workflows/mbui-check.yml"]
-  # (once a day: sfapp's page tests all in one process, below)
+  # Main runs on schedule (every 6 hours in 4-shard mode + once daily in one-process mode) and on manual dispatch now
+  # that all betas ship STILLFAIL_UI=pion; branches and release/* run mbui-check via pipeline.yml's check-mbui.
   schedule:
     - cron: "53 3 * * *"
+    - cron: "15 */6 * * *"
+  workflow_dispatch:
   # arch/next's units kept where every branch can take them: a run on main's ref after each of its pipelines, building
   # its commit (a branch off it took main's store alone, the other architecture's, and compiled 494 of the replay's 600
   # units, 145 s, cancelled at the 5 minutes: ed42f90964, 2026-11-05; a cache a branch's push keeps is its own alone,
@@ -105,7 +105,7 @@ jobs:
       # build cut at its 221 s (exit 124). pipeline.yml's check-sf-ui reckons it as here, to take this store)
       - name: The job's end and its compiler
         run: |
-          echo "JOB_END=$(( $(date +%s) + ${{ (github.event_name != 'schedule' || env.GROUP == 'build') && 5 || 10 }} * 60 - 5 ))" >> "$GITHUB_ENV"
+          echo "JOB_END=$(( $(date +%s) + ${{ (github.event_name != 'schedule' || github.event.schedule != '53 3 * * *' || env.GROUP == 'build') && 5 || 10 }} * 60 - 5 ))" >> "$GITHUB_ENV"
           if [ -z "${ImageVersion:-}" ]; then
             img=own
           else
@@ -168,7 +168,7 @@ jobs:
           export PKGS_BUILD_OUT=${{ env.GROUP == 'pkgs' && format('{0}/pkgs-test', runner.temp) || '' }}
           export PKGS_BUILD_ONLY=${{ env.GROUP == 'pkgs' && '1' || '' }}
           export REPLAY_BUILD_OUT=${{ env.PART == 'replay' && format('{0}/replay-test', runner.temp) || '' }}
-          export SFAPP_SHARDS=${{ github.event_name == 'schedule' && 1 || 4 }} LINES_OUT=40
+          export SFAPP_SHARDS=${{ github.event_name == 'schedule' && github.event.schedule == '53 3 * * *' && 1 || 4 }} LINES_OUT=40
           nohup bash -c 'set +e; bash scripts/with-timeout.sh @$((JOB_END - ${{ ((env.OWN == 'm-' && env.PART != 'replay') || startsWith(github.ref, 'refs/heads/release/')) && 25 || 35 }})) bash apps/mbui/scripts/test.sh > "$RUNNER_TEMP/mbui-test.log" 2>&1; code=$?; printf "%s\n" "$code" > "$RUNNER_TEMP/app-status.tmp"; mv "$RUNNER_TEMP/app-status.tmp" "$RUNNER_TEMP/app-status"; exit "$code"' > "$RUNNER_TEMP/app-worker.log" 2>&1 < /dev/null &
           echo "$!" > "$RUNNER_TEMP/app-pid"
       # The units main's newest run kept, and on a branch its own last run's beside them (a store by content: the two
@@ -337,7 +337,7 @@ jobs:
           code=0
           for r in ${FPS:-default}; do
             if [ $r = default ]; then unset MBUI_TEST_FPS; else export MBUI_TEST_FPS=$r; echo "=== at $r frames a second"; fi
-            TIMES=1 MBC_REAL_CC=clang TARGETS=native PARTS=${{ env.PART }} APP_GROUP=${{ env.GROUP == 'build' && '1/4' || env.GROUP }} APP_BUILD_OUT=${{ env.GROUP == 'build' && env.PART == 'app' && format('{0}/app-test', runner.temp) || '' }} REALSIZE_BUILD_OUT=${{ env.GROUP == 'build' && env.PART == 'realsize' && format('{0}/realsize-test', runner.temp) || '' }} PAGES_TEST_BUILD_OUT=${{ env.GROUP == 'build' && env.PART == 'pages_test' && format('{0}/pages-test', runner.temp) || '' }} PKGS_BUILD_OUT=${{ env.GROUP == 'pkgs' && format('{0}/pkgs-test', runner.temp) || '' }} PKGS_BUILD_ONLY=${{ env.GROUP == 'pkgs' && '1' || '' }} REPLAY_BUILD_OUT=${{ env.GROUP == 'build' && env.PART == 'replay' && format('{0}/replay-test', runner.temp) || '' }} SFAPP_SHARDS=${{ github.event_name == 'schedule' && 1 || 4 }} LINES_OUT=40 bash scripts/with-timeout.sh @$((JOB_END - ${{ (env.GROUP == 'build' || env.GROUP == 'pkgs') && env.OWN != 'm-' && !startsWith(github.ref, 'refs/heads/release/') && 35 || 25 }})) bash apps/mbui/scripts/test.sh 2>&1 | tee -a "$RUNNER_TEMP/mbui-test.log" || { s=$?; [ $s != 124 ] || exit 124; code=1; }
+            TIMES=1 MBC_REAL_CC=clang TARGETS=native PARTS=${{ env.PART }} APP_GROUP=${{ env.GROUP == 'build' && '1/4' || env.GROUP }} APP_BUILD_OUT=${{ env.GROUP == 'build' && env.PART == 'app' && format('{0}/app-test', runner.temp) || '' }} REALSIZE_BUILD_OUT=${{ env.GROUP == 'build' && env.PART == 'realsize' && format('{0}/realsize-test', runner.temp) || '' }} PAGES_TEST_BUILD_OUT=${{ env.GROUP == 'build' && env.PART == 'pages_test' && format('{0}/pages-test', runner.temp) || '' }} PKGS_BUILD_OUT=${{ env.GROUP == 'pkgs' && format('{0}/pkgs-test', runner.temp) || '' }} PKGS_BUILD_ONLY=${{ env.GROUP == 'pkgs' && '1' || '' }} REPLAY_BUILD_OUT=${{ env.GROUP == 'build' && env.PART == 'replay' && format('{0}/replay-test', runner.temp) || '' }} SFAPP_SHARDS=${{ github.event_name == 'schedule' && github.event.schedule == '53 3 * * *' && 1 || 4 }} LINES_OUT=40 bash scripts/with-timeout.sh @$((JOB_END - ${{ (env.GROUP == 'build' || env.GROUP == 'pkgs') && env.OWN != 'm-' && !startsWith(github.ref, 'refs/heads/release/') && 35 || 25 }})) bash apps/mbui/scripts/test.sh 2>&1 | tee -a "$RUNNER_TEMP/mbui-test.log" || { s=$?; [ $s != 124 ] || exit 124; code=1; }
           done
           exit $code
       # (the tests stopped or failed: what they left running (moon, mbc, clang) stopped before the units are tarred and
@@ -798,7 +798,7 @@ jobs:
             if [ $r = default ]; then unset MBUI_TEST_FPS; else export MBUI_TEST_FPS=$r; echo "=== at $r frames a second"; fi
             TESTEXE="$RUNNER_TEMP/app-test/testexe" \
             APP_EXE="$RUNNER_TEMP/app-test/sfapp.whitebox_test.exe" APP_INFO="$RUNNER_TEMP/app-test/__whitebox_test_info.json" \
-              TIMES=1 TARGETS=native PARTS=app APP_GROUP=${{ matrix.group }} SFAPP_SHARDS=${{ github.event_name == 'schedule' && 1 || 4 }} LINES_OUT=40 \
+              TIMES=1 TARGETS=native PARTS=app APP_GROUP=${{ matrix.group }} SFAPP_SHARDS=${{ github.event_name == 'schedule' && github.event.schedule == '53 3 * * *' && 1 || 4 }} LINES_OUT=40 \
               bash apps/mbui/scripts/test.sh 2>&1 | tee -a "$RUNNER_TEMP/mbui-test.log" || code=1
           done
           exit $code
@@ -1268,7 +1268,7 @@ jobs:
   # request back. (actions: read: this run's jobs and main's runs before it; its callers grant it)
   rates-said:
     needs: [native, app-build, realsize-build, pages-test-build, replay-build, app-check, replay-fps, app, app-rates, realsize, realsize-rates, pages-test, pages-test-rates, switches, motion-bars]
-    if: failure() && github.event_name == 'push' && github.ref == 'refs/heads/main'
+    if: failure() && (github.event_name == 'push' || github.event_name == 'schedule') && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 3
     permissions: { contents: read, actions: read }

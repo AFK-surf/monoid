@@ -11,8 +11,8 @@ wf=$1
 repo=$GITHUB_REPOSITORY
 # (the last that went through before this one began)
 began=$(gh api "repos/$repo/actions/runs/$GITHUB_RUN_ID" --jq .created_at)
-last=$(gh run list -R "$repo" -w "$wf" -b main -e push -s success -L 40 --json headSha,createdAt \
-  --jq "[.[] | select(.createdAt < \"$began\")][0].headSha // \"\"")
+last=$(gh run list -R "$repo" -w "$wf" -b main -s success -L 40 --json headSha,createdAt,event \
+  --jq "[.[] | select((.event == \"push\" or .event == \"schedule\") and .createdAt < \"$began\")][0].headSha // \"\"")
 # (what failed in this run: each failed job's name and the tests it says failed)
 jobs=$(gh api "repos/$repo/actions/runs/$GITHUB_RUN_ID/jobs?per_page=100" --paginate \
   --jq '.jobs[] | select(.conclusion == "failure") | "\(.id)\t\(.name)"')
