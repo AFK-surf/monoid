@@ -4,6 +4,7 @@ import { test } from "node:test";
 import { conform } from "../src/conform.ts";
 import { holdLanguage, setCurrent } from "../src/i18n.ts";
 import * as p from "../src/present.ts";
+import { SHAPES } from "../src/shapes/schema.ts";
 import { packetsSince } from "../src/station/topics.ts";
 import * as clock from "../src/clock.ts";
 import * as format from "../src/format.ts";
@@ -398,6 +399,7 @@ test("a_profile_on_a_server_its_station_starts_says_the_servers_state_and_nothin
   const served = p.profile({ check: { state: "ok" }, access: { kind: "api-provider", provider: "portato" } });
   assert.deepEqual([served.group, served.groupTitle], ["local", "本地"], "it has no key: not listed under API Key");
   assert.equal(p.profile({ access: { kind: "api-provider", provider: "ollama", key: "" } }).group, "key");
+  assert.ok((SHAPES.StationProfile as J).fields.some((f: J) => f.name === "group"), "its page is sent the group, or it would offer a key");
   assert.deepEqual(on({ state: "starting" }), ["启动中", "neutral"]);
   assert.deepEqual(on({ state: "using" }), ["使用中", "neutral"]);
   assert.deepEqual(on({ state: "warm" }), ["待命", "neutral"]);

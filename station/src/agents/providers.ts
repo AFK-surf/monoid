@@ -28,6 +28,8 @@ export type Source = {
   /// A model server this station starts and ends itself (model-servers.ts): no address or key is asked or kept, the
   /// address of the one running given as a session opens on it.
   served: boolean;
+  /// What Claude Code is started with on it, beside where it is.
+  claudeEnv?: Record<string, string>;
 };
 
 const source = (id: string, name: string, more: Partial<Source> = {}): Source => ({
@@ -114,6 +116,14 @@ export const SOURCES: Source[] = [
   source("custom", "Custom", { endpointRequired: true, protocols: ALL, keyOptional: true, auth: "both" }),
   // Portato's `mlx serve` on this Mac, started by the station for the sessions on it and ended when none is.
   source("portato", "Portato", { served: true, protocols: ["anthropic"], keyOptional: true, auth: "both" }),
+  // Ollama on this machine, used where a person runs it and started by the station where none does (the `ollama`
+  // above stays the one at an address typed in, by chat completions).
+  source("ollama-local", "Ollama (local)", { served: true, protocols: ["anthropic"], keyOptional: true, auth: "both" }),
+  // llama.cpp's `llama-server` over its own cache, started by the station.
+  source("llama-cpp", "llama.cpp", { served: true, protocols: ["anthropic"], keyOptional: true, auth: "both" }),
+  // LM Studio's local server where a person has it on: never started or ended by the station. Its /v1/messages
+  // refuses the `tool_reference` blocks of Claude Code's tool search (400), so that is off there.
+  source("lmstudio", "LM Studio", { served: true, protocols: ["anthropic"], keyOptional: true, auth: "both", claudeEnv: { ENABLE_TOOL_SEARCH: "false" } }),
 ];
 
 /// Where a served source's profile points while no session has been given its server's address: nothing listens there,
@@ -129,7 +139,7 @@ export const LEGACY: Record<string, "anthropic-api" | "opencode-go"> = { anthrop
 export function groupOf(id: string): "labs" | "gateways" | "hosted" | "local" {
   if (["openrouter", "vercel-ai-gateway", "opencode", "opencode-go", "command-code", "open-design", "cloudflare-ai-gateway"].includes(id)) return "gateways";
   if (["azure-openai", "groq", "together", "fireworks", "cerebras", "huggingface", "nvidia", "baseten", "cloudflare-workers-ai"].includes(id)) return "hosted";
-  if (id === "ollama" || id === "custom" || id === "portato") return "local";
+  if (id === "ollama" || id === "custom" || find(id)?.served === true) return "local";
   return "labs";
 }
 
