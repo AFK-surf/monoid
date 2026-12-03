@@ -104,6 +104,7 @@ fn Plane::member_duplex_open(
     in_box: in_box,
     plane_done: plane_done,
     inbox: self.inbox,
+    reverse_reqs: Some(self.members.reverse_reqs),
   }
   if !sink.try_push(move open_msg) {
     let _ = self.members.duplex.remove(token)
@@ -176,8 +177,137 @@ fn Plane::duplex_read_done(self : Plane, token : Int64, bytes : Option[Bytes], e
 }
 
 fn Plane::duplex_read_ack(self : Plane, token : Int64) -> Unit {
+  if token == 0L {
+    self.drain_reverse_reqs()
+    return
+  }
   let d = match self.members.duplex.get(token) { Some(x) => x; None => return }
   if d.in_inflight > 0 { d.in_inflight -= 1 }
+  self.duplex_maybe_read(token)
+}
+
+fn Plane::drain_reverse_reqs(self : Plane) -> Unit {
+  while true {
+    let req = match self.members.reverse_reqs.try_recv() {
+      Ok(Some(r)) => r
+      _ => break
+    }
+    if host_runtime::cancelled(req.cancel) {
+      let _ = req.reply.send(Err("reverse tunnel cancelled"))
+      continue
+    }
+    let door = match self.members.doors.get(req.conn) {
+      Some(d) => d
+      None => {
+        let _ = req.reply.send(Err("phone connection closed"))
+        continue
+      }
+    }
+    let cur_key = match door.viewer { Some(v) => viewer_key(v); None => "" }
+    if cur_key != req.viewer_key {
+      let _ = req.reply.send(Err("phone viewer changed or revoked"))
+      continue
+    }
+    self.serial -= 1L
+    let req_id = self.serial
+    self.members.reverse_pending.set(req_id, req)
+    self.member_issue(req.conn, MemberStep::ReverseOpen(req_id), mesh_door::direct_conn_open_bi(req.conn))
+  }
+}
+
+fn Plane::reverse_fail_conn(self : Plane, conn : Int64, why : String) -> Unit {
+  let drop_ids : Array[Int64] = []
+  for id in self.members.reverse_pending.keys() {
+    match self.members.reverse_pending.get(id) {
+      Some(req) if req.conn == conn => {
+        let _ = req.reply.send(Err(why))
+        drop_ids.push(id)
+      }
+      _ => ()
+    }
+  }
+  for id in drop_ids {
+    let _ = self.members.reverse_pending.remove(id)
+  }
+}
+
+fn Plane::reverse_open_done(self : Plane, w : World, req_id : Int64, sid : Int64, err : String) -> Unit {
+  let req = match self.members.reverse_pending.get(req_id) {
+    Some(r) => {
+      let _ = self.members.reverse_pending.remove(req_id)
+      r
+    }
+    None => {
+      if err == "" && sid >= 0L {
+        let _ = self.issue(mesh_door::direct_istream_reset(sid, 0))
+      }
+      return
+    }
+  }
+  if err != "" || sid < 0L {
+    let _ = req.reply.send(Err(if err != "" { err } else { "openBi failed" }))
+    return
+  }
+  let door = match self.members.doors.get(req.conn) {
+    Some(d) => d
+    None => {
+      let _ = self.issue(mesh_door::direct_istream_reset(sid, 0))
+      let _ = req.reply.send(Err("phone connection closed"))
+      return
+    }
+  }
+  let _ = match door.viewer {
+    Some(v) if viewer_key(v) == req.viewer_key => v
+    _ => {
+      let _ = self.issue(mesh_door::direct_istream_reset(sid, 0))
+      let _ = req.reply.send(Err("phone viewer changed or revoked"))
+      return
+    }
+  }
+  if host_runtime::cancelled(req.cancel) {
+    let _ = self.issue(mesh_door::direct_istream_reset(sid, 0))
+    let _ = req.reply.send(Err("reverse tunnel cancelled"))
+    return
+  }
+  let opened_box : Result[host_runtime::Mailbox[DuplexIn], String] = host_runtime::Mailbox::new(32)
+  let in_box = match opened_box {
+    Ok(b) => b
+    Err(e) => {
+      let _ = self.issue(mesh_door::direct_istream_reset(sid, 0))
+      let _ = req.reply.send(Err(e))
+      return
+    }
+  }
+  let plane_done : Channel[Bool] = Channel::new(1)
+  self.serial -= 1L
+  let token = self.serial
+  let d = MemberDuplex::{
+    conn: req.conn,
+    sid: sid,
+    key: req.viewer_key,
+    is_peer: false,
+    in_box: in_box,
+    cancel: req.cancel,
+    plane_done: plane_done,
+    in_inflight: 0,
+    in_reading: false,
+    in_eof: false,
+    out_queue: [],
+    out_queued: 0,
+    out_writing: false,
+    out_finishing: false,
+    out_finished: false,
+    draining: false,
+    drain_bytes: 0,
+    app_released: false,
+    closed: false,
+  }
+  self.members.duplex.set(token, d)
+  if !req.reply.send(Ok((token, in_box, plane_done))) {
+    self.duplex_cut(token, d)
+    in_box.release(w)
+    return
+  }
   self.duplex_maybe_read(token)
 }
 

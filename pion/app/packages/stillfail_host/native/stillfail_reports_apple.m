@@ -23,6 +23,16 @@
 #import <CommonCrypto/CommonDigest.h>
 #import <Foundation/Foundation.h>
 
+// `boot_ready` (`packages/stillfail`'s `run_app`, once the core answered `accounts` with no fatal) marks the app
+// ready for invar's macOS updater (`mb_host_update_mark_ready` in `invar/packages/host/native/mac_app.m`, what
+// `ui::update_mark_ready()` forwards to), so the trial build's first frame commits its health instead of being rolled
+// back after the helper's 20 s timeout. `apps/mbui/src/stillfail/core_engine.m` defines the same before including
+// `apple_reports.m`; iOS has no updater.
+#if !TARGET_OS_IPHONE && !defined(SF_REPORTS_PURE)
+extern void mb_host_update_mark_ready(void);
+#define MB_SF_ON_BOOT_READY() mb_host_update_mark_ready()
+#endif
+
 /// What goes up of one report's frames, the crashing thread's (the `trace` property's lines, the `frames` property).
 static const NSUInteger SF_FRAMES = 64;
 /// What goes up of one report's trace, as Android's (Crashes.LOGS).

@@ -141,5 +141,12 @@ pub fn EventLog::after(self : EventLog, since : String) -> Array[Logged] {
   out
 }
 
+// An id of the log's run for what is told apart from it (events.ts `nextSeq`: a viewer's overview), so a stream's
+// `Last-Event-ID` never goes back past what it was told.
+pub fn EventLog::next_seq(self : EventLog) -> Int64 {
+  self.seq += 1L
+  self.seq
+}
+
 // Where the log is: the id a stream goes on from when nothing is told meanwhile.
 pub fn EventLog::at(self : EventLog) -> String { self.run + "." + self.seq.to_string() }

@@ -1,6 +1,7 @@
 import "base_codec"
 import "host_runtime"
 import "station_common"
+import "station_sys"
 import "sql_db"
 
 // Who this machine's own Claude Code and Codex are signed in as (station/src/accounts/machine.ts `MachineLogins`, and
@@ -105,14 +106,27 @@ pub fn MachineLogins::snapshot(self : MachineLogins, w : World) -> Map[String,Bo
 // A reading (taken by `begin`): both CLIs at once, then kept and told to who waits.
 fn MachineLogins::read(self : MachineLogins, w : World) -> Unit {
   let out : Mutex[Map[String,Bool]] = Mutex::new(Map::new())
+  let infos : Mutex[Map[String,String]] = Mutex::new(Map::new())
   scope(w,fn(s : Scope) -> Unit {
     for runtime in ["claude","codex"] {
-      spawn(s,fn() -> Unit { let v = self.probe(w,runtime); let o = out.lock(); o.set(runtime,v); out.unlock() })
+      spawn(s,fn() -> Unit {
+        let (v, info_json) = self.probe_detail(w,runtime)
+        let o = out.lock()
+        o.set(runtime,v)
+        out.unlock()
+        let inf = infos.lock()
+        inf.set(runtime,info_json)
+        infos.unlock()
+      })
     }
   })
   let o = out.lock()
+  let inf = infos.lock()
   let k = self.known.lock()
-  for runtime in ["claude","codex"] { k.set(runtime,if o.get(runtime) == Some(true) { "true" } else { "false" }) }
+  for runtime in ["claude","codex"] {
+    k.set(runtime,if o.get(runtime) == Some(true) { "true" } else { "false" })
+    match inf.get(runtime) { Some(s) => k.set("info:" + runtime, s); None => () }
+  }
   k.set("at",clock_now_ms(w).to_string())
   let _ = k.remove("reading")
   let ws = self.waiters.lock()
@@ -120,28 +134,204 @@ fn MachineLogins::read(self : MachineLogins, w : World) -> Unit {
   ws.clear()
   self.waiters.unlock()
   self.known.unlock()
+  infos.unlock()
   out.unlock()
+}
+
+fn machine_login_json(
+  runtime : String,
+  installed : Bool,
+  logged_in : Bool,
+  email : Option[String],
+  plan : Option[String],
+  usable : Bool,
+  text : String,
+) -> String {
+  let email_j = match email { Some(e) => base_codec::json_str(e); None => base_codec::json_null() }
+  let plan_j = match plan { Some(p) => base_codec::json_str(p); None => base_codec::json_null() }
+  base_codec::json_stringify(base_codec::json_obj([
+    ("runtime", base_codec::json_str(runtime)),
+    ("installed", base_codec::json_bool(installed)),
+    ("loggedIn", base_codec::json_bool(logged_in)),
+    ("email", email_j),
+    ("plan", plan_j),
+    ("usable", base_codec::json_bool(usable)),
+    ("quota", base_codec::json_null()),
+    ("text", base_codec::json_str(text)),
+  ]))
+}
+
+pub fn codex_auth_email_plan(w : World, codex_home : String) -> (Option[String], Option[String], Bool) {
+  let path = codex_home + "/auth.json"
+  let raw = match fs_read(w, path) { Ok(s) => s; Err(_) => return (None, None, false) }
+  let j = match base_codec::json_parse(raw) { Ok(v) => v; Err(_) => return (None, None, true) }
+  let id_tok = match base_codec::json_get(j, "tokens") {
+    Some(toks) => match base_codec::json_get(toks, "id_token") { Some(Str(s)) => s; _ => "" }
+    None => ""
+  }
+  if id_tok == "" { return (None, None, true) }
+  let parts = id_tok.split(".")
+  if parts.length() < 2 { return (None, None, true) }
+  let payload_bytes = match base_codec::base64url_decode(parts[1]) { Some(b) => b; None => return (None, None, true) }
+  let claims = match base_codec::json_parse(payload_bytes.to_string()) { Ok(v) => v; Err(_) => return (None, None, true) }
+  let email : Option[String] = match base_codec::json_get(claims, "email") {
+    Some(Str(s)) if s != "" => Some(s)
+    _ => match base_codec::json_get(claims, "https://api.openai.com/profile") {
+      Some(prof) => match base_codec::json_get(prof, "email") { Some(Str(s)) if s != "" => Some(s); _ => None }
+      None => None
+    }
+  }
+  let plan : Option[String] = match base_codec::json_get(claims, "https://api.openai.com/auth") {
+    Some(auth) => match base_codec::json_get(auth, "chatgpt_plan_type") { Some(Str(s)) if s != "" => Some(s); _ => None }
+    None => None
+  }
+  (email, plan, true)
+}
+
+let CLAUDE_KEYCHAIN_ITEM : String = "Claude Code-credentials"
+
+enum KeychainRead {
+  Found(String)
+  Missing
+  Unreadable
+}
+
+fn parse_claude_creds_json(raw : String) -> Bool {
+  match base_codec::json_parse(raw) {
+    Ok(j) => match base_codec::json_get(j, "claudeAiOauth") {
+      Some(oauth) => match base_codec::json_get(oauth, "accessToken") { Some(Str(s)) if s != "" => true; _ => false }
+      None => false
+    }
+    Err(_) => false
+  }
+}
+
+fn parse_keychain_output(text : String) -> KeychainRead {
+  let nl = text.index_of("\n")
+  if nl < 0 { return KeychainRead::Unreadable }
+  let rc = text.slice(0, nl).trim()
+  let body = text.slice(nl + 1, text.length())
+  if rc == "0" { KeychainRead::Found(body) }
+  else if rc == "44" { KeychainRead::Missing }
+  else { KeychainRead::Unreadable }
+}
+
+// Reads Claude Code's macOS Keychain item (`station/src/agents/machine-logins.ts` `readClaudeKeychain`).
+// Only errSecItemNotFound (exit 44) permits falling back to `.credentials.json`.
+fn read_claude_keychain(w : World, t : host_runtime::CancelToken, path : String) -> KeychainRead {
+  let script = "out=$(security find-generic-password -w -s '" + CLAUDE_KEYCHAIN_ITEM + "' 2>/dev/null); rc=$?; printf '%d\\n%s' \"$rc\" \"$out\""
+  let args : Array[String] = if path != "" {
+    ["env", "PATH=" + path, "/bin/sh", "-c", script]
+  } else {
+    ["/bin/sh", "-c", script]
+  }
+  match command(w, t, args, 10000) {
+    Err(_) => KeychainRead::Unreadable
+    Ok(text) => parse_keychain_output(text)
+  }
+}
+
+// What Claude Code's Keychain item settles (`None`: read `.credentials.json`): an item read decides, one that cannot be
+// read (locked, denied) fails closed, and only one missing (exit 44) or no Keychain at all (not macOS) goes on to the file.
+// (No closures over `World` here: a probe's closures over it crashed the contract host in glibc's mutex code.)
+fn keychain_decides(kc : Option[KeychainRead]) -> Option[Bool] {
+  match kc {
+    Some(Found(text)) => Some(parse_claude_creds_json(text))
+    Some(Unreadable) => Some(false)
+    Some(Missing) | None => None
+  }
+}
+
+fn claude_creds_usable_for(w : World, t : host_runtime::CancelToken, os : String, path : String) -> Bool {
+  let kc = if os == "darwin" { Some(read_claude_keychain(w, t, path)) } else { None }
+  match keychain_decides(kc) {
+    Some(v) => return v
+    None => ()
+  }
+  let home = env_get(w, "HOME").unwrap_or("")
+  if home == "" { return false }
+  match fs_read(w, home + "/.claude/.credentials.json") { Ok(raw) => parse_claude_creds_json(raw); Err(_) => false }
+}
+
+// Last machine logins reading for `GET /admin-api/overview` (non-blocking; triggers background refresh if stale).
+pub fn MachineLogins::overview_json(self : MachineLogins, w : World) -> Array[base_codec::Json] {
+  let now = clock_now_ms(w)
+  let k = self.known.lock()
+  let have = k.contains("info:claude") || k.contains("info:codex")
+  let at = match k.get("at") { Some(t) => match sql_db::parse_int64_strict(t) { Some(n) => n; None => 0L }; None => 0L }
+  let reading = k.contains("reading")
+  let begun = !reading && (!have || now - at >= FRESH_MS)
+  if begun { k.set("reading","1") }
+  let raw_list : Array[String] = []
+  for r in ["claude","codex"] { match k.get("info:" + r) { Some(s) => raw_list.push(s); None => () } }
+  self.known.unlock()
+  if begun { match self.asks { Some(ch) => { let _ = ch.send(true) }; None => self.read(w) } }
+  let out : Array[base_codec::Json] = []
+  for s in raw_list { match base_codec::json_parse(s) { Ok(j) => out.push(j); Err(_) => () } }
+  out
+}
+
+// Refreshes machine logins now (waiting for any in-flight reading) and returns the fresh entries.
+pub fn MachineLogins::refresh_now(self : MachineLogins, w : World) -> Array[base_codec::Json] {
+  let ch : Channel[Bool] = Channel::new(1)
+  let k = self.known.lock()
+  let reading = k.contains("reading")
+  let ws = self.waiters.lock()
+  ws.push(ch)
+  self.waiters.unlock()
+  if !reading { k.set("reading","1") }
+  self.known.unlock()
+  if !reading { match self.asks { Some(ask_ch) => { let _ = ask_ch.send(true) }; None => self.read(w) } }
+  let _ = ch.recv_timeout(WAIT_MOST_MS)
+  let out : Array[base_codec::Json] = []
+  let k2 = self.known.lock()
+  for r in ["claude","codex"] {
+    match k2.get("info:" + r) {
+      Some(s) => match base_codec::json_parse(s) { Ok(j) => out.push(j); Err(_) => () }
+      None => ()
+    }
+  }
+  self.known.unlock()
+  out
 }
 
 // One CLI asked, as the machine's own would run (none of what points it at another home or account), on the PATH that
 // finds it (`path_for`).
-fn MachineLogins::probe(self : MachineLogins, w : World, runtime : String) -> Bool {
-  let path = match self.path_for(w,runtime) { Some(p) => p; None => return false }
+fn MachineLogins::probe_detail(self : MachineLogins, w : World, runtime : String) -> (Bool, String) {
+  let label = if runtime == "claude" { "Claude Code" } else { "Codex" }
+  let path = match self.path_for(w,runtime) { Some(p) => p; None => return (false, machine_login_json(runtime, false, false, None, None, false, label + " is not installed")) }
   let r = self.runs.lock()
   r.set(runtime,r.get(runtime).unwrap_or(0) + 1)
   self.runs.unlock()
   let t = self.stopping
   if runtime == "claude" {
     match command(w,t,["env","-u","CLAUDE_CONFIG_DIR","-u","ANTHROPIC_API_KEY","-u","ANTHROPIC_AUTH_TOKEN","-u","CLAUDE_CODE_OAUTH_TOKEN","PATH=" + path,"claude","auth","status"],CLI_MS) {
-      Ok(text) => match base_codec::json_parse(text) { Ok(j) => jtrue(j,"loggedIn"); Err(_) => false }
-      Err(_) => false
+      Ok(text) => match base_codec::json_parse(text) {
+        Ok(j) => {
+          if !jtrue(j,"loggedIn") { return (false, machine_login_json(runtime, true, false, None, None, false, label + " is signed out")) }
+          let email : Option[String] = match base_codec::json_get(j, "email") { Some(Str(s)) if s != "" => Some(s); _ => None }
+          let plan : Option[String] = match base_codec::json_get(j, "subscriptionType") { Some(Str(s)) if s != "" => Some(s); _ => None }
+          let usable = claude_creds_usable_for(w, t, station_sys::os_name(), path)
+          let line = match email { Some(e) => label + " signed in as " + e; None => label + " signed in" }
+          (true, machine_login_json(runtime, true, true, email, plan, usable, line))
+        }
+        Err(_) => (false, machine_login_json(runtime, true, false, None, None, false, label + " login unreadable"))
+      }
+      Err(_) => (false, machine_login_json(runtime, true, false, None, None, false, label + " login unreadable"))
     }
   } else {
     let home = env_get(w,"HOME").unwrap_or("")
     let codex = match env_get(w,"CODEX_HOME") { Some(h) if h != "" => h; _ => home + "/.codex" }
     match command(w,t,["env","-u","OPENAI_API_KEY","-u","CODEX_API_KEY","CODEX_HOME=" + codex,"PATH=" + path,"/bin/sh","-c","codex login status 2>&1"],CLI_MS) {
-      Ok(text) => { let said = station_common::ascii_lower(text); said.contains("logged in") && !said.contains("not logged in") }
-      Err(_) => false
+      Ok(text) => {
+        let said = station_common::ascii_lower(text)
+        let ok = said.contains("logged in") && !said.contains("not logged in")
+        if !ok { return (false, machine_login_json(runtime, true, false, None, None, false, label + " is signed out")) }
+        let (email, plan, usable) = codex_auth_email_plan(w, codex)
+        let line = match email { Some(e) => label + " signed in as " + e; None => label + " signed in" }
+        (true, machine_login_json(runtime, true, true, email, plan, usable, line))
+      }
+      Err(_) => (false, machine_login_json(runtime, true, false, None, None, false, label + " is signed out"))
     }
   }
 }
