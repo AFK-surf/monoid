@@ -1074,8 +1074,8 @@ jobs:
         run: sh .github/deploy.sh site
 
   done:
-    needs: [plan, android, android-feeds, desktop, desktop-win, desktop-win-feeds, web, station, station-put, site]
-    if: ${{ !cancelled() && needs.web.result == 'success' && needs.station.result == 'success' && needs.station-put.result == 'success' && needs.site.result == 'success' && needs.android-feeds.result == 'success' && needs.desktop-win-feeds.result == 'success' }}
+    needs: [plan, android, android-feeds, desktop, desktop-win, desktop-win-feeds, desktop-win-arm64, desktop-win-arm64-feeds, web, station, station-put, site]
+    if: ${{ !cancelled() && needs.web.result == 'success' && needs.station.result == 'success' && needs.station-put.result == 'success' && needs.site.result == 'success' && needs.android-feeds.result == 'success' && needs.desktop-win-feeds.result == 'success' && needs.desktop-win-arm64.result == 'success' && (needs.desktop-win-arm64.outputs.made != '1' || needs.desktop-win-arm64-feeds.result == 'success') }}
     runs-on: [self-hosted, macos-ci]
     timeout-minutes: 5
     permissions:
