@@ -646,6 +646,9 @@ const PAINT_MAP_SHADOW_OUT : Int = 1024
 const PAINT_MAP_EDGE_DASHED : Int = 2048
 
 ///|
+const PAINT_MAP_CLIP_OUT : Int = 4096
+
+///|
 // kept across runs: empty sentinel array, never mutated
 let empty_paint_bits : Array[Int] = []
 

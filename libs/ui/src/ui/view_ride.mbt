@@ -482,7 +482,8 @@ fn inst_cut_to_unchecked(
     (s.unsafe_get(b + 40) == 0.0 &&
     s.unsafe_get(b + 41) == 0.0 &&
     s.unsafe_get(b + 42) == 0.0 &&
-    s.unsafe_get(b + 43) == 0.0) {
+    s.unsafe_get(b + 43) == 0.0) ||
+    inst_has_outer_out(s, b) {
     let m0 = s.unsafe_get(b + 16)
     let m1 = s.unsafe_get(b + 17)
     let m2 = s.unsafe_get(b + 18)
@@ -2043,6 +2044,9 @@ fn ride_holder_out() -> Unit {
 /// across its edges each way, or wholly past it (a row kept for what comes, drawing nothing: no more gone through than
 /// drawn again), drawn as it comes.
 fn ride_may(c : @view.Content, x : Double, y : Double) -> Bool {
+  if clip_out_top() >= 0 {
+    return false
+  }
   let k = clip_top()
   for j in 4..<8 {
     if clip_stack[k + j] != 0.0 || clip_stack[k + 12 + j] != 0.0 {

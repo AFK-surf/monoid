@@ -582,6 +582,7 @@ fn Ctx::tree_shot_paint(self : Ctx, tree : @view.Tree) -> Unit {
   let work = { ..view_paint_work }
   tree.set_pixel_grid(self.scale)
   let clipping : Array[@view.NodeId] = []
+  let clipping_out : Array[@view.NodeId] = []
   let rings : Array[(@view.NodeId, FixedArray[Double])] = []
   let close_to = fn(next : @view.NodeId?) {
     let open = fn(id : @view.NodeId) {
@@ -606,6 +607,10 @@ fn Ctx::tree_shot_paint(self : Ctx, tree : @view.Tree) -> Unit {
         let (_, held) = rings.pop().unwrap()
         self.shot_ring_put(held)
       }
+    }
+    while clipping_out.length() > 0 && !open(clipping_out[clipping_out.length() - 1]) {
+      clipping_out.pop() |> ignore
+      pop_clip_out()
     }
   }
   tree.each_drawn_laid(fn(c, x, y, a, s, ux, uy) {
@@ -672,6 +677,18 @@ fn Ctx::tree_shot_paint(self : Ctx, tree : @view.Tree) -> Unit {
         }
         None => ()
       }
+    }
+    match tree.clip_out_of(c.id) {
+      Some((cx, cy, cw, ch, cr)) if cw > 0.0 && ch > 0.0 => {
+        let ow = cw * s
+        let oh = ch * s
+        let room = dmin(ow, oh) / 2.0
+        let rr = dmin(dmax(cr * s, 0.0), room)
+        let sm = smoothness(rr, room)
+        push_clip_out(x + cx * s, y + cy * s, x + (cx + cw) * s, y + (cy + ch) * s, rr, sm)
+        clipping_out.push(c.id)
+      }
+      _ => ()
     }
     if outer_ring_at >= 0 && outer_ring_at < self.ninst {
       rings.push((c.id, self.shot_ring_take(outer_ring_at)))

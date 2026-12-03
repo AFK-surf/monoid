@@ -1822,6 +1822,32 @@ int main(void) {
     CHECK((int)k8_halo[0] - (int)k8_halo[2] > 20);
     CHECK(abs((int)k8_out[0] - (int)k8_out[2]) <= 2 && k8_out[0] >= 250);
     free(px_k8);
+
+    // Rounded exclusion clip (`View::clip_out`, negative `orc` slots 44..47):
+    // white background + red rect (40,60,200,60) with capsule cutout [90..190, 60..120], r=-30
+    double co[2 * MB_INST];
+    rect_at(co, 0, 0, 400, 300, 0, 1.0, 1.0, 1.0, 0);
+    rect_at(co + MB_INST, 40, 60, 200, 60, 0, 1.0, 0.0, 0.0, 0);
+    co[MB_INST + 40] = 90.0;  co[MB_INST + 41] = 60.0;
+    co[MB_INST + 42] = 190.0; co[MB_INST + 43] = 120.0;
+    co[MB_INST + 44] = -30.0; co[MB_INST + 45] = -30.0;
+    co[MB_INST + 46] = -30.0; co[MB_INST + 47] = -30.0;
+    gl_present(co, 2, 1.0, 1.0, 1.0);
+    uint8_t *px_co = (uint8_t *)malloc((size_t)fb_w * (size_t)fb_h * 4);
+    glBindFramebuffer(GL_FRAMEBUFFER, target_fb);
+    glReadPixels(0, 0, fb_w, fb_h, GL_RGBA, GL_UNSIGNED_BYTE, px_co);
+    // GL bottom-up RGBA at 2x: y_gl = fb_h - 1 - y_px
+    uint8_t *co_ctr = px_co + ((fb_h - 1 - 180) * fb_w + 280) * 4;
+    uint8_t *co_in  = px_co + ((fb_h - 1 - 180) * fb_w + 190) * 4;
+    uint8_t *co_bl  = px_co + ((fb_h - 1 - 228) * fb_w + 188) * 4;
+    uint8_t *co_br  = px_co + ((fb_h - 1 - 228) * fb_w + 372) * 4;
+    uint8_t *co_out = px_co + ((fb_h - 1 - 180) * fb_w + 120) * 4;
+    CHECK(co_ctr[0] >= 250 && co_ctr[1] >= 250 && co_ctr[2] >= 250);
+    CHECK(co_in[0] >= 250 && co_in[1] >= 250 && co_in[2] >= 250);
+    CHECK(co_bl[0] >= 250 && co_bl[1] <= 5 && co_bl[2] <= 5);
+    CHECK(co_br[0] >= 250 && co_br[1] <= 5 && co_br[2] <= 5);
+    CHECK(co_out[0] >= 250 && co_out[1] <= 5 && co_out[2] <= 5);
+    free(px_co);
   }
 
   // A group the host keeps drawn out by its header straight into the floats: each instance moved in doubles, then

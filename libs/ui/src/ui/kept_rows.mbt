@@ -82,6 +82,16 @@ fn clip_into(k : Int, c : FixedArray[Double]) -> Unit {
   c[2] = x1
   c[3] = y1
   // its outer: of its own, that clip and that clip's outer, the one whose curves cut into it (push_clip_r's rule)
+  if c[16] < 0.0 || c[17] < 0.0 || c[18] < 0.0 || c[19] < 0.0 {
+    return
+  }
+  let co = clip_out_top()
+  if co >= 0 && clip_out_hits_rect(co, x0, y0, x1, y1) {
+    for m in 0..<12 {
+      c[12 + m] = clip_out_stack[co + m]
+    }
+    return
+  }
   let r = (c[4], c[5], c[6], c[7])
   let sm = (c[8], c[9], c[10], c[11])
   let beyond = clip_has_outer(k)

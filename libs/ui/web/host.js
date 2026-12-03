@@ -2512,6 +2512,9 @@
     if (max(max(v_orc.x, v_orc.y), max(v_orc.z, v_orc.w)) > 0.0) {
       cover *= clip_cover(cp, v_oclip, v_orc, v_ors, u_scale);
       if (cover <= 0.0) discard;
+    } else if (min(min(v_orc.x, v_orc.y), min(v_orc.z, v_orc.w)) < 0.0) {
+      cover *= 1.0 - clip_cover(cp, v_oclip, -v_orc, v_ors, u_scale);
+      if (cover <= 0.0) discard;
     }
     // and faded out towards a cut, each pixel by where it is (scene.mbt 52-59)
     vec4 ramp = clamp(v_ramp, 0.0, 1.0);

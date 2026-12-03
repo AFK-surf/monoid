@@ -426,6 +426,10 @@ fn Damage::cover_add(self : Damage, a : FixedArray[Double], k : Int, w : Double,
     h,
   )
   meet_into(occ_res, occ_box, occ_clip)
+  // (an instance with a rounded exclusion cutout has a hole and cannot act as an opaque full cover)
+  if a[o + 44] < 0.0 || a[o + 45] < 0.0 || a[o + 46] < 0.0 || a[o + 47] < 0.0 {
+    return n
+  }
   // and its outer, where it has one
   let cores = if a[o + 44] > 0.0 || a[o + 45] > 0.0 || a[o + 46] > 0.0 || a[o + 47] > 0.0 {
     cross_into(

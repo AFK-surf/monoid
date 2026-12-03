@@ -1895,6 +1895,34 @@ int main(void) {
       CHECK((int)k8_halo[2] - (int)k8_halo[0] > 20);
       CHECK(abs((int)k8_out[2] - (int)k8_out[0]) <= 2 && k8_out[2] >= 250);
       free(px_k8);
+
+      // Rounded exclusion clip (`View::clip_out`, negative `orc` slots 44..47):
+      // white background + red rect (40,60,200,60) with capsule cutout [90..190, 60..120], r=-30
+      double co[2 * MB_INST];
+      rect_at(co, 0, 0, 400, 300, 0, 1.0, 1.0, 1.0, 0);
+      rect_at(co + MB_INST, 40, 60, 200, 60, 0, 1.0, 0.0, 0.0, 0);
+      co[MB_INST + 40] = 90.0;  co[MB_INST + 41] = 60.0;
+      co[MB_INST + 42] = 190.0; co[MB_INST + 43] = 120.0;
+      co[MB_INST + 44] = -30.0; co[MB_INST + 45] = -30.0;
+      co[MB_INST + 46] = -30.0; co[MB_INST + 47] = -30.0;
+      mb_host_render_dirty(0, 0, 400, 300);
+      mb_render_present(co, 2, 1.0, 1.0, 1.0);
+      present_drain();
+      int cow = 0, coh = 0;
+      uint8_t *px_co = read_texture(canvas, &cow, &coh);
+      // BGRA at 2x: center (140,90)->(280,180), inner-left (95,90)->(190,180),
+      // bottom-left corner crescent (94,114)->(188,228), bottom-right crescent (186,114)->(372,228), outside (60,90)->(120,180)
+      uint8_t *co_ctr = px_co + (180 * cow + 280) * 4;
+      uint8_t *co_in  = px_co + (180 * cow + 190) * 4;
+      uint8_t *co_bl  = px_co + (228 * cow + 188) * 4;
+      uint8_t *co_br  = px_co + (228 * cow + 372) * 4;
+      uint8_t *co_out = px_co + (180 * cow + 120) * 4;
+      CHECK(co_ctr[2] >= 250 && co_ctr[1] >= 250 && co_ctr[0] >= 250);
+      CHECK(co_in[2] >= 250 && co_in[1] >= 250 && co_in[0] >= 250);
+      CHECK(co_bl[2] >= 250 && co_bl[1] <= 5 && co_bl[0] <= 5);
+      CHECK(co_br[2] >= 250 && co_br[1] <= 5 && co_br[0] <= 5);
+      CHECK(co_out[2] >= 250 && co_out[1] <= 5 && co_out[0] <= 5);
+      free(px_co);
     }
 
     // 5K progressive blur + mixed aspect-ratio 40-frame scroll stress:
