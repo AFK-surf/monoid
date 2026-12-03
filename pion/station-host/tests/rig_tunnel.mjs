@@ -15,6 +15,7 @@ import { createServer as createNetServer } from "node:net";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 
@@ -517,6 +518,7 @@ while True:
   const adbDevId = "4444444444444444";
   const adbNetDevId = "5555555555555555";
   const serialDevId = "6666666666666666";
+  const airplayDevId = "7777777777777777";
   const dSigned = owner.signRig("device", {
     v: 1, sub: "user-lin", ws: "ws-rig-only", rig: rigId, at: nowSecs - 200, removed: false,
     device: { id: devId, name: "Pure Rig Box", kind: "tcp", target: `127.0.0.1:${echoPort}` },
@@ -532,6 +534,10 @@ while True:
   const dSerialSigned = owner.signRig("device", {
     v: 1, sub: "user-lin", ws: "ws-rig-only", rig: rigId, at: nowSecs - 200, removed: false,
     device: { id: serialDevId, name: "Serial PTY", kind: "serial", target: ptyPath, baud: 9600 },
+  });
+  const dAirplaySigned = owner.signRig("device", {
+    v: 1, sub: "user-lin", ws: "ws-rig-only", rig: rigId, at: nowSecs - 200, removed: false,
+    device: { id: airplayDevId, name: "Lab Apple TV", kind: "airplay", target: "127.0.0.1:7000" },
   });
   const gSigned = owner.signRig("grant", {
     v: 1, sub: "user-lin", ws: "ws-rig-only", rig: rigId, station: peerId, session: "s-only", chat: "CHAT/s-only",
@@ -557,6 +563,7 @@ while True:
         [adbDevId]: dAdbSigned,
         [adbNetDevId]: dAdbNetSigned,
         [serialDevId]: dSerialSigned,
+        [airplayDevId]: dAirplaySigned,
       },
     },
     scopedGrants: {
@@ -615,7 +622,11 @@ while True:
       assert.equal(r.status, 200);
       const doc = await r.json();
       assert.equal(doc.rigs.length, 1);
-      assert.equal(doc.rigs[0].devices.length, 4);
+      assert.equal(doc.rigs[0].devices.length, 5);
+      const serialDev = doc.rigs[0].devices.find((d) => d.id === serialDevId);
+      const tcpDev = doc.rigs[0].devices.find((d) => d.id === devId);
+      assert.equal(serialDev?.baud, 9600, "R5 P2-2: GET /rigs must expose signed serial baud");
+      assert.equal(tcpDev?.baud, undefined, "non-serial device omits baud");
     });
 
     // 1. `stillfail/http/1` device tunnel MUST succeed on a pure rig-only station.
@@ -669,6 +680,14 @@ while True:
     const sttyOut = execFileSync("stty", [sttyFlag, ptyPath, "-a"], { encoding: "utf8" });
     assert.match(sttyOut, /\b9600\b/, `R3 P1-2: stty must apply signed baud 9600, got: ${sttyOut}`);
     await serialStream.finish();
+
+    // R5 P2-2: `airplay` without control server returns 502 (matching Node `peer-http.ts:523`).
+    const apStream = await httpConn.openBi();
+    await apStream.write(Buffer.from(JSON.stringify({ workspace: "ws-rig-only", device: airplayDevId, session: "s-adb", tcp: true }) + "\n"));
+    await apStream.finish();
+    const apHead = await readHead(apStream);
+    await readAll(apStream, apHead.carry);
+    assert.equal(apHead.head.status, 502, "R5 P2-2: airplay unavailable must return 502");
 
     // 1c. P1-4: Short-TTL fixed grant opens cleanly, then is AUTOMATICALLY cut on expiry while `devStream` (long grant) stays alive!
     const shortStream = await httpConn.openBi();
@@ -726,6 +745,170 @@ while True:
     adbServer.close();
     decoyTcp.close();
     ptyChild.kill("SIGTERM");
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("R5 P1: legacy bare rig_grant_usage migrates only uniquely owned workspace and never pollutes same request_id in another workspace (verified with Node RigGrants)", async () => {
+  assert.ok(binary, "pass compiled host binary as argv[2]");
+
+  const root = await mkdtemp(join(tmpdir(), "n3-rig-mig-"));
+  const rigDir = join(root, "rig");
+  const rigId = execFileSync(binary, ["id", "--data", rigDir], { encoding: "utf8" }).trim();
+  const rigAddr = await freeUdpAddr();
+  await writeFile(join(rigDir, "BUILD"), "99");
+  await mkdir(join(rigDir, "homes/local"), { recursive: true });
+  await mkdir(join(rigDir, "rig"), { recursive: true });
+  await mkdir(join(rigDir, "mesh"), { recursive: true });
+  await writeFile(join(rigDir, "config.json"), JSON.stringify({ profiles: [{ id: "local", runtime: "claude", home: "homes/local" }] }));
+
+  const owner = makeOwner("user-lin");
+  const nowSecs = Math.floor(Date.now() / 1000);
+  const devHome = "8888888888888888";
+  const devJoined = "9999999999999999";
+  const peerId = "peer-mig-station";
+
+  // Pre-seed SQLite `stillfail.db` with legacy bare `request_id` rows:
+  // 1. `req-mig-owned`: uniquely owned by `ws-home` in `rig_requests` (newer `last_used_at = nowSecs - 30`).
+  // 2. `req-mig-unowned`: NO row in `rig_requests` (owner cannot be determined; newer `last_used_at = nowSecs - 20`).
+  const db = new DatabaseSync(join(rigDir, "stillfail.db"));
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS rig_requests (id TEXT PRIMARY KEY, ws TEXT NOT NULL, session TEXT NOT NULL, rig TEXT NOT NULL, owner TEXT NOT NULL, status TEXT NOT NULL, body TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS rig_grant_usage (request_id TEXT PRIMARY KEY, last_used_at INTEGER NOT NULL);
+  `);
+  const ownedUsedSecs = nowSecs - 30;
+  const unownedUsedSecs = nowSecs - 20;
+  db.prepare("INSERT INTO rig_requests (id, ws, session, rig, owner, status, body) VALUES (?, ?, ?, ?, ?, ?, ?)")
+    .run("req-mig-owned", "ws-home", "s1", rigId, "user-lin", "granted", "{}");
+  db.prepare("INSERT INTO rig_grant_usage (request_id, last_used_at) VALUES (?, ?)").run("req-mig-owned", ownedUsedSecs);
+  db.prepare("INSERT INTO rig_grant_usage (request_id, last_used_at) VALUES (?, ?)").run("req-mig-unowned", unownedUsedSecs);
+  db.close();
+
+  // Both `ws-home` and `ws-joined` have valid signed idle grants with the EXACT SAME request_ids,
+  // with distinct older snapshot `usedAt` timestamps.
+  const homeSnapSecs = nowSecs - 1800;
+  const joinedSnapSecs = nowSecs - 2400;
+  const dHome = owner.signRig("device", {
+    v: 1, sub: "user-lin", ws: "ws-home", rig: rigId, at: nowSecs - 200, removed: false,
+    device: { id: devHome, name: "Home Mig", kind: "tcp", target: "127.0.0.1:9101" },
+  });
+  const dJoined = owner.signRig("device", {
+    v: 1, sub: "user-lin", ws: "ws-joined", rig: rigId, at: nowSecs - 200, removed: false,
+    device: { id: devJoined, name: "Joined Mig", kind: "tcp", target: "127.0.0.1:9102" },
+  });
+  const makeIdleGrant = (ws, reqId, devId) => owner.signRig("grant", {
+    v: 1, sub: "user-lin", ws, rig: rigId, station: peerId, session: "s1", chat: "CHAT/s1",
+    request: reqId, title: "Mig Chat", by: "lin@example.com",
+    timeout: { kind: "idle", seconds: 3600 }, at: nowSecs - 3000, exp: nowSecs + 7200, device: devId,
+  });
+
+  await writeFile(join(rigDir, "rig/grants.json"), JSON.stringify({
+    chains: { [owner.genesis]: owner.chain },
+    devices: { "ws-home": { [devHome]: dHome }, "ws-joined": { [devJoined]: dJoined } },
+    scopedGrants: {
+      "ws-home": {
+        "req-mig-owned": { signed: makeIdleGrant("ws-home", "req-mig-owned", devHome), usedAt: homeSnapSecs * 1000 },
+        "req-mig-unowned": { signed: makeIdleGrant("ws-home", "req-mig-unowned", devHome), usedAt: homeSnapSecs * 1000 },
+      },
+      "ws-joined": {
+        "req-mig-owned": { signed: makeIdleGrant("ws-joined", "req-mig-owned", devJoined), usedAt: joinedSnapSecs * 1000 },
+        "req-mig-unowned": { signed: makeIdleGrant("ws-joined", "req-mig-unowned", devJoined), usedAt: joinedSnapSecs * 1000 },
+      },
+    },
+  }));
+
+  const rigSelf = { owner: "user-lin", owner_email: "lin@example.com", owner_name: "Lin", person: owner.genesis };
+  const peersList = [{ id: rigId, name: "mig-rig", ips: [rigAddr] }];
+  const state = {
+    workspace: "ws-home",
+    workspace_name: "Home",
+    name: "mig-rig",
+    peers: peersList,
+    relay_urls: [],
+    relay_url: "",
+    revocations: [],
+    grant_keys: null,
+    rig: rigSelf,
+    joined: [{ workspace: "ws-joined", workspace_name: "Joined", peers: peersList, rig: rigSelf }],
+  };
+
+  const httpServer = createHttpServer((_req, res) => { res.statusCode = 404; res.end(); });
+  const wss = new WebSocketServer({ server: httpServer });
+  wss.on("connection", (ws) => {
+    ws.send(JSON.stringify({ type: "state", ...state, workspaces: [] }));
+    ws.on("message", (m) => { if (String(m) === "ping") ws.send("pong"); });
+  });
+  httpServer.listen(0, "127.0.0.1");
+  await once(httpServer, "listening");
+  const origin = "http://127.0.0.1:" + httpServer.address().port;
+  await writeFile(join(rigDir, "mesh/cloud.json"), JSON.stringify({ origin, station: rigId, ...state }));
+
+  const child = spawn(binary, ["run", "--data", rigDir, "--app", rigDir], {
+    env: {
+      ...process.env,
+      STILLFAIL_LOCAL_ADMIN: "1",
+      STILLFAIL_NO_DISCOVERY: "1",
+      STILLFAIL_MESH_BIND_ADDR: rigAddr,
+    },
+    stdio: ["ignore", "ignore", "inherit"],
+  });
+  const ended = once(child, "exit");
+
+  try {
+    const mcpPort = await until(async () => JSON.parse(await readFile(join(rigDir, "run/mcp.json"), "utf8")).port);
+    await until(async () => {
+      const h = await (await fetch(`http://127.0.0.1:${mcpPort}/rigs?workspace=ws-home`)).json();
+      const j = await (await fetch(`http://127.0.0.1:${mcpPort}/rigs?workspace=ws-joined`)).json();
+      assert.equal(h.rigs.length, 1);
+      assert.equal(j.rigs.length, 1);
+      assert.equal(h.rigs[0].grants.length, 2);
+      assert.equal(j.rigs[0].grants.length, 2);
+    });
+
+    const homeDoc = await (await fetch(`http://127.0.0.1:${mcpPort}/rigs?workspace=ws-home`)).json();
+    const joinedDoc = await (await fetch(`http://127.0.0.1:${mcpPort}/rigs?workspace=ws-joined`)).json();
+    const byReq = (grants) => Object.fromEntries(grants.map((g) => [g.request, g.until]));
+    const homeUntil = byReq(homeDoc.rigs[0].grants);
+    const joinedUntil = byReq(joinedDoc.rigs[0].grants);
+
+    // 1. Uniquely owned `req-mig-owned` -> `ws-home` keeps migrated SQLite renewal; `ws-joined` is untouched!
+    assert.equal(homeUntil["req-mig-owned"], ownedUsedSecs + 3600, "ws-home must keep uniquely-owned migrated renewal");
+    assert.equal(joinedUntil["req-mig-owned"], joinedSnapSecs + 3600, "ws-joined must NOT be polluted by ws-home bare row");
+    // 2. Unowned `req-mig-unowned` -> NEITHER workspace uses bare row; both keep their own snapshot `usedAt`!
+    assert.equal(homeUntil["req-mig-unowned"], homeSnapSecs + 3600, "ws-home must keep snapshot usedAt for unowned bare row");
+    assert.equal(joinedUntil["req-mig-unowned"], joinedSnapSecs + 3600, "ws-joined must keep snapshot usedAt for unowned bare row");
+
+    // 3. Stop Pion and verify production Node `RigGrants.view` reads back exact same `until` for both workspaces!
+    child.kill("SIGTERM");
+    assert.deepEqual(await ended, [0, null]);
+
+    const wsHomeSelf = { id: rigId, workspace: "ws-home", owner: "user-lin", person: owner.genesis };
+    const wsJoinedSelf = { id: rigId, workspace: "ws-joined", owner: "user-lin", person: owner.genesis };
+    const nodeGrants = new RigGrants({
+      path: join(rigDir, "rig/grants.json"),
+      selfFor: (ws) => (ws === "ws-home" ? wsHomeSelf : ws === "ws-joined" ? wsJoinedSelf : null),
+      workspaces: () => [wsHomeSelf, wsJoinedSelf],
+      busy: () => false,
+      stop: () => {},
+      running: () => [],
+      ended: () => {},
+      changed: () => {},
+    });
+    const nh = byReq(nodeGrants.view("ws-home").grants);
+    const nj = byReq(nodeGrants.view("ws-joined").grants);
+    assert.equal(nh["req-mig-owned"], ownedUsedSecs + 3600, "Node RigGrants ws-home owned until");
+    assert.equal(nj["req-mig-owned"], joinedSnapSecs + 3600, "Node RigGrants ws-joined owned until untouched");
+    assert.equal(nh["req-mig-unowned"], homeSnapSecs + 3600, "Node RigGrants ws-home unowned until");
+    assert.equal(nj["req-mig-unowned"], joinedSnapSecs + 3600, "Node RigGrants ws-joined unowned until");
+    nodeGrants.close();
+  } finally {
+    if (child.exitCode === null && child.signalCode === null) {
+      child.kill("SIGTERM");
+      await ended;
+    }
+    for (const c of wss.clients) c.terminate();
+    wss.close();
+    httpServer.close();
     await rm(root, { recursive: true, force: true });
   }
 });

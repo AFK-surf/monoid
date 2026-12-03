@@ -27,8 +27,6 @@ pub struct RigState {
   pub mut mode : rig_proto::StationMode
   pub mut rev : Int64
   pub devices : Map[String, rig_proto::RigDeviceSpec]
-  // Optional baud rate for `kind == "serial"` devices (defaults to 115200 when absent/non-positive).
-  pub device_bauds : Map[String, Int]
   // Programmatically attached devices (kept separate from `rig/grants.json` snapshots so snapshot reloads never leak stale devices).
   pub runtime_devices : Map[String, rig_proto::RigDeviceSpec]
   // Monotonic per-device spec version incremented on every `attach_device` (`spec.target` updates).
@@ -60,7 +58,6 @@ pub fn RigState::new(
     mode: mode,
     rev: 1L,
     devices: Map::new(),
-    device_bauds: Map::new(),
     runtime_devices: Map::new(),
     device_versions: Map::new(),
     verified_grants: Map::new(),
@@ -309,11 +306,11 @@ pub fn rig_check_device_access(
   if !for_dial {
     return Ok(("", 0, dver, matched_req))
   }
-  let sbaud = rig.device_bauds.get(device_id).unwrap_or(115200)
+  let sbaud = dev.baud.unwrap_or(115200)
   let (dhost, dport) = match parse_rig_target(dev.kind, dev.target, adb_port=adb_port, serial_baud=sbaud) {
     Ok(pair) => pair
     Err(e) => {
-      let st = if dev.kind == "airplay" || dev.kind == "android_tv" { 503 } else { 400 }
+      let st = if dev.kind == "airplay" || dev.kind == "android_tv" { 502 } else { 400 }
       return Err(RigTunnelError::{ status: st, message: e })
     }
   }

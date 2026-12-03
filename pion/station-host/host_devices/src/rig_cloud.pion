@@ -279,13 +279,12 @@ fn apply_rig_grants_json_for_rig(
         if auth_keys.length() == 0 {
           return Err("cannot verify signed device " + dev_id + " without verified personal lock chain")
         }
-        let (spec, removed, baud) = verify_signed_rig_device(dv, rebuilt.workspace, rebuilt.rig_id, rebuilt.owner, auth_keys)?
+        let (spec, removed) = verify_signed_rig_device(dv, rebuilt.workspace, rebuilt.rig_id, rebuilt.owner, auth_keys)?
         if spec.id != dev_id {
           return Err("signed device id mismatch for " + dev_id)
         }
         if !removed {
           rebuilt.devices.set(spec.id, spec)
-          rebuilt.device_bauds.set(spec.id, baud)
         }
       }
     }
