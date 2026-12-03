@@ -1,0 +1,451 @@
+// What the vault keeps on the device beside the TypeScript core, read so that neither core loses the other's: the
+// host storage records of `client/core-ts/src/views/vault.ts` (`vault-pending-rec-cert-*`: `VaultRecoveryState`;
+// `vault-box-at-*`: a box certificate's `at` watermark; `vault-prereg-at-*`) and the workspace's `vault` record
+// (`Held`, kept as `workspace_pref(ws, "vault")`) and a vault's `vaultItems` record. Read fail-closed: nothing kept is
+// none, and a record that is there but cannot be read (not JSON, not the shape written, a version not known) is an
+// error that names it, never none, so nothing is written over it and no key is made anew in its place. Where the
+// TypeScript core reads such a record as none (`parseVaultRecoveryState`, `readPreRegLastAt`), this core refuses it.
+// A `Held` field this core does not know is kept as it is and written back with the rest.
+
+import "form"
+
+/// A record kept that cannot be read: its key and why.
+#derive(Eq)
+pub struct VaultDiskError {
+  key : String
+  why : String
+}
+
+pub fn VaultDiskError::to_string(self : VaultDiskError) -> String {
+  "vault_disk_unreadable: " + self.key + ": " + self.why
+}
+
+fn disk_err[T](key : String, why : String) -> Result[T, VaultDiskError] {
+  Err(VaultDiskError::{ key, why })
+}
+
+/// `vault-pending-rec-cert-<hex sub>-<hex ws>` (`pendingRecoveryCertAs`).
+pub fn pending_recovery_cert_key(sub : String, ws : String) -> String {
+  "vault-pending-rec-cert-" + hex_utf8(sub) + "-" + hex_utf8(ws)
+}
+
+/// `vault-box-at-<hex ws>-<hex device>[-<hex sub>]` (`lastBoxAtAs`).
+pub fn box_at_key(ws : String, device : String, sub : String) -> String {
+  let base = "vault-box-at-" + hex_utf8(ws) + "-" + hex_utf8(device)
+  if sub == "" { base } else { base + "-" + hex_utf8(sub) }
+}
+
+/// `vault-prereg-at-<hex sub>` (`preRegAtKey`).
+pub fn prereg_at_key(sub : String) -> String {
+  "vault-prereg-at-" + hex_utf8(sub)
+}
+
+fn parse_kept(key : String, raw : Bytes) -> Result[form::Json, VaultDiskError] {
+  match form::parse_json(utf8_text(raw)) {
+    Ok(j) => Ok(j)
+    Err(e) => disk_err(key, "not JSON (" + e + ")")
+  }
+}
+
+/// A person's vault recovery keys on this device (`VaultRecoveryState`): which recovery key each vault made or
+/// reconciled here is sealed to, and those whose certificate is not yet confirmed kept by a station.
+#derive(Eq)
+pub struct VaultRecoveryState {
+  ws : String
+  by_vault : Array[(String, String)]
+  pending : Array[(String, String)]
+}
+
+/// The recovery state kept for `(sub, ws)` (`readVaultRecoveryStateStrict`): none where nothing is kept; the shape
+/// written (`{v: 1, ws, byVault, pending}`) or the one before it (`{vaultId, recoveryPub}`); anything else refused.
+pub fn recovery_state_of(sub : String, ws : String, raw : Option[Bytes]) -> Result[Option[VaultRecoveryState], VaultDiskError] {
+  let key = pending_recovery_cert_key(sub, ws)
+  let bytes = match raw {
+    None => return Ok(None)
+    Some(b) => b
+  }
+  let j = match parse_kept(key, bytes) {
+    Ok(j) => j
+    Err(e) => return Err(e)
+  }
+  if !is_obj(j) {
+    return disk_err(key, "not an object")
+  }
+  match form::json_field(Some(j), "v") {
+    Some(form::Json::Num(d)) => if d != 1.0 { return disk_err(key, "a version not known") }
+    Some(_) => return disk_err(key, "a version not known")
+    None => return disk_err(key, "no version")
+  }
+  if field_str(j, "ws") != Some(ws) {
+    return disk_err(key, "another workspace's")
+  }
+  match (form::json_field(Some(j), "byVault"), form::json_field(Some(j), "pending")) {
+    (Some(form::Json::Obj(bv)), Some(form::Json::Arr(pend))) => {
+      let by_vault : Array[(String, String)] = []
+      for i in 0..<bv.length() {
+        match bv[i].1 {
+          form::Json::Str(p) => by_vault.push((bv[i].0, p))
+          _ => return disk_err(key, "a vault's recovery key is not text")
+        }
+      }
+      let pending : Array[(String, String)] = []
+      for i in 0..<pend.length() {
+        match (field_str(pend[i], "vaultId"), field_str(pend[i], "recoveryPub")) {
+          (Some(v), Some(p)) => pending.push((v, p))
+          _ => return disk_err(key, "a pending recovery certificate is not {vaultId, recoveryPub}")
+        }
+      }
+      Ok(Some(VaultRecoveryState::{ ws, by_vault, pending }))
+    }
+    _ =>
+    match (field_str(j, "vaultId"), field_str(j, "recoveryPub")) {
+      (Some(v), Some(p)) => Ok(Some(VaultRecoveryState::{ ws, by_vault: [(v, p)], pending: [(v, p)] }))
+      _ => disk_err(key, "neither {byVault, pending} nor {vaultId, recoveryPub}")
+    }
+  }
+}
+
+/// The recovery state as the TypeScript core writes it (`JSON.stringify({v: 1, ws, byVault, pending})`).
+pub fn recovery_state_text(s : VaultRecoveryState) -> String {
+  let bv : Array[(String, form::Json)] = []
+  for i in 0..<s.by_vault.length() {
+    bv.push((s.by_vault[i].0, form::Json::Str(s.by_vault[i].1)))
+  }
+  let pend : Array[form::Json] = []
+  for i in 0..<s.pending.length() {
+    pend.push(
+      form::Json::Obj([("vaultId", form::Json::Str(s.pending[i].0)), ("recoveryPub", form::Json::Str(s.pending[i].1))]),
+    )
+  }
+  form::json_stringify(
+    form::Json::Obj([
+      ("v", form::Json::Num(1.0)),
+      ("ws", form::Json::Str(s.ws)),
+      ("byVault", form::Json::Obj(bv)),
+      ("pending", form::Json::Arr(pend)),
+    ]),
+  )
+}
+
+/// A whole number written as its decimal digits, below `Number.MAX_SAFE_INTEGER`.
+fn watermark_of(key : String, raw : Option[Bytes]) -> Result[Int64, VaultDiskError] {
+  let bytes = match raw {
+    None => return Ok(-1L)
+    Some(b) => b
+  }
+  // (its text trimmed as JavaScript's `trim` does, then `/^\d+$/`)
+  let units = form::utf16_units(utf8_text(bytes))
+  let mut a = 0
+  let mut b = units.length()
+  while a < b && js_space(units[a]) {
+    a += 1
+  }
+  while b > a && js_space(units[b - 1]) {
+    b -= 1
+  }
+  if a == b {
+    return disk_err(key, "corrupt watermark")
+  }
+  let mut n = 0L
+  for i in a..<b {
+    let c = units[i]
+    if c < 48 || c > 57 || n > 900719925474099L {
+      return disk_err(key, "corrupt watermark")
+    }
+    n = n * 10L + (c - 48).to_int64()
+  }
+  if n >= 9007199254740991L {
+    return disk_err(key, "corrupt watermark")
+  }
+  Ok(n)
+}
+
+/// A box certificate's highest `at` kept for `(ws, device, sub)` (`allocateBoxCertAt`'s `readWm`): -1 for none kept,
+/// refused where it is not a whole number below `Number.MAX_SAFE_INTEGER`.
+pub fn box_at_of(ws : String, device : String, sub : String, raw : Option[Bytes]) -> Result[Int64, VaultDiskError] {
+  watermark_of(box_at_key(ws, device, sub), raw)
+}
+
+/// The latest `at` a pre-registration was published with (`readPreRegLastAt`): 0 for none kept; refused (where the
+/// TypeScript core reads 0) where it is not a whole number.
+pub fn prereg_at_of(sub : String, raw : Option[Bytes]) -> Result[Int64, VaultDiskError] {
+  match watermark_of(prereg_at_key(sub), raw) {
+    Ok(n) => Ok(if n < 0L { 0L } else { n })
+    Err(e) => Err(e)
+  }
+}
+
+/// A watermark as it is written (`String(n)`).
+pub fn watermark_text(n : Int64) -> String {
+  n.to_string()
+}
+
+/// The next `at` a box certificate is signed with (`allocateBoxCertAt`): above what is known before, what this run
+/// signed (-1: none) and what is kept (-1: none), and `now_s` where that is higher; refused near the safe limit.
+pub fn next_box_at(known_prev_at : Int64, signed_here : Int64, kept : Int64, now_s : Int64) -> Result[Int64, String] {
+  let mut prev = known_prev_at
+  if signed_here > prev {
+    prev = signed_here
+  }
+  if kept > prev {
+    prev = kept
+  }
+  if prev >= 9007199254740990L {
+    return Err("invalid: box cert watermark overflow")
+  }
+  let at = if now_s > prev + 1L { now_s } else { prev + 1L }
+  if at >= 9007199254740991L {
+    return Err("invalid: box cert watermark overflow")
+  }
+  Ok(at)
+}
+
+/// A workspace's `vault` record as kept (`Held`): its fields in order, each of the shape written.
+pub struct VaultHeld {
+  fields : Array[(String, form::Json)]
+}
+
+fn obj_of_objs(j : form::Json) -> Bool {
+  match j {
+    form::Json::Obj(fs) => {
+      for i in 0..<fs.length() {
+        if !is_obj(fs[i].1) {
+          return false
+        }
+      }
+      true
+    }
+    _ => false
+  }
+}
+
+fn obj_of_strs(j : form::Json) -> Bool {
+  match j {
+    form::Json::Obj(fs) => {
+      for i in 0..<fs.length() {
+        match fs[i].1 {
+          form::Json::Str(_) => ()
+          _ => return false
+        }
+      }
+      true
+    }
+    _ => false
+  }
+}
+
+fn obj_of_nums(j : form::Json) -> Bool {
+  match j {
+    form::Json::Obj(fs) => {
+      for i in 0..<fs.length() {
+        match fs[i].1 {
+          form::Json::Num(_) => ()
+          _ => return false
+        }
+      }
+      true
+    }
+    _ => false
+  }
+}
+
+fn obj_of_bools(j : form::Json) -> Bool {
+  match j {
+    form::Json::Obj(fs) => {
+      for i in 0..<fs.length() {
+        match fs[i].1 {
+          form::Json::Bool(_) => ()
+          _ => return false
+        }
+      }
+      true
+    }
+    _ => false
+  }
+}
+
+fn arr_of_strs(j : form::Json) -> Bool {
+  match j {
+    form::Json::Arr(xs) => {
+      for i in 0..<xs.length() {
+        match xs[i] {
+          form::Json::Str(_) => ()
+          _ => return false
+        }
+      }
+      true
+    }
+    _ => false
+  }
+}
+
+fn arr_of_objs(j : form::Json) -> Bool {
+  match j {
+    form::Json::Arr(xs) => {
+      for i in 0..<xs.length() {
+        if !is_obj(xs[i]) {
+          return false
+        }
+      }
+      true
+    }
+    _ => false
+  }
+}
+
+/// An object whose every value is an object whose every value is an object (`vaultId -> epoch -> Vault`).
+fn obj_of_obj_of_objs(j : form::Json) -> Bool {
+  match j {
+    form::Json::Obj(fs) => {
+      for i in 0..<fs.length() {
+        if !obj_of_objs(fs[i].1) {
+          return false
+        }
+      }
+      true
+    }
+    _ => false
+  }
+}
+
+fn obj_of_arrs(j : form::Json, each : (form::Json) -> Bool) -> Bool {
+  match j {
+    form::Json::Obj(fs) => {
+      for i in 0..<fs.length() {
+        if !each(fs[i].1) {
+          return false
+        }
+      }
+      true
+    }
+    _ => false
+  }
+}
+
+fn pending_person_recovery_ok(j : form::Json) -> Bool {
+  match j {
+    form::Json::Arr(xs) => {
+      for i in 0..<xs.length() {
+        if !exact_keys(xs[i], ["wsTag", "root", "pub", "sig"]) {
+          return false
+        }
+        for k in ["wsTag", "root", "pub", "sig"] {
+          if field_str(xs[i], k).is_none() {
+            return false
+          }
+        }
+      }
+      true
+    }
+    _ => false
+  }
+}
+
+/// Whether `v`, the value of the `Held` field `key`, is of the shape written; a field not known is taken as it is.
+fn held_field_ok(key : String, v : form::Json) -> Bool {
+  match key {
+    "vaults" | "boxes" | "requests" | "on" | "plain" | "later" | "discoverable" => obj_of_objs(v)
+    "at" | "asked" | "refused" | "memberRoles" => obj_of_strs(v)
+    "keeps" | "plainOn" => arr_of_strs(v)
+    "hidden" => obj_of_nums(v)
+    "incompleteReanchor" => obj_of_bools(v)
+    "uses" | "crossUses" => obj_of_arrs(v, arr_of_objs)
+    "memberChains" | "ownStationChains" => obj_of_arrs(v, arr_of_objs)
+    "before" | "reanchorBefore" | "extraBoxes" | "asks" | "joins" | "joinDismisses" => obj_of_obj_of_objs(v)
+    "unrecoverableReanchor" => obj_of_arrs(v, obj_of_nums)
+    "extraAsks" => obj_of_arrs(v, obj_of_obj_of_objs)
+    "pendingPersonRecovery" => pending_person_recovery_ok(v)
+    "plainLasts" => is_obj(v)
+    _ => true
+  }
+}
+
+/// A workspace's `vault` record (`held`): none kept is an empty one; one kept must be an object whose every known
+/// field is of the shape written, else it is refused whole (`vault_disk_unreadable`), never read as empty.
+pub fn held_of(ws : String, raw : Option[String]) -> Result[VaultHeld, VaultDiskError] {
+  let key = "vault:" + ws
+  let text = match raw {
+    None => return Ok(VaultHeld::{ fields: [] })
+    Some(t) => t
+  }
+  let j = match form::parse_json(text) {
+    Ok(j) => j
+    Err(e) => return disk_err(key, "not JSON (" + e + ")")
+  }
+  let fs = match j {
+    form::Json::Obj(fs) => fs
+    form::Json::Null => return Ok(VaultHeld::{ fields: [] })
+    _ => return disk_err(key, "not an object")
+  }
+  for i in 0..<fs.length() {
+    if !held_field_ok(fs[i].0, fs[i].1) {
+      return disk_err(key, "its " + fs[i].0 + " is not of the shape written")
+    }
+  }
+  Ok(VaultHeld::{ fields: fs })
+}
+
+/// A field of the record; none where it has none.
+pub fn VaultHeld::get(self : VaultHeld, field : String) -> Option[form::Json] {
+  form::json_obj_get(self.fields, field)
+}
+
+/// The record with `field` set (a copy; the record read stays as it was).
+pub fn VaultHeld::with(self : VaultHeld, field : String, v : form::Json) -> VaultHeld {
+  let fs : Array[(String, form::Json)] = []
+  for i in 0..<self.fields.length() {
+    fs.push(self.fields[i])
+  }
+  form::json_obj_set(fs, field, v)
+  VaultHeld::{ fields: fs }
+}
+
+/// The record as it is written, every field it was read with kept.
+pub fn VaultHeld::text(self : VaultHeld) -> String {
+  form::json_stringify(form::Json::Obj(self.fields))
+}
+
+/// The public 24-word attestations waiting to be pinned on `person:<sub>` (`pendingPersonRecovery`):
+/// `(wsTag, root, pub, sig)`.
+pub fn VaultHeld::pending_person_recovery(self : VaultHeld) -> Array[(String, String, String, String)] {
+  let out : Array[(String, String, String, String)] = []
+  match self.get("pendingPersonRecovery") {
+    Some(form::Json::Arr(xs)) => {
+      for i in 0..<xs.length() {
+        match (field_str(xs[i], "wsTag"), field_str(xs[i], "root"), field_str(xs[i], "pub"), field_str(xs[i], "sig")) {
+          (Some(t), Some(r), Some(p), Some(s)) => out.push((t, r, p, s))
+          _ => ()
+        }
+      }
+    }
+    _ => ()
+  }
+  out
+}
+
+/// The verified pre-replace versions of `vault_id` kept for re-anchoring (`reanchorBefore[vault]`), by epoch.
+pub fn VaultHeld::reanchor_before(self : VaultHeld, vault_id : String) -> Array[(String, form::Json)] {
+  match self.get("reanchorBefore") {
+    Some(r) =>
+    match form::json_field(Some(r), vault_id) {
+      Some(form::Json::Obj(eps)) => eps
+      _ => []
+    }
+    None => []
+  }
+}
+
+/// A vault's items as kept (`vaultItems` `<ws>/<vault>`): none kept is none; one kept must be an object of objects.
+pub fn items_of(ws : String, vault_id : String, raw : Option[String]) -> Result[Array[(String, form::Json)], VaultDiskError] {
+  let key = "vaultItems:" + ws + "/" + vault_id
+  let text = match raw {
+    None => return Ok([])
+    Some(t) => t
+  }
+  match form::parse_json(text) {
+    Ok(form::Json::Null) => Ok([])
+    Ok(form::Json::Obj(fs)) => if obj_of_objs(form::Json::Obj(fs)) { Ok(fs) } else { disk_err(key, "an item is not an object") }
+    Ok(_) => disk_err(key, "not an object")
+    Err(e) => disk_err(key, "not JSON (" + e + ")")
+  }
+}
