@@ -869,6 +869,84 @@ test("hub stall recovery does not re-run a real tool that completed within 5s of
   }
 });
 
+test("hub stall recovery keeps the user line in the new transcript when session/load is refused for a missing CLI db", async () => {
+  const { Hub } = await import("../src/sessions/hub.ts");
+  const { InternalChat } = await import("../src/sessions/internal.ts");
+  const { FakeChat, message, settle: hubSettle } = await import("./hub-fakes.ts");
+  const hubDir = mkdtempSync(join(data, "hub-stall-fresh-"));
+  const dump = join(hubDir, "dump");
+  const home = join(hubDir, "homes", "ag");
+  mkdirSync(home, { recursive: true });
+  const raw = {
+    askToName: false,
+    profiles: [
+      {
+        id: "ag",
+        runtime: "agy",
+        home,
+        access: { kind: "api-provider", provider: "google", key: "gemini-key" },
+        env: { PATH: fake, FAKE_DUMP: dump },
+      },
+    ],
+    connects: [{ id: "cl", bind: { runtime: "agy" } }],
+  };
+  const cfg = hubConfig(raw, hubDir);
+  const store = Store.open(join(hubDir, "stillfail.db"));
+  const chat = new FakeChat("UBOT");
+  const time = testClock();
+  const driver = new AgyDriver({ data: hubDir, clock: time.clock });
+  let openedSessions = 0;
+  let closedSessions = 0;
+  const open = driver.open.bind(driver);
+  driver.open = async (options, events) => {
+    const s = await open(options, (event) => {
+      if (event.type === "closed") closedSessions++;
+      events(event);
+    });
+    openedSessions++;
+    return s;
+  };
+  const hub = new Hub({ config: () => cfg, store, chats: (id) => (id === "cl" ? chat : undefined), drivers: [driver], mcpUrl: "http://127.0.0.1:1/mcp", internal: new InternalChat() });
+  hub.skillsLinker = async () => "";
+  try {
+    cfg.maxNudges = 0;
+    const safeRpc = () => {
+      try { return rpc(dump); } catch { return []; }
+    };
+    const opens = () => safeRpc().filter((m) => m.method === "initialize").length;
+    const prompts = () => safeRpc().filter((m) => m.method === "session/prompt").map((m) => m.params.prompt[0].text as string);
+
+    writeFileSync(dump + ".deaf-silent-times", "1");
+    await hub.accept("cl", message({ text: "fresh-reopen-keeps-user" }));
+    await until(() => opens() === 1 && prompts().length === 1);
+    await settle(20);
+    const sid1 = store.listSessions()[0]!.runtimeSessionId!;
+    assert.ok(sid1);
+    // Remove the CLI store db so agy.ts refuses session/load and the actor falls back to a fresh session/new.
+    rmSync(join(agyConversations(home), `${sid1}.db`), { force: true });
+
+    await time.adjust(AGY_STALL_MS);
+    await until(() => opens() === 2 && prompts().length === 2 && !store.listSessions()[0]!.running);
+    await hubSettle();
+    const sid2 = store.listSessions()[0]!.runtimeSessionId!;
+    assert.notEqual(sid2, sid1, "refused session/load opens a fresh conversation");
+    assert.equal(safeRpc().filter((m) => m.method === "session/load").length, 0, "no session/load attempted when CLI db is absent");
+    assert.equal(safeRpc().filter((m) => m.method === "session/new").length, 2, "reopen used session/new");
+    assert.ok(prompts()[1]!.includes("fresh-reopen-keeps-user"), "fresh reopen resends original prompt");
+    const entries = readFileSync(transcriptPath("agy", home, sid2)!, "utf8").trim().split("\n").map((l) => JSON.parse(l));
+    assert.equal(
+      entries.filter((e) => e.type === "user" && String(e.text).includes("fresh-reopen-keeps-user")).length,
+      1,
+      "fresh conversation transcript keeps the person's user line even though actor passed resend: true",
+    );
+  } finally {
+    await hub.shutdown();
+    await driver.shutdown();
+    await until(() => closedSessions >= openedSessions);
+    store.close();
+  }
+});
+
 test("a borrowed Google account: a process opens on a sign-in lent anew once the one it has runs out soon, and goes on with one that lasts", async () => {
   const { options } = setup();
   const profile = { ...options.profile, access: { kind: "subscription" }, share: { borrowed: true, host: "h", id: "sh" } };

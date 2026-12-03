@@ -478,7 +478,10 @@ export abstract class AcpSession extends OwnProcessSession<AcpTurn> {
     this.#pendingPrompt = text;
     this.turn.busy = true;
     this.turn.owner = owner;
-    this.proc.say("acpPrompt", options?.resend ? { owner, resend: true } : { owner, ...(this.transcript !== null ? { text } : {}) });
+    // Only suppress the kept `user` line when this reopen actually went through `session/load` onto the same
+    // transcript; if `session/load` was refused and a fresh conversation opened via `session/new`, keep it.
+    const resend = options?.resend === true && this.#resumed;
+    this.proc.say("acpPrompt", resend ? { owner, resend: true } : { owner, ...(this.transcript !== null ? { text } : {}) });
     this.proc.write(rpc(owner, "session/prompt", { sessionId: this.sessionId, prompt: [{ type: "text", text: this.promptText(text) }] }));
     this.#stalled = false;
     this.#calls.clear();
