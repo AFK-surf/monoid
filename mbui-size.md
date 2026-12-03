@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [b2418cd8d](https://github.com/AFK-surf/monoid/commit/b2418cd8df36278b22722a871ee6e7862e04988c) feat(pion-core): vault set-up and recovery words,  | 0 | 0 | 0 | 32.03 |  | 30.84 | 59.21 | 125.91 | 131.65 |
 | [4c6babb2c](https://github.com/AFK-surf/monoid/commit/4c6babb2c040c42cd247a0f1fda3f5f5ab713b3b) fix(pion/station-host): preserve pending ways and  | 0 | 0 | 0 | 32.03 |  | 30.84 | 59.21 | 125.91 | 131.65 |
 | [f93c265ed](https://github.com/AFK-surf/monoid/commit/f93c265eddf1d526f3866f38a9c4a4ca8ed4bf8d) fix(station): pack no transcripts in the export wh | 0 | 0 | 0 | 32.03 |  | 30.84 | 59.21 | 125.91 | 131.65 |
 | [17dcd09a6](https://github.com/AFK-surf/monoid/commit/17dcd09a60021807890827a794ef32b0ba28cd20) fix(pion/station-host): fix ways_relays CloudRoste | 0 | 0 | 0 | 31.99 |  | 30.84 | 59.21 | 125.93 | 123.06 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [a08998ffb](https://github.com/AFK-surf/monoid/commit/a08998ffbd4a940ba3696c9ae69eb10f266e49bd) fix(station): tighten agy silent stall timeout and | 0 | 0 | 0 | 31.96 |  | 36.13 | 73.18 | 124.85 | 117.01 |
 | [9fefd94a8](https://github.com/AFK-surf/monoid/commit/9fefd94a83b5ea5590be36ebed1e66c7cd3fc436) fix(station,core,mbui): send a login's local start | 0 | 0 | 0 | 31.96 |  | 36.13 | 73.18 | 124.85 | 117.01 |
 | [d23972a16](https://github.com/AFK-surf/monoid/commit/d23972a164d9ddcfbc9c9b5d2ed964ebc1d6d253) fix(sfstorybook): fix remaining 3 upstream red sto | 0 | 0 | 0 | 31.96 |  | 36.13 | 73.18 | 124.85 | 117.01 |
-| [c27248cf9](https://github.com/AFK-surf/monoid/commit/c27248cf9abf738cd9cb88b06a43ec67be395c17) feat(pion-core): chat pages, station cards, job lo | 0 | 0 | 0 | 31.96 |  | 36.13 | 73.18 | 124.85 | 117.01 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [b2418cd8d](https://github.com/AFK-surf/monoid/commit/b2418cd8df36278b22722a871ee6e7862e04988c) feat(pion-core): vault set-up and recovery words,  | 0.63 | 0.82 | 3.17 | 4.17 | 7.78 | 2.35 | 6.56 | 58.85 |
 | [4c6babb2c](https://github.com/AFK-surf/monoid/commit/4c6babb2c040c42cd247a0f1fda3f5f5ab713b3b) fix(pion/station-host): preserve pending ways and  | 0.63 | 0.82 | 3.17 | 4.17 | 7.78 | 2.35 | 6.56 | 58.82 |
 | [f93c265ed](https://github.com/AFK-surf/monoid/commit/f93c265eddf1d526f3866f38a9c4a4ca8ed4bf8d) fix(station): pack no transcripts in the export wh | 0.63 | 0.82 | 3.17 | 4.17 | 7.78 | 2.35 | 6.56 | 59.15 |
 | [17dcd09a6](https://github.com/AFK-surf/monoid/commit/17dcd09a60021807890827a794ef32b0ba28cd20) fix(pion/station-host): fix ways_relays CloudRoste | 0.63 | 0.82 | 3.17 | 4.17 | 7.78 | 2.35 | 6.56 | 59.13 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [a08998ffb](https://github.com/AFK-surf/monoid/commit/a08998ffbd4a940ba3696c9ae69eb10f266e49bd) fix(station): tighten agy silent stall timeout and | 0.62 | 0.82 | 3.16 | 4.16 | 7.73 | 2.34 | 6.53 | 59.13 |
 | [9fefd94a8](https://github.com/AFK-surf/monoid/commit/9fefd94a83b5ea5590be36ebed1e66c7cd3fc436) fix(station,core,mbui): send a login's local start | 0.62 | 0.82 | 3.16 | 4.16 | 7.73 | 2.34 | 6.53 | 58.87 |
 | [d23972a16](https://github.com/AFK-surf/monoid/commit/d23972a164d9ddcfbc9c9b5d2ed964ebc1d6d253) fix(sfstorybook): fix remaining 3 upstream red sto | 0.62 | 0.82 | 3.16 | 4.16 | 7.73 | 2.34 | 6.53 | 59.49 |
-| [c27248cf9](https://github.com/AFK-surf/monoid/commit/c27248cf9abf738cd9cb88b06a43ec67be395c17) feat(pion-core): chat pages, station cards, job lo | 0.62 | 0.82 | 3.16 | 4.16 | 7.73 | 2.34 | 6.53 | 59.13 |
