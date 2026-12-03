@@ -935,7 +935,7 @@ test "1Password manual pick enforces exact origin with TOTP and --otp, and abort
   t4.click(Button, label="确认填入")
   t4.run_for(@ui.move_most_ms)
   assert_eq(calls4.filter(fn(c) { c.0 == "signin.fill" }).length(), 0)
-  assert_true(card_has(t4, "other-account"))
+  assert_true(t4.find("other-account") is Some(_))
   assert_true(t4.find("确认填入") is Some(_))
   // Confirming the updated account sends it
   t4.click(Button, label="确认填入")
