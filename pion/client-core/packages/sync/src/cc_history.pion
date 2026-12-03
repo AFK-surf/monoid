@@ -75,6 +75,15 @@ pub struct HistoryLink {
   mut lists_turn : Int
   // batches put on the lane not running yet
   mut queued : Int
+  // the rest of the sweep not looked for yet: its workspace out of view as the sweep was prepared (`idleHistoryOwed`)
+  mut rest_owed : Bool
+  // the sweep whose first is all asked: from then on its rest may go while in view (`historyFirstDone`)
+  mut first_done : Int
+  // batches of the rest put on the lane not running yet (`scheduler.queued(… history-idle)`)
+  mut idle_queued : Int
+  // a batch of the rest under way, cut as its workspace goes out of view (`idleLeft`)
+  mut idle_cut : Option[() -> Unit]
+  mut idle_turn : Int
 }
 
 fn HistoryLink::new() -> HistoryLink {
@@ -90,6 +99,11 @@ fn HistoryLink::new() -> HistoryLink {
     lists_came: false,
     lists_turn: 0,
     queued: 0,
+    rest_owed: false,
+    first_done: 0,
+    idle_queued: 0,
+    idle_cut: None,
+    idle_turn: 0,
   }
 }
 
@@ -101,10 +115,14 @@ pub struct HistoryState {
   station_epochs : Map[String, Int64]
   // what was asked of the stations this run, in order (for the tests: `ClientCore::history_asked_log`)
   asked_log : Array[String]
+  // the workspace the page says it shows (`client.focus`'s `workspace`, else its chat's), none while it says none
+  // (`attend.ts` `currentWorkspaces`): the page's, kept across accounts
+  mut focus_ws : Option[String]
+  mut focus_chat_ws : Option[String]
 }
 
 pub fn HistoryState::new() -> HistoryState {
-  HistoryState::{ links: Map::new(), epoch: 0L, station_epochs: Map::new(), asked_log: [] }
+  HistoryState::{ links: Map::new(), epoch: 0L, station_epochs: Map::new(), asked_log: [], focus_ws: None, focus_chat_ws: None }
 }
 
 pub fn HistoryState::clear(self : HistoryState) -> Unit {
@@ -319,6 +337,15 @@ pub fn ClientCore::history_stream_opened(self : ClientCore, st : String) -> Unit
   link.lists_left = 2
   link.lists_came = false
   let f = self.history_fence(st, link.sweep)
+  // (which reading afresh of the station these lists are of: where the device is in its events is written down again
+  // once they are read, `station_events_heard.pion`)
+  let heard_epoch = match self.station_events(st) { Some(ev) => ev.heard_epoch(); None => 0 }
+  let heard = fn(list : String, ok : Bool) -> Unit {
+    match self.station_events(st) {
+      Some(ev) => if self.history_stands(st, f) { ev.heard_list_read(list, heard_epoch, ok) }
+      None => ()
+    }
+  }
   let listed = fn(ok : Bool) -> Unit {
     if !self.history_stands(st, f) {
       return
@@ -347,20 +374,33 @@ pub fn ClientCore::history_stream_opened(self : ClientCore, st : String) -> Unit
           base_codec::Json::Arr(xs) => xs
           _ => present::hw_arr(body, "threads")
         }
-        match self.station_events(st) {
-          Some(ev) => listed(ev.put_threads_listed(list))
-          None => listed(false)
+        let ok = match self.station_events(st) {
+          Some(ev) => ev.put_threads_listed(list)
+          None => false
         }
+        heard("threads", ok)
+        listed(ok)
       } else {
+        heard("threads", false)
         listed(false)
       }
-      StationGot::NotAnswered(_) => listed(false)
+      StationGot::NotAnswered(_) => {
+        heard("threads", false)
+        listed(false)
+      }
     }
-  }, on_drop=fn() -> Unit { listed(false) })
+  }, on_drop=fn() -> Unit {
+    heard("threads", false)
+    listed(false)
+  })
   if !sent {
+    heard("threads", false)
     listed(false)
   }
-  self.sessions_read(st, done=Some(listed))
+  self.sessions_read(st, done=Some(fn(ok : Bool) -> Unit {
+    heard("sessions", ok)
+    listed(ok)
+  }))
 }
 
 /// `#historyStart`: a sweep of a station's history, what is caught up on first in the background, the rest once its
@@ -369,10 +409,12 @@ pub fn ClientCore::history_start(self : ClientCore, st : String) -> Unit {
   let link = self.history_link(st)
   link.sweep += 1
   let sweep = link.sweep
-  let (first, rest) = self.history_reads(st)
+  let (first, rest) = self.history_reads(st, false)
   link.asked.clear()
   link.first = first
-  link.rest = rest
+  // (out of view, the rest is not looked for: looked for once its workspace is in view, `history_idle_on`)
+  link.rest = match rest { Some(r) => r; None => [] }
+  link.rest_owed = rest.is_none()
   self.history_enqueue(st, sweep, 0, false)
 }
 
@@ -405,46 +447,57 @@ pub fn history_session_path(key : String) -> String {
 
 /// `#historyReads`: each thread's next page (the latest first), then each session's detail where its turns changed:
 /// `first` of the latest and unread chats and the sessions at work last, `rest` of every other. Which layer each is in
-/// taken at once.
-fn ClientCore::history_reads(self : ClientCore, st : String) -> (Array[HistoryRead], Array[HistoryRead]) {
-  let threads = [
-    store::history_thread_ids(self.db, st, PRIORITY_THREADS, false),
-    store::history_thread_ids(self.db, st, PRIORITY_THREADS, true),
-  ]
-  let sessions = [
-    store::history_session_keys(self.db, st, PRIORITY_SESSIONS, false),
-    store::history_session_keys(self.db, st, PRIORITY_SESSIONS, true),
-  ]
-  let layers : Array[Array[HistoryRead]] = [[], []]
-  for layer in 0..<2 {
-    let reads = layers[layer]
-    for id in threads[layer] {
-      match self.history_entries_read(st, id) {
-        Some(r) => reads.push(r)
-        None => ()
-      }
-    }
-    let keys = sessions[layer]
-    let mut at = 0
-    while at < keys.length() {
-      let end = if at + HISTORY_SESSION_GROUP < keys.length() { at + HISTORY_SESSION_GROUP } else { keys.length() }
-      let group : Array[String] = []
-      for i in at..<end {
-        group.push(keys[i])
-      }
-      for pair in store::history_sessions_to_read(self.db, st, group) {
-        if pair.1 {
-          reads.push(HistoryRead::Detail(pair.0, history_session_path(pair.0)))
-        }
-      }
-      at = end
+/// taken at once. `rest` none: not looked for, its workspace out of view (`history_in_view`), looked for once it is
+/// (`history_idle_on`, `rest_only`: the first then went already, and its chats are looked at with the rest, so one that
+/// became one of the latest meanwhile, its latest page alone held, has what is before it brought with the rest).
+fn ClientCore::history_reads(self : ClientCore, st : String, rest_only : Bool) -> (Array[HistoryRead], Option[Array[HistoryRead]]) {
+  let latest = self.history_layer(st, false)
+  let first = if rest_only { [] } else { latest }
+  if !self.history_in_view(st) {
+    return (first, None)
+  }
+  let rest = self.history_layer(st, true)
+  if !rest_only {
+    return (first, Some(rest))
+  }
+  let all = latest.copy()
+  for r in rest {
+    all.push(r)
+  }
+  (first, Some(all))
+}
+
+/// One layer of a sweep (`#historyReads`' `layer`): of the latest and unread chats and the sessions at work last, or
+/// (`rest`) of every other.
+fn ClientCore::history_layer(self : ClientCore, st : String, rest : Bool) -> Array[HistoryRead] {
+  let reads : Array[HistoryRead] = []
+  for id in store::history_thread_ids(self.db, st, PRIORITY_THREADS, rest) {
+    match self.history_entries_read(st, id) {
+      Some(r) => reads.push(r)
+      None => ()
     }
   }
-  (layers[0], layers[1])
+  let keys = store::history_session_keys(self.db, st, PRIORITY_SESSIONS, rest)
+  let mut at = 0
+  while at < keys.length() {
+    let end = if at + HISTORY_SESSION_GROUP < keys.length() { at + HISTORY_SESSION_GROUP } else { keys.length() }
+    let group : Array[String] = []
+    for i in at..<end {
+      group.push(keys[i])
+    }
+    for pair in store::history_sessions_to_read(self.db, st, group) {
+      if pair.1 {
+        reads.push(HistoryRead::Detail(pair.0, history_session_path(pair.0)))
+      }
+    }
+    at = end
+  }
+  reads
 }
 
 /// `#historyRest`: what is caught up on is all asked: over, whatever is still behind (`#lull`), and the rest of the
-/// sweep asked once the lane is idle.
+/// sweep asked once the lane is idle, only while its workspace is in view (out of it, it waits as it is:
+/// `history_idle_on` takes it up as it is switched to).
 fn ClientCore::history_rest(self : ClientCore, st : String, sweep : Int) -> Unit {
   let link = match self.history.links.get(st) {
     Some(l) => l
@@ -453,9 +506,10 @@ fn ClientCore::history_rest(self : ClientCore, st : String, sweep : Int) -> Unit
   if link.sweep != sweep {
     return
   }
+  link.first_done = sweep
   self.history_lull(st)
-  if link.rest.length() > 0 {
-    self.history_enqueue(st, sweep, 0, true)
+  if self.history_in_view(st) {
+    self.history_idle_on(st)
   }
 }
 
@@ -472,11 +526,17 @@ fn ClientCore::history_enqueue(self : ClientCore, st : String, sweep : Int, atte
   // (put on the lane as a task of its own runs; counted from now, as the lane would count it)
   let link = self.history_link(st)
   link.queued += 1
+  if idle {
+    link.idle_queued += 1
+  }
   let started : Array[Bool] = [false]
   let begun = fn() -> Unit {
     if !started[0] {
       started[0] = true
       link.queued -= 1
+      if idle {
+        link.idle_queued -= 1
+      }
     }
   }
   let _ = self.rt.fork_quiet_named(key, fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
@@ -545,6 +605,11 @@ fn ClientCore::history_batch(self : ClientCore, st : String, sweep : Int, attemp
     return
   }
   let link = self.history_link(st)
+  // (which batch of the rest this is: only its own end lets go of the cut it set)
+  if idle {
+    link.idle_turn += 1
+  }
+  let my_turn = link.idle_turn
   match link.batch_refused {
     Some(at) => if self.rt.now() - at < CHANGES_RETRY_MS {
       if !idle {
@@ -554,6 +619,11 @@ fn ClientCore::history_batch(self : ClientCore, st : String, sweep : Int, attemp
       return
     }
     None => ()
+  }
+  // (of the rest, its workspace out of view: left as it is till it is in view again, `history_idle_on`)
+  if idle && !self.history_in_view(st) {
+    done()
+    return
   }
   if idle && preempt.is_preempted() {
     self.history_enqueue(st, sweep, attempt, idle)
@@ -641,6 +711,9 @@ fn ClientCore::history_batch(self : ClientCore, st : String, sweep : Int, attemp
       Some(fiber) => if !fiber.is_done() { fiber.interrupt() }
       None => ()
     }
+    if idle && link.idle_turn == my_turn {
+      link.idle_cut = None
+    }
     self.status_end(waiting, received[0])
     if !self.history_stands(st, f) {
       done()
@@ -654,21 +727,33 @@ fn ClientCore::history_batch(self : ClientCore, st : String, sweep : Int, attemp
       }
       hist_put_front(queue, rest)
     }
+    // (of the rest, asked again only while its workspace is in view)
+    let again = !idle || self.history_in_view(st)
     match outcome {
       Ok(_) => {
         if queue.length() > 0 {
-          self.history_enqueue(st, sweep, 0, idle)
+          if again {
+            self.history_enqueue(st, sweep, 0, idle)
+          }
         } else if !idle {
           self.history_rest(st, sweep)
         }
       }
       Err((Some(-1), _)) => {
-        // (it gave way to what was asked meanwhile)
+        // (it gave way to what was asked meanwhile, or its workspace went out of view)
         put_back()
-        self.history_enqueue(st, sweep, attempt, idle)
+        if again {
+          self.history_enqueue(st, sweep, attempt, idle)
+        }
       }
       Err((code, why)) => {
-        put_back()
+        let unanswered = match code { None => true; Some(c) => c >= 500 }
+        let retried = unanswered && attempt < HISTORY_RETRIES
+        // (of the rest, a batch its station will not answer is let go of with this sweep: put back, it would be asked
+        // again as its workspace is switched to, each time)
+        if !idle || retried {
+          put_back()
+        }
         if code == Some(404) && why.contains("no route") {
           link.batch_refused = Some(self.rt.now())
           if !idle {
@@ -677,8 +762,7 @@ fn ClientCore::history_batch(self : ClientCore, st : String, sweep : Int, attemp
           done()
           return
         }
-        let unanswered = match code { None => true; Some(c) => c >= 500 }
-        if unanswered && attempt < HISTORY_RETRIES {
+        if retried {
           let mut wait = HISTORY_RETRY_MS
           for _i in 0..<attempt {
             wait = wait * 2
@@ -703,6 +787,12 @@ fn ClientCore::history_batch(self : ClientCore, st : String, sweep : Int, attemp
     preempt.wait_k(fn(_ex : effect::Exit[Unit]) -> Unit {
       if !ended[0] {
         finish(Err((Some(-1), "preempted")))
+      }
+    })
+    // (its workspace gone out of view: it gives way as to what is asked, `#leftView`)
+    link.idle_cut = Some(fn() -> Unit {
+      if !ended[0] {
+        finish(Err((Some(-1), "left")))
       }
     })
   }

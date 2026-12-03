@@ -120,6 +120,18 @@ export type Platform = {
   /// `makeCommand` off the station's thread, each file written beside and renamed into place: a command that runs it
   /// meanwhile finds the one before or this one whole, never half of it. One already as it is to be is left alone.
   makeCommandSoon(path: string, script: string, noop?: boolean): Promise<string>;
+  /// An endpoint the secret-run ssh-agent listens on (`SSH_AUTH_SOCK`): a Unix socket in a fresh private temp
+  /// directory on Unix (`cleanup` removes it), or a random Windows named pipe (`\\.\pipe\sf-ssh-…`, gone when closed).
+  sshAgentEndpoint(): Promise<{ path: string; cleanup?: () => Promise<void> }>;
+  /// Listens on `path` for `[u32be len][payload]` SSH-agent messages and replies with `onMessage(msg)`.
+  /// On Windows binds a local-only named pipe (`PIPE_REJECT_REMOTE_CLIENTS` + `FILE_FLAG_FIRST_PIPE_INSTANCE`).
+  /// `close()` stops accepting and immediately destroys all active client connections.
+  listenSshAgent(path: string, onMessage: (msg: Buffer) => Buffer): Promise<{ close(): void }>;
+  /// Adjustments to a `mode: "ssh"` command and its environment before spawning under `posixShell`: on Unix unchanged;
+  /// on Windows, where the agent listens on a named pipe that Git Bash's MSYS2 OpenSSH cannot open, points `GIT_SSH`
+  /// at Windows' built-in OpenSSH (`%SystemRoot%\System32\OpenSSH\ssh.exe`) and prepends that directory to `PATH`
+  /// inside the shell command (since Git Bash's `sh` prepends `/usr/bin` ahead of inherited `PATH`).
+  sshCommandSetup(env: Record<string, string>, command: string): Promise<{ env: Record<string, string>; command: string }>;
 
   // Process groups (ops/group.ts).
   /// Signals a whole group; one already gone is no error. On Windows any signal ends it.

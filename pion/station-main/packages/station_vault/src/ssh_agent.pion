@@ -837,7 +837,7 @@ pub fn SshAgentServer::close(self : SshAgentServer, mux : builders_core::ShellMu
     Some(_) => self.owned_dir_created
     None => true
   }
-  if may_remove_sock {
+  if may_remove_sock && !is_windows_named_pipe(self.socket_path) {
     let _ = self.submit_mux(
       mux,
       builders_core::MuxToken::Tagged(SSH_MUX_TAG_UNLINK, 0, self.run_seq),
@@ -866,8 +866,16 @@ pub fn SshAgentServer::close(self : SshAgentServer, mux : builders_core::ShellMu
   }
 }
 
+/// Whether `path` is a Windows named pipe (`\\.\pipe\…` or `\\?\pipe\…`), which vanishes when its listener closes.
+pub fn is_windows_named_pipe(path : String) -> Bool {
+  path.starts_with("\\\\.\\pipe\\") || path.starts_with("\\\\?\\pipe\\")
+}
+
 /// Unlink a socket path directly via `station_sys::unlink` (for native binary teardown).
 pub fn unlink_socket_sys(path : String) -> Bool {
+  if is_windows_named_pipe(path) {
+    return true
+  }
   station_sys::unlink(path)
 }
 

@@ -25,7 +25,7 @@ pub fn branded_products() -> Array[BrandedProduct] {
   ]
 }
 
-pub let CATALOG_COUNT : Int = 1513
+pub let CATALOG_COUNT : Int = 1514
 
 pub fn catalog_entries(key : String) -> Option[LangEntries] {
   match key {
@@ -1286,6 +1286,7 @@ pub fn catalog_entries(key : String) -> Option[LangEntries] {
     "core-views.station.idle" => Some(LangEntries::{ zh: CatalogEntry::Plain("空闲"), zh_tw: CatalogEntry::Plain("閒置"), en: CatalogEntry::Plain("Idle"), ja: CatalogEntry::Plain("アイドル"), ko: CatalogEntry::Plain("유휴") })
     "core-views.station.incompatible" => Some(LangEntries::{ zh: CatalogEntry::Plain("版本不兼容：这台 station 和这个 {name} 的版本不匹配，部分信息无法显示。请更新 {name} 和这台 station。"), zh_tw: CatalogEntry::Plain("版本不相容：這台 station 與這個 {name} 的版本不符，部分資訊無法顯示。請更新 {name} 與這台 station。"), en: CatalogEntry::Plain("Version mismatch: this station and this copy of {name} do not match, so some details can't be shown. Update {name} and this station."), ja: CatalogEntry::Plain("バージョンの不一致: この station とこの {name} のバージョンが一致しないため、一部の情報を表示できません。{name} とこの station をアップデートしてください。"), ko: CatalogEntry::Plain("버전 호환 불가: 이 station과 현재 {name}의 버전이 일치하지 않아 일부 정보를 표시할 수 없습니다. {name} 및 이 station을 업데이트하세요.") })
     "core-views.station.incompatible_short" => Some(LangEntries::{ zh: CatalogEntry::Plain("版本不兼容，需要更新"), zh_tw: CatalogEntry::Plain("版本不相容，需要更新"), en: CatalogEntry::Plain("Version mismatch, update needed"), ja: CatalogEntry::Plain("バージョン不一致のためアップデートが必要です"), ko: CatalogEntry::Plain("버전 불일치, 업데이트 필요") })
+    "core-views.station.job_gone" => Some(LangEntries::{ zh: CatalogEntry::Plain("{name} 上已没有这个任务"), zh_tw: CatalogEntry::Plain("{name} 上已沒有這個任務"), en: CatalogEntry::Plain("{name} no longer has this job"), ja: CatalogEntry::Plain("{name} にはこのジョブがもうありません"), ko: CatalogEntry::Plain("{name}에 이 작업이 더 이상 없습니다") })
     "core-views.station.last_online" => Some(LangEntries::{ zh: CatalogEntry::Plain("{time}在线"), zh_tw: CatalogEntry::Plain("{time}在線"), en: CatalogEntry::Plain("Online {time}"), ja: CatalogEntry::Plain("最終オンライン: {time}"), ko: CatalogEntry::Plain("{time} 온라인") })
     "core-views.station.lock" => Some(LangEntries::{ zh: CatalogEntry::Plain("安全模式未放行 {name}"), zh_tw: CatalogEntry::Plain("安全模式未放行 {name}"), en: CatalogEntry::Plain("Security mode is blocking {name}"), ja: CatalogEntry::Plain("セキュリティモードが {name} をブロック中"), ko: CatalogEntry::Plain("보안 모드에서 {name} 차단됨") })
     "core-views.station.lock_short" => Some(LangEntries::{ zh: CatalogEntry::Plain("安全模式未放行"), zh_tw: CatalogEntry::Plain("安全模式未放行"), en: CatalogEntry::Plain("Blocked by security mode"), ja: CatalogEntry::Plain("セキュリティモードでブロック中"), ko: CatalogEntry::Plain("보안 모드에서 차단됨") })
@@ -1428,7 +1429,6 @@ pub fn catalog_entries(key : String) -> Option[LangEntries] {
     "web-main.filter.archived" => Some(LangEntries::{ zh: CatalogEntry::Plain("已归档"), zh_tw: CatalogEntry::Plain("已封存"), en: CatalogEntry::Plain("Archived"), ja: CatalogEntry::Plain("アーカイブ済み"), ko: CatalogEntry::Plain("보관됨") })
     "web-main.filter.chats.mine" => Some(LangEntries::{ zh: CatalogEntry::Plain("我参与的"), zh_tw: CatalogEntry::Plain("我參與的"), en: CatalogEntry::Plain("Mine"), ja: CatalogEntry::Plain("自分のチャット"), ko: CatalogEntry::Plain("내가 참여한 대화") })
     "web-main.filter.hidden" => Some(LangEntries::{ zh: CatalogEntry::Plain("已隐藏"), zh_tw: CatalogEntry::Plain("已隱藏"), en: CatalogEntry::Plain("Hidden"), ja: CatalogEntry::Plain("非表示"), ko: CatalogEntry::Plain("숨김") })
-    "web-main.filter.watching" => Some(LangEntries::{ zh: CatalogEntry::Plain("监控中"), zh_tw: CatalogEntry::Plain("監控中"), en: CatalogEntry::Plain("Watching"), ja: CatalogEntry::Plain("監視中"), ko: CatalogEntry::Plain("모니터링 중") })
     _ => catalog_entries_2(key)
   }
 }

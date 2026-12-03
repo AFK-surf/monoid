@@ -9,6 +9,8 @@ import "views"
 
 /// `client.focus`.
 fn ClientCore::call_client_focus(self : ClientCore, req : protocol::CoreRequest, id : Int64, call_name : String, params : base_codec::Json) -> Option[protocol::CoreEvent] {
+  // (the workspace it shows: the rest of its stations' histories follows it, `cc_history_focus.pion`)
+  self.history_focus(params)
   match proto_int(params, "thread") {
     Some(th) => {
       self.focus_chat(th)
@@ -61,7 +63,7 @@ fn ClientCore::call_chat_send(self : ClientCore, req : protocol::CoreRequest, id
   }
   // (its files still going up: the message waits for them, `core/calls.ts` `uploads`)
   let uploads = match views::uploads_param(params) {
-    Ok(u) => u
+    Ok(u) => self.uploads_now(u)
     Err(e) => return Some(protocol::CoreEvent::Err(id, invalid_params(e)))
   }
   let attachments = base_codec::json_get(params, "attachments")

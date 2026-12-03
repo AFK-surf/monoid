@@ -170,6 +170,34 @@ fn test_terminal_hub_r5_env_writer_adopt_resize_and_cwd(w : World, base : String
         tcp_close(w, fd_a); host_runtime::cancel(http_tok); return
       }
 
+      // P2-1: Shell OSC 7 (split across writes, percent-encoded UTF-8) updates live `cwd`,
+      // broadcasts STATE frame, updates GET /admin-api/terminals, and persists metadata on disk.
+      let _ = tcp_write(
+        w,
+        fd_a,
+        host_connects::encode_terminal_frame(
+          host_connects::TERM_KIND_INPUT,
+          "printf '\\033]7;file://mac.local/tmp/osc7-'; sleep 0.05; printf 'dir%%20%%E6%%96%%87\\007OSC7_DONE\\n'\n",
+        ),
+      )
+      let osc_out = hub_read_until(w, fd_a, "/tmp/osc7-dir 文", 30)
+      if !osc_out.contains("/tmp/osc7-dir 文") {
+        err_msg = Some("P2-1: expected STATE frame with decoded OSC 7 cwd, got: " + osc_out)
+        tcp_close(w, fd_a); host_runtime::cancel(http_tok); return
+      }
+      let meta_after = fs_read(w, data_dir + "/run/terminals/" + live_term_id + ".json").unwrap_or("")
+      if !meta_after.contains("\"cwd\":\"/tmp/osc7-dir 文\"") {
+        err_msg = Some("P2-1: expected persisted terminal metadata with OSC 7 cwd, got: " + meta_after)
+        tcp_close(w, fd_a); host_runtime::cancel(http_tok); return
+      }
+      match http_req_all(w, port, req_list) {
+        Ok(resp) => if !resp.contains("/tmp/osc7-dir 文") {
+          err_msg = Some("P2-1: GET /admin-api/terminals missing updated OSC 7 cwd: " + resp)
+          tcp_close(w, fd_a); host_runtime::cancel(http_tok); return
+        }
+        Err(e) => { err_msg = Some("P2-1: list after OSC 7 failed: " + e); tcp_close(w, fd_a); host_runtime::cancel(http_tok); return }
+      }
+
       // ── (2) P1-2 + P2-1: 64 KiB paste on Terminal A does NOT stall Terminal B ──
       let fd_b = tcp_connect(w, "127.0.0.1", port)
       if fd_b < 0 { err_msg = Some("r5 connect fd_b failed"); tcp_close(w, fd_a); host_runtime::cancel(http_tok); return }

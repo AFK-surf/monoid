@@ -96,6 +96,8 @@ pub struct ClientCore {
   station_host : StationHostState
   // the transcripts read as shown, the sessions' live views, details and lists (cc_transcript.pion): the account's
   transcripts : TranscriptState
+  // jobs over kept few and the cards of those not held read (cc_jobs_kept.pion): the account's
+  jobs_kept : JobsKeptState
   // a station's history brought in the background and its catching up (cc_history.pion): the account's
   history : HistoryState
   // how many times this run a newer build of the app may have come out (the `releases` topic, cc_releases.pion)
@@ -306,6 +308,7 @@ pub fn ClientCore::new(
     ways: WaysRun::new(),
     station_host: StationHostState::new(),
     transcripts: TranscriptState::new(),
+    jobs_kept: JobsKeptState::new(),
     history: HistoryState::new(),
     releases_told: 0L,
     ws_settings_read: Map::new(),
