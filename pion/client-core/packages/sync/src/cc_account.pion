@@ -117,6 +117,7 @@ pub fn ClientCore::clear_account_scoped_runtime_state(self : ClientCore) -> Unit
   self.composer_uploads.clear()
   self.ws_settings_read.clear()
   self.ways_let_go()
+  self.gi_let_go()
   self.station_host.clear()
   self.chat_page_reads.clear()
   self.station_cards.clear()

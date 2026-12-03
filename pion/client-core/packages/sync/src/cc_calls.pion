@@ -126,6 +126,10 @@ fn ClientCore::handle_call(self : ClientCore, req : protocol::CoreRequest, id : 
     "cache.file.clear" => return self.call_cache_file_clear(id, params)
     "drive.kept.clear" => return self.call_drive_kept_clear(id)
     "drive.transfer.cancel" | "drive.transfer.retry" => return self.call_drive_transfer_act(id, call_name, params)
+    "gitIdentity.setMine" | "gitIdentity.clearMine" | "gitIdentity.retry" => return self.call_git_identity(id, call_name, params)
+    "notice.claim" => return self.call_notice_claim(id, params)
+    "notice.pushed" => return self.call_notice_pushed(id, params)
+    "notice.bring" => return self.call_notice_bring(id, params)
     _ => ()
   }
   if is_picker_call(call_name) {
