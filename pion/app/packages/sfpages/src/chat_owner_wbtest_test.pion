@@ -23,15 +23,15 @@ import "view"
 fn row_client_source(client : core::Client) -> sfbase::Source {
   let base = sfbase::made_source()
   let params_for = fn(name : String, p : mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) { sfbase::core_topic_params(name, p) }
-  { let __mbt_su_b_2862 = base; let __mbt_su_f_2863 : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> String = fn(name, params) { sfbase::wire_topic_key(name, params_for(name, params)) }; let __mbt_su_f_2864 : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson], String, Array[String]) -> Option[signals::KeyedList[String, mbt_compat::MbtJson]] = fn(_, _, _, _) { Option::None }; let __mbt_su_f_2865 : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> sfbase::Topic = fn(name, params) {
+  { let __mbt_su_b_2972 = base; let __mbt_su_f_2973 : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> String = fn(name, params) { sfbase::wire_topic_key(name, params_for(name, params)) }; let __mbt_su_f_2974 : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson], String, Array[String]) -> Option[signals::KeyedList[String, mbt_compat::MbtJson]] = fn(_, _, _, _) { Option::None }; let __mbt_su_f_2975 : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> sfbase::Topic = fn(name, params) {
     if name != "chat" { return (base.topic_read)(name, params) }
     let sub = client.follow_topic(name, params=params_for(name, params))
     sfbase::Topic::{ value: sub.value, error: sub.error, version: sub.version }
-  }; let __mbt_su_f_2866 : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> Bool = fn(name, params) {
+  }; let __mbt_su_f_2976 : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> Bool = fn(name, params) {
     if name == "chat" { client.follow_topic(name, params=params_for(name, params)).waiting } else { false }
-  }; let __mbt_su_f_2867 : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson], sfbase::TopicLeave) -> Unit = fn(name, params, __reason) {
+  }; let __mbt_su_f_2977 : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson], sfbase::TopicLeave) -> Unit = fn(name, params, __reason) {
     if __reason is sfbase::TopicLeave::Owned(__stop) { __stop(); return }
-    if name == "chat" { client.leave_topic(name, params=params_for(name, params)) } }; let __mbt_su_f_2868 : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> Unit = fn(name, params) { if name == "chat" { client.release_topic(name, params=params_for(name, params)) } }; sfbase::Source::{ ..__mbt_su_b_2862, topic_key: __mbt_su_f_2863, topic_keyed: __mbt_su_f_2864, topic_read: __mbt_su_f_2865, waits: __mbt_su_f_2866, leave: __mbt_su_f_2867, release: __mbt_su_f_2868 } }
+    if name == "chat" { client.leave_topic(name, params=params_for(name, params)) } }; let __mbt_su_f_2978 : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> Unit = fn(name, params) { if name == "chat" { client.release_topic(name, params=params_for(name, params)) } }; sfbase::Source::{ ..__mbt_su_b_2972, topic_key: __mbt_su_f_2973, topic_keyed: __mbt_su_f_2974, topic_read: __mbt_su_f_2975, waits: __mbt_su_f_2976, leave: __mbt_su_f_2977, release: __mbt_su_f_2978 } }
 }
 
 ///|
@@ -72,14 +72,14 @@ test "a retained chat row releases its cancelled prefetch" {
   let params = sfbase::core_topic_params("chat", sfbase::chat_params(row_ref(item)))
   let (x, y) = mbt_compat::opt_unwrap(t.find(item.title))
   t.press_at(x, y)
-  { let __mbt_aa_2869 = client.peek_topic("chat", params=params) is Option::None; let __mbt_aa_2870 : String = "the retained row waits for its press to show"; if !(__mbt_aa_2869) { panic("assertion failed at chat_owner_wbtest.mbt:64: " + __mbt_aa_2870) } }
+  { let __mbt_aa_2979 = client.peek_topic("chat", params=params) is Option::None; let __mbt_aa_2980 : String = "the retained row waits for its press to show"; if !(__mbt_aa_2979) { panic("assertion failed at chat_owner_wbtest.mbt:64: " + __mbt_aa_2980) } }
   t.run_for(ui::tap_indication_ms)
-  { let __mbt_aa_2871 = client.peek_topic("chat", params=params) is Some(_); let __mbt_aa_2872 : String = "the row prefetched"; if !(__mbt_aa_2871) { panic("assertion failed at chat_owner_wbtest.mbt:66: " + __mbt_aa_2872) } }
+  { let __mbt_aa_2981 = client.peek_topic("chat", params=params) is Some(_); let __mbt_aa_2982 : String = "the row prefetched"; if !(__mbt_aa_2981) { panic("assertion failed at chat_owner_wbtest.mbt:66: " + __mbt_aa_2982) } }
   t.touch(3, x, y)
   t.draw()
-  { let __mbt_aa_2873 = client.peek_topic("chat", params=params) is Option::None; let __mbt_aa_2874 : String = "cancel released"; if !(__mbt_aa_2873) { panic("assertion failed at chat_owner_wbtest.mbt:69: " + __mbt_aa_2874) } }
-  { let __mbt_aa_2875 = mbt_compat::arr_filter(sent, fn(s) { s.contains("\"subscribe\":") }).length(); let __mbt_aa_2876 = 1; if !(__mbt_aa_2875 == __mbt_aa_2876) { panic("assert_eq failed at chat_owner_wbtest.mbt:70") } }
-  { let __mbt_aa_2877 = mbt_compat::arr_filter(sent, fn(s) { s.contains("\"unsubscribe\":true") }).length(); let __mbt_aa_2878 = 1; if !(__mbt_aa_2877 == __mbt_aa_2878) { panic("assert_eq failed at chat_owner_wbtest.mbt:71") } }
+  { let __mbt_aa_2983 = client.peek_topic("chat", params=params) is Option::None; let __mbt_aa_2984 : String = "cancel released"; if !(__mbt_aa_2983) { panic("assertion failed at chat_owner_wbtest.mbt:69: " + __mbt_aa_2984) } }
+  { let __mbt_aa_2985 = mbt_compat::arr_filter(sent, fn(s) { s.contains("\"subscribe\":") }).length(); let __mbt_aa_2986 = 1; if !(__mbt_aa_2985 == __mbt_aa_2986) { panic("assert_eq failed at chat_owner_wbtest.mbt:70") } }
+  { let __mbt_aa_2987 = mbt_compat::arr_filter(sent, fn(s) { s.contains("\"unsubscribe\":true") }).length(); let __mbt_aa_2988 = 1; if !(__mbt_aa_2987 == __mbt_aa_2988) { panic("assert_eq failed at chat_owner_wbtest.mbt:71") } }
   ui::run_let_go()
 }
 
@@ -90,37 +90,37 @@ fn opening_owned_row(release_row : Bool) -> Unit {
   let params = sfbase::core_topic_params("chat", raw)
   let (x, y) = mbt_compat::opt_unwrap(t.find(item.title))
   t.press_at(x, y)
-  { let __mbt_aa_2879 = client.peek_topic("chat", params=params) is Option::None; let __mbt_aa_2880 : String = "the retained row waits for its press to show"; if !(__mbt_aa_2879) { panic("assertion failed at chat_owner_wbtest.mbt:82: " + __mbt_aa_2880) } }
+  { let __mbt_aa_2989 = client.peek_topic("chat", params=params) is Option::None; let __mbt_aa_2990 : String = "the retained row waits for its press to show"; if !(__mbt_aa_2989) { panic("assertion failed at chat_owner_wbtest.mbt:82: " + __mbt_aa_2990) } }
   t.run_for(ui::tap_indication_ms)
   let sub = mbt_compat::opt_unwrap(client.peek_topic("chat", params=params))
   mbt_compat::opt_unwrap(page_source.v).topic("chat", raw).get() |> ignore
-  { let __mbt_aa_2881 = physical_equal(sub, mbt_compat::opt_unwrap(client.peek_topic("chat", params=params))); if !(__mbt_aa_2881) { panic("assertion failed at chat_owner_wbtest.mbt:86: expected true") } }
+  { let __mbt_aa_2991 = physical_equal(sub, mbt_compat::opt_unwrap(client.peek_topic("chat", params=params))); if !(__mbt_aa_2991) { panic("assertion failed at chat_owner_wbtest.mbt:86: expected true") } }
   t.release(x, y)
-  { let __mbt_aa_2882 = sfbase::app.nav.top() is sfbase::Page::Chat(_); let __mbt_aa_2883 : String = "the row opened"; if !(__mbt_aa_2882) { panic("assertion failed at chat_owner_wbtest.mbt:88: " + __mbt_aa_2883) } }
-  { let __mbt_aa_2884 = mbt_compat::arr_filter(sent, fn(s) { s.contains("\"unsubscribe\":true") }).length(); let __mbt_aa_2885 = 0; if !(__mbt_aa_2884 == __mbt_aa_2885) { panic("assert_eq failed at chat_owner_wbtest.mbt:89") } }
+  { let __mbt_aa_2992 = sfbase::app.nav.top() is sfbase::Page::Chat(_); let __mbt_aa_2993 : String = "the row opened"; if !(__mbt_aa_2992) { panic("assertion failed at chat_owner_wbtest.mbt:88: " + __mbt_aa_2993) } }
+  { let __mbt_aa_2994 = mbt_compat::arr_filter(sent, fn(s) { s.contains("\"unsubscribe\":true") }).length(); let __mbt_aa_2995 = 0; if !(__mbt_aa_2994 == __mbt_aa_2995) { panic("assert_eq failed at chat_owner_wbtest.mbt:89") } }
   let (serial, _) = sfbase::app.nav.top_stay()
   let page_reads = sfbase::page_chat_reader(mbt_compat::opt_unwrap(page_source.v), mbt_compat::opt_unwrap(page_entry.v), serial)
   page_reads(sfbase::Page::Chat(row_ref(item)))
-  { let __mbt_aa_2886 = sfbase::chat_open_is_pending(serial); let __mbt_aa_2887 : String = "the page has taken over the row's prefetch"; if __mbt_aa_2886 { panic("assertion failed at chat_owner_wbtest.mbt:93: " + __mbt_aa_2887) } }
+  { let __mbt_aa_2996 = sfbase::chat_open_is_pending(serial); let __mbt_aa_2997 : String = "the page has taken over the row's prefetch"; if __mbt_aa_2996 { panic("assertion failed at chat_owner_wbtest.mbt:93: " + __mbt_aa_2997) } }
   if release_row {
     // An independent read by the row continues after the prefetch has moved to the page.
     mbt_compat::opt_unwrap(row_source.v).topic("chat", raw).get() |> ignore
-    { let __mbt_aa_2888 = physical_equal(sub, mbt_compat::opt_unwrap(client.peek_topic("chat", params=params))); if !(__mbt_aa_2888) { panic("assertion failed at chat_owner_wbtest.mbt:97: expected true") } }
+    { let __mbt_aa_2998 = physical_equal(sub, mbt_compat::opt_unwrap(client.peek_topic("chat", params=params))); if !(__mbt_aa_2998) { panic("assertion failed at chat_owner_wbtest.mbt:97: expected true") } }
   }
   page_shows.set(false)
-  { let __mbt_aa_2889 = page_disposed.v; let __mbt_aa_2890 = 1; let __mbt_aa_2891 : String = "the simulated page was disposed"; if !(__mbt_aa_2889 == __mbt_aa_2890) { panic("assert_eq failed at chat_owner_wbtest.mbt:100" + ": " + __mbt_aa_2891) } }
+  { let __mbt_aa_2999 = page_disposed.v; let __mbt_aa_3000 = 1; let __mbt_aa_3001 : String = "the simulated page was disposed"; if !(__mbt_aa_2999 == __mbt_aa_3000) { panic("assert_eq failed at chat_owner_wbtest.mbt:100" + ": " + __mbt_aa_3001) } }
   if release_row {
-    { let __mbt_aa_2892 = physical_equal(sub, mbt_compat::opt_unwrap(client.peek_topic("chat", params=params))); let __mbt_aa_2893 : String = "the row still has the same subscription"; if !(__mbt_aa_2892) { panic("assertion failed at chat_owner_wbtest.mbt:102: " + __mbt_aa_2893) } }
+    { let __mbt_aa_3002 = physical_equal(sub, mbt_compat::opt_unwrap(client.peek_topic("chat", params=params))); let __mbt_aa_3003 : String = "the row still has the same subscription"; if !(__mbt_aa_3002) { panic("assertion failed at chat_owner_wbtest.mbt:102: " + __mbt_aa_3003) } }
     (mbt_compat::opt_unwrap(row_source.v).leave)("chat", raw, sfbase::TopicLeave::Legacy)
   }
-  { let __mbt_aa_2894 = client.peek_topic("chat", params=params) is Option::None; let __mbt_aa_2895 : String = "the page left and no view reads it"; if !(__mbt_aa_2894) { panic("assertion failed at chat_owner_wbtest.mbt:105: " + __mbt_aa_2895) } }
-  { let __mbt_aa_2896 = mbt_compat::arr_filter(sent, fn(s) { s.contains("\"subscribe\":") }).length(); let __mbt_aa_2897 = 1; if !(__mbt_aa_2896 == __mbt_aa_2897) { panic("assert_eq failed at chat_owner_wbtest.mbt:106") } }
-  { let __mbt_aa_2898 = mbt_compat::arr_filter(sent, fn(s) { s.contains("\"unsubscribe\":true") }).length(); let __mbt_aa_2899 = 1; if !(__mbt_aa_2898 == __mbt_aa_2899) { panic("assert_eq failed at chat_owner_wbtest.mbt:107") } }
+  { let __mbt_aa_3004 = client.peek_topic("chat", params=params) is Option::None; let __mbt_aa_3005 : String = "the page left and no view reads it"; if !(__mbt_aa_3004) { panic("assertion failed at chat_owner_wbtest.mbt:105: " + __mbt_aa_3005) } }
+  { let __mbt_aa_3006 = mbt_compat::arr_filter(sent, fn(s) { s.contains("\"subscribe\":") }).length(); let __mbt_aa_3007 = 1; if !(__mbt_aa_3006 == __mbt_aa_3007) { panic("assert_eq failed at chat_owner_wbtest.mbt:106") } }
+  { let __mbt_aa_3008 = mbt_compat::arr_filter(sent, fn(s) { s.contains("\"unsubscribe\":true") }).length(); let __mbt_aa_3009 = 1; if !(__mbt_aa_3008 == __mbt_aa_3009) { panic("assert_eq failed at chat_owner_wbtest.mbt:107") } }
   let ended = mbt_compat::arr_filter(sent, fn(s) {
     let message = match mbt_compat::mbt_json_parse(s) { Ok(__mbt_ok_13) => Some(__mbt_ok_13), Err(_) => None }
     settings::flag(message, "unsubscribe") && settings::number(message, "id") == sub.id.to_double()
   })
-  { let __mbt_aa_2900 = ended.length(); let __mbt_aa_2901 = 1; let __mbt_aa_2902 : String = "the original subscription was released once"; if !(__mbt_aa_2900 == __mbt_aa_2901) { panic("assert_eq failed at chat_owner_wbtest.mbt:112" + ": " + __mbt_aa_2902) } }
+  { let __mbt_aa_3010 = ended.length(); let __mbt_aa_3011 = 1; let __mbt_aa_3012 : String = "the original subscription was released once"; if !(__mbt_aa_3010 == __mbt_aa_3011) { panic("assert_eq failed at chat_owner_wbtest.mbt:112" + ": " + __mbt_aa_3012) } }
   ui::run_let_go()
 }
 
@@ -146,16 +146,16 @@ test "a quick tap keeps a chat read until the page takes over" {
   let (x, y) = mbt_compat::opt_unwrap(t.find(item.title))
   t.press_at(x, y)
   t.touch(2, x, y)
-  { let __mbt_aa_2903 = sfbase::app.nav.top() is sfbase::Page::Chat(_); let __mbt_aa_2904 : String = "the quick tap opened the chat"; if !(__mbt_aa_2903) { panic("assertion failed at chat_owner_wbtest.mbt:138: " + __mbt_aa_2904) } }
+  { let __mbt_aa_3013 = sfbase::app.nav.top() is sfbase::Page::Chat(_); let __mbt_aa_3014 : String = "the quick tap opened the chat"; if !(__mbt_aa_3013) { panic("assertion failed at chat_owner_wbtest.mbt:138: " + __mbt_aa_3014) } }
   transient.stop()
-  { let __mbt_aa_2905 = client.peek_topic("chat", params=params) is Some(s) && physical_equal(s, original); let __mbt_aa_2906 : String = "the opening keeps the original subscription before the page's first frame"; if !(__mbt_aa_2905) { panic("assertion failed at chat_owner_wbtest.mbt:140: " + __mbt_aa_2906) } }
+  { let __mbt_aa_3015 = client.peek_topic("chat", params=params) is Some(s) && physical_equal(s, original); let __mbt_aa_3016 : String = "the opening keeps the original subscription before the page's first frame"; if !(__mbt_aa_3015) { panic("assertion failed at chat_owner_wbtest.mbt:140: " + __mbt_aa_3016) } }
   let (serial, _) = sfbase::app.nav.top_stay()
   let page_reads = sfbase::page_chat_reader(mbt_compat::opt_unwrap(page_source.v), mbt_compat::opt_unwrap(page_entry.v), serial)
   page_reads(sfbase::Page::Chat(row_ref(item)))
-  { let __mbt_aa_2907 = physical_equal(mbt_compat::opt_unwrap(client.peek_topic("chat", params=params)), original); if !(__mbt_aa_2907) { panic("assertion failed at chat_owner_wbtest.mbt:144: expected true") } }
-  { let __mbt_aa_2908 = mbt_compat::arr_filter(sent, fn(s) { s.contains("\"unsubscribe\":true") }).length(); let __mbt_aa_2909 = 0; if !(__mbt_aa_2908 == __mbt_aa_2909) { panic("assert_eq failed at chat_owner_wbtest.mbt:145") } }
+  { let __mbt_aa_3017 = physical_equal(mbt_compat::opt_unwrap(client.peek_topic("chat", params=params)), original); if !(__mbt_aa_3017) { panic("assertion failed at chat_owner_wbtest.mbt:144: expected true") } }
+  { let __mbt_aa_3018 = mbt_compat::arr_filter(sent, fn(s) { s.contains("\"unsubscribe\":true") }).length(); let __mbt_aa_3019 = 0; if !(__mbt_aa_3018 == __mbt_aa_3019) { panic("assert_eq failed at chat_owner_wbtest.mbt:145") } }
   page_shows.set(false)
-  { let __mbt_aa_2910 = client.peek_topic("chat", params=params) is Option::None; let __mbt_aa_2911 : String = "the last page reader releases the subscription"; if !(__mbt_aa_2910) { panic("assertion failed at chat_owner_wbtest.mbt:147: " + __mbt_aa_2911) } }
-  { let __mbt_aa_2912 = mbt_compat::arr_filter(sent, fn(s) { s.contains("\"unsubscribe\":true") }).length(); let __mbt_aa_2913 = 1; if !(__mbt_aa_2912 == __mbt_aa_2913) { panic("assert_eq failed at chat_owner_wbtest.mbt:148") } }
+  { let __mbt_aa_3020 = client.peek_topic("chat", params=params) is Option::None; let __mbt_aa_3021 : String = "the last page reader releases the subscription"; if !(__mbt_aa_3020) { panic("assertion failed at chat_owner_wbtest.mbt:147: " + __mbt_aa_3021) } }
+  { let __mbt_aa_3022 = mbt_compat::arr_filter(sent, fn(s) { s.contains("\"unsubscribe\":true") }).length(); let __mbt_aa_3023 = 1; if !(__mbt_aa_3022 == __mbt_aa_3023) { panic("assert_eq failed at chat_owner_wbtest.mbt:148") } }
   ui::run_let_go()
 }

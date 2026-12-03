@@ -198,8 +198,8 @@ fn device_case_now(v : view::View, s : ScreenSess, size : Option[(Int, Int)]) ->
   let turned = turn % 2 == 1
   let frame_w = if turned { fh } else { fw }
   let frame_h = if turned { fw } else { fh }
-  let body = { let __mbt_scrut_8520 = (settings::field(p, "body")); match __mbt_scrut_8520 {
-    Option::Some(_) => { let b = __mbt_scrut_8520; rect_of(b) }
+  let body = { let __mbt_scrut_8630 = (settings::field(p, "body")); match __mbt_scrut_8630 {
+    Option::Some(_) => { let b = __mbt_scrut_8630; rect_of(b) }
     Option::None => SRect::{ x: 0.0, y: 0.0, w: frame_w, h: frame_h }
   } }
   Some(DeviceCase::{
@@ -380,7 +380,7 @@ fn device_cased_node(o : view::View, pg : ScreenPage, size : () -> Option[(Int, 
           // (pressed, in by half the way: it stays to be seen)
           if down() {
             let scale = r.w / b.at.w
-            { let __mbt_su_b_8521 : SRect = r; SRect::{ x: r.x + b.dx * scale / 2.0, y: r.y + b.dy * scale / 2.0, w: __mbt_su_b_8521.w, h: __mbt_su_b_8521.h } }
+            { let __mbt_su_b_8631 : SRect = r; SRect::{ x: r.x + b.dx * scale / 2.0, y: r.y + b.dy * scale / 2.0, w: __mbt_su_b_8631.w, h: __mbt_su_b_8631.h } }
           } else {
             r
           }

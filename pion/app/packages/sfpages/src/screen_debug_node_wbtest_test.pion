@@ -70,7 +70,7 @@ test "日志 on 小屏: a sheet from the foot, App, 设备 and 日志 each where
     if !off.is_empty() {
       mbt_compat::mbt_println(("OFF \{at}: " + off.join(" | ")).to_string())
     }
-    { let __mbt_aa_8709 = (at, off); let __mbt_aa_8710 = (at, []); if !(__mbt_aa_8709 == __mbt_aa_8710) { return Err(Failure("assert_eq failed at screen_debug_node_wbtest.mbt:62")) } }
+    { let __mbt_aa_8819 = (at, off); let __mbt_aa_8820 = (at, []); if !(__mbt_aa_8819 == __mbt_aa_8820) { return Err(Failure("assert_eq failed at screen_debug_node_wbtest.mbt:62")) } }
 
     Ok(())
   }) { Ok(__mbt_ok_144) => __mbt_ok_144, Err(__mbt_err_145) => panic((__mbt_err_145).to_string()) })
@@ -95,7 +95,7 @@ test "日志 with keyboard and mouse: beside 控制中心's button, App, 设备 
     if !off.is_empty() {
       mbt_compat::mbt_println(("OFF \{at}: " + off.join(" | ")).to_string())
     }
-    { let __mbt_aa_8711 = (at, off); let __mbt_aa_8712 = (at, []); if !(__mbt_aa_8711 == __mbt_aa_8712) { return Err(Failure("assert_eq failed at screen_debug_node_wbtest.mbt:92")) } }
+    { let __mbt_aa_8821 = (at, off); let __mbt_aa_8822 = (at, []); if !(__mbt_aa_8821 == __mbt_aa_8822) { return Err(Failure("assert_eq failed at screen_debug_node_wbtest.mbt:92")) } }
 
     Ok(())
   }) { Ok(__mbt_ok_146) => __mbt_ok_146, Err(__mbt_err_147) => panic((__mbt_err_147).to_string()) })
@@ -116,27 +116,27 @@ test "日志's choices: 设备's set as chosen, told once; the tab shared with t
   // 状态栏 made tidy
   r.t.tap_text(tr("web-pages.screen.debug.statusTidy"))
   logs_rest(r)
-  { let __mbt_aa_8713 = d.tidy_bar.get(); if !(__mbt_aa_8713) { panic("assertion failed at screen_debug_node_wbtest.mbt:113: expected true") } }
-  { let __mbt_aa_8714 = r.told("screen.statusBar").length(); let __mbt_aa_8715 = 1; if !(__mbt_aa_8714 == __mbt_aa_8715) { panic("assert_eq failed at screen_debug_node_wbtest.mbt:114") } }
-  { let __mbt_aa_8716 = settings::flag(Some(r.told("screen.statusBar")[0]), "tidy"); let __mbt_aa_8717 = true; if !(__mbt_aa_8716 == __mbt_aa_8717) { panic("assert_eq failed at screen_debug_node_wbtest.mbt:115") } }
+  { let __mbt_aa_8823 = d.tidy_bar.get(); if !(__mbt_aa_8823) { panic("assertion failed at screen_debug_node_wbtest.mbt:113: expected true") } }
+  { let __mbt_aa_8824 = r.told("screen.statusBar").length(); let __mbt_aa_8825 = 1; if !(__mbt_aa_8824 == __mbt_aa_8825) { panic("assert_eq failed at screen_debug_node_wbtest.mbt:114") } }
+  { let __mbt_aa_8826 = settings::flag(Some(r.told("screen.statusBar")[0]), "tidy"); let __mbt_aa_8827 = true; if !(__mbt_aa_8826 == __mbt_aa_8827) { panic("assert_eq failed at screen_debug_node_wbtest.mbt:115") } }
   // 已录入: its two then shown
-  { let __mbt_aa_8718 = r.t.find(tr("web-pages.screen.debug.bioMatch")) is Option::None; if !(__mbt_aa_8718) { panic("assertion failed at screen_debug_node_wbtest.mbt:117: expected true") } }
+  { let __mbt_aa_8828 = r.t.find(tr("web-pages.screen.debug.bioMatch")) is Option::None; if !(__mbt_aa_8828) { panic("assertion failed at screen_debug_node_wbtest.mbt:117: expected true") } }
   r.t.tap_text(tr("web-pages.screen.debug.enrolled"))
   logs_rest(r)
-  { let __mbt_aa_8719 = d.enrolled.get(); if !(__mbt_aa_8719 == Some(true)) { panic("assert_eq failed at screen_debug_node_wbtest.mbt:120") } }
-  { let __mbt_aa_8720 = settings::text(Some(r.told("screen.biometrics")[0]), "what"); let __mbt_aa_8721 = "enrol"; if !(__mbt_aa_8720 == __mbt_aa_8721) { panic("assert_eq failed at screen_debug_node_wbtest.mbt:121") } }
-  { let __mbt_aa_8722 = r.t.find(tr("web-pages.screen.debug.bioMatch")) is Some(_); if !(__mbt_aa_8722) { panic("assertion failed at screen_debug_node_wbtest.mbt:122: expected true") } }
+  { let __mbt_aa_8829 = d.enrolled.get(); if !(__mbt_aa_8829 == Some(true)) { panic("assert_eq failed at screen_debug_node_wbtest.mbt:120") } }
+  { let __mbt_aa_8830 = settings::text(Some(r.told("screen.biometrics")[0]), "what"); let __mbt_aa_8831 = "enrol"; if !(__mbt_aa_8830 == __mbt_aa_8831) { panic("assert_eq failed at screen_debug_node_wbtest.mbt:121") } }
+  { let __mbt_aa_8832 = r.t.find(tr("web-pages.screen.debug.bioMatch")) is Some(_); if !(__mbt_aa_8832) { panic("assertion failed at screen_debug_node_wbtest.mbt:122: expected true") } }
   // 深色 set
   r.t.tap_text(tr("web-pages.screen.debug.dark"))
   logs_rest(r)
   let set = r.told("screen.setSetting")
-  { let __mbt_aa_8723 = set.length(); let __mbt_aa_8724 = 1; if !(__mbt_aa_8723 == __mbt_aa_8724) { panic("assert_eq failed at screen_debug_node_wbtest.mbt:127") } }
-  { let __mbt_aa_8725 = (settings::text(Some(set[0]), "name"), settings::text(Some(set[0]), "value")); let __mbt_aa_8726 = ("appearance", "dark"); if !(__mbt_aa_8725 == __mbt_aa_8726) { panic("assert_eq failed at screen_debug_node_wbtest.mbt:128") } }
+  { let __mbt_aa_8833 = set.length(); let __mbt_aa_8834 = 1; if !(__mbt_aa_8833 == __mbt_aa_8834) { panic("assert_eq failed at screen_debug_node_wbtest.mbt:127") } }
+  { let __mbt_aa_8835 = (settings::text(Some(set[0]), "name"), settings::text(Some(set[0]), "value")); let __mbt_aa_8836 = ("appearance", "dark"); if !(__mbt_aa_8835 == __mbt_aa_8836) { panic("assert_eq failed at screen_debug_node_wbtest.mbt:128") } }
   // App chosen: what it holds
   r.t.tap_text(tr("web-pages.screen.debug.app"))
   logs_rest(r)
-  { let __mbt_aa_8727 = d.tab.get(); let __mbt_aa_8728 = 0; if !(__mbt_aa_8727 == __mbt_aa_8728) { panic("assert_eq failed at screen_debug_node_wbtest.mbt:132") } }
-  { let __mbt_aa_8729 = r.t.find(tr("web-pages.screen.debug.openUrlGo")) is Some(_); if !(__mbt_aa_8729) { panic("assertion failed at screen_debug_node_wbtest.mbt:133: expected true") } }
+  { let __mbt_aa_8837 = d.tab.get(); let __mbt_aa_8838 = 0; if !(__mbt_aa_8837 == __mbt_aa_8838) { panic("assert_eq failed at screen_debug_node_wbtest.mbt:132") } }
+  { let __mbt_aa_8839 = r.t.find(tr("web-pages.screen.debug.openUrlGo")) is Some(_); if !(__mbt_aa_8839) { panic("assertion failed at screen_debug_node_wbtest.mbt:133: expected true") } }
   screen_done(r.t)
 }
 
@@ -153,20 +153,20 @@ test "复制日志: 已复制 for diag_said_ms from each press, a press while it
   let copied = tr("web-pages.screen.stat.copied")
   r.t.tap_text(copy)
   r.t.draw()
-  { let __mbt_aa_8730 = r.t.find(copied) is Some(_); if !(__mbt_aa_8730) { panic("assertion failed at screen_debug_node_wbtest.mbt:150: expected true") } }
-  { let __mbt_aa_8731 = r.t.find(copy) is Option::None; if !(__mbt_aa_8731) { panic("assertion failed at screen_debug_node_wbtest.mbt:151: expected true") } }
+  { let __mbt_aa_8840 = r.t.find(copied) is Some(_); if !(__mbt_aa_8840) { panic("assertion failed at screen_debug_node_wbtest.mbt:150: expected true") } }
+  { let __mbt_aa_8841 = r.t.find(copy) is Option::None; if !(__mbt_aa_8841) { panic("assertion failed at screen_debug_node_wbtest.mbt:151: expected true") } }
   // pressed again half way: its end from this press
   r.t.run_for(diag_said_ms / 2.0)
-  { let __mbt_aa_8732 = r.t.find(copied) is Some(_); if !(__mbt_aa_8732) { panic("assertion failed at screen_debug_node_wbtest.mbt:154: expected true") } }
+  { let __mbt_aa_8842 = r.t.find(copied) is Some(_); if !(__mbt_aa_8842) { panic("assertion failed at screen_debug_node_wbtest.mbt:154: expected true") } }
   r.t.tap_text(copied)
   r.t.draw()
   r.t.run_for(diag_said_ms * 3.0 / 4.0)
-  { let __mbt_aa_8733 = r.t.find(copied) is Some(_); if !(__mbt_aa_8733) { panic("assertion failed at screen_debug_node_wbtest.mbt:158: expected true") } }
+  { let __mbt_aa_8843 = r.t.find(copied) is Some(_); if !(__mbt_aa_8843) { panic("assertion failed at screen_debug_node_wbtest.mbt:158: expected true") } }
   // and past that end (the second press's moment and diag_said_ms on), 复制日志 again
   r.t.run_for(diag_said_ms / 2.0)
   r.t.draw()
-  { let __mbt_aa_8734 = r.t.find(copy) is Some(_); if !(__mbt_aa_8734) { panic("assertion failed at screen_debug_node_wbtest.mbt:162: expected true") } }
-  { let __mbt_aa_8735 = r.t.find(copied) is Option::None; if !(__mbt_aa_8735) { panic("assertion failed at screen_debug_node_wbtest.mbt:163: expected true") } }
+  { let __mbt_aa_8844 = r.t.find(copy) is Some(_); if !(__mbt_aa_8844) { panic("assertion failed at screen_debug_node_wbtest.mbt:162: expected true") } }
+  { let __mbt_aa_8845 = r.t.find(copied) is Option::None; if !(__mbt_aa_8845) { panic("assertion failed at screen_debug_node_wbtest.mbt:163: expected true") } }
   d.tab.set(0)
   logs_rest(r)
   screen_done(r.t)
@@ -184,12 +184,12 @@ test "日志's 卸载 App opens its list beside its row, with keyboard and mouse
   let (rx, ry) = mbt_compat::opt_unwrap(center_said_at(r.t, "Button", tr("web-pages.screen.debug.uninstall")))
   r.t.tap(rx, ry)
   logs_rest(r)
-  { let __mbt_aa_8736 = r.told("screen.apps").length(); let __mbt_aa_8737 = 1; if !(__mbt_aa_8736 == __mbt_aa_8737) { panic("assert_eq failed at screen_debug_node_wbtest.mbt:181") } }
+  { let __mbt_aa_8846 = r.told("screen.apps").length(); let __mbt_aa_8847 = 1; if !(__mbt_aa_8846 == __mbt_aa_8847) { panic("assert_eq failed at screen_debug_node_wbtest.mbt:181") } }
   // (its panel by the row, not by 控制中心's button)
   let dialogs = mbt_compat::arr_filter(r.t.semantics(), fn(s) { !s.hidden && "\{(s.role).to_string()}" == "Dialog" && s.label == tr("web-pages.screen.debug.uninstall") })
-  { let __mbt_aa_8738 = dialogs.length(); let __mbt_aa_8739 = 1; if !(__mbt_aa_8738 == __mbt_aa_8739) { panic("assert_eq failed at screen_debug_node_wbtest.mbt:184") } }
+  { let __mbt_aa_8848 = dialogs.length(); let __mbt_aa_8849 = 1; if !(__mbt_aa_8848 == __mbt_aa_8849) { panic("assert_eq failed at screen_debug_node_wbtest.mbt:184") } }
   let (_, dy, _, dh) = dialogs[0].rect
-  { let __mbt_aa_8740 = (dy <= ry && ry <= dy + dh) || (dy - ry).abs() < 80.0; let __mbt_aa_8741 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = dialogs[0].rect; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })} \{mbt_compat::double_to_string(ry)}"; if !(__mbt_aa_8740) { panic("assertion failed at screen_debug_node_wbtest.mbt:186: " + __mbt_aa_8741) } }
+  { let __mbt_aa_8850 = (dy <= ry && ry <= dy + dh) || (dy - ry).abs() < 80.0; let __mbt_aa_8851 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = dialogs[0].rect; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })} \{mbt_compat::double_to_string(ry)}"; if !(__mbt_aa_8850) { panic("assertion failed at screen_debug_node_wbtest.mbt:186: " + __mbt_aa_8851) } }
   d.tab.set(0)
   r.t.resize(390.0, 844.0)
   r.t.run_for(sf::toast_ms)
@@ -270,13 +270,13 @@ test "debug_lines_node clears timeline when parked and preserves chained after-a
   let log_calls : Array[(Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit] = []
   let base = sffixture::fixture("settings")
   sfbase::workspace_owner_set("ws-1", "u1")
-  let src : sfbase::Source = { let __mbt_su_b_8742 : sfbase::Source = base; sfbase::Source::{ topic_read: __mbt_su_b_8742.topic_read, topic_key: __mbt_su_b_8742.topic_key, topic_keyed: __mbt_su_b_8742.topic_keyed, topic_scope: __mbt_su_b_8742.topic_scope, topic_alive: __mbt_su_b_8742.topic_alive, topic_lease_own: __mbt_su_b_8742.topic_lease_own, waits: __mbt_su_b_8742.waits, generation: __mbt_su_b_8742.generation, call: fn(name, _params, done) {
+  let src : sfbase::Source = { let __mbt_su_b_8852 : sfbase::Source = base; sfbase::Source::{ topic_read: __mbt_su_b_8852.topic_read, topic_key: __mbt_su_b_8852.topic_key, topic_keyed: __mbt_su_b_8852.topic_keyed, topic_scope: __mbt_su_b_8852.topic_scope, topic_alive: __mbt_su_b_8852.topic_alive, topic_lease_own: __mbt_su_b_8852.topic_lease_own, waits: __mbt_su_b_8852.waits, generation: __mbt_su_b_8852.generation, call: fn(name, _params, done) {
     if name == "screen.logs" {
       log_calls.push(done)
     } else {
       done(Ok(mbt_compat::MbtJson::Null))
     }
-  }, call_bytes: __mbt_su_b_8742.call_bytes, read_bytes: __mbt_su_b_8742.read_bytes, read_going: __mbt_su_b_8742.read_going, stream: __mbt_su_b_8742.stream, cancel: __mbt_su_b_8742.cancel, sign_in: __mbt_su_b_8742.sign_in, signing_in: __mbt_su_b_8742.signing_in, sign_in_step: __mbt_su_b_8742.sign_in_step, picture: __mbt_su_b_8742.picture, picture_waits: __mbt_su_b_8742.picture_waits, fatal: __mbt_su_b_8742.fatal, file: __mbt_su_b_8742.file, poster: __mbt_su_b_8742.poster, draft_picture: __mbt_su_b_8742.draft_picture, images: __mbt_su_b_8742.images, now: __mbt_su_b_8742.now, leave: __mbt_su_b_8742.leave, release: __mbt_su_b_8742.release, refresh: __mbt_su_b_8742.refresh, read_only: __mbt_su_b_8742.read_only, reads_ahead: __mbt_su_b_8742.reads_ahead, asks_devices: __mbt_su_b_8742.asks_devices, asks_outline: __mbt_su_b_8742.asks_outline, switches_ahead: __mbt_su_b_8742.switches_ahead, asks_station_updates: __mbt_su_b_8742.asks_station_updates, asks_station_move: __mbt_su_b_8742.asks_station_move, asks_station_workspaces: __mbt_su_b_8742.asks_station_workspaces, asks_terminals: __mbt_su_b_8742.asks_terminals, asks_agent_rates: __mbt_su_b_8742.asks_agent_rates, swr_views: __mbt_su_b_8742.swr_views, gates_opens: __mbt_su_b_8742.gates_opens } }
+  }, call_bytes: __mbt_su_b_8852.call_bytes, read_bytes: __mbt_su_b_8852.read_bytes, read_going: __mbt_su_b_8852.read_going, stream: __mbt_su_b_8852.stream, cancel: __mbt_su_b_8852.cancel, sign_in: __mbt_su_b_8852.sign_in, signing_in: __mbt_su_b_8852.signing_in, sign_in_step: __mbt_su_b_8852.sign_in_step, picture: __mbt_su_b_8852.picture, picture_waits: __mbt_su_b_8852.picture_waits, fatal: __mbt_su_b_8852.fatal, file: __mbt_su_b_8852.file, poster: __mbt_su_b_8852.poster, draft_picture: __mbt_su_b_8852.draft_picture, images: __mbt_su_b_8852.images, now: __mbt_su_b_8852.now, leave: __mbt_su_b_8852.leave, release: __mbt_su_b_8852.release, refresh: __mbt_su_b_8852.refresh, read_only: __mbt_su_b_8852.read_only, reads_ahead: __mbt_su_b_8852.reads_ahead, asks_devices: __mbt_su_b_8852.asks_devices, asks_outline: __mbt_su_b_8852.asks_outline, switches_ahead: __mbt_su_b_8852.switches_ahead, asks_station_updates: __mbt_su_b_8852.asks_station_updates, asks_station_move: __mbt_su_b_8852.asks_station_move, asks_station_workspaces: __mbt_su_b_8852.asks_station_workspaces, asks_terminals: __mbt_su_b_8852.asks_terminals, asks_agent_rates: __mbt_su_b_8852.asks_agent_rates, swr_views: __mbt_su_b_8852.swr_views, gates_opens: __mbt_su_b_8852.gates_opens } }
   let s = screen_sess(src, "ws-1/st-1", "sim:1")
   let u = screen_ui(screen_key("ws-1/st-1", "sim:1"))
   let d = u.logs
@@ -294,28 +294,28 @@ test "debug_lines_node clears timeline when parked and preserves chained after-a
   t.draw()
   let lv = mbt_compat::opt_unwrap(logs_root.v)
   // First ask fired immediately on mount, waiting for answer -> 0 timers yet while in-flight.
-  { let __mbt_aa_8743 = log_calls.length(); let __mbt_aa_8744 = 1; if !(__mbt_aa_8743 == __mbt_aa_8744) { panic("assert_eq failed at screen_debug_node_wbtest.mbt:637") } }
-  { let __mbt_aa_8745 = d.asking; if !(__mbt_aa_8745) { panic("assertion failed at screen_debug_node_wbtest.mbt:638: expected true") } }
+  { let __mbt_aa_8853 = log_calls.length(); let __mbt_aa_8854 = 1; if !(__mbt_aa_8853 == __mbt_aa_8854) { panic("assert_eq failed at screen_debug_node_wbtest.mbt:637") } }
+  { let __mbt_aa_8855 = d.asking; if !(__mbt_aa_8855) { panic("assertion failed at screen_debug_node_wbtest.mbt:638: expected true") } }
   // Answer arrives -> schedules next poll via at_moment_active.
   (log_calls[0])(Ok(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("lines", mbt_compat::MbtJson::Array([]))]))))
   t.draw()
-  { let __mbt_aa_8746 = d.asking; if __mbt_aa_8746 { panic("assertion failed at screen_debug_node_wbtest.mbt:642: expected false") } }
-  { let __mbt_aa_8747 = t.subtree_timeline_count(lv) > 0; let __mbt_aa_8748 : String = "active debug_lines_node should schedule next poll after answer"; if !(__mbt_aa_8747) { panic("assertion failed at screen_debug_node_wbtest.mbt:643: " + __mbt_aa_8748) } }
+  { let __mbt_aa_8856 = d.asking; if __mbt_aa_8856 { panic("assertion failed at screen_debug_node_wbtest.mbt:642: expected false") } }
+  { let __mbt_aa_8857 = t.subtree_timeline_count(lv) > 0; let __mbt_aa_8858 : String = "active debug_lines_node should schedule next poll after answer"; if !(__mbt_aa_8857) { panic("assertion failed at screen_debug_node_wbtest.mbt:643: " + __mbt_aa_8858) } }
   // Park -> timeline entries cleared to 0, advancing time does NOT fire extra asks.
   active.set(false)
   t.draw()
-  { let __mbt_aa_8749 = t.subtree_timeline_count(lv); let __mbt_aa_8750 = 0; let __mbt_aa_8751 : String = "parked debug_lines_node must have 0 timeline entries"; if !(__mbt_aa_8749 == __mbt_aa_8750) { panic("assert_eq failed at screen_debug_node_wbtest.mbt:647" + ": " + __mbt_aa_8751) } }
+  { let __mbt_aa_8859 = t.subtree_timeline_count(lv); let __mbt_aa_8860 = 0; let __mbt_aa_8861 : String = "parked debug_lines_node must have 0 timeline entries"; if !(__mbt_aa_8859 == __mbt_aa_8860) { panic("assert_eq failed at screen_debug_node_wbtest.mbt:647" + ": " + __mbt_aa_8861) } }
   t.run_for(debug_logs_ms * 3.0)
-  { let __mbt_aa_8752 = log_calls.length(); let __mbt_aa_8753 = 1; let __mbt_aa_8754 : String = "parked debug_lines_node must not poll while parked"; if !(__mbt_aa_8752 == __mbt_aa_8753) { panic("assert_eq failed at screen_debug_node_wbtest.mbt:649" + ": " + __mbt_aa_8754) } }
+  { let __mbt_aa_8862 = log_calls.length(); let __mbt_aa_8863 = 1; let __mbt_aa_8864 : String = "parked debug_lines_node must not poll while parked"; if !(__mbt_aa_8862 == __mbt_aa_8863) { panic("assert_eq failed at screen_debug_node_wbtest.mbt:649" + ": " + __mbt_aa_8864) } }
   // Wake while d.asking is true (another pane already asking) -> dedups without firing duplicate call.
   d.asking = true
   active.set(true)
   t.draw()
   t.run_for(debug_logs_ms)
-  { let __mbt_aa_8755 = log_calls.length(); let __mbt_aa_8756 = 1; let __mbt_aa_8757 : String = "d.asking dedup must prevent duplicate screen.logs call"; if !(__mbt_aa_8755 == __mbt_aa_8756) { panic("assert_eq failed at screen_debug_node_wbtest.mbt:655" + ": " + __mbt_aa_8757) } }
+  { let __mbt_aa_8865 = log_calls.length(); let __mbt_aa_8866 = 1; let __mbt_aa_8867 : String = "d.asking dedup must prevent duplicate screen.logs call"; if !(__mbt_aa_8865 == __mbt_aa_8866) { panic("assert_eq failed at screen_debug_node_wbtest.mbt:655" + ": " + __mbt_aa_8867) } }
   // Once d.asking clears, next scheduled tick fires chained ask.
   d.asking = false
   t.run_for(debug_logs_ms)
-  { let __mbt_aa_8758 = log_calls.length(); let __mbt_aa_8759 = 2; let __mbt_aa_8760 : String = "debug_lines_node should resume chained polling once d.asking clears"; if !(__mbt_aa_8758 == __mbt_aa_8759) { panic("assert_eq failed at screen_debug_node_wbtest.mbt:659" + ": " + __mbt_aa_8760) } }
+  { let __mbt_aa_8868 = log_calls.length(); let __mbt_aa_8869 = 2; let __mbt_aa_8870 : String = "debug_lines_node should resume chained polling once d.asking clears"; if !(__mbt_aa_8868 == __mbt_aa_8869) { panic("assert_eq failed at screen_debug_node_wbtest.mbt:659" + ": " + __mbt_aa_8870) } }
   ui::run_let_go()
 }

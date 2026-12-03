@@ -29,7 +29,7 @@ fn sl_src(said? : Bool, up? : Bool, peek? : Bool) -> sfbase::Source {
   let peek = match peek { Some(__mbt_v) => __mbt_v, None => false }
 
   let base = sffixture::fixture("chat-screens")
-  { let __mbt_su_b_8899 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
+  { let __mbt_su_b_9009 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
     let t = (base.topic_read)(name, params)
     if !said && (name == "screenCard" || name == "job") {
       sfbase::Topic::{ ..t, value: Option::None }
@@ -38,7 +38,7 @@ fn sl_src(said? : Bool, up? : Bool, peek? : Bool) -> sfbase::Source {
         Some(mbt_compat::MbtJson::Object(o)) => {
           let m = o.copy()
           m.set("peek", mbt_compat::MbtJson::False)
-          { let __mbt_su_b_8900 : sfbase::Topic = t; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(m)), error: __mbt_su_b_8900.error, version: __mbt_su_b_8900.version } }
+          { let __mbt_su_b_9010 : sfbase::Topic = t; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(m)), error: __mbt_su_b_9010.error, version: __mbt_su_b_9010.version } }
         }
         _ => t
       }
@@ -48,14 +48,14 @@ fn sl_src(said? : Bool, up? : Bool, peek? : Bool) -> sfbase::Source {
           let m = o.copy()
           m.set("open", mbt_compat::MbtJson::False)
           m.set("word", mbt_compat::MbtJson::String("已停止"))
-          { let __mbt_su_b_8901 : sfbase::Topic = t; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(m)), error: __mbt_su_b_8901.error, version: __mbt_su_b_8901.version } }
+          { let __mbt_su_b_9011 : sfbase::Topic = t; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(m)), error: __mbt_su_b_9011.error, version: __mbt_su_b_9011.version } }
         }
         _ => t
       }
     } else {
       t
     }
-  }, topic_key: __mbt_su_b_8899.topic_key, topic_keyed: __mbt_su_b_8899.topic_keyed, topic_scope: __mbt_su_b_8899.topic_scope, topic_alive: __mbt_su_b_8899.topic_alive, topic_lease_own: __mbt_su_b_8899.topic_lease_own, waits: __mbt_su_b_8899.waits, generation: __mbt_su_b_8899.generation, call: __mbt_su_b_8899.call, call_bytes: __mbt_su_b_8899.call_bytes, read_bytes: __mbt_su_b_8899.read_bytes, read_going: __mbt_su_b_8899.read_going, stream: __mbt_su_b_8899.stream, cancel: __mbt_su_b_8899.cancel, sign_in: __mbt_su_b_8899.sign_in, signing_in: __mbt_su_b_8899.signing_in, sign_in_step: __mbt_su_b_8899.sign_in_step, picture: __mbt_su_b_8899.picture, picture_waits: __mbt_su_b_8899.picture_waits, fatal: __mbt_su_b_8899.fatal, file: __mbt_su_b_8899.file, poster: __mbt_su_b_8899.poster, draft_picture: __mbt_su_b_8899.draft_picture, images: __mbt_su_b_8899.images, now: __mbt_su_b_8899.now, leave: __mbt_su_b_8899.leave, release: __mbt_su_b_8899.release, refresh: __mbt_su_b_8899.refresh, read_only: __mbt_su_b_8899.read_only, reads_ahead: __mbt_su_b_8899.reads_ahead, asks_devices: __mbt_su_b_8899.asks_devices, asks_outline: __mbt_su_b_8899.asks_outline, switches_ahead: __mbt_su_b_8899.switches_ahead, asks_station_updates: __mbt_su_b_8899.asks_station_updates, asks_station_move: __mbt_su_b_8899.asks_station_move, asks_station_workspaces: __mbt_su_b_8899.asks_station_workspaces, asks_terminals: __mbt_su_b_8899.asks_terminals, asks_agent_rates: __mbt_su_b_8899.asks_agent_rates, swr_views: __mbt_su_b_8899.swr_views, gates_opens: __mbt_su_b_8899.gates_opens } }
+  }, topic_key: __mbt_su_b_9009.topic_key, topic_keyed: __mbt_su_b_9009.topic_keyed, topic_scope: __mbt_su_b_9009.topic_scope, topic_alive: __mbt_su_b_9009.topic_alive, topic_lease_own: __mbt_su_b_9009.topic_lease_own, waits: __mbt_su_b_9009.waits, generation: __mbt_su_b_9009.generation, call: __mbt_su_b_9009.call, call_bytes: __mbt_su_b_9009.call_bytes, read_bytes: __mbt_su_b_9009.read_bytes, read_going: __mbt_su_b_9009.read_going, stream: __mbt_su_b_9009.stream, cancel: __mbt_su_b_9009.cancel, sign_in: __mbt_su_b_9009.sign_in, signing_in: __mbt_su_b_9009.signing_in, sign_in_step: __mbt_su_b_9009.sign_in_step, picture: __mbt_su_b_9009.picture, picture_waits: __mbt_su_b_9009.picture_waits, fatal: __mbt_su_b_9009.fatal, file: __mbt_su_b_9009.file, poster: __mbt_su_b_9009.poster, draft_picture: __mbt_su_b_9009.draft_picture, images: __mbt_su_b_9009.images, now: __mbt_su_b_9009.now, leave: __mbt_su_b_9009.leave, release: __mbt_su_b_9009.release, refresh: __mbt_su_b_9009.refresh, read_only: __mbt_su_b_9009.read_only, reads_ahead: __mbt_su_b_9009.reads_ahead, asks_devices: __mbt_su_b_9009.asks_devices, asks_outline: __mbt_su_b_9009.asks_outline, switches_ahead: __mbt_su_b_9009.switches_ahead, asks_station_updates: __mbt_su_b_9009.asks_station_updates, asks_station_move: __mbt_su_b_9009.asks_station_move, asks_station_workspaces: __mbt_su_b_9009.asks_station_workspaces, asks_terminals: __mbt_su_b_9009.asks_terminals, asks_agent_rates: __mbt_su_b_9009.asks_agent_rates, swr_views: __mbt_su_b_9009.swr_views, gates_opens: __mbt_su_b_9009.gates_opens } }
 }
 
 ///|
@@ -83,11 +83,11 @@ test "links to screens and a web service, made once as nodes: their cards, a bar
       let t = sl_new(w, sl_src(said=case.1, up=case.2), sffixture::screens_answer)
       t.run_for(ui::move_most_ms)
       if case.1 {
-        { let __mbt_aa_8902 = t.find("Ana 正在查看") is Some(_); let __mbt_aa_8903 : String = at; if !(__mbt_aa_8902) { panic("assertion failed at screen_links_node_wbtest.mbt:74: " + __mbt_aa_8903) } }
-        { let __mbt_aa_8904 = t.find(if case.2 { "Willow :5173 · 在线" } else { "Willow :5173 · 已停止" }) is Some(_); let __mbt_aa_8905 : String = at; if !(__mbt_aa_8904) { panic("assertion failed at screen_links_node_wbtest.mbt:75: " + __mbt_aa_8905) } }
+        { let __mbt_aa_9012 = t.find("Ana 正在查看") is Some(_); let __mbt_aa_9013 : String = at; if !(__mbt_aa_9012) { panic("assertion failed at screen_links_node_wbtest.mbt:74: " + __mbt_aa_9013) } }
+        { let __mbt_aa_9014 = t.find(if case.2 { "Willow :5173 · 在线" } else { "Willow :5173 · 已停止" }) is Some(_); let __mbt_aa_9015 : String = at; if !(__mbt_aa_9014) { panic("assertion failed at screen_links_node_wbtest.mbt:75: " + __mbt_aa_9015) } }
       }
       let faults = mbt_compat::arr_filter(audit_but_card_marks(t), fn(f) { !sl_card_ends(f) })
-      { let __mbt_aa_8906 = faults.is_empty(); let __mbt_aa_8907 : String = at + ": " + faults.join(" | "); if !(__mbt_aa_8906) { panic("assertion failed at screen_links_node_wbtest.mbt:78: " + __mbt_aa_8907) } }
+      { let __mbt_aa_9016 = faults.is_empty(); let __mbt_aa_9017 : String = at + ": " + faults.join(" | "); if !(__mbt_aa_9016) { panic("assertion failed at screen_links_node_wbtest.mbt:78: " + __mbt_aa_9017) } }
     }
   }
 }
@@ -102,11 +102,11 @@ test "at 1.3 a card's title and its line each as high as their words, the one ov
       for pair in [("桌面", "Ana 正在查看"), ("打开定价页", if case.2 { "Willow :5173 · 在线" } else { "Willow :5173 · 已停止" })] {
         let (_, ty, _, th) = mbt_compat::opt_unwrap(t.rect_of(pair.0))
         let (_, ly, _, _) = mbt_compat::opt_unwrap(t.rect_of(pair.1))
-        { let __mbt_aa_8908 = ty + th <= ly + 0.01; let __mbt_aa_8909 : String = "\{case.0}: \{pair.0} over \{pair.1}"; if !(__mbt_aa_8908) { panic("assertion failed at screen_links_node_wbtest.mbt:93: " + __mbt_aa_8909) } }
+        { let __mbt_aa_9018 = ty + th <= ly + 0.01; let __mbt_aa_9019 : String = "\{case.0}: \{pair.0} over \{pair.1}"; if !(__mbt_aa_9018) { panic("assertion failed at screen_links_node_wbtest.mbt:93: " + __mbt_aa_9019) } }
       }
     }
     let faults = mbt_compat::arr_filter(audit_but_card_marks(t), fn(f) { !sl_card_ends(f) })
-    { let __mbt_aa_8910 = faults.is_empty(); let __mbt_aa_8911 : String = case.0 + ": " + faults.join(" | "); if !(__mbt_aa_8910) { panic("assertion failed at screen_links_node_wbtest.mbt:97: " + __mbt_aa_8911) } }
+    { let __mbt_aa_9020 = faults.is_empty(); let __mbt_aa_9021 : String = case.0 + ": " + faults.join(" | "); if !(__mbt_aa_9020) { panic("assertion failed at screen_links_node_wbtest.mbt:97: " + __mbt_aa_9021) } }
   }
 }
 
@@ -126,9 +126,9 @@ test "a card tapped opens where its link leads: the desktop's, a tab gone, the w
     let t = sl_new(760.0, sl_src(), sffixture::screens_answer)
     t.run_for(ui::move_most_ms)
     let got = sl_tapped(t, words)
-    { let __mbt_aa_8912 = got.0.length() > 0 || got.1; let __mbt_aa_8913 : String = words + ": opened nothing"; if !(__mbt_aa_8912) { panic("assertion failed at screen_links_node_wbtest.mbt:117: " + __mbt_aa_8913) } }
+    { let __mbt_aa_9022 = got.0.length() > 0 || got.1; let __mbt_aa_9023 : String = words + ": opened nothing"; if !(__mbt_aa_9022) { panic("assertion failed at screen_links_node_wbtest.mbt:117: " + __mbt_aa_9023) } }
     let faults = audit_but_card_marks(t)
-    { let __mbt_aa_8914 = faults.is_empty(); let __mbt_aa_8915 : String = words + ": " + faults.join(" | "); if !(__mbt_aa_8914) { panic("assertion failed at screen_links_node_wbtest.mbt:119: " + __mbt_aa_8915) } }
+    { let __mbt_aa_9024 = faults.is_empty(); let __mbt_aa_9025 : String = words + ": " + faults.join(" | "); if !(__mbt_aa_9024) { panic("assertion failed at screen_links_node_wbtest.mbt:119: " + __mbt_aa_9025) } }
   }
 }
 
@@ -136,11 +136,11 @@ test "a card tapped opens where its link leads: the desktop's, a tab gone, the w
 test "a tab its station previews: its card drawn by the nodes, its preview over its words, the rest as they were" {
   let t = sl_new(760.0, sl_src(peek=true), sffixture::screens_answer)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_8916 = t.rect_of("林 正在查看") is Some(_); if !(__mbt_aa_8916) { panic("assertion failed at screen_links_node_wbtest.mbt:127: expected true") } }
-  { let __mbt_aa_8917 = t.rect_of("发布清单预览") is Some(_); if !(__mbt_aa_8917) { panic("assertion failed at screen_links_node_wbtest.mbt:128: expected true") } }
-  { let __mbt_aa_8918 = t.rect_of("Ana 正在查看") is Some(_); if !(__mbt_aa_8918) { panic("assertion failed at screen_links_node_wbtest.mbt:129: expected true") } }
+  { let __mbt_aa_9026 = t.rect_of("林 正在查看") is Some(_); if !(__mbt_aa_9026) { panic("assertion failed at screen_links_node_wbtest.mbt:127: expected true") } }
+  { let __mbt_aa_9027 = t.rect_of("发布清单预览") is Some(_); if !(__mbt_aa_9027) { panic("assertion failed at screen_links_node_wbtest.mbt:128: expected true") } }
+  { let __mbt_aa_9028 = t.rect_of("Ana 正在查看") is Some(_); if !(__mbt_aa_9028) { panic("assertion failed at screen_links_node_wbtest.mbt:129: expected true") } }
   let faults = audit_but_card_marks(t)
-  { let __mbt_aa_8919 = faults.is_empty(); let __mbt_aa_8920 : String = faults.join(" | "); if !(__mbt_aa_8919) { panic("assertion failed at screen_links_node_wbtest.mbt:131: " + __mbt_aa_8920) } }
+  { let __mbt_aa_9029 = faults.is_empty(); let __mbt_aa_9030 : String = faults.join(" | "); if !(__mbt_aa_9029) { panic("assertion failed at screen_links_node_wbtest.mbt:131: " + __mbt_aa_9030) } }
 }
 
 ///|

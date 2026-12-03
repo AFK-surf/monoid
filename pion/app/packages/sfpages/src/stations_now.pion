@@ -336,7 +336,7 @@ fn pic_models(c : Pen, spent : () -> Array[mbt_compat::MbtJson]) -> Unit {
     out
   }
   c.show(fn() { lines().length() > 0 }, style=pic_models_box, fn(c) {
-    c.each(lines, fn(l) { ({ let __mbt_asc_13802 : PicLineKey = PicLineKey::{ kind: l.kind, model: l.model }; __mbt_asc_13802 }) }, style_of=fn(l) { if l.model < 0 { pic_other } else { pic_model } }, fn(c, l) {
+    c.each(lines, fn(l) { ({ let __mbt_asc_13912 : PicLineKey = PicLineKey::{ kind: l.kind, model: l.model }; __mbt_asc_13912 }) }, style_of=fn(l) { if l.model < 0 { pic_other } else { pic_model } }, fn(c, l) {
       let q = fn() { Some(l().of) }
       // (which line it is is its key's: a kind's or a model's, whose colour)
       let kind = signals::untracked(l).kind

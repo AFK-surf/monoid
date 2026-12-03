@@ -301,7 +301,7 @@ pub fn open_chat_project_picker(src : sfbase::Source, r : sfbase::ChatRef, view 
         err.set(proj_t("web-main.projects.read_only_hint"))
         return
       }
-      let th = match (match signals::untracked(view) { Option::Some(__mbt_sp_2914) => match __mbt_sp_2914.thread { Some(th) => Option::Some(th), _ => Option::None }, _ => Option::None }) { Option::Some(__mbt_gv_2915) => __mbt_gv_2915, Option::None => { return } }
+      let th = match (match signals::untracked(view) { Option::Some(__mbt_sp_3024) => match __mbt_sp_3024.thread { Some(th) => Option::Some(th), _ => Option::None }, _ => Option::None }) { Option::Some(__mbt_gv_3025) => __mbt_gv_3025, Option::None => { return } }
       if target != "" {
         match sfbase::validate_project_name(target) {
           Err(msg) => {
@@ -454,7 +454,7 @@ pub fn open_chat_tag_picker(src : sfbase::Source, r : sfbase::ChatRef, view : ()
         err.set(proj_t("web-main.projects.read_only_hint"))
         return
       }
-      let th = match (match signals::untracked(view) { Option::Some(__mbt_sp_2916) => match __mbt_sp_2916.thread { Some(th) => Option::Some(th), _ => Option::None }, _ => Option::None }) { Option::Some(__mbt_gv_2917) => __mbt_gv_2917, Option::None => { return } }
+      let th = match (match signals::untracked(view) { Option::Some(__mbt_sp_3026) => match __mbt_sp_3026.thread { Some(th) => Option::Some(th), _ => Option::None }, _ => Option::None }) { Option::Some(__mbt_gv_3027) => __mbt_gv_3027, Option::None => { return } }
       match sfbase::validate_tag_name(raw) {
         Err(msg) => {
           err.set(msg)
@@ -589,7 +589,7 @@ pub fn chat_info_projects_section_node(parent : view::View, src : sfbase::Source
     })
     let remove_tag = fn(target : String) {
       guard signals::untracked(can_edit) else { return }
-      let th = match (match signals::untracked(view) { Option::Some(__mbt_sp_2918) => match __mbt_sp_2918.thread { Some(th) => Option::Some(th), _ => Option::None }, _ => Option::None }) { Option::Some(__mbt_gv_2919) => __mbt_gv_2919, Option::None => { return } }
+      let th = match (match signals::untracked(view) { Option::Some(__mbt_sp_3028) => match __mbt_sp_3028.thread { Some(th) => Option::Some(th), _ => Option::None }, _ => Option::None }) { Option::Some(__mbt_gv_3029) => __mbt_gv_3029, Option::None => { return } }
       sfbase::chat_remove_tag(src, r.station, th, signals::untracked(tags_now), target, on_done=fn(res) {
         if !res.ok {
           sfbase::toast_later(res.error)

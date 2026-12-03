@@ -19,6 +19,8 @@ available to workspace members through its returned link.
   else is left; use `need_human` instead if you also need their input.
 - To wait on CI or another remote run, start a job (or background command) that polls it and exits on the first
   failure: its completion wakes you. Do not end `waiting` on a guessed duration with nothing watching.
+- Never wait with `sleep` in a shell command (Claude Code blocks it): wait on a condition with `Monitor` or a
+  background job, and for a notice or a job's completion end the turn `waiting`.
 - Inside long jobs, `stillfail-job notify "<words>"` reports meaningful milestones or trouble, not every line.
   Notices arrive via="station"; relay only what matters and act on failures.
 - Completion includes the exit code and log tail. `job_log` reads more (up to 1000 lines); `job_list` shows your

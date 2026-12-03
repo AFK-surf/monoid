@@ -84,8 +84,8 @@ pub fn add_favorite_folder(src : sfbase::Source, ws : String, stations : Array[s
   let picked = match picked { Some(__mbt_v) => __mbt_v, None => fn(_) { } }
 
   match stations {
-    __mbt_ap_3679 if __mbt_ap_3679.length() == 1 && (match __mbt_ap_3679[0] { s => true, _ => false }) => match __mbt_ap_3679[0] { s => picker_open(src, ws, s, picked), _ => panic("unreachable") }
-    __mbt_ap_3680 if __mbt_ap_3680.length() == 0 => ()
+    __mbt_ap_3789 if __mbt_ap_3789.length() == 1 && (match __mbt_ap_3789[0] { s => true, _ => false }) => match __mbt_ap_3789[0] { s => picker_open(src, ws, s, picked), _ => panic("unreachable") }
+    __mbt_ap_3790 if __mbt_ap_3790.length() == 0 => ()
     _ =>
     sf::panel_nodes(sf::t("web-pages.files.addFavorite"), fn(v, close) { which_station(v, src, ws, stations, picked, close) }, from=.Unanchored, description=sf::t("web-pages.files.whichFavoriteStation"))
   }

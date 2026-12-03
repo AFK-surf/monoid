@@ -10,7 +10,7 @@
 
 ///|
 test "a draft's workspace: its station's, or a new chat's own" {
-  { let __mbt_aa_13530 = draft_workspace("ws1/st1:chat:c-4e57ffe156"); let __mbt_aa_13531 = "ws1"; if !(__mbt_aa_13530 == __mbt_aa_13531) { panic("assert_eq failed at station_pick_wbtest.mbt:3") } }
-  { let __mbt_aa_13532 = draft_workspace("ws1/st1:s-c1"); let __mbt_aa_13533 = "ws1"; if !(__mbt_aa_13532 == __mbt_aa_13533) { panic("assert_eq failed at station_pick_wbtest.mbt:4") } }
-  { let __mbt_aa_13534 = draft_workspace("new:ws1"); let __mbt_aa_13535 = "ws1"; if !(__mbt_aa_13534 == __mbt_aa_13535) { panic("assert_eq failed at station_pick_wbtest.mbt:5") } }
+  { let __mbt_aa_13640 = draft_workspace("ws1/st1:chat:c-4e57ffe156"); let __mbt_aa_13641 = "ws1"; if !(__mbt_aa_13640 == __mbt_aa_13641) { panic("assert_eq failed at station_pick_wbtest.mbt:3") } }
+  { let __mbt_aa_13642 = draft_workspace("ws1/st1:s-c1"); let __mbt_aa_13643 = "ws1"; if !(__mbt_aa_13642 == __mbt_aa_13643) { panic("assert_eq failed at station_pick_wbtest.mbt:4") } }
+  { let __mbt_aa_13644 = draft_workspace("new:ws1"); let __mbt_aa_13645 = "ws1"; if !(__mbt_aa_13644 == __mbt_aa_13645) { panic("assert_eq failed at station_pick_wbtest.mbt:5") } }
 }

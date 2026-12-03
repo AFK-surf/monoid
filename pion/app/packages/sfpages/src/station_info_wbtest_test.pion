@@ -49,16 +49,16 @@ test "station_info_card_node adapts shown facets per scenario and passes audit, 
       "Mac Studio · Apple M2 Max",
       "CPU 空闲 84% · 内存 剩 42 G",
     ] {
-      { let __mbt_aa_12360 = t.find(expected) is Some(_); let __mbt_aa_12361 : String = "\{at}: missing \{expected}"; if !(__mbt_aa_12360) { panic("assertion failed at station_info_wbtest.mbt:82: " + __mbt_aa_12361) } }
+      { let __mbt_aa_12470 = t.find(expected) is Some(_); let __mbt_aa_12471 : String = "\{at}: missing \{expected}"; if !(__mbt_aa_12470) { panic("assertion failed at station_info_wbtest.mbt:82: " + __mbt_aa_12471) } }
     }
     // compact/target do not include version unless requested
-    { let __mbt_aa_12362 = t.find("Station 0.1.4765") is Option::None; let __mbt_aa_12363 : String = "\{at}: version should stay hidden"; if !(__mbt_aa_12362) { panic("assertion failed at station_info_wbtest.mbt:85: " + __mbt_aa_12363) } }
+    { let __mbt_aa_12472 = t.find("Station 0.1.4765") is Option::None; let __mbt_aa_12473 : String = "\{at}: version should stay hidden"; if !(__mbt_aa_12472) { panic("assertion failed at station_info_wbtest.mbt:85: " + __mbt_aa_12473) } }
     let af = t.audit()
-    { let __mbt_aa_12364 = af.is_empty(); let __mbt_aa_12365 : String = "\{at} audit: " + af.join(" | "); if !(__mbt_aa_12364) { panic("assertion failed at station_info_wbtest.mbt:87: " + __mbt_aa_12365) } }
+    { let __mbt_aa_12474 = af.is_empty(); let __mbt_aa_12475 : String = "\{at} audit: " + af.join(" | "); if !(__mbt_aa_12474) { panic("assertion failed at station_info_wbtest.mbt:87: " + __mbt_aa_12475) } }
     let cr = t.corner_faults()
-    { let __mbt_aa_12366 = cr.is_empty(); let __mbt_aa_12367 : String = "\{at} corners: " + cr.join(" | "); if !(__mbt_aa_12366) { panic("assertion failed at station_info_wbtest.mbt:89: " + __mbt_aa_12367) } }
+    { let __mbt_aa_12476 = cr.is_empty(); let __mbt_aa_12477 : String = "\{at} corners: " + cr.join(" | "); if !(__mbt_aa_12476) { panic("assertion failed at station_info_wbtest.mbt:89: " + __mbt_aa_12477) } }
     let cf = t.contrast_faults()
-    { let __mbt_aa_12368 = cf.is_empty(); let __mbt_aa_12369 : String = "\{at} contrast: " + cf.join(" | "); if !(__mbt_aa_12368) { panic("assertion failed at station_info_wbtest.mbt:91: " + __mbt_aa_12369) } }
+    { let __mbt_aa_12478 = cf.is_empty(); let __mbt_aa_12479 : String = "\{at} contrast: " + cf.join(" | "); if !(__mbt_aa_12478) { panic("assertion failed at station_info_wbtest.mbt:91: " + __mbt_aa_12479) } }
   }
   // detail mode includes version + note; brief mode hides host & meters
   sf::set_dark(Some(false))
@@ -70,10 +70,10 @@ test "station_info_card_node adapts shown facets per scenario and passes audit, 
     sf::button_node(f, fn() { "关闭" }, shut, tone=.Ghost, loc="src/sfpages/station_info_wbtest.mbt:106:7-106:58@stillfail") |> ignore
   })
   t_det.run_for(ui::move_most_ms)
-  { let __mbt_aa_12370 = t_det.find("Mac Studio · Apple M2 Max · Station 0.1.4765") is Some(_); if !(__mbt_aa_12370) { panic("assertion failed at station_info_wbtest.mbt:110: expected true") } }
-  { let __mbt_aa_12371 = t_det.find("额外说明") is Some(_); if !(__mbt_aa_12371) { panic("assertion failed at station_info_wbtest.mbt:111: expected true") } }
-  { let __mbt_aa_12372 = t_det.audit(); if !(__mbt_aa_12372 == []) { panic("assert_eq failed at station_info_wbtest.mbt:112") } }
-  { let __mbt_aa_12373 = t_det.corner_faults(); if !(__mbt_aa_12373 == []) { panic("assert_eq failed at station_info_wbtest.mbt:113") } }
+  { let __mbt_aa_12480 = t_det.find("Mac Studio · Apple M2 Max · Station 0.1.4765") is Some(_); if !(__mbt_aa_12480) { panic("assertion failed at station_info_wbtest.mbt:110: expected true") } }
+  { let __mbt_aa_12481 = t_det.find("额外说明") is Some(_); if !(__mbt_aa_12481) { panic("assertion failed at station_info_wbtest.mbt:111: expected true") } }
+  { let __mbt_aa_12482 = t_det.audit(); if !(__mbt_aa_12482 == []) { panic("assert_eq failed at station_info_wbtest.mbt:112") } }
+  { let __mbt_aa_12483 = t_det.corner_faults(); if !(__mbt_aa_12483 == []) { panic("assert_eq failed at station_info_wbtest.mbt:113") } }
   sf::presenters_reset()
   let t_brief = ui::Tester::new(fn(c) { sf::begin(c) |> ignore }, tree=fn(root) { sf::presented_nodes(root, loc="src/sfpages/station_info_wbtest.mbt:115:83-115:108@stillfail") }, w=1280.0, h=800.0, platform=0, loc="src/sfpages/station_info_wbtest.mbt:115:17-115:142@stillfail")
   sf::panel_nodes("简略", from=.Unanchored, fn(v, _) {
@@ -82,11 +82,11 @@ test "station_info_card_node adapts shown facets per scenario and passes audit, 
     sf::button_node(f, fn() { "关闭" }, shut, tone=.Ghost, loc="src/sfpages/station_info_wbtest.mbt:125:7-125:58@stillfail") |> ignore
   })
   t_brief.run_for(ui::move_most_ms)
-  { let __mbt_aa_12374 = t_brief.find("Maple") is Some(_); if !(__mbt_aa_12374) { panic("assertion failed at station_info_wbtest.mbt:129: expected true") } }
-  { let __mbt_aa_12375 = t_brief.find("在线") is Some(_); if !(__mbt_aa_12375) { panic("assertion failed at station_info_wbtest.mbt:130: expected true") } }
-  { let __mbt_aa_12376 = t_brief.find("Mac Studio") is Option::None; if !(__mbt_aa_12376) { panic("assertion failed at station_info_wbtest.mbt:131: expected true") } }
-  { let __mbt_aa_12377 = t_brief.find("CPU") is Option::None; if !(__mbt_aa_12377) { panic("assertion failed at station_info_wbtest.mbt:132: expected true") } }
-  { let __mbt_aa_12378 = t_brief.audit(); if !(__mbt_aa_12378 == []) { panic("assert_eq failed at station_info_wbtest.mbt:133") } }
+  { let __mbt_aa_12484 = t_brief.find("Maple") is Some(_); if !(__mbt_aa_12484) { panic("assertion failed at station_info_wbtest.mbt:129: expected true") } }
+  { let __mbt_aa_12485 = t_brief.find("在线") is Some(_); if !(__mbt_aa_12485) { panic("assertion failed at station_info_wbtest.mbt:130: expected true") } }
+  { let __mbt_aa_12486 = t_brief.find("Mac Studio") is Option::None; if !(__mbt_aa_12486) { panic("assertion failed at station_info_wbtest.mbt:131: expected true") } }
+  { let __mbt_aa_12487 = t_brief.find("CPU") is Option::None; if !(__mbt_aa_12487) { panic("assertion failed at station_info_wbtest.mbt:132: expected true") } }
+  { let __mbt_aa_12488 = t_brief.audit(); if !(__mbt_aa_12488 == []) { panic("assert_eq failed at station_info_wbtest.mbt:133") } }
   // Long station names on 小屏: status wraps to next line so names aren't truncated, and multi-word names wrap cleanly
   let long_name = "tokyo-mac-studio-build-01"
   let long_multi = "Tokyo Mac Studio Production Build Host"
@@ -103,12 +103,12 @@ test "station_info_card_node adapts shown facets per scenario and passes audit, 
     station_info_card_node(w, [make_item("来源 Station", "ws1/st3", long_name, long_row, StationInfoShow::target(), ""), make_item("目标 Station", "ws1/st4", long_multi, long_multi_row, StationInfoShow::target(), "")], inset_out=false, loc="src/sfpages/station_info_wbtest.mbt:176:7-183:8@stillfail")
   })
   t_long.run_for(ui::move_most_ms)
-  { let __mbt_aa_12379 = t_long.find(long_name) is Some(_); if !(__mbt_aa_12379) { panic("assertion failed at station_info_wbtest.mbt:187: expected true") } }
-  { let __mbt_aa_12380 = t_long.find(long_multi) is Some(_); if !(__mbt_aa_12380) { panic("assertion failed at station_info_wbtest.mbt:188: expected true") } }
-  { let __mbt_aa_12381 = t_long.find("直连 · 24 ms") is Some(_); if !(__mbt_aa_12381) { panic("assertion failed at station_info_wbtest.mbt:189: expected true") } }
-  { let __mbt_aa_12382 = t_long.audit(); if !(__mbt_aa_12382 == []) { panic("assert_eq failed at station_info_wbtest.mbt:190") } }
-  { let __mbt_aa_12383 = t_long.corner_faults(); if !(__mbt_aa_12383 == []) { panic("assert_eq failed at station_info_wbtest.mbt:191") } }
-  { let __mbt_aa_12384 = t_long.contrast_faults(); if !(__mbt_aa_12384 == []) { panic("assert_eq failed at station_info_wbtest.mbt:192") } }
+  { let __mbt_aa_12489 = t_long.find(long_name) is Some(_); if !(__mbt_aa_12489) { panic("assertion failed at station_info_wbtest.mbt:187: expected true") } }
+  { let __mbt_aa_12490 = t_long.find(long_multi) is Some(_); if !(__mbt_aa_12490) { panic("assertion failed at station_info_wbtest.mbt:188: expected true") } }
+  { let __mbt_aa_12491 = t_long.find("直连 · 24 ms") is Some(_); if !(__mbt_aa_12491) { panic("assertion failed at station_info_wbtest.mbt:189: expected true") } }
+  { let __mbt_aa_12492 = t_long.audit(); if !(__mbt_aa_12492 == []) { panic("assert_eq failed at station_info_wbtest.mbt:190") } }
+  { let __mbt_aa_12493 = t_long.corner_faults(); if !(__mbt_aa_12493 == []) { panic("assert_eq failed at station_info_wbtest.mbt:191") } }
+  { let __mbt_aa_12494 = t_long.contrast_faults(); if !(__mbt_aa_12494 == []) { panic("assert_eq failed at station_info_wbtest.mbt:192") } }
   sf::presenters_reset()
   sf::set_dark(Option::None)
 }

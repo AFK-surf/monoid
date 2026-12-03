@@ -122,7 +122,7 @@ pub fn security_node(v : view::View, core : settings::Core, here : () -> setting
       "replaced" => replaced_node(b, core, ws, lock)
       "upgrade" => sf::section_heading_node(b, fn() { settings::text(settings::field(lock(), "upgrade"), "titleText") }, loc="src/sfpages/security.mbt:125:22-125:103@stillfail")
       k if k.starts_with(upgrade_key) =>
-      upgrade_line_node(b, core, lock, match mbt_compat::str_try_parse_int(({ let __mbt_sl_11529 = k; mbt_compat::utf16_slice(__mbt_sl_11529, mbt_compat::utf16_len(upgrade_key), mbt_compat::utf16_len(__mbt_sl_11529)) })) { Ok(__mbt_ok_160) => __mbt_ok_160, Err(_) => 0 })
+      upgrade_line_node(b, core, lock, match mbt_compat::str_try_parse_int(({ let __mbt_sl_11639 = k; mbt_compat::utf16_slice(__mbt_sl_11639, mbt_compat::utf16_len(upgrade_key), mbt_compat::utf16_len(__mbt_sl_11639)) })) { Ok(__mbt_ok_160) => __mbt_ok_160, Err(_) => 0 })
       "pending" => sf::section_heading_node(b, fn() { settings::text(lock(), "pendingText") }, loc="src/sfpages/security.mbt:128:22-128:87@stillfail")
       k if k.starts_with(pending_key) => pending_node(b, core, ws, lock, mbt_compat::str_unsafe_substring(k, start=mbt_compat::utf16_len(pending_key), end=mbt_compat::utf16_len(k)))
       "mine" => sf::section_heading_node(b, fn() { sf::t("web-pages.security.myDevices") }, loc="src/sfpages/security.mbt:130:19-130:94@stillfail")

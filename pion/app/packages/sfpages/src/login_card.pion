@@ -92,8 +92,8 @@ fn login_followed(core : settings::Core, station : String, id : String) -> Optio
     match settings::text(l, "again") {
       "" => break
       next =>
-      { let __mbt_scrut_4423 = (login_of(core, station, next)); match __mbt_scrut_4423 {
-        Option::Some(_) => { let n = __mbt_scrut_4423; l = n }
+      { let __mbt_scrut_4533 = (login_of(core, station, next)); match __mbt_scrut_4533 {
+        Option::Some(_) => { let n = __mbt_scrut_4533; l = n }
         Option::None => break
       } }
     }
@@ -192,7 +192,7 @@ fn login_shows(core : settings::Core, station : String, l : Option[mbt_compat::M
   let shows = login_steps(core, station, l, relay)
   // (how long is left of it, first, while the person has a step to do)
   match login_left(l, now) {
-    Some(left) if shows.step is Some(_) => LoginShows::{ said: ({ let __mbt_sp_4424 : Array[sfbase::LoginSaid] = []; __mbt_sp_4424.push(left); let __mbt_sps_4426 : Array[sfbase::LoginSaid] = shows.said; for __mbt_spe_4425 in __mbt_sps_4426 { __mbt_sp_4424.push(__mbt_spe_4425) }; __mbt_sp_4424 }), code: shows.code, step: shows.step }
+    Some(left) if shows.step is Some(_) => LoginShows::{ said: ({ let __mbt_sp_4534 : Array[sfbase::LoginSaid] = []; __mbt_sp_4534.push(left); let __mbt_sps_4536 : Array[sfbase::LoginSaid] = shows.said; for __mbt_spe_4535 in __mbt_sps_4536 { __mbt_sp_4534.push(__mbt_spe_4535) }; __mbt_sp_4534 }), code: shows.code, step: shows.step }
     _ => shows
   }
 }
@@ -459,7 +459,7 @@ fn login_station_go(core : settings::Core, station : String, l : Option[mbt_comp
 ///|
 /// What a ⋯ beside a login page's button offers: its address copied (for a browser elsewhere), then `elsewhere`.
 fn login_page_ways(url : String, elsewhere : Array[sf::MenuItem]) -> Array[sf::MenuItem] {
-  ({ let __mbt_sp_4427 : Array[sf::MenuItem] = []; __mbt_sp_4427.push(sf::menu_item_of(sf::t("common.link.copy"), fn() { sfbase::copy_out(url, said=sf::t("common.link.copied")) })); let __mbt_sps_4429 : Array[sf::MenuItem] = elsewhere; for __mbt_spe_4428 in __mbt_sps_4429 { __mbt_sp_4427.push(__mbt_spe_4428) }; __mbt_sp_4427 })
+  ({ let __mbt_sp_4537 : Array[sf::MenuItem] = []; __mbt_sp_4537.push(sf::menu_item_of(sf::t("common.link.copy"), fn() { sfbase::copy_out(url, said=sf::t("common.link.copied")) })); let __mbt_sps_4539 : Array[sf::MenuItem] = elsewhere; for __mbt_spe_4538 in __mbt_sps_4539 { __mbt_sp_4537.push(__mbt_spe_4538) }; __mbt_sp_4537 })
 }
 
 ///|
@@ -536,9 +536,9 @@ pub fn login_card_node(p : view::View, core : settings::Core, station : String, 
   sfbase::felt_change_node(p, fn() { settings::text(l(), "state") == "failed" }, .Reject)
   // (0: none; 1: ended; 2: under way, finished here; 3: under way, not here; 4: ended, started again here)
   let stands = fn() {
-    { let __mbt_scrut_4430 = (l()); match __mbt_scrut_4430 {
+    { let __mbt_scrut_4540 = (l()); match __mbt_scrut_4540 {
       Option::None => 0
-      Option::Some(_) if ({ let v = __mbt_scrut_4430; !settings::flag(v, "active") }) => { let v = __mbt_scrut_4430; if settings::flag(v, "canAgain") && settings::flag(all(), "canLogin") { 4 } else { 1 } }
+      Option::Some(_) if ({ let v = __mbt_scrut_4540; !settings::flag(v, "active") }) => { let v = __mbt_scrut_4540; if settings::flag(v, "canAgain") && settings::flag(all(), "canLogin") { 4 } else { 1 } }
       _ => if settings::flag(all(), "canLogin") { 2 } else { 3 }
     } }
   }

@@ -153,10 +153,10 @@ fn Pen::dress(self : Pen, b : view::View, style : Option[() -> ui::Style], left?
   match (style, base) {
     // (a share of what holds it as its width: said as a share, the rest of the style as it says, style_node's)
     // (a share of what holds it as its width: said as a share, the rest of the style as it says, style_node's)
-    (Some(f), Some(__mbt_sp_12152)) if (match __mbt_sp_12152.w { Some(ui::Len::Pct(_)) => true, _ => false }) => {
+    (Some(f), Some(__mbt_sp_12262)) if (match __mbt_sp_12262.w { Some(ui::Len::Pct(_)) => true, _ => false }) => {
       let rest = fn() {
         let s = f()
-        { let __mbt_su_b_12151 : ui::Style = s; ui::Style::{ base: ui::Patch::{ ..s.base, w: Option::None }, narrow: __mbt_su_b_12151.narrow, dark: __mbt_su_b_12151.dark, selected: __mbt_su_b_12151.selected, hovered: __mbt_su_b_12151.hovered, focused: __mbt_su_b_12151.focused, pressed: __mbt_su_b_12151.pressed, disabled: __mbt_su_b_12151.disabled } }
+        { let __mbt_su_b_12261 : ui::Style = s; ui::Style::{ base: ui::Patch::{ ..s.base, w: Option::None }, narrow: __mbt_su_b_12261.narrow, dark: __mbt_su_b_12261.dark, selected: __mbt_su_b_12261.selected, hovered: __mbt_su_b_12261.hovered, focused: __mbt_su_b_12261.focused, pressed: __mbt_su_b_12261.pressed, disabled: __mbt_su_b_12261.disabled } }
       }
       sf::style_node(b, rest, in_row=self.row, loc="src/sfpages/share_pen.mbt:175:7-175:47@stillfail")
       b.width_share(view::Live::By(fn() {
@@ -175,7 +175,7 @@ fn Pen::dress(self : Pen, b : view::View, style : Option[() -> ui::Style], left?
   match (style, base) {
     // (its shadow as the style says it, where it says one as it is made: one worked out of the card, another's)
     // (its shadow as the style says it, where it says one as it is made: one worked out of the card, another's)
-    (Some(f), Some(__mbt_sp_12153)) if (match __mbt_sp_12153.shadow { Some(_) => true, _ => false }) => b.shadow(.By(fn() {
+    (Some(f), Some(__mbt_sp_12263)) if (match __mbt_sp_12263.shadow { Some(_) => true, _ => false }) => b.shadow(.By(fn() {
       match f().base.shadow {
         Some(sh) => {
           let (blur, dy) = sh.blur_y()
@@ -194,7 +194,7 @@ fn Pen::dress(self : Pen, b : view::View, style : Option[() -> ui::Style], left?
   match (style, base) {
     // (how opaque the style says it is, where it says so as it is made)
     // (how opaque the style says it is, where it says so as it is made)
-    (Some(f), Some(__mbt_sp_12154)) if (match __mbt_sp_12154.opacity { Some(_) => true, _ => false }) => b.alpha(.By(fn() {
+    (Some(f), Some(__mbt_sp_12264)) if (match __mbt_sp_12264.opacity { Some(_) => true, _ => false }) => b.alpha(.By(fn() {
       match f().base.opacity {
         Some(o) => o.value()
         Option::None => 1.0

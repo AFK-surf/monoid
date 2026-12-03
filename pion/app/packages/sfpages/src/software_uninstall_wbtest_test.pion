@@ -35,10 +35,10 @@ fn uninstall_rig(row : mbt_compat::MbtJson, turns_off : Bool, manager? : Bool, w
   sf::set_words(sfbase::fill)
   let calls : Array[(String, mbt_compat::MbtJson)] = []
   let base = sffixture::fixture("settings")
-  let src : sfbase::Source = { let __mbt_su_b_12330 : sfbase::Source = base; sfbase::Source::{ topic_read: __mbt_su_b_12330.topic_read, topic_key: __mbt_su_b_12330.topic_key, topic_keyed: __mbt_su_b_12330.topic_keyed, topic_scope: __mbt_su_b_12330.topic_scope, topic_alive: __mbt_su_b_12330.topic_alive, topic_lease_own: __mbt_su_b_12330.topic_lease_own, waits: __mbt_su_b_12330.waits, generation: __mbt_su_b_12330.generation, call: fn(name, params, done) {
+  let src : sfbase::Source = { let __mbt_su_b_12440 : sfbase::Source = base; sfbase::Source::{ topic_read: __mbt_su_b_12440.topic_read, topic_key: __mbt_su_b_12440.topic_key, topic_keyed: __mbt_su_b_12440.topic_keyed, topic_scope: __mbt_su_b_12440.topic_scope, topic_alive: __mbt_su_b_12440.topic_alive, topic_lease_own: __mbt_su_b_12440.topic_lease_own, waits: __mbt_su_b_12440.waits, generation: __mbt_su_b_12440.generation, call: fn(name, params, done) {
     calls.push((name, params))
     done(Ok(mbt_compat::MbtJson::Null))
-  }, call_bytes: __mbt_su_b_12330.call_bytes, read_bytes: __mbt_su_b_12330.read_bytes, read_going: __mbt_su_b_12330.read_going, stream: __mbt_su_b_12330.stream, cancel: __mbt_su_b_12330.cancel, sign_in: __mbt_su_b_12330.sign_in, signing_in: __mbt_su_b_12330.signing_in, sign_in_step: __mbt_su_b_12330.sign_in_step, picture: __mbt_su_b_12330.picture, picture_waits: __mbt_su_b_12330.picture_waits, fatal: __mbt_su_b_12330.fatal, file: __mbt_su_b_12330.file, poster: __mbt_su_b_12330.poster, draft_picture: __mbt_su_b_12330.draft_picture, images: __mbt_su_b_12330.images, now: __mbt_su_b_12330.now, leave: __mbt_su_b_12330.leave, release: __mbt_su_b_12330.release, refresh: __mbt_su_b_12330.refresh, read_only: __mbt_su_b_12330.read_only, reads_ahead: __mbt_su_b_12330.reads_ahead, asks_devices: __mbt_su_b_12330.asks_devices, asks_outline: __mbt_su_b_12330.asks_outline, switches_ahead: __mbt_su_b_12330.switches_ahead, asks_station_updates: __mbt_su_b_12330.asks_station_updates, asks_station_move: __mbt_su_b_12330.asks_station_move, asks_station_workspaces: __mbt_su_b_12330.asks_station_workspaces, asks_terminals: __mbt_su_b_12330.asks_terminals, asks_agent_rates: __mbt_su_b_12330.asks_agent_rates, swr_views: __mbt_su_b_12330.swr_views, gates_opens: __mbt_su_b_12330.gates_opens } }
+  }, call_bytes: __mbt_su_b_12440.call_bytes, read_bytes: __mbt_su_b_12440.read_bytes, read_going: __mbt_su_b_12440.read_going, stream: __mbt_su_b_12440.stream, cancel: __mbt_su_b_12440.cancel, sign_in: __mbt_su_b_12440.sign_in, signing_in: __mbt_su_b_12440.signing_in, sign_in_step: __mbt_su_b_12440.sign_in_step, picture: __mbt_su_b_12440.picture, picture_waits: __mbt_su_b_12440.picture_waits, fatal: __mbt_su_b_12440.fatal, file: __mbt_su_b_12440.file, poster: __mbt_su_b_12440.poster, draft_picture: __mbt_su_b_12440.draft_picture, images: __mbt_su_b_12440.images, now: __mbt_su_b_12440.now, leave: __mbt_su_b_12440.leave, release: __mbt_su_b_12440.release, refresh: __mbt_su_b_12440.refresh, read_only: __mbt_su_b_12440.read_only, reads_ahead: __mbt_su_b_12440.reads_ahead, asks_devices: __mbt_su_b_12440.asks_devices, asks_outline: __mbt_su_b_12440.asks_outline, switches_ahead: __mbt_su_b_12440.switches_ahead, asks_station_updates: __mbt_su_b_12440.asks_station_updates, asks_station_move: __mbt_su_b_12440.asks_station_move, asks_station_workspaces: __mbt_su_b_12440.asks_station_workspaces, asks_terminals: __mbt_su_b_12440.asks_terminals, asks_agent_rates: __mbt_su_b_12440.asks_agent_rates, swr_views: __mbt_su_b_12440.swr_views, gates_opens: __mbt_su_b_12440.gates_opens } }
   let core = sfbase::settings_core(src, rig_workspace)
   let t = station_part_tester(fn(p) {
     software_row_node(p, core, "ws1/st1", fn() { Some(row) }, manager, fn() { false }, fn() { false }, fn() { true }, sf::TipLayer::new(fn() { Option::None }), supports_disable=fn() { turns_off })
@@ -71,21 +71,21 @@ fn uninstall_menu(t : ui::Tester) -> Array[String] {
 
 ///|
 test "a runtime's ⋯ offers 卸载 after 停用, in red, only where its station can remove it" {
-  for __mbt_for_12336 in page_cases { let (w, platform) = __mbt_for_12336;
+  for __mbt_for_12446 in page_cases { let (w, platform) = __mbt_for_12446;
     let at = "\{mbt_compat::double_to_string(w)} platform \{platform}"
     // Its station turns runtimes off and can remove this one: 停用, then 卸载 under it.
     let (t, _) = uninstall_rig(claude_row(), true, w=w, platform=platform)
-    { let __mbt_aa_12331 = uninstall_menu(t); let __mbt_aa_12332 = ["停用", "卸载"]; let __mbt_aa_12333 : String = at; if !(__mbt_aa_12331 == __mbt_aa_12332) { panic("assert_eq failed at software_uninstall_wbtest.mbt:66" + ": " + __mbt_aa_12333) } }
+    { let __mbt_aa_12441 = uninstall_menu(t); let __mbt_aa_12442 = ["停用", "卸载"]; let __mbt_aa_12443 : String = at; if !(__mbt_aa_12441 == __mbt_aa_12442) { panic("assert_eq failed at software_uninstall_wbtest.mbt:66" + ": " + __mbt_aa_12443) } }
     let (_, off_y, _, _) = t.get(.MenuItem, label="停用").rect
     let (_, out_y, _, _) = t.get(.MenuItem, label="卸载").rect
-    { let __mbt_aa_12334 = out_y > off_y; let __mbt_aa_12335 : String = "\{at}: 卸载 at \{mbt_compat::double_to_string(out_y)} under 停用 at \{mbt_compat::double_to_string(off_y)}"; if !(__mbt_aa_12334) { panic("assertion failed at software_uninstall_wbtest.mbt:69: " + __mbt_aa_12335) } }
+    { let __mbt_aa_12444 = out_y > off_y; let __mbt_aa_12445 : String = "\{at}: 卸载 at \{mbt_compat::double_to_string(out_y)} under 停用 at \{mbt_compat::double_to_string(off_y)}"; if !(__mbt_aa_12444) { panic("assertion failed at software_uninstall_wbtest.mbt:69: " + __mbt_aa_12445) } }
   }
   // A station that says nothing of turning runtimes off, but can remove it: ⋯ with 卸载 alone.
   let (alone, _) = uninstall_rig(claude_row(), false)
-  { let __mbt_aa_12337 = uninstall_menu(alone); let __mbt_aa_12338 = ["卸载"]; if !(__mbt_aa_12337 == __mbt_aa_12338) { panic("assert_eq failed at software_uninstall_wbtest.mbt:73") } }
+  { let __mbt_aa_12447 = uninstall_menu(alone); let __mbt_aa_12448 = ["卸载"]; if !(__mbt_aa_12447 == __mbt_aa_12448) { panic("assert_eq failed at software_uninstall_wbtest.mbt:73") } }
   // A station older than 卸载 (no `uninstallable`): 停用 alone.
   let (old, _) = uninstall_rig(claude_row(uninstallable=Option::None), true)
-  { let __mbt_aa_12339 = uninstall_menu(old); let __mbt_aa_12340 = ["停用"]; if !(__mbt_aa_12339 == __mbt_aa_12340) { panic("assert_eq failed at software_uninstall_wbtest.mbt:76") } }
+  { let __mbt_aa_12449 = uninstall_menu(old); let __mbt_aa_12450 = ["停用"]; if !(__mbt_aa_12449 == __mbt_aa_12450) { panic("assert_eq failed at software_uninstall_wbtest.mbt:76") } }
   // Nothing in it to offer: no ⋯ at all.
   for case in [
     (claude_row(uninstallable=Some(false)), true, "not removable from here"),
@@ -95,25 +95,25 @@ test "a runtime's ⋯ offers 卸载 after 停用, in red, only where its station
     let (row, manager, why) = case
     let (t, _) = uninstall_rig(row, false, manager=manager)
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_12341 = t.query(.Button, label="更多") is Option::None; let __mbt_aa_12342 : String = why; if !(__mbt_aa_12341) { panic("assertion failed at software_uninstall_wbtest.mbt:86: " + __mbt_aa_12342) } }
+    { let __mbt_aa_12451 = t.query(.Button, label="更多") is Option::None; let __mbt_aa_12452 : String = why; if !(__mbt_aa_12451) { panic("assertion failed at software_uninstall_wbtest.mbt:86: " + __mbt_aa_12452) } }
   }
 }
 
 ///|
 test "卸载 asks first, then asks the station to remove it" {
   let (t, calls) = uninstall_rig(claude_row(), true)
-  { let __mbt_aa_12343 = uninstall_menu(t); let __mbt_aa_12344 = ["停用", "卸载"]; if !(__mbt_aa_12343 == __mbt_aa_12344) { panic("assert_eq failed at software_uninstall_wbtest.mbt:93") } }
+  { let __mbt_aa_12453 = uninstall_menu(t); let __mbt_aa_12454 = ["停用", "卸载"]; if !(__mbt_aa_12453 == __mbt_aa_12454) { panic("assert_eq failed at software_uninstall_wbtest.mbt:93") } }
   t.click(.MenuItem, label="卸载")
   t.draw()
   presented_in(t)
-  { let __mbt_aa_12345 = t.query(.Dialog, label="卸载运行时") is Some(_) || t.query(.AlertDialog, label="卸载运行时") is Some(_); let __mbt_aa_12346 : String = mbt_compat::arr_map(t.words(), fn(x) { x.0 }).join("|"); if !(__mbt_aa_12345) { panic("assertion failed at software_uninstall_wbtest.mbt:97: " + __mbt_aa_12346) } }
-  { let __mbt_aa_12347 = t.find("Claude Code") is Some(_); let __mbt_aa_12348 : String = mbt_compat::arr_map(t.words(), fn(x) { x.0 }).join("|"); if !(__mbt_aa_12347) { panic("assertion failed at software_uninstall_wbtest.mbt:98: " + __mbt_aa_12348) } }
-  { let __mbt_aa_12349 = t.find("将从本机移除，使用中的对话无法发消息；账号与记录保留，之后可重装。") is Some(_); let __mbt_aa_12350 : String = mbt_compat::arr_map(t.words(), fn(x) { x.0 }).join("|"); if !(__mbt_aa_12349) { panic("assertion failed at software_uninstall_wbtest.mbt:99: " + __mbt_aa_12350) } }
-  { let __mbt_aa_12351 = mbt_compat::arr_filter(calls, fn(c) { c.0 == "software.uninstall" }).length(); let __mbt_aa_12352 = 0; let __mbt_aa_12353 : String = "not before it is confirmed"; if !(__mbt_aa_12351 == __mbt_aa_12352) { panic("assert_eq failed at software_uninstall_wbtest.mbt:103" + ": " + __mbt_aa_12353) } }
+  { let __mbt_aa_12455 = t.query(.Dialog, label="卸载运行时") is Some(_) || t.query(.AlertDialog, label="卸载运行时") is Some(_); let __mbt_aa_12456 : String = mbt_compat::arr_map(t.words(), fn(x) { x.0 }).join("|"); if !(__mbt_aa_12455) { panic("assertion failed at software_uninstall_wbtest.mbt:97: " + __mbt_aa_12456) } }
+  { let __mbt_aa_12457 = t.find("Claude Code") is Some(_); let __mbt_aa_12458 : String = mbt_compat::arr_map(t.words(), fn(x) { x.0 }).join("|"); if !(__mbt_aa_12457) { panic("assertion failed at software_uninstall_wbtest.mbt:98: " + __mbt_aa_12458) } }
+  { let __mbt_aa_12459 = t.find("将从本机移除，使用中的对话无法发消息；账号与记录保留，之后可重装。") is Some(_); let __mbt_aa_12460 : String = mbt_compat::arr_map(t.words(), fn(x) { x.0 }).join("|"); if !(__mbt_aa_12459) { panic("assertion failed at software_uninstall_wbtest.mbt:99: " + __mbt_aa_12460) } }
+  { let __mbt_aa_12461 = mbt_compat::arr_filter(calls, fn(c) { c.0 == "software.uninstall" }).length(); let __mbt_aa_12462 = 0; let __mbt_aa_12463 : String = "not before it is confirmed"; if !(__mbt_aa_12461 == __mbt_aa_12462) { panic("assert_eq failed at software_uninstall_wbtest.mbt:103" + ": " + __mbt_aa_12463) } }
   t.click(.Button, label="卸载")
   t.draw()
   let asked = mbt_compat::arr_filter(calls, fn(c) { c.0 == "software.uninstall" })
-  { let __mbt_aa_12354 = asked.length(); let __mbt_aa_12355 = 1; if !(__mbt_aa_12354 == __mbt_aa_12355) { panic("assert_eq failed at software_uninstall_wbtest.mbt:107") } }
-  { let __mbt_aa_12356 = settings::text(Some(asked[0].1), "id"); let __mbt_aa_12357 = "claude"; if !(__mbt_aa_12356 == __mbt_aa_12357) { panic("assert_eq failed at software_uninstall_wbtest.mbt:108") } }
-  { let __mbt_aa_12358 = settings::text(Some(asked[0].1), "station"); let __mbt_aa_12359 = "ws1/st1"; if !(__mbt_aa_12358 == __mbt_aa_12359) { panic("assert_eq failed at software_uninstall_wbtest.mbt:109") } }
+  { let __mbt_aa_12464 = asked.length(); let __mbt_aa_12465 = 1; if !(__mbt_aa_12464 == __mbt_aa_12465) { panic("assert_eq failed at software_uninstall_wbtest.mbt:107") } }
+  { let __mbt_aa_12466 = settings::text(Some(asked[0].1), "id"); let __mbt_aa_12467 = "claude"; if !(__mbt_aa_12466 == __mbt_aa_12467) { panic("assert_eq failed at software_uninstall_wbtest.mbt:108") } }
+  { let __mbt_aa_12468 = settings::text(Some(asked[0].1), "station"); let __mbt_aa_12469 = "ws1/st1"; if !(__mbt_aa_12468 == __mbt_aa_12469) { panic("assert_eq failed at software_uninstall_wbtest.mbt:109") } }
 }

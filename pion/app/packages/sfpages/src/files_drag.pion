@@ -283,7 +283,7 @@ pub fn files_from_outside_node(v : view::View) -> Unit {
     }
   }, take=fn(x, y) {
     match ndrag_at(x, y) {
-      Option::Some(__mbt_sp_3730) if (match (__mbt_sp_3730.into, __mbt_sp_3730.src) { (Some(into), src) => true, _ => false }) => match (__mbt_sp_3730.into, __mbt_sp_3730.src) { (Some(into), src) => Some(fn(pick : ui::Pick) {
+      Option::Some(__mbt_sp_3840) if (match (__mbt_sp_3840.into, __mbt_sp_3840.src) { (Some(into), src) => true, _ => false }) => match (__mbt_sp_3840.into, __mbt_sp_3840.src) { (Some(into), src) => Some(fn(pick : ui::Pick) {
         // (up once their reading is done: its answer)
         let files : mbt_compat::Ref[Option[Array[hostapi::Picked]]] = mbt_compat::ref_new(Option::None)
         ndrag_when(fn() {
@@ -345,8 +345,8 @@ fn ndrag_put_up(src : sfbase::Source, into : sfbase::DriveAt, files : Array[host
     sfbase::dv_pump(src)
   }
   // (one after another: a folder's parent made before it)
-  let __mbt_cap_28_folders = folders; let __mbt_cap_28_into = into; let __mbt_cap_28_root = root; let __mbt_cap_28_send = send; let __mbt_cap_28_src = src; ()
-  __mbt_local_ndrag_put_up_make_28(__mbt_cap_28_folders, __mbt_cap_28_into, __mbt_cap_28_root, __mbt_cap_28_send, __mbt_cap_28_src, 0)
+  let __mbt_cap_29_folders = folders; let __mbt_cap_29_into = into; let __mbt_cap_29_root = root; let __mbt_cap_29_send = send; let __mbt_cap_29_src = src; ()
+  __mbt_local_ndrag_put_up_make_29(__mbt_cap_29_folders, __mbt_cap_29_into, __mbt_cap_29_root, __mbt_cap_29_send, __mbt_cap_29_src, 0)
 }
 
 ///|
@@ -459,7 +459,7 @@ fn ndrag_send(src : sfbase::Source, item : sfbase::Dragged, into : sfbase::Drive
           match r {
             Ok(v) =>
             match settings::items(Some(v), "moves") {
-              __mbt_ap_3731 if __mbt_ap_3731.length() == 1 && (match __mbt_ap_3731[0] { m => true, _ => false }) => match __mbt_ap_3731[0] { m => rename(Some(m), answer), _ => panic("unreachable") }
+              __mbt_ap_3841 if __mbt_ap_3841.length() == 1 && (match __mbt_ap_3841[0] { m => true, _ => false }) => match __mbt_ap_3841[0] { m => rename(Some(m), answer), _ => panic("unreachable") }
               _ => transfer(answer)
             }
             Err(e) => (act_said(what))(Err(e))
@@ -791,14 +791,14 @@ fn dv_kind_of(name : String) -> String {
 // kept across runs: a value (no field of it changes)
 // moved to 00_init_order.pion: clash_note
 
-fn __mbt_local_ndrag_put_up_make_28(__mbt_cap_28_folders : Array[String], __mbt_cap_28_into : sfbase::DriveAt, __mbt_cap_28_root : String, __mbt_cap_28_send : () -> Unit, __mbt_cap_28_src : sfbase::Source, i : Int) -> Unit {
-  if i >= __mbt_cap_28_folders.length() {
-    __mbt_cap_28_send()
+fn __mbt_local_ndrag_put_up_make_29(__mbt_cap_29_folders : Array[String], __mbt_cap_29_into : sfbase::DriveAt, __mbt_cap_29_root : String, __mbt_cap_29_send : () -> Unit, __mbt_cap_29_src : sfbase::Source, i : Int) -> Unit {
+  if i >= __mbt_cap_29_folders.length() {
+    __mbt_cap_29_send()
     return
   }
-  (__mbt_cap_28_src.call)(
+  (__mbt_cap_29_src.call)(
     "drive.mkdir",
-    mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("station", mbt_compat::MbtJson::String(__mbt_cap_28_into.station)), ("root", mbt_compat::MbtJson::String(__mbt_cap_28_root)), ("path", mbt_compat::MbtJson::String(sfbase::dv_join(__mbt_cap_28_into.path, __mbt_cap_28_folders[i])))])),
-    fn(_) { __mbt_local_ndrag_put_up_make_28(__mbt_cap_28_folders, __mbt_cap_28_into, __mbt_cap_28_root, __mbt_cap_28_send, __mbt_cap_28_src, i + 1) },
+    mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("station", mbt_compat::MbtJson::String(__mbt_cap_29_into.station)), ("root", mbt_compat::MbtJson::String(__mbt_cap_29_root)), ("path", mbt_compat::MbtJson::String(sfbase::dv_join(__mbt_cap_29_into.path, __mbt_cap_29_folders[i])))])),
+    fn(_) { __mbt_local_ndrag_put_up_make_29(__mbt_cap_29_folders, __mbt_cap_29_into, __mbt_cap_29_root, __mbt_cap_29_send, __mbt_cap_29_src, i + 1) },
   )
 }

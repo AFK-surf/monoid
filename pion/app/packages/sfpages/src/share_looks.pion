@@ -283,7 +283,7 @@ fn poster_look(c : Pen, fleet : () -> Option[mbt_compat::MbtJson], flat : Bool) 
           }
         }, style=poster_words)
         // its other models, each its own tokens and cost (no kind adds its models' up), each kept by its place
-        c.each_rich(fn() { if used() { placed(({ let __mbt_sl_12149 = models(); mbt_compat::array_slice_clamp(__mbt_sl_12149, 1, __mbt_sl_12149.length()) })) } else { [] } }, fn(m) { m.0 }, fn(m) { [text::span(settings::text(Some(m().1), "name") + "  " + settings::text(Some(m().1), "lineText"))] }, style=poster_small)
+        c.each_rich(fn() { if used() { placed(({ let __mbt_sl_12259 = models(); mbt_compat::array_slice_clamp(__mbt_sl_12259, 1, __mbt_sl_12259.length()) })) } else { [] } }, fn(m) { m.0 }, fn(m) { [text::span(settings::text(Some(m().1), "name") + "  " + settings::text(Some(m().1), "lineText"))] }, style=poster_small)
       })
       |> ignore
       c.box(style=poster_more, fn(c) {
@@ -404,7 +404,7 @@ fn receipt_look(c : Pen, fleet : () -> Option[mbt_compat::MbtJson], flat : Bool)
         }
         out
       }
-      c.each(lines, fn(l) { ({ let __mbt_asc_12150 : ReceiptLineKey = ReceiptLineKey::{ kind: l.kind, model: l.model }; __mbt_asc_12150 }) }, style_of=fn(l) {
+      c.each(lines, fn(l) { ({ let __mbt_asc_12260 : ReceiptLineKey = ReceiptLineKey::{ kind: l.kind, model: l.model }; __mbt_asc_12260 }) }, style_of=fn(l) {
         if l.model >= 0 {
           receipt_model
         } else if l.kind == 0 {

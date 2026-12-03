@@ -287,7 +287,7 @@ fn notice_words_node(v : view::View, here : MessageNodeHere, m : () -> sfbase::M
         .words_runs(.By(runs), loc="src/sfpages/message_notice_node.mbt:323:9-324:30@stillfail")
         .words_look(.By(fn() { ui::style_words(style(open())) }), loc="src/sfpages/message_notice_node.mbt:323:9-325:65@stillfail")
         .runs_look(.By(fn() {
-          { let __mbt_su_b_5352 : view::RunsLook = view::runs_plain; view::RunsLook::{ link: if m().notice_failed { sf::theme().p.red } else { sf::theme().p.text }, pressed: __mbt_su_b_5352.pressed, code_ink: __mbt_su_b_5352.code_ink, code_ground: __mbt_su_b_5352.code_ground, code_scale: __mbt_su_b_5352.code_scale, words: __mbt_su_b_5352.words, cjk: __mbt_su_b_5352.cjk, code_cjk: __mbt_su_b_5352.code_cjk } }
+          { let __mbt_su_b_5462 : view::RunsLook = view::runs_plain; view::RunsLook::{ link: if m().notice_failed { sf::theme().p.red } else { sf::theme().p.text }, pressed: __mbt_su_b_5462.pressed, code_ink: __mbt_su_b_5462.code_ink, code_ground: __mbt_su_b_5462.code_ground, code_scale: __mbt_su_b_5462.code_scale, words: __mbt_su_b_5462.words, cjk: __mbt_su_b_5462.cjk, code_cjk: __mbt_su_b_5462.code_cjk } }
         }), loc="src/sfpages/message_notice_node.mbt:323:9-328:12@stillfail")
         .ink(.By(fn() { ui::style_ink(style(open())) }), loc="src/sfpages/message_notice_node.mbt:323:9-329:56@stillfail")
         .allow_ellipsis(.By(fn() { !open() }), loc="src/sfpages/message_notice_node.mbt:323:9-330:46@stillfail")

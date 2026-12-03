@@ -208,7 +208,7 @@ pub fn folder_view_node(parent : view::View, src : sfbase::Source, f : FolderOf,
             chosen: fn() { b.is_chosen(src, in_.path, name) },
             renaming: fn() { b.renaming() == Some(row_key(in_.path, name)) },
             rename: fn(to) { b.rename(src, in_.path, signals::untracked(e), to) },
-            drop: if signals::untracked(e).dir { into({ let __mbt_su_b_3886 : sfbase::DriveAt = in_; sfbase::DriveAt::{ station: __mbt_su_b_3886.station, root: __mbt_su_b_3886.root, path: sfbase::dv_join(in_.path, name) } }) } else { Option::None },
+            drop: if signals::untracked(e).dir { into({ let __mbt_su_b_3996 : sfbase::DriveAt = in_; sfbase::DriveAt::{ station: __mbt_su_b_3996.station, root: __mbt_su_b_3996.root, path: sfbase::dv_join(in_.path, name) } }) } else { Option::None },
           }
         },
         drop_on: into,

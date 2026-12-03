@@ -70,8 +70,8 @@ fn rs_open(shown : RsShown, groups : Array[mbt_compat::MbtJson], key : String) -
     shown.open.contains(key)
   } else {
     match groups {
-      __mbt_ap_8336 if __mbt_ap_8336.length() >= 1 && (match __mbt_ap_8336[0] { g => true, _ => false }) => match __mbt_ap_8336[0] { g => settings::text(Some(g), "key") == key, _ => panic("unreachable") }
-      __mbt_ap_8337 if __mbt_ap_8337.length() == 0 => false
+      __mbt_ap_8446 if __mbt_ap_8446.length() >= 1 && (match __mbt_ap_8446[0] { g => true, _ => false }) => match __mbt_ap_8446[0] { g => settings::text(Some(g), "key") == key, _ => panic("unreachable") }
+      __mbt_ap_8447 if __mbt_ap_8447.length() == 0 => false
       _ => panic("unreachable")
     }
   }

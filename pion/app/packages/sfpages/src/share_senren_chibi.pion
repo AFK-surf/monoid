@@ -1141,8 +1141,8 @@ fn parfait_short(name : String) -> String {
 fn parfait_glass(bands : Array[(Double, Double)]) -> Array[paint::Shape] {
   let k = parfait_k
   let inner = match sb_path(parfait_inner, 1.0, 0.0, 0.0) {
-    __mbt_ap_12156 if __mbt_ap_12156.length() >= 1 && (match __mbt_ap_12156[0] { o => true, _ => false }) => match __mbt_ap_12156[0] { o => o.0, _ => panic("unreachable") }
-    __mbt_ap_12157 if __mbt_ap_12157.length() == 0 => []
+    __mbt_ap_12266 if __mbt_ap_12266.length() >= 1 && (match __mbt_ap_12266[0] { o => true, _ => false }) => match __mbt_ap_12266[0] { o => o.0, _ => panic("unreachable") }
+    __mbt_ap_12267 if __mbt_ap_12267.length() == 0 => []
     _ => panic("unreachable")
   }
   let out : Array[paint::Shape] = []
@@ -1228,8 +1228,8 @@ fn parfait_wave(pts : Array[Double], y : Double) -> Unit {
 /// The dotted leads from the glass's edge (by its rim) to each kind's label: across a little, then to the label's middle.
 fn parfait_leads(spots : Array[(Double, Double, Double)]) -> Array[paint::Shape] {
   let rim = match sb_path(parfait_rim, 1.0, 0.0, 0.0) {
-    __mbt_ap_12158 if __mbt_ap_12158.length() >= 1 && (match __mbt_ap_12158[0] { o => true, _ => false }) => match __mbt_ap_12158[0] { o => o.0, _ => panic("unreachable") }
-    __mbt_ap_12159 if __mbt_ap_12159.length() == 0 => []
+    __mbt_ap_12268 if __mbt_ap_12268.length() >= 1 && (match __mbt_ap_12268[0] { o => true, _ => false }) => match __mbt_ap_12268[0] { o => o.0, _ => panic("unreachable") }
+    __mbt_ap_12269 if __mbt_ap_12269.length() == 0 => []
     _ => panic("unreachable")
   }
   let out : Array[paint::Shape] = []

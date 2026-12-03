@@ -29,14 +29,14 @@ test "lang reset: a test that sets English and another product" {
   sf::set_language(Some("en"))
   sf::set_product("monoid")
   t.draw()
-  { let __mbt_aa_4306 = sf::language(); let __mbt_aa_4307 = "en"; if !(__mbt_aa_4306 == __mbt_aa_4307) { panic("assert_eq failed at lang_reset_wbtest.mbt:19") } }
-  { let __mbt_aa_4308 = sf::product(); let __mbt_aa_4309 = "monoid"; if !(__mbt_aa_4308 == __mbt_aa_4309) { panic("assert_eq failed at lang_reset_wbtest.mbt:20") } }
+  { let __mbt_aa_4416 = sf::language(); let __mbt_aa_4417 = "en"; if !(__mbt_aa_4416 == __mbt_aa_4417) { panic("assert_eq failed at lang_reset_wbtest.mbt:19") } }
+  { let __mbt_aa_4418 = sf::product(); let __mbt_aa_4419 = "monoid"; if !(__mbt_aa_4418 == __mbt_aa_4419) { panic("assert_eq failed at lang_reset_wbtest.mbt:20") } }
 }
 
 ///|
 test "lang reset: the next test's Tester starts in the device's language and the build's product" {
   let t = lang_reset_tester()
   t.draw()
-  { let __mbt_aa_4310 = sf::language(); let __mbt_aa_4311 = "zh"; if !(__mbt_aa_4310 == __mbt_aa_4311) { panic("assert_eq failed at lang_reset_wbtest.mbt:27") } }
-  { let __mbt_aa_4312 = sf::product(); let __mbt_aa_4313 = "still.fail"; if !(__mbt_aa_4312 == __mbt_aa_4313) { panic("assert_eq failed at lang_reset_wbtest.mbt:28") } }
+  { let __mbt_aa_4420 = sf::language(); let __mbt_aa_4421 = "zh"; if !(__mbt_aa_4420 == __mbt_aa_4421) { panic("assert_eq failed at lang_reset_wbtest.mbt:27") } }
+  { let __mbt_aa_4422 = sf::product(); let __mbt_aa_4423 = "still.fail"; if !(__mbt_aa_4422 == __mbt_aa_4423) { panic("assert_eq failed at lang_reset_wbtest.mbt:28") } }
 }

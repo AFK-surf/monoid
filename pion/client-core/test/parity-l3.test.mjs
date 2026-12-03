@@ -3135,3 +3135,92 @@ test("Sub-suite 19: keymap, composer.recall's edits and the next page brought TS
   }
   counts.suite19 = n;
 });
+
+// ---------------------------------------------------------------------------
+// Sub-suite 20 (4H-18): what is written, read as every client reads it (`words.ts` `wordsAnswer`: `refLinks.ts` `refAt`,
+// `skillAt`, `markBefore`, `marksIn`, `draftWords`, `draftStyles`, `itemAfter`, `pastedRefs`; `pasted.ts`; `drive.ts`
+// `nameProblem`), every place and length in UTF-16 units, the caret kept within the text as `calls.ts` keeps it; and
+// what a chat is called (`format.ts` `chatTitle`, as `cache.usage` names a chat). A lone surrogate the TypeScript core's
+// slice leaves is U+FFFD on the Pion side (a UTF-8 string holds none): the TypeScript answer is read `toWellFormed`.
+// ---------------------------------------------------------------------------
+test("Sub-suite 20: words.ts (ref.*, skill.at, paste.info, drive.check) and chatTitle TS vs Pion (fixed + fuzz, all 5 languages)", async () => {
+  const { wordsAnswer } = await import("../../../client/core-ts/src/words.ts");
+  const formatTs = await import("../../../client/core-ts/src/format.ts");
+  const rng = makeRng(Number(process.env.L3_SEED ?? 0x20d5));
+  const per = Number(process.env.L3_WORDS_N ?? 600);
+  const LANGS = ["zh", "zh-TW", "en", "ja", "ko"];
+  const WHATS = ["ref.at", "skill.at", "ref.before", "ref.marks", "ref.words", "ref.styles", "ref.enter", "ref.pasted", "paste.info", "drive.check"];
+  const well = (v) => (typeof v === "string" ? v.toWellFormed() : Array.isArray(v) ? v.map(well) : v && typeof v === "object" ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, well(x)])) : v);
+  const BITS = [
+    "@", "@ab", "@中文", "@[标题]", "@[a b]", "@[", "]", "[", "(", ")", "/", "/skill", "/中", "a/b", "\\", "https://x.y/a",
+    "[看这个](https://app.still.fail/o/ws1/st1/sess%20a)", "[t](https://app.still.fail/o/ws1/st2/k?history=s1&entry=3)",
+    "[m](https://h.example/w/ws1/s/st3/chats/c%E4%B8%AD?message=12)", "[x](https://h/o/ws2/st/k)", "[bad](https://h/o/ws1/st/%E4)",
+    "[t](/chats/k1)", "[t](https://h/o/ws1/st1/c?service=job)", "[" + "长".repeat(121) + "](https://h/o/ws1/s/k)",
+    "**粗**", "*斜*", "_u_", "__b__", "~~删~~", "~单~", "`code`", "``a`b``", "` x `", "`", "```", "```js\nlet a = 1\n```", "```\n\n```",
+    "   ```\ncode\n    ```", "- 项", "* 星", "1. 一", "12) 二", "1234567890. x", "-x", "  - 缩", "a_b_c", "2*3*4", "***x***", "**x*", "(_x_)", "「_x_」",
+    "https://github.com/a/b/pull/12", "https://github.com/a/b/actions/runs/9", "http://", "https://…", "（https://x.com/a)", "https://x.com/a).",
+    "https://h/w/ws/s/st/screen/s1", "https://h/w/ws/s/st/adb", "ahttps://x.y", "HTTPS://X.Y/(a)", "😀", "👨‍👩‍👧", "中文", "日本語", "한국어",
+    "\n", "\n", "\n", " ", "  ", "\t", "\r\n", " ", " ", "…", ".", ",", "x", "abc", "名字",
+  ];
+  const textOf = (most) => {
+    let s = "";
+    for (let k = rng.int(0, most); k > 0; k--) s += rng.pick(BITS);
+    return s;
+  };
+  const caretOf = (text) => {
+    const r = rng.next();
+    const raw = r < 0.1 ? null : r < 0.15 ? -3 : r < 0.2 ? text.length + 5 : rng.int(0, text.length) + (rng.next() < 0.1 ? 0.6 : 0);
+    return raw === null ? text.length : Math.max(0, Math.min(text.length, Math.floor(raw)));
+  };
+  const n = { answers: 0, titles: 0 };
+  const ask = async (what, text, caret, here, lang) => {
+    setCurrent(lang);
+    const ts = well(wordsAnswer(what, text, caret, here));
+    const pi = await rpc.call("words.answer", { what, text, caret, here, lang });
+    assertExact(ts, pi, `${what} ${lang} caret=${caret} here=${here} ${JSON.stringify(text)}`);
+    n.answers++;
+  };
+  // fixed: each question on each bit alone, the caret at each end
+  for (const what of WHATS) for (const bit of BITS) for (const caret of [0, bit.length]) await ask(what, bit, caret, "ws1/st1", "zh");
+  // the bounds: a title of 120 letters and of 121, an @'s 40 and 41, a mark before the caret with a `]` inside
+  const EDGES = [
+    `@[${"a".repeat(120)}]`, `@[${"中".repeat(121)}]`, `x @${"b".repeat(40)}`, `x @${"b".repeat(41)}`, `/${"c".repeat(64)}`, `/${"c".repeat(65)}`,
+    `[${"t".repeat(120)}](https://h/o/ws1/s/k)`, "@[a]x]", "@[a\nb]", "@[@[a]", "q @[a] @[b]", `@[${"m".repeat(119)}]x]`, "@[]",
+  ];
+  for (const what of ["ref.at", "skill.at", "ref.before", "ref.marks", "ref.words", "ref.styles", "ref.pasted"]) for (const t of EDGES) for (const caret of [0, t.length, t.length - 1]) await ask(what, t, caret, "ws1/st1", "zh");
+  // a list's next item, its empty item, a line of numbers
+  for (const t of ["- a\n", "- \n", "1. x\n", "009) y\n", "  * z\n", "-\n", "\n", "1.x\n", "- a b\n", "a\n- b\n", "- a\r\n"]) await ask("ref.enter", t, t.length, "", "en");
+  // pasted words at the bound and past what is put back
+  for (const len of [0, 4999, 5000, 5001, 25000, 25001]) {
+    const t = ("  第一行\r\n" + "x".repeat(len)).slice(0, len);
+    await ask("paste.info", t, 0, "", "zh");
+  }
+  await ask("paste.info", "😀".repeat(3000), 0, "", "zh");
+  for (const name of ["", "  ", "a/b", "a\\b", ".", "..", " . ", "名字", "a.b", "　x　"]) for (const lang of LANGS) await ask("drive.check", name, 0, "", lang);
+  // fuzz
+  for (let i = 0; i < per; i++) {
+    const text = textOf(i % 50 === 0 ? 60 : 12);
+    const what = rng.pick(WHATS);
+    const here = rng.pick(["ws1/st1", "ws2/st9", "st1", ""]);
+    await ask(what, text, caretOf(text), here, rng.pick(LANGS));
+    // the words and the field's styles of every text
+    await ask("ref.words", text, 0, here, "zh");
+    await ask("ref.styles", text, 0, here, "zh");
+  }
+  // what a chat is called
+  const VIEWS = [
+    {}, { title: " 名 " }, { autoTitle: "自动" }, { title: "  ", autoTitle: "a" }, { surface: "chat" }, { surface: "ember", firstText: "x" },
+    { surface: "slack", firstText: "<@U12> hi  there\nnext" }, { firstText: "\n\n  a　b  " }, { firstText: "<@u1> x" }, { firstText: "<@>y" },
+    { channelName: "dev" }, { surface: "feishu:x", channelName: " 群 " }, { surface: "group:1", channelName: "g" }, { channel: "D123" },
+    { channel: " D9" }, { surface: "slack", channel: "C1" }, { firstText: "\u0085x" }, { firstText: "﻿y" },
+  ];
+  for (const lang of LANGS) {
+    setCurrent(lang);
+    for (const view of VIEWS) {
+      assert.equal(await rpc.call("words.chatTitle", { view, lang }), formatTs.chatTitle(view), `chatTitle ${lang} ${JSON.stringify(view)}`);
+      n.titles++;
+    }
+  }
+  setCurrent("zh");
+  counts.suite20 = n;
+});

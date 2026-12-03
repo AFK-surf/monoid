@@ -10,8 +10,8 @@
 
 ///|
 test "a Windows home spelled with slashes and a trailing one is still the folder the picker shows" {
-  { let __mbt_aa_3681 = picker_at_home("C:\\Users\\lin", "C:/Users/lin/"); if !(__mbt_aa_3681) { panic("assertion failed at drive_dialogs_wbtest.mbt:3: expected true") } }
-  { let __mbt_aa_3682 = picker_at_home("C:\\Users\\lin", "C:\\Users\\lin"); if !(__mbt_aa_3682) { panic("assertion failed at drive_dialogs_wbtest.mbt:4: expected true") } }
-  { let __mbt_aa_3683 = picker_at_home("C:\\Users\\lin\\src", "C:/Users/lin/"); if __mbt_aa_3683 { panic("assertion failed at drive_dialogs_wbtest.mbt:5: expected false") } }
-  { let __mbt_aa_3684 = picker_at_home("C:\\Users\\lin", ""); if __mbt_aa_3684 { panic("assertion failed at drive_dialogs_wbtest.mbt:6: expected false") } }
+  { let __mbt_aa_3791 = picker_at_home("C:\\Users\\lin", "C:/Users/lin/"); if !(__mbt_aa_3791) { panic("assertion failed at drive_dialogs_wbtest.mbt:3: expected true") } }
+  { let __mbt_aa_3792 = picker_at_home("C:\\Users\\lin", "C:\\Users\\lin"); if !(__mbt_aa_3792) { panic("assertion failed at drive_dialogs_wbtest.mbt:4: expected true") } }
+  { let __mbt_aa_3793 = picker_at_home("C:\\Users\\lin\\src", "C:/Users/lin/"); if __mbt_aa_3793 { panic("assertion failed at drive_dialogs_wbtest.mbt:5: expected false") } }
+  { let __mbt_aa_3794 = picker_at_home("C:\\Users\\lin", ""); if __mbt_aa_3794 { panic("assertion failed at drive_dialogs_wbtest.mbt:6: expected false") } }
 }

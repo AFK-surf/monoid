@@ -334,7 +334,7 @@ fn station_pick_folder(v : view::View, src : sfbase::Source, at : PickAt) -> Uni
     if ticked(d) {
       spick.ticked.set(mbt_compat::arr_filter(spick.ticked.get(), fn(x) { !(x.station == d.station && x.abs == d.abs) }))
     } else {
-      spick.ticked.set(({ let __mbt_sp_13527 : Array[sfbase::Dragged] = []; let __mbt_sps_13529 : Array[sfbase::Dragged] = spick.ticked.get(); for __mbt_spe_13528 in __mbt_sps_13529 { __mbt_sp_13527.push(__mbt_spe_13528) }; __mbt_sp_13527.push(d); __mbt_sp_13527 }))
+      spick.ticked.set(({ let __mbt_sp_13637 : Array[sfbase::Dragged] = []; let __mbt_sps_13639 : Array[sfbase::Dragged] = spick.ticked.get(); for __mbt_spe_13638 in __mbt_sps_13639 { __mbt_sp_13637.push(__mbt_spe_13638) }; __mbt_sp_13637.push(d); __mbt_sp_13637 }))
     }
   }
   // its mark

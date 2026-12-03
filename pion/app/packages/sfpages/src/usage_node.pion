@@ -1735,8 +1735,8 @@ pub fn usage_node(v : view::View, core : settings::Core, src : sfbase::Source, h
     if in_base_series {
       return base
     }
-    { let __mbt_scrut_14132 = (read_of(usage_ask(here(), usage_pick.days.get(), usage_pick.split.get(), only=only)).value); match __mbt_scrut_14132 {
-      Option::Some(_) => { let filtered_period = __mbt_scrut_14132; filtered_period }
+    { let __mbt_scrut_14242 = (read_of(usage_ask(here(), usage_pick.days.get(), usage_pick.split.get(), only=only)).value); match __mbt_scrut_14242 {
+      Option::Some(_) => { let filtered_period = __mbt_scrut_14242; filtered_period }
       None => base
     } }
   }
@@ -1759,8 +1759,8 @@ pub fn usage_node(v : view::View, core : settings::Core, src : sfbase::Source, h
     let station = usage_pick.station.get()
     let key = (ws, days, day, station)
     let st = read_of(usage_workload_ask(here(), days, day=day, station=station))
-    { let __mbt_scrut_14133 = (st.value); match __mbt_scrut_14133 {
-      Option::Some(_) => { let cur = __mbt_scrut_14133; {
+    { let __mbt_scrut_14243 = (st.value); match __mbt_scrut_14243 {
+      Option::Some(_) => { let cur = __mbt_scrut_14243; {
         last_workload.v = (key, cur)
         cur
       } }

@@ -277,9 +277,9 @@ fn pair_wait_text(row : Option[mbt_compat::MbtJson]) -> String {
     }
   })
   match names {
-    __mbt_ap_4416 if (__mbt_ap_4416).length() == 0 => sf::t("web-pages.security.pairWaitStation")
-    __mbt_ap_4417 if (__mbt_ap_4417).length() == 1 && (match __mbt_ap_4417[0] { name => true, _ => false }) => match __mbt_ap_4417[0] { name => sf::t("web-pages.security.pairWaitStationNamed", args=[("stations", name)]), _ => panic("unreachable") }
-    __mbt_ap_4418 => if (__mbt_ap_4418).length() >= 1 { let __mbt_ln_4421 = __mbt_ap_4418.length(); let __mbt_el_4422 = __mbt_ap_4418[__mbt_ln_4421 - 1]; let __mbt_rb_4419 = mbt_compat::array_slice_clamp(__mbt_ap_4418, 0, __mbt_ap_4418.length() - 1); match (match __mbt_el_4422 { last => { let others = __mbt_rb_4419; Option::Some(sf::t("web-pages.security.pairWaitStations", args=[("others", mbt_compat::arr_copy(others).join(sf::t("web-main.list.separator"))), ("last", last)])) }, _ => Option::None }) { Option::Some(__mbt_apr_4420) => __mbt_apr_4420, Option::None => panic("unreachable") } } else { panic("unreachable") }
+    __mbt_ap_4526 if (__mbt_ap_4526).length() == 0 => sf::t("web-pages.security.pairWaitStation")
+    __mbt_ap_4527 if (__mbt_ap_4527).length() == 1 && (match __mbt_ap_4527[0] { name => true, _ => false }) => match __mbt_ap_4527[0] { name => sf::t("web-pages.security.pairWaitStationNamed", args=[("stations", name)]), _ => panic("unreachable") }
+    __mbt_ap_4528 => if (__mbt_ap_4528).length() >= 1 { let __mbt_ln_4531 = __mbt_ap_4528.length(); let __mbt_el_4532 = __mbt_ap_4528[__mbt_ln_4531 - 1]; let __mbt_rb_4529 = mbt_compat::array_slice_clamp(__mbt_ap_4528, 0, __mbt_ap_4528.length() - 1); match (match __mbt_el_4532 { last => { let others = __mbt_rb_4529; Option::Some(sf::t("web-pages.security.pairWaitStations", args=[("others", mbt_compat::arr_copy(others).join(sf::t("web-main.list.separator"))), ("last", last)])) }, _ => Option::None }) { Option::Some(__mbt_apr_4530) => __mbt_apr_4530, Option::None => panic("unreachable") } } else { panic("unreachable") }
   }
 }
 

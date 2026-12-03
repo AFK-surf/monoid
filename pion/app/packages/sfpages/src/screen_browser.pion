@@ -239,7 +239,7 @@ fn tabs_row_node(m : view::View, pg : ScreenPage) -> Unit {
       }
     }, fn(key) { mbt_compat::opt_map(tab_of(key), fn(t) { t.words }).unwrap_or("") }, fn(b, key, shown) { sf::tab_words_node(b, fn() { mbt_compat::opt_map(tab_of(key), fn(t) { t.words }).unwrap_or("") }, shown, loc="src/sfpages/screen_browser.mbt:230:27-230:114@stillfail") |> ignore }, close=fn(key) {
       match signals::untracked(fn() { tab_of(key) }) {
-        Option::Some(__mbt_sp_8431) if (match __mbt_sp_8431.close { Some(a) => true, _ => false }) => match __mbt_sp_8431.close { Some(a) => tab_do(s, u, a, pg.close), _ => panic("unreachable") }
+        Option::Some(__mbt_sp_8541) if (match __mbt_sp_8541.close { Some(a) => true, _ => false }) => match __mbt_sp_8541.close { Some(a) => tab_do(s, u, a, pg.close), _ => panic("unreachable") }
         _ => ()
       }
     }, closes=fn(key) { mbt_compat::opt_map(tab_of(key), fn(t) { t.close is Some(_) }).unwrap_or(false) }, close_label=fn(_) { sf::t("web-pages.screen.closeTab") }, trail=fn(e) {

@@ -113,8 +113,8 @@ fn message_video_node(parent : view::View, src : sfbase::Source, tips : sf::TipL
         }
         // (being downloaded to be saved, or going up: nothing to load or stop here)
         if !going_up() && !settings::flag(sfbase::download_of(src, here.station, owner, name), "active") {
-          { let __mbt_scrut_6106 = (sfbase::keeping_of(src, here.station, owner, name)); match __mbt_scrut_6106 {
-            Option::Some(_) => { let brought = __mbt_scrut_6106; {
+          { let __mbt_scrut_6216 = (sfbase::keeping_of(src, here.station, owner, name)); match __mbt_scrut_6216 {
+            Option::Some(_) => { let brought = __mbt_scrut_6216; {
               let id = settings::text(brought, "id")
               items.push(Some(sf::menu_item_of(sf::t("web-main.file.stopLoading"), fn() { sfbase::keeping_stop(src, id) }, icon="stop")))
             } }
@@ -208,8 +208,8 @@ fn message_video_node(parent : view::View, src : sfbase::Source, tips : sf::TipL
         if settings::flag(dl, "active") {
           Some(settings::number(dl, "progress"))
         } else {
-          { let __mbt_scrut_6107 = (sfbase::keeping_of(src, station(), owner(), name)); match __mbt_scrut_6107 {
-            Option::Some(_) => { let kept = __mbt_scrut_6107; Some(settings::number(kept, "progress")) }
+          { let __mbt_scrut_6217 = (sfbase::keeping_of(src, station(), owner(), name)); match __mbt_scrut_6217 {
+            Option::Some(_) => { let kept = __mbt_scrut_6217; Some(settings::number(kept, "progress")) }
             Option::None => Option::None
           } }
         }

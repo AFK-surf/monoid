@@ -49,7 +49,7 @@ fn drive_root(st : Option[sfbase::DvStation], at : sfbase::DriveAt) -> Option[St
     (None, Some(s)) if s.drive && s.anywhere && s.home != "" => Some(s.home)
     (None, Some(s)) if s.drive =>
     match s.roots {
-      __mbt_ap_3739 => if __mbt_ap_3739.length() == 1 { let __mbt_el_3741 = __mbt_ap_3739[0]; match (match __mbt_el_3741 { r => if (r.state == "ok") { Option::Some(Some(r.path)) } else { Option::None }, _ => Option::None }) { Option::Some(__mbt_apr_3740) => __mbt_apr_3740, Option::None => match __mbt_ap_3739 { _ => if s.anywhere && s.home != "" { Some(s.home) } else { None } } } } else { match __mbt_ap_3739 { _ => if s.anywhere && s.home != "" { Some(s.home) } else { None } } }
+      __mbt_ap_3849 => if __mbt_ap_3849.length() == 1 { let __mbt_el_3851 = __mbt_ap_3849[0]; match (match __mbt_el_3851 { r => if (r.state == "ok") { Option::Some(Some(r.path)) } else { Option::None }, _ => Option::None }) { Option::Some(__mbt_apr_3850) => __mbt_apr_3850, Option::None => match __mbt_ap_3849 { _ => if s.anywhere && s.home != "" { Some(s.home) } else { None } } } } else { match __mbt_ap_3849 { _ => if s.anywhere && s.home != "" { Some(s.home) } else { None } } }
     }
     _ => Option::None
   }

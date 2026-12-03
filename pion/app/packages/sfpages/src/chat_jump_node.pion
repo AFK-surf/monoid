@@ -1302,7 +1302,7 @@ fn chat_rail_node(foot : view::View, src : sfbase::Source, r : sfbase::ChatRef, 
         // keep theirs (the map's stand each for a share of the chat, which moves as it grows: by what they stand for,
         // all of them would be made again); one a day comes to start or stops starting at is another, going as it
         // comes on the column's one way, never a gap's height switched in a frame)
-        fn(t) { ({ let __mbt_asc_2834 : RailTickKey = RailTickKey::{ i: t.i, day: t.day }; __mbt_asc_2834 }) }, fn(row, t) {
+        fn(t) { ({ let __mbt_asc_2944 : RailTickKey = RailTickKey::{ i: t.i, day: t.day }; __mbt_asc_2944 }) }, fn(row, t) {
           let idx = t.untracked().i
           // (a day's gap over the first of a day after another, a dot in its middle saying a day starts there)
           if t.untracked().day {

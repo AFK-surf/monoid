@@ -436,7 +436,7 @@ fn policy_body_node(v : view::View, core : settings::Core, station : String, pol
         policy_dialog(core, station, form, p, "", "", Option::None)
       } else {
         match settings::items(p, "options") {
-          __mbt_ap_2402 if __mbt_ap_2402.length() >= 1 && (match __mbt_ap_2402[0] { o => true, _ => false }) => match __mbt_ap_2402[0] { o => policy_dialog(core, station, form, p, settings::text(Some(o), "id"), "", Some(o)), _ => panic("unreachable") }
+          __mbt_ap_2512 if __mbt_ap_2512.length() >= 1 && (match __mbt_ap_2512[0] { o => true, _ => false }) => match __mbt_ap_2512[0] { o => policy_dialog(core, station, form, p, settings::text(Some(o), "id"), "", Some(o)), _ => panic("unreachable") }
           _ => ()
         }
       }

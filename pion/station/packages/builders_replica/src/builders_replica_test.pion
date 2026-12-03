@@ -3,6 +3,7 @@
 import "base_codec"
 import "builders_core"
 import "js_json"
+import "nodepath"
 import "transcript_io"
 
 fn expect_true(cond : Bool, msg : String) -> Unit {
@@ -624,4 +625,48 @@ test "valid_single_filename and has_nul reject traversal, separators, and NUL" {
   expect_true(!valid_single_filename("lpt9.log"), "windows lpt9.log rejected")
   expect_true(has_nul("a\u{0000}b"), "has_nul true")
   expect_true(!has_nul("abc"), "has_nul false")
+}
+
+fn raw_str(xs : Array[Int]) -> String {
+  let b = Bytes::new(xs.length())
+  for i in 0..<xs.length() {
+    b[i] = xs[i] as Byte
+  }
+  b.to_string()
+}
+
+test "utf16_compare orders as js_compare, ASCII fast and every other byte by code units" {
+  let xs = [
+    "", "a", "ab", "abc", "abd", "b", "Z", "a/b", "a-b", "a\u{0}", "\u{7F}", "\u{80}", "\u{FF}", "\u{E000}", "😀", "a😀",
+    "a\u{E000}", "a\u{FFFF}", "\u{D7FF}", "中文", "中", raw_str([0xE4, 0xB8]), raw_str([0xE4, 0xB8, 0x41]),
+    raw_str([0xE4, 0xB8, 0xAD]), raw_str([0xFF, 0x41]), raw_str([0x80]), raw_str([0x41, 0xC3]), raw_str([0x41, 0xC3, 0xA9]),
+    raw_str([0xED, 0xA0, 0x80]), raw_str([0xF0, 0x9F]),
+  ]
+  for i in 0..<xs.length() {
+    for j in 0..<xs.length() {
+      let want = js_json::js_compare(xs[i], xs[j])
+      let g = utf16_compare(xs[i], xs[j])
+      let got = if g < 0 { -1 } else if g > 0 { 1 } else { 0 }
+      let ws = if want < 0 { -1 } else if want > 0 { 1 } else { 0 }
+      if ws != got {
+        panic("utf16_compare(" + i.to_string() + ", " + j.to_string() + ") = " + got.to_string() + ", js_compare says " + ws.to_string())
+      }
+    }
+  }
+}
+
+test "posix_plain_absolute holds only for paths nodepath::join gives back as they are" {
+  let plain = ["/", "/a", "/a/b", "/a/b.c", "/a/.b", "/a/..b", "/a/b..", "/a/...", "/.a", "/a.", "/中文/x", "/a/b/c/d/e.jsonl"]
+  let not_plain = ["", "a", "a/b", "/a/./b", "/a/../b", "/a//b", "/a/b/", "/a/.", "/a/..", "//", "/.", "/..", "/a/b/.", "/a/b/.."]
+  for i in 0..<plain.length() {
+    if !posix_plain_absolute(plain[i]) {
+      panic("plain: " + plain[i])
+    }
+    expect_str(nodepath::join("/", [plain[i]]), plain[i])
+  }
+  for i in 0..<not_plain.length() {
+    if posix_plain_absolute(not_plain[i]) {
+      panic("not plain: " + not_plain[i])
+    }
+  }
 }

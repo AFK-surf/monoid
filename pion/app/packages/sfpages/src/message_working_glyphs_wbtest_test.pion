@@ -148,16 +148,16 @@ test "a step giving way to the next glyph by glyph, made once as nodes: longer, 
       said_at.v = t.time() - glyphs_step_ms
       glyphs_new_due(steadies)
     })
-    { let __mbt_aa_6351 = at; let __mbt_aa_6352 = said_at.v + steady_candidate_ms; let __mbt_aa_6353 : String = name; if !(__mbt_aa_6351 == __mbt_aa_6352) { panic("assert_eq failed at message_working_glyphs_wbtest.mbt:156" + ": " + __mbt_aa_6353) } }
+    { let __mbt_aa_6461 = at; let __mbt_aa_6462 = said_at.v + steady_candidate_ms; let __mbt_aa_6463 : String = name; if !(__mbt_aa_6461 == __mbt_aa_6462) { panic("assert_eq failed at message_working_glyphs_wbtest.mbt:156" + ": " + __mbt_aa_6463) } }
     if scale != 1.0 {
       for k, s in seen {
         if k < seen.length() - 1 {
-          { let __mbt_aa_6354 = glyphs_level(s); let __mbt_aa_6355 : String = "\{name}: at \{k}: \{s}"; if !(__mbt_aa_6354) { panic("assertion failed at message_working_glyphs_wbtest.mbt:160: " + __mbt_aa_6355) } }
+          { let __mbt_aa_6464 = glyphs_level(s); let __mbt_aa_6465 : String = "\{name}: at \{k}: \{s}"; if !(__mbt_aa_6464) { panic("assertion failed at message_working_glyphs_wbtest.mbt:160: " + __mbt_aa_6465) } }
         }
       }
     }
-    { let __mbt_aa_6356 = seen[3].contains(" a0."); let __mbt_aa_6357 : String = "\{name}: \{seen[3]}"; if !(__mbt_aa_6356) { panic("assertion failed at message_working_glyphs_wbtest.mbt:164: " + __mbt_aa_6357) } }
-    { let __mbt_aa_6358 = t.audit(); let __mbt_aa_6359 : String = name; if !(__mbt_aa_6358 == []) { panic("assert_eq failed at message_working_glyphs_wbtest.mbt:165" + ": " + __mbt_aa_6359) } }
+    { let __mbt_aa_6466 = seen[3].contains(" a0."); let __mbt_aa_6467 : String = "\{name}: \{seen[3]}"; if !(__mbt_aa_6466) { panic("assertion failed at message_working_glyphs_wbtest.mbt:164: " + __mbt_aa_6467) } }
+    { let __mbt_aa_6468 = t.audit(); let __mbt_aa_6469 : String = name; if !(__mbt_aa_6468 == []) { panic("assert_eq failed at message_working_glyphs_wbtest.mbt:165" + ": " + __mbt_aa_6469) } }
   }
 }
 
@@ -175,8 +175,8 @@ test "an agent's first words, made once as nodes, come in glyph by glyph from wh
     t.run_for(activity_glyph_in_ms / 8.0)
     seen.push(glyphs_drawn(t))
   }
-  { let __mbt_aa_6360 = seen[4].contains(" a0."); let __mbt_aa_6361 : String = seen[4]; if !(__mbt_aa_6360) { panic("assertion failed at message_working_glyphs_wbtest.mbt:183: " + __mbt_aa_6361) } }
-  { let __mbt_aa_6362 = t.audit(); if !(__mbt_aa_6362 == []) { panic("assert_eq failed at message_working_glyphs_wbtest.mbt:184") } }
+  { let __mbt_aa_6470 = seen[4].contains(" a0."); let __mbt_aa_6471 : String = seen[4]; if !(__mbt_aa_6470) { panic("assertion failed at message_working_glyphs_wbtest.mbt:183: " + __mbt_aa_6471) } }
+  { let __mbt_aa_6472 = t.audit(); if !(__mbt_aa_6472 == []) { panic("assert_eq failed at message_working_glyphs_wbtest.mbt:184") } }
 }
 
 ///|
@@ -217,10 +217,10 @@ test "the same step's new words said as its change is under way: the nodes' chan
   t2.run_for(glyphs_step_ms)
   let seen = glyphs_from(t2, glyphs_new_due(steadies2), live2, 3, longer)
   for k in 4..=7 {
-    { let __mbt_aa_6363 = seen[k]; let __mbt_aa_6364 = plain[k]; let __mbt_aa_6365 : String = "at \{k}"; if !(__mbt_aa_6363 == __mbt_aa_6364) { panic("assert_eq failed at message_working_glyphs_wbtest.mbt:225" + ": " + __mbt_aa_6365) } }
+    { let __mbt_aa_6473 = seen[k]; let __mbt_aa_6474 = plain[k]; let __mbt_aa_6475 : String = "at \{k}"; if !(__mbt_aa_6473 == __mbt_aa_6474) { panic("assert_eq failed at message_working_glyphs_wbtest.mbt:225" + ": " + __mbt_aa_6475) } }
   }
-  { let __mbt_aa_6366 = t2.find("改 chat_rows_node.mbt 和 decision.mbt 第 2 段") is Some(_); if !(__mbt_aa_6366) { panic("assertion failed at message_working_glyphs_wbtest.mbt:227: expected true") } }
-  { let __mbt_aa_6367 = t2.audit(); if !(__mbt_aa_6367 == []) { panic("assert_eq failed at message_working_glyphs_wbtest.mbt:228") } }
+  { let __mbt_aa_6476 = t2.find("改 chat_rows_node.mbt 和 decision.mbt 第 2 段") is Some(_); if !(__mbt_aa_6476) { panic("assertion failed at message_working_glyphs_wbtest.mbt:227: expected true") } }
+  { let __mbt_aa_6477 = t2.audit(); if !(__mbt_aa_6477 == []) { panic("assert_eq failed at message_working_glyphs_wbtest.mbt:228") } }
 }
 
 ///|
@@ -237,9 +237,9 @@ test "an important step said as a long change of width is under way: the nodes' 
   let at = glyphs_new_due(steadies)
   let _ = glyphs_from(t, at, live, 1, ask)
   let next = mbt_compat::opt_unwrap(mbt_compat::ordered_map_get_mapkey(steadies.rows, "act:s-c1")).shown.untracked()
-  { let __mbt_aa_6368 = next.said.key; let __mbt_aa_6369 = "ask"; if !(__mbt_aa_6368 == __mbt_aa_6369) { panic("assert_eq failed at message_working_glyphs_wbtest.mbt:245") } }
-  { let __mbt_aa_6370 = next.at; let __mbt_aa_6371 = at + sfbase::glyph_change_in_ms; if !(__mbt_aa_6370 == __mbt_aa_6371) { panic("assert_eq failed at message_working_glyphs_wbtest.mbt:246") } }
-  { let __mbt_aa_6372 = t.audit(); if !(__mbt_aa_6372 == []) { panic("assert_eq failed at message_working_glyphs_wbtest.mbt:247") } }
+  { let __mbt_aa_6478 = next.said.key; let __mbt_aa_6479 = "ask"; if !(__mbt_aa_6478 == __mbt_aa_6479) { panic("assert_eq failed at message_working_glyphs_wbtest.mbt:245") } }
+  { let __mbt_aa_6480 = next.at; let __mbt_aa_6481 = at + sfbase::glyph_change_in_ms; if !(__mbt_aa_6480 == __mbt_aa_6481) { panic("assert_eq failed at message_working_glyphs_wbtest.mbt:246") } }
+  { let __mbt_aa_6482 = t.audit(); if !(__mbt_aa_6482 == []) { panic("assert_eq failed at message_working_glyphs_wbtest.mbt:247") } }
 }
 
 ///|
@@ -251,8 +251,8 @@ test "with motion reduced, the nodes' line shows each step whole as it begins" {
   let t = glyphs_new(760.0, work_src(live, []), steadies, signals::signal(Option::None))
   t.set_reduce_motion(true)
   let (seen, _) = glyphs_walk(t, live, [long], 0.0, fn() { glyphs_new_due(steadies) })
-  { let __mbt_aa_6373 = seen[0]; let __mbt_aa_6374 = seen[11]; if !(__mbt_aa_6373 == __mbt_aa_6374) { panic("assert_eq failed at message_working_glyphs_wbtest.mbt:259") } }
-  { let __mbt_aa_6375 = t.audit(); if !(__mbt_aa_6375 == []) { panic("assert_eq failed at message_working_glyphs_wbtest.mbt:260") } }
+  { let __mbt_aa_6483 = seen[0]; let __mbt_aa_6484 = seen[11]; if !(__mbt_aa_6483 == __mbt_aa_6484) { panic("assert_eq failed at message_working_glyphs_wbtest.mbt:259") } }
+  { let __mbt_aa_6485 = t.audit(); if !(__mbt_aa_6485 == []) { panic("assert_eq failed at message_working_glyphs_wbtest.mbt:260") } }
 }
 
 ///|
@@ -328,15 +328,15 @@ fn glyphs_steps() -> Result[Array[Option[String]], MbtFailure] { Ok({
   let taken = glyphs_step_at(t, next)
   let said = glyphs_step_at(t, next + glyphs_step_ms * 3.0, cause=fn() { live.set(Some(again)) })
   let shown = mbt_compat::opt_unwrap(mbt_compat::ordered_map_get_mapkey(steadies.rows, "act:s-c1")).shown.untracked()
-  { let __mbt_aa_6376 = shown.said.key; let __mbt_aa_6377 = "ask"; if !(__mbt_aa_6376 == __mbt_aa_6377) { return Err(Failure("assert_eq failed at message_working_glyphs_wbtest.mbt:334")) } }
-  { let __mbt_aa_6378 = shown.at; let __mbt_aa_6379 = next; if !(__mbt_aa_6378 == __mbt_aa_6379) { return Err(Failure("assert_eq failed at message_working_glyphs_wbtest.mbt:335")) } }
+  { let __mbt_aa_6486 = shown.said.key; let __mbt_aa_6487 = "ask"; if !(__mbt_aa_6486 == __mbt_aa_6487) { return Err(Failure("assert_eq failed at message_working_glyphs_wbtest.mbt:334")) } }
+  { let __mbt_aa_6488 = shown.at; let __mbt_aa_6489 = next; if !(__mbt_aa_6488 == __mbt_aa_6489) { return Err(Failure("assert_eq failed at message_working_glyphs_wbtest.mbt:335")) } }
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_6380 = t.find("等你确认：发布吗") is Some(_); if !(__mbt_aa_6380) { return Err(Failure("assertion failed at message_working_glyphs_wbtest.mbt:337")) } }
-  { let __mbt_aa_6381 = t.audit(); if !(__mbt_aa_6381 == []) { return Err(Failure("assert_eq failed at message_working_glyphs_wbtest.mbt:338")) } }
+  { let __mbt_aa_6490 = t.find("等你确认：发布吗") is Some(_); if !(__mbt_aa_6490) { return Err(Failure("assertion failed at message_working_glyphs_wbtest.mbt:337")) } }
+  { let __mbt_aa_6491 = t.audit(); if !(__mbt_aa_6491 == []) { return Err(Failure("assert_eq failed at message_working_glyphs_wbtest.mbt:338")) } }
   [begins, taken, said]
 }) }
 
 ///|
 test "the nodes' line goes on without a step as a change begins, as another takes over one under way, as the same step's new words are said in one" {
-  { let __mbt_aa_6382 = (match glyphs_steps() { Ok(__mbt_ok_131) => __mbt_ok_131, Err(__mbt_err_132) => panic((__mbt_err_132).to_string()) }); if !(__mbt_aa_6382 == [Option::None, Option::None, Option::None]) { panic("assert_eq failed at message_working_glyphs_wbtest.mbt:344") } }
+  { let __mbt_aa_6492 = (match glyphs_steps() { Ok(__mbt_ok_131) => __mbt_ok_131, Err(__mbt_err_132) => panic((__mbt_err_132).to_string()) }); if !(__mbt_aa_6492 == [Option::None, Option::None, Option::None]) { panic("assert_eq failed at message_working_glyphs_wbtest.mbt:344") } }
 }

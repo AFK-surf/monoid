@@ -24,54 +24,54 @@ fn breadcrumb_reset() -> Unit {
 test "Windows home breadcrumbs preserve the station's folder names and paths" {
   breadcrumb_reset()
   let way = way_of(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("home", mbt_compat::MbtJson::String("C:/Users/lin/")), ("path", mbt_compat::MbtJson::String("c:\\USERS\\LIN\\MySrc/Docs")), ("crumbs", mbt_compat::MbtJson::Array([]))])))
-  { let __mbt_aa_3663 = way; let __mbt_aa_3664 = [
+  { let __mbt_aa_3773 = way; let __mbt_aa_3774 = [
     (sf::t("web-pages.drive.home"), "C:/Users/lin/"),
     ("MySrc", "c:\\USERS\\LIN\\MySrc"),
     ("Docs", "c:\\USERS\\LIN\\MySrc/Docs"),
-  ]; if !(__mbt_aa_3663 == __mbt_aa_3664) { panic("assert_eq failed at drive_breadcrumbs_wbtest.mbt:13") } }
+  ]; if !(__mbt_aa_3773 == __mbt_aa_3774) { panic("assert_eq failed at drive_breadcrumbs_wbtest.mbt:13") } }
 }
 
 ///|
 test "a sibling with the same prefix starts at the Windows drive" {
   breadcrumb_reset()
   let way = way_of(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("home", mbt_compat::MbtJson::String("C:/Users/lin/")), ("path", mbt_compat::MbtJson::String("C:\\Users\\Linus\\src"))])))
-  { let __mbt_aa_3665 = way; let __mbt_aa_3666 = [
+  { let __mbt_aa_3775 = way; let __mbt_aa_3776 = [
     ("C:\\", "C:\\"),
     ("Users", "C:\\Users"),
     ("Linus", "C:\\Users\\Linus"),
     ("src", "C:\\Users\\Linus\\src"),
-  ]; if !(__mbt_aa_3665 == __mbt_aa_3666) { panic("assert_eq failed at drive_breadcrumbs_wbtest.mbt:24") } }
+  ]; if !(__mbt_aa_3775 == __mbt_aa_3776) { panic("assert_eq failed at drive_breadcrumbs_wbtest.mbt:24") } }
 }
 
 ///|
 test "Unix names keep literal backslashes and respect case" {
   breadcrumb_reset()
   let home = sf::t("web-pages.drive.home")
-  { let __mbt_aa_3667 = way_of(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("home", mbt_compat::MbtJson::String("/home/Lin")), ("path", mbt_compat::MbtJson::String("/home/Lin/a\\b"))]))); let __mbt_aa_3668 = [(home, "/home/Lin"), ("a\\b", "/home/Lin/a\\b")]; if !(__mbt_aa_3667 == __mbt_aa_3668) { panic("assert_eq failed at drive_breadcrumbs_wbtest.mbt:36") } }
-  { let __mbt_aa_3669 = way_of(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("home", mbt_compat::MbtJson::String("/home/Lin")), ("path", mbt_compat::MbtJson::String("/home/lin"))]))); let __mbt_aa_3670 = [("/", "/"), ("home", "/home"), ("lin", "/home/lin")]; if !(__mbt_aa_3669 == __mbt_aa_3670) { panic("assert_eq failed at drive_breadcrumbs_wbtest.mbt:37") } }
+  { let __mbt_aa_3777 = way_of(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("home", mbt_compat::MbtJson::String("/home/Lin")), ("path", mbt_compat::MbtJson::String("/home/Lin/a\\b"))]))); let __mbt_aa_3778 = [(home, "/home/Lin"), ("a\\b", "/home/Lin/a\\b")]; if !(__mbt_aa_3777 == __mbt_aa_3778) { panic("assert_eq failed at drive_breadcrumbs_wbtest.mbt:36") } }
+  { let __mbt_aa_3779 = way_of(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("home", mbt_compat::MbtJson::String("/home/Lin")), ("path", mbt_compat::MbtJson::String("/home/lin"))]))); let __mbt_aa_3780 = [("/", "/"), ("home", "/home"), ("lin", "/home/lin")]; if !(__mbt_aa_3779 == __mbt_aa_3780) { panic("assert_eq failed at drive_breadcrumbs_wbtest.mbt:37") } }
 }
 
 ///|
 test "a Unix root home keeps the root link in its subfolders" {
   breadcrumb_reset()
-  { let __mbt_aa_3671 = way_of(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("home", mbt_compat::MbtJson::String("/")), ("path", mbt_compat::MbtJson::String("/"))]))); let __mbt_aa_3672 = [(sf::t("web-pages.drive.home"), "/")]; if !(__mbt_aa_3671 == __mbt_aa_3672) { panic("assert_eq failed at drive_breadcrumbs_wbtest.mbt:43") } }
-  { let __mbt_aa_3673 = way_of(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("home", mbt_compat::MbtJson::String("/")), ("path", mbt_compat::MbtJson::String("/etc/service"))]))); let __mbt_aa_3674 = [("/", "/"), ("etc", "/etc"), ("service", "/etc/service")]; if !(__mbt_aa_3673 == __mbt_aa_3674) { panic("assert_eq failed at drive_breadcrumbs_wbtest.mbt:44") } }
+  { let __mbt_aa_3781 = way_of(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("home", mbt_compat::MbtJson::String("/")), ("path", mbt_compat::MbtJson::String("/"))]))); let __mbt_aa_3782 = [(sf::t("web-pages.drive.home"), "/")]; if !(__mbt_aa_3781 == __mbt_aa_3782) { panic("assert_eq failed at drive_breadcrumbs_wbtest.mbt:43") } }
+  { let __mbt_aa_3783 = way_of(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("home", mbt_compat::MbtJson::String("/")), ("path", mbt_compat::MbtJson::String("/etc/service"))]))); let __mbt_aa_3784 = [("/", "/"), ("etc", "/etc"), ("service", "/etc/service")]; if !(__mbt_aa_3783 == __mbt_aa_3784) { panic("assert_eq failed at drive_breadcrumbs_wbtest.mbt:44") } }
 }
 
 ///|
 test "the picker uses the station's supplied breadcrumbs" {
   breadcrumb_reset()
   let way = way_of(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("home", mbt_compat::MbtJson::String("C:/Users/lin/")), ("path", mbt_compat::MbtJson::String("C:\\Users\\lin\\src")), ("crumbs", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("name", mbt_compat::MbtJson::String("Source folder")), ("path", mbt_compat::MbtJson::String("C:\\src"))]))]))])))
-  { let __mbt_aa_3675 = way; let __mbt_aa_3676 = [("Source folder", "C:\\src")]; if !(__mbt_aa_3675 == __mbt_aa_3676) { panic("assert_eq failed at drive_breadcrumbs_wbtest.mbt:55") } }
+  { let __mbt_aa_3785 = way; let __mbt_aa_3786 = [("Source folder", "C:\\src")]; if !(__mbt_aa_3785 == __mbt_aa_3786) { panic("assert_eq failed at drive_breadcrumbs_wbtest.mbt:55") } }
 }
 
 ///|
 test "a Windows share is one root and its folder links keep their spelling" {
   breadcrumb_reset()
   let way = way_of(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("home", mbt_compat::MbtJson::String("C:/Users/lin/")), ("path", mbt_compat::MbtJson::String("\\\\server\\share\\Team/Docs/"))])))
-  { let __mbt_aa_3677 = way; let __mbt_aa_3678 = [
+  { let __mbt_aa_3787 = way; let __mbt_aa_3788 = [
     ("\\\\server\\share\\", "\\\\server\\share\\"),
     ("Team", "\\\\server\\share\\Team"),
     ("Docs", "\\\\server\\share\\Team/Docs/"),
-  ]; if !(__mbt_aa_3677 == __mbt_aa_3678) { panic("assert_eq failed at drive_breadcrumbs_wbtest.mbt:62") } }
+  ]; if !(__mbt_aa_3787 == __mbt_aa_3788) { panic("assert_eq failed at drive_breadcrumbs_wbtest.mbt:62") } }
 }

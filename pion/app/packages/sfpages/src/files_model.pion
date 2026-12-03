@@ -507,7 +507,7 @@ pub fn remove_entries(src : sfbase::Source, st : sfbase::DvStation, items : Arra
 /// What is asked before something goes for good (Confirm): the one, the folder, or how many; 删除 does it.
 fn ask_remove(src : sfbase::Source, asking : Array[(sfbase::DriveAt, sfbase::DvEntry)]) -> Unit {
   let (title, facts) = match asking {
-    __mbt_ap_3738 if __mbt_ap_3738.length() == 1 && (match __mbt_ap_3738[0] { (_, e) => true, _ => false }) => match __mbt_ap_3738[0] { (_, e) => (sf::t(if e.dir { "web-pages.drive.deleteFolderAsk" } else { "web-pages.drive.deleteAsk" }), [(sf::t(if e.dir { "common.confirmFact.folder" } else { "common.confirmFact.file" }), e.name)]), _ => panic("unreachable") }
+    __mbt_ap_3848 if __mbt_ap_3848.length() == 1 && (match __mbt_ap_3848[0] { (_, e) => true, _ => false }) => match __mbt_ap_3848[0] { (_, e) => (sf::t(if e.dir { "web-pages.drive.deleteFolderAsk" } else { "web-pages.drive.deleteAsk" }), [(sf::t(if e.dir { "common.confirmFact.folder" } else { "common.confirmFact.file" }), e.name)]), _ => panic("unreachable") }
     many => (sf::t("web-pages.drive.deleteManyAsk"), [(sf::t("common.confirmFact.count"), many.length().to_string())])
   }
   let words = if mbt_compat::arr_iter(asking).any(fn(x) { x.1.dir }) {

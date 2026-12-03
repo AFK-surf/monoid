@@ -56,8 +56,8 @@ fn file_card_node(parent : view::View, src : sfbase::Source, station : String, s
   })
   // (its picture's key: "" while it comes, "!" none)
   let picture_key = fn() {
-    { let __mbt_scrut_7273 = (value()); match __mbt_scrut_7273 {
-      Option::Some(_) => { let v = __mbt_scrut_7273; sfbase::file_peek_picture_told(src, station, session, path, line, v) }
+    { let __mbt_scrut_7383 = (value()); match __mbt_scrut_7383 {
+      Option::Some(_) => { let v = __mbt_scrut_7383; sfbase::file_peek_picture_told(src, station, session, path, line, v) }
       Option::None => ""
     } }
   }

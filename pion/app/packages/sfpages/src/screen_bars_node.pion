@@ -119,11 +119,11 @@ fn center_open(pg : ScreenPage, from : sf::Anchor, asked : String) -> Unit {
   }
   // (once what it reads as it is first made is answered, the screen as it was meanwhile: how its station is reached,
   // read while the screen is live (screen_net), comes with it, never changing its 连接 line after it came)
-  let asks : Array[(String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson])] = ({ let __mbt_sp_8428 : Array[(String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson])] = []; __mbt_sp_8428.push(("prefs", mbt_compat::ordered_map_new())); let __mbt_sps_8430 : Array[(String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson])] = if signals::untracked(fn() { s.phase() == "live" }) {
+  let asks : Array[(String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson])] = ({ let __mbt_sp_8538 : Array[(String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson])] = []; __mbt_sp_8538.push(("prefs", mbt_compat::ordered_map_new())); let __mbt_sps_8540 : Array[(String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson])] = if signals::untracked(fn() { s.phase() == "live" }) {
     [("stationNet", ({ let __mbt_pairs_111_23 : Array[(String, mbt_compat::MbtJson)] = [("station", mbt_compat::MbtJson::String(s.station))]; mbt_compat::ordered_map_from_array(__mbt_pairs_111_23) }))]
   } else {
     []
-  }; for __mbt_spe_8429 in __mbt_sps_8430 { __mbt_sp_8428.push(__mbt_spe_8429) }; __mbt_sp_8428 })
+  }; for __mbt_spe_8539 in __mbt_sps_8540 { __mbt_sp_8538.push(__mbt_spe_8539) }; __mbt_sp_8538 })
   let w = sfbase::present_answered(s.src, asks, open)
   if w.waiting() {
     center_wait.v = Some(w)

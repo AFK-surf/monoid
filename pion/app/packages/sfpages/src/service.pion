@@ -207,7 +207,7 @@ fn corner_of(width : Int, scale : Double) -> Double {
 /// The preset a size is (either way round), if it is one.
 fn preset_of(v : Option[sfbase::Viewport]) -> Option[String] {
   match v {
-    Option::Some(__mbt_sp_12054) if (match (__mbt_sp_12054.width, __mbt_sp_12054.height) { (width, Some(h)) => true, _ => false }) => match (__mbt_sp_12054.width, __mbt_sp_12054.height) { (width, Some(h)) => match mbt_compat::arr_iter(sfbase::svc_presets).find_first(fn(p) { (p.1 == width && p.2 == h) || (p.1 == h && p.2 == width) }) {
+    Option::Some(__mbt_sp_12164) if (match (__mbt_sp_12164.width, __mbt_sp_12164.height) { (width, Some(h)) => true, _ => false }) => match (__mbt_sp_12164.width, __mbt_sp_12164.height) { (width, Some(h)) => match mbt_compat::arr_iter(sfbase::svc_presets).find_first(fn(p) { (p.1 == width && p.2 == h) || (p.1 == h && p.2 == width) }) {
       Some(p) => Some(p.0)
       None => Option::None
     }, _ => panic("unreachable") }
@@ -526,7 +526,7 @@ fn custom_turn_node(parent : view::View, p : sfbase::ServicePage, key : String) 
   let label = fn() { sf::t("web-main.viewport.turn") }
   let turn = fn(k : view::View) {
     match p.viewport.get() {
-      Option::Some(__mbt_sp_12055) if (match (__mbt_sp_12055.width, __mbt_sp_12055.height) { (width, Some(h)) => true, _ => false }) => match (__mbt_sp_12055.width, __mbt_sp_12055.height) { (width, Some(h)) => {
+      Option::Some(__mbt_sp_12165) if (match (__mbt_sp_12165.width, __mbt_sp_12165.height) { (width, Some(h)) => true, _ => false }) => match (__mbt_sp_12165.width, __mbt_sp_12165.height) { (width, Some(h)) => {
         let size : sfbase::Viewport = sfbase::Viewport::{ width: h, height: Some(width) }
         p.view.fit_now(at=k.cause_at())
         p.viewport.set(Some(size))

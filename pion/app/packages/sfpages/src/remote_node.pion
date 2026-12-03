@@ -338,7 +338,7 @@ fn remote_lines(src : sfbase::Source, ws : String, asks_t : Bool) -> Array[Remot
     out.push(RemoteLine::Head(st.0, st.1))
     let rows = remote_station_rows(src, st.0, asks_t)
     for i, r in rows {
-      out.push(RemoteLine::Row({ let __mbt_su_b_8334 : RemoteRow = r; RemoteRow::{ key: __mbt_su_b_8334.key, station: __mbt_su_b_8334.station, kind: __mbt_su_b_8334.kind, id: __mbt_su_b_8334.id, icon: __mbt_su_b_8334.icon, title: __mbt_su_b_8334.title, under: __mbt_su_b_8334.under, agent: __mbt_su_b_8334.agent, closable: __mbt_su_b_8334.closable, cwd: __mbt_su_b_8334.cwd, watch: __mbt_su_b_8334.watch, last: i == rows.length() - 1 } }))
+      out.push(RemoteLine::Row({ let __mbt_su_b_8444 : RemoteRow = r; RemoteRow::{ key: __mbt_su_b_8444.key, station: __mbt_su_b_8444.station, kind: __mbt_su_b_8444.kind, id: __mbt_su_b_8444.id, icon: __mbt_su_b_8444.icon, title: __mbt_su_b_8444.title, under: __mbt_su_b_8444.under, agent: __mbt_su_b_8444.agent, closable: __mbt_su_b_8444.closable, cwd: __mbt_su_b_8444.cwd, watch: __mbt_su_b_8444.watch, last: i == rows.length() - 1 } }))
     }
   }
   out.push(RemoteLine::Foot)
@@ -1204,7 +1204,7 @@ pub fn remote_workbench_node(v : view::View, src : sfbase::Source, ws : () -> St
           (p.1 is sfbase::RemoteTab::Terminal(x) && x.station == at.station && x.terminal == at.terminal && !at.terminal.starts_with("new"))
         })
       }, on_resolved=fn(real_id, real_cwd) {
-        tab_key.v = sfbase::remote_tab_replace(src, signals::untracked(ws), tab_key.v, sfbase::RemoteTab::Terminal({ let __mbt_su_b_8335 : sfbase::TerminalAt = at; sfbase::TerminalAt::{ station: __mbt_su_b_8335.station, terminal: real_id, watch: __mbt_su_b_8335.watch, cwd: if real_cwd != "" { real_cwd } else { at.cwd } } }))
+        tab_key.v = sfbase::remote_tab_replace(src, signals::untracked(ws), tab_key.v, sfbase::RemoteTab::Terminal({ let __mbt_su_b_8445 : sfbase::TerminalAt = at; sfbase::TerminalAt::{ station: __mbt_su_b_8445.station, terminal: real_id, watch: __mbt_su_b_8445.watch, cwd: if real_cwd != "" { real_cwd } else { at.cwd } } }))
       }, on_switch_page=switch_in_workbench)
     }
   }, loc="src/sfpages/remote_node.mbt:1258:3-1338:5@stillfail")

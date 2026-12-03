@@ -35,7 +35,7 @@ fn ranked(photos : Array[hostapi::GalleryPhoto], n? : Int) -> Array[Int64] {
 test "recent photos: newest first by their times" {
   let now = recent_now
   let photos = [photo(1L, now - 3600L, now - 3600L, -1L), photo(2L, now - 60L, now - 60L, now - 60L), photo(3L, now - 600L, -1L, -1L)]
-  { let __mbt_aa_8263 = ranked(photos); let __mbt_aa_8264 = [2L, 3L, 1L]; if !(__mbt_aa_8263 == __mbt_aa_8264) { panic("assert_eq failed at recent_wbtest.mbt:20") } }
+  { let __mbt_aa_8373 = ranked(photos); let __mbt_aa_8374 = [2L, 3L, 1L]; if !(__mbt_aa_8373 == __mbt_aa_8374) { panic("assert_eq failed at recent_wbtest.mbt:20") } }
 }
 
 ///|
@@ -43,14 +43,14 @@ test "recent photos: a time in milliseconds is the seconds it means" {
   // saved a year ago by an app that wrote when in milliseconds: behind a screenshot of a minute ago
   let now = recent_now
   let photos = [photo(1L, (now - 31_536_000L) * 1000L, now - 31_536_000L, -1L), photo(2L, now - 60L, now - 60L, now - 60L)]
-  { let __mbt_aa_8265 = ranked(photos); let __mbt_aa_8266 = [2L, 1L]; if !(__mbt_aa_8265 == __mbt_aa_8266) { panic("assert_eq failed at recent_wbtest.mbt:28") } }
+  { let __mbt_aa_8375 = ranked(photos); let __mbt_aa_8376 = [2L, 1L]; if !(__mbt_aa_8375 == __mbt_aa_8376) { panic("assert_eq failed at recent_wbtest.mbt:28") } }
 }
 
 ///|
 test "recent photos: a time ahead of now is left out" {
   let now = recent_now
   let photos = [photo(1L, now + 30L * 86_400L, now - 86_400L * 400L, -1L), photo(2L, now - 60L, -1L, -1L)]
-  { let __mbt_aa_8267 = ranked(photos); let __mbt_aa_8268 = [2L, 1L]; if !(__mbt_aa_8267 == __mbt_aa_8268) { panic("assert_eq failed at recent_wbtest.mbt:35") } }
+  { let __mbt_aa_8377 = ranked(photos); let __mbt_aa_8378 = [2L, 1L]; if !(__mbt_aa_8377 == __mbt_aa_8378) { panic("assert_eq failed at recent_wbtest.mbt:35") } }
 }
 
 ///|
@@ -58,7 +58,7 @@ test "recent photos: when it came into the gallery ranks it" {
   // taken long ago, put in the gallery a moment ago (synced down): as new as when it came
   let now = recent_now
   let photos = [photo(1L, now - 10L, now - 10L, now - 86_400L * 900L), photo(2L, now - 60L, now - 60L, now - 60L)]
-  { let __mbt_aa_8269 = ranked(photos); let __mbt_aa_8270 = [1L, 2L]; if !(__mbt_aa_8269 == __mbt_aa_8270) { panic("assert_eq failed at recent_wbtest.mbt:43") } }
+  { let __mbt_aa_8379 = ranked(photos); let __mbt_aa_8380 = [1L, 2L]; if !(__mbt_aa_8379 == __mbt_aa_8380) { panic("assert_eq failed at recent_wbtest.mbt:43") } }
 }
 
 ///|
@@ -69,7 +69,7 @@ test "recent photos: a picture just saved comes before those whose other times o
   let shot = photo(1L, now - 3600L, now - 3600L, now + 7L * 3600L)
   let touched = photo(2L, now - 86_400L * 400L, now - 5L, now - 86_400L * 400L)
   let saved = photo(3L, now - 60L, now - 60L, -1L)
-  { let __mbt_aa_8271 = ranked([shot, touched, saved]); let __mbt_aa_8272 = [3L, 1L, 2L]; if !(__mbt_aa_8271 == __mbt_aa_8272) { panic("assert_eq failed at recent_wbtest.mbt:54") } }
+  { let __mbt_aa_8381 = ranked([shot, touched, saved]); let __mbt_aa_8382 = [3L, 1L, 2L]; if !(__mbt_aa_8381 == __mbt_aa_8382) { panic("assert_eq failed at recent_wbtest.mbt:54") } }
 }
 
 ///|
@@ -84,7 +84,7 @@ test "recent photos: the same time by id, and no more than asked" {
   for let mut i = 40; i >= 11; i = i - 1 {
     want.push(i.to_int64())
   }
-  { let __mbt_aa_8273 = ranked(photos); let __mbt_aa_8274 = want; if !(__mbt_aa_8273 == __mbt_aa_8274) { panic("assert_eq failed at recent_wbtest.mbt:69") } }
+  { let __mbt_aa_8383 = ranked(photos); let __mbt_aa_8384 = want; if !(__mbt_aa_8383 == __mbt_aa_8384) { panic("assert_eq failed at recent_wbtest.mbt:69") } }
 }
 
 ///|
@@ -128,17 +128,17 @@ test "recent photos: a tap puts one in alone; its ring chooses it, then a tap an
   // none chosen: a tap on a photo is it alone
   let (x1, y1) = strip_tile(1)
   t.tap(x1 + 40.0, y1 + 90.0)
-  { let __mbt_aa_8275 = tapped; let __mbt_aa_8276 = [1]; if !(__mbt_aa_8275 == __mbt_aa_8276) { panic("assert_eq failed at recent_wbtest.mbt:121") } }
-  { let __mbt_aa_8277 = recent.chosen.length(); let __mbt_aa_8278 = 0; if !(__mbt_aa_8277 == __mbt_aa_8278) { panic("assert_eq failed at recent_wbtest.mbt:122") } }
+  { let __mbt_aa_8385 = tapped; let __mbt_aa_8386 = [1]; if !(__mbt_aa_8385 == __mbt_aa_8386) { panic("assert_eq failed at recent_wbtest.mbt:121") } }
+  { let __mbt_aa_8387 = recent.chosen.length(); let __mbt_aa_8388 = 0; if !(__mbt_aa_8387 == __mbt_aa_8388) { panic("assert_eq failed at recent_wbtest.mbt:122") } }
   // its ring in its top end corner chooses it
   let (x2, y2) = strip_tile(2)
   t.tap(x2 + recent_tile_w - ring_center, y2 + ring_center)
-  { let __mbt_aa_8279 = recent.chosen.copy(); let __mbt_aa_8280 = [src(2)]; if !(__mbt_aa_8279 == __mbt_aa_8280) { panic("assert_eq failed at recent_wbtest.mbt:126") } }
+  { let __mbt_aa_8389 = recent.chosen.copy(); let __mbt_aa_8390 = [src(2)]; if !(__mbt_aa_8389 == __mbt_aa_8390) { panic("assert_eq failed at recent_wbtest.mbt:126") } }
   // some chosen: a tap anywhere on a tile chooses it, or not
   let (x3, y3) = strip_tile(3)
   t.tap(x3 + 40.0, y3 + 90.0)
-  { let __mbt_aa_8281 = recent.chosen.copy(); let __mbt_aa_8282 = [src(2), src(3)]; if !(__mbt_aa_8281 == __mbt_aa_8282) { panic("assert_eq failed at recent_wbtest.mbt:130") } }
-  { let __mbt_aa_8283 = tapped; let __mbt_aa_8284 = [1]; if !(__mbt_aa_8283 == __mbt_aa_8284) { panic("assert_eq failed at recent_wbtest.mbt:131") } }
+  { let __mbt_aa_8391 = recent.chosen.copy(); let __mbt_aa_8392 = [src(2), src(3)]; if !(__mbt_aa_8391 == __mbt_aa_8392) { panic("assert_eq failed at recent_wbtest.mbt:130") } }
+  { let __mbt_aa_8393 = tapped; let __mbt_aa_8394 = [1]; if !(__mbt_aa_8393 == __mbt_aa_8394) { panic("assert_eq failed at recent_wbtest.mbt:131") } }
   // each numbered in the order chosen, in its ring
   let ring_at = fn(i : Int) {
     let (x, _) = strip_tile(i)
@@ -146,17 +146,17 @@ test "recent photos: a tap puts one in alone; its ring chooses it, then a tap an
   }
   match (t.rect_of("1"), t.rect_of("2")) {
     (Some((a, _, aw, _)), Some((b, _, bw, _))) => {
-      { let __mbt_aa_8285 = a >= ring_at(2) && a + aw <= ring_at(2) + recent_mark_side; if !(__mbt_aa_8285) { panic("assertion failed at recent_wbtest.mbt:139: expected true") } }
-      { let __mbt_aa_8286 = b >= ring_at(3) && b + bw <= ring_at(3) + recent_mark_side; if !(__mbt_aa_8286) { panic("assertion failed at recent_wbtest.mbt:140: expected true") } }
+      { let __mbt_aa_8395 = a >= ring_at(2) && a + aw <= ring_at(2) + recent_mark_side; if !(__mbt_aa_8395) { panic("assertion failed at recent_wbtest.mbt:139: expected true") } }
+      { let __mbt_aa_8396 = b >= ring_at(3) && b + bw <= ring_at(3) + recent_mark_side; if !(__mbt_aa_8396) { panic("assertion failed at recent_wbtest.mbt:140: expected true") } }
     }
-    _ => { let __mbt_aa_8287 = "the chosen are not numbered"; panic("abort: fail at recent_wbtest.mbt:142: " + __mbt_aa_8287) }
+    _ => { let __mbt_aa_8397 = "the chosen are not numbered"; panic("abort: fail at recent_wbtest.mbt:142: " + __mbt_aa_8397) }
   }
   t.tap(x2 + 40.0, y2 + 90.0)
-  { let __mbt_aa_8288 = recent.chosen.copy(); let __mbt_aa_8289 = [src(3)]; if !(__mbt_aa_8288 == __mbt_aa_8289) { panic("assert_eq failed at recent_wbtest.mbt:145") } }
+  { let __mbt_aa_8398 = recent.chosen.copy(); let __mbt_aa_8399 = [src(3)]; if !(__mbt_aa_8398 == __mbt_aa_8399) { panic("assert_eq failed at recent_wbtest.mbt:145") } }
   // the camera is still the camera
   let (x0, y0) = strip_tile(0)
   t.tap(x0 + 40.0, y0 + 60.0)
-  { let __mbt_aa_8290 = tapped; let __mbt_aa_8291 = [1, 0]; if !(__mbt_aa_8290 == __mbt_aa_8291) { panic("assert_eq failed at recent_wbtest.mbt:149") } }
+  { let __mbt_aa_8400 = tapped; let __mbt_aa_8401 = [1, 0]; if !(__mbt_aa_8400 == __mbt_aa_8401) { panic("assert_eq failed at recent_wbtest.mbt:149") } }
   recent_reset()
 }
 
@@ -170,12 +170,12 @@ test "recent photos: 添加 n 个 stands where the tiles under the strip were, w
   t.tap(x1 + recent_tile_w - ring_center, y1 + ring_center)
   let (x2, y2) = strip_tile(2)
   t.tap(x2 + 40.0, y2 + 90.0)
-  { let __mbt_aa_8292 = recent.chosen.length(); let __mbt_aa_8293 = 2; if !(__mbt_aa_8292 == __mbt_aa_8293) { panic("assert_eq failed at recent_wbtest.mbt:163") } }
+  { let __mbt_aa_8402 = recent.chosen.length(); let __mbt_aa_8403 = 2; if !(__mbt_aa_8402 == __mbt_aa_8403) { panic("assert_eq failed at recent_wbtest.mbt:163") } }
   // under the strip (its tiles as far down as recent_in has them, 12 under), as high as the tiles: pressed, they go and
   // none is chosen
   t.tap(195.0, recent_in(false).1 + recent_tile_h + 12.0 + recent_add_h / 2.0)
-  { let __mbt_aa_8294 = recent.chosen.length(); let __mbt_aa_8295 = 0; if !(__mbt_aa_8294 == __mbt_aa_8295) { panic("assert_eq failed at recent_wbtest.mbt:167") } }
-  { let __mbt_aa_8296 = tapped; if !(__mbt_aa_8296 == []) { panic("assert_eq failed at recent_wbtest.mbt:168") } }
+  { let __mbt_aa_8404 = recent.chosen.length(); let __mbt_aa_8405 = 0; if !(__mbt_aa_8404 == __mbt_aa_8405) { panic("assert_eq failed at recent_wbtest.mbt:167") } }
+  { let __mbt_aa_8406 = tapped; if !(__mbt_aa_8406 == []) { panic("assert_eq failed at recent_wbtest.mbt:168") } }
   recent_reset()
 }
 
@@ -213,43 +213,43 @@ test "recent photos: across a small screen the strip scrolls to its later photos
   let src = fn(i : Int) { recent.photos.at(i - 1).src }
   let corner = attach_block_corner(false)
   let ring_center = recent_mark_in(corner) + recent_mark_side / 2.0
-  { let __mbt_aa_8297 = strip_tiles(t).length(); let __mbt_aa_8298 = 10; if !(__mbt_aa_8297 == __mbt_aa_8298) { panic("assert_eq failed at recent_wbtest.mbt:206") } }
-  { let __mbt_aa_8299 = t.audit(); if !(__mbt_aa_8299 == []) { panic("assert_eq failed at recent_wbtest.mbt:207") } }
+  { let __mbt_aa_8407 = strip_tiles(t).length(); let __mbt_aa_8408 = 10; if !(__mbt_aa_8407 == __mbt_aa_8408) { panic("assert_eq failed at recent_wbtest.mbt:206") } }
+  { let __mbt_aa_8409 = t.audit(); if !(__mbt_aa_8409 == []) { panic("assert_eq failed at recent_wbtest.mbt:207") } }
   // dragged on till its 4th and 5th photos are across the screen
   strip_dragged(t, 300.0, 100.0)
   let tiles = strip_tiles(t)
-  { let __mbt_aa_8300 = across_screen(tiles[4], w) && across_screen(tiles[5], w); if !(__mbt_aa_8300) { panic("assertion failed at recent_wbtest.mbt:211: expected true") } }
-  { let __mbt_aa_8301 = t.audit(); if !(__mbt_aa_8301 == []) { panic("assert_eq failed at recent_wbtest.mbt:212") } }
+  { let __mbt_aa_8410 = across_screen(tiles[4], w) && across_screen(tiles[5], w); if !(__mbt_aa_8410) { panic("assertion failed at recent_wbtest.mbt:211: expected true") } }
+  { let __mbt_aa_8411 = t.audit(); if !(__mbt_aa_8411 == []) { panic("assert_eq failed at recent_wbtest.mbt:212") } }
   // the 4th, tapped, is it alone
   let (x4, y4, _, _) = tiles[4]
   t.tap(x4 + 40.0, y4 + 90.0)
-  { let __mbt_aa_8302 = tapped; let __mbt_aa_8303 = [4]; if !(__mbt_aa_8302 == __mbt_aa_8303) { panic("assert_eq failed at recent_wbtest.mbt:216") } }
+  { let __mbt_aa_8412 = tapped; let __mbt_aa_8413 = [4]; if !(__mbt_aa_8412 == __mbt_aa_8413) { panic("assert_eq failed at recent_wbtest.mbt:216") } }
   // the 5th's ring chooses it, numbered in it, on the screen
   let (x5, y5, _, _) = tiles[5]
   let ring_x = x5 + recent_tile_w - recent_mark_in(corner) - recent_mark_side
   t.tap(x5 + recent_tile_w - ring_center, y5 + ring_center)
-  { let __mbt_aa_8304 = recent.chosen.copy(); let __mbt_aa_8305 = [src(5)]; if !(__mbt_aa_8304 == __mbt_aa_8305) { panic("assert_eq failed at recent_wbtest.mbt:221") } }
+  { let __mbt_aa_8414 = recent.chosen.copy(); let __mbt_aa_8415 = [src(5)]; if !(__mbt_aa_8414 == __mbt_aa_8415) { panic("assert_eq failed at recent_wbtest.mbt:221") } }
   match t.rect_of("1") {
     Option::Some(r) => match r { (a, _, aw, _) => {
-      { let __mbt_aa_8306 = a >= ring_x && a + aw <= ring_x + recent_mark_side; if !(__mbt_aa_8306) { panic("assertion failed at recent_wbtest.mbt:224: expected true") } }
-      { let __mbt_aa_8307 = across_screen(r, w); if !(__mbt_aa_8307) { panic("assertion failed at recent_wbtest.mbt:225: expected true") } }
+      { let __mbt_aa_8416 = a >= ring_x && a + aw <= ring_x + recent_mark_side; if !(__mbt_aa_8416) { panic("assertion failed at recent_wbtest.mbt:224: expected true") } }
+      { let __mbt_aa_8417 = across_screen(r, w); if !(__mbt_aa_8417) { panic("assertion failed at recent_wbtest.mbt:225: expected true") } }
     } }
-    Option::None => { let __mbt_aa_8308 = "the chosen is not numbered"; panic("abort: fail at recent_wbtest.mbt:227: " + __mbt_aa_8308) }
+    Option::None => { let __mbt_aa_8418 = "the chosen is not numbered"; panic("abort: fail at recent_wbtest.mbt:227: " + __mbt_aa_8418) }
   }
-  { let __mbt_aa_8309 = t.audit(); if !(__mbt_aa_8309 == []) { panic("assert_eq failed at recent_wbtest.mbt:229") } }
+  { let __mbt_aa_8419 = t.audit(); if !(__mbt_aa_8419 == []) { panic("assert_eq failed at recent_wbtest.mbt:229") } }
   // dragged on to its end: 选择更多照片 on the screen, its words drawn there, and pressed
   strip_dragged(t, 360.0, 20.0)
   strip_dragged(t, 360.0, 20.0)
   let more = strip_tiles(t)[9]
-  { let __mbt_aa_8310 = across_screen(more, w); if !(__mbt_aa_8310) { panic("assertion failed at recent_wbtest.mbt:234: expected true") } }
+  { let __mbt_aa_8420 = across_screen(more, w); if !(__mbt_aa_8420) { panic("assertion failed at recent_wbtest.mbt:234: expected true") } }
   match t.rect_of(sf::t("android-chat.attach.recent.more")) {
-    Some(r) => { let __mbt_aa_8311 = across_screen(r, w); if !(__mbt_aa_8311) { panic("assertion failed at recent_wbtest.mbt:236: expected true") } }
-    Option::None => { let __mbt_aa_8312 = "选择更多照片 is not drawn"; panic("abort: fail at recent_wbtest.mbt:237: " + __mbt_aa_8312) }
+    Some(r) => { let __mbt_aa_8421 = across_screen(r, w); if !(__mbt_aa_8421) { panic("assertion failed at recent_wbtest.mbt:236: expected true") } }
+    Option::None => { let __mbt_aa_8422 = "选择更多照片 is not drawn"; panic("abort: fail at recent_wbtest.mbt:237: " + __mbt_aa_8422) }
   }
-  { let __mbt_aa_8313 = t.audit(); if !(__mbt_aa_8313 == []) { panic("assert_eq failed at recent_wbtest.mbt:239") } }
+  { let __mbt_aa_8423 = t.audit(); if !(__mbt_aa_8423 == []) { panic("assert_eq failed at recent_wbtest.mbt:239") } }
   let (xm, ym, mw, mh) = more
   t.tap(xm + mw / 2.0, ym + mh / 2.0)
-  { let __mbt_aa_8314 = tapped.contains(-1); if !(__mbt_aa_8314) { panic("assertion failed at recent_wbtest.mbt:242: expected true") } }
+  { let __mbt_aa_8424 = tapped.contains(-1); if !(__mbt_aa_8424) { panic("assertion failed at recent_wbtest.mbt:242: expected true") } }
   recent_reset()
 }
 
@@ -260,16 +260,16 @@ test "recent photos: with none to show, a small screen's strip is the camera and
   let tapped = []
   let t = strip_tester(0, tapped, w=w, access=hostapi::GalleryAccess::Refused)
   let tiles = strip_tiles(t)
-  { let __mbt_aa_8315 = tiles.length(); let __mbt_aa_8316 = 2; if !(__mbt_aa_8315 == __mbt_aa_8316) { panic("assert_eq failed at recent_wbtest.mbt:253") } }
-  { let __mbt_aa_8317 = across_screen(tiles[0], w) && across_screen(tiles[1], w); if !(__mbt_aa_8317) { panic("assertion failed at recent_wbtest.mbt:254: expected true") } }
+  { let __mbt_aa_8425 = tiles.length(); let __mbt_aa_8426 = 2; if !(__mbt_aa_8425 == __mbt_aa_8426) { panic("assert_eq failed at recent_wbtest.mbt:253") } }
+  { let __mbt_aa_8427 = across_screen(tiles[0], w) && across_screen(tiles[1], w); if !(__mbt_aa_8427) { panic("assertion failed at recent_wbtest.mbt:254: expected true") } }
   match t.rect_of(sf::t("android-chat.attach.recent.allow")) {
-    Some(r) => { let __mbt_aa_8318 = across_screen(r, w); if !(__mbt_aa_8318) { panic("assertion failed at recent_wbtest.mbt:256: expected true") } }
-    Option::None => { let __mbt_aa_8319 = "显示最近照片 is not drawn"; panic("abort: fail at recent_wbtest.mbt:257: " + __mbt_aa_8319) }
+    Some(r) => { let __mbt_aa_8428 = across_screen(r, w); if !(__mbt_aa_8428) { panic("assertion failed at recent_wbtest.mbt:256: expected true") } }
+    Option::None => { let __mbt_aa_8429 = "显示最近照片 is not drawn"; panic("abort: fail at recent_wbtest.mbt:257: " + __mbt_aa_8429) }
   }
-  { let __mbt_aa_8320 = t.audit(); if !(__mbt_aa_8320 == []) { panic("assert_eq failed at recent_wbtest.mbt:259") } }
+  { let __mbt_aa_8430 = t.audit(); if !(__mbt_aa_8430 == []) { panic("assert_eq failed at recent_wbtest.mbt:259") } }
   let (x, y, tw, th) = tiles[1]
   t.tap(x + tw / 2.0, y + th / 2.0)
-  { let __mbt_aa_8321 = tapped; let __mbt_aa_8322 = [-1]; if !(__mbt_aa_8321 == __mbt_aa_8322) { panic("assert_eq failed at recent_wbtest.mbt:262") } }
+  { let __mbt_aa_8431 = tapped; let __mbt_aa_8432 = [-1]; if !(__mbt_aa_8431 == __mbt_aa_8432) { panic("assert_eq failed at recent_wbtest.mbt:262") } }
   recent_reset()
 }
 
@@ -295,16 +295,16 @@ test "recent photos: the floating strip decodes a tall screenshot whole (image_p
   // the tall one cut from its top (tile_start_crop) and so let decode up to image_px_most: as long as it is drawn,
   // its whole width across the tile (104 × 2 pixels wide, 2556 / 1179 of that long), not cut to the tile's height
   let tile_px = (recent_floating_h * 2.0).ceil().to_int()
-  { let __mbt_aa_8323 = tile_start_crop("tall.png") is Some(_); if !(__mbt_aa_8323) { panic("assertion failed at recent_wbtest.mbt:293: expected true") } }
-  { let __mbt_aa_8324 = asked("tall.png") >= (recent_floating_w * 2.0 * 2556.0 / 1179.0).to_int(); let __mbt_aa_8325 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = t.image_loads(); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_1.1).to_string())]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_8324) { panic("assertion failed at recent_wbtest.mbt:294: " + __mbt_aa_8325) } }
+  { let __mbt_aa_8433 = tile_start_crop("tall.png") is Some(_); if !(__mbt_aa_8433) { panic("assertion failed at recent_wbtest.mbt:293: expected true") } }
+  { let __mbt_aa_8434 = asked("tall.png") >= (recent_floating_w * 2.0 * 2556.0 / 1179.0).to_int(); let __mbt_aa_8435 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = t.image_loads(); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_1.1).to_string())]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_8434) { panic("assertion failed at recent_wbtest.mbt:294: " + __mbt_aa_8435) } }
   // the others as high as the tile is drawn (a video's still stays centred)
-  { let __mbt_aa_8326 = asked("wide.png"); let __mbt_aa_8327 = tile_px; if !(__mbt_aa_8326 == __mbt_aa_8327) { panic("assert_eq failed at recent_wbtest.mbt:296") } }
-  { let __mbt_aa_8328 = asked("clip.png"); let __mbt_aa_8329 = tile_px; if !(__mbt_aa_8328 == __mbt_aa_8329) { panic("assert_eq failed at recent_wbtest.mbt:297") } }
+  { let __mbt_aa_8436 = asked("wide.png"); let __mbt_aa_8437 = tile_px; if !(__mbt_aa_8436 == __mbt_aa_8437) { panic("assert_eq failed at recent_wbtest.mbt:296") } }
+  { let __mbt_aa_8438 = asked("clip.png"); let __mbt_aa_8439 = tile_px; if !(__mbt_aa_8438 == __mbt_aa_8439) { panic("assert_eq failed at recent_wbtest.mbt:297") } }
   // each photo with no scrim under it: its soft shadow outside it
   let shadows = fn(blur : Double) {
     mbt_compat::arr_filter(t.drawn_instances(), fn(a) { a.length() > 13 && a[5] == 2.0 && a[12] == 1.0 && a[7] == blur }).length()
   }
-  { let __mbt_aa_8330 = shadows(recent_floating_shadow.0); let __mbt_aa_8331 = 3; let __mbt_aa_8332 : String = t.drawn_instances_text(); if !(__mbt_aa_8330 == __mbt_aa_8331) { panic("assert_eq failed at recent_wbtest.mbt:302" + ": " + __mbt_aa_8332) } }
-  { let __mbt_aa_8333 = t.audit(); if !(__mbt_aa_8333 == []) { panic("assert_eq failed at recent_wbtest.mbt:303") } }
+  { let __mbt_aa_8440 = shadows(recent_floating_shadow.0); let __mbt_aa_8441 = 3; let __mbt_aa_8442 : String = t.drawn_instances_text(); if !(__mbt_aa_8440 == __mbt_aa_8441) { panic("assert_eq failed at recent_wbtest.mbt:302" + ": " + __mbt_aa_8442) } }
+  { let __mbt_aa_8443 = t.audit(); if !(__mbt_aa_8443 == []) { panic("assert_eq failed at recent_wbtest.mbt:303") } }
   recent_reset()
 }

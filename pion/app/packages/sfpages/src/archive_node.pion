@@ -49,8 +49,8 @@ pub fn archive_node(v : view::View, core : settings::Core, here : () -> settings
   // (the core's value, a new JSON each time it changes: told by its object)
   let last : signals::Signal[Option[mbt_compat::MbtJson]] = signals::signal_by(Option::None, same=fn(a, b) { physical_equal(a, b) })
   v.reacts(read, fn(r) {
-    { let __mbt_scrut_2350 = (r.value); match __mbt_scrut_2350 {
-      Option::Some(_) => { let now = __mbt_scrut_2350; last.set(now) }
+    { let __mbt_scrut_2460 = (r.value); match __mbt_scrut_2460 {
+      Option::Some(_) => { let now = __mbt_scrut_2460; last.set(now) }
       None => ()
     } }
   })

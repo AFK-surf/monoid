@@ -139,11 +139,11 @@ test "⌘F's bar made once as nodes: what it did not look in, its field, its cou
     }
     let known = mbt_compat::arr_filter(all, cut)
     let faults = mbt_compat::arr_filter(all, fn(f) { !cut(f) && !ends(f) })
-    { let __mbt_aa_3870 = known.length(); let __mbt_aa_3871 = if before >= 560.0 { 2 } else { 0 }; let __mbt_aa_3872 : String = "\{name}: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = known; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_3870 == __mbt_aa_3871) { panic("assert_eq failed at find_bar_node_wbtest.mbt:132" + ": " + __mbt_aa_3872) } }
-    { let __mbt_aa_3873 = faults; let __mbt_aa_3874 : String = "\{name}: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = faults; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_3873 == []) { panic("assert_eq failed at find_bar_node_wbtest.mbt:133" + ": " + __mbt_aa_3874) } }
+    { let __mbt_aa_3980 = known.length(); let __mbt_aa_3981 = if before >= 560.0 { 2 } else { 0 }; let __mbt_aa_3982 : String = "\{name}: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = known; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_3980 == __mbt_aa_3981) { panic("assert_eq failed at find_bar_node_wbtest.mbt:132" + ": " + __mbt_aa_3982) } }
+    { let __mbt_aa_3983 = faults; let __mbt_aa_3984 : String = "\{name}: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = faults; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_3983 == []) { panic("assert_eq failed at find_bar_node_wbtest.mbt:133" + ": " + __mbt_aa_3984) } }
   }
   // (as the old view's find_bar drew it, each state, before it went: compared side by side till then)
-  { let __mbt_aa_3875 = shown.join("\n"); let __mbt_aa_3876 : String = (
+  { let __mbt_aa_3985 = shown.join("\n"); let __mbt_aa_3986 : String = (
     #|== typed, nothing said yet
     #|在对话中查找@228,12.5 221x20 a1
     #|[上一个] (451, 9.5, 26, 26)
@@ -192,6 +192,6 @@ test "⌘F's bar made once as nodes: what it did not look in, its field, its cou
     #|[上一个] (675, 9.5, 26, 26)
     #|[下一个] (703, 9.5, 26, 26)
     #|[关闭查找] (731, 9.5, 26, 26)
-  ); mbt_compat::inspect_eq((__mbt_aa_3875).to_string(), __mbt_aa_3876, "find_bar_node_wbtest.mbt:136") }
+  ); mbt_compat::inspect_eq((__mbt_aa_3985).to_string(), __mbt_aa_3986, "find_bar_node_wbtest.mbt:136") }
   find_close()
 }

@@ -1101,7 +1101,7 @@ fn settings_row_node(v : view::View, core : settings::Core, here : () -> setting
 fn settings_space_node(parent : view::View, row : () -> Option[SettingsRow], stint : () -> Int) -> Unit {
   let mark = fn() {
     match row() {
-      Option::Some(__mbt_sp_12057) if (match (__mbt_sp_12057.lead, __mbt_sp_12057.title) { (.Space(emoji, icon), title) => true, _ => false }) => match (__mbt_sp_12057.lead, __mbt_sp_12057.title) { (.Space(emoji, icon), title) => (emoji, icon, title), _ => panic("unreachable") }
+      Option::Some(__mbt_sp_12167) if (match (__mbt_sp_12167.lead, __mbt_sp_12167.title) { (.Space(emoji, icon), title) => true, _ => false }) => match (__mbt_sp_12167.lead, __mbt_sp_12167.title) { (.Space(emoji, icon), title) => (emoji, icon, title), _ => panic("unreachable") }
       _ => ("", "", "")
     }
   }

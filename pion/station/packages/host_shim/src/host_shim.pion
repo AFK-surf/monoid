@@ -20,6 +20,7 @@ extern "C" fn sth_shell_call(
 ) -> Unit
 extern "C" fn sth_shell_sync(op : Ptr, json : Ptr, json_len : Int64, out_len : Ptr) -> Ptr
 extern "C" fn sth_read_file_slice(path : Ptr, from : Int64, length : Int64, out_len : Ptr) -> Ptr
+extern "C" fn sth_sha256_hex(data : Ptr, len : Int64, out_hex : Ptr) -> Unit
 extern "C" fn sth_args(out_len : Ptr) -> Ptr
 extern "C" fn sth_pid() -> Int
 extern "C" fn sth_exit(code : Int) -> Unit
@@ -47,12 +48,9 @@ pub enum HostEvent {
   Sys(Int64, Bytes)
 }
 
+// Raw bytes as a string (no UTF-8 validation), one runtime copy.
 fn bytes_to_str(b : Bytes) -> String {
-  let sb = StringBuilder::new()
-  for i in 0..<b.length() {
-    sb.write_byte(b[i])
-  }
-  sb.to_string()
+  b.to_string()
 }
 
 fn slice_bytes(b : Bytes, start : Int, len : Int) -> Bytes {
@@ -60,12 +58,7 @@ fn slice_bytes(b : Bytes, start : Int, len : Int) -> Bytes {
     return Bytes::new(0)
   }
   let end = if start + len > b.length() { b.length() } else { start + len }
-  let actual = end - start
-  let out = Bytes::new(actual)
-  for i in 0..<actual {
-    out[i] = b[start + i]
-  }
-  out
+  b.slice(start, end)
 }
 
 fn read_u64_le(b : Bytes, off : Int) -> Int64 {
@@ -598,6 +591,16 @@ pub fn read_file_slice(path : String, from : Int64, length : Option[Int64]) -> F
   }
   sth_free(p)
   FileSlice::Ok(out)
+}
+
+/// SHA-256 of `b` as lowercase hex, computed natively (`sth_sha256_hex`).
+pub fn sha256_hex(b : Bytes) -> String {
+  let out = ptr_alloc(65.to_int64())
+  sth_sha256_hex(bytes_data_ptr(b), b.length().to_int64(), out)
+  let _ = b.length()
+  let hex = bytes_from_ptr(out, 64).to_string()
+  sth_free(out)
+  hex
 }
 
 pub fn args() -> Array[String] {

@@ -1,12 +1,13 @@
 import "proc"
 import "base_codec"
 import "host_runtime"
+import "host_mesh"
 import "station_cli"
 import "upkeep_routes_wire"
 import "station_common"
 
 extern "C" fn upkeep_private_dir(parent : Ptr, size : Ptr) -> Ptr
-extern "C" fn upkeep_download(url : Ptr, dest : Ptr, limit : Int64, sha : Ptr, wake : Int, timeout_ms : Int) -> Int
+extern "C" fn upkeep_download(url : Ptr, dest : Ptr, limit : Int64, sha : Ptr, connect_to : Ptr, wake : Int, timeout_ms : Int) -> Int
 extern "C" fn rmdir(path : Ptr) -> Int
 
 fn staging_dir(w : World) -> Result[String,String] {
@@ -21,10 +22,17 @@ fn staging_dir(w : World) -> Result[String,String] {
   Ok(dir)
 }
 
-fn download(w : World, token : host_runtime::CancelToken, url : String, path : String, size : Int64, sha : String, timeout_ms : Int) -> Result[Unit,String] {
+// A request to the canonical cloud dials `entry` beside it (host_mesh cloud_entry.pion).
+fn download(w : World, token : host_runtime::CancelToken, entry : Result[Option[host_mesh::CloudEntry],String], url : String, path : String, size : Int64, sha : String, timeout_ms : Int) -> Result[Unit,String] {
+  fetch_file(w,token,url,host_mesh::connect_to_for(entry,url)?,path,size,sha,timeout_ms)
+}
+
+/// `url` into the new file `path` (at most `size` bytes; exactly those, of `sha`, where one is given), dialing
+/// `connect_to` (curl's CONNECT_TO, "": none) a second after the direct route or as soon as it fails.
+pub fn fetch_file(w : World, token : host_runtime::CancelToken, url : String, connect_to : String, path : String, size : Int64, sha : String, timeout_ms : Int) -> Result[Unit,String] {
   let wake = host_runtime::subscribe(token)
   if wake < 0 { return Err("cannot subscribe to release cancellation") }
-  let ok = !host_runtime::cancelled(token) && upkeep_download(url.as_cstr(),path.as_cstr(),size,sha.as_cstr(),wake,timeout_ms) == 1
+  let ok = !host_runtime::cancelled(token) && upkeep_download(url.as_cstr(),path.as_cstr(),size,sha.as_cstr(),connect_to.as_cstr(),wake,timeout_ms) == 1
   host_runtime::unsubscribe(w,token,wake)
   if host_runtime::cancelled(token) { return Err("release request cancelled") }
   if ok { Ok(()) } else { Err("release download failed or did not match its signed size and SHA-256") }
@@ -37,6 +45,8 @@ pub struct ReleaseSource {
   pub channel : String
   pub platform : String
   pub trusted : Map[String,String]
+  // `config.json`'s cloudEntry, which the feed and archives of the canonical cloud are dialed through too.
+  pub entry : Result[Option[host_mesh::CloudEntry],String]
 }
 
 fn ReleaseSource::feed(self : ReleaseSource, w : World, token : host_runtime::CancelToken) -> Result[base_codec::Json,String] {
@@ -44,7 +54,7 @@ fn ReleaseSource::feed(self : ReleaseSource, w : World, token : host_runtime::Ca
   let dir = staging_dir(w)?
   let path = dir + "/feed.json"
   let url = self.origin + "/releases/" + name + ".json"
-  let text = match download(w,token,url,path,16777216L,"",15000) {
+  let text = match download(w,token,self.entry,url,path,16777216L,"",15000) {
     Ok(_) => fs_read(w,path)
     Err(e) => Err(e)
   }
@@ -98,7 +108,7 @@ pub fn plan_back(w : World, source : ReleaseSource, token : host_runtime::Cancel
 pub fn take_archive(w : World, plan : BackPlan, token : host_runtime::CancelToken) -> Result[String,String] {
   let dir = staging_dir(w)?
   let file = dir + "/stillfail.tar.gz"
-  match download(w,token,plan.url,file,plan.build.size,plan.build.sha256,600000) {
+  match download(w,token,plan.source.entry,plan.url,file,plan.build.size,plan.build.sha256,600000) {
     Ok(_) => Ok(file)
     Err(e) => {
       let _ = fs_remove(w,file)

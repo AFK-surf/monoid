@@ -17,13 +17,13 @@ test "progress reports: an interval and a strength chosen are set, followed and 
   for w in [320.0, 900.0] {
     let t = setting_tester(.Progress, w)
     t.draw()
-    { let __mbt_aa_7846 = t.find(sf::t("web-pages.progress.requireNote")) is Some(_); let __mbt_aa_7847 : String = "\{mbt_compat::double_to_string(w)}"; if !(__mbt_aa_7846) { panic("assertion failed at progress_wbtest.mbt:6: " + __mbt_aa_7847) } }
+    { let __mbt_aa_7956 = t.find(sf::t("web-pages.progress.requireNote")) is Some(_); let __mbt_aa_7957 : String = "\{mbt_compat::double_to_string(w)}"; if !(__mbt_aa_7956) { panic("assertion failed at progress_wbtest.mbt:6: " + __mbt_aa_7957) } }
     t.tap_text("30")
     t.draw()
     t.tap_text(sf::t("web-pages.progress.remind"))
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_7848 = t.find(sf::t("web-pages.progress.remindNote")) is Some(_); let __mbt_aa_7849 : String = "\{mbt_compat::double_to_string(w)}"; if !(__mbt_aa_7848) { panic("assertion failed at progress_wbtest.mbt:11: " + __mbt_aa_7849) } }
-    { let __mbt_aa_7850 = t.find(sf::t("web-pages.progress.requireNote")) is Option::None; let __mbt_aa_7851 : String = "\{mbt_compat::double_to_string(w)}"; if !(__mbt_aa_7850) { panic("assertion failed at progress_wbtest.mbt:12: " + __mbt_aa_7851) } }
-    { let __mbt_aa_7852 = t.audit(); let __mbt_aa_7853 : String = "\{mbt_compat::double_to_string(w)}"; if !(__mbt_aa_7852 == []) { panic("assert_eq failed at progress_wbtest.mbt:13" + ": " + __mbt_aa_7853) } }
+    { let __mbt_aa_7958 = t.find(sf::t("web-pages.progress.remindNote")) is Some(_); let __mbt_aa_7959 : String = "\{mbt_compat::double_to_string(w)}"; if !(__mbt_aa_7958) { panic("assertion failed at progress_wbtest.mbt:11: " + __mbt_aa_7959) } }
+    { let __mbt_aa_7960 = t.find(sf::t("web-pages.progress.requireNote")) is Option::None; let __mbt_aa_7961 : String = "\{mbt_compat::double_to_string(w)}"; if !(__mbt_aa_7960) { panic("assertion failed at progress_wbtest.mbt:12: " + __mbt_aa_7961) } }
+    { let __mbt_aa_7962 = t.audit(); let __mbt_aa_7963 : String = "\{mbt_compat::double_to_string(w)}"; if !(__mbt_aa_7962 == []) { panic("assert_eq failed at progress_wbtest.mbt:13" + ": " + __mbt_aa_7963) } }
   }
 }

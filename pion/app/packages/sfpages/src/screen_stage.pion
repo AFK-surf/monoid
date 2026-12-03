@@ -299,7 +299,7 @@ fn screen_stage_room(stage : view::View, pg : ScreenPage, room : view::Room, siz
   }, fn(now) {
     // Once handed off to a standalone window, a departing stage must not overwrite the standalone window's zoom/box.
     guard !pg.handed_to_window() else { return }
-    let (bw, bh, sz, over, around, __mbt_tup_10053) = now; let (room_w, room_h) = __mbt_tup_10053
+    let (bw, bh, sz, over, around, __mbt_tup_10163) = now; let (room_w, room_h) = __mbt_tup_10163
     // A tab can have no room for one layout as it is switched. Keep its last view until it has room again.
     guard bw > 0.0 && bh > 0.0 && bw > room_w && bh > room_h else { return }
     let at = stage.cause_at()

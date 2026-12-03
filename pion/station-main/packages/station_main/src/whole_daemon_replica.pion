@@ -3781,13 +3781,14 @@ fn schedule_replica_target_uploads(ctx : DaemonCtx, st : WholeRuntimeState, now_
       let tkey_c = tkey
       let head_key_c = head_key
       let job_key = ws + "\u{0000}" + peer
+      // (a keeper holds the chats alone: what the runtimes ran by is the machine's, `station/src/replica/copies.ts`)
       let submitted = st.replica_runner.submit_target_plan(
         ws,
         tkey,
         head,
         head_key,
         head_json_raw,
-        true,
+        false,
         now_ms,
         fn(plan_res : Result[ReplicaPlannedQueue, String]) -> Unit {
           let cb_now = host_shim::now_ms()

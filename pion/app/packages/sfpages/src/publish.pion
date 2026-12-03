@@ -294,7 +294,7 @@ fn publish_walk_on(n : view::View, w : PublishWalk) -> Unit {
     return
   }
   let (k, rk) = publishing.todo[w.at]
-  let next = fn() { publishing.walk.set(Some({ let __mbt_su_b_8251 : PublishWalk = w; PublishWalk::{ walks: __mbt_su_b_8251.walks, at: w.at + 1, step: 0, back: __mbt_su_b_8251.back } })) }
+  let next = fn() { publishing.walk.set(Some({ let __mbt_su_b_8361 : PublishWalk = w; PublishWalk::{ walks: __mbt_su_b_8361.walks, at: w.at + 1, step: 0, back: __mbt_su_b_8361.back } })) }
   let step = fn(s : Int) { publishing.walk.set(Some(PublishWalk::{ ..w, step: s })) }
   match (w.step, mbt_compat::ordered_map_get_mapkey(publishing.viz_at, k)) {
     // (not mounted on the page yet: bring its message row into sight, or skip if loading failed)
@@ -521,7 +521,7 @@ fn publish_node(n : view::View, src : sfbase::Source, look : () -> ui::Look) -> 
           (timeout.v)()
           timeout.v = n.at_moment(n.cause_at() + publish_viz_wait_ms, fn() {
             if publishing.walk.untracked() == Some(w) {
-              publishing.walk.set(Some({ let __mbt_su_b_8252 : PublishWalk = w; PublishWalk::{ walks: __mbt_su_b_8252.walks, at: w.at + 1, step: 0, back: __mbt_su_b_8252.back } }))
+              publishing.walk.set(Some({ let __mbt_su_b_8362 : PublishWalk = w; PublishWalk::{ walks: __mbt_su_b_8362.walks, at: w.at + 1, step: 0, back: __mbt_su_b_8362.back } }))
             }
           }, loc="src/sfpages/publish.mbt:543:25-547:13@stillfail")
         }
@@ -989,7 +989,7 @@ fn picture_message(m : sfbase::Message, taking : Bool) -> sfbase::Message {
     return m
   }
   let kept = mbt_compat::arr_filter(m.attachments, fn(a) { !publishing.off.contains(file_k(m.seq, a)) })
-  { let __mbt_su_b_8253 = m; let __mbt_su_f_8254 : Array[sfbase::Attachment] = kept; let __mbt_su_f_8255 : Array[String] = mbt_compat::arr_filter(m.placed, fn(n) { mbt_compat::arr_iter(kept).any(fn(a) { a.name == n }) }); let __mbt_su_f_8256 : Option[sfbase::Stamp] = mbt_compat::opt_map(m.time, fn(s) { sfbase::Stamp::{ ..s, ago: s.full } }); sfbase::Message::{ ..__mbt_su_b_8253, attachments: __mbt_su_f_8254, placed: __mbt_su_f_8255, time: __mbt_su_f_8256 } }
+  { let __mbt_su_b_8363 = m; let __mbt_su_f_8364 : Array[sfbase::Attachment] = kept; let __mbt_su_f_8365 : Array[String] = mbt_compat::arr_filter(m.placed, fn(n) { mbt_compat::arr_iter(kept).any(fn(a) { a.name == n }) }); let __mbt_su_f_8366 : Option[sfbase::Stamp] = mbt_compat::opt_map(m.time, fn(s) { sfbase::Stamp::{ ..s, ago: s.full } }); sfbase::Message::{ ..__mbt_su_b_8363, attachments: __mbt_su_f_8364, placed: __mbt_su_f_8365, time: __mbt_su_f_8366 } }
 }
 
 ///|

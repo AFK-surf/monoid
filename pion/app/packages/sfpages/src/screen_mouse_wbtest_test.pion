@@ -47,29 +47,29 @@ fn mouse_done(r : ScreenRig) -> Unit {
 test "with keyboard and mouse: the viewer's bar across the top, the picture under it, nothing a finger needs; back closes it" {
   let r = mouse_rig()
   r.live()
-  { let __mbt_aa_8921 = r.t.find("still.fail — Chrome") is Some(_); if !(__mbt_aa_8921) { panic("assertion failed at screen_mouse_wbtest.mbt:31: expected true") } }
-  { let __mbt_aa_8922 = r.t.find("控制 · 李雷也在看") is Some(_); if !(__mbt_aa_8922) { panic("assertion failed at screen_mouse_wbtest.mbt:32: expected true") } }
-  { let __mbt_aa_8923 = r.labelled(tr("common.back")) is Some(_); if !(__mbt_aa_8923) { panic("assertion failed at screen_mouse_wbtest.mbt:33: expected true") } }
+  { let __mbt_aa_9031 = r.t.find("still.fail — Chrome") is Some(_); if !(__mbt_aa_9031) { panic("assertion failed at screen_mouse_wbtest.mbt:31: expected true") } }
+  { let __mbt_aa_9032 = r.t.find("控制 · 李雷也在看") is Some(_); if !(__mbt_aa_9032) { panic("assertion failed at screen_mouse_wbtest.mbt:32: expected true") } }
+  { let __mbt_aa_9033 = r.labelled(tr("common.back")) is Some(_); if !(__mbt_aa_9033) { panic("assertion failed at screen_mouse_wbtest.mbt:33: expected true") } }
   // one row (2026-11-13): how the link goes only while it is poor, 只看 in 控制中心
-  { let __mbt_aa_8924 = r.labelled(tr("web-pages.screen.stats")) is Option::None; if !(__mbt_aa_8924) { panic("assertion failed at screen_mouse_wbtest.mbt:35: expected true") } }
-  { let __mbt_aa_8925 = r.labelled(tr("web-pages.screen.panel")) is Some(_); if !(__mbt_aa_8925) { panic("assertion failed at screen_mouse_wbtest.mbt:36: expected true") } }
-  { let __mbt_aa_8926 = r.labelled(tr("web-pages.screen.combos")) is Some(_); if !(__mbt_aa_8926) { panic("assertion failed at screen_mouse_wbtest.mbt:37: expected true") } }
-  { let __mbt_aa_8927 = r.labelled("控制") is Option::None; if !(__mbt_aa_8927) { panic("assertion failed at screen_mouse_wbtest.mbt:38: expected true") } }
+  { let __mbt_aa_9034 = r.labelled(tr("web-pages.screen.stats")) is Option::None; if !(__mbt_aa_9034) { panic("assertion failed at screen_mouse_wbtest.mbt:35: expected true") } }
+  { let __mbt_aa_9035 = r.labelled(tr("web-pages.screen.panel")) is Some(_); if !(__mbt_aa_9035) { panic("assertion failed at screen_mouse_wbtest.mbt:36: expected true") } }
+  { let __mbt_aa_9036 = r.labelled(tr("web-pages.screen.combos")) is Some(_); if !(__mbt_aa_9036) { panic("assertion failed at screen_mouse_wbtest.mbt:37: expected true") } }
+  { let __mbt_aa_9037 = r.labelled("控制") is Option::None; if !(__mbt_aa_9037) { panic("assertion failed at screen_mouse_wbtest.mbt:38: expected true") } }
   // none of a phone's: its ×, the keyboard to raise, the trackpad, 按键, the paste button, the keys row
-  { let __mbt_aa_8928 = r.labelled("关闭") is Option::None; if !(__mbt_aa_8928) { panic("assertion failed at screen_mouse_wbtest.mbt:40: expected true") } }
-  { let __mbt_aa_8929 = r.labelled("键盘") is Option::None; if !(__mbt_aa_8929) { panic("assertion failed at screen_mouse_wbtest.mbt:41: expected true") } }
-  { let __mbt_aa_8930 = r.labelled("触控板") is Option::None; if !(__mbt_aa_8930) { panic("assertion failed at screen_mouse_wbtest.mbt:42: expected true") } }
-  { let __mbt_aa_8931 = r.labelled(tr("web-pages.screen.keysPanel")) is Option::None; if !(__mbt_aa_8931) { panic("assertion failed at screen_mouse_wbtest.mbt:43: expected true") } }
-  { let __mbt_aa_8932 = r.labelled("粘贴手机剪贴板") is Option::None; if !(__mbt_aa_8932) { panic("assertion failed at screen_mouse_wbtest.mbt:44: expected true") } }
-  { let __mbt_aa_8933 = r.labelled("Esc") is Option::None; if !(__mbt_aa_8933) { panic("assertion failed at screen_mouse_wbtest.mbt:45: expected true") } }
+  { let __mbt_aa_9038 = r.labelled("关闭") is Option::None; if !(__mbt_aa_9038) { panic("assertion failed at screen_mouse_wbtest.mbt:40: expected true") } }
+  { let __mbt_aa_9039 = r.labelled("键盘") is Option::None; if !(__mbt_aa_9039) { panic("assertion failed at screen_mouse_wbtest.mbt:41: expected true") } }
+  { let __mbt_aa_9040 = r.labelled("触控板") is Option::None; if !(__mbt_aa_9040) { panic("assertion failed at screen_mouse_wbtest.mbt:42: expected true") } }
+  { let __mbt_aa_9041 = r.labelled(tr("web-pages.screen.keysPanel")) is Option::None; if !(__mbt_aa_9041) { panic("assertion failed at screen_mouse_wbtest.mbt:43: expected true") } }
+  { let __mbt_aa_9042 = r.labelled("粘贴手机剪贴板") is Option::None; if !(__mbt_aa_9042) { panic("assertion failed at screen_mouse_wbtest.mbt:44: expected true") } }
+  { let __mbt_aa_9043 = r.labelled("Esc") is Option::None; if !(__mbt_aa_9043) { panic("assertion failed at screen_mouse_wbtest.mbt:45: expected true") } }
   // the picture under the bar, the window's width
   let u = r.ui()
-  { let __mbt_aa_8934 = u.stage_xy().1 >= sf::viewer_bar_h; if !(__mbt_aa_8934) { panic("assertion failed at screen_mouse_wbtest.mbt:48: expected true") } }
-  { let __mbt_aa_8935 = u.box_w.get(); let __mbt_aa_8936 = 1280.0; if !(__mbt_aa_8935 == __mbt_aa_8936) { panic("assert_eq failed at screen_mouse_wbtest.mbt:49") } }
-  { let __mbt_aa_8937 = r.t.squeeze_faults(); if !(__mbt_aa_8937 == []) { panic("assert_eq failed at screen_mouse_wbtest.mbt:50") } }
+  { let __mbt_aa_9044 = u.stage_xy().1 >= sf::viewer_bar_h; if !(__mbt_aa_9044) { panic("assertion failed at screen_mouse_wbtest.mbt:48: expected true") } }
+  { let __mbt_aa_9045 = u.box_w.get(); let __mbt_aa_9046 = 1280.0; if !(__mbt_aa_9045 == __mbt_aa_9046) { panic("assert_eq failed at screen_mouse_wbtest.mbt:49") } }
+  { let __mbt_aa_9047 = r.t.squeeze_faults(); if !(__mbt_aa_9047 == []) { panic("assert_eq failed at screen_mouse_wbtest.mbt:50") } }
   r.tap_label(tr("common.back"))
   nav_rested(r.t)
-  { let __mbt_aa_8938 = !(sfbase::app.nav.top() is sfbase::Page::Screen(_)); if !(__mbt_aa_8938) { panic("assertion failed at screen_mouse_wbtest.mbt:53: expected true") } }
+  { let __mbt_aa_9048 = !(sfbase::app.nav.top() is sfbase::Page::Screen(_)); if !(__mbt_aa_9048) { panic("assertion failed at screen_mouse_wbtest.mbt:53: expected true") } }
   r.t.draw()
   mouse_done(r)
 }
@@ -82,60 +82,60 @@ test "a mouse is the screen's pointer where it is: moved over the picture, click
   let (mx, my) = r.at(0.25, 0.5)
   r.t.move_to(mx, my)
   let ins = r.inputs()
-  { let __mbt_aa_8939 = ins.length(); let __mbt_aa_8940 = 1; if !(__mbt_aa_8939 == __mbt_aa_8940) { panic("assert_eq failed at screen_mouse_wbtest.mbt:66") } }
-  { let __mbt_aa_8941 = kind_of_input(ins[0]); let __mbt_aa_8942 = "move"; if !(__mbt_aa_8941 == __mbt_aa_8942) { panic("assert_eq failed at screen_mouse_wbtest.mbt:67") } }
-  { let __mbt_aa_8943 = settings::number(Some(ins[0]), "buttons"); let __mbt_aa_8944 = 0.0; if !(__mbt_aa_8943 == __mbt_aa_8944) { panic("assert_eq failed at screen_mouse_wbtest.mbt:68") } }
-  { let __mbt_aa_8945 = close_to(settings::number(Some(ins[0]), "x"), 0.25); if !(__mbt_aa_8945) { panic("assertion failed at screen_mouse_wbtest.mbt:69: expected true") } }
-  { let __mbt_aa_8946 = close_to(settings::number(Some(ins[0]), "y"), 0.5); if !(__mbt_aa_8946) { panic("assertion failed at screen_mouse_wbtest.mbt:70: expected true") } }
+  { let __mbt_aa_9049 = ins.length(); let __mbt_aa_9050 = 1; if !(__mbt_aa_9049 == __mbt_aa_9050) { panic("assert_eq failed at screen_mouse_wbtest.mbt:66") } }
+  { let __mbt_aa_9051 = kind_of_input(ins[0]); let __mbt_aa_9052 = "move"; if !(__mbt_aa_9051 == __mbt_aa_9052) { panic("assert_eq failed at screen_mouse_wbtest.mbt:67") } }
+  { let __mbt_aa_9053 = settings::number(Some(ins[0]), "buttons"); let __mbt_aa_9054 = 0.0; if !(__mbt_aa_9053 == __mbt_aa_9054) { panic("assert_eq failed at screen_mouse_wbtest.mbt:68") } }
+  { let __mbt_aa_9055 = close_to(settings::number(Some(ins[0]), "x"), 0.25); if !(__mbt_aa_9055) { panic("assertion failed at screen_mouse_wbtest.mbt:69: expected true") } }
+  { let __mbt_aa_9056 = close_to(settings::number(Some(ins[0]), "y"), 0.5); if !(__mbt_aa_9056) { panic("assertion failed at screen_mouse_wbtest.mbt:70: expected true") } }
   // still: nothing more
   r.t.draw()
-  { let __mbt_aa_8947 = r.inputs().length(); let __mbt_aa_8948 = 1; if !(__mbt_aa_8947 == __mbt_aa_8948) { panic("assert_eq failed at screen_mouse_wbtest.mbt:73") } }
+  { let __mbt_aa_9057 = r.inputs().length(); let __mbt_aa_9058 = 1; if !(__mbt_aa_9057 == __mbt_aa_9058) { panic("assert_eq failed at screen_mouse_wbtest.mbt:73") } }
   // clicked: down and up with the primary button where it was clicked
   r.tap_at(0.75, 0.25)
-  let click = ({ let __mbt_sl_8949 = r.inputs(); mbt_compat::array_slice_clamp(__mbt_sl_8949, 1, __mbt_sl_8949.length()) })
-  { let __mbt_aa_8950 = click.length(); let __mbt_aa_8951 = 2; if !(__mbt_aa_8950 == __mbt_aa_8951) { panic("assert_eq failed at screen_mouse_wbtest.mbt:77") } }
-  { let __mbt_aa_8952 = kind_of_input(click[0]); let __mbt_aa_8953 = "down"; if !(__mbt_aa_8952 == __mbt_aa_8953) { panic("assert_eq failed at screen_mouse_wbtest.mbt:78") } }
-  { let __mbt_aa_8954 = settings::number(Some(click[0]), "buttons"); let __mbt_aa_8955 = 1.0; if !(__mbt_aa_8954 == __mbt_aa_8955) { panic("assert_eq failed at screen_mouse_wbtest.mbt:79") } }
-  { let __mbt_aa_8956 = close_to(settings::number(Some(click[0]), "x"), 0.75); if !(__mbt_aa_8956) { panic("assertion failed at screen_mouse_wbtest.mbt:80: expected true") } }
-  { let __mbt_aa_8957 = close_to(settings::number(Some(click[0]), "y"), 0.25); if !(__mbt_aa_8957) { panic("assertion failed at screen_mouse_wbtest.mbt:81: expected true") } }
-  { let __mbt_aa_8958 = kind_of_input(click[1]); let __mbt_aa_8959 = "up"; if !(__mbt_aa_8958 == __mbt_aa_8959) { panic("assert_eq failed at screen_mouse_wbtest.mbt:82") } }
+  let click = ({ let __mbt_sl_9059 = r.inputs(); mbt_compat::array_slice_clamp(__mbt_sl_9059, 1, __mbt_sl_9059.length()) })
+  { let __mbt_aa_9060 = click.length(); let __mbt_aa_9061 = 2; if !(__mbt_aa_9060 == __mbt_aa_9061) { panic("assert_eq failed at screen_mouse_wbtest.mbt:77") } }
+  { let __mbt_aa_9062 = kind_of_input(click[0]); let __mbt_aa_9063 = "down"; if !(__mbt_aa_9062 == __mbt_aa_9063) { panic("assert_eq failed at screen_mouse_wbtest.mbt:78") } }
+  { let __mbt_aa_9064 = settings::number(Some(click[0]), "buttons"); let __mbt_aa_9065 = 1.0; if !(__mbt_aa_9064 == __mbt_aa_9065) { panic("assert_eq failed at screen_mouse_wbtest.mbt:79") } }
+  { let __mbt_aa_9066 = close_to(settings::number(Some(click[0]), "x"), 0.75); if !(__mbt_aa_9066) { panic("assertion failed at screen_mouse_wbtest.mbt:80: expected true") } }
+  { let __mbt_aa_9067 = close_to(settings::number(Some(click[0]), "y"), 0.25); if !(__mbt_aa_9067) { panic("assertion failed at screen_mouse_wbtest.mbt:81: expected true") } }
+  { let __mbt_aa_9068 = kind_of_input(click[1]); let __mbt_aa_9069 = "up"; if !(__mbt_aa_9068 == __mbt_aa_9069) { panic("assert_eq failed at screen_mouse_wbtest.mbt:82") } }
   // the press gave it the keyboard
-  { let __mbt_aa_8960 = r.t.key_catching(); if !(__mbt_aa_8960) { panic("assertion failed at screen_mouse_wbtest.mbt:84: expected true") } }
+  { let __mbt_aa_9070 = r.t.key_catching(); if !(__mbt_aa_9070) { panic("assertion failed at screen_mouse_wbtest.mbt:84: expected true") } }
   // dragged: down where it began, moves with the button held, up where it was let go
   let from = r.inputs().length()
   let (ax, ay) = r.at(0.2, 0.6)
   let (bx, by) = r.at(0.6, 0.6)
   r.t.drag(ax, ay, bx, by)
-  let drag = ({ let __mbt_sl_8961 = r.inputs(); mbt_compat::array_slice_clamp(__mbt_sl_8961, from, __mbt_sl_8961.length()) })
-  { let __mbt_aa_8962 = kind_of_input(drag[0]); let __mbt_aa_8963 = "down"; if !(__mbt_aa_8962 == __mbt_aa_8963) { panic("assert_eq failed at screen_mouse_wbtest.mbt:91") } }
-  { let __mbt_aa_8964 = close_to(settings::number(Some(drag[0]), "x"), 0.2); if !(__mbt_aa_8964) { panic("assertion failed at screen_mouse_wbtest.mbt:92: expected true") } }
+  let drag = ({ let __mbt_sl_9071 = r.inputs(); mbt_compat::array_slice_clamp(__mbt_sl_9071, from, __mbt_sl_9071.length()) })
+  { let __mbt_aa_9072 = kind_of_input(drag[0]); let __mbt_aa_9073 = "down"; if !(__mbt_aa_9072 == __mbt_aa_9073) { panic("assert_eq failed at screen_mouse_wbtest.mbt:91") } }
+  { let __mbt_aa_9074 = close_to(settings::number(Some(drag[0]), "x"), 0.2); if !(__mbt_aa_9074) { panic("assertion failed at screen_mouse_wbtest.mbt:92: expected true") } }
   let moves = mbt_compat::arr_filter(drag, fn(j) { kind_of_input(j) == "move" })
-  { let __mbt_aa_8965 = moves.length() >= 2; if !(__mbt_aa_8965) { panic("assertion failed at screen_mouse_wbtest.mbt:94: expected true") } }
-  { let __mbt_aa_8966 = mbt_compat::arr_iter(moves).all(fn(j) { settings::number(Some(j), "buttons") == 1.0 }); if !(__mbt_aa_8966) { panic("assertion failed at screen_mouse_wbtest.mbt:95: expected true") } }
+  { let __mbt_aa_9075 = moves.length() >= 2; if !(__mbt_aa_9075) { panic("assertion failed at screen_mouse_wbtest.mbt:94: expected true") } }
+  { let __mbt_aa_9076 = mbt_compat::arr_iter(moves).all(fn(j) { settings::number(Some(j), "buttons") == 1.0 }); if !(__mbt_aa_9076) { panic("assertion failed at screen_mouse_wbtest.mbt:95: expected true") } }
   let up = drag[drag.length() - 1]
-  { let __mbt_aa_8967 = kind_of_input(up); let __mbt_aa_8968 = "up"; if !(__mbt_aa_8967 == __mbt_aa_8968) { panic("assert_eq failed at screen_mouse_wbtest.mbt:97") } }
-  { let __mbt_aa_8969 = close_to(settings::number(Some(up), "x"), 0.6); if !(__mbt_aa_8969) { panic("assertion failed at screen_mouse_wbtest.mbt:98: expected true") } }
+  { let __mbt_aa_9077 = kind_of_input(up); let __mbt_aa_9078 = "up"; if !(__mbt_aa_9077 == __mbt_aa_9078) { panic("assert_eq failed at screen_mouse_wbtest.mbt:97") } }
+  { let __mbt_aa_9079 = close_to(settings::number(Some(up), "x"), 0.6); if !(__mbt_aa_9079) { panic("assertion failed at screen_mouse_wbtest.mbt:98: expected true") } }
   // right clicked: down and up with the secondary button there
   let from = r.inputs().length()
   let (rx, ry) = r.at(0.4, 0.4)
   r.t.move_to(rx, ry)
   r.t.right_click(rx, ry)
-  let right = mbt_compat::arr_filter(({ let __mbt_sl_8970 = r.inputs(); mbt_compat::array_slice_clamp(__mbt_sl_8970, from, __mbt_sl_8970.length()) }), fn(j) { kind_of_input(j) != "move" })
-  { let __mbt_aa_8971 = right.length(); let __mbt_aa_8972 = 2; if !(__mbt_aa_8971 == __mbt_aa_8972) { panic("assert_eq failed at screen_mouse_wbtest.mbt:105") } }
-  { let __mbt_aa_8973 = kind_of_input(right[0]); let __mbt_aa_8974 = "down"; if !(__mbt_aa_8973 == __mbt_aa_8974) { panic("assert_eq failed at screen_mouse_wbtest.mbt:106") } }
-  { let __mbt_aa_8975 = settings::number(Some(right[0]), "buttons"); let __mbt_aa_8976 = 2.0; if !(__mbt_aa_8975 == __mbt_aa_8976) { panic("assert_eq failed at screen_mouse_wbtest.mbt:107") } }
-  { let __mbt_aa_8977 = close_to(settings::number(Some(right[0]), "x"), 0.4); if !(__mbt_aa_8977) { panic("assertion failed at screen_mouse_wbtest.mbt:108: expected true") } }
-  { let __mbt_aa_8978 = kind_of_input(right[1]); let __mbt_aa_8979 = "up"; if !(__mbt_aa_8978 == __mbt_aa_8979) { panic("assert_eq failed at screen_mouse_wbtest.mbt:109") } }
+  let right = mbt_compat::arr_filter(({ let __mbt_sl_9080 = r.inputs(); mbt_compat::array_slice_clamp(__mbt_sl_9080, from, __mbt_sl_9080.length()) }), fn(j) { kind_of_input(j) != "move" })
+  { let __mbt_aa_9081 = right.length(); let __mbt_aa_9082 = 2; if !(__mbt_aa_9081 == __mbt_aa_9082) { panic("assert_eq failed at screen_mouse_wbtest.mbt:105") } }
+  { let __mbt_aa_9083 = kind_of_input(right[0]); let __mbt_aa_9084 = "down"; if !(__mbt_aa_9083 == __mbt_aa_9084) { panic("assert_eq failed at screen_mouse_wbtest.mbt:106") } }
+  { let __mbt_aa_9085 = settings::number(Some(right[0]), "buttons"); let __mbt_aa_9086 = 2.0; if !(__mbt_aa_9085 == __mbt_aa_9086) { panic("assert_eq failed at screen_mouse_wbtest.mbt:107") } }
+  { let __mbt_aa_9087 = close_to(settings::number(Some(right[0]), "x"), 0.4); if !(__mbt_aa_9087) { panic("assertion failed at screen_mouse_wbtest.mbt:108: expected true") } }
+  { let __mbt_aa_9088 = kind_of_input(right[1]); let __mbt_aa_9089 = "up"; if !(__mbt_aa_9088 == __mbt_aa_9089) { panic("assert_eq failed at screen_mouse_wbtest.mbt:109") } }
   // the wheel where the mouse is, in pixels
   r.t.wheel_with(rx, ry, 0.0, 120.0, 0)
   let wheel = mbt_compat::opt_unwrap(mbt_compat::arr_last(r.inputs()))
-  { let __mbt_aa_8980 = settings::text(Some(wheel), "t"); let __mbt_aa_8981 = "wheel"; if !(__mbt_aa_8980 == __mbt_aa_8981) { panic("assert_eq failed at screen_mouse_wbtest.mbt:113") } }
-  { let __mbt_aa_8982 = settings::number(Some(wheel), "dy"); let __mbt_aa_8983 = 120.0; if !(__mbt_aa_8982 == __mbt_aa_8983) { panic("assert_eq failed at screen_mouse_wbtest.mbt:114") } }
-  { let __mbt_aa_8984 = close_to(settings::number(Some(wheel), "x"), 0.4); if !(__mbt_aa_8984) { panic("assertion failed at screen_mouse_wbtest.mbt:115: expected true") } }
+  { let __mbt_aa_9090 = settings::text(Some(wheel), "t"); let __mbt_aa_9091 = "wheel"; if !(__mbt_aa_9090 == __mbt_aa_9091) { panic("assert_eq failed at screen_mouse_wbtest.mbt:113") } }
+  { let __mbt_aa_9092 = settings::number(Some(wheel), "dy"); let __mbt_aa_9093 = 120.0; if !(__mbt_aa_9092 == __mbt_aa_9093) { panic("assert_eq failed at screen_mouse_wbtest.mbt:114") } }
+  { let __mbt_aa_9094 = close_to(settings::number(Some(wheel), "x"), 0.4); if !(__mbt_aa_9094) { panic("assertion failed at screen_mouse_wbtest.mbt:115: expected true") } }
   // a trackpad's pinch zooms nothing there
   let before = r.inputs().length()
   r.t.wheel_with(rx, ry, 0.0, 30.0, ui::wheel_mod_pinch)
-  { let __mbt_aa_8985 = r.inputs().length(); let __mbt_aa_8986 = before; if !(__mbt_aa_8985 == __mbt_aa_8986) { panic("assert_eq failed at screen_mouse_wbtest.mbt:119") } }
+  { let __mbt_aa_9095 = r.inputs().length(); let __mbt_aa_9096 = before; if !(__mbt_aa_9095 == __mbt_aa_9096) { panic("assert_eq failed at screen_mouse_wbtest.mbt:119") } }
   mouse_done(r)
 }
 
@@ -147,26 +147,26 @@ test "a click with ⇧ or ⌘ held is one there: their keys go down before it an
   r.tap_at(0.5, 0.5)
   r.t.hold_mods(0)
   let ins = r.inputs()
-  { let __mbt_aa_8987 = ins.length(); let __mbt_aa_8988 = 4; if !(__mbt_aa_8987 == __mbt_aa_8988) { panic("assert_eq failed at screen_mouse_wbtest.mbt:131") } }
-  { let __mbt_aa_8989 = settings::text(Some(ins[0]), "code"); let __mbt_aa_8990 = "ShiftLeft"; if !(__mbt_aa_8989 == __mbt_aa_8990) { panic("assert_eq failed at screen_mouse_wbtest.mbt:132") } }
-  { let __mbt_aa_8991 = kind_of_input(ins[0]); let __mbt_aa_8992 = "down"; if !(__mbt_aa_8991 == __mbt_aa_8992) { panic("assert_eq failed at screen_mouse_wbtest.mbt:133") } }
-  { let __mbt_aa_8993 = kind_of_input(ins[1]); let __mbt_aa_8994 = "down"; if !(__mbt_aa_8993 == __mbt_aa_8994) { panic("assert_eq failed at screen_mouse_wbtest.mbt:134") } }
-  { let __mbt_aa_8995 = settings::text(Some(ins[1]), "t"); let __mbt_aa_8996 = "pointer"; if !(__mbt_aa_8995 == __mbt_aa_8996) { panic("assert_eq failed at screen_mouse_wbtest.mbt:135") } }
-  { let __mbt_aa_8997 = kind_of_input(ins[2]); let __mbt_aa_8998 = "up"; if !(__mbt_aa_8997 == __mbt_aa_8998) { panic("assert_eq failed at screen_mouse_wbtest.mbt:136") } }
-  { let __mbt_aa_8999 = settings::text(Some(ins[3]), "code"); let __mbt_aa_9000 = "ShiftLeft"; if !(__mbt_aa_8999 == __mbt_aa_9000) { panic("assert_eq failed at screen_mouse_wbtest.mbt:137") } }
-  { let __mbt_aa_9001 = kind_of_input(ins[3]); let __mbt_aa_9002 = "up"; if !(__mbt_aa_9001 == __mbt_aa_9002) { panic("assert_eq failed at screen_mouse_wbtest.mbt:138") } }
+  { let __mbt_aa_9097 = ins.length(); let __mbt_aa_9098 = 4; if !(__mbt_aa_9097 == __mbt_aa_9098) { panic("assert_eq failed at screen_mouse_wbtest.mbt:131") } }
+  { let __mbt_aa_9099 = settings::text(Some(ins[0]), "code"); let __mbt_aa_9100 = "ShiftLeft"; if !(__mbt_aa_9099 == __mbt_aa_9100) { panic("assert_eq failed at screen_mouse_wbtest.mbt:132") } }
+  { let __mbt_aa_9101 = kind_of_input(ins[0]); let __mbt_aa_9102 = "down"; if !(__mbt_aa_9101 == __mbt_aa_9102) { panic("assert_eq failed at screen_mouse_wbtest.mbt:133") } }
+  { let __mbt_aa_9103 = kind_of_input(ins[1]); let __mbt_aa_9104 = "down"; if !(__mbt_aa_9103 == __mbt_aa_9104) { panic("assert_eq failed at screen_mouse_wbtest.mbt:134") } }
+  { let __mbt_aa_9105 = settings::text(Some(ins[1]), "t"); let __mbt_aa_9106 = "pointer"; if !(__mbt_aa_9105 == __mbt_aa_9106) { panic("assert_eq failed at screen_mouse_wbtest.mbt:135") } }
+  { let __mbt_aa_9107 = kind_of_input(ins[2]); let __mbt_aa_9108 = "up"; if !(__mbt_aa_9107 == __mbt_aa_9108) { panic("assert_eq failed at screen_mouse_wbtest.mbt:136") } }
+  { let __mbt_aa_9109 = settings::text(Some(ins[3]), "code"); let __mbt_aa_9110 = "ShiftLeft"; if !(__mbt_aa_9109 == __mbt_aa_9110) { panic("assert_eq failed at screen_mouse_wbtest.mbt:137") } }
+  { let __mbt_aa_9111 = kind_of_input(ins[3]); let __mbt_aa_9112 = "up"; if !(__mbt_aa_9111 == __mbt_aa_9112) { panic("assert_eq failed at screen_mouse_wbtest.mbt:138") } }
   // each key's own event says what is held after it: ⇧'s down with it, its up without
-  { let __mbt_aa_9003 = settings::number(Some(ins[0]), "mods"); let __mbt_aa_9004 = mod_shift.to_double(); if !(__mbt_aa_9003 == __mbt_aa_9004) { panic("assert_eq failed at screen_mouse_wbtest.mbt:140") } }
-  { let __mbt_aa_9005 = settings::number(Some(ins[3]), "mods"); let __mbt_aa_9006 = 0.0; if !(__mbt_aa_9005 == __mbt_aa_9006) { panic("assert_eq failed at screen_mouse_wbtest.mbt:141") } }
+  { let __mbt_aa_9113 = settings::number(Some(ins[0]), "mods"); let __mbt_aa_9114 = mod_shift.to_double(); if !(__mbt_aa_9113 == __mbt_aa_9114) { panic("assert_eq failed at screen_mouse_wbtest.mbt:140") } }
+  { let __mbt_aa_9115 = settings::number(Some(ins[3]), "mods"); let __mbt_aa_9116 = 0.0; if !(__mbt_aa_9115 == __mbt_aa_9116) { panic("assert_eq failed at screen_mouse_wbtest.mbt:141") } }
   // ⌘ and ⇧: down one more each, up one fewer each
   let from = r.inputs().length()
   r.t.hold_mods(ui::mod_cmd | ui::mod_shift_key)
   r.tap_at(0.5, 0.5)
   r.t.hold_mods(0)
-  let keys = mbt_compat::arr_filter(({ let __mbt_sl_9007 = r.inputs(); mbt_compat::array_slice_clamp(__mbt_sl_9007, from, __mbt_sl_9007.length()) }), fn(j) { settings::text(Some(j), "t") == "key" })
-  { let __mbt_aa_9008 = mbt_compat::arr_map(keys, fn(k) { settings::text(Some(k), "code") }); let __mbt_aa_9009 = ["MetaLeft", "ShiftLeft", "MetaLeft", "ShiftLeft"]; if !(__mbt_aa_9008 == __mbt_aa_9009) { panic("assert_eq failed at screen_mouse_wbtest.mbt:148") } }
-  { let __mbt_aa_9010 = mbt_compat::arr_map(keys, fn(k) { kind_of_input(k) }); let __mbt_aa_9011 = ["down", "down", "up", "up"]; if !(__mbt_aa_9010 == __mbt_aa_9011) { panic("assert_eq failed at screen_mouse_wbtest.mbt:149") } }
-  { let __mbt_aa_9012 = mbt_compat::arr_map(keys, fn(k) { settings::number(Some(k), "mods") }); let __mbt_aa_9013 = [4.0, 12.0, 8.0, 0.0]; if !(__mbt_aa_9012 == __mbt_aa_9013) { panic("assert_eq failed at screen_mouse_wbtest.mbt:150") } }
+  let keys = mbt_compat::arr_filter(({ let __mbt_sl_9117 = r.inputs(); mbt_compat::array_slice_clamp(__mbt_sl_9117, from, __mbt_sl_9117.length()) }), fn(j) { settings::text(Some(j), "t") == "key" })
+  { let __mbt_aa_9118 = mbt_compat::arr_map(keys, fn(k) { settings::text(Some(k), "code") }); let __mbt_aa_9119 = ["MetaLeft", "ShiftLeft", "MetaLeft", "ShiftLeft"]; if !(__mbt_aa_9118 == __mbt_aa_9119) { panic("assert_eq failed at screen_mouse_wbtest.mbt:148") } }
+  { let __mbt_aa_9120 = mbt_compat::arr_map(keys, fn(k) { kind_of_input(k) }); let __mbt_aa_9121 = ["down", "down", "up", "up"]; if !(__mbt_aa_9120 == __mbt_aa_9121) { panic("assert_eq failed at screen_mouse_wbtest.mbt:149") } }
+  { let __mbt_aa_9122 = mbt_compat::arr_map(keys, fn(k) { settings::number(Some(k), "mods") }); let __mbt_aa_9123 = [4.0, 12.0, 8.0, 0.0]; if !(__mbt_aa_9122 == __mbt_aa_9123) { panic("assert_eq failed at screen_mouse_wbtest.mbt:150") } }
   mouse_done(r)
 }
 
@@ -180,34 +180,34 @@ test "a wheel with ⌘ or ⇧ held is one there: their keys go down before it an
   r.t.hold_mods(ui::mod_cmd)
   r.t.wheel_with(mx, my, 0.0, -120.0, ui::wheel_mod_cmd)
   r.t.hold_mods(0)
-  let zoom = ({ let __mbt_sl_9014 = r.inputs(); mbt_compat::array_slice_clamp(__mbt_sl_9014, from, __mbt_sl_9014.length()) })
-  { let __mbt_aa_9015 = mbt_compat::arr_map(zoom, fn(j) { settings::text(Some(j), "t") }); let __mbt_aa_9016 = ["key", "wheel", "key"]; if !(__mbt_aa_9015 == __mbt_aa_9016) { panic("assert_eq failed at screen_mouse_wbtest.mbt:165") } }
-  { let __mbt_aa_9017 = settings::text(Some(zoom[0]), "code"); let __mbt_aa_9018 = "MetaLeft"; if !(__mbt_aa_9017 == __mbt_aa_9018) { panic("assert_eq failed at screen_mouse_wbtest.mbt:166") } }
-  { let __mbt_aa_9019 = kind_of_input(zoom[0]); let __mbt_aa_9020 = "down"; if !(__mbt_aa_9019 == __mbt_aa_9020) { panic("assert_eq failed at screen_mouse_wbtest.mbt:167") } }
-  { let __mbt_aa_9021 = settings::number(Some(zoom[0]), "mods"); let __mbt_aa_9022 = mod_meta.to_double(); if !(__mbt_aa_9021 == __mbt_aa_9022) { panic("assert_eq failed at screen_mouse_wbtest.mbt:168") } }
-  { let __mbt_aa_9023 = settings::number(Some(zoom[1]), "dy"); let __mbt_aa_9024 = -120.0; if !(__mbt_aa_9023 == __mbt_aa_9024) { panic("assert_eq failed at screen_mouse_wbtest.mbt:169") } }
-  { let __mbt_aa_9025 = close_to(settings::number(Some(zoom[1]), "x"), 0.4); if !(__mbt_aa_9025) { panic("assertion failed at screen_mouse_wbtest.mbt:170: expected true") } }
-  { let __mbt_aa_9026 = settings::text(Some(zoom[2]), "code"); let __mbt_aa_9027 = "MetaLeft"; if !(__mbt_aa_9026 == __mbt_aa_9027) { panic("assert_eq failed at screen_mouse_wbtest.mbt:171") } }
-  { let __mbt_aa_9028 = kind_of_input(zoom[2]); let __mbt_aa_9029 = "up"; if !(__mbt_aa_9028 == __mbt_aa_9029) { panic("assert_eq failed at screen_mouse_wbtest.mbt:172") } }
-  { let __mbt_aa_9030 = settings::number(Some(zoom[2]), "mods"); let __mbt_aa_9031 = 0.0; if !(__mbt_aa_9030 == __mbt_aa_9031) { panic("assert_eq failed at screen_mouse_wbtest.mbt:173") } }
+  let zoom = ({ let __mbt_sl_9124 = r.inputs(); mbt_compat::array_slice_clamp(__mbt_sl_9124, from, __mbt_sl_9124.length()) })
+  { let __mbt_aa_9125 = mbt_compat::arr_map(zoom, fn(j) { settings::text(Some(j), "t") }); let __mbt_aa_9126 = ["key", "wheel", "key"]; if !(__mbt_aa_9125 == __mbt_aa_9126) { panic("assert_eq failed at screen_mouse_wbtest.mbt:165") } }
+  { let __mbt_aa_9127 = settings::text(Some(zoom[0]), "code"); let __mbt_aa_9128 = "MetaLeft"; if !(__mbt_aa_9127 == __mbt_aa_9128) { panic("assert_eq failed at screen_mouse_wbtest.mbt:166") } }
+  { let __mbt_aa_9129 = kind_of_input(zoom[0]); let __mbt_aa_9130 = "down"; if !(__mbt_aa_9129 == __mbt_aa_9130) { panic("assert_eq failed at screen_mouse_wbtest.mbt:167") } }
+  { let __mbt_aa_9131 = settings::number(Some(zoom[0]), "mods"); let __mbt_aa_9132 = mod_meta.to_double(); if !(__mbt_aa_9131 == __mbt_aa_9132) { panic("assert_eq failed at screen_mouse_wbtest.mbt:168") } }
+  { let __mbt_aa_9133 = settings::number(Some(zoom[1]), "dy"); let __mbt_aa_9134 = -120.0; if !(__mbt_aa_9133 == __mbt_aa_9134) { panic("assert_eq failed at screen_mouse_wbtest.mbt:169") } }
+  { let __mbt_aa_9135 = close_to(settings::number(Some(zoom[1]), "x"), 0.4); if !(__mbt_aa_9135) { panic("assertion failed at screen_mouse_wbtest.mbt:170: expected true") } }
+  { let __mbt_aa_9136 = settings::text(Some(zoom[2]), "code"); let __mbt_aa_9137 = "MetaLeft"; if !(__mbt_aa_9136 == __mbt_aa_9137) { panic("assert_eq failed at screen_mouse_wbtest.mbt:171") } }
+  { let __mbt_aa_9138 = kind_of_input(zoom[2]); let __mbt_aa_9139 = "up"; if !(__mbt_aa_9138 == __mbt_aa_9139) { panic("assert_eq failed at screen_mouse_wbtest.mbt:172") } }
+  { let __mbt_aa_9140 = settings::number(Some(zoom[2]), "mods"); let __mbt_aa_9141 = 0.0; if !(__mbt_aa_9140 == __mbt_aa_9141) { panic("assert_eq failed at screen_mouse_wbtest.mbt:173") } }
   // ⇧: sideways on the station as here
   let from = r.inputs().length()
   r.t.hold_mods(ui::mod_shift_key)
   r.t.wheel_with(mx, my, 0.0, 60.0, ui::wheel_mod_shift)
   r.t.hold_mods(0)
-  let side = ({ let __mbt_sl_9032 = r.inputs(); mbt_compat::array_slice_clamp(__mbt_sl_9032, from, __mbt_sl_9032.length()) })
-  { let __mbt_aa_9033 = mbt_compat::arr_map(side, fn(j) { settings::text(Some(j), "code") }); let __mbt_aa_9034 = ["ShiftLeft", "", "ShiftLeft"]; if !(__mbt_aa_9033 == __mbt_aa_9034) { panic("assert_eq failed at screen_mouse_wbtest.mbt:180") } }
+  let side = ({ let __mbt_sl_9142 = r.inputs(); mbt_compat::array_slice_clamp(__mbt_sl_9142, from, __mbt_sl_9142.length()) })
+  { let __mbt_aa_9143 = mbt_compat::arr_map(side, fn(j) { settings::text(Some(j), "code") }); let __mbt_aa_9144 = ["ShiftLeft", "", "ShiftLeft"]; if !(__mbt_aa_9143 == __mbt_aa_9144) { panic("assert_eq failed at screen_mouse_wbtest.mbt:180") } }
   // a host that says a trackpad's pinch is a wheel with ⌃, no key held: no ⌃ made of it
   let from = r.inputs().length()
   r.t.wheel_with(mx, my, 0.0, 30.0, ui::wheel_mod_ctrl)
-  let bare = ({ let __mbt_sl_9035 = r.inputs(); mbt_compat::array_slice_clamp(__mbt_sl_9035, from, __mbt_sl_9035.length()) })
-  { let __mbt_aa_9036 = mbt_compat::arr_map(bare, fn(j) { settings::text(Some(j), "t") }); let __mbt_aa_9037 = ["wheel"]; if !(__mbt_aa_9036 == __mbt_aa_9037) { panic("assert_eq failed at screen_mouse_wbtest.mbt:185") } }
+  let bare = ({ let __mbt_sl_9145 = r.inputs(); mbt_compat::array_slice_clamp(__mbt_sl_9145, from, __mbt_sl_9145.length()) })
+  { let __mbt_aa_9146 = mbt_compat::arr_map(bare, fn(j) { settings::text(Some(j), "t") }); let __mbt_aa_9147 = ["wheel"]; if !(__mbt_aa_9146 == __mbt_aa_9147) { panic("assert_eq failed at screen_mouse_wbtest.mbt:185") } }
   // a pinch marked so: nothing, with ⌃ held too
   let from = r.inputs().length()
   r.t.hold_mods(ui::mod_ctrl)
   r.t.wheel_with(mx, my, 0.0, 30.0, ui::wheel_mod_ctrl | ui::wheel_mod_pinch)
   r.t.hold_mods(0)
-  { let __mbt_aa_9038 = r.inputs().length(); let __mbt_aa_9039 = from; if !(__mbt_aa_9038 == __mbt_aa_9039) { panic("assert_eq failed at screen_mouse_wbtest.mbt:191") } }
+  { let __mbt_aa_9148 = r.inputs().length(); let __mbt_aa_9149 = from; if !(__mbt_aa_9148 == __mbt_aa_9149) { panic("assert_eq failed at screen_mouse_wbtest.mbt:191") } }
   mouse_done(r)
 }
 
@@ -218,23 +218,23 @@ test "the keyboard types into it once it is pressed; ⌘V pastes this device's c
   r.tap_at(0.5, 0.5)
   let from = r.inputs().length()
   r.t.type_text("hi 你好")
-  let typed = ({ let __mbt_sl_9040 = r.inputs(); mbt_compat::array_slice_clamp(__mbt_sl_9040, from, __mbt_sl_9040.length()) })
-  { let __mbt_aa_9041 = settings::text(Some(typed[0]), "t"); let __mbt_aa_9042 = "text"; if !(__mbt_aa_9041 == __mbt_aa_9042) { panic("assert_eq failed at screen_mouse_wbtest.mbt:203") } }
-  { let __mbt_aa_9043 = settings::text(Some(typed[0]), "text"); let __mbt_aa_9044 = "hi 你好"; if !(__mbt_aa_9043 == __mbt_aa_9044) { panic("assert_eq failed at screen_mouse_wbtest.mbt:204") } }
+  let typed = ({ let __mbt_sl_9150 = r.inputs(); mbt_compat::array_slice_clamp(__mbt_sl_9150, from, __mbt_sl_9150.length()) })
+  { let __mbt_aa_9151 = settings::text(Some(typed[0]), "t"); let __mbt_aa_9152 = "text"; if !(__mbt_aa_9151 == __mbt_aa_9152) { panic("assert_eq failed at screen_mouse_wbtest.mbt:203") } }
+  { let __mbt_aa_9153 = settings::text(Some(typed[0]), "text"); let __mbt_aa_9154 = "hi 你好"; if !(__mbt_aa_9153 == __mbt_aa_9154) { panic("assert_eq failed at screen_mouse_wbtest.mbt:204") } }
   r.t.clipboard_gives("from the Mac")
   let from = r.inputs().length()
   r.t.key(ui::key_of_char('v'), mods=ui::mod_cmd)
   r.t.draw()
   let asked = r.told("screen.clipboard")
-  { let __mbt_aa_9045 = asked.length(); let __mbt_aa_9046 = 1; if !(__mbt_aa_9045 == __mbt_aa_9046) { panic("assert_eq failed at screen_mouse_wbtest.mbt:210") } }
-  { let __mbt_aa_9047 = settings::text(Some(asked[0]), "text"); let __mbt_aa_9048 = "from the Mac"; if !(__mbt_aa_9047 == __mbt_aa_9048) { panic("assert_eq failed at screen_mouse_wbtest.mbt:211") } }
-  { let __mbt_aa_9049 = settings::field(Some(asked[0]), "paste"); let __mbt_aa_9050 = Some(mbt_compat::MbtJson::True); if !(__mbt_aa_9049 == __mbt_aa_9050) { panic("assert_eq failed at screen_mouse_wbtest.mbt:212") } }
-  { let __mbt_aa_9051 = r.inputs().length(); let __mbt_aa_9052 = from; if !(__mbt_aa_9051 == __mbt_aa_9052) { panic("assert_eq failed at screen_mouse_wbtest.mbt:213") } }
+  { let __mbt_aa_9155 = asked.length(); let __mbt_aa_9156 = 1; if !(__mbt_aa_9155 == __mbt_aa_9156) { panic("assert_eq failed at screen_mouse_wbtest.mbt:210") } }
+  { let __mbt_aa_9157 = settings::text(Some(asked[0]), "text"); let __mbt_aa_9158 = "from the Mac"; if !(__mbt_aa_9157 == __mbt_aa_9158) { panic("assert_eq failed at screen_mouse_wbtest.mbt:211") } }
+  { let __mbt_aa_9159 = settings::field(Some(asked[0]), "paste"); let __mbt_aa_9160 = Some(mbt_compat::MbtJson::True); if !(__mbt_aa_9159 == __mbt_aa_9160) { panic("assert_eq failed at screen_mouse_wbtest.mbt:212") } }
+  { let __mbt_aa_9161 = r.inputs().length(); let __mbt_aa_9162 = from; if !(__mbt_aa_9161 == __mbt_aa_9162) { panic("assert_eq failed at screen_mouse_wbtest.mbt:213") } }
   r.t.key(ui::key_of_char('c'), mods=ui::mod_cmd)
-  let copy = ({ let __mbt_sl_9053 = r.inputs(); mbt_compat::array_slice_clamp(__mbt_sl_9053, from, __mbt_sl_9053.length()) })
-  { let __mbt_aa_9054 = copy.length(); let __mbt_aa_9055 = 2; if !(__mbt_aa_9054 == __mbt_aa_9055) { panic("assert_eq failed at screen_mouse_wbtest.mbt:216") } }
-  { let __mbt_aa_9056 = settings::text(Some(copy[0]), "code"); let __mbt_aa_9057 = "KeyC"; if !(__mbt_aa_9056 == __mbt_aa_9057) { panic("assert_eq failed at screen_mouse_wbtest.mbt:217") } }
-  { let __mbt_aa_9058 = settings::number(Some(copy[0]), "mods"); let __mbt_aa_9059 = 4.0; if !(__mbt_aa_9058 == __mbt_aa_9059) { panic("assert_eq failed at screen_mouse_wbtest.mbt:218") } }
+  let copy = ({ let __mbt_sl_9163 = r.inputs(); mbt_compat::array_slice_clamp(__mbt_sl_9163, from, __mbt_sl_9163.length()) })
+  { let __mbt_aa_9164 = copy.length(); let __mbt_aa_9165 = 2; if !(__mbt_aa_9164 == __mbt_aa_9165) { panic("assert_eq failed at screen_mouse_wbtest.mbt:216") } }
+  { let __mbt_aa_9166 = settings::text(Some(copy[0]), "code"); let __mbt_aa_9167 = "KeyC"; if !(__mbt_aa_9166 == __mbt_aa_9167) { panic("assert_eq failed at screen_mouse_wbtest.mbt:217") } }
+  { let __mbt_aa_9168 = settings::number(Some(copy[0]), "mods"); let __mbt_aa_9169 = 4.0; if !(__mbt_aa_9168 == __mbt_aa_9169) { panic("assert_eq failed at screen_mouse_wbtest.mbt:218") } }
   mouse_done(r)
 }
 
@@ -258,8 +258,8 @@ test "Windows driving a Mac: cross-OS mapping swaps Ctrl and Meta by default and
   ] {
     r.t.key(pair.0, mods=pair.1)
   }
-  let keys = ({ let __mbt_sl_9060 = r.inputs(); mbt_compat::array_slice_clamp(__mbt_sl_9060, from, __mbt_sl_9060.length()) })
-  { let __mbt_aa_9061 = mbt_compat::arr_map(keys, fn(k) { (settings::text(Some(k), "kind"), settings::text(Some(k), "code"), settings::number(Some(k), "mods")) }); let __mbt_aa_9062 = [
+  let keys = ({ let __mbt_sl_9170 = r.inputs(); mbt_compat::array_slice_clamp(__mbt_sl_9170, from, __mbt_sl_9170.length()) })
+  { let __mbt_aa_9171 = mbt_compat::arr_map(keys, fn(k) { (settings::text(Some(k), "kind"), settings::text(Some(k), "code"), settings::number(Some(k), "mods")) }); let __mbt_aa_9172 = [
     ("down", "KeyA", 4.0),
     ("up", "KeyA", 4.0),
     ("down", "KeyK", 4.0),
@@ -276,17 +276,17 @@ test "Windows driving a Mac: cross-OS mapping swaps Ctrl and Meta by default and
     ("up", "F12", 0.0),
     ("down", "Insert", 0.0),
     ("up", "Insert", 0.0),
-  ]; if !(__mbt_aa_9061 == __mbt_aa_9062) { panic("assert_eq failed at screen_mouse_wbtest.mbt:243") } }
+  ]; if !(__mbt_aa_9171 == __mbt_aa_9172) { panic("assert_eq failed at screen_mouse_wbtest.mbt:243") } }
   // Ctrl+V pastes this device's clipboard on Mac; Win+V sends raw ⌃V without pasting
   r.t.clipboard_gives("from win")
   let before_paste = r.inputs().length()
   r.t.key(ui::key_of_char('v'), mods=ui::mod_ctrl)
   r.t.draw()
-  { let __mbt_aa_9063 = r.told("screen.clipboard").length(); let __mbt_aa_9064 = 1; if !(__mbt_aa_9063 == __mbt_aa_9064) { panic("assert_eq failed at screen_mouse_wbtest.mbt:269") } }
-  { let __mbt_aa_9065 = r.inputs().length(); let __mbt_aa_9066 = before_paste; if !(__mbt_aa_9065 == __mbt_aa_9066) { panic("assert_eq failed at screen_mouse_wbtest.mbt:270") } }
+  { let __mbt_aa_9173 = r.told("screen.clipboard").length(); let __mbt_aa_9174 = 1; if !(__mbt_aa_9173 == __mbt_aa_9174) { panic("assert_eq failed at screen_mouse_wbtest.mbt:269") } }
+  { let __mbt_aa_9175 = r.inputs().length(); let __mbt_aa_9176 = before_paste; if !(__mbt_aa_9175 == __mbt_aa_9176) { panic("assert_eq failed at screen_mouse_wbtest.mbt:270") } }
   r.t.key(ui::key_of_char('v'), mods=ui::mod_cmd)
-  let ctrl_v = ({ let __mbt_sl_9067 = r.inputs(); mbt_compat::array_slice_clamp(__mbt_sl_9067, before_paste, __mbt_sl_9067.length()) })
-  { let __mbt_aa_9068 = mbt_compat::arr_map(ctrl_v, fn(k) { (settings::text(Some(k), "code"), settings::number(Some(k), "mods")) }); let __mbt_aa_9069 = [("KeyV", 2.0), ("KeyV", 2.0)]; if !(__mbt_aa_9068 == __mbt_aa_9069) { panic("assert_eq failed at screen_mouse_wbtest.mbt:273") } }
+  let ctrl_v = ({ let __mbt_sl_9177 = r.inputs(); mbt_compat::array_slice_clamp(__mbt_sl_9177, before_paste, __mbt_sl_9177.length()) })
+  { let __mbt_aa_9178 = mbt_compat::arr_map(ctrl_v, fn(k) { (settings::text(Some(k), "code"), settings::number(Some(k), "mods")) }); let __mbt_aa_9179 = [("KeyV", 2.0), ("KeyV", 2.0)]; if !(__mbt_aa_9178 == __mbt_aa_9179) { panic("assert_eq failed at screen_mouse_wbtest.mbt:273") } }
   // Ctrl+Click and Ctrl+Wheel send MetaLeft on Mac
   let (mx, my) = r.at(0.4, 0.4)
   let before_click = r.inputs().length()
@@ -295,9 +295,9 @@ test "Windows driving a Mac: cross-OS mapping swaps Ctrl and Meta by default and
   r.t.wheel_with(mx, my, 0.0, 30.0, 0)
   r.t.hold_mods(0)
 
-  let ptr_mods = mbt_compat::arr_map(mbt_compat::arr_filter(({ let __mbt_sl_9070 = r.inputs(); mbt_compat::array_slice_clamp(__mbt_sl_9070, before_click, __mbt_sl_9070.length()) }), fn(k) { settings::text(Some(k), "t") == "key" }), fn(k) { (settings::text(Some(k), "kind"), settings::text(Some(k), "code")) })
+  let ptr_mods = mbt_compat::arr_map(mbt_compat::arr_filter(({ let __mbt_sl_9180 = r.inputs(); mbt_compat::array_slice_clamp(__mbt_sl_9180, before_click, __mbt_sl_9180.length()) }), fn(k) { settings::text(Some(k), "t") == "key" }), fn(k) { (settings::text(Some(k), "kind"), settings::text(Some(k), "code")) })
 
-  { let __mbt_aa_9071 = ptr_mods; let __mbt_aa_9072 = [("down", "MetaLeft"), ("up", "MetaLeft"), ("down", "MetaLeft"), ("up", "MetaLeft")]; if !(__mbt_aa_9071 == __mbt_aa_9072) { panic("assert_eq failed at screen_mouse_wbtest.mbt:285") } }
+  { let __mbt_aa_9181 = ptr_mods; let __mbt_aa_9182 = [("down", "MetaLeft"), ("up", "MetaLeft"), ("down", "MetaLeft"), ("up", "MetaLeft")]; if !(__mbt_aa_9181 == __mbt_aa_9182) { panic("assert_eq failed at screen_mouse_wbtest.mbt:285") } }
   // Semantic text editing & navigation on Win -> Mac:
   // Home/End (+Shift) -> ⌘+←/→, Ctrl+←/→ (+Shift) -> ⌥+←/→, Ctrl+Backspace/Delete -> ⌥+Backspace/Delete, Ctrl+Home/End (+Shift) -> ⌘+↑/↓
   let from_nav = r.inputs().length()
@@ -313,7 +313,7 @@ test "Windows driving a Mac: cross-OS mapping swaps Ctrl and Meta by default and
   ] {
     r.t.key(pair.0, mods=pair.1)
   }
-  { let __mbt_aa_9074 = mbt_compat::arr_map(({ let __mbt_sl_9073 = r.inputs(); mbt_compat::array_slice_clamp(__mbt_sl_9073, from_nav, __mbt_sl_9073.length()) }), fn(k) { (settings::text(Some(k), "code"), settings::number(Some(k), "mods")) }); let __mbt_aa_9075 = [
+  { let __mbt_aa_9184 = mbt_compat::arr_map(({ let __mbt_sl_9183 = r.inputs(); mbt_compat::array_slice_clamp(__mbt_sl_9183, from_nav, __mbt_sl_9183.length()) }), fn(k) { (settings::text(Some(k), "code"), settings::number(Some(k), "mods")) }); let __mbt_aa_9185 = [
     ("ArrowLeft", 4.0),
     ("ArrowLeft", 4.0),
     ("ArrowRight", 12.0),
@@ -330,7 +330,7 @@ test "Windows driving a Mac: cross-OS mapping swaps Ctrl and Meta by default and
     ("ArrowUp", 4.0),
     ("ArrowDown", 12.0),
     ("ArrowDown", 12.0),
-  ]; if !(__mbt_aa_9074 == __mbt_aa_9075) { panic("assert_eq failed at screen_mouse_wbtest.mbt:301") } }
+  ]; if !(__mbt_aa_9184 == __mbt_aa_9185) { panic("assert_eq failed at screen_mouse_wbtest.mbt:301") } }
   // Turn mapping off: Ctrl stays Control, Win stays Command, Win+V pastes, Ctrl+V sends raw ⌃V, Ctrl+Backspace raw
   r.key_map.set("off")
   r.t.draw()
@@ -339,8 +339,8 @@ test "Windows driving a Mac: cross-OS mapping swaps Ctrl and Meta by default and
     r.t.key(ui::key_of_char('k'), mods=mods)
   }
   r.t.key(ui::key_code_backspace, mods=ui::mod_ctrl)
-  let raw = ({ let __mbt_sl_9076 = r.inputs(); mbt_compat::array_slice_clamp(__mbt_sl_9076, from_off, __mbt_sl_9076.length()) })
-  { let __mbt_aa_9077 = mbt_compat::arr_map(raw, fn(k) { (settings::text(Some(k), "code"), settings::number(Some(k), "mods")) }); let __mbt_aa_9078 = [
+  let raw = ({ let __mbt_sl_9186 = r.inputs(); mbt_compat::array_slice_clamp(__mbt_sl_9186, from_off, __mbt_sl_9186.length()) })
+  { let __mbt_aa_9187 = mbt_compat::arr_map(raw, fn(k) { (settings::text(Some(k), "code"), settings::number(Some(k), "mods")) }); let __mbt_aa_9188 = [
     ("KeyK", 4.0),
     ("KeyK", 4.0),
     ("KeyK", 12.0),
@@ -349,16 +349,16 @@ test "Windows driving a Mac: cross-OS mapping swaps Ctrl and Meta by default and
     ("KeyK", 2.0),
     ("Backspace", 2.0),
     ("Backspace", 2.0),
-  ]; if !(__mbt_aa_9077 == __mbt_aa_9078) { panic("assert_eq failed at screen_mouse_wbtest.mbt:331") } }
+  ]; if !(__mbt_aa_9187 == __mbt_aa_9188) { panic("assert_eq failed at screen_mouse_wbtest.mbt:331") } }
   let before_off_v = r.inputs().length()
   r.t.key(ui::key_of_char('v'), mods=ui::mod_ctrl)
-  let off_ctrl_v = ({ let __mbt_sl_9079 = r.inputs(); mbt_compat::array_slice_clamp(__mbt_sl_9079, before_off_v, __mbt_sl_9079.length()) })
-  { let __mbt_aa_9080 = mbt_compat::arr_map(off_ctrl_v, fn(k) { (settings::text(Some(k), "code"), settings::number(Some(k), "mods")) }); let __mbt_aa_9081 = [("KeyV", 2.0), ("KeyV", 2.0)]; if !(__mbt_aa_9080 == __mbt_aa_9081) { panic("assert_eq failed at screen_mouse_wbtest.mbt:344") } }
-  { let __mbt_aa_9082 = r.told("screen.clipboard").length(); let __mbt_aa_9083 = 1; if !(__mbt_aa_9082 == __mbt_aa_9083) { panic("assert_eq failed at screen_mouse_wbtest.mbt:345") } }
+  let off_ctrl_v = ({ let __mbt_sl_9189 = r.inputs(); mbt_compat::array_slice_clamp(__mbt_sl_9189, before_off_v, __mbt_sl_9189.length()) })
+  { let __mbt_aa_9190 = mbt_compat::arr_map(off_ctrl_v, fn(k) { (settings::text(Some(k), "code"), settings::number(Some(k), "mods")) }); let __mbt_aa_9191 = [("KeyV", 2.0), ("KeyV", 2.0)]; if !(__mbt_aa_9190 == __mbt_aa_9191) { panic("assert_eq failed at screen_mouse_wbtest.mbt:344") } }
+  { let __mbt_aa_9192 = r.told("screen.clipboard").length(); let __mbt_aa_9193 = 1; if !(__mbt_aa_9192 == __mbt_aa_9193) { panic("assert_eq failed at screen_mouse_wbtest.mbt:345") } }
   r.t.clipboard_gives("win+v raw")
   r.t.key(ui::key_of_char('v'), mods=ui::mod_cmd)
   r.t.draw()
-  { let __mbt_aa_9084 = r.told("screen.clipboard").length(); let __mbt_aa_9085 = 2; if !(__mbt_aa_9084 == __mbt_aa_9085) { panic("assert_eq failed at screen_mouse_wbtest.mbt:349") } }
+  { let __mbt_aa_9194 = r.told("screen.clipboard").length(); let __mbt_aa_9195 = 2; if !(__mbt_aa_9194 == __mbt_aa_9195) { panic("assert_eq failed at screen_mouse_wbtest.mbt:349") } }
   mouse_done(r)
 }
 
@@ -379,8 +379,8 @@ test "Mac driving Windows: ⌘ maps to Ctrl, ⌃ stays Ctrl by default (or maps 
   ] {
     r.t.key(pair.0, mods=pair.1)
   }
-  let keys = ({ let __mbt_sl_9086 = r.inputs(); mbt_compat::array_slice_clamp(__mbt_sl_9086, from, __mbt_sl_9086.length()) })
-  { let __mbt_aa_9087 = mbt_compat::arr_map(keys, fn(k) { (settings::text(Some(k), "code"), settings::number(Some(k), "mods")) }); let __mbt_aa_9088 = [
+  let keys = ({ let __mbt_sl_9196 = r.inputs(); mbt_compat::array_slice_clamp(__mbt_sl_9196, from, __mbt_sl_9196.length()) })
+  { let __mbt_aa_9197 = mbt_compat::arr_map(keys, fn(k) { (settings::text(Some(k), "code"), settings::number(Some(k), "mods")) }); let __mbt_aa_9198 = [
     ("KeyA", 2.0),
     ("KeyA", 2.0),
     ("KeyL", 2.0),
@@ -391,7 +391,7 @@ test "Mac driving Windows: ⌘ maps to Ctrl, ⌃ stays Ctrl by default (or maps 
     ("KeyC", 2.0),
     ("KeyD", 2.0),
     ("KeyD", 2.0),
-  ]; if !(__mbt_aa_9087 == __mbt_aa_9088) { panic("assert_eq failed at screen_mouse_wbtest.mbt:371") } }
+  ]; if !(__mbt_aa_9197 == __mbt_aa_9198) { panic("assert_eq failed at screen_mouse_wbtest.mbt:371") } }
   // Semantic text editing & navigation on Mac -> Win:
   // ⌥+←/→ (+Shift) -> Ctrl+←/→, ⌥+Backspace/Delete -> Ctrl+Backspace/Delete,
   // ⌘+←/→ (+Shift) -> Home/End, ⌘+↑/↓ (+Shift) -> Ctrl+Home/End
@@ -408,7 +408,7 @@ test "Mac driving Windows: ⌘ maps to Ctrl, ⌃ stays Ctrl by default (or maps 
   ] {
     r.t.key(pair.0, mods=pair.1)
   }
-  { let __mbt_aa_9090 = mbt_compat::arr_map(({ let __mbt_sl_9089 = r.inputs(); mbt_compat::array_slice_clamp(__mbt_sl_9089, from_nav, __mbt_sl_9089.length()) }), fn(k) { (settings::text(Some(k), "code"), settings::number(Some(k), "mods")) }); let __mbt_aa_9091 = [
+  { let __mbt_aa_9200 = mbt_compat::arr_map(({ let __mbt_sl_9199 = r.inputs(); mbt_compat::array_slice_clamp(__mbt_sl_9199, from_nav, __mbt_sl_9199.length()) }), fn(k) { (settings::text(Some(k), "code"), settings::number(Some(k), "mods")) }); let __mbt_aa_9201 = [
     ("ArrowLeft", 2.0),
     ("ArrowLeft", 2.0),
     ("ArrowRight", 10.0),
@@ -425,31 +425,31 @@ test "Mac driving Windows: ⌘ maps to Ctrl, ⌃ stays Ctrl by default (or maps 
     ("Home", 2.0),
     ("End", 10.0),
     ("End", 10.0),
-  ]; if !(__mbt_aa_9090 == __mbt_aa_9091) { panic("assert_eq failed at screen_mouse_wbtest.mbt:402") } }
+  ]; if !(__mbt_aa_9200 == __mbt_aa_9201) { panic("assert_eq failed at screen_mouse_wbtest.mbt:402") } }
   // Modifier released before remapped key: ⌘+ArrowLeft down -> Home down, then ArrowLeft up with mods=0 still sends Home up
   let from_rel = r.inputs().length()
   r.key_in(true, "ArrowLeft", "ArrowLeft", mod_meta)
   r.key_in(false, "ArrowLeft", "ArrowLeft", 0)
-  { let __mbt_aa_9093 = mbt_compat::arr_map(({ let __mbt_sl_9092 = r.inputs(); mbt_compat::array_slice_clamp(__mbt_sl_9092, from_rel, __mbt_sl_9092.length()) }), fn(k) { (kind_of_input(k), settings::text(Some(k), "code"), settings::number(Some(k), "mods")) }); let __mbt_aa_9094 = [("down", "Home", 0.0), ("up", "Home", 0.0)]; if !(__mbt_aa_9093 == __mbt_aa_9094) { panic("assert_eq failed at screen_mouse_wbtest.mbt:427") } }
+  { let __mbt_aa_9203 = mbt_compat::arr_map(({ let __mbt_sl_9202 = r.inputs(); mbt_compat::array_slice_clamp(__mbt_sl_9202, from_rel, __mbt_sl_9202.length()) }), fn(k) { (kind_of_input(k), settings::text(Some(k), "code"), settings::number(Some(k), "mods")) }); let __mbt_aa_9204 = [("down", "Home", 0.0), ("up", "Home", 0.0)]; if !(__mbt_aa_9203 == __mbt_aa_9204) { panic("assert_eq failed at screen_mouse_wbtest.mbt:427") } }
   // ⌘V pastes on Windows; ⌃V sends raw Ctrl+V without hijacking Vim/terminal into clipboard paste
   r.t.clipboard_gives("from mac")
   let before_v = r.inputs().length()
   r.t.key(ui::key_of_char('v'), mods=ui::mod_cmd)
   r.t.draw()
-  { let __mbt_aa_9095 = r.told("screen.clipboard").length(); let __mbt_aa_9096 = 1; if !(__mbt_aa_9095 == __mbt_aa_9096) { panic("assert_eq failed at screen_mouse_wbtest.mbt:436") } }
-  { let __mbt_aa_9097 = r.inputs().length(); let __mbt_aa_9098 = before_v; if !(__mbt_aa_9097 == __mbt_aa_9098) { panic("assert_eq failed at screen_mouse_wbtest.mbt:437") } }
+  { let __mbt_aa_9205 = r.told("screen.clipboard").length(); let __mbt_aa_9206 = 1; if !(__mbt_aa_9205 == __mbt_aa_9206) { panic("assert_eq failed at screen_mouse_wbtest.mbt:436") } }
+  { let __mbt_aa_9207 = r.inputs().length(); let __mbt_aa_9208 = before_v; if !(__mbt_aa_9207 == __mbt_aa_9208) { panic("assert_eq failed at screen_mouse_wbtest.mbt:437") } }
   r.t.key(ui::key_of_char('v'), mods=ui::mod_ctrl)
-  let raw_ctrl_v = ({ let __mbt_sl_9099 = r.inputs(); mbt_compat::array_slice_clamp(__mbt_sl_9099, before_v, __mbt_sl_9099.length()) })
-  { let __mbt_aa_9100 = mbt_compat::arr_map(raw_ctrl_v, fn(k) { (settings::text(Some(k), "code"), settings::number(Some(k), "mods")) }); let __mbt_aa_9101 = [("KeyV", 2.0), ("KeyV", 2.0)]; if !(__mbt_aa_9100 == __mbt_aa_9101) { panic("assert_eq failed at screen_mouse_wbtest.mbt:440") } }
-  { let __mbt_aa_9102 = r.told("screen.clipboard").length(); let __mbt_aa_9103 = 1; if !(__mbt_aa_9102 == __mbt_aa_9103) { panic("assert_eq failed at screen_mouse_wbtest.mbt:441") } }
+  let raw_ctrl_v = ({ let __mbt_sl_9209 = r.inputs(); mbt_compat::array_slice_clamp(__mbt_sl_9209, before_v, __mbt_sl_9209.length()) })
+  { let __mbt_aa_9210 = mbt_compat::arr_map(raw_ctrl_v, fn(k) { (settings::text(Some(k), "code"), settings::number(Some(k), "mods")) }); let __mbt_aa_9211 = [("KeyV", 2.0), ("KeyV", 2.0)]; if !(__mbt_aa_9210 == __mbt_aa_9211) { panic("assert_eq failed at screen_mouse_wbtest.mbt:440") } }
+  { let __mbt_aa_9212 = r.told("screen.clipboard").length(); let __mbt_aa_9213 = 1; if !(__mbt_aa_9212 == __mbt_aa_9213) { panic("assert_eq failed at screen_mouse_wbtest.mbt:441") } }
   // Turn screenKeepCtrl OFF: ⌃ now maps to Win (Meta), ⌃V sends Win+V, Ctrl-right-click still never leaks Win
   r.keep_ctrl.set("off")
   r.t.draw()
   let from_win = r.inputs().length()
   r.t.key(ui::key_of_char('d'), mods=ui::mod_ctrl)
   r.t.key(ui::key_of_char('v'), mods=ui::mod_ctrl)
-  { let __mbt_aa_9105 = mbt_compat::arr_map(({ let __mbt_sl_9104 = r.inputs(); mbt_compat::array_slice_clamp(__mbt_sl_9104, from_win, __mbt_sl_9104.length()) }), fn(k) { (settings::text(Some(k), "code"), settings::number(Some(k), "mods")) }); let __mbt_aa_9106 = [("KeyD", 4.0), ("KeyD", 4.0), ("KeyV", 4.0), ("KeyV", 4.0)]; if !(__mbt_aa_9105 == __mbt_aa_9106) { panic("assert_eq failed at screen_mouse_wbtest.mbt:448") } }
-  { let __mbt_aa_9107 = r.told("screen.clipboard").length(); let __mbt_aa_9108 = 1; if !(__mbt_aa_9107 == __mbt_aa_9108) { panic("assert_eq failed at screen_mouse_wbtest.mbt:452") } }
+  { let __mbt_aa_9215 = mbt_compat::arr_map(({ let __mbt_sl_9214 = r.inputs(); mbt_compat::array_slice_clamp(__mbt_sl_9214, from_win, __mbt_sl_9214.length()) }), fn(k) { (settings::text(Some(k), "code"), settings::number(Some(k), "mods")) }); let __mbt_aa_9216 = [("KeyD", 4.0), ("KeyD", 4.0), ("KeyV", 4.0), ("KeyV", 4.0)]; if !(__mbt_aa_9215 == __mbt_aa_9216) { panic("assert_eq failed at screen_mouse_wbtest.mbt:448") } }
+  { let __mbt_aa_9217 = r.told("screen.clipboard").length(); let __mbt_aa_9218 = 1; if !(__mbt_aa_9217 == __mbt_aa_9218) { panic("assert_eq failed at screen_mouse_wbtest.mbt:452") } }
   // ⌘+Click and ⌘+Wheel send ControlLeft; macOS Ctrl+Click right-click strips Ctrl before remap (no MetaLeft!)
   let (mx, my) = r.at(0.4, 0.4)
   let before_ptr = r.inputs().length()
@@ -460,16 +460,16 @@ test "Mac driving Windows: ⌘ maps to Ctrl, ⌃ stays Ctrl by default (or maps 
   r.t.right_click(mx, my)
   r.t.hold_mods(0)
 
-  let ptr_keys = mbt_compat::arr_map(mbt_compat::arr_filter(({ let __mbt_sl_9109 = r.inputs(); mbt_compat::array_slice_clamp(__mbt_sl_9109, before_ptr, __mbt_sl_9109.length()) }), fn(k) { settings::text(Some(k), "t") == "key" }), fn(k) { (settings::text(Some(k), "kind"), settings::text(Some(k), "code")) })
+  let ptr_keys = mbt_compat::arr_map(mbt_compat::arr_filter(({ let __mbt_sl_9219 = r.inputs(); mbt_compat::array_slice_clamp(__mbt_sl_9219, before_ptr, __mbt_sl_9219.length()) }), fn(k) { settings::text(Some(k), "t") == "key" }), fn(k) { (settings::text(Some(k), "kind"), settings::text(Some(k), "code")) })
 
-  { let __mbt_aa_9110 = ptr_keys; let __mbt_aa_9111 = [("down", "ControlLeft"), ("up", "ControlLeft"), ("down", "ControlLeft"), ("up", "ControlLeft")]; if !(__mbt_aa_9110 == __mbt_aa_9111) { panic("assert_eq failed at screen_mouse_wbtest.mbt:466") } }
+  { let __mbt_aa_9220 = ptr_keys; let __mbt_aa_9221 = [("down", "ControlLeft"), ("up", "ControlLeft"), ("down", "ControlLeft"), ("up", "ControlLeft")]; if !(__mbt_aa_9220 == __mbt_aa_9221) { panic("assert_eq failed at screen_mouse_wbtest.mbt:466") } }
   // Turn mapping off: ⌘ sends raw Win (Meta), ⌥← sends raw Alt+ArrowLeft
   r.key_map.set("off")
   r.t.draw()
   let from_off = r.inputs().length()
   r.t.key(ui::key_of_char('l'), mods=ui::mod_cmd)
   r.t.key(ui::key_code_left, mods=ui::mod_alt)
-  { let __mbt_aa_9113 = mbt_compat::arr_map(({ let __mbt_sl_9112 = r.inputs(); mbt_compat::array_slice_clamp(__mbt_sl_9112, from_off, __mbt_sl_9112.length()) }), fn(k) { (settings::text(Some(k), "code"), settings::number(Some(k), "mods")) }); let __mbt_aa_9114 = [("KeyL", 4.0), ("KeyL", 4.0), ("ArrowLeft", 1.0), ("ArrowLeft", 1.0)]; if !(__mbt_aa_9113 == __mbt_aa_9114) { panic("assert_eq failed at screen_mouse_wbtest.mbt:473") } }
+  { let __mbt_aa_9223 = mbt_compat::arr_map(({ let __mbt_sl_9222 = r.inputs(); mbt_compat::array_slice_clamp(__mbt_sl_9222, from_off, __mbt_sl_9222.length()) }), fn(k) { (settings::text(Some(k), "code"), settings::number(Some(k), "mods")) }); let __mbt_aa_9224 = [("KeyL", 4.0), ("KeyL", 4.0), ("ArrowLeft", 1.0), ("ArrowLeft", 1.0)]; if !(__mbt_aa_9223 == __mbt_aa_9224) { panic("assert_eq failed at screen_mouse_wbtest.mbt:473") } }
   mouse_done(r)
 }
 
@@ -483,8 +483,8 @@ test "same-OS, Android emulator on Mac, iOS Simulator on Windows, and touch comb
   let f0 = mac_mac.inputs().length()
   mac_mac.t.key(ui::key_of_char('a'), mods=ui::mod_cmd)
   mac_mac.t.key(ui::key_of_char('v'), mods=ui::mod_ctrl)
-  { let __mbt_aa_9116 = mbt_compat::arr_map(({ let __mbt_sl_9115 = mac_mac.inputs(); mbt_compat::array_slice_clamp(__mbt_sl_9115, f0, __mbt_sl_9115.length()) }), fn(k) { (settings::text(Some(k), "code"), settings::number(Some(k), "mods")) }); let __mbt_aa_9117 = [("KeyA", 4.0), ("KeyA", 4.0), ("KeyV", 2.0), ("KeyV", 2.0)]; if !(__mbt_aa_9116 == __mbt_aa_9117) { panic("assert_eq failed at screen_mouse_wbtest.mbt:490") } }
-  { let __mbt_aa_9118 = mac_mac.told("screen.clipboard").length(); let __mbt_aa_9119 = 0; if !(__mbt_aa_9118 == __mbt_aa_9119) { panic("assert_eq failed at screen_mouse_wbtest.mbt:494") } }
+  { let __mbt_aa_9226 = mbt_compat::arr_map(({ let __mbt_sl_9225 = mac_mac.inputs(); mbt_compat::array_slice_clamp(__mbt_sl_9225, f0, __mbt_sl_9225.length()) }), fn(k) { (settings::text(Some(k), "code"), settings::number(Some(k), "mods")) }); let __mbt_aa_9227 = [("KeyA", 4.0), ("KeyA", 4.0), ("KeyV", 2.0), ("KeyV", 2.0)]; if !(__mbt_aa_9226 == __mbt_aa_9227) { panic("assert_eq failed at screen_mouse_wbtest.mbt:490") } }
+  { let __mbt_aa_9228 = mac_mac.told("screen.clipboard").length(); let __mbt_aa_9229 = 0; if !(__mbt_aa_9228 == __mbt_aa_9229) { panic("assert_eq failed at screen_mouse_wbtest.mbt:494") } }
   mouse_done(mac_mac)
 
   // Mac -> Android emulator hosted on a Mac: Android uses Ctrl, so ⌘A maps to Ctrl+A
@@ -494,7 +494,7 @@ test "same-OS, Android emulator on Mac, iOS Simulator on Windows, and touch comb
   mac_and.tap_at(0.5, 0.5)
   let f1 = mac_and.inputs().length()
   mac_and.t.key(ui::key_of_char('a'), mods=ui::mod_cmd)
-  { let __mbt_aa_9121 = mbt_compat::arr_map(({ let __mbt_sl_9120 = mac_and.inputs(); mbt_compat::array_slice_clamp(__mbt_sl_9120, f1, __mbt_sl_9120.length()) }), fn(k) { settings::number(Some(k), "mods") }); let __mbt_aa_9122 = [2.0, 2.0]; if !(__mbt_aa_9121 == __mbt_aa_9122) { panic("assert_eq failed at screen_mouse_wbtest.mbt:504") } }
+  { let __mbt_aa_9231 = mbt_compat::arr_map(({ let __mbt_sl_9230 = mac_and.inputs(); mbt_compat::array_slice_clamp(__mbt_sl_9230, f1, __mbt_sl_9230.length()) }), fn(k) { settings::number(Some(k), "mods") }); let __mbt_aa_9232 = [2.0, 2.0]; if !(__mbt_aa_9231 == __mbt_aa_9232) { panic("assert_eq failed at screen_mouse_wbtest.mbt:504") } }
   mouse_done(mac_and)
 
   // Windows -> iOS Simulator: Simulator uses ⌘, so Ctrl+A maps to ⌘A, and held touch modifiers stay untouched
@@ -506,12 +506,12 @@ test "same-OS, Android emulator on Mac, iOS Simulator on Windows, and touch comb
   win_sim.tap_at(0.5, 0.5)
   let f2 = win_sim.inputs().length()
   win_sim.t.key(ui::key_of_char('a'), mods=ui::mod_ctrl)
-  { let __mbt_aa_9124 = mbt_compat::arr_map(({ let __mbt_sl_9123 = win_sim.inputs(); mbt_compat::array_slice_clamp(__mbt_sl_9123, f2, __mbt_sl_9123.length()) }), fn(k) { settings::number(Some(k), "mods") }); let __mbt_aa_9125 = [4.0, 4.0]; if !(__mbt_aa_9124 == __mbt_aa_9125) { panic("assert_eq failed at screen_mouse_wbtest.mbt:516") } }
+  { let __mbt_aa_9234 = mbt_compat::arr_map(({ let __mbt_sl_9233 = win_sim.inputs(); mbt_compat::array_slice_clamp(__mbt_sl_9233, f2, __mbt_sl_9233.length()) }), fn(k) { settings::number(Some(k), "mods") }); let __mbt_aa_9235 = [4.0, 4.0]; if !(__mbt_aa_9234 == __mbt_aa_9235) { panic("assert_eq failed at screen_mouse_wbtest.mbt:516") } }
   // Touch keys row (u.held) sends remote-native modifiers without double-swapping
   let f3 = win_sim.inputs().length()
   win_sim.ui().held.toggle(mod_ctrl)
   win_sim.t.type_text("c")
-  { let __mbt_aa_9127 = mbt_compat::arr_map(({ let __mbt_sl_9126 = win_sim.inputs(); mbt_compat::array_slice_clamp(__mbt_sl_9126, f3, __mbt_sl_9126.length()) }), fn(k) { settings::number(Some(k), "mods") }); let __mbt_aa_9128 = [2.0, 2.0]; if !(__mbt_aa_9127 == __mbt_aa_9128) { panic("assert_eq failed at screen_mouse_wbtest.mbt:521") } }
+  { let __mbt_aa_9237 = mbt_compat::arr_map(({ let __mbt_sl_9236 = win_sim.inputs(); mbt_compat::array_slice_clamp(__mbt_sl_9236, f3, __mbt_sl_9236.length()) }), fn(k) { settings::number(Some(k), "mods") }); let __mbt_aa_9238 = [2.0, 2.0]; if !(__mbt_aa_9237 == __mbt_aa_9238) { panic("assert_eq failed at screen_mouse_wbtest.mbt:521") } }
   mouse_done(win_sim)
 }
 
@@ -520,16 +520,16 @@ test "over the picture driving it the mouse is the screen's pointer, in its shap
   let r = mouse_rig()
   r.live(others=[])
   r.state("live", others=[], more=({ let __mbt_pairs_529_35 : Array[(String, mbt_compat::MbtJson)] = [("cursor", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("x", mbt_compat::MbtJson::Number(Double::from_bits(0x3FE0000000000000UL.reinterpret_as_int64()), Option::None)), ("y", mbt_compat::MbtJson::Number(Double::from_bits(0x3FE0000000000000UL.reinterpret_as_int64()), Option::None)), ("shape", mbt_compat::MbtJson::String("text"))])))]; mbt_compat::ordered_map_from_array(__mbt_pairs_529_35) }))
-  { let __mbt_aa_9129 = pointer_now(r.sess(), r.ui()) is Some(_); if !(__mbt_aa_9129) { panic("assertion failed at screen_mouse_wbtest.mbt:530: expected true") } }
+  { let __mbt_aa_9239 = pointer_now(r.sess(), r.ui()) is Some(_); if !(__mbt_aa_9239) { panic("assertion failed at screen_mouse_wbtest.mbt:530: expected true") } }
   let (mx, my) = r.at(0.3, 0.3)
   r.t.move_to(mx, my)
   r.t.draw()
-  { let __mbt_aa_9130 = pointer_now(r.sess(), r.ui()) is Option::None; if !(__mbt_aa_9130) { panic("assertion failed at screen_mouse_wbtest.mbt:534: expected true") } }
-  { let __mbt_aa_9131 = r.t.cursor(); let __mbt_aa_9132 = view::Cursor::IBeam; if !(__mbt_aa_9131 == __mbt_aa_9132) { panic("assert_eq failed at screen_mouse_wbtest.mbt:535") } }
+  { let __mbt_aa_9240 = pointer_now(r.sess(), r.ui()) is Option::None; if !(__mbt_aa_9240) { panic("assertion failed at screen_mouse_wbtest.mbt:534: expected true") } }
+  { let __mbt_aa_9241 = r.t.cursor(); let __mbt_aa_9242 = view::Cursor::IBeam; if !(__mbt_aa_9241 == __mbt_aa_9242) { panic("assert_eq failed at screen_mouse_wbtest.mbt:535") } }
   // up on the bar: the station's pointer drawn again
   r.t.move_to(mx, sf::viewer_bar_h / 2.0)
   r.t.draw()
-  { let __mbt_aa_9133 = pointer_now(r.sess(), r.ui()) is Some(_); if !(__mbt_aa_9133) { panic("assertion failed at screen_mouse_wbtest.mbt:539: expected true") } }
+  { let __mbt_aa_9243 = pointer_now(r.sess(), r.ui()) is Some(_); if !(__mbt_aa_9243) { panic("assertion failed at screen_mouse_wbtest.mbt:539: expected true") } }
   mouse_done(r)
 }
 
@@ -543,8 +543,8 @@ test "only looking, the mouse sends nothing and takes no keyboard" {
   r.t.move_to(mx, my)
   r.tap_at(0.5, 0.5)
   r.t.wheel_with(mx, my, 0.0, 120.0, 0)
-  { let __mbt_aa_9134 = r.inputs().length(); let __mbt_aa_9135 = 0; if !(__mbt_aa_9134 == __mbt_aa_9135) { panic("assert_eq failed at screen_mouse_wbtest.mbt:553") } }
-  { let __mbt_aa_9136 = !r.t.key_catching(); if !(__mbt_aa_9136) { panic("assertion failed at screen_mouse_wbtest.mbt:554: expected true") } }
+  { let __mbt_aa_9244 = r.inputs().length(); let __mbt_aa_9245 = 0; if !(__mbt_aa_9244 == __mbt_aa_9245) { panic("assert_eq failed at screen_mouse_wbtest.mbt:553") } }
+  { let __mbt_aa_9246 = !r.t.key_catching(); if !(__mbt_aa_9246) { panic("assertion failed at screen_mouse_wbtest.mbt:554: expected true") } }
   mouse_done(r)
 }
 
@@ -556,12 +556,12 @@ test "全屏 in 控制中心 fills the screen with the window, the bar kept; clo
   r.t.run_for(sf::later_ms)
   r.t.tap_text("全屏")
   r.t.run_for(motion::presence_out_ms + sf::later_ms)
-  { let __mbt_aa_9137 = ui::full_screen(); if !(__mbt_aa_9137) { panic("assertion failed at screen_mouse_wbtest.mbt:566: expected true") } }
-  { let __mbt_aa_9138 = !r.ui().full.get(); if !(__mbt_aa_9138) { panic("assertion failed at screen_mouse_wbtest.mbt:567: expected true") } }
-  { let __mbt_aa_9139 = r.labelled(tr("common.back")) is Some(_); if !(__mbt_aa_9139) { panic("assertion failed at screen_mouse_wbtest.mbt:568: expected true") } }
+  { let __mbt_aa_9247 = ui::full_screen(); if !(__mbt_aa_9247) { panic("assertion failed at screen_mouse_wbtest.mbt:566: expected true") } }
+  { let __mbt_aa_9248 = !r.ui().full.get(); if !(__mbt_aa_9248) { panic("assertion failed at screen_mouse_wbtest.mbt:567: expected true") } }
+  { let __mbt_aa_9249 = r.labelled(tr("common.back")) is Some(_); if !(__mbt_aa_9249) { panic("assertion failed at screen_mouse_wbtest.mbt:568: expected true") } }
   r.tap_label(tr("common.back"))
   nav_rested(r.t)
-  { let __mbt_aa_9140 = !ui::full_screen(); if !(__mbt_aa_9140) { panic("assertion failed at screen_mouse_wbtest.mbt:571: expected true") } }
+  { let __mbt_aa_9250 = !ui::full_screen(); if !(__mbt_aa_9250) { panic("assertion failed at screen_mouse_wbtest.mbt:571: expected true") } }
   r.t.draw()
   mouse_done(r)
 }
@@ -573,12 +573,12 @@ test "an agent driving it: who drives said by the bar's line, 接管 among its t
   r.state("live", control=false, others=[agent], controllers=[agent], take_over=true, line="只看 · \{agent} 正在控制")
   r.config()
   r.frame(1000.0)
-  { let __mbt_aa_9141 = r.t.find("\{agent} 正在控制") is Some(_); if !(__mbt_aa_9141) { panic("assertion failed at screen_mouse_wbtest.mbt:590: expected true") } }
-  { let __mbt_aa_9142 = r.labelled(tr("web-pages.screen.panel")) is Some(_); if !(__mbt_aa_9142) { panic("assertion failed at screen_mouse_wbtest.mbt:591: expected true") } }
+  { let __mbt_aa_9251 = r.t.find("\{agent} 正在控制") is Some(_); if !(__mbt_aa_9251) { panic("assertion failed at screen_mouse_wbtest.mbt:590: expected true") } }
+  { let __mbt_aa_9252 = r.labelled(tr("web-pages.screen.panel")) is Some(_); if !(__mbt_aa_9252) { panic("assertion failed at screen_mouse_wbtest.mbt:591: expected true") } }
   r.t.tap_text("接管")
   let asked = r.told("screen.control")
-  { let __mbt_aa_9143 = asked.length(); let __mbt_aa_9144 = 1; if !(__mbt_aa_9143 == __mbt_aa_9144) { panic("assert_eq failed at screen_mouse_wbtest.mbt:594") } }
-  { let __mbt_aa_9145 = settings::field(Some(asked[0]), "control"); let __mbt_aa_9146 = Some(mbt_compat::MbtJson::True); if !(__mbt_aa_9145 == __mbt_aa_9146) { panic("assert_eq failed at screen_mouse_wbtest.mbt:595") } }
+  { let __mbt_aa_9253 = asked.length(); let __mbt_aa_9254 = 1; if !(__mbt_aa_9253 == __mbt_aa_9254) { panic("assert_eq failed at screen_mouse_wbtest.mbt:594") } }
+  { let __mbt_aa_9255 = settings::field(Some(asked[0]), "control"); let __mbt_aa_9256 = Some(mbt_compat::MbtJson::True); if !(__mbt_aa_9255 == __mbt_aa_9256) { panic("assert_eq failed at screen_mouse_wbtest.mbt:595") } }
   mouse_done(r)
 }
 
@@ -592,14 +592,14 @@ test "在新窗口打开 in 控制中心 (a desktop's): the screen goes to a win
   r.t.tap_text("在新窗口打开")
   nav_rested(r.t)
   let opened = r.t.windows_opened()
-  { let __mbt_aa_9147 = opened.length(); let __mbt_aa_9148 = 1; if !(__mbt_aa_9147 == __mbt_aa_9148) { panic("assert_eq failed at screen_mouse_wbtest.mbt:609") } }
+  { let __mbt_aa_9257 = opened.length(); let __mbt_aa_9258 = 1; if !(__mbt_aa_9257 == __mbt_aa_9258) { panic("assert_eq failed at screen_mouse_wbtest.mbt:609") } }
   // what the window is started with names this screen, and reads back as it: the page's own, its title too
-  { let __mbt_aa_9149 = sfbase::window_page(opened[0]) ==
-    Some(.Screen({ station: "ws-1/st-1", screen: "browser:tab-1", title: "Chrome", until_gone: false })); if !(__mbt_aa_9149) { panic("assertion failed at screen_mouse_wbtest.mbt:611: expected true") } }
+  { let __mbt_aa_9259 = sfbase::window_page(opened[0]) ==
+    Some(.Screen({ station: "ws-1/st-1", screen: "browser:tab-1", title: "Chrome", until_gone: false })); if !(__mbt_aa_9259) { panic("assertion failed at screen_mouse_wbtest.mbt:611: expected true") } }
   // here it is closed, its view let go of: not open twice
-  { let __mbt_aa_9150 = !(sfbase::app.nav.top() is sfbase::Page::Screen(_)); if !(__mbt_aa_9150) { panic("assertion failed at screen_mouse_wbtest.mbt:616: expected true") } }
+  { let __mbt_aa_9260 = !(sfbase::app.nav.top() is sfbase::Page::Screen(_)); if !(__mbt_aa_9260) { panic("assertion failed at screen_mouse_wbtest.mbt:616: expected true") } }
   r.t.draw()
-  { let __mbt_aa_9151 = !mbt_compat::ordered_map_contains_mapkey(screens_open, screen_key("ws-1/st-1", "browser:tab-1")); if !(__mbt_aa_9151) { panic("assertion failed at screen_mouse_wbtest.mbt:618: expected true") } }
+  { let __mbt_aa_9261 = !mbt_compat::ordered_map_contains_mapkey(screens_open, screen_key("ws-1/st-1", "browser:tab-1")); if !(__mbt_aa_9261) { panic("assertion failed at screen_mouse_wbtest.mbt:618: expected true") } }
   mouse_done(r)
 }
 
@@ -609,8 +609,8 @@ test "no 在新窗口打开 where the app opens no window of its own (a phone's,
   r.live(others=[])
   r.tap_label(tr("web-pages.screen.panel"))
   r.t.run_for(sf::later_ms)
-  { let __mbt_aa_9152 = r.t.find("全屏") is Some(_); if !(__mbt_aa_9152) { panic("assertion failed at screen_mouse_wbtest.mbt:628: expected true") } }
-  { let __mbt_aa_9153 = r.t.find("在新窗口打开") is Option::None; if !(__mbt_aa_9153) { panic("assertion failed at screen_mouse_wbtest.mbt:629: expected true") } }
+  { let __mbt_aa_9262 = r.t.find("全屏") is Some(_); if !(__mbt_aa_9262) { panic("assertion failed at screen_mouse_wbtest.mbt:628: expected true") } }
+  { let __mbt_aa_9263 = r.t.find("在新窗口打开") is Option::None; if !(__mbt_aa_9263) { panic("assertion failed at screen_mouse_wbtest.mbt:629: expected true") } }
   mouse_done(r)
   // a window of its own already: none from it
   let r = mouse_rig()
@@ -619,9 +619,9 @@ test "no 在新窗口打开 where the app opens no window of its own (a phone's,
   r.live(others=[])
   r.tap_label(tr("web-pages.screen.panel"))
   r.t.run_for(sf::later_ms)
-  { let __mbt_aa_9154 = r.t.find("全屏") is Some(_); if !(__mbt_aa_9154) { panic("assertion failed at screen_mouse_wbtest.mbt:638: expected true") } }
-  { let __mbt_aa_9155 = r.t.find("在新窗口打开") is Option::None; if !(__mbt_aa_9155) { panic("assertion failed at screen_mouse_wbtest.mbt:639: expected true") } }
-  { let __mbt_aa_9156 = r.t.windows_opened(); if !(__mbt_aa_9156 == []) { panic("assert_eq failed at screen_mouse_wbtest.mbt:640") } }
+  { let __mbt_aa_9264 = r.t.find("全屏") is Some(_); if !(__mbt_aa_9264) { panic("assertion failed at screen_mouse_wbtest.mbt:638: expected true") } }
+  { let __mbt_aa_9265 = r.t.find("在新窗口打开") is Option::None; if !(__mbt_aa_9265) { panic("assertion failed at screen_mouse_wbtest.mbt:639: expected true") } }
+  { let __mbt_aa_9266 = r.t.windows_opened(); if !(__mbt_aa_9266 == []) { panic("assert_eq failed at screen_mouse_wbtest.mbt:640") } }
   sfbase::lone_page.v = Option::None
   mouse_done(r)
 }
@@ -630,11 +630,11 @@ test "no 在新窗口打开 where the app opens no window of its own (a phone's,
 test "what a window of its own is started with: a station's screen and its title, read back; nothing else names a page" {
   let at : sfbase::Page = .Screen(sfbase::ScreenAt::{ station: "ws-1/st-1", screen: "desktop", title: "Willow 的屏幕", until_gone: false })
   let text = mbt_compat::opt_unwrap(sfbase::window_text(at))
-  { let __mbt_aa_9157 = sfbase::window_page(text) == Some(at); if !(__mbt_aa_9157) { panic("assertion failed at screen_mouse_wbtest.mbt:649: expected true") } }
-  { let __mbt_aa_9158 = sfbase::window_text(.Files); if !(__mbt_aa_9158 == Option::None) { panic("assert_eq failed at screen_mouse_wbtest.mbt:650") } }
-  { let __mbt_aa_9159 = sfbase::window_page("") is Option::None; if !(__mbt_aa_9159) { panic("assertion failed at screen_mouse_wbtest.mbt:651: expected true") } }
-  { let __mbt_aa_9160 = sfbase::window_page("{\"screen\":{\"station\":\"\",\"screen\":\"desktop\"}}") is Option::None; if !(__mbt_aa_9160) { panic("assertion failed at screen_mouse_wbtest.mbt:652: expected true") } }
-  { let __mbt_aa_9161 = sfbase::window_page("{\"drive\":{}}") is Option::None; if !(__mbt_aa_9161) { panic("assertion failed at screen_mouse_wbtest.mbt:653: expected true") } }
+  { let __mbt_aa_9267 = sfbase::window_page(text) == Some(at); if !(__mbt_aa_9267) { panic("assertion failed at screen_mouse_wbtest.mbt:649: expected true") } }
+  { let __mbt_aa_9268 = sfbase::window_text(.Files); if !(__mbt_aa_9268 == Option::None) { panic("assert_eq failed at screen_mouse_wbtest.mbt:650") } }
+  { let __mbt_aa_9269 = sfbase::window_page("") is Option::None; if !(__mbt_aa_9269) { panic("assertion failed at screen_mouse_wbtest.mbt:651: expected true") } }
+  { let __mbt_aa_9270 = sfbase::window_page("{\"screen\":{\"station\":\"\",\"screen\":\"desktop\"}}") is Option::None; if !(__mbt_aa_9270) { panic("assertion failed at screen_mouse_wbtest.mbt:652: expected true") } }
+  { let __mbt_aa_9271 = sfbase::window_page("{\"drive\":{}}") is Option::None; if !(__mbt_aa_9271) { panic("assertion failed at screen_mouse_wbtest.mbt:653: expected true") } }
 }
 
 ///|
@@ -643,12 +643,12 @@ test "a round button says its name when the pointer has rested on it: a device's
   simulator_live(r)
   r.t.draw()
   let home = tr("web-pages.screen.device.home")
-  { let __mbt_aa_9162 = r.t.find(home) is Option::None; if !(__mbt_aa_9162) { panic("assertion failed at screen_mouse_wbtest.mbt:662: expected true") } }
+  { let __mbt_aa_9272 = r.t.find(home) is Option::None; if !(__mbt_aa_9272) { panic("assertion failed at screen_mouse_wbtest.mbt:662: expected true") } }
   let (x, y) = mbt_compat::opt_unwrap(r.labelled(home))
   r.t.move_to(x, y)
   r.t.run_for(headless::tooltip_delay_ms)
   r.t.draw()
-  { let __mbt_aa_9163 = r.t.find(home) is Some(_); if !(__mbt_aa_9163) { panic("assertion failed at screen_mouse_wbtest.mbt:667: expected true") } }
+  { let __mbt_aa_9273 = r.t.find(home) is Some(_); if !(__mbt_aa_9273) { panic("assertion failed at screen_mouse_wbtest.mbt:667: expected true") } }
   mouse_done(r)
 }
 
@@ -659,10 +659,10 @@ test "this device's input method by the press on the screen being driven, not at
   let (x, y) = r.at(0.5, 0.5)
   r.tap_at(0.5, 0.5)
   r.t.draw()
-  { let __mbt_aa_9164 = r.t.key_catching(); if !(__mbt_aa_9164) { panic("assertion failed at screen_mouse_wbtest.mbt:678: expected true") } }
+  { let __mbt_aa_9274 = r.t.key_catching(); if !(__mbt_aa_9274) { panic("assertion failed at screen_mouse_wbtest.mbt:678: expected true") } }
   let (ix, iy, _, _) = r.t.ime_rect()
-  { let __mbt_aa_9165 = ix; let __mbt_aa_9166 = x; if !(__mbt_aa_9165 == __mbt_aa_9166) { panic("assert_eq failed at screen_mouse_wbtest.mbt:680") } }
-  { let __mbt_aa_9167 = iy; let __mbt_aa_9168 = y; if !(__mbt_aa_9167 == __mbt_aa_9168) { panic("assert_eq failed at screen_mouse_wbtest.mbt:681") } }
+  { let __mbt_aa_9275 = ix; let __mbt_aa_9276 = x; if !(__mbt_aa_9275 == __mbt_aa_9276) { panic("assert_eq failed at screen_mouse_wbtest.mbt:680") } }
+  { let __mbt_aa_9277 = iy; let __mbt_aa_9278 = y; if !(__mbt_aa_9277 == __mbt_aa_9278) { panic("assert_eq failed at screen_mouse_wbtest.mbt:681") } }
   mouse_done(r)
 }
 
@@ -677,14 +677,14 @@ test "a mouse's press on a drop row's 在访达中显示 over the picture is its
   let (x, y) = mbt_compat::opt_unwrap(r.labelled(tr("android-misc.screen.reveal")))
   let u = r.ui()
   let sh = u.shown(r.t.ctx())
-  { let __mbt_aa_9169 = x > u.stage_xy().0 + sh.x && x < u.stage_xy().0 + sh.x + sh.w && y > u.stage_xy().1 + sh.y && y < u.stage_xy().1 + sh.y + sh.h; let __mbt_aa_9170 : String = "\{mbt_compat::double_to_string(x)},\{mbt_compat::double_to_string(y)}"; if !(__mbt_aa_9169) { panic("assertion failed at screen_mouse_wbtest.mbt:696: " + __mbt_aa_9170) } }
+  { let __mbt_aa_9279 = x > u.stage_xy().0 + sh.x && x < u.stage_xy().0 + sh.x + sh.w && y > u.stage_xy().1 + sh.y && y < u.stage_xy().1 + sh.y + sh.h; let __mbt_aa_9280 : String = "\{mbt_compat::double_to_string(x)},\{mbt_compat::double_to_string(y)}"; if !(__mbt_aa_9279) { panic("assertion failed at screen_mouse_wbtest.mbt:696: " + __mbt_aa_9280) } }
   let before = mbt_compat::arr_filter(r.inputs(), fn(j) { settings::text(Some(j), "t") == "pointer" && kind_of_input(j) != "move" }).length()
   r.t.move_to(x, y)
   r.t.tap(x, y)
   r.t.draw()
   let after = mbt_compat::arr_filter(r.inputs(), fn(j) { settings::text(Some(j), "t") == "pointer" && kind_of_input(j) != "move" })
-  { let __mbt_aa_9171 = after.length(); let __mbt_aa_9172 = before; if !(__mbt_aa_9171 == __mbt_aa_9172) { panic("assert_eq failed at screen_mouse_wbtest.mbt:705") } }
-  { let __mbt_aa_9173 = mbt_compat::arr_filter(r.inputs(), fn(j) { settings::text(Some(j), "t") == "reveal" }).length(); let __mbt_aa_9174 = 1; if !(__mbt_aa_9173 == __mbt_aa_9174) { panic("assert_eq failed at screen_mouse_wbtest.mbt:706") } }
+  { let __mbt_aa_9281 = after.length(); let __mbt_aa_9282 = before; if !(__mbt_aa_9281 == __mbt_aa_9282) { panic("assert_eq failed at screen_mouse_wbtest.mbt:705") } }
+  { let __mbt_aa_9283 = mbt_compat::arr_filter(r.inputs(), fn(j) { settings::text(Some(j), "t") == "reveal" }).length(); let __mbt_aa_9284 = 1; if !(__mbt_aa_9283 == __mbt_aa_9284) { panic("assert_eq failed at screen_mouse_wbtest.mbt:706") } }
   r.t.run_for(sf::toast_ms)
   mouse_done(r)
 }
@@ -696,13 +696,13 @@ test "in a chat's side panel with keyboard and mouse: one compact toolbar row (n
   b.t.run_for(sf::later_ms)
   b.state("live", more=({ let __mbt_pairs_716_24 : Array[(String, mbt_compat::MbtJson)] = [("openUrl", mbt_compat::MbtJson::True), ("address", mbt_compat::MbtJson::String("https://console.anthropic.com/login"))]; mbt_compat::ordered_map_from_array(__mbt_pairs_716_24) }))
   b.t.draw()
-  { let __mbt_aa_9175 = b.labelled(tr("common.back")) is Option::None; if !(__mbt_aa_9175) { panic("assertion failed at screen_mouse_wbtest.mbt:718: expected true") } }
-  { let __mbt_aa_9176 = b.t.find("still.fail — Chrome") is Option::None; if !(__mbt_aa_9176) { panic("assertion failed at screen_mouse_wbtest.mbt:719: expected true") } }
-  { let __mbt_aa_9177 = b.labelled(tr("web-pages.screen.back")) is Some(_); if !(__mbt_aa_9177) { panic("assertion failed at screen_mouse_wbtest.mbt:720: expected true") } }
-  { let __mbt_aa_9178 = b.labelled(tr("web-pages.screen.panel")) is Some(_); if !(__mbt_aa_9178) { panic("assertion failed at screen_mouse_wbtest.mbt:721: expected true") } }
-  { let __mbt_aa_9179 = b.ui().stage_xy().1; let __mbt_aa_9180 = 48.0; if !(__mbt_aa_9179 == __mbt_aa_9180) { panic("assert_eq failed at screen_mouse_wbtest.mbt:722") } }
-  { let __mbt_aa_9181 = b.t.squeeze_faults(); if !(__mbt_aa_9181 == []) { panic("assert_eq failed at screen_mouse_wbtest.mbt:723") } }
-  { let __mbt_aa_9182 = b.t.audit(); if !(__mbt_aa_9182 == []) { panic("assert_eq failed at screen_mouse_wbtest.mbt:724") } }
+  { let __mbt_aa_9285 = b.labelled(tr("common.back")) is Option::None; if !(__mbt_aa_9285) { panic("assertion failed at screen_mouse_wbtest.mbt:718: expected true") } }
+  { let __mbt_aa_9286 = b.t.find("still.fail — Chrome") is Option::None; if !(__mbt_aa_9286) { panic("assertion failed at screen_mouse_wbtest.mbt:719: expected true") } }
+  { let __mbt_aa_9287 = b.labelled(tr("web-pages.screen.back")) is Some(_); if !(__mbt_aa_9287) { panic("assertion failed at screen_mouse_wbtest.mbt:720: expected true") } }
+  { let __mbt_aa_9288 = b.labelled(tr("web-pages.screen.panel")) is Some(_); if !(__mbt_aa_9288) { panic("assertion failed at screen_mouse_wbtest.mbt:721: expected true") } }
+  { let __mbt_aa_9289 = b.ui().stage_xy().1; let __mbt_aa_9290 = 48.0; if !(__mbt_aa_9289 == __mbt_aa_9290) { panic("assert_eq failed at screen_mouse_wbtest.mbt:722") } }
+  { let __mbt_aa_9291 = b.t.squeeze_faults(); if !(__mbt_aa_9291 == []) { panic("assert_eq failed at screen_mouse_wbtest.mbt:723") } }
+  { let __mbt_aa_9292 = b.t.audit(); if !(__mbt_aa_9292 == []) { panic("assert_eq failed at screen_mouse_wbtest.mbt:724") } }
   mouse_done(b)
 
   // desktop screen in side panel: status line + 组合键 + 控制中心 in one 48px row
@@ -710,14 +710,14 @@ test "in a chat's side panel with keyboard and mouse: one compact toolbar row (n
   d.t.run_for(sf::later_ms)
   d.state("live", more=({ let __mbt_pairs_730_24 : Array[(String, mbt_compat::MbtJson)] = [("kind", mbt_compat::MbtJson::String("desktop")), ("title", mbt_compat::MbtJson::String("桌面"))]; mbt_compat::ordered_map_from_array(__mbt_pairs_730_24) }))
   d.t.draw()
-  { let __mbt_aa_9183 = d.labelled(tr("common.back")) is Option::None; if !(__mbt_aa_9183) { panic("assertion failed at screen_mouse_wbtest.mbt:732: expected true") } }
-  { let __mbt_aa_9184 = d.t.find("桌面") is Option::None; if !(__mbt_aa_9184) { panic("assertion failed at screen_mouse_wbtest.mbt:733: expected true") } }
-  { let __mbt_aa_9185 = d.t.find("控制 · 李雷也在看") is Some(_); if !(__mbt_aa_9185) { panic("assertion failed at screen_mouse_wbtest.mbt:734: expected true") } }
-  { let __mbt_aa_9186 = d.labelled(tr("web-pages.screen.combos")) is Some(_); if !(__mbt_aa_9186) { panic("assertion failed at screen_mouse_wbtest.mbt:735: expected true") } }
-  { let __mbt_aa_9187 = d.labelled(tr("web-pages.screen.panel")) is Some(_); if !(__mbt_aa_9187) { panic("assertion failed at screen_mouse_wbtest.mbt:736: expected true") } }
-  { let __mbt_aa_9188 = d.ui().stage_xy().1; let __mbt_aa_9189 = 48.0; if !(__mbt_aa_9188 == __mbt_aa_9189) { panic("assert_eq failed at screen_mouse_wbtest.mbt:737") } }
-  { let __mbt_aa_9190 = d.t.squeeze_faults(); if !(__mbt_aa_9190 == []) { panic("assert_eq failed at screen_mouse_wbtest.mbt:738") } }
-  { let __mbt_aa_9191 = d.t.audit(); if !(__mbt_aa_9191 == []) { panic("assert_eq failed at screen_mouse_wbtest.mbt:739") } }
+  { let __mbt_aa_9293 = d.labelled(tr("common.back")) is Option::None; if !(__mbt_aa_9293) { panic("assertion failed at screen_mouse_wbtest.mbt:732: expected true") } }
+  { let __mbt_aa_9294 = d.t.find("桌面") is Option::None; if !(__mbt_aa_9294) { panic("assertion failed at screen_mouse_wbtest.mbt:733: expected true") } }
+  { let __mbt_aa_9295 = d.t.find("控制 · 李雷也在看") is Some(_); if !(__mbt_aa_9295) { panic("assertion failed at screen_mouse_wbtest.mbt:734: expected true") } }
+  { let __mbt_aa_9296 = d.labelled(tr("web-pages.screen.combos")) is Some(_); if !(__mbt_aa_9296) { panic("assertion failed at screen_mouse_wbtest.mbt:735: expected true") } }
+  { let __mbt_aa_9297 = d.labelled(tr("web-pages.screen.panel")) is Some(_); if !(__mbt_aa_9297) { panic("assertion failed at screen_mouse_wbtest.mbt:736: expected true") } }
+  { let __mbt_aa_9298 = d.ui().stage_xy().1; let __mbt_aa_9299 = 48.0; if !(__mbt_aa_9298 == __mbt_aa_9299) { panic("assert_eq failed at screen_mouse_wbtest.mbt:737") } }
+  { let __mbt_aa_9300 = d.t.squeeze_faults(); if !(__mbt_aa_9300 == []) { panic("assert_eq failed at screen_mouse_wbtest.mbt:738") } }
+  { let __mbt_aa_9301 = d.t.audit(); if !(__mbt_aa_9301 == []) { panic("assert_eq failed at screen_mouse_wbtest.mbt:739") } }
   mouse_done(d)
 }
 
@@ -726,37 +726,37 @@ test "a window of its own driven: the keyboard the screen's at once, no press on
   let r = mouse_rig()
   r.live(others=[])
   // what a voice input types (豆包, Typeless, the system's dictation) lands there straight away
-  { let __mbt_aa_9192 = r.t.key_catching(); if !(__mbt_aa_9192) { panic("assertion failed at screen_mouse_wbtest.mbt:748: expected true") } }
+  { let __mbt_aa_9302 = r.t.key_catching(); if !(__mbt_aa_9302) { panic("assertion failed at screen_mouse_wbtest.mbt:748: expected true") } }
   let from = r.inputs().length()
   r.t.type_text("语音输入测试")
-  let typed = ({ let __mbt_sl_9193 = r.inputs(); mbt_compat::array_slice_clamp(__mbt_sl_9193, from, __mbt_sl_9193.length()) })
-  { let __mbt_aa_9194 = typed.length(); let __mbt_aa_9195 = 1; if !(__mbt_aa_9194 == __mbt_aa_9195) { panic("assert_eq failed at screen_mouse_wbtest.mbt:752") } }
-  { let __mbt_aa_9196 = settings::text(Some(typed[0]), "t"); let __mbt_aa_9197 = "text"; if !(__mbt_aa_9196 == __mbt_aa_9197) { panic("assert_eq failed at screen_mouse_wbtest.mbt:753") } }
-  { let __mbt_aa_9198 = settings::text(Some(typed[0]), "text"); let __mbt_aa_9199 = "语音输入测试"; if !(__mbt_aa_9198 == __mbt_aa_9199) { panic("assert_eq failed at screen_mouse_wbtest.mbt:754") } }
+  let typed = ({ let __mbt_sl_9303 = r.inputs(); mbt_compat::array_slice_clamp(__mbt_sl_9303, from, __mbt_sl_9303.length()) })
+  { let __mbt_aa_9304 = typed.length(); let __mbt_aa_9305 = 1; if !(__mbt_aa_9304 == __mbt_aa_9305) { panic("assert_eq failed at screen_mouse_wbtest.mbt:752") } }
+  { let __mbt_aa_9306 = settings::text(Some(typed[0]), "t"); let __mbt_aa_9307 = "text"; if !(__mbt_aa_9306 == __mbt_aa_9307) { panic("assert_eq failed at screen_mouse_wbtest.mbt:753") } }
+  { let __mbt_aa_9308 = settings::text(Some(typed[0]), "text"); let __mbt_aa_9309 = "语音输入测试"; if !(__mbt_aa_9308 == __mbt_aa_9309) { panic("assert_eq failed at screen_mouse_wbtest.mbt:754") } }
   mouse_done(r)
   // only looking: nothing taken
   let r = mouse_rig()
   r.state("live", control=false, others=[])
-  { let __mbt_aa_9200 = r.t.key_catching(); if __mbt_aa_9200 { panic("assertion failed at screen_mouse_wbtest.mbt:759: expected false") } }
+  { let __mbt_aa_9310 = r.t.key_catching(); if __mbt_aa_9310 { panic("assertion failed at screen_mouse_wbtest.mbt:759: expected false") } }
   mouse_done(r)
   // a tab beside a chat: the chat's field keeps the keys
   let r = screen_rig(w=373.0, h=756.0, platform=0, in_tab=true)
   r.t.run_for(sf::later_ms)
   r.live(others=[])
-  { let __mbt_aa_9201 = r.t.key_catching(); if __mbt_aa_9201 { panic("assertion failed at screen_mouse_wbtest.mbt:765: expected false") } }
+  { let __mbt_aa_9311 = r.t.key_catching(); if __mbt_aa_9311 { panic("assertion failed at screen_mouse_wbtest.mbt:765: expected false") } }
   mouse_done(r)
   // 远程's workbench pane (in_tab with tab_pads, no chat field beside it): takes the keyboard at once so ⌘V works
   let r = screen_rig(w=1024.0, h=756.0, platform=0, in_tab=true, tab_pads=true)
   r.t.run_for(sf::later_ms)
   r.live(others=[], clipboard=["text"])
-  { let __mbt_aa_9202 = r.t.key_catching(); if !(__mbt_aa_9202) { panic("assertion failed at screen_mouse_wbtest.mbt:771: expected true") } }
+  { let __mbt_aa_9312 = r.t.key_catching(); if !(__mbt_aa_9312) { panic("assertion failed at screen_mouse_wbtest.mbt:771: expected true") } }
   r.t.clipboard_gives("lock-pass")
   r.t.key(ui::key_of_char('v'), mods=ui::mod_cmd)
   r.t.draw()
   let asked = r.told("screen.clipboard")
-  { let __mbt_aa_9203 = asked.length(); let __mbt_aa_9204 = 1; if !(__mbt_aa_9203 == __mbt_aa_9204) { panic("assert_eq failed at screen_mouse_wbtest.mbt:776") } }
-  { let __mbt_aa_9205 = settings::text(Some(asked[0]), "text"); let __mbt_aa_9206 = "lock-pass"; if !(__mbt_aa_9205 == __mbt_aa_9206) { panic("assert_eq failed at screen_mouse_wbtest.mbt:777") } }
-  { let __mbt_aa_9207 = settings::field(Some(asked[0]), "paste"); let __mbt_aa_9208 = Some(mbt_compat::MbtJson::True); if !(__mbt_aa_9207 == __mbt_aa_9208) { panic("assert_eq failed at screen_mouse_wbtest.mbt:778") } }
+  { let __mbt_aa_9313 = asked.length(); let __mbt_aa_9314 = 1; if !(__mbt_aa_9313 == __mbt_aa_9314) { panic("assert_eq failed at screen_mouse_wbtest.mbt:776") } }
+  { let __mbt_aa_9315 = settings::text(Some(asked[0]), "text"); let __mbt_aa_9316 = "lock-pass"; if !(__mbt_aa_9315 == __mbt_aa_9316) { panic("assert_eq failed at screen_mouse_wbtest.mbt:777") } }
+  { let __mbt_aa_9317 = settings::field(Some(asked[0]), "paste"); let __mbt_aa_9318 = Some(mbt_compat::MbtJson::True); if !(__mbt_aa_9317 == __mbt_aa_9318) { panic("assert_eq failed at screen_mouse_wbtest.mbt:778") } }
   mouse_done(r)
 }
 
@@ -785,39 +785,39 @@ test "⌘V on a screen that carries no clipboard: this device's text typed there
   let r = mouse_rig()
   // a tab of the station's browser: no clipboard of its own
   r.live(others=[])
-  { let __mbt_aa_9209 = r.sess().pastes(); if __mbt_aa_9209 { panic("assertion failed at screen_mouse_wbtest.mbt:807: expected false") } }
+  { let __mbt_aa_9319 = r.sess().pastes(); if __mbt_aa_9319 { panic("assertion failed at screen_mouse_wbtest.mbt:807: expected false") } }
   r.t.clipboard_gives("从语音输入粘贴")
   let from = r.inputs().length()
   r.t.key(ui::key_of_char('v'), mods=ui::mod_cmd)
   r.t.draw()
-  { let __mbt_aa_9210 = r.told("screen.clipboard").length(); let __mbt_aa_9211 = 0; if !(__mbt_aa_9210 == __mbt_aa_9211) { panic("assert_eq failed at screen_mouse_wbtest.mbt:812") } }
-  let typed = ({ let __mbt_sl_9212 = r.inputs(); mbt_compat::array_slice_clamp(__mbt_sl_9212, from, __mbt_sl_9212.length()) })
-  { let __mbt_aa_9213 = typed.length(); let __mbt_aa_9214 = 1; if !(__mbt_aa_9213 == __mbt_aa_9214) { panic("assert_eq failed at screen_mouse_wbtest.mbt:814") } }
-  { let __mbt_aa_9215 = settings::text(Some(typed[0]), "t"); let __mbt_aa_9216 = "text"; if !(__mbt_aa_9215 == __mbt_aa_9216) { panic("assert_eq failed at screen_mouse_wbtest.mbt:815") } }
-  { let __mbt_aa_9217 = settings::text(Some(typed[0]), "text"); let __mbt_aa_9218 = "从语音输入粘贴"; if !(__mbt_aa_9217 == __mbt_aa_9218) { panic("assert_eq failed at screen_mouse_wbtest.mbt:816") } }
+  { let __mbt_aa_9320 = r.told("screen.clipboard").length(); let __mbt_aa_9321 = 0; if !(__mbt_aa_9320 == __mbt_aa_9321) { panic("assert_eq failed at screen_mouse_wbtest.mbt:812") } }
+  let typed = ({ let __mbt_sl_9322 = r.inputs(); mbt_compat::array_slice_clamp(__mbt_sl_9322, from, __mbt_sl_9322.length()) })
+  { let __mbt_aa_9323 = typed.length(); let __mbt_aa_9324 = 1; if !(__mbt_aa_9323 == __mbt_aa_9324) { panic("assert_eq failed at screen_mouse_wbtest.mbt:814") } }
+  { let __mbt_aa_9325 = settings::text(Some(typed[0]), "t"); let __mbt_aa_9326 = "text"; if !(__mbt_aa_9325 == __mbt_aa_9326) { panic("assert_eq failed at screen_mouse_wbtest.mbt:815") } }
+  { let __mbt_aa_9327 = settings::text(Some(typed[0]), "text"); let __mbt_aa_9328 = "从语音输入粘贴"; if !(__mbt_aa_9327 == __mbt_aa_9328) { panic("assert_eq failed at screen_mouse_wbtest.mbt:816") } }
   // nothing on this device's clipboard (copied on the screen itself): ⌘V goes there, down and up
   r.t.clipboard_gives("")
   let from = r.inputs().length()
   r.t.key(ui::key_of_char('v'), mods=ui::mod_cmd)
   r.t.draw()
-  let keys = ({ let __mbt_sl_9219 = r.inputs(); mbt_compat::array_slice_clamp(__mbt_sl_9219, from, __mbt_sl_9219.length()) })
-  { let __mbt_aa_9220 = mbt_compat::arr_map(keys, fn(k) { settings::text(Some(k), "code") }); let __mbt_aa_9221 = ["KeyV", "KeyV"]; if !(__mbt_aa_9220 == __mbt_aa_9221) { panic("assert_eq failed at screen_mouse_wbtest.mbt:823") } }
-  { let __mbt_aa_9222 = mbt_compat::arr_map(keys, fn(k) { settings::text(Some(k), "kind") }); let __mbt_aa_9223 = ["down", "up"]; if !(__mbt_aa_9222 == __mbt_aa_9223) { panic("assert_eq failed at screen_mouse_wbtest.mbt:824") } }
-  { let __mbt_aa_9224 = mbt_compat::arr_map(keys, fn(k) { settings::number(Some(k), "mods") }); let __mbt_aa_9225 = [4.0, 4.0]; if !(__mbt_aa_9224 == __mbt_aa_9225) { panic("assert_eq failed at screen_mouse_wbtest.mbt:825") } }
+  let keys = ({ let __mbt_sl_9329 = r.inputs(); mbt_compat::array_slice_clamp(__mbt_sl_9329, from, __mbt_sl_9329.length()) })
+  { let __mbt_aa_9330 = mbt_compat::arr_map(keys, fn(k) { settings::text(Some(k), "code") }); let __mbt_aa_9331 = ["KeyV", "KeyV"]; if !(__mbt_aa_9330 == __mbt_aa_9331) { panic("assert_eq failed at screen_mouse_wbtest.mbt:823") } }
+  { let __mbt_aa_9332 = mbt_compat::arr_map(keys, fn(k) { settings::text(Some(k), "kind") }); let __mbt_aa_9333 = ["down", "up"]; if !(__mbt_aa_9332 == __mbt_aa_9333) { panic("assert_eq failed at screen_mouse_wbtest.mbt:824") } }
+  { let __mbt_aa_9334 = mbt_compat::arr_map(keys, fn(k) { settings::number(Some(k), "mods") }); let __mbt_aa_9335 = [4.0, 4.0]; if !(__mbt_aa_9334 == __mbt_aa_9335) { panic("assert_eq failed at screen_mouse_wbtest.mbt:825") } }
   // ⌘ let go of before V: V's going up taken with its going down, nothing of it sent alone
   r.t.clipboard_gives("again")
   let from = r.inputs().length()
   r.key_in(true, "v", "KeyV", mod_meta)
   r.key_in(false, "v", "KeyV", 0)
-  let after = ({ let __mbt_sl_9226 = r.inputs(); mbt_compat::array_slice_clamp(__mbt_sl_9226, from, __mbt_sl_9226.length()) })
-  { let __mbt_aa_9227 = after.length(); let __mbt_aa_9228 = 1; if !(__mbt_aa_9227 == __mbt_aa_9228) { panic("assert_eq failed at screen_mouse_wbtest.mbt:832") } }
-  { let __mbt_aa_9229 = settings::text(Some(after[0]), "t"); let __mbt_aa_9230 = "text"; if !(__mbt_aa_9229 == __mbt_aa_9230) { panic("assert_eq failed at screen_mouse_wbtest.mbt:833") } }
-  { let __mbt_aa_9231 = settings::text(Some(after[0]), "text"); let __mbt_aa_9232 = "again"; if !(__mbt_aa_9231 == __mbt_aa_9232) { panic("assert_eq failed at screen_mouse_wbtest.mbt:834") } }
+  let after = ({ let __mbt_sl_9336 = r.inputs(); mbt_compat::array_slice_clamp(__mbt_sl_9336, from, __mbt_sl_9336.length()) })
+  { let __mbt_aa_9337 = after.length(); let __mbt_aa_9338 = 1; if !(__mbt_aa_9337 == __mbt_aa_9338) { panic("assert_eq failed at screen_mouse_wbtest.mbt:832") } }
+  { let __mbt_aa_9339 = settings::text(Some(after[0]), "t"); let __mbt_aa_9340 = "text"; if !(__mbt_aa_9339 == __mbt_aa_9340) { panic("assert_eq failed at screen_mouse_wbtest.mbt:833") } }
+  { let __mbt_aa_9341 = settings::text(Some(after[0]), "text"); let __mbt_aa_9342 = "again"; if !(__mbt_aa_9341 == __mbt_aa_9342) { panic("assert_eq failed at screen_mouse_wbtest.mbt:834") } }
   // a V of its own afterwards goes as it is
   let from = r.inputs().length()
   r.key_in(true, "v", "KeyV", 0)
   r.key_in(false, "v", "KeyV", 0)
-  { let __mbt_aa_9234 = mbt_compat::arr_map(({ let __mbt_sl_9233 = r.inputs(); mbt_compat::array_slice_clamp(__mbt_sl_9233, from, __mbt_sl_9233.length()) }), fn(k) { settings::text(Some(k), "kind") }); let __mbt_aa_9235 = ["down", "up"]; if !(__mbt_aa_9234 == __mbt_aa_9235) { panic("assert_eq failed at screen_mouse_wbtest.mbt:839") } }
+  { let __mbt_aa_9344 = mbt_compat::arr_map(({ let __mbt_sl_9343 = r.inputs(); mbt_compat::array_slice_clamp(__mbt_sl_9343, from, __mbt_sl_9343.length()) }), fn(k) { settings::text(Some(k), "kind") }); let __mbt_aa_9345 = ["down", "up"]; if !(__mbt_aa_9344 == __mbt_aa_9345) { panic("assert_eq failed at screen_mouse_wbtest.mbt:839") } }
   mouse_done(r)
 }
 
@@ -828,20 +828,20 @@ test "two pastes one on the other (two sentences of a voice input): the second a
   // both asked before this device's clipboard answers the first
   r.t.key(ui::key_of_char('v'), mods=ui::mod_cmd)
   r.t.key(ui::key_of_char('v'), mods=ui::mod_cmd)
-  { let __mbt_aa_9236 = r.t.clipboard_reads(); let __mbt_aa_9237 = 1; if !(__mbt_aa_9236 == __mbt_aa_9237) { panic("assert_eq failed at screen_mouse_wbtest.mbt:850") } }
+  { let __mbt_aa_9346 = r.t.clipboard_reads(); let __mbt_aa_9347 = 1; if !(__mbt_aa_9346 == __mbt_aa_9347) { panic("assert_eq failed at screen_mouse_wbtest.mbt:850") } }
   // (the host's answer taken at the next frame, the paste told as it is read)
   r.t.clipboard_gives("第一句")
   r.t.draw()
   r.t.draw()
-  { let __mbt_aa_9238 = mbt_compat::arr_map(r.told("screen.clipboard"), fn(p) { settings::text(Some(p), "text") }); let __mbt_aa_9239 = ["第一句"]; if !(__mbt_aa_9238 == __mbt_aa_9239) { panic("assert_eq failed at screen_mouse_wbtest.mbt:855") } }
+  { let __mbt_aa_9348 = mbt_compat::arr_map(r.told("screen.clipboard"), fn(p) { settings::text(Some(p), "text") }); let __mbt_aa_9349 = ["第一句"]; if !(__mbt_aa_9348 == __mbt_aa_9349) { panic("assert_eq failed at screen_mouse_wbtest.mbt:855") } }
   // the second read as the first was done
-  { let __mbt_aa_9240 = r.t.clipboard_reads(); let __mbt_aa_9241 = 2; if !(__mbt_aa_9240 == __mbt_aa_9241) { panic("assert_eq failed at screen_mouse_wbtest.mbt:857") } }
+  { let __mbt_aa_9350 = r.t.clipboard_reads(); let __mbt_aa_9351 = 2; if !(__mbt_aa_9350 == __mbt_aa_9351) { panic("assert_eq failed at screen_mouse_wbtest.mbt:857") } }
   // (the host's answer taken at the next frame, the paste told as it is read)
   r.t.clipboard_gives("第二句")
   r.t.draw()
   r.t.draw()
-  { let __mbt_aa_9242 = mbt_compat::arr_map(r.told("screen.clipboard"), fn(p) { settings::text(Some(p), "text") }); let __mbt_aa_9243 = ["第一句", "第二句"]; if !(__mbt_aa_9242 == __mbt_aa_9243) { panic("assert_eq failed at screen_mouse_wbtest.mbt:862") } }
-  { let __mbt_aa_9244 = r.sess().pasting.untracked(); if __mbt_aa_9244 { panic("assertion failed at screen_mouse_wbtest.mbt:863: expected false") } }
+  { let __mbt_aa_9352 = mbt_compat::arr_map(r.told("screen.clipboard"), fn(p) { settings::text(Some(p), "text") }); let __mbt_aa_9353 = ["第一句", "第二句"]; if !(__mbt_aa_9352 == __mbt_aa_9353) { panic("assert_eq failed at screen_mouse_wbtest.mbt:862") } }
+  { let __mbt_aa_9354 = r.sess().pasting.untracked(); if __mbt_aa_9354 { panic("assertion failed at screen_mouse_wbtest.mbt:863: expected false") } }
   mouse_done(r)
 }
 
@@ -855,7 +855,7 @@ test "the station's diagonal resize pointers are this device's own over the pict
     r.state("live", others=[], more=({ let __mbt_pairs_874_37 : Array[(String, mbt_compat::MbtJson)] = [("cursor", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("x", mbt_compat::MbtJson::Number(Double::from_bits(0x3FE0000000000000UL.reinterpret_as_int64()), Option::None)), ("y", mbt_compat::MbtJson::Number(Double::from_bits(0x3FE0000000000000UL.reinterpret_as_int64()), Option::None)), ("shape", mbt_compat::MbtJson::String(shape))])))]; mbt_compat::ordered_map_from_array(__mbt_pairs_874_37) }))
     r.t.move_to(mx, my)
     r.t.draw()
-    { let __mbt_aa_9245 = r.t.cursor(); let __mbt_aa_9246 = cursor; let __mbt_aa_9247 : String = shape; if !(__mbt_aa_9245 == __mbt_aa_9246) { panic("assert_eq failed at screen_mouse_wbtest.mbt:877" + ": " + __mbt_aa_9247) } }
+    { let __mbt_aa_9355 = r.t.cursor(); let __mbt_aa_9356 = cursor; let __mbt_aa_9357 : String = shape; if !(__mbt_aa_9355 == __mbt_aa_9356) { panic("assert_eq failed at screen_mouse_wbtest.mbt:877" + ": " + __mbt_aa_9357) } }
   }
   mouse_done(r)
 }

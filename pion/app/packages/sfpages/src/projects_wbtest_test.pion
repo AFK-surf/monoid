@@ -32,12 +32,12 @@ fn proj_test_source(read : (String, mbt_compat::OrderedMap[String, mbt_compat::M
   let call = match call { Some(__mbt_v) => __mbt_v, None => fn(_, _, done) { done(Ok(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_new()))) } }
 
   let base = sffixture::fixture("home")
-  { let __mbt_su_b_7854 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
+  { let __mbt_su_b_7964 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
     match read(name, params) {
       Some(v) => sfbase::Topic::{ value: Some(v), error: Option::None, version: 1 }
       Option::None => sfbase::Topic::{ value: Option::None, error: Option::None, version: 0 }
     }
-  }, topic_key: __mbt_su_b_7854.topic_key, topic_keyed: __mbt_su_b_7854.topic_keyed, topic_scope: __mbt_su_b_7854.topic_scope, topic_alive: __mbt_su_b_7854.topic_alive, topic_lease_own: __mbt_su_b_7854.topic_lease_own, waits: __mbt_su_b_7854.waits, generation: __mbt_su_b_7854.generation, call: call, call_bytes: __mbt_su_b_7854.call_bytes, read_bytes: __mbt_su_b_7854.read_bytes, read_going: __mbt_su_b_7854.read_going, stream: __mbt_su_b_7854.stream, cancel: __mbt_su_b_7854.cancel, sign_in: __mbt_su_b_7854.sign_in, signing_in: __mbt_su_b_7854.signing_in, sign_in_step: __mbt_su_b_7854.sign_in_step, picture: __mbt_su_b_7854.picture, picture_waits: __mbt_su_b_7854.picture_waits, fatal: __mbt_su_b_7854.fatal, file: __mbt_su_b_7854.file, poster: __mbt_su_b_7854.poster, draft_picture: __mbt_su_b_7854.draft_picture, images: __mbt_su_b_7854.images, now: __mbt_su_b_7854.now, leave: __mbt_su_b_7854.leave, release: __mbt_su_b_7854.release, refresh: __mbt_su_b_7854.refresh, read_only: __mbt_su_b_7854.read_only, reads_ahead: __mbt_su_b_7854.reads_ahead, asks_devices: __mbt_su_b_7854.asks_devices, asks_outline: __mbt_su_b_7854.asks_outline, switches_ahead: __mbt_su_b_7854.switches_ahead, asks_station_updates: __mbt_su_b_7854.asks_station_updates, asks_station_move: __mbt_su_b_7854.asks_station_move, asks_station_workspaces: __mbt_su_b_7854.asks_station_workspaces, asks_terminals: __mbt_su_b_7854.asks_terminals, asks_agent_rates: __mbt_su_b_7854.asks_agent_rates, swr_views: __mbt_su_b_7854.swr_views, gates_opens: __mbt_su_b_7854.gates_opens } }
+  }, topic_key: __mbt_su_b_7964.topic_key, topic_keyed: __mbt_su_b_7964.topic_keyed, topic_scope: __mbt_su_b_7964.topic_scope, topic_alive: __mbt_su_b_7964.topic_alive, topic_lease_own: __mbt_su_b_7964.topic_lease_own, waits: __mbt_su_b_7964.waits, generation: __mbt_su_b_7964.generation, call: call, call_bytes: __mbt_su_b_7964.call_bytes, read_bytes: __mbt_su_b_7964.read_bytes, read_going: __mbt_su_b_7964.read_going, stream: __mbt_su_b_7964.stream, cancel: __mbt_su_b_7964.cancel, sign_in: __mbt_su_b_7964.sign_in, signing_in: __mbt_su_b_7964.signing_in, sign_in_step: __mbt_su_b_7964.sign_in_step, picture: __mbt_su_b_7964.picture, picture_waits: __mbt_su_b_7964.picture_waits, fatal: __mbt_su_b_7964.fatal, file: __mbt_su_b_7964.file, poster: __mbt_su_b_7964.poster, draft_picture: __mbt_su_b_7964.draft_picture, images: __mbt_su_b_7964.images, now: __mbt_su_b_7964.now, leave: __mbt_su_b_7964.leave, release: __mbt_su_b_7964.release, refresh: __mbt_su_b_7964.refresh, read_only: __mbt_su_b_7964.read_only, reads_ahead: __mbt_su_b_7964.reads_ahead, asks_devices: __mbt_su_b_7964.asks_devices, asks_outline: __mbt_su_b_7964.asks_outline, switches_ahead: __mbt_su_b_7964.switches_ahead, asks_station_updates: __mbt_su_b_7964.asks_station_updates, asks_station_move: __mbt_su_b_7964.asks_station_move, asks_station_workspaces: __mbt_su_b_7964.asks_station_workspaces, asks_terminals: __mbt_su_b_7964.asks_terminals, asks_agent_rates: __mbt_su_b_7964.asks_agent_rates, swr_views: __mbt_su_b_7964.swr_views, gates_opens: __mbt_su_b_7964.gates_opens } }
 }
 
 ///|
@@ -45,48 +45,48 @@ test "grouped chats decode, collision-free '已固定' project key, and held_ord
   sfbase::projects_reset()
   let raw : mbt_compat::MbtJson = mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("stations", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("station", mbt_compat::MbtJson::String("ws/s1")), ("state", mbt_compat::MbtJson::String("online"))]))])), ("leading", mbt_compat::MbtJson::String("agents")), ("projects", mbt_compat::MbtJson::True), ("projectsWritable", mbt_compat::MbtJson::True), ("days", mbt_compat::MbtJson::Array([])), ("groups", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("key", mbt_compat::MbtJson::String("pinned")), ("kind", mbt_compat::MbtJson::String("pinned")), ("label", mbt_compat::MbtJson::String("已固定")), ("chatCount", mbt_compat::MbtJson::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("runningCount", mbt_compat::MbtJson::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("askingCount", mbt_compat::MbtJson::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None)), ("unreadCount", mbt_compat::MbtJson::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None)), ("items", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::String("c-pin")), ("session", mbt_compat::MbtJson::String("c-pin")), ("title", mbt_compat::MbtJson::String("Pinned chat")), ("station", mbt_compat::MbtJson::String("ws/s1")), ("stationName", mbt_compat::MbtJson::String("S1")), ("pinned", mbt_compat::MbtJson::True), ("project", mbt_compat::MbtJson::String("monoid")), ("projectLocked", mbt_compat::MbtJson::True), ("tags", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("ios")]))]))]))])), mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("key", mbt_compat::MbtJson::String("project:已固定")), ("kind", mbt_compat::MbtJson::String("project")), ("label", mbt_compat::MbtJson::String("已固定")), ("project", mbt_compat::MbtJson::String("已固定")), ("chatCount", mbt_compat::MbtJson::Number(Double::from_bits(0x4014000000000000UL.reinterpret_as_int64()), Option::None)), ("runningCount", mbt_compat::MbtJson::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None)), ("alertCount", mbt_compat::MbtJson::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("askingCount", mbt_compat::MbtJson::Number(Double::from_bits(0x4000000000000000UL.reinterpret_as_int64()), Option::None)), ("unreadCount", mbt_compat::MbtJson::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("items", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::String("c-proj")), ("session", mbt_compat::MbtJson::String("c-proj")), ("title", mbt_compat::MbtJson::String("Project literally named 已固定")), ("station", mbt_compat::MbtJson::String("ws/s1")), ("stationName", mbt_compat::MbtJson::String("S1")), ("project", mbt_compat::MbtJson::String("已固定")), ("tags", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("ui-review"), mbt_compat::MbtJson::String("board")]))]))]))])), mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("key", mbt_compat::MbtJson::String("unclassified")), ("kind", mbt_compat::MbtJson::String("unclassified")), ("label", mbt_compat::MbtJson::String("未归类")), ("chatCount", mbt_compat::MbtJson::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("runningCount", mbt_compat::MbtJson::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None)), ("alertCount", mbt_compat::MbtJson::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None)), ("askingCount", mbt_compat::MbtJson::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None)), ("unreadCount", mbt_compat::MbtJson::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None)), ("items", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::String("c-cross")), ("session", mbt_compat::MbtJson::String("c-cross")), ("title", mbt_compat::MbtJson::String("Unclassified chat")), ("station", mbt_compat::MbtJson::String("ws/s1")), ("stationName", mbt_compat::MbtJson::String("S1")), ("project", mbt_compat::MbtJson::String(""))]))]))]))]))]))
   let view = sfbase::chats_view_made(raw)
-  { let __mbt_aa_7855 = view.projects; if !(__mbt_aa_7855) { panic("assertion failed at projects_wbtest.mbt:106: expected true") } }
-  { let __mbt_aa_7856 = view.projects_writable; if !(__mbt_aa_7856) { panic("assertion failed at projects_wbtest.mbt:107: expected true") } }
-  { let __mbt_aa_7857 = view.grouped; if !(__mbt_aa_7857) { panic("assertion failed at projects_wbtest.mbt:108: expected true") } }
-  { let __mbt_aa_7858 = view.days.length(); let __mbt_aa_7859 = 3; if !(__mbt_aa_7858 == __mbt_aa_7859) { panic("assert_eq failed at projects_wbtest.mbt:109") } }
-  { let __mbt_aa_7860 = view.days[0].key; let __mbt_aa_7861 = "pinned"; if !(__mbt_aa_7860 == __mbt_aa_7861) { panic("assert_eq failed at projects_wbtest.mbt:110") } }
-  { let __mbt_aa_7862 = view.days[1].key; let __mbt_aa_7863 = "project:已固定"; if !(__mbt_aa_7862 == __mbt_aa_7863) { panic("assert_eq failed at projects_wbtest.mbt:111") } }
-  { let __mbt_aa_7864 = view.days[1].chat_count; let __mbt_aa_7865 = 5; if !(__mbt_aa_7864 == __mbt_aa_7865) { panic("assert_eq failed at projects_wbtest.mbt:112") } }
-  { let __mbt_aa_7866 = view.days[1].alert_count; let __mbt_aa_7867 = 1; if !(__mbt_aa_7866 == __mbt_aa_7867) { panic("assert_eq failed at projects_wbtest.mbt:113") } }
-  { let __mbt_aa_7868 = view.days[1].asking_count; let __mbt_aa_7869 = 2; if !(__mbt_aa_7868 == __mbt_aa_7869) { panic("assert_eq failed at projects_wbtest.mbt:114") } }
-  { let __mbt_aa_7870 = view.days[2].items[0].project; if !(__mbt_aa_7870 == Some("")) { panic("assert_eq failed at projects_wbtest.mbt:115") } }
+  { let __mbt_aa_7965 = view.projects; if !(__mbt_aa_7965) { panic("assertion failed at projects_wbtest.mbt:106: expected true") } }
+  { let __mbt_aa_7966 = view.projects_writable; if !(__mbt_aa_7966) { panic("assertion failed at projects_wbtest.mbt:107: expected true") } }
+  { let __mbt_aa_7967 = view.grouped; if !(__mbt_aa_7967) { panic("assertion failed at projects_wbtest.mbt:108: expected true") } }
+  { let __mbt_aa_7968 = view.days.length(); let __mbt_aa_7969 = 3; if !(__mbt_aa_7968 == __mbt_aa_7969) { panic("assert_eq failed at projects_wbtest.mbt:109") } }
+  { let __mbt_aa_7970 = view.days[0].key; let __mbt_aa_7971 = "pinned"; if !(__mbt_aa_7970 == __mbt_aa_7971) { panic("assert_eq failed at projects_wbtest.mbt:110") } }
+  { let __mbt_aa_7972 = view.days[1].key; let __mbt_aa_7973 = "project:已固定"; if !(__mbt_aa_7972 == __mbt_aa_7973) { panic("assert_eq failed at projects_wbtest.mbt:111") } }
+  { let __mbt_aa_7974 = view.days[1].chat_count; let __mbt_aa_7975 = 5; if !(__mbt_aa_7974 == __mbt_aa_7975) { panic("assert_eq failed at projects_wbtest.mbt:112") } }
+  { let __mbt_aa_7976 = view.days[1].alert_count; let __mbt_aa_7977 = 1; if !(__mbt_aa_7976 == __mbt_aa_7977) { panic("assert_eq failed at projects_wbtest.mbt:113") } }
+  { let __mbt_aa_7978 = view.days[1].asking_count; let __mbt_aa_7979 = 2; if !(__mbt_aa_7978 == __mbt_aa_7979) { panic("assert_eq failed at projects_wbtest.mbt:114") } }
+  { let __mbt_aa_7980 = view.days[2].items[0].project; if !(__mbt_aa_7980 == Some("")) { panic("assert_eq failed at projects_wbtest.mbt:115") } }
   let lines = day_keys(view.days)
-  { let __mbt_aa_7871 = lines.contains("h/pinned"); if !(__mbt_aa_7871) { panic("assertion failed at projects_wbtest.mbt:117: expected true") } }
-  { let __mbt_aa_7872 = lines.contains("h/project:已固定"); if !(__mbt_aa_7872) { panic("assertion failed at projects_wbtest.mbt:118: expected true") } }
-  { let __mbt_aa_7873 = lines.contains("h/unclassified"); if !(__mbt_aa_7873) { panic("assertion failed at projects_wbtest.mbt:119: expected true") } }
+  { let __mbt_aa_7981 = lines.contains("h/pinned"); if !(__mbt_aa_7981) { panic("assertion failed at projects_wbtest.mbt:117: expected true") } }
+  { let __mbt_aa_7982 = lines.contains("h/project:已固定"); if !(__mbt_aa_7982) { panic("assertion failed at projects_wbtest.mbt:118: expected true") } }
+  { let __mbt_aa_7983 = lines.contains("h/unclassified"); if !(__mbt_aa_7983) { panic("assertion failed at projects_wbtest.mbt:119: expected true") } }
   let held = sfbase::held_order("test-grp-key", view.days, true)
-  { let __mbt_aa_7874 = held.length(); let __mbt_aa_7875 = 3; if !(__mbt_aa_7874 == __mbt_aa_7875) { panic("assert_eq failed at projects_wbtest.mbt:121") } }
-  { let __mbt_aa_7876 = held[1].key; let __mbt_aa_7877 = "project:已固定"; if !(__mbt_aa_7876 == __mbt_aa_7877) { panic("assert_eq failed at projects_wbtest.mbt:122") } }
-  { let __mbt_aa_7878 = held[1].chat_count; let __mbt_aa_7879 = 5; if !(__mbt_aa_7878 == __mbt_aa_7879) { panic("assert_eq failed at projects_wbtest.mbt:123") } }
-  { let __mbt_aa_7880 = held[1].alert_count; let __mbt_aa_7881 = 1; if !(__mbt_aa_7880 == __mbt_aa_7881) { panic("assert_eq failed at projects_wbtest.mbt:124") } }
-  { let __mbt_aa_7882 = held[1].asking_count; let __mbt_aa_7883 = 2; if !(__mbt_aa_7882 == __mbt_aa_7883) { panic("assert_eq failed at projects_wbtest.mbt:125") } }
+  { let __mbt_aa_7984 = held.length(); let __mbt_aa_7985 = 3; if !(__mbt_aa_7984 == __mbt_aa_7985) { panic("assert_eq failed at projects_wbtest.mbt:121") } }
+  { let __mbt_aa_7986 = held[1].key; let __mbt_aa_7987 = "project:已固定"; if !(__mbt_aa_7986 == __mbt_aa_7987) { panic("assert_eq failed at projects_wbtest.mbt:122") } }
+  { let __mbt_aa_7988 = held[1].chat_count; let __mbt_aa_7989 = 5; if !(__mbt_aa_7988 == __mbt_aa_7989) { panic("assert_eq failed at projects_wbtest.mbt:123") } }
+  { let __mbt_aa_7990 = held[1].alert_count; let __mbt_aa_7991 = 1; if !(__mbt_aa_7990 == __mbt_aa_7991) { panic("assert_eq failed at projects_wbtest.mbt:124") } }
+  { let __mbt_aa_7992 = held[1].asking_count; let __mbt_aa_7993 = 2; if !(__mbt_aa_7992 == __mbt_aa_7993) { panic("assert_eq failed at projects_wbtest.mbt:125") } }
 }
 
 ///|
 test "client validation matches station rows.ts rules (80/48/3, trim, dedup, forbidden chars)" {
   sf::set_words(sfbase::fill)
-  { let __mbt_aa_7884 = sfbase::validate_project_name("   ") is Err(_); if !(__mbt_aa_7884) { panic("assertion failed at projects_wbtest.mbt:131: expected true") } }
-  { let __mbt_aa_7885 = sfbase::validate_project_name("a,b") is Err(_); if !(__mbt_aa_7885) { panic("assertion failed at projects_wbtest.mbt:132: expected true") } }
-  { let __mbt_aa_7886 = sfbase::validate_project_name("a\nb") is Err(_); if !(__mbt_aa_7886) { panic("assertion failed at projects_wbtest.mbt:133: expected true") } }
-  { let __mbt_aa_7887 = sfbase::validate_project_name("  monoid  "); if !(__mbt_aa_7887 == Ok("monoid")) { panic("assert_eq failed at projects_wbtest.mbt:134") } }
+  { let __mbt_aa_7994 = sfbase::validate_project_name("   ") is Err(_); if !(__mbt_aa_7994) { panic("assertion failed at projects_wbtest.mbt:131: expected true") } }
+  { let __mbt_aa_7995 = sfbase::validate_project_name("a,b") is Err(_); if !(__mbt_aa_7995) { panic("assertion failed at projects_wbtest.mbt:132: expected true") } }
+  { let __mbt_aa_7996 = sfbase::validate_project_name("a\nb") is Err(_); if !(__mbt_aa_7996) { panic("assertion failed at projects_wbtest.mbt:133: expected true") } }
+  { let __mbt_aa_7997 = sfbase::validate_project_name("  monoid  "); if !(__mbt_aa_7997 == Ok("monoid")) { panic("assert_eq failed at projects_wbtest.mbt:134") } }
   let ok80 = mbt_compat::str_repeat("a", 80)
   let bad81 = mbt_compat::str_repeat("a", 81)
-  { let __mbt_aa_7888 = sfbase::validate_project_name(ok80); let __mbt_aa_7889 = Ok(ok80); if !(__mbt_aa_7888 == __mbt_aa_7889) { panic("assert_eq failed at projects_wbtest.mbt:137") } }
-  { let __mbt_aa_7890 = sfbase::validate_project_name(bad81) is Err(_); if !(__mbt_aa_7890) { panic("assertion failed at projects_wbtest.mbt:138: expected true") } }
+  { let __mbt_aa_7998 = sfbase::validate_project_name(ok80); let __mbt_aa_7999 = Ok(ok80); if !(__mbt_aa_7998 == __mbt_aa_7999) { panic("assert_eq failed at projects_wbtest.mbt:137") } }
+  { let __mbt_aa_8000 = sfbase::validate_project_name(bad81) is Err(_); if !(__mbt_aa_8000) { panic("assertion failed at projects_wbtest.mbt:138: expected true") } }
 
   let ok48 = mbt_compat::str_repeat("t", 48)
   let bad49 = mbt_compat::str_repeat("t", 49)
-  { let __mbt_aa_7891 = sfbase::validate_tag_name(ok48); let __mbt_aa_7892 = Ok(ok48); if !(__mbt_aa_7891 == __mbt_aa_7892) { panic("assert_eq failed at projects_wbtest.mbt:142") } }
-  { let __mbt_aa_7893 = sfbase::validate_tag_name(bad49) is Err(_); if !(__mbt_aa_7893) { panic("assertion failed at projects_wbtest.mbt:143: expected true") } }
-  { let __mbt_aa_7894 = sfbase::validate_tag_name("bad,tag") is Err(_); if !(__mbt_aa_7894) { panic("assertion failed at projects_wbtest.mbt:144: expected true") } }
+  { let __mbt_aa_8001 = sfbase::validate_tag_name(ok48); let __mbt_aa_8002 = Ok(ok48); if !(__mbt_aa_8001 == __mbt_aa_8002) { panic("assert_eq failed at projects_wbtest.mbt:142") } }
+  { let __mbt_aa_8003 = sfbase::validate_tag_name(bad49) is Err(_); if !(__mbt_aa_8003) { panic("assertion failed at projects_wbtest.mbt:143: expected true") } }
+  { let __mbt_aa_8004 = sfbase::validate_tag_name("bad,tag") is Err(_); if !(__mbt_aa_8004) { panic("assertion failed at projects_wbtest.mbt:144: expected true") } }
 
-  { let __mbt_aa_7895 = sfbase::normalize_tags([" ios ", "ios", "", "ui-review", "board"]); if !(__mbt_aa_7895 == Ok(["ios", "ui-review", "board"])) { panic("assert_eq failed at projects_wbtest.mbt:146") } }
-  { let __mbt_aa_7896 = sfbase::normalize_tags(["a", "b", "c", "d"]) is Err(_); if !(__mbt_aa_7896) { panic("assertion failed at projects_wbtest.mbt:147: expected true") } }
+  { let __mbt_aa_8005 = sfbase::normalize_tags([" ios ", "ios", "", "ui-review", "board"]); if !(__mbt_aa_8005 == Ok(["ios", "ui-review", "board"])) { panic("assert_eq failed at projects_wbtest.mbt:146") } }
+  { let __mbt_aa_8006 = sfbase::normalize_tags(["a", "b", "c", "d"]) is Err(_); if !(__mbt_aa_8006) { panic("assertion failed at projects_wbtest.mbt:147: expected true") } }
 }
 
 ///|
@@ -117,15 +117,15 @@ test "cold-start 3-state gate waits for prefs + base all + grouped query before 
       Option::None => sfbase::TopicState::{ value: Option::None, error: Option::None, version: 0, waiting: true }
     }
   }
-  { let __mbt_aa_7897 = sfbase::list_opens(src, "ws1", ask); if __mbt_aa_7897 { panic("assertion failed at projects_wbtest.mbt:178: expected false") } }
+  { let __mbt_aa_8007 = sfbase::list_opens(src, "ws1", ask); if __mbt_aa_8007 { panic("assertion failed at projects_wbtest.mbt:178: expected false") } }
   has_prefs.v = true
-  { let __mbt_aa_7898 = sfbase::list_opens(src, "ws1", ask); if __mbt_aa_7898 { panic("assertion failed at projects_wbtest.mbt:180: expected false") } }
+  { let __mbt_aa_8008 = sfbase::list_opens(src, "ws1", ask); if __mbt_aa_8008 { panic("assertion failed at projects_wbtest.mbt:180: expected false") } }
   has_base.v = true
-  { let __mbt_aa_7899 = sfbase::projects_cap(src, "ws1") == sfbase::ProjectsCap::On; if !(__mbt_aa_7899) { panic("assertion failed at projects_wbtest.mbt:182: expected true") } }
-  { let __mbt_aa_7900 = sfbase::list_group_by(src, "ws1"); let __mbt_aa_7901 = "project"; if !(__mbt_aa_7900 == __mbt_aa_7901) { panic("assert_eq failed at projects_wbtest.mbt:183") } }
-  { let __mbt_aa_7902 = sfbase::list_opens(src, "ws1", ask); if __mbt_aa_7902 { panic("assertion failed at projects_wbtest.mbt:184: expected false") } }
+  { let __mbt_aa_8009 = sfbase::projects_cap(src, "ws1") == sfbase::ProjectsCap::On; if !(__mbt_aa_8009) { panic("assertion failed at projects_wbtest.mbt:182: expected true") } }
+  { let __mbt_aa_8010 = sfbase::list_group_by(src, "ws1"); let __mbt_aa_8011 = "project"; if !(__mbt_aa_8010 == __mbt_aa_8011) { panic("assert_eq failed at projects_wbtest.mbt:183") } }
+  { let __mbt_aa_8012 = sfbase::list_opens(src, "ws1", ask); if __mbt_aa_8012 { panic("assertion failed at projects_wbtest.mbt:184: expected false") } }
   has_grouped.v = true
-  { let __mbt_aa_7903 = sfbase::list_opens(src, "ws1", ask); if !(__mbt_aa_7903) { panic("assertion failed at projects_wbtest.mbt:186: expected true") } }
+  { let __mbt_aa_8013 = sfbase::list_opens(src, "ws1", ask); if !(__mbt_aa_8013) { panic("assertion failed at projects_wbtest.mbt:186: expected true") } }
 }
 
 ///|
@@ -155,23 +155,23 @@ test "ProjectDetailChain assembles 1800-CJK note + 15 refs across transition pag
   })
   let chain = sfbase::ProjectDetailChain::new("ws1", "monoid")
   let d1 = chain.read(src)
-  { let __mbt_aa_7904 = d1.complete; if __mbt_aa_7904 { panic("assertion failed at projects_wbtest.mbt:237: expected false") } }
+  { let __mbt_aa_8014 = d1.complete; if __mbt_aa_8014 { panic("assertion failed at projects_wbtest.mbt:237: expected false") } }
   chain.sync(src)
   let d2 = chain.read(src)
-  { let __mbt_aa_7905 = d2.complete; if __mbt_aa_7905 { panic("assertion failed at projects_wbtest.mbt:240: expected false") } }
+  { let __mbt_aa_8015 = d2.complete; if __mbt_aa_8015 { panic("assertion failed at projects_wbtest.mbt:240: expected false") } }
   chain.sync(src)
   let d3 = chain.read(src)
-  { let __mbt_aa_7906 = d3.complete; if !(__mbt_aa_7906) { panic("assertion failed at projects_wbtest.mbt:243: expected true") } }
-  { let __mbt_aa_7907 = d3.editable; if !(__mbt_aa_7907) { panic("assertion failed at projects_wbtest.mbt:244: expected true") } }
-  { let __mbt_aa_7908 = mbt_compat::utf16_len(d3.note); let __mbt_aa_7909 = 1800; if !(__mbt_aa_7908 == __mbt_aa_7909) { panic("assert_eq failed at projects_wbtest.mbt:245") } }
-  { let __mbt_aa_7910 = d3.note; let __mbt_aa_7911 = chunk1 + chunk2; if !(__mbt_aa_7910 == __mbt_aa_7911) { panic("assert_eq failed at projects_wbtest.mbt:246") } }
-  { let __mbt_aa_7912 = d3.refs.length(); let __mbt_aa_7913 = 15; if !(__mbt_aa_7912 == __mbt_aa_7913) { panic("assert_eq failed at projects_wbtest.mbt:247") } }
-  { let __mbt_aa_7914 = d3.refs[0]; let __mbt_aa_7915 = "https://example.com/r0"; if !(__mbt_aa_7914 == __mbt_aa_7915) { panic("assert_eq failed at projects_wbtest.mbt:248") } }
-  { let __mbt_aa_7916 = d3.refs[14]; let __mbt_aa_7917 = "https://example.com/r14"; if !(__mbt_aa_7916 == __mbt_aa_7917) { panic("assert_eq failed at projects_wbtest.mbt:249") } }
+  { let __mbt_aa_8016 = d3.complete; if !(__mbt_aa_8016) { panic("assertion failed at projects_wbtest.mbt:243: expected true") } }
+  { let __mbt_aa_8017 = d3.editable; if !(__mbt_aa_8017) { panic("assertion failed at projects_wbtest.mbt:244: expected true") } }
+  { let __mbt_aa_8018 = mbt_compat::utf16_len(d3.note); let __mbt_aa_8019 = 1800; if !(__mbt_aa_8018 == __mbt_aa_8019) { panic("assert_eq failed at projects_wbtest.mbt:245") } }
+  { let __mbt_aa_8020 = d3.note; let __mbt_aa_8021 = chunk1 + chunk2; if !(__mbt_aa_8020 == __mbt_aa_8021) { panic("assert_eq failed at projects_wbtest.mbt:246") } }
+  { let __mbt_aa_8022 = d3.refs.length(); let __mbt_aa_8023 = 15; if !(__mbt_aa_8022 == __mbt_aa_8023) { panic("assert_eq failed at projects_wbtest.mbt:247") } }
+  { let __mbt_aa_8024 = d3.refs[0]; let __mbt_aa_8025 = "https://example.com/r0"; if !(__mbt_aa_8024 == __mbt_aa_8025) { panic("assert_eq failed at projects_wbtest.mbt:248") } }
+  { let __mbt_aa_8026 = d3.refs[14]; let __mbt_aa_8027 = "https://example.com/r14"; if !(__mbt_aa_8026 == __mbt_aa_8027) { panic("assert_eq failed at projects_wbtest.mbt:249") } }
 
   rev2.v = "revBBBBBBBBBBBB2"
   let d_mismatch = chain.read(src)
-  { let __mbt_aa_7918 = d_mismatch.complete; if __mbt_aa_7918 { panic("assertion failed at projects_wbtest.mbt:253: expected false") } }
+  { let __mbt_aa_8028 = d_mismatch.complete; if __mbt_aa_8028 { panic("assertion failed at projects_wbtest.mbt:253: expected false") } }
   chain.sync(src)
   chain.release()
 }
@@ -199,23 +199,23 @@ test "ProjectListChain staleCursor recovery and release generation bump" {
   })
   let chain = sfbase::ProjectListChain::new("ws1")
   let s1 = chain.read(src)
-  { let __mbt_aa_7919 = s1.items.length(); let __mbt_aa_7920 = 1; if !(__mbt_aa_7919 == __mbt_aa_7920) { panic("assert_eq failed at projects_wbtest.mbt:285") } }
-  { let __mbt_aa_7921 = s1.has_more; if !(__mbt_aa_7921) { panic("assertion failed at projects_wbtest.mbt:286: expected true") } }
+  { let __mbt_aa_8029 = s1.items.length(); let __mbt_aa_8030 = 1; if !(__mbt_aa_8029 == __mbt_aa_8030) { panic("assert_eq failed at projects_wbtest.mbt:285") } }
+  { let __mbt_aa_8031 = s1.has_more; if !(__mbt_aa_8031) { panic("assertion failed at projects_wbtest.mbt:286: expected true") } }
   chain.load_more(src)
   let s2 = chain.read(src)
-  { let __mbt_aa_7922 = s2.items.length(); let __mbt_aa_7923 = 2; if !(__mbt_aa_7922 == __mbt_aa_7923) { panic("assert_eq failed at projects_wbtest.mbt:289") } }
-  { let __mbt_aa_7924 = s2.has_more; if __mbt_aa_7924 { panic("assertion failed at projects_wbtest.mbt:290: expected false") } }
+  { let __mbt_aa_8032 = s2.items.length(); let __mbt_aa_8033 = 2; if !(__mbt_aa_8032 == __mbt_aa_8033) { panic("assert_eq failed at projects_wbtest.mbt:289") } }
+  { let __mbt_aa_8034 = s2.has_more; if __mbt_aa_8034 { panic("assertion failed at projects_wbtest.mbt:290: expected false") } }
   // Trigger staleCursor -> resets cleanly to page 1 and bumps generation via sync()
   let gen_before = chain.generation()
   stale.v = true
   let s3 = chain.read(src)
-  { let __mbt_aa_7925 = s3.loading; if !(__mbt_aa_7925) { panic("assertion failed at projects_wbtest.mbt:295: expected true") } }
+  { let __mbt_aa_8035 = s3.loading; if !(__mbt_aa_8035) { panic("assertion failed at projects_wbtest.mbt:295: expected true") } }
   chain.sync(src)
-  { let __mbt_aa_7926 = chain.generation() > gen_before; if !(__mbt_aa_7926) { panic("assertion failed at projects_wbtest.mbt:297: expected true") } }
+  { let __mbt_aa_8036 = chain.generation() > gen_before; if !(__mbt_aa_8036) { panic("assertion failed at projects_wbtest.mbt:297: expected true") } }
   stale.v = false
   let s4 = chain.read(src)
-  { let __mbt_aa_7927 = s4.items.length(); let __mbt_aa_7928 = 1; if !(__mbt_aa_7927 == __mbt_aa_7928) { panic("assert_eq failed at projects_wbtest.mbt:300") } }
-  { let __mbt_aa_7929 = s4.items[0].name; let __mbt_aa_7930 = "alpha"; if !(__mbt_aa_7929 == __mbt_aa_7930) { panic("assert_eq failed at projects_wbtest.mbt:301") } }
+  { let __mbt_aa_8037 = s4.items.length(); let __mbt_aa_8038 = 1; if !(__mbt_aa_8037 == __mbt_aa_8038) { panic("assert_eq failed at projects_wbtest.mbt:300") } }
+  { let __mbt_aa_8039 = s4.items[0].name; let __mbt_aa_8040 = "alpha"; if !(__mbt_aa_8039 == __mbt_aa_8040) { panic("assert_eq failed at projects_wbtest.mbt:301") } }
   chain.release()
 }
 
@@ -235,10 +235,10 @@ test "wire payloads: presetId, proposal entryN+accept->accepted, project_update_
   })
   let preset_ok = mbt_compat::ref_new(false)
   sfbase::preset_set_project(src, "ws1", "p-123", Some("monoid"), on_done=fn(r) { preset_ok.v = r.ok && r.synced })
-  { let __mbt_aa_7931 = preset_ok.v; if !(__mbt_aa_7931) { panic("assertion failed at projects_wbtest.mbt:324: expected true") } }
-  { let __mbt_aa_7932 = calls[0].0; let __mbt_aa_7933 = "preset.setProject"; if !(__mbt_aa_7932 == __mbt_aa_7933) { panic("assert_eq failed at projects_wbtest.mbt:325") } }
-  { let __mbt_aa_7934 = settings::text(Some(calls[0].1), "presetId"); let __mbt_aa_7935 = "p-123"; if !(__mbt_aa_7934 == __mbt_aa_7935) { panic("assert_eq failed at projects_wbtest.mbt:326") } }
-  { let __mbt_aa_7936 = settings::text(Some(calls[0].1), "project"); let __mbt_aa_7937 = "monoid"; if !(__mbt_aa_7936 == __mbt_aa_7937) { panic("assert_eq failed at projects_wbtest.mbt:327") } }
+  { let __mbt_aa_8041 = preset_ok.v; if !(__mbt_aa_8041) { panic("assertion failed at projects_wbtest.mbt:324: expected true") } }
+  { let __mbt_aa_8042 = calls[0].0; let __mbt_aa_8043 = "preset.setProject"; if !(__mbt_aa_8042 == __mbt_aa_8043) { panic("assert_eq failed at projects_wbtest.mbt:325") } }
+  { let __mbt_aa_8044 = settings::text(Some(calls[0].1), "presetId"); let __mbt_aa_8045 = "p-123"; if !(__mbt_aa_8044 == __mbt_aa_8045) { panic("assert_eq failed at projects_wbtest.mbt:326") } }
+  { let __mbt_aa_8046 = settings::text(Some(calls[0].1), "project"); let __mbt_aa_8047 = "monoid"; if !(__mbt_aa_8046 == __mbt_aa_8047) { panic("assert_eq failed at projects_wbtest.mbt:327") } }
 
   let prop_status = mbt_compat::ref_new("")
   let prop_already = mbt_compat::ref_new(false)
@@ -246,17 +246,17 @@ test "wire payloads: presetId, proposal entryN+accept->accepted, project_update_
     prop_status.v = r.status
     prop_already.v = r.already_resolved
   })
-  { let __mbt_aa_7938 = prop_status.v; let __mbt_aa_7939 = "accepted"; if !(__mbt_aa_7938 == __mbt_aa_7939) { panic("assert_eq failed at projects_wbtest.mbt:335") } }
-  { let __mbt_aa_7940 = prop_already.v; if !(__mbt_aa_7940) { panic("assertion failed at projects_wbtest.mbt:336: expected true") } }
-  { let __mbt_aa_7941 = sfbase::proposal_is_pending("ws1/s1", 42.0, 7.0); if __mbt_aa_7941 { panic("assertion failed at projects_wbtest.mbt:337: expected false") } }
-  { let __mbt_aa_7942 = calls[1].0; let __mbt_aa_7943 = "proposal.resolve"; if !(__mbt_aa_7942 == __mbt_aa_7943) { panic("assert_eq failed at projects_wbtest.mbt:338") } }
-  { let __mbt_aa_7944 = settings::number(Some(calls[1].1), "entryN"); let __mbt_aa_7945 = 7.0; if !(__mbt_aa_7944 == __mbt_aa_7945) { panic("assert_eq failed at projects_wbtest.mbt:339") } }
-  { let __mbt_aa_7946 = settings::text(Some(calls[1].1), "action"); let __mbt_aa_7947 = "accept"; if !(__mbt_aa_7946 == __mbt_aa_7947) { panic("assert_eq failed at projects_wbtest.mbt:340") } }
+  { let __mbt_aa_8048 = prop_status.v; let __mbt_aa_8049 = "accepted"; if !(__mbt_aa_8048 == __mbt_aa_8049) { panic("assert_eq failed at projects_wbtest.mbt:335") } }
+  { let __mbt_aa_8050 = prop_already.v; if !(__mbt_aa_8050) { panic("assertion failed at projects_wbtest.mbt:336: expected true") } }
+  { let __mbt_aa_8051 = sfbase::proposal_is_pending("ws1/s1", 42.0, 7.0); if __mbt_aa_8051 { panic("assertion failed at projects_wbtest.mbt:337: expected false") } }
+  { let __mbt_aa_8052 = calls[1].0; let __mbt_aa_8053 = "proposal.resolve"; if !(__mbt_aa_8052 == __mbt_aa_8053) { panic("assert_eq failed at projects_wbtest.mbt:338") } }
+  { let __mbt_aa_8054 = settings::number(Some(calls[1].1), "entryN"); let __mbt_aa_8055 = 7.0; if !(__mbt_aa_8054 == __mbt_aa_8055) { panic("assert_eq failed at projects_wbtest.mbt:339") } }
+  { let __mbt_aa_8056 = settings::text(Some(calls[1].1), "action"); let __mbt_aa_8057 = "accept"; if !(__mbt_aa_8056 == __mbt_aa_8057) { panic("assert_eq failed at projects_wbtest.mbt:340") } }
 
   sfbase::project_update_info(src, "ws1", "monoid", note=Some("updated note"))
-  { let __mbt_aa_7948 = calls[2].0; let __mbt_aa_7949 = "project.updateInfo"; if !(__mbt_aa_7948 == __mbt_aa_7949) { panic("assert_eq failed at projects_wbtest.mbt:343") } }
-  { let __mbt_aa_7950 = settings::text(Some(calls[2].1), "note"); let __mbt_aa_7951 = "updated note"; if !(__mbt_aa_7950 == __mbt_aa_7951) { panic("assert_eq failed at projects_wbtest.mbt:344") } }
-  { let __mbt_aa_7952 = settings::field(Some(calls[2].1), "refs") is Option::None; if !(__mbt_aa_7952) { panic("assertion failed at projects_wbtest.mbt:345: expected true") } }
+  { let __mbt_aa_8058 = calls[2].0; let __mbt_aa_8059 = "project.updateInfo"; if !(__mbt_aa_8058 == __mbt_aa_8059) { panic("assert_eq failed at projects_wbtest.mbt:343") } }
+  { let __mbt_aa_8060 = settings::text(Some(calls[2].1), "note"); let __mbt_aa_8061 = "updated note"; if !(__mbt_aa_8060 == __mbt_aa_8061) { panic("assert_eq failed at projects_wbtest.mbt:344") } }
+  { let __mbt_aa_8062 = settings::field(Some(calls[2].1), "refs") is Option::None; if !(__mbt_aa_8062) { panic("assertion failed at projects_wbtest.mbt:345: expected true") } }
 }
 
 ///|
@@ -265,12 +265,12 @@ test "settings Projects and Project detail UI audit across widths and en locale"
     let (w, platform, loc) = cfg
     let t = setting_tester(.Projects, w, platform=platform, ready=fn() { sffixture::fx_projects_on.v = true }, env=[("MBUI_LOCALE", loc)])
     let warns = t.audit()
-    { let __mbt_aa_7953 = warns.length(); let __mbt_aa_7954 = 0; let __mbt_aa_7955 : String = "Projects audit failed at w=\{mbt_compat::double_to_string(w)} loc=\{loc}: " + warns.join("; "); if !(__mbt_aa_7953 == __mbt_aa_7954) { panic("assert_eq failed at projects_wbtest.mbt:360" + ": " + __mbt_aa_7955) } }
-    { let __mbt_aa_7956 = t.find("monoid") is Some(_); let __mbt_aa_7957 : String = "Projects list should render monoid at w=\{mbt_compat::double_to_string(w)} loc=\{loc}"; if !(__mbt_aa_7956) { panic("assertion failed at projects_wbtest.mbt:361: " + __mbt_aa_7957) } }
+    { let __mbt_aa_8063 = warns.length(); let __mbt_aa_8064 = 0; let __mbt_aa_8065 : String = "Projects audit failed at w=\{mbt_compat::double_to_string(w)} loc=\{loc}: " + warns.join("; "); if !(__mbt_aa_8063 == __mbt_aa_8064) { panic("assert_eq failed at projects_wbtest.mbt:360" + ": " + __mbt_aa_8065) } }
+    { let __mbt_aa_8066 = t.find("monoid") is Some(_); let __mbt_aa_8067 : String = "Projects list should render monoid at w=\{mbt_compat::double_to_string(w)} loc=\{loc}"; if !(__mbt_aa_8066) { panic("assertion failed at projects_wbtest.mbt:361: " + __mbt_aa_8067) } }
 
     let td = setting_tester(.Project("monoid"), w, platform=platform, ready=fn() { sffixture::fx_projects_on.v = true }, env=[("MBUI_LOCALE", loc)])
     let dwarns = td.audit()
-    { let __mbt_aa_7958 = dwarns.length(); let __mbt_aa_7959 = 0; let __mbt_aa_7960 : String = "Project detail audit failed at w=\{mbt_compat::double_to_string(w)} loc=\{loc}: " + dwarns.join("; "); if !(__mbt_aa_7958 == __mbt_aa_7959) { panic("assert_eq failed at projects_wbtest.mbt:371" + ": " + __mbt_aa_7960) } }
+    { let __mbt_aa_8068 = dwarns.length(); let __mbt_aa_8069 = 0; let __mbt_aa_8070 : String = "Project detail audit failed at w=\{mbt_compat::double_to_string(w)} loc=\{loc}: " + dwarns.join("; "); if !(__mbt_aa_8068 == __mbt_aa_8069) { panic("assert_eq failed at projects_wbtest.mbt:371" + ": " + __mbt_aa_8070) } }
   }
   sf::set_language(Option::None)
 }
@@ -314,25 +314,25 @@ test "R1 regressions: ProjectDetailChain cursor-fork A->B 1800 CJK, list fork, r
   })
   let dchain = sfbase::ProjectDetailChain::new("ws1", "monoid")
   let d1 = dchain.read(src)
-  { let __mbt_aa_7961 = d1.complete; if __mbt_aa_7961 { panic("assertion failed at projects_wbtest.mbt:423: expected false") } } // advances to n:1732 via sync()
+  { let __mbt_aa_8071 = d1.complete; if __mbt_aa_8071 { panic("assertion failed at projects_wbtest.mbt:423: expected false") } } // advances to n:1732 via sync()
   dchain.sync(src)
   let d2 = dchain.read(src)
-  { let __mbt_aa_7962 = d2.complete; if !(__mbt_aa_7962) { panic("assertion failed at projects_wbtest.mbt:426: expected true") } }
-  { let __mbt_aa_7963 = d2.editable; if !(__mbt_aa_7963) { panic("assertion failed at projects_wbtest.mbt:427: expected true") } }
-  { let __mbt_aa_7964 = d2.note; let __mbt_aa_7965 = "ascii-parttail-a"; if !(__mbt_aa_7964 == __mbt_aa_7965) { panic("assert_eq failed at projects_wbtest.mbt:428") } }
+  { let __mbt_aa_8072 = d2.complete; if !(__mbt_aa_8072) { panic("assertion failed at projects_wbtest.mbt:426: expected true") } }
+  { let __mbt_aa_8073 = d2.editable; if !(__mbt_aa_8073) { panic("assertion failed at projects_wbtest.mbt:427: expected true") } }
+  { let __mbt_aa_8074 = d2.note; let __mbt_aa_8075 = "ascii-parttail-a"; if !(__mbt_aa_8074 == __mbt_aa_8075) { panic("assert_eq failed at projects_wbtest.mbt:428") } }
   // Now B arrives in a batch on both page 0 (nextCursor: n:1066) and stale page n:1732 (same rev_b, shifted tail!)
   pages.set("", mbt_compat::MbtJson::Object(({ let __mbt_pairs_430_28 : Array[(String, mbt_compat::MbtJson)] = [("name", mbt_compat::MbtJson::String("monoid")), ("note", mbt_compat::MbtJson::String(cjk1066)), ("refs", mbt_compat::MbtJson::Array([])), ("infoRevision", mbt_compat::MbtJson::String(rev_b)), ("nextCursor", mbt_compat::MbtJson::String("n:1066"))]; mbt_compat::ordered_map_from_array(__mbt_pairs_430_28) })))
   pages.set("n:1732", mbt_compat::MbtJson::Object(({ let __mbt_pairs_431_34 : Array[(String, mbt_compat::MbtJson)] = [("name", mbt_compat::MbtJson::String("monoid")), ("note", mbt_compat::MbtJson::String("WRONG_SHIFTED")), ("refs", mbt_compat::MbtJson::Array([])), ("infoRevision", mbt_compat::MbtJson::String(rev_b))]; mbt_compat::ordered_map_from_array(__mbt_pairs_431_34) })))
   pages.set("n:1066", mbt_compat::MbtJson::Object(({ let __mbt_pairs_432_34 : Array[(String, mbt_compat::MbtJson)] = [("name", mbt_compat::MbtJson::String("monoid")), ("note", mbt_compat::MbtJson::String(cjk734)), ("refs", mbt_compat::MbtJson::Array([])), ("infoRevision", mbt_compat::MbtJson::String(rev_b))]; mbt_compat::ordered_map_from_array(__mbt_pairs_432_34) })))
   // First read detects cursor link mismatch (n:1066 != n:1732), complete MUST be false!
   let d3 = dchain.read(src)
-  { let __mbt_aa_7966 = d3.complete; if __mbt_aa_7966 { panic("assertion failed at projects_wbtest.mbt:435: expected false") } }
+  { let __mbt_aa_8076 = d3.complete; if __mbt_aa_8076 { panic("assertion failed at projects_wbtest.mbt:435: expected false") } }
   dchain.sync(src)
   // Next read reads page 0 + n:1066 cleanly -> complete == true with full 1800 CJK chars!
   let d4 = dchain.read(src)
-  { let __mbt_aa_7967 = d4.complete; if !(__mbt_aa_7967) { panic("assertion failed at projects_wbtest.mbt:439: expected true") } }
-  { let __mbt_aa_7968 = mbt_compat::utf16_len(d4.note); let __mbt_aa_7969 = 1800; if !(__mbt_aa_7968 == __mbt_aa_7969) { panic("assert_eq failed at projects_wbtest.mbt:440") } }
-  { let __mbt_aa_7970 = d4.note; let __mbt_aa_7971 = cjk1066 + cjk734; if !(__mbt_aa_7970 == __mbt_aa_7971) { panic("assert_eq failed at projects_wbtest.mbt:441") } }
+  { let __mbt_aa_8077 = d4.complete; if !(__mbt_aa_8077) { panic("assertion failed at projects_wbtest.mbt:439: expected true") } }
+  { let __mbt_aa_8078 = mbt_compat::utf16_len(d4.note); let __mbt_aa_8079 = 1800; if !(__mbt_aa_8078 == __mbt_aa_8079) { panic("assert_eq failed at projects_wbtest.mbt:440") } }
+  { let __mbt_aa_8080 = d4.note; let __mbt_aa_8081 = cjk1066 + cjk734; if !(__mbt_aa_8080 == __mbt_aa_8081) { panic("assert_eq failed at projects_wbtest.mbt:441") } }
 
   // 2. Real wire field decoding (`tags[].name`, `projects[].latestActiveAt`/`hasInfo`, `peers[].status`) + list cursor fork without staleCursor
   pages.set("list:", mbt_compat::MbtJson::Object(({ let __mbt_pairs_444_33 : Array[(String, mbt_compat::MbtJson)] = [("items", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(({ let __mbt_pairs_445_40 : Array[(String, mbt_compat::MbtJson)] = [("name", mbt_compat::MbtJson::String("alpha")), ("chatCount", mbt_compat::MbtJson::Number(Double::from_bits(0x4010000000000000UL.reinterpret_as_int64()), Option::None)), ("latestActiveAt", mbt_compat::MbtJson::Number(Double::from_bits(0x408F380000000000UL.reinterpret_as_int64()), Option::None)), ("hasInfo", mbt_compat::MbtJson::True)]; mbt_compat::ordered_map_from_array(__mbt_pairs_445_40) }))])), ("total", mbt_compat::MbtJson::Number(Double::from_bits(0x4000000000000000UL.reinterpret_as_int64()), Option::None)), ("nextCursor", mbt_compat::MbtJson::String("s:snap1:1"))]; mbt_compat::ordered_map_from_array(__mbt_pairs_444_33) })))
@@ -340,37 +340,37 @@ test "R1 regressions: ProjectDetailChain cursor-fork A->B 1800 CJK, list fork, r
   pages.set("tags:", mbt_compat::MbtJson::Object(({ let __mbt_pairs_453_33 : Array[(String, mbt_compat::MbtJson)] = [("items", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(({ let __mbt_pairs_454_40 : Array[(String, mbt_compat::MbtJson)] = [("name", mbt_compat::MbtJson::String("ui-review")), ("chatCount", mbt_compat::MbtJson::Number(Double::from_bits(0x401C000000000000UL.reinterpret_as_int64()), Option::None)), ("latestActiveAt", mbt_compat::MbtJson::Number(Double::from_bits(0x408BC00000000000UL.reinterpret_as_int64()), Option::None))]; mbt_compat::ordered_map_from_array(__mbt_pairs_454_40) }))])), ("total", mbt_compat::MbtJson::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None))]; mbt_compat::ordered_map_from_array(__mbt_pairs_453_33) })))
   let pchain = sfbase::ProjectListChain::new("ws1")
   let p1 = pchain.read(src)
-  { let __mbt_aa_7972 = p1.items.length(); let __mbt_aa_7973 = 1; if !(__mbt_aa_7972 == __mbt_aa_7973) { panic("assert_eq failed at projects_wbtest.mbt:459") } }
-  { let __mbt_aa_7974 = p1.items[0].last_active_at; let __mbt_aa_7975 = 999.0; if !(__mbt_aa_7974 == __mbt_aa_7975) { panic("assert_eq failed at projects_wbtest.mbt:460") } }
-  { let __mbt_aa_7976 = p1.items[0].has_note; if !(__mbt_aa_7976) { panic("assertion failed at projects_wbtest.mbt:461: expected true") } }
+  { let __mbt_aa_8082 = p1.items.length(); let __mbt_aa_8083 = 1; if !(__mbt_aa_8082 == __mbt_aa_8083) { panic("assert_eq failed at projects_wbtest.mbt:459") } }
+  { let __mbt_aa_8084 = p1.items[0].last_active_at; let __mbt_aa_8085 = 999.0; if !(__mbt_aa_8084 == __mbt_aa_8085) { panic("assert_eq failed at projects_wbtest.mbt:460") } }
+  { let __mbt_aa_8086 = p1.items[0].has_note; if !(__mbt_aa_8086) { panic("assertion failed at projects_wbtest.mbt:461: expected true") } }
   pchain.load_more(src)
   let p2 = pchain.read(src)
-  { let __mbt_aa_7977 = p2.items.length(); let __mbt_aa_7978 = 2; if !(__mbt_aa_7977 == __mbt_aa_7978) { panic("assert_eq failed at projects_wbtest.mbt:464") } }
+  { let __mbt_aa_8087 = p2.items.length(); let __mbt_aa_8088 = 2; if !(__mbt_aa_8087 == __mbt_aa_8088) { panic("assert_eq failed at projects_wbtest.mbt:464") } }
   // Page 0 reorders to snap2 without staleCursor -> fork detected, old snap1 suffix dropped, has_more preserved!
   pages.set("list:", mbt_compat::MbtJson::Object(({ let __mbt_pairs_466_33 : Array[(String, mbt_compat::MbtJson)] = [("items", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(({ let __mbt_pairs_467_40 : Array[(String, mbt_compat::MbtJson)] = [("name", mbt_compat::MbtJson::String("gamma")), ("chatCount", mbt_compat::MbtJson::Number(Double::from_bits(0x4022000000000000UL.reinterpret_as_int64()), Option::None)), ("latestActiveAt", mbt_compat::MbtJson::Number(Double::from_bits(0x4092C00000000000UL.reinterpret_as_int64()), Option::None)), ("hasInfo", mbt_compat::MbtJson::True)]; mbt_compat::ordered_map_from_array(__mbt_pairs_467_40) }))])), ("total", mbt_compat::MbtJson::Number(Double::from_bits(0x4000000000000000UL.reinterpret_as_int64()), Option::None)), ("nextCursor", mbt_compat::MbtJson::String("s:snap2:1"))]; mbt_compat::ordered_map_from_array(__mbt_pairs_466_33) })))
   let p3 = pchain.read(src)
-  { let __mbt_aa_7979 = p3.items.length(); let __mbt_aa_7980 = 1; if !(__mbt_aa_7979 == __mbt_aa_7980) { panic("assert_eq failed at projects_wbtest.mbt:472") } }
-  { let __mbt_aa_7981 = p3.items[0].name; let __mbt_aa_7982 = "gamma"; if !(__mbt_aa_7981 == __mbt_aa_7982) { panic("assert_eq failed at projects_wbtest.mbt:473") } }
-  { let __mbt_aa_7983 = p3.has_more; if !(__mbt_aa_7983) { panic("assertion failed at projects_wbtest.mbt:474: expected true") } }
+  { let __mbt_aa_8089 = p3.items.length(); let __mbt_aa_8090 = 1; if !(__mbt_aa_8089 == __mbt_aa_8090) { panic("assert_eq failed at projects_wbtest.mbt:472") } }
+  { let __mbt_aa_8091 = p3.items[0].name; let __mbt_aa_8092 = "gamma"; if !(__mbt_aa_8091 == __mbt_aa_8092) { panic("assert_eq failed at projects_wbtest.mbt:473") } }
+  { let __mbt_aa_8093 = p3.has_more; if !(__mbt_aa_8093) { panic("assertion failed at projects_wbtest.mbt:474: expected true") } }
   pchain.sync(src)
 
   let tchain = sfbase::TagListChain::new("ws1")
   let ts = tchain.read(src)
-  { let __mbt_aa_7984 = ts.items.length(); let __mbt_aa_7985 = 1; if !(__mbt_aa_7984 == __mbt_aa_7985) { panic("assert_eq failed at projects_wbtest.mbt:479") } }
-  { let __mbt_aa_7986 = ts.items[0].tag; let __mbt_aa_7987 = "ui-review"; if !(__mbt_aa_7986 == __mbt_aa_7987) { panic("assert_eq failed at projects_wbtest.mbt:480") } }
+  { let __mbt_aa_8094 = ts.items.length(); let __mbt_aa_8095 = 1; if !(__mbt_aa_8094 == __mbt_aa_8095) { panic("assert_eq failed at projects_wbtest.mbt:479") } }
+  { let __mbt_aa_8096 = ts.items[0].tag; let __mbt_aa_8097 = "ui-review"; if !(__mbt_aa_8096 == __mbt_aa_8097) { panic("assert_eq failed at projects_wbtest.mbt:480") } }
 
   // 3. Peer status decoding: offline with empty error => ok == false
   let rename_res : mbt_compat::Ref[Option[sfbase::ProjectMutationResult]] = mbt_compat::ref_new(Option::None)
   sfbase::project_rename(src, "ws1", "alpha", "alpha2", on_done=fn(r) { rename_res.v = Some(r) })
   match rename_res.v {
     Some(r) => {
-      { let __mbt_aa_7988 = r.peers.length(); let __mbt_aa_7989 = 2; if !(__mbt_aa_7988 == __mbt_aa_7989) { panic("assert_eq failed at projects_wbtest.mbt:487") } }
-      { let __mbt_aa_7990 = r.peers[0].ok; if !(__mbt_aa_7990) { panic("assertion failed at projects_wbtest.mbt:488: expected true") } }
-      { let __mbt_aa_7991 = r.peers[1].ok; if __mbt_aa_7991 { panic("assertion failed at projects_wbtest.mbt:489: expected false") } }
-      { let __mbt_aa_7992 = r.peers[1].name; let __mbt_aa_7993 = "Cedar"; if !(__mbt_aa_7992 == __mbt_aa_7993) { panic("assert_eq failed at projects_wbtest.mbt:490") } }
-      { let __mbt_aa_7994 = r.peers[1].status; let __mbt_aa_7995 = "offline"; if !(__mbt_aa_7994 == __mbt_aa_7995) { panic("assert_eq failed at projects_wbtest.mbt:491") } }
+      { let __mbt_aa_8098 = r.peers.length(); let __mbt_aa_8099 = 2; if !(__mbt_aa_8098 == __mbt_aa_8099) { panic("assert_eq failed at projects_wbtest.mbt:487") } }
+      { let __mbt_aa_8100 = r.peers[0].ok; if !(__mbt_aa_8100) { panic("assertion failed at projects_wbtest.mbt:488: expected true") } }
+      { let __mbt_aa_8101 = r.peers[1].ok; if __mbt_aa_8101 { panic("assertion failed at projects_wbtest.mbt:489: expected false") } }
+      { let __mbt_aa_8102 = r.peers[1].name; let __mbt_aa_8103 = "Cedar"; if !(__mbt_aa_8102 == __mbt_aa_8103) { panic("assert_eq failed at projects_wbtest.mbt:490") } }
+      { let __mbt_aa_8104 = r.peers[1].status; let __mbt_aa_8105 = "offline"; if !(__mbt_aa_8104 == __mbt_aa_8105) { panic("assert_eq failed at projects_wbtest.mbt:491") } }
     }
-    Option::None => { let __mbt_aa_7996 = "expected rename result"; panic("abort: fail at projects_wbtest.mbt:493: " + __mbt_aa_7996) }
+    Option::None => { let __mbt_aa_8106 = "expected rename result"; panic("abort: fail at projects_wbtest.mbt:493: " + __mbt_aa_8106) }
   }
 
   // 4. Rapid tag toggle A then B before push settles to [A, B]
@@ -382,11 +382,11 @@ test "R1 regressions: ProjectDetailChain cursor-fork A->B 1800 CJK, list fork, r
   })
   sfbase::chat_toggle_tag(src_q, "ws1/s1", 9.0, [], "tagA")
   sfbase::chat_toggle_tag(src_q, "ws1/s1", 9.0, [], "tagB")
-  { let __mbt_aa_7997 = queued_calls.length(); let __mbt_aa_7998 = 1; if !(__mbt_aa_7997 == __mbt_aa_7998) { panic("assert_eq failed at projects_wbtest.mbt:508") } } // serialized: first in flight
+  { let __mbt_aa_8107 = queued_calls.length(); let __mbt_aa_8108 = 1; if !(__mbt_aa_8107 == __mbt_aa_8108) { panic("assert_eq failed at projects_wbtest.mbt:508") } } // serialized: first in flight
   hold_callbacks[0](Ok(mbt_compat::MbtJson::Object(({ let __mbt_pairs_509_37 : Array[(String, mbt_compat::MbtJson)] = [("ok", mbt_compat::MbtJson::True)]; mbt_compat::ordered_map_from_array(__mbt_pairs_509_37) }))))
-  { let __mbt_aa_7999 = queued_calls.length(); let __mbt_aa_8000 = 2; if !(__mbt_aa_7999 == __mbt_aa_8000) { panic("assert_eq failed at projects_wbtest.mbt:510") } }
+  { let __mbt_aa_8109 = queued_calls.length(); let __mbt_aa_8110 = 2; if !(__mbt_aa_8109 == __mbt_aa_8110) { panic("assert_eq failed at projects_wbtest.mbt:510") } }
   let second_tags = mbt_compat::arr_map(settings::items(Some(queued_calls[1]), "tags"), fn(x) { match x { mbt_compat::MbtJson::String(s) => s; _ => "" } })
-  { let __mbt_aa_8001 = second_tags; let __mbt_aa_8002 = ["tagA", "tagB"]; if !(__mbt_aa_8001 == __mbt_aa_8002) { panic("assert_eq failed at projects_wbtest.mbt:512") } }
+  { let __mbt_aa_8111 = second_tags; let __mbt_aa_8112 = ["tagA", "tagB"]; if !(__mbt_aa_8111 == __mbt_aa_8112) { panic("assert_eq failed at projects_wbtest.mbt:512") } }
   hold_callbacks[1](Ok(mbt_compat::MbtJson::Object(({ let __mbt_pairs_513_37 : Array[(String, mbt_compat::MbtJson)] = [("ok", mbt_compat::MbtJson::True)]; mbt_compat::ordered_map_from_array(__mbt_pairs_513_37) }))))
 
   // 5. Nested proposal without resolvedProject stays None (even when mark_cross=true); reassign rejects ""
@@ -394,17 +394,17 @@ test "R1 regressions: ProjectDetailChain cursor-fork A->B 1800 CJK, list fork, r
   sfbase::proposal_resolve(src, "ws1/s1", 9.0, 1.0, "dismiss", mark_cross=true, on_done=fn(r) { prop_res.v = Some(r) })
   match prop_res.v {
     Some(r) => {
-      { let __mbt_aa_8003 = r.ok; if !(__mbt_aa_8003) { panic("assertion failed at projects_wbtest.mbt:520: expected true") } }
-      { let __mbt_aa_8004 = r.status; let __mbt_aa_8005 = "dismissed"; if !(__mbt_aa_8004 == __mbt_aa_8005) { panic("assert_eq failed at projects_wbtest.mbt:521") } }
-      { let __mbt_aa_8006 = r.resolved_project; if !(__mbt_aa_8006 == Option::None) { panic("assert_eq failed at projects_wbtest.mbt:522") } }
+      { let __mbt_aa_8113 = r.ok; if !(__mbt_aa_8113) { panic("assertion failed at projects_wbtest.mbt:520: expected true") } }
+      { let __mbt_aa_8114 = r.status; let __mbt_aa_8115 = "dismissed"; if !(__mbt_aa_8114 == __mbt_aa_8115) { panic("assert_eq failed at projects_wbtest.mbt:521") } }
+      { let __mbt_aa_8116 = r.resolved_project; if !(__mbt_aa_8116 == Option::None) { panic("assert_eq failed at projects_wbtest.mbt:522") } }
     }
-    Option::None => { let __mbt_aa_8007 = "expected proposal result"; panic("abort: fail at projects_wbtest.mbt:524: " + __mbt_aa_8007) }
+    Option::None => { let __mbt_aa_8117 = "expected proposal result"; panic("abort: fail at projects_wbtest.mbt:524: " + __mbt_aa_8117) }
   }
   let bad_reassign : mbt_compat::Ref[Option[sfbase::ProposalResolveResult]] = mbt_compat::ref_new(Option::None)
   sfbase::proposal_resolve(src, "ws1/s1", 9.0, 2.0, "reassign", target=Some(""), on_done=fn(r) { bad_reassign.v = Some(r) })
   match bad_reassign.v {
-    Some(r) => { let __mbt_aa_8008 = r.ok; if __mbt_aa_8008 { panic("assertion failed at projects_wbtest.mbt:529: expected false") } }
-    Option::None => { let __mbt_aa_8009 = "expected bad reassign error"; panic("abort: fail at projects_wbtest.mbt:530: " + __mbt_aa_8009) }
+    Some(r) => { let __mbt_aa_8118 = r.ok; if __mbt_aa_8118 { panic("assertion failed at projects_wbtest.mbt:529: expected false") } }
+    Option::None => { let __mbt_aa_8119 = "expected bad reassign error"; panic("abort: fail at projects_wbtest.mbt:530: " + __mbt_aa_8119) }
   }
 }
 
@@ -417,24 +417,24 @@ test "R2 regressions: cached detail non-editable until live, rapid tag remove wi
   // 1. Astra P1-1: cached detail (version = -2 / kept) displays read-only (complete=true) but editable=false until live (version>=0) arrives
   let ver : mbt_compat::Ref[Int] = mbt_compat::ref_new(-2)
   let base = sffixture::fixture("home")
-  let src_cached : sfbase::Source = { let __mbt_su_b_8010 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, _params) {
+  let src_cached : sfbase::Source = { let __mbt_su_b_8120 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, _params) {
     if name == "project" {
       let j : mbt_compat::MbtJson = mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("name", mbt_compat::MbtJson::String("monoid")), ("note", mbt_compat::MbtJson::String("cached note")), ("refs", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("AFK-surf/monoid")])), ("infoRevision", mbt_compat::MbtJson::String("rev-cached-1")), ("chatCount", mbt_compat::MbtJson::Number(Double::from_bits(0x4014000000000000UL.reinterpret_as_int64()), Option::None))]))
       sfbase::Topic::{ value: Some(j), error: Option::None, version: ver.v }
     } else {
       sfbase::Topic::{ value: Option::None, error: Option::None, version: 0 }
     }
-  }, topic_key: __mbt_su_b_8010.topic_key, topic_keyed: __mbt_su_b_8010.topic_keyed, topic_scope: __mbt_su_b_8010.topic_scope, topic_alive: __mbt_su_b_8010.topic_alive, topic_lease_own: __mbt_su_b_8010.topic_lease_own, waits: __mbt_su_b_8010.waits, generation: __mbt_su_b_8010.generation, call: __mbt_su_b_8010.call, call_bytes: __mbt_su_b_8010.call_bytes, read_bytes: __mbt_su_b_8010.read_bytes, read_going: __mbt_su_b_8010.read_going, stream: __mbt_su_b_8010.stream, cancel: __mbt_su_b_8010.cancel, sign_in: __mbt_su_b_8010.sign_in, signing_in: __mbt_su_b_8010.signing_in, sign_in_step: __mbt_su_b_8010.sign_in_step, picture: __mbt_su_b_8010.picture, picture_waits: __mbt_su_b_8010.picture_waits, fatal: __mbt_su_b_8010.fatal, file: __mbt_su_b_8010.file, poster: __mbt_su_b_8010.poster, draft_picture: __mbt_su_b_8010.draft_picture, images: __mbt_su_b_8010.images, now: __mbt_su_b_8010.now, leave: __mbt_su_b_8010.leave, release: __mbt_su_b_8010.release, refresh: __mbt_su_b_8010.refresh, read_only: __mbt_su_b_8010.read_only, reads_ahead: __mbt_su_b_8010.reads_ahead, asks_devices: __mbt_su_b_8010.asks_devices, asks_outline: __mbt_su_b_8010.asks_outline, switches_ahead: __mbt_su_b_8010.switches_ahead, asks_station_updates: __mbt_su_b_8010.asks_station_updates, asks_station_move: __mbt_su_b_8010.asks_station_move, asks_station_workspaces: __mbt_su_b_8010.asks_station_workspaces, asks_terminals: __mbt_su_b_8010.asks_terminals, asks_agent_rates: __mbt_su_b_8010.asks_agent_rates, swr_views: __mbt_su_b_8010.swr_views, gates_opens: __mbt_su_b_8010.gates_opens } }
+  }, topic_key: __mbt_su_b_8120.topic_key, topic_keyed: __mbt_su_b_8120.topic_keyed, topic_scope: __mbt_su_b_8120.topic_scope, topic_alive: __mbt_su_b_8120.topic_alive, topic_lease_own: __mbt_su_b_8120.topic_lease_own, waits: __mbt_su_b_8120.waits, generation: __mbt_su_b_8120.generation, call: __mbt_su_b_8120.call, call_bytes: __mbt_su_b_8120.call_bytes, read_bytes: __mbt_su_b_8120.read_bytes, read_going: __mbt_su_b_8120.read_going, stream: __mbt_su_b_8120.stream, cancel: __mbt_su_b_8120.cancel, sign_in: __mbt_su_b_8120.sign_in, signing_in: __mbt_su_b_8120.signing_in, sign_in_step: __mbt_su_b_8120.sign_in_step, picture: __mbt_su_b_8120.picture, picture_waits: __mbt_su_b_8120.picture_waits, fatal: __mbt_su_b_8120.fatal, file: __mbt_su_b_8120.file, poster: __mbt_su_b_8120.poster, draft_picture: __mbt_su_b_8120.draft_picture, images: __mbt_su_b_8120.images, now: __mbt_su_b_8120.now, leave: __mbt_su_b_8120.leave, release: __mbt_su_b_8120.release, refresh: __mbt_su_b_8120.refresh, read_only: __mbt_su_b_8120.read_only, reads_ahead: __mbt_su_b_8120.reads_ahead, asks_devices: __mbt_su_b_8120.asks_devices, asks_outline: __mbt_su_b_8120.asks_outline, switches_ahead: __mbt_su_b_8120.switches_ahead, asks_station_updates: __mbt_su_b_8120.asks_station_updates, asks_station_move: __mbt_su_b_8120.asks_station_move, asks_station_workspaces: __mbt_su_b_8120.asks_station_workspaces, asks_terminals: __mbt_su_b_8120.asks_terminals, asks_agent_rates: __mbt_su_b_8120.asks_agent_rates, swr_views: __mbt_su_b_8120.swr_views, gates_opens: __mbt_su_b_8120.gates_opens } }
   let cchain = sfbase::ProjectDetailChain::new("ws1", "monoid")
   let dc = cchain.read(src_cached)
-  { let __mbt_aa_8011 = dc.complete; if !(__mbt_aa_8011) { panic("assertion failed at projects_wbtest.mbt:562: expected true") } }
-  { let __mbt_aa_8012 = dc.editable; if __mbt_aa_8012 { panic("assertion failed at projects_wbtest.mbt:563: expected false") } }
-  { let __mbt_aa_8013 = dc.note; let __mbt_aa_8014 = "cached note"; if !(__mbt_aa_8013 == __mbt_aa_8014) { panic("assert_eq failed at projects_wbtest.mbt:564") } }
+  { let __mbt_aa_8121 = dc.complete; if !(__mbt_aa_8121) { panic("assertion failed at projects_wbtest.mbt:562: expected true") } }
+  { let __mbt_aa_8122 = dc.editable; if __mbt_aa_8122 { panic("assertion failed at projects_wbtest.mbt:563: expected false") } }
+  { let __mbt_aa_8123 = dc.note; let __mbt_aa_8124 = "cached note"; if !(__mbt_aa_8123 == __mbt_aa_8124) { panic("assert_eq failed at projects_wbtest.mbt:564") } }
   // Now live answer arrives (version = 1) -> editable unlocks!
   ver.v = 1
   let dl = cchain.read(src_cached)
-  { let __mbt_aa_8015 = dl.complete; if !(__mbt_aa_8015) { panic("assertion failed at projects_wbtest.mbt:568: expected true") } }
-  { let __mbt_aa_8016 = dl.editable; if !(__mbt_aa_8016) { panic("assertion failed at projects_wbtest.mbt:569: expected true") } }
+  { let __mbt_aa_8125 = dl.complete; if !(__mbt_aa_8125) { panic("assertion failed at projects_wbtest.mbt:568: expected true") } }
+  { let __mbt_aa_8126 = dl.editable; if !(__mbt_aa_8126) { panic("assertion failed at projects_wbtest.mbt:569: expected true") } }
 
   // 2. Astra P1-3: chat_remove_tag removing A then B when first 200 returns BEFORE ChatView.tags updates -> sends [B] then []
   let sent_tags : Array[Array[String]] = []
@@ -447,9 +447,9 @@ test "R2 regressions: cached detail non-editable until live, rapid tag remove wi
   // Both calls pass stale current_tags = ["tagA", "tagB"] (simulating live view not pushed yet)
   sfbase::chat_remove_tag(src_tags, "ws1/s1", 42.0, ["tagA", "tagB"], "tagA")
   sfbase::chat_remove_tag(src_tags, "ws1/s1", 42.0, ["tagA", "tagB"], "tagB")
-  { let __mbt_aa_8017 = sent_tags.length(); let __mbt_aa_8018 = 2; if !(__mbt_aa_8017 == __mbt_aa_8018) { panic("assert_eq failed at projects_wbtest.mbt:585") } }
-  { let __mbt_aa_8019 = sent_tags[0]; let __mbt_aa_8020 = ["tagB"]; if !(__mbt_aa_8019 == __mbt_aa_8020) { panic("assert_eq failed at projects_wbtest.mbt:586") } }
-  { let __mbt_aa_8021 = sent_tags[1]; if !(__mbt_aa_8021 == []) { panic("assert_eq failed at projects_wbtest.mbt:587") } }
+  { let __mbt_aa_8127 = sent_tags.length(); let __mbt_aa_8128 = 2; if !(__mbt_aa_8127 == __mbt_aa_8128) { panic("assert_eq failed at projects_wbtest.mbt:585") } }
+  { let __mbt_aa_8129 = sent_tags[0]; let __mbt_aa_8130 = ["tagB"]; if !(__mbt_aa_8129 == __mbt_aa_8130) { panic("assert_eq failed at projects_wbtest.mbt:586") } }
+  { let __mbt_aa_8131 = sent_tags[1]; if !(__mbt_aa_8131 == []) { panic("assert_eq failed at projects_wbtest.mbt:587") } }
   // Once authoritative live view pushes [], reconcile clears desired state cleanly
   sfbase::classify_reconcile_tags("ws1/s1", 42.0, [])
 
@@ -465,9 +465,9 @@ test "R2 regressions: cached detail non-editable until live, rapid tag remove wi
     }
   })
   let pq = sfbase::pane_list_query(src_on, "ws1", "all")
-  { let __mbt_aa_8022 = pq.group_by; let __mbt_aa_8023 = ""; if !(__mbt_aa_8022 == __mbt_aa_8023) { panic("assert_eq failed at projects_wbtest.mbt:603") } }
-  { let __mbt_aa_8024 = pq.project == .Named("monoid"); if !(__mbt_aa_8024) { panic("assertion failed at projects_wbtest.mbt:604: expected true") } }
-  { let __mbt_aa_8025 = sfbase::active_list_query(src_on, "ws1") == pq; if !(__mbt_aa_8025) { panic("assertion failed at projects_wbtest.mbt:605: expected true") } }
+  { let __mbt_aa_8132 = pq.group_by; let __mbt_aa_8133 = ""; if !(__mbt_aa_8132 == __mbt_aa_8133) { panic("assert_eq failed at projects_wbtest.mbt:603") } }
+  { let __mbt_aa_8134 = pq.project == .Named("monoid"); if !(__mbt_aa_8134) { panic("assertion failed at projects_wbtest.mbt:604: expected true") } }
+  { let __mbt_aa_8135 = sfbase::active_list_query(src_on, "ws1") == pq; if !(__mbt_aa_8135) { panic("assertion failed at projects_wbtest.mbt:605: expected true") } }
 }
 
 ///|
@@ -482,7 +482,7 @@ test "R3 regressions: kept tail no-thrash, late intermediate tag push preserves 
   let tail_note : mbt_compat::Ref[String] = mbt_compat::ref_new("old-tail")
   let tick : signals::Signal[Int] = signals::signal(0)
   let base = sffixture::fixture("home")
-  let src_tail : sfbase::Source = { let __mbt_su_b_8026 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
+  let src_tail : sfbase::Source = { let __mbt_su_b_8136 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
     tick.get() |> ignore
     guard name == "project" else { return sfbase::Topic::{ value: Option::None, error: Option::None, version: 0 } }
     let cur = settings::text(Some(mbt_compat::MbtJson::Object(params)), "cursor")
@@ -493,7 +493,7 @@ test "R3 regressions: kept tail no-thrash, late intermediate tag push preserves 
       let j : mbt_compat::MbtJson = mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("name", mbt_compat::MbtJson::String("monoid")), ("note", mbt_compat::MbtJson::String(tail_note.v)), ("refs", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("AFK-surf/monoid")])), ("infoRevision", mbt_compat::MbtJson::String(tail_rev.v)), ("chatCount", mbt_compat::MbtJson::Number(Double::from_bits(0x4008000000000000UL.reinterpret_as_int64()), Option::None))]))
       sfbase::Topic::{ value: Some(j), error: Option::None, version: tail_ver.v }
     }
-  }, topic_key: __mbt_su_b_8026.topic_key, topic_keyed: __mbt_su_b_8026.topic_keyed, topic_scope: __mbt_su_b_8026.topic_scope, topic_alive: __mbt_su_b_8026.topic_alive, topic_lease_own: __mbt_su_b_8026.topic_lease_own, waits: __mbt_su_b_8026.waits, generation: __mbt_su_b_8026.generation, call: __mbt_su_b_8026.call, call_bytes: __mbt_su_b_8026.call_bytes, read_bytes: __mbt_su_b_8026.read_bytes, read_going: __mbt_su_b_8026.read_going, stream: __mbt_su_b_8026.stream, cancel: __mbt_su_b_8026.cancel, sign_in: __mbt_su_b_8026.sign_in, signing_in: __mbt_su_b_8026.signing_in, sign_in_step: __mbt_su_b_8026.sign_in_step, picture: __mbt_su_b_8026.picture, picture_waits: __mbt_su_b_8026.picture_waits, fatal: __mbt_su_b_8026.fatal, file: __mbt_su_b_8026.file, poster: __mbt_su_b_8026.poster, draft_picture: __mbt_su_b_8026.draft_picture, images: __mbt_su_b_8026.images, now: __mbt_su_b_8026.now, leave: __mbt_su_b_8026.leave, release: __mbt_su_b_8026.release, refresh: __mbt_su_b_8026.refresh, read_only: __mbt_su_b_8026.read_only, reads_ahead: __mbt_su_b_8026.reads_ahead, asks_devices: __mbt_su_b_8026.asks_devices, asks_outline: __mbt_su_b_8026.asks_outline, switches_ahead: __mbt_su_b_8026.switches_ahead, asks_station_updates: __mbt_su_b_8026.asks_station_updates, asks_station_move: __mbt_su_b_8026.asks_station_move, asks_station_workspaces: __mbt_su_b_8026.asks_station_workspaces, asks_terminals: __mbt_su_b_8026.asks_terminals, asks_agent_rates: __mbt_su_b_8026.asks_agent_rates, swr_views: __mbt_su_b_8026.swr_views, gates_opens: __mbt_su_b_8026.gates_opens } }
+  }, topic_key: __mbt_su_b_8136.topic_key, topic_keyed: __mbt_su_b_8136.topic_keyed, topic_scope: __mbt_su_b_8136.topic_scope, topic_alive: __mbt_su_b_8136.topic_alive, topic_lease_own: __mbt_su_b_8136.topic_lease_own, waits: __mbt_su_b_8136.waits, generation: __mbt_su_b_8136.generation, call: __mbt_su_b_8136.call, call_bytes: __mbt_su_b_8136.call_bytes, read_bytes: __mbt_su_b_8136.read_bytes, read_going: __mbt_su_b_8136.read_going, stream: __mbt_su_b_8136.stream, cancel: __mbt_su_b_8136.cancel, sign_in: __mbt_su_b_8136.sign_in, signing_in: __mbt_su_b_8136.signing_in, sign_in_step: __mbt_su_b_8136.sign_in_step, picture: __mbt_su_b_8136.picture, picture_waits: __mbt_su_b_8136.picture_waits, fatal: __mbt_su_b_8136.fatal, file: __mbt_su_b_8136.file, poster: __mbt_su_b_8136.poster, draft_picture: __mbt_su_b_8136.draft_picture, images: __mbt_su_b_8136.images, now: __mbt_su_b_8136.now, leave: __mbt_su_b_8136.leave, release: __mbt_su_b_8136.release, refresh: __mbt_su_b_8136.refresh, read_only: __mbt_su_b_8136.read_only, reads_ahead: __mbt_su_b_8136.reads_ahead, asks_devices: __mbt_su_b_8136.asks_devices, asks_outline: __mbt_su_b_8136.asks_outline, switches_ahead: __mbt_su_b_8136.switches_ahead, asks_station_updates: __mbt_su_b_8136.asks_station_updates, asks_station_move: __mbt_su_b_8136.asks_station_move, asks_station_workspaces: __mbt_su_b_8136.asks_station_workspaces, asks_terminals: __mbt_su_b_8136.asks_terminals, asks_agent_rates: __mbt_su_b_8136.asks_agent_rates, swr_views: __mbt_su_b_8136.swr_views, gates_opens: __mbt_su_b_8136.gates_opens } }
   let dchain = sfbase::ProjectDetailChain::new("ws1", "monoid")
   let t = ui::Tester::new(fn(c) {
     sf::begin(c) |> ignore
@@ -510,21 +510,21 @@ test "R3 regressions: kept tail no-thrash, late intermediate tag push preserves 
   t.run_for(ui::move_most_ms)
   let gen_while_kept = dchain.generation()
   let d_kept = dchain.read(src_tail)
-  { let __mbt_aa_8027 = d_kept.editable; if __mbt_aa_8027 { panic("assertion failed at projects_wbtest.mbt:671: expected false") } }
+  { let __mbt_aa_8137 = d_kept.editable; if __mbt_aa_8137 { panic("assertion failed at projects_wbtest.mbt:671: expected false") } }
   // Running again while tail is still kept MUST NOT reset/bump generation!
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_8028 = dchain.generation(); let __mbt_aa_8029 = gen_while_kept; if !(__mbt_aa_8028 == __mbt_aa_8029) { panic("assert_eq failed at projects_wbtest.mbt:674") } }
+  { let __mbt_aa_8138 = dchain.generation(); let __mbt_aa_8139 = gen_while_kept; if !(__mbt_aa_8138 == __mbt_aa_8139) { panic("assert_eq failed at projects_wbtest.mbt:674") } }
   // Now live rev B arrives on tail -> unlocks editable cleanly without any reset
   tail_ver.v = 1
   tail_rev.v = "rev-B"
   tail_note.v = "new-tail"
   tick.set(1)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_8030 = dchain.generation(); let __mbt_aa_8031 = gen_while_kept; if !(__mbt_aa_8030 == __mbt_aa_8031) { panic("assert_eq failed at projects_wbtest.mbt:681") } }
+  { let __mbt_aa_8140 = dchain.generation(); let __mbt_aa_8141 = gen_while_kept; if !(__mbt_aa_8140 == __mbt_aa_8141) { panic("assert_eq failed at projects_wbtest.mbt:681") } }
   let d_live = dchain.read(src_tail)
-  { let __mbt_aa_8032 = d_live.complete; if !(__mbt_aa_8032) { panic("assertion failed at projects_wbtest.mbt:683: expected true") } }
-  { let __mbt_aa_8033 = d_live.editable; if !(__mbt_aa_8033) { panic("assertion failed at projects_wbtest.mbt:684: expected true") } }
-  { let __mbt_aa_8034 = d_live.note; let __mbt_aa_8035 = "new-head-new-tail"; if !(__mbt_aa_8034 == __mbt_aa_8035) { panic("assert_eq failed at projects_wbtest.mbt:685") } }
+  { let __mbt_aa_8142 = d_live.complete; if !(__mbt_aa_8142) { panic("assertion failed at projects_wbtest.mbt:683: expected true") } }
+  { let __mbt_aa_8143 = d_live.editable; if !(__mbt_aa_8143) { panic("assertion failed at projects_wbtest.mbt:684: expected true") } }
+  { let __mbt_aa_8144 = d_live.note; let __mbt_aa_8145 = "new-head-new-tail"; if !(__mbt_aa_8144 == __mbt_aa_8145) { panic("assert_eq failed at projects_wbtest.mbt:685") } }
 
   // 2. Astra P1-2: [] -> click A (200) -> click B (200) -> late intermediate push [A] -> click C => sends [A, B, C] (never drops B!)
   let sent_tags : Array[Array[String]] = []
@@ -539,31 +539,31 @@ test "R3 regressions: kept tail no-thrash, late intermediate tag push preserves 
   sfbase::classify_reconcile_tags("ws1/s1", 77.0, ["A"])
   // User clicks C while live view only shows [A]
   sfbase::chat_toggle_tag(src_tags, "ws1/s1", 77.0, ["A"], "C")
-  { let __mbt_aa_8036 = sent_tags.length(); let __mbt_aa_8037 = 3; if !(__mbt_aa_8036 == __mbt_aa_8037) { panic("assert_eq failed at projects_wbtest.mbt:703") } }
-  { let __mbt_aa_8038 = sent_tags[0]; let __mbt_aa_8039 = ["A"]; if !(__mbt_aa_8038 == __mbt_aa_8039) { panic("assert_eq failed at projects_wbtest.mbt:704") } }
-  { let __mbt_aa_8040 = sent_tags[1]; let __mbt_aa_8041 = ["A", "B"]; if !(__mbt_aa_8040 == __mbt_aa_8041) { panic("assert_eq failed at projects_wbtest.mbt:705") } }
-  { let __mbt_aa_8042 = sent_tags[2]; let __mbt_aa_8043 = ["A", "B", "C"]; if !(__mbt_aa_8042 == __mbt_aa_8043) { panic("assert_eq failed at projects_wbtest.mbt:706") } }
+  { let __mbt_aa_8146 = sent_tags.length(); let __mbt_aa_8147 = 3; if !(__mbt_aa_8146 == __mbt_aa_8147) { panic("assert_eq failed at projects_wbtest.mbt:703") } }
+  { let __mbt_aa_8148 = sent_tags[0]; let __mbt_aa_8149 = ["A"]; if !(__mbt_aa_8148 == __mbt_aa_8149) { panic("assert_eq failed at projects_wbtest.mbt:704") } }
+  { let __mbt_aa_8150 = sent_tags[1]; let __mbt_aa_8151 = ["A", "B"]; if !(__mbt_aa_8150 == __mbt_aa_8151) { panic("assert_eq failed at projects_wbtest.mbt:705") } }
+  { let __mbt_aa_8152 = sent_tags[2]; let __mbt_aa_8153 = ["A", "B", "C"]; if !(__mbt_aa_8152 == __mbt_aa_8153) { panic("assert_eq failed at projects_wbtest.mbt:706") } }
 
   // 3. Astra P2-1: real Client::refresh_topic sends a new outbound subscribe request on retry after error and recovers!
   let outbound : Array[String] = []
   let client = core::Client::new(fn(msg) { outbound.push(msg) })
   let sub = client.subscribe("projects", params=({ let __mbt_pairs_711_49 : Array[(String, mbt_compat::MbtJson)] = [("scope", mbt_compat::MbtJson::String("ws1"))]; mbt_compat::ordered_map_from_array(__mbt_pairs_711_49) }))
-  { let __mbt_aa_8044 = outbound.length(); let __mbt_aa_8045 = 1; if !(__mbt_aa_8044 == __mbt_aa_8045) { panic("assert_eq failed at projects_wbtest.mbt:712") } }
+  { let __mbt_aa_8154 = outbound.length(); let __mbt_aa_8155 = 1; if !(__mbt_aa_8154 == __mbt_aa_8155) { panic("assert_eq failed at projects_wbtest.mbt:712") } }
   // Core replies with an error on sub.id
   client.receive(mbt_compat::MbtJson::Object(({ let __mbt_pairs_715_18 : Array[(String, mbt_compat::MbtJson)] = [("id", mbt_compat::MbtJson::Number(sub.id.to_double(), Option::None)), ("error", mbt_compat::MbtJson::Object(({ let __mbt_pairs_717_29 : Array[(String, mbt_compat::MbtJson)] = [("message", mbt_compat::MbtJson::String("temporary outage"))]; mbt_compat::ordered_map_from_array(__mbt_pairs_717_29) })))]; mbt_compat::ordered_map_from_array(__mbt_pairs_715_18) })).stringify())
   |> ignore
-  { let __mbt_aa_8046 = sub.error is Some(_); if !(__mbt_aa_8046) { panic("assertion failed at projects_wbtest.mbt:721: expected true") } }
-  let src_retry : sfbase::Source = { let __mbt_su_b_8047 : sfbase::Source = base; sfbase::Source::{ topic_read: __mbt_su_b_8047.topic_read, topic_key: __mbt_su_b_8047.topic_key, topic_keyed: __mbt_su_b_8047.topic_keyed, topic_scope: __mbt_su_b_8047.topic_scope, topic_alive: __mbt_su_b_8047.topic_alive, topic_lease_own: __mbt_su_b_8047.topic_lease_own, waits: __mbt_su_b_8047.waits, generation: __mbt_su_b_8047.generation, call: __mbt_su_b_8047.call, call_bytes: __mbt_su_b_8047.call_bytes, read_bytes: __mbt_su_b_8047.read_bytes, read_going: __mbt_su_b_8047.read_going, stream: __mbt_su_b_8047.stream, cancel: __mbt_su_b_8047.cancel, sign_in: __mbt_su_b_8047.sign_in, signing_in: __mbt_su_b_8047.signing_in, sign_in_step: __mbt_su_b_8047.sign_in_step, picture: __mbt_su_b_8047.picture, picture_waits: __mbt_su_b_8047.picture_waits, fatal: __mbt_su_b_8047.fatal, file: __mbt_su_b_8047.file, poster: __mbt_su_b_8047.poster, draft_picture: __mbt_su_b_8047.draft_picture, images: __mbt_su_b_8047.images, now: __mbt_su_b_8047.now, leave: __mbt_su_b_8047.leave, release: __mbt_su_b_8047.release, refresh: fn(name, params) { client.refresh_topic(name, params=params) }, read_only: __mbt_su_b_8047.read_only, reads_ahead: __mbt_su_b_8047.reads_ahead, asks_devices: __mbt_su_b_8047.asks_devices, asks_outline: __mbt_su_b_8047.asks_outline, switches_ahead: __mbt_su_b_8047.switches_ahead, asks_station_updates: __mbt_su_b_8047.asks_station_updates, asks_station_move: __mbt_su_b_8047.asks_station_move, asks_station_workspaces: __mbt_su_b_8047.asks_station_workspaces, asks_terminals: __mbt_su_b_8047.asks_terminals, asks_agent_rates: __mbt_su_b_8047.asks_agent_rates, swr_views: __mbt_su_b_8047.swr_views, gates_opens: __mbt_su_b_8047.gates_opens } }
+  { let __mbt_aa_8156 = sub.error is Some(_); if !(__mbt_aa_8156) { panic("assertion failed at projects_wbtest.mbt:721: expected true") } }
+  let src_retry : sfbase::Source = { let __mbt_su_b_8157 : sfbase::Source = base; sfbase::Source::{ topic_read: __mbt_su_b_8157.topic_read, topic_key: __mbt_su_b_8157.topic_key, topic_keyed: __mbt_su_b_8157.topic_keyed, topic_scope: __mbt_su_b_8157.topic_scope, topic_alive: __mbt_su_b_8157.topic_alive, topic_lease_own: __mbt_su_b_8157.topic_lease_own, waits: __mbt_su_b_8157.waits, generation: __mbt_su_b_8157.generation, call: __mbt_su_b_8157.call, call_bytes: __mbt_su_b_8157.call_bytes, read_bytes: __mbt_su_b_8157.read_bytes, read_going: __mbt_su_b_8157.read_going, stream: __mbt_su_b_8157.stream, cancel: __mbt_su_b_8157.cancel, sign_in: __mbt_su_b_8157.sign_in, signing_in: __mbt_su_b_8157.signing_in, sign_in_step: __mbt_su_b_8157.sign_in_step, picture: __mbt_su_b_8157.picture, picture_waits: __mbt_su_b_8157.picture_waits, fatal: __mbt_su_b_8157.fatal, file: __mbt_su_b_8157.file, poster: __mbt_su_b_8157.poster, draft_picture: __mbt_su_b_8157.draft_picture, images: __mbt_su_b_8157.images, now: __mbt_su_b_8157.now, leave: __mbt_su_b_8157.leave, release: __mbt_su_b_8157.release, refresh: fn(name, params) { client.refresh_topic(name, params=params) }, read_only: __mbt_su_b_8157.read_only, reads_ahead: __mbt_su_b_8157.reads_ahead, asks_devices: __mbt_su_b_8157.asks_devices, asks_outline: __mbt_su_b_8157.asks_outline, switches_ahead: __mbt_su_b_8157.switches_ahead, asks_station_updates: __mbt_su_b_8157.asks_station_updates, asks_station_move: __mbt_su_b_8157.asks_station_move, asks_station_workspaces: __mbt_su_b_8157.asks_station_workspaces, asks_terminals: __mbt_su_b_8157.asks_terminals, asks_agent_rates: __mbt_su_b_8157.asks_agent_rates, swr_views: __mbt_su_b_8157.swr_views, gates_opens: __mbt_su_b_8157.gates_opens } }
   let pchain = sfbase::ProjectListChain::new("ws1")
   pchain.retry(src_retry)
   // refresh_topic sent unsubscribe + a brand-new subscribe request and cleared sub.error!
-  { let __mbt_aa_8048 = outbound.length() >= 3; if !(__mbt_aa_8048) { panic("assertion failed at projects_wbtest.mbt:729: expected true") } }
-  { let __mbt_aa_8049 = sub.error is Option::None; if !(__mbt_aa_8049) { panic("assertion failed at projects_wbtest.mbt:730: expected true") } }
+  { let __mbt_aa_8158 = outbound.length() >= 3; if !(__mbt_aa_8158) { panic("assertion failed at projects_wbtest.mbt:729: expected true") } }
+  { let __mbt_aa_8159 = sub.error is Option::None; if !(__mbt_aa_8159) { panic("assertion failed at projects_wbtest.mbt:730: expected true") } }
   // New answer arrives on the refreshed sub.id -> recovers cleanly
   client.receive(mbt_compat::MbtJson::Object(({ let __mbt_pairs_733_18 : Array[(String, mbt_compat::MbtJson)] = [("id", mbt_compat::MbtJson::Number(sub.id.to_double(), Option::None)), ("value", mbt_compat::MbtJson::Object(({ let __mbt_pairs_735_29 : Array[(String, mbt_compat::MbtJson)] = [("items", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(({ let __mbt_pairs_736_44 : Array[(String, mbt_compat::MbtJson)] = [("name", mbt_compat::MbtJson::String("monoid")), ("chatCount", mbt_compat::MbtJson::Number(4.0, Option::None))]; mbt_compat::ordered_map_from_array(__mbt_pairs_736_44) }))])), ("total", mbt_compat::MbtJson::Number(1.0, Option::None))]; mbt_compat::ordered_map_from_array(__mbt_pairs_735_29) })))]; mbt_compat::ordered_map_from_array(__mbt_pairs_733_18) })).stringify())
   |> ignore
-  { let __mbt_aa_8050 = sub.value is Some(_); if !(__mbt_aa_8050) { panic("assertion failed at projects_wbtest.mbt:742: expected true") } }
-  { let __mbt_aa_8051 = sub.error is Option::None; if !(__mbt_aa_8051) { panic("assertion failed at projects_wbtest.mbt:743: expected true") } }
+  { let __mbt_aa_8160 = sub.value is Some(_); if !(__mbt_aa_8160) { panic("assertion failed at projects_wbtest.mbt:742: expected true") } }
+  { let __mbt_aa_8161 = sub.error is Option::None; if !(__mbt_aa_8161) { panic("assertion failed at projects_wbtest.mbt:743: expected true") } }
 }
 
 ///|
@@ -580,7 +580,7 @@ test "R4 regressions: live A->B tail no-reset, external member tag update + late
   let tail_note : mbt_compat::Ref[String] = mbt_compat::ref_new("tail-A")
   let tick : signals::Signal[Int] = signals::signal(0)
   let base = sffixture::fixture("home")
-  let src_ab : sfbase::Source = { let __mbt_su_b_8052 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
+  let src_ab : sfbase::Source = { let __mbt_su_b_8162 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
     tick.get() |> ignore
     guard name == "project" else { return sfbase::Topic::{ value: Option::None, error: Option::None, version: 0 } }
     let cur = settings::text(Some(mbt_compat::MbtJson::Object(params)), "cursor")
@@ -591,7 +591,7 @@ test "R4 regressions: live A->B tail no-reset, external member tag update + late
       let j : mbt_compat::MbtJson = mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("name", mbt_compat::MbtJson::String("monoid")), ("note", mbt_compat::MbtJson::String(tail_note.v)), ("refs", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("X")])), ("infoRevision", mbt_compat::MbtJson::String(tail_rev.v)), ("chatCount", mbt_compat::MbtJson::Number(Double::from_bits(0x4010000000000000UL.reinterpret_as_int64()), Option::None))]))
       sfbase::Topic::{ value: Some(j), error: Option::None, version: 2 }
     }
-  }, topic_key: __mbt_su_b_8052.topic_key, topic_keyed: __mbt_su_b_8052.topic_keyed, topic_scope: __mbt_su_b_8052.topic_scope, topic_alive: __mbt_su_b_8052.topic_alive, topic_lease_own: __mbt_su_b_8052.topic_lease_own, waits: __mbt_su_b_8052.waits, generation: __mbt_su_b_8052.generation, call: __mbt_su_b_8052.call, call_bytes: __mbt_su_b_8052.call_bytes, read_bytes: __mbt_su_b_8052.read_bytes, read_going: __mbt_su_b_8052.read_going, stream: __mbt_su_b_8052.stream, cancel: __mbt_su_b_8052.cancel, sign_in: __mbt_su_b_8052.sign_in, signing_in: __mbt_su_b_8052.signing_in, sign_in_step: __mbt_su_b_8052.sign_in_step, picture: __mbt_su_b_8052.picture, picture_waits: __mbt_su_b_8052.picture_waits, fatal: __mbt_su_b_8052.fatal, file: __mbt_su_b_8052.file, poster: __mbt_su_b_8052.poster, draft_picture: __mbt_su_b_8052.draft_picture, images: __mbt_su_b_8052.images, now: __mbt_su_b_8052.now, leave: __mbt_su_b_8052.leave, release: __mbt_su_b_8052.release, refresh: __mbt_su_b_8052.refresh, read_only: __mbt_su_b_8052.read_only, reads_ahead: __mbt_su_b_8052.reads_ahead, asks_devices: __mbt_su_b_8052.asks_devices, asks_outline: __mbt_su_b_8052.asks_outline, switches_ahead: __mbt_su_b_8052.switches_ahead, asks_station_updates: __mbt_su_b_8052.asks_station_updates, asks_station_move: __mbt_su_b_8052.asks_station_move, asks_station_workspaces: __mbt_su_b_8052.asks_station_workspaces, asks_terminals: __mbt_su_b_8052.asks_terminals, asks_agent_rates: __mbt_su_b_8052.asks_agent_rates, swr_views: __mbt_su_b_8052.swr_views, gates_opens: __mbt_su_b_8052.gates_opens } }
+  }, topic_key: __mbt_su_b_8162.topic_key, topic_keyed: __mbt_su_b_8162.topic_keyed, topic_scope: __mbt_su_b_8162.topic_scope, topic_alive: __mbt_su_b_8162.topic_alive, topic_lease_own: __mbt_su_b_8162.topic_lease_own, waits: __mbt_su_b_8162.waits, generation: __mbt_su_b_8162.generation, call: __mbt_su_b_8162.call, call_bytes: __mbt_su_b_8162.call_bytes, read_bytes: __mbt_su_b_8162.read_bytes, read_going: __mbt_su_b_8162.read_going, stream: __mbt_su_b_8162.stream, cancel: __mbt_su_b_8162.cancel, sign_in: __mbt_su_b_8162.sign_in, signing_in: __mbt_su_b_8162.signing_in, sign_in_step: __mbt_su_b_8162.sign_in_step, picture: __mbt_su_b_8162.picture, picture_waits: __mbt_su_b_8162.picture_waits, fatal: __mbt_su_b_8162.fatal, file: __mbt_su_b_8162.file, poster: __mbt_su_b_8162.poster, draft_picture: __mbt_su_b_8162.draft_picture, images: __mbt_su_b_8162.images, now: __mbt_su_b_8162.now, leave: __mbt_su_b_8162.leave, release: __mbt_su_b_8162.release, refresh: __mbt_su_b_8162.refresh, read_only: __mbt_su_b_8162.read_only, reads_ahead: __mbt_su_b_8162.reads_ahead, asks_devices: __mbt_su_b_8162.asks_devices, asks_outline: __mbt_su_b_8162.asks_outline, switches_ahead: __mbt_su_b_8162.switches_ahead, asks_station_updates: __mbt_su_b_8162.asks_station_updates, asks_station_move: __mbt_su_b_8162.asks_station_move, asks_station_workspaces: __mbt_su_b_8162.asks_station_workspaces, asks_terminals: __mbt_su_b_8162.asks_terminals, asks_agent_rates: __mbt_su_b_8162.asks_agent_rates, swr_views: __mbt_su_b_8162.swr_views, gates_opens: __mbt_su_b_8162.gates_opens } }
   let ab_chain = sfbase::ProjectDetailChain::new("ws1", "monoid")
   let t_ab = ui::Tester::new(fn(c) {
     sf::begin(c) |> ignore
@@ -606,25 +606,25 @@ test "R4 regressions: live A->B tail no-reset, external member tag update + late
     |> ignore
   }, w=400.0, h=200.0, platform=0, scale=2.0, loc="src/sfpages/projects_wbtest.mbt:789:14-807:4@stillfail")
   t_ab.run_for(ui::move_most_ms)
-  { let __mbt_aa_8053 = ab_chain.read(src_ab).editable; if !(__mbt_aa_8053) { panic("assertion failed at projects_wbtest.mbt:809: expected true") } }
-  { let __mbt_aa_8054 = ab_chain.read(src_ab).note; let __mbt_aa_8055 = "head-A-tail-A"; if !(__mbt_aa_8054 == __mbt_aa_8055) { panic("assert_eq failed at projects_wbtest.mbt:810") } }
+  { let __mbt_aa_8163 = ab_chain.read(src_ab).editable; if !(__mbt_aa_8163) { panic("assertion failed at projects_wbtest.mbt:809: expected true") } }
+  { let __mbt_aa_8164 = ab_chain.read(src_ab).note; let __mbt_aa_8165 = "head-A-tail-A"; if !(__mbt_aa_8164 == __mbt_aa_8165) { panic("assert_eq failed at projects_wbtest.mbt:810") } }
   let gen_a = ab_chain.generation()
   // Deliver rev B page 0 (same nextCursor "n:10") while tail is still live rev A (version=2)
   head_rev.v = "rev-B"
   head_note.v = "head-B-"
   tick.set(1)
   t_ab.run_for(ui::move_most_ms)
-  { let __mbt_aa_8056 = ab_chain.generation(); let __mbt_aa_8057 = gen_a; if !(__mbt_aa_8056 == __mbt_aa_8057) { panic("assert_eq failed at projects_wbtest.mbt:817") } }
-  { let __mbt_aa_8058 = ab_chain.read(src_ab).complete; if __mbt_aa_8058 { panic("assertion failed at projects_wbtest.mbt:818: expected false") } }
-  { let __mbt_aa_8059 = ab_chain.read(src_ab).editable; if __mbt_aa_8059 { panic("assertion failed at projects_wbtest.mbt:819: expected false") } }
+  { let __mbt_aa_8166 = ab_chain.generation(); let __mbt_aa_8167 = gen_a; if !(__mbt_aa_8166 == __mbt_aa_8167) { panic("assert_eq failed at projects_wbtest.mbt:817") } }
+  { let __mbt_aa_8168 = ab_chain.read(src_ab).complete; if __mbt_aa_8168 { panic("assertion failed at projects_wbtest.mbt:818: expected false") } }
+  { let __mbt_aa_8169 = ab_chain.read(src_ab).editable; if __mbt_aa_8169 { panic("assertion failed at projects_wbtest.mbt:819: expected false") } }
   // Deliver rev B tail -> unlocks cleanly with zero reset!
   tail_rev.v = "rev-B"
   tail_note.v = "tail-B"
   tick.set(2)
   t_ab.run_for(ui::move_most_ms)
-  { let __mbt_aa_8060 = ab_chain.generation(); let __mbt_aa_8061 = gen_a; if !(__mbt_aa_8060 == __mbt_aa_8061) { panic("assert_eq failed at projects_wbtest.mbt:825") } }
-  { let __mbt_aa_8062 = ab_chain.read(src_ab).editable; if !(__mbt_aa_8062) { panic("assertion failed at projects_wbtest.mbt:826: expected true") } }
-  { let __mbt_aa_8063 = ab_chain.read(src_ab).note; let __mbt_aa_8064 = "head-B-tail-B"; if !(__mbt_aa_8063 == __mbt_aa_8064) { panic("assert_eq failed at projects_wbtest.mbt:827") } }
+  { let __mbt_aa_8170 = ab_chain.generation(); let __mbt_aa_8171 = gen_a; if !(__mbt_aa_8170 == __mbt_aa_8171) { panic("assert_eq failed at projects_wbtest.mbt:825") } }
+  { let __mbt_aa_8172 = ab_chain.read(src_ab).editable; if !(__mbt_aa_8172) { panic("assertion failed at projects_wbtest.mbt:826: expected true") } }
+  { let __mbt_aa_8173 = ab_chain.read(src_ab).note; let __mbt_aa_8174 = "head-B-tail-B"; if !(__mbt_aa_8173 == __mbt_aa_8174) { panic("assert_eq failed at projects_wbtest.mbt:827") } }
 
   // 2. Astra P1-2: both (a) late intermediate echo [A] preserves [A, B] -> +C sends [A, B, C],
   //    AND (b) external member adds B after our +A (live view is [A, B]) -> +C sends [A, B, C]!
@@ -639,27 +639,27 @@ test "R4 regressions: live A->B tail no-reset, external member tag update + late
   sfbase::chat_toggle_tag(src_tags, "ws1/s1", 88.0, [], "B")
   sfbase::classify_reconcile_tags("ws1/s1", 88.0, ["A"])
   sfbase::chat_toggle_tag(src_tags, "ws1/s1", 88.0, ["A"], "C")
-  { let __mbt_aa_8065 = sent_tags[2]; let __mbt_aa_8066 = ["A", "B", "C"]; if !(__mbt_aa_8065 == __mbt_aa_8066) { panic("assert_eq failed at projects_wbtest.mbt:845") } }
+  { let __mbt_aa_8175 = sent_tags[2]; let __mbt_aa_8176 = ["A", "B", "C"]; if !(__mbt_aa_8175 == __mbt_aa_8176) { panic("assert_eq failed at projects_wbtest.mbt:845") } }
   // (b) External member adds B after our +A (sent_sets only has [["A"]]; live view arrives with ["A", "B"])
   sent_tags.clear()
   sfbase::chat_toggle_tag(src_tags, "ws1/s1", 89.0, [], "A")
   sfbase::classify_reconcile_tags("ws1/s1", 89.0, ["A", "B"])
   sfbase::chat_toggle_tag(src_tags, "ws1/s1", 89.0, ["A", "B"], "C")
-  { let __mbt_aa_8067 = sent_tags.length(); let __mbt_aa_8068 = 2; if !(__mbt_aa_8067 == __mbt_aa_8068) { panic("assert_eq failed at projects_wbtest.mbt:851") } }
-  { let __mbt_aa_8069 = sent_tags[0]; let __mbt_aa_8070 = ["A"]; if !(__mbt_aa_8069 == __mbt_aa_8070) { panic("assert_eq failed at projects_wbtest.mbt:852") } }
-  { let __mbt_aa_8071 = sent_tags[1]; let __mbt_aa_8072 = ["A", "B", "C"]; if !(__mbt_aa_8071 == __mbt_aa_8072) { panic("assert_eq failed at projects_wbtest.mbt:853") } }
+  { let __mbt_aa_8177 = sent_tags.length(); let __mbt_aa_8178 = 2; if !(__mbt_aa_8177 == __mbt_aa_8178) { panic("assert_eq failed at projects_wbtest.mbt:851") } }
+  { let __mbt_aa_8179 = sent_tags[0]; let __mbt_aa_8180 = ["A"]; if !(__mbt_aa_8179 == __mbt_aa_8180) { panic("assert_eq failed at projects_wbtest.mbt:852") } }
+  { let __mbt_aa_8181 = sent_tags[1]; let __mbt_aa_8182 = ["A", "B", "C"]; if !(__mbt_aa_8181 == __mbt_aa_8182) { panic("assert_eq failed at projects_wbtest.mbt:853") } }
   // (c) Astra R5 P1: add A -> leave chat -> another member deletes A -> reopen chat (live []) -> click C -> sends ["C"]!
   sent_tags.clear()
   let v1 = sfbase::classify_enter_chat("ws1/s1", 90.0)
   sfbase::chat_toggle_tag(src_tags, "ws1/s1", 90.0, [], "A")
-  { let __mbt_aa_8073 = sent_tags[0]; let __mbt_aa_8074 = ["A"]; if !(__mbt_aa_8073 == __mbt_aa_8074) { panic("assert_eq failed at projects_wbtest.mbt:858") } }
+  { let __mbt_aa_8183 = sent_tags[0]; let __mbt_aa_8184 = ["A"]; if !(__mbt_aa_8183 == __mbt_aa_8184) { panic("assert_eq failed at projects_wbtest.mbt:858") } }
   sfbase::classify_leave_chat("ws1/s1", 90.0, v1)
   // Another member deletes A while away; chat reopens with fresh live []
   let v2 = sfbase::classify_enter_chat("ws1/s1", 90.0)
   sfbase::classify_reconcile_tags("ws1/s1", 90.0, [])
   sfbase::chat_toggle_tag(src_tags, "ws1/s1", 90.0, [], "C")
-  { let __mbt_aa_8075 = sent_tags.length(); let __mbt_aa_8076 = 2; if !(__mbt_aa_8075 == __mbt_aa_8076) { panic("assert_eq failed at projects_wbtest.mbt:864") } }
-  { let __mbt_aa_8077 = sent_tags[1]; let __mbt_aa_8078 = ["C"]; if !(__mbt_aa_8077 == __mbt_aa_8078) { panic("assert_eq failed at projects_wbtest.mbt:865") } }
+  { let __mbt_aa_8185 = sent_tags.length(); let __mbt_aa_8186 = 2; if !(__mbt_aa_8185 == __mbt_aa_8186) { panic("assert_eq failed at projects_wbtest.mbt:864") } }
+  { let __mbt_aa_8187 = sent_tags[1]; let __mbt_aa_8188 = ["C"]; if !(__mbt_aa_8187 == __mbt_aa_8188) { panic("assert_eq failed at projects_wbtest.mbt:865") } }
   sfbase::classify_leave_chat("ws1/s1", 90.0, v2)
   // (d) Even when +A is still in-flight while leaving, finishes 200 away, and reopen gets fresh live [] -> +C sends ["C"]!
   sent_tags.clear()
@@ -679,8 +679,8 @@ test "R4 regressions: live A->B tail no-reset, external member tag update + late
   let v4 = sfbase::classify_enter_chat("ws1/s1", 91.0)
   sfbase::classify_reconcile_tags("ws1/s1", 91.0, [])
   sfbase::chat_toggle_tag(src_tags_async, "ws1/s1", 91.0, [], "C")
-  { let __mbt_aa_8079 = sent_tags.length(); let __mbt_aa_8080 = 2; if !(__mbt_aa_8079 == __mbt_aa_8080) { panic("assert_eq failed at projects_wbtest.mbt:888") } }
-  { let __mbt_aa_8081 = sent_tags[1]; let __mbt_aa_8082 = ["C"]; if !(__mbt_aa_8081 == __mbt_aa_8082) { panic("assert_eq failed at projects_wbtest.mbt:889") } }
+  { let __mbt_aa_8189 = sent_tags.length(); let __mbt_aa_8190 = 2; if !(__mbt_aa_8189 == __mbt_aa_8190) { panic("assert_eq failed at projects_wbtest.mbt:888") } }
+  { let __mbt_aa_8191 = sent_tags[1]; let __mbt_aa_8192 = ["C"]; if !(__mbt_aa_8191 == __mbt_aa_8192) { panic("assert_eq failed at projects_wbtest.mbt:889") } }
   sfbase::classify_leave_chat("ws1/s1", 91.0, v4)
   // (e) Astra R6 P1: +A in-flight -> leave -> reopen with live ["A"] while A still in-flight -> click B ->
   //     A returns 200 -> B returns 200 -> before B's view push arrives, click C -> sends ["A", "B", "C"]!
@@ -702,10 +702,10 @@ test "R4 regressions: live A->B tail no-reset, external member tag update + late
   async_cbs[1](Ok(mbt_compat::MbtJson::Object(({ let __mbt_pairs_911_32 : Array[(String, mbt_compat::MbtJson)] = [("ok", mbt_compat::MbtJson::True)]; mbt_compat::ordered_map_from_array(__mbt_pairs_911_32) }))))
   // Before B's view push arrives (live is still ["A"]), user clicks C
   sfbase::chat_toggle_tag(src_tags_seq, "ws1/s1", 92.0, ["A"], "C")
-  { let __mbt_aa_8083 = sent_tags.length(); let __mbt_aa_8084 = 3; if !(__mbt_aa_8083 == __mbt_aa_8084) { panic("assert_eq failed at projects_wbtest.mbt:914") } }
-  { let __mbt_aa_8085 = sent_tags[0]; let __mbt_aa_8086 = ["A"]; if !(__mbt_aa_8085 == __mbt_aa_8086) { panic("assert_eq failed at projects_wbtest.mbt:915") } }
-  { let __mbt_aa_8087 = sent_tags[1]; let __mbt_aa_8088 = ["A", "B"]; if !(__mbt_aa_8087 == __mbt_aa_8088) { panic("assert_eq failed at projects_wbtest.mbt:916") } }
-  { let __mbt_aa_8089 = sent_tags[2]; let __mbt_aa_8090 = ["A", "B", "C"]; if !(__mbt_aa_8089 == __mbt_aa_8090) { panic("assert_eq failed at projects_wbtest.mbt:917") } }
+  { let __mbt_aa_8193 = sent_tags.length(); let __mbt_aa_8194 = 3; if !(__mbt_aa_8193 == __mbt_aa_8194) { panic("assert_eq failed at projects_wbtest.mbt:914") } }
+  { let __mbt_aa_8195 = sent_tags[0]; let __mbt_aa_8196 = ["A"]; if !(__mbt_aa_8195 == __mbt_aa_8196) { panic("assert_eq failed at projects_wbtest.mbt:915") } }
+  { let __mbt_aa_8197 = sent_tags[1]; let __mbt_aa_8198 = ["A", "B"]; if !(__mbt_aa_8197 == __mbt_aa_8198) { panic("assert_eq failed at projects_wbtest.mbt:916") } }
+  { let __mbt_aa_8199 = sent_tags[2]; let __mbt_aa_8200 = ["A", "B", "C"]; if !(__mbt_aa_8199 == __mbt_aa_8200) { panic("assert_eq failed at projects_wbtest.mbt:917") } }
   sfbase::classify_leave_chat("ws1/s1", 92.0, v6)
 
   // 3. Astra P1-1: local refs [X], remote adds Y -> overwrite note returns Ok while rev C is half-loaded ->
@@ -717,7 +717,7 @@ test "R4 regressions: live A->B tail no-reset, external member tag update + late
   let p_tail_refs : mbt_compat::Ref[Array[mbt_compat::MbtJson]] = mbt_compat::ref_new([mbt_compat::MbtJson::String("X")])
   let p_calls : Array[mbt_compat::MbtJson] = []
   let t_det = setting_tester(.Project("monoid"), 900.0, over=fn(s) {
-    { let __mbt_su_b_8091 : sfbase::Source = s; sfbase::Source::{ topic_read: fn(name, params) {
+    { let __mbt_su_b_8201 : sfbase::Source = s; sfbase::Source::{ topic_read: fn(name, params) {
       let v = p_tick.get() + 1
       if name == "chats" {
         let j : mbt_compat::MbtJson = mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("projects", mbt_compat::MbtJson::True), ("projectsWritable", mbt_compat::MbtJson::True), ("days", mbt_compat::MbtJson::Array([]))]))
@@ -734,7 +734,7 @@ test "R4 regressions: live A->B tail no-reset, external member tag update + late
       } else {
         (s.topic_read)(name, params)
       }
-    }, topic_key: __mbt_su_b_8091.topic_key, topic_keyed: __mbt_su_b_8091.topic_keyed, topic_scope: __mbt_su_b_8091.topic_scope, topic_alive: __mbt_su_b_8091.topic_alive, topic_lease_own: __mbt_su_b_8091.topic_lease_own, waits: __mbt_su_b_8091.waits, generation: __mbt_su_b_8091.generation, call: fn(name, body, done) {
+    }, topic_key: __mbt_su_b_8201.topic_key, topic_keyed: __mbt_su_b_8201.topic_keyed, topic_scope: __mbt_su_b_8201.topic_scope, topic_alive: __mbt_su_b_8201.topic_alive, topic_lease_own: __mbt_su_b_8201.topic_lease_own, waits: __mbt_su_b_8201.waits, generation: __mbt_su_b_8201.generation, call: fn(name, body, done) {
       if name == "project.updateInfo" {
         p_calls.push(body)
         // Simulate rev C page 0 arriving BEFORE tail page C when the overwrite callback returns!
@@ -747,7 +747,7 @@ test "R4 regressions: live A->B tail no-reset, external member tag update + late
       } else {
         (s.call)(name, body, done)
       }
-    }, call_bytes: __mbt_su_b_8091.call_bytes, read_bytes: __mbt_su_b_8091.read_bytes, read_going: __mbt_su_b_8091.read_going, stream: __mbt_su_b_8091.stream, cancel: __mbt_su_b_8091.cancel, sign_in: __mbt_su_b_8091.sign_in, signing_in: __mbt_su_b_8091.signing_in, sign_in_step: __mbt_su_b_8091.sign_in_step, picture: __mbt_su_b_8091.picture, picture_waits: __mbt_su_b_8091.picture_waits, fatal: __mbt_su_b_8091.fatal, file: __mbt_su_b_8091.file, poster: __mbt_su_b_8091.poster, draft_picture: __mbt_su_b_8091.draft_picture, images: __mbt_su_b_8091.images, now: __mbt_su_b_8091.now, leave: __mbt_su_b_8091.leave, release: __mbt_su_b_8091.release, refresh: __mbt_su_b_8091.refresh, read_only: __mbt_su_b_8091.read_only, reads_ahead: __mbt_su_b_8091.reads_ahead, asks_devices: __mbt_su_b_8091.asks_devices, asks_outline: __mbt_su_b_8091.asks_outline, switches_ahead: __mbt_su_b_8091.switches_ahead, asks_station_updates: __mbt_su_b_8091.asks_station_updates, asks_station_move: __mbt_su_b_8091.asks_station_move, asks_station_workspaces: __mbt_su_b_8091.asks_station_workspaces, asks_terminals: __mbt_su_b_8091.asks_terminals, asks_agent_rates: __mbt_su_b_8091.asks_agent_rates, swr_views: __mbt_su_b_8091.swr_views, gates_opens: __mbt_su_b_8091.gates_opens } }
+    }, call_bytes: __mbt_su_b_8201.call_bytes, read_bytes: __mbt_su_b_8201.read_bytes, read_going: __mbt_su_b_8201.read_going, stream: __mbt_su_b_8201.stream, cancel: __mbt_su_b_8201.cancel, sign_in: __mbt_su_b_8201.sign_in, signing_in: __mbt_su_b_8201.signing_in, sign_in_step: __mbt_su_b_8201.sign_in_step, picture: __mbt_su_b_8201.picture, picture_waits: __mbt_su_b_8201.picture_waits, fatal: __mbt_su_b_8201.fatal, file: __mbt_su_b_8201.file, poster: __mbt_su_b_8201.poster, draft_picture: __mbt_su_b_8201.draft_picture, images: __mbt_su_b_8201.images, now: __mbt_su_b_8201.now, leave: __mbt_su_b_8201.leave, release: __mbt_su_b_8201.release, refresh: __mbt_su_b_8201.refresh, read_only: __mbt_su_b_8201.read_only, reads_ahead: __mbt_su_b_8201.reads_ahead, asks_devices: __mbt_su_b_8201.asks_devices, asks_outline: __mbt_su_b_8201.asks_outline, switches_ahead: __mbt_su_b_8201.switches_ahead, asks_station_updates: __mbt_su_b_8201.asks_station_updates, asks_station_move: __mbt_su_b_8201.asks_station_move, asks_station_workspaces: __mbt_su_b_8201.asks_station_workspaces, asks_terminals: __mbt_su_b_8201.asks_terminals, asks_agent_rates: __mbt_su_b_8201.asks_agent_rates, swr_views: __mbt_su_b_8201.swr_views, gates_opens: __mbt_su_b_8201.gates_opens } }
   }, ready=fn() { sffixture::fx_projects_on.v = true })
   t_det.run_for(ui::move_most_ms)
   // Edit note locally ("note-1" -> "note-1!")
@@ -757,7 +757,7 @@ test "R4 regressions: live A->B tail no-reset, external member tag update + late
       t_det.type_text("!")
       t_det.run_for(ui::move_most_ms)
     }
-    Option::None => { let __mbt_aa_8092 = "expected note field, got: " + mbt_compat::arr_map(t_det.words(), fn(w) { w.0 }).join(" | "); panic("abort: fail at projects_wbtest.mbt:990: " + __mbt_aa_8092) }
+    Option::None => { let __mbt_aa_8202 = "expected note field, got: " + mbt_compat::arr_map(t_det.words(), fn(w) { w.0 }).join(" | "); panic("abort: fail at projects_wbtest.mbt:990: " + __mbt_aa_8202) }
   }
   // Remote adds ref Y (rev-2) -> conflict bar appears!
   p_head_rev.v = "rev-2"
@@ -771,15 +771,15 @@ test "R4 regressions: live A->B tail no-reset, external member tag update + late
       t_det.tap(p.0, p.1)
       t_det.run_for(ui::move_most_ms)
     }
-    Option::None => { let __mbt_aa_8093 = "expected overwrite button"; panic("abort: fail at projects_wbtest.mbt:1004: " + __mbt_aa_8093) }
+    Option::None => { let __mbt_aa_8203 = "expected overwrite button"; panic("abort: fail at projects_wbtest.mbt:1004: " + __mbt_aa_8203) }
   }
-  { let __mbt_aa_8094 = p_calls.length(); let __mbt_aa_8095 = 1; if !(__mbt_aa_8094 == __mbt_aa_8095) { panic("assert_eq failed at projects_wbtest.mbt:1006") } }
-  { let __mbt_aa_8096 = settings::field(Some(p_calls[0]), "refs") is Option::None; if !(__mbt_aa_8096) { panic("assertion failed at projects_wbtest.mbt:1007: expected true") } }
+  { let __mbt_aa_8204 = p_calls.length(); let __mbt_aa_8205 = 1; if !(__mbt_aa_8204 == __mbt_aa_8205) { panic("assert_eq failed at projects_wbtest.mbt:1006") } }
+  { let __mbt_aa_8206 = settings::field(Some(p_calls[0]), "refs") is Option::None; if !(__mbt_aa_8206) { panic("assertion failed at projects_wbtest.mbt:1007: expected true") } }
   // Now tail page of rev-C arrives with [X, Y] -> reacts syncs base_rev=rev-C and refs_draft=[X, Y]!
   p_tail_rev.v = "rev-C"
   p_tick.set(p_tick.untracked() + 1)
   t_det.run_for(ui::move_most_ms)
-  { let __mbt_aa_8097 = t_det.find("Y") is Some(_); if !(__mbt_aa_8097) { panic("assertion failed at projects_wbtest.mbt:1012: expected true") } }
+  { let __mbt_aa_8207 = t_det.find("Y") is Some(_); if !(__mbt_aa_8207) { panic("assertion failed at projects_wbtest.mbt:1012: expected true") } }
   // User adds Z and clicks normal 保存 -> must send [X, Y, Z] (preserving Y)!
   match t_det.find("如文档链接、仓库或目录路径") {
     Some(p) => {
@@ -787,25 +787,25 @@ test "R4 regressions: live A->B tail no-reset, external member tag update + late
       t_det.type_text("Z")
       t_det.run_for(ui::move_most_ms)
     }
-    Option::None => { let __mbt_aa_8098 = "expected ref input"; panic("abort: fail at projects_wbtest.mbt:1020: " + __mbt_aa_8098) }
+    Option::None => { let __mbt_aa_8208 = "expected ref input"; panic("abort: fail at projects_wbtest.mbt:1020: " + __mbt_aa_8208) }
   }
   match t_det.find("添加") {
     Some(p) => {
       t_det.tap(p.0, p.1)
       t_det.run_for(ui::move_most_ms)
     }
-    Option::None => { let __mbt_aa_8099 = "expected add button"; panic("abort: fail at projects_wbtest.mbt:1027: " + __mbt_aa_8099) }
+    Option::None => { let __mbt_aa_8209 = "expected add button"; panic("abort: fail at projects_wbtest.mbt:1027: " + __mbt_aa_8209) }
   }
   match t_det.find("保存") {
     Some(p) => {
       t_det.tap(p.0, p.1)
       t_det.run_for(ui::move_most_ms)
     }
-    Option::None => { let __mbt_aa_8100 = "expected save button"; panic("abort: fail at projects_wbtest.mbt:1034: " + __mbt_aa_8100) }
+    Option::None => { let __mbt_aa_8210 = "expected save button"; panic("abort: fail at projects_wbtest.mbt:1034: " + __mbt_aa_8210) }
   }
-  { let __mbt_aa_8101 = p_calls.length(); let __mbt_aa_8102 = 2; if !(__mbt_aa_8101 == __mbt_aa_8102) { panic("assert_eq failed at projects_wbtest.mbt:1036") } }
+  { let __mbt_aa_8211 = p_calls.length(); let __mbt_aa_8212 = 2; if !(__mbt_aa_8211 == __mbt_aa_8212) { panic("assert_eq failed at projects_wbtest.mbt:1036") } }
   let saved_refs = mbt_compat::arr_map(settings::items(Some(p_calls[1]), "refs"), fn(x) { match x { mbt_compat::MbtJson::String(s) => s; _ => "" } })
-  { let __mbt_aa_8103 = saved_refs; let __mbt_aa_8104 = ["X", "Y", "Z"]; if !(__mbt_aa_8103 == __mbt_aa_8104) { panic("assert_eq failed at projects_wbtest.mbt:1038") } }
+  { let __mbt_aa_8213 = saved_refs; let __mbt_aa_8214 = ["X", "Y", "Z"]; if !(__mbt_aa_8213 == __mbt_aa_8214) { panic("assert_eq failed at projects_wbtest.mbt:1038") } }
 }
 
 ///|
@@ -817,13 +817,13 @@ test "collapsed project keeps active chat visible and detail rename uses native 
   // 1. Project detail top 项目名称 row opens native rename dialog (no dangling bottom inline form)
   let td = setting_tester(.Project("monoid"), 390.0, platform=2, ready=fn() { sffixture::fx_projects_on.v = true })
   td.run_for(ui::move_most_ms)
-  { let __mbt_aa_8105 = td.find("项目名称") is Some(_); if !(__mbt_aa_8105) { panic("assertion failed at projects_wbtest.mbt:1055: expected true") } }
-  { let __mbt_aa_8106 = td.find("重命名") is Option::None; if !(__mbt_aa_8106) { panic("assertion failed at projects_wbtest.mbt:1056: expected true") } }
+  { let __mbt_aa_8215 = td.find("项目名称") is Some(_); if !(__mbt_aa_8215) { panic("assertion failed at projects_wbtest.mbt:1055: expected true") } }
+  { let __mbt_aa_8216 = td.find("重命名") is Option::None; if !(__mbt_aa_8216) { panic("assertion failed at projects_wbtest.mbt:1056: expected true") } }
   let name_row = mbt_compat::opt_unwrap(td.find("项目名称"))
   td.tap(name_row.0, name_row.1)
   td.run_for(ui::move_most_ms)
-  { let __mbt_aa_8107 = td.find("重命名项目") is Some(_); if !(__mbt_aa_8107) { panic("assertion failed at projects_wbtest.mbt:1060: expected true") } }
-  { let __mbt_aa_8108 = td.audit(); if !(__mbt_aa_8108 == []) { panic("assert_eq failed at projects_wbtest.mbt:1061") } }
+  { let __mbt_aa_8217 = td.find("重命名项目") is Some(_); if !(__mbt_aa_8217) { panic("assertion failed at projects_wbtest.mbt:1060: expected true") } }
+  { let __mbt_aa_8218 = td.audit(); if !(__mbt_aa_8218 == []) { panic("assert_eq failed at projects_wbtest.mbt:1061") } }
 
   // 2. Collapsed project keeps active chat visible while hiding non-active sibling chats
   sfbase::reset()
@@ -864,25 +864,25 @@ test "collapsed project keeps active chat visible and detail rename uses native 
     sf::presented_nodes(root, loc="src/sfpages/projects_wbtest.mbt:1101:7-1101:32@stillfail")
   }, w=280.0, h=700.0, platform=0, scale=2.0, loc="src/sfpages/projects_wbtest.mbt:1073:16-1107:4@stillfail")
   t_side.run_for(ui::move_most_ms)
-  { let __mbt_aa_8109 = t_side.find("monoid") is Some(_); if !(__mbt_aa_8109) { panic("assertion failed at projects_wbtest.mbt:1109: expected true") } }
-  { let __mbt_aa_8110 = t_side.find("整理发布清单") is Some(_); let __mbt_aa_8111 : String = "active chat must remain visible when its project group is collapsed"; if !(__mbt_aa_8110) { panic("assertion failed at projects_wbtest.mbt:1110: " + __mbt_aa_8111) } }
-  { let __mbt_aa_8112 = t_side.find("和 Ana 一起看新版的引导页") is Option::None; let __mbt_aa_8113 : String = "non-active sibling chat must stay hidden when collapsed"; if !(__mbt_aa_8112) { panic("assertion failed at projects_wbtest.mbt:1111: " + __mbt_aa_8113) } }
-  { let __mbt_aa_8114 = mbt_compat::arr_iter(listed.v).any(fn(it) { it.title == "和 Ana 一起看新版的引导页" }); let __mbt_aa_8115 : String = "listed.val must omit hidden siblings when collapsed"; if __mbt_aa_8114 { panic("assertion failed at projects_wbtest.mbt:1112: " + __mbt_aa_8115) } }
+  { let __mbt_aa_8219 = t_side.find("monoid") is Some(_); if !(__mbt_aa_8219) { panic("assertion failed at projects_wbtest.mbt:1109: expected true") } }
+  { let __mbt_aa_8220 = t_side.find("整理发布清单") is Some(_); let __mbt_aa_8221 : String = "active chat must remain visible when its project group is collapsed"; if !(__mbt_aa_8220) { panic("assertion failed at projects_wbtest.mbt:1110: " + __mbt_aa_8221) } }
+  { let __mbt_aa_8222 = t_side.find("和 Ana 一起看新版的引导页") is Option::None; let __mbt_aa_8223 : String = "non-active sibling chat must stay hidden when collapsed"; if !(__mbt_aa_8222) { panic("assertion failed at projects_wbtest.mbt:1111: " + __mbt_aa_8223) } }
+  { let __mbt_aa_8224 = mbt_compat::arr_iter(listed.v).any(fn(it) { it.title == "和 Ana 一起看新版的引导页" }); let __mbt_aa_8225 : String = "listed.val must omit hidden siblings when collapsed"; if __mbt_aa_8224 { panic("assertion failed at projects_wbtest.mbt:1112: " + __mbt_aa_8225) } }
   // Expanding and re-collapsing (pure collapse toggle without revision/open_chat change) must refresh `listed.val`!
   sfbase::set_group_collapsed(src_grp, "ws1", "project:monoid", false)
   t_side.run_for(ui::move_most_ms)
-  { let __mbt_aa_8116 = mbt_compat::arr_iter(listed.v).any(fn(it) { it.title == "和 Ana 一起看新版的引导页" }); let __mbt_aa_8117 : String = "expanding group must include siblings in listed.val"; if !(__mbt_aa_8116) { panic("assertion failed at projects_wbtest.mbt:1116: " + __mbt_aa_8117) } }
+  { let __mbt_aa_8226 = mbt_compat::arr_iter(listed.v).any(fn(it) { it.title == "和 Ana 一起看新版的引导页" }); let __mbt_aa_8227 : String = "expanding group must include siblings in listed.val"; if !(__mbt_aa_8226) { panic("assertion failed at projects_wbtest.mbt:1116: " + __mbt_aa_8227) } }
   sfbase::set_group_collapsed(src_grp, "ws1", "project:monoid", true)
   t_side.run_for(ui::move_most_ms)
-  { let __mbt_aa_8118 = mbt_compat::arr_iter(listed.v).any(fn(it) { it.title == "和 Ana 一起看新版的引导页" }); let __mbt_aa_8119 : String = "re-collapsing group must immediately drop hidden siblings from listed.val"; if __mbt_aa_8118 { panic("assertion failed at projects_wbtest.mbt:1119: " + __mbt_aa_8119) } }
-  { let __mbt_aa_8120 = t_side.audit(); if !(__mbt_aa_8120 == []) { panic("assert_eq failed at projects_wbtest.mbt:1120") } }
+  { let __mbt_aa_8228 = mbt_compat::arr_iter(listed.v).any(fn(it) { it.title == "和 Ana 一起看新版的引导页" }); let __mbt_aa_8229 : String = "re-collapsing group must immediately drop hidden siblings from listed.val"; if __mbt_aa_8228 { panic("assertion failed at projects_wbtest.mbt:1119: " + __mbt_aa_8229) } }
+  { let __mbt_aa_8230 = t_side.audit(); if !(__mbt_aa_8230 == []) { panic("assert_eq failed at projects_wbtest.mbt:1120") } }
   // 3. Another chat opened in its place (as a row pressed on 中屏/大屏 replaces it, no page sliding) lets the kept row
   // go as a row gone does (its line closing over a motion), not at once
   sfbase::app.nav.replace(.Chat({ station: "ws1/st1", session: "s-other", title: "别的对话", station_name: "Willow" }))
   t_side.run_for(ui::frame_period_default)
-  { let __mbt_aa_8121 = t_side.find("整理发布清单") is Some(_); let __mbt_aa_8122 : String = "the kept row must still be making its way out a frame after another chat opens"; if !(__mbt_aa_8121) { panic("assertion failed at projects_wbtest.mbt:1125: " + __mbt_aa_8122) } }
+  { let __mbt_aa_8231 = t_side.find("整理发布清单") is Some(_); let __mbt_aa_8232 : String = "the kept row must still be making its way out a frame after another chat opens"; if !(__mbt_aa_8231) { panic("assertion failed at projects_wbtest.mbt:1125: " + __mbt_aa_8232) } }
   t_side.run_for(ui::move_most_ms)
-  { let __mbt_aa_8123 = t_side.find("整理发布清单") is Option::None; let __mbt_aa_8124 : String = "the kept row is gone once its motion is over"; if !(__mbt_aa_8123) { panic("assertion failed at projects_wbtest.mbt:1127: " + __mbt_aa_8124) } }
+  { let __mbt_aa_8233 = t_side.find("整理发布清单") is Option::None; let __mbt_aa_8234 : String = "the kept row is gone once its motion is over"; if !(__mbt_aa_8233) { panic("assertion failed at projects_wbtest.mbt:1127: " + __mbt_aa_8234) } }
   sffixture::fx_projects_reset()
 }
 
@@ -895,7 +895,7 @@ test "project detail blocks rename while unsaved draft is dirty or info save is 
   let rename_calls : mbt_compat::Ref[Int] = mbt_compat::ref_new(0)
   let detail_json : mbt_compat::MbtJson = mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("name", mbt_compat::MbtJson::String("monoid")), ("note", mbt_compat::MbtJson::String("Initial note")), ("refs", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("https://github.com/AFK-surf/monoid")])), ("updatedAt", mbt_compat::MbtJson::Number(Double::from_bits(0x408F400000000000UL.reinterpret_as_int64()), Option::None)), ("infoRevision", mbt_compat::MbtJson::String("rev-1")), ("chatCount", mbt_compat::MbtJson::Number(Double::from_bits(0x4008000000000000UL.reinterpret_as_int64()), Option::None))]))
   let t = setting_tester(.Project("monoid"), 390.0, platform=2, over=fn(base_src) {
-    { let __mbt_su_b_8125 : sfbase::Source = base_src; sfbase::Source::{ topic_read: fn(name, params) {
+    { let __mbt_su_b_8235 : sfbase::Source = base_src; sfbase::Source::{ topic_read: fn(name, params) {
       if name == "project" {
         sfbase::Topic::{ value: Some(detail_json), error: Option::None, version: 1 }
       } else if name == "chats" {
@@ -903,7 +903,7 @@ test "project detail blocks rename while unsaved draft is dirty or info save is 
       } else {
         (base_src.topic_read)(name, params)
       }
-    }, topic_key: __mbt_su_b_8125.topic_key, topic_keyed: __mbt_su_b_8125.topic_keyed, topic_scope: __mbt_su_b_8125.topic_scope, topic_alive: __mbt_su_b_8125.topic_alive, topic_lease_own: __mbt_su_b_8125.topic_lease_own, waits: __mbt_su_b_8125.waits, generation: __mbt_su_b_8125.generation, call: fn(name, body, done) {
+    }, topic_key: __mbt_su_b_8235.topic_key, topic_keyed: __mbt_su_b_8235.topic_keyed, topic_scope: __mbt_su_b_8235.topic_scope, topic_alive: __mbt_su_b_8235.topic_alive, topic_lease_own: __mbt_su_b_8235.topic_lease_own, waits: __mbt_su_b_8235.waits, generation: __mbt_su_b_8235.generation, call: fn(name, body, done) {
       if name == "project.updateInfo" {
         held_save.v = Some(done)
       } else if name == "project.rename" {
@@ -912,7 +912,7 @@ test "project detail blocks rename while unsaved draft is dirty or info save is 
       } else {
         (base_src.call)(name, body, done)
       }
-    }, call_bytes: __mbt_su_b_8125.call_bytes, read_bytes: __mbt_su_b_8125.read_bytes, read_going: __mbt_su_b_8125.read_going, stream: __mbt_su_b_8125.stream, cancel: __mbt_su_b_8125.cancel, sign_in: __mbt_su_b_8125.sign_in, signing_in: __mbt_su_b_8125.signing_in, sign_in_step: __mbt_su_b_8125.sign_in_step, picture: __mbt_su_b_8125.picture, picture_waits: __mbt_su_b_8125.picture_waits, fatal: __mbt_su_b_8125.fatal, file: __mbt_su_b_8125.file, poster: __mbt_su_b_8125.poster, draft_picture: __mbt_su_b_8125.draft_picture, images: __mbt_su_b_8125.images, now: __mbt_su_b_8125.now, leave: __mbt_su_b_8125.leave, release: __mbt_su_b_8125.release, refresh: __mbt_su_b_8125.refresh, read_only: __mbt_su_b_8125.read_only, reads_ahead: __mbt_su_b_8125.reads_ahead, asks_devices: __mbt_su_b_8125.asks_devices, asks_outline: __mbt_su_b_8125.asks_outline, switches_ahead: __mbt_su_b_8125.switches_ahead, asks_station_updates: __mbt_su_b_8125.asks_station_updates, asks_station_move: __mbt_su_b_8125.asks_station_move, asks_station_workspaces: __mbt_su_b_8125.asks_station_workspaces, asks_terminals: __mbt_su_b_8125.asks_terminals, asks_agent_rates: __mbt_su_b_8125.asks_agent_rates, swr_views: __mbt_su_b_8125.swr_views, gates_opens: __mbt_su_b_8125.gates_opens } }
+    }, call_bytes: __mbt_su_b_8235.call_bytes, read_bytes: __mbt_su_b_8235.read_bytes, read_going: __mbt_su_b_8235.read_going, stream: __mbt_su_b_8235.stream, cancel: __mbt_su_b_8235.cancel, sign_in: __mbt_su_b_8235.sign_in, signing_in: __mbt_su_b_8235.signing_in, sign_in_step: __mbt_su_b_8235.sign_in_step, picture: __mbt_su_b_8235.picture, picture_waits: __mbt_su_b_8235.picture_waits, fatal: __mbt_su_b_8235.fatal, file: __mbt_su_b_8235.file, poster: __mbt_su_b_8235.poster, draft_picture: __mbt_su_b_8235.draft_picture, images: __mbt_su_b_8235.images, now: __mbt_su_b_8235.now, leave: __mbt_su_b_8235.leave, release: __mbt_su_b_8235.release, refresh: __mbt_su_b_8235.refresh, read_only: __mbt_su_b_8235.read_only, reads_ahead: __mbt_su_b_8235.reads_ahead, asks_devices: __mbt_su_b_8235.asks_devices, asks_outline: __mbt_su_b_8235.asks_outline, switches_ahead: __mbt_su_b_8235.switches_ahead, asks_station_updates: __mbt_su_b_8235.asks_station_updates, asks_station_move: __mbt_su_b_8235.asks_station_move, asks_station_workspaces: __mbt_su_b_8235.asks_station_workspaces, asks_terminals: __mbt_su_b_8235.asks_terminals, asks_agent_rates: __mbt_su_b_8235.asks_agent_rates, swr_views: __mbt_su_b_8235.swr_views, gates_opens: __mbt_su_b_8235.gates_opens } }
   }, ready=fn() { sffixture::fx_projects_on.v = true })
   t.run_for(ui::move_most_ms)
   // 1. Add a ref to make draft dirty -> tapping 项目名称 must toast instead of opening rename dialog
@@ -926,17 +926,17 @@ test "project detail blocks rename while unsaved draft is dirty or info save is 
   let name_row = mbt_compat::opt_unwrap(t.find("项目名称"))
   t.tap(name_row.0, name_row.1)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_8126 = t.find("重命名项目") is Option::None; let __mbt_aa_8127 : String = "dirty draft must not open rename dialog"; if !(__mbt_aa_8126) { panic("assertion failed at projects_wbtest.mbt:1188: " + __mbt_aa_8127) } }
-  { let __mbt_aa_8128 = sfbase::toast_words().contains("请先保存当前修改"); let __mbt_aa_8129 : String = "dirty draft must toast save-first warning"; if !(__mbt_aa_8128) { panic("assertion failed at projects_wbtest.mbt:1189: " + __mbt_aa_8129) } }
+  { let __mbt_aa_8236 = t.find("重命名项目") is Option::None; let __mbt_aa_8237 : String = "dirty draft must not open rename dialog"; if !(__mbt_aa_8236) { panic("assertion failed at projects_wbtest.mbt:1188: " + __mbt_aa_8237) } }
+  { let __mbt_aa_8238 = sfbase::toast_words().contains("请先保存当前修改"); let __mbt_aa_8239 : String = "dirty draft must toast save-first warning"; if !(__mbt_aa_8238) { panic("assertion failed at projects_wbtest.mbt:1189: " + __mbt_aa_8239) } }
   // 2. Tap 保存 -> while save is in flight (`saving == true`), tapping 项目名称 must NOT open rename dialog
   let save_btn = mbt_compat::opt_unwrap(t.find("保存"))
   t.tap(save_btn.0, save_btn.1)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_8130 = held_save.v is Some(_); let __mbt_aa_8131 : String = "save request must be in flight"; if !(__mbt_aa_8130) { panic("assertion failed at projects_wbtest.mbt:1194: " + __mbt_aa_8131) } }
+  { let __mbt_aa_8240 = held_save.v is Some(_); let __mbt_aa_8241 : String = "save request must be in flight"; if !(__mbt_aa_8240) { panic("assertion failed at projects_wbtest.mbt:1194: " + __mbt_aa_8241) } }
   t.tap(name_row.0, name_row.1)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_8132 = t.find("重命名项目") is Option::None; let __mbt_aa_8133 : String = "in-flight save must block rename dialog"; if !(__mbt_aa_8132) { panic("assertion failed at projects_wbtest.mbt:1197: " + __mbt_aa_8133) } }
-  { let __mbt_aa_8134 = rename_calls.v; let __mbt_aa_8135 = 0; if !(__mbt_aa_8134 == __mbt_aa_8135) { panic("assert_eq failed at projects_wbtest.mbt:1198") } }
+  { let __mbt_aa_8242 = t.find("重命名项目") is Option::None; let __mbt_aa_8243 : String = "in-flight save must block rename dialog"; if !(__mbt_aa_8242) { panic("assertion failed at projects_wbtest.mbt:1197: " + __mbt_aa_8243) } }
+  { let __mbt_aa_8244 = rename_calls.v; let __mbt_aa_8245 = 0; if !(__mbt_aa_8244 == __mbt_aa_8245) { panic("assert_eq failed at projects_wbtest.mbt:1198") } }
   // 3. Complete save -> now 项目名称 opens rename dialog cleanly
   match held_save.v {
     Some(done) => done(Ok(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("ok", mbt_compat::MbtJson::True)]))))
@@ -945,7 +945,7 @@ test "project detail blocks rename while unsaved draft is dirty or info save is 
   t.run_for(ui::move_most_ms)
   t.tap(name_row.0, name_row.1)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_8136 = t.find("重命名项目") is Some(_); if !(__mbt_aa_8136) { panic("assertion failed at projects_wbtest.mbt:1207: expected true") } }
+  { let __mbt_aa_8246 = t.find("重命名项目") is Some(_); if !(__mbt_aa_8246) { panic("assertion failed at projects_wbtest.mbt:1207: expected true") } }
 }
 
 ///|
@@ -992,76 +992,76 @@ test "PR2 W1: groups_collapsed_default XOR exception, prefs.groupCollapsed persi
       done(Ok(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_new())))
     }
   })
-  { let __mbt_aa_8137 = sfbase::group_collapsed(src, ws, "project:monoid"); if __mbt_aa_8137 { panic("assertion failed at projects_wbtest.mbt:1257: expected false") } }
-  { let __mbt_aa_8138 = sfbase::all_groups_collapsed(src, ws, ["project:monoid", "project:farview"]); if __mbt_aa_8138 { panic("assertion failed at projects_wbtest.mbt:1258: expected false") } }
+  { let __mbt_aa_8247 = sfbase::group_collapsed(src, ws, "project:monoid"); if __mbt_aa_8247 { panic("assertion failed at projects_wbtest.mbt:1257: expected false") } }
+  { let __mbt_aa_8248 = sfbase::all_groups_collapsed(src, ws, ["project:monoid", "project:farview"]); if __mbt_aa_8248 { panic("assertion failed at projects_wbtest.mbt:1258: expected false") } }
 
   // Collapse all -> existing AND future (near_foot) groups are collapsed, and persisted to prefs.groupCollapsed!
   sfbase::set_all_groups_collapsed(src, ws, true)
-  { let __mbt_aa_8139 = sfbase::group_collapsed(src, ws, "project:monoid"); if !(__mbt_aa_8139) { panic("assertion failed at projects_wbtest.mbt:1262: expected true") } }
-  { let __mbt_aa_8140 = sfbase::group_collapsed(src, ws, "project:farview"); if !(__mbt_aa_8140) { panic("assertion failed at projects_wbtest.mbt:1263: expected true") } }
-  { let __mbt_aa_8141 = sfbase::group_collapsed(src, ws, "project:future_loaded"); if !(__mbt_aa_8141) { panic("assertion failed at projects_wbtest.mbt:1264: expected true") } }
-  { let __mbt_aa_8142 = sfbase::all_groups_collapsed(src, ws, ["project:monoid", "project:farview", "project:future_loaded"]); if !(__mbt_aa_8142) { panic("assertion failed at projects_wbtest.mbt:1265: expected true") } }
-  { let __mbt_aa_8143 = mbt_compat::ordered_map_get_mapkey(saved, ws); if !(__mbt_aa_8143 == Some("{\"d\":true,\"x\":[]}")) { panic("assert_eq failed at projects_wbtest.mbt:1266") } }
+  { let __mbt_aa_8249 = sfbase::group_collapsed(src, ws, "project:monoid"); if !(__mbt_aa_8249) { panic("assertion failed at projects_wbtest.mbt:1262: expected true") } }
+  { let __mbt_aa_8250 = sfbase::group_collapsed(src, ws, "project:farview"); if !(__mbt_aa_8250) { panic("assertion failed at projects_wbtest.mbt:1263: expected true") } }
+  { let __mbt_aa_8251 = sfbase::group_collapsed(src, ws, "project:future_loaded"); if !(__mbt_aa_8251) { panic("assertion failed at projects_wbtest.mbt:1264: expected true") } }
+  { let __mbt_aa_8252 = sfbase::all_groups_collapsed(src, ws, ["project:monoid", "project:farview", "project:future_loaded"]); if !(__mbt_aa_8252) { panic("assertion failed at projects_wbtest.mbt:1265: expected true") } }
+  { let __mbt_aa_8253 = mbt_compat::ordered_map_get_mapkey(saved, ws); if !(__mbt_aa_8253 == Some("{\"d\":true,\"x\":[]}")) { panic("assert_eq failed at projects_wbtest.mbt:1266") } }
 
   // Toggling one group creates a single exception without affecting others and persists {"d":true,"x":["project:monoid"]}
   sfbase::toggle_group_collapsed(src, ws, "project:monoid")
-  { let __mbt_aa_8144 = sfbase::group_collapsed(src, ws, "project:monoid"); if __mbt_aa_8144 { panic("assertion failed at projects_wbtest.mbt:1270: expected false") } }
-  { let __mbt_aa_8145 = sfbase::group_collapsed(src, ws, "project:farview"); if !(__mbt_aa_8145) { panic("assertion failed at projects_wbtest.mbt:1271: expected true") } }
-  { let __mbt_aa_8146 = sfbase::group_collapsed(src, ws, "project:future_loaded"); if !(__mbt_aa_8146) { panic("assertion failed at projects_wbtest.mbt:1272: expected true") } }
-  { let __mbt_aa_8147 = sfbase::all_groups_collapsed(src, ws, ["project:monoid", "project:farview"]); if __mbt_aa_8147 { panic("assertion failed at projects_wbtest.mbt:1273: expected false") } }
-  { let __mbt_aa_8148 = mbt_compat::ordered_map_get_mapkey(saved, ws); if !(__mbt_aa_8148 == Some("{\"d\":true,\"x\":[\"project:monoid\"]}")) { panic("assert_eq failed at projects_wbtest.mbt:1274") } }
+  { let __mbt_aa_8254 = sfbase::group_collapsed(src, ws, "project:monoid"); if __mbt_aa_8254 { panic("assertion failed at projects_wbtest.mbt:1270: expected false") } }
+  { let __mbt_aa_8255 = sfbase::group_collapsed(src, ws, "project:farview"); if !(__mbt_aa_8255) { panic("assertion failed at projects_wbtest.mbt:1271: expected true") } }
+  { let __mbt_aa_8256 = sfbase::group_collapsed(src, ws, "project:future_loaded"); if !(__mbt_aa_8256) { panic("assertion failed at projects_wbtest.mbt:1272: expected true") } }
+  { let __mbt_aa_8257 = sfbase::all_groups_collapsed(src, ws, ["project:monoid", "project:farview"]); if __mbt_aa_8257 { panic("assertion failed at projects_wbtest.mbt:1273: expected false") } }
+  { let __mbt_aa_8258 = mbt_compat::ordered_map_get_mapkey(saved, ws); if !(__mbt_aa_8258 == Some("{\"d\":true,\"x\":[\"project:monoid\"]}")) { panic("assert_eq failed at projects_wbtest.mbt:1274") } }
 
   // Cold-start restart simulation: clear all in-memory overrides -> state is immediately restored from prefs.groupCollapsed!
   sfbase::projects_reset()
-  { let __mbt_aa_8149 = sfbase::group_collapsed(src, ws, "project:monoid"); if __mbt_aa_8149 { panic("assertion failed at projects_wbtest.mbt:1278: expected false") } }
-  { let __mbt_aa_8150 = sfbase::group_collapsed(src, ws, "project:farview"); if !(__mbt_aa_8150) { panic("assertion failed at projects_wbtest.mbt:1279: expected true") } }
-  { let __mbt_aa_8151 = sfbase::group_collapsed(src, ws, "project:future_loaded"); if !(__mbt_aa_8151) { panic("assertion failed at projects_wbtest.mbt:1280: expected true") } }
+  { let __mbt_aa_8259 = sfbase::group_collapsed(src, ws, "project:monoid"); if __mbt_aa_8259 { panic("assertion failed at projects_wbtest.mbt:1278: expected false") } }
+  { let __mbt_aa_8260 = sfbase::group_collapsed(src, ws, "project:farview"); if !(__mbt_aa_8260) { panic("assertion failed at projects_wbtest.mbt:1279: expected true") } }
+  { let __mbt_aa_8261 = sfbase::group_collapsed(src, ws, "project:future_loaded"); if !(__mbt_aa_8261) { panic("assertion failed at projects_wbtest.mbt:1280: expected true") } }
 
   // Failed prefs.set rolls back optimistic override cleanly
   fail_next.v = true
   sfbase::toggle_group_collapsed(src, ws, "project:monoid")
-  { let __mbt_aa_8152 = sfbase::group_collapsed(src, ws, "project:monoid"); let __mbt_aa_8153 : String = "failed prefs.set must roll back collapse state"; if __mbt_aa_8152 { panic("assertion failed at projects_wbtest.mbt:1285: " + __mbt_aa_8153) } }
+  { let __mbt_aa_8262 = sfbase::group_collapsed(src, ws, "project:monoid"); let __mbt_aa_8263 : String = "failed prefs.set must roll back collapse state"; if __mbt_aa_8262 { panic("assertion failed at projects_wbtest.mbt:1285: " + __mbt_aa_8263) } }
 
   // Setting back to collapsed removes the exception
   sfbase::set_group_collapsed(src, ws, "project:monoid", true)
-  { let __mbt_aa_8154 = sfbase::all_groups_collapsed(src, ws, ["project:monoid", "project:farview"]); if !(__mbt_aa_8154) { panic("assertion failed at projects_wbtest.mbt:1289: expected true") } }
-  { let __mbt_aa_8155 = mbt_compat::ordered_map_get_mapkey(saved, ws); if !(__mbt_aa_8155 == Some("{\"d\":true,\"x\":[]}")) { panic("assert_eq failed at projects_wbtest.mbt:1290") } }
+  { let __mbt_aa_8264 = sfbase::all_groups_collapsed(src, ws, ["project:monoid", "project:farview"]); if !(__mbt_aa_8264) { panic("assertion failed at projects_wbtest.mbt:1289: expected true") } }
+  { let __mbt_aa_8265 = mbt_compat::ordered_map_get_mapkey(saved, ws); if !(__mbt_aa_8265 == Some("{\"d\":true,\"x\":[]}")) { panic("assert_eq failed at projects_wbtest.mbt:1290") } }
 
   // Expand all clears default and exceptions and deletes workspace entry from prefs (null patch)
   sfbase::set_all_groups_collapsed(src, ws, false)
-  { let __mbt_aa_8156 = sfbase::group_collapsed(src, ws, "project:monoid"); if __mbt_aa_8156 { panic("assertion failed at projects_wbtest.mbt:1294: expected false") } }
-  { let __mbt_aa_8157 = sfbase::group_collapsed(src, ws, "project:future_loaded"); if __mbt_aa_8157 { panic("assertion failed at projects_wbtest.mbt:1295: expected false") } }
-  { let __mbt_aa_8158 = sfbase::all_groups_collapsed(src, ws, ["project:monoid", "project:farview"]); if __mbt_aa_8158 { panic("assertion failed at projects_wbtest.mbt:1296: expected false") } }
-  { let __mbt_aa_8159 = mbt_compat::ordered_map_get_mapkey(saved, ws); if !(__mbt_aa_8159 == Option::None) { panic("assert_eq failed at projects_wbtest.mbt:1297") } }
+  { let __mbt_aa_8266 = sfbase::group_collapsed(src, ws, "project:monoid"); if __mbt_aa_8266 { panic("assertion failed at projects_wbtest.mbt:1294: expected false") } }
+  { let __mbt_aa_8267 = sfbase::group_collapsed(src, ws, "project:future_loaded"); if __mbt_aa_8267 { panic("assertion failed at projects_wbtest.mbt:1295: expected false") } }
+  { let __mbt_aa_8268 = sfbase::all_groups_collapsed(src, ws, ["project:monoid", "project:farview"]); if __mbt_aa_8268 { panic("assertion failed at projects_wbtest.mbt:1296: expected false") } }
+  { let __mbt_aa_8269 = mbt_compat::ordered_map_get_mapkey(saved, ws); if !(__mbt_aa_8269 == Option::None) { panic("assert_eq failed at projects_wbtest.mbt:1297") } }
 
   // Cross-module grouped_collapse_hooks with ownership token isolation (Astra Minor 1)
-  { let __mbt_aa_8160 = sfbase::has_grouped_collapse_hook(ws); if __mbt_aa_8160 { panic("assertion failed at projects_wbtest.mbt:1300: expected false") } }
+  { let __mbt_aa_8270 = sfbase::has_grouped_collapse_hook(ws); if __mbt_aa_8270 { panic("assertion failed at projects_wbtest.mbt:1300: expected false") } }
   let calls : Array[Bool] = []
   let tok1 = sfbase::register_grouped_collapse_hook(ws, fn() { sfbase::all_groups_collapsed(src, ws, ["project:monoid"]) }, fn(col) {
     calls.push(col)
     sfbase::set_all_groups_collapsed(src, ws, col)
   })
-  { let __mbt_aa_8161 = sfbase::has_grouped_collapse_hook(ws); if !(__mbt_aa_8161) { panic("assertion failed at projects_wbtest.mbt:1310: expected true") } }
-  { let __mbt_aa_8162 = sfbase::grouped_collapse_all_collapsed(src, ws); if __mbt_aa_8162 { panic("assertion failed at projects_wbtest.mbt:1311: expected false") } }
+  { let __mbt_aa_8271 = sfbase::has_grouped_collapse_hook(ws); if !(__mbt_aa_8271) { panic("assertion failed at projects_wbtest.mbt:1310: expected true") } }
+  { let __mbt_aa_8272 = sfbase::grouped_collapse_all_collapsed(src, ws); if __mbt_aa_8272 { panic("assertion failed at projects_wbtest.mbt:1311: expected false") } }
   sfbase::trigger_all_groups_collapse(src, ws, true)
-  { let __mbt_aa_8163 = calls; let __mbt_aa_8164 = [true]; if !(__mbt_aa_8163 == __mbt_aa_8164) { panic("assert_eq failed at projects_wbtest.mbt:1313") } }
-  { let __mbt_aa_8165 = sfbase::grouped_collapse_all_collapsed(src, ws); if !(__mbt_aa_8165) { panic("assertion failed at projects_wbtest.mbt:1314: expected true") } }
+  { let __mbt_aa_8273 = calls; let __mbt_aa_8274 = [true]; if !(__mbt_aa_8273 == __mbt_aa_8274) { panic("assert_eq failed at projects_wbtest.mbt:1313") } }
+  { let __mbt_aa_8275 = sfbase::grouped_collapse_all_collapsed(src, ws); if !(__mbt_aa_8275) { panic("assertion failed at projects_wbtest.mbt:1314: expected true") } }
   // Newer lane registers tok2; older lane's teardown with tok1 must NOT remove tok2!
   let calls2 : Array[Bool] = []
   let tok2 = sfbase::register_grouped_collapse_hook(ws, fn() { false }, fn(col) { calls2.push(col) })
   sfbase::unregister_grouped_collapse_hook(ws, tok1)
-  { let __mbt_aa_8166 = sfbase::has_grouped_collapse_hook(ws); let __mbt_aa_8167 : String = "stale lane unregister must not wipe newer lane hook"; if !(__mbt_aa_8166) { panic("assertion failed at projects_wbtest.mbt:1323: " + __mbt_aa_8167) } }
+  { let __mbt_aa_8276 = sfbase::has_grouped_collapse_hook(ws); let __mbt_aa_8277 : String = "stale lane unregister must not wipe newer lane hook"; if !(__mbt_aa_8276) { panic("assertion failed at projects_wbtest.mbt:1323: " + __mbt_aa_8277) } }
   sfbase::trigger_all_groups_collapse(src, ws, true)
-  { let __mbt_aa_8168 = calls2; let __mbt_aa_8169 = [true]; if !(__mbt_aa_8168 == __mbt_aa_8169) { panic("assert_eq failed at projects_wbtest.mbt:1325") } }
+  { let __mbt_aa_8278 = calls2; let __mbt_aa_8279 = [true]; if !(__mbt_aa_8278 == __mbt_aa_8279) { panic("assert_eq failed at projects_wbtest.mbt:1325") } }
   sfbase::unregister_grouped_collapse_hook(ws, tok2)
-  { let __mbt_aa_8170 = sfbase::has_grouped_collapse_hook(ws); if __mbt_aa_8170 { panic("assertion failed at projects_wbtest.mbt:1327: expected false") } }
+  { let __mbt_aa_8280 = sfbase::has_grouped_collapse_hook(ws); if __mbt_aa_8280 { panic("assertion failed at projects_wbtest.mbt:1327: expected false") } }
 
   // Clearing saved prefs + projects_reset restores default expanded state
   saved.clear()
   prefs_tick.set(prefs_tick.untracked() + 1)
   sfbase::projects_reset()
-  { let __mbt_aa_8171 = sfbase::group_collapsed(src, ws, "project:monoid"); if __mbt_aa_8171 { panic("assertion failed at projects_wbtest.mbt:1333: expected false") } }
-  { let __mbt_aa_8172 = sfbase::has_grouped_collapse_hook(ws); if __mbt_aa_8172 { panic("assertion failed at projects_wbtest.mbt:1334: expected false") } }
+  { let __mbt_aa_8281 = sfbase::group_collapsed(src, ws, "project:monoid"); if __mbt_aa_8281 { panic("assertion failed at projects_wbtest.mbt:1333: expected false") } }
+  { let __mbt_aa_8282 = sfbase::has_grouped_collapse_hook(ws); if __mbt_aa_8282 { panic("assertion failed at projects_wbtest.mbt:1334: expected false") } }
 }
 
 ///|
@@ -1122,53 +1122,53 @@ test "PR2 W1: grouped chat list curtain collapse/expand, disclosure header ancho
     |> ignore
   }, w=320.0, h=500.0, platform=0, scale=2.0, loc="src/sfpages/projects_wbtest.mbt:1409:11-1442:4@stillfail")
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_8173 = sfbase::has_grouped_collapse_hook(ws); let __mbt_aa_8174 : String = "grouped pane must register collapse-all hook"; if !(__mbt_aa_8173) { panic("assertion failed at projects_wbtest.mbt:1444: " + __mbt_aa_8174) } }
-  { let __mbt_aa_8175 = t.find("Monoid Chat 1") is Some(_); if !(__mbt_aa_8175) { panic("assertion failed at projects_wbtest.mbt:1445: expected true") } }
-  { let __mbt_aa_8176 = t.find("今天") is Some(_); let __mbt_aa_8177 : String = "expanded project group must show time sub-headings"; if !(__mbt_aa_8176) { panic("assertion failed at projects_wbtest.mbt:1446: " + __mbt_aa_8177) } }
-  { let __mbt_aa_8178 = t.find("昨天") is Some(_); if !(__mbt_aa_8178) { panic("assertion failed at projects_wbtest.mbt:1447: expected true") } }
-  { let __mbt_aa_8179 = t.find("Farview Chat 1") is Some(_); if !(__mbt_aa_8179) { panic("assertion failed at projects_wbtest.mbt:1448: expected true") } }
+  { let __mbt_aa_8283 = sfbase::has_grouped_collapse_hook(ws); let __mbt_aa_8284 : String = "grouped pane must register collapse-all hook"; if !(__mbt_aa_8283) { panic("assertion failed at projects_wbtest.mbt:1444: " + __mbt_aa_8284) } }
+  { let __mbt_aa_8285 = t.find("Monoid Chat 1") is Some(_); if !(__mbt_aa_8285) { panic("assertion failed at projects_wbtest.mbt:1445: expected true") } }
+  { let __mbt_aa_8286 = t.find("今天") is Some(_); let __mbt_aa_8287 : String = "expanded project group must show time sub-headings"; if !(__mbt_aa_8286) { panic("assertion failed at projects_wbtest.mbt:1446: " + __mbt_aa_8287) } }
+  { let __mbt_aa_8288 = t.find("昨天") is Some(_); if !(__mbt_aa_8288) { panic("assertion failed at projects_wbtest.mbt:1447: expected true") } }
+  { let __mbt_aa_8289 = t.find("Farview Chat 1") is Some(_); if !(__mbt_aa_8289) { panic("assertion failed at projects_wbtest.mbt:1448: expected true") } }
   let warns0 = t.audit()
-  { let __mbt_aa_8180 = warns0.length(); let __mbt_aa_8181 = 0; let __mbt_aa_8182 : String = "initial grouped list audit failed: " + warns0.join("; "); if !(__mbt_aa_8180 == __mbt_aa_8181) { panic("assert_eq failed at projects_wbtest.mbt:1450" + ": " + __mbt_aa_8182) } }
+  { let __mbt_aa_8290 = warns0.length(); let __mbt_aa_8291 = 0; let __mbt_aa_8292 : String = "initial grouped list audit failed: " + warns0.join("; "); if !(__mbt_aa_8290 == __mbt_aa_8291) { panic("assert_eq failed at projects_wbtest.mbt:1450" + ": " + __mbt_aa_8292) } }
 
   // 1. Tap monoid group header to collapse via CurtainPlan
   let mh = mbt_compat::opt_unwrap(t.find("monoid"))
   t.tap(mh.0, mh.1)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_8183 = sfbase::group_collapsed(src, ws, "project:monoid"); if !(__mbt_aa_8183) { panic("assertion failed at projects_wbtest.mbt:1456: expected true") } }
-  { let __mbt_aa_8184 = t.find("Monoid Chat 1") is Option::None; let __mbt_aa_8185 : String = "collapsed group rows must be hidden"; if !(__mbt_aa_8184) { panic("assertion failed at projects_wbtest.mbt:1457: " + __mbt_aa_8185) } }
-  { let __mbt_aa_8186 = t.find("今天") is Option::None; let __mbt_aa_8187 : String = "collapsed group time sub-headings must be hidden"; if !(__mbt_aa_8186) { panic("assertion failed at projects_wbtest.mbt:1458: " + __mbt_aa_8187) } }
-  { let __mbt_aa_8188 = t.find("昨天") is Option::None; if !(__mbt_aa_8188) { panic("assertion failed at projects_wbtest.mbt:1459: expected true") } }
-  { let __mbt_aa_8189 = t.find("Farview Chat 1") is Some(_); let __mbt_aa_8190 : String = "other group rows stay visible"; if !(__mbt_aa_8189) { panic("assertion failed at projects_wbtest.mbt:1460: " + __mbt_aa_8190) } }
+  { let __mbt_aa_8293 = sfbase::group_collapsed(src, ws, "project:monoid"); if !(__mbt_aa_8293) { panic("assertion failed at projects_wbtest.mbt:1456: expected true") } }
+  { let __mbt_aa_8294 = t.find("Monoid Chat 1") is Option::None; let __mbt_aa_8295 : String = "collapsed group rows must be hidden"; if !(__mbt_aa_8294) { panic("assertion failed at projects_wbtest.mbt:1457: " + __mbt_aa_8295) } }
+  { let __mbt_aa_8296 = t.find("今天") is Option::None; let __mbt_aa_8297 : String = "collapsed group time sub-headings must be hidden"; if !(__mbt_aa_8296) { panic("assertion failed at projects_wbtest.mbt:1458: " + __mbt_aa_8297) } }
+  { let __mbt_aa_8298 = t.find("昨天") is Option::None; if !(__mbt_aa_8298) { panic("assertion failed at projects_wbtest.mbt:1459: expected true") } }
+  { let __mbt_aa_8299 = t.find("Farview Chat 1") is Some(_); let __mbt_aa_8300 : String = "other group rows stay visible"; if !(__mbt_aa_8299) { panic("assertion failed at projects_wbtest.mbt:1460: " + __mbt_aa_8300) } }
   let mh_after = mbt_compat::opt_unwrap(t.find("monoid"))
-  { let __mbt_aa_8191 = (mh_after.1 - mh.1).abs() <= 1.0; let __mbt_aa_8192 : String = "clicked group header must stay anchored"; if !(__mbt_aa_8191) { panic("assertion failed at projects_wbtest.mbt:1462: " + __mbt_aa_8192) } }
+  { let __mbt_aa_8301 = (mh_after.1 - mh.1).abs() <= 1.0; let __mbt_aa_8302 : String = "clicked group header must stay anchored"; if !(__mbt_aa_8301) { panic("assertion failed at projects_wbtest.mbt:1462: " + __mbt_aa_8302) } }
 
   // 2. Background new chat arrives in collapsed group: must stay collapsed, no crash or stale curtain plan
   extra_chat.v = true
   tick.set(1)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_8193 = t.find("Monoid Chat 3") is Option::None; if !(__mbt_aa_8193) { panic("assertion failed at projects_wbtest.mbt:1468: expected true") } }
+  { let __mbt_aa_8303 = t.find("Monoid Chat 3") is Option::None; if !(__mbt_aa_8303) { panic("assertion failed at projects_wbtest.mbt:1468: expected true") } }
 
   // 3. Re-expand monoid group header -> all 3 rows appear cleanly
   let mh2 = mbt_compat::opt_unwrap(t.find("monoid"))
   t.tap(mh2.0, mh2.1)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_8194 = sfbase::group_collapsed(src, ws, "project:monoid"); if __mbt_aa_8194 { panic("assertion failed at projects_wbtest.mbt:1474: expected false") } }
-  { let __mbt_aa_8195 = t.find("Monoid Chat 1") is Some(_); if !(__mbt_aa_8195) { panic("assertion failed at projects_wbtest.mbt:1475: expected true") } }
-  { let __mbt_aa_8196 = t.find("Monoid Chat 3") is Some(_); if !(__mbt_aa_8196) { panic("assertion failed at projects_wbtest.mbt:1476: expected true") } }
+  { let __mbt_aa_8304 = sfbase::group_collapsed(src, ws, "project:monoid"); if __mbt_aa_8304 { panic("assertion failed at projects_wbtest.mbt:1474: expected false") } }
+  { let __mbt_aa_8305 = t.find("Monoid Chat 1") is Some(_); if !(__mbt_aa_8305) { panic("assertion failed at projects_wbtest.mbt:1475: expected true") } }
+  { let __mbt_aa_8306 = t.find("Monoid Chat 3") is Some(_); if !(__mbt_aa_8306) { panic("assertion failed at projects_wbtest.mbt:1476: expected true") } }
 
   // 4. Trigger collapse-all and expand-all via sfbase hook
   sfbase::trigger_all_groups_collapse(src, ws, true)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_8197 = sfbase::grouped_collapse_all_collapsed(src, ws); if !(__mbt_aa_8197) { panic("assertion failed at projects_wbtest.mbt:1481: expected true") } }
-  { let __mbt_aa_8198 = t.find("Monoid Chat 1") is Option::None; if !(__mbt_aa_8198) { panic("assertion failed at projects_wbtest.mbt:1482: expected true") } }
-  { let __mbt_aa_8199 = t.find("Farview Chat 1") is Option::None; if !(__mbt_aa_8199) { panic("assertion failed at projects_wbtest.mbt:1483: expected true") } }
+  { let __mbt_aa_8307 = sfbase::grouped_collapse_all_collapsed(src, ws); if !(__mbt_aa_8307) { panic("assertion failed at projects_wbtest.mbt:1481: expected true") } }
+  { let __mbt_aa_8308 = t.find("Monoid Chat 1") is Option::None; if !(__mbt_aa_8308) { panic("assertion failed at projects_wbtest.mbt:1482: expected true") } }
+  { let __mbt_aa_8309 = t.find("Farview Chat 1") is Option::None; if !(__mbt_aa_8309) { panic("assertion failed at projects_wbtest.mbt:1483: expected true") } }
   sfbase::trigger_all_groups_collapse(src, ws, false)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_8200 = sfbase::grouped_collapse_all_collapsed(src, ws); if __mbt_aa_8200 { panic("assertion failed at projects_wbtest.mbt:1486: expected false") } }
-  { let __mbt_aa_8201 = t.find("Monoid Chat 1") is Some(_); if !(__mbt_aa_8201) { panic("assertion failed at projects_wbtest.mbt:1487: expected true") } }
-  { let __mbt_aa_8202 = t.find("Farview Chat 1") is Some(_); if !(__mbt_aa_8202) { panic("assertion failed at projects_wbtest.mbt:1488: expected true") } }
+  { let __mbt_aa_8310 = sfbase::grouped_collapse_all_collapsed(src, ws); if __mbt_aa_8310 { panic("assertion failed at projects_wbtest.mbt:1486: expected false") } }
+  { let __mbt_aa_8311 = t.find("Monoid Chat 1") is Some(_); if !(__mbt_aa_8311) { panic("assertion failed at projects_wbtest.mbt:1487: expected true") } }
+  { let __mbt_aa_8312 = t.find("Farview Chat 1") is Some(_); if !(__mbt_aa_8312) { panic("assertion failed at projects_wbtest.mbt:1488: expected true") } }
   let warns_end = t.audit()
-  { let __mbt_aa_8203 = warns_end.length(); let __mbt_aa_8204 = 0; let __mbt_aa_8205 : String = "post-curtain grouped list audit failed: " + warns_end.join("; "); if !(__mbt_aa_8203 == __mbt_aa_8204) { panic("assert_eq failed at projects_wbtest.mbt:1490" + ": " + __mbt_aa_8205) } }
+  { let __mbt_aa_8313 = warns_end.length(); let __mbt_aa_8314 = 0; let __mbt_aa_8315 : String = "post-curtain grouped list audit failed: " + warns_end.join("; "); if !(__mbt_aa_8313 == __mbt_aa_8314) { panic("assert_eq failed at projects_wbtest.mbt:1490" + ": " + __mbt_aa_8315) } }
   sffixture::fx_projects_reset()
   sfbase::reset()
   reset()
@@ -1182,7 +1182,7 @@ test "PR2 regressions: serial collapse persistence rollback, UTF-8 16KiB trim, a
   let live_gc : mbt_compat::Ref[Option[mbt_compat::MbtJson]] = mbt_compat::ref_new(Option::None)
   let prefs_tick : signals::Signal[Int] = signals::signal(0)
   let pending : Array[(mbt_compat::MbtJson, (Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit)] = []
-  let src : sfbase::Source = { let __mbt_su_b_8206 : sfbase::Source = sffixture::fixture("home"); sfbase::Source::{ topic_read: fn(name, params) {
+  let src : sfbase::Source = { let __mbt_su_b_8316 : sfbase::Source = sffixture::fixture("home"); sfbase::Source::{ topic_read: fn(name, params) {
     if name == "prefs" {
       prefs_tick.get() |> ignore
       let gc = match live_gc.v {
@@ -1193,30 +1193,30 @@ test "PR2 regressions: serial collapse persistence rollback, UTF-8 16KiB trim, a
     } else {
       (sffixture::fixture("home").topic_read)(name, params)
     }
-  }, topic_key: __mbt_su_b_8206.topic_key, topic_keyed: __mbt_su_b_8206.topic_keyed, topic_scope: __mbt_su_b_8206.topic_scope, topic_alive: __mbt_su_b_8206.topic_alive, topic_lease_own: __mbt_su_b_8206.topic_lease_own, waits: __mbt_su_b_8206.waits, generation: __mbt_su_b_8206.generation, call: fn(name, body, done) {
+  }, topic_key: __mbt_su_b_8316.topic_key, topic_keyed: __mbt_su_b_8316.topic_keyed, topic_scope: __mbt_su_b_8316.topic_scope, topic_alive: __mbt_su_b_8316.topic_alive, topic_lease_own: __mbt_su_b_8316.topic_lease_own, waits: __mbt_su_b_8316.waits, generation: __mbt_su_b_8316.generation, call: fn(name, body, done) {
     if name == "prefs.set" {
       pending.push((body, done))
     } else {
       done(Ok(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_new())))
     }
-  }, call_bytes: __mbt_su_b_8206.call_bytes, read_bytes: __mbt_su_b_8206.read_bytes, read_going: __mbt_su_b_8206.read_going, stream: __mbt_su_b_8206.stream, cancel: __mbt_su_b_8206.cancel, sign_in: __mbt_su_b_8206.sign_in, signing_in: __mbt_su_b_8206.signing_in, sign_in_step: __mbt_su_b_8206.sign_in_step, picture: __mbt_su_b_8206.picture, picture_waits: __mbt_su_b_8206.picture_waits, fatal: __mbt_su_b_8206.fatal, file: __mbt_su_b_8206.file, poster: __mbt_su_b_8206.poster, draft_picture: __mbt_su_b_8206.draft_picture, images: __mbt_su_b_8206.images, now: __mbt_su_b_8206.now, leave: __mbt_su_b_8206.leave, release: __mbt_su_b_8206.release, refresh: __mbt_su_b_8206.refresh, read_only: __mbt_su_b_8206.read_only, reads_ahead: __mbt_su_b_8206.reads_ahead, asks_devices: __mbt_su_b_8206.asks_devices, asks_outline: __mbt_su_b_8206.asks_outline, switches_ahead: __mbt_su_b_8206.switches_ahead, asks_station_updates: __mbt_su_b_8206.asks_station_updates, asks_station_move: __mbt_su_b_8206.asks_station_move, asks_station_workspaces: __mbt_su_b_8206.asks_station_workspaces, asks_terminals: __mbt_su_b_8206.asks_terminals, asks_agent_rates: __mbt_su_b_8206.asks_agent_rates, swr_views: __mbt_su_b_8206.swr_views, gates_opens: __mbt_su_b_8206.gates_opens } }
+  }, call_bytes: __mbt_su_b_8316.call_bytes, read_bytes: __mbt_su_b_8316.read_bytes, read_going: __mbt_su_b_8316.read_going, stream: __mbt_su_b_8316.stream, cancel: __mbt_su_b_8316.cancel, sign_in: __mbt_su_b_8316.sign_in, signing_in: __mbt_su_b_8316.signing_in, sign_in_step: __mbt_su_b_8316.sign_in_step, picture: __mbt_su_b_8316.picture, picture_waits: __mbt_su_b_8316.picture_waits, fatal: __mbt_su_b_8316.fatal, file: __mbt_su_b_8316.file, poster: __mbt_su_b_8316.poster, draft_picture: __mbt_su_b_8316.draft_picture, images: __mbt_su_b_8316.images, now: __mbt_su_b_8316.now, leave: __mbt_su_b_8316.leave, release: __mbt_su_b_8316.release, refresh: __mbt_su_b_8316.refresh, read_only: __mbt_su_b_8316.read_only, reads_ahead: __mbt_su_b_8316.reads_ahead, asks_devices: __mbt_su_b_8316.asks_devices, asks_outline: __mbt_su_b_8316.asks_outline, switches_ahead: __mbt_su_b_8316.switches_ahead, asks_station_updates: __mbt_su_b_8316.asks_station_updates, asks_station_move: __mbt_su_b_8316.asks_station_move, asks_station_workspaces: __mbt_su_b_8316.asks_station_workspaces, asks_terminals: __mbt_su_b_8316.asks_terminals, asks_agent_rates: __mbt_su_b_8316.asks_agent_rates, swr_views: __mbt_su_b_8316.swr_views, gates_opens: __mbt_su_b_8316.gates_opens } }
 
   // Case 1 (Astra M2): A and B both fail -> UI must return to authoritative live prefs (no stuck uncommitted override).
   sfbase::toggle_group_collapsed(src, ws, "project:a")
   sfbase::toggle_group_collapsed(src, ws, "project:b")
-  { let __mbt_aa_8207 = pending.length(); let __mbt_aa_8208 = 1; let __mbt_aa_8209 : String = "serial persistence must keep at most 1 RPC in flight per workspace"; if !(__mbt_aa_8207 == __mbt_aa_8208) { panic("assert_eq failed at projects_wbtest.mbt:1530" + ": " + __mbt_aa_8209) } }
-  { let __mbt_aa_8210 = sfbase::group_collapsed(src, ws, "project:a"); if !(__mbt_aa_8210) { panic("assertion failed at projects_wbtest.mbt:1531: expected true") } }
-  { let __mbt_aa_8211 = sfbase::group_collapsed(src, ws, "project:b"); if !(__mbt_aa_8211) { panic("assertion failed at projects_wbtest.mbt:1532: expected true") } }
+  { let __mbt_aa_8317 = pending.length(); let __mbt_aa_8318 = 1; let __mbt_aa_8319 : String = "serial persistence must keep at most 1 RPC in flight per workspace"; if !(__mbt_aa_8317 == __mbt_aa_8318) { panic("assert_eq failed at projects_wbtest.mbt:1530" + ": " + __mbt_aa_8319) } }
+  { let __mbt_aa_8320 = sfbase::group_collapsed(src, ws, "project:a"); if !(__mbt_aa_8320) { panic("assertion failed at projects_wbtest.mbt:1531: expected true") } }
+  { let __mbt_aa_8321 = sfbase::group_collapsed(src, ws, "project:b"); if !(__mbt_aa_8321) { panic("assertion failed at projects_wbtest.mbt:1532: expected true") } }
   let (_, done_a) = mbt_compat::arr_remove(pending, 0)
 
   done_a(Err(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("message", mbt_compat::MbtJson::String("net-fail-a"))]))))
   // Queued latest intent (a+b) is now sent
-  { let __mbt_aa_8212 = pending.length(); let __mbt_aa_8213 = 1; if !(__mbt_aa_8212 == __mbt_aa_8213) { panic("assert_eq failed at projects_wbtest.mbt:1536") } }
+  { let __mbt_aa_8322 = pending.length(); let __mbt_aa_8323 = 1; if !(__mbt_aa_8322 == __mbt_aa_8323) { panic("assert_eq failed at projects_wbtest.mbt:1536") } }
   let (_, done_b) = mbt_compat::arr_remove(pending, 0)
 
   done_b(Err(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("message", mbt_compat::MbtJson::String("net-fail-b"))]))))
-  { let __mbt_aa_8214 = sfbase::group_collapsed(src, ws, "project:a"); let __mbt_aa_8215 : String = "both failing must roll back cleanly to live"; if __mbt_aa_8214 { panic("assertion failed at projects_wbtest.mbt:1539: " + __mbt_aa_8215) } }
-  { let __mbt_aa_8216 = sfbase::group_collapsed(src, ws, "project:b"); if __mbt_aa_8216 { panic("assertion failed at projects_wbtest.mbt:1540: expected false") } }
+  { let __mbt_aa_8324 = sfbase::group_collapsed(src, ws, "project:a"); let __mbt_aa_8325 : String = "both failing must roll back cleanly to live"; if __mbt_aa_8324 { panic("assertion failed at projects_wbtest.mbt:1539: " + __mbt_aa_8325) } }
+  { let __mbt_aa_8326 = sfbase::group_collapsed(src, ws, "project:b"); if __mbt_aa_8326 { panic("assertion failed at projects_wbtest.mbt:1540: expected false") } }
 
   // Case 2 (Astra M2): A succeeds, then B fails -> UI rolls back to confirmed A and matches authoritative prefs.
   sfbase::toggle_group_collapsed(src, ws, "project:a")
@@ -1226,12 +1226,12 @@ test "PR2 regressions: serial collapse persistence rollback, UTF-8 16KiB trim, a
   live_gc.v = settings::field(settings::field(Some(body_ok), "groupCollapsed"), ws)
   prefs_tick.set(prefs_tick.untracked() + 1)
   done_ok(Ok(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_new())))
-  { let __mbt_aa_8217 = pending.length(); let __mbt_aa_8218 = 1; if !(__mbt_aa_8217 == __mbt_aa_8218) { panic("assert_eq failed at projects_wbtest.mbt:1549") } }
+  { let __mbt_aa_8327 = pending.length(); let __mbt_aa_8328 = 1; if !(__mbt_aa_8327 == __mbt_aa_8328) { panic("assert_eq failed at projects_wbtest.mbt:1549") } }
   let (_, done_fail) = mbt_compat::arr_remove(pending, 0)
 
   done_fail(Err(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("message", mbt_compat::MbtJson::String("net-fail-b2"))]))))
-  { let __mbt_aa_8219 = sfbase::group_collapsed(src, ws, "project:a"); let __mbt_aa_8220 : String = "confirmed A must survive B failure"; if !(__mbt_aa_8219) { panic("assertion failed at projects_wbtest.mbt:1552: " + __mbt_aa_8220) } }
-  { let __mbt_aa_8221 = sfbase::group_collapsed(src, ws, "project:b"); let __mbt_aa_8222 : String = "failed B must roll back"; if __mbt_aa_8221 { panic("assertion failed at projects_wbtest.mbt:1553: " + __mbt_aa_8222) } }
+  { let __mbt_aa_8329 = sfbase::group_collapsed(src, ws, "project:a"); let __mbt_aa_8330 : String = "confirmed A must survive B failure"; if !(__mbt_aa_8329) { panic("assertion failed at projects_wbtest.mbt:1552: " + __mbt_aa_8330) } }
+  { let __mbt_aa_8331 = sfbase::group_collapsed(src, ws, "project:b"); let __mbt_aa_8332 : String = "failed B must roll back"; if __mbt_aa_8331 { panic("assertion failed at projects_wbtest.mbt:1553: " + __mbt_aa_8332) } }
 
   // Case 3 (Astra M4): Chinese project keys exceeding 16 KiB UTF-8 must be trimmed so serialized UTF-8 bytes <= 16384.
   sfbase::projects_reset()
@@ -1239,7 +1239,7 @@ test "PR2 regressions: serial collapse persistence rollback, UTF-8 16KiB trim, a
   prefs_tick.set(prefs_tick.untracked() + 1)
   pending.clear()
   let mut last_sent_bytes = 0
-  let src_cjk : sfbase::Source = { let __mbt_su_b_8223 : sfbase::Source = src; sfbase::Source::{ topic_read: __mbt_su_b_8223.topic_read, topic_key: __mbt_su_b_8223.topic_key, topic_keyed: __mbt_su_b_8223.topic_keyed, topic_scope: __mbt_su_b_8223.topic_scope, topic_alive: __mbt_su_b_8223.topic_alive, topic_lease_own: __mbt_su_b_8223.topic_lease_own, waits: __mbt_su_b_8223.waits, generation: __mbt_su_b_8223.generation, call: fn(name, body, done) {
+  let src_cjk : sfbase::Source = { let __mbt_su_b_8333 : sfbase::Source = src; sfbase::Source::{ topic_read: __mbt_su_b_8333.topic_read, topic_key: __mbt_su_b_8333.topic_key, topic_keyed: __mbt_su_b_8333.topic_keyed, topic_scope: __mbt_su_b_8333.topic_scope, topic_alive: __mbt_su_b_8333.topic_alive, topic_lease_own: __mbt_su_b_8333.topic_lease_own, waits: __mbt_su_b_8333.waits, generation: __mbt_su_b_8333.generation, call: fn(name, body, done) {
     if name == "prefs.set" {
       match settings::field(settings::field(Some(body), "groupCollapsed"), ws) {
         Some(mbt_compat::MbtJson::String(s)) => {
@@ -1256,12 +1256,12 @@ test "PR2 regressions: serial collapse persistence rollback, UTF-8 16KiB trim, a
       }
     }
     done(Ok(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_new())))
-  }, call_bytes: __mbt_su_b_8223.call_bytes, read_bytes: __mbt_su_b_8223.read_bytes, read_going: __mbt_su_b_8223.read_going, stream: __mbt_su_b_8223.stream, cancel: __mbt_su_b_8223.cancel, sign_in: __mbt_su_b_8223.sign_in, signing_in: __mbt_su_b_8223.signing_in, sign_in_step: __mbt_su_b_8223.sign_in_step, picture: __mbt_su_b_8223.picture, picture_waits: __mbt_su_b_8223.picture_waits, fatal: __mbt_su_b_8223.fatal, file: __mbt_su_b_8223.file, poster: __mbt_su_b_8223.poster, draft_picture: __mbt_su_b_8223.draft_picture, images: __mbt_su_b_8223.images, now: __mbt_su_b_8223.now, leave: __mbt_su_b_8223.leave, release: __mbt_su_b_8223.release, refresh: __mbt_su_b_8223.refresh, read_only: __mbt_su_b_8223.read_only, reads_ahead: __mbt_su_b_8223.reads_ahead, asks_devices: __mbt_su_b_8223.asks_devices, asks_outline: __mbt_su_b_8223.asks_outline, switches_ahead: __mbt_su_b_8223.switches_ahead, asks_station_updates: __mbt_su_b_8223.asks_station_updates, asks_station_move: __mbt_su_b_8223.asks_station_move, asks_station_workspaces: __mbt_su_b_8223.asks_station_workspaces, asks_terminals: __mbt_su_b_8223.asks_terminals, asks_agent_rates: __mbt_su_b_8223.asks_agent_rates, swr_views: __mbt_su_b_8223.swr_views, gates_opens: __mbt_su_b_8223.gates_opens } }
+  }, call_bytes: __mbt_su_b_8333.call_bytes, read_bytes: __mbt_su_b_8333.read_bytes, read_going: __mbt_su_b_8333.read_going, stream: __mbt_su_b_8333.stream, cancel: __mbt_su_b_8333.cancel, sign_in: __mbt_su_b_8333.sign_in, signing_in: __mbt_su_b_8333.signing_in, sign_in_step: __mbt_su_b_8333.sign_in_step, picture: __mbt_su_b_8333.picture, picture_waits: __mbt_su_b_8333.picture_waits, fatal: __mbt_su_b_8333.fatal, file: __mbt_su_b_8333.file, poster: __mbt_su_b_8333.poster, draft_picture: __mbt_su_b_8333.draft_picture, images: __mbt_su_b_8333.images, now: __mbt_su_b_8333.now, leave: __mbt_su_b_8333.leave, release: __mbt_su_b_8333.release, refresh: __mbt_su_b_8333.refresh, read_only: __mbt_su_b_8333.read_only, reads_ahead: __mbt_su_b_8333.reads_ahead, asks_devices: __mbt_su_b_8333.asks_devices, asks_outline: __mbt_su_b_8333.asks_outline, switches_ahead: __mbt_su_b_8333.switches_ahead, asks_station_updates: __mbt_su_b_8333.asks_station_updates, asks_station_move: __mbt_su_b_8333.asks_station_move, asks_station_workspaces: __mbt_su_b_8333.asks_station_workspaces, asks_terminals: __mbt_su_b_8333.asks_terminals, asks_agent_rates: __mbt_su_b_8333.asks_agent_rates, swr_views: __mbt_su_b_8333.swr_views, gates_opens: __mbt_su_b_8333.gates_opens } }
   for i in 0..<80 {
     let k = "project:" + mbt_compat::str_repeat("中", 75) + "-" + i.to_string()
     sfbase::set_group_collapsed(src_cjk, ws, k, true)
   }
-  { let __mbt_aa_8224 = last_sent_bytes > 0 && last_sent_bytes <= 16384; let __mbt_aa_8225 : String = "UTF-8 payload exceeded 16384 bytes: \{last_sent_bytes}"; if !(__mbt_aa_8224) { panic("assertion failed at projects_wbtest.mbt:1586: " + __mbt_aa_8225) } }
+  { let __mbt_aa_8334 = last_sent_bytes > 0 && last_sent_bytes <= 16384; let __mbt_aa_8335 : String = "UTF-8 payload exceeded 16384 bytes: \{last_sent_bytes}"; if !(__mbt_aa_8334) { panic("assertion failed at projects_wbtest.mbt:1586: " + __mbt_aa_8335) } }
 
   // Case 4 (Astra M1): held_order keeps existing rows in their time sub-group while held (no duplicate sub/ keys)
   // and re-sorts cleanly once released.
@@ -1288,25 +1288,25 @@ test "PR2 regressions: serial collapse persistence rollback, UTF-8 16KiB trim, a
   // Initial unheld display
   let _ = sfbase::held_order("held-sub-key", d_before, false)
   // Background message moves C from 昨天 to 今天 while pointer holds the list
-  let d_after : Array[sfbase::ChatDay] = [{ let __mbt_su_b_8226 : sfbase::ChatDay = d_before[0]; sfbase::ChatDay::{ key: __mbt_su_b_8226.key, label: __mbt_su_b_8226.label, group_kind: __mbt_su_b_8226.group_kind, group_project: __mbt_su_b_8226.group_project, chat_count: __mbt_su_b_8226.chat_count, running_count: __mbt_su_b_8226.running_count, alert_count: __mbt_su_b_8226.alert_count, asking_count: __mbt_su_b_8226.asking_count, unread_count: __mbt_su_b_8226.unread_count, day_breaks: [(0, "今天"), (2, "昨天")], items: [c, a, b] } }]
+  let d_after : Array[sfbase::ChatDay] = [{ let __mbt_su_b_8336 : sfbase::ChatDay = d_before[0]; sfbase::ChatDay::{ key: __mbt_su_b_8336.key, label: __mbt_su_b_8336.label, group_kind: __mbt_su_b_8336.group_kind, group_project: __mbt_su_b_8336.group_project, chat_count: __mbt_su_b_8336.chat_count, running_count: __mbt_su_b_8336.running_count, alert_count: __mbt_su_b_8336.alert_count, asking_count: __mbt_su_b_8336.asking_count, unread_count: __mbt_su_b_8336.unread_count, day_breaks: [(0, "今天"), (2, "昨天")], items: [c, a, b] } }]
   let while_held = sfbase::held_order("held-sub-key", d_after, true)
   let keys_held = day_keys(while_held)
   let seen_k : mbt_compat::OrderedMap[String, Bool] = mbt_compat::ordered_map_new()
   for lk in keys_held {
-    { let __mbt_aa_8227 = mbt_compat::ordered_map_contains_mapkey(seen_k, lk); let __mbt_aa_8228 : String = "duplicate virtual list key while held: \{lk}"; if __mbt_aa_8227 { panic("assertion failed at projects_wbtest.mbt:1626: " + __mbt_aa_8228) } }
+    { let __mbt_aa_8337 = mbt_compat::ordered_map_contains_mapkey(seen_k, lk); let __mbt_aa_8338 : String = "duplicate virtual list key while held: \{lk}"; if __mbt_aa_8337 { panic("assertion failed at projects_wbtest.mbt:1626: " + __mbt_aa_8338) } }
     seen_k.set(lk, true)
   }
   // Releasing hold moves C to top under 今天 with unique keys
   let released = sfbase::held_order("held-sub-key", d_after, false)
   let keys_rel = day_keys(released)
-  { let __mbt_aa_8229 = keys_rel; let __mbt_aa_8230 = [
+  { let __mbt_aa_8339 = keys_rel; let __mbt_aa_8340 = [
     "h/project:monoid",
     "sub/project:monoid\u{1}今天",
     "r/" + sfbase::row_name(c),
     "r/" + sfbase::row_name(a),
     "sub/project:monoid\u{1}昨天",
     "r/" + sfbase::row_name(b),
-  ]; if !(__mbt_aa_8229 == __mbt_aa_8230) { panic("assert_eq failed at projects_wbtest.mbt:1632") } }
+  ]; if !(__mbt_aa_8339 == __mbt_aa_8340) { panic("assert_eq failed at projects_wbtest.mbt:1632") } }
   sfbase::projects_reset()
   sfbase::reset()
 }
@@ -1353,12 +1353,12 @@ test "grouped list load_more stays reachable when expanded group has >=8 rows an
       Option::None
     }
   })
-  let src : sfbase::Source = { let __mbt_su_b_8231 : sfbase::Source = base_src; sfbase::Source::{ topic_read: __mbt_su_b_8231.topic_read, topic_key: __mbt_su_b_8231.topic_key, topic_keyed: __mbt_su_b_8231.topic_keyed, topic_scope: __mbt_su_b_8231.topic_scope, topic_alive: __mbt_su_b_8231.topic_alive, topic_lease_own: __mbt_su_b_8231.topic_lease_own, waits: __mbt_su_b_8231.waits, generation: __mbt_su_b_8231.generation, call: fn(cmd, _params, done) {
+  let src : sfbase::Source = { let __mbt_su_b_8341 : sfbase::Source = base_src; sfbase::Source::{ topic_read: __mbt_su_b_8341.topic_read, topic_key: __mbt_su_b_8341.topic_key, topic_keyed: __mbt_su_b_8341.topic_keyed, topic_scope: __mbt_su_b_8341.topic_scope, topic_alive: __mbt_su_b_8341.topic_alive, topic_lease_own: __mbt_su_b_8341.topic_lease_own, waits: __mbt_su_b_8341.waits, generation: __mbt_su_b_8341.generation, call: fn(cmd, _params, done) {
     if cmd == "chats.window" {
       page.set(page.untracked() + 1)
     }
     done(Ok(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_new())))
-  }, call_bytes: __mbt_su_b_8231.call_bytes, read_bytes: __mbt_su_b_8231.read_bytes, read_going: __mbt_su_b_8231.read_going, stream: __mbt_su_b_8231.stream, cancel: __mbt_su_b_8231.cancel, sign_in: __mbt_su_b_8231.sign_in, signing_in: __mbt_su_b_8231.signing_in, sign_in_step: __mbt_su_b_8231.sign_in_step, picture: __mbt_su_b_8231.picture, picture_waits: __mbt_su_b_8231.picture_waits, fatal: __mbt_su_b_8231.fatal, file: __mbt_su_b_8231.file, poster: __mbt_su_b_8231.poster, draft_picture: __mbt_su_b_8231.draft_picture, images: __mbt_su_b_8231.images, now: __mbt_su_b_8231.now, leave: __mbt_su_b_8231.leave, release: __mbt_su_b_8231.release, refresh: __mbt_su_b_8231.refresh, read_only: __mbt_su_b_8231.read_only, reads_ahead: __mbt_su_b_8231.reads_ahead, asks_devices: __mbt_su_b_8231.asks_devices, asks_outline: __mbt_su_b_8231.asks_outline, switches_ahead: __mbt_su_b_8231.switches_ahead, asks_station_updates: __mbt_su_b_8231.asks_station_updates, asks_station_move: __mbt_su_b_8231.asks_station_move, asks_station_workspaces: __mbt_su_b_8231.asks_station_workspaces, asks_terminals: __mbt_su_b_8231.asks_terminals, asks_agent_rates: __mbt_su_b_8231.asks_agent_rates, swr_views: __mbt_su_b_8231.swr_views, gates_opens: __mbt_su_b_8231.gates_opens } }
+  }, call_bytes: __mbt_su_b_8341.call_bytes, read_bytes: __mbt_su_b_8341.read_bytes, read_going: __mbt_su_b_8341.read_going, stream: __mbt_su_b_8341.stream, cancel: __mbt_su_b_8341.cancel, sign_in: __mbt_su_b_8341.sign_in, signing_in: __mbt_su_b_8341.signing_in, sign_in_step: __mbt_su_b_8341.sign_in_step, picture: __mbt_su_b_8341.picture, picture_waits: __mbt_su_b_8341.picture_waits, fatal: __mbt_su_b_8341.fatal, file: __mbt_su_b_8341.file, poster: __mbt_su_b_8341.poster, draft_picture: __mbt_su_b_8341.draft_picture, images: __mbt_su_b_8341.images, now: __mbt_su_b_8341.now, leave: __mbt_su_b_8341.leave, release: __mbt_su_b_8341.release, refresh: __mbt_su_b_8341.refresh, read_only: __mbt_su_b_8341.read_only, reads_ahead: __mbt_su_b_8341.reads_ahead, asks_devices: __mbt_su_b_8341.asks_devices, asks_outline: __mbt_su_b_8341.asks_outline, switches_ahead: __mbt_su_b_8341.switches_ahead, asks_station_updates: __mbt_su_b_8341.asks_station_updates, asks_station_move: __mbt_su_b_8341.asks_station_move, asks_station_workspaces: __mbt_su_b_8341.asks_station_workspaces, asks_terminals: __mbt_su_b_8341.asks_terminals, asks_agent_rates: __mbt_su_b_8341.asks_agent_rates, swr_views: __mbt_su_b_8341.swr_views, gates_opens: __mbt_su_b_8341.gates_opens } }
   let ws_obj : sfbase::Workspace = sfbase::Workspace::{ id: ws, name: "LoadMore WS", emoji: "", icon: "", email: "" }
   let t = ui::Tester::new(fn(c) {
     sf::begin(c) |> ignore
@@ -1391,28 +1391,28 @@ test "grouped list load_more stays reachable when expanded group has >=8 rows an
   // Initial bottom reach auto-grows once into collapsed Beta (page 1 -> 2), leaving Alpha expanded (8 rows),
   // Beta collapsed, Gamma still unloaded, and more > 0: load_more MUST remain visible (not gated by vis_rows < 8)!
   let p_after_mount = page.untracked()
-  { let __mbt_aa_8232 = p_after_mount <= 2; let __mbt_aa_8233 : String = "initial mount should not exhaust pages before user clicks load_more: p=\{p_after_mount}"; if !(__mbt_aa_8232) { panic("assertion failed at projects_wbtest.mbt:1781: " + __mbt_aa_8233) } }
-  { let __mbt_aa_8234 = t.find("Alpha Chat 7") is Some(_); if !(__mbt_aa_8234) { panic("assertion failed at projects_wbtest.mbt:1782: expected true") } }
-  { let __mbt_aa_8235 = t.find("Beta Chat 1") is Option::None; if !(__mbt_aa_8235) { panic("assertion failed at projects_wbtest.mbt:1783: expected true") } }
-  { let __mbt_aa_8236 = t.find("Gamma Chat 1") is Option::None; if !(__mbt_aa_8236) { panic("assertion failed at projects_wbtest.mbt:1784: expected true") } }
+  { let __mbt_aa_8342 = p_after_mount <= 2; let __mbt_aa_8343 : String = "initial mount should not exhaust pages before user clicks load_more: p=\{p_after_mount}"; if !(__mbt_aa_8342) { panic("assertion failed at projects_wbtest.mbt:1781: " + __mbt_aa_8343) } }
+  { let __mbt_aa_8344 = t.find("Alpha Chat 7") is Some(_); if !(__mbt_aa_8344) { panic("assertion failed at projects_wbtest.mbt:1782: expected true") } }
+  { let __mbt_aa_8345 = t.find("Beta Chat 1") is Option::None; if !(__mbt_aa_8345) { panic("assertion failed at projects_wbtest.mbt:1783: expected true") } }
+  { let __mbt_aa_8346 = t.find("Gamma Chat 1") is Option::None; if !(__mbt_aa_8346) { panic("assertion failed at projects_wbtest.mbt:1784: expected true") } }
   let lm1 = t.query(.Button, label=sf::t("web-pages.projects.load_more"))
-  { let __mbt_aa_8237 = lm1 is Some(_); let __mbt_aa_8238 : String = "load_more missing when alpha has 8 visible rows and beta is collapsed"; if !(__mbt_aa_8237) { panic("assertion failed at projects_wbtest.mbt:1786: " + __mbt_aa_8238) } }
+  { let __mbt_aa_8347 = lm1 is Some(_); let __mbt_aa_8348 : String = "load_more missing when alpha has 8 visible rows and beta is collapsed"; if !(__mbt_aa_8347) { panic("assertion failed at projects_wbtest.mbt:1786: " + __mbt_aa_8348) } }
   // Click load_more -> next page adds chats strictly into collapsed Beta (visible rows stay 8), more > 0 -> load_more MUST stay!
   t.click(.Button, label=sf::t("web-pages.projects.load_more"))
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_8239 = page.untracked(); let __mbt_aa_8240 = p_after_mount + 1; if !(__mbt_aa_8239 == __mbt_aa_8240) { panic("assert_eq failed at projects_wbtest.mbt:1790") } }
-  { let __mbt_aa_8241 = t.find("Gamma Chat 1") is Option::None; if !(__mbt_aa_8241) { panic("assertion failed at projects_wbtest.mbt:1791: expected true") } }
+  { let __mbt_aa_8349 = page.untracked(); let __mbt_aa_8350 = p_after_mount + 1; if !(__mbt_aa_8349 == __mbt_aa_8350) { panic("assert_eq failed at projects_wbtest.mbt:1790") } }
+  { let __mbt_aa_8351 = t.find("Gamma Chat 1") is Option::None; if !(__mbt_aa_8351) { panic("assertion failed at projects_wbtest.mbt:1791: expected true") } }
   let lm2 = t.query(.Button, label=sf::t("web-pages.projects.load_more"))
-  { let __mbt_aa_8242 = lm2 is Some(_); let __mbt_aa_8243 : String = "load_more disappeared after page landed solely in collapsed group beta"; if !(__mbt_aa_8242) { panic("assertion failed at projects_wbtest.mbt:1793: " + __mbt_aa_8243) } }
+  { let __mbt_aa_8352 = lm2 is Some(_); let __mbt_aa_8353 : String = "load_more disappeared after page landed solely in collapsed group beta"; if !(__mbt_aa_8352) { panic("assertion failed at projects_wbtest.mbt:1793: " + __mbt_aa_8353) } }
   // Click load_more until group C (gamma) is reached -> more=0 hides load_more and Gamma Chat 1 is visible!
   while page.untracked() < 4 {
     t.click(.Button, label=sf::t("web-pages.projects.load_more"))
     t.run_for(ui::move_most_ms)
   }
-  { let __mbt_aa_8244 = page.untracked(); let __mbt_aa_8245 = 4; if !(__mbt_aa_8244 == __mbt_aa_8245) { panic("assert_eq failed at projects_wbtest.mbt:1799") } }
-  { let __mbt_aa_8246 = t.find("gamma") is Some(_); let __mbt_aa_8247 : String = "group C (gamma) must become reachable"; if !(__mbt_aa_8246) { panic("assertion failed at projects_wbtest.mbt:1800: " + __mbt_aa_8247) } }
-  { let __mbt_aa_8248 = t.find("Gamma Chat 1") is Some(_); let __mbt_aa_8249 : String = "Gamma Chat 1 must become visible"; if !(__mbt_aa_8248) { panic("assertion failed at projects_wbtest.mbt:1801: " + __mbt_aa_8249) } }
-  { let __mbt_aa_8250 = t.query(.Button, label=sf::t("web-pages.projects.load_more")) is Option::None; if !(__mbt_aa_8250) { panic("assertion failed at projects_wbtest.mbt:1802: expected true") } }
+  { let __mbt_aa_8354 = page.untracked(); let __mbt_aa_8355 = 4; if !(__mbt_aa_8354 == __mbt_aa_8355) { panic("assert_eq failed at projects_wbtest.mbt:1799") } }
+  { let __mbt_aa_8356 = t.find("gamma") is Some(_); let __mbt_aa_8357 : String = "group C (gamma) must become reachable"; if !(__mbt_aa_8356) { panic("assertion failed at projects_wbtest.mbt:1800: " + __mbt_aa_8357) } }
+  { let __mbt_aa_8358 = t.find("Gamma Chat 1") is Some(_); let __mbt_aa_8359 : String = "Gamma Chat 1 must become visible"; if !(__mbt_aa_8358) { panic("assertion failed at projects_wbtest.mbt:1801: " + __mbt_aa_8359) } }
+  { let __mbt_aa_8360 = t.query(.Button, label=sf::t("web-pages.projects.load_more")) is Option::None; if !(__mbt_aa_8360) { panic("assertion failed at projects_wbtest.mbt:1802: expected true") } }
   sfbase::projects_reset()
   sfbase::reset()
   reset()

@@ -756,7 +756,7 @@ fn sp_search_node(parent : view::View, list : StationPickList, role : StationPic
 /// table.
 fn sp_wide_table_node(body : view::View, list : StationPickList, role : StationPickRole, pill~ : (view::View) -> Unit) -> Unit {
   let tips = body.lent(sf::panel_tips_lent)
-  let __mbt_ds_13536 = list; let entries = __mbt_ds_13536.entries; let entry_by_key = __mbt_ds_13536.entry_by_key; let busy = __mbt_ds_13536.busy; let visible_keys = __mbt_ds_13536.visible_keys; let sort = __mbt_ds_13536.sort
+  let __mbt_ds_13646 = list; let entries = __mbt_ds_13646.entries; let entry_by_key = __mbt_ds_13646.entry_by_key; let busy = __mbt_ds_13646.busy; let visible_keys = __mbt_ds_13646.visible_keys; let sort = __mbt_ds_13646.sort
   let toggle_sort = fn(col : String) { list.toggle_sort(col) }
   // Top bar: full-width search + optional pill
   body.box(fn(top) {
@@ -926,7 +926,7 @@ fn sp_wide_table_node(body : view::View, list : StationPickList, role : StationP
 /// Narrow layout (`room.width() < 560pt`): top search bar, what `head` puts first while nothing is searched, and the
 /// compact two-line station list.
 fn sp_narrow_drawer_node(body : view::View, list : StationPickList, role : StationPickRole, head~ : Option[(view::View) -> Unit]) -> Unit {
-  let __mbt_ds_13537 = list; let entries = __mbt_ds_13537.entries; let busy = __mbt_ds_13537.busy; let visible_indices = __mbt_ds_13537.visible_indices
+  let __mbt_ds_13647 = list; let entries = __mbt_ds_13647.entries; let busy = __mbt_ds_13647.busy; let visible_indices = __mbt_ds_13647.visible_indices
   body.box(fn(sb) {
     sf::style_node(sb, fn() { sp_narrow_search_wrap.then(sf::panel_field_in_node(sb)) }, loc="src/sfpages/station_picker_node.mbt:1039:5-1039:89@stillfail")
     sp_search_node(sb, list, role, fn() { sf::t("web-main.newChat.stationSearch") })

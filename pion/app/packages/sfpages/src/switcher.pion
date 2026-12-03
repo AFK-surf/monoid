@@ -1130,7 +1130,7 @@ fn found_line_node(b : view::View, combo : sf::SearchCombo, first : FindLine, li
             // (what it says of the chat follows the words typed: found in its words, or its name alone)
             let found = fn() {
               match now() {
-                FindLine::Chat(__mbt_sp_14011) if (match __mbt_sp_14011.found { Some(_) => true, _ => false }) => true
+                FindLine::Chat(__mbt_sp_14121) if (match __mbt_sp_14121.found { Some(_) => true, _ => false }) => true
                 _ => false
               }
             }
@@ -1138,7 +1138,7 @@ fn found_line_node(b : view::View, combo : sf::SearchCombo, first : FindLine, li
               fw.grow(view::Live::Is(1.0), loc="src/sfpages/switcher.mbt:1207:15-1207:31@stillfail").shrink(view::Live::Is(1.0), loc="src/sfpages/switcher.mbt:1207:15-1207:47@stillfail").min_width(view::Live::Is(Some(0.0)), loc="src/sfpages/switcher.mbt:1207:15-1207:72@stillfail") |> ignore
               sf::found_words_node(fw, fn() {
                 match now() {
-                  FindLine::Chat(__mbt_sp_14012) if (match __mbt_sp_14012.found { Some(w) => true, _ => false }) => match __mbt_sp_14012.found { Some(w) => w, _ => panic("unreachable") }
+                  FindLine::Chat(__mbt_sp_14122) if (match __mbt_sp_14122.found { Some(w) => true, _ => false }) => match __mbt_sp_14122.found { Some(w) => w, _ => panic("unreachable") }
                   _ => ""
                 }
               }, fn() {

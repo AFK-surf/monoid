@@ -42,11 +42,11 @@ enum InPlace {
 /// What is in place of post `m`'s words (prose_with_files' cases).
 fn in_place_of(m : sfbase::Message) -> InPlace {
   match m.card {
-    Option::Some(__mbt_sp_4693) if (match __mbt_sp_4693.ask { Some(_) => true, _ => false }) => InPlace::Vault
-    Option::Some(__mbt_sp_4694) if (match __mbt_sp_4694.phone { Some(_) => true, _ => false }) => InPlace::Phone
-    Option::Some(__mbt_sp_4695) if (match __mbt_sp_4695.signin { Some(_) => true, _ => false }) => InPlace::SignIn
-    Option::Some(__mbt_sp_4696) if (match __mbt_sp_4696.rig { Some(_) => true, _ => false }) => .Rig
-    Option::Some(__mbt_sp_4697) if (match __mbt_sp_4697.password { Some(_) => true, _ => false }) => .Password
+    Option::Some(__mbt_sp_4803) if (match __mbt_sp_4803.ask { Some(_) => true, _ => false }) => InPlace::Vault
+    Option::Some(__mbt_sp_4804) if (match __mbt_sp_4804.phone { Some(_) => true, _ => false }) => InPlace::Phone
+    Option::Some(__mbt_sp_4805) if (match __mbt_sp_4805.signin { Some(_) => true, _ => false }) => InPlace::SignIn
+    Option::Some(__mbt_sp_4806) if (match __mbt_sp_4806.rig { Some(_) => true, _ => false }) => .Rig
+    Option::Some(__mbt_sp_4807) if (match __mbt_sp_4807.password { Some(_) => true, _ => false }) => .Password
     _ => InPlace::Words
   }
 }
@@ -171,7 +171,7 @@ fn ask_room_under(_ : () -> sfbase::Message) -> ui::Style {
 fn rig_ask_node(v : view::View, here : MessageNodeHere, core : Option[settings::Core], m : () -> sfbase::Message) -> Unit {
   let ask_of = fn(m : sfbase::Message) {
     match m.card {
-      Option::Some(__mbt_sp_4698) if (match __mbt_sp_4698.rig { Some(a) => true, _ => false }) => match __mbt_sp_4698.rig { Some(a) => a, _ => panic("unreachable") }
+      Option::Some(__mbt_sp_4808) if (match __mbt_sp_4808.rig { Some(a) => true, _ => false }) => match __mbt_sp_4808.rig { Some(a) => a, _ => panic("unreachable") }
       _ => rig_ask_none
     }
   }
@@ -232,7 +232,7 @@ fn rig_ask_node(v : view::View, here : MessageNodeHere, core : Option[settings::
 fn phone_ask_node(v : view::View, here : MessageNodeHere, core : Option[settings::Core], m : () -> sfbase::Message) -> Unit {
   let ask_of = fn(m : sfbase::Message) {
     match m.card {
-      Option::Some(__mbt_sp_4699) if (match __mbt_sp_4699.phone { Some(a) => true, _ => false }) => match __mbt_sp_4699.phone { Some(a) => a, _ => panic("unreachable") }
+      Option::Some(__mbt_sp_4809) if (match __mbt_sp_4809.phone { Some(a) => true, _ => false }) => match __mbt_sp_4809.phone { Some(a) => a, _ => panic("unreachable") }
       _ => phone_ask_none
     }
   }
@@ -338,7 +338,7 @@ fn vault_asked_of(ask : sfbase::VaultAsk) -> settings::Asked {
 fn vault_ask_node(v : view::View, here : MessageNodeHere, core : Option[settings::Core], m : () -> sfbase::Message) -> Unit {
   let ask_of = fn(m : sfbase::Message) {
     match m.card {
-      Option::Some(__mbt_sp_4700) if (match __mbt_sp_4700.ask { Some(a) => true, _ => false }) => match __mbt_sp_4700.ask { Some(a) => a, _ => panic("unreachable") }
+      Option::Some(__mbt_sp_4810) if (match __mbt_sp_4810.ask { Some(a) => true, _ => false }) => match __mbt_sp_4810.ask { Some(a) => a, _ => panic("unreachable") }
       _ => vault_ask_none
     }
   }
@@ -402,7 +402,7 @@ fn password_ask_none() -> sfbase::PasswordAsk {
 fn password_ask_node(v : view::View, here : MessageNodeHere, core : Option[settings::Core], m : () -> sfbase::Message) -> Unit {
   let ask_of = fn(m : sfbase::Message) {
     match m.card {
-      Option::Some(__mbt_sp_4701) if (match __mbt_sp_4701.password { Some(a) => true, _ => false }) => match __mbt_sp_4701.password { Some(a) => a, _ => panic("unreachable") }
+      Option::Some(__mbt_sp_4811) if (match __mbt_sp_4811.password { Some(a) => true, _ => false }) => match __mbt_sp_4811.password { Some(a) => a, _ => panic("unreachable") }
       _ => password_ask_none()
     }
   }

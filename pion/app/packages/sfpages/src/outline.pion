@@ -787,8 +787,8 @@ fn said_now(src : sfbase::Source, r : sfbase::ChatRef, v : sfbase::ChatView, rai
 
   match (railed, v.thread) {
     (true, Some(th)) =>
-    { let __mbt_scrut_7011 = (src.topic("chatOutline", outline_params(r, th)).get().value); match __mbt_scrut_7011 {
-      Option::Some(_) => { let o = __mbt_scrut_7011; outline_seqs(o) }
+    { let __mbt_scrut_7121 = (src.topic("chatOutline", outline_params(r, th)).get().value); match __mbt_scrut_7121 {
+      Option::Some(_) => { let o = __mbt_scrut_7121; outline_seqs(o) }
       Option::None => said_in_view(v)
     } }
     _ => said_in_view(v)

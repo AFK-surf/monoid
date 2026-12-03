@@ -23,57 +23,57 @@ test "a way short of room: the first and the last whole, those between leaving f
   let t = way_tester(steps, w=600.0, h=700.0, went=went, menus=true)
   // (room for all: each whole, no …)
   for s in steps {
-    { let __mbt_aa_15437 = t.lines_of(s); let __mbt_aa_15438 = [s]; let __mbt_aa_15439 : String = s; if !(__mbt_aa_15437 == __mbt_aa_15438) { panic("assert_eq failed at way_wbtest.mbt:12" + ": " + __mbt_aa_15439) } }
+    { let __mbt_aa_15547 = t.lines_of(s); let __mbt_aa_15548 = [s]; let __mbt_aa_15549 : String = s; if !(__mbt_aa_15547 == __mbt_aa_15548) { panic("assert_eq failed at way_wbtest.mbt:12" + ": " + __mbt_aa_15549) } }
   }
-  { let __mbt_aa_15440 = way_left(t, steps, -1); if !(__mbt_aa_15440) { panic("assertion failed at way_wbtest.mbt:14: expected true") } }
+  { let __mbt_aa_15550 = way_left(t, steps, -1); if !(__mbt_aa_15550) { panic("assertion failed at way_wbtest.mbt:14: expected true") } }
   t.resize(280.0, 700.0)
   t.draw()
   let shown = mbt_compat::arr_mapi(steps, fn(i, _) { !way_left(t, steps, i) })
-  { let __mbt_aa_15441 = shown[0] && shown[5]; let __mbt_aa_15442 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = shown; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf((__mbt_dbg_a_0[__mbt_dbg_i_0]).to_string())); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_15441) { panic("assertion failed at way_wbtest.mbt:18: " + __mbt_aa_15442) } }
-  { let __mbt_aa_15443 = t.lines_of("Home"); let __mbt_aa_15444 = ["Home"]; if !(__mbt_aa_15443 == __mbt_aa_15444) { panic("assert_eq failed at way_wbtest.mbt:19") } }
-  { let __mbt_aa_15445 = t.lines_of("Final notes"); let __mbt_aa_15446 = ["Final notes"]; if !(__mbt_aa_15445 == __mbt_aa_15446) { panic("assert_eq failed at way_wbtest.mbt:20") } }
+  { let __mbt_aa_15551 = shown[0] && shown[5]; let __mbt_aa_15552 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = shown; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf((__mbt_dbg_a_0[__mbt_dbg_i_0]).to_string())); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_15551) { panic("assertion failed at way_wbtest.mbt:18: " + __mbt_aa_15552) } }
+  { let __mbt_aa_15553 = t.lines_of("Home"); let __mbt_aa_15554 = ["Home"]; if !(__mbt_aa_15553 == __mbt_aa_15554) { panic("assert_eq failed at way_wbtest.mbt:19") } }
+  { let __mbt_aa_15555 = t.lines_of("Final notes"); let __mbt_aa_15556 = ["Final notes"]; if !(__mbt_aa_15555 == __mbt_aa_15556) { panic("assert_eq failed at way_wbtest.mbt:20") } }
   // (some left, the one after the first first: those still there the last ones between)
-  { let __mbt_aa_15447 = !shown[1]; let __mbt_aa_15448 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = shown; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf((__mbt_dbg_a_0[__mbt_dbg_i_0]).to_string())); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_15447) { panic("assertion failed at way_wbtest.mbt:22: " + __mbt_aa_15448) } }
+  { let __mbt_aa_15557 = !shown[1]; let __mbt_aa_15558 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = shown; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf((__mbt_dbg_a_0[__mbt_dbg_i_0]).to_string())); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_15557) { panic("assertion failed at way_wbtest.mbt:22: " + __mbt_aa_15558) } }
   for i in 1..<4 {
-    { let __mbt_aa_15449 = !shown[i] || shown[i + 1]; let __mbt_aa_15450 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = shown; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf((__mbt_dbg_a_0[__mbt_dbg_i_0]).to_string())); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_15449) { panic("assertion failed at way_wbtest.mbt:24: " + __mbt_aa_15450) } }
+    { let __mbt_aa_15559 = !shown[i] || shown[i + 1]; let __mbt_aa_15560 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = shown; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf((__mbt_dbg_a_0[__mbt_dbg_i_0]).to_string())); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_15559) { panic("assertion failed at way_wbtest.mbt:24: " + __mbt_aa_15560) } }
   }
   // in a line, in their order, all in the room (16 in either side)
   let (mx, _, mw, _) = mbt_compat::opt_unwrap(t.rect_of(sf::way_more))
   let (hx, _, hw, _) = mbt_compat::opt_unwrap(t.rect_of("Home"))
   let (lx, _, lw, _) = mbt_compat::opt_unwrap(t.rect_of("Final notes"))
-  { let __mbt_aa_15451 = hx >= 16.0 && hx + hw <= mx && mx + mw <= lx && lx + lw <= 264.5; let __mbt_aa_15452 : String = "\{mbt_compat::double_to_string(hx)} \{mbt_compat::double_to_string(mx)} \{mbt_compat::double_to_string(lx)} \{mbt_compat::double_to_string(lw)}"; if !(__mbt_aa_15451) { panic("assertion failed at way_wbtest.mbt:30: " + __mbt_aa_15452) } }
-  { let __mbt_aa_15453 = t.squeeze_faults(); if !(__mbt_aa_15453 == []) { panic("assert_eq failed at way_wbtest.mbt:31") } }
+  { let __mbt_aa_15561 = hx >= 16.0 && hx + hw <= mx && mx + mw <= lx && lx + lw <= 264.5; let __mbt_aa_15562 : String = "\{mbt_compat::double_to_string(hx)} \{mbt_compat::double_to_string(mx)} \{mbt_compat::double_to_string(lx)} \{mbt_compat::double_to_string(lw)}"; if !(__mbt_aa_15561) { panic("assertion failed at way_wbtest.mbt:30: " + __mbt_aa_15562) } }
+  { let __mbt_aa_15563 = t.squeeze_faults(); if !(__mbt_aa_15563 == []) { panic("assert_eq failed at way_wbtest.mbt:31") } }
   // the …: those that left, in their order; one picked, gone to
   t.tap_text(sf::way_more)
   t.run_for(sf::presented_rest() - t.time())
   let left = mbt_compat::arr_filter([1, 2, 3, 4], fn(i) { !shown[i] })
   let ys = mbt_compat::arr_map(left, fn(i) { mbt_compat::opt_unwrap(t.find_last(steps[i])).1 })
   for k in 1..<ys.length() {
-    { let __mbt_aa_15454 = ys[k - 1] < ys[k]; let __mbt_aa_15455 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = ys; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_15454) { panic("assertion failed at way_wbtest.mbt:38: " + __mbt_aa_15455) } }
+    { let __mbt_aa_15564 = ys[k - 1] < ys[k]; let __mbt_aa_15565 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = ys; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_15564) { panic("assertion failed at way_wbtest.mbt:38: " + __mbt_aa_15565) } }
   }
   let (px, py) = mbt_compat::opt_unwrap(t.find_last("Projects"))
   t.tap(px, py)
-  { let __mbt_aa_15456 = went; let __mbt_aa_15457 = [1]; if !(__mbt_aa_15456 == __mbt_aa_15457) { panic("assert_eq failed at way_wbtest.mbt:42") } }
+  { let __mbt_aa_15566 = went; let __mbt_aa_15567 = [1]; if !(__mbt_aa_15566 == __mbt_aa_15567) { panic("assert_eq failed at way_wbtest.mbt:42") } }
 }
 
 ///|
 test "a way with no room even for its first and last: all but the last left for the …, only the last's words cut short, nothing over another" {
   let steps = ["Home", "Projects", "Reports", "A folder with a rather long name"]
   let t = way_tester(steps, w=220.0, h=400.0)
-  { let __mbt_aa_15458 = way_left(t, steps, 0) && way_left(t, steps, 1) && way_left(t, steps, 2); if !(__mbt_aa_15458) { panic("assertion failed at way_wbtest.mbt:49: expected true") } }
-  { let __mbt_aa_15459 = !way_left(t, steps, -1); if !(__mbt_aa_15459) { panic("assertion failed at way_wbtest.mbt:50: expected true") } }
+  { let __mbt_aa_15568 = way_left(t, steps, 0) && way_left(t, steps, 1) && way_left(t, steps, 2); if !(__mbt_aa_15568) { panic("assertion failed at way_wbtest.mbt:49: expected true") } }
+  { let __mbt_aa_15569 = !way_left(t, steps, -1); if !(__mbt_aa_15569) { panic("assertion failed at way_wbtest.mbt:50: expected true") } }
   let last = t.lines_of("A folder")
-  { let __mbt_aa_15460 = last.length(); let __mbt_aa_15461 = 1; if !(__mbt_aa_15460 == __mbt_aa_15461) { panic("assert_eq failed at way_wbtest.mbt:52") } }
-  { let __mbt_aa_15462 = last[0].ends_with("…"); let __mbt_aa_15463 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = last; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_15462) { panic("assertion failed at way_wbtest.mbt:53: " + __mbt_aa_15463) } }
+  { let __mbt_aa_15570 = last.length(); let __mbt_aa_15571 = 1; if !(__mbt_aa_15570 == __mbt_aa_15571) { panic("assert_eq failed at way_wbtest.mbt:52") } }
+  { let __mbt_aa_15572 = last[0].ends_with("…"); let __mbt_aa_15573 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = last; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_15572) { panic("assertion failed at way_wbtest.mbt:53: " + __mbt_aa_15573) } }
   let (mx, _, mw, _) = mbt_compat::opt_unwrap(t.rect_of(sf::way_more))
   let (lx, _, lw, _) = mbt_compat::opt_unwrap(t.rect_of("A folder"))
-  { let __mbt_aa_15464 = mx + mw <= lx && lx + lw <= 184.5; let __mbt_aa_15465 : String = "\{mbt_compat::double_to_string(mx)} \{mbt_compat::double_to_string(lx)} \{mbt_compat::double_to_string(lw)}"; if !(__mbt_aa_15464) { panic("assertion failed at way_wbtest.mbt:56: " + __mbt_aa_15465) } }
-  { let __mbt_aa_15466 = t.squeeze_faults(); if !(__mbt_aa_15466 == []) { panic("assert_eq failed at way_wbtest.mbt:57") } }
+  { let __mbt_aa_15574 = mx + mw <= lx && lx + lw <= 184.5; let __mbt_aa_15575 : String = "\{mbt_compat::double_to_string(mx)} \{mbt_compat::double_to_string(lx)} \{mbt_compat::double_to_string(lw)}"; if !(__mbt_aa_15574) { panic("assertion failed at way_wbtest.mbt:56: " + __mbt_aa_15575) } }
+  { let __mbt_aa_15576 = t.squeeze_faults(); if !(__mbt_aa_15576 == []) { panic("assert_eq failed at way_wbtest.mbt:57") } }
   // given the room: the first back, whole, before those between
   t.resize(600.0, 400.0)
   t.draw()
-  { let __mbt_aa_15467 = !way_left(t, steps, 0) && way_left(t, steps, -1); if !(__mbt_aa_15467) { panic("assertion failed at way_wbtest.mbt:61: expected true") } }
-  { let __mbt_aa_15468 = t.lines_of("A folder with a rather long name"); let __mbt_aa_15469 = ["A folder with a rather long name"]; if !(__mbt_aa_15468 == __mbt_aa_15469) { panic("assert_eq failed at way_wbtest.mbt:62") } }
+  { let __mbt_aa_15577 = !way_left(t, steps, 0) && way_left(t, steps, -1); if !(__mbt_aa_15577) { panic("assertion failed at way_wbtest.mbt:61: expected true") } }
+  { let __mbt_aa_15578 = t.lines_of("A folder with a rather long name"); let __mbt_aa_15579 = ["A folder with a rather long name"]; if !(__mbt_aa_15578 == __mbt_aa_15579) { panic("assert_eq failed at way_wbtest.mbt:62") } }
 }
 
 ///|
@@ -81,7 +81,7 @@ test "a way of ancestors can open its last visible step when the current place i
   let went : Array[Int] = []
   let t = way_tester(["Home", "Projects"], w=600.0, h=400.0, went=went, last_link=true)
   t.tap_text("Projects")
-  { let __mbt_aa_15470 = went; let __mbt_aa_15471 = [1]; if !(__mbt_aa_15470 == __mbt_aa_15471) { panic("assert_eq failed at way_wbtest.mbt:70") } }
+  { let __mbt_aa_15580 = went; let __mbt_aa_15581 = [1]; if !(__mbt_aa_15580 == __mbt_aa_15581) { panic("assert_eq failed at way_wbtest.mbt:70") } }
 }
 
 ///|

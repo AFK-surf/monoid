@@ -51,11 +51,11 @@ pub fn web_peek_node(row : view::View, src : sfbase::Source, station : String, h
   let unified = sf::transient_layer_of(row)
   let fallback : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
   let tips = sf::TipLayer::new(fn() {
-    { let __mbt_scrut_7319 = ((unified.layer)()); match __mbt_scrut_7319 {
-      Option::Some(_) => { let l = __mbt_scrut_7319; l }
+    { let __mbt_scrut_7429 = ((unified.layer)()); match __mbt_scrut_7429 {
+      Option::Some(_) => { let l = __mbt_scrut_7429; l }
       Option::None =>
-      { let __mbt_scrut_7320 = (fallback.v); match __mbt_scrut_7320 {
-        Option::Some(_) => { let l = __mbt_scrut_7320; l }
+      { let __mbt_scrut_7430 = (fallback.v); match __mbt_scrut_7430 {
+        Option::Some(_) => { let l = __mbt_scrut_7430; l }
         Option::None => {
           let l = peek_layer(row).box(fn(h) { h.over(.Is(true), loc="src/sfpages/peeks_node.mbt:47:49-47:65@stillfail").over_all(.Is(true)) |> ignore }, loc="src/sfpages/peeks_node.mbt:47:21-47:97@stillfail").lives_with(row)
           fallback.v = Some(l)

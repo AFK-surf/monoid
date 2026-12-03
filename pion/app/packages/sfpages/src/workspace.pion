@@ -97,7 +97,7 @@ struct WorkspaceDrag {
 ///|
 fn WorkspaceDrag::row_at(self : WorkspaceDrag, x : Double, y : Double) -> Option[String] {
   { let __mbt_mit_81 = mbt_compat::ordered_map_iter_lazy(self.rows); while true { match (__mbt_mit_81.next)() { Some((id, row)) => {
-    match row.0.seen_place() { Option::Some(__mbt_sp_15472) => match __mbt_sp_15472.seen { Some((left, top, w, h)) => if (x >= left) { if (x < left + w) { if (y >= top) { if (y < top + h) { {
+    match row.0.seen_place() { Option::Some(__mbt_sp_15582) => match __mbt_sp_15582.seen { Some((left, top, w, h)) => if (x >= left) { if (x < left + w) { if (y >= top) { if (y < top + h) { {
       return Some(id)
     } } else { () } } else { () } } else { () } } else { () }, _ => () }, _ => () }
   }, None => break } } }

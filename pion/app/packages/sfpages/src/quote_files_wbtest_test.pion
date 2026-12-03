@@ -20,9 +20,9 @@ test "a message's quote naming one of its files: that file in the quote's card, 
   }
   let files = [a("shot.png"), a("notes.txt")]
   let quotes : Array[sfbase::Quote] = [sfbase::Quote::{ author: "你", text: "shot.png", comment: "", ts: "1", role: "person", file: "shot.png" }, sfbase::Quote::{ author: "Ana", text: "一段话", comment: "", ts: "2", role: "person", file: "" }]
-  { let __mbt_aa_8257 = mbt_compat::arr_map(beside_quotes(quotes, files), fn(x) { x.name }); let __mbt_aa_8258 = ["notes.txt"]; if !(__mbt_aa_8257 == __mbt_aa_8258) { panic("assert_eq failed at quote_files_wbtest.mbt:13") } }
-  { let __mbt_aa_8259 = mbt_compat::opt_map(quote_file(quotes[0], files), fn(x) { x.name }); if !(__mbt_aa_8259 == Some("shot.png")) { panic("assert_eq failed at quote_files_wbtest.mbt:14") } }
-  { let __mbt_aa_8260 = quote_file(quotes[1], files) is Option::None; if !(__mbt_aa_8260) { panic("assertion failed at quote_files_wbtest.mbt:15: expected true") } }
+  { let __mbt_aa_8367 = mbt_compat::arr_map(beside_quotes(quotes, files), fn(x) { x.name }); let __mbt_aa_8368 = ["notes.txt"]; if !(__mbt_aa_8367 == __mbt_aa_8368) { panic("assert_eq failed at quote_files_wbtest.mbt:13") } }
+  { let __mbt_aa_8369 = mbt_compat::opt_map(quote_file(quotes[0], files), fn(x) { x.name }); if !(__mbt_aa_8369 == Some("shot.png")) { panic("assert_eq failed at quote_files_wbtest.mbt:14") } }
+  { let __mbt_aa_8370 = quote_file(quotes[1], files) is Option::None; if !(__mbt_aa_8370) { panic("assertion failed at quote_files_wbtest.mbt:15: expected true") } }
   // none naming a file: all of them
-  { let __mbt_aa_8261 = beside_quotes([quotes[1]], files).length(); let __mbt_aa_8262 = 2; if !(__mbt_aa_8261 == __mbt_aa_8262) { panic("assert_eq failed at quote_files_wbtest.mbt:17") } }
+  { let __mbt_aa_8371 = beside_quotes([quotes[1]], files).length(); let __mbt_aa_8372 = 2; if !(__mbt_aa_8371 == __mbt_aa_8372) { panic("assert_eq failed at quote_files_wbtest.mbt:17") } }
 }

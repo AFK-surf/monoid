@@ -28,36 +28,36 @@ test "a layered screen's frames and sound go to the host by their route once a f
   let call = r.sess().call
   // as the core says them (no number): nothing routed
   r.say(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("frame", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("key", mbt_compat::MbtJson::False), ("ts", mbt_compat::MbtJson::Number(Double::from_bits(0x408F480000000000UL.reinterpret_as_int64()), Option::None))])))])), bytes="\x00\x00\x00\x01\x41".to_bytes())
-  { let __mbt_aa_10038 = routes_told(r, st); if !(__mbt_aa_10038 == []) { panic("assert_eq failed at screen_route_wbtest.mbt:18") } }
+  { let __mbt_aa_10148 = routes_told(r, st); if !(__mbt_aa_10148 == []) { panic("assert_eq failed at screen_route_wbtest.mbt:18") } }
   // as the engine's shell says them: its frames from the next on, its picture on its layer
   r.say(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("frame", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("key", mbt_compat::MbtJson::False), ("ts", mbt_compat::MbtJson::Number(Double::from_bits(0x408F500000000000UL.reinterpret_as_int64()), Option::None)), ("n", mbt_compat::MbtJson::Number(Double::from_bits(0x4044800000000000UL.reinterpret_as_int64()), Option::None))])))])), bytes="\x00\x00\x00\x01\x41".to_bytes())
-  { let __mbt_aa_10039 = routes_told(r, st); let __mbt_aa_10040 = ["route \{call} after=41 video=true audio=false"]; if !(__mbt_aa_10039 == __mbt_aa_10040) { panic("assert_eq failed at screen_route_wbtest.mbt:21") } }
+  { let __mbt_aa_10149 = routes_told(r, st); let __mbt_aa_10150 = ["route \{call} after=41 video=true audio=false"]; if !(__mbt_aa_10149 == __mbt_aa_10150) { panic("assert_eq failed at screen_route_wbtest.mbt:21") } }
   // its sound too, once it plays
   r.say(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("audioConfig", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("codec", mbt_compat::MbtJson::String("pcm_s16le")), ("sampleRate", mbt_compat::MbtJson::Number(Double::from_bits(0x40E7700000000000UL.reinterpret_as_int64()), Option::None)), ("channels", mbt_compat::MbtJson::Number(Double::from_bits(0x4000000000000000UL.reinterpret_as_int64()), Option::None))])))])))
   r.say(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("audio", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("ts", mbt_compat::MbtJson::Number(Double::from_bits(0x408F580000000000UL.reinterpret_as_int64()), Option::None)), ("n", mbt_compat::MbtJson::Number(Double::from_bits(0x4045800000000000UL.reinterpret_as_int64()), Option::None))])))])), bytes=mbt_compat::bytes_make(3840, 0.to_byte()))
-  { let __mbt_aa_10041 = mbt_compat::arr_last(routes_told(r, st)); let __mbt_aa_10042 = Some("route \{call} after=43 video=true audio=true"); if !(__mbt_aa_10041 == __mbt_aa_10042) { panic("assert_eq failed at screen_route_wbtest.mbt:25") } }
+  { let __mbt_aa_10151 = mbt_compat::arr_last(routes_told(r, st)); let __mbt_aa_10152 = Some("route \{call} after=43 video=true audio=true"); if !(__mbt_aa_10151 == __mbt_aa_10152) { panic("assert_eq failed at screen_route_wbtest.mbt:25") } }
   // what the host took: counted for 控制中心, shown from
-  { let __mbt_aa_10043 = r.t.view_said("{\"stream\":{\"id\":\{st.id()},\"e\":\"D 1100 5 50000\"}}"); if !(__mbt_aa_10043) { panic("assertion failed at screen_route_wbtest.mbt:27: expected true") } }
+  { let __mbt_aa_10153 = r.t.view_said("{\"stream\":{\"id\":\{st.id()},\"e\":\"D 1100 5 50000\"}}"); if !(__mbt_aa_10153) { panic("assertion failed at screen_route_wbtest.mbt:27: expected true") } }
   r.t.draw()
-  { let __mbt_aa_10044 = st.shown_at(); if !(__mbt_aa_10044 == Some(1100.0)) { panic("assert_eq failed at screen_route_wbtest.mbt:29") } }
+  { let __mbt_aa_10154 = st.shown_at(); if !(__mbt_aa_10154 == Some(1100.0)) { panic("assert_eq failed at screen_route_wbtest.mbt:29") } }
   let (frames, bytes) = r.sess().came()
-  { let __mbt_aa_10045 = (frames - r.sess().frames, bytes - r.sess().bytes); let __mbt_aa_10046 = (5, 50000); if !(__mbt_aa_10045 == __mbt_aa_10046) { panic("assert_eq failed at screen_route_wbtest.mbt:31") } }
+  { let __mbt_aa_10155 = (frames - r.sess().frames, bytes - r.sess().bytes); let __mbt_aa_10156 = (5, 50000); if !(__mbt_aa_10155 == __mbt_aa_10156) { panic("assert_eq failed at screen_route_wbtest.mbt:31") } }
   // muted: its sound no longer
   r.sess().toggle_audio()
   r.say(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("frame", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("key", mbt_compat::MbtJson::False), ("ts", mbt_compat::MbtJson::Number(Double::from_bits(0x4091340000000000UL.reinterpret_as_int64()), Option::None)), ("n", mbt_compat::MbtJson::Number(Double::from_bits(0x404E000000000000UL.reinterpret_as_int64()), Option::None))])))])), bytes="\x00\x00\x00\x01\x41".to_bytes())
-  { let __mbt_aa_10047 = mbt_compat::arr_last(routes_told(r, st)); let __mbt_aa_10048 = Some("route \{call} after=60 video=true audio=false"); if !(__mbt_aa_10047 == __mbt_aa_10048) { panic("assert_eq failed at screen_route_wbtest.mbt:35") } }
+  { let __mbt_aa_10157 = mbt_compat::arr_last(routes_told(r, st)); let __mbt_aa_10158 = Some("route \{call} after=60 video=true audio=false"); if !(__mbt_aa_10157 == __mbt_aa_10158) { panic("assert_eq failed at screen_route_wbtest.mbt:35") } }
   // zoomed: a part's frames come, drawn over the whole by the app's say: the whole's frames its own
   r.say(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("config", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("codec", mbt_compat::MbtJson::String("h264")), ("width", mbt_compat::MbtJson::Number(Double::from_bits(0x4084000000000000UL.reinterpret_as_int64()), Option::None)), ("height", mbt_compat::MbtJson::Number(Double::from_bits(0x4076800000000000UL.reinterpret_as_int64()), Option::None)), ("region", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("x", mbt_compat::MbtJson::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None)), ("y", mbt_compat::MbtJson::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None)), ("w", mbt_compat::MbtJson::Number(Double::from_bits(0x3FE0000000000000UL.reinterpret_as_int64()), Option::None)), ("h", mbt_compat::MbtJson::Number(Double::from_bits(0x3FE0000000000000UL.reinterpret_as_int64()), Option::None))])))])))])), bytes="avcc".to_bytes())
   r.say(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("frame", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("key", mbt_compat::MbtJson::True), ("ts", mbt_compat::MbtJson::Number(Double::from_bits(0x4092C00000000000UL.reinterpret_as_int64()), Option::None)), ("n", mbt_compat::MbtJson::Number(Double::from_bits(0x404F000000000000UL.reinterpret_as_int64()), Option::None))])))])), bytes="\x00\x00\x00\x01\x65".to_bytes())
-  { let __mbt_aa_10049 = mbt_compat::arr_last(routes_told(r, st)); if !(__mbt_aa_10049 == Some("route 0 after=62 video=false audio=false")) { panic("assert_eq failed at screen_route_wbtest.mbt:39") } }
+  { let __mbt_aa_10159 = mbt_compat::arr_last(routes_told(r, st)); if !(__mbt_aa_10159 == Some("route 0 after=62 video=false audio=false")) { panic("assert_eq failed at screen_route_wbtest.mbt:39") } }
   // the part's: not before one of it shows, then by the route to it
   let part = mbt_compat::opt_unwrap(r.sess().part)
-  { let __mbt_aa_10050 = routes_told(r, part); if !(__mbt_aa_10050 == []) { panic("assert_eq failed at screen_route_wbtest.mbt:42") } }
+  { let __mbt_aa_10160 = routes_told(r, part); if !(__mbt_aa_10160 == []) { panic("assert_eq failed at screen_route_wbtest.mbt:42") } }
   r.t.stream_shows(part.id(), 1200.0, 640, 360)
   r.t.draw()
   r.say(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("frame", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("key", mbt_compat::MbtJson::False), ("ts", mbt_compat::MbtJson::Number(Double::from_bits(0x4092C40000000000UL.reinterpret_as_int64()), Option::None)), ("n", mbt_compat::MbtJson::Number(Double::from_bits(0x404F800000000000UL.reinterpret_as_int64()), Option::None))])))])), bytes="\x00\x00\x00\x01\x41".to_bytes())
   let told = routes_told(r, part)
-  { let __mbt_aa_10051 = told; let __mbt_aa_10052 = ["route \{call} after=63 video=true audio=false"]; if !(__mbt_aa_10051 == __mbt_aa_10052) { panic("assert_eq failed at screen_route_wbtest.mbt:47") } }
+  { let __mbt_aa_10161 = told; let __mbt_aa_10162 = ["route \{call} after=63 video=true audio=false"]; if !(__mbt_aa_10161 == __mbt_aa_10162) { panic("assert_eq failed at screen_route_wbtest.mbt:47") } }
   // (the frames handed here: their fate said)
   r.t.stream_drops(st.id(), 1101.0)
   r.t.stream_drops(part.id(), 1201.0)

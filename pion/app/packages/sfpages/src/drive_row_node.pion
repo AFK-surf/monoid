@@ -75,7 +75,7 @@ fn drive_row_menu(key : String, items : Array[Option[sf::MenuItem]], from : sf::
 
   let done = mbt_compat::arr_map(items, fn(x) {
     mbt_compat::opt_map(x, fn(m) {
-      { let __mbt_su_b_3721 : sf::MenuItem = m; sf::MenuItem::{ label: __mbt_su_b_3721.label, icon: __mbt_su_b_3721.icon, danger: __mbt_su_b_3721.danger, disabled: __mbt_su_b_3721.disabled, chosen: __mbt_su_b_3721.chosen, checkbox: __mbt_su_b_3721.checkbox, heading: __mbt_su_b_3721.heading, further: __mbt_su_b_3721.further, select: fn() {
+      { let __mbt_su_b_3831 : sf::MenuItem = m; sf::MenuItem::{ label: __mbt_su_b_3831.label, icon: __mbt_su_b_3831.icon, danger: __mbt_su_b_3831.danger, disabled: __mbt_su_b_3831.disabled, chosen: __mbt_su_b_3831.chosen, checkbox: __mbt_su_b_3831.checkbox, heading: __mbt_su_b_3831.heading, further: __mbt_su_b_3831.further, select: fn() {
         row_menu_up.set("")
         (m.select)()
       } } }

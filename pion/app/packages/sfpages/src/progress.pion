@@ -25,7 +25,7 @@ pub fn progress_node(v : view::View, core : settings::Core, here : () -> setting
   let params_of = fn(ws : String) -> mbt_compat::OrderedMap[String, mbt_compat::MbtJson] { ({ let __mbt_pairs_17_58 : Array[(String, mbt_compat::MbtJson)] = [("scope", settings::str(ws))]; mbt_compat::ordered_map_from_array(__mbt_pairs_17_58) }) }
   let read_minutes = fn(v : Option[mbt_compat::MbtJson]) -> Double {
     match settings::number(v, "progressMinutes") {
-      __mbt_fp_7845 if (__mbt_fp_7845 == 0.0) => 10.0
+      __mbt_fp_7955 if (__mbt_fp_7955 == 0.0) => 10.0
       n => n
     }
   }

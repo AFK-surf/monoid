@@ -53,10 +53,10 @@ fn debug_logs_node(v : view::View, s : ScreenSess, u : ScreenUi) -> Unit {
 fn debug_lines_node(t : view::View, s : ScreenSess, d : DebugLogs, copy? : Bool) -> Unit {
   let copy = match copy { Some(__mbt_v) => __mbt_v, None => true }
 
-  let __mbt_cap_31_d = d; let __mbt_cap_31_s = s; let __mbt_cap_31_t = t; let ask = fn() -> Unit { __mbt_local_debug_lines_node_ask_31(__mbt_cap_31_d, __mbt_cap_31_s, __mbt_cap_31_t) }
+  let __mbt_cap_32_d = d; let __mbt_cap_32_s = s; let __mbt_cap_32_t = t; let ask = fn() -> Unit { __mbt_local_debug_lines_node_ask_32(__mbt_cap_32_d, __mbt_cap_32_s, __mbt_cap_32_t) }
 
   if d.asks == 0 {
-    __mbt_local_debug_lines_node_ask_31(__mbt_cap_31_d, __mbt_cap_31_s, __mbt_cap_31_t)
+    __mbt_local_debug_lines_node_ask_32(__mbt_cap_32_d, __mbt_cap_32_s, __mbt_cap_32_t)
   } else {
     t.at_moment_active(t.logic_at() + debug_logs_ms, ask, later=true, while_covered=true, loc="src/sfpages/screen_debug_node.mbt:48:5-48:90@stillfail") |> ignore
   }
@@ -274,12 +274,12 @@ fn debug_app_node(t : view::View, s : ScreenSess, u : ScreenUi, beside~ : Bool) 
     sf::panel_row_opens_node(g, fn() { sf::t("web-pages.screen.debug.uninstall") }, fn(from) { debug_apps_open(s, u, from, uninstall=true) }, icon=fn() { "trash" }, loc="src/sfpages/screen_debug_node.mbt:276:5-276:165@stillfail")
   }, loc="src/sfpages/screen_debug_node.mbt:275:3-277:5@stillfail")
 }
-fn __mbt_local_debug_lines_node_ask_31(__mbt_cap_31_d : DebugLogs, __mbt_cap_31_s : ScreenSess, __mbt_cap_31_t : view::View) -> Unit {
-  let __mbt_self_31_ask = fn() -> Unit { __mbt_local_debug_lines_node_ask_31(__mbt_cap_31_d, __mbt_cap_31_s, __mbt_cap_31_t) };
+fn __mbt_local_debug_lines_node_ask_32(__mbt_cap_32_d : DebugLogs, __mbt_cap_32_s : ScreenSess, __mbt_cap_32_t : view::View) -> Unit {
+  let __mbt_self_32_ask = fn() -> Unit { __mbt_local_debug_lines_node_ask_32(__mbt_cap_32_d, __mbt_cap_32_s, __mbt_cap_32_t) };
   // (asked already, by the pane beside the device: looked at again then)
-  if __mbt_cap_31_d.asking {
-    __mbt_cap_31_t.at_moment_active(__mbt_cap_31_t.logic_at() + debug_logs_ms, __mbt_self_31_ask, later=true, while_covered=true, loc="src/sfpages/screen_debug_node.mbt:39:7-39:92@stillfail") |> ignore
+  if __mbt_cap_32_d.asking {
+    __mbt_cap_32_t.at_moment_active(__mbt_cap_32_t.logic_at() + debug_logs_ms, __mbt_self_32_ask, later=true, while_covered=true, loc="src/sfpages/screen_debug_node.mbt:39:7-39:92@stillfail") |> ignore
     return
   }
-  debug_logs_ask(__mbt_cap_31_s, __mbt_cap_31_d, fn() { __mbt_cap_31_t.at_moment_active(__mbt_cap_31_t.logic_at() + debug_logs_ms, __mbt_self_31_ask, later=true, while_covered=true, loc="src/sfpages/screen_debug_node.mbt:42:33-42:118@stillfail") |> ignore })
+  debug_logs_ask(__mbt_cap_32_s, __mbt_cap_32_d, fn() { __mbt_cap_32_t.at_moment_active(__mbt_cap_32_t.logic_at() + debug_logs_ms, __mbt_self_32_ask, later=true, while_covered=true, loc="src/sfpages/screen_debug_node.mbt:42:33-42:118@stillfail") |> ignore })
 }

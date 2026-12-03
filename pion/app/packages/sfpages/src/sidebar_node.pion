@@ -1327,7 +1327,7 @@ fn search_tucked(view : Option[sfbase::ChatsView]) -> Bool {
     return false
   }
   match view {
-    Option::Some(__mbt_sp_12326) if (match __mbt_sp_12326.note { Option::Some(__mbt_sp_12327) => __mbt_sp_12327.empty == true, _ => false }) => match __mbt_sp_12326.note { Option::Some(__mbt_sp_12327) => false, _ => panic("unreachable") }
+    Option::Some(__mbt_sp_12436) if (match __mbt_sp_12436.note { Option::Some(__mbt_sp_12437) => __mbt_sp_12437.empty == true, _ => false }) => match __mbt_sp_12436.note { Option::Some(__mbt_sp_12437) => false, _ => panic("unreachable") }
     Option::None => false
     Some(_) => true
     _ => panic("unreachable")
@@ -1915,7 +1915,7 @@ fn RowsMotion::lines(self : RowsMotion, lines : Array[String]) -> Array[String] 
   let order = self.undo_lines.to_array()
   mbt_compat::arr_sort_by(order, fn(a, b) { mbt_compat::str_compare(a.0, b.0) })
   for g in order {
-    let (k, __mbt_tup_12328) = g; let (_, after) = __mbt_tup_12328
+    let (k, __mbt_tup_12438) = g; let (_, after) = __mbt_tup_12438
     let mut at = 0
     if after != "" {
       for i, kk in out {

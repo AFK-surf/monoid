@@ -82,9 +82,9 @@ fn agent_work_node(v : view::View, src : sfbase::Source, params : mbt_compat::Or
   // (closed as a card that had either comes to have neither: said once, as it does)
   let had = mbt_compat::ref_new(false)
   v.reacts(fn() {
-    { let __mbt_scrut_2202 = (now()); match __mbt_scrut_2202 {
+    { let __mbt_scrut_2312 = (now()); match __mbt_scrut_2312 {
       Option::None => 0
-      Option::Some(_) if ({ let c = __mbt_scrut_2202; work_has(c) }) => { let c = __mbt_scrut_2202; 1 }
+      Option::Some(_) if ({ let c = __mbt_scrut_2312; work_has(c) }) => { let c = __mbt_scrut_2312; 1 }
       Some(_) => 2
     } }
   }, fn(says) {

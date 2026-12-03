@@ -98,7 +98,7 @@ fn files_place_lines(src : sfbase::Source, ws : String) -> Array[PlaceLine] {
   if favs.is_empty() {
     rows.push(.PFavoriteHint)
   }
-  for i, __mbt_for_3743 in visible { let (f, s) = __mbt_for_3743;
+  for i, __mbt_for_3853 in visible { let (f, s) = __mbt_for_3853;
     rows.push(.PFavorite(f, s, i + 1 < visible.length()))
   }
   // (while they are read, the stations to come in their bones where they will be)

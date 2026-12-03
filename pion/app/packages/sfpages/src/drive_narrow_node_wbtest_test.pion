@@ -52,10 +52,10 @@ test "narrow_retry_node: what could not be read and 重试 drawn; 重试 pressed
     let tried : Array[String] = []
     let t = narrow_node_tester(platform, fn(v) { narrow_retry_node(v, fn() { words }, fn() { tried.push("new") }) })
     let retry_label = sf::t("web-pages.drive.retry")
-    { let __mbt_aa_3685 = t.find("无法读取这个文件夹") is Some(_); let __mbt_aa_3686 : String = "\{platform}: problem words"; if !(__mbt_aa_3685) { panic("assertion failed at drive_narrow_node_wbtest.mbt:40: " + __mbt_aa_3686) } }
-    { let __mbt_aa_3687 = t.find(retry_label) is Some(_); let __mbt_aa_3688 : String = "\{platform}: retry label"; if !(__mbt_aa_3687) { panic("assertion failed at drive_narrow_node_wbtest.mbt:41: " + __mbt_aa_3688) } }
+    { let __mbt_aa_3795 = t.find("无法读取这个文件夹") is Some(_); let __mbt_aa_3796 : String = "\{platform}: problem words"; if !(__mbt_aa_3795) { panic("assertion failed at drive_narrow_node_wbtest.mbt:40: " + __mbt_aa_3796) } }
+    { let __mbt_aa_3797 = t.find(retry_label) is Some(_); let __mbt_aa_3798 : String = "\{platform}: retry label"; if !(__mbt_aa_3797) { panic("assertion failed at drive_narrow_node_wbtest.mbt:41: " + __mbt_aa_3798) } }
     narrow_press(t, retry_label)
-    { let __mbt_aa_3689 = tried; let __mbt_aa_3690 = ["new"]; let __mbt_aa_3691 : String = "\{platform}"; if !(__mbt_aa_3689 == __mbt_aa_3690) { panic("assert_eq failed at drive_narrow_node_wbtest.mbt:43" + ": " + __mbt_aa_3691) } }
+    { let __mbt_aa_3799 = tried; let __mbt_aa_3800 = ["new"]; let __mbt_aa_3801 : String = "\{platform}"; if !(__mbt_aa_3799 == __mbt_aa_3800) { panic("assert_eq failed at drive_narrow_node_wbtest.mbt:43" + ": " + __mbt_aa_3801) } }
   }
 }
 
@@ -69,13 +69,13 @@ test "narrow_empty_node: nothing here, with what can be done about it and withou
       let t = narrow_node_tester(platform, fn(v) {
         narrow_empty_node(v, words, if act { Some((fn() { "刷新" }, fn() { done.push("new") })) } else { Option::None })
       })
-      { let __mbt_aa_3692 = t.find(words()) is Some(_); let __mbt_aa_3693 : String = "\{platform} \{act}: empty words"; if !(__mbt_aa_3692) { panic("assertion failed at drive_narrow_node_wbtest.mbt:60: " + __mbt_aa_3693) } }
+      { let __mbt_aa_3802 = t.find(words()) is Some(_); let __mbt_aa_3803 : String = "\{platform} \{act}: empty words"; if !(__mbt_aa_3802) { panic("assertion failed at drive_narrow_node_wbtest.mbt:60: " + __mbt_aa_3803) } }
       if act {
-        { let __mbt_aa_3694 = t.find("刷新") is Some(_); let __mbt_aa_3695 : String = "\{platform}: action button"; if !(__mbt_aa_3694) { panic("assertion failed at drive_narrow_node_wbtest.mbt:62: " + __mbt_aa_3695) } }
+        { let __mbt_aa_3804 = t.find("刷新") is Some(_); let __mbt_aa_3805 : String = "\{platform}: action button"; if !(__mbt_aa_3804) { panic("assertion failed at drive_narrow_node_wbtest.mbt:62: " + __mbt_aa_3805) } }
         narrow_press(t, "刷新")
-        { let __mbt_aa_3696 = done; let __mbt_aa_3697 = ["new"]; let __mbt_aa_3698 : String = "\{platform}"; if !(__mbt_aa_3696 == __mbt_aa_3697) { panic("assert_eq failed at drive_narrow_node_wbtest.mbt:64" + ": " + __mbt_aa_3698) } }
+        { let __mbt_aa_3806 = done; let __mbt_aa_3807 = ["new"]; let __mbt_aa_3808 : String = "\{platform}"; if !(__mbt_aa_3806 == __mbt_aa_3807) { panic("assert_eq failed at drive_narrow_node_wbtest.mbt:64" + ": " + __mbt_aa_3808) } }
       } else {
-        { let __mbt_aa_3699 = t.find("刷新") is Option::None; let __mbt_aa_3700 : String = "\{platform}: no action button"; if !(__mbt_aa_3699) { panic("assertion failed at drive_narrow_node_wbtest.mbt:66: " + __mbt_aa_3700) } }
+        { let __mbt_aa_3809 = t.find("刷新") is Option::None; let __mbt_aa_3810 : String = "\{platform}: no action button"; if !(__mbt_aa_3809) { panic("assertion failed at drive_narrow_node_wbtest.mbt:66: " + __mbt_aa_3810) } }
       }
     }
   }

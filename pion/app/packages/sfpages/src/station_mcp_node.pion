@@ -151,7 +151,7 @@ fn mcp_parse_kv_lines(raw : String, sep : Char) -> mbt_compat::OrderedMap[String
     match mbt_compat::str_find(line, sep_s) {
       Some(idx) if idx > 0 => {
         let k = mbt_compat::str_trim(mbt_compat::utf16_slice(line, 0, idx), chars=" \t")
-        let v = mbt_compat::str_trim(({ let __mbt_sl_12398 = line; mbt_compat::utf16_slice(__mbt_sl_12398, idx + 1, mbt_compat::utf16_len(__mbt_sl_12398)) }), chars=" \t")
+        let v = mbt_compat::str_trim(({ let __mbt_sl_12508 = line; mbt_compat::utf16_slice(__mbt_sl_12508, idx + 1, mbt_compat::utf16_len(__mbt_sl_12508)) }), chars=" \t")
         if k != "" {
           out.set(k, settings::str(v))
         }

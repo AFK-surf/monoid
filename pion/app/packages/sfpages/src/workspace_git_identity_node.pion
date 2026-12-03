@@ -86,7 +86,7 @@ fn git_identity_valid_email(raw : String) -> Bool {
   } }
   match mbt_compat::str_find(s, "@") {
     Some(at) if at > 0 && at < mbt_compat::utf16_len(s) - 1 => {
-      let rest = ({ let __mbt_sl_15473 = s; mbt_compat::utf16_slice(__mbt_sl_15473, at + 1, mbt_compat::utf16_len(__mbt_sl_15473)) })
+      let rest = ({ let __mbt_sl_15583 = s; mbt_compat::utf16_slice(__mbt_sl_15583, at + 1, mbt_compat::utf16_len(__mbt_sl_15583)) })
       if rest.contains("@") {
         return false
       }

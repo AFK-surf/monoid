@@ -45,14 +45,14 @@ enum Asks {
 /// What post `m` asks under it (message_decision's cases).
 fn decision_asks(m : sfbase::Message) -> Asks {
   match m.card {
-    Option::Some(__mbt_sp_4855) if (__mbt_sp_4855.kind == "login") && (match __mbt_sp_4855.login { login => (login != ""), _ => false }) => match __mbt_sp_4855.login { login => .Login, _ => panic("unreachable") }
+    Option::Some(__mbt_sp_4965) if (__mbt_sp_4965.kind == "login") && (match __mbt_sp_4965.login { login => (login != ""), _ => false }) => match __mbt_sp_4965.login { login => .Login, _ => panic("unreachable") }
     Option::None if m.options is Option::None => if m.asked { .Alone } else { Asks::Nothing }
-    Option::Some(__mbt_sp_4856) if (match __mbt_sp_4856.ask { Some(_) => true, _ => false }) => Asks::Nothing
-    Option::Some(__mbt_sp_4857) if (match __mbt_sp_4857.phone { Some(_) => true, _ => false }) => Asks::Nothing
-    Option::Some(__mbt_sp_4858) if (match __mbt_sp_4858.signin { Some(_) => true, _ => false }) => Asks::Nothing
-    Option::Some(__mbt_sp_4859) if (match __mbt_sp_4859.rig { Some(_) => true, _ => false }) => Asks::Nothing
-    Option::Some(__mbt_sp_4860) if (match __mbt_sp_4860.password { Some(_) => true, _ => false }) => Asks::Nothing
-    Option::Some(__mbt_sp_4861) if __mbt_sp_4861.kind == "text" && __mbt_sp_4861.vault == "" => Asks::Text
+    Option::Some(__mbt_sp_4966) if (match __mbt_sp_4966.ask { Some(_) => true, _ => false }) => Asks::Nothing
+    Option::Some(__mbt_sp_4967) if (match __mbt_sp_4967.phone { Some(_) => true, _ => false }) => Asks::Nothing
+    Option::Some(__mbt_sp_4968) if (match __mbt_sp_4968.signin { Some(_) => true, _ => false }) => Asks::Nothing
+    Option::Some(__mbt_sp_4969) if (match __mbt_sp_4969.rig { Some(_) => true, _ => false }) => Asks::Nothing
+    Option::Some(__mbt_sp_4970) if (match __mbt_sp_4970.password { Some(_) => true, _ => false }) => Asks::Nothing
+    Option::Some(__mbt_sp_4971) if __mbt_sp_4971.kind == "text" && __mbt_sp_4971.vault == "" => Asks::Text
     _ => .Options
   }
 }
@@ -172,7 +172,7 @@ fn decision_rooms_node(v : view::View, src : sfbase::Source, here : MessageNodeH
   // (how it went, once settled)
   let outcome = fn() {
     match m().decision {
-      Option::Some(__mbt_sp_4862) if (match __mbt_sp_4862.text { Some(words) => true, _ => false }) => match __mbt_sp_4862.text { Some(words) => if settled() { Some(words) } else { None }, _ => panic("unreachable") }
+      Option::Some(__mbt_sp_4972) if (match __mbt_sp_4972.text { Some(words) => true, _ => false }) => match __mbt_sp_4972.text { Some(words) => if settled() { Some(words) } else { None }, _ => panic("unreachable") }
       _ => None
     }
   }
@@ -206,10 +206,10 @@ fn decision_rooms_node(v : view::View, src : sfbase::Source, here : MessageNodeH
           s.box(fn(b) {
             sf::style_node(b, fn() { decision_box }, loc="src/sfpages/message_decision_node.mbt:210:13-210:53@stillfail")
             // (who decides)
-            b.show(fn() { (match open_m().card { Option::Some(__mbt_sp_4863) if ((match __mbt_sp_4863.assignee_text { Some(_) => true, _ => false })) => true, _ => false }) }, fn(w) {
+            b.show(fn() { (match open_m().card { Option::Some(__mbt_sp_4973) if ((match __mbt_sp_4973.assignee_text { Some(_) => true, _ => false })) => true, _ => false }) }, fn(w) {
               sf::words_node(w, fn() {
                 match open_m().card {
-                  Option::Some(__mbt_sp_4864) if (match __mbt_sp_4864.assignee_text { Some(a) => true, _ => false }) => match __mbt_sp_4864.assignee_text { Some(a) => a, _ => panic("unreachable") }
+                  Option::Some(__mbt_sp_4974) if (match __mbt_sp_4974.assignee_text { Some(a) => true, _ => false }) => match __mbt_sp_4974.assignee_text { Some(a) => a, _ => panic("unreachable") }
                   _ => ""
                 }
               }, fn() { settled_line }, loc="src/sfpages/message_decision_node.mbt:213:15-222:16@stillfail")
@@ -356,7 +356,7 @@ fn decision_options_node(v : view::View, src : sfbase::Source, here : MessageNod
   let chosen = fn() -> Option[Int] {
     guard settled() else { return Option::None }
     match m().decision {
-      Option::Some(__mbt_sp_4865) if (match __mbt_sp_4865.chosen { Some(label) => true, _ => false }) => match __mbt_sp_4865.chosen { Some(label) => {
+      Option::Some(__mbt_sp_4975) if (match __mbt_sp_4975.chosen { Some(label) => true, _ => false }) => match __mbt_sp_4975.chosen { Some(label) => {
         let opts = list()
         let mut found : Option[Int] = Option::None
         for let mut i = 0; i < opts.length(); i = i + 1 {
@@ -453,7 +453,7 @@ fn decision_reply_card_node(v : view::View, src : sfbase::Source, here : Message
       |> ignore
       sf::textarea_node(b, field, rows=2, most=8, corner=sf::row_corner, placeholder_by=fn() {
         match m().card {
-          Option::Some(__mbt_sp_4866) => match __mbt_sp_4866.placeholder { placeholder => if mbt_compat::str_trim(placeholder, chars=" \n\t") != "" {
+          Option::Some(__mbt_sp_4976) => match __mbt_sp_4976.placeholder { placeholder => if mbt_compat::str_trim(placeholder, chars=" \n\t") != "" {
             placeholder
           } else {
             sf::t("web-main.decisions.replyPlaceholder")

@@ -115,9 +115,9 @@ test "what was said elsewhere, made once as nodes: each state, wide and narrow, 
       let at = "\{c.0} at \{mbt_compat::double_to_string(width)}"
       let t = head_new(c.1, width)
       t.run_for(ui::move_most_ms)
-      { let __mbt_aa_5167 = t.find("安装包签名已经核对完了") is Some(_); let __mbt_aa_5168 : String = at; if !(__mbt_aa_5167) { panic("assertion failed at message_head_node_wbtest.mbt:122: " + __mbt_aa_5168) } }
+      { let __mbt_aa_5277 = t.find("安装包签名已经核对完了") is Some(_); let __mbt_aa_5278 : String = at; if !(__mbt_aa_5277) { panic("assertion failed at message_head_node_wbtest.mbt:122: " + __mbt_aa_5278) } }
       let faults = t.audit()
-      { let __mbt_aa_5169 = faults.is_empty(); let __mbt_aa_5170 : String = at + ": " + faults.join(" | "); if !(__mbt_aa_5169) { panic("assertion failed at message_head_node_wbtest.mbt:124: " + __mbt_aa_5170) } }
+      { let __mbt_aa_5279 = faults.is_empty(); let __mbt_aa_5280 : String = at + ": " + faults.join(" | "); if !(__mbt_aa_5279) { panic("assertion failed at message_head_node_wbtest.mbt:124: " + __mbt_aa_5280) } }
     }
   }
   // its time pressed: when it was
@@ -126,14 +126,14 @@ test "what was said elsewhere, made once as nodes: each state, wide and narrow, 
   t.run_for(ui::move_most_ms)
   t.tap_text("3 分钟前")
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_5171 = t.find("2026-11-11 21:04") is Some(_); if !(__mbt_aa_5171) { panic("assertion failed at message_head_node_wbtest.mbt:133: expected true") } }
+  { let __mbt_aa_5281 = t.find("2026-11-11 21:04") is Some(_); if !(__mbt_aa_5281) { panic("assertion failed at message_head_node_wbtest.mbt:133: expected true") } }
   // the words at 1.3, narrow
   let t = head_new(head_said(), 390.0)
   t.set_font_scale(1.3)
   t.run_for(ui::move_most_ms)
   let faults = t.audit()
   sfbase::absolute_times.set(false)
-  { let __mbt_aa_5172 = faults.is_empty(); let __mbt_aa_5173 : String = faults.join(" | "); if !(__mbt_aa_5172) { panic("assertion failed at message_head_node_wbtest.mbt:140: " + __mbt_aa_5173) } }
+  { let __mbt_aa_5282 = faults.is_empty(); let __mbt_aa_5283 : String = faults.join(" | "); if !(__mbt_aa_5282) { panic("assertion failed at message_head_node_wbtest.mbt:140: " + __mbt_aa_5283) } }
 }
 
 ///|
@@ -146,25 +146,25 @@ test "its head: the picture out in the margin before the name, where it went and
   let (fx, fy, _, _) = mbt_compat::opt_unwrap(t.rect_of("发送失败"))
   let (tx, ty, _, _) = mbt_compat::opt_unwrap(t.rect_of("3 分钟前"))
   let (_, wy, _, _) = mbt_compat::opt_unwrap(t.rect_of("安装包签名已经核对完了"))
-  { let __mbt_aa_5174 = nx < rx && rx < px && px < fx && fx < tx; let __mbt_aa_5175 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = (nx, rx, px, fx, tx); mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.4))]) })}"; if !(__mbt_aa_5174) { panic("assertion failed at message_head_node_wbtest.mbt:153: " + __mbt_aa_5175) } }
-  { let __mbt_aa_5176 = (ry - ny).abs() < 4.0 && (py - ny).abs() < 4.0 && (ty - ny).abs() < 4.0 && (fy - ny).abs() < 4.0; if !(__mbt_aa_5176) { panic("assertion failed at message_head_node_wbtest.mbt:154: expected true") } }
-  { let __mbt_aa_5177 = wy > ny; if !(__mbt_aa_5177) { panic("assertion failed at message_head_node_wbtest.mbt:155: expected true") } }
+  { let __mbt_aa_5284 = nx < rx && rx < px && px < fx && fx < tx; let __mbt_aa_5285 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = (nx, rx, px, fx, tx); mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.4))]) })}"; if !(__mbt_aa_5284) { panic("assertion failed at message_head_node_wbtest.mbt:153: " + __mbt_aa_5285) } }
+  { let __mbt_aa_5286 = (ry - ny).abs() < 4.0 && (py - ny).abs() < 4.0 && (ty - ny).abs() < 4.0 && (fy - ny).abs() < 4.0; if !(__mbt_aa_5286) { panic("assertion failed at message_head_node_wbtest.mbt:154: expected true") } }
+  { let __mbt_aa_5287 = wy > ny; if !(__mbt_aa_5287) { panic("assertion failed at message_head_node_wbtest.mbt:155: expected true") } }
   // (its picture, the agent's ground, before the name in the margin)
   let ground = mbt_compat::arr_filter(t.drawn_rects(), fn(r) { r.2 == 18.0 && r.3 == 18.0 })
-  { let __mbt_aa_5178 = ground.length() == 1 && ground[0].0 + ground[0].2 <= nx; let __mbt_aa_5179 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = ground; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.3)), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_1.4).to_string())]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_5178) { panic("assertion failed at message_head_node_wbtest.mbt:158: " + __mbt_aa_5179) } }
+  { let __mbt_aa_5288 = ground.length() == 1 && ground[0].0 + ground[0].2 <= nx; let __mbt_aa_5289 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = ground; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.3)), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_1.4).to_string())]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_5288) { panic("assertion failed at message_head_node_wbtest.mbt:158: " + __mbt_aa_5289) } }
   let faults = t.audit()
-  { let __mbt_aa_5180 = faults.is_empty(); let __mbt_aa_5181 : String = faults.join(" | "); if !(__mbt_aa_5180) { panic("assertion failed at message_head_node_wbtest.mbt:160: " + __mbt_aa_5181) } }
+  { let __mbt_aa_5290 = faults.is_empty(); let __mbt_aa_5291 : String = faults.join(" | "); if !(__mbt_aa_5290) { panic("assertion failed at message_head_node_wbtest.mbt:160: " + __mbt_aa_5291) } }
   // inline: where it went under the name and time, over its words
   let t = head_new(head_said(), 390.0)
   t.run_for(ui::move_most_ms)
   let (nx, ny, _, _) = mbt_compat::opt_unwrap(t.rect_of("Claude"))
   let (_, ry, _, _) = mbt_compat::opt_unwrap(t.rect_of("发送到"))
   let (_, wy, _, _) = mbt_compat::opt_unwrap(t.rect_of("安装包签名已经核对完了"))
-  { let __mbt_aa_5182 = ny < ry && ry < wy; let __mbt_aa_5183 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = (ny, ry, wy); mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2))]) })}"; if !(__mbt_aa_5182) { panic("assertion failed at message_head_node_wbtest.mbt:167: " + __mbt_aa_5183) } }
+  { let __mbt_aa_5292 = ny < ry && ry < wy; let __mbt_aa_5293 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = (ny, ry, wy); mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2))]) })}"; if !(__mbt_aa_5292) { panic("assertion failed at message_head_node_wbtest.mbt:167: " + __mbt_aa_5293) } }
   let ground = mbt_compat::arr_filter(t.drawn_rects(), fn(r) { r.2 == 18.0 && r.3 == 18.0 })
-  { let __mbt_aa_5184 = ground.length() == 1 && ground[0].0 + ground[0].2 <= nx; let __mbt_aa_5185 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = ground; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.3)), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_1.4).to_string())]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_5184) { panic("assertion failed at message_head_node_wbtest.mbt:169: " + __mbt_aa_5185) } }
+  { let __mbt_aa_5294 = ground.length() == 1 && ground[0].0 + ground[0].2 <= nx; let __mbt_aa_5295 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = ground; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.3)), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_1.4).to_string())]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_5294) { panic("assertion failed at message_head_node_wbtest.mbt:169: " + __mbt_aa_5295) } }
   let faults = t.audit()
-  { let __mbt_aa_5186 = faults.is_empty(); let __mbt_aa_5187 : String = faults.join(" | "); if !(__mbt_aa_5186) { panic("assertion failed at message_head_node_wbtest.mbt:171: " + __mbt_aa_5187) } }
+  { let __mbt_aa_5296 = faults.is_empty(); let __mbt_aa_5297 : String = faults.join(" | "); if !(__mbt_aa_5296) { panic("assertion failed at message_head_node_wbtest.mbt:171: " + __mbt_aa_5297) } }
 }
 
 ///|
@@ -180,10 +180,10 @@ test "as the list's width turns it inline or back, the frame it turns in draws i
     t.resize(to_w, 240.0)
     let turned = head_drawn(t)
     let faults = t.audit()
-    { let __mbt_aa_5188 = faults.is_empty(); let __mbt_aa_5189 : String = "\{to}: " + faults.join(" | "); if !(__mbt_aa_5188) { panic("assertion failed at message_head_node_wbtest.mbt:187: " + __mbt_aa_5189) } }
+    { let __mbt_aa_5298 = faults.is_empty(); let __mbt_aa_5299 : String = "\{to}: " + faults.join(" | "); if !(__mbt_aa_5298) { panic("assertion failed at message_head_node_wbtest.mbt:187: " + __mbt_aa_5299) } }
     let made = head_new(e, to_w)
     made.run_for(ui::move_most_ms)
-    { let __mbt_aa_5190 = turned; let __mbt_aa_5191 = head_drawn(made); let __mbt_aa_5192 : String = "inline \{to}"; if !(__mbt_aa_5190 == __mbt_aa_5191) { panic("assert_eq failed at message_head_node_wbtest.mbt:190" + ": " + __mbt_aa_5192) } }
+    { let __mbt_aa_5300 = turned; let __mbt_aa_5301 = head_drawn(made); let __mbt_aa_5302 : String = "inline \{to}"; if !(__mbt_aa_5300 == __mbt_aa_5301) { panic("assert_eq failed at message_head_node_wbtest.mbt:190" + ": " + __mbt_aa_5302) } }
   }
 }
 
@@ -194,9 +194,9 @@ test "inline, the time and the place on the line under it each have a press's ro
     t.run_for(ui::move_most_ms)
     // (the time's room whole: nothing said of it)
     let faults = mbt_compat::arr_filter(t.audit(), fn(f) { f.contains("3 分钟前") })
-    { let __mbt_aa_5193 = faults.is_empty(); let __mbt_aa_5194 : String = "platform \{platform}: " + faults.join(" | "); if !(__mbt_aa_5193) { panic("assertion failed at message_head_node_wbtest.mbt:201: " + __mbt_aa_5194) } }
+    { let __mbt_aa_5303 = faults.is_empty(); let __mbt_aa_5304 : String = "platform \{platform}: " + faults.join(" | "); if !(__mbt_aa_5303) { panic("assertion failed at message_head_node_wbtest.mbt:201: " + __mbt_aa_5304) } }
     let faults = t.audit()
-    { let __mbt_aa_5195 = faults.is_empty(); let __mbt_aa_5196 : String = "platform \{platform}: " + faults.join(" | "); if !(__mbt_aa_5195) { panic("assertion failed at message_head_node_wbtest.mbt:203: " + __mbt_aa_5196) } }
+    { let __mbt_aa_5305 = faults.is_empty(); let __mbt_aa_5306 : String = "platform \{platform}: " + faults.join(" | "); if !(__mbt_aa_5305) { panic("assertion failed at message_head_node_wbtest.mbt:203: " + __mbt_aa_5306) } }
   }
 }
 
@@ -204,24 +204,24 @@ test "inline, the time and the place on the line under it each have a press's ro
 test "its time pressed says when it was, every time the other way, and again how long ago; under the pointer, its tip says the other" {
   let t = head_new(head_said(), 760.0)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_5197 = t.find("3 分钟前") is Some(_) && t.find("2026-11-11 21:04") is Option::None; if !(__mbt_aa_5197) { panic("assertion failed at message_head_node_wbtest.mbt:211: expected true") } }
+  { let __mbt_aa_5307 = t.find("3 分钟前") is Some(_) && t.find("2026-11-11 21:04") is Option::None; if !(__mbt_aa_5307) { panic("assertion failed at message_head_node_wbtest.mbt:211: expected true") } }
   let (x, y) = mbt_compat::opt_unwrap(t.find("3 分钟前"))
   t.move_to(x + 2.0, y + 2.0)
   t.run_for(sf::tip_delay_ms + ui::move_most_ms)
   // (its tip under it)
   let (_, ty) = mbt_compat::opt_unwrap(t.find("2026-11-11 21:04"))
-  { let __mbt_aa_5198 = ty > y; let __mbt_aa_5199 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = (y, ty); mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1))]) })}"; if !(__mbt_aa_5198) { panic("assertion failed at message_head_node_wbtest.mbt:217: " + __mbt_aa_5199) } }
+  { let __mbt_aa_5308 = ty > y; let __mbt_aa_5309 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = (y, ty); mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1))]) })}"; if !(__mbt_aa_5308) { panic("assertion failed at message_head_node_wbtest.mbt:217: " + __mbt_aa_5309) } }
   t.tap_text("3 分钟前")
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_5200 = sfbase::absolute_times.get(); if !(__mbt_aa_5200) { panic("assertion failed at message_head_node_wbtest.mbt:220: expected true") } }
-  { let __mbt_aa_5201 = t.find("3 分钟前") is Option::None || mbt_compat::opt_unwrap(t.rect_of("2026-11-11 21:04")).1 < y + 4.0; if !(__mbt_aa_5201) { panic("assertion failed at message_head_node_wbtest.mbt:221: expected true") } }
+  { let __mbt_aa_5310 = sfbase::absolute_times.get(); if !(__mbt_aa_5310) { panic("assertion failed at message_head_node_wbtest.mbt:220: expected true") } }
+  { let __mbt_aa_5311 = t.find("3 分钟前") is Option::None || mbt_compat::opt_unwrap(t.rect_of("2026-11-11 21:04")).1 < y + 4.0; if !(__mbt_aa_5311) { panic("assertion failed at message_head_node_wbtest.mbt:221: expected true") } }
   t.tap_text("2026-11-11 21:04")
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_5202 = !sfbase::absolute_times.get(); if !(__mbt_aa_5202) { panic("assertion failed at message_head_node_wbtest.mbt:224: expected true") } }
-  { let __mbt_aa_5203 = mbt_compat::opt_unwrap(t.rect_of("3 分钟前")).1 < y + 4.0; if !(__mbt_aa_5203) { panic("assertion failed at message_head_node_wbtest.mbt:225: expected true") } }
+  { let __mbt_aa_5312 = !sfbase::absolute_times.get(); if !(__mbt_aa_5312) { panic("assertion failed at message_head_node_wbtest.mbt:224: expected true") } }
+  { let __mbt_aa_5313 = mbt_compat::opt_unwrap(t.rect_of("3 分钟前")).1 < y + 4.0; if !(__mbt_aa_5313) { panic("assertion failed at message_head_node_wbtest.mbt:225: expected true") } }
   let faults = t.audit()
   sfbase::absolute_times.set(false)
-  { let __mbt_aa_5204 = faults.is_empty(); let __mbt_aa_5205 : String = faults.join(" | "); if !(__mbt_aa_5204) { panic("assertion failed at message_head_node_wbtest.mbt:228: " + __mbt_aa_5205) } }
+  { let __mbt_aa_5314 = faults.is_empty(); let __mbt_aa_5315 : String = faults.join(" | "); if !(__mbt_aa_5314) { panic("assertion failed at message_head_node_wbtest.mbt:228: " + __mbt_aa_5315) } }
 }
 
 ///|
@@ -246,15 +246,15 @@ test "the place pressed opens it where it has its link, its ground lit under the
     t.run_for(ui::move_most_ms)
     let (x, y) = mbt_compat::opt_unwrap(t.find("星火#发布"))
     let rest = head_ground_at(t, x + 2.0, y + 2.0)
-    { let __mbt_aa_5206 = rest != 0L; if !(__mbt_aa_5206) { panic("assertion failed at message_head_node_wbtest.mbt:253: expected true") } }
+    { let __mbt_aa_5316 = rest != 0L; if !(__mbt_aa_5316) { panic("assertion failed at message_head_node_wbtest.mbt:253: expected true") } }
     t.move_to(x + 2.0, y + 2.0)
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_5207 = head_ground_at(t, x + 2.0, y + 2.0) != rest; let __mbt_aa_5208 = url != ""; let __mbt_aa_5209 : String = url; if !(__mbt_aa_5207 == __mbt_aa_5208) { panic("assert_eq failed at message_head_node_wbtest.mbt:256" + ": " + __mbt_aa_5209) } }
+    { let __mbt_aa_5317 = head_ground_at(t, x + 2.0, y + 2.0) != rest; let __mbt_aa_5318 = url != ""; let __mbt_aa_5319 : String = url; if !(__mbt_aa_5317 == __mbt_aa_5318) { panic("assert_eq failed at message_head_node_wbtest.mbt:256" + ": " + __mbt_aa_5319) } }
     t.tap_text("星火#发布")
     t.draw()
-    { let __mbt_aa_5210 = t.opened(); let __mbt_aa_5211 = if url != "" { [url] } else { [] }; let __mbt_aa_5212 : String = url; if !(__mbt_aa_5210 == __mbt_aa_5211) { panic("assert_eq failed at message_head_node_wbtest.mbt:259" + ": " + __mbt_aa_5212) } }
+    { let __mbt_aa_5320 = t.opened(); let __mbt_aa_5321 = if url != "" { [url] } else { [] }; let __mbt_aa_5322 : String = url; if !(__mbt_aa_5320 == __mbt_aa_5321) { panic("assert_eq failed at message_head_node_wbtest.mbt:259" + ": " + __mbt_aa_5322) } }
     let faults = t.audit()
-    { let __mbt_aa_5213 = faults.is_empty(); let __mbt_aa_5214 : String = url + ": " + faults.join(" | "); if !(__mbt_aa_5213) { panic("assertion failed at message_head_node_wbtest.mbt:261: " + __mbt_aa_5214) } }
+    { let __mbt_aa_5323 = faults.is_empty(); let __mbt_aa_5324 : String = url + ": " + faults.join(" | "); if !(__mbt_aa_5323) { panic("assertion failed at message_head_node_wbtest.mbt:261: " + __mbt_aa_5324) } }
   }
 }
 
@@ -266,11 +266,11 @@ test "the row is found by its key: made in its row's room" {
   match made.v {
     Some(row) => {
 
-      { let __mbt_aa_5216 = (row.key)(); let __mbt_aa_5217 = "s:e9"; if !(__mbt_aa_5216 == __mbt_aa_5217) { panic("assert_eq failed at message_head_node_wbtest.mbt:271") } }
-      { let __mbt_aa_5218 = row.node.alive(); if !(__mbt_aa_5218) { panic("assertion failed at message_head_node_wbtest.mbt:272: expected true") } }
+      { let __mbt_aa_5326 = (row.key)(); let __mbt_aa_5327 = "s:e9"; if !(__mbt_aa_5326 == __mbt_aa_5327) { panic("assert_eq failed at message_head_node_wbtest.mbt:271") } }
+      { let __mbt_aa_5328 = row.node.alive(); if !(__mbt_aa_5328) { panic("assertion failed at message_head_node_wbtest.mbt:272: expected true") } }
       let faults = t.audit()
-      { let __mbt_aa_5219 = faults.is_empty(); let __mbt_aa_5220 : String = faults.join(" | "); if !(__mbt_aa_5219) { panic("assertion failed at message_head_node_wbtest.mbt:274: " + __mbt_aa_5220) } }
+      { let __mbt_aa_5329 = faults.is_empty(); let __mbt_aa_5330 : String = faults.join(" | "); if !(__mbt_aa_5329) { panic("assertion failed at message_head_node_wbtest.mbt:274: " + __mbt_aa_5330) } }
     }
-    _ => { { let __mbt_aa_5215 = "no row"; panic("abort: fail at message_head_node_wbtest.mbt:270: " + __mbt_aa_5215) } }
+    _ => { { let __mbt_aa_5325 = "no row"; panic("abort: fail at message_head_node_wbtest.mbt:270: " + __mbt_aa_5325) } }
   }
 }
