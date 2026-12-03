@@ -228,12 +228,12 @@ pub fn station_glyph_node(
     // (the counts, read again as what `g` reads changes, and what draws them woken only where they come out otherwise)
     let counts = @signals.computed(fn(_) { g() }, same=fn(a, b) { a == b })
     let g = fn() { counts.get() }
-    // (eye openness deduplicated via computed so the 2.29 s open phase never rebuilds or re-tessellates SVG shapes)
+    // (eye openness deduplicated via computed; wake_from skips 10 Hz resident wakes during the 2.29 s static open phase)
     let eye = @signals.computed(fn(_) {
       let counts = g()
       let blinking = if counts.asleep { 0 } else { counts.working }
       if blinking > 0 && !@ui.reduced_motion() {
-        glyph_eye((@motion.resident_cycle(v, glyph_blink_period) * glyph_blink_period / @ui.cycle_step_ms).floor() * @ui.cycle_step_ms)
+        glyph_eye((v.cycle_resident(glyph_blink_period, wake_from=2288.0) * glyph_blink_period / @ui.cycle_step_ms).floor() * @ui.cycle_step_ms)
       } else {
         1.0
       }
