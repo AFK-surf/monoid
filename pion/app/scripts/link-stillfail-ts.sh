@@ -79,6 +79,11 @@ case "$PLATFORM" in
     NM=nm
     ;;
   windows)
+    # (x86_64-pc-windows-msvc alone: pionc's only Windows target is amd64_win, so an ARM64 app has no UI library)
+    case "${MBUI_WIN_ARCH:-x64}" in
+      x64) ;;
+      *) echo "link-stillfail-ts.sh: windows links x64 alone (pionc has no ARM64 Windows target), not MBUI_WIN_ARCH=$MBUI_WIN_ARCH" >&2; exit 2 ;;
+    esac
     OS=windows
     export CC="${CC:-clang}" CXX="${CXX:-clang++}"
     CC_CMD="$CC"
