@@ -472,3 +472,49 @@ test "P1-3, P1-4, P1-5, P2-2: offerOff, Get persist-failure retry, 160-peer zero
     Ok(Some(_)) => debug_assert(false, "P1-5: synchronous failures must not enqueue into replies channel")
   }
 }
+
+test "P1-1: moved pin rejects brought log beaten by longer local person-chain fork before any disk write" {
+  let fs = FaultFs::new()
+  let st_id = lp_pub_hex(lp_seed(170))
+  let ws = "ws-p1-1-fork"
+  fs.files.set("/d/mesh/cloud.json", "{\"origin\":\"http://127.0.0.1\",\"station\":\"" + st_id + "\",\"workspace\":\"" + ws + "\",\"workspace_name\":\"T\",\"name\":\"s1\",\"relay_url\":\"\",\"relay_urls\":[],\"grant_keys\":{\"keys\":[]},\"peers\":[],\"revocations\":[]}")
+  let owner_seed = lp_seed(171)
+  let owner_pk = lp_pub_hex(owner_seed)
+  let ep = lp_pub_hex(lp_seed(172))
+  let p_gen = lp_person_genesis("alice", owner_seed, "alice-app")
+  let p_gen_h = station_cloud::hash_of_entry(p_gen)
+  // Longer local branch (seq 1..3) on another workspace tag beats the shorter brought branch (seq 1..2).
+  let (l1, _) = lp_person_say("alice", owner_seed, p_gen, p_gen, 1L, "ws-other", "open", [("email", form::Json::Str("alice@x"))], None, "aa000000000000000000000000000001")
+  let (l2, _) = lp_person_say("alice", owner_seed, p_gen, l1, 2L, "ws-other", "open", [("email", form::Json::Str("alice@x"))], None, "aa000000000000000000000000000002")
+  let (l3, _) = lp_person_say("alice", owner_seed, p_gen, l2, 3L, "ws-other", "open", [("email", form::Json::Str("alice@x"))], None, "aa000000000000000000000000000003")
+  let store = station_cloud::CloudStore::open("/d", fs.as_fs())
+  debug_assert(take_person_chain(store, "alice", "ws-other", [p_gen, l1, l2, l3], true, 1700000010.0).is_ok(), "seed longer local branch")
+  let (e_open, b_open) = lp_person_say("alice", owner_seed, p_gen, p_gen, 1L, ws, "open", [
+    ("origins", form::Json::Arr([form::Json::Str("https://still.fail")])),
+    ("rp_id", form::Json::Str("still.fail")),
+    ("cloud_keys", form::Json::Obj([("keys", form::Json::Arr([]))])),
+    ("email", form::Json::Str("alice@x")),
+  ], None, "bb000000000000000000000000000001")
+  let open_h = station_rules_bridge::body_hash(b_open).unwrap_or("")
+  let (e_st, b_st) = lp_person_say("alice", owner_seed, p_gen, e_open, 2L, ws, "station", [("key", form::Json::Str(st_id))], Some(open_h), "bb000000000000000000000000000002")
+  let gen_ws = match make_signed_genesis(ws, "alice", "alice@x", [st_id], owner_seed) { Ok(g) => g; Err(_) => { debug_assert(false, "ws gen"); return } }
+  let moved_ws = match make_signed_moved(ws, 1L, gen_ws.hash, p_gen_h, owner_seed) { Ok(m) => m; Err(_) => { debug_assert(false, "moved"); return } }
+  let ws_entries = [
+    match form::parse_json(gen_ws.raw_json) { Ok(j) => j; Err(_) => form::Json::Null },
+    match form::parse_json(moved_ws.raw_json) { Ok(j) => j; Err(_) => form::Json::Null },
+  ]
+  let said = form::Json::Obj([
+    ("entries", form::Json::Arr(ws_entries)),
+    ("logs", form::Json::Arr([form::Json::Arr([p_gen, e_open, e_st])])),
+    ("bodies", form::Json::Arr([b_open, b_st])),
+  ])
+  let viewer = Viewer::{ sub: "alice", email: "alice@x", name: "alice", role: "owner", workspace: ws, device: ep, home: true, lock_base: Some(owner_pk), lock_proof: Some(lp_proof(ws, owner_seed, ep)) }
+  let pc_before = fs.files.get(station_cloud::person_chains_path("/d")).unwrap_or("")
+  match pin_moved_lock_in_store(store, st_id, viewer, None, ws_entries, said, 1700000020.0) {
+    Err(_) => ()
+    Ok(_) => debug_assert(false, "P1-1: brought log beaten by longer local fork must be rejected")
+  }
+  debug_assert(store.chain(ws=None) is None, "P1-1: lock.json stays unpinned on fork-choice refusal")
+  debug_assert(!fs.files.contains(station_cloud::bodies_path("/d", ws)), "P1-1: bodies file untouched on fork-choice refusal")
+  debug_assert(fs.files.get(station_cloud::person_chains_path("/d")).unwrap_or("") == pc_before, "P1-1: person-chains.json untouched on fork-choice refusal")
+}
