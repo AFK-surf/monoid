@@ -2420,18 +2420,27 @@ pub fn resolve_authorized_profile(
           // On one outside its pool (borrowed while none of it ran): back onto the pool once one of it runs its runtime
           // and model here (Node `Accounts.runOn` by `poolFor`), its runtime, model and effort as they are.
           if !profile_pinned && among.length() > 0 && !station_common::str_array_contains(among, pid) {
+            // the pool's pick first, then the rest of it: the first its workspace allows (not withheld, nor a share
+            // taken back); none: it stays where it runs
+            let order : Array[String] = []
             match station_whole::pick_profile_id_from_config(
               cfg_raw, "", rt_str, disabled_rts, ws_o, home_o, model,
               data_dir, sep, now_ms, discovered_models=discovered_models, allowed_models=allowed_models, among=among,
             ) {
-              Ok(back) if station_common::str_array_contains(among, back) =>
-              return resolve_authorized_profile(
-                cfg_raw, back, runtime_kind, session_ws, home_ws, data_dir, sep,
+              Ok(back) if station_common::str_array_contains(among, back) => order.push(back)
+              _ => ()
+            }
+            for id in among { if !station_common::str_array_contains(order, id) { order.push(id) } }
+            for id in order {
+              match resolve_authorized_profile(
+                cfg_raw, id, runtime_kind, session_ws, home_ws, data_dir, sep,
                 model=model, now_ms=now_ms, discovered_models=discovered_models,
                 allowed_models=allowed_models, profile_pinned=true, host_workspaces=host_workspaces,
                 revoked_borrowed=revoked_borrowed,
-              )
-              _ => ()
+              ) {
+                Ok(back) => return Ok(back)
+                Err(_) => ()
+              }
             }
           }
           return Ok(prof)

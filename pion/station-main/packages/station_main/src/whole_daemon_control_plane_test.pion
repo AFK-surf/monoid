@@ -670,4 +670,12 @@ test "cmft_v2: a session on C, borrowed while its pool [A,B] ran nothing, is lau
   }
   cp_t_assert(launch(cfg(false)) == "C", "A and B off: stays on C")
   cp_t_assert(launch(cfg(true)) == "B", "B back: back on B")
+  // B back but withheld from its workspace: stays on C, never refused
+  let withheld = cp_t_json(
+    "{\"profiles\":[" +
+    "{\"id\":\"A\",\"runtime\":\"claude\",\"enabled\":false,\"models\":[\"claude-opus-5-5\",\"claude-sonnet-5\"]}," +
+    "{\"id\":\"B\",\"runtime\":\"claude\",\"withheld\":[\"ws-1\"],\"models\":[\"claude-opus-5-5\",\"claude-sonnet-5\"]}," +
+    "{\"id\":\"C\",\"runtime\":\"claude\",\"models\":[\"claude-opus-5-5\",\"claude-sonnet-5\"]}]}",
+  )
+  cp_t_assert(launch(withheld) == "C", "B withheld: stays on C")
 }
