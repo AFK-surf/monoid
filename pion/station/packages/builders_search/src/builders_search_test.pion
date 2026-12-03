@@ -719,4 +719,9 @@ test "printed_well: a result printed whole done well and none that failed (trans
   expect_bs(printed_well(out(["{\"chunk_id\":\"a\",\"exit_code\":0}", "{\"chunk_id\":\"b\",\"exit_code\":1}"])) == false, "one well, one failed")
   expect_bs(printed_well(out(["{\"exit_code\":0}"])) == false, "no chunk")
   expect_bs(printed_well(js_json::JValue::Str(js_json::utf16_units("Script failed\n"))) == false, "words alone")
+  expect_bs(printed_well(out(["{\"content\":[{\"type\":\"text\",\"text\":\"ok\"}]}"])), "an MCP answer saying no isError")
+  expect_bs(printed_well(out(["[{\"status\":\"fulfilled\",\"value\":{\"chunk_id\":\"a\",\"exit_code\":0,\"output\":\"\"}}]"])), "a settled batch done well")
+  expect_bs(printed_well(out(["{\"content\":[]}"])) == false, "empty content saying no isError")
+  expect_bs(printed_well(out(["{\"content\":[\"x\"]}"])) == false, "content not typed items")
+  expect_bs(printed_well(out(["[{\"chunk_id\":\"a\",\"exit_code\":0}]"])) == false, "a plain array")
 }

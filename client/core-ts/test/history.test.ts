@@ -862,6 +862,17 @@ test("a Codex script that failed after its one call went well shows both, the ca
   assert.deepEqual(rows(exec("c2", true, false)), [["Bash", "失败"]]);
   // Done well: one step.
   assert.deepEqual(rows(exec("c3", false, true)), [["Bash", ""]]);
+  // A post done well and the script failed after it: the post shows, and the script's failure with it.
+  const post: J[] = [
+    { kind: "tool_call", tool: "exec", callId: "c4", text: 'await tools.mcp__stillfail__chat_post({ to: "CHAT/1", text: "Done" });\ntext(x.y);' },
+    { kind: "tool_call", tool: "mcp__stillfail__chat_post", callId: "c4#0", text: JSON.stringify({ to: "CHAT/1", text: "Done" }) },
+    { kind: "tool_result", callId: "c4#0", ok: true, text: "", inScript: true },
+    { kind: "tool_result", callId: "c4", ok: false, text: "Script failed\nWall time 0.1 seconds\nOutput:\n" },
+  ];
+  const kinds = (timeline: J[]) =>
+    presentHistory({ timeline: [{ kind: "user", text: '<message via="web" thread="CHAT/1" from="a@b.com" ts="1">go</message>' }, ...timeline] }, cx([], [], [])).items.map((it: J) => it.body.kind);
+  assert.deepEqual(kinds(post), ["received", "group", "post"]);
+  assert.deepEqual(kinds(post.map((e) => (e.callId === "c4" && e.kind === "tool_result" ? { ...e, ok: true } : e))), ["received", "post"]);
 });
 
 test("codex_exec_wrappers_and_multi_runtime_tools_are_unwrapped_and_labeled", () => {

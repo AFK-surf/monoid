@@ -598,8 +598,8 @@ function printedOf(item: Json): Json | undefined {
   }
 }
 
-/// Whether a script's output says its call went well: a result printed whole that did (a command's that exited 0, an MCP
-/// tool's with `isError` false), as is or as `Promise.allSettled` gives it, and none that did not.
+/// Whether a script's output says its call went well: a result printed whole that did (`resultWell`), as is, as
+/// `Promise.allSettled` gives it, or among an array of nothing but such settled results, and none that did not.
 function printedWell(output: Json): boolean {
   if (!Array.isArray(output)) return false;
   let well = false;
@@ -607,11 +607,24 @@ function printedWell(output: Json): boolean {
     const v = printedOf(item);
     if (v === undefined) continue;
     if (printedFailed(v)) return false;
-    const value = get(v, "status") === "fulfilled" ? get(v, "value") : v;
-    if (value === undefined) continue;
-    if ((isStr(get(value, "chunk_id")) && get(value, "exit_code") === 0) || (get(value, "isError") === false && Array.isArray(get(value, "content")))) well = true;
+    if (Array.isArray(v)) {
+      if (v.length > 0 && v.every(settled) && v.some((e) => get(e, "status") === "fulfilled" && resultWell(get(e, "value")))) well = true;
+      continue;
+    }
+    if (resultWell(get(v, "status") === "fulfilled" ? get(v, "value") : v)) well = true;
   }
   return well;
+}
+
+/// A command's result that exited 0, or an MCP tool's answer: `isError` false, or none said and its `content` nothing but
+/// typed items.
+function resultWell(value: Json | undefined): boolean {
+  if (value === undefined) return false;
+  if (isStr(get(value, "chunk_id")) && get(value, "exit_code") === 0) return true;
+  const content = get(value, "content");
+  if (!Array.isArray(content)) return false;
+  if (get(value, "isError") === false) return true;
+  return get(value, "isError") === undefined && content.length > 0 && content.every((c) => isStr(get(c, "type")));
 }
 
 /// A call's result a script printed whole that says it failed: a command's (an `exit_code` beside its `chunk_id`) that did

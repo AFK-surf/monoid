@@ -1764,7 +1764,7 @@ function pair(timeline: J[]): { steps: Step[]; stepAt: Map<number, number> } {
     // folded, the call would show the script's failure.
     const innerResult = innerSteps.length === 1 ? steps[innerSteps[0]].result : null;
     const failedAfter = st.result !== null && timeline[st.result]?.ok === false && innerResult !== null && timeline[innerResult]?.ok === true;
-    if ((innerSteps.length === 1 && !isLoop && !failedAfter) || allPostOrMark) {
+    if (((innerSteps.length === 1 && !isLoop) || allPostOrMark) && !failedAfter) {
       st.unwrapped = true;
       const target = steps[innerSteps[innerSteps.length - 1]];
       target.result = st.result;

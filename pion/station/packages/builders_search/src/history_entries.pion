@@ -1366,8 +1366,8 @@ fn in_script_ok(failed : Bool, count : Int, well : () -> Bool) -> Bool {
   !(failed && count == 1 && !well())
 }
 
-/// transcript.ts `printedWell`: whether a script's output says its call went well, a result printed whole that did and
-/// none that did not.
+/// transcript.ts `printedWell`: whether a script's output says its call went well, a result printed whole that did (as
+/// is, settled, or among an array of nothing but settled results) and none that did not.
 fn printed_well(output : js_json::JValue) -> Bool {
   let items = match output {
     js_json::JValue::Arr(xs) => xs
@@ -1381,27 +1381,67 @@ fn printed_well(output : js_json::JValue) -> Bool {
         if printed_failed(v) {
           return false
         }
-        let value = if status_of(v) == "fulfilled" { last_field(v, "value") } else { Some(v) }
-        match value {
-          Some(x) => {
-            let ran = match (last_field(x, "chunk_id"), last_field(x, "exit_code")) {
-              (Some(js_json::JValue::Str(_)), Some(js_json::JValue::Num(code))) => code == 0.0
-              _ => false
-            }
-            let answered = match (last_field(x, "isError"), last_field(x, "content")) {
-              (Some(js_json::JValue::Bool(false)), Some(js_json::JValue::Arr(_))) => true
-              _ => false
-            }
-            if ran || answered {
-              well = true
+        match v {
+          js_json::JValue::Arr(xs) => {
+            if xs.length() > 0 {
+              let mut all = true
+              let mut any = false
+              for k in 0..<xs.length() {
+                if !settled(xs[k]) {
+                  all = false
+                } else if status_of(xs[k]) == "fulfilled" {
+                  match last_field(xs[k], "value") {
+                    Some(x) => if result_well(x) { any = true }
+                    None => ()
+                  }
+                }
+              }
+              if all && any {
+                well = true
+              }
             }
           }
-          None => ()
+          _ => {
+            let value = if status_of(v) == "fulfilled" { last_field(v, "value") } else { Some(v) }
+            match value {
+              Some(x) => if result_well(x) { well = true }
+              None => ()
+            }
+          }
         }
       }
     }
   }
   well
+}
+
+/// transcript.ts `resultWell`: a command's result that exited 0, or an MCP tool's answer (`isError` false, or none said
+/// and its `content` nothing but typed items).
+fn result_well(value : js_json::JValue) -> Bool {
+  match (last_field(value, "chunk_id"), last_field(value, "exit_code")) {
+    (Some(js_json::JValue::Str(_)), Some(js_json::JValue::Num(code))) => if code == 0.0 { return true }
+    _ => ()
+  }
+  let content = match last_field(value, "content") {
+    Some(js_json::JValue::Arr(cs)) => cs
+    _ => return false
+  }
+  match last_field(value, "isError") {
+    Some(js_json::JValue::Bool(false)) => true
+    None => {
+      if content.length() == 0 {
+        return false
+      }
+      for k in 0..<content.length() {
+        match last_field(content[k], "type") {
+          Some(js_json::JValue::Str(_)) => ()
+          _ => return false
+        }
+      }
+      true
+    }
+    _ => false
+  }
 }
 
 /// transcript.ts `codexFailed`: whether a Codex tool's output says it failed, by what Codex itself writes (a call it could

@@ -651,5 +651,11 @@ test("a Codex script's failure is its call's only when the script made one call 
   assert.deepEqual(read(one, [head("Script completed"), printed({ chunk_id: "a", exit_code: 1, output: "" })]).oks, [["x", false], ["x#0", false]]);
   assert.deepEqual(read(one, [head("Script failed"), printed({ chunk_id: "a", exit_code: 0, output: "" }), { type: "input_text", text: "Script error:\nTypeError" }]).oks, [["x", false], ["x#0", true]]);
   assert.deepEqual(read(one, [head("Script failed"), printed({ status: "fulfilled", value: { content: [], isError: false } })]).oks, [["x", false], ["x#0", true]]);
+  // An MCP answer saying no isError, its content typed items; a settled batch with a command that exited 0.
+  assert.deepEqual(read(one, [head("Script failed"), printed({ content: [{ type: "text", text: "ok" }] })]).oks, [["x", false], ["x#0", true]]);
+  assert.deepEqual(read(one, [head("Script failed"), printed([{ status: "fulfilled", value: { chunk_id: "a", exit_code: 0, output: "" } }])]).oks, [["x", false], ["x#0", true]]);
+  // Not well: empty content saying no isError, a plain array.
+  assert.deepEqual(read(one, [head("Script failed"), printed({ content: [] })]).oks, [["x", false], ["x#0", false]]);
+  assert.deepEqual(read(one, [head("Script failed"), printed([{ chunk_id: "a", exit_code: 0 }])]).oks, [["x", false], ["x#0", false]]);
 });
 

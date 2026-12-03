@@ -524,7 +524,18 @@ pub fn hist_pair(timeline : Array[base_codec::Json]) -> (Array[HistStep], Array[
         all_post_or_mark = false
       }
     }
-    if (inner.length() == 1 && !is_loop) || all_post_or_mark {
+    // A script that failed after its one call went well (the station says so: transcript.ts `printedWell`) keeps both:
+    // folded, the call would show the script's failure.
+    let failed_after = inner.length() == 1 &&
+    (match st.result {
+      Some(r) => hw_is(timeline[r], "ok", false)
+      None => false
+    }) &&
+    (match steps[inner[0]].result {
+      Some(r) => hw_is(timeline[r], "ok", true)
+      None => false
+    })
+    if ((inner.length() == 1 && !is_loop) || all_post_or_mark) && !failed_after {
       st.unwrapped = true
       let target = steps[inner[inner.length() - 1]]
       target.result = st.result
