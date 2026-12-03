@@ -178,18 +178,26 @@ pub fn obj_keys(j : form::Json) -> Option[Array[String]] {
   }
 }
 
-/// Whether `j` is an object whose keys are exactly `want` (none missing, none more): `Object.keys(raw)` against a
-/// set of them.
+/// Whether `j` is an object whose keys are exactly `want` (`Object.keys(raw)` against a set of them): each of its keys
+/// one of `want`, none twice, as many as `want` holds without its own repeats.
 pub fn exact_keys(j : form::Json, want : Array[String]) -> Bool {
+  let wanted : Array[String] = []
+  for w in want {
+    if !wanted.contains(w) {
+      wanted.push(w)
+    }
+  }
   match obj_keys(j) {
     Some(ks) => {
-      if ks.length() != want.length() {
+      if ks.length() != wanted.length() {
         return false
       }
-      for i in 0..<ks.length() {
-        if !want.contains(ks[i]) {
+      let seen : Array[String] = []
+      for k in ks {
+        if !wanted.contains(k) || seen.contains(k) {
           return false
         }
+        seen.push(k)
       }
       true
     }

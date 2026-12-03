@@ -369,6 +369,8 @@ pub fn vault_file_bytes(content : String) -> Option[Bytes] {
   for i in 0..<end {
     let v = b64_std(content.code_unit_at(i))
     if v < 0 {
+      // (a file's content is a secret: what was read of it let go of)
+      zero_bytes(out)
       return None
     }
     bits = ((bits << 6) | v) & 0xFFFFFF
@@ -405,7 +407,11 @@ fn utf8_throughout(b : Bytes) -> Bool {
 /// base64.
 pub fn vault_file_text(content : String) -> Option[Result[String, Int]] {
   match vault_file_bytes(content) {
-    Some(b) => Some(if utf8_throughout(b) { Ok(utf8_text(b)) } else { Err(b.length()) })
+    Some(b) => {
+      let out = if utf8_throughout(b) { Ok(utf8_text(b)) } else { Err(b.length()) }
+      zero_bytes(b)
+      Some(out)
+    }
     None => None
   }
 }

@@ -1,7 +1,8 @@
-// Signatures checked once on this device, 1:1 with `client/core-ts/src/vault/verified.ts`: whether a key signed some
-// bytes never changes, so what a check found is kept by the key, the signature and the bytes (in memory, at most
-// `verified_here_most`, the oldest let go first; and in the device's storage where the host keeps it) and asked again
-// is answered as it was. The host's own check (a native shell's) is asked first where it is set.
+// Signatures checked once on this device, as `client/core-ts/src/vault/verified.ts` keeps them: whether a key signed
+// some bytes never changes, so what a check found is kept by the key, the signature and the bytes (in memory, at most
+// `verified_here_most`, the oldest let go first, whatever brought the new one; and in the device's storage where the
+// host keeps it, the same keys as the TypeScript core's) and asked again is answered as it was. Ed25519 is checked
+// strictly here, so it is kept by the strict check's key alone. The host's own check is asked first where it is set.
 
 import "crypto"
 
@@ -63,6 +64,19 @@ pub fn verified_key(alg : String, pub_key : Bytes, sig : Bytes, msg : Bytes) -> 
 
 fn put_here(self : VerifiedCache, key : String, ok : Bool) -> Unit {
   if !self.here.contains(key) {
+    // (never more than the most held: the oldest let go first, whatever brought the new one, a check or what is kept)
+    if self.here.length() >= verified_here_most && self.head < self.order.length() {
+      self.here.remove(self.order[self.head])
+      self.head += 1
+      if self.head >= verified_here_most {
+        let rest : Array[String] = []
+        for i in self.head..<self.order.length() {
+          rest.push(self.order[i])
+        }
+        self.order = rest
+        self.head = 0
+      }
+    }
     self.order.push(key)
   }
   self.here.set(key, ok)
@@ -96,18 +110,6 @@ fn once(self : VerifiedCache, alg : String, pub_key : Bytes, sig : Bytes, msg : 
   }
   let ok = check()
   self.count += 1
-  if self.here.length() >= verified_here_most && self.head < self.order.length() {
-    self.here.remove(self.order[self.head])
-    self.head += 1
-    if self.head >= verified_here_most {
-      let rest : Array[String] = []
-      for i in self.head..<self.order.length() {
-        rest.push(self.order[i])
-      }
-      self.order = rest
-      self.head = 0
-    }
-  }
   put_here(self, key, ok)
   match self.kept {
     Some(k) => (k.put)(key, ok)
@@ -127,9 +129,11 @@ fn host_or(self : VerifiedCache, alg : String, key : Bytes, sig : Bytes, msg : B
   }
 }
 
-/// An Ed25519 signature (`ed25519Ok`), checked strictly here (RFC 8032), once.
+/// An Ed25519 signature (`ed25519Ok`), checked strictly here (RFC 8032), once. Kept as a strict check is
+/// (`Ed25519-strict`, `ed25519StrictOk`'s), never by the TypeScript core's `Ed25519` (noble's lenient ZIP-215 check):
+/// what that found holds nothing here.
 pub fn VerifiedCache::ed25519_ok(self : VerifiedCache, sig : Bytes, msg : Bytes, pub_key : Bytes) -> Bool {
-  once(self, "Ed25519", pub_key, sig, msg, fn() {
+  once(self, "Ed25519-strict", pub_key, sig, msg, fn() {
     host_or(self, "Ed25519", pub_key, sig, msg, fn() { crypto::ed25519_verify(pub_key, msg, sig) })
   })
 }

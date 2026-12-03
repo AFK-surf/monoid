@@ -319,3 +319,40 @@ pub fn vault_crypto(cache : Option[VerifiedCache] = None) -> vault::Crypto {
     },
   }
 }
+
+/// Whether `key_id` (`ed25519:` and lower-case hex) signed `msg` with `sig_hex` as a person's own lock checks it
+/// (`personal-lock.ts` `verifies`: its `unhex` takes lower-case hex pairs alone, nothing else read as bytes).
+fn person_verifies(key_id : String, sig_hex : String, msg : Bytes, cache : Option[VerifiedCache]) -> Bool {
+  key_id.starts_with("ed25519:") && is_lower_hex(key_id.slice(8, key_id.length()), 64) && is_lower_hex(sig_hex, 128) &&
+  ed25519_key_ok(key_id, msg, sig_hex, cache=cache)
+}
+
+/// The rules' cryptography for a person's own lock, a moved workspace's state, its statements and its hand-over
+/// (`personal-lock.ts` `crypto`, which `lock-moved.ts`, `lock-statements.ts` and `lock-handover.ts` use too): Ed25519
+/// alone, its key and signature lower-case hex alone; no passkey, no ES256, no endpoint proof. A workspace's own
+/// chain is checked by `lock_crypto` (`lock-check.ts`).
+pub fn person_lock_crypto(cache : Option[VerifiedCache] = None) -> lock::Crypto {
+  lock::Crypto::{
+    sha256_hex: fn(text : String) -> String { crypto::sha256_hex(text.to_bytes()) },
+    sig_valid: fn(sig : form::Json, hash : String, _origins : Array[String], _rp_id : String, _passkey : Bool) -> Bool {
+      if field_str(sig, "alg") != Some("Ed25519") {
+        return false
+      }
+      match (field_str(sig, "key"), field_str(sig, "sig"), lock_signed_bytes(hash)) {
+        (Some(k), Some(s), Some(bytes)) => person_verifies(k, s, bytes, cache)
+        _ => false
+      }
+    },
+    valid_key_id: fn(id : String) -> Bool { id.starts_with("ed25519:") && is_lower_hex(id.slice(8, id.length()), 64) },
+    endpoint_proof: fn(_ws : String, _base : String, _endpoint : String, _proof : String) -> Bool { false },
+    tagged_sig_valid: fn(key : String, sig_hex : String, tag : String, digest_hex : String) -> Bool {
+      if !is_lower_hex(digest_hex, 64) {
+        return false
+      }
+      match unhex(digest_hex) {
+        Some(digest) => person_verifies(key, sig_hex, tagged(tag, digest), cache)
+        None => false
+      }
+    },
+  }
+}

@@ -26,6 +26,8 @@ import { encodeComponent, parseQuery } from "../../../client/core-ts/src/account
 import { fromBase64 } from "../../../client/core-ts/src/util.ts";
 import { setCurrent } from "../../../client/core-ts/src/i18n.ts";
 import * as words from "../../../client/core-ts/src/vault-words.ts";
+import { checkChain, crypto as personCrypto, personRules } from "../../../client/core-ts/src/personal-lock.ts";
+import { entryHash, signedBytes as lockSignedBytes } from "../../../client/core-ts/src/lock.ts";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, "../../..");
@@ -99,7 +101,7 @@ let bin;
 let lockCheck;
 let lockCheckCopy;
 let parseRecoveryState;
-const counts = { crypto: 0, lockCheck: 0, asks: 0, verified: 0, oauth: 0, disk: 0 };
+const counts = { crypto: 0, lockCheck: 0, personLock: 0, asks: 0, verified: 0, oauth: 0, disk: 0 };
 
 before(async () => {
   bin = path.join(os.tmpdir(), `pion-vault-parity-${process.pid}`);
@@ -554,6 +556,8 @@ test("oauth.ts: where a code may go, the state, the sign-in's page, and what its
     "", "e30", "eyJuIjoxfQ", "bm90IGpzb24", "!!!", "eyJuIjoiYSIsInciOiJiIiwiYiI6IndlYiJ9", "eyJuIjoiYSIsInciOiJiIiwiYiI6IndlYiJ9=",
     Buffer.from('{"n":"a","w":"b","b":"web","n":"z"}').toString("base64url"), Buffer.from('["a"]').toString("base64url"),
     Buffer.from([0xff, 0xfe]).toString("base64url"), Buffer.from('﻿{"n":"a","w":"b","b":"web"}').toString("base64url"),
+    Buffer.from('{"n":"a","w":"b","b":"web","x":01}').toString("base64url"), Buffer.from('{"n":"a\u0001","w":"b","b":"web"}').toString("base64url"),
+    Buffer.from('{"n":"a","w":"b","b":"web",}').toString("base64url"), Buffer.from('{"n":"a","w":"b","b":"web","x":{"$__pion_num__":"Inf"}}').toString("base64url"),
   ];
   for (const s of states) {
     assert.deepEqual(await rpc.ok("vc.oauthStateOf", { state: s }), oauth.stateOf(s), `stateOf ${s}`);
@@ -655,7 +659,10 @@ test("views/vault.ts: the recovery state as the TypeScript core keeps it, read b
   assert.equal(parseRecoveryState(null, "ws1"), null);
   counts.disk += 2;
   // what the TypeScript core reads as none (and would write over), this core refuses, naming the record
-  const corrupt = ["{", "[]", JSON.stringify({ v: 2, ws: "ws1", byVault: {}, pending: [] }), JSON.stringify({ v: 1, ws: "ws2", byVault: {}, pending: [] }), JSON.stringify({ v: 1, ws: "ws1" })];
+  const corrupt = [
+    "{", "[]", "null", '{"v":01,"ws":"ws1","vaultId":"v1","recoveryPub":"x"}', JSON.stringify({ v: 2, ws: "ws1", byVault: {}, pending: [] }),
+    JSON.stringify({ v: 1, ws: "ws2", byVault: {}, pending: [] }), JSON.stringify({ v: 1, ws: "ws1" }),
+  ];
   for (const text of corrupt) {
     assert.equal(parseRecoveryState(utf8(text), "ws1"), null, "the TypeScript core reads none");
     const pi = await rpc.raw("vc.recoveryStateOf", { sub, ws: "ws1", raw: text });
@@ -666,6 +673,12 @@ test("views/vault.ts: the recovery state as the TypeScript core keeps it, read b
   const partial = JSON.stringify({ v: 1, ws: "ws1", byVault: { v1: 3, v2: "x25519:bb" }, pending: [{ vaultId: "v1" }] });
   assert.deepEqual(parseRecoveryState(utf8(partial), "ws1"), { v: 1, ws: "ws1", byVault: { v2: "x25519:bb" }, pending: [] });
   assert.ok("err" in (await rpc.raw("vc.recoveryStateOf", { sub, ws: "ws1", raw: partial })));
+  counts.disk++;
+  // the shape written beside the one before, the shape written broken: the TypeScript core falls back to the one before
+  // (and drops the shape written's map); this core refuses the record whole
+  const mixed = JSON.stringify({ v: 1, ws: "ws1", byVault: 7, pending: [], vaultId: "v1", recoveryPub: "x25519:aa" });
+  assert.deepEqual(parseRecoveryState(utf8(mixed), "ws1"), { v: 1, ws: "ws1", byVault: { v1: "x25519:aa" }, pending: [{ vaultId: "v1", recoveryPub: "x25519:aa" }] });
+  assert.ok("err" in (await rpc.raw("vc.recoveryStateOf", { sub, ws: "ws1", raw: mixed })));
   counts.disk++;
   // fromBase64 (`util.ts`) as the state reads it: the strict decoder this core has of it
   for (const t of ["", "AA==", "AB==", "AAA=", "AAB=", "AAAA", "A===", "====", "AA=A", "QUJD"]) {
@@ -737,4 +750,65 @@ test("vault-words.ts: an item's words, its fields, a file's content and the sett
     }
   }
   setCurrent("zh");
+});
+
+/// A person-log entry signed by `seed` (`lock.ts` `entryHash`, `signedBytes`), its signature's hex made by `hexOf`.
+function personEntry(seed, ws, seq, prev, kind, body, hexOf = (h) => h) {
+  const e = { v: 1, ws, seq, prev, at: 1000 + seq, kind, body };
+  const hash = entryHash(e);
+  return { ...e, sig: { key: `ed25519:${toHex(ed25519.getPublicKey(seed))}`, alg: "Ed25519", sig: hexOf(toHex(ed25519.sign(lockSignedBytes(hash), seed))) } };
+}
+
+test("personal-lock.ts: a person's own lock checked as its crypto checks it, folded and chosen as its rules do", async () => {
+  const rng = makeRng(173);
+  for (let i = 0; i < 30; i++) {
+    const seed = rng.bytes(32);
+    const key = `ed25519:${toHex(ed25519.getPublicKey(seed))}`;
+    const hash = toHex(rng.bytes(32));
+    const good = toHex(ed25519.sign(lockSignedBytes(hash), seed));
+    const priv = p256.utils.randomSecretKey(rng.bytes(48));
+    const es = { key: `p256:${b64u(p256.getPublicKey(priv, false))}`, alg: "ES256", sig: b64u(p256.sign(lockSignedBytes(hash), priv, { prehash: true })) };
+    const sigs = [
+      { key, alg: "Ed25519", sig: good }, { key, alg: "Ed25519", sig: good.toUpperCase() }, { key, alg: "Ed25519", sig: `${good}0` },
+      { key, alg: "Ed25519", sig: good.slice(0, 126) }, { key: key.toUpperCase(), alg: "Ed25519", sig: good }, es, { ...es, alg: "Ed25519" },
+      { key, alg: "ES256", sig: good }, { key, sig: good }, { key, alg: "Ed25519", sig: ` ${good.slice(1)}` },
+    ];
+    for (const sig of sigs) {
+      assert.equal(await rpc.ok("vc.personSig", { sig, hash }), personCrypto.sigValid(sig, hash), `person sigValid ${JSON.stringify(sig).slice(0, 90)}`);
+      counts.personLock++;
+    }
+    for (const id of [key, key.toUpperCase(), es.key, `ed25519:${"a".repeat(63)}`, ""]) {
+      assert.equal(await rpc.ok("vc.personKeyId", { id }), personCrypto.validKeyId(id));
+      counts.personLock++;
+    }
+    const digest = toHex(rng.bytes(32));
+    const tsig = toHex(ed25519.sign(new Uint8Array([...utf8("t/1\0"), ...fromHex(digest)]), seed));
+    for (const [s2, d2, t2] of [[tsig, digest, "t/1"], [tsig.toUpperCase(), digest, "t/1"], [tsig, digest, "t/2"], [tsig, digest.toUpperCase(), "t/1"]]) {
+      assert.equal(await rpc.ok("vc.personTagged", { key, sig: s2, tag: t2, digest: d2 }), personCrypto.taggedSigValid(key, s2, t2, d2));
+      counts.personLock++;
+    }
+    // a real log: its genesis, a device put on, each signed as written or with its signature's hex changed
+    const sub = rng.pick(["lin@example.com", "alice@example.com"]);
+    const ws = `person:${sub}`;
+    const dev = (s) => ({ key: `ed25519:${toHex(ed25519.getPublicKey(s))}`, id: toHex(rng.bytes(32)), label: "Lin's Mac" });
+    const hexOf = rng.pick([(h) => h, (h) => h.toUpperCase(), (h) => h]);
+    const g = personEntry(seed, ws, 0, null, "genesis", { sub, device: dev(seed) });
+    const root = entryHash(g);
+    const second = rng.bytes(32);
+    const d1 = personEntry(seed, ws, 1, root, "device", dev(second), hexOf);
+    for (const entries of [[g], [g, d1], [d1], [g, { ...d1, sig: { ...d1.sig, alg: "ES256" } }]]) {
+      const ts = checkChain(entries, sub);
+      const pi = await rpc.ok("vc.foldPerson", { entries, sub });
+      assert.equal(pi === null ? null : pi.head, ts === null ? null : ts.hash, `fold #${i} of ${entries.length}`);
+      let tsChain;
+      try {
+        tsChain = personRules(sub, root).chain(entries).hashes;
+      } catch {
+        tsChain = null;
+      }
+      const piChain = await rpc.raw("vc.personChain", { entries, root });
+      assert.deepEqual("err" in piChain ? null : piChain.ok, tsChain, `person chain #${i}`);
+      counts.personLock += 2;
+    }
+  }
 });

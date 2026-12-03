@@ -36,6 +36,11 @@ pub fn views_lock_crypto() -> lock::Crypto {
   vault_core::lock_crypto()
 }
 
+/// The rules' cryptography for a person's own lock and a moved workspace's state (`vault_core::person_lock_crypto`).
+pub fn views_person_crypto() -> lock::Crypto {
+  vault_core::person_lock_crypto()
+}
+
 /// The rules' vault cryptography (`vault_core::vault_crypto`).
 pub fn views_vault_crypto() -> vault::Crypto {
   vault_core::vault_crypto()

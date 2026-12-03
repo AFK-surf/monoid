@@ -4,6 +4,8 @@
 
 import "base_codec"
 import "form"
+import "lock"
+import "sync"
 import "vault"
 import "vault_core"
 
@@ -117,14 +119,17 @@ fn pv_lock(j : base_codec::Json) -> vault::LockView {
 }
 
 fn pv_pending(j : base_codec::Json) -> Array[(String, vault_core::OauthPending)] {
-  match vault_core::oauth_pending_of(Some(base_to_form(j))) {
+  match vault_core::oauth_pending_of(Some(base_codec::json_stringify(j))) {
     Ok(xs) => xs
     Err(_) => []
   }
 }
 
 fn pv_pending_json(xs : Array[(String, vault_core::OauthPending)]) -> base_codec::Json {
-  form_to_base(vault_core::oauth_pending_json(xs))
+  match base_codec::json_parse(vault_core::oauth_pending_json(xs)) {
+    base_codec::JsonParseResult::Ok(j) => j
+    base_codec::JsonParseResult::Err(_) => base_codec::json_null()
+  }
 }
 
 /// One `vault.*` op of `vault_core`, or none for an op not of it.
@@ -368,6 +373,30 @@ fn handle_vault_op(op : String, args : base_codec::Json) -> Option[String] {
           ("file", file),
         ]),
       )
+    }
+    "vc.personSig" => pv_bool((vault_core::person_lock_crypto().sig_valid)(pv_form(args, "sig"), get_str(args, "hash"), [], "", false))
+    "vc.personKeyId" => pv_bool((vault_core::person_lock_crypto().valid_key_id)(get_str(args, "id")))
+    "vc.personTagged" =>
+    pv_bool((vault_core::person_lock_crypto().tagged_sig_valid)(get_str(args, "key"), get_str(args, "sig"), get_str(args, "tag"), get_str(args, "digest")))
+    "vc.foldPerson" => {
+      let es : Array[form::Json] = []
+      for e in get_arr(args, "entries") {
+        es.push(base_to_form(e))
+      }
+      match lock::fold_person(es, get_str(args, "sub"), sync::native_person_crypto()) {
+        Ok(p) => ok_resp(base_codec::json_obj([("head", base_codec::json_str(p.head)), ("genesis", base_codec::json_str(p.genesis))]))
+        Err(_) => ok_resp(base_codec::json_null())
+      }
+    }
+    "vc.personChain" => {
+      let es : Array[form::Json] = []
+      for e in get_arr(args, "entries") {
+        es.push(base_to_form(e))
+      }
+      match lock::person_chain(es, get_str(args, "root"), sync::native_person_crypto()) {
+        Ok(ch) => ok_resp(pv_strs(ch.hashes))
+        Err(e) => err_resp(lock::error_msg(e))
+      }
     }
     _ => return None
   }

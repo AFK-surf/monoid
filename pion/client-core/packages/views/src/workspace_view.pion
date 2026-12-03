@@ -414,7 +414,10 @@ fn push_opt_device_rows(
   }
 }
 
-/// Project `vaults` topic (`VaultsView`, strictly conforming to `shapes/vault.ts` and Law C).
+/// Project `vaults` topic (`VaultsView`, strictly conforming to `shapes/vault.ts` and Law C; `sync` puts it through
+/// `present::as_shaped("VaultsView", …)` before it goes out). `canRecoverReplaced` is not said here yet: its shape is in
+/// place, and it is worked out of the re-anchoring candidates (`views/vault.ts` `hasUnfinishedReanchor`, the prior
+/// roots' untrusted vaults) as Core Wave 6D lands them.
 /// Guarantees:
 /// - `vaults.locked == safe_mode.locked`
 /// - When `safe_mode.locked && available`: `vaults.canSign == safe_mode.signs`,

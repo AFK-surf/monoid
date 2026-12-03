@@ -35,6 +35,11 @@ pub fn native_lock_crypto() -> lock::Crypto {
   vault_core::lock_crypto()
 }
 
+/// The rules' cryptography for a person's own lock and a moved workspace's state (`vault_core::person_lock_crypto`).
+pub fn native_person_crypto() -> lock::Crypto {
+  vault_core::person_lock_crypto()
+}
+
 /// The rules' vault cryptography (`vault_core::vault_crypto`).
 pub fn native_vault_crypto() -> vault::Crypto {
   vault_core::vault_crypto()
@@ -205,11 +210,11 @@ pub fn verify_person_lock(
   root_hash : String,
 ) -> Result[VerifiedPersonLock, String] {
   let c = native_lock_crypto()
-  let ch = match lock::person_chain(entries, root_hash, c) {
+  let ch = match lock::person_chain(entries, root_hash, native_person_crypto()) {
     Ok(x) => x
     Err(e) => return Err(lock::error_msg(e))
   }
-  let person = match lock::fold_person(ch.entries, sub, c) {
+  let person = match lock::fold_person(ch.entries, sub, native_person_crypto()) {
     Ok(p) => p
     Err(e) => return Err(lock::error_msg(e))
   }

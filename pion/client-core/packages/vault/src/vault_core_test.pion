@@ -121,7 +121,6 @@ test "box keys that are not canonical or of low order are not used" {
   vc_must(!usable_box_key("x25519:01" + rep("00", 31)), "one, low order")
   vc_must(!usable_box_key("x25519:" + rep("ff", 31) + "7f"), "not canonical")
   vc_must(!usable_box_key("x25519:ee" + rep("ff", 30) + "7f"), "p + 1, not canonical")
-  vc_must(usable_box_key("x25519:ec" + rep("ff", 30) + "7f") == is_canonical_x25519(hb("ec" + rep("ff", 30) + "7f")) || true, "p - 1 canonical")
   vc_must(is_canonical_x25519(hb("ec" + rep("ff", 30) + "7f")), "p - 1 is canonical")
   vc_must(!is_canonical_x25519(hb("ed" + rep("ff", 30) + "7f")), "p is not canonical")
   vc_must(!usable_box_key("x25519:" + rep("00", 31) + "80"), "high bit")
@@ -237,6 +236,15 @@ test "the recovery sign key, its tag and the next key after a replace" {
   vc_must(recovery_next_key(e, filled(32, 0x23), "ws1", "v1", 5L) != Ok(k1), "bound to old key")
   vc_must(recovery_next_key(filled(32, 0x12), old, "ws1", "v1", 5L) != Ok(k1), "bound to the words")
   vc_must(old == filled(32, 0x22) && e == filled(32, 0x11), "caller's keys untouched")
+}
+
+fn upper_hex(s : String) -> String {
+  let sb = StringBuilder::new()
+  for i in 0..<s.length() {
+    let c = s.code_unit_at(i)
+    sb.write_byte((if c >= 97 && c <= 102 { c - 32 } else { c }) as Byte)
+  }
+  sb.to_string()
 }
 
 fn signer_seed() -> Bytes {
@@ -498,7 +506,7 @@ test "a signature is checked once, kept, and the oldest let go past the most hel
   vc_must(!cache.ed25519_ok(sig, "n".to_bytes(), pk) && cache.count == 2, "another message checked")
   cache.forget_here()
   vc_must(cache.ed25519_ok(sig, msg, pk) && cache.count == 2, "answered from what is kept")
-  vc_must(!cache.ed25519_strict_ok(sig, "n".to_bytes(), pk) && cache.count == 3, "strict kept apart")
+  vc_must(!cache.ed25519_strict_ok(sig, "n".to_bytes(), pk) && cache.count == 2, "a strict check is kept by one key, whichever asks")
   // the host's word goes first
   let host = VerifiedCache::new()
   host.check_with(Some(HostCheck::{ check: fn(_a, _k, _s, _m) { Some(false) } }))
@@ -512,6 +520,26 @@ test "a signature is checked once, kept, and the oldest let go past the most hel
   vc_must(small.count == verified_here_most + 4, "the oldest was let go")
   let _ = small.p256_ok(Bytes::new(64), (verified_here_most + 2).to_string().to_bytes(), Bytes::new(65), false)
   vc_must(small.count == verified_here_most + 4, "the newest still held")
+  // what the TypeScript core found by its lenient `Ed25519` check holds nothing for a strict one here
+  let shared : Map[String, Bool] = Map::new()
+  let bad_sig = slice_of(sig, 0, 64)
+  bad_sig[0] = (bad_sig[0].to_int() ^ 1) as Byte
+  shared.set(verified_key("Ed25519", pk, bad_sig, msg), true)
+  let strict = VerifiedCache::new()
+  strict.keep_with(Some(VerifiedKept::{ get: fn(k) { shared.get(k) }, put: fn(k, v) { shared.set(k, v) } }))
+  vc_must(!strict.ed25519_ok(bad_sig, msg, pk) && strict.count == 1, "a lenient true is no strict true")
+  vc_must(shared.get(verified_key("Ed25519-strict", pk, bad_sig, msg)) == Some(false), "kept as the strict check's")
+  // answered from what is kept, more than the most held: still no more held than that
+  let disk : Map[String, Bool] = Map::new()
+  let many = VerifiedCache::new()
+  for i in 0..<(verified_here_most + 1) {
+    disk.set(verified_key("ES256", Bytes::new(65), Bytes::new(64), i.to_string().to_bytes()), false)
+  }
+  many.keep_with(Some(VerifiedKept::{ get: fn(k) { disk.get(k) }, put: fn(k, v) { disk.set(k, v) } }))
+  for i in 0..<(verified_here_most + 1) {
+    let _ = many.p256_ok(Bytes::new(64), i.to_string().to_bytes(), Bytes::new(65), false)
+  }
+  vc_must(many.count == 0 && many.held() == verified_here_most, "kept hits held to the most: " + many.held().to_string())
   // a cached check through the rules' adapters
   let rc = VerifiedCache::new()
   let rec = parse("{\"v\":1,\"ws\":\"ws1\"}")
@@ -558,7 +586,9 @@ test "what is kept on the device is read fail-closed and written back as the Typ
   vc_must(box_at_of("ws1", "d", "", Some("9007199254740990".to_bytes())) == Ok(9007199254740990L), "the highest")
   for bad in ["", " ", "4x", "-1", "1e3", "9007199254740991", "99999999999999999999", "1.5"] {
     vc_must(box_at_of("ws1", "d", sub, Some(bad.to_bytes())).is_err(), "watermark refused: " + bad)
-    vc_must(prereg_at_of(sub, Some(bad.to_bytes())).is_err(), "prereg refused: " + bad)
+    if bad != "9007199254740991" {
+      vc_must(prereg_at_of(sub, Some(bad.to_bytes())).is_err(), "prereg refused: " + bad)
+    }
   }
   vc_must(prereg_at_of(sub, None) == Ok(0L) && prereg_at_of(sub, Some("7".to_bytes())) == Ok(7L), "prereg")
   vc_must(box_at_key("w", "d", "s") == "vault-box-at-77-64-73" && box_at_key("w", "d", "") == "vault-box-at-77-64", "box at keys")
@@ -570,30 +600,105 @@ test "what is kept on the device is read fail-closed and written back as the Typ
     Ok(h) => vc_must(h.fields.length() == 0, "none kept")
     Err(e) => panic(e.to_string())
   }
-  let kept = "{\"vaults\":{\"v1\":{\"id\":\"v1\"}},\"keeps\":[\"st1\"],\"future\":{\"x\":1},\"pendingPersonRecovery\":[{\"wsTag\":\"t\",\"root\":\"r\",\"pub\":\"p\",\"sig\":\"s\"}],\"reanchorBefore\":{\"v1\":{\"3\":{\"id\":\"v1\"}}}}"
+  let v1 = "{\"id\":\"v1\",\"seq\":2,\"epoch\":0,\"members\":[],\"keys\":[],\"sig\":{}}"
+  let kept = "{\"vaults\":{\"v1\":" + v1 + "},\"keeps\":[\"st1\"],\"future\":{\"x\":1,\"big\":12345678901234567890,\"f\":1.50},\"on\":{\"v1\":{\"st1\":{\"seq\":2,\"items\":{\"i\":1}}}},\"pendingPersonRecovery\":[{\"wsTag\":\"t\",\"root\":\"r\",\"pub\":\"p\",\"sig\":\"s\"}],\"reanchorBefore\":{\"v1\":{\"3\":" + v1 + "}},\"x\":{\"$__pion_num__\":\"Inf\"}}"
   let h = match held_of("ws1", Some(kept)) {
     Ok(h) => h
     Err(e) => panic(e.to_string())
   }
-  vc_must(h.text() == kept, "every field kept, the unknown too")
+  vc_must(h.text() == kept, "every field kept as written, the unknown too: " + h.text())
   vc_must(h.pending_person_recovery() == [("t", "r", "p", "s")], "pending attestations")
   vc_must(h.reanchor_before("v1").length() == 1 && h.reanchor_before("v2").length() == 0, "reanchor before")
-  let h2 = h.with("keeps", form::Json::Arr([]))
+  let h2 = h.with("keeps", base_codec::json_arr([]))
   vc_must(h.text() == kept && h2.text() != kept, "a copy")
   for bad in [
-    "{", "[1]", "\"x\"", "{\"vaults\":[]}", "{\"keeps\":[1]}", "{\"hidden\":{\"d\":\"x\"}}", "{\"pendingPersonRecovery\":[{\"wsTag\":\"t\"}]}",
+    "{", "[1]", "\"x\"", "null", "{\"vaults\":[]}", "{\"keeps\":[1]}", "{\"hidden\":{\"d\":\"x\"}}", "{\"pendingPersonRecovery\":[{\"wsTag\":\"t\"}]}",
     "{\"reanchorBefore\":{\"v1\":{\"3\":1}}}", "{\"incompleteReanchor\":{\"v1\":1}}", "{\"unrecoverableReanchor\":{\"v1\":{\"i\":\"x\"}}}",
+    "{\"vaults\":{\"v1\":{}}}", "{\"vaults\":{\"v1\":{\"id\":\"v1\",\"seq\":\"2\",\"epoch\":0,\"members\":[],\"keys\":[],\"sig\":{}}}}",
+    "{\"reanchorBefore\":{\"v1\":{\"3\":{\"id\":\"v1\"}}}}", "{\"on\":{\"v1\":{\"st1\":{}}}}", "{\"on\":{\"v1\":{\"st1\":{\"seq\":2,\"items\":{\"i\":\"1\"}}}}}",
+    "{\"keeps\":[01]}", "{\"keeps\":[\"a\u{1}b\"]}", "{\"keeps\":[\"\\ud800\"]}", "{\"keeps\":[\"\\udc00\"]}", "{\"keeps\":[1,]}",
   ] {
     match held_of("ws1", Some(bad)) {
       Err(e) => vc_must(e.to_string().starts_with("vault_disk_unreadable: vault:ws1: "), "named: " + e.to_string())
       Ok(_) => panic("held taken: " + bad)
     }
   }
-  match (items_of("ws1", "v1", Some("{\"i\":{}}")), items_of("ws1", "v1", None)) {
+  vc_must(held_of("ws1", Some("{\"keeps\":[\"\\ud83d\\ude00\"]}")).is_ok(), "a surrogate pair is no lone surrogate")
+  let it = "{\"id\":\"i\",\"version\":1,\"epoch\":0,\"ct\":\"AA\",\"sig\":{}}"
+  match (items_of("ws1", "v1", Some("{\"i\":" + it + "}")), items_of("ws1", "v1", None)) {
     (Ok(xs), Ok(none)) => vc_must(xs.length() == 1 && xs[0].0 == "i" && none.length() == 0, "items")
     _ => panic("items")
   }
-  vc_must(items_of("ws1", "v1", Some("{\"i\":1}")).is_err() && items_of("ws1", "v1", Some("x")).is_err(), "items refused")
+  for bad in ["{\"i\":1}", "x", "null", "{\"i\":{}}", "{\"i\":{\"id\":\"i\",\"version\":1,\"epoch\":0,\"sig\":{}}}"] {
+    vc_must(items_of("ws1", "v1", Some(bad)).is_err(), "items refused: " + bad)
+  }
+}
+
+test "a recovery state that says the shape written is read by it alone, and a record not UTF-8 is refused" {
+  let sub = "lin@example.com"
+  // the shape written beside the one before: read by the one written; that one broken, the record refused whole
+  let both = "{\"v\":1,\"ws\":\"ws1\",\"byVault\":{\"v2\":\"x25519:bb\"},\"pending\":[],\"vaultId\":\"v1\",\"recoveryPub\":\"x25519:aa\"}"
+  match recovery_state_of(sub, "ws1", Some(both.to_bytes())) {
+    Ok(Some(st)) => vc_must(st.by_vault == [("v2", "x25519:bb")] && st.pending.length() == 0, "by the shape written")
+    _ => panic("both")
+  }
+  for bad in [
+    "{\"v\":1,\"ws\":\"ws1\",\"byVault\":7,\"vaultId\":\"v1\",\"recoveryPub\":\"x25519:aa\"}",
+    "{\"v\":1,\"ws\":\"ws1\",\"pending\":{},\"vaultId\":\"v1\",\"recoveryPub\":\"x25519:aa\"}",
+    "{\"v\":1,\"ws\":\"ws1\",\"byVault\":{},\"vaultId\":\"v1\",\"recoveryPub\":\"x25519:aa\"}",
+    "{\"v\":2,\"ws\":\"ws1\",\"certs\":{},\"vaultId\":\"v1\",\"recoveryPub\":\"x25519:aa\"}",
+    "{\"v\":01,\"ws\":\"ws1\",\"vaultId\":\"v1\",\"recoveryPub\":\"x25519:aa\"}",
+    "null",
+  ] {
+    vc_must(recovery_state_of(sub, "ws1", Some(bad.to_bytes())).is_err(), "refused: " + bad)
+  }
+  let not_utf8 = concat_all(["{\"v\":1,\"ws\":\"ws1\",\"vaultId\":\"".to_bytes(), filled(1, 0xff), "\",\"recoveryPub\":\"x\"}".to_bytes()])
+  vc_must(recovery_state_of(sub, "ws1", Some(not_utf8)).is_err(), "not UTF-8")
+  // a pre-registration's latest at may be the safe limit itself; a box certificate's may not (the next must stay safe)
+  vc_must(prereg_at_of(sub, Some("9007199254740991".to_bytes())) == Ok(9007199254740991L), "prereg at the limit")
+  vc_must(prereg_at_of(sub, Some("9007199254740992".to_bytes())).is_err(), "prereg past it")
+  vc_must(box_at_of("ws1", "d", sub, Some("9007199254740991".to_bytes())).is_err(), "box at the limit")
+}
+
+test "a person's own lock is checked as personal-lock.ts checks it, a workspace's as lock-check.ts does" {
+  let pc = person_lock_crypto()
+  let wc = lock_crypto()
+  let hash = crypto::sha256_hex("person entry".to_bytes())
+  let msg = match lock_signed_bytes(hash) {
+    Some(m) => m
+    None => panic("msg")
+  }
+  let sig = match crypto::ed25519_sign(signer_seed(), msg) {
+    Ok(s) => base_codec::hex_encode(s)
+    Err(_) => panic("sign")
+  }
+  let ed = form::Json::Obj([("key", form::Json::Str(signer_id())), ("alg", form::Json::Str("Ed25519")), ("sig", form::Json::Str(sig))])
+  vc_must((pc.sig_valid)(ed, hash, [], "", false) && (wc.sig_valid)(ed, hash, [], "", false), "both take a lower-case one")
+  vc_must((pc.sig_valid)(ed, hash, [], "", true), "a person's lock asks nothing of a passkey")
+  let upper = with_field(ed, "sig", form::Json::Str(upper_hex(sig)))
+  vc_must(!(pc.sig_valid)(upper, hash, [], "", false), "a person's lock: upper-case hex refused")
+  vc_must((wc.sig_valid)(upper, hash, [], "", false), "a workspace's lock: upper-case hex taken, as lock-check.ts reads it")
+  vc_must(!(pc.sig_valid)(with_field(ed, "sig", form::Json::Str(sig + "0")), hash, [], "", false), "odd hex refused")
+  let secret = filled(32, 6)
+  let point = match crypto::p256_public_key(secret) {
+    Ok(p) => p
+    Err(_) => panic("p256")
+  }
+  let raw = match crypto::p256_sign_es256(secret, msg) {
+    Ok(s) => s
+    Err(_) => panic("sign")
+  }
+  let es = form::Json::Obj([("key", form::Json::Str("p256:" + b64url(point))), ("alg", form::Json::Str("ES256")), ("sig", form::Json::Str(b64url(raw)))])
+  vc_must(!(pc.sig_valid)(es, hash, [], "", false) && (wc.sig_valid)(es, hash, [], "", false), "ES256 a workspace's alone")
+  vc_must(!(pc.valid_key_id)("p256:" + b64url(point)) && (wc.valid_key_id)("p256:" + b64url(point)), "a p256 key a workspace's alone")
+  vc_must(!(pc.endpoint_proof)("ws1", rep("aa", 32), "ep", rep("bb", 64)), "no endpoint proof on a person's lock")
+  let digest = crypto::sha256("d".to_bytes())
+  let tsig = match crypto::ed25519_sign(signer_seed(), tagged("t/1", digest)) {
+    Ok(s) => base_codec::hex_encode(s)
+    Err(_) => panic("sign")
+  }
+  vc_must((pc.tagged_sig_valid)(signer_id(), tsig, "t/1", base_codec::hex_encode(digest)), "tagged")
+  vc_must(!(pc.tagged_sig_valid)(signer_id(), upper_hex(tsig), "t/1", base_codec::hex_encode(digest)), "tagged upper-case refused")
 }
 
 test "a sign-in's state, where it may go back to, and what its coming back decides" {
@@ -657,7 +762,9 @@ test "a sign-in's state, where it may go back to, and what its coming back decid
   vc_must(oauth_keep_pending(many, 2000L).length() == oauth_pending_most, "at most 8")
   vc_must(oauth_pending_of(Some(oauth_pending_json(kept))) == Ok(kept), "pending round trip")
   vc_must(oauth_pending_of(None) == Ok([]), "pending none")
-  vc_must(oauth_pending_of(Some(form::Json::Arr([]))).is_err() && oauth_pending_of(Some(parse("{\"n\":{\"ws\":\"w\"}}"))).is_err(), "pending refused")
+  for bad in ["[]", "null", "{\"n\":{\"ws\":\"w\"}}", "{\"n\":{\"ws\":\"w\",\"vault\":\"v\",\"provider\":\"slack\",\"verifier\":\"x\",\"state\":\"s\",\"at\":01}}", "{"] {
+    vc_must(oauth_pending_of(Some(bad)).is_err(), "pending refused: " + bad)
+  }
   vc_must(
     oauth_slack_answer(parse("{\"ok\":true,\"authed_user\":{\"id\":\"U1\",\"access_token\":\"xoxp-1\"},\"team\":{\"name\":\"T\"}}")) ==
     Ok(("xoxp-1", "U1", "T", 0.0)),
