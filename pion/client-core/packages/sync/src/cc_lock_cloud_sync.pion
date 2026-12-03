@@ -175,50 +175,67 @@ fn ClientCore::write_person_lock(self : ClientCore, sub : String, w : PersonWrit
   }
   w.writing = true
   w.again = false
+  // (what this write writes and was asked under, each answer taken by its own write alone)
+  let snap = w.latest.copy()
+  let snap_root = if snap.length() > 0 { lock_entry_hash(codec_to_form(snap[0]), native_lock_crypto()) } else { "" }
+  let this_from = w.replace_from
   let told = w.waiting.copy()
   w.waiting.clear()
-  cb(sub, w.latest, fn(ok : Bool) -> Unit {
+  cb(sub, snap, fn(ok : Bool) -> Unit {
     w.writing = false
-    // (another write asked meanwhile: it says itself whether it is a pin to take back, `keep_person_lock_pinned_k`)
-    if w.again {
-      // (those told of this write wait for the one after it, which writes what was pinned since)
-      for i in 0..<told.length() {
-        w.waiting.push(told[i])
-      }
-      self.write_person_lock(sub, w)
-      return
-    }
-    w.kept = ok
-    let dropped = w.drop_on_fail
-    w.drop_on_fail = false
-    // (a pin taken back whose write failed: let go of here, its own, so neither a word of the cloud's nor a mount
-    // writes or pins it again)
-    if !ok && dropped {
-      w.latest = []
-      w.deleting = false
-      w.kept = true
-      w.replace_from = None
-    }
-    // (written: what it went in place of handed on below; failed and kept to write again, kept with it)
-    let pg = if ok { w.replace_from } else { None }
     if ok {
-      w.replace_from = None
+      if !w.again {
+        w.kept = true
+        w.drop_on_fail = false
+        w.replace_from = None
+      } else if snap_root.length() > 0 && w.latest.length() > 0 && lock_entry_hash(codec_to_form(w.latest[0]), native_lock_crypto()) == snap_root {
+        // (the root it goes on is written: what waits is a write on a root kept, nothing to take back or put in place)
+        w.replace_from = None
+        w.drop_on_fail = false
+      }
+    } else if !w.again {
+      w.kept = false
+      // (a pin taken back whose write failed: let go of here, its own, so neither a word of the cloud's nor a mount
+      // writes or pins it again)
+      if w.drop_on_fail {
+        w.latest = []
+        w.deleting = false
+        w.kept = true
+        w.replace_from = None
+        w.drop_on_fail = false
+      }
     }
     for i in 0..<told.length() {
       (told[i])(ok)
     }
-    // (one written now that a mount meanwhile did not adopt, the account mounted still on the root it goes in place
-    // of: taken from that root to this one, never merged with it, so that root is never written back over it)
-    match pg {
-      Some(from) => if ok && !w.writing && w.latest.length() > 0 && sub == self.membership.effective_sub() && self.person_lock_root() == from {
-        self.person_lock_entries = []
-        self.person_lock_aside = []
-        let _ = self.load_person_lock_json_inner(base_codec::json_arr(w.latest), sub, true)
+    // (what this write kept, taken by the account mounted: in place of the root it replaces where that is still the
+    // one pinned, never merged with it; else on the same root as rules choose; never once the lock was let go of)
+    if ok && snap.length() > 0 && !w.deleting && sub == self.membership.effective_sub() {
+      let adopted = match this_from {
+        Some(from) => if self.person_lock_root() == from {
+          self.person_lock_entries = []
+          self.person_lock_aside = []
+          let _ = self.load_person_lock_json_inner(base_codec::json_arr(snap), sub, true)
+          true
+        } else {
+          false
+        }
+        None => false
+      }
+      let merged = if !adopted && self.person_lock_root() == snap_root && person_lock_entries_fingerprint(self.person_lock_entries) != person_lock_entries_fingerprint(snap) {
+        let (_, changed) = self.load_person_lock_json_inner(base_codec::json_arr(snap), sub, false)
+        changed
+      } else {
+        false
+      }
+      if adopted || merged {
         self.refresh_all_moved_effective()
         self.wake_paused_stations_on_lock_change("")
         self.pair_told(false, true)
       }
-      None => ()
+    }
+    if w.again && !w.writing {
+      self.write_person_lock(sub, w)
     }
   })
 }

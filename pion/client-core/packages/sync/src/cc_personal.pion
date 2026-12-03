@@ -898,8 +898,10 @@ fn ClientCore::personal_pin_k(
       }
     }
   }
+  // (taken back only while what is pinned is still this pin's: never what moved on from it since, `#pinned.get(sub) === entries`)
+  let pinned_fp = person_lock_entries_fingerprint(self.person_lock_entries)
   let take_back = fn() -> Unit {
-    if rollback && st.pins == pin_no {
+    if rollback && st.pins == pin_no && person_lock_entries_fingerprint(self.person_lock_entries) == pinned_fp {
       self.person_lock_entries = was
       self.person_lock_aside = had
       self.refresh_all_moved_effective()

@@ -406,6 +406,11 @@ pub fn try_list_workspace_stations(db : sql::Sql, ws_id : String) -> Option[Arra
     base_codec::Json::Obj(_) => ()
     _ => return None
   }
+  // (another workspace's view kept under this one's id says nothing of this one's stations)
+  match base_codec::json_get(j, "id") {
+    Some(base_codec::Json::Str(pid)) => if pid.length() > 0 && pid != ws_id { return None }
+    _ => ()
+  }
   let xs = match base_codec::json_get(j, "stations") {
     Some(base_codec::Json::Arr(a)) => a
     _ => return None

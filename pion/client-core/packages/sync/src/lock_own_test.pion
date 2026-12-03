@@ -582,6 +582,7 @@ test "own lock r7: a workspace's view whose stations are not of the shape writte
     "{\"id\":\"" + ws2 + "\",\"name\":\"W\",\"stations\":[{\"name\":\"no id\"}]}",
     "{\"id\":\"" + ws2 + "\",\"name\":\"W\",\"stations\":[{\"id\":\"\"}]}",
     "[]",
+    "{\"id\":\"ws-other\",\"name\":\"W\",\"stations\":[]}",
   ]
   for i in 0..<broken.length() {
     put(broken[i])

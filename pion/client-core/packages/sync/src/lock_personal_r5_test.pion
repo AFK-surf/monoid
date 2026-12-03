@@ -279,3 +279,79 @@ test "personal lock R7: what goes on from a restart's new root before it is writ
   let _ = core.load_person_lock_json(base_codec::json_arr(last), "u-alice")
   lw_must(core.person_lock_root() == n_root && core.person_lock_entries.length() == 2, "read back as gone on")
 }
+
+/// A restart's new root `N` pinned with its write held and `N, E` gone on from it as the write waits: `(core, writes held,
+/// what was written, N, E)`.
+fn r8_world(name : String, seed : Int) -> (ClientCore, effect::Runtime, Array[(Bool) -> Unit], Array[Array[base_codec::Json]], form::Json, form::Json, form::Json) {
+  let rt = effect::Runtime::new()
+  let mine = lw_seed(seed)
+  let h = PlHost::new(mine)
+  let kept : Array[(String, Int)] = []
+  let st = LwStation::new(rt)
+  let core = pl_core(rt, name, h, st, kept)
+  let cloud = LwCloud::new(rt)
+  cloud.wire(core)
+  let old = pl_genesis(lw_seed(seed + 1), None)
+  pl_pin(core, [old])
+  let held : Array[(Bool) -> Unit] = []
+  let written : Array[Array[base_codec::Json]] = []
+  core.set_on_person_lock_pinned(fn(_s : String, es : Array[base_codec::Json], done : (Bool) -> Unit) -> Unit {
+    written.push(es)
+    held.push(done)
+  })
+  let _ = lw_call(core, 97, "lock.restartOwn", "{\"workspace\":\"" + LW_WS + "\"}")
+  cloud.reply(200, base_codec::json_obj([]))
+  st.reply_any(200, "{}")
+  lw_must(held.length() == 1, "the new root's write out")
+  let n = codec_to_form(written[0][0])
+  let ext = lw_person_add(mine, "u-alice", 1, lw_hash(n), lw_seed(seed + 2))
+  let (_, changed) = core.load_person_lock_json_inner(lw_codec([n, ext]), "u-alice", false)
+  lw_must(changed, "gone on")
+  core.keep_person_lock_pinned("u-alice")
+  (core, rt, held, written, old, n, ext)
+}
+
+test "personal lock R8: the new root written and what went on from it failing keeps what went on, the pin answered as written" {
+  let (core, rt, held, written, _old, n, _ext) = r8_world("pl-r8-same", 812)
+  (held[0])(true)
+  let _ = rt.run_ready()
+  lw_must(lw_ok(lw_frame(lw_frames(core), 97)), "the pin answered as written")
+  lw_must(held.length() == 2 && written[1].length() == 2, "what went on written next")
+  (held[1])(false)
+  let _ = rt.run_ready()
+  lw_must(core.person_lock_root() == lw_hash(n) && core.person_lock_entries.length() == 2, "what went on kept, never taken back: " + core.person_lock_entries.length().to_string())
+  match core.lock_writes.person_writes.get("u-alice") {
+    Some(pw) => lw_must(!pw.kept && pw.latest.length() == 2 && pw.replace_from.is_none(), "kept to be written again")
+    None => panic("no write kept")
+  }
+  core.retry_person_write("u-alice")
+  let _ = rt.run_ready()
+  lw_must(held.length() == 3 && written[2].length() == 2, "written again as it went on")
+}
+
+test "personal lock R8: a mount on the new root once written takes what went on from it as that is written" {
+  let (core, rt, held, written, _old, n, _ext) = r8_world("pl-r8-mount", 822)
+  (held[0])(true)
+  let _ = rt.run_ready()
+  // (another account mounted and this one again: the disk keeps the new root)
+  core.account_epoch += 1L
+  core.person_lock_entries = []
+  core.person_lock_aside = []
+  let _ = core.load_person_lock_json(base_codec::json_arr(written[0]), "u-alice")
+  lw_must(core.person_lock_root() == lw_hash(n), "the new root read back")
+  (held[held.length() - 1])(true)
+  let _ = rt.run_ready()
+  lw_must(core.person_lock_root() == lw_hash(n) && core.person_lock_entries.length() == 2, "what went on taken: " + core.person_lock_entries.length().to_string())
+  for j in 0..<written.length() {
+    lw_must(lock_entry_hash(codec_to_form(written[j][0]), native_lock_crypto()) == lw_hash(n), "never the old root written")
+  }
+}
+
+test "personal lock R8: the new root's write failing after what went on from it was pinned never takes that back" {
+  let (core, rt, held, _written, _old, n, _ext) = r8_world("pl-r8-fail", 832)
+  (held[0])(false)
+  let _ = rt.run_ready()
+  lw_must(!lw_ok(lw_frame(lw_frames(core), 97)), "the pin answered as not kept")
+  lw_must(core.person_lock_root() == lw_hash(n) && core.person_lock_entries.length() == 2, "what went on kept: " + core.person_lock_entries.length().to_string())
+  lw_must(held.length() == 2, "what went on written next")
+}
