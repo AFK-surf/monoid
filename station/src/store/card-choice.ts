@@ -2,7 +2,7 @@
 // (routes/marks.ts). A card whose options carry ids is chosen by id when one is given, and only by it: a wrong id closes
 // nothing, never falling back to a label that happens to match. Without an id (or on a card from before ids) the
 // option's own label decides. What is kept is the card's own label, never the words a device showed it in.
-// (pion/station-main/packages/station_whole/src/whole_api_ops.pion `marks.thread.closed-card` matches the same)
+// (historical `git show 487d755fb9:pion/station-main/packages/station_whole/src/whole_api_ops.pion` `marks.thread.closed-card` matched the same)
 import type { Json } from "./rows.ts";
 
 const isOption = (o: Json): boolean => o !== null && typeof o === "object" && !Array.isArray(o);

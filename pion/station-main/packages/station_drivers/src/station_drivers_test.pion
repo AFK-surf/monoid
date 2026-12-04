@@ -3831,3 +3831,11 @@ test "claude profile claude_artifacts: false disables Artifacts in settings and 
   expect(!spec_term.settings_json.unwrap_or("").contains("\"enableArtifact\""), "terminal session leaves enableArtifact unset")
   expect(env_get(spec_term.env, "CLAUDE_CODE_DISABLE_ARTIFACT") is None, "terminal session leaves CLAUDE_CODE_DISABLE_ARTIFACT unset")
 }
+
+test "acp_rpc_frame and acp_mcp_servers_json encode ACP initialize and MCP endpoint" {
+  let acp_frame = acp_rpc_frame("1", "initialize", base_codec::json_obj([]))
+  expect(acp_frame.contains("\"initialize\""), "acp_rpc_frame includes method")
+  let acp_mcp = acp_mcp_servers_json("http://127.0.0.1:4761/mcp", "tok-1")
+  expect(acp_mcp.contains("127.0.0.1:4761/mcp"), "acp_mcp_servers_json includes MCP URL")
+  expect(acp_mcp.contains("tok-1"), "acp_mcp_servers_json includes bearer token")
+}

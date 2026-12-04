@@ -77,7 +77,7 @@ ensure_zig() {
     printf '%s\n' "$zbin"
     return 0
   fi
-  echo "station-test-harness/build.sh: zig $zver not found (run pion/station-main/scripts/build.sh first or set ZIG_BIN)" >&2
+  echo "station-test-harness/build.sh: zig $zver not found (run pion/station-host/scripts/build.sh first or set ZIG_BIN)" >&2
   return 1
 }
 

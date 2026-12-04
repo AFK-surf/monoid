@@ -31,34 +31,36 @@ import "view"
 #derive(Eq)
 enum StageShows {
   StageNone
-  StageFlow(PKind)
-  StageReads(Bool)
-  StagePdf
-  StageHtml
-  StageCsv(Bool)
-  StageLines(PKind)
+  StageFlow(PKind, Int)
+  StageReads(Bool, Int)
+  StagePdf(Int)
+  StageHtml(Int)
+  StageCsv(Bool, Int)
+  StageLines(PKind, Int)
 }
 
 ///|
 /// What viewer `vw`'s stage shows now (Viewer::content's choice): what has come of it as it comes; read whole, its
-/// kind's (源码 as code: Viewer::set_source).
+/// kind's (源码 as code: Viewer::set_source). Includes `renewed_told` so a named file refreshed from the station
+/// rebuilds its stage rather than staying on the cached bytes.
 fn Viewer::stage_shows(self : Viewer) -> StageShows {
   let v = self
   v.source_told.get() |> ignore
   v.flow_told.get() |> ignore
+  let rev = v.renewed_told.get()
   let kind = v.shown_kind()
   if v.flowing() {
     match (v.flow, kind) {
-      (Some(_), Some(k)) => .StageFlow(k)
+      (Some(_), Some(k)) => .StageFlow(k, rev)
       _ => .StageNone
     }
   } else {
     match (kind, v.bytes.get()) {
-      (_, Some(_)) if vf_reads(v) => .StageReads(kind == Some(.KMarkdown))
-      (Some(KPdf), Some(_)) => (.StagePdf)
-      (Some(KHtml), Some(_)) if !v.source => (.StageHtml)
-      (Some(KCsv), Some(_)) if !v.source => .StageCsv(sf::lower(v.name).ends_with(".tsv"))
-      (Some(k), Some(_)) => .StageLines(k)
+      (_, Some(_)) if vf_reads(v) => .StageReads(kind == Some(.KMarkdown), rev)
+      (Some(KPdf), Some(_)) => .StagePdf(rev)
+      (Some(KHtml), Some(_)) if !v.source => .StageHtml(rev)
+      (Some(KCsv), Some(_)) if !v.source => .StageCsv(sf::lower(v.name).ends_with(".tsv"), rev)
+      (Some(k), Some(_)) => .StageLines(k, rev)
       _ => .StageNone
     }
   }
@@ -97,14 +99,14 @@ pub fn viewer_stage_node(n : view::View, src : Source, vw : Viewer, width : () -
     }
     match shows {
       StageNone => ()
-      StageFlow(kind) => {
+      StageFlow(kind, _) => {
         let q = taps()
         match vw.flow {
           Some(f) => flow_stage_node(q, n, src, vw, f, kind, width)
           Option::None => ()
         }
       }
-      StageReads(markdown) =>
+      StageReads(markdown, _) =>
       match vw.bytes.untracked() {
         Some(b) => {
           let file = sf::blob_file(b, vw.file.name, vw.file.size, mime=vw.mime, save=fn() { vw.save_tree() })
@@ -157,14 +159,14 @@ pub fn viewer_stage_node(n : view::View, src : Source, vw : Viewer, width : () -
         }
         Option::None => ()
       }
-      StagePdf => {
+      StagePdf(_) => {
         pdf_stage_node(taps(), src, vw, width)
       }
-      StageHtml => html_stage_node(p, vw, width)
-      StageCsv(tab) => {
+      StageHtml(_) => html_stage_node(p, vw, width)
+      StageCsv(tab, _) => {
         csv_stage_node(taps(), vw, tab, width)
       }
-      StageLines(kind) => {
+      StageLines(kind, _) => {
         text_stage_node(taps(), n, src, vw, kind, width)
       }
     }

@@ -1,8 +1,8 @@
 // Wire formats and cryptographic tags for third-party password-manager requests and grants.
 // Kept separate from `station/src/vault/` with its own signature tags and seal domain separation.
 //
-// Canonical wire spec (referenced by `pion/station-main/packages/station_passwords/src/crypto.pion`
-// and `client/core-ts/src/passwords/crypto.ts`):
+// Canonical wire spec (referenced by `client/core-ts/src/passwords/crypto.ts`
+// and historical `git show 487d755fb9:pion/station-main/packages/station_passwords/src/crypto.pion`):
 // - Signature (`Sig`): `{ key: "ed25519:<64hex>" | "p256:<b64url>", alg: "Ed25519" | "ES256", sig: "<hex|b64url>" }`.
 //   Signed bytes: `utf8("<tag>\0") || sha256(utf8(canonical(withoutSig(obj))))` (same as `secret-run/seal.ts`).
 //   Tags: `stillfail-password-grant/1` (grant), `stillfail-password-deny/1` (denial).

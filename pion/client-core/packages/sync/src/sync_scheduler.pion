@@ -27,6 +27,8 @@ pub struct SyncScheduler {
   jobs_waiters : Array[(Option[Int], (effect::Exit[Int]) -> Unit)]
   jobs_next_waiters : Array[(Option[Int], (effect::Exit[Int]) -> Unit)]
   mut focused_thread : Option[Int]
+  /// The viewer's marks asked as shown (`marks_shown`): its workspace in view.
+  mut marks_raised : Bool
   mut idle_preempted_count : Int
   mut completed_order : Array[String]
   mut cred_epoch_getter : Option[() -> Int64]
@@ -68,6 +70,7 @@ pub fn SyncScheduler::new(
     jobs_waiters: [],
     jobs_next_waiters: [],
     focused_thread: None,
+    marks_raised: false,
     idle_preempted_count: 0,
     completed_order: [],
     cred_epoch_getter: None,
@@ -472,6 +475,22 @@ pub fn SyncScheduler::schedule_lock_refresh(self : SyncScheduler, rt : effect::R
   let _ = rt.fork_quiet_named("lock-refresh:" + self.station, fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
     self.run_lock_refresh_loop_k(rt, enqueue_epoch, 0, k)
   })
+}
+
+/// The viewer's marks of this station asked as shown (its workspace come into view: sync.ts `focusMoved`'s `#marksAsk`
+/// at `Priority.shown`), or as they were asked (`false`: in the background where its workspace is not in view).
+pub fn SyncScheduler::marks_shown(self : SyncScheduler, shown : Bool) -> Unit {
+  self.marks_raised = shown
+  if shown {
+    self.lane.prioritize("marks", Some(self.task_key("marks:")), boost=effect::priority_shown())
+  } else {
+    self.lane.prioritize("marks", None)
+  }
+}
+
+/// Whether the viewer's marks of this station are asked as shown (`marks_shown`).
+pub fn SyncScheduler::marks_raised(self : SyncScheduler) -> Bool {
+  self.marks_raised
 }
 
 /// Raise priority for the currently focused chat/thread (`client.focus`),

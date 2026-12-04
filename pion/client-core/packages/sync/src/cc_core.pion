@@ -215,6 +215,8 @@ pub struct ClientCore {
   memberships : MembershipsState
   /// What each station's stream last said, for its `stationDiag` (`note_station_link`).
   station_links : Map[String, StationLinkSeen]
+  /// What waits behind the workspace in view (`cc_in_view.pion`).
+  in_view : InViewWaits
   /// Where a star changed in a workspace is carried to its stations (`views/presets.ts` `carryAll(…, "stars")`).
   mut on_stars_changed : Option[(String) -> Unit]
   /// Files of stations kept on this device (`drive_kept.pion`; nothing kept until the host gives its database).
@@ -240,6 +242,10 @@ pub struct ClientCore {
   pub status_db_notes : Array[views::StatusDbNote]
   /// The notices noticed of the chats' rows and those shown now (`cc_notices.pion`).
   pub notices : NoticesRun
+  /// What shows a station besides the router's subscriptions (`core_runtime`'s), and who is told as one is shown
+  /// (`station_activity.pion`).
+  mut runtime_topics : Option[(String) -> Bool]
+  mut on_station_shown : Option[(Option[String]) -> Unit]
   pub lock_pairing_prompts : Array[views::LockPairingPromptInput]
   // approving a new device face to face, both ends (`cc_lock_pair.pion`)
   pair : PairState
@@ -459,6 +465,7 @@ pub fn ClientCore::new(
     station_presets_seqs: Map::new(),
     memberships: MembershipsState::new(),
     station_links: Map::new(),
+    in_view: InViewWaits::new(),
     on_stars_changed: None,
     drive_kept: DriveKept::none(fn() -> Int64 { rt.now() }),
     composer_uploads: ComposerUploads::new(),
@@ -473,6 +480,8 @@ pub fn ClientCore::new(
     status_downs: [],
     status_db_notes: [],
     notices: NoticesRun::new(),
+    runtime_topics: None,
+    on_station_shown: None,
     lock_pairing_prompts: [],
     pair: PairState::new(),
     vault_key_asks: [],

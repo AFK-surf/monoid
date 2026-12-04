@@ -1,6 +1,6 @@
 // Workspace-wide settings shared across a workspace's stations and members (the rule both sides keep is
 // workspace-settings.ts, the station's side station/src/api/routes/workspace-settings.ts and
-// pion/station-main/packages/station_whole/src/whole_api_readops.pion). Kept in each workspace's own database
+// historical `git show 487d755fb9:pion/station-main/packages/station_whole/src/whole_api_readops.pion`). Kept in each workspace's own database
 // (`workspaceSettings`, never shared across workspaces): a manager's change (`workspaceSettings.set`) takes effect on
 // this device at once and is carried to every station of that workspace as links open, as a station tells
 // `workspaceSettings`, as a stream resumes owed it, and on change here. Never on a timer. Read via `workspaceWays`.

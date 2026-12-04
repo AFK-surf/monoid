@@ -2,10 +2,8 @@
 # (pion/station, pion/station-main) compiles only what changed since the cache it restored, not everything cold.
 # pionc keeps its compiled objects, test binaries and signatures in $PION_CACHE_DIR (unset: $HOME/.cache/pion/cas) and
 # pion.lock's git checkouts in $HOME/.cache/pion/git (pion/station/TOOLCHAIN's compiler: drv_resolve_cache_dir,
-# drv_git_cache_root); PION_CACHE_DIR stays unset so both keep pionc's defaults. Measured on
-# station_main (4 cores): 17-26 s cold, 0.4-1.0 s with nothing changed, 3.0-3.5 s after a top package's edit, 10 s after
-# js_json's. On GitHub's runners (2026-11-30, a hit against a miss): pion-main-unit's check and tests 21 s to 3 s,
-# build-linux-x64's build 35 s to 15 s.
+# drv_git_cache_root); PION_CACHE_DIR stays unset so both keep pionc's defaults. On GitHub's runners (2026-11-30,
+# a hit against a miss): pion-main-unit's check and tests drop from ~21 s to ~3 s.
 #
 #   - id: pion-cas
 #     uses: ./.github/actions/pion-cas

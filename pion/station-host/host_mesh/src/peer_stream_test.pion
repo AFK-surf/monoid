@@ -186,7 +186,6 @@ fn stream_test_plane(root : String, peer_id : String, admitted : Bool, budget : 
     forwards: Forwards::new(),
     members: Members::new(),
     gate: Gate::new(),
-    own: [],
     inbox: PlaneInbox::new(),
     client: station_cloud::PresenceClient::new(store, station_cloud::StationKey::{ seed: test_seed(9), id: self_id }),
     version: "test",

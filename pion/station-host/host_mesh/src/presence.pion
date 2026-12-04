@@ -175,6 +175,7 @@ pub struct PlaneInbox {
   // Non-blocking stop signal: set by `PlaneInbox::stop` so a full `input` never blocks shutdown.
   stop_ch : Channel[Channel[Bool]]
   stopping : AtomicInt
+  reservations : Mutex[ReservedPorts]
 }
 
 // The station's own loopback ports: other stations' programs never reach them through this one.
@@ -204,7 +205,7 @@ pub fn PlaneInbox::stop(self : PlaneInbox, ms : Int64) -> Unit {
   }
 }
 
-pub fn PlaneInbox::new() -> PlaneInbox { PlaneInbox::{input:Channel::new(256),gate:AtomicInt::new(0),stop_ch:Channel::new(1),stopping:AtomicInt::new(0)} }
+pub fn PlaneInbox::new() -> PlaneInbox { PlaneInbox::{input:Channel::new(256),gate:AtomicInt::new(0),stop_ch:Channel::new(1),stopping:AtomicInt::new(0),reservations:Mutex::new(ReservedPorts::new())} }
 
 // Applies rig downgrade delta for `due_ws` through the live Plane CloudStore writer so concurrent
 // presence updates (revocations, memberships, locks) are never clobbered.
@@ -391,7 +392,6 @@ struct Plane {
   forwards : Forwards
   members : Members
   gate : Gate
-  mut own : Array[Int]
   inbox : PlaneInbox
   client : station_cloud::PresenceClient
   version : String
@@ -463,6 +463,7 @@ fn Plane::disconnect(self : Plane,code : Option[Int],why : String,now : Int64,se
   self.person_lock_retries.clear()
   self.client.store.reached=false
   self.next=match phase { BackingOff(delay) => now+delay; _ => now+station_cloud::BACKOFF_MAX_MS }
+  if phase is station_cloud::PresencePhase::Removed { self.members_changed(secs) }
   self.rosters_changed()
 }
 
@@ -632,7 +633,7 @@ pub fn run_presence(w : World,data : String,version : String,fs : station_cloud:
 fn run_presence_in(w : World,proc_scope : Scope,data : String,version : String,fs : station_cloud::CloudFs,key : station_cloud::StationKey,inbox : PlaneInbox) -> Unit {
   let store=station_cloud::CloudStore::open(data,fs)
   let ways=load_ways_store(data,key.id,store,clock_now_ms(w)/1000L,fs)
-  let p=Plane::{net:PeerTransport::new(),front:match env_get(w,"STILLFAIL_MESH_FRONT") { Some(path) if path!="" => Some(FrontLink::new(path,host_shim::pid())); _ => None },forwards:Forwards::new(),members:Members::new(),gate:Gate::new(),own:[],inbox:inbox,client:station_cloud::PresenceClient::new(store,key),version:version,serial:0L,stale_open:false,opening:0L,reading:0L,sending:0L,queued:[],next:0L,last:"",said:[],watchers:[],roster_latches:[],said_watchers:[],synced_person_roots:Map::new(),person_lock_retries:station_cloud::PersonLockRetries::new(),lock_sync:LockSyncState::new(),ways:ways,ways_sync:WaysSyncState::new(),tools:PresenceTools::new(data,proc_scope=Some(proc_scope)),cloud_entry:CloudEntryWatch::new(config_path(w,data))}
+  let p=Plane::{net:PeerTransport::new(),front:match env_get(w,"STILLFAIL_MESH_FRONT") { Some(path) if path!="" => Some(FrontLink::new(path,host_shim::pid())); _ => None },forwards:Forwards::new(),members:Members::new(),gate:Gate::new(),inbox:inbox,client:station_cloud::PresenceClient::new(store,key),version:version,serial:0L,stale_open:false,opening:0L,reading:0L,sending:0L,queued:[],next:0L,last:"",said:[],watchers:[],roster_latches:[],said_watchers:[],synced_person_roots:Map::new(),person_lock_retries:station_cloud::PersonLockRetries::new(),lock_sync:LockSyncState::new(),ways:ways,ways_sync:WaysSyncState::new(),tools:PresenceTools::new(data,proc_scope=Some(proc_scope)),cloud_entry:CloudEntryWatch::new(config_path(w,data))}
   match (fs.read_text)(data + "/mesh/cloud.json") { Ok(Some(s)) => update_rig_ips_from_json(p.net.rig_ips, decoded(s)); _ => () }
   p.net.data=spool_root(data)
   p.ways_sync.relay.load(data,clock_now_ms(w))
@@ -707,7 +708,7 @@ fn run_presence_in(w : World,proc_scope : Scope,data : String,version : String,f
       Ok(Some(Told(token,status,kind,body))) => p.member_told(token,status,kind,body)
       Ok(Some(Streamed(token,status,kind,first))) => p.stream_open(token,status,kind,first)
       Ok(Some(More(token,text,end))) => p.stream_more(token,text,end)
-      Ok(Some(Own(ports))) => { let all : Array[Int]=[]; for t in ports.split(",") { match base_codec::parse_int64_str(t) { Some(n) => all.push(n.to_int()); None => () } }; p.own=all }
+      Ok(Some(Own(ports))) => { let all : Array[Int]=[]; for t in ports.split(",") { match base_codec::parse_int64_str(t) { Some(n) => all.push(n.to_int()); None => () } }; p.inbox.set_own_ports(all) }
       Ok(Some(CommitRigDue(ws_csv, rig_only_cleaned, reply))) => {
         let ws_list : Array[String] = []
         for t in ws_csv.split(",") { if t.trim() != "" { ws_list.push(t.trim()) } }

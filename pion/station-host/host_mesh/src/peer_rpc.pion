@@ -163,15 +163,19 @@ pub fn PeerQueue::len(self : PeerQueue) -> Int {
 }
 
 // Returns `Some(true)` if enqueued, `Some(false)` if closed, or `None` if full (non-blocking).
+// Cleans up any spooled file on rejection (`None` / `Some(false)`).
 fn PeerQueue::try_put(self : PeerQueue, req : PeerRequest) -> Option[Bool] {
   if self.queued.fetch_add(1) >= PEER_QUEUED_MOST {
     let _ = self.queued.fetch_add(-1)
+    req.discard_spool()
     return None
   }
+  let spool_path = match req.spool { Some(sp) => sp.path; None => "" }
   if self.requests.send(move req) {
     Some(true)
   } else {
     let _ = self.queued.fetch_add(-1)
+    if spool_path != "" { let _ = station_sys::unlink(spool_path) }
     Some(false)
   }
 }
@@ -228,7 +232,10 @@ fn dispatch_peer_request(sinks : Array[Sink], method : String, asked : PeerReque
       Some(false) => Closed
       None => Busy
     }
-    None => Unsupported
+    None => {
+      asked.discard_spool()
+      Unsupported
+    }
   }
 }
 

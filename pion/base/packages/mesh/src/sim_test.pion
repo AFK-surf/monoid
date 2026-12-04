@@ -92,8 +92,20 @@ struct SimNet {
   said : Array[Array[String]]
   mut taps : Option[Bool]
   tapped : Array[String]
+  // what `istream.receiveMediaDatagrams` answers (none: no such op) and each it was asked (`<stream> <token>`)
+  mut media_in : Option[Bool]
+  media_asked : Array[String]
+  // what `istream.datagrams` and `tap.opus` answer
+  mut dgrams : Bool
+  mut opus : Bool
+  // what the client's connections say of their paths instead of their own way (none: their way)
+  mut paths : Option[Array[base_codec::Json]]
+  // each relay control the client's endpoint was given (`<op> <peer> <relays>` / `<op> <url>`)
+  relay_ops : Array[String]
   keys : Array[Array[Bytes]]
   mut next_draw : Int
+  addr_updates : Array[base_codec::Json]
+  bind_args : Map[Int, base_codec::Json]
   // the `addr` of every `iroh.connect`, in order
   connects : Array[base_codec::Json]
 }
@@ -108,9 +120,17 @@ fn SimNet::new() -> SimNet {
     ways: Map::new(),
     dials: [],
     connects: [],
+    bind_args: Map::new(),
+    addr_updates: [],
     said: [[], []],
     taps: None,
     tapped: [],
+    media_in: None,
+    media_asked: [],
+    dgrams: false,
+    opus: false,
+    paths: None,
+    relay_ops: [],
     keys: [[], []],
     next_draw: 0,
   }
@@ -268,6 +288,12 @@ fn sim_handle_id(args : base_codec::Json) -> Int {
 
 fn SimNet::ask(self : SimNet, side : Int, op : String, args : base_codec::Json) -> shell::AskResult {
   let h = sim_handle_id(args)
+  if op == "istream.datagrams" {
+    return shell::AskResult::Ok(base_codec::json_bool(self.dgrams))
+  }
+  if op == "tap.opus" {
+    return shell::AskResult::Ok(base_codec::json_bool(self.opus))
+  }
   if op == "fetch.cancel" {
     let cid = match json_get_num(args, "id") {
       Some(n) => n.to_int64()
@@ -309,6 +335,7 @@ fn SimNet::ask(self : SimNet, side : Int, op : String, args : base_codec::Json) 
     }
   }
   if op == "iroh.addAddr" {
+    if side == 0 { self.addr_updates.push(args) }
     return shell::AskResult::Ok(base_codec::json_obj([]))
   }
   if op == "conn.remoteId" {
@@ -328,6 +355,10 @@ fn SimNet::ask(self : SimNet, side : Int, op : String, args : base_codec::Json) 
     }
   }
   if op == "conn.paths" {
+    match (side, self.paths) {
+      (0, Some(ps)) => return shell::AskResult::Ok(base_codec::json_arr(ps))
+      _ => ()
+    }
     match self.handles[side].get(h) {
       Some(SimHandle::Conn(c, _)) => {
         let fields : Array[(String, base_codec::Json)] = [
@@ -523,6 +554,7 @@ fn SimNet::call(self : SimNet, side : Int, id : Int64, op : String, args : base_
       conns: [],
     }
     let eid = self.give(side, SimHandle::End(end))
+    if side == 0 { self.bind_args.set(eid, args) }
     self.shells[side].answer(id, base_codec::json_obj([("id", base_codec::json_int(eid))]))
     return
   }
@@ -558,6 +590,15 @@ fn SimNet::call(self : SimNet, side : Int, id : Int64, op : String, args : base_
       }
       _ => ()
     }
+    self.shells[side].answer(id, base_codec::json_obj([]))
+    return
+  }
+  if op == "iroh.disabledRelays" || op == "iroh.insertRelay" || op == "iroh.removeRelay" {
+    let what = match base_codec::json_get(args, "relays") {
+      Some(rs) => json_get_str(args, "peer").unwrap_or("") + " " + base_codec::json_stringify(rs)
+      None => json_get_str(args, "url").unwrap_or("")
+    }
+    self.relay_ops.push(op + " " + what)
     self.shells[side].answer(id, base_codec::json_obj([]))
     return
   }
@@ -931,6 +972,18 @@ fn SimNet::call(self : SimNet, side : Int, id : Int64, op : String, args : base_
     }
     return
   }
+  if op == "istream.receiveMediaDatagrams" {
+    let token = match json_get_num(args, "token") {
+      Some(n) => n.to_int64()
+      None => 0.to_int64()
+    }
+    self.media_asked.push(h.to_string() + " " + token.to_string())
+    match self.media_in {
+      Some(t) => self.shells[side].answer(id, base_codec::json_bool(t))
+      None => self.shells[side].refuse(id, "no such op")
+    }
+    return
+  }
   if op == "istream.tap" {
     let call_n = match json_get_num(args, "call") {
       Some(n) => n.to_int64()
@@ -940,7 +993,18 @@ fn SimNet::call(self : SimNet, side : Int, id : Int64, op : String, args : base_
       Some(b) => wire::utf8_decode_lossy(b)
       None => ""
     }
-    self.tapped.push(h.to_string() + " " + call_n.to_string() + " " + pref)
+    let cursor = match base_codec::json_get(args, "cursor") {
+      Some(base_codec::Json::Bool(true)) => " cursor"
+      _ => ""
+    }
+    self.tapped.push(h.to_string() + " " + call_n.to_string() + " " + pref + cursor)
+    match (self.taps, cursor) {
+      (Some(true), " cursor") => {
+        self.shells[side].answer(id, base_codec::json_obj([("tapped", base_codec::json_bool(true)), ("cursor", base_codec::json_bool(true))]))
+        return
+      }
+      _ => ()
+    }
     match self.taps {
       Some(t) => self.shells[side].answer(id, base_codec::json_obj([("tapped", base_codec::json_bool(t))]))
       None => self.shells[side].refuse(id, "no such op")
@@ -961,6 +1025,8 @@ struct SimDoor {
   mut handler : (String, String, Bytes) -> (Int, Bytes)
   seen_creds : Array[String]
   seen_paths : Array[String]
+  // every request's head line, as it came
+  seen_heads : Array[String]
   seen_close_reasons : Array[String]
   conns : Array[Incoming]
 }
@@ -977,6 +1043,7 @@ fn SimDoor::new(mesh : Mesh) -> SimDoor {
     },
     seen_creds: [],
     seen_paths: [],
+    seen_heads: [],
     seen_close_reasons: [],
     conns: [],
   }
@@ -1064,6 +1131,7 @@ fn SimDoor::serve_request_k(self : SimDoor, s : Inbound, carry : wire::Carry, k 
         _ => ("GET", "/")
       }
       self.seen_paths.push(path)
+      self.seen_heads.push(line)
       if path == "/duplex" {
         let head = (base_codec::json_stringify(base_codec::json_obj([("status", base_codec::json_int(200)), ("headers", base_codec::json_obj([]))])) + "\n").to_bytes()
         s.out.write_k(head, fn(wex : effect::Exit[Unit]) -> Unit {

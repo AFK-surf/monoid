@@ -383,3 +383,54 @@ test "R2 P1-4: security-mode secret_save seals to device vault_boxes or fails cl
   debug_assert(del_body.contains("\"vault\":\"v_enc\"") && del_body.contains("\"item\":\"i_enc_1\""), "delete targets encrypted vault v_enc")
   db.close()
 }
+
+test "vault_uses index schema and legacy lookup trigger upgrade" {
+  let db = match sql_db::Db::create("") {
+    Ok(d) => d
+    Err(e) => panic("open memory db failed: " + e.message)
+  }
+  let _ = db.exec(
+    "CREATE TABLE sessions(key TEXT PRIMARY KEY, ws TEXT, token TEXT UNIQUE, archived_at INTEGER);" +
+    "CREATE TABLE vault_requests(ws TEXT,id TEXT,session TEXT,status TEXT,body TEXT,thread INTEGER,card_ts TEXT,PRIMARY KEY(ws,id));" +
+    "CREATE TABLE vault_plain(ws TEXT,id TEXT,owner TEXT,version INTEGER,body TEXT,PRIMARY KEY(ws,id));" +
+    "CREATE TABLE vault_plain_lasts(ws TEXT,owner TEXT,lasts TEXT,at INTEGER,PRIMARY KEY(ws,owner));",
+  )
+  match ensure_vault_use_index_schema(db) {
+    Ok(_) => ()
+    Err(e) => panic("ensure_vault_use_index_schema failed: " + e.message)
+  }
+  debug_assert(!has_legacy_lookup_triggers(db).unwrap_or(true), "fresh schema has json_valid-guarded lookup triggers")
+
+  // Simulate pre-upgrade Node handover triggers without json_valid guard.
+  let _ = db.exec(
+    "DROP TRIGGER vault_use_lookup_add;" +
+    "DROP TRIGGER vault_use_lookup_change;" +
+    "CREATE TRIGGER vault_use_lookup_add AFTER INSERT ON vault_requests BEGIN DELETE FROM vault_use_lookup WHERE ws = NEW.ws AND id = NEW.id; INSERT OR REPLACE INTO vault_use_lookup SELECT NEW.ws, NEW.id, json_extract(NEW.body, '$.vault'), json_extract(NEW.body, '$.owner'), json_extract(NEW.body, '$.at') WHERE NEW.status IN ('granted', 'denied') AND json_extract(NEW.body, '$.save') IS NULL; END;" +
+    "CREATE TRIGGER vault_use_lookup_change AFTER UPDATE ON vault_requests BEGIN DELETE FROM vault_use_lookup WHERE ws = OLD.ws AND id = OLD.id; INSERT OR REPLACE INTO vault_use_lookup SELECT NEW.ws, NEW.id, json_extract(NEW.body, '$.vault'), json_extract(NEW.body, '$.owner'), json_extract(NEW.body, '$.at') WHERE NEW.status IN ('granted', 'denied') AND json_extract(NEW.body, '$.save') IS NULL; END;",
+  )
+  debug_assert(has_legacy_lookup_triggers(db).unwrap_or(false), "legacy unguarded triggers detected")
+
+  // Writing a request upgrades both triggers atomically and indexes ambiguous duplicate-key rows.
+  let dup_body = "{\"vault\":\"wrong\",\"vault\":\"plain\",\"owner\":\"alice@example.com\",\"session\":\"s\",\"item\":\"dup-key\",\"mode\":\"proxy\",\"at\":42}"
+  match db.tx(fn(tx : sql_db::Db) -> Result[Int, sql_db::SqlError] {
+    write_request(tx, "INSERT INTO vault_requests VALUES('team','r1','s','granted',?,NULL,NULL)", [text(dup_body)])
+  }) {
+    Ok(_) => ()
+    Err(e) => panic("write_request upgrade failed: " + e.message)
+  }
+  debug_assert(!has_legacy_lookup_triggers(db).unwrap_or(true), "lookup triggers upgraded with json_valid guard")
+  let guarded_ok = match db.first(
+    "SELECT 1 AS ok WHERE (SELECT count(*) FROM sqlite_schema WHERE type='trigger' AND name IN ('vault_use_lookup_add','vault_use_lookup_change') AND instr(sql,'json_valid') > 0) = 2",
+    [],
+  ) {
+    Ok(Some(_)) => true
+    _ => false
+  }
+  debug_assert(guarded_ok, "both lookup triggers carry json_valid guard after upgrade")
+  let amb_ok = match db.first("SELECT 1 AS ok FROM vault_use_ambiguous_v2 WHERE ws='team' AND id='r1' AND dirty=1", []) {
+    Ok(Some(_)) => true
+    _ => false
+  }
+  debug_assert(amb_ok, "vault_use_ambiguous_add_v2 queued duplicate-key row for repair")
+  db.close()
+}

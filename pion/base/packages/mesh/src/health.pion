@@ -494,8 +494,9 @@ fn Mesh::switch(self : Mesh, place : Place, opening : Opening, old : Link, next 
     Some(cur) => cur.uid == opening.uid
     None => false
   }
-  if self.closed || !still {
+  if self.closed || !still || self.way_off(place, next) {
     next.close()
+    self.release_pinned()
     return
   }
   let taken = Opening::new(place, next.credentials, false)

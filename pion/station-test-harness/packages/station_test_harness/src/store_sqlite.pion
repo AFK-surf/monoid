@@ -1737,48 +1737,76 @@ fn test_rig_adds_sqlite_roundtrip(db_path : String) -> Result[Unit, String] {
   Ok(())
 }
 
-fn test_ensure_conversation_chat_sqlite(db_path : String) -> Result[Unit, String] {
-  let s = match station_store::Store::open(db_path, now_ms=1000L) {
+fn test_jobs_token_guard_and_adoptable_sqlite(db_path : String) -> Result[Unit, String] {
+  let s = match station_store::Store::open(db_path, wait_ms=2000, now_ms=1000L) {
     Ok(st) => st
     Err(e) => return Err("open failed: " + e.message)
   }
-  // Insert a session bound ONLY to a Slack thread (must NOT be returned by ensure_conversation_chat_thread).
-  let _ = s.db.run(
-    "INSERT INTO sessions (key, connect, scope, title, created_by, runtime, profile, workspace, token, running, created_at, last_active_at, ws, told_notes) VALUES ('s-slack', 'slack', 'all', 'Slack Chat', 'alice@example.com', 'claude', 'p1', '/tmp/w', 'tok1', 0, 1000, 1000, 'ws-a', 0)",
-    [],
-  )
-  let _ = s.db.run(
-    "INSERT INTO threads (id, surface, channel, thread_ts, title, created_by, created_at, home) VALUES (10, 'slack', 'C123', '1700.001', 'Slack Thread', 'alice@example.com', 1000, NULL)",
-    [],
-  )
-  let _ = s.db.run(
-    "INSERT INTO thread_sessions (thread, session, connect, joined_at) VALUES (10, 's-slack', 'slack', 1000)",
-    [],
-  )
-  let alice = test_viewer_member("alice@example.com", "ws-a")
-  let bob = test_viewer_member("bob@example.com", "ws-b")
-  // Cross-workspace viewer must be refused 404.
-  match station_whole::ensure_conversation_chat_thread(s, "s-slack", bob, None, 2000L) {
-    Err(e) if e.status == 404 => ()
-    _ => { s.close(); return Err("cross-workspace viewer must get 404") }
+  match s.insert_session(st_make_session("s-job-guard", "chat", "all", "tok-jg", 1000L)) {
+    Ok(_) => ()
+    Err(e) => { s.close(); return Err("insert_session failed: " + e.message) }
   }
-  // Same-workspace viewer must NOT get Slack thread 10; must create a new CHAT thread with home = 's-slack'.
-  let (tid1, created1) = match station_whole::ensure_conversation_chat_thread(s, "s-slack", alice, None, 2000L) {
-    Ok(pair) => pair
-    Err(e) => { s.close(); return Err("ensure_conversation_chat_thread failed: " + e.message) }
+  let j1 = station_store::JobRecord::{
+    id: "job_guard_1",
+    session_key: "s-job-guard",
+    name: "svc-1",
+    command: "sleep 1",
+    cwd: "/tmp",
+    port: Some(4399L),
+    token: "tok-right-0123456789abcdef",
+    state: "running",
+    pgid: Some(2147483630L),
+    exit_code: None,
+    started_at: 1000L,
+    ended_at: None,
+    restarts: 0L,
+    log: "/tmp/job_guard_1.log",
+    watch: false,
+    queued: None,
+    screen: None,
+    small: None,
+    size: None,
+    ran_at: Some(1000L),
   }
-  if tid1 == 10L || !created1 {
-    s.close()
-    return Err("must create a new CHAT home thread (not Slack thread 10)")
+  let j2 = station_store::JobRecord::{
+    ..j1,
+    id: "job_guard_2",
+    token: "tok-right-2-0123456789abcd",
+    pgid: Some(2147483631L),
+    log: "/tmp/job_guard_2.log",
   }
-  // Second call must return the exact same home thread idempotently with created=false.
-  let (tid2, created2) = match station_whole::ensure_conversation_chat_thread(s, "s-slack", alice, None, 3000L) {
-    Ok(pair) => pair
-    Err(e) => { s.close(); return Err("second ensure_conversation_chat_thread failed: " + e.message) }
+  match station_store::insert_job(s.db, j1) {
+    Ok(_) => ()
+    Err(e) => { s.close(); return Err("insert_job j1 failed: " + e.message) }
   }
-  if tid2 != tid1 || created2 {
-    s.close()
-    return Err("expected idempotent thread id " + tid1.to_string() + ", got " + tid2.to_string())
+  match station_store::insert_job(s.db, j2) {
+    Ok(_) => ()
+    Err(e) => { s.close(); return Err("insert_job j2 failed: " + e.message) }
+  }
+  match station_store::update_job_state(s.db, "job_guard_1", "stopped", None, None, Some(2000L), token=Some("tok-wrong")) {
+    Ok(updated) => if updated { s.close(); return Err("update_job_state with wrong token must not update row") }
+    Err(e) => { s.close(); return Err("update_job_state wrong token errored: " + e.message) }
+  }
+  match station_store::lookup_job_status(s.db, "job_guard_1") {
+    Ok(Some((state, _exit_code, _ended_at))) => if state != "running" { s.close(); return Err("wrong token mutated state to " + state) }
+    _ => { s.close(); return Err("lookup_job_status missing job_guard_1") }
+  }
+  match station_store::list_adoptable_jobs(s.db) {
+    Ok(rows) => if rows.length() < 2 { s.close(); return Err("list_adoptable_jobs returned < 2 rows") }
+    Err(e) => { s.close(); return Err("list_adoptable_jobs failed: " + e.message) }
+  }
+  match station_store::update_job_state(s.db, "job_guard_1", "stopped", None, Some(0L), Some(2500L), token=Some("tok-right-0123456789abcdef")) {
+    Ok(updated) => if !updated { s.close(); return Err("update_job_state with matching token did not update row") }
+    Err(e) => { s.close(); return Err("update_job_state right token errored: " + e.message) }
+  }
+  match station_store::lookup_job_status(s.db, "job_guard_1") {
+    Ok(Some((state, exit_code, ended_at))) => {
+      if state != "stopped" || exit_code != Some(0) || ended_at != Some(2500L) {
+        s.close()
+        return Err("lookup_job_status mismatch after update: state=" + state)
+      }
+    }
+    _ => { s.close(); return Err("lookup_job_status failed after update") }
   }
   s.close()
   Ok(())
@@ -1799,7 +1827,7 @@ pub fn run_selftest(temp_dir : String) -> Result[Unit, String] {
   match test_r5_card_outbox_install_compat(temp_dir + "/r5_narrow.db", temp_dir + "/r5_node.db") { Ok(_) => (), Err(e) => return Err("r5_outbox_compat: " + e) }
   match test_usage_15m_exact_rollup(temp_dir + "/usage_15m.db") { Ok(_) => (), Err(e) => return Err("usage_15m_exact_rollup: " + e) }
   match test_rig_adds_sqlite_roundtrip(temp_dir + "/rig_adds.db") { Ok(_) => (), Err(e) => return Err("rig_adds_sqlite: " + e) }
-  match test_ensure_conversation_chat_sqlite(temp_dir + "/ensure_chat.db") { Ok(_) => (), Err(e) => return Err("ensure_conversation_chat: " + e) }
+  match test_jobs_token_guard_and_adoptable_sqlite(temp_dir + "/jobs_guard.db") { Ok(_) => (), Err(e) => return Err("jobs_token_guard: " + e) }
   match test_fb109_opened_chats_import(temp_dir + "/fb109_opened.db") { Ok(_) => (), Err(e) => return Err("fb109_opened_chats_import: " + e) }
   Ok(())
 }

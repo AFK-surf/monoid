@@ -379,14 +379,16 @@ fn ClientCore::lock_read_decide_k(
   // (what a moved chain held only now is made of, read of those that named it before it was held, waited for: one
   // not read or not kept is the read's failure too)
   let held_g = self.held_genesis_of(ws)
-  self.lock_read_given_later_k(ws, served, fn(later : Option[String]) -> Unit {
+  // (a station whose chain is not the one held now, not read of: none of this read's to fail, its own read not standing)
+  let skipped : Map[String, Bool] = Map::new()
+  self.lock_read_given_later_k(ws, served, skipped, fn(later : Option[String]) -> Unit {
     if kept_err[0].is_none() {
       kept_err[0] = later
     }
     // (what a moved chain held is made of, as each station gave it now, not whole: the read's failure all the same)
     if kept_err[0].is_none() {
       for i in 0..<served.length() {
-        if !served[i].complete && kept_err[0].is_none() {
+        if !served[i].complete && skipped.get(served[i].id).is_none() && kept_err[0].is_none() {
           kept_err[0] = Some("what the moved chain is made of not read whole of " + served[i].id)
         }
       }
@@ -657,7 +659,14 @@ fn ClientCore::lock_read_end_k(
 /// What the moved chain held only now is made of, read of each station that named its head before it was held
 /// (`givenOf` once held: the read that brought the chain brings its state too); `done` once every one answered, with
 /// the first failure: a station not answering while what the read was asked under stands, or what it gave not kept.
-fn ClientCore::lock_read_given_later_k(self : ClientCore, ws : String, served : Array[LockServed], done : (Option[String]) -> Unit) -> Unit {
+/// `skipped`: those whose chain is not the root held now, so not read of (their reads stand not, nothing failed).
+fn ClientCore::lock_read_given_later_k(
+  self : ClientCore,
+  ws : String,
+  served : Array[LockServed],
+  skipped : Map[String, Bool],
+  done : (Option[String]) -> Unit,
+) -> Unit {
   let left = [1]
   let failed : Array[Option[String]] = [None]
   let one_done = fn() -> Unit {
@@ -672,6 +681,7 @@ fn ClientCore::lock_read_given_later_k(self : ClientCore, ws : String, served : 
       (Some(serves), Some(h)) => {
         let mf = self.moved_read_fence(ws, h.genesis)
         if !self.moved_read_stands(mf) {
+          skipped.set(a.id, true)
           continue
         }
         left[0] += 1
@@ -681,6 +691,11 @@ fn ClientCore::lock_read_given_later_k(self : ClientCore, ws : String, served : 
             let why = match self.keep_moved_given(mf, g.logs, g.bodies) {
               Err(e) => Some(e)
               Ok(_) => if !g.complete { Some("what the moved chain is made of not read whole of " + a.id) } else { None }
+            }
+            // (whole and kept: that station's read may stand, by what it was asked)
+            if why.is_none() {
+              a.complete = true
+              a.asked = g.asked
             }
             if failed[0].is_none() {
               failed[0] = why

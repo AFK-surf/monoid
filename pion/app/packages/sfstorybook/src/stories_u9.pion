@@ -133,7 +133,7 @@ fn stories_u9() -> Array[Story] {
       let part = kept(40)
       side_by_side(card, fn(r) {
         for failed in [false, true] {
-          sf::bar_meter_button_node(r, fn() { "加载" }, fn(_) { part.set((part.get() + 20) % 120) }, ring=20.0, part=fn() { part.get().to_double() }, value=fn() { "\{part.get()}%" }, color=fn() { if failed { sf::theme().p.red } else { sf::theme().p.muted } }, loc="src/sfstorybook/stories_u9.mbt:166:17-174:18@stillfail")
+          sf::bar_meter_button_node(r, fn() { "加载" }, fn(_) { part.set((part.get() + 20) % 120) }, part=fn() { part.get().to_double() }, value=fn() { "\{part.get()}%" }, color=fn() { if failed { sf::theme().p.red } else { sf::theme().p.muted } }, loc="src/sfstorybook/stories_u9.mbt:166:17-174:18@stillfail")
           |> ignore
         }
       })

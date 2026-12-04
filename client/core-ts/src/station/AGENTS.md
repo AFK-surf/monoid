@@ -6,6 +6,11 @@
 - Every sync cause in `CAUSES` (alone and with all app topics held) reads at most 2x what it writes and sends, or 8 KB, growing no faster at 3x scale (`OVER_WRITE` and `GROWS_WRITE` only fall). Add every new sync cause to `CAUSES`.
 - `client/core-ts/test/view-work.test.ts` (`work.ts` `walked`) counts tracked reads, recomputations, `share`/`equal` walks, keyed diffs, and output shaping per cause past reference-identical items (`same`). Work must not grow at 3x shown window size or 3x total chats (`OVER_SHOWN` and `OVER_CHATS` only shrink as sets).
 
+## A burst of a stream's events
+
+- A chunk of a station's stream is told a slice at a time (`client/core-ts/src/station/link.ts` `EVENTS_SLICE_MS`, or at once where a page waits on the store's first values): before each turn given away, where the stream is is written down in the same write as what its events changed (`heard`), and after it the stream's generation and link are looked at again. One event alone never waits.
+- What a later event of the same chunk makes nothing of is not told (`client/core-ts/src/station/burst.ts` `coalesced`): the latest is told in the place of the first, so a stream ended in the middle of the chunk leaves nothing told that its next tells again on top of something older. Every event still counts as heard (`events`, `recordInbound`, the cursor, `back`). Nothing is made one across a `missed`: the station's read afresh stands where it is, and an event after it told before it would be undone by that read.
+
 ## Sync row construction (`client/core-ts/test/rows-changed.test.ts`)
 
 - Build station rows through the link memo (`client/core-ts/src/station/rows-made.ts` `RowsMemo`, returning frozen previous rows when inputs match by reference) and write against `#chatsHeld` (`client/core-ts/src/db/chats.ts`, holding row object and place, not JSON). One single-chat event builds and serializes 1-2 rows, reads no extra chat JSON, stays constant at 3x chats, and matches a cold rebuild.

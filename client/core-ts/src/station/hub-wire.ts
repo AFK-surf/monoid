@@ -9,7 +9,7 @@ import { ml_dsa87 } from "@noble/post-quantum/ml-dsa.js";
 import { sha256 } from "@noble/hashes/sha2.js";
 import { Deferred, Effect, Fiber, Queue, Scope } from "effect";
 import { CoreError, asCoreError } from "../error.ts";
-import type { Host, Pull, TextSocket } from "../host.ts";
+import type { DuplexSocket, Host, Pull } from "../host.ts";
 import { t } from "../i18n.ts";
 import { laterSleep, type Runner } from "../runtime.ts";
 import { utf8 } from "../util.ts";
@@ -224,7 +224,7 @@ class SharedHubLink {
   #account: string;
   #readOnly: boolean;
 
-  #socket: TextSocket | null = null;
+  #socket: DuplexSocket | null = null;
   #welcomed = false;
   #connecting: Deferred.Deferred<void, CoreError> | null = null;
   #fiber: Fiber.Fiber<void, never> | null = null;
@@ -385,6 +385,7 @@ class SharedHubLink {
             for (;;) {
               const text = yield* Effect.mapError(sock.take, asCoreError);
               if (text === null) break;
+              if (typeof text !== "string") continue;
               self.counts.heard++;
               self.#rxBytes += utf8(text).length;
               self.#heardAt = self.#host.monotonicMs();
@@ -562,7 +563,9 @@ class SharedHubLink {
           ["stillfail-follows", "1"],
           ["stillfail-spared", "1"],
           ["stillfail-live-rates", "1"],
-          ["stillfail-idempotent", "1"],
+          // No `stillfail-idempotent` (a stream is no write) and no build (the Hub does not know it): with the one and
+          // not the other, Requests.stream's version check (oldest.ts) takes the reply for a station from before build
+          // numbers and fails the stream as station_too_old. Answers the station gives itself say both.
         ],
         body: pull,
         via: "hub",

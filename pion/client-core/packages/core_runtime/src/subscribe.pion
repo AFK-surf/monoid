@@ -214,6 +214,8 @@ fn runtime_subscribe(
       }
       // (what the stations' streams and ways are asked for follows what is shown: `stations` reads their machines)
       sess.core.host_topics_moved(topic)
+      // (a station shown now is active at once: its mesh's idle steer woken, `topics.ts` `start`)
+      sess.core.station_topic_shown(topic)
       let out_ev = match val_opt {
         Some(cur_val) =>
         match runtime_first_of(sess, sub, cur_val, have, from_id) {

@@ -24,11 +24,15 @@ fn Copies::keeping_of(self : Copies, key : String) -> Keeping {
 
 // What the export knows of where a file is now (`sources`): only files the station's own copy names.
 fn Copies::sources(self : Copies, hashes : Array[String]) -> Result[Map[String,String],String] {
+  export_sources(self.exports, fn() -> Bool { self.stop.load() != 0 }, hashes)
+}
+
+fn export_sources(exports : Channel[ExportAsk], stopped : () -> Bool, hashes : Array[String]) -> Result[Map[String,String],String] {
   let list : Array[base_codec::Json] = []
   for h in hashes { list.push(base_codec::json_str(h)) }
-  let got = self.export(base_codec::json_obj([("type",base_codec::json_str("sources")),("hashes",base_codec::json_arr(list))]))?
+  let got = ask_export(exports, stopped, base_codec::json_obj([("type",base_codec::json_str("sources")),("hashes",base_codec::json_arr(list))]))?
   let out : Map[String,String] = Map::new()
-  match got { Obj(_) => { for h in hashes { match base_codec::json_get(got,h) { Some(Str(p)) => out.set(h,p); _ => () } } }; _ => () }
+  match got { Obj(fields) => { for entry in fields { match entry.1 { Str(p) => out.set(entry.0,p); _ => () } } }; _ => () }
   Ok(out)
 }
 

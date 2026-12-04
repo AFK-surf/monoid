@@ -104,8 +104,11 @@ test "R3 P1-3: PeerQueue rejects busy non-blockingly when full and timeout marks
     debug_assert(dispatch_peer_request(p.net.sinks, "task.run", move req) is DispatchPeer::Queued, "within bound")
   }
   debug_assert(q.full() && q.len() == PEER_QUEUED_MOST, "queue at capacity")
-  let overflow = PeerRequest::{ workspace: "w1", peer: "st-b", request: "{\"method\":\"task.run\"}", raw: None, spool: None, allow_rig: false, bootstrap_peer: false, token: 999L, inbox: p.inbox, cancelled: AtomicInt::new(0) }
+  let busy_spool = "/tmp/stillfail-peer-busy-" + host_shim::pid().to_string() + ".spool"
+  debug_assert(station_sys::write_file_mode(busy_spool, "overflow".to_bytes(), 384, false), "create busy spool file")
+  let overflow = PeerRequest::{ workspace: "w1", peer: "st-b", request: "{\"method\":\"task.run\"}", raw: None, spool: Some(Spooled::{ path: busy_spool, sha256: "def", error: "" }), allow_rig: false, bootstrap_peer: false, token: 999L, inbox: p.inbox, cancelled: AtomicInt::new(0) }
   debug_assert(dispatch_peer_request(p.net.sinks, "task.run", move overflow) is DispatchPeer::Busy, "full queue rejects non-blockingly with Busy")
+  debug_assert(station_sys::lstat_raw(busy_spool).is_none(), "Busy rejection unlinks spooled file")
   // Drain the queue back to empty.
   let mut drained = 0
   while true {

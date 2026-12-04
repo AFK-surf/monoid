@@ -251,6 +251,12 @@ fn FakeDb::answer(self : FakeDb, op : String, args : base_codec::Json) -> shell:
     if stmt == sql_ensure_letters() {
       return shell::AskResult::Ok(base_codec::json_null())
     }
+    let numbers = log_numbers()
+    for i in 0..<numbers.length() {
+      if stmt == numbers[i].1 {
+        return shell::AskResult::Ok(base_codec::json_null())
+      }
+    }
     if stmt == "DELETE FROM chat_tag" || stmt == sql_chat_tag_refill() || stmt == "DELETE FROM chat_agent" || stmt == sql_chat_agent_refill() {
       return shell::AskResult::Ok(base_codec::json_null())
     }

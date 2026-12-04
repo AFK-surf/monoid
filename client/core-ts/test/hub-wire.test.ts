@@ -1,3 +1,4 @@
+import { stationTooOld } from "../src/station/oldest.ts";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { ml_dsa87 } from "@noble/post-quantum/ml-dsa.js";
@@ -18,7 +19,7 @@ import {
 import { BULK } from "../src/station/requests.ts";
 import * as present from "../src/present.ts";
 import { readAll, type RequestHead, type StationWire, type WireReply } from "../src/station/wire.ts";
-import type { Host, TextSocket } from "../src/host.ts";
+import type { DuplexSocket, Host } from "../src/host.ts";
 import { utf8 } from "../src/util.ts";
 
 class InMemoryClientHub {
@@ -57,7 +58,7 @@ class InMemoryClientHub {
       storageGet: (k: string) => Effect.succeed(storage.get(k) ?? null),
       storageSet: (k: string, v: Uint8Array) => Effect.sync(() => { storage.set(k, v); }),
       storageDelete: (k: string) => Effect.sync(() => { storage.delete(k); }),
-      websocketDuplex: (_url: string, _protocols: string[]): Effect.Effect<TextSocket, any, Scope.Scope> =>
+      websocketDuplex: (_url: string, _protocols: string[]): Effect.Effect<DuplexSocket, any, Scope.Scope> =>
         Effect.gen(function* () {
           const inbox = yield* Queue.unbounded<string | null>();
           const rec = { inbox, sent: [] as any[], nonce: `nonce-${self.sockets.length + 1}`, closed: false };
@@ -74,8 +75,9 @@ class InMemoryClientHub {
           reply({ type: "challenge", nonce: rec.nonce });
           return {
             take: Queue.take(inbox),
-            send: (text: string) =>
+            send: (text) =>
               Effect.sync(() => {
+                assert.ok(typeof text === "string");
                 const frame = JSON.parse(text);
                 rec.sent.push(frame);
                 if (frame.type === "hello") {
@@ -338,6 +340,36 @@ test("HubStationWire: attaches fetchCredential on client.req and refreshes once 
     assert.equal(fetchCalls[0]!.fresh, false);
     assert.equal(fetchCalls[1]!.fresh, true);
     assert.equal(fallbackCalls.length, 0);
+  } finally {
+    hubWire.closeAll();
+    runner.shutdown();
+  }
+});
+
+test("HubStationWire: an events stream through the Hub passes the client's station-version check", async () => {
+  // Requests.stream rejects a reply its version check takes for a station from before build numbers (oldest.ts): every
+  // events stream through the Hub failed with station_too_old, so its fanned-out events had no stream to go to.
+  const mockHub = new InMemoryClientHub();
+  mockHub.setOnline("ws-1", ["st-a"]);
+  const runner = new Runner();
+  const { wire: inner } = makeFallbackWire();
+  const hubWire = new HubStationWire(inner, {
+    host: mockHub.host(),
+    runner,
+    pqKey: makeClientHubPqKey(new Uint8Array(32).fill(5)),
+    hubFor: (ws) => (ws === "ws-1" ? { url: "wss://hub.example.test/v1/hub/ws", account: "lin@example.com" } : null),
+  });
+  try {
+    await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const path = "/events?running=1&views=1&rows=1&shared=1&overviewPatch=1";
+          const rep = yield* hubWire.request(new StationAddr("ws-1", "st-a"), { method: "GET", path: `/admin/api${path}`, headers: [] }, new Uint8Array(0));
+          assert.equal(rep.via, "hub");
+          assert.equal(stationTooOld(rep.headers, path), null);
+        }),
+      ),
+    );
   } finally {
     hubWire.closeAll();
     runner.shutdown();

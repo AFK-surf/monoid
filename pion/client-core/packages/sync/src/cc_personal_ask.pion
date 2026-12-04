@@ -76,6 +76,16 @@ fn ClientCore::personal_ask_k(self : ClientCore, ws : String, id : String, join 
     }
     None => ()
   }
+  // (and the answer of one sent since the station's stream opened, landed already: `personLanded`)
+  if join && self.personal_read_since(key) {
+    match rd.landed.get(key) {
+      Some((_, r)) => {
+        k(r)
+        return
+      }
+      None => ()
+    }
+  }
   let mine = match turn.next {
     Some(n) => n
     None => {
@@ -144,6 +154,22 @@ fn ClientCore::personal_ask_send(self : ClientCore, ws : String, id : String, tu
     }
   }
   let n = self.personal_next_word()
+  // (sent on the station's latest stream: what it hears is all that stream tells again)
+  let stream = match self.station_events(key) {
+    Some(ev) => ev.stream_no()
+    None => 0
+  }
+  let landed_now = fn(r : PersonAsked) -> Unit {
+    // (the latest sent landed: one sent earlier landing later never takes its place)
+    let was_n = match rd.landed.get(key) {
+      Some((_, PersonAsked::Answer(_, m))) => m
+      _ => 0
+    }
+    if n >= was_n {
+      rd.landed.set(key, (stream, r))
+    }
+    finish(r)
+  }
   let held = rd.tags.get(key)
   let headers : Array[(String, String)] = [("accept", "application/json")]
   match held {
@@ -170,7 +196,7 @@ fn ClientCore::personal_ask_send(self : ClientCore, ws : String, id : String, tu
           if reply.status == 304 {
             match held {
               Some((_, Some(_), Some(answer))) => {
-                finish(PersonAsked::Answer(answer, n))
+                landed_now(PersonAsked::Answer(answer, n))
                 return
               }
               _ => {
@@ -196,7 +222,7 @@ fn ClientCore::personal_ask_send(self : ClientCore, ws : String, id : String, tu
             if n >= was_n {
               rd.tags.set(key, (n, tag, match tag { Some(_) => Some(j); None => None }))
             }
-            finish(PersonAsked::Answer(j, n))
+            landed_now(PersonAsked::Answer(j, n))
           } else if proto_str(j, "code") == Some("lock_unconfirmed") {
             finish(PersonAsked::Unconfirmed)
           } else {
