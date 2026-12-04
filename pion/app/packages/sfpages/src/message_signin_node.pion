@@ -99,6 +99,16 @@ fn signin_card_node(v : view::View, here : MessageNodeHere, core : Option[settin
       None => false
     }
   }
+  // (its nodes counted, its panel of logins going with them; what it holds of the Bitwarden plugin at a turn gone by
+  // let go of as it is made again, though signin_bitwarden_moved let go of it as the turn moved)
+  signals::untracked(fn() {
+    let id = ask().id
+    signin_card_made(id, true)
+    v.owns(fn() { signin_card_made(id, false) }) |> ignore
+    if !signin_bitwarden_fresh(id) {
+      signin_bitwarden_let_go(id)
+    }
+  })
   // (the two-zone liquid glass card every ask has, a vault's: what is asked over a hairline, its answer under it,
   // vault_card_node)
   sf::ask_glass_card_node(v, fn(k) {
@@ -190,25 +200,6 @@ fn signin_foot_node(v : view::View, core : settings::Core, station : String, ses
   let id = fn() { ask().id }
   let step = fn() { signin_steps.get(id()).unwrap_or("") }
   let now = fn() { signals::untracked(ask) }
-  // (what the card holds of the Bitwarden plugin is of the vault it was unlocked as when it was taken
-  // (signin_bitwarden_as, kept beside the card, so a card made again sees a lock that came while it was away): locked,
-  // turned off, let go of or opened on another vault or folder, the card lets go of it, signin_bitwarden_let_go)
-  v.reacts(fn() {
-    if signin_bitwarden_holding.get(id()).unwrap_or(false) {
-      (true, signin_bitwarden_session(core, station))
-    } else {
-      (false, "")
-    }
-  }, fn(held) {
-    let (holds, _) = held
-    if holds {
-      signals::untracked(fn() {
-        if signin_bitwarden_stale(core, station, id()) {
-          signin_bitwarden_let_go(id())
-        }
-      })
-    }
-  })
   // (a run of op under way ended, as the host's word says: what it said taken, once)
   v.reacts(fn() { mbt_compat::opt_bind(mbt_compat::opt_bind(signin_runs.get(id()), fn(r) { r.run.get() }), fn(run) { run.done() }) is Some(_) }, fn(ended) { if ended { signals::untracked(fn() { signin_took(core, station, now()) }) } })
   // (the login the system's autofill gave for the card's site, as the host's word says it came: sent, the ask let go)

@@ -13466,11 +13466,11 @@ let signin_bitwarden_to : sf::LiveMap[String, String] = sf::LiveMap::new()
 let signin_bitwarden_used : sf::LiveMap[String, Bool] = sf::LiveMap::new()
 
 // origin: signin_card.mbt:69:1:60:60
-let signin_bitwarden_holding : sf::LiveMap[String, Bool] = sf::LiveMap::new()
+let signin_bitwarden_held : mbt_compat::OrderedMap[String, SignInBitwardenHeld] = mbt_compat::ordered_map_new()
 
-// What the Bitwarden plugin was unlocked as (signin_bitwarden_session) as each card took what it holds of it, kept
-// across the card's nodes: a card made again after it locked or opened another vault lets go of what it holds.
-let signin_bitwarden_as : mbt_compat::OrderedMap[String, String] = mbt_compat::ordered_map_new()
+let signin_bitwarden_gens : mbt_compat::OrderedMap[String, SignInBitwardenGen] = mbt_compat::ordered_map_new()
+
+let signin_cards_here : sf::LiveMap[String, Int] = sf::LiveMap::new()
 
 // origin: signin_card.mbt:73:1:49:68
 let signin_bitwarden_turns : mbt_compat::OrderedMap[String, Int] = mbt_compat::ordered_map_new()
