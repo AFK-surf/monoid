@@ -68,6 +68,9 @@ export const LONG_SLEEP_RECONNECT_RELAYS_MS = 10 * 60_000;
 export const TICK_MS = 5_000;
 /// How often a settled idle station's healthy main link is pinged while no UI views it (`MeshEnv.idle`).
 export const IDLE_TICK_MS = 30_000;
+/// Rolling window for piggybacked `mesh.health` power/wakeup summary spans (emitted on existing ticks/wakes; zero extra timers).
+export const HEALTH_REPORT_MS = 15 * 60_000;
+const HEALTH_MIN_CLOSE_MS = 60_000;
 /// A ping not answered by then counts as having taken this long, and as missed.
 export const PING_TIMEOUT_MS = 3_000;
 /// The ways kept open to a station: the one its requests go on, and up to two others (best interactive and best bulk).
@@ -1176,6 +1179,15 @@ export class Mesh {
   #notifiedWakeGen = -1;
   /// Monotonic network-reset generation bumped whenever `#deadRelays` is cleared (`wake.suspectsConnections()`).
   #netGen = 0;
+  /// Rolling counters for piggybacked `mesh.health` power/wakeup telemetry (reset on each emitted summary).
+  #healthSince = 0;
+  #healthSteerPings = 0;
+  #healthIdleTicks = 0;
+  #healthActiveTicks = 0;
+  #healthDials = 0;
+  #healthRebinds = 0;
+  #healthNetworkChanges = 0;
+  #healthRelayReconnects = 0;
   /// The relays of each fence a station was dialled in (`#fence`), by the fence.
   readonly #fences = new Map<string, string[]>();
   /// By address: the ways open to it (the link requests go on among them), each pinged every TICK_MS while it has any.
@@ -1300,6 +1312,7 @@ export class Mesh {
     this.#speeds = speeds;
     this.#said = said;
     this.#quality = quality;
+    this.#healthSince = this.now();
   }
 
   /// Binds the endpoint with the stored device key (made and stored the first time). No relays binds without one.
@@ -2094,6 +2107,7 @@ export class Mesh {
         return this.#endpoint;
       }
       this.#reboundAt = now;
+      this.#healthRebinds++;
       const d = Deferred.makeUnsafe<IrohEndpoint>();
       this.#rebinding = d;
       const self = this;
@@ -3494,6 +3508,7 @@ export class Mesh {
                 );
           const self = this;
           const dialStarted = this.now();
+          this.#healthDials++;
           const dialNetGen = this.#netGen;
           const dialWakeGen = this.#wakeGen;
           const roundDeadline = dialStarted + ONTO_MAX_MS + CONNECT_TIMEOUT_MS;
@@ -4619,6 +4634,9 @@ export class Mesh {
         const cur = this.current(addr);
         const before = this.#live(addr);
         if (before.length === 0 && (cur === null || !cur.usable())) break;
+        if (waitMs > TICK_MS) this.#healthIdleTicks++;
+        else this.#healthActiveTicks++;
+        this.#healthSteerPings += before.length;
         yield* this.#sample(addr, before);
         const relax = this.#withSnap(addr, () => {
           this.#tellHealth(addr);
@@ -4638,6 +4656,7 @@ export class Mesh {
           if (this.#closed || !this.#links.has(addr)) break;
           this.#withSnap(addr, () => this.#afterHotOnTick(addr));
         }
+        this.#maybeReportHealth(false);
       }
       this.#steering.delete(addr);
     });
@@ -4948,8 +4967,61 @@ export class Mesh {
     });
   }
 
+  /// Emits a rolling `mesh.health` summary span piggybacked on existing ticks/wakes/close (zero extra timers).
+  #maybeReportHealth(closing: boolean): void {
+    const now = this.now();
+    const elapsed = now - this.#healthSince;
+    const minMs = closing ? HEALTH_MIN_CLOSE_MS : HEALTH_REPORT_MS;
+    if (elapsed < minMs) return;
+    const activity =
+      this.#healthSteerPings +
+      this.#healthIdleTicks +
+      this.#healthActiveTicks +
+      this.#healthDials +
+      this.#healthRebinds +
+      this.#healthNetworkChanges;
+    if (activity === 0) {
+      this.#healthSince = now;
+      return;
+    }
+    const open = this.#openLinks();
+    let mainLinks = 0;
+    let pinnedLinks = 0;
+    for (const [, link] of open) {
+      if (link.pinned === null) mainLinks++;
+      else pinnedLinks++;
+    }
+    const span = this.#env.tracer.always("mesh.health", Kind.Internal);
+    span.own("window_ms", Math.round(elapsed));
+    span.own("stations", open.length);
+    span.own("main_links", mainLinks);
+    span.own("pinned_links", pinnedLinks);
+    span.own("pinned_endpoints", this.#pinned.size);
+    span.own("hot_relays", this.#env.hotRelays !== undefined ? Math.min(this.#env.hotRelays, this.relays.length) : this.relays.length);
+    span.own("configured_relays", this.relays.length);
+    span.own("steer_pings", this.#healthSteerPings);
+    span.own("idle_ticks", this.#healthIdleTicks);
+    span.own("active_ticks", this.#healthActiveTicks);
+    span.own("dials", this.#healthDials);
+    span.own("rebinds", this.#healthRebinds);
+    span.own("network_changes", this.#healthNetworkChanges);
+    span.own("relay_reconnects", this.#healthRelayReconnects);
+    span.own("dead_relays", this.#deadRelays.size);
+    span.end();
+    this.#healthSince = now;
+    this.#healthSteerPings = 0;
+    this.#healthIdleTicks = 0;
+    this.#healthActiveTicks = 0;
+    this.#healthDials = 0;
+    this.#healthRebinds = 0;
+    this.#healthNetworkChanges = 0;
+    this.#healthRelayReconnects = 0;
+  }
+
   /// Notifies the main endpoint and all active pinned endpoints of a network/wake change, coalescing pending binds.
   #notifyNetworkChange(reconnectRelays = false): number {
+    this.#healthNetworkChanges++;
+    if (reconnectRelays) this.#healthRelayReconnects++;
     this.#env.runner.fork(this.#endpoint.networkChange(reconnectRelays));
     const pinnedEntries = [...this.#pinned.entries()];
     let pinnedTold = 0;
@@ -5027,10 +5099,12 @@ export class Mesh {
           wake.network ||
           wake.retry ||
           wake.away >= LONG_SLEEP_RECONNECT_RELAYS_MS ||
-          (this.#stuck !== null && !this.#anyOpen());
+          (this.#stuck !== null && this.#stuck.endpoint === this.#endpoint && !this.#anyOpen());
         const pinnedTold = this.#notifyNetworkChange(reconnectRelays);
+        const openMainCount = this.#openMainLinks().length;
+        const openTotalCount = this.#openLinks().length;
         recordDht(this.#env.host, this.#endpoint);
-        record(this.#env.host, "conn network-change", () => `told the main endpoint (${wake.network ? "the network changed" : wake.retry ? "retry" : `the UI back after ${Math.round(wake.away / 1000)}s`}${reconnectRelays ? ", reconnect relays" : ""}), ${this.#openMainLinks().length}/${this.#openLinks().length} main/total link(s) open, ${pinnedTold} relay endpoint(s) told`);
+        record(this.#env.host, "conn network-change", () => `told the main endpoint (${wake.network ? "the network changed" : wake.retry ? "retry" : `the UI back after ${Math.round(wake.away / 1000)}s`}${reconnectRelays ? ", reconnect relays" : ""}), ${openMainCount}/${openTotalCount} main/total link(s) open, ${pinnedTold} relay endpoint(s) told`);
         // On another network, the speeds seen on the last say nothing of how fast each way is from here (a laptop taken
         // from home would keep the relay it was fast through there, however slowly it brings replies now): found anew.
         if (wake.network) {
@@ -5040,6 +5114,7 @@ export class Mesh {
         // Any suspect wake (including long background sleep on the same network) may follow OS Doze / firewall
         // drops that poisoned relay caches; reset them and bump #netGen so in-flight pre-sleep dials cannot
         // re-blacklist relays or suppress Happy Eyeballs hedges on foreground return.
+        const deadRelaysCleared = this.#deadRelays.size;
         this.#netGen++;
         this.#deadRelays.clear();
         this.#deadRelayFails.clear();
@@ -5051,11 +5126,27 @@ export class Mesh {
         this.#tried.clear();
         // (and its tailnet: dialled again on it only once it answered there again)
         this.#tailnetAnswered.clear();
+        let racedCount = 0;
         for (const [addr, link] of this.#prioritizedOpenLinks()) {
           if (this.#racing.has(addr)) continue;
           this.#racing.add(addr);
+          racedCount++;
           this.#env.runner.fork(this.#race(addr, link, false, true));
         }
+        const wakeSpan = this.#env.tracer.always("mesh.wake", Kind.Internal);
+        wakeSpan.own("away_ms", Math.round(wake.away));
+        wakeSpan.own("network", wake.network);
+        wakeSpan.own("retry", wake.retry);
+        wakeSpan.own("reconnect_relays", reconnectRelays);
+        wakeSpan.own("links_open", openTotalCount);
+        wakeSpan.own("links_main", openMainCount);
+        wakeSpan.own("links_raced", racedCount);
+        wakeSpan.own("pinned_endpoints", this.#pinned.size);
+        wakeSpan.own("dead_relays_cleared", deadRelaysCleared);
+        wakeSpan.own("stuck_preserved", this.#stuck !== null && this.#stuck.endpoint === this.#endpoint && !this.#anyOpen());
+        wakeSpan.own("hot_relays", this.#env.hotRelays !== undefined ? Math.min(this.#env.hotRelays, this.relays.length) : this.relays.length);
+        wakeSpan.end();
+        this.#maybeReportHealth(false);
         const hedgeEntries = [...this.#hedges.entries()];
         if (hedgeEntries.length > 1 && typeof this.#env.idle === "function") {
           const activeHedges: typeof hedgeEntries = [];
@@ -5265,7 +5356,15 @@ export class Mesh {
         this.#env.runner.fork(Effect.map(Fiber.join(freshFiber), (r) => (r._tag === "Success" ? r.success.close() : undefined)));
       }
       this.#racing.delete(addr);
+      const wonLink = won !== "old" && won !== "cancelled" && won !== "neither" ? won : null;
       span.own("race", won === "old" || won === "cancelled" ? "old" : won === "neither" ? "neither" : "new");
+      span.own("wake", wakeTriggered);
+      span.own("main_timed_out", mainTimedOut);
+      span.own("pinned", wonLink !== null ? wonLink.pinned !== null : old.pinned !== null);
+      const wonVia = wonLink !== null ? (wonLink.via() ?? wonLink.pinned) : (old.via() ?? old.pinned);
+      if (wonVia !== null && wonVia !== LAN && wonVia !== TAILNET && !isFenced(wonVia)) {
+        span.own("via", relayHost(wonVia));
+      }
       span.end();
       if (won === "neither") {
         this.#dropIf(addr, old);
@@ -5280,6 +5379,7 @@ export class Mesh {
   close(): Effect.Effect<void> {
     return Effect.gen({ self: this }, function* () {
       this.#closed = true;
+      this.#maybeReportHealth(true);
       for (const o of this.#links.values()) if (o.controls) for (const c of o.controls) cancelDial(c);
       for (const h of this.#hedges.values()) cancelDial(h.control);
       for (const addr of [...this.#steerWakes.keys()]) this.#wakeSteer(addr);
