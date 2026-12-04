@@ -121,6 +121,10 @@ pub enum PruneStep {
 /// (shown), in one transaction of its own. Its reads walk the table's own order from either end, no index, and stop
 /// at once: of a database within them, one short look.
 pub fn prune_closed_jobs(db : sql::Sql, after : Int64, most : Int, spared : (String, String) -> Bool) -> sql::SqlResult[PruneStep] {
+  // (a newer core's database, held read-only: nothing let go of)
+  if db.is_read_only() {
+    return sql::SqlResult::Ok(PruneStep::Over)
+  }
   let edge = match db.all("SELECT rowid FROM job NOT INDEXED WHERE open = 0 ORDER BY rowid DESC LIMIT 1 OFFSET ?", params=[base_codec::json_int(CLOSED_JOBS_KEPT - 1)]) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(rows) => match kept_num(rows) {
@@ -177,6 +181,10 @@ pub fn freelist_pages(db : sql::Sql) -> Int64 {
 /// end (`auto_vacuum` INCREMENTAL); then only those free are cut off, `pages` at a time, the WAL truncated once none
 /// remain. Answers whether more free pages remain for a following step.
 pub fn give_back_room_step(db : sql::Sql, pages : Int, min_free : Int64) -> Bool {
+  // (a newer core's database, held read-only: its file left as it is, no `VACUUM` nor checkpoint sent)
+  if db.is_read_only() {
+    return false
+  }
   if room_one(db, "PRAGMA auto_vacuum") != 2L {
     let _ = db.exec("PRAGMA auto_vacuum = INCREMENTAL")
     let _ = db.exec("VACUUM")

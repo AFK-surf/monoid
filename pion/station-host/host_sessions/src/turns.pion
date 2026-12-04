@@ -66,6 +66,8 @@ struct TurnOwner {
   port : Int
   // The turns each session ended without a state since its last message (nudge.pion).
   nudging : Map[String,Nudging]
+  // Pending waiting-turn deadlines (waiting_timers.pion), by session key.
+  waiting : Map[String,WaitingTimer]
   // Sessions archived since the station last let go of what was theirs (forwards).
   archived : Array[String]
   // The logins other stations lend for profiles of theirs (borrow.pion).
@@ -182,12 +184,14 @@ fn deliver_pending(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, own
     let id = base_codec::json_str(turn)
     if running.is_none() {
       let _ = owner.nudging.remove(key)
+      cancel_waiting(owner,key)
       e.store("startTurnFor",[id,keyarg,base_codec::json_str("message"),by])?
     }
     let table = match sql_db::row_val(row,"letter") { Num(n,_) if n == 1.0 => "letter_deliveries"; _ => "deliveries" }
     let pending = PendingInput::{table:table,thread:thread,n:sql_db::row_val(row,"n"),choices:told,newest:newest}
     match running {
       Some(r) => {
+        cancel_waiting(owner,key)
         if r.input.send(prompt) { r.pending=Some(pending); r.unread=true }
       }
       None => match start_runner(w,s,e,db,owner,row,key,turn,prompt,false) {
@@ -210,6 +214,7 @@ fn deliver_pending(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, own
 }
 
 fn start_runner(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, row : Map[String,base_codec::Json], key : String, turn : String, prompt : String, compact : Bool, prior : Array[String] = []) -> Result[Unit,String] {
+  cancel_waiting(owner,key)
   let lent = owner.borrow.take(w,owner,text_column(row,"profile"),text_column(row,"runtime"),text_column(row,"ws"))?
   let (spec,home,instructions) = plan(w,db,owner.data,owner.assets,owner.port,row,lent)?
   let keyarg = base_codec::json_str(key)

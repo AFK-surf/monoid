@@ -26,7 +26,7 @@ import { t } from "./lang.ts";
 import type { CloseReason, Iroh, IrohConnection, IrohEndpoint, IrohPath, IrohStream } from "./iroh.ts";
 import { laterSleep, type Runner } from "./runtime.ts";
 import { Kind, type SpanContext, type Tracer } from "./trace.ts";
-import { fromUtf8, hex, localDay, parseJson, sha256, toJsonBytes, utf8 } from "./util.ts";
+import { base64url, fromUtf8, hex, localDay, parseJson, sha256, toJsonBytes, utf8 } from "./util.ts";
 import type { Wakes } from "./wake.ts";
 
 // deno-lint-ignore no-explicit-any
@@ -1115,6 +1115,10 @@ export type MeshEnv = {
   idle?: (addr: string) => boolean;
   /// The key what its peers said of where they are dialled straight is kept under (`ADDRESSES_KEY` without).
   addressesKey?: string;
+  /// What the device key signs to hand the main endpoint's relay token on to an endpoint of the device's own of another
+  /// key (`endpoint`, hex: a pinned one, `pinnedKey`), which the relays take as `<token>~<signature, base64url>`. None:
+  /// those endpoints carry no token.
+  relayHandOn?: (endpoint: string, token: string) => Uint8Array;
   /// The protocols the main endpoint takes connections on, and `incoming` what is done with each (an app, as a trusted
   /// device a new one meets face to face: views/pair.ts).
   takes?: Uint8Array[];
@@ -2347,6 +2351,15 @@ export class Mesh {
     return tokenNow(this.#relayToken, this.#env.host.nowMs());
   }
 
+  /// The relay token an endpoint of this device's own of the key `secret` (a pinned one) gives its relays: the main
+  /// endpoint's handed on to it (`MeshEnv.relayHandOn`), none where there is none to hand on.
+  #tokenFor(secret: Uint8Array): string | undefined {
+    const token = this.#tokenNow();
+    const handOn = this.#env.relayHandOn;
+    if (token === undefined || handOn === undefined) return undefined;
+    return `${token}~${base64url(this.sign(handOn(hex(ed25519.getPublicKey(secret)), token)).signature)}`;
+  }
+
   /// The relay token the device's relays ask of its endpoint (cloud/src/grants.ts `signRelayToken`, bound to the device
   /// key: `forKey`, hex), as its credential brings it: kept for the next start, and given every relay the endpoint is on
   /// (taken from each one's next connect). One for another key, or the same again, changes nothing.
@@ -2356,6 +2369,24 @@ export class Mesh {
     this.#relayToken = given;
     this.#env.runner.fork(Effect.ignore(this.#env.host.storageSet(RELAY_TOKEN_KEY, toJsonBytes(given))));
     this.#giveToken(this.#endpoint, given);
+    this.#givePinned(given);
+  }
+
+  /// Each pinned endpoint on a relay given `given` handed on to it, once bound (one being bound meanwhile once it is):
+  /// LAN's and the tailnet's are on none, and none is given where there is nothing to hand on.
+  #givePinned(given: RelayToken): void {
+    for (const [relay, pinned] of this.#pinned) {
+      if (relay === LAN || relay === TAILNET) continue;
+      const relays = this.#fences.get(relay) ?? [relay];
+      this.#env.runner.fork(
+        Effect.flatMap(Deferred.await(pinned), (on) => {
+          if (on === null || typeof on.insertRelay !== "function" || this.#closed || this.#relayToken !== given) return Effect.void;
+          const handed = this.#tokenFor(pinnedKey(this.#secret, relay));
+          if (handed === undefined) return Effect.void;
+          return Effect.ignore(Effect.forEach(relays, (url) => on.insertRelay!(url, handed), { discard: true }));
+        }),
+      );
+    }
   }
 
   /// Every relay `endpoint` is on given `given`, in turn with each relay's own syncs.
@@ -4844,6 +4875,7 @@ export class Mesh {
       // addresses alone.
       // A fence's: at home on its relays alone, with IP transports (paths punched through them), looking nothing up.
       const fence = this.#fences.get(relay);
+      const key = pinnedKey(this.#secret, relay);
       const self = this;
       let settled = false;
       this.#env.runner.fork(
@@ -4851,10 +4883,10 @@ export class Mesh {
           Effect.gen(function* () {
             const bound = yield* Effect.result(
               relay === LAN || relay === TAILNET
-                ? Mesh.#bind(self.#env.iroh, pinnedKey(self.#secret, relay), [], false, false, [], [], [], false)
+                ? Mesh.#bind(self.#env.iroh, key, [], false, false, [], [], [], false)
                 : fence !== undefined
-                  ? Mesh.#bind(self.#env.iroh, pinnedKey(self.#secret, relay), fence, false, false, [], [], fence, false)
-                  : Mesh.#bind(self.#env.iroh, pinnedKey(self.#secret, relay), [relay], true, false, [], [], [relay], false),
+                  ? Mesh.#bind(self.#env.iroh, key, fence, false, false, [], [], fence, false, true, self.#tokenFor(key))
+                  : Mesh.#bind(self.#env.iroh, key, [relay], true, false, [], [], [relay], false, true, self.#tokenFor(key)),
             );
             const endpoint = bound._tag === "Success" ? bound.success : null;
             if (endpoint === null) {

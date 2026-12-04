@@ -34,8 +34,8 @@ test "runtime: drain refreshes a new: chat's page as it is asked for, a message 
   dc_must(emitted("\"id\":30,\"value\"") >= 1 && emitted("\"pending\":true") >= 1, "shown as asked for: " + emitted_text())
   // a message queued to it: its page's outbox
   match sess.core.local_outbox.pending_queue(key, base_codec::json_obj([("idem", base_codec::json_str("m-1")), ("text", base_codec::json_str("hello-queued"))]), 2L) {
-    Some(_) => ()
-    None => panic("queued")
+    Ok(Some(_)) => ()
+    _ => panic("queued")
   }
   dc_must(emitted("hello-queued") == 0, "not before the drain")
   let _ = drain_and_emit(sess)

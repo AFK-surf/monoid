@@ -39,8 +39,10 @@ export function relayAccess(env: Pick<RelayEnv, "RELAY_ACCESS" | "RELAY_TOKEN_KE
 
 /**
  * A client's relay token, as iroh sends it (`Authorization: Bearer`, or `?token=` from a browser): only a JWT whose
- * header says it is one (grants.ts RELAY_TOKEN_TYPE). Clients also send their account's access token here, which the
- * budget once read (relay.ts); that never goes on to the relay process, nor anything else that is not a relay token.
+ * header says it is one (grants.ts RELAY_TOKEN_TYPE), or one handed on by the endpoint it names to another endpoint of
+ * its own (`<token>~<its Ed25519 signature, base64url>`: zzj3720/iroh `iroh_relay::delegate`, checked by the relay).
+ * Clients also send their account's access token here, which the budget once read (relay.ts); that never goes on to
+ * the relay process, nor anything else that is not a relay token.
  */
 export function relayTokenOf(request: Request, url: URL): string | null {
   const bearer = /^Bearer (\S+)$/i.exec(request.headers.get("authorization") ?? "")?.[1];
@@ -49,7 +51,7 @@ export function relayTokenOf(request: Request, url: URL): string | null {
 }
 
 function isRelayToken(token: string): boolean {
-  const parts = /^([A-Za-z0-9_-]{1,512})\.[A-Za-z0-9_-]{1,2048}\.[A-Za-z0-9_-]{86}$/.exec(token);
+  const parts = /^([A-Za-z0-9_-]{1,512})\.[A-Za-z0-9_-]{1,2048}\.[A-Za-z0-9_-]{86}(?:~[A-Za-z0-9_-]{86})?$/.exec(token);
   if (!parts) return false;
   try {
     const header = JSON.parse(atob(parts[1]!.replace(/-/g, "+").replace(/_/g, "/"))) as { typ?: unknown };

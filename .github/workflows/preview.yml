@@ -74,7 +74,8 @@ env:
   # The Linux app's UI (linux.sh, x64 and arm64: Linux's only channel, a test app): pion, the pure-Pion one
   # (STILLFAIL_UI=pion, on the same Hermes core, identity and feeds), or mbui to go back to mbui's, this line alone. The
   # Windows apps here stay mbui's: their builds are what stable.yml's Windows apps restore (mbui-win-build-mono-,
-  # mbui-win-store-m-, mbui-win-arm64-*), the beta's Windows apps being the pure-Pion UI's (pipeline.yml's WIN_UI).
+  # mbui-win-store-m-, mbui-win-arm64-*) for a release that cannot build the pure-Pion UI, the beta's and stable's
+  # Windows apps being the pure-Pion UI's (pipeline.yml's WIN_UI, stable.yml's STILLFAIL_UI).
   LINUX_UI: pion
   # The iOS app's UI (the unsigned device app, ios below): pion, the pure-Pion one, as mbui-testflight.yml's ui ships it
   # (ios-core.sh's app_program: no MoonBit), so each main push builds what TestFlight would and keeps its pionc CAS

@@ -147,7 +147,7 @@ pub struct Endpoint {
     /// The connections whose handshakes are done, as each finishes (`accept`), once one was first asked for.
     accepted: Arc<Mutex<Option<tokio::sync::mpsc::UnboundedReceiver<IrohConnection>>>>,
     /// The latest relay token (bound with, or brought by `insert_relay`): every relay inserted carries it.
-    relay_token: StdMutex<Option<String>>,
+    relay_token: Arc<StdMutex<Option<String>>>,
     /// The latest forwarding entrances (`(entry, relay)`, bound with or set since): a relay inserted keeps its own.
     entries: StdMutex<Vec<(RelayUrl, RelayUrl)>>,
     /// Relay URLs permitted in DHT/mDNS address lookup responses for `lookup: true` client endpoints.
@@ -319,6 +319,8 @@ async fn bind_with(options: Options, #[allow(unused_variables)] insecure: bool) 
     }));
     let transport = transport(options.congestion.as_deref().unwrap_or("bbr"))?;
     let mesh = mesh::Scopes::default();
+    // (its mesh scopes' endpoints carry its relay token too, handed on to their own keys)
+    mesh.set_relay_token(&key, relay_token.clone()).await;
     let mut builder = IrohEndpoint::builder(Minimal)
         .add_custom_transport(mesh.hub.clone())
         .path_selector(Arc::new(mesh_transport::selection::Selector::new(mesh.hub.clone())))
@@ -356,7 +358,7 @@ async fn bind_with(options: Options, #[allow(unused_variables)] insecure: bool) 
             builder = builder.address_lookup(Optional("the DHT", FilteredLookup(None, iroh_mainline_address_lookup::DhtAddressLookup::builder().dht_builder(dht()).secret_key(key))));
         }
     }
-    Ok(Endpoint { inner: builder.bind().await.map_err(failed)?, mesh, keepers: Arc::default(), homes: StdMutex::new(relays.clone()), bound: relays, held: Arc::default(), accepted: Arc::default(), lookup_relays, relay_token: StdMutex::new(relay_token), entries: StdMutex::new(entries) })
+    Ok(Endpoint { inner: builder.bind().await.map_err(failed)?, mesh, keepers: Arc::default(), homes: StdMutex::new(relays.clone()), bound: relays, held: Arc::default(), accepted: Arc::default(), lookup_relays, relay_token: Arc::new(StdMutex::new(relay_token)), entries: StdMutex::new(entries) })
 }
 
 #[napi(object)]
@@ -464,6 +466,7 @@ impl Endpoint {
         };
         let matching: Vec<RelayUrl> = self.entries.lock().unwrap().iter().filter(|(_, target)| target == &url).map(|(entry, _)| entry.clone()).collect();
         self.inner.insert_relay(url.clone(), Arc::new(relay_config(&url, matching, token.as_deref()))).await;
+        self.mesh.set_relay_token(self.inner.secret_key(), token).await;
         // (one it was bound with is home again: iroh's relay transport bound for it takes it back)
         let mut homes = self.homes.lock().unwrap();
         if self.bound.contains(&url) && !homes.contains(&url) {
@@ -533,9 +536,13 @@ impl Endpoint {
             }
             named
         });
+        // (each hold's keeper given the endpoint's relay token as it is then, handed on to it)
+        let held = self.relay_token.clone();
+        let token: keep::Token = Arc::new(move || held.lock().unwrap().clone());
         for relay in relays {
             let endpoint = self.inner.clone();
-            keepers.entry(relay.to_string()).or_insert_with(|| napi::bindgen_prelude::spawn(keep::keep(endpoint, relay)));
+            let token = token.clone();
+            keepers.entry(relay.to_string()).or_insert_with(|| napi::bindgen_prelude::spawn(keep::keep(endpoint, relay, token)));
         }
         Ok(())
     }
@@ -655,7 +662,8 @@ impl Endpoint {
     #[napi]
     pub async fn probe_relay(&self, url: String) -> napi::Result<ProbeRelayResult> {
         let relay = relay_url(&url)?;
-        Ok(ProbeRelayResult::of(keep::probe(&self.inner, &relay).await))
+        let token = self.relay_token.lock().unwrap().clone();
+        Ok(ProbeRelayResult::of(keep::probe(&self.inner, &relay, token).await))
     }
 
     /// Whether its streams take a view's frames as datagrams (`Stream.receiveMediaDatagrams`): an addon from before has

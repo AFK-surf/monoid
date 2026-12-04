@@ -29,16 +29,15 @@ permissions:
   actions: read # scripts/download-artifact.sh in .github/actions/natives lists and downloads branch receipt artifacts
 env:
   # The UI of the web's beta (app.youdid.wtf, monoid.zone): pion, the pure-Pion one (STILLFAIL_UI=pion,
-  # apps/mbui/scripts/web-app.sh), or mbui to go back to mbui's, this line alone. Stable's web stays mbui's whatever it
-  # says: its beta artifacts are named apart (cloud-web-pion-<sha>), which .github/stable-plan.py and
-  # scripts/promote-web.py never take, so stable.yml builds its own (mbui-web, web=build).
+  # apps/mbui/scripts/web-app.sh), or mbui to go back to mbui's, this line alone. Its beta artifacts are named apart
+  # (cloud-web-pion-<sha>), which .github/stable-plan.py and scripts/promote-web.py take for a stable release of the
+  # same UI (stable.yml's STILLFAIL_UI).
   WEB_UI: pion
   # The UI of the Mac's beta (desktop-build: fail.still.desktop.beta, and monoid's renamed from it) and of Windows'
   # (desktop-win, desktop-win-arm64: x64 and ARM64, monoid's relinked from the same build): pion, the pure-Pion one
   # (STILLFAIL_UI=pion: apps/mbui/scripts/mac-app.sh, win.sh, on the same Hermes core, identity, updater and feeds), or
-  # mbui to go back to mbui's, each line alone. Stable's apps stay mbui's whatever they say: stable.yml builds its own
-  # from the release's checkout and takes no beta's program (its desktop, desktop-win and desktop-win-arm64 jobs run
-  # mac-app.sh and win.sh with no STILLFAIL_UI, mbui's default).
+  # mbui to go back to mbui's, each line alone. Stable's apps follow stable.yml's STILLFAIL_UI, not these lines:
+  # stable.yml builds its own from the release's checkout and takes no beta's program.
   DESKTOP_UI: pion
   WIN_UI: pion
   # Bound stalled Git HTTPS pack transfers so actions/checkout@v5 retries instead of hanging until 5m cancel (46936425596).
@@ -2408,7 +2407,7 @@ jobs:
 
   # The Android app (fail.still.android.beta: mbui's, apps/mbui, in the place of the Kotlin one), on android/beta/latest.json.
   # Its UI is the pure-Pion one (STILLFAIL_UI=pion: apps/mbui/scripts/android-pion.sh, on the same core, identity and
-  # key, updating an installed beta in place), monoid's beta's with it; stable.yml's stable app stays mbui's.
+  # key, updating an installed beta in place), monoid's beta's with it; stable.yml's android builds the stable one so.
   android:
     needs: [plan, natives]
     if: ${{ !cancelled() && !failure() && contains(fromJSON('["success","skipped"]'), needs.natives.result) && github.ref == 'refs/heads/main' && needs.plan.outputs.android_beta == 'true' }}

@@ -251,7 +251,7 @@ test("the relays handed out: the cloud's own first, then its list, each once; en
   assert.deepEqual(relays(r([{ url: own, name: "Cloudflare" }, { url: "https://39.105.157.122", name: "北京" }])).relay_names, { [own]: "Cloudflare", "https://39.105.157.122": "北京" });
 });
 
-test("a client's relay token goes on to the relay process; its account's token does not", async () => {
+test("a client's relay token (or one handed on) goes on to the relay process; its account's token does not", async () => {
   const h = await harness({ noGoogle: true });
   try {
     const relays: any = await h.mf.getDurableObjectNamespace("RELAY", "relay");
@@ -265,12 +265,17 @@ test("a client's relay token goes on to the relay process; its account's token d
       response.webSocket!.accept();
       response.webSocket!.close();
     };
+    // One handed on by its endpoint to another of its own (zzj3720/iroh `iroh_relay::delegate`), the relay's to check.
+    const handed = `${relayToken}~${"B".repeat(86)}`;
     await open({ authorization: `Bearer ${relayToken}` });
     await open({}, `?token=${relayToken}`);
+    await open({}, `?token=${handed}`);
     await open({ authorization: `Bearer ${token("stillfail-member+jwt")}` });
+    await open({ authorization: `Bearer ${token("stillfail-member+jwt")}~${"B".repeat(86)}` });
+    await open({ authorization: `Bearer ${relayToken}~short` });
     await open({ authorization: "Bearer an-account-access-token" });
     await open({}, "?token=not-a-relay-token");
-    assert.deepEqual(await relay.heardAuthorizations(), [`Bearer ${relayToken}`, `Bearer ${relayToken}`, null, null, null]);
+    assert.deepEqual(await relay.heardAuthorizations(), [`Bearer ${relayToken}`, `Bearer ${relayToken}`, `Bearer ${handed}`, null, null, null, null, null]);
   } finally {
     await h.close();
   }

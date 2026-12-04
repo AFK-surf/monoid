@@ -15,6 +15,7 @@ export class RelayTokens {
   #current: RelayToken | null = null;
   #loaded: Promise<void> | null = null;
   #listeners = new Set<(token: RelayToken) => void>();
+  #heard = new Set<(token: RelayToken) => void>();
   #seq = 0;
   #writing: Promise<void> = Promise.resolve();
 
@@ -43,6 +44,7 @@ export class RelayTokens {
   take(frame: unknown): boolean {
     const given = tokenOf(frame);
     if (given === null) return false;
+    for (const listener of this.#heard) listener(given);
     if (this.#current?.token === given.token) return false;
     this.#current = given;
     void this.#save(given);
@@ -53,6 +55,12 @@ export class RelayTokens {
   /// Once every token taken so far is written.
   written(): Promise<void> {
     return this.#writing;
+  }
+
+  /// Told every token the cloud gives, the same again too (each presence socket's opening brings it).
+  hear(listener: (token: RelayToken) => void): () => void {
+    this.#heard.add(listener);
+    return () => void this.#heard.delete(listener);
   }
 
   listen(listener: (token: RelayToken) => void): () => void {
