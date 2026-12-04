@@ -3,6 +3,7 @@ import "net"
 import "screens_proto"
 import "terminals_proto"
 
+extern "C" fn hc_terminal_temp_win(out_len : Ptr) -> Ptr
 extern "C" fn hc_pty_spawn(cmd : Ptr, cwd : Ptr, cols : Int, rows : Int, out_pid : Ptr) -> Int
 extern "C" fn hc_terminal_close(fd : Int) -> Int
 extern "C" fn hc_pty_resize(master_fd : Int, cols : Int, rows : Int) -> Int
@@ -166,10 +167,14 @@ pub struct LivePtySession {
   pub mut closed : Bool
 }
 
-fn terminal_temp_dir(w : World) -> String {
+fn terminal_temp_dir() -> String {
   if hc_is_windows() == 0 { return "/tmp" }
-  let temp = env_get(w, "TEMP").unwrap_or("").trim()
-  if drive_absolute(temp) { temp } else { drive_home(w) }
+  let size = ptr_alloc(4L)
+  let path = hc_terminal_temp_win(size)
+  let dir = if ptr_is_null(path) { "." } else { bytes_from_ptr(path, ptr_read_i32(size, 0L)).to_string() }
+  if !ptr_is_null(path) { ptr_free(path) }
+  ptr_free(size)
+  dir
 }
 
 pub fn LivePtySession::open(
@@ -182,7 +187,7 @@ pub fn LivePtySession::open(
   let cols = head.terminal.cols
   let rows = head.terminal.rows
   if !valid_terminal_size(cols, rows) { return Err("invalid terminal size") }
-  let cwd = head.terminal.cwd.unwrap_or(if hc_is_windows() == 1 { "" } else { "/tmp" })
+  let cwd = head.terminal.cwd.unwrap_or(terminal_temp_dir())
   let ask_control = head.terminal.control.unwrap_or(true)
   let types = ask_control && !viewer.read_only
   let pid_p = ptr_alloc(4L)
@@ -349,7 +354,7 @@ pub fn serve_terminal_duplex(
     return Err("invalid terminal size")
   }
   let types = head.terminal.control.unwrap_or(true) && !viewer.read_only
-  let cwd = head.terminal.cwd.unwrap_or(terminal_temp_dir(w))
+  let cwd = head.terminal.cwd.unwrap_or(terminal_temp_dir())
   let pid_p = ptr_alloc(4L)
   let pty_fd = hc_pty_spawn(pty_cmd.as_cstr(), cwd.as_cstr(), cols, rows, pid_p)
   let pid = ptr_read_i32(pid_p, 0L)

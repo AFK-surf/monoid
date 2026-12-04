@@ -85,8 +85,13 @@ int hc_win_kind(HANDLE h, int64_t *size, int64_t *mtime) {
   BY_HANDLE_FILE_INFORMATION info;
   if (GetFileType(h) != FILE_TYPE_DISK) return -EACCES;
   if (!GetFileInformationByHandle(h, &info)) return -hc_win_errno(GetLastError());
-  int kind = (info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) ? 3
-           : (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) ? 2 : 1;
+  int kind = (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) ? 2 : 1;
+  if (info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) {
+    FILE_ATTRIBUTE_TAG_INFO tag;
+    if (!GetFileInformationByHandleEx(h, FileAttributeTagInfo, &tag, sizeof(tag)))
+      return -hc_win_errno(GetLastError());
+    if (IsReparseTagNameSurrogate(tag.ReparseTag)) kind = 3;
+  }
   if (size) *size = kind == 2 ? 0 : (int64_t)(((uint64_t)info.nFileSizeHigh << 32) | info.nFileSizeLow);
   uint64_t ticks = ((uint64_t)info.ftLastWriteTime.dwHighDateTime << 32) | info.ftLastWriteTime.dwLowDateTime;
   if (mtime) *mtime = (int64_t)(ticks / 10000) - INT64_C(11644473600000);
@@ -731,11 +736,17 @@ char *hc_fs_list(int root_fd, const char *rel, int32_t *out_len) {
     FILE_ID_BOTH_DIR_INFO *entry = (FILE_ID_BOTH_DIR_INFO *)batch.bytes;
     for (;;) {
       size_t units = entry->FileNameLength / sizeof(wchar_t);
-      if (!(entry->FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) && units > 0 && units <= 255) {
+      if (units > 0 && units <= 255) {
         wchar_t wide[256];
         memcpy(wide, entry->FileName, units * sizeof(*wide));
         wide[units] = 0;
-        if (wcscmp(wide, L".") && wcscmp(wide, L"..")) {
+        int visible = wcscmp(wide, L".") && wcscmp(wide, L"..");
+        if (visible && (entry->FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)) {
+          HANDLE item;
+          visible = hc_open_child(h, wide, FILE_READ_ATTRIBUTES, FILE_OPEN, 0, HC_SHARE, &item) == 0;
+          if (visible) CloseHandle(item);
+        }
+        if (visible) {
           char *name = hc_win_utf8(wide, NULL);
           char line[1100];
           BOOL dir = (entry->FileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;

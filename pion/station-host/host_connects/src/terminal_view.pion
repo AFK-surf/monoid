@@ -27,6 +27,7 @@ fn resolve_terminal_cwd(
     }
     _ => ()
   }
+  if hc_is_windows() == 1 { return terminal_temp_dir() }
   match env_get(w, "HOME") {
     Some(h) if h.trim() != "" => return h.trim()
     _ => ()

@@ -6,6 +6,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <wchar.h>
 
 wchar_t *hc_win_wide(const char *text);
@@ -233,44 +234,64 @@ static BOOL hc_pipe_io(hc_bridge *b, HANDLE h, HANDLE event, char *buf, DWORD le
   return hc_wait_io(h, &io, b->stop, bytes);
 }
 
+// Both directions use cancellable overlapped operations. In particular, a
+// full TCP buffer must never leave a worker stuck in a synchronous send.
+static BOOL hc_socket_io(hc_bridge *b, HANDLE event, char *buf, DWORD len, DWORD *bytes, BOOL write) {
+  if (WaitForSingleObject(b->stop, 0) == WAIT_OBJECT_0) return FALSE;
+  SOCKET socket = hc_socket(b->worker_fd);
+  WSAOVERLAPPED io = { .hEvent = event };
+  WSABUF data = { .len = len, .buf = buf };
+  DWORD flags = 0;
+  ResetEvent(event);
+  int rc = write ? WSASend(socket, &data, 1, NULL, 0, &io, NULL)
+                 : WSARecv(socket, &data, 1, NULL, &flags, &io, NULL);
+  if (rc == 0) return WSAGetOverlappedResult(socket, &io, bytes, FALSE, &flags);
+  if (WSAGetLastError() != WSA_IO_PENDING) return FALSE;
+  HANDLE waits[] = { b->stop, event };
+  if (WaitForMultipleObjects(2, waits, FALSE, INFINITE) == WAIT_OBJECT_0 + 1)
+    return WSAGetOverlappedResult(socket, &io, bytes, FALSE, &flags);
+  CancelIoEx((HANDLE)socket, &io);
+  WSAGetOverlappedResult(socket, &io, bytes, TRUE, &flags);
+  return FALSE;
+}
+
 static DWORD WINAPI hc_pipe_to_socket(void *arg) {
   hc_bridge *b = arg;
   HANDLE event = CreateEventW(NULL, TRUE, FALSE, NULL);
-  SOCKET s = hc_socket(b->worker_fd);
   char buf[8192];
   DWORD got;
   while (event && hc_pipe_io(b, b->out, event, buf, sizeof(buf), &got, FALSE) && got) {
     for (DWORD off = 0; off < got;) {
-      int n = send(s, buf + off, (int)(got - off), 0);
-      if (n <= 0) goto done;
-      off += (DWORD)n;
+      DWORD n;
+      if (!hc_socket_io(b, event, buf + off, got - off, &n, TRUE) || !n) goto done;
+      off += n;
     }
   }
 done:
   if (event) CloseHandle(event);
-  // ConPTY owns the other pipe end. Dropping our read end also releases a
-  // ClosePseudoConsole blocked trying to flush while the client has stopped.
+  // Disconnect the output pipe before joining a reaper that flushes ConPTY.
   if (b->out != b->in) CloseHandle(b->out);
-  shutdown(s, SD_SEND);
+  if (WaitForSingleObject(b->stop, 0) != WAIT_OBJECT_0)
+    shutdown(hc_socket(b->worker_fd), SD_SEND);
   return 0;
 }
 
 static DWORD WINAPI hc_socket_to_pipe(void *arg) {
   hc_bridge *b = arg;
   HANDLE event = CreateEventW(NULL, TRUE, FALSE, NULL);
-  SOCKET s = hc_socket(b->worker_fd);
   char buf[8192];
-  int got;
-  while (event && (got = recv(s, buf, sizeof(buf), 0)) > 0) {
-    for (int off = 0; off < got;) {
+  DWORD got;
+  while (event && hc_socket_io(b, event, buf, sizeof(buf), &got, FALSE) && got) {
+    for (DWORD off = 0; off < got;) {
       DWORD n;
-      if (!hc_pipe_io(b, b->in, event, buf + off, (DWORD)(got - off), &n, TRUE) || !n) goto done;
-      off += (int)n;
+      if (!hc_pipe_io(b, b->in, event, buf + off, got - off, &n, TRUE) || !n) goto done;
+      off += n;
     }
   }
 done:
   if (event) CloseHandle(event);
-  shutdown(s, SD_RECEIVE);
+  if (WaitForSingleObject(b->stop, 0) != WAIT_OBJECT_0)
+    shutdown(hc_socket(b->worker_fd), SD_RECEIVE);
   return 0;
 }
 
@@ -292,7 +313,6 @@ static DWORD WINAPI hc_wait_child(void *arg) {
 
 static void hc_free_bridge(hc_bridge *b) {
   if (b->stop) SetEvent(b->stop);
-  if (b->worker_fd >= 0) shutdown(hc_socket(b->worker_fd), SD_BOTH);
   if (b->job) TerminateJobObject(b->job, 1);
   if (b->receiver) {
     WaitForSingleObject(b->receiver, INFINITE);
@@ -328,8 +348,6 @@ static hc_bridge *hc_new_bridge(void) {
 static BOOL hc_start_bridge(hc_bridge *b) {
   b->stop = CreateEventW(NULL, TRUE, FALSE, NULL);
   if (!b->stop || hc_pair(&b->fd, &b->worker_fd)) return FALSE;
-  u_long blocking = 0;
-  if (ioctlsocket(hc_socket(b->worker_fd), FIONBIO, &blocking)) return FALSE;
   b->receiver = CreateThread(NULL, 0, hc_pipe_to_socket, b, 0, NULL);
   b->sender = CreateThread(NULL, 0, hc_socket_to_pipe, b, 0, NULL);
   return b->receiver && b->sender;
@@ -355,7 +373,7 @@ int hc_terminal_close(int fd) {
   return 0;
 }
 
-static BOOL hc_console_pipe(HANDLE *parent, HANDLE *console, BOOL input) {
+static BOOL hc_overlapped_pipe(HANDLE *parent, HANDLE *console, BOOL input) {
   char *nonce = hc_random_hex(16, NULL);
   if (!nonce) return FALSE;
   wchar_t name[120];
@@ -382,6 +400,172 @@ static BOOL hc_console_pipe(HANDLE *parent, HANDLE *console, BOOL input) {
   return TRUE;
 }
 
+static wchar_t *hc_runner_command_line(const char *const *argv, int32_t argc) {
+  // CreateProcessW and the CRT share the 32,767 UTF-16 unit command line limit.
+  const size_t cap = 32767;
+  wchar_t *line = calloc(cap, sizeof(*line));
+  if (!line) return NULL;
+  size_t used = 0;
+  for (int32_t i = 0; i < argc; ++i) {
+    wchar_t *arg = hc_win_wide(argv[i]);
+    if (!arg) { free(line); return NULL; }
+    size_t len = wcslen(arg);
+    if (len >= cap || used + len * 2 + 4 > cap) { free(arg); free(line); return NULL; }
+    if (i) line[used++] = L' ';
+    line[used++] = L'"';
+    // Quotes and the closing delimiter require doubling preceding backslashes.
+    for (const wchar_t *p = arg; ; ++p) {
+      size_t slashes = 0;
+      while (*p == L'\\') { ++slashes; ++p; }
+      if (!*p || *p == L'"') slashes = slashes * 2 + (*p == L'"');
+      while (slashes) { line[used++] = L'\\'; --slashes; }
+      if (!*p) break;
+      line[used++] = *p;
+    }
+    line[used++] = L'"';
+    free(arg);
+  }
+  return line;
+}
+
+static int hc_runner_env_allowed(const wchar_t *entry) {
+  const wchar_t *const omit[] = { L"STILLFAIL_MESH_FRONT=", L"STILLFAIL_RUNNER=", L"STILLFAIL_MESH_NATIVE=",
+                                  L"STILLFAIL_LOCAL_ADMIN=", L"STILLFAIL_MB_READER=" };
+  for (size_t i = 0; i < sizeof(omit) / sizeof(*omit); ++i) {
+    if (_wcsnicmp(entry, omit[i], wcslen(omit[i])) == 0) return 0;
+  }
+  return 1;
+}
+
+static wchar_t *hc_runner_environment(void) {
+  wchar_t *env = GetEnvironmentStringsW();
+  if (!env) return NULL;
+  size_t units = 1;
+  for (const wchar_t *p = env; *p; p += wcslen(p) + 1) units += wcslen(p) + 1;
+  wchar_t *clean = calloc(units + 1, sizeof(*clean));
+  if (clean) {
+    wchar_t *dst = clean;
+    for (const wchar_t *p = env; *p; p += wcslen(p) + 1) {
+      size_t len = wcslen(p) + 1;
+      if (!hc_runner_env_allowed(p)) continue;
+      wmemcpy(dst, p, len);
+      dst += len;
+    }
+  }
+  FreeEnvironmentStringsW(env);
+  return clean;
+}
+
+static int hc_read_runner_ready(HANDLE pipe, char *buf, int cap, DWORD timeout) {
+  HANDLE event = CreateEventW(NULL, TRUE, FALSE, NULL);
+  if (!event) return -1;
+  ULONGLONG deadline = GetTickCount64() + timeout;
+  int len = 0, result = -1;
+  while (len < cap) {
+    ULONGLONG now = GetTickCount64();
+    if (now >= deadline) break;
+    OVERLAPPED io = { .hEvent = event };
+    ResetEvent(event);
+    if (!ReadFile(pipe, buf + len, (DWORD)(cap - len), NULL, &io)) {
+      if (GetLastError() != ERROR_IO_PENDING) break;
+      if (WaitForSingleObject(event, (DWORD)(deadline - now)) != WAIT_OBJECT_0) {
+        DWORD ignored;
+        CancelIoEx(pipe, &io);
+        GetOverlappedResult(pipe, &io, &ignored, TRUE);
+        break;
+      }
+    }
+    DWORD got = 0;
+    if (!GetOverlappedResult(pipe, &io, &got, FALSE) || got == 0) break;
+    const char *nl = memchr(buf + len, '\n', got);
+    if (nl) { result = (int)(nl - buf); break; }
+    len += (int)got;
+  }
+  CloseHandle(event);
+  return result;
+}
+
+void hc_runner_finish_win(int64_t process, int keep) {
+  if (!process) return;
+  HANDLE child = (HANDLE)(uintptr_t)process;
+  if (!keep) TerminateProcess(child, 1);
+  CloseHandle(child);
+}
+
+// The runner owns the terminal's lifetime. The station keeps only the ready
+// pipe and an exact process handle until it can attach to that runner.
+int hc_runner_start_win(const char *const *argv, int32_t argc, const char *cwd, char *buf, int32_t cap,
+                        int64_t *out_process, int32_t *out_pid) {
+  if (!argv || argc < 1 || !buf || cap <= 0 || !out_process || !out_pid) return -1;
+  *out_process = 0;
+  *out_pid = 0;
+  wchar_t *program = hc_win_wide(argv[0]), *line = hc_runner_command_line(argv, argc);
+  wchar_t *dir = cwd && *cwd ? hc_win_wide(cwd) : NULL, *env = hc_runner_environment();
+  HANDLE reader = NULL, writer = NULL, nul = INVALID_HANDLE_VALUE;
+  PPROC_THREAD_ATTRIBUTE_LIST attrs = NULL;
+  BOOL attrs_ready = FALSE;
+  PROCESS_INFORMATION child = { 0 };
+  int result = -1;
+  if (!program || !line || (cwd && *cwd && !dir) || !env || !hc_overlapped_pipe(&reader, &writer, FALSE)) goto done;
+  SECURITY_ATTRIBUTES inherit = { .nLength = sizeof(inherit), .bInheritHandle = TRUE };
+  nul = CreateFileW(L"NUL", GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, &inherit,
+                    OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+  if (nul == INVALID_HANDLE_VALUE || !SetHandleInformation(writer, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT)) goto done;
+  HANDLE stdio[] = { nul, writer };
+  SIZE_T bytes = 0;
+  InitializeProcThreadAttributeList(NULL, 1, 0, &bytes);
+  attrs = bytes ? malloc(bytes) : NULL;
+  if (!attrs || !InitializeProcThreadAttributeList(attrs, 1, 0, &bytes)) goto done;
+  attrs_ready = TRUE;
+  if (!UpdateProcThreadAttribute(attrs, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, stdio, sizeof(stdio), NULL, NULL)) goto done;
+  STARTUPINFOEXW startup = { .StartupInfo = { .cb = sizeof(startup), .dwFlags = STARTF_USESTDHANDLES,
+      .hStdInput = nul, .hStdOutput = writer, .hStdError = nul }, .lpAttributeList = attrs };
+  BOOL in_job = FALSE;
+  if (!IsProcessInJob(GetCurrentProcess(), NULL, &in_job)) goto done;
+  DWORD flags = DETACHED_PROCESS | CREATE_UNICODE_ENVIRONMENT | EXTENDED_STARTUPINFO_PRESENT | CREATE_SUSPENDED;
+  if (in_job) {
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits;
+    if (!QueryInformationJobObject(NULL, JobObjectExtendedLimitInformation, &limits, sizeof(limits), NULL) ||
+        !(limits.BasicLimitInformation.LimitFlags & JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK))
+      flags |= CREATE_BREAKAWAY_FROM_JOB;
+  }
+  if (!CreateProcessW(program, line, NULL, NULL, TRUE, flags, env, dir, &startup.StartupInfo, &child)) goto done;
+  CloseHandle(writer);
+  writer = NULL;
+  // A nested job can still keep a child despite a successful breakaway.
+  if (child.dwProcessId > INT32_MAX || !IsProcessInJob(child.hProcess, NULL, &in_job) ||
+      in_job || ResumeThread(child.hThread) == (DWORD)-1) goto done;
+  result = hc_read_runner_ready(reader, buf, cap, 10000);
+  if (result > 0) {
+    *out_process = (int64_t)(uintptr_t)child.hProcess;
+    *out_pid = (int32_t)child.dwProcessId;
+    child.hProcess = NULL;
+  }
+
+done:
+  if (child.hProcess) hc_runner_finish_win((int64_t)(uintptr_t)child.hProcess, 0);
+  if (child.hThread) CloseHandle(child.hThread);
+  if (reader) CloseHandle(reader);
+  if (writer) CloseHandle(writer);
+  if (nul != INVALID_HANDLE_VALUE) CloseHandle(nul);
+  if (attrs_ready) DeleteProcThreadAttributeList(attrs);
+  free(attrs);
+  free(env);
+  free(dir);
+  free(line);
+  free(program);
+  return result;
+}
+
+char *hc_terminal_temp_win(int32_t *out_len) {
+  wchar_t path[MAX_PATH + 2];
+  DWORD len = GetTempPathW((DWORD)(sizeof(path) / sizeof(*path)), path);
+  if (!len || len >= sizeof(path) / sizeof(*path))
+    len = GetCurrentDirectoryW((DWORD)(sizeof(path) / sizeof(*path)), path);
+  if (!len || len >= sizeof(path) / sizeof(*path)) return NULL;
+  return hc_win_utf8(path, out_len);
+}
+
 static COORD hc_size(int cols, int rows) {
   COORD size = { (SHORT)(cols <= 0 || cols > 32767 ? 80 : cols),
                  (SHORT)(rows <= 0 || rows > 32767 ? 24 : rows) };
@@ -392,7 +576,7 @@ int hc_pty_spawn(const char *cmd, const char *cwd, int cols, int rows, int *out_
   hc_bridge *b = hc_new_bridge();
   HANDLE console_in = NULL, console_out = NULL;
   wchar_t *wide_cmd = hc_win_wide(cmd ? cmd : ""), *dir = cwd && *cwd ? hc_win_wide(cwd) : NULL;
-  wchar_t *line = NULL;
+  wchar_t *line = NULL, *powershell = NULL;
   PPROC_THREAD_ATTRIBUTE_LIST attr = NULL;
   BOOL attr_ready = FALSE;
   PROCESS_INFORMATION p = { 0 };
@@ -403,7 +587,7 @@ int hc_pty_spawn(const char *cmd, const char *cwd, int cols, int rows, int *out_
   line = malloc(n * sizeof(*line));
   if (!line) goto done;
   swprintf(line, n, L"%ls%ls", prefix, wide_cmd);
-  if (!hc_console_pipe(&b->in, &console_in, TRUE) || !hc_console_pipe(&b->out, &console_out, FALSE) ||
+  if (!hc_overlapped_pipe(&b->in, &console_in, TRUE) || !hc_overlapped_pipe(&b->out, &console_out, FALSE) ||
       FAILED(CreatePseudoConsole(hc_size(cols, rows), console_in, console_out, 0, &b->console))) goto done;
   CloseHandle(console_in);
   CloseHandle(console_out);
@@ -425,10 +609,12 @@ int hc_pty_spawn(const char *cmd, const char *cwd, int cols, int rows, int *out_
       .hStdInput = INVALID_HANDLE_VALUE, .hStdOutput = INVALID_HANDLE_VALUE, .hStdError = INVALID_HANDLE_VALUE },
     .lpAttributeList = attr
   };
-  wchar_t powershell[32768];
+  const UINT path_cap = 32768;
+  powershell = malloc(path_cap * sizeof(*powershell));
+  if (!powershell) goto done;
   const wchar_t shell_suffix[] = L"\\WindowsPowerShell\\v1.0\\powershell.exe";
-  UINT sys = GetSystemDirectoryW(powershell, (UINT)(sizeof(powershell) / sizeof(*powershell)));
-  if (!sys || sys + sizeof(shell_suffix) / sizeof(*shell_suffix) > sizeof(powershell) / sizeof(*powershell)) goto done;
+  UINT sys = GetSystemDirectoryW(powershell, path_cap);
+  if (!sys || sys + sizeof(shell_suffix) / sizeof(*shell_suffix) > path_cap) goto done;
   wcscpy(powershell + sys, shell_suffix);
   if (!CreateProcessW(powershell, line, NULL, NULL, FALSE,
                      EXTENDED_STARTUPINFO_PRESENT | CREATE_NEW_PROCESS_GROUP | CREATE_SUSPENDED, NULL, dir,
@@ -455,6 +641,7 @@ done:
   free(line);
   free(dir);
   free(wide_cmd);
+  free(powershell);
   if (fd < 0 && b) hc_free_bridge(b);
   return fd;
 }
@@ -663,6 +850,14 @@ char *hc_exe_dir(int32_t *out_len) {
 #include <unistd.h>
 
 int hc_is_windows(void) { return 0; }
+char *hc_terminal_temp_win(int32_t *out_len) { if (out_len) *out_len = 0; return NULL; }
+void hc_runner_finish_win(int64_t process, int keep) { (void)process; (void)keep; }
+int hc_runner_start_win(const char *const *argv, int32_t argc, const char *cwd, char *buf, int32_t cap,
+                        int64_t *out_process, int32_t *out_pid) {
+  (void)argv; (void)argc; (void)cwd; (void)buf; (void)cap; (void)out_process; (void)out_pid;
+  return -ENOSYS;
+}
+
 // Only called on Windows; the Pion compiler still resolves the externs on POSIX.
 int hc_win_drive_mask(void) { return 0; }
 int hc_win_path_compare(const char *a, const char *b, int within) {
