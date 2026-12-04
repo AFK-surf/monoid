@@ -353,12 +353,20 @@ int hc_path_private_dir(const char *path) {
   return ok;
 }
 
-int hc_path_sync(const char *path) {
+int hc_path_finish_upload(const char *path, int64_t total) {
   int error;
   HANDLE h = hc_win_guarded(path, GENERIC_WRITE, FILE_OPEN, FILE_NON_DIRECTORY_FILE, HC_SHARE, &error);
   if (h == INVALID_HANDLE_VALUE) return error;
-  int rc = hc_win_kind(h, NULL, NULL) != 1 ? -ELOOP :
-           FlushFileBuffers(h) ? 0 : -hc_win_errno(GetLastError());
+  int64_t size;
+  int rc = 0;
+  if (hc_win_kind(h, &size, NULL) != 1) {
+    rc = -ELOOP;
+  } else if (size < total) {
+    rc = -EIO;
+  } else {
+    rc = hc_win_write(h, total, NULL, 0, 1, NULL);
+    if (rc == 0 && !FlushFileBuffers(h)) rc = -hc_win_errno(GetLastError());
+  }
   CloseHandle(h);
   return rc;
 }
@@ -960,13 +968,21 @@ int hc_path_rmdir(const char *path) {
   return (path && rmdir(path) == 0) ? 0 : -errno;
 }
 
-int hc_path_sync(const char *path) {
+int hc_path_finish_upload(const char *path, int64_t total) {
   if (!path) return -EINVAL;
-  int fd = open(path, O_RDONLY | O_CLOEXEC);
+  int fd = open(path, O_RDWR | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
   if (fd < 0) return -errno;
-  int r = fsync(fd);
+  struct stat st;
+  int rc = 0;
+  if (fstat(fd, &st) != 0) {
+    rc = -errno;
+  } else if (!S_ISREG(st.st_mode) || st.st_size < total) {
+    rc = -EIO;
+  } else if ((st.st_size != total && ftruncate(fd, (off_t)total) != 0) || fsync(fd) != 0) {
+    rc = -errno;
+  }
   close(fd);
-  return r == 0 ? 0 : -errno;
+  return rc;
 }
 
 char *hc_random_hex(int32_t nbytes, int32_t *out_len) {

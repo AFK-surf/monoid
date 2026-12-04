@@ -141,15 +141,16 @@ function accounts(): J[] {
 }
 
 /// What the app is sent of `usage` at `days`, split by `split` (none: the core's choice): no summary (given apart).
-function shaped(days: number, split: string): J {
+function shaped(days: number, split: string, prices = false): J {
   const ss = sources();
-  const v = usageView(ss, days, NOW, OFFSET, { id: "lin@cue.surf", email: "lin@cue.surf" }, MEMBERS, split === "" ? {} : { split }, accounts());
+  const opts = { ...(split === "" ? {} : { split }), ...(prices ? { prices: true } : {}) };
+  const v = usageView(ss, days, NOW, OFFSET, { id: "lin@cue.surf", email: "lin@cue.surf" }, MEMBERS, opts, accounts());
   const out = conform("UsageView", v) as J;
   assert.ok("ok" in out, JSON.stringify(out));
   return out.ok;
 }
 
-/// The values the app's fixture holds, in the order its `#|` lines hold them: each (days, split), then the summary.
+/// The values the app's fixture holds, in the order its `#|` lines hold them: each (days, split), prices, then summary.
 function made(): string[] {
   const summary = conform("UsageView", { ...shaped(7, ""), summary: usageSummary(sources(), NOW, OFFSET, "cue") }) as J;
   assert.ok("ok" in summary);
@@ -157,6 +158,7 @@ function made(): string[] {
   for (const days of [7, 30]) {
     for (const split of ["", "people", "models", "profiles"]) out.push(JSON.stringify(shaped(days, split)));
   }
+  out.push(JSON.stringify(shaped(7, "", true).prices));
   out.push(JSON.stringify(summary.ok.summary));
   return out;
 }

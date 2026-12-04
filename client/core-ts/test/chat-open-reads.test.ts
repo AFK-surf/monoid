@@ -142,3 +142,29 @@ test("an_agents_threads_are_those_it_is_a_member_of_and_those_its_detail_named_e
     runner.shutdown();
   }
 });
+
+test("chat_spec_keys_opened_by_station_and_session_for_minimal_deltas", async () => {
+  const { diffKeyed, applyKeyed, specOf } = await import("../src/collections.ts");
+  const spec = specOf({ topic: "chat", station: "ws/st", thread: 1 });
+  assert.ok(spec !== null);
+  const before = {
+    messages: [],
+    outbox: [],
+    opened: [
+      { station: "ws/st", session: "s1", title: "Sub 1", mark: "run" },
+      { station: "ws/st", session: "s2", title: "Sub 2", mark: "done" },
+    ],
+  };
+  const after = {
+    messages: [],
+    outbox: [],
+    opened: [
+      { station: "ws/st", session: "s1", title: "Sub 1", mark: "done" },
+      { station: "ws/st", session: "s2", title: "Sub 2", mark: "done" },
+    ],
+  };
+  const ops = diffKeyed(before, after, spec);
+  assert.equal(ops.length, 1);
+  assert.ok("patch" in ops[0]!);
+  assert.deepEqual(applyKeyed(before, ops), after);
+});

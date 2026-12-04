@@ -12,7 +12,7 @@ extern "C" fn hc_path_publish(src : Ptr, dst : Ptr, replace : Int) -> Int
 extern "C" fn hc_path_rename(src : Ptr, dst : Ptr) -> Int
 extern "C" fn hc_path_unlink(path : Ptr) -> Int
 extern "C" fn hc_path_rmdir(path : Ptr) -> Int
-extern "C" fn hc_path_sync(path : Ptr) -> Int
+extern "C" fn hc_path_finish_upload(path : Ptr, total : Int64) -> Int
 extern "C" fn hc_random_hex(nbytes : Int, out_len : Ptr) -> Ptr
 
 // Workspace-scoped Drive filesystem operations in `host_connects`.
@@ -564,16 +564,61 @@ pub fn drive_op_read(w : World, data : String, viewer : DriveViewer, root : Stri
   }
 }
 
-fn safe_upload_id(raw : String) -> String {
-  let sb = StringBuilder()
-  for i in 0..<raw.length() {
-    let c = raw.code_unit_at(i)
-    if (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 45 || c == 95 {
-      sb.write_char(c.unsafe_to_char())
-    }
+fn valid_upload_id(id : String) -> Bool {
+  if id.length() < 1 || id.length() > 64 { return false }
+  for i in 0..<id.length() {
+    let c = id.code_unit_at(i)
+    if !((c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 45 || c == 95) { return false }
   }
-  let s = sb.to_string()
-  if s == "" { "up" } else { s }
+  true
+}
+
+// The Node route accepts only decimal digits and JavaScript safe integers.
+fn drive_upload_number(raw : String) -> Int64 {
+  if raw == "" { return -1L }
+  let mut n = 0L
+  for i in 0..<raw.length() {
+    let digit = raw.code_unit_at(i) - 48
+    if digit < 0 || digit > 9 { return -1L }
+    n = n * 10L + digit.to_int64()
+    if n > 9007199254740991L { return -1L }
+  }
+  n
+}
+
+fn upload_final(offset : Int64, total : Int64, length : Int64) -> Result[Bool, DriveErr] {
+  if offset < 0L || total < 0L || offset > total || length > total - offset {
+    return Err(d_err(400, "invalid_request", "invalid offset or total"))
+  }
+  Ok(length == total - offset)
+}
+
+// Register only live holders and waiters. No filesystem I/O holds the registry.
+let DRIVE_UPLOAD_LOCKS : Mutex[Map[String, (Mutex[Unit], Int)]] = Mutex::new(Map::new())
+
+fn drive_upload_lock_key(path : String) -> String {
+  // Drive roots can be on case-insensitive volumes.
+  let parent = drive_parent_dir(path)
+  http::ascii_lower(drive_join(path_realpath_opt(parent).unwrap_or(parent), drive_base_name(path)))
+}
+
+fn with_drive_upload_lock[T](key : String, work : () -> T) -> T {
+  let locks = DRIVE_UPLOAD_LOCKS.lock()
+  let (mu, refs) = match locks.get(key) { Some(slot) => slot; None => (Mutex::new(()), 0) }
+  locks.set(key, (mu, refs + 1))
+  DRIVE_UPLOAD_LOCKS.unlock()
+
+  let _ = mu.lock()
+  let result = work()
+  mu.unlock()
+
+  let locks = DRIVE_UPLOAD_LOCKS.lock()
+  match locks.get(key) {
+    Some((mu, refs)) if refs > 1 => locks.set(key, (mu, refs - 1))
+    _ => { let _ = locks.remove(key) }
+  }
+  DRIVE_UPLOAD_LOCKS.unlock()
+  result
 }
 
 pub fn drive_op_upload(
@@ -589,9 +634,11 @@ pub fn drive_op_upload(
   replace : Bool,
   anywhere : Bool,
 ) -> Result[(Int64, Option[base_codec::Json]), DriveErr] {
+  if !valid_upload_id(id) { return Err(d_err(400, "invalid_request", "an upload's id is 1 to 64 letters, digits, - or _")) }
+  let final = upload_final(offset, total, chunk.length().to_int64())?
   let (_, clean_rel, full) = resolve_drive_target(w, data, viewer, root, rel, anywhere, false)?
   if clean_rel == "" { return Err(d_err(400, "invalid_request", "file path required")) }
-  if offset < 0L || total < 0L { return Err(d_err(400, "invalid_request", "invalid offset or total")) }
+  if http::ascii_lower(drive_base_name(full)).starts_with(".stillfail-up-") { return Err(d_err(400, "invalid_request", "upload target is a staging file")) }
   if !replace {
     match stat_nofollow(full) {
       Ok(_) => return Err(d_err(409, "exists", "file already exists"))
@@ -599,7 +646,32 @@ pub fn drive_op_upload(
     }
   }
   let parent = drive_parent_dir(full)
-  let tmp = parent + "/.stillfail-up-" + safe_upload_id(id)
+  let legacy = drive_join(parent, ".stillfail-up-" + id)
+  let tmp = legacy + ".part"
+  let key = drive_upload_lock_key(tmp)
+  with_drive_upload_lock(key, fn() -> Result[(Int64, Option[base_codec::Json]), DriveErr] {
+    if offset > 0L && stat_nofollow(tmp) is Err(-2) {
+      // Carry on a partial upload left by a host that used the suffixless name.
+      match stat_nofollow(legacy) {
+        Ok(st) if !st.is_dir && !st.is_symlink => { let _ = hc_path_publish(legacy.as_cstr(), tmp.as_cstr(), 0) }
+        _ => ()
+      }
+    }
+    write_drive_upload(w, tmp, full, clean_rel, offset, total, chunk, replace, final)
+  })
+}
+
+fn write_drive_upload(
+  w : World,
+  tmp : String,
+  full : String,
+  clean_rel : String,
+  offset : Int64,
+  total : Int64,
+  chunk : Bytes,
+  replace : Bool,
+  final : Bool,
+) -> Result[(Int64, Option[base_codec::Json]), DriveErr] {
   let cur_have : Int64 = match stat_nofollow(tmp) {
     Ok(st) if st.is_symlink || st.is_dir => return Err(d_err(403, "path_escape", "upload temp path is not a regular file"))
     Ok(st) => st.size
@@ -608,43 +680,36 @@ pub fn drive_op_upload(
   if offset > cur_have {
     return Err(d_err_have(409, "upload_lost", "upload chunk gap", cur_have))
   }
-  let end_off = offset + chunk.length().to_int64()
-  let next_have = if end_off <= cur_have && cur_have > 0L {
-    cur_have
-  } else {
-    let sz_p = ptr_alloc(8L)
-    ptr_write_i64(sz_p, 0L, 0L)
-    let cs = chunk.to_string()
-    let rc = hc_path_write_at(tmp.as_cstr(), offset, cs.as_cstr(), chunk.length(), if offset == 0L { 1 } else { 0 }, sz_p)
-    let sz = ptr_read_i64(sz_p, 0L)
-    ptr_free(sz_p)
-    if rc == -1001 { return Err(d_err(403, "path_escape", "upload temp path refused (symlink or non-regular file)")) }
-    if rc < 0 { return Err(d_err(500, "io_error", "cannot write upload chunk")) }
-    if sz > cur_have { sz } else { cur_have }
-  }
-  if next_have < total {
-    return Ok((next_have, None))
-  }
-  if !replace {
-    match stat_nofollow(full) {
-      Ok(_) => {
-        let _ = hc_path_unlink(tmp.as_cstr())
-        return Err(d_err(409, "exists", "file already exists"))
-      }
-      Err(_) => ()
-    }
-  }
-  let _ = hc_path_sync(tmp.as_cstr())
-  let published = hc_path_publish(tmp.as_cstr(), full.as_cstr(), if replace { 1 } else { 0 })
-  if published == -17 {
+  let sz_p = ptr_alloc(8L)
+  ptr_write_i64(sz_p, 0L, 0L)
+  let cs = chunk.to_string()
+  let rc = hc_path_write_at(tmp.as_cstr(), offset, cs.as_cstr(), chunk.length(), if offset == 0L { 1 } else { 0 }, sz_p)
+  let size = ptr_read_i64(sz_p, 0L)
+  ptr_free(sz_p)
+  if rc == -1001 { return Err(d_err(403, "path_escape", "upload temp path refused (symlink or non-regular file)")) }
+  if rc < 0 { return Err(d_err(500, "io_error", "cannot write upload chunk")) }
+  // Only the request that ends at total may publish, regardless of bytes from an earlier attempt.
+  if !final { return Ok((size, None)) }
+  if hc_path_finish_upload(tmp.as_cstr(), total) != 0 {
     let _ = hc_path_unlink(tmp.as_cstr())
-    return Err(d_err(409, "exists", "file already exists"))
+    return Err(d_err(500, "io_error", "cannot finish upload"))
   }
-  if published != 0 {
-    return Err(d_err(500, "io_error", "cannot commit upload"))
-  }
-  let st = stat_follow(full).unwrap_or(StatInfo::{ is_dir: false, is_symlink: false, size: total, mtime_ms: clock_now_ms(w) })
-  Ok((total, Some(entry_json(drive_base_name(full), clean_rel, st))))
+  with_drive_upload_lock(drive_upload_lock_key(full), fn() -> Result[(Int64, Option[base_codec::Json]), DriveErr] {
+    if !replace && stat_nofollow(full) is Ok(_) {
+      let _ = hc_path_unlink(tmp.as_cstr())
+      return Err(d_err(409, "exists", "file already exists"))
+    }
+    let published = hc_path_publish(tmp.as_cstr(), full.as_cstr(), if replace { 1 } else { 0 })
+    if published == -17 {
+      let _ = hc_path_unlink(tmp.as_cstr())
+      return Err(d_err(409, "exists", "file already exists"))
+    }
+    if published != 0 {
+      return Err(d_err(500, "io_error", "cannot commit upload"))
+    }
+    let st = stat_follow(full).unwrap_or(StatInfo::{ is_dir: false, is_symlink: false, size: total, mtime_ms: clock_now_ms(w) })
+    Ok((total, Some(entry_json(drive_base_name(full), clean_rel, st))))
+  })
 }
 
 pub fn drive_op_mkdir(w : World, data : String, viewer : DriveViewer, root : String, rel : String, anywhere : Bool) -> Result[base_codec::Json, DriveErr] {

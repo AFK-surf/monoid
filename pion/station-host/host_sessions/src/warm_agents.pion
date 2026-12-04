@@ -85,17 +85,20 @@ fn warm_agent(w : World, spec : station_drivers::DriverLaunchSpec, runner : Stri
         close: fn(_ : Bool) -> String { "" },
       })
     }
-    _ => Ok(claude_agent(w,io,station_drivers::env_get(spec.env,"CLAUDE_CODE_OAUTH_TOKEN"),known))
+    _ => {
+      let id = if taken { env_value(env,"STILLFAIL_RUNTIME_SESSION_ID") } else { station_drivers::env_get(spec.env,"STILLFAIL_RUNTIME_SESSION_ID").unwrap_or("") }
+      Ok(claude_agent(w,io,station_drivers::env_get(spec.env,"CLAUDE_CODE_OAUTH_TOKEN"),known,id))
+    }
   }
 }
 
 // Claude Code on `io`, holding `token` (`known`: as far as this station knows: runner.pion `ActiveCredential`); its
 // prompt is written as its turn starts, so it may be left at any time.
-fn claude_agent(w : World, io : AgentIo, token : Option[String], known : Bool) -> WarmAgent {
+fn claude_agent(w : World, io : AgentIo, token : Option[String], known : Bool, launched_id : String) -> WarmAgent {
   let credential = ActiveCredential::{token:token,known:known}
   let parts = pieces::Pieces::new()
   WarmAgent::{
-    turn: fn(t : WarmTurn) -> Result[Unit,String] { stream_turn(w,t.prompt,t.input,credential,io.write,io.read,parts,io.consumed) },
+    turn: fn(t : WarmTurn) -> Result[Unit,String] { stream_turn(w,t.prompt,t.input,credential,launched_id,io.write,io.read,parts,io.consumed) },
     leavable: fn() -> Bool { true },
     close: fn(_ : Bool) -> String { "" },
   }

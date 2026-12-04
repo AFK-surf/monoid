@@ -501,3 +501,38 @@ test("an_offline_station_counts_as_last_read_so_a_dropped_link_never_moves_the_t
     assert.notEqual(v.detailsPreparing, true);
   }
 });
+
+test("usage_view_caps_lists_and_omits_prices_by_default_until_requested", () => {
+  const rows: J[] = [];
+  const threads: Record<string, J> = {};
+  for (let i = 1; i <= 25; i++) {
+    rows.push(row("2026-10-02", "lin@example.com", i, `c-${i}`, "claude-opus-5-5", 1, i));
+    threads[String(i)] = { title: `Chat ${i}` };
+  }
+  const src: Source = {
+    address: "ws/st",
+    name: "studio",
+    online: true,
+    value: ok({
+      ...station(rows),
+      threads,
+      prices: { note: "standard", rows: [{ model: "claude-opus-5-5", input: 15, output: 75 }] },
+    }),
+  };
+  const compact = usageView([src], 7, NOW, 480, {}, []);
+  const chatsCompact = compact.lists.find((l: J) => l.key === "chats");
+  assert.equal(chatsCompact.items.length, 16);
+  assert.equal(chatsCompact.total, 25);
+  assert.equal(chatsCompact.parts.length, 4);
+  assert.equal(compact.prices, undefined);
+
+  const full = usageView([src], 7, NOW, 480, {}, [], { all: true });
+  const chatsFull = full.lists.find((l: J) => l.key === "chats");
+  assert.equal(chatsFull.items.length, 25);
+  assert.equal(chatsFull.total, undefined);
+  assert.equal(full.prices, undefined);
+
+  const withPrices = usageView([src], 7, NOW, 480, {}, [], { prices: true });
+  assert.equal(withPrices.prices.length, 1);
+  assert.equal(withPrices.prices[0].rows[0].model, "claude-opus-5-5");
+});

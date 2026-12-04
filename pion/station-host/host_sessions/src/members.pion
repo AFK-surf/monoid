@@ -25,7 +25,11 @@ fn said(status : Int, error : String) -> host_http::Reply {
 // workspace is none for them (`unseen`).
 fn member_refused(w : World, data : String, db : sql_db::Db, ask : host_mesh::MemberAsk) -> Option[host_http::Reply] {
   if ask.method != "GET" && ask.method != "HEAD" && ask.viewer.read_only() { return Some(said(403,"read-only members cannot change this station")) }
-  unseen(w,data,db,ask.viewer,ask.method,path_of(ask))
+  let path = path_of(ask)
+  match unseen(w,data,db,ask.viewer,ask.method,path) {
+    None if ask.method == "PUT" && path == "/drive/upload" => host_connects::drive_upload_length_error(ask.headers, ask.body.to_bytes().length().to_int64())
+    refused => refused
+  }
 }
 
 fn path_of(ask : host_mesh::MemberAsk) -> String {

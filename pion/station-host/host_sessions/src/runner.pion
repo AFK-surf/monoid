@@ -108,7 +108,7 @@ fn direct_claude(w : World, child : proc::Child, prompt : String, input : Runner
     }
   }
   let credential = ActiveCredential::{token:env.get("CLAUDE_CODE_OAUTH_TOKEN"),known:true}
-  stream_turn(w,prompt,input,credential,fn(line : String) -> Result[Unit,String] { write_line(w,child,line) },read,pieces::Pieces::new(),fn(_ : Int64) -> Unit { () })
+  stream_turn(w,prompt,input,credential,env.get("STILLFAIL_RUNTIME_SESSION_ID").unwrap_or(""),fn(line : String) -> Result[Unit,String] { write_line(w,child,line) },read,pieces::Pieces::new(),fn(_ : Int64) -> Unit { () })
 }
 
 // The setup token a Claude process runs on, as far as this station knows it: `known` false for one taken up from the
@@ -140,7 +140,7 @@ fn ActiveCredential::renewal(self : ActiveCredential, got : Option[String]) -> O
 // nothing written, its output read on from where the process before acknowledged it. `consumed` is told how many bytes
 // of stdout were taken in, whole lines alone, as each chunk of them is done; `parts` holds what came of a line not
 // whole yet, kept from turn to turn on one process (a line after a turn's result, which none writes, goes with it).
-fn stream_turn(w : World, prompt : String, input : RunnerInput, credential : ActiveCredential, write : (String) -> Result[Unit,String], read : () -> Result[AgentOutput,String], parts : pieces::Pieces, consumed : (Int64) -> Unit) -> Result[Unit,String] {
+fn stream_turn(w : World, prompt : String, input : RunnerInput, credential : ActiveCredential, launched_id : String, write : (String) -> Result[Unit,String], read : () -> Result[AgentOutput,String], parts : pieces::Pieces, consumed : (Int64) -> Unit) -> Result[Unit,String] {
   if prompt != "" {
     write(prompt)?
     if !input.report(Request::Written(input.key,input.turn)) { return Err("station stopped") }
@@ -148,6 +148,7 @@ fn stream_turn(w : World, prompt : String, input : RunnerInput, credential : Act
   let live = parse_claude::Live::new()
   let mut refused = false
   let mut limited = false
+  let mut session_id = input.resume
   while true {
     match input.inbox.receive() { Some(line) => { write(line)?; if !input.report(Request::Written(input.key,input.turn)) { return Err("station stopped") } }; None => () }
     match read()? {
@@ -179,9 +180,10 @@ fn stream_turn(w : World, prompt : String, input : RunnerInput, credential : Act
             write(answer.to_json()+"\n")?
             continue
           }
-          if kind == "system" && field(frame,"subtype") == "init" {
-            let id = field(frame,"session_id")
-            if station_drivers::is_valid_uuid_v4(id) { let _ = input.report(Request::RuntimeId(input.key,input.turn,id)) }
+          let id = claude_session_id(frame, if session_id == "" { launched_id } else { session_id })
+          if id != "" && id != session_id {
+            if !input.report(Request::RuntimeId(input.key,input.turn,id)) { return Err("station stopped") }
+            session_id = id
           }
           if kind == "system" && field(frame,"subtype") == "status" && field(frame,"status") == "requesting" {
             if !input.report(Request::Read(input.key,input.turn)) { return Err("station stopped") }
@@ -228,6 +230,17 @@ fn stream_turn(w : World, prompt : String, input : RunnerInput, credential : Act
     }
   }
   Err("agent stopped")
+}
+
+// A new Claude process is given a UUID by the driver. A result can be the first frame seen when taking up a runner.
+fn claude_session_id(frame : base_codec::Json, launched_id : String) -> String {
+  let kind = field(frame, "type")
+  let init = kind == "system" && field(frame, "subtype") == "init"
+  if !init && kind != "result" { return "" }
+  let told = field(frame, "session_id")
+  if station_drivers::is_valid_uuid_v4(told) { return told }
+  if (init || !(prop(frame, "is_error") is Bool(true))) && station_drivers::is_valid_uuid_v4(launched_id) { return launched_id }
+  ""
 }
 
 // What an error result says (parse_claude frames.pion): its text, else its errors, else its subtype, at most 1000

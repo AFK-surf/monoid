@@ -303,6 +303,7 @@ export function shapeOf(topic: Topic): Ty | undefined {
     const ty = typeof topic.part === "string" && STATION_PARTS.includes(topic.part) ? fieldOf("Overview", topic.part) : undefined;
     return ty === undefined ? undefined : typeof ty === "object" && "opt" in ty ? ty : { opt: ty };
   }
+  if (topic.topic === "usage" && topic.prices === true) return "UsagePricesView";
   return TOPIC_SHAPES[topic.topic];
 }
 
@@ -328,7 +329,7 @@ export function decorateItem(topic: Topic, item: unknown, c: Clock): unknown {
 }
 
 export function conformTopic(topic: Topic, value: unknown): { ok: unknown } | { error: string } {
-  const ty = TOPIC_SHAPES[topic.topic];
+  const ty = shapeOf(topic);
   if (ty === undefined) return { ok: value };
   return conform(ty, value);
 }

@@ -207,9 +207,9 @@ export const CHAT_READS = {
     name: "$chat-named-many", bound: "one", records: true,
     // (each pair's rows found through `chat_named_id` and `chat_session`, as `named` finds one's: of the indexes alone)
     // (CROSS JOIN: the pairs walked, each looked up in `chat`, never the other way)
-    sql: `SELECT c.station, c.archived, c.id, json_extract(k.value, '$[1]') AS req_id, c.ord, c.title, c.thread
+    sql: `SELECT c.station, c.archived, c.id, json_extract(k.value, '$[1]') AS req_id, c.ord, c.title, c.thread, c.archived_mark
         FROM json_each(?1) AS k CROSS JOIN chat AS c WHERE c.station = json_extract(k.value, '$[0]') AND c.archived IN (0, 1) AND c.id = json_extract(k.value, '$[1]')
-      UNION ALL SELECT c.station, c.archived, c.id, json_extract(k.value, '$[1]') AS req_id, c.ord, c.title, c.thread
+      UNION ALL SELECT c.station, c.archived, c.id, json_extract(k.value, '$[1]') AS req_id, c.ord, c.title, c.thread, c.archived_mark
         FROM json_each(?1) AS k CROSS JOIN chat AS c WHERE c.station = json_extract(k.value, '$[0]') AND c.session = json_extract(k.value, '$[1]')`,
     params: (p: NamedMany) => {
       const allowed = new Set(p.stations);

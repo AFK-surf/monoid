@@ -3284,6 +3284,9 @@ pub fn fixture_topic(mode : String, name : String, params : mbt_compat::OrderedM
     }, match params.get("split") {
       Some(mbt_compat::MbtJson::String(l)) => l
       _ => ""
+    }, prices=match params.get("prices") {
+      Some(mbt_compat::MbtJson::True) => true
+      _ => false
     })
     "usage" =>
     Some(fx_usage(match params.get("days") {

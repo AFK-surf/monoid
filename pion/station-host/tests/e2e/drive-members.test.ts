@@ -7,7 +7,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { basename, dirname, join } from "node:path";
-import { mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
@@ -70,7 +70,7 @@ test("members' drive over the member door: upload, list, read whole with its hea
 
     // Uploaded (bytes that are no UTF-8, a NUL among them), listed, read whole with its headers.
     const bytes = Buffer.concat([Buffer.from([0xff, 0xfe, 0x00, 0x80, 0xc3]), randomBytes(300_000)]);
-    const up = await adminRaw(home.conn, "PUT", "/drive/upload" + q({ root: homeRoot, path: "a b.bin", id: "u1", offset: "0", total: String(bytes.length) }), { "content-type": "application/octet-stream" }, bytes);
+    const up = await adminRaw(home.conn, "PUT", "/drive/upload" + q({ root: homeRoot, path: "a b.bin", id: "u1", offset: "0", total: String(bytes.length) }), { "content-type": "application/octet-stream", "content-length": String(bytes.length) }, bytes);
     assert.equal(up.status, 200, up.body.toString());
     assert.equal(json(up.body).have, bytes.length);
     assert.deepEqual(readFileSync(join(homeRoot, "a b.bin")), bytes, "written as sent");
@@ -87,6 +87,46 @@ test("members' drive over the member door: upload, list, read whole with its hea
     // (every answer says the station keeps keyed writes to once, and its build, as admin.ts `handle`)
     assert.equal(read.headers["stillfail-idempotent"], "1");
     assert.equal(read.headers["stillfail-build"], "0.1.9400");
+
+    const target = join(homeRoot, "existing.bin");
+    const original = Buffer.from("original");
+    writeFileSync(target, original);
+    const part = (id: string, offset: string, total: string, body: string, length?: string) =>
+      adminRaw(home.conn, "PUT", "/drive/upload" + q({ root: homeRoot, path: "existing.bin", id, offset, total, replace: "1" }),
+        { "content-type": "application/octet-stream", ...(length === undefined ? {} : { "Content-Length": length }) }, Buffer.from(body));
+    const invalid = [
+      ["up-over-fixed", "0", "123456789012", "10"],
+      ["up-over-stream", "0", "123456789012", undefined],
+      ["up-over-offset", "6", "12345678", "8"],
+      ["up-short-fixed", "0", "12345678", "10"],
+    ] as const;
+    for (const [id, offset, body, length] of invalid) {
+      const refused = await part(id, offset, "10", body, length);
+      assert.equal(refused.status, 400, id + ": " + refused.body.toString());
+      assert.deepEqual(readFileSync(target), original, id);
+    }
+    assert.ok(readdirSync(homeRoot).every((name) => !name.startsWith(".stillfail-up-")));
+    const short = await part("up-parts", "0", "10", "12345678", "8");
+    assert.equal(short.status, 200, short.body.toString());
+    assert.deepEqual(json(short.body), { have: 8, entry: null });
+    assert.equal(readFileSync(join(homeRoot, ".stillfail-up-up-parts.part"), "utf8"), "12345678");
+    assert.deepEqual(readFileSync(target), original);
+    const badFinal = await part("up-parts", "8", "10", "901");
+    assert.equal(badFinal.status, 400, badFinal.body.toString());
+    assert.deepEqual(readFileSync(target), original);
+    const final = await part("up-parts", "8", "10", "90", "2");
+    assert.equal(final.status, 200, final.body.toString());
+    assert.equal(json(final.body).entry.size, 10);
+    assert.equal(readFileSync(target, "utf8"), "1234567890");
+    assert.ok(readdirSync(homeRoot).every((name) => !name.startsWith(".stillfail-up-")));
+
+    for (const [id, stage] of [["peer", ".stillfail-up-peer.part"], ["legacy", ".stillfail-up-legacy"]]) {
+      writeFileSync(join(homeRoot, stage), "from-handoff");
+      const resumed = await part(id!, "12", "13", "!", "1");
+      assert.equal(resumed.status, 200, resumed.body.toString());
+      assert.equal(readFileSync(target, "utf8"), "from-handoff!");
+      assert.ok(readdirSync(homeRoot).every((name) => !name.startsWith(".stillfail-up-")));
+    }
 
     // A keyed drive write is done once: its retry is given the first answer, its headers too, nothing made twice.
     const mk = () => adminRaw(home.conn, "POST", "/drive/mkdir", { "content-type": "application/json", "idempotency-key": "mk1" }, Buffer.from(JSON.stringify({ root: homeRoot, path: "made" })));
