@@ -513,3 +513,43 @@ pub fn DevicesService::record_rig_command(
 ) -> Unit {
   let _ = self.mailbox.send(DeviceCommand::RecordRigCommand(workspace, station, session, key, name, command))
 }
+
+pub fn DevicesService::on_rig_heard(
+  self : DevicesService,
+  workspace : String,
+  rig_id : String,
+  describe_json : String,
+) -> Unit {
+  let _ = self.mailbox.send(DeviceCommand::RigHeard(workspace, rig_id, describe_json))
+}
+
+pub fn DevicesService::rig_outbox_enqueue_and_flush(
+  self : DevicesService,
+  workspace : String,
+  rig_id : String,
+  kind : String,
+  body_json : String,
+) -> Result[Bool, String] {
+  let reply : Channel[Result[Bool, String]] = Channel::new(1)
+  if !self.mailbox.send(DeviceCommand::RigOutboxEnqueue(workspace, rig_id, kind, body_json, reply)) {
+    return Err("devices actor stopped")
+  }
+  reply.recv().unwrap_or(Err("devices actor stopped"))
+}
+
+pub fn DevicesService::rig_workspace_snapshot(
+  self : DevicesService,
+  workspace : String,
+  rig_ids : Array[String],
+) -> Result[String, String] {
+  let sb = StringBuilder()
+  for i in 0..<rig_ids.length() {
+    if i > 0 { sb.write_byte(44.to_byte()) }
+    sb.write_string(rig_ids[i])
+  }
+  let reply : Channel[Result[String, String]] = Channel::new(1)
+  if !self.mailbox.send(DeviceCommand::RigWorkspaceSnapshot(workspace, sb.to_string(), reply)) {
+    return Err("devices actor stopped")
+  }
+  reply.recv().unwrap_or(Err("devices actor stopped"))
+}

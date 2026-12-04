@@ -445,7 +445,7 @@ fn Remoting::bring_back(self : Remoting, entry : base_codec::Json, reply : (Resu
         ("key", base_codec::json_str(key)),
         ("path", base_codec::json_str(fprefix + rel)),
       ]
-      self.download_file_under_root(ws, station, base_fields, real_work, dst_rel, "", 0L, -1L, fn(gr : Result[Int64, String]) -> Unit {
+      self.download_file_under_root(ws, station, base_fields, real_work, dst_rel, "", 0L, 0L, -1L, true, fn(gr : Result[Int64, String]) -> Unit {
         match gr {
           Ok(_) => got.push(base_codec::json_str(rel))
           Err(e) => missing.push(base_codec::json_str(rel + ": " + e))

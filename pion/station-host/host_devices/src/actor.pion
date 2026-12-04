@@ -114,6 +114,9 @@ enum DeviceCommand {
   CheckRigSessionAccess(String, String, String, String, Bool, Channel[Result[Unit, String]])
   RecordRigCommand(String, String, String, String, String, String)
   SetRigHostBridge(Channel[RigHostOp])
+  RigHeard(String, String, String)
+  RigOutboxEnqueue(String, String, String, String, Channel[Result[Bool, String]])
+  RigWorkspaceSnapshot(String, String, Channel[Result[String, String]])
 }
 
 pub struct DevicesService {
@@ -669,6 +672,9 @@ fn reject_command(w : World, cmd : DeviceCommand, reason : String) -> Unit {
     DeviceCommand::CheckRigSessionAccess(_, _, _, _, _, reply) => { let _ = reply.send(Err(reason)) }
     DeviceCommand::RecordRigCommand(_, _, _, _, _, _) => ()
     DeviceCommand::SetRigHostBridge(_) => ()
+    DeviceCommand::RigHeard(_, _, _) => ()
+    DeviceCommand::RigOutboxEnqueue(_, _, _, _, reply) => { let _ = reply.send(Err(reason)) }
+    DeviceCommand::RigWorkspaceSnapshot(_, _, reply) => { let _ = reply.send(Err(reason)) }
   }
 }
 
@@ -746,6 +752,11 @@ fn run_devices_actor(
       let t_ms = clock_now_ms(w)
       if rig_tunnels.length() > 0 {
         let _ = sweep_expired_rig_tunnels(rigs, rig_tunnels, t_ms / 1000L)
+      }
+      if rig_reqs.outbox.carry.length() > 0 {
+        for pair in rig_carry_due_pairs(rig_reqs.outbox, t_ms) {
+          let _ = rig_outbox_flush_one(store, rig_reqs, rig_reqs.outbox, pair.0, pair.1, t_ms)
+        }
       }
       if store.card_outcome_heads_count().unwrap_or(0) > 0 { let _ = store.replay_card_outcomes(t_ms) }
       has_active_tunnels = sweep_expired_phone_tunnels(store, doors, phones, event_subs, t_ms, t_ms / 1000L)

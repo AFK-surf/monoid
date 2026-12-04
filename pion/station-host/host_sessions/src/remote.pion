@@ -259,6 +259,14 @@ fn Remoting::serve(self : Remoting, w : World, s : Scope, engine : SessionEngine
     Err(e) => { req.answer(Err(e)); return }
     Ok(v) => v
   }
+  if (req.method() == "rig.hello" || req.method() == "rig.changed") && !is_rig_ws {
+    match self.devices {
+      Some(devs) => devs.on_rig_heard(req.workspace, req.peer, req.request)
+      None => ()
+    }
+    req.answer(Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("ok", base_codec::json_bool(true))]), None)))
+    return
+  }
   if req.method().starts_with("rig.") {
     handle_rig_rpc_request(self.devices, req)
     return

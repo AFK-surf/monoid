@@ -40,7 +40,7 @@ fn shared_rig_workspace(store : station_cloud::CloudStore, wanted : Option[Strin
 }
 
 fn is_rig_outbound_notify(method : String) -> Bool {
-  method == "task.changed" || method == "rig.hello"
+  method == "task.changed" || method == "rig.hello" || method == "rig.changed"
 }
 
 fn resolve_ask_target(store : station_cloud::CloudStore, self_id : String, wanted : Option[String], id : String, method : String, secs : Int64, allow_lock_off : Bool, allow_rig : Bool) -> Result[(String, base_codec::Json, Bool), String] {

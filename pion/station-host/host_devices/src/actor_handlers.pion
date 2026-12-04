@@ -315,6 +315,15 @@ fn handle_command(
       store.rig_host_bridge = Some(bridge)
       install_rig_host_bridge(rig_mod, bridge)
     }
+    DeviceCommand::RigHeard(ws, rig_id, describe_json) => {
+      handle_rig_heard_and_flush(store, rig_reqs, rig_reqs.outbox, ws, rig_id, describe_json, now_ms)
+    }
+    DeviceCommand::RigOutboxEnqueue(ws, rig_id, kind, body_json, reply) => {
+      handle_rig_outbox_enqueue_and_flush(store, rig_reqs, rig_reqs.outbox, ws, rig_id, kind, body_json, now_ms, reply)
+    }
+    DeviceCommand::RigWorkspaceSnapshot(ws, rig_ids, reply) => {
+      handle_rig_workspace_snapshot(store, rig_reqs, rig_reqs.outbox, ws, rig_ids, now_ms, reply)
+    }
   }
 }
 
