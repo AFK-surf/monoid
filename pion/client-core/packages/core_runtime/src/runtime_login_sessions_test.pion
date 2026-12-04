@@ -337,3 +337,23 @@ test "runtime: 4H-27 cloud.sync whose session moved while the sign-ins were read
   rls_must(emitted("\"id\":80,\"ok\"") == 0, "never the old Ok: " + emitted_text())
   rls_must(emitted("\"id\":80,") == 1 && emitted("session_invalidated") == 1, "answered once, session_invalidated: " + emitted_text())
 }
+
+test "runtime: 4H-27 a mounted database whose version cannot be read keeps nothing, says storage, and is read again as shown" {
+  let h = Harness::new()
+  let (sess, _, _) = rgn_session(h)
+  h.fail_sql.push("PRAGMA user_version")
+  pion_rt_test_emitted_clear()
+  send(h, sess, "{\"id\":95,\"subscribe\":{\"topic\":\"loginSessions\",\"account\":\"u-a\"}}")
+  rgn_settle(h, sess)
+  let _ = rls_reply(h, rls_sessions_url(), 200, "{\"sessions\":[{\"id\":\"s1\"}]}")
+  rgn_settle(h, sess)
+  rls_must(rls_kept(sess) == "", "nothing kept")
+  rls_must(emitted("\"id\":95,\"error\":{\"code\":\"storage\"") == 1, "said as storage: " + emitted_text())
+  h.fail_sql.clear()
+  send(h, sess, "{\"id\":96,\"subscribe\":{\"topic\":\"loginSessions\",\"account\":\"u-a\"}}")
+  rgn_settle(h, sess)
+  rls_must(h.fetches_of(rls_sessions_url()) == 1, "read again as shown")
+  let _ = rls_reply(h, rls_sessions_url(), 200, "{\"sessions\":[{\"id\":\"s1\"}]}")
+  rgn_settle(h, sess)
+  rls_must(rls_kept(sess) == "[{\"id\":\"s1\"}]" && emitted("\"id\":96,\"value\":[{\"id\":\"s1\"}]") == 1, "kept and shown: " + emitted_text())
+}

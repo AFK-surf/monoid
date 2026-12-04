@@ -127,14 +127,6 @@ fn login_sessions_tell(waiting : Array[() -> Unit]) -> Unit {
   }
 }
 
-/// Whether the database mounted may be written: none a newer core wrote (`open_account_db`'s read-only, `account.ts`).
-fn login_sessions_writable(sess : RuntimeSession) -> Bool {
-  match store::version_of(sess.core.db) {
-    sql::SqlResult::Ok(v) => v <= store::schema_version()
-    sql::SqlResult::Err(_) => false
-  }
-}
-
 fn login_sessions_go(sess : RuntimeSession, sub : String, sign_in : String) -> Unit {
   let ls = login_sessions_of(sess, sub, sign_in)
   let told : Array[() -> Unit] = []
@@ -177,15 +169,21 @@ fn login_sessions_go(sess : RuntimeSession, sub : String, sign_in : String) -> U
             }
             _ => base_codec::json_arr([])
           }
-          // (a newer core's database is let be, as it is read-only to this one)
-          if login_sessions_writable(sess) {
-            match store::put_account_doc(sess.core.db, "login_sessions", base_codec::json_stringify(sessions), confirmed=Some(pion_core_wall_now_ms())) {
-              sql::SqlResult::Ok(_) => ls.refused = None
-              // (what was read could not be kept: said in place of an older refusal, and read again as it is shown)
-              sql::SqlResult::Err(e) => {
-                ls.refused = Some(protocol::CoreError::{ code: "storage", message: e.to_string() })
-                ls.asked = false
-              }
+          // (a newer core's database is let be, as it is read-only to this one: `open_account_db`'s read-only)
+          let kept = match store::version_of(sess.core.db) {
+            sql::SqlResult::Ok(v) => if v > store::schema_version() {
+              sql::SqlResult::Ok(())
+            } else {
+              store::put_account_doc(sess.core.db, "login_sessions", base_codec::json_stringify(sessions), confirmed=Some(pion_core_wall_now_ms()))
+            }
+            sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+          }
+          match kept {
+            sql::SqlResult::Ok(_) => ls.refused = None
+            // (what was read could not be kept: said in place of an older refusal, and read again as it is shown)
+            sql::SqlResult::Err(e) => {
+              ls.refused = Some(protocol::CoreError::{ code: "storage", message: e.to_string() })
+              ls.asked = false
             }
           }
         }
