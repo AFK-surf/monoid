@@ -329,7 +329,7 @@ fn handle_op(op : String, args : base_codec::Json, sess : ParityCoreSession, wor
           }
           return ok_resp(base_codec::json_obj(fs))
         }
-        protocol::CoreRequest::Subscribe(id, topic, keyed, from_id, have) => {
+        protocol::CoreRequest::Subscribe(id, topic, keyed, from_id, have, gen) => {
           let fs : Array[(String, base_codec::Json)] = [
             ("kind", base_codec::json_str("subscribe")),
             ("id", base_codec::json_int64(id)),
@@ -344,6 +344,18 @@ fn handle_op(op : String, args : base_codec::Json, sess : ParityCoreSession, wor
           }
           match have {
             Some(h) => fs.push(("have", base_codec::json_str(h)))
+            None => ()
+          }
+          match gen.conn {
+            Some(c) => fs.push(("conn", base_codec::json_int64(c)))
+            None => ()
+          }
+          match gen.auth_gen {
+            Some(g) => fs.push(("authGen", base_codec::json_int64(g)))
+            None => ()
+          }
+          match gen.vault_gen {
+            Some(g) => fs.push(("vaultGen", base_codec::json_int64(g)))
             None => ()
           }
           return ok_resp(base_codec::json_obj(fs))

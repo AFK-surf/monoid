@@ -738,9 +738,43 @@ pub struct WireOutGen {
   pub vault_gen : Option[Int]
 }
 
+/// What a subscription says it was asked under (`protocol.ts` `parseClientMessage`'s `conn`, `authGen` and
+/// `vaultGen`, `WireGen`): each only where a non-negative integer, none where it says none of them.
+pub struct SubGen {
+  pub conn : Option[Int64]
+  pub auth_gen : Option[Int64]
+  pub vault_gen : Option[Int64]
+}
+
+/// A subscription that says nothing of what it was asked under.
+pub fn SubGen::none() -> SubGen {
+  SubGen::{ conn: None, auth_gen: None, vault_gen: None }
+}
+
+/// Whether what a subscription says it was asked under is what holds now (`store.ts` `subscribe`'s
+/// `clientGenOk`): each it says the same as the core's (`conn` the client's connection, `auth_gen` / `vault_gen` the
+/// topic's own, `AuthGenTracker::auth_gen_of` / `vault_gen_of`); one it does not say counts as the same. Where it is
+/// not, the `have` and `from` it carries are of a value from before and are not taken: it gets its value whole.
+pub fn sub_gen_ok(gen : SubGen, conn : Int64, auth_gen : Int64, vault_gen : Int64) -> Bool {
+  let conn_ok = match gen.conn {
+    Some(c) => c == conn
+    None => true
+  }
+  let auth_ok = match gen.auth_gen {
+    Some(g) => g == auth_gen
+    None => true
+  }
+  let vault_ok = match gen.vault_gen {
+    Some(g) => g == vault_gen
+    None => true
+  }
+  conn_ok && auth_ok && vault_ok
+}
+
 pub enum CoreRequest {
   Call(Int64, String, base_codec::Json, Option[Bytes])
-  Subscribe(Int64, Topic, Bool, Option[Int64], Option[String])
+  /// `(id, topic, keyed, from, have, gen)`.
+  Subscribe(Int64, Topic, Bool, Option[Int64], Option[String], SubGen)
   Unsubscribe(Int64, Bool, Bool)
   Cancel(Int64, Bool)
 }
@@ -854,7 +888,12 @@ pub fn parse_client_message(raw : base_codec::Json, bytes : Option[Bytes] = None
         } else {
           None
         }
-        return ParseRequestResult::Ok(CoreRequest::Subscribe(id, topic, keyed, from_id, have))
+        let gen = SubGen::{
+          conn: opt_nonneg_int64(raw, "conn"),
+          auth_gen: opt_nonneg_int64(raw, "authGen"),
+          vault_gen: opt_nonneg_int64(raw, "vaultGen"),
+        }
+        return ParseRequestResult::Ok(CoreRequest::Subscribe(id, topic, keyed, from_id, have, gen))
       }
       None => ()
     }

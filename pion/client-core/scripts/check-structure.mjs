@@ -11,6 +11,17 @@
 //    `debug_assert`: `pionc test --release`
 //    and `pionc build` leave it out whole, its condition and any call inside it too, so a check written with it passes
 //    unseen in a release build. Check with a `panic` of the file's own (`<file>_must(cond, msg)`), kept in every build.
+// 4. No `.pion` file under `packages/` (sources and `*_test.pion` alike: a test's loop keeps what it captured for the
+//    rest of the test process just the same) keeps a closure in a cell it reads itself back from. Pion counts
+//    references and collects no cycles, so such a closure keeps itself and all it captured until the process ends:
+//    - a local function held in a `let mut` (`let mut f = fn(…) { … }`, `let mut f : (…) -> … = …`), which is there to
+//      be given again, as a closure calling `f`;
+//    - a closure written into a local (`cell[i] = …`, `cell.push(…)`), or into a slot of a local's field
+//      (`run.next[0] = …`), that names that local itself, or names a local function let before it that does, by
+//      itself or through another (`let step = fn(…) { … cell … }`, then `cell.push(step)`). What a call answers is
+//      not the closure it is handed (`timer[0] = after(ms, end)`), and a field's list of waiters
+//      (`entry.waiters.push(…)`, `self`'s alike) is let go of as they are told.
+//    A loop of steps is a call of its own each, over a small private struct of what it carries, or handed its next step.
 //
 //   node pion/client-core/scripts/check-structure.mjs [--self-test]
 
@@ -195,6 +206,164 @@ function plainVaultReads(text) {
   return found;
 }
 
+const WORD = /[A-Za-z0-9_]/;
+
+// From `from` in `code`: where the expression that starts there ends (at a newline, a `,`, `)`, `]` or `}` outside
+// any bracket it opened; with `stopAtComma` false a `,` does not end it).
+function exprEnd(code, from, stopAtComma = true) {
+  let depth = 0;
+  for (let i = from; i < code.length; i++) {
+    const ch = code[i];
+    if (ch === "(" || ch === "[" || ch === "{") depth++;
+    else if (ch === ")" || ch === "]" || ch === "}") {
+      if (depth === 0) return i;
+      depth--;
+    } else if (depth === 0 && (ch === "\n" || (stopAtComma && ch === ","))) return i;
+  }
+  return code.length;
+}
+
+// Whether `name` is said in `code` as a local (not as a field or method after `.`, not part of a longer name).
+function namesLocal(code, name) {
+  const re = new RegExp(`(?<![A-Za-z0-9_.])${name}(?![A-Za-z0-9_])`);
+  return re.test(code);
+}
+
+// The bodies of the closures (`fn(…) … { … }`) in `code`, each from its `{` to its `}`.
+function closureBodies(code) {
+  const out = [];
+  for (const m of code.matchAll(/(?<![A-Za-z0-9_])fn\s*\(/g)) {
+    // past its parameters (balanced) to the `{` of its body
+    let i = m.index + m[0].length;
+    let depth = 1;
+    while (i < code.length && depth > 0) {
+      if (code[i] === "(") depth++;
+      else if (code[i] === ")") depth--;
+      i++;
+    }
+    while (i < code.length && code[i] !== "{") i++;
+    const open = i;
+    depth = 0;
+    for (; i < code.length; i++) {
+      if (code[i] === "{") depth++;
+      else if (code[i] === "}" && --depth === 0) break;
+    }
+    out.push(code.slice(open, i + 1));
+  }
+  return out;
+}
+
+// What a write keeps of the expression written (code alone): the closures (`fn(…) …`) and the local names it is made
+// of, through `Some(…)` and a tuple's parts, never what a call it makes is given (the cell keeps the call's answer).
+function keptParts(expr) {
+  let e = expr.trim();
+  const some = /^Some\s*\(/.exec(e);
+  if (some && exprEnd(e, some[0].length, false) === e.length - 1) return keptParts(e.slice(some[0].length, -1));
+  if (e.startsWith("(") && exprEnd(e, 1, false) === e.length - 1) {
+    const parts = [];
+    let from = 1;
+    while (from < e.length - 1) {
+      const end = exprEnd(e, from);
+      parts.push(...keptParts(e.slice(from, end)));
+      from = end + 1;
+    }
+    return parts;
+  }
+  if (/^fn\s*\(/.test(e)) return [e];
+  if (/^[a-z_][A-Za-z0-9_]*$/.test(e)) return [e];
+  return [];
+}
+
+// Whether a type, as written after `:`, is a function's (`(…) -> …`) at its top.
+function isFnType(type) {
+  const t = type.trim();
+  if (!t.startsWith("(")) return false;
+  let depth = 0;
+  for (let i = 0; i < t.length; i++) {
+    if (t[i] === "(" || t[i] === "[") depth++;
+    else if (t[i] === ")" || t[i] === "]") {
+      if (--depth === 0) return t.slice(i + 1).trimStart().startsWith("->");
+    }
+  }
+  return false;
+}
+
+// The lines of `text` (`.pion`) where a closure is kept in a cell it reads itself back from (rule 4), each with what.
+function selfCells(text) {
+  const code = codeOnly(text);
+  const lineAt = (i) => code.slice(0, i).split("\n").length;
+  const found = [];
+  // A local function held in a `let mut`.
+  for (const m of code.matchAll(/(?<![A-Za-z0-9_])let\s+mut\s+([A-Za-z_][A-Za-z0-9_]*)\s*(?::([^=\n]*))?=(?!=)\s*/g)) {
+    const init = code.slice(m.index + m[0].length);
+    if (/^fn\s*\(/.test(init) || (m[2] !== undefined && isFnType(m[2]))) {
+      found.push([lineAt(m.index), `\`let mut ${m[1]}\` holds a local function`]);
+    }
+  }
+  // The local functions let in the file, each with its body, by where it is let.
+  const lets = [];
+  for (const m of code.matchAll(/(?<![A-Za-z0-9_])let\s+([A-Za-z_][A-Za-z0-9_]*)\s*(?::[^=\n]*)?=(?!=)\s*(?=fn\s*\()/g)) {
+    const at = m.index + m[0].length;
+    lets.push({ name: m[1], at, body: closureBodies(code.slice(at, exprEnd(code, at, false))).join("\n") });
+  }
+  const letBefore = (name, at) => {
+    let best;
+    for (const l of lets) if (l.name === name && l.at < at) best = l;
+    return best;
+  };
+  // A closure written into a local that names it: `cell[…] = …` and `cell.push(…)`.
+  const writes = [];
+  // (a slot may be a local's field, `run.next[0] = …`: what holds it is that local, which the closure must not name;
+  // never `self`'s. A list pushed to is a local alone: a field's, `entry.waiters.push(…)`, is let go of as it is told)
+  const FIELDS = "(?:\\s*\\.\\s*[a-z_][A-Za-z0-9_]*)*";
+  for (const m of code.matchAll(new RegExp(`(?<!:\\s*)(?<![A-Za-z0-9_.])([a-z_][A-Za-z0-9_]*)${FIELDS}\\s*\\[[^\\]\\n]*\\]\\s*=(?!=)`, "g"))) {
+    const at = m.index + m[0].length;
+    if (m[1] !== "self") writes.push([m.index, m[1], code.slice(at, exprEnd(code, at, false))]);
+  }
+  for (const m of code.matchAll(/(?<![A-Za-z0-9_.])([a-z_][A-Za-z0-9_]*)\s*\.\s*push\s*\(/g)) {
+    const at = m.index + m[0].length;
+    writes.push([m.index, m[1], code.slice(at, exprEnd(code, at, false))]);
+  }
+  // Whether `body` names `cell`, itself or through a local function let before `at` that it names (and so captures).
+  const reaches = (body, cell, at, seen) => {
+    if (namesLocal(body, cell)) return true;
+    for (const id of new Set(body.match(/(?<![A-Za-z0-9_.])[a-z_][A-Za-z0-9_]*(?![A-Za-z0-9_])/g) ?? [])) {
+      const l = letBefore(id, at);
+      if (l === undefined || seen.has(l)) continue;
+      seen.add(l);
+      if (reaches(l.body, cell, at, seen)) return true;
+    }
+    return false;
+  };
+  for (const [at, cell, expr] of writes) {
+    for (const part of keptParts(expr)) {
+      if (/^fn\s*\(/.test(part)) {
+        if (closureBodies(part).some((b) => reaches(b, cell, at, new Set()))) {
+          found.push([lineAt(at), `a closure naming \`${cell}\` is written into it`]);
+          break;
+        }
+      } else {
+        const l = letBefore(part, at);
+        if (l !== undefined && reaches(l.body, cell, at, new Set([l]))) {
+          found.push([lineAt(at), `\`${part}\`, a local function naming \`${cell}\`, is written into it`]);
+          break;
+        }
+      }
+    }
+  }
+  return found.sort((a, b) => a[0] - b[0]);
+}
+
+function checkSelfCells(files, read) {
+  const errors = [];
+  for (const rel of files) {
+    for (const [line, what] of selfCells(read(rel))) {
+      errors.push(`${rel}:${line}: ${what}; a closure kept in a cell it reads itself back from is never let go of (no cycle collector): make each step a call of its own`);
+    }
+  }
+  return errors;
+}
+
 function check(files, read, over = OVER) {
   const errors = [];
   const seen = new Set();
@@ -276,6 +445,10 @@ function selfTest() {
     fs.writeFileSync(path.join(tmp, interp), 'test "t" {\n  let s = "a \\{ if x {\n    debug_assert(false, "in")\n  } else { "" } } b \\{"c"} debug_assert("\n}\n');
     const inInterp = checkAsserts([interp], (rel) => fs.readFileSync(path.join(tmp, rel), "utf8"));
     assert(inInterp.length === 1 && inInterp[0].startsWith(`${interp}:3:`), `a debug_assert in an interpolation found on disk: ${inInterp.join("; ")}`);
+    const loop = "packages/a/src/c_test.pion";
+    fs.writeFileSync(path.join(tmp, loop), 'test "t" {\n  let s =\n    #|step[0] = fn() -> Unit { (step[0])() }\n  let step : Array[() -> Unit] = [fn() -> Unit { () }]\n  step[0] = fn() -> Unit {\n    (step[0])()\n  }\n}\n');
+    const onDiskLoop = checkSelfCells(allSources(tmp), (rel) => fs.readFileSync(path.join(tmp, rel), "utf8"));
+    assert(onDiskLoop.length === 1 && onDiskLoop[0].startsWith(`${loop}:5:`), `a self-kept closure in a test file found on disk past a #| line: ${onDiskLoop.join("; ")}`);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
@@ -318,6 +491,32 @@ debug_assert(z, "w")`).join() === "2,4", "an interpolation over lines is code un
   assert(debugAsserts("#![verify] debug_assert(x)").join() === "1", "#![ is code");
   assert(plainVaultReads(r`let s = "\{store::get_account_doc(db, "vault_secrets")}"`).join() === "1", "a vault read in an interpolation found");
   assert(plainVaultReads(r`store::put_account_doc(db, "vault\{x}", "{\"a\":\"(\"}")`).length === 0, "a document named through an interpolation is not the plain one");
+  // Rule 4: no closure kept in a cell it reads itself back from.
+  const cells = (t) => selfCells(t).map(([line]) => line).join();
+  assert(cells("let mut f = fn() -> Unit {\n  f()\n}") === "1", "let mut f = fn(…) found");
+  assert(cells("let mut run_attempt : (Int) -> Unit = fn(_i : Int) -> Unit { () }\nrun_attempt = fn(i : Int) -> Unit { run_attempt(i + 1) }") === "1", "let mut of a function type found");
+  assert(cells("let mut give_back : () -> Unit = noop") === "1", "let mut of a function type given a name found");
+  assert(cells("let mut n : Int = 0\nlet mut t : (Int, Int) = (1, 2)\nlet mut w : Option[() -> Unit] = None\nlet mut s = fn_name(1)") === "", "let mut of a value, a tuple, an option or a call's answer passes");
+  assert(cells("let step : Array[() -> Unit] = [fn() -> Unit { () }]\nstep[0] = fn() -> Unit { (step[0])() }") === "2", "a single slot naming itself found");
+  assert(cells("let step : Array[(Int) -> Unit] = []\nstep.push(fn(i : Int) -> Unit {\n  if i < 3 {\n    (step[0])(i + 1)\n  }\n})") === "2", "a closure pushed naming its list found by the push's line");
+  assert(cells("let step_ref : Array[() -> Unit] = []\nlet step = fn() -> Unit { (step_ref[0])() }\nstep_ref.push(step)") === "3", "a local function let before naming the list found");
+  assert(cells("let attempt_ref : Array[() -> Unit] = []\nlet again = fn() -> Unit { (attempt_ref[0])() }\nlet attempt = fn() -> Unit {\n  again()\n}\nattempt_ref.push(attempt)") === "6", "a local function naming one that names the list found");
+  assert(cells("let whole_again : Array[() -> Unit] = [fn() -> Unit { () }]\nlet attempt = fn(again : Bool) -> Unit { if again { (whole_again[0])() } }\nwhole_again[0] = fn() -> Unit { attempt(true) }") === "3", "a closure calling a local function naming the slot found");
+  assert(cells("let next : Array[Option[() -> Unit]] = [None]\nnext[0] = Some(fn() -> Unit {\n  match next[0] {\n    Some(f) => f()\n    None => ()\n  }\n})") === "2", "a closure in Some(…) found");
+  assert(cells("let ks : Array[(Int, () -> Unit)] = []\nks.push((1, fn() -> Unit { ks.clear() }))") === "2", "a closure in a tuple found");
+  assert(cells("run.reopen[0] = Some(again)") === "", "a field's slot given a name not let here passes");
+  assert(cells("let again = fn() -> Unit { run.go() }\nrun.reopen[0] = Some(again)") === "2", "a local's field slot given a function naming that local found");
+  assert(cells("self.reopen[0] = Some(fn() -> Unit { self.go() })\nentry.waiters.push(fn() -> Unit { entry.done() })") === "", "self's slots and a field's list of waiters pass");
+  assert(cells("let step : Array[() -> Unit] = [fn() -> Unit { () }]\nstep[0] = fn() -> Unit { log(\"\\{step.length()}\") }") === "2", "a slot named in an interpolation of its closure found");
+  assert(cells("let s = \"step[0] = fn() -> Unit { (step[0])() }\"\n// step[0] = fn() -> Unit { (step[0])() }\nlet t =\n  #|step.push(fn() -> Unit { (step[0])() })") === "", "a string, a comment or a #| line passes");
+  // (`file_ranges.pion`'s `detach`: its closure lets the range's listener go, naming no slot of its own)
+  assert(cells("let detach : Array[() -> Unit] = [fn() -> Unit { () }]\nhandle.leave = fn() -> Unit {\n  (detach[0])()\n}\ndetach[0] = fn() -> Unit { range.listeners.remove(lid) }") === "", "detach's closure naming no slot passes");
+  assert(cells("let rest : Array[() -> Unit] = []\nfor i in 0..<waiting.length() {\n  rest.push(waiting[i])\n}\nwaiting.clear()\nfor i in 0..<rest.length() {\n  (rest[i])()\n}") === "", "a list of waiters drained passes");
+  assert(cells("let timer : Array[Option[Timer]] = [None]\nlet end = fn() -> Unit { cancel(timer[0]) }\ntimer[0] = Some(self.rt.after(10, end))") === "", "a slot given a call's answer passes, whatever it is handed");
+  assert(cells("let step : Array[() -> Unit] = []\nstep.push(fn() -> Unit { run.step.clear(); other_step() })") === "", "a field or a longer name of the same words is not the list");
+  assert(cells("let x : Option[Int] = Some(1)\nif cell[0] == fn_of(cell) { () }") === "", "a type and a comparison are no write");
+  assert(cells("let a = fn() -> Unit { cell.len() }\nlet cell : Array[() -> Unit] = []\nlet b = fn() -> Unit { () }\ncell.push(b)") === "", "a local function naming the list but not pushed passes");
+  assert(checkSelfCells(["packages/a/src/a.pion"], () => "let mut f = fn() -> Unit { f() }").join() === "packages/a/src/a.pion:1: `let mut f` holds a local function; a closure kept in a cell it reads itself back from is never let go of (no cycle collector): make each step a call of its own", "rule 4's message");
   console.log("check-structure self-test: ok");
 }
 
@@ -327,11 +526,12 @@ if (process.argv.includes("--self-test")) {
   const files = productionSources();
   const read = (rel) => fs.readFileSync(path.join(root, rel), "utf8");
   const every = assertSources();
-  const errors = [...check(files, read), ...checkAsserts(every, read)];
+  const cells = allSources();
+  const errors = [...check(files, read), ...checkAsserts(every, read), ...checkSelfCells(cells, read)];
   if (errors.length > 0) {
     console.error(errors.join("\n"));
     process.exit(1);
   }
   const listed = Object.keys(OVER).length;
-  console.log(`check-structure: ${files.length} production .pion files within ${MAX_LINES} lines (${listed} listed in OVER), no plain vault_secrets reads, no debug_assert in ${every.length} .pion files (pion/rules' among them)`);
+  console.log(`check-structure: ${files.length} production .pion files within ${MAX_LINES} lines (${listed} listed in OVER), no plain vault_secrets reads, no debug_assert in ${every.length} .pion files (pion/rules' among them), no closure kept in a cell naming itself in ${cells.length} .pion files`);
 }
