@@ -6,7 +6,7 @@
 // source_commit: ea2f6be96149cfe5ddb109105dde9063c74d3e8e
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 1a18b7943b460acb63edbcd2f6e83bb3edd47d1685aeb08ecfb083d0286a679f
+// abi-sha256: 0f3d100f71e71b04a7d1a651af8b2aba1d39e9f67282079d7737016417fbda09
 
 import "mbt_compat"
 import "sfbase"
@@ -22,14 +22,14 @@ test "selected station overview tab shows its workspaces and workspace owners di
     let at = "\{mbt_compat::double_to_string(w)} platform \{platform}"
     let t = setting_tester(.Station("ws1/st1"), w, platform=platform, mode="settings-station")
     scrolled_to(t, w, "Workspace")
-    { let __mbt_aa_13913 = t.find("Workspace") is Some(_); let __mbt_aa_13914 : String = at; if !(__mbt_aa_13913) { panic("assertion failed at stations_overview_wbtest.mbt:11: " + __mbt_aa_13914) } }
-    { let __mbt_aa_13915 = t.find("此 station 属于以下 workspace；完整模式下的管理员可管理它，只执行任务模式下仅按批准运行任务") is Some(_); let __mbt_aa_13916 : String = at; if !(__mbt_aa_13915) { panic("assertion failed at stations_overview_wbtest.mbt:12: " + __mbt_aa_13916) } }
-    { let __mbt_aa_13917 = t.find("星火工作室") is Some(_); let __mbt_aa_13918 : String = at; if !(__mbt_aa_13917) { panic("assertion failed at stations_overview_wbtest.mbt:13: " + __mbt_aa_13918) } }
-    { let __mbt_aa_13919 = t.find("主 workspace · 当前 · Owner: 林深 (lin@spark.test)") is Some(_); let __mbt_aa_13920 : String = at; if !(__mbt_aa_13919) { panic("assertion failed at stations_overview_wbtest.mbt:14: " + __mbt_aa_13920) } }
-    { let __mbt_aa_13921 = t.find("个人") is Some(_); let __mbt_aa_13922 : String = at; if !(__mbt_aa_13921) { panic("assertion failed at stations_overview_wbtest.mbt:15: " + __mbt_aa_13922) } }
-    { let __mbt_aa_13923 = t.find("加入的 workspace · Owner: 周宁 (zhou@lab.test)") is Some(_); let __mbt_aa_13924 : String = at; if !(__mbt_aa_13923) { panic("assertion failed at stations_overview_wbtest.mbt:16: " + __mbt_aa_13924) } }
+    { let __mbt_aa_13953 = t.find("Workspace") is Some(_); let __mbt_aa_13954 : String = at; if !(__mbt_aa_13953) { panic("assertion failed at stations_overview_wbtest.mbt:11: " + __mbt_aa_13954) } }
+    { let __mbt_aa_13955 = t.find("此 station 属于以下 workspace；完整模式下的管理员可管理它，只执行任务模式下仅按批准运行任务") is Some(_); let __mbt_aa_13956 : String = at; if !(__mbt_aa_13955) { panic("assertion failed at stations_overview_wbtest.mbt:12: " + __mbt_aa_13956) } }
+    { let __mbt_aa_13957 = t.find("星火工作室") is Some(_); let __mbt_aa_13958 : String = at; if !(__mbt_aa_13957) { panic("assertion failed at stations_overview_wbtest.mbt:13: " + __mbt_aa_13958) } }
+    { let __mbt_aa_13959 = t.find("主 workspace · 当前 · Owner: 林深 (lin@spark.test)") is Some(_); let __mbt_aa_13960 : String = at; if !(__mbt_aa_13959) { panic("assertion failed at stations_overview_wbtest.mbt:14: " + __mbt_aa_13960) } }
+    { let __mbt_aa_13961 = t.find("个人") is Some(_); let __mbt_aa_13962 : String = at; if !(__mbt_aa_13961) { panic("assertion failed at stations_overview_wbtest.mbt:15: " + __mbt_aa_13962) } }
+    { let __mbt_aa_13963 = t.find("加入的 workspace · Owner: 周宁 (zhou@lab.test)") is Some(_); let __mbt_aa_13964 : String = at; if !(__mbt_aa_13963) { panic("assertion failed at stations_overview_wbtest.mbt:16: " + __mbt_aa_13964) } }
     let faults = t.audit()
-    { let __mbt_aa_13925 = faults.is_empty(); let __mbt_aa_13926 : String = at + ": " + faults.join(" | "); if !(__mbt_aa_13925) { panic("assertion failed at stations_overview_wbtest.mbt:18: " + __mbt_aa_13926) } }
+    { let __mbt_aa_13965 = faults.is_empty(); let __mbt_aa_13966 : String = at + ": " + faults.join(" | "); if !(__mbt_aa_13965) { panic("assertion failed at stations_overview_wbtest.mbt:18: " + __mbt_aa_13966) } }
   }
 }
 
@@ -37,11 +37,11 @@ test "selected station overview tab shows its workspaces and workspace owners di
 test "tasks-only rig detail page shows its workspaces and workspace owners" {
   let t = setting_tester(.Station("ws1/aa11"), 390.0, platform=2, mode="settings-station-tasks")
   scrolled_to(t, 390.0, "Workspace")
-  { let __mbt_aa_13927 = t.find("Workspace") is Some(_); if !(__mbt_aa_13927) { panic("assertion failed at stations_overview_wbtest.mbt:26: expected true") } }
-  { let __mbt_aa_13928 = t.find("星火工作室") is Some(_); if !(__mbt_aa_13928) { panic("assertion failed at stations_overview_wbtest.mbt:27: expected true") } }
-  { let __mbt_aa_13929 = t.find("Owner: 林深 (lin@spark.test)") is Some(_); if !(__mbt_aa_13929) { panic("assertion failed at stations_overview_wbtest.mbt:28: expected true") } }
+  { let __mbt_aa_13967 = t.find("Workspace") is Some(_); if !(__mbt_aa_13967) { panic("assertion failed at stations_overview_wbtest.mbt:26: expected true") } }
+  { let __mbt_aa_13968 = t.find("星火工作室") is Some(_); if !(__mbt_aa_13968) { panic("assertion failed at stations_overview_wbtest.mbt:27: expected true") } }
+  { let __mbt_aa_13969 = t.find("Owner: 林深 (lin@spark.test)") is Some(_); if !(__mbt_aa_13969) { panic("assertion failed at stations_overview_wbtest.mbt:28: expected true") } }
   let faults = t.audit()
-  { let __mbt_aa_13930 = faults.is_empty(); let __mbt_aa_13931 : String = faults.join(" | "); if !(__mbt_aa_13930) { panic("assertion failed at stations_overview_wbtest.mbt:30: " + __mbt_aa_13931) } }
+  { let __mbt_aa_13970 = faults.is_empty(); let __mbt_aa_13971 : String = faults.join(" | "); if !(__mbt_aa_13970) { panic("assertion failed at stations_overview_wbtest.mbt:30: " + __mbt_aa_13971) } }
 }
 
 ///|
@@ -50,33 +50,33 @@ test "stations overview page lists every station with its workspaces and workspa
     let (w, platform) = case
     let at = "\{mbt_compat::double_to_string(w)} platform \{platform}"
     let t = setting_tester(.StationsOverview, w, platform=platform, mode="settings-stations")
-    { let __mbt_aa_13932 = t.find("概览") is Some(_); let __mbt_aa_13933 : String = at; if !(__mbt_aa_13932) { panic("assertion failed at stations_overview_wbtest.mbt:39: " + __mbt_aa_13933) } }
-    { let __mbt_aa_13934 = t.find("查看当前 workspace 中每台 station 的在线状态、所属 workspace 以及各 workspace 的 owner。") is Some(_); let __mbt_aa_13935 : String = at; if !(__mbt_aa_13934) { panic("assertion failed at stations_overview_wbtest.mbt:40: " + __mbt_aa_13935) } }
-    { let __mbt_aa_13936 = t.find("Willow") is Some(_); let __mbt_aa_13937 : String = at; if !(__mbt_aa_13936) { panic("assertion failed at stations_overview_wbtest.mbt:41: " + __mbt_aa_13937) } }
-    { let __mbt_aa_13938 = t.find("星火工作室") is Some(_); let __mbt_aa_13939 : String = at; if !(__mbt_aa_13938) { panic("assertion failed at stations_overview_wbtest.mbt:42: " + __mbt_aa_13939) } }
-    { let __mbt_aa_13940 = t.find("主 workspace · 当前 · Owner: 林深 (lin@spark.test)") is Some(_); let __mbt_aa_13941 : String = at; if !(__mbt_aa_13940) { panic("assertion failed at stations_overview_wbtest.mbt:43: " + __mbt_aa_13941) } }
-    { let __mbt_aa_13942 = t.find("个人") is Some(_); let __mbt_aa_13943 : String = at; if !(__mbt_aa_13942) { panic("assertion failed at stations_overview_wbtest.mbt:44: " + __mbt_aa_13943) } }
+    { let __mbt_aa_13972 = t.find("概览") is Some(_); let __mbt_aa_13973 : String = at; if !(__mbt_aa_13972) { panic("assertion failed at stations_overview_wbtest.mbt:39: " + __mbt_aa_13973) } }
+    { let __mbt_aa_13974 = t.find("查看当前 workspace 中每台 station 的在线状态、所属 workspace 以及各 workspace 的 owner。") is Some(_); let __mbt_aa_13975 : String = at; if !(__mbt_aa_13974) { panic("assertion failed at stations_overview_wbtest.mbt:40: " + __mbt_aa_13975) } }
+    { let __mbt_aa_13976 = t.find("Willow") is Some(_); let __mbt_aa_13977 : String = at; if !(__mbt_aa_13976) { panic("assertion failed at stations_overview_wbtest.mbt:41: " + __mbt_aa_13977) } }
+    { let __mbt_aa_13978 = t.find("星火工作室") is Some(_); let __mbt_aa_13979 : String = at; if !(__mbt_aa_13978) { panic("assertion failed at stations_overview_wbtest.mbt:42: " + __mbt_aa_13979) } }
+    { let __mbt_aa_13980 = t.find("主 workspace · 当前 · Owner: 林深 (lin@spark.test)") is Some(_); let __mbt_aa_13981 : String = at; if !(__mbt_aa_13980) { panic("assertion failed at stations_overview_wbtest.mbt:43: " + __mbt_aa_13981) } }
+    { let __mbt_aa_13982 = t.find("个人") is Some(_); let __mbt_aa_13983 : String = at; if !(__mbt_aa_13982) { panic("assertion failed at stations_overview_wbtest.mbt:44: " + __mbt_aa_13983) } }
     let faults = t.audit()
-    { let __mbt_aa_13944 = faults.is_empty(); let __mbt_aa_13945 : String = at + ": " + faults.join(" | "); if !(__mbt_aa_13944) { panic("assertion failed at stations_overview_wbtest.mbt:46: " + __mbt_aa_13945) } }
+    { let __mbt_aa_13984 = faults.is_empty(); let __mbt_aa_13985 : String = at + ": " + faults.join(" | "); if !(__mbt_aa_13984) { panic("assertion failed at stations_overview_wbtest.mbt:46: " + __mbt_aa_13985) } }
     // Actually tap Willow's station row and verify it opens station detail.
     (match tap_words(t, "Willow") { Ok(__mbt_ok_214) => __mbt_ok_214, Err(__mbt_err_215) => panic((__mbt_err_215).to_string()) })
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_13946 = sfbase::app.nav.top() == sfbase::Page::Setting(.Station("ws1/st1")); let __mbt_aa_13947 : String = at + ": tapping station row opens its detail route"; if !(__mbt_aa_13946) { panic("assertion failed at stations_overview_wbtest.mbt:50: " + __mbt_aa_13947) } }
-    { let __mbt_aa_13948 = t.find("查看当前 workspace 中每台 station 的在线状态、所属 workspace 以及各 workspace 的 owner。") is Option::None; let __mbt_aa_13949 : String = at + ": left overview page"; if !(__mbt_aa_13948) { panic("assertion failed at stations_overview_wbtest.mbt:51: " + __mbt_aa_13949) } }
+    { let __mbt_aa_13986 = sfbase::app.nav.top() == sfbase::Page::Setting(.Station("ws1/st1")); let __mbt_aa_13987 : String = at + ": tapping station row opens its detail route"; if !(__mbt_aa_13986) { panic("assertion failed at stations_overview_wbtest.mbt:50: " + __mbt_aa_13987) } }
+    { let __mbt_aa_13988 = t.find("查看当前 workspace 中每台 station 的在线状态、所属 workspace 以及各 workspace 的 owner。") is Option::None; let __mbt_aa_13989 : String = at + ": left overview page"; if !(__mbt_aa_13988) { panic("assertion failed at stations_overview_wbtest.mbt:51: " + __mbt_aa_13989) } }
     let after_faults = t.audit()
-    { let __mbt_aa_13950 = after_faults.is_empty(); let __mbt_aa_13951 : String = at + " after tap: " + after_faults.join(" | "); if !(__mbt_aa_13950) { panic("assertion failed at stations_overview_wbtest.mbt:53: " + __mbt_aa_13951) } }
+    { let __mbt_aa_13990 = after_faults.is_empty(); let __mbt_aa_13991 : String = at + " after tap: " + after_faults.join(" | "); if !(__mbt_aa_13990) { panic("assertion failed at stations_overview_wbtest.mbt:53: " + __mbt_aa_13991) } }
   }
 }
 
 ///|
 test "narrow stations list includes overview entry leading to stations overview" {
   let t = setting_tester(.Stations, 390.0, platform=2, mode="settings-stations")
-  { let __mbt_aa_13952 = t.find("概览") is Some(_); if !(__mbt_aa_13952) { panic("assertion failed at stations_overview_wbtest.mbt:60: expected true") } }
+  { let __mbt_aa_13992 = t.find("概览") is Some(_); if !(__mbt_aa_13992) { panic("assertion failed at stations_overview_wbtest.mbt:60: expected true") } }
   (match tap_words(t, "概览") { Ok(__mbt_ok_216) => __mbt_ok_216, Err(__mbt_err_217) => panic((__mbt_err_217).to_string()) })
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_13953 = t.find("查看当前 workspace 中每台 station 的在线状态、所属 workspace 以及各 workspace 的 owner。") is Some(_); if !(__mbt_aa_13953) { panic("assertion failed at stations_overview_wbtest.mbt:63: expected true") } }
+  { let __mbt_aa_13993 = t.find("查看当前 workspace 中每台 station 的在线状态、所属 workspace 以及各 workspace 的 owner。") is Some(_); if !(__mbt_aa_13993) { panic("assertion failed at stations_overview_wbtest.mbt:63: expected true") } }
   let faults = t.audit()
-  { let __mbt_aa_13954 = faults.is_empty(); let __mbt_aa_13955 : String = faults.join(" | "); if !(__mbt_aa_13954) { panic("assertion failed at stations_overview_wbtest.mbt:65: " + __mbt_aa_13955) } }
+  { let __mbt_aa_13994 = faults.is_empty(); let __mbt_aa_13995 : String = faults.join(" | "); if !(__mbt_aa_13994) { panic("assertion failed at stations_overview_wbtest.mbt:65: " + __mbt_aa_13995) } }
 }
 
 ///|
@@ -84,25 +84,25 @@ test "stations_overview_summary counts stations homed here and shared elsewhere 
   let stations : Array[mbt_compat::MbtJson] = [mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::String("st-home-shared")), ("online", mbt_compat::MbtJson::True), ("joined", mbt_compat::MbtJson::False)])), mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::String("st-home-only")), ("online", mbt_compat::MbtJson::False), ("joined", mbt_compat::MbtJson::False)]))]
   let rigs : Array[mbt_compat::MbtJson] = [mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::String("rig-shared")), ("reached", mbt_compat::MbtJson::True)]))]
   let ws_view : mbt_compat::MbtJson = mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("station_memberships", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::String("st-home-shared")), ("workspaces", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("workspace_name", mbt_compat::MbtJson::String("Home")), ("home", mbt_compat::MbtJson::True), ("here", mbt_compat::MbtJson::True)])), mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("workspace_name", mbt_compat::MbtJson::String("Lab")), ("home", mbt_compat::MbtJson::False)]))]))])), mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::String("st-home-only")), ("workspaces", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("workspace_name", mbt_compat::MbtJson::String("Home")), ("home", mbt_compat::MbtJson::True), ("here", mbt_compat::MbtJson::True)]))]))])), mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::String("rig-shared")), ("workspaces", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("workspace_name", mbt_compat::MbtJson::String("Other")), ("home", mbt_compat::MbtJson::True)])), mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("workspace_name", mbt_compat::MbtJson::String("Home")), ("home", mbt_compat::MbtJson::False), ("here", mbt_compat::MbtJson::True)]))]))]))]))]))
-  { let __mbt_aa_13956 = stations_overview_summary(stations, rigs, ws_view=Some(ws_view)); let __mbt_aa_13957 = "2/3 在线 · 2 台跨 workspace"; if !(__mbt_aa_13956 == __mbt_aa_13957) { panic("assert_eq failed at stations_overview_wbtest.mbt:84") } }
+  { let __mbt_aa_13996 = stations_overview_summary(stations, rigs, ws_view=Some(ws_view)); let __mbt_aa_13997 = "2/3 在线 · 2 台跨 workspace"; if !(__mbt_aa_13996 == __mbt_aa_13997) { panic("assert_eq failed at stations_overview_wbtest.mbt:84") } }
 }
 
 ///|
 test "offline station blocked pending safe mode still shows its Workspace memberships for managers" {
   let t = setting_tester(.Station("ws1/st1"), 390.0, platform=2, mode="settings-station-unprotected-blocked", h=900.0)
   scrolled_to(t, 390.0, "Workspace")
-  { let __mbt_aa_13958 = t.find("Workspace") is Some(_); if !(__mbt_aa_13958) { panic("assertion failed at stations_overview_wbtest.mbt:91: expected true") } }
-  { let __mbt_aa_13959 = t.find("星火工作室") is Some(_); if !(__mbt_aa_13959) { panic("assertion failed at stations_overview_wbtest.mbt:92: expected true") } }
-  { let __mbt_aa_13960 = t.find("主 workspace · 当前 · Owner: 林深 (lin@spark.test)") is Some(_); if !(__mbt_aa_13960) { panic("assertion failed at stations_overview_wbtest.mbt:93: expected true") } }
+  { let __mbt_aa_13998 = t.find("Workspace") is Some(_); if !(__mbt_aa_13998) { panic("assertion failed at stations_overview_wbtest.mbt:91: expected true") } }
+  { let __mbt_aa_13999 = t.find("星火工作室") is Some(_); if !(__mbt_aa_13999) { panic("assertion failed at stations_overview_wbtest.mbt:92: expected true") } }
+  { let __mbt_aa_14000 = t.find("主 workspace · 当前 · Owner: 林深 (lin@spark.test)") is Some(_); if !(__mbt_aa_14000) { panic("assertion failed at stations_overview_wbtest.mbt:93: expected true") } }
   let faults = t.audit()
-  { let __mbt_aa_13961 = faults.is_empty(); let __mbt_aa_13962 : String = faults.join(" | "); if !(__mbt_aa_13961) { panic("assertion failed at stations_overview_wbtest.mbt:95: " + __mbt_aa_13962) } }
+  { let __mbt_aa_14001 = faults.is_empty(); let __mbt_aa_14002 : String = faults.join(" | "); if !(__mbt_aa_14001) { panic("assertion failed at stations_overview_wbtest.mbt:95: " + __mbt_aa_14002) } }
 }
 
 ///|
 test "older cloud unavailable memberships shows explicit unavailable notice instead of partial list" {
   let msg = "当前云端版本暂不支持查看完整的所属 workspace 与 owner 信息"
   let over = fn(base : sfbase::Source) -> sfbase::Source {
-    { let __mbt_su_b_13963 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
+    { let __mbt_su_b_14003 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
       if name == "memberships" {
         sfbase::Topic::{
           value: Some(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("manages", mbt_compat::MbtJson::True), ("loading", mbt_compat::MbtJson::False), ("canJoin", mbt_compat::MbtJson::True), ("unavailable", mbt_compat::MbtJson::String(msg)), ("workspaces", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("workspace", mbt_compat::MbtJson::String("ws1")), ("name", mbt_compat::MbtJson::String("星火工作室")), ("home", mbt_compat::MbtJson::True), ("here", mbt_compat::MbtJson::True), ("line", mbt_compat::MbtJson::String("主 workspace"))]))]))]))),
@@ -112,18 +112,18 @@ test "older cloud unavailable memberships shows explicit unavailable notice inst
       } else {
         base.topic(name, params).get().snapshot()
       }
-    }, topic_key: __mbt_su_b_13963.topic_key, topic_keyed: __mbt_su_b_13963.topic_keyed, topic_scope: __mbt_su_b_13963.topic_scope, topic_alive: __mbt_su_b_13963.topic_alive, topic_lease_own: __mbt_su_b_13963.topic_lease_own, waits: __mbt_su_b_13963.waits, generation: __mbt_su_b_13963.generation, call: __mbt_su_b_13963.call, call_bytes: __mbt_su_b_13963.call_bytes, read_bytes: __mbt_su_b_13963.read_bytes, read_going: __mbt_su_b_13963.read_going, stream: __mbt_su_b_13963.stream, cancel: __mbt_su_b_13963.cancel, sign_in: __mbt_su_b_13963.sign_in, signing_in: __mbt_su_b_13963.signing_in, sign_in_step: __mbt_su_b_13963.sign_in_step, picture: __mbt_su_b_13963.picture, picture_waits: __mbt_su_b_13963.picture_waits, fatal: __mbt_su_b_13963.fatal, file: __mbt_su_b_13963.file, poster: __mbt_su_b_13963.poster, draft_picture: __mbt_su_b_13963.draft_picture, images: __mbt_su_b_13963.images, now: __mbt_su_b_13963.now, leave: __mbt_su_b_13963.leave, release: __mbt_su_b_13963.release, refresh: __mbt_su_b_13963.refresh, read_only: __mbt_su_b_13963.read_only, reads_ahead: __mbt_su_b_13963.reads_ahead, asks_devices: __mbt_su_b_13963.asks_devices, asks_outline: __mbt_su_b_13963.asks_outline, switches_ahead: __mbt_su_b_13963.switches_ahead, asks_station_updates: __mbt_su_b_13963.asks_station_updates, asks_station_move: __mbt_su_b_13963.asks_station_move, asks_station_workspaces: __mbt_su_b_13963.asks_station_workspaces, asks_terminals: __mbt_su_b_13963.asks_terminals, asks_agent_rates: __mbt_su_b_13963.asks_agent_rates, swr_views: __mbt_su_b_13963.swr_views, gates_opens: __mbt_su_b_13963.gates_opens } }
+    }, topic_key: __mbt_su_b_14003.topic_key, topic_keyed: __mbt_su_b_14003.topic_keyed, topic_scope: __mbt_su_b_14003.topic_scope, topic_alive: __mbt_su_b_14003.topic_alive, topic_lease_own: __mbt_su_b_14003.topic_lease_own, waits: __mbt_su_b_14003.waits, generation: __mbt_su_b_14003.generation, call: __mbt_su_b_14003.call, call_bytes: __mbt_su_b_14003.call_bytes, read_bytes: __mbt_su_b_14003.read_bytes, read_going: __mbt_su_b_14003.read_going, stream: __mbt_su_b_14003.stream, cancel: __mbt_su_b_14003.cancel, sign_in: __mbt_su_b_14003.sign_in, signing_in: __mbt_su_b_14003.signing_in, sign_in_step: __mbt_su_b_14003.sign_in_step, picture: __mbt_su_b_14003.picture, picture_waits: __mbt_su_b_14003.picture_waits, fatal: __mbt_su_b_14003.fatal, file: __mbt_su_b_14003.file, poster: __mbt_su_b_14003.poster, draft_picture: __mbt_su_b_14003.draft_picture, images: __mbt_su_b_14003.images, now: __mbt_su_b_14003.now, leave: __mbt_su_b_14003.leave, release: __mbt_su_b_14003.release, refresh: __mbt_su_b_14003.refresh, read_only: __mbt_su_b_14003.read_only, reads_ahead: __mbt_su_b_14003.reads_ahead, asks_devices: __mbt_su_b_14003.asks_devices, asks_outline: __mbt_su_b_14003.asks_outline, switches_ahead: __mbt_su_b_14003.switches_ahead, asks_station_updates: __mbt_su_b_14003.asks_station_updates, asks_station_move: __mbt_su_b_14003.asks_station_move, asks_station_workspaces: __mbt_su_b_14003.asks_station_workspaces, asks_terminals: __mbt_su_b_14003.asks_terminals, asks_agent_rates: __mbt_su_b_14003.asks_agent_rates, swr_views: __mbt_su_b_14003.swr_views, gates_opens: __mbt_su_b_14003.gates_opens } }
   }
   let t_st = setting_tester(.Station("ws1/st1"), 390.0, platform=2, mode="settings-station", over=over)
   scrolled_to(t_st, 390.0, "Workspace")
-  { let __mbt_aa_13964 = t_st.find(msg) is Some(_); if !(__mbt_aa_13964) { panic("assertion failed at stations_overview_wbtest.mbt:125: expected true") } }
-  { let __mbt_aa_13965 = t_st.find("Owner:") is Option::None; if !(__mbt_aa_13965) { panic("assertion failed at stations_overview_wbtest.mbt:126: expected true") } }
+  { let __mbt_aa_14004 = t_st.find(msg) is Some(_); if !(__mbt_aa_14004) { panic("assertion failed at stations_overview_wbtest.mbt:125: expected true") } }
+  { let __mbt_aa_14005 = t_st.find("Owner:") is Option::None; if !(__mbt_aa_14005) { panic("assertion failed at stations_overview_wbtest.mbt:126: expected true") } }
   let faults_st = t_st.audit()
-  { let __mbt_aa_13966 = faults_st.is_empty(); let __mbt_aa_13967 : String = faults_st.join(" | "); if !(__mbt_aa_13966) { panic("assertion failed at stations_overview_wbtest.mbt:128: " + __mbt_aa_13967) } }
+  { let __mbt_aa_14006 = faults_st.is_empty(); let __mbt_aa_14007 : String = faults_st.join(" | "); if !(__mbt_aa_14006) { panic("assertion failed at stations_overview_wbtest.mbt:128: " + __mbt_aa_14007) } }
 
   let t_ov = setting_tester(.StationsOverview, 390.0, platform=2, mode="settings-stations", over=over)
-  { let __mbt_aa_13968 = t_ov.find(msg) is Some(_); if !(__mbt_aa_13968) { panic("assertion failed at stations_overview_wbtest.mbt:131: expected true") } }
-  { let __mbt_aa_13969 = t_ov.find("Owner:") is Option::None; if !(__mbt_aa_13969) { panic("assertion failed at stations_overview_wbtest.mbt:132: expected true") } }
+  { let __mbt_aa_14008 = t_ov.find(msg) is Some(_); if !(__mbt_aa_14008) { panic("assertion failed at stations_overview_wbtest.mbt:131: expected true") } }
+  { let __mbt_aa_14009 = t_ov.find("Owner:") is Option::None; if !(__mbt_aa_14009) { panic("assertion failed at stations_overview_wbtest.mbt:132: expected true") } }
   let faults_ov = t_ov.audit()
-  { let __mbt_aa_13970 = faults_ov.is_empty(); let __mbt_aa_13971 : String = faults_ov.join(" | "); if !(__mbt_aa_13970) { panic("assertion failed at stations_overview_wbtest.mbt:134: " + __mbt_aa_13971) } }
+  { let __mbt_aa_14010 = faults_ov.is_empty(); let __mbt_aa_14011 : String = faults_ov.join(" | "); if !(__mbt_aa_14010) { panic("assertion failed at stations_overview_wbtest.mbt:134: " + __mbt_aa_14011) } }
 }

@@ -305,6 +305,12 @@ fn drain_and_emit(sess : RuntimeSession) -> Option[Int64] {
     emit_refresh_for(sess, sync::RefreshCause::ChangelogChanged)
   }
   // a workspace's ways kept here moved, or its shared settings did (`workspaceWays`)
+  // the password manager's state, a station's requests of it, or how a chat's password card is answered
+  // (`passwords.ts` `notifyChanged`: the topic and the chats' cards, `views.ts` `passwordsChanged`)
+  if sess.core.take_passwords_touched() {
+    emit_topic_refresh(sess, "passwords")
+    emit_topic_refresh(sess, "chat")
+  }
   if sess.core.take_ways_touched() {
     emit_refresh_for(sess, sync::RefreshCause::WaysChanged)
     // (the links to its stations go the ways they keep now, `ways-stations.ts` `keep`'s `mesh.setWays`)

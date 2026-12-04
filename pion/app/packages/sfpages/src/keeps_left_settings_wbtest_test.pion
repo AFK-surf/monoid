@@ -6,7 +6,7 @@
 // source_commit: ea2f6be96149cfe5ddb109105dde9063c74d3e8e
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 1a18b7943b460acb63edbcd2f6e83bb3edd47d1685aeb08ecfb083d0286a679f
+// abi-sha256: 0f3d100f71e71b04a7d1a651af8b2aba1d39e9f67282079d7737016417fbda09
 
 import "hostapi"
 import "mbt_compat"
@@ -44,20 +44,20 @@ test "PR-B3c Changelog: parked page never marks changelog.seen and hot-returns w
   let base_src = sffixture::fixture("settings")
   let base_core = sfbase::settings_core(base_src, rig_workspace)
   let topic_c = signals::computed(fn(_) -> settings::Read { settings::Read::{ value: Some(changelog_json()), error: Option::None, version: 1 } }, loc="src/sfpages/keeps_left_settings_wbtest.mbt:65:17-65:122@stillfail")
-  let core : settings::Core = { let __mbt_su_b_4278 : settings::Core = base_core; settings::Core::{ topic: fn(name, params) {
+  let core : settings::Core = { let __mbt_su_b_4318 : settings::Core = base_core; settings::Core::{ topic: fn(name, params) {
     if name == "changelog" {
       topic_c
     } else {
       (base_core.topic)(name, params)
     }
-  }, generation: __mbt_su_b_4278.generation, call: fn(name, params, done) {
+  }, generation: __mbt_su_b_4318.generation, call: fn(name, params, done) {
     if name == "changelog.seen" {
       seen_calls.v += 1
       done(Ok(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_new())))
     } else {
       (base_core.call)(name, params, done)
     }
-  }, push: __mbt_su_b_4278.push, pop: __mbt_su_b_4278.pop, in_place: __mbt_su_b_4278.in_place, home: __mbt_su_b_4278.home, open_chat: __mbt_su_b_4278.open_chat, open_drive: __mbt_su_b_4278.open_drive, open_folder: __mbt_su_b_4278.open_folder, sign_in: __mbt_su_b_4278.sign_in, say: __mbt_su_b_4278.say, picture: __mbt_su_b_4278.picture, notify_ask: __mbt_su_b_4278.notify_ask, push_sync: __mbt_su_b_4278.push_sync, under: __mbt_su_b_4278.under, version_now: __mbt_su_b_4278.version_now, version_tap: __mbt_su_b_4278.version_tap, version_check: __mbt_su_b_4278.version_check, update_auto_on: __mbt_su_b_4278.update_auto_on, local_install: __mbt_su_b_4278.local_install, open_link: __mbt_su_b_4278.open_link, vault_oauth: __mbt_su_b_4278.vault_oauth, open_screen: __mbt_su_b_4278.open_screen, pick_picture: __mbt_su_b_4278.pick_picture, bars: __mbt_su_b_4278.bars, set_bars: __mbt_su_b_4278.set_bars, reporting: __mbt_su_b_4278.reporting, set_reporting: __mbt_su_b_4278.set_reporting, share_card: __mbt_su_b_4278.share_card, face_preview: __mbt_su_b_4278.face_preview, face_here: __mbt_su_b_4278.face_here, face_failed: __mbt_su_b_4278.face_failed, own_code_face: __mbt_su_b_4278.own_code_face, now: __mbt_su_b_4278.now, read_only: __mbt_su_b_4278.read_only, devices_on: __mbt_su_b_4278.devices_on, move_on: __mbt_su_b_4278.move_on, workspaces_on: __mbt_su_b_4278.workspaces_on, terminals_on: __mbt_su_b_4278.terminals_on } }
+  }, push: __mbt_su_b_4318.push, pop: __mbt_su_b_4318.pop, in_place: __mbt_su_b_4318.in_place, home: __mbt_su_b_4318.home, open_chat: __mbt_su_b_4318.open_chat, open_drive: __mbt_su_b_4318.open_drive, open_folder: __mbt_su_b_4318.open_folder, sign_in: __mbt_su_b_4318.sign_in, say: __mbt_su_b_4318.say, picture: __mbt_su_b_4318.picture, notify_ask: __mbt_su_b_4318.notify_ask, push_sync: __mbt_su_b_4318.push_sync, under: __mbt_su_b_4318.under, version_now: __mbt_su_b_4318.version_now, version_tap: __mbt_su_b_4318.version_tap, version_check: __mbt_su_b_4318.version_check, update_auto_on: __mbt_su_b_4318.update_auto_on, local_install: __mbt_su_b_4318.local_install, open_link: __mbt_su_b_4318.open_link, vault_oauth: __mbt_su_b_4318.vault_oauth, open_screen: __mbt_su_b_4318.open_screen, pick_picture: __mbt_su_b_4318.pick_picture, bars: __mbt_su_b_4318.bars, set_bars: __mbt_su_b_4318.set_bars, reporting: __mbt_su_b_4318.reporting, set_reporting: __mbt_su_b_4318.set_reporting, share_card: __mbt_su_b_4318.share_card, face_preview: __mbt_su_b_4318.face_preview, face_here: __mbt_su_b_4318.face_here, face_failed: __mbt_su_b_4318.face_failed, own_code_face: __mbt_su_b_4318.own_code_face, now: __mbt_su_b_4318.now, read_only: __mbt_su_b_4318.read_only, devices_on: __mbt_su_b_4318.devices_on, move_on: __mbt_su_b_4318.move_on, workspaces_on: __mbt_su_b_4318.workspaces_on, terminals_on: __mbt_su_b_4318.terminals_on } }
   let page = signals::signal(0)
   let t = ui::Tester::tree(fn(root) {
     ui::set_tree_theme(sf::ui_theme_now)
@@ -69,26 +69,26 @@ test "PR-B3c Changelog: parked page never marks changelog.seen and hot-returns w
     }, loc="src/sfpages/keeps_left_settings_wbtest.mbt:89:7-93:9@stillfail")
   }, w=1280.0, h=800.0, platform=0, loc="src/sfpages/keeps_left_settings_wbtest.mbt:85:11-98:4@stillfail")
   t.draw()
-  { let __mbt_aa_4279 = seen_calls.v; let __mbt_aa_4280 = 1; let __mbt_aa_4281 : String = "initial active Changelog marks news-v1 seen once"; if !(__mbt_aa_4279 == __mbt_aa_4280) { panic("assert_eq failed at keeps_left_settings_wbtest.mbt:100" + ": " + __mbt_aa_4281) } }
+  { let __mbt_aa_4319 = seen_calls.v; let __mbt_aa_4320 = 1; let __mbt_aa_4321 : String = "initial active Changelog marks news-v1 seen once"; if !(__mbt_aa_4319 == __mbt_aa_4320) { panic("assert_eq failed at keeps_left_settings_wbtest.mbt:100" + ": " + __mbt_aa_4321) } }
   // Switch to the second tab ("station") before parking.
   changelog_part.set("station")
   t.draw()
-  { let __mbt_aa_4282 = changelog_part.untracked(); let __mbt_aa_4283 = "station"; if !(__mbt_aa_4282 == __mbt_aa_4283) { panic("assert_eq failed at keeps_left_settings_wbtest.mbt:104") } }
+  { let __mbt_aa_4322 = changelog_part.untracked(); let __mbt_aa_4323 = "station"; if !(__mbt_aa_4322 == __mbt_aa_4323) { panic("assert_eq failed at keeps_left_settings_wbtest.mbt:104") } }
   // Park Changelog.
   page.set(1)
   t.draw()
   // Push fresh news while parked: must NOT call changelog.seen.
   news_sig.set("news-v2")
   t.draw()
-  { let __mbt_aa_4284 = seen_calls.v; let __mbt_aa_4285 = 1; let __mbt_aa_4286 : String = "parked Changelog must not mark news-v2 seen while parked"; if !(__mbt_aa_4284 == __mbt_aa_4285) { panic("assert_eq failed at keeps_left_settings_wbtest.mbt:111" + ": " + __mbt_aa_4286) } }
+  { let __mbt_aa_4324 = seen_calls.v; let __mbt_aa_4325 = 1; let __mbt_aa_4326 : String = "parked Changelog must not mark news-v2 seen while parked"; if !(__mbt_aa_4324 == __mbt_aa_4325) { panic("assert_eq failed at keeps_left_settings_wbtest.mbt:111" + ": " + __mbt_aa_4326) } }
   // Wake Changelog back: hot return must build 0 nodes, preserve active tab, and immediately mark unread news-v2 seen.
   t.tree_frames_from_now()
   page.set(0)
   t.draw()
   let made = mbt_compat::arr_fold(t.tree_frames(), 0, fn(a, f) { a + f.made })
-  { let __mbt_aa_4287 = made; let __mbt_aa_4288 = 0; let __mbt_aa_4289 : String = "Changelog hot return must build 0 nodes"; if !(__mbt_aa_4287 == __mbt_aa_4288) { panic("assert_eq failed at keeps_left_settings_wbtest.mbt:117" + ": " + __mbt_aa_4289) } }
-  { let __mbt_aa_4290 = changelog_part.untracked(); let __mbt_aa_4291 = "station"; let __mbt_aa_4292 : String = "Changelog hot return must preserve selected tab"; if !(__mbt_aa_4290 == __mbt_aa_4291) { panic("assert_eq failed at keeps_left_settings_wbtest.mbt:118" + ": " + __mbt_aa_4292) } }
-  { let __mbt_aa_4293 = seen_calls.v; let __mbt_aa_4294 = 2; let __mbt_aa_4295 : String = "waking Changelog with unread news-v2 must immediately mark changelog.seen"; if !(__mbt_aa_4293 == __mbt_aa_4294) { panic("assert_eq failed at keeps_left_settings_wbtest.mbt:119" + ": " + __mbt_aa_4295) } }
+  { let __mbt_aa_4327 = made; let __mbt_aa_4328 = 0; let __mbt_aa_4329 : String = "Changelog hot return must build 0 nodes"; if !(__mbt_aa_4327 == __mbt_aa_4328) { panic("assert_eq failed at keeps_left_settings_wbtest.mbt:117" + ": " + __mbt_aa_4329) } }
+  { let __mbt_aa_4330 = changelog_part.untracked(); let __mbt_aa_4331 = "station"; let __mbt_aa_4332 : String = "Changelog hot return must preserve selected tab"; if !(__mbt_aa_4330 == __mbt_aa_4331) { panic("assert_eq failed at keeps_left_settings_wbtest.mbt:118" + ": " + __mbt_aa_4332) } }
+  { let __mbt_aa_4333 = seen_calls.v; let __mbt_aa_4334 = 2; let __mbt_aa_4335 : String = "waking Changelog with unread news-v2 must immediately mark changelog.seen"; if !(__mbt_aa_4333 == __mbt_aa_4334) { panic("assert_eq failed at keeps_left_settings_wbtest.mbt:119" + ": " + __mbt_aa_4335) } }
   ui::run_let_go()
 }
 
@@ -110,20 +110,20 @@ test "PR-B3c r3 P1-4: Changelog constructed while covered (Medium Side foregroun
       version: 1,
     }
   }, loc="src/sfpages/keeps_left_settings_wbtest.mbt:134:17-144:5@stillfail")
-  let core : settings::Core = { let __mbt_su_b_4296 : settings::Core = base_core; settings::Core::{ topic: fn(name, params) {
+  let core : settings::Core = { let __mbt_su_b_4336 : settings::Core = base_core; settings::Core::{ topic: fn(name, params) {
     if name == "changelog" {
       topic_c
     } else {
       (base_core.topic)(name, params)
     }
-  }, generation: __mbt_su_b_4296.generation, call: fn(name, params, done) {
+  }, generation: __mbt_su_b_4336.generation, call: fn(name, params, done) {
     if name == "changelog.seen" {
       seen_calls.v += 1
       done(Ok(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_new())))
     } else {
       (base_core.call)(name, params, done)
     }
-  }, push: __mbt_su_b_4296.push, pop: __mbt_su_b_4296.pop, in_place: __mbt_su_b_4296.in_place, home: __mbt_su_b_4296.home, open_chat: __mbt_su_b_4296.open_chat, open_drive: __mbt_su_b_4296.open_drive, open_folder: __mbt_su_b_4296.open_folder, sign_in: __mbt_su_b_4296.sign_in, say: __mbt_su_b_4296.say, picture: __mbt_su_b_4296.picture, notify_ask: __mbt_su_b_4296.notify_ask, push_sync: __mbt_su_b_4296.push_sync, under: __mbt_su_b_4296.under, version_now: __mbt_su_b_4296.version_now, version_tap: __mbt_su_b_4296.version_tap, version_check: __mbt_su_b_4296.version_check, update_auto_on: __mbt_su_b_4296.update_auto_on, local_install: __mbt_su_b_4296.local_install, open_link: __mbt_su_b_4296.open_link, vault_oauth: __mbt_su_b_4296.vault_oauth, open_screen: __mbt_su_b_4296.open_screen, pick_picture: __mbt_su_b_4296.pick_picture, bars: __mbt_su_b_4296.bars, set_bars: __mbt_su_b_4296.set_bars, reporting: __mbt_su_b_4296.reporting, set_reporting: __mbt_su_b_4296.set_reporting, share_card: __mbt_su_b_4296.share_card, face_preview: __mbt_su_b_4296.face_preview, face_here: __mbt_su_b_4296.face_here, face_failed: __mbt_su_b_4296.face_failed, own_code_face: __mbt_su_b_4296.own_code_face, now: __mbt_su_b_4296.now, read_only: __mbt_su_b_4296.read_only, devices_on: __mbt_su_b_4296.devices_on, move_on: __mbt_su_b_4296.move_on, workspaces_on: __mbt_su_b_4296.workspaces_on, terminals_on: __mbt_su_b_4296.terminals_on } }
+  }, push: __mbt_su_b_4336.push, pop: __mbt_su_b_4336.pop, in_place: __mbt_su_b_4336.in_place, home: __mbt_su_b_4336.home, open_chat: __mbt_su_b_4336.open_chat, open_drive: __mbt_su_b_4336.open_drive, open_folder: __mbt_su_b_4336.open_folder, sign_in: __mbt_su_b_4336.sign_in, say: __mbt_su_b_4336.say, picture: __mbt_su_b_4336.picture, notify_ask: __mbt_su_b_4336.notify_ask, push_sync: __mbt_su_b_4336.push_sync, under: __mbt_su_b_4336.under, version_now: __mbt_su_b_4336.version_now, version_tap: __mbt_su_b_4336.version_tap, version_check: __mbt_su_b_4336.version_check, update_auto_on: __mbt_su_b_4336.update_auto_on, local_install: __mbt_su_b_4336.local_install, open_link: __mbt_su_b_4336.open_link, vault_oauth: __mbt_su_b_4336.vault_oauth, open_screen: __mbt_su_b_4336.open_screen, pick_picture: __mbt_su_b_4336.pick_picture, bars: __mbt_su_b_4336.bars, set_bars: __mbt_su_b_4336.set_bars, reporting: __mbt_su_b_4336.reporting, set_reporting: __mbt_su_b_4336.set_reporting, share_card: __mbt_su_b_4336.share_card, face_preview: __mbt_su_b_4336.face_preview, face_here: __mbt_su_b_4336.face_here, face_failed: __mbt_su_b_4336.face_failed, own_code_face: __mbt_su_b_4336.own_code_face, now: __mbt_su_b_4336.now, read_only: __mbt_su_b_4336.read_only, devices_on: __mbt_su_b_4336.devices_on, move_on: __mbt_su_b_4336.move_on, workspaces_on: __mbt_su_b_4336.workspaces_on, terminals_on: __mbt_su_b_4336.terminals_on } }
   // Start covered (simulating Medium Tape with wide.tape_at == Side in foreground).
   let covered = signals::signal(true)
   let t = ui::Tester::tree(fn(root) {
@@ -136,11 +136,11 @@ test "PR-B3c r3 P1-4: Changelog constructed while covered (Medium Side foregroun
     |> ignore
   }, w=600.0, h=900.0, platform=0, loc="src/sfpages/keeps_left_settings_wbtest.mbt:165:11-178:4@stillfail")
   t.draw()
-  { let __mbt_aa_4297 = seen_calls.v; let __mbt_aa_4298 = 0; let __mbt_aa_4299 : String = "Changelog built while covered must not fire changelog.seen before switching to Page"; if !(__mbt_aa_4297 == __mbt_aa_4298) { panic("assert_eq failed at keeps_left_settings_wbtest.mbt:180" + ": " + __mbt_aa_4299) } }
+  { let __mbt_aa_4337 = seen_calls.v; let __mbt_aa_4338 = 0; let __mbt_aa_4339 : String = "Changelog built while covered must not fire changelog.seen before switching to Page"; if !(__mbt_aa_4337 == __mbt_aa_4338) { panic("assert_eq failed at keeps_left_settings_wbtest.mbt:180" + ": " + __mbt_aa_4339) } }
   // Reveal Page: now when_active enters and marks unread news-covered-v1 seen.
   covered.set(false)
   t.draw()
-  { let __mbt_aa_4300 = seen_calls.v; let __mbt_aa_4301 = 1; let __mbt_aa_4302 : String = "Changelog must fire changelog.seen once revealed on Page"; if !(__mbt_aa_4300 == __mbt_aa_4301) { panic("assert_eq failed at keeps_left_settings_wbtest.mbt:184" + ": " + __mbt_aa_4302) } }
+  { let __mbt_aa_4340 = seen_calls.v; let __mbt_aa_4341 = 1; let __mbt_aa_4342 : String = "Changelog must fire changelog.seen once revealed on Page"; if !(__mbt_aa_4340 == __mbt_aa_4341) { panic("assert_eq failed at keeps_left_settings_wbtest.mbt:184" + ": " + __mbt_aa_4342) } }
   ui::run_let_go()
 }
 
@@ -155,14 +155,14 @@ test "PR-B3c Appearance: zoom picker closes on park and hot-return wake writes 0
   let pref_writes : Array[String] = []
   let base_src = sffixture::fixture("settings")
   let base_core = sfbase::settings_core(base_src, rig_workspace)
-  let core : settings::Core = { let __mbt_su_b_4303 : settings::Core = base_core; settings::Core::{ topic: __mbt_su_b_4303.topic, generation: __mbt_su_b_4303.generation, call: fn(name, params, done) {
+  let core : settings::Core = { let __mbt_su_b_4343 : settings::Core = base_core; settings::Core::{ topic: __mbt_su_b_4343.topic, generation: __mbt_su_b_4343.generation, call: fn(name, params, done) {
     if name == "prefs.set" {
       pref_writes.push(params.stringify())
       done(Ok(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_new())))
     } else {
       (base_core.call)(name, params, done)
     }
-  }, push: __mbt_su_b_4303.push, pop: __mbt_su_b_4303.pop, in_place: __mbt_su_b_4303.in_place, home: __mbt_su_b_4303.home, open_chat: __mbt_su_b_4303.open_chat, open_drive: __mbt_su_b_4303.open_drive, open_folder: __mbt_su_b_4303.open_folder, sign_in: __mbt_su_b_4303.sign_in, say: __mbt_su_b_4303.say, picture: __mbt_su_b_4303.picture, notify_ask: __mbt_su_b_4303.notify_ask, push_sync: __mbt_su_b_4303.push_sync, under: __mbt_su_b_4303.under, version_now: __mbt_su_b_4303.version_now, version_tap: __mbt_su_b_4303.version_tap, version_check: __mbt_su_b_4303.version_check, update_auto_on: __mbt_su_b_4303.update_auto_on, local_install: __mbt_su_b_4303.local_install, open_link: __mbt_su_b_4303.open_link, vault_oauth: __mbt_su_b_4303.vault_oauth, open_screen: __mbt_su_b_4303.open_screen, pick_picture: __mbt_su_b_4303.pick_picture, bars: __mbt_su_b_4303.bars, set_bars: __mbt_su_b_4303.set_bars, reporting: __mbt_su_b_4303.reporting, set_reporting: __mbt_su_b_4303.set_reporting, share_card: __mbt_su_b_4303.share_card, face_preview: __mbt_su_b_4303.face_preview, face_here: __mbt_su_b_4303.face_here, face_failed: __mbt_su_b_4303.face_failed, own_code_face: __mbt_su_b_4303.own_code_face, now: __mbt_su_b_4303.now, read_only: __mbt_su_b_4303.read_only, devices_on: __mbt_su_b_4303.devices_on, move_on: __mbt_su_b_4303.move_on, workspaces_on: __mbt_su_b_4303.workspaces_on, terminals_on: __mbt_su_b_4303.terminals_on } }
+  }, push: __mbt_su_b_4343.push, pop: __mbt_su_b_4343.pop, in_place: __mbt_su_b_4343.in_place, home: __mbt_su_b_4343.home, open_chat: __mbt_su_b_4343.open_chat, open_drive: __mbt_su_b_4343.open_drive, open_folder: __mbt_su_b_4343.open_folder, sign_in: __mbt_su_b_4343.sign_in, say: __mbt_su_b_4343.say, picture: __mbt_su_b_4343.picture, notify_ask: __mbt_su_b_4343.notify_ask, push_sync: __mbt_su_b_4343.push_sync, under: __mbt_su_b_4343.under, version_now: __mbt_su_b_4343.version_now, version_tap: __mbt_su_b_4343.version_tap, version_check: __mbt_su_b_4343.version_check, update_auto_on: __mbt_su_b_4343.update_auto_on, local_install: __mbt_su_b_4343.local_install, open_link: __mbt_su_b_4343.open_link, vault_oauth: __mbt_su_b_4343.vault_oauth, open_screen: __mbt_su_b_4343.open_screen, pick_picture: __mbt_su_b_4343.pick_picture, bars: __mbt_su_b_4343.bars, set_bars: __mbt_su_b_4343.set_bars, reporting: __mbt_su_b_4343.reporting, set_reporting: __mbt_su_b_4343.set_reporting, share_card: __mbt_su_b_4343.share_card, face_preview: __mbt_su_b_4343.face_preview, face_here: __mbt_su_b_4343.face_here, face_failed: __mbt_su_b_4343.face_failed, own_code_face: __mbt_su_b_4343.own_code_face, now: __mbt_su_b_4343.now, read_only: __mbt_su_b_4343.read_only, devices_on: __mbt_su_b_4343.devices_on, move_on: __mbt_su_b_4343.move_on, workspaces_on: __mbt_su_b_4343.workspaces_on, terminals_on: __mbt_su_b_4343.terminals_on } }
   let page = signals::signal(0)
   let t = ui::Tester::tree(fn(root) {
     ui::set_tree_theme(sf::ui_theme_now)
@@ -176,28 +176,28 @@ test "PR-B3c Appearance: zoom picker closes on park and hot-return wake writes 0
   }, w=1280.0, h=800.0, platform=0, loc="src/sfpages/keeps_left_settings_wbtest.mbt:211:11-225:4@stillfail")
   t.draw()
   // Open zoom picker popup (100% button on macOS).
-  { let __mbt_aa_4304 = t.query(.Button, label="100%") is Some(_); let __mbt_aa_4305 : String = "zoom button should be present on macOS"; if !(__mbt_aa_4304) { panic("assertion failed at keeps_left_settings_wbtest.mbt:228: " + __mbt_aa_4305) } }
+  { let __mbt_aa_4344 = t.query(.Button, label="100%") is Some(_); let __mbt_aa_4345 : String = "zoom button should be present on macOS"; if !(__mbt_aa_4344) { panic("assertion failed at keeps_left_settings_wbtest.mbt:228: " + __mbt_aa_4345) } }
   t.click(.Button, label="100%")
   t.draw()
-  { let __mbt_aa_4306 = sf::presenting(); let __mbt_aa_4307 : String = "zoom picker must be open after clicking zoom button"; if !(__mbt_aa_4306) { panic("assertion failed at keeps_left_settings_wbtest.mbt:231: " + __mbt_aa_4307) } }
+  { let __mbt_aa_4346 = sf::presenting(); let __mbt_aa_4347 : String = "zoom picker must be open after clicking zoom button"; if !(__mbt_aa_4346) { panic("assertion failed at keeps_left_settings_wbtest.mbt:231: " + __mbt_aa_4347) } }
   // Park Appearance: zoom picker must close synchronously and write 0 prefs.
   page.set(1)
   t.draw()
-  { let __mbt_aa_4308 = sf::presenting(); let __mbt_aa_4309 : String = "zoom picker must close when Appearance is parked"; if __mbt_aa_4308 { panic("assertion failed at keeps_left_settings_wbtest.mbt:235: " + __mbt_aa_4309) } }
-  { let __mbt_aa_4310 = pref_writes.length(); let __mbt_aa_4311 = 0; let __mbt_aa_4312 : String = "parking Appearance must not write prefs"; if !(__mbt_aa_4310 == __mbt_aa_4311) { panic("assert_eq failed at keeps_left_settings_wbtest.mbt:236" + ": " + __mbt_aa_4312) } }
+  { let __mbt_aa_4348 = sf::presenting(); let __mbt_aa_4349 : String = "zoom picker must close when Appearance is parked"; if __mbt_aa_4348 { panic("assertion failed at keeps_left_settings_wbtest.mbt:235: " + __mbt_aa_4349) } }
+  { let __mbt_aa_4350 = pref_writes.length(); let __mbt_aa_4351 = 0; let __mbt_aa_4352 : String = "parking Appearance must not write prefs"; if !(__mbt_aa_4350 == __mbt_aa_4351) { panic("assert_eq failed at keeps_left_settings_wbtest.mbt:236" + ": " + __mbt_aa_4352) } }
   // Wake Appearance back: made == 0 and 0 prefs.set calls.
   t.tree_frames_from_now()
   page.set(0)
   t.draw()
   let made = mbt_compat::arr_fold(t.tree_frames(), 0, fn(a, f) { a + f.made })
-  { let __mbt_aa_4313 = made; let __mbt_aa_4314 = 0; let __mbt_aa_4315 : String = "Appearance hot return must build 0 nodes"; if !(__mbt_aa_4313 == __mbt_aa_4314) { panic("assert_eq failed at keeps_left_settings_wbtest.mbt:242" + ": " + __mbt_aa_4315) } }
-  { let __mbt_aa_4316 = pref_writes.length(); let __mbt_aa_4317 = 0; let __mbt_aa_4318 : String = "waking Appearance must not write prefs"; if !(__mbt_aa_4316 == __mbt_aa_4317) { panic("assert_eq failed at keeps_left_settings_wbtest.mbt:243" + ": " + __mbt_aa_4318) } }
+  { let __mbt_aa_4353 = made; let __mbt_aa_4354 = 0; let __mbt_aa_4355 : String = "Appearance hot return must build 0 nodes"; if !(__mbt_aa_4353 == __mbt_aa_4354) { panic("assert_eq failed at keeps_left_settings_wbtest.mbt:242" + ": " + __mbt_aa_4355) } }
+  { let __mbt_aa_4356 = pref_writes.length(); let __mbt_aa_4357 = 0; let __mbt_aa_4358 : String = "waking Appearance must not write prefs"; if !(__mbt_aa_4356 == __mbt_aa_4357) { panic("assert_eq failed at keeps_left_settings_wbtest.mbt:243" + ": " + __mbt_aa_4358) } }
   // Instance-owned accent preview: an older instance clearing its preview never clears a newer instance's preview.
   sfbase::accent_preview_by(101, Some("blue"))
   sfbase::accent_preview_by(102, Some("teal"))
   let teal_accent = sf::theme().p.accent
   sfbase::accent_preview_by(101, Option::None)
-  { let __mbt_aa_4319 = sf::theme().p.accent; let __mbt_aa_4320 = teal_accent; let __mbt_aa_4321 : String = "stale Appearance instance must not clear newer instance's accent preview"; if !(__mbt_aa_4319 == __mbt_aa_4320) { panic("assert_eq failed at keeps_left_settings_wbtest.mbt:249" + ": " + __mbt_aa_4321) } }
+  { let __mbt_aa_4359 = sf::theme().p.accent; let __mbt_aa_4360 = teal_accent; let __mbt_aa_4361 : String = "stale Appearance instance must not clear newer instance's accent preview"; if !(__mbt_aa_4359 == __mbt_aa_4360) { panic("assert_eq failed at keeps_left_settings_wbtest.mbt:249" + ": " + __mbt_aa_4361) } }
   sfbase::accent_preview_by(102, Option::None)
   ui::run_let_go()
 }
@@ -229,7 +229,7 @@ test "PR-B3c About: management calls guarded against role downgrade, workspace/s
   }, loc="src/sfpages/keeps_left_settings_wbtest.mbt:272:19-289:5@stillfail")
   let version_checks = mbt_compat::ref_new(0)
   let version_taps = mbt_compat::ref_new(0)
-  let core : settings::Core = { let __mbt_su_b_4322 = base_core; let __mbt_su_f_4323 : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> signals::Computed[settings::Read] = fn(name, params) {
+  let core : settings::Core = { let __mbt_su_b_4362 = base_core; let __mbt_su_f_4363 : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> signals::Computed[settings::Read] = fn(name, params) {
     if name == "workspace" {
       ws_c
     } else if name == "station_rows" || name == "stations" {
@@ -239,10 +239,10 @@ test "PR-B3c About: management calls guarded against role downgrade, workspace/s
     } else {
       (base_core.topic)(name, params)
     }
-  }; let __mbt_su_f_4324 : (String, mbt_compat::MbtJson, (Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit) -> Unit = fn(name, params, done) {
+  }; let __mbt_su_f_4364 : (String, mbt_compat::MbtJson, (Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit) -> Unit = fn(name, params, done) {
     calls.push(name + ":" + params.stringify())
     done(Ok(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_new())))
-  }; let __mbt_su_f_4325 : () -> Unit = fn() { version_checks.v += 1 }; let __mbt_su_f_4326 : () -> Unit = fn() { version_taps.v += 1 }; settings::Core::{ ..__mbt_su_b_4322, topic: __mbt_su_f_4323, call: __mbt_su_f_4324, version_check: __mbt_su_f_4325, version_tap: __mbt_su_f_4326 } }
+  }; let __mbt_su_f_4365 : () -> Unit = fn() { version_checks.v += 1 }; let __mbt_su_f_4366 : () -> Unit = fn() { version_taps.v += 1 }; settings::Core::{ ..__mbt_su_b_4362, topic: __mbt_su_f_4363, call: __mbt_su_f_4364, version_check: __mbt_su_f_4365, version_tap: __mbt_su_f_4366 } }
   set_this_machine("ws1/st1")
   let page = signals::signal(0)
   let about_root : mbt_compat::Ref[Option[view::View]] = mbt_compat::ref_new(Option::None)
@@ -262,19 +262,19 @@ test "PR-B3c About: management calls guarded against role downgrade, workspace/s
   t.draw()
   // As admin, 退回旧版本 menu opens and leads to confirm dialog.
   let back_label = sf::t("web-main.versions.back")
-  { let __mbt_aa_4327 = t.find(back_label) is Some(_); let __mbt_aa_4328 : String = "admin should see rollback action"; if !(__mbt_aa_4327) { panic("assertion failed at keeps_left_settings_wbtest.mbt:341: " + __mbt_aa_4328) } }
+  { let __mbt_aa_4367 = t.find(back_label) is Some(_); let __mbt_aa_4368 : String = "admin should see rollback action"; if !(__mbt_aa_4367) { panic("assertion failed at keeps_left_settings_wbtest.mbt:341: " + __mbt_aa_4368) } }
   t.tap_text(back_label)
   t.draw()
   t.tap_text("0.1.1100")
   t.draw()
   let confirm_btn = sf::t("web-main.versions.backDo")
-  { let __mbt_aa_4329 = t.query(.Button, label=confirm_btn) is Some(_); let __mbt_aa_4330 : String = "confirm dialog should open"; if !(__mbt_aa_4329) { panic("assertion failed at keeps_left_settings_wbtest.mbt:347: " + __mbt_aa_4330) } }
+  { let __mbt_aa_4369 = t.query(.Button, label=confirm_btn) is Some(_); let __mbt_aa_4370 : String = "confirm dialog should open"; if !(__mbt_aa_4369) { panic("assertion failed at keeps_left_settings_wbtest.mbt:347: " + __mbt_aa_4370) } }
   // Scenario A: role downgraded from admin -> member BEFORE clicking confirm (delayed click)!
   role_sig.set("member")
   t.draw()
   t.click(.Button, label=confirm_btn)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_4331 = calls.length(); let __mbt_aa_4332 = 0; let __mbt_aa_4333 : String = "delayed confirm after role downgrade must execute 0 software calls"; if !(__mbt_aa_4331 == __mbt_aa_4332) { panic("assert_eq failed at keeps_left_settings_wbtest.mbt:353" + ": " + __mbt_aa_4333) } }
+  { let __mbt_aa_4371 = calls.length(); let __mbt_aa_4372 = 0; let __mbt_aa_4373 : String = "delayed confirm after role downgrade must execute 0 software calls"; if !(__mbt_aa_4371 == __mbt_aa_4372) { panic("assert_eq failed at keeps_left_settings_wbtest.mbt:353" + ": " + __mbt_aa_4373) } }
   // Restore admin, re-open confirm dialog, then change REAL host `local_station` JSON and click confirm IMMEDIATELY
   // (WITHOUT waiting for the 3000ms polling cycle!) -> synchronous host re-read must reject the stale station call.
   role_sig.set("admin")
@@ -283,11 +283,11 @@ test "PR-B3c About: management calls guarded against role downgrade, workspace/s
   t.run_for(ui::move_most_ms)
   t.tap_text("0.1.1100")
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_4334 = t.query(.Button, label=confirm_btn) is Some(_); let __mbt_aa_4335 : String = "second confirm dialog should open"; if !(__mbt_aa_4334) { panic("assertion failed at keeps_left_settings_wbtest.mbt:362: " + __mbt_aa_4335) } }
+  { let __mbt_aa_4374 = t.query(.Button, label=confirm_btn) is Some(_); let __mbt_aa_4375 : String = "second confirm dialog should open"; if !(__mbt_aa_4374) { panic("assertion failed at keeps_left_settings_wbtest.mbt:362: " + __mbt_aa_4375) } }
   t.set_app_said("local_station", "{\"data\":\"~/.stillfail\",\"runner\":\"service\",\"workspace\":{\"id\":\"ws2\",\"station\":\"st2\",\"stationName\":\"Other\"}}")
   t.click(.Button, label=confirm_btn)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_4336 = calls.length(); let __mbt_aa_4337 = 0; let __mbt_aa_4338 : String = "immediate confirm after host station change (within 3s poll window) must execute 0 software calls"; if !(__mbt_aa_4336 == __mbt_aa_4337) { panic("assert_eq failed at keeps_left_settings_wbtest.mbt:369" + ": " + __mbt_aa_4338) } }
+  { let __mbt_aa_4376 = calls.length(); let __mbt_aa_4377 = 0; let __mbt_aa_4378 : String = "immediate confirm after host station change (within 3s poll window) must execute 0 software calls"; if !(__mbt_aa_4376 == __mbt_aa_4377) { panic("assert_eq failed at keeps_left_settings_wbtest.mbt:369" + ": " + __mbt_aa_4378) } }
   // Scenario C: restore live local_station, open confirm dialog in active_gen N, park -> wake (active_gen N+1),
   // then click the stale confirm button -> must be rejected by active_gen check!
   t.set_app_said("local_station", "{\"data\":\"~/.stillfail\",\"runner\":\"service\",\"workspace\":{\"id\":\"ws1\",\"station\":\"st1\",\"stationName\":\"Willow\"}}")
@@ -297,22 +297,22 @@ test "PR-B3c About: management calls guarded against role downgrade, workspace/s
   t.run_for(ui::move_most_ms)
   t.tap_text("0.1.1100")
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_4339 = t.query(.Button, label=confirm_btn) is Some(_); let __mbt_aa_4340 : String = "third confirm dialog should open"; if !(__mbt_aa_4339) { panic("assertion failed at keeps_left_settings_wbtest.mbt:382: " + __mbt_aa_4340) } }
+  { let __mbt_aa_4379 = t.query(.Button, label=confirm_btn) is Some(_); let __mbt_aa_4380 : String = "third confirm dialog should open"; if !(__mbt_aa_4379) { panic("assertion failed at keeps_left_settings_wbtest.mbt:382: " + __mbt_aa_4380) } }
   page.set(1)
   t.draw()
-  { let __mbt_aa_4341 = t.subtree_timeline_count(mbt_compat::opt_unwrap(about_root.v)); let __mbt_aa_4342 = 0; let __mbt_aa_4343 : String = "parked About must own 0 timers"; if !(__mbt_aa_4341 == __mbt_aa_4342) { panic("assert_eq failed at keeps_left_settings_wbtest.mbt:385" + ": " + __mbt_aa_4343) } }
+  { let __mbt_aa_4381 = t.subtree_timeline_count(mbt_compat::opt_unwrap(about_root.v)); let __mbt_aa_4382 = 0; let __mbt_aa_4383 : String = "parked About must own 0 timers"; if !(__mbt_aa_4381 == __mbt_aa_4382) { panic("assert_eq failed at keeps_left_settings_wbtest.mbt:385" + ": " + __mbt_aa_4383) } }
   t.tree_frames_from_now()
   page.set(0)
   t.draw()
   let made = mbt_compat::arr_fold(t.tree_frames(), 0, fn(a, f) { a + f.made })
-  { let __mbt_aa_4344 = made; let __mbt_aa_4345 = 0; let __mbt_aa_4346 : String = "About hot return must build 0 nodes"; if !(__mbt_aa_4344 == __mbt_aa_4345) { panic("assert_eq failed at keeps_left_settings_wbtest.mbt:390" + ": " + __mbt_aa_4346) } }
+  { let __mbt_aa_4384 = made; let __mbt_aa_4385 = 0; let __mbt_aa_4386 : String = "About hot return must build 0 nodes"; if !(__mbt_aa_4384 == __mbt_aa_4385) { panic("assert_eq failed at keeps_left_settings_wbtest.mbt:390" + ": " + __mbt_aa_4386) } }
   if t.query(.Button, label=confirm_btn) is Some(_) {
     t.click(.Button, label=confirm_btn)
     t.run_for(ui::move_most_ms)
   }
-  { let __mbt_aa_4347 = calls.length(); let __mbt_aa_4348 = 0; let __mbt_aa_4349 : String = "park/wake stale confirm click must execute 0 software calls"; if !(__mbt_aa_4347 == __mbt_aa_4348) { panic("assert_eq failed at keeps_left_settings_wbtest.mbt:395" + ": " + __mbt_aa_4349) } }
-  { let __mbt_aa_4350 = version_checks.v; let __mbt_aa_4351 = 0; let __mbt_aa_4352 : String = "park/wake About must not fire version_check"; if !(__mbt_aa_4350 == __mbt_aa_4351) { panic("assert_eq failed at keeps_left_settings_wbtest.mbt:396" + ": " + __mbt_aa_4352) } }
-  { let __mbt_aa_4353 = version_taps.v; let __mbt_aa_4354 = 0; let __mbt_aa_4355 : String = "park/wake About must not fire version_tap"; if !(__mbt_aa_4353 == __mbt_aa_4354) { panic("assert_eq failed at keeps_left_settings_wbtest.mbt:397" + ": " + __mbt_aa_4355) } }
+  { let __mbt_aa_4387 = calls.length(); let __mbt_aa_4388 = 0; let __mbt_aa_4389 : String = "park/wake stale confirm click must execute 0 software calls"; if !(__mbt_aa_4387 == __mbt_aa_4388) { panic("assert_eq failed at keeps_left_settings_wbtest.mbt:395" + ": " + __mbt_aa_4389) } }
+  { let __mbt_aa_4390 = version_checks.v; let __mbt_aa_4391 = 0; let __mbt_aa_4392 : String = "park/wake About must not fire version_check"; if !(__mbt_aa_4390 == __mbt_aa_4391) { panic("assert_eq failed at keeps_left_settings_wbtest.mbt:396" + ": " + __mbt_aa_4392) } }
+  { let __mbt_aa_4393 = version_taps.v; let __mbt_aa_4394 = 0; let __mbt_aa_4395 : String = "park/wake About must not fire version_tap"; if !(__mbt_aa_4393 == __mbt_aa_4394) { panic("assert_eq failed at keeps_left_settings_wbtest.mbt:397" + ": " + __mbt_aa_4395) } }
   ui::run_let_go()
 }
 
@@ -343,27 +343,27 @@ test "PR-B3c Fonts: park closes own panel and clears drag; evicting old instance
   let slot_label = sf::t("web-pages.appearance.fonts.ui") + sf::t("web-pages.appearance.fonts.scriptShort.latin")
   t.click(.Button, label=slot_label)
   t.draw()
-  { let __mbt_aa_4356 = sf::presenting(); let __mbt_aa_4357 : String = "Instance 1 font picker panel must open"; if !(__mbt_aa_4356) { panic("assertion failed at keeps_left_settings_wbtest.mbt:439: " + __mbt_aa_4357) } }
-  { let __mbt_aa_4358 = font_picker_open.untracked(); let __mbt_aa_4359 = 0; if !(__mbt_aa_4358 == __mbt_aa_4359) { panic("assert_eq failed at keeps_left_settings_wbtest.mbt:440") } }
+  { let __mbt_aa_4396 = sf::presenting(); let __mbt_aa_4397 : String = "Instance 1 font picker panel must open"; if !(__mbt_aa_4396) { panic("assertion failed at keeps_left_settings_wbtest.mbt:439: " + __mbt_aa_4397) } }
+  { let __mbt_aa_4398 = font_picker_open.untracked(); let __mbt_aa_4399 = 0; if !(__mbt_aa_4398 == __mbt_aa_4399) { panic("assert_eq failed at keeps_left_settings_wbtest.mbt:440") } }
   // Park Instance 1 -> must close its panel synchronously.
   page.set(1)
   t.draw()
-  { let __mbt_aa_4360 = sf::presenting(); let __mbt_aa_4361 : String = "parking Instance 1 must close its panel_nodes"; if __mbt_aa_4360 { panic("assertion failed at keeps_left_settings_wbtest.mbt:444: " + __mbt_aa_4361) } }
-  { let __mbt_aa_4362 = font_picker_open.untracked(); let __mbt_aa_4363 = -1; let __mbt_aa_4364 : String = "parking Instance 1 must reset font_picker_open"; if !(__mbt_aa_4362 == __mbt_aa_4363) { panic("assert_eq failed at keeps_left_settings_wbtest.mbt:445" + ": " + __mbt_aa_4364) } }
-  { let __mbt_aa_4365 = local_open.untracked(); let __mbt_aa_4366 : String = "parking Instance 1 must reset local_open"; if __mbt_aa_4365 { panic("assertion failed at keeps_left_settings_wbtest.mbt:446: " + __mbt_aa_4366) } }
+  { let __mbt_aa_4400 = sf::presenting(); let __mbt_aa_4401 : String = "parking Instance 1 must close its panel_nodes"; if __mbt_aa_4400 { panic("assertion failed at keeps_left_settings_wbtest.mbt:444: " + __mbt_aa_4401) } }
+  { let __mbt_aa_4402 = font_picker_open.untracked(); let __mbt_aa_4403 = -1; let __mbt_aa_4404 : String = "parking Instance 1 must reset font_picker_open"; if !(__mbt_aa_4402 == __mbt_aa_4403) { panic("assert_eq failed at keeps_left_settings_wbtest.mbt:445" + ": " + __mbt_aa_4404) } }
+  { let __mbt_aa_4405 = local_open.untracked(); let __mbt_aa_4406 : String = "parking Instance 1 must reset local_open"; if __mbt_aa_4405 { panic("assertion failed at keeps_left_settings_wbtest.mbt:446: " + __mbt_aa_4406) } }
   // Open Instance 2 and open its font picker panel.
   page.set(2)
   t.draw()
   t.click(.Button, label=slot_label)
   t.draw()
-  { let __mbt_aa_4367 = sf::presenting(); let __mbt_aa_4368 : String = "Instance 2 font picker panel must open"; if !(__mbt_aa_4367) { panic("assertion failed at keeps_left_settings_wbtest.mbt:452: " + __mbt_aa_4368) } }
+  { let __mbt_aa_4407 = sf::presenting(); let __mbt_aa_4408 : String = "Instance 2 font picker panel must open"; if !(__mbt_aa_4407) { panic("assertion failed at keeps_left_settings_wbtest.mbt:452: " + __mbt_aa_4408) } }
   let inst2_panel = sf::last_presented()
-  { let __mbt_aa_4369 = font_picker_open.untracked(); let __mbt_aa_4370 = 0; if !(__mbt_aa_4369 == __mbt_aa_4370) { panic("assert_eq failed at keeps_left_settings_wbtest.mbt:454") } }
+  { let __mbt_aa_4409 = font_picker_open.untracked(); let __mbt_aa_4410 = 0; if !(__mbt_aa_4409 == __mbt_aa_4410) { panic("assert_eq failed at keeps_left_settings_wbtest.mbt:454") } }
   // Trigger LRU eviction of Instance 1 (keeps_max=2: active=2, parked=1, open=3 -> evicts oldest parked 0!).
   // Wait: parked pool currently has [0, 1]; switch 2 -> 3 would evict 0 while parking 2, so instead switch 2 -> 2?
   // Even cleaner: open a 3rd key on a separate show/pick or evict Instance 1 directly while Instance 2 stays active!
   // Let's verify using a dedicated sibling show for Instance 1 eviction while Instance 2 stays active in test below.
-  { let __mbt_aa_4371 = sf::presented_open_of(inst2_panel); let __mbt_aa_4372 : String = "Instance 2 panel stays open"; if !(__mbt_aa_4371) { panic("assertion failed at keeps_left_settings_wbtest.mbt:459: " + __mbt_aa_4372) } }
+  { let __mbt_aa_4411 = sf::presented_open_of(inst2_panel); let __mbt_aa_4412 : String = "Instance 2 panel stays open"; if !(__mbt_aa_4411) { panic("assertion failed at keeps_left_settings_wbtest.mbt:459: " + __mbt_aa_4412) } }
   ui::run_let_go()
 }
 
@@ -399,24 +399,24 @@ test "PR-B3c Fonts: evicting parked old instance never closes active new instanc
   let slot_label = sf::t("web-pages.appearance.fonts.ui") + sf::t("web-pages.appearance.fonts.scriptShort.latin")
   t.click(.Button, label=slot_label)
   t.draw()
-  { let __mbt_aa_4373 = sf::presenting(); let __mbt_aa_4374 : String = "old instance panel opens"; if !(__mbt_aa_4373) { panic("assertion failed at keeps_left_settings_wbtest.mbt:500: " + __mbt_aa_4374) } }
+  { let __mbt_aa_4413 = sf::presenting(); let __mbt_aa_4414 : String = "old instance panel opens"; if !(__mbt_aa_4413) { panic("assertion failed at keeps_left_settings_wbtest.mbt:500: " + __mbt_aa_4414) } }
   // Park old instance -> its panel closes.
   old_page.set(1)
   t.draw()
-  { let __mbt_aa_4375 = sf::presenting(); let __mbt_aa_4376 : String = "parking old instance closes its panel"; if __mbt_aa_4375 { panic("assertion failed at keeps_left_settings_wbtest.mbt:504: " + __mbt_aa_4376) } }
+  { let __mbt_aa_4415 = sf::presenting(); let __mbt_aa_4416 : String = "parking old instance closes its panel"; if __mbt_aa_4415 { panic("assertion failed at keeps_left_settings_wbtest.mbt:504: " + __mbt_aa_4416) } }
   // Mount new instance and open its panel.
   show_new.set(true)
   t.draw()
   t.click(.Button, label=slot_label)
   t.draw()
   let new_panel = sf::last_presented()
-  { let __mbt_aa_4377 = sf::presented_open_of(new_panel); let __mbt_aa_4378 : String = "new instance panel opens"; if !(__mbt_aa_4377) { panic("assertion failed at keeps_left_settings_wbtest.mbt:511: " + __mbt_aa_4378) } }
+  { let __mbt_aa_4417 = sf::presented_open_of(new_panel); let __mbt_aa_4418 : String = "new instance panel opens"; if !(__mbt_aa_4417) { panic("assertion failed at keeps_left_settings_wbtest.mbt:511: " + __mbt_aa_4418) } }
   // Now permanently evict/dispose the parked old instance!
   show_old.set(false)
   t.draw()
-  { let __mbt_aa_4379 = sf::presented_open_of(new_panel); let __mbt_aa_4380 : String = "evicting old Fonts instance must NEVER close new instance's panel"; if !(__mbt_aa_4379) { panic("assertion failed at keeps_left_settings_wbtest.mbt:515: " + __mbt_aa_4380) } }
-  { let __mbt_aa_4381 = font_picker_open.untracked(); let __mbt_aa_4382 = 0; let __mbt_aa_4383 : String = "new instance font_picker_open must remain intact"; if !(__mbt_aa_4381 == __mbt_aa_4382) { panic("assert_eq failed at keeps_left_settings_wbtest.mbt:516" + ": " + __mbt_aa_4383) } }
-  { let __mbt_aa_4384 = local_open.untracked(); let __mbt_aa_4385 : String = "new instance local_open must remain true"; if !(__mbt_aa_4384) { panic("assertion failed at keeps_left_settings_wbtest.mbt:517: " + __mbt_aa_4385) } }
+  { let __mbt_aa_4419 = sf::presented_open_of(new_panel); let __mbt_aa_4420 : String = "evicting old Fonts instance must NEVER close new instance's panel"; if !(__mbt_aa_4419) { panic("assertion failed at keeps_left_settings_wbtest.mbt:515: " + __mbt_aa_4420) } }
+  { let __mbt_aa_4421 = font_picker_open.untracked(); let __mbt_aa_4422 = 0; let __mbt_aa_4423 : String = "new instance font_picker_open must remain intact"; if !(__mbt_aa_4421 == __mbt_aa_4422) { panic("assert_eq failed at keeps_left_settings_wbtest.mbt:516" + ": " + __mbt_aa_4423) } }
+  { let __mbt_aa_4424 = local_open.untracked(); let __mbt_aa_4425 : String = "new instance local_open must remain true"; if !(__mbt_aa_4424) { panic("assertion failed at keeps_left_settings_wbtest.mbt:517: " + __mbt_aa_4425) } }
   ui::run_let_go()
 }
 
@@ -434,20 +434,20 @@ test "PR-B3c Shortcuts: parking during key recording releases global recorder, n
   let base_core = sfbase::settings_core(base_src, rig_workspace)
   let prefs_json : mbt_compat::MbtJson = mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("keymap", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("changeable", mbt_compat::MbtJson::True), ("groups", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("group", mbt_compat::MbtJson::String("app")), ("name", mbt_compat::MbtJson::String("App"))]))])), ("actions", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("action", mbt_compat::MbtJson::String("app.test")), ("group", mbt_compat::MbtJson::String("app")), ("name", mbt_compat::MbtJson::String("Test Action")), ("listed", mbt_compat::MbtJson::True), ("typing", mbt_compat::MbtJson::String("always")), ("keys", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("Mod+K")])), ("labels", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("⌘K")])), ("text", mbt_compat::MbtJson::String("⌘K")), ("changed", mbt_compat::MbtJson::False)]))]))])))]))
   let prefs_c = signals::computed(fn(_) -> settings::Read { settings::Read::{ value: Some(prefs_json), error: Option::None, version: 1 } }, loc="src/sfpages/keeps_left_settings_wbtest.mbt:552:17-552:116@stillfail")
-  let core : settings::Core = { let __mbt_su_b_4386 : settings::Core = base_core; settings::Core::{ topic: fn(name, params) {
+  let core : settings::Core = { let __mbt_su_b_4426 : settings::Core = base_core; settings::Core::{ topic: fn(name, params) {
     if name == "prefs" {
       prefs_c
     } else {
       (base_core.topic)(name, params)
     }
-  }, generation: __mbt_su_b_4386.generation, call: fn(name, params, done) {
+  }, generation: __mbt_su_b_4426.generation, call: fn(name, params, done) {
     if name == "keys.set" {
       keys_set_calls.v += 1
       done(Ok(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_new())))
     } else {
       (base_core.call)(name, params, done)
     }
-  }, push: __mbt_su_b_4386.push, pop: __mbt_su_b_4386.pop, in_place: __mbt_su_b_4386.in_place, home: __mbt_su_b_4386.home, open_chat: __mbt_su_b_4386.open_chat, open_drive: __mbt_su_b_4386.open_drive, open_folder: __mbt_su_b_4386.open_folder, sign_in: __mbt_su_b_4386.sign_in, say: __mbt_su_b_4386.say, picture: __mbt_su_b_4386.picture, notify_ask: __mbt_su_b_4386.notify_ask, push_sync: __mbt_su_b_4386.push_sync, under: __mbt_su_b_4386.under, version_now: __mbt_su_b_4386.version_now, version_tap: __mbt_su_b_4386.version_tap, version_check: __mbt_su_b_4386.version_check, update_auto_on: __mbt_su_b_4386.update_auto_on, local_install: __mbt_su_b_4386.local_install, open_link: __mbt_su_b_4386.open_link, vault_oauth: __mbt_su_b_4386.vault_oauth, open_screen: __mbt_su_b_4386.open_screen, pick_picture: __mbt_su_b_4386.pick_picture, bars: __mbt_su_b_4386.bars, set_bars: __mbt_su_b_4386.set_bars, reporting: __mbt_su_b_4386.reporting, set_reporting: __mbt_su_b_4386.set_reporting, share_card: __mbt_su_b_4386.share_card, face_preview: __mbt_su_b_4386.face_preview, face_here: __mbt_su_b_4386.face_here, face_failed: __mbt_su_b_4386.face_failed, own_code_face: __mbt_su_b_4386.own_code_face, now: __mbt_su_b_4386.now, read_only: __mbt_su_b_4386.read_only, devices_on: __mbt_su_b_4386.devices_on, move_on: __mbt_su_b_4386.move_on, workspaces_on: __mbt_su_b_4386.workspaces_on, terminals_on: __mbt_su_b_4386.terminals_on } }
+  }, push: __mbt_su_b_4426.push, pop: __mbt_su_b_4426.pop, in_place: __mbt_su_b_4426.in_place, home: __mbt_su_b_4426.home, open_chat: __mbt_su_b_4426.open_chat, open_drive: __mbt_su_b_4426.open_drive, open_folder: __mbt_su_b_4426.open_folder, sign_in: __mbt_su_b_4426.sign_in, say: __mbt_su_b_4426.say, picture: __mbt_su_b_4426.picture, notify_ask: __mbt_su_b_4426.notify_ask, push_sync: __mbt_su_b_4426.push_sync, under: __mbt_su_b_4426.under, version_now: __mbt_su_b_4426.version_now, version_tap: __mbt_su_b_4426.version_tap, version_check: __mbt_su_b_4426.version_check, update_auto_on: __mbt_su_b_4426.update_auto_on, local_install: __mbt_su_b_4426.local_install, open_link: __mbt_su_b_4426.open_link, vault_oauth: __mbt_su_b_4426.vault_oauth, open_screen: __mbt_su_b_4426.open_screen, pick_picture: __mbt_su_b_4426.pick_picture, bars: __mbt_su_b_4426.bars, set_bars: __mbt_su_b_4426.set_bars, reporting: __mbt_su_b_4426.reporting, set_reporting: __mbt_su_b_4426.set_reporting, share_card: __mbt_su_b_4426.share_card, face_preview: __mbt_su_b_4426.face_preview, face_here: __mbt_su_b_4426.face_here, face_failed: __mbt_su_b_4426.face_failed, own_code_face: __mbt_su_b_4426.own_code_face, now: __mbt_su_b_4426.now, read_only: __mbt_su_b_4426.read_only, devices_on: __mbt_su_b_4426.devices_on, move_on: __mbt_su_b_4426.move_on, workspaces_on: __mbt_su_b_4426.workspaces_on, terminals_on: __mbt_su_b_4426.terminals_on } }
   let page = signals::signal(0)
   let t = ui::Tester::tree(fn(root) {
     ui::set_tree_theme(sf::ui_theme_now)
@@ -468,31 +468,31 @@ test "PR-B3c Shortcuts: parking during key recording releases global recorder, n
   // Enter recording state by clicking the shortcut key button for "app.test" ("⌘K").
   t.tap_text("⌘K")
   t.draw()
-  { let __mbt_aa_4387 = settings::keys_recording.untracked(); let __mbt_aa_4388 = "app.test"; let __mbt_aa_4389 : String = "must enter recording state"; if !(__mbt_aa_4387 == __mbt_aa_4388) { panic("assert_eq failed at keeps_left_settings_wbtest.mbt:603" + ": " + __mbt_aa_4389) } }
-  { let __mbt_aa_4390 = settings::keys_recording_window.untracked(); let __mbt_aa_4391 = ui::current_window_id(); let __mbt_aa_4392 : String = "recording state must bind to the recording window's id"; if !(__mbt_aa_4390 == __mbt_aa_4391) { panic("assert_eq failed at keeps_left_settings_wbtest.mbt:604" + ": " + __mbt_aa_4392) } }
+  { let __mbt_aa_4427 = settings::keys_recording.untracked(); let __mbt_aa_4428 = "app.test"; let __mbt_aa_4429 : String = "must enter recording state"; if !(__mbt_aa_4427 == __mbt_aa_4428) { panic("assert_eq failed at keeps_left_settings_wbtest.mbt:603" + ": " + __mbt_aa_4429) } }
+  { let __mbt_aa_4430 = settings::keys_recording_window.untracked(); let __mbt_aa_4431 = ui::current_window_id(); let __mbt_aa_4432 : String = "recording state must bind to the recording window's id"; if !(__mbt_aa_4430 == __mbt_aa_4431) { panic("assert_eq failed at keeps_left_settings_wbtest.mbt:604" + ": " + __mbt_aa_4432) } }
   // Explicit window_id binding: while main window is recording, an already-open secondary window's keymap & labels
   // (bound to its own wid) must NOT be blanked even while current_window_id() is the main window.
   let root_v = mbt_compat::opt_unwrap(ui::view_tree()).root()
   let main_wid = ui::current_window_id()
   let secondary_wid = main_wid + 99
-  { let __mbt_aa_4393 = settings::reachable_key_label(Some(prefs_json), "app.test", root_v, window_id=secondary_wid) != ""; let __mbt_aa_4394 : String = "main window recording must not suppress secondary window's key label"; if !(__mbt_aa_4393) { panic("assertion failed at keeps_left_settings_wbtest.mbt:614: " + __mbt_aa_4394) } }
-  { let __mbt_aa_4395 = settings::reachable_key_label(Some(prefs_json), "app.test", root_v, window_id=main_wid); let __mbt_aa_4396 = ""; let __mbt_aa_4397 : String = "main window recording suppresses main window's key label"; if !(__mbt_aa_4395 == __mbt_aa_4396) { panic("assert_eq failed at keeps_left_settings_wbtest.mbt:618" + ": " + __mbt_aa_4397) } }
+  { let __mbt_aa_4433 = settings::reachable_key_label(Some(prefs_json), "app.test", root_v, window_id=secondary_wid) != ""; let __mbt_aa_4434 : String = "main window recording must not suppress secondary window's key label"; if !(__mbt_aa_4433) { panic("assertion failed at keeps_left_settings_wbtest.mbt:614: " + __mbt_aa_4434) } }
+  { let __mbt_aa_4435 = settings::reachable_key_label(Some(prefs_json), "app.test", root_v, window_id=main_wid); let __mbt_aa_4436 = ""; let __mbt_aa_4437 : String = "main window recording suppresses main window's key label"; if !(__mbt_aa_4435 == __mbt_aa_4436) { panic("assert_eq failed at keeps_left_settings_wbtest.mbt:618" + ": " + __mbt_aa_4437) } }
   // Park Shortcuts while recording!
   page.set(1)
   t.draw()
-  { let __mbt_aa_4398 = settings::keys_recording.untracked(); let __mbt_aa_4399 = ""; let __mbt_aa_4400 : String = "parking Shortcuts must synchronously release global keys_recording"; if !(__mbt_aa_4398 == __mbt_aa_4399) { panic("assert_eq failed at keeps_left_settings_wbtest.mbt:626" + ": " + __mbt_aa_4400) } }
-  { let __mbt_aa_4401 = settings::keys_recording_window.untracked(); let __mbt_aa_4402 = 0; let __mbt_aa_4403 : String = "parking Shortcuts must clear keys_recording_window"; if !(__mbt_aa_4401 == __mbt_aa_4402) { panic("assert_eq failed at keeps_left_settings_wbtest.mbt:627" + ": " + __mbt_aa_4403) } }
+  { let __mbt_aa_4438 = settings::keys_recording.untracked(); let __mbt_aa_4439 = ""; let __mbt_aa_4440 : String = "parking Shortcuts must synchronously release global keys_recording"; if !(__mbt_aa_4438 == __mbt_aa_4439) { panic("assert_eq failed at keeps_left_settings_wbtest.mbt:626" + ": " + __mbt_aa_4440) } }
+  { let __mbt_aa_4441 = settings::keys_recording_window.untracked(); let __mbt_aa_4442 = 0; let __mbt_aa_4443 : String = "parking Shortcuts must clear keys_recording_window"; if !(__mbt_aa_4441 == __mbt_aa_4442) { panic("assert_eq failed at keeps_left_settings_wbtest.mbt:627" + ": " + __mbt_aa_4443) } }
   // Send Mod+K: must reach current window's action handler normally and trigger 0 keys.set calls!
   t.key(ui::key_of_char('k'), mods=ui::mod_cmd)
   t.draw()
-  { let __mbt_aa_4404 = window_hits.v; let __mbt_aa_4405 = 1; let __mbt_aa_4406 : String = "next key after parking Shortcuts must reach current window normally"; if !(__mbt_aa_4404 == __mbt_aa_4405) { panic("assert_eq failed at keeps_left_settings_wbtest.mbt:631" + ": " + __mbt_aa_4406) } }
-  { let __mbt_aa_4407 = keys_set_calls.v; let __mbt_aa_4408 = 0; let __mbt_aa_4409 : String = "parked Shortcuts must trigger 0 keys.set calls"; if !(__mbt_aa_4407 == __mbt_aa_4408) { panic("assert_eq failed at keeps_left_settings_wbtest.mbt:632" + ": " + __mbt_aa_4409) } }
+  { let __mbt_aa_4444 = window_hits.v; let __mbt_aa_4445 = 1; let __mbt_aa_4446 : String = "next key after parking Shortcuts must reach current window normally"; if !(__mbt_aa_4444 == __mbt_aa_4445) { panic("assert_eq failed at keeps_left_settings_wbtest.mbt:631" + ": " + __mbt_aa_4446) } }
+  { let __mbt_aa_4447 = keys_set_calls.v; let __mbt_aa_4448 = 0; let __mbt_aa_4449 : String = "parked Shortcuts must trigger 0 keys.set calls"; if !(__mbt_aa_4447 == __mbt_aa_4448) { panic("assert_eq failed at keeps_left_settings_wbtest.mbt:632" + ": " + __mbt_aa_4449) } }
   // Hot return to Shortcuts: made == 0 and remains non-recording.
   t.tree_frames_from_now()
   page.set(0)
   t.draw()
   let made = mbt_compat::arr_fold(t.tree_frames(), 0, fn(a, f) { a + f.made })
-  { let __mbt_aa_4410 = made; let __mbt_aa_4411 = 0; let __mbt_aa_4412 : String = "Shortcuts hot return must build 0 nodes"; if !(__mbt_aa_4410 == __mbt_aa_4411) { panic("assert_eq failed at keeps_left_settings_wbtest.mbt:638" + ": " + __mbt_aa_4412) } }
-  { let __mbt_aa_4413 = settings::keys_recording.untracked(); let __mbt_aa_4414 = ""; let __mbt_aa_4415 : String = "Shortcuts hot return must stay non-recording"; if !(__mbt_aa_4413 == __mbt_aa_4414) { panic("assert_eq failed at keeps_left_settings_wbtest.mbt:639" + ": " + __mbt_aa_4415) } }
+  { let __mbt_aa_4450 = made; let __mbt_aa_4451 = 0; let __mbt_aa_4452 : String = "Shortcuts hot return must build 0 nodes"; if !(__mbt_aa_4450 == __mbt_aa_4451) { panic("assert_eq failed at keeps_left_settings_wbtest.mbt:638" + ": " + __mbt_aa_4452) } }
+  { let __mbt_aa_4453 = settings::keys_recording.untracked(); let __mbt_aa_4454 = ""; let __mbt_aa_4455 : String = "Shortcuts hot return must stay non-recording"; if !(__mbt_aa_4453 == __mbt_aa_4454) { panic("assert_eq failed at keeps_left_settings_wbtest.mbt:639" + ": " + __mbt_aa_4455) } }
   ui::run_let_go()
 }

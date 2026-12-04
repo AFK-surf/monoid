@@ -6,7 +6,7 @@
 // source_commit: ea2f6be96149cfe5ddb109105dde9063c74d3e8e
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 1a18b7943b460acb63edbcd2f6e83bb3edd47d1685aeb08ecfb083d0286a679f
+// abi-sha256: 0f3d100f71e71b04a7d1a651af8b2aba1d39e9f67282079d7737016417fbda09
 
 import "mbt_compat"
 import "settings"
@@ -25,14 +25,14 @@ test "a skill's memory page, at each width and with either hand: what it is and 
     let (w, platform) = case
     let t = setting_tester(.MemoryDoc("ws1/st1", "发布流程", 0), w, platform=platform)
     let at = "\{mbt_compat::double_to_string(w)} platform \{platform}"
-    { let __mbt_aa_4551 = t.find("项目记忆 · 读取时机") is Some(_); let __mbt_aa_4552 : String = "\{at}: what it is, the core's"; if !(__mbt_aa_4551) { panic("assertion failed at memory_doc_wbtest.mbt:10: " + __mbt_aa_4552) } }
-    { let __mbt_aa_4553 = t.find("发布新版本时") is Some(_); let __mbt_aa_4554 : String = at; if !(__mbt_aa_4553) { panic("assertion failed at memory_doc_wbtest.mbt:11: " + __mbt_aa_4554) } }
+    { let __mbt_aa_4591 = t.find("项目记忆 · 读取时机") is Some(_); let __mbt_aa_4592 : String = "\{at}: what it is, the core's"; if !(__mbt_aa_4591) { panic("assertion failed at memory_doc_wbtest.mbt:10: " + __mbt_aa_4592) } }
+    { let __mbt_aa_4593 = t.find("发布新版本时") is Some(_); let __mbt_aa_4594 : String = at; if !(__mbt_aa_4593) { panic("assertion failed at memory_doc_wbtest.mbt:11: " + __mbt_aa_4594) } }
     // its SKILL.md first, then the file picked: every pill there, none out of the row
-    { let __mbt_aa_4555 = t.find("总览") is Some(_) && t.find("checklist") is Some(_); let __mbt_aa_4556 : String = at; if !(__mbt_aa_4555) { panic("assertion failed at memory_doc_wbtest.mbt:13: " + __mbt_aa_4556) } }
-    { let __mbt_aa_4557 = t.squeeze_faults(); let __mbt_aa_4558 : String = at; if !(__mbt_aa_4557 == []) { panic("assert_eq failed at memory_doc_wbtest.mbt:14" + ": " + __mbt_aa_4558) } }
+    { let __mbt_aa_4595 = t.find("总览") is Some(_) && t.find("checklist") is Some(_); let __mbt_aa_4596 : String = at; if !(__mbt_aa_4595) { panic("assertion failed at memory_doc_wbtest.mbt:13: " + __mbt_aa_4596) } }
+    { let __mbt_aa_4597 = t.squeeze_faults(); let __mbt_aa_4598 : String = at; if !(__mbt_aa_4597 == []) { panic("assert_eq failed at memory_doc_wbtest.mbt:14" + ": " + __mbt_aa_4598) } }
     t.click(view::Role::Tab, label="checklist")
     t.draw()
-    { let __mbt_aa_4559 = t.find("签名") is Some(_); let __mbt_aa_4560 : String = "\{at}: the file's text"; if !(__mbt_aa_4559) { panic("assertion failed at memory_doc_wbtest.mbt:17: " + __mbt_aa_4560) } }
+    { let __mbt_aa_4599 = t.find("签名") is Some(_); let __mbt_aa_4600 : String = "\{at}: the file's text"; if !(__mbt_aa_4599) { panic("assertion failed at memory_doc_wbtest.mbt:17: " + __mbt_aa_4600) } }
   }
 }
 
@@ -42,9 +42,9 @@ test "the global memory's page, at each width and with either hand: when it is r
     let (w, platform) = case
     let t = setting_tester(.MemoryDoc("ws1/st1", "", 0), w, platform=platform)
     let at = "\{mbt_compat::double_to_string(w)} platform \{platform}"
-    { let __mbt_aa_4561 = t.find("全局记忆") is Some(_); let __mbt_aa_4562 : String = at; if !(__mbt_aa_4561) { panic("assertion failed at memory_doc_wbtest.mbt:27: " + __mbt_aa_4562) } }
-    { let __mbt_aa_4563 = t.find("习惯") is Some(_); let __mbt_aa_4564 : String = "\{at}: its parts' pills"; if !(__mbt_aa_4563) { panic("assertion failed at memory_doc_wbtest.mbt:28: " + __mbt_aa_4564) } }
-    { let __mbt_aa_4565 = t.squeeze_faults(); let __mbt_aa_4566 : String = at; if !(__mbt_aa_4565 == []) { panic("assert_eq failed at memory_doc_wbtest.mbt:29" + ": " + __mbt_aa_4566) } }
+    { let __mbt_aa_4601 = t.find("全局记忆") is Some(_); let __mbt_aa_4602 : String = at; if !(__mbt_aa_4601) { panic("assertion failed at memory_doc_wbtest.mbt:27: " + __mbt_aa_4602) } }
+    { let __mbt_aa_4603 = t.find("习惯") is Some(_); let __mbt_aa_4604 : String = "\{at}: its parts' pills"; if !(__mbt_aa_4603) { panic("assertion failed at memory_doc_wbtest.mbt:28: " + __mbt_aa_4604) } }
+    { let __mbt_aa_4605 = t.squeeze_faults(); let __mbt_aa_4606 : String = at; if !(__mbt_aa_4605 == []) { panic("assert_eq failed at memory_doc_wbtest.mbt:29" + ": " + __mbt_aa_4606) } }
   }
 }
 
@@ -54,10 +54,10 @@ fn memory_edit_tester(route : settings::Route, w : Double, platform : Int, calls
   let mode = match mode { Some(__mbt_v) => __mbt_v, None => "settings" }
 
   setting_tester(route, w, platform=platform, mode=mode, over=fn(base) {
-    { let __mbt_su_b_4567 : sfbase::Source = base; sfbase::Source::{ topic_read: __mbt_su_b_4567.topic_read, topic_key: __mbt_su_b_4567.topic_key, topic_keyed: __mbt_su_b_4567.topic_keyed, topic_scope: __mbt_su_b_4567.topic_scope, topic_alive: __mbt_su_b_4567.topic_alive, topic_lease_own: __mbt_su_b_4567.topic_lease_own, waits: __mbt_su_b_4567.waits, generation: __mbt_su_b_4567.generation, call: fn(name, params, done) {
+    { let __mbt_su_b_4607 : sfbase::Source = base; sfbase::Source::{ topic_read: __mbt_su_b_4607.topic_read, topic_key: __mbt_su_b_4607.topic_key, topic_keyed: __mbt_su_b_4607.topic_keyed, topic_scope: __mbt_su_b_4607.topic_scope, topic_alive: __mbt_su_b_4607.topic_alive, topic_lease_own: __mbt_su_b_4607.topic_lease_own, waits: __mbt_su_b_4607.waits, generation: __mbt_su_b_4607.generation, call: fn(name, params, done) {
       calls.push((name, params))
       (base.call)(name, params, done)
-    }, call_bytes: __mbt_su_b_4567.call_bytes, read_bytes: __mbt_su_b_4567.read_bytes, read_going: __mbt_su_b_4567.read_going, stream: __mbt_su_b_4567.stream, cancel: __mbt_su_b_4567.cancel, sign_in: __mbt_su_b_4567.sign_in, signing_in: __mbt_su_b_4567.signing_in, sign_in_step: __mbt_su_b_4567.sign_in_step, picture: __mbt_su_b_4567.picture, picture_waits: __mbt_su_b_4567.picture_waits, fatal: __mbt_su_b_4567.fatal, file: __mbt_su_b_4567.file, poster: __mbt_su_b_4567.poster, draft_picture: __mbt_su_b_4567.draft_picture, images: __mbt_su_b_4567.images, now: __mbt_su_b_4567.now, leave: __mbt_su_b_4567.leave, release: __mbt_su_b_4567.release, refresh: __mbt_su_b_4567.refresh, read_only: __mbt_su_b_4567.read_only, reads_ahead: __mbt_su_b_4567.reads_ahead, asks_devices: __mbt_su_b_4567.asks_devices, asks_outline: __mbt_su_b_4567.asks_outline, switches_ahead: __mbt_su_b_4567.switches_ahead, asks_station_updates: __mbt_su_b_4567.asks_station_updates, asks_station_move: __mbt_su_b_4567.asks_station_move, asks_station_workspaces: __mbt_su_b_4567.asks_station_workspaces, asks_terminals: __mbt_su_b_4567.asks_terminals, asks_agent_rates: __mbt_su_b_4567.asks_agent_rates, swr_views: __mbt_su_b_4567.swr_views, gates_opens: __mbt_su_b_4567.gates_opens } }
+    }, call_bytes: __mbt_su_b_4607.call_bytes, read_bytes: __mbt_su_b_4607.read_bytes, read_going: __mbt_su_b_4607.read_going, stream: __mbt_su_b_4607.stream, cancel: __mbt_su_b_4607.cancel, sign_in: __mbt_su_b_4607.sign_in, signing_in: __mbt_su_b_4607.signing_in, sign_in_step: __mbt_su_b_4607.sign_in_step, picture: __mbt_su_b_4607.picture, picture_waits: __mbt_su_b_4607.picture_waits, fatal: __mbt_su_b_4607.fatal, file: __mbt_su_b_4607.file, poster: __mbt_su_b_4607.poster, draft_picture: __mbt_su_b_4607.draft_picture, images: __mbt_su_b_4607.images, now: __mbt_su_b_4607.now, leave: __mbt_su_b_4607.leave, release: __mbt_su_b_4607.release, refresh: __mbt_su_b_4607.refresh, read_only: __mbt_su_b_4607.read_only, reads_ahead: __mbt_su_b_4607.reads_ahead, asks_devices: __mbt_su_b_4607.asks_devices, asks_outline: __mbt_su_b_4607.asks_outline, switches_ahead: __mbt_su_b_4607.switches_ahead, asks_station_updates: __mbt_su_b_4607.asks_station_updates, asks_station_move: __mbt_su_b_4607.asks_station_move, asks_station_workspaces: __mbt_su_b_4607.asks_station_workspaces, asks_terminals: __mbt_su_b_4607.asks_terminals, asks_agent_rates: __mbt_su_b_4607.asks_agent_rates, swr_views: __mbt_su_b_4607.swr_views, gates_opens: __mbt_su_b_4607.gates_opens } }
   })
 }
 
@@ -77,24 +77,24 @@ test "the global memory edited, at each width and with either hand: its whole Ma
     t.click(.Button, label="编辑")
     t.run_for(ui::move_most_ms)
     // which file and how large, the pills gone (what is edited is the whole file, not a part)
-    { let __mbt_aa_4568 = t.find("MEMORY.md · 120 B") is Some(_); let __mbt_aa_4569 : String = at; if !(__mbt_aa_4568) { panic("assertion failed at memory_doc_wbtest.mbt:69: " + __mbt_aa_4569) } }
-    { let __mbt_aa_4570 = t.find("开头") is Option::None; let __mbt_aa_4571 : String = "\{at}: no pills while editing"; if !(__mbt_aa_4570) { panic("assertion failed at memory_doc_wbtest.mbt:70: " + __mbt_aa_4571) } }
-    { let __mbt_aa_4572 = t.find("保存") is Some(_) && t.find("取消") is Some(_); let __mbt_aa_4573 : String = at; if !(__mbt_aa_4572) { panic("assertion failed at memory_doc_wbtest.mbt:71: " + __mbt_aa_4573) } }
+    { let __mbt_aa_4608 = t.find("MEMORY.md · 120 B") is Some(_); let __mbt_aa_4609 : String = at; if !(__mbt_aa_4608) { panic("assertion failed at memory_doc_wbtest.mbt:69: " + __mbt_aa_4609) } }
+    { let __mbt_aa_4610 = t.find("开头") is Option::None; let __mbt_aa_4611 : String = "\{at}: no pills while editing"; if !(__mbt_aa_4610) { panic("assertion failed at memory_doc_wbtest.mbt:70: " + __mbt_aa_4611) } }
+    { let __mbt_aa_4612 = t.find("保存") is Some(_) && t.find("取消") is Some(_); let __mbt_aa_4613 : String = at; if !(__mbt_aa_4612) { panic("assertion failed at memory_doc_wbtest.mbt:71: " + __mbt_aa_4613) } }
     t.click(.TextField, label="全局记忆")
-    { let __mbt_aa_4574 = t.field_words(); let __mbt_aa_4575 = text; let __mbt_aa_4576 : String = "\{at}: the whole file, its headings and all"; if !(__mbt_aa_4574 == __mbt_aa_4575) { panic("assert_eq failed at memory_doc_wbtest.mbt:73" + ": " + __mbt_aa_4576) } }
+    { let __mbt_aa_4614 = t.field_words(); let __mbt_aa_4615 = text; let __mbt_aa_4616 : String = "\{at}: the whole file, its headings and all"; if !(__mbt_aa_4614 == __mbt_aa_4615) { panic("assert_eq failed at memory_doc_wbtest.mbt:73" + ": " + __mbt_aa_4616) } }
     t.type_text("- 新的一条\n")
     t.click(.Button, label="保存")
     t.run_for(ui::move_most_ms)
     let puts = memory_puts(calls)
-    { let __mbt_aa_4577 = puts.length(); let __mbt_aa_4578 = 1; let __mbt_aa_4579 : String = at; if !(__mbt_aa_4577 == __mbt_aa_4578) { panic("assert_eq failed at memory_doc_wbtest.mbt:78" + ": " + __mbt_aa_4579) } }
-    { let __mbt_aa_4580 = settings::text(Some(puts[0]), "path"); let __mbt_aa_4581 = "MEMORY.md"; let __mbt_aa_4582 : String = at; if !(__mbt_aa_4580 == __mbt_aa_4581) { panic("assert_eq failed at memory_doc_wbtest.mbt:79" + ": " + __mbt_aa_4582) } }
-    { let __mbt_aa_4583 = settings::text(Some(puts[0]), "station"); let __mbt_aa_4584 = "ws1/st1"; let __mbt_aa_4585 : String = at; if !(__mbt_aa_4583 == __mbt_aa_4584) { panic("assert_eq failed at memory_doc_wbtest.mbt:80" + ": " + __mbt_aa_4585) } }
+    { let __mbt_aa_4617 = puts.length(); let __mbt_aa_4618 = 1; let __mbt_aa_4619 : String = at; if !(__mbt_aa_4617 == __mbt_aa_4618) { panic("assert_eq failed at memory_doc_wbtest.mbt:78" + ": " + __mbt_aa_4619) } }
+    { let __mbt_aa_4620 = settings::text(Some(puts[0]), "path"); let __mbt_aa_4621 = "MEMORY.md"; let __mbt_aa_4622 : String = at; if !(__mbt_aa_4620 == __mbt_aa_4621) { panic("assert_eq failed at memory_doc_wbtest.mbt:79" + ": " + __mbt_aa_4622) } }
+    { let __mbt_aa_4623 = settings::text(Some(puts[0]), "station"); let __mbt_aa_4624 = "ws1/st1"; let __mbt_aa_4625 : String = at; if !(__mbt_aa_4623 == __mbt_aa_4624) { panic("assert_eq failed at memory_doc_wbtest.mbt:80" + ": " + __mbt_aa_4625) } }
     let sent = settings::text(Some(puts[0]), "text")
-    { let __mbt_aa_4586 = sent.contains("- 新的一条\n") && sent.contains("## 习惯") && mbt_compat::utf16_len(sent) == mbt_compat::utf16_len(text) + 7; let __mbt_aa_4587 : String = "\{at}: \{sent}"; if !(__mbt_aa_4586) { panic("assertion failed at memory_doc_wbtest.mbt:82: " + __mbt_aa_4587) } }
-    { let __mbt_aa_4588 = settings::text(Some(puts[0]), "baseHash"); let __mbt_aa_4589 = zip::sha256(mbt_compat::utf8_encode(text)); let __mbt_aa_4590 : String = "\{at}: the hash of what was read"; if !(__mbt_aa_4588 == __mbt_aa_4589) { panic("assert_eq failed at memory_doc_wbtest.mbt:83" + ": " + __mbt_aa_4590) } }
+    { let __mbt_aa_4626 = sent.contains("- 新的一条\n") && sent.contains("## 习惯") && mbt_compat::utf16_len(sent) == mbt_compat::utf16_len(text) + 7; let __mbt_aa_4627 : String = "\{at}: \{sent}"; if !(__mbt_aa_4626) { panic("assertion failed at memory_doc_wbtest.mbt:82: " + __mbt_aa_4627) } }
+    { let __mbt_aa_4628 = settings::text(Some(puts[0]), "baseHash"); let __mbt_aa_4629 = zip::sha256(mbt_compat::utf8_encode(text)); let __mbt_aa_4630 : String = "\{at}: the hash of what was read"; if !(__mbt_aa_4628 == __mbt_aa_4629) { panic("assert_eq failed at memory_doc_wbtest.mbt:83" + ": " + __mbt_aa_4630) } }
     // saved: reading again, 编辑 back at its head
-    { let __mbt_aa_4591 = t.find("MEMORY.md ·") is Option::None; let __mbt_aa_4592 : String = at; if !(__mbt_aa_4591) { panic("assertion failed at memory_doc_wbtest.mbt:85: " + __mbt_aa_4592) } }
-    { let __mbt_aa_4593 = t.find("习惯") is Some(_); let __mbt_aa_4594 : String = at; if !(__mbt_aa_4593) { panic("assertion failed at memory_doc_wbtest.mbt:86: " + __mbt_aa_4594) } }
+    { let __mbt_aa_4631 = t.find("MEMORY.md ·") is Option::None; let __mbt_aa_4632 : String = at; if !(__mbt_aa_4631) { panic("assertion failed at memory_doc_wbtest.mbt:85: " + __mbt_aa_4632) } }
+    { let __mbt_aa_4633 = t.find("习惯") is Some(_); let __mbt_aa_4634 : String = at; if !(__mbt_aa_4633) { panic("assertion failed at memory_doc_wbtest.mbt:86: " + __mbt_aa_4634) } }
   }
 }
 
@@ -104,34 +104,34 @@ test "a skill's SKILL.md and a page beside it edited as they are, front matter a
   let t = memory_edit_tester(.MemoryDoc("ws1/st1", "发布流程", 0), 390.0, 2, calls)
   t.click(.Button, label="编辑")
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_4595 = t.find("skills/发布流程/SKILL.md · 140 B") is Some(_); if !(__mbt_aa_4595) { panic("assertion failed at memory_doc_wbtest.mbt:96: expected true") } }
+  { let __mbt_aa_4635 = t.find("skills/发布流程/SKILL.md · 140 B") is Some(_); if !(__mbt_aa_4635) { panic("assertion failed at memory_doc_wbtest.mbt:96: expected true") } }
   t.click(.TextField, label="发布流程")
-  { let __mbt_aa_4596 = t.field_words().starts_with("---\nname: 发布流程\ndescription: 项目记忆：发布新版本时\n---\n"); if !(__mbt_aa_4596) { panic("assertion failed at memory_doc_wbtest.mbt:98: expected true") } }
+  { let __mbt_aa_4636 = t.field_words().starts_with("---\nname: 发布流程\ndescription: 项目记忆：发布新版本时\n---\n"); if !(__mbt_aa_4636) { panic("assertion failed at memory_doc_wbtest.mbt:98: expected true") } }
   // 取消 with nothing changed: back to reading at once, nothing asked
   t.click(.Button, label="取消")
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_4597 = t.find("总览") is Some(_); if !(__mbt_aa_4597) { panic("assertion failed at memory_doc_wbtest.mbt:102: expected true") } }
+  { let __mbt_aa_4637 = t.find("总览") is Some(_); if !(__mbt_aa_4637) { panic("assertion failed at memory_doc_wbtest.mbt:102: expected true") } }
   t.click(view::Role::Tab, label="checklist")
   t.draw()
   t.click(.Button, label="编辑")
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_4598 = t.find("skills/发布流程/checklist.md · 17 B") is Some(_); if !(__mbt_aa_4598) { panic("assertion failed at memory_doc_wbtest.mbt:107: expected true") } }
+  { let __mbt_aa_4638 = t.find("skills/发布流程/checklist.md · 17 B") is Some(_); if !(__mbt_aa_4638) { panic("assertion failed at memory_doc_wbtest.mbt:107: expected true") } }
   t.click(.TextField, label="发布流程")
   t.type_text("\n- 公证")
   t.click(.Button, label="保存")
   t.run_for(ui::move_most_ms)
   let puts = memory_puts(calls)
-  { let __mbt_aa_4599 = puts.length(); let __mbt_aa_4600 = 1; if !(__mbt_aa_4599 == __mbt_aa_4600) { panic("assert_eq failed at memory_doc_wbtest.mbt:113") } }
-  { let __mbt_aa_4601 = settings::text(Some(puts[0]), "path"); let __mbt_aa_4602 = "skills/发布流程/checklist.md"; if !(__mbt_aa_4601 == __mbt_aa_4602) { panic("assert_eq failed at memory_doc_wbtest.mbt:114") } }
+  { let __mbt_aa_4639 = puts.length(); let __mbt_aa_4640 = 1; if !(__mbt_aa_4639 == __mbt_aa_4640) { panic("assert_eq failed at memory_doc_wbtest.mbt:113") } }
+  { let __mbt_aa_4641 = settings::text(Some(puts[0]), "path"); let __mbt_aa_4642 = "skills/发布流程/checklist.md"; if !(__mbt_aa_4641 == __mbt_aa_4642) { panic("assert_eq failed at memory_doc_wbtest.mbt:114") } }
   let sent = settings::text(Some(puts[0]), "text")
-  { let __mbt_aa_4603 = sent.contains("- 签名") && sent.contains("- 截图") && sent.contains("- 公证"); let __mbt_aa_4604 : String = sent; if !(__mbt_aa_4603) { panic("assertion failed at memory_doc_wbtest.mbt:116: " + __mbt_aa_4604) } }
+  { let __mbt_aa_4643 = sent.contains("- 签名") && sent.contains("- 截图") && sent.contains("- 公证"); let __mbt_aa_4644 : String = sent; if !(__mbt_aa_4643) { panic("assertion failed at memory_doc_wbtest.mbt:116: " + __mbt_aa_4644) } }
 }
 
 ///|
 test "no 编辑 where the file is not the person's to write: a station's built-in skill" {
   let t = setting_tester(.MemoryDoc("ws1/st1", "pdf", 0), 390.0, platform=2)
-  { let __mbt_aa_4605 = t.find("读写 PDF") is Some(_); if !(__mbt_aa_4605) { panic("assertion failed at memory_doc_wbtest.mbt:122: expected true") } }
-  { let __mbt_aa_4606 = t.find("编辑") is Option::None; if !(__mbt_aa_4606) { panic("assertion failed at memory_doc_wbtest.mbt:123: expected true") } }
+  { let __mbt_aa_4645 = t.find("读写 PDF") is Some(_); if !(__mbt_aa_4645) { panic("assertion failed at memory_doc_wbtest.mbt:122: expected true") } }
+  { let __mbt_aa_4646 = t.find("编辑") is Option::None; if !(__mbt_aa_4646) { panic("assertion failed at memory_doc_wbtest.mbt:123: expected true") } }
 }
 
 ///|
@@ -145,25 +145,25 @@ test "an edit changed since it was read: refused, said, read again or written ov
   t.click(.Button, label="保存")
   t.run_for(ui::move_most_ms)
   // refused (409): still editing, the conflict told with its two ways on, 保存 held back
-  { let __mbt_aa_4607 = t.find("重新加载") is Some(_) && t.find("覆盖保存") is Some(_); if !(__mbt_aa_4607) { panic("assertion failed at memory_doc_wbtest.mbt:137: expected true") } }
-  { let __mbt_aa_4608 = mbt_compat::arr_any(t.words(), fn(w) { w.0.contains("编辑期间这个文件被改动了") }); if !(__mbt_aa_4608) { panic("assertion failed at memory_doc_wbtest.mbt:138: expected true") } }
+  { let __mbt_aa_4647 = t.find("重新加载") is Some(_) && t.find("覆盖保存") is Some(_); if !(__mbt_aa_4647) { panic("assertion failed at memory_doc_wbtest.mbt:137: expected true") } }
+  { let __mbt_aa_4648 = mbt_compat::arr_any(t.words(), fn(w) { w.0.contains("编辑期间这个文件被改动了") }); if !(__mbt_aa_4648) { panic("assertion failed at memory_doc_wbtest.mbt:138: expected true") } }
   // read again, asked of the station (the page's read, not brought up to date by the refusal, still the old one): the
   // agent's change in the field, the person's let go, no conflict told again
   t.click(.Button, label="重新加载")
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_4609 = mbt_compat::arr_any(calls, fn(c) { c.0 == "memory.get" }); if !(__mbt_aa_4609) { panic("assertion failed at memory_doc_wbtest.mbt:143: expected true") } }
-  { let __mbt_aa_4610 = t.find("重新加载") is Option::None; if !(__mbt_aa_4610) { panic("assertion failed at memory_doc_wbtest.mbt:144: expected true") } }
+  { let __mbt_aa_4649 = mbt_compat::arr_any(calls, fn(c) { c.0 == "memory.get" }); if !(__mbt_aa_4649) { panic("assertion failed at memory_doc_wbtest.mbt:143: expected true") } }
+  { let __mbt_aa_4650 = t.find("重新加载") is Option::None; if !(__mbt_aa_4650) { panic("assertion failed at memory_doc_wbtest.mbt:144: expected true") } }
   t.click(.TextField, label="全局记忆")
-  { let __mbt_aa_4611 = t.field_words().contains("agent 刚补的一条"); if !(__mbt_aa_4611) { panic("assertion failed at memory_doc_wbtest.mbt:146: expected true") } }
-  { let __mbt_aa_4612 = t.field_words().contains("我的修改"); if __mbt_aa_4612 { panic("assertion failed at memory_doc_wbtest.mbt:147: expected false") } }
+  { let __mbt_aa_4651 = t.field_words().contains("agent 刚补的一条"); if !(__mbt_aa_4651) { panic("assertion failed at memory_doc_wbtest.mbt:146: expected true") } }
+  { let __mbt_aa_4652 = t.field_words().contains("我的修改"); if __mbt_aa_4652 { panic("assertion failed at memory_doc_wbtest.mbt:147: expected false") } }
   // and written over, sent without a hash
   t.type_text("- 再改一次\n")
   t.click(.Button, label="保存")
   t.run_for(ui::move_most_ms)
   let puts = memory_puts(calls)
-  { let __mbt_aa_4613 = puts.length(); let __mbt_aa_4614 = 2; if !(__mbt_aa_4613 == __mbt_aa_4614) { panic("assert_eq failed at memory_doc_wbtest.mbt:153") } }
-  { let __mbt_aa_4615 = settings::text(Some(puts[1]), "baseHash") != ""; if !(__mbt_aa_4615) { panic("assertion failed at memory_doc_wbtest.mbt:154: expected true") } }
-  { let __mbt_aa_4616 = t.find("MEMORY.md ·") is Option::None; let __mbt_aa_4617 : String = "saved with the hash of what was read again"; if !(__mbt_aa_4616) { panic("assertion failed at memory_doc_wbtest.mbt:155: " + __mbt_aa_4617) } }
+  { let __mbt_aa_4653 = puts.length(); let __mbt_aa_4654 = 2; if !(__mbt_aa_4653 == __mbt_aa_4654) { panic("assert_eq failed at memory_doc_wbtest.mbt:153") } }
+  { let __mbt_aa_4655 = settings::text(Some(puts[1]), "baseHash") != ""; if !(__mbt_aa_4655) { panic("assertion failed at memory_doc_wbtest.mbt:154: expected true") } }
+  { let __mbt_aa_4656 = t.find("MEMORY.md ·") is Option::None; let __mbt_aa_4657 : String = "saved with the hash of what was read again"; if !(__mbt_aa_4656) { panic("assertion failed at memory_doc_wbtest.mbt:155: " + __mbt_aa_4657) } }
 }
 
 ///|
@@ -179,10 +179,10 @@ test "覆盖保存 sends no hash" {
   t.click(.Button, label="覆盖保存")
   t.run_for(ui::move_most_ms)
   let puts = memory_puts(calls)
-  { let __mbt_aa_4618 = puts.length(); let __mbt_aa_4619 = 2; if !(__mbt_aa_4618 == __mbt_aa_4619) { panic("assert_eq failed at memory_doc_wbtest.mbt:171") } }
-  { let __mbt_aa_4620 = settings::text(Some(puts[1]), "baseHash"); let __mbt_aa_4621 = ""; if !(__mbt_aa_4620 == __mbt_aa_4621) { panic("assert_eq failed at memory_doc_wbtest.mbt:172") } }
-  { let __mbt_aa_4622 = settings::text(Some(puts[1]), "text").contains("我的修改"); if !(__mbt_aa_4622) { panic("assertion failed at memory_doc_wbtest.mbt:173: expected true") } }
-  { let __mbt_aa_4623 = t.find("覆盖保存") is Option::None; if !(__mbt_aa_4623) { panic("assertion failed at memory_doc_wbtest.mbt:174: expected true") } }
+  { let __mbt_aa_4658 = puts.length(); let __mbt_aa_4659 = 2; if !(__mbt_aa_4658 == __mbt_aa_4659) { panic("assert_eq failed at memory_doc_wbtest.mbt:171") } }
+  { let __mbt_aa_4660 = settings::text(Some(puts[1]), "baseHash"); let __mbt_aa_4661 = ""; if !(__mbt_aa_4660 == __mbt_aa_4661) { panic("assert_eq failed at memory_doc_wbtest.mbt:172") } }
+  { let __mbt_aa_4662 = settings::text(Some(puts[1]), "text").contains("我的修改"); if !(__mbt_aa_4662) { panic("assertion failed at memory_doc_wbtest.mbt:173: expected true") } }
+  { let __mbt_aa_4663 = t.find("覆盖保存") is Option::None; if !(__mbt_aa_4663) { panic("assertion failed at memory_doc_wbtest.mbt:174: expected true") } }
 }
 
 ///|
@@ -195,57 +195,57 @@ test "leaving an edit with changes asks first; without, it goes at once" {
   t.type_text("x")
   t.click(.Button, label="取消")
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_4624 = t.find("放弃修改？") is Some(_); if !(__mbt_aa_4624) { panic("assertion failed at memory_doc_wbtest.mbt:187: expected true") } }
+  { let __mbt_aa_4664 = t.find("放弃修改？") is Some(_); if !(__mbt_aa_4664) { panic("assertion failed at memory_doc_wbtest.mbt:187: expected true") } }
   t.click(.Button, label="放弃修改")
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_4625 = t.find("放弃修改？") is Option::None && t.find("MEMORY.md ·") is Option::None; if !(__mbt_aa_4625) { panic("assertion failed at memory_doc_wbtest.mbt:190: expected true") } }
-  { let __mbt_aa_4626 = memory_puts(calls).length(); let __mbt_aa_4627 = 0; if !(__mbt_aa_4626 == __mbt_aa_4627) { panic("assert_eq failed at memory_doc_wbtest.mbt:191") } }
+  { let __mbt_aa_4665 = t.find("放弃修改？") is Option::None && t.find("MEMORY.md ·") is Option::None; if !(__mbt_aa_4665) { panic("assertion failed at memory_doc_wbtest.mbt:190: expected true") } }
+  { let __mbt_aa_4666 = memory_puts(calls).length(); let __mbt_aa_4667 = 0; if !(__mbt_aa_4666 == __mbt_aa_4667) { panic("assert_eq failed at memory_doc_wbtest.mbt:191") } }
 }
 
 ///|
 test "no 编辑 for a read-only member" {
   let t = setting_tester(.MemoryDoc("ws1/st1", "", 0), 390.0, platform=2, over=fn(base) {
-    { let __mbt_su_b_4628 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
+    { let __mbt_su_b_4668 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
       let read = (base.topic_read)(name, params)
       match (name, read.value) {
         ("workspace", Some(.Object(m))) => {
           let v = m.copy()
           v.set("role", mbt_compat::MbtJson::String("viewer"))
-          { let __mbt_su_b_4629 : sfbase::Topic = read; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(v)), error: __mbt_su_b_4629.error, version: __mbt_su_b_4629.version } }
+          { let __mbt_su_b_4669 : sfbase::Topic = read; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(v)), error: __mbt_su_b_4669.error, version: __mbt_su_b_4669.version } }
         }
         _ => read
       }
-    }, topic_key: __mbt_su_b_4628.topic_key, topic_keyed: __mbt_su_b_4628.topic_keyed, topic_scope: __mbt_su_b_4628.topic_scope, topic_alive: __mbt_su_b_4628.topic_alive, topic_lease_own: __mbt_su_b_4628.topic_lease_own, waits: __mbt_su_b_4628.waits, generation: __mbt_su_b_4628.generation, call: __mbt_su_b_4628.call, call_bytes: __mbt_su_b_4628.call_bytes, read_bytes: __mbt_su_b_4628.read_bytes, read_going: __mbt_su_b_4628.read_going, stream: __mbt_su_b_4628.stream, cancel: __mbt_su_b_4628.cancel, sign_in: __mbt_su_b_4628.sign_in, signing_in: __mbt_su_b_4628.signing_in, sign_in_step: __mbt_su_b_4628.sign_in_step, picture: __mbt_su_b_4628.picture, picture_waits: __mbt_su_b_4628.picture_waits, fatal: __mbt_su_b_4628.fatal, file: __mbt_su_b_4628.file, poster: __mbt_su_b_4628.poster, draft_picture: __mbt_su_b_4628.draft_picture, images: __mbt_su_b_4628.images, now: __mbt_su_b_4628.now, leave: __mbt_su_b_4628.leave, release: __mbt_su_b_4628.release, refresh: __mbt_su_b_4628.refresh, read_only: __mbt_su_b_4628.read_only, reads_ahead: __mbt_su_b_4628.reads_ahead, asks_devices: __mbt_su_b_4628.asks_devices, asks_outline: __mbt_su_b_4628.asks_outline, switches_ahead: __mbt_su_b_4628.switches_ahead, asks_station_updates: __mbt_su_b_4628.asks_station_updates, asks_station_move: __mbt_su_b_4628.asks_station_move, asks_station_workspaces: __mbt_su_b_4628.asks_station_workspaces, asks_terminals: __mbt_su_b_4628.asks_terminals, asks_agent_rates: __mbt_su_b_4628.asks_agent_rates, swr_views: __mbt_su_b_4628.swr_views, gates_opens: __mbt_su_b_4628.gates_opens } }
+    }, topic_key: __mbt_su_b_4668.topic_key, topic_keyed: __mbt_su_b_4668.topic_keyed, topic_scope: __mbt_su_b_4668.topic_scope, topic_alive: __mbt_su_b_4668.topic_alive, topic_lease_own: __mbt_su_b_4668.topic_lease_own, waits: __mbt_su_b_4668.waits, generation: __mbt_su_b_4668.generation, call: __mbt_su_b_4668.call, call_bytes: __mbt_su_b_4668.call_bytes, read_bytes: __mbt_su_b_4668.read_bytes, read_going: __mbt_su_b_4668.read_going, stream: __mbt_su_b_4668.stream, cancel: __mbt_su_b_4668.cancel, sign_in: __mbt_su_b_4668.sign_in, signing_in: __mbt_su_b_4668.signing_in, sign_in_step: __mbt_su_b_4668.sign_in_step, picture: __mbt_su_b_4668.picture, picture_waits: __mbt_su_b_4668.picture_waits, fatal: __mbt_su_b_4668.fatal, file: __mbt_su_b_4668.file, poster: __mbt_su_b_4668.poster, draft_picture: __mbt_su_b_4668.draft_picture, images: __mbt_su_b_4668.images, now: __mbt_su_b_4668.now, leave: __mbt_su_b_4668.leave, release: __mbt_su_b_4668.release, refresh: __mbt_su_b_4668.refresh, read_only: __mbt_su_b_4668.read_only, reads_ahead: __mbt_su_b_4668.reads_ahead, asks_devices: __mbt_su_b_4668.asks_devices, asks_outline: __mbt_su_b_4668.asks_outline, switches_ahead: __mbt_su_b_4668.switches_ahead, asks_station_updates: __mbt_su_b_4668.asks_station_updates, asks_station_move: __mbt_su_b_4668.asks_station_move, asks_station_workspaces: __mbt_su_b_4668.asks_station_workspaces, asks_terminals: __mbt_su_b_4668.asks_terminals, asks_agent_rates: __mbt_su_b_4668.asks_agent_rates, swr_views: __mbt_su_b_4668.swr_views, gates_opens: __mbt_su_b_4668.gates_opens } }
   })
-  { let __mbt_aa_4630 = t.find("全局记忆") is Some(_); if !(__mbt_aa_4630) { panic("assertion failed at memory_doc_wbtest.mbt:212: expected true") } }
-  { let __mbt_aa_4631 = t.find("编辑") is Option::None; if !(__mbt_aa_4631) { panic("assertion failed at memory_doc_wbtest.mbt:213: expected true") } }
+  { let __mbt_aa_4670 = t.find("全局记忆") is Some(_); if !(__mbt_aa_4670) { panic("assertion failed at memory_doc_wbtest.mbt:212: expected true") } }
+  { let __mbt_aa_4671 = t.find("编辑") is Option::None; if !(__mbt_aa_4671) { panic("assertion failed at memory_doc_wbtest.mbt:213: expected true") } }
 }
 
 ///|
 test "no 编辑 while the viewer's role is not known yet; an old station's refusal says to update it" {
   let t = setting_tester(.MemoryDoc("ws1/st1", "", 0), 390.0, platform=2, over=fn(base) {
-    { let __mbt_su_b_4632 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
+    { let __mbt_su_b_4672 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
       let read = (base.topic_read)(name, params)
       match (name, read.value) {
         ("workspace", Some(.Object(m))) => {
           let v = m.copy()
           v.remove("role")
-          { let __mbt_su_b_4633 : sfbase::Topic = read; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(v)), error: __mbt_su_b_4633.error, version: __mbt_su_b_4633.version } }
+          { let __mbt_su_b_4673 : sfbase::Topic = read; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(v)), error: __mbt_su_b_4673.error, version: __mbt_su_b_4673.version } }
         }
         _ => read
       }
-    }, topic_key: __mbt_su_b_4632.topic_key, topic_keyed: __mbt_su_b_4632.topic_keyed, topic_scope: __mbt_su_b_4632.topic_scope, topic_alive: __mbt_su_b_4632.topic_alive, topic_lease_own: __mbt_su_b_4632.topic_lease_own, waits: __mbt_su_b_4632.waits, generation: __mbt_su_b_4632.generation, call: __mbt_su_b_4632.call, call_bytes: __mbt_su_b_4632.call_bytes, read_bytes: __mbt_su_b_4632.read_bytes, read_going: __mbt_su_b_4632.read_going, stream: __mbt_su_b_4632.stream, cancel: __mbt_su_b_4632.cancel, sign_in: __mbt_su_b_4632.sign_in, signing_in: __mbt_su_b_4632.signing_in, sign_in_step: __mbt_su_b_4632.sign_in_step, picture: __mbt_su_b_4632.picture, picture_waits: __mbt_su_b_4632.picture_waits, fatal: __mbt_su_b_4632.fatal, file: __mbt_su_b_4632.file, poster: __mbt_su_b_4632.poster, draft_picture: __mbt_su_b_4632.draft_picture, images: __mbt_su_b_4632.images, now: __mbt_su_b_4632.now, leave: __mbt_su_b_4632.leave, release: __mbt_su_b_4632.release, refresh: __mbt_su_b_4632.refresh, read_only: __mbt_su_b_4632.read_only, reads_ahead: __mbt_su_b_4632.reads_ahead, asks_devices: __mbt_su_b_4632.asks_devices, asks_outline: __mbt_su_b_4632.asks_outline, switches_ahead: __mbt_su_b_4632.switches_ahead, asks_station_updates: __mbt_su_b_4632.asks_station_updates, asks_station_move: __mbt_su_b_4632.asks_station_move, asks_station_workspaces: __mbt_su_b_4632.asks_station_workspaces, asks_terminals: __mbt_su_b_4632.asks_terminals, asks_agent_rates: __mbt_su_b_4632.asks_agent_rates, swr_views: __mbt_su_b_4632.swr_views, gates_opens: __mbt_su_b_4632.gates_opens } }
+    }, topic_key: __mbt_su_b_4672.topic_key, topic_keyed: __mbt_su_b_4672.topic_keyed, topic_scope: __mbt_su_b_4672.topic_scope, topic_alive: __mbt_su_b_4672.topic_alive, topic_lease_own: __mbt_su_b_4672.topic_lease_own, waits: __mbt_su_b_4672.waits, generation: __mbt_su_b_4672.generation, call: __mbt_su_b_4672.call, call_bytes: __mbt_su_b_4672.call_bytes, read_bytes: __mbt_su_b_4672.read_bytes, read_going: __mbt_su_b_4672.read_going, stream: __mbt_su_b_4672.stream, cancel: __mbt_su_b_4672.cancel, sign_in: __mbt_su_b_4672.sign_in, signing_in: __mbt_su_b_4672.signing_in, sign_in_step: __mbt_su_b_4672.sign_in_step, picture: __mbt_su_b_4672.picture, picture_waits: __mbt_su_b_4672.picture_waits, fatal: __mbt_su_b_4672.fatal, file: __mbt_su_b_4672.file, poster: __mbt_su_b_4672.poster, draft_picture: __mbt_su_b_4672.draft_picture, images: __mbt_su_b_4672.images, now: __mbt_su_b_4672.now, leave: __mbt_su_b_4672.leave, release: __mbt_su_b_4672.release, refresh: __mbt_su_b_4672.refresh, read_only: __mbt_su_b_4672.read_only, reads_ahead: __mbt_su_b_4672.reads_ahead, asks_devices: __mbt_su_b_4672.asks_devices, asks_outline: __mbt_su_b_4672.asks_outline, switches_ahead: __mbt_su_b_4672.switches_ahead, asks_station_updates: __mbt_su_b_4672.asks_station_updates, asks_station_move: __mbt_su_b_4672.asks_station_move, asks_station_workspaces: __mbt_su_b_4672.asks_station_workspaces, asks_terminals: __mbt_su_b_4672.asks_terminals, asks_agent_rates: __mbt_su_b_4672.asks_agent_rates, swr_views: __mbt_su_b_4672.swr_views, gates_opens: __mbt_su_b_4672.gates_opens } }
   })
-  { let __mbt_aa_4634 = t.find("全局记忆") is Some(_); if !(__mbt_aa_4634) { panic("assertion failed at memory_doc_wbtest.mbt:234: expected true") } }
-  { let __mbt_aa_4635 = t.find("编辑") is Option::None; let __mbt_aa_4636 : String = "no role yet"; if !(__mbt_aa_4635) { panic("assertion failed at memory_doc_wbtest.mbt:235: " + __mbt_aa_4636) } }
+  { let __mbt_aa_4674 = t.find("全局记忆") is Some(_); if !(__mbt_aa_4674) { panic("assertion failed at memory_doc_wbtest.mbt:234: expected true") } }
+  { let __mbt_aa_4675 = t.find("编辑") is Option::None; let __mbt_aa_4676 : String = "no role yet"; if !(__mbt_aa_4675) { panic("assertion failed at memory_doc_wbtest.mbt:235: " + __mbt_aa_4676) } }
   let old = setting_tester(.MemoryDoc("ws1/st1", "", 0), 390.0, platform=2, over=fn(base) {
-    { let __mbt_su_b_4637 : sfbase::Source = base; sfbase::Source::{ topic_read: __mbt_su_b_4637.topic_read, topic_key: __mbt_su_b_4637.topic_key, topic_keyed: __mbt_su_b_4637.topic_keyed, topic_scope: __mbt_su_b_4637.topic_scope, topic_alive: __mbt_su_b_4637.topic_alive, topic_lease_own: __mbt_su_b_4637.topic_lease_own, waits: __mbt_su_b_4637.waits, generation: __mbt_su_b_4637.generation, call: fn(name, params, done) {
+    { let __mbt_su_b_4677 : sfbase::Source = base; sfbase::Source::{ topic_read: __mbt_su_b_4677.topic_read, topic_key: __mbt_su_b_4677.topic_key, topic_keyed: __mbt_su_b_4677.topic_keyed, topic_scope: __mbt_su_b_4677.topic_scope, topic_alive: __mbt_su_b_4677.topic_alive, topic_lease_own: __mbt_su_b_4677.topic_lease_own, waits: __mbt_su_b_4677.waits, generation: __mbt_su_b_4677.generation, call: fn(name, params, done) {
       if name == "memory.put" {
         done(Err(mbt_compat::MbtJson::Object(({ let __mbt_pairs_241_33 : Array[(String, mbt_compat::MbtJson)] = [("code", mbt_compat::MbtJson::String("http_404")), ("status", mbt_compat::MbtJson::Number(404.0, Option::None)), ("message", mbt_compat::MbtJson::String("no route"))]; mbt_compat::ordered_map_from_array(__mbt_pairs_241_33) }))))
       } else {
         (base.call)(name, params, done)
       }
-    }, call_bytes: __mbt_su_b_4637.call_bytes, read_bytes: __mbt_su_b_4637.read_bytes, read_going: __mbt_su_b_4637.read_going, stream: __mbt_su_b_4637.stream, cancel: __mbt_su_b_4637.cancel, sign_in: __mbt_su_b_4637.sign_in, signing_in: __mbt_su_b_4637.signing_in, sign_in_step: __mbt_su_b_4637.sign_in_step, picture: __mbt_su_b_4637.picture, picture_waits: __mbt_su_b_4637.picture_waits, fatal: __mbt_su_b_4637.fatal, file: __mbt_su_b_4637.file, poster: __mbt_su_b_4637.poster, draft_picture: __mbt_su_b_4637.draft_picture, images: __mbt_su_b_4637.images, now: __mbt_su_b_4637.now, leave: __mbt_su_b_4637.leave, release: __mbt_su_b_4637.release, refresh: __mbt_su_b_4637.refresh, read_only: __mbt_su_b_4637.read_only, reads_ahead: __mbt_su_b_4637.reads_ahead, asks_devices: __mbt_su_b_4637.asks_devices, asks_outline: __mbt_su_b_4637.asks_outline, switches_ahead: __mbt_su_b_4637.switches_ahead, asks_station_updates: __mbt_su_b_4637.asks_station_updates, asks_station_move: __mbt_su_b_4637.asks_station_move, asks_station_workspaces: __mbt_su_b_4637.asks_station_workspaces, asks_terminals: __mbt_su_b_4637.asks_terminals, asks_agent_rates: __mbt_su_b_4637.asks_agent_rates, swr_views: __mbt_su_b_4637.swr_views, gates_opens: __mbt_su_b_4637.gates_opens } }
+    }, call_bytes: __mbt_su_b_4677.call_bytes, read_bytes: __mbt_su_b_4677.read_bytes, read_going: __mbt_su_b_4677.read_going, stream: __mbt_su_b_4677.stream, cancel: __mbt_su_b_4677.cancel, sign_in: __mbt_su_b_4677.sign_in, signing_in: __mbt_su_b_4677.signing_in, sign_in_step: __mbt_su_b_4677.sign_in_step, picture: __mbt_su_b_4677.picture, picture_waits: __mbt_su_b_4677.picture_waits, fatal: __mbt_su_b_4677.fatal, file: __mbt_su_b_4677.file, poster: __mbt_su_b_4677.poster, draft_picture: __mbt_su_b_4677.draft_picture, images: __mbt_su_b_4677.images, now: __mbt_su_b_4677.now, leave: __mbt_su_b_4677.leave, release: __mbt_su_b_4677.release, refresh: __mbt_su_b_4677.refresh, read_only: __mbt_su_b_4677.read_only, reads_ahead: __mbt_su_b_4677.reads_ahead, asks_devices: __mbt_su_b_4677.asks_devices, asks_outline: __mbt_su_b_4677.asks_outline, switches_ahead: __mbt_su_b_4677.switches_ahead, asks_station_updates: __mbt_su_b_4677.asks_station_updates, asks_station_move: __mbt_su_b_4677.asks_station_move, asks_station_workspaces: __mbt_su_b_4677.asks_station_workspaces, asks_terminals: __mbt_su_b_4677.asks_terminals, asks_agent_rates: __mbt_su_b_4677.asks_agent_rates, swr_views: __mbt_su_b_4677.swr_views, gates_opens: __mbt_su_b_4677.gates_opens } }
   })
   old.click(.Button, label="编辑")
   old.run_for(ui::move_most_ms)
@@ -253,14 +253,14 @@ test "no 编辑 while the viewer's role is not known yet; an old station's refus
   old.type_text("x")
   old.click(.Button, label="保存")
   old.run_for(ui::move_most_ms)
-  { let __mbt_aa_4638 = mbt_compat::arr_any(old.words(), fn(w) { w.0.contains("这台 station 版本较旧") }); let __mbt_aa_4639 : String = old.drawn_text(); if !(__mbt_aa_4638) { panic("assertion failed at memory_doc_wbtest.mbt:254: " + __mbt_aa_4639) } }
+  { let __mbt_aa_4678 = mbt_compat::arr_any(old.words(), fn(w) { w.0.contains("这台 station 版本较旧") }); let __mbt_aa_4679 : String = old.drawn_text(); if !(__mbt_aa_4678) { panic("assertion failed at memory_doc_wbtest.mbt:254: " + __mbt_aa_4679) } }
 }
 
 ///|
 test "a page of a skill being edited, another page put before it meanwhile: no conflict told, the file followed by its path" {
   let more : signals::Signal[Bool] = signals::signal(false)
   let t = setting_tester(.MemoryDoc("ws1/st1", "发布流程", 0), 390.0, platform=2, over=fn(base) {
-    { let __mbt_su_b_4640 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
+    { let __mbt_su_b_4680 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
       let read = (base.topic_read)(name, params)
       guard name == "memory" && more.get() else { return read }
       // (a.md put before checklist.md: the pages one more, checklist's place moved on)
@@ -271,40 +271,40 @@ test "a page of a skill being edited, another page put before it meanwhile: no c
         let page_a = mbt_compat::MbtJson::Object(({ let __mbt_pairs_271_37 : Array[(String, mbt_compat::MbtJson)] = [("key", mbt_compat::MbtJson::String("a.md")), ("label", mbt_compat::MbtJson::String("a")), ("text", mbt_compat::MbtJson::String("- 另一页"))]; mbt_compat::ordered_map_from_array(__mbt_pairs_271_37) }))
         let file_a = mbt_compat::MbtJson::Object(({ let __mbt_pairs_272_37 : Array[(String, mbt_compat::MbtJson)] = [("name", mbt_compat::MbtJson::String("a.md")), ("label", mbt_compat::MbtJson::String("a")), ("text", mbt_compat::MbtJson::String("- 另一页"))]; mbt_compat::ordered_map_from_array(__mbt_pairs_272_37) }))
         let pages = settings::items(Some(k), "pages")
-        m.set("pages", mbt_compat::MbtJson::Array(({ let __mbt_sp_4641 : Array[mbt_compat::MbtJson] = []; __mbt_sp_4641.push(pages[0]); __mbt_sp_4641.push(page_a); for __mbt_spe_4642 in mbt_compat::array_slice_clamp(pages, 1, pages.length()) { __mbt_sp_4641.push(__mbt_spe_4642) }; __mbt_sp_4641 })))
-        m.set("files", mbt_compat::MbtJson::Array(({ let __mbt_sp_4643 : Array[mbt_compat::MbtJson] = []; __mbt_sp_4643.push(file_a); let __mbt_sps_4645 : Array[mbt_compat::MbtJson] = settings::items(Some(k), "files"); for __mbt_spe_4644 in __mbt_sps_4645 { __mbt_sp_4643.push(__mbt_spe_4644) }; __mbt_sp_4643 })))
+        m.set("pages", mbt_compat::MbtJson::Array(({ let __mbt_sp_4681 : Array[mbt_compat::MbtJson] = []; __mbt_sp_4681.push(pages[0]); __mbt_sp_4681.push(page_a); for __mbt_spe_4682 in mbt_compat::array_slice_clamp(pages, 1, pages.length()) { __mbt_sp_4681.push(__mbt_spe_4682) }; __mbt_sp_4681 })))
+        m.set("files", mbt_compat::MbtJson::Array(({ let __mbt_sp_4683 : Array[mbt_compat::MbtJson] = []; __mbt_sp_4683.push(file_a); let __mbt_sps_4685 : Array[mbt_compat::MbtJson] = settings::items(Some(k), "files"); for __mbt_spe_4684 in __mbt_sps_4685 { __mbt_sp_4683.push(__mbt_spe_4684) }; __mbt_sp_4683 })))
         mbt_compat::MbtJson::Object(m)
       })
       match read.value {
         Some(mbt_compat::MbtJson::Object(v)) => {
           let v = v.copy()
           v.set("skills", mbt_compat::MbtJson::Array(skills))
-          { let __mbt_su_b_4646 : sfbase::Topic = read; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(v)), error: __mbt_su_b_4646.error, version: __mbt_su_b_4646.version } }
+          { let __mbt_su_b_4686 : sfbase::Topic = read; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(v)), error: __mbt_su_b_4686.error, version: __mbt_su_b_4686.version } }
         }
         _ => read
       }
-    }, topic_key: __mbt_su_b_4640.topic_key, topic_keyed: __mbt_su_b_4640.topic_keyed, topic_scope: __mbt_su_b_4640.topic_scope, topic_alive: __mbt_su_b_4640.topic_alive, topic_lease_own: __mbt_su_b_4640.topic_lease_own, waits: __mbt_su_b_4640.waits, generation: __mbt_su_b_4640.generation, call: __mbt_su_b_4640.call, call_bytes: __mbt_su_b_4640.call_bytes, read_bytes: __mbt_su_b_4640.read_bytes, read_going: __mbt_su_b_4640.read_going, stream: __mbt_su_b_4640.stream, cancel: __mbt_su_b_4640.cancel, sign_in: __mbt_su_b_4640.sign_in, signing_in: __mbt_su_b_4640.signing_in, sign_in_step: __mbt_su_b_4640.sign_in_step, picture: __mbt_su_b_4640.picture, picture_waits: __mbt_su_b_4640.picture_waits, fatal: __mbt_su_b_4640.fatal, file: __mbt_su_b_4640.file, poster: __mbt_su_b_4640.poster, draft_picture: __mbt_su_b_4640.draft_picture, images: __mbt_su_b_4640.images, now: __mbt_su_b_4640.now, leave: __mbt_su_b_4640.leave, release: __mbt_su_b_4640.release, refresh: __mbt_su_b_4640.refresh, read_only: __mbt_su_b_4640.read_only, reads_ahead: __mbt_su_b_4640.reads_ahead, asks_devices: __mbt_su_b_4640.asks_devices, asks_outline: __mbt_su_b_4640.asks_outline, switches_ahead: __mbt_su_b_4640.switches_ahead, asks_station_updates: __mbt_su_b_4640.asks_station_updates, asks_station_move: __mbt_su_b_4640.asks_station_move, asks_station_workspaces: __mbt_su_b_4640.asks_station_workspaces, asks_terminals: __mbt_su_b_4640.asks_terminals, asks_agent_rates: __mbt_su_b_4640.asks_agent_rates, swr_views: __mbt_su_b_4640.swr_views, gates_opens: __mbt_su_b_4640.gates_opens } }
+    }, topic_key: __mbt_su_b_4680.topic_key, topic_keyed: __mbt_su_b_4680.topic_keyed, topic_scope: __mbt_su_b_4680.topic_scope, topic_alive: __mbt_su_b_4680.topic_alive, topic_lease_own: __mbt_su_b_4680.topic_lease_own, waits: __mbt_su_b_4680.waits, generation: __mbt_su_b_4680.generation, call: __mbt_su_b_4680.call, call_bytes: __mbt_su_b_4680.call_bytes, read_bytes: __mbt_su_b_4680.read_bytes, read_going: __mbt_su_b_4680.read_going, stream: __mbt_su_b_4680.stream, cancel: __mbt_su_b_4680.cancel, sign_in: __mbt_su_b_4680.sign_in, signing_in: __mbt_su_b_4680.signing_in, sign_in_step: __mbt_su_b_4680.sign_in_step, picture: __mbt_su_b_4680.picture, picture_waits: __mbt_su_b_4680.picture_waits, fatal: __mbt_su_b_4680.fatal, file: __mbt_su_b_4680.file, poster: __mbt_su_b_4680.poster, draft_picture: __mbt_su_b_4680.draft_picture, images: __mbt_su_b_4680.images, now: __mbt_su_b_4680.now, leave: __mbt_su_b_4680.leave, release: __mbt_su_b_4680.release, refresh: __mbt_su_b_4680.refresh, read_only: __mbt_su_b_4680.read_only, reads_ahead: __mbt_su_b_4680.reads_ahead, asks_devices: __mbt_su_b_4680.asks_devices, asks_outline: __mbt_su_b_4680.asks_outline, switches_ahead: __mbt_su_b_4680.switches_ahead, asks_station_updates: __mbt_su_b_4680.asks_station_updates, asks_station_move: __mbt_su_b_4680.asks_station_move, asks_station_workspaces: __mbt_su_b_4680.asks_station_workspaces, asks_terminals: __mbt_su_b_4680.asks_terminals, asks_agent_rates: __mbt_su_b_4680.asks_agent_rates, swr_views: __mbt_su_b_4680.swr_views, gates_opens: __mbt_su_b_4680.gates_opens } }
   })
   t.click(view::Role::Tab, label="checklist")
   t.draw()
   t.click(.Button, label="编辑")
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_4647 = t.find("skills/发布流程/checklist.md ·") is Some(_); if !(__mbt_aa_4647) { panic("assertion failed at memory_doc_wbtest.mbt:293: expected true") } }
+  { let __mbt_aa_4687 = t.find("skills/发布流程/checklist.md ·") is Some(_); if !(__mbt_aa_4687) { panic("assertion failed at memory_doc_wbtest.mbt:293: expected true") } }
   more.set(true)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_4648 = t.find("重新加载") is Option::None; let __mbt_aa_4649 : String = "no conflict: \{t.drawn_text()}"; if !(__mbt_aa_4648) { panic("assertion failed at memory_doc_wbtest.mbt:296: " + __mbt_aa_4649) } }
+  { let __mbt_aa_4688 = t.find("重新加载") is Option::None; let __mbt_aa_4689 : String = "no conflict: \{t.drawn_text()}"; if !(__mbt_aa_4688) { panic("assertion failed at memory_doc_wbtest.mbt:296: " + __mbt_aa_4689) } }
 }
 
 ///|
 test "a skill gone meanwhile (the station's 404 says so) is told as gone, not as an old station" {
   let t = setting_tester(.MemoryDoc("ws1/st1", "发布流程", 0), 390.0, platform=2, over=fn(base) {
-    { let __mbt_su_b_4650 : sfbase::Source = base; sfbase::Source::{ topic_read: __mbt_su_b_4650.topic_read, topic_key: __mbt_su_b_4650.topic_key, topic_keyed: __mbt_su_b_4650.topic_keyed, topic_scope: __mbt_su_b_4650.topic_scope, topic_alive: __mbt_su_b_4650.topic_alive, topic_lease_own: __mbt_su_b_4650.topic_lease_own, waits: __mbt_su_b_4650.waits, generation: __mbt_su_b_4650.generation, call: fn(name, params, done) {
+    { let __mbt_su_b_4690 : sfbase::Source = base; sfbase::Source::{ topic_read: __mbt_su_b_4690.topic_read, topic_key: __mbt_su_b_4690.topic_key, topic_keyed: __mbt_su_b_4690.topic_keyed, topic_scope: __mbt_su_b_4690.topic_scope, topic_alive: __mbt_su_b_4690.topic_alive, topic_lease_own: __mbt_su_b_4690.topic_lease_own, waits: __mbt_su_b_4690.waits, generation: __mbt_su_b_4690.generation, call: fn(name, params, done) {
       if name == "memory.put" {
         done(Err(mbt_compat::MbtJson::Object(({ let __mbt_pairs_306_33 : Array[(String, mbt_compat::MbtJson)] = [("code", mbt_compat::MbtJson::String("http_404")), ("status", mbt_compat::MbtJson::Number(404.0, Option::None)), ("message", mbt_compat::MbtJson::String("no such skill"))]; mbt_compat::ordered_map_from_array(__mbt_pairs_306_33) }))))
       } else {
         (base.call)(name, params, done)
       }
-    }, call_bytes: __mbt_su_b_4650.call_bytes, read_bytes: __mbt_su_b_4650.read_bytes, read_going: __mbt_su_b_4650.read_going, stream: __mbt_su_b_4650.stream, cancel: __mbt_su_b_4650.cancel, sign_in: __mbt_su_b_4650.sign_in, signing_in: __mbt_su_b_4650.signing_in, sign_in_step: __mbt_su_b_4650.sign_in_step, picture: __mbt_su_b_4650.picture, picture_waits: __mbt_su_b_4650.picture_waits, fatal: __mbt_su_b_4650.fatal, file: __mbt_su_b_4650.file, poster: __mbt_su_b_4650.poster, draft_picture: __mbt_su_b_4650.draft_picture, images: __mbt_su_b_4650.images, now: __mbt_su_b_4650.now, leave: __mbt_su_b_4650.leave, release: __mbt_su_b_4650.release, refresh: __mbt_su_b_4650.refresh, read_only: __mbt_su_b_4650.read_only, reads_ahead: __mbt_su_b_4650.reads_ahead, asks_devices: __mbt_su_b_4650.asks_devices, asks_outline: __mbt_su_b_4650.asks_outline, switches_ahead: __mbt_su_b_4650.switches_ahead, asks_station_updates: __mbt_su_b_4650.asks_station_updates, asks_station_move: __mbt_su_b_4650.asks_station_move, asks_station_workspaces: __mbt_su_b_4650.asks_station_workspaces, asks_terminals: __mbt_su_b_4650.asks_terminals, asks_agent_rates: __mbt_su_b_4650.asks_agent_rates, swr_views: __mbt_su_b_4650.swr_views, gates_opens: __mbt_su_b_4650.gates_opens } }
+    }, call_bytes: __mbt_su_b_4690.call_bytes, read_bytes: __mbt_su_b_4690.read_bytes, read_going: __mbt_su_b_4690.read_going, stream: __mbt_su_b_4690.stream, cancel: __mbt_su_b_4690.cancel, sign_in: __mbt_su_b_4690.sign_in, signing_in: __mbt_su_b_4690.signing_in, sign_in_step: __mbt_su_b_4690.sign_in_step, picture: __mbt_su_b_4690.picture, picture_waits: __mbt_su_b_4690.picture_waits, fatal: __mbt_su_b_4690.fatal, file: __mbt_su_b_4690.file, poster: __mbt_su_b_4690.poster, draft_picture: __mbt_su_b_4690.draft_picture, images: __mbt_su_b_4690.images, now: __mbt_su_b_4690.now, leave: __mbt_su_b_4690.leave, release: __mbt_su_b_4690.release, refresh: __mbt_su_b_4690.refresh, read_only: __mbt_su_b_4690.read_only, reads_ahead: __mbt_su_b_4690.reads_ahead, asks_devices: __mbt_su_b_4690.asks_devices, asks_outline: __mbt_su_b_4690.asks_outline, switches_ahead: __mbt_su_b_4690.switches_ahead, asks_station_updates: __mbt_su_b_4690.asks_station_updates, asks_station_move: __mbt_su_b_4690.asks_station_move, asks_station_workspaces: __mbt_su_b_4690.asks_station_workspaces, asks_terminals: __mbt_su_b_4690.asks_terminals, asks_agent_rates: __mbt_su_b_4690.asks_agent_rates, swr_views: __mbt_su_b_4690.swr_views, gates_opens: __mbt_su_b_4690.gates_opens } }
   })
   t.click(.Button, label="编辑")
   t.run_for(ui::move_most_ms)
@@ -312,6 +312,6 @@ test "a skill gone meanwhile (the station's 404 says so) is told as gone, not as
   t.type_text("x")
   t.click(.Button, label="保存")
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_4651 = mbt_compat::arr_any(t.words(), fn(w) { w.0.contains("此 station 上已不存在该项") }); let __mbt_aa_4652 : String = t.drawn_text(); if !(__mbt_aa_4651) { panic("assertion failed at memory_doc_wbtest.mbt:319: " + __mbt_aa_4652) } }
-  { let __mbt_aa_4653 = mbt_compat::arr_any(t.words(), fn(w) { w.0.contains("版本较旧") }); if __mbt_aa_4653 { panic("assertion failed at memory_doc_wbtest.mbt:320: expected false") } }
+  { let __mbt_aa_4691 = mbt_compat::arr_any(t.words(), fn(w) { w.0.contains("此 station 上已不存在该项") }); let __mbt_aa_4692 : String = t.drawn_text(); if !(__mbt_aa_4691) { panic("assertion failed at memory_doc_wbtest.mbt:319: " + __mbt_aa_4692) } }
+  { let __mbt_aa_4693 = mbt_compat::arr_any(t.words(), fn(w) { w.0.contains("版本较旧") }); if __mbt_aa_4693 { panic("assertion failed at memory_doc_wbtest.mbt:320: expected false") } }
 }

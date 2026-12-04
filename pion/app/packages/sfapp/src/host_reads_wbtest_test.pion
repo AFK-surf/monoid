@@ -6,7 +6,7 @@
 // source_commit: ea2f6be96149cfe5ddb109105dde9063c74d3e8e
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 6d34ca399f01d23a1a0d5d06d7eaeafc3b117be7f0d9dc6141d0019a94467bd8
+// abi-sha256: 4c5ba787bcce12611adef46772d51d6929c2105ac2fcfd53327e37deb1a323ff
 
 import "mbt_compat"
 import "sf"
@@ -37,8 +37,8 @@ test "host reads: the shortcuts as the Tester's system writes them (⌘ on macOS
     let t = reads_tester(platform=platform)
     sfdesk::wide.keys_open.set(true)
     t.draw()
-    { let __mbt_aa_15039 = t.find(shown) is Some(_); let __mbt_aa_15040 : String = "platform \{platform}: no \{shown}"; if !(__mbt_aa_15039) { panic("assertion failed at host_reads_wbtest.mbt:21: " + __mbt_aa_15040) } }
-    { let __mbt_aa_15041 = t.find(not_shown) is Option::None; let __mbt_aa_15042 : String = "platform \{platform}: \{not_shown}"; if !(__mbt_aa_15041) { panic("assertion failed at host_reads_wbtest.mbt:22: " + __mbt_aa_15042) } }
+    { let __mbt_aa_15041 = t.find(shown) is Some(_); let __mbt_aa_15042 : String = "platform \{platform}: no \{shown}"; if !(__mbt_aa_15041) { panic("assertion failed at host_reads_wbtest.mbt:21: " + __mbt_aa_15042) } }
+    { let __mbt_aa_15043 = t.find(not_shown) is Option::None; let __mbt_aa_15044 : String = "platform \{platform}: \{not_shown}"; if !(__mbt_aa_15043) { panic("assertion failed at host_reads_wbtest.mbt:22: " + __mbt_aa_15044) } }
     sfdesk::wide.keys_open.set(false)
   }
 }
@@ -51,11 +51,11 @@ test "host reads: the window's buttons in the app's top row push the sidebar dow
   let (_, y1) = mbt_compat::opt_unwrap(t.find("新建对话"))
   // (44 under the window's buttons; else beside the rail's first place, its ground as far under the window's top as
   // it is in from its side: 12 in the Tester's square window, the sidebar's top row 3 over that place's 38, at 5)
-  { let __mbt_aa_15043 = y1 - y0; let __mbt_aa_15044 = 39.0; if !(__mbt_aa_15043 == __mbt_aa_15044) { panic("assert_eq failed at host_reads_wbtest.mbt:35") } }
+  { let __mbt_aa_15045 = y1 - y0; let __mbt_aa_15046 = 39.0; if !(__mbt_aa_15045 == __mbt_aa_15046) { panic("assert_eq failed at host_reads_wbtest.mbt:35") } }
   t.set_window_inset(false)
   t.draw()
   let (_, y2) = mbt_compat::opt_unwrap(t.find("新建对话"))
-  { let __mbt_aa_15045 = y2; let __mbt_aa_15046 = y0; if !(__mbt_aa_15045 == __mbt_aa_15046) { panic("assert_eq failed at host_reads_wbtest.mbt:39") } }
+  { let __mbt_aa_15047 = y2; let __mbt_aa_15048 = y0; if !(__mbt_aa_15047 == __mbt_aa_15048) { panic("assert_eq failed at host_reads_wbtest.mbt:39") } }
 }
 
 ///|
@@ -64,20 +64,20 @@ test "host reads: Windows caption buttons on the right leave the sidebar at its 
   let (_, normal) = mbt_compat::opt_unwrap(t.find("新建对话"))
   let t = reads_tester(platform=3, window_inset=true)
   let (_, inset) = mbt_compat::opt_unwrap(t.find("新建对话"))
-  { let __mbt_aa_15047 = inset; let __mbt_aa_15048 = normal; if !(__mbt_aa_15047 == __mbt_aa_15048) { panic("assert_eq failed at host_reads_wbtest.mbt:48") } }
+  { let __mbt_aa_15049 = inset; let __mbt_aa_15050 = normal; if !(__mbt_aa_15049 == __mbt_aa_15050) { panic("assert_eq failed at host_reads_wbtest.mbt:48") } }
 }
 
 ///|
 test "host reads: an action's keys said only while a keyboard is at hand: a phone's when one is plugged in, at once" {
   // (Android: none until one is plugged in, none again once it is taken away; macOS ⌘, Windows Ctrl+)
   let t = reads_tester(platform=2)
-  { let __mbt_aa_15049 = sf::shortcut_keys("composer.file"); let __mbt_aa_15050 = ""; if !(__mbt_aa_15049 == __mbt_aa_15050) { panic("assert_eq failed at host_reads_wbtest.mbt:55") } }
+  { let __mbt_aa_15051 = sf::shortcut_keys("composer.file"); let __mbt_aa_15052 = ""; if !(__mbt_aa_15051 == __mbt_aa_15052) { panic("assert_eq failed at host_reads_wbtest.mbt:55") } }
   t.set_keyboard(true)
-  { let __mbt_aa_15051 = sf::shortcut_keys("composer.file") != ""; if !(__mbt_aa_15051) { panic("assertion failed at host_reads_wbtest.mbt:57: expected true") } }
+  { let __mbt_aa_15053 = sf::shortcut_keys("composer.file") != ""; if !(__mbt_aa_15053) { panic("assertion failed at host_reads_wbtest.mbt:57: expected true") } }
   t.set_keyboard(false)
-  { let __mbt_aa_15052 = sf::shortcut_keys("composer.file"); let __mbt_aa_15053 = ""; if !(__mbt_aa_15052 == __mbt_aa_15053) { panic("assert_eq failed at host_reads_wbtest.mbt:59") } }
+  { let __mbt_aa_15054 = sf::shortcut_keys("composer.file"); let __mbt_aa_15055 = ""; if !(__mbt_aa_15054 == __mbt_aa_15055) { panic("assert_eq failed at host_reads_wbtest.mbt:59") } }
   let _ = reads_tester(platform=0)
-  { let __mbt_aa_15054 = sf::shortcut_keys("composer.file").contains("⌘"); if !(__mbt_aa_15054) { panic("assertion failed at host_reads_wbtest.mbt:61: expected true") } }
+  { let __mbt_aa_15056 = sf::shortcut_keys("composer.file").contains("⌘"); if !(__mbt_aa_15056) { panic("assertion failed at host_reads_wbtest.mbt:61: expected true") } }
   let _ = reads_tester(platform=3)
-  { let __mbt_aa_15055 = sf::shortcut_keys("composer.file").contains("Ctrl"); if !(__mbt_aa_15055) { panic("assertion failed at host_reads_wbtest.mbt:63: expected true") } }
+  { let __mbt_aa_15057 = sf::shortcut_keys("composer.file").contains("Ctrl"); if !(__mbt_aa_15057) { panic("assertion failed at host_reads_wbtest.mbt:63: expected true") } }
 }

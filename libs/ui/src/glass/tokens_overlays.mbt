@@ -165,6 +165,42 @@ pub fn liquid_toast_glass(solid? : Int64 = clear) -> @paint.Glass {
 }
 
 ///|
+/// Popover-density iOS 27 Liquid Glass for floating action capsules over dense content (e.g. selection action bars):
+/// matches the unified overlay opacity/blur recipe (`blur=14.0`, symmetric 50% tint `0xFDFCFD80L` / `0x20202080L`,
+/// `chroma=0.0`) with a 40pt-capsule bevel (`14/14`) and optional interactive GPU press `spot`.
+pub fn liquid_popover_pill_glass(
+  spot? : (Double, Double)? = None,
+  solid? : Int64 = clear,
+  sharing? : Bool = true,
+) -> @paint.Glass {
+  let d = is_dark()
+  let tint = if d { 0x20202080L } else { 0xFDFCFD80L }
+  let sol = if solid != clear {
+    solid
+  } else if d {
+    0x1E1F24FFL
+  } else {
+    0xFAFAFAFFL
+  }
+  maybe_sharing(
+    @paint.Glass::liquid(
+      blur=14.0,
+      tint~,
+      solid=sol,
+      saturation=1.0,
+      rim=0.6,
+      bezel=14.0,
+      refraction=14.0,
+      chroma=0.0,
+      merge=0.0,
+      adaptive=false,
+      spot~,
+    ),
+    sharing,
+  )
+}
+
+///|
 /// Liquid glass material for capsule surfaces (Tooltip, capsule overlays).
 pub fn liquid_capsule_glass(solid? : Int64 = clear) -> @paint.Glass {
   let d = is_dark()
