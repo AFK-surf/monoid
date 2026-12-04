@@ -414,7 +414,7 @@ test("the_operators_changes_are_listed_by_kind_in_words_and_found_by_who_and_wha
     ["标记反馈 · FB-12", "feedback-monitor · 已修复"],
     ["开通测试版 · bob@y.io", "ann@x.io"],
   ]);
-  assert.deepEqual(all.filters.map((f: J) => [f.id, f.count]), [["all", 3], ["users", 1], ["workspaces", 0], ["codes", 0], ["feedback", 1], ["relays", 1], ["keys", 0]]);
+  assert.deepEqual(all.filters.map((f: J) => [f.id, f.count]), [["all", 3], ["users", 1], ["workspaces", 0], ["codes", 0], ["feedback", 1], ["relays", 1], ["keys", 0], ["hub", 0]]);
   assert.deepEqual(ids(list("audit", audit, "", "relays", null, null, NOW)), ["a3"]);
   assert.deepEqual(ids(list("audit", audit, "bob", null, null, null, NOW)), ["a1"]);
   assert.deepEqual(ids(list("audit", audit, "测试版", null, null, null, NOW)), ["a1"]);

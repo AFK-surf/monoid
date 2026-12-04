@@ -42,6 +42,7 @@ export const ADMIN_LISTS = ["users", "workspaces", "invite-codes", "feedback"];
 export function adminListsForWrite(at: string): string[] {
   if (at === "/v1/admin/me") return [];
   if (at.startsWith("/v1/admin/keys")) return [];
+  if (at.startsWith("/v1/admin/hub")) return [];
   if (at.startsWith("/v1/admin/feedback")) return ["feedback"];
   if (at.startsWith("/v1/admin/invite-codes")) return ["invite-codes"];
   if (at.startsWith("/v1/admin/pending")) return ["users", "workspaces"];
@@ -1324,6 +1325,7 @@ export class CloudSync {
         for (const list of adminListsForWrite(at)) reads.push(Effect.ignore(scheduler.ask("cloud", `admin/${sub}/${list}`, Priority.asked, Effect.asVoid(this.adminList(sub, list))), { log: "Unhandled", message: "admin read" }));
         if (at.startsWith("/v1/admin/feedback")) this.onAdminSubList(sub, "feedback/");
         if (at.startsWith("/v1/admin/keys")) this.onAdminSubList(sub, "keys");
+        if (at.startsWith("/v1/admin/hub") || (at.startsWith("/v1/admin/workspaces/") && at.endsWith("/hub"))) this.onAdminSubList(sub, "hub");
       }
       // (every change of an operator's is in its 操作记录, the relays' too)
       if (at.startsWith("/v1/admin/") && at !== "/v1/admin/me" && method !== "GET") this.onAdminSubList(sub, "audit");
@@ -1988,11 +1990,10 @@ export class CloudSync {
       const token = typeof found.hub_token === "string" && found.hub_token !== ""
         ? found.hub_token
         : (typeof me.hub_token === "string" && me.hub_token !== "" ? me.hub_token : undefined);
-      const email = isObject(me.user) && typeof me.user.email === "string" && me.user.email !== "" ? me.user.email : account.sub;
       return {
         url,
         ...(token !== undefined ? { token } : {}),
-        account: email,
+        account: account.sub,
         readOnly: found.role === "viewer",
       };
     }
@@ -2441,6 +2442,7 @@ export class CloudSync {
       if (named === null || named.includes("feedback")) this.onAdminSubList(sub, "feedback/");
       if (named === null || named.includes("audit")) this.onAdminSubList(sub, "audit");
       if (named === null || named.includes("keys")) this.onAdminSubList(sub, "keys");
+      if (named === null || named.includes("hub")) this.onAdminSubList(sub, "hub");
       for (const list of lists) {
         core.scheduler.enqueue("cloud", `admin/${sub}/${list}`, Priority.shown, Effect.flatMap(this.adminList(sub, list), (e): Effect.Effect<void> => {
           if (e !== null && passing(e)) this.#adminAgain(sub);

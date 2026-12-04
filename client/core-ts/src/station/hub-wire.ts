@@ -188,6 +188,8 @@ export type HubStationWireEnv = {
   workspacesForUrl?: (url: string) => string[];
   /// Optional member credential for `workspace` (passed in `client.req.credential` when already cached).
   credential?: (workspace: string) => string | undefined;
+  /// Fetches (or reads from cache) a Cloud-signed member credential JWT for `workspace` bound to `device` (`pkSha256`).
+  fetchCredential?: (workspace: string, device: string, fresh: boolean) => Effect.Effect<string | undefined, CoreError>;
   /// Returns true when `workspace` has a workspace lock active (safe mode stays on direct iroh).
   lockActive?: (workspace: string) => boolean;
   /// Fetches a Cloud-signed ML-DSA-87 `monoid-hub+jwt` bound to `pkSha256` when `hubFor` has no static token.
@@ -876,8 +878,24 @@ export class HubStationWire implements StationWire {
         if (fallback) return yield* self.#inner.request(station, head, body, wrote, guard);
         return yield* Effect.fail(ev.failure);
       }
-      const cred = self.#env.credential?.(station.workspace);
-      const ans = yield* Effect.result(link.request(station.workspace, station.station, head, body, cred));
+      const pqKey = yield* self.#getPqKey();
+      let cred = self.#env.credential?.(station.workspace);
+      if (cred === undefined && self.#env.fetchCredential !== undefined) {
+        cred = yield* Effect.catch(self.#env.fetchCredential(station.workspace, pqKey.pkSha256, false), () => Effect.succeed(undefined));
+      }
+      let ans = yield* Effect.result(link.request(station.workspace, station.station, head, body, cred));
+      if (
+        ans._tag === "Success" &&
+        !ans.success.ok &&
+        ans.success.code === "refused" &&
+        self.#env.fetchCredential !== undefined &&
+        ans.success.error.includes("credential")
+      ) {
+        const freshCred = yield* Effect.catch(self.#env.fetchCredential(station.workspace, pqKey.pkSha256, true), () => Effect.succeed(undefined));
+        if (freshCred !== undefined && freshCred !== cred) {
+          ans = yield* Effect.result(link.request(station.workspace, station.station, head, body, freshCred));
+        }
+      }
       if (ans._tag === "Failure") {
         if (fallback) return yield* self.#inner.request(station, head, body, wrote, guard);
         return yield* Effect.fail(ans.failure);

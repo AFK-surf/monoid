@@ -142,12 +142,14 @@ export class DirectoryWorkspaces {
     const rev: [number, number] = [was, kept && moved ? was + 1 : was];
     if (moved) this.#db.run("INSERT INTO told (workspace, rev, view) VALUES (?, ?, ?) ON CONFLICT (workspace) DO UPDATE SET rev = excluded.rev, view = excluded.view", workspace, rev[1], text);
     const { members, stations, ...rest } = now;
+    const hubRow = this.#db.one("SELECT hub_enabled FROM workspaces WHERE id = ?", workspace);
+    const hubUrl = this.#host.hubUrlFor(hubRow?.hub_enabled);
     return {
       before,
       now,
       rev,
       change: (manager) => (before === null ? {} : viewTold(before, now, manager)),
-      entry: (role) => ({ id: now.id, name: now.name, ...marks(rest.emoji, rest.icon), role, created_at: now.created_at, stations: stations.length, members: members.length, relays: now.relays, ...(now.ways_off ? { ways_off: now.ways_off } : {}) }) as WorkspaceSummary,
+      entry: (role) => ({ id: now.id, name: now.name, ...marks(rest.emoji, rest.icon), role, created_at: now.created_at, stations: stations.length, members: members.length, relays: now.relays, ...(now.ways_off ? { ways_off: now.ways_off } : {}), ...(hubUrl ? { hub_url: hubUrl } : {}) }) as WorkspaceSummary,
     };
   }
 
@@ -371,9 +373,12 @@ export class DirectoryWorkspaces {
     const workspaces = this.#db.rows(`
       SELECT w.id, w.name, m.role, w.created_at,
         (SELECT COUNT(*) FROM station_members s WHERE s.workspace = w.id AND s.rig IS NULL) AS stations,
-        (SELECT COUNT(*) FROM members x WHERE x.workspace = w.id) AS members, w.relays, w.ways_off, w.emoji, w.icon
+        (SELECT COUNT(*) FROM members x WHERE x.workspace = w.id) AS members, w.relays, w.ways_off, w.emoji, w.icon, w.hub_enabled
       FROM members m JOIN workspaces w ON w.id = m.workspace WHERE m.sub = ? ORDER BY w.created_at`, sub)
-      .map(({ relays: wsRelays, ways_off, emoji, icon, ...w }) => ({ ...w, relays: parseRelays(wsRelays), ...offOf(ways_off), ...marks(emoji, icon) })) as unknown as WorkspaceSummary[];
+      .map(({ relays: wsRelays, ways_off, emoji, icon, hub_enabled, ...w }) => {
+        const hubUrl = this.#host.hubUrlFor(hub_enabled);
+        return { ...w, relays: parseRelays(wsRelays), ...offOf(ways_off), ...marks(emoji, icon), ...(hubUrl ? { hub_url: hubUrl } : {}) };
+      }) as unknown as WorkspaceSummary[];
     return { user: user ?? null, workspaces, ...relays(this.#db.relays(this.#host.meshRelays()), true) };
   }
 

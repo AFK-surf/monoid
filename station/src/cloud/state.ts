@@ -34,6 +34,20 @@ export type Joined = { workspace: string; workspace_name: string; workspace_emoj
 /// where it holds none yet (mesh/ways.ts). Absent from planes of before, and from Comma's.
 export type WaysSaid = { relays: string[]; off: string[] };
 
+/// Monoid Hub routing announced by still.fail cloud in the station's `state` frame (admin-configured URL + allowed
+/// workspaces for this station). Absent when Hub is off or no workspace of this station is enabled.
+export type CloudHub = { url: string; workspaces: string[] };
+
+export function cloudHubOf(raw: unknown): CloudHub | null {
+  if (raw === null || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const obj = raw as { url?: unknown; workspaces?: unknown };
+  const url = typeof obj.url === "string" ? obj.url.trim() : "";
+  if (url === "" || !Array.isArray(obj.workspaces)) return null;
+  const workspaces = [...new Set(obj.workspaces.filter((w): w is string => typeof w === "string" && w.trim() !== ""))];
+  if (workspaces.length === 0) return null;
+  return { url, workspaces };
+}
+
 /// A rig of a workspace (a station that only runs tasks): a machine that only runs what the workspace's stations send it, its person's
 /// (`owner`, who added it), as the control plane names it. In security mode that is not taken on the plane's word:
 /// `Cloud.rigVouched` says which of them its person signed for (rigs/adds.ts).
@@ -99,6 +113,8 @@ export type CloudState = {
   /// A rig its person signed whole again (rig/module.ts `rig.full`), keyed by workspace, at `at`: it becomes a whole
   /// station in that workspace once the control plane lists it as one.
   full_pending?: Record<string, { at: number }>;
+  /// Monoid Hub endpoint & allowed workspaces pushed by still.fail cloud (admin-managed; absent when off).
+  hub?: CloudHub;
 };
 
 /// How long a change of a station's mode asked of the machine waits for the control plane to list it so.

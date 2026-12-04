@@ -274,3 +274,40 @@ test "client gateway: frames, sign message, iroh-only paths, and live channel cl
   check(ok_text(hub_encode(hub_station_event("w", "thread", parse("{\"id\":1}"), Some("1.2")))), "station.event")
   check(ok_text(hub_encode(hub_station_live("w", "open:s1", "live", parse("{\"key\":\"s1\"}")))), "station.live")
 }
+
+test "cloud-announced hub settings, allowlist filtering, and JWT refresh check" {
+  let ch = match hub_cloud_of(parse("{\"url\":\"https://hub.monoid.build\",\"workspaces\":[\"ws-1\",\"ws-1\",\"ws-2\"]}")) {
+    Some(v) => v
+    None => {
+      check(false, "expected valid cloud hub")
+      return
+    }
+  }
+  check(ch.url == "wss://hub.monoid.build/v1/hub/ws", "normalized cloud hub url")
+  check(ch.workspaces == ["ws-1", "ws-2"], "deduped cloud hub workspaces")
+  check(match hub_cloud_of(parse("{\"url\":\"https://hub.monoid.build\",\"workspaces\":[]}")) { None => true, Some(_) => false }, "empty workspaces rejected")
+
+  match hub_effective_settings(parse("{}"), "", Some(ch)) {
+    Some((s, managed)) => {
+      check(managed, "cloud managed")
+      check(s.url == "wss://hub.monoid.build/v1/hub/ws", "cloud url")
+      check(s.mode == "resident" && s.fallback, "resident fallback")
+    }
+    None => check(false, "expected cloud effective settings")
+  }
+  match hub_effective_settings(parse("{\"hub\":{\"url\":\"wss://local.example/v1/hub/ws\",\"token\":\"t\"}}"), "", Some(ch)) {
+    Some((s, managed)) => {
+      check(!managed, "local overrides cloud")
+      check(s.url == "wss://local.example/v1/hub/ws", "local url")
+    }
+    None => check(false, "expected local override")
+  }
+
+  check(hub_filter_workspaces(["ws-1", "ws-2", "ws-3"], Some(["ws-2"])) == ["ws-2"], "allowlist intersection")
+  check(hub_filter_workspaces(["ws-1", "ws-2"], None) == ["ws-1", "ws-2"], "unfiltered when None")
+  check(hub_filter_workspaces(["ws-1", "ws-2", "ws-3"], Some(["ws-1", "ws-2"]), ["ws-2"]) == ["ws-1"], "locked workspaces excluded")
+  check(hub_filter_workspaces(["ws-1", "ws-2"], None, ["ws-1"]) == ["ws-2"], "locked excluded even without allowlist")
+  check(!hub_token_needs_refresh(2000L, 1000L, ["ws-1", "ws-2"], ["ws-1"]), "fresh token covers workspace")
+  check(hub_token_needs_refresh(1500L, 1000L, ["ws-1"], ["ws-1"]), "within 600s margin refreshes")
+  check(hub_token_needs_refresh(2000L, 1000L, ["ws-1"], ["ws-1", "ws-2"]), "missing workspace refreshes")
+}
