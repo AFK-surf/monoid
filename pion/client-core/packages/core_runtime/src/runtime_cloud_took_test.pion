@@ -364,14 +364,68 @@ test "runtime: 4H-26 R3 a write's view never holds back a read or /v1/me asked a
   }
   rgn_settle(h, sess)
   rcw_must(sess.core.membership.role_of(IT_WS1) == Some("member"), "the role lowered by /v1/me")
-  // `/v1/me` asked after another write saying the workspace is gone: it goes
+}
+
+/// The held `fetch` of `method` `url` answered (a write and a read of one URL told apart).
+fn rct_reply_m(h : Harness, method : String, url : String, status : Int, body : String) -> Unit {
+  for i in 0..<h.held.length() {
+    let c = h.held[i]
+    if !c.taken && c.op == "fetch" && call_url(c) == url && (match base_codec::json_get(c.args, "method") { Some(base_codec::Json::Str(m)) => m == method; _ => false }) {
+      c.taken = true
+      h.reply(c, status, body)
+      let _ = h.rt.run_ready()
+      return
+    }
+  }
+  panic("no " + method + " " + url + " held")
+}
+
+test "runtime: 4H-26 R4 /v1/me asked after a write saying the workspace is gone takes it, the write's view held before" {
+  let h = Harness::new()
+  let (sess, _, _) = rgn_session(h)
+  let out : Array[String] = []
   rct_write(h, sess, "PATCH", "/v1/workspaces/" + IT_WS1, "{\"name\":\"N\"}", true, out)
   read_me(h, sess)
-  rct_reply(h, rct_ws_url(), 200, rct_view(9, "full", name="N", role="member"))
+  rct_reply_m(h, "PATCH", rct_ws_url(), 200, rct_view(9, "full", name="N"))
   rgn_settle(h, sess)
+  rcw_must(out.length() == 1 && out[0].starts_with("ok "), "the write answered: " + out.join(" | "))
+  rcw_must(rct_held(sess).contains("\"rev\":9") && rct_held(sess).contains("\"name\":\"N\""), "its view held: " + rct_held(sess))
   answer_me(h, [])
   rgn_settle(h, sess)
   rcw_must(!sess.core.can_read_workspace(IT_WS1) && sess.core.membership.role_of(IT_WS1).is_none(), "the workspace let go of by /v1/me: " + rct_held(sess))
+}
+
+test "runtime: 4H-26 R4 a read sent before a write and answered after its view is taken where newer, never where older" {
+  let h = Harness::new()
+  let (sess, _, _) = rgn_session(h)
+  let out : Array[String] = []
+  let path = "/v1/workspaces/" + IT_WS1 + "/stations/" + IT_ST1
+  let sm = "[{\"id\":\"" + IT_ST1 + "\",\"workspaces\":[{\"workspace_name\":\"W\",\"home\":true,\"here\":true,\"owners\":[{\"name\":\"Alice\",\"email\":\"alice@example.com\"}]}]}]"
+  // the read first, then the write; the write answered first, the read after with a newer view
+  rct_read(h, sess)
+  rct_write(h, sess, "PATCH", path, "{\"mode\":\"tasks\"}", true, out)
+  rct_reply(h, rct_station_url(), 200, rct_view(5, "tasks"))
+  rgn_settle(h, sess)
+  rcw_must(rct_held(sess).contains("\"rev\":5"), "the write held: " + rct_held(sess))
+  rct_reply(h, rct_ws_url(), 200, rct_view(6, "full"))
+  rgn_settle(h, sess)
+  rcw_must(rct_held(sess).contains("\"rev\":6") && rct_held(sess).contains("\"mode\":\"full\""), "the newer read held: " + rct_held(sess))
+  // the same rev with the cloud's station_memberships: held
+  rct_read(h, sess)
+  rct_write(h, sess, "PATCH", path, "{\"mode\":\"tasks\"}", true, out)
+  rct_reply(h, rct_station_url(), 200, rct_view(7, "tasks"))
+  rgn_settle(h, sess)
+  rct_reply(h, rct_ws_url(), 200, rct_view(7, "tasks", memberships=sm))
+  rgn_settle(h, sess)
+  rcw_must(rct_held(sess).contains(sm), "the read's memberships held: " + rct_held(sess))
+  // an older read: never back
+  rct_read(h, sess)
+  rct_write(h, sess, "PATCH", path, "{\"mode\":\"full\"}", true, out)
+  rct_reply(h, rct_station_url(), 200, rct_view(9, "full"))
+  rgn_settle(h, sess)
+  rct_reply(h, rct_ws_url(), 200, rct_view(8, "tasks"))
+  rgn_settle(h, sess)
+  rcw_must(rct_held(sess).contains("\"rev\":9") && rct_held(sess).contains("\"mode\":\"full\""), "an older read not held: " + rct_held(sess))
 }
 
 test "runtime: 4H-26 R3 a write's answer entering safe mode alone confirms as a read does; the same rev again reads no station's memberships" {
