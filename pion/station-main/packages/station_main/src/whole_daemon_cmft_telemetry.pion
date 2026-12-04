@@ -20,6 +20,10 @@ import "station_whole"
 pub let CMFT_POOL_OP_COUNT_USAGE : String = "cmft.count_usage"
 
 let CMFT_DRAFT_THROTTLE_MS : Int64 = 1000L
+/// A running turn repeats its `working` draft once it reported nothing for this long (Node `CMFT_DRAFT_HEARTBEAT_MS`):
+/// Comma drops an external turn's activity that no report renewed for 10 minutes, and a turn that runs tools without
+/// text reports nothing else.
+pub let CMFT_DRAFT_HEARTBEAT_MS : Int64 = 120000L
 let CMFT_PREVIEW_MAX_BYTES : Int = 500
 let CMFT_USAGE_BULK_TIMEOUT_MS : Int64 = 15000L
 
@@ -44,8 +48,10 @@ struct CmftActiveTurn {
   mut last_sent_preview : String
   mut last_draft_sent_ms : Int64
   text_block_ids : Map[String, Bool]
-  /// The main agent's tools running now on this machine.
-  tool_step_ids : Map[String, Bool]
+  /// The main agent's tools running now on this machine, by call id: their tool names.
+  tool_step_ids : Map[String, String]
+  /// When the turn last sent a draft.
+  mut last_report_ms : Int64
   mut saw_live_events : Bool
   suppress_draft : Bool
   mut base_input : Int64
@@ -469,6 +475,7 @@ fn cp_emit_cmft_draft(
   if turn.suppress_draft {
     return
   }
+  turn.last_report_ms = wall_ms
   let upd = station_connects::CmftDraftUpdate::{
     thread_key: turn.thread_key,
     chat_key: turn.chat_key,
@@ -622,6 +629,7 @@ fn control_plane_on_cmft_turn_started(
     last_draft_sent_ms: 0L,
     text_block_ids: Map::new(),
     tool_step_ids: Map::new(),
+    last_report_ms: wall_ms,
     saw_live_events: false,
     suppress_draft: suppress_draft,
     base_input: cmft_max_i64(db_in, lr_in),
@@ -769,7 +777,7 @@ fn control_plane_on_cmft_tool_steps(
     match cmft_tool_step_of_live_event(events[i]) {
       Some(("start", id, tool)) => {
         if cp_is_session_server_tool(st, turn.chat_key, tool) { continue }
-        turn.tool_step_ids.set(id, true)
+        turn.tool_step_ids.set(id, tool)
         cp_emit_cmft_draft(st, turn, "working", "", wall_ms, step_name=tool, step_id=id)
       }
       Some((_, id, _)) => {
@@ -778,6 +786,40 @@ fn control_plane_on_cmft_tool_steps(
           if turn.tool_step_ids.length() == 0 { cp_emit_cmft_draft(st, turn, "working", "", wall_ms) }
         }
       }
+      None => ()
+    }
+  }
+}
+
+/// The draft a turn repeats as its heartbeat, `(preview, step_name, step_id)`, once it sent none for
+/// `CMFT_DRAFT_HEARTBEAT_MS`: a running tool, else the text sent so far (empty while it thinks). `None` while not due.
+pub fn cmft_draft_heartbeat(
+  last_report_ms : Int64,
+  wall_ms : Int64,
+  running : Map[String, String],
+  last_sent_preview : String,
+) -> Option[(String, String, String)] {
+  if wall_ms - last_report_ms < CMFT_DRAFT_HEARTBEAT_MS { return None }
+  let ids = running.keys()
+  if ids.length() > 0 {
+    let id = ids[ids.length() - 1]
+    return Some(("", running.get(id).unwrap_or(""), id))
+  }
+  Some((last_sent_preview, "", ""))
+}
+
+/// Repeats each running turn's `working` draft that is due (`cmft_draft_heartbeat`).
+fn control_plane_cmft_heartbeats(st : WholeRuntimeState, wall_ms : Int64) -> Unit {
+  let keys = st.control_plane.active_turns.keys()
+  for i in 0..<keys.length() {
+    let turn = match st.control_plane.active_turns.get(keys[i]) {
+      Some(t) => t
+      None => continue
+    }
+    if turn.suppress_draft { continue }
+    match cmft_draft_heartbeat(turn.last_report_ms, wall_ms, turn.tool_step_ids, turn.last_sent_preview) {
+      Some((preview, step_name, step_id)) =>
+      cp_emit_cmft_draft(st, turn, "working", preview, wall_ms, step_name=step_name, step_id=step_id)
       None => ()
     }
   }

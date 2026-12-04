@@ -276,6 +276,25 @@ test "cmft_v2: cmft_extract_preview_from_live_event extracts text blocks and blo
   )
 }
 
+test "cmft_v2: cmft_draft_heartbeat repeats a running turn's draft every 2 minutes of silence" {
+  let running : Map[String, String] = Map::new()
+  let t0 = 1_000_000L
+  cp_t_assert(cmft_draft_heartbeat(t0, t0 + CMFT_DRAFT_HEARTBEAT_MS - 1L, running, "") is None, "not due before 2 minutes")
+  match cmft_draft_heartbeat(t0, t0 + CMFT_DRAFT_HEARTBEAT_MS, running, "") {
+    Some((preview, name, id)) => cp_t_assert(preview == "" && name == "" && id == "", "thinking: plain working")
+    None => cp_t_assert(false, "due after 2 minutes")
+  }
+  match cmft_draft_heartbeat(t0, t0 + CMFT_DRAFT_HEARTBEAT_MS, running, "Checking build...") {
+    Some((preview, name, _)) => cp_t_assert(preview == "Checking build..." && name == "", "text so far")
+    None => cp_t_assert(false, "due with text")
+  }
+  running.set("t1", "Bash")
+  match cmft_draft_heartbeat(t0, t0 + 25L * 60000L, running, "Checking build...") {
+    Some((preview, name, id)) => cp_t_assert(preview == "" && name == "Bash" && id == "t1", "a long silent tool repeats its step")
+    None => cp_t_assert(false, "due during a long tool")
+  }
+}
+
 test "cmft_v2: cmft_tool_step_of_live_event names the main agent's tool steps only" {
   let step = fn(raw : String) -> Option[(String, String, String)] { cmft_tool_step_of_live_event(cp_t_json(raw)) }
   match step("{\"type\":\"live\",\"event\":{\"kind\":\"start\",\"id\":\"t1\",\"step\":\"tool\",\"tool\":\"Bash\"}}") {

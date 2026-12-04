@@ -1625,6 +1625,8 @@ fn control_plane_flush_channel_outbox(ctx : DaemonCtx, st : WholeRuntimeState, w
 
 fn control_plane_on_tick(ctx : DaemonCtx, st : WholeRuntimeState, now_ms : Int64, wall_ms : Int64) -> Unit {
   control_plane_pump_pending_cmft_wakes(ctx, st, now_ms)
+  // timer: heartbeat; a running CMFT turn repeats its `working` draft every 2 minutes while it reports nothing else.
+  control_plane_cmft_heartbeats(st, wall_ms)
   if !st.control_plane.was_cloud_connected || st.control_plane.next_outbox_retry_ms == 0L || wall_ms < st.control_plane.next_outbox_retry_ms {
     return
   }

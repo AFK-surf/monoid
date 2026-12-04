@@ -44,6 +44,9 @@ export const CLOUD_CHANNEL_PREFIX = "channel:";
 export const CLOUD_CHANNEL_CONNECT_PREFIX = "channel:c:";
 const CMFT_MCP_WAKE_TIMEOUT_MS = 5_000;
 const CMFT_DRAFT_THROTTLE_MS = 1_000;
+/// A running turn repeats its `working` draft this often (Pion `CP_DRAFT_HEARTBEAT_MS`): Comma drops an external turn's
+/// activity that no report renewed for 10 minutes, and a turn that runs tools without text reports nothing else.
+export const CMFT_DRAFT_HEARTBEAT_MS = 2 * 60_000;
 const CMFT_DRAFT_MAX_CHARS = 1_024;
 const PROJECT_KNOWLEDGE_MAX_BYTES = 16_384;
 const PRE_DELIVERIES_MAX_BYTES = 32_768;
@@ -783,8 +786,10 @@ type ActiveTurn = {
   lastSentPreview: string;
   suppressDraft: boolean;
   textStepIds: Set<string>;
-  /// The main agent's tools running now on this machine.
-  toolStepIds: Set<string>;
+  /// The main agent's tools running now on this machine, by call id: their tool names.
+  toolStepIds: Map<string, string>;
+  /// Stops the turn's `working` heartbeat.
+  stopHeartbeat: () => void;
 };
 
 export type CmftRuntimeDeps = {
@@ -798,6 +803,8 @@ export type CmftRuntimeDeps = {
   /// Injectable MCP client factory for deterministic tests.
   makeClient?: (name: string, cfg: RemoteMcpServerConfig) => McpClient;
   fetchImpl?: FetchLike;
+  /// Runs `f` every `ms` until the returned function is called (`wall.every`; a test drives it by hand).
+  every?: (ms: number, f: () => void) => () => void;
 };
 
 function cmftSessionWorkspaceDir(dataDir: string, chatKey: string): string {
@@ -990,6 +997,7 @@ export class CmftConnectRuntime {
     this.stopStore = null;
     this.stopLive?.();
     this.stopLive = null;
+    for (const turn of this.activeTurns.values()) turn.stopHeartbeat();
     this.activeTurns.clear();
     this.runningState.clear();
     this.instructionsCache.clear();
@@ -1344,6 +1352,7 @@ export class CmftConnectRuntime {
 
   private onSessionClosed(chatKey: string): void {
     this.removeSessionServers(chatKey);
+    this.activeTurns.get(chatKey)?.stopHeartbeat();
     this.activeTurns.delete(chatKey);
     this.runningState.delete(chatKey);
     this.instructionsCache.delete(chatKey);
@@ -1994,10 +2003,17 @@ export class CmftConnectRuntime {
       lastSentPreview: "",
       suppressDraft,
       textStepIds: new Set(),
-      toolStepIds: new Set(),
+      toolStepIds: new Map(),
+      stopHeartbeat: () => {},
     };
+    this.activeTurns.get(row.key)?.stopHeartbeat();
     this.activeTurns.set(row.key, turn);
     this.emitDraft(turn, "working", "", now);
+    if (!turn.suppressDraft) {
+      const every = this.deps.every ?? wall.every;
+      // timer: heartbeat; the turn's `working` report keeps its activity live in Comma while it runs tools in silence.
+      turn.stopHeartbeat = every(CMFT_DRAFT_HEARTBEAT_MS, () => this.heartbeat(turn));
+    }
   }
 
   private onLiveMessage(chatKey: string, message: LiveMessage): void {
@@ -2011,7 +2027,7 @@ export class CmftConnectRuntime {
       // session's Comma MCP servers from their calls.
       if (ev.step === "tool" && ev.subagent !== true && ev.tool) {
         if (isSessionServerTool(ev.tool, this.sessionServers.get(chatKey)?.keys() ?? [])) return;
-        turn.toolStepIds.add(ev.id);
+        turn.toolStepIds.set(ev.id, ev.tool);
         this.emitDraft(turn, "working", "", this.deps.store.now(), { name: ev.tool, id: ev.id });
       }
       return;
@@ -2043,6 +2059,7 @@ export class CmftConnectRuntime {
     const turn = this.activeTurns.get(row.key);
     if (!turn) return;
     this.activeTurns.delete(row.key);
+    turn.stopHeartbeat();
     const endMs = this.deps.store.now();
     // Flush latest buffered preview with `"working"` right before `"idle"` so throttled tail text is never lost.
     if (turn.preview !== "" && turn.preview !== turn.lastSentPreview) {
@@ -2097,6 +2114,15 @@ export class CmftConnectRuntime {
         });
         this.deps.sendNotification(turn.connectId, "cmft.usage", payload);
       });
+  }
+
+  /// Repeats what the turn shows now: the tool running last, else the text sent so far (empty while it thinks).
+  private heartbeat(turn: ActiveTurn): void {
+    if (this.closed || this.activeTurns.get(turn.chatKey) !== turn) return turn.stopHeartbeat();
+    const now = this.deps.store.now();
+    const running = [...turn.toolStepIds].at(-1);
+    if (running) this.emitDraft(turn, "working", "", now, { name: running[1], id: running[0] });
+    else this.emitDraft(turn, "working", turn.lastSentPreview, now);
   }
 
   private emitDraft(
