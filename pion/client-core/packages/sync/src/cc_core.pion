@@ -178,6 +178,15 @@ pub struct ClientCore {
   pub other_presets_held : Array[views::PresetRecord]
   pub stars_held : Array[views::StarEntry]
   pub board_drafts_held : Array[views::BoardDraftRecord]
+  /// The publication of the person's progress choice in this run (`views/progress.ts` `#seq`), from 1.
+  mut progress_seq : Int64
+  /// The files of board drafts going up now, by id: one at a time (`views/board-drafts.ts` `#going`).
+  board_going : Map[String, Bool]
+  /// Whether this device's push registration was given to the cloud (`attend.ts` `#pushing`): a notice then shows on a
+  /// page only while one is in view, the push saying it otherwise.
+  mut push_pushing : Bool
+  /// How many times the push registration was let go of this run: a giving begun before writes nothing back after.
+  mut push_gen : Int64
   /// What a chat runs on, chosen: drafts, borrowings, pending chats' keys (`cc_choose.pion`).
   choose : ChooseState
   /// The forms a page fills in (`cc_forms.pion`).
@@ -418,6 +427,10 @@ pub fn ClientCore::new(
     other_presets_held: [],
     stars_held: [],
     board_drafts_held: [],
+    progress_seq: 1L,
+    board_going: Map::new(),
+    push_pushing: false,
+    push_gen: 0L,
     choose: ChooseState::new(),
     forms: FormsState::new(),
     adb: AdbState::new(),

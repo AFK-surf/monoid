@@ -257,6 +257,14 @@ fn ClientCore::station_stream_opened(
   self.machine_logins_stream_opened(st)
   self.rigs_devices_stream_opened(st)
   self.station_choices_opened(st)
+  // (the person's progress choice and drafts of 待派发 carried to it; a stream come back resumed is told again what it
+  // missed, so only what it is owed: `progress.ts` / `board-drafts.ts` `install`'s `read` and `resumed`)
+  if !resumed || self.progress_owed_to(st) {
+    self.progress_carry(st)
+  }
+  if !resumed || self.board_owed_to(st) {
+    self.board_carry(st)
+  }
   // (what it holds of the vault read again: `vault.ts` `install`'s `read`)
   self.vault_station_opened(st)
   // (what it holds waiting of the password manager and has decided lately: `passwords.ts` `readStation`)
@@ -342,6 +350,16 @@ pub fn ClientCore::station_memory_told(self : ClientCore, st : String, name : St
     // (its person's stars of this workspace changed: `views/presets.ts` takes it only where it names the workspace)
     if cj_string(data, "workspace") == Some(choose_scope_of(st)) {
       self.carry_stars(st)
+    }
+  } else if name == "progress" {
+    // (its person's progress choice changed: `views/progress.ts` takes it only where it names the workspace)
+    if cj_string(data, "workspace") == Some(choose_scope_of(st)) {
+      self.progress_carry(st)
+    }
+  } else if name == "boardDrafts" {
+    // (its person's drafts of 待派发 changed: `views/board-drafts.ts` likewise)
+    if cj_string(data, "workspace") == Some(choose_scope_of(st)) {
+      self.board_carry(st)
     }
   } else if name == "presetProjects" {
     // (its person's preset projects of this workspace changed: `views/presets.ts` as `stars`)
