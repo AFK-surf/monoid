@@ -154,6 +154,7 @@ fn runtime_attach_mesh_station(
     serving_link_getter=Some(fn() -> (Int, Int64) { ctrl.live_link_identity() }),
     // (a part of a file read as it comes, a view's stream both ways: over the same link)
     streams=Some(ctrl.streams()),
+    event_stream=Some(ctrl.event_stream()),
   )
   // (how it is reached: the current link's way, read while what shows it is shown, `topics.ts` `#sampleNet`)
   sess.core.set_station_way_reader(target_st, fn() -> Option[(Option[String], Option[String])] { ctrl.way() })

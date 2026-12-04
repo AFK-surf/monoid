@@ -179,6 +179,55 @@ pub fn shell_http_transport(
   }
 }
 
+/// Build a `StationEventStream` over `shell::Shell`'s HTTP streaming API, forwarding response headers on `2xx`.
+pub fn shell_http_event_stream(
+  sh : shell::Shell,
+  base_url : String,
+  auth_header : Option[String] = None,
+) -> StationEventStream {
+  StationEventStream::{
+    open_k: fn(
+      path : String,
+      headers : Array[(String, String)],
+      on_headers : (Array[(String, String)]) -> Unit,
+      on_chunk : (Bytes) -> Unit,
+      k : (effect::Exit[Unit]) -> Unit,
+    ) -> Unit {
+      let url = join_base_url(base_url, path)
+      let req_headers = with_auth_headers(headers, auth_header)
+      let mut open_call_id = 0.to_int64()
+      sh.stream_open_k(
+        "GET",
+        url,
+        req_headers,
+        None,
+        fn(ex : effect::Exit[shell::StreamHead]) -> Unit {
+          match ex {
+            effect::Exit::Interrupted => {
+              if open_call_id > 0.to_int64() {
+                sh.give_up(open_call_id)
+              }
+              k(effect::Exit::Interrupted)
+            }
+            effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
+            effect::Exit::Succeeded(head) => {
+              let status = if station_too_old(head.headers, path) { 426 } else { head.status }
+              if status < 200 || status >= 300 {
+                sh.stream_close(head.id)
+                k(effect::Exit::Failed(effect::EffectError::Custom("events stream status " + status.to_string())))
+                return
+              }
+              on_headers(head.headers)
+              pump_stream_reads_k(sh, head.id, on_chunk, k)
+            }
+          }
+        },
+        called=fn(id : Int64) -> Unit { open_call_id = id },
+      )
+    },
+  }
+}
+
 // ── Production `pion/base/packages/mesh` `StationTransport` ──
 // Strictly aligned with `client/core-ts/src/station/mesh-wire.ts` & `client/core-ts/src/lock.ts`:
 //   - ALPN: `"stillfail/admin/1"`
@@ -1398,6 +1447,30 @@ pub fn MeshStationTransport::transport(self : MeshStationTransport) -> StationTr
               }
             }
             (tr.stream_k)(path, headers, on_chunk, k)
+          }
+        }
+      })
+    },
+  }
+}
+
+/// Expose this `MeshStationTransport`'s `/events` stream with response headers forwarded (`stillfail-resumed`).
+pub fn MeshStationTransport::event_stream(self : MeshStationTransport) -> StationEventStream {
+  StationEventStream::{
+    open_k: fn(
+      path : String,
+      headers : Array[(String, String)],
+      on_headers : (Array[(String, String)]) -> Unit,
+      on_chunk : (Bytes) -> Unit,
+      k : (effect::Exit[Unit]) -> Unit,
+    ) -> Unit {
+      self.connect_k(fn(cex : effect::Exit[mesh::Link]) -> Unit {
+        match cex {
+          effect::Exit::Interrupted => k(effect::Exit::Interrupted)
+          effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
+          effect::Exit::Succeeded(link) => {
+            let es = StationEventStream::from_link(link)
+            (es.open_k)(path, headers, on_headers, on_chunk, k)
           }
         }
       })

@@ -231,9 +231,14 @@ fn ClientCore::topic_shown(self : ClientCore, topic : protocol::Topic) -> Unit {
   }
 }
 
-/// A station's stream opened (`station/sync.ts` `#opened`): what no event of its log keeps current read in the
-/// background.
-fn ClientCore::station_stream_opened(self : ClientCore, st : String) -> Unit {
+/// A station's stream opened (`station/sync.ts` `#opened` / `#goesOn`): what no event of its log keeps current read in
+/// the background. When `resumed` is true (`stillfail-resumed: 1`), skips re-listing threads/sessions.
+fn ClientCore::station_stream_opened(
+  self : ClientCore,
+  st : String,
+  resumed : Bool = false,
+  restored : Bool = false,
+) -> Unit {
   self.downloads_station_back(st)
   self.fill_station_back(st)
   // (a chat's sub-chats searched on it: asked as it is reached, `views.ts` `#chatSubchats`' `link` source)
@@ -265,8 +270,13 @@ fn ClientCore::station_stream_opened(self : ClientCore, st : String) -> Unit {
   self.job_logs_opened(st)
   // (the transcripts shown read up to date: a first read may have failed while it was away, `#catchUpShown`)
   self.transcript_stream_opened(st)
-  // (its threads and sessions listed, then its history brought in the background: `snapshot`, `#historyStart`)
-  self.history_stream_opened(st)
+  // (its threads and sessions listed, then its history brought in the background: `snapshot`, `#historyStart`;
+  // skipped when resumed with `stillfail-resumed: 1`)
+  if resumed {
+    self.history_stream_resumed(st, restored=restored)
+  } else {
+    self.history_stream_opened(st)
+  }
   // (this person's chats' grants of their phone, read whole as the station is reached: `adb.ts` `readGrants`)
   if self.adb_owner_at(st).is_some() {
     // (the person's own lock read of that station alone as it is reached: `readGrants`' `#readPersonal`)

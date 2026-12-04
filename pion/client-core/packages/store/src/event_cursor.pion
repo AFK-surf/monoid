@@ -156,6 +156,11 @@ pub fn EventCursor::busy(self : EventCursor) -> Bool {
   self.reading > 0
 }
 
+/// Whether any list from the latest reading afresh failed and is still owed.
+pub fn EventCursor::has_owed(self : EventCursor) -> Bool {
+  self.owed.length() > 0
+}
+
 /// A list of reading `epoch` could not be read: nothing is written down until a read of it brings it (`paid`), or
 /// another reading reads it all. A failure of an earlier reading, landing late, says nothing of this one.
 pub fn EventCursor::owe(self : EventCursor, list : String, epoch : Int) -> Unit {

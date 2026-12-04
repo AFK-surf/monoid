@@ -3090,6 +3090,20 @@ export class Data {
     const refresh = this.onOldMd === null ? null : (text: string) => this.onOldMd?.(station, of, text);
     return {
       has: (key) => pending.puts.has(key) || (read.has(key) ? read.get(key) !== null : db.hasMd(station, key)),
+      hasMany: (keys) => {
+        const out = new Set<string>();
+        const rest: string[] = [];
+        for (const k of keys) {
+          if (pending.puts.has(k)) out.add(k);
+          else if (read.has(k)) {
+            if (read.get(k) !== null) out.add(k);
+          } else rest.push(k);
+        }
+        if (rest.length > 0) {
+          for (const k of db.hasMdMany(station, rest)) out.add(k);
+        }
+        return out;
+      },
       get: (key) => {
         const put = pending.puts.get(key);
         if (put !== undefined) return put.json;
