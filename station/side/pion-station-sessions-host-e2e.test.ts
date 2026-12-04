@@ -1729,7 +1729,7 @@ rl.on("line", async (line) => {
     // 2) Codex
     await runOne("codex", "codex-ok");
     // 3) DSH (pre-spawn patch.yml + open handshake)
-    await runOne("dsh", "dsh-ok patch=true");
+    const dshRes = await runOne("dsh", "dsh-ok patch=true");
     // 4) Cursor (open handshake + cursor hosting + .cursor/rules/stillfail.mdc)
     await runOne("cursor", "cursor-ok");
     const cursorStationDir = join(cursorProfHome, "cursor", "station");
@@ -1773,6 +1773,36 @@ rl.on("line", async (line) => {
     const agyLogText = readFileSync(agyLog, "utf8");
     const agyStartsAfterHandover = countLegacyAgyStarts(agyLogText);
     assert.equal(agyStartsAfterHandover, agyStartsBeforeHandover, `expected warm agy runner adopted across handover without respawn (${agyStartsBeforeHandover} -> ${agyStartsAfterHandover}):\n${agyLogText}`);
+    // Its second turn spoke to the next station (the agents' door moved to another port): its own post there, and both
+    // turns ended all_done. Held of the station host (pion/station-host), which keeps who each runner it starts runs as
+    // beside it (`<id>.who`) and opens a warm process's session again where the door moved; the full Pion station
+    // (pion/station-main) does not yet, so it is told apart by those files.
+    const movesTools = readdirSync(join(data, "run", "runners")).some((n) => n.endsWith(".who"));
+    const lastTurns = (key: string, tid: number) => {
+      const db = new DatabaseSync(join(data, "stillfail.db"), { readOnly: true });
+      try {
+        return {
+          posts: (db.prepare("SELECT text FROM entries WHERE thread = ? AND author_kind = 'agent' ORDER BY rowid").all(tid) as { text: string }[]).map((r) => r.text),
+          declared: (db.prepare("SELECT declared FROM turns WHERE session_key = ? AND ended_at IS NOT NULL ORDER BY started_at").all(key) as { declared: string | null }[]).map((r) => r.declared),
+        };
+      } finally {
+        db.close();
+      }
+    };
+    const agyAfter = lastTurns(agyRes.skey, agyRes.tid);
+    if (movesTools) assert.ok(agyAfter.posts.length >= 2 && agyAfter.posts.at(-1)!.startsWith("agy-ok") && agyAfter.posts.at(-1) !== agyAfter.posts.at(-2), `expected agy's second post on the next station: ${JSON.stringify(agyAfter)}`);
+    if (movesTools) assert.ok(agyAfter.declared.filter((d) => d === "all_done").length >= 2, `expected both agy turns all_done: ${JSON.stringify(agyAfter)}`);
+
+    // 8) DeepSeek Harness, told the station's tools at the port before: its next turn speaks to the next station too.
+    step = "handover_dsh";
+    if (movesTools) {
+    const mr3 = await adminCall(admin2, "POST", `/threads/${dshRes.tid}/messages`, { "content-type": "application/json" }, Buffer.from(JSON.stringify({ text: "hello dsh after handover" })));
+    assert.ok(mr3.status === 200 || mr3.status === 201, mr3.body);
+    await until("dsh turn 2 completed after handover with its post", () => {
+      const now = lastTurns(dshRes.skey, dshRes.tid);
+      return now.posts.length >= 2 && now.declared.filter((d) => d === "all_done").length >= 2 ? now : null;
+    }, 10_000);
+    }
     await admin2.close(0, "done");
     s2.sendCtrl({ op: "stop" });
     await s2.waitExit();

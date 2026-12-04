@@ -53,7 +53,9 @@ between stations), admin profile sign-ins (`profile_logins.pion`: `POST /admin-a
 once, over `agent_io.pion`'s lines whether a runner or a child carries them); every other runtime's process is the
 turn's. At a handover it leaves those runners running and takes up those it finds (`warm.pion` `left_runner`, checked
 to run as the session would now: `runner_identity.pion` `runs_as`, by the 0600 `<id>.who` digest this host writes
-beside a runner it starts, else, for a Node station's, the agent's environment where Linux shows it), and adopts jobs
+beside a runner it starts, else, for a Node station's, the agent's environment and directory as the system says them:
+Linux `/proc`, macOS the kernel's; a DeepSeek Harness process told the station's tools at another port is not taken up,
+hub.ts `toolsAt`), and adopts jobs
 the store lists as running. A process still opening its session, its prompt not written, is ended at a handover, never
 left: no next process could follow its turn. An Antigravity CLI process is handed over in Node's agent snapshot both
 ways (`acp_warm.pion`: its session, the request its turn under way answers, its models, the station's tools it was

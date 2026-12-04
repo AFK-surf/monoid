@@ -30,7 +30,8 @@ fn AcpProcess::answered(self : AcpProcess, ask : AcpAsk) -> Unit {
 // the running process before the prompt, among the models it offers. None where what it offers is not known.
 fn acp_retune(run : AcpRun, p : AcpProcess) -> Option[AcpAsk] {
   if run.runtime != "agy" || p.models is Null { return None }
-  let wanted = agy_model_id(run.asked,run.effort,p.models)
+  // (chosen from the model it opened on, agy.ts `agyVariant(…, defaultModelId)`: no level asked goes back to it)
+  let wanted = agy_model_id(run.asked,run.effort,if p.default_model != "" { agy_models_with(p.models,p.default_model) } else { p.models })
   if wanted == "" { return None }
   let (base, _) = station_drivers::agy_base_model(wanted)
   run.model = base

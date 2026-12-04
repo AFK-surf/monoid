@@ -124,6 +124,7 @@ fn end_left_runner_hard(runners : String, id : String) -> Result[Unit, String] {
     Ok(b) => b.to_string()
     Err(NotFound) => {
       let _ = unlink((runners + "/" + id + ".sock").as_cstr())
+      forget_who(runners, id)
       return Ok(())
     }
     Err(PermissionDenied) => return Err("cannot read runner metadata " + id + ": permission denied")
@@ -165,6 +166,7 @@ fn end_left_runner_hard(runners : String, id : String) -> Result[Unit, String] {
       )?
       let _ = unlink(info_path.as_cstr())
       let _ = unlink((runners + "/" + id + ".sock").as_cstr())
+      forget_who(runners, id)
       return Ok(())
     }
   }
@@ -174,6 +176,7 @@ fn end_left_runner_hard(runners : String, id : String) -> Result[Unit, String] {
   decide_unreachable_runner_cleanup(id, pid, alive, started_at, station_sys::proc_start_time_ms(pid))?
   let _ = unlink(info_path.as_cstr())
   let _ = unlink((runners + "/" + id + ".sock").as_cstr())
+  forget_who(runners, id)
   Ok(())
 }
 

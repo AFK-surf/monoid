@@ -1,4 +1,5 @@
 import "base_codec"
+import "host_shim"
 import "station_jobs"
 import "station_sys"
 import "host_http"
@@ -102,6 +103,11 @@ test "an Antigravity CLI process taken up goes on as its snapshot says: its sess
   }
   p.answered(acp_set_model("conv-1", "gemini-4-neon-high"))
   debug_assert(acp_retune(AcpRun::of(spec, input), p).is_none(), "the one it runs now")
+  // (no level asked any more: back to the model it opened on, agy.ts `agyVariant(…, defaultModelId)`)
+  match acp_retune(AcpRun::of(spec, RunnerInput::{ ..input, effort: "" }), p) {
+    Some(ask) => debug_assert(field(ask.params, "modelId") == "gemini-4-neon-medium", "back: " + base_codec::json_stringify(ask.params))
+    None => panic("not set back")
+  }
   // (handed on again in Node's shape, its turn under way by the request that owns it)
   let again = match base_codec::json_parse(p.snapshot("agy-x")) { Ok(j) => j; Err(e) => panic(e) }
   debug_assert(field(again, "owner") == "steer:2" && field(again, "currentModelId") == "gemini-4-neon-high" && prop(prop(again, "turn"), "busy") is Bool(true) && field(again, "runner") == "agy-x", "snapshot: " + base_codec::json_stringify(again))
@@ -118,14 +124,18 @@ test "who a runner runs as is kept beside it as a digest and checked on any syst
   // (an agent no system shows: only the digest can say who it runs as)
   debug_assert(station_sys::write_file_mode(runners + "/" + id + ".json", "{\"runner\":4242,\"pid\":2147483646}".to_bytes(), 384, false), "runner file")
   let spec = station_drivers::DriverLaunchSpec::{ ..warm_spec(station_drivers::RuntimeKind::Dsh), env: [("DSH_HOME", "/h/a"), ("STILLFAIL_MCP_TOKEN", "t-1")] }
-  write_who(runners, id, 4242, spec)
+  debug_assert(write_who(runners, id, 4242, spec).is_ok(), "kept")
   debug_assert(runs_as(runners, id, spec), "the same")
+  // (DeepSeek Harness told the station's tools at another port: not taken up, as hub.ts `toolsAt` ends it)
+  debug_assert(!runs_as(runners, id, station_drivers::DriverLaunchSpec::{ ..spec, env: [("DSH_HOME", "/h/a"), ("STILLFAIL_MCP_TOKEN", "t-1"), ("STILLFAIL_PEER_HTTP", "http://127.0.0.1:2/peer")] }), "its tools elsewhere")
   debug_assert(!runs_as(runners, id, station_drivers::DriverLaunchSpec::{ ..spec, env: [("DSH_HOME", "/h/b"), ("STILLFAIL_MCP_TOKEN", "t-1")] }), "another account")
   debug_assert(!runs_as(runners, id, station_drivers::DriverLaunchSpec::{ ..spec, cwd: "/elsewhere" }), "another directory")
   let who = match station_sys::read_file_strict(runners + "/" + id + ".who") { Ok(b) => b.to_string(); Err(_) => "" }
   debug_assert(!who.contains("/h/a") && !who.contains("t-1"), "no value kept: " + who)
-  write_who(runners, id, 4343, spec)
+  debug_assert(write_who(runners, id, 4343, spec).is_ok(), "kept again")
   debug_assert(!runs_as(runners, id, spec), "a digest of another runner is not this one's")
+  forget_who(runners, id)
+  debug_assert(station_sys::lstat_raw(runners + "/" + id + ".who").is_none(), "let go")
   let _ = (station_jobs::sys_fs().remove_dir_all)(runners)
 }
 
@@ -135,4 +145,13 @@ test "a turn under way is followed on the profile its process was started on" {
   row.set("key", base_codec::json_str("chat:a"))
   let on = row_on(row, "pa")
   debug_assert(field(base_codec::json_obj([("p", on["profile"])]), "p") == "pa" && on["key"] is Str("chat:a") && row["profile"] is Str("pnext"), "its own, the row as it was")
+}
+
+test "what the system says of a process of this user's: its environment and its directory" {
+  let me = host_shim::pid()
+  let env = proc_said(me, 0).unwrap_or("")
+  debug_assert(env.split("\u{0}").length() > 1, "an environment")
+  let cwd = proc_said(me, 1).unwrap_or("")
+  debug_assert(cwd.starts_with("/"), "a directory: " + cwd)
+  debug_assert(proc_said(1 << 30, 0).is_none(), "none of a process not there")
 }

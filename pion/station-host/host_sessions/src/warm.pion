@@ -472,7 +472,7 @@ fn warm_start(w : World, s : Scope, owner : TurnOwner, row : Map[String,base_cod
         }
       }
       SpawnFresh => spawned(w,runners,id,move argv,move options,stop,leave,box,first,told,fn(link : RunnerSocket) -> Result[WarmAgent,String] {
-        write_who(runners,id,link.pid,spec)
+        match write_who(runners,id,link.pid,spec) { Err(e) => io_eprintln(w,e); Ok(_) => () }
         warm_agent(w,spec,id,link,first,stop,leave,false,"",[],true)
       })
     }
