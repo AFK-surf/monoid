@@ -38,7 +38,15 @@ export const ALPN = utf8("stillfail/admin/1");
 /// each line of a link's control stream says after its credential (`protocol`: 2, the hello a station has always been
 /// sent); its peers looked up on the LAN and in the DHT (under still.fail's names: client/shell, station/native/mesh);
 /// the key what stations said of their addresses is kept under on the device.
-export const STATION_MESH = { alpn: ALPN, says: { protocol: 2 }, lookup: true, addressesKey: "station-addresses" } satisfies Partial<MeshEnv>;
+/// `relayHandOn`: what still.fail's relays check a token handed on by its owner's key to an endpoint of the owner's own
+/// against (zzj3720/iroh `iroh_relay::delegate`).
+export const STATION_MESH = {
+  alpn: ALPN,
+  says: { protocol: 2 },
+  lookup: true,
+  addressesKey: "station-addresses",
+  relayHandOn: (endpoint: string, token: string) => utf8(`stillfail-relay-delegate/1:${endpoint}:${token}`),
+} satisfies Partial<MeshEnv>;
 
 /// How often a read gone slow looks again for another way to be asked on, while there is none.
 const HEDGE_RECHECK_MS = 250;

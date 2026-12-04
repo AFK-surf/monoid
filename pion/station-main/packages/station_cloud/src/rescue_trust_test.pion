@@ -197,3 +197,22 @@ test "rescue binding v2 signs/verifies directAddrs with expiry and survives peer
     None => panic("missing reloaded v2 entry")
   }
 }
+
+test "the relay token handed on to the rescue is the same bytes Node and iroh hand on" {
+  // (station/test/rescue-trust.test.ts and station/native/mesh/src/keep.rs hold this vector)
+  let k = match StationKey::from_seed(rescue_test_seed(0x44)) {
+    Ok(v) => v
+    Err(e) => panic(e)
+  }
+  let rescue_id = "c6822637c7d310ec57627be00ba259d253749f4aaf644470cffbe53a35f73242"
+  match rescue_relay_token(k, rescue_id, "h.p.s") {
+    Ok(handed) =>
+    if handed != "h.p.s~NaCUPVxwq2YelzcYh2oeS0hC56hmXw5Ej9e4__fA7bl_-XSEwqWzx-Jv4rah_waAgQ0ruNGVO1aOn9CrHg0PAw" {
+      panic("handed on as " + handed)
+    }
+    Err(e) => panic(e)
+  }
+  if rescue_relay_token(k, rescue_id, "") is Ok(_) || rescue_relay_token(k, "not-an-id", "h.p.s") is Ok(_) {
+    panic("no token, or not a rescue id: nothing handed on")
+  }
+}

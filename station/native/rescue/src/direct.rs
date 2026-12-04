@@ -413,6 +413,7 @@ mod tests {
                 secret_key: srv_key.clone(),
                 bind_addr: Some("127.0.0.1:0".parse().unwrap()),
                 disable_relays: true,
+                relay_token: None,
             },
             &trust,
         )
@@ -525,6 +526,7 @@ mod tests {
                 secret_key: rogue_key,
                 bind_addr: Some("127.0.0.1:0".parse().unwrap()),
                 disable_relays: true,
+                relay_token: None,
             },
             &trust,
         )

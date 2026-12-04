@@ -112,6 +112,8 @@ pub fn bind(options: JsValue) -> Promise {
         let relay_token = options.relay_token.filter(|t| !t.is_empty());
         let relay_map = iroh::RelayMap::from_iter(relays.iter().map(|relay| relay_config(relay, &entries, relay_token.as_deref())));
         let mesh = Arc::new(mesh::Scopes::default());
+        // (its mesh scopes' endpoints carry its relay token too, handed on to their own keys)
+        mesh.set_relay_token(&SecretKey::from_bytes(&bytes), relay_token.clone()).await;
         let transport_config = transport(options.congestion.as_deref().unwrap_or("bbr"))?;
         let mut builder = IrohEndpoint::builder(Minimal)
             .add_custom_transport(mesh.hub.clone())
@@ -295,6 +297,7 @@ impl Endpoint {
     pub fn insert_relay(&self, url: String, token: Option<String>) -> Promise {
         let endpoint = self.inner.clone();
         let entries = self.entries.clone();
+        let mesh = self.mesh.clone();
         if let Some(token) = token.filter(|t| !t.is_empty()) {
             *self.relay_token.borrow_mut() = Some(token);
         }
@@ -304,6 +307,8 @@ impl Endpoint {
             let entries = entries.lock().await;
             let config = relay_config(&relay, &entries, token.as_deref());
             endpoint.insert_relay(relay, Arc::new(config)).await;
+            drop(entries);
+            mesh.set_relay_token(endpoint.secret_key(), token).await;
             Ok(JsValue::UNDEFINED)
         })
     }

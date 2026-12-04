@@ -42,8 +42,8 @@ fn runtime_mesh_admitted(sess : RuntimeSession, target_ws : String, target_st : 
   }
 }
 
-/// The relay token a credential for `dev_id` brought, given every station's mesh of that device key
-/// (`client/core-ts/src/station/mesh-wire.ts` `credentialsFor`).
+/// The relay token a credential for `dev_id` brought, given every station's mesh of that device key and the pairing
+/// endpoint's (`client/core-ts/src/station/mesh-wire.ts` `credentialsFor`).
 fn give_relay_token(sess : RuntimeSession, dev_id : String, mc : sync::MemberCredential) -> Unit {
   if mc.relay_token.length() == 0 {
     return
@@ -54,6 +54,13 @@ fn give_relay_token(sess : RuntimeSession, dev_id : String, mc : sync::MemberCre
       Some(ctrl) => ctrl.relay_token(dev_id, mc.relay_token, mc.relay_token_expires_at)
       None => ()
     }
+  }
+  // (the pairing endpoint is of the same device key: a new device's first credential reaches it too, kept for it
+  // where it is being made: `pair_mesh.pion`)
+  sess.pair_mesh.token = (dev_id, mc.relay_token, mc.relay_token_expires_at)
+  match sess.pair_mesh.mesh {
+    Some(m) => m.relay_token(dev_id, mc.relay_token, mc.relay_token_expires_at)
+    None => ()
   }
 }
 

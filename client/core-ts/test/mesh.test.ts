@@ -12,6 +12,7 @@ import { Deferred, Effect, Fiber, Queue } from "effect";
 import type { Credential } from "../src/cloud.ts";
 import type { Inner } from "../src/core.ts";
 import { CoreError, HostError } from "../src/error.ts";
+import { ed25519 } from "@noble/curves/ed25519.js";
 import { HEDGE } from "../src/host.ts";
 import { loadAddon, nodeIroh } from "../src/hosts/node-iroh.ts";
 import { holdLanguage, t } from "../src/i18n.ts";
@@ -452,7 +453,9 @@ const noting = (s: Sim, binds: BindOptions[]): Iroh => ({ bind: (o) => (binds.pu
 /// peers looked up, the key the stations' addresses are kept under, the names of its traces, and what its host is
 /// called where no entry said (none runs here: a core made with no host's entry before it).
 sim("a_mesh_to_stations_is_given_what_the_mesh_said_itself", async (s) => {
-  assert.deepEqual({ ...STATION_MESH, alpn: text(STATION_MESH.alpn) }, { alpn: "stillfail/admin/1", says: { protocol: 2 }, lookup: true, addressesKey: "station-addresses" });
+  const { relayHandOn, ...given } = STATION_MESH;
+  assert.deepEqual({ ...given, alpn: text(STATION_MESH.alpn) }, { alpn: "stillfail/admin/1", says: { protocol: 2 }, lookup: true, addressesKey: "station-addresses" });
+  assert.equal(text(relayHandOn("ab", "h.p.s")), "stillfail-relay-delegate/1:ab:h.p.s");
   assert.deepEqual(TRACES, { scope: "stillfail-core", own: "stillfail.", service: { name: "stillfail-native", os: "macos" } });
   const binds: BindOptions[] = [];
   const relay = s.relay("https://a.relay.test/");
@@ -6842,6 +6845,58 @@ sim("a relay token run out while the endpoint is bound anew is not given the new
   await s.time.pass(100);
   assert.deepEqual(bound, [undefined, "t-short"]);
   assert.deepEqual(inserted.filter((i) => i.ep === 2).map((i) => i.what), [], "the run-out token not given again");
+  await s.run(mesh.close());
+});
+
+// A pinned endpoint (a key of its own a relay, `pinnedKey`) carries the device endpoint's relay token handed on to it:
+// the token, `~`, the device key's signature over what still.fail's relays check (`STATION_MESH.relayHandOn`), bound
+// with it and given again as a new token comes.
+sim("a pinned endpoint carries the relay token handed on to its own key", async (s) => {
+  const relay = s.relay("https://p.relay.test/", { device: { ms: 10 }, station: { ms: 10 } });
+  const station = await s.stationBound({ alpns: [Buffer.from(ALPN)], relayUrls: [relay], discovery: false, bindAddr: "127.0.0.1:0" });
+  await s.settle(station.endpoint.online());
+  const base = s.net.iroh({ relayControls: true });
+  const binds: BindOptions[] = [];
+  const inserted: { key: Uint8Array; url: string; token: string | undefined }[] = [];
+  s.iroh = {
+    bind: (o) => {
+      binds.push(o);
+      return Effect.map(base.bind(o), (ep) => {
+        const ir = ep.insertRelay!.bind(ep);
+        ep.insertRelay = (url, token) => {
+          inserted.push({ key: o.secretKey, url, token });
+          return ir(url, token);
+        };
+        return ep;
+      });
+    },
+  };
+  // (kept from a start before: on every endpoint from its first bind)
+  const far = s.time.now() / 1000 + 30 * 86400;
+  await s.run(s.host.storageSet(RELAY_TOKEN_KEY, toJsonBytes({ token: "h.p.s", expiresAt: far })));
+  const mesh = await s.run(Mesh.make({ ...env(s), relayOnly: true }, [relay]));
+  const handedOn = (key: Uint8Array, carried: string | undefined, token: string) => {
+    const [said, signature] = (carried ?? "").split("~");
+    assert.equal(said, token, carried);
+    const message = new TextEncoder().encode(`stillfail-relay-delegate/1:${hex(ed25519.getPublicKey(key))}:${token}`);
+    assert.ok(ed25519.verify(Buffer.from(signature!, "base64url"), message, ed25519.getPublicKey(binds[0]!.secretKey)), "signed by the device key");
+  };
+  const link = await s.run(mesh.link(station.id(), grants("ok", { n: 0 }), [], [DIRECT]));
+  await s.run(link.admitted());
+  // (the main endpoint, on the relay too, carries the token as it is)
+  const main = (o: { secretKey: Uint8Array }) => hex(o.secretKey) === hex(binds[0]!.secretKey);
+  assert.ok(binds.filter(main).every((o) => o.relayToken === "h.p.s"));
+  const pinned = binds.filter((o) => !main(o) && o.relayUrls.length === 1 && o.relayUrls[0] === relay);
+  assert.ok(pinned.length > 0, JSON.stringify(binds.map((o) => [o.relayUrls, o.relayOnly])));
+  for (const o of pinned) handedOn(o.secretKey, o.relayToken, "h.p.s");
+  mesh.relayToken(mesh.deviceId(), "h.p.t", far);
+  await s.time.pass(10);
+  const again = inserted.filter((i) => !main({ secretKey: i.key }));
+  assert.ok(again.length > 0, JSON.stringify(inserted.map((i) => [i.url, i.token])));
+  for (const i of again) {
+    assert.equal(i.url, relay);
+    handedOn(i.key, i.token, "h.p.t");
+  }
   await s.run(mesh.close());
 });
 

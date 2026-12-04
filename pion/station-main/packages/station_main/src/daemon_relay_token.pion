@@ -44,12 +44,16 @@ pub fn relay_token_file_text(token : String, expires_at : Int64) -> String {
   )
 }
 
-/// A token the cloud gave: kept and written when it is new, and given every relay the endpoint is on.
+/// A token the cloud gave: handed on to the rescue, kept and written when it is new, and given every relay the endpoint
+/// is on.
 fn DaemonLoop::take_relay_token(self : DaemonLoop, token : String, expires_at : Int64) -> Unit {
   if token == self.relay_token {
+    // (handed on to this machine's rescue as each comes, the same again too: daemon_rescue.pion)
+    self.hand_rescue_relay_token(true)
     return
   }
   self.relay_token = token
+  self.hand_rescue_relay_token(true)
   let path = relay_token_path(self.sep, self.data)
   let _ = station_sys::mkdir_p(nodepath::dirname(self.sep, path))
   if !station_sys::write_file_atomic(path, relay_token_file_text(token, expires_at).to_bytes(), mode=384) {
@@ -83,4 +87,19 @@ fn DaemonLoop::give_relay_token(self : DaemonLoop) -> Unit {
       }
     }
   }
+}
+
+/// The relay token handed on to this machine's rescue (`daemon_rescue.pion` `rescue_hand_relay_token`): `always` as a
+/// token comes, else only where the rescue's id is not the one handed to (looked at from the start on, every
+/// `RESCUE_ID_LOOK_MS`: the one kept from before handed at the first look).
+fn DaemonLoop::hand_rescue_relay_token(self : DaemonLoop, always : Bool) -> Unit {
+  // (a write that failed leaves it handed nothing known: the next look hands it again)
+  self.rescue_handed_to = rescue_hand_relay_token(
+    self.data,
+    self.sep,
+    self.station_key,
+    self.relay_token,
+    self.rescue_handed_to,
+    always,
+  ).handed_to(self.rescue_handed_to)
 }

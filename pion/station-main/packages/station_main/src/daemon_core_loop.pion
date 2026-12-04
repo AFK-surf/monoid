@@ -101,6 +101,9 @@ struct DaemonLoop {
   mut relay_token : String
   /// The relay token the endpoint was last bound with (`relay_token_owed`).
   mut relay_token_bound : String
+  /// The rescue's id the relay token was last handed on to, and when its id is looked at next (`hand_rescue_relay_token`).
+  mut rescue_handed_to : String
+  mut rescue_look_due_ms : Int64
   mut next_ask_id : Int64
   rescue_dials : RescueDialManager
   v2_bytes_uploads : Map[Int64, ActiveV2BytesUpload]
@@ -657,6 +660,11 @@ fn DaemonLoop::run_main_loop(
     (hooks.on_loop_step)(ctx, now, wall)
     if self.rescue_trust_due_ms > 0L && now >= self.rescue_trust_due_ms {
       self.sync_rescue_trust_now()
+    }
+    // timer: a sample of this machine (whether its rescue said a new id, `<data>/rescue/node_id`)
+    if now >= self.rescue_look_due_ms {
+      self.rescue_look_due_ms = now + RESCUE_ID_LOOK_MS
+      self.hand_rescue_relay_token(false)
     }
 
     self.loop_dispatch_outbound(now)

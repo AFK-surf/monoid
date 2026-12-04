@@ -2,6 +2,7 @@
 // for this endpoint's key, kept on the device so the endpoint bound at the next start carries it from its first connect,
 // and put on every relay the endpoint is on.
 
+import "crypto"
 import "effect"
 import "base_codec"
 import "shell"
@@ -65,4 +66,52 @@ fn Mesh::give_relay_token(self : Mesh, token : String) -> Unit {
       base_codec::json_obj([("id", endpoint), ("url", base_codec::json_str(self.relays[i])), ("token", base_codec::json_str(token))]),
     )
   }
+  // (and each pinned endpoint on a relay, handed it on: the LAN's and the tailnet's are on none)
+  let ways = self.pinned.keys()
+  for i in 0..<ways.length() {
+    let way = ways[i]
+    if way == lan_name || way == tailnet_name {
+      continue
+    }
+    match self.pinned.get(way) {
+      Some(one) =>
+      match one.endpoint {
+        Some(pinned) => self.give_pinned_relay_token(way, pinned, self.relay_token_for(pinned_key(self.pinned_prefix, self.secret, way)))
+        // (one being bound is given it as its bind ends: `ways.pion` `pinned_endpoint_k`)
+        None => ()
+      }
+      None => ()
+    }
+  }
+}
+
+/// The pinned endpoint on relay `way` given the token `handed` on to it, where there is one.
+fn Mesh::give_pinned_relay_token(self : Mesh, way : String, endpoint : base_codec::Json, handed : String) -> Unit {
+  if handed.length() == 0 {
+    return
+  }
+  self.sh.tell(
+    "iroh.insertRelay",
+    base_codec::json_obj([("id", endpoint), ("url", base_codec::json_str(way)), ("token", base_codec::json_str(handed))]),
+  )
+}
+
+/// The relay token an endpoint of the device's own of the key `key` (a pinned one) gives its relays: the endpoint's
+/// handed on to it, `<token>~<signature, base64url>`, the signature the device key's over `relay_hand_on`, `:`, the
+/// key's public half in hex, `:`, the token (`Options.relay_hand_on`); "" where there is none to hand on.
+fn Mesh::relay_token_for(self : Mesh, key : Bytes) -> String {
+  let token = self.relay_token_now()
+  let context = self.options.relay_hand_on
+  if token.length() == 0 || context.length() == 0 {
+    return ""
+  }
+  let public_key = match crypto::Ed25519KeyPair::from_seed(key) {
+    Ok(kp) => kp.public_key()
+    Err(_) => return ""
+  }
+  let (_, signature) = self.sign((context + ":" + hex_bytes(public_key) + ":" + token).to_bytes())
+  if signature.length() != 64 {
+    return ""
+  }
+  token + "~" + base_codec::base64url_encode(signature)
 }

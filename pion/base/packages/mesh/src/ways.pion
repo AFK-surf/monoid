@@ -1169,9 +1169,11 @@ fn Mesh::pinned_endpoint_k(self : Mesh, way : String, k : (effect::Exit[Option[b
   let at_address = way == lan_name || way == tailnet_name
   let key = if at_address { self.sh.random(32) } else { pinned_key(self.pinned_prefix, self.secret, way) }
   let relays : Array[String] = if at_address { [] } else { [way] }
+  // (the relay token handed on to it as it is bound; one come meanwhile given it once it is: `relay_token.pion`)
+  let handed = if at_address { "" } else { self.relay_token_for(key) }
   effect::uninterruptible_k(
     fn(uk : (effect::Exit[Option[base_codec::Json]]) -> Unit) -> Unit {
-      bind_k(self.sh, relays, !at_address, Binding::none(), [], key, fn(bex : effect::Exit[base_codec::Json]) -> Unit {
+      bind_k(self.sh, relays, !at_address, Binding::none(), [], key, relay_token=handed, fn(bex : effect::Exit[base_codec::Json]) -> Unit {
         let ours = !self.closed && match self.pinned.get(way) {
           Some(now) => now.uid == uid
           None => false
@@ -1180,6 +1182,12 @@ fn Mesh::pinned_endpoint_k(self : Mesh, way : String, k : (effect::Exit[Option[b
           effect::Exit::Succeeded(endpoint) =>
           if ours {
             one.endpoint = Some(endpoint)
+            if !at_address {
+              let now = self.relay_token_for(key)
+              if now != handed {
+                self.give_pinned_relay_token(way, endpoint, now)
+              }
+            }
             let _ = one.ready.succeed(Some(endpoint))
             uk(effect::Exit::Succeeded(Some(endpoint)))
           } else {
