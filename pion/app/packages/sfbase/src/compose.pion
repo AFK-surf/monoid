@@ -239,6 +239,7 @@ pub fn writings_reset() -> Unit {
   writing_went.clear()
   writing_unseen.clear()
   writing_seeds.clear()
+  writing_sizes.clear()
   writing_user_seq.clear()
   writing_n.v = 0
   writing_recalled.clear()
@@ -419,8 +420,8 @@ fn writing_adopt(key : String, w : WritingState, v : Option[mbt_compat::MbtJson]
   } else if q_new.length() != w.quotes.untracked().length() || f_new.length() != w.files.untracked().length() {
     w.moves_by_user = false
   }
-  w.quotes.set(q_new)
-  w.files.set(f_new)
+  w.quotes.set(mbt_compat::arr_map(q_new, with_kept_quote_size))
+  w.files.set(mbt_compat::arr_map(f_new, with_kept_size))
   // a picture picked here (a quote's too: a mark's screenshot), up: its message drawn from it as picked, by the name
   // the station keeps it under (sent.mbt)
   let files = mbt_compat::arr_concat(w.files.get(), mbt_compat::arr_filter_map(w.quotes.get(), fn(q) { settings::field(Some(q), "own") }))
@@ -601,22 +602,30 @@ pub fn writing_add(src : Source, w : Writing, station : String, name : String, b
   if picked {
     writing_seeds.set(id, seed)
   }
+  let mut media_dims : Option[(Int, Int)] = Option::None
   if pasted is Option::None {
     match pixels::image_size(bytes) {
-      Some(_) => {
+      Some((iw, ih)) => {
+        if iw > 0 && ih > 0 {
+          media_dims = Some((iw, ih))
+        }
         let key = "mem:writing/" + id
         ui::add_image(key, bytes)
         writing_picture_put(id, key)
         // its message drawn from it, as picked, sent before it is up (it names its upload: sent.mbt)
         sent_picture_kept("upload\u{1}" + id, key)
       }
-      Option::None =>
-      match host_picture(name, still) {
-        "" if preview_kind(name).0 == Some(KVideo) => writing_unseen.insert(id)
-        "" => ()
-        picture => {
-          writing_picture_put(id, picture)
-          sent_picture_kept("upload\u{1}" + id, picture)
+      Option::None => {
+        if preview_kind(name).0 == Some(KVideo) {
+          media_dims = compose_mp4_size(bytes)
+        }
+        match host_picture(name, still) {
+          "" if preview_kind(name).0 == Some(KVideo) => writing_unseen.insert(id)
+          "" => ()
+          picture => {
+            writing_picture_put(id, picture)
+            sent_picture_kept("upload\u{1}" + id, picture)
+          }
         }
       }
     }
@@ -625,6 +634,10 @@ pub fn writing_add(src : Source, w : Writing, station : String, name : String, b
   writing_stations.set(id, station)
   let blob : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("hostBytes", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None), mbt_compat::MbtJson::Number(bytes.length().to_double(), Option::None)])), ("type", mbt_compat::MbtJson::String(file_type(name)))])
   let one : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::String(id)), ("name", mbt_compat::MbtJson::String(name)), ("size", mbt_compat::MbtJson::Number(bytes.length().to_double(), Option::None)), ("blob", mbt_compat::MbtJson::Object(blob))])
+  match media_dims {
+    Some((mw, mh)) => writing_sizes.set(id, (mw, mh))
+    Option::None => ()
+  }
   match pasted {
     Some(p) => one.set("pasted", p)
     Option::None => ()
@@ -633,6 +646,13 @@ pub fn writing_add(src : Source, w : Writing, station : String, name : String, b
     one.set("quote", mbt_compat::MbtJson::String(quote))
   }
   let shown : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::String(id)), ("name", mbt_compat::MbtJson::String(name)), ("size", mbt_compat::MbtJson::Number(bytes.length().to_double(), Option::None))])
+  match media_dims {
+    Some((mw, mh)) => {
+      shown.set("width", mbt_compat::MbtJson::Number(mw.to_double(), Option::None))
+      shown.set("height", mbt_compat::MbtJson::Number(mh.to_double(), Option::None))
+    }
+    Option::None => ()
+  }
   match pasted {
     Some(p) => shown.set("pasted", p)
     Option::None => ()
@@ -669,16 +689,32 @@ pub fn writing_add_held(src : Source, w : Writing, station : String, f : hostapi
   writing_n.v += 1
   let id = "f" + upload_id(w.key + "\u{1}held\u{1}" + station + "\u{1}" + f.name + "\u{1}\{mbt_compat::double_to_string(f.size)}", writing_n.v)
   writing_seeds.set(id, seed)
+  let mut held_dims : Option[(Int, Int)] = Option::None
   match host_picture(f.name, f.src) {
     "" => ()
     picture => {
       writing_picture_put(id, picture)
       sent_picture_kept("upload\u{1}" + id, picture)
+      match picture_natural_dims(picture, f.name) {
+        Some((mw, mh)) => held_dims = Some((mbt_compat::double_round(mw).to_int(), mbt_compat::double_round(mh).to_int()))
+        Option::None => ui::image_decode_ahead(picture, sf::waiting_tile_side)
+      }
     }
+  }
+  match held_dims {
+    Some((mw, mh)) => writing_sizes.set(id, (mw, mh))
+    Option::None => ()
   }
   writing_stations.set(id, station)
   let one : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::String(id)), ("name", mbt_compat::MbtJson::String(f.name)), ("size", mbt_compat::MbtJson::Number(f.size, Option::None)), ("blob", mbt_compat::MbtJson::Object(({ let __mbt_pairs_699_26 : Array[(String, mbt_compat::MbtJson)] = [("hostFile", mbt_compat::MbtJson::Number(f.held.to_double(), Option::None)), ("size", mbt_compat::MbtJson::Number(f.size, Option::None)), ("type", mbt_compat::MbtJson::String(file_type(f.name)))]; mbt_compat::ordered_map_from_array(__mbt_pairs_699_26) })))])
   let shown : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::String(id)), ("name", mbt_compat::MbtJson::String(f.name)), ("size", mbt_compat::MbtJson::Number(f.size, Option::None))])
+  match held_dims {
+    Some((mw, mh)) => {
+      shown.set("width", mbt_compat::MbtJson::Number(mw.to_double(), Option::None))
+      shown.set("height", mbt_compat::MbtJson::Number(mh.to_double(), Option::None))
+    }
+    Option::None => ()
+  }
   shown_waiting(src, w, station, shown)
   writing_act(src, w, "add", ({ let __mbt_pairs_715_5 : Array[(String, mbt_compat::MbtJson)] = [("station", mbt_compat::MbtJson::String(station)), ("files", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(one)]))]; mbt_compat::ordered_map_from_array(__mbt_pairs_715_5) }), show=fn(w) { w.state.files.set(mbt_compat::arr_concat(w.state.files.get(), [mbt_compat::MbtJson::Object(shown)])) }, moves=true)
 }
@@ -816,6 +852,7 @@ pub fn writing_remove(src : Source, w : Writing, id : String) -> Unit {
   writing_went.remove(id)
   writing_unseen.remove(id)
   writing_seeds.remove(id)
+  writing_sizes.remove(id)
   writing_act(src, w, "remove", ({ let __mbt_pairs_860_33 : Array[(String, mbt_compat::MbtJson)] = [("id", mbt_compat::MbtJson::String(id))]; mbt_compat::ordered_map_from_array(__mbt_pairs_860_33) }), moves=true, show=fn(w) {
     w.state.files.set(mbt_compat::arr_filter(w.state.files.get(), fn(f) { settings::text(Some(f), "id") != id }))
   })
@@ -1221,6 +1258,7 @@ pub fn writing_committed(w : Writing) -> Unit {
     writing_went.remove(id)
     writing_stations.remove(id)
     writing_seeds.remove(id)
+    writing_sizes.remove(id)
     writing_unseen.remove(id)
     writing_picture_drop(id)
     match picture {
@@ -1350,6 +1388,10 @@ pub fn file_type(name : String) -> String {
     "video/quicktime"
   } else if ends(".webm") {
     "video/webm"
+  } else if ends(".mkv") {
+    "video/x-matroska"
+  } else if ends(".avi") {
+    "video/x-msvideo"
   } else if ends(".ogv") {
     "video/ogg"
   } else if ends(".3gp") {
@@ -1363,6 +1405,239 @@ pub fn file_type(name : String) -> String {
   } else {
     ""
   }
+}
+
+///|
+/// Preserve locally measured dimensions (e.g. AVIF on Hermes or before core's async header probe
+/// finishes) when adopting a core `composer` snapshot whose file entry lacks `width`/`height`.
+fn with_kept_size(f : mbt_compat::MbtJson) -> mbt_compat::MbtJson {
+  let id = settings::text(Some(f), "id")
+  guard id != "" else { return f }
+  let dims = match mbt_compat::ordered_map_get_mapkey(writing_sizes, id) {
+    Some((mw, mh)) if mw > 0 && mh > 0 => Some((mw.to_double(), mh.to_double()))
+    _ => match mbt_compat::ordered_map_get_mapkey(writing_pictures, id) {
+      Some(pic) => picture_natural_dims(pic, settings::text(Some(f), "name"))
+      Option::None => Option::None
+    }
+  }
+  guard dims is Some((mw, mh)) else { return f }
+  match f {
+    .Object(m) => {
+      let has_top = settings::number(Some(f), "width") > 0.0 && settings::number(Some(f), "height") > 0.0
+      let done = settings::field(Some(f), "done")
+      let done_needs = match done {
+        Some(.Object(_)) => !(settings::number(done, "width") > 0.0 && settings::number(done, "height") > 0.0)
+        _ => false
+      }
+      if has_top && !done_needs {
+        return f
+      }
+      let next = m.copy()
+      if !has_top {
+        next.set("width", mbt_compat::MbtJson::Number(mw, Option::None))
+        next.set("height", mbt_compat::MbtJson::Number(mh, Option::None))
+      }
+      if done_needs {
+        match done {
+          Some(.Object(dm)) => {
+            let dn = dm.copy()
+            dn.set("width", mbt_compat::MbtJson::Number(mw, Option::None))
+            dn.set("height", mbt_compat::MbtJson::Number(mh, Option::None))
+            next.set("done", mbt_compat::MbtJson::Object(dn))
+          }
+          _ => ()
+        }
+      }
+      mbt_compat::MbtJson::Object(next)
+    }
+    _ => f
+  }
+}
+
+fn with_kept_quote_size(q : mbt_compat::MbtJson) -> mbt_compat::MbtJson {
+  match q {
+    .Object(m) => match mbt_compat::ordered_map_get_mapkey(m, "own") {
+      Some(own) => {
+        let kept = with_kept_size(own)
+        let next = m.copy()
+        next.set("own", kept)
+        mbt_compat::MbtJson::Object(next)
+      }
+      Option::None => q
+    }
+    _ => q
+  }
+}
+
+fn mp4_u8(b : Bytes, i : Int) -> Int {
+  b[i].to_int() & 0xff
+}
+
+fn mp4_be16(b : Bytes, i : Int) -> Int {
+  (mp4_u8(b, i) << 8) | mp4_u8(b, i + 1)
+}
+
+fn mp4_be32(b : Bytes, i : Int) -> Int64 {
+  (mp4_u8(b, i).to_int64() << 24) |
+  (mp4_u8(b, i + 1).to_int64() << 16) |
+  (mp4_u8(b, i + 2).to_int64() << 8) |
+  mp4_u8(b, i + 3).to_int64()
+}
+
+fn mp4_be32_signed(b : Bytes, i : Int) -> Int64 {
+  let u = mp4_be32(b, i)
+  if u >= 2147483648L { u - 4294967296L } else { u }
+}
+
+fn mp4_abs64(v : Int64) -> Int64 {
+  if v < 0L { -v } else { v }
+}
+
+fn mp4_tag(a : Int, b : Int, c : Int, d : Int) -> Int64 {
+  (a.to_int64() << 24) | (b.to_int64() << 16) | (c.to_int64() << 8) | d.to_int64()
+}
+
+///|
+/// Return (kind, body_start, box_end) for the ISO-BMFF box at `at` within `[0, end)`.
+fn mp4_box_at(b : Bytes, at : Int, end : Int) -> Option[(Int64, Int, Int)] {
+  if at < 0 || at + 8 > end || end > b.length() {
+    return Option::None
+  }
+  let mut size = mp4_be32(b, at)
+  let kind = mp4_be32(b, at + 4)
+  let mut start = at + 8
+  if size == 1L {
+    if at + 16 > end {
+      return Option::None
+    }
+    let hi = mp4_be32(b, at + 8)
+    let lo = mp4_be32(b, at + 12)
+    if hi < 0L || hi > 0L {
+      return Option::None
+    }
+    size = lo
+    start = at + 16
+  } else if size == 0L {
+    size = (end - at).to_int64()
+  }
+  let hdr = (start - at).to_int64()
+  let rem = (end - at).to_int64()
+  if size < hdr || size > rem {
+    return Option::None
+  }
+  Some((kind, start, at + size.to_int()))
+}
+
+fn mp4_child(b : Bytes, start : Int, end : Int, target : Int64) -> Option[(Int, Int)] {
+  let mut at = start
+  for _step in 0..<256 {
+    if at >= end {
+      return Option::None
+    }
+    match mp4_box_at(b, at, end) {
+      Some((kind, body, box_end)) => {
+        if kind == target {
+          return Some((body, box_end))
+        }
+        at = box_end
+      }
+      Option::None => return Option::None
+    }
+  }
+  Option::None
+}
+
+///|
+/// Parse an MP4/QuickTime video's shown dimensions from in-memory bytes so optimistic composer items carry the real
+/// aspect ratio immediately before core adopts the upload.
+pub fn compose_mp4_size(b : Bytes) -> Option[(Int, Int)] {
+  let len = b.length()
+  if len < 16 || mp4_be32(b, 4) != mp4_tag(102, 116, 121, 112) {
+    return Option::None
+  }
+  let (moov_start, moov_end) = match mp4_child(b, 0, len, mp4_tag(109, 111, 111, 118)) {
+    Some(p) => p
+    Option::None => return Option::None
+  }
+  let tag_trak = mp4_tag(116, 114, 97, 107)
+  let tag_tkhd = mp4_tag(116, 107, 104, 100)
+  let tag_mdia = mp4_tag(109, 100, 105, 97)
+  let tag_hdlr = mp4_tag(104, 100, 108, 114)
+  let tag_minf = mp4_tag(109, 105, 110, 102)
+  let tag_stbl = mp4_tag(115, 116, 98, 108)
+  let tag_stsd = mp4_tag(115, 116, 115, 100)
+  let tag_vide = mp4_tag(118, 105, 100, 101)
+  let mut at = moov_start
+  for _step in 0..<256 {
+    if at >= moov_end {
+      return Option::None
+    }
+    let (kind, trak_start, trak_end) = match mp4_box_at(b, at, moov_end) {
+      Some(p) => p
+      Option::None => return Option::None
+    }
+    if kind == tag_trak {
+      let mdia = mp4_child(b, trak_start, trak_end, tag_mdia)
+      let handler = match mdia {
+        Some((ms, me)) => match mp4_child(b, ms, me, tag_hdlr) {
+          Some((hs, he)) if hs + 12 <= he => Some(mp4_be32(b, hs + 8))
+          _ => Option::None
+        }
+        Option::None => Option::None
+      }
+      let is_video = match handler {
+        Option::None => true
+        Some(k) => k == tag_vide
+      }
+      if is_video {
+        let mut w = 0L
+        let mut h = 0L
+        let mut turned = false
+        match mp4_child(b, trak_start, trak_end, tag_tkhd) {
+          Some((ts, te)) if ts < te => {
+            let m = ts + (if mp4_u8(b, ts) == 1 { 52 } else { 40 })
+            if m + 44 <= te {
+              let a = mp4_be32_signed(b, m)
+              let bm = mp4_be32_signed(b, m + 4)
+              let c = mp4_be32_signed(b, m + 12)
+              let d = mp4_be32_signed(b, m + 16)
+              w = (mp4_be32(b, m + 36) + 32768L) >> 16
+              h = (mp4_be32(b, m + 40) + 32768L) >> 16
+              turned = mp4_abs64(bm) + mp4_abs64(c) > mp4_abs64(a) + mp4_abs64(d)
+            }
+          }
+          _ => ()
+        }
+        if (w <= 0L || h <= 0L) && handler == Some(tag_vide) {
+          match mdia {
+            Some((ms, me)) => match mp4_child(b, ms, me, tag_minf) {
+              Some((ins, ine)) => match mp4_child(b, ins, ine, tag_stbl) {
+                Some((ss, se)) => match mp4_child(b, ss, se, tag_stsd) {
+                  Some((ds, de)) if ds + 8 < de => match mp4_box_at(b, ds + 8, de) {
+                    Some((_, es, ee)) if es + 28 <= ee => {
+                      w = mp4_be16(b, es + 24).to_int64()
+                      h = mp4_be16(b, es + 26).to_int64()
+                    }
+                    _ => ()
+                  }
+                  _ => ()
+                }
+                Option::None => ()
+              }
+              Option::None => ()
+            }
+            Option::None => ()
+          }
+        }
+        let (sw, sh) = if turned { (h, w) } else { (w, h) }
+        if sw > 0L && sh > 0L && sw <= 2147483647L && sh <= 2147483647L {
+          return Some((sw.to_int(), sh.to_int()))
+        }
+      }
+    }
+    at = trak_end
+  }
+  Option::None
 }
 
 ///|

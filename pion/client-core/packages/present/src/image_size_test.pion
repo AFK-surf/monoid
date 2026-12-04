@@ -110,3 +110,41 @@ test "image size: nothing else says one, nor a size of nothing" {
 fn is_ascii_bytes(s : String) -> Bytes {
   s.to_bytes()
 }
+
+fn is_box(kind : String, body : Array[Int]) -> Array[Int] {
+  is_cat([is_be32(8 + body.length()), is_ascii(kind), body])
+}
+
+fn is_tkhd(w : Int, h : Int, a : Int, bm : Int, c : Int, d : Int) -> Array[Int] {
+  let body : Array[Int] = []
+  for _ in 0..<84 { body.push(0) }
+  let put32 = fn(off : Int, v : Int) -> Unit {
+    body[off] = (v >> 24) & 255
+    body[off + 1] = (v >> 16) & 255
+    body[off + 2] = (v >> 8) & 255
+    body[off + 3] = v & 255
+  }
+  put32(40, a)
+  put32(44, bm)
+  put32(52, c)
+  put32(56, d)
+  put32(72, 0x40000000)
+  put32(76, w << 16)
+  put32(80, h << 16)
+  is_box("tkhd", body)
+}
+
+fn is_hdlr(kind : String) -> Array[Int] {
+  let body : Array[Int] = [0, 0, 0, 0, 0, 0, 0, 0]
+  for x in is_ascii(kind) { body.push(x) }
+  is_box("hdlr", body)
+}
+
+test "image size: an MP4 film's video track size says it, turned by its matrix and skipping subtitles" {
+  let ftyp = is_box("ftyp", is_ascii("isom"))
+  let sub = is_box("trak", is_cat([is_tkhd(300, 50, 0x10000, 0, 0, 0x10000), is_box("mdia", is_hdlr("sbtl"))]))
+  let vid = is_box("trak", is_cat([is_tkhd(1652, 720, 0, 0x10000, -0x10000, 0), is_box("mdia", is_hdlr("vide"))]))
+  let moov = is_box("moov", is_cat([sub, vid]))
+  let mp4 = is_bytes(is_cat([ftyp, is_box("mdat", [0, 0, 0, 0]), moov]))
+  is_must(image_shown_size(mp4) == Some((720, 1652)), "rotated portrait mp4 skipping subtitle track")
+}

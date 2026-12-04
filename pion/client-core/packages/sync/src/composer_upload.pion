@@ -471,6 +471,10 @@ fn ClientCore::composer_upload(self : ClientCore, st : String, id : String, name
               return
             }
             // (up: the file let go of on its host, nothing more read of it, `#upload`'s `ensuring`)
+            let file = match self.composers.size_of(id) {
+              Some((w, h)) => j_set_field(j_set_field(file, "width", base_codec::json_int(w)), "height", base_codec::json_int(h))
+              None => file
+            }
             upload.source = None
             upload.done = Some(file)
             self.composer_uploads.sources.remove(id)

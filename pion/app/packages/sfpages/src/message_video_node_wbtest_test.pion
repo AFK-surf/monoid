@@ -170,3 +170,78 @@ test "a message's video sent from here: its still decoded again for its box as i
   // (asked again for its box as it is now, 360 across for the unknown box's 240: larger)
   { let __mbt_aa_32 = most() > before; let __mbt_aa_33 : String = "\{before} \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = t.image_loads(); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_1.1).to_string())]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_32) { panic("assertion failed at message_video_node_wbtest.mbt:177: " + __mbt_aa_33) } }
 }
+
+///|
+test "held portrait video sent before core header probe completes keeps steady box size across LocalSent, outbox takeover, core probe, and delivery" {
+  sfbase::sent_reset()
+  let upload_id = "held-v1"
+  let still_key = "held/portrait-still.jpg"
+  let src : sfbase::Source = { let b = files_src(); sfbase::Source::{ ..b, poster: fn(_, _, _) { still_key } } }
+  let list : signals::Signal[Array[sfbase::Attachment]] = signals::signal([])
+  let t = ui::Tester::new(fn(c) {
+    sf::begin(c) |> ignore
+    c.with_theme(sf::ui_theme(), fn() { ui::old_views_here(c) })
+  }, tree=fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    let col = root.box(fn(v) { v.width(.Is(Some(390.0))) |> ignore })
+    let popup = root.box(fn(v) { v.over(.Is(true)) |> ignore })
+    let tips = sf::TipLayer::new(fn() { Some(popup) })
+    message_files_node(col, src, tips, files_place(), fn() { list.get() }, fn() { false }, fn() { Option::None }, fn() { "" })
+  }, w=430.0, h=400.0, images=[(still_key, 223, 512)])
+  sfbase::sent_picture_kept("upload\u{1}" + upload_id, still_key)
+  // Composer tile / gallery strip decodes the host still thumbnail before the user taps Send.
+  ui::image_decode_ahead(still_key, sf::waiting_tile_side)
+  t.run_for(ui::move_most_ms)
+  let mk = fn(path : String, upload : String, w : Double, h : Double) -> sfbase::Attachment {
+    let m : mbt_compat::OrderedMap[String, mbt_compat::MbtJson] = mbt_compat::ordered_map_from_array([
+      ("name", mbt_compat::MbtJson::String("Record.mp4")),
+      ("path", mbt_compat::MbtJson::String(path)),
+      ("size", mbt_compat::MbtJson::Number(17825792.0, Option::None)),
+    ])
+    if upload != "" {
+      m.set("upload", mbt_compat::MbtJson::String(upload))
+    }
+    if w > 0.0 && h > 0.0 {
+      m.set("width", mbt_compat::MbtJson::Number(w, Option::None))
+      m.set("height", mbt_compat::MbtJson::Number(h, Option::None))
+    }
+    sfbase::attachment_of(mbt_compat::MbtJson::Object(m))
+  }
+  let play_label = sf::t("web-main.file.play", args=[("name", "Record.mp4")])
+  let check_box = fn(stage : String) {
+    // Frame 0 (immediate tap-send / transition): video container must already lay out at 131x300, never 240x160.
+    let (_, _, bw0, bh0) = mbt_compat::opt_unwrap(t.query(.Button, label=play_label)).rect
+    if (bw0 - 131.0).abs() > 0.5 || (bh0 - 300.0).abs() > 0.5 {
+      panic("\{stage} (frame 0): expected button box 131x300, got \{bw0}x\{bh0}")
+    }
+    t.run_for(ui::move_most_ms)
+    let (_, _, bw, bh) = mbt_compat::opt_unwrap(t.query(.Button, label=play_label)).rect
+    if (bw - 131.0).abs() > 0.5 || (bh - 300.0).abs() > 0.5 {
+      panic("\{stage} (settled): expected button box 131x300, got \{bw}x\{bh}")
+    }
+    let pic = t.drawn_images()
+    if pic.length() != 1 {
+      panic("\{stage}: expected 1 drawn image, got \{pic.length()}")
+    }
+    if (pic[0][2] - 131.0).abs() > 0.5 || (pic[0][3] - 300.0).abs() > 0.5 {
+      panic("\{stage}: expected drawn image 131x300, got \{pic[0][2]}x\{pic[0][3]}")
+    }
+  }
+  // 1. Tap send (LocalSent) while core header probe is held (no container width/height yet).
+  list.set([mk("upload:" + upload_id, upload_id, 0.0, 0.0)])
+  t.draw()
+  check_box("local_sent")
+  // 2. Core outbox takes over while header probe is still held.
+  list.set([mk("upload:" + upload_id, upload_id, 0.0, 0.0)])
+  t.draw()
+  check_box("core_outbox_pending_probe")
+  // 3. Core header probe finishes and publishes 720x1652.
+  list.set([mk("upload:" + upload_id, upload_id, 720.0, 1652.0)])
+  t.draw()
+  check_box("core_outbox_measured")
+  // 4. Upload finishes and station delivers the persisted message.
+  list.set([mk("/w/uploads/Record.mp4", "", 720.0, 1652.0)])
+  t.draw()
+  check_box("delivered_message")
+  sfbase::sent_reset()
+}
