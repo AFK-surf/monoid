@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [823e56aed](https://github.com/AFK-surf/monoid/commit/823e56aed04b056319871efba6d5f292dac9ca2b) fix(pion-ui,win): bump invar to 88db86685d and emb | 0 | 0 | 0 | 32.1 |  | 30.91 | 59.37 | 125.21 | 121.08 |
 | [0b5a5486c](https://github.com/AFK-surf/monoid/commit/0b5a5486c5c5e84ca987042bb16ca8f97dc8494e) fix(pion/app): allow weak Apple fallback mb_core_p | 0 | 0 | 0 | 32.1 |  | 30.91 | 59.37 | 124.9 | 130.85 |
 | [79e3e89b4](https://github.com/AFK-surf/monoid/commit/79e3e89b417475ddf271a44bab4735afc0ff07da) perf(mbui,pion-app): eliminate Android cold-start  | 0 | 0 | 0 | 32.1 |  | 30.91 | 59.37 | 124.9 | 130.85 |
 | [649da0a2a](https://github.com/AFK-surf/monoid/commit/649da0a2a595aa81b3b15710a56193d397fc540e) feat(client-core): take a first vault's trust on f | 0 | 0 | 0 | 32.1 |  | 30.91 | 59.37 | 124.99 | 133.48 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [17dcd09a6](https://github.com/AFK-surf/monoid/commit/17dcd09a60021807890827a794ef32b0ba28cd20) fix(pion/station-host): fix ways_relays CloudRoste | 0 | 0 | 0 | 31.99 |  | 30.84 | 59.21 | 125.93 | 123.06 |
 | [7e71c6e8e](https://github.com/AFK-surf/monoid/commit/7e71c6e8e05a89299c7822fb1d1ed2112262badd) fix(station): mark failed Codex code-mode calls an | 0 | 0 | 0 | 31.99 |  | 30.79 | 59.07 | 125.78 | 123.06 |
 | [d892f9cd2](https://github.com/AFK-surf/monoid/commit/d892f9cd206f34e3c102aaa36bfd8482bd6baca5) feat(pion/station-host): ways take effect, cloudEn | 0 | 0 | 0 | 31.99 |  | 30.79 | 59.07 | 125.78 | 123.06 |
-| [ce47ea68a](https://github.com/AFK-surf/monoid/commit/ce47ea68a7cc5891d834bf67d3e6f9b93237efda) perf(core): use O(1) UTF-8 byte length in weights( | 0 | 0 | 0 | 31.99 |  | 30.79 | 59.07 | 125.78 | 123.06 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [823e56aed](https://github.com/AFK-surf/monoid/commit/823e56aed04b056319871efba6d5f292dac9ca2b) fix(pion-ui,win): bump invar to 88db86685d and emb | 0.63 | 0.82 | 3.18 | 4.18 | 7.79 | 2.36 | 6.58 | 58.1 |
 | [0b5a5486c](https://github.com/AFK-surf/monoid/commit/0b5a5486c5c5e84ca987042bb16ca8f97dc8494e) fix(pion/app): allow weak Apple fallback mb_core_p | 0.63 | 0.82 | 3.18 | 4.18 | 7.79 | 2.36 | 6.58 | 68.9 |
 | [79e3e89b4](https://github.com/AFK-surf/monoid/commit/79e3e89b417475ddf271a44bab4735afc0ff07da) perf(mbui,pion-app): eliminate Android cold-start  | 0.63 | 0.82 | 3.18 | 4.18 | 7.79 | 2.36 | 6.58 | 58.08 |
 | [649da0a2a](https://github.com/AFK-surf/monoid/commit/649da0a2a595aa81b3b15710a56193d397fc540e) feat(client-core): take a first vault's trust on f | 0.63 | 0.82 | 3.18 | 4.18 | 7.79 | 2.36 | 6.58 | 57.74 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [17dcd09a6](https://github.com/AFK-surf/monoid/commit/17dcd09a60021807890827a794ef32b0ba28cd20) fix(pion/station-host): fix ways_relays CloudRoste | 0.63 | 0.82 | 3.17 | 4.17 | 7.78 | 2.35 | 6.56 | 59.13 |
 | [7e71c6e8e](https://github.com/AFK-surf/monoid/commit/7e71c6e8e05a89299c7822fb1d1ed2112262badd) fix(station): mark failed Codex code-mode calls an | 0.63 | 0.82 | 3.17 | 4.17 | 7.78 | 2.35 | 6.56 | 59.18 |
 | [d892f9cd2](https://github.com/AFK-surf/monoid/commit/d892f9cd206f34e3c102aaa36bfd8482bd6baca5) feat(pion/station-host): ways take effect, cloudEn | 0.63 | 0.82 | 3.17 | 4.17 | 7.78 | 2.35 | 6.56 | 58.72 |
-| [ce47ea68a](https://github.com/AFK-surf/monoid/commit/ce47ea68a7cc5891d834bf67d3e6f9b93237efda) perf(core): use O(1) UTF-8 byte length in weights( | 0.63 | 0.82 | 3.17 | 4.17 | 7.78 | 2.35 | 6.56 | 59.16 |
