@@ -2,6 +2,7 @@
 
 import "base_codec"
 import "effect"
+import "protocol"
 import "sql"
 import "store"
 import "views"
@@ -709,6 +710,11 @@ fn StationEvents::apply_overview_patch(self : StationEvents, b : sql::Burst, pay
       return sql::SqlResult::Ok(0)
     }
   }
+  // (a station tells its machine's, disk's, processes' and copies' raw values with every patch: where they and the rest
+  // are as held, nothing is written nor told, `data.ts` `patchOverview`)
+  if overview_patch_same(fields, payload) {
+    return sql::SqlResult::Ok(0)
+  }
   let next : Array[(String, base_codec::Json)] = []
   for i in 0..<fields.length() {
     next.push(fields[i])
@@ -746,6 +752,34 @@ fn StationEvents::apply_overview_patch(self : StationEvents, b : sql::Burst, pay
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
     sql::SqlResult::Ok(_) => sql::SqlResult::Ok(1)
   }
+}
+
+/// Whether an `overview-patch` says only what the overview held already says (`data.ts` `patchOverview`): each field it
+/// sets held and equal (`util.ts` `equal`, the order of an object's keys not counting), each it deletes not held.
+fn overview_patch_same(held : Array[(String, base_codec::Json)], payload : base_codec::Json) -> Bool {
+  match base_codec::json_get(payload, "set") {
+    Some(base_codec::Json::Obj(set)) => {
+      for i in 0..<set.length() {
+        match base_codec::json_obj_get(held, set[i].0) {
+          Some(v) => if !protocol::json_equal(v, set[i].1) { return false }
+          None => return false
+        }
+      }
+    }
+    _ => ()
+  }
+  match base_codec::json_get(payload, "del") {
+    Some(base_codec::Json::Arr(xs)) => {
+      for i in 0..<xs.length() {
+        match xs[i] {
+          base_codec::Json::Str(k) => if base_codec::json_obj_get(held, k).is_some() { return false }
+          _ => ()
+        }
+      }
+    }
+    _ => ()
+  }
+  true
 }
 
 /// The overview read whole again after a write that changed it (`afterWrite`'s `overview`), as where a patch found

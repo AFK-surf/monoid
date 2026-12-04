@@ -42,6 +42,10 @@ struct ChooseState {
   auto_shown : Map[String, String]
   /// The profiles asked to be checked this run (`profile.check`), by `<station>\u{1}<id>` (`choose-calls.ts` `checked`).
   checked : Map[String, Bool]
+  /// The models each station runs for a workspace's chats as last made (`models.ts` `servingIn` / `stationModels`), by
+  /// `<station>\u{1}<workspace>\u{1}<joined>`: made again only where the overview it was made of, the minute or the
+  /// language moved, never once a page and again for each station's filter.
+  models_made : Map[String, ChooseModelsMade]
   mut touched : Bool
   /// What the host keeps as `device/choice`, whole (other parts of it are other readers').
   mut device : base_codec::Json
@@ -55,6 +59,15 @@ struct ChooseState {
   mut online : Option[(String) -> Bool]
   /// The wall clock where the host has one (else the core's).
   mut wall_now : Option[() -> Int64]
+}
+
+/// A station's models as made of one overview (`stationModels`' `stationMade`): the overview as written, the minute and
+/// the language they were made in.
+struct ChooseModelsMade {
+  of : String
+  minute : Int64
+  lang : String
+  list : Array[base_codec::Json]
 }
 
 fn ChooseState::new() -> ChooseState {
@@ -72,6 +85,7 @@ fn ChooseState::new() -> ChooseState {
     auto_recent: Map::new(),
     auto_shown: Map::new(),
     checked: Map::new(),
+    models_made: Map::new(),
     touched: false,
     device: base_codec::json_obj([]),
     device_unread: false,
@@ -98,6 +112,7 @@ fn ChooseState::clear(self : ChooseState) -> Unit {
   self.auto_recent.clear()
   self.auto_shown.clear()
   self.checked.clear()
+  self.models_made.clear()
   self.touched = true
 }
 
@@ -1185,4 +1200,25 @@ fn ClientCore::choose_stations_for_models(self : ClientCore, scope_ws : String) 
     })
   }
   out
+}
+
+/// The models station `addr` runs of overview `raw` (`stationModels`), as the chats of `ws` run on it where `joined`
+/// says how it was joined (`servingIn`), else of the overview as it is: made once while the overview, the minute and
+/// the language stay, for each station, workspace and `joined` (`servingIn`'s one object, `stationModels`' cache).
+fn ClientCore::choose_models_of(self : ClientCore, addr : String, raw : base_codec::Json, ws : String, joined : Option[Bool]) -> Array[base_codec::Json] {
+  let now = self.choose_now()
+  let minute = now / 60000L
+  let of = base_codec::json_stringify(raw)
+  let key = addr + "\u{1}" + ws + "\u{1}" + (match joined { Some(true) => "1"; Some(false) => "0"; None => "-" })
+  match self.choose.models_made.get(key) {
+    Some(m) => if m.minute == minute && m.lang == self.lang && m.of == of { return m.list }
+    None => ()
+  }
+  let served = match joined {
+    Some(j) => present::serving_in(raw, ws, j)
+    None => raw
+  }
+  let list = present::station_models(served, now, self.lang)
+  self.choose.models_made.set(key, ChooseModelsMade::{ of, minute, lang: self.lang, list })
+  list
 }

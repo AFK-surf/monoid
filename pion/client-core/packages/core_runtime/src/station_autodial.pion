@@ -82,6 +82,7 @@ fn reconcile_station_autodial(sess : RuntimeSession) -> Int {
     }
   }
   let mut dialled = 0
+  let mut waits_moved = false
   for i in 0..<targets.length() {
     let t = targets[i]
     let canon = match sess.core.membership.bind_station_checked(t.workspace, t.address) {
@@ -113,7 +114,10 @@ fn reconcile_station_autodial(sess : RuntimeSession) -> Int {
       autodial_wait(sess, canon)
       continue
     }
-    sess.autodial_waiting.remove(canon)
+    if sess.autodial_waiting.get(canon).is_some() {
+      sess.autodial_waiting.remove(canon)
+      waits_moved = true
+    }
     runtime_attach_mesh_station(sess, t.workspace, canon, t.peer_id, t.relays)
     sess.autodialed.set(canon, sig)
     dialled += 1
@@ -123,7 +127,11 @@ fn reconcile_station_autodial(sess : RuntimeSession) -> Int {
   for i in 0..<waiting.length() {
     if wanted.get(waiting[i]).is_none() {
       sess.autodial_waiting.remove(waiting[i])
+      waits_moved = true
     }
+  }
+  if waits_moved {
+    sess.core.dialed_changed()
   }
   if dialled > 0 {
     let _ = sess.core.membership.persist_station_bindings(sess.db)
@@ -183,7 +191,23 @@ fn autodial_wait(sess : RuntimeSession, canon : String) -> Unit {
       if sess.autodial_waiting.get(canon) != Some(turn) || sess.session_gen != gen || sess.core.account_epoch != epoch {
         return
       }
+      // (then, as long as the workspace in view is still having its first round, until it has had it: never past
+      // OTHER_WORKSPACE_MOST_MS in all, `link.ts` `reconcile`'s `#behindInView`)
+      sess.core.behind_in_view_k(None, views::OTHER_WORKSPACE_MOST_MS - views::OTHER_WORKSPACE_DELAY_MS, fn() {
+        autodial_waited(sess, canon, turn, gen, epoch)
+      })
+    })
+  })
+}
+
+/// Station `canon`'s wait behind the workspace in view ended: dialed where its wait is the latest still, the session
+/// and the account it waited under stand and the cloud still lists it, as listed then.
+fn autodial_waited(sess : RuntimeSession, canon : String, turn : Int, gen : Int64, epoch : Int64) -> Unit {
+      if sess.autodial_waiting.get(canon) != Some(turn) || sess.session_gen != gen || sess.core.account_epoch != epoch {
+        return
+      }
       sess.autodial_waiting.remove(canon)
+      sess.core.dialed_changed()
       if !autodial_enabled(sess) || sess.mesh_transports.get(canon).is_some() || sess.desired_mesh_stations.get(canon).is_some() {
         return
       }
@@ -209,14 +233,26 @@ fn autodial_wait(sess : RuntimeSession, canon : String) -> Unit {
         sess.core.start()
       }
       let _ = drain_and_emit(sess)
-    })
-  })
 }
 
 /// Every wait behind the workspace in view let go of (the session or the account it waited under ended): none dials.
 fn autodial_waits_let_go(sess : RuntimeSession) -> Unit {
   sess.autodial_waiting.clear()
   sess.autodial_wait_turn += 1
+  sess.core.dialed_changed()
+}
+
+/// Whether a station of `ws` (of any, `""`) waits to be dialed behind the workspace in view (`link.ts` `waitsIn`): what
+/// the core's background reads of them wait for (`ClientCore::dialed_k`).
+fn autodial_waits_in(sess : RuntimeSession, ws : String) -> Bool {
+  for addr in sess.autodial_waiting.keys() {
+    let slash = addr.index_of("/")
+    let of = if slash >= 0 { addr.slice(0, slash) } else { addr }
+    if ws.length() == 0 || of == ws {
+      return true
+    }
+  }
+  false
 }
 
 /// A workspace's ways as its stations keep them moved (`views/ways-stations.ts` `keep`): every mesh link to one of its

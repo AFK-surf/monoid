@@ -87,6 +87,9 @@ struct PersonalRead {
   /// and its answer, by the read's number (`personHeld`).
   asks : Map[String, PersonAskTurn]
   tags : Map[String, (Int, Option[String], Option[base_codec::Json])]
+  /// The last answer of each station to a read of the person's lock, and the station's stream it was sent on
+  /// (`personLanded`, `streamOf`).
+  landed : Map[String, (Int, PersonAsked)]
   /// What is pending brought now (`#delivering`), and asked again meanwhile.
   mut delivering : Bool
   mut deliver_again : Bool
@@ -124,6 +127,7 @@ fn PersonalRead::new() -> PersonalRead {
     candidates: [],
     asks: Map::new(),
     tags: Map::new(),
+    landed: Map::new(),
     delivering: false,
     deliver_again: false,
   }
@@ -994,9 +998,60 @@ pub fn ClientCore::personal_read_soon(self : ClientCore, at : Option[String], jo
     return
   }
   let fence = self.personal_fence()
+  // (a read of them all as the account is known, of a workspace whose stations wait to be dialed behind the one in
+  // view: once they are, every station that may keep the lock asked as before, `heardNone` going by them all, only not
+  // dialing them itself first; meanwhile those not waiting each read at once, so the lock in view is not held behind
+  // the others' dial: `personalStations`' `read` with `join`)
+  if at.is_none() && join {
+    let waits : Array[String] = []
+    for ws in self.membership.known_workspaces() {
+      if self.dials_later_in(ws) {
+        waits.push(ws)
+      }
+    }
+    if waits.length() > 0 {
+      for st in self.personal_stations() {
+        if !waits.contains(st.0) {
+          self.personal_refresh_k(fence, Some(st.0 + "/" + st.1), fn(_ : Result[Option[LockRead], protocol::CoreError]) -> Unit { () }, join=true)
+        }
+      }
+      self.personal_read_after_dials(fence, waits, 0)
+      return
+    }
+  }
   self.personal_refresh_k(fence, at, fn(_ : Result[Option[LockRead], protocol::CoreError]) -> Unit {
     if self.personal_fence_broken(fence).is_none() {
       self.adb_lock_changed()
     }
   }, join=join)
+}
+
+/// The read of them all as the account is known, once the stations of `waits` (from `i` on) are dialed (`dialed`).
+fn ClientCore::personal_read_after_dials(self : ClientCore, fence : PersonalFence, waits : Array[String], i : Int) -> Unit {
+  if self.personal_fence_broken(fence).is_some() {
+    return
+  }
+  if i < waits.length() {
+    self.dialed_k(waits[i], fn() { self.personal_read_after_dials(fence, waits, i + 1) })
+    return
+  }
+  self.personal_refresh_k(fence, None, fn(_ : Result[Option[LockRead], protocol::CoreError]) -> Unit {
+    if self.personal_fence_broken(fence).is_none() {
+      self.adb_lock_changed()
+    }
+  }, join=true)
+}
+
+/// Whether a read of the person's lock of station `address` sent since its latest stream opened was answered (landed,
+/// not one still out, which may yet fail): what a `person` event told again on that stream (a change from before it
+/// opened) is heard by it (`personReadSince`).
+pub fn ClientCore::personal_read_since(self : ClientCore, address : String) -> Bool {
+  let stream = match self.station_events(address) {
+    Some(ev) => ev.stream_no()
+    None => 0
+  }
+  match self.lock_writes.personal.read.landed.get(address) {
+    Some((at, _)) => stream > 0 && at == stream
+    None => false
+  }
 }

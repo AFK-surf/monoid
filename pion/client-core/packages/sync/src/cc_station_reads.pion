@@ -363,8 +363,15 @@ pub fn ClientCore::station_memory_told(self : ClientCore, st : String, name : St
     self.ways_told(st, data)
   } else if name == "person" {
     // (the person's own lock changed on that station: read of it alone, an answer sent after it, views/lock.ts
-    // `event` `person`)
-    self.personal_read_soon(Some(st), join=false)
+    // `event` `person`; told again as its stream came back, a change from before it opened, which a read of the
+    // station sent since it opened heard already, `personReadSince`)
+    let again = match self.station_events(st) {
+      Some(ev) => ev.event_told_again()
+      None => false
+    }
+    if !(again && self.personal_read_since(st)) {
+      self.personal_read_soon(Some(st), join=false)
+    }
   } else if name == "live" {
     // (a session's live events, of those shown alone: `sync.ts` `#onLive`)
     self.transcript_live_told(st, data)

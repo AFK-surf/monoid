@@ -497,6 +497,8 @@ fn wire_core_session_hooks(sess : RuntimeSession) -> Unit {
   })
   // (which account signed in here a workspace is, of every account's `/v1/me` kept: `workspaces.owner`)
   core.set_workspace_owner_reader(fn(ws : String) -> Option[String] { runtime_workspace_owner(sess, ws) })
+  // (which workspaces' stations wait to be dialed behind the one in view: the lock's background reads wait for them)
+  core.set_dials_later(fn(ws : String) -> Bool { autodial_waits_in(sess, ws) })
   core.set_cloud_op_executor(fn(
     sub : String,
     method : String,

@@ -3,6 +3,7 @@
 import "base_codec"
 import "effect"
 import "sql"
+import "store"
 import "wire"
 
 fn push_unique_str(xs : Array[String], seen : Map[String, Bool], v : String) -> Unit {
@@ -282,7 +283,7 @@ pub fn StationEvents::apply_sse_batch(self : StationEvents, events : Array[wire:
   let lock_payloads : Array[base_codec::Json] = []
   let staged_job_ops : Array[StagedJobOp] = []
   let workload_flag : Array[Bool] = [false]
-  let memory_events : Array[(String, base_codec::Json)] = []
+  let memory_events : Array[(String, base_codec::Json, Bool)] = []
   let removed_peek_sessions : Array[String] = []
   let removed_peek_threads : Array[Int] = []
   let changed_peek_sessions : Array[String] = []
@@ -328,7 +329,11 @@ pub fn StationEvents::apply_sse_batch(self : StationEvents, events : Array[wire:
         None => ()
       }
       if is_memory_event(ev.name) {
-        memory_events.push((ev.name, payload))
+        let again = match (ev.id, self.woke.told_head) {
+          (Some(eid), Some(head)) => store::cursor_up_to(eid, head)
+          _ => false
+        }
+        memory_events.push((ev.name, payload, again))
         continue
       }
       match self.apply_one_sse_event(b, ev.name, payload, changed_chats, pending_events, missed_flag, marks_dirty, newly_dirty, lock_payloads, staged_job_ops) {
@@ -446,7 +451,9 @@ pub fn StationEvents::apply_sse_batch(self : StationEvents, events : Array[wire:
       }
       for i in 0..<memory_events.length() {
         let cb = self.on_memory_event
+        self.woke.again_now = memory_events[i].2
         cb(memory_events[i].0, memory_events[i].1)
+        self.woke.again_now = false
       }
       self.read_overview_unread()
       if removed_peek_sessions.length() > 0 || removed_peek_threads.length() > 0 {
@@ -460,6 +467,22 @@ pub fn StationEvents::apply_sse_batch(self : StationEvents, events : Array[wire:
       sql::SqlResult::Ok(applied)
     }
   }
+}
+
+/// The stream opened again after a wait behind the workspace in view: not where it was stopped, reset or opened anew
+/// meanwhile (`epoch`, the stream it waited for).
+fn StationEvents::stream_loop_after_wait_k(self : StationEvents, rt : effect::Runtime, k : (effect::Exit[Unit]) -> Unit, epoch : Int64) -> Unit {
+  if self.stream_epoch != epoch {
+    // (another stream is this station's now: it says the link, never this one)
+    k(effect::Exit::Interrupted)
+    return
+  }
+  if self.stopped || effect::is_interrupted() {
+    self.set_state(ConnectionState::Disconnected("stopped"))
+    k(effect::Exit::Interrupted)
+    return
+  }
+  self.stream_loop_k(rt, k)
 }
 
 /// Runs directly inside `self.stream_fiber` (NEVER spawns an orphan reconnect fiber!).
@@ -491,6 +514,9 @@ fn StationEvents::schedule_reconnect_k(self : StationEvents, rt : effect::Runtim
         // (taken out of its wait by a wake: tried again now, `#retrying`)
         if woken {
           self.link.woken()
+          // (woken with the others: of a workspace not in view, behind those of the one in view, `link.ts`)
+          self.behind_in_view_k(rt, k)
+          return
         }
         self.stream_loop_k(rt, k)
       }
@@ -671,6 +697,7 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
         return
       }
       stream_resumed[0] = sent_since && header_said(resp_headers, "stillfail-resumed") == Some("1")
+      self.woke.told_head = if stream_resumed[0] { header_said(resp_headers, "stillfail-head") } else { None }
     }
     let on_chunk = fn(chunk : Bytes) -> Unit {
       if aborted[0] || self.stopped || self.stream_epoch != my_epoch || self.current_account_epoch() != stream_account_epoch {
@@ -702,6 +729,7 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
         marked_connected = true
         opened_box[0] = true
         self.attempts = 0
+        self.stream_numbered()
         if self.handing_over {
           // (taken over from a stream open and heard: the records are current, its link stays as it was)
           self.handing_over = false
@@ -826,9 +854,14 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
             self.link.ended(opened_box[0], ended[0] == ENDED_IDLE || ended[0] == ENDED_IDLE_FROZEN, ended[0] == ENDED_REPLACED, ended_err[0])
           }
           if again {
-            // (`link.ts` `again`: opened again now, its backoff neither waited nor counted)
+            // (`link.ts` `again`: opened again now, its backoff neither waited nor counted; dropped by a wake, one of a
+            // workspace not in view behind those of the one in view, as it was first dialed, not with them all at once)
             self.clear_handover()
-            self.stream_loop_k(rt, k)
+            if ended[0] != ENDED_REPLACED && ended[0] != ENDED_IDLE_FROZEN {
+              self.behind_in_view_k(rt, k)
+            } else {
+              self.stream_loop_k(rt, k)
+            }
           } else {
             self.schedule_reconnect_k(rt, k)
           }
