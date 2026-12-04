@@ -114,27 +114,68 @@ pub fn kiro_option(config_options : base_codec::Json, category : String) -> Opti
   by_id
 }
 
-/// The values a select option offers, its groups' too (kiro.ts `choices`).
-pub fn kiro_choices(option : base_codec::Json) -> Array[String] {
-  let out : Array[String] = []
-  let take = fn(o : base_codec::Json) -> Unit {
-    match station_common::json_str_field(o, "value") {
-      Some(v) if v != "" => out.push(v)
-      _ => ()
-    }
-  }
+/// The choices a select option offers, its groups' too (kiro.ts `choices`).
+fn kiro_choice_items(option : base_codec::Json) -> Array[base_codec::Json] {
+  let out : Array[base_codec::Json] = []
   match base_codec::json_get(option, "options") {
     Some(base_codec::Json::Arr(xs)) => {
       for o in xs {
         match base_codec::json_get(o, "options") {
-          Some(base_codec::Json::Arr(group)) => { for g in group { take(g) } }
-          _ => take(o)
+          Some(base_codec::Json::Arr(group)) => { for g in group { out.push(g) } }
+          _ => out.push(o)
         }
       }
     }
     _ => ()
   }
   out
+}
+
+/// The values a select option offers (kiro.ts `choices`).
+pub fn kiro_choices(option : base_codec::Json) -> Array[String] {
+  let out : Array[String] = []
+  for o in kiro_choice_items(option) {
+    match station_common::json_str_field(o, "value") {
+      Some(v) if v != "" => out.push(v)
+      _ => ()
+    }
+  }
+  out
+}
+
+/// The effort a Kiro model takes of its own, as its choice in the `model` option says it (kiro.ts `kiroOptionCatalog`
+/// `defaults`): `_meta.kiro.defaultEffortLevel`, one of the levels it lists. None: no such model, or it says none.
+pub fn kiro_default_effort(config_options : base_codec::Json, model : String) -> Option[String] {
+  let picker = match kiro_option(config_options, "model") {
+    Some(p) => p
+    None => return None
+  }
+  for choice in kiro_choice_items(picker) {
+    if station_common::json_str_field(choice, "value") != Some(model) {
+      continue
+    }
+    let kiro = match base_codec::json_get(choice, "_meta") {
+      Some(m) => base_codec::json_get(m, "kiro").unwrap_or(base_codec::json_null())
+      None => base_codec::json_null()
+    }
+    let levels = match (base_codec::json_get(kiro, "hasEffort"), base_codec::json_get(kiro, "effortLevels")) {
+      (Some(base_codec::Json::Bool(false)), _) => return None
+      (_, Some(base_codec::Json::Arr(xs))) => xs
+      _ => return None
+    }
+    let default = station_common::json_str_field(kiro, "defaultEffortLevel").unwrap_or("")
+    if !agy_levels().contains(default) {
+      return None
+    }
+    for v in levels {
+      match v {
+        base_codec::Json::Str(t) if t.trim() == default => return Some(default)
+        _ => ()
+      }
+    }
+    return None
+  }
+  None
 }
 
 /// What `_kiro.dev/commands/options` answers for the `effort` command (kiro.ts `kiroEffortOptions`): the current model's

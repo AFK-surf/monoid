@@ -33,8 +33,13 @@ struct AcpRun {
   header : Array[(String,base_codec::Json)]
   // Whether the station keeps its transcript (KeptTranscript): all but Grok Build, which keeps its own.
   keeps : Bool
-  // What is taken out of anything said back of it: the station's tools' token, a sign-in key.
+  // What is taken out of anything said back of it: the station's tools' token, a sign-in key, the runtimes' keys its
+  // environment carries.
   secrets : Array[String]
+  // Devin: the key its profile's sign-in left, read once.
+  devin_key : Option[String]
+  // Kiro: its config options as last said (kiro.ts `absorb`: a session opened, an answer, `config_option_update`).
+  mut options : base_codec::Json
   // The model its turns run on and the context its last call had and its window, as usage lines say them.
   mut model : String
   context : Array[Int]
@@ -60,9 +65,12 @@ fn AcpRun::of(spec : station_drivers::DriverLaunchSpec, input : RunnerInput) -> 
     _ => []
   }
   let secrets = if input.credential != "" { [input.credential] } else { [] }
+  for name in ["WINDSURF_API_KEY","XAI_API_KEY","GROK_CODE_XAI_API_KEY","KIRO_API_KEY"] {
+    match station_drivers::env_get(spec.env,name) { Some(v) if v != "" => secrets.push(v); _ => () }
+  }
   let key = match spec.runtime { Devin => devin_key(input.profile_home); _ => None }
   match key { Some(k) => secrets.push(k); None => () }
-  AcpRun::{runtime:runtime,label:station_drivers::runtime_label(spec.runtime),home:input.profile_home,asked:input.model,effort:input.effort,instructions:input.instructions,meta:meta,opening:opening,header:header,keeps:!(spec.runtime is Grok),secrets:secrets,model:input.model,context:[0,0],calls:0,last_call:"",windows:Map::new()}
+  AcpRun::{runtime:runtime,label:station_drivers::runtime_label(spec.runtime),home:input.profile_home,asked:input.model,effort:input.effort,instructions:input.instructions,meta:meta,opening:opening,header:header,keeps:!(spec.runtime is Grok),secrets:secrets,devin_key:key,options:base_codec::json_null(),model:input.model,context:[0,0],calls:0,last_call:"",windows:Map::new()}
 }
 
 // The key a Devin profile's sign-in left (devin.ts `devinKey`).
@@ -78,9 +86,10 @@ fn is_acp_runtime(rt : String) -> Bool {
 }
 
 // What must be there before the process starts (each driver's `starting`): Devin's configuration, store and folder of
-// the station's rules (given as another workspace directory); Kiro's session-private home with the rules as steering;
-// the directories where the station keeps their transcripts.
-fn acp_prepare_launch(kind : station_drivers::RuntimeKind, home : String, key : String, instructions : String, skills : Option[String]) -> Result[Unit,String] {
+// the station's rules (given as another workspace directory); Kiro's session-private home with the rules as steering,
+// and on macOS the `HOME` its launch names; the directories where the station keeps their transcripts.
+fn acp_prepare_launch(kind : station_drivers::RuntimeKind, profile : station_drivers::Profile, spec : station_drivers::DriverLaunchSpec, key : String, instructions : String, skills : Option[String]) -> Result[Unit,String] {
+  let home = profile.home
   match kind {
     Devin => {
       if !station_sys::mkdir_p(home + "/devin/sessions/store") { return Err("cannot create Devin sessions directory") }
@@ -89,11 +98,28 @@ fn acp_prepare_launch(kind : station_drivers::RuntimeKind, home : String, key : 
     }
     Kiro => {
       if !station_sys::mkdir_p(home + "/kiro/sessions") || !station_sys::mkdir_p(home + "/kiro/data") { return Err("cannot create Kiro directories") }
+      station_drivers::prepare_kiro_mac_home_for_spec(kiro_mac_fs(),profile,spec,"/",station_sys::os_name(),station_sys::homedir())?
       materialize_rules_folder(station_drivers::plan_kiro_steering_folder(home,key,instructions,skills,"/"))
     }
     Hermes => if station_sys::mkdir_p(home + "/hermes/sessions") { Ok(()) } else { Err("cannot create Hermes sessions directory") }
     Grok => if station_sys::mkdir_p(home + "/grok") { Ok(()) } else { Err("cannot create Grok Build home") }
     _ => Ok(())
+  }
+}
+
+// This machine's filesystem for Kiro's macOS `HOME` (station_drivers `kiro_mac_home.pion`).
+fn kiro_mac_fs() -> station_drivers::KiroMacFs {
+  station_drivers::KiroMacFs::{
+    mkdir_p: fn(p : String) -> Bool { station_sys::mkdir_p(p) },
+    read_dir: fn(p : String) -> Option[Array[String]] { station_sys::read_dir(p) },
+    readlink: fn(p : String) -> Option[String] { station_sys::readlink(p) },
+    is_symlink: fn(p : String) -> Bool { kind_of(p) == "link" },
+    is_dir: fn(p : String) -> Bool { kind_of(p) == "dir" },
+    lstat_exists: fn(p : String) -> Bool { station_sys::lstat_raw(p).is_some() },
+    unlink: fn(p : String) -> Bool { station_sys::unlink(p) },
+    remove_dir_all: fn(p : String) -> Bool { (station_jobs::sys_fs().remove_dir_all)(p) },
+    rename: fn(from : String, to : String) -> Bool { station_sys::rename(from, to) },
+    symlink: fn(src : String, dst : String) -> Bool { station_sys::symlink(src, dst, is_dir=true) },
   }
 }
 
@@ -114,6 +140,8 @@ fn grok_session_dir(home : String, sid : String) -> Option[String] {
   let root = home + "/grok/sessions"
   let dirs = match station_sys::read_dir(root) { Some(d) => d; None => return None }
   for d in dirs {
+    // (each step a directory of its own, none a link elsewhere)
+    if kind_of(root + "/" + d) != "dir" { continue }
     let dir = root + "/" + d + "/" + sid
     if kind_of(dir) == "dir" { return Some(dir) }
   }
@@ -140,7 +168,7 @@ fn AcpRun::resumable(self : AcpRun, w : World, input : RunnerInput, sid : String
 fn AcpRun::initialized(self : AcpRun, result : base_codec::Json) -> Result[Array[AcpAsk],String] {
   match self.runtime {
     "hermes" => { station_drivers::hermes_version_ok(result)?; Ok([]) }
-    "devin" => match devin_key(self.home) {
+    "devin" => match self.devin_key {
       Some(key) => Ok([acp_ask("auth","authenticate",base_codec::json_obj([("methodId",base_codec::json_str("devin-browser")),("_meta",base_codec::json_obj([("api_key",base_codec::json_str(key))]))]))])
       None => Ok([])
     }
@@ -193,34 +221,56 @@ fn AcpRun::opened(self : AcpRun, sid : String, res : base_codec::Json) -> Result
 
 // Kiro's model and effort (kiro.ts `ready`, `set`), each the way of the shape its session says it in: its config options
 // (`model` and `thought_level` by category, set with session/set_config_option), else the commands shape (the model set
-// with session/set_model, the effort's levels asked of `_kiro.dev/commands/options` and set with its `execute`). An effort
-// the model does not offer is not sent; the config options' effort is set whether or not a model is.
+// with session/set_model, the effort's levels asked of `_kiro.dev/commands/options` and set with its `execute`; an effort
+// option said with no model option is set as config options are). A model set by its option goes alone: its effort is
+// chosen once its answer says the options the model has (`followed`).
 fn kiro_tune(run : AcpRun, sid : String, res : base_codec::Json) -> Array[AcpAsk] {
-  let out : Array[AcpAsk] = []
-  let options = prop(res,"configOptions")
+  run.absorb(prop(res,"configOptions"))
   let current = field(prop(res,"models"),"currentModelId").trim()
-  if run.model == "" { run.model = current }
-  match station_drivers::kiro_option(options,"model") {
+  match station_drivers::kiro_option(run.options,"model") {
     Some(picker) => {
-      if run.asked != "" && field(picker,"currentValue") != run.asked { out.push(acp_set_option(sid,field(picker,"id"),run.asked)) }
+      if run.model == "" { run.model = field(picker,"currentValue") }
+      if run.asked != "" && field(picker,"currentValue") != run.asked { return [acp_set_option(sid,field(picker,"id"),run.asked)] }
+      return kiro_thought(run,sid,field(picker,"currentValue"))
     }
-    None => if run.asked != "" && current != run.asked { out.push(acp_set_model(sid,run.asked)) }
+    None => ()
   }
-  if run.effort == "" { return out }
-  match station_drivers::kiro_option(options,"thought_level") {
-    Some(thought) => {
-      if field(thought,"currentValue") != run.effort && station_drivers::kiro_choices(thought).contains(run.effort) { out.push(acp_set_option(sid,field(thought,"id"),run.effort)) }
-    }
-    None => if station_drivers::kiro_option(options,"model").is_none() {
-      out.push(acp_ask(acp_new_id("effort"),"_kiro.dev/commands/options",base_codec::json_obj([("sessionId",base_codec::json_str(sid)),("command",base_codec::json_str("effort"))]),optional=true))
-    }
+  if run.model == "" { run.model = current }
+  let out : Array[AcpAsk] = []
+  if run.asked != "" && current != run.asked { out.push(acp_set_model(sid,run.asked)) }
+  // (an effort option with no model's beside it set as it stands; else its levels asked of the commands)
+  if station_drivers::kiro_option(run.options,"thought_level").is_some() {
+    for ask in kiro_thought(run,sid,current) { out.push(ask) }
+  } else if run.effort != "" {
+    out.push(acp_ask(acp_new_id("effort"),"_kiro.dev/commands/options",base_codec::json_obj([("sessionId",base_codec::json_str(sid)),("command",base_codec::json_str("effort"))]),optional=true))
   }
   out
 }
 
-// What an answered ask leads to: Kiro's effort levels said, the effort set where the model has it and it is not in use.
+// Kiro's effort by its config options as they stand (kiro.ts `set`): the one asked, else the model's own default; not
+// sent where the model offers no such level, or it is the one in use.
+fn kiro_thought(run : AcpRun, sid : String, model : String) -> Array[AcpAsk] {
+  let thought = match station_drivers::kiro_option(run.options,"thought_level") { Some(t) => t; None => return [] }
+  let level = if run.effort != "" { run.effort } else { station_drivers::kiro_default_effort(run.options,model).unwrap_or("") }
+  if level == "" || field(thought,"currentValue") == level || !station_drivers::kiro_choices(thought).contains(level) { return [] }
+  [acp_set_option(sid,field(thought,"id"),level)]
+}
+
+// Kiro's config options said anew (kiro.ts `absorb`); anything but a list leaves them as they were.
+fn AcpRun::absorb(self : AcpRun, options : base_codec::Json) -> Unit {
+  match options { Arr(_) => self.options = options; _ => () }
+}
+
+// What an answered ask leads to (kiro.ts `set`): Kiro's options its answer says taken; its model set, the effort the
+// model now offers; its effort levels said, the effort set where the model has it and it is not in use.
 fn AcpRun::followed(self : AcpRun, ask : AcpAsk, res : base_codec::Json, sid : String) -> Array[AcpAsk] {
-  if self.runtime != "kiro" || ask.method != "_kiro.dev/commands/options" { return [] }
+  if self.runtime != "kiro" { return [] }
+  self.absorb(prop(res,"configOptions"))
+  if ask.method == "session/set_config_option" {
+    let picker = station_drivers::kiro_option(self.options,"model")
+    match picker { Some(p) if field(ask.params,"configId") == field(p,"id") => return kiro_thought(self,sid,field(ask.params,"value")); _ => return [] }
+  }
+  if ask.method != "_kiro.dev/commands/options" { return [] }
   match station_drivers::kiro_effort_options(res) {
     Some((levels, active)) if levels.contains(self.effort) && active != Some(self.effort) => {
       let command = base_codec::json_obj([("command",base_codec::json_str("effort")),("args",base_codec::json_obj([("value",base_codec::json_str(self.effort))]))])
@@ -236,10 +286,17 @@ fn AcpRun::prompt_text(self : AcpRun, text : String) -> String {
   if self.runtime == "hermes" { station_drivers::hermes_prompt_text(self.instructions,text) } else { text }
 }
 
-// A `session/update` heard (acp.ts `updated`): the context its last call had and the window; each Devin call's counts
-// kept as they come (devin.ts `updated`), so a long turn's spend survives a crash.
-fn AcpRun::updated(self : AcpRun, kept : KeptTranscript, update : base_codec::Json, prompt : String) -> Unit {
-  if field(update,"sessionUpdate") != "usage_update" { return }
+// A `session/update` heard (`params`; acp.ts `updated`): Kiro's options said anew whenever they are (kiro.ts `heard`, of
+// its session); once the prompt is given (`prompt`, "" before: a loaded session's replay is of turns gone), the context
+// its last call had and the window, and each Devin call's counts kept as they come (devin.ts `updated`), so a long
+// turn's spend survives a crash.
+fn AcpRun::updated(self : AcpRun, kept : KeptTranscript, params : base_codec::Json, sid : String, prompt : String) -> Unit {
+  let update = prop(params,"update")
+  if field(update,"sessionUpdate") == "config_option_update" && self.runtime == "kiro" {
+    match prop(params,"sessionId") { Str(from) if sid != "" && from != sid => (); _ => self.absorb(prop(update,"configOptions")) }
+    return
+  }
+  if prompt == "" || field(update,"sessionUpdate") != "usage_update" { return }
   match prop(update,"used") { Num(n,_) if n > 0.0 => self.context[0] = n.to_int(); _ => () }
   match prop(update,"size") { Num(n,_) if n > 0.0 => self.context[1] = n.to_int(); _ => () }
   if self.runtime != "devin" { return }
@@ -248,8 +305,7 @@ fn AcpRun::updated(self : AcpRun, kept : KeptTranscript, update : base_codec::Js
   if said == self.last_call { return }
   self.last_call = said
   self.calls = self.calls + 1
-  let colon = prompt.index_of(":")
-  let run = if colon >= 0 { prompt.slice(colon+1,prompt.length()) } else { fresh_id() }
+  let run = prompt.slice(prompt.index_of(":")+1,prompt.length())
   let line = base_codec::json_obj([("type",base_codec::json_str("usage")),("run",base_codec::json_str(if self.calls == 1 { run } else { run + ":" + self.calls.to_string() })),("model",if self.model == "" { base_codec::json_null() } else { base_codec::json_str(self.model) }),("usage",counts),("calls",base_codec::json_int(1)),("context",base_codec::json_int(self.context[0])),("window",base_codec::json_int(self.context[1]))])
   kept.keep(base_codec::json_stringify(line))
 }

@@ -12,7 +12,7 @@ fn acp_call(w : World, child : proc::Child, id : String, method : String, params
 // it: `initialize` (what the runtime asks then: acp_runtimes.pion `initialized`), `session/load` of the session it
 // keeps or `session/new`, what it runs with (`opened`), then the prompt, ended by its answer.
 fn acp_turn(w : World, child : proc::Child, spec : station_drivers::DriverLaunchSpec, prompt : String, input : RunnerInput, stop : host_runtime::CancelToken) -> Result[Unit,String] {
-  let state = agy_state(spec,input)?
+  let state = agy_state(spec,input.data,input.key)?
   let run = AcpRun::of(spec,input)
   let kept = KeptTranscript::new(input.profile_home,run.runtime)
   let result = acp_exchange(w,child,spec,prompt,input,stop,state,kept,run)
@@ -109,7 +109,7 @@ fn acp_exchange(w : World, child : proc::Child, spec : station_drivers::DriverLa
         for raw in parts.lines(bytes) {
           let frame = match base_codec::json_parse(raw.to_string()) { Ok(f) => f; _ => continue }
           let method = field(frame,"method")
-          if method == "session/update" { run.updated(kept,prop(prop(frame,"params"),"update"),o.prompt_id) }
+          if method == "session/update" { run.updated(kept,prop(frame,"params"),o.session,o.prompt_id) }
           let pid = o.prompt_id
           let sid = o.session
           kept.heard(raw.to_string(),fn() -> Unit { run.answered(kept,pid,frame,sid) })

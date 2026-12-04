@@ -1167,7 +1167,7 @@ pub fn prepare_runtime_prespawn_files_with(
   warn_fn : (String) -> Unit,
   os_name~ : String = "",
   real_home~ : String = "",
-  kiro_mac_fs~ : Option[KiroMacFs] = None,
+  kiro_mac_fs~ : Option[station_drivers::KiroMacFs] = None,
 ) -> Result[Unit, String] {
   let ph = profile.home.trim()
   if ph.length() > 0 {
@@ -1290,7 +1290,7 @@ pub fn prepare_runtime_prespawn_files_with(
           Ok(_) => ()
         }
         match kiro_mac_fs {
-          Some(kmfs) => match prepare_kiro_mac_home_for_spec(kmfs, profile, spec, sep, os_name, real_home) {
+          Some(kmfs) => match station_drivers::prepare_kiro_mac_home_for_spec(kmfs, profile, spec, sep, os_name, real_home) {
             Err(e) => return Err(e)
             Ok(_) => ()
           }
@@ -1331,7 +1331,7 @@ pub fn prepare_runtime_prespawn_files(
     warn_fn,
     os_name=station_sys::os_name(),
     real_home=station_sys::homedir(),
-    kiro_mac_fs=Some(KiroMacFs::production()),
+    kiro_mac_fs=Some(kiro_mac_fs()),
   )
 }
 
