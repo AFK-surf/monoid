@@ -15,7 +15,10 @@ import {
   toBase64,
   type WorkspaceHubConfig,
 } from "../src/station/hub-wire.ts";
-import { BULK } from "../src/station/requests.ts";
+import type { Inner } from "../src/core.ts";
+import { OLDEST_STATION, stationTooOld } from "../src/station/oldest.ts";
+import { BULK, Requests } from "../src/station/requests.ts";
+import { Tracer } from "../src/trace.ts";
 import * as present from "../src/present.ts";
 import { readAll, type RequestHead, type StationWire, type WireReply } from "../src/station/wire.ts";
 import type { Host, TextSocket } from "../src/host.ts";
@@ -445,6 +448,82 @@ test("HubStationWire: O(1) station dispatch and focus handoff when a focused str
           mockHub.pushToAll({ type: "client.event", workspace: "ws-100", station: "st-099", event: "thread", eventId: "99.1", data: { ok: 99 } });
           const ev99 = new TextDecoder().decode((yield* streams[99]!.body.take)!);
           assert.ok(ev99.includes("id: 99.1\nevent: thread\n") && ev99.includes('"ok":99'));
+        }),
+      ),
+    );
+  } finally {
+    hubWire.closeAll();
+    runner.shutdown();
+  }
+});
+
+test("HubStationWire: Requests.stream over Hub is not rejected as station_too_old while old RPCs still are", async () => {
+  const mockHub = new InMemoryClientHub();
+  mockHub.setOnline("ws-stream", ["st-ok", "st-old"]);
+  mockHub.onClientReq = (frame, reply) => {
+    const build = frame.to === "st-old" ? `0.1.${OLDEST_STATION - 1}` : `0.1.${OLDEST_STATION}`;
+    reply({
+      type: "client.res",
+      id: frame.id,
+      status: 200,
+      headers: [
+        ["content-type", "application/json"],
+        ["stillfail-idempotent", "1"],
+        ["stillfail-build", build],
+      ],
+      bodyB64: toBase64(utf8('{"ok":true}')),
+    });
+  };
+
+  const host = mockHub.host();
+  const runner = new Runner();
+  const tracer = new Tracer(host, runner, 1);
+  const status = {
+    begin: () => ({ end: () => {}, received: () => {} }),
+    received: () => {},
+  };
+  const core = {
+    host,
+    runner,
+    tracer,
+    workspaces: { ofStation: () => ({ status }) },
+  } as unknown as Inner;
+
+  const { wire: inner } = makeFallbackWire();
+  const hubWire = new HubStationWire(inner, {
+    host,
+    runner,
+    pqKey: makeClientHubPqKey(new Uint8Array(32).fill(11)),
+    hubFor: (ws) => (ws === "ws-stream" ? { url: "wss://hub.example.test/v1/hub/ws", token: "tok", fallback: false } : null),
+  });
+  const requests = new Requests(core, hubWire);
+
+  try {
+    await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const okAddr = new StationAddr("ws-stream", "st-ok");
+          const path = "/events?running=1&spare=1&overviewPatch=1";
+          const opened = yield* requests.stream(okAddr, path, null);
+          assert.equal(opened.via, "hub");
+          assert.equal(stationTooOld(opened.headers, path), null);
+
+          const c1 = new TextDecoder().decode((yield* opened.body.take)!);
+          const c2 = new TextDecoder().decode((yield* opened.body.take)!);
+          assert.ok(c1.includes("retry: 3000"));
+          assert.ok(c2.includes("event: made"));
+
+          mockHub.pushToAll({ type: "client.event", workspace: "ws-stream", station: "st-ok", event: "thread", eventId: "7.1", data: { id: 7 } });
+          const c3 = new TextDecoder().decode((yield* opened.body.take)!);
+          assert.ok(c3.includes("id: 7.1\nevent: thread\n"));
+
+          // Real RPCs through Hub still enforce stationTooOld from the station's own headers.
+          const oldRes = yield* Effect.result(
+            requests.exchange(new StationAddr("ws-stream", "st-old"), "GET", "/sessions", [], new Uint8Array(0), true, null),
+          );
+          assert.equal(oldRes._tag, "Failure");
+          assert.equal(oldRes.failure.code, "station_too_old");
+          assert.equal(oldRes.failure.status, 426);
         }),
       ),
     );

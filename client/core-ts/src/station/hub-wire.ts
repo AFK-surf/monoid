@@ -562,7 +562,8 @@ class SharedHubLink {
           ["stillfail-follows", "1"],
           ["stillfail-spared", "1"],
           ["stillfail-live-rates", "1"],
-          ["stillfail-idempotent", "1"],
+          // Omit stillfail-idempotent on synthetic SSE replies: without a real station stillfail-build,
+          // stationTooOld() treats stillfail-idempotent alone as a pre-6968 station (HTTP 426).
         ],
         body: pull,
         via: "hub",
