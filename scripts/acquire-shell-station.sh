@@ -37,7 +37,7 @@ if [ -n "$missing_shell" ]; then
   fi
   tick=0
   while :; do
-    if [ "$GITHUB_REF" = refs/heads/main ] && [ "$tick" -gt 0 ] && [ $((tick % 3)) -eq 0 ]; then
+    if [ "$GITHUB_REF" = refs/heads/main ] && [ "$tick" -gt 0 ]; then
       missing_shell="$(node scripts/native.ts missing "shell-station:$target")"
       [ -z "$missing_shell" ] && break
     fi

@@ -63,8 +63,8 @@ jobs:
               fi
             fi
           fi
-          # Read mbui-size.jsonl via shallow git fetch (0 REST quota, no /contents 1 MB inline limit which left
-          # last_demo empty once mbui-size.jsonl grew past 1 MB and forced demo=true on every main push).
+          # Read mbui-size.jsonl via shallow git fetch (no GitHub API quota, avoids /contents's 1 MB inline limit
+          # which left last_demo empty once mbui-size.jsonl grew past 1 MB and forced demo=true on every main push).
           tmp_size=$(mktemp -d)
           trap 'rm -rf "$tmp_size"' EXIT
           last_demo=""
