@@ -8,7 +8,6 @@
 // bound the station anew, every device's connection cut, and the station was off the mesh while the host ran.)
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
-import { createSocket } from "node:dgram";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -21,19 +20,6 @@ const frontPid = (data: string) => {
     return 0;
   }
 };
-
-/// A UDP port no one has on 127.0.0.1 now: where a station's front binds, so the other station dials it there.
-async function freeUdpPort(): Promise<number> {
-  for (let port = 20000 + Math.floor(Math.random() * 10000); ; port = 20000 + ((port - 20000 + 1) % 12000)) {
-    const socket = createSocket("udp4");
-    const bound = await new Promise<boolean>((r) => {
-      socket.once("error", () => r(false));
-      socket.bind(port, "127.0.0.1", () => r(true));
-    });
-    await new Promise<void>((r) => socket.close(() => r()));
-    if (bound) return port;
-  }
-}
 
 /// A chat of `s`'s whose turn lists the other station (`station_list`): a `describe` asked of it over the mesh, which
 /// it answers with what it is (`version`, `tasks`, ...): without its answer, `unanswered`.
@@ -59,18 +45,21 @@ test("a handover by the launcher with its mesh front: Node → Pion → Node, th
     closers.push(() => void twins.client.close().catch(() => undefined));
     twins.scripts = fresh("scripts-front");
     writeFileSync(join(twins.scripts, "nudge.sh"), script([["nudge", mcp(1, "chat_post", { to: "$TO", text: "named it", title: "Front chat", kind: "all_done", done: "named the chat" })]]));
-    // The station handed over binds where the system puts it, as a station does (a port of its own each time it binds:
-    // one bound again is seen by its sockets); its peer on a port of its own, told the station's once it is known. The
-    // plane tells a process its peers as it connects: each process the station hands over to is told its peer.
+    // Each station binds where the system puts it, as a station does (a port of its own each time it binds: one bound
+    // again is seen by its sockets), and the plane is told its address once it listens there. The plane tells a process
+    // its peers as it connects: the peer, started after, is told the station's; each process the station hands over to
+    // is told the peer's.
     const s = await twins.station("node", { later: true });
     twins.stations.push(s);
     await twins.launch(s);
     const port = s.meshPorts()[0]!;
-    const peer = await twins.station("node", { port: await freeUdpPort(), later: true });
-    twins.stations.push(peer);
     twins.plane.peers.push({ id: s.id, name: "handed", ips: [`127.0.0.1:${port}`] });
     twins.plane.names.set(s.id, "handed");
+    const peer = await twins.station("node", { later: true });
+    twins.stations.push(peer);
+    twins.plane.names.set(peer.id, "peer");
     await twins.launch(peer);
+    twins.plane.peers.push({ id: peer.id, name: "peer", ips: [`127.0.0.1:${peer.meshPorts()[0]!}`] });
     for (const x of twins.stations) await until(`${x.id.slice(0, 8)}: online at the plane`, () => readJson(join(x.data, "run", "presence.json"))?.online === true, x.tail, 30_000);
     const front = frontPid(s.data);
     assert.ok(front > 0 && alive(front), `the launcher runs a front: ${s.tail()}`);

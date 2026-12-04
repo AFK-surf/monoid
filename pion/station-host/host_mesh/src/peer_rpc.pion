@@ -317,9 +317,11 @@ fn Plane::mesh_tick(self : Plane,w : World,now : Int64) -> Unit {
     net.retry=now+30000L
     match self.client.store.state {
       Some(state) if state.station==self.client.key.id && state.workspace!="" && state.removed_at.is_none() => {
-        self.bind_anew(clock_now_ms(w)/1000L)
         let env=BindEnv::of(env_get(w,"STILLFAIL_NO_DISCOVERY"),env_get(w,"STILLFAIL_NO_DHT"),env_get(w,"STILLFAIL_MESH_BIND_ADDR"),env_get(w,"STILLFAIL_MESH_DSCP"))
-        net.binding=self.issue(station_bind(self.client.key.seed,self.ways_sync.bound,env,self.congestion(),self.ways_sync.relay.binding))
+        if env.dscp_refused!="" { self.bind_failed(env.dscp_refused,now) } else {
+          self.bind_anew(clock_now_ms(w)/1000L)
+          net.binding=self.issue(station_bind(self.client.key.seed,self.ways_sync.bound,env,self.congestion(),self.ways_sync.relay.binding))
+        }
       }
       _ => ()
     }
@@ -337,6 +339,16 @@ fn Plane::mesh_tick(self : Plane,w : World,now : Int64) -> Unit {
     let _=net.waiting.remove(token)
     self.reply(q,station_mesh::encode_peer_answer_timeout("peer request timed out",true),None)
   }
+}
+
+// A bind that failed (or was not made), said, never kept quiet: a station off the mesh says why each time it tries, and
+// tries again soon.
+fn Plane::bind_failed(self : Plane,why : String,now : Int64) -> Unit {
+  let n=self.net
+  // timer: a retry after a failure, with a backoff
+  n.retry=now+n.bind_wait
+  self.said.push("mesh bind failed ("+(if self.front.is_some() { "at the launcher's front" } else { "here" })+"): "+why+"; trying again in "+n.bind_wait.to_string()+" ms")
+  n.bind_wait=if n.bind_wait*2L>BIND_AGAIN_MOST_MS { BIND_AGAIN_MOST_MS } else { n.bind_wait*2L }
 }
 
 fn Plane::remove_active(self : Plane, q : Exchange) -> Unit {
@@ -535,15 +547,7 @@ fn Plane::peer_completed(self : Plane,d : host_shim::ShellDone,now : Int64,secs 
   if d.id==n.binding {
     n.binding=0L
     n.endpoint=handle
-    if handle<0L {
-      // (said, never kept quiet: a station off the mesh says why each time it tries, and tries again soon)
-      let why=if d.error!="" { d.error } else { "no endpoint: "+d.json }
-      // timer: a retry after a failure, with a backoff
-      n.retry=now+n.bind_wait
-      self.said.push("mesh bind failed ("+(if self.front.is_some() { "at the launcher's front" } else { "here" })+"): "+why+"; trying again in "+n.bind_wait.to_string()+" ms")
-      n.bind_wait=if n.bind_wait*2L>BIND_AGAIN_MOST_MS { BIND_AGAIN_MOST_MS } else { n.bind_wait*2L }
-      return true
-    }
+    if handle<0L { self.bind_failed(if d.error!="" { d.error } else { "no endpoint: "+d.json },now); return true }
     n.bind_wait=BIND_AGAIN_FIRST_MS
     // (the token it was bound with is held; a front kept across a handover may hold an endpoint bound before it)
     self.ways_sync.relay.given=if handle>=0L && self.front.is_none() { self.ways_sync.relay.binding } else { "" }

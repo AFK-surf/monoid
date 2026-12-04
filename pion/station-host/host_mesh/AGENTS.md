@@ -59,7 +59,7 @@ between stations, forwarded ports, and the PeerAuth, Joined-Lock, `stationFile` 
   is named as Node's (`mesh-<pid>-<n>.sock`) so either engine sweeps one a dead process left; a listen, link or bind
   that fails is said in the log and tried again with a backoff, never left silent.
 - `src/bind_options.pion` binds the endpoint with Node's options exactly (front.ts `FrontEndpoint.bind`: Node's six
-  ALPNs in its order, `dht` only when false, no `relayOnly`, `bindAddr`/`dscp` only when set, config.json's congestion
+  ALPNs in its order, `dht` only when false, no `relayOnly`, `bindAddr`/`dscp` only when set, a DSCP not 1 to 63 refusing the bind as Node's, config.json's congestion
   controller). The front keeps one endpoint for both engines by those options (front `identity_of`): any other word
   of them makes it bind the station anew at each handover, cutting every connection. The ALPNs only Node serves
   (`stillfail/station/1`, Comma's tools, enrollment) are closed as they come (`unserved_alpn`).

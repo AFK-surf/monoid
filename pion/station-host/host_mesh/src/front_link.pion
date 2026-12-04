@@ -122,14 +122,16 @@ fn Plane::link_issue(self : Plane, call : LinkCall, op : String, fields : Array[
   match self.front { Some(f) => f.calls.set(self.serial,call); None => () }
 }
 
-// The pid a streams' socket's name gives (`mesh-<pid>-<n>.sock`), where it is one.
+// The pid a streams' socket's name gives (`mesh-<pid>-<n>.sock`, or `mesh-<pid>-host.sock` as this host named its own
+// before), where it is one.
 pub fn streams_socket_pid(name : String) -> Option[Int] {
   if !name.starts_with("mesh-") || !name.ends_with(".sock") { return None }
   let rest=name.slice(5,name.length()-5)
   let mut dash=-1
   for i in 0..<rest.length() { if rest.code_unit_at(i)==45 { dash=i; break } }
   if dash<=0 || dash==rest.length()-1 { return None }
-  for i in 0..<rest.length() { let c=rest.code_unit_at(i); if i!=dash && (c<48 || c>57) { return None } }
+  let last=if rest.slice(dash+1,rest.length())=="host" { dash } else { rest.length() }
+  for i in 0..<last { let c=rest.code_unit_at(i); if i!=dash && (c<48 || c>57) { return None } }
   match base_codec::parse_int64_str(rest.slice(0,dash)) { Some(n) if n>0L && n<=2147483647L => Some(n.to_int()); _ => None }
 }
 
@@ -510,6 +512,8 @@ fn Plane::front_completed(self : Plane, d : host_shim::ShellDone) -> Bool {
     LinkOpen => {
       f.opening=false
       if d.error!="" { self.front_lost("the mesh front is not reached: "+d.error); return true }
+      // (the streams' socket lost while it opened: a link with no streams is none; the next opens on one listened anew)
+      if f.listener<0L { self.link_issue(LinkIgnore,"tcp.close",[("id",base_codec::json_int64(id_of(value)))],None); return true }
       f.control=id_of(value)
       f.wait=250L
       for l in f.held { f.queue.push(l) }

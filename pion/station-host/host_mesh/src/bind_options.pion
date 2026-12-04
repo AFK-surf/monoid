@@ -25,6 +25,9 @@ pub struct BindEnv {
   dht : Bool
   bind_addr : String
   dscp : Option[Int]
+  // Why the DSCP the environment names is none (native.ts `bindStation`, the shell's `mark_with_dscp`): the station
+  // is not bound then, as Node's is not, rather than bound with its packets unmarked.
+  dscp_refused : String
 }
 
 pub fn BindEnv::of(no_discovery : Option[String], no_dht : Option[String], bind_addr : Option[String], dscp : Option[String]) -> BindEnv {
@@ -32,10 +35,19 @@ pub fn BindEnv::of(no_discovery : Option[String], no_dht : Option[String], bind_
     discovery: no_discovery != Some("1"),
     dht: no_dht != Some("1"),
     bind_addr: bind_addr.unwrap_or(""),
-    dscp: match dscp {
-      Some(d) => match base_codec::parse_int64_str(d) { Some(n) if n >= 1L && n <= 63L => Some(n.to_int()); _ => None }
-      None => None
-    },
+    dscp: match dscp { Some(d) => match dscp_of(d) { Ok(n) => Some(n); Err(_) => None }; None => None },
+    dscp_refused: match dscp { Some(d) => match dscp_of(d) { Ok(_) => ""; Err(e) => e }; None => "" },
+  }
+}
+
+// STILLFAIL_MESH_DSCP as Node takes it: one to three digits (native.ts), 1 to 63 (the shell's `mark_with_dscp`).
+fn dscp_of(d : String) -> Result[Int, String] {
+  let mut digits = d.length() >= 1 && d.length() <= 3
+  for i in 0..<d.length() { let c = d.code_unit_at(i); if c < 48 || c > 57 { digits = false } }
+  if !digits { return Err("STILLFAIL_MESH_DSCP must be a DSCP, 1 to 63, not \"" + d + "\"") }
+  match base_codec::parse_int64_str(d) {
+    Some(n) if n >= 1L && n <= 63L => Ok(n.to_int())
+    _ => Err("the DSCP to mark the mesh's packets with must be 1 to 63, not " + d)
   }
 }
 
