@@ -419,6 +419,12 @@ pub let held_pictures_waiting : Ref[Array[String]] = Ref([])
 pub let first_page_waits : @signals.Signal[Bool] = @signals.signal(false)
 
 ///|
+/// Whether the Android first-page splash exit (`first_splash_node` hollow-eye zoom-through) is currently animating.
+/// Kept in `sfbase` so offscreen pre-shaping (`sidebar_node`'s `words_ahead`) defers until after the exit completes.
+// reset in sfapp's reset()
+pub let first_splash_leaving : @signals.Signal[Bool] = @signals.signal(false)
+
+///|
 /// The picture of a chat's file (Source's `file`) read by a node of the window's tree: told as it comes, fails or is
 /// asked again (ChatImages::track), where `file` alone tells nothing (the old views' read, built again each frame).
 pub fn Source::file_told(self : Source, station : String, key : String, name : String) -> String {

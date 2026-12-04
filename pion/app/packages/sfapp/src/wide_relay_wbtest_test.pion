@@ -2,11 +2,11 @@
 // source: wide_relay_wbtest.mbt
 // target: native
 // mbt2pion_commit: fec22e3e48e3077962e8613abb1db89de37c5acf
-// toolchain_lock: 99a367a2427a2007d9b02042fd01f0f4bc8a9658f3e4fcee4c2f20858ca8befa
-// source_commit: ea2f6be96149cfe5ddb109105dde9063c74d3e8e
+// toolchain_lock: e326f72671daf5c7064c3b42fbb3caad768fcf3b8bd6a3fe197ec95713603657
+// source_commit: f76cc3ed7f9c65321b85d57be777a3cfddb9205f
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 4c5ba787bcce12611adef46772d51d6929c2105ac2fcfd53327e37deb1a323ff
+// abi-sha256: 6d34ca399f01d23a1a0d5d06d7eaeafc3b117be7f0d9dc6141d0019a94467bd8
 
 import "mbt_compat"
 import "motion"
@@ -33,11 +33,11 @@ fn relay_via_at_right(t : ui::Tester) -> Unit {
     Some(r) => r
     Option::None => mbt_compat::opt_unwrap(t.rect_of("新 thread · 更换"))
   }
-  { let __mbt_aa_33915 = via_x > name_x; if !(__mbt_aa_33915) { panic("assertion failed at wide_relay_wbtest.mbt:19: expected true") } }
+  { let __mbt_aa_33939 = via_x > name_x; if !(__mbt_aa_33939) { panic("assertion failed at wide_relay_wbtest.mbt:19: expected true") } }
   // (in line as laid out, whole points alike; not assert_eq: on its way in, each end drawn is its own place and width
   // each times the panel's scale, Tree::projected's, and two such sums may part in their last bit)
   let ends = (end_x + end_w, change.0 + change.2)
-  { let __mbt_aa_33916 = (ends.0 - ends.1).abs() < 0.01; let __mbt_aa_33917 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = ends; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1))]) })}"; if !(__mbt_aa_33916) { panic("assertion failed at wide_relay_wbtest.mbt:23: " + __mbt_aa_33917) } }
+  { let __mbt_aa_33940 = (ends.0 - ends.1).abs() < 0.01; let __mbt_aa_33941 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = ends; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1))]) })}"; if !(__mbt_aa_33940) { panic("assertion failed at wide_relay_wbtest.mbt:23: " + __mbt_aa_33941) } }
 }
 
 ///|
@@ -45,10 +45,10 @@ test "wide: 接力到频道 from a row's menu: the dialog lists the bot's places
   new_run()
   let calls : Array[Made] = []
   let base = sffixture::fixture("home")
-  let src : sfbase::Source = { let __mbt_su_b_33918 : sfbase::Source = base; sfbase::Source::{ topic_read: __mbt_su_b_33918.topic_read, topic_key: __mbt_su_b_33918.topic_key, topic_keyed: __mbt_su_b_33918.topic_keyed, topic_scope: __mbt_su_b_33918.topic_scope, topic_alive: __mbt_su_b_33918.topic_alive, topic_lease_own: __mbt_su_b_33918.topic_lease_own, waits: __mbt_su_b_33918.waits, generation: __mbt_su_b_33918.generation, call: fn(name, params, done) {
+  let src : sfbase::Source = { let __mbt_su_b_33942 : sfbase::Source = base; sfbase::Source::{ topic_read: __mbt_su_b_33942.topic_read, topic_key: __mbt_su_b_33942.topic_key, topic_keyed: __mbt_su_b_33942.topic_keyed, topic_scope: __mbt_su_b_33942.topic_scope, topic_alive: __mbt_su_b_33942.topic_alive, topic_lease_own: __mbt_su_b_33942.topic_lease_own, waits: __mbt_su_b_33942.waits, generation: __mbt_su_b_33942.generation, call: fn(name, params, done) {
     calls.push(Made::{ name: name, params: params, bytes: Option::None, done: done })
     (base.call)(name, params, done)
-  }, call_bytes: __mbt_su_b_33918.call_bytes, read_bytes: __mbt_su_b_33918.read_bytes, read_going: __mbt_su_b_33918.read_going, stream: __mbt_su_b_33918.stream, cancel: __mbt_su_b_33918.cancel, sign_in: __mbt_su_b_33918.sign_in, signing_in: __mbt_su_b_33918.signing_in, sign_in_step: __mbt_su_b_33918.sign_in_step, picture: __mbt_su_b_33918.picture, picture_waits: __mbt_su_b_33918.picture_waits, fatal: __mbt_su_b_33918.fatal, file: __mbt_su_b_33918.file, poster: __mbt_su_b_33918.poster, draft_picture: __mbt_su_b_33918.draft_picture, images: __mbt_su_b_33918.images, now: __mbt_su_b_33918.now, leave: __mbt_su_b_33918.leave, release: __mbt_su_b_33918.release, refresh: __mbt_su_b_33918.refresh, read_only: __mbt_su_b_33918.read_only, reads_ahead: __mbt_su_b_33918.reads_ahead, asks_devices: __mbt_su_b_33918.asks_devices, asks_outline: __mbt_su_b_33918.asks_outline, switches_ahead: __mbt_su_b_33918.switches_ahead, asks_station_updates: __mbt_su_b_33918.asks_station_updates, asks_station_move: __mbt_su_b_33918.asks_station_move, asks_station_workspaces: __mbt_su_b_33918.asks_station_workspaces, asks_terminals: __mbt_su_b_33918.asks_terminals, asks_agent_rates: __mbt_su_b_33918.asks_agent_rates, swr_views: __mbt_su_b_33918.swr_views, gates_opens: __mbt_su_b_33918.gates_opens } }
+  }, call_bytes: __mbt_su_b_33942.call_bytes, read_bytes: __mbt_su_b_33942.read_bytes, read_going: __mbt_su_b_33942.read_going, stream: __mbt_su_b_33942.stream, cancel: __mbt_su_b_33942.cancel, sign_in: __mbt_su_b_33942.sign_in, signing_in: __mbt_su_b_33942.signing_in, sign_in_step: __mbt_su_b_33942.sign_in_step, picture: __mbt_su_b_33942.picture, picture_waits: __mbt_su_b_33942.picture_waits, fatal: __mbt_su_b_33942.fatal, file: __mbt_su_b_33942.file, poster: __mbt_su_b_33942.poster, draft_picture: __mbt_su_b_33942.draft_picture, images: __mbt_su_b_33942.images, now: __mbt_su_b_33942.now, leave: __mbt_su_b_33942.leave, release: __mbt_su_b_33942.release, refresh: __mbt_su_b_33942.refresh, read_only: __mbt_su_b_33942.read_only, reads_ahead: __mbt_su_b_33942.reads_ahead, asks_devices: __mbt_su_b_33942.asks_devices, asks_outline: __mbt_su_b_33942.asks_outline, switches_ahead: __mbt_su_b_33942.switches_ahead, asks_station_updates: __mbt_su_b_33942.asks_station_updates, asks_station_move: __mbt_su_b_33942.asks_station_move, asks_station_workspaces: __mbt_su_b_33942.asks_station_workspaces, asks_terminals: __mbt_su_b_33942.asks_terminals, asks_agent_rates: __mbt_su_b_33942.asks_agent_rates, swr_views: __mbt_su_b_33942.swr_views, gates_opens: __mbt_su_b_33942.gates_opens } }
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=0, loc="src/sfapp/wide_relay_wbtest.mbt:38:11-38:101@stillfail")
   let (x, y) = mbt_compat::opt_unwrap(t.find("整理发布清单"))
   t.right_click(x, y)
@@ -56,40 +56,40 @@ test "wide: 接力到频道 from a row's menu: the dialog lists the bot's places
   open_share(t)
   t.tap_text("接力到频道")
   t.frame()
-  { let __mbt_aa_33919 = named(calls, "chat.relayPlaces").length(); let __mbt_aa_33920 = 1; if !(__mbt_aa_33919 == __mbt_aa_33920) { panic("assert_eq failed at wide_relay_wbtest.mbt:45") } }
+  { let __mbt_aa_33943 = named(calls, "chat.relayPlaces").length(); let __mbt_aa_33944 = 1; if !(__mbt_aa_33943 == __mbt_aa_33944) { panic("assert_eq failed at wide_relay_wbtest.mbt:45") } }
   t.frame()
-  { let __mbt_aa_33921 = t.find("接力到频道") is Some(_); if !(__mbt_aa_33921) { panic("assertion failed at wide_relay_wbtest.mbt:47: expected true") } }
+  { let __mbt_aa_33945 = t.find("接力到频道") is Some(_); if !(__mbt_aa_33945) { panic("assertion failed at wide_relay_wbtest.mbt:47: expected true") } }
   // its search typed into at once: the keyboard's focus there as it opens (the presenters' `field`)
-  { let __mbt_aa_33922 = t.ctx().field_focused(); let __mbt_aa_33923 : String = "the search not focused as the relay opened with keyboard and mouse"; if !(__mbt_aa_33922) { panic("assertion failed at wide_relay_wbtest.mbt:49: " + __mbt_aa_33923) } }
-  { let __mbt_aa_33924 = t.find("#dev") is Some(_); let __mbt_aa_33925 : String = mbt_compat::arr_map(t.words(), fn(w) { w.0 }).join("|"); if !(__mbt_aa_33924) { panic("assertion failed at wide_relay_wbtest.mbt:50: " + __mbt_aa_33925) } }
-  { let __mbt_aa_33926 = t.find("🔒 #ops") is Some(_); if !(__mbt_aa_33926) { panic("assertion failed at wide_relay_wbtest.mbt:51: expected true") } }
+  { let __mbt_aa_33946 = t.ctx().field_focused(); let __mbt_aa_33947 : String = "the search not focused as the relay opened with keyboard and mouse"; if !(__mbt_aa_33946) { panic("assertion failed at wide_relay_wbtest.mbt:49: " + __mbt_aa_33947) } }
+  { let __mbt_aa_33948 = t.find("#dev") is Some(_); let __mbt_aa_33949 : String = mbt_compat::arr_map(t.words(), fn(w) { w.0 }).join("|"); if !(__mbt_aa_33948) { panic("assertion failed at wide_relay_wbtest.mbt:50: " + __mbt_aa_33949) } }
+  { let __mbt_aa_33950 = t.find("🔒 #ops") is Some(_); if !(__mbt_aa_33950) { panic("assertion failed at wide_relay_wbtest.mbt:51: expected true") } }
   // relayed to before: first
   let (_, dev_y) = mbt_compat::opt_unwrap(t.find("#dev"))
   let (_, ops_y) = mbt_compat::opt_unwrap(t.find("🔒 #ops"))
-  { let __mbt_aa_33927 = dev_y < ops_y; if !(__mbt_aa_33927) { panic("assertion failed at wide_relay_wbtest.mbt:55: expected true") } }
+  { let __mbt_aa_33951 = dev_y < ops_y; if !(__mbt_aa_33951) { panic("assertion failed at wide_relay_wbtest.mbt:55: expected true") } }
   t.tap_text("#dev")
   t.frame()
-  { let __mbt_aa_33928 = t.find("接力到 #dev") is Some(_); if !(__mbt_aa_33928) { panic("assertion failed at wide_relay_wbtest.mbt:58: expected true") } }
-  { let __mbt_aa_33929 = t.find("开头附一句（可选）") is Some(_); if !(__mbt_aa_33929) { panic("assertion failed at wide_relay_wbtest.mbt:59: expected true") } }
+  { let __mbt_aa_33952 = t.find("接力到 #dev") is Some(_); if !(__mbt_aa_33952) { panic("assertion failed at wide_relay_wbtest.mbt:58: expected true") } }
+  { let __mbt_aa_33953 = t.find("开头附一句（可选）") is Some(_); if !(__mbt_aa_33953) { panic("assertion failed at wide_relay_wbtest.mbt:59: expected true") } }
   // who replies there, under the place at its right: its end in line with the place's 更换
   relay_via_at_right(t)
   t.tap_text("接力到 #dev")
   t.frame()
   let relayed = named(calls, "chat.relay")
-  { let __mbt_aa_33930 = relayed.length(); let __mbt_aa_33931 = 1; if !(__mbt_aa_33930 == __mbt_aa_33931) { panic("assert_eq failed at wide_relay_wbtest.mbt:65") } }
-  { let __mbt_aa_33932 = settings::text(Some(relayed[0].params), "connect"); let __mbt_aa_33933 = "slack-1"; if !(__mbt_aa_33932 == __mbt_aa_33933) { panic("assert_eq failed at wide_relay_wbtest.mbt:66") } }
-  { let __mbt_aa_33934 = settings::text(Some(relayed[0].params), "channel"); let __mbt_aa_33935 = "C1"; if !(__mbt_aa_33934 == __mbt_aa_33935) { panic("assert_eq failed at wide_relay_wbtest.mbt:67") } }
+  { let __mbt_aa_33954 = relayed.length(); let __mbt_aa_33955 = 1; if !(__mbt_aa_33954 == __mbt_aa_33955) { panic("assert_eq failed at wide_relay_wbtest.mbt:65") } }
+  { let __mbt_aa_33956 = settings::text(Some(relayed[0].params), "connect"); let __mbt_aa_33957 = "slack-1"; if !(__mbt_aa_33956 == __mbt_aa_33957) { panic("assert_eq failed at wide_relay_wbtest.mbt:66") } }
+  { let __mbt_aa_33958 = settings::text(Some(relayed[0].params), "channel"); let __mbt_aa_33959 = "C1"; if !(__mbt_aa_33958 == __mbt_aa_33959) { panic("assert_eq failed at wide_relay_wbtest.mbt:67") } }
   // the dialog leaving as it relayed: no more read out as one
-  { let __mbt_aa_33936 = relay_dialog(t) is Option::None; let __mbt_aa_33937 : String = "the dialog not leaving once relayed"; if !(__mbt_aa_33936) { panic("assertion failed at wide_relay_wbtest.mbt:69: " + __mbt_aa_33937) } }
+  { let __mbt_aa_33960 = relay_dialog(t) is Option::None; let __mbt_aa_33961 : String = "the dialog not leaving once relayed"; if !(__mbt_aa_33960) { panic("assertion failed at wide_relay_wbtest.mbt:69: " + __mbt_aa_33961) } }
   // where it went said
   // (said at once, read out: seen as it has come in, toast_said)
-  { let __mbt_aa_33938 = toast_said(t, "已接力到 #dev"); if !(__mbt_aa_33938) { panic("assertion failed at wide_relay_wbtest.mbt:72: expected true") } }
+  { let __mbt_aa_33962 = toast_said(t, "已接力到 #dev"); if !(__mbt_aa_33962) { panic("assertion failed at wide_relay_wbtest.mbt:72: expected true") } }
   t.run_for(motion::presence_in_ms)
-  { let __mbt_aa_33939 = t.find("已接力到 #dev") is Some(_); if !(__mbt_aa_33939) { panic("assertion failed at wide_relay_wbtest.mbt:74: expected true") } }
+  { let __mbt_aa_33963 = t.find("已接力到 #dev") is Some(_); if !(__mbt_aa_33963) { panic("assertion failed at wide_relay_wbtest.mbt:74: expected true") } }
   // the dialog gone once its way out is over (asserted after it, not in the press's frame: what it showed, the note
   // with it, is kept on that way, where it was emptied before it closed)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_33940 = t.find("开头附一句（可选）") is Option::None; if !(__mbt_aa_33940) { panic("assertion failed at wide_relay_wbtest.mbt:78: expected true") } }
+  { let __mbt_aa_33964 = t.find("开头附一句（可选）") is Option::None; if !(__mbt_aa_33964) { panic("assertion failed at wide_relay_wbtest.mbt:78: expected true") } }
 }
 
 ///|
@@ -98,7 +98,7 @@ test "wide: an @ typed in the relay's note offers the people there in a popover 
   let calls : Array[Made] = []
   let base = sffixture::fixture("home")
   let people : mbt_compat::MbtJson = mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::String("U1")), ("name", mbt_compat::MbtJson::String("pengxiao")), ("aka", mbt_compat::MbtJson::String("Peng Xiao"))])), mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::String("U2")), ("name", mbt_compat::MbtJson::String("peter"))]))])
-  let src : sfbase::Source = { let __mbt_su_b_33941 : sfbase::Source = base; sfbase::Source::{ topic_read: __mbt_su_b_33941.topic_read, topic_key: __mbt_su_b_33941.topic_key, topic_keyed: __mbt_su_b_33941.topic_keyed, topic_scope: __mbt_su_b_33941.topic_scope, topic_alive: __mbt_su_b_33941.topic_alive, topic_lease_own: __mbt_su_b_33941.topic_lease_own, waits: __mbt_su_b_33941.waits, generation: __mbt_su_b_33941.generation, call: fn(name, params, done) {
+  let src : sfbase::Source = { let __mbt_su_b_33965 : sfbase::Source = base; sfbase::Source::{ topic_read: __mbt_su_b_33965.topic_read, topic_key: __mbt_su_b_33965.topic_key, topic_keyed: __mbt_su_b_33965.topic_keyed, topic_scope: __mbt_su_b_33965.topic_scope, topic_alive: __mbt_su_b_33965.topic_alive, topic_lease_own: __mbt_su_b_33965.topic_lease_own, waits: __mbt_su_b_33965.waits, generation: __mbt_su_b_33965.generation, call: fn(name, params, done) {
     calls.push(Made::{ name: name, params: params, bytes: Option::None, done: done })
     match name {
       "chat.relayPeople" => done(Ok(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("people", people)]))))
@@ -116,7 +116,7 @@ test "wide: an @ typed in the relay's note offers the people there in a popover 
       }
       _ => (base.call)(name, params, done)
     }
-  }, call_bytes: __mbt_su_b_33941.call_bytes, read_bytes: __mbt_su_b_33941.read_bytes, read_going: __mbt_su_b_33941.read_going, stream: __mbt_su_b_33941.stream, cancel: __mbt_su_b_33941.cancel, sign_in: __mbt_su_b_33941.sign_in, signing_in: __mbt_su_b_33941.signing_in, sign_in_step: __mbt_su_b_33941.sign_in_step, picture: __mbt_su_b_33941.picture, picture_waits: __mbt_su_b_33941.picture_waits, fatal: __mbt_su_b_33941.fatal, file: __mbt_su_b_33941.file, poster: __mbt_su_b_33941.poster, draft_picture: __mbt_su_b_33941.draft_picture, images: __mbt_su_b_33941.images, now: __mbt_su_b_33941.now, leave: __mbt_su_b_33941.leave, release: __mbt_su_b_33941.release, refresh: __mbt_su_b_33941.refresh, read_only: __mbt_su_b_33941.read_only, reads_ahead: __mbt_su_b_33941.reads_ahead, asks_devices: __mbt_su_b_33941.asks_devices, asks_outline: __mbt_su_b_33941.asks_outline, switches_ahead: __mbt_su_b_33941.switches_ahead, asks_station_updates: __mbt_su_b_33941.asks_station_updates, asks_station_move: __mbt_su_b_33941.asks_station_move, asks_station_workspaces: __mbt_su_b_33941.asks_station_workspaces, asks_terminals: __mbt_su_b_33941.asks_terminals, asks_agent_rates: __mbt_su_b_33941.asks_agent_rates, swr_views: __mbt_su_b_33941.swr_views, gates_opens: __mbt_su_b_33941.gates_opens } }
+  }, call_bytes: __mbt_su_b_33965.call_bytes, read_bytes: __mbt_su_b_33965.read_bytes, read_going: __mbt_su_b_33965.read_going, stream: __mbt_su_b_33965.stream, cancel: __mbt_su_b_33965.cancel, sign_in: __mbt_su_b_33965.sign_in, signing_in: __mbt_su_b_33965.signing_in, sign_in_step: __mbt_su_b_33965.sign_in_step, picture: __mbt_su_b_33965.picture, picture_waits: __mbt_su_b_33965.picture_waits, fatal: __mbt_su_b_33965.fatal, file: __mbt_su_b_33965.file, poster: __mbt_su_b_33965.poster, draft_picture: __mbt_su_b_33965.draft_picture, images: __mbt_su_b_33965.images, now: __mbt_su_b_33965.now, leave: __mbt_su_b_33965.leave, release: __mbt_su_b_33965.release, refresh: __mbt_su_b_33965.refresh, read_only: __mbt_su_b_33965.read_only, reads_ahead: __mbt_su_b_33965.reads_ahead, asks_devices: __mbt_su_b_33965.asks_devices, asks_outline: __mbt_su_b_33965.asks_outline, switches_ahead: __mbt_su_b_33965.switches_ahead, asks_station_updates: __mbt_su_b_33965.asks_station_updates, asks_station_move: __mbt_su_b_33965.asks_station_move, asks_station_workspaces: __mbt_su_b_33965.asks_station_workspaces, asks_terminals: __mbt_su_b_33965.asks_terminals, asks_agent_rates: __mbt_su_b_33965.asks_agent_rates, swr_views: __mbt_su_b_33965.swr_views, gates_opens: __mbt_su_b_33965.gates_opens } }
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=0, loc="src/sfapp/wide_relay_wbtest.mbt:111:11-111:101@stillfail")
   let (x, y) = mbt_compat::opt_unwrap(t.find("整理发布清单"))
   t.right_click(x, y)
@@ -130,50 +130,50 @@ test "wide: an @ typed in the relay's note offers the people there in a popover 
   // nobody asked for till an @ is typed
   t.type_text("看下 ")
   t.frame()
-  { let __mbt_aa_33942 = named(calls, "chat.relayPeople").length(); let __mbt_aa_33943 = 0; if !(__mbt_aa_33942 == __mbt_aa_33943) { panic("assert_eq failed at wide_relay_wbtest.mbt:124") } }
+  { let __mbt_aa_33966 = named(calls, "chat.relayPeople").length(); let __mbt_aa_33967 = 0; if !(__mbt_aa_33966 == __mbt_aa_33967) { panic("assert_eq failed at wide_relay_wbtest.mbt:124") } }
   t.type_text("@p")
   t.frame()
   t.frame()
   let asked = named(calls, "chat.relayPeople")
-  { let __mbt_aa_33944 = asked.length(); let __mbt_aa_33945 = 1; if !(__mbt_aa_33944 == __mbt_aa_33945) { panic("assert_eq failed at wide_relay_wbtest.mbt:129") } }
-  { let __mbt_aa_33946 = settings::text(Some(asked[0].params), "connect"); let __mbt_aa_33947 = "slack-1"; if !(__mbt_aa_33946 == __mbt_aa_33947) { panic("assert_eq failed at wide_relay_wbtest.mbt:130") } }
-  { let __mbt_aa_33948 = settings::text(Some(asked[0].params), "channel"); let __mbt_aa_33949 = "C1"; if !(__mbt_aa_33948 == __mbt_aa_33949) { panic("assert_eq failed at wide_relay_wbtest.mbt:131") } }
+  { let __mbt_aa_33968 = asked.length(); let __mbt_aa_33969 = 1; if !(__mbt_aa_33968 == __mbt_aa_33969) { panic("assert_eq failed at wide_relay_wbtest.mbt:129") } }
+  { let __mbt_aa_33970 = settings::text(Some(asked[0].params), "connect"); let __mbt_aa_33971 = "slack-1"; if !(__mbt_aa_33970 == __mbt_aa_33971) { panic("assert_eq failed at wide_relay_wbtest.mbt:130") } }
+  { let __mbt_aa_33972 = settings::text(Some(asked[0].params), "channel"); let __mbt_aa_33973 = "C1"; if !(__mbt_aa_33972 == __mbt_aa_33973) { panic("assert_eq failed at wide_relay_wbtest.mbt:131") } }
   t.frame()
-  { let __mbt_aa_33950 = t.find("可以 @ 的人") is Some(_); let __mbt_aa_33951 : String = mbt_compat::arr_map(t.words(), fn(w) { w.0 }).join("|"); if !(__mbt_aa_33950) { panic("assertion failed at wide_relay_wbtest.mbt:133: " + __mbt_aa_33951) } }
-  { let __mbt_aa_33952 = t.find("Peng Xiao") is Some(_); if !(__mbt_aa_33952) { panic("assertion failed at wide_relay_wbtest.mbt:134: expected true") } }
+  { let __mbt_aa_33974 = t.find("可以 @ 的人") is Some(_); let __mbt_aa_33975 : String = mbt_compat::arr_map(t.words(), fn(w) { w.0 }).join("|"); if !(__mbt_aa_33974) { panic("assertion failed at wide_relay_wbtest.mbt:133: " + __mbt_aa_33975) } }
+  { let __mbt_aa_33976 = t.find("Peng Xiao") is Some(_); if !(__mbt_aa_33976) { panic("assertion failed at wide_relay_wbtest.mbt:134: expected true") } }
   // under the note (open only while the note has the focus: it keeps the keys)
   let (_, label_y, _, label_h) = mbt_compat::opt_unwrap(t.rect_of("开头附一句（可选）"))
   let (_, menu_y, _, _) = mbt_compat::opt_unwrap(t.rect_of("pengxiao"))
-  { let __mbt_aa_33953 = menu_y > label_y + label_h + 36.0; let __mbt_aa_33954 : String = "the menu over the note"; if !(__mbt_aa_33953) { panic("assertion failed at wide_relay_wbtest.mbt:138: " + __mbt_aa_33954) } }
+  { let __mbt_aa_33977 = menu_y > label_y + label_h + 36.0; let __mbt_aa_33978 : String = "the menu over the note"; if !(__mbt_aa_33977) { panic("assertion failed at wide_relay_wbtest.mbt:138: " + __mbt_aa_33978) } }
   // ↓ chooses the next, Enter puts it in (not relaying)
   t.key(ui::key_code_down)
   t.enter()
   t.frame()
-  { let __mbt_aa_33955 = sfbase::relaying.note.text(); let __mbt_aa_33956 = "看下 @peter "; if !(__mbt_aa_33955 == __mbt_aa_33956) { panic("assert_eq failed at wide_relay_wbtest.mbt:143") } }
-  { let __mbt_aa_33957 = named(calls, "chat.relay").length(); let __mbt_aa_33958 = 0; if !(__mbt_aa_33957 == __mbt_aa_33958) { panic("assert_eq failed at wide_relay_wbtest.mbt:144") } }
+  { let __mbt_aa_33979 = sfbase::relaying.note.text(); let __mbt_aa_33980 = "看下 @peter "; if !(__mbt_aa_33979 == __mbt_aa_33980) { panic("assert_eq failed at wide_relay_wbtest.mbt:143") } }
+  { let __mbt_aa_33981 = named(calls, "chat.relay").length(); let __mbt_aa_33982 = 0; if !(__mbt_aa_33981 == __mbt_aa_33982) { panic("assert_eq failed at wide_relay_wbtest.mbt:144") } }
   // (gone once its way out is over)
   t.run_for(motion::pop_out_ms)
-  { let __mbt_aa_33959 = t.find("可以 @ 的人") is Option::None; let __mbt_aa_33960 : String = "still offered once picked"; if !(__mbt_aa_33959) { panic("assertion failed at wide_relay_wbtest.mbt:147: " + __mbt_aa_33960) } }
+  { let __mbt_aa_33983 = t.find("可以 @ 的人") is Option::None; let __mbt_aa_33984 : String = "still offered once picked"; if !(__mbt_aa_33983) { panic("assertion failed at wide_relay_wbtest.mbt:147: " + __mbt_aa_33984) } }
   // another @: Escape closes the menu for it, and the dialog stays
   t.type_text("@p")
   t.frame()
   t.frame()
-  { let __mbt_aa_33961 = t.find("可以 @ 的人") is Some(_); if !(__mbt_aa_33961) { panic("assertion failed at wide_relay_wbtest.mbt:152: expected true") } }
+  { let __mbt_aa_33985 = t.find("可以 @ 的人") is Some(_); if !(__mbt_aa_33985) { panic("assertion failed at wide_relay_wbtest.mbt:152: expected true") } }
   t.key(ui::key_escape)
   t.run_for(motion::pop_out_ms)
-  { let __mbt_aa_33962 = t.find("可以 @ 的人") is Option::None; if !(__mbt_aa_33962) { panic("assertion failed at wide_relay_wbtest.mbt:155: expected true") } }
-  { let __mbt_aa_33963 = t.find("开头附一句（可选）") is Some(_); let __mbt_aa_33964 : String = "the dialog went with the menu"; if !(__mbt_aa_33963) { panic("assertion failed at wide_relay_wbtest.mbt:156: " + __mbt_aa_33964) } }
-  { let __mbt_aa_33965 = sfbase::relaying.note.text(); let __mbt_aa_33966 = "看下 @peter @p"; if !(__mbt_aa_33965 == __mbt_aa_33966) { panic("assert_eq failed at wide_relay_wbtest.mbt:157") } }
+  { let __mbt_aa_33986 = t.find("可以 @ 的人") is Option::None; if !(__mbt_aa_33986) { panic("assertion failed at wide_relay_wbtest.mbt:155: expected true") } }
+  { let __mbt_aa_33987 = t.find("开头附一句（可选）") is Some(_); let __mbt_aa_33988 : String = "the dialog went with the menu"; if !(__mbt_aa_33987) { panic("assertion failed at wide_relay_wbtest.mbt:156: " + __mbt_aa_33988) } }
+  { let __mbt_aa_33989 = sfbase::relaying.note.text(); let __mbt_aa_33990 = "看下 @peter @p"; if !(__mbt_aa_33989 == __mbt_aa_33990) { panic("assert_eq failed at wide_relay_wbtest.mbt:157") } }
   // a third: a press puts one in
   t.type_text(" @p")
   t.frame()
   t.frame()
   t.tap_text("pengxiao")
   t.frame()
-  { let __mbt_aa_33967 = sfbase::relaying.note.text(); let __mbt_aa_33968 = "看下 @peter @p @pengxiao "; if !(__mbt_aa_33967 == __mbt_aa_33968) { panic("assert_eq failed at wide_relay_wbtest.mbt:164") } }
-  { let __mbt_aa_33969 = named(calls, "chat.relayPeople").length(); let __mbt_aa_33970 = 1; let __mbt_aa_33971 : String = "read once for the place"; if !(__mbt_aa_33969 == __mbt_aa_33970) { panic("assert_eq failed at wide_relay_wbtest.mbt:165" + ": " + __mbt_aa_33971) } }
+  { let __mbt_aa_33991 = sfbase::relaying.note.text(); let __mbt_aa_33992 = "看下 @peter @p @pengxiao "; if !(__mbt_aa_33991 == __mbt_aa_33992) { panic("assert_eq failed at wide_relay_wbtest.mbt:164") } }
+  { let __mbt_aa_33993 = named(calls, "chat.relayPeople").length(); let __mbt_aa_33994 = 1; let __mbt_aa_33995 : String = "read once for the place"; if !(__mbt_aa_33993 == __mbt_aa_33994) { panic("assert_eq failed at wide_relay_wbtest.mbt:165" + ": " + __mbt_aa_33995) } }
   t.tap_text("接力到 #dev")
   t.frame()
   let relayed = named(calls, "chat.relay")
-  { let __mbt_aa_33972 = settings::text(Some(relayed[0].params), "note"); let __mbt_aa_33973 = "看下 @peter @p @pengxiao "; if !(__mbt_aa_33972 == __mbt_aa_33973) { panic("assert_eq failed at wide_relay_wbtest.mbt:169") } }
+  { let __mbt_aa_33996 = settings::text(Some(relayed[0].params), "note"); let __mbt_aa_33997 = "看下 @peter @p @pengxiao "; if !(__mbt_aa_33996 == __mbt_aa_33997) { panic("assert_eq failed at wide_relay_wbtest.mbt:169") } }
 }

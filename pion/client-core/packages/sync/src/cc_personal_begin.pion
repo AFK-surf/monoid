@@ -61,15 +61,14 @@ fn ClientCore::personal_surface_k(self : ClientCore, fence : PersonalFence, rest
     let rd = st.read
     rd.read_no += 1
     let no = rd.read_no
-    self.personal_record_candidates(kept, false)
-    let (chain, more) = self.personal_best(kept)
-    self.personal_heard_k(fence, chain, more, PersonalHeardFrom::{ chains: Some(kept), n: self.personal_next_heard(), no: Some(no) }, fn() -> Unit {
+    // (in the person's turn already, a begin's)
+    self.personal_heard_in_turn_k(fence, [], [], PersonalHeardFrom::{ chains: Some(kept), n: self.personal_next_heard(), no: Some(no) }, fn() -> Unit {
       if self.personal_fence_broken(fence).is_none() {
         let _ = self.personal_heard_of(no, kept, rd.fresh_answered, rd.reached_answered, self.personal_others_in(kept))
         self.pair_told(false, true)
       }
       held(true)
-    })
+    }, record=Some((kept, false)))
     return
   }
   self.cloud_lock_req_k(sub, "GET", PERSONAL_LOCK_PATH, None, LOCK_ASKED_MS, fn() -> Bool { self.personal_fence_broken(fence).is_none() }, fn(step : CloudLockStep) -> Unit {
@@ -188,7 +187,8 @@ fn ClientCore::personal_sign_genesis_k(
   let sub = fence.sub
   let st = self.lock_writes.personal
   let c = native_lock_crypto()
-  let key = match self.personal_key() {
+  // (a genesis by this device's own key alone, the one the begin made or unsealed: `#myKey`, never `#keyOf`)
+  let key = match self.personal_main_key() {
     Some(x) => x
     None => {
       k(Err(self.personal_no_key_err()))
@@ -452,7 +452,9 @@ fn ClientCore::personal_begin_here_k(
           }
           None => ()
         }
-        if self.personal_standing() != "none" {
+        // (a pre-registration claimed, pinned or not: this device is the person's by that lock, never begins another
+        // with nobody asked, `mayBeginQuietly`)
+        if self.personal_standing() != "none" || self.personal_prereg_claimed() {
           done()
           k(Err(self.personal_begun_err()))
           return
@@ -590,7 +592,12 @@ fn ClientCore::personal_restart_k(self : ClientCore, fence : PersonalFence, reas
               }
               st.seen = []
               self.pair_told(false, true)
-              finish(lr)
+              // (a claim of a lock left let go of with it, as `restart` lets it go once begun)
+              if st.prereg.is_some() {
+                self.prereg_change_k(fence, fn(cur) { if cur.is_some() { Ok(Some(None)) } else { Ok(None) } }, fn(_ : Result[Unit, protocol::CoreError]) -> Unit { finish(lr) })
+              } else {
+                finish(lr)
+              }
             })
           }
         }
@@ -629,6 +636,7 @@ fn ClientCore::personal_restart_k(self : ClientCore, fence : PersonalFence, reas
       Err(e) => k(Err(self.personal_key_refused(e)))
       Ok((key, Some(h))) => with_handle(key, h)
       Ok((key, None)) =>
+      // (a genesis is signed by this device's own key alone, `#myKey`: never a pre-registration's)
       (host.unseal)(reason, fn(u : Result[Int, String]) -> Unit {
         match u {
           Err(e) => k(Err(self.personal_key_refused(e)))
@@ -668,6 +676,21 @@ fn ClientCore::personal_forget_k(self : ClientCore, fence : PersonalFence, reaso
         match r {
           Err(e) => k(Err(e))
           Ok(_) => self.personal_forget_k(fence, reason, k, asked=true)
+        }
+      })
+      return
+    }
+    // (this device's pre-registration let go of on the disk first, claimed or not, `forget`'s: a station saying the old
+    // root again, before or after a restart, is never taken as a claim cut short and pinned)
+    if self.lock_writes.personal.prereg.is_some() {
+      self.prereg_change_k(fence, fn(cur) { if cur.is_some() { Ok(Some(None)) } else { Ok(None) } }, fn(r : Result[Unit, protocol::CoreError]) -> Unit {
+        match r {
+          Err(e) => k(Err(e))
+          Ok(_) => if self.lock_writes.personal.prereg.is_some() {
+            k(Err(personal_err("storage", "the person's own lock was not let go of on this device")))
+          } else {
+            self.personal_forget_k(fence, reason, k, asked=true)
+          }
         }
       })
       return
@@ -988,7 +1011,7 @@ fn ClientCore::personal_confirm_signer_k(self : ClientCore, fence : PersonalFenc
       return
     }
   }
-  (host.unseal)(reason, fn(u : Result[Int, String]) -> Unit {
+  self.personal_unseal_k(host, reason, fn(u : Result[Int, String]) -> Unit {
     let handle = match u {
       Ok(h) => h
       Err(e) => {

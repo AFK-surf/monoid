@@ -427,6 +427,95 @@ fn vault_approvers_of(lock : vault::LockView, vouched : Array[(base_codec::Json,
   out
 }
 
+/// Whether this device is set up in `ws` (its certificate the lock vouches for, its box key the one kept here: the
+/// `vaults` topic's `setUp`, `setUpHere`).
+fn ClientCore::vault_set_up_here(self : ClientCore, ws : String, lock : vault::LockView, device : String, sub : String) -> Bool {
+  match (self.vault_held(ws), self.vault.box) {
+    (Ok(x), Some(Some(pub_key))) =>
+    match vault_box_for(VaultHeldEdit::of(x), lock, device, sub) {
+      Some(c) => vj_field(c, "box") == Some(pub_key)
+      None => false
+    }
+    _ => false
+  }
+}
+
+/// This device set up by itself where it is in the lock, not set up, and the person's vault is on already on another
+/// device of theirs (`autoBox`): its box key made where none is (asking nobody) and its certificate published
+/// (`autoSetUp`), in the workspace's certifying turn, everything looked at again there and the signer as kept, never
+/// made; once a workspace at a time (`auto_boxing`), the account's.
+fn ClientCore::vault_auto_box(self : ClientCore, ws : String) -> Unit {
+  if !self.vault_able() || self.vault.auto_boxing.contains(ws) {
+    return
+  }
+  let lock = match self.vault_lock_of(ws) {
+    Ok(l) => l
+    Err(_) => return
+  }
+  let (device, sub) = match self.vault_me(ws, lock) {
+    Some(x) => x
+    None => return
+  }
+  if self.vault_set_up_here(ws, lock, device, sub) || !self.vault_on_elsewhere(ws, lock, device, sub) {
+    return
+  }
+  let epoch = self.account_epoch
+  let ws_cap = self.auth.capture_workspace(ws, track_vault_global=true, sub=Some(sub))
+  self.vault.auto_seq += 1L
+  let tok = self.vault.auto_seq
+  self.vault.auto_boxing.set(ws, tok)
+  // (let go of only where it is still this setting up's: one begun after an account or the workspace went keeps its own)
+  let let_go = fn() -> Unit {
+    if self.vault.auto_boxing.get(ws) == Some(tok) {
+      self.vault.auto_boxing.remove(ws)
+    }
+  }
+  self.vault_certifying_k(ws, fn(done : () -> Unit) -> Unit {
+    let end = fn() -> Unit {
+      let_go()
+      done()
+    }
+    let ok = fn() -> Bool { self.vault_ws_cap_ok(ws_cap, epoch) && !self.membership.has_pending_auth_confirm(ws) }
+    // (the account, the workspace or its permissions moved while it waited: nothing read of the keys kept)
+    if !ok() {
+      end()
+      return
+    }
+    let lock = match self.vault_lock_of(ws) {
+      Ok(l) => l
+      Err(_) => {
+        end()
+        return
+      }
+    }
+    let (device, sub) = match self.vault_me(ws, lock) {
+      Some(x) => x
+      None => {
+        end()
+        return
+      }
+    }
+    if !self.vault_on_elsewhere(ws, lock, device, sub) {
+      end()
+      return
+    }
+    // (the box key kept already read now, made where none is; what it was asked under looked at again before it is
+    // signed and as it is sent, `vault_certify_k`'s `may`)
+    self.vault_ensure_box_k(fn(b : Result[String, protocol::CoreError]) -> Unit {
+      if b is Err(_) || self.vault_set_up_here(ws, lock, device, sub) {
+        end()
+        return
+      }
+      self.vault_certify_k(ws, lock, device, sub, ok, fn(r : Result[Array[String], protocol::CoreError]) -> Unit {
+        end()
+        if r is Ok(_) && self.account_epoch == epoch {
+          self.vault_touched(ws)
+        }
+      })
+    })
+  }, let_go)
+}
+
 /// Whether the person's vault is on another of their devices while this one is not set up (`onElsewhere`).
 fn ClientCore::vault_on_elsewhere(self : ClientCore, ws : String, lock : vault::LockView, device : String, sub : String) -> Bool {
   let h = match self.vault_held(ws) {

@@ -889,7 +889,7 @@ test "vault: calls of later waves refused as unknown; a vault's prompts and brow
   let st = VtStation::new()
   let h = VtHost::new()
   let core = vt_core(rt, "vt-misc", st, h)
-  for name in ["vault.acceptTofu", "vault.withdraw"] {
+  for name in ["vault.withdraw"] {
     let a = vt_call(core, 1, name, "{" + vt_ws() + "}")
     vt_must(vt_code(a) == "unknown_call", name + ": " + base_codec::json_stringify(a))
   }

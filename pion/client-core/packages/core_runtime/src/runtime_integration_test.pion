@@ -994,7 +994,7 @@ test "runtime: the vault's host wired as the device's keys are read; vault calls
   runtime_integration_must(emitted("\"id\":31,\"ok\":{\"available\":true") == 1, "this app keeps keys: " + emitted_text())
   send(h, sess, "{\"id\":32,\"subscribe\":{\"topic\":\"vaults\",\"workspace\":\"" + IT_WS1 + "\"},\"keyed\":true}")
   runtime_integration_must(emitted("\"id\":32,") >= 1, "the vaults topic answered")
-  send(h, sess, "{\"id\":33,\"call\":\"vault.acceptTofu\",\"params\":{\"workspace\":\"" + IT_WS1 + "\"}}")
+  send(h, sess, "{\"id\":33,\"call\":\"vault.withdraw\",\"params\":{\"workspace\":\"" + IT_WS1 + "\"}}")
   runtime_integration_must(emitted("\"id\":33,\"error\":{\"code\":\"unknown_call\"") == 1, "a later wave's call refused: " + emitted_text())
   // (no signer on any lock yet: made nowhere, said why, nothing sent)
   // (outside safe mode it waits for the person's own lock as read from the device: `lockRead`)

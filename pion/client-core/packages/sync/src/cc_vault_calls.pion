@@ -24,7 +24,7 @@ fn is_vault_call_known(name : String) -> Bool {
     "vault.putItem" | "vault.deleteItem" | "vault.open" | "vault.migrate" | "vault.addDevice" | "vault.setMembers" | "vault.addMember" |
     "vault.removeMember" | "vault.requestJoin" | "vault.cancelJoin" | "vault.dismissJoin" | "vault.ask" | "vault.hidePrompt" |
     "vault.approve" | "vault.deny" | "vault.oauthBegin" | "vault.oauthComplete" | "vault.setup" | "vault.revealPendingRecovery" |
-    "vault.confirmRecovery" | "vault.recover" | "vault.setupPreview" | "vault.rejectTofu" => true
+    "vault.confirmRecovery" | "vault.recover" | "vault.setupPreview" | "vault.rejectTofu" | "vault.acceptTofu" => true
     _ => false
   }
 }
@@ -89,14 +89,15 @@ fn ClientCore::call_vault(self : ClientCore, id : Int64, call_name : String, par
   // (a personal vault made waits too for what is kept beside the person's own lock, a first set-up's record among it,
   // in safe mode as well: `tofu_setup_pending` is decided of it read)
   let unread_kept = (call_name == "vault.create" || call_name == "vault.setup" || call_name == "vault.confirmRecovery" || call_name == "vault.revealPendingRecovery" ||
-    call_name == "vault.setupPreview" || call_name == "vault.rejectTofu") &&
+    call_name == "vault.setupPreview" || call_name == "vault.rejectTofu" || call_name == "vault.acceptTofu") &&
   self.lock_writes.personal_host.is_some() && !self.lock_writes.personal.loaded
   if waits && self.can_read_workspace(ws) && (self.vault_lock_unread(ws) || unread_kept) {
     let epoch = self.account_epoch
     // (what it was asked under taken before it waits, its vault's and the workspace's vaults' generations with it: a
     // `vault.lock` meanwhile leaves it unanswered but `auth_stale`, nothing written or unsealed)
     let sub = self.membership.effective_sub()
-    let ws_cap = self.auth.capture_workspace(ws, track_vault_global=true, track_ws_vault=true, sub=Some(sub))
+    // (`acceptTofu` goes by `#wsCap()`: another vault of the workspace locking meanwhile moves nothing of it)
+    let ws_cap = self.auth.capture_workspace(ws, track_vault_global=true, track_ws_vault=call_name != "vault.acceptTofu", sub=Some(sub))
     let v_cap = match t.vault {
       Some(v) => Some(self.auth.capture_vault(ws, v, sub=Some(sub)))
       None => None
@@ -353,6 +354,8 @@ fn ClientCore::vault_run_more(
     // (Core Wave 6D-1b: a first set-up trusting the person's other devices at once, `cc_vault_tofu.pion`)
     "vault.setupPreview" => self.vault_setup_preview_k(ws, later)
     "vault.rejectTofu" => self.vault_reject_tofu_k(ws, vp_text(params, "genesis"), later)
+    // (Core Wave 6D-1c: this device's pre-registration claimed for the lock it is on, `cc_vault_accept.pion`)
+    "vault.acceptTofu" => self.vault_accept_tofu_k(ws, params, later)
     // (not taken up by this core yet: refused as a call it does not know, never answered as if done)
     _ => return Some(protocol::CoreEvent::Err(id, vault_err("unknown_call", call_name)))
   }

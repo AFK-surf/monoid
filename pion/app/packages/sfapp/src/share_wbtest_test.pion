@@ -2,11 +2,11 @@
 // source: share_wbtest.mbt
 // target: native
 // mbt2pion_commit: fec22e3e48e3077962e8613abb1db89de37c5acf
-// toolchain_lock: 99a367a2427a2007d9b02042fd01f0f4bc8a9658f3e4fcee4c2f20858ca8befa
-// source_commit: ea2f6be96149cfe5ddb109105dde9063c74d3e8e
+// toolchain_lock: e326f72671daf5c7064c3b42fbb3caad768fcf3b8bd6a3fe197ec95713603657
+// source_commit: f76cc3ed7f9c65321b85d57be777a3cfddb9205f
 // api_map_sha256: 5353ca3b09bc2d76765310b5aa04e253d1d8a1c44dfc9e7dcc0cf6f2b2b5599c
 // recipes_sha256: 6254f7277d9b320982c24d2231e256f2427ff811326ac8a614d541dd6706786b
-// abi-sha256: 4c5ba787bcce12611adef46772d51d6929c2105ac2fcfd53327e37deb1a323ff
+// abi-sha256: 6d34ca399f01d23a1a0d5d06d7eaeafc3b117be7f0d9dc6141d0019a94467bd8
 
 import "hostapi"
 import "mbt_compat"
@@ -32,11 +32,11 @@ fn share_tester(mode : String) -> ui::Tester {
 ///|
 test "shared in: what is shared, 发到 the chats (the one the site went to last first, saying so), 新建对话" {
   let t = share_tester("share-in")
-  { let __mbt_aa_27036 = t.find("列表滑动的十个细节") is Some(_); if !(__mbt_aa_27036) { panic("assertion failed at share_wbtest.mbt:18: expected true") } }
-  { let __mbt_aa_27037 = t.find("发到") is Some(_); if !(__mbt_aa_27037) { panic("assertion failed at share_wbtest.mbt:19: expected true") } }
-  { let __mbt_aa_27038 = t.find("youtube.com 的链接上次发到这里") is Some(_); if !(__mbt_aa_27038) { panic("assertion failed at share_wbtest.mbt:20: expected true") } }
-  { let __mbt_aa_27039 = t.find("新建对话") is Some(_); if !(__mbt_aa_27039) { panic("assertion failed at share_wbtest.mbt:21: expected true") } }
-  { let __mbt_aa_27040 = t.find("整理发布清单") is Some(_); if !(__mbt_aa_27040) { panic("assertion failed at share_wbtest.mbt:22: expected true") } }
+  { let __mbt_aa_27060 = t.find("列表滑动的十个细节") is Some(_); if !(__mbt_aa_27060) { panic("assertion failed at share_wbtest.mbt:18: expected true") } }
+  { let __mbt_aa_27061 = t.find("发到") is Some(_); if !(__mbt_aa_27061) { panic("assertion failed at share_wbtest.mbt:19: expected true") } }
+  { let __mbt_aa_27062 = t.find("youtube.com 的链接上次发到这里") is Some(_); if !(__mbt_aa_27062) { panic("assertion failed at share_wbtest.mbt:20: expected true") } }
+  { let __mbt_aa_27063 = t.find("新建对话") is Some(_); if !(__mbt_aa_27063) { panic("assertion failed at share_wbtest.mbt:21: expected true") } }
+  { let __mbt_aa_27064 = t.find("整理发布清单") is Some(_); if !(__mbt_aa_27064) { panic("assertion failed at share_wbtest.mbt:22: expected true") } }
 }
 
 ///|
@@ -44,18 +44,18 @@ test "a chat tapped: what is shared goes to its composer and the chat opens; 新
   let t = share_tester("share-in")
   t.tap_text("收集视频")
   match sfbase::app.nav.top() {
-    .Chat(r) => { let __mbt_aa_27041 = r.session; let __mbt_aa_27042 = "s-c4"; if !(__mbt_aa_27041 == __mbt_aa_27042) { panic("assert_eq failed at share_wbtest.mbt:30") } }
-    _ => { let __mbt_aa_27043 = "not the chat"; panic("abort: fail at share_wbtest.mbt:31: " + __mbt_aa_27043) }
+    .Chat(r) => { let __mbt_aa_27065 = r.session; let __mbt_aa_27066 = "s-c4"; if !(__mbt_aa_27065 == __mbt_aa_27066) { panic("assert_eq failed at share_wbtest.mbt:30") } }
+    _ => { let __mbt_aa_27067 = "not the chat"; panic("abort: fail at share_wbtest.mbt:31: " + __mbt_aa_27067) }
   }
   // (what the sheet shows kept as it was while it sinks away, let go of once it has gone)
-  { let __mbt_aa_27044 = share_in.shared.get() is Some(_); if !(__mbt_aa_27044) { panic("assertion failed at share_wbtest.mbt:34: expected true") } }
+  { let __mbt_aa_27068 = share_in.shared.get() is Some(_); if !(__mbt_aa_27068) { panic("assertion failed at share_wbtest.mbt:34: expected true") } }
   sheet_rested(t, "sf-present")
   t.frame()
-  { let __mbt_aa_27045 = share_in.shared.get() is Option::None; if !(__mbt_aa_27045) { panic("assertion failed at share_wbtest.mbt:37: expected true") } }
+  { let __mbt_aa_27069 = share_in.shared.get() is Option::None; if !(__mbt_aa_27069) { panic("assertion failed at share_wbtest.mbt:37: expected true") } }
   let n = share_tester("share-in-stations")
   // (the station chosen on the new chat's page, as any new chat's: not listed here)
   n.tap_text("新建对话")
-  { let __mbt_aa_27046 = sfbase::app.nav.top() is .NewChat; if !(__mbt_aa_27046) { panic("assertion failed at share_wbtest.mbt:41: expected true") } }
+  { let __mbt_aa_27070 = sfbase::app.nav.top() is .NewChat; if !(__mbt_aa_27070) { panic("assertion failed at share_wbtest.mbt:41: expected true") } }
   nav_rested(n)
 }
 
@@ -64,14 +64,14 @@ test "over another app (ShareActivity): only the sheet; a chat tapped opens the 
   let t = share_tester("share-in")
   t.post(hostapi::system_channel, "{\"over\":true}")
   t.frame()
-  { let __mbt_aa_27047 = sfbase::share_over.get(); if !(__mbt_aa_27047) { panic("assertion failed at share_wbtest.mbt:50: expected true") } }
-  { let __mbt_aa_27048 = t.find("发到") is Some(_); if !(__mbt_aa_27048) { panic("assertion failed at share_wbtest.mbt:51: expected true") } }
+  { let __mbt_aa_27071 = sfbase::share_over.get(); if !(__mbt_aa_27071) { panic("assertion failed at share_wbtest.mbt:50: expected true") } }
+  { let __mbt_aa_27072 = t.find("发到") is Some(_); if !(__mbt_aa_27072) { panic("assertion failed at share_wbtest.mbt:51: expected true") } }
   t.tap_text("收集视频")
-  { let __mbt_aa_27049 = t.overs_done(); let __mbt_aa_27050 = [true]; if !(__mbt_aa_27049 == __mbt_aa_27050) { panic("assert_eq failed at share_wbtest.mbt:53") } }
-  { let __mbt_aa_27051 = sfbase::app.nav.depth(); let __mbt_aa_27052 = 2; if !(__mbt_aa_27051 == __mbt_aa_27052) { panic("assert_eq failed at share_wbtest.mbt:54") } }
+  { let __mbt_aa_27073 = t.overs_done(); let __mbt_aa_27074 = [true]; if !(__mbt_aa_27073 == __mbt_aa_27074) { panic("assert_eq failed at share_wbtest.mbt:53") } }
+  { let __mbt_aa_27075 = sfbase::app.nav.depth(); let __mbt_aa_27076 = 2; if !(__mbt_aa_27075 == __mbt_aa_27076) { panic("assert_eq failed at share_wbtest.mbt:54") } }
   match sfbase::app.nav.top() {
-    .Chat(r) => { let __mbt_aa_27053 = r.session; let __mbt_aa_27054 = "s-c4"; if !(__mbt_aa_27053 == __mbt_aa_27054) { panic("assert_eq failed at share_wbtest.mbt:56") } }
-    _ => { let __mbt_aa_27055 = "not the chat"; panic("abort: fail at share_wbtest.mbt:57: " + __mbt_aa_27055) }
+    .Chat(r) => { let __mbt_aa_27077 = r.session; let __mbt_aa_27078 = "s-c4"; if !(__mbt_aa_27077 == __mbt_aa_27078) { panic("assert_eq failed at share_wbtest.mbt:56") } }
+    _ => { let __mbt_aa_27079 = "not the chat"; panic("abort: fail at share_wbtest.mbt:57: " + __mbt_aa_27079) }
   }
 }
 
@@ -82,10 +82,10 @@ test "over another app, the sheet closed: the app goes once it has sunk away, ba
   t.frame()
   lower_sheet()
   t.frame()
-  { let __mbt_aa_27056 = t.overs_done(); if !(__mbt_aa_27056 == []) { panic("assert_eq failed at share_wbtest.mbt:68") } }
+  { let __mbt_aa_27080 = t.overs_done(); if !(__mbt_aa_27080 == []) { panic("assert_eq failed at share_wbtest.mbt:68") } }
   sheet_rested(t, "sf-present")
   t.frame()
-  { let __mbt_aa_27057 = t.overs_done(); let __mbt_aa_27058 = [false]; if !(__mbt_aa_27057 == __mbt_aa_27058) { panic("assert_eq failed at share_wbtest.mbt:71") } }
+  { let __mbt_aa_27081 = t.overs_done(); let __mbt_aa_27082 = [false]; if !(__mbt_aa_27081 == __mbt_aa_27082) { panic("assert_eq failed at share_wbtest.mbt:71") } }
 }
 
 ///|
@@ -100,9 +100,9 @@ test "over another app signed out: to sign in in the app first, 打开 still.fai
   t.post(hostapi::system_channel, "{\"over\":true}")
   t.frame()
   sheet_rested(t, "sf-present")
-  { let __mbt_aa_27059 = t.find("先在 still.fail 里登录，再来分享") is Some(_); if !(__mbt_aa_27059) { panic("assertion failed at share_wbtest.mbt:86: expected true") } }
+  { let __mbt_aa_27083 = t.find("先在 still.fail 里登录，再来分享") is Some(_); if !(__mbt_aa_27083) { panic("assertion failed at share_wbtest.mbt:86: expected true") } }
   t.tap_text("打开 still.fail")
-  { let __mbt_aa_27060 = t.overs_done(); let __mbt_aa_27061 = [true]; if !(__mbt_aa_27060 == __mbt_aa_27061) { panic("assert_eq failed at share_wbtest.mbt:88") } }
+  { let __mbt_aa_27084 = t.overs_done(); let __mbt_aa_27085 = [true]; if !(__mbt_aa_27084 == __mbt_aa_27085) { panic("assert_eq failed at share_wbtest.mbt:88") } }
 }
 
 ///|
@@ -117,17 +117,17 @@ fn over_toast_foot(foot : Double) -> Double {
   t.run_for(motion::presence_in_ms)
   match t.rect_of("发到了") {
     Some((_, y, _, h)) => y + h
-    Option::None => { let __mbt_aa_27062 = "no toast"; panic("abort: fail at share_wbtest.mbt:103: " + __mbt_aa_27062) }
+    Option::None => { let __mbt_aa_27086 = "no toast"; panic("abort: fail at share_wbtest.mbt:103: " + __mbt_aa_27086) }
   }
 }
 
 ///|
 test "over another app, the view under the bars: the toasts kept above the navigation bar" {
   let bare = over_toast_foot(0.0)
-  { let __mbt_aa_27063 = ui::system_bars().bottom; let __mbt_aa_27064 = 0.0; if !(__mbt_aa_27063 == __mbt_aa_27064) { panic("assert_eq failed at share_wbtest.mbt:110") } }
+  { let __mbt_aa_27087 = ui::system_bars().bottom; let __mbt_aa_27088 = 0.0; if !(__mbt_aa_27087 == __mbt_aa_27088) { panic("assert_eq failed at share_wbtest.mbt:110") } }
   let under = over_toast_foot(48.0)
-  { let __mbt_aa_27065 = ui::system_bars().bottom; let __mbt_aa_27066 = 48.0; if !(__mbt_aa_27065 == __mbt_aa_27066) { panic("assert_eq failed at share_wbtest.mbt:112") } }
-  { let __mbt_aa_27067 = bare - under; let __mbt_aa_27068 = 48.0; if !(__mbt_aa_27067 == __mbt_aa_27068) { panic("assert_eq failed at share_wbtest.mbt:113") } }
+  { let __mbt_aa_27089 = ui::system_bars().bottom; let __mbt_aa_27090 = 48.0; if !(__mbt_aa_27089 == __mbt_aa_27090) { panic("assert_eq failed at share_wbtest.mbt:112") } }
+  { let __mbt_aa_27091 = bare - under; let __mbt_aa_27092 = 48.0; if !(__mbt_aa_27091 == __mbt_aa_27092) { panic("assert_eq failed at share_wbtest.mbt:113") } }
 }
 
 ///|
@@ -142,7 +142,7 @@ test "files given a new chat whose station is not known yet (newChat not answere
   // (the bar's ＋ beside its capsule raises a new chat)
   t.tap(bar_action_x, y)
   t.run_for(ui::move_most_ms * 2.0)
-  { let __mbt_aa_27069 = sfbase::app.nav.top() is .NewChat; if !(__mbt_aa_27069) { panic("assertion failed at share_wbtest.mbt:128: expected true") } }
+  { let __mbt_aa_27093 = sfbase::app.nav.top() is .NewChat; if !(__mbt_aa_27093) { panic("assertion failed at share_wbtest.mbt:128: expected true") } }
   // (its composer held with no station: nothing taken in, nothing refused as offline)
-  { let __mbt_aa_27070 = sfbase::draft_waiting("new:ws1").length(); let __mbt_aa_27071 = 1; if !(__mbt_aa_27070 == __mbt_aa_27071) { panic("assert_eq failed at share_wbtest.mbt:130") } }
+  { let __mbt_aa_27094 = sfbase::draft_waiting("new:ws1").length(); let __mbt_aa_27095 = 1; if !(__mbt_aa_27094 == __mbt_aa_27095) { panic("assert_eq failed at share_wbtest.mbt:130") } }
 }

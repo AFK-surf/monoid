@@ -280,32 +280,46 @@ fn handle_sign_out_call(sess : RuntimeSession, id : Int64, params : base_codec::
     }
   }
   let req_session_gen = sess.session_gen
+  // (the account's pre-registration for a first vault taken back at once, mounted or not, never waiting on the cloud:
+  // `clearAccountPreReg`, `cc_vault_prereg.pion`; the stations told only while that account is mounted)
+  // (no pre-registration of theirs made or sent again until the sign-out is over, however it ends)
+  sess.core.prereg_block(sub)
+  sess.core.prereg_withdraw_k(sub, fn() -> Unit {
+    let _ = drain_and_emit(sess)
+  })
   cloud_logout_k(sess, acct.refresh, fn() -> Unit {
+    let k_over = fn() -> Unit { sess.core.prereg_unblock(sub) }
     if sess.stopped {
+      k_over()
       return
     }
     // (signed in again while the sign-out was out: the new session is not the one signed out)
     if session_now(sess, sub) != Some(acct.session) {
+      k_over()
       emit_reply(protocol::CoreEvent::Ok(id, base_codec::json_null(), None))
       return
     }
     let host = runtime_make_refresh_host(sess, sub, req_session_gen, false, sess.origin)
     sess.refresh_coord.forget_account_cas_k(host.read_accounts_k, host.write_accounts_k, sub, acct.session, fn(res : Result[sync::ForgetOutcome, String]) -> Unit {
       if sess.stopped {
+        k_over()
         return
       }
       match res {
         Err(msg) => {
+          k_over()
           emit_call_err(id, "storage_error", msg)
           return
         }
         Ok(sync::ForgetOutcome::Replaced) => {
+          k_over()
           emit_reply(protocol::CoreEvent::Ok(id, base_codec::json_null(), None))
           return
         }
         Ok(_) => ()
       }
       if session_now(sess, sub) != Some(acct.session) {
+        k_over()
         emit_reply(protocol::CoreEvent::Ok(id, base_codec::json_null(), None))
         return
       }
@@ -327,6 +341,7 @@ fn handle_sign_out_call(sess : RuntimeSession, id : Int64, params : base_codec::
         }
       }
       let answered = fn() -> Unit {
+        k_over()
         emit_reply(protocol::CoreEvent::Ok(id, base_codec::json_null(), None))
         emit_account_mount_refresh(sess)
       }
