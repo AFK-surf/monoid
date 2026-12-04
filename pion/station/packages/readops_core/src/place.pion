@@ -505,49 +505,83 @@ fn in_repositories(
     }
     look_repos(env, repos, d, 2)
   }
-  let mut best : Option[String] = None
-  let mut best_at = -1.0
-  for i in 0..<repos.length() {
-    let repo = repos[i]
-    let files = match env.cache.listed.get(repo) {
-      Some((at, fs)) => {
-        if !(env.now - at > 60000.0) {
-          fs
-        } else {
-          let fresh = list_git_files(env, repo)
-          env.cache.listed.set(repo, (env.now, fresh))
-          fresh
-        }
-      }
-      None => {
-        let fresh = list_git_files(env, repo)
-        env.cache.listed.set(repo, (env.now, fresh))
-        fresh
-      }
+  let mut has_ellipsis = false
+  for i in 0..<parts.length() {
+    if parts[i] == "..." || parts[i] == "…" {
+      has_ellipsis = true
+      break
     }
-    let at = if latest { touched(env, repo) } else { 0.0 }
+  }
+  let mut best : Option[String] = None
+  let mut best_real : Option[String] = None
+  let mut best_at = -1.0
+  let take_candidate = fn(path : String, resolved : String, at : Double) -> Unit {
+    let better = match best {
+      None => true
+      Some(b) => at > best_at || (at == best_at && path.length() < b.length())
+    }
+    if better {
+      best = Some(path)
+      best_real = Some(resolved)
+      best_at = at
+    }
+  }
+  let search_files = fn(repo : String, files : Array[String], at : Double) -> Bool {
+    let mut matched = false
     for j in 0..<files.length() {
       let f = files[j]
       match named_end(parts, f) {
         Some(end) => {
           let path = nodepath::join(env.sep, [repo, host_shim::str_slice_bytes(f, 0, end)])
-          let take_it = match best {
-            None => true
-            Some(b) => at > best_at || (at == best_at && path.length() < b.length())
-          }
-          if take_it {
-            best = Some(path)
-            best_at = at
+          match real_outside(env, clean_path(env, path)) {
+            Some(resolved) => {
+              matched = true
+              take_candidate(path, resolved, at)
+            }
+            None => ()
           }
         }
         None => ()
       }
     }
+    matched
   }
-  match best {
-    Some(b) => real_path(env, b)
-    None => None
+  for i in 0..<repos.length() {
+    let repo = repos[i]
+    let at = if latest { touched(env, repo) } else { 0.0 }
+    if !has_ellipsis {
+      let direct = nodepath::join(env.sep, [repo, tail])
+      match real_outside(env, clean_path(env, direct)) {
+        Some(resolved) => {
+          take_candidate(direct, resolved, at)
+          continue
+        }
+        None => ()
+      }
+    }
+    let (files, from_cache) = match env.cache.listed.get(repo) {
+      Some((cached_at, fs)) => {
+        if !(env.now - cached_at > 60000.0) {
+          (fs, true)
+        } else {
+          let fresh = list_git_files(env, repo)
+          env.cache.listed.set(repo, (env.now, fresh))
+          (fresh, false)
+        }
+      }
+      None => {
+        let fresh = list_git_files(env, repo)
+        env.cache.listed.set(repo, (env.now, fresh))
+        (fresh, false)
+      }
+    }
+    if !search_files(repo, files, at) && from_cache {
+      let fresh = list_git_files(env, repo)
+      env.cache.listed.set(repo, (env.now, fresh))
+      let _ = search_files(repo, fresh, at)
+    }
   }
+  best_real
 }
 
 fn list_git_files(env : PlaceEnv, repo : String) -> Array[String] {
@@ -562,6 +596,9 @@ fn list_git_files(env : PlaceEnv, repo : String) -> Array[String] {
           base_codec::json_str(repo),
           base_codec::json_str("ls-files"),
           base_codec::json_str("-z"),
+          base_codec::json_str("--cached"),
+          base_codec::json_str("--others"),
+          base_codec::json_str("--exclude-standard"),
         ]),
       ),
       ("timeoutMs", base_codec::json_int(5000)),
