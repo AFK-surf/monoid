@@ -29,11 +29,11 @@ struct MemberOnce {
   under : Map[String, Array[Int64]]
   // Which write under way the door's own route answers on a stream (`conn:stream`).
   by_stream : Map[String, String]
-  // The data directory its kept messages are written to, "" before they were taken up (`take_up`).
-  mut data : String
+  // The data directory its kept messages are written to ("": none, the door's).
+  data : String
 }
 
-fn MemberOnce::new() -> MemberOnce { MemberOnce::{ slots: Map::new(), under: Map::new(), by_stream: Map::new(), data: "" } }
+fn MemberOnce::new(data : String = "") -> MemberOnce { MemberOnce::{ slots: Map::new(), under: Map::new(), by_stream: Map::new(), data: data } }
 
 // The key a write is kept under, or "" for one that is not (a read, a read-only member's, no key, or one too long).
 fn MemberOnce::slot(self : MemberOnce, v : Viewer, method : String, headers : String, path : String) -> String {
@@ -52,6 +52,19 @@ fn MemberOnce::slot_of(self : MemberOnce, email : String, ws : String, method : 
 
 // The answer of the write under way `slot`, as it was given: given to the requests that waited for it (`waiting`), and
 // kept unless a 5xx (a retry that waited for a 5xx is given it, and its client asks again).
+// A request's key, in one step (the book's lock held): its slot ("" for none), its kept answer if any, and whether it
+// waits for the write under way under it (`token` then among its waiters); else that write is now under way. An answer
+// kept past its ten minutes goes first, so an old message's key with no workspace is never taken for a new write.
+fn MemberOnce::take_slot(self : MemberOnce, v : Viewer, method : String, headers : String, path : String, token : Int64, now : Int64) -> (String, Option[KeptWrite], Bool) {
+  self.drop_old(now)
+  let slot = self.slot(v, method, headers, path)
+  if slot == "" { return ("", None, false) }
+  match self.slots.get(slot) { Some(k) => return (slot, Some(k), false); None => () }
+  match self.under.get(slot) { Some(w) => { w.push(token); return (slot, None, true) }; None => () }
+  self.under.set(slot, [])
+  (slot, None, false)
+}
+
 fn MemberOnce::settle(self : MemberOnce, slot : String, status : Int, kind : String, body : String, now : Int64) -> Array[Int64] {
   let waiting = self.under.get(slot).unwrap_or([])
   let _ = self.under.remove(slot)
@@ -111,7 +124,6 @@ fn kept_sends_file(data : String) -> String { data + "/run/kept-sends.json" }
 // What the process before kept of its messages (hub.ts `takeUpKeptSends`, admin.ts `keepSends`): kept here for the
 // rest of their time, the file then removed (one that does not read is told and removed).
 fn MemberOnce::take_up(self : MemberOnce, data : String) -> Option[String] {
-  self.data = data
   let file = kept_sends_file(data)
   let text = match station_sys::read_file_strict(file) { Ok(b) => b.to_string(); Err(_) => return None }
   let mut said : Option[String] = None
@@ -168,23 +180,15 @@ fn Plane::member_once(self : Plane, door : Door, sid : Int64, viewer : Viewer, m
   // `OnceBook`)
   if !(api.starts_with("/lock") || api == "/ways" || api == "/workspaces" || api.starts_with("/workspaces/")) { return "" }
   let at = api.index_of("?")
-  let slot = self.members.once.slot(viewer, method, headers, if at >= 0 { api.slice(0, at) } else { api })
+  // (a waiter waits as any request does, timed out alone: `members_tick`)
+  self.serial -= 1L
+  let (slot, kept, waits) = self.members.once.take_slot(viewer, method, headers, if at >= 0 { api.slice(0, at) } else { api }, self.serial, clock_now_ms_host())
   if slot == "" { return "" }
-  match self.members.once.kept_write(slot, clock_now_ms_host()) {
-    Some(k) => { self.member_reply(door, sid, k.status, k.kind, k.body); return "\u{0}" }
-    None => ()
+  match kept { Some(k) => { self.member_reply(door, sid, k.status, k.kind, k.body); return "\u{0}" }; None => () }
+  if waits {
+    self.members.asked.set(self.serial, MemberAsked::{ conn: door.conn, stream: sid, deadline: now + ASKED_MS, key: viewer_key(viewer) })
+    return "\u{0}"
   }
-  match self.members.once.under.get(slot) {
-    Some(waiting) => {
-      // (it waits as any request does, timed out alone: `members_tick`)
-      self.serial -= 1L
-      self.members.asked.set(self.serial, MemberAsked::{ conn: door.conn, stream: sid, deadline: now + ASKED_MS, key: viewer_key(viewer) })
-      waiting.push(self.serial)
-      return "\u{0}"
-    }
-    None => ()
-  }
-  self.members.once.under.set(slot, [])
   self.members.once.by_stream.set(stream_key(door.conn, sid), slot)
   slot
 }
@@ -209,15 +213,15 @@ fn Plane::member_reply_stream(self : Plane, conn : Int64, sid : Int64, status : 
   match self.members.doors.get(conn) { Some(door) => self.member_reply(door, sid, status, content_type, body); None => () }
 }
 
-// The station stopping: its kept messages written for the next process, those it took up from the one before too
-// (taken up, the file was removed; never taken up, it is left as it was).
+// The station stopping: its kept messages written for the next process, those it took up from the one before too.
 fn MemberOnce::stopping(self : MemberOnce, now : Int64) -> Unit {
   if self.data != "" { self.hand_over(self.data, now) }
 }
 
-// A part's keyed writes, answered on whatever thread (host_sessions: the sessions actor's, its pools'): one book under
-// locks, a write settled by its own answer as it is given (`MemberAsk::answer`), the requests that waited for it
-// answered the same, never through a queue its reader writes to.
+// A part's keyed writes, answered on whatever thread (host_sessions: the sessions actor's, its pools'): a write
+// settled by its own answer as it is given (`MemberAsk::answer`), the requests that waited for it answered the same,
+// never through a queue its reader writes to, nor while a lock is held. `slots`' lock is the book's: `under` and
+// `waiting` are taken only under it, so each step is one.
 pub struct OnceBook {
   // The data directory its kept messages go to the next process in.
   data : String
@@ -248,51 +252,65 @@ pub fn OnceBook::take_up(self : OnceBook) -> Option[String] {
 
 // The station stopping: its kept messages written for the next process, those taken up from the one before too.
 pub fn OnceBook::stopping(self : OnceBook) -> Unit {
-  if self.data == "" { return }
   let m = self.slots.lock()
-  self.held(m).hand_over(self.data, clock_now_ms_host())
+  self.held(m).stopping(clock_now_ms_host())
   self.slots.unlock()
 }
 
 // A member's request the part may serve (asked by whom may, of what is theirs): None when it is answered here (its
 // first answer, kept) or waits for the write under way under its key; else the request to serve, settling its key's
-// write as it is answered.
-// (its times the wall clock's, as Node's file says them: `at`)
+// write as it is answered. One step under the book's lock; answered after it. (its times the wall clock's, as Node's
+// file says them: `at`; one kept past its ten minutes goes first, so an old message's key with no workspace is never
+// taken for a new write)
 pub fn OnceBook::take(self : OnceBook, ask : MemberAsk, path : String) -> Option[MemberAsk] {
   let m = self.slots.lock()
   let o = self.held(m)
+  o.drop_old(clock_now_ms_host())
   let slot = o.slot(ask.viewer, ask.method, ask.headers, path)
-  let kept = if slot == "" { None } else { o.kept_write(slot, clock_now_ms_host()) }
+  let kept = if slot == "" { None } else { o.slots.get(slot) }
+  let mut waits = false
+  if slot != "" && kept.is_none() {
+    let u = self.under.lock()
+    waits = u.contains(slot)
+    if waits {
+      let w = self.waiting.lock()
+      w.set(ask.token, slot)
+      self.waiting.unlock()
+    } else {
+      u.set(slot, 1)
+    }
+    self.under.unlock()
+  }
   self.slots.unlock()
   if slot == "" { return Some(ask) }
   match kept { Some(k) => { ask.answer(k.status, k.kind, k.body); return None }; None => () }
-  let u = self.under.lock()
-  let under = u.contains(slot)
-  if !under { u.set(slot, 1) }
-  self.under.unlock()
-  if under {
-    let w = self.waiting.lock()
-    w.set(ask.token, slot)
-    self.waiting.unlock()
-    return None
-  }
+  if waits { return None }
   Some(MemberAsk::{ viewer: ask.viewer, method: ask.method, path: ask.path, headers: ask.headers, body: ask.body, token: ask.token, inbox: ask.inbox, once: Some((slot, self)) })
 }
 
-// The answer of the write under way `slot`: kept unless a 5xx, and given to the requests that waited for it.
+// The answer of the write under way `slot`: kept unless a 5xx, and given to the requests that waited for it (after the
+// book's lock is let go).
 fn OnceBook::answered(self : OnceBook, slot : String, status : Int, kind : String, body : String, inbox : PlaneInbox) -> Unit {
   let m = self.slots.lock()
   self.held(m).keep(slot, host_http::Reply::{ status: status, body: body }, clock_now_ms_host(), kind=kind)
+  let waiting = self.waiters_of(slot)
   self.slots.unlock()
-  for token in self.let_go(slot) {
+  for token in waiting {
     let message = PlaneMessage::Told(token, status, kind, body)
     let _ = inbox.input.send(move message)
   }
 }
 
-// The write under way `slot` no longer: the requests that waited for it (a write answered as it goes is not kept,
-// and its waiters, never answered here, time out at the door alone and ask again).
-fn OnceBook::let_go(self : OnceBook, slot : String) -> Array[Int64] {
+// The write under way `slot` answered as it goes: not kept, its slot let go (its waiters time out at the door alone,
+// and ask again).
+fn OnceBook::let_go(self : OnceBook, slot : String) -> Unit {
+  let _ = self.slots.lock()
+  let _ = self.waiters_of(slot)
+  self.slots.unlock()
+}
+
+// `slot` no longer under way, and the requests that waited for it (the book's lock held).
+fn OnceBook::waiters_of(self : OnceBook, slot : String) -> Array[Int64] {
   let u = self.under.lock()
   let _ = u.remove(slot)
   self.under.unlock()
