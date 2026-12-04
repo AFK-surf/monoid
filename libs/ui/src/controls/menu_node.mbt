@@ -118,25 +118,6 @@ pub fn menu_ticks_node(
 }
 
 ///|
-/// When a ghost height is still unmeasured on frame 1 (e.g. after a real pointer tap before layout runs) and first
-/// appears at `0.10 < sp0 < 0.45`, remap `[sp0, 1]` through a C1 smoothstep takeoff so frame 2 never dumps two frames
-/// of height delta in one step; identity when measured by frame 1 (`sp0 <= 0.10`) or under sparse jumps (`sp0 >= 0.45`).
-fn menu_slide_height_progress(sp : Double, sp0_ref : Ref[Double]) -> Double {
-  if sp0_ref.val < 0.0 {
-    sp0_ref.val = sp
-  }
-  let sp0 = sp0_ref.val
-  if sp0 <= 0.10 || sp0 >= 0.45 {
-    sp
-  } else if sp >= 0.999 {
-    1.0
-  } else {
-    let u = dclamp((sp - sp0) / (1.0 - sp0), 0.0, 1.0)
-    u * u * (3.0 - 2.0 * u)
-  }
-}
-
-///|
 /// Outer shell width cap for an inline confirmation level inside a popover menu.
 let menu_confirm_w : Double = 296.0
 
@@ -235,9 +216,6 @@ fn menu_node_by(
       let panel : Ref[@view.View?] = Ref(None)
       let menu_ref : Ref[@headless.Menu?] = Ref(None)
       let body_ref : Ref[@view.View?] = Ref(None)
-      // (what the level's rows make, scrolled in `active`: as tall as they are, where `active` is no taller than `body`
-      // lets it be on its way, so a level taller than the one before would never be gone to)
-      let rows_ref : Ref[@view.View?] = Ref(None)
       let reach = menu_row_reach(th.rows.pick)
       let side_pad = panel_pad - reach
       // (a level's head a row where its rows have a column before their words (menu_back_row_node): first as a row is)
@@ -284,8 +262,6 @@ fn menu_node_by(
       let slide_way = @motion.NodeWay::new(1.0)
       let slide_dir : Ref[Double] = Ref(1.0)
       let slide_w : Ref[Double] = Ref(min_w)
-      let slide_h_from : Ref[Double] = Ref(0.0)
-      let slide_h_sp0 : Ref[Double] = Ref(-1.0)
       let slide_p_h_from : Ref[Double] = Ref(0.0)
       let slide_x_from : Ref[Double] = Ref(0.0)
       let slide_y_from : Ref[Double] = Ref(0.0)
@@ -320,15 +296,14 @@ fn menu_node_by(
           slide_p_h_from.val = h_now
           slide_x_from.val = x_now
           slide_y_from.val = y_now
-          let old_bh = match body_ref.val {
-            Some(bv) => bv.placed_window_now().3
-            None => 0.0
-          }
-          let old_pad_v = pad_v_of(prev_lv.3, prev_lv.2, prev_lv.1)
-          let new_pad_v = pad_v_of(next_lv.3, next_lv.2, next_lv.1)
-          slide_h_from.val = dmax(0.0, old_bh + old_pad_v - new_pad_v)
-          slide_h_sp0.val = -1.0
           let dur = @ui.move_ms(slide_w.val)
+          match body_ref.val {
+            Some(bv) =>
+              @view.transition(within=bv, fn() {
+                bv.resizes(spec=(dur, fn(u) { @ui.Ease::Move.at(u) })) |> ignore
+              })
+            None => ()
+          }
           slide_confirm_scroll_y.val = match confirm_scroll_ref.val {
             Some(sc) => sc.drawn(layer.tree)
             None => 0.0
@@ -578,14 +553,9 @@ fn menu_node_by(
               let p_h_to = dmin(h_raw, cap_b) + pad_v
               Some((slide_x_from.val, slide_y_from.val, w_to, p_h_to, sp))
             })
-            // (small_panel: its padding, its rows reaching past it to stand concentric with its corners;
-            // submenu and confirm levels share `pad_of` with `pad_v_of` so height interpolation has zero snap)
-            .padding(
-              By(fn() {
-                let (_, lv_t, lv_kind, lv_d) = cur_level()
-                pad_of(lv_d, lv_kind, lv_t)
-              }),
-            )
+            // (small_panel: horizontal padding on p; vertical padding on body so body.resizes animates the exact outer
+            // height including pad_v changes and max_height cap with zero frame-1 ghost delay)
+            .padding(Is((side_pad, 0.0, side_pad, 0.0)))
             |> ignore
             p.box(fn(body) {
               body_ref.val = Some(body)
@@ -594,37 +564,16 @@ fn menu_node_by(
               let side = side_pad
               body
               .margin(Is((-side, 0.0, -side, 0.0)))
+              .padding(
+                By(fn() {
+                  let (_, lv_t, lv_kind, lv_d) = cur_level()
+                  let (_, tp, _, bp) = pad_of(lv_d, lv_kind, lv_t)
+                  (0.0, tp, 0.0, bp)
+                }),
+              )
               .shrink(Is(1.0))
               .min_height(Is(Some(0.0)))
               .clips(Is(true))
-              .height(
-                By(fn() {
-                  let sp = slide_way.shown(body)
-                  if sp >= 0.999 || slide_h_from.val <= 0.0 {
-                    None
-                  } else {
-                    let h_to = match cur_level().2 {
-                      MenuConfirmLevel(_) =>
-                        match ghost_ref.val {
-                          Some(g) => g.placed_window_now().3
-                          None => 0.0
-                        }
-                      MenuItems(_, _) =>
-                        match rows_ref.val {
-                          Some(av) => av.placed_window_now().3
-                          None => 0.0
-                        }
-                    }
-                    let cap = dmax(0.0, over_room(layer).1 - 16.0 - cur_pad_v())
-                    if h_to <= 0.0 {
-                      Some(dmin(cap, slide_h_from.val))
-                    } else {
-                      let p_h = menu_slide_height_progress(sp, slide_h_sp0)
-                      Some(dmin(cap, slide_h_from.val + (dmin(h_to, cap) - slide_h_from.val) * p_h))
-                    }
-                  }
-                }),
-              )
               |> ignore
               // (when open-menu items are updated in place on the same level via presented_changed(), animate body height
               // smoothly via View::resizes while keeping new items immediately laid out and focusable on frame 1)
@@ -700,7 +649,6 @@ fn menu_node_by(
                   } else {
                     let menu_scroll = @view.Scroll::new()
                     slot.scrolls(menu_scroll, slop=@ui.touch_slop(), bar=@ui.tree_scroll_bar(), fn(b) {
-                      rows_ref.val = Some(b)
                       b.padding(Is((side, 0.0, side, 0.0))) |> ignore
                       // (touch drag-to-scrub inside an already-open non-scrolling popover menu: highlights each enabled
                       // item with haptic ticks and activates on release; yields to scrolling when `menu_scroll.most() > 0.5`)
@@ -853,7 +801,7 @@ fn menu_node_by(
               // (leaving level snapshot sliding out horizontally while the new level slides in; unmounted on settle; made
               // again for each level that leaves, one going in or back mid-slide its own, as wide as the panel stood then)
               body.show(fn() { leaving_snap.get() is Some(_) }, at_once=true, fn(lv_over) {
-                lv_over.over(Is(true)).points(Is(false)).hides(Is(true)) |> ignore
+                lv_over.over(Is(true), edges=(Some(0.0), Some(0.0), None, None)).points(Is(false)).hides(Is(true)) |> ignore
                 lv_over.each(
                   fn() {
                     match leaving_snap.get() {
@@ -876,33 +824,40 @@ fn menu_node_by(
                     .alpha(By(fn() { 1.0 - slide_way.shown(lv_box) * 0.35 }))
                     |> ignore
                     match @signals.untracked(fn() { leaving_snap.get() }) {
-                      Some((_, snap_title, MenuItems(snap_items, snap_extras), snap_depth)) => {
-                        lv_box.padding(Is((side, 0.0, side, 0.0))) |> ignore
-                        menu_leaving_level_node(
-                          lv_box,
-                          snap_title,
-                          snap_items,
-                          snap_depth,
-                          side,
-                          reach,
-                          th.rows.pick,
-                          snap_extras,
-                          check_end,
-                        )
+                      Some((_, snap_title, snap_kind, snap_depth)) => {
+                        let (_, snap_tp, _, snap_bp) = pad_of(snap_depth, snap_kind, snap_title)
+                        match snap_kind {
+                          MenuItems(snap_items, snap_extras) => {
+                            lv_box.padding(Is((side, snap_tp, side, snap_bp))) |> ignore
+                            menu_leaving_level_node(
+                              lv_box,
+                              snap_title,
+                              snap_items,
+                              snap_depth,
+                              side,
+                              reach,
+                              th.rows.pick,
+                              snap_extras,
+                              check_end,
+                            )
+                          }
+                          MenuConfirmLevel(snap_c) => {
+                            lv_box.padding(Is((0.0, snap_tp, 0.0, snap_bp))) |> ignore
+                            menu_confirm_level_node(
+                              lv_box,
+                              snap_title,
+                              snap_c,
+                              false,
+                              confirm_outer_w,
+                              fn() { 0.0 },
+                              fn() { false },
+                              fn() {  },
+                              snap_scroll_y=slide_confirm_scroll_y.val,
+                              snap_view_h=slide_confirm_view_h.val,
+                            )
+                          }
+                        }
                       }
-                      Some((_, snap_title, MenuConfirmLevel(snap_c), _)) =>
-                        menu_confirm_level_node(
-                          lv_box,
-                          snap_title,
-                          snap_c,
-                          false,
-                          confirm_outer_w,
-                          fn() { 0.0 },
-                          fn() { false },
-                          fn() {  },
-                          snap_scroll_y=slide_confirm_scroll_y.val,
-                          snap_view_h=slide_confirm_view_h.val,
-                        )
                       None => ()
                     }
                   },

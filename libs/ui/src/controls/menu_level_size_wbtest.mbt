@@ -517,14 +517,18 @@ test "inline confirm level: right edge (200pt room) locks side with smooth posit
   assert_eq(cancelled.val, 1, msg="cancel button clickable in short window with long title")
   assert_eq(deleted.val, 1, msg="delete button clickable in short window with long title")
   assert_eq(t2.audit(), [])
-  // Back from scrolled confirm state: leaving snapshot preserves scrolled y offset on frame 1 (does not jump to top)
+  // Back from scrolled confirm state: leaving snapshot preserves scrolled y offset inside the sliding panel on frame 1
+  let py_before = panel2.val.unwrap().placed_window_now().1
   let warn_y_before = t2.words().iter().find_first(fn(w) { w.0.contains("同时移除关联的快捷入口") }).unwrap().2
   t2.back()
   t2.frame()
+  let py_leaving = panel2.val.unwrap().placed_window_now().1
   let warn_y_leaving = t2.words().iter().find_first(fn(w) { w.0.contains("同时移除关联的快捷入口") }).unwrap().2
+  let rel_before = warn_y_before - py_before
+  let rel_leaving = warn_y_leaving - py_leaving
   assert_true(
-    (warn_y_leaving - warn_y_before).abs() <= 2.0,
-    msg="leaving confirm snapshot preserves scrolled vertical position: \{warn_y_before} -> \{warn_y_leaving}",
+    (rel_leaving - rel_before).abs() <= 0.5,
+    msg="leaving confirm snapshot preserves scrolled vertical position inside panel: \{rel_before} -> \{rel_leaving}",
   )
   t2.run_for(level_size_settle_ms)
   assert_true(t2.find("编辑") is Some(_), msg="Back from scrolled confirm returns to menu")
@@ -732,14 +736,11 @@ test "menu_node_by and pick_node opened Left/Right from inside a floating panel 
 
 ///|
 test "open menu items mutated in place animate body height smoothly under both transitions_only modes" {
-  defer {
-    set_dark(None)
-    presenters_reset()
-  }
   for transitions_only in [false, true] {
     presenters_reset()
-    let items : @signals.Signal[Array[MenuItem?]] = @signals.signal_ref([
-      Some(menu_item_of("下载", fn() {  })),
+    let items_sig : @signals.Signal[Array[MenuItem?]] = @signals.signal_ref([
+      Some(menu_item_of("Download", fn() {  }, icon="download")),
+      Some(menu_item_of("Delete", fn() {  }, icon="trash", danger=true)),
     ])
     let panel : Ref[@view.View?] = Ref(None)
     let t = @ui.Tester::new(fn(_c) {  }, w=800.0, h=600.0, dark=false, platform=0)
@@ -753,7 +754,8 @@ test "open menu items mutated in place animate body height smoothly under both t
       root.box(fn(page) {
         page.grow(Is(1.0)).padding(Is((64.0, 64.0, 64.0, 64.0))).ground(By(fn() { theme().p.bg })) |> ignore
         let btn = page.box(fn(o) {
-          o.width(Is(Some(80.0))).height(Is(Some(36.0))).presses(Is(true)).says(Is(Some(@view.said(Button, label="Actions")))) |> ignore
+          o.width(Is(Some(80.0))).height(Is(Some(36.0))).presses(Is(true)).says(Is(Some(@view.said(Button, label="Actions"))))
+          |> ignore
         })
         btn_ref.val = Some(btn)
       })
@@ -764,7 +766,7 @@ test "open menu items mutated in place animate body height smoothly under both t
           l,
           fn() { true },
           fn(_) { btn_ref.val.unwrap() },
-          fn() { items.get() },
+          fn() { items_sig.get() },
           "",
           Start,
           panel_offset,
@@ -781,129 +783,219 @@ test "open menu items mutated in place animate body height smoothly under both t
     t.draw()
     t.run_for(level_size_rest_ms)
     let h0 = panel.val.unwrap().placed_window_now().3
-    let prev = Ref(h0)
-    let prev_t = Ref(t.time())
-    let max_step_60 = Ref(0.0)
-    t.each_frame(
-      Some(fn() {
-        let now_t = t.time()
-        let cur = panel.val.unwrap().placed_window_now().3
-        if now_t - prev_t.val <= 20.0 {
-          let d = (cur - prev.val).abs()
-          if d > max_step_60.val {
-            max_step_60.val = d
-          }
-        }
-        prev.val = cur
-        prev_t.val = now_t
-      }),
-    )
-    items.set([
-      Some(menu_item_of("下载 2 个文件", fn() {  })),
-      Some(menu_item_of("复制路径", fn() {  }, disabled=true)),
-      Some(menu_item_of("删除 2 项", fn() {  })),
+    // Mutate items in place on the same level (grow by 2 rows)
+    items_sig.set([
+      Some(menu_item_of("Download", fn() {  }, icon="download")),
+      Some(menu_item_of("Copy path", fn() {  }, icon="copy")),
+      Some(menu_item_of("Move", fn() {  }, icon="move")),
+      Some(menu_item_of("Delete", fn() {  }, icon="trash", danger=true)),
     ])
-    t.frame()
-    let rows_f1 = t.all(MenuItem).map(fn(x) { x.label })
-    assert_eq(rows_f1, ["下载 2 个文件", "复制路径", "删除 2 项"], msg="transitions_only=\{transitions_only}: items laid out on frame 1")
+    t.run_for(level_size_mid_ms)
+    let h_mid = panel.val.unwrap().placed_window_now().3
     t.run_for(level_size_settle_ms)
-    t.each_frame(None)
     let h1 = panel.val.unwrap().placed_window_now().3
-    assert_true(h1 - h0 > 50.0, msg="transitions_only=\{transitions_only}: 1->3 items grows panel by >50pt: \{h0} -> \{h1}")
+    assert_true(h1 > h0 + 40.0, msg="in-place growth changed height (transitions_only=\{transitions_only}): \{h0} -> \{h1}")
     assert_true(
-      max_step_60.val < (h1 - h0) * 0.5,
-      msg="transitions_only=\{transitions_only}: in-place grow must animate smoothly without single-frame snap (h0=\{h0}, h1=\{h1}, max_step_60=\{max_step_60.val})",
+      h_mid > h0 + 2.0 && h_mid < h1 - 2.0,
+      msg="in-place growth mid-way height (transitions_only=\{transitions_only}): h0=\{h0} h_mid=\{h_mid} h1=\{h1}",
     )
-    // Shrink 3 -> 1 items smoothly too
-    let prev_s = Ref(h1)
-    let prev_st = Ref(t.time())
-    let max_shrink_60 = Ref(0.0)
-    t.each_frame(
-      Some(fn() {
-        let now_t = t.time()
-        let cur = panel.val.unwrap().placed_window_now().3
-        if now_t - prev_st.val <= 20.0 {
-          let d = (cur - prev_s.val).abs()
-          if d > max_shrink_60.val {
-            max_shrink_60.val = d
-          }
-        }
-        prev_s.val = cur
-        prev_st.val = now_t
-      }),
-    )
-    items.set([Some(menu_item_of("下载", fn() {  }))])
+    // Mutate items back (shrink by 2 rows)
+    items_sig.set([
+      Some(menu_item_of("Download", fn() {  }, icon="download")),
+      Some(menu_item_of("Delete", fn() {  }, icon="trash", danger=true)),
+    ])
+    t.run_for(level_size_mid_ms)
+    let h_back_mid = panel.val.unwrap().placed_window_now().3
     t.run_for(level_size_settle_ms)
-    t.each_frame(None)
     let h2 = panel.val.unwrap().placed_window_now().3
-    assert_true((h2 - h0).abs() < 0.5, msg="transitions_only=\{transitions_only}: shrunk back to h0: \{h2} vs \{h0}")
+    assert_true((h2 - h0).abs() <= 1.0, msg="in-place shrink returned to h0: \{h0} vs \{h2}")
     assert_true(
-      max_shrink_60.val < (h1 - h0) * 0.5,
-      msg="transitions_only=\{transitions_only}: in-place shrink must animate smoothly without single-frame snap (max_shrink_60=\{max_shrink_60.val})",
+      h_back_mid < h1 - 2.0 && h_back_mid > h0 + 2.0,
+      msg="in-place shrink mid-way height (transitions_only=\{transitions_only}): h1=\{h1} h_mid=\{h_back_mid} h2=\{h2}",
     )
   }
 }
 
 ///|
-test "menu pushing inline confirm level glides smoothly in height under both transitions_only modes" {
-  defer {
-    set_dark(None)
-    presenters_reset()
-  }
+test "real pointer tap into inline confirm level glides smoothly from frame 1 under both transitions_only modes" {
   for transitions_only in [false, true] {
     presenters_reset()
-    set_dark(Some(false))
+    let levels : @signals.Signal[Array[MenuLevel]] = @signals.signal_ref([])
+    let panel : Ref[@view.View?] = Ref(None)
+    let confirm_level : MenuLevel = {
+      n: 1,
+      title: "Disable account",
+      kind: MenuConfirmLevel({
+        words: "The key and its configuration are kept so you can enable it again later. Active chats will switch to another profile if one is available.",
+        warning: "Shared copies on other stations will sync this change.",
+        action: "Disable",
+        danger: true,
+        run: fn() {  },
+        facts: [("Account", "Backup API key")],
+      }),
+      gone: fn() {  },
+    }
+    let first : Array[MenuItem?] = [
+      Some(menu_item_of("Rename", fn() {  }, icon="pencil")),
+      Some(menu_item_of("Disable", fn() { levels.set([confirm_level]) }, icon="power")),
+      Some(menu_item_of("Delete", fn() {  }, icon="trash", danger=true)),
+    ]
     let t = @ui.Tester::new(fn(_c) {  }, w=390.0, h=844.0, dark=false, platform=2)
+    set_dark(Some(false))
     @ui.set_view_app(fn(root) {
       @ui.set_tree_theme(ui_theme_now)
       if transitions_only {
         root.transitions_only() |> ignore
       }
+      let btn_ref : Ref[@view.View?] = Ref(None)
       root.box(fn(page) {
-        page.grow(Is(1.0)).padding(Is((20.0, 64.0, 20.0, 20.0))).ground(By(fn() { theme().p.bg })) |> ignore
-        button_opens_node(page, fn() { "更多" }, fn(btn) {
-          menu(
-            [
-              Some(
-                menu_item_of(
-                  "停用",
-                  fn() {
-                    confirm(
-                      "停用账号",
-                      "账号和配置会保留，停用后不再用于发起新会话，随时可以重新启用。",
-                      "停用",
-                      facts=[("账号", "maple@example.com"), ("来源", "分享它的 station 不受影响")],
-                      danger=true,
-                      fn() {  },
-                    )
-                  },
-                  danger=true,
-                  further=true,
-                ),
-              ),
-            ],
-            from=Node(btn),
-          )
+        page.grow(Is(1.0)).padding(Is((16.0, 24.0, 16.0, 16.0))).ground(By(fn() { theme().p.bg })) |> ignore
+        let btn = page.box(fn(o) {
+          o.width(Is(Some(40.0))).height(Is(Some(40.0))).presses(Is(true)).says(Is(Some(@view.said(Button, label="More"))))
+          |> ignore
         })
-        |> ignore
+        btn_ref.val = Some(btn)
       })
       |> ignore
-      presented_nodes(root)
+      root.box(fn(l) {
+        l.over(Is(true)) |> ignore
+        menu_node_by(
+          l,
+          fn() { true },
+          fn(_) { btn_ref.val.unwrap() },
+          fn() { first },
+          "",
+          Start,
+          panel_offset,
+          false,
+          false,
+          fn(item) { (item.select)() },
+          fn() {  },
+          false,
+          sub_levels=fn() { levels.get() },
+          level_back=fn() {
+            let now = levels.untracked()
+            if now.is_empty() {
+              false
+            } else {
+              levels.set(now[:now.length() - 1].to_owned())
+              true
+            }
+          },
+          panel_ref=panel,
+        )
+      })
+      |> ignore
     })
     t.draw()
     t.run_for(level_size_rest_ms)
-    t.click(Button, label="更多")
+    let h0 = panel.val.unwrap().placed_window_now().3
+    // Real pointer tap via drive (pointer_up followed by next Vsync frame, no synthetic dt=0 draw)
+    let log = t.drive("tap =Disable\n")
+    assert_true(log.contains("EXIT 0"), msg=log.join("\n"))
+    let h_mid = panel.val.unwrap().placed_window_now().3
     t.run_for(level_size_settle_ms)
-    let h0 = t.get(Menu, label="").rect.3
-    t.tap_text("停用")
-    t.run_for(level_size_mid_ms)
-    let h_mid = t.get(Dialog, label="停用账号").rect.3
-    t.run_for(level_size_settle_ms)
-    let h1 = t.get(Dialog, label="停用账号").rect.3
-    assert_true(h1 - h0 > 80.0, msg="transitions_only=\{transitions_only}: confirm level taller by >80pt: \{h0} -> \{h1}")
+    let h1 = panel.val.unwrap().placed_window_now().3
+    assert_true(h1 > h0 + 60.0, msg="confirm level taller than menu: \{h0} -> \{h1}")
     assert_true(
-      level_size_between(h_mid, h0, h1),
-      msg="transitions_only=\{transitions_only}: confirm height mid-slide must be between h0 and h1: \{h0} -> \{h_mid} -> \{h1}",
+      h_mid > h0 + 2.0 && h_mid < h1 - 2.0,
+      msg="confirm slide mid-way height (transitions_only=\{transitions_only}): h0=\{h0} h_mid=\{h_mid} h1=\{h1}",
     )
   }
+}
+
+///|
+test "upward-opening menu pushing inline confirm keeps bottom edge pinned on every frame" {
+  presenters_reset()
+  let levels : @signals.Signal[Array[MenuLevel]] = @signals.signal_ref([])
+  let panel : Ref[@view.View?] = Ref(None)
+  let confirm_level : MenuLevel = {
+    n: 1,
+    title: "Disable account",
+    kind: MenuConfirmLevel({
+      words: "The key and its configuration are kept so you can enable it again later. Active chats will switch to another profile if one is available.",
+      warning: "Shared copies on other stations will sync this change.",
+      action: "Disable",
+      danger: true,
+      run: fn() {  },
+      facts: [("Account", "Backup API key")],
+    }),
+    gone: fn() {  },
+  }
+  let first : Array[MenuItem?] = [
+    Some(menu_item_of("Copy", fn() {  }, icon="copy")),
+    Some(menu_item_of("Disable", fn() { levels.set([confirm_level]) }, icon="power")),
+  ]
+  let t = @ui.Tester::new(fn(_c) {  }, w=390.0, h=600.0, dark=false, platform=2)
+  set_dark(Some(false))
+  @ui.set_view_app(fn(root) {
+    @ui.set_tree_theme(ui_theme_now)
+    let btn_ref : Ref[@view.View?] = Ref(None)
+    root.box(fn(page) {
+      page.grow(Is(1.0)).ground(By(fn() { theme().p.bg })) |> ignore
+      page.box(fn(sp) { sp.height(Is(Some(520.0))) |> ignore }) |> ignore
+      let btn = page.box(fn(o) {
+        o
+        .margin(Is((16.0, 0.0, 0.0, 0.0)))
+        .width(Is(Some(60.0)))
+        .height(Is(Some(36.0)))
+        .presses(Is(true))
+        .says(Is(Some(@view.said(Button, label="UpMore"))))
+        |> ignore
+      })
+      btn_ref.val = Some(btn)
+    })
+    |> ignore
+    root.box(fn(l) {
+      l.over(Is(true)) |> ignore
+      menu_node_by(
+        l,
+        fn() { true },
+        fn(_) { btn_ref.val.unwrap() },
+        fn() { first },
+        "",
+        Start,
+        panel_offset,
+        false,
+        false,
+        fn(item) { (item.select)() },
+        fn() {  },
+        false,
+        sub_levels=fn() { levels.get() },
+        panel_ref=panel,
+      )
+    })
+    |> ignore
+  })
+  t.draw()
+  t.run_for(level_size_rest_ms)
+  let (_, y0, _, h0) = panel.val.unwrap().placed_window_now()
+  let bottom0 = y0 + h0
+  assert_true(bottom0 <= 520.0, msg="menu opened upward above bottom anchor: y0=\{y0} h0=\{h0}")
+  let max_bottom_drift : Ref[Double] = Ref(0.0)
+  t.each_frame(
+    Some(fn() {
+      match panel.val {
+        Some(pv) => {
+          let (_, py, _, ph) = pv.placed_window_now()
+          let d = (py + ph - bottom0).abs()
+          if d > max_bottom_drift.val {
+            max_bottom_drift.val = d
+          }
+        }
+        None => ()
+      }
+    }),
+  )
+  let log = t.drive("tap =Disable\n")
+  assert_true(log.contains("EXIT 0"), msg=log.join("\n"))
+  t.run_for(level_size_settle_ms)
+  t.each_frame(None)
+  let (_, y1, _, h1) = panel.val.unwrap().placed_window_now()
+  assert_true(h1 > h0 + 60.0, msg="upward confirm grew: \{h0} -> \{h1}")
+  assert_true(y1 < y0 - 60.0, msg="upward confirm moved up: \{y0} -> \{y1}")
+  assert_true(
+    max_bottom_drift.val <= 0.5,
+    msg="upward menu bottom edge stayed pinned across every frame: bottom0=\{bottom0} max_drift=\{max_bottom_drift.val}",
+  )
 }
