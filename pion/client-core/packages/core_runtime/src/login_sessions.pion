@@ -84,9 +84,7 @@ fn login_sessions_db(sess : RuntimeSession, sub : String) -> Result[AccountDbSlo
   if !login_sessions_signed_in(sess, sub) {
     return Err("signed out")
   }
-  let opened = sess.pool.open(sess.sh, sub)
-  pool_keep_pending(sess)
-  opened
+  sess.pool.open(sess.sh, sub)
 }
 
 fn login_sessions_doc(sess : RuntimeSession, sub : String, name : String) -> Option[base_codec::Json] {

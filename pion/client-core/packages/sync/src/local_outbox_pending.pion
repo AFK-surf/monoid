@@ -400,8 +400,10 @@ fn queue_marked(entries : Array[base_codec::Json], state : String, error : Optio
 
 /// A message sent to a chat asked for here and not made yet (`views/local.ts` `pendingQueue`): kept with it, oldest
 /// first, failed at once where the chat's asking failed; its id, or None where there is no such chat or it is made;
-/// refused, nothing held, where it cannot be kept (`keep_refused`, a write that fails).
-pub fn LocalOutbox::pending_queue(self : LocalOutbox, key : String, message : base_codec::Json, now : Int64) -> Result[Option[String], shell::ShellError] {
+/// refused, nothing held, where it cannot be kept (`keep_refused`, a write that fails). With `again`, a chat whose
+/// asking failed is asked for again with it (`chatSendTo`'s `pendingQueue` then `makeChat`), the message and the asking
+/// again kept in the one write, and both taken back together where that write fails.
+pub fn LocalOutbox::pending_queue(self : LocalOutbox, key : String, message : base_codec::Json, now : Int64, again : Option[effect::Runtime] = None) -> Result[Option[String], shell::ShellError] {
   let op = match self.pending_of(key) {
     Some(o) => o
     None => return Ok(None)
@@ -433,19 +435,51 @@ pub fn LocalOutbox::pending_queue(self : LocalOutbox, key : String, message : ba
   fields.push(("after", base_codec::json_int(0)))
   fields.push(("createdAt", base_codec::json_int64(now)))
   let entry = base_codec::json_obj(fields)
-  let marked = match op.failed {
-    Some(f) => queue_marked([entry], "failed", Some(f), op.making)
-    None => queue_marked([entry], "sending", None, false)
+  let (was_failed, was_making, was_queue) = (op.failed, op.making, op.queue)
+  let asked_again = match again {
+    Some(_) => op.failed.is_some()
+    None => false
   }
-  op.queue.push(marked[0])
+  if asked_again {
+    let all : Array[base_codec::Json] = []
+    for q in op.queue {
+      all.push(q)
+    }
+    all.push(entry)
+    op.failed = None
+    op.making = true
+    op.queue = queue_marked(all, "sending", None, false)
+  } else {
+    let marked = match op.failed {
+      Some(f) => queue_marked([entry], "failed", Some(f), op.making)
+      None => queue_marked([entry], "sending", None, false)
+    }
+    let all : Array[base_codec::Json] = []
+    for q in op.queue {
+      all.push(q)
+    }
+    all.push(marked[0])
+    op.queue = all
+  }
   match self.keep_pending(op) {
     sql::SqlResult::Err(e) => {
-      let _ = op.queue.pop()
+      op.failed = was_failed
+      op.making = was_making
+      op.queue = was_queue
       return Err(e)
     }
     sql::SqlResult::Ok(_) => ()
   }
   self.outbox.tell(CoreEvent::OverlayApplied(op.station, op.client_key, "pending_queue"))
+  match again {
+    Some(rt) => if asked_again {
+      self.outbox.tell(CoreEvent::OverlayApplied(op.station, op.client_key, "pending_chat"))
+      if self.online {
+        self.dispatch_pending_chat(rt, op)
+      }
+    }
+    None => ()
+  }
   Ok(Some(id))
 }
 

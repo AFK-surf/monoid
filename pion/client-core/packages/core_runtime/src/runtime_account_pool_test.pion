@@ -717,78 +717,6 @@ test "runtime: 8A R5 a write of a discard that fails changes nothing held" {
   rap_must(emitted("\"id\":61,\"error\":{\"code\":\"sql_error\"") == 1 && sess.core.local_outbox.total_outbox_count() == 2, "refused, both held: " + emitted_text())
 }
 
-/// Where `entry` last stands in the harness's `db_log`, -1 where it does not.
-fn rap_last_at(h : Harness, entry : String) -> Int {
-  let mut at = -1
-  for i in 0..<h.db_log.length() {
-    if h.db_log[i] == entry {
-      at = i
-    }
-  }
-  at
-}
-
-/// The latest `storage.set` of `key`, as the device would keep it.
-fn rap_stored(h : Harness, key : String) -> Option[base_codec::Json] {
-  let mut got : Option[base_codec::Json] = None
-  for c in h.held {
-    if c.op == "storage.set" {
-      match base_codec::json_get(c.args, "key") {
-        Some(base_codec::Json::Str(k)) => if k == key {
-          match c.bytes {
-            Some(b) => match base_codec::json_parse(bytes_to_str(b)) {
-              base_codec::JsonParseResult::Ok(j) => got = Some(j)
-              _ => ()
-            }
-            None => ()
-          }
-        }
-        _ => ()
-      }
-    }
-  }
-  got
-}
-
-test "runtime: 8A R5 a deletion that failed through a sign-out and the session's stop is still owed after a restart, and done before the account's database opens again" {
-  let h = Harness::new()
-  let b_docs = rls_b_docs(h)
-  b_docs.set("login_sessions", "[{\"id\":\"old\"}]")
-  let (sess, _, _) = rgn_session(h)
-  rls_with_b(h, sess)
-  pool_open_signed_in(sess)
-  h.fail_delete.push("account-u-b")
-  h.fail_delete.push("account-u-b")
-  send(h, sess, "{\"id\":91,\"call\":\"auth.signOut\",\"params\":{\"account\":\"u-b\"}}")
-  h.reply(so_logout(h), 204, "")
-  rgn_settle(h, sess)
-  close_session_dbs(sess)
-  let _ = h.rt.run_ready()
-  rap_must(b_docs.get("login_sessions").is_some() && !h.deleted.contains("account-u-b"), "not deleted through either")
-  let kept = rap_stored(h, PENDING_DB_DELETES_KEY)
-  rap_must(match kept { Some(j) => base_codec::json_stringify(j) == "[\"u-b\"]"; None => false }, "owed, kept on the device")
-  // a restart, u-b signed in again: what the device kept taken up before its database opens
-  let (sess2, _, _) = rgn_session(h)
-  rls_with_b(h, sess2)
-  pool_take_pending(sess2, kept)
-  pool_open_signed_in(sess2)
-  rap_must(h.deleted.contains("account-u-b") && h.db_log_at("delete:account-u-b") < rap_last_at(h, "open:account-u-b") && b_docs.get("login_sessions").is_none(), "deleted before it opened again: " + h.db_log.join(" "))
-  rap_must(sess2.pool.slot("u-b").is_some() && sess2.pool.pending_delete.get("u-b").is_none(), "opened empty, nothing owed")
-  let _ = h.rt.run_ready()
-  rap_must(match rap_stored(h, PENDING_DB_DELETES_KEY) { Some(j) => base_codec::json_stringify(j) == "[]"; None => false }, "nothing owed kept on the device")
-}
-
-test "runtime: 8A R5 a start whose first account's database is owed a deletion deletes it first, else stays signed out" {
-  let h = Harness::new()
-  let (ok, rest) = startup_pending_cleared(h.sh, Some(base_codec::json_arr([base_codec::json_str("u-a"), base_codec::json_str("u-b")])), "u-a")
-  rap_must(ok && h.deleted.contains("account-u-a") && base_codec::json_stringify(match rest { Some(j) => j; None => base_codec::json_null() }) == "[\"u-b\"]", "deleted, taken off what is owed")
-  h.fail_delete.push("account-u-a")
-  let (ok2, rest2) = startup_pending_cleared(h.sh, Some(base_codec::json_arr([base_codec::json_str("u-a")])), "u-a")
-  rap_must(!ok2 && base_codec::json_stringify(match rest2 { Some(j) => j; None => base_codec::json_null() }) == "[\"u-a\"]", "not deleted: not mounted, still owed")
-  let (ok3, _) = startup_pending_cleared(h.sh, None, "u-a")
-  rap_must(ok3, "nothing owed: mounted")
-}
-
 test "runtime: 8A R5 a newer core's database: discarding the last message of a chat asked for here that failed is refused, the chat kept" {
   let h = Harness::new()
   let (sess, _, _) = rgn_session(h)
@@ -806,4 +734,42 @@ test "runtime: 8A R5 a newer core's database: discarding the last message of a c
   rgn_settle(h, sess)
   rap_must(emitted("\"id\":63,\"error\":{\"code\":\"sql_error\"") == 1, "refused: " + emitted_text())
   rap_must(sess.core.local_outbox.pending_chat_count() == 1 && match sess.core.local_outbox.pending_of("new:k1") { Some(op) => op.queue.length() == 1; None => false }, "the chat and its message kept")
+}
+
+test "runtime: 8A R6 a message to a chat asked for here whose asking failed asks for it again in the one write; one that fails changes nothing" {
+  let h = Harness::new()
+  let (sess, _, _) = rgn_session(h)
+  let st = rap_st()
+  let _ = sess.core.local_outbox.create_pending_chat(sess.core.rt, "new:k1", "t", 1000L, station=Some(st))
+  match sess.core.local_outbox.pending_of("new:k1") {
+    Some(op) => {
+      op.failed = Some("refused")
+      op.making = false
+    }
+    None => panic("no chat asked for")
+  }
+  let puts = fn() -> Int {
+    let mut n = 0
+    for s in h.ran {
+      if s.starts_with("INSERT OR REPLACE INTO pending") {
+        n += 1
+      }
+    }
+    n
+  }
+  // its write fails: neither the message nor the asking again held
+  h.fail_sql.push("INSERT OR REPLACE INTO pending")
+  h.ran.clear()
+  pion_rt_test_emitted_clear()
+  send(h, sess, "{\"id\":71,\"call\":\"chat.send\",\"params\":{\"station\":\"" + st + "\",\"session\":\"new:k1\",\"text\":\"hi\"}}")
+  rgn_settle(h, sess)
+  rap_must(emitted("\"id\":71,\"error\":{\"code\":\"sql_error\"") == 1 && puts() == 1, "refused after one write: " + emitted_text())
+  rap_must(match sess.core.local_outbox.pending_of("new:k1") { Some(op) => op.queue.length() == 0 && op.failed == Some("refused") && !op.making; None => false }, "as it was")
+  // taken: one write, the message kept and the chat asked for again
+  h.fail_sql.clear()
+  h.ran.clear()
+  send(h, sess, "{\"id\":72,\"call\":\"chat.send\",\"params\":{\"station\":\"" + st + "\",\"session\":\"new:k1\",\"text\":\"hi\"}}")
+  rgn_settle(h, sess)
+  rap_must(emitted("\"id\":72,\"ok\"") == 1 && puts() == 1, "answered after one write: " + emitted_text())
+  rap_must(match sess.core.local_outbox.pending_of("new:k1") { Some(op) => op.queue.length() == 1 && op.failed.is_none() && op.making; None => false }, "kept and asked for again")
 }

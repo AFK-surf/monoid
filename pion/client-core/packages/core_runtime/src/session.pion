@@ -282,11 +282,6 @@ fn stop_runtime_session(sess : RuntimeSession) -> Unit {
   }
   sess.core.stop()
   close_session_dbs(sess)
-  // (the deletions still owed written before the shell goes, `CHANGELOG_STOP_MS` at most)
-  let _ = sess.core.rt.run_ready()
-  if !shell_native::drain_until(sess.sh, fn() -> Bool { !sess.pool.keeping }, timeout_ms=CHANGELOG_STOP_MS) {
-    log_runtime_warn("account deletions owed not written as the session stopped")
-  }
   match sess.identity {
     Some(identity) => identity.forget()
     None => ()
@@ -301,8 +296,6 @@ fn stop_runtime_session(sess : RuntimeSession) -> Unit {
 /// pool that holds them (the one mounted among them, borrowed by `sess.db`).
 fn close_session_dbs(sess : RuntimeSession) -> Unit {
   sess.pool.close_all(sess.sh)
-  // (what is still owed written down for the next start)
-  pool_keep_pending(sess)
   if !sess.db.is_closed() {
     sess.db.close()
   }

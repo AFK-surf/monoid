@@ -59,11 +59,7 @@ fn start_runtime(dir : String, origin : String, beta : Bool = false) -> Int {
   // - Single persisted source of truth is `<dir>/accounts` under exclusive `<dir>/.core.lock`.
   // - When signed out (`accounts` empty), NEVER open or touch `default.db`: open `:memory:`.
   // - When signed in, open `account-<sanitized_sub>.db` and resolve workspace/station strictly from it.
-  // (a database owed a deletion, as the device kept it, is never mounted as it is: deleted first, else this start
-  // stays signed out, its account still listed for a switch to mount it once it is deleted)
-  let kept_deletes = read_storage_json(sh, PENDING_DB_DELETES_KEY)
-  let (first_clear, kept_deletes) = if accounts.length() > 0 { startup_pending_cleared(sh, kept_deletes, accounts[0].sub) } else { (true, kept_deletes) }
-  let is_unauth = accounts.length() == 0 || !first_clear
+  let is_unauth = accounts.length() == 0
   let db = match if is_unauth {
     open_and_migrate_account_db(sh, ":memory:")
   } else {
@@ -88,9 +84,9 @@ fn start_runtime(dir : String, origin : String, beta : Bool = false) -> Int {
   } else {
     offline_transport()
   }
-  let active_access = if !is_unauth { accounts[0].access } else { "" }
-  let active_sub = if !is_unauth { accounts[0].sub } else { "" }
-  let active_session = if !is_unauth { accounts[0].session } else { "" }
+  let active_access = if accounts.length() > 0 { accounts[0].access } else { "" }
+  let active_sub = if accounts.length() > 0 { accounts[0].sub } else { "" }
+  let active_session = if accounts.length() > 0 { accounts[0].session } else { "" }
   let cloud_opt : Option[sync::CloudSync] = if origin.length() > 0 {
     Some(sync::CloudSync::new(
       sh,
@@ -155,8 +151,6 @@ fn start_runtime(dir : String, origin : String, beta : Bool = false) -> Int {
     !startup_dir_sync_ok,
   )
   wire_core_session_hooks(sess)
-  // (the deletions still owed taken up before anything else opens a database)
-  pool_take_pending(sess, kept_deletes)
   // (every other account signed in here has its database opened beside the one mounted, `data.ts` `open`)
   pool_open_signed_in(sess)
   // Wire production CloudSync commit hooks, monotonic seq provider, cred_epoch guard, and
