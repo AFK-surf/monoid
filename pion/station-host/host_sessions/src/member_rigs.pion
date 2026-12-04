@@ -61,11 +61,11 @@ fn station_name_from_roster(roster_j : base_codec::Json, sid : String) -> String
   sid
 }
 
-fn find_roster_rig(roster_j : base_codec::Json, rig_id : String) -> Option[base_codec::Json] {
+fn resolve_approved_roster_rig(roster_j : base_codec::Json, rig_id : String, not_found_status : Int) -> Result[base_codec::Json, (Int, String)] {
   match base_codec::json_get(roster_j, "rigs") {
     Some(Arr(rs)) => {
       for r in rs {
-        if field(r, "id") == rig_id { return Some(r) }
+        if field(r, "id") == rig_id { return Ok(r) }
       }
     }
     _ => ()
@@ -73,12 +73,18 @@ fn find_roster_rig(roster_j : base_codec::Json, rig_id : String) -> Option[base_
   match base_codec::json_get(roster_j, "rigsWaiting") {
     Some(Arr(rs)) => {
       for r in rs {
-        if field(r, "id") == rig_id { return Some(r) }
+        if field(r, "id") == rig_id {
+          let owner_hint = {
+            let oe = field(r, "owner_email")
+            if oe != "" { oe } else { field(r, "owner") }
+          }
+          return Err((422, "the station " + rig_id + " is not taken into this workspace yet: its owner " + owner_hint + " has to check its security code in still.fail first"))
+        }
       }
     }
     _ => ()
   }
-  None
+  Err((not_found_status, "no such rig in this workspace"))
 }
 
 fn enrich_rig_grants_with_names(roster_j : base_codec::Json, grants_val : base_codec::Json) -> base_codec::Json {
@@ -253,39 +259,40 @@ fn MemberRig::run(self : MemberRig, devices : Option[host_devices::DevicesServic
         Some(p) => {
           let rig_id = parts[1]
           let roster_j = roster_of_plane(p, ws)
-          if find_roster_rig(roster_j, rig_id).is_none() {
-            said(404, "no such rig in this workspace")
-          } else {
-            let lim_s = http::query_params(self.query).get("limit").unwrap_or("50")
-            let lim = match base_codec::parse_int64_str(lim_s) { Some(n) if n > 0L => n.to_int(); _ => 50 }
-            let rpc = base_codec::json_obj([
-              ("method", base_codec::json_str("rig.log")),
-              ("workspace", base_codec::json_str(ws)),
-              ("limit", base_codec::json_int(lim)),
-            ])
-            match p.ask(Some(ws), rig_id, rpc, None, allow_rig=true) {
-              Ok(ans) => {
-                let aj = ans.json()
-                let cmds : Array[base_codec::Json] = []
-                match base_codec::json_get(aj, "commands") {
-                  Some(Arr(cs)) => {
-                    for c in cs {
-                      match c {
-                        Obj(fs) => {
-                          let next : Array[(String, base_codec::Json)] = []
-                          for kv in fs { if kv.0 != "stationName" { next.push(kv) } }
-                          next.push(("stationName", base_codec::json_str(station_name_from_roster(roster_j, field(c, "station")))))
-                          cmds.push(base_codec::json_obj(next))
+          match resolve_approved_roster_rig(roster_j, rig_id, 404) {
+            Err((code, msg)) => said(code, msg)
+            Ok(_) => {
+              let lim_s = http::query_params(self.query).get("limit").unwrap_or("50")
+              let lim = match base_codec::parse_int64_str(lim_s) { Some(n) if n > 0L => n.to_int(); _ => 50 }
+              let rpc = base_codec::json_obj([
+                ("method", base_codec::json_str("rig.log")),
+                ("workspace", base_codec::json_str(ws)),
+                ("limit", base_codec::json_int(lim)),
+              ])
+              match p.ask(Some(ws), rig_id, rpc, None, allow_rig=true) {
+                Ok(ans) => {
+                  let aj = ans.json()
+                  let cmds : Array[base_codec::Json] = []
+                  match base_codec::json_get(aj, "commands") {
+                    Some(Arr(cs)) => {
+                      for c in cs {
+                        match c {
+                          Obj(fs) => {
+                            let next : Array[(String, base_codec::Json)] = []
+                            for kv in fs { if kv.0 != "stationName" { next.push(kv) } }
+                            next.push(("stationName", base_codec::json_str(station_name_from_roster(roster_j, field(c, "station")))))
+                            cmds.push(base_codec::json_obj(next))
+                          }
+                          _ => cmds.push(c)
                         }
-                        _ => cmds.push(c)
                       }
                     }
+                    _ => ()
                   }
-                  _ => ()
+                  reply(200, base_codec::json_stringify(base_codec::json_obj([("commands", base_codec::json_arr(cmds))])))
                 }
-                reply(200, base_codec::json_stringify(base_codec::json_obj([("commands", base_codec::json_arr(cmds))])))
+                Err(e) => said(504, e)
               }
-              Err(e) => said(504, e)
             }
           }
         }
@@ -330,10 +337,10 @@ fn MemberRig::run(self : MemberRig, devices : Option[host_devices::DevicesServic
               Some(p) => {
                 let rig_id = field(op, "rig")
                 let roster_j = roster_of_plane(p, ws)
-                match find_roster_rig(roster_j, rig_id) {
-                  None => said(422, "no such rig in this workspace")
-                  Some(rr) if field(rr, "owner") != viewer.sub => said(403, "only the rig's owner takes a grant of it back")
-                  Some(_) => match validate_signed_rig_envelope(signed_v, ws, rig_id, viewer.sub) {
+                match resolve_approved_roster_rig(roster_j, rig_id, 422) {
+                  Err((code, msg)) => said(code, msg)
+                  Ok(rr) if field(rr, "owner") != viewer.sub => said(403, "only the rig's owner takes a grant of it back")
+                  Ok(_) => match validate_signed_rig_envelope(signed_v, ws, rig_id, viewer.sub) {
                     Err(ve) => said(422, ve)
                     Ok(body) if field(body, "request") != req_id => said(422, "not this grant's revoke")
                     Ok(_) => {
@@ -365,10 +372,10 @@ fn MemberRig::run(self : MemberRig, devices : Option[host_devices::DevicesServic
             let op = self.ask.json()
             let signed_v = prop(op, "signed")
             let roster_j = roster_of_plane(p, ws)
-            match find_roster_rig(roster_j, rig_id) {
-              None => said(404, "no such rig in this workspace")
-              Some(rr) if field(rr, "owner") != viewer.sub => said(403, "only the rig's owner may change it")
-              Some(_) => {
+            match resolve_approved_roster_rig(roster_j, rig_id, 404) {
+              Err((code, msg)) => said(code, msg)
+              Ok(rr) if field(rr, "owner") != viewer.sub => said(403, "only the rig's owner may change it")
+              Ok(_) => {
                 if action == "full" && viewer.role != "owner" && viewer.role != "admin" {
                   said(403, "only the workspace's owners and admins add a whole station")
                 } else {

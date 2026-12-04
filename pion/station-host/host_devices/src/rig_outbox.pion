@@ -9,11 +9,15 @@ let RIG_OUTBOX_DDL : String =
 "n INTEGER PRIMARY KEY AUTOINCREMENT, ws TEXT NOT NULL, rig TEXT NOT NULL, kind TEXT NOT NULL, body TEXT NOT NULL);" +
 "CREATE INDEX IF NOT EXISTS rig_outbox_by_rig ON rig_outbox (ws, rig, n);"
 
+let CARRY_FOR_MS : Int64 = 3600000L
+
 struct RigCarryEntry {
   ws : String
   rig : String
   mut step : Int
   mut due_ms : Int64
+  since_ms : Int64
+  mut over : Bool
 }
 
 struct RigHeardEntry {
@@ -61,6 +65,11 @@ fn is_transient_rig_rpc_err(msg : String) -> Bool {
   lc.contains("no current admitted peer") ||
   lc.contains("not reached") ||
   lc.contains("stopping") ||
+  lc.contains("starting") ||
+  lc.contains("not given") ||
+  lc.contains("roster is not current") ||
+  lc.contains("unreachable") ||
+  lc.contains("dial") ||
   lc.contains("bridge") ||
   lc.contains("busy") ||
   lc.contains("did not answer")
@@ -123,6 +132,14 @@ fn rig_outbox_rows(db : sqlite_ffi::Db, ws : String, rig : String) -> Array[(Int
   out
 }
 
+fn rig_carry_schedule_startup(outbox : RigOutboxState, ws : String, rig : String, now_ms : Int64) -> Unit {
+  if ws == "" || rig == "" { return }
+  let k = rig_pair_key(ws, rig)
+  if !outbox.carry.contains(k) {
+    outbox.carry.set(k, RigCarryEntry::{ ws: ws, rig: rig, step: 0, due_ms: now_ms + 1000L, since_ms: now_ms, over: false })
+  }
+}
+
 fn rig_outbox_hydrate_carry(db : sqlite_ffi::Db, outbox : RigOutboxState, now_ms : Int64) -> Unit {
   ensure_rig_outbox_schema(db)
   let stmt = match db.prepare("SELECT DISTINCT ws, rig FROM rig_outbox") {
@@ -130,11 +147,7 @@ fn rig_outbox_hydrate_carry(db : sqlite_ffi::Db, outbox : RigOutboxState, now_ms
     Err(_) => return
   }
   while stmt.step() == sqlite_ffi::SQLITE_ROW {
-    let ws = stmt.column_text(0)
-    let rig = stmt.column_text(1)
-    if ws != "" && rig != "" {
-      outbox.carry.set(rig_pair_key(ws, rig), RigCarryEntry::{ ws: ws, rig: rig, step: 0, due_ms: now_ms + 1000L })
-    }
+    rig_carry_schedule_startup(outbox, stmt.column_text(0), stmt.column_text(1), now_ms)
   }
   stmt.finalize()
 }
@@ -143,12 +156,17 @@ fn rig_carry_schedule_later(outbox : RigOutboxState, ws : String, rig : String, 
   let k = rig_pair_key(ws, rig)
   match outbox.carry.get(k) {
     Some(e) => {
+      if e.over { return }
+      if now_ms - e.since_ms >= CARRY_FOR_MS {
+        e.over = true
+        return
+      }
       let delay = carry_backoff_ms(e.step)
       if e.step < 5 { e.step = e.step + 1 }
       e.due_ms = now_ms + delay
     }
     None => {
-      outbox.carry.set(k, RigCarryEntry::{ ws: ws, rig: rig, step: 1, due_ms: now_ms + carry_backoff_ms(0) })
+      outbox.carry.set(k, RigCarryEntry::{ ws: ws, rig: rig, step: 1, due_ms: now_ms + carry_backoff_ms(0), since_ms: now_ms, over: false })
     }
   }
 }
@@ -161,23 +179,19 @@ fn rig_carry_due_pairs(outbox : RigOutboxState, now_ms : Int64) -> Array[(String
   let out : Array[(String, String)] = []
   for k in outbox.carry.keys() {
     match outbox.carry.get(k) {
-      Some(e) if e.due_ms <= now_ms => out.push((e.ws, e.rig))
+      Some(e) if !e.over && e.due_ms <= now_ms => out.push((e.ws, e.rig))
       _ => ()
     }
   }
   out
 }
 
-fn rig_outbox_flush_one(
+fn rig_outbox_drain_rows(
   store : DevicesStore,
-  rig_reqs : RigReqHostState,
-  outbox : RigOutboxState,
   ws : String,
   rig_id : String,
-  now_ms : Int64,
 ) -> Bool {
   let rows = rig_outbox_rows(store.db, ws, rig_id)
-  let mut all_ok = true
   for row in rows {
     let (n, kind, body_str) = row
     let rpc_fields : Array[(String, base_codec::Json)] = [
@@ -196,8 +210,7 @@ fn rig_outbox_flush_one(
       Ok(_) => rig_outbox_delete(store.db, n)
       Err(msg) => {
         if is_transient_rig_rpc_err(msg) {
-          all_ok = false
-          break
+          return false
         } else {
           // Permanent refusal from rig: drop from outbox so it never blocks subsequent items.
           rig_outbox_delete(store.db, n)
@@ -205,6 +218,18 @@ fn rig_outbox_flush_one(
       }
     }
   }
+  true
+}
+
+fn rig_outbox_flush_one(
+  store : DevicesStore,
+  rig_reqs : RigReqHostState,
+  outbox : RigOutboxState,
+  ws : String,
+  rig_id : String,
+  now_ms : Int64,
+) -> Bool {
+  let all_ok = rig_outbox_drain_rows(store, ws, rig_id)
   if all_ok {
     let undel = rig_reqs.reqs.undelivered(ws, rig_id)
     for u in undel {
@@ -254,6 +279,11 @@ fn handle_rig_heard_and_flush(
 ) -> Unit {
   if describe_json != "" {
     record_rig_heard(outbox, ws, rig_id, true, describe_json, now_ms)
+  }
+  let k = rig_pair_key(ws, rig_id)
+  match outbox.carry.get(k) {
+    Some(e) if e.over => { let _ = outbox.carry.remove(k) }
+    _ => ()
   }
   let _ = rig_outbox_flush_one(store, rig_reqs, outbox, ws, rig_id, now_ms)
 }

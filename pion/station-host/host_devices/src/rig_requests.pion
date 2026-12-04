@@ -403,7 +403,7 @@ fn lookup_entry_n_by_ts(db : sqlite_ffi::Db, thread_id : Int64, ts : String) -> 
 }
 
 // Hydrate all persisted `rig_requests` rows on station startup (supports Pion restarts & Node->Pion handover).
-fn hydrate_rig_requests_from_sql(store : DevicesStore, state : RigReqHostState) -> Unit {
+fn hydrate_rig_requests_from_sql(store : DevicesStore, state : RigReqHostState, now_ms : Int64) -> Unit {
   let stmt = match store.db.prepare("SELECT body FROM rig_requests ORDER BY rowid ASC") {
     Ok(s) => s
     Err(_) => return
@@ -479,6 +479,9 @@ fn hydrate_rig_requests_from_sql(store : DevicesStore, state : RigReqHostState) 
       device_name: device_name,
     }
     state.reqs.restore(req)
+    if (status is station_rig::RequestStatus::Granted) && !delivered {
+      rig_carry_schedule_startup(state.outbox, ws, rig, now_ms)
+    }
     match (base_codec::json_get(j, "thread"), base_codec::json_get(j, "cardTs")) {
       (Some(Num(th, _)), Some(Str(cts))) if cts != "" => {
         let tid = th.to_int64()
@@ -603,23 +606,8 @@ fn build_host_rig_requests(store : DevicesStore, now_ms_fn : () -> Int64, seq_re
       }
       let body_str = base_codec::json_stringify(base_codec::json_obj(body_fields))
       let _ = rig_outbox_queue(store.db, r.ws, r.rig, kind, body_str)
-      let rpc_fields : Array[(String, base_codec::Json)] = [
-        ("method", base_codec::json_str("rig." + kind)),
-        ("workspace", base_codec::json_str(r.ws)),
-      ]
-      for kv in body_fields { rpc_fields.push(kv) }
-      let rows = rig_outbox_rows(store.db, r.ws, r.rig)
-      let mut last_n = -1L
-      for row in rows { last_n = row.0 }
-      match forward_rig_rpc_raw(store.rig_host_bridge, r.ws, r.rig, rpc_fields) {
-        Ok(_) => if last_n >= 0L { rig_outbox_delete(store.db, last_n) }
-        Err(msg) => {
-          if is_transient_rig_rpc_err(msg) {
-            rig_carry_schedule_later(outbox, r.ws, r.rig, now_ms)
-          } else if last_n >= 0L {
-            rig_outbox_delete(store.db, last_n)
-          }
-        }
+      if !rig_outbox_drain_rows(store, r.ws, r.rig) {
+        rig_carry_schedule_later(outbox, r.ws, r.rig, now_ms)
       }
     },
     notify: fn(sess : String, text : String) -> Unit {
@@ -646,8 +634,9 @@ fn build_host_rig_requests(store : DevicesStore, now_ms_fn : () -> Int64, seq_re
     },
   })
   let state = RigReqHostState::{ reqs: reqs, cards: cards, outbox: outbox }
-  hydrate_rig_requests_from_sql(store, state)
-  rig_outbox_hydrate_carry(store.db, state.outbox, now_ms_fn())
+  let boot_ms = now_ms_fn()
+  hydrate_rig_requests_from_sql(store, state, boot_ms)
+  rig_outbox_hydrate_carry(store.db, state.outbox, boot_ms)
   state
 }
 
