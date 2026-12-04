@@ -23,7 +23,7 @@ for lang in en zh-Hans zh-Hant ja ko; do
   strings="$T/MBUI.app/$lang.lproj/InfoPlist.strings"
   [ -f "$strings" ]
   plutil -lint -s "$strings"
-  for key in NSPhotoLibraryAddUsageDescription NSPhotoLibraryUsageDescription NSCameraUsageDescription NSFaceIDUsageDescription; do
+  for key in NSPhotoLibraryAddUsageDescription NSPhotoLibraryUsageDescription NSCameraUsageDescription NSMicrophoneUsageDescription NSFaceIDUsageDescription; do
     [ -n "$(plutil -extract "$key" raw -o - "$strings")" ]
   done
 done
