@@ -644,6 +644,13 @@ test "parse_singleton_lock and chrome_cmdline_uses_profile handle exit 21 profil
       true,
     ),
   )
+  assert_false(
+    chrome_cmdline_uses_profile(
+      "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+      mac_prof,
+      true,
+    ),
+  )
   let win_prof = "C:\\Users\\lin\\.stillfail\\browser\\profile"
   assert_true(
     chrome_cmdline_uses_profile(
@@ -657,6 +664,14 @@ test "parse_singleton_lock and chrome_cmdline_uses_profile handle exit 21 profil
       "chrome.exe --user-data-dir=\"C:\\Users\\lin\\.stillfail\\browser\\profile\" --headless=new",
       win_prof,
       true,
+    ),
+  )
+  let spaced_prof = "/Users/lin smith/.stillfail/browser/profile"
+  assert_true(
+    chrome_cmdline_uses_profile(
+      "/usr/bin/chromium --user-data-dir=/Users/lin smith/.stillfail/browser/profile --remote-debugging-port=0",
+      spaced_prof,
+      false,
     ),
   )
   let utf8_prof = "/Users/café/.stillfail/browser/profile"
@@ -678,6 +693,13 @@ test "parse_singleton_lock and chrome_cmdline_uses_profile handle exit 21 profil
     chrome_cmdline_uses_profile(
       "/usr/bin/pkill -f --user-data-dir=/Users/lin/.stillfail/browser/profile",
       mac_prof,
+      true,
+    ),
+  )
+  assert_false(
+    chrome_cmdline_uses_profile(
+      "\"C:\\Windows\\System32\\rg.exe\" --user-data-dir=C:\\Users\\lin\\.stillfail\\browser\\profile",
+      win_prof,
       true,
     ),
   )

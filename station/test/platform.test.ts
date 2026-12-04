@@ -478,6 +478,11 @@ test("cmdlineUsesProfile matches exact --user-data-dir tokens across platforms a
     cmdlineUsesProfile(`/usr/bin/chromium --user-data-dir=${spaced} --remote-debugging-port=0`, [spaced], false),
     true,
   );
+  const utf8Profile = "/Users/café/.stillfail/browser/profile";
+  assert.equal(
+    cmdlineUsesProfile(`/usr/bin/chromium --user-data-dir=${utf8Profile} --headless=new`, [utf8Profile], false),
+    true,
+  );
   // Process inspection tools never match.
   assert.equal(cmdlineUsesProfile(`grep --user-data-dir=${macProfile}`, [macProfile], true), false);
   assert.equal(cmdlineUsesProfile(`/usr/bin/pkill -f --user-data-dir=${macProfile}`, [macProfile], true), false);

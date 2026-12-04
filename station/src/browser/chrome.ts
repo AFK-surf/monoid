@@ -117,6 +117,8 @@ export function parseSingletonLock(target: string): { host: string; pid: number 
 /// How long Chrome is given to come up (its DevToolsActivePort), and to end once asked.
 const START_MS = 30_000;
 const GIVEN_PORT_MS = 10_000;
+const VERSION_MS = 3_000;
+const RECLAIM_PROBE_MS = 10_000;
 const END_MS = 5_000;
 const KILL_WAIT_MS = 2_000;
 const LOOK_MS = 100;
@@ -181,9 +183,9 @@ function free(port: number): Promise<boolean> {
 }
 
 /// The browser's DevTools as it says them at `port`: its WebSocket and user agent; null when nothing answers there.
-async function version(port: number): Promise<{ ws: string; agent: string } | null> {
+async function version(port: number, timeoutMs = VERSION_MS): Promise<{ ws: string; agent: string } | null> {
   try {
-    const res = await fetch(`http://127.0.0.1:${port}/json/version`, { signal: AbortSignal.timeout(3000) });
+    const res = await fetch(`http://127.0.0.1:${port}/json/version`, { signal: AbortSignal.timeout(timeoutMs) });
     if (!res.ok) return null;
     const v = (await res.json()) as any;
     return typeof v?.webSocketDebuggerUrl === "string" ? { ws: v.webSocketDebuggerUrl, agent: String(v["User-Agent"] ?? "") } : null;
@@ -232,13 +234,13 @@ export function chromeHost(o: ChromeOptions): ChromeHost {
     }
   };
 
-  async function find(): Promise<Running | null> {
+  async function find(timeoutMs = VERSION_MS): Promise<Running | null> {
     // Where it said it is (DevToolsActivePort: written when it chose its port), else where it was recorded (one given
     // its port writes none).
     const recorded = (await state.read()).running;
     const active = (await readActive()) ?? (recorded ? { port: recorded.port, path: new URL(recorded.ws).pathname } : null);
     if (active === null) return null;
-    const v = await version(active.port);
+    const v = await version(active.port, timeoutMs);
     // What answers there is this profile's Chrome (its browser's path is the one it said), not another program given
     // the port since.
     if (v === null || new URL(v.ws).pathname !== active.path) return null;
@@ -286,7 +288,7 @@ export function chromeHost(o: ChromeOptions): ChromeHost {
         process.kill(pid, "SIGTERM");
       } catch {}
     }
-    for (let waited = 0; waited < END_MS && pids.some(pidAlive); waited += LOOK_MS) await wall.sleep(LOOK_MS);
+    for (let waited = 0; waited < END_MS && pids.some(pidAlive); waited += LOOK_MS) await wall.sleep(LOOK_MS); // timer: polling external Chrome processes to exit
     const stubborn = pids.filter(pidAlive);
     if (stubborn.length > 0) {
       for (const pid of stubborn) {
@@ -294,7 +296,7 @@ export function chromeHost(o: ChromeOptions): ChromeHost {
           process.kill(pid, "SIGKILL");
         } catch {}
       }
-      for (let waited = 0; waited < KILL_WAIT_MS && stubborn.some(pidAlive); waited += LOOK_MS) await wall.sleep(LOOK_MS);
+      for (let waited = 0; waited < KILL_WAIT_MS && stubborn.some(pidAlive); waited += LOOK_MS) await wall.sleep(LOOK_MS); // timer: waiting for OS reaping after SIGKILL
     }
     return !pids.some(pidAlive);
   }
@@ -314,7 +316,7 @@ export function chromeHost(o: ChromeOptions): ChromeHost {
     if (recorded && recorded.pid !== null && (await stillThere(recorded))) {
       log.warn("browser", "stopping recorded unreachable Chrome before launching", { pid: recorded.pid, profile });
       await Effect.runPromise(endGroup(recorded.pid, END_MS).pipe(Effect.provideService(Clock.Clock, liveClock)));
-      for (let waited = 0; waited < KILL_WAIT_MS && groupAlive(recorded.pid); waited += LOOK_MS) await wall.sleep(LOOK_MS);
+      for (let waited = 0; waited < KILL_WAIT_MS && groupAlive(recorded.pid); waited += LOOK_MS) await wall.sleep(LOOK_MS); // timer: waiting for OS reaping after endGroup
       if (groupAlive(recorded.pid)) {
         log.warn("browser", "recorded unreachable Chrome did not exit; keeping its lock files", { pid: recorded.pid, profile });
         return false;
@@ -358,7 +360,9 @@ export function chromeHost(o: ChromeOptions): ChromeHost {
     await mkdir(profile, { recursive: true });
     const had = await state.read();
     if ((had.running !== undefined && (await stillThere(had.running))) || (await hasSingletonFiles())) {
-      const existing = await find();
+      // Give a sluggish Chrome (for example right after sleep/wake) a longer probe window before reclaiming its
+      // profile; a dead DevTools port refuses immediately with ECONNREFUSED.
+      const existing = await find(RECLAIM_PROBE_MS);
       if (existing !== null) return existing;
       await reclaimProfile(had.running);
     }
@@ -385,7 +389,7 @@ export function chromeHost(o: ChromeOptions): ChromeHost {
     for (let waited = 0; v === null; waited += LOOK_MS) {
       if (ended !== undefined) {
         if (ended === PROFILE_IN_USE_EXIT && !recovered) {
-          const existing = await find();
+          const existing = await find(RECLAIM_PROBE_MS);
           if (existing !== null) return existing;
           log.warn("browser", "Chrome exited with profile-in-use (21); reclaiming profile lock and retrying", { binary, profile });
           if (await reclaimProfile(had.running)) return launch(retried, anyPort, true);
@@ -434,7 +438,7 @@ export function chromeHost(o: ChromeOptions): ChromeHost {
       for (let waited = 0; waited < END_MS && groupAlive(running.pid); waited += LOOK_MS) await wall.sleep(LOOK_MS);
       if (groupAlive(running.pid)) {
         await Effect.runPromise(endGroup(running.pid, END_MS).pipe(Effect.provideService(Clock.Clock, liveClock)));
-        for (let waited = 0; waited < KILL_WAIT_MS && groupAlive(running.pid); waited += LOOK_MS) await wall.sleep(LOOK_MS);
+        for (let waited = 0; waited < KILL_WAIT_MS && groupAlive(running.pid); waited += LOOK_MS) await wall.sleep(LOOK_MS); // timer: waiting for OS reaping after endGroup
       }
     }
     // Its record and its DevToolsActivePort (Chrome takes that away when it ends well; one killed leaves it), unless
@@ -448,7 +452,7 @@ export function chromeHost(o: ChromeOptions): ChromeHost {
   }
 
   return {
-    find,
+    find: () => find(),
     installed() {
       if (best === null) return true;
       if (wall.now() - best.at >= BROWSERS_MS) void look();
