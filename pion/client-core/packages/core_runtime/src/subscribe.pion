@@ -123,17 +123,22 @@ fn runtime_subscribe(
         protocol::CoreEvent::Value(_, v, _) => Some(v)
         _ => None
       }
+      // (a refusal said now is not said again by the next refresh, `emit_topic_refresh`)
+      let err_opt : Option[String] = match ev {
+        protocol::CoreEvent::Err(_, err) => Some(err.code + "\n" + err.message)
+        _ => None
+      }
       // Register live subscription in `sess.runtime_subs` (replacing any prior entry with same `id`).
       let mut replaced = false
       for i in 0..<sess.runtime_subs.length() {
         if sess.runtime_subs[i].id == id {
-          sess.runtime_subs[i] = RuntimeSub::{ id: id, topic: topic, keyed: keyed, last_val: val_opt, last_err: None }
+          sess.runtime_subs[i] = RuntimeSub::{ id: id, topic: topic, keyed: keyed, last_val: val_opt, last_err: err_opt }
           replaced = true
           break
         }
       }
       if !replaced {
-        sess.runtime_subs.push(RuntimeSub::{ id: id, topic: topic, keyed: keyed, last_val: val_opt, last_err: None })
+        sess.runtime_subs.push(RuntimeSub::{ id: id, topic: topic, keyed: keyed, last_val: val_opt, last_err: err_opt })
       }
       // (what the stations' streams and ways are asked for follows what is shown: `stations` reads their machines)
       sess.core.host_topics_moved(topic)

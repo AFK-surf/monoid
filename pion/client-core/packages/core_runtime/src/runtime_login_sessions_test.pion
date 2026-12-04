@@ -69,6 +69,8 @@ test "runtime: 4H-27 loginSessions read as first shown; loginSession.revoke answ
   pion_rt_test_emitted_clear()
   send(h, sess, "{\"id\":98,\"subscribe\":{\"topic\":\"loginSessions\",\"account\":\"u-zz\"}}")
   rls_must(emitted("\"id\":98,\"error\"") == 1 && emitted_text().contains("signed_out"), "an account not here: " + emitted_text())
+  emit_topic_refresh(sess, "loginSessions")
+  rls_must(emitted("\"id\":98,\"error\"") == 1, "a refusal said as it was first shown not said again by a refresh: " + emitted_text())
 }
 
 test "runtime: 4H-27 a sign-ins' read answered after the session's turn moved keeps nothing; a refusal said once, and the page shown again reads again and recovers" {
