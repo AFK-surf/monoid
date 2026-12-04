@@ -78,7 +78,7 @@ fn md_unmark(prep : MdPrep, s : String, written : Bool) -> String {
   sb.to_string()
 }
 
-/// A run of words read, each formula marked in it a formula's node (`["code", {content, math: true}]`, markdown.ts's
+/// A run of words read, each formula marked in it a formula's node (`["code", {content, math: true, drawing}]`, markdown.ts's
 /// `inlineMath`), each code span its node (`["code", {content, path?, line?, shown?}]`), the words between with their
 /// bare addresses.
 fn md_push_text(prep : MdPrep, stack : Array[MdFrame], root : Array[base_codec::Json], t : String, in_link : Bool) -> Unit {
@@ -98,6 +98,7 @@ fn md_push_text(prep : MdPrep, stack : Array[MdFrame], root : Array[base_codec::
         let fields : Array[(String, base_codec::Json)] = [("content", base_codec::json_str(m.content))]
         if kind == 0 {
           fields.push(("math", base_codec::json_bool(true)))
+          fields.push(("drawing", math_drawing(m.content, false)))
         } else {
           md_push_path_attrs(fields, m.content)
         }
@@ -119,7 +120,7 @@ fn md_info_lang(info : String) -> String {
   words_str(u, a, e)
 }
 
-/// A code block's node: a formula's (`["pre", {code, math: true}]`) where it is one marked, else its code, its
+/// A code block's node: a formula's (`["pre", {code, math: true, drawing}]`, `math_drawing.pion`) where it is one marked, else its code, its
 /// language and its colours (`["pre", {code, lang?, ink?}]`, `highlight_view.pion` `code_ink`).
 fn md_pre_node(prep : MdPrep, code : String, lang : Option[String]) -> base_codec::Json {
   let pf : Array[(String, base_codec::Json)] = []
@@ -133,6 +134,7 @@ fn md_pre_node(prep : MdPrep, code : String, lang : Option[String]) -> base_code
         if n >= 0 && n < prep.maths.length() {
           pf.push(("code", base_codec::json_str(prep.maths[n].content)))
           pf.push(("math", base_codec::json_bool(true)))
+          pf.push(("drawing", math_drawing(prep.maths[n].content, true)))
           return base_codec::json_arr([base_codec::json_str("pre"), base_codec::json_obj(pf)])
         }
       }

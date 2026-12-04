@@ -12,8 +12,49 @@ fn hl_must(code : String, lang : String, want : Option[String]) -> Unit {
   }
 }
 
+/// `j` without its formulas' `drawing`, each first held to `math_drawing` of its formula: an inline one's of its
+/// `content`, a block one's (displayed) of its `code`.
+fn md_undrawn(j : base_codec::Json) -> base_codec::Json {
+  match j {
+    base_codec::Json::Arr(items) => {
+      let out : Array[base_codec::Json] = []
+      for it in items {
+        out.push(md_undrawn(it))
+      }
+      base_codec::json_arr(out)
+    }
+    base_codec::Json::Obj(fields) => {
+      let out : Array[(String, base_codec::Json)] = []
+      for f in fields {
+        let (k, v) = f
+        if k == "drawing" {
+          let (source, display) = match base_codec::json_obj_get(fields, "content") {
+            Some(base_codec::Json::Str(c)) => (c, false)
+            _ =>
+            match base_codec::json_obj_get(fields, "code") {
+              Some(base_codec::Json::Str(c)) => (c, true)
+              _ => panic("a drawing of no formula")
+            }
+          }
+          if base_codec::json_stringify(v) != base_codec::json_stringify(math_drawing(source, display)) {
+            panic("drawing of " + source + " is not math_drawing's")
+          }
+          match base_codec::json_obj_get(fields, "math") {
+            Some(base_codec::Json::Bool(true)) => ()
+            _ => panic("a drawing beside no formula")
+          }
+        } else {
+          out.push((k, md_undrawn(v)))
+        }
+      }
+      base_codec::json_obj(out)
+    }
+    _ => j
+  }
+}
+
 fn md_must(text : String, want : String) -> Unit {
-  let got = base_codec::json_stringify(parse_md_ast(text))
+  let got = base_codec::json_stringify(md_undrawn(parse_md_ast(text)))
   if got != want {
     panic("parse_md_ast " + text + ":\n  " + got + "\n  " + want)
   }
