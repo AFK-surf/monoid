@@ -1,4 +1,5 @@
 import "net"
+import "proc"
 
 test "stream bounds output and keeps high-water backpressure until drain" {
   let s = Stream::new(-1)
@@ -8,4 +9,22 @@ test "stream bounds output and keeps high-water backpressure until drain" {
   debug_assert(s.pending() == 65536 && !s.enqueue("x"), "high water")
   net::wq_advance(s.queue, 1)
   debug_assert(!s.enqueue("x"), "still paused above low water")
+}
+
+test "finish_child ignores macOS zombie-pgrp EPERM once child is reaped, preserves real errors" {
+  // Normal exit where macOS kill(-pgid, SIGKILL) returns EPERM on zombie leader.
+  let r1 = finish_child(Ok(()), Err("kill process group failed: Operation not permitted"), Ok(proc::ExitStatus::Exited(0)))
+  debug_assert(r1.is_ok(), "zombie pgrp EPERM after Exited(0) must not fail normal result")
+
+  // Stopped turn where child was already killed by watcher and became zombie.
+  let r2 = finish_child(Err("agent stopped"), Err("kill process group failed: Operation not permitted"), Ok(proc::ExitStatus::Signaled(9)))
+  debug_assert(r2 == Err("agent stopped"), "zombie pgrp EPERM must preserve caller error")
+
+  // Non-EPERM kill failure is still surfaced.
+  let r3 = finish_child(Ok(()), Err("kill process group failed: Invalid argument"), Ok(proc::ExitStatus::Exited(0)))
+  debug_assert(r3 == Err("kill process group failed: Invalid argument"), "non-EPERM kill error must be preserved")
+
+  // Wait failure is still surfaced even when kill returned EPERM.
+  let r4 = finish_child(Ok(()), Err("kill process group failed: Operation not permitted"), Err("waitpid failed: No child processes"))
+  debug_assert(r4 == Err("waitpid failed: No child processes"), "wait error must be preserved")
 }

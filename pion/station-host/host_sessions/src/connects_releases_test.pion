@@ -450,6 +450,17 @@ test "P1-1/P1-2/P1-3: rig downgrade kills real warm/left runner without leave, r
   let _ = unlink(nopid_path.as_cstr())
   let _ = unlink(zeropid_path.as_cstr())
   let _ = unlink(fracpid_path.as_cstr())
+  // External short socket path (used when <dir>/<id>.sock exceeds SUN_LEN) is unlinked on dead-runner cleanup.
+  let ext_sock = runners_dir + "/../sf-short-ext.sock"
+  let _ = station_sys::write_file_atomic(ext_sock, "x".to_bytes())
+  let dead_ext_id = "claude-dead-ext"
+  let _ = station_sys::write_file_atomic(
+    runners_dir + "/" + dead_ext_id + ".json",
+    ("{\"runner\":99999999,\"startedAt\":1,\"socket\":\"" + ext_sock + "\"}").to_bytes(),
+  )
+  debug_assert(end_left_runner_hard(runners_dir, dead_ext_id).is_ok(), "dead runner with external short socket cleans up")
+  debug_assert(station_sys::read_file_strict(ext_sock).is_err(), "external short socket must be unlinked")
+  debug_assert(station_sys::read_file_strict(runners_dir + "/" + dead_ext_id + ".json").is_err(), "dead runner json must be unlinked")
   // Once the external runner actually exits, tracking entry is cleaned on retry (still blocked by unexited warm_joined -> P1-5).
   let _ = station_sys::proc_kill(rpid, station_sys::SIG_KILL, true)
   let _ = waitpid(rpid, ptr_null(), 0)

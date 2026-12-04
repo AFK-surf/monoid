@@ -1428,6 +1428,15 @@ test "wave17b3: runner json sentinel removed last (#8954)" {
   expect(order[1].0 == "agy-chat1.err" && !order[1].1, "2nd: .err")
   expect(order[2].0 == "agy-chat1.sock" && order[2].1, "3rd: .sock (socket)")
   expect(order[3].0 == "agy-chat1.json" && !order[3].1, "4th (LAST): .json sentinel")
+
+  let ext = RunnerPaths::for_id_with_socket("/data/station", "claude-long", "/", "/tmp/sf-r-501/0123456789abcdef01234567.sock")
+  let ext_paths : Array[(String, Bool)] = []
+  ext.remove_with(fn(p : String, is_sock : Bool) -> Unit {
+    ext_paths.push((p, is_sock))
+  })
+  expect(ext_paths.length() == 4, "must remove 4 files for external socket")
+  expect(ext_paths[2].0 == "/tmp/sf-r-501/0123456789abcdef01234567.sock" && ext_paths[2].1, "3rd: external short .sock")
+  expect(ext_paths[3].0 == "/data/station/run/runners/claude-long.json" && !ext_paths[3].1, "4th (LAST): .json sentinel")
 }
 
 test "wave17b3: stuck process stop-grace and ACP silent-turn stall guard (#9057)" {

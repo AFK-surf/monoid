@@ -157,11 +157,18 @@ pub struct RunnerPaths {
 }
 
 pub fn RunnerPaths::for_id(data : String, id : String, sep : String) -> RunnerPaths {
+  RunnerPaths::for_id_with_socket(data, id, sep, "")
+}
+
+/// Like `for_id`, preserving an out-of-dir short socket path from `<id>.json`
+/// (e.g. `/tmp/sf-r-<euid>/<hash>.sock` when `<dir>/<id>.sock` exceeds `SUN_LEN`).
+pub fn RunnerPaths::for_id_with_socket(data : String, id : String, sep : String, socket : String) -> RunnerPaths {
   let dir = runners_dir(data, sep)
+  let sock = if socket.length() > 0 { socket } else { nodepath::join(sep, [dir, id + ".sock"]) }
   RunnerPaths::{
     out: nodepath::join(sep, [dir, id + ".out"]),
     err: nodepath::join(sep, [dir, id + ".err"]),
-    sock: nodepath::join(sep, [dir, id + ".sock"]),
+    sock: sock,
     json: nodepath::join(sep, [dir, id + ".json"]),
   }
 }

@@ -194,3 +194,35 @@ test("endRunner waits for a dying runner whose socket is already unlinked, and s
     assert.ok(performance.now() - before < 1000, "did not wait on a reused pid");
   }
 });
+
+test("long data dir (>104 bytes) + 32-hex key starts, hands over, and cleans up short socket", { skip: process.platform === "win32" && "runner-windows.test.ts" }, async () => {
+  const base = tempDir(join(tmpdir(), "runner-long-sunlen-"));
+  const data = join(base, "a_very_long_data_dir_segment_exceeding_macos_sun_len_104_bytes_0123456789");
+  mkdirSync(data, { recursive: true });
+  const id = "claude-chat_c-0123456789abcdef0123456789abcdef";
+  const directSock = join(runnersDir(data), `${id}.sock`);
+  assert.ok(Buffer.byteLength(directSock) > 104, `expected direct socket path > 104 bytes, got ${Buffer.byteLength(directSock)}`);
+
+  const info = await startRunner(data, id, "/bin/sh", ["-c", "echo ready; read x; echo got:$x; exit 0"], process.env, data);
+  assert.notEqual(info.socket, directSock, "must fall back to short socket path");
+  assert.ok(Buffer.byteLength(info.socket) < 96, `short socket path must stay < 96 bytes: ${info.socket}`);
+  assert.equal(existsSync(info.socket), true, "short socket file exists while runner is live");
+
+  const first: string[] = [];
+  const c1 = new RunnerConnection(info, (stream, text) => void (stream === "out" && first.push(text)));
+  await until(() => first.includes("ready"));
+  await c1.detach();
+
+  // Handover: rediscover from <data>/run/runners/<id>.json and re-attach using info.socket.
+  const found = await findRunner(data, id);
+  assert.equal(found?.socket, info.socket);
+  const second: string[] = [];
+  const c2 = new RunnerConnection(found!, (stream, text) => void (stream === "out" && second.push(text)));
+  c2.write("ping\n");
+  const exit = await c2.exited;
+  assert.deepEqual(exit, { code: 0, signal: null });
+  assert.deepEqual(second, ["got:ping"]);
+  c2.done();
+  await until(() => existingRunners(data).length === 0);
+  assert.equal(existsSync(info.socket), false, "short socket file removed on runner exit");
+});

@@ -1,5 +1,25 @@
 import "proc"
 
+// On macOS (XNU), `kill(-pgid, SIGKILL)` against a process group whose leader has
+// already exited (zombie) and has no live signalable members returns `EPERM`
+// ("Operation not permitted") rather than `ESRCH`. Once `child_wait` succeeds and
+// reaps the child, that zombie-pgrp `EPERM` must not overwrite `result`.
+fn is_exited_pgrp_eperm(err : String) -> Bool {
+  err.contains("Operation not permitted") || err.contains("EPERM")
+}
+
+fn finish_child(
+  result : Result[Unit, String],
+  killed : Result[Unit, String],
+  waited : Result[proc::ExitStatus, String],
+) -> Result[Unit, String] {
+  let _ = waited?
+  match killed {
+    Ok(()) => result
+    Err(e) => if is_exited_pgrp_eperm(e) { result } else { Err(e) }
+  }
+}
+
 // One actor owns the process handle. A returning actor kills the owned group
 // before it reaps the leader and releases the pipes. Long-lived jobs that
 // survive station handover require a different owner.
@@ -9,7 +29,5 @@ pub fn with_child(w : World, argv : Array[String], options : proc::SpawnOptions,
   let killed = proc::child_kill_tree(w, child)
   let waited = proc::child_wait(w, child)
   proc::child_close(w, child)
-  killed?
-  let _ = waited?
-  result
+  finish_child(result, killed, waited)
 }

@@ -183,8 +183,12 @@ export async function sweepRunners(data: string, now: number, orphan?: (info: Ru
   }
   const infos = new Set(names.filter((n) => n.endsWith(".json")).map((n) => n.slice(0, -5)));
   const gone = new Set<string>();
-  const remove = async (id: string) => {
-    for (const ext of RUNNER_FILES) await rm(join(dir, `${id}${ext}`), { force: true }).catch(() => undefined);
+  const remove = async (id: string, socket?: string) => {
+    const directSock = join(dir, `${id}.sock`);
+    if (platform.runnerSocketVisible && typeof socket === "string" && socket.length > 0 && socket !== directSock) {
+      await rm(socket, { force: true }).catch(() => undefined);
+    }
+    for (const ext of [".out", ".err", ".sock", ".json"]) await rm(join(dir, `${id}${ext}`), { force: true }).catch(() => undefined);
     gone.add(id);
   };
   for (const id of infos) {
@@ -199,8 +203,8 @@ export async function sweepRunners(data: string, now: number, orphan?: (info: Ru
       if (st !== null && now - st.mtimeMs >= RUNNER_LEFT_MS) await remove(id);
       continue;
     }
-    if (!(await liveRunner(info))) await remove(id);
-    else if (orphan !== undefined && !isTerminalRunner(id) && (await orphan(info).catch(() => false))) await remove(id);
+    if (!(await liveRunner(info))) await remove(id, info.socket);
+    else if (orphan !== undefined && !isTerminalRunner(id) && (await orphan(info).catch(() => false))) await remove(id, info.socket);
   }
   for (const name of names) {
     const ext = RUNNER_FILES.find((e) => e !== ".json" && name.endsWith(e)) ?? (name.endsWith(".tmp") ? ".tmp" : null);

@@ -164,8 +164,12 @@ fn end_left_runner_hard(runners : String, id : String) -> Result[Unit, String] {
           wait_pid_exited(pid, 3000L)
         },
       )?
+      let direct_sock = runners + "/" + id + ".sock"
+      let _ = unlink(direct_sock.as_cstr())
+      if socket != "" && socket != direct_sock {
+        let _ = unlink(socket.as_cstr())
+      }
       let _ = unlink(info_path.as_cstr())
-      let _ = unlink((runners + "/" + id + ".sock").as_cstr())
       forget_who(runners, id)
       return Ok(())
     }
@@ -174,8 +178,12 @@ fn end_left_runner_hard(runners : String, id : String) -> Result[Unit, String] {
   let _ = waitpid(pid, ptr_null(), 1)
   let alive = !station_sys::proc_kill_is_esrch(station_sys::proc_kill(pid, station_sys::SIG_PROBE, false))
   decide_unreachable_runner_cleanup(id, pid, alive, started_at, station_sys::proc_start_time_ms(pid))?
+  let direct_sock = runners + "/" + id + ".sock"
+  let _ = unlink(direct_sock.as_cstr())
+  if socket != "" && socket != direct_sock {
+    let _ = unlink(socket.as_cstr())
+  }
   let _ = unlink(info_path.as_cstr())
-  let _ = unlink((runners + "/" + id + ".sock").as_cstr())
   forget_who(runners, id)
   Ok(())
 }

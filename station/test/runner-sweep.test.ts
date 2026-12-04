@@ -3,7 +3,7 @@
 // on a station, 2026-11-15). Those of a runner alive stay, whatever their age.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, readdirSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -53,4 +53,23 @@ test("a runner alive is told from a pid reused", async () => {
   assert.equal(await liveRunner(info("x", process.pid, now)), true);
   assert.equal(await liveRunner(info("x", deadPid(), now)), false);
   assert.equal(await liveRunner(info("x", process.pid, now - 365 * 24 * 3600_000)), false, "this process started long after that");
+});
+
+test("sweepRunners removes an out-of-dir short socket path for a dead runner", { skip: process.platform === "win32" }, async () => {
+  const data = tempDir(join(tmpdir(), "rs-ext-"));
+  const shortDir = tempDir(join(tmpdir(), "rs-short-"));
+  const dir = runnersDir(data);
+  mkdirSync(dir, { recursive: true });
+  const now = wall.now();
+  const deadSock = join(shortDir, "dead0123456789abcdef0123.sock");
+  const liveSock = join(shortDir, "live0123456789abcdef0123.sock");
+  writeFileSync(deadSock, "");
+  writeFileSync(liveSock, "");
+  writeFileSync(join(dir, "claude-dead.json"), JSON.stringify({ ...info("claude-dead", deadPid(), now - 60_000), socket: deadSock }));
+  writeFileSync(join(dir, "claude-live.json"), JSON.stringify({ ...info("claude-live", process.pid, now), socket: liveSock }));
+
+  const gone = await sweepRunners(data, now);
+  assert.deepEqual(gone, ["claude-dead"]);
+  assert.equal(existsSync(deadSock), false, "dead runner's out-of-dir socket must be removed");
+  assert.equal(existsSync(liveSock), true, "live runner's out-of-dir socket must stay");
 });
