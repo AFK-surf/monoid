@@ -16,6 +16,8 @@ struct RunnerInput {
   credential : String
   profile_home : String
   model : String
+  // The chat's thinking level, "" for the runtime's own.
+  effort : String
   data : String
   key : String
   turn : String
@@ -179,8 +181,9 @@ fn stream_turn(w : World, prompt : String, input : RunnerInput, credential : Act
           }
           if kind == "result" {
             if refused { return Err("Failed to authenticate") }
-            match prop(frame,"is_error") { Bool(true) => return Err(parse_claude::classify_result(field(frame,"result"))); _ => () }
-            if field(frame,"subtype") != "success" { return Err("agent reported an unsuccessful turn") }
+            // (an error says what failed it, kept as the turn's detail; any other result ends the turn done, as
+            // parse_claude's `result` frame does: the subtype is not looked at)
+            match prop(frame,"is_error") { Bool(true) => return Err(result_failure(frame)); _ => () }
             if !input.compact {
               if first_answer == "" { first_answer = field(frame,"result") }
               let done : Channel[Bool] = Channel::new(1)
@@ -209,4 +212,14 @@ fn stream_turn(w : World, prompt : String, input : RunnerInput, credential : Act
     }
   }
   Err("agent stopped")
+}
+
+// What an error result says (parse_claude frames.pion): its text, else its errors, else its subtype, at most 1000
+// characters; `model_unsupported` alone stays a word, which moves the chat to another account.
+fn result_failure(frame : base_codec::Json) -> String {
+  let errors : Array[String] = []
+  match prop(frame,"errors") { Arr(xs) => { for x in xs { match x { Str(e) if e.trim() != "" => errors.push(e); _ => () } } }; _ => () }
+  let said = if field(frame,"result").trim() != "" { field(frame,"result") } else if errors.length() > 0 { errors.join("\n") } else { field(frame,"subtype") }
+  if parse_claude::classify_result(said) == "model_unsupported" { return "model_unsupported" }
+  head_chars(said,1000)
 }

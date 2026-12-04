@@ -55,6 +55,8 @@ pub struct MemberAsk {
   pub body : String
   token : Int64
   inbox : PlaneInbox
+  // A keyed write's slot in the part's book, settled as it is answered (`OnceBook::take`).
+  once : Option[(String, OnceBook)]
 }
 
 // Who asked: the device's door the plane told a stream of theirs went with (`MemberNote::Gone`).
@@ -63,6 +65,7 @@ pub fn MemberAsk::token(self : MemberAsk) -> Int64 { self.token }
 pub fn MemberAsk::answer(self : MemberAsk, status : Int, content_type : String, body : String) -> Unit {
   let message = PlaneMessage::Told(self.token,status,content_type,body)
   let _ = self.inbox.input.send(move message)
+  match self.once { Some((slot,book)) => book.answered(slot,status,content_type,body,self.inbox); None => () }
 }
 
 pub fn MemberAsk::json(self : MemberAsk) -> base_codec::Json {
@@ -144,9 +147,11 @@ struct Members {
   quarantined : Map[String,Array[form::Json]]
   // Per-device release builds and moved-workspace floor cache (member_builds.pion).
   builds : DeviceBuilds
+  // Members' keyed writes, answered once (member_once.pion).
+  once : MemberOnce
 }
 
-fn Members::new() -> Members { Members::{doors:Map::new(),calls:Map::new(),frames:Map::new(),frame_conns:Map::new(),buffered:0,asked:Map::new(),joins:Map::new(),streams:Map::new(),duplex:Map::new(),duplex_sink:None,reverse_reqs:Channel::new(64),reverse_pending:Map::new(),sink:None,recheck:false,quarantined:Map::new(),builds:DeviceBuilds::new()} }
+fn Members::new() -> Members { Members::{doors:Map::new(),calls:Map::new(),frames:Map::new(),frame_conns:Map::new(),buffered:0,asked:Map::new(),joins:Map::new(),streams:Map::new(),duplex:Map::new(),duplex_sink:None,reverse_reqs:Channel::new(64),reverse_pending:Map::new(),sink:None,recheck:false,quarantined:Map::new(),builds:DeviceBuilds::new(),once:MemberOnce::new()} }
 
 fn Plane::member_issue(self : Plane, conn : Int64, step : MemberStep, call : mesh_door::ShellEnvelope) -> Unit {
   let id = self.issue(call)
@@ -533,6 +538,10 @@ fn Plane::member_ask(self : Plane, door : Door, sid : Int64, frame : Frame, now 
     }
   }
   let api = if path.starts_with("/admin/api/") { path.slice(10,path.length()) } else if path == "/admin/api" { "/" } else { path }
+  let headers = base_codec::json_stringify(base_codec::json_get(head,"headers").unwrap_or(base_codec::json_obj([])))
+  // (a keyed write answered once, whatever answers it: member_once.pion)
+  let slot = self.member_once(door,sid,viewer,method,headers,api,now)
+  if slot == "\u{0}" { return }
   if api == "/lock" || api.starts_with("/lock?") || api == "/lock/entries" {
     let at = api.index_of("?")
     let (status,answer) = self.lock_route(viewer,method,if at >= 0 { api.slice(at+1,api.length()) } else { "" },frame.body().to_string(),now,secs)
@@ -562,7 +571,7 @@ fn Plane::member_ask(self : Plane, door : Door, sid : Int64, frame : Frame, now 
   self.serial -= 1L
   let token = self.serial
   self.members.asked.set(token,MemberAsked::{conn:door.conn,stream:sid,deadline:now+ASKED_MS,key:viewer_key(viewer)})
-  let ask = MemberAsk::{viewer:viewer,method:method,path:api,headers:base_codec::json_stringify(base_codec::json_get(head,"headers").unwrap_or(base_codec::json_obj([]))),body:frame.body().to_string(),token:token,inbox:self.inbox}
+  let ask = MemberAsk::{viewer:viewer,method:method,path:api,headers:headers,body:frame.body().to_string(),token:token,inbox:self.inbox,once:None}
   let note = MemberNote::Asked(ask)
   if queue.send(move note) {
     if wake != 0L { sth_push_sys(wake,ptr_null(),0L) }
@@ -573,7 +582,13 @@ fn Plane::member_ask(self : Plane, door : Door, sid : Int64, frame : Frame, now 
 }
 
 fn Plane::member_reply(self : Plane, door : Door, sid : Int64, status : Int, content_type : String, body : String) -> Unit {
-  let head = mesh_wire::encode_line(base_codec::json_obj([("status",base_codec::json_int(status)),("headers",base_codec::json_obj([("content-type",base_codec::json_str(content_type))]))]))
+  // (the plane's own answer to a keyed write: member_once.pion)
+  let key = stream_key(door.conn,sid)
+  match self.members.once.by_stream.get(key) { Some(slot) => { let _ = self.members.once.by_stream.remove(key); self.once_settled(slot,status,content_type,body) }; None => () }
+  // (every answer says this station keeps keyed writes to once, and its build, as admin.ts `handle`: a core then sends
+  // such a write again after a broken link, and takes the mark said with no build for a station too old, oldest.ts)
+  let headers = [("content-type",base_codec::json_str(content_type)),("stillfail-idempotent",base_codec::json_str("1")),("stillfail-build",base_codec::json_str(self.version))]
+  let head = mesh_wire::encode_line(base_codec::json_obj([("status",base_codec::json_int(status)),("headers",base_codec::json_obj(headers))]))
   self.member_issue(door.conn,AnswerWrite(sid),mesh_door::direct_istream_write(sid,station_common::bytes_concat_all([head,body.to_bytes()])))
 }
 

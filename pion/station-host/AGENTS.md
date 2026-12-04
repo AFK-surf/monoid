@@ -37,6 +37,22 @@ between stations), admin profile sign-ins (`profile_logins.pion`: `POST /admin-a
 `POST /admin-api/profiles/machine`). At a handover it leaves agents' runners running and takes up those it finds
 (`warm.pion` `left_runner`), and adopts jobs the store lists as running.
 
+A member's reads (mesh/served.ts `SERVED_ROUTES`: chats, sessions, threads, jobs) are the reader's own readops
+(`member_reads.pion`: reader_serve `route_read`, reader_data `answer_in_result`) on the sessions actor's connection in one
+read snapshot, a read refused for an index still to be made asked again once its builder made it (`bring_on`); the
+indexes those reads go by are installed as the store opens, as store.ts installs them (station_store `read_indexes.pion`),
+or by the first read after where another writer held the store then.
+A session, thread or job the member does not see (another workspace's, one handed away, another station's task of
+another workspace) is none for them before anything is read, written or answered from a kept key (`unseen`, seen.ts
+`elsewhere`); a write to a chat handed to a station of their workspace is told where it went (409 `moved`, `went`). `GET /status` says what of this host's own parts there is in the member's workspace (`edge`),
+never a part it does not have. Every member's write with an `idempotency-key` is answered once (host_mesh
+`member_once.pion`, api/admin.ts `once`), after what it asks was checked theirs (`member_refused`: `readOnly`,
+`elsewhere`): the door's own routes by the door, the sessions actor's by its `OnceBook`, settled by its own answer
+however late on whatever thread, a retry meanwhile waiting for it, ten minutes by the wall clock; every answer says so
+(`stillfail-idempotent`, with `stillfail-build`: a core keeps the mark for the whole station). Its messages go to the
+next process in Node's kept-sends file in `<data>/run` both ways. A lost station's chats staged in `<data>/restore/` are taken back by the copy's
+restore builder before any actor opens the store (host_main `take_back.pion`, main.ts `beforeStore`).
+
 The overview is one for the station's own door and a member's (`overview_admin.pion`, `profiles_view.pion`: Node's
 `profilesView` shape, which the core's `Overview` shape checks). A member's is of their workspace alone
 (`overview_scope.pion`: its connects, chats counted and at work, the mesh's name; the copies that serve it and, of the

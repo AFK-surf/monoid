@@ -47,7 +47,8 @@ fn post_state(w : World, db : sql_db::Db, owner : TurnOwner, key : String, args 
         if changed == 0 { return Err(reject("no open card at that message")) }
         return Ok("Card withdrawn.")
       }
-      if text.trim() == "" { return Err(reject("a post needs text")) }
+      // (a card goes with the words that ask it: conversations.ts)
+      if text.trim() == "" { return Err(reject(if prop(args,"card") is Null { "a post needs text" } else { "text is required with a card: what it asks and the facts it turns on, so it can be answered from this message alone" })) }
       let identity = base_codec::json_stringify(base_codec::json_obj([("model",sql_db::row_val(th,"model")),("effort",sql_db::row_val(th,"effort")),("runtime",sql_db::row_val(th,"runtime"))]))
       let card = match prop(args,"card") {
         Null => None

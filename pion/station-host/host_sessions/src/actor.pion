@@ -36,7 +36,8 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
   let group_bridge = host_connects::GroupBridge::new()
   let group_shell = host_connects::GroupShellTransport::new()
   let group_router = GroupShellRouter::new()
-  let owner = TurnOwner::{rooms:rooms,inbox_changed:false,assets:assets,failed_input:Map::new(),quota_generation:Map::new(),warm:Map::new(),left:Map::new(),warm_count:count,warm_grace:grace,accounts:Map::new(),events:events,active:Map::new(),box:box,data:data,port:port,archived:[],borrow:Borrowing::new(share),comma_bridge:comma_bridge.clone(),group_bridge:group_bridge.clone(),owner_active:OwnerActivity::new(),tar_waiters:Map::new(),tar_lock_waiters:Map::new(),next_tar_id:usage_shell_id+1L,stop:stop,copies:copies}
+  let owner = TurnOwner::{rooms:rooms,inbox_changed:false,assets:assets,failed_input:Map::new(),quota_generation:Map::new(),warm:Map::new(),left:Map::new(),warm_count:count,warm_grace:grace,accounts:Map::new(),events:events,active:Map::new(),box:box,data:data,port:port,archived:[],borrow:Borrowing::new(share),comma_bridge:comma_bridge.clone(),group_bridge:group_bridge.clone(),owner_active:OwnerActivity::new(),tar_waiters:Map::new(),tar_lock_waiters:Map::new(),next_tar_id:usage_shell_id+1L,stop:stop,copies:copies,once:host_mesh::OnceBook::new(data=data)}
+  match owner.once.take_up() { Some(e) => io_eprintln(w,e); None => () }
   take_up_left(w,db,owner,grace)
   // (each home's transcripts in the one shared place, before a turn writes any: agenthome/module.ts)
   link_transcripts(data,fs_read(w,data + "/config.json").unwrap_or(""),fn(said : String) -> Unit { io_eprintln(w,said) })
@@ -234,12 +235,15 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
               _ => break
             }
             if ask.method == "GET" && (ask.path == "/events" || ask.path.starts_with("/events?")) { remoting.events.open(ask,fn(v : host_mesh::Viewer) -> String { base_codec::json_stringify(overview_for(Some(v))) }); continue }
+            match member_refused(w,owner.data,db,ask) { Some(r) => { ask.answer(r.status,"application/json",r.body); continue }; None => () }
+            // (a keyed write answered once, after it was checked theirs: admin.ts `handle`)
+            let ask = match owner.once.take(ask,path_of(ask)) { Some(a) => a; None => continue }
             match profiles.route(w,db,owner,ask,fn() -> base_codec::Json { overview_for(Some(ask.viewer)) }) {
               Some(Some(r)) => { ask.answer(r.status,"application/json",r.body); continue }
               Some(None) => continue
               None => ()
             }
-            let r = match member_request(w,s,engine,db,jobs,owner,waits,remoting,devices,connects,moves,ask) { Some(r) => r; None => continue }
+            let r = match member_request(w,s,engine,db,jobs,owner,waits,remoting,devices,connects,moves,ask) { Some(x) => x; None => continue }
             // (what an archived session forwarded closed before it is answered: told the plane first, in order)
             for key in owner.archived { remoting.archived(key) }
             owner.archived.clear()
@@ -618,6 +622,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
     counter.done.close()
     awake.release(w)
     jobs.detach_all_for_handover()
+    owner.once.stopping()
     for id in schedule.stop_waiters.keys() {
       for pair in schedule.stop_waiters[id] { let (_, done) = pair; let _ = done.send(reply(503,"station stopping")) }
     }
