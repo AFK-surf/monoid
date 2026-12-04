@@ -9,7 +9,7 @@ import { holdLanguage } from "../src/i18n.ts";
 import { Output } from "../src/output.ts";
 import type { Topic } from "../src/protocol.ts";
 import { Runner } from "../src/runtime.ts";
-import { COALESCE_MS, EVICT_AFTER_MS, FIRSTS_BEFORE_UPDATE, KEPT_PER_CLIENT, Store, type Source, type Value } from "../src/store.ts";
+import { COALESCE_MS, EVICT_AFTER_MS, KEPT_PER_CLIENT, OPENINGS_IN_ROW, Store, type Source, type Value } from "../src/store.ts";
 import { spent, spentClock } from "../src/spent.ts";
 import { observe } from "../src/reactive.ts";
 import { FakeHost, flush } from "../src/testing.ts";
@@ -1234,13 +1234,11 @@ test("a_nested_computation_can_fail_and_recover_without_stopping_other_topics", 
   }
 });
 
-test("new_pages_go_first_and_background_updates_still_get_a_turn", async () => {
-  // A chat being opened waited behind each slow update of the lists shown beside it while the pump took turns one for
-  // one (2026-12-04): pages go first, FIRSTS_BEFORE_UPDATE in a row, then an update, so neither waits for good.
+test("new_pages_and_background_updates_both_get_a_turn", async () => {
   const { store, pass } = setup();
   const first: Topic = { topic: "first" };
   const background: Topic = { topic: "background" };
-  const pages: Topic[] = Array.from({ length: FIRSTS_BEFORE_UPDATE + 2 }, (_, i) => ({ topic: `page${i + 1}` }));
+  const pages: Topic[] = [{ topic: "page1" }, { topic: "page2" }, { topic: "page3" }];
   const order: string[] = [];
   const open = (index: number) => {
     store.subscribe(1, index + 3, pages[index]!);
@@ -1265,8 +1263,40 @@ test("new_pages_go_first_and_background_updates_still_get_a_turn", async () => {
   store.invalidate(first);
   store.invalidate(background);
   await pass(COALESCE_MS * 4);
-  const names = pages.map((p) => p.topic);
-  assert.deepEqual(order, ["first", ...names.slice(0, FIRSTS_BEFORE_UPDATE), "background", ...names.slice(FIRSTS_BEFORE_UPDATE)]);
+  assert.deepEqual(order, ["first", "page1", "background", "page2", "page3"]);
+});
+
+test("a_chat_being_opened_goes_ahead_of_other_pages_and_updates_and_still_lets_them_have_a_turn", async () => {
+  // A chat being opened waited behind each slow update of the lists shown beside it while the pump took turns one for
+  // one (2026-12-04): chats being opened go first, OPENINGS_IN_ROW in a row, then the rest as before.
+  const { store, pass } = setup();
+  const list: Topic = { topic: "list" };
+  const page: Topic = { topic: "page" };
+  const chats: Topic[] = Array.from({ length: OPENINGS_IN_ROW + 2 }, (_, i) => ({ topic: "chat", station: "ws/st", thread: i }));
+  const order: string[] = [];
+  store.setSource({
+    start() {},
+    stop() {},
+    compute(topic) {
+      order.push(topic.topic === "chat" ? `chat${topic.thread as number}` : topic.topic);
+      return { ok: topicDebug(topic) };
+    },
+  });
+  store.subscribe(1, 1, list);
+  store.set(list, { ok: "old" });
+  await pass(COALESCE_MS * 2);
+  order.length = 0;
+  store.invalidate(list);
+  store.subscribe(1, 2, page);
+  store.invalidate(page);
+  chats.forEach((c, i) => {
+    store.subscribe(1, 10 + i, c);
+    store.invalidate(c);
+  });
+  await pass(COALESCE_MS * 4);
+  const opened = chats.map((_, i) => `chat${i}`);
+  // (the chats being opened count as first values: the one taken after them is the update, then the page)
+  assert.deepEqual(order, [...opened.slice(0, OPENINGS_IN_ROW), "list", ...opened.slice(OPENINGS_IN_ROW), "page"]);
 });
 
 test("a_flush_counts_its_diff_and_its_sending_apart_from_making_and_shaping", async () => {
@@ -1328,9 +1358,9 @@ test("a_topic_nobody_subscribes_to_waits_behind_what_pages_wait_for", async () =
   store.subscribe(1, 4, pages[0]!);
   store.invalidate(pages[0]!);
   await pass(COALESCE_MS * 4);
-  // The pages first, then the background work; the topic let go of after them all.
-  assert.deepEqual(order, ["page1", "page2", "background", "idle"]);
-  assert.deepEqual(host.takeEmitted().map(([, m]) => (m as { id: number }).id), [4, 5, 2]);
+  // The pages and the background work take turns as before; the topic let go of after them all.
+  assert.deepEqual(order, ["page1", "background", "page2", "idle"]);
+  assert.deepEqual(host.takeEmitted().map(([, m]) => (m as { id: number }).id), [4, 2, 5]);
   // Made for what reads it in the core all the same, and sent to a page that comes back for it.
   assert.deepEqual(store.get(idle), "idle 6");
   store.subscribe(1, 6, idle);

@@ -175,6 +175,11 @@ pub fn chat_page_body_node(v : view::View, src : sfbase::Source, r : sfbase::Cha
   v.on_rest(fn() {
     at_rest.v = true
     leave_tag_visit()
+    // (put by before it showed, as left: its opening told cancelled now, not as the kept page goes for good)
+    match opening {
+      Some(o) => o.tell(v.cause_at(), true)
+      Option::None => ()
+    }
     read_rest()
   }, wake=fn() {
     at_rest.v = false
@@ -224,13 +229,19 @@ pub fn chat_page_body_node(v : view::View, src : sfbase::Source, r : sfbase::Cha
       Some(i) => mbt_compat::str_exact_view(r.station, end=i)
       None => ""
     }
+    // (when the workspaces' list took it in, whether before or after the core's view of it came)
+    match opening {
+      Some(op) =>
+      b.reacts(fn() { sfbase::workspace_joined(src, ws) }, fn(joined) {
+        if joined && op.ws_at < 0.0 {
+          op.ws_at = b.cause_at()
+        }
+      })
+      Option::None => ()
+    }
     b.pick(at_once=true, fn() { read.get() is Some(_) && sfbase::workspace_joined(src, ws) }, fn(o, loaded) {
       guard loaded else {
         let joined = signals::untracked(fn() { sfbase::workspace_joined(src, ws) })
-        match opening {
-          Some(op) if joined && op.ws_at < 0.0 => op.ws_at = o.cause_at()
-          _ => ()
-        }
         // (not in its workspace: why and what to do in the middle of the room, nothing waited for, nothing to write)
         if !joined {
           o.grow(.Is(1.0), loc="src/sfpages/chat_page_node.mbt:221:11-221:26@stillfail").shrink(.Is(1.0), loc="src/sfpages/chat_page_node.mbt:221:11-221:42@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/chat_page_node.mbt:221:11-221:63@stillfail").min_height(.Is(Some(0.0)), loc="src/sfpages/chat_page_node.mbt:221:11-221:89@stillfail").lies_along(.Is(.Middle), loc="src/sfpages/chat_page_node.mbt:221:11-221:112@stillfail") |> ignore
@@ -298,6 +309,10 @@ pub fn chat_page_body_node(v : view::View, src : sfbase::Source, r : sfbase::Cha
       // (its words shown: its opening told)
       match opening {
         Some(op) => {
+          // (shown here before the reactions above ran: both had come by now)
+          if op.core_at < 0.0 {
+            op.core_at = o.cause_at()
+          }
           if op.ws_at < 0.0 {
             op.ws_at = o.cause_at()
           }
