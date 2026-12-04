@@ -46,9 +46,7 @@ env:
   # budget with pion-reader, and neither desktop-build nor check-mac waits on them.
   BRANCH_MAC_SHELL_STATION: shell-apple-station:darwin-arm64
   BRANCH_MAC_STATION_PION: station-pion:darwin-arm64
-  # The tests' program, Pion's stand-in station (pion/station-test-harness), which only check-core runs, built beside
-  # natives in a job of its own (natives-harness), never in natives' list: there it would hold every job that waits
-  # for the readers.
+  # The core tests' stand-in station (pion/station-test-harness/packages/station_core_harness), built in natives-harness.
   BRANCH_HARNESS: pion-harness:linux-x64
 jobs:
   plan:
