@@ -112,6 +112,7 @@ jobs:
       check_rust: ${{ steps.plan.outputs.check_rust }}
       cold_start_smoke: ${{ steps.plan.outputs.cold_start_smoke }}
       side_core: ${{ steps.plan.outputs.side_core }}
+      win_installer_test: ${{ steps.plan.outputs.win_installer_test }}
       station_host_macos: ${{ steps.plan.outputs.station_host_macos }}
       build_number: ${{ steps.plan.outputs.build_number }}
     steps:
@@ -1210,7 +1211,7 @@ jobs:
   # And the installer's PowerShell there: the machine it takes, its fallback to x64's release, the programs it keeps.
   station-win-arm64-installer:
     needs: plan
-    if: ${{ needs.plan.outputs.station == 'true' && github.ref != 'refs/heads/main' }}
+    if: ${{ (needs.plan.outputs.station == 'true' || needs.plan.outputs.win_installer_test == 'true') && github.ref != 'refs/heads/main' }}
     runs-on: windows-11-arm
     timeout-minutes: 5
     defaults:

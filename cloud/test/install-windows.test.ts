@@ -1,13 +1,47 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { execFile, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import test from "node:test";
+import { describe, test } from "node:test";
+import { promisify } from "node:util";
 import { bundledWindowsInstallScript, windowsInstallScript } from "../src/install-windows.ts";
 
+const hasWinPowershell = spawnSync("powershell", ["-NoProfile", "-Command", "exit 0"]).status === 0;
 /** PowerShell here, if any: Windows' own, or pwsh (STILLFAIL_PWSH names one elsewhere). */
-const powershell = [process.env.STILLFAIL_PWSH, "powershell", "pwsh"].find((p) => p && spawnSync(p, ["-NoProfile", "-Command", "exit 0"]).status === 0);
+const powershell =
+  (process.env.STILLFAIL_PWSH && spawnSync(process.env.STILLFAIL_PWSH, ["-NoProfile", "-Command", "exit 0"]).status === 0
+    ? process.env.STILLFAIL_PWSH
+    : undefined) ??
+  (hasWinPowershell ? "powershell" : undefined) ??
+  (spawnSync("pwsh", ["-NoProfile", "-Command", "exit 0"]).status === 0 ? "pwsh" : undefined);
+const hasCmd = Boolean(powershell) && spawnSync("cmd", ["/d", "/c", "exit 0"]).status === 0;
+const execFileAsync = promisify(execFile);
+const q = (s: string) => s.replaceAll("'", "''");
+
+async function runPs(
+  exe: string,
+  args: string[],
+  options: { env?: NodeJS.ProcessEnv; timeout?: number } = {},
+): Promise<{ status: number; stdout: string; stderr: string }> {
+  try {
+    const { stdout, stderr } = await execFileAsync(exe, args, {
+      encoding: "utf8" as const,
+      maxBuffer: 10 * 1024 * 1024,
+      ...options,
+    });
+    return { status: 0, stdout, stderr };
+  } catch (e) {
+    const err = e as { code?: number | string; stdout?: string; stderr?: string; message?: string };
+    return {
+      status: typeof err.code === "number" ? err.code : 1,
+      stdout: err.stdout ?? "",
+      stderr: err.stderr || err.message || String(e),
+    };
+  }
+}
+
+describe("Windows installer", { concurrency: 4 }, () => {
 
 test("the Windows installer has every placeholder filled, in both languages and channels", () => {
   for (const lang of ["zh", "en"] as const) {
@@ -89,7 +123,7 @@ test("the Windows installer checks for Git Bash and warns when missing (FB-54)",
   }
 });
 
-test("the stillfail command the installer writes runs the release under a home with other than ASCII in its path", { skip: (spawnSync("powershell", ["-NoProfile", "-Command", "exit 0"]).status !== 0 || spawnSync("cmd", ["/d", "/c", "exit 0"]).status !== 0) && "no PowerShell and cmd" }, () => {
+test("the stillfail command the installer writes runs the release under a home with other than ASCII in its path", { skip: (!hasWinPowershell || !hasCmd) && "no PowerShell and cmd" }, () => {
   const dir = mkdtempSync(join(tmpdir(), "install-cmd-"));
   try {
     const home = join(dir, "张三");
@@ -147,7 +181,7 @@ test("another product's command the installer writes runs its release on its own
     assert.deepEqual(written.toString("ascii").trim().split(/\r?\n/), ["@setlocal", '@if not defined STILLFAIL_DATA set "STILLFAIL_DATA=%USERPROFILE%\\.monoid"', '@"%USERPROFILE%\\.monoid\\app\\bin\\stillfail.cmd" %*']);
     // What uninstalling takes for its command (bin/stillfail.ps1).
     assert.ok(written.toString("ascii").includes("%USERPROFILE%\\.monoid\\app"));
-    if (spawnSync("cmd", ["/d", "/c", "exit 0"]).status !== 0) return; // (run only where there is cmd)
+    if (!hasCmd) return; // (run only where there is cmd)
     const ran = spawnSync("cmd", ["/d", "/c", join(dir, "monoid.cmd"), "status"], { env, encoding: "utf8" });
     assert.equal(ran.stdout.trim(), "own data status", ran.stderr);
     const told = spawnSync("cmd", ["/d", "/c", join(dir, "monoid.cmd"), "status"], { env: { ...env, STILLFAIL_DATA: "C:\\elsewhere" }, encoding: "utf8" });
@@ -157,43 +191,58 @@ test("another product's command the installer writes runs its release on its own
   }
 });
 
-test("the Windows installer is one PowerShell parses", { skip: spawnSync("powershell", ["-NoProfile", "-Command", "exit 0"]).status !== 0 && "no PowerShell" }, () => {
+test("the Windows installer is one PowerShell parses", { skip: !hasWinPowershell && "no PowerShell" }, async () => {
   const dir = mkdtempSync(join(tmpdir(), "install-ps1-"));
   try {
-    for (const lang of ["zh", "en"] as const) {
+    const entries = (["zh", "en"] as const).map((lang) => {
       const file = join(dir, `install-${lang}.ps1`);
       // With a BOM, as PowerShell 5.1 reads a file of non-ASCII words.
       writeFileSync(file, "﻿" + windowsInstallScript("https://it's.ember.test", "stable", lang));
-      const parsed = spawnSync("powershell", ["-NoProfile", "-Command",
-        `$e = $null; [void][System.Management.Automation.Language.Parser]::ParseFile('${file.replaceAll("'", "''")}', [ref]$null, [ref]$e); $e | ForEach-Object { "$($_.Extent.StartLineNumber): $($_.Message)" }`,
-      ], { encoding: "utf8" });
-      assert.equal(parsed.status, 0, parsed.stderr);
-      assert.equal(parsed.stdout.trim(), "", `${lang}: ${parsed.stdout}`);
-    }
+      return `@('${lang}','${q(file)}')`;
+    });
+    // Parse both in one PowerShell without Join-Path (avoids loading Microsoft.PowerShell.Management, ~22 s on ARM64).
+    const parsed = await runPs("powershell", [
+      "-NoProfile",
+      "-Command",
+      `@(${entries.join(",")}) | ForEach-Object { $e = $null; $l = $_[0]; [void][System.Management.Automation.Language.Parser]::ParseFile($_[1], [ref]$null, [ref]$e); $e | ForEach-Object { ('{0}:{1}: {2}' -f $l, $_.Extent.StartLineNumber, $_.Message) } }`,
+    ]);
+    assert.equal(parsed.status, 0, parsed.stderr);
+    assert.equal(parsed.stdout.trim(), "", parsed.stdout);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
 });
 
-test("the Windows installer reports the new process's handover reason, falling back to the launcher", { skip: !powershell && "no PowerShell" }, () => {
+test("the Windows installer reports the new process's handover reason, falling back to the launcher", { skip: !powershell && "no PowerShell" }, async () => {
   const dir = mkdtempSync(join(tmpdir(), "handoff-why-"));
   try {
     const script = windowsInstallScript("https://ember.test", "stable", "en");
     const fn = script.match(/^function HandoffWhy \{.*?^\}/ms)?.[0];
     assert.ok(fn);
+    const failedDir = join(dir, "failed");
+    const bothDir = join(dir, "both");
+    mkdirSync(failedDir, { recursive: true });
+    mkdirSync(bothDir, { recursive: true });
+    writeFileSync(join(failedDir, "handoff-failed"), "the new station exited with 1\n");
+    writeFileSync(join(bothDir, "handoff-failed"), "the new station exited with 1\n");
+    writeFileSync(join(bothDir, "handoff-error"), "Cannot read config: encrypted or damaged\n");
     const file = join(dir, "why.ps1");
-    writeFileSync(file, "\ufeff" + `$run = $env:TEST_DIR\n${fn}\nHandoffWhy\n`);
-    const why = () => {
-      const result = spawnSync(powershell!, ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", file], {
-        env: { ...process.env, TEST_DIR: dir }, encoding: "utf8",
-      });
-      assert.equal(result.status, 0, result.stderr);
-      return result.stdout.trim();
-    };
-    writeFileSync(join(dir, "handoff-failed"), "the new station exited with 1\n");
-    assert.equal(why(), "the new station exited with 1");
-    writeFileSync(join(dir, "handoff-error"), "Cannot read config: encrypted or damaged\n");
-    assert.equal(why(), "Cannot read config: encrypted or damaged");
+    writeFileSync(
+      file,
+      "\ufeff" +
+        [
+          fn,
+          `$run = '${q(failedDir)}'; HandoffWhy`,
+          `$run = '${q(bothDir)}'; HandoffWhy`,
+        ].join("\n") +
+        "\n",
+    );
+    const result = await runPs(powershell!, ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", file]);
+    assert.equal(result.status, 0, result.stderr);
+    assert.deepEqual(result.stdout.trim().split(/\r?\n/), [
+      "the new station exited with 1",
+      "Cannot read config: encrypted or damaged",
+    ]);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -369,7 +418,7 @@ test("an installed console-subsystem stillfail-rescue (a window at every logon) 
   assert.match(script, /Where-Object \{ \$_\.ExecutablePath -and \[IO\.Path\]::GetFullPath\(\$_\.ExecutablePath\) -eq \[IO\.Path\]::GetFullPath\(\$rescueBin\) \}/);
 });
 
-test("PeSubsystem reads a PE file's subsystem, and 0 from what is not one", { skip: !powershell && "no PowerShell" }, () => {
+test("PeSubsystem reads a PE file's subsystem, and 0 from what is not one", { skip: !powershell && "no PowerShell" }, async () => {
   const script = windowsInstallScript("https://ember.test", "stable", "en");
   const fn = /^function PeSubsystem[\s\S]*?^\}$/m.exec(script)?.[0];
   assert.ok(fn);
@@ -388,7 +437,7 @@ test("PeSubsystem reads a PE file's subsystem, and 0 from what is not one", { sk
     const notPe = pe(2);
     notPe.write("XX", 0x80, "latin1");
     writeFileSync(join(dir, "notpe.exe"), notPe);
-    const run = spawnSync(powershell!, ["-NoProfile", "-Command", `${fn}\n'gui','cui','short','notpe','missing' | ForEach-Object { PeSubsystem (Join-Path '${dir}' "$_.exe") }`], { encoding: "utf8" });
+    const run = await runPs(powershell!, ["-NoProfile", "-Command", `${fn}\n'gui','cui','short','notpe','missing' | ForEach-Object { PeSubsystem (Join-Path '${q(dir)}' "$_.exe") }`]);
     assert.equal(run.status, 0, run.stderr);
     assert.deepEqual(run.stdout.trim().split(/\r?\n/), ["2", "3", "0", "0", "0"]);
   } finally {
@@ -409,7 +458,7 @@ test("the Windows installer takes the machine's own architecture, x64's or ARM64
   assert.ok(script.indexOf("$platform = if") < script.indexOf("$release = "));
 });
 
-test("the Windows installer's architecture: the machine's, STILLFAIL_ARCH's, or on an update the installed launcher's", { skip: !powershell && "no PowerShell" }, () => {
+test("the Windows installer's architecture: the machine's, STILLFAIL_ARCH's, or on an update the installed launcher's", { skip: !powershell && "no PowerShell" }, async () => {
   const script = windowsInstallScript("https://ember.test", "stable", "en");
   const from = script.indexOf("$app = Join-Path $data 'app'");
   const to = script.indexOf("\n", script.indexOf("$wantMachine = "));
@@ -445,9 +494,9 @@ test("the Windows installer's architecture: the machine's, STILLFAIL_ARCH's, or 
     cases.push([station("byhand", 0x8664), { STILLFAIL_ARCH: "ARM64" }, "win32-arm64 arm64 AA64"]);
     const each = cases.map(([data, env]) => {
       const set = ["STILLFAIL_ARCH", "STILLFAIL_RELEASE_SHA256"].map((k) => `$env:${k} = '${env[k] ?? ""}'`).join("\n");
-      return `& {\n${set}\n$data = '${data}'\ntry {\n${block}\nWrite-Output "$platform $nodeArch $('{0:X}' -f $wantMachine)"\n} catch { Write-Output "fail $($_.Exception.Message)" }\n}`;
+      return `& {\n${set}\n$data = '${q(data)}'\ntry {\n${block}\nWrite-Output "$platform $nodeArch $('{0:X}' -f $wantMachine)"\n} catch { Write-Output "fail $($_.Exception.Message)" }\n}`;
     });
-    const done = spawnSync(powershell!, ["-NoProfile", "-Command", `function Fail([string]$m) { throw $m }\n${each.join("\n")}`], { encoding: "utf8" });
+    const done = await runPs(powershell!, ["-NoProfile", "-Command", `function Fail([string]$m) { throw $m }\n${each.join("\n")}`]);
     assert.equal(done.status, 0, done.stderr);
     const lines = done.stdout.trim().split(/\r?\n/);
     assert.equal(lines.length, cases.length, done.stdout);
@@ -476,7 +525,7 @@ test("the Windows installer keeps no program of the other machine: Node, the up-
   assert.ok(script.indexOf("function PeMachine") < script.indexOf("PeMachine (Join-Path"));
 });
 
-test("PeMachine reads a PE file's machine, and 0 from what is not one", { skip: !powershell && "no PowerShell" }, () => {
+test("PeMachine reads a PE file's machine, and 0 from what is not one", { skip: !powershell && "no PowerShell" }, async () => {
   const script = windowsInstallScript("https://ember.test", "stable", "en");
   const fn = /^function PeMachine[\s\S]*?^\}$/m.exec(script)?.[0];
   assert.ok(fn);
@@ -493,7 +542,7 @@ test("PeMachine reads a PE file's machine, and 0 from what is not one", { skip: 
     writeFileSync(join(dir, "arm64.exe"), pe(0xaa64));
     writeFileSync(join(dir, "x64.exe"), pe(0x8664));
     writeFileSync(join(dir, "short.exe"), Buffer.from("MZ"));
-    const run = spawnSync(powershell!, ["-NoProfile", "-Command", `${fn}\n'arm64','x64','short','missing' | ForEach-Object { PeMachine (Join-Path '${dir}' "$_.exe") }`], { encoding: "utf8" });
+    const run = await runPs(powershell!, ["-NoProfile", "-Command", `${fn}\n'arm64','x64','short','missing' | ForEach-Object { PeMachine (Join-Path '${q(dir)}' "$_.exe") }`]);
     assert.equal(run.status, 0, run.stderr);
     assert.deepEqual(run.stdout.trim().split(/\r?\n/), [String(0xaa64), String(0x8664), "0", "0"]);
   } finally {
@@ -502,7 +551,6 @@ test("PeMachine reads a PE file's machine, and 0 from what is not one", { skip: 
 });
 
 test("Windows on ARM64 installs x64's release where its own is not out on the channel yet, never for a station updating itself", { skip: !powershell && "no PowerShell" }, async () => {
-  const { execFile } = await import("node:child_process");
   const { createServer } = await import("node:http");
   const script = windowsInstallScript("https://ember.test", "stable", "en");
   const download = /^function Download\(.*?^}$/ms.exec(script)?.[0];
@@ -525,35 +573,58 @@ test("Windows on ARM64 installs x64's release where its own is not out on the ch
   const dir = mkdtempSync(join(tmpdir(), "arm64-fallback-"));
   try {
     const origin = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
-    const run = (channel: string, sha: string) => {
+    const cases: [channel: string, sha: string, want: string, label: string][] = [
+      ["stable", "", "win32-x64 x64 8664 x64 stable", "stable has no ARM64 release yet: x64's"],
+      ["beta", "", "win32-arm64 arm64 AA64 arm64 beta", "beta has it: ARM64's"],
+      ["stable", "0".repeat(64), "refused win32-arm64", "a station updating itself never takes another build"],
+    ];
+    // Every case in one PowerShell, each in its own script block and temp directory (a PowerShell start is ~22 s on ARM64).
+    const each = cases.map(([channel, sha], i) => {
+      const caseDir = join(dir, String(i));
+      mkdirSync(caseDir, { recursive: true });
       const release = `${channel === "beta" ? "beta/" : ""}stillfail-station-win32-arm64.zip`;
-      const ps = [
-        "$ErrorActionPreference = 'Stop'",
-        "function Say([string]$m) {}",
-        download,
-        `$origin = '${origin}'; $tmp = '${dir}'; $platform = 'win32-arm64'; $arch = 'ARM64'; $nodeArch = 'arm64'; $wantMachine = 0xAA64`,
+      return [
+        "& {",
+        `$env:STILLFAIL_RELEASE_SHA256 = '${sha}'`,
+        `$tmp = '${q(caseDir)}'; $platform = 'win32-arm64'; $arch = 'ARM64'; $nodeArch = 'arm64'; $wantMachine = 0xAA64`,
         `$release = '${release}'`,
         "try {",
         block,
         "Write-Output \"$platform $nodeArch $('{0:X}' -f $wantMachine) $((Get-Content -Raw $zip).Trim())\"",
         "} catch { Write-Output \"refused $platform\" }",
+        "}",
       ].join("\n");
-      return new Promise<string>((resolve) =>
-        execFile(powershell!, ["-NoProfile", "-NonInteractive", "-Command", ps], {
-          env: { ...process.env, STILLFAIL_DOWNLOAD_PAUSES: "", STILLFAIL_RELEASE_SHA256: sha, STILLFAIL_ARCHIVE: "" }, timeout: 120_000,
-        }, (_e, out) => resolve(out.trim())),
-      );
-    };
-    assert.equal(await run("stable", ""), "win32-x64 x64 8664 x64 stable", "stable has no ARM64 release yet: x64's");
-    assert.equal(await run("beta", ""), "win32-arm64 arm64 AA64 arm64 beta", "beta has it: ARM64's");
-    assert.equal(await run("stable", "0".repeat(64)), "refused win32-arm64", "a station updating itself never takes another build");
+    });
+    const psFile = join(dir, "fallback.ps1");
+    writeFileSync(
+      psFile,
+      "\ufeff" +
+        [
+          "$ErrorActionPreference = 'Stop'",
+          "function Say([string]$m) {}",
+          download,
+          `$origin = '${origin}'`,
+          ...each,
+        ].join("\n") +
+        "\n",
+    );
+    const ran = await runPs(powershell!, ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", psFile], {
+      env: { ...process.env, STILLFAIL_DOWNLOAD_PAUSES: "", STILLFAIL_RELEASE_SHA256: "", STILLFAIL_ARCHIVE: "" },
+      timeout: 120_000,
+    });
+    assert.equal(ran.status, 0, ran.stdout + ran.stderr);
+    const lines = ran.stdout.trim().split(/\r?\n/);
+    assert.equal(lines.length, cases.length, ran.stdout);
+    cases.forEach(([, , want, label], i) => {
+      assert.equal(lines[i], want, label);
+    });
   } finally {
     server.close();
     rmSync(dir, { recursive: true, force: true });
   }
 });
 
-test("RescueTakesOver: a console rescue or one of the other machine is replaced, but never by an older build", { skip: !powershell && "no PowerShell" }, () => {
+test("RescueTakesOver: a console rescue or one of the other machine is replaced, but never by an older build", { skip: !powershell && "no PowerShell" }, async () => {
   const script = windowsInstallScript("https://ember.test", "stable", "en");
   const fns = ["PeMachine", "PeSubsystem", "RescueTakesOver"].map((n) => new RegExp(`^function ${n}[\\s\\S]*?^\\}$`, "m").exec(script)?.[0]);
   assert.ok(fns.every(Boolean));
@@ -584,8 +655,8 @@ test("RescueTakesOver: a console rescue or one of the other machine is replaced,
       [f("x64-gui.exe"), f("arm64-gui.exe"), f("newer"), false], // newer, from the slow channel: kept
       [f("x64-gui.exe"), f("arm64-gui.exe"), f("missing"), true], // no version known: replaced
     ];
-    const lines = cases.map(([i, s2, v]) => `RescueTakesOver '${i}' '${s2}' '${v}' '${f("build")}'`).join("\n");
-    const run = spawnSync(powershell!, ["-NoProfile", "-Command", `${fns.join("\n")}\n${lines}`], { encoding: "utf8" });
+    const lines = cases.map(([i, s2, v]) => `RescueTakesOver '${q(i)}' '${q(s2)}' '${q(v)}' '${q(f("build"))}'`).join("\n");
+    const run = await runPs(powershell!, ["-NoProfile", "-Command", `${fns.join("\n")}\n${lines}`]);
     assert.equal(run.status, 0, run.stderr);
     assert.deepEqual(run.stdout.trim().split(/\r?\n/), cases.map(([, , , w]) => (w ? "True" : "False")));
   } finally {
@@ -625,13 +696,15 @@ test("the Windows non-handoff restart holds install.lock\\pid, backs up the Sche
   assert.ok(startIdx > 0 && cleanupCallIdx > startIdx, "CleanupOld must run after station startup succeeds");
 });
 
-test("Windows RollbackRestart restores the previous app directory, Scheduled Task XML, and falls back or unregisters newly created tasks", { skip: !powershell && "no PowerShell" }, () => {
-  for (const mode of ["restore-task", "unregister-new-task-and-fallback", "swap-failed-after-stop"] as const) {
-    const dir = mkdtempSync(join(tmpdir(), "win-rollback-"));
-    try {
-      const script = windowsInstallScript("https://ember.test", "stable", "en");
-      const fn = /^function RollbackRestart\(\[string\]\$why\)[\s\S]*?^\}$/m.exec(script)?.[0];
-      assert.ok(fn);
+test("Windows RollbackRestart restores the previous app directory, Scheduled Task XML, and falls back or unregisters newly created tasks", { skip: !powershell && "no PowerShell" }, async () => {
+  const script = windowsInstallScript("https://ember.test", "stable", "en");
+  const fn = /^function RollbackRestart\(\[string\]\$why\)[\s\S]*?^\}$/m.exec(script)?.[0];
+  assert.ok(fn);
+  const root = mkdtempSync(join(tmpdir(), "win-rollback-"));
+  try {
+    const modes = ["restore-task", "unregister-new-task-and-fallback", "swap-failed-after-stop"] as const;
+    const prepared = modes.map((mode) => {
+      const dir = join(root, mode);
       const appDir = join(dir, "app");
       const oldDir = join(dir, "app.old-1");
       mkdirSync(join(appDir, "mesh", "target", "release"), { recursive: true });
@@ -640,8 +713,8 @@ test("Windows RollbackRestart restores the previous app directory, Scheduled Tas
       writeFileSync(join(oldDir, "VERSION"), "good-old\n");
       writeFileSync(join(oldDir, "mesh", "target", "release", "stillfail-station-w.exe"), "stub-exe");
       const logFile = join(dir, "ops.log");
+      const errFile = join(dir, "err.log");
       const file = join(dir, "rb.ps1");
-      const q = (s: string) => s.replaceAll("'", "''");
       writeFileSync(
         file,
         "\ufeff" +
@@ -662,16 +735,27 @@ test("Windows RollbackRestart restores the previous app directory, Scheduled Tas
             `function Register-ScheduledTask { param($TaskName, $Xml, [switch]$Force) Add-Content -LiteralPath '${q(logFile)}' -Value ('register:{0}:{1}' -f $TaskName, $Xml) }`,
             `function Start-ScheduledTask { param($TaskName) Add-Content -LiteralPath '${q(logFile)}' -Value ('start:{0}' -f $TaskName) }`,
             `function Start-Process { param($FilePath, $ArgumentList, $WindowStyle, [switch]$PassThru) Add-Content -LiteralPath '${q(logFile)}' -Value ('spawn:{0}' -f $FilePath) }`,
-            "function Fail([string]$t) { [Console]::Error.WriteLine($t); exit 1 }",
+            `function Fail([string]$t) { Set-Content -LiteralPath '${q(errFile)}' -Value $t -Encoding UTF8; throw '__ROLLBACK_FAIL__' }`,
             fn,
-            "RollbackRestart 'task start failed'",
-          ].join("\n"),
+            "$__failed = $false",
+            "try { RollbackRestart 'task start failed' } catch { if ($_.Exception.Message -eq '__ROLLBACK_FAIL__') { $__failed = $true } else { throw } }",
+            `if (-not $__failed) { throw '${mode}: RollbackRestart returned without calling Fail' }`,
+          ].join("\n") +
+          "\n",
       );
-      const ran = spawnSync(powershell!, ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", file], {
-        encoding: "utf8",
-      });
-      assert.equal(ran.status, 1, `${mode}: ${ran.stdout}${ran.stderr}`);
-      assert.match(ran.stderr, /rolled back to the previous version/, mode);
+      return { mode, appDir, oldDir, logFile, errFile, file };
+    });
+    // Run every mode in one PowerShell, each in its own script scope via `& file` (a PowerShell start is ~22 s on ARM64).
+    const runner = join(root, "run.ps1");
+    writeFileSync(
+      runner,
+      "\ufeff" + ["$ErrorActionPreference = 'Stop'", ...prepared.map(({ file }) => `& '${q(file)}'`)].join("\n") + "\n",
+    );
+    const ran = await runPs(powershell!, ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", runner]);
+    assert.equal(ran.status, 0, ran.stdout + ran.stderr);
+    for (const { mode, appDir, oldDir, logFile, errFile } of prepared) {
+      assert.equal(existsSync(errFile), true, `${mode}: Fail was called`);
+      assert.match(readFileSync(errFile, "utf8"), /rolled back to the previous version/, mode);
       assert.equal(readFileSync(join(appDir, "VERSION"), "utf8"), "good-old\n", `${mode}: previous app directory restored`);
       if (mode !== "swap-failed-after-stop") {
         assert.equal(existsSync(oldDir), false, `${mode}: old backup moved back into place`);
@@ -686,8 +770,9 @@ test("Windows RollbackRestart restores the previous app directory, Scheduled Tas
         assert.match(ops, /unregister:still\.fail station/);
         assert.match(ops, /spawn:.*stillfail-station-w\.exe/);
       }
-    } finally {
-      rmSync(dir, { recursive: true, force: true });
     }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
   }
+});
 });
