@@ -206,10 +206,14 @@ keeps its own (`kept.pion`, acp.ts `KeptTranscript`: `<home>/<runtime>/sessions/
 directory links, never through a link at the file, 0600 in a 0700 directory), its lines said by parse_acp's `Session`
 but the opening, the usage and an end by the process going away; a session is loaded again only where the station keeps
 it (and Antigravity CLI its conversation, Grok Build its directory), and goes on in a new one when the load is refused.
-Antigravity CLI's model catalog is checked before the session id is kept anywhere. Devin, Hermes Agent, Kiro and Grok
-Build are given the station's instructions (Devin's and Kiro's as rules written for the session, with the workspace's
-skills linked there unless the chat was opened in a folder of its own, Hermes Agent's with each prompt, Grok Build's as
-`_meta.rules`); the other runtimes are given them for a Comma task alone. Kiro on macOS runs in the `HOME` its launch names,
+Antigravity CLI's model catalog is checked before the session id is kept anywhere. The station gives each hosted chat
+its workspace's instructions and memory at launch, with the deployment file named by
+`STILLFAIL_SITE_INSTRUCTIONS` read at startup and any saved preset added after the station's instructions.
+A chat continued from a terminal keeps its original prompt until its context is cleared. A host-isolated Comma session
+gets only its isolated instructions and the owner's instructions. Claude Code gets the
+instructions in a private file and the station's tool restrictions with them. Its `init` or `result` frame confirms
+the runtime ID for the next cold launch. Devin and Kiro get rules written for the session, Hermes Agent gets the rules
+with each prompt, and Grok Build gets them as `_meta.rules`. Kiro on macOS runs in the `HOME` its launch names,
 prepared as the full Pion station prepares it (station_drivers `kiro_mac_home.pion`). Only an Antigravity CLI turn follows a
 background state directory, whatever another runtime's environment says. A turn that ends without a state
 (any runtime) is closed as completed and followed by a `nudge` turn of its own with the NUDGE words (`nudge.pion`,

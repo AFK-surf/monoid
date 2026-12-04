@@ -39,6 +39,7 @@ fn MemberOnce::new(data : String = "") -> MemberOnce { MemberOnce::{ slots: Map:
 // The key a write is kept under, or "" for one that is not (a read, a read-only member's, no key, or one too long).
 fn MemberOnce::slot(self : MemberOnce, v : Viewer, method : String, headers : String, path : String) -> String {
   if v.read_only() { return "" }
+  // The mesh credential names the workspace even for a home viewer (credential.ts verifyMember).
   self.slot_of(v.email, v.workspace, method, headers, path)
 }
 

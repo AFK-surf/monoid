@@ -1,5 +1,35 @@
 import "base_codec"
 
+test "Drive upload validates byte counts before it can publish" {
+  for range in [(0L, 10L, 12L), (9L, 10L, 2L), (11L, 10L, 0L), (1L, -1L, 0L), (9223372036854775807L, 10L, 10L)] {
+    let (offset, total, length) = range
+    match upload_final(offset, total, length) {
+      Err(e) => debug_assert(e.status == 400, "invalid range returns 400")
+      Ok(_) => panic("invalid upload range accepted")
+    }
+  }
+  debug_assert(upload_final(0L, 10L, 6L) is Ok(false), "a short part cannot publish")
+  debug_assert(upload_final(6L, 10L, 4L) is Ok(true), "the final part can publish")
+  debug_assert(upload_final(0L, 0L, 0L) is Ok(true), "an empty file can publish")
+  for bad in ["", "1x", "-0", "9007199254740992", "18446744073709551626"] {
+    debug_assert(drive_upload_number(bad) == -1L, "invalid query number")
+  }
+  debug_assert(drive_upload_number("0010") == 10L, "decimal count")
+}
+
+test "Drive rejects a declared body length different from the member stream length" {
+  let header = "{\"Content-Length\":\"10\"}"
+  for length in [8L, 12L] {
+    match drive_upload_length_error(header, length) {
+      Some(reply) => debug_assert(reply.status == 400, "length mismatch returns 400")
+      None => panic("body length mismatch accepted")
+    }
+  }
+  debug_assert(drive_upload_length_error(header, 10L).is_none(), "header agrees with the body")
+  debug_assert(drive_upload_length_error("{}", 8L).is_none(), "the member stream can omit Content-Length")
+  debug_assert(drive_upload_length_error("{\"content-length\":\"not-a-size\"}", 8L).is_some(), "malformed length")
+}
+
 test "P1-1: plaintext ws:// to non-loopback host is refused" {
   let h = hc_ws_connect("ws://example.com/socket".as_cstr(), 1000)
   debug_assert(h == 0L, "plaintext ws:// to remote host must be refused")
@@ -71,7 +101,7 @@ test "P1-4: Drive ZIP refuses escaping symlinks, same-path replace preserves sou
   debug_assert(read_file_bytes(root + "/a.txt").is_ok(), "cross-station refusal does not move or delete local source")
 
   // 6. R2 P1-2a: hc_path_write_at refuses writing through a pre-placed symlink (O_NOFOLLOW) and leaves target untouched.
-  let sym_tmp = root + "/.stillfail-up-sym1"
+  let sym_tmp = root + "/.stillfail-up-sym1.part"
   debug_assert(hc_symlink((base + "/outside.txt").as_cstr(), sym_tmp.as_cstr()) == 0, "create upload symlink")
   let sz_p = ptr_alloc(8L)
   let payload = "clobbered"

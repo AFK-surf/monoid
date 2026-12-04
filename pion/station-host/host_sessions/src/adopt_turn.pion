@@ -123,7 +123,7 @@ fn follow_left_turn(w : World, s : Scope, db : sql_db::Db, owner : TurnOwner, ru
   let (home, token, planned) = match kind {
     station_drivers::RuntimeKind::Claude => { let (h, t) = login_of(w, owner.data, profile); (h, t, None) }
     _ => {
-      let (spec, h, _) = plan(w, db, owner.data, owner.assets, owner.port, row_on(row, profile), None)?
+      let (spec, h, _) = plan(w, db, owner.data, owner.assets, owner.port, owner.site_instructions, row_on(row, profile), None)?
       (h, None, Some(spec))
     }
   }
@@ -167,7 +167,7 @@ fn follow_left_turn(w : World, s : Scope, db : sql_db::Db, owner : TurnOwner, ru
     // (what a Claude process holds is not known: the profile's token now may be one rotated since it started)
     let agent = match planned {
       Some(spec) => warm_agent(w, spec, id, link, followed, stop, leave, true, said, env, true)
-      None => Ok(claude_agent(w, link_io(w, link), token, false))
+      None => Ok(claude_agent(w, link_io(w, link), token, false, env_value(env, "STILLFAIL_RUNTIME_SESSION_ID")))
     }
     let result = match agent { Ok(a) => (a.turn)(followed); Err(why) => Err(why) }
     input.inbox.stop()

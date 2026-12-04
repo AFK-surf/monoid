@@ -299,23 +299,23 @@ export class Station {
   exited = () => (this.child && (this.child.exitCode !== null || this.child.signalCode !== null) ? `launcher exited (code=${this.child.exitCode}, signal=${this.child.signalCode})` : "");
 
   /// A member's request on the mesh: a body given as JSON, or bytes as they are.
-  async ask(method: string, path: string, body?: unknown): Promise<Answer> {
+  async ask(method: string, path: string, body?: unknown, headers: Record<string, string> = {}): Promise<Answer> {
     try {
-      return await this.asked(method, path, body);
+      return await this.asked(method, path, body, headers);
     } catch (e) {
       // (a stream the station reset or never answered is an answer too: compared as one)
       return { status: 0, json: null, text: `the stream failed: ${(e as Error).message}` };
     }
   }
 
-  private asked(method: string, path: string, body?: unknown): Promise<Answer> {
-    return withTimeout(this.asking(method, path, body), 30_000, `${this.kind}: ${method} ${path}`);
+  private asked(method: string, path: string, body: unknown, headers: Record<string, string>): Promise<Answer> {
+    return withTimeout(this.asking(method, path, body, headers), 30_000, `${this.kind}: ${method} ${path}`);
   }
 
-  private async asking(method: string, path: string, body?: unknown): Promise<Answer> {
+  private async asking(method: string, path: string, body: unknown, headers: Record<string, string>): Promise<Answer> {
     const stream = await this.conn.openBi();
     const bytes = Buffer.isBuffer(body);
-    await line(stream, { method, path: `/admin/api${path}`, headers: { "content-type": bytes ? "application/octet-stream" : "application/json" } });
+    await line(stream, { method, path: `/admin/api${path}`, headers: { "content-type": bytes ? "application/octet-stream" : "application/json", ...headers } });
     if (body !== undefined) await stream.write(bytes ? body : Buffer.from(JSON.stringify(body)));
     await stream.finish();
     const reader = new Reader(stream);
@@ -491,7 +491,7 @@ export type Made = { key: string; thread: number };
 
 /// A message to the session: its agent's turn runs `do` (a script of the fake's), and the answers of its
 /// MCP calls are read back once that turn has ended.
-export async function turn(twins: Twins, made: Made[], name: string, calls: [string, string][], ended: (s: Station, m: Made) => boolean | Promise<boolean> = () => true) {
+export async function turn(twins: Twins, made: Made[], name: string, calls: [string, string][], ended: (s: Station, m: Made) => boolean | Promise<boolean> = () => true, idempotencyKey?: string) {
   writeFileSync(join(twins.scripts, `${name}.sh`), script(calls));
   const answers: Record<string, any>[] = [];
   for (const [i, s] of twins.stations.entries()) {
@@ -506,7 +506,7 @@ export async function turn(twins: Twins, made: Made[], name: string, calls: [str
     };
     const times = () => done().filter((x) => x === name).length;
     const before = times();
-    const sent = await s.ask("POST", `/threads/${m.thread}/messages`, { text: `do: ${name}` });
+    const sent = await s.ask("POST", `/threads/${m.thread}/messages`, { text: `do: ${name}` }, idempotencyKey ? { "idempotency-key": idempotencyKey } : {});
     assert.ok(sent.status >= 200 && sent.status < 300, `${s.kind}: ${sent.text}; ${s.tail()}`);
     await until(`${s.kind}: the turn of ${name} ran its script`, () => times() > before, s.tail);
     await until(`${s.kind}: the turn of ${name} ended with a state`, () => settled(s, m.key) && ended(s, m), s.tail);

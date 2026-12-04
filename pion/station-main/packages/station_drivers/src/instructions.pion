@@ -5,6 +5,7 @@ import "station_common"
 
 import "crypto"
 import "jscase"
+import "js_json"
 import "nodepath"
 
 pub let MEMORY_MOST : Int = 8192
@@ -594,9 +595,9 @@ pub fn isolated_session_instructions(workspace : String, repos_dir : String, sta
 }
 
 pub fn read_site_instructions(raw : String) -> String {
-  let trimmed = station_common::trim_ascii(raw)
-  if trimmed.to_bytes().length() > SITE_INSTRUCTIONS_MAX {
-    truncate_utf8(trimmed, SITE_INSTRUCTIONS_MAX)
+  let trimmed = jscase::trim(raw)
+  if js_json::utf16_len(trimmed) > SITE_INSTRUCTIONS_MAX {
+    js_json::utf16_slice(trimmed, 0, SITE_INSTRUCTIONS_MAX)
   } else {
     trimmed
   }
