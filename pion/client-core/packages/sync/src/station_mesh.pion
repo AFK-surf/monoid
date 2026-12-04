@@ -160,9 +160,13 @@ fn StationMesh::begin_make(self : StationMesh) -> effect::Deferred[mesh::Mesh] {
 /// its own task.
 fn StationMesh::came(self : StationMesh, gen : Int, d : effect::Deferred[mesh::Mesh], ex : effect::Exit[mesh::Mesh]) -> Unit {
   if gen != self.gen {
-    // (closed meanwhile: its waiters were answered then)
+    // (closed meanwhile: its waiters were answered then; its endpoint's close waited on in a task of its own)
     match ex {
-      effect::Exit::Succeeded(m) => m.close_k(fn(_ : effect::Exit[Unit]) -> Unit {})
+      effect::Exit::Succeeded(m) => {
+        let _ = self.sh.rt.fork_quiet_named("station-mesh close", fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+          m.close_k(fn(_ : effect::Exit[Unit]) -> Unit { fk(effect::Exit::Succeeded(())) })
+        })
+      }
       _ => ()
     }
     return
@@ -319,17 +323,20 @@ pub fn station_mesh_ways_of(me : base_codec::Json) -> (Array[String], Array[mesh
         }
       }
     }
+    // (each entry a way to dial, `waysFor`; routed only to the relay it leads to where that is one of them)
+    let mut via = ""
     match target {
       Some(t) => {
         for j in 0..<relays.length() {
           if same_relay(relays[j], t) {
-            routes.push(mesh::RelayEntry::new(entry, relays[j]))
+            via = relays[j]
             break
           }
         }
       }
       None => ()
     }
+    routes.push(mesh::RelayEntry::new(entry, via))
   }
   (relays, routes)
 }

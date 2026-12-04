@@ -83,110 +83,17 @@ fn ClientCore::vault_call_gen(self : ClientCore, t : VaultCallTarget) -> Int {
   }
 }
 
-/// Why a vault call is refused by what it says it was asked under (`verifyCallAuth`), none where it stands. Its
-/// workspace is always said (`call_vault` requires it), so the workspace's `authGen` is the one it goes by.
+/// Why a vault call is refused by what it says it was asked under (`verifyCallAuth` of `callAuthTarget`'s `vault`
+/// case, `cc_call_auth.pion`), none where it stands.
 fn ClientCore::vault_verify_call_auth(self : ClientCore, t : VaultCallTarget) -> Option[protocol::CoreError] {
-  let conn = self.auth.conn_seq()
-  let enforced = conn > 0L && self.call_auth_enforced
-  let must = t.protected_write && enforced
-  let a = match self.call_auth {
-    Some(a) => a
-    None => return if must { Some(self.auth_stale_err()) } else { None }
-  }
-  if conn > 0L && a.conn != Some(conn) {
-    return Some(self.auth_stale_err())
-  }
-  match a.account {
-    Some(acc) => {
-      if !self.signed_in_here(acc) {
-        return Some(self.auth_stale_err())
-      }
-      // (the workspace's owner: the account mounted, where the workspace is one of its own)
-      if acc != self.membership.effective_sub() || !self.vault_ws_owned(t.workspace) {
-        return Some(self.auth_stale_err())
-      }
-    }
-    None => ()
-  }
-  match a.workspace {
-    Some(w) => if w != t.workspace { return Some(self.auth_stale_err()) }
-    None => ()
-  }
-  if must && a.auth_gen.is_none() {
-    return Some(self.auth_stale_err())
-  }
-  match a.auth_gen {
-    Some(g) => if g != self.auth.workspace_auth_gen(t.workspace) { return Some(self.auth_stale_err()) }
-    None => ()
-  }
-  let vault_of = match t.vault {
-    Some(v) => Some(v)
-    None => a.vault
-  }
-  match (t.vault, a.vault) {
-    (Some(x), Some(y)) => if x != y { return Some(self.auth_stale_err()) }
-    _ => ()
-  }
-  if t.is_vault || a.vault_gen.is_some() {
-    let cur = self.vault_call_gen(VaultCallTarget::{ ..t, vault: vault_of })
-    if t.is_vault && must && a.vault_gen.is_none() {
-      return Some(self.auth_stale_err())
-    }
-    match a.vault_gen {
-      Some(g) => if g != cur { return Some(self.auth_stale_err()) }
-      None => ()
-    }
-  }
-  None
-}
-
-/// Why an account's protected write (`auth.deleteAccount`, `auth.signOut`: `callAuthTarget`'s
-/// `{ protectedWrite: true, account }`) is refused by what it says it was asked under (`verifyCallAuth`), none where it
-/// stands: once the connection's protected writes must say it, a call saying nothing, another connection, an account not
-/// signed in here or not the one it names, a workspace not that account's, or a generation not the one now.
-pub fn ClientCore::verify_account_call_auth(self : ClientCore, sub : String) -> Option[protocol::CoreError] {
-  let conn = self.auth.conn_seq()
-  let must = conn > 0L && self.call_auth_enforced
-  let a = match self.call_auth {
-    Some(a) => a
-    None => return if must { Some(self.auth_stale_err()) } else { None }
-  }
-  if conn > 0L && a.conn != Some(conn) {
-    return Some(self.auth_stale_err())
-  }
-  match a.account {
-    Some(acc) => if !self.signed_in_here(acc) || acc != sub {
-      return Some(self.auth_stale_err())
-    }
-    None => ()
-  }
-  if !self.signed_in_here(sub) {
-    return Some(self.auth_stale_err())
-  }
-  if must && a.auth_gen.is_none() {
-    return Some(self.auth_stale_err())
-  }
-  match a.workspace {
-    // (its owner the account it names: the one mounted, where the workspace is one of its own)
-    Some(w) => {
-      match a.account {
-        Some(acc) => if acc != self.membership.effective_sub() || !self.vault_ws_owned(w) {
-          return Some(self.auth_stale_err())
-        }
-        None => ()
-      }
-      match a.auth_gen {
-        Some(g) => if g != self.auth.workspace_auth_gen(w) { return Some(self.auth_stale_err()) }
-        None => ()
-      }
-    }
-    None =>
-    match a.auth_gen {
-      Some(g) => if g != self.auth.global_gen() { return Some(self.auth_stale_err()) }
-      None => ()
-    }
-  }
-  None
+  self.verify_call_auth_for(CallAuthTarget::{
+    protected_write: t.protected_write,
+    account: None,
+    workspace: if t.workspace.length() > 0 { Some(t.workspace) } else { None },
+    vault: t.vault,
+    is_vault: t.is_vault,
+    view_auth_gen: None,
+  })
 }
 
 /// What a call's answer is stamped with (`callGen`), taken as it begins: on a connection with a number alone.

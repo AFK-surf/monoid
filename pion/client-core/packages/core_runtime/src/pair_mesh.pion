@@ -2,8 +2,8 @@
 // session's one endpoint (`StationMesh`, the stations' links on it too, `mesh-wire.ts` `meshEnv`'s `takes`), which on
 // an app takes `pair::pair_alpn` connections, each one stream served by the core as the trusted device
 // (`ClientCore::pair_serve`), and through which the new device dials its person's trusted devices by their ids
-// (`PairHost`'s `dial`). Its relays take in the account's workspaces' and those a try waits in (`pair_relays`), retuned
-// as they change. Brought up as the account's stations are linked (`reconcile_station_autodial`), closed with the
+// (`PairHost`'s `dial`), each dial through its workspaces' relays and those a try waits in (`pair_relays`) beside the
+// endpoint's own, never retuning the endpoint the stations' links are on (`pair.ts` `endpoint.connect({ id, relays })`). Brought up as the account's stations are linked (`reconcile_station_autodial`), closed with the
 // session or the account it was made under.
 
 import "base_codec"
@@ -35,14 +35,13 @@ fn pair_relays(sess : RuntimeSession, wss : Array[String] = []) -> Array[String]
 }
 
 /// The pairing endpoint: the stations' one mesh (`station_mesh_of`, whose endpoint takes `pair_alpn` on an app, as
-/// `mesh-wire.ts` `takes`), made where none is (`k` once it is, or why not), first retuned to take in the relays of the
-/// workspaces a try waits in (`wss`).
-fn pair_mesh_k(sess : RuntimeSession, k : (Result[mesh::Mesh, String]) -> Unit, wss : Array[String] = []) -> Unit {
+/// `mesh-wire.ts` `takes`), made where none is (`k` once it is, or why not).
+fn pair_mesh_k(sess : RuntimeSession, k : (Result[mesh::Mesh, String]) -> Unit) -> Unit {
   if sess.stopped {
     k(Err("stopped"))
     return
   }
-  retune_station_mesh(sess, wss=wss)
+  retune_station_mesh(sess)
   let sm = station_mesh_of(sess)
   match sm.now() {
     Some(m) => {
@@ -80,9 +79,9 @@ fn keep_pair_mesh(sess : RuntimeSession) -> Unit {
 /// The new device's way to a trusted device (`dialer.open`), through the pairing endpoint.
 fn pair_dial_k(sess : RuntimeSession, id : String, wss : Array[String], k : (Result[sync::PairDuplex, String]) -> Unit) -> Unit {
   // (through the relays of the workspaces it waits in too, followed here or not: `begin`'s `relays`)
-  pair_mesh_k(sess, wss=wss, fn(r : Result[mesh::Mesh, String]) -> Unit {
+  pair_mesh_k(sess, fn(r : Result[mesh::Mesh, String]) -> Unit {
     match r {
-      Ok(m) => sync::pair_connect_k(sess.core.rt, m, id, fn() -> Unit { let _ = drain_and_emit(sess) }, k)
+      Ok(m) => sync::pair_connect_k(sess.core.rt, m, id, fn() -> Unit { let _ = drain_and_emit(sess) }, k, relays=pair_relays(sess, wss=wss))
       Err(e) => k(Err(e))
     }
   })

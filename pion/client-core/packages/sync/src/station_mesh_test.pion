@@ -255,8 +255,10 @@ test "station mesh: /v1/me's relays and entries, an entry routed only to a relay
     ),
   )
   sm_must(relays == ["https://r1.example", "https://R2.example/"], "the relays as named")
-  sm_must(entries.length() == 1, "one routed entry: " + entries.length().to_string())
+  sm_must(entries.length() == 2, "two entries, the relay itself left out: " + entries.length().to_string())
   sm_must(entries[0].entry == "https://e1.example:8443" && entries[0].relay == "https://R2.example/", "e1 to r2 as /v1/me names it")
+  // (one whose relay is none of them a way to dial still, routed nowhere: `mesh.ts` `entries`, `waysFor`)
+  sm_must(entries[1].entry == "https://e2.example:8443" && entries[1].relay == "", "e2 kept, routed nowhere")
   let (none, no_entries) = station_mesh_ways_of(base_codec::json_obj([("relay_url", base_codec::json_str("https://old.example"))]))
   sm_must(none == ["https://old.example"] && no_entries.length() == 0, "a cloud from before: its one relay, no entries")
   sm_must(same_relay("HTTPS://R1.example", "https://r1.example/") && !same_relay("https://r1.example/a", "https://r1.example/"), "sameRelay as URL.href")
@@ -400,4 +402,44 @@ test "station mesh: one station in two workspaces is two links on the one mesh, 
   w1.close_k(fn(_ : effect::Exit[Unit]) -> Unit {})
   net.settle()
   sm_must(l2.usable() && !l1.usable(), "the other workspace's link kept")
+}
+
+test "station mesh: an entry with no relay it leads to is kept as a way to dial but never told the endpoint as a route" {
+  let net = sm_net()
+  let sm = StationMesh::new(net.sh, sm_store())
+  let (relays, entries) = station_mesh_ways_of(
+    sm_me(["https://r1.example", "https://r2.example"], ["https://e1.example:8443", "https://e3.example:8443"], [("https://e1.example:8443", "https://r2.example")]),
+  )
+  sm.retune(relays, entries)
+  let seen : Array[MeshAdmission] = []
+  let a = sm_station(net, sm, SM_WS1, SM_PA, seen)
+  match sm_connect(net, a) {
+    Some(effect::Exit::Succeeded(_)) => ()
+    _ => panic("station mesh: a station not let in")
+  }
+  sm_must(sm.entries().length() == 2, "both entries held")
+  let bound = base_codec::json_stringify(net.binds()[0])
+  sm_must(bound.contains("\"relayEntries\":[{\"entry\":\"https://e1.example:8443\",\"relay\":\"https://r2.example\"}]"), "the routed entry alone: " + bound)
+  sm_must(!bound.contains("e3.example"), "no route of one leading nowhere known: " + bound)
+  // only the one leading nowhere left: set as no routes, never a route to nowhere
+  let (_, only) = station_mesh_ways_of(sm_me(["https://r1.example", "https://r2.example"], ["https://e3.example:8443"], []))
+  sm.retune(relays, only)
+  net.settle()
+  let mut told = ""
+  for c in net.calls {
+    if c.op == "iroh.setRelayEntries" {
+      told = base_codec::json_stringify(c.args)
+    }
+  }
+  sm_must(told.contains("\"entries\":[]") && !told.contains("e3.example"), "no route told: " + told)
+  // with no route to tell, a bind says none at all
+  let net2 = sm_net()
+  let sm2 = StationMesh::new(net2.sh, sm_store())
+  sm2.retune(relays, only)
+  let b = sm_station(net2, sm2, SM_WS1, SM_PA, seen)
+  match sm_connect(net2, b) {
+    Some(effect::Exit::Succeeded(_)) => ()
+    _ => panic("station mesh: a station not let in")
+  }
+  sm_must(!base_codec::json_stringify(net2.binds()[0]).contains("relayEntries"), "a bind with no routes says none")
 }

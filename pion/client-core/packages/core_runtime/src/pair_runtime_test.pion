@@ -54,6 +54,29 @@ fn pr_held(h : Harness, op : String, key : String) -> Int {
   n
 }
 
+/// The relays the last `iroh.connect` to `peer` was dialled through (`addr.relays`), as JSON.
+fn pr_connect_relays(h : Harness, peer : String) -> String {
+  let mut out = ""
+  for i in 0..<h.held.length() {
+    let c = h.held[i]
+    if c.op == "iroh.connect" {
+      match base_codec::json_get(c.args, "addr") {
+        Some(addr) => match base_codec::json_get(addr, "id") {
+          Some(base_codec::Json::Str(id)) => if id == peer {
+            out = match base_codec::json_get(addr, "relays") {
+              Some(r) => base_codec::json_stringify(r)
+              None => ""
+            }
+          }
+          _ => ()
+        }
+        None => ()
+      }
+    }
+  }
+  out
+}
+
 test "runtime pairing: the endpoint is bound on the account's relays with no station listed" {
   let h = Harness::new()
   let sess = signed_in_session(h)
@@ -163,9 +186,13 @@ test "runtime pairing: a try dials through the relays of every workspace it wait
   sess.core.membership.set_role(IT_WS2, "member")
   pr_must(!pr_sm(sess).relays().contains("https://r9.example"), "not on its relay while nothing waits there")
   pair_dial_k(sess, IT_ST1, [IT_WS2], fn(_ : Result[sync::PairDuplex, String]) -> Unit { () })
+  pr_answer_store_and_binds(h)
   let _ = h.rt.run_ready()
-  pr_must(pr_sm(sess).relays().contains("https://r9.example"), "dialled through the waiting workspace's relay too")
-  pr_must(pr_sm(sess).relays().contains("https://r1.example"), "and the account's")
+  let dialled = pr_connect_relays(h, IT_ST1)
+  pr_must(dialled.contains("https://r9.example"), "dialled through the waiting workspace's relay too: " + dialled)
+  pr_must(dialled.contains("https://r1.example"), "and the account's: " + dialled)
+  // (that relay the dial's alone: the endpoint the stations' links are on never retuned to it, `pair.ts` `connect`)
+  pr_must(!pr_sm(sess).relays().contains("https://r9.example") && pr_held(h, "iroh.bind", "") == 1, "the endpoint left as it is")
 }
 
 test "runtime pairing: lock.pair asked outside any task reads its credential of the cloud in a task of its own" {
@@ -270,12 +297,13 @@ test "runtime pairing: a refresh of the followed workspace keeps the relays of a
   pair_dial_k(sess, RFC_PUB, [IT_WS2], fn(_ : Result[sync::PairDuplex, String]) -> Unit { () })
   pr_answer_store_and_binds(h)
   pr_must(pr_sm(sess).now().is_some(), "the endpoint made")
-  pr_must(pr_sm(sess).relays().contains("https://r9.example"), "dialling through B's relay")
+  pr_must(pr_connect_relays(h, RFC_PUB).contains("https://r9.example"), "dialling through B's relay: " + pr_connect_relays(h, RFC_PUB))
+  pr_must(!pr_sm(sess).relays().contains("https://r9.example"), "the endpoint not retuned to it")
   let binds = pr_held(h, "iroh.bind", "")
-  // A's view read again meanwhile: the endpoint kept as it is
+  // A's view read again meanwhile: the endpoint kept as it is, B's relay still wanted by its try
   keep_pair_mesh(sess)
   pr_answer_store_and_binds(h)
-  pr_must(pr_sm(sess).relays().contains("https://r9.example"), "B's relay kept while its try is under way")
+  pr_must(sess.core.pair_relays().contains("https://r9.example"), "B's relay wanted while its try is under way")
   pr_must(pr_held(h, "iroh.bind", "") == binds, "nothing bound again")
   // the try ended by itself (its credential refused for good: failed, still shown): back to the followed workspaces'
   // relays alone

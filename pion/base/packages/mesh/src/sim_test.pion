@@ -94,6 +94,8 @@ struct SimNet {
   tapped : Array[String]
   keys : Array[Array[Bytes]]
   mut next_draw : Int
+  // the `addr` of every `iroh.connect`, in order
+  connects : Array[base_codec::Json]
 }
 
 fn SimNet::new() -> SimNet {
@@ -105,6 +107,7 @@ fn SimNet::new() -> SimNet {
     last: [0, 0],
     ways: Map::new(),
     dials: [],
+    connects: [],
     said: [[], []],
     taps: None,
     tapped: [],
@@ -611,6 +614,7 @@ fn SimNet::call(self : SimNet, side : Int, id : Int64, op : String, args : base_
       Some(a) => a
       None => base_codec::json_null()
     }
+    self.connects.push(addr)
     match self.route(end, addr) {
       None => {
         self.dials.push(SimDialWait::{ side: side, call_id: id, end: end })
@@ -2022,6 +2026,46 @@ test "sim: ways_wbtest & wake_wbtest & bind_wbtest — set_ways off failover, st
   net.rt.advance(300)
   debug_assert(hedged_ok[0], "wake hedged dial succeeded immediately")
 
+  let _ = net.rt.fork_quiet(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit { client.close_k(k) })
+  let _ = net.rt.fork_quiet(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit { server.close_k(k) })
+  net.rt.advance(200)
+}
+
+test "sim: Mesh::connect_k through relays of its own dial asks them beside the endpoint's, the endpoint never retuned" {
+  let net = SimNet::new()
+  let _ = net.relay(sim_r1, 10)
+  let _ = net.relay(sim_r2, 10)
+  let (client, server, _, _) = sim_make_pair(net, [sim_r1], [sim_r1], extra_alpns=["pair/1"])
+  let peer = server.device_id()
+  let rehomed = client.relays_ver
+  let got = [""]
+  let _ = net.rt.fork_quiet(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+    client.connect_k(peer, "pair/1", relays=[sim_r2], fn(cex : effect::Exit[Incoming]) -> Unit {
+      match cex {
+        effect::Exit::Succeeded(inc) => {
+          got[0] = "connected"
+          inc.close()
+        }
+        effect::Exit::Failed(e) => got[0] = effect::effect_error_to_string(e)
+        effect::Exit::Interrupted => got[0] = "interrupted"
+      }
+      k(effect::Exit::Succeeded(()))
+    })
+  })
+  net.rt.advance(300)
+  if got[0] != "connected" {
+    panic("sim: the dial: " + got[0])
+  }
+  let asked = match base_codec::json_get(net.connects[net.connects.length() - 1], "relays") {
+    Some(r) => base_codec::json_stringify(r)
+    None => ""
+  }
+  if asked != "[\"" + sim_r1 + "\",\"" + sim_r2 + "\"]" {
+    panic("sim: dialled through its own relays and the dial's: " + asked)
+  }
+  if client.relays != [sim_r1] || client.relays_ver != rehomed {
+    panic("sim: the endpoint's own relays left as they were")
+  }
   let _ = net.rt.fork_quiet(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit { client.close_k(k) })
   let _ = net.rt.fork_quiet(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit { server.close_k(k) })
   net.rt.advance(200)

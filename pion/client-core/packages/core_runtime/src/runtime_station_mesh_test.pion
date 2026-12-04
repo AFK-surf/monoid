@@ -215,15 +215,41 @@ test "runtime station mesh: an app's one endpoint homed on its workspaces' relay
   pr_answer_store_and_binds(h)
   let binds = rsm_station_binds(h)
   rsm_must(binds.length() == 1 && binds[0].contains("https://team.example.org"), "bound on the workspace's relay: " + binds.length().to_string() + " " + binds.join(" "))
-  // a try waiting in another workspace with a relay of its own: taken in too
+}
+
+test "runtime station mesh: a pairing dial through another workspace's relay leaves the one endpoint and its stations' links as they are" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  read_me(h, sess)
+  rsm_answer_me(h, rsm_me([IT_WS1], ["https://r1.example"], [], []))
+  answer_workspace(h, IT_WS1, [IT_ST1, IT_ST2])
+  rsm_must(linked(sess, IT_WS1, IT_ST1) && linked(sess, IT_WS1, IT_ST2), "two linked")
+  pr_answer_store_and_binds(h)
+  let dials = rsm_ops(h, "iroh.connect")
+  let closes = rsm_ops(h, "conn.close") + rsm_ops(h, "iroh.close")
+  let t1 = sess.mesh_transports.get(IT_WS1 + "/" + IT_ST1)
+  // a try waiting in a workspace whose own relay the endpoint is not on
   h.workspaces.set(IT_WS2, "{\"id\":\"" + IT_WS2 + "\",\"name\":\"B\",\"stations\":[],\"relays\":[\"https://r9.example\"]}")
   sess.core.membership.set_role(IT_WS2, "member")
-  pair_dial_k(sess, IT_ST1, [IT_WS2], fn(_ : Result[sync::PairDuplex, String]) -> Unit { () })
+  pair_dial_k(sess, IT_ST3, [IT_WS2], fn(_ : Result[sync::PairDuplex, String]) -> Unit { () })
   pr_answer_store_and_binds(h)
+  let _ = h.rt.run_ready()
+  // dialled through that relay beside the endpoint's own
+  let dialled = pr_connect_relays(h, IT_ST3)
+  rsm_must(dialled.contains("https://r9.example") && dialled.contains("https://r1.example"), "the dial through B's relay: " + dialled)
+  // never bound anew, never retuned to it: the two stations' links left up as they were, never dialled again
+  rsm_must(rsm_station_binds(h).length() == 1, "bound once: " + rsm_station_binds(h).length().to_string())
   match sess.station_mesh {
-    Some(sm) => rsm_must(sm.relays().contains("https://r9.example") && sm.relays().contains("https://team.example.org"), "the try's relay too")
+    Some(sm) => rsm_must(sm.relays() == ["https://r1.example"] && sm.made() == 1, "its relays as /v1/me names them")
     None => panic("runtime station mesh: none held")
   }
+  rsm_must(rsm_ops(h, "iroh.connect") == dials + 1, "the pairing dial alone: " + (rsm_ops(h, "iroh.connect") - dials).to_string())
+  rsm_must(rsm_ops(h, "conn.close") + rsm_ops(h, "iroh.close") == closes, "nothing closed")
+  let same = match (t1, sess.mesh_transports.get(IT_WS1 + "/" + IT_ST1)) {
+    (Some(a), Some(b)) => physical_equal(a, b)
+    _ => false
+  }
+  rsm_must(same && linked(sess, IT_WS1, IT_ST1) && linked(sess, IT_WS1, IT_ST2), "the stations' links kept")
 }
 
 test "runtime station mesh: a desktop's one mesh retuned as the stations are reconciled, no pairing endpoint to do it" {

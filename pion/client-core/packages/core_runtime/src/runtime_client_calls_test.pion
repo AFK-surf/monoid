@@ -236,6 +236,8 @@ test "runtime client calls: auth.deleteAccount and auth.signOut held to what the
     ",\"auth\":{\"conn\":" + conn + ",\"account\":\"u-a\",\"authGen\":" + gen.to_string() + "}",
     ",\"auth\":{\"conn\":" + conn + ",\"account\":\"u-x\",\"authGen\":" + gen.to_string() + "}",
     ",\"auth\":{\"conn\":" + conn + ",\"account\":\"u-b\"}",
+    // (a vault generation said that is not the one now: `verifyCallAuth` looks at any `vaultGen` said)
+    ",\"auth\":{\"conn\":" + conn + ",\"account\":\"u-b\",\"authGen\":" + gen.to_string() + ",\"vaultGen\":" + (sess.core.auth.vault_global_gen() + 1).to_string() + "}",
   ]
   for i in 0..<bad.length() {
     let id = 91 + i
@@ -244,6 +246,11 @@ test "runtime client calls: auth.deleteAccount and auth.signOut held to what the
   }
   send(h, sess, "{\"id\":99,\"call\":\"auth.signOut\",\"params\":{\"account\":\"u-b\"}}")
   rcc_must(emitted("{\"id\":99,\"error\":{\"code\":\"auth_stale\"") == 1, "a sign-out saying nothing refused too")
+  send(h, sess, "{\"id\":98,\"call\":\"auth.signOut\",\"params\":{\"account\":\"u-b\"},\"auth\":{\"conn\":" + conn + ",\"account\":\"u-b\",\"authGen\":" + gen.to_string() + ",\"vaultGen\":" + (sess.core.auth.vault_global_gen() + 1).to_string() + "}}")
+  rcc_must(emitted("{\"id\":98,\"error\":{\"code\":\"auth_stale\"") == 1, "a sign-out saying a vault generation gone refused")
+  // an account not signed in here: refused as `verifyCallAuth` refuses its target, never answered as signed out
+  send(h, sess, "{\"id\":89,\"call\":\"auth.signOut\",\"params\":{\"account\":\"u-gone\"},\"auth\":{\"conn\":" + conn + ",\"authGen\":" + gen.to_string() + "}}")
+  rcc_must(emitted("{\"id\":89,\"error\":{\"code\":\"auth_stale\"") == 1 && emitted("{\"id\":89,\"ok\"") == 0, "signing out one not here refused: " + emitted_text().replace("\n", " | "))
   rcc_must(rcc_take(h, "DELETE", IT_ORIGIN + "/v1/me").is_none() && h.fetches_of(IT_ORIGIN + "/v1/auth/logout") == 0, "nothing sent")
   rcc_must(sess.accounts.length() == 2 && so_deletes(h) == deletes && !sess.core.prereg_blocked("u-b"), "nothing forgotten or held back")
   // saying it whole: deleted
@@ -254,4 +261,48 @@ test "runtime client calls: auth.deleteAccount and auth.signOut held to what the
   }
   h.reply(so_logout(h), 200, "{}")
   rcc_must(emitted("{\"id\":100,\"ok\":null") == 1 && sess.accounts.length() == 1 && sess.accounts[0].sub == "u-a", "deleted: " + emitted_text())
+}
+
+test "runtime client calls: once client.syncAuth said so, every protected write is held to what it says it was asked under" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  rsm_three(h, sess)
+  send(h, sess, "{\"id\":110,\"call\":\"client.syncAuth\"}")
+  let conn = sess.core.auth.conn_seq().to_string()
+  let ws_gen = sess.core.auth.workspace_auth_gen(IT_WS1)
+  let st = IT_WS1 + "/" + IT_ST1
+  let key = st + ":7"
+  let stale = ",\"auth\":{\"conn\":" + conn + ",\"authGen\":" + (ws_gen + 1).to_string() + "}"
+  let whole = ",\"auth\":{\"conn\":" + conn + ",\"authGen\":" + ws_gen.to_string() + "}"
+  // a draft: saying nothing, or a generation gone, writes nothing
+  send(h, sess, "{\"id\":111,\"call\":\"draft.put\",\"params\":{\"key\":\"" + key + "\",\"text\":\"held back\"}}")
+  send(h, sess, "{\"id\":112,\"call\":\"draft.put\",\"params\":{\"key\":\"" + key + "\",\"text\":\"held back\"}" + stale + "}")
+  rcc_must(emitted("{\"id\":111,\"error\":{\"code\":\"auth_stale\"") == 1 && emitted("{\"id\":112,\"error\":{\"code\":\"auth_stale\"") == 1, "draft.put refused: " + emitted_text())
+  send(h, sess, "{\"id\":113,\"call\":\"draft.get\",\"params\":{\"key\":\"" + key + "\"}}")
+  rcc_must(!emitted_text().contains("held back"), "no draft written: " + emitted_text())
+  // a message and a workspace's change at the cloud: refused, nothing sent
+  let fetched = h.held.length()
+  send(h, sess, "{\"id\":114,\"call\":\"chat.send\",\"params\":{\"station\":\"" + st + "\",\"thread\":7,\"text\":\"not sent\"}" + stale + "}")
+  send(h, sess, "{\"id\":115,\"call\":\"workspace.rename\",\"params\":{\"account\":\"u-a\",\"workspace\":\"" + IT_WS1 + "\",\"name\":\"Renamed\"}}")
+  let _ = h.rt.run_ready()
+  rcc_must(emitted("{\"id\":114,\"error\":{\"code\":\"auth_stale\"") == 1 && emitted("{\"id\":115,\"error\":{\"code\":\"auth_stale\"") == 1, "chat.send and an operation refused: " + emitted_text().replace("\n", " | "))
+  rcc_must(h.held.length() == fetched, "nothing asked of a station or the cloud")
+  // a read is not held to it, and a write saying it whole goes
+  send(h, sess, "{\"id\":116,\"call\":\"draft.put\",\"params\":{\"key\":\"" + key + "\",\"text\":\"kept now\"}" + whole + "}")
+  send(h, sess, "{\"id\":117,\"call\":\"draft.get\",\"params\":{\"key\":\"" + key + "\"}}")
+  rcc_must(emitted("{\"id\":116,\"error\"") == 0 && emitted_text().contains("kept now"), "a draft saying it whole kept: " + emitted_text())
+}
+
+test "runtime client calls: push.key asked as nobody is answered though another account is mounted while it waits" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  send(h, sess, "{\"id\":120,\"call\":\"push.key\"}")
+  let c = match rcc_take(h, "GET", IT_ORIGIN + "/v1/push/key") {
+    Some(c) => c
+    None => panic("runtime client calls: no GET /v1/push/key held")
+  }
+  // (an account switched to, or signed out, moves the session's generation as `bump_runtime_session_gen` does)
+  let _ = bump_runtime_session_gen(sess)
+  h.reply(c, 200, "{\"vapid\":\"BQz9\"}")
+  rcc_must(emitted("{\"id\":120,\"ok\":{\"vapid\":\"BQz9\"}") == 1, "its key answered still: " + emitted_text())
 }

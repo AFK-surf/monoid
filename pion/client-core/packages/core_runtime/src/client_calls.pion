@@ -27,14 +27,6 @@ fn handle_delete_account_call(sess : RuntimeSession, id : Int64, params : base_c
       return
     }
   }
-  // (what it says it was asked under, before anything is held back or sent: `verifyCallAuth`)
-  match sess.core.verify_account_call_auth(sub) {
-    Some(e) => {
-      emit_reply(protocol::CoreEvent::Err(id, e))
-      return
-    }
-    None => ()
-  }
   let sign_in = session_now(sess, sub)
   if sign_in.is_none() {
     emit_reply(protocol::CoreEvent::Err(id, sync::signed_out_error(lang)))
@@ -112,11 +104,11 @@ fn handle_push_key_call(sess : RuntimeSession, id : Int64) -> Unit {
     return
   }
   let base = if origin.ends_with("/") { origin.slice(0, origin.length() - 1) } else { origin }
-  let gen = sess.session_gen
   let _ = sess.core.rt.fork_quiet_named("runtime:push.key", fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
     sess.sh.fetch_k("GET", base + "/v1/push/key", [], None, fn(ex : effect::Exit[shell::FetchResponse]) -> Unit {
       fk(effect::Exit::Succeeded(()))
-      if sess.stopped || sess.session_gen != gen {
+      // (asked as no account: answered whichever account is mounted meanwhile, only not once the session stopped)
+      if sess.stopped {
         return
       }
       let ev = match ex {
