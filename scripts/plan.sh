@@ -22,10 +22,6 @@ _plan_station_paths_but=$(sed -n "s/^ *station_paths_but='\(.*\)'\$/\1/p" "$_pla
 [ -n "$_plan_station_paths_but" ] || { echo "scripts/plan.sh: no station_paths_but in scripts/check.sh" >&2; exit 1; }
 _plan_core_test_paths=$(sed -n "s/^ *core_test_paths='\(.*\)'\$/\1/p" "$_plan_check_sh")
 [ -n "$_plan_core_test_paths" ] || { echo "scripts/plan.sh: no core_test_paths in scripts/check.sh" >&2; exit 1; }
-_plan_g3_paths=$(sed -n "s/^ *g3_paths='\(.*\)'\$/\1/p" "$_plan_check_sh")
-[ -n "$_plan_g3_paths" ] || { echo "scripts/plan.sh: no g3_paths in scripts/check.sh" >&2; exit 1; }
-_plan_g3_paths_but=$(sed -n "s/^ *g3_paths_but='\(.*\)'\$/\1/p" "$_plan_check_sh")
-[ -n "$_plan_g3_paths_but" ] || { echo "scripts/plan.sh: no g3_paths_but in scripts/check.sh" >&2; exit 1; }
 
 decide() {
   # The agents' rules (AGENTS.md, CLAUDE.md) are built into nothing, and kept true by small changes of their own: one
@@ -130,12 +126,6 @@ decide() {
   # station (and release none on main).
   station_windows_test=false
   if has '^pion/station-host/(tests/windows_lifecycle\.mjs|host_upkeep/native/command_win_test\.c|host_runtime/native/tree_win_test\.c|host_main/native/identity_win_test\.c)$'; then station_windows_test=true; fi
-  # G3 (scripts/check.sh's g3_paths, read from there): check-base runs it, and natives-harness builds its harness.
-  g3=false
-  g3_paths=$_plan_g3_paths
-  g3_paths_but=$_plan_g3_paths_but
-  # (and for a change to CI's own files, which make check-base run every check whole: pipeline.yml's range=all)
-  if has_but "$g3_paths" "$g3_paths_but" || has_but '^\.github/' '^\.github/workflows/(mbui-|preview\.yml$)'; then g3=true; fi
   # Branch PR non-blocking signal: run side rigs + locks-moved suites when core-ts auth/host/protocol/lock/vault paths, station lock paths, or e2e harnesses change.
   # (a branch: the real core cold started under the pure-Pion web app, to its sign-in page: pipeline.yml's check-cold-start)
   cold_start=false
@@ -170,7 +160,6 @@ print() {
     echo "side_core=$side_core"
     echo "cold_start=$cold_start"
     echo "station_host_macos=$station_host_macos"
-    echo "g3=$g3"
   }
 }
 
