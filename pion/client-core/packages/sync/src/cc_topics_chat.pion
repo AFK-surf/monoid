@@ -91,10 +91,6 @@ pub fn ClientCore::answer_chats_topic(
   host : TopicHost,
   changed_keys : Option[Array[(String, String)]] = None,
 ) -> Option[protocol::CoreEvent] {
-  match chats_unsupported_param(topic) {
-    Some(msg) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "unsupported", message: msg }))
-    None => ()
-  }
   let ws_scope = match topic.param("scope") {
     Some(base_codec::Json::Str(s)) => s
     _ => self.workspace
@@ -115,6 +111,7 @@ pub fn ClientCore::answer_chats_topic(
     Some(base_codec::Json::Bool(true)) => true
     _ => false
   }
+  let filter = chats_filter_of(topic, unread_only)
   let briefs = self.confirmed_station_briefs(ws_scope, is_online=host.is_online, lang=Some(host.lang))
   if ws_scope.length() > 0 && self.membership.has_pending_auth_confirm(ws_scope) {
     self.ensure_confirmed_workspace_stations_refresh(ws_scope, key_prefix="chats:")
@@ -138,9 +135,35 @@ pub fn ClientCore::answer_chats_topic(
     changed_keys=changed_keys,
     lang=host.lang,
     syncing=self.history_syncing(brief_addresses(briefs)),
+    filter=filter,
   ) {
     sql::SqlResult::Ok(j) => return Some(protocol::CoreEvent::Value(id, self.with_chats_station(j, ws_scope, briefs, host), None))
     sql::SqlResult::Err(e) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
+  }
+}
+
+/// What a `chats` topic filters its list by and how it groups it (`views.ts` `filterOfTopic`): its `project` (`""` the
+/// unclassified, as `unclassified` is), `unclassified`, a `tag` that says one, `groupBy` `project` (else by time; the
+/// protocol refuses any other). How many of its rows go out is no part of it (`chats.window`; `WINDOW_UNTOLD` here).
+fn chats_filter_of(topic : protocol::Topic, unread : Bool) -> views::ChatFilter {
+  views::ChatFilter::{
+    unread,
+    project: match topic.param("project") {
+      Some(base_codec::Json::Str(p)) => Some(p)
+      _ => None
+    },
+    unclassified: match topic.param("unclassified") {
+      Some(base_codec::Json::Bool(true)) => true
+      _ => false
+    },
+    tag: match topic.param("tag") {
+      Some(base_codec::Json::Str(t)) => if t.length() > 0 { Some(t) } else { None }
+      _ => None
+    },
+    group_by_project: match topic.param("groupBy") {
+      Some(base_codec::Json::Str(g)) => g == "project"
+      _ => false
+    },
   }
 }
 

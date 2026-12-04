@@ -25,7 +25,7 @@ pub fn branded_products() -> Array[BrandedProduct] {
   ]
 }
 
-pub let CATALOG_COUNT : Int = 1827
+pub let CATALOG_COUNT : Int = 1828
 
 pub fn catalog_entries(key : String) -> Option[LangEntries] {
   match key {
@@ -1394,6 +1394,7 @@ pub fn catalog_entries(key : String) -> Option[LangEntries] {
     "core-views.profiles.group.local" => Some(LangEntries::{ zh: CatalogEntry::Plain("本地"), zh_tw: CatalogEntry::Plain("本機"), en: CatalogEntry::Plain("On this machine"), ja: CatalogEntry::Plain("ローカル"), ko: CatalogEntry::Plain("로컬") })
     "core-views.profiles.group.opencode" => Some(LangEntries::{ zh: CatalogEntry::Plain("OpenCode Go 订阅"), zh_tw: CatalogEntry::Plain("OpenCode Go 訂閱"), en: CatalogEntry::Plain("OpenCode Go subscriptions"), ja: CatalogEntry::Plain("OpenCode Go サブスクリプション"), ko: CatalogEntry::Plain("OpenCode Go 구독") })
     "core-views.profiles.group.service" => Some(LangEntries::{ zh: CatalogEntry::Plain("服务账号"), zh_tw: CatalogEntry::Plain("服務帳號"), en: CatalogEntry::Plain("Service accounts"), ja: CatalogEntry::Plain("サービスアカウント"), ko: CatalogEntry::Plain("서비스 계정") })
+    "core-views.projects.unclassified" => Some(LangEntries::{ zh: CatalogEntry::Plain("未归类"), zh_tw: CatalogEntry::Plain("未歸類"), en: CatalogEntry::Plain("Unclassified"), ja: CatalogEntry::Plain("未分類"), ko: CatalogEntry::Plain("미분류") })
     "core-views.publish.hidden" => Some(LangEntries::{ zh: CatalogEntry::Plain("已隐藏 {n} 处"), zh_tw: CatalogEntry::Plain("已隱藏 {n} 處"), en: CatalogEntry::Plain("{n} hidden"), ja: CatalogEntry::Plain("{n} 箇所を非表示"), ko: CatalogEntry::Plain("{n}곳 숨김") })
     "core-views.publish.hiddenAll" => Some(LangEntries::{ zh: CatalogEntry::Plain("共隐藏 {n} 处疑似机密"), zh_tw: CatalogEntry::Plain("共隱藏 {n} 處疑似機密"), en: CatalogEntry::Plain("{n} likely secrets hidden"), ja: CatalogEntry::Plain("シークレットの可能性がある {n} 箇所を非表示"), ko: CatalogEntry::Plain("시크릿 의심 항목 {n}곳 숨김") })
     "core-views.rates.active" => Some(LangEntries::{ zh: CatalogEntry::Plain("{n} 个会话正在输出"), zh_tw: CatalogEntry::Plain("{n} 個工作階段正在輸出"), en: CatalogEntry::Plain("{n} sessions generating"), ja: CatalogEntry::Plain("{n} 件のセッションが出力中"), ko: CatalogEntry::Plain("{n}개 세션 출력 중") })
@@ -1428,7 +1429,6 @@ pub fn catalog_entries(key : String) -> Option[LangEntries] {
     "core-views.screen.reconnecting" => Some(LangEntries::{ zh: CatalogEntry::Plain("连接已断开，正在重新连接"), zh_tw: CatalogEntry::Plain("連線已中斷，正在重新連線"), en: CatalogEntry::Plain("Connection lost, reconnecting"), ja: CatalogEntry::Plain("接続が切れました。再接続しています"), ko: CatalogEntry::Plain("연결이 끊어져 다시 연결하는 중") })
     "core-views.screen.remote" => Some(LangEntries::{ zh: CatalogEntry::Plain("远程屏幕"), zh_tw: CatalogEntry::Plain("遠端螢幕"), en: CatalogEntry::Plain("Remote screen"), ja: CatalogEntry::Plain("リモート画面"), ko: CatalogEntry::Plain("원격 화면") })
     "core-views.screen.someChat" => Some(LangEntries::{ zh: CatalogEntry::Plain("一个对话"), zh_tw: CatalogEntry::Plain("一個對話"), en: CatalogEntry::Plain("a chat"), ja: CatalogEntry::Plain("あるチャット"), ko: CatalogEntry::Plain("대화") })
-    "core-views.screen.unnamedDevice" => Some(LangEntries::{ zh: CatalogEntry::Plain("设备 {id}"), zh_tw: CatalogEntry::Plain("裝置 {id}"), en: CatalogEntry::Plain("Device {id}"), ja: CatalogEntry::Plain("デバイス {id}"), ko: CatalogEntry::Plain("기기 {id}") })
     _ => catalog_entries_2(key)
   }
 }

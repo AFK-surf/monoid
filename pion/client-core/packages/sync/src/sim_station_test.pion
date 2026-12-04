@@ -1782,6 +1782,14 @@ fn SimAccountDb::answer(self : SimAccountDb, op : String, args : base_codec::Jso
   } else if stmt == "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?" || stmt.starts_with("DELETE FROM letter ") || stmt.starts_with("DELETE FROM transcript ") {
     // (no letters, transcripts, files or trees kept small in these tests)
     ()
+  } else if sim_filter_stmt(stmt) {
+    // (the `chats` list's filters: `store`'s `chat_filter.pion`, of each row's record as its columns are made of it)
+    self.filter_rows(stmt, p, rows)
+  } else if stmt == "SELECT asks FROM chat WHERE station = ? AND archived = ? AND id = ?" {
+    match self.chats.get(p_str(p, 0) + ":" + p_int(p, 1).to_string() + ":" + p_str(p, 2)) {
+      Some(c) => rows.push(base_codec::json_arr([base_codec::json_int(c.asks)]))
+      None => ()
+    }
   } else if stmt == views::sql_project_summary() || stmt == views::sql_tag_summary() {
     // (no chat filed under a project or tagged here)
     ()
@@ -4398,5 +4406,176 @@ fn b64url_char(v : Int) -> Byte {
     45 as Byte
   } else {
     95 as Byte
+  }
+}
+
+fn sim_filter_stmt(stmt : String) -> Bool {
+  stmt == store::sql_chat_counts() || stmt == store::sql_chat_counts_project() || stmt == store::sql_chat_counts_tag() ||
+  stmt == store::sql_chat_counts_unread() || stmt == store::sql_chat_counts_tag_unread() ||
+  stmt == store::sql_chat_window_project() || stmt == store::sql_chat_window_unclassified() ||
+  stmt == store::sql_chat_window_tag() || stmt == store::sql_chat_window_unread_project() || stmt == store::sql_chat_window_tag_unread() ||
+  stmt == store::sql_chat_group_summary(false) || stmt == store::sql_chat_group_summary(true) ||
+  stmt == store::sql_chat_group_summary_tag(false) || stmt == store::sql_chat_group_summary_tag(true) ||
+  stmt == store::sql_chat_overlaid()
+}
+
+fn sim_json_strs(raw : String) -> Array[String] {
+  let out : Array[String] = []
+  match base_codec::json_parse(raw) {
+    base_codec::JsonParseResult::Ok(base_codec::Json::Arr(xs)) => {
+      for x in xs {
+        match x {
+          base_codec::Json::Str(k) => out.push(k)
+          _ => ()
+        }
+      }
+    }
+    _ => ()
+  }
+  out
+}
+
+/// The rows a filter statement reads, each by its record's `project` and `tags` (`chat`'s and `chat_tag`'s columns as
+/// `schema.ts` makes them), in the order they were put (`chat_order`, as the sim's window).
+fn SimAccountDb::filter_rows(self : SimAccountDb, stmt : String, p : Array[base_codec::Json], rows : Array[base_codec::Json]) -> Unit {
+  let counts = stmt.starts_with("SELECT count(*)")
+  let groups = stmt.contains("GROUP BY grp, proj")
+  let overlaid = stmt == store::sql_chat_overlaid()
+  let tagged = stmt.contains("FROM chat_tag AS t")
+  let unread_only = stmt.contains(".unread = 1")
+  let one_station = counts || groups
+  // (where the statement's terms are among its parameters)
+  let (tag, mode, project, limit) = if overlaid {
+    (None, 0, "", 1000000)
+  } else if stmt == store::sql_chat_window_project() {
+    (None, 2, p_str(p, 0), p_int(p, 7))
+  } else if stmt == store::sql_chat_window_unclassified() {
+    (None, 3, "", p_int(p, 6))
+  } else if tagged {
+    (Some(p_str(p, 1 - (if one_station { 0 } else { 1 }))), p_int(p, 5), p_str(p, 6), if one_station { 1000000 } else { p_int(p, 9) })
+  } else if stmt == store::sql_chat_counts() {
+    (None, 0, "", 1000000)
+  } else if one_station {
+    (None, p_int(p, 4), p_str(p, 5), 1000000)
+  } else {
+    (None, p_int(p, 4), p_str(p, 5), p_int(p, 8))
+  }
+  let tag = if tagged && !one_station { Some(p_str(p, 0)) } else { tag }
+  let ths = if overlaid { sim_json_strs(p_str(p, 0)) } else { [] }
+  let sesss = if overlaid { sim_json_strs(p_str(p, 1)) } else { [] }
+  let mut n = 0
+  let sums : Map[String, (Int, Int, Int, Int64)] = Map::new()
+  let sum_keys : Array[String] = []
+  for i in 0..<self.chat_order.length() {
+    let c = match self.chats.get(self.chat_order[i]) {
+      Some(c) => c
+      None => continue
+    }
+    if c.archived != 0 {
+      continue
+    }
+    let in_scope = if one_station {
+      c.station == p_str(p, 0)
+    } else if overlaid {
+      sim_json_strs(p_str(p, 2)).contains(c.station)
+    } else {
+      p_str(p, if tagged || stmt == store::sql_chat_window_project() { 1 } else { 0 }).contains("\u{01}" + c.station + "\u{01}")
+    }
+    if !in_scope {
+      continue
+    }
+    if overlaid {
+      let by_thread = match c.thread {
+        Some(t) => ths.contains(c.station + "\u{01}" + t.to_string())
+        None => false
+      }
+      let by_session = match c.session {
+        Some(sv) => sesss.contains(c.station + "\u{01}" + sv)
+        None => false
+      }
+      if !by_thread && !by_session {
+        continue
+      }
+    }
+    if unread_only && c.unread != 1 {
+      continue
+    }
+    let j = match base_codec::json_parse(c.json) {
+      base_codec::JsonParseResult::Ok(v) => v
+      base_codec::JsonParseResult::Err(_) => base_codec::json_null()
+    }
+    let proj = match base_codec::json_get(j, "project") {
+      Some(base_codec::Json::Str(x)) => Some(x)
+      _ => None
+    }
+    let unassigned = proj.is_none() || proj == Some("")
+    let fits = if mode == 3 { proj.is_none() } else if mode == 1 { unassigned } else if mode == 2 { proj == Some(project) } else { true }
+    if !fits {
+      continue
+    }
+    match tag {
+      Some(want) => {
+        let mut has = false
+        match base_codec::json_get(j, "tags") {
+          Some(base_codec::Json::Arr(xs)) => {
+            for x in xs {
+              match x {
+                base_codec::Json::Str(t) => if t == want { has = true }
+                _ => ()
+              }
+            }
+          }
+          _ => ()
+        }
+        if !has {
+          continue
+        }
+      }
+      None => ()
+    }
+    if counts {
+      n += 1
+    } else if groups {
+      let key = if unassigned { "" } else { proj.unwrap_or("") }
+      let was = match sums.get(key) {
+        Some(v) => v
+        None => {
+          sum_keys.push(key)
+          (0, 0, 0, 0L)
+        }
+      }
+      sums.set(key, (was.0 + 1, was.1 + c.asks, was.2 + (if c.unread > 0 || c.tone == Some("done") || unread_only { 1 } else { 0 }), if c.last_active > was.3 { c.last_active } else { was.3 }))
+    } else if rows.length() < limit {
+      let pj = match c.pinned_at {
+        Some(ts) => base_codec::json_int64(ts)
+        None => base_codec::json_null()
+      }
+      rows.push(base_codec::json_arr([
+        base_codec::json_str(c.station),
+        base_codec::json_int(c.archived),
+        base_codec::json_str(c.id),
+        pj,
+        base_codec::json_int64(c.last_active),
+        base_codec::json_num(c.ord),
+      ]))
+    }
+  }
+  if counts {
+    rows.push(base_codec::json_arr([base_codec::json_int(n), base_codec::json_int(0), base_codec::json_int(0)]))
+  }
+  for k in sum_keys {
+    match sums.get(k) {
+      Some((cn, asks, unread, at)) => rows.push(base_codec::json_arr([
+        base_codec::json_int(if k.length() == 0 { 1 } else { 2 }),
+        base_codec::json_str(k),
+        base_codec::json_int(cn),
+        base_codec::json_int(0),
+        base_codec::json_int(asks),
+        base_codec::json_int(unread),
+        base_codec::json_int64(at),
+        base_codec::json_int(0),
+      ]))
+      None => ()
+    }
   }
 }

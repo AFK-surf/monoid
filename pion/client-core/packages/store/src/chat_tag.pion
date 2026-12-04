@@ -161,10 +161,12 @@ pub fn chat_tag_triggers() -> Array[(String, String)] {
   ]
 }
 
-/// `chat_agent`, `chat_tag`, their indexes, and `chat_project` (schema.ts `ensureChatColumns`).
+/// `chat_agent`, `chat_tag`, their indexes, `chat_project`, `chat_unread` and `chat_listed` (schema.ts `ensureChatColumns`:
+/// the chat list's counts read `chat_listed` alone).
 pub fn sql_chat_tag_ddl() -> String {
   "CREATE INDEX IF NOT EXISTS chat_project ON chat (archived, project, pinned_at DESC, last_active DESC, station, ord, id, mine, hidden, led, watched, thread, session) WHERE archived = 0;\n" +
   "CREATE INDEX IF NOT EXISTS chat_unread ON chat (archived, unread, pinned_at DESC, last_active DESC, station, ord, id, mine, hidden, led, watched, thread, session, project) WHERE archived = 0 AND unread = 1;\n" +
+  "CREATE INDEX IF NOT EXISTS chat_listed ON chat (station, archived, state, mine, hidden, led, watched, last_active, thread, session, id, project, pinned_at, tone, asks, unread) WHERE archived = 0;\n" +
   "CREATE TABLE IF NOT EXISTS chat_agent (station TEXT NOT NULL, session TEXT NOT NULL, archived INTEGER NOT NULL, id TEXT NOT NULL, PRIMARY KEY (station, session, archived, id)) WITHOUT ROWID;\n" +
   "CREATE INDEX IF NOT EXISTS chat_agent_row ON chat_agent (station, archived, id);\n" +
   "CREATE TABLE IF NOT EXISTS chat_tag (\n" +
@@ -298,9 +300,9 @@ pub fn ensure_chat_tag(db : sql::Sql) -> sql::SqlResult[ChatTagMade] {
     }
   }
   let tag_ok = has_name(tag_cols, "unread")
-  let idx_ok = match db.all("SELECT name FROM sqlite_master WHERE type = 'index' AND name IN ('chat_unread', 'chat_tag_unread')") {
+  let idx_ok = match db.all("SELECT name FROM sqlite_master WHERE type = 'index' AND name IN ('chat_unread', 'chat_tag_unread', 'chat_listed')") {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(rows) => rows.length() == 2
+    sql::SqlResult::Ok(rows) => rows.length() == 3
   }
   // (its triggers there, `chat_agent` is: both are made in one transaction)
   if missing.length() == 0 && remake.length() == 0 && tag_ok && idx_ok {
