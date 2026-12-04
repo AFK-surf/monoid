@@ -278,12 +278,33 @@ def build_and_find_testbin(
     return bins[0]
 
 
-def run_chunk(testbin: str, chunk: list[tuple[int, str]]) -> list[tuple[str, bool, int, str]]:
+def parse_fps_list(raw: str | None) -> list[int | None]:
+    """Parse optional comma-separated positive FPS list (e.g. '60,120').
+    Returns `[None]` when omitted (inherit caller env as-is)."""
+    if raw is None:
+        return [None]
+    parts = [p.strip() for p in raw.split(",") if p.strip()]
+    if not parts:
+        raise ValueError("empty --fps list")
+    out: list[int | None] = []
+    for p in parts:
+        val = int(p)
+        if val <= 0:
+            raise ValueError(f"FPS must be positive, got {val}")
+        out.append(val)
+    return out
+
+
+def run_chunk(
+    testbin: str,
+    chunk: list[tuple[int, str]],
+    env: dict[str, str] | None = None,
+) -> list[tuple[str, bool, int, str]]:
     tok = f"__PION_SHARD_DONE_{secrets.token_hex(12)}__"
     k = len(chunk)
     if k > 1:
         cmd = [testbin, "-2", tok] + [str(idx) for idx, _ in chunk]
-        r = subprocess.run(cmd, capture_output=True, text=True)
+        r = subprocess.run(cmd, capture_output=True, text=True, env=env)
         cnt, ended, _ = parse_batch_tokens(r.stdout or "", tok)
         if r.returncode == 0 and cnt == k + 1 and ended:
             return [(name, True, 0, "") for _, name in chunk]
@@ -291,7 +312,7 @@ def run_chunk(testbin: str, chunk: list[tuple[int, str]]) -> list[tuple[str, boo
     out: list[tuple[str, bool, int, str]] = []
     for idx, name in chunk:
         tok1 = f"__PION_SHARD_DONE_{secrets.token_hex(12)}__"
-        r2 = subprocess.run([testbin, "-2", tok1, str(idx)], capture_output=True, text=True)
+        r2 = subprocess.run([testbin, "-2", tok1, str(idx)], capture_output=True, text=True, env=env)
         cnt, ended, clean_out = parse_batch_tokens(r2.stdout or "", tok1)
         if r2.returncode == 0 and cnt == 2 and ended:
             out.append((name, True, 0, ""))
@@ -331,7 +352,18 @@ def main() -> int:
     ap.add_argument("--chunk-size", type=int, default=8)
     ap.add_argument("--jobs", type=int, default=max(1, min(os.cpu_count() or 4, 4)))
     ap.add_argument("--allow-empty-shard", action="store_true")
+    ap.add_argument(
+        "--fps",
+        default=None,
+        help="Optional comma-separated MBUI_TEST_FPS values (e.g. 60,120) run sequentially on one linked testbin",
+    )
     args = ap.parse_args()
+
+    try:
+        fps_passes = parse_fps_list(args.fps)
+    except ValueError as e:
+        sys.stderr.write(f"FAIL: invalid --fps {args.fps!r}: {e}\n")
+        return 2
 
     k_s, n_s = args.shard.split("/")
     k, n = int(k_s), int(n_s)
@@ -382,50 +414,69 @@ def main() -> int:
         sys.stderr.write(f"FAIL: shard {k}/{n} selected 0 tests (only {len(selected)} selected tests total)\n")
         return 2
 
-    t0 = time.monotonic()
+    any_failed = False
+    t_all = time.monotonic()
     with tempfile.TemporaryDirectory(prefix="pion-shard-") as tmp_dir:
         testbin = build_and_find_testbin(pionc, args.pkg_dir, tmp_dir, all_tests)
         chunks = build_chunks(shard_tests, args.chunk_size, known_fails)
-        results: list[tuple[str, bool, int, str]] = []
-        with concurrent.futures.ThreadPoolExecutor(max_workers=args.jobs) as ex:
-            for batch in ex.map(lambda c: run_chunk(testbin, c), chunks):
-                results.extend(batch)
-    elapsed = time.monotonic() - t0
+        for fps in fps_passes:
+            t0 = time.monotonic()
+            pass_env = None
+            fps_tag = ""
+            if fps is not None:
+                pass_env = os.environ.copy()
+                pass_env["MBUI_TEST_FPS"] = str(fps)
+                fps_tag = f" [{fps}fps]"
+            results: list[tuple[str, bool, int, str]] = []
+            with concurrent.futures.ThreadPoolExecutor(max_workers=args.jobs) as ex:
+                for batch in ex.map(lambda c: run_chunk(testbin, c, env=pass_env), chunks):
+                    results.extend(batch)
+            elapsed = time.monotonic() - t0
 
-    passed = 0
-    expected_failed = 0
-    unexpected_failed: list[tuple[str, str]] = []
-    unexpected_passed: list[str] = []
-    for name, ok, rc, full_detail in results:
-        if ok:
-            passed += 1
-            if name in known_fails:
-                unexpected_passed.append(name)
-        else:
-            if name in known_fails:
-                matched, why = match_known_fail(known_fails[name], rc, full_detail)
-                if matched:
-                    expected_failed += 1
+            passed = 0
+            expected_failed = 0
+            unexpected_failed: list[tuple[str, str]] = []
+            unexpected_passed: list[str] = []
+            for name, ok, rc, full_detail in results:
+                if ok:
+                    passed += 1
+                    if name in known_fails:
+                        unexpected_passed.append(name)
                 else:
-                    unexpected_failed.append(
-                        (
-                            name,
-                            f"[KNOWN-FAIL SIGNATURE MISMATCH: {why}]\nexit={rc}\n{full_detail[-2000:]}",
-                        )
-                    )
-            else:
-                unexpected_failed.append((name, f"exit={rc}\n{full_detail[-2000:]}"))
+                    if name in known_fails:
+                        matched, why = match_known_fail(known_fails[name], rc, full_detail)
+                        if matched:
+                            expected_failed += 1
+                        else:
+                            unexpected_failed.append(
+                                (
+                                    name,
+                                    f"[KNOWN-FAIL SIGNATURE MISMATCH: {why}]\nexit={rc}\n{full_detail[-2000:]}",
+                                )
+                            )
+                    else:
+                        unexpected_failed.append((name, f"exit={rc}\n{full_detail[-2000:]}"))
 
-    print(
-        f"Shard {k}/{n} done in {elapsed:.1f}s: "
-        f"passed={passed}, expected_upstream_red={expected_failed}, unexpected_failed={len(unexpected_failed)}",
-        flush=True,
-    )
-    for name in unexpected_passed:
-        print(f"::notice::Known upstream-red test now PASSES (remove from allowlist): {name}", flush=True)
-    for name, detail in unexpected_failed:
-        print(f"::error::FAIL: {name}\n{detail}", flush=True)
-    return 1 if unexpected_failed else 0
+            print(
+                f"Shard {k}/{n}{fps_tag} done in {elapsed:.1f}s: "
+                f"passed={passed}, expected_upstream_red={expected_failed}, unexpected_failed={len(unexpected_failed)}",
+                flush=True,
+            )
+            for name in unexpected_passed:
+                print(
+                    f"::notice::Known upstream-red test now PASSES{fps_tag} (remove from allowlist): {name}",
+                    flush=True,
+                )
+            for name, detail in unexpected_failed:
+                print(f"::error::FAIL{fps_tag}: {name}\n{detail}", flush=True)
+            if unexpected_failed:
+                any_failed = True
+    if len(fps_passes) > 1:
+        print(
+            f"Shard {k}/{n} all {len(fps_passes)} FPS passes done in {time.monotonic() - t_all:.1f}s",
+            flush=True,
+        )
+    return 1 if any_failed else 0
 
 
 if __name__ == "__main__":
