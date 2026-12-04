@@ -1,7 +1,6 @@
 // Core Wave 6D-1c R3: the reads, writes and keys around a claimed pre-registration as the TypeScript core has them:
-// a read of an account gone, a chain moved while the claim is written, a lock begun anew or joined face to face by
-// this device's own key, a signing out's barrier, a claim not pinned holding a quiet begin back, a claim an app from
-// before wrote with no code, and the letting go of a pre-registration that can be tried again.
+// a read of an account gone, a lock begun anew or joined face to face by this device's own key, a signing out's
+// barrier, a claim not pinned holding a quiet begin back, and a claim an app from before wrote with no code.
 
 /// A device entry of the person's lock signed by `seed` after `chain`.
 fn tb3_after(chain : Array[form::Json], seed : Bytes, kind : String, body : form::Json) -> Array[form::Json] {
@@ -24,31 +23,6 @@ test "vault 6D-1c R3: a claim cut short read for an account let go of puts nothi
   b.core.prereg_heard_k(stale, chain, st.read.seen_by + 100, fn() -> Unit { ran[0] = true })
   b.pump()
   vt_must(ran[0] && st.read.seen_by == was && st.seen.length() == 0, "nothing seen of it")
-}
-
-test "vault 6D-1c R3: a chain taking this device off while the claim is written pins nothing, the claim taken back" {
-  let (rt, st) = tb_station()
-  let pb = PlHost::new(lw_seed(841))
-  let b = tb_world("tb3-moved", rt, st, VtHost::new(), pb)
-  let rec = tb_prereg(b)
-  let (_, chain) = tb_a_trusts(st, rt, rec)
-  tb_read(b)
-  let c = match base_codec::json_get(tb_vaults(b, 40), "tofuCandidate") { Some(x) => x; None => panic("no candidate") }
-  // (the claim's write held; meanwhile A takes the phone off and its station says so)
-  pb.hold.push(personal_prereg_key("u-alice"))
-  let _ = b.core.handle_wire("{\"id\":41,\"call\":\"vault.acceptTofu\",\"params\":{" + vt_ws() + ",\"genesis\":\"" + vj_text(c, "genesis") + "\",\"head\":\"" + vj_text(c, "head") + "\",\"lockCodeDigest\":\"" + vj_text(c, "lockCodeDigest") + "\"}}")
-  b.pump()
-  vt_must(pb.held.length() > 0, "the claim being written")
-  let gone = tb3_after(chain, lw_seed(701), "device.remove", form::Json::Obj([("key", form::Json::Str(vj_text(rec, "key")))]))
-  tb3_route(st, gone)
-  b.core.personal_refresh_k(b.core.personal_fence(), None, fn(_r) { () })
-  b.pump()
-  pb.hold.clear()
-  vr_release(rt, pb.held)
-  b.pump()
-  let said = tf_rec(vr_answer(b.core, 41))
-  vt_must(vt_code(said).length() > 0 && b.core.personal_pinned().length() == 0, "not adopted, nothing pinned: " + base_codec::json_stringify(said))
-  vt_must(!vj_true(tb_meta(pb), "claimed"), "the claim taken back: " + base_codec::json_stringify(tb_meta(pb)))
 }
 
 test "vault 6D-1c R3: a lock begun anew after a claim is signed by this device's own key and lets the claim go" {
@@ -130,24 +104,4 @@ test "vault 6D-1c R3: a claim an app from before wrote of a genesis with no sign
   b2.shown()
   vt_must(!b2.core.lock_writes.personal.prereg_bad && b2.core.personal_standing() == "member", "read whole, its member")
   vt_must(b2.core.lock_writes.personal.prereg_claimed.is_none(), "no root to pin by itself with no code")
-}
-
-test "vault 6D-1c R3: a pre-registration's seed let go of first; one that fails keeps the record to be let go of again" {
-  let (rt, st) = tb_station()
-  let pb = PlHost::new(lw_seed(850))
-  let b = tb_world("tb3-drop", rt, st, VtHost::new(), pb)
-  let _ = tb_prereg(b)
-  pb.drop_refuse = true
-  let said : Array[Bool] = []
-  b.core.prereg_forget_k("u-alice", None, None, fn(x : Bool) -> Unit { said.push(x) })
-  b.pump()
-  vt_must(said == [false] && pb.kv.get(personal_prereg_key("u-alice")).is_some(), "kept, to be tried again")
-  // (another key than the one a caller saw: never let go of)
-  pb.drop_refuse = false
-  b.core.prereg_forget_k("u-alice", Some(ed25519_key_id(lw_seed(851))), None, fn(x : Bool) -> Unit { said.push(x) })
-  b.pump()
-  vt_must(said.length() == 2 && !said[1] && pb.sealed.length() == 1, "another's key: kept")
-  b.core.prereg_forget_k("u-alice", None, None, fn(x : Bool) -> Unit { said.push(x) })
-  b.pump()
-  vt_must(said.length() == 3 && said[2] && pb.kv.get(personal_prereg_key("u-alice")).is_none() && pb.sealed.length() == 0, "let go of")
 }

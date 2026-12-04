@@ -107,6 +107,10 @@ struct PersonalState {
   mut prereg_claimed : Option[String]
   /// A pre-registration kept that is not of the shape written: acts held back, nothing written over it.
   mut prereg_bad : Bool
+  /// An acceptance writing its claim and pinning (`cc_vault_accept.pion`), and what the stations said meanwhile, decided
+  /// once it pinned or stopped.
+  mut accept_committing : Bool
+  mut accept_deferred : Array[(PersonalFence, Array[form::Json], Array[form::Json], PersonalHeardFrom)]
   /// A page showing the lock asked what is kept beside it to be read (`personal_load_shown`), once.
   mut shown_read : Bool
   /// What each statement of a moved workspace this device said showed (`#shown`, kept as `statedAs`): its act, name
@@ -152,6 +156,8 @@ fn PersonalState::new() -> PersonalState {
     prereg: None,
     prereg_claimed: None,
     prereg_bad: false,
+    accept_committing: false,
+    accept_deferred: [],
     shown_read: false,
     stated: Map::new(),
     stated_order: [],

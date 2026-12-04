@@ -270,8 +270,9 @@ fn ClientCore::vault_accept_tofu_k(self : ClientCore, ws : String, params : base
       let (handle, extra) = match u {
         Ok(x) => x
         Err(e) => {
-          // (a key the system no longer opens: the slot let go of, made anew as the stations are next read)
-          if e.contains("key_invalidated") {
+          // (a key the system no longer opens, or its seed gone: the slot let go of, made anew as the stations are next
+          // read)
+          if e.contains("key_invalidated") || e == "personal_no_key" {
             self.prereg_forget_k(fence.sub, Some(slot.key), Some(fence), fn(_gone : Bool) -> Unit { k(Err(self.personal_key_refused(e))) })
           } else {
             k(Err(self.personal_key_refused(e)))
@@ -300,8 +301,7 @@ fn ClientCore::vault_accept_tofu_k(self : ClientCore, ws : String, params : base
           wipe_box()
           k(Err(e))
         }
-        // (looked at again after the person was asked, in the turn the turning down and every read's pin take too:
-        // nothing between this look and the claim's write and pin)
+        // (looked at again after the person was asked, whole, in the turn every read's pin takes too)
         if !ok() {
           fail(self.vault_stale())
           return
@@ -317,7 +317,9 @@ fn ClientCore::vault_accept_tofu_k(self : ClientCore, ws : String, params : base
           fail(self.vault_stale())
           return
         }
-        // (the claim written down with the exact root, head, digest and chain before the chain is pinned)
+        // (from the claim's write to the pin, what the stations say waits, decided after it on the chain pinned)
+        self.lock_writes.personal.accept_committing = true
+        // (the claim written down with the exact root, head, digest and chain before that chain is pinned)
         self.prereg_change_k(fence, fn(cur) {
           match cur {
             Some(p) => if p.claimed || p.key != slot2.key { Err(self.vault_stale()) } else {
@@ -328,47 +330,32 @@ fn ClientCore::vault_accept_tofu_k(self : ClientCore, ws : String, params : base
         }, fn(w : Result[Unit, protocol::CoreError]) -> Unit {
           match w {
             Err(e) => {
+              self.tofu_commit_end()
               fail(e)
               return
             }
             Ok(_) => ()
           }
-          // (what the stations said while the claim was written, outside this turn, looked at again: the chain of this
-          // root put together with it, this device still on it; one that took this device off pins nothing, the claim
-          // taken back)
-          let now = self.tofu_cands(fence.sub, PreRegKept::{ ..slot2, claimed: false })
-          let mut chain : Array[form::Json] = []
-          for c in now {
-            if c.genesis == cand.genesis && c.digest == cand.digest {
-              chain = personal_merge_same_root(fence.sub, cand.genesis, cand.chain, c.chain)
-            }
-          }
-          let still = chain.length() > 0 && self.tofu_cand_of(fence.sub, chain, PreRegKept::{ ..slot2, claimed: false }).is_some()
-          if !ok() || !still {
-            let why = if ok() { tofu_err("tofu_head_changed", i18n::tr(self.lang, "core-misc.personal.replaced")) } else { self.vault_stale() }
-            self.prereg_change_k(fence, fn(cur) {
-              match cur {
-                Some(p) => if p.claimed && p.root == cand.genesis && p.key == slot2.key {
-                  Ok(Some(Some(PreRegKept::{ ..p, claimed: false, root: "", head: "", digest: "", chain: [] })))
-                } else {
-                  Ok(None)
-                }
-                None => Ok(None)
-              }
-            }, fn(_ : Result[Unit, protocol::CoreError]) -> Unit { fail(why) })
+          // (the account let go of as it was written: the claim taken back, never pinned for it later)
+          if self.personal_fence_broken(fence).is_some() {
+            self.tofu_commit_end()
+            self.prereg_unclaim_k(fence.sub, slot2.key, cand.genesis, cand.head, fn() -> Unit { fail(self.vault_stale()) })
             return
           }
-          self.personal_pin_k(fence, chain, None, fn(p : Result[Unit, protocol::CoreError]) -> Unit {
+          // (the chain the person named, exactly; a pin that fails leaves the claim for the next read to pin)
+          self.personal_pin_k(fence, cand.chain, None, fn(p : Result[Unit, protocol::CoreError]) -> Unit {
             match p {
               Err(e) => {
+                self.tofu_commit_end()
                 fail(e)
                 return
               }
               Ok(_) => ()
             }
-            // (only what this took: the chains of this root, never what came of another meanwhile)
-            self.tofu_took(cand.genesis)
+            self.personal_put_seen([], None)
+            rd_clear_candidates(self)
             done()
+            self.tofu_commit_end()
             self.tofu_restate_k(fence, handle, fn() -> Unit {
               // (the key in hand let go of before any station is asked; the box key alone kept till the vaults open)
               release()
@@ -393,6 +380,24 @@ fn ClientCore::vault_accept_tofu_k(self : ClientCore, ws : String, params : base
       })
     })
   })
+}
+
+/// What the stations said while an acceptance wrote its claim and pinned (`accept_committing`), decided now in the
+/// order heard, each as `#heard` decides it on what is pinned.
+fn ClientCore::tofu_commit_end(self : ClientCore) -> Unit {
+  let st = self.lock_writes.personal
+  st.accept_committing = false
+  let q = st.accept_deferred
+  st.accept_deferred = []
+  self.tofu_replay(q, 0)
+}
+
+fn ClientCore::tofu_replay(self : ClientCore, q : Array[(PersonalFence, Array[form::Json], Array[form::Json], PersonalHeardFrom)], i : Int) -> Unit {
+  if i >= q.length() {
+    return
+  }
+  let (f, heard, more, from) = q[i]
+  self.personal_heard_k(f, heard, more, from, fn() -> Unit { self.tofu_replay(q, i + 1) })
 }
 
 /// This device's signer said again on the lock just taken where it moved since it pre-registered (`acceptTofu`'s
@@ -475,6 +480,12 @@ fn ClientCore::tofu_open_with(self : ClientCore, ws : String, ws_cap : Workspace
 fn ClientCore::prereg_heard_k(self : ClientCore, fence : PersonalFence, entries : Array[form::Json], n : Int, k : () -> Unit) -> Unit {
   let st = self.lock_writes.personal
   self.in_personal_turn(fn(done : () -> Unit) -> Unit {
+    // (the account let go of meanwhile: nothing of its read put on the one mounted now)
+    if self.personal_fence_broken(fence).is_some() {
+      done()
+      k()
+      return
+    }
     let seen = fn() -> Unit {
       self.personal_put_seen(entries, Some(n))
       done()
@@ -489,12 +500,6 @@ fn ClientCore::prereg_heard_k(self : ClientCore, fence : PersonalFence, entries 
         seen()
         return
       }
-    }
-    // (the account let go of meanwhile: nothing of its read put on the one mounted now)
-    if self.personal_fence_broken(fence).is_some() {
-      done()
-      k()
-      return
     }
     if !self.tofu_guarded() || self.person_lock_entries.length() > 0 || st.beginning.is_some() {
       seen()
@@ -583,20 +588,4 @@ fn ClientCore::prereg_pinned_claim(self : ClientCore, fence : PersonalFence) -> 
 
 fn personal_first(chain : Array[form::Json]) -> form::Json {
   if chain.length() > 0 { chain[0] } else { form::Json::Null }
-}
-
-/// What an acceptance took let go of from what was heard: the chains of root `genesis` among the candidates, and what is
-/// seen where it is that root's; anything else heard meanwhile stays.
-fn ClientCore::tofu_took(self : ClientCore, genesis : String) -> Unit {
-  let st = self.lock_writes.personal
-  let rest : Array[Array[form::Json]] = []
-  for c in st.read.candidates {
-    if c.length() > 0 && personal_root_of(c) != genesis {
-      rest.push(c)
-    }
-  }
-  st.read.candidates = rest
-  if st.seen.length() > 0 && lock_entry_hash(codec_to_form(st.seen[0]), native_lock_crypto()) == genesis {
-    self.personal_put_seen([], None)
-  }
 }

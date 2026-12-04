@@ -832,7 +832,12 @@ fn ClientCore::prereg_forget_k(self : ClientCore, sub : String, expect : Option[
           }
         }
         Ok(None) => {
-          k(true)
+          // (no record: a seed a cut-short make or letting go left behind let go of as the account goes)
+          if expect.is_none() {
+            (host.prereg_drop)(sub, fn(d : Result[Unit, String]) -> Unit { k(d is Ok(_)) })
+          } else {
+            k(true)
+          }
           return
         }
         Err(_) => {
@@ -844,23 +849,63 @@ fn ClientCore::prereg_forget_k(self : ClientCore, sub : String, expect : Option[
         k(false)
         return
       }
-      // (its seed first: a failure keeps the record, so the next letting go finds it and tries again)
-      (host.prereg_drop)(sub, fn(d : Result[Unit, String]) -> Unit {
-        if d is Err(_) {
+      // (its record first: once gone, no key without its seed is ever given out; a seed left is let go of later)
+      (host.write)(key, None, fn(w : Result[Unit, String]) -> Unit {
+        if w is Err(_) {
           k(false)
           return
         }
-        (host.write)(key, None, fn(w : Result[Unit, String]) -> Unit {
-          if w is Err(_) {
-            k(false)
+        if self.membership.effective_sub() == sub {
+          let _ = self.prereg_take(sub, None)
+          self.vault_touched_all()
+        }
+        (host.prereg_drop)(sub, fn(_ : Result[Unit, String]) -> Unit { k(true) })
+      })
+    })
+  })
+}
+
+/// A claim an acceptance wrote taken back where the account it was written for went as it was written: the record of
+/// `sub` still claimed for `root` and `head` with key `key` written again not claimed, whatever account is mounted now;
+/// `k` either way.
+fn ClientCore::prereg_unclaim_k(self : ClientCore, sub : String, key : String, root : String, head : String, k : () -> Unit) -> Unit {
+  let host = match self.lock_writes.personal_host {
+    Some(h) => h
+    None => {
+      k()
+      return
+    }
+  }
+  let at = personal_prereg_key(sub)
+  self.vault_disk_turn_k(at, fn(end : () -> Unit) -> Unit {
+    let k = fn() -> Unit {
+      end()
+      k()
+    }
+    (host.read)(at, fn(r : Result[Option[base_codec::Json], String]) -> Unit {
+      let p = match r {
+        Ok(Some(m)) => match personal_prereg_of(m, sub) {
+          Some(x) => if x.claimed && x.key == key && x.root == root && x.head == head { x } else {
+            k()
             return
           }
-          if self.membership.effective_sub() == sub {
-            let _ = self.prereg_take(sub, None)
-            self.vault_touched_all()
+          None => {
+            k()
+            return
           }
-          k(true)
-        })
+        }
+        _ => {
+          k()
+          return
+        }
+      }
+      let rec = prereg_record_kept(sub, PreRegKept::{ ..p, claimed: false, root: "", head: "", digest: "", chain: [] })
+      (host.write)(at, Some(rec), fn(w : Result[Unit, String]) -> Unit {
+        if w is Ok(_) && self.membership.effective_sub() == sub {
+          let _ = self.prereg_take(sub, Some(rec))
+          self.vault_touched_all()
+        }
+        k()
       })
     })
   })

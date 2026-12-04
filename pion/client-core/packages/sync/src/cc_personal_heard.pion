@@ -226,6 +226,12 @@ fn ClientCore::personal_heard_k(
     k()
     return
   }
+  // (an acceptance writing its claim: heard once it pinned, on what it pinned)
+  if self.lock_writes.personal.accept_committing {
+    self.lock_writes.personal.accept_deferred.push((fence, heard, more, from))
+    k()
+    return
+  }
   let rd = self.lock_writes.personal.read
   if from.chains.is_some() && !rd.keepers_read {
     self.personal_keepers_kept_k(fence, fn() -> Unit { self.personal_heard_now_k(fence, heard, more, from, k) })
@@ -422,11 +428,14 @@ fn ClientCore::personal_put_on_by(self : ClientCore, entries : Array[form::Json]
     Some(d) => d
     None => return false
   }
-  let my = match self.personal_key() {
-    Some(k) => k
-    None => return false
+  // (this device's key, else its pre-registration's claimed: whichever the chain names)
+  let mut found : Option[lock::PersonDevice] = None
+  for my in self.personal_my_keys() {
+    if found.is_none() {
+      found = devices.get(my)
+    }
   }
-  let mine = match devices.get(my) {
+  let mine = match found {
     Some(d) => d
     None => return false
   }
