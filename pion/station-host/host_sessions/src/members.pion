@@ -26,7 +26,7 @@ fn said(status : Int, error : String) -> host_http::Reply {
 fn member_refused(w : World, data : String, db : sql_db::Db, ask : host_mesh::MemberAsk) -> Option[host_http::Reply] {
   let path = path_of(ask)
   if ask.viewer.read_only() && ask.method != "GET" && ask.method != "HEAD" &&
-    !(ask.method == "POST" && path == "/batch") && !personal_thread_mark(ask.method,path.split("/")) {
+  !(ask.method == "POST" && path == "/batch") && !personal_thread_mark(ask.method,path.split("/")) {
     return Some(said(403,"read-only members cannot change this station"))
   }
   match unseen(w,data,db,ask.viewer,ask.method,path) {
