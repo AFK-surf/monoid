@@ -21,4 +21,7 @@ test "the chat's model goes at its thinking level among what the runtime offers 
   debug_assert(agy_model_id("gemini-4-neon-low", "", offered) == "gemini-4-neon-low", "a level named in the model")
   debug_assert(agy_model_id("", "high", offered) == "", "no model asked: the runtime's own")
   debug_assert(agy_model_id("other-model", "", base_codec::json_obj([])) == "other-model", "none offered: as named")
+  let at_high = base_codec::json_obj([("currentModelId", base_codec::json_str("gemini-4-neon-high")), ("availableModels", prop(offered, "availableModels"))])
+  debug_assert(agy_model_id("gemini-4-neon", "", at_high) == "gemini-4-neon-high", "no level asked: the runtime's current one of the family stays")
+  debug_assert(agy_model_id("gemini-4-neon", "low", at_high) == "gemini-4-neon-low", "a level asked is taken")
 }

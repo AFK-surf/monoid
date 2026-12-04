@@ -1,3 +1,4 @@
+import "json"
 import "proc"
 
 // A lost station's chats brought here to take back (replica/restore.ts `takeBackSoon`, main.ts `beforeStore`): put
@@ -11,14 +12,19 @@ fn take_back(w : World, data : String, program : String) -> Unit {
     Err(e) => { io_eprintln(w, "a lost station's chats not taken back: " + e); return }
   }
   proc::child_close_stdin(w, child)
+  let out = StringBuilder()
   let said = StringBuilder()
   let mut open = 2
   while open > 0 {
     open = 0
-    for out in [0, 1] {
-      let got = if out == 0 { proc::child_read_stdout_timeout(w, child, 65536, 50) } else { proc::child_read_stderr_timeout(w, child, 65536, 50) }
+    for which in [0, 1] {
+      let got = if which == 0 { proc::child_read_stdout_timeout(w, child, 65536, 50) } else { proc::child_read_stderr_timeout(w, child, 65536, 50) }
       match got {
-        Ok(Data(b)) => { open += 1; if out == 1 && said.to_string().length() < 4096 { said.write_string(b.to_string()) } }
+        Ok(Data(b)) => {
+          open += 1
+          let sink = if which == 0 { out } else { said }
+          if sink.to_string().length() < 65536 { sink.write_string(b.to_string()) }
+        }
         Ok(Timeout) => open += 1
         _ => ()
       }
@@ -26,8 +32,23 @@ fn take_back(w : World, data : String, program : String) -> Unit {
   }
   let end = proc::child_wait(w, child)
   proc::child_close(w, child)
-  match end {
-    Ok(Exited(0)) => io_eprintln(w, "a lost station's chats taken back (replica/restored.json says how)")
-    Ok(_) | Err(_) => io_eprintln(w, "a lost station's chats not taken back: " + said.to_string().trim())
+  // (what the builder answers, its last line: `{ready}` taken back or nothing to take, `{error}` not; restore.ts)
+  let mut answer = ""
+  for line in out.to_string().split("\n") { if line.trim() != "" { answer = line.trim() } }
+  io_eprintln(w, took_back_said(answer, match end { Ok(Exited(0)) => ""; _ => said.to_string().trim() }))
+}
+
+fn took_back_said(answer : String, failed : String) -> String {
+  let parsed = match json::parse(answer) { Ok(j) => Some(j); Err(_) => None }
+  match parsed {
+    Some(j) => match json::obj_get(j, "error") {
+      Some(JStr(e)) => "a lost station's chats not taken back: " + e
+      _ => match json::obj_get(j, "ready") {
+        Some(JObj(_)) => "a lost station's chats taken back from " + string_field(json::obj_get(j, "ready").unwrap_or(json::JsonValue::JNull), "origin")
+        Some(_) => "no lost station's chats taken back (replica/restored.json says why)"
+        None => "a lost station's chats not taken back: the restore said " + answer
+      }
+    }
+    None => "a lost station's chats not taken back: " + (if failed != "" { failed } else if answer != "" { answer } else { "the restore said nothing" })
   }
 }

@@ -39,9 +39,12 @@ between stations), admin profile sign-ins (`profile_logins.pion`: `POST /admin-a
 
 A member's reads (mesh/served.ts `SERVED_ROUTES`: chats, sessions, threads, jobs) are the reader's own readops
 (`member_reads.pion`: reader_serve `route_read`, reader_data `answer_in_result`) on the sessions actor's connection in one
-read snapshot, a read refused for an index still to be made asked again once its builder made it (`bring_on`); `GET
-/status` says what of this host's own parts there is (`edge`), never a part it does not have. A member's write with an
-`idempotency-key` is answered once (`member_once.pion`, api/admin.ts `once`); its messages go to the next process in
+read snapshot, a read refused for an index still to be made asked again once its builder made it (`bring_on`); the
+indexes those reads go by are installed as the store opens, as store.ts installs them (station_store `read_indexes.pion`).
+A session, thread or job of another workspace is none for the member before anything is read, written or answered from
+a kept key (`unseen`). `GET /status` says what of this host's own parts there is in the member's workspace (`edge`),
+never a part it does not have. A member's write with an `idempotency-key` is answered once (`member_once.pion`,
+api/admin.ts `once`), its answer saying so (`stillfail-idempotent`) on those routes alone; its messages go to the next process in
 Node's kept-sends file in `<data>/run` both ways. A lost station's chats staged in `<data>/restore/` are taken back by the copy's
 restore builder before any actor opens the store (host_main `take_back.pion`, main.ts `beforeStore`).
 

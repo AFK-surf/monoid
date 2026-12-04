@@ -60,8 +60,9 @@ pub struct MemberAsk {
 // Who asked: the device's door the plane told a stream of theirs went with (`MemberNote::Gone`).
 pub fn MemberAsk::token(self : MemberAsk) -> Int64 { self.token }
 
-pub fn MemberAsk::answer(self : MemberAsk, status : Int, content_type : String, body : String) -> Unit {
-  let message = PlaneMessage::Told(self.token,status,content_type,body)
+// `idempotent`: the part answers a keyed write there once (serve.ts `stillfail-idempotent`), said in the answer's head.
+pub fn MemberAsk::answer(self : MemberAsk, status : Int, content_type : String, body : String, idempotent : Bool = false) -> Unit {
+  let message = PlaneMessage::Told(self.token,status,if idempotent { IDEMPOTENT_MARK + content_type } else { content_type },body)
   let _ = self.inbox.input.send(move message)
 }
 
@@ -572,8 +573,14 @@ fn Plane::member_ask(self : Plane, door : Door, sid : Int64, frame : Frame, now 
   }
 }
 
+// (a mark no content type has, before one told back by `MemberAsk::answer` for a part that answers keyed writes once)
+let IDEMPOTENT_MARK : String = "\u{0}"
+
 fn Plane::member_reply(self : Plane, door : Door, sid : Int64, status : Int, content_type : String, body : String) -> Unit {
-  let head = mesh_wire::encode_line(base_codec::json_obj([("status",base_codec::json_int(status)),("headers",base_codec::json_obj([("content-type",base_codec::json_str(content_type))]))]))
+  let once = content_type.starts_with(IDEMPOTENT_MARK)
+  let headers = [("content-type",base_codec::json_str(if once { content_type.slice(IDEMPOTENT_MARK.length(),content_type.length()) } else { content_type }))]
+  if once { headers.push(("stillfail-idempotent",base_codec::json_str("1"))) }
+  let head = mesh_wire::encode_line(base_codec::json_obj([("status",base_codec::json_int(status)),("headers",base_codec::json_obj(headers))]))
   self.member_issue(door.conn,AnswerWrite(sid),mesh_door::direct_istream_write(sid,station_common::bytes_concat_all([head,body.to_bytes()])))
 }
 

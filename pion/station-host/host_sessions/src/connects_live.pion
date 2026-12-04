@@ -98,12 +98,12 @@ fn handle_connect_inbound_in_db(
   ev : host_connects::ConnectInboundEvent,
 ) -> Result[Bool, String] {
   if ev.channel == "" || ev.thread_ts == "" { return Ok(false) }
-  if ev.kind == "slack-edit" { return edit_inbound_in_db(db, now, ev) }
   let key = ev.connect_id + ":" + ev.channel + ":" + ev.thread_ts
   let target_ws = if ev.workspace != "" { Some(ev.workspace) } else { home_ws }
   let home_ws_str = home_ws.unwrap_or("")
   let target_ws_str = target_ws.unwrap_or("")
   let ws_json = match target_ws { Some(s) => base_codec::json_str(s); None => base_codec::json_null() }
+  if ev.kind == "slack-edit" { return edit_inbound_in_db(db, now, ev, target_ws_str, home_ws_str) }
   let res = db.tx(fn(t : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
     let (existing_opt, create_surf) = find_workspace_thread_in_tx(
       t,

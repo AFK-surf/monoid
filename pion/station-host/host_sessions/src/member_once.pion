@@ -21,13 +21,29 @@ struct KeptWrite {
 
 struct MemberOnce {
   slots : Map[String, KeptWrite]
+  // The data directory its kept messages are written to (`take_up`), "" before.
+  mut data : String
 }
 
-fn MemberOnce::new() -> MemberOnce { MemberOnce::{ slots: Map::new() } }
+fn MemberOnce::new() -> MemberOnce { MemberOnce::{ slots: Map::new(), data: "" } }
 
 // The key a write is kept under, or "" for one that is not (a read, no key, or one too long).
-fn once_slot(ask : host_mesh::MemberAsk, path : String) -> String {
-  once_slot_of(ask.viewer.email, ask.viewer.workspace, ask.method, ask.headers, path)
+fn MemberOnce::slot(self : MemberOnce, ask : host_mesh::MemberAsk, path : String) -> String {
+  self.slot_of(ask.viewer.email, ask.viewer.workspace, ask.method, ask.headers, path)
+}
+
+// A message's key handed over with no workspace (a kept-sends file from before workspaces were kept) is the viewer's
+// whatever workspace now asks: looked for first, as admin.ts `legacySendKey` is.
+fn MemberOnce::slot_of(self : MemberOnce, email : String, ws : String, method : String, headers : String, path : String) -> String {
+  let slot = once_slot_of(email, ws, method, headers, path)
+  if slot == "" || method != "POST" || !is_send_path(path) { return slot }
+  let legacy = once_slot_of(email, "", method, headers, path)
+  if self.slots.contains(legacy) { legacy } else { slot }
+}
+
+fn is_send_path(path : String) -> Bool {
+  let p = path.split("/")
+  p.length() == 4 && p[0] == "" && p[1] == "threads" && p[3] == "messages"
 }
 
 fn once_slot_of(email : String, ws : String, method : String, headers : String, path : String) -> String {
@@ -58,9 +74,13 @@ fn MemberOnce::kept(self : MemberOnce, slot : String, now : Int64) -> Option[hos
   match self.slots.get(slot) { Some(k) => Some(host_http::Reply::{ status: k.status, body: k.body }); None => None }
 }
 
+// A message's answer is written for the next process at once, not only as this one stops: the process after a hand-over
+// takes the file up as soon as it holds the store, which may be before this one has ended.
 fn MemberOnce::keep(self : MemberOnce, slot : String, r : host_http::Reply, now : Int64) -> Unit {
   if slot == "" || r.status >= 500 { return }
   self.slots.set(slot, KeptWrite::{ at: now, status: r.status, body: r.body })
+  let parts = slot.split("\u{0}")
+  if self.data != "" && r.status >= 200 && r.status < 300 && parts.length() == 5 && parts[2] == "POST" && is_send_path(parts[3]) { self.hand_over(self.data, now) }
 }
 
 fn kept_sends_file(data : String) -> String { data + "/run/kept-sends.json" }
@@ -68,6 +88,7 @@ fn kept_sends_file(data : String) -> String { data + "/run/kept-sends.json" }
 // What the process before kept of its messages (hub.ts `takeUpKeptSends`, admin.ts `keepSends`): kept here for the
 // rest of their time, the file then removed (one that does not read is told and removed).
 fn MemberOnce::take_up(self : MemberOnce, data : String) -> Option[String] {
+  self.data = data
   let file = kept_sends_file(data)
   let text = match station_sys::read_file_strict(file) { Ok(b) => b.to_string(); Err(_) => return None }
   let mut said : Option[String] = None

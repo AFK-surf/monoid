@@ -135,11 +135,20 @@ fn acp_permit(id : base_codec::Json, options : base_codec::Json) -> base_codec::
   base_codec::json_obj([("jsonrpc",base_codec::json_str("2.0")),("id",id),("result",base_codec::json_obj([("outcome",outcome)]))])
 }
 
-// The ACP `modelId` for the chat's model at its thinking level among the ones offered (agy.ts `agyVariant`): the model
-// as named when none is offered or none of its family is, "" for none asked.
+// The ACP `modelId` for the chat's model at its thinking level among the ones offered (agy.ts `agyVariant`, the models
+// `agyModels` lists, the current first): the runtime's current one where no level is asked and it is of the same
+// family, else the model as named when none of its family is offered; "" for none asked.
 fn agy_model_id(model : String, effort : String, models : base_codec::Json) -> String {
   if model == "" { return "" }
+  let current = field(models,"currentModelId")
   let offered : Array[String] = []
-  match prop(models,"availableModels") { Arr(xs) => { for x in xs { let id = field(x,"modelId"); if id != "" { offered.push(id) } } }; _ => () }
+  if current.trim() != "" { offered.push(current) }
+  match prop(models,"availableModels") { Arr(xs) => { for x in xs { let id = field(x,"modelId"); if id.trim() != "" && !offered.contains(id) { offered.push(id) } } }; _ => () }
+  let (base, inline) = station_drivers::agy_base_model(model)
+  let level = if station_drivers::agy_levels().contains(effort) { Some(effort) } else { inline }
+  if level.is_none() && current.trim() != "" {
+    let (current_base, _) = station_drivers::agy_base_model(current)
+    if current_base == base { return current }
+  }
   station_drivers::agy_variant(model,optional(effort),offered).unwrap_or(model)
 }

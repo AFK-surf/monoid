@@ -240,11 +240,11 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
               Some(None) => continue
               None => ()
             }
-            let r = match member_request(w,s,engine,db,jobs,owner,waits,remoting,devices,connects,moves,ask) { Some(r) => r; None => continue }
+            let (r,once) = match member_request(w,s,engine,db,jobs,owner,waits,remoting,devices,connects,moves,ask) { Some(x) => x; None => continue }
             // (what an archived session forwarded closed before it is answered: told the plane first, in order)
             for key in owner.archived { remoting.archived(key) }
             owner.archived.clear()
-            ask.answer(r.status,"application/json",r.body)
+            ask.answer(r.status,"application/json",r.body,idempotent=once)
             if r.status == 200 && ask.method == "POST" && ask.path.contains("/messages") { match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () } }
           }
         }

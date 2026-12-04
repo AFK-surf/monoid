@@ -46,4 +46,21 @@ test "kept messages go to the next process in Node's kept-sends.json and come ba
   let empty = MemberOnce::new()
   empty.hand_over(dir, 7000L)
   debug_assert(station_sys::read_file_strict(dir + "/run/kept-sends.json").is_err(), "none kept: no file left")
+  // (once its directory is known, a message's answer is written for the next process as it is kept)
+  let live = MemberOnce::new()
+  debug_assert(live.take_up(dir).is_none(), "nothing to take up")
+  live.keep(once_slot_of("a@example.com", "w1", "POST", "{\"idempotency-key\":\"k5\"}", "/threads/9/messages"), host_http::Reply::{ status: 200, body: "{\"n\":2}" }, 8000L)
+  debug_assert(station_sys::read_file_strict(dir + "/run/kept-sends.json").is_ok(), "written as it was kept")
+}
+
+test "a message handed over with no workspace is the viewer's whatever workspace asks again (admin.ts legacySendKey)" {
+  let dir = once_dir("legacy")
+  let body = base_codec::base64_encode("{\"n\":4}".to_bytes())
+  let file = "{\"keptSends\":[{\"viewer\":\"a@example.com\",\"thread\":101,\"key\":\"k9\",\"at\":5000,\"status\":200,\"headers\":{},\"body\":\"" + body + "\"}]}"
+  debug_assert(station_sys::write_file_atomic(dir + "/run/kept-sends.json", file.to_bytes()), "write the file")
+  let once = MemberOnce::new()
+  debug_assert(once.take_up(dir).is_none(), "it reads")
+  let slot = once.slot_of("a@example.com", "w1", "POST", "{\"idempotency-key\":\"k9\"}", "/threads/101/messages")
+  match once.kept(slot, 6000L) { Some(r) => debug_assert(r.body == "{\"n\":4}", "answered as it was there"); None => debug_assert(false, "the old key is found") }
+  debug_assert(once.slot_of("a@example.com", "w1", "POST", "{\"idempotency-key\":\"k9\"}", "/sessions") != slot, "only a message's write goes by the old key")
 }

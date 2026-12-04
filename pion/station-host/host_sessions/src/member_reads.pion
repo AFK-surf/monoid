@@ -3,6 +3,7 @@ import "builders_core"
 import "host_connects"
 import "host_http"
 import "host_mesh"
+import "http"
 import "builders_index"
 import "builders_requested"
 import "readops_chats"
@@ -11,6 +12,7 @@ import "readops_views"
 import "reader_data"
 import "reader_serve"
 import "readops_core"
+import "station_store"
 import "sql_db"
 
 // A member's reads over the mesh (mesh/served.ts `SERVED_ROUTES`: chats, sessions, threads, jobs, …), answered as the
@@ -62,31 +64,41 @@ fn viewer_json(v : host_mesh::Viewer) -> base_codec::Json {
   ])
 }
 
-// `GET /status` for a member: this station, its workspace as the member sees it, the chats at work there, and what each
-// part of this host is doing (`edge`): only parts this host has, each counted as it is now.
+// `GET /status` for a member: this station, the member's workspace as the overview shows it (overview_scope.pion: its
+// name, connects and chats alone), and what each part of this host is doing there (`edge`): only parts this host has,
+// each counted as it is now.
 fn member_status(w : World, db : sql_db::Db, data : String, viewer : host_mesh::Viewer, connects : Option[host_connects::ConnectsHandle], sessions_ready : Bool) -> host_http::Reply {
   let cloud = cloud_of(data)
-  let home = if viewer.home { viewer.workspace } else { "" }
-  let busy = count_of(db, "SELECT COUNT(*) AS n FROM sessions WHERE running=1 AND archived_at IS NULL AND COALESCE(ws,?1)=?2", [base_codec::json_str(home), base_codec::json_str(viewer.workspace)])
+  let sight = scope_of(Some(viewer))
+  let (ws_id, ws_name) = scoped_mesh(cloud, sight)
+  let home = if viewer.home { 1 } else { 0 }
+  let mine = "(ws=?1 OR (?2=1 AND ws IS NULL))"
+  let busy = count_of(db, "SELECT COUNT(*) AS n FROM sessions WHERE running=1 AND archived_at IS NULL AND " + mine, [base_codec::json_str(viewer.workspace), base_codec::json_int(home)])
   let kicked : Array[(String, base_codec::Json)] = []
-  match db.all("SELECT t.session_key AS k, COUNT(*) AS n FROM turns t JOIN sessions s ON s.key=t.session_key WHERE COALESCE(s.ws,?1)=?2 GROUP BY t.session_key", [base_codec::json_str(home), base_codec::json_str(viewer.workspace)]) {
+  match db.all("SELECT t.session_key AS k, COUNT(*) AS n FROM turns t JOIN sessions s ON s.key=t.session_key WHERE (s.ws=?1 OR (?2=1 AND s.ws IS NULL)) GROUP BY t.session_key", [base_codec::json_str(viewer.workspace), base_codec::json_int(home)]) {
     Ok(rows) => { for r in rows { kicked.push((text_column(r, "k"), sql_db::row_val(r, "n"))) } }
     Err(_) => ()
   }
-  let enabled = count_enabled_connects(w, data)
+  let seen = scoped_connect_ids(disk_json(w, data + "/config.json").unwrap_or(base_codec::json_null()), sight)
+  let mut enabled = 0
+  for c in host_connects::read_connects_config(w, data) { if c.enabled && seen.contains(c.id) { enabled += 1 } }
   let (total, running) = match connects {
     Some(c) => {
-      let list = host_connects::build_connects_overview(w, data, c, Map::new())
+      let mut all = 0
       let mut on = 0
-      for x in list { if field(prop(x, "connection"), "state") == "connected" { on += 1 } }
-      (list.length(), on)
+      for x in host_connects::build_connects_overview(w, data, c, Map::new()) {
+        if !seen.contains(field(x, "id")) { continue }
+        all += 1
+        if field(prop(x, "connection"), "state") == "connected" { on += 1 }
+      }
+      (all, on)
     }
     None => (0, 0)
   }
   // (the store's take-back of a lost station's chats runs before any actor opens it: host_main schema.pion)
   let edge = base_codec::json_obj([
     ("replica", base_codec::json_obj([("ready", base_codec::json_bool(true)), ("beforeStoreCalled", base_codec::json_bool(true))])),
-    ("devices", base_codec::json_obj([("registered", base_codec::json_int(count_of(db, "SELECT COUNT(*) AS n FROM devices", [])))])),
+    ("devices", base_codec::json_obj([("registered", base_codec::json_int(count_of(db, "SELECT COUNT(*) AS n FROM devices WHERE ws=?1", [base_codec::json_str(viewer.workspace)])))])),
     ("browser", base_codec::json_obj([("running", base_codec::json_int(match connects { Some(c) => c.browsers_running(); None => 0 }))])),
     ("connects", base_codec::json_obj([
       ("enabledInConfig", base_codec::json_int(enabled)), ("total", base_codec::json_int(total)), ("running", base_codec::json_int(running)),
@@ -99,21 +111,41 @@ fn member_status(w : World, db : sql_db::Db, data : String, viewer : host_mesh::
   ])
   reply(200, base_codec::json_stringify(base_codec::json_obj([
     ("version", base_codec::json_str(current_station_version(w, data))), ("station", prop(cloud, "station")),
-    ("workspace", base_codec::json_str(viewer.workspace)), ("workspaceName", prop(cloud, "workspace_name")),
+    ("workspace", base_codec::json_str(ws_id)), ("workspaceName", base_codec::json_str(ws_name)),
     ("enrolled", base_codec::json_bool(field(cloud, "station") != "")),
     ("agents", base_codec::json_obj([("busy", base_codec::json_int(busy)), ("total", base_codec::json_int(busy))])),
     ("edge", edge),
   ])))
 }
 
-fn count_of(db : sql_db::Db, sql : String, args : Array[base_codec::Json]) -> Int {
-  match db.first(sql, args) { Ok(Some(r)) => match sql_db::row_val(r, "n") { Num(n, _) => n.to_int(); _ => 0 }; _ => 0 }
+// What of a member's request names a session, a thread or a job of another workspace than theirs (api/seen.ts
+// `elsewhere`, reader serve.pion `unseen`): its refusal, before anything is read, written or answered from what a key
+// kept. A thread handed from here is still the viewer's, to be told where it went.
+fn unseen(db : sql_db::Db, viewer : host_mesh::Viewer, path : String) -> Option[host_http::Reply] {
+  let parts = path.split("/")
+  if parts.length() < 3 { return None }
+  let id = http::url_decode(parts[2].replace("+", "%2B"))
+  match parts[1] {
+    "sessions" if !in_workspace(db, viewer, id) => Some(said(404, "no such chat in this workspace"))
+    "threads" if !thread_in_workspace(db, viewer, parts[2]) => Some(said(404, "no such thread in this workspace"))
+    "jobs" if !job_in_workspace(db, viewer, id) => Some(said(404, "no job " + id))
+    _ => None
+  }
 }
 
-fn count_enabled_connects(w : World, data : String) -> Int {
-  let mut n = 0
-  for c in host_connects::read_connects_config(w, data) { if c.enabled { n += 1 } }
-  n
+// A job of a session of the viewer's workspace (one of a session not here: the home's), or one not here at all.
+fn job_in_workspace(db : sql_db::Db, viewer : host_mesh::Viewer, id : String) -> Bool {
+  let session = match db.first("SELECT session_key FROM jobs WHERE id=?1", [base_codec::json_str(id)]) {
+    Ok(Some(r)) => sql_db::row_val(r, "session_key")
+    Ok(None) => return true
+    Err(_) => return false
+  }
+  let ws = match db.first("SELECT ws FROM sessions WHERE key=?1", [session]) { Ok(Some(r)) => sql_db::row_val(r, "ws"); Ok(None) => base_codec::json_null(); Err(_) => return false }
+  match ws { Str(w) => w == viewer.workspace; _ => viewer.home }
+}
+
+fn count_of(db : sql_db::Db, sql : String, args : Array[base_codec::Json]) -> Int {
+  match db.first(sql, args) { Ok(Some(r)) => match sql_db::row_val(r, "n") { Num(n, _) => n.to_int(); _ => 0 }; _ => 0 }
 }
 
 // What a read was refused for, brought on by its builder on this connection (read/pool.ts `saidRead`): true when the
@@ -145,4 +177,18 @@ fn bring_on(db : sql_db::Db, refused : String) -> Result[Bool, String] {
     _ => ()
   }
   Ok(false)
+}
+
+// The indexes members' reads go by, as store.ts installs them when the store opens; one installed on a store that had
+// chats before is filled here, a batch at a time (a store Node opened has them whole already).
+pub fn read_indexes(db : sql_db::Db) -> Result[Unit,String] {
+  let step_err = fn(e : builders_core::StepError) -> String { match e { Sql(x) => x.message; App(m) => m; _ => "an index step fell back" } }
+  match station_store::install_session_list_index(db) { Err(e) => return Err(e.message); Ok(_) => () }
+  match station_store::install_session_binding_index(db) { Err(e) => return Err(e.message); Ok(_) => () }
+  match station_store::install_card_post_index(db) { Err(e) => return Err(e.message); Ok(_) => () }
+  match station_store::install_cc_index(db) { Err(e) => return Err(e.message); Ok(_) => () }
+  station_store::install_said_state_index(db)?
+  while true { match builders_index::session_list_step(db, limit=256) { Ok(true) => break; Ok(false) => (); Err(e) => return Err(step_err(e)) } }
+  while true { match builders_core::session_bindings_step(db, limit=256) { Ok(true) => break; Ok(false) => (); Err(e) => return Err(step_err(e)) } }
+  Ok(())
 }

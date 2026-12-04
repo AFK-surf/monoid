@@ -4,11 +4,13 @@ import "sql_db"
 
 // A message changed on its platform (hub.ts `receive` `changed`, store.ts `editMessage`): kept as its edit after it,
 // unless it reads as it already does; one of a thread or message not here is let be. Nothing is delivered for it.
-fn edit_inbound_in_db(db : sql_db::Db, now : Int64, ev : host_connects::ConnectInboundEvent) -> Result[Bool, String] {
+// The thread is found as the connect's messages find theirs (`find_workspace_thread_in_tx`): of the connect's own
+// workspace alone, so a Slack thread two workspaces' connects share has each edit put where its connect's chat is.
+fn edit_inbound_in_db(db : sql_db::Db, now : Int64, ev : host_connects::ConnectInboundEvent, target_ws : String, home_ws : String) -> Result[Bool, String] {
   let res = db.tx(fn(t : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
-    let tid = match t.first("SELECT id FROM threads WHERE surface=?1 AND channel=?2 AND thread_ts=?3 LIMIT 1", [base_codec::json_str(ev.surface), base_codec::json_str(ev.channel), base_codec::json_str(ev.thread_ts)])? {
-      Some(r) => row_id(r, "id")?
-      None => return Ok(false)
+    let tid = match find_workspace_thread_in_tx(t, ev.surface, ev.channel, ev.thread_ts, target_ws, home_ws, ev.connect_id)? {
+      (Some((id, _)), _) => id
+      _ => return Ok(false)
     }
     let now_text = match t.first(
       "SELECT COALESCE((SELECT e.text FROM entries e WHERE e.thread=m.thread AND e.target=m.n AND e.n>m.n AND e.kind='edit' ORDER BY e.n DESC LIMIT 1), m.text) AS text FROM entries m WHERE m.thread=?1 AND m.ts=?2 AND m.kind='message' ORDER BY m.n DESC LIMIT 1",
