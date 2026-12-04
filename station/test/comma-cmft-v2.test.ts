@@ -33,7 +33,7 @@ import { formatDelivery } from "../src/sessions/actor.ts";
 import { Store } from "../src/store/store.ts";
 import * as refViews from "./reference/views.ts";
 import type { McpClient, UpstreamTool } from "../src/tools/managed-mcp-client.ts";
-import { McpEndpoint, type Tool } from "../src/tools/mcp.ts";
+import { HOST_CHAT_TOOLS, McpEndpoint, type Tool } from "../src/tools/mcp.ts";
 
 type Json = any;
 
@@ -1075,7 +1075,8 @@ function cmftOver(config: () => { connects: any[]; profiles: any[] }, efforts?: 
   return {
     store,
     restarted,
-    send: (threadKey: string) => cmft.dispatch("comma-9", "https://salix-staging.comma.surf", "ws-1", { id: `l-${++n}`, thread_key: threadKey, text: "Work" }),
+    cmft,
+    send: (threadKey: string, extra: Record<string, unknown> = {}) => cmft.dispatch("comma-9", "https://salix-staging.comma.surf", "ws-1", { id: `l-${++n}`, thread_key: threadKey, text: "Work", ...extra }),
     close: async () => {
       await cmft.close();
       store.close();
@@ -1354,5 +1355,46 @@ test("CMFT display/sender separation stores clean entries, keeps <cmft-event> pr
     await cmft.close();
     store.close();
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("CmftConnectRuntime.hostIsolated: an mcp_only session is host-isolated and withholds HOST_CHAT_TOOLS; a channel_outbound one and other sessions are not", async () => {
+  const r = cmftOver(() => ({
+    connects: [{ id: "comma-9", kind: "comma", enabled: true, bind: { runtime: "claude", model: "claude-opus-5-5", profiles: ["A"] } }],
+    profiles: [acct("A", true, ["claude-opus-5-5"])],
+  }));
+  try {
+    const iso = cmftConnectSessionKey("comma-9", "cmft:worker:p1:a1:s1");
+    const out = cmftConnectSessionKey("comma-9", "cmft:worker:p1:a2:s1");
+    assert.equal(r.cmft.hostIsolated(iso), false, "not before its first dispatch");
+    // (outbound_mode left out: a `/v1/connect` dispatch is mcp_only)
+    await r.send("cmft:worker:p1:a1:s1", { system_instructions: "You are Worker 1." });
+    await r.send("cmft:worker:p1:a2:s1", { outbound_mode: "channel_outbound" });
+    assert.equal(r.cmft.hostIsolated(iso), true);
+    assert.equal(r.cmft.extraInstructions(iso), "You are Worker 1.", "its owner's contract is still given");
+    assert.deepEqual([...(r.cmft.sessionToolsFor(iso).withheld ?? [])].sort(), [...HOST_CHAT_TOOLS].sort());
+    assert.equal(r.cmft.hostIsolated(out), false);
+    assert.equal(r.cmft.sessionToolsFor(out).withheld, undefined);
+    assert.equal(r.cmft.hostIsolated("ember:CHAT:1.0"), false);
+    assert.equal(r.cmft.sessionToolsFor("ember:CHAT:1.0").withheld, undefined);
+
+    // Its mode read again from the store (a station started anew), not only from what this runtime wrote.
+    const fresh = new CmftConnectRuntime({ hub: { config: () => ({ connects: [], profiles: [] }), live: { addHeldListener: () => () => {} } } as any, store: r.store, dataDir: "", sendNotification: () => true, connectServerUrl: () => null });
+    assert.equal(fresh.hostIsolated(iso), true);
+    assert.equal(fresh.hostIsolated(out), false);
+    await fresh.close();
+
+    // Moved out of mcp_only and back: no longer isolated, then isolated again, its process reopened each time.
+    const before = r.restarted.filter((k) => k === iso).length;
+    await r.send("cmft:worker:p1:a1:s1", { outbound_mode: "channel_outbound" });
+    assert.equal(r.cmft.hostIsolated(iso), false);
+    assert.equal(r.restarted.filter((k) => k === iso).length, before + 1, "reopened when it left isolation");
+    await r.send("cmft:worker:p1:a1:s1", { outbound_mode: "mcp_only" });
+    assert.equal(r.cmft.hostIsolated(iso), true);
+    assert.equal(r.restarted.filter((k) => k === iso).length, before + 2, "reopened when it came back");
+    await r.send("cmft:worker:p1:a1:s1");
+    assert.equal(r.restarted.filter((k) => k === iso).length, before + 2, "not reopened while its mode stays");
+  } finally {
+    await r.close();
   }
 });

@@ -679,3 +679,24 @@ test "cmft_v2: a session on C, borrowed while its pool [A,B] ran nothing, is lau
   )
   cp_t_assert(launch(withheld) == "C", "B withheld: stays on C")
 }
+
+test "cmft_v2: an outbound_mode change moves an existing session in or out of host isolation; a new one is not moved" {
+  let row = fn(mode : String) -> CloudChannelSessionRow {
+    CloudChannelSessionRow::{
+      chat_key: "channel:c:c1:cmft:worker:p1:a1",
+      thread_key: "cmft:worker:p1:a1",
+      outbound_mode: mode,
+      context_rev: 1L,
+      system_instructions: "You are Worker 1.",
+      session_mcp_json: "{}",
+      meta_json: "{}",
+      transport: "connect",
+      connect_id: "c1",
+      updated_at: 1000L,
+    }
+  }
+  cp_t_assert(cp_outbound_mode_changed(Some(row("mcp_only")), "channel_outbound"), "mcp_only -> channel_outbound reopens")
+  cp_t_assert(cp_outbound_mode_changed(Some(row("channel_outbound")), "mcp_only"), "channel_outbound -> mcp_only reopens")
+  cp_t_assert(!cp_outbound_mode_changed(Some(row("mcp_only")), "mcp_only"), "same mode does not reopen")
+  cp_t_assert(!cp_outbound_mode_changed(None, "mcp_only"), "a new session is not moved")
+}

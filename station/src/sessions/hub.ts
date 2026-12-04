@@ -561,6 +561,7 @@ export class Hub {
 
   private taskMemoryReader: ((key: string) => CommaMemory | null) | null = null;
   private extraInstructionsReader: ((key: string) => string) | null = null;
+  private hostIsolatedReader: ((key: string) => boolean) | null = null;
 
   /// Installs the persistent Comma task-memory lookup (`comma/module.ts`), surviving socket reconnects.
   setTaskMemory(reader: ((key: string) => CommaMemory | null) | null): void {
@@ -570,6 +571,11 @@ export class Hub {
   /// Installs a per-session extra-instructions lookup (e.g. CMFT v2 `system_instructions`).
   setExtraInstructions(reader: ((key: string) => string) | null): void {
     this.extraInstructionsReader = reader;
+  }
+
+  /// Installs the lookup of which sessions are host-isolated (CMFT `mcp_only`, actor.ts `SessionDeps.hostIsolated`).
+  setHostIsolated(reader: ((key: string) => boolean) | null): void {
+    this.hostIsolatedReader = reader;
   }
 
   /// Signals a live actor that its session configuration or instructions changed (`restart`: reopen process cleanly).
@@ -3453,6 +3459,7 @@ export class Hub {
       reposDir: () => this.reposDir(),
       siteInstructions: () => this.options.siteInstructions ?? "",
       extraInstructions: (key) => this.extraInstructionsReader?.(key) ?? "",
+      hostIsolated: (key) => this.hostIsolatedReader?.(key) ?? false,
       channelPromptText: (key, msgId) => {
         if (!key.startsWith("channel:") || msgId === "") return null;
         try {

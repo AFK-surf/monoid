@@ -36,7 +36,7 @@ import {
   checkServerName,
   exportedToolNames,
 } from "../tools/managed-mcp-config.ts";
-import type { SessionToolsSnapshot, Tool, ToolReply } from "../tools/mcp.ts";
+import { HOST_CHAT_TOOL_SET, type SessionToolsSnapshot, type Tool, type ToolReply } from "../tools/mcp.ts";
 
 type Json = any;
 
@@ -924,6 +924,8 @@ export class CmftConnectRuntime {
   private turnSeq = 0;
   private readonly sessionServers = new Map<string, Map<string, SessionServerEntry>>();
   private readonly instructionsCache = new Map<string, string>();
+  /// Each CMFT session's `outbound_mode` as last read or written (`hostIsolated`).
+  private readonly outboundModeCache = new Map<string, string>();
   private readonly activeTurns = new Map<string, ActiveTurn>();
   private readonly lastReportedUsage = new Map<string, UsageTotals>();
   private readonly runningState = new Map<string, boolean>();
@@ -977,6 +979,7 @@ export class CmftConnectRuntime {
     this.activeTurns.clear();
     this.runningState.clear();
     this.instructionsCache.clear();
+    this.outboundModeCache.clear();
     const closes: Promise<void>[] = [];
     for (const map of this.sessionServers.values()) {
       for (const entry of map.values()) {
@@ -1099,10 +1102,27 @@ export class CmftConnectRuntime {
     return instr;
   }
 
-  /// Per-session isolated MCP tools (`McpEndpoint.setSessionTools`).
+  /// Whether a CMFT session is host-isolated (`Hub.setHostIsolated`, actor.ts `SessionDeps.hostIsolated`): an
+  /// `mcp_only` one, whose owner's `system_instructions` are its only behavior contract and which answers only through
+  /// the owner's MCP tools. It is told no still.fail chat rules or host memory and is declared none of `HOST_CHAT_TOOLS`
+  /// (`sessionToolsFor`). A `channel_outbound` session, and any session that is not CMFT's, is not.
+  hostIsolated(sessionKey: string): boolean {
+    if (!sessionKey.startsWith(CLOUD_CHANNEL_PREFIX)) return false;
+    let mode = this.outboundModeCache.get(sessionKey);
+    if (mode === undefined) {
+      if (!this.hasTables()) return false;
+      mode = this.loadSessionRow(this.deps.store.db, sessionKey)?.outboundMode ?? "";
+      this.outboundModeCache.set(sessionKey, mode);
+    }
+    return mode === "mcp_only";
+  }
+
+  /// Per-session isolated MCP tools (`McpEndpoint.setSessionTools`); a host-isolated session's withholds
+  /// `HOST_CHAT_TOOLS`.
   sessionToolsFor(sessionKey: string): SessionToolsSnapshot {
+    const withheld = this.hostIsolated(sessionKey) ? HOST_CHAT_TOOL_SET : undefined;
     const servers = this.sessionServers.get(sessionKey);
-    if (!servers || servers.size === 0) return { tools: [] };
+    if (!servers || servers.size === 0) return withheld === undefined ? { tools: [] } : { tools: [], withheld };
     const shadowedServers = new Set<string>();
     const tools: Tool[] = [];
     for (const [srvName, entry] of servers) {
@@ -1140,7 +1160,7 @@ export class CmftConnectRuntime {
         });
       }
     }
-    return { tools, shadowedServers };
+    return withheld === undefined ? { tools, shadowedServers } : { tools, shadowedServers, withheld };
   }
 
   private buildCallMeta(sessionKey: string): Record<string, unknown> | null {
@@ -1331,6 +1351,7 @@ export class CmftConnectRuntime {
     this.activeTurns.delete(chatKey);
     this.runningState.delete(chatKey);
     this.instructionsCache.delete(chatKey);
+    this.outboundModeCache.delete(chatKey);
   }
 
   /// What a dispatch to connect `connectId` runs on when Cue does not say: a Worker's its own (`workerBind`), where it
@@ -1763,6 +1784,7 @@ export class CmftConnectRuntime {
 
     const metaJson = JSON.stringify(msg.metadata);
     let instrChanged = false;
+    let modeChanged = false;
     let nextInstructions = "";
     let entryN = 0;
     let inserted = false;
@@ -1796,6 +1818,7 @@ export class CmftConnectRuntime {
             msg.systemInstructions,
           );
           instrChanged = resolved.changed;
+          modeChanged = prev !== null && prev.outboundMode !== msg.outboundMode;
           nextInstructions = resolved.systemInstructions;
           const nextMcpJson =
             msg.sessionMcp !== null ? JSON.stringify(msg.sessionMcp) : (prev?.sessionMcpJson ?? "{}");
@@ -1856,10 +1879,12 @@ export class CmftConnectRuntime {
       return { ok: true, chat_key: chatKey };
     }
     this.instructionsCache.set(chatKey, nextInstructions);
+    this.outboundModeCache.set(chatKey, msg.outboundMode);
 
     // If system_instructions or runtime/model/effort changed on an existing session, mark the live
     // actor for clean reopen before delivering the new turn.
-    if (existedBefore && (instrChanged || sessionCfgChanged)) {
+    // (an `outbound_mode` change moves it in or out of host isolation: its instructions change with it)
+    if (existedBefore && (instrChanged || sessionCfgChanged || modeChanged)) {
       await this.deps.hub.notifySessionChanged(chatKey, true).catch(() => {});
     }
 

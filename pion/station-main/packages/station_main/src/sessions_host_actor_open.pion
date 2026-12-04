@@ -222,10 +222,17 @@ fn handle_actor_node_open(
     Some(cs) => cs.name.trim()
     None => st.core.config.station_id
   }
+  // A CMFT `mcp_only` session is host-isolated: told only where it runs and its owner's `system_instructions`, with
+  // no memory read (`station/src/sessions/actor.ts` `SessionDeps.hostIsolated`).
+  let host_isolated = cp_channel_host_isolated(sdb.db, actor_key)
   let memory_path = nodepath::join(bridge.sep, [policy.agent_home, "MEMORY.md"])
-  let raw_mem = match (ctx.ops_fs.read_bytes)(memory_path) {
-    Ok(b) => b.to_string()
-    Err(_) => ""
+  let raw_mem = if host_isolated {
+    ""
+  } else {
+    match (ctx.ops_fs.read_bytes)(memory_path) {
+      Ok(b) => b.to_string()
+      Err(_) => ""
+    }
   }
   let read_mem_entry_nofollow = fn(dir : String, rel : String) -> Option[station_drivers::MemoryFileEntry] {
     let full = nodepath::join(bridge.sep, [dir, rel])
@@ -270,12 +277,12 @@ fn handle_actor_node_open(
     None => ()
   }
   let st_tag = station_drivers::station_tag(eff_station_name)
-  let station_entry = if st_tag.length() > 0 {
+  let station_entry = if st_tag.length() > 0 && !host_isolated {
     read_mem_entry_nofollow(nodepath::join(bridge.sep, [skills_dir, "machines"]), st_tag + ".md")
   } else {
     None
   }
-  let mem_person = if comma_managed { "" } else { eff_person }
+  let mem_person = if comma_managed || host_isolated { "" } else { eff_person }
   let p_tag = station_drivers::person_tag(mem_person)
   let person_entry = if p_tag.length() > 0 {
     read_mem_entry_nofollow(nodepath::join(bridge.sep, [skills_dir, "people"]), p_tag + ".md")
@@ -304,20 +311,33 @@ fn handle_actor_node_open(
   } else {
     None
   }
-  let instr = station_drivers::session_instructions(
-    policy.cwd,
-    row.cwd,
-    nodepath::join(bridge.sep, [bridge.data_dir, "repos"]),
-    memory_path,
-    memory_text,
-    site_text,
-    eff_station_name,
-    move_on,
-    projects_on,
-    eff_person,
-    comma_memory=comma_mem_opt,
-    extra_instructions=channel_extra_instr,
-  )
+  let instr = if host_isolated {
+    let told = station_drivers::isolated_session_instructions(
+      policy.cwd,
+      nodepath::join(bridge.sep, [bridge.data_dir, "repos"]),
+      eff_station_name,
+      station_jobs::normalize_load_os(station_sys::os_name()),
+    )
+    match channel_extra_instr {
+      Some(extra) if station_common::trim_ascii(extra) != "" => told + "\n\n" + station_common::trim_ascii(extra)
+      _ => told
+    }
+  } else {
+    station_drivers::session_instructions(
+      policy.cwd,
+      row.cwd,
+      nodepath::join(bridge.sep, [bridge.data_dir, "repos"]),
+      memory_path,
+      memory_text,
+      site_text,
+      eff_station_name,
+      move_on,
+      projects_on,
+      eff_person,
+      comma_memory=comma_mem_opt,
+      extra_instructions=channel_extra_instr,
+    )
+  }
   if st.core.agents.token_for_session(actor_key) is None && row.token.length() > 0 {
     st.core.agents.register_adopted_token(actor_key, row.token)
   }
