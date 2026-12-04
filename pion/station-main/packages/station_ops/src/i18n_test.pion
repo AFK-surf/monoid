@@ -1,3 +1,5 @@
+import "base_codec"
+
 test "i18n: free tr() follows process-wide station brand product" {
   let state = I18nState::new()
   let _ = state.set_station_cloud(Some("https://monoid.build"))
@@ -9,4 +11,49 @@ test "i18n: free tr() follows process-wide station brand product" {
   assert_true(!branded_en.contains("still.fail"), "still.fail replaced on monoid origin")
   assert_true(branded_pw.contains("GH") && branded_pw.contains("CI"), "password card translated in English")
   assert_true(default_en.contains("still.fail"), "default brand restored")
+}
+
+test "notice codes: members in contract order, nested codes, numbers and lists worded" {
+  let why = notice_code("station.failure.auth")
+  let code = notice_code("station.notice.cannotStartWhy", [("why", why)], failed=true, rest_at=7)
+  assert_true(
+    base_codec::json_stringify(code) == "{\"key\":\"station.notice.cannotStartWhy\",\"args\":{\"why\":{\"key\":\"station.failure.auth\"}},\"failed\":true,\"restAt\":7}",
+    "key, args, failed, restAt in order",
+  )
+  assert_true(base_codec::json_stringify(notice_code("station.notice.stopped")) == "{\"key\":\"station.notice.stopped\"}", "absent members left out")
+  assert_true(
+    notice_words(Lang::En, code) == tr(Lang::En, "station.notice.cannotStartWhy", [("why", tr(Lang::En, "station.failure.auth"))]),
+    "a nested code is worded first",
+  )
+  assert_true(
+    notice_words(Lang::Zh, code) == tr(Lang::Zh, "station.notice.cannotStartWhy", [("why", tr(Lang::Zh, "station.failure.auth"))]),
+    "worded in the language asked",
+  )
+  let args = notice_args(
+    Lang::En,
+    base_codec::json_obj([
+      ("n", base_codec::json_int(3)),
+      ("path", base_codec::json_obj([("list", base_codec::json_arr([base_codec::json_str("a"), base_codec::json_str("b")]))])),
+    ]),
+  )
+  assert_true(args.length() == 2, "two arguments")
+  let (nk, nv) = args[0]
+  let (pk, pv) = args[1]
+  assert_true(nk == "n" && nv == "3", "a number is plain")
+  assert_true(pk == "path" && pv == "a" + tr(Lang::En, "station.list.separator") + "b", "a list joined with the separator")
+  assert_true(notice_args(Lang::En, base_codec::json_null()).length() == 0, "no arguments")
+  assert_true(notice_key(base_codec::json_obj([("list", base_codec::json_arr([]))])) is None, "a list is not a code")
+}
+
+test "notice codes: lead notices word the leading chat's name" {
+  let code = notice_code("station.session.adoptedByAgent", [("from", base_codec::json_str("Release"))])
+  assert_true(notice_words(Lang::En, code) == "Now led as a sub-chat by “Release”", "adopted")
+  let handed = notice_code("station.session.handedToPerson", [("from", base_codec::json_str("Release"))])
+  assert_true(notice_words(Lang::En, handed) == "Handed over to you (no longer led as a sub-chat by “Release”)", "handed back")
+  let untitled = notice_code("station.session.adoptedByAgent", [("from", notice_code("station.chat.untitled"))])
+  assert_true(valid_code(untitled), "an untitled lead is a nested code")
+  assert_true(
+    notice_words(Lang::Zh, untitled) == tr(Lang::Zh, "station.session.adoptedByAgent", [("from", tr(Lang::Zh, "station.chat.untitled"))]),
+    "the same words as the station's untitled word given as a string",
+  )
 }

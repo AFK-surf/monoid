@@ -547,3 +547,48 @@ test "4H-19b station.join: a station joined into a workspace whose chain moved i
   mw_must(w.st2.count("POST /lock {\"entries\":") == 1, "the chain as it moved brought to it: " + w.st2.seen.join(" | "))
   mw_must(done[0], "the join answered once it ended")
 }
+
+test "FB-118 rig enrollment: moved+off omits --lock even when cloud view says locked; whole station, moved+on, and waiting still pin --lock" {
+  let w = mw_world("mw-rig-enroll-off", [mv_st()], [mv_st()])
+  let head = match w.core.held_lock_state(LW_WS) { Some(s) => s.head; None => panic("moved lock held") }
+  // Cloud view reports locked:true with the moved head (as cloud always does for moved chains even when off).
+  let _ = store::upsert_workspace(
+    w.core.db,
+    LW_WS,
+    "{\"id\":\"" + LW_WS + "\",\"locked\":true,\"lock\":{\"seq\":1,\"hash\":\"" + head + "\",\"genesis\":\"" + head + "\"},\"members\":[]}",
+  )
+  let raw = base_codec::json_obj([
+    ("token", base_codec::json_str("tok")),
+    ("command", base_codec::json_str("stillfail enroll")),
+    ("install", base_codec::json_str("curl | sh -s -- tok")),
+  ])
+  // 1. Moved + ON: rig enrollment pins --lock.
+  let on_rig = w.core.enrolled_with_head(LW_WS, raw, rig=true)
+  mw_must(j_str(on_rig, "lock") == head && j_str(on_rig, "command") == "stillfail enroll --lock " + head, "moved+on rig pins head")
+
+  // 2. Root turns safe mode OFF: rig enrollment omits --lock; whole station still pins --lock.
+  let _ = w.call(1, "lock.disable", "")
+  w.cloud.reply(200, base_codec::json_obj([]))
+  mw_must(mv_on(w.core) == "off", "moved workspace is off")
+  let off_rig = w.core.enrolled_with_head(LW_WS, raw, rig=true)
+  mw_must(
+    base_codec::json_get(off_rig, "lock").is_none() &&
+    j_str(off_rig, "command") == "stillfail enroll" &&
+    j_str(off_rig, "install") == "curl | sh -s -- tok",
+    "moved+off rig omits --lock",
+  )
+  let off_whole = w.core.enrolled_with_head(LW_WS, raw)
+  mw_must(j_str(off_whole, "lock") == head && j_str(off_whole, "command") == "stillfail enroll --lock " + head, "moved+off whole station still pins head")
+
+  // 3. Root turns safe mode back ON: rig enrollment pins --lock again.
+  let _ = w.call(2, "lock.open", "")
+  w.cloud.reply(200, base_codec::json_obj([]))
+  mw_must(mv_on(w.core) == "on", "moved workspace is on again")
+  let back_rig = w.core.enrolled_with_head(LW_WS, raw, rig=true)
+  mw_must(j_str(back_rig, "lock") == head, "moved+on-again rig pins head")
+
+  // 4. Missing bodies (not off): fail-safe, rig pins --lock.
+  let _ = store::put_workspace_pref(w.core.db, LW_WS, "lockBodies", "{\"bodies\":[]}")
+  let wait_rig = w.core.enrolled_with_head(LW_WS, raw, rig=true)
+  mw_must(j_str(wait_rig, "lock") == head, "moved workspace without off body fails safe and pins head")
+}

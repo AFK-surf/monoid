@@ -19,6 +19,7 @@
 import "base_codec"
 import "crypto"
 import "jscase"
+import "readops_chats"
 import "nodepath"
 import "sql_db"
 import "station_api"
@@ -738,22 +739,162 @@ pub fn cs_set_opened_led_false(
   }
 }
 
-/// Insert a visible station notice entry into a chat thread and push live SSE via `on_thread_entry`.
+/// The leading chat a lead notice names (Node `chat-configure.ts` `leaderName` / `remoteLeaderName`), read from
+/// `child`'s `opened_chats` row (the one led before for `handedToPerson`, which hands back leave as they were; the new
+/// leader for `adoptedByAgent`): one on another station by the title it sent, else as an untitled chat is called; one
+/// here as `cs_leader_name` names it.
+fn cs_lead_from(st : station_store::Store, child : String) -> base_codec::Json {
+  let untitled = station_ops::notice_code("station.chat.untitled")
+  match st.db.first(
+    "SELECT parent_station, parent, opener_title FROM opened_chats WHERE child_station = '' AND child = ?1 LIMIT 1",
+    [base_codec::json_str(child)],
+  ) {
+    Ok(Some(r)) =>
+    if sql_row_str(r, "parent_station").length() > 0 {
+      let title = sql_row_str(r, "opener_title")
+      if title.length() > 0 { base_codec::json_str(title) } else { untitled }
+    } else {
+      cs_leader_name(st, sql_row_str(r, "parent"))
+    }
+    _ => untitled
+  }
+}
+
+/// A leading chat here as a notice names it (Node `chat-configure.ts` `leaderName`), read of its chat (the one Node's
+/// `sessionChat` reads) and its session as `lead_name_of` takes them.
+fn cs_leader_name(st : station_store::Store, key : String) -> base_codec::Json {
+  let session_title = match st.get_session(key) {
+    Ok(Some(sr)) => sr.title
+    _ => None
+  }
+  match cs_session_chat(st, key) {
+    Some(t) => {
+      let surface = sql_row_str(t, "surface")
+      let first = if surface == "chat" {
+        None
+      } else {
+        match st.db.first(
+          "SELECT substr(m.text, 1, 300) AS t FROM thread_state s JOIN merged m ON m.thread = s.thread AND m.n = s.person_n WHERE s.thread = ?1",
+          [base_codec::json_int64(sql_row_i64(t, "id"))],
+        ) {
+          Ok(Some(r)) => Some(sql_row_str(r, "t"))
+          _ => None
+        }
+      }
+      let chat = LeadChat::{
+        title: sql_row_str(t, "title"),
+        auto_title: sql_row_str(t, "auto_title"),
+        surface,
+        channel: sql_row_str(t, "channel"),
+        first_text: first,
+      }
+      lead_name_of(Some(chat), session_title)
+    }
+    None => lead_name_of(None, session_title)
+  }
+}
+
+/// A leading chat's chat as `lead_name_of` reads it.
+pub struct LeadChat {
+  pub title : String
+  pub auto_title : String
+  pub surface : String
+  pub channel : String
+  /// The first thing a person said in it (up to 300 characters); none in a chat of the station's own.
+  pub first_text : Option[String]
+}
+
+/// A leading chat as a notice names it (Node `chat-configure.ts` `leaderNameOf`, held to the same vectors:
+/// station/test/notice-bodies.json `leaders`): the title its chat was given (by people or its agent), else its
+/// session's; else as its chat is called (`readops_chats::chat_title`: the first line a person wrote, else the word for
+/// a direct message or an untitled chat, each a nested code said in the reader's language); none: an untitled chat.
+pub fn lead_name_of(chat : Option[LeadChat], session_title : Option[String]) -> base_codec::Json {
+  let untitled = station_ops::notice_code("station.chat.untitled")
+  match chat {
+    Some(c) => {
+      let given = jscase::trim_white(c.title)
+      let given = if given.length() > 0 { given } else { jscase::trim_white(c.auto_title) }
+      if given.length() > 0 {
+        return base_codec::json_str(given)
+      }
+    }
+    None => ()
+  }
+  match session_title {
+    Some(t) if jscase::trim(t).length() > 0 => return base_codec::json_str(jscase::trim(t))
+    _ => ()
+  }
+  match chat {
+    Some(c) => {
+      let titled = base_codec::json_obj([("surface", base_codec::json_str(c.surface)), ("channel", base_codec::json_str(c.channel))])
+      let first = match c.first_text {
+        Some(f) => base_codec::json_str(f)
+        None => base_codec::json_null()
+      }
+      // (asked with words no title is, so the answer is one of them exactly or the chat's own: Node `titleArg`)
+      let name = readops_chats::chat_title(titled, first, base_codec::json_null(), LEAD_NO_TITLE, LEAD_NO_TITLE_DM)
+      if name == LEAD_NO_TITLE {
+        untitled
+      } else if name == LEAD_NO_TITLE_DM {
+        station_ops::notice_code("station.chat.directMessage")
+      } else {
+        base_codec::json_str(name)
+      }
+    }
+    None => untitled
+  }
+}
+
+let LEAD_NO_TITLE : String = "\u{0}untitled"
+let LEAD_NO_TITLE_DM : String = "\u{0}directMessage"
+
+/// The chat of session `key` as Node's `Store.sessionChat` reads it: its one chat, else the one spoken in last.
+fn cs_session_chat(st : station_store::Store, key : String) -> Option[Map[String, base_codec::Json]] {
+  match st.db.first(
+    "SELECT t.* FROM thread_sessions m JOIN threads t ON t.id = m.thread WHERE m.session = ?1" +
+    " ORDER BY (SELECT e.at FROM entries e WHERE e.thread = t.id ORDER BY e.n DESC LIMIT 1) DESC, t.created_at DESC, t.id DESC LIMIT 1",
+    [base_codec::json_str(key)],
+  ) {
+    Ok(Some(r)) => Some(r)
+    _ => None
+  }
+}
+
+/// Insert a visible station notice that `child`'s lead changed (Node `chat-configure.ts` `sayLeadNotice`:
+/// `station.session.handedToPerson` or `station.session.adoptedByAgent`, coded) into a chat thread and push the stored
+/// entry as live SSE via `on_thread_entry`.
 pub fn cs_insert_lead_notice(
   agents : WholeAgents,
   st : station_store::Store,
   ws : String,
   tid : Int64,
-  text : String,
+  child : String,
+  key : String,
   now_ms : Int64,
 ) -> Unit {
+  let lang = station_ops::station_lang()
+  let args = [("from", cs_lead_from(st, child))]
+  let code = station_ops::notice_code(key, args)
+  // Worded from the arguments whatever their length, so the text is the same when the code is not valid (a title over
+  // 4,000 units) and is then not kept.
+  let text = station_ops::tr(lang, key, station_ops::notice_args(lang, base_codec::json_obj(args)))
+  let valid = station_ops::valid_code(code)
   let msg = new_message(tid, "station", "station", now_ms, text=Some(text))
-  match st.insert_message(msg, deliver_to=[]) {
+  match st.insert_message(msg, deliver_to=[], notice=if valid { Some(station_store::EntryNotice::coded(code)) } else { None }) {
     Ok((n, _)) => {
       let posted_ts = station_store::format_message_ts(now_ms, n)
       match agents.on_thread_entry {
         Some(cb) => {
-          let fallback_entry = build_thread_entry_json(tid, n, posted_ts, "station", "station", Some(text), now_ms)
+          let fallback_entry = build_thread_entry_json(
+            tid,
+            n,
+            posted_ts,
+            "station",
+            "station",
+            Some(text),
+            now_ms,
+            notice_code=if valid { Some(code) } else { None },
+          )
           let entry_j = load_thread_entry_view(st, agents, agents.config.data_dir, tid, n, None, fallback_entry)
           cb(ws, tid, entry_j, now_ms)
         }
@@ -2108,7 +2249,7 @@ pub fn mcp_handle_chat_configure(
         match cs_set_opened_led_false(st, "", target_sess) {
           Ok((chg, prev)) => if chg {
             updated = true
-            cs_insert_lead_notice(agents, st, caller_ws, tid, "Handed back to people.", now_ms)
+            cs_insert_lead_notice(agents, st, caller_ws, tid, target_sess, "station.session.handedToPerson", now_ms)
             match prev {
               Some((prev_ps, _)) if prev_ps.length() > 0 => match agents.on_clear_remote_mirror {
                 Some(cb) => cb(prev_ps, caller_ws, target_sess)
@@ -2128,7 +2269,7 @@ pub fn mcp_handle_chat_configure(
         match cs_adopt_opened_chat(st, "", target_sess, "", session, None, tlink, Some(from_title), now_ms) {
           Ok((chg, prev)) => if chg {
             updated = true
-            cs_insert_lead_notice(agents, st, caller_ws, tid, "Now led by " + from_title + ".", now_ms)
+            cs_insert_lead_notice(agents, st, caller_ws, tid, target_sess, "station.session.adoptedByAgent", now_ms)
             match prev {
               Some((prev_ps, _)) if prev_ps.length() > 0 => match agents.on_clear_remote_mirror {
                 Some(cb) => cb(prev_ps, caller_ws, target_sess)

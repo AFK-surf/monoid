@@ -7,6 +7,7 @@ import { test } from "node:test";
 import { ProfileLoginOver, RenewRefused, ShareNotLent } from "../src/accounts/console.ts";
 import { pickProfile } from "../src/sessions/pool.ts";
 import { Rig, message, settle } from "./hub-fakes.ts";
+import { code } from "../src/ops/notice-code.ts";
 
 type Said = { state: string; used: number };
 
@@ -46,7 +47,7 @@ for (const how of ["refused in its turn", "refused as its process opens"] as con
       if (how === "refused as its process opens") {
         const open = r.claude.open.bind(r.claude);
         r.claude.open = async (options, events) => {
-          if (options.profile.id === "sh-revoked-2") throw new ProfileLoginOver("sh-revoked-2", "Claude sign-in expired; sign in again");
+          if (options.profile.id === "sh-revoked-2") throw new ProfileLoginOver("sh-revoked-2", code("station.claudeAuth.expiredNoRefresh"));
           return open(options, events);
         };
       }
@@ -186,7 +187,7 @@ for (const when of ["its first turn", "a move off a spent profile"] as const) {
       // (a local login, not a borrowed one: its renewal refused as the driver opens it)
       const open = r.claude.open.bind(r.claude);
       r.claude.open = async (options, events) => {
-        if (options.profile.id === "local-revoked") throw new RenewRefused(400, "Claude sign-in renewal was refused (400); sign in again");
+        if (options.profile.id === "local-revoked") throw new RenewRefused(400, code("station.claudeAuth.refreshRefused", { status: 400 }));
         return open(options, events);
       };
       const m = message();
@@ -232,7 +233,7 @@ test("borrowed profile whose host cannot lend (ShareNotLent) fails over to a hea
       if (options.profile.id === "borrowedOffline") {
         // Simulates Sharing.notLent -> Accounts.markBorrowUnavailable setting check.state = "failed"
         said.borrowedOffline!.state = "failed";
-        throw new ShareNotLent("borrowedOffline", "The station signed in to this subscription could not lend it; it may be offline.");
+        throw new ShareNotLent("borrowedOffline");
       }
       return open(options, events);
     };
@@ -262,7 +263,7 @@ test("ShareNotLent stops cleanly once when no healthy fallback profile remains",
     r.claude.open = async () => {
       opens++;
       said.borrowedOffline!.state = "failed";
-      throw new ShareNotLent("borrowedOffline", "The station signed in to this subscription could not lend it; it may be offline.");
+      throw new ShareNotLent("borrowedOffline");
     };
     await r.accept(message());
     await settle();

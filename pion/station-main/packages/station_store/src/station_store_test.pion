@@ -224,3 +224,30 @@ test "w17b2_schema_indexes_and_sql_constants" {
   let tok = HandedToken::{ thread: 1L, n: 2L, apart: false }
   expect(tok.thread == 1L && tok.n == 2L && !tok.apart, "HandedToken fields")
 }
+
+test "entries keep a station notice's profile, runtime, run change and code" {
+  expect(core_schema_ddl().contains("letter TEXT, notice TEXT, PRIMARY KEY (thread, n)"), "new stores have entries.notice")
+  expect(
+    ENTRY_INSERT_SQL.contains("proposal, profile, runtime, change, notice)") && ENTRY_INSERT_SQL.contains("?18, ?19)"),
+    "every message insert writes the notice columns",
+  )
+  let coded = EntryNotice::coded(base_codec::json_obj([("key", base_codec::json_str("station.notice.stopped"))]))
+  expect(coded.notice == Some("{\"key\":\"station.notice.stopped\"}"), "the code is kept as JSON")
+  expect(coded.profile is None && coded.runtime is None && coded.change is None, "nothing else")
+}
+
+test "a notice's code is kept failed exactly when its text begins with the warning mark" {
+  let plain = "{\"key\":\"station.notice.stopped\",\"failed\":true,\"restAt\":3}"
+  expect(
+    notice_kept("⚠️ Stopped", plain) == Some("{\"key\":\"station.notice.stopped\",\"failed\":true,\"restAt\":3}"),
+    "marked text keeps failed",
+  )
+  expect(notice_kept("Stopped", plain) == Some("{\"key\":\"station.notice.stopped\",\"restAt\":3}"), "unmarked text drops failed")
+  expect(
+    notice_kept("⚠️ x", "{\"restAt\":2,\"args\":{\"why\":\"y\"},\"key\":\"station.notice.failedWhy\"}") ==
+    Some("{\"key\":\"station.notice.failedWhy\",\"args\":{\"why\":\"y\"},\"failed\":true,\"restAt\":2}"),
+    "members in the contract's order, failed added",
+  )
+  expect(notice_kept("x", "\"station.notice.stopped\"") is None, "no object, no code")
+  expect(notice_kept("x", "{\"key\":1}") is None, "no string key, no code")
+}

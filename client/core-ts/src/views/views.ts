@@ -181,11 +181,13 @@ function goneIn(station: string): (v: Value | undefined) => readonly string[] {
   }
   return pick;
 }
-/// What a chat's page reads of the prefs (its side panel's tabs, the station updates let be), so that another of them
-/// written (the workspace, at every switch of it) makes no chat again.
+/// What a chat's page reads of the prefs (its side panel's tabs, the station updates let be, the language its notices
+/// are said in), so that another of them written (the workspace, at every switch of it) makes no chat again. The
+/// language is the one words are said in as the prefs are read (prefs.ts `withLang`), not the prefs' own `lang`, which
+/// a first write of them fills in where it was not.
 const chatPrefsIn = (v: Value | undefined): J => {
   const prefs = v !== undefined && "ok" in v ? v.ok : null;
-  return { chatTabs: get(prefs, "chatTabs"), stationUpdatesDismissed: get(prefs, "stationUpdatesDismissed") };
+  return { chatTabs: get(prefs, "chatTabs"), stationUpdatesDismissed: get(prefs, "stationUpdatesDismissed"), lang: lang() };
 };
 
 /// The station updates let be of the prefs (`stationUpdatesDismissed`: a version a station, as a chat's notice of it
@@ -995,7 +997,9 @@ export function shownMessage(message: J, agents: J[], viewer: J, slackUsers: str
     }
   } else if (isStationAuthor(kind)) {
     m.by = { name: brandName() };
-    m.notice = noticeOf(str(m.text) ?? "", str(m.profile) !== null, profileName);
+    // In the viewer's language from the station's code of it where it gave a valid one (notice-code.ts), else from its
+    // text.
+    m.notice = noticeShown(str(m.text) ?? "", m.noticeCode, str(m.profile) !== null, profileName);
     // Its run changed: what changed as the viewer reads it, in place of the station's words.
     const change = runChangeOf(m.change);
     if (change !== null) m.notice = { ...m.notice, ...change };
@@ -1009,11 +1013,13 @@ export function shownMessage(message: J, agents: J[], viewer: J, slackUsers: str
     m.by = { name, picture };
   }
   if (kind === "person" || kind === "agent") m.text = present.mentions(str(m.text) ?? "", bots, members_);
+  delete m.noticeCode;
   return m;
 }
 
 import * as brand from "../brand.ts";
 import { isExternalFailure, noticeOf, softwareNoticeTarget } from "../notice.ts";
+import { noticeClassOf, noticeShown } from "../notice-code.ts";
 import { runChangeOf } from "../run-change.ts";
 import { isOwnSurface, isStationAuthor, withoutMentions } from "../titles.ts";
 export { noticeOf, softwareNoticeTarget };
@@ -5343,7 +5349,7 @@ export class Views implements Owner {
     const who = agents.map((a) => [get(a.session, "key"), get(a.session, "runtime"), get(a.session, "agentText"), get(a.session, "maker")]);
     // (the names of the profiles its notices are about, each read alone (data.ts overviewProfile), as they say them)
     const named = this.#profileNames(station, said);
-    const by = this.#steady(`shown\u0001${station}\u0001${String(thread.id)}`, [who, viewer, slackUsers, members_, bots, thread.creator, updates, manages, reports, named]);
+    const by = this.#steady(`shown\u0001${station}\u0001${String(thread.id)}`, [who, viewer, slackUsers, members_, bots, thread.creator, updates, manages, reports, named, lang(), brand.name()]);
     const messages = said.map((sent) => {
       const raw = this.#agyWords(station, agents, sent);
       const waiting = u64(raw.seq) !== null && waits.includes(raw.seq as number);
@@ -5356,7 +5362,9 @@ export class Views implements Owner {
       const install = m.system === true && typeof m.runtime === "string" ? present.installView(m.runtime, updates, manages) : null;
       if (install !== null) out.install = install;
       else {
-        const swTarget = m.system === true && isObject(m.notice) && m.notice.failed === true && str(m.profile) === null
+        // (a coded notice as notice-codes.json says of its key; one without a valid code as its text reads)
+        const coded = m.system === true ? noticeClassOf(raw.noticeCode, str(m.profile) !== null) : null;
+        const swTarget = coded !== null ? coded.software : m.system === true && isObject(m.notice) && m.notice.failed === true && str(m.profile) === null
           ? softwareNoticeTarget(str(m.notice.words) ?? "")
           : null;
         if (swTarget !== null) {
@@ -5364,7 +5372,7 @@ export class Views implements Owner {
           const detail = str(m.notice.detail) ?? sw.detail;
           out.notice = { ...m.notice, software: sw.software, ...(detail ? { detail } : {}) };
         }
-        if (reports && m.system === true && u64(m.seq) !== null && (str(m.text) ?? "").startsWith("⚠️") && !isExternalFailure(str(m.notice?.words) ?? "", str(m.notice?.profileAction))) out.reportable = true;
+        if (reports && m.system === true && u64(m.seq) !== null && (str(m.text) ?? "").startsWith("⚠️") && !(coded !== null ? coded.external : isExternalFailure(str(m.notice?.words) ?? "", str(m.notice?.profileAction)))) out.reportable = true;
       }
       this.#shownMade.set(raw, { by, waiting, out: sharedValue(out) });
       return out;

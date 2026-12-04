@@ -2313,7 +2313,7 @@ fn handle_session_configure(
         match cs_set_opened_led_false(st, "", target_key) {
           Ok((chg, prev)) => if chg {
             lead_changed = true
-            let _ = cs_insert_lead_notice(core.agents, st, ws, tid, "Handed back to people.", now_ms)
+            cs_insert_lead_notice(core.agents, st, ws, tid, target_key, "station.session.handedToPerson", now_ms)
             match prev {
               Some((prev_ps, _)) if ps_should_clear_remote_mirror(prev_ps, peer) => match core.agents.on_clear_remote_mirror {
                 Some(cb) => cb(prev_ps, ws, target_key)
@@ -2330,8 +2330,7 @@ fn handle_session_configure(
           Ok((chg, prev)) => {
             lead_changed = chg
             if chg {
-              let who = match validated_lead_ptitle { Some(t) => t, None => validated_lead_parent }
-              let _ = cs_insert_lead_notice(core.agents, st, ws, tid, "Now led by " + who + ".", now_ms)
+              cs_insert_lead_notice(core.agents, st, ws, tid, target_key, "station.session.adoptedByAgent", now_ms)
               match prev {
                 Some((prev_ps, _)) if ps_should_clear_remote_mirror(prev_ps, peer) => match core.agents.on_clear_remote_mirror {
                   Some(cb) => cb(prev_ps, ws, target_key)

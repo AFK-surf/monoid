@@ -99,3 +99,40 @@ test "tr_branded brands the words before filling them" {
   }
   same(tr_branded("zh", "core-misc.lock.rootOnlyPage", "", args), tr("zh", "core-misc.lock.rootOnlyPage", args))
 }
+
+fn code_of(s : String) -> base_codec::Json {
+  match base_codec::json_parse(s) {
+    base_codec::JsonParseResult::Ok(j) => j
+    base_codec::JsonParseResult::Err(e) => panic(e)
+  }
+}
+
+test "a station's code is said in the reader's language: a number as JavaScript says it, a list joined as the language joins one" {
+  let c = code_of("{\"key\":\"station.move.why.cannotRead\",\"args\":{\"path\":{\"list\":[\"/a\",\"/b\"]},\"count\":2.0}}")
+  if !code_valid(c) {
+    panic("valid")
+  }
+  same(code_said(c, "en", ""), "this station cannot read 2 of its files (/a, /b): give it access, or move them out of the chat's folder, then move it again")
+  same(code_said(c, "zh", ""), "这台 station 读不到 2 个文件（/a、/b）：给它读取权限，或把它们移出对话的目录，然后再迁") // non-ui: the catalog's zh words, expected
+  // (a key not the station catalog's, a value it does not name, a value too long: no code)
+  for bad in [
+    "{\"key\":\"core-views.station.offline\",\"args\":{\"name\":\"x\"}}", "{\"key\":\"station.move.why.filesMissing\",\"args\":{\"n\":1,\"m\":2}}",
+    "{\"key\":\"station.move.why.filesMissing\",\"args\":{\"n\":null}}", "{\"key\":\"station.move.why.filesMissing\",\"args\":{\"n\":{\"list\":\"x\"}}}",
+  ] {
+    if code_valid(code_of(bad)) {
+      panic("not valid: " + bad)
+    }
+  }
+}
+
+test "a code naming a member twice is read as JSON.parse reads it, the last, by validity and words alike" {
+  // (`json_parse` keeps one member of a name, the last as `JSON.parse` does, so no reader sees one the other does not)
+  let c = code_of("{\"key\":\"station.nope\",\"key\":\"station.notice.stopped\"}")
+  if !code_valid(c) {
+    panic("the last key is the code's")
+  }
+  same(code_said(c, "en", ""), "Stopped the current task")
+  if code_valid(code_of("{\"key\":\"station.notice.stopped\",\"key\":\"station.nope\"}")) {
+    panic("the last key is the code's, a key not the catalog's")
+  }
+}

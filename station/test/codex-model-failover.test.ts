@@ -3,7 +3,8 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { Clock } from "effect";
 import { Accounts, MODEL_UNSUPPORTED_FOR_MS, MODEL_UNSUPPORTED_TRIED_MOST } from "../src/sessions/accounts.ts";
-import { failureNotice, retryable } from "../src/sessions/actor.ts";
+import { failureNotice, failureNoticeCoded, retryable } from "../src/sessions/actor.ts";
+import { codeProblems } from "./notice-code-check.ts";
 import type { HubConfig, Profile } from "../src/sessions/config.ts";
 import type { ProfileHealth } from "../src/sessions/pool.ts";
 import { classifyCodexError } from "./codex-reference.ts";
@@ -222,5 +223,10 @@ test("failureNotice formats model_unsupported with the provider message instead 
   const notice = failureNotice({ kind: "failed", reason: "model_unsupported" as any, message: msg });
   assert.ok(notice.includes(msg), notice);
   assert.ok(!/登录|sign in|expired|auth/i.test(notice), `must not report auth expired: ${notice}`);
+  // (its code: the model's words, the provider's first line quoted in it, never the sign-in's)
+  const coded = failureNoticeCoded({ kind: "failed", reason: "model_unsupported" as any, message: msg });
+  assert.equal(coded.text, notice);
+  assert.deepEqual(coded.code, { key: "station.notice.modelWhy", args: { why: msg }, failed: true });
+  assert.deepEqual(codeProblems(coded.code, coded.text), []);
   assert.equal(retryable({ outcome: "failed", declared: null, detail: `model_unsupported: ${msg}` }), true);
 });

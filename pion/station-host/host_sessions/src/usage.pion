@@ -42,14 +42,19 @@ fn usage_reading(info : RateLimitInfo, before : Option[ProfileReading], at : Int
 // What a turn's `rate_limit_event` told of its token login's allowance, kept as seen in a chat now: the profile it is
 // of and whether its copies on other stations go by it otherwise now (None: nothing kept).
 fn keep_usage(w : World, db : sql_db::Db, owner : TurnOwner, tokens : TokenQuotas, key : String, turn : String, generation : String, raw : String) -> Result[Option[(String,Bool)],sql_db::SqlError] {
+  keep_usage_at(db, owner, tokens, key, turn, generation, raw, clock_now_ms(w), fn(id : String) -> Option[String] {
+    let profile = match profile_config(w,owner.data,id,"claude") { Ok(p) if !p.machine => p; _ => return None }
+    match claude_token(w,profile) { Ok(Some(token)) => Some(token); _ => None }
+  })
+}
+
+fn keep_usage_at(db : sql_db::Db, owner : TurnOwner, tokens : TokenQuotas, key : String, turn : String, generation : String, raw : String, at : Int64, token_of : (String) -> Option[String]) -> Result[Option[(String,Bool)],sql_db::SqlError] {
   let info = match RateLimitInfo::from_json(raw) { Ok(info) => info; Err(e) => return Err(reject(e)) }
-  match owner.active.get(key) { Some(r) if r.turn==turn => (); _ => return Ok(None) }
+  let run_profile = match owner.active.get(key) { Some(r) if r.turn==turn => r.profile; _ => return Ok(None) }
   let row = match db.first("SELECT profile FROM sessions WHERE key=? AND archived_at IS NULL",[base_codec::json_str(key)])? { Some(r) => r; None => return Ok(None) }
-  let id = text_column(row,"profile")
-  let profile = match profile_config(w,owner.data,id,"claude") { Ok(p) if !p.machine => p; _ => return Ok(None) }
-  match claude_token(w,profile) { Ok(Some(token)) if crypto::sha256_hex(token.to_bytes()) == generation => (); _ => return Ok(None) }
+  let id = if run_profile != "" { run_profile } else { text_column(row,"profile") }
+  match token_of(id) { Some(token) if crypto::sha256_hex(token.to_bytes()) == generation => (); _ => return Ok(None) }
   let pid = base_codec::json_str(id)
-  let at = clock_now_ms(w)
   // (what the transaction kept: whether its copies go by it otherwise now)
   let moved : Array[Bool] = []
   db.tx(fn(t : sql_db::Db) -> Result[Unit,sql_db::SqlError] {

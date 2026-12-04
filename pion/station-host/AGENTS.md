@@ -59,7 +59,11 @@ follows each turn it names (or a running session's open one) on its runner to it
 runner is gone, and every other turn the store says was under way, as cut off, after it ended the runners of every
 runtime it follows no turn on), and only then lets the
 file go; a corrupt or oversized one is set aside as Node sets it aside. What is left of a wait a session's last turn
-ended in goes in its snapshot (`waitingMs`) for Node to ask again; this host itself asks no waiting agent again yet. A runner's output is acknowledged only once whole lines of it were taken in (`RunnerSocket::consumed`), so the
+ended in goes in its snapshot (`waitingMs`, `waitingSeconds`) both ways, and `waiting_timers.pion` arms monotonic
+waiting-turn timers (including `watch: true`, defaulting to 60 s; when due, re-arming while `has_session_active_watch`
+is true unless `wait_watch` is explicitly false, else firing once with `waitOver` or `GO_ON_AFTER_OVERLOADED`; keeping
+due timers across `rooms.held` until `Release(key)`, preserving them across `Evict`, persisting `stopWait` on stop/downgrade,
+and restoring both snapshot entries and any uncovered SQLite waits on startup with elapsed waits clamped to 0 ms). A runner's output is acknowledged only once whole lines of it were taken in (`RunnerSocket::consumed`), so the
 next process reads on from a line's start.
 
 A member's reads (mesh/served.ts `SERVED_ROUTES`: chats, sessions, threads, jobs) are the reader's own readops

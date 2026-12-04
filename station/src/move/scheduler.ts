@@ -11,6 +11,7 @@ import { dirname, join } from "node:path";
 import { log } from "../ops/log.ts";
 import { KeptLog } from "./kept.ts";
 import { stationLang, tr } from "../ops/i18n.ts";
+import { code, type NoticeArg, type NoticeCode, render } from "../ops/notice-code.ts";
 import { type Item, type ItemState, type Module, type Need, type PlanReads, type Progress, type Waits, named, sameItem, Said, sayOf } from "./module.ts";
 
 /// An item as a plan shows it: what it is, where it stands, and what would be stopped here if it moved alone.
@@ -55,10 +56,10 @@ export type SchedulerDeps = {
   now?: () => number;
   /// Why a turn with that station of `ws` cannot begin (move/station.ts `refusal`: switched off here or there); null:
   /// it can. Asked before anything is held.
-  refusal?: (ws: string, station: string) => Promise<string | null>;
+  refusal?: (ws: string, station: string) => Promise<NoticeCode | null>;
   /// Why moving all of a plan's chats to that station does not fit on its disk (move/station.ts `roomForAll`); null: it
   /// fits, or cannot be known. Asked of a whole move once its plan is read, before anything is held.
-  roomForAll?: (ws: string, station: string, plan: Plan) => Promise<string | null>;
+  roomForAll?: (ws: string, station: string, plan: Plan) => Promise<NoticeCode | null>;
   /// What keeps the station from updating itself while a turn goes on (updates/holds.ts `hold`): its let-go.
   hold?: () => () => void;
   /// What a turn under way as the station stopped says as its outcome, in the viewer's words.
@@ -522,7 +523,7 @@ export class Scheduler {
     const index = new Items(all);
     const find = (n: Need) => index.find(n);
     const chosen = select(all, sel);
-    if (chosen.length === 0) throw new Said(sel.item !== undefined ? say("noItem", { item: called({ module: sel.module ?? "", label: sel.item }) }) : say("nothing"));
+    if (chosen.length === 0) throw new Said(sel.item !== undefined ? sayCode("noItem", { item: calledCode({ module: sel.module ?? "", label: sel.item }) }) : sayCode("nothing"));
     // (with its needs: what it needs first, and what those need)
     const wanted = new Map<string, Planned>();
     const taking = new Set<string>();
@@ -792,7 +793,7 @@ export class Scheduler {
     const find = (n: Need) => index.find(n);
     // (what is there now: one whose move failed is here, no item of a move back)
     const chosen = select(all, sel).filter((x) => x.state === "there");
-    if (chosen.length === 0) throw new Said(sel.item !== undefined ? say("notThere", { item: called({ module: sel.module ?? "", label: sel.item }) }) : say("nothingThere"));
+    if (chosen.length === 0) throw new Said(sel.item !== undefined ? sayCode("notThere", { item: calledCode({ module: sel.module ?? "", label: sel.item }) }) : sayCode("nothingThere"));
     const backing = new Set(chosen.map(named));
     // (what follows what goes back: the items of `follow` there that need it, a chat's jobs, go back first, each arriving
     // stopped until it is here)
@@ -1068,9 +1069,13 @@ function cycleThrough(start: Item, part: Set<string>, by: Map<string, Item>): It
 /// Why an item is refused for need `x`, which cannot go (and is not usable there): `x`'s own words of why (`why`).
 const needCannot = (x: Item, why: string) => say("needCannot", { need: called(x), why });
 /// An item as people call it: what it is (its module's word) and its label, never its id (kept in the outcome's fields).
-export const called = (x: { module: string; label: string }) => tr(stationLang(), "station.move.called", { what: tr(stationLang(), `station.move.module.${x.module}`), label: x.module === "chats" ? x.label.replace(/^chat:/, "") : x.label });
+export const called = (x: { module: string; label: string }) => render(calledCode(x));
+/// `called` as a code (ops/notice-code.ts).
+export const calledCode = (x: { module: string; label: string }): NoticeCode => code("station.move.called", { what: code(`station.move.module.${x.module}`), label: x.module === "chats" ? x.label.replace(/^chat:/, "") : x.label });
 /// What the scheduler says, in the station's language (`station.move.sched.*`).
 const say = (key: string, args: Record<string, unknown> = {}) => tr(stationLang(), `station.move.sched.${key}`, args);
+/// `say` as a code.
+const sayCode = (key: string, args: Record<string, NoticeArg> = {}) => code(`station.move.sched.${key}`, args);
 
 function select(all: Planned[], sel: Selection): Planned[] {
   if (sel.all === true) return all.filter((x) => sel.module === undefined || x.module === sel.module);
