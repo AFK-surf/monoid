@@ -252,6 +252,18 @@ fn wire_pair_hooks(sess : RuntimeSession) -> Unit {
   sess.core.set_pair_host(sync::PairHost::new(
     fn(ws : String, k : (Result[String, sync::PairCredError]) -> Unit) -> Unit { pair_credential_k(sess, ws, k) },
     fn(id : String, wss : Array[String], k : (Result[sync::PairDuplex, String]) -> Unit) -> Unit { pair_dial_k(sess, id, wss, k) },
+    // (a cold start's key: the pairing endpoint made, its id this device's, `pair.ts`'s `mesh` up before `base`)
+    key=Some(fn(k : (Result[String, String]) -> Unit) -> Unit {
+      pair_mesh_k(sess, fn(r : Result[mesh::Mesh, String]) -> Unit {
+        match r {
+          Ok(m) => {
+            publish_mesh_device_id(sess, m.device_id())
+            k(Ok(m.device_id()))
+          }
+          Err(e) => k(Err(e))
+        }
+      })
+    }),
   ))
 }
 

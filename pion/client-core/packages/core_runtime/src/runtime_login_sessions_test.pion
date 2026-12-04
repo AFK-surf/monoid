@@ -73,17 +73,19 @@ test "runtime: 4H-27 loginSessions read as first shown; loginSession.revoke answ
   rls_must(emitted("\"id\":98,\"error\"") == 1, "a refusal said as it was first shown not said again by a refresh: " + emitted_text())
 }
 
-test "runtime: 4H-27 a sign-ins' read answered after the session's turn moved keeps nothing; a refusal said once, and the page shown again reads again and recovers" {
+test "runtime: 4H-27 a sign-ins' read answered after the account signed in again keeps nothing; a refusal said once, and the page shown again reads again and recovers" {
   let h = Harness::new()
   let (sess, _, _) = rgn_session(h)
   pion_rt_test_emitted_clear()
   send(h, sess, "{\"id\":95,\"subscribe\":{\"topic\":\"loginSessions\",\"account\":\"u-a\"}}")
   rgn_settle(h, sess)
-  // the session's turn moves while the read is out: its answer is kept nowhere
-  let _ = bump_runtime_session_gen(sess)
+  // the account signed in again while the read is out: its answer is kept nowhere
+  let sids : Map[String, String] = Map::new()
+  sids.set("u-a", "s-a2")
+  sync_mem_accounts_from_list(sess, [so_stored("u-a", "ref-a")], sids)
   let _ = rls_reply(h, rls_sessions_url(), 200, "{\"sessions\":[{\"id\":\"old\"}]}")
   rgn_settle(h, sess)
-  rls_must(rls_kept(sess) == "", "an answer of a session gone kept nowhere: " + rls_kept(sess))
+  rls_must(rls_kept(sess) == "", "an answer of a sign-in gone kept nowhere: " + rls_kept(sess))
   // shown in the new turn: read again; refused with nothing kept, the page told why, once
   pion_rt_test_emitted_clear()
   send(h, sess, "{\"id\":99,\"subscribe\":{\"topic\":\"loginSessions\",\"account\":\"u-a\"}}")
@@ -127,6 +129,8 @@ test "runtime: 4H-27 a sign-ins' answer that cannot be kept is said as storage, 
 /// `u-b` signed in here beside the mounted `u-a`, its own database apart (`account-u-b`).
 fn rls_with_b(h : Harness, sess : RuntimeSession) -> Unit {
   h.own_dbs.set("account-u-b", 2L)
+  // (its `/v1/me` kept from when it was mounted: no console's)
+  h.docs.set("2\u{1}me", "{\"user\":{\"sub\":\"u-b\"}}")
   let sids : Map[String, String] = Map::new()
   sids.set("u-a", "s-a")
   sids.set("u-b", "s-b")
@@ -282,4 +286,159 @@ test "runtime: 4H-27 every call to still.fail cloud as an account says a beta ap
   sync::set_cloud_channel_beta(false)
   rls_must(call_header(me, "x-stillfail-channel") == "beta", "/v1/me says it")
   rls_must(call_header(me, "authorization").length() > 0, "as the account")
+}
+
+/// The held `fetch` of `url` sent as `bearer`, taken out of the held calls.
+fn rls_take_as(h : Harness, url : String, bearer : String) -> Option[HeldCall] {
+  for c in h.held {
+    if !c.taken && c.op == "fetch" && call_url(c) == url && call_header(c, "authorization") == "Bearer " + bearer {
+      c.taken = true
+      return Some(c)
+    }
+  }
+  None
+}
+
+test "runtime: 4H-27 another account's loginSession.revoke answered within REREAD_WAIT_MS though its read again hangs, the read kept as it lands" {
+  let h = Harness::new()
+  let (sess, _, _) = rgn_session(h)
+  rls_with_b(h, sess)
+  pion_rt_test_emitted_clear()
+  send(h, sess, "{\"id\":97,\"subscribe\":{\"topic\":\"loginSessions\",\"account\":\"u-b\"}}")
+  rgn_settle(h, sess)
+  match rls_take_as(h, rls_sessions_url(), "acc-ref-b") {
+    Some(c) => h.reply(c, 200, "{\"sessions\":[{\"id\":\"b1\"},{\"id\":\"b2\"}]}")
+    None => panic("no read as u-b")
+  }
+  rgn_settle(h, sess)
+  send(h, sess, "{\"id\":96,\"call\":\"loginSession.revoke\",\"params\":{\"account\":\"u-b\",\"id\":\"b2\"}}")
+  rgn_settle(h, sess)
+  let _ = rls_reply(h, rls_sessions_url() + "/b2", 200, "{}")
+  rgn_settle(h, sess)
+  rls_must(emitted("\"id\":96,\"ok\"") == 0, "waits on the read again")
+  h.rt.advance(REREAD_WAIT_MS)
+  rgn_settle(h, sess)
+  rls_must(emitted("\"id\":96,\"ok\"") == 1, "answered once REREAD_WAIT_MS passed: " + emitted_text())
+  match rls_take_as(h, rls_sessions_url(), "acc-ref-b") {
+    Some(c) => h.reply(c, 200, "{\"sessions\":[{\"id\":\"b1\"}]}")
+    None => panic("the read again still out")
+  }
+  rgn_settle(h, sess)
+  rls_must(emitted("\"id\":96,\"ok\"") == 1, "answered once alone")
+  rls_must(rls_kept_b(h) == "[{\"id\":\"b1\"}]" && emitted("\"id\":97,\"value\":[{\"id\":\"b1\"}]") == 1, "the late read kept and shown: " + emitted_text())
+}
+
+test "runtime: 4H-27 another account's database a newer core wrote is read and never written: nothing made, changed or kept in it" {
+  let h = Harness::new()
+  let (sess, _, _) = rgn_session(h)
+  rls_with_b(h, sess)
+  // (u-b's database of a newer core: read-only, `open_account_db`'s forward-version guard)
+  h.canned.set("PRAGMA user_version", [base_codec::json_arr([base_codec::json_int(9999)])])
+  h.ran.clear()
+  pion_rt_test_emitted_clear()
+  send(h, sess, "{\"id\":97,\"subscribe\":{\"topic\":\"loginSessions\",\"account\":\"u-b\"}}")
+  rgn_settle(h, sess)
+  match rls_take_as(h, rls_sessions_url(), "acc-ref-b") {
+    Some(c) => h.reply(c, 200, "{\"sessions\":[{\"id\":\"b1\"}]}")
+    None => panic("no read as u-b")
+  }
+  rgn_settle(h, sess)
+  rls_must(rls_kept_b(h) == "", "nothing kept in it")
+  for st in h.ran {
+    let up = st
+    rls_must(!up.starts_with("CREATE") && !up.starts_with("DROP") && !up.starts_with("ALTER") && !up.starts_with("INSERT") && !up.starts_with("UPDATE") && !up.starts_with("DELETE") && !up.starts_with("PRAGMA USER_VERSION ="), "nothing written: " + st)
+  }
+  rls_must(emitted("\"id\":97,\"error\"") == 0, "no storage error said for a database left as it is: " + emitted_text())
+}
+
+test "runtime: 4H-27 another account its refresh refused (401) tells its loginSessions page it is signed out at once" {
+  let h = Harness::new()
+  let (sess, _, _) = rgn_session(h)
+  rls_with_b(h, sess)
+  h.docs.set("2\u{1}login_sessions", "[{\"id\":\"b1\"}]")
+  pion_rt_test_emitted_clear()
+  send(h, sess, "{\"id\":97,\"subscribe\":{\"topic\":\"loginSessions\",\"account\":\"u-b\"}}")
+  rgn_settle(h, sess)
+  rls_must(emitted("\"id\":97,\"value\":[{\"id\":\"b1\"}]") == 1, "shown: " + emitted_text())
+  match rls_take_as(h, rls_sessions_url(), "acc-ref-b") {
+    Some(c) => h.reply(c, 401, "{\"error\":\"unauthorized\"}")
+    None => panic("no read as u-b")
+  }
+  rgn_settle(h, sess)
+  match h.take_fetch(IT_ORIGIN + "/v1/auth/refresh") {
+    Some(c) => h.reply(c, 401, "{\"error\":\"invalid_session\"}")
+    None => panic("no refresh of u-b")
+  }
+  rgn_settle(h, sess)
+  rls_must(emitted("\"id\":97,\"error\":{\"code\":\"signed_out\"") == 1, "told it is signed out: " + emitted_text())
+}
+
+test "runtime: 4H-27 another account's read outlives a switch of the account mounted; the events socket opening reads the shown ones again" {
+  let h = Harness::new()
+  let (sess, _, _) = rgn_session(h)
+  rls_with_b(h, sess)
+  pion_rt_test_emitted_clear()
+  send(h, sess, "{\"id\":97,\"subscribe\":{\"topic\":\"loginSessions\",\"account\":\"u-b\"}}")
+  rgn_settle(h, sess)
+  // (the session's turn moves, as a switch of the account mounted moves it: u-b's sign-in stands)
+  let _ = bump_runtime_session_gen(sess)
+  match rls_take_as(h, rls_sessions_url(), "acc-ref-b") {
+    Some(c) => h.reply(c, 200, "{\"sessions\":[{\"id\":\"b1\"}]}")
+    None => panic("no read as u-b")
+  }
+  rgn_settle(h, sess)
+  rls_must(rls_kept_b(h) == "[{\"id\":\"b1\"}]", "kept through the switch: " + rls_kept_b(h))
+  // the events socket opened again: the mounted account's and the shown u-b's read again
+  runtime_cloud_opened(sess)
+  rgn_settle(h, sess)
+  match rls_take_as(h, rls_sessions_url(), "acc-ref-b") {
+    Some(c) => h.reply(c, 200, "{\"sessions\":[{\"id\":\"b1\"},{\"id\":\"b9\"}]}")
+    None => panic("u-b not read again as the socket opened")
+  }
+  rgn_settle(h, sess)
+  rls_must(rls_kept_b(h) == "[{\"id\":\"b1\"},{\"id\":\"b9\"}]", "u-b's newer list: " + rls_kept_b(h))
+  rls_must(rls_take_as(h, rls_sessions_url(), "acc-ref-a").is_some(), "and the mounted one's")
+}
+
+test "runtime: 4H-27 an account whose /v1/me is not kept yet is asked nothing until it says it is no console's" {
+  let h = Harness::new()
+  let (sess, _, _) = rgn_session(h)
+  h.docs.remove("me")
+  runtime_cloud_opened(sess)
+  rgn_settle(h, sess)
+  rls_must(h.fetches_of(rls_sessions_url()) == 0, "nothing asked before /v1/me")
+  // the console's account: still nothing
+  h.docs.set("me", "{\"user\":{\"sub\":\"u-a\"},\"console\":true}")
+  login_sessions_me_came(sess)
+  rgn_settle(h, sess)
+  rls_must(h.fetches_of(rls_sessions_url()) == 0, "never asked of the console")
+}
+
+test "runtime: 4H-27 a /v1/me held back read once it says no console, and cloud.sync answered only once the sign-ins were read" {
+  let h = Harness::new()
+  let (sess, _, _) = rgn_session(h)
+  h.docs.remove("me")
+  runtime_cloud_opened(sess)
+  rgn_settle(h, sess)
+  rls_must(h.fetches_of(rls_sessions_url()) == 0, "held back")
+  read_me(h, sess)
+  answer_me(h, [IT_WS1])
+  rgn_settle(h, sess)
+  rls_must(h.fetches_of(rls_sessions_url()) == 1, "read once /v1/me came")
+  let _ = rls_reply(h, rls_sessions_url(), 200, "{\"sessions\":[]}")
+  rgn_settle(h, sess)
+  pion_rt_test_emitted_clear()
+  send(h, sess, "{\"id\":80,\"call\":\"cloud.sync\",\"params\":{}}")
+  rgn_settle(h, sess)
+  answer_me(h, [IT_WS1])
+  rgn_settle(h, sess)
+  answer_workspace(h, IT_WS1, [IT_ST1])
+  rgn_settle(h, sess)
+  rls_must(h.fetches_of(IT_ORIGIN + "/v1/workspaces/" + IT_WS1) == 1, "cloud.sync's own read of its workspace out")
+  answer_workspace(h, IT_WS1, [IT_ST1])
+  rgn_settle(h, sess)
+  rls_must(emitted("\"id\":80,\"ok\"") == 0, "not answered while the sign-ins are out: " + emitted_text())
+  let _ = rls_reply(h, rls_sessions_url(), 200, "{\"sessions\":[{\"id\":\"s1\"}]}")
+  rgn_settle(h, sess)
+  rls_must(emitted("\"id\":80,\"ok\"") == 1, "answered once read: " + emitted_text())
 }

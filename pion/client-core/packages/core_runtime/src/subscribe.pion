@@ -61,6 +61,7 @@ fn handle_runtime_auth_boundary(sess : RuntimeSession, ev : sync::AuthBoundaryEv
     let sub = sess.runtime_subs[i]
     if sess.core.auth.matches_topic(sub.topic, ev) {
       sub.last_val = None
+      sub.last_err = None
       match evaluate_runtime_topic(sess, sub.id, sub.topic) {
         Some(sev) => {
           match sev {

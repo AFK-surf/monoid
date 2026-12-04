@@ -51,7 +51,9 @@ fn refreshed_token_k(sess : RuntimeSession, sub : String, k : (Result[String, pr
 
 /// The cloud origin, the session fence and the account's token for a cloud request as `sub` asked now: None where
 /// no cloud origin is known (`k` told so).
-fn runtime_cloud_auth(sess : RuntimeSession, sub : String) -> Option[(String, () -> Bool, sync::CloudOpAuth)] {
+/// `still`: what the request stands by in place of the session's turn (an account's own sign-in, which outlives a
+/// switch of the account mounted).
+fn runtime_cloud_auth(sess : RuntimeSession, sub : String, still : Option[() -> Bool] = None) -> Option[(String, () -> Bool, sync::CloudOpAuth)] {
   let lang = sess_lang(sess)
   let origin = match sess.cloud {
     Some(c) => if c.origin().length() > 0 { c.origin() } else { sess.origin }
@@ -61,8 +63,9 @@ fn runtime_cloud_auth(sess : RuntimeSession, sub : String) -> Option[(String, ()
     return None
   }
   let req_gen = sess.session_gen
-  let still_current = fn() -> Bool {
-    !sess.stopped && sess.session_gen == req_gen && !sess.core.membership.is_session_invalidated()
+  let still_current = match still {
+    Some(f) => f
+    None => fn() -> Bool { !sess.stopped && sess.session_gen == req_gen && !sess.core.membership.is_session_invalidated() }
   }
   let auth = sync::CloudOpAuth::{
     token_k: fn(tk : (Result[String, protocol::CoreError]) -> Unit) -> Unit {
@@ -98,9 +101,10 @@ fn runtime_cloud_op_k(
   k : (Result[base_codec::Json, protocol::CoreError]) -> Unit,
   after_write : Bool = true,
   may_send : () -> Bool = fn() -> Bool { true },
+  still : Option[() -> Bool] = None,
 ) -> Unit {
   let lang = sess_lang(sess)
-  let (origin, still_current, auth) = match runtime_cloud_auth(sess, sub) {
+  let (origin, still_current, auth) = match runtime_cloud_auth(sess, sub, still=still) {
     Some(x) => x
     None => {
       k(Err(sync::host_failure(lang, "missing cloud origin")))
@@ -127,10 +131,7 @@ fn runtime_cloud_op_k(
           // (another account signed in here: none of its workspaces is read here, but its sign-ins are, a write of
           // them answered once read again)
           if sync::cloud_op_rereads(sub, method, path, answer, fn(_ : String) -> String { "" }).sessions {
-            read_login_sessions_k(sess, sub, fn() -> Unit {
-              k(Ok(answer))
-              let _ = drain_and_emit(sess)
-            })
+            answer_within_reread(sess, answer, k, fn(done : () -> Unit) -> Unit { read_login_sessions_k(sess, sub, done) })
           } else {
             k(Ok(answer))
             let _ = drain_and_emit(sess)
@@ -193,6 +194,19 @@ fn answer_after_reread(
   fence : sync::CloudWriteFence,
   k : (Result[base_codec::Json, protocol::CoreError]) -> Unit,
 ) -> Unit {
+  answer_within_reread(sess, answer, k, fn(done : () -> Unit) -> Unit {
+    reread_after_write_k(sess, sub, method, path, answer, fence, done)
+  })
+}
+
+/// Answer `k` with `answer` once `reread` says it is done, or after `REREAD_WAIT_MS`, whichever is first
+/// (`execute.ts` `rereadAfterWrite`); the reading goes on after.
+fn answer_within_reread(
+  sess : RuntimeSession,
+  answer : base_codec::Json,
+  k : (Result[base_codec::Json, protocol::CoreError]) -> Unit,
+  reread : (() -> Unit) -> Unit,
+) -> Unit {
   let answered = [false]
   let deadline : Array[Option[effect::Fiber[Unit]]] = [None]
   let answer_once = fn() -> Unit {
@@ -217,7 +231,7 @@ fn answer_after_reread(
       dk(effect::Exit::Succeeded(()))
     })
   }))
-  reread_after_write_k(sess, sub, method, path, answer, fence, answer_once)
+  reread(answer_once)
 }
 
 /// The account a workspace is, as the mounted account's `/v1/me` lists it (`core.workspaces.owner`): the
@@ -319,6 +333,7 @@ fn runtime_reread_me_k(sess : RuntimeSession, done : () -> Unit) -> Unit {
             emit_refresh_for(sess, sync::RefreshCause::MeReread)
             let _ = reconcile_station_autodial(sess)
             read_linked_workspaces(sess)
+            login_sessions_me_came(sess)
           }
           Err(msg) => if msg == "reentrant_membership_commit" {
             schedule_deferred_me_reconcile(sess, cs)

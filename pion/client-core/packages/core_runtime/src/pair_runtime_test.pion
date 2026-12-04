@@ -324,3 +324,35 @@ test "runtime pairing: a cold start's credential, with no device id known yet, a
   let _ = h.rt.run_ready()
   pr_must(got == ["ok cred-1"], "answered: " + got.join(" | "))
 }
+
+test "runtime pairing: lock.pair on a cold start, no device id known yet: the pairing endpoint made first, then its credential asked for it and with its claim" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  read_me(h, sess)
+  answer_me(h, [IT_WS1])
+  answer_workspace(h, IT_WS1, [])
+  let other_seed = seed_of_hex(OTHER_SEED)
+  let g = lr_genesis(IT_WS1, other_seed, sync::ed25519_key_id(other_seed))
+  let root = match lock::entry_hash(g, sync::native_lock_crypto()) {
+    Ok(r) => r
+    Err(_) => panic("hash")
+  }
+  match sess.core.apply_lock_chain([g], root, workspace=IT_WS1) {
+    Ok(_) => ()
+    Err(e) => panic("chain: " + e)
+  }
+  sess.core.membership.set_role(IT_WS1, "owner")
+  // (its signer read, its base key not: a first start's mesh makes that key only as it binds)
+  let _ = sess.core.set_device_identity("", Some(sync::ed25519_key_id(seed_of_hex("4142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f60"))))
+  pr_must(sess.core.device_id.length() == 0, "no device id known yet")
+  send(h, sess, "{\"id\":93,\"call\":\"lock.pair\",\"params\":{\"workspace\":\"" + IT_WS1 + "\"}}")
+  let _ = h.rt.run_ready()
+  pr_must(emitted("\"id\":93,\"error\"") == 0, "not refused for want of a key: " + emitted_text())
+  pr_answer_store_and_binds(h)
+  pr_must(sess.pair_mesh.mesh.is_some(), "the pairing endpoint made")
+  pr_must(emitted("\"id\":93") >= 1, "answered once the endpoint is up: " + emitted_text())
+  match h.take_fetch(IT_ORIGIN + "/v1/workspaces/" + IT_WS1 + "/credential") {
+    Some(c) => pr_said_holds(sess, c, IT_WS1)
+    None => panic("no credential asked: " + emitted_text())
+  }
+}

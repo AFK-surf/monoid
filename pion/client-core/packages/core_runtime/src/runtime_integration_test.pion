@@ -570,6 +570,11 @@ test "runtime: a workspace confirmed of the cloud while its stations' confirmati
   runtime_integration_must(h.fetches_of(IT_ORIGIN + "/v1/workspaces/" + IT_WS2) == 1, "the other read once beside it")
   answer_workspace(h, IT_WS1, [IT_ST1])
   answer_workspace(h, IT_WS2, [IT_ST2, IT_ST3])
+  // (answered once the account's sign-ins were read with it, `refreshAccount`)
+  match h.take_fetch(IT_ORIGIN + "/v1/auth/sessions") {
+    Some(c) => h.reply(c, 200, "{\"sessions\":[]}")
+    None => panic("cloud.sync reads the account's sign-ins")
+  }
   runtime_integration_must(emitted("\"id\":9,\"ok\"") == 1, "cloud.sync answered")
   runtime_integration_must(h.fetches_of(IT_ORIGIN + "/v1/workspaces/" + IT_WS2) == 0, "and not again")
   runtime_integration_must(h.workspaces.get(IT_WS2).is_some(), "its view committed")
