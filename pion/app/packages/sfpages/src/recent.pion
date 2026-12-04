@@ -290,12 +290,12 @@ fn recent_prewarm_node(v : view::View, src : sfbase::Source) -> Unit {
     let (focused, answers) = st
     let returned = focused && !prev_focused.v
     prev_focused.v = focused
-    if recent.sheet_reads > 0 || recent.reading is Some(_) {
+    if recent.sheet_reads > 0 {
       return
     }
     match answers.2 {
       hostapi::GalleryAccess::Whole | .Chosen => {
-        if !recent.read_once.untracked() || returned || answers != recent.answers {
+        if returned || answers != recent.answers || (!recent.read_once.untracked() && recent.reading is None) {
           recent_read()
         }
       }
