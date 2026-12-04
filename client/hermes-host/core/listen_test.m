@@ -5,6 +5,7 @@
 // Exit 0 when: the listener came up on a port of the system's choosing and a second one on that port was refused, as
 // was one off loopback; a POST with a query and a body came to the script whole; the script's answer (its status,
 // its headers, its body) came back here; and a listen.next waiting as the listener closed, and one after, said {end}.
+// The sync trace records operation names without the signature test seed.
 #import <Foundation/Foundation.h>
 #include <arpa/inet.h>
 #include <netinet/in.h>
@@ -81,6 +82,10 @@ int main(int argc, char **argv) {
       fprintf(stderr, "usage: listen_test <data dir>\n");
       return 2;
     }
+    FILE *trace = tmpfile();
+    int saved_stderr = dup(STDERR_FILENO);
+    if (!trace || saved_stderr < 0 || dup2(fileno(trace), STDERR_FILENO) < 0) return 2;
+    setenv("MB_CORE_TRACE", "1", 1);
     done = dispatch_semaphore_create(0);
     mb_core_start(argv[1], "https://example.invalid", 0, on_message, NULL);
     if (dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, 20 * NSEC_PER_SEC))) check(NO, @"the script finished in 20 s");
@@ -90,6 +95,19 @@ int main(int argc, char **argv) {
     check([answer containsString:@"\r\nContent-Length: 43\r\n"] && ![answer containsString:@"Content-Length: 1\r\n"], @"its length is the body's own");
     check([answer hasSuffix:@"\r\n\r\nanswered /oauth/callback?code=c%20d&state=s"], @"its body came back");
     mb_core_stop();
+
+    fflush(stderr);
+    if (dup2(saved_stderr, STDERR_FILENO) < 0) return 2;
+    close(saved_stderr);
+    rewind(trace);
+    NSFileHandle *trace_file = [[NSFileHandle alloc] initWithFileDescriptor:fileno(trace) closeOnDealloc:NO];
+    NSString *logged = [[NSString alloc] initWithData:[trace_file readDataToEndOfFile] encoding:NSUTF8StringEncoding];
+    fclose(trace);
+    for (NSString *op in @[@"crypto.mldsa87Keygen", @"crypto.mldsa87Sign", @"ed25519.sign"]) {
+      check([logged containsString:[NSString stringWithFormat:@"[core trace] sync %@\n", op]],
+            [NSString stringWithFormat:@"the sync trace records only %@", op]);
+    }
+    check(![logged containsString:@"0123456789abcdef0123456789abcdef"], @"the sync trace omits the test seed");
     printf("result %s\n", failures ? "FAILED" : "OK");
     return failures ? 1 : 0;
   }
