@@ -1118,6 +1118,7 @@ fn board_group_grid_node(parent : @view.View, own : BoardOwn) -> Unit {
       (own.to_start)()
       @sfbase.set_board_group(own.src, @signals.untracked(own.ws), key)
     },
+    round=fn(chip) { @sf.concentric_radius_node(chip, fn() { @sf.row_corner }) },
   )
 }
 

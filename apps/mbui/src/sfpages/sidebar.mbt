@@ -336,16 +336,15 @@ fn cvp_rule_node(parent : @view.View) -> Unit {
 }
 
 ///|
-/// 2×2 scope radio group (`all`, `mine`, `watching`, `hidden`) styled as Fill count chips with single Tab stop and arrow keys.
-///|
 /// Shared 2×2 (or multi-row) radio chip grid for compact popovers (used by `chats_view_panel`'s scope picker and
-/// `board_display`'s 4-option grouping picker). Uses concentric corners matching its host panel/sheet.
+/// `board_display`'s 4-option grouping picker). `round` applies each chip's corner radius.
 fn radio_chip_grid_node(
   parent : @view.View,
   said : () -> String,
   pairs : Array[Array[(String, () -> String)]],
   now : () -> String,
   on_pick : (String) -> Unit,
+  round~ : (@view.View) -> Unit,
 ) -> Unit {
   @sf.radio_chip_group(
     parent,
@@ -379,7 +378,7 @@ fn radio_chip_grid_node(
               }))
               .focus_ring_theme()
               |> ignore
-              @sf.concentric_radius_node(chip, fn() { if @sf.in_small_panel_node(chip) { @sf.row_corner } else { @sf.quiet_row_corner } })
+              round(chip)
               @sf.hover_ground_node(chip, on=fn() { !item.chosen() }, lit=Some(fn() { item.hovered() || item.pressed() || item.focus_shown() }))
               @sf.words_node(chip, label, fn() {
                 if item.chosen() { radio_chip_grid_words_on } else { radio_chip_grid_words }
@@ -403,6 +402,7 @@ fn radio_chip_grid_node(
 }
 
 ///|
+/// 2×2 scope radio group (`all`, `mine`, `watching`, `hidden`) styled as Fill count chips with single Tab stop and arrow keys.
 fn cvp_scope_grid_node(
   parent : @view.View,
   scope_now : () -> String,
@@ -417,6 +417,7 @@ fn cvp_scope_grid_node(
     ],
     scope_now,
     on_pick,
+    round=fn(chip) { chip.radius(By(fn() { @ui.tree_theme().corner(Lg) })) |> ignore },
   )
 }
 
