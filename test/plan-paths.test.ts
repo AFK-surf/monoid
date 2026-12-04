@@ -26,6 +26,13 @@ test("the usage fixture the core writes runs the core's tests", () => {
   assert.equal(plan("pion/app/packages/sfrealsize/src/v_workspace.pion").core_tests, "true");
 });
 
+test("the app's and the core's sources cold start them together on a branch", () => {
+  assert.equal(plan("pion/app/packages/sfbase/src/sign_in.pion").cold_start, "true");
+  assert.equal(plan("client/core-ts/src/core.ts").cold_start, "true");
+  assert.equal(plan("pion/app/scripts/cold-start-web.mjs").cold_start, "true");
+  assert.equal(plan("docs/development.md").cold_start, "false");
+});
+
 test("the core's end to end runs run on a branch", () => {
   assert.equal(plan("client/core-ts/e2e/locks.ts").side_core, "true");
   assert.equal(plan("scripts/e2e-local.sh").side_core, "true");

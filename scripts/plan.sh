@@ -120,6 +120,9 @@ decide() {
   # (and for a change to CI's own files, which make check-base run every check whole: pipeline.yml's range=all)
   if has_but "$g3_paths" "$g3_paths_but" || has_but '^\.github/' '^\.github/workflows/(mbui-|preview\.yml$)'; then g3=true; fi
   # Branch PR non-blocking signal: run side rigs + locks-moved suites when core-ts auth/host/protocol/lock/vault paths, station lock paths, or e2e harnesses change.
+  # (a branch: the real core cold started under the pure-Pion web app, to its sign-in page: pipeline.yml's check-cold-start)
+  cold_start=false
+  if [ "${GITHUB_REF:-}" != refs/heads/main ] && has '^(client/(core-ts|i18n)/|shared/|rules/js/|pion/app/(packages/|web/|pion\.(toml|lock)$|TOOLCHAIN$|scripts/(build-stillfail\.sh|cold-start-web\.mjs)$)|pion/ui/(packages/|pion\.(toml|lock)$)|pion/client-core/|scripts/plan\.sh$|\.github/workflows/pipeline\.yml$|\.github/actions/(setup|node)/)'; then cold_start=true; fi
   side_core=false
   if [ "${GITHUB_REF:-}" != refs/heads/main ] && has '^(client/core-ts/src/(hosts/|core\.ts$|core/|auth-gen\.ts$|client-auth\.ts$|store\.ts$|protocol\.ts$|topic-policy\.ts$|station/(calls|link)\.ts$|sync/cloud\.ts$|views/(lock|vault)\.ts$|personal-lock\.ts$|adb\.ts$|lock-.*\.ts$)|station/src/(mesh/(lock-.*|person-chains|device-keys)\.ts$|cloud/(log-keep|presence|person-sync|vault-lock)\.ts$)|pion/station-main/packages/station_cloud/src/(presence|person_sync|vault_lock)\.pion$|client/core-ts/e2e/|scripts/side\.sh$|scripts/e2e-local\.sh$)'; then side_core=true; fi
   # macOS arm64 station-host gate (check, unit tests, host_main Mach-O build, and 14/14 host_upkeep contract).
@@ -147,6 +150,7 @@ print() {
     echo "check_rust=$check_rust"
     echo "win_installer_test=$win_installer_test"
     echo "side_core=$side_core"
+    echo "cold_start=$cold_start"
     echo "station_host_macos=$station_host_macos"
     echo "g3=$g3"
   }
