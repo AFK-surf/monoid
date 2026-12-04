@@ -553,7 +553,8 @@ export class CoreClient {
     if (this.#authConn <= 0 || !this.#needsAuthQueue(name)) return undefined;
     const p = typeof params === "object" && params !== null ? (params as Record<string, unknown>) : null;
     let ws: string | undefined;
-    if (p) {
+    // (an operator's `admin.*` call names the workspace it changes, not a scope of theirs: client-auth.ts)
+    if (p && !name.startsWith("admin.")) {
       if (typeof p.workspace === "string" && p.workspace !== "") ws = p.workspace;
       else if (typeof p.scope === "string" && p.scope !== "") ws = p.scope;
       else if (typeof p.station === "string" && p.station.includes("/")) ws = p.station.slice(0, p.station.indexOf("/"));
