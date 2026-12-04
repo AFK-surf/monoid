@@ -217,7 +217,18 @@ fn join_rel(a : String, b : String) -> String {
 }
 
 fn canonical_of(root : TrustedRoot, rel : String) -> String {
-  if rel == "" { root.real_path } else { drive_join(root.real_path, rel) }
+  if rel == "" { return root.real_path }
+  let path = drive_join(root.real_path, rel)
+  if hc_is_windows() == 0 { return path }
+  // Windows can give the same file or directory both a long and a short name.
+  // Use the resolved name for the protected-path and transfer overlap checks.
+  match realpath_of(path) {
+    Ok(real) => real
+    Err(_) => match realpath_of(drive_parent_dir(path)) {
+      Ok(parent) => drive_join(parent, drive_base_name(path))
+      Err(_) => path
+    }
+  }
 }
 
 fn stat_rel(root_fd : Int, rel : String) -> Result[(Int, Int64), String] {
