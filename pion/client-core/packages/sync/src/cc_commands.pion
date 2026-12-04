@@ -252,9 +252,11 @@ pub fn ClientCore::set_viewer(
 /// `workspace.json` (`list_workspace_stations`) and merging live `station(addr, "overview")`
 /// fields without leaking `self.station` across workspace boundaries.
 /// Enforces the single unified `MembershipAuthority` O(1) read gate.
-/// `is_online`, where the host knows its links to the stations, says which are online: a station's `online`, its
-/// offline words (`core-views.station.offline`) and `reconnecting_text` (none) are then the link's, never what an
-/// overview document kept of them. `lang`, where given, is the language those words are said in (the asking
+/// A station whose stream said its link (`note_station_link`) is as `views.ts` `rowWords` makes it of that: taken for
+/// up while not `down`, down in words as it says why, coming back or tried again. Else `is_online`, where the host
+/// knows its links to the stations, says which are online: a station's `online`, its offline words
+/// (`core-views.station.offline`) and `reconnecting_text` (none) are then the link's, never what an overview document
+/// kept of them. `lang`, where given, is the language those words are said in (the asking
 /// `TopicHost`'s), else the core's.
 pub fn ClientCore::station_briefs_for_scope(
   self : ClientCore,
@@ -268,13 +270,30 @@ pub fn ClientCore::station_briefs_for_scope(
     None => self.lang
   }
   // A brief's link state: as the host's link says where it knows it, else as kept.
+  // (where the station's stream said its link, as `views.ts` `rowWords` makes it of it: taken for up while not
+  // `down`, down in words as it says why, coming back or tried again)
   let link_state = fn(addr : String, name : String, kept_online : Bool, kept_offline : Option[String], kept_reconnecting : Option[String]) -> (Bool, Option[String], Option[String]) {
-    match is_online {
-      Some(f) => {
-        let on = f(addr)
-        (on, if on { None } else { Some(i18n::tr(said_in, "core-views.station.offline", [("name", name)])) }, None)
+    match self.station_link_json(addr) {
+      Some(link) => {
+        let on = !self.station_down(addr)
+        let w = views::row_words(on, name, link, said_in)
+        (on, w.offline, w.reconnecting)
       }
-      None => (kept_online, kept_offline, kept_reconnecting)
+      None =>
+      match is_online {
+        Some(f) => {
+          let on = f(addr)
+          (on, if on { None } else { Some(i18n::tr(said_in, "core-views.station.offline", [("name", name)])) }, None)
+        }
+        None => (kept_online, kept_offline, kept_reconnecting)
+      }
+    }
+  }
+  // (gone for its update, as its link says: `rowWords`' `updating`)
+  let link_updating = fn(addr : String) -> Bool {
+    self.station_down(addr) && match self.station_link_told(addr) {
+      Some(seen) => seen.cause == Some("updating")
+      None => false
     }
   }
   if self.membership.is_unauthenticated() || self.membership.is_session_invalidated() {
@@ -371,7 +390,7 @@ pub fn ClientCore::station_briefs_for_scope(
           emoji: emoji,
           icon: icon,
           online: is_online,
-          updating: j_bool(doc, "updating"),
+          updating: j_bool(doc, "updating") || link_updating(addr),
           offline_text: offline_text,
           reconnecting_text: reconnecting_text,
           running: if addr == self.station { self.running_session_count() } else { 0 },
@@ -387,7 +406,7 @@ pub fn ClientCore::station_briefs_for_scope(
           emoji: cs.emoji,
           icon: cs.icon,
           online: is_online,
-          updating: false,
+          updating: link_updating(addr),
           offline_text: offline_text,
           reconnecting_text: reconnecting_text,
           running: if addr == self.station { self.running_session_count() } else { 0 },
@@ -435,7 +454,7 @@ pub fn ClientCore::station_briefs_for_scope(
       emoji: j_opt_str(doc, "emoji"),
       icon: j_opt_str(doc, "icon"),
       online: is_online,
-      updating: j_bool(doc, "updating"),
+      updating: j_bool(doc, "updating") || link_updating(addr),
       offline_text: offline_text,
       reconnecting_text: reconnecting_text,
       running: if addr == self.station { self.running_session_count() } else { 0 },
@@ -454,7 +473,7 @@ pub fn ClientCore::station_briefs_for_scope(
         emoji: None,
         icon: None,
         online: is_online,
-        updating: false,
+        updating: link_updating(self.station),
         offline_text: offline_text,
         reconnecting_text: reconnecting_text,
         running: self.running_session_count(),
