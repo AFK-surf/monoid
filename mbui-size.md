@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [fecbe459d](https://github.com/AFK-surf/monoid/commit/fecbe459d58381982b43b74b039c0afe82e5f899) feat(stable): ship the pure-Pion UI on stable, har | 0 | 0 | 0 | 31.86 |  | 30.67 | 58.48 | 125.42 | 128.48 |
 | [079e8a7de](https://github.com/AFK-surf/monoid/commit/079e8a7de90d7df2652a1b85101d30c216944d16) feat(pion-core): carry a preview page's WebSocket  | 0 | 0 | 0 | 32.11 |  | 30.92 | 59.4 | 125.42 | 128.48 |
 | [9ef0457b8](https://github.com/AFK-surf/monoid/commit/9ef0457b80450bb7f3ca16422a80523d1e49024d) feat(relay): official relays admit only endpoints  | 0 | 0 | 0 | 32.11 |  | 30.92 | 59.4 | 110.13 | 155.41 |
 | [15051b8ee](https://github.com/AFK-surf/monoid/commit/15051b8ee7240f4589d0692dd0edc599456b0bf2) fix(ui): smooth menu secondary-confirm height resi | 0 | 0 | 0 | 32.1 |  | 30.92 | 59.38 | 124.29 | 132.88 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [1e6b71320](https://github.com/AFK-surf/monoid/commit/1e6b713208641c2bf74250531c2f8178724f9114) feat(pion/client-core): cut station requests short | 0 | 0 | 0 | 32.09 |  | 30.91 | 59.35 | 125.08 | 121.07 |
 | [b500eece7](https://github.com/AFK-surf/monoid/commit/b500eece70e4d61783c8004987030dae546ca39a) ci(pipeline,preview): slim Windows and Web beta jo | 0 | 0 | 0 | 32.09 |  | 30.91 | 59.35 | 125.11 | 121.07 |
 | [d66d4e67d](https://github.com/AFK-surf/monoid/commit/d66d4e67dcf24db7728bbd98f4d3ab7ca917e042) feat(station-host): build the host without system  | 0 | 0 | 0 | 32.09 |  | 30.91 | 59.35 | 125.11 | 121.07 |
-| [f9d8617a5](https://github.com/AFK-surf/monoid/commit/f9d8617a553fb847915efcc68058bbadb729796d) ci(workflows): stop deployed/beta tag fanout, add  | 0 | 0 | 0 | 32.09 |  | 30.91 | 59.35 | 125.11 | 121.07 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [fecbe459d](https://github.com/AFK-surf/monoid/commit/fecbe459d58381982b43b74b039c0afe82e5f899) feat(stable): ship the pure-Pion UI on stable, har | 0.63 | 0.82 | 3.18 | 4.18 | 7.79 | 2.36 | 6.58 | 58.05 |
 | [079e8a7de](https://github.com/AFK-surf/monoid/commit/079e8a7de90d7df2652a1b85101d30c216944d16) feat(pion-core): carry a preview page's WebSocket  | 0.63 | 0.82 | 3.18 | 4.18 | 7.79 | 2.36 | 6.58 | 58.05 |
 | [9ef0457b8](https://github.com/AFK-surf/monoid/commit/9ef0457b80450bb7f3ca16422a80523d1e49024d) feat(relay): official relays admit only endpoints  | 0.63 | 0.82 | 3.18 | 4.18 | 7.79 | 2.36 | 6.58 | 58.05 |
 | [15051b8ee](https://github.com/AFK-surf/monoid/commit/15051b8ee7240f4589d0692dd0edc599456b0bf2) fix(ui): smooth menu secondary-confirm height resi | 0.63 | 0.82 | 3.18 | 4.18 | 7.79 | 2.36 | 6.58 | 58.05 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [1e6b71320](https://github.com/AFK-surf/monoid/commit/1e6b713208641c2bf74250531c2f8178724f9114) feat(pion/client-core): cut station requests short | 0.63 | 0.82 | 3.18 | 4.18 | 7.79 | 2.36 | 6.58 | 57.85 |
 | [b500eece7](https://github.com/AFK-surf/monoid/commit/b500eece70e4d61783c8004987030dae546ca39a) ci(pipeline,preview): slim Windows and Web beta jo | 0.63 | 0.82 | 3.18 | 4.18 | 7.79 | 2.36 | 6.58 | 58.16 |
 | [d66d4e67d](https://github.com/AFK-surf/monoid/commit/d66d4e67dcf24db7728bbd98f4d3ab7ca917e042) feat(station-host): build the host without system  | 0.63 | 0.82 | 3.18 | 4.18 | 7.79 | 2.36 | 6.58 | 58.3 |
-| [f9d8617a5](https://github.com/AFK-surf/monoid/commit/f9d8617a553fb847915efcc68058bbadb729796d) ci(workflows): stop deployed/beta tag fanout, add  | 0.63 | 0.82 | 3.18 | 4.18 | 7.79 | 2.36 | 6.58 | 57.75 |
