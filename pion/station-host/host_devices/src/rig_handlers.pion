@@ -275,12 +275,17 @@ fn handle_ask_station_use(
 fn handle_decide_station_use(
   store : DevicesStore,
   rigs : Map[String, RigState],
+  rig_reqs : RigReqHostState,
   now_ms : Int64,
   now_secs : Int64,
   dec : rig_use_proto::StationUseDecision,
   owner : String,
   reply : Channel[Result[String, String]],
 ) -> Unit {
+  if rig_reqs.reqs.get(dec.request_id).is_some() {
+    handle_decide_via_rig_reqs(store, rig_reqs, dec, owner, reply)
+    return
+  }
   let existing = match store.get_rig_request(dec.request_id) {
     Ok(Some(r)) => r
     Ok(None) => { let _ = reply.send(Err("no such station_use request")); return }
@@ -328,21 +333,7 @@ fn handle_decide_station_use(
         }
       }
     }
-    None => {
-      if dec.approve {
-        match dec.chain_json {
-          Some(cj) => match base_codec::json_parse(cj) {
-            base_codec::JsonParseResult::Ok(cv) => chain_val = Some(cv)
-            base_codec::JsonParseResult::Err(e) => { let _ = reply.send(Err("invalid chain_json: " + e)); return }
-          }
-          None => ()
-        }
-        if store.rig_host_bridge.is_none() {
-          let _ = reply.send(Err("unknown rig: " + existing.rig))
-          return
-        }
-      }
-    }
+    None => { if dec.approve { let _ = reply.send(Err("unknown rig: " + existing.rig)); return } }
   }
   if dec.approve {
     // P0: MUST verify owner's cryptographic signature against the authoritative chain keys before authorizing!
@@ -380,10 +371,7 @@ fn handle_decide_station_use(
         }
       }
       None => {
-        match forward_remote_rig_grant(store.rig_host_bridge, existing.ws, existing.rig, sg_json, chain_val) {
-          Ok(_) => ()
-          Err(e) => { let _ = reply.send(Err(e)); return }
-        }
+        if dec.approve { let _ = reply.send(Err("unknown rig: " + existing.rig)); return }
       }
     }
   }

@@ -417,32 +417,37 @@ fn Remoting::bring_back(self : Remoting, entry : base_codec::Json, reply : (Resu
       self.bring_back_dir_changes(ws, ws_str, station, session, key, work, dir, prefix, out_fields, reply)
     }
     if validated.length() == 0 { finish_back(); return }
+    let real_work = match station_sys::realpath(work) {
+      Some(rr) => rr
+      None => {
+        for item in validated { missing.push(base_codec::json_str(item.0 + ": workspace missing")) }
+        finish_back()
+        return
+      }
+    }
     let left : Array[Int] = [validated.length()]
     for item in validated {
       let (rel, target) = item
-      let get_req = base_codec::json_obj([
+      let dst_rel = if target.starts_with(real_work + "/") {
+        target.slice(real_work.length() + 1, target.length())
+      } else if target.starts_with(work + "/") {
+        target.slice(work.length() + 1, target.length())
+      } else {
+        missing.push(base_codec::json_str(rel + ": escapes workspace"))
+        left[0] -= 1
+        if left[0] == 0 { finish_back() }
+        continue
+      }
+      let base_fields : Array[(String, base_codec::Json)] = [
         ("method", base_codec::json_str("file.get")),
         ("workspace", base_codec::json_str(ws_str)),
         ("session", base_codec::json_str(session)),
         ("key", base_codec::json_str(key)),
         ("path", base_codec::json_str(fprefix + rel)),
-        ("whole", base_codec::json_bool(true)),
-      ])
-      self.ask(ws, station, get_req, None, fn(gr : Result[host_mesh::PeerAnswer, String]) -> Unit {
+      ]
+      self.download_file_under_root(ws, station, base_fields, real_work, dst_rel, "", 0L, -1L, fn(gr : Result[Int64, String]) -> Unit {
         match gr {
-          Ok(ans) => match ans.bytes() {
-            Some(b) => {
-              match bring_back_target_path(work, key, rel) {
-                Ok(checked) => {
-                  let _ = station_sys::mkdir_p(nodepath::dirname("/", checked))
-                  if station_sys::write_file_atomic(checked, b) { got.push(base_codec::json_str(rel)) }
-                  else { missing.push(base_codec::json_str(rel + ": write failed")) }
-                }
-                Err(e) => missing.push(base_codec::json_str(rel + ": " + e))
-              }
-            }
-            None => missing.push(base_codec::json_str(rel + ": empty answer"))
-          }
+          Ok(_) => got.push(base_codec::json_str(rel))
           Err(e) => missing.push(base_codec::json_str(rel + ": " + e))
         }
         left[0] -= 1

@@ -304,6 +304,9 @@ fn call_devices_or_connects_tool(
       }
       "station_use" => {
         let target = field(args, "station").trim()
+        let is_done = match base_codec::json_get(args, "done") { Some(Bool(true)) => true; _ => false }
+        let dev_s = field(args, "device").trim()
+        let dev_opt : Option[String] = if dev_s == "" { None } else { Some(dev_s) }
         let raw_args = base_codec::json_stringify(args)
         match plane {
           Some(p) => {
@@ -319,17 +322,36 @@ fn call_devices_or_connects_tool(
                   Ok(Some(r)) => match r.result { Ok(a) => a.json(); Err(_) => base_codec::json_null() }
                   _ => base_codec::json_null()
                 }
-                match resolve_station_use_from_roster(roster_j, target) {
-                  Err(e) => text_result(e, true)
-                  Ok(Some((rig_id, rig_name, rig_owner, rig_email))) => {
-                    match (move svc_async).ask_station_use_resolved_mcp_json(session, ws, raw_args, rig_id, rig_name, rig_owner, rig_email) {
+                if is_done {
+                  let rig_opt : Result[Option[String], String] = if target == "" {
+                    Ok(None)
+                  } else {
+                    match resolve_station_use_from_roster(roster_j, target) {
+                      Ok(Some((rid_m, _, _, _))) => Ok(Some(rid_m))
+                      Ok(None) => Ok(Some(target))
+                      Err(e) => Err(e)
+                    }
+                  }
+                  match rig_opt {
+                    Err(e) => text_result(e, true)
+                    Ok(ro) => match (move svc_async).release_station_use_mcp_json(session, ro, dev_opt) {
                       Ok(v) => text_result(v, false)
                       Err(e) => text_result(e, true)
                     }
                   }
-                  Ok(None) => match (move svc_async).ask_station_use_mcp_json(session, ws, raw_args) {
-                    Ok(v) => text_result(v, false)
+                } else {
+                  match resolve_station_use_from_roster(roster_j, target) {
                     Err(e) => text_result(e, true)
+                    Ok(Some((rig_id, rig_name, rig_owner, rig_email))) => {
+                      match (move svc_async).ask_station_use_resolved_mcp_json(session, ws, raw_args, rig_id, rig_name, rig_owner, rig_email) {
+                        Ok(v) => text_result(v, false)
+                        Err(e) => text_result(e, true)
+                      }
+                    }
+                    Ok(None) => match (move svc_async).ask_station_use_mcp_json(session, ws, raw_args) {
+                      Ok(v) => text_result(v, false)
+                      Err(e) => text_result(e, true)
+                    }
                   }
                 }
               }
@@ -342,9 +364,19 @@ fn call_devices_or_connects_tool(
             })
             return Some(None)
           }
-          None => match svc.ask_station_use_mcp_json(session, ws, raw_args) {
-            Ok(v) => text_result(v, false)
-            Err(e) => text_result(e, true)
+          None => {
+            if is_done {
+              let ro : Option[String] = if target == "" { None } else { Some(target) }
+              match svc.release_station_use_mcp_json(session, ro, dev_opt) {
+                Ok(v) => text_result(v, false)
+                Err(e) => text_result(e, true)
+              }
+            } else {
+              match svc.ask_station_use_mcp_json(session, ws, raw_args) {
+                Ok(v) => text_result(v, false)
+                Err(e) => text_result(e, true)
+              }
+            }
           }
         }
       }

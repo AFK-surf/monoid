@@ -20,6 +20,7 @@ fn handle_command(
   rigs : Map[String, RigState],
   rig_tunnels : Map[Int64, ActiveRigTunnel],
   rig_mod : station_rig::Rig,
+  rig_reqs : RigReqHostState,
   event_subs : Array[DeviceEventsQueue],
   seq : Int64,
   cmd : DeviceCommand,
@@ -272,16 +273,22 @@ fn handle_command(
       handle_ask_station_use(store, seq, now_secs, req, owner, "fixed", reply)
     }
     DeviceCommand::AskStationUseForMcp(session, workspace, station, device, reason, timeout_kind, timeout_secs, resolved, reply) => {
-      handle_ask_station_use_for_mcp(store, rigs, seq, now_secs, session, workspace, station, device, reason, timeout_kind, timeout_secs, resolved, reply)
+      handle_ask_station_use_for_mcp(store, rigs, rig_reqs, seq, now_secs, session, workspace, station, device, reason, timeout_kind, timeout_secs, resolved, reply)
+    }
+    DeviceCommand::ReleaseStationUseMcp(session, rig_id_opt, device_opt, reply) => {
+      handle_release_station_use_mcp(store, rig_reqs, session, rig_id_opt, device_opt, reply)
     }
     DeviceCommand::DecideStationUse(dec_json, owner, reply) => {
       match rig_use_proto::StationUseDecision::from_json(dec_json) {
-        Ok(dec) => handle_decide_station_use(store, rigs, now_ms, now_secs, dec, owner, reply)
+        Ok(dec) => handle_decide_station_use(store, rigs, rig_reqs, now_ms, now_secs, dec, owner, reply)
         Err(e) => { let _ = reply.send(Err("invalid station_use decision: " + e)) }
       }
     }
     DeviceCommand::RevokeStationUse(request_id, workspace, owner, reply) => {
       handle_revoke_station_use(store, rigs, rig_tunnels, now_secs, request_id, workspace, owner, reply)
+    }
+    DeviceCommand::RevokeStationUseRemote(request_id, workspace, owner, signed_opt, chain_opt, reply) => {
+      handle_revoke_station_use_remote(store, rig_reqs, request_id, workspace, owner, signed_opt, chain_opt, reply)
     }
     DeviceCommand::ProbeRigTunnel(workspace, rig_id, station, session, device_id, reply) => {
       handle_probe_rig_tunnel(rigs, now_secs, workspace, rig_id, station, session, device_id, reply)

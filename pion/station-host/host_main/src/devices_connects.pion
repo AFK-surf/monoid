@@ -27,6 +27,7 @@ fn register_devices_routes(
   routes : host_http::Routes,
   data : String,
   devices : host_devices::DevicesService,
+  plane : Option[host_mesh::PlaneInbox] = None,
 ) -> Unit {
   routes.get("/rigs", host_http::Route::Handle(fn(req : host_http::Request) -> host_http::Handler {
     let raw_q = if req.query.starts_with("?") { req.query.slice(1, req.query.length()) } else { req.query }
@@ -38,7 +39,7 @@ fn register_devices_routes(
     if ws == "" {
       return host_http::Handler::Respond(json_err(403, "workspace not enrolled"))
     }
-    match devices.get_rigs(ws) {
+    match host_sessions::build_member_rigs_list(plane, devices, ws) {
       Ok(body) => host_http::Handler::Respond(host_http::Reply::{ status: 200, body: body })
       Err(e) => host_http::Handler::Respond(json_err(500, e))
     }
@@ -92,8 +93,9 @@ fn register_devices_connects(
   devices : host_devices::DevicesService,
   connects : host_connects::ConnectsHandle,
   _local_admin : Bool,
+  plane : Option[host_mesh::PlaneInbox] = None,
 ) -> Unit {
-  register_devices_routes(w, routes, data, move devices)
+  register_devices_routes(w, routes, data, move devices, plane=plane)
 
   routes.get("/admin-api/connects", host_http::Route::Handle(fn(_req : host_http::Request) -> host_http::Handler {
     host_http::Handler::Respond(host_http::Reply::{ status: 200, body: connects.overviews_json() })

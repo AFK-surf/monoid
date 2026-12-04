@@ -328,7 +328,7 @@ fn serve_rig(
                   let routes = host_http::Routes::new()
                   if i == 1 { register_loopback(w, routes, data) }
                   if i == 1 || (i == 0 && local_admin) {
-                    register_devices_routes(w, routes, data, move door_devices)
+                    register_devices_routes(w, routes, data, move door_devices, plane=Some(plane))
                   }
                   match host_http::serve_routes(w, None, token, fd, door, box, report, door_ready, routes) {
                     Err(e) => { io_eprintln(w, e); failed.store(1); host_runtime::cancel(token) }

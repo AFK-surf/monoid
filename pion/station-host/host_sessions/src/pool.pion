@@ -105,7 +105,152 @@ enum Job {
   ConnectPost(ConnectPostJob)
   ConnectFetch(ConnectFetchJob)
   MoveAsked(MemberMove)
+  RigAsked(MemberRig)
   Profile(ProfileJob)
+}
+
+struct MemberRig {
+  plane : Option[host_mesh::PlaneInbox]
+  ask : host_mesh::MemberAsk
+  path : String
+}
+
+pub fn build_member_rigs_list(plane : Option[host_mesh::PlaneInbox], devices : host_devices::DevicesService, ws : String) -> Result[String, String] {
+  match plane {
+    Some(p) => {
+      let q : Channel[host_mesh::PeerReply] = Channel::new(1)
+      let _ = p.roster_to(Some(ws), host_mesh::Reply::{ queue: q, token: 0L, wake: 0L })
+      let roster_j = match q.recv_timeout(5000L) {
+        Ok(Some(r)) => match r.result { Ok(a) => a.json(); Err(_) => base_codec::json_null() }
+        _ => base_codec::json_null()
+      }
+      let out : Array[base_codec::Json] = []
+      let seen : Map[String, Bool] = Map::new()
+      let peer_online = fn(rid : String) -> Bool {
+        match base_codec::json_get(roster_j, "peers") {
+          Some(Arr(ps)) => {
+            for peer in ps {
+              if field(peer, "id") == rid {
+                match base_codec::json_get(peer, "online") {
+                  Some(Bool(b)) => return b
+                  _ => return true
+                }
+              }
+            }
+            false
+          }
+          _ => false
+        }
+      }
+      match base_codec::json_get(roster_j, "rigs") {
+        Some(Arr(rs)) => {
+          for r in rs {
+            let rid = field(r, "id")
+            if rid == "" || seen.contains(rid) { continue }
+            seen.set(rid, true)
+            out.push(base_codec::json_obj([
+              ("id", base_codec::json_str(rid)),
+              ("name", base_codec::json_str(field(r, "name"))),
+              ("owner", base_codec::json_str(field(r, "owner"))),
+              ("ownerEmail", base_codec::json_str(field(r, "owner_email"))),
+              ("ownerName", base_codec::json_str(field(r, "owner_name"))),
+              ("online", base_codec::json_bool(peer_online(rid))),
+              ("waiting", base_codec::json_bool(false)),
+            ]))
+          }
+        }
+        _ => ()
+      }
+      match base_codec::json_get(roster_j, "rigsWaiting") {
+        Some(Arr(ws_rigs)) => {
+          for r in ws_rigs {
+            let rid = field(r, "id")
+            if rid == "" || seen.contains(rid) { continue }
+            seen.set(rid, true)
+            out.push(base_codec::json_obj([
+              ("id", base_codec::json_str(rid)),
+              ("name", base_codec::json_str(field(r, "name"))),
+              ("owner", base_codec::json_str(field(r, "owner"))),
+              ("ownerEmail", base_codec::json_str(field(r, "owner_email"))),
+              ("ownerName", base_codec::json_str(field(r, "owner_name"))),
+              ("online", base_codec::json_bool(false)),
+              ("waiting", base_codec::json_bool(true)),
+            ]))
+          }
+        }
+        _ => ()
+      }
+      match devices.get_rigs(ws) {
+        Ok(local_raw) => match base_codec::json_parse(local_raw) {
+          Ok(local_j) => match base_codec::json_get(local_j, "rigs") {
+            Some(Arr(lrs)) => {
+              for lr in lrs {
+                let rid = field(lr, "id")
+                let alt_id = field(lr, "rig_id")
+                let key = if rid != "" { rid } else { alt_id }
+                if key == "" || !seen.contains(key) {
+                  if key != "" { seen.set(key, true) }
+                  out.push(lr)
+                }
+              }
+            }
+            _ => ()
+          }
+          Err(_) => ()
+        }
+        Err(_) => ()
+      }
+      Ok(base_codec::json_stringify(base_codec::json_obj([
+        ("workspace", base_codec::json_str(ws)),
+        ("rigs", base_codec::json_arr(out)),
+      ])))
+    }
+    None => devices.get_rigs(ws)
+  }
+}
+
+fn MemberRig::run(self : MemberRig, devices : Option[host_devices::DevicesService]) -> Unit {
+  let svc = match devices {
+    Some(d) => d
+    None => { self.ask.answer(404, "application/json", "{\"error\":\"no rigs on this station\"}"); return }
+  }
+  let viewer = self.ask.viewer
+  let parts : Array[String] = []
+  for p in self.path.split("/") { if p != "" { parts.push(p) } }
+  let resp = match (self.ask.method, parts.length()) {
+    ("GET", 1) => match build_member_rigs_list(self.plane, svc, viewer.workspace) {
+      Ok(body) => reply(200, body)
+      Err(e) => said(500, e)
+    }
+    ("POST", 4) if parts[1] == "requests" && parts[3] == "decide" => {
+      let op = self.ask.json()
+      let allow = prop(op, "allow") is Bool(true)
+      let chain = match prop(op, "chain") { Null => None; c => Some(base_codec::json_stringify(c)) }
+      let fields = [
+        ("requestId", base_codec::json_str(parts[2])),
+        ("workspace", base_codec::json_str(viewer.workspace)),
+        ("approve", base_codec::json_bool(allow)),
+        ("viewer", base_codec::json_str(viewer.sub)),
+      ]
+      if allow { fields.push(("signedGrant", prop(op, "signed"))) }
+      match chain { Some(c) => fields.push(("chainJson", base_codec::json_str(c))); None => () }
+      match svc.decide_station_use_json(base_codec::json_stringify(base_codec::json_obj(fields)), viewer.sub) {
+        Ok(r) => reply(200, "{\"request\":" + r + "}")
+        Err(e) => said(422, e)
+      }
+    }
+    ("POST", 4) if parts[1] == "requests" && parts[3] == "revoke" => {
+      let op = self.ask.json()
+      let signed_opt = match prop(op, "signed") { Null => None; s => Some(base_codec::json_stringify(s)) }
+      let chain_opt = match prop(op, "chain") { Null => None; c => Some(base_codec::json_stringify(c)) }
+      match svc.revoke_station_use_remote_json(parts[2], viewer.workspace, viewer.sub, signed_opt, chain_opt) {
+        Ok(r) => reply(200, "{\"request\":" + r + "}")
+        Err(e) => said(422, e)
+      }
+    }
+    _ => said(404, "this station does not serve " + self.ask.method + " /admin/api" + self.path + " yet")
+  }
+  self.ask.answer(resp.status, "application/json", resp.body)
 }
 
 // A member's move request (members.pion), answered once the mover answers it.
@@ -206,11 +351,13 @@ struct WaitPool {
 // `threads` taking at most `most` calls at once (those past `threads` wait for one of them).
 fn WaitPool::new(threads : Int, most : Int) -> WaitPool { WaitPool::{queue:Channel::new(most),held:AtomicInt::new(0),threads:threads,most:most} }
 
-fn WaitPool::start(self : WaitPool, w : World, s : Scope, grants : Option[VaultRuns]) -> Unit {
+fn WaitPool::start(self : WaitPool, w : World, s : Scope, grants : Option[VaultRuns], devices : Option[host_devices::DevicesService] = None) -> Unit {
   for _ in 0..<self.threads {
     let queue = self.queue
     let held = self.held
+    let dev_clone = match devices { Some(d) => Some(d.clone()); None => None }
     spawn(s,fn() -> Unit {
+      let dev_worker = move dev_clone
       while true {
         match queue.recv() {
           None => break
@@ -228,6 +375,7 @@ fn WaitPool::start(self : WaitPool, w : World, s : Scope, grants : Option[VaultR
           Some(ConnectPost(job)) => run_connect_post_job(w, job)
           Some(ConnectFetch(job)) => run_connect_fetch_job(w, job)
           Some(MoveAsked(job)) => job.run()
+          Some(RigAsked(job)) => job.run(dev_worker)
           Some(Profile(job)) => job.run(w)
         }
         let _ = held.fetch_add(-1)

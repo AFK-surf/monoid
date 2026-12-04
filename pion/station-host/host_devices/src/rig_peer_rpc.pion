@@ -416,6 +416,24 @@ fn forward_remote_rig_grant(
   }
 }
 
+pub fn DevicesService::ask_station_use_mcp_json(
+  self : DevicesService,
+  session : String,
+  workspace : String,
+  raw_args : String,
+) -> Result[String, String] {
+  let args = match base_codec::json_parse(raw_args) {
+    Ok(v) => v
+    Err(e) => return Err("invalid station_use arguments: " + e)
+  }
+  let station = json_str_field(args, "station")
+  let reason = json_str_field(args, "reason")
+  let dev_s = json_str_field(args, "device")
+  let dev = if dev_s == "" { None } else { Some(dev_s) }
+  let (kind, secs) = parse_mcp_use_timeout(args)?
+  self.ask_station_use_for_mcp(session, workspace, station, dev, reason, kind, secs)
+}
+
 pub fn DevicesService::ask_station_use_resolved_mcp_json(
   self : DevicesService,
   session : String,
@@ -436,6 +454,34 @@ pub fn DevicesService::ask_station_use_resolved_mcp_json(
   let (kind, secs) = parse_mcp_use_timeout(args)?
   let reply : Channel[Result[String, String]] = Channel::new(1)
   if !self.mailbox.send(DeviceCommand::AskStationUseForMcp(session, workspace, rig_id, dev, reason, kind, secs, Some((rig_id, rig_name, owner, owner_email)), reply)) {
+    return Err("devices actor stopped")
+  }
+  reply.recv().unwrap_or(Err("devices actor stopped"))
+}
+
+pub fn DevicesService::release_station_use_mcp_json(
+  self : DevicesService,
+  session : String,
+  rig_id_opt : Option[String],
+  device_opt : Option[String],
+) -> Result[String, String] {
+  let reply : Channel[Result[String, String]] = Channel::new(1)
+  if !self.mailbox.send(DeviceCommand::ReleaseStationUseMcp(session, rig_id_opt, device_opt, reply)) {
+    return Err("devices actor stopped")
+  }
+  reply.recv().unwrap_or(Err("devices actor stopped"))
+}
+
+pub fn DevicesService::revoke_station_use_remote_json(
+  self : DevicesService,
+  request_id : String,
+  workspace : String,
+  owner : String,
+  signed_json : Option[String],
+  chain_json : Option[String],
+) -> Result[String, String] {
+  let reply : Channel[Result[String, String]] = Channel::new(1)
+  if !self.mailbox.send(DeviceCommand::RevokeStationUseRemote(request_id, workspace, owner, signed_json, chain_json, reply)) {
     return Err("devices actor stopped")
   }
   reply.recv().unwrap_or(Err("devices actor stopped"))

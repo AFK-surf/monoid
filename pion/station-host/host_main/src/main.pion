@@ -303,7 +303,7 @@ fn serve_doors(w : World, data : String, dir : String, ver : String, mcp : Int, 
               register_loopback(w,routes,data)
             }
             if i == 1 || (i == 0 && local_admin) {
-              register_devices_connects(w,routes,data,move door_devices,move door_connects,local_admin)
+              register_devices_connects(w,routes,data,move door_devices,move door_connects,local_admin,plane=Some(plane))
             }
             let result = host_http::serve_routes(w,carry,token,fd,door,box,report,ready,routes)
             match result { Err(e) => { io_eprintln(w,e); failed.store(1); host_runtime::cancel(token) }; Ok(_) => () }

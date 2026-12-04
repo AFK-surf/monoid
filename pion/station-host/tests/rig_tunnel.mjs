@@ -24,6 +24,7 @@ const { WebSocketServer } = createRequire(new URL("../../../station/package.json
 const { RigGrants } = await import("../../../station/src/rig/grants.ts");
 const { RigAdds } = await import("../../../station/src/rigs/adds.ts");
 const { Cloud } = await import("../../../station/src/cloud/state.ts");
+const { makeGrantKeysAndSigner, openAdminConn, adminCall } = await import("./e2e/member-door.ts");
 const binary = process.argv[2];
 const meshNative = process.env.STILLFAIL_MESH_NATIVE;
 
@@ -2266,8 +2267,8 @@ test("R12: 20 MiB MCP station_file download + default open:false station_use app
       const nowSecs = Math.floor(Date.now() / 1000);
       const signedGrant = ownerB.signRig("grant", {
         v: 1, sub: "user-owner-b", ws: "ws-r12a", rig: rigId, station: wholeId, session: sessionKey,
-        chat: sessionKey, request: reqByName.id, title: "R12A Session", by: "ownerb@example.com",
-        timeout: { kind: "fixed", seconds: 3600 }, at: nowSecs - 5, exp: nowSecs + 3600,
+        chat: reqByName.chat, request: reqByName.id, title: reqByName.title, by: reqByName.by,
+        timeout: { kind: "fixed", seconds: 3600 }, at: nowSecs, exp: nowSecs + 3600,
       });
       const decideRes = await httpPost("/rigs/requests/decide", {
         requestId: reqByName.id, workspace: "ws-r12a", allow: true, viewer: "user-owner-b",
@@ -2497,5 +2498,216 @@ test("R12: 20 MiB MCP station_file download + default open:false station_use app
       httpServer.close();
       await rm(root, { recursive: true, force: true });
     }
+  }
+});
+
+test("R13: real member-door stillfail/admin/1 GET /rigs + decide (120s<3600s) + approval card + 20 MiB back bring-back + station_use(done:true) + member-door revoke", async () => {
+  assert.ok(binary, "pass compiled station-host binary path as argv[2]");
+  assert.ok(meshNative, "set STILLFAIL_MESH_NATIVE to mesh.node path");
+  const meshMod = require(meshNative);
+  const root = await mkdtemp(join(tmpdir(), "n3-r13-"));
+  const rigDir = join(root, "rig");
+  const wholeDir = join(root, "whole");
+  const rigId = execFileSync(binary, ["id", "--data", rigDir], { encoding: "utf8" }).trim();
+  const wholeId = execFileSync(binary, ["id", "--data", wholeDir], { encoding: "utf8" }).trim();
+  const rigAddr = await freeUdpAddr();
+  const wholeAddr = await freeUdpAddr();
+
+  for (const dir of [rigDir, wholeDir]) {
+    await writeFile(join(dir, "BUILD"), "99");
+    await mkdir(join(dir, "homes/local"), { recursive: true });
+    await mkdir(join(dir, "mesh"), { recursive: true });
+    await writeFile(join(dir, "config.json"), JSON.stringify({ profiles: [{ id: "local", runtime: "claude", home: "homes/local" }] }));
+  }
+
+  const owner = makeOwner("user-lin");
+  const { grantKeys, signMemberJwt } = makeGrantKeysAndSigner();
+  const rigSelf = { owner: "user-lin", owner_email: "lin@example.com", owner_name: "Lin", person: owner.genesis };
+  const peersList = [
+    { id: wholeId, name: "pion-whole", ips: [wholeAddr] },
+  ];
+  const rigsList = [{ id: rigId, name: "pion-rig", owner: "user-lin", owner_email: "lin@example.com", owner_name: "Lin", person: owner.genesis, ips: [rigAddr] }];
+  const wholeState = { workspace: "ws-r13", workspace_name: "R13 Member", name: "pion-whole", locked: false, peers: peersList, rigs: rigsList, relay_urls: [], relay_url: "", revocations: [], grant_keys: grantKeys, joined: [] };
+  const rigState = { workspace: "ws-r13", workspace_name: "R13 Member", name: "pion-rig", locked: false, peers: [{ id: rigId, name: "pion-rig", ips: [rigAddr] }, ...peersList], rigs: rigsList, relay_urls: [], relay_url: "", revocations: [], grant_keys: grantKeys, rig: rigSelf, joined: [] };
+
+  const httpServer = createHttpServer((_req, res) => { res.statusCode = 404; res.end(); });
+  const wss = new WebSocketServer({ server: httpServer });
+  wss.on("connection", (ws, req) => {
+    const auth = String(req.headers.authorization || "");
+    ws.send(JSON.stringify({ type: "state", ...(auth.includes(rigId) ? rigState : wholeState), workspaces: [] }));
+    ws.on("message", (m) => { if (String(m) === "ping") ws.send("pong"); });
+  });
+  httpServer.listen(0, "127.0.0.1");
+  await once(httpServer, "listening");
+  const origin = "http://127.0.0.1:" + httpServer.address().port;
+
+  await writeFile(join(wholeDir, "mesh/cloud.json"), JSON.stringify({ origin, station: wholeId, ...wholeState }));
+  await writeFile(join(rigDir, "mesh/cloud.json"), JSON.stringify({ origin, station: rigId, ...rigState }));
+
+  const memberAddr = await freeUdpAddr();
+  const memberEp = await meshMod.bind({ secretKey: randomBytes(32), relayUrls: [], alpns: [], discovery: false, dht: false, bindAddr: memberAddr });
+  const wholeChild = spawn(binary, ["run", "--data", wholeDir, "--app", wholeDir], {
+    env: { ...process.env, STILLFAIL_LOCAL_ADMIN: "1", STILLFAIL_NO_DISCOVERY: "1", STILLFAIL_MESH_BIND_ADDR: wholeAddr },
+    stdio: ["ignore", "ignore", "inherit"],
+  });
+  const wholeEnded = once(wholeChild, "exit");
+  const rigChild = spawn(binary, ["run", "--data", rigDir, "--app", rigDir], {
+    env: { ...process.env, STILLFAIL_LOCAL_ADMIN: "1", STILLFAIL_NO_DISCOVERY: "1", STILLFAIL_MESH_BIND_ADDR: rigAddr },
+    stdio: ["ignore", "ignore", "inherit"],
+  });
+  const rigEnded = once(rigChild, "exit");
+
+  let adminConn = null;
+  try {
+    const wholePort = await until(async () => JSON.parse(await readFile(join(wholeDir, "run/mcp.json"), "utf8")).port);
+    await until(async () => assert.equal(JSON.parse(await readFile(join(wholeDir, "run/presence.json"), "utf8")).online, true));
+    await until(async () => assert.equal(JSON.parse(await readFile(join(rigDir, "run/presence.json"), "utf8")).online, true));
+
+    const httpPost = async (path, body, token) => {
+      const r = await fetch("http://127.0.0.1:" + wholePort + path, {
+        method: "POST",
+        signal: AbortSignal.timeout(15000),
+        headers: { "content-type": "application/json", ...(token ? { authorization: "Bearer " + token } : {}) },
+        body: JSON.stringify(body),
+      });
+      assert.equal(r.status, 200);
+      return r.json();
+    };
+    await httpPost("/admin-api/sessions", { title: "R13 Active Chat", runtime: "claude", profile: "local" });
+    const db = new DatabaseSync(join(wholeDir, "stillfail.db"), { readOnly: true, timeout: 5000 });
+    let sessionKey;
+    let token;
+    let sessWorkspace;
+    try {
+      const row = db.prepare("SELECT key, token, workspace FROM sessions LIMIT 1").get();
+      sessionKey = row.key;
+      token = row.token;
+      sessWorkspace = row.workspace;
+    } finally {
+      db.close();
+    }
+    let nextMcpId = 1;
+    const callMcp = async (name, args) => (await httpPost("/mcp", { jsonrpc: "2.0", method: "tools/call", id: nextMcpId++, params: { name, arguments: args } }, token)).result;
+
+    // 1. Open real member door (`stillfail/admin/1`) connection as owner `user-lin`
+    const jwt = signMemberJwt("ws-r13", memberEp.id(), "owner");
+    const opened = await openAdminConn(memberEp, wholeId, wholeAddr, jwt);
+    assert.equal(opened.helloReply.ok, true, `member hello failed: ${JSON.stringify(opened.helloReply)}`);
+    adminConn = opened.conn;
+
+    // 1a. `GET /rigs` over real member door returns non-empty workspace rigs containing `pion-rig`!
+    const rigsResp = await adminCall(adminConn, "GET", "/rigs");
+    assert.equal(rigsResp.status, 200, `GET /rigs failed: ${rigsResp.body}`);
+    const rigsJson = JSON.parse(rigsResp.body);
+    assert.ok(rigsJson.rigs.some((r) => r.id === rigId && r.name === "pion-rig"), `GET /rigs missing pion-rig: ${rigsResp.body}`);
+
+    // 1b. Same active-thread session calls `station_use` by name AND by ID -> deduplicated to the SAME request ID + approval card written in `entries`!
+    const use1 = await callMcp("station_use", { station: "pion-rig", reason: "r13 build", timeout: { kind: "fixed", seconds: 3600 } });
+    assert.ok(!use1.isError, `station_use by name failed: ${use1.content?.[0]?.text}`);
+    const req1 = JSON.parse(use1.content[0].text);
+    const use2 = await callMcp("station_use", { station: rigId, reason: "r13 build again", timeout: { kind: "idle", seconds: 1800 } });
+    assert.ok(!use2.isError, `station_use by ID failed: ${use2.content?.[0]?.text}`);
+    const req2 = JSON.parse(use2.content[0].text);
+    assert.equal(req2.id, req1.id, `duplicate pending station_use must deduplicate: ${req1.id} vs ${req2.id}`);
+
+    const cardDb = new DatabaseSync(join(wholeDir, "stillfail.db"), { readOnly: true, timeout: 5000 });
+    try {
+      const cardRow = cardDb.prepare("SELECT card FROM entries WHERE card LIKE ?1").get(`%${req1.id}%`);
+      assert.ok(cardRow, `approval card for ${req1.id} missing in entries table`);
+      const cardObj = JSON.parse(cardRow.card);
+      assert.equal(cardObj.rig?.request, req1.id);
+      assert.equal(cardObj.rig?.rig, rigId);
+    } finally {
+      cardDb.close();
+    }
+
+    // 2. Owner approves via REAL member door `POST /rigs/requests/:id/decide` with 120s (< requested 3600s)!
+    const now1 = Math.floor(Date.now() / 1000);
+    const exp120 = now1 + 120;
+    const signed120 = owner.signRig("grant", {
+      v: 1, sub: "user-lin", ws: "ws-r13", rig: rigId, station: wholeId, session: sessionKey,
+      chat: req1.chat, request: req1.id, title: req1.title, by: req1.by,
+      timeout: { kind: "fixed", seconds: 120 }, at: now1, exp: exp120,
+    });
+    const decResp = await adminCall(
+      adminConn,
+      "POST",
+      `/rigs/requests/${req1.id}/decide`,
+      { "content-type": "application/json" },
+      Buffer.from(JSON.stringify({ allow: true, signed: signed120, chain: owner.chain })),
+    );
+    assert.equal(decResp.status, 200, `member-door decide failed (must not deadlock): ${decResp.status} ${decResp.body}`);
+    const decObj = JSON.parse(decResp.body);
+    assert.equal(decObj.request?.status, "granted");
+    assert.equal(decObj.request?.delivered, true);
+    assert.equal(decObj.request?.timeout?.seconds, 120, `decided timeout must preserve owner-signed 120s: ${decResp.body}`);
+    assert.equal(decObj.request?.until, exp120, `decided until must preserve confirmed 120s exp: ${decResp.body}`);
+
+    // 3. Original session runs a 20 MiB task with `back: ["big20m.sha256", "big20m.bin"]` -> auto bring-back lands BOTH files with exact SHA-256!
+    const SIZE_20M = 20 * 1024 * 1024;
+    const genCmd = `python3 -c 'import hashlib; data = (b"R13-20M-BACK-TEST!!" * 1103765)[:20971520]; open("big20m.bin","wb").write(data); print(hashlib.sha256(data).hexdigest())' > big20m.sha256`;
+    const prepBack = await callMcp("station_task", {
+      station: "pion-rig", action: "prepare", key: "k-back20", name: "back20m",
+      command: genCmd, small: true, back: ["big20m.sha256", "big20m.bin"],
+    });
+    assert.ok(!prepBack.isError, `station_task prepare with back failed: ${prepBack.content?.[0]?.text}`);
+    const startBack = await callMcp("station_task", { station: "pion-rig", action: "start", key: "k-back20" });
+    assert.ok(!startBack.isError, `station_task start with back failed: ${startBack.content?.[0]?.text}`);
+    const backDir = join(sessWorkspace, "station-back", "k-back20");
+    await until(async () => {
+      const shaBuf = await readFile(join(backDir, "big20m.sha256"), "utf8");
+      const binBuf = await readFile(join(backDir, "big20m.bin"));
+      assert.equal(binBuf.length, SIZE_20M, `back big20m.bin size=${binBuf.length}`);
+      assert.equal(sha256(binBuf).toString("hex"), shaBuf.trim(), "back big20m.bin SHA-256 mismatch");
+    }, 25000, 250);
+
+    // 4. Original session calls `station_use(station="pion-rig", done=true)` (NO reason!) -> releases grant on rig, next task refused!
+    const relRes = await callMcp("station_use", { station: "pion-rig", done: true });
+    assert.ok(!relRes.isError, `station_use done:true failed: ${relRes.content?.[0]?.text}`);
+    const relObj = JSON.parse(relRes.content[0].text);
+    assert.equal(relObj.released, 1, `expected 1 released grant: ${relRes.content[0].text}`);
+    const afterRel = await callMcp("station_task", { station: "pion-rig", action: "prepare", key: "k-after-rel", name: "no", command: "echo NO", small: true });
+    assert.equal(afterRel.isError, true, `task after station_use(done:true) must be refused: ${afterRel.content?.[0]?.text}`);
+
+    // 5. Re-request, approve via member door, then owner revokes via REAL member door `POST /rigs/requests/:id/revoke` -> next task refused!
+    const use3 = await callMcp("station_use", { station: "pion-rig", reason: "r13 revoke test", timeout: { kind: "fixed", seconds: 600 } });
+    assert.ok(!use3.isError, `second station_use failed: ${use3.content?.[0]?.text}`);
+    const req3 = JSON.parse(use3.content[0].text);
+    assert.notEqual(req3.id, req1.id);
+    const now2 = Math.floor(Date.now() / 1000);
+    const signed2 = owner.signRig("grant", {
+      v: 1, sub: "user-lin", ws: "ws-r13", rig: rigId, station: wholeId, session: sessionKey,
+      chat: req3.chat, request: req3.id, title: req3.title, by: req3.by,
+      timeout: { kind: "fixed", seconds: 600 }, at: now2, exp: now2 + 600,
+    });
+    const dec2 = await adminCall(
+      adminConn,
+      "POST",
+      `/rigs/requests/${req3.id}/decide`,
+      { "content-type": "application/json" },
+      Buffer.from(JSON.stringify({ allow: true, signed: signed2, chain: owner.chain })),
+    );
+    assert.equal(dec2.status, 200, `second decide failed: ${dec2.status} ${dec2.body}`);
+    const signedRev = owner.signRig("revoke", { v: 1, sub: "user-lin", ws: "ws-r13", rig: rigId, request: req3.id, at: now2 });
+    const revResp = await adminCall(
+      adminConn,
+      "POST",
+      `/rigs/requests/${req3.id}/revoke`,
+      { "content-type": "application/json" },
+      Buffer.from(JSON.stringify({ signed: signedRev, chain: owner.chain })),
+    );
+    assert.equal(revResp.status, 200, `member-door revoke failed: ${revResp.status} ${revResp.body}`);
+    assert.equal(JSON.parse(revResp.body).request?.status, "ended");
+    const afterRev = await callMcp("station_task", { station: "pion-rig", action: "prepare", key: "k-after-rev", name: "no", command: "echo NO", small: true });
+    assert.equal(afterRev.isError, true, `task after member-door revoke must be refused: ${afterRev.content?.[0]?.text}`);
+  } finally {
+    if (adminConn) { try { adminConn.close(0, "done"); } catch {} }
+    if (wholeChild && wholeChild.exitCode === null && wholeChild.signalCode === null) { wholeChild.kill("SIGTERM"); await wholeEnded; }
+    if (rigChild && rigChild.exitCode === null && rigChild.signalCode === null) { rigChild.kill("SIGTERM"); await rigEnded; }
+    try { await Promise.race([memberEp.close(), delay(1000)]); } catch {}
+    for (const c of wss.clients) c.terminate();
+    wss.close();
+    httpServer.close();
+    await rm(root, { recursive: true, force: true });
   }
 });

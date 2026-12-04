@@ -434,23 +434,81 @@ fn Remoting::station_file(self : Remoting, station : String, request : base_code
     }
     Some(Str("download")) => {
       if file_size(path).is_some() || station_sys::lstat_raw(path).is_some() { reply(Err(rpc_err("local output already exists; choose another path"))); return }
+      let real_root = match station_sys::realpath(root) {
+        Some(rr) => rr
+        None => { reply(Err(rpc_err("session workspace does not exist"))); return }
+      }
+      let dst_rel = if path.starts_with(real_root + "/") {
+        path.slice(real_root.length() + 1, path.length())
+      } else if path.starts_with(root + "/") {
+        path.slice(root.length() + 1, path.length())
+      } else {
+        reply(Err(rpc_err("local file must be inside this session workspace")))
+        return
+      }
       base_codec::json_obj_set(fields,"method",base_codec::json_str("file.get"))
-      self.station_file_download_chunk(ws,station,fields,path,"",0L,-1L,reply)
+      self.download_file_under_root(ws,station,fields,real_root,dst_rel,"",0L,-1L,fn(res : Result[Int64,String]) -> Unit {
+        match res {
+          Ok(bytes) => reply(Ok(base_codec::json_obj([("downloaded",base_codec::json_str(path)),("bytes",base_codec::json_int64(bytes))])))
+          Err(e) => reply(Err(rpc_err(e)))
+        }
+      })
     }
     _ => reply(Err(rpc_err("direction must be upload or download")))
   }
 }
 
-fn Remoting::station_file_download_chunk(
+fn ensure_parent_dir_under_root_nofollow(real_root : String, dst_rel : String) -> Result[String, String] {
+  let dir_rel = nodepath::dirname("/", dst_rel)
+  if dir_rel != "" && dir_rel != "." && dir_rel != "/" {
+    match station_sys::ensure_dir_mode_under_nofollow(real_root, dir_rel, mode=448) {
+      Ok(_) => Ok(dir_rel)
+      Err(_) => Err("cannot create output directory safely inside workspace")
+    }
+  } else {
+    Ok("")
+  }
+}
+
+fn publish_part_noreplace_under_root(real_root : String, part_rel : String, dst_rel : String) -> Result[Unit, String] {
+  match station_sys::publish_noreplace_under_nofollow(real_root, part_rel, dst_rel) {
+    Ok(_) => Ok(())
+    Err(rc) => {
+      let _ = station_sys::unlink_under_nofollow(real_root, part_rel)
+      if rc == 17 || rc == -17 {
+        Err("local output already exists; choose another path")
+      } else {
+        Err("cannot write the output")
+      }
+    }
+  }
+}
+
+fn write_whole_under_root_noreplace(real_root : String, dst_rel : String, part_rel : String, data : Bytes) -> Result[Int64, String] {
+  let _ = ensure_parent_dir_under_root_nofollow(real_root, dst_rel)?
+  let len = data.length().to_int64()
+  match station_sys::write_at_put_under_nofollow(real_root, part_rel, 0L, data, true, None, Some(len), true) {
+    Ok(_) => ()
+    Err(_) => {
+      let _ = station_sys::unlink_under_nofollow(real_root, part_rel)
+      return Err("cannot write the output")
+    }
+  }
+  publish_part_noreplace_under_root(real_root, part_rel, dst_rel)?
+  Ok(len)
+}
+
+fn Remoting::download_file_under_root(
   self : Remoting,
   ws : Option[String],
   station : String,
   base_fields : Array[(String, base_codec::Json)],
-  path : String,
-  tmp_path : String,
+  real_root : String,
+  dst_rel : String,
+  tmp_rel : String,
   offset : Int64,
   expected_size : Int64,
-  reply : (Result[base_codec::Json, station_sessions_host::RpcError]) -> Unit,
+  reply : (Result[Int64, String]) -> Unit,
 ) -> Unit {
   let req_fields : Array[(String, base_codec::Json)] = []
   for kv in base_fields {
@@ -458,75 +516,79 @@ fn Remoting::station_file_download_chunk(
   }
   req_fields.push(("offset", base_codec::json_int64(offset)))
   if offset == 0L { req_fields.push(("whole", base_codec::json_bool(true))) }
+  let part_seq = self.next_ask
+  self.next_ask = self.next_ask + 1L
+  let alloc_part_rel = fn() -> Result[String, String] {
+    if tmp_rel != "" { return Ok(tmp_rel) }
+    let dir_rel = ensure_parent_dir_under_root_nofollow(real_root, dst_rel)?
+    let base_name = ".part-" + host_shim::pid().to_string() + "-" + part_seq.to_string()
+    Ok(if dir_rel != "" { dir_rel + "/" + base_name } else { base_name })
+  }
   self.ask(ws, station, base_codec::json_obj(req_fields), None, fn(r : Result[host_mesh::PeerAnswer, String]) -> Unit {
-    let cleanup_err = fn(msg : String) -> Unit {
-      if tmp_path != "" { let _ = station_sys::unlink(tmp_path) }
-      reply(Err(rpc_err(msg)))
+    let cleanup_err = fn(part : String, msg : String) -> Unit {
+      if part != "" { let _ = station_sys::unlink_under_nofollow(real_root, part) }
+      reply(Err(msg))
     }
     match r {
-      Err(e) => cleanup_err(e)
+      Err(e) => cleanup_err(tmp_rel, e)
       Ok(a) => {
         match a.bytes() {
           Some(data) => {
-            if offset != 0L { cleanup_err("unexpected binary payload mid-download"); return }
+            if offset != 0L { cleanup_err(tmp_rel, "unexpected binary payload mid-download"); return }
             match base_codec::json_get(a.json(), "size") {
-              Some(Num(n, _)) if n.to_int64() != data.length().to_int64() => { cleanup_err("incomplete file download"); return }
+              Some(Num(n, _)) if n.to_int64() != data.length().to_int64() => { cleanup_err(tmp_rel, "incomplete file download"); return }
               _ => ()
             }
-            let _ = station_sys::mkdir_p(nodepath::dirname("/", path))
-            if !station_sys::write_file_atomic(path, data) { cleanup_err("cannot write the output"); return }
-            reply(Ok(base_codec::json_obj([("downloaded", base_codec::json_str(path)), ("bytes", base_codec::json_int(data.length()))])))
+            let part = match alloc_part_rel() {
+              Ok(p) => p
+              Err(e) => { reply(Err(e)); return }
+            }
+            match write_whole_under_root_noreplace(real_root, dst_rel, part, data) {
+              Ok(n) => reply(Ok(n))
+              Err(e) => reply(Err(e))
+            }
           }
           None => {
             let j = a.json()
             let b64 = match base_codec::json_get(j, "data") {
               Some(Str(s)) => s
-              _ => { cleanup_err("invalid file chunk: missing data"); return }
+              _ => { cleanup_err(tmp_rel, "invalid file chunk: missing data"); return }
             }
             let chunk = match base_codec::base64_decode(b64) {
               Some(b) => b
-              None => { cleanup_err("invalid file chunk: bad base64"); return }
+              None => { cleanup_err(tmp_rel, "invalid file chunk: bad base64"); return }
             }
             let size = match base_codec::json_get(j, "size") {
               Some(Num(n, _)) if n.to_int64() >= 0L && n.to_int64() <= MAX_FILE => n.to_int64()
-              _ => { cleanup_err("invalid file chunk: bad size"); return }
+              _ => { cleanup_err(tmp_rel, "invalid file chunk: bad size"); return }
             }
-            if expected_size >= 0L && size != expected_size { cleanup_err("remote file size changed during download"); return }
+            if expected_size >= 0L && size != expected_size { cleanup_err(tmp_rel, "remote file size changed during download"); return }
             let eof = flag_of(j, "eof")
-            if !eof && chunk.length() == 0 { cleanup_err("incomplete file download: empty chunk before eof"); return }
-            let part = if tmp_path != "" { tmp_path } else {
-              let _ = station_sys::mkdir_p(nodepath::dirname("/", path))
-              path + ".part-" + host_shim::pid().to_string() + "-" + self.next_ask.to_string()
+            if !eof && chunk.length() == 0 { cleanup_err(tmp_rel, "incomplete file download: empty chunk before eof"); return }
+            let part = match alloc_part_rel() {
+              Ok(p) => p
+              Err(e) => { cleanup_err(tmp_rel, e); return }
             }
             let next_off = offset + chunk.length().to_int64()
             if next_off > size || next_off > MAX_FILE {
-              let _ = station_sys::unlink(part)
-              reply(Err(rpc_err("file chunk exceeds reported size")))
+              cleanup_err(part, "file chunk exceeds reported size")
               return
             }
-            match station_sys::write_at(part, offset, chunk, offset == 0L, None, if eof { Some(next_off) } else { None }, eof) {
+            match station_sys::write_at_put_under_nofollow(real_root, part, offset, chunk, offset == 0L, None, if eof { Some(next_off) } else { None }, eof) {
               Ok(_) => ()
-              Err(_) => { let _ = station_sys::unlink(part); reply(Err(rpc_err("cannot write the output"))); return }
+              Err(_) => { cleanup_err(part, "cannot write the output"); return }
             }
             if eof {
               if next_off != size {
-                let _ = station_sys::unlink(part)
-                reply(Err(rpc_err("incomplete file download")))
+                cleanup_err(part, "incomplete file download")
                 return
               }
-              if file_size(path).is_some() || station_sys::lstat_raw(path).is_some() {
-                let _ = station_sys::unlink(part)
-                reply(Err(rpc_err("local output already exists; choose another path")))
-                return
+              match publish_part_noreplace_under_root(real_root, part, dst_rel) {
+                Ok(_) => reply(Ok(next_off))
+                Err(e) => reply(Err(e))
               }
-              if !station_sys::rename(part, path) {
-                let _ = station_sys::unlink(part)
-                reply(Err(rpc_err("cannot write the output")))
-                return
-              }
-              reply(Ok(base_codec::json_obj([("downloaded", base_codec::json_str(path)), ("bytes", base_codec::json_int64(next_off))])))
             } else {
-              self.station_file_download_chunk(ws, station, base_fields, path, part, next_off, size, reply)
+              self.download_file_under_root(ws, station, base_fields, real_root, dst_rel, part, next_off, size, reply)
             }
           }
         }

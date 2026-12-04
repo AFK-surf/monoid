@@ -51,3 +51,36 @@ test "a transfer's path stays in its root: no link at any step, no . or .." {
 fn read_text(path : String) -> String {
   match station_sys::read_file_strict(path) { Ok(b) => b.to_string(); Err(_) => "" }
 }
+
+test "R13: download publish_noreplace_under_nofollow refuses symlinks and pre-existing files without leaking .part" {
+  let dir = scratch("r13-noreplace")
+  let root = dir + "/work"
+  let outside = dir + "/outside"
+  debug_assert(station_sys::mkdir_p(root + "/sub") && station_sys::mkdir_p(outside), "dirs made")
+  let real_root = station_sys::realpath(root).unwrap_or(root)
+
+  // 1. Fresh download into nested subdir succeeds and removes .part
+  debug_assert(write_whole_under_root_noreplace(real_root, "sub/fresh.bin", "sub/.part-1", bytes_of("fresh-ok")) == Ok(8L), "fresh download ok")
+  debug_assert(read_text(real_root + "/sub/fresh.bin") == "fresh-ok", "fresh content matches")
+  debug_assert(station_sys::lstat_raw(real_root + "/sub/.part-1").is_none(), "no .part left on success")
+
+  // 2. Concurrent pre-existing target file is NEVER overwritten and .part is cleaned up
+  debug_assert(write_whole_under_root_noreplace(real_root, "sub/fresh.bin", "sub/.part-2", bytes_of("CLOBBER")) is Err(_), "pre-existing file refused")
+  debug_assert(read_text(real_root + "/sub/fresh.bin") == "fresh-ok", "pre-existing file untouched")
+  debug_assert(station_sys::lstat_raw(real_root + "/sub/.part-2").is_none(), "no .part leaked on EEXIST")
+
+  // 3. Symlink directory escaping workspace is refused without writing outside and without leaking .part
+  debug_assert(station_sys::symlink(outside, real_root + "/escape"), "dir symlink made")
+  debug_assert(write_whole_under_root_noreplace(real_root, "escape/pwn.txt", "escape/.part-3", bytes_of("pwn")) is Err(_), "symlink dir escape refused")
+  debug_assert(station_sys::lstat_raw(outside + "/pwn.txt").is_none(), "nothing written outside")
+  debug_assert(station_sys::lstat_raw(outside + "/.part-3").is_none(), "no .part leaked outside")
+
+  // 4. Leaf symlink target is refused without overwriting symlink target and without leaking .part
+  debug_assert(station_sys::write_file_atomic(outside + "/victim.txt", bytes_of("keep")), "victim written")
+  debug_assert(station_sys::symlink(outside + "/victim.txt", real_root + "/sub/link.txt"), "leaf symlink made")
+  debug_assert(write_whole_under_root_noreplace(real_root, "sub/link.txt", "sub/.part-4", bytes_of("overwrite")) is Err(_), "leaf symlink refused")
+  debug_assert(read_text(outside + "/victim.txt") == "keep", "symlink target untouched")
+  debug_assert(station_sys::lstat_raw(real_root + "/sub/.part-4").is_none(), "no .part leaked on leaf symlink")
+
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
