@@ -49,9 +49,21 @@ fn refreshed_token_k(sess : RuntimeSession, sub : String, k : (Result[String, pr
   })
 }
 
-/// The cloud origin, the session fence and the account's token for a cloud request as `sub` asked now: None where
-/// no cloud origin is known (`k` told so).
-fn runtime_cloud_auth(sess : RuntimeSession, sub : String) -> Option[(String, () -> Bool, sync::CloudOpAuth)] {
+/// What a cloud request as `sub` asked now stands by: the session's turn for the account mounted (a switch or a
+/// session ended drops it), else that account's own sign-in (`session_now`, the one it was asked in), so another
+/// account's request goes on whichever account is mounted meanwhile and ends with its own sign-out.
+fn cloud_fence_of(sess : RuntimeSession, sub : String) -> () -> Bool {
+  if sub.length() > 0 && sub == sess.core.membership.effective_sub() {
+    let req_gen = sess.session_gen
+    return fn() -> Bool { !sess.stopped && sess.session_gen == req_gen && !sess.core.membership.is_session_invalidated() }
+  }
+  let sign_in = session_now(sess, sub)
+  fn() -> Bool { !sess.stopped && sign_in.is_some() && session_now(sess, sub) == sign_in }
+}
+
+/// The cloud origin, the fence and the account's token for a cloud request as `sub` asked now (`cloud_fence_of`
+/// where no `fence` is given): None where no cloud origin is known (`k` told so).
+fn runtime_cloud_auth(sess : RuntimeSession, sub : String, fence : Option[() -> Bool] = None) -> Option[(String, () -> Bool, sync::CloudOpAuth)] {
   let lang = sess_lang(sess)
   let origin = match sess.cloud {
     Some(c) => if c.origin().length() > 0 { c.origin() } else { sess.origin }
@@ -60,9 +72,9 @@ fn runtime_cloud_auth(sess : RuntimeSession, sub : String) -> Option[(String, ()
   if origin.length() == 0 {
     return None
   }
-  let req_gen = sess.session_gen
-  let still_current = fn() -> Bool {
-    !sess.stopped && sess.session_gen == req_gen && !sess.core.membership.is_session_invalidated()
+  let still_current = match fence {
+    Some(f) => f
+    None => cloud_fence_of(sess, sub)
   }
   let auth = sync::CloudOpAuth::{
     token_k: fn(tk : (Result[String, protocol::CoreError]) -> Unit) -> Unit {
@@ -98,9 +110,10 @@ fn runtime_cloud_op_k(
   k : (Result[base_codec::Json, protocol::CoreError]) -> Unit,
   after_write : Bool = true,
   may_send : () -> Bool = fn() -> Bool { true },
+  fence : Option[() -> Bool] = None,
 ) -> Unit {
   let lang = sess_lang(sess)
-  let (origin, still_current, auth) = match runtime_cloud_auth(sess, sub) {
+  let (origin, still_current, auth) = match runtime_cloud_auth(sess, sub, fence=fence) {
     Some(x) => x
     None => {
       k(Err(sync::host_failure(lang, "missing cloud origin")))
@@ -120,9 +133,18 @@ fn runtime_cloud_op_k(
           k(Err(e))
           let _ = drain_and_emit(sess)
         }
-        Ok(answer) => if method == "GET" || !after_write || !still_current() || sub != sess.core.membership.effective_sub() {
+        Ok(answer) => if method == "GET" || !after_write || !still_current() {
           k(Ok(answer))
           let _ = drain_and_emit(sess)
+        } else if sub != sess.core.membership.effective_sub() {
+          // (another account signed in here: only its own sign-ins are its to read again, `afterWrite`'s
+          // `/v1/auth/`; its `/v1/me` and workspaces are the mounted account's reads')
+          if sync::cloud_op_rereads(sub, method, path, answer, fn(_ : String) -> String { "" }).sessions {
+            answer_within_reread(sess, answer, k, fn(done : () -> Unit) -> Unit { read_login_sessions_k(sess, sub, done) })
+          } else {
+            k(Ok(answer))
+            let _ = drain_and_emit(sess)
+          }
         } else {
           answer_after_reread(sess, sub, method, path, answer, fence, k)
         }

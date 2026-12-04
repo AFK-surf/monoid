@@ -157,6 +157,8 @@ fn ClientCore::handle_call(self : ClientCore, req : protocol::CoreRequest, id : 
     "changelog.seen" => return self.call_changelog_seen(id)
     "feedback.dismiss" => return self.call_feedback_dismiss(id, params)
     "station.preview" => return self.call_station_preview(id, params, bytes)
+    "preview.socket" => return self.call_preview_socket(id, params)
+    "preview.socket.send" => return self.call_preview_socket_send(id, params, bytes)
     "fonts.fetch" | "fonts.preview" | "fonts.share" | "fonts.file" | "fonts.keep" => return self.call_fonts(id, call_name, params, bytes)
     "files.tabs" => return self.call_files_tabs(id, params)
     "client.reports" => return self.call_client_reports(id, params)

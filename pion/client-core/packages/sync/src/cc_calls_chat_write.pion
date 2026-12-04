@@ -177,18 +177,11 @@ fn ClientCore::call_chat_send_to(self : ClientCore, id : Int64, params : base_co
       for i in 0..<as_file.length() {
         fields.push(as_file[i])
       }
-      let failed = match self.local_outbox.pending_of(session) {
-        Some(op) => op.failed.is_some()
-        None => false
-      }
-      match self.local_outbox.pending_queue(session, base_codec::json_obj(fields), self.rt.now()) {
-        Some(qid) => {
-          if failed {
-            let _ = self.local_outbox.make_pending_again(self.rt, session)
-          }
-          return Some(protocol::CoreEvent::Ok(id, base_codec::json_obj([("id", base_codec::json_str(qid))]), None))
-        }
-        None => return no_chat
+      // (a chat whose asking failed asked for again with it, in the one write that keeps it)
+      match self.local_outbox.pending_queue(session, base_codec::json_obj(fields), self.rt.now(), again=Some(self.rt)) {
+        Ok(Some(qid)) => return Some(protocol::CoreEvent::Ok(id, base_codec::json_obj([("id", base_codec::json_str(qid))]), None))
+        Ok(None) => return no_chat
+        Err(e) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
       }
     }
     None => {
@@ -270,12 +263,21 @@ fn ClientCore::call_chat_outbox(self : ClientCore, id : Int64, call_name : Strin
       Some(None) => {
         // (a chat asked for here and not made: asked for again; what waited for it is this device's alone, dropped
         // from it, the chat given up once nothing waits for it after it failed: `pendingDiscard`)
-        if retry {
-          let _ = self.local_outbox.make_pending_again(self.rt, session)
+        let kept = if retry {
+          match self.local_outbox.make_pending_again(self.rt, session) {
+            Ok(_) => None
+            Err(e) => Some(e)
+          }
         } else {
-          let _ = self.local_outbox.pending_discard(session, entry)
+          match self.local_outbox.pending_discard(session, entry) {
+            Ok(_) => None
+            Err(e) => Some(e)
+          }
         }
-        return Some(protocol::CoreEvent::Ok(id, base_codec::json_null(), None))
+        return match kept {
+          None => Some(protocol::CoreEvent::Ok(id, base_codec::json_null(), None))
+          Some(e) => Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
+        }
       }
       None =>
       if session.starts_with(PENDING_PREFIX) {
@@ -300,7 +302,13 @@ fn ClientCore::call_chat_outbox(self : ClientCore, id : Int64, call_name : Strin
   }
   match res {
     Ok(_) => Some(protocol::CoreEvent::Ok(id, base_codec::json_null(), None))
-    Err(code) => Some(protocol::CoreEvent::Err(id, outbox_refusal(self.lang, code)))
+    Err(code) =>
+    if code.starts_with(OUTBOX_STORAGE) {
+      // (what it changes could not be kept: said as it is, nothing changed)
+      Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: code.slice(OUTBOX_STORAGE.length(), code.length()) }))
+    } else {
+      Some(protocol::CoreEvent::Err(id, outbox_refusal(self.lang, code)))
+    }
   }
 }
 

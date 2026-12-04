@@ -56,19 +56,32 @@ fn finish_verified_auth_complete_k(
       Ok(s) => s
     }
     if sess.login_gen != req_login_gen {
-      close_staged_db(staged_opt)
+      release_staged_db(sess, staged_opt)
       emit_call_err(id, "login_expired", i18n::tr(sess_lang(sess), "core-logic.accounts.login.expired"))
       done()
       return
     }
     match sess.core.db_account_sub {
       Some(existing) => if existing != new_stored.sub {
-        close_staged_db(staged_opt)
+        release_staged_db(sess, staged_opt)
         emit_call_err(id, "account_sub_mismatch", "account_sub_mismatch: expected " + existing + ", got " + new_stored.sub)
         done()
         return
       }
       None => ()
+    }
+    // (signed out of while it was staged: made anew before anything is written of the sign-in; nothing written where
+    // that cannot be done)
+    let staged_opt = match staged_opt {
+      Some(st) => match restage_if_stale(sess, st) {
+        Ok(fresh) => Some(fresh)
+        Err(e) => {
+          emit_call_err(id, "sql_error", e)
+          done()
+          return
+        }
+      }
+      None => None
     }
     // Step 2: Under single-owner `refresh_coord` lock, verify `login_gen` & `db_account_sub` and
     // atomically commit `[new_stored, ...others]` to `<dir>/accounts` (handling `-1` vs `-2` cleanly
@@ -136,7 +149,7 @@ fn finish_verified_auth_complete_k(
       fn(ures : Result[(Array[views::StoredAccount], Map[String, String]), String]) -> Unit {
         match ures {
           Err(msg) => {
-            close_staged_db(staged_opt)
+            release_staged_db(sess, staged_opt)
             let err_code = if msg == "login_expired" {
               "login_expired"
             } else if msg.starts_with("account_sub_mismatch") {
@@ -152,13 +165,25 @@ fn finish_verified_auth_complete_k(
             // Step 3: Install staged account DB, resolve account-owned default workspace/station,
             // hydrate membership + pinned lock root + notify, and lift read gate!
             match staged_opt {
-              Some(st) => match install_staged_account_db(sess, st, new_stored.sub) {
-                Err(e) => {
-                  emit_call_err(id, "sql_error", e)
-                  done()
-                  return
+              Some(staged) => {
+                // (signed out of while it was staged: its old database deleted and an empty one staged in its place,
+                // never the old one mounted)
+                let st = match restage_if_stale(sess, staged) {
+                  Ok(s) => s
+                  Err(e) => {
+                    emit_call_err(id, "sql_error", e)
+                    done()
+                    return
+                  }
                 }
-                Ok(_) => ()
+                match install_staged_account_db(sess, st, new_stored.sub) {
+                  Err(e) => {
+                    emit_call_err(id, "sql_error", e)
+                    done()
+                    return
+                  }
+                  Ok(_) => ()
+                }
               }
               None => {
                 sess.core.membership.set_unauthenticated(false)
