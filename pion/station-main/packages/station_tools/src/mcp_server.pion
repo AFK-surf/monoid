@@ -482,7 +482,14 @@ pub fn McpServer::handle_or_defer(
     let base = (host.static_tools)()
     // Read only locally cached exposed tools for this session (never triggers peer network round-trips).
     let extra = (host.dynamic_tools)(session_key)
-    let all_tools = merge_tools(base, extra)
+    let merged_tools = merge_tools(base, extra)
+    // (one withheld from this session is neither found nor reached through `station_tool`: `mcp.ts` `withheld`)
+    let all_tools : Array[ToolDecl] = []
+    for i in 0..<merged_tools.length() {
+      if !is_withheld_in_context(ctx, merged_tools[i].name) {
+        all_tools.push(merged_tools[i])
+      }
+    }
     let mut tool_name = station_common::json_str_field(params, "name").unwrap_or("")
     let mut given = match base_codec::json_get(params, "arguments") {
       Some(base_codec::Json::Obj(f)) => base_codec::json_obj(f)
