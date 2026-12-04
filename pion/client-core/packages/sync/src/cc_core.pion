@@ -300,6 +300,9 @@ pub fn ClientCore::new(
 ) -> ClientCore {
   let frame_outbox : outbox::FrameOutbox[CoreEvent] = outbox::FrameOutbox::new(on_frame_wake)
   let md_store = store::MdStore::new(db, station)
+  // (the first station's transport says this core's build as every one attached after it does: `station_build.pion`)
+  let build_said = BuildSaid::new()
+  let transport = transport.with_build(build_said)
   let events = StationEvents::new(workspace, station, db, frame_outbox, transport)
   let local_outbox = LocalOutbox::new(station, db, frame_outbox, transport)
   let sync = SyncScheduler::new(workspace, station, events, transport)
@@ -439,7 +442,7 @@ pub fn ClientCore::new(
     device_app: "desktop",
     device_locale: "",
     device_build: "",
-    build_said: BuildSaid::new(),
+    build_said: build_said,
     device_phone: false,
     utc_offset_min: 0,
     db_account_sub: None,

@@ -461,11 +461,12 @@ fn handle_cloud_sync_call(sess : RuntimeSession, id : Int64, params : base_codec
               "member"
             }
             sess.core.set_viewer(me.email, sub=me.sub, role=viewer_role)
-            read_linked_workspaces(sess)
             let ws_target : Option[String] = match want_ws {
               Some(w) => if w.length() > 0 { Some(w) } else if me.workspaces.length() > 0 { Some(me.workspaces[0].id) } else { None }
               None => if me.workspaces.length() > 0 { Some(me.workspaces[0].id) } else { None }
             }
+            // (the workspace read just below is not read a second time beside it)
+            read_linked_workspaces(sess, skip=match ws_target { Some(w) => w; None => "" })
             match ws_target {
               None => {
                 let ok_ev = protocol::CoreEvent::Ok(id, base_codec::json_obj([
@@ -604,7 +605,8 @@ fn attach_loopback_transport(sess : RuntimeSession) -> Bool {
   if !is_loopback_http_url(sess.origin) {
     return false
   }
-  let http_tr = sync::shell_http_transport(sess.sh, sess.origin)
+  // (its requests and stream say this core's build, and a station too old is refused, as over the mesh)
+  let http_tr = sess.core.with_own_build(sync::shell_http_transport(sess.sh, sess.origin))
   sess.core.events.set_transport(http_tr)
   sess.core.sync.set_transport(http_tr)
   true

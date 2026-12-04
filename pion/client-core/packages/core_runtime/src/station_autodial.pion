@@ -243,14 +243,20 @@ fn retune_station_ways(sess : RuntimeSession) -> Unit {
 }
 
 /// Read each linked workspace's view after a `/v1/me` (`sync/cloud.ts` `refreshAccount`): one read a
-/// workspace at a time, each commit linking its stations (`runtime_reread_workspace_k`).
-fn read_linked_workspaces(sess : RuntimeSession) -> Unit {
+/// workspace at a time, each commit linking its stations (`runtime_reread_workspace_k`). A workspace read already
+/// for another reason is not read again beside it (`sync/cloud.ts` reads each once a refresh): `skip`, the one the
+/// caller reads itself, and one whose permissions are being confirmed again, which its confirmation reads
+/// (`trigger_workspace_confirm_fetch`).
+fn read_linked_workspaces(sess : RuntimeSession, skip : String = "") -> Unit {
   if sess.stopped || sess.cloud.is_none() {
     return
   }
   let ids = sess.core.linked_workspaces()
   for i in 0..<ids.length() {
     let ws = ids[i]
+    if ws == skip || sess.core.membership.has_pending_auth_confirm(ws) {
+      continue
+    }
     // (keyed by the session it was asked in: a slow read of an earlier one never holds a newer one back)
     let key = sess.session_gen.to_string() + "|" + ws
     if sess.ws_detail_inflight.get(key).is_some() {
