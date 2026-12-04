@@ -119,7 +119,7 @@ function world(boundedAfter = false) {
   const numbers = (c: Channel) => [...of(c).keys()].sort((a, b) => a - b);
   const held: Held = {
     numbers,
-    span: (c) => (of(c).size === 0 ? null : { min: numbers(c)[0]!, max: numbers(c).at(-1)! }),
+    span: (c) => (of(c).size === 0 ? null : { min: numbers(c)[0]!, max: numbers(c).at(-1)!, count: of(c).size }),
     count: (c, from, to) => numbers(c).filter((n) => n >= from && n <= to).length,
     put: (c, put, cutAfter) => {
       const mine = of(c);
@@ -282,11 +282,12 @@ test("a_further_summary_arriving_while_other_channels_are_checked_is_not_lost", 
     w.tell(log(String(id)), 1, 2, 3);
     w.channels.goesTo(log(String(id)), 3);
   }
-  const numbers = w.held.numbers;
+  // (each check of a channel reads its span: channels.ts `behind`)
+  const span = w.held.span;
   let checked = 0;
   let checkedAtChange: number | null = null;
-  w.held.numbers = (c) => {
-    const held = numbers(c);
+  w.held.span = (c) => {
+    const held = span(c);
     checked++;
     if (checked === 1) setImmediate(() => {
       checkedAtChange = checked;
@@ -311,11 +312,11 @@ test("forgetting_a_station_during_a_burst_stops_the_old_checks_but_keeps_new_one
   }
   w.there.set("new", 2);
   w.tell(log("new"), 1);
-  const numbers = w.held.numbers;
+  const span = w.held.span;
   const checked: string[] = [];
   let forgotten = false;
-  w.held.numbers = (c) => {
-    const held = numbers(c);
+  w.held.span = (c) => {
+    const held = span(c);
     checked.push(c.id);
     if (checked.length === 1) setImmediate(() => {
       forgotten = true;
@@ -673,7 +674,7 @@ test("catchUp_does_not_queue_second_shown_bring_after_in_flight_revision_mismatc
   const channels = new Channels(
     {
       numbers: () => [...items.keys()].sort((a, b) => a - b),
-      span: () => ({ min: 1, max: 6 }),
+      span: () => ({ min: 1, max: 6, count: items.size }),
       count: (_c, from, to) => [...items.keys()].filter((n) => n >= from && n <= to).length,
       put: () => {},
       letGo: () => false,
@@ -705,4 +706,37 @@ test("catchUp_does_not_queue_second_shown_bring_after_in_flight_revision_mismatc
   await Effect.runPromise(Effect.exit(first.work));
   assert.deepEqual(base.asked, ["c?after=6"]);
   assert.deepEqual(queued, [Priority.shown, Priority.background]);
+});
+
+test("a channel held whole is behind or not, and its next read said, as fill.ts says of its numbers: read of its span, its numbers only where it has a hole", () => {
+  // (a fixed sequence of pseudo-random holdings: the same every run)
+  let seed = 11;
+  const rand = (n: number) => ((seed = (seed * 1103515245 + 12345) % 2147483648), seed % n);
+  const holes = { kind: { ...LOG, holes: true, whole: false } as Kind };
+  for (let round = 0; round < 400; round++) {
+    const w = world();
+    const c = log(`r${round}`);
+    const h: Channel = { ...holes, station: ST, id: `h${round}` };
+    const from = 1 + rand(12);
+    const held = run(from, from + rand(15)).filter(() => rand(6) !== 0);
+    const head = rand(3) === 0 ? 0 : rand(40);
+    for (const x of [c, h]) {
+      w.held.put(x, held.map((n) => [n, item(x.id, n)]), null);
+      if (head > 0) w.held.raise(x, head);
+    }
+    let read = 0;
+    const numbers = w.held.numbers;
+    w.held.numbers = (x) => (read++, numbers(x));
+    const last = w.held.head(c);
+    assert.equal(w.channels.behind(c), behind(held, last), `behind, round ${round}`);
+    assert.deepEqual(w.channels.next(c), next(held, last, PAGE), `next, round ${round}`);
+    const unbroken = held.length === 0 || held.length === held[held.length - 1]! - held[0]! + 1;
+    if (unbroken) assert.equal(read, 0, `none of its numbers read, round ${round}`);
+    // (one kept whole from what is held, beside: the same, but what is before all it holds)
+    const ahead = next(held, w.held.head(h), PAGE);
+    const own = w.channels.next(h);
+    if (held.length === 0) assert.deepEqual(own, { latest: true });
+    else if (ahead !== null && !("to" in ahead && ahead.to < held[0]!)) assert.deepEqual(own, ahead, `holes, round ${round}`);
+    else assert.equal(own, null, `holes, round ${round}`);
+  }
 });

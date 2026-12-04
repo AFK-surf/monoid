@@ -370,6 +370,8 @@ pub fn open_account_db(sh : shell::Shell, name : String, slack_read : Option[(In
       }
       sql::SqlResult::Ok(_) => ()
     }
+    // (the logs' numbers apart from their items, `chat_held.pion`: no room to make them, read by their primary keys)
+    let _ = ensure_log_numbers(db)
     match ensure_shared_sidecar(db) {
       sql::SqlResult::Err(e) => {
         db.close()
