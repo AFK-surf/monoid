@@ -281,3 +281,59 @@ test("HubClientBridge: fans out workspace SSE once, skips private events, and fo
   bridge.stop();
   station.stop();
 });
+
+test("HubClient: dynamic tokenProvider fetches, caches, and refreshes station ML-DSA-87 JWT on workspace change or expiry", async () => {
+  const hub = new MockHub();
+  const timers = manualTimers();
+  let nowMs = 1_700_000_000_000;
+  let workspaces = ["ws-1"];
+  let calls = 0;
+  const seenPkSha: string[] = [];
+
+  const station = new HubClient({
+    url: "ws://127.0.0.1/v1/hub/ws",
+    station: "st-auto",
+    workspaces: () => workspaces,
+    cursorPath: null,
+    dial: hub.dial,
+    after: timers.after,
+    now: () => nowMs,
+    tokenProvider: async (pkSha256) => {
+      calls++;
+      seenPkSha.push(pkSha256);
+      return {
+        token: `jwt-${calls}`,
+        expiresAt: Math.floor(nowMs / 1000) + 3600,
+        workspaces: [...workspaces],
+      };
+    },
+  });
+
+  station.start();
+  await settle(hub);
+  assert.equal(station.connected(), true);
+  assert.equal(calls, 1);
+  assert.equal(seenPkSha[0]!.length, 64);
+
+  // Reconnect while token is fresh & workspaces unchanged -> reuses cached token (0 extra calls).
+  station.reconnect();
+  await settle(hub);
+  assert.equal(station.connected(), true);
+  assert.equal(calls, 1);
+
+  // Workspaces change -> invalidates cached token and fetches fresh JWT covering new workspace.
+  workspaces = ["ws-1", "ws-2"];
+  station.workspacesChanged();
+  await settle(hub);
+  assert.equal(station.connected(), true);
+  assert.equal(calls, 2);
+
+  // Advance clock within 10-minute refresh margin -> reconnect fetches fresh JWT.
+  nowMs += 3100 * 1000;
+  station.reconnect();
+  await settle(hub);
+  assert.equal(station.connected(), true);
+  assert.equal(calls, 3);
+
+  station.stop();
+});

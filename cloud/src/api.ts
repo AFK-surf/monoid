@@ -18,7 +18,7 @@ import type { Env } from "./env";
 import { isLang, requestLang, tr, type Lang } from "./i18n.ts";
 import { mailConfigured, sendAdded } from "./mail";
 import type { AdminFeedback, FeedbackStatus } from "./types";
-import { grantKeys, signCredential, signHubJwt, signRelayToken, validKeyHex, verifyAnySignature, verifyKeySignature } from "./grants";
+import { grantKeys, signCredential, signHubJwtWithSeed, signRelayToken, validKeyHex, verifyAnySignature, verifyKeySignature } from "./grants";
 import { changelog, changelogCacheSeconds, changelogFixesOf, serveChangelog, serveFixed } from "./changelog";
 import { serveModels } from "./models";
 import { FEEDBACK_LIMITS, receiveFeedback, receiveReply } from "./feedback";
@@ -27,7 +27,7 @@ import { relays } from "./relays";
 import { unavailable, Unavailable } from "./releases";
 import { receiveLoad, relaysLoad } from "./relay-load";
 import { receiveIncidents, receiveReleased, serveStatus } from "./status";
-import { noted, onceMore, receiveLogs, receiveTraces, telemetryUnreached, type SpanNotes } from "./tracing";
+import { noted, onceMore, receiveLogs, receiveTraces, stationSender, telemetryUnreached, type SpanNotes } from "./tracing";
 import { ICON_URL_CHARS, keptIcon, serveIcon } from "./icons";
 import { servePicture } from "./pictures";
 
@@ -43,6 +43,7 @@ const STATUS: Record<string, number> = {
   feedback_not_found: 404, unauthorized: 401,
   invalid_signature: 401, wrong_relay_kind: 403, too_many_mesh_relays: 409, mesh_registry_capacity: 409, mesh_generation_exhausted: 409, mesh_relay_not_registered: 403, stale_mesh_address: 409, invalid_node: 400, mesh_relay_not_found: 404,
   invalid_target: 400, too_many_relays: 429, relay_not_found: 404, invalid_token: 403, wrong_relay: 403, unknown_relay: 400, invalid_secret: 403, not_from_relay: 403, invalid_request: 400,
+  hub_not_configured: 404, hub_not_enabled: 403, invalid_hub_url: 400, invalid_hub_mode: 400,
   invalid_lock_entries: 400, lock_exists: 409, lock_conflict: 409, lock_fork: 409, lock_does_not_follow: 409, lock_refused: 409, invalid_device: 400, invalid_kind: 400,
 };
 
@@ -197,6 +198,9 @@ export async function api(request: Request, env: Env, url: URL, ctx?: Pick<Execu
   const path = url.pathname;
   const method = request.method;
   if (path === "/.well-known/stillfail-grant-keys" && method === "GET") return reply(grantKeys(env), 200, { "cache-control": "public, max-age=300" });
+  if (path === "/.well-known/monoid-hub-keys" && method === "GET") {
+    return reply(await env.DIRECTORY.getByName("primary").hubKeys(), 200, { "cache-control": "public, max-age=60" });
+  }
 
   // ── the relays on machines of their own: their counters, a minute apart (relay-load.ts) ──
   if (path === "/v1/relays/load" && method === "POST") return receiveLoad(request, env);
@@ -320,6 +324,33 @@ export async function api(request: Request, env: Env, url: URL, ctx?: Pick<Execu
 
   // Notices of a station's chats, signed with its key like its spans, pushed to the people they are for (push.ts).
   if (path === "/v1/stations/notify" && method === "POST") return stationNotify(request, env);
+  // Post-quantum ML-DSA-87 `monoid-hub+jwt` for an enrolled station, signed with the Directory's dynamic seed.
+  if (path === "/v1/stations/hub/token" && method === "POST") {
+    const rawBody = await request.text().catch(() => "");
+    if (rawBody.length > 4096) return reply({ error: "invalid_request" }, 400);
+    const station = await stationSender(request, env, rawBody, "station-hub-token-v1").catch(() => null);
+    if (!station) return reply({ error: "invalid_signature" }, 401);
+    let parsed: Record<string, unknown>;
+    try {
+      const value = JSON.parse(rawBody);
+      if (!value || typeof value !== "object" || Array.isArray(value)) return reply({ error: "invalid_request" }, 400);
+      parsed = value as Record<string, unknown>;
+    } catch {
+      return reply({ error: "invalid_request" }, 400);
+    }
+    if (!validKeyHex(parsed.pk_sha256)) return reply({ error: "invalid_pk_sha256" }, 400);
+    const pkSha256 = parsed.pk_sha256 as string;
+    return directory(async () => {
+      const ctx = await env.DIRECTORY.getByName("primary").hubTokenContextForStation(station);
+      const signed = signHubJwtWithSeed(ctx.seed, {
+        role: "station",
+        sub: station,
+        workspaces: ctx.workspaces,
+        pk_sha256: pkSha256,
+      }, ctx.keyId);
+      return { hub_url: ctx.hubUrl, station, token: signed.token, expires_at: signed.expires_at, workspaces: ctx.workspaces };
+    });
+  }
   if (path === "/v1/push/key" && method === "GET") return pushKey(env);
   // This device's push subscription or token, registered with the signed-in account's session, or taken off it.
   if (path === "/v1/push" && (method === "POST" || method === "DELETE")) {
@@ -406,39 +437,29 @@ export async function api(request: Request, env: Env, url: URL, ctx?: Pick<Execu
     // An operator is noted, to be told when the console's lists change (directory.ts `noteOperator`).
     const onConsole = adminOrigins(env).includes(new URL(request.url).origin);
     const operator = onConsole && (await consoleAdmin(request, env, claims.email, sub));
-    const hubUrl = env.HUB_URL?.trim() || undefined;
     return directory(async () => {
       const note = operator ? dir.noteOperator(sub, claims.email) : undefined;
       const [me, invitations] = await Promise.all([dir.me(sub), dir.invitationsFor(claims.email), note]);
-      return { ...me, invitations, operator, ...(onConsole ? { console: true as const } : {}), ...(hubUrl ? { hub_url: hubUrl } : {}) };
+      return { ...me, invitations, operator, ...(onConsole ? { console: true as const } : {}) };
     });
   }
   // Post-quantum ML-DSA-87 `monoid-hub+jwt` bound to the client's ML-DSA-87 public key (`pk_sha256`).
   if (path === "/v1/hub/token" && method === "POST") {
-    const hubUrl = env.HUB_URL?.trim();
-    if (!hubUrl) return reply({ error: "hub_not_configured" }, 404);
     if (!validKeyHex(input.pk_sha256)) return reply({ error: "invalid_pk_sha256" }, 400);
     const requestedWs = typeof input.workspace === "string" && input.workspace !== "" ? input.workspace : null;
+    const pkSha256 = input.pk_sha256 as string;
     return directory(async () => {
-      const me = await dir.me(sub);
-      const list = Array.isArray(me.workspaces) ? me.workspaces : [];
-      const matched = requestedWs ? list.filter((w) => w.id === requestedWs) : list;
-      if (requestedWs && matched.length === 0) return reply({ error: "forbidden" }, 403);
-      const workspaces = matched.map((w) => w.id);
-      // Least privilege across bundled workspaces: if any included workspace is read-only (`viewer`), mark readOnly.
-      const readOnly = matched.some((w) => (w.role as string) === "viewer");
-      const pkSha256 = input.pk_sha256 as string;
+      const ctx = await dir.hubTokenContextForUser(sub, requestedWs);
       const clientId = `cli-${pkSha256.slice(0, 16)}`;
-      const signed = signHubJwt(env, {
+      const signed = signHubJwtWithSeed(ctx.seed, {
         role: "client",
         sub: clientId,
         account: claims.email || sub,
-        readOnly,
-        workspaces,
+        readOnly: ctx.readOnly === true,
+        workspaces: ctx.workspaces,
         pk_sha256: pkSha256,
-      });
-      if (!signed) return reply({ error: "hub_signing_not_configured" }, 503);
-      return { hub_url: hubUrl, client_id: clientId, token: signed.token, expires_at: signed.expires_at, workspaces, read_only: readOnly };
+      }, ctx.keyId);
+      return { hub_url: ctx.hubUrl, client_id: clientId, token: signed.token, expires_at: signed.expires_at, workspaces: ctx.workspaces, read_only: ctx.readOnly === true };
     });
   }
   // The person's own lock, coordinated on the account's DO (personal-lock.ts).
@@ -906,6 +927,21 @@ async function handleAdmin(request: Request, env: Env, path: string, actor: Admi
   // Deletes a workspace as its owner would: its stations are let go, its people told.
   const remove = /^\/v1\/admin\/workspaces\/([A-Za-z0-9_-]{1,64})\/delete$/.exec(path);
   if (remove && method === "POST") return audited(env, by, "workspace.delete", `workspace:${remove[1]!}`, "", () => directory(() => dir.adminDeleteWorkspace(remove[1]!)));
+  // Enables or disables Monoid Hub for a workspace (allowlist): { enabled: boolean }.
+  const wsHub = /^\/v1\/admin\/workspaces\/([A-Za-z0-9_-]{1,64})\/hub$/.exec(path);
+  if (wsHub && method === "POST") {
+    if (typeof input.enabled !== "boolean") return reply({ error: "invalid_request" }, 400);
+    return audited(env, by, "workspace.hub", `workspace:${wsHub[1]!}`, onOff(input.enabled), () => directory(() => dir.adminSetWorkspaceHub(wsHub[1]!, input.enabled as boolean)));
+  }
+  // Monoid Hub configuration (URL, rollout mode, dynamically generated ML-DSA-87 signing key).
+  if (path === "/v1/admin/hub" && method === "GET") return directory(() => dir.adminHubConfig());
+  if (path === "/v1/admin/hub" && method === "POST") {
+    const detail = [typeof input.mode === "string" ? `mode=${input.mode}` : "", typeof input.url === "string" ? (input.url.trim() || "cleared") : ""].filter(Boolean).join(" · ");
+    return audited(env, by, "hub.config", "monoid-hub", detail, () => directory(() => dir.adminSetHubConfig(by, input)));
+  }
+  if (path === "/v1/admin/hub/rotate-key" && method === "POST") {
+    return audited(env, by, "hub.rotate_key", "monoid-hub", "", () => directory(() => dir.adminRotateHubKey(by)));
+  }
   // Each with its sign-up link: that is the web app's, on the other origin (each product's, `links`, where it is two).
   if (path === "/v1/admin/invite-codes" && method === "GET") return directory(async () => ({ codes: (await dir.inviteCodes()).map((c) => ({ ...c, ...inviteLinks(env, c.code) })) }));
   // { note?, days?, beta?: boolean }: with beta, whoever redeems it is let into the test channel too.

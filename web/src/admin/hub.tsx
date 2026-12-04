@@ -1,0 +1,131 @@
+// Monoid Hub operator settings: Hub URL, rollout mode (off / allowlist / all), and dynamically generated
+// post-quantum ML-DSA-87 signing key (with 24 h grace rotation and /.well-known/monoid-hub-keys URL).
+import { useEffect, useState } from "preact/hooks";
+import { Link } from "wouter-preact";
+import { ChevronRight } from "@stillfail/ui/icons.tsx";
+import { useToast } from "@stillfail/ui/toast.tsx";
+import type { Account } from "../cloud/accounts.ts";
+import { admin, useAction, type AdminHubConfig, type AdminHubMode } from "../cloud/api.ts";
+import { Button, Confirm, CopyCommand, ErrorLine, Field, ICON, MobileBack, Segmented, TextInput, Waiting } from "../ui.tsx";
+import * as pagesCss from "../styles/pages.css.ts";
+import * as shellCss from "../styles/shell.css.ts";
+import { t } from "../i18n.ts";
+import * as css from "./console.css.ts";
+import { Failed, PATH, useKept } from "./shared.tsx";
+
+export function HubPage({ account }: { account: Account }) {
+  const toast = useToast();
+  const { value: cfg, error } = useKept<AdminHubConfig>({ topic: "admin", account: account.sub, list: "hub" });
+  const [url, setUrl] = useState("");
+  const [mode, setMode] = useState<AdminHubMode>("allowlist");
+  const [dirty, setDirty] = useState(false);
+  const [rotating, setRotating] = useState(false);
+
+  useEffect(() => {
+    if (!cfg || dirty) return;
+    setUrl(cfg.url);
+    setMode(cfg.mode);
+  }, [cfg?.url, cfg?.mode, dirty]);
+
+  const save = useAction(
+    () => admin.hubSet(account.sub, { url: url.trim(), mode }),
+    () => {
+      setDirty(false);
+      toast(t("web-pages.admin.hub.saved"));
+    },
+  );
+  const rotate = useAction(
+    () => admin.hubRotateKey(account.sub),
+    () => toast(t("web-pages.admin.hub.rotated")),
+  );
+
+  const modeOptions: { value: AdminHubMode; label: string }[] = [
+    { value: "off", label: t("web-pages.admin.hub.mode.off") },
+    { value: "allowlist", label: t("web-pages.admin.hub.mode.allowlist") },
+    { value: "all", label: t("web-pages.admin.hub.mode.all") },
+  ];
+
+  return (
+    <div className={`${pagesCss.page} ${css.mid}`}>
+      <MobileBack to="/" label={t("web-pages.admin.title")} />
+      <header className={pagesCss.pageHead}>
+        <div>
+          <h1>{t("web-pages.admin.hub")}</h1>
+          <p className={css.hint}>{t("web-pages.admin.hub.lead")}</p>
+        </div>
+      </header>
+      <Failed error={error} />
+      {!cfg ? (
+        !error && <Waiting sample={<section className={pagesCss.card}><p className={css.hint}>{t("web-pages.admin.hub.lead")}</p></section>} />
+      ) : (
+        <>
+          <section className={pagesCss.card}>
+            <Field label={t("web-pages.admin.hub.url")} htmlFor="hub-url" hint={t("web-pages.admin.hub.urlHint")}>
+              <TextInput
+                id="hub-url"
+                placeholder="wss://hub.monoid.build/v1/hub/ws"
+                value={url}
+                onChange={(e) => { setUrl(e.currentTarget.value); setDirty(true); }}
+              />
+            </Field>
+            <Field label={t("web-pages.admin.hub.mode")} hint={t("web-pages.admin.hub.modeHint")}>
+              <Segmented<AdminHubMode>
+                label={t("web-pages.admin.hub.mode")}
+                value={mode}
+                onChange={(v) => { setMode(v); setDirty(true); }}
+                options={modeOptions}
+              />
+            </Field>
+            {save.error && <ErrorLine>{save.error.message}</ErrorLine>}
+            <div className={css.actions}>
+              <Button variant="primary" busy={save.busy} disabled={!dirty} onClick={() => void save.run()}>
+                {t("web-pages.admin.hub.save")}
+              </Button>
+              <Link className={css.line} to={`${PATH.workspaces}?filter=hub`}>
+                <span className={css.grow}>{t("web-pages.admin.hub.allowlistCount", { n: cfg.enabled_workspaces })}</span>
+                <ChevronRight {...ICON} />
+              </Link>
+            </div>
+          </section>
+
+          <section className={pagesCss.card}>
+            <div className={css.group}>{t("web-pages.admin.hub.signingKey")}</div>
+            <p className={css.hint}>{t("web-pages.admin.hub.signingKeyHint")}</p>
+            <dl className={css.kv}>
+              <dt>{t("web-pages.admin.hub.keyId")}</dt>
+              <dd className={shellCss.mono}>{cfg.key_id}</dd>
+              <dt>{t("web-pages.admin.hub.algorithm")}</dt>
+              <dd className={shellCss.mono}>ML-DSA-87 (FIPS 204)</dd>
+              {cfg.prev_key_id && (
+                <>
+                  <dt>{t("web-pages.admin.hub.prevKey")}</dt>
+                  <dd className={shellCss.mono}>{cfg.prev_key_id}</dd>
+                </>
+              )}
+            </dl>
+            <Field label={t("web-pages.admin.hub.keysUrl")} hint={t("web-pages.admin.hub.keysUrlHint")}>
+              <CopyCommand text={cfg.keys_url} />
+            </Field>
+            <Field label={t("web-pages.admin.hub.publicKey")} hint={t("web-pages.admin.hub.publicKeyHint")}>
+              <CopyCommand text={cfg.public_key} />
+            </Field>
+            {rotate.error && <ErrorLine>{rotate.error.message}</ErrorLine>}
+            <div className={css.actions}>
+              <Button variant="danger" busy={rotate.busy} onClick={() => setRotating(true)}>
+                {t("web-pages.admin.hub.rotate")}
+              </Button>
+            </div>
+          </section>
+        </>
+      )}
+      <Confirm
+        open={rotating}
+        onClose={() => setRotating(false)}
+        onConfirm={() => { setRotating(false); void rotate.run(); }}
+        title={t("web-pages.admin.hub.rotateConfirm")}
+        action={t("web-pages.admin.hub.rotate")}
+        description={t("web-pages.admin.hub.rotateBody")}
+      />
+    </div>
+  );
+}

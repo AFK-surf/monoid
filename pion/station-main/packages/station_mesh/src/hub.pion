@@ -11,6 +11,11 @@ pub let HUB_PROTOCOL : Int = 1
 /// The hub as the stations' sync sees it: one more station of each workspace, whose id is no station's (64 hex).
 pub let HUB_PEER : String = "hub"
 pub let HUB_PATH : String = "/v1/hub/ws"
+/// Cloud endpoint & signing tag for stations to fetch short-lived ML-DSA-87 `monoid-hub+jwt` credentials.
+pub let HUB_STATION_TOKEN_PATH : String = "/v1/stations/hub/token"
+pub let HUB_STATION_TOKEN_TAG : String = "stillfail-station-hub-token-v1"
+/// Refresh cached station Hub JWT when fewer than this many seconds remain.
+pub let HUB_TOKEN_REFRESH_MARGIN_SECS : Int64 = 600L
 /// One `state.*` item at most (MEMORY.md and a skill, 512 KiB, carried whole as base64).
 pub let HUB_STATE_MAX_BYTES : Int = 786432
 /// Any other frame at most.
@@ -253,6 +258,112 @@ pub fn hub_settings_of(config : base_codec::Json, env_url : String) -> Option[Hu
     None => None
   }
   Some(HubSettings::{ url, mode, token, fallback: station_common::json_bool_field(hub, "fallback") != Some(false) })
+}
+
+/// Cloud-announced Hub routing from a station's presence `state` frame (`hub: { url, workspaces }`).
+pub struct CloudHub {
+  pub url : String
+  pub workspaces : Array[String]
+}
+
+/// Parses `body.hub` from a still.fail cloud `state` frame; None when absent or invalid.
+pub fn hub_cloud_of(raw : base_codec::Json) -> Option[CloudHub] {
+  match raw {
+    base_codec::Json::Obj(_) => ()
+    _ => return None
+  }
+  let raw_url = match station_common::json_str_field(raw, "url") {
+    Some(u) => station_common::trim_ascii(u)
+    None => return None
+  }
+  let url = match hub_url(raw_url) {
+    Some(u) => u
+    None => return None
+  }
+  let ws_arr = match base_codec::json_get(raw, "workspaces") {
+    Some(base_codec::Json::Arr(a)) => a
+    _ => return None
+  }
+  let workspaces : Array[String] = []
+  for i in 0..<ws_arr.length() {
+    match ws_arr[i] {
+      base_codec::Json::Str(s) => {
+        let trimmed = station_common::trim_ascii(s)
+        if trimmed != "" && !station_common::str_array_contains(workspaces, trimmed) {
+          workspaces.push(trimmed)
+        }
+      }
+      _ => ()
+    }
+  }
+  if workspaces.length() == 0 {
+    return None
+  }
+  Some(CloudHub::{ url, workspaces })
+}
+
+/// Resolves effective Hub settings: local config (`hub.url` / `STILLFAIL_HUB_URL`) overrides Cloud-announced `cloud_hub`.
+/// Returns `(HubSettings, cloud_managed)`.
+pub fn hub_effective_settings(
+  config_raw : base_codec::Json,
+  env_url : String,
+  cloud_hub : Option[CloudHub],
+) -> Option[(HubSettings, Bool)] {
+  match hub_settings_of(config_raw, env_url) {
+    Some(local) => Some((local, false))
+    None =>
+      match cloud_hub {
+        Some(ch) =>
+          match hub_url(ch.url) {
+            Some(url) =>
+              if ch.workspaces.length() > 0 {
+                Some((HubSettings::{ url, mode: "resident", token: None, fallback: true }, true))
+              } else {
+                None
+              }
+            None => None
+          }
+        None => None
+      }
+  }
+}
+
+/// Filters a station's full workspace memberships by an optional Cloud-announced allowlist.
+pub fn hub_filter_workspaces(
+  full_workspaces : Array[String],
+  allowed : Option[Array[String]],
+) -> Array[String] {
+  match allowed {
+    None => full_workspaces
+    Some(allow) => {
+      let out : Array[String] = []
+      for i in 0..<full_workspaces.length() {
+        let ws = full_workspaces[i]
+        if station_common::str_array_contains(allow, ws) {
+          out.push(ws)
+        }
+      }
+      out
+    }
+  }
+}
+
+/// Whether a cached station ML-DSA-87 JWT must be refreshed before sending `hello`.
+pub fn hub_token_needs_refresh(
+  expires_at_secs : Int64,
+  now_secs : Int64,
+  token_workspaces : Array[String],
+  wanted_workspaces : Array[String],
+) -> Bool {
+  if expires_at_secs - now_secs <= HUB_TOKEN_REFRESH_MARGIN_SECS {
+    return true
+  }
+  for i in 0..<wanted_workspaces.length() {
+    if !station_common::str_array_contains(token_workspaces, wanted_workspaces[i]) {
+      return true
+    }
+  }
+  false
 }
 
 // ── frames ──

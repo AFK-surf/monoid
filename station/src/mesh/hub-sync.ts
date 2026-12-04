@@ -22,9 +22,9 @@ import { asEntry, bodyHash, type Entry } from "../../../shared/lock.ts";
 import { hashOf } from "../../../shared/log-keep.ts";
 import type { Json } from "../store/store.ts";
 import { type PeerBus, Refused, type PeerCall, type Rtt } from "./bus.ts";
-import { HubClient, type HubDial, HubError, loadHubPqKey } from "./hub-client.ts";
+import { HubClient, type HubDial, HubError, type HubTokenResult, loadHubPqKey } from "./hub-client.ts";
 import { HubClientBridge } from "./hub-client-bridge.ts";
-import { HUB_PEER, type HubSettings, type StateEvent, type StateItem, type StateKind } from "./hub-protocol.ts";
+import { HUB_PEER, type HubSettings, type StateEvent, type StateItem, type StateKind, hubSettingsOf, hubUrl } from "./hub-protocol.ts";
 import type { Admin } from "../api/admin.ts";
 import type { Events } from "../api/events.ts";
 import type { Accepted } from "../cloud/provider.ts";
@@ -557,8 +557,33 @@ export class HubSyncBridge {
 // ── the hub as the mesh starts it ──
 
 /// The workspaces a station is heard in at its hub: its whole ones, once its roster is current (as it is kept level in
-/// them: HubSyncBridge); none before.
-export const hubWorkspaces = (cloud: Cloud): string[] => (cloud.state && cloud.peersCurrent ? cloud.fullMemberships().map((m) => m.workspace) : []);
+/// them: HubSyncBridge); none before. When `allowed` is provided (Cloud-announced allowlist), intersected with it.
+export const hubWorkspaces = (cloud: Cloud, allowed?: readonly string[] | null): string[] => {
+  if (!cloud.state || !cloud.peersCurrent) return [];
+  const full = cloud.fullMemberships().map((m) => m.workspace);
+  if (allowed === undefined || allowed === null) return full;
+  const set = new Set(allowed);
+  return full.filter((ws) => set.has(ws));
+};
+
+/// Resolves effective Hub settings: explicit local config (`hub.url` / `STILLFAIL_HUB_URL`) wins; otherwise uses
+/// Cloud-announced `cloud.state.hub` (managed in the admin console). Returns null when Hub is off.
+export function effectiveHubSettings(
+  configRaw: any,
+  cloud: Cloud,
+  env: Record<string, string | undefined> = process.env,
+): { settings: HubSettings; cloudManaged: boolean } | null {
+  const local = hubSettingsOf(configRaw, env);
+  if (local !== null) return { settings: local, cloudManaged: false };
+  const cloudHub = cloud.state?.hub;
+  if (!cloudHub || cloudHub.workspaces.length === 0) return null;
+  const checked = hubUrl(cloudHub.url);
+  if (checked === null) return null;
+  return {
+    settings: { url: checked, mode: "resident", fallback: true },
+    cloudManaged: true,
+  };
+}
 
 export type HubStart = {
   cloud: Cloud;
@@ -575,6 +600,9 @@ export type HubStart = {
   events?: Events;
   up?: () => boolean;
   accepted?: () => Accepted;
+  /// When true, Hub URL and allowed workspaces come from `cloud.state.hub` and JWTs come from `tokenProvider`.
+  cloudManaged?: boolean;
+  tokenProvider?: (pkSha256: string) => Promise<HubTokenResult | null>;
   dial?: HubDial;
 };
 
@@ -584,11 +612,14 @@ export type HubStart = {
 export function startHub(settings: HubSettings, s: HubStart) {
   return Effect.gen(function* () {
     const { cloud, peers, side } = s;
+    const allowedWorkspaces = () => (s.cloudManaged ? (cloud.state?.hub?.workspaces ?? []) : null);
     const client = yield* Effect.acquireRelease(
       Effect.sync(() => new HubClient({
-        url: settings.url, station: s.station, mode: settings.mode, ...(settings.token ? { token: settings.token } : {}),
+        url: settings.url, station: s.station, mode: settings.mode,
+        ...(settings.token ? { token: settings.token } : {}),
+        ...(s.tokenProvider ? { tokenProvider: s.tokenProvider } : {}),
         pqKey: loadHubPqKey(join(meshDir(s.data), "hub-mldsa87.key")),
-        workspaces: () => hubWorkspaces(cloud),
+        workspaces: () => hubWorkspaces(cloud, allowedWorkspaces()),
         cursorPath: join(meshDir(s.data), "hub-cursor.json"),
         ...(s.dial ? { dial: s.dial } : {}),
       })),
@@ -603,7 +634,11 @@ export function startHub(settings: HubSettings, s: HubStart) {
     });
     const call = wrapPeerCallWithHub(client, s.iroh, {
       home: () => cloud.home(),
-      inWorkspace: (station, ws) => cloud.peersCurrent && cloud.membership(ws)?.peers.some((p) => p?.id === station) === true,
+      inWorkspace: (station, ws) => {
+        if (!cloud.peersCurrent || cloud.membership(ws)?.peers.some((p) => p?.id === station) !== true) return false;
+        const allowed = allowedWorkspaces();
+        return allowed === null || allowed.includes(ws);
+      },
       fallback: settings.fallback,
       mirror: bridge.mirror.call,
     });

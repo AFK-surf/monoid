@@ -146,6 +146,8 @@ export const SEEN_MOST = 1024;
 
 export type HubCursor = { epoch: number; lastInboxSeq: number; seen: string[] };
 
+export type HubTokenResult = { token: string; expiresAt: number; workspaces?: string[] };
+
 export type HubClientOptions = {
   url: string;
   station: string;
@@ -153,6 +155,8 @@ export type HubClientOptions = {
   workspaces: () => string[];
   mode?: Mode;
   token?: string;
+  /// Dynamic ML-DSA-87 JWT provider (e.g. Cloud `POST /v1/stations/hub/token`) used when no static `token` is set.
+  tokenProvider?: (pkSha256: string) => Promise<HubTokenResult | null>;
   /// Post-quantum ML-DSA-87 identity key used to sign the Hub's challenge nonce in `hello`.
   pqKey?: HubPqKey;
   /// Where the cursor is kept (null: in memory only, as in tests).
@@ -192,6 +196,7 @@ export class HubClient {
   readonly #seen: Set<string>;
   #socket: HubSocket | null = null;
   #helloSent = false;
+  #cachedToken: { token: string; expiresAt: number; workspaces: Set<string> | null } | null = null;
   #welcomed = false;
   #hubId = "";
   #stopped = true;
@@ -370,6 +375,7 @@ export class HubClient {
   workspacesChanged(): void {
     if (this.#stopped || this.#socket === null || wordOf(this.#opts.workspaces()) === this.#said) return;
     log.info("hub", "this station's workspaces changed; connecting again to say them", {});
+    this.#cachedToken = null;
     this.nextEpoch();
     this.reconnect();
   }
@@ -407,16 +413,47 @@ export class HubClient {
   #sendHello(nonce: string): void {
     if (this.#helloSent || this.#socket === null) return;
     this.#helloSent = true;
+    const sock = this.#socket;
     const workspaces = this.#opts.workspaces();
-    this.#said = wordOf(workspaces);
-    const msg = hubHelloSignMessage(nonce, this.station, this.#cursor.epoch, workspaces);
-    this.#write({
-      type: "hello", protocol: HUB_PROTOCOL, role: "station", station: this.station, workspaces, mode: this.mode,
-      epoch: this.#cursor.epoch, lastInboxSeq: this.#cursor.lastInboxSeq,
-      publicKey: this.#pqKey.publicKey,
-      signature: this.#pqKey.sign(msg),
-      ...(this.#opts.token ? { token: this.#opts.token } : {}),
-    });
+    const finish = (token: string | undefined) => {
+      if (this.#stopped || this.#socket !== sock) return;
+      this.#said = wordOf(workspaces);
+      const msg = hubHelloSignMessage(nonce, this.station, this.#cursor.epoch, workspaces);
+      this.#write({
+        type: "hello", protocol: HUB_PROTOCOL, role: "station", station: this.station, workspaces, mode: this.mode,
+        epoch: this.#cursor.epoch, lastInboxSeq: this.#cursor.lastInboxSeq,
+        publicKey: this.#pqKey.publicKey,
+        signature: this.#pqKey.sign(msg),
+        ...(token ? { token } : {}),
+      });
+    };
+    if (this.#opts.token) return finish(this.#opts.token);
+    if (!this.#opts.tokenProvider) return finish(undefined);
+    const nowSec = Math.floor(this.#now() / 1000);
+    const cached = this.#cachedToken;
+    const coversAll = cached !== null && (cached.workspaces === null || workspaces.every((w) => cached.workspaces!.has(w)));
+    if (cached !== null && cached.expiresAt - nowSec > 600 && coversAll) return finish(cached.token);
+    void this.#opts.tokenProvider(this.#pqKey.pkSha256).then(
+      (res) => {
+        if (this.#stopped || this.#socket !== sock) return;
+        if (!res || !res.token) {
+          log.warn("hub", "station hub token provider returned no token; reconnecting with backoff", {});
+          this.#drop("no hub token");
+          return;
+        }
+        this.#cachedToken = {
+          token: res.token,
+          expiresAt: res.expiresAt,
+          workspaces: Array.isArray(res.workspaces) ? new Set(res.workspaces) : null,
+        };
+        finish(res.token);
+      },
+      (e: Error) => {
+        if (this.#stopped || this.#socket !== sock) return;
+        log.warn("hub", "failed to obtain station hub ML-DSA-87 JWT; reconnecting with backoff", { error: e?.message ?? String(e) });
+        this.#drop("hub token fetch failed");
+      },
+    );
   }
 
   /// The connection is gone: what waited on it fails, and it is opened again after a backoff.
@@ -508,6 +545,7 @@ export class HubClient {
         return;
       case "kicked":
         this.#kickedFor = f.reason;
+        this.#cachedToken = null;
         log.warn("hub", "the hub let this connection go", { reason: f.reason });
         this.#tell("kicked", f.reason);
         this.#drop(`kicked: ${f.reason}`);

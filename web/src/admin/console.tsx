@@ -22,6 +22,7 @@ import { t } from "../i18n.ts";
 import { NAME } from "../channel.ts";
 import { Detail, Failed, Marks, narrow, PATH, PENDING, SAMPLE_OVERVIEW, SAMPLE_USER, sampleRows, useKept } from "./shared.tsx";
 import { FeedbackDetail } from "./feedback.tsx";
+import { HubPage } from "./hub.tsx";
 import { NewWorkspaceDialog, WorkspaceDetail } from "./workspace.tsx";
 import { RelaysPage } from "./relays.tsx";
 import type { List, ListView, Overview, Row, UserPage } from "./types.ts";
@@ -44,6 +45,7 @@ export function Console({ account }: { account: Account }) {
           <NavRow to="/codes"><Ticket {...ICON} />{t("web-pages.cloud.inviteCode")}</NavRow>
           <NavRow to="/feedback"><Said {...ICON} />{t("web-pages.admin.feedback")}</NavRow>
           <NavRow to="/relays"><Server {...ICON} />{t("web-pages.admin.relays")}</NavRow>
+          <NavRow to="/hub"><Server {...ICON} />{t("web-pages.admin.hub")}</NavRow>
           <NavRow to="/keys"><Key {...ICON} />{t("web-pages.admin.keys")}</NavRow>
           <NavRow to="/audit"><ListIcon {...ICON} />{t("web-pages.admin.audit")}</NavRow>
         </div>
@@ -61,6 +63,7 @@ export function Console({ account }: { account: Account }) {
           <Route path="/codes"><ListPage account={account} list="invite-codes" /></Route>
           <Route path="/feedback/:id?"><ListPage account={account} list="feedback" /></Route>
           <Route path="/relays"><RelaysPage account={account} /></Route>
+          <Route path="/hub"><HubPage account={account} /></Route>
           <Route path="/keys"><ListPage account={account} list="keys" /></Route>
           <Route path="/audit"><ListPage account={account} list="audit" /></Route>
           <Route><Redirect to="/" replace /></Route>
