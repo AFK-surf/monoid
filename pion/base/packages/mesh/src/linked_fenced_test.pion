@@ -34,7 +34,7 @@ fn lfx_link(net : SimNet, client : Mesh, peer : String, tag : String, off : Opti
 }
 
 /// A client on r1 and r2 whose `linked` and `prepare` are recorded, linked to a server on both.
-fn lfx_pair(net : SimNet, seen : Array[(Int, String)], prepared : Array[String], three : Bool = false, hold : Option[effect::Deferred[Unit]] = None) -> (Mesh, Mesh) {
+fn lfx_pair(net : SimNet, seen : Array[(Int, String)], prepared : Array[String], three : Bool = false, hold : Option[effect::Deferred[Unit]] = None, hot : Bool = false) -> (Mesh, Mesh) {
   let _ = net.relay(sim_r1, 40)
   let _ = net.relay(sim_r2, 20)
   let relays = [sim_r1, sim_r2]
@@ -65,6 +65,7 @@ fn lfx_pair(net : SimNet, seen : Array[(Int, String)], prepared : Array[String],
         None => k(effect::Exit::Succeeded(()))
       }
     }),
+    hot_relays=if hot { hot_relays_default } else { 0 },
   )
   let client = match run_sync(net.rt, fn(k : (effect::Exit[Mesh]) -> Unit) -> Unit { Mesh::make_k(net.shells[0], c_store, opts, k) }) {
     effect::Exit::Succeeded(m) => m
@@ -392,5 +393,144 @@ test "a relay turned on again off the main endpoint is dialled at once, not at t
   client.set_ways(peer, off=Some([sim_r1]))
   net.rt.advance(10)
   lfx_must(lfx_bound_on(net, [r3]) == 1, "r3 not dialled at once: " + lfx_bound_on(net, [r3]).to_string())
+  lfx_close(net, client, server)
+}
+
+test "a pending first dial takes a reachable relay when the workspace reopens it" {
+  let net = SimNet::new()
+  let seen : Array[(Int, String)] = []
+  let prepared : Array[String] = []
+  let (client, server) = lfx_pair(net, seen, prepared)
+  let peer = server.device_id()
+  let slow = net.relay(sim_r1, 40)
+  slow.down = true
+  let got : Array[effect::Exit[Link]] = []
+  let _ = net.rt.fork_quiet(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+    client.link_k(peer, sim_creds("opening"), fn(ex : effect::Exit[Link]) -> Unit {
+      got.push(ex)
+      k(effect::Exit::Succeeded(()))
+    }, off=Some([direct_name, sim_r2]))
+  })
+  net.rt.advance(10)
+  lfx_must(got.length() == 0 && net.connects.length() == 1, "initial dial in progress")
+  client.set_ways(peer, off=Some([direct_name]))
+  net.rt.advance(1000)
+  let ok = if got.length() == 1 {
+    match got[0] {
+      effect::Exit::Succeeded(l) => opt_str_is(l.via(), sim_r2)
+      _ => false
+    }
+  } else { false }
+  let attempts = net.connects.length()
+  let callbacks = got.length()
+  net.rt.advance(onto_max_ms + connect_timeout_ms + 1000)
+  let original = if got.length() == 1 {
+    match got[0] {
+      effect::Exit::Succeeded(_) => "connected"
+      effect::Exit::Failed(e) => code_of(e)
+      _ => "interrupted"
+    }
+  } else { "no answer" }
+  let retry = lfx_link(net, client, peer, "next request", None)
+  lfx_must(ok, "reopening r2: after 1s callbacks=" + callbacks.to_string() + ", attempts=" + attempts.to_string() + ", first result=" + original + ", next request via=" + retry.via().unwrap_or("?"))
+  lfx_close(net, client, server)
+}
+
+test "a workspace turning off one relay keeps the entries for unrelated healthy relays" {
+  let net = SimNet::new()
+  let seen : Array[(Int, String)] = []
+  let prepared : Array[String] = []
+  let (client, server) = lfx_pair(net, seen, prepared)
+  let peer = server.device_id()
+  let entry = "https://r2.sim:8443/"
+  client.retune([sim_r1, sim_r2], entries=[RelayEntry::new(entry, sim_r2)])
+  net.rt.advance(10)
+  let place = Place::{peer: peer, link_scope: ""}
+  lfx_must(client.ways_for(place).contains(entry), "entry available before update")
+  client.set_ways(peer, off=Some([sim_r1]))
+  lfx_must(client.ways_for(place).contains(entry), "r2 entry disappeared when only r1 was turned off")
+  lfx_close(net, client, server)
+}
+
+fn lfx_told_new_relay(hot : Bool) -> Unit {
+  let net = SimNet::new()
+  let seen : Array[(Int, String)] = []
+  let prepared : Array[String] = []
+  let (client, server) = lfx_pair(net, seen, prepared, hot=hot)
+  let peer = server.device_id()
+  let link = lfx_link(net, client, peer, "main", None)
+  lfx_must(link.pin.is_none(), "on main")
+  let r3 = "https://r3.sim/"
+  net.addr_updates.clear()
+  client.set_ways(peer, theirs=Some([r3]), off=Some([]))
+  net.rt.advance(10)
+  let mut told = false
+  for args in net.addr_updates {
+    if base_codec::json_stringify(args).contains(r3) { told = true }
+  }
+  lfx_must(told, "main endpoint received no peer address update with new r3, hot " + hot.to_string())
+  lfx_close(net, client, server)
+}
+
+test "a healthy main endpoint is told the new peer relay address on a workspace update" {
+  lfx_told_new_relay(false)
+}
+
+test "with hot relays, the main endpoint is told the new peer relay address once they synced" {
+  lfx_told_new_relay(true)
+}
+
+test "a first dial through on a way turned off meanwhile is let go and dialled again on the ways left" {
+  let net = SimNet::new()
+  let seen : Array[(Int, String)] = []
+  let prepared : Array[String] = []
+  let (client, server) = lfx_pair(net, seen, prepared)
+  let peer = server.device_id()
+  let got : Array[effect::Exit[Link]] = []
+  let ask = fn(tag : String, off : Array[String]) -> Unit {
+    let _ = net.rt.fork_quiet(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+      client.link_k(peer, sim_creds(tag), fn(ex : effect::Exit[Link]) -> Unit {
+        got.push(ex)
+        k(effect::Exit::Succeeded(()))
+      }, off=Some(off))
+    })
+  }
+  ask("first", [direct_name, sim_r2])
+  net.rt.advance(10)
+  lfx_must(got.length() == 0, "dialled on r1")
+  // (told by a request joining it, which tries nothing beside: only the settling lets r1's link go)
+  ask("joined", [direct_name, sim_r1])
+  net.rt.advance(2000)
+  lfx_must(got.length() == 2, "both answered: " + got.length().to_string())
+  for ex in got {
+    let via = match ex {
+      effect::Exit::Succeeded(l) => l.via().unwrap_or("?")
+      _ => "failed"
+    }
+    lfx_must(via == sim_r2, "handed a link via " + via)
+  }
+  lfx_close(net, client, server)
+}
+
+test "one relay turned off takes the entries leading to it and those on its machine, no other" {
+  let net = SimNet::new()
+  let seen : Array[(Int, String)] = []
+  let prepared : Array[String] = []
+  let (client, server) = lfx_pair(net, seen, prepared)
+  let peer = server.device_id()
+  let place = Place::{ peer: peer, link_scope: "" }
+  // (one leading to r1 on a machine of its own; one on r1's machine leading to r2; one on r2's machine leading to r2)
+  let to_r1 = "https://e1.sim/"
+  let on_r1 = "https://R1.sim:8443/"
+  let on_r2 = "https://r2.sim:8443/"
+  client.retune([sim_r1, sim_r2], entries=[RelayEntry::new(to_r1, sim_r1), RelayEntry::new(on_r1, sim_r2), RelayEntry::new(on_r2, sim_r2)])
+  net.rt.advance(10)
+  let all = client.ways_for(place)
+  lfx_must(all.contains(to_r1) && all.contains(on_r1) && all.contains(on_r2), "every entry with nothing off")
+  client.set_ways(peer, off=Some([sim_r1]))
+  let left = client.ways_for(place)
+  lfx_must(!left.contains(to_r1), "an entry leading to r1 kept with r1 off")
+  lfx_must(!left.contains(on_r1), "an entry on r1's machine kept with r1 off")
+  lfx_must(left.contains(on_r2), "r2's entry dropped with r1 off")
   lfx_close(net, client, server)
 }

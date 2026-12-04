@@ -104,6 +104,7 @@ struct SimNet {
   relay_ops : Array[String]
   keys : Array[Array[Bytes]]
   mut next_draw : Int
+  addr_updates : Array[base_codec::Json]
   bind_args : Map[Int, base_codec::Json]
   // the `addr` of every `iroh.connect`, in order
   connects : Array[base_codec::Json]
@@ -120,6 +121,7 @@ fn SimNet::new() -> SimNet {
     dials: [],
     connects: [],
     bind_args: Map::new(),
+    addr_updates: [],
     said: [[], []],
     taps: None,
     tapped: [],
@@ -333,6 +335,7 @@ fn SimNet::ask(self : SimNet, side : Int, op : String, args : base_codec::Json) 
     }
   }
   if op == "iroh.addAddr" {
+    if side == 0 { self.addr_updates.push(args) }
     return shell::AskResult::Ok(base_codec::json_obj([]))
   }
   if op == "conn.remoteId" {

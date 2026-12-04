@@ -672,12 +672,29 @@ fn Mesh::dial(
   opening
 }
 
-fn Mesh::dialled(self : Mesh, place : Place, opening : Opening, beside : Bool, made : effect::Exit[Link]) -> Unit {
+fn Mesh::dialled(
+  self : Mesh,
+  place : Place,
+  opening : Opening,
+  beside : Bool,
+  made : effect::Exit[Link],
+  again : Bool = false,
+) -> Unit {
   opening.dials -= 1
   match made {
     effect::Exit::Succeeded(link) => {
       if opening.result.is_some() {
         link.close()
+        return
+      }
+      // Come through on a way the station's ways no longer let it go (told them while it was dialled: `set_ways`): let
+      // go, and the one tried beside it on the ways it may go taken, or it dialled on those now, once (`mesh.ts`
+      // `#open`).
+      if !again && self.way_off(place, link) {
+        link.close(reason="way turned off")
+        if opening.dials == 0 && !self.closed {
+          self.dial_again(place, opening)
+        }
         return
       }
       opening.result = Some(Opened::Open(link))
@@ -729,6 +746,24 @@ fn Mesh::dialled(self : Mesh, place : Place, opening : Opening, beside : Bool, m
     }
     effect::Exit::Interrupted => ()
   }
+}
+
+/// `opening` dialled once more on the ways its station may go now, its first through on one it may not (`dialled`).
+fn Mesh::dial_again(self : Mesh, place : Place, opening : Opening) -> Unit {
+  opening.dials += 1
+  opening.hedge = Some(
+    self.fibers.fork_named("mesh dial again", fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+      self.dial_all_k(place, opening.credentials, opening.fresh, fn(ex : effect::Exit[Link]) -> Unit {
+        match ex {
+          effect::Exit::Interrupted => fk(effect::Exit::Interrupted)
+          other => {
+            self.dialled(place, opening, true, other, again=true)
+            fk(effect::Exit::Succeeded(()))
+          }
+        }
+      })
+    }),
+  )
 }
 
 fn Mesh::changed(self : Mesh) -> Unit {

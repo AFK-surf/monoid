@@ -118,6 +118,38 @@ fn relay_host(relay : String) -> String {
   sb.to_string()
 }
 
+/// A URL's host name alone, no port (`mesh.ts` `hostOf`); empty where there is none.
+fn url_hostname(url : String) -> String {
+  if !str_contains(url, "://") {
+    return ""
+  }
+  let host = relay_host(url)
+  // (past any user info)
+  let mut start = 0
+  for i in 0..<host.length() {
+    if host.code_unit_at(i) == 64 {
+      start = i + 1
+    }
+  }
+  let sb = StringBuilder::new()
+  let bracket = start < host.length() && host.code_unit_at(start) == 91
+  for i in start..<host.length() {
+    let c = host.code_unit_at(i)
+    if bracket {
+      sb.write_byte(c as Byte)
+      if c == 93 {
+        break
+      }
+    } else if c == 58 {
+      break
+    } else {
+      // (lower case, as URL parsing gives a host name)
+      sb.write_byte((if c >= 65 && c <= 90 { c + 32 } else { c }) as Byte)
+    }
+  }
+  sb.to_string()
+}
+
 struct Way {
   uid : Int
   link : Link
@@ -308,12 +340,10 @@ fn Mesh::ways_for(self : Mesh, place : Place) -> Array[String] {
   if self.is_off(place, ours_name) {
     return out
   }
-  for i in 0..<self.relays.length() {
-    if self.is_off(place, self.relays[i]) {
-      return out
-    }
-  }
   for i in 0..<self.entries.length() {
+    if self.entry_off(place, self.entries[i]) {
+      continue
+    }
     let e = self.entries[i].entry
     let ek = relay_key(e)
     let mut found = false
@@ -328,6 +358,24 @@ fn Mesh::ways_for(self : Mesh, place : Place) -> Array[String] {
     }
   }
   out
+}
+
+/// Whether an entry goes through a relay the station's workspace turned off (`mesh.ts` `#entryOff`): the one it leads to,
+/// or one whose machine it is on (an entry is a port of a relay's machine), never every entry for one relay off.
+fn Mesh::entry_off(self : Mesh, place : Place, entry : RelayEntry) -> Bool {
+  if self.is_off(place, entry.relay) {
+    return true
+  }
+  let host = url_hostname(entry.entry)
+  if host.length() == 0 {
+    return false
+  }
+  for i in 0..<self.relays.length() {
+    if self.is_off(place, self.relays[i]) && url_hostname(self.relays[i]) == host {
+      return true
+    }
+  }
+  false
 }
 
 fn Mesh::main_allowed(self : Mesh, place : Place) -> Bool {
@@ -1645,19 +1693,48 @@ fn Mesh::apply_ways(self : Mesh, place : Place, theirs : Option[Array[String]], 
           None => ()
         }
       }
-    } else if redial && more && !self.closed && c.usable() && !self.main_on(place) {
-      // (a way more it may go off the main endpoint, a relay of its own added or one turned on again: dialled now)
-      ws.explored_at = None
-      let creds = c.credentials
-      let _ = self.fibers.fork_named("mesh explore", fn(efk : (effect::Exit[Unit]) -> Unit) -> Unit {
-        self.explore_k(place, creds, false, efk)
-      })
+    } else if redial && more && !self.closed && c.usable() {
+      // (a way more it may go, a relay of its own added or one turned on again: dialled now, not at the next
+      // `explore_ms`; on the main endpoint, iroh told of the relays it is on, after the hot relays synced)
+      if self.main_on(place) {
+        if self.has_hot_mode() {
+          let _ = self.fibers.fork_named("mesh ways addr", fn(afk : (effect::Exit[Unit]) -> Unit) -> Unit {
+            self.sync_hot_now_k(fn(_ : effect::Exit[Unit]) -> Unit {
+              self.tell_ways_addr(place)
+              afk(effect::Exit::Succeeded(()))
+            })
+          })
+        } else {
+          self.tell_ways_addr(place)
+        }
+      } else {
+        ws.explored_at = None
+        let creds = c.credentials
+        let _ = self.fibers.fork_named("mesh explore", fn(efk : (effect::Exit[Unit]) -> Unit) -> Unit {
+          self.explore_k(place, creds, false, efk)
+        })
+      }
     }
-    None => ()
+    None =>
+    // (being opened on the ways of before: tried beside on the ways it may go now; the first through on a way it may
+    // not go is let go: `dialled`)
+    if redial && !self.closed {
+      match self.links.get(place.map_key()) {
+        Some(op) => if op.result.is_none() { self.hedge(place, op) }
+        None => ()
+      }
+    }
   }
   self.release_pinned()
   self.schedule_hot_sync()
   self.steer_if(place)
+}
+
+/// The main endpoint told the relays and addresses the station is at now (`mesh.ts` `#setWays`' `addAddr`).
+fn Mesh::tell_ways_addr(self : Mesh, place : Place) -> Unit {
+  if !self.closed && !self.rebinding {
+    self.tell_addr(self.endpoint, place.peer, self.relays_for(place), self.ips(place))
+  }
 }
 
 pub fn Mesh::set_ways(
