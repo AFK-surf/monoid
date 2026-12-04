@@ -6,6 +6,7 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle | Android idle PSS |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [7fe0a3712](https://github.com/AFK-surf/monoid/commit/7fe0a371224e54f96365b20e2a0510bdde77c113) fix(mbui,pion): split-fade solid tab bar, smooth s | 0 | 0 | 0 | 32.09 |  | 30.91 | 59.35 | 124.88 | 120.98 |
 | [53dd41401](https://github.com/AFK-surf/monoid/commit/53dd414014767ae5d7f4a42ad622eedbb8383601) feat(pion/client-core): answer device.add, device. | 0 | 0 | 0 | 32.09 |  | 30.91 | 59.35 | 125.06 | 119.79 |
 | [c3d20e4e2](https://github.com/AFK-surf/monoid/commit/c3d20e4e2238ecf18d0b7bc453768fdd9560bed2) fix(station): roll back previous release and servi | 0 | 0 | 0 | 32.09 |  | 30.91 | 59.35 | 125.06 | 119.79 |
 | [0dcdf058b](https://github.com/AFK-surf/monoid/commit/0dcdf058bfcfd95602a14da596055e5ca13f4d34) feat(core,ui): add unread-only filter to chat list | 0 | 0 | 0 | 32.09 |  | 30.91 | 59.35 | 125.31 | 117.54 |
@@ -45,12 +46,12 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [58bf934d7](https://github.com/AFK-surf/monoid/commit/58bf934d7cbda680d63623fe0c76e074ef575f4a) fix(ui): map copilot provider logo to github maker | 0 | 0 | 0 | 31.99 |  | 30.79 | 59.07 | 125.75 | 125.9 |
 | [581a07e24](https://github.com/AFK-surf/monoid/commit/581a07e24eee5046cc2d928fa0d9911e3d7ae780) feat(pion/station-host): cloudEntry validation, wa | 0 | 0 | 0 | 31.99 |  | 30.79 | 59.07 | 112.22 | 121.82 |
 | [f41d84814](https://github.com/AFK-surf/monoid/commit/f41d848149242864629424c437a88fc5a440b118) feat(pion-core): fonts, files' tabs, drive places, | 0 | 0 | 0 | 31.99 |  | 30.79 | 59.07 | 122.06 | 121.82 |
-| [5ed845d66](https://github.com/AFK-surf/monoid/commit/5ed845d66809a1975a91d2e66be9709d01a6dbbe) docs(releases): 0.1.12655 stable notes (#10071) | 0 | 0 | 0 | 31.98 |  | 30.79 | 59.07 | 125.73 | 134.39 |
 
 ## Minimal framework baseline (`libs/ui` `demo`)
 
 | commit | web app.js br | gzip | raw | APK | libmbui.so | Mac zip | Mac program | Mac idle |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| [7fe0a3712](https://github.com/AFK-surf/monoid/commit/7fe0a371224e54f96365b20e2a0510bdde77c113) fix(mbui,pion): split-fade solid tab bar, smooth s | 0.63 | 0.82 | 3.18 | 4.18 | 7.79 | 2.36 | 6.58 | 57.95 |
 | [53dd41401](https://github.com/AFK-surf/monoid/commit/53dd414014767ae5d7f4a42ad622eedbb8383601) feat(pion/client-core): answer device.add, device. | 0.63 | 0.82 | 3.18 | 4.18 | 7.79 | 2.36 | 6.58 | 58.16 |
 | [c3d20e4e2](https://github.com/AFK-surf/monoid/commit/c3d20e4e2238ecf18d0b7bc453768fdd9560bed2) fix(station): roll back previous release and servi | 0.63 | 0.82 | 3.18 | 4.18 | 7.79 | 2.36 | 6.58 | 58.02 |
 | [0dcdf058b](https://github.com/AFK-surf/monoid/commit/0dcdf058bfcfd95602a14da596055e5ca13f4d34) feat(core,ui): add unread-only filter to chat list | 0.63 | 0.82 | 3.18 | 4.18 | 7.79 | 2.36 | 6.58 | 57.74 |
@@ -90,4 +91,3 @@ Written by .github/workflows/mbui-size.yml; every line in mbui-size.jsonl (bytes
 | [58bf934d7](https://github.com/AFK-surf/monoid/commit/58bf934d7cbda680d63623fe0c76e074ef575f4a) fix(ui): map copilot provider logo to github maker | 0.63 | 0.82 | 3.17 | 4.17 | 7.75 | 2.34 | 6.54 | 58.84 |
 | [581a07e24](https://github.com/AFK-surf/monoid/commit/581a07e24eee5046cc2d928fa0d9911e3d7ae780) feat(pion/station-host): cloudEntry validation, wa | 0.63 | 0.82 | 3.17 | 4.17 | 7.75 | 2.34 | 6.54 | 67.96 |
 | [f41d84814](https://github.com/AFK-surf/monoid/commit/f41d848149242864629424c437a88fc5a440b118) feat(pion-core): fonts, files' tabs, drive places, | 0.63 | 0.82 | 3.17 | 4.17 | 7.75 | 2.34 | 6.54 | 59.82 |
-| [5ed845d66](https://github.com/AFK-surf/monoid/commit/5ed845d66809a1975a91d2e66be9709d01a6dbbe) docs(releases): 0.1.12655 stable notes (#10071) | 0.63 | 0.82 | 3.17 | 4.17 | 7.75 | 2.34 | 6.54 | 58.9 |
