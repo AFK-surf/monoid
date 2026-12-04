@@ -3,8 +3,9 @@
 // the browser kept (started once, closed when idle, started again when it dies in use) on a test clock. The real
 // Chrome is side/browser.test.ts's.
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { spawn } from "node:child_process";
+import { hostname, tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
 import { type Clock, Effect, Exit, Scope } from "effect";
@@ -21,7 +22,9 @@ import { Gate } from "../src/browser/gate.ts";
 import { expired, keptOf, ofSites, siteCookies, stateOf } from "../src/browser/signins.ts";
 import { passkeyOf, sitePasskeys } from "../src/browser/passkeys.ts";
 import type { Cdp, CdpEvent } from "../src/browser/cdp.ts";
-import { type ChromeHost, type Running, chromeArgs, headfulAgent, parseActivePort, readState } from "../src/browser/chrome.ts";
+import { type ChromeHost, PROFILE_IN_USE_EXIT, type Running, SINGLETON_FILES, chromeArgs, chromeHost, headfulAgent, parseActivePort, parseSingletonLock, readState } from "../src/browser/chrome.ts";
+import { platform } from "../src/platform/index.ts";
+import { pidAlive } from "../src/ops/group.ts";
 import { Owners } from "../src/browser/owners.ts";
 import { browserDoor, sessionOfPath, sessionPath } from "../src/browser/proxy.ts";
 import { Tabs } from "../src/browser/tabs.ts";
@@ -1644,3 +1647,160 @@ test("a tab that crashes is told with Chrome's word for it; a target no tab is, 
   assert.deepEqual(crashed, [["A", "killed"]]);
   t.close();
 });
+
+test("parseSingletonLock parses <hostname>-<pid> including hyphenated hostnames and rejects invalid targets", () => {
+  assert.deepEqual(parseSingletonLock("Studio.local-48123"), { host: "Studio.local", pid: 48123 });
+  assert.deepEqual(parseSingletonLock("tokyo-mac-studio-0.local-99"), { host: "tokyo-mac-studio-0.local", pid: 99 });
+  for (const bad of ["", "-123", "host-", "host-0", "host-012", "host-abc", "nopid"]) {
+    assert.equal(parseSingletonLock(bad), null, JSON.stringify(bad));
+  }
+});
+
+test(
+  "chromeHost clears stale foreign-host SingletonLock and reclaims unreachable profile holders without touching unrelated processes",
+  { skip: platform.os === "windows" && "POSIX shebang and SingletonLock symlinks" },
+  async () => {
+    const dir = scratch();
+    const profile = join(dir, "profile");
+    mkdirSync(profile, { recursive: true });
+    const fakeChrome = join(dir, "fake-chrome.mjs");
+    const launchCountFile = join(dir, "launches.txt");
+    // Fake Chrome: fails with exit 21 if SingletonLock exists OR if marker file asks for one exit-21 race; otherwise
+    // serves /json/version and writes DevToolsActivePort.
+    const raceMarker = join(dir, "exit21-once");
+    writeFileSync(
+      fakeChrome,
+      `#!${process.execPath}
+import { appendFileSync, existsSync, lstatSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+import { join } from "node:path";
+
+const prof = process.argv.find((a) => a.startsWith("--user-data-dir="))?.slice("--user-data-dir=".length);
+const reqPort = Number(process.argv.find((a) => a.startsWith("--remote-debugging-port="))?.slice("--remote-debugging-port=".length) ?? "0") || 0;
+appendFileSync(${JSON.stringify(launchCountFile)}, "1\\n");
+if (!prof) process.exit(2);
+if (existsSync(${JSON.stringify(raceMarker)})) {
+  rmSync(${JSON.stringify(raceMarker)}, { force: true });
+  process.exit(${PROFILE_IN_USE_EXIT});
+}
+try { lstatSync(join(prof, "SingletonLock")); process.exit(${PROFILE_IN_USE_EXIT}); } catch {}
+const s = createServer((req, res) => {
+  if (req.url === "/json/version") {
+    const port = s.address().port;
+    res.setHeader("content-type", "application/json");
+    res.end(JSON.stringify({ webSocketDebuggerUrl: \`ws://127.0.0.1:\${port}/devtools/browser/fake\`, "User-Agent": "Chrome/158.0.0.0" }));
+    return;
+  }
+  res.statusCode = 404;
+  res.end();
+});
+s.listen(reqPort, "127.0.0.1", () => {
+  const port = s.address().port;
+  writeFileSync(join(prof, "DevToolsActivePort"), \`\${port}\\n/devtools/browser/fake\\n\`);
+});
+process.on("SIGTERM", () => { s.close(() => process.exit(0)); });
+setInterval(() => {}, 60_000);
+`,
+    );
+    chmodSync(fakeChrome, 0o755);
+
+    const spawnReady = (extraArgs: string[]) =>
+      new Promise<ReturnType<typeof spawn>>((resolve, reject) => {
+        const child = spawn(
+          process.execPath,
+          ["-e", "process.stdout.write('ok\\n'); setInterval(() => {}, 60_000)", "--", ...extraArgs],
+          { stdio: ["ignore", "pipe", "ignore"] },
+        );
+        child.once("error", reject);
+        child.once("exit", (code) => reject(new Error(`helper exited early with code ${code}`)));
+        child.stdout!.once("data", () => resolve(child));
+      });
+    const stopFast = async (r: Awaited<ReturnType<typeof host.launch>>) => {
+      if (r.pid !== null) {
+        try { process.kill(r.pid, "SIGTERM"); } catch {}
+      }
+      await host.kill(r);
+    };
+
+    const host = chromeHost({ dir, binary: fakeChrome });
+
+    // 1. Foreign-host stale SingletonLock + SingletonSocket + SingletonCookie -> cleared before launch.
+    symlinkSync("other-studio.local-999999", join(profile, "SingletonLock"));
+    symlinkSync("/tmp/nonexistent-socket", join(profile, "SingletonSocket"));
+    symlinkSync("deadbeef", join(profile, "SingletonCookie"));
+    const r1 = await host.launch();
+    try {
+      for (const f of SINGLETON_FILES) assert.throws(() => lstatSync(join(profile, f)));
+      assert.equal(readFileSync(launchCountFile, "utf8").trim(), "1", "recovered before spawn without hitting exit 21");
+      // 1b. If a healthy reachable Chrome is already running, launch() adopts it instead of reclaiming it.
+      const adopted = await host.launch();
+      assert.equal(adopted.pid, r1.pid, "launch adopts an already-reachable Chrome instead of killing it");
+      assert.equal(readFileSync(launchCountFile, "utf8").trim(), "1", "adopting a reachable Chrome spawns no second process");
+    } finally {
+      await host.kill(r1);
+    }
+
+    // 2. Stale SingletonLock naming this host + a live UNRELATED process (PID reuse) -> unrelated process stays alive!
+    const innocent = await spawnReady([]);
+    try {
+      assert.equal(pidAlive(innocent.pid!), true, "unrelated helper is running before launch");
+      symlinkSync(`${hostname()}-${innocent.pid}`, join(profile, "SingletonLock"));
+      const r2 = await host.launch();
+      try {
+        assert.equal(pidAlive(innocent.pid!), true, "reused non-Chrome PID must never be killed");
+        assert.throws(() => lstatSync(join(profile, "SingletonLock")));
+      } finally {
+        await stopFast(r2);
+      }
+    } finally {
+      try { innocent.kill("SIGKILL"); } catch {}
+    }
+
+    // 3. Unreachable orphan process holding --user-data-dir=<profile> + SingletonLock -> stopped and replaced cleanly.
+    const orphan = await spawnReady([`--user-data-dir=${profile}`]);
+    try {
+      assert.equal(pidAlive(orphan.pid!), true, "orphan holder is running before launch");
+      symlinkSync(`${hostname()}-${orphan.pid}`, join(profile, "SingletonLock"));
+      const r3 = await host.launch();
+      try {
+        assert.equal(pidAlive(orphan.pid!), false, "unreachable orphan Chrome holding the profile was stopped");
+        assert.throws(() => lstatSync(join(profile, "SingletonLock")));
+      } finally {
+        await stopFast(r3);
+      }
+    } finally {
+      try { orphan.kill("SIGKILL"); } catch {}
+    }
+
+    // 4. Reactive exit 21 recovery (orphan without SingletonLock symlink, e.g. Windows/race) -> reclaimed on exit 21 and retried once.
+    const orphanNoLock = await spawnReady([`--user-data-dir=${profile}`]);
+    try {
+      assert.equal(pidAlive(orphanNoLock.pid!), true, "orphan without lock is running before launch");
+      writeFileSync(raceMarker, "1");
+      const r4 = await host.launch();
+      try {
+        assert.equal(pidAlive(orphanNoLock.pid!), false, "orphan without SingletonLock was stopped on exit 21 retry");
+      } finally {
+        await stopFast(r4);
+      }
+    } finally {
+      try { orphanNoLock.kill("SIGKILL"); } catch {}
+    }
+
+    // 5. Persistent exit 21 with nothing to reclaim -> fails once without looping or redundant headless retry.
+    const always21 = join(dir, "always-21.mjs");
+    const failCountFile = join(dir, "fail-count.txt");
+    writeFileSync(
+      always21,
+      `#!${process.execPath}
+import { appendFileSync } from "node:fs";
+appendFileSync(${JSON.stringify(failCountFile)}, "1\\n");
+process.exit(${PROFILE_IN_USE_EXIT});
+`,
+    );
+    chmodSync(always21, 0o755);
+    const host21 = chromeHost({ dir: scratch(), binary: always21 });
+    await assert.rejects(() => host21.launch(), /ended as it started \(exit 21\)/);
+    assert.equal(readFileSync(failCountFile, "utf8").trim(), "1", "fails once without redundant headless retry");
+  },
+);

@@ -578,3 +578,107 @@ test "proxy: session_path roundtrip, HTTP validation, and pending upgrade lifecy
   assert_eq_int(passed.down.length(), 1)
   assert_true(str_contains(passed.down[0], "\"defaultBrowserContextId\":\"ctx-chat\""))
 }
+
+test "parse_singleton_lock and chrome_cmdline_uses_profile handle exit 21 profile lock recovery" {
+  assert_eq_int(CHROME_EXIT_PROFILE_IN_USE, 21)
+  let files = singleton_lock_files()
+  assert_eq_int(files.length(), 3)
+  assert_eq_str(files[0], "SingletonLock")
+  assert_eq_str(files[1], "SingletonSocket")
+  assert_eq_str(files[2], "SingletonCookie")
+
+  match parse_singleton_lock("Studio.local-48123") {
+    Some(info) => {
+      assert_eq_str(info.host, "Studio.local")
+      assert_eq_i64(info.pid, 48123L)
+    }
+    None => panic("expected parsed lock")
+  }
+  match parse_singleton_lock("tokyo-mac-studio-0.local-99") {
+    Some(info) => {
+      assert_eq_str(info.host, "tokyo-mac-studio-0.local")
+      assert_eq_i64(info.pid, 99L)
+    }
+    None => panic("expected hyphenated host lock")
+  }
+  for bad in ["", "-123", "host-", "host-0", "host-012", "host-abc", "nopid"] {
+    match parse_singleton_lock(bad) {
+      None => ()
+      Some(_) => panic("expected None for " + bad)
+    }
+  }
+
+  let mac_prof = "/Users/lin/.stillfail/browser/profile"
+  assert_true(
+    chrome_cmdline_uses_profile(
+      "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome --user-data-dir=/Users/lin/.stillfail/browser/profile --remote-debugging-port=0",
+      mac_prof,
+      true,
+    ),
+  )
+  assert_true(
+    chrome_cmdline_uses_profile(
+      "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome --user-data-dir=/users/lin/.stillfail/browser/profile/",
+      mac_prof,
+      true,
+    ),
+  )
+  assert_false(
+    chrome_cmdline_uses_profile(
+      "/usr/bin/chromium --user-data-dir=/users/lin/.stillfail/browser/profile",
+      mac_prof,
+      false,
+    ),
+  )
+  assert_false(
+    chrome_cmdline_uses_profile(
+      "/usr/bin/chromium --user-data-dir=/Users/lin/.stillfail/browser/profile-other --headless=new",
+      mac_prof,
+      true,
+    ),
+  )
+  assert_false(
+    chrome_cmdline_uses_profile(
+      "/usr/bin/chromium --user-data-dir=/Users/lin/.stillfail/browser/profile/sub",
+      mac_prof,
+      true,
+    ),
+  )
+  let win_prof = "C:\\Users\\lin\\.stillfail\\browser\\profile"
+  assert_true(
+    chrome_cmdline_uses_profile(
+      "\"C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe\" \"--user-data-dir=C:\\Users\\lin\\.stillfail\\browser\\profile\" --headless=new",
+      win_prof,
+      true,
+    ),
+  )
+  assert_true(
+    chrome_cmdline_uses_profile(
+      "chrome.exe --user-data-dir=\"C:\\Users\\lin\\.stillfail\\browser\\profile\" --headless=new",
+      win_prof,
+      true,
+    ),
+  )
+  let utf8_prof = "/Users/café/.stillfail/browser/profile"
+  assert_true(
+    chrome_cmdline_uses_profile(
+      "/usr/bin/chromium --user-data-dir=/Users/café/.stillfail/browser/profile --headless=new",
+      utf8_prof,
+      false,
+    ),
+  )
+  assert_false(
+    chrome_cmdline_uses_profile(
+      "grep --user-data-dir=/Users/lin/.stillfail/browser/profile",
+      mac_prof,
+      true,
+    ),
+  )
+  assert_false(
+    chrome_cmdline_uses_profile(
+      "/usr/bin/pkill -f --user-data-dir=/Users/lin/.stillfail/browser/profile",
+      mac_prof,
+      true,
+    ),
+  )
+}
