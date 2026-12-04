@@ -1363,6 +1363,7 @@ pub fn enabled_external_connects_in_config(cfg_raw : base_codec::Json) -> Array[
       Some(base_codec::Json::Str("feishu")) => "feishu"
       Some(base_codec::Json::Str("comma")) => "comma"
       Some(base_codec::Json::Str("group")) => "group"
+      Some(base_codec::Json::Str("weixin")) => "weixin"
       _ => "slack"
     }
     let cid = match base_codec::json_get(it, "id") {
@@ -1674,6 +1675,20 @@ fn load_connects_from_config(
           Err(_) => ()
         }
       }
+    } else if kind == "weixin" {
+      connect_meta.set(
+        cid,
+        ConnectMeta::{
+          ws: ws,
+          config_surface: "weixin:" + cid,
+          single: single,
+          require_mention: require_mention,
+          runtime: runtime,
+          profile: profile,
+          cwd: cwd_opt,
+          owner_email: None,
+        },
+      )
     }
   }
 }

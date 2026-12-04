@@ -381,7 +381,7 @@ pub fn new_chat_opens(String, (String, Map[String, @json.Json]) -> @sfbase.Topic
 
 pub fn new_chat_page(@ui.Ctx, @sfbase.Source, @sfbase.Workspace, NewChatFrame) -> Unit
 
-pub fn new_connect_dialog(@sfbase.Source, @settings.Core, @settings.Here, String, resume? : String) -> Unit
+pub fn new_connect_dialog(@sfbase.Source, @settings.Core, @settings.Here, String, made_app? : String, rebind_weixin? : String) -> Unit
 
 pub fn new_profile_node(@view.View, @settings.Core, () -> @settings.Here, String, on_back~ : () -> Unit, frame~ : () -> @sf.PageFrame, said? : (@sf.PageSaid) -> Unit, width? : () -> Double, tips? : @sf.TipLayer) -> Unit
 

@@ -177,6 +177,13 @@ fn places_from_jvals(remote : js_json::JValue, own : js_json::JValue) -> Map[Str
             }
             out.set(ek, Place::{ id: ek, name: nm, book: "feishu", owner: "" })
           }
+          Some("weixin") => {
+            let nm = match str_of(jget(jget(d, "identity"), "team")) {
+              Some(s) => s
+              None => ""
+            }
+            out.set(ek, Place::{ id: ek, name: nm, book: "weixin", owner: "" })
+          }
           Some("slack") => {
             match str_of(jget(d, "team")) {
               Some(t) => {
@@ -206,6 +213,13 @@ fn places_from_jvals(remote : js_json::JValue, own : js_json::JValue) -> Map[Str
               None => ""
             }
             out.set(ek, Place::{ id: ek, name: nm, book: "feishu", owner: "" })
+          }
+          Some("weixin") => {
+            let nm = match str_of(jget(jget(d, "identity"), "team")) {
+              Some(s) => s
+              None => ""
+            }
+            out.set(ek, Place::{ id: ek, name: nm, book: "weixin", owner: "" })
           }
           Some("slack") => {
             match str_of(jget(d, "team")) {
@@ -248,6 +262,13 @@ fn places_from_jvals(remote : js_json::JValue, own : js_json::JValue) -> Map[Str
             out.set(id, Place::{ id: id, name: "", book: "comma", owner: personal_comma_owner_email(c) })
           }
           Some("group") => out.set(id, Place::{ id: id, name: "", book: "group", owner: "" })
+          Some("weixin") => {
+            let nm = match str_of(jget(jget(Some(c), "weixin"), "botName")) {
+              Some(s) => s
+              None => ""
+            }
+            out.set(id, Place::{ id: id, name: nm, book: "weixin", owner: "" })
+          }
           _ => {
             let team = jget(jget(Some(c), "slack"), "team")
             match str_of(jget(team, "id")) {
@@ -296,6 +317,8 @@ pub fn Known::book(self : Known, platform : String) -> Result[js_json::JValue, R
     "comma-names.json"
   } else if platform == "group" {
     "group-names.json"
+  } else if platform == "weixin" {
+    "weixin-names.json"
   } else {
     "slack-names.json"
   }
@@ -322,6 +345,8 @@ fn Known::book_entry(self : Known, platform : String, key : String) -> Result[Op
     "comma-names.json"
   } else if platform == "group" {
     "group-names.json"
+  } else if platform == "weixin" {
+    "weixin-names.json"
   } else {
     "slack-names.json"
   }

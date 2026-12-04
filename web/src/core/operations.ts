@@ -87,6 +87,10 @@ export interface OperationParams {
   "feishu.verify": { appId: string; appSecret: string; domain?: string | null | undefined };
   "feishu.createConnect": { feishu: unknown; bind?: unknown; mode?: string | null | undefined; requireMention?: boolean | null | undefined; owner?: unknown };
   "feishu.putSecret": { id: string; appSecret: string };
+  "weixin.register": { rebindConnectId?: string | null | undefined; baseUrl?: string | null | undefined; routeTag?: string | null | undefined; botName?: string | null | undefined; bind?: unknown; mode?: string | null | undefined; requireMention?: boolean | null | undefined };
+  "weixin.verify": { id: string; code: string };
+  "weixin.cancelRegistration": { id: string };
+  "weixin.createConnect": { weixin: unknown; bind?: unknown; mode?: string | null | undefined; requireMention?: boolean | null | undefined; owner?: unknown };
   "comma.createConnect": { line: string; bind?: unknown };
   "group.createConnect": { group: unknown; bind?: unknown; mode?: string | null | undefined; requireMention?: boolean | null | undefined; owner?: unknown };
   "slack.verify": { connect?: string | null | undefined; install?: string | null | undefined; appToken?: string | null | undefined; botToken?: string | null | undefined };
@@ -318,6 +322,10 @@ export function bindStationOperations(call: Call) {
     feishuVerify: <T = unknown>(params: OperationParams["feishu.verify"]) => call("feishu.verify", params) as Promise<T>,
     feishuCreateConnect: <T = unknown>(params: OperationParams["feishu.createConnect"]) => call("feishu.createConnect", params) as Promise<T>,
     feishuPutSecret: <T = unknown>(params: OperationParams["feishu.putSecret"]) => call("feishu.putSecret", params) as Promise<T>,
+    weixinRegister: <T = unknown>(params: OperationParams["weixin.register"] = {}) => call("weixin.register", params) as Promise<T>,
+    weixinVerify: <T = unknown>(params: OperationParams["weixin.verify"]) => call("weixin.verify", params) as Promise<T>,
+    weixinCancelRegistration: <T = unknown>(params: OperationParams["weixin.cancelRegistration"]) => call("weixin.cancelRegistration", params) as Promise<T>,
+    weixinCreateConnect: <T = unknown>(params: OperationParams["weixin.createConnect"]) => call("weixin.createConnect", params) as Promise<T>,
     commaCreateConnect: <T = unknown>(params: OperationParams["comma.createConnect"]) => call("comma.createConnect", params) as Promise<T>,
     groupCreateConnect: <T = unknown>(params: OperationParams["group.createConnect"]) => call("group.createConnect", params) as Promise<T>,
     slackVerify: <T = unknown>(params: OperationParams["slack.verify"] = {}) => call("slack.verify", params) as Promise<T>,

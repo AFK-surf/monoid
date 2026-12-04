@@ -1,0 +1,445 @@
+// Personal WeChat (ClawBot / iLink) HTTPS JSON long-poll protocol helpers.
+// Mirrors `station/src/weixin/client.ts` and `station/src/weixin/surface.ts`.
+
+import "base_codec"
+import "station_common"
+
+pub let WEIXIN_DEFAULT_BASE_URL : String = "https://ilinkai.weixin.qq.com"
+pub let WEIXIN_BOT_TYPE : String = "3"
+pub let WEIXIN_CHUNK_LIMIT : Int = 2000
+pub let WEIXIN_ERR_SESSION_EXPIRED : Int64 = -14L
+
+pub let WEIXIN_ITEM_TEXT : Int64 = 1L
+pub let WEIXIN_ITEM_IMAGE : Int64 = 2L
+pub let WEIXIN_ITEM_VOICE : Int64 = 3L
+pub let WEIXIN_ITEM_FILE : Int64 = 4L
+pub let WEIXIN_ITEM_VIDEO : Int64 = 5L
+
+pub let WEIXIN_MSG_USER : Int64 = 1L
+pub let WEIXIN_MSG_BOT : Int64 = 2L
+pub let WEIXIN_STATE_FINISH : Int64 = 2L
+pub let WEIXIN_TYPING_START : Int64 = 1L
+pub let WEIXIN_TYPING_STOP : Int64 = 2L
+
+fn wx_is_id_char(c : Int) -> Bool {
+  (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 46 || c == 95 || c == 45
+}
+
+fn wx_is_domain_char(c : Int) -> Bool {
+  (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 46 || c == 45
+}
+
+/// Validates a WeChat iLink user/bot ID (`^[A-Za-z0-9._-]+@im\.[A-Za-z0-9.-]+$`).
+pub fn is_weixin_user_id(s : String) -> Bool {
+  let at = str_index_of(s, "@im.", 0)
+  if at <= 0 {
+    return false
+  }
+  let raw = s.to_bytes()
+  let domain_start = at + 4
+  if domain_start >= raw.length() {
+    return false
+  }
+  for i in 0..<at {
+    if !wx_is_id_char(raw[i].to_int() & 0xFF) {
+      return false
+    }
+  }
+  for i in domain_start..<raw.length() {
+    if !wx_is_domain_char(raw[i].to_int() & 0xFF) {
+      return false
+    }
+  }
+  true
+}
+
+/// Parses a WeChat direct-chat thread address (`<user>@im.wechat/<user>@im.wechat`).
+pub fn parse_weixin_thread(raw : String) -> Option[ThreadRef] {
+  let trimmed = station_common::trim_ascii(raw)
+  let slash = str_index_of(trimmed, "/", 0)
+  if slash <= 0 {
+    return None
+  }
+  let bytes = trimmed.to_bytes()
+  let channel = station_common::slice_bytes_str(bytes, 0, slash)
+  let thread_ts = station_common::slice_bytes_str(bytes, slash + 1, bytes.length())
+  if channel == thread_ts && is_weixin_user_id(channel) {
+    Some(ThreadRef::new(channel, thread_ts))
+  } else {
+    None
+  }
+}
+
+/// Returns `true` when an iLink API response indicates an expired session (`-14`).
+pub fn is_weixin_session_expired(ret : Int64, errcode : Int64) -> Bool {
+  ret == WEIXIN_ERR_SESSION_EXPIRED || errcode == WEIXIN_ERR_SESSION_EXPIRED
+}
+
+/// Strips common Markdown formatting into readable plain text for WeChat clients
+/// (matches `station/src/weixin/client.ts` `filterWeixinMarkdown`).
+pub fn filter_weixin_markdown(text : String) -> String {
+  let lines = str_split(text, "\n")
+  let out : Array[String] = []
+  let mut in_fence = false
+  for i in 0..<lines.length() {
+    let line = lines[i]
+    let trimmed = station_common::trim_ascii(line)
+    if station_common::str_has_prefix(trimmed, "```") {
+      in_fence = !in_fence
+      continue
+    }
+    if in_fence {
+      out.push(line)
+      continue
+    }
+    // Strip leading ATX heading markers (`# `, `## `, ...)
+    let raw = line.to_bytes()
+    let mut h = 0
+    while h < raw.length() && h < 6 && (raw[h].to_int() & 0xFF) == 35 {
+      h = h + 1
+    }
+    let no_heading = if h > 0 && h < raw.length() && (raw[h].to_int() & 0xFF) == 32 {
+      station_common::slice_bytes_str(raw, h + 1, raw.length())
+    } else {
+      line
+    }
+    // Strip bold/code inline markers
+    let cleaned = str_replace_all(
+      str_replace_all(str_replace_all(no_heading, "**", ""), "__", ""),
+      "`",
+      "",
+    )
+    out.push(cleaned)
+  }
+  let sb = StringBuilder::new()
+  for i in 0..<out.length() {
+    if i > 0 {
+      sb.write_string("\n")
+    }
+    sb.write_string(out[i])
+  }
+  sb.to_string()
+}
+
+/// Splits plain-text-filtered WeChat text into chunks within `WEIXIN_CHUNK_LIMIT`.
+pub fn weixin_split_text(text : String) -> Array[String] {
+  split_for_slack(filter_weixin_markdown(text), WEIXIN_CHUNK_LIMIT)
+}
+
+/// Renders an options card into numbered plain text for WeChat direct chats.
+pub fn render_weixin_options_card(text : String, options : Array[String]) -> String {
+  let sb = StringBuilder::new()
+  let trimmed = station_common::trim_ascii(text)
+  if trimmed != "" {
+    sb.write_string(trimmed)
+  }
+  if options.length() > 0 {
+    if trimmed != "" {
+      sb.write_string("\n\n")
+    }
+    for i in 0..<options.length() {
+      if i > 0 {
+        sb.write_string("\n")
+      }
+      sb.write_string((i + 1).to_string())
+      sb.write_string(". ")
+      sb.write_string(options[i])
+    }
+  }
+  sb.to_string()
+}
+
+/// Builds a `weixin-cdn://` lazy attachment URL for `download(file)` consumption.
+pub fn build_weixin_cdn_url(
+  kind : String,
+  encrypt_query_param : String,
+  aes_key : String,
+  media_type : Int64,
+) -> String {
+  "weixin-cdn://" + kind + "?p=" + url_encode_component(encrypt_query_param) +
+    "&k=" + url_encode_component(aes_key) + "&t=" + media_type.to_string()
+}
+
+fn wx_json_int64_field(j : base_codec::Json, key : String) -> Int64 {
+  match base_codec::json_get(j, key) {
+    Some(base_codec::Json::Num(n, repr)) => {
+      if repr != "" && !station_common::str_contains(repr, ".") {
+        match base_codec::parse_int64_str(repr) {
+          Some(v) => return v
+          None => ()
+        }
+      }
+      n.to_int64()
+    }
+    _ => 0L
+  }
+}
+
+/// Parses an inbound iLink `WeixinMessage` JSON into a canonical `InboundMessage`.
+/// Returns `None` for bot-authored messages, missing `from_user_id`, or empty content.
+pub fn parse_weixin_inbound(msg : base_codec::Json, bot_id : String) -> Option[InboundMessage] {
+  let msg_type = wx_json_int64_field(msg, "message_type")
+  if msg_type == WEIXIN_MSG_BOT {
+    return None
+  }
+  let from_user = station_common::trim_ascii(json_str_or(msg, "from_user_id"))
+  if from_user == "" || (bot_id != "" && from_user == bot_id) {
+    return None
+  }
+  let msg_id_num = wx_json_int64_field(msg, "message_id")
+  let msg_id_str = json_str_or(msg, "message_id")
+  let ts = if msg_id_str != "" {
+    msg_id_str
+  } else if msg_id_num > 0L {
+    msg_id_num.to_string()
+  } else {
+    let create_ms = wx_json_int64_field(msg, "create_time_ms")
+    if create_ms > 0L { create_ms.to_string() } else { "0" }
+  }
+
+  let texts : Array[String] = []
+  let files : Array[InboundFile] = []
+  let mut quoted : Option[String] = None
+
+  match base_codec::json_get(msg, "item_list") {
+    Some(base_codec::Json::Arr(items)) => {
+      for i in 0..<items.length() {
+        let it = items[i]
+        let it_type = wx_json_int64_field(it, "type")
+        if it_type == WEIXIN_ITEM_TEXT {
+          match base_codec::json_get(it, "text_item") {
+            Some(ti) => {
+              let t = json_str_or(ti, "text")
+              if t != "" {
+                texts.push(t)
+              }
+            }
+            None => ()
+          }
+          match base_codec::json_get(it, "ref_msg") {
+            Some(rm) => {
+              let rtitle = json_str_or(rm, "title")
+              let rbody = match base_codec::json_get(rm, "message_item") {
+                Some(mi) => match base_codec::json_get(mi, "text_item") {
+                  Some(rti) => json_str_or(rti, "text")
+                  None => ""
+                }
+                None => ""
+              }
+              let q = if rbody != "" { rbody } else { rtitle }
+              if q != "" && quoted.is_none() {
+                quoted = Some(q)
+              }
+            }
+            None => ()
+          }
+        } else if it_type == WEIXIN_ITEM_IMAGE {
+          match base_codec::json_get(it, "image_item") {
+            Some(ii) => {
+              let eqp = match base_codec::json_get(ii, "media") {
+                Some(m) => json_str_or(m, "encrypt_query_param")
+                None => ""
+              }
+              let aes_hex = json_str_or(ii, "aeskey")
+              let aes_b64 = match base_codec::json_get(ii, "media") {
+                Some(m) => json_str_or(m, "aes_key")
+                None => ""
+              }
+              let key = if aes_hex != "" { aes_hex } else { aes_b64 }
+              if eqp != "" {
+                files.push(InboundFile::{
+                  id: ts + "-img-" + i.to_string(),
+                  name: "image-" + ts + ".jpg",
+                  size: wx_json_int64_field(ii, "mid_size"),
+                  url: Some(build_weixin_cdn_url("image", eqp, key, 1L)),
+                  thumb_url: None,
+                  width: None,
+                  height: None,
+                })
+              }
+            }
+            None => ()
+          }
+        } else if it_type == WEIXIN_ITEM_VOICE {
+          match base_codec::json_get(it, "voice_item") {
+            Some(vi) => {
+              let vt = json_str_or(vi, "text")
+              if vt != "" {
+                texts.push(vt)
+              } else {
+                let eqp = match base_codec::json_get(vi, "media") {
+                  Some(m) => json_str_or(m, "encrypt_query_param")
+                  None => ""
+                }
+                let key = match base_codec::json_get(vi, "media") {
+                  Some(m) => json_str_or(m, "aes_key")
+                  None => ""
+                }
+                if eqp != "" {
+                  files.push(InboundFile::{
+                    id: ts + "-voice-" + i.to_string(),
+                    name: "voice-" + ts + ".silk",
+                    size: 0L,
+                    url: Some(build_weixin_cdn_url("voice", eqp, key, 2L)),
+                    thumb_url: None,
+                    width: None,
+                    height: None,
+                  })
+                }
+              }
+            }
+            None => ()
+          }
+        } else if it_type == WEIXIN_ITEM_FILE {
+          match base_codec::json_get(it, "file_item") {
+            Some(fi) => {
+              let fname = {
+                let n = json_str_or(fi, "file_name")
+                if n != "" { n } else { "file-" + ts }
+              }
+              let eqp = match base_codec::json_get(fi, "media") {
+                Some(m) => json_str_or(m, "encrypt_query_param")
+                None => ""
+              }
+              let key = match base_codec::json_get(fi, "media") {
+                Some(m) => json_str_or(m, "aes_key")
+                None => ""
+              }
+              if eqp != "" {
+                files.push(InboundFile::{
+                  id: ts + "-file-" + i.to_string(),
+                  name: fname,
+                  size: wx_json_int64_field(fi, "len"),
+                  url: Some(build_weixin_cdn_url("file", eqp, key, 3L)),
+                  thumb_url: None,
+                  width: None,
+                  height: None,
+                })
+              }
+            }
+            None => ()
+          }
+        } else if it_type == WEIXIN_ITEM_VIDEO {
+          match base_codec::json_get(it, "video_item") {
+            Some(vi) => {
+              let eqp = match base_codec::json_get(vi, "media") {
+                Some(m) => json_str_or(m, "encrypt_query_param")
+                None => ""
+              }
+              let key = match base_codec::json_get(vi, "media") {
+                Some(m) => json_str_or(m, "aes_key")
+                None => ""
+              }
+              if eqp != "" {
+                files.push(InboundFile::{
+                  id: ts + "-video-" + i.to_string(),
+                  name: "video-" + ts + ".mp4",
+                  size: wx_json_int64_field(vi, "video_size"),
+                  url: Some(build_weixin_cdn_url("video", eqp, key, 2L)),
+                  thumb_url: None,
+                  width: None,
+                  height: None,
+                })
+              }
+            }
+            None => ()
+          }
+        }
+      }
+    }
+    _ => ()
+  }
+
+  let sb = StringBuilder::new()
+  for i in 0..<texts.length() {
+    if i > 0 {
+      sb.write_string("\n")
+    }
+    sb.write_string(texts[i])
+  }
+  let text = sb.to_string()
+  if text == "" && files.length() == 0 {
+    return None
+  }
+  Some(InboundMessage::{
+    channel: from_user,
+    thread_ts: from_user,
+    ts: ts,
+    user: from_user,
+    text: text,
+    addressed: true,
+    files: files,
+    quoted: quoted,
+  })
+}
+
+/// Builds the JSON payload for `POST /ilink/bot/sendmessage` with a text item.
+pub fn build_weixin_send_text_body(
+  to_user_id : String,
+  text : String,
+  context_token : Option[String],
+  client_id : String,
+) -> base_codec::Json {
+  let msg_fields : Array[(String, base_codec::Json)] = [
+    ("from_user_id", base_codec::json_str("")),
+    ("to_user_id", base_codec::json_str(to_user_id)),
+    ("client_id", base_codec::json_str(client_id)),
+    ("message_type", base_codec::json_int64(WEIXIN_MSG_BOT)),
+    ("message_state", base_codec::json_int64(WEIXIN_STATE_FINISH)),
+    (
+      "item_list",
+      base_codec::json_arr([
+        base_codec::json_obj([
+          ("type", base_codec::json_int64(WEIXIN_ITEM_TEXT)),
+          ("text_item", base_codec::json_obj([("text", base_codec::json_str(text))])),
+        ]),
+      ]),
+    ),
+  ]
+  match context_token {
+    Some(tok) if tok != "" => msg_fields.push(("context_token", base_codec::json_str(tok)))
+    _ => ()
+  }
+  base_codec::json_obj([
+    ("msg", base_codec::json_obj(msg_fields)),
+    ("base_info", base_codec::json_obj([("channel_version", base_codec::json_str("1.0.0"))])),
+  ])
+}
+
+pub enum WeixinQrStatus {
+  Wait
+  Scanned
+  ScannedRedirect(String)
+  NeedVerify(String)
+  Confirmed(String, String, String, String)
+  Expired
+  Unknown(String)
+}
+
+/// Parses the response of `GET /ilink/bot/get_qrcode_status`.
+pub fn parse_weixin_qr_status(j : base_codec::Json) -> WeixinQrStatus {
+  let st = station_common::ascii_lower(station_common::trim_ascii(json_str_or(j, "status")))
+  if st == "" || st == "wait" {
+    return WeixinQrStatus::Wait
+  }
+  if st == "scaned" || st == "scanned" {
+    return WeixinQrStatus::Scanned
+  }
+  if st == "scaned_but_redirect" || st == "scanned_but_redirect" {
+    return WeixinQrStatus::ScannedRedirect(station_common::trim_ascii(json_str_or(j, "redirect_host")))
+  }
+  if station_common::str_contains(st, "need_verifycode") {
+    return WeixinQrStatus::NeedVerify(json_str_or(j, "verify_hint"))
+  }
+  if st == "confirmed" {
+    let token = station_common::trim_ascii(json_str_or(j, "bot_token"))
+    let bot_id = station_common::trim_ascii(json_str_or(j, "ilink_bot_id"))
+    let base_url = station_common::trim_ascii(json_str_or(j, "baseurl"))
+    let user_id = station_common::trim_ascii(json_str_or(j, "ilink_user_id"))
+    return WeixinQrStatus::Confirmed(token, bot_id, base_url, user_id)
+  }
+  if st == "expired" {
+    return WeixinQrStatus::Expired
+  }
+  WeixinQrStatus::Unknown(st)
+}

@@ -24,6 +24,10 @@ priv struct NcFlow {
   group_code : @ui.Field
   group_name : @ui.Field
   mut group_filled : Bool
+  /// the WeChat PIN verification code, as typed, and when rebinding an existing WeChat connect its id
+  weixin_code : @ui.Field
+  rebind_weixin : String
+  mut weixin_started : Bool
   mut gone : Bool
   /// the steps the dialog shows, as the wizard has gone through them (the dialog's steps follow the core's: nc_follow)
   pages : Array[String]
@@ -53,7 +57,14 @@ let nc_actions : Array[String] = [
 /// A new connect on `station`, in a dialog of nodes that goes in steps (NewConnectDialog): from the start, or
 /// (`made_app`) from a Slack app made before. Its wizard is opened as it is, and let go of as the dialog closes; the
 /// dialog's steps follow the wizard's (nc_follow), each its title, count and what it is about as the core says them.
-pub fn new_connect_dialog(src : Source, core : Core, here : Here, station : String, made_app? : String = "") -> Unit {
+pub fn new_connect_dialog(
+  src : Source,
+  core : Core,
+  here : Here,
+  station : String,
+  made_app? : String = "",
+  rebind_weixin? : String = "",
+) -> Unit {
   ignore(here)
   nc_made.val += 1
   let f : NcFlow = {
@@ -67,6 +78,9 @@ pub fn new_connect_dialog(src : Source, core : Core, here : Here, station : Stri
     group_code: @ui.Field::new(),
     group_name: @ui.Field::new(),
     group_filled: false,
+    weixin_code: @ui.Field::new(),
+    rebind_weixin,
+    weixin_started: false,
     gone: false,
     pages: [],
     words: {},
@@ -86,17 +100,27 @@ pub fn new_connect_dialog(src : Source, core : Core, here : Here, station : Stri
       ("form", str(f.form)),
       // (no `mobile`: one page draws the one flow, the web desktop's, on every screen; told it, the core's phone flow
       // asked for a step of its own (token) this page has not)
-      ("input", obj([("resume", if made_app == "" { Json::null() } else { str(made_app) })])),
+      (
+        "input",
+        obj([
+          ("resume", if made_app == "" { Json::null() } else { str(made_app) }),
+          ("rebindWeixin", if rebind_weixin == "" { Json::null() } else { str(rebind_weixin) }),
+        ]),
+      ),
     ]),
     fn(r) {
       match r {
-        Ok(_) => ()
+        Ok(_) =>
+          if f.rebind_weixin != "" && !f.weixin_started {
+            f.weixin_started = true
+            nc_act(core, f, "register")
+          }
         Err(e) => (core.say)(error_text(e))
       }
     },
   )
   open_dialog_nodes(
-    @sf.t("web-pages.connects.add"),
+    if rebind_weixin != "" { @sf.t("web-pages.connect.weixin.rebind") } else { @sf.t("web-pages.connects.add") },
     wide=true,
     steps=true,
     back~,
@@ -284,18 +308,26 @@ fn nc_error(core : Core, f : NcFlow) -> String {
 ///|
 /// The connect added: said (as its kind says it: `platform`), the dialog closed onto its page.
 fn nc_added(core : Core, f : NcFlow, id : String, close : () -> Unit, platform : String) -> Unit {
+  let rebound = platform == "weixin" && f.rebind_weixin != ""
   (core.say)(
     @sf.t(
-      match platform {
-        "feishu" => "web-pages.connect.feishu.added"
-        "comma" => "web-pages.connect.added.comma"
-        "group" => "web-pages.connect.added.group"
-        _ => "web-pages.connect.added"
+      if rebound {
+        "web-pages.connect.weixin.rebound"
+      } else {
+        match platform {
+          "feishu" => "web-pages.connect.feishu.added"
+          "comma" => "web-pages.connect.added.comma"
+          "group" => "web-pages.connect.added.group"
+          "weixin" => "web-pages.connect.added.weixin"
+          _ => "web-pages.connect.added"
+        }
       },
     ),
   )
   close()
-  (core.push)(Connect(f.station, id))
+  if !rebound {
+    (core.push)(Connect(f.station, id))
+  }
 }
 
 ///|
@@ -318,6 +350,9 @@ fn nc_kind(step : String, v : Json?) -> String {
     "commaBind" => "commaBind"
     "groupForm" | "done" if text(v, "platform") == "group" => "groupForm"
     "groupBind" => "groupBind"
+    "weixinBind" => "weixinBind"
+    "weixinScan" => "weixinScan"
+    "done" if text(v, "platform") == "weixin" => "weixinScan"
     "feishuBind" | "bind" => step
     "feishuWay" => "feishuWay"
     "feishuScan" => "scan"
@@ -349,11 +384,24 @@ fn nc_body_node(
     @sf.style_node(b, fn() { nc_body_box })
     // added on its own (a bot made by scanning): its page, once
     // (the wizard's done shown on the step it was done on: nc_follow)
-    b.reacts(fn() { if text(view(), "step") == "done" { opt_text(fe(), "connect") } else { None } }, fn(id) {
-      if id is Some(_) && !f.gone {
-        nc_watch_added(core, f, @signals.untracked(view), close)
-      }
-    })
+    b.reacts(
+      fn() {
+        if text(view(), "step") == "done" {
+          if text(view(), "platform") == "weixin" {
+            opt_text(field(view(), "weixin"), "connect")
+          } else {
+            opt_text(fe(), "connect")
+          }
+        } else {
+          None
+        }
+      },
+      fn(id) {
+        if id is Some(_) && !f.gone {
+          nc_watch_added(core, f, @signals.untracked(view), close)
+        }
+      },
+    )
     b.pick(fn() { nc_kind(step, view()) }, fn(k, kind) {
       // (its parts as far apart as the step's: nc_body_box's)
       @sf.style_node(k, fn() { nc_body_box })
@@ -377,6 +425,20 @@ fn nc_body_node(
             })
           })
         }
+        "weixinBind" => {
+          nc_models_node(k, src, core, f, view)
+          @sf.field_node(k, fn() { @sf.t("web-pages.connect.mode") }, fn(m) {
+            mode_choices_node(m, fn() { field(view(), "modeWords") }, fn() {
+              let v = view()
+              (text(v, "mode"), flag(v, "requireMention"), false)
+            }, fn(n) {
+              let (mode, mention, _) = n
+              nc_edit(core, f, obj([("mode", str(mode)), ("requireMention", Json::boolean(mention))]))
+            })
+          })
+          nc_bad_node(k, error)
+        }
+        "weixinScan" => nc_weixin_scan_node(k, core, f, fn() { field(view(), "weixin") }, error)
         "feishuBind" | "bind" => {
           nc_models_node(k, src, core, f, view)
           @sf.field_node(k, fn() { @sf.t("web-pages.connect.mode") }, fn(m) {
@@ -469,6 +531,10 @@ fn nc_platform_node(k : @view.View, core : Core, f : NcFlow, view : () -> Json?)
       // (offered only by a station with the group connect)
       if strings(view(), "platforms").contains("group") {
         out.push(("group", @sf.t("web-pages.connect.group.name"), @sf.t("web-pages.connect.group.note")))
+      }
+      // (offered only by a station with the WeChat connect)
+      if strings(view(), "platforms").contains("weixin") {
+        out.push(("weixin", @sf.t("web-pages.connect.weixin.name"), @sf.t("web-pages.connect.weixin.note")))
       }
       out
     },
@@ -687,6 +753,78 @@ fn nc_made_steps_node(k : @view.View, core : Core, made : () -> Json?) -> Unit {
 }
 
 ///|
+/// A WeChat (ClawBot / iLink) connect being bound by scanning (`wx` as the core says it now): its QR code 196 (or,
+/// before it, a ring or WeChat's mark in its place), beside it (narrow: under it) where it stands, an optional PIN
+/// input when WeChat asks for extra verification, and what went wrong.
+fn nc_weixin_scan_node(k : @view.View, core : Core, f : NcFlow, wx : () -> Json?, error : () -> String) -> Unit {
+  let r = fn() { field(wx(), "registration") }
+  let state = fn() { text(r(), "state") }
+  let waiting = fn() { state() == "waiting" || state() == "scanned" }
+  let erred = fn() { opt_text(wx(), "error") is Some(_) || error() != "" }
+  let failing = fn() { flag(wx(), "failed") || erred() }
+  @sf.figure_words_node(
+    k,
+    fn(g) {
+      g.pick(fn() { field(wx(), "qr") is Some(Object(_)) }, fn(p, code) {
+        if code {
+          @sf.qr_code_node(p, fn() { field(wx(), "qr") }, nc_qr_size, fn() { @sf.t("web-pages.connect.weixin.qr") })
+          return
+        }
+        p.box(fn(place) {
+          @sf.style_node(place, fn() { nc_qr_place })
+          place.pick(fn() { (r() is None || flag(wx(), "creating") || state() == "done") && !failing() }, fn(m, turning) {
+            if turning {
+              @sf.spinner_node(m) |> ignore
+            } else {
+              @sf.drawable_node(m, "weixin", nc_feishu_size) |> ignore
+            }
+          })
+        })
+        |> ignore
+      })
+    },
+    fn(w) {
+      w.box(fn(l) {
+        @sf.style_node(l, fn() { desk_said_line })
+        l.show(
+          fn() {
+            (r() is None && !failing()) || flag(wx(), "creating") || (state() == "done" && !erred() && opt_text(wx(), "connect") is None)
+          },
+          fn(s) { @sf.spinner_node(s, size=cd_icon) |> ignore },
+        )
+        @sf.words_node(l, fn() {
+          let t = text(wx(), "stateText")
+          if t != "" { t } else { @sf.t("common.reading") }
+        }, fn() { if failing() { nc_scan_bad } else { @sf.card_body } })
+        |> ignore
+      })
+      |> ignore
+      nc_bad_node(w, fn() {
+        match opt_text(wx(), "error") {
+          Some(e) => e
+          None => error()
+        }
+      })
+      w.show(waiting, fn(s) {
+        @sf.style_node(s, fn() { nc_scan_waits })
+        @sf.words_node(s, fn() { @sf.t("web-pages.connect.weixin.scanHint") }, fn() { @sf.card_muted }) |> ignore
+      })
+      w.show(fn() { flag(wx(), "needsVerify") }, fn(v) {
+        @sf.field_node(
+          v,
+          fn() { @sf.t("web-pages.connect.weixin.verifyCode") },
+          hint=fn() { @sf.t("web-pages.connect.weixin.verifyCodeHint") },
+          fn(m) { @sf.input_node(m, f.weixin_code, placeholder="123456", label=@sf.t("web-pages.connect.weixin.verifyCode")) |> ignore },
+        )
+        v.reacts(at_start=false, fn() { f.weixin_code.text() }, fn(typed) {
+          nc_edit(core, f, obj([("weixin", obj([("code", str(typed))]))]))
+        })
+      })
+    },
+  )
+}
+
+///|
 /// A Feishu bot being made by scanning (`fe` as the core says it now): its QR code 196 (or, before it, a ring or
 /// Feishu's mark in its place), beside it (narrow: under it) where it stands (a ring while the connect is added, red
 /// where it failed), what went wrong, and while it waits how to scan it and the way to open it on this device.
@@ -891,7 +1029,58 @@ fn nc_foot_node(p : @view.View, core : Core, f : NcFlow, view : () -> Json?, clo
           let feishu = opt_text(v, "platform") == Some("feishu") && strings(v, "platforms").contains("feishu")
           let comma = opt_text(v, "platform") == Some("comma") && strings(v, "platforms").contains("comma")
           let group = opt_text(v, "platform") == Some("group") && strings(v, "platforms").contains("group")
-          nc_go(core, f, if feishu { "feishuBind" } else if comma { "commaBind" } else if group { "groupBind" } else { "team" }, close)
+          let weixin = opt_text(v, "platform") == Some("weixin") && strings(v, "platforms").contains("weixin")
+          nc_go(
+            core,
+            f,
+            if feishu {
+              "feishuBind"
+            } else if comma {
+              "commaBind"
+            } else if group {
+              "groupBind"
+            } else if weixin {
+              "weixinBind"
+            } else {
+              "team"
+            },
+            close,
+          )
+        })
+      }
+      "weixinBind" => {
+        cancel(false)
+        next(words("web-pages.connect.next"), fn() { !flag(view(), "canCreate") }, busy, fn() { nc_act(core, f, "register") })
+      }
+      "weixinScan" => {
+        let wx = fn() { field(view(), "weixin") }
+        cancel(false)
+        let what = fn() {
+          if flag(wx(), "needsVerify") {
+            3
+          } else if flag(wx(), "failed") {
+            1
+          } else if opt_text(wx(), "error") is Some(_) {
+            2
+          } else {
+            0
+          }
+        }
+        @sf.foot_place_node(row, fn() { what() == 3 }, fn(b) {
+          @sf.button_node(b, words("web-pages.connect.weixin.verify"), fn() { nc_act(core, f, "verify") }, tone=Primary, busy~, disabled=fn() {
+            !flag(wx(), "canVerify")
+          })
+          |> ignore
+        })
+        @sf.foot_place_node(row, fn() { what() == 1 }, fn(b) {
+          @sf.button_node(b, words("web-pages.connect.weixin.newQr"), fn() { nc_act(core, f, "register") }, tone=Primary, icon="refresh", busy~)
+          |> ignore
+        })
+        @sf.foot_place_node(row, fn() { what() == 2 }, fn(b) {
+          @sf.button_node(b, words("web-pages.connect.weixin.retry"), fn() { nc_act(core, f, "create") }, tone=Primary, busy=fn() {
+            busy() || flag(wx(), "creating")
+          })
+          |> ignore
         })
       }
       "groupBind" => {
@@ -1002,12 +1191,20 @@ fn nc_foot_node(p : @view.View, core : Core, f : NcFlow, view : () -> Json?, clo
 }
 
 ///|
-/// Watching for a Feishu connect added on its own (its bot made by scanning): its page, once.
+/// Watching for a Feishu or WeChat connect added on its own (made by scanning): its page, once.
 fn nc_watch_added(core : Core, f : NcFlow, v : Json?, close : () -> Unit) -> Unit {
-  if text(v, "step") == "done" && text(v, "platform") == "feishu" {
-    match opt_text(field(v, "feishu"), "connect") {
-      Some(id) if !f.gone => nc_added(core, f, id, close, "feishu")
-      _ => ()
+  if text(v, "step") == "done" {
+    let platform = text(v, "platform")
+    if platform == "feishu" {
+      match opt_text(field(v, "feishu"), "connect") {
+        Some(id) if !f.gone => nc_added(core, f, id, close, "feishu")
+        _ => ()
+      }
+    } else if platform == "weixin" {
+      match opt_text(field(v, "weixin"), "connect") {
+        Some(id) if !f.gone => nc_added(core, f, id, close, "weixin")
+        _ => ()
+      }
     }
   }
 }

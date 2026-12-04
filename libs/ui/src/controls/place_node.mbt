@@ -39,7 +39,7 @@ pub fn place_node(
 pub fn place_mark_name(surface : String, dark : Bool) -> String {
   match surface {
     "chat" | "ember" | "stillfail" => if dark { "stillfail_mark_dark" } else { "stillfail_mark" }
-    "feishu" | "comma" | "group" => surface
+    "feishu" | "comma" | "group" | "weixin" => surface
     _ => "slack"
   }
 }

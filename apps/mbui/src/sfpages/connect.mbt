@@ -87,7 +87,7 @@ pub fn connect_node(
           width?,
           tips~,
           head=fn(h) {
-            @sf.waiting_node(h, fn(s) { cd_identity_node(s, quiet, here, "sample", fn() { sample }, tips, stint) }, note=fn() {
+            @sf.waiting_node(h, fn(s) { cd_identity_node(s, @sfbase.sample_source, quiet, here, "sample", fn() { sample }, tips, stint) }, note=fn() {
               { reading: true, text: "", failing: [] }
             })
           },
@@ -108,8 +108,8 @@ pub fn connect_node(
           said?,
           width?,
           tips~,
-          actions=fn(a) { cd_menu_node(a, core, here, station, cv) },
-          head=fn(h) { cd_identity_node(h, core, here, station, item, tips, stint) },
+          actions=fn(a) { cd_menu_node(a, src, core, here, station, cv) },
+          head=fn(h) { cd_identity_node(h, src, core, here, station, item, tips, stint) },
         )
       }
     }
@@ -146,8 +146,10 @@ fn cd_keys(cv : Json?) -> Array[String] {
   let comma = text(cv, "kind") == "comma"
   // (a group connect's server and who it is there, in place of an app)
   let group = text(cv, "kind") == "group"
+  // (a WeChat connect's bot identity and re-scan action, in place of an app)
+  let weixin = text(cv, "kind") == "weixin"
   let out : Array[String] = []
-  if !feishu && !comma && !group && text(field(cv, "connection"), "state") == "no_tokens" {
+  if !feishu && !comma && !group && !weixin && text(field(cv, "connection"), "state") == "no_tokens" {
     out.push("tokens")
   } else if cd_trouble(cv) != "" {
     out.push("trouble")
@@ -160,6 +162,10 @@ fn cd_keys(cv : Json?) -> Array[String] {
   } else if group {
     if field(cv, "group") is Some(Object(_)) {
       out.push("group")
+    }
+  } else if weixin {
+    if field(cv, "weixin") is Some(Object(_)) {
+      out.push("weixin")
     }
   } else if !comma {
     out.push("app")
@@ -211,6 +217,7 @@ fn cd_block(
     "run" => cd_run_node(b, src, core, here, station, item)
     "feishu" => cd_feishu_node(b, core, station, cv)
     "group" => cd_group_node(b, core, station, cv)
+    "weixin" => cd_weixin_node(b, src, core, here, station, cv)
     "app" => slack_app_node(b, core, station, id, page_w, tips)
     _ => cd_sessions_node(b, core, station, item, tips)
   }
@@ -222,6 +229,7 @@ fn cd_block(
 /// else its dot and state) and who owns it; its ⋯ at the end.
 fn cd_identity_node(
   h : @view.View,
+  src : Source,
   core : Core,
   here : () -> Here,
   station : String,
@@ -265,7 +273,7 @@ fn cd_identity_node(
       @sf.words_node(st, fn() { @sf.t("web-pages.connect.owner") }, fn() { @sf.head_state_words }) |> ignore
       cn_owner_node(st, core, fn() { field(cv(), "createdBy") }, tips, stint)
     },
-    actions=fn(a) { cd_menu_node(a, core, here, station, cv) },
+    actions=fn(a) { cd_menu_node(a, src, core, here, station, cv) },
   )
 }
 
@@ -278,25 +286,26 @@ let cd_switching : Map[String, Bool] = Map([])
 /// What is done to it less often (Menu), its ⋯ in `a`: pressed, its menu by it at its end, as the connect is then:
 /// reconnecting it, its token (a Feishu one's secret) replaced, Slack (or its console) opened; it turned off or on,
 /// handed to another; deleted, asked first.
-fn cd_menu_node(a : @view.View, core : Core, here : () -> Here, station : String, cv : () -> Json?) -> Unit {
+fn cd_menu_node(a : @view.View, src : Source, core : Core, here : () -> Here, station : String, cv : () -> Json?) -> Unit {
   @sf.icon_action_opens_node(a, "more", fn() { @sf.t("common.more") }, fn(m) {
-    @sf.menu(cd_menu_items(core, @signals.untracked(here), station, @signals.untracked(cv)), from=Node(m), along=End)
+    @sf.menu(cd_menu_items(src, core, @signals.untracked(here), station, @signals.untracked(cv)), from=Node(m), along=End)
   })
   |> @sf.menu_drag_button(count=fn() {
-    cd_menu_items(core, @signals.untracked(here), station, @signals.untracked(cv)).iter().filter(fn(x) { x is Some(_) }).count()
+    cd_menu_items(src, core, @signals.untracked(here), station, @signals.untracked(cv)).iter().filter(fn(x) { x is Some(_) }).count()
   })
   |> ignore
 }
 
 ///|
 /// The connect's menu's items, as it is now (cd_menu_node's).
-fn cd_menu_items(core : Core, here : Here, station : String, cv : Json?) -> Array[@sf.MenuItem?] {
+fn cd_menu_items(src : Source, core : Core, here : Here, station : String, cv : Json?) -> Array[@sf.MenuItem?] {
   let id = text(cv, "id")
   let me = station + "/" + id
   let on = [("station", station), ("id", id)]
   let feishu = text(cv, "kind") == "feishu"
   let comma = text(cv, "kind") == "comma"
   let group = text(cv, "kind") == "group"
+  let weixin = text(cv, "kind") == "weixin"
   let reconnecting = is_doing(core, ["connect.reconnect"], on)
   let saving = is_doing(core, ["connect.put"], on)
   let conn = field(cv, "connection")
@@ -332,6 +341,14 @@ fn cd_menu_items(core : Core, here : Here, station : String, cv : Json?) -> Arra
   // (a Comma connect's line is made again in Comma: there is no token of its own to replace here)
   if group {
     items.push(Some(@sf.menu_item_of(@sf.t("web-pages.connect.group.rebind"), icon="key", fn() { cd_rebind_dialog(core, station, cv) })))
+  } else if weixin {
+    items.push(
+      Some(
+        @sf.menu_item_of(@sf.t("web-pages.connect.weixin.rebind"), icon="key", fn() {
+          new_connect_dialog(src, core, here, station, rebind_weixin=id)
+        }),
+      ),
+    )
   } else if !comma {
     items.push(Some(
       @sf.menu_item_of(@sf.t(if feishu { "web-pages.connect.feishu.replace" } else { "web-pages.connect.replaceToken" }), icon="key", fn() {
@@ -343,7 +360,7 @@ fn cd_menu_items(core : Core, here : Here, station : String, cv : Json?) -> Arra
       }),
     ))
   }
-  if !feishu && !comma && !group && slack_url != "" {
+  if !feishu && !comma && !group && !weixin && slack_url != "" {
     items.push(Some(@sf.menu_item_of(@sf.t("web-pages.connect.openSlack"), icon="external", fn() { (core.open_link)(slack_url) })))
   }
   if feishu && console != "" {
@@ -471,7 +488,15 @@ fn cd_run_node(b : @view.View, src : Source, core : Core, here : () -> Here, sta
       })
       // the station(s) its new conversations run on (workspace allowlist auto-assign or explicit manual allowlist),
       // editable by workspace owners/admins only; non-admins see a read-only row.
-      g.show(fn() { text(cv(), "mode") != "single-session" && flag(cv(), "moves") && text(cv(), "kind") != "comma" && text(cv(), "kind") != "group" }, fn(s) {
+      g.show(
+        fn() {
+          text(cv(), "mode") != "single-session" &&
+          flag(cv(), "moves") &&
+          text(cv(), "kind") != "comma" &&
+          text(cv(), "kind") != "group" &&
+          text(cv(), "kind") != "weixin"
+        },
+        fn(s) {
         s.pick(fn() { @settings.manages(core, here()) == Some(true) }, fn(p, can_edit) {
           if can_edit {
             @sf.link_row_node(
@@ -560,6 +585,31 @@ fn cd_feishu_node(b : @view.View, core : Core, station : String, cv : () -> Json
       @sf.link_row_node(g, fn() { @sf.t("web-pages.connect.feishu.version") }, fn() {  }, value=fn() {
         if text(app(), "domain") == "lark" { "Lark" } else { @sf.t("web-pages.connect.feishu.name") }
       }, goes=false)
+    })
+  })
+}
+
+///|
+/// A WeChat (ClawBot / iLink) connect's bot identity and re-scan action, `cv` as it is now.
+fn cd_weixin_node(b : @view.View, src : Source, core : Core, here : () -> Here, station : String, cv : () -> Json?) -> Unit {
+  let wx = fn() { field(cv(), "weixin") }
+  @sf.section_node(b, fn() { @sf.t("web-pages.connect.weixin.section") }, fn(sec) {
+    @sf.group_node(sec, fn(g) {
+      g.show(fn() { text(wx(), "botId") != "" }, fn(r) {
+        @sf.link_row_node(r, fn() { @sf.t("web-pages.connect.weixin.botId") }, fn() {  }, goes=false, note=fn() { text(wx(), "botId") })
+      })
+      @sf.link_row_node(
+        g,
+        fn() { @sf.t("web-pages.connect.weixin.userId") },
+        fn() { new_connect_dialog(src, core, @signals.untracked(here), station, rebind_weixin=text(@signals.untracked(cv), "id")) },
+        note=fn() {
+          let u = text(wx(), "userId")
+          if u != "" { u } else { text(cv(), "name") }
+        },
+        value=fn() { @sf.t("web-pages.connect.weixin.rebind") },
+        value_lit=true,
+        chevron=false,
+      )
     })
   })
 }
@@ -1050,6 +1100,7 @@ fn cd_kind_key(key : String, cv : Json?) -> String {
     "feishu" => key + ".feishu"
     "comma" => key + ".comma"
     "group" => key + ".group"
+    "weixin" => key + ".weixin"
     _ => key
   }
 }

@@ -332,6 +332,7 @@ fn relay_origin(kind : String) -> String {
   match kind {
     "feishu" | "lark" => "feishu"
     "group" => "group"
+    "weixin" => "weixin"
     _ => "slack"
   }
 }

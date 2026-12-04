@@ -3813,6 +3813,76 @@ test("connect_wizard_rechecks_a_scan_done_before_the_register_request_finishes",
   core.close();
 });
 
+test("connect_wizard_offers_weixin_qr_pin_verify_and_rebind", async () => {
+  const { host, core } = await choosing();
+  const withWeixin = (regs: J[], connects: J[] = []) => {
+    const at = { topic: "overview", station: "ws/st" };
+    core.inner.data.set(at, { ...(structuredClone(core.inner.store.get(at)) as J), weixin: true, weixinRegistrations: regs, connects });
+  };
+  const waiting = { id: "wx1", url: "https://liteapp.weixin.qq.com/q/7GiQu1?qrcode=abc", expiresAt: 1_790_000_600_000, state: "waiting", error: null, botId: null, connectId: null, rebindConnectId: null };
+  const verifiedReg = { ...waiting, state: "done", botId: "bot_wx@im.bot", connectId: "wx-bot" };
+  const rebindWaiting = { id: "wx2", url: "https://liteapp.weixin.qq.com/q/7GiQu1?qrcode=def", expiresAt: 1_790_000_600_000, state: "waiting", error: null, botId: null, connectId: null, rebindConnectId: "wx-bot" };
+  stationReplies(host, (req) => {
+    const path = req.url.replace("https://stillfail.test/admin/api", "");
+    if (req.method === "POST" && path === "/weixin/registrations") {
+      const body = req.body ? JSON.parse(typeof req.body === "string" ? req.body : new TextDecoder().decode(req.body)) : {};
+      const reg = body.rebindConnectId ? rebindWaiting : waiting;
+      return { id: reg.id, url: reg.url, expiresAt: reg.expiresAt, overview: { ...(structuredClone(core.inner.store.get({ topic: "overview", station: "ws/st" })) as J), weixin: true, weixinRegistrations: [reg] } };
+    }
+    if (req.method === "POST" && path === "/weixin/registrations/wx1/verify") {
+      return { id: "wx1", state: "done", overview: { ...(structuredClone(core.inner.store.get({ topic: "overview", station: "ws/st" })) as J), weixin: true, weixinRegistrations: [verifiedReg] } };
+    }
+    if (path === "/weixin/connects") return { id: "wx-bot" };
+    return undefined;
+  });
+  const ui = core.connect();
+  const topic = connectTopic("weixin");
+  const form = { station: "ws/st", form: "weixin" };
+  withWeixin([]);
+  await ask(host, core, ui, 1, "connect.flow.open", form);
+  const flow = core.inner.forms.connects;
+  let view = flow.value(topic);
+  assert.deepEqual([view.step, view.platforms], ["platform", ["slack", "weixin"]]);
+  flow.go(topic, ui, "weixinBind");
+  view = flow.value(topic);
+  assert.deepEqual([view.step, view.platform, view.back, view.number, view.total], ["weixinBind", "weixin", "platform", 2, 3]);
+  await ask(host, core, ui, 2, "pick.set", { station: "ws/st", of: "connect-new:weixin", model: "gpt-6-astra", runtime: "codex" });
+  await ask(host, core, ui, 3, "pick.save", { station: "ws/st", of: "connect-new:weixin" });
+  await ask(host, core, ui, 4, "connect.flow.register", form);
+  const regReq = stationPosted(host, "/weixin/registrations")[0];
+  assert.deepEqual([regReq.bind.runtime, regReq.bind.model, regReq.mode], ["codex", "gpt-6-astra", "multi-session"]);
+  view = flow.value(topic);
+  assert.equal(view.step, "weixinScan");
+  assert.equal(view.weixin.registration.id, "wx1");
+  assert.ok(view.weixin.qr && view.weixin.qr.size >= 21);
+  const shaped = present.decorate(topic, structuredClone(view), { now: 0, offsetMin: 0 });
+  assert.ok("ok" in conform("ConnectFlowView", shaped), JSON.stringify(conform("ConnectFlowView", shaped)));
+  // Transition to PIN verify state
+  withWeixin([{ ...waiting, state: "verify" }]);
+  await host.settle();
+  view = flow.value(topic);
+  assert.deepEqual([view.weixin.needsVerify, view.weixin.canVerify, view.weixin.qr ?? null], [true, false, null]);
+  await ask(host, core, ui, 5, "connect.flow.edit", { ...form, input: { weixin: { code: " 123456 " } } });
+  assert.equal(flow.value(topic).weixin.canVerify, true);
+  await ask(host, core, ui, 6, "connect.flow.verify", form);
+  await host.settle();
+  assert.deepEqual(stationPosted(host, "/weixin/registrations/wx1/verify")[0], { code: "123456" });
+  view = flow.value(topic);
+  assert.deepEqual([view.step, view.weixin.connect], ["done", "wx-bot"]);
+  // Rebind flow starts on weixinScan directly without needing model picker
+  const rebindTopic = connectTopic("weixin-rebind");
+  const rebindForm = { station: "ws/st", form: "weixin-rebind" };
+  await ask(host, core, ui, 7, "connect.flow.open", { ...rebindForm, input: { rebindWeixin: "wx-bot" } });
+  view = flow.value(rebindTopic);
+  assert.deepEqual([view.step, view.platform, view.back, view.number, view.total, view.weixin.rebind], ["weixinScan", "weixin", "close", 1, 1, "wx-bot"]);
+  await ask(host, core, ui, 8, "connect.flow.register", rebindForm);
+  assert.deepEqual(stationPosted(host, "/weixin/registrations")[1], { rebindConnectId: "wx-bot" });
+  withWeixin([{ ...rebindWaiting, state: "done", botId: "bot_wx2@im.bot", connectId: "wx-bot" }]);
+  await host.settle();
+  assert.deepEqual([flow.value(rebindTopic).step, flow.value(rebindTopic).weixin.connect], ["done", "wx-bot"]);
+  core.close();
+});
+
 test("connect_wizard_rechecks_a_finished_scan_when_the_model_becomes_available", async () => {
   const { core } = await choosing();
   withFeishu(core, []);

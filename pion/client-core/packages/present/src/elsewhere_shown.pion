@@ -284,6 +284,8 @@ fn es_within(ws : Option[String], path : String) -> Bool {
 fn es_place_kind(surface : String, channel : String) -> String {
   if surface.starts_with("feishu:") || is_feishu_chat(channel) {
     "feishu"
+  } else if surface.starts_with("weixin:") || is_weixin_chat(channel) {
+    "weixin"
   } else if surface.starts_with("comma:") {
     "comma"
   } else if surface.starts_with("group:") {

@@ -112,6 +112,12 @@ pub fn build_connect_overview_inputs(
       Some(f) => jstr_trim(f, "appSecret")
       None => ""
     }
+    let weixin_obj = base_codec::json_get(ce, "weixin")
+    let weixin_bot_id = match weixin_obj { Some(w) => jstr_trim(w, "botId"), None => "" }
+    let weixin_base_url = match weixin_obj { Some(w) => jstr_trim(w, "baseUrl"), None => "" }
+    let weixin_bot_name = match weixin_obj { Some(w) => jstr_trim(w, "botName"), None => "" }
+    let weixin_user_id = match weixin_obj { Some(w) => jstr_trim(w, "userId"), None => "" }
+    let weixin_token = match weixin_obj { Some(w) => jstr_trim(w, "token"), None => "" }
     let (conn_state, conn_err) = if !enabled {
       ("disabled", None)
     } else {
@@ -133,6 +139,11 @@ pub fn build_connect_overview_inputs(
         slack_app_token: slack_app,
         slack_bot_token: slack_bot,
         feishu_app_secret: feishu_sec,
+        weixin_bot_id: weixin_bot_id,
+        weixin_base_url: weixin_base_url,
+        weixin_bot_name: weixin_bot_name,
+        weixin_user_id: weixin_user_id,
+        weixin_token: weixin_token,
         sessions: 0,
         connection_state: conn_state,
         connection_error: conn_err,

@@ -971,7 +971,7 @@ fn dispatch_accounts_op(
 // ---------------------------------------------------------------------------
 
 fn is_known_connect_kind(kind : String) -> Bool {
-  kind == "slack" || kind == "feishu" || kind == "comma" || kind == "group"
+  kind == "slack" || kind == "feishu" || kind == "comma" || kind == "group" || kind == "weixin"
 }
 
 fn connect_belongs_to_viewer(
@@ -1090,6 +1090,25 @@ fn redact_connect_json(c : base_codec::Json) -> base_codec::Json {
             }
             _ => ()
           }
+        } else if k == "weixin" {
+          match v {
+            base_codec::Json::Obj(wfs) => {
+              let wout : Array[(String, base_codec::Json)] = []
+              for wi in 0..<wfs.length() {
+                let (wk, wv) = wfs[wi]
+                if wk == "token" {
+                  match wv {
+                    base_codec::Json::Str(s) if s.length() > 0 => wout.push(("hasToken", base_codec::json_bool(true)))
+                    _ => ()
+                  }
+                } else if wk == "botId" || wk == "baseUrl" || wk == "botName" || wk == "userId" || wk == "registration" {
+                  wout.push((wk, wv))
+                }
+              }
+              out.push((k, base_codec::json_obj(wout)))
+            }
+            _ => ()
+          }
         }
       }
       base_codec::json_obj(out)
@@ -1148,6 +1167,23 @@ fn merge_feishu_entry(given : Option[base_codec::Json], had : Option[base_codec:
   match base_codec::json_get(g, "tenant") {
     Some(base_codec::Json::Obj(_)) => match base_codec::json_get(g, "tenant") { Some(t) => res = json_obj_set(res, "tenant", Some(t)), None => () }
     _ => ()
+  }
+  match res {
+    base_codec::Json::Obj(fs) if fs.length() == 0 => None
+    _ => Some(res)
+  }
+}
+
+fn merge_weixin_entry(given : Option[base_codec::Json], had : Option[base_codec::Json]) -> Option[base_codec::Json] {
+  let old = match had { Some(base_codec::Json::Obj(fs)) => base_codec::json_obj(fs), _ => base_codec::json_obj([]) }
+  let g = match given { Some(base_codec::Json::Obj(fs)) => base_codec::json_obj(fs), _ => base_codec::json_obj([]) }
+  let mut res = old
+  let str_keys = ["token", "botId", "baseUrl", "botName", "userId", "registration"]
+  for i in 0..<str_keys.length() {
+    match station_common::json_str_field(g, str_keys[i]) {
+      Some(s) if s.trim().length() > 0 => res = json_obj_set(res, str_keys[i], Some(base_codec::json_str(s.trim())))
+      _ => ()
+    }
   }
   match res {
     base_codec::Json::Obj(fs) if fs.length() == 0 => None
@@ -1638,6 +1674,11 @@ fn upsert_connect_in_config(
         Some(f) => next_entry = json_obj_set(next_entry, "feishu", Some(f))
         None => ()
       }
+    } else if kind == "weixin" {
+      match merge_weixin_entry(base_codec::json_get(body, "weixin"), had_kind_val) {
+        Some(w) => next_entry = json_obj_set(next_entry, "weixin", Some(w))
+        None => ()
+      }
     } else {
       match merge_generic_kind_entry(base_codec::json_get(body, kind), had_kind_val) {
         Some(v) => next_entry = json_obj_set(next_entry, kind, Some(v))
@@ -1832,6 +1873,31 @@ fn dispatch_connects_and_workspaces_op(
         hooks,
       ),
     )
+  }
+  if op == "weixin.connects.post" {
+    if !req.viewer.manages_station() {
+      return Some(Err(api_forbid("only the workspace's owners and admins change connects")))
+    }
+    let wx_obj = match base_codec::json_get(body, "weixin") {
+      Some(base_codec::Json::Obj(fs)) => base_codec::json_obj(fs)
+      _ => return Some(Err(api_bad("weixin.token and weixin.botId are required")))
+    }
+    let token = match station_common::json_str_field(wx_obj, "token") {
+      Some(s) if s.trim().length() > 0 => s.trim()
+      _ => return Some(Err(api_bad("weixin.token and weixin.botId are required")))
+    }
+    let bot_id = match station_common::json_str_field(wx_obj, "botId") {
+      Some(s) if s.trim().length() > 0 => s.trim()
+      _ => return Some(Err(api_bad("weixin.token and weixin.botId are required")))
+    }
+    let _ = token
+    let base_name = match station_common::json_str_field(wx_obj, "botName") {
+      Some(n) if n.trim().length() > 0 => n.trim()
+      _ => bot_id
+    }
+    let id = unique_connect_id(admin_slug(base_name, "weixin"), read_config_raw(cfg_opt))
+    let body_with_kind = json_obj_set(body, "kind", Some(base_codec::json_str("weixin")))
+    return Some(upsert_connect_in_config(req, id, body_with_kind, "weixin", auth_policy.home_workspace, cfg_opt, cfg_open_err, hooks, accounts_of~))
   }
   if op == "workspaces.join" {
     if !req.viewer.manages_station() {

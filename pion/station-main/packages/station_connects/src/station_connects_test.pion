@@ -1956,3 +1956,60 @@ test "cmft_v2: comma_connect_url preserves ws:// and defer_connected_metadata av
   let _ = c.handle_frame(tr, WsFrame::Text("{\"type\":\"connected\",\"device_id\":\"d1\"}"))
   debug_assert(c.send_metadata(tr, force=false), "reconnect pushes metadata cleanly once")
 }
+
+test "weixin: thread parsing, markdown filter, inbound parsing and QR status" {
+  debug_assert(is_weixin_user_id("alice@im.wechat"), "valid weixin user id")
+  debug_assert(!is_weixin_user_id("alice@example.com"), "non-im domain rejected")
+  debug_assert(parse_weixin_thread("alice@im.wechat/alice@im.wechat") is Some(_), "valid direct thread")
+  debug_assert(parse_weixin_thread("alice@im.wechat/bob@im.wechat") is None, "mismatched channel/thread rejected")
+
+  assert_eq_str(
+    filter_weixin_markdown("## Title\nUse **bold** and `code`\n```ts\nlet x = 1\n```"),
+    "Title\nUse bold and code\nlet x = 1",
+    "markdown stripped cleanly",
+  )
+  assert_eq_str(
+    render_weixin_options_card("Pick one:", ["Alpha", "Beta"]),
+    "Pick one:\n\n1. Alpha\n2. Beta",
+    "options card plain text",
+  )
+  debug_assert(is_weixin_session_expired(-14L, 0L), "ret -14 is expired")
+  debug_assert(!is_weixin_session_expired(0L, 0L), "0 is not expired")
+
+  let inbound_json = match base_codec::json_parse(
+    "{\"message_id\":101,\"from_user_id\":\"u1@im.wechat\",\"message_type\":1,\"item_list\":[{\"type\":1,\"text_item\":{\"text\":\"hello\"},\"ref_msg\":{\"title\":\"prev\"}},{\"type\":2,\"image_item\":{\"aeskey\":\"00112233445566778899aabbccddeeff\",\"mid_size\":128,\"media\":{\"encrypt_query_param\":\"enc1\"}}}]}",
+  ) {
+    base_codec::JsonParseResult::Ok(j) => j
+    base_codec::JsonParseResult::Err(_) => base_codec::json_null()
+  }
+  match parse_weixin_inbound(inbound_json, "bot@im.bot") {
+    Some(msg) => {
+      assert_eq_str(msg.channel, "u1@im.wechat", "channel")
+      assert_eq_str(msg.thread_ts, "u1@im.wechat", "thread_ts")
+      assert_eq_str(msg.text, "hello", "text")
+      assert_eq_str(msg.quoted.unwrap_or(""), "prev", "quoted")
+      assert_eq_str(msg.files.length().to_string(), "1", "image attachment parsed")
+    }
+    None => panic("expected parsed weixin inbound message")
+  }
+  let bot_json = match base_codec::json_parse("{\"message_id\":102,\"from_user_id\":\"bot@im.bot\",\"message_type\":2,\"item_list\":[{\"type\":1,\"text_item\":{\"text\":\"echo\"}}]}") {
+    base_codec::JsonParseResult::Ok(j) => j
+    base_codec::JsonParseResult::Err(_) => base_codec::json_null()
+  }
+  debug_assert(parse_weixin_inbound(bot_json, "bot@im.bot") is None, "bot messages ignored")
+
+  let qr_ok = match base_codec::json_parse("{\"status\":\"confirmed\",\"bot_token\":\"tok1\",\"ilink_bot_id\":\"b1@im.bot\",\"baseurl\":\"https://ilinkai.weixin.qq.com\",\"ilink_user_id\":\"u1@im.wechat\"}") {
+    base_codec::JsonParseResult::Ok(j) => j
+    base_codec::JsonParseResult::Err(_) => base_codec::json_null()
+  }
+  match parse_weixin_qr_status(qr_ok) {
+    WeixinQrStatus::Confirmed(tok, bid, url, uid) => {
+      assert_eq_str(tok, "tok1", "qr token")
+      assert_eq_str(bid, "b1@im.bot", "qr bot_id")
+      assert_eq_str(url, "https://ilinkai.weixin.qq.com", "qr baseurl")
+      assert_eq_str(uid, "u1@im.wechat", "qr user_id")
+    }
+    _ => panic("expected Confirmed QR status")
+  }
+}
+

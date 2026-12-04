@@ -83,7 +83,7 @@ pub fn connect_node(v : view::View, src : sfbase::Source, core : settings::Core,
         sf::page_node(p, back, fn() { ["sample"] }, fn(b, _) {
           sf::waiting_node(b, fn(s) { cd_blocks(s, sfbase::sample_source, quiet, here, fn() { sample }, tips, page_w) }, note=note, loc="src/sfpages/connect.mbt:82:13-82:130@stillfail")
         }, on_back=on_back, frame=frame, said?=said, width?=width, tips=tips, head=fn(h) {
-          sf::waiting_node(h, fn(s) { cd_identity_node(s, quiet, here, "sample", fn() { sample }, tips, stint) }, note=fn() {
+          sf::waiting_node(h, fn(s) { cd_identity_node(s, sfbase::sample_source, quiet, here, "sample", fn() { sample }, tips, stint) }, note=fn() {
             sf::WaitNote::{ reading: true, text: "", failing: [] }
           }, loc="src/sfpages/connect.mbt:90:13-92:15@stillfail")
         })
@@ -93,7 +93,7 @@ pub fn connect_node(v : view::View, src : sfbase::Source, core : settings::Core,
         let item = found
         let cv = fn() { settings::field(item(), "connect") }
         // (named by what it is of where a frame's bar names it, 连接: its head of its own says its name)
-        sf::page_node(p, fn() { sf::t("android-misc.bar.place.connects") }, fn() { cd_keys(cv()) }, fn(b, key) { cd_block(b, src, core, here, station, item, key, tips, page_w) }, on_back=on_back, frame=frame, said?=said, width?=width, tips=tips, actions=fn(a) { cd_menu_node(a, core, here, station, cv) }, head=fn(h) { cd_identity_node(h, core, here, station, item, tips, stint) })
+        sf::page_node(p, fn() { sf::t("android-misc.bar.place.connects") }, fn() { cd_keys(cv()) }, fn(b, key) { cd_block(b, src, core, here, station, item, key, tips, page_w) }, on_back=on_back, frame=frame, said?=said, width?=width, tips=tips, actions=fn(a) { cd_menu_node(a, src, core, here, station, cv) }, head=fn(h) { cd_identity_node(h, src, core, here, station, item, tips, stint) })
       }
     }
   }, loc="src/sfpages/connect.mbt:64:3-116:5@stillfail")
@@ -126,8 +126,10 @@ fn cd_keys(cv : Option[mbt_compat::MbtJson]) -> Array[String] {
   let comma = settings::text(cv, "kind") == "comma"
   // (a group connect's server and who it is there, in place of an app)
   let group = settings::text(cv, "kind") == "group"
+  // (a WeChat connect's bot identity and re-scan action, in place of an app)
+  let weixin = settings::text(cv, "kind") == "weixin"
   let out : Array[String] = []
-  if !feishu && !comma && !group && settings::text(settings::field(cv, "connection"), "state") == "no_tokens" {
+  if !feishu && !comma && !group && !weixin && settings::text(settings::field(cv, "connection"), "state") == "no_tokens" {
     out.push("tokens")
   } else if cd_trouble(cv) != "" {
     out.push("trouble")
@@ -140,6 +142,10 @@ fn cd_keys(cv : Option[mbt_compat::MbtJson]) -> Array[String] {
   } else if group {
     if settings::field(cv, "group") is Some(mbt_compat::MbtJson::Object(_)) {
       out.push("group")
+    }
+  } else if weixin {
+    if settings::field(cv, "weixin") is Some(mbt_compat::MbtJson::Object(_)) {
+      out.push("weixin")
     }
   } else if !comma {
     out.push("app")
@@ -165,14 +171,15 @@ fn cd_block(b : view::View, src : sfbase::Source, core : settings::Core, here : 
     "tokens" => cd_slack_node(b, core, station, id, cv)
     "trouble" =>
     b.box(fn(k) {
-      sf::style_node(k, fn() { cd_amber }, loc="src/sfpages/connect.mbt:206:9-206:45@stillfail")
-      k.ground(.By(fn() { sf::theme().p.amber_bg }), loc="src/sfpages/connect.mbt:207:9-207:54@stillfail") |> ignore
-      sf::words_node(k, fn() { cd_trouble(cv()) }, fn() { cd_words }, loc="src/sfpages/connect.mbt:208:9-208:72@stillfail") |> ignore
-    }, loc="src/sfpages/connect.mbt:205:7-209:9@stillfail")
+      sf::style_node(k, fn() { cd_amber }, loc="src/sfpages/connect.mbt:212:9-212:45@stillfail")
+      k.ground(.By(fn() { sf::theme().p.amber_bg }), loc="src/sfpages/connect.mbt:213:9-213:54@stillfail") |> ignore
+      sf::words_node(k, fn() { cd_trouble(cv()) }, fn() { cd_words }, loc="src/sfpages/connect.mbt:214:9-214:72@stillfail") |> ignore
+    }, loc="src/sfpages/connect.mbt:211:7-215:9@stillfail")
     |> ignore
     "run" => cd_run_node(b, src, core, here, station, item)
     "feishu" => cd_feishu_node(b, core, station, cv)
     "group" => cd_group_node(b, core, station, cv)
+    "weixin" => cd_weixin_node(b, src, core, here, station, cv)
     "app" => slack_app_node(b, core, station, id, page_w, tips)
     _ => cd_sessions_node(b, core, station, item, tips)
   }
@@ -182,7 +189,7 @@ fn cd_block(b : view::View, src : sfbase::Source, core : settings::Core, here : 
 /// Who it is and whether it is up (its head, `item` as it is now): its picture, its name, where people reach it and
 /// its station; how it is (being reconnected, switched or saved: a ring and so; failed a moment ago: a red mark and so;
 /// else its dot and state) and who owns it; its ⋯ at the end.
-fn cd_identity_node(h : view::View, core : settings::Core, here : () -> settings::Here, station : String, item : () -> Option[mbt_compat::MbtJson], tips : sf::TipLayer, stint : () -> Int) -> Unit {
+fn cd_identity_node(h : view::View, src : sfbase::Source, core : settings::Core, here : () -> settings::Here, station : String, item : () -> Option[mbt_compat::MbtJson], tips : sf::TipLayer, stint : () -> Int) -> Unit {
   let cv = fn() { settings::field(item(), "connect") }
   let on = fn() { [("station", station), ("id", settings::text(cv(), "id"))] }
   let doing = fn() {
@@ -210,10 +217,10 @@ fn cd_identity_node(h : view::View, core : settings::Core, here : () -> settings
   sf::own_head_node(h, fn(m, side) { cd_avatar_node(m, core, cv, side, stint) }, fn() { settings::text(cv(), "name") }, lines=fn() { [settings::join([settings::text(cv(), "placeText"), settings::text(item(), "stationName")], " · ")] }, state=fn(st) {
     sf::head_state_node(st, doing, failing, fn() { settings::text(cv(), "presence") }, fn() { settings::text(cv(), "statusText") }, fn(p) {
       doing_mark_node(p, fn() { false }, fn() { Some(failing()) }, tips=tips)
-    }, loc="src/sfpages/connect.mbt:262:7-264:9@stillfail")
-    sf::words_node(st, fn() { sf::t("web-pages.connect.owner") }, fn() { sf::head_state_words }, loc="src/sfpages/connect.mbt:265:7-265:99@stillfail") |> ignore
+    }, loc="src/sfpages/connect.mbt:270:7-272:9@stillfail")
+    sf::words_node(st, fn() { sf::t("web-pages.connect.owner") }, fn() { sf::head_state_words }, loc="src/sfpages/connect.mbt:273:7-273:99@stillfail") |> ignore
     cn_owner_node(st, core, fn() { settings::field(cv(), "createdBy") }, tips, stint)
-  }, actions=fn(a) { cd_menu_node(a, core, here, station, cv) }, loc="src/sfpages/connect.mbt:256:3-269:4@stillfail")
+  }, actions=fn(a) { cd_menu_node(a, src, core, here, station, cv) }, loc="src/sfpages/connect.mbt:264:3-277:4@stillfail")
 }
 
 ///|
@@ -225,25 +232,26 @@ fn cd_identity_node(h : view::View, core : settings::Core, here : () -> settings
 /// What is done to it less often (Menu), its ⋯ in `a`: pressed, its menu by it at its end, as the connect is then:
 /// reconnecting it, its token (a Feishu one's secret) replaced, Slack (or its console) opened; it turned off or on,
 /// handed to another; deleted, asked first.
-fn cd_menu_node(a : view::View, core : settings::Core, here : () -> settings::Here, station : String, cv : () -> Option[mbt_compat::MbtJson]) -> Unit {
+fn cd_menu_node(a : view::View, src : sfbase::Source, core : settings::Core, here : () -> settings::Here, station : String, cv : () -> Option[mbt_compat::MbtJson]) -> Unit {
   sf::icon_action_opens_node(a, "more", fn() { sf::t("common.more") }, fn(m) {
-    sf::menu(cd_menu_items(core, signals::untracked(here), station, signals::untracked(cv)), from=.Node(m), along=.End)
-  }, loc="src/sfpages/connect.mbt:282:3-284:5@stillfail")
+    sf::menu(cd_menu_items(src, core, signals::untracked(here), station, signals::untracked(cv)), from=.Node(m), along=.End)
+  }, loc="src/sfpages/connect.mbt:290:3-292:5@stillfail")
   |> sf::menu_drag_button(count=fn() {
-    mbt_compat::arr_iter(cd_menu_items(core, signals::untracked(here), station, signals::untracked(cv))).filter(fn(x) { x is Some(_) }).count()
+    mbt_compat::arr_iter(cd_menu_items(src, core, signals::untracked(here), station, signals::untracked(cv))).filter(fn(x) { x is Some(_) }).count()
   })
   |> ignore
 }
 
 ///|
 /// The connect's menu's items, as it is now (cd_menu_node's).
-fn cd_menu_items(core : settings::Core, here : settings::Here, station : String, cv : Option[mbt_compat::MbtJson]) -> Array[Option[sf::MenuItem]] {
+fn cd_menu_items(src : sfbase::Source, core : settings::Core, here : settings::Here, station : String, cv : Option[mbt_compat::MbtJson]) -> Array[Option[sf::MenuItem]] {
   let id = settings::text(cv, "id")
   let me = station + "/" + id
   let on = [("station", station), ("id", id)]
   let feishu = settings::text(cv, "kind") == "feishu"
   let comma = settings::text(cv, "kind") == "comma"
   let group = settings::text(cv, "kind") == "group"
+  let weixin = settings::text(cv, "kind") == "weixin"
   let reconnecting = settings::is_doing(core, ["connect.reconnect"], on)
   let saving = settings::is_doing(core, ["connect.put"], on)
   let conn = settings::field(cv, "connection")
@@ -268,6 +276,10 @@ fn cd_menu_items(core : settings::Core, here : settings::Here, station : String,
   // (a Comma connect's line is made again in Comma: there is no token of its own to replace here)
   if group {
     items.push(Some(sf::menu_item_of(sf::t("web-pages.connect.group.rebind"), icon="key", fn() { cd_rebind_dialog(core, station, cv) })))
+  } else if weixin {
+    items.push(Some(sf::menu_item_of(sf::t("web-pages.connect.weixin.rebind"), icon="key", fn() {
+      new_connect_dialog(src, core, here, station, rebind_weixin=id)
+    }),))
   } else if !comma {
     items.push(Some(sf::menu_item_of(sf::t(if feishu { "web-pages.connect.feishu.replace" } else { "web-pages.connect.replaceToken" }), icon="key", fn() {
       if feishu {
@@ -277,7 +289,7 @@ fn cd_menu_items(core : settings::Core, here : settings::Here, station : String,
       }
     }),))
   }
-  if !feishu && !comma && !group && slack_url != "" {
+  if !feishu && !comma && !group && !weixin && slack_url != "" {
     items.push(Some(sf::menu_item_of(sf::t("web-pages.connect.openSlack"), icon="external", fn() { (core.open_link)(slack_url) })))
   }
   if feishu && console != "" {
@@ -331,14 +343,14 @@ fn cd_run_node(b : view::View, src : sfbase::Source, core : settings::Core, here
         if none {
           sf::link_row_node(p, fn() { sf::t("web-pages.profiles.models") }, fn() { (core.push)(.Profiles(station)) }, note=fn() {
             sf::t("web-pages.connect.noModelsFor", args=[("runtime", settings::text(cv(), "runtimeText"))])
-          }, loc="src/sfpages/connect.mbt:402:11-404:13@stillfail")
+          }, loc="src/sfpages/connect.mbt:419:11-421:13@stillfail")
         } else {
           // (its title, and at its end, in the room the title leaves, its model's control: said_row's `value`)
           sf::said_row_node(p, fn() { sf::t("web-pages.profiles.models") }, fn(e) {
             model_triple_node(e, src, station, "connect:" + id, saved=sf::t("web-pages.connect.bindSaved"))
-          }, loc="src/sfpages/connect.mbt:407:11-409:13@stillfail")
+          }, loc="src/sfpages/connect.mbt:424:11-426:13@stillfail")
         }
-      }, loc="src/sfpages/connect.mbt:400:7-411:9@stillfail")
+      }, loc="src/sfpages/connect.mbt:417:7-428:9@stillfail")
       // a Comma connect's Workers' model, picked in one step: the Router's (the one above) till another is, said so; one
       // of their own beside its ×, which puts them back on the Router's (picked back to it, they follow it too); only
       // where its station takes it (`workerBindOn`, false too) and runs a model for it, or the Workers have one of their
@@ -346,7 +358,7 @@ fn cd_run_node(b : view::View, src : sfbase::Source, core : settings::Core, here
       g.show(fn() { (match settings::field(cv(), "workerBindOn") { Option::Some(mbt_compat::MbtJson::True) | Option::Some(mbt_compat::MbtJson::False) => true, _ => false }) && (!runs_none() || settings::flag(cv(), "workerBindOn")) }, fn(w) {
         let own = fn() { settings::flag(cv(), "workerBindOn") }
         sf::said_row_node(w, fn() { sf::t("web-pages.connect.workerModel") }, fn(e) {
-          e.gap(.Is(4.0), loc="src/sfpages/connect.mbt:419:11-419:25@stillfail") |> ignore
+          e.gap(.Is(4.0), loc="src/sfpages/connect.mbt:436:11-436:25@stillfail") |> ignore
           model_triple_node(e, src, station, "connect-worker:" + id, saved=sf::t("web-pages.connect.workerBindSaved"), instead=fn() {
             if own() {
               ""
@@ -357,37 +369,43 @@ fn cd_run_node(b : view::View, src : sfbase::Source, core : settings::Core, here
           e.show(own, fn(x) {
             sf::icon_button_node(x, "close", fn() { sf::t("web-pages.connect.workerBindClear") }, fn() {
               cd_put(core, station, id, settings::obj([("workerBind", mbt_compat::MbtJson::Null)]), done=sf::t("web-pages.connect.workerBindCleared"))
-            }, size=28.0, icon_size=14.0, disabled=fn() { settings::is_doing(core, ["connect.put"], [("station", station), ("id", id)]) }, loc="src/sfpages/connect.mbt:428:13-439:14@stillfail")
+            }, size=28.0, icon_size=14.0, disabled=fn() { settings::is_doing(core, ["connect.put"], [("station", station), ("id", id)]) }, loc="src/sfpages/connect.mbt:445:13-456:14@stillfail")
             |> ignore
-          }, loc="src/sfpages/connect.mbt:427:11-441:13@stillfail")
-        }, loc="src/sfpages/connect.mbt:418:9-442:11@stillfail")
-      }, loc="src/sfpages/connect.mbt:416:7-443:9@stillfail")
+          }, loc="src/sfpages/connect.mbt:444:11-458:13@stillfail")
+        }, loc="src/sfpages/connect.mbt:435:9-459:11@stillfail")
+      }, loc="src/sfpages/connect.mbt:433:7-460:9@stillfail")
       // how its conversations become sessions, switched in a dialog (a Comma connect's are one a Task, nothing to
       // switch: the station makes it so)
       g.show(fn() { settings::text(cv(), "kind") != "comma" }, fn(m) {
         sf::link_row_node(m, fn() { sf::t("web-pages.connect.session") }, fn() { cd_mode_dialog(core, station, signals::untracked(item)) }, value=fn() {
           settings::text(cv(), "modeLabel")
-        }, note=fn() { settings::text(cv(), "modeSentence") }, loc="src/sfpages/connect.mbt:447:9-449:53@stillfail")
-      }, loc="src/sfpages/connect.mbt:446:7-450:9@stillfail")
+        }, note=fn() { settings::text(cv(), "modeSentence") }, loc="src/sfpages/connect.mbt:464:9-466:53@stillfail")
+      }, loc="src/sfpages/connect.mbt:463:7-467:9@stillfail")
       // a Feishu connect's direct chats in threads or not, switched where it stands (its groups' way is the mode's): only
       // where its station says the switch (`feishu.directThreads`, false too), as one from before would take it and do
       // nothing
       g.show(fn() { (match settings::field(settings::field(cv(), "feishu"), "directThreads") { Option::Some(mbt_compat::MbtJson::True) | Option::Some(mbt_compat::MbtJson::False) => true, _ => false }) }, fn(d) {
         sf::switch_row_node(d, fn() { sf::t("web-pages.connect.feishu.directThreads") }, fn() { settings::flag(settings::field(cv(), "feishu"), "directThreads") }, fn(on) {
           cd_put(core, station, id, settings::obj([("feishu", settings::obj([("directThreads", (if on { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False }))]))]), done=sf::t(if on { "web-pages.connect.feishu.directThreadsOn" } else { "web-pages.connect.feishu.directThreadsOff" }))
-        }, note=fn() { sf::t("web-pages.connect.feishu.directThreadsNote") }, busy=fn() { settings::is_doing(core, ["connect.put"], [("station", station), ("id", id)]) }, loc="src/sfpages/connect.mbt:455:9-470:10@stillfail")
-      }, loc="src/sfpages/connect.mbt:454:7-471:9@stillfail")
+        }, note=fn() { sf::t("web-pages.connect.feishu.directThreadsNote") }, busy=fn() { settings::is_doing(core, ["connect.put"], [("station", station), ("id", id)]) }, loc="src/sfpages/connect.mbt:472:9-487:10@stillfail")
+      }, loc="src/sfpages/connect.mbt:471:7-488:9@stillfail")
       // the station(s) its new conversations run on (workspace allowlist auto-assign or explicit manual allowlist),
       // editable by workspace owners/admins only; non-admins see a read-only row.
-      g.show(fn() { settings::text(cv(), "mode") != "single-session" && settings::flag(cv(), "moves") && settings::text(cv(), "kind") != "comma" && settings::text(cv(), "kind") != "group" }, fn(s) {
+      g.show(fn() {
+        settings::text(cv(), "mode") != "single-session" &&
+        settings::flag(cv(), "moves") &&
+        settings::text(cv(), "kind") != "comma" &&
+        settings::text(cv(), "kind") != "group" &&
+        settings::text(cv(), "kind") != "weixin"
+      }, fn(s) {
         s.pick(fn() { settings::manages(core, here()) == Some(true) }, fn(p, can_edit) {
           if can_edit {
-            sf::link_row_node(p, fn() { sf::t("web-pages.connect.startsOn") }, fn() { cd_station_dialog(core, signals::untracked(here), station, signals::untracked(cv), false) }, note=fn() { cd_starts_on_label(core, here(), cv(), station) }, loc="src/sfpages/connect.mbt:477:13-483:14@stillfail")
+            sf::link_row_node(p, fn() { sf::t("web-pages.connect.startsOn") }, fn() { cd_station_dialog(core, signals::untracked(here), station, signals::untracked(cv), false) }, note=fn() { cd_starts_on_label(core, here(), cv(), station) }, loc="src/sfpages/connect.mbt:502:13-508:14@stillfail")
           } else {
-            sf::link_row_node(p, fn() { sf::t("web-pages.connect.startsOn") }, fn() { }, note=fn() { cd_starts_on_label(core, here(), cv(), station) }, goes=false, chevron=false, loc="src/sfpages/connect.mbt:485:13-492:14@stillfail")
+            sf::link_row_node(p, fn() { sf::t("web-pages.connect.startsOn") }, fn() { }, note=fn() { cd_starts_on_label(core, here(), cv(), station) }, goes=false, chevron=false, loc="src/sfpages/connect.mbt:510:13-517:14@stillfail")
           }
-        }, loc="src/sfpages/connect.mbt:475:9-494:11@stillfail")
-      }, loc="src/sfpages/connect.mbt:474:7-495:9@stillfail")
+        }, loc="src/sfpages/connect.mbt:500:9-519:11@stillfail")
+      }, loc="src/sfpages/connect.mbt:491:7-520:9@stillfail")
       // the one they all go into: its chat, another chosen
       g.show(fn() { settings::text(cv(), "mode") == "single-session" }, fn(s) {
         // (what its choice lists, held while 更换 can be pressed and let go of as it goes or the page does, so the
@@ -398,20 +416,20 @@ fn cd_run_node(b : view::View, src : sfbase::Source, core : settings::Core, here
           sf::link_row_node(r, fn() { sf::t("web-pages.connect.current") }, fn() {
             let bv = signals::untracked(bound)
             (core.open_chat)(station, settings::text(bv, "key"), settings::text(bv, "titleText"))
-          }, value=fn() { if has_bound { settings::text(bound(), "titleText") } else { sf::t("web-pages.connect.noSession") } }, goes=has_bound, loc="src/sfpages/connect.mbt:503:11-512:12@stillfail")
-        }, loc="src/sfpages/connect.mbt:502:9-513:11@stillfail")
+          }, value=fn() { if has_bound { settings::text(bound(), "titleText") } else { sf::t("web-pages.connect.noSession") } }, goes=has_bound, loc="src/sfpages/connect.mbt:528:11-537:12@stillfail")
+        }, loc="src/sfpages/connect.mbt:527:9-538:11@stillfail")
         s.pick(binding, fn(r, busy) {
-          sf::link_row_node(r, fn() { sf::t("web-pages.connect.switch") }, fn() { cd_choose_dialog(core, signals::untracked(here), station, signals::untracked(item)) }, chevron=false, goes=!busy, tail=fn(e) { doing_mark_node(e, binding, fn() { settings::failed_of(core, ["connect.bindSession"], bind_on) }) }, loc="src/sfpages/connect.mbt:515:11-522:12@stillfail")
-        }, loc="src/sfpages/connect.mbt:514:9-523:11@stillfail")
-      }, loc="src/sfpages/connect.mbt:497:7-524:9@stillfail")
-    }, loc="src/sfpages/connect.mbt:398:5-525:7@stillfail")
+          sf::link_row_node(r, fn() { sf::t("web-pages.connect.switch") }, fn() { cd_choose_dialog(core, signals::untracked(here), station, signals::untracked(item)) }, chevron=false, goes=!busy, tail=fn(e) { doing_mark_node(e, binding, fn() { settings::failed_of(core, ["connect.bindSession"], bind_on) }) }, loc="src/sfpages/connect.mbt:540:11-547:12@stillfail")
+        }, loc="src/sfpages/connect.mbt:539:9-548:11@stillfail")
+      }, loc="src/sfpages/connect.mbt:522:7-549:9@stillfail")
+    }, loc="src/sfpages/connect.mbt:415:5-550:7@stillfail")
     sf::page_note_node(sec, fn() {
       // (what a change does to a single session's current one only where it runs one: a multi-session connect's, a
       // Comma one's among them, say none of it)
       let key = if changes() { "web-pages.connect.runtimeChanges" } else { "web-pages.connect.runtimeNote" }
       sf::t(if settings::text(cv(), "mode") == "single-session" { key } else { key + ".multi" }, args=[("runtime", settings::text(cv(), "runtimeText"))])
-    }, loc="src/sfpages/connect.mbt:526:5-531:7@stillfail")
-  }, loc="src/sfpages/connect.mbt:397:3-532:5@stillfail")
+    }, loc="src/sfpages/connect.mbt:551:5-556:7@stillfail")
+  }, loc="src/sfpages/connect.mbt:414:3-557:5@stillfail")
 }
 
 ///|
@@ -425,17 +443,34 @@ fn cd_feishu_node(b : view::View, core : settings::Core, station : String, cv : 
         if url != "" {
           sf::link_row_node(r, fn() { "App ID" }, fn() { (core.open_link)(url) }, note=fn() { settings::text(app(), "appId") }, value=fn() {
             sf::t("web-pages.connect.feishu.openConsole")
-          }, out=true, loc="src/sfpages/connect.mbt:544:11-546:23@stillfail")
+          }, out=true, loc="src/sfpages/connect.mbt:569:11-571:23@stillfail")
         } else {
-          sf::link_row_node(r, fn() { "App ID" }, fn() { }, goes=false, note=fn() { settings::text(app(), "appId") }, loc="src/sfpages/connect.mbt:548:11-548:109@stillfail")
+          sf::link_row_node(r, fn() { "App ID" }, fn() { }, goes=false, note=fn() { settings::text(app(), "appId") }, loc="src/sfpages/connect.mbt:573:11-573:109@stillfail")
         }
-      }, loc="src/sfpages/connect.mbt:542:7-550:9@stillfail")
-      sf::link_row_node(g, fn() { "App Secret" }, fn() { cd_secret_dialog(core, station, signals::untracked(cv)) }, note=fn() { if settings::text(app(), "appSecret") == "" { "••••••••" } else { settings::text(app(), "appSecret") } }, value=fn() { sf::t("web-pages.connect.feishu.replace") }, value_lit=true, chevron=false, loc="src/sfpages/connect.mbt:551:7-559:8@stillfail")
+      }, loc="src/sfpages/connect.mbt:567:7-575:9@stillfail")
+      sf::link_row_node(g, fn() { "App Secret" }, fn() { cd_secret_dialog(core, station, signals::untracked(cv)) }, note=fn() { if settings::text(app(), "appSecret") == "" { "••••••••" } else { settings::text(app(), "appSecret") } }, value=fn() { sf::t("web-pages.connect.feishu.replace") }, value_lit=true, chevron=false, loc="src/sfpages/connect.mbt:576:7-584:8@stillfail")
       sf::link_row_node(g, fn() { sf::t("web-pages.connect.feishu.version") }, fn() { }, value=fn() {
         if settings::text(app(), "domain") == "lark" { "Lark" } else { sf::t("web-pages.connect.feishu.name") }
-      }, goes=false, loc="src/sfpages/connect.mbt:560:7-562:21@stillfail")
-    }, loc="src/sfpages/connect.mbt:541:5-563:7@stillfail")
-  }, loc="src/sfpages/connect.mbt:540:3-564:5@stillfail")
+      }, goes=false, loc="src/sfpages/connect.mbt:585:7-587:21@stillfail")
+    }, loc="src/sfpages/connect.mbt:566:5-588:7@stillfail")
+  }, loc="src/sfpages/connect.mbt:565:3-589:5@stillfail")
+}
+
+///|
+/// A WeChat (ClawBot / iLink) connect's bot identity and re-scan action, `cv` as it is now.
+fn cd_weixin_node(b : view::View, src : sfbase::Source, core : settings::Core, here : () -> settings::Here, station : String, cv : () -> Option[mbt_compat::MbtJson]) -> Unit {
+  let wx = fn() { settings::field(cv(), "weixin") }
+  sf::section_node(b, fn() { sf::t("web-pages.connect.weixin.section") }, fn(sec) {
+    sf::group_node(sec, fn(g) {
+      g.show(fn() { settings::text(wx(), "botId") != "" }, fn(r) {
+        sf::link_row_node(r, fn() { sf::t("web-pages.connect.weixin.botId") }, fn() { }, goes=false, note=fn() { settings::text(wx(), "botId") }, loc="src/sfpages/connect.mbt:599:9-599:137@stillfail")
+      }, loc="src/sfpages/connect.mbt:598:7-600:9@stillfail")
+      sf::link_row_node(g, fn() { sf::t("web-pages.connect.weixin.userId") }, fn() { new_connect_dialog(src, core, signals::untracked(here), station, rebind_weixin=settings::text(signals::untracked(cv), "id")) }, note=fn() {
+        let u = settings::text(wx(), "userId")
+        if u != "" { u } else { settings::text(cv(), "name") }
+      }, value=fn() { sf::t("web-pages.connect.weixin.rebind") }, value_lit=true, chevron=false, loc="src/sfpages/connect.mbt:601:7-612:8@stillfail")
+    }, loc="src/sfpages/connect.mbt:597:5-613:7@stillfail")
+  }, loc="src/sfpages/connect.mbt:596:3-614:5@stillfail")
 }
 
 ///|
@@ -448,11 +483,11 @@ fn cd_group_node(b : view::View, core : settings::Core, station : String, cv : (
       sf::link_row_node(r, fn() { sf::t("web-pages.connect.group.server") }, fn() { }, goes=false, note=fn() {
         let id = settings::text(g(), "server")
         if mbt_compat::utf16_len(id) > 16 { mbt_compat::str_clamped_view(id, start=0, end=8) + "…" + mbt_compat::str_clamped_view(id, start=mbt_compat::utf16_len(id) - 8, end=mbt_compat::utf16_len(id)) } else { id }
-      }, loc="src/sfpages/connect.mbt:574:7-577:9@stillfail")
-      sf::link_row_node(r, fn() { sf::t("web-pages.connect.group.relays") }, fn() { }, goes=false, note=fn() { settings::strings(g(), "relays").join("\n") }, loc="src/sfpages/connect.mbt:578:7-578:149@stillfail")
-      sf::link_row_node(r, fn() { sf::t("web-pages.connect.group.member") }, fn() { cd_rebind_dialog(core, station, signals::untracked(cv)) }, note=fn() { if settings::flag(g(), "joining") { sf::t("web-pages.connect.group.joining") } else { settings::text(cv(), "name") } }, value=fn() { sf::t("web-pages.connect.group.rebind") }, value_lit=true, chevron=false, loc="src/sfpages/connect.mbt:579:7-587:8@stillfail")
-    }, loc="src/sfpages/connect.mbt:573:5-588:7@stillfail")
-  }, loc="src/sfpages/connect.mbt:572:3-589:5@stillfail")
+      }, loc="src/sfpages/connect.mbt:624:7-627:9@stillfail")
+      sf::link_row_node(r, fn() { sf::t("web-pages.connect.group.relays") }, fn() { }, goes=false, note=fn() { settings::strings(g(), "relays").join("\n") }, loc="src/sfpages/connect.mbt:628:7-628:149@stillfail")
+      sf::link_row_node(r, fn() { sf::t("web-pages.connect.group.member") }, fn() { cd_rebind_dialog(core, station, signals::untracked(cv)) }, note=fn() { if settings::flag(g(), "joining") { sf::t("web-pages.connect.group.joining") } else { settings::text(cv(), "name") } }, value=fn() { sf::t("web-pages.connect.group.rebind") }, value_lit=true, chevron=false, loc="src/sfpages/connect.mbt:629:7-637:8@stillfail")
+    }, loc="src/sfpages/connect.mbt:623:5-638:7@stillfail")
+  }, loc="src/sfpages/connect.mbt:622:3-639:5@stillfail")
 }
 
 ///|
@@ -466,9 +501,9 @@ fn cd_rebind_dialog(core : settings::Core, station : String, cv : Option[mbt_com
   open_dialog_nodes(sf::t("web-pages.connect.group.rebind"), description=sf::t("web-pages.connect.group.rebindLead"), fn(v, _) {
     sf::field_node(v, fn() { sf::t("web-pages.connect.group.code") }, error=fn() { error.get() }, fn(m) {
       sf::input_node(m, code, placeholder="XXXX-XXXX-XXXX-XXXX", label=sf::t("web-pages.connect.group.code")) |> ignore
-    }, loc="src/sfpages/connect.mbt:604:7-606:9@stillfail")
+    }, loc="src/sfpages/connect.mbt:654:7-656:9@stillfail")
   }, fn(v, shut) {
-    sf::button_node(v, fn() { sf::t("common.cancel") }, shut, tone=.Ghost, loc="src/sfpages/connect.mbt:609:7-609:76@stillfail") |> ignore
+    sf::button_node(v, fn() { sf::t("common.cancel") }, shut, tone=.Ghost, loc="src/sfpages/connect.mbt:659:7-659:76@stillfail") |> ignore
     sf::button_node(v, fn() { sf::t("web-pages.connect.saveReconnect") }, fn() {
       error.set("")
       let typed = signals::untracked(typed)
@@ -481,7 +516,7 @@ fn cd_rebind_dialog(core : settings::Core, station : String, cv : Option[mbt_com
           Err(e) => error.set(settings::error_text(e))
         }
       })
-    }, tone=.Primary, busy=fn() { settings::is_doing(core, ["connect.put"], [("station", station), ("id", id)]) }, disabled=fn() { typed() == "" }, loc="src/sfpages/connect.mbt:610:7-631:8@stillfail")
+    }, tone=.Primary, busy=fn() { settings::is_doing(core, ["connect.put"], [("station", station), ("id", id)]) }, disabled=fn() { typed() == "" }, loc="src/sfpages/connect.mbt:660:7-681:8@stillfail")
     |> ignore
   })
 }
@@ -499,12 +534,12 @@ fn cd_sessions_node(b : view::View, core : settings::Core, station : String, ite
   sf::section_node(b, fn() { sf::t("web-pages.connect.recent") }, fn(sec) {
     sf::group_node(sec, fn(g) {
       g.show(fn() { sessions().length() == 0 }, fn(r) {
-        sf::link_row_node(r, fn() { sf::t(cd_kind_key("web-pages.connect.recentNone", cv()), args=[("name", settings::text(cv(), "name"))]) }, fn() { }, goes=false, loc="src/sfpages/connect.mbt:650:9-650:156@stillfail")
-      }, loc="src/sfpages/connect.mbt:649:7-651:9@stillfail")
+        sf::link_row_node(r, fn() { sf::t(cd_kind_key("web-pages.connect.recentNone", cv()), args=[("name", settings::text(cv(), "name"))]) }, fn() { }, goes=false, loc="src/sfpages/connect.mbt:700:9-700:156@stillfail")
+      }, loc="src/sfpages/connect.mbt:699:7-701:9@stillfail")
       g.each(fn() {
         let s = sessions()
         if all.get() || s.length() <= cd_sessions_shown { s } else { mbt_compat::array_slice_clamp(s, 0, cd_sessions_shown) }
-      }, fn(s) { settings::text(Some(s), "key") }, fn(r, s) { cd_session_row_node(r, core, station, fn() { Some(s.get()) }) }, loc="src/sfpages/connect.mbt:652:7-659:8@stillfail")
+      }, fn(s) { settings::text(Some(s), "key") }, fn(r, s) { cd_session_row_node(r, core, station, fn() { Some(s.get()) }) }, loc="src/sfpages/connect.mbt:702:7-709:8@stillfail")
       g.show(fn() { sessions().length() > cd_sessions_shown }, fn(r) {
         sf::link_row_node(r, fn() {
           if all.get() {
@@ -516,10 +551,10 @@ fn cd_sessions_node(b : view::View, core : settings::Core, station : String, ite
           let now = !all.untracked()
           cd_all_sessions.set(me, now)
           all.set(now)
-        }, chevron=false, loc="src/sfpages/connect.mbt:661:9-676:10@stillfail")
-      }, loc="src/sfpages/connect.mbt:660:7-677:9@stillfail")
-    }, loc="src/sfpages/connect.mbt:648:5-678:7@stillfail")
-  }, loc="src/sfpages/connect.mbt:647:3-679:5@stillfail")
+        }, chevron=false, loc="src/sfpages/connect.mbt:711:9-726:10@stillfail")
+      }, loc="src/sfpages/connect.mbt:710:7-727:9@stillfail")
+    }, loc="src/sfpages/connect.mbt:698:5-728:7@stillfail")
+  }, loc="src/sfpages/connect.mbt:697:3-729:5@stillfail")
 }
 
 ///|
@@ -549,18 +584,18 @@ fn cd_session_row_node(r : view::View, core : settings::Core, station : String, 
       }
     }
     // (giving way on its row as its title does, each cut short: neither takes the row from the other)
-    e.shrink(.Is(1.0), loc="src/sfpages/connect.mbt:716:7-716:24@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/connect.mbt:716:7-716:49@stillfail") |> ignore
+    e.shrink(.Is(1.0), loc="src/sfpages/connect.mbt:766:7-766:24@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/connect.mbt:766:7-766:49@stillfail") |> ignore
     e.pick(fn() { (icon(), tone()) }, fn(p, look) {
-      p.shrink(.Is(1.0), loc="src/sfpages/connect.mbt:718:9-718:26@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/connect.mbt:718:9-718:51@stillfail") |> ignore
+      p.shrink(.Is(1.0), loc="src/sfpages/connect.mbt:768:9-768:26@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/connect.mbt:768:9-768:51@stillfail") |> ignore
       sf::pill_node(p, fn() {
         match settings::text(s(), "statusLead") {
           "done" | "wait" => settings::text(s(), "statusRest")
           _ => settings::text(s(), "statusText")
         }
-      }, tone=look.1, icon=look.0, loc="src/sfpages/connect.mbt:719:9-729:10@stillfail")
+      }, tone=look.1, icon=look.0, loc="src/sfpages/connect.mbt:769:9-779:10@stillfail")
       |> ignore
-    }, loc="src/sfpages/connect.mbt:717:7-731:9@stillfail")
-  }, loc="src/sfpages/connect.mbt:696:3-733:4@stillfail")
+    }, loc="src/sfpages/connect.mbt:767:7-781:9@stillfail")
+  }, loc="src/sfpages/connect.mbt:746:3-783:4@stillfail")
 }
 
 ///|
@@ -574,7 +609,7 @@ fn cd_avatar_node(m : view::View, core : settings::Core, cv : () -> Option[mbt_c
       Option::None => ""
     }
   }
-  sf::bot_tile_node(m, key, side, fn(t, size) { cn_kind_node(t, fn() { settings::text(cv(), "kind") }, size) }, loc="src/sfpages/connect.mbt:747:3-747:102@stillfail") |> ignore
+  sf::bot_tile_node(m, key, side, fn(t, size) { cn_kind_node(t, fn() { settings::text(cv(), "kind") }, size) }, loc="src/sfpages/connect.mbt:797:3-797:102@stillfail") |> ignore
 }
 
 ///|
@@ -713,22 +748,22 @@ fn cd_station_dialog(core : settings::Core, here : settings::Here, station : Str
     open_dialog_nodes(sf::t("web-pages.connect.move"), description=sf::t("web-pages.connect.moveLead"), fn(v, _) {
       v.pick(fn() { choices().length() == 0 }, fn(p, none) {
         if none {
-          sf::words_node(p, fn() { sf::t("web-pages.connect.moveNone") }, fn() { cn_note }, loc="src/sfpages/connect.mbt:886:13-886:94@stillfail") |> ignore
+          sf::words_node(p, fn() { sf::t("web-pages.connect.moveNone") }, fn() { cn_note }, loc="src/sfpages/connect.mbt:936:13-936:94@stillfail") |> ignore
         } else {
           sf::field_node(p, fn() { sf::t("web-pages.connect.station") }, fn(f) {
-            sf::select_node(f, fn() { picked.get() }, choices, fn(s) { picked.set(s) }, label=fn() { sf::t("web-pages.connect.station") }, loc="src/sfpages/connect.mbt:889:15-889:141@stillfail")
-          }, loc="src/sfpages/connect.mbt:888:13-890:15@stillfail")
+            sf::select_node(f, fn() { picked.get() }, choices, fn(s) { picked.set(s) }, label=fn() { sf::t("web-pages.connect.station") }, loc="src/sfpages/connect.mbt:939:15-939:141@stillfail")
+          }, loc="src/sfpages/connect.mbt:938:13-940:15@stillfail")
         }
-      }, loc="src/sfpages/connect.mbt:884:9-892:11@stillfail")
+      }, loc="src/sfpages/connect.mbt:934:9-942:11@stillfail")
     }, fn(v, shut) {
-      sf::button_node(v, fn() { sf::t("common.cancel") }, shut, tone=.Ghost, loc="src/sfpages/connect.mbt:895:9-895:78@stillfail") |> ignore
+      sf::button_node(v, fn() { sf::t("common.cancel") }, shut, tone=.Ghost, loc="src/sfpages/connect.mbt:945:9-945:78@stillfail") |> ignore
       sf::button_node(v, fn() { sf::t("web-pages.connect.moveDo") }, fn() {
         let to = cd_station_id(picked.get())
         // back to the list: the connect is the other station's from now on
         (core.pop)()
         cd_act(core, station, id, sf::t("web-pages.connect.move"), "connect.move", [("to", settings::str(to))], done=sf::t("web-pages.connect.moved"))
         shut()
-      }, tone=.Primary, disabled=fn() { picked.get() == "" }, loc="src/sfpages/connect.mbt:896:9-908:10@stillfail")
+      }, tone=.Primary, disabled=fn() { picked.get() == "" }, loc="src/sfpages/connect.mbt:946:9-958:10@stillfail")
       |> ignore
     })
     return
@@ -775,8 +810,8 @@ fn cd_station_dialog(core : settings::Core, here : settings::Here, station : Str
         } else {
           sf::t("web-pages.connect.startsOnAutoEmpty")
         }
-      }, loc="src/sfpages/connect.mbt:954:9-967:10@stillfail")
-    }, loc="src/sfpages/connect.mbt:953:7-968:9@stillfail")
+      }, loc="src/sfpages/connect.mbt:1004:9-1017:10@stillfail")
+    }, loc="src/sfpages/connect.mbt:1003:7-1018:9@stillfail")
     v.show(fn() { !auto_mode.get() }, fn(m) {
       sf::group_node(m, fn(g) {
         g.each(stations_list, fn(it) { it.0 }, at_once=true, fn(r, item) {
@@ -784,19 +819,19 @@ fn cd_station_dialog(core : settings::Core, here : settings::Here, station : Str
           let addr = pair.0
           let label = pair.1
           let checked = fn() { picked.get().contains(addr) }
-          sf::choice_row_node(r, fn() { label }, fn() { false }, compact=true, lead=fn(l) { sf::check_mark_node(l, checked, loc="src/sfpages/connect.mbt:981:28-981:59@stillfail") }, press=fn() {
+          sf::choice_row_node(r, fn() { label }, fn() { false }, compact=true, lead=fn(l) { sf::check_mark_node(l, checked, loc="src/sfpages/connect.mbt:1031:28-1031:59@stillfail") }, press=fn() {
             let cur = signals::untracked(fn() { picked.get() })
             if cur.contains(addr) {
               picked.set(mbt_compat::arr_filter(cur, fn(x) { x != addr }))
             } else {
               picked.set(({ let __mbt_sp_1 : Array[String] = []; let __mbt_sps_3 : Array[String] = cur; for __mbt_spe_2 in __mbt_sps_3 { __mbt_sp_1.push(__mbt_spe_2) }; __mbt_sp_1.push(addr); __mbt_sp_1 }))
             }
-          }, loc="src/sfpages/connect.mbt:976:13-990:14@stillfail")
-        }, loc="src/sfpages/connect.mbt:971:11-991:13@stillfail")
-      }, loc="src/sfpages/connect.mbt:970:9-992:11@stillfail")
-    }, loc="src/sfpages/connect.mbt:969:7-993:9@stillfail")
+          }, loc="src/sfpages/connect.mbt:1026:13-1040:14@stillfail")
+        }, loc="src/sfpages/connect.mbt:1021:11-1041:13@stillfail")
+      }, loc="src/sfpages/connect.mbt:1020:9-1042:11@stillfail")
+    }, loc="src/sfpages/connect.mbt:1019:7-1043:9@stillfail")
   }, fn(v, shut) {
-    sf::button_node(v, fn() { sf::t("common.cancel") }, shut, tone=.Ghost, loc="src/sfpages/connect.mbt:996:7-996:76@stillfail") |> ignore
+    sf::button_node(v, fn() { sf::t("common.cancel") }, shut, tone=.Ghost, loc="src/sfpages/connect.mbt:1046:7-1046:76@stillfail") |> ignore
     sf::button_node(v, fn() { sf::t("common.save") }, fn() {
       if signals::untracked(fn() { auto_mode.get() }) {
         cd_put(core, station, id, settings::obj([("autoStation", mbt_compat::MbtJson::True)]), done=sf::t("web-pages.connect.startsOnAutoSaved"))
@@ -812,7 +847,7 @@ fn cd_station_dialog(core : settings::Core, here : settings::Here, station : Str
         let cur = picked.get()
         cur.length() == 0 || (!initial_auto && cd_same_stations(cur, initial))
       }
-    }, loc="src/sfpages/connect.mbt:997:7-1030:8@stillfail")
+    }, loc="src/sfpages/connect.mbt:1047:7-1080:8@stillfail")
     |> ignore
   })
 }
@@ -834,6 +869,7 @@ fn cd_kind_key(key : String, cv : Option[mbt_compat::MbtJson]) -> String {
     "feishu" => key + ".feishu"
     "comma" => key + ".comma"
     "group" => key + ".group"
+    "weixin" => key + ".weixin"
     _ => key
   }
 }
@@ -867,11 +903,11 @@ fn cd_slack_node(b : view::View, core : settings::Core, station : String, id : S
             tokens_clear(core, tk)
             cd_put(core, station, id, input, done=sf::t("web-pages.connect.tokenSavedConnecting"))
           })
-        }, tone=.Primary, busy=fn() { tokens_busy(core, tk) || saving() }, disabled=fn() { !tokens_ready(core, tk) }, loc="src/sfpages/connect.mbt:1080:9-1093:10@stillfail")
+        }, tone=.Primary, busy=fn() { tokens_busy(core, tk) || saving() }, disabled=fn() { !tokens_ready(core, tk) }, loc="src/sfpages/connect.mbt:1131:9-1144:10@stillfail")
         |> ignore
-      }, loc="src/sfpages/connect.mbt:1079:7-1095:9@stillfail")
-    }, loc="src/sfpages/connect.mbt:1076:5-1096:7@stillfail")
-  }, loc="src/sfpages/connect.mbt:1075:3-1097:5@stillfail")
+      }, loc="src/sfpages/connect.mbt:1130:7-1146:9@stillfail")
+    }, loc="src/sfpages/connect.mbt:1127:5-1147:7@stillfail")
+  }, loc="src/sfpages/connect.mbt:1126:3-1148:5@stillfail")
 }
 
 ///|
@@ -886,7 +922,7 @@ fn cd_token_dialog(core : settings::Core, station : String, cv : Option[mbt_comp
     sf::button_node(v, fn() { sf::t("common.cancel") }, fn() {
       shut()
       tokens_drop(core, key)
-    }, tone=.Ghost, loc="src/sfpages/connect.mbt:1113:7-1121:8@stillfail")
+    }, tone=.Ghost, loc="src/sfpages/connect.mbt:1164:7-1172:8@stillfail")
     |> ignore
     sf::button_node(v, fn() { sf::t("web-pages.connect.saveReconnect") }, fn() {
       tokens_check(core, tk, fn() {
@@ -894,7 +930,7 @@ fn cd_token_dialog(core : settings::Core, station : String, cv : Option[mbt_comp
         shut()
         tokens_drop(core, key)
       })
-    }, tone=.Primary, busy=fn() { tokens_busy(core, tk) || settings::is_doing(core, ["connect.put"], [("station", station), ("id", id)]) }, disabled=fn() { !tokens_ready(core, tk) }, loc="src/sfpages/connect.mbt:1123:7-1136:8@stillfail")
+    }, tone=.Primary, busy=fn() { tokens_busy(core, tk) || settings::is_doing(core, ["connect.put"], [("station", station), ("id", id)]) }, disabled=fn() { !tokens_ready(core, tk) }, loc="src/sfpages/connect.mbt:1174:7-1187:8@stillfail")
     |> ignore
   }, on_gone=fn() { tokens_drop(core, key) })
 }
@@ -939,10 +975,10 @@ fn mode_choices_node(parent : view::View, words : () -> Option[mbt_compat::MbtJs
         sf::switch_row_node(x, fn() { sf::t("web-pages.connect.mentionOnly") }, fn() { now().1 }, fn(waits) {
           let (mode, _, _) = signals::untracked(now)
           set((mode, waits, false))
-        }, note=fn() { settings::text(words(), if now().1 { "mentionOn" } else { "mentionOff" }) }, in_words=true, loc="src/sfpages/connect.mbt:1192:9-1202:10@stillfail")
+        }, note=fn() { settings::text(words(), if now().1 { "mentionOn" } else { "mentionOff" }) }, in_words=true, loc="src/sfpages/connect.mbt:1243:9-1253:10@stillfail")
       })
     } else { Option::None }
-  }, loc="src/sfpages/connect.mbt:1166:3-1205:4@stillfail")
+  }, loc="src/sfpages/connect.mbt:1217:3-1256:4@stillfail")
 }
 
 ///|
@@ -967,26 +1003,26 @@ pub fn cd_mode_dialog(core : settings::Core, station : String, item : Option[mbt
     // nothing)
     v.show(fn() { effects().length() > 0 }, fn(sh) {
       sh.pick(effects, fn(a, list) {
-        sf::style_node(a, fn() { cd_amber.then(ui::style(bg=.Data(sf::theme().p.amber_bg))) }, loc="src/sfpages/connect.mbt:1236:11-1236:96@stillfail")
-        sf::words_node(a, fn() { sf::t("web-pages.connect.afterChange") }, fn() { cd_amber_title }, loc="src/sfpages/connect.mbt:1237:11-1237:102@stillfail") |> ignore
+        sf::style_node(a, fn() { cd_amber.then(ui::style(bg=.Data(sf::theme().p.amber_bg))) }, loc="src/sfpages/connect.mbt:1287:11-1287:96@stillfail")
+        sf::words_node(a, fn() { sf::t("web-pages.connect.afterChange") }, fn() { cd_amber_title }, loc="src/sfpages/connect.mbt:1288:11-1288:102@stillfail") |> ignore
         a.box(fn(l) {
-          sf::style_node(l, fn() { cd_effects }, loc="src/sfpages/connect.mbt:1239:13-1239:51@stillfail")
+          sf::style_node(l, fn() { cd_effects }, loc="src/sfpages/connect.mbt:1290:13-1290:51@stillfail")
           l.each(fn() { list }, fn(x) { x }, at_once=true, fn(e, x) {
-            sf::style_node(e, fn() { cd_effect }, loc="src/sfpages/connect.mbt:1241:15-1241:52@stillfail")
-            sf::words_node(e, fn() { "•" }, fn() { cd_bullet }, loc="src/sfpages/connect.mbt:1242:15-1242:66@stillfail") |> ignore
+            sf::style_node(e, fn() { cd_effect }, loc="src/sfpages/connect.mbt:1292:15-1292:52@stillfail")
+            sf::words_node(e, fn() { "•" }, fn() { cd_bullet }, loc="src/sfpages/connect.mbt:1293:15-1293:66@stillfail") |> ignore
             e.box(fn(w) {
-              sf::style_node(w, fn() { cd_effect_words }, in_row=true, loc="src/sfpages/connect.mbt:1244:17-1244:73@stillfail")
+              sf::style_node(w, fn() { cd_effect_words }, in_row=true, loc="src/sfpages/connect.mbt:1295:17-1295:73@stillfail")
               let words = x.untracked()
-              sf::words_node(w, fn() { words }, fn() { cd_words }, loc="src/sfpages/connect.mbt:1246:17-1246:69@stillfail") |> ignore
-            }, loc="src/sfpages/connect.mbt:1243:15-1247:17@stillfail")
+              sf::words_node(w, fn() { words }, fn() { cd_words }, loc="src/sfpages/connect.mbt:1297:17-1297:69@stillfail") |> ignore
+            }, loc="src/sfpages/connect.mbt:1294:15-1298:17@stillfail")
             |> ignore
-          }, loc="src/sfpages/connect.mbt:1240:13-1249:15@stillfail")
-        }, loc="src/sfpages/connect.mbt:1238:11-1250:13@stillfail")
+          }, loc="src/sfpages/connect.mbt:1291:13-1300:15@stillfail")
+        }, loc="src/sfpages/connect.mbt:1289:11-1301:13@stillfail")
         |> ignore
-      }, loc="src/sfpages/connect.mbt:1235:9-1252:11@stillfail")
-    }, loc="src/sfpages/connect.mbt:1234:7-1253:9@stillfail")
+      }, loc="src/sfpages/connect.mbt:1286:9-1303:11@stillfail")
+    }, loc="src/sfpages/connect.mbt:1285:7-1304:9@stillfail")
   }, fn(v, shut) {
-    sf::button_node(v, fn() { sf::t("common.cancel") }, shut, tone=.Ghost, loc="src/sfpages/connect.mbt:1256:7-1256:76@stillfail") |> ignore
+    sf::button_node(v, fn() { sf::t("common.cancel") }, shut, tone=.Ghost, loc="src/sfpages/connect.mbt:1307:7-1307:76@stillfail") |> ignore
     sf::button_node(v, fn() { settings::text(change(), "action") }, fn() {
       let (mode, mention, threads) = next.get()
       let input = [("mode", settings::str(mode)), ("requireMention", (if mention { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False }))]
@@ -995,7 +1031,7 @@ pub fn cd_mode_dialog(core : settings::Core, station : String, item : Option[mbt
       }
       cd_put(core, station, id, settings::obj(input), done=sf::t("web-pages.connect.modeChanged"))
       shut()
-    }, tone=.Primary, disabled=fn() { !settings::flag(change(), "changed") }, loc="src/sfpages/connect.mbt:1257:7-1271:8@stillfail")
+    }, tone=.Primary, disabled=fn() { !settings::flag(change(), "changed") }, loc="src/sfpages/connect.mbt:1308:7-1322:8@stillfail")
     |> ignore
   })
 }
@@ -1031,14 +1067,14 @@ fn cd_choose_dialog(core : settings::Core, here : settings::Here, station : Stri
 
         Some(fn(x) { sf::input_node(x, title, placeholder=sf::t("web-pages.connect.newSessionPlaceholder")) |> ignore })
       } else { Option::None }
-    }, loc="src/sfpages/connect.mbt:1309:7-1314:9@stillfail")
+    }, loc="src/sfpages/connect.mbt:1360:7-1365:9@stillfail")
   }, fn(v, shut) {
-    sf::button_node(v, fn() { sf::t("common.cancel") }, shut, tone=.Ghost, loc="src/sfpages/connect.mbt:1317:7-1317:76@stillfail") |> ignore
+    sf::button_node(v, fn() { sf::t("common.cancel") }, shut, tone=.Ghost, loc="src/sfpages/connect.mbt:1368:7-1368:76@stillfail") |> ignore
     sf::button_node(v, fn() { sf::t(if choice.get() == "new" { "web-pages.connect.createUse" } else { "web-pages.connect.useThis" }) }, fn() {
       let fresh = choice.get() == "new"
       settings::act(core, sf::t("web-pages.connect.switch"), "connect.bindSession", settings::obj([("station", settings::str(station)), ("connect", settings::str(id)), ("session", if fresh { mbt_compat::MbtJson::Null } else { settings::str(choice.get()) }), ("title", settings::str(title.text()))]), done=sf::t(if fresh { "web-pages.connect.sessionCreated" } else { "web-pages.connect.sessionSwitched" }))
       shut()
-    }, tone=.Primary, disabled=fn() { settings::opt_text(cv, "session") == Some(choice.get()) }, loc="src/sfpages/connect.mbt:1318:7-1339:8@stillfail")
+    }, tone=.Primary, disabled=fn() { settings::opt_text(cv, "session") == Some(choice.get()) }, loc="src/sfpages/connect.mbt:1369:7-1390:8@stillfail")
     |> ignore
   })
 }
@@ -1087,16 +1123,16 @@ fn cd_owner_dialog(core : settings::Core, here : settings::Here, station : Strin
               let mail = settings::text(pv, "email")
               (mail, if settings::text(pv, "name") != "" { sf::t("web-pages.connect.person", args=[("name", settings::text(pv, "name")), ("email", mail)]) } else { mail })
             })
-          }, fn(s) { owner.set(s) }, label=fn() { sf::t("web-pages.connect.ownerLabel") }, loc="src/sfpages/connect.mbt:1388:13-1400:14@stillfail")
-        }, loc="src/sfpages/connect.mbt:1387:11-1401:13@stillfail")
+          }, fn(s) { owner.set(s) }, label=fn() { sf::t("web-pages.connect.ownerLabel") }, loc="src/sfpages/connect.mbt:1439:13-1451:14@stillfail")
+        }, loc="src/sfpages/connect.mbt:1438:11-1452:13@stillfail")
       } else {
         sf::field_node(p, fn() { sf::t("web-pages.connect.ownerEmail") }, fn(f) {
           sf::input_node(f, email, placeholder="name@example.com") |> ignore
-        }, loc="src/sfpages/connect.mbt:1403:11-1405:13@stillfail")
+        }, loc="src/sfpages/connect.mbt:1454:11-1456:13@stillfail")
       }
-    }, loc="src/sfpages/connect.mbt:1385:7-1407:9@stillfail")
+    }, loc="src/sfpages/connect.mbt:1436:7-1458:9@stillfail")
   }, fn(v, shut) {
-    sf::button_node(v, fn() { sf::t("common.cancel") }, shut, tone=.Ghost, loc="src/sfpages/connect.mbt:1410:7-1410:76@stillfail") |> ignore
+    sf::button_node(v, fn() { sf::t("common.cancel") }, shut, tone=.Ghost, loc="src/sfpages/connect.mbt:1461:7-1461:76@stillfail") |> ignore
     sf::button_node(v, fn() { sf::t("common.save") }, fn() {
       let to_val = to()
       let want = mbt_compat::str_to_lower(to_val)
@@ -1107,7 +1143,7 @@ fn cd_owner_dialog(core : settings::Core, here : settings::Here, station : Strin
       }
       cd_put(core, station, id, settings::obj([("owner", settings::obj([("id", settings::str(to_val)), ("name", settings::str(name))]))]), done=sf::t("web-pages.connect.ownerChanged"))
       shut()
-    }, tone=.Primary, disabled=fn() { to() == "" || to() == current }, loc="src/sfpages/connect.mbt:1411:7-1427:8@stillfail")
+    }, tone=.Primary, disabled=fn() { to() == "" || to() == current }, loc="src/sfpages/connect.mbt:1462:7-1478:8@stillfail")
     |> ignore
   })
 }
@@ -1123,9 +1159,9 @@ fn cd_secret_dialog(core : settings::Core, station : String, cv : Option[mbt_com
   open_dialog_nodes(sf::t("web-pages.connect.feishu.replace"), description=sf::t("web-pages.connect.feishu.replaceLead"), fn(v, _) {
     sf::field_node(v, fn() { "App Secret" }, error=fn() { error.get() }, fn(f) {
       sf::input_node(f, secret, placeholder=settings::text(settings::field(cv, "feishu"), "appSecret"), secret=true, label="App Secret") |> ignore
-    }, loc="src/sfpages/connect.mbt:1445:7-1447:9@stillfail")
+    }, loc="src/sfpages/connect.mbt:1496:7-1498:9@stillfail")
   }, fn(v, shut) {
-    sf::button_node(v, fn() { sf::t("common.cancel") }, shut, tone=.Ghost, loc="src/sfpages/connect.mbt:1450:7-1450:76@stillfail") |> ignore
+    sf::button_node(v, fn() { sf::t("common.cancel") }, shut, tone=.Ghost, loc="src/sfpages/connect.mbt:1501:7-1501:76@stillfail") |> ignore
     sf::button_node(v, fn() { sf::t("web-pages.connect.saveReconnect") }, fn() {
       error.set("")
       (core.call)("feishu.putSecret", settings::obj([("station", settings::str(station)), ("id", settings::str(id)), ("appSecret", settings::str(typed()))]), fn(r) {
@@ -1137,7 +1173,7 @@ fn cd_secret_dialog(core : settings::Core, station : String, cv : Option[mbt_com
           Err(e) => error.set(settings::error_text(e))
         }
       })
-    }, tone=.Primary, busy=fn() { settings::is_doing(core, ["feishu.putSecret"], [("station", station), ("id", id)]) }, disabled=fn() { typed() == "" }, loc="src/sfpages/connect.mbt:1451:7-1469:8@stillfail")
+    }, tone=.Primary, busy=fn() { settings::is_doing(core, ["feishu.putSecret"], [("station", station), ("id", id)]) }, disabled=fn() { typed() == "" }, loc="src/sfpages/connect.mbt:1502:7-1520:8@stillfail")
     |> ignore
   })
 }

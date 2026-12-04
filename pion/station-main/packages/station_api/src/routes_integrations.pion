@@ -71,12 +71,23 @@ pub fn dispatch_integration_route(
     }
   }
 
-  // Comma & Group
+  // Comma & Group & Weixin
   if head == "comma" && m == "POST" && n == 2 && segs[1] == "connects" {
     return Some(call_with_json(host, "comma.connects.create", r, []))
   }
   if head == "group" && m == "POST" && n == 2 && segs[1] == "connects" {
     return Some(call_with_json(host, "group.connects.create", r, []))
+  }
+  if head == "weixin" {
+    if m == "POST" && n == 2 && (segs[1] == "connects" || segs[1] == "registrations") {
+      return Some(call_with_json(host, "weixin." + segs[1] + ".post", r, []))
+    }
+    if m == "POST" && n == 4 && segs[1] == "registrations" && segs[3] == "verify" {
+      return Some(call_with_json(host, "weixin.registrations.verify", r, [segment_decode(segs[2])]))
+    }
+    if m == "DELETE" && n == 3 && segs[1] == "registrations" {
+      return Some(call_with_json(host, "weixin.registrations.delete", r, [segment_decode(segs[2])]))
+    }
   }
 
   // Drive & Transfers

@@ -2707,6 +2707,8 @@ pub fn build_enveloped_prompt_for_session(
         via = "comma"
       } else if surface.starts_with("group:") {
         via = "group"
+      } else if surface.starts_with("weixin:") {
+        via = "weixin"
       } else {
         via = "web"
       }

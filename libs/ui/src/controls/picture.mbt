@@ -87,6 +87,7 @@ pub fn origin_mark_name(kind : String) -> String {
     "feishu" => "feishu"
     "comma" => "comma"
     "group" => "group"
+    "weixin" => "weixin"
     _ => "slack"
   }
 }

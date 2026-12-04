@@ -142,7 +142,7 @@ pub fn chat_title_of(t : base_codec::Json, lang : String) -> String {
     None => ""
   }
   if name.length() > 0 {
-    return if surface.starts_with("feishu:") || surface.starts_with("group:") { name } else { "#" + name }
+    return if surface.starts_with("feishu:") || surface.starts_with("weixin:") || surface.starts_with("group:") { name } else { "#" + name }
   }
   if tv_text(t, "channel").starts_with("D") {
     return i18n::tr(lang, "core-views.direct_message")

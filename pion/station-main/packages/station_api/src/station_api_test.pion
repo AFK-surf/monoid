@@ -229,6 +229,11 @@ test "overview_never_leaks_plaintext_secrets" {
         slack_app_token: "xapp-1-SUPERSECRET-SLACK-APP-999",
         slack_bot_token: "xoxb-SUPERSECRET-SLACK-BOT-888",
         feishu_app_secret: "FEISHU_PLAIN_SECRET_777",
+        weixin_bot_id: "",
+        weixin_base_url: "",
+        weixin_bot_name: "",
+        weixin_user_id: "",
+        weixin_token: "WEIXIN_PLAIN_TOKEN_666",
         sessions: 3,
         connection_state: "connected",
         connection_error: None,
@@ -291,6 +296,7 @@ test "overview_never_leaks_plaintext_secrets" {
   assert(serialized.index_of("SUPERSECRET-SLACK-APP-999") < 0)
   assert(serialized.index_of("SUPERSECRET-SLACK-BOT-888") < 0)
   assert(serialized.index_of("FEISHU_PLAIN_SECRET_777") < 0)
+  assert(serialized.index_of("WEIXIN_PLAIN_TOKEN_666") < 0)
   assert(serialized.index_of("PLAINTEXT-API-KEY-666") < 0)
   assert(serialized.index_of("PLAINTEXT-REFRESH-TOKEN-555") < 0)
   assert(serialized.index_of("PLAINTEXT_MCP_TOKEN_444") < 0)
@@ -1738,6 +1744,11 @@ test "sanitize_connect says workerBind of a Comma connect alone (null while its 
     slack_app_token: "",
     slack_bot_token: "",
     feishu_app_secret: "",
+    weixin_bot_id: "",
+    weixin_base_url: "",
+    weixin_bot_name: "",
+    weixin_user_id: "",
+    weixin_token: "",
     sessions: 0,
     connection_state: "connected",
     connection_error: None,

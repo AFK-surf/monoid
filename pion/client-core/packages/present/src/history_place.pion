@@ -42,6 +42,11 @@ pub fn is_feishu_chat(channel : String) -> Bool {
   g_hp_feishu_chat.is_match(channel)
 }
 
+/// `titles.ts` `isWeixinChat`: a WeChat peer id (`...@im.wechat` or `wx_...`).
+pub fn is_weixin_chat(channel : String) -> Bool {
+  channel.ends_with("@im.wechat") || channel.starts_with("wx_")
+}
+
 /// `titles.ts` `isOwnChannel`: one of the station's own chats' channels.
 pub fn is_own_channel(channel : String) -> Bool {
   channel == "CHAT" || channel == "EMBER" || channel == "STILLFAIL"
@@ -186,7 +191,7 @@ pub fn split_thread(address : String) -> Option[(String, String)] {
   }
   let channel = address.slice(0, slash)
   let ts = address.slice(slash + 1, address.length())
-  if is_feishu_chat(channel) {
+  if is_feishu_chat(channel) || is_weixin_chat(channel) {
     return if g_hp_feishu_ts.is_match(ts) { Some((channel, ts)) } else { None }
   }
   let dot = ts.index_of(".")
@@ -195,10 +200,13 @@ pub fn split_thread(address : String) -> Option[(String, String)] {
   if valid { Some((channel, ts)) } else { None }
 }
 
-/// `titles.ts` `placeName`: where a Slack, Feishu, Comma or group thread is, in words; none for a still.fail chat.
+/// `titles.ts` `placeName`: where a Slack, Feishu, WeChat, Comma or group thread is, in words; none for a still.fail chat.
 fn hp_place_name(surface : String, channel : String, channel_name : String, lang : String) -> Option[String] {
   if surface.starts_with("feishu:") || is_feishu_chat(channel) {
     return Some(if channel_name.length() > 0 { channel_name } else { i18n::tr(lang, "core-logic.format.thread.feishu") })
+  }
+  if surface.starts_with("weixin:") || is_weixin_chat(channel) {
+    return Some(if channel_name.length() > 0 { channel_name } else { i18n::tr(lang, "core-logic.format.thread.weixin") })
   }
   if surface.starts_with("comma:") {
     return Some("Comma")
@@ -338,6 +346,13 @@ pub fn hist_place(
       ("surface", base_codec::json_str("feishu")),
       ("session", session),
       ("url", base_codec::json_str(applink + "/client/chat/open?openChatId=" + encode_uri_component(channel))),
+    ])
+  }
+  if is_weixin_chat(channel) || sf.starts_with("weixin:") {
+    return named([
+      ("name", base_codec::json_str(n)),
+      ("surface", base_codec::json_str("weixin")),
+      ("session", session),
     ])
   }
   if sf.starts_with("comma:") {
