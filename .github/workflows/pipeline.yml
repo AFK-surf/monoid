@@ -1003,9 +1003,29 @@ jobs:
       run:
         shell: bash
     steps:
+      - name: Disable Defender real-time scan (or exclude workspace and Cargo cache)
+        shell: pwsh
+        run: |
+          $t = Get-Date
+          $paths = @($env:GITHUB_WORKSPACE, $env:RUNNER_TEMP, (Join-Path $env:USERPROFILE ".cargo"))
+          Add-MpPreference -ExclusionPath $paths
+          $rt = "exclusions-only"
+          try {
+            Set-MpPreference -DisableRealtimeMonitoring $true -ErrorAction Stop
+            if ((Get-MpPreference).DisableRealtimeMonitoring) { $rt = "disabled" }
+          } catch {}
+          "Defender real-time scan ($rt) configured in $([int]((Get-Date) - $t).TotalMilliseconds) ms"
       - run: git config --global core.autocrlf false
       - uses: actions/checkout@v5
       - uses: ./.github/actions/node
+      # Key by rustc -vV + both Cargo.lock files (single 32-hex id -> cache-prune kind `launcher-windows`):
+      # omitting rustc left an exact hit on an older image's target/ that recompiled every crate from scratch on every run.
+      - name: Cache key (rustc + Cargo.lock)
+        id: cargo-key
+        run: |
+          k="$({ rustc -vV; cat station/native/launcher/Cargo.lock station/native/screen/Cargo.lock; } | sha256sum | cut -c1-32)"
+          test "${#k}" -eq 32
+          echo "key=launcher-windows-$k" >> "$GITHUB_OUTPUT"
       - uses: actions/cache@v4
         with:
           path: |
@@ -1013,19 +1033,32 @@ jobs:
             ~/.cargo/git
             station/native/launcher/target
             station/native/screen/target
-          key: launcher-windows-${{ hashFiles('station/native/launcher/Cargo.lock', 'station/native/screen/Cargo.lock') }}
+          key: ${{ steps.cargo-key.outputs.key }}
           restore-keys: launcher-windows-
-      - name: The launcher's tests on Windows
+      # Disjoint Cargo workspaces (separate target/ dirs): run side by side with 2 build jobs each on the 4-vCPU VM
+      # so even a cold rustc-bump rebuild finishes well inside the 5-minute cap.
+      - name: The launcher's and screen's tests on Windows
         env:
           CARGO_INCREMENTAL: '0'
+          CARGO_BUILD_JOBS: '2'
         run: |
           export STILLFAIL_NODE="$(command -v node)"
-          cargo test --manifest-path station/native/launcher/Cargo.toml --locked -- --test-threads=1
-      # Its service pipe's security (svc_pipe.rs) and the rest of stillfail-screen's tests, which only Windows runs.
-      - name: The screen's tests on Windows
-        env:
-          CARGO_INCREMENTAL: '0'
-        run: cargo test --manifest-path station/native/screen/Cargo.toml --locked -- --test-threads=1
+          (cargo test --manifest-path station/native/launcher/Cargo.toml --locked -- --test-threads=1) > "$RUNNER_TEMP/launcher-test.log" 2>&1 &
+          pid_launcher=$!
+          (cargo test --manifest-path station/native/screen/Cargo.toml --locked -- --test-threads=1) > "$RUNNER_TEMP/screen-test.log" 2>&1 &
+          pid_screen=$!
+          rc_launcher=0
+          rc_screen=0
+          wait "$pid_launcher" || rc_launcher=$?
+          wait "$pid_screen" || rc_screen=$?
+          echo "::group::launcher tests (exit $rc_launcher)"
+          cat "$RUNNER_TEMP/launcher-test.log"
+          echo "::endgroup::"
+          echo "::group::screen tests (exit $rc_screen)"
+          cat "$RUNNER_TEMP/screen-test.log"
+          echo "::endgroup::"
+          [ "$rc_launcher" -eq 0 ] || { echo "::error::launcher tests failed ($rc_launcher)"; exit "$rc_launcher"; }
+          [ "$rc_screen" -eq 0 ] || { echo "::error::screen tests failed ($rc_screen)"; exit "$rc_screen"; }
 
   # The desktop's accessibility trees on Windows (station/test/ui-live.test.ts): the agent-desktop.exe a Windows station
   # carries (the native part agent-desktop) driving Notepad through the agents' computer tool, on GitHub's Windows,
@@ -3232,11 +3265,11 @@ jobs:
           fi
           [ ! -d .ci/hbc ] || echo "HBC_KEY=mbui-win-posthog-hbc-$(ls .ci/hbc | sha256sum | cut -c1-16)" >> "$GITHUB_ENV"
       # (its CAS, main's, where it changed: after the step above stopped what a cut build left running)
-      - if: always() && !cancelled() && github.ref == 'refs/heads/main'
+      - if: always() && !cancelled() && github.ref == 'refs/heads/main' && steps.started.outcome == 'success' && (steps.build.outcome == 'success' || steps.build.outcome == 'failure')
         uses: ./.github/actions/pion-ui
         timeout-minutes: 1
         continue-on-error: true
-        with: { mode: save, slot: desktop-win-x64, key: "${{ steps.pion-ui.outputs.cas-key }}", hit: "${{ steps.pion-ui.outputs.cas-hit }}", git-hit: "${{ steps.pion-ui.outputs.git-hit }}" }
+        with: { mode: save, slot: desktop-win-x64, key: "${{ steps.pion-ui.outputs.cas-key }}", hit: "${{ steps.pion-ui.outputs.cas-hit }}", git-hit: "${{ steps.pion-ui.outputs.git-hit }}", partial: "${{ steps.build.outcome == 'failure' }}" }
       - if: always() && github.ref == 'refs/heads/main' && env.HBC_KEY != '' && env.HBC_KEY != steps.hbc-cache.outputs.cache-matched-key
         uses: actions/cache/save@v4
         with:
@@ -3484,11 +3517,11 @@ jobs:
           [ ! -s "$B/winpid" ] || taskkill //F //T //PID "$(cat "$B/winpid")" > /dev/null 2>&1 || true
           taskkill //F //IM pionc.exe //IM qbe.exe //IM clang.exe //IM clang++.exe //IM lld-link.exe > /dev/null 2>&1 || true
           sleep 1
-      - if: always() && !cancelled() && github.ref == 'refs/heads/main'
+      - if: always() && !cancelled() && github.ref == 'refs/heads/main' && steps.started.outcome == 'success' && (steps.build.outcome == 'success' || steps.build.outcome == 'failure')
         uses: ./.github/actions/pion-ui
         timeout-minutes: 1
         continue-on-error: true
-        with: { mode: save, slot: desktop-win-arm64, key: "${{ steps.pion-ui.outputs.cas-key }}", hit: "${{ steps.pion-ui.outputs.cas-hit }}", git-hit: "${{ steps.pion-ui.outputs.git-hit }}", max-mb: '352' }
+        with: { mode: save, slot: desktop-win-arm64, key: "${{ steps.pion-ui.outputs.cas-key }}", hit: "${{ steps.pion-ui.outputs.cas-hit }}", git-hit: "${{ steps.pion-ui.outputs.git-hit }}", max-mb: '352', partial: "${{ steps.build.outcome == 'failure' }}" }
     outputs:
       monoid: ${{ steps.monoid.outputs.packed == '1' && steps.monoid-upload.outcome == 'success' && '1' || '' }}
 

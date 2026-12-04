@@ -144,21 +144,14 @@ case "$PLATFORM" in
   *) echo "link-stillfail.sh: no platform $PLATFORM" >&2; exit 2 ;;
 esac
 
-# The static library (for ts, held to its symbol gate: it leaves the core's names alone to the core passed below).
-LIB="${STILLFAIL_UI_LIB:-}"
-if [ -z "$LIB" ]; then
-  case "$PLATFORM" in
-    windows) LIB="$WORK/libstillfail${LIB_TAG}_win_$WIN_ARCH.a" ;;
-    *) LIB="$WORK/libstillfail${LIB_TAG}_$(echo "$PLATFORM" | tr - _).a" ;;
-  esac
-  STILLFAIL_CORE="$STILLFAIL_CORE" sh "$SCRIPT_DIR/build-stillfail.sh" "$PLATFORM" "$LIB"
-fi
-if [ "$STILLFAIL_CORE" = ts ]; then
-  sh "$SCRIPT_DIR/check-ui-ts-symbols.sh" "$LIB" "$NM"
-fi
-
 # Pion's runtime, built for this target (and this macOS) from its source when there is one.
+# Start compiling it in the background beside build-stillfail.sh, check-ui-ts-symbols.sh and `pionc fetch`
+# since pion_rt.c has no dependency on the UI staticlib (~15-25 s saved on Windows).
 RT="${PION_RT_LIB:-}"
+PID_RT=""
+PID_FETCH=""
+PID_SYM=""
+trap 'kill ${PID_RT:+"$PID_RT"} ${PID_FETCH:+"$PID_FETCH"} ${PID_SYM:+"$PID_SYM"} 2>/dev/null || true' INT TERM
 if [ -z "$RT" ]; then
   PIONC_DIR="$(CDPATH= cd -- "$(dirname "$PIONC_BIN")" && pwd)"
   # (a bootstrapped pionc keeps its libpionrt.a beside it, where a link such as ~/.pion/bin/pionc points)
@@ -176,7 +169,8 @@ if [ -z "$RT" ]; then
     # -O3, not build-runtime.sh's -O2/-Os: that one holds libpionrt.a under its 64 KB gate, which an app's runtime is not
     # bound by, and the hot paths (RC, allocation, maps, array pushes) carry no PION_MINSIZE to keep them small.
     # shellcheck disable=SC2086 # CC_CMD is a command and its flags
-    $CC_CMD -O3 ${PION_RT_CFLAGS:-} -c "$RT_SRC" -o "$RT"
+    $CC_CMD -O3 ${PION_RT_CFLAGS:-} -c "$RT_SRC" -o "$RT" > "$WORK/pion_rt.log" 2>&1 &
+    PID_RT=$!
   elif [ "$PLATFORM" = macos ] && [ -f "$PIONC_REAL_DIR/libpionrt.a" ]; then
     RT="$PIONC_REAL_DIR/libpionrt.a"
   elif [ "$PLATFORM" = macos ] && [ -f "$PIONC_DIR/../lib/libpionrt.a" ]; then
@@ -187,11 +181,56 @@ if [ -z "$RT" ]; then
   fi
 fi
 
+# The static library (for ts, held to its symbol gate: it leaves the core's names alone to the core passed below).
+LIB="${STILLFAIL_UI_LIB:-}"
+RC_BUILD=0
+if [ -z "$LIB" ]; then
+  case "$PLATFORM" in
+    windows) LIB="$WORK/libstillfail${LIB_TAG}_win_$WIN_ARCH.a" ;;
+    *) LIB="$WORK/libstillfail${LIB_TAG}_$(echo "$PLATFORM" | tr - _).a" ;;
+  esac
+  STILLFAIL_CORE="$STILLFAIL_CORE" sh "$SCRIPT_DIR/build-stillfail.sh" "$PLATFORM" "$LIB" || RC_BUILD=$?
+fi
+if [ "$RC_BUILD" -ne 0 ]; then
+  if [ -n "$PID_RT" ]; then
+    wait "$PID_RT" || true
+    cat "$WORK/pion_rt.log" >&2
+  fi
+  exit "$RC_BUILD"
+fi
+
+# Run the symbol gate and `pionc fetch pion/app` in parallel (and overlapped with pion_rt.c above).
+FETCH="$WORK/link-fetch.json"
+(cd "$REPO_ROOT" && "$PIONC_BIN" fetch pion/app) > "$FETCH" 2> "$WORK/link-fetch.err" &
+PID_FETCH=$!
+PID_SYM=""
+if [ "$STILLFAIL_CORE" = ts ]; then
+  sh "$SCRIPT_DIR/check-ui-ts-symbols.sh" "$LIB" "$NM" > "$WORK/ui-ts-syms.log" 2>&1 &
+  PID_SYM=$!
+fi
+RC_SYM=0
+if [ -n "$PID_SYM" ]; then
+  wait "$PID_SYM" || RC_SYM=$?
+  cat "$WORK/ui-ts-syms.log"
+fi
+RC_RT=0
+if [ -n "$PID_RT" ]; then
+  wait "$PID_RT" || RC_RT=$?
+  cat "$WORK/pion_rt.log" >&2
+fi
+RC_FETCH=0
+wait "$PID_FETCH" || RC_FETCH=$?
+trap - INT TERM
+if [ -s "$WORK/link-fetch.err" ]; then
+  cat "$WORK/link-fetch.err" >&2
+fi
+[ "$RC_SYM" -eq 0 ] || exit "$RC_SYM"
+[ "$RC_RT" -eq 0 ] || exit "$RC_RT"
+[ "$RC_FETCH" -eq 0 ] || exit "$RC_FETCH"
+
 # What the native code takes of the system, one linker argument a line: the `[link]`, `[link.$OS]` and
 # `[link.$TARGET]` (pionc's target: `amd64_win` or `arm64_win` for Windows' objects of one machine) of the host package
 # and of every package it depends on, in that order, each once (relative objects and search paths are their package's).
-FETCH="$WORK/link-fetch.json"
-(cd "$REPO_ROOT" && "$PIONC_BIN" fetch pion/app) > "$FETCH"
 SYS_ARGS="$("$PY" - "$FETCH" "$HOST_PKG" "$OS" "$TARGET" "$WEAK" << 'PY' | tr -d '\r'
 import json, os, re, sys
 

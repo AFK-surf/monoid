@@ -1384,8 +1384,8 @@ jobs:
           fi
           src_hash="$(git rev-parse \
             HEAD:pion/ui HEAD:pion/app HEAD:pion/client-core HEAD:pion/base HEAD:pion/rules \
-            HEAD:client/hermes-host | sha256sum | cut -c1-12)"
-          test "${#src_hash}" -eq 12
+            HEAD:client/hermes-host | sha256sum | cut -c1-16)"
+          test "${#src_hash}" -eq 16
           echo "src_hash=$src_hash" >> "$GITHUB_OUTPUT"
 
       - name: Restore pinned Windows Pion toolchain
@@ -1540,10 +1540,21 @@ jobs:
           path: ~/.cache/pion-ui-toolchain-win/${{ steps.pin.outputs.pion_sha }}
           key: pion-ui-toolchain-win-x64-v1-${{ steps.pin.outputs.pion_sha }}
 
+      - name: Save Pion git checkouts (main / workflow_dispatch)
+        if: (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && steps.git-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        timeout-minutes: 1
+        continue-on-error: true
+        with:
+          path: ~/.cache/pion/git
+          key: pion-ui-git-win-v2-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
+
       - name: Build Windows x64 stillfail_host (clang, x86_64-pc-windows-msvc), check symbols and link
+        id: build
         run: |
           set -euo pipefail
           T0="$(date +%s)"
+          : > "$RUNNER_TEMP/cas-build-start"
           # The MSVC STL of the image's Visual Studio accepts only the Clang it ships (VC/Tools/Llvm), not a newer
           # or older standalone LLVM.
           if [ -n "${VS_LLVM_DIR:-}" ]; then
@@ -1555,6 +1566,13 @@ jobs:
           test -x "$LLVM/clang.exe"
           export PATH="$LLVM:$PATH"
           clang --version | head -n 1
+          # Reserve 28 s on cold main/dispatch runs so a cut build still saves its warmed CAS instead of starving future runs;
+          # on PR or warm runs (no CAS upload), leave 10 s for job setup + Post checkout before the 3-minute cap.
+          DEADLINE=170
+          if [ "${{ (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && steps.cas-cache.outputs.cache-hit != 'true' }}" = "true" ]; then
+            DEADLINE=152
+          fi
+          LEFT() { l=$(( JOB_START_EPOCH + DEADLINE - $(date +%s) )); [ "$l" -gt 0 ] || { echo "out of the job's time" >&2; l=1; }; echo "$l"; }
           # The two native C tests run beside the host build (about 18 s of the job's 3 minutes on a cold cache), in a
           # fail-fast subshell whose exit code is checked after it.
           (
@@ -1576,7 +1594,7 @@ jobs:
           PID_NATIVE_TESTS=$!
           export CC=clang CXX=clang++ AR=llvm-ar PIONC_JOBS=4
           RC_HOST=0
-          sh pion/app/scripts/check-native-host.sh windows "$RUNNER_TEMP/windows" || RC_HOST=$?
+          timeout "$(LEFT)" sh pion/app/scripts/check-native-host.sh windows "$RUNNER_TEMP/windows" || RC_HOST=$?
           # The Windows app's link (pion/app/scripts/win.sh): the STILLFAIL_CORE=ts UI library made a
           # stillfail.exe by the app's own link, scripts/link-stillfail-ts.sh (its system libraries and WebView2's
           # loader read from the packages' [link.windows]), over a stand-in core_api.h core: lld-link leaves no symbol
@@ -1584,16 +1602,28 @@ jobs:
           # (one `&&` chain, never `( set -e; ... ) || RC=$?`: a subshell whose status is tested runs with errexit off,
           # so a failed command went on to the next one, whose own error then stood for it)
           RC_TS=0
-          TW0="$(date +%s)"
-          mkdir -p "$RUNNER_TEMP/ui-ts"
-          STILLFAIL_CORE=ts sh pion/app/scripts/build-stillfail.sh windows "$RUNNER_TEMP/ui-ts/libstillfail_ui_ts_win_x64.a" &&
-            clang -O0 -c pion/app/packages/stillfail_host_ts/native/core_api_stub_test.c -o "$RUNNER_TEMP/ui-ts/core_api_stub.obj" &&
-            PION_RT_LIB= PION_RT_CFLAGS=-O0 STILLFAIL_UI_LIB="$RUNNER_TEMP/ui-ts/libstillfail_ui_ts_win_x64.a" \
-              sh pion/app/scripts/link-stillfail-ts.sh windows "$RUNNER_TEMP/ui-ts/stillfail.exe" "$RUNNER_TEMP/ui-ts/core_api_stub.obj" -Wl,/OPT:NOICF ||
-            RC_TS=$?
-          [ "$RC_TS" -ne 0 ] || echo "Phase STILLFAIL_UI=pion Windows UI library and link: $(( $(date +%s) - TW0 ))s"
+          if [ "$RC_HOST" -eq 124 ]; then
+            RC_TS=124
+          else
+            TW0="$(date +%s)"
+            mkdir -p "$RUNNER_TEMP/ui-ts"
+            # Reuse pion_rt.obj compiled by check-native-host.sh for the same x86_64-pc-windows-msvc target when present.
+            RT_REUSE=""
+            [ ! -f "$RUNNER_TEMP/windows/pion_rt.obj" ] || RT_REUSE="$RUNNER_TEMP/windows/pion_rt.obj"
+            STILLFAIL_CORE=ts timeout "$(LEFT)" sh pion/app/scripts/build-stillfail.sh windows "$RUNNER_TEMP/ui-ts/libstillfail_ui_ts_win_x64.a" &&
+              clang -O0 -c pion/app/packages/stillfail_host_ts/native/core_api_stub_test.c -o "$RUNNER_TEMP/ui-ts/core_api_stub.obj" &&
+              PION_RT_LIB="$RT_REUSE" PION_RT_CFLAGS=-O0 STILLFAIL_UI_LIB="$RUNNER_TEMP/ui-ts/libstillfail_ui_ts_win_x64.a" \
+                timeout "$(LEFT)" sh pion/app/scripts/link-stillfail-ts.sh windows "$RUNNER_TEMP/ui-ts/stillfail.exe" "$RUNNER_TEMP/ui-ts/core_api_stub.obj" -Wl,/OPT:NOICF ||
+              RC_TS=$?
+            [ "$RC_TS" -ne 0 ] || echo "Phase STILLFAIL_UI=pion Windows UI library and link: $(( $(date +%s) - TW0 ))s"
+          fi
           RC_NATIVE_TESTS=0
-          wait "$PID_NATIVE_TESTS" || RC_NATIVE_TESTS=$?
+          if [ "$RC_HOST" -eq 124 ] || [ "$RC_TS" -eq 124 ]; then
+            kill "$PID_NATIVE_TESTS" 2>/dev/null || true
+            wait "$PID_NATIVE_TESTS" 2>/dev/null || RC_NATIVE_TESTS=$?
+          else
+            wait "$PID_NATIVE_TESTS" || RC_NATIVE_TESTS=$?
+          fi
           cat "$RUNNER_TEMP/win_native_tests.log"
           if [ "$RC_HOST" -ne 0 ] || [ "$RC_TS" -ne 0 ] || [ "$RC_NATIVE_TESTS" -ne 0 ]; then
             echo "::error::Windows host gate failed (check-native-host=$RC_HOST, STILLFAIL_UI=pion link=$RC_TS, native C tests=$RC_NATIVE_TESTS)"
@@ -1603,8 +1633,17 @@ jobs:
 
       - name: Check time budget and prune CAS before saving
         id: save-budget
-        if: steps.cas-cache.outputs.cache-hit != 'true'
+        if: always() && !cancelled() && (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && (steps.build.outcome == 'success' || steps.build.outcome == 'failure') && steps.cas-cache.outputs.cache-hit != 'true'
         run: |
+          if [ "${{ steps.build.outcome }}" != "success" ]; then
+            taskkill //F //IM pionc.exe //IM qbe.exe //IM clang.exe //IM clang++.exe //IM lld-link.exe > /dev/null 2>&1 || true
+            sleep 1
+            if [ ! -f "$RUNNER_TEMP/cas-build-start" ] || [ -z "$(find ~/.cache/pion/cas -type f -newer "$RUNNER_TEMP/cas-build-start" -print -quit 2>/dev/null)" ]; then
+              echo "Skipping CAS save (build failed before writing new CAS entries)"
+              echo "ok=false" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          fi
           if [ -d ~/.cache/pion/cas ]; then
             before="$(du -sh ~/.cache/pion/cas 2>/dev/null | cut -f1)"
             rm -rf ~/.cache/pion/cas/testbin ~/.cache/pion/cas/bin ~/.cache/pion/cas/ssa \
@@ -1613,32 +1652,30 @@ jobs:
             after="$(du -sh ~/.cache/pion/cas 2>/dev/null | cut -f1)"
             echo "Pruned CAS: ${before} -> ${after} (cap ${PION_CACHE_MAX_MB} MB)"
           fi
-          left=$(( JOB_START_EPOCH + 172 - $(date +%s) ))
-          if [ "$left" -ge 20 ] && [ -d ~/.cache/pion/cas ]; then
-            echo "CAS save eligible (${left}s left; uploads on main/workflow_dispatch)"
+          left=$(( JOB_START_EPOCH + 174 - $(date +%s) ))
+          if [ "$left" -ge 15 ] && [ -d ~/.cache/pion/cas ]; then
+            base_key="pion-ui-cas-host-win-x64-v2-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}"
+            if [ "${{ steps.build.outcome }}" = "success" ]; then
+              save_key="${base_key}-${{ steps.pin.outputs.src_hash }}"
+            else
+              save_key="${base_key}-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+            fi
+            echo "CAS save eligible (${left}s left; key=${save_key}; uploads on main/workflow_dispatch)"
             echo "ok=true" >> "$GITHUB_OUTPUT"
+            echo "key=$save_key" >> "$GITHUB_OUTPUT"
           else
-            echo "Skipping CAS save (${left}s left, 20s reserve required)"
+            echo "Skipping CAS save (${left}s left, 15s reserve required)"
             echo "ok=false" >> "$GITHUB_OUTPUT"
           fi
 
       - name: Save host-build CAS (main / workflow_dispatch)
-        if: (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && steps.cas-cache.outputs.cache-hit != 'true' && steps.save-budget.outputs.ok == 'true'
+        if: always() && !cancelled() && (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && steps.cas-cache.outputs.cache-hit != 'true' && steps.save-budget.outputs.ok == 'true'
         uses: actions/cache/save@v4
         timeout-minutes: 1
         continue-on-error: true
         with:
           path: ~/.cache/pion/cas
-          key: pion-ui-cas-host-win-x64-v2-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}-${{ steps.pin.outputs.src_hash }}
-
-      - name: Save Pion git checkouts (main / workflow_dispatch)
-        if: (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && steps.git-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
-        timeout-minutes: 1
-        continue-on-error: true
-        with:
-          path: ~/.cache/pion/git
-          key: pion-ui-git-win-v2-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
+          key: ${{ steps.save-budget.outputs.key }}
 
       - name: Warn if job exceeded 60s budget
         if: always()
@@ -1731,8 +1768,8 @@ jobs:
           fi
           src_hash="$(git rev-parse \
             HEAD:pion/ui HEAD:pion/app HEAD:pion/client-core HEAD:pion/base HEAD:pion/rules \
-            HEAD:client/hermes-host | sha256sum | cut -c1-12)"
-          test "${#src_hash}" -eq 12
+            HEAD:client/hermes-host | sha256sum | cut -c1-16)"
+          test "${#src_hash}" -eq 16
           echo "src_hash=$src_hash" >> "$GITHUB_OUTPUT"
 
       - name: Restore pinned Windows Pion toolchain
@@ -1877,9 +1914,11 @@ jobs:
           } >> "$GITHUB_ENV"
 
       - name: Build Windows ARM64 stillfail_host (clang, aarch64-pc-windows-msvc), check symbols and link
+        id: build
         run: |
           set -euo pipefail
           T0="$(date +%s)"
+          : > "$RUNNER_TEMP/cas-build-start"
           # The MSVC STL of the image's Visual Studio accepts only the Clang it ships (VC/Tools/Llvm), not a newer
           # or older standalone LLVM: its x64 clang, named for ARM64 beside itself (where its resource headers are).
           if [ -n "${VS_LLVM_DIR:-}" ]; then
@@ -1896,7 +1935,13 @@ jobs:
           export CC=aarch64-pc-windows-msvc-clang CXX=aarch64-pc-windows-msvc-clang++ AR=llvm-ar PIONC_JOBS=4 MBUI_WIN_ARCH=arm64
           "$CC" --version | head -n 2
           test "$("$CC" -dumpmachine | tr -d '\r')" = aarch64-pc-windows-msvc
-          LEFT() { l=$(( JOB_START_EPOCH + 168 - $(date +%s) )); [ "$l" -gt 0 ] || { echo "out of the job's time" >&2; l=1; }; echo "$l"; }
+          # Reserve 28 s on cold main/dispatch runs so a cut build still saves its warmed CAS instead of starving future runs;
+          # on PR or warm runs (no CAS upload), leave 10 s for job setup + Post checkout before the 3-minute cap.
+          DEADLINE=170
+          if [ "${{ (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && steps.cas-cache.outputs.cache-hit != 'true' }}" = "true" ]; then
+            DEADLINE=152
+          fi
+          LEFT() { l=$(( JOB_START_EPOCH + DEADLINE - $(date +%s) )); [ "$l" -gt 0 ] || { echo "out of the job's time" >&2; l=1; }; echo "$l"; }
           RC=0
           timeout "$(LEFT)" sh pion/app/scripts/check-native-host.sh windows "$RUNNER_TEMP/windows-arm64" || RC=$?
           [ "$RC" -eq 0 ] || { echo "::error::Windows ARM64 host gate failed ($RC)"; exit 1; }
@@ -1904,8 +1949,17 @@ jobs:
 
       - name: Check time budget and prune CAS before saving
         id: save-budget
-        if: steps.cas-cache.outputs.cache-hit != 'true'
+        if: always() && !cancelled() && (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && (steps.build.outcome == 'success' || steps.build.outcome == 'failure') && steps.cas-cache.outputs.cache-hit != 'true'
         run: |
+          if [ "${{ steps.build.outcome }}" != "success" ]; then
+            taskkill //F //IM pionc.exe //IM qbe.exe //IM clang.exe //IM clang++.exe //IM aarch64-pc-windows-msvc-clang.exe //IM aarch64-pc-windows-msvc-clang++.exe //IM lld-link.exe > /dev/null 2>&1 || true
+            sleep 1
+            if [ ! -f "$RUNNER_TEMP/cas-build-start" ] || [ -z "$(find ~/.cache/pion/cas -type f -newer "$RUNNER_TEMP/cas-build-start" -print -quit 2>/dev/null)" ]; then
+              echo "Skipping CAS save (build failed before writing new CAS entries)"
+              echo "ok=false" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          fi
           if [ -d ~/.cache/pion/cas ]; then
             before="$(du -sh ~/.cache/pion/cas 2>/dev/null | cut -f1)"
             rm -rf ~/.cache/pion/cas/testbin ~/.cache/pion/cas/bin ~/.cache/pion/cas/ssa \
@@ -1914,23 +1968,30 @@ jobs:
             after="$(du -sh ~/.cache/pion/cas 2>/dev/null | cut -f1)"
             echo "Pruned CAS: ${before} -> ${after} (cap ${PION_CACHE_MAX_MB} MB)"
           fi
-          left=$(( JOB_START_EPOCH + 172 - $(date +%s) ))
-          if [ "$left" -ge 20 ] && [ -d ~/.cache/pion/cas ]; then
-            echo "CAS save eligible (${left}s left; uploads on main/workflow_dispatch)"
+          left=$(( JOB_START_EPOCH + 174 - $(date +%s) ))
+          if [ "$left" -ge 15 ] && [ -d ~/.cache/pion/cas ]; then
+            base_key="pion-ui-cas-host-win-arm64-v2-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}"
+            if [ "${{ steps.build.outcome }}" = "success" ]; then
+              save_key="${base_key}-${{ steps.pin.outputs.src_hash }}"
+            else
+              save_key="${base_key}-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+            fi
+            echo "CAS save eligible (${left}s left; key=${save_key}; uploads on main/workflow_dispatch)"
             echo "ok=true" >> "$GITHUB_OUTPUT"
+            echo "key=$save_key" >> "$GITHUB_OUTPUT"
           else
-            echo "Skipping CAS save (${left}s left, 20s reserve required)"
+            echo "Skipping CAS save (${left}s left, 15s reserve required)"
             echo "ok=false" >> "$GITHUB_OUTPUT"
           fi
 
       - name: Save host-build CAS (main / workflow_dispatch)
-        if: (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && steps.cas-cache.outputs.cache-hit != 'true' && steps.save-budget.outputs.ok == 'true'
+        if: always() && !cancelled() && (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && steps.cas-cache.outputs.cache-hit != 'true' && steps.save-budget.outputs.ok == 'true'
         uses: actions/cache/save@v4
         timeout-minutes: 1
         continue-on-error: true
         with:
           path: ~/.cache/pion/cas
-          key: pion-ui-cas-host-win-arm64-v2-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}-${{ steps.pin.outputs.src_hash }}
+          key: ${{ steps.save-budget.outputs.key }}
 
       - name: Warn if job exceeded 60s budget
         if: always()
@@ -2013,8 +2074,8 @@ jobs:
           fi
           src_hash="$(git rev-parse \
             HEAD:pion/ui HEAD:pion/app HEAD:pion/client-core HEAD:pion/base HEAD:pion/rules \
-            HEAD:client/hermes-host | sha256sum | cut -c1-12)"
-          test "${#src_hash}" -eq 12
+            HEAD:client/hermes-host | sha256sum | cut -c1-16)"
+          test "${#src_hash}" -eq 16
           echo "src_hash=$src_hash" >> "$GITHUB_OUTPUT"
 
       - name: Restore pinned Windows Pion toolchain
@@ -2159,9 +2220,11 @@ jobs:
           } >> "$GITHUB_ENV"
 
       - name: Build the STILLFAIL_UI=pion Windows ARM64 UI library and link it (clang, aarch64-pc-windows-msvc)
+        id: build
         run: |
           set -euo pipefail
           T0="$(date +%s)"
+          : > "$RUNNER_TEMP/cas-build-start"
           # The MSVC STL of the image's Visual Studio accepts only the Clang it ships (VC/Tools/Llvm), not a newer
           # or older standalone LLVM: its x64 clang, named for ARM64 beside itself (where its resource headers are).
           if [ -n "${VS_LLVM_DIR:-}" ]; then
@@ -2178,7 +2241,13 @@ jobs:
           export CC=aarch64-pc-windows-msvc-clang CXX=aarch64-pc-windows-msvc-clang++ AR=llvm-ar PIONC_JOBS=4 MBUI_WIN_ARCH=arm64
           "$CC" --version | head -n 2
           test "$("$CC" -dumpmachine | tr -d '\r')" = aarch64-pc-windows-msvc
-          LEFT() { l=$(( JOB_START_EPOCH + 168 - $(date +%s) )); [ "$l" -gt 0 ] || { echo "out of the job's time" >&2; l=1; }; echo "$l"; }
+          # Reserve 28 s on cold main/dispatch runs so a cut build still saves its warmed CAS instead of starving future runs;
+          # on PR or warm runs (no CAS upload), leave 10 s for job setup + Post checkout before the 3-minute cap.
+          DEADLINE=170
+          if [ "${{ (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && steps.cas-cache.outputs.cache-hit != 'true' }}" = "true" ]; then
+            DEADLINE=152
+          fi
+          LEFT() { l=$(( JOB_START_EPOCH + DEADLINE - $(date +%s) )); [ "$l" -gt 0 ] || { echo "out of the job's time" >&2; l=1; }; echo "$l"; }
           # Each command's own status, never `( set -e; ... ) || RC=$?`: a subshell whose status is tested runs with
           # errexit off, so a link cut by `timeout` (124) went on to llvm-readobj, whose "no such file" stood for it.
           fail() {
@@ -2200,8 +2269,17 @@ jobs:
 
       - name: Check time budget and prune CAS before saving
         id: save-budget
-        if: steps.cas-cache.outputs.cache-hit != 'true'
+        if: always() && !cancelled() && (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && (steps.build.outcome == 'success' || steps.build.outcome == 'failure') && steps.cas-cache.outputs.cache-hit != 'true'
         run: |
+          if [ "${{ steps.build.outcome }}" != "success" ]; then
+            taskkill //F //IM pionc.exe //IM qbe.exe //IM clang.exe //IM clang++.exe //IM aarch64-pc-windows-msvc-clang.exe //IM aarch64-pc-windows-msvc-clang++.exe //IM lld-link.exe > /dev/null 2>&1 || true
+            sleep 1
+            if [ ! -f "$RUNNER_TEMP/cas-build-start" ] || [ -z "$(find ~/.cache/pion/cas -type f -newer "$RUNNER_TEMP/cas-build-start" -print -quit 2>/dev/null)" ]; then
+              echo "Skipping CAS save (build failed before writing new CAS entries)"
+              echo "ok=false" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          fi
           if [ -d ~/.cache/pion/cas ]; then
             before="$(du -sh ~/.cache/pion/cas 2>/dev/null | cut -f1)"
             rm -rf ~/.cache/pion/cas/testbin ~/.cache/pion/cas/bin ~/.cache/pion/cas/ssa \
@@ -2210,23 +2288,30 @@ jobs:
             after="$(du -sh ~/.cache/pion/cas 2>/dev/null | cut -f1)"
             echo "Pruned CAS: ${before} -> ${after} (cap ${PION_CACHE_MAX_MB} MB)"
           fi
-          left=$(( JOB_START_EPOCH + 172 - $(date +%s) ))
-          if [ "$left" -ge 20 ] && [ -d ~/.cache/pion/cas ]; then
-            echo "CAS save eligible (${left}s left; uploads on main/workflow_dispatch)"
+          left=$(( JOB_START_EPOCH + 174 - $(date +%s) ))
+          if [ "$left" -ge 15 ] && [ -d ~/.cache/pion/cas ]; then
+            base_key="pion-ui-cas-ui-win-arm64-v2-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}"
+            if [ "${{ steps.build.outcome }}" = "success" ]; then
+              save_key="${base_key}-${{ steps.pin.outputs.src_hash }}"
+            else
+              save_key="${base_key}-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+            fi
+            echo "CAS save eligible (${left}s left; key=${save_key}; uploads on main/workflow_dispatch)"
             echo "ok=true" >> "$GITHUB_OUTPUT"
+            echo "key=$save_key" >> "$GITHUB_OUTPUT"
           else
-            echo "Skipping CAS save (${left}s left, 20s reserve required)"
+            echo "Skipping CAS save (${left}s left, 15s reserve required)"
             echo "ok=false" >> "$GITHUB_OUTPUT"
           fi
 
       - name: Save host-build CAS (main / workflow_dispatch)
-        if: (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && steps.cas-cache.outputs.cache-hit != 'true' && steps.save-budget.outputs.ok == 'true'
+        if: always() && !cancelled() && (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && steps.cas-cache.outputs.cache-hit != 'true' && steps.save-budget.outputs.ok == 'true'
         uses: actions/cache/save@v4
         timeout-minutes: 1
         continue-on-error: true
         with:
           path: ~/.cache/pion/cas
-          key: pion-ui-cas-ui-win-arm64-v2-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}-${{ steps.pin.outputs.src_hash }}
+          key: ${{ steps.save-budget.outputs.key }}
 
       - name: Warn if job exceeded 60s budget
         if: always()
