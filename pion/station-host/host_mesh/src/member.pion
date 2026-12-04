@@ -55,15 +55,26 @@ pub struct MemberAsk {
   pub body : String
   token : Int64
   inbox : PlaneInbox
+  // A keyed write's slot, and where its answer is told as it is given (`MemberAsk::keep_to`).
+  tap : Option[(String, Channel[MemberNote], Int64)]
 }
 
 // Who asked: the device's door the plane told a stream of theirs went with (`MemberNote::Gone`).
 pub fn MemberAsk::token(self : MemberAsk) -> Int64 { self.token }
 
-// `idempotent`: the part answers a keyed write there once (serve.ts `stillfail-idempotent`), said in the answer's head.
-pub fn MemberAsk::answer(self : MemberAsk, status : Int, content_type : String, body : String, idempotent : Bool = false) -> Unit {
-  let message = PlaneMessage::Told(self.token,status,if idempotent { IDEMPOTENT_MARK + content_type } else { content_type },body)
+pub fn MemberAsk::answer(self : MemberAsk, status : Int, content_type : String, body : String) -> Unit {
+  let message = PlaneMessage::Told(self.token,status,content_type,body)
   let _ = self.inbox.input.send(move message)
+  match self.tap {
+    Some((slot,to,wake)) => { let note = MemberNote::Kept(slot,status,content_type,body); if to.send(move note) && wake != 0L { sth_push_sys(wake,ptr_null(),0L) } }
+    None => ()
+  }
+}
+
+// The same request, its answer, whichever thread gives it, told back as `MemberNote::Kept` under `slot` (api/admin.ts
+// `once`: the part keeps it for a retry).
+pub fn MemberAsk::keep_to(self : MemberAsk, slot : String, to : Channel[MemberNote], wake : Int64) -> MemberAsk {
+  MemberAsk::{viewer:self.viewer,method:self.method,path:self.path,headers:self.headers,body:self.body,token:self.token,inbox:self.inbox,tap:Some((slot,to,wake))}
 }
 
 pub fn MemberAsk::json(self : MemberAsk) -> base_codec::Json {
@@ -77,6 +88,8 @@ pub enum MemberNote {
   Gone(Int64)
   // An event for the members' streams of a workspace the plane keeps (its name, data JSON, workspace, key).
   Told(String, String, String, String)
+  // A keyed write's answer as it was given (its slot, status, content type and body: `MemberAsk::keep_to`).
+  Kept(String, Int, String, String)
 }
 
 // Members' requests go to `queue`, each followed by the system event `wake` (0: none). Give it room for 64.
@@ -563,7 +576,7 @@ fn Plane::member_ask(self : Plane, door : Door, sid : Int64, frame : Frame, now 
   self.serial -= 1L
   let token = self.serial
   self.members.asked.set(token,MemberAsked::{conn:door.conn,stream:sid,deadline:now+ASKED_MS,key:viewer_key(viewer)})
-  let ask = MemberAsk::{viewer:viewer,method:method,path:api,headers:base_codec::json_stringify(base_codec::json_get(head,"headers").unwrap_or(base_codec::json_obj([]))),body:frame.body().to_string(),token:token,inbox:self.inbox}
+  let ask = MemberAsk::{viewer:viewer,method:method,path:api,headers:base_codec::json_stringify(base_codec::json_get(head,"headers").unwrap_or(base_codec::json_obj([]))),body:frame.body().to_string(),token:token,inbox:self.inbox,tap:None}
   let note = MemberNote::Asked(ask)
   if queue.send(move note) {
     if wake != 0L { sth_push_sys(wake,ptr_null(),0L) }
@@ -573,14 +586,10 @@ fn Plane::member_ask(self : Plane, door : Door, sid : Int64, frame : Frame, now 
   }
 }
 
-// (a mark no content type has, before one told back by `MemberAsk::answer` for a part that answers keyed writes once)
-let IDEMPOTENT_MARK : String = "\u{0}"
-
 fn Plane::member_reply(self : Plane, door : Door, sid : Int64, status : Int, content_type : String, body : String) -> Unit {
-  let once = content_type.starts_with(IDEMPOTENT_MARK)
-  let headers = [("content-type",base_codec::json_str(if once { content_type.slice(IDEMPOTENT_MARK.length(),content_type.length()) } else { content_type }))]
-  // (with the station's build, as admin.ts says both: a core takes the mark said with no build for a station too old)
-  if once { headers.push(("stillfail-idempotent",base_codec::json_str("1"))); headers.push(("stillfail-build",base_codec::json_str(self.version))) }
+  // (every answer says this station keeps keyed writes to once, and its build, as admin.ts `handle`: a core then sends
+  // such a write again after a broken link, and takes the mark said with no build for a station too old, oldest.ts)
+  let headers = [("content-type",base_codec::json_str(content_type)),("stillfail-idempotent",base_codec::json_str("1")),("stillfail-build",base_codec::json_str(self.version))]
   let head = mesh_wire::encode_line(base_codec::json_obj([("status",base_codec::json_int(status)),("headers",base_codec::json_obj(headers))]))
   self.member_issue(door.conn,AnswerWrite(sid),mesh_door::direct_istream_write(sid,station_common::bytes_concat_all([head,body.to_bytes()])))
 }

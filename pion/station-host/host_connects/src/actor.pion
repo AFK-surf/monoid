@@ -28,7 +28,7 @@ enum ConnectsCmd {
   CloseTerminalRecord(String, Channel[Unit])
   HandleBrowser(String, Channel[Result[String, String]])
   HandleSignIn(String, Channel[Result[String, String]])
-  BrowsersRunning(Channel[Int])
+  BrowsersRunning(Channel[String])
   DriveWalk(String, DriveCaller, Channel[Result[String, String]])
   DrivePart(String, DriveCaller, Channel[Result[String, String]])
   DriveTransferPost(String, DriveCaller, Channel[Result[String, String]])
@@ -445,11 +445,17 @@ pub fn ConnectsHandle::handle_sign_in_json(self : ConnectsHandle, raw : String) 
   ch.recv().unwrap_or(Err("connects actor stopped"))
 }
 
-// How many browser tabs the chats have open now (`GET /status` `edge.browser.running`).
-pub fn ConnectsHandle::browsers_running(self : ConnectsHandle) -> Int {
-  let ch : Channel[Int] = Channel::new(1)
-  if !self.box.send(ConnectsCmd::BrowsersRunning(ch)) { return 0 }
-  ch.recv().unwrap_or(0)
+// The browser tabs each chat has open now (its key, how many: `GET /status` `edge.browser.running`).
+pub fn ConnectsHandle::browsers_running(self : ConnectsHandle) -> Array[(String,Int)] {
+  let ch : Channel[String] = Channel::new(1)
+  if !self.box.send(ConnectsCmd::BrowsersRunning(ch)) { return [] }
+  // (a line a chat, its key and how many, as a String crosses threads)
+  let out : Array[(String,Int)] = []
+  for line in ch.recv().unwrap_or("").split("\n") {
+    let parts = line.split("\t")
+    if parts.length() == 2 { out.push((parts[0], match base_codec::parse_int64_str(parts[1]) { Some(n) => n.to_int(); None => 0 })) }
+  }
+  out
 }
 
 pub fn ConnectsHandle::handle_sign_in(
@@ -672,7 +678,11 @@ fn dispatch_cmd(
       }
       let _ = reply.send(res)
     }
-    BrowsersRunning(reply) => { let _ = reply.send(browser.running()) }
+    BrowsersRunning(reply) => {
+      let lines = StringBuilder()
+      for t in browser.running() { lines.write_string(t.0 + "\t" + t.1.to_string() + "\n") }
+      let _ = reply.send(lines.to_string())
+    }
     DriveWalk(raw, caller, reply) => {
       let res = match drive_io_proto::DriveWalkRequest::from_json(raw) {
         Ok(req) => match drive_walk(drive_roots, caller, req) {

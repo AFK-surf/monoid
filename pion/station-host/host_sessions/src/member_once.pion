@@ -12,20 +12,54 @@ import "station_sys"
 
 let ONCE_KEEP_MS : Int64 = 600000L
 let ONCE_KEY_MOST : Int = 200
+// How long a keyed write under way holds its retries back: past the member door's own wait for an answer (ASKED_MS),
+// one whose answer was never told back (its tap's queue full) no longer holds its slot.
+let ONCE_UNDER_MS : Int64 = 130000L
 
 struct KeptWrite {
   at : Int64
   status : Int
+  kind : String
   body : String
 }
 
 struct MemberOnce {
   slots : Map[String, KeptWrite]
+  // Keyed writes under way (since when), and the retries of each waiting for its answer (admin.ts `once` awaits it).
+  under : Map[String, (Int64, Array[host_mesh::MemberAsk])]
   // The data directory its kept messages are written to (`take_up`), "" before.
   mut data : String
 }
 
-fn MemberOnce::new() -> MemberOnce { MemberOnce::{ slots: Map::new(), data: "" } }
+fn MemberOnce::new() -> MemberOnce { MemberOnce::{ slots: Map::new(), under: Map::new(), data: "" } }
+
+// Every member's keyed write, whichever part serves it and however late (api/admin.ts `handle`, `once`): None when it
+// is answered here (its first answer, kept) or waits for the one under way; else the request to serve, the first
+// under its key having its answer, as it is given, come back to `to` as `MemberNote::Kept` to be kept (`answered`).
+fn MemberOnce::take(self : MemberOnce, ask : host_mesh::MemberAsk, path : String, now : Int64, to : Channel[host_mesh::MemberNote], wake : Int64) -> Option[host_mesh::MemberAsk] {
+  let slot = self.slot(ask, path)
+  if slot == "" { return Some(ask) }
+  match self.kept_write(slot, now) {
+    Some(k) => { ask.answer(k.status, k.kind, k.body); return None }
+    None => ()
+  }
+  match self.under.get(slot) {
+    Some(u) if now - u.0 < ONCE_UNDER_MS => { u.1.push(ask); return None }
+    _ => ()
+  }
+  self.under.set(slot, (now, []))
+  Some(ask.keep_to(slot, to, wake))
+}
+
+// The first write's answer under `slot`: given to the retries that waited for it, and kept unless a 5xx (admin.ts
+// `once`; a retry that waited for a 5xx is given it, and its client asks again).
+fn MemberOnce::answered(self : MemberOnce, slot : String, status : Int, kind : String, body : String, now : Int64) -> Unit {
+  match self.under.get(slot) {
+    Some(u) => { let _ = self.under.remove(slot); for a in u.1 { a.answer(status, kind, body) } }
+    None => ()
+  }
+  self.keep(slot, host_http::Reply::{ status: status, body: body }, now, kind=kind)
+}
 
 // The key a write is kept under, or "" for one that is not (a read, no key, or one too long).
 fn MemberOnce::slot(self : MemberOnce, ask : host_mesh::MemberAsk, path : String) -> String {
@@ -47,7 +81,8 @@ fn is_send_path(path : String) -> Bool {
 }
 
 fn once_slot_of(email : String, ws : String, method : String, headers : String, path : String) -> String {
-  if method == "GET" || method == "HEAD" { return "" }
+  // (nor a read sent as a write, admin.ts `READS`: a retry reads again)
+  if method == "GET" || method == "HEAD" || path == "/batch" || path.starts_with("/changed/") { return "" }
   let key = match base_codec::json_parse(headers) { Ok(h) => header_of(h, "idempotency-key"); Err(_) => "" }
   if key == "" || key.length() > ONCE_KEY_MOST { return "" }
   email + "\u{0}" + ws + "\u{0}" + method + "\u{0}" + path + "\u{0}" + key
@@ -69,16 +104,20 @@ fn MemberOnce::drop_old(self : MemberOnce, now : Int64) -> Unit {
 
 // The answer the first write under `slot` had, while it is kept.
 fn MemberOnce::kept(self : MemberOnce, slot : String, now : Int64) -> Option[host_http::Reply] {
+  match self.kept_write(slot, now) { Some(k) => Some(host_http::Reply::{ status: k.status, body: k.body }); None => None }
+}
+
+fn MemberOnce::kept_write(self : MemberOnce, slot : String, now : Int64) -> Option[KeptWrite] {
   if slot == "" { return None }
   self.drop_old(now)
-  match self.slots.get(slot) { Some(k) => Some(host_http::Reply::{ status: k.status, body: k.body }); None => None }
+  self.slots.get(slot)
 }
 
 // A message's answer is written for the next process at once, not only as this one stops: the process after a hand-over
 // takes the file up as soon as it holds the store, which may be before this one has ended.
-fn MemberOnce::keep(self : MemberOnce, slot : String, r : host_http::Reply, now : Int64) -> Unit {
+fn MemberOnce::keep(self : MemberOnce, slot : String, r : host_http::Reply, now : Int64, kind : String = "application/json") -> Unit {
   if slot == "" || r.status >= 500 { return }
-  self.slots.set(slot, KeptWrite::{ at: now, status: r.status, body: r.body })
+  self.slots.set(slot, KeptWrite::{ at: now, status: r.status, kind: kind, body: r.body })
   let parts = slot.split("\u{0}")
   if self.data != "" && r.status >= 200 && r.status < 300 && parts.length() == 5 && parts[2] == "POST" && is_send_path(parts[3]) { self.hand_over(self.data, now) }
 }
@@ -100,7 +139,7 @@ fn MemberOnce::take_up(self : MemberOnce, data : String) -> Option[String] {
         let status = match base_codec::json_get(s, "status") { Some(Num(n, _)) => n.to_int(); _ => continue }
         let body = match base_codec::base64_decode(field(s, "body")) { Some(b) => b.to_string(); None => continue }
         let slot = field(s, "viewer") + "\u{0}" + field(s, "workspace") + "\u{0}POST\u{0}/threads/" + thread.to_string() + "/messages\u{0}" + field(s, "key")
-        if !self.slots.contains(slot) { self.slots.set(slot, KeptWrite::{ at: at, status: status, body: body }) }
+        if !self.slots.contains(slot) { self.slots.set(slot, KeptWrite::{ at: at, status: status, kind: "application/json", body: body }) }
       } }
       _ => ()
     }
@@ -125,7 +164,7 @@ fn MemberOnce::hand_over(self : MemberOnce, data : String, now : Int64) -> Unit 
     let fields : Array[(String, base_codec::Json)] = [
       ("viewer", base_codec::json_str(parts[0])), ("thread", base_codec::json_int64(thread)), ("key", base_codec::json_str(parts[4])),
       ("at", base_codec::json_int64(k.at)), ("status", base_codec::json_int(k.status)),
-      ("headers", base_codec::json_obj([("content-type", base_codec::json_str("application/json"))])),
+      ("headers", base_codec::json_obj([("content-type", base_codec::json_str(k.kind))])),
       ("body", base_codec::json_str(base_codec::base64_encode(k.body.to_bytes()))),
     ]
     if parts[1] != "" { fields.push(("workspace", base_codec::json_str(parts[1]))) }

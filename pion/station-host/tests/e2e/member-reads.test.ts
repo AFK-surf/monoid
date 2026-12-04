@@ -1,8 +1,10 @@
 // What a member reads and writes over the member door of a station in two workspaces (api/admin.ts, mesh/served.ts):
 // on a fresh store, a chat made over the door reads back whole (`/sessions/:key`, `/threads/:id`, `/chats`); a job,
 // a chat or a thread of the other workspace is none for them, its log too; `GET /status` names their workspace and
-// counts its connects alone; a keyed write is answered once and its answer says so (`stillfail-idempotent`), a read or
-// a route that keeps no key says nothing of it. Under scripts/native.ts run (mesh runner), as overview-workspaces.test.ts.
+// counts its connects alone; a keyed write is answered once, two of it at once too, and every answer says the station
+// does so (`stillfail-idempotent`, with its build: admin.ts `handle`). A store another writer held as the station
+// opened has its read indexes made once it can be. Under scripts/native.ts run (mesh runner), as
+// overview-workspaces.test.ts.
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { join } from "node:path";
@@ -98,10 +100,71 @@ test("a member reads their own workspace's chats, jobs and status on a fresh sto
     const n = (rows.prepare("SELECT COUNT(*) AS c FROM entries WHERE thread = ? AND text = 'once'").get(thread) as { c: number }).c;
     rows.close();
     assert.equal(n, 1, "written once");
-    assert.equal((await ask(home, "GET", "/rigs")).headers["stillfail-idempotent"], undefined, "a route that keeps no key says nothing of it");
+    // Two of a keyed write at once: the second waits for the first's answer, and is given it.
+    const [x, y] = await Promise.all([1, 2].map(() => ask(home, "POST", `/threads/${thread}/messages`, { "idempotency-key": "k2" }, { text: "twice at once" })));
+    assert.equal(x.status, 200, x.text);
+    assert.equal(y.text, x.text, "the one under way's answer");
+    const rows2 = new DatabaseSync(join(a.data, "stillfail.db"), { readOnly: true });
+    assert.equal((rows2.prepare("SELECT COUNT(*) AS c FROM entries WHERE thread = ? AND text = 'twice at once'").get(thread) as { c: number }).c, 1, "written once");
+    rows2.close();
+    // Every answer says it, a read's and another part's too: a core keeps it for the station (mesh-wire.ts).
+    for (const r of [await ask(home, "GET", "/rigs"), await ask(home, "GET", "/status"), await ask(joined, "GET", "/jobs/job-home")]) {
+      assert.equal(r.headers["stillfail-idempotent"], "1", JSON.stringify(r.headers));
+      assert.match(r.headers["stillfail-build"] ?? "", /^0\.\d+\.\d+$/);
+    }
   } finally {
     await homeEp.close();
     await joinedEp.close();
     await station.stop();
+  }
+});
+
+test("a store another writer held as the station opened, its read indexes not made, reads whole once it is let go", { skip, timeout: 60000 }, async () => {
+  const { grantKeys, signMemberJwt } = makeGrantKeysAndSigner();
+  const a = stationDir({ language: "en", profiles: [{ id: "p", name: "p", runtime: "claude", home: "homes/p", access: { kind: "anthropic-api", key: "sk-ant-fixture-key" }, models: ["claude-opus-5-5"] }] });
+  const membership = { workspace: "w1", workspace_name: "Home", name: "a", peers: [{ id: a.id, name: "a", ips: [] }], grant_keys: grantKeys, joined: [] };
+  const p = await plane(() => ({ ...membership, workspaces: [] }));
+  mkdirSync(join(a.data, "mesh"), { recursive: true });
+  writeFileSync(join(a.data, "mesh", "cloud.json"), JSON.stringify({ ...membership, station: a.id, origin: p.origin, relay_url: "", relay_urls: [], revocations: [] }));
+  const env = { PATH: binOf("r-reply"), FAKE_OUT: fresh("out"), FAKE_STATION: "a", STILLFAIL_MESH_BIND_ADDR: "127.0.0.1:0", STILLFAIL_SLACK_API: "http://127.0.0.1:9" };
+  const addon = loadAddon([process.env.STILLFAIL_MESH_NATIVE!]);
+  const ep = await addon.bind({ secretKey: randomBytes(32), relayUrls: [], alpns: [], discovery: false, dht: false, bindAddr: "127.0.0.1:0" });
+  const door = async (station: Awaited<ReturnType<typeof launch>>) => {
+    const port = await given("mesh listening", () => station.meshPort(), station.err);
+    await given("online at the plane", () => readJson(join(a.data, "run", "presence.json"))?.online === true, station.err);
+    return (await openAdminConn(ep, a.id, `127.0.0.1:${port}`, signMemberJwt("w1", ep.id()))).conn;
+  };
+  let holder: DatabaseSync | null = null;
+  try {
+    // A chat made on a store of its time, then that store's read indexes taken out (one from before they were made).
+    const first = await launch(a.data, a.app, env);
+    const made = await ask(await door(first), "POST", "/sessions", {}, { runtime: "claude", profile: "p", title: "Old chat" });
+    assert.equal(made.status, 200, made.text);
+    await first.stop();
+    const db = new DatabaseSync(join(a.data, "stillfail.db"));
+    const like = "(name LIKE 'session_list%' OR name LIKE 'session_binding%' OR name LIKE 'card_post%' OR name LIKE 'cc_%')";
+    for (const kind of ["trigger", "index", "table"]) {
+      for (const { name } of db.prepare(`SELECT name FROM sqlite_master WHERE type = ? AND ${like}`).all(kind) as { name: string }[]) db.exec(`DROP ${kind.toUpperCase()} IF EXISTS "${name}"`);
+    }
+    db.close();
+    // It opens while another process holds the store's write lock; once that is let go, its reads are whole.
+    holder = new DatabaseSync(join(a.data, "stillfail.db"));
+    holder.exec("BEGIN IMMEDIATE");
+    const station = await launch(a.data, a.app, env);
+    try {
+      const conn = await door(station);
+      holder.exec("ROLLBACK");
+      holder.close();
+      holder = null;
+      for (const path of [`/sessions/${encodeURIComponent(made.json.key)}`, `/threads/${made.json.thread.id}`]) {
+        const r = await ask(conn, "GET", path);
+        assert.equal(r.status, 200, `${path}: ${r.text}`);
+      }
+    } finally {
+      await station.stop();
+    }
+  } finally {
+    if (holder !== null) { holder.exec("ROLLBACK"); holder.close(); }
+    await ep.close();
   }
 });

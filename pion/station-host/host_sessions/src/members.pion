@@ -28,41 +28,42 @@ fn said(status : Int, error : String) -> host_http::Reply {
   reply(status,base_codec::json_stringify(base_codec::json_obj([("error",base_codec::json_str(error))])))
 }
 
-// None: answered later, by `pool` (the short waits', never the grants' commands'). With its answer, whether it is
-// one of the routes a keyed write is answered once on (`stillfail-idempotent`: a client then sends such a write again
-// after a broken link; api/admin.ts `handle`).
-fn member_request(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, jobs : station_jobs::JobManager, owner : TurnOwner, pool : WaitPool, remoting : Remoting, devices : Option[host_devices::DevicesService], connects : Option[host_connects::ConnectsHandle], moves : Option[MoveHandle], ask : host_mesh::MemberAsk) -> Option[(host_http::Reply,Bool)] {
+// What a member may not ask at all, before any part serves it or a kept answer is looked for (admin.ts `handle`): a
+// read-only member changes nothing here, the vault included (`readOnlyMay`); a session, thread or job of another
+// workspace is none for them (`unseen`).
+fn member_refused(db : sql_db::Db, ask : host_mesh::MemberAsk) -> Option[host_http::Reply] {
+  if ask.method != "GET" && ask.method != "HEAD" && ask.viewer.read_only() { return Some(said(403,"read-only members cannot change this station")) }
+  unseen(db,ask.viewer,path_of(ask))
+}
+
+fn path_of(ask : host_mesh::MemberAsk) -> String {
   let at = ask.path.index_of("?")
-  let path = if at >= 0 { ask.path.slice(0,at) } else { ask.path }
+  if at >= 0 { ask.path.slice(0,at) } else { ask.path }
+}
+
+// None: answered later, by `pool` (the short waits', never the grants' commands'). A keyed write's answer is kept by
+// `member_once.pion` as it is given, whichever.
+fn member_request(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, jobs : station_jobs::JobManager, owner : TurnOwner, pool : WaitPool, remoting : Remoting, devices : Option[host_devices::DevicesService], connects : Option[host_connects::ConnectsHandle], moves : Option[MoveHandle], ask : host_mesh::MemberAsk) -> Option[host_http::Reply] {
+  let at = ask.path.index_of("?")
+  let path = path_of(ask)
   let query = if at >= 0 { ask.path.slice(at+1,ask.path.length()) } else { "" }
-  // (a read-only member changes nothing here, the vault included: admin.ts `readOnlyMay`)
-  if ask.method != "GET" && ask.method != "HEAD" && ask.viewer.read_only() { return Some((said(403,"read-only members cannot change this station"),true)) }
-  // (a session, thread or job of another workspace is none for the viewer, before a kept answer is looked for)
-  match unseen(db,ask.viewer,path) { Some(r) => return Some((r,true)); None => () }
   if path.starts_with("/vault/") {
     let job = Grant(Member(ask,path.slice(6,path.length()),query))
-    return if pool.submit(job) { None } else { Some((said(503,"the station is busy with the vault; try again shortly"),false)) }
+    return if pool.submit(job) { None } else { Some(said(503,"the station is busy with the vault; try again shortly")) }
   }
-  match remoting.login_route(ask,path) { Some(r) => return Some((r,false)); None => () }
+  match remoting.login_route(ask,path) { Some(r) => return Some(r); None => () }
   // (moving, for the viewer's own workspace: its owners and admins move, every member reads; move/routes.ts)
   if path == "/move" || path == "/move/back" || path == "/moved" || path == "/retire" || path == "/retire/preview" {
-    let m = match moves { Some(m) => m; None => return Some((said(404,"moving chats is not available on this station"),false)) }
+    let m = match moves { Some(m) => m; None => return Some(said(404,"moving chats is not available on this station")) }
     // (what retiring would move, and retiring: the workspace's owners and admins alone, copies.ts)
-    if path.starts_with("/retire") && ask.viewer.role != "owner" && ask.viewer.role != "admin" { return Some((said(403,"only the workspace's owners and admins retire a station"),false)) }
-    if ask.method == "POST" && ask.viewer.role != "owner" && ask.viewer.role != "admin" { return Some((said(403,host_upkeep::config_lang(w,owner.data).tr("station.move.managersOnly",[])),false)) }
+    if path.starts_with("/retire") && ask.viewer.role != "owner" && ask.viewer.role != "admin" { return Some(said(403,"only the workspace's owners and admins retire a station")) }
+    if ask.method == "POST" && ask.viewer.role != "owner" && ask.viewer.role != "admin" { return Some(said(403,host_upkeep::config_lang(w,owner.data).tr("station.move.managersOnly",[]))) }
     let job = MoveAsked(MemberMove::{moves:m,ask:ask,path:path,query:query})
-    return if pool.submit(job) { None } else { Some((said(503,"the station is busy; try again shortly"),false)) }
+    return if pool.submit(job) { None } else { Some(said(503,"the station is busy; try again shortly")) }
   }
-  if path == "/rigs" || path.starts_with("/rigs/") {
-    return match rig_route(db, devices, pool, remoting.plane, ask, path, query) { Some(r) => Some((r,false)); None => None }
-  }
-  match terminal_route(connects,ask,path) { Some(r) => return Some((r,false)); None => () }
-  // (a keyed write answered once: member_once.pion)
-  let slot = owner.once.slot(ask,path)
-  match owner.once.kept(slot,clock_now_ms(w)) { Some(r) => return Some((r,true)); None => () }
-  let r = member_route(w,s,engine,db,jobs,owner,connects,ask,path,query)
-  owner.once.keep(slot,r,clock_now_ms(w))
-  Some((r,true))
+  if path == "/rigs" || path.starts_with("/rigs/") { return rig_route(db, devices, pool, remoting.plane, ask, path, query) }
+  match terminal_route(connects,ask,path) { Some(r) => return Some(r); None => () }
+  Some(member_route(w,s,engine,db,jobs,owner,connects,ask,path,query))
 }
 
 fn member_route(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, jobs : station_jobs::JobManager, owner : TurnOwner, connects : Option[host_connects::ConnectsHandle], ask : host_mesh::MemberAsk, path : String, query : String) -> host_http::Reply {

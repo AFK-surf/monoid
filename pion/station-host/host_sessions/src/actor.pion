@@ -232,19 +232,23 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                 remoting.events.tell(name, said, base_codec::json_obj([("workspace", base_codec::json_str(ws))]), Some(key))
                 continue
               }
+              // (a keyed write's answer as it was given, here or on a pool's thread: member_once.pion)
+              Ok(Some(Kept(slot, status, kind, body))) => { owner.once.answered(slot,status,kind,body,clock_now_ms(w)); continue }
               _ => break
             }
             if ask.method == "GET" && (ask.path == "/events" || ask.path.starts_with("/events?")) { remoting.events.open(ask,fn(v : host_mesh::Viewer) -> String { base_codec::json_stringify(overview_for(Some(v))) }); continue }
+            match member_refused(db,ask) { Some(r) => { ask.answer(r.status,"application/json",r.body); continue }; None => () }
+            let ask = match owner.once.take(ask,path_of(ask),clock_now_ms(w),remoting.members_in,MESH_WAKE) { Some(a) => a; None => continue }
             match profiles.route(w,db,owner,ask,fn() -> base_codec::Json { overview_for(Some(ask.viewer)) }) {
               Some(Some(r)) => { ask.answer(r.status,"application/json",r.body); continue }
               Some(None) => continue
               None => ()
             }
-            let (r,once) = match member_request(w,s,engine,db,jobs,owner,waits,remoting,devices,connects,moves,ask) { Some(x) => x; None => continue }
+            let r = match member_request(w,s,engine,db,jobs,owner,waits,remoting,devices,connects,moves,ask) { Some(x) => x; None => continue }
             // (what an archived session forwarded closed before it is answered: told the plane first, in order)
             for key in owner.archived { remoting.archived(key) }
             owner.archived.clear()
-            ask.answer(r.status,"application/json",r.body,idempotent=once)
+            ask.answer(r.status,"application/json",r.body)
             if r.status == 200 && ask.method == "POST" && ask.path.contains("/messages") { match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () } }
           }
         }

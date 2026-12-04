@@ -20,6 +20,8 @@ import "sql_db"
 // own connection, in one read snapshot. None: not a read the reader serves.
 fn member_read(w : World, db : sql_db::Db, data : String, ask : host_mesh::MemberAsk, path : String, query : String) -> Option[host_http::Reply] {
   if ask.method != "GET" { return None }
+  // (a store another writer held as it opened has its read indexes made by the first read after, once it can be)
+  if READ_INDEXES_MADE.load() == 0 { match read_indexes(db) { Err(e) => io_eprintln(w, "the store's read indexes are not made yet: " + e); Ok(_) => () } }
   let viewer = viewer_json(ask.viewer)
   let lang = match base_codec::json_parse(ask.headers) { Ok(h) => match field(h, "stillfail-lang") { "" => "en"; l => l }; Err(_) => "en" }
   let (op, args) = match reader_serve::route_read("/admin/api" + path, reader_serve::query_pairs(query), viewer, lang) {
@@ -99,7 +101,7 @@ fn member_status(w : World, db : sql_db::Db, data : String, viewer : host_mesh::
   let edge = base_codec::json_obj([
     ("replica", base_codec::json_obj([("ready", base_codec::json_bool(true)), ("beforeStoreCalled", base_codec::json_bool(true))])),
     ("devices", base_codec::json_obj([("registered", base_codec::json_int(count_of(db, "SELECT COUNT(*) AS n FROM devices WHERE ws=?1", [base_codec::json_str(viewer.workspace)])))])),
-    ("browser", base_codec::json_obj([("running", base_codec::json_int(match connects { Some(c) => c.browsers_running(); None => 0 }))])),
+    ("browser", base_codec::json_obj([("running", base_codec::json_int(browsers_in(db, viewer, connects)))])),
     ("connects", base_codec::json_obj([
       ("enabledInConfig", base_codec::json_int(enabled)), ("total", base_codec::json_int(total)), ("running", base_codec::json_int(running)),
       ("stopped", base_codec::json_bool(connects.is_none())),
@@ -144,6 +146,14 @@ fn job_in_workspace(db : sql_db::Db, viewer : host_mesh::Viewer, id : String) ->
   match ws { Str(w) => w == viewer.workspace; _ => viewer.home }
 }
 
+// The browser tabs open for chats of the viewer's workspace (sessions of none are the home's).
+fn browsers_in(db : sql_db::Db, viewer : host_mesh::Viewer, connects : Option[host_connects::ConnectsHandle]) -> Int {
+  let tabs = match connects { Some(c) => c.browsers_running(); None => return 0 }
+  let mut n = 0
+  for t in tabs { if in_workspace(db, viewer, t.0) { n += t.1 } }
+  n
+}
+
 fn count_of(db : sql_db::Db, sql : String, args : Array[base_codec::Json]) -> Int {
   match db.first(sql, args) { Ok(Some(r)) => match sql_db::row_val(r, "n") { Num(n, _) => n.to_int(); _ => 0 }; _ => 0 }
 }
@@ -179,6 +189,9 @@ fn bring_on(db : sql_db::Db, refused : String) -> Result[Bool, String] {
   Ok(false)
 }
 
+// Whether `read_indexes` was done in this process.
+let READ_INDEXES_MADE : AtomicInt = AtomicInt::new(0)
+
 // The indexes members' reads go by, as store.ts installs them when the store opens; one installed on a store that had
 // chats before is filled here, a batch at a time (a store Node opened has them whole already).
 pub fn read_indexes(db : sql_db::Db) -> Result[Unit,String] {
@@ -191,6 +204,7 @@ pub fn read_indexes(db : sql_db::Db) -> Result[Unit,String] {
   // (a store whose indexes are made is only read here: another process may hold its write lock, mb-station-e2e)
   if !made(db,"session_list_meta") { while true { match builders_index::session_list_step(db, limit=256) { Ok(true) => break; Ok(false) => (); Err(e) => return Err(step_err(e)) } } }
   if !made(db,"session_binding_meta") { while true { match builders_core::session_bindings_step(db, limit=256) { Ok(true) => break; Ok(false) => (); Err(e) => return Err(step_err(e)) } } }
+  let _ = READ_INDEXES_MADE.fetch_add(1)
   Ok(())
 }
 
