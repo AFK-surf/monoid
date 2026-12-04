@@ -9,7 +9,7 @@ import "views"
 pub fn ClientCore::handle_request(self : ClientCore, req : protocol::CoreRequest) -> Option[protocol::CoreEvent] {
   match req {
     protocol::CoreRequest::Call(id, call_name, params, bytes) => self.handle_call(req, id, call_name, params, bytes)
-    protocol::CoreRequest::Subscribe(id, topic, _keyed, _from, _have) => {
+    protocol::CoreRequest::Subscribe(id, topic, keyed, _from, _have, gen) => {
       // Rule 4: subscribing NEVER starts a network request; only reads local SQLite.
       // If subscribing to a specific chat thread, only raises priority without opening a new fetch.
       self.drop_chat_sub_snapshot(id)
@@ -19,7 +19,13 @@ pub fn ClientCore::handle_request(self : ClientCore, req : protocol::CoreRequest
           _ => ()
         }
       }
-      let ev = self.router.handle(req)
+      // (a `have` or `from` of a value from before what it was asked under is not taken: its value goes whole)
+      let asked = if self.sub_gen_ok(topic, gen) {
+        req
+      } else {
+        protocol::CoreRequest::Subscribe(id, topic, keyed, None, None, gen)
+      }
+      let ev = self.router.handle(asked)
       self.topic_shown(topic)
       ev
     }
@@ -38,6 +44,12 @@ pub fn ClientCore::handle_request(self : ClientCore, req : protocol::CoreRequest
       self.router.handle(req)
     }
   }
+}
+
+/// Whether what a subscription says it was asked under holds now (`store.ts` `subscribe`'s `clientGenOk`): its
+/// `conn` this connection's, its `authGen` and `vaultGen` the topic's own as `AuthGenTracker` says them.
+pub fn ClientCore::sub_gen_ok(self : ClientCore, topic : protocol::Topic, gen : protocol::SubGen) -> Bool {
+  protocol::sub_gen_ok(gen, self.auth.conn_seq(), self.auth.auth_gen_of(topic).to_int64(), self.auth.vault_gen_of(topic).to_int64())
 }
 
 /// Answers a call: local reads first, then operations (cloud, station reads, station writes queued in the

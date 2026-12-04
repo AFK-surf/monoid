@@ -44,7 +44,7 @@ fn sf_call_err_code(core : ClientCore, id : Int64, name : String, params : base_
 }
 
 fn sf_sub_val(core : ClientCore, id : Int64, topic_name : String, params : Array[(String, base_codec::Json)]) -> base_codec::Json {
-  let req = protocol::CoreRequest::Subscribe(id, protocol::Topic::{ name: topic_name, params: params }, true, None, None)
+  let req = protocol::CoreRequest::Subscribe(id, protocol::Topic::{ name: topic_name, params: params }, true, None, None, protocol::SubGen::none())
   match core.handle_request(req) {
     Some(protocol::CoreEvent::Value(_, v, _)) => v
     Some(protocol::CoreEvent::Err(_, e)) => panic("sub " + topic_name + " failed: " + e.code + " " + e.message)
@@ -714,6 +714,7 @@ test "sfreplay_p1: chatRow overlays & menu rules, chat.place DB persistence & re
       true,
       None,
       None,
+      protocol::SubGen::none(),
     )
     match core_restarted.handle_request(req) {
       Some(protocol::CoreEvent::Err(_, e)) => sfreplay_p1_must(e.code == "unsupported", "expected unsupported for chats param #" + ci.to_string())
@@ -746,7 +747,7 @@ test "sfreplay_p1: chatRow overlays & menu rules, chat.place DB persistence & re
   let acct_val = sf_sub_val(core, 431L, "accounts", [])
   let fake_tok = protocol::value_token(acct_val)
   let _ = core.handle_request(protocol::CoreRequest::Unsubscribe(431L, true, false))
-  match core.handle_request(protocol::CoreRequest::Subscribe(432L, protocol::Topic::{ name: "accounts", params: [] }, true, None, Some(fake_tok))) {
+  match core.handle_request(protocol::CoreRequest::Subscribe(432L, protocol::Topic::{ name: "accounts", params: [] }, true, None, Some(fake_tok), protocol::SubGen::none())) {
     Some(protocol::CoreEvent::Value(_, _, _)) => ()
     _ => sfreplay_p1_must(false, "sensitive topic accounts must ignore have token and return full Value")
   }

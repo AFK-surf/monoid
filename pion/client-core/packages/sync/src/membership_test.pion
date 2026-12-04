@@ -64,7 +64,7 @@ fn mt_opt_i64_is(o : Option[Int64], expected : Int64) -> Bool {
 
 fn mt_sub(core : ClientCore, id : Int64, name : String, params : Array[(String, base_codec::Json)]) -> protocol::CoreEvent {
   let topic = protocol::Topic::{ name: name, params: params }
-  match core.handle_request(protocol::CoreRequest::Subscribe(id, topic, true, None, None)) {
+  match core.handle_request(protocol::CoreRequest::Subscribe(id, topic, true, None, None, protocol::SubGen::none())) {
     Some(ev) => ev
     None => panic("expected CoreEvent for subscribe " + name)
   }
