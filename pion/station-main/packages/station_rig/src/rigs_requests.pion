@@ -168,15 +168,6 @@ fn RigRequests::live(self : RigRequests, r : RigRequest) -> Bool {
       true
     }
     RequestStatus::Granted => {
-      if r.delivered {
-        match r.until {
-          Some(u) if u <= now => {
-            self.end_req(r, rig_ended("expired"), false, true, None)
-            return false
-          }
-          _ => ()
-        }
-      }
       match r.signed {
         Some(s) => {
           if s.body.exp <= now {
