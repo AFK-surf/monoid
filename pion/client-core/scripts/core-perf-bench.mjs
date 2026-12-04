@@ -105,8 +105,21 @@ class CoreProc {
     this.state = new Map();
     this.waiters = [];
     this.stderr = "";
+    this.dead = null;
+    this.closing = false;
     let buf = "";
     this.proc.stderr.on("data", (d) => (this.stderr = (this.stderr + d).slice(-4000)));
+    // (a core that dies or cannot start fails every wait on it, now and later, with its exit and what it said)
+    const die = (why) => {
+      if (this.dead || this.closing) return;
+      this.dead = new Error(`${kind} core ${why}${this.stderr ? `: ${this.stderr.trim()}` : ""}`);
+      for (const w of this.waiters.splice(0)) {
+        clearTimeout(w.timer);
+        w.reject(this.dead);
+      }
+    };
+    this.proc.on("error", (e) => die(`failed: ${e.message}`));
+    this.proc.on("exit", (code, signal) => die(`exited (code ${code}, signal ${signal})`));
     this.proc.stdout.on("data", (chunk) => {
       buf += chunk.toString("utf8");
       for (let nl; (nl = buf.indexOf("\n")) >= 0; ) {
@@ -155,18 +168,21 @@ class CoreProc {
 
   /// The first message from now on (or held, with `past`) that `pred` takes; null after `ms`.
   waitFor(pred, ms = 30_000) {
-    return new Promise((resolve) => {
-      const w = { pred, resolve, timer: setTimeout(() => (this.waiters.splice(this.waiters.indexOf(w), 1), resolve(null)), ms) };
+    return new Promise((resolve, reject) => {
+      if (this.dead) return reject(this.dead);
+      const w = { pred, resolve, reject, timer: setTimeout(() => (this.waiters.splice(this.waiters.indexOf(w), 1), resolve(null)), ms) };
       this.waiters.push(w);
     });
   }
 
-  /// Once nothing came for `ms` (at most `most`): when the last message came.
+  /// Once nothing came for `ms` since the later of the last message and this call (at most `most`): when the last
+  /// message came.
   async quiet(ms = 400, most = 30_000) {
     const start = now();
     for (;;) {
       await sleep(Math.min(100, ms / 4));
-      if (now() - this.lastAt >= ms || now() - start > most) return this.lastAt;
+      if (this.dead) throw this.dead;
+      if (now() - Math.max(this.lastAt, start) >= ms || now() - start > most) return this.lastAt;
     }
   }
 
@@ -181,6 +197,7 @@ class CoreProc {
   }
 
   async stop() {
+    this.closing = true;
     this.proc.stdin.end();
     await new Promise((resolve) => {
       if (this.proc.exitCode !== null) return resolve();
@@ -223,8 +240,8 @@ async function startCore(kind, dir, origin, pion, { signIn = false } = {}) {
   return core;
 }
 
-/// What a core's data directory holds once it synced: its database(s), their bytes, rows of what was read.
-function diskOf(dir) {
+/// The core's database in `dir` (the largest `.db` with its WAL), found by its files alone: nothing opened.
+function findDbFile(dir) {
   const dbs = [];
   const walk = (d) => {
     for (const e of fs.readdirSync(d, { withFileTypes: true })) {
@@ -239,6 +256,12 @@ function diskOf(dir) {
     const size = fs.statSync(f).size + (fs.existsSync(`${f}-wal`) ? fs.statSync(`${f}-wal`).size : 0);
     if (!best || size > best.size) best = { file: f, size };
   }
+  return best;
+}
+
+/// What a core's data directory holds once it synced and stopped: its database, its bytes, rows of what was read.
+function diskOf(dir) {
+  const best = findDbFile(dir);
   if (!best) return { dbBytes: 0, tables: {} };
   const db = new DatabaseSync(best.file, { readOnly: true });
   const tables = {};
@@ -257,7 +280,7 @@ function diskOf(dir) {
 async function seed(kind, data, pion, root) {
   const dir = path.join(root, `template-${kind}`);
   fs.mkdirSync(dir, { recursive: true });
-  const lb = await startLoopback(data, { token: TOKEN });
+  const lb = await startLoopback(structuredClone(data), { token: TOKEN });
   const t0 = now();
   const core = await startCore(kind, dir, lb.origin, pion, { signIn: true });
   // the station asked nothing for 3 s and the core said nothing: the history it reads in the background is in
@@ -295,8 +318,9 @@ const stat = (xs) => {
   return { n: v.length, p50: q(0.5), p90: q(0.9), max: v[v.length - 1], failed: xs.length - v.length };
 };
 
-/// One run: a fresh copy of the template, every scenario in turn.
-async function run(kind, data, pion, root, template, r) {
+/// One run: a fresh copy of the template and of the workspace (`say` adds to its threads), every scenario in turn.
+async function run(kind, template_data, pion, root, template, r) {
+  const data = structuredClone(template_data);
   const dir = path.join(root, `run-${kind}-${r}`);
   fs.cpSync(template, dir, { recursive: true });
   for (const f of fs.readdirSync(dir)) if (f === ".core.lock") fs.rmSync(path.join(dir, f), { force: true });
@@ -416,7 +440,7 @@ async function run(kind, data, pion, root, template, r) {
   out.memAfter = core.memory();
 
   // ── storm: an unchanged overview-patch and a host reading, 20 times ──
-  const dbFile = path.join(dir, diskOf(dir).db ?? "none");
+  const dbFile = findDbFile(dir)?.file ?? path.join(dir, "none");
   const walBefore = fs.existsSync(`${dbFile}-wal`) ? fs.statSync(`${dbFile}-wal`).size : 0;
   const stormFrom = core.messages.length;
   const stormAt = now();
@@ -426,7 +450,8 @@ async function run(kind, data, pion, root, template, r) {
     st.event("host", { os: "linux", cpu: 0.21, mem: 0.4, load: [0.1, 0.1, 0.1], at: 1790000000000 });
   }
   const stormQuiet = await core.quiet(500, 15_000);
-  out.stormMs = Math.max(0, stormQuiet - stormAt);
+  // (nothing at all came of the storm: no time to digest it, `—`, not 0 ms)
+  out.stormMs = core.messages.length > stormFrom ? Math.max(0, stormQuiet - stormAt) : NaN;
   out.stormUiMessages = core.messages.slice(stormFrom).filter((x) => typeof x.m.id === "number" && x.m.id > 0).length;
   out.stormWalKb = ((fs.existsSync(`${dbFile}-wal`) ? fs.statSync(`${dbFile}-wal`).size : 0) - walBefore) / 1024;
   out.uiKbTotal = core.bytes / 1024;
@@ -505,7 +530,7 @@ const ROWS = [
 ];
 
 const f1 = (x) => (Number.isFinite(x) ? (Math.abs(x) >= 100 ? x.toFixed(0) : x.toFixed(1)) : "—");
-const cell = (s) => (s.n === 0 ? `— (${s.failed} failed)` : `${f1(s.p50)} / ${f1(s.p90)} / ${f1(s.max)}${s.failed ? ` (${s.failed} failed)` : ""}`);
+const cell = (s, key) => (s.n === 0 ? (key === "stormMs" ? "— (nothing came)" : `— (${s.failed} failed)`) : `${f1(s.p50)} / ${f1(s.p90)} / ${f1(s.max)}${s.failed ? (key === "stormMs" ? ` (${s.failed} with nothing)` : ` (${s.failed} failed)`) : ""}`);
 
 function markdown(report) {
   const lines = [];
@@ -521,8 +546,8 @@ function markdown(report) {
     const p = report.pion?.summary[key];
     if (both) {
       const ratio = t.p50 !== 0 && Number.isFinite(t.p50) && Number.isFinite(p.p50) ? `${(p.p50 / t.p50).toFixed(2)}×` : "—";
-      lines.push(`| ${label} | ${cell(t)} | ${cell(p)} | ${ratio} |`);
-    } else lines.push(`| ${label} | ${cell(t ?? p)} |`);
+      lines.push(`| ${label} | ${cell(t, key)} | ${cell(p, key)} | ${ratio} |`);
+    } else lines.push(`| ${label} | ${cell(t ?? p, key)} |`);
   }
   lines.push("");
   lines.push("Cold sync (once, the template each run starts from):");

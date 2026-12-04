@@ -20,6 +20,7 @@
 
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -44,40 +45,47 @@ function pionc() {
 // ── the gaps known today (each only falls) ──
 
 /// Statements that read a table whole or sort in a temporary B-tree, by `<file>:<the statement's first 72 characters,
-/// spaced>` (`ran:` for one built of parts, seen as the reads below ran it) → what the plan says. Those of the chat
-/// list's tables apart (`KNOWN_CHAT_PLAN_GAPS`): never one reading `chat` whole.
+/// spaced> #<6 hex of its SHA-1>` (`ran:` for one built of parts, seen as the reads below ran it) → what the plan
+/// says. Those of the chat list's tables apart (`KNOWN_CHAT_PLAN_GAPS`): never one reading `chat` whole but those
+/// `KNOWN_CHAT_SCANS` names.
 const KNOWN_PLAN_GAPS = {
-  "cache_usage.pion:SELECT tbl, station, id, bytes FROM log_bytes": "SCAN log_bytes",
-  "cache_usage.pion:SELECT 'entry', station, thread, sum(length(json)) FROM entry GROUP BY s": "SCAN entry",
-  "cache_usage.pion:SELECT 'transcript', station, session, sum(length(json)) FROM transcript": "SCAN transcript",
-  "chat_list.pion:SELECT key, station, json FROM pending ORDER BY station, key": "SCAN pending; USE TEMP B-TREE FOR ORDER BY",
-  "chat_list.pion:DELETE FROM station WHERE substr(address, 1, length(?)) = ? AND kind = ?": "SCAN station",
-  "chat_list.pion:DELETE FROM station WHERE kind = ?": "SCAN station",
-  "history_reads.pion:SELECT key FROM session WHERE station = ? AND listed = 1 ORDER BY COALES": "USE TEMP B-TREE FOR ORDER BY",
-  "jobs_kept.pion:SELECT rowid FROM job NOT INDEXED WHERE open = 0 ORDER BY rowid DESC LIM": "SCAN job",
-  "md.pion:SELECT coalesce(sum(size), 0) FROM md_kept": "SCAN md_kept",
-  "ops.pion:SELECT station, thread, seq, n, at, text FROM said WHERE station = ? AND": "USE TEMP B-TREE FOR ORDER BY",
-  "ops.pion:SELECT station, thread, seq, n, at, text FROM said WHERE instr(lower(tex": "SCAN said; USE TEMP B-TREE FOR ORDER BY",
-  "slack_said.pion:SELECT DISTINCT station, session FROM transcript": "SCAN transcript",
-  "slack_said.pion:SELECT user, who FROM slack_who WHERE station = ? ORDER BY first, user": "USE TEMP B-TREE FOR ORDER BY",
-  "transcript.pion:SELECT t.json FROM json_each(?) AS k CROSS JOIN thread AS t WHERE t.stat": "USE TEMP B-TREE FOR ORDER BY",
-  "transcript_room.pion:WITH RECURSIVE x(station, session) AS ( SELECT station, session FROM (SE": "SCAN transcript; SCAN x; SCAN x; SCAN x; USE TEMP B-TREE FOR ORDER BY",
-  "transcript_room.pion:SELECT kind, station, id FROM log_use WHERE evicted = 1": "SCAN log_use",
+  "cache_usage.pion:SELECT tbl, station, id, bytes FROM log_bytes #d0e53c": "SCAN log_bytes",
+  "cache_usage.pion:SELECT 'entry', station, thread, sum(length(json)) FROM entry GROUP BY s #e50a21": "SCAN entry",
+  "cache_usage.pion:SELECT 'transcript', station, session, sum(length(json)) FROM transcript #a63b4e": "SCAN transcript",
+  "chat_held.pion:SELECT n, json FROM entry INDEXED BY entry_person WHERE station = ?1 AND #fa30e9": "USE TEMP B-TREE FOR ORDER BY",
+  "chat_list.pion:SELECT key, station, json FROM pending ORDER BY station, key #ac1f3a": "SCAN pending; USE TEMP B-TREE FOR ORDER BY",
+  "chat_list.pion:DELETE FROM station WHERE substr(address, 1, length(?)) = ? AND kind = ? #c3f63b": "SCAN station",
+  "chat_list.pion:DELETE FROM station WHERE kind = ? #27b4b1": "SCAN station",
+  "history_reads.pion:SELECT key FROM session WHERE station = ? AND listed = 1 ORDER BY COALES #38e6c5": "USE TEMP B-TREE FOR ORDER BY",
+  "jobs_kept.pion:SELECT rowid FROM job NOT INDEXED WHERE open = 0 ORDER BY rowid DESC LIM #ee2177": "SCAN job",
+  "md.pion:SELECT coalesce(sum(size), 0) FROM md_kept #e1a0e9": "SCAN md_kept",
+  "ops.pion:SELECT station, thread, seq, n, at, text FROM said WHERE station = ? AND #318759": "USE TEMP B-TREE FOR ORDER BY",
+  "ops.pion:SELECT station, thread, seq, n, at, text FROM said WHERE instr(lower(tex #c082b3": "SCAN said; USE TEMP B-TREE FOR ORDER BY",
+  "slack_said.pion:SELECT DISTINCT station, session FROM transcript #d3f073": "SCAN transcript",
+  "slack_said.pion:SELECT user, who FROM slack_who WHERE station = ? ORDER BY first, user #3a2633": "USE TEMP B-TREE FOR ORDER BY",
+  "transcript.pion:SELECT t.json FROM json_each(?) AS k CROSS JOIN thread AS t WHERE t.stat #7c62c1": "USE TEMP B-TREE FOR ORDER BY",
+  "transcript_room.pion:WITH RECURSIVE x(station, session) AS ( SELECT station, session FROM (SE #0eacbe": "SCAN transcript; SCAN x; SCAN x; SCAN x; USE TEMP B-TREE FOR ORDER BY",
+  "transcript_room.pion:SELECT kind, station, id FROM log_use WHERE evicted = 1 #37cccb": "SCAN log_use",
 };
 /// (every one but `chat_tag.pion`'s fill of `chat_agent`, which runs once as the columns come, sorts as the TypeScript
 /// core's own declarations do on this database: `chat-reads.ts`' `window*` the stations' order after the index's,
 /// `groupSummary*` their groups; printed beside with `CORE_PERF_PRINT=1`)
 const KNOWN_CHAT_PLAN_GAPS = {
-  "chat_filter.pion:SELECT c.station, c.archived, c.id, c.pinned_at, c.last_active, c.ord FR": "USE TEMP B-TREE FOR ORDER BY; USE TEMP B-TREE FOR ORDER BY; USE TEMP B-TREE FOR ORDER BY",
-  "chat_list.pion:SELECT c.station, c.archived, c.id, c.pinned_at, c.last_active, c.ord FR": "USE TEMP B-TREE FOR LAST 3 TERMS OF ORDER BY",
-  "chat_list.pion:SELECT station, archived, id, json FROM chat WHERE station = ? AND +arch": "USE TEMP B-TREE FOR ORDER BY",
-  "chat_list.pion:SELECT station, archived, id, json FROM chat WHERE station = ? AND sessi": "USE TEMP B-TREE FOR LAST TERM OF ORDER BY",
-  "chat_list.pion:SELECT station, archived, id, title FROM chat WHERE station = ? AND +arc": "USE TEMP B-TREE FOR ORDER BY",
-  "chat_list.pion:SELECT c.station, c.archived, c.id, c.title, c.mine FROM chat_agent AS a": "USE TEMP B-TREE FOR ORDER BY",
-  "chat_tag.pion:INSERT OR IGNORE INTO chat_agent (station, session, archived, id) SELECT": "SCAN c",
-  "ran:SELECT c.station, c.archived, c.id, c.pinned_at, c.last_active, c.ord FR": "USE TEMP B-TREE FOR LAST 3 TERMS OF ORDER BY",
-  "ran:SELECT t.station, t.archived, t.id, t.pinned_at, t.last_active, t.ord FR": "USE TEMP B-TREE FOR LAST 3 TERMS OF ORDER BY",
-  "ran:SELECT CASE WHEN c.project IS NULL OR c.project = '' THEN 1 ELSE 2 END A": "USE TEMP B-TREE FOR GROUP BY",
+  "chat_filter.pion:SELECT c.station, c.archived, c.id, c.pinned_at, c.last_active, c.ord FR #1ecd33": "USE TEMP B-TREE FOR ORDER BY; USE TEMP B-TREE FOR ORDER BY; USE TEMP B-TREE FOR ORDER BY",
+  "chat_list.pion:SELECT c.station, c.archived, c.id, c.pinned_at, c.last_active, c.ord FR #0efc5c": "USE TEMP B-TREE FOR LAST 3 TERMS OF ORDER BY",
+  "chat_list.pion:SELECT c.station, c.archived, c.id, c.pinned_at, c.last_active, c.ord FR #e70658": "USE TEMP B-TREE FOR LAST 3 TERMS OF ORDER BY",
+  "chat_list.pion:SELECT station, archived, id, json FROM chat WHERE station = ? AND +arch #8d2290": "USE TEMP B-TREE FOR ORDER BY",
+  "chat_list.pion:SELECT station, archived, id, json FROM chat WHERE station = ? AND +arch #28cd61": "USE TEMP B-TREE FOR ORDER BY",
+  "chat_list.pion:SELECT station, archived, id, json FROM chat WHERE station = ? AND sessi #f56966": "USE TEMP B-TREE FOR LAST TERM OF ORDER BY",
+  "chat_list.pion:SELECT station, archived, id, title FROM chat WHERE station = ? AND +arc #c82e3e": "USE TEMP B-TREE FOR ORDER BY",
+  "chat_list.pion:SELECT c.station, c.archived, c.id, c.title, c.mine FROM chat_agent AS a #176637": "USE TEMP B-TREE FOR ORDER BY",
+  "chat_tag.pion:INSERT OR IGNORE INTO chat_agent (station, session, archived, id) SELECT #afeba6": "SCAN c",
+  "ran:SELECT c.station, c.archived, c.id, c.pinned_at, c.last_active, c.ord FR #e2609d": "USE TEMP B-TREE FOR LAST 3 TERMS OF ORDER BY",
+  "ran:SELECT c.station, c.archived, c.id, c.pinned_at, c.last_active, c.ord FR #83788b": "USE TEMP B-TREE FOR LAST 3 TERMS OF ORDER BY",
+  "ran:SELECT c.station, c.archived, c.id, c.pinned_at, c.last_active, c.ord FR #cfbf94": "USE TEMP B-TREE FOR LAST 3 TERMS OF ORDER BY",
+  "ran:SELECT t.station, t.archived, t.id, t.pinned_at, t.last_active, t.ord FR #68b827": "USE TEMP B-TREE FOR LAST 3 TERMS OF ORDER BY",
+  "ran:SELECT t.station, t.archived, t.id, t.pinned_at, t.last_active, t.ord FR #e4d197": "USE TEMP B-TREE FOR LAST 3 TERMS OF ORDER BY",
+  "ran:SELECT CASE WHEN c.project IS NULL OR c.project = '' THEN 1 ELSE 2 END A #6ac7de": "USE TEMP B-TREE FOR GROUP BY",
 };
 /// Statements that do not prepare on the database both cores made.
 const KNOWN_UNPREPARED = {};
@@ -141,7 +149,8 @@ function storeStatements() {
       const at = lits[k].start;
       // (a statement's head kept apart, `let counts_head : String = "SELECT …"` or a `*_head()`, is built of parts)
       const before = src.slice(Math.max(0, at - 160), at);
-      const head = /write_string\(\s*$/.test(before) || /let\s+\w+\s*(:\s*String)?\s*=\s*$/.test(before) || /fn\s+\w*_head\s*\(\)[^{]*\{\s*$/.test(before);
+      // (`let q = "SELECT …"` whole is a statement: only a `*_head` or `*_cols` let is a head)
+      const head = /write_string\(\s*$/.test(before) || /let\s+\w+_(head|cols)\s*(:\s*String)?\s*=\s*$/.test(before) || /fn\s+\w*_head\s*\(\)[^{]*\{\s*$/.test(before);
       for (;;) {
         const next = lits[k + 1];
         const gap = src.slice(lits[k].end, next?.start ?? src.length);
@@ -161,7 +170,9 @@ function storeStatements() {
 }
 
 const spaced = (s) => s.replace(/\s+/g, " ").trim();
-const keyOf = (file, sql) => `${file}:${spaced(sql).slice(0, 72)}`;
+/// `<file>:<the statement's first 72 characters, spaced> #<6 hex of its SHA-1>`: two statements alike in their first
+/// characters are two keys.
+const keyOf = (file, sql) => `${file}:${spaced(sql).slice(0, 72)} #${createHash("sha1").update(spaced(sql)).digest("hex").slice(0, 6)}`;
 
 /// What a plan says it does badly: tables read whole (`SCAN t`, not through an index; a table-valued function's or a
 /// subquery's own rows are not tables) and sorts in a temporary B-tree.
@@ -176,7 +187,27 @@ function badOf(planRows) {
   }
   return bad;
 }
-const readsChat = (bad) => bad.some((d) => /^SCAN chat\b/.test(d)) || false;
+/// The names `chat` goes by in `sql`: itself and each alias it is given (`FROM chat AS c`, `JOIN chat c`; `chat_tag`
+/// and `chat_agent` are other tables).
+function chatNames(sql) {
+  const names = new Set(["chat"]);
+  const keywords = /^(WHERE|ON|USING|JOIN|LEFT|RIGHT|INNER|OUTER|CROSS|NATURAL|GROUP|ORDER|LIMIT|INDEXED|NOT|UNION|EXCEPT|INTERSECT|WINDOW|HAVING|SET|VALUES|RETURNING)$/i;
+  for (const m of sql.matchAll(/\b(?:FROM|JOIN)\s+chat\b(?!_)(?:\s+(?:AS\s+)?(\w+))?/gi)) {
+    if (m[1] && !keywords.test(m[1])) names.add(m[1]);
+  }
+  return names;
+}
+/// Whether the plan reads `chat` whole, by its name or an alias of it in `sql`.
+const readsChat = (sql, bad) => {
+  const names = chatNames(sql);
+  return bad.some((d) => {
+    const m = /^SCAN (\w+)(?: AS (\w+))?$/.exec(d);
+    return !!m && (names.has(m[1]) || (m[2] !== undefined && names.has(m[2])));
+  });
+};
+/// The statements allowed to read `chat` whole: `chat_tag.pion`'s fill of `chat_agent`, which runs once as the
+/// columns come (`ensure_chat_tag`), as the TypeScript core's `ensureChatColumns` does.
+const KNOWN_CHAT_SCANS = ["chat_tag.pion:INSERT OR IGNORE INTO chat_agent (station, session, archived, id) SELECT #afeba6 → SCAN c"];
 /// A statement of the chat list's tables (`chat`, `chat_tag`, `chat_agent`): its gaps are `KNOWN_CHAT_PLAN_GAPS`'.
 const ofChat = (sql) => /\b(FROM|JOIN|INTO|UPDATE)\s+(chat|chat_tag|chat_agent)\b/i.test(sql);
 
@@ -210,13 +241,29 @@ class Pion {
     this.sql = null;
     this.count = null;
     this.seen = new Map();
+    this.stderr = "";
+    this.dead = null;
+    this.closing = false;
+    this.proc.stderr.on("data", (chunk) => {
+      this.stderr = (this.stderr + chunk.toString("utf8")).slice(-4000);
+    });
+    // (a `parity_cli` that dies or cannot start fails every call waiting on it, and every later one, with what it said)
+    const die = (why) => {
+      if (this.dead) return;
+      this.dead = new Error(`parity_cli ${why}${this.stderr ? `: ${this.stderr.trim()}` : ""}`);
+      for (const w of this.waiting.splice(0)) w.reject(this.dead);
+    };
+    this.proc.on("error", (e) => die(`failed: ${e.message}`));
+    this.proc.on("exit", (code, signal) => {
+      if (!this.closing) die(`exited (code ${code}, signal ${signal})`);
+    });
     this.proc.stdout.on("data", (chunk) => {
       this.buf += chunk.toString("utf8");
       for (let nl; (nl = this.buf.indexOf("\n")) >= 0; ) {
         const msg = JSON.parse(this.buf.slice(0, nl));
         this.buf = this.buf.slice(nl + 1);
         if ("sqlReq" in msg) this.#answer(msg.sqlReq);
-        else this.waiting.shift()(msg);
+        else this.waiting.shift()?.resolve(msg);
       }
     });
   }
@@ -257,18 +304,21 @@ class Pion {
   async call(sql, op, args, counted = true) {
     this.sql = sql;
     this.count = counted ? { op, statements: 0, rows: 0, bytes: 0, writes: 0, transactions: 0, by: {} } : null;
-    const resp = await new Promise((resolve) => {
-      this.waiting.push(resolve);
+    const resp = await new Promise((resolve, reject) => {
+      if (this.dead) return reject(this.dead);
+      this.waiting.push({ resolve, reject });
       this.proc.stdin.write(`${JSON.stringify({ op, args })}\n`);
+    }).finally(() => {
+      this.sql = null;
     });
     const count = this.count;
-    this.sql = null;
     this.count = null;
     if ("err" in resp) throw new Error(`${op}: ${resp.err}`);
     return { ok: resp.ok, count };
   }
 
   close() {
+    this.closing = true;
     this.proc.stdin.end();
     this.proc.kill();
   }
@@ -448,8 +498,10 @@ test("no store statement reads chat whole, and the others' gaps are the known on
     }
     const bad = badOf(rows);
     if (bad.length === 0) continue;
-    if (readsChat(bad)) chatScans.push(`${key} → ${bad.join("; ")}`);
-    (ofChat(s.sql) ? chatGaps : gaps)[key] = bad.join("; ");
+    if (readsChat(s.sql, bad)) chatScans.push(`${key} → ${bad.join("; ")}`);
+    const into = ofChat(s.sql) ? chatGaps : gaps;
+    assert.ok(!(key in into), `two statements share the key ${key}`);
+    into[key] = bad.join("; ");
   }
   // The TypeScript core's declared chat reads (`chat-reads.ts`) on the same database, by the same measure: printed
   // beside the Pion core's, not held here (`client/core-ts/test/chat-plans.test.ts` holds them).
@@ -463,7 +515,7 @@ test("no store statement reads chat whole, and the others' gaps are the known on
     }
   }
   if (process.env.CORE_PERF_PRINT) console.log(JSON.stringify({ chatGaps, gaps, unprepared, tsGaps }, null, 1));
-  assert.deepEqual(chatScans, [], "a statement reads chat whole");
+  assert.deepEqual(chatScans, KNOWN_CHAT_SCANS, "a statement reads chat whole (KNOWN_CHAT_SCANS only falls)");
   assert.deepEqual(chatGaps, KNOWN_CHAT_PLAN_GAPS, "chat list plans that sort apart (KNOWN_CHAT_PLAN_GAPS only falls)");
   assert.deepEqual(unprepared, KNOWN_UNPREPARED, "statements that do not prepare (KNOWN_UNPREPARED only falls)");
   assert.deepEqual(gaps, KNOWN_PLAN_GAPS, "plans that read a table whole or sort apart (KNOWN_PLAN_GAPS only falls)");
