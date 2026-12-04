@@ -70,6 +70,19 @@ fn finish_verified_auth_complete_k(
       }
       None => ()
     }
+    // (signed out of while it was staged: made anew before anything is written of the sign-in; nothing written where
+    // that cannot be done)
+    let staged_opt = match staged_opt {
+      Some(st) => match restage_if_stale(sess, st) {
+        Ok(fresh) => Some(fresh)
+        Err(e) => {
+          emit_call_err(id, "sql_error", e)
+          done()
+          return
+        }
+      }
+      None => None
+    }
     // Step 2: Under single-owner `refresh_coord` lock, verify `login_gen` & `db_account_sub` and
     // atomically commit `[new_stored, ...others]` to `<dir>/accounts` (handling `-1` vs `-2` cleanly
     // so memory and visible disk stay 100% consistent!).
@@ -152,13 +165,25 @@ fn finish_verified_auth_complete_k(
             // Step 3: Install staged account DB, resolve account-owned default workspace/station,
             // hydrate membership + pinned lock root + notify, and lift read gate!
             match staged_opt {
-              Some(st) => match install_staged_account_db(sess, st, new_stored.sub) {
-                Err(e) => {
-                  emit_call_err(id, "sql_error", e)
-                  done()
-                  return
+              Some(staged) => {
+                // (signed out of while it was staged: its old database deleted and an empty one staged in its place,
+                // never the old one mounted)
+                let st = match restage_if_stale(sess, staged) {
+                  Ok(s) => s
+                  Err(e) => {
+                    emit_call_err(id, "sql_error", e)
+                    done()
+                    return
+                  }
                 }
-                Ok(_) => ()
+                match install_staged_account_db(sess, st, new_stored.sub) {
+                  Err(e) => {
+                    emit_call_err(id, "sql_error", e)
+                    done()
+                    return
+                  }
+                  Ok(_) => ()
+                }
               }
               None => {
                 sess.core.membership.set_unauthenticated(false)

@@ -530,3 +530,135 @@ test "runtime: 8A R3 a staging of a database deleted since lets go of nothing of
   pool_unstage(sess, "u-b", fresh.gen)
   rap_must(sess.pool.slot("u-b").is_none() && fresh.db.is_closed(), "let go of with its own staging, its account never signed in")
 }
+
+test "runtime: 8A R4 an account signed out while its sign-in again is staged is mounted on an empty database, the old one deleted, the handle mounted the pool's own" {
+  let h = Harness::new()
+  let b_docs = rls_b_docs(h)
+  b_docs.set("login_sessions", "[{\"id\":\"old\"}]")
+  let (sess, _, _) = rgn_session(h)
+  rls_with_b(h, sess)
+  pool_open_signed_in(sess)
+  // u-b signs in again (`auth.complete`): u-a torn down, u-b's database staged, its host reads out
+  ac_complete(h, sess, 31, "st-b", ac_token_b())
+  // the old sign-in of u-b signed out meanwhile
+  send(h, sess, "{\"id\":91,\"call\":\"auth.signOut\",\"params\":{\"account\":\"u-b\"}}")
+  h.reply(so_logout(h), 204, "")
+  rgn_settle(h, sess)
+  rap_must(!h.deleted.contains("account-u-b"), "held by the staging: not deleted yet")
+  reply_storage(h, sync::host_pending_purges_key_for_sub("u-b"), None)
+  reply_storage(h, sync::HOST_PENDING_PURGES_KEY, None)
+  reply_storage(h, sync::person_lock_storage_key("u-b"), None)
+  rgn_settle(h, sess)
+  rap_must(sess.core.db_account_sub == Some("u-b") && emitted("\"id\":31,\"ok\"") == 1, "the new sign-in mounted: " + emitted_text())
+  rap_must(h.deleted.contains("account-u-b") && h.db_log_at("close:account-u-b") < h.db_log_at("delete:account-u-b") && h.opened_count("account-u-b") == 2, "the old one closed, deleted, an empty one opened: " + h.db_log.join(" "))
+  rap_must(b_docs.get("login_sessions").is_none(), "nothing of the old sign-in kept")
+  rap_must(sess.db.id == rap_db_id(sess, "u-b") && sess.core.db.id == sess.db.id && !sess.db.is_closed(), "mounted on the pool's own handle")
+  // its sign-ins read and kept on that handle, which stays open
+  b_docs.set("me", rap_me("u-b"))
+  pion_rt_test_emitted_clear()
+  send(h, sess, "{\"id\":97,\"subscribe\":{\"topic\":\"loginSessions\",\"account\":\"u-b\"}}")
+  rgn_settle(h, sess)
+  rls_answer_as(h, rls_sessions_url(), "acc-b1", 200, "{\"sessions\":[{\"id\":\"new\"}]}")
+  rgn_settle(h, sess)
+  rap_must(b_docs.get("login_sessions") == Some("[{\"id\":\"new\"}]") && !sess.db.is_closed() && h.closed_count("account-u-b") == 1, "kept on the mounted handle: " + h.db_log.join(" "))
+  rap_must(h.dangling == 0 && h.dead_uses == 0, "no handle left to a deleted file")
+}
+
+test "runtime: 8A R4 a database owed a deletion that cannot be deleted is never opened again as it is; opened empty once it is" {
+  let h = Harness::new()
+  let b_docs = rls_b_docs(h)
+  b_docs.set("login_sessions", "[{\"id\":\"old\"}]")
+  let (sess, _, _) = rgn_session(h)
+  rls_with_b(h, sess)
+  let held = match pool_stage(sess, "u-b") {
+    Ok(slot) => slot
+    Err(e) => panic(e)
+  }
+  let sids : Map[String, String] = Map::new()
+  sids.set("u-a", "s-a")
+  sync_mem_accounts_from_list(sess, [so_stored("u-a", "ref-a")], sids)
+  pool_forget_db(sess, "u-b")
+  rap_must(!pool_staged_valid(sess, "u-b", held.gen), "a staging owed a deletion may not be mounted")
+  h.fail_delete.push("account-u-b")
+  rap_must(match sess.pool.open(h.sh, "u-b") { Err(_) => true; Ok(_) => false }, "its deletion refused: not opened")
+  rap_must(h.opened_count("account-u-b") == 1 && held.db.is_closed() && b_docs.get("login_sessions").is_some() && sess.pool.pending_delete.get("u-b").is_some(), "the old one closed, its deletion still owed: " + h.db_log.join(" "))
+  let fresh = match sess.pool.open(h.sh, "u-b") {
+    Ok(slot) => slot
+    Err(e) => panic(e)
+  }
+  rap_must(h.deleted.contains("account-u-b") && h.opened_count("account-u-b") == 2 && b_docs.keys().length() == 0 && sess.pool.pending_delete.get("u-b").is_none(), "deleted, then opened empty: " + h.db_log.join(" "))
+  rap_must(fresh.gen != held.gen && !pool_staged_valid(sess, "u-b", held.gen), "the old staging's opening is no more")
+}
+
+test "runtime: 8A R4 a newer core's database: a message to a chat asked for here and one to a chat of its own are refused, nothing held or written" {
+  let h = Harness::new()
+  let (sess, _, _) = rgn_session(h)
+  // (a chat asked for here, kept before the database was held read-only, and the outbox read back)
+  let made = sess.core.local_outbox.create_pending_chat(sess.core.rt, "new:k1", "t", 1000L, station=Some(IT_WS1 + "/" + IT_ST1))
+  rap_must(match made { sql::SqlResult::Ok(_) => true; _ => false }, "asked for")
+  sess.db.set_read_only(true)
+  h.writes_to.clear()
+  pion_rt_test_emitted_clear()
+  send(h, sess, "{\"id\":71,\"call\":\"chat.send\",\"params\":{\"station\":\"" + IT_WS1 + "/" + IT_ST1 + "\",\"session\":\"new:k1\",\"text\":\"hi\"}}")
+  rgn_settle(h, sess)
+  rap_must(emitted("\"id\":71,\"error\"") == 1 && emitted("read-only") >= 1, "refused as read-only: " + emitted_text())
+  rap_must(match sess.core.local_outbox.pending_of("new:k1") { Some(op) => op.queue.length() == 0; None => false }, "nothing queued to it")
+  let queued = sess.core.local_outbox.pending_queue("new:k1", base_codec::json_obj([("idem", base_codec::json_str("m-1")), ("text", base_codec::json_str("x"))]), 2L)
+  rap_must(match queued { Err(e) => e.message.contains("read-only"); Ok(_) => false }, "refused where it is asked directly")
+  let sent = sess.core.send_message(7, "k-2", "alice", "hello", 1000L)
+  rap_must(match sent { sql::SqlResult::Err(_) => true; _ => false } && sess.core.local_outbox.total_outbox_count() == 0, "a chat's own thread refused too")
+  rap_must(!h.writes_to.contains("account-u-a"), "nothing written: " + h.writes_to.join(" "))
+}
+
+test "runtime: 8A R4 a staging owed a deletion is never mounted, whoever installs it" {
+  let h = Harness::new()
+  let _ = rls_b_docs(h)
+  let (sess, _, _) = rgn_session(h)
+  rls_with_b(h, sess)
+  runtime_switch_to_unauth_memory_db(sess)
+  let slot = match pool_stage(sess, "u-b") {
+    Ok(s) => s
+    Err(e) => panic(e)
+  }
+  let st = StagedAccountDb::{ sub: "u-b", gen: slot.gen, new_db: slot.db, host_purges_read: sync::HostStorageRead::Absent, host_purges_shared: false, person_lock_opt: None }
+  let sids : Map[String, String] = Map::new()
+  sids.set("u-a", "s-a")
+  sync_mem_accounts_from_list(sess, [so_stored("u-a", "ref-a")], sids)
+  pool_forget_db(sess, "u-b")
+  rap_must(match install_staged_account_db(sess, st, "u-b") { Err(e) => e.starts_with("account_db_stale"); Ok(_) => false }, "refused")
+  rap_must(sess.core.db_account_sub.is_none() && sess.db.id != slot.db.id, "nothing mounted")
+  rap_must(h.deleted.contains("account-u-b") && slot.db.is_closed(), "its hold let go: closed, then deleted: " + h.db_log.join(" "))
+}
+
+test "runtime: 8A R4 a sign-in again whose old database cannot be deleted writes nothing of it and mounts nothing" {
+  let h = Harness::new()
+  let b_docs = rls_b_docs(h)
+  b_docs.set("login_sessions", "[{\"id\":\"old\"}]")
+  let (sess, _, _) = rgn_session(h)
+  rls_with_b(h, sess)
+  pool_open_signed_in(sess)
+  ac_complete(h, sess, 31, "st-b", ac_token_b())
+  send(h, sess, "{\"id\":91,\"call\":\"auth.signOut\",\"params\":{\"account\":\"u-b\"}}")
+  h.reply(so_logout(h), 204, "")
+  rgn_settle(h, sess)
+  // (refused as the staging lets go and again as it is opened anew)
+  h.fail_delete.push("account-u-b")
+  h.fail_delete.push("account-u-b")
+  reply_storage(h, sync::host_pending_purges_key_for_sub("u-b"), None)
+  reply_storage(h, sync::HOST_PENDING_PURGES_KEY, None)
+  reply_storage(h, sync::person_lock_storage_key("u-b"), None)
+  rgn_settle(h, sess)
+  rap_must(emitted("\"id\":31,\"error\"") == 1 && sess.core.db_account_sub != Some("u-b"), "refused, nothing mounted: " + emitted_text())
+  rap_must(!ac_disk().contains("u-b"), "nothing of it written: " + ac_disk())
+  rap_must(h.opened_count("account-u-b") == 1, "the old one never opened again: " + h.db_log.join(" "))
+}
+
+test "runtime: 8A R4 a message to a chat asked for here that cannot be written is refused as such, never said no chat" {
+  let h = Harness::new()
+  let (sess, _, _) = rgn_session(h)
+  let _ = sess.core.local_outbox.create_pending_chat(sess.core.rt, "new:k1", "t", 1000L, station=Some(IT_WS1 + "/" + IT_ST1))
+  h.fail_sql.push("INSERT OR REPLACE INTO pending")
+  let queued = sess.core.local_outbox.pending_queue("new:k1", base_codec::json_obj([("idem", base_codec::json_str("m-1")), ("text", base_codec::json_str("x"))]), 2L)
+  rap_must(match queued { Err(e) => e.message.contains("disk full"); Ok(_) => false }, "its write's failure said")
+  rap_must(match sess.core.local_outbox.pending_of("new:k1") { Some(op) => op.queue.length() == 0; None => false }, "nothing held")
+}

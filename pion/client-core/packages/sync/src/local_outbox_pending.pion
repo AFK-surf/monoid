@@ -4,6 +4,7 @@
 
 import "base_codec"
 import "effect"
+import "shell"
 import "sql"
 
 /// The prefix of a chat asked for here (`views/local.ts` `PENDING_PREFIX`).
@@ -87,6 +88,10 @@ fn pending_row_json(op : PendingChatOp) -> String {
 }
 
 fn LocalOutbox::keep_pending(self : LocalOutbox, op : PendingChatOp) -> sql::SqlResult[Unit] {
+  match self.keep_refused() {
+    Some(e) => return sql::SqlResult::Err(e)
+    None => ()
+  }
   let burst = sql::Burst::new(self.db)
   burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
     match b.run(sql_pending_put(), params=[base_codec::json_str(op.client_key), base_codec::json_str(op.station), base_codec::json_str(pending_row_json(op))]) {
@@ -132,8 +137,9 @@ pub fn LocalOutbox::ask_new_chat(
 }
 
 fn LocalOutbox::add_pending(self : LocalOutbox, rt : effect::Runtime, op : PendingChatOp) -> sql::SqlResult[Unit] {
-  if self.db.is_read_only() {
-    return sql::SqlResult::Err(outbox_read_only_refusal())
+  match self.keep_refused() {
+    Some(e) => return sql::SqlResult::Err(e)
+    None => ()
   }
   self.queued_pending.push(op)
   match self.keep_pending(op) {
@@ -380,18 +386,23 @@ fn queue_marked(entries : Array[base_codec::Json], state : String, error : Optio
 }
 
 /// A message sent to a chat asked for here and not made yet (`views/local.ts` `pendingQueue`): kept with it, oldest
-/// first, failed at once where the chat's asking failed; its id, or None where there is no such chat or it is made.
-pub fn LocalOutbox::pending_queue(self : LocalOutbox, key : String, message : base_codec::Json, now : Int64) -> Option[String] {
+/// first, failed at once where the chat's asking failed; its id, or None where there is no such chat or it is made;
+/// refused, nothing held, where it cannot be kept (`keep_refused`, a write that fails).
+pub fn LocalOutbox::pending_queue(self : LocalOutbox, key : String, message : base_codec::Json, now : Int64) -> Result[Option[String], shell::ShellError] {
   let op = match self.pending_of(key) {
     Some(o) => o
-    None => return None
+    None => return Ok(None)
   }
   if op.made.is_some() {
-    return None
+    return Ok(None)
   }
   let id = j_str(message, "idem")
   if id.length() == 0 {
-    return None
+    return Ok(None)
+  }
+  match self.keep_refused() {
+    Some(e) => return Err(e)
+    None => ()
   }
   let fields : Array[(String, base_codec::Json)] = []
   match message {
@@ -415,14 +426,14 @@ pub fn LocalOutbox::pending_queue(self : LocalOutbox, key : String, message : ba
   }
   op.queue.push(marked[0])
   match self.keep_pending(op) {
-    sql::SqlResult::Err(_) => {
+    sql::SqlResult::Err(e) => {
       let _ = op.queue.pop()
-      return None
+      return Err(e)
     }
     sql::SqlResult::Ok(_) => ()
   }
   self.outbox.tell(CoreEvent::OverlayApplied(op.station, op.client_key, "pending_queue"))
-  Some(id)
+  Ok(Some(id))
 }
 
 /// Whether `key` is the key of a message queued here, in a chat's outbox or waiting for its chat to be made.

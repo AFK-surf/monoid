@@ -433,6 +433,28 @@ fn runtime_stage_account_db_k(
   })
 }
 
+/// A staging whose handle may no longer be mounted (`pool_staged_valid`: a sign-out came while it was staged) made
+/// anew for a sign-in that goes on: its hold let go, the database deleted as owed and opened empty
+/// (`AccountDbPool::open`), what was read of the host beside it kept; `Err` where that cannot be done, nothing mounted.
+fn restage_if_stale(sess : RuntimeSession, st : StagedAccountDb) -> Result[StagedAccountDb, String] {
+  if pool_staged_valid(sess, st.sub, st.gen) {
+    return Ok(st)
+  }
+  pool_unstage(sess, st.sub, st.gen)
+  match pool_stage(sess, st.sub) {
+    Err(e) => Err(e)
+    Ok(slot) =>
+    Ok(StagedAccountDb::{
+      sub: st.sub,
+      gen: slot.gen,
+      new_db: slot.db,
+      host_purges_read: st.host_purges_read,
+      host_purges_shared: st.host_purges_shared,
+      person_lock_opt: st.person_lock_opt,
+    })
+  }
+}
+
 /// Immediately tear down the signed-in account context and switch ALL runtime + core DB holders
 /// back to a fresh unauthenticated `:memory:` DB (0 cached data or outbound frame leakage).
 fn runtime_switch_to_unauth_memory_db(
@@ -492,8 +514,14 @@ fn to_host_storage_read(sr : StorageRead) -> sync::HostStorageRead {
 /// Install a staged account DB as the session's live DB: seed its empty `prefs` from device prefs
 /// (Codex P2-1, skipping `"workspace"`), take its language, switch every DB holder to it, hydrate the
 /// account's pinned lock root, and resolve the default workspace/station strictly from the new DB
-/// (P1-1 + P1-5). `Err` with the staged DB closed when `switch_account_db` refuses it.
+/// (P1-1 + P1-5). `Err` with the staged DB closed when `switch_account_db` refuses it, and nothing mounted where the
+/// staging no longer holds a handle that may be (`pool_staged_valid`: deleted or owed a deletion since, a sign-out
+/// having come while it was staged).
 fn install_staged_account_db(sess : RuntimeSession, st : StagedAccountDb, sub : String) -> Result[Unit, String] {
+  if st.sub != sub || !pool_staged_valid(sess, sub, st.gen) {
+    pool_unstage(sess, st.sub, st.gen)
+    return Err("account_db_stale: " + sub + "'s database was signed out while it was staged")
+  }
   let new_db = st.new_db
   let _ = store::put_account_doc(new_db, "conn_seq", sess.device_conn_seq.to_string())
   match store::get_device_prefs(new_db) {

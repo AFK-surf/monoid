@@ -182,13 +182,14 @@ fn ClientCore::call_chat_send_to(self : ClientCore, id : Int64, params : base_co
         None => false
       }
       match self.local_outbox.pending_queue(session, base_codec::json_obj(fields), self.rt.now()) {
-        Some(qid) => {
+        Ok(Some(qid)) => {
           if failed {
             let _ = self.local_outbox.make_pending_again(self.rt, session)
           }
           return Some(protocol::CoreEvent::Ok(id, base_codec::json_obj([("id", base_codec::json_str(qid))]), None))
         }
-        None => return no_chat
+        Ok(None) => return no_chat
+        Err(e) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
       }
     }
     None => {

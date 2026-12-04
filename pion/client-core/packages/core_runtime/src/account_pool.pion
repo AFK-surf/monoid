@@ -93,7 +93,11 @@ fn AccountDbPool::open(self : AccountDbPool, sh : shell::Shell, sub : String) ->
     return Err("account_sub_mismatch: empty subject")
   }
   if self.pending_delete.get(sub).is_some() {
-    self.purge(sh, sub)
+    match self.purge(sh, sub) {
+      Ok(_) => ()
+      // (the old file could not be deleted: never opened again as it is, the deletion still owed)
+      Err(e) => return Err("account database of a sign-out not deleted: " + e)
+    }
   }
   match self.slots.get(sub) {
     Some(slot) => return Ok(slot)
@@ -123,13 +127,18 @@ fn AccountDbPool::close(self : AccountDbPool, sub : String) -> Unit {
 }
 
 /// `sub`'s database closed (whoever still holds it as staged: their staging goes nowhere, `pool_unstage` by its
-/// `gen`) and its file deleted, no longer waiting.
-fn AccountDbPool::purge(self : AccountDbPool, sh : shell::Shell, sub : String) -> Unit {
+/// `gen`) and its file deleted, no longer waiting; a deletion refused stays owed (`pending_delete`).
+fn AccountDbPool::purge(self : AccountDbPool, sh : shell::Shell, sub : String) -> Result[Unit, String] {
   self.close(sub)
-  self.pending_delete.remove(sub)
   match sql::delete_db(sh, encode_account_db_name(sub)) {
-    sql::SqlResult::Err(e) => log_runtime_warn("account database not deleted (" + sub + "): " + e.to_string())
-    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => {
+      log_runtime_warn("account database not deleted (" + sub + "): " + e.to_string())
+      Err(e.to_string())
+    }
+    sql::SqlResult::Ok(_) => {
+      self.pending_delete.remove(sub)
+      Ok(())
+    }
   }
 }
 
@@ -163,7 +172,7 @@ fn AccountDbPool::close_all(self : AccountDbPool, sh : shell::Shell) -> Unit {
   self.drop_mem()
   let ds = self.pending_delete.keys()
   for i in 0..<ds.length() {
-    self.purge(sh, ds[i])
+    let _ = self.purge(sh, ds[i])
   }
 }
 
@@ -213,7 +222,7 @@ fn pool_reconcile(sess : RuntimeSession) -> Unit {
       }
       None => ()
     }
-    sess.pool.purge(sess.sh, sub)
+    let _ = sess.pool.purge(sess.sh, sub)
     login_sessions_forget(sess, sub)
   }
 }
@@ -227,6 +236,19 @@ fn pool_forget_db(sess : RuntimeSession, sub : String) -> Unit {
   }
   sess.pool.pending_delete.set(sub, true)
   pool_reconcile(sess)
+}
+
+/// Whether a staging of `sub`'s database (its opening `gen`) may still be mounted: that very handle held and open, and
+/// no deletion of `sub`'s database owed (a sign-out came while it was staged). The one check before a database is
+/// mounted (`install_staged_account_db`).
+fn pool_staged_valid(sess : RuntimeSession, sub : String, gen : Int) -> Bool {
+  if sess.pool.pending_delete.get(sub).is_some() {
+    return false
+  }
+  match sess.pool.slot(sub) {
+    Some(slot) => slot.gen == gen && !slot.db.is_closed()
+    None => false
+  }
 }
 
 /// `sub`'s database for a staging (a sign-in or a switch about to mount it): the one held, else opened, held open

@@ -108,6 +108,8 @@ struct Harness {
   // (what each `account_doc` was last written as confirmed at, by its name: its third parameter)
   confirmed : Map[String, String]
   versions : Map[String, Int]
+  // (databases whose next `sql.delete` fails, once each)
+  fail_delete : Array[String]
 }
 
 /// The `account_doc` rows of the database a statement goes to.
@@ -206,6 +208,20 @@ fn Harness::sql(self : Harness, op : String, args : base_codec::Json) -> shell::
     return shell::AskResult::Ok(base_codec::json_null())
   }
   if op == "sql.delete" {
+    let dn = match base_codec::json_get(args, "name") {
+      Some(base_codec::Json::Str(n)) => n
+      _ => ""
+    }
+    let mut at = -1
+    for k in 0..<self.fail_delete.length() {
+      if at < 0 && self.fail_delete[k] == dn {
+        at = k
+      }
+    }
+    if at >= 0 {
+      self.fail_delete[at] = ""
+      return shell::AskResult::Err(shell::ShellError::{ message: "cannot delete " + dn })
+    }
     match base_codec::json_get(args, "name") {
       Some(base_codec::Json::Str(n)) => {
         self.deleted.push(n)
@@ -373,7 +389,7 @@ fn Harness::new() -> Harness {
     fn(op : String, args : base_codec::Json) -> shell::AskResult { holder[0].sql(op, args) },
     fn(n : Int) -> Bytes { Bytes::new(n) },
   )
-  let h = Harness::{ rt: rt, sh: sh, docs: Map::new(), workspaces: Map::new(), held: held, ran: [], fail_open: [], endpoints: Map::new(), prefs: Map::new(), overviews: Map::new(), station_docs: Map::new(), canned: Map::new(), extra_sql: [], fail_sql: [], db_names: Map::new(), next_db: 1, opens: [], closes: [], deleted: [], db_log: [], closed_ids: Map::new(), dead_ids: Map::new(), writes_to: [], dangling: 0, dead_uses: 0, own_docs: Map::new(), confirmed: Map::new(), versions: Map::new() }
+  let h = Harness::{ rt: rt, sh: sh, docs: Map::new(), workspaces: Map::new(), held: held, ran: [], fail_open: [], endpoints: Map::new(), prefs: Map::new(), overviews: Map::new(), station_docs: Map::new(), canned: Map::new(), extra_sql: [], fail_sql: [], db_names: Map::new(), next_db: 1, opens: [], closes: [], deleted: [], db_log: [], closed_ids: Map::new(), dead_ids: Map::new(), writes_to: [], dangling: 0, dead_uses: 0, own_docs: Map::new(), confirmed: Map::new(), versions: Map::new(), fail_delete: [] }
   holder.push(h)
   h
 }

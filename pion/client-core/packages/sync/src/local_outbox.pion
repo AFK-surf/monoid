@@ -754,6 +754,14 @@ pub fn outbox_read_only_refusal() -> shell::ShellError {
   shell::ShellError::{ message: "database is read-only (written by a newer version)" }
 }
 
+/// The one gate of what the outbox keeps for the person (a message, a chat asked for, a message to it, a change of a
+/// chat): refused before anything of it is held in memory where its database is held read-only, so the person is
+/// told so and nothing is said queued that a restart would lose. Every entry that answers the person with something
+/// kept looks here first (`send_message`, `add_pending`, `pending_queue`, `apply_op`), as does `keep_pending`.
+pub fn LocalOutbox::keep_refused(self : LocalOutbox) -> Option[shell::ShellError] {
+  if self.db.is_read_only() { Some(outbox_read_only_refusal()) } else { None }
+}
+
 /// Optimistically queue a message in local SQLite `outbox` and push to `FrameOutbox` immediately.
 /// Dispatches strictly FIFO single-flight per `(station, thread)` when online, or waits for `flush_offline` on reconnect.
 pub fn LocalOutbox::send_message(
@@ -771,8 +779,9 @@ pub fn LocalOutbox::send_message(
   cc : Option[base_codec::Json] = None,
   extra : Array[(String, base_codec::Json)] = [],
 ) -> sql::SqlResult[Unit] {
-  if self.db.is_read_only() {
-    return sql::SqlResult::Err(outbox_read_only_refusal())
+  match self.keep_refused() {
+    Some(e) => return sql::SqlResult::Err(e)
+    None => ()
   }
   let st = resolve_station(self.station, station)
   let msg_id = if client_key.length() > 0 {
@@ -1057,8 +1066,9 @@ pub fn LocalOutbox::apply_op(
   op_kind : String,
   station : Option[String] = None,
 ) -> sql::SqlResult[Int] {
-  if self.db.is_read_only() {
-    return sql::SqlResult::Err(outbox_read_only_refusal())
+  match self.keep_refused() {
+    Some(e) => return sql::SqlResult::Err(e)
+    None => ()
   }
   let req_st = match req.target {
     OpTarget::Station(s) => if s.length() > 0 { Some(s) } else { None }
