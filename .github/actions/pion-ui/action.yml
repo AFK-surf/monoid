@@ -189,7 +189,7 @@ runs:
             done
             TOOLCHAIN_CC=gcc
           fi
-          CC="$TOOLCHAIN_CC" sh pion/tools/mbt2pion-monoid/ci_build_pion_toolchain.sh "$PION_SRC" "$PREFIX" $SEED_FLAG
+          CC="$TOOLCHAIN_CC" sh pion/app/scripts/ci_build_pion_toolchain.sh "$PION_SRC" "$PREFIX" $SEED_FLAG
           rm -rf "$PION_SRC"
           built=true
         fi

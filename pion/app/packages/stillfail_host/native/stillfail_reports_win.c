@@ -1,8 +1,7 @@
 // Windows crash, hang and handled-error reporting for pure-Pion `stillfail_host` (`packages/stillfail`'s `host_tell`,
 // set by `pion_stillfail_set_tell_fn`). A 1:1 port of `apps/mbui/src/host/win_reports.c` (same reports, `reports.json`,
 // crash files, watchdog and PostHog batches) whose entry, `pion_sf_win_tell`, takes the Pion strings as borrowed UTF-8
-// `(ptr, len)` (not NUL-terminated) instead of round-tripping them through UTF-16. Change both together until
-// `apps/mbui` is deleted.
+// `(ptr, len)` (not NUL-terminated) instead of round-tripping them through UTF-16.
 //
 // A build without PostHog's key (RCDATA "MBUI_ENV" `STILLFAIL_POSTHOG_KEY`, read through `invar/packages/host`'s
 // `mb_win_env`) sends nothing and answers `hello` 0 and `reporting` -1. When the person turns 「发送使用统计和错误报告」

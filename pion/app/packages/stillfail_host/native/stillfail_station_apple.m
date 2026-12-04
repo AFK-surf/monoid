@@ -1,7 +1,7 @@
 // This machine's station on macOS for pure-Pion `stillfail_host`: the app's own native call (`local_station`,
 // `local_station_act`), handed to `invar/packages/host` as pure UTF-8 (`station_calls_utf8.h`). A 1:1 port of
 // `apps/mbui/src/host/mac_station.m` (same states, files, launchctl acts and installer), answering through the
-// UTF-8 reply sink instead of MoonBit's UTF-16 strings. Change both together until `apps/mbui` is deleted.
+// UTF-8 reply sink instead of MoonBit's UTF-16 strings.
 #include <TargetConditionals.h>
 #if !TARGET_OS_IPHONE
 #import <Cocoa/Cocoa.h>

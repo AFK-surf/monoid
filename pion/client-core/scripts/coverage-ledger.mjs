@@ -2,7 +2,7 @@
 // Real quantitative coverage ledger for `pion/client-core` against the true denominators:
 //   - All Topics declared in `client/core-ts/src/protocol.ts` (`TOPICS`)
 //   - All Ops declared in `client/core-ts/src/ops.ts` (`PARAMS`)
-//   - All real `apps/mbui` `sfreplay` recordings (`e2e/traces/*.trace` + `e2e/tapes/*.trace`)
+//   - All real `sfreplay` recordings (`e2e/traces/*.trace` + `e2e/tapes/*.trace`)
 //
 // Zero hardcoded counts: every number is parsed directly from live source files and recordings,
 // strictly separating `real` (SQLite/views/state-machine backed), `static-stub` / `stub`
@@ -361,14 +361,14 @@ function exemptOf(kind, name, uiTopics, replayCount) {
 }
 
 /**
- * Scan all real `sfreplay` recordings in `apps/mbui/e2e/traces/*.trace` and `apps/mbui/e2e/tapes/*.trace`,
- * plus flow test files in `apps/mbui/src/sfreplay/flows/` and kept fixtures in `apps/mbui/src/sfkept/`.
+ * Scan all real `sfreplay` recordings in `pion/app/e2e/traces/*.trace` and `pion/app/e2e/tapes/*.trace`,
+ * plus flow test files in `pion/app/packages/sfreplay_flows/src/` and kept fixtures in `pion/app/packages/sfkept/src/`.
  */
 function scanSfreplayRecordings(repoRoot) {
-  const tracesDir = path.join(repoRoot, "apps/mbui/e2e/traces");
-  const tapesDir = path.join(repoRoot, "apps/mbui/e2e/tapes");
-  const flowsDir = path.join(repoRoot, "apps/mbui/src/sfreplay/flows");
-  const sfkeptDir = path.join(repoRoot, "apps/mbui/src/sfkept");
+  const tracesDir = path.join(repoRoot, "pion/app/e2e/traces");
+  const tapesDir = path.join(repoRoot, "pion/app/e2e/tapes");
+  const flowsDir = path.join(repoRoot, "pion/app/packages/sfreplay_flows/src");
+  const sfkeptDir = path.join(repoRoot, "pion/app/packages/sfkept/src");
 
   const traceFiles = fs.existsSync(tracesDir)
     ? fs.readdirSync(tracesDir).filter((f) => f.endsWith(".trace")).sort()
@@ -377,10 +377,10 @@ function scanSfreplayRecordings(repoRoot) {
     ? fs.readdirSync(tapesDir).filter((f) => f.endsWith(".trace")).sort()
     : [];
   const flowFiles = fs.existsSync(flowsDir)
-    ? fs.readdirSync(flowsDir).filter((f) => f.endsWith(".mbt")).sort()
+    ? fs.readdirSync(flowsDir).filter((f) => f.endsWith(".pion")).sort()
     : [];
   const sfkeptFiles = fs.existsSync(sfkeptDir)
-    ? fs.readdirSync(sfkeptDir).filter((f) => f.endsWith(".json") || f.endsWith(".mbt")).sort()
+    ? fs.readdirSync(sfkeptDir).filter((f) => f.endsWith(".json") || f.endsWith(".pion")).sort()
     : [];
 
   const replays = []; // { id, kind, topics: Set<string>, calls: Set<string>, clientMessages: number }
@@ -390,7 +390,7 @@ function scanSfreplayRecordings(repoRoot) {
   const callMsgCount = new Map();
   let replayClientMessagesChecked = 0;
 
-  // 1. JSONL full core traces (`apps/mbui/e2e/traces/*.trace`)
+  // 1. JSONL full core traces (`pion/app/e2e/traces/*.trace`)
   for (const f of traceFiles) {
     const full = path.join(tracesDir, f);
     const lines = fs.readFileSync(full, "utf8").split("\n");
@@ -427,7 +427,7 @@ function scanSfreplayRecordings(repoRoot) {
     replays.push({ id: `traces/${f}`, kind: "trace", topics: tSet, calls: cSet, clientMessages: msgCount });
   }
 
-  // 2. JSON motion tapes (`apps/mbui/e2e/tapes/*.trace`)
+  // 2. JSON motion tapes (`pion/app/e2e/tapes/*.trace`)
   for (const f of tapeFiles) {
     const full = path.join(tapesDir, f);
     let obj;
@@ -915,7 +915,7 @@ function formatTextReport(ledger) {
   }
   lines.push("");
 
-  lines.push("3. Real `apps/mbui` `sfreplay` Recordings:");
+  lines.push("3. Real `sfreplay` Recordings:");
   lines.push(
     `   Recordings: ${ledger.replaysTotal} total (${ledger.replayTracesCount} e2e/traces/*.trace + ${ledger.replayTapesCount} e2e/tapes/*.trace) | flow tests: ${ledger.replayFlowsCount} | sfkept files: ${ledger.sfkeptFilesCount} | ClientMessages: ${ledger.replayClientMessagesChecked}`,
   );

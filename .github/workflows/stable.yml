@@ -21,12 +21,13 @@ env:
   # private repository, read by its deploy key). Stable runs this file from main against an older release's checkout;
   # remove once no release before #8534 is published.
   FARVIEW_DEPLOY_KEY: ${{ secrets.FARVIEW_DEPLOY_KEY }}
-  # The UI of stable's apps and web: pion, the pure-Pion one every beta ships (pion/app: pipeline.yml's WEB_UI,
-  # DESKTOP_UI, WIN_UI, android; mbui-testflight.yml's ui; preview.yml's LINUX_UI, IOS_UI), or mbui to go back to
-  # apps/mbui's, this line alone. Each app is built here from the release's checkout, never taken from a beta; the web is
-  # the beta's own of that UI (cloud-web-pion-<sha>) where main kept it. plan's ui says what the release builds: this,
-  # where its checkout builds the pure-Pion UI with no MoonBit (.github/actions/pion-ui and #10130's Node fallbacks),
-  # else mbui's (a release branch picked onto an older base), and each job takes that (env STILLFAIL_UI), not this line.
+  # The UI of stable's apps and web: pion, the pure-Pion one every beta ships (pion/app). Each app is built here from the
+  # release's checkout, never taken from a beta; the web is the beta's own of that UI (cloud-web-pion-<sha>) where main
+  # kept it. plan's ui says what the release builds: this, where its checkout builds the pure-Pion UI with no MoonBit
+  # (.github/actions/pion-ui and #10130's Node fallbacks), else mbui's (apps/mbui and libs/ui, a release picked onto a
+  # base from before them, built by its own checkout's scripts and ./.github/actions/mbui-moonbit), and each job takes
+  # that (env STILLFAIL_UI), not this line. A step that runs the release's app scripts takes pion/app/scripts' where the
+  # checkout has them (since apps/mbui went), else apps/mbui/scripts'.
   STILLFAIL_UI: pion
 jobs:
   plan:
@@ -50,9 +51,9 @@ jobs:
           RELEASE_REVISION: ${{ inputs.revision }}
         run: python3 .github/stable-plan.py
 
-  # The Android app (apps/mbui/android/apk.json's `stable` variant: fail.still.android, signed as the Kotlin app was, so
+  # The Android app (pion/app/android/apk.json's `stable` variant: fail.still.android, signed as the Kotlin app was, so
   # an installed one updates in place) since 2026-10-24, as asked; the Kotlin app stopped at 0.1.4520. Its UI is plan's
-  # ui: the pure-Pion one (STILLFAIL_UI=pion: apps/mbui/scripts/android-pion.sh, on the same core, identity and key,
+  # ui: the pure-Pion one (STILLFAIL_UI=pion: pion/app/scripts/android-pion.sh, on the same core, identity and key,
   # updating an installed mbui APK in place, as the beta's since #9837), monoid's with it. 10 minutes (it runs by hand):
   # on 2026-11-11 still.fail's took 2m09s and monoid's was cut at the job's 5, which skipped the release after.
   android:
@@ -80,13 +81,25 @@ jobs:
         env:
           PION_TOKEN: ${{ secrets.PION_TOKEN }}
         run: |
+          # (each pin held to one 40-hex lowercase commit, as pion/app/scripts/check-toolchain.sh --read holds it, which an
+          # older release has not: exactly 40 bytes, or 41 ending in a single LF, bytewise (LC_ALL=C); no blank line, NUL
+          # or CR reaches the file ensure-pionc.sh reads, the outputs or the steps' shell lines)
+          export LC_ALL=C
+          pin() {
+            [ -f "$1" ] || return 1
+            case "$(wc -c < "$1" | tr -d ' ')" in
+              40) ;;
+              41) [ "$(tail -c 1 "$1" | od -An -tx1 | tr -d ' \n')" = 0a ] || return 1 ;;
+              *) return 1 ;;
+            esac
+            [ "$(head -c 40 "$1" | tr -d '0-9a-f' | wc -c | tr -d ' ')" = 0 ] || return 1
+            head -c 40 "$1"
+          }
+          hex40() { case "$1" in *[!0-9a-f]* | '') return 1 ;; esac; [ "${#1}" -eq 40 ]; }
           # (a release before pion/app/TOOLCHAIN: its pin in pion/tools/mbt2pion-monoid/manifest.toml)
-          # (each read held to one 40-hex lowercase commit, as pion/app/scripts/check-toolchain.sh --read holds it, which
-          # such a release has not: nothing else reaches the file ensure-pionc.sh reads)
-          if [ -f pion/app/TOOLCHAIN ]; then sha=$(cat pion/app/TOOLCHAIN)
+          if [ -e pion/app/TOOLCHAIN ]; then sha=$(pin pion/app/TOOLCHAIN) || { echo "::error::pion/app/TOOLCHAIN is not one line of a 40-hex lowercase commit"; exit 1; }
           else sha=$(sed -n 's/^mbt2pion_commit *= *"\([0-9a-f]\{40\}\)".*/\1/p' pion/tools/mbt2pion-monoid/manifest.toml | head -n 1); fi
-          case "$sha" in *[!0-9a-f]* | '') echo "::error::the pure-Pion UI's pin is not one 40-hex commit"; exit 1 ;; esac
-          [ "${#sha}" -eq 40 ] || { echo "::error::the pure-Pion UI's pin is not one 40-hex commit"; exit 1; }
+          hex40 "$sha" || { echo "::error::the pure-Pion UI's pin is not one 40-hex commit"; exit 1; }
           printf '%s\n' "$sha" > "$RUNNER_TEMP/pion-ui-toolchain"
           pionc=$(PION_TOOLCHAIN_FILE="$RUNNER_TEMP/pion-ui-toolchain" sh pion/station/scripts/ensure-pionc.sh --print-path)
           "$pionc" --version
@@ -167,8 +180,8 @@ jobs:
             /shared/delta.ts
             /.node-version
             /.github/actions/node/
-            /libs/ui/android/app/src/main/java/dev/mbui/Delta.java
-            /libs/ui/android/jzlib/
+            /pion/app/android/delta/
+            /pion/app/android/jzlib/
           sparse-checkout-cone-mode: false
       - uses: ./.github/actions/node
       - name: Its deltas, then its APK and feed
@@ -184,7 +197,7 @@ jobs:
           # shellcheck disable=SC2086 # names, one word each
           sh scripts/release-put.sh --drop $HANDED
 
-  # The Mac app (apps/mbui/scripts/mac-app.sh's `stable` variant: fail.still.desktop, signed by the same team, so an
+  # The Mac app (pion/app/scripts/mac-app.sh's `stable` variant: fail.still.desktop, signed by the same team, so an
   # installed Electron app's updater moves it over, its data and sign-in kept), as the beta's became on 2026-10-26. Its
   # UI is plan's ui: the pure-Pion one (STILLFAIL_UI=pion: mac-app.sh links pion/app's over the same core's parts,
   # Hermes and bytecode, as pipeline.yml's desktop-build does the beta's). Built warm on Mini1 and handed to macos-26
@@ -211,13 +224,25 @@ jobs:
         env:
           PION_TOKEN: ${{ secrets.PION_TOKEN }}
         run: |
+          # (each pin held to one 40-hex lowercase commit, as pion/app/scripts/check-toolchain.sh --read holds it, which an
+          # older release has not: exactly 40 bytes, or 41 ending in a single LF, bytewise (LC_ALL=C); no blank line, NUL
+          # or CR reaches the file ensure-pionc.sh reads, the outputs or the steps' shell lines)
+          export LC_ALL=C
+          pin() {
+            [ -f "$1" ] || return 1
+            case "$(wc -c < "$1" | tr -d ' ')" in
+              40) ;;
+              41) [ "$(tail -c 1 "$1" | od -An -tx1 | tr -d ' \n')" = 0a ] || return 1 ;;
+              *) return 1 ;;
+            esac
+            [ "$(head -c 40 "$1" | tr -d '0-9a-f' | wc -c | tr -d ' ')" = 0 ] || return 1
+            head -c 40 "$1"
+          }
+          hex40() { case "$1" in *[!0-9a-f]* | '') return 1 ;; esac; [ "${#1}" -eq 40 ]; }
           # (a release before pion/app/TOOLCHAIN: its pin in pion/tools/mbt2pion-monoid/manifest.toml)
-          # (each read held to one 40-hex lowercase commit, as pion/app/scripts/check-toolchain.sh --read holds it, which
-          # such a release has not: nothing else reaches the file ensure-pionc.sh reads)
-          if [ -f pion/app/TOOLCHAIN ]; then sha=$(cat pion/app/TOOLCHAIN)
+          if [ -e pion/app/TOOLCHAIN ]; then sha=$(pin pion/app/TOOLCHAIN) || { echo "::error::pion/app/TOOLCHAIN is not one line of a 40-hex lowercase commit"; exit 1; }
           else sha=$(sed -n 's/^mbt2pion_commit *= *"\([0-9a-f]\{40\}\)".*/\1/p' pion/tools/mbt2pion-monoid/manifest.toml | head -n 1); fi
-          case "$sha" in *[!0-9a-f]* | '') echo "::error::the pure-Pion UI's pin is not one 40-hex commit"; exit 1 ;; esac
-          [ "${#sha}" -eq 40 ] || { echo "::error::the pure-Pion UI's pin is not one 40-hex commit"; exit 1; }
+          hex40 "$sha" || { echo "::error::the pure-Pion UI's pin is not one 40-hex commit"; exit 1; }
           printf '%s\n' "$sha" > "$RUNNER_TEMP/pion-ui-toolchain"
           pionc=$(PION_TOOLCHAIN_FILE="$RUNNER_TEMP/pion-ui-toolchain" sh pion/station/scripts/ensure-pionc.sh --print-path)
           "$pionc" --version
@@ -237,12 +262,15 @@ jobs:
           build=$(git rev-list --count HEAD)
           mbui_cache=${MBUI_MAC_CACHE:-$HOME/stillfail-ci/mbui-mac-stable}
           rm -rf "$RUNNER_TEMP/unsigned"
-          MBUI_CACHE="$mbui_cache" bash apps/mbui/scripts/beta.sh tools
+          # (the release's own beta.sh: pion/app/scripts' since apps/mbui went, which builds in the checkout; before, in
+          # the warm tree it copies the checkout to)
+          beta=pion/app/scripts/beta.sh; [ -f "$beta" ] || beta=apps/mbui/scripts/beta.sh
+          MBUI_CACHE="$mbui_cache" bash "$beta" tools
           MBUI_CACHE="$mbui_cache" MBUI_TOOLS="$mbui_cache/tools" MBUI_VARIANT=stable \
             UNSIGNED=1 MAC_SIGN_IDENTITY=- RELEASE_DIR="$RUNNER_TEMP/unsigned" \
-            bash apps/mbui/scripts/beta.sh mac
+            bash "$beta" mac
           # Remove the warm tree's ad-hoc zip copy now that beta.sh copied it into $RUNNER_TEMP/unsigned.
-          rm -f "$mbui_cache/tree/apps/mbui/out/mac/stillfail-$build-arm64-mac.zip"
+          rm -f "$mbui_cache/tree/apps/mbui/out/mac/stillfail-$build-arm64-mac.zip" "pion/app/out/mac/stillfail-$build-arm64-mac.zip"
           if [ "$STILLFAIL_UI" = pion ]; then
             # (the pure-Pion UI's, not mbui's, as pipeline.yml's desktop-build checks the beta's: Pion's runtime in it,
             # none of MoonBit's generated code)
@@ -322,7 +350,7 @@ jobs:
           # shellcheck disable=SC2086 # names, one word each
           STILLFAIL_RELEASE_TOOLS_ROOT="$GITHUB_WORKSPACE" sh "$RUNNER_TEMP/release-put.sh" --drop $HANDED
 
-  # The Windows app (apps/mbui/scripts/win.sh's `stable` variant: fail.still.desktop, its installer run by an installed
+  # The Windows app (pion/app/scripts/win.sh's `stable` variant: fail.still.desktop, its installer run by an installed
   # Electron app's updater, its data and sign-in kept), as the beta's became on 2026-10-26: built as the pipeline's
   # desktop-win job builds the beta's, its installer's .sig signed (scripts/release-sign.ts), not code-signed. Its UI is
   # plan's ui: the pure-Pion one (STILLFAIL_UI=pion: win.sh links pion/app's with Visual Studio's clang, no MoonBit),
@@ -348,7 +376,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: |
-            apps/mbui/out/win-updater
+            out/win-updater
             ~/.cache/pion-station-toolchain
           key: mbui-win-updater-v2-${{ hashFiles('pion/updater/pion.toml', 'pion/updater/pion.lock', 'pion/updater/packages/**', 'pion/updater/scripts/build.sh', 'pion/base/packages/base_codec/**', 'pion/station/TOOLCHAIN') }}
           restore-keys: mbui-win-updater-v2-
@@ -370,9 +398,9 @@ jobs:
           PION_TOKEN: ${{ secrets.PION_TOKEN }}
         run: |
           set -eu
-          mkdir -p apps/mbui/out/win-updater
-          out_x64=apps/mbui/out/win-updater/stillfail-updater-win32-x64.exe
-          out_arm64=apps/mbui/out/win-updater/stillfail-updater-win32-arm64.exe
+          mkdir -p out/win-updater
+          out_x64=out/win-updater/stillfail-updater-win32-x64.exe
+          out_arm64=out/win-updater/stillfail-updater-win32-arm64.exe
           if [ "${{ steps.updater-cache.outputs.cache-hit }}" != "true" ] || [ ! -s "$out_x64" ] || [ ! -s "$out_arm64" ]; then
             if [ -x "$RUNNER_TOOL_CACHE/zig-0.16.0/zig-x86_64-linux-0.16.0/zig" ]; then
               mkdir -p "$HOME/.cache/pion-station-zig/0.16.0"
@@ -391,7 +419,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: stable-updater-win-${{ needs.plan.outputs.sha }}
-          path: apps/mbui/out/win-updater/
+          path: out/win-updater/
           if-no-files-found: error
           retention-days: 1
 
@@ -502,18 +530,19 @@ jobs:
         env:
           POSTHOG_JSON: ${{ secrets.POSTHOG_JSON }}
         run: |
-          # the PostHog project its core sends what people use to (apps/mbui/scripts/core.sh posthog_define)
+          # the PostHog project its core sends what people use to (core.sh posthog_define)
           if [ -n "${POSTHOG_JSON:-}" ]; then
             (umask 077 && printf '%s' "$POSTHOG_JSON" > "$RUNNER_TEMP/posthog.json")
             echo "POSTHOG_FILE=$RUNNER_TEMP/posthog.json" >> "$GITHUB_ENV"
           fi
           unset POSTHOG_JSON
-          # the build's number, as release.sh has it: core.hbc's key says when it was built (apps/mbui/scripts/core.sh
-          # built_at_define), so asked without it no key was the release's
+          # the build's number, as release.sh has it: core.hbc's key says when it was built (core.sh built_at_define), so asked without it no key was the release's
           export MBUI_BUILD=$(git rev-list --count HEAD)
           export HERMESC=$(cygpath -m "$(node scripts/native.ts path engine win32-x64)/hermesc.exe")
-          STILLFAIL_POSTHOG=$([ ! -s "$RUNNER_TEMP/posthog.json" ] || echo "$RUNNER_TEMP/posthog.json") bash apps/mbui/scripts/core.sh hermes-kept || exit 0
-          bash apps/mbui/scripts/core.sh hermes-kept || exit 0
+          # (the release's own core.sh: pion/app/scripts' since apps/mbui went)
+          core=pion/app/scripts/core.sh; [ -f "$core" ] || core=apps/mbui/scripts/core.sh
+          STILLFAIL_POSTHOG=$([ ! -s "$RUNNER_TEMP/posthog.json" ] || echo "$RUNNER_TEMP/posthog.json") bash "$core" hermes-kept || exit 0
+          bash "$core" hermes-kept || exit 0
           echo "kept=true" >> "$GITHUB_OUTPUT"
       - if: steps.hbc.outputs.kept != 'true'
         uses: ./.github/actions/setup
@@ -528,7 +557,7 @@ jobs:
         run: |
           export STILLFAIL_POSTHOG=${POSTHOG_FILE:-}
           # This checkout is the reviewed release and can be older than the workflow.
-          git show "$GITHUB_SHA:apps/mbui/scripts/win-compiler.sh" > "$RUNNER_TEMP/win-compiler.sh"
+          git show "$GITHUB_SHA:pion/app/scripts/win-compiler.sh" > "$RUNNER_TEMP/win-compiler.sh"
           . "$RUNNER_TEMP/win-compiler.sh"
           sh scripts/release.sh desktop-win
       # its files (named by its version: nothing points at them yet) put here; its feeds by desktop-win-feeds, after the
@@ -540,7 +569,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with: { name: "release-desktop-win-stable", path: "${{ runner.temp }}/release", retention-days: 1 }
       # monoid's (build.monoid.desktop): the same program, linked again with its own resources (its id, name and
-      # environment: apps/mbui/scripts/win.sh), nothing compiled again; put by monoid-desktop-win.
+      # environment: pion/app/scripts/win.sh), nothing compiled again; put by monoid-desktop-win.
       - name: Pack and sign monoid's stable Windows app from the same build
         id: monoid-build
         continue-on-error: true
@@ -580,7 +609,7 @@ jobs:
           sh scripts/release-put.sh "$RUNNER_TEMP/release"
 
   # The stable Windows app for Windows on ARM64 (fail.still.desktop's, MBUI_WIN_ARCH=arm64), on win-arm64/latest.json
-  # alone: built as desktop-win builds x64's, cross on x64 Windows (apps/mbui/scripts/win.sh). The pure-Pion UI's with
+  # alone: built as desktop-win builds x64's, cross on x64 Windows (pion/app/scripts/win.sh). The pure-Pion UI's with
   # Visual Studio's x64 clang named aarch64-pc-windows-msvc-clang(++) (pionc's arm64_win) and desktop-win-arm64's CAS
   # slot, as pipeline.yml's desktop-win-arm64; mbui's from main's ARM64 build and units (preview.yml's windows-arm64:
   # read here, never saved). A release from before it was made (its checkout's release.sh with no desktop-win-arm64)
@@ -695,8 +724,10 @@ jobs:
           unset POSTHOG_JSON
           export MBUI_BUILD=$(git rev-list --count HEAD)
           export HERMESC=$(cygpath -m "$(node scripts/native.ts path engine win32-x64)/hermesc.exe")
-          STILLFAIL_POSTHOG=$([ ! -s "$RUNNER_TEMP/posthog.json" ] || echo "$RUNNER_TEMP/posthog.json") bash apps/mbui/scripts/core.sh hermes-kept || exit 0
-          bash apps/mbui/scripts/core.sh hermes-kept || exit 0
+          # (the release's own core.sh: pion/app/scripts' since apps/mbui went)
+          core=pion/app/scripts/core.sh; [ -f "$core" ] || core=apps/mbui/scripts/core.sh
+          STILLFAIL_POSTHOG=$([ ! -s "$RUNNER_TEMP/posthog.json" ] || echo "$RUNNER_TEMP/posthog.json") bash "$core" hermes-kept || exit 0
+          bash "$core" hermes-kept || exit 0
           echo "kept=true" >> "$GITHUB_OUTPUT"
       - if: steps.made.outputs.made == '1' && steps.hbc.outputs.kept != 'true'
         uses: ./.github/actions/setup
@@ -710,7 +741,7 @@ jobs:
           RELEASE_DIR: ${{ runner.temp }}/release
         run: |
           export STILLFAIL_POSTHOG=${POSTHOG_FILE:-}
-          git show "$GITHUB_SHA:apps/mbui/scripts/win-compiler.sh" > "$RUNNER_TEMP/win-compiler.sh"
+          git show "$GITHUB_SHA:pion/app/scripts/win-compiler.sh" > "$RUNNER_TEMP/win-compiler.sh"
           . "$RUNNER_TEMP/win-compiler.sh"
           sh scripts/release.sh desktop-win-arm64
       - name: Put its files
@@ -779,7 +810,7 @@ jobs:
           node scripts/release-deltas.ts "$RUNNER_TEMP/monoid" --releases https://app.monoid.build/releases --deadline 150
           sh scripts/release-put.sh "$RUNNER_TEMP/monoid"
 
-  # monoid's stable apps (apps/mbui's monoid variants on monoid's cloud: build.monoid.android, build.monoid.desktop), of
+  # monoid's stable apps (pion/app's monoid variants on monoid's cloud: build.monoid.android, build.monoid.desktop), of
   # the same reviewed release as still.fail's, made from theirs (nothing compiled again) and put in monoid's bucket in the
   # company's Cloudflare account. Apart from done: still.fail's stable is recorded whatever they do.
   monoid-android:
@@ -804,7 +835,7 @@ jobs:
           sh scripts/release-put.sh --drop "$HANDED"
 
   # monoid's Mac app: still.fail's stable one (as the desktop job put it) renamed, not built again: the same program,
-  # Hermes, bytecode and icon, its own Info.plist, program name and updater id (apps/mbui/scripts/mac-app.sh
+  # Hermes, bytecode and icon, its own Info.plist, program name and updater id (pion/app/scripts/mac-app.sh
   # MBUI_MAC_FROM), signed and notarized as monoid, put in monoid's bucket.
   monoid-desktop:
     needs: [plan, desktop]
@@ -855,7 +886,7 @@ jobs:
 
   # The app's page for a web built here (plan's web=build: a release branch's commit, never on beta, or a main commit
   # whose run changed no web and so kept no artifact), as the pipeline's mbui-web job builds it: of plan's ui, the
-  # pure-Pion one (apps/mbui/scripts/web-app.sh STILLFAIL_UI=pion: pionc at pion/app/TOOLCHAIN, binaryen's
+  # pure-Pion one (pion/app/scripts/web-app.sh, apps/mbui/scripts' before: pionc at pion/app/TOOLCHAIN, binaryen's
   # wasm-opt and esbuild, its core round trips checked in Node, no MoonBit or pnpm), else mbui's.
   mbui-web:
     needs: plan
@@ -879,21 +910,34 @@ jobs:
       - id: pin
         if: env.STILLFAIL_UI == 'pion'
         run: |
-          # (a release before pion/app/TOOLCHAIN: its pin in pion/tools/mbt2pion-monoid/manifest.toml)
-          if [ -f pion/app/TOOLCHAIN ]; then
-            sha="$(cat pion/app/TOOLCHAIN)"
-            seed_sha="$(cat pion/app/TOOLCHAIN_SEED)"
+          # (each pin held to one 40-hex lowercase commit, as pion/app/scripts/check-toolchain.sh --read holds it, which an
+          # older release has not: exactly 40 bytes, or 41 ending in a single LF, bytewise (LC_ALL=C); no blank line, NUL
+          # or CR reaches the file ensure-pionc.sh reads, the outputs or the steps' shell lines)
+          export LC_ALL=C
+          pin() {
+            [ -f "$1" ] || return 1
+            case "$(wc -c < "$1" | tr -d ' ')" in
+              40) ;;
+              41) [ "$(tail -c 1 "$1" | od -An -tx1 | tr -d ' \n')" = 0a ] || return 1 ;;
+              *) return 1 ;;
+            esac
+            [ "$(head -c 40 "$1" | tr -d '0-9a-f' | wc -c | tr -d ' ')" = 0 ] || return 1
+            head -c 40 "$1"
+          }
+          hex40() { case "$1" in *[!0-9a-f]* | '') return 1 ;; esac; [ "${#1}" -eq 40 ]; }
+          if [ -e pion/app/TOOLCHAIN ]; then
+            # (TOOLCHAIN and TOOLCHAIN_SEED both, each one commit: a seed missing or blank is an error, never "no seed")
+            sha=$(pin pion/app/TOOLCHAIN) || { echo "::error::pion/app/TOOLCHAIN is not one line of a 40-hex lowercase commit"; exit 1; }
+            seed_sha=$(pin pion/app/TOOLCHAIN_SEED) || { echo "::error::pion/app/TOOLCHAIN_SEED is not one line of a 40-hex lowercase commit"; exit 1; }
+            hex40 "$seed_sha" || { echo "::error::pion/app/TOOLCHAIN_SEED is not one 40-hex commit"; exit 1; }
           else
+            # (a release before pion/app/TOOLCHAIN: its pins in pion/tools/mbt2pion-monoid/manifest.toml, whose seed
+            # commit alone may be missing, from before it was said: built without the seed, as it was)
             sha="$(sed -n 's/^mbt2pion_commit *= *"\([0-9a-f]\{40\}\)".*/\1/p' pion/tools/mbt2pion-monoid/manifest.toml | head -n 1)"
             seed_sha="$(sed -n 's/^mbt2pion_seed_commit *= *"\([0-9a-f]\{40\}\)".*/\1/p' pion/tools/mbt2pion-monoid/manifest.toml | head -n 1)"
+            seed_sha=${seed_sha:-$sha}
           fi
-          # (each held to one 40-hex lowercase commit, as pion/app/scripts/check-toolchain.sh --read holds it, which such a
-          # release has not, before it reaches the outputs and the steps' shell lines)
-          # (a manifest from before saying no seed commit: built without the seed, as it was)
-          for v in "$sha" "${seed_sha:-$sha}"; do
-            case "$v" in *[!0-9a-f]* | '') echo "::error::the pure-Pion UI's pin is not one 40-hex commit"; exit 1 ;; esac
-            [ "${#v}" -eq 40 ] || { echo "::error::the pure-Pion UI's pin is not one 40-hex commit"; exit 1; }
-          done
+          hex40 "$sha" && hex40 "$seed_sha" || { echo "::error::the pure-Pion UI's pin is not one 40-hex commit"; exit 1; }
           echo "pion_sha=$sha" >> "$GITHUB_OUTPUT"
           if [ "$sha" = "$seed_sha" ]; then echo "use_seed=true" >> "$GITHUB_OUTPUT"; else echo "use_seed=false" >> "$GITHUB_OUTPUT"; fi
       - if: env.STILLFAIL_UI == 'pion'
@@ -955,7 +999,10 @@ jobs:
                 break
               fi
             done
-            CC="$TOOLCHAIN_CC" sh pion/tools/mbt2pion-monoid/ci_build_pion_toolchain.sh "$PION_SRC" "$PREFIX" $SEED_FLAG
+            # (the release's own: pion/app/scripts' since apps/mbui went, pion/tools/mbt2pion-monoid's before)
+            build=pion/app/scripts/ci_build_pion_toolchain.sh
+            [ -f "$build" ] || build=pion/tools/mbt2pion-monoid/ci_build_pion_toolchain.sh
+            CC="$TOOLCHAIN_CC" sh "$build" "$PION_SRC" "$PREFIX" $SEED_FLAG
             rm -rf "$PION_SRC"
           fi
           "$PREFIX/bin/pionc" --version
@@ -976,7 +1023,8 @@ jobs:
             pion-ui-cas-web-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-
       - run: |
           if [ "$STILLFAIL_UI" = pion ]; then "$PIONC" fetch pion/app > /dev/null; fi
-          bash apps/mbui/scripts/web-app.sh
+          # (the release's own: pion/app/scripts' since apps/mbui went)
+          if [ -f pion/app/scripts/web-app.sh ]; then bash pion/app/scripts/web-app.sh; else bash apps/mbui/scripts/web-app.sh; fi
       # (the pure-Pion bundle as it is served, checked as the pipeline's mbui-web checks the beta's: its core round
       # trips in Node, and a wasm over 20 MiB refused as one wasm-opt did not run on)
       - if: env.STILLFAIL_UI == 'pion'

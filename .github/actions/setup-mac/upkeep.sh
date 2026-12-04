@@ -2,7 +2,7 @@
 # Disk cleanup for persistent self-hosted runners on macos-ci (Mini1).
 # Removes stale MoonBit cache units, native cache versions over budget, old runner logs, timed-out temp directories,
 # old Xcode and Homebrew caches, and Shutdown iOS Simulator wallpaper caches.
-# setup-mac and the mbui-moonbit action run it once an hour, or at each job start below 15 GiB free.
+# setup-mac and the moonbit action run it once an hour, or at each job start below 15 GiB free.
 # Mini1 ran out of space in a burst of merges (ENOSPC, 44253499545 and 44252522547, 2026-11-18).
 #   upkeep.sh [checkout]      (default: the current directory; its scripts/native.ts trims the native cache)
 set -u

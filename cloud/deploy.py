@@ -8,8 +8,6 @@ rename to still.fail, as do their Durable Objects, bucket and secrets: renaming 
   admin     stillfail-admin     the admin's console, static (wrangler.admin.jsonc)
   preview   stillfail-preview   the preview host, static (wrangler.preview.jsonc)
   status    still-fail-status   still.fail/status, static (wrangler.status.jsonc)
-  kit       stillfail-kit       the component library's page, static (wrangler.kit.jsonc): monoid's alone, kit.monoid.zone
-  ui        monoid-ui-site      the ui.monoid.build site & docs, static (wrangler.ui.jsonc): monoid's alone, ui.monoid.build
 Each is deployed on its own: deploying the API drops no relay connection and serves no page. (And the official
 site, `site`, still-fail-site; and the test channel's, `site-beta`, youdid-wtf-site on youdid.wtf, only when named.)
 The test channel lives on its own domain, youdid.wtf: until that zone is active on Cloudflare (or with STILLFAIL_BETA=off)
@@ -146,12 +144,12 @@ def write_private(path: Path, value) -> None:
     os.replace(tmp, path)
 
 
-PARTS = {"relay": "wrangler.relay.jsonc", "api": "wrangler.jsonc", "web": "wrangler.web.jsonc", "web-beta": "wrangler.web-beta.jsonc", "admin": "wrangler.admin.jsonc", "preview": "wrangler.preview.jsonc", "status": "wrangler.status.jsonc", "site": "wrangler.site.jsonc", "site-beta": "wrangler.site-beta.jsonc", "kit": "wrangler.kit.jsonc", "ui": "wrangler.ui.jsonc"}
+PARTS = {"relay": "wrangler.relay.jsonc", "api": "wrangler.jsonc", "web": "wrangler.web.jsonc", "web-beta": "wrangler.web-beta.jsonc", "admin": "wrangler.admin.jsonc", "preview": "wrangler.preview.jsonc", "status": "wrangler.status.jsonc", "site": "wrangler.site.jsonc", "site-beta": "wrangler.site-beta.jsonc"}
 # What a deploy without parts deploys: the web app only to the test channel (promote-web takes it on); not youdid.wtf's
-# site, nor the component library's page or ui.monoid.build (monoid's alone, named explicitly: wrangler.kit.jsonc, wrangler.ui.jsonc).
-DEFAULT_PARTS = [p for p in PARTS if p not in ("web", "site-beta", "kit", "ui")]
+# site.
+DEFAULT_PARTS = [p for p in PARTS if p not in ("web", "site-beta")]
 # The test channel's parts, on its own domain (youdid.wtf): deployed only once that zone is on Cloudflare (beta_zone()).
-BETA_PARTS = ("web-beta", "site-beta", "kit")
+BETA_PARTS = ("web-beta", "site-beta")
 # The web app's builds deployed to the test channel, by commit, for promote-web.
 BUILDS = DEPLOY / "builds"
 KEEP_BUILDS = 10
@@ -619,8 +617,6 @@ def main() -> None:
     if unknown:
         sys.exit(f"no such part: {', '.join(sorted(unknown))}")
     parts = [p for p in PARTS if p in args.parts] or list(DEFAULT_PARTS)
-    if "ui" in parts and CLOUD != "monoid" and not args.dry_run:
-        sys.exit("ui deploys only with STILLFAIL_CLOUD=monoid (ui.monoid.build)")
     admin_account = admin_email(args.dry_run) if "api" in parts and not args.check else None
 
     template = read_template()
@@ -666,29 +662,21 @@ def main() -> None:
             # What the builds read of still.fail's hosts themselves: the preview host the web app opens services on
             # (web/vite.config.ts).
             env |= {"STILLFAIL_PREVIEW_ORIGIN": rehost("https://preview.still.fail")}
-        # still.fail's app for the browser (apps/mbui/scripts/web-app.sh into web/public/mbui), the page of every one of
+        # still.fail's app for the browser (pion/app/scripts/web-app.sh into web/public/mbui), the page of every one of
         # the web app's pages (web/vite.config.ts): as it is when it is there (CI's static job has it from mbui-web), else
-        # built where MoonBit is (the bundle job's). Without it the web app would be a page with nothing to draw.
+        # built where pionc is (PIONC, or on PATH). Without it the web app would be a page with nothing to draw.
         if (REPO / "web" / "public" / "mbui" / "app.js").exists():
             print("note: the app's page as web/public/mbui has it", flush=True)
-        elif shutil.which("moon"):
-            subprocess.run(["bash", "apps/mbui/scripts/web-app.sh"], cwd=REPO, check=True)
-        elif {"web", "web-beta"} & set(parts):
-            sys.exit("no moon and no web/public/mbui/app.js: the web app's pages are the app's, built by "
-                     "apps/mbui/scripts/web-app.sh where MoonBit is")
+        elif os.environ.get("PIONC") or shutil.which("pionc"):
+            subprocess.run(["bash", "pion/app/scripts/web-app.sh"], cwd=REPO, check=True)
+        elif {"web", "web-beta"} & set(parts) and not args.dry_run:
+            sys.exit("no pionc and no web/public/mbui/app.js: the web app's pages are the app's, built by "
+                     "pion/app/scripts/web-app.sh where pionc is (PIONC)")
         else:
-            print("note: no moon; building without the app (no web app deployed)", flush=True)
+            # (a dry run's bundle, without the app: pion-ui.yml's pion-app-web-build builds it on every push)
+            print("note: no pionc; building without the app (no web app deployed)", flush=True)
         subprocess.run(["pnpm", "run", "build:cloud"], cwd=REPO, env=env, check=True)
         rebrand_static()
-    # The component library's page (apps/mbui/scripts/kit-web.sh into dist/kit): as it is when it is there (CI's has it
-    # from mbui-web), else built where MoonBit is.
-    if not args.skip_build and "kit" in parts and not (REPO / "dist" / "kit" / "app.js").exists():
-        if not shutil.which("moon"):
-            sys.exit("no moon and no dist/kit/app.js: the component library's page is built by apps/mbui/scripts/kit-web.sh")
-        subprocess.run(["bash", "apps/mbui/scripts/kit-web.sh", "dist/kit"], cwd=REPO, check=True)
-    # The ui.monoid.build documentation and live component site (website/ui/build.mjs into dist/ui).
-    if not args.skip_build and "ui" in parts and not (REPO / "dist" / "ui" / "index.html").exists():
-        subprocess.run(["node", "website/ui/build.mjs", "--out", "dist/ui"], cwd=REPO, check=True)
     # The official sites (website/build.mjs SITES): this cloud's (still.fail, monoid.build) into dist/site, its test
     # channel's (youdid.wtf, monoid.zone) into dist/site-beta.
     for part, site in (("site", rehost("still.fail")), ("site-beta", beta_zone())):
@@ -774,8 +762,6 @@ def main() -> None:
         "status": ["https://still.fail/status"],
         "site": ["https://still.fail/"],
         "site-beta": [f"https://{beta_zone()}/"],
-        "kit": [f"https://kit.{beta_zone()}/"],
-        "ui": ["https://ui.monoid.build/"],
     }
     for part in [] if args.dry_run else parts:
         for url in dict.fromkeys(rehost(u) for u in checks[part] if not dropped(u)):

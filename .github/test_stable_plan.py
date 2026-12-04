@@ -112,6 +112,34 @@ class StablePlanTest(unittest.TestCase):
             self.pion_release('.github/actions/pion-ui/action.yml', gone=['apps/mbui/scripts/assets'])
             self.assertEqual(module.plan()['ui'], 'pion')
 
+    def test_a_release_after_apps_mbui_went_builds_the_pure_pion_ui(self):
+        # (apps/mbui, libs/ui and pion/tools/mbt2pion-monoid gone: the app's scripts and toolchain pin in pion/app, no
+        # apps/mbui/scripts/assets and no test/mbui-nomoon-fallbacks.test.ts)
+        Path('apps/mbui/scripts').mkdir(parents=True)
+        Path('apps/mbui/scripts/assets').write_text('x\n')
+        Path('pion/tools/mbt2pion-monoid').mkdir(parents=True)
+        Path('pion/tools/mbt2pion-monoid/manifest.toml').write_text('x\n')
+        self.release = self.commit('mbui and its transpiler')
+        after = ('.github/actions/pion-ui/action.yml', 'pion/app/scripts/beta.sh', 'pion/app/scripts/ci_build_pion_toolchain.sh',
+                 'pion/app/TOOLCHAIN', 'pion/app/TOOLCHAIN_SEED')
+        gone = ['apps/mbui/scripts/assets', 'pion/tools/mbt2pion-monoid/manifest.toml']
+        with patch.dict(os.environ, {'STILLFAIL_UI': 'pion'}):
+            a3 = self.pion_release(*after, gone=gone)
+            self.assertEqual(module.plan(), {'sha': a3, 'version': '5', 'web': 'build', 'ui': 'pion'})
+            self.artifact = 'cloud-web-pion'
+            self.assertEqual(module.plan(), {'sha': a3, 'version': '5', 'web': 'artifact', 'ui': 'pion'})
+        # (nor mbui's where STILLFAIL_UI asks for it: the release has none to build)
+        with patch.dict(os.environ, {'STILLFAIL_UI': 'mbui'}):
+            self.assertEqual(module.plan()['ui'], 'pion')
+
+    def test_a_release_before_apps_mbui_went_keeps_its_own_ui(self):
+        # (apps/mbui still there with pion/app/scripts/beta.sh absent: the pre-A3 rules decide, mbui's where asked)
+        with patch.dict(os.environ, {'STILLFAIL_UI': 'mbui'}):
+            self.pion_release('.github/actions/pion-ui/action.yml', 'apps/mbui/scripts/win.sh', 'test/mbui-nomoon-fallbacks.test.ts')
+            self.assertEqual(module.plan()['ui'], 'mbui')
+        with patch.dict(os.environ, {'STILLFAIL_UI': 'pion'}):
+            self.assertEqual(module.plan()['ui'], 'pion')
+
     def test_failed_pipeline_is_not_publishable(self):
         self.conclusion = 'failure'
         with self.assertRaisesRegex(SystemExit, 'No successful'):

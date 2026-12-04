@@ -1,6 +1,6 @@
 #!/bin/sh
 # Symbol gate for the `STILLFAIL_CORE=ts` UI library (`packages/stillfail_host_ts`, `build-stillfail.sh` with
-# `STILLFAIL_CORE=ts`): what it leaves for the app's core to define is `apps/mbui/src/host/core_api.h`'s names alone
+# `STILLFAIL_CORE=ts`): what it leaves for the app's core to define is `client/hermes-host/core_api.h`'s names alone
 # (plus `mb_core_data_dir`, the Linux / Windows / Android core's place for its files), it defines no `mb_core_*` (but
 # the weak fallbacks below), and it neither defines nor references `pion/client-core` (`pion_core_runtime_*`,
 # `pion_core_secure_*`, `mb_core_attach_pion_runtime`) or the Rust shell (`sf_shell_*`, `sf_free`, `bsh_*`).

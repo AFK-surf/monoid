@@ -7,8 +7,7 @@
 // entry, `pion_sf_android_tell`, takes the Pion strings as
 // borrowed UTF-8 `(ptr, len)` (not NUL-terminated) straight into `java.lang.String(byte[], "UTF-8")` instead of
 // round-tripping them through UTF-16 (`NewStringUTF` takes modified UTF-8, which an emoji is not, and a NUL-terminated
-// string). An app package without `dev.mbui.Reports` answers 0 to everything, as upstream's. Change both together
-// until `apps/mbui` is deleted.
+// string). An app package without `dev.mbui.Reports` answers 0 to everything, as upstream's.
 //
 // Its JNI is reached through `invar/packages/host`'s `mb_android_vm` (`native/android_host.c`), as upstream's
 // `android_core.c` `core_env` does; `stillfail_reports_android_test.c` runs it over a made-up JNIEnv on any OS.

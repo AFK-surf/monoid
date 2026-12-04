@@ -1,7 +1,7 @@
 // This machine's station on Windows for pure-Pion `stillfail_host`: the app's own native call (`local_station`,
 // `local_station_act`), handed to `invar/packages/host` as pure UTF-8 (`station_calls_utf8.h`). A 1:1 port of
 // `apps/mbui/src/host/win_station.c` (same states, files, schtasks acts and installer), answering through the
-// UTF-8 reply sink instead of MoonBit's UTF-16 strings. Change both together until `apps/mbui` is deleted.
+// UTF-8 reply sink instead of MoonBit's UTF-16 strings.
 //
 // As `stillfail_station_apple.m` has it on the Mac and still.fail's desktop app managed it on Windows (station.ts): its data
 // (%USERPROFILE%\.stillfail), whether it runs (run\station.json's pid alive) and by what (the scheduled task the

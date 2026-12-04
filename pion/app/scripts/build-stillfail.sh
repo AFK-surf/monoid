@@ -12,7 +12,7 @@
 #   pion (default)  `packages/stillfail_host`: `pion/client-core` (`core_runtime`) and the Rust shell linked in, zero
 #                   Hermes; macOS and Linux build an executable.
 #   ts              `packages/stillfail_host_ts`: the UI alone as a static library on every platform (default
-#                   out/libstillfail_ui_ts_<platform>.a), for an app that links its own `apps/mbui/src/host/core_api.h`
+#                   out/libstillfail_ui_ts_<platform>.a), for an app that links its own `client/hermes-host/core_api.h`
 #                   core (`client/core-ts` in Hermes: apple_core.mm, linux_core.c, win_core.c, android_core.c). It
 #                   leaves only `core_api.h`'s names (and `mb_core_data_dir` off Apple) undefined, and defines no
 #                   `mb_core_*`, `pion_core_runtime_*` or `sf_shell_*`. The web always uses the page's core.
@@ -153,7 +153,7 @@ case "$PLATFORM" in
     ;;
 
   windows)
-    # MBUI_WIN_ARCH (as apps/mbui/scripts/win.sh): x64 (default, pionc's amd64_win) or arm64 (arm64_win)
+    # MBUI_WIN_ARCH (as scripts/win.sh): x64 (default, pionc's amd64_win) or arm64 (arm64_win)
     case "${MBUI_WIN_ARCH:-x64}" in
       x64) WIN_ARCH=x64 PION_TARGET=amd64_win ;;
       arm64) WIN_ARCH=arm64 PION_TARGET=arm64_win ;;

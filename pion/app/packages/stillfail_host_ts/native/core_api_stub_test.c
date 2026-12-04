@@ -9,7 +9,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "../../../../../apps/mbui/src/host/core_api.h"
+#include "../../../../../client/hermes-host/core_api.h"
 
 static struct {
   int64_t starts, sends, stops, beta, acks, inputs, ack_waits;

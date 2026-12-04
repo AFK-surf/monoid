@@ -17,65 +17,16 @@ on:
       - "client/core-ts/src/station/oldest.ts"
       - "pion/base/**"
       - "pion/rules/**"
-      - "pion/tools/mbt2pion-monoid/**"
-      - "libs/ui/src/controls/**"
-      - "libs/ui/src/codec/**"
-      - "libs/ui/src/damage/**"
-      - "libs/ui/src/dmath/**"
-      - "libs/ui/src/effect/**"
-      - "libs/ui/src/figure/**"
-      - "libs/ui/src/flex/**"
-      - "libs/ui/src/font/**"
-      - "libs/ui/src/glass/**"
-      - "libs/ui/src/halt/**"
-      - "libs/ui/src/headless/**"
-      - "libs/ui/src/host/**"
-      - "libs/ui/src/hostapi/**"
-      - "libs/ui/src/kit/**"
-      - "libs/ui/src/motion/**"
-      - "libs/ui/src/paint/**"
-      - "libs/ui/src/pdftext/**"
-      - "libs/ui/src/pixels/**"
-      - "libs/ui/src/player/**"
-      - "libs/ui/src/runfs/**"
-      - "libs/ui/src/shape/**"
-      - "libs/ui/src/signals/**"
-      - "libs/ui/src/skia/**"
-      - "libs/ui/src/svg/**"
-      - "libs/ui/src/text/**"
-      - "libs/ui/src/ui/**"
-      - "libs/ui/src/view/**"
-      - "libs/ui/src/webpage/**"
-      - "libs/ui/src/zip/**"
-      - "apps/mbui/src/host/**"
-      - "apps/mbui/src/core/**"
-      - "apps/mbui/src/sfcore/**"
-      - "apps/mbui/src/gallery/**"
-      - "apps/mbui/src/sfbase/**"
-      - "apps/mbui/src/sfkept/**"
-      - "apps/mbui/src/sfgraphic/**"
-      - "apps/mbui/src/sffixture/**"
-      - "apps/mbui/src/sfpages/**"
-      - "apps/mbui/src/sfdesk/**"
-      - "apps/mbui/src/sfapp/**"
-      - "apps/mbui/src/sfapptest/**"
-      - "apps/mbui/src/sfreplay/**"
-      - "apps/mbui/src/sfapp_pages_test/**"
-      - "apps/mbui/src/sfrealsize/**"
-      - "apps/mbui/src/sfapp_realsize/**"
-      - "apps/mbui/src/sfscreens/**"
-      - "apps/mbui/src/sfstorybook/**"
-      - "apps/mbui/src/stillfail/**"
-      - "apps/mbui/screens/text-mac.textrec"
+      - "client/hermes-host/**"
+      - "bin/stillfail.ps1"
       - "client/core-ts/src/db/schema.ts"
       - ".github/workflows/pion-ui.yml"
   workflow_dispatch:
-  # The iOS TestFlight's tests (mbui-testflight.yml's ui: pion): the pure-Pion UI's own checks of the release's commit,
-  # in mbui-check.yml's place, which tests mbui's app the release does not carry.
+  # The iOS TestFlight's tests (mbui-testflight.yml's): the pure-Pion UI's own checks of the release's commit.
   workflow_call:
 
 # (a push's or dispatch's: one per ref, a branch's newest push stopping the one before; called, the caller's own, as
-# mbui-check.yml's: in main's group a push's run, waiting, would cancel the release's waiting tests. Called, github.workflow
+# its own: in main's group a push's run, waiting, would cancel the release's waiting tests. Called, github.workflow
 # is the caller's name)
 concurrency:
   group: ${{ github.workflow == 'pion-ui' && format('pion-ui-{0}', github.ref) || format('pion-ui-call-{0}-{1}', github.run_id, github.run_attempt) }}
@@ -108,11 +59,8 @@ jobs:
             pion/client-core
             pion/base
             pion/rules
-            pion/tools/mbt2pion-monoid
-            libs/ui/src
-            apps/mbui/src
-            apps/mbui/e2e/traces
-            apps/mbui/screens
+            client/hermes-host
+            bin/stillfail.ps1
 
       - name: Read the pinned Pion toolchain from pion/app/TOOLCHAIN
         id: pin
@@ -158,25 +106,22 @@ jobs:
           fi
           (
             set -euo pipefail
-            # Uses runner Node intentionally: gen_assets.mjs / gen_app_assets.mjs only use stdlib
-            # fs/crypto/zlib, avoiding extra Node setup/cache latency on the 3-minute job budget.
             node -v
-            sh pion/tools/mbt2pion-monoid/regen.sh --assets-only --check
-            node pion/tools/mbt2pion-monoid/gen_app_assets.mjs --check
-            sh pion/tools/mbt2pion-monoid/check_hygiene.sh
+            sh pion/app/scripts/check-hygiene.sh
+            sh pion/app/scripts/check-invar-pin.sh
             sh pion/app/scripts/check-toolchain.sh
             sh pion/app/scripts/check-toolchain.sh --self-test
             node pion/client-core/scripts/check-structure.mjs --self-test
             node pion/client-core/scripts/check-structure.mjs
-            printf '#include "pion_core_engine.h"\n' | cc -std=c11 -Wall -Wextra -Werror -fsyntax-only -Iapps/mbui/src/host -Ipion/app/packages/core/native -x c -
-            printf '#include "pion_core_engine.h"\n' | c++ -std=c++17 -Wall -Wextra -Werror -fsyntax-only -Iapps/mbui/src/host -Ipion/app/packages/core/native -x c++ -
-            printf '#include "pion_core_engine.h"\n' | cc -std=c11 -Wall -Wextra -Werror -fsyntax-only -DSTILLFAIL_CORE_TS -Iapps/mbui/src/host -Ipion/app/packages/core/native -x c -
+            printf '#include "pion_core_engine.h"\n' | cc -std=c11 -Wall -Wextra -Werror -fsyntax-only -Iclient/hermes-host -Ipion/app/native -Ipion/app/packages/core/native -x c -
+            printf '#include "pion_core_engine.h"\n' | c++ -std=c++17 -Wall -Wextra -Werror -fsyntax-only -Iclient/hermes-host -Ipion/app/native -Ipion/app/packages/core/native -x c++ -
+            printf '#include "pion_core_engine.h"\n' | cc -std=c11 -Wall -Wextra -Werror -fsyntax-only -DSTILLFAIL_CORE_TS -Iclient/hermes-host -Ipion/app/native -Ipion/app/packages/core/native -x c -
             cc -std=c11 -Wall -Wextra -Werror -fsyntax-only pion/app/packages/core/native/pion_core_bridge.c
             cc -std=c11 -Wall -Wextra -Werror -fsyntax-only pion/app/packages/sfreplay/native/pion_sfreplay_trace.c
             cc -std=c11 -Wall -Wextra -Werror -fsyntax-only pion/app/packages/sfscreens/native/pion_sfscreens_text.c
             cc -std=c11 -Wall -Wextra -Werror -fsyntax-only pion/app/packages/stillfail/native/pion_stillfail_stub.c
-            cc -std=c11 -Wall -Wextra -Werror -fsyntax-only -Iapps/mbui/src/host -Ipion/app/packages/core/native pion/app/packages/stillfail_host/native/stillfail_host_glue.c
-            cc -std=c11 -Wall -Wextra -Werror -fsyntax-only -DSTILLFAIL_CORE_TS -Iapps/mbui/src/host -Ipion/app/packages/core/native pion/app/packages/stillfail_host/native/stillfail_host_glue.c
+            cc -std=c11 -Wall -Wextra -Werror -fsyntax-only -Iclient/hermes-host -Ipion/app/native -Ipion/app/packages/core/native pion/app/packages/stillfail_host/native/stillfail_host_glue.c
+            cc -std=c11 -Wall -Wextra -Werror -fsyntax-only -DSTILLFAIL_CORE_TS -Iclient/hermes-host -Ipion/app/native -Ipion/app/packages/core/native pion/app/packages/stillfail_host/native/stillfail_host_glue.c
             # host_tell reports' borrowed UTF-8 slices: Windows' pure logic, and Android's JNI over a made-up JavaVM (the image's JDK jni.h)
             cc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined pion/app/packages/stillfail_host/native/stillfail_reports_win_test.c -o "$RUNNER_TEMP/stillfail_reports_win_test"
             "$RUNNER_TEMP/stillfail_reports_win_test"
@@ -187,15 +132,13 @@ jobs:
               pion/app/packages/stillfail_host/native/stillfail_host_android_test.c -lpthread -o "$RUNNER_TEMP/stillfail_host_android_test"
             "$RUNNER_TEMP/stillfail_host_android_test"
             cc -std=c11 -Wall -Wextra -Werror -fsyntax-only pion/app/packages/sf_smoke/native/pion_core_bridge_loopback.c
-            python3 pion/tools/mbt2pion-monoid/check_upstream_test_inventory.py --warn-upstream-drift
+            # what the hosts hand the station's installer, and Windows' uninstall command (bin/stillfail.ps1's, word for word)
+            cc -Wall -Werror -Ipion/app/native pion/app/native/station_install_test.c -o "$RUNNER_TEMP/station_install_test"
+            "$RUNNER_TEMP/station_install_test"
+            cc -Wall -Werror -Ipion/app/native pion/app/native/station_uninstall_test.c -o "$RUNNER_TEMP/station_uninstall_test"
+            (cd pion/app && "$RUNNER_TEMP/station_uninstall_test")
           ) &
           PID_STATIC=$!
-          (
-            set -euo pipefail
-            SKIP_PIN_CHECK=1 sh pion/tools/mbt2pion-monoid/regen_sf.sh --check-inputs --warn-upstream-drift
-            SKIP_PIN_CHECK=1 sh pion/tools/mbt2pion-monoid/regen_app.sh --check-inputs --warn-upstream-drift
-          ) &
-          PID_REGEN=$!
           (
             set -eu
             for repo in pion pion-packages invar; do
@@ -222,21 +165,19 @@ jobs:
                 if [ "${{ steps.pin.outputs.use_seed }}" = "true" ]; then
                   SEED_FLAG="--use-seed"
                 fi
-                sh pion/tools/mbt2pion-monoid/ci_build_pion_toolchain.sh "$PION_SRC" "$PREFIX" $SEED_FLAG
+                sh pion/app/scripts/ci_build_pion_toolchain.sh "$PION_SRC" "$PREFIX" $SEED_FLAG
                 rm -rf "$PION_SRC"
               fi
             ) &
             PID_BUILD=$!
           fi
-          RC_STATIC=0; RC_REGEN=0; RC_ACCESS=0; RC_BUILD=0
+          RC_STATIC=0; RC_ACCESS=0; RC_BUILD=0
           wait "$PID_STATIC" || RC_STATIC=$?
-          wait "$PID_REGEN" || RC_REGEN=$?
           wait "$PID_ACCESS" || RC_ACCESS=$?
           if [ -n "$PID_BUILD" ]; then
             wait "$PID_BUILD" || RC_BUILD=$?
           fi
           test "$RC_STATIC" -eq 0
-          test "$RC_REGEN" -eq 0
           test "$RC_ACCESS" -eq 0
           test "$RC_BUILD" -eq 0
 
@@ -303,7 +244,7 @@ jobs:
       - name: Pion workspace check (all 30 pkgs), pion/ui + core app tests & wasm32 builds
         run: |
           set -euo pipefail
-          export MBUI_APP_MOD="$PWD/apps/mbui"
+          export MBUI_APP_MOD="$PWD/pion/app"
           T0="$(date +%s)"
           "$PIONC" check --json pion/ui > "$RUNNER_TEMP/check_ui.json"
           "$PIONC" check --json pion/app > "$RUNNER_TEMP/check_app.json"
@@ -311,7 +252,7 @@ jobs:
           cat "$RUNNER_TEMP/check_app.json"
           T1="$(date +%s)"
           echo "Phase pionc check (30 pkgs): $((T1 - T0))s"
-          python3 pion/tools/mbt2pion-monoid/test_ci_run_sharded_tests.py
+          python3 pion/app/scripts/test_ci_run_sharded_tests.py
           "$PIONC" build --target wasm32 pion/ui -o "$RUNNER_TEMP/pion_ui.wasm" &
           PID_WASM_UI=$!
           "$PIONC" build --target wasm32 pion/app/packages/core -o "$RUNNER_TEMP/pion_core.wasm" &
@@ -390,9 +331,6 @@ jobs:
             pion/client-core
             pion/base
             pion/rules
-            pion/tools/mbt2pion-monoid
-            apps/mbui/e2e/traces
-            apps/mbui/screens
 
       - name: Read the pinned Pion toolchain from pion/app/TOOLCHAIN
         id: pin
@@ -447,7 +385,7 @@ jobs:
             if [ "${{ steps.pin.outputs.use_seed }}" = "true" ]; then
               SEED_FLAG="--use-seed"
             fi
-            sh pion/tools/mbt2pion-monoid/ci_build_pion_toolchain.sh "$PION_SRC" "$PREFIX" $SEED_FLAG
+            sh pion/app/scripts/ci_build_pion_toolchain.sh "$PION_SRC" "$PREFIX" $SEED_FLAG
             rm -rf "$PION_SRC"
           fi
           echo "$PREFIX/bin" >> "$GITHUB_PATH"
@@ -475,7 +413,7 @@ jobs:
       - name: Run sfpages (1,032 tests)
         run: |
           set -euo pipefail
-          export MBUI_APP_MOD="$PWD/apps/mbui"
+          export MBUI_APP_MOD="$PWD/pion/app"
           "$PIONC" fetch pion/app >/dev/null
           T0="$(date +%s)"
           "$PIONC" test --release --json pion/app/packages/sfpages
@@ -534,7 +472,6 @@ jobs:
             pion/client-core
             pion/base
             pion/rules
-            pion/tools/mbt2pion-monoid
 
       - name: Read the pinned Pion toolchain from pion/app/TOOLCHAIN
         id: pin
@@ -634,7 +571,7 @@ jobs:
             if [ "${{ steps.pin.outputs.use_seed }}" = "true" ]; then
               SEED_FLAG="--use-seed"
             fi
-            sh pion/tools/mbt2pion-monoid/ci_build_pion_toolchain.sh "$PION_SRC" "$PREFIX" $SEED_FLAG
+            sh pion/app/scripts/ci_build_pion_toolchain.sh "$PION_SRC" "$PREFIX" $SEED_FLAG
             rm -rf "$PION_SRC"
           fi
           echo "$PREFIX/bin" >> "$GITHUB_PATH"
@@ -735,9 +672,6 @@ jobs:
             pion/client-core
             pion/base
             pion/rules
-            pion/tools/mbt2pion-monoid
-            apps/mbui/e2e/traces
-            apps/mbui/screens
 
       - name: Read the pinned Pion toolchain from pion/app/TOOLCHAIN
         id: pin
@@ -792,7 +726,7 @@ jobs:
             if [ "${{ steps.pin.outputs.use_seed }}" = "true" ]; then
               SEED_FLAG="--use-seed"
             fi
-            sh pion/tools/mbt2pion-monoid/ci_build_pion_toolchain.sh "$PION_SRC" "$PREFIX" $SEED_FLAG
+            sh pion/app/scripts/ci_build_pion_toolchain.sh "$PION_SRC" "$PREFIX" $SEED_FLAG
             rm -rf "$PION_SRC"
           fi
           echo "$PREFIX/bin" >> "$GITHUB_PATH"
@@ -820,7 +754,7 @@ jobs:
       - name: Run sfapp_pages_test (616 tests)
         run: |
           set -euo pipefail
-          export MBUI_APP_MOD="$PWD/apps/mbui"
+          export MBUI_APP_MOD="$PWD/pion/app"
           "$PIONC" fetch pion/app >/dev/null
           T0="$(date +%s)"
           "$PIONC" test --release --json pion/app/packages/sfapp_pages_test
@@ -879,9 +813,6 @@ jobs:
             pion/client-core
             pion/base
             pion/rules
-            pion/tools/mbt2pion-monoid
-            apps/mbui/e2e/traces
-            apps/mbui/screens
 
       - name: Read the pinned Pion toolchain from pion/app/TOOLCHAIN
         id: pin
@@ -936,7 +867,7 @@ jobs:
             if [ "${{ steps.pin.outputs.use_seed }}" = "true" ]; then
               SEED_FLAG="--use-seed"
             fi
-            sh pion/tools/mbt2pion-monoid/ci_build_pion_toolchain.sh "$PION_SRC" "$PREFIX" $SEED_FLAG
+            sh pion/app/scripts/ci_build_pion_toolchain.sh "$PION_SRC" "$PREFIX" $SEED_FLAG
             rm -rf "$PION_SRC"
           fi
           echo "$PREFIX/bin" >> "$GITHUB_PATH"
@@ -964,15 +895,15 @@ jobs:
       - name: Run sfapp smoke + stillfail (11) + sfstorybook (32, exact 3-item upstream-red sig gate)
         run: |
           set -euo pipefail
-          export MBUI_APP_MOD="$PWD/apps/mbui"
+          export MBUI_APP_MOD="$PWD/pion/app"
           "$PIONC" fetch pion/app >/dev/null
           T0="$(date +%s)"
           "$PIONC" test --release --json --filter "picture coming pill" pion/app/packages/sfapp
           "$PIONC" test --release --json --filter "settings-home" pion/app/packages/sfapp
           "$PIONC" test --release --json pion/app/packages/stillfail
-          python3 pion/tools/mbt2pion-monoid/ci_run_sharded_tests.py pion/app/packages/sfstorybook \
+          python3 pion/app/scripts/ci_run_sharded_tests.py pion/app/packages/sfstorybook \
             --shard 1/1 \
-            --known-fail-file pion/tools/mbt2pion-monoid/sfstorybook_known_upstream_red.json
+            --known-fail-file pion/app/scripts/sfstorybook_known_upstream_red.json
           T1="$(date +%s)"
           echo "Phase sfapp smoke + stillfail + sfstorybook: $((T1 - T0))s"
 
@@ -1028,9 +959,6 @@ jobs:
             pion/client-core
             pion/base
             pion/rules
-            pion/tools/mbt2pion-monoid
-            apps/mbui/e2e/traces
-            apps/mbui/screens
 
       - name: Read the pinned Pion toolchain from pion/app/TOOLCHAIN
         id: pin
@@ -1085,7 +1013,7 @@ jobs:
             if [ "${{ steps.pin.outputs.use_seed }}" = "true" ]; then
               SEED_FLAG="--use-seed"
             fi
-            sh pion/tools/mbt2pion-monoid/ci_build_pion_toolchain.sh "$PION_SRC" "$PREFIX" $SEED_FLAG
+            sh pion/app/scripts/ci_build_pion_toolchain.sh "$PION_SRC" "$PREFIX" $SEED_FLAG
             rm -rf "$PION_SRC"
           fi
           echo "$PREFIX/bin" >> "$GITHUB_PATH"
@@ -1113,7 +1041,7 @@ jobs:
       - name: Run sfreplay_flows & sfapp_realsize link & runtime smoke
         run: |
           set -euo pipefail
-          export MBUI_APP_MOD="$PWD/apps/mbui"
+          export MBUI_APP_MOD="$PWD/pion/app"
           "$PIONC" fetch pion/app >/dev/null
           T0="$(date +%s)"
           "$PIONC" test --release --json --filter "jobs recording" pion/app/packages/sfreplay_flows
@@ -1155,203 +1083,6 @@ jobs:
             echo "::warning title=CI duration > 60s::pion-app-replay-realsize took ${ELAPSED}s (> 60s budget)"
           fi
 
-  mbt2pion-pilot-gates:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 3
-    env:
-      PION_CACHE_MAX_MB: "1024"
-    steps:
-      - name: Record job start time
-        run: |
-          now="$(date +%s)"
-          echo "JOB_START_EPOCH=$now" >> "$GITHUB_ENV"
-          echo "JOB_END=$((now + 175))" >> "$GITHUB_ENV"
-
-      - uses: actions/checkout@v5
-        with:
-          sparse-checkout: |
-            .github
-            pion/ui
-            pion/app
-            pion/client-core
-            pion/base
-            pion/rules
-            pion/tools/mbt2pion-monoid
-            libs/ui/src
-            apps/mbui/src
-            apps/mbui/e2e/traces
-            apps/mbui/screens
-
-      - uses: ./.github/actions/node
-
-      - uses: ./.github/actions/mbui-moonbit
-        with:
-          tools: ''
-
-      - name: Verify access to AFK-surf/pion, pion-packages, and invar (fail loudly)
-        env:
-          PION_TOKEN: ${{ secrets.PION_TOKEN }}
-        run: |
-          set -eu
-          if [ -n "${PION_TOKEN:-}" ]; then
-            auth_b64="$(printf 'x-access-token:%s' "$PION_TOKEN" | base64 | tr -d '\n\r')"
-            git config --global http.https://github.com/.extraheader "AUTHORIZATION: basic $auth_b64"
-          fi
-          PIDS=""
-          for repo in pion pion-packages invar; do
-            (
-              if ! GIT_TERMINAL_PROMPT=0 git ls-remote --exit-code "https://github.com/AFK-surf/${repo}.git" HEAD >/dev/null 2>&1; then
-                echo "::error::Cannot reach https://github.com/AFK-surf/${repo}.git (check PION_TOKEN secret scope)."
-                exit 1
-              fi
-            ) &
-            PIDS="$PIDS $!"
-          done
-          for p in $PIDS; do
-            wait "$p"
-          done
-
-      - name: Read the pinned Pion toolchain from pion/app/TOOLCHAIN
-        id: pin
-        run: |
-          sha="$(sh pion/app/scripts/check-toolchain.sh --read pion/app/TOOLCHAIN)" || exit 1
-          seed_sha="$(sh pion/app/scripts/check-toolchain.sh --read pion/app/TOOLCHAIN_SEED)" || exit 1
-          test "${#sha}" -eq 40
-          echo "pion_sha=$sha" >> "$GITHUB_OUTPUT"
-          if [ "$sha" = "$seed_sha" ]; then
-            echo "use_seed=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "use_seed=false" >> "$GITHUB_OUTPUT"
-          fi
-
-      - name: Restore pinned Pion toolchain & mbt2pion binary
-        id: pilot-toolchain-cache
-        uses: actions/cache/restore@v4
-        with:
-          path: ~/.cache/pion-ui-toolchain/${{ steps.pin.outputs.pion_sha }}
-          key: pion-ui-toolchain-pilot-linux-x64-v8-${{ steps.pin.outputs.pion_sha }}
-          restore-keys: |
-            pion-ui-toolchain-linux-x64-v8-${{ steps.pin.outputs.pion_sha }}
-
-      - name: Build pinned pionc & mbt2pion (--release, cache miss only)
-        if: steps.pilot-toolchain-cache.outputs.cache-hit != 'true'
-        run: |
-          set -eu
-          PREFIX="$HOME/.cache/pion-ui-toolchain/${{ steps.pin.outputs.pion_sha }}"
-          if [ ! -x "$PREFIX/bin/pionc" ] || [ ! -x "$PREFIX/bin/mbt2pion" ]; then
-            PION_SRC="$RUNNER_TEMP/pion-src"
-            mkdir -p "$PION_SRC"
-            git -C "$PION_SRC" init -q
-            git -C "$PION_SRC" remote add origin https://github.com/AFK-surf/pion.git
-            git -C "$PION_SRC" fetch --depth 1 origin "${{ steps.pin.outputs.pion_sha }}"
-            git -C "$PION_SRC" checkout -q FETCH_HEAD
-            SEED_FLAG=""
-            if [ "${{ steps.pin.outputs.use_seed }}" = "true" ]; then
-              SEED_FLAG="--use-seed"
-            fi
-            sh pion/tools/mbt2pion-monoid/ci_build_pion_toolchain.sh "$PION_SRC" "$PREFIX" --with-mbt2pion $SEED_FLAG
-            rm -rf "$PION_SRC"
-          fi
-
-      - name: Save pinned Pion toolchain & mbt2pion binary (main / workflow_dispatch)
-        if: (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && steps.pilot-toolchain-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
-        timeout-minutes: 1
-        continue-on-error: true
-        with:
-          path: ~/.cache/pion-ui-toolchain/${{ steps.pin.outputs.pion_sha }}
-          key: pion-ui-toolchain-pilot-linux-x64-v8-${{ steps.pin.outputs.pion_sha }}
-
-      - name: Restore Pion git checkouts
-        id: pilot-git-cache
-        uses: actions/cache/restore@v4
-        with:
-          path: ~/.cache/pion/git
-          key: pion-ui-git-v6-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
-          restore-keys: |
-            pion-ui-git-v6-
-
-      - name: Restore Pion CAS
-        id: pilot-cas-cache
-        uses: actions/cache/restore@v4
-        with:
-          path: ~/.cache/pion/cas
-          key: pion-ui-cas-pilot-linux-x64-v10-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
-          restore-keys: |
-            pion-ui-cas-linux-x64-v10-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
-            pion-ui-cas-pilot-linux-x64-v10-${{ steps.pin.outputs.pion_sha }}-
-            pion-ui-cas-linux-x64-v10-${{ steps.pin.outputs.pion_sha }}-
-
-      - name: Configure toolchain & resolve pinned invar checkout
-        run: |
-          set -eu
-          PREFIX="$HOME/.cache/pion-ui-toolchain/${{ steps.pin.outputs.pion_sha }}"
-          echo "$PREFIX/bin" >> "$GITHUB_PATH"
-          echo "PIONC=$PREFIX/bin/pionc" >> "$GITHUB_ENV"
-          echo "MBT2PION_BIN=$PREFIX/bin/mbt2pion" >> "$GITHUB_ENV"
-          "$PREFIX/bin/pionc" --version
-          "$PREFIX/bin/pionc" fetch pion/ui >/dev/null
-          INVAR_REV="$(sed -n 's/.*AFK-surf\/invar\.git.*rev *= *"\([0-9a-f]\{40\}\)".*/\1/p' pion/ui/pion.toml | head -n 1)"
-          test "${#INVAR_REV}" -eq 40
-          echo "INVAR_DIR=$HOME/.cache/pion/git/checkouts/$INVAR_REV" >> "$GITHUB_ENV"
-          echo "MBT_COMPAT_DIR=$HOME/.cache/pion/git/checkouts/$INVAR_REV/packages/mbt_compat" >> "$GITHUB_ENV"
-
-      - name: Run 6 negative mutation CI gates & 19-case 3-engine vertical pilot
-        run: |
-          MOON_BUILT_DIR="$RUNNER_TEMP/moon_pilot_built"
-          python3 - pion/tools/mbt2pion-monoid/pilot/moon_pilot libs/ui/src "$MOON_BUILT_DIR" \
-            libs/ui/src/controls/numbers.mbt libs/ui/src/controls/marked.mbt libs/ui/src/controls/tokens_data.mbt \
-            pion/tools/mbt2pion-monoid/pilot/mbt_transpile_src/pilot_core.mbt << 'PY'
-          import os, shutil, sys
-          moon_dir, libs_ui_src, out_dir = sys.argv[1], sys.argv[2], sys.argv[3]
-          extras = sys.argv[4:]
-          shutil.copytree(moon_dir, out_dir)
-          for dep in ("halt","dmath","zip","codec","signals","pixels","paint","text","flex","effect","damage","hostapi","view","ui"):
-              shutil.copytree(os.path.join(libs_ui_src, dep), os.path.join(out_dir, "src", dep), ignore=shutil.ignore_patterns("*_test.mbt","*_wbtest.mbt"))
-          for extra in extras:
-              shutil.copy2(extra, os.path.join(out_dir, "src", "controls", os.path.basename(extra)))
-          PY
-          (cd "$MOON_BUILT_DIR" && moon build --target wasm-gc >/dev/null)
-          export MOON_BUILT_DIR
-          # Run pilot first so shared `invar`/`sf` CAS warms cleanly without 2-vCPU contention;
-          # SKIP_WORKSPACE_TESTS=1 avoids duplicating `pion/ui` + `pion/app` (`sf_smoke`/`app_state`)
-          # already verified on the same commit by `pion-ui-check`.
-          SKIP_WORKSPACE_TESTS=1 sh pion/tools/mbt2pion-monoid/pilot/run_pilot.sh
-          sh pion/tools/mbt2pion-monoid/test_negative_gates.sh
-
-      - name: Check pilot cache save budget (main / workflow_dispatch)
-        id: pilot-save-budget
-        if: github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch'
-        run: |
-          left=$(( JOB_END - $(date +%s) ))
-          if [ "$left" -ge 25 ]; then
-            rm -rf ~/.cache/pion/cas/testbin ~/.cache/pion/cas/bin ~/.cache/pion/cas/ssa \
-              ~/.cache/pion/cas/pins ~/.cache/pion/cas/ssa_tmp ~/.cache/pion/cas/ws_stage 2>/dev/null || true
-            echo "Saving pruned pilot CAS ($(du -sh ~/.cache/pion/cas 2>/dev/null | cut -f1)) with ${left}s before JOB_END"
-            echo "ok=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "Skipping pilot CAS cache save (${left}s before JOB_END, 25s reserve required)"
-            echo "ok=false" >> "$GITHUB_OUTPUT"
-          fi
-
-      - name: Save Pion CAS (main / workflow_dispatch)
-        if: (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && steps.pilot-cas-cache.outputs.cache-hit != 'true' && steps.pilot-save-budget.outputs.ok == 'true'
-        uses: actions/cache/save@v4
-        timeout-minutes: 1
-        continue-on-error: true
-        with:
-          path: ~/.cache/pion/cas
-          key: pion-ui-cas-pilot-linux-x64-v10-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
-
-      - name: Warn if job exceeded 60s budget
-        if: always()
-        run: |
-          ELAPSED=$(( $(date +%s) - ${JOB_START_EPOCH:-$(date +%s)} ))
-          echo "Job elapsed: ${ELAPSED}s"
-          if [ "$ELAPSED" -gt 60 ]; then
-            echo "::warning title=CI duration > 60s::mbt2pion-pilot-gates took ${ELAPSED}s (> 60s budget)"
-          fi
-
   pion-app-host-build:
     runs-on: ubuntu-24.04
     timeout-minutes: 3
@@ -1368,16 +1099,12 @@ jobs:
         with:
           sparse-checkout: |
             .github
-            apps/mbui/src/host
-            apps/mbui/src/sfcore/apple_product.h
-            libs/ui/src/host/mini_json.h
-            libs/ui/src/host/post_api.h
+            client/hermes-host
             pion/ui
             pion/app
             pion/client-core
             pion/base
             pion/rules
-            pion/tools/mbt2pion-monoid
 
       - name: Read the pinned Pion toolchain from pion/app/TOOLCHAIN
         id: pin
@@ -1466,7 +1193,7 @@ jobs:
             if [ "${{ steps.pin.outputs.use_seed }}" = "true" ]; then
               SEED_FLAG="--use-seed"
             fi
-            sh pion/tools/mbt2pion-monoid/ci_build_pion_toolchain.sh "$PION_SRC" "$PREFIX" $SEED_FLAG
+            sh pion/app/scripts/ci_build_pion_toolchain.sh "$PION_SRC" "$PREFIX" $SEED_FLAG
             rm -rf "$PION_SRC"
             echo "pionc toolchain built in $(( $(date +%s) - T_B0 ))s"
           fi
@@ -1536,7 +1263,7 @@ jobs:
           sh pion/app/scripts/check-ui-ts-symbols.sh "$RUNNER_TEMP/libstillfail_ui_ts_linux.a"
           "$PIONC" test --release --json pion/app/packages/stillfail_host_ts
           echo "Phase STILLFAIL_CORE=ts UI staticlib, symbols and closed loop: $(( $(date +%s) - TT0 ))s"
-          # STILLFAIL_UI=pion's Linux link (apps/mbui/scripts/linux.sh): that library made a program by the app's own
+          # The Linux app's link (pion/app/scripts/linux.sh): that library made a program by the app's own
           # link, scripts/link-stillfail-ts.sh (its system libraries read from the packages' [link.linux]), over a
           # stand-in core_api.h core: no symbol left unresolved.
           TL0="$(date +%s)"
@@ -1625,16 +1352,12 @@ jobs:
         with:
           sparse-checkout: |
             .github
-            apps/mbui/src/host
-            apps/mbui/src/sfcore/apple_product.h
-            libs/ui/src/host/mini_json.h
-            libs/ui/src/host/post_api.h
+            client/hermes-host
             pion/ui
             pion/app
             pion/client-core
             pion/base
             pion/rules
-            pion/tools/mbt2pion-monoid
 
       - name: Read the pinned Pion toolchain from pion/app/TOOLCHAIN
         id: pin
@@ -1651,8 +1374,7 @@ jobs:
           fi
           src_hash="$(git rev-parse \
             HEAD:pion/ui HEAD:pion/app HEAD:pion/client-core HEAD:pion/base HEAD:pion/rules \
-            HEAD:apps/mbui/src/host HEAD:apps/mbui/src/sfcore/apple_product.h \
-            HEAD:libs/ui/src/host/mini_json.h HEAD:libs/ui/src/host/post_api.h | sha256sum | cut -c1-12)"
+            HEAD:client/hermes-host | sha256sum | cut -c1-12)"
           test "${#src_hash}" -eq 12
           echo "src_hash=$src_hash" >> "$GITHUB_OUTPUT"
 
@@ -1781,7 +1503,7 @@ jobs:
             if [ "${{ steps.pin.outputs.use_seed }}" = "true" ]; then
               SEED_FLAG="--use-seed"
             fi
-            CC=gcc sh pion/tools/mbt2pion-monoid/ci_build_pion_toolchain.sh "$PION_SRC" "$PREFIX" $SEED_FLAG
+            CC=gcc sh pion/app/scripts/ci_build_pion_toolchain.sh "$PION_SRC" "$PREFIX" $SEED_FLAG
             echo "Phase Windows pionc toolchain build: $(( $(date +%s) - T_B0 ))s"
           fi
           for pid in $CHECKOUT_PIDS; do wait "$pid"; done
@@ -1829,7 +1551,7 @@ jobs:
             "$RUNNER_TEMP/win_pthread_test.exe"
             # secure.* on Windows (DPAPI, Windows Hello compiled in, Electron's sealed keys taken once and never after
             # a delete), run against this runner's own DPAPI.
-            clang -O2 -Wall -Wextra -Werror -Iapps/mbui/src/host -Ipion/base/packages/shell/native \
+            clang -O2 -Wall -Wextra -Werror -Iclient/hermes-host -Ipion/app/native -Ipion/base/packages/shell/native \
               pion/client-core/packages/core_runtime/native/core_secure_win_test.c \
               -lcrypt32 -lbcrypt -lshell32 -lole32 -loleaut32 -luser32 -lruntimeobject -o "$RUNNER_TEMP/core_secure_win_test.exe"
             "$RUNNER_TEMP/core_secure_win_test.exe"
@@ -1842,7 +1564,7 @@ jobs:
           export CC=clang CXX=clang++ AR=llvm-ar PIONC_JOBS=4
           RC_HOST=0
           sh pion/app/scripts/check-native-host.sh windows "$RUNNER_TEMP/windows" || RC_HOST=$?
-          # STILLFAIL_UI=pion's Windows link (apps/mbui/scripts/win.sh): the STILLFAIL_CORE=ts UI library made a
+          # The Windows app's link (pion/app/scripts/win.sh): the STILLFAIL_CORE=ts UI library made a
           # stillfail.exe by the app's own link, scripts/link-stillfail-ts.sh (its system libraries and WebView2's
           # loader read from the packages' [link.windows]), over a stand-in core_api.h core: lld-link leaves no symbol
           # unresolved. (Pion's runtime built by this clang from PION_RT_SRC, not the MinGW toolchain's PION_RT_LIB.)
@@ -1968,16 +1690,12 @@ jobs:
         with:
           sparse-checkout: |
             .github
-            apps/mbui/src/host
-            apps/mbui/src/sfcore/apple_product.h
-            libs/ui/src/host/mini_json.h
-            libs/ui/src/host/post_api.h
+            client/hermes-host
             pion/ui
             pion/app
             pion/client-core
             pion/base
             pion/rules
-            pion/tools/mbt2pion-monoid
 
       - name: Read the pinned Pion toolchain from pion/app/TOOLCHAIN
         id: pin
@@ -1994,8 +1712,7 @@ jobs:
           fi
           src_hash="$(git rev-parse \
             HEAD:pion/ui HEAD:pion/app HEAD:pion/client-core HEAD:pion/base HEAD:pion/rules \
-            HEAD:apps/mbui/src/host HEAD:apps/mbui/src/sfcore/apple_product.h \
-            HEAD:libs/ui/src/host/mini_json.h HEAD:libs/ui/src/host/post_api.h | sha256sum | cut -c1-12)"
+            HEAD:client/hermes-host | sha256sum | cut -c1-12)"
           test "${#src_hash}" -eq 12
           echo "src_hash=$src_hash" >> "$GITHUB_OUTPUT"
 
@@ -2122,7 +1839,7 @@ jobs:
             if [ "${{ steps.pin.outputs.use_seed }}" = "true" ]; then
               SEED_FLAG="--use-seed"
             fi
-            CC=gcc sh pion/tools/mbt2pion-monoid/ci_build_pion_toolchain.sh "$PION_SRC" "$PREFIX" $SEED_FLAG
+            CC=gcc sh pion/app/scripts/ci_build_pion_toolchain.sh "$PION_SRC" "$PREFIX" $SEED_FLAG
             echo "Phase Windows pionc toolchain build: $(( $(date +%s) - T_B0 ))s"
           fi
           for pid in $CHECKOUT_PIDS; do wait "$pid"; done
@@ -2246,16 +1963,12 @@ jobs:
         with:
           sparse-checkout: |
             .github
-            apps/mbui/src/host
-            apps/mbui/src/sfcore/apple_product.h
-            libs/ui/src/host/mini_json.h
-            libs/ui/src/host/post_api.h
+            client/hermes-host
             pion/ui
             pion/app
             pion/client-core
             pion/base
             pion/rules
-            pion/tools/mbt2pion-monoid
 
       - name: Read the pinned Pion toolchain from pion/app/TOOLCHAIN
         id: pin
@@ -2272,8 +1985,7 @@ jobs:
           fi
           src_hash="$(git rev-parse \
             HEAD:pion/ui HEAD:pion/app HEAD:pion/client-core HEAD:pion/base HEAD:pion/rules \
-            HEAD:apps/mbui/src/host HEAD:apps/mbui/src/sfcore/apple_product.h \
-            HEAD:libs/ui/src/host/mini_json.h HEAD:libs/ui/src/host/post_api.h | sha256sum | cut -c1-12)"
+            HEAD:client/hermes-host | sha256sum | cut -c1-12)"
           test "${#src_hash}" -eq 12
           echo "src_hash=$src_hash" >> "$GITHUB_OUTPUT"
 
@@ -2400,7 +2112,7 @@ jobs:
             if [ "${{ steps.pin.outputs.use_seed }}" = "true" ]; then
               SEED_FLAG="--use-seed"
             fi
-            CC=gcc sh pion/tools/mbt2pion-monoid/ci_build_pion_toolchain.sh "$PION_SRC" "$PREFIX" $SEED_FLAG
+            CC=gcc sh pion/app/scripts/ci_build_pion_toolchain.sh "$PION_SRC" "$PREFIX" $SEED_FLAG
             echo "Phase Windows pionc toolchain build: $(( $(date +%s) - T_B0 ))s"
           fi
           for pid in $CHECKOUT_PIDS; do wait "$pid"; done
@@ -2518,7 +2230,6 @@ jobs:
             pion/client-core
             pion/base
             pion/rules
-            pion/tools/mbt2pion-monoid
             pion/app/scripts
             client/core-ts/src/db
 
@@ -2565,7 +2276,7 @@ jobs:
             if [ "${{ steps.pin.outputs.use_seed }}" = "true" ]; then
               SEED_FLAG="--use-seed"
             fi
-            sh pion/tools/mbt2pion-monoid/ci_build_pion_toolchain.sh "$PION_SRC" "$PREFIX" $SEED_FLAG
+            sh pion/app/scripts/ci_build_pion_toolchain.sh "$PION_SRC" "$PREFIX" $SEED_FLAG
             rm -rf "$PION_SRC"
           fi
           echo "$PREFIX/bin" >> "$GITHUB_PATH"
@@ -2703,9 +2414,8 @@ jobs:
             pion/client-core
             pion/base
             pion/rules
-            pion/tools/mbt2pion-monoid
             pion/app/scripts
-            apps/mbui/src/host
+            client/hermes-host
             cloud/src
             station/src/api
             client/core-ts/src/station
@@ -2754,7 +2464,7 @@ jobs:
             if [ "${{ steps.pin.outputs.use_seed }}" = "true" ]; then
               SEED_FLAG="--use-seed"
             fi
-            sh pion/tools/mbt2pion-monoid/ci_build_pion_toolchain.sh "$PION_SRC" "$PREFIX" $SEED_FLAG
+            sh pion/app/scripts/ci_build_pion_toolchain.sh "$PION_SRC" "$PREFIX" $SEED_FLAG
             rm -rf "$PION_SRC"
           fi
           echo "PIONC=$PREFIX/bin/pionc" >> "$GITHUB_ENV"

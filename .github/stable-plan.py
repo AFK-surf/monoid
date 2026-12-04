@@ -13,8 +13,9 @@ The release's notes (docs/releases/0.1.<n>.md, on main) name it by its version, 
 Its apps' UI (`ui`) is STILLFAIL_UI's, the pure-Pion one (pion/app), where the release's checkout builds it with no
 MoonBit (.github/actions/pion-ui, every beta's since #10057, and the Node fallbacks of win.sh's variant and
 scripts/assets, since #10130: test/mbui-nomoon-fallbacks.test.ts, or no apps/mbui/scripts/assets at all once apps/mbui
-is gone), else mbui's (apps/mbui): a release branch picked onto an older base builds what that base can. Its web
-artifact is the beta's of that UI (a pure-Pion web's `cloud-web-pion-<sha>`).
+is gone), else mbui's (apps/mbui): a release branch picked onto an older base builds what that base can. A release
+with apps/mbui gone and the app's scripts in pion/app/scripts builds only the pure-Pion one, whatever STILLFAIL_UI says.
+Its web artifact is the beta's of that UI (a pure-Pion web's `cloud-web-pion-<sha>`).
 """
 import json
 import os
@@ -38,6 +39,9 @@ def has(sha, path):
 
 def ui_of(sha):
     """The UI the release's apps and web are built with: STILLFAIL_UI's where its checkout can build it, else mbui's."""
+    # (apps/mbui gone, its scripts pion/app/scripts': nothing of mbui's left to build)
+    if not has(sha, 'apps/mbui') and has(sha, 'pion/app/scripts/beta.sh'):
+        return 'pion'
     if os.environ.get('STILLFAIL_UI', 'mbui') != 'pion':
         return 'mbui'
     # (stable.yml installs no MoonBit for it: before #10130 win.sh's variant and scripts/assets still built theirs)

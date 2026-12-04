@@ -1,5 +1,5 @@
-// Real `apps/mbui` `sfreplay` recording protocol & keyed-delta differential parity audit.
-// Scans every real recording in `apps/mbui/e2e/traces/*.trace` and `apps/mbui/e2e/tapes/*.trace`,
+// Real `sfreplay` recording protocol & keyed-delta differential parity audit.
+// Scans every real recording in `pion/app/e2e/traces/*.trace` and `pion/app/e2e/tapes/*.trace`,
 // drives the compiled native `pion/client-core/packages/parity_cli` binary over JSONL RPC, and
 // asserts 0 diffs against `client/core-ts/src/{protocol,collections,digest}.ts` plus validates
 // `pion/client-core/scripts/coverage-ledger.mjs --json`.
@@ -111,11 +111,11 @@ after(() => {
 
 /**
  * Load all real `ClientMessage` records and consecutive keyed-topic snapshots from
- * `apps/mbui/e2e/traces/*.trace` and `apps/mbui/e2e/tapes/*.trace`.
+ * `pion/app/e2e/traces/*.trace` and `pion/app/e2e/tapes/*.trace`.
  */
 function loadRealSfreplayCorpus() {
-  const tracesDir = path.join(repoRoot, "apps/mbui/e2e/traces");
-  const tapesDir = path.join(repoRoot, "apps/mbui/e2e/tapes");
+  const tracesDir = path.join(repoRoot, "pion/app/e2e/traces");
+  const tapesDir = path.join(repoRoot, "pion/app/e2e/tapes");
 
   const traceFiles = fs.readdirSync(tracesDir).filter((f) => f.endsWith(".trace")).sort();
   const tapeFiles = fs.readdirSync(tapesDir).filter((f) => f.endsWith(".trace")).sort();

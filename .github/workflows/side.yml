@@ -21,10 +21,10 @@ jobs:
   side:
     strategy:
       fail-fast: false
-      # One at a time: the mesh's tests compare real round trips, and locks/rigs start local clouds, relays and stations.
+      # One at a time: the mesh's tests compare real round trips.
       max-parallel: 1
       matrix:
-        part: [core-ts, rust, station-pion, pion-scale, locks, locks-moved, locks-as-moved, rigs, rigs-as-moved, cloud]
+        part: [core-ts, rust, station-pion, pion-scale, cloud]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -32,7 +32,7 @@ jobs:
       - uses: actions/checkout@v5
         with: { fetch-depth: 0 }
       - uses: ./.github/actions/setup
-      - uses: ./.github/actions/mbui-moonbit
+      - uses: ./.github/actions/moonbit
       - uses: ./.github/actions/natives
         with: { harness: 'true' }
       - if: matrix.part == 'core-ts'
@@ -43,13 +43,6 @@ jobs:
         run: cd cloud && pnpm install --frozen-lockfile
       - name: side (${{ matrix.part }})
         run: sh scripts/side.sh ${{ matrix.part }}
-      # (what a failed locks or rigs kept before its down, scripts/e2e-local.sh `kept`: the cloud's, the relay's and each
-      # station's logs apart, each device's record of its links, the stations' locks; run 42815367472's device E was
-      # refused a handshake five times, and its log could not say by which process or what E had dialled)
-      - if: failure() && (matrix.part == 'locks' || matrix.part == 'locks-moved' || matrix.part == 'locks-as-moved' || matrix.part == 'rigs' || matrix.part == 'rigs-as-moved')
-        continue-on-error: true
-        uses: actions/upload-artifact@v4
-        with: { name: "side-${{ matrix.part }}-${{ github.run_id }}-${{ github.run_attempt }}", path: "${{ runner.temp }}/side-${{ matrix.part }}/kept", retention-days: 3, if-no-files-found: ignore }
 
   # The station's side tests, which boot iOS Simulators on macos-ci.
   side-mac:
@@ -76,7 +69,7 @@ jobs:
           if [ $# -eq 2 ]; then u=$($S create "still.fail side shared" "$1" "$2"); echo "SIM_SHARED_UDID=$u" >> "$GITHUB_ENV"; ($S boot "$u" >/dev/null 2>&1 &); fi
           set -- $(picked duo)
           if [ $# -eq 2 ]; then u=$($S create "still.fail side duo" "$1" "$2"); echo "SIM_DUO_UDID=$u" >> "$GITHUB_ENV"; ($S boot "$u" >/dev/null 2>&1 &); fi
-      - uses: ./.github/actions/mbui-moonbit
+      - uses: ./.github/actions/moonbit
       - uses: ./.github/actions/natives
         with: { harness: 'true' }
       - run: pnpm install --frozen-lockfile && cd station && pnpm install --frozen-lockfile

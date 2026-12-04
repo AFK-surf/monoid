@@ -12,7 +12,7 @@ on:
       - "shared/release-signed.ts"
       - "scripts/release-sign.ts"
       - "scripts/mac-feeds.sh"
-      - "apps/mbui/linux/install.sh"
+      - "pion/app/linux/install.sh"
       - ".github/workflows/pion-updater.yml"
       - ".github/actions/pion-cas/**"
   workflow_dispatch:
@@ -51,7 +51,7 @@ jobs:
             scripts/delta.ts
             scripts/release-included.ts
             scripts/changelog.ts
-            apps/mbui/linux/install.sh
+            pion/app/linux/install.sh
 
       - name: Cache pinned Pion toolchain
         uses: actions/cache@v4
@@ -180,7 +180,7 @@ jobs:
             scripts/delta.ts
             scripts/release-included.ts
             scripts/changelog.ts
-            apps/mbui/linux/install.sh
+            pion/app/linux/install.sh
 
       - name: Cache pinned Pion toolchain
         uses: actions/cache@v4

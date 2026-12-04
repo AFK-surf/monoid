@@ -1,5 +1,5 @@
-# The pure-Pion still.fail UI over whatever `apps/mbui/src/host/core_api.h` core the app links (`STILLFAIL_CORE=ts`:
-# `client/core-ts` in Hermes on the Rust shell, `apps/mbui/src/host/{apple_core.mm,linux_core.c,win_core.c,android_core.c}`),
+# The pure-Pion still.fail UI over whatever `client/hermes-host/core_api.h` core the app links (`STILLFAIL_CORE=ts`:
+# `client/core-ts` in Hermes on the Rust shell, `client/hermes-host/{apple_core.mm,linux_core.c,win_core.c,android_core.c}`),
 # built as a static library (`scripts/build-stillfail.sh <platform>` with `STILLFAIL_CORE=ts`). The same native sources as
 # `stillfail_host` compiled with `-DSTILLFAIL_CORE_TS`, without `pion/client-core` (`core_runtime`, `core_pion.c`) or
 # `pion/base`'s shell: the library defines no `mb_core_*`, `pion_core_runtime_*` or `sf_shell_*` symbol and leaves only
@@ -29,9 +29,8 @@ cc_flags = [
   "-O2",
   "-fobjc-arc",
   "-DSTILLFAIL_CORE_TS",
-  "-I../../../../apps/mbui/src/host",
-  "-I../../../../apps/mbui/src/sfcore",
-  "-I../../../../libs/ui/src/host",
+  "-I../../../../client/hermes-host",
+  "-I../../native",
   "-I../core/native",
 ]
 frameworks = [
@@ -56,9 +55,8 @@ cc_flags = [
   "-O2",
   "-fobjc-arc",
   "-DSTILLFAIL_CORE_TS",
-  "-I../../../../apps/mbui/src/host",
-  "-I../../../../apps/mbui/src/sfcore",
-  "-I../../../../libs/ui/src/host",
+  "-I../../../../client/hermes-host",
+  "-I../../native",
   "-I../core/native",
 ]
 frameworks = [
@@ -80,8 +78,8 @@ c_sources = [
 cc_flags = [
   "-O2",
   "-DSTILLFAIL_CORE_TS",
-  "-I../../../../apps/mbui/src/host",
-  "-I../../../../libs/ui/src/host",
+  "-I../../../../client/hermes-host",
+  "-I../../native",
   "-I../core/native",
   "-I/usr/include/gtk-4.0",
   "-I/usr/include/pango-1.0",
@@ -113,8 +111,8 @@ cc_flags = [
   "-DSTILLFAIL_CORE_TS",
   # (the MSVC CRT calls getenv, _wgetenv and _snwprintf unsafe; the station and glue use them as their POSIX twins)
   "-D_CRT_SECURE_NO_WARNINGS",
-  "-I../../../../apps/mbui/src/host",
-  "-I../../../../libs/ui/src/host",
+  "-I../../../../client/hermes-host",
+  "-I../../native",
   "-I../core/native",
 ]
 libs = ["kernel32", "advapi32", "ws2_32", "userenv", "bcrypt", "ntdll", "ole32", "oleaut32", "shell32", "taskschd", "crypt32", "winhttp", "user32"]
@@ -128,7 +126,8 @@ cc_flags = [
   "-O2",
   "-fPIC",
   "-DSTILLFAIL_CORE_TS",
-  "-I../../../../apps/mbui/src/host",
+  "-I../../../../client/hermes-host",
+  "-I../../native",
   "-I../core/native",
 ]
 libs = ["log", "dl", "m"]

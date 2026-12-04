@@ -1,5 +1,5 @@
 /* Pure-Pion native trace/emit file I/O for `pion/app/packages/sfreplay`
- * (`apps/mbui/src/sfreplay/trace_files.c` parity, zero MoonBit headers). */
+ * (the trace reader of the MoonBit app it was ported from, zero MoonBit headers). */
 
 #if !defined(_WIN32) && !defined(_POSIX_C_SOURCE)
 #define _POSIX_C_SOURCE 200809L
@@ -56,11 +56,11 @@ static char *pion_sfr_slurp(const char *path, int64_t *ok_out) {
   return buf;
 }
 
-/* Try `<dir>/e2e/traces/<name>.trace` and `<dir>/apps/mbui/e2e/traces/<name>.trace`. */
+/* Try `<dir>/e2e/traces/<name>.trace` and `<dir>/pion/app/e2e/traces/<name>.trace`. */
 static char *pion_sfr_under(const char *dir, const char *name, int64_t *ok_out) {
   static const char *const suffixes[] = {
       "/e2e/traces/",
-      "/apps/mbui/e2e/traces/",
+      "/pion/app/e2e/traces/",
   };
   for (size_t i = 0; i < 2; i++) {
     size_t k = strlen(dir) + strlen(suffixes[i]) + strlen(name) + 8;
