@@ -11,6 +11,8 @@
   - `#remote` (`pion/station/packages/sessions_remote/`): owns cross-station `station_task` tracking, mirror sweeps, and two-way directory sync (`fs.scan`, `zstd.pack`). Node (`station/src/jobs/remote.ts`, `station/src/jobs/dirsync.ts`) owns the mesh bus, file bytes, bulk queue, returned patches, protected folders, and load. No TypeScript sync fallback exists (`station/test/dirsync-reference.ts`, verified by `station/test/mb-dirsync.test.ts`).
   - `#live` (`pion/station/packages/sessions_jobs_live/src/live.pion`, `station/src/sessions/live.ts`): tracks running turns, rates, background tasks, checklists, and live transcript entries. Node handles transcript locations, pages via separate reader processes (so long reads never stall actors), file watches, usage counter, and stream listeners (`station/src/api/events.ts` `heldWaits`).
 
+- Every station-authored entry carries a notice code (`entries.notice`, `station/src/ops/notice-code.ts`) beside its text in the station's language, except a run change's (clients say its `change`, by design), and a `Said` is made of a code: clients say the station's words in their reader's language. Text stored before codes stays byte for byte what it was (a `Said` may keep its old words beside a code that says more, `words`), so old cores read no change; a code is stored only when `validCode`. Third-party words (a provider's, an OS's, an agent's) stay verbatim values in a code, never station words; a code from another station or the program is taken only when `validCode`.
+
 ## Turn states, cards, and deciders
 
 - Never forward an agent's plain text answer. Agents post with `chat_post` and end every turn with `all_done`, `need_human`, or `waiting`.

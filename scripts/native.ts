@@ -2269,7 +2269,8 @@ async function main(argv: string[]) {
       return;
     }
     case "status": {
-      const remote = await published();
+      const allNames = Object.entries(PARTS).flatMap(([p, part]) => part.targets.map((t) => asset(p, t, key(p, t))));
+      const remote = await publishedNames(allNames);
       for (const [p, part] of Object.entries(PARTS)) for (const t of part.targets) {
         const k = key(p, t);
         const local = complete(cached(p, t, k), p, t) ? "cached" : "-";
@@ -2336,7 +2337,9 @@ async function main(argv: string[]) {
       // (--publish-store: the release not asked, only the store; cache-only `ensure` with every wanted part already
       // cached asks neither GitHub nor the store — probing the store serially for already-cached parts burned 62 s per
       // part when R2 timed out from Shanghai, cutting natives-mac-main at 5 minutes, 46084334509)
-      const listed = publish || (!publishStore && (Boolean(outbox) || todo.length > 0)) ? await published() : null;
+      const listed = publish || (!publishStore && (Boolean(outbox) || todo.length > 0))
+        ? await publishedNames(wanted.map(([p, t]) => asset(p, t, key(p, t))))
+        : null;
       const remote = listed ?? new Set<string>();
       // Its assets listed: it is there. Else asked again, and said missing only when GitHub says so: a request that did
       // not get through (EOF) was taken for a missing release (mbui-media-runtime 41457910309).

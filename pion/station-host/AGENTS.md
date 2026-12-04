@@ -19,8 +19,22 @@ through `Handler::Later`, never by blocking it. Standalone `update` CLI
 (`host_main/src/update_cli.pion`) delegates to `station_cli::run_update_command`.
 
 Members' devices reach the station only through host_mesh's member door: a business package serves the
-`MemberAsk`s it is handed (host_sessions: chats, the vault's routes) for the `Viewer` they carry, within that
-viewer's workspace. Full-duplex member streams (`head.terminal`, `head.adb`) are classified on the first head line
+`MemberAsk`s it is handed (host_sessions: chats, the vault's routes, the drive's) for the `Viewer` they carry, within that
+viewer's workspace, answering with headers of its own where it has them (`MemberAsk::answer_headers`: a drive read's
+`stillfail-total`; a keyed write's retry given them again, host_mesh `told_headers`). Members' `/drive/*` (api/routes/drive.ts, routes/transfers.ts) is host_connects' drive on
+host_sessions' wait pool, sharing the station door's transfers and grants (`ConnectsHandle.drive`): a joined
+workspace has its own pinned folders (`drive.workspaces[<id>]`), every folder (the picker, pinning roots, zips) only a
+home member who may write, roots pinned through host_upkeep's `update_config`, a member's transfers their own, `GET
+/overview`'s drive `GET /drive`'s (host_connects `drive_view.pion`); a zip is made apart in the temporary files and read
+from its own `root`; a file or folder sent in a chat (`POST /drive/stage`) waits where uploads wait, named and placed
+by host_sessions `upload_place` as an upload is, so a message takes it as it takes one; `transfers: false` until copies between stations are made here; no `/drive/watch` over the door
+(`watch: false`), the app reading a folder as it shows it. Session attachment reads (`GET /sessions/:key/files`,
+`GET /sessions/:key/parts` with `stillfail-total` and archived `workspace.tar.zst` fallback) and staged uploads
+(`POST /uploads`, `POST /uploads/parts` with per-`id` serialization, `O_NOFOLLOW` `.part-<id>` assembly, overlap
+idempotency, and optional `sha256` dedup) run on `host_sessions`' `WaitPool` (`member_files.pion`, `uploads.pion`),
+while `host_mesh/src/member.pion` drains and discards trailing inbound bytes on early 413/floor rejections so
+sequential senders never block on QUIC receive flow control.
+Full-duplex member streams (`head.terminal`, `head.adb`) are classified on the first head line
 and dispatched via `DuplexQueue[MemberDuplexOpen]`; Phone `op: "share"` hands private `AF_UNIX` `socketpair(2)`
 endpoints directly from the authorized `host_devices` actor to reverse QUIC bi-streams (`ReverseBiOpener::open` on
 `door.conn`, zero bare TCP listener), persists signed `adb_revokes` in SQLite (256/owner cap, surviving restart),
@@ -35,7 +49,38 @@ handed on as it came. It runs the machine's CLI logins (`logins.pion`, the `logi
 between stations), admin profile sign-ins (`profile_logins.pion`: `POST /admin-api/logins`, `DELETE /admin-api/logins/:id`,
 `overview.logins`), and machine-login profiles (`host_upkeep::MachineLogins::overview_json`/`refresh_now`,
 `POST /admin-api/profiles/machine`). At a handover it leaves agents' runners running and takes up those it finds
-(`warm.pion` `left_runner`), and adopts jobs the store lists as running.
+(`warm.pion` `left_runner`), and adopts jobs the store lists as running. A turn under way is handed over both ways, never
+ended or given again: as it stops, the host lets its warm runners go and settles what their turns said (the input written
+acknowledged) before the store and the sessions' transport close, ends every other turn under way, and writes
+`<data>/run/handover.json` in Node's format (`handover_file.pion`): each session whose runner it leaves, with no agent and
+the turn under way on it by its id, which Node takes up as a runner found after a crash (hub.ts `adopt`). As it starts it
+claims the newest snapshot (`handover.json`, or a claim a dead process left: station_sessions_host `discover_handover_os`),
+follows each turn it names (or a running session's open one) on its runner to its end (`adopt_turn.pion`, ending one whose
+runner is gone, and every other turn the store says was under way, as cut off, after it ended the runners of every
+runtime it follows no turn on), and only then lets the
+file go; a corrupt or oversized one is set aside as Node sets it aside. What is left of a wait a session's last turn
+ended in goes in its snapshot (`waitingMs`, `waitingSeconds`) both ways, and `waiting_timers.pion` arms monotonic
+waiting-turn timers (including `watch: true`, defaulting to 60 s; when due, re-arming while `has_session_active_watch`
+is true unless `wait_watch` is explicitly false, else firing once with `waitOver` or `GO_ON_AFTER_OVERLOADED`; keeping
+due timers across `rooms.held` until `Release(key)`, preserving them across `Evict`, persisting `stopWait` on stop/downgrade,
+and restoring both snapshot entries and any uncovered SQLite waits on startup with elapsed waits clamped to 0 ms). A runner's output is acknowledged only once whole lines of it were taken in (`RunnerSocket::consumed`), so the
+next process reads on from a line's start.
+
+A member's reads (mesh/served.ts `SERVED_ROUTES`: chats, sessions, threads, jobs) are the reader's own readops
+(`member_reads.pion`: reader_serve `route_read`, reader_data `answer_in_result`) on the sessions actor's connection in one
+read snapshot, a read refused for an index still to be made asked again once its builder made it (`bring_on`); the
+indexes those reads go by are installed as the store opens, as store.ts installs them (station_store `read_indexes.pion`),
+or by the first read after where another writer held the store then.
+A session, thread or job the member does not see (another workspace's, one handed away, another station's task of
+another workspace) is none for them before anything is read, written or answered from a kept key (`unseen`, seen.ts
+`elsewhere`); a write to a chat handed to a station of their workspace is told where it went (409 `moved`, `went`). `GET /status` says what of this host's own parts there is in the member's workspace (`edge`),
+never a part it does not have. Every member's write with an `idempotency-key` is answered once (host_mesh
+`member_once.pion`, api/admin.ts `once`), after what it asks was checked theirs (`member_refused`: `readOnly`,
+`elsewhere`): the door's own routes by the door, the sessions actor's by its `OnceBook`, settled by its own answer
+however late on whatever thread, a retry meanwhile waiting for it, ten minutes by the wall clock; every answer says so
+(`stillfail-idempotent`, with `stillfail-build`: a core keeps the mark for the whole station). Its messages go to the
+next process in Node's kept-sends file in `<data>/run` both ways. A lost station's chats staged in `<data>/restore/` are taken back by the copy's
+restore builder before any actor opens the store (host_main `take_back.pion`, main.ts `beforeStore`).
 
 The overview is one for the station's own door and a member's (`overview_admin.pion`, `profiles_view.pion`: Node's
 `profilesView` shape, which the core's `Overview` shape checks). A member's is of their workspace alone
@@ -137,10 +182,27 @@ connects again as config.json says (one gone let go from the registry too). It t
 a hand-over carries every transcript of a chat whichever home wrote it; a file there of its own bytes is kept aside,
 never taken for another.
 
+An ACP turn (Antigravity CLI, Devin, Hermes Agent, Kiro, Grok Build: `acp.pion`, each runtime's own ways in
+`acp_runtimes.pion` as acp.ts's driver hooks) keeps the station's transcript of its session, but Grok Build's, which
+keeps its own (`kept.pion`, acp.ts `KeptTranscript`: `<home>/<runtime>/sessions/<id>.jsonl`, written where that
+directory links, never through a link at the file, 0600 in a 0700 directory), its lines said by parse_acp's `Session`
+but the opening, the usage and an end by the process going away; a session is loaded again only where the station keeps
+it (and Antigravity CLI its conversation, Grok Build its directory), and goes on in a new one when the load is refused.
+Antigravity CLI's model catalog is checked before the session id is kept anywhere. Devin, Hermes Agent, Kiro and Grok
+Build are given the station's instructions (Devin's and Kiro's as rules written for the session, with the workspace's
+skills linked there unless the chat was opened in a folder of its own, Hermes Agent's with each prompt, Grok Build's as
+`_meta.rules`); the other runtimes are given them for a Comma task alone. Kiro on macOS runs in the `HOME` its launch names,
+prepared as the full Pion station prepares it (station_drivers `kiro_mac_home.pion`). Only an Antigravity CLI turn follows a
+background state directory, whatever another runtime's environment says. A turn that ends without a state
+(any runtime) is closed as completed and followed by a `nudge` turn of its own with the NUDGE words (`nudge.pion`,
+sessions_actors `maxNudges`), the session running between them; past the last its first result is forwarded.
+
 Sessions drives the SessionsApp's `#remote` and `#jobs` programs (station_task,
-station_file, `bring_back`) through station_sessions_host's hosts; their asks are answered in
+station_file, `bring_back`; station_task's `run` is the tool's prepare then start, tools/remote.ts, as
+`station_tools::run_station_task`) through station_sessions_host's hosts; their asks are answered in
 host_sessions over host_mesh (and in-process for `self`/local `sandbox:*` targets) and the station's `JobManager`
-records. Configured l4es sandboxes (`sandbox.pion`) appear in `station_list` (`host_mesh/src/directory.pion`, with
+records. A `sync.put`'s packed pieces are spooled by host_mesh as they come (PACKED at most) and given to the program as
+`landed`; pieces landed or packed here go in `<data>/run/landing/<pid>` (0700, what dead processes left removed as it starts). Configured l4es sandboxes (`sandbox.pion`) appear in `station_list` (`host_mesh/src/directory.pion`, with
 `here.version`) and run through the host's own sandbox bridge (`sandbox_bridge.pion`, invoked as
 `<exe> <...>/sandbox-bridge.mjs host '<json>'`). Peer admission in `host_mesh` follows `peers_current` (allowing
 offline `cloud.json` static peers when the control plane is unreachable).
@@ -150,6 +212,18 @@ Rig device tunnels run over `host_mesh`'s multi-stream `stillfail/http/1` accept
 host_native compiles the station shell shim and SQLite shim once. Sessions
 owns the completion queue. Synchronous search users acquire the shared shell
 for the same data directory and release it when their scan ends.
+
+A Slack connect's `chat_post` card (options, text) goes out as Block Kit (host_sessions `slack_cards.pion`, cards.ts),
+its words through station_connects' `slack_markdown_blocks`; a press (Socket Mode `interactive`, acknowledged by the
+worker at once and handed on as `slack-press`) is the person's message in the thread, the card changed to say who
+answered what, a second press told so to them alone. A card that stops waiting otherwise (a person's message after it,
+a newer card, withdrawn, closed: card-ends.ts) is changed there to say why, its buttons gone (`SlackCardsShown`, each
+card followed from its entry, looked at as the sessions actor goes round); a press of a card no longer waiting in the
+store is refused.
+
+As it stops, the host removes from `<data>/run` only what is still its own (`leave_run`): hub.json and health.json by
+the pid they name, ports.json, mcp.json and status.sock by the file it wrote (`host_file_id`), and never the
+launcher's ports.json; a station taking over writes its own there before this one has gone.
 
 The host links no system library for SQLite, HTTP, TLS or crypto: SQLite is the one `libstillfail_shell.a` bundles,
 and every outbound request, WebSocket and TLS socket (connects, the update feed and command, the admin CLI, the vault's

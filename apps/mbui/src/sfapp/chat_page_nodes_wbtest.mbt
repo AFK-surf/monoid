@@ -2890,3 +2890,93 @@ test "a chat's page made as nodes gone to a message past all it holds at its end
     assert_true(@sfbase.toast_words() != @sf.t("web-main.chat.messageGone"), msg="\{name}: said gone as the hand let it go")
   }
 }
+
+
+///|
+test "a chat opened already away from its end with unread messages, on 小屏 and 大屏: 对话目录 and the unread pill sit 8 over the composer capsules from the first frame and follow the composer when opened" {
+  let wins : Array[(String, Double, Double, Int)] = [("小屏", 390.0, 844.0, 2), ("大屏", 1280.0, 800.0, 0)]
+  for win in wins {
+    for dark in [false, true] {
+      let (name, w, h, platform) = win
+      let at = "\{name} dark=\{dark}"
+      new_run()
+      @sf.presenters_reset()
+      let base = fixture("chat-subchats-jobs")
+      let latest_called = Ref(false)
+      let src : Source = {
+        ..base,
+        asks_outline: fn() { true },
+        topic_read: fn(topic, params) {
+          let got = (base.topic_read)(topic, params)
+          guard topic == "chat" && got.value is Some(Object(o)) else { return got }
+          let out = o.copy()
+          out["newer"] = Json::boolean(true)
+          match out.get("thread") {
+            Some(Object(th)) => {
+              let th = th.copy()
+              th["unread"] = Json::number(52.0)
+              out["thread"] = Json::object(th)
+            }
+            _ => ()
+          }
+          { ..got, value: Some(Json::object(out)) }
+        },
+        call: fn(op, args, reply) {
+          if op == "chat.latest" {
+            latest_called.val = true
+          }
+          (base.call)(op, args, reply)
+        },
+      }
+      open_fixture_over("chat-subchats-jobs", src)
+      let t = @ui.Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w~, h~, platform~, dark~)
+      t.run_for(@ui.move_most_ms)
+      let check_gaps = fn(phase : String) raise {
+        guard float_pill_button(t, @sf.t("web-main.outline.title")) is Some(outline) else {
+          fail("\{at} \{phase}: 对话目录 not shown")
+        }
+        guard t.query(Button, label=@sf.t("web-main.chat.toLatest")) is Some(latest) else {
+          fail("\{at} \{phase}: 跳到最新 unread pill not shown")
+        }
+        guard t.query(Button, label="子会话") is Some(subchats) else {
+          fail("\{at} \{phase}: 子会话 not shown")
+        }
+        guard (float_glass_round(t, outline.rect), float_glass_round(t, latest.rect), float_glass_round(t, subchats.rect)) is (Some(go), Some(gl), Some(gs)) else {
+          fail("\{at} \{phase}: missing liquid glass on floats or subchats")
+        }
+        let right = fn(a : Array[Double]) { a[0] + a[2] }
+        assert_true((right(gl) - right(gs)).abs() < 0.5, msg="\{at} \{phase}: right edges unread \{right(gl)}, 子会话 \{right(gs)}")
+        assert_true((right(go) - right(gs)).abs() < 0.5, msg="\{at} \{phase}: right edges outline \{right(go)}, 子会话 \{right(gs)}")
+        let gap_to_bar = gs[1] - (gl[1] + gl[3])
+        assert_true((gap_to_bar - 8.0).abs() < 0.5, msg="\{at} \{phase}: unread pill to 子会话 \{gap_to_bar}")
+        let gap_between = gl[1] - (go[1] + go[3])
+        assert_true((gap_between - 8.0).abs() < 0.5, msg="\{at} \{phase}: outline capsule to unread pill \{gap_between}")
+        let faults = t
+          .audit()
+          .filter(fn(f) { !(f.contains("ui/src/controls/edge_node.mbt:") && f.contains("sfdesk/pane_view.mbt:")) })
+        assert_eq((at, phase, faults), (at, phase, []))
+        latest.rect
+      }
+      let mut latest_rect = check_gaps("initial")
+      // On 小屏: expanding the composer must lift both the unread pill and outline capsule together (still 8 over 子会话).
+      if platform == 2 && !dark {
+        let mut field : (Double, Double, Double, Double)? = None
+        for s in t.semantics() {
+          if s.role == @ui.Role::TextField && (field is None || field.unwrap().1 < s.rect.1) {
+            field = Some(s.rect)
+          }
+        }
+        guard field is Some((fx, fy, fw, fh)) else { fail("\{at}: no composer field") }
+        t.tap(fx + fw / 2.0, fy + fh / 2.0)
+        t.run_for(@ui.move_most_ms)
+        latest_rect = check_gaps("composer-opened")
+      }
+      // Pressing the unread pill must hit it (never stolen by composer slack area) and ask chat.latest.
+      if !dark {
+        t.tap(latest_rect.0 + latest_rect.2 / 2.0, latest_rect.1 + latest_rect.3 / 2.0)
+        t.draw()
+        assert_true(latest_called.val, msg="\{at}: tapping unread pill did not invoke chat.latest")
+      }
+    }
+  }
+}

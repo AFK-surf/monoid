@@ -75,6 +75,14 @@ export const EVERY_TURN = ["chat_post", "chat_state"];
 /// it: a subagent starts a job or a task as its parent would, and chat_state lands nowhere outside the station.
 /// A new tool is sorted into these or out of them in test/speaks.test.ts.
 export const SPEAKS = ["chat_post", "chat_state", "session_send", "chat_create", "chat_leave", "chat_archive", "chat_configure", "project_manage"];
+/// The tools for still.fail's own chats that a host-isolated session (comma/cmft.ts `hostIsolated`) is neither
+/// declared nor let call: posting, a chat's title, project and settings, and leaving or archiving a chat contradict the
+/// contract its owner gives it (it answers only through the owner's MCP tools). It keeps chat_state (how its turns
+/// end), chat_create and session_send (the owner's contract names the workspace's own chats) and the rest. Pion
+/// `speaks.pion` `host_chat_tools` is the same list.
+export const HOST_CHAT_TOOLS = ["chat_post", "chat_configure", "project_manage", "chat_leave", "chat_archive"];
+export const HOST_CHAT_TOOL_SET: ReadonlySet<string> = new Set(HOST_CHAT_TOOLS);
+
 /// The one that speaks only where its method writes (a post, an edit, a reaction, a direct message, as the session's
 /// Slack bot): its own agent's alone as those above are, while a subagent reads Slack as its parent does, so a driver
 /// keeps its subagents from the writes and lets the rest through.
@@ -231,6 +239,8 @@ export type SessionToolsSnapshot = {
   tools: readonly Tool[];
   /// Server names mounted per-session (e.g. `"cft"`): any global tool prefixed `<name>__` is hidden for this session.
   shadowedServers?: ReadonlySet<string>;
+  /// The station's own tools this session is neither declared nor let call (`HOST_CHAT_TOOLS` for a host-isolated one).
+  withheld?: ReadonlySet<string>;
 };
 
 export class McpEndpoint {
@@ -294,8 +304,9 @@ export class McpEndpoint {
   private mergeTools(base: readonly Tool[], extra: readonly Tool[], scoped: SessionToolsSnapshot): Tool[] {
     const sessTools = scoped.tools;
     const shadowed = scoped.shadowedServers;
+    const withheld = scoped.withheld;
     const sessNames = new Set(sessTools.map((t) => t.name));
-    const keptBase = base.filter((t) => !sessNames.has(t.name) && !this.isShadowedGlobal(t.name, shadowed));
+    const keptBase = base.filter((t) => !sessNames.has(t.name) && !this.isShadowedGlobal(t.name, shadowed) && withheld?.has(t.name) !== true);
     const seen = new Set(keptBase.map((t) => t.name));
     for (const t of sessTools) seen.add(t.name);
     const keptExtra = extra.filter((t) => !seen.has(t.name) && !this.isShadowedGlobal(t.name, shadowed));
@@ -383,7 +394,7 @@ export class McpEndpoint {
         const tool =
           reached ??
           scoped.tools.find((t) => t.name === name) ??
-          (this.isShadowedGlobal(name, scoped.shadowedServers) ? undefined : this.tools().find((t) => t.name === name));
+          (this.isShadowedGlobal(name, scoped.shadowedServers) || scoped.withheld?.has(name) === true ? undefined : this.tools().find((t) => t.name === name));
         if (!tool) return reply({ error: { code: -32602, message: `unknown tool ${name}` } });
         if (OUTWARD.includes(name) || tool.outward === true) {
           const why = this.gate?.(session);

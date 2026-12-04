@@ -1256,6 +1256,7 @@ fi
     const refreshed = await kiroQuota(profile, { HOME: join(dir, "real-home"), PATH: process.env.PATH ?? "" }, urls, "en", { command: fakeCli, os: "linux" });
     assert.equal(refreshed.state, "ok");
     assert.deepEqual(p.asked.map((r) => r.headers.authorization), ["Bearer tok-stale", "Bearer tok-refreshed"]);
+    assert.equal(JSON.parse(readFileSync(kiroAccountFile(home), "utf8")).email, "user@example.com");
 
     // 3. Refused (403 suspended) -> blocked; 429 -> unanswered; missing DB -> signedOut.
     handler = () => ({ status: 403, body: { message: "Your account has been suspended" } });

@@ -383,6 +383,8 @@ pub fn ActorsGen::rpc_open_k(
                               let cause = base_codec::json_obj([
                                 ("message", sessions_core::jstr(msg)),
                                 ("said", sessions_core::jbool(true)),
+                                // (its code, as Node's `Said` errors carry theirs: `cannotStartWords` nests it)
+                                ("code", notice_code("station.notice.openTimedOut", base_codec::json_null())),
                                 ("openTimeout", sessions_core::jbool(true)),
                               ])
                               k(effect::Exit::Failed(sessions_core::AskedError::new(cause).to_effect_error()))
@@ -1001,7 +1003,7 @@ pub fn ActorsGen::refused_thread_k(
                   "station.notice.afreshRefused",
                   "as its Codex thread taken up again was refused with Bad Request",
                   true,
-                  fn(ex_cl : effect::Exit[Option[String]]) -> Unit {
+                  fn(ex_cl : effect::Exit[Option[(String, base_codec::Json)]]) -> Unit {
                     match ex_cl {
                       effect::Exit::Succeeded(_) => k(effect::Exit::Succeeded(()))
                       effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
@@ -1131,12 +1133,14 @@ pub fn ActorsGen::tools_heard_k(
   )
 }
 
-/// Shared Codex update finished callback (`actor_run.mbt:3343-3361`).
+/// Shared Codex update finished callback (`actor_run.mbt:3343-3361`). `why_code` is the code of why it failed where
+/// that is the station's own (`Said`, Node's `whyCode`), else null and `why` is quoted as it was.
 pub fn ActorsGen::codex_updated_k(
   self : ActorsGen,
   a : Actor,
   id : Int,
   why : Option[String],
+  why_code : base_codec::Json,
   k : (effect::Exit[Unit]) -> Unit,
 ) -> Unit {
   let update = match a.codex_update {
@@ -1160,6 +1164,10 @@ pub fn ActorsGen::codex_updated_k(
     }
     Some(reason) => {
       a.codex_update = None
+      let why_arg = match why_code {
+        base_codec::Json::Obj(_) => why_code
+        _ => sessions_core::jstr(quote_arg(reason))
+      }
       self.set_running_k(a, false, fn(ex1 : effect::Exit[Unit]) -> Unit {
         match ex1 {
           effect::Exit::Interrupted => k(effect::Exit::Interrupted)
@@ -1182,6 +1190,7 @@ pub fn ActorsGen::codex_updated_k(
                       base_codec::json_null(),
                       Some(update.turn),
                       false,
+                      notice_code("station.notice.codexUpdateFailed", base_codec::json_obj([("why", why_arg)])),
                       fn(ex3 : effect::Exit[Unit]) -> Unit {
                         match ex3 {
                           effect::Exit::Interrupted => k(effect::Exit::Interrupted)
@@ -1529,6 +1538,7 @@ pub fn ActorsGen::reassign_k(
                                                   base_codec::json_null(),
                                                   None,
                                                   false,
+                                                  notice_code(key_msg, base_codec::json_null()),
                                                   fn(ex_n : effect::Exit[Unit]) -> Unit {
                                                     match ex_n {
                                                       effect::Exit::Interrupted => k(effect::Exit::Interrupted)

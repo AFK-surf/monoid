@@ -102,49 +102,64 @@ fn DriveFolders::forget_stations(self : DriveFolders, gone_station : (String) ->
 
 /// A folder shown (`driveShown` then `#drive`): read again.
 fn ClientCore::drive_shown(self : ClientCore, topic : protocol::Topic) -> Unit {
+  self.drive_read(topic, fn() -> Unit { () })
+}
+
+/// A folder read (`#drive`), `done` told once its read ended (taken, dropped or not sent: no station reached).
+fn ClientCore::drive_read(self : ClientCore, topic : protocol::Topic, done : () -> Unit) -> Unit {
   let st = topic_text(topic, "station")
   let key = protocol::topic_key(topic)
   let path = "/drive/list?root=" + encode_uri_component(topic_text(topic, "root")) + "&path=" + encode_uri_component(topic_text(topic, "path"))
   self.drive_folders.next += 1L
   let seq = self.drive_folders.next
   self.drive_folders.seqs.set(key, seq)
-  let _ = self.station_get_k(st, path, "drive", fn(got : StationGot) -> Unit {
-    // (a newer read of it out or answered: this one's answer is not what it is now)
-    if self.drive_folders.seqs.get(key) != Some(seq) {
+  let sent = self.station_get_k(st, path, "drive", fn(got : StationGot) -> Unit {
+    self.drive_took(topic, key, seq, got)
+    done()
+  }, on_drop=done)
+  if !sent {
+    done()
+  }
+}
+
+/// What a folder's read brought, taken where it is still the latest read of it.
+fn ClientCore::drive_took(self : ClientCore, topic : protocol::Topic, key : String, seq : Int64, got : StationGot) -> Unit {
+  let st = topic_text(topic, "station")
+  // (a newer read of it out or answered: this one's answer is not what it is now)
+  if self.drive_folders.seqs.get(key) != Some(seq) {
+    return
+  }
+  let gen = self.station_gen(st)
+  // (what was held in an authorization before this one is none)
+  if self.drive_folders.gens.get(key) != Some(gen) {
+    self.drive_folders.held.remove(key)
+    self.drive_folders.refused.remove(key)
+  }
+  self.drive_folders.gens.set(key, gen)
+  match got {
+    StationGot::Answered(status, said) =>
+    if status >= 200 && status < 300 {
+      self.drive_folders.refused.remove(key)
+      self.drive_folders.keep(key, said, gen)
+    } else if status >= 400 && status < 500 {
+      // not there now: what was held of it let go, for the refusal to be what is shown
+      self.drive_folders.refused.set(key, self.station_refusal(status, said))
+      self.drive_folders.held.remove(key)
+    } else if self.drive_folders.held.get(key).is_none() {
+      self.drive_folders.refused.set(key, self.station_refusal(status, said))
+    } else {
       return
     }
-    let gen = self.station_gen(st)
-    // (what was held in an authorization before this one is none)
-    if self.drive_folders.gens.get(key) != Some(gen) {
-      self.drive_folders.held.remove(key)
-      self.drive_folders.refused.remove(key)
+    StationGot::NotAnswered(why) =>
+    if self.drive_folders.held.get(key).is_none() {
+      self.drive_folders.refused.set(key, host_failure(self.lang, why))
+    } else {
+      return
     }
-    self.drive_folders.gens.set(key, gen)
-    match got {
-      StationGot::Answered(status, said) =>
-      if status >= 200 && status < 300 {
-        self.drive_folders.refused.remove(key)
-        self.drive_folders.keep(key, said, gen)
-      } else if status >= 400 && status < 500 {
-        // not there now: what was held of it let go, for the refusal to be what is shown
-        self.drive_folders.refused.set(key, self.station_refusal(status, said))
-        self.drive_folders.held.remove(key)
-      } else if self.drive_folders.held.get(key).is_none() {
-        self.drive_folders.refused.set(key, self.station_refusal(status, said))
-      } else {
-        return
-      }
-      StationGot::NotAnswered(why) =>
-      if self.drive_folders.held.get(key).is_none() {
-        self.drive_folders.refused.set(key, host_failure(self.lang, why))
-      } else {
-        return
-      }
-    }
-    self.push_subs_where(fn(t : protocol::Topic) -> Bool { protocol::topic_key(t) == key })
-    // (the places showing its folders: `driveBrowse` reads its entries)
-    self.browse_folder_read(st, topic_text(topic, "root"))
-  })
+  }
+  self.push_subs_where(fn(t : protocol::Topic) -> Bool { protocol::topic_key(t) == key })
+  // (the places showing its folders: `driveBrowse` reads its entries)
+  self.browse_folder_read(st, topic_text(topic, "root"))
 }
 
 /// The `drive` topic: what was read of the folder; why it was not; else nothing yet (`Waiting`). Nothing of a station

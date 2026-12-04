@@ -241,6 +241,26 @@ fn change_of(v : base_codec::Json) -> Option[base_codec::Json] {
   }
 }
 
+/// rows.ts `withNoticeCode`'s reading of a station notice's code (`client/i18n/notice-code.ts` `NoticeCode`): an
+/// object whose `key` is a string, given back as it was stored. A row from before the column, or of a person or an
+/// agent, has none.
+fn notice_code_of(v : base_codec::Json) -> Option[base_codec::Json] {
+  match readops_core::parsed(v) {
+    Some(c) => {
+      match c {
+        js_json::JValue::Obj(_) => {
+          match readops_core::jget(Some(c), "key") {
+            Some(js_json::JValue::Str(_)) => Some(readops_core::to_json(c))
+            _ => None
+          }
+        }
+        _ => None
+      }
+    }
+    None => None
+  }
+}
+
 /// rows.ts `letterOf`: a letter's way, title and link, none where it is not one.
 fn letter_of(v : base_codec::Json) -> Option[base_codec::Json] {
   let out : Array[(String, base_codec::Json)] = []
@@ -350,6 +370,10 @@ fn entry_json(r : Map[String, base_codec::Json], letter_log : Bool) -> Array[(St
   if !letter_log {
     match change_of(readops_core::field(r, "change")) {
       Some(c) => v.push(("change", c))
+      None => ()
+    }
+    match notice_code_of(readops_core::field(r, "notice")) {
+      Some(c) => v.push(("noticeCode", c))
       None => ()
     }
     match readops_core::parsed_proposal(readops_core::field(r, "proposal")) {

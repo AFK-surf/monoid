@@ -39,6 +39,7 @@ import { normalizeMemberEmail, resolveMemberEmail, resolveSessionGitIdentity } f
 import { samePath } from "../ops/paths.ts";
 import { type UpkeepState, readUpkeepState as defaultReadUpkeepState } from "../ops/upkeep-state.ts";
 import { tr, stationLang } from "../ops/i18n.ts";
+import { type Coded, code, coded, failedCode, type NoticeCode, render } from "../ops/notice-code.ts";
 import { iso, sessionPlaces } from "../read/transcript.ts";
 import * as titles from "../../../client/core-ts/src/titles.ts";
 import { transcriptSourcesSoon } from "../read/transcript-soon.ts";
@@ -51,7 +52,7 @@ import { isNotice, markNotice } from "./chat.ts";
 import { runChanged, runShown } from "./run-change.ts";
 import type { PolicyChecks } from "./archive-policy.ts";
 import type { ChatListFilter, RecentChatList } from "../store/chat-list.ts";
-import { AccountCapError, Accounts, formatOverageCreditsNotice, type RunOn } from "./accounts.ts";
+import { AccountCapError, Accounts, overageCreditsCode, type RunOn } from "./accounts.ts";
 import type { SlotClaimResult } from "../share/index.ts";
 
 /// Cross-station concurrency coordinator (`Sharing`) wired into `Hub`.
@@ -561,6 +562,7 @@ export class Hub {
 
   private taskMemoryReader: ((key: string) => CommaMemory | null) | null = null;
   private extraInstructionsReader: ((key: string) => string) | null = null;
+  private hostIsolatedReader: ((key: string) => boolean) | null = null;
 
   /// Installs the persistent Comma task-memory lookup (`comma/module.ts`), surviving socket reconnects.
   setTaskMemory(reader: ((key: string) => CommaMemory | null) | null): void {
@@ -570,6 +572,11 @@ export class Hub {
   /// Installs a per-session extra-instructions lookup (e.g. CMFT v2 `system_instructions`).
   setExtraInstructions(reader: ((key: string) => string) | null): void {
     this.extraInstructionsReader = reader;
+  }
+
+  /// Installs the lookup of which sessions are host-isolated (CMFT `mcp_only`, actor.ts `SessionDeps.hostIsolated`).
+  setHostIsolated(reader: ((key: string) => boolean) | null): void {
+    this.hostIsolatedReader = reader;
   }
 
   /// Signals a live actor that its session configuration or instructions changed (`restart`: reopen process cleanly).
@@ -631,8 +638,9 @@ export class Hub {
   /// Chats made lately by session key: the key their client gave them, and when (NewChat.clientKey).
   readonly clientKeysMade = new Map<string, [string, number]>();
   /// Conversations a chat was relayed to whose agent has not posted there yet, by thread: the session and the station's
-  /// first message there, which that post goes into (relay.ts). Kept in memory: after a restart it is a reply.
-  readonly openings = new Map<number, { session: string; ts: string; claimed?: boolean }>();
+  /// first message there, which that post goes into (relay.ts), with its words and their code. Kept in memory: after a
+  /// restart it is a reply.
+  readonly openings = new Map<number, { session: string; ts: string; text: string; notice: NoticeCode; claimed?: boolean }>();
   /// Posts chat_post held back because messages the agent had not read came in their thread first (conversations.ts),
   /// by session and then by id, until it sends them with send or the station restarts.
   readonly heldPosts = new Map<string, Map<string, Args>>();
@@ -1065,11 +1073,19 @@ export class Hub {
   /// What a chat stopped by a move says once, as a person next speaks in it (`stoppedNotice`): its words, made as it
   /// is said, and whether they were said in this stop. Nothing is said by the stop itself: a login moved away never posts
   /// into every chat that used it.
-  private readonly stopNotices = new Map<string, { words: () => string; told: boolean }>();
+  private readonly stopNotices = new Map<string, { words: () => NoticeCode; told: boolean }>();
+
+  /// What chat `key` stopped by a move says, once in its stop (`stopNotices`): its words and their code; null: nothing.
+  private stoppedNotice(key: string): Coded | null {
+    const n = this.stopNotices.get(key);
+    if (n === undefined || n.told || !this.heldChats.has(key)) return null;
+    n.told = true;
+    return coded(n.words());
+  }
 
   /// Holds session `key` (`why`: for the status), at once: none of its turns starts from now on. `notice`: what it
   /// answers, once in this hold, as a person speaks in it (a chat stopped by a move: what it waits for and where).
-  async holdChat(key: string, why: string, notice?: () => string): Promise<void> {
+  async holdChat(key: string, why: string, notice?: () => NoticeCode): Promise<void> {
     this.heldChats.set(key, why);
     // (a stop anew, or what it waits for now: said once in it)
     if (notice !== undefined) this.stopNotices.set(key, { words: notice, told: false });
@@ -1425,7 +1441,7 @@ export class Hub {
     // Found before anything is taken up or started: what nobody takes up of these is ended, nothing started meanwhile.
     const before = (this.options.runners ? this.options.runners().map((id) => ({ id }) as RunnerInfo) : await liveRunners(this.config().dataDir, { strict: true })).filter((r) => !isTerminalRunner(r.id));
     this.options.taking?.();
-    await this.adopt(handed);
+    await this.adopt(handed, new Set(before.map((r) => r.id)));
     // Only remove/quarantine the claimed snapshot and superseded dead claims AFTER adopt() succeeds.
     if (claimedPath !== null && !preserveClaimedOnDisk) {
       if (corruptClaimed) {
@@ -1517,14 +1533,17 @@ export class Hub {
   }
 
   /// Takes up a handover's snapshots (sessions handed over by the previous station).
-  async adopt(handed: Handover) {
+  async adopt(handed: Handover, runners: ReadonlySet<string> = new Set()) {
     for (const snap of handed.sessions) {
       const row = this.store.getSession(snap.key);
       if (!row) {
         log.warn("hub", "session handed over is gone", { session: snap.key });
         continue;
       }
-      await this.adoptOne(row, snap, snap.agent !== null);
+      // One handed over with no agent whose runner is left running (the Pion station host keeps no driver state to hand
+      // on) is taken up as one found after a crash, its runner's output read again: never ended as nobody's.
+      const left = snap.agent === null && (snap.runtime !== "codex" ? runners.has(runnerId(snap.runtime, row.key)) : row.running);
+      await this.adoptOne(row, snap, snap.agent !== null || left);
     }
   }
 
@@ -3126,8 +3145,8 @@ export class Hub {
     const row = this.store.getSession(key);
     const profile = row ? (this.accounts.profile(row.profile)?.name ?? row.profile) : (ranOn ?? "");
     const kind = runtimeNamed(runtime);
-    const words = tr(stationLang(), "station.notice.toolsOutOfReach", { runtime: kind ? runtimeTitle(kind) : runtime, profile });
-    await postNotice(this.deps, key, `⚠️ ${words}`);
+    const said = code("station.notice.toolsOutOfReach", { runtime: kind ? runtimeTitle(kind) : runtime, profile });
+    await postNotice(this.deps, key, `⚠️ ${render(said)}`, null, null, undefined, undefined, failedCode(said));
     return null;
   }
 
@@ -3191,8 +3210,8 @@ export class Hub {
       await pendingMove;
       if (this.handedOver(key)) return;
       if (this.store.hasOverageNoticeSince(key, latest.thread.id, info.sameAccountIds, info.sinceMs)) return;
-      const text = formatOverageCreditsNotice(stationLang(), info.profileName, info.credits);
-      const posted = await postNotice(this.deps, key, text, info.profileId);
+      const said = overageCreditsCode(info.profileName, info.credits);
+      const posted = await postNotice(this.deps, key, render(said), info.profileId, null, undefined, undefined, said);
       if (!posted && this.#overageTold.get(key) === sig) this.#overageTold.delete(key);
       return;
     }
@@ -3201,8 +3220,8 @@ export class Hub {
       return;
     }
     this.#overageTold.set(key, sig);
-    const text = formatOverageCreditsNotice(stationLang(), info.profileName, info.credits);
-    const posted = await postNotice(this.deps, key, text, info.profileId);
+    const said = overageCreditsCode(info.profileName, info.credits);
+    const posted = await postNotice(this.deps, key, render(said), info.profileId, null, undefined, undefined, said);
     if (!posted && this.#overageTold.get(key) === sig) this.#overageTold.delete(key);
   }
 
@@ -3453,6 +3472,7 @@ export class Hub {
       reposDir: () => this.reposDir(),
       siteInstructions: () => this.options.siteInstructions ?? "",
       extraInstructions: (key) => this.extraInstructionsReader?.(key) ?? "",
+      hostIsolated: (key) => this.hostIsolatedReader?.(key) ?? false,
       channelPromptText: (key, msgId) => {
         if (!key.startsWith("channel:") || msgId === "") return null;
         try {
@@ -3499,11 +3519,9 @@ export class Hub {
       },
       cleanArchive: (key) => this.cold.pack(key),
       held: (key) => this.holdsNow.size > 0 || this.heldChats.has(key) || !this.inAWorkspace(key),
-      stoppedNotice: (key) => {
-        const n = this.stopNotices.get(key);
-        if (n === undefined || n.told || !this.heldChats.has(key)) return null;
-        n.told = true;
-        return n.words();
+      stoppedNotice: (key, coded) => {
+        const n = this.stoppedNotice(key);
+        return n === null ? null : coded === true ? n : n.text;
       },
       stopJobs: async (key) => {
         const jobs = this.jobs;

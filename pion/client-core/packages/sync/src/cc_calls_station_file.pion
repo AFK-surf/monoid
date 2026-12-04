@@ -289,60 +289,11 @@ fn ClientCore::station_file_of(
   }
   let pieces : Array[Bytes] = []
   let type_ : Array[String] = [""]
-  let parts : Array[(Int64) -> Unit] = [fn(_at : Int64) -> Unit { () }]
-  parts[0] = fn(at : Int64) -> Unit {
-    if size[0] > 0L && at >= size[0] {
-      k(Ok(FileWhole::{ type_: type_[0], preview: false, held: false, bytes: join_pieces(pieces) }))
-      return
-    }
-    let from = at
-    let length = if size[0] > 0L {
-      if size[0] - at < DOWNLOAD_PART { size[0] - at } else { DOWNLOAD_PART }
-    } else {
-      DOWNLOAD_PART
-    }
-    self.chat_part_k(c.st, c.key, c.name, from, length, Some(size[0]), false, fn(r : Result[(PartHead, Bytes), FileFail]) -> Unit {
-      match self.file_gone(c) {
-        Some(f) => {
-          k(Err(f))
-          return
-        }
-        None => ()
-      }
-      // (a viewer's read of what is kept ended: what it let go may be brought whole after everything else)
-      self.fill_poke()
-      match r {
-        Err(f) => if from == 0L && f.error.code == "unsupported" { whole() } else { k(Err(f)) }
-        Ok((head, bytes)) => {
-          if size[0] == 0L {
-            size[0] = head.total
-          }
-          if size[0] == 0L && bytes.length() == 0 {
-            k(Ok(FileWhole::{ type_: head.type_, preview: false, held: false, bytes }))
-            return
-          }
-          if head.total != size[0] {
-            whole()
-            return
-          }
-          if bytes.length() == 0 {
-            k(Err(file_fail(self.file_unreadable(), 0)))
-            return
-          }
-          type_[0] = head.type_
-          pieces.push(bytes)
-          let next = from + bytes.length().to_int64()
-          progress(next, Some(size[0]))
-          (parts[0])(next)
-        }
-      }
-    }, heard=Some(fn(loaded : Int64) -> Unit { progress(from + loaded, Some(size[0])) }))
-  }
   if size[0] == 0L {
     size[0] = self.drive_kept.size_of(id).unwrap_or(0L)
   }
   if size[0] == 0L {
-    (parts[0])(0L)
+    self.station_file_parts(c, size, pieces, type_, whole, progress, k, 0L)
     return
   }
   let s = size[0]
@@ -359,9 +310,70 @@ fn ClientCore::station_file_of(
         progress(s, Some(s))
         k(Ok(FileWhole::{ type_: g.type_, preview: false, held: false, bytes: g.bytes }))
       }
-      None => (parts[0])(0L)
+      None => self.station_file_parts(c, size, pieces, type_, whole, progress, k, 0L)
     }
   })
+}
+
+/// `station_file_of`'s next part from `at` read, kept and handed on, a call of its own a part (never a closure kept
+/// where it reads itself back, which would keep the call and all it read).
+fn ClientCore::station_file_parts(
+  self : ClientCore,
+  c : FileCall,
+  size : Array[Int64],
+  pieces : Array[Bytes],
+  type_ : Array[String],
+  whole : () -> Unit,
+  progress : (Int64, Option[Int64]) -> Unit,
+  k : (Result[FileWhole, FileFail]) -> Unit,
+  at : Int64,
+) -> Unit {
+  if size[0] > 0L && at >= size[0] {
+    k(Ok(FileWhole::{ type_: type_[0], preview: false, held: false, bytes: join_pieces(pieces) }))
+    return
+  }
+  let from = at
+  let length = if size[0] > 0L {
+    if size[0] - at < DOWNLOAD_PART { size[0] - at } else { DOWNLOAD_PART }
+  } else {
+    DOWNLOAD_PART
+  }
+  self.chat_part_k(c.st, c.key, c.name, from, length, Some(size[0]), false, fn(r : Result[(PartHead, Bytes), FileFail]) -> Unit {
+    match self.file_gone(c) {
+      Some(f) => {
+        k(Err(f))
+        return
+      }
+      None => ()
+    }
+    // (a viewer's read of what is kept ended: what it let go may be brought whole after everything else)
+    self.fill_poke()
+    match r {
+      Err(f) => if from == 0L && f.error.code == "unsupported" { whole() } else { k(Err(f)) }
+      Ok((head, bytes)) => {
+        if size[0] == 0L {
+          size[0] = head.total
+        }
+        if size[0] == 0L && bytes.length() == 0 {
+          k(Ok(FileWhole::{ type_: head.type_, preview: false, held: false, bytes }))
+          return
+        }
+        if head.total != size[0] {
+          whole()
+          return
+        }
+        if bytes.length() == 0 {
+          k(Err(file_fail(self.file_unreadable(), 0)))
+          return
+        }
+        type_[0] = head.type_
+        pieces.push(bytes)
+        let next = from + bytes.length().to_int64()
+        progress(next, Some(size[0]))
+        self.station_file_parts(c, size, pieces, type_, whole, progress, k, next)
+      }
+    }
+  }, heard=Some(fn(loaded : Int64) -> Unit { progress(from + loaded, Some(size[0])) }))
 }
 
 /// The whole-window viewer's preview of a chat's image (`preview`): the image itself where it is kept whole, the
@@ -462,40 +474,161 @@ fn ClientCore::station_file_preview_parts(
     progress(at[0], Some(total[0]))
   }
   let retries : Array[Int] = [0]
+  self.station_file_preview_step(PreviewRead::{ c, id, pid, size, version, total, type_, pieces, at, retries, progress, k })
+}
+
+/// What `station_file_preview_parts` carries from one part to the next.
+struct PreviewRead {
+  c : FileCall
+  id : String
+  pid : String
+  size : Int64
+  version : Array[Int64]
+  total : Array[Int64]
+  type_ : Array[String]
+  pieces : Array[Bytes]
+  at : Array[Int64]
+  retries : Array[Int]
+  progress : (Int64, Option[Int64]) -> Unit
+  k : (Result[FileWhole, FileFail]) -> Unit
+}
+
+/// The preview's next part read and kept, going on from where it is, a call of its own a part (never a closure kept
+/// where it reads itself back, which would keep the call and all it read).
+fn ClientCore::station_file_preview_step(self : ClientCore, pr : PreviewRead) -> Unit {
+  let c = pr.c
+  let id = pr.id
+  let pid = pr.pid
+  let size = pr.size
+  let version = pr.version
+  let total = pr.total
+  let type_ = pr.type_
+  let pieces = pr.pieces
+  let at = pr.at
+  let retries = pr.retries
+  let progress = pr.progress
+  let k = pr.k
   let again = fn(f : FileFail) -> Bool { (f.error.code == "mesh" || f.error.code == "timeout") && retries[0] < 2 }
-  let step : Array[() -> Unit] = [fn() -> Unit { () }]
-  step[0] = fn() -> Unit {
-    if total[0] != 0L && at[0] >= total[0] {
-      progress(total[0], Some(total[0]))
-      k(Ok(FileWhole::{ type_: type_[0], preview: true, held: false, bytes: join_pieces(pieces) }))
-      return
+  if total[0] != 0L && at[0] >= total[0] {
+    progress(total[0], Some(total[0]))
+    k(Ok(FileWhole::{ type_: type_[0], preview: true, held: false, bytes: join_pieces(pieces) }))
+    return
+  }
+  let from = at[0]
+  let came : Array[Bytes] = []
+  let came_bytes : Array[Int64] = [0L]
+  let head : Array[Option[PreviewHead]] = [None]
+  let length = if total[0] > 0L {
+    if total[0] - from < DOWNLOAD_PART { total[0] - from } else { DOWNLOAD_PART }
+  } else {
+    DOWNLOAD_PART
+  }
+  let stop = self.preview_part_k(c.st, c.key, c.name, from, length, fn(piece : Bytes) -> Unit {
+    came.push(piece)
+    came_bytes[0] = came_bytes[0] + piece.length().to_int64()
+    progress(from + came_bytes[0], Some(match head[0] {
+      Some(h) => h.total
+      None => total[0]
+    }))
+  }, fn(h : PreviewHead) -> Unit { head[0] = Some(h) }, fn(got : Result[PreviewHead, FileFail]) -> Unit {
+    // What it was asked under moved (its account, the station's readability, its workspace's `authGen`): nothing
+    // of what came is kept or said, nothing asked again.
+    match got {
+      Err(f) => if f.error.code == "auth_stale" {
+        k(Err(f))
+        return
+      }
+      Ok(_) => ()
     }
-    let from = at[0]
-    let came : Array[Bytes] = []
-    let came_bytes : Array[Int64] = [0L]
-    let head : Array[Option[PreviewHead]] = [None]
-    let length = if total[0] > 0L {
-      if total[0] - from < DOWNLOAD_PART { total[0] - from } else { DOWNLOAD_PART }
-    } else {
-      DOWNLOAD_PART
+    match self.file_gone(c) {
+      Some(f) => {
+        k(Err(f))
+        return
+      }
+      None => ()
     }
-    let stop = self.preview_part_k(c.st, c.key, c.name, from, length, fn(piece : Bytes) -> Unit {
-      came.push(piece)
-      came_bytes[0] = came_bytes[0] + piece.length().to_int64()
-      progress(from + came_bytes[0], Some(match head[0] {
-        Some(h) => h.total
-        None => total[0]
-      }))
-    }, fn(h : PreviewHead) -> Unit { head[0] = Some(h) }, fn(got : Result[PreviewHead, FileFail]) -> Unit {
-      // What it was asked under moved (its account, the station's readability, its workspace's `authGen`): nothing
-      // of what came is kept or said, nothing asked again.
-      match got {
-        Err(f) => if f.error.code == "auth_stale" {
-          k(Err(f))
+    let said = match got {
+      Ok(h) => Some(h)
+      Err(_) => head[0]
+    }
+    let bytes = join_pieces(came)
+    let s = match said {
+      Some(s) => s
+      None => {
+        match got {
+          Err(f) =>
+          if f.error.code == "unsupported" {
+            self.station_file_preview_whole(c, size, progress, k)
+          } else if again(f) {
+            retries[0] = retries[0] + 1
+            self.station_file_preview_step(pr)
+          } else {
+            k(Err(f))
+          }
+          Ok(_) => k(Err(file_fail(self.file_unreadable(), 0)))
+        }
+        return
+      }
+    }
+    // the image's own part (no preview made; or a station from before, which says nothing of it)
+    let own = match s.version {
+      None => Some(true)
+      Some(n) => if n == 0L { Some(false) } else { None }
+    }
+    match own {
+      Some(before) => {
+        let then = fn() -> Unit {
+          match self.file_gone(c) {
+            Some(f) => {
+              k(Err(f))
+              return
+            }
+            None => ()
+          }
+          if before {
+            self.station_files.preview_whole.set(c.st, true)
+            // (all of it come so: the image itself, not asked again)
+            self.drive_kept.read_k(id, 0L, size, 0L, size, fn(all : Option[KeptBytes]) -> Unit {
+              match all {
+                Some(g) => {
+                  progress(size, Some(size))
+                  k(Ok(FileWhole::{ type_: g.type_, preview: false, held: false, bytes: g.bytes }))
+                }
+                None => self.station_file_preview_whole(c, size, progress, k)
+              }
+            })
+          } else {
+            self.station_file_of(c, false, progress, k)
+          }
+        }
+        if bytes.length() > 0 && s.total == size {
+          self.drive_kept.keep_k(id, "chat", 0L, size, s.type_, from, bytes, then)
+        } else {
+          then()
+        }
+        return
+      }
+      None => ()
+    }
+    let v = s.version.unwrap_or(0L)
+    // made again since what came of it before: from its start
+    if v != version[0] || s.total != total[0] {
+      pieces.clear()
+      version[0] = v
+      total[0] = s.total
+      if from > 0L {
+        if retries[0] >= 2 {
+          k(Err(file_fail(protocol::CoreError::{ code: "changed", message: i18n::tr(self.lang, "station.core.fileUnreadable", []) }, 0)))
           return
         }
-        Ok(_) => ()
+        retries[0] = retries[0] + 1
+        at[0] = 0L
+        self.station_file_preview_step(pr)
+        return
       }
+    }
+    type_[0] = s.type_
+    let went_on = fn() -> Unit {
       match self.file_gone(c) {
         Some(f) => {
           k(Err(f))
@@ -503,126 +636,35 @@ fn ClientCore::station_file_preview_parts(
         }
         None => ()
       }
-      let said = match got {
-        Ok(h) => Some(h)
-        Err(_) => head[0]
-      }
-      let bytes = join_pieces(came)
-      let s = match said {
-        Some(s) => s
-        None => {
-          match got {
-            Err(f) =>
-            if f.error.code == "unsupported" {
-              self.station_file_preview_whole(c, size, progress, k)
-            } else if again(f) {
-              retries[0] = retries[0] + 1
-              (step[0])()
-            } else {
-              k(Err(f))
-            }
-            Ok(_) => k(Err(file_fail(self.file_unreadable(), 0)))
-          }
-          return
-        }
-      }
-      // the image's own part (no preview made; or a station from before, which says nothing of it)
-      let own = match s.version {
-        None => Some(true)
-        Some(n) => if n == 0L { Some(false) } else { None }
-      }
-      match own {
-        Some(before) => {
-          let then = fn() -> Unit {
-            match self.file_gone(c) {
-              Some(f) => {
-                k(Err(f))
-                return
-              }
-              None => ()
-            }
-            if before {
-              self.station_files.preview_whole.set(c.st, true)
-              // (all of it come so: the image itself, not asked again)
-              self.drive_kept.read_k(id, 0L, size, 0L, size, fn(all : Option[KeptBytes]) -> Unit {
-                match all {
-                  Some(g) => {
-                    progress(size, Some(size))
-                    k(Ok(FileWhole::{ type_: g.type_, preview: false, held: false, bytes: g.bytes }))
-                  }
-                  None => self.station_file_preview_whole(c, size, progress, k)
-                }
-              })
-            } else {
-              self.station_file_of(c, false, progress, k)
-            }
-          }
-          if bytes.length() > 0 && s.total == size {
-            self.drive_kept.keep_k(id, "chat", 0L, size, s.type_, from, bytes, then)
+      pieces.push(bytes)
+      at[0] = at[0] + bytes.length().to_int64()
+      match got {
+        Err(f) => {
+          if again(f) {
+            retries[0] = retries[0] + 1
+            self.station_file_preview_step(pr)
           } else {
-            then()
-          }
-          return
-        }
-        None => ()
-      }
-      let v = s.version.unwrap_or(0L)
-      // made again since what came of it before: from its start
-      if v != version[0] || s.total != total[0] {
-        pieces.clear()
-        version[0] = v
-        total[0] = s.total
-        if from > 0L {
-          if retries[0] >= 2 {
-            k(Err(file_fail(protocol::CoreError::{ code: "changed", message: i18n::tr(self.lang, "station.core.fileUnreadable", []) }, 0)))
-            return
-          }
-          retries[0] = retries[0] + 1
-          at[0] = 0L
-          (step[0])()
-          return
-        }
-      }
-      type_[0] = s.type_
-      let went_on = fn() -> Unit {
-        match self.file_gone(c) {
-          Some(f) => {
             k(Err(f))
-            return
           }
-          None => ()
-        }
-        pieces.push(bytes)
-        at[0] = at[0] + bytes.length().to_int64()
-        match got {
-          Err(f) => {
-            if again(f) {
-              retries[0] = retries[0] + 1
-              (step[0])()
-            } else {
-              k(Err(f))
-            }
-            return
-          }
-          Ok(_) => ()
-        }
-        if bytes.length() == 0 && at[0] < total[0] {
-          k(Err(file_fail(self.file_unreadable(), 0)))
           return
         }
-        (step[0])()
+        Ok(_) => ()
       }
-      if bytes.length() > 0 {
-        self.drive_kept.keep_k(pid, "file", version[0], total[0], type_[0], from, bytes, went_on)
-      } else {
-        went_on()
+      if bytes.length() == 0 && at[0] < total[0] {
+        k(Err(file_fail(self.file_unreadable(), 0)))
+        return
       }
-    })
-    // (the part out now is what stops with the account)
-    c.stops.clear()
-    c.stops.push(stop)
-  }
-  (step[0])()
+      self.station_file_preview_step(pr)
+    }
+    if bytes.length() > 0 {
+      self.drive_kept.keep_k(pid, "file", version[0], total[0], type_[0], from, bytes, went_on)
+    } else {
+      went_on()
+    }
+  })
+  // (the part out now is what stops with the account)
+  c.stops.clear()
+  c.stops.push(stop)
 }
 
 /// As a station from before preview parts answers it (`previewWhole`): the preview (or the image itself) whole, kept

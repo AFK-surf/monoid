@@ -101,6 +101,32 @@ fn held_like(w : String) -> String {
   sb.to_string()
 }
 
+/// The messages of one thread whose latest text has every one of `terms` (case aside), oldest first
+/// (`findInThread`): each one's seq and text. None for no terms.
+pub fn find_in_thread(db : sql::Sql, station : String, thread : Int, terms : Array[String]) -> sql::SqlResult[Array[(Int, String)]] {
+  if terms.length() == 0 {
+    return sql::SqlResult::Ok([])
+  }
+  let sb = StringBuilder::new()
+  sb.write_string("SELECT s.seq, s.text FROM said s WHERE s.station = ? AND s.thread = ?")
+  let params : Array[base_codec::Json] = [base_codec::json_str(station), base_codec::json_int(thread)]
+  for w in terms {
+    sb.write_string(" AND s.text LIKE ? ESCAPE '\\'")
+    params.push(base_codec::json_str(held_like(w)))
+  }
+  sb.write_string(" ORDER BY s.seq")
+  match db.all(sb.to_string(), params=params) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(rows) => {
+      let out : Array[(Int, String)] = []
+      for r in rows {
+        out.push((sql::col_int(r, 0), sql::col_text(r, 1)))
+      }
+      sql::SqlResult::Ok(out)
+    }
+  }
+}
+
 /// The latest message in each of `targets` whose latest text has every one of `terms` (`findSaidInThreads`), by
 /// `station \u{1} thread`: its seq, time and text.
 pub fn find_said_in_threads(db : sql::Sql, targets : Array[(String, Int)], terms : Array[String]) -> Map[String, (Int, Option[Int64], String)] {

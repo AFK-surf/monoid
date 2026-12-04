@@ -171,6 +171,19 @@ int host_run_lock(const char *path) {
   return fd;
 }
 
+// Which file is at a path (not followed), -1 for none: its inode and when it was made, so a file of the same words a
+// successor put there, on an inode this process's freed, is another.
+long long host_file_id(const char *path) {
+  struct stat st;
+  if (lstat(path, &st) != 0) return -1;
+#ifdef __APPLE__
+  long long made = (long long)st.st_ctimespec.tv_sec * 1000000000LL + st.st_ctimespec.tv_nsec;
+#else
+  long long made = (long long)st.st_ctim.tv_sec * 1000000000LL + st.st_ctim.tv_nsec;
+#endif
+  return (long long)(((unsigned long long)st.st_ino * 1000003ULL) ^ (unsigned long long)made) & 0x7fffffffffffffffLL;
+}
+
 // Called only after obtaining the run directory lock.
 int host_status_listener(const char *path) {
   struct sockaddr_un addr = { .sun_family = AF_UNIX };

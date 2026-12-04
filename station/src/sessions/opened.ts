@@ -10,6 +10,7 @@ import { modelSpeed } from "../../../client/core-ts/src/model-speed.ts";
 // was uncertain is the agent's to repeat with the same key, which gives the chat made then rather than another.
 import { log } from "../ops/log.ts";
 import { tr, stationLang } from "../ops/i18n.ts";
+import { code, coded, reasonOf, unitsCut } from "../ops/notice-code.ts";
 import { threadAddress } from "../agents/instructions.ts";
 import type { SessionThread } from "../store/store.ts";
 import { type Args, jsString } from "./args.ts";
@@ -89,7 +90,21 @@ function keyOr(args: Json): string | null {
   }
 }
 
-/// The person who started session `key`'s chat (whom a chat it opens goes to).
+/// Whom a chat session `key` opens goes to: the person its turn now works for (store.ts `startTurnFor`: whose message
+/// it answers, or, a turn no one's message started, the one before it's), so a chat opened in a chat of several people
+/// is the asker's, not whoever started the chat first; one whose turns never worked for anyone, its chat's starter.
+function openerOf(hub: Hub, key: string): string {
+  const person = hub.store.latestTurnPerson(key);
+  return person !== null && person !== "" ? person : starterOf(hub, key);
+}
+
+/// The account `email` is, where one account alone is known by it here (`session_creators`), else none.
+function uniqueSub(hub: Hub, email: string): string | null {
+  const looked = hub.store.lookupCreatorSubByEmail(email);
+  return looked.kind === "unique" ? looked.sub : null;
+}
+
+/// The person who started session `key`'s chat.
 function starterOf(hub: Hub, key: string): string {
   let thread = null;
   try {
@@ -216,10 +231,10 @@ function opened(made: Made, station: string | null, again: boolean, led: boolean
 async function sayOpened(hub: Hub, key: string, title: string, link: string | null, led: boolean) {
   const latest = hub.store.latestThread(key);
   if (!latest) return;
-  const text = tr(stationLang(), led ? "station.session.opened" : "station.session.openedForPerson", { chat: chatNamed(latest.thread.surface, title, link) });
+  const { text, code: notice } = coded(code(led ? "station.session.opened" : "station.session.openedForPerson", { chat: chatNamed(latest.thread.surface, title, link) }));
   try {
     const ts = await hub.chat(latest.connect).post({ channel: latest.thread.channel, threadTs: latest.thread.threadTs }, markNotice(text), []);
-    hub.store.insertMessage({ thread: latest.thread.id, ts, authorKind: STATION_AUTHOR, author: STATION_AUTHOR, text, attachments: [] });
+    hub.store.insertMessage({ thread: latest.thread.id, ts, authorKind: STATION_AUTHOR, author: STATION_AUTHOR, text, attachments: [], notice });
   } catch (error) {
     log.warn("hub", "an opened chat was not said in its opener's", { session: key, error: (error as Error).message });
   }
@@ -315,7 +330,7 @@ async function chatCreateNow(hub: Hub, key: string, args: Args): Promise<string>
     throw new Error(`the preset ${preset.name} opens its chats only on station${bindsTo.length > 1 ? "s" : ""} ${bindsTo.join(", ")}: name one of them as station`);
   }
 
-  const createdBy = starterOf(hub, key);
+  const createdBy = openerOf(hub, key);
   const [from, fromLink] = sender(hub, key);
   // Its first message here, with its files, unless it has come already.
   const sendHere = (child: string, thread: SessionThread) => firstMessageInTurn(hub, thread.thread.id, async () => {
@@ -375,7 +390,8 @@ async function chatCreateNow(hub: Hub, key: string, args: Args): Promise<string>
   //    - `"unique"` -> use that `sub`
   //    - `"ambiguous"` -> keep `null` (never guess or fall back to `preset.owner`)
   //    - `"none"` -> ONLY if `preset` was created by the exact same `createdBy` email, use `preset.owner`
-  let callerSub: string | null = hub.store.sessionCreatorSub(row.key);
+  // (the opener's own: where the chat is opened for someone other than its session's creator, theirs by their email)
+  let callerSub: string | null = createdBy === starterOf(hub, key) ? hub.store.sessionCreatorSub(row.key) : uniqueSub(hub, createdBy);
   if (callerSub === null && preset !== null && createdBy.trim() !== "") {
     const looked = hub.store.lookupCreatorSubByEmail(createdBy);
     if (looked.kind === "unique") {
@@ -435,7 +451,7 @@ async function chatCreateNow(hub: Hub, key: string, args: Args): Promise<string>
     hub.store.insertOpened({ childStation: "", child, parentStation: "", parent: key, key: k, title, link, openerTitle: from, led });
     const thread: SessionThread = { thread: chat, connect: INTERNAL_CONNECT };
     await sendHere(child, thread);
-    await sayOpened(hub, key, title ?? text.split("\n")[0]!.slice(0, 60), link, led);
+    await sayOpened(hub, key, title ?? unitsCut(text.split("\n")[0]!, 60), link, led);
     return opened({ session: child, link, thread: addressOf(thread) }, null, false, led);
   }
 
@@ -484,7 +500,7 @@ async function chatCreateNow(hub: Hub, key: string, args: Args): Promise<string>
   // (`noticeForPeer`, which finds it by this record), before the message's own answer comes back here.
   hub.store.insertOpened({ childStation: there, child, parentStation: "", parent: key, key: k, title, link, led });
   // Said once, with its record: a retry with this key finds the record and says nothing again.
-  await sayOpened(hub, key, title ?? text.split("\n")[0]!.slice(0, 60), link, led);
+  await sayOpened(hub, key, title ?? unitsCut(text.split("\n")[0]!, 60), link, led);
   // Its first message, unless it already came (an earlier call with this key opened the chat and sent it).
   await sendThere(call, made, child, link);
   return opened(result, there, false, led);
@@ -618,9 +634,10 @@ export function settled(hub: Hub, key: string, state: Settled, words: string | n
     const latest = hub.store.latestThread(key);
     if (!latest) return;
     const text = tr(stationLang(), "station.session.openerNotTold", { error: (error as Error).message });
+    const notice = code("station.session.openerNotTold", { error: reasonOf(error) });
     try {
       const ts = await hub.chat(latest.connect).post({ channel: latest.thread.channel, threadTs: latest.thread.threadTs }, markNotice(text), []);
-      hub.store.insertMessage({ thread: latest.thread.id, ts, authorKind: STATION_AUTHOR, author: STATION_AUTHOR, text, attachments: [] });
+      hub.store.insertMessage({ thread: latest.thread.id, ts, authorKind: STATION_AUTHOR, author: STATION_AUTHOR, text, attachments: [], notice });
     } catch {}
   });
 }

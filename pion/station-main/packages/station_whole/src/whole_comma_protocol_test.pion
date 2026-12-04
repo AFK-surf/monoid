@@ -79,6 +79,12 @@ test "Wave B3b: build_comma_capabilities_for_core constructs metadata fields fro
   if comma_utc_day_string(1700000045123L) != "2023-11-14" {
     panic("unexpected UTC day string: " + comma_utc_day_string(1700000045123L))
   }
+  // A Stats build at noon reads its oldest day from that day's start (stats.ts `buildFrom`), never from noon.
+  let first = 1793491200000L // 2026-11-01T00:00:00Z
+  let noon = first + 31L * 86400000L + 12L * 3600000L
+  if comma_stats_build_from(noon) != first || comma_stats_build_from(first + 31L * 86400000L) != first {
+    panic("stats build must read from the start of its oldest day: " + comma_stats_build_from(noon).to_string())
+  }
 }
 
 test "Wave B3b: ConnectsOsRuntime read_only_handover forbids external writes & mirrors WholeCore" {

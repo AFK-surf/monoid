@@ -586,13 +586,12 @@ pub fn SyncScheduler::fetch_marks_k(
     lane_key,
     priority,
     fn(_preempt : effect::Preempt, tk : (effect::Exit[Array[String]]) -> Unit) -> Unit {
-      let mut run_attempt : (Int64, Int) -> Unit = fn(_ep : Int64, _left : Int) -> Unit {}
-      run_attempt = fn(enqueue_cred_epoch : Int64, retries_left : Int) -> Unit {
+      let run_attempt = fn(enqueue_cred_epoch : Int64, retries_left : Int, again : (Int64, Int) -> Unit) -> Unit {
         let on_attempt_done = fn(ex : effect::Exit[Array[String]]) -> Unit {
           match ex {
             effect::Exit::Failed(effect::EffectError::Custom("cred_epoch_changed")) => {
               if retries_left > 0 && self.transport_epoch == enqueue_epoch {
-                run_attempt(self.current_cred_epoch(), retries_left - 1)
+                again(self.current_cred_epoch(), retries_left - 1)
                 return
               }
               tk(ex)
@@ -702,7 +701,7 @@ pub fn SyncScheduler::fetch_marks_k(
           })
         }
       }
-      run_attempt(initial_cred_epoch, if allow_cred_retry { 1 } else { 0 })
+      cred_attempt(run_attempt, initial_cred_epoch, if allow_cred_retry { 1 } else { 0 })
     },
     fn(ex : effect::Exit[Array[String]]) -> Unit {
       match ex {
@@ -741,13 +740,12 @@ pub fn SyncScheduler::fetch_snapshot_k(
     lane_key,
     priority,
     fn(_preempt : effect::Preempt, tk : (effect::Exit[Int]) -> Unit) -> Unit {
-      let mut run_attempt : (Int64, Int) -> Unit = fn(_ep : Int64, _left : Int) -> Unit {}
-      run_attempt = fn(enqueue_cred_epoch : Int64, retries_left : Int) -> Unit {
+      let run_attempt = fn(enqueue_cred_epoch : Int64, retries_left : Int, again : (Int64, Int) -> Unit) -> Unit {
         let on_attempt_done = fn(ex : effect::Exit[Int]) -> Unit {
           match ex {
             effect::Exit::Failed(effect::EffectError::Custom("cred_epoch_changed")) => {
               if retries_left > 0 && self.transport_epoch == enqueue_epoch {
-                run_attempt(self.current_cred_epoch(), retries_left - 1)
+                again(self.current_cred_epoch(), retries_left - 1)
                 return
               }
               tk(ex)
@@ -862,7 +860,7 @@ pub fn SyncScheduler::fetch_snapshot_k(
           })
         }
       }
-      run_attempt(initial_cred_epoch, if allow_cred_retry { 1 } else { 0 })
+      cred_attempt(run_attempt, initial_cred_epoch, if allow_cred_retry { 1 } else { 0 })
     },
     fn(ex : effect::Exit[Int]) -> Unit {
       match ex {
@@ -882,4 +880,10 @@ pub fn SyncScheduler::fetch_snapshot_k(
       }
     },
   )
+}
+
+/// A guarded read's attempt run (`run(cred_epoch, retries_left, again)`), `again` running it once more as its credential
+/// moved: handed in, never captured, so no attempt holds itself (which would keep all it captured for good).
+fn cred_attempt(run : (Int64, Int, (Int64, Int) -> Unit) -> Unit, cred_epoch : Int64, retries_left : Int) -> Unit {
+  run(cred_epoch, retries_left, fn(e : Int64, left : Int) -> Unit { cred_attempt(run, e, left) })
 }

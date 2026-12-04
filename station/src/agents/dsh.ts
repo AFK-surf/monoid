@@ -19,7 +19,8 @@ import { createHash } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { facts } from "../accounts/catalog.ts";
 import { seesImages } from "../accounts/models.ts";
-import { Said, stationLang, tr } from "../ops/i18n.ts";
+import { Said } from "../ops/i18n.ts";
+import { code } from "../ops/notice-code.ts";
 import { log } from "../ops/log.ts";
 import { peerHttpBase } from "../tools/http.ts";
 import { chars } from "./live.ts";
@@ -265,7 +266,7 @@ export class DshDriver extends OwnProcessDriver<DshSession> {
       // connection refused there is this machine's own, and was told as the model provider's).
       if (error instanceof NoTools) {
         log.warn("agents::dsh", "dsh could not mount the station's tools", { session: options.key, error: error.message });
-        throw new Said(tr(stationLang(), "station.dsh.noTools"));
+        throw new Said(code("station.dsh.noTools"));
       }
       throw error;
     }

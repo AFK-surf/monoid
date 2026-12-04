@@ -1013,9 +1013,7 @@ describe("the accounts routes", { concurrency: true }, () => {
     };
     // What a sign-in's end does (Accounts.start, logins.changes): what the home says read anew.
     const told = () => {
-      const a = t.accounts as any;
-      a.homes.delete("sx");
-      a.homesChanged++;
+      (t.accounts as any).invalidateHome("sx");
     };
     told();
     signIn("a@x.com");

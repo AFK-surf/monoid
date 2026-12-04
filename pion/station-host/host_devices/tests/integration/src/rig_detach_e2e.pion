@@ -83,13 +83,21 @@ fn test_rig_device_detach_rebind_held_and_linked_cancel(w : World) -> Unit {
     debug_assert(tcp_read(w, c3, 32) == "", "tunnel 3 torn down immediately on external CancelToken")
     tcp_close(w, c3)
 
-    // 4. `reload_rig_grants` immediately cuts active tunnel when grant is revoked/absent after reload!
+    // 4. `reload_rig_grants` keeps active tunnel alive when grant stays valid; cancel deterministically before step 5!
+    let (phost4b, pport4b, pver4b) = match svc.prepare_rig_tunnel("ws-rig", rig_id, station_id, "sess-1", dev_id) {
+      Ok(t) => t
+      Err(e) => { debug_assert(false, e.message); return }
+    }
+    let target_fd4b = tcp_connect(w, phost4b, pport4b)
+    debug_assert(target_fd4b >= 0, "dial target for tunnel 4b")
     let (c4b, s4b) = loopback_pair(w)
-    debug_assert(svc.open_rig_tunnel(w, "ws-rig", rig_id, station_id, "sess-1", dev_id, s4b, 15000).is_ok(), "open rig tunnel 4b")
+    let tok4b = host_runtime::CancelToken::new()
+    debug_assert(svc.attach_rig_tunnel_cancellable(w, "ws-rig", rig_id, station_id, "sess-1", dev_id, phost4b, pport4b, pver4b, s4b, target_fd4b, 15000, Some(tok4b)).is_ok(), "open rig tunnel 4b")
     debug_assert(tcp_write(w, c4b, "ping-4b") == 7 && tcp_read(w, c4b, 32) == "ping-4b", "tunnel 4b live")
     debug_assert(svc.reload_rig_grants(rig_id).is_ok(), "reload rig grants")
-    // Live grant still valid -> tunnel survives reload; now verify bridge error propagates cancel(ext_tok)
     debug_assert(tcp_write(w, c4b, "ok-4b") == 5 && tcp_read(w, c4b, 32) == "ok-4b", "tunnel 4b survives valid reload")
+    host_runtime::cancel(tok4b)
+    debug_assert(tcp_read(w, c4b, 32) == "", "tunnel 4b torn down cleanly before detach test")
     tcp_close(w, c4b)
 
     // 5. `detach_rig_device` immediately cuts active tunnel and rejects subsequent opens with 404!

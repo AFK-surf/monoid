@@ -56,6 +56,9 @@ pub struct Options {
   pub relay_only : Bool
   pub says : Array[(String, base_codec::Json)]
   pub refusal : Option[(base_codec::Json, String) -> Option[effect::EffectError]]
+  // what the relays check a relay token handed on to an endpoint of the device's own of another key against (its
+  // pinned ones: `relay_token.pion` `relay_token_for`); "": those carry none
+  pub relay_hand_on : String
 }
 
 pub fn Options::new(
@@ -64,6 +67,7 @@ pub fn Options::new(
   relay_only : Bool = false,
   says : Array[(String, base_codec::Json)] = [],
   refusal : Option[(base_codec::Json, String) -> Option[effect::EffectError]] = None,
+  relay_hand_on : String = "",
 ) -> Options {
   Options::{
     alpn: alpn,
@@ -71,6 +75,7 @@ pub fn Options::new(
     relay_only: relay_only,
     says: says,
     refusal: refusal,
+    relay_hand_on: relay_hand_on,
   }
 }
 
@@ -198,6 +203,9 @@ pub struct Mesh {
   // what the last wakes did (`woke.pion`)
   woke : Woke
   mut closed : Bool
+  // the relay token the relays ask of its endpoint and when it expires (seconds; `relay_token.pion`)
+  mut relay_token : String
+  mut relay_token_expires : Int64
 }
 
 pub fn Mesh::make_k(
@@ -273,94 +281,114 @@ pub fn Mesh::make_k(
           let days_map = days_of(d_opt)
           let relays = str_array_copy(options.relays)
           let entries = relay_entries_copy(binding.entries)
-          bind_k(sh, relays, options.relay_only, binding, entries, secret, fn(bex : effect::Exit[base_codec::Json]) -> Unit {
-            match bex {
-              effect::Exit::Interrupted => k(effect::Exit::Interrupted)
-              effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
-              effect::Exit::Succeeded(endpoint) => {
-                let id = match sh.ask("iroh.endpointId", base_codec::json_obj([("id", endpoint)])) {
-                  shell::AskResult::Ok(base_codec::Json::Str(s)) => s
-                  shell::AskResult::Err(se) => {
-                    k(effect::Exit::Failed(under_str("bind_failed", se.message)))
-                    return
-                  }
-                  _ => {
-                    k(effect::Exit::Failed(failed("bind_failed")))
-                    return
-                  }
-                }
-                let pp = match pinned_prefix {
-                  Some(p) => p
-                  None => default_relay_key_prefix()
-                }
-                let clk = match clock {
-                  Some(c) => c
-                  None => WallClock::of(sh.rt)
-                }
-                k(
-                  effect::Exit::Succeeded(
-                    Mesh::{
-                      sh: sh,
-                      options: options,
-                      endpoint: endpoint,
-                      id: id,
-                      secret: secret,
-                      relays: relays,
-                      relays_ver: 0,
-                      entries: entries,
-                      entries_ver: 0,
-                      binding: binding,
-                      retuned: false,
-                      tuning: effect::Semaphore::new(1),
-                      taking: effect::Semaphore::new(1),
-                      coming: None,
-                      incomings: [],
-                      outgoings: [],
-                      stuck: false,
-                      rebound_at: None,
-                      rebinding: false,
-                      held: [],
-                      fibers: sh.rt.new_scope(),
-                      links: Map::new(),
-                      live: [],
-                      change: effect::Deferred::new(),
-                      racing: Map::new(),
-                      health: Map::new(),
-                      health_waits: [],
-                      store: store,
-                      addresses: addresses,
-                      said: said_map,
-                      keeping: effect::Semaphore::new(1),
-                      known: [],
-                      unanswered_at: Map::new(),
-                      ways_of: Map::new(),
-                      pinned: Map::new(),
-                      dialing: 0,
-                      retiring: [],
-                      dialling_main: 0,
-                      pinned_prefix: pp,
-                      clock: clk,
-                      speeds: speeds_map,
-                      speeds_key: speeds_key_v,
-                      came_by: Map::new(),
-                      days: days_map,
-                      days_key: days_key_v,
-                      days_changed: false,
-                      tallying: false,
-                      trace: trace,
-                      recorder: recorder,
-                      speed_said: Map::new(),
-                      dials_n: 0,
-                      dht_kept: false,
-                      dht_at: 0.to_int64(),
-                      rebound_for: Map::new(),
-                      woke: Woke::new(),
-                      closed: false,
-                    },
-                  ),
-                )
+          get_fn(relay_token_key, fn(tex : effect::Exit[Option[Bytes]]) -> Unit {
+            match tex {
+              effect::Exit::Interrupted => {
+                k(effect::Exit::Interrupted)
+                return
               }
+              _ => ()
             }
+            let (kept_token, kept_expires) = relay_token_of(match tex {
+              effect::Exit::Succeeded(v) => v
+              _ => None
+            })
+            let now_clk = match clock {
+              Some(c) => c
+              None => WallClock::of(sh.rt)
+            }
+            let bound_token = relay_token_now(kept_token, kept_expires, (now_clk.now_ms)())
+            bind_k(sh, relays, options.relay_only, binding, entries, secret, fn(bex : effect::Exit[base_codec::Json]) -> Unit {
+              match bex {
+                effect::Exit::Interrupted => k(effect::Exit::Interrupted)
+                effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
+                effect::Exit::Succeeded(endpoint) => {
+                  let id = match sh.ask("iroh.endpointId", base_codec::json_obj([("id", endpoint)])) {
+                    shell::AskResult::Ok(base_codec::Json::Str(s)) => s
+                    shell::AskResult::Err(se) => {
+                      k(effect::Exit::Failed(under_str("bind_failed", se.message)))
+                      return
+                    }
+                    _ => {
+                      k(effect::Exit::Failed(failed("bind_failed")))
+                      return
+                    }
+                  }
+                  let pp = match pinned_prefix {
+                    Some(p) => p
+                    None => default_relay_key_prefix()
+                  }
+                  let clk = match clock {
+                    Some(c) => c
+                    None => WallClock::of(sh.rt)
+                  }
+                  k(
+                    effect::Exit::Succeeded(
+                      Mesh::{
+                        sh: sh,
+                        options: options,
+                        endpoint: endpoint,
+                        id: id,
+                        secret: secret,
+                        relays: relays,
+                        relays_ver: 0,
+                        entries: entries,
+                        entries_ver: 0,
+                        binding: binding,
+                        retuned: false,
+                        tuning: effect::Semaphore::new(1),
+                        taking: effect::Semaphore::new(1),
+                        coming: None,
+                        incomings: [],
+                        outgoings: [],
+                        stuck: false,
+                        rebound_at: None,
+                        rebinding: false,
+                        held: [],
+                        fibers: sh.rt.new_scope(),
+                        links: Map::new(),
+                        live: [],
+                        change: effect::Deferred::new(),
+                        racing: Map::new(),
+                        health: Map::new(),
+                        health_waits: [],
+                        store: store,
+                        addresses: addresses,
+                        said: said_map,
+                        keeping: effect::Semaphore::new(1),
+                        known: [],
+                        unanswered_at: Map::new(),
+                        ways_of: Map::new(),
+                        pinned: Map::new(),
+                        dialing: 0,
+                        retiring: [],
+                        dialling_main: 0,
+                        pinned_prefix: pp,
+                        clock: clk,
+                        speeds: speeds_map,
+                        speeds_key: speeds_key_v,
+                        came_by: Map::new(),
+                        days: days_map,
+                        days_key: days_key_v,
+                        days_changed: false,
+                        tallying: false,
+                        trace: trace,
+                        recorder: recorder,
+                        speed_said: Map::new(),
+                        dials_n: 0,
+                        dht_kept: false,
+                        dht_at: 0.to_int64(),
+                        rebound_for: Map::new(),
+                        woke: Woke::new(),
+                        closed: false,
+                        relay_token: kept_token,
+                        relay_token_expires: kept_expires,
+                      },
+                    ),
+                  )
+                }
+              }
+            }, relay_token=bound_token)
           })
         })
       })

@@ -18,6 +18,7 @@ import { DecisionSessionsUnavailable } from "../src/store/legacy-decision-sessio
 import { CREATE, CREATE_PRESET, CREATE_SPEED, CREATE_PRESET_SPEED, NOTICE, createForPeer, noticeForPeer } from "../src/sessions/opened.ts";
 import { presetCopyOf } from "../src/sessions/presets.ts";
 import { stationLang, tr } from "../src/ops/i18n.ts";
+import { codeProblems } from "./notice-code-check.ts";
 import { forPeer } from "../src/sessions/others.ts";
 import { makeStore } from "./reference/store.ts";
 import { chats, untitled } from "./reference/views.ts";
@@ -48,7 +49,7 @@ test("every tool has a name, a description and an object's input schema; the cha
   const ours = [...chatTools(r.hub), ...archiveTools(r.hub), ...remoteTools({} as Remote), ...adbTools(() => []), ...feedbackTools(r.store, () => null, () => null)];
   assert.deepEqual(
     chatTools(r.hub).map((t) => t.name),
-    ["chat_post", "slack_api", "chat_state", "chat_leave", "chat_history", "chat_list", "chat_read", "session_send", "chat_create", "chat_archive", "chat_configure", "session_history"],
+    ["chat_post", "slack_api", "chat_state", "chat_leave", "chat_history", "chat_list", "chat_read", "session_send", "chat_create", "chat_archive", "chat_configure", "session_history", "session_usage"],
   );
   assert.equal(new Set(ours.map((t) => t.name)).size, ours.length, "no name twice");
   for (const tool of ours) {
@@ -1482,6 +1483,10 @@ test("chat_create says whose the chat is: one led reports and asks its leader, o
   await settle();
   assert.ok(ledSaid.includes("goal ledger"), ledSaid);
   const led = r.store.openedBy(keyA)[0]!.child;
+  const openerHead = r.store.latestThread(keyA)!.thread;
+  const ledNote = r.store.entriesBefore(openerHead.id, null, 1)[0]!;
+  assert.deepEqual(ledNote.noticeCode, { key: "station.session.opened", args: { chat: `<${r.hub.link(led)}|profile the chat page>` } });
+  assert.deepEqual(codeProblems(ledNote.noticeCode, ledNote.text!), []);
   assert.equal(r.store.openerOf(led)!.led, true);
   const ledThread = r.store.homeChat(led)!;
   assert.ok(r.said(ledThread.id)[0]!.text.startsWith(opening("station.session.ledBy")), r.said(ledThread.id)[0]!.text);
@@ -1497,6 +1502,9 @@ test("chat_create says whose the chat is: one led reports and asks its leader, o
   await settle();
   assert.ok(forSaid.includes("your person's chat"), forSaid);
   const theirs = r.store.openedBy(keyA)[1]!.child;
+  const forNote = r.store.entriesBefore(openerHead.id, null, 1)[0]!;
+  assert.deepEqual(forNote.noticeCode, { key: "station.session.openedForPerson", args: { chat: `<${r.hub.link(theirs)}|a chat of its own for this>` } });
+  assert.deepEqual(codeProblems(forNote.noticeCode, forNote.text!), []);
   assert.equal(r.store.openerOf(theirs)!.led, false);
   const theirThread = r.store.homeChat(theirs)!;
   assert.ok(r.said(theirThread.id)[0]!.text.startsWith(opening("station.session.openedForYou")), r.said(theirThread.id)[0]!.text);
@@ -1676,6 +1684,9 @@ test("an agent opens a chat on another station: made there once per key, its fir
   await settle();
   const last = far.said(thread.id).at(-1)!;
   assert.ok(last.authorKind === "station" && last.text.includes("peer unavailable"), last.text);
+  const unTold = far.store.entriesBefore(thread.id, null, 1)[0]!;
+  assert.deepEqual(unTold.noticeCode, { key: "station.session.openerNotTold", args: { error: "peer unavailable" } });
+  assert.deepEqual(codeProblems(unTold.noticeCode, unTold.text!), []);
   // A station that cannot be reached: not opened, and it says how to go on.
   farDown = true;
   const down = await near.refused(keyA, "chat_create", { for: "me", key: "again", station: "far", text: "x" });

@@ -17,9 +17,14 @@ fn post_state(w : World, db : sql_db::Db, owner : TurnOwner, key : String, args 
   }
   let why = field(args,match kind { "need_human" => "need"; "waiting" => "for"; _ => "done" })
   if kind != "" && why.trim() == "" { return text_result("give a reason for this state",true) }
-  if kind == "waiting" {
-    match prop(args,"seconds") { Num(n,_) if n > 0.0 && n <= 43200.0 => (); _ => return text_result("give a wait in seconds",true) }
-  }
+  let wait_seconds = if kind == "waiting" {
+    let watch = prop(args,"watch") is Bool(true)
+    match prop(args,"seconds") {
+      Num(n,_) if n > 0.0 && n <= 43200.0 => base_codec::json_int64(clamp_wait_seconds(n))
+      Null if watch => base_codec::json_int64(WATCH_WAIT_SECONDS)
+      _ => return text_result("give a wait in seconds",true)
+    }
+  } else { prop(args,"seconds") }
   let about = match prop(args,"about") {
     Null => None
     Str(ts) if kind!="" && ts.trim()!="" => Some(ts.trim())
@@ -47,7 +52,8 @@ fn post_state(w : World, db : sql_db::Db, owner : TurnOwner, key : String, args 
         if changed == 0 { return Err(reject("no open card at that message")) }
         return Ok("Card withdrawn.")
       }
-      if text.trim() == "" { return Err(reject("a post needs text")) }
+      // (a card goes with the words that ask it: conversations.ts)
+      if text.trim() == "" { return Err(reject(if prop(args,"card") is Null { "a post needs text" } else { "text is required with a card: what it asks and the facts it turns on, so it can be answered from this message alone" })) }
       let identity = base_codec::json_stringify(base_codec::json_obj([("model",sql_db::row_val(th,"model")),("effort",sql_db::row_val(th,"effort")),("runtime",sql_db::row_val(th,"runtime"))]))
       let card = match prop(args,"card") {
         Null => None
@@ -84,7 +90,7 @@ fn post_state(w : World, db : sql_db::Db, owner : TurnOwner, key : String, args 
         Some(r) => { thread=sql_db::row_val(r,"thread"); number=sql_db::row_val(r,"n"); stamp=sql_db::row_val(r,"ts") }
         None => ()
       }
-      let _ = t.run("UPDATE turns SET declared=?1,need=?2,wait_seconds=?3,wait_for=?4,wait_watch=?5,about_thread=?6,about_n=?7,about_ts=?8 WHERE id=?9 AND ended_at IS NULL",[base_codec::json_str(state),base_codec::json_str(why),prop(args,"seconds"),prop(args,"for"),prop(args,"watch"),thread,number,stamp,id])?
+      let _ = t.run("UPDATE turns SET declared=?1,need=?2,wait_seconds=?3,wait_for=?4,wait_watch=?5,about_thread=?6,about_n=?7,about_ts=?8 WHERE id=?9 AND ended_at IS NULL",[base_codec::json_str(state),base_codec::json_str(why),wait_seconds,prop(args,"for"),prop(args,"watch"),thread,number,stamp,id])?
     }
     if post { Ok("Posted to "+to+ (if kind == "" { "." } else { ", and recorded state "+kind+"." })) } else { Ok("Recorded state "+kind+".") }
   })

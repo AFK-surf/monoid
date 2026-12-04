@@ -233,20 +233,21 @@ fn ClientCore::composer_keep_whole(self : ClientCore, id : String, st : String, 
   let epoch = self.account_epoch
   // (each part only while the account it was kept for stands and the file is still held here: let go of, or another
   // account mounted, nothing more of it written)
-  let alive = fn() -> Bool {
-    self.account_epoch == epoch && (self.composer_uploads.uploads.get(id).is_some() || self.composer_uploads.sources.get(id).is_some())
+  self.composer_keep_part(epoch, id, bytes, type_, 0)
+}
+
+/// `composer_keep_whole`'s part from `at` kept, then the next, a call of its own each (never a closure kept where it
+/// reads itself back, which would keep the file's bytes for good).
+fn ClientCore::composer_keep_part(self : ClientCore, epoch : Int64, id : String, bytes : Bytes, type_ : String, at : Int) -> Unit {
+  let size = bytes.length().to_int64()
+  let alive = self.account_epoch == epoch && (self.composer_uploads.uploads.get(id).is_some() || self.composer_uploads.sources.get(id).is_some())
+  if at.to_int64() >= size || !alive {
+    return
   }
-  let parts : Array[(Int) -> Unit] = []
-  parts.push(fn(at : Int) -> Unit {
-    if at.to_int64() >= size || !alive() {
-      return
-    }
-    let end = if at + views::UPLOAD_PART < bytes.length() { at + views::UPLOAD_PART } else { bytes.length() }
-    self.drive_kept.keep_k(outbox_kept_id(id), "outbox", 0L, size, type_, at.to_int64(), bytes.slice(at, end), fn() -> Unit {
-      (parts[0])(end)
-    })
+  let end = if at + views::UPLOAD_PART < bytes.length() { at + views::UPLOAD_PART } else { bytes.length() }
+  self.drive_kept.keep_k(outbox_kept_id(id), "outbox", 0L, size, type_, at.to_int64(), bytes.slice(at, end), fn() -> Unit {
+    self.composer_keep_part(epoch, id, bytes, type_, end)
   })
-  (parts[0])(0)
 }
 
 /// One file going up to `st`, a part at a time (`#upload`): its place in whichever composer it is in by then said as it
@@ -472,62 +473,71 @@ pub fn ClientCore::composer_uploaded_k(
   retry : Bool,
   k : (Result[Array[base_codec::Json], protocol::CoreError]) -> Unit,
 ) -> Unit {
-  let out : Array[base_codec::Json] = []
-  let next : Array[(Int) -> Unit] = []
-  next.push(fn(i : Int) -> Unit {
-    if i >= files.length() {
-      k(Ok(out))
-      return
-    }
-    let (id, name) = files[i]
-    let got = fn(r : Result[base_codec::Json, protocol::CoreError]) -> Unit {
-      match r {
-        Ok(file) => {
-          out.push(file)
-          (next[0])(i + 1)
-        }
-        Err(e) => k(Err(e))
+  self.composer_uploaded_at(st, files, retry, [], k, 0)
+}
+
+/// `composer_uploaded_k`'s file `i` waited for, then the next, a call of its own each (never a closure kept where it
+/// reads itself back).
+fn ClientCore::composer_uploaded_at(
+  self : ClientCore,
+  st : String,
+  files : Array[(String, String)],
+  retry : Bool,
+  out : Array[base_codec::Json],
+  k : (Result[Array[base_codec::Json], protocol::CoreError]) -> Unit,
+  i : Int,
+) -> Unit {
+  if i >= files.length() {
+    k(Ok(out))
+    return
+  }
+  let (id, name) = files[i]
+  let got = fn(r : Result[base_codec::Json, protocol::CoreError]) -> Unit {
+    match r {
+      Ok(file) => {
+        out.push(file)
+        self.composer_uploaded_at(st, files, retry, out, k, i + 1)
       }
+      Err(e) => k(Err(e))
     }
-    let held = match self.composer_uploads.uploads.get(id) {
-      Some(u) => Some(u)
+  }
+  let held = match self.composer_uploads.uploads.get(id) {
+    Some(u) => Some(u)
+    None =>
+    match self.composer_uploads.sources.get(id) {
+      Some(src) => Some(self.composer_upload(st, id, src.name, src.bytes))
+      // (one of a station's drive sent as a file, not set going yet: staged where its message goes)
       None =>
-      match self.composer_uploads.sources.get(id) {
-        Some(src) => Some(self.composer_upload(st, id, src.name, src.bytes))
-        // (one of a station's drive sent as a file, not set going yet: staged where its message goes)
-        None =>
-        match self.composers.file_of(id) {
-          Some(f) => match drive_of(f) {
-            Some((r, d)) => Some(self.composer_stage(st, f, r, d))
-            None => None
-          }
+      match self.composers.file_of(id) {
+        Some(f) => match drive_of(f) {
+          Some((r, d)) => Some(self.composer_stage(st, f, r, d))
           None => None
         }
+        None => None
       }
     }
-    match held {
-      Some(u) => if u.station != st {
-        self.composer_from_kept_k(st, id, name, got)
-      } else if retry && u.done.is_none() && u.error.is_some() && u.bytes.is_some() {
-        match u.bytes {
-          Some(b) => composer_wait(self.composer_upload(st, id, name, b), got)
-          None => composer_wait(u, got)
-        }
-      } else if retry && u.done.is_none() && u.error.is_some() {
-        match self.composers.file_of(id) {
-          Some(f) => match drive_of(f) {
-            Some((r, d)) => composer_wait(self.composer_stage(st, f, r, d), got)
-            None => composer_wait(u, got)
-          }
-          None => composer_wait(u, got)
-        }
-      } else {
-        composer_wait(u, got)
+  }
+  match held {
+    Some(u) => if u.station != st {
+      self.composer_from_kept_k(st, id, name, got)
+    } else if retry && u.done.is_none() && u.error.is_some() && u.bytes.is_some() {
+      match u.bytes {
+        Some(b) => composer_wait(self.composer_upload(st, id, name, b), got)
+        None => composer_wait(u, got)
       }
-      None => self.composer_from_kept_k(st, id, name, got)
+    } else if retry && u.done.is_none() && u.error.is_some() {
+      match self.composers.file_of(id) {
+        Some(f) => match drive_of(f) {
+          Some((r, d)) => composer_wait(self.composer_stage(st, f, r, d), got)
+          None => composer_wait(u, got)
+        }
+        None => composer_wait(u, got)
+      }
+    } else {
+      composer_wait(u, got)
     }
-  })
-  (next[0])(0)
+    None => self.composer_from_kept_k(st, id, name, got)
+  }
 }
 
 /// A message's file this core did not set going (the app ended since), from what was kept of it (`#fromKept`): what its

@@ -134,15 +134,48 @@ pub fn liquid_message_bubble_glass(
 ///|
 /// Neutral chat message bubble ground: its shape (18pt corners, its tail) drawn in one opaque neutral colour on every
 /// glass material (Glass::ground), no liquid glass, frost or refraction, so its words read the same over anything.
+/// The colour is neutral_bubble_ground's, in the hue of the theme the window's tree is drawn in now (read as it changes).
 pub fn neutral_bubble_glass(outgoing~ : Bool, tail? : Bool = true, solid? : Int64 = clear) -> @paint.Glass {
-  let sol = if solid != clear {
-    solid
-  } else if is_dark() {
-    0x292A2EFFL
-  } else {
-    0xEAE8E4FFL
-  }
+  let sol = if solid != clear { solid } else { neutral_bubble_ground_now() }
   @paint.Glass::ground(solid=sol, tail=if tail { if outgoing { 1 } else { -1 } } else { 0 })
+}
+
+///|
+/// The neutral bubble's lightness by day and by night: the warm grey #EAE8E4 the solid fallback had, and #292A2E, the
+/// tone the liquid glass bubble showed over the page (words on frosted panels over it keep 4.5:1).
+let neutral_bubble_day : Int64 = 0xEAE8E4FFL
+
+///|
+let neutral_bubble_night : Int64 = 0x292A2EFFL
+
+///|
+/// The neutral bubble's ground in the theme drawn now (@ui.tree_theme, light or dark as is_dark says): its lightness
+/// its own, its hue and chroma those of the theme's ground (neutral_bubble_ground). A theme light or dark other than the
+/// one drawn says nothing of its hue: the bubble's own colour then.
+fn neutral_bubble_ground_now() -> Int64 {
+  let d = is_dark()
+  let t = @ui.tree_theme()
+  if t.dark == d {
+    neutral_bubble_ground(dark=d, bg=t.bg, surface=t.surface)
+  } else if d {
+    neutral_bubble_night
+  } else {
+    neutral_bubble_day
+  }
+}
+
+///|
+/// The neutral bubble's ground over a theme's grounds: its own OKLab lightness (#EAE8E4's by day, #292A2E's by night),
+/// in the hue and chroma of the ground it is tinted as, the page's (`bg`) by day and what lies over it (`surface`) by
+/// night, the grounds whose tint the bubble's own colour has. Over the warm paper (#F5F3EF, #26272B) it is
+/// those colours exactly; over a colour theme's grounds, theirs at its lightness (blue's: #E4E9F1, #262A32); over
+/// untinted grounds a grey as light. As light as it was, what is read on it reads as it did.
+pub fn neutral_bubble_ground(dark~ : Bool, bg~ : Int64, surface~ : Int64) -> Int64 {
+  let (l, _, _) = oklab_of(if dark { neutral_bubble_night } else { neutral_bubble_day })
+  let (_, a, b) = oklab_of(if dark { surface } else { bg })
+  let (r, g, bl) = srgb_of(l, a, b)
+  let ch = fn(x : Double) -> Int64 { (clamp(x, 0.0, 1.0) * 255.0).round().to_int64() }
+  (ch(r) << 24) | (ch(g) << 16) | (ch(bl) << 8) | 0xFFL
 }
 
 ///|

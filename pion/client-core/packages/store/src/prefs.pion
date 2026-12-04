@@ -407,6 +407,17 @@ pub fn apply_prefs_patch(
     None => ()
   }
   prefs.remove("chatPage")
+  // (what an older build kept for experimental features since graduated is not kept on: `experimentalOf`)
+  match prefs.get("experimental") {
+    Some(raw) => {
+      let on = experimental_json(base_codec::json_obj([("experimental", raw)]))
+      match on {
+        base_codec::Json::Obj(fs) => if fs.length() > 0 { prefs.set("experimental", on) } else { prefs.remove("experimental") }
+        _ => prefs.remove("experimental")
+      }
+    }
+    None => ()
+  }
   prefs.remove("onlyDecisions")
   prefs.remove("decisionsDeferred")
   prefs.remove("railUsage")
@@ -538,6 +549,20 @@ pub fn apply_prefs_patch(
             continue
           }
           _ => ()
+        }
+        // (an experimental switch of a feature the registry has as one, on or off; off is none kept)
+        if field == "experimental" {
+          let on = match entry {
+            base_codec::Json::Bool(b) => b
+            _ => return Err("invalid:experimental." + sk)
+          }
+          if !is_experimental_feature(sk) {
+            return Err("invalid:experimental." + sk)
+          }
+          if !on {
+            map_m.remove(sk)
+            continue
+          }
         }
         if field == "jobsSeen" {
           match entry {
@@ -1003,6 +1028,65 @@ pub fn set_device_prefs(
     Err(e) => return Err(e)
     Ok(j) => j
   }
+  match put_account_doc(db, PREFS_DOC_NAME, base_codec::json_stringify(next)) {
+    sql::SqlResult::Err(e) => Err("sql_error:" + e.to_string())
+    sql::SqlResult::Ok(_) => Ok(next)
+  }
+}
+
+/// `prefs.ts` `dismissStationUpdate`: a station's update `version` let be on this device (its notice not shown again
+/// for it), put into the prefs' `stationUpdatesDismissed` as kept, no field checked.
+pub fn dismiss_station_update(db : sql::Sql, station : String, version : String) -> Result[base_codec::Json, String] {
+  let cur = match get_device_prefs(db) {
+    sql::SqlResult::Err(e) => return Err("sql_error:" + e.to_string())
+    sql::SqlResult::Ok(j) => j
+  }
+  let (prefs, _) = obj_to_map(cur)
+  let (by, _) = match prefs.get("stationUpdatesDismissed") {
+    Some(base_codec::Json::Obj(fs)) => obj_to_map(base_codec::json_obj(fs))
+    _ => obj_to_map(base_codec::json_obj([]))
+  }
+  by.set(station, base_codec::json_str(version))
+  let by_fields : Array[(String, base_codec::Json)] = []
+  match prefs.get("stationUpdatesDismissed") {
+    Some(base_codec::Json::Obj(fs)) => {
+      for f in fs {
+        match by.get(f.0) {
+          Some(v) => by_fields.push((f.0, v))
+          None => ()
+        }
+      }
+    }
+    _ => ()
+  }
+  let mut there = false
+  for f in by_fields {
+    if f.0 == station {
+      there = true
+    }
+  }
+  if !there {
+    by_fields.push((station, base_codec::json_str(version)))
+  }
+  let fields : Array[(String, base_codec::Json)] = []
+  let mut put = false
+  match cur {
+    base_codec::Json::Obj(fs) => {
+      for f in fs {
+        if f.0 == "stationUpdatesDismissed" {
+          fields.push((f.0, base_codec::json_obj(by_fields)))
+          put = true
+        } else {
+          fields.push(f)
+        }
+      }
+    }
+    _ => ()
+  }
+  if !put {
+    fields.push(("stationUpdatesDismissed", base_codec::json_obj(by_fields)))
+  }
+  let next = base_codec::json_obj(fields)
   match put_account_doc(db, PREFS_DOC_NAME, base_codec::json_stringify(next)) {
     sql::SqlResult::Err(e) => Err("sql_error:" + e.to_string())
     sql::SqlResult::Ok(_) => Ok(next)

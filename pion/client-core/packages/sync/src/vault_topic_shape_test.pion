@@ -15,7 +15,7 @@ fn vts_must(cond : Bool, msg : String) -> Unit {
 }
 
 fn vts_vaults_text(core : ClientCore, id : Int64) -> String {
-  match core.handle_request(protocol::CoreRequest::Subscribe(id, protocol::Topic::{ name: "vaults", params: [] }, false, None, None)) {
+  match core.handle_request(protocol::CoreRequest::Subscribe(id, protocol::Topic::{ name: "vaults", params: [] }, false, None, None, protocol::SubGen::none())) {
     Some(protocol::CoreEvent::Value(_, v, _)) => base_codec::json_stringify(v)
     Some(protocol::CoreEvent::Err(_, e)) => "error " + e.code
     Some(_) => "not a value"

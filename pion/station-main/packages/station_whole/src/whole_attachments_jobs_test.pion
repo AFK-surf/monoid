@@ -196,6 +196,33 @@ test "build_thread_entry_json_and_emit_sse_includes_thread_ts_attachments_quotes
   waj_assert(es.contains("\"ts\":null"), "edit ts=null: " + es)
 }
 
+test "a station notice's entry carries profile, runtime, change and noticeCode in the read's order" {
+  let code = base_codec::json_obj([("key", base_codec::json_str("station.session.adoptedByAgent")), ("args", base_codec::json_obj([("from", base_codec::json_str("Release"))]))])
+  let change = base_codec::json_obj([("was", base_codec::json_obj([])), ("now", base_codec::json_obj([]))])
+  let entry = build_thread_entry_json(
+    7L,
+    3L,
+    "1795918314.904003",
+    "station",
+    "station",
+    Some("Now led as a sub-chat by “Release”"),
+    1795918314904L,
+    proposal=Some(base_codec::json_obj([])),
+    profile=Some("p1"),
+    runtime=Some("codex"),
+    change=Some(change),
+    notice_code=Some(code),
+  )
+  let s = base_codec::json_stringify(entry)
+  waj_assert(s.contains("\"declared\":null,\"profile\":\"p1\",\"runtime\":\"codex\",\"at\":"), "profile and runtime before at: " + s)
+  waj_assert(
+    s.contains("\"at\":1795918314904,\"change\":{\"was\":{},\"now\":{}},\"noticeCode\":" + base_codec::json_stringify(code) + ",\"proposal\":{}"),
+    "change, then noticeCode, between at and proposal: " + s,
+  )
+  let plain = base_codec::json_stringify(build_thread_entry_json(7L, 4L, "", "person", "a@b.c", Some("hi"), 1795918314904L))
+  waj_assert(!plain.contains("noticeCode") && !plain.contains("change") && !plain.contains("profile"), "none given, no field: " + plain)
+}
+
 test "staged_upload_raw_route_and_hub_message_attachments_move_and_guards" {
   let now_ms = 1795920000000L
   let rng = DetRng::new()

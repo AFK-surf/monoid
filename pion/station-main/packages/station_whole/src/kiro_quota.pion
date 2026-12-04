@@ -458,6 +458,7 @@ pub struct KiroRefreshRunner {
   running : Map[Int64, RunningKiroRefresh]
   active_profiles : Map[String, Int64]
   completed : Array[(String, KiroRefreshOutcome)]
+  accounts : Map[String, (Option[String], Option[String])]
 }
 
 pub fn KiroRefreshRunner::new(backend : KiroRefreshBackend, timeout_ms : Int64 = KIRO_REFRESH_TIMEOUT_MS) -> KiroRefreshRunner {
@@ -468,6 +469,7 @@ pub fn KiroRefreshRunner::new(backend : KiroRefreshBackend, timeout_ms : Int64 =
     running: Map::new(),
     active_profiles: Map::new(),
     completed: [],
+    accounts: Map::new(),
   }
 }
 
@@ -558,13 +560,23 @@ pub fn KiroRefreshRunner::handle_sys_event(self : KiroRefreshRunner, ev_id : Int
   }
   match run.exit {
     Some(st) if run.stdout_eof && run.stderr_eof => {
-      let says_out = kiro_whoami_says_signed_out(kiro_bytes_arr_string(run.stdout), stderr=kiro_bytes_arr_string(run.stderr))
+      let stdout_str = kiro_bytes_arr_string(run.stdout)
+      let says_out = kiro_whoami_says_signed_out(stdout_str, stderr=kiro_bytes_arr_string(run.stderr))
       let outcome = if st.code == 0 && st.signal == 0 {
         if says_out { KiroRefreshOutcome::SignedOut } else { KiroRefreshOutcome::Ok }
       } else if st.signal == 0 && says_out {
         KiroRefreshOutcome::SignedOut
       } else {
         KiroRefreshOutcome::Failed
+      }
+      match outcome {
+        KiroRefreshOutcome::Ok => {
+          let (logged_in, em, method) = kiro_whoami(stdout_str)
+          if logged_in && (em.is_some() || method.is_some()) {
+            self.accounts.set(run.profile, (em, method))
+          }
+        }
+        _ => ()
       }
       self.finish(run, outcome)
     }
@@ -593,6 +605,12 @@ pub fn KiroRefreshRunner::take_completed(self : KiroRefreshRunner) -> Array[(Str
   for i in 0..<self.completed.length() { out.push(self.completed[i]) }
   self.completed.clear()
   out
+}
+
+pub fn KiroRefreshRunner::take_account(self : KiroRefreshRunner, profile : String) -> Option[(Option[String], Option[String])] {
+  let found = self.accounts.get(profile)
+  self.accounts.remove(profile)
+  found
 }
 
 pub fn KiroRefreshRunner::stop_all(self : KiroRefreshRunner) -> Unit {

@@ -8,7 +8,7 @@ import "protocol"
 
 fn cp_sub(core : ClientCore, n : Int, station : String, session : String) -> protocol::CoreEvent {
   let params : Array[(String, base_codec::Json)] = [("station", base_codec::json_str(station)), ("session", base_codec::json_str(session))]
-  match core.handle_request(protocol::CoreRequest::Subscribe(n.to_int64(), protocol::Topic::{ name: "chat", params }, false, None, None)) {
+  match core.handle_request(protocol::CoreRequest::Subscribe(n.to_int64(), protocol::Topic::{ name: "chat", params }, false, None, None, protocol::SubGen::none())) {
     Some(ev) => ev
     None => panic("chat answered later")
   }

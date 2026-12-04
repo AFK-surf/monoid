@@ -15,12 +15,15 @@ import { Clock } from "effect";
 import type { MbActor } from "./mb-actor.ts";
 import type { AgentDriver, AgentSession, BackgroundTask, FailureReason, LiveEvent, OpenOptions, Profile, RuntimeEvent, TurnOutcome } from "../agents/runtime.ts";
 import type { SessionGitIdentity } from "../ops/git-identity.ts";
-import { type CommaMemory, afresh as afreshNote, backgroundStopped, cleared, continuedHere, formatCardChoices, formatInbound, formatWidgetModels, personTag, readMemory, resumeLost, sessionInstructions } from "../agents/instructions.ts";
+import { type CommaMemory, afresh as afreshNote, backgroundStopped, cleared, continuedHere, formatCardChoices, formatInbound, formatWidgetModels, isolatedSessionInstructions, personTag, readMemory, resumeLost, sessionInstructions } from "../agents/instructions.ts";
+import { platform } from "../platform/index.ts";
 import { hasUntold, latest as latestNote, nextTold, untold } from "../agents/migrations.ts";
-import { unreadableDirAsync, unreadableDirMessage } from "../ops/files.ts";
+import { unreadableDirAsync, unreadableDirCode } from "../ops/files.ts";
 import { Places } from "../ops/places.ts";
 import { log } from "../ops/log.ts";
+import { chars } from "../agents/live.ts";
 import { Said, tr, stationLang } from "../ops/i18n.ts";
+import { type Coded, code, coded, failedCode, type NoticeCode, reasonOf, render, unitsCut } from "../ops/notice-code.ts";
 import { failureOf, modelLimitOf, runtimeKind, runtimeLabel, type RuntimeKind } from "../agents/runtime.ts";
 import { CommandMissing } from "../agents/runner.ts";
 import { type CardChoice, type DeliveryCardState, type Handed, type MessageRow, type PendingMessage, type RunChange, type SessionRow } from "../store/rows.ts";
@@ -212,6 +215,10 @@ export type SessionDeps = {
   siteInstructions?(): string;
   /// Per-session extra instructions (e.g. CMFT v2 `cloud_channel_sessions.system_instructions`); empty by default.
   extraInstructions?(key: string): string;
+  /// Whether session `key` is host-isolated (a CMFT `mcp_only` session, comma/cmft.ts `hostIsolated`): told only
+  /// `isolatedSessionInstructions` and its `extraInstructions`, never still.fail's chat rules, notes, workspace
+  /// `MEMORY.md` or a person's memory. Its workspace's skills are still linked where it runs. False by default.
+  hostIsolated?(key: string): boolean;
   /// Full `<cmft-event>` prompt text for a `channel:*` inbound message stored separately from display `entries.text`.
   channelPromptText?(key: string, msgId: string): string | null;
   /// This station's name (what its agents are told they run on); "" where it has none.
@@ -267,8 +274,10 @@ export type SessionDeps = {
   /// Turns are held (the station is about to stop or hand over, or is out of the session's workspace): none starts,
   /// messages stay pending.
   held(key: string): boolean;
-  /// What a chat stopped by a move answers, once a stop, as a person speaks in it (null: nothing now).
-  stoppedNotice?(key: string): string | null;
+  /// What a chat stopped by a move answers, once a stop, as a person speaks in it (null: nothing now): its words, or
+  /// with `coded` (a program that takes codes asks so) its words and their code (ops/notice-code.ts). The program posts
+  /// it "⚠️ " first, its code then marked failed. A program from before asks without `coded` and is given words.
+  stoppedNotice?(key: string, coded?: boolean): string | Coded | null;
   /// Stopped while it waits: ends the session's jobs that would bring it back.
   stopJobs(key: string): Promise<void>;
   /// Archived: ends every job and service of the session.
@@ -364,7 +373,7 @@ export type Actor = MbActor;
 /// The station's own words (not the agent's) go to the thread people spoke in last, and are recorded there; one about
 /// a profile (`profile`, its id) is linked to that profile's page, one about a runtime not installed (`runtime`)
 /// offers to install it; one that its run changed keeps how (`change`).
-export async function postNotice(deps: SessionDeps, key: string, text: string, profile: string | null = null, runtime: RuntimeKind | null = null, recorded?: (where: [number, number, string]) => void, change?: RunChange): Promise<boolean> {
+export async function postNotice(deps: SessionDeps, key: string, text: string, profile: string | null = null, runtime: RuntimeKind | null = null, recorded?: (where: [number, number, string]) => void, change?: RunChange, notice?: NoticeCode | null): Promise<boolean> {
   const store = deps.store;
   const latest = store.latestThread(key);
   const chat = latest ? deps.chat(latest.connect) : undefined;
@@ -374,7 +383,7 @@ export async function postNotice(deps: SessionDeps, key: string, text: string, p
   }
   try {
     const ts = await chat.post({ channel: latest.thread.channel, threadTs: latest.thread.threadTs }, markNotice(text), []);
-    const [n] = store.insertMessage({ thread: latest.thread.id, ts, authorKind: STATION_AUTHOR, author: STATION_AUTHOR, text, profile, runtime, attachments: [], quotes: [], declared: null, client: null, card: null, options: null, agentIdentity: null, ...(change !== undefined ? { change } : {}) });
+    const [n] = store.insertMessage({ thread: latest.thread.id, ts, authorKind: STATION_AUTHOR, author: STATION_AUTHOR, text, profile, runtime, attachments: [], quotes: [], declared: null, client: null, card: null, options: null, agentIdentity: null, ...(change !== undefined ? { change } : {}), ...(notice ? { notice } : {}) });
     recorded?.([latest.thread.id, n, ts]);
     return true;
   } catch (error) {
@@ -513,7 +522,7 @@ export async function openAgent(deps: SessionDeps, key: string, how: OpenHow): P
     const wasCleared = row.runtimeSessionId === null && (store.runtimeSessions?.(key).length ?? 0) > 0;
     const cm = deps.commaMemory?.(key) ?? null;
     const extra = deps.extraInstructions?.(key)?.trim() ?? "";
-    if (wasCleared && row.cwd) {
+    if (wasCleared && row.cwd && !isolatedOf(deps, key)) {
       const baseInstr = sessionInstructions(row.workspace, row.cwd, deps.reposDir(), deps.memoryPath(key), memory, deps.siteInstructions?.(), deps.ownName?.(), deps.moveOn?.() ?? true, deps.projectsOn?.() ?? true, person, cm);
       base.instructions = extra === "" ? baseInstr : `${baseInstr}\n\n${extra}`;
     }
@@ -522,7 +531,7 @@ export async function openAgent(deps: SessionDeps, key: string, how: OpenHow): P
     // terminal) is looked at as ops/places.ts does, never on this thread in a folder macOS protects (still.fail Helper
     // asked for it, its window put up for a grant it lacks); the session's own workspace is the station's.
     if (row.cwd) await (deps.places ?? defaultPlaces()).directory(row.cwd, { lang: stationLang() });
-    else if (await unreadableDirAsync(base.cwd)) throw new Said(unreadableDirMessage(stationLang(), base.cwd));
+    else if (await unreadableDirAsync(base.cwd)) throw new Said(unreadableDirCode(base.cwd));
     const generation = how.generation();
     let agent: AgentSession;
     // (its signal the driver's too: one opening again after a failure gives up with it, AgyDriver.begin)
@@ -610,8 +619,9 @@ export async function promptFor(deps: SessionDeps, key: string, now: number, han
   let personAsked: Promise<string> | null = null;
   const person = () => (personAsked ??= row ? personOf(row, deps) : Promise.resolve(""));
   const cm = deps.commaMemory?.(key) ?? null;
+  const isolated = isolatedOf(deps, key);
   // A session begun in a terminal and continued here: its first turn here says so, with how still.fail works.
-  const continued = row && row.cwd && !store.hasTurns(key) ? continuedHere(sessionInstructions(row.workspace, row.cwd, deps.reposDir(), deps.memoryPath(key), await deps.linkSkills(row, await person()), deps.siteInstructions?.(), deps.ownName?.(), deps.moveOn?.() ?? true, deps.projectsOn?.() ?? true, await person(), cm)) : null;
+  const continued = row && row.cwd && !isolated && !store.hasTurns(key) ? continuedHere(sessionInstructions(row.workspace, row.cwd, deps.reposDir(), deps.memoryPath(key), await deps.linkSkills(row, await person()), deps.siteInstructions?.(), deps.ownName?.(), deps.moveOn?.() ?? true, deps.projectsOn?.() ?? true, await person(), cm)) : null;
   let prompt = lost ? `${(await deps.resumeLost?.(key)) ?? resumeLost(key, [])}\n\n${handed}` : handed;
   if (stopped !== null) prompt = `${stopped}\n\n${prompt}`;
   // Gone on in a new conversation, or compacted: in a long chat, told to read back what people said in it.
@@ -624,8 +634,9 @@ export async function promptFor(deps: SessionDeps, key: string, now: number, han
   const latest = latestNote({ projectsOn });
   const told = store.toldNotes(key) ?? latest;
   if (hasUntold(told, { projectsOn })) {
-    const full = row ? join(row.workspace, ".stillfail-instructions.md") : "";
-    if (row) {
+    // (a host-isolated session is never told still.fail's notes: they are about its chat rules; marked told)
+    const full = row && !isolated ? join(row.workspace, ".stillfail-instructions.md") : "";
+    if (row && !isolated) {
       try {
         const preset = row.cwd ? null : await presetCopyOf(row.workspace);
         const memory = await deps.linkSkills(row, await person());
@@ -633,7 +644,7 @@ export async function promptFor(deps: SessionDeps, key: string, now: number, han
       } catch {}
     }
     store.setToldNotes(key, nextTold(told, { projectsOn }));
-    const notesText = untold(told, full, { projectsOn });
+    const notesText = isolated ? "" : untold(told, full, { projectsOn });
     if (notesText !== "") prompt = `${notesText}\n\n${prompt}`;
   }
   return timed(prompt, now);
@@ -751,7 +762,7 @@ export async function formatDelivery(deps: SessionDeps, key: string, said: any[]
 export async function handedWithChoices(deps: SessionDeps, key: string, now: number, text: string): Promise<[string, () => void]> {
   const store = deps.store;
   const commaManaged = (deps.commaMemory?.(key) ?? null) !== null;
-  const projects = !commaManaged && (deps.projectsOn?.() ?? true) && deps.untoldProjects ? await deps.untoldProjects(key).catch(() => null) : null;
+  const projects = !commaManaged && !isolatedOf(deps, key) && (deps.projectsOn?.() ?? true) && deps.untoldProjects ? await deps.untoldProjects(key).catch(() => null) : null;
   const withProjects = (rest: string, told: () => void): [string, () => void] => {
     if (projects === null) return [rest, told];
     return [rest === "" ? projects.text : `${projects.text}\n\n${rest}`, () => (told(), projects.markTold())];
@@ -801,15 +812,21 @@ function agentName(deps: SessionDeps, key: string, thread: number): string {
 }
 
 
+/// Whether session `key` is host-isolated (`SessionDeps.hostIsolated`).
+function isolatedOf(deps: Pick<SessionDeps, "hostIsolated">, key: string): boolean {
+  return deps.hostIsolated?.(key) === true;
+}
+
 /// How a session's runtime session is opened (or taken up) on `profile`: its directory, model as the profile spells it,
 /// effort, instructions and MCP token.
 /// What a session's process opening needs off the station's thread, before `openOptions`: its workspace's skills where
 /// it runs (agent-home.ts), kept up with each time it is opened or retuned (a session continued from a terminal runs in
 /// the person's own project, given none), and its workspace's memory as it is now, which it gives back, with `person`'s
 /// own (`personOf`).
-export async function linkSkills(row: any, deps: Pick<SessionDeps, "memoryPath" | "ownName" | "commaMemory">, person = ""): Promise<string> {
+export async function linkSkills(row: any, deps: Pick<SessionDeps, "memoryPath" | "ownName" | "commaMemory" | "hostIsolated">, person = ""): Promise<string> {
   const commaManaged = (deps.commaMemory?.(row.key) ?? null) !== null;
-  const memory = readMemory(deps.memoryPath(row.key), deps.ownName?.() ?? "", commaManaged ? "" : person);
+  // (a host-isolated session is given no memory: nothing read)
+  const memory = isolatedOf(deps, row.key) ? Promise.resolve("") : readMemory(deps.memoryPath(row.key), deps.ownName?.() ?? "", commaManaged ? "" : person);
   if (!row.cwd) {
     try {
       await sessionSkills(row.workspace, join(dirname(deps.memoryPath(row.key)), "skills"));
@@ -835,7 +852,7 @@ export async function personOf(row: any, deps: Pick<SessionDeps, "starterEmail">
 }
 
 /// `memory`: its workspace's memory as `linkSkills` gave it. `person`: who it is for (`personOf`).
-export async function openOptions(row: any, profile: Profile & { spelling?(model: string): string | null }, deps: Pick<SessionDeps, "mcpUrl" | "reposDir" | "memoryPath" | "siteInstructions" | "extraInstructions" | "ownName" | "moveOn" | "projectsOn" | "commaMemory" | "gitIdentity">, memory: string, person = ""): Promise<OpenOptions> {
+export async function openOptions(row: any, profile: Profile & { spelling?(model: string): string | null }, deps: Pick<SessionDeps, "mcpUrl" | "reposDir" | "memoryPath" | "siteInstructions" | "extraInstructions" | "hostIsolated" | "ownName" | "moveOn" | "projectsOn" | "commaMemory" | "gitIdentity">, memory: string, person = ""): Promise<OpenOptions> {
   const cm = deps.commaMemory?.(row.key) ?? null;
   const extra = deps.extraInstructions?.(row.key)?.trim() ?? "";
   const skills = row.cwd ? undefined : join(dirname(deps.memoryPath(row.key)), "skills");
@@ -843,9 +860,10 @@ export async function openOptions(row: any, profile: Profile & { spelling?(model
   const model = row.model ? (profile.spelling?.(row.model) ?? row.model) : undefined;
   // What its chat was opened with (presets.ts): told after the station's own instructions (its folders' skills are in
   // its workspace already).
-  const preset = row.cwd ? null : await presetCopyOf(row.workspace);
+  const isolated = isolatedOf(deps, row.key);
+  const preset = row.cwd || isolated ? null : await presetCopyOf(row.workspace);
   const gitIdentity = person !== "" && deps.gitIdentity ? await deps.gitIdentity(person, row.key) : null;
-  const baseInstructions = row.cwd ? "" : sessionInstructions(row.workspace, null, deps.reposDir(), deps.memoryPath(row.key), memory, deps.siteInstructions?.(), deps.ownName?.(), deps.moveOn?.() ?? true, deps.projectsOn?.() ?? true, person, cm) + (preset ? presetInstructions(preset) : "");
+  const baseInstructions = isolated ? isolatedSessionInstructions(row.workspace, deps.reposDir(), deps.ownName?.() ?? "", platform.os) : row.cwd ? "" : sessionInstructions(row.workspace, null, deps.reposDir(), deps.memoryPath(row.key), memory, deps.siteInstructions?.(), deps.ownName?.(), deps.moveOn?.() ?? true, deps.projectsOn?.() ?? true, person, cm) + (preset ? presetInstructions(preset) : "");
   return {
     key: row.key,
     profile,
@@ -879,13 +897,24 @@ export const codexTooOld = (message: string) => /\bmodel requires a newer versio
 /// alone told people nothing (2026-11-05). A model's own limit names the model: "额度已用完" beside quota bars with room
 /// left read as a mistake (#4365).
 export function failureNotice(outcome: TurnOutcome): string {
-  if (outcome.kind !== "failed") return "";
+  return failureNoticeCoded(outcome).text;
+}
+
+/// `failureNotice`, with its code (ops/notice-code.ts; the runtime's first line a quote in it): none where the turn did
+/// not fail.
+export function failureNoticeCoded(outcome: TurnOutcome): { text: string; code: NoticeCode | null } {
+  if (outcome.kind !== "failed") return { text: "", code: null };
   const reason = outcome.reason as string;
   const model = reason === "rate_limit" ? modelLimitOf(outcome.message) : null;
-  if (model !== null) return `⚠️ ${withSaid(t("station.notice.modelLimit", { model }), outcome.message)}`;
+  if (model !== null) return failedWith(code("station.notice.modelLimit", { model }), outcome.message);
   const key = reason === "rate_limit" ? "rateLimit" : reason === "other" ? "failed" : reason === "model_unsupported" ? "model" : reason;
   const why = reason === "model" || reason === "model_unsupported" || reason === "other" ? firstLine(outcome.message) : "";
-  return `⚠️ ${withSaid(why === "" ? t(`station.notice.${key}`) : t(`station.notice.${key}Why`, { why }), outcome.message)}`;
+  return failedWith(why === "" ? code(`station.notice.${key}`) : code(`station.notice.${key}Why`, { why }), outcome.message);
+}
+
+/// A failure's notice: "⚠️ ", its code's words, what failed said under them (`withSaid`); its code marked failed.
+function failedWith(c: NoticeCode, said: string): Coded {
+  return { text: `⚠️ ${withSaid(render(c), said)}`, code: failedCode(c) };
 }
 
 /// How a turn's detail begins where its failure's words named no limit and its allowance asked again showed one: the
@@ -904,13 +933,20 @@ export function shownLimitOf(detail: string | null): string | null | undefined {
 
 /// The notice of such a failure: what the allowance shows, and the press that moves it (`reassign`).
 export function limitShownNotice(model: string | null, said: string): string {
-  return `⚠️ ${withSaid(model === null ? t("station.notice.limitShownAccount") : t("station.notice.limitShown", { model }), said)}`;
+  return limitShownNoticeCoded(model, said).text;
 }
 
-/// The first line of what failed said, short enough for a notice's line and a push.
+/// `limitShownNotice`, with its code.
+export function limitShownNoticeCoded(model: string | null, said: string): Coded {
+  return failedWith(model === null ? code("station.notice.limitShownAccount") : code("station.notice.limitShown", { model }), said);
+}
+
+/// The first line of what failed said, short enough for a notice's line and a push: over `FIRST_LINE` UTF-16 units,
+/// its first ones but one (never half a surrogate pair) and "…", as the Pion station cuts it (sessions_host_words.pion
+/// `words_first_line`).
 function firstLine(said: string): string {
   const line = said.trim().split("\n")[0]!.trim();
-  return line.length > FIRST_LINE ? `${line.slice(0, FIRST_LINE - 1).trimEnd()}…` : line;
+  return line.length > FIRST_LINE ? `${unitsCut(line, FIRST_LINE - 1).trimEnd()}…` : line;
 }
 const FIRST_LINE = 200;
 
@@ -923,30 +959,53 @@ export function withSaid(words: string, said: string): string {
 
 /// That its compaction failed, as its chat is told it.
 export function compactFailedNotice(outcome: TurnOutcome & { kind: "failed" }): string {
-  // Claude Code's own reason for compacting nothing is one people can act on.
-  const why = /not enough messages/i.test(outcome.message) ? t("station.context.tooShort") : failureWords(outcome.reason);
-  return `⚠️ ${withSaid(t("station.notice.compactFailed", { why }), outcome.message)}`;
+  return compactFailedNoticeCoded(outcome).text;
 }
 
-/// A failure's reason in a few words, after what failed ("Couldn't compact the context: …").
-const failureWords = (reason: FailureReason | "model_unsupported") =>
-  t(`station.failure.${reason === "rate_limit" ? "rateLimit" : reason === "model_unsupported" ? "model" : reason}`);
+/// `compactFailedNotice`, with its code.
+export function compactFailedNoticeCoded(outcome: TurnOutcome & { kind: "failed" }): Coded {
+  // Claude Code's own reason for compacting nothing is one people can act on.
+  const why = /not enough messages/i.test(outcome.message) ? code("station.context.tooShort") : failureCode(outcome.reason);
+  return failedWith(code("station.notice.compactFailed", { why }), outcome.message);
+}
+
+/// A failure's reason in a few words, after what failed ("Couldn't compact the context: …"), as a code.
+const failureCode = (reason: FailureReason | "model_unsupported"): NoticeCode =>
+  code(`station.failure.${reason === "rate_limit" ? "rateLimit" : reason === "model_unsupported" ? "model" : reason}`);
 
 /// Why its agent could not start, as its chat is told it: the station's own words as they are (`Said`); else what the
 /// error means where that is the account, the provider or the network, and otherwise only that it could not.
 export function cannotStartWords(error: unknown): string {
-  if (error instanceof Said) return t("station.notice.cannotStartWhy", { why: error.message });
+  return cannotStartWordsCoded(error).text;
+}
+
+/// `cannotStartWords`, with its code: a `Said`'s own nested as its reason (its words as it said them in the text).
+export function cannotStartWordsCoded(error: unknown): Coded {
+  if (error instanceof Said) return { text: t("station.notice.cannotStartWhy", { why: error.message }), code: code("station.notice.cannotStartWhy", { why: reasonOf(error) }) };
   const reason = failureOf((error as Error)?.message ?? "");
-  const words = reason === "auth" || reason === "refused" || reason === "blocked" || reason === "network" ? t("station.notice.cannotStartWhy", { why: failureWords(reason) }) : t("station.notice.cannotStart");
-  return withSaid(words, (error as Error)?.message ?? "");
+  const c = reason === "auth" || reason === "refused" || reason === "blocked" || reason === "network" ? code("station.notice.cannotStartWhy", { why: failureCode(reason) }) : code("station.notice.cannotStart");
+  return { text: withSaid(render(c), (error as Error)?.message ?? ""), code: c };
 }
 
 /// Compaction that could not begin, in words: the station's own as they are, else what kind of failure it was.
 export function compactFailed(error: unknown): string {
-  if (error instanceof Said) return t("station.notice.compactFailed", { why: error.message });
-  log.warn("session", "compaction could not begin", { error: (error as Error)?.message ?? String(error) });
-  return t("station.notice.compactFailed", { why: failureWords(failureOf((error as Error)?.message ?? "")) });
+  return compactFailedCoded(error).text;
 }
+
+/// `compactFailed`, with its code.
+export function compactFailedCoded(error: unknown): Coded {
+  if (error instanceof Said) return { text: t("station.notice.compactFailed", { why: error.message }), code: code("station.notice.compactFailed", { why: reasonOf(error) }) };
+  log.warn("session", "compaction could not begin", { error: (error as Error)?.message ?? String(error) });
+  return coded(code("station.notice.compactFailed", { why: failureCode(failureOf((error as Error)?.message ?? "")) }));
+}
+
+/// That Codex updated still does not take the model, with what it said: the notice and its code.
+export function codexStillOldCoded(said: string): Coded {
+  return failedWith(code("station.notice.codexStillOld"), said);
+}
+
+/// An agent's last words as a quote (at most FALLBACK_MOST of them).
+export const quoted = (said: string) => chars(said, FALLBACK_MOST).split("\n").map((line) => `> ${line}`).join("\n");
 
 /// Who wrote a message, as a creator reference: their email on the page, their Slack user through the connect it came by.
 export const personRef = (m: any) => (m.surface === STILLFAIL_SURFACE ? m.message.author : `slack:${m.connect}:${m.message.author}`);

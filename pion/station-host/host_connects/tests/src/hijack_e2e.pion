@@ -163,17 +163,20 @@ fn test_http_hijack_terminal_e2e(w : World, base : String) -> Result[Unit, Strin
       }
       let mut x_count = 0
       let mut saw_done = false
-      let mut bp_rounds = 0
-      while bp_rounds < 250 && !saw_done {
-        bp_rounds = bp_rounds + 1
+      // (by a deadline, not a count of wakes: a PTY gives 1-2 KiB a wake on macOS; each wake drained whole)
+      let bp_deadline = clock_monotonic_us() + 15000000L
+      while clock_monotonic_us() < bp_deadline && !saw_done {
         match cli_r.wait(w, 100) {
           Ok(xs) => {
             for ev in xs {
               match ev {
                 host_runtime::Ready::Source(1, _) => {
-                  let sb = StringBuilder()
-                  let n = tcp_read_nb(w, fd_bp, sb, 4096)
-                  if n > 0 { rx = rx + sb.to_string() }
+                  while true {
+                    let sb = StringBuilder()
+                    let n = tcp_read_nb(w, fd_bp, sb, 16384)
+                    if n <= 0 { break }
+                    rx = rx + sb.to_string()
+                  }
                 }
                 _ => ()
               }
@@ -217,17 +220,19 @@ fn test_http_hijack_terminal_e2e(w : World, base : String) -> Result[Unit, Strin
       let mut ex_rx = ""
       let mut ex_200 = false
       let mut saw_exit_7 = false
-      let mut ex_rounds = 0
-      while ex_rounds < 50 && !saw_exit_7 {
-        ex_rounds = ex_rounds + 1
+      let ex_deadline = clock_monotonic_us() + 15000000L
+      while clock_monotonic_us() < ex_deadline && !saw_exit_7 {
         match cli_r.wait(w, 100) {
           Ok(xs) => {
             for ev in xs {
               match ev {
                 host_runtime::Ready::Source(2, _) => {
-                  let sb = StringBuilder()
-                  let n = tcp_read_nb(w, fd_ex, sb, 8192)
-                  if n > 0 { ex_rx = ex_rx + sb.to_string() }
+                  while true {
+                    let sb = StringBuilder()
+                    let n = tcp_read_nb(w, fd_ex, sb, 16384)
+                    if n <= 0 { break }
+                    ex_rx = ex_rx + sb.to_string()
+                  }
                 }
                 _ => ()
               }

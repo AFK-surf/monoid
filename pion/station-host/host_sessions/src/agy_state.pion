@@ -35,11 +35,20 @@ fn install_agy_hook(w : World, assets : String, home : String) -> Result[Unit,St
 
 extern "C" fn host_agent_exit_handle(pid : Int) -> Int
 
-fn agy_state(spec : station_drivers::DriverLaunchSpec, input : RunnerInput) -> Result[AgyState,String] {
+// No Antigravity CLI background state to follow: another runtime's turn, or one given no state directory.
+fn AgyState::unwatched() -> AgyState {
+  AgyState::{tracker:station_drivers::AgyStateTracker::new("",None),root:"",leaf:"",fd:-1}
+}
+
+// The background state an Antigravity CLI turn of session `key` follows, in the directory its launch names under
+// `<data>/run/agy-state`. Only Antigravity CLI is given one: another runtime's turn follows none, whatever the
+// environment it was started with carries.
+fn agy_state(spec : station_drivers::DriverLaunchSpec, data : String, key : String) -> Result[AgyState,String] {
+  if !(spec.runtime is Agy) { return Ok(AgyState::unwatched()) }
   let dir = station_drivers::env_get(spec.env,"STILLFAIL_AGY_STATE_DIR")
-  let root = input.data+"/run/agy-state/"+station_drivers::runner_id(station_drivers::RuntimeKind::Agy,input.key)
+  let root = data+"/run/agy-state/"+station_drivers::runner_id(station_drivers::RuntimeKind::Agy,key)
+  let path = match dir { Some(d) => d; None => return Ok(AgyState::unwatched()) }
   let tracker = station_drivers::AgyStateTracker::new("",dir)
-  let path = match dir { Some(d) => d; None => return Ok(AgyState::{tracker:tracker,root:root,leaf:"",fd:-1}) }
   if !path.starts_with(root+"/") { return Err("invalid Agy state directory") }
   let leaf = path.slice(root.length()+1,path.length())
   if !station_drivers::is_valid_agy_session_id(leaf) || !station_sys::mkdir_p(path) { return Err("cannot create Agy state directory") }

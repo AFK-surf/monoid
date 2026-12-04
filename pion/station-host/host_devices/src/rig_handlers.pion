@@ -30,7 +30,7 @@ fn cut_rig_tunnels_all(
   for tid in rig_tunnels.keys() {
     match rig_tunnels.get(tid) {
       Some(t) => {
-        if t.alive.load() == 0 {
+        if is_rig_tunnel_dead(t) {
           dead_ids.push(tid)
         } else if t.workspace == workspace && t.rig_id == rig_id {
           host_runtime::cancel(t.token)
@@ -198,7 +198,7 @@ fn reload_one_rig(
   for tid in rig_tunnels.keys() {
     match rig_tunnels.get(tid) {
       Some(t) => {
-        if t.alive.load() == 0 {
+        if is_rig_tunnel_dead(t) {
           dead_ids.push(tid)
         } else if t.workspace == rig.workspace && t.rig_id == rig_id {
           if changed_targets.contains(t.device_id) || rig_check_device_access(rig, t.workspace, t.station, t.session, t.device_id, now_secs, false, for_dial=false).is_err() {
@@ -470,7 +470,7 @@ fn handle_revoke_station_use(
       for tid in rig_tunnels.keys() {
         match rig_tunnels.get(tid) {
           Some(t) => {
-            if t.alive.load() == 0 {
+            if is_rig_tunnel_dead(t) {
               dead_ids.push(tid)
               continue
             }
@@ -568,7 +568,7 @@ fn handle_attach_rig_device(
       for tid in rig_tunnels.keys() {
         match rig_tunnels.get(tid) {
           Some(t) => {
-            if t.alive.load() == 0 {
+            if is_rig_tunnel_dead(t) {
               dead_ids.push(tid)
               continue
             }
@@ -617,7 +617,7 @@ fn handle_detach_rig_device(
     for tid in rig_tunnels.keys() {
       match rig_tunnels.get(tid) {
         Some(t) => {
-          if t.alive.load() == 0 {
+          if is_rig_tunnel_dead(t) {
             dead_ids.push(tid)
           } else if t.workspace == rig.workspace && t.rig_id == rig_id && t.device_id == device_id {
             host_runtime::cancel(t.token)
@@ -663,6 +663,7 @@ fn handle_attach_rig_tunnel(
   s : Scope,
   cfg : DevicesConfig,
   store : DevicesStore,
+  actor_mailbox : host_runtime::Mailbox[DeviceCommand],
   rigs : Map[String, RigState],
   rig_tunnels : Map[Int64, ActiveRigTunnel],
   seq : Int64,
@@ -742,6 +743,7 @@ fn handle_attach_rig_tunnel(
   spawn(s, fn() -> Unit {
     let _ = bridge_rig_device_tunnel(w, client_fd, target_fd, tun_token, timeout_ms)
     alive.store(0)
+    let _ = actor_mailbox.send(DeviceCommand::ReleaseRigTunnel(tid))
   })
 }
 
@@ -767,7 +769,7 @@ fn handle_post_mode(
   for tid in rig_tunnels.keys() {
     match rig_tunnels.get(tid) {
       Some(t) => {
-        if t.alive.load() == 0 {
+        if is_rig_tunnel_dead(t) {
           dead_ids.push(tid)
         } else if t.workspace == req.workspace {
           host_runtime::cancel(t.token)

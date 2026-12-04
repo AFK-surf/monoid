@@ -304,6 +304,62 @@ pub fn tail_lines(output : String, max_lines : Int, max_chars : Int) -> String {
   join_strings(ordered, "\n")
 }
 
+/// The question Markdown `text` asks, as one plain line: of its lines outside code fences, with `**`, `__`, backticks
+/// and leading marks (`#`, `>`, `-`, `*`, `+`, `1.`) taken off, the last sentence of the last one ending in a question
+/// mark, else the first one (`station/src/comma/surface.ts` `questionLine`).
+pub fn question_line(text : String) -> String {
+  // non-ui: the wide question mark and sentence ends, matched in Markdown
+  let wide_ends = ["？", "。", "！", "；"]
+  let wide_q = wide_ends[0]
+  let mut fenced = false
+  let mut first = ""
+  let mut asked = ""
+  for raw in split_by_byte(text, 0x0A) {
+    if trim_ascii(raw).starts_with("```") {
+      fenced = !fenced
+    } else if !fenced {
+      let line = unmarked_line(raw)
+      if first == "" { first = line }
+      if line.ends_with("?") || line.ends_with(wide_q) { asked = line }
+    }
+  }
+  if asked == "" { return first }
+  let b = asked.to_bytes()
+  let mut stop = b.length()
+  while stop > 0 && (b[stop - 1].to_int() == 0x3F || slice_bytes_str(b, stop - 3, stop) == wide_q) {
+    stop = if b[stop - 1].to_int() == 0x3F { stop - 1 } else { stop - 3 }
+  }
+  let mut cut = 0
+  for i in 0..<stop {
+    let c = b[i].to_int()
+    if (c == 0x2E || c == 0x21 || c == 0x3B || c == 0x3F) && is_ascii_space(b[i + 1].to_int()) {
+      cut = i + 1
+    } else if i + 3 <= stop && str_array_contains(wide_ends, slice_bytes_str(b, i, i + 3)) {
+      cut = i + 3
+    }
+  }
+  trim_ascii(slice_bytes_str(b, cut, b.length()))
+}
+
+/// `line` with `**`, `__` and backticks taken out, and its leading Markdown marks and spaces taken off.
+fn unmarked_line(line : String) -> String {
+  let b = line.replace("**", "").replace("__", "").replace("`", "").to_bytes()
+  let mut i = 0
+  while i < b.length() {
+    let c = b[i].to_int()
+    let mut j = i
+    while j < b.length() && is_ascii_digit(b[j].to_int()) { j = j + 1 }
+    if c == 0x23 || c == 0x3E || c == 0x2D || c == 0x2A || c == 0x2B || is_ascii_space(c) {
+      i = i + 1
+    } else if j > i && j < b.length() && (b[j].to_int() == 0x2E || b[j].to_int() == 0x29) && (j + 1 == b.length() || is_ascii_space(b[j + 1].to_int())) {
+      i = j + 1
+    } else {
+      break
+    }
+  }
+  trim_ascii(slice_bytes_str(b, i, b.length()))
+}
+
 /// `s` with any trailing `/` bytes removed.
 pub fn trim_trailing_slashes(s : String) -> String {
   let raw = s.to_bytes()

@@ -191,6 +191,8 @@ fn sync_mem_accounts_from_list(
   }
   // (an account's picture changed: its last one stands in for it until it is had, `asks.ts` `follow`)
   sess.core.asks_accounts_said(runtime_account_pictures(sess))
+  // (the database of an account no longer signed in here closed, with what this run read of its sign-ins)
+  pool_reconcile(sess)
 }
 
 /// Each account signed in here and its picture, as `asks.ts` `follow` reads them.

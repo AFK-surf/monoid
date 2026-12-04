@@ -25,6 +25,7 @@ import { shareRefusal, Sharing } from "../src/share/index.ts";
 import { Rig, message, settle, testClock } from "./hub-fakes.ts";
 import { PeerGone } from "../src/mesh/peer.ts";
 import { sessionKey } from "../src/sessions/hub.ts";
+import type { NoticeCode } from "../src/ops/notice-code.ts";
 
 type Json = any;
 const WS = "ws";
@@ -1135,7 +1136,7 @@ test("a login that cannot be shared moved alone: the chat on it stopped stays st
   // stopped settled then, as a request of B's heard then settles it, move/station.ts `heard`)
   const hold = a.rig.hub.holdChat.bind(a.rig.hub);
   let settled: unknown[] | null = null;
-  a.rig.hub.holdChat = async (k: string, why: string, notice?: () => string) => {
+  a.rig.hub.holdChat = async (k: string, why: string, notice?: () => NoticeCode) => {
     await hold(k, why, notice);
     if (k === one.key && settled === null) settled = await a.moves.scheduler.settleStopped(B);
   };
@@ -1226,7 +1227,7 @@ test("a chat moved with its login that cannot be shared in one turn, then brough
   // (a person's word to it on B while it is handed back is caught up after it is shown here)
   const held = Promise.withResolvers<void>();
   const hold = b.rig.hub.holdChat.bind(b.rig.hub);
-  b.rig.hub.holdChat = async (k: string, why: string, notice?: () => string) => {
+  b.rig.hub.holdChat = async (k: string, why: string, notice?: () => NoticeCode) => {
     await hold(k, why, notice);
     if (k === one.key && why.startsWith("moving")) {
       const thread = b.rig.store.homeChat(one.key)!.id;

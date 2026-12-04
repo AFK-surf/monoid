@@ -182,9 +182,23 @@ test "agy: thread commands, copies to Slack, another runtime and the switch off 
   ag_must(cmd.contains("\"text\":\"<@U1> -stop\"") && st.count("POST", "/uploads") == 0, "a thread command as words: " + cmd)
   st.answer("POST", "/threads/4/messages", 200, "{\"n\":10}")
   let _ = rt.run_ready()
-  ag_send(core, 2, "to slack", more=",\"cc\":[{\"thread\":7}]")
+  // copied to Slack as ticked here (`chat.cc`): as words, carrying the threads ticked
+  match ch_call(core, 21, "chat.cc", "{\"station\":\"" + ch_st("st1") + "\",\"thread\":4,\"to\":7,\"on\":true}") {
+    Some(j) => ag_must(base_codec::json_stringify(j) == "{\"id\":21,\"ok\":null}", "ticked: " + base_codec::json_stringify(j))
+    None => ag_must(false, "chat.cc answered at once")
+  }
+  ag_send(core, 2, "to slack")
   let _ = rt.run_ready()
   ag_must(st.count("POST", "/uploads") == 0, "copied to Slack: as words")
+  let (_, copied) = st.waiting("POST", "/threads/4/messages")
+  ag_must(copied.contains("\"cc\":[7]"), "the threads ticked carried: " + copied)
+  st.answer("POST", "/threads/4/messages", 200, "{\"n\":11}")
+  let _ = rt.run_ready()
+  // what a page says of copies is not read (`send` reads none): unticked, a page's own `cc` copies nothing
+  let _ = ch_call(core, 23, "chat.cc", "{\"station\":\"" + ch_st("st1") + "\",\"thread\":4,\"to\":7,\"on\":false}")
+  ag_send(core, 24, "not copied", more=",\"cc\":[7]")
+  let _ = rt.run_ready()
+  ag_must(st.count("POST", "/uploads") == 1, "a page's own cc taken for none: its words as a file")
   let st2 = AgStation::new()
   let claude = ag_core(rt, SimAccountDb::new(rt), st2, "claude", true)
   ag_send(claude, 3, "plain")

@@ -4328,11 +4328,18 @@ function lockToRead(inner: Inner, ws: string): boolean {
 /// past that or where none said it (as the workspace's view says it where none is held). A head a little behind does
 /// as well: a station pins any entry of the chain (station/src/cloud/presence.ts checks the hash against every entry).
 /// A control plane that keeps no lock (Comma, a cloud from before locks): the commands as they were.
-export function enrolled(inner: Inner, _sub: string, ws: string, made: unknown): Effect.Effect<unknown, CoreError> {
+export function enrolled(inner: Inner, _sub: string, ws: string, made: unknown, rig = false): Effect.Effect<unknown, CoreError> {
   return Effect.gen(function* () {
     if (inner.provider.kind !== "stillfail" || !lockToRead(inner, ws)) return made;
     yield* asked(inner).wait(Effect.ignore(read(inner, ws), { log: "Unhandled", message: "lock read for an enrollment" }));
     const h = held(inner, ws);
+    // Where a moved workspace is currently turned off (not reopened), a rig (tasks-only station) cannot receive the
+    // root's logs/bodies from apps (apps never dial rigs) and whole stations withhold bodies from unvouched rigs
+    // (`rig-moved.test.ts`), while safe mode being off means the owner is never prompted to vouch it — pinning `--lock`
+    // would permanently deadlock the rig in `waiting` (`NOT_GIVEN`, FB-118). Omit `--lock` for rig enrollments when
+    // moved+off (the rig still pins its owner's personal lock via `--rig`, and if safe mode is re-enabled later the
+    // owner's vouch `AddBody.lock` pins the workspace lock on demand, FB-45).
+    if (rig && !!h?.head && movedHere(inner, ws) && !reopenedIn(inner, ws) && inForceOf(inner, ws, h.entries).said === "off") return made;
     // (where the chain moved its head is pinned all the same, on or off: the station pins the chain, which says where
     // its state is said, and lets in only what that state names; taken into the list by `addStation` after)
     const on = !!h?.head && (movedHere(inner, ws) || !fold(h.entries).disabled);

@@ -25,14 +25,19 @@ fn skill_component(value : String) -> Bool {
 
 fn skill_quote(s : String) -> String { base_codec::json_stringify(base_codec::json_str(s)) }
 
+// The station's agent home (config.json `agentHome`, in the data directory where it is not absolute).
+fn agent_root(w : World, data : String) -> Result[String,String] {
+  let config_path = data + "/config.json"
+  let agent = if fs_exists(w,config_path) { optional(field(disk_json(w,config_path)?,"agentHome")).unwrap_or("agent") } else { "agent" }
+  Ok(if agent.starts_with("/") { agent } else { data + "/" + agent })
+}
+
 fn local_skill(w : World,data : String,assets : String,home : Option[String],workspace : Option[String],args : base_codec::Json) -> Result[String,String] {
   let name = field(args,"name")
   if !skill_component(name) { return Err("invalid skill name") }
   let file = match base_codec::json_get(args,"file") { None => "SKILL.md"; Some(Str(f)) => f; _ => "" }
   if !skill_component(file) || !file.ends_with(".md") { return Err("file must be a listed Markdown filename") }
-  let config_path = data + "/config.json"
-  let agent = if fs_exists(w,config_path) { optional(field(disk_json(w,config_path)?,"agentHome")).unwrap_or("agent") } else { "agent" }
-  let root = if agent.starts_with("/") { agent } else { data + "/" + agent }
+  let root = agent_root(w,data)?
   if workspace.is_some() && home.is_none() { return Err("station enrollment unavailable") }
   let prefix = station_sessions::workspace_skills_dir("",workspace,home)?
   let local = (if prefix.starts_with("/") { prefix.slice(1,prefix.length()) } else { prefix }) + "/" + name

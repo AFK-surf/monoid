@@ -164,6 +164,13 @@ fn build_actor_dispatch_ports(
         reply(Ok(base_codec::json_bool(can_auth_retry_in_config(ctx.config_file.raw(), args))))
         return true
       }
+      if op == "stoppedNotice" {
+        // Node `hub.ts` `stoppedNotice`: the words a chat a move stopped says once. No move holds a chat on this
+        // station yet (nothing calls `stoppedChat`), so there are none; once one does, answer `{text, code}` when the
+        // second arg is `true` (a program that takes them) and the words alone otherwise.
+        reply(Ok(base_codec::json_null()))
+        return true
+      }
       false
     },
     node_call: fn(
@@ -461,9 +468,11 @@ fn build_actor_dispatch_ports(
         // Align 1:1 with `mb-actor.ts:1211-1214`, `actor.ts:350`, & `whole_mcp_cross_station.pion:765`:
         // 1. Fail-closed workspace resolution (`session_effective_ws` error/None -> return `Err`, never fallback!).
         // 2. Select ONLY active thread (`ts.left_at IS NULL ORDER BY ts.joined_at DESC LIMIT 1`) with real `ts.connect`.
-        // 3. Persist via `station_store::NewMessage`, broadcast `"thread"` SSE, and forward to `on_external_post`
-        //    ONLY when external surface has a non-empty `connect_id`.
+        // 3. Persist via `station_store::NewMessage` with its profile, runtime, run change and code
+        //    (`actor_notice_fields`), broadcast the stored entry as `"thread"` SSE (`load_thread_entry_view`), and
+        //    forward to `on_external_post` ONLY when external surface has a non-empty `connect_id`.
         let text = sh_arg_str(args, 0)
+        let fields = actor_notice_fields(args)
         let about_turn = sh_arg_str(args, 4)
         let quiet = sh_arg_bool(args, 5, false)
         if text.length() > 0 {
@@ -507,7 +516,7 @@ fn build_actor_dispatch_ports(
                 at: now_w,
               }
               let tx_res : Result[(Int64, String), sql_db::SqlError] = sdb.db.tx(fn(txdb : sql_db::Db) -> Result[(Int64, String), sql_db::SqlError] {
-                let (n, _) = match station_store::insert_message_in_tx(txdb, msg, deliver_to=[]) {
+                let (n, _) = match station_store::insert_message_in_tx(txdb, msg, deliver_to=[], notice=Some(fields)) {
                   Ok(v) => v
                   Err(e) => return Err(e)
                 }
@@ -556,16 +565,33 @@ fn build_actor_dispatch_ports(
                 Ok((n, posted_ts)) => {
                   match st.core.agents.on_thread_entry {
                     Some(cb) => {
-                      let fallback_entry = base_codec::json_obj([
-                        ("n", base_codec::json_int64(n)),
-                        ("kind", base_codec::json_str("message")),
-                        ("ts", base_codec::json_str(posted_ts)),
-                        ("authorKind", base_codec::json_str("station")),
-                        ("author", base_codec::json_str("station")),
-                        ("text", base_codec::json_str(text)),
-                        ("at", base_codec::json_int64(now_w)),
-                      ])
-                      cb(ws_str, target.tid, fallback_entry, now_w)
+                      // The row as stored: the code as `notice_kept` keeps it beside `text`.
+                      let stored = fn(v : Option[String]) -> Option[base_codec::Json] {
+                        match v {
+                          Some(s) => station_drivers::json_parse_opt(s)
+                          None => None
+                        }
+                      }
+                      let kept = match fields.notice {
+                        Some(c) => station_store::notice_kept(text, c)
+                        None => None
+                      }
+                      let fallback_entry = station_whole::build_thread_entry_json(
+                        target.tid,
+                        n,
+                        posted_ts,
+                        "station",
+                        "station",
+                        Some(text),
+                        now_w,
+                        profile=fields.profile,
+                        runtime=fields.runtime,
+                        change=stored(fields.change),
+                        notice_code=stored(kept),
+                      )
+                      let agents = st.core.agents
+                      let entry = station_whole::load_thread_entry_view(sdb, agents, agents.config.data_dir, target.tid, n, None, fallback_entry)
+                      cb(ws_str, target.tid, entry, now_w)
                     }
                     None => ()
                   }
@@ -750,8 +776,7 @@ fn build_actor_dispatch_ports(
         return
       }
       if op == "t" {
-        let key = sh_arg_str(args, 0)
-        reply(Ok(base_codec::json_str(station_ops::tr(station_ops::station_lang(), key))))
+        reply(Ok(base_codec::json_str(node_t(args, station_ops::station_lang()))))
         return
       }
       reply(Err(station_sessions_host::RpcError::simple("unsupported actor node op: " + op)))

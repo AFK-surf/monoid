@@ -1,0 +1,192 @@
+// Coded notices of the in-process sessions host: `node.words ["coded", …]`, the plain names' words, and what
+// `node.notice` keeps beside its text.
+
+import "base_codec"
+import "station_ops"
+
+fn coded_of(name : String, args : Array[base_codec::Json]) -> (String, base_codec::Json) {
+  let lang = station_ops::Lang::En
+  let all : Array[base_codec::Json] = [base_codec::json_str(name)]
+  for i in 0..<args.length() {
+    all.push(args[i])
+  }
+  let (text, code) = match eval_node_words("coded", all, lang, 15, "remind") {
+    Ok(j) => (
+      station_common::json_str_field(j, "text").unwrap_or("<none>"),
+      base_codec::json_get(j, "code").unwrap_or(base_codec::json_null()),
+    )
+    Err(e) => panic("coded " + name + ": " + e)
+  }
+  // The bare name says the same words.
+  match eval_node_words(name, args, lang, 15, "remind") {
+    Ok(base_codec::Json::Str(s)) => sh_t_assert(s == text, name + ": bare and coded words agree")
+    _ => panic(name + ": bare words are a string")
+  }
+  (text, code)
+}
+
+fn code_is(code : base_codec::Json, want : String, what : String) -> Unit {
+  let got = base_codec::json_stringify(code)
+  sh_t_assert(got == want, what + ": " + got)
+}
+
+test "coded words: failures carry their key, quoted provider words and the failed mark" {
+  let en = station_ops::Lang::En
+  let (t1, c1) = coded_of("failureNotice", [
+    base_codec::json_obj([
+      ("kind", base_codec::json_str("failed")),
+      ("reason", base_codec::json_str("other")),
+      ("message", base_codec::json_str("boom\nmore")),
+    ]),
+  ])
+  code_is(c1, "{\"key\":\"station.notice.failedWhy\",\"args\":{\"why\":\"boom\"},\"failed\":true}", "failed with the provider's first line")
+  sh_t_assert(t1.starts_with("⚠️ " + station_ops::notice_words(en, c1) + "\n\n```\nboom\nmore\n```"), "text is the coded words plus the detail")
+  let (_, c2) = coded_of("failureNotice", [
+    base_codec::json_obj([
+      ("kind", base_codec::json_str("failed")),
+      ("reason", base_codec::json_str("rate_limit")),
+      ("message", base_codec::json_str("You've reached your Opus limit · resets 5pm")),
+    ]),
+  ])
+  code_is(c2, "{\"key\":\"station.notice.modelLimit\",\"args\":{\"model\":\"Opus\"},\"failed\":true}", "a model's own limit")
+  let (_, c3) = coded_of("failureNotice", [
+    base_codec::json_obj([("kind", base_codec::json_str("failed")), ("reason", base_codec::json_str("auth")), ("message", base_codec::json_str("401"))]),
+  ])
+  code_is(c3, "{\"key\":\"station.notice.auth\",\"failed\":true}", "auth")
+  let (t4, c4) = coded_of("failureNotice", [base_codec::json_obj([("kind", base_codec::json_str("done"))])])
+  sh_t_assert(t4 == "" && c4 is base_codec::Json::Null, "no failure, no notice")
+  let (_, c5) = coded_of("limitShownNotice", [base_codec::json_str("Opus"), base_codec::json_str("limit: Opus")])
+  code_is(c5, "{\"key\":\"station.notice.limitShown\",\"args\":{\"model\":\"Opus\"},\"failed\":true}", "limit shown")
+  let (_, c6) = coded_of("limitShownNotice", [base_codec::json_null(), base_codec::json_str("")])
+  code_is(c6, "{\"key\":\"station.notice.limitShownAccount\",\"failed\":true}", "account limit shown")
+  let (_, c7) = coded_of("codexStillOld", [base_codec::json_str("too old")])
+  code_is(c7, "{\"key\":\"station.notice.codexStillOld\",\"failed\":true}", "codex still old")
+  let (t8, c8) = coded_of("compactFailedNotice", [
+    base_codec::json_obj([("reason", base_codec::json_str("other")), ("message", base_codec::json_str("Not enough messages to compact"))]),
+  ])
+  code_is(c8, "{\"key\":\"station.notice.compactFailed\",\"args\":{\"why\":{\"key\":\"station.context.tooShort\"}},\"failed\":true}", "too short")
+  sh_t_assert(
+    t8.starts_with("⚠️ " + station_ops::tr(en, "station.notice.compactFailed", [("why", station_ops::tr(en, "station.context.tooShort"))])),
+    "compact failure words unchanged",
+  )
+}
+
+test "coded words: a reason the station said flows in nested; any other error is a generic frame with detail" {
+  let en = station_ops::Lang::En
+  let said = base_codec::json_obj([
+    ("message", base_codec::json_str("Timed out")),
+    ("said", base_codec::json_bool(true)),
+    ("code", base_codec::json_obj([("key", base_codec::json_str("station.notice.openTimedOut"))])),
+  ])
+  let (t1, c1) = coded_of("cannotStartWords", [said])
+  code_is(c1, "{\"key\":\"station.notice.cannotStartWhy\",\"args\":{\"why\":{\"key\":\"station.notice.openTimedOut\"}}}", "said reason nested")
+  sh_t_assert(
+    t1 == station_ops::tr(en, "station.notice.cannotStartWhy", [("why", "Timed out")]),
+    "said reason worded as it said it (Node `cannotStartWordsCoded`), no detail",
+  )
+  // An open failure of this station (English, not said) is the generic frame with the raw error as detail.
+  let (t2, c2) = coded_of("cannotStartWords", [
+    base_codec::json_obj([("message", base_codec::json_str("runner spawn failed: ENOENT")), ("said", base_codec::json_bool(false))]),
+  ])
+  code_is(c2, "{\"key\":\"station.notice.cannotStart\"}", "generic frame")
+  sh_t_assert(t2 == station_ops::tr(en, "station.notice.cannotStart") + "\n\n```\nrunner spawn failed: ENOENT\n```", "raw error only as detail")
+  // A said error without a code (a program from before codes) is still the station's words: its message in the
+  // headline as before codes (Node `errorBack`), quoted in the code.
+  let (t3, c3) = coded_of("cannotStartWords", [
+    base_codec::json_obj([("message", base_codec::json_str("Startup timed out; reply to retry")), ("said", base_codec::json_bool(true))]),
+  ])
+  code_is(c3, "{\"key\":\"station.notice.cannotStartWhy\",\"args\":{\"why\":\"Startup timed out; reply to retry\"}}", "said without code")
+  sh_t_assert(t3 == station_ops::tr(en, "station.notice.cannotStartWhy", [("why", "Startup timed out; reply to retry")]), "said words in the headline")
+  // A said error whose code is not valid is said as one without a code.
+  let (_, c3b) = coded_of("cannotStartWords", [
+    base_codec::json_obj([
+      ("message", base_codec::json_str("401 Unauthorized")),
+      ("said", base_codec::json_bool(true)),
+      ("code", base_codec::json_obj([("key", base_codec::json_str("station.notice.noSuchKey"))])),
+    ]),
+  ])
+  code_is(c3b, "{\"key\":\"station.notice.cannotStartWhy\",\"args\":{\"why\":\"401 Unauthorized\"}}", "said with an unknown key")
+  let (t4, c4) = coded_of("compactFailed", [said])
+  code_is(c4, "{\"key\":\"station.notice.compactFailed\",\"args\":{\"why\":{\"key\":\"station.notice.openTimedOut\"}}}", "compaction said reason")
+  sh_t_assert(t4 == station_ops::tr(en, "station.notice.compactFailed", [("why", "Timed out")]), "compaction said reason worded as it said it")
+  let (t5, c5) = coded_of("compactFailed", [base_codec::json_str("fetch failed: ECONNREFUSED")])
+  code_is(c5, "{\"key\":\"station.notice.compactFailed\",\"args\":{\"why\":{\"key\":\"station.failure.network\"}}}", "compaction failure label")
+  sh_t_assert(t5 == station_ops::tr(en, "station.notice.compactFailed", [("why", station_ops::tr(en, "station.failure.network"))]), "compaction words unchanged")
+}
+
+test "coded words: only the words of a notice are coded" {
+  let en = station_ops::Lang::En
+  for name in ["NUDGE", "quoted"] {
+    match eval_node_words("coded", [base_codec::json_str(name), base_codec::json_str("x")], en, 15, "remind") {
+      Err(e) => sh_t_assert(e.contains(name), name + " has no code")
+      Ok(_) => panic(name + " has no code")
+    }
+  }
+}
+
+test "node.notice keeps profile, runtime, run change and code beside the text" {
+  let change = base_codec::json_obj([("was", base_codec::json_obj([])), ("now", base_codec::json_obj([]))])
+  let code = base_codec::json_obj([("key", base_codec::json_str("station.notice.stopped"))])
+  let f = actor_notice_fields([
+    base_codec::json_str("Stopped"),
+    base_codec::json_str("p1"),
+    base_codec::json_str("codex"),
+    change,
+    base_codec::json_str("turn-1"),
+    base_codec::json_bool(false),
+    code,
+  ])
+  sh_t_assert(f.profile == Some("p1") && f.runtime == Some("codex"), "profile and runtime")
+  sh_t_assert(f.change == Some(base_codec::json_stringify(change)), "run change")
+  sh_t_assert(f.notice == Some("{\"key\":\"station.notice.stopped\"}"), "code")
+  let bare = actor_notice_fields([base_codec::json_str("Stopped"), base_codec::json_null(), base_codec::json_null(), base_codec::json_null()])
+  sh_t_assert(bare.profile is None && bare.runtime is None && bare.change is None && bare.notice is None, "an older ask keeps none")
+  let bad = actor_notice_fields([
+    base_codec::json_str("x"), base_codec::json_null(), base_codec::json_null(), base_codec::json_null(), base_codec::json_null(),
+    base_codec::json_bool(false), base_codec::json_obj([("words", base_codec::json_str("x"))]),
+  ])
+  sh_t_assert(bad.notice is None, "an object without a key is no code")
+  let missing = actor_notice_fields([
+    base_codec::json_str("x"), base_codec::json_null(), base_codec::json_null(), base_codec::json_null(), base_codec::json_null(),
+    base_codec::json_bool(false), base_codec::json_obj([("key", base_codec::json_str("station.notice.cannotStartWhy"))]),
+  ])
+  sh_t_assert(missing.notice is None, "a code missing its argument is not kept")
+}
+
+test "the program's t fills a key's arguments" {
+  let en = station_ops::Lang::En
+  let why = base_codec::json_obj([("key", base_codec::json_str("station.failure.auth"))])
+  sh_t_assert(
+    node_t([base_codec::json_str("station.notice.cannotStartWhy"), base_codec::json_obj([("why", why)])], en) ==
+    station_ops::tr(en, "station.notice.cannotStartWhy", [("why", station_ops::tr(en, "station.failure.auth"))]),
+    "nested code worded inside",
+  )
+  sh_t_assert(
+    node_t([base_codec::json_str("station.notice.limitShown"), base_codec::json_obj([("model", base_codec::json_str("Opus"))])], en) == "Opus limit reached",
+    "plain argument",
+  )
+  sh_t_assert(node_t([base_codec::json_str("station.notice.stopped"), base_codec::json_null()], en) == station_ops::tr(en, "station.notice.stopped"), "no arguments")
+}
+
+test "coded words: the text never depends on the code's validity; a code no client takes is left out" {
+  let sb = StringBuilder::new()
+  for _ in 0..<4001 {
+    sb.write_string("m")
+  }
+  let model = sb.to_string()
+  match eval_node_words("coded", [base_codec::json_str("limitShownNotice"), base_codec::json_str(model), base_codec::json_str("said")], station_ops::Lang::En, 15, "remind") {
+    Ok(j) => {
+      let text = station_common::json_str_field(j, "text").unwrap_or("")
+      sh_t_assert(text.starts_with("⚠️ " + station_ops::tr(station_ops::Lang::En, "station.notice.limitShown", [("model", model)])), "text whole")
+      match base_codec::json_get(j, "code") {
+        Some(base_codec::Json::Null) => ()
+        _ => panic("no code")
+      }
+    }
+    Err(e) => panic(e)
+  }
+  match eval_node_words("limitShownNotice", [base_codec::json_str(model), base_codec::json_str("said")], station_ops::Lang::En, 15, "remind") {
+    Ok(base_codec::Json::Str(s)) => sh_t_assert(s.contains(model), "bare words whole")
+    _ => panic("bare words")
+  }
+}

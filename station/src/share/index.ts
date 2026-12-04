@@ -79,6 +79,7 @@ import { SKIPPED } from "./memory.ts";
 import { MemoryProgram, MemoryProgramStopped } from "./memory-mb.ts";
 import { allowedIn } from "../sessions/config.ts";
 import { type Lang, Said, isLang, stationLang, tr } from "../ops/i18n.ts";
+import { code } from "../ops/notice-code.ts";
 
 type Json = any;
 
@@ -1776,7 +1777,7 @@ export class Sharing {
       return s !== undefined ? ((await this.services.get(s)?.identity(home)) ?? null) : null;
     }
     // (read again only once its file changed: accounts/index.ts emailKept)
-    if (p.runtime === "grok" || p.runtime === "cursor" || p.runtime === "devin" || p.runtime === "agy") return accountEmailSoon(p.runtime, home);
+    if (p.runtime === "grok" || p.runtime === "cursor" || p.runtime === "devin" || p.runtime === "agy" || p.runtime === "kiro") return accountEmailSoon(p.runtime, home);
     if (p.runtime === "codex") {
       try {
         const auth = JSON.parse(await readFile(join(home, "auth.json"), "utf8"));
@@ -1956,15 +1957,16 @@ export class Sharing {
   /// Codex's own renewal of its ChatGPT login, done here while no Codex runs on it (it would hold the old refresh token).
   private async renewCodex(file: string, auth: Json): Promise<Json> {
     const refresh = auth?.tokens?.refresh_token;
-    if (typeof refresh !== "string" || refresh === "") throw new RenewRefused(null, "no refresh token");
+    if (typeof refresh !== "string" || refresh === "") throw new RenewRefused(null, code("station.quota.codexLogin"), undefined, "no refresh token");
     const response = await profileFetch(this.deps.codexTokenUrl ?? CODEX_TOKEN_URL, {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ client_id: CODEX_CLIENT_ID, grant_type: "refresh_token", refresh_token: refresh, scope: "openid profile email" }),
       signal: AbortSignal.timeout(30_000),
     });
-    // (refused: the login is over; any other answer is the provider's trouble, for now)
-    if (response.status === 400 || response.status === 401 || response.status === 403) throw new RenewRefused(response.status, `the token endpoint answered ${response.status}`);
+    // (refused: the login is over; any other answer is the provider's trouble, for now. Its words as before codes: a
+    // client of codes says the code's)
+    if (response.status === 400 || response.status === 401 || response.status === 403) throw new RenewRefused(response.status, code("station.quota.codexLogin"), undefined, `the token endpoint answered ${response.status}`);
     if (!response.ok) throw new Error(`the token endpoint answered ${response.status}`);
     const got = await response.json();
     const next = structuredClone(auth);
@@ -2607,7 +2609,7 @@ export class Sharing {
     this.deps.loginExpired?.(profile.id);
     this.deps.changed();
     log.warn("share", "the host's login of a borrowed profile is over", { profile: profile.id, error: (e as Error).message });
-    return new ProfileLoginOver(profile.id, tr(stationLang(), "station.quota.signInExpired"));
+    return new ProfileLoginOver(profile.id);
   }
 
   /// A borrowed profile's host did not lend a sign-in (and no usable cached one remains): mark it unavailable now so
@@ -2615,7 +2617,7 @@ export class Sharing {
   private notLent(profile: Json): Error {
     const id = String(profile.id);
     this.deps.borrowUnavailable?.(id);
-    return new ShareNotLent(id, tr(stationLang(), "station.share.notLent"));
+    return new ShareNotLent(id);
   }
 
   /// A borrowed profile's check and allowance, as its host has them; `recheck`: its login asked of its provider again
@@ -2763,7 +2765,7 @@ export class Sharing {
     const rosters = this.rosters();
     const reached = rosters === null ? null : [...rosters.keys()].filter((peer) => this.reach({ kind: "profile", profile: p }, peer, rosters) !== null);
     if (before === null && allow === null) return null;
-    if (before === null && reached === null) throw new Said(tr(stationLang(), "station.share.stationsUnknown"));
+    if (before === null && reached === null) throw new Said(code("station.share.stationsUnknown"));
     const next = new Set((before ?? reached!).filter((s) => !shown.has(s)));
     if (me !== null) next.add(me);
     for (const s of among) if (yes.has(s)) next.add(s);
@@ -2806,12 +2808,12 @@ export class Sharing {
   async moveProfile(profileId: string, to: string, lang = stationLang(), shareFirst?: (share: string) => Promise<void>): Promise<{ id: string; share?: string }> {
     const t = (key: string, args?: Record<string, unknown>) => tr(lang, key, args);
     const p = this.profiles().find((x) => x.id === profileId);
-    if (!p) throw new Said(t("station.share.moveUnknown"));
-    if (p.machine === true) throw new Said(t("station.share.moveMachine"));
-    if (isObject(p.share) && p.share.borrowed === true) throw new Said(t("station.share.moveBorrowed"));
+    if (!p) throw new Said(code("station.share.moveUnknown"), lang);
+    if (p.machine === true) throw new Said(code("station.share.moveMachine"), lang);
+    if (isObject(p.share) && p.share.borrowed === true) throw new Said(code("station.share.moveBorrowed"), lang);
     if (to === this.me()) return { id: profileId };
     const ws = this.reach({ kind: "profile", profile: p }, to);
-    if (ws === null) throw new Said(t("station.share.moveWhere"));
+    if (ws === null) throw new Said(code("station.share.moveWhere"), lang);
     const credentials: Record<string, string> = {};
     const home = this.home(p);
     for (const name of signInFiles(p, this.services)) {
@@ -2826,7 +2828,7 @@ export class Sharing {
     const sharing = !isObject(p.share) && shareFirst !== undefined && shareRefusal(p, this.services) === null && me !== null;
     if (!isObject(p.share) && !sharing) return this.moveOwn(p, to, ws, credentials, t, lang);
     const id = sharing ? newId() : (p.share.id as string);
-    if (this.moving.has(id)) throw new Said(t("station.share.moving"));
+    if (this.moving.has(id)) throw new Said(code("station.share.moving"), lang);
     // (one that follows the whitelist: the stations it makes now, said to the station it goes to with what it follows,
     // and to one from before as the list it is)
     const auto = !sharing && p.share.allowAuto === true;
@@ -3008,12 +3010,12 @@ export class Sharing {
   /// A profile not shared moved to `to`: the other station takes it as its own, then it is gone from here.
   private async moveOwn(p: Json, to: string, ws: string, credentials: Record<string, string>, t: (key: string, args?: Record<string, unknown>) => string, lang: Lang): Promise<{ id: string }> {
     const key = `own:${p.id}`;
-    if (this.moving.has(key)) throw new Said(t("station.share.moving"));
+    if (this.moving.has(key)) throw new Said(code("station.share.moving"), lang);
     this.moving.add(key);
     let there: string;
     try {
       const answer = await this.deps.ask(to, ws, { method: "share.take", own: true, profileId: p.id, profile: { ...portable(p, true), access: p.access }, served: this.sharedIn(p), lang, email: await this.emailOf(p), credentials });
-      if (answer?.taken !== true || typeof answer.id !== "string") throw new Said(t("station.share.moveNotTaken"));
+      if (answer?.taken !== true || typeof answer.id !== "string") throw new Said(code("station.share.moveNotTaken"), lang);
       there = answer.id;
       // (the other has it now: the login here goes, so that one station alone renews it)
       const home = this.home(p);

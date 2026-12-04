@@ -237,7 +237,7 @@ pub fn new_composer_node(
 /// it, its foot's way): the round buttons over the list (chat_floats_node) standing that far over it; written as the
 /// composer is made, read as they are drawn.
 // kept across runs: a kind of value lent, each lender's let go with the node that lent it (View::lends)
-let composer_floats_drop_lent : @view.Lent[Ref[(@view.View, Double) -> Double]] = @view.Lent::new()
+let composer_floats_drop_lent : @view.Lent[(Ref[(@view.View, Double) -> Double], @signals.Signal[Int])] = @view.Lent::new()
 
 ///|
 /// What a chat's composer box (composer_box_node's) shares with its foot, made with the composer (composer_node_of's)
@@ -393,18 +393,18 @@ fn composer_node_of(
   }
   if made is None {
     match v.lent(composer_floats_drop_lent) {
-      Some(drop) => {
+      Some((drop, drop_said)) => {
         let chat = r.station + "\u{1}" + r.session
         drop.val = fn(u, wide) {
           let st : Stand = {
             wide: fn() { wide },
             composer_w: fn() { composer_width_on(wide, @signals.untracked(fn() { @sfbase.column_laid(chat, u) })) },
-            scale: fn() { u.words_scale() },
-            apart: fn() { apart() },
+            scale: fn() { u.words_scale() }, apart: fn() { apart() },
             pane,
           }
           over + slack_and_morph_at(u, st, wide) - sent_over.shown(u) + foot_shift.shown(u)
         }
+        drop_said.set(drop_said.untracked() + 1)
       }
       None => ()
     }

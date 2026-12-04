@@ -17,7 +17,7 @@ import { claudeOAuthToken, claudeToken as tokenOf } from "./oauth.ts";
 import { CONSOLE, RenewRefused } from "./console.ts";
 import { CURSOR, type CursorUrls, cursorMe, cursorModels, readCursor } from "./cursor.ts";
 import { type DevinFusion, devinCatalog, devinData } from "../agents/devin.ts";
-import { isLegacyMacKiro, kiroData, kiroHome, kiroListedModels, kiroMacAuthHome, kiroWhoami, noteKiroAccount, prepareKiroMacAuthHome } from "../agents/kiro.ts";
+import { isLegacyMacKiro, kiroData, kiroHome, kiroListedModels, kiroMacAuthHome, type KiroMethod, kiroWhoami, noteKiroAccount, prepareKiroMacAuthHome } from "../agents/kiro.ts";
 import { AGY_FILE_TOKENS, agyHome, agyPlanIn, agyTakeBack, agyToken, agyTokenReady, noteAgyEmail } from "../agents/agy.ts";
 import { platform } from "../platform/index.ts";
 import { profileFetch } from "../ops/agent-env.ts";
@@ -490,41 +490,61 @@ async function checkInner(o: CheckOptions, lang: Lang): Promise<ProfileCheck> {
     return result;
   }
   if (o.kind === "subscription" && o.runtime === "kiro") {
-    // On macOS, `kiro-cli` ignores XDG_DATA_HOME / KIRO_DATA_DIR and reads `$HOME/Library/Application Support/kiro-cli/`,
-    // so `HOME` is pointed to `<profile.home>/kiro/mac-home` (`prepareKiroMacAuthHome`) while `o.env` is kept as the
-    // shell PATH lookup environment so user-installed `kiro-cli` remains discoverable. Explicit `profile.env.HOME` is
-    // kept as given (matching KiroDriver and Pion), and pre-isolation macOS profiles stay on `o.env.HOME` until re-signed in.
     const rawExplicitHome = (o.profile?.env as Record<string, unknown> | undefined)?.HOME;
     const explicitHome = typeof rawExplicitHome === "string" && rawExplicitHome !== "" ? rawExplicitHome : null;
-    const macHome = explicitHome === null && (o.os ?? platform.os) === "macos" && !(await isLegacyMacKiro(o.home, o.env.HOME)) ? await prepareKiroMacAuthHome(o.home) : null;
-    const env: Env = {
-      ...o.env,
-      ...(explicitHome !== null ? { HOME: explicitHome } : macHome !== null ? { HOME: macHome } : {}),
-      KIRO_HOME: kiroHome(o.home),
-      XDG_DATA_HOME: kiroData(o.home),
-      KIRO_DATA_DIR: join(kiroData(o.home), "kiro-cli"),
-      KIRO_NO_AUTO_UPDATE: "1",
-      KIRO_DISABLE_TELEMETRY: "1",
-    };
-    const who = await statusOf("kiro-cli", ["whoami", "--format", "json"], env, o.env);
+    const who = await readKiroAccount(o.home, o.env, { explicitHome, os: o.os });
     const text = `${who.stdout}${who.stderr}`;
-    const parsed = kiroWhoami(who.stdout);
+    const parsed = who.parsed;
     if (!parsed.loggedIn) {
       if (who.code === 0 || /not logged in|not authenticated|sign in/i.test(text)) return check("login", t("station.profile.signedOut"), null);
       throw new Error(`Command failed: kiro-cli whoami --format json\n${text.trim()}`);
     }
-    // Whose account it is and how it is signed in, noted for naming it and for signing in again the same way.
-    if (parsed.email !== null || parsed.method !== null) {
-      await noteKiroAccount(o.home, { ...(parsed.email !== null ? { email: parsed.email } : {}), ...(parsed.method !== null ? { method: parsed.method } : {}) }).catch(() => {});
-    }
     let models: string[] = [];
     try {
-      const listed = await statusOf("kiro-cli", ["chat", "--list-models", "--format", "json"], env, o.env);
+      const listed = await statusOf("kiro-cli", ["chat", "--list-models", "--format", "json"], who.env, o.env);
       if (listed.code === 0) models = kiroListedModels(JSON.parse(listed.stdout));
     } catch {}
     return check("ok", [t("station.profile.signedIn"), parsed.email ?? ""].filter((s) => s !== "").join(t("station.list.comma")), models.length > 0 ? models : null);
   }
   return check("unknown", t("station.profile.envUnchecked"), null);
+}
+
+/// Environment for running `kiro-cli` account/probe commands against `home`.
+/// On macOS, `kiro-cli` ignores XDG_DATA_HOME / KIRO_DATA_DIR and reads `$HOME/Library/Application Support/kiro-cli/`,
+/// so `HOME` is pointed to `<home>/kiro/mac-home` (`prepareKiroMacAuthHome`) while `baseEnv` is kept for shell PATH
+/// lookup. Explicit `profile.env.HOME` is kept as given, and pre-isolation macOS profiles stay on `baseEnv.HOME`.
+async function kiroCliEnv(home: string, baseEnv: Env, o: { explicitHome?: string | null; os?: string } = {}): Promise<Env> {
+  const explicitHome = typeof o.explicitHome === "string" && o.explicitHome !== "" ? o.explicitHome : null;
+  const macHome = explicitHome === null && (o.os ?? platform.os) === "macos" && !(await isLegacyMacKiro(home, baseEnv.HOME)) ? await prepareKiroMacAuthHome(home) : null;
+  return {
+    ...baseEnv,
+    ...(explicitHome !== null ? { HOME: explicitHome } : macHome !== null ? { HOME: macHome } : {}),
+    KIRO_HOME: kiroHome(home),
+    XDG_DATA_HOME: kiroData(home),
+    KIRO_DATA_DIR: join(kiroData(home), "kiro-cli"),
+    KIRO_NO_AUTO_UPDATE: "1",
+    KIRO_DISABLE_TELEMETRY: "1",
+  };
+}
+
+/// Reads the signed-in Kiro account from `kiro-cli whoami --format json` and notes its email and sign-in method in
+/// `<home>/kiro/account.json`. Used both by `checkProfile` and right after a new Kiro sign-in completes so the new
+/// profile is named by its email at once (`kiro-cli login` only writes `data.sqlite3`, which holds no email).
+export async function readKiroAccount(
+  home: string,
+  baseEnv: Env,
+  o: { command?: string; explicitHome?: string | null; os?: string; method?: KiroMethod } = {},
+): Promise<{ code: number | null; stdout: string; stderr: string; env: Env; parsed: ReturnType<typeof kiroWhoami> }> {
+  const env = await kiroCliEnv(home, baseEnv, o);
+  const who = await statusOf(o.command ?? "kiro-cli", ["whoami", "--format", "json"], env, baseEnv);
+  const parsed = kiroWhoami(who.stdout);
+  if (parsed.loggedIn) {
+    const method = o.method ?? parsed.method;
+    if (parsed.email !== null || method !== null) {
+      await noteKiroAccount(home, { ...(parsed.email !== null ? { email: parsed.email } : {}), ...(method !== null ? { method } : {}) }).catch(() => {});
+    }
+  }
+  return { ...who, env, parsed };
 }
 
 /// The account `devin auth status` says it is signed in as (its `Email:` line).

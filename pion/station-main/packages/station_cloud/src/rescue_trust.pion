@@ -11,6 +11,9 @@ import "crypto"
 pub let RESCUE_BIND_V2_TTL_MS : Int64 = 86400000L
 
 pub let RESCUE_TRUST_VERSION : Int = 1
+/// What still.fail's relays check a token handed on by its owner's key to another endpoint against (zzj3720/iroh
+/// `iroh_relay::delegate`): `<RELAY_HAND_ON>:<endpoint id hex>:<token>` (Node `station/src/rescue/trust.ts`).
+pub let RELAY_HAND_ON : String = "stillfail-relay-delegate/1"
 pub let RESCUE_MAX_DIRECT_CANDIDATES : Int = 4
 pub let RESCUE_MAX_RAW_DIRECT_SCAN : Int = 64
 pub let RESCUE_MIN_DIRECT_PORT : Int = 1024
@@ -1083,4 +1086,21 @@ pub fn RescuePeerCache::from_json(raw : String, now_ms : Int64 = 0L) -> RescuePe
     })
   }
   cache
+}
+
+/// The station's relay token handed on to its rescue daemon `rescue_id`: `<token>~<the station key's signature over
+/// RELAY_HAND_ON:rescue_id:token, base64url>` (Node `rescueRelayToken`), which the relays take from that endpoint alone
+/// and only while the token holds.
+pub fn rescue_relay_token(key : StationKey, rescue_id : String, token : String) -> Result[String, String] {
+  if token.length() == 0 || !is_valid_rescue_node_id(rescue_id) {
+    return Err("no token, or not a rescue id")
+  }
+  match key.sign(RELAY_HAND_ON + ":" + rescue_id + ":" + token) {
+    Ok(sig_hex) =>
+    match base_codec::hex_decode(sig_hex) {
+      Some(sig) => Ok(token + "~" + base_codec::base64url_encode(sig))
+      None => Err("signature not hex")
+    }
+    Err(e) => Err(e)
+  }
 }

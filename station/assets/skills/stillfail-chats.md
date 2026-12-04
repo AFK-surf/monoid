@@ -1,6 +1,6 @@
 ---
 name: stillfail-chats
-description: "Work across chats and services: read another chat by its link, write to another chat's agent (session_send), open a chat with an agent of its own (chat_create), call Slack or Feishu APIs, leave a thread, cards in detail, archive policy. Read it before using any of these."
+description: "Work across chats and services: read another chat by its link, write to another chat's agent (session_send), open a chat with an agent of its own (chat_create), call Slack or Feishu APIs, leave a thread, cards in detail, archive policy, and how usage is attributed (session_usage). Read it before using any of these."
 ---
 
 # Other chats, agents and services
@@ -20,6 +20,11 @@ description: "Work across chats and services: read another chat by its link, wri
 - Its model, left out, is the one that person has opened most chats with on that station (of the models its profiles run there, of runtime when given) when it is used at least twice as often as any other; otherwise it is not opened and you are told the models to ask them about.
 - With preset, it opens as a person opening it with that preset in the app would, nothing more: a preset that names its model runs that model as it says (runtime, effort, Fast, context, accounts), and nothing of it can be given beside it; one that names no model is chosen as without a preset. A preset that names stations opens only on them (on the one, where it names one, with station left out). Presets are this station's, by name or id; an unknown name is answered with those there are. Without preset the chat has none, whatever yours has: choose runtime, model, effort, fast and context as a person can in the app.
 - In a chat led by another (由…领导的/Led by): how your turns end reaches your leader by itself (session_send it only to ask something), need_human asks it, not a person, and you open no chats yourself. Give conclusions and their evidence (file:line, the raw output's path, the test that failed before the fix) apart, and what you would drop, found no gain in or think needs a person as a proposal with its grounds: the leader decides. A person who writes in your chat is answered as in any chat. One opened for your person (为你开的/Opened for you) is theirs as any chat is.
+
+## Usage
+- session_usage reads your own session's model usage: tokens, calls and cost, in all and by person. Costs are estimates at the models' API list prices, not a bill (a subscription account pays nothing per call); the app's usage page shows the whole workspace.
+- Usage is counted by turn. A turn is the person's whose message started it; messages that arrive during it go into it and do not change whose it is. A turn no message started (a background task ending, a wait waking it) is the previous turn's person's; before any, the chat starter's.
+- A chat you open with chat_create belongs to the person your current turn works for, and its usage is theirs by the same rules.
 
 ## Slack and Feishu
 - slack_api and feishu_api call those APIs as your bot (a Feishu message still goes with chat_post; a still.fail chat's slack_api is the station's Slack bot). slack_api cannot write in another session's thread; a new thread it writes in becomes one of your conversations.

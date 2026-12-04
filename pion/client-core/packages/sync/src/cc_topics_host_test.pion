@@ -73,7 +73,7 @@ test "topic host: its links say who is online in stations, chats and a moved cha
   th_must(briefs.length() == 2 && briefs[0].online && !briefs[1].online, "the second's brief offline")
   th_must(briefs[1].offline_text == Some("Shanghai 离线"), "its offline words")
   let page = th_text(core.answer_chat_topic(2L, moved, down))
-  th_must(page.contains("\"offline\":true") && page.contains("\"offlineNote\":\"Shanghai 离线\""), "followed to the second, offline: " + page)
+  th_must(page.contains("\"offline\":true") && page.contains("\"offlineNote\":\"「Shanghai」已离线：") && page.contains("\"connection\":{\"tone\":\"trouble\",\"text\":\"无法连接「Shanghai」\"}"), "followed to the second, offline, said as `looks.ts` `offlineNote` / `linkShown` say it: " + page)
   let origin_down = th_host(core, rt, "ws-h/st1")
   th_must(th_text(core.answer_chat_topic(2L, moved, origin_down)).contains("\"link\":{\"state\":\"online\"}"), "the origin's link says nothing of where it went")
 

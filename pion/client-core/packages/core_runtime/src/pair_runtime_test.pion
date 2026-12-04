@@ -356,3 +356,60 @@ test "runtime pairing: lock.pair on a cold start, no device id known yet: the pa
     None => panic("no credential asked: " + emitted_text())
   }
 }
+
+test "runtime pairing: a relay token come while the pairing endpoint is made is given it once it is" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  read_me(h, sess)
+  answer_me(h, [IT_WS1])
+  answer_workspace(h, IT_WS1, [])
+  let _ = h.rt.run_ready()
+  pr_must(sess.pair_mesh.making && sess.pair_mesh.mesh is None, "the pairing endpoint being made")
+  // the key a first start draws (the stood-in shell's random bytes: zeros), the endpoint's id
+  let dev = base_codec::hex_encode(mesh::ed25519_sign(Bytes::new(32), Bytes::new(0)).0)
+  give_relay_token(sess, dev, sync::MemberCredential::{ credential: "c", issued_at: 0L, expires_at: 4102444800L, relay_url: "", relay_token: "t-pair", relay_token_expires_at: 4102444800L })
+  pr_answer_store_and_binds(h)
+  pr_must(sess.pair_mesh.mesh is Some(_), "the pairing endpoint made")
+  let mut given = 0
+  for i in 0..<h.held.length() {
+    let c = h.held[i]
+    if c.op == "iroh.insertRelay" && base_codec::json_stringify(c.args).contains("\"token\":\"t-pair\"") {
+      given += 1
+    }
+  }
+  pr_must(given >= 1, "given the token once made: " + given.to_string())
+}
+
+test "runtime pairing: the credential lock.pair reads brings its relay token to the pairing endpoint" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  read_me(h, sess)
+  answer_me(h, [IT_WS1])
+  answer_workspace(h, IT_WS1, [])
+  let other_seed = seed_of_hex(OTHER_SEED)
+  let other_signer = sync::ed25519_key_id(other_seed)
+  let g = lr_genesis(IT_WS1, other_seed, other_signer)
+  let root = match lock::entry_hash(g, sync::native_lock_crypto()) {
+    Ok(r) => r
+    Err(_) => panic("hash")
+  }
+  match sess.core.apply_lock_chain([g], root, workspace=IT_WS1) {
+    Ok(_) => ()
+    Err(e) => panic("chain: " + e)
+  }
+  sess.core.membership.set_role(IT_WS1, "owner")
+  let mine = seed_of_hex("2122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f40")
+  let my_id = base_codec::hex_encode(mesh::ed25519_sign(mine, Bytes::new(0)).0)
+  let _ = sess.core.set_device_identity(my_id, Some(sync::ed25519_key_id(seed_of_hex("4142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f60"))))
+  send(h, sess, "{\"id\":90,\"call\":\"lock.pair\",\"params\":{\"workspace\":\"" + IT_WS1 + "\"}}")
+  let _ = h.rt.run_ready()
+  // (the pairing endpoint made first: its credential asked for it)
+  pr_answer_store_and_binds(h)
+  match h.take_fetch(IT_ORIGIN + "/v1/workspaces/" + IT_WS1 + "/credential") {
+    Some(c) => h.reply(c, 200, "{\"credential\":\"a.b.c\",\"issued_at\":1,\"expires_at\":4102444800,\"relay_url\":\"https://r1.example\",\"relay_token\":\"t-pair\",\"relay_token_expires_at\":4102444800}")
+    None => panic("no credential asked")
+  }
+  let _ = h.rt.run_ready()
+  let (_, tok, _) = sess.pair_mesh.token
+  pr_must(tok == "t-pair", "the pairing endpoint holds its token: " + tok)
+}

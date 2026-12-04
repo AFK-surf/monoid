@@ -12,11 +12,12 @@ import { Deferred, Effect, Fiber, Queue } from "effect";
 import type { Credential } from "../src/cloud.ts";
 import type { Inner } from "../src/core.ts";
 import { CoreError, HostError } from "../src/error.ts";
+import { ed25519 } from "@noble/curves/ed25519.js";
 import { HEDGE } from "../src/host.ts";
 import { loadAddon, nodeIroh } from "../src/hosts/node-iroh.ts";
 import { holdLanguage, t } from "../src/i18n.ts";
 import type { BindOptions, Iroh, IrohConnection } from "../src/iroh.ts";
-import { onARelay, ONTO_MAX_MS, ADDRESSES_KEY, BULK_SLOW_BPS, clearlyBetter, CONNECT_TIMEOUT_MS, cost, DEVICE_KEY, DIRECT, DIRECT_HOLD_MAX_MS, EXPLORE_MS, FALLBACK_ONTO_GRACE_MS, fencedOf, HANDSHAKE_RESCUE_COOLDOWN_MS, HEDGE_DIAL_MS, HEDGE_FLOOR_MS, HEDGE_MAX_MS, HOT_RELAYS, HOT_SETTLE_MS, IDLE_HOT_RELAYS, IDLE_TICK_MS, KEEP_WAYS, LAN, lossPenaltyMs, MAIN_RECOVER_MS, Mesh, MIN_STAY_MS, PING_TIMEOUT_MS, PROBE_MS, RACE_GRACE_MS, REBIND_MS, REDIAL_MAIN_MS, RELAY_QUALITY_KEY, RENEW_MS, RETIRE_MS, SPEED_CRAWL_MIN_BYTES, SPEED_FRESH_MS, SPEED_KEPT_MS, SPEED_MIN_BYTES, SPEED_SAID_MS, SPEED_SLOW_KEPT_MS, SPEED_SLOW_MIN_BYTES, SPEED_SLOW_MIN_MS, TAILNET, TALLY_EVERY_MS, TICK_MS, WAKE_HEDGE_DIAL_MS, WOKEN_ANSWER_MIN_MS, type CredentialSource, type Link } from "../src/mesh.ts";
+import { onARelay, ONTO_MAX_MS, ADDRESSES_KEY, BULK_SLOW_BPS, clearlyBetter, CONNECT_TIMEOUT_MS, cost, DEVICE_KEY, DIRECT, DIRECT_HOLD_MAX_MS, EXPLORE_MS, FALLBACK_ONTO_GRACE_MS, fencedOf, HANDSHAKE_RESCUE_COOLDOWN_MS, HEDGE_DIAL_MS, HEDGE_FLOOR_MS, HEDGE_MAX_MS, HOT_RELAYS, HOT_SETTLE_MS, IDLE_HOT_RELAYS, IDLE_TICK_MS, KEEP_WAYS, LAN, lossPenaltyMs, MAIN_RECOVER_MS, Mesh, MIN_STAY_MS, PING_TIMEOUT_MS, PROBE_MS, RACE_GRACE_MS, REBIND_MS, REDIAL_MAIN_MS, RELAY_QUALITY_KEY, RELAY_TOKEN_KEY, RENEW_MS, RETIRE_MS, SPEED_CRAWL_MIN_BYTES, SPEED_FRESH_MS, SPEED_KEPT_MS, SPEED_MIN_BYTES, SPEED_SAID_MS, SPEED_SLOW_KEPT_MS, SPEED_SLOW_MIN_BYTES, SPEED_SLOW_MIN_MS, TAILNET, TALLY_EVERY_MS, TICK_MS, WAKE_HEDGE_DIAL_MS, WOKEN_ANSWER_MIN_MS, type CredentialSource, type Link } from "../src/mesh.ts";
 import { claimBy, lockClaim } from "../src/lock.ts";
 import { TRACES } from "../src/route.ts";
 import { keptFirst } from "../src/station/calls.ts";
@@ -29,7 +30,7 @@ import { FrameReader, ackFrame } from "../src/screen-frames.ts";
 import { Status } from "../src/status.ts";
 import { FakeHost } from "../src/testing.ts";
 import { Tracer } from "../src/trace.ts";
-import { hex } from "../src/util.ts";
+import { hex, toJsonBytes } from "../src/util.ts";
 import { PAIR_ALPN } from "../src/pair.ts";
 import { Wake, WakingHost, Wakes } from "../src/wake.ts";
 import { Station } from "./mesh-station.ts";
@@ -452,7 +453,9 @@ const noting = (s: Sim, binds: BindOptions[]): Iroh => ({ bind: (o) => (binds.pu
 /// peers looked up, the key the stations' addresses are kept under, the names of its traces, and what its host is
 /// called where no entry said (none runs here: a core made with no host's entry before it).
 sim("a_mesh_to_stations_is_given_what_the_mesh_said_itself", async (s) => {
-  assert.deepEqual({ ...STATION_MESH, alpn: text(STATION_MESH.alpn) }, { alpn: "stillfail/admin/1", says: { protocol: 2 }, lookup: true, addressesKey: "station-addresses" });
+  const { relayHandOn, ...given } = STATION_MESH;
+  assert.deepEqual({ ...given, alpn: text(STATION_MESH.alpn) }, { alpn: "stillfail/admin/1", says: { protocol: 2 }, lookup: true, addressesKey: "station-addresses" });
+  assert.equal(text(relayHandOn("ab", "h.p.s")), "stillfail-relay-delegate/1:ab:h.p.s");
   assert.deepEqual(TRACES, { scope: "stillfail-core", own: "stillfail.", service: { name: "stillfail-native", os: "macos" } });
   const binds: BindOptions[] = [];
   const relay = s.relay("https://a.relay.test/");
@@ -6726,6 +6729,175 @@ sim("wake_hedge_guards_skip_pinned_dials_on_healthy_links_and_os_freeze_jumps", 
   } finally {
     await close(s, st, mesh);
   }
+});
+
+// The device endpoint's relay token (cloud/src/grants.ts `signRelayToken`): given every relay it is on as its credential
+// brings it, kept for the next start (bound with it from the first connect), never for another key, nor once expired.
+sim("the relay token goes to every relay the endpoint is on and is bound with at the next start", async (s) => {
+  const r0 = s.relay("https://r0.relay.test/", { device: { ms: 10 }, station: { ms: 10 } });
+  const r1 = s.relay("https://r1.relay.test/", { device: { ms: 20 }, station: { ms: 20 } });
+  const base = s.net.iroh({ relayControls: true });
+  const bound: (string | undefined)[] = [];
+  const inserted: string[] = [];
+  s.iroh = {
+    bind: (o) => {
+      bound.push(o.relayToken);
+      return Effect.map(base.bind(o), (ep) => {
+        const ir = ep.insertRelay!.bind(ep);
+        ep.insertRelay = (u, token) => {
+          inserted.push(`${u} ${token ?? "-"}`);
+          return ir(u, token);
+        };
+        return ep;
+      });
+    },
+  };
+  const mesh = await s.run(Mesh.make(env(s), [r0, r1]));
+  assert.deepEqual(bound, [undefined]);
+  const far = s.time.now() / 1000 + 30 * 86400;
+  mesh.relayToken("ab".repeat(32), "not-ours", far);
+  await s.time.pass(10);
+  assert.deepEqual(inserted, [], "a token for another key changes nothing");
+  mesh.relayToken(mesh.deviceId(), "t-1", far);
+  await s.time.pass(10);
+  assert.deepEqual(inserted.sort(), [`${r0} t-1`, `${r1} t-1`]);
+  mesh.relayToken(mesh.deviceId(), "t-1", far);
+  await s.time.pass(10);
+  assert.equal(inserted.length, 2, "the same token again changes nothing");
+  await s.run(mesh.close());
+
+  // The next start: bound with the token kept.
+  const again = await s.run(Mesh.make(env(s), [r0, r1]));
+  assert.deepEqual(bound, [undefined, "t-1"]);
+  await s.run(again.close());
+
+  // One kept that expired: bound without it.
+  await s.run(s.host.storageSet(RELAY_TOKEN_KEY, toJsonBytes({ token: "t-old", expiresAt: s.time.now() / 1000 - 1 })));
+  const late = await s.run(Mesh.make(env(s), [r0, r1]));
+  assert.deepEqual(bound, [undefined, "t-1", undefined]);
+  await s.run(late.close());
+});
+
+// A token come while the endpoint is bound anew went to the endpoint before it: the new one is given it as it is in.
+sim("a relay token come while the endpoint is bound anew is given the new endpoint", async (s) => {
+  const r0 = s.relay("https://r0.relay.test/", { device: { ms: 10 }, station: { ms: 10 } });
+  const base = s.net.iroh({ relayControls: true });
+  const bound: (string | undefined)[] = [];
+  const inserted: { ep: number; what: string }[] = [];
+  let release: (() => void) | null = null;
+  s.iroh = {
+    bind: (o) => {
+      const n = bound.push(o.relayToken);
+      const held = n === 2 ? Effect.promise(() => new Promise<void>((r) => (release = r))) : Effect.void;
+      return Effect.andThen(held, Effect.map(base.bind(o), (ep) => {
+        const ir = ep.insertRelay!.bind(ep);
+        ep.insertRelay = (u, token) => {
+          inserted.push({ ep: n, what: `${u} ${token ?? "-"}` });
+          return ir(u, token);
+        };
+        return ep;
+      }));
+    },
+  };
+  const mesh = await s.run(Mesh.make(env(s), [r0]));
+  mesh.relook();
+  await s.time.pass(10);
+  assert.equal(bound.length, 2, "bound anew, its bind held");
+  mesh.relayToken(mesh.deviceId(), "t-mid", s.time.now() / 1000 + 86400);
+  await s.time.pass(10);
+  release!();
+  await s.time.pass(100);
+  assert.deepEqual(bound, [undefined, undefined]);
+  assert.deepEqual(inserted.filter((i) => i.ep === 2).map((i) => i.what), [`${r0} t-mid`], "the new endpoint given the token");
+  await s.run(mesh.close());
+});
+
+// A token run out while the endpoint is bound anew is no new one: the new endpoint is not given it.
+sim("a relay token run out while the endpoint is bound anew is not given the new endpoint", async (s) => {
+  const r0 = s.relay("https://r0.relay.test/", { device: { ms: 10 }, station: { ms: 10 } });
+  const base = s.net.iroh({ relayControls: true });
+  const bound: (string | undefined)[] = [];
+  const inserted: { ep: number; what: string }[] = [];
+  let release: (() => void) | null = null;
+  s.iroh = {
+    bind: (o) => {
+      const n = bound.push(o.relayToken);
+      const held = n === 2 ? Effect.promise(() => new Promise<void>((r) => (release = r))) : Effect.void;
+      return Effect.andThen(held, Effect.map(base.bind(o), (ep) => {
+        const ir = ep.insertRelay!.bind(ep);
+        ep.insertRelay = (u, token) => {
+          inserted.push({ ep: n, what: `${u} ${token ?? "-"}` });
+          return ir(u, token);
+        };
+        return ep;
+      }));
+    },
+  };
+  const mesh = await s.run(Mesh.make(env(s), [r0]));
+  await s.time.pass(10);
+  mesh.relayToken(mesh.deviceId(), "t-short", s.time.now() / 1000 + 60);
+  await s.time.pass(10);
+  mesh.relook();
+  await s.time.pass(10);
+  assert.equal(bound.length, 2, "bound anew, its bind held");
+  await s.time.pass(120_000);
+  release!();
+  await s.time.pass(100);
+  assert.deepEqual(bound, [undefined, "t-short"]);
+  assert.deepEqual(inserted.filter((i) => i.ep === 2).map((i) => i.what), [], "the run-out token not given again");
+  await s.run(mesh.close());
+});
+
+// A pinned endpoint (a key of its own a relay, `pinnedKey`) carries the device endpoint's relay token handed on to it:
+// the token, `~`, the device key's signature over what still.fail's relays check (`STATION_MESH.relayHandOn`), bound
+// with it and given again as a new token comes.
+sim("a pinned endpoint carries the relay token handed on to its own key", async (s) => {
+  const relay = s.relay("https://p.relay.test/", { device: { ms: 10 }, station: { ms: 10 } });
+  const station = await s.stationBound({ alpns: [Buffer.from(ALPN)], relayUrls: [relay], discovery: false, bindAddr: "127.0.0.1:0" });
+  await s.settle(station.endpoint.online());
+  const base = s.net.iroh({ relayControls: true });
+  const binds: BindOptions[] = [];
+  const inserted: { key: Uint8Array; url: string; token: string | undefined }[] = [];
+  s.iroh = {
+    bind: (o) => {
+      binds.push(o);
+      return Effect.map(base.bind(o), (ep) => {
+        const ir = ep.insertRelay!.bind(ep);
+        ep.insertRelay = (url, token) => {
+          inserted.push({ key: o.secretKey, url, token });
+          return ir(url, token);
+        };
+        return ep;
+      });
+    },
+  };
+  // (kept from a start before: on every endpoint from its first bind)
+  const far = s.time.now() / 1000 + 30 * 86400;
+  await s.run(s.host.storageSet(RELAY_TOKEN_KEY, toJsonBytes({ token: "h.p.s", expiresAt: far })));
+  const mesh = await s.run(Mesh.make({ ...env(s), relayOnly: true }, [relay]));
+  const handedOn = (key: Uint8Array, carried: string | undefined, token: string) => {
+    const [said, signature] = (carried ?? "").split("~");
+    assert.equal(said, token, carried);
+    const message = new TextEncoder().encode(`stillfail-relay-delegate/1:${hex(ed25519.getPublicKey(key))}:${token}`);
+    assert.ok(ed25519.verify(Buffer.from(signature!, "base64url"), message, ed25519.getPublicKey(binds[0]!.secretKey)), "signed by the device key");
+  };
+  const link = await s.run(mesh.link(station.id(), grants("ok", { n: 0 }), [], [DIRECT]));
+  await s.run(link.admitted());
+  // (the main endpoint, on the relay too, carries the token as it is)
+  const main = (o: { secretKey: Uint8Array }) => hex(o.secretKey) === hex(binds[0]!.secretKey);
+  assert.ok(binds.filter(main).every((o) => o.relayToken === "h.p.s"));
+  const pinned = binds.filter((o) => !main(o) && o.relayUrls.length === 1 && o.relayUrls[0] === relay);
+  assert.ok(pinned.length > 0, JSON.stringify(binds.map((o) => [o.relayUrls, o.relayOnly])));
+  for (const o of pinned) handedOn(o.secretKey, o.relayToken, "h.p.s");
+  mesh.relayToken(mesh.deviceId(), "h.p.t", far);
+  await s.time.pass(10);
+  const again = inserted.filter((i) => !main({ secretKey: i.key }));
+  assert.ok(again.length > 0, JSON.stringify(inserted.map((i) => [i.url, i.token])));
+  for (const i of again) {
+    assert.equal(i.url, relay);
+    handedOn(i.key, i.token, "h.p.t");
+  }
+  await s.run(mesh.close());
 });
 
 suite("mesh", { concurrency: true }, () => {

@@ -174,7 +174,11 @@ fn build_overview_json(
     ])),
     ("diagnostics", base_codec::json_obj([("logs", base_codec::json_bool(!(prop(prop(cfg, "telemetry"), "logs") is Bool(false))))])),
     ("network", base_codec::json_obj([("congestion", base_codec::json_str(if field(prop(cfg, "network"), "congestion") == "cubic" { "cubic" } else { "bbr" }))])),
-    ("drive", base_codec::json_obj([("roots", base_codec::json_arr([]))])),
+    // (the viewer's drive, as GET /drive says it: api/overview.ts `drive`)
+    ("drive", host_connects::drive_overview_json(w, data, match viewer {
+      Some(v) => host_connects::DriveViewer::member(v.workspace, v.home, !v.read_only(), v.manages(), v.email, "")
+      None => host_connects::DriveViewer::local_home()
+    })),
     ("search", base_codec::json_obj([("ready", base_codec::json_bool(true)), ("files", base_codec::json_str("walk")), ("personal", base_codec::json_bool(prop(prop(cfg, "search"), "personal") is Bool(true)))])),
     ("move", base_codec::json_obj([("offered", base_codec::json_bool(true))])),
   ])

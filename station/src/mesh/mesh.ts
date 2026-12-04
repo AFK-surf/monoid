@@ -28,6 +28,7 @@ import { deviceBuildsOf } from "./device-builds.ts";
 import { Traces } from "./traces.ts";
 import { SubscriptionRef } from "effect";
 import { fileRecoverStore, keepRelays, wantedRelays } from "./relays.ts";
+import { relayTokensOf } from "./relay-token.ts";
 import { screenSeen } from "../api/seen.ts";
 import { ALPN, type Members, answerGiven, handledGiven, sawBuild, seenDevicesOf, serve } from "./serve.ts";
 import { SERVED_ROUTES, Served } from "./served.ts";
@@ -39,7 +40,7 @@ import { lanAddrs, tailnetAddrs } from "./lan.ts";
 import { Superseded } from "./superseded.ts";
 import { Storms } from "./storms.ts";
 import { Fibers, wall } from "../ops/fibers.ts";
-import { RescueTrustSync } from "../rescue/trust.ts";
+import { RESCUE_ID_LOOK_MS, RescueRelayToken, RescueTrustSync } from "../rescue/trust.ts";
 import { dialRescueOnce } from "../rescue/client.ts";
 
 export const MeshLive = Layer.effectDiscard(
@@ -75,7 +76,18 @@ export const MeshLive = Layer.effectDiscard(
       // The order is the one the endpoint prefers: a station asking for web requests offers the station transport's
       // protocol after it (to tell a station from before it), and is to be answered in the first (peer-http.ts).
       const bound = wantedRelays(cloud.state);
-      const bind = Effect.tryPromise(() => bindStation(native, { secretKey: key.seed, alpns: [ALPN, PEER_HTTP_ALPN, PEER_BYTES_ALPN, PEER_ALPN, TOOLS_ALPN, ENROLLMENT_ALPN], relayUrls: bound, discovery: process.env.STILLFAIL_NO_DISCOVERY !== "1", dht: process.env.STILLFAIL_NO_DHT !== "1", congestion: congestionOf(config.raw()) }));
+      // (the relay token kept from before, so the endpoint carries it from its first connect: relay-token.ts)
+      const tokens = relayTokensOf(cloud.state);
+      yield* Effect.promise(() => tokens.load());
+      const relayToken = tokens.current(yield* Clock.currentTimeMillis)?.token;
+      // (handed on to this machine's rescue as each comes, the one kept now, and as the rescue says a new id: rescue/trust.ts)
+      const rescue = new RescueRelayToken(data, key);
+      const handOn = (written: Promise<boolean>) => void written.catch((e) => log.warn("mesh", "the relay token was not handed on to the rescue", { error: (e as Error).message }));
+      if (relayToken) handOn(rescue.hand(relayToken));
+      yield* Effect.acquireRelease(Effect.sync(() => tokens.hear((t) => handOn(rescue.hand(t.token)))), (off) => Effect.sync(off));
+      // (whether this machine's rescue said a new id, `<data>/rescue/node_id`)
+      yield* Effect.acquireRelease(Effect.sync(() => wall.every(RESCUE_ID_LOOK_MS, () => handOn(rescue.look()))), (off) => Effect.sync(off)); // timer: a sample of this machine
+      const bind = Effect.tryPromise(() => bindStation(native, { secretKey: key.seed, alpns: [ALPN, PEER_HTTP_ALPN, PEER_BYTES_ALPN, PEER_ALPN, TOOLS_ALPN, ENROLLMENT_ALPN], relayUrls: bound, discovery: process.env.STILLFAIL_NO_DISCOVERY !== "1", dht: process.env.STILLFAIL_NO_DHT !== "1", congestion: congestionOf(config.raw()), ...(relayToken ? { relayToken } : {}) }));
       const acquire = Effect.acquireRelease(
         bind,
         // iroh closes gracefully, waiting on every connection (the keepers' too): up to ~12 s. A station stopping or

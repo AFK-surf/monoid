@@ -153,6 +153,8 @@ static BOOL test_updater_spawn_accept(NSString *exe, NSArray<NSString *> *args, 
 #define MB_MAC_UPDATER_HOME() (fake_updater_home ?: [NSURL fileURLWithPath:@"/Applications/Test.app"])
 #define MB_MAC_UPDATER_SPAWN(exe, args, detached, why) test_updater_spawn((exe), (args), (detached), (why))
 #define MB_MAC_UPDATER_SPAWN_ACCEPT(exe, args, accept_path, why) test_updater_spawn_accept((exe), (args), (accept_path), (why))
+static BOOL fake_in_bundle = NO;
+#define MB_MAC_IN_BUNDLE() (fake_in_bundle)
 #define MB_MAC_TERMINATE() (updater_terminate_calls++)
 
 #import "mac_app.m"
@@ -274,6 +276,10 @@ int mb_views_snapping(void) { return 0; }
 @property(nonatomic) BOOL testMiniaturized;
 @property(nonatomic) BOOL testOccluded;
 @property(nonatomic) BOOL testKey;
+@property(nonatomic) BOOL testFullScreen;
+@property(nonatomic) int toggleFullScreenCalls;
+@property(nonatomic) int orderOutCalls;
+@property(nonatomic) int closeCalls;
 @end
 
 @implementation TestWindow
@@ -288,6 +294,10 @@ int mb_views_snapping(void) { return 0; }
   }
   return self;
 }
+- (NSWindowStyleMask)styleMask {
+  NSWindowStyleMask base = [super styleMask];
+  return self.testFullScreen ? (base | NSWindowStyleMaskFullScreen) : (base & ~NSWindowStyleMaskFullScreen);
+}
 - (BOOL)isVisible { return self.testVisible; }
 - (BOOL)isMiniaturized { return self.testMiniaturized; }
 - (NSWindowOcclusionState)occlusionState {
@@ -295,6 +305,23 @@ int mb_views_snapping(void) { return 0; }
 }
 - (BOOL)isKeyWindow { return self.testKey; }
 - (CGFloat)backingScaleFactor { return 2.0; }
+- (void)toggleFullScreen:(id)sender {
+  (void)sender;
+  self.toggleFullScreenCalls++;
+}
+- (void)orderOut:(id)sender {
+  (void)sender;
+  self.orderOutCalls++;
+  self.testVisible = NO;
+}
+- (void)makeKeyAndOrderFront:(id)sender {
+  (void)sender;
+  self.testVisible = YES;
+}
+- (void)close {
+  self.closeCalls++;
+  self.testVisible = NO;
+}
 @end
 
 static int failed;
@@ -1468,6 +1495,125 @@ int main(void) {
 
     fake_app_ver = 0;
     [fm removeItemAtPath:tmpRoot error:NULL];
+
+    // 15. Fullscreen Cmd+W (windowShouldClose:) must exit fullscreen before ordering out the primary window.
+    {
+      TestWindow *fw = [[TestWindow alloc] initWithSize:NSMakeSize(800, 600)];
+      fw.delegate = del;
+      MBWinSlot *origSlot0 = win_slots[@0];
+      MBWinSlot *fs0 = [MBWinSlot new];
+      fs0.wid = 0;
+      fs0.win = fw;
+      fs0.view = origSlot0.view;
+      fs0.box = origSlot0.box;
+      win_slots[@0] = fs0;
+      fake_in_bundle = YES;
+      put_away_at = 0;
+
+      // 15a. Non-fullscreen Cmd+W orders out immediately and records put_away_at.
+      fw.testFullScreen = NO;
+      CHECK([del windowShouldClose:fw] == NO);
+      CHECK(fw.toggleFullScreenCalls == 0);
+      CHECK(fw.orderOutCalls == 1);
+      CHECK(fw.testVisible == NO);
+      CHECK(put_away_at != 0);
+
+      // 15b. Settled fullscreen Cmd+W toggles fullscreen without calling orderOut: until DidExitFullScreen.
+      bring_back();
+      CHECK(put_away_at == 0);
+      CHECK(fw.testVisible == YES);
+      fw.testFullScreen = YES;
+      fs0.fullScreenOn = YES;
+      fw.orderOutCalls = 0;
+      fw.toggleFullScreenCalls = 0;
+
+      CHECK([del windowShouldClose:fw] == NO);
+      CHECK(fw.orderOutCalls == 0);
+      CHECK(fw.toggleFullScreenCalls == 1);
+      CHECK(fs0.hideAfterFullScreenExit == YES);
+      CHECK(fs0.putAwayAfterFullScreenExit == YES);
+      CHECK(fs0.fullScreenExiting == YES);
+      CHECK(put_away_at == 0);
+
+      // Repeated Cmd+W during exit does not double-toggle or order out early.
+      CHECK([del windowShouldClose:fw] == NO);
+      CHECK(fw.orderOutCalls == 0);
+      CHECK(fw.toggleFullScreenCalls == 1);
+
+      [[NSNotificationCenter defaultCenter] postNotificationName:NSWindowWillExitFullScreenNotification object:fw];
+      CHECK(fs0.fullScreenOn == NO);
+      CHECK(fw.orderOutCalls == 0);
+
+      fw.testFullScreen = NO;
+      [[NSNotificationCenter defaultCenter] postNotificationName:NSWindowDidExitFullScreenNotification object:fw];
+      CHECK(fw.orderOutCalls == 1);
+      CHECK(fw.testVisible == NO);
+      CHECK(fs0.hideAfterFullScreenExit == NO);
+      CHECK(fs0.putAwayAfterFullScreenExit == NO);
+      CHECK(fs0.fullScreenExiting == NO);
+      CHECK(put_away_at != 0);
+
+      // 15c. Cmd+W mid-enter waits for DidEnterFullScreen before dispatching toggleFullScreen:, then hides on DidExit.
+      bring_back();
+      fw.orderOutCalls = 0;
+      fw.toggleFullScreenCalls = 0;
+      [[NSNotificationCenter defaultCenter] postNotificationName:NSWindowWillEnterFullScreenNotification object:fw];
+      CHECK(fs0.fullScreenEntering == YES);
+      CHECK([del windowShouldClose:fw] == NO);
+      CHECK(fw.orderOutCalls == 0);
+      CHECK(fw.toggleFullScreenCalls == 0);
+
+      fw.testFullScreen = YES;
+      [[NSNotificationCenter defaultCenter] postNotificationName:NSWindowDidEnterFullScreenNotification object:fw];
+      CHECK(fs0.fullScreenEntering == NO);
+      CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.02, false);
+      CHECK(fw.toggleFullScreenCalls == 1);
+      CHECK(fw.orderOutCalls == 0);
+      CHECK(fs0.fullScreenExiting == YES);
+
+      fw.testFullScreen = NO;
+      [[NSNotificationCenter defaultCenter] postNotificationName:NSWindowDidExitFullScreenNotification object:fw];
+      CHECK(fw.orderOutCalls == 1);
+      CHECK(fs0.hideAfterFullScreenExit == NO);
+      CHECK(put_away_at != 0);
+
+      // 15d. Failed enter hides immediately; failed exit cancels hide and never orders out while fullscreen.
+      bring_back();
+      fw.orderOutCalls = 0;
+      fw.toggleFullScreenCalls = 0;
+      [[NSNotificationCenter defaultCenter] postNotificationName:NSWindowWillEnterFullScreenNotification object:fw];
+      CHECK([del windowShouldClose:fw] == NO);
+      fw.testFullScreen = NO;
+      [del windowDidFailToEnterFullScreen:fw];
+      CHECK(fw.orderOutCalls == 1);
+      CHECK(fs0.hideAfterFullScreenExit == NO);
+
+      bring_back();
+      fw.orderOutCalls = 0;
+      fw.toggleFullScreenCalls = 0;
+      fw.testFullScreen = YES;
+      fs0.fullScreenOn = YES;
+      CHECK([del windowShouldClose:fw] == NO);
+      [del windowDidFailToExitFullScreen:fw];
+      CHECK(fw.orderOutCalls == 0);
+      CHECK(fs0.fullScreenOn == YES);
+      CHECK(fs0.hideAfterFullScreenExit == NO);
+
+      // 15e. bring_back() during exit cancels pending hide.
+      fw.orderOutCalls = 0;
+      fw.toggleFullScreenCalls = 0;
+      CHECK([del windowShouldClose:fw] == NO);
+      bring_back();
+      CHECK(fs0.hideAfterFullScreenExit == NO);
+      fw.testFullScreen = NO;
+      [[NSNotificationCenter defaultCenter] postNotificationName:NSWindowDidExitFullScreenNotification object:fw];
+      CHECK(fw.orderOutCalls == 0);
+      CHECK(fw.testVisible == YES);
+
+      fw.delegate = nil;
+      win_slots[@0] = origSlot0;
+      fake_in_bundle = NO;
+    }
   }
   if (!failed) printf("mac_app_test: ok\n");
   return failed;

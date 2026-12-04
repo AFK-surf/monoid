@@ -24,10 +24,16 @@ struct DevicePages {
   mut places : Option[Array[(String, base_codec::Json)]]
   mut on_places_saved : Option[(base_codec::Json) -> Result[Unit, String]]
   touched : Array[String]
+  /// The stations whose update's notice a page holds open (`views.ts` `#updateNoticesOpen`, `station.updateNotice`).
+  notices_open : Map[String, Bool]
+  /// When a chat shown is next to be made again for its agent's prompt cache running out (`#againIn`'s moment), and
+  /// the turn of that wait (a later one taking its place).
+  mut cold_at : Option[Int64]
+  mut cold_turn : Int
 }
 
 fn DevicePages::new() -> DevicePages {
-  DevicePages::{ fonts: FontsState::new(), places: None, on_places_saved: None, touched: [] }
+  DevicePages::{ fonts: FontsState::new(), places: None, on_places_saved: None, touched: [], notices_open: Map::new(), cold_at: None, cold_turn: 0 }
 }
 
 /// A topic of the device's pages told again.

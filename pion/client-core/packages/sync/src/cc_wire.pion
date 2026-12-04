@@ -355,7 +355,7 @@ pub fn ClientCore::handle_wire(self : ClientCore, json_text : String, bytes : Op
     protocol::ParseRequestResult::Ok(req) => {
       self.note_call_auth(raw)
       let sub_topic_opt : Option[protocol::Topic] = match req {
-        protocol::CoreRequest::Subscribe(_, topic, _, _, _) => Some(topic)
+        protocol::CoreRequest::Subscribe(_, topic, _, _, _, _) => Some(topic)
         protocol::CoreRequest::Unsubscribe(id, _, _) => self.router.active_sub_topic(id)
         _ => None
       }

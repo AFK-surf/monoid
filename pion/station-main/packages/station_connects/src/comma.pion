@@ -154,9 +154,12 @@ fn cut_cps(s : String, max_cps : Int) -> String {
 
 /// Converts a still.fail options card into Comma's `ConversationQuestion`
 /// (2 to 6 choices), matching `station/src/comma/surface.ts` `questionOf`.
+/// Comma shows the prompt as one plain line under the message, so it is the
+/// question the message asks (`station_common::question_line`), else the
+/// options' labels.
 pub fn comma_question_of(
   card : base_codec::Json,
-  prompt : String,
+  message : String,
 ) -> Option[base_codec::Json] {
   if json_str_or(card, "type") != "options" {
     return None
@@ -197,8 +200,8 @@ pub fn comma_question_of(
     }
     choices.push(base_codec::json_obj(cfields))
   }
-  let p_trim = station_common::trim_ascii(prompt)
-  let final_prompt = cut_cps(if p_trim != "" { p_trim } else { fallback_sb.to_string() }, 600)
+  let line = station_common::question_line(message)
+  let final_prompt = cut_cps(if line != "" { line } else { fallback_sb.to_string() }, 600)
   Some(
     base_codec::json_obj([
       ("type", base_codec::json_str("question")),
@@ -2580,16 +2583,19 @@ pub fn CommaOwnerActivity::get(self : CommaOwnerActivity, owner : Option[String]
   }
 }
 
-/// Canonical `stats.index` row key matching `station/src/comma/stats.ts:104`:
-/// `[SOURCE, "usage", ...("@" + station), day, session, person, account, runtime, model].join("\0")`.
+/// Canonical `stats.index` row key matching `station/src/comma/stats.ts` `statsRowsOf`:
+/// `[SOURCE, "usage", ...("@" + station), day, session, thread, person, account, runtime, model, fast ? "1" : "0"].join("\0")`,
+/// as the station groups its usage (`usagegroups.pion`), so one session's chats and its Fast calls on one day stay apart.
 pub fn comma_stats_row_key(
   station_id : Option[String],
   day : String,
   session : String,
+  thread : String,
   person : String,
   account : String,
   runtime : String,
   model : String,
+  fast : Bool,
 ) -> String {
   let st_seg = match station_id {
     Some(sid) => if sid != "" { "\u{0000}@" + sid } else { "" }
@@ -2603,6 +2609,8 @@ pub fn comma_stats_row_key(
   + "\u{0000}"
   + session
   + "\u{0000}"
+  + thread
+  + "\u{0000}"
   + person
   + "\u{0000}"
   + account
@@ -2610,6 +2618,8 @@ pub fn comma_stats_row_key(
   + runtime
   + "\u{0000}"
   + model
+  + "\u{0000}"
+  + (if fast { "1" } else { "0" })
 }
 
 /// Validates an `outflowMessages` JSON response 1:1 with `station/src/comma/chats.ts:69-90`:

@@ -534,6 +534,144 @@ test("a Kiro account through the accounts: `login.new`'s access says the way, th
   }
 });
 
+test("a new Kiro sign-in queries whoami to name the profile by email, and existing placeholder Kiro profiles upgrade to their email while keeping custom names", { skip: NO_TERMINAL }, async () => {
+  const dir = temp("kiro-email-name");
+  const approved = approval(dir);
+  script(join(dir, "kiro-cli"), fakeKiro(approved.path, { email: "alice@example.com" }));
+  const store = Store.open(":memory:", null);
+  const config = new ConfigFile(dir);
+  const accounts = new Accounts({
+    data: dir,
+    store,
+    config,
+    machine: null,
+    checkOnStart: false,
+    loginCommands: { claude: "claude", codex: "codex", kiro: exe(join(dir, "kiro-cli")) },
+    check: async (req) => {
+      if (req.runtime === "kiro") await noteKiroAccount(req.home, { email: "bob@example.com", method: "google" });
+      return { state: "ok", detail: "ok", models: null, checkedAt: 0 };
+    },
+    quota: async () => ({ state: "ok", windows: [], detail: null, checkedAt: 0 }),
+  });
+  const viewer = { email: "owner@example.com" } as never;
+  const wait = <T>(f: () => T | undefined | false, what: string) => upon((wake) => accounts.logins.changes(wake), f, what);
+  accounts.start();
+  try {
+    // 1. New Kiro login gets its real email from `kiro-cli whoami` before saving config.json.
+    const { id } = await accounts.newLogin({ runtime: "kiro", access: "kiro-google" }, viewer, "zh");
+    assert.equal((await wait(() => (accounts.logins.get(id)?.state === "needs_approval" ? accounts.logins.get(id)! : undefined), "link")).url, KIRO_GOOGLE);
+    const made = upon((wake) => config.listen(wake), () => (config.raw().profiles ?? []).find((p: any) => p.runtime === "kiro"), "new kiro profile");
+    await approved.approve();
+    const profile = await made;
+    assert.equal(profile.id, "alice-example-com");
+    assert.equal(profile.name, "alice@example.com");
+    assert.deepEqual(kiroNotedIn(readFileSync(kiroAccountFile(join(dir, profile.home)), "utf8")), { email: "alice@example.com", method: "google" });
+
+    // 2. Existing Kiro profiles with untouched default placeholder (`Kiro 账号`) vs custom name:
+    //    - placeholder with account.json already on disk upgrades on homesReadSoon()
+    //    - placeholder without account.json upgrades right after check() notes email
+    //    - custom name is preserved while email still refreshes right after check()
+    const existingHome = join(dir, "homes", "kiro-existing");
+    await noteKiroAccount(existingHome, { email: "existing@example.com", method: "google" });
+    const checkedHome = join(dir, "homes", "kiro-checked");
+    const customHome = join(dir, "homes", "kiro-custom");
+    mkdirSync(checkedHome, { recursive: true });
+    mkdirSync(customHome, { recursive: true });
+    await config.updateSoon((raw) => {
+      raw.profiles = [
+        ...(raw.profiles ?? []),
+        { id: "kiro-existing", name: "Kiro 账号", runtime: "kiro", access: { kind: "subscription" }, home: "homes/kiro-existing", env: {} },
+        { id: "kiro-checked", name: "Kiro account", runtime: "kiro", access: { kind: "subscription" }, home: "homes/kiro-checked", env: {} },
+        { id: "kiro-custom", name: "Work Kiro", runtime: "kiro", access: { kind: "subscription" }, home: "homes/kiro-custom", env: {} },
+      ];
+    });
+    await accounts.homesReadSoon();
+    const upgradedExisting = await upon(
+      (wake) => config.listen(wake),
+      () => (config.raw().profiles ?? []).find((p: any) => p.id === "kiro-existing" && p.name === "existing@example.com"),
+      "existing placeholder upgraded",
+    );
+    assert.equal(upgradedExisting.name, "existing@example.com");
+
+    await accounts.check("kiro-checked", "en");
+    const upgradedChecked = await upon(
+      (wake) => config.listen(wake),
+      () => (config.raw().profiles ?? []).find((p: any) => p.id === "kiro-checked" && p.name === "bob@example.com"),
+      "checked placeholder upgraded",
+    );
+    assert.equal(upgradedChecked.name, "bob@example.com");
+    const checkedView = accounts.profilesView().find((p: any) => p.id === "kiro-checked");
+    assert.equal(checkedView?.email, "bob@example.com");
+    assert.equal(checkedView?.name, "bob@example.com");
+
+    await accounts.check("kiro-custom", "en");
+    const customView = accounts.profilesView().find((p: any) => p.id === "kiro-custom");
+    assert.equal(customView?.email, "bob@example.com");
+    assert.equal(customView?.name, "Work Kiro");
+    assert.equal((config.raw().profiles ?? []).find((p: any) => p.id === "kiro-custom")?.name, "Work Kiro");
+  } finally {
+    await accounts.close();
+    store.close();
+  }
+});
+
+test("checking one Kiro profile while homesReadSoon is reading another does not drop the other profile's email or name upgrade", async () => {
+  const dir = temp("kiro-home-race");
+  const store = Store.open(":memory:", null);
+  const config = new ConfigFile(dir);
+  let releaseCheck!: () => void;
+  let inCheck!: () => void;
+  const checkStarted = new Promise<void>((r) => (inCheck = r));
+  const checkGate = new Promise<void>((r) => (releaseCheck = r));
+  const accounts = new Accounts({
+    data: dir,
+    store,
+    config,
+    machine: null,
+    checkOnStart: false,
+    check: async (req) => {
+      if (req.profile?.id === "kiro-a") {
+        inCheck();
+        await checkGate;
+      }
+      return { state: "ok", detail: "ok", models: null, checkedAt: 0 };
+    },
+    quota: async () => ({ state: "ok", windows: [], detail: null, checkedAt: 0 }),
+  });
+  accounts.start();
+  try {
+    const homeA = join(dir, "homes", "kiro-a");
+    const homeB = join(dir, "homes", "kiro-b");
+    mkdirSync(homeA, { recursive: true });
+    await noteKiroAccount(homeB, { email: "b@example.com", method: "google" });
+    await config.updateSoon((raw) => {
+      raw.profiles = [
+        { id: "kiro-a", name: "a@example.com", runtime: "kiro", access: { kind: "subscription" }, home: "homes/kiro-a", env: {} },
+        { id: "kiro-b", name: "Kiro 账号", runtime: "kiro", access: { kind: "subscription" }, home: "homes/kiro-b", env: {} },
+      ];
+    });
+    const checkA = accounts.check("kiro-a", "en");
+    await checkStarted;
+    // Start homesReadSoon (queues libuv fs I/O for kiro-b), then release kiro-a's check so its post-check home
+    // invalidation runs on the microtask queue before kiro-b's async disk read completes.
+    const read = accounts.homesReadSoon();
+    releaseCheck();
+    await Promise.all([checkA, read]);
+    const viewB = accounts.profilesView().find((p: any) => p.id === "kiro-b");
+    assert.equal(viewB?.email, "b@example.com");
+    assert.equal(viewB?.name, "b@example.com");
+    const upgradedB = await upon(
+      (wake) => config.listen(wake),
+      () => (config.raw().profiles ?? []).find((p: any) => p.id === "kiro-b" && p.name === "b@example.com"),
+      "kiro-b placeholder upgraded",
+    );
+    assert.equal(upgradedB.name, "b@example.com");
+  } finally {
+    await accounts.close();
+    store.close();
+  }
+});
+
 test("a Kiro sign-in left set aside by an ended station is put back before checks, on start, and before opening a session", async () => {
   const dir = temp("kiro-recover");
   // Stand-in `kiro-cli`: reports signed in only when `data.sqlite3` holds the original sign-in and no leftover

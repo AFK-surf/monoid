@@ -386,6 +386,7 @@ test("the front's endpoint linked again is bound with the relays it is on now", 
   const sock = join(dir, "front.sock");
   const links: Socket[] = [];
   const bound: string[][] = [];
+  const tokens: (string | undefined)[] = [];
   const told: { link: number; op: string; args?: unknown }[] = [];
   const server = createServer((s) => {
     const link = links.push(s);
@@ -396,6 +397,7 @@ test("the front's endpoint linked again is bound with the relays it is on now", 
         const asked = JSON.parse(pending.slice(0, at));
         told.push({ link, op: asked.op, args: asked.args });
         if (asked.op === "bind") bound.push(asked.options.relayUrls);
+        if (asked.op === "bind") tokens.push(asked.options.relayToken);
         s.write(JSON.stringify({ id: asked.id, ok: asked.op === "bind" ? { id: "station", sockets: [] } : asked.op === "relayStatus" ? [] : null }) + "\n");
       }
     });
@@ -407,7 +409,7 @@ test("the front's endpoint linked again is bound with the relays it is on now", 
     const endpoint = await mesh.bind({ secretKey: Buffer.alloc(32), alpns: [], relayUrls: ["https://ours.example", "https://own.example"] });
     await endpoint.removeRelay("https://ours.example/");
     await endpoint.insertRelay("https://more.example");
-    await endpoint.insertRelay("https://own.example/");
+    await endpoint.insertRelay("https://own.example/", "relay-token");
     await endpoint.disabledRelays!("peer-a", ["https://ours.example"], true);
     await endpoint.disabledRelays!("peer-b", ["https://ours.example"], false);
     await endpoint.disabledRelays!("peer-b", [], false);
@@ -421,6 +423,9 @@ test("the front's endpoint linked again is bound with the relays it is on now", 
     while (mesh.frontLink!() === "ok") await new Promise((r) => setImmediate(r));
     while (links.length < 2 || mesh.frontLink!() !== "ok") await new Promise((r) => setImmediate(r));
     assert.deepEqual(bound, [["https://ours.example", "https://own.example"], ["https://own.example", "https://more.example"]]);
+    // The relay token goes on to the front with its relay, and a front linked to anew is bound with it.
+    assert.deepEqual(told.filter((x) => x.link === 1 && x.op === "insertRelay").map((x) => x.args), [{ url: "https://more.example" }, { url: "https://own.example/", token: "relay-token" }]);
+    assert.deepEqual(tokens, [undefined, "relay-token"]);
     assert.deepEqual(told.filter((x) => x.link === 2 && x.op === "disabledRelays").map((x) => x.args), [{ peer: "peer-a", relays: ["https://ours.example"], public: true }]);
     assert.deepEqual(told.filter((x) => x.link === 2 && x.op === "meshConfigure").map((x) => x.args), [activeScope]);
     const replay = told.findIndex((x) => x.link === 2 && x.op === "disabledRelays");

@@ -819,6 +819,10 @@ fn DaemonLoop::on_presence_frame_extra(
     }
     None => ()
   }
+  match res.relay_token {
+    Some((token, expires_at)) => self.take_relay_token(token, expires_at)
+    None => ()
+  }
   if res.person_changed.length() > 0 {
     match ctx.on_person_lock_changed {
       Some(on_pc) => on_pc(ctx, res.person_changed, res.moved_ws_changed, host_shim::wall_ms())

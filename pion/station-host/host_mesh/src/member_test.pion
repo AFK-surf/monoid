@@ -255,3 +255,109 @@ test "a stream told as it goes is its viewer's as they were: another workspace, 
   debug_assert(viewer_key(v) != viewer_key(Viewer::{ ..v, sub: "bob", email: "bob@example.com" }), "another person")
   debug_assert(viewer_key(v) != viewer_key(Viewer::{ ..v, home: false }), "a home that became a joined workspace")
 }
+
+test "member 413 early rejection frees frame, drains inbound bytes until EOF, and reclaims stream cleanly" {
+  let store = station_cloud::CloudStore::open("/tmp/empty-413-test", MemFs::{ files: Map::new() }.as_fs())
+  let plane = Plane::{
+    net: PeerTransport::new(),
+    front: None,
+    forwards: Forwards::new(),
+    members: Members::new(),
+    gate: Gate::new(),
+    own: [],
+    inbox: PlaneInbox::new(),
+    client: station_cloud::PresenceClient::new(store, station_cloud::StationKey::{ seed: test_seed(3), id: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" }),
+    version: "test",
+    serial: 0L,
+    stale_open: false,
+    opening: 0L,
+    reading: 0L,
+    sending: 0L,
+    queued: [],
+    next: 0L,
+    last: "",
+    said: [],
+    watchers: [],
+    roster_latches: [],
+    said_watchers: [],
+    synced_person_roots: Map::new(),
+    person_lock_retries: station_cloud::PersonLockRetries::new(),
+    lock_sync: LockSyncState::new(),
+    ways: station_mesh::WaysStore::new("", []),
+    ways_sync: WaysSyncState::new(),
+    tools: PresenceTools::new(""),
+    cloud_entry: CloudEntryWatch::new(""),
+  }
+  let conn = 10L
+  let sid = 20L
+  let door = Door::{ conn: conn, device: "dev1", state: mesh_door::DoorConn::new(conn), control: 1L, writing: false, queue: [], viewer: None, lock_id: None, named: "", exp: 0L, iat: 0L, sid: "" }
+  plane.members.doors.set(conn, door)
+  let f = Frame::new()
+  let _ = f.feed("{\"method\":\"POST\",\"path\":\"/admin/api/uploads\"}\nhello".to_bytes())
+  plane.members.frames.set(sid, f)
+  plane.members.frame_conns.set(sid, conn)
+  plane.members.buffered = f.size
+
+  plane.member_reject_early(door, sid, 413, "{\"error\":\"too large\"}")
+  debug_assert(!plane.members.frames.contains(sid), "frame dropped immediately")
+  debug_assert(plane.members.buffered == 0, "buffered bytes reclaimed immediately")
+  debug_assert(plane.members.discarding.contains(sid), "stream enters discarding state")
+  let mut has_reply_write = false
+  let mut has_discard_read = false
+  for id in plane.members.calls.keys() {
+    match plane.members.calls[id].step {
+      AnswerWrite(s) if s == sid => has_reply_write = true
+      DiscardRead(s) if s == sid => has_discard_read = true
+      _ => ()
+    }
+  }
+  debug_assert(has_reply_write && has_discard_read, "both 413 write and inbound discard read issued")
+
+  // Reply finishes before inbound EOF -> still tracked until inbound EOF arrives.
+  let ds = plane.members.discarding[sid]
+  ds.reply_done = true
+  plane.finish_discard_if_ready(door, sid, ds)
+  debug_assert(plane.members.discarding.contains(sid), "waits for inbound EOF")
+
+  // Inbound EOF arrives -> cleaned up immediately without reset.
+  ds.read_done = true
+  plane.finish_discard_if_ready(door, sid, ds)
+  debug_assert(!plane.members.discarding.contains(sid), "reclaimed once both halves finish")
+
+  // Over-cap discard marks aborted and cleans up cleanly.
+  let sid2 = 21L
+  plane.members.discarding.set(sid2, DiscardStream::{ conn: conn, bytes: MEMBER_DISCARD_MAX + 1L, read_done: true, reply_done: true, aborted: true })
+  let ds2 = plane.members.discarding[sid2]
+  plane.finish_discard_if_ready(door, sid2, ds2)
+  debug_assert(!plane.members.discarding.contains(sid2), "aborted over-cap stream reclaimed")
+}
+
+test "member_path_allowed: allows .. in query values and encoded slashes, rejects pathname traversal segments" {
+  for ok in [
+    "/admin/api/uploads/parts?id=valid_id_01&name=a..b.txt&size=4&offset=0",
+    "/admin/api/uploads?name=Report....pdf",
+    "/admin/api/uploads?name=../../etc/x",
+    "/admin/api/sessions/s1/files?name=a..b.txt",
+    "/admin/api/sessions/slack%2FC123%2F456/files?name=x.txt",
+    "/admin/api/a..b",
+  ] {
+    debug_assert(member_path_allowed(ok), "must allow: " + ok)
+  }
+  for bad in [
+    "",
+    "relative/path",
+    "/../overview",
+    "/admin/api/../overview",
+    "/a/../b",
+    "/admin/api/..",
+    "/%2e%2e/overview",
+    "/admin/api/%2E%2E/x",
+    "/admin/api/.%2e/x",
+    "/admin/api/a%2f..%2fb",
+    "/admin/api/a\\b",
+    "/admin/api/a%5cb",
+    "/admin/api/a%00b",
+  ] {
+    debug_assert(!member_path_allowed(bad), "must reject: " + bad)
+  }
+}

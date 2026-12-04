@@ -29,16 +29,15 @@ permissions:
   actions: read # scripts/download-artifact.sh in .github/actions/natives lists and downloads branch receipt artifacts
 env:
   # The UI of the web's beta (app.youdid.wtf, monoid.zone): pion, the pure-Pion one (STILLFAIL_UI=pion,
-  # apps/mbui/scripts/web-app.sh), or mbui to go back to mbui's, this line alone. Stable's web stays mbui's whatever it
-  # says: its beta artifacts are named apart (cloud-web-pion-<sha>), which .github/stable-plan.py and
-  # scripts/promote-web.py never take, so stable.yml builds its own (mbui-web, web=build).
+  # apps/mbui/scripts/web-app.sh), or mbui to go back to mbui's, this line alone. Its beta artifacts are named apart
+  # (cloud-web-pion-<sha>), which .github/stable-plan.py and scripts/promote-web.py take for a stable release of the
+  # same UI (stable.yml's STILLFAIL_UI).
   WEB_UI: pion
   # The UI of the Mac's beta (desktop-build: fail.still.desktop.beta, and monoid's renamed from it) and of Windows'
   # (desktop-win, desktop-win-arm64: x64 and ARM64, monoid's relinked from the same build): pion, the pure-Pion one
   # (STILLFAIL_UI=pion: apps/mbui/scripts/mac-app.sh, win.sh, on the same Hermes core, identity, updater and feeds), or
-  # mbui to go back to mbui's, each line alone. Stable's apps stay mbui's whatever they say: stable.yml builds its own
-  # from the release's checkout and takes no beta's program (its desktop, desktop-win and desktop-win-arm64 jobs run
-  # mac-app.sh and win.sh with no STILLFAIL_UI, mbui's default).
+  # mbui to go back to mbui's, each line alone. Stable's apps follow stable.yml's STILLFAIL_UI, not these lines:
+  # stable.yml builds its own from the release's checkout and takes no beta's program.
   DESKTOP_UI: pion
   WIN_UI: pion
   # Bound stalled Git HTTPS pack transfers so actions/checkout@v5 retries instead of hanging until 5m cancel (46936425596).
@@ -1279,13 +1278,24 @@ jobs:
       # Use the reader built by natives so this test job does not repeat its cold build.
       - uses: ./.github/actions/natives
         with: { manifests: "${{ needs.plan.outputs.branch_manifests }}" }
-      # (what passed before at the same inputs, scripts/check.sh's `remembered`: a self-hosted runner keeps its own)
+      # (what passed before at the same inputs, scripts/check.sh's `remembered`: a self-hosted runner keeps its own;
+      # save only when the check wrote or changed a file under ~/.cache/stillfail-check so unchanged runs do not
+      # create 0 MB caches that cache-prune must delete one REST call at a time)
       - if: runner.environment != 'self-hosted'
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
         with:
           path: ~/.cache/stillfail-check
           key: check-sc-${{ runner.os }}-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: check-sc-${{ runner.os }}-
+      - id: check-sc-cache-before
+        if: runner.environment != 'self-hosted'
+        run: |
+          if [ -d ~/.cache/stillfail-check ] && [ -n "$(find ~/.cache/stillfail-check -type f -print -quit)" ]; then
+            digest=$(cd ~/.cache/stillfail-check && find . -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum | awk '{print $1}')
+          else
+            digest=empty
+          fi
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
       - name: Full check (station, core)
         run: |
           range='${{ needs.plan.outputs.range }}'
@@ -1323,6 +1333,24 @@ jobs:
             if wait $undone; then echo "· undoes nothing on main … ok"; else echo "· undoes nothing on main … FAILED"; sed 's/^/    /' "$RUNNER_TEMP/undone.log"; status=1; fi
           fi
           exit $status
+      - id: check-sc-cache-after
+        if: runner.environment != 'self-hosted'
+        run: |
+          if [ -d ~/.cache/stillfail-check ] && [ -n "$(find ~/.cache/stillfail-check -type f -print -quit)" ]; then
+            digest=$(cd ~/.cache/stillfail-check && find . -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum | awk '{print $1}')
+          else
+            digest=empty
+          fi
+          if [ "$digest" != "empty" ] && [ "$digest" != "${{ steps.check-sc-cache-before.outputs.digest }}" ]; then
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          fi
+      - if: runner.environment != 'self-hosted' && steps.check-sc-cache-after.outputs.changed == 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.cache/stillfail-check
+          key: check-sc-${{ runner.os }}-${{ github.run_id }}-${{ github.run_attempt }}
 
   # Rust checks have their own runners so several cold Cargo builds cannot exhaust one job's five minutes.
   check-rust:
@@ -1473,11 +1501,19 @@ jobs:
       - uses: ./.github/actions/mbui-moonbit
       - uses: ./.github/actions/natives
         with: { manifests: "${{ needs.plan.outputs.branch_manifests }}" }
-      - uses: actions/cache@v4
+      - uses: actions/cache/restore@v4
         with:
           path: ~/.cache/stillfail-check
           key: check-${{ runner.os }}-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: check-${{ runner.os }}-
+      - id: check-cache-before
+        run: |
+          if [ -d ~/.cache/stillfail-check ] && [ -n "$(find ~/.cache/stillfail-check -type f -print -quit)" ]; then
+            digest=$(cd ~/.cache/stillfail-check && find . -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum | awk '{print $1}')
+          else
+            digest=empty
+          fi
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
       - name: Full check (ts)
         run: |
           range='${{ needs.plan.outputs.range }}'
@@ -1485,6 +1521,23 @@ jobs:
           # exec: the runner's signal when the job's time is up goes to this shell alone; so it reaches the check, which
           # says then which steps were still running and where each had got to.
           if [ "$range" = all ]; then exec sh scripts/check.sh all; else exec sh scripts/check.sh full "$range"; fi
+      - id: check-cache-after
+        run: |
+          if [ -d ~/.cache/stillfail-check ] && [ -n "$(find ~/.cache/stillfail-check -type f -print -quit)" ]; then
+            digest=$(cd ~/.cache/stillfail-check && find . -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum | awk '{print $1}')
+          else
+            digest=empty
+          fi
+          if [ "$digest" != "empty" ] && [ "$digest" != "${{ steps.check-cache-before.outputs.digest }}" ]; then
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          fi
+      - if: steps.check-cache-after.outputs.changed == 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.cache/stillfail-check
+          key: check-${{ runner.os }}-${{ github.run_id }}-${{ github.run_attempt }}
 
   # The station's tests (station/test: scripts/check.sh's station-tests), a slice to a job, each on a Linux runner of
   # its own. They ran in `check` on macos-ci, whose four runners are one Mac: 2.3 to 4.1 minutes by what else ran
@@ -1935,7 +1988,7 @@ jobs:
   # The app for the browser (each of the web's pages: apps/mbui/scripts/web-app.sh), built where MoonBit's cache is
   # (GitHub's runners: macos-ci's runners each have a tool cache of their own, the static job's none of it, run
   # 41173786825) and handed to the static job. Its UI is WEB_UI's: the pure-Pion one is built as pion-ui.yml's
-  # pion-app-web-build builds it (sparse checkout, actions/node, pionc of manifest.toml's mbt2pion_commit, binaryen's
+  # pion-app-web-build builds it (sparse checkout, actions/node, pionc of pion/app/TOOLCHAIN, binaryen's
   # wasm-opt and esbuild, the web CAS pion-ui.yml keeps, and scripts/assets's node fallback — zero MoonBit/pnpm).
   # The component library's page (kit.monoid.zone) builds in parallel in mbui-kit.
   mbui-web:
@@ -1973,8 +2026,8 @@ jobs:
       - id: pin
         if: env.WEB_UI == 'pion'
         run: |
-          sha="$(sed -n 's/^mbt2pion_commit *= *"\([0-9a-f]\{40\}\)".*/\1/p' pion/tools/mbt2pion-monoid/manifest.toml | head -n 1)"
-          seed_sha="$(sed -n 's/^mbt2pion_seed_commit *= *"\([0-9a-f]\{40\}\)".*/\1/p' pion/tools/mbt2pion-monoid/manifest.toml | head -n 1)"
+          sha="$(sh pion/app/scripts/check-toolchain.sh --read pion/app/TOOLCHAIN)" || exit 1
+          seed_sha="$(sh pion/app/scripts/check-toolchain.sh --read pion/app/TOOLCHAIN_SEED)" || exit 1
           test "${#sha}" -eq 40
           echo "pion_sha=$sha" >> "$GITHUB_OUTPUT"
           if [ "$sha" = "$seed_sha" ]; then echo "use_seed=true" >> "$GITHUB_OUTPUT"; else echo "use_seed=false" >> "$GITHUB_OUTPUT"; fi
@@ -2354,7 +2407,7 @@ jobs:
 
   # The Android app (fail.still.android.beta: mbui's, apps/mbui, in the place of the Kotlin one), on android/beta/latest.json.
   # Its UI is the pure-Pion one (STILLFAIL_UI=pion: apps/mbui/scripts/android-pion.sh, on the same core, identity and
-  # key, updating an installed beta in place), monoid's beta's with it; stable.yml's stable app stays mbui's.
+  # key, updating an installed beta in place), monoid's beta's with it; stable.yml's android builds the stable one so.
   android:
     needs: [plan, natives]
     if: ${{ !cancelled() && !failure() && contains(fromJSON('["success","skipped"]'), needs.natives.result) && github.ref == 'refs/heads/main' && needs.plan.outputs.android_beta == 'true' }}
@@ -2374,16 +2427,15 @@ jobs:
         with: { fetch-depth: 0 } # versionCode is the commits in the history
       - uses: ./.github/actions/setup-mac
       - uses: ./.github/actions/natives
-      # pionc at the pure-Pion UI's pin (pion/tools/mbt2pion-monoid/manifest.toml's mbt2pion_commit), bootstrapped once
+      # pionc at the pure-Pion UI's pin (pion/app/TOOLCHAIN), bootstrapped once
       # a pin on this machine's disk as the Pion station's is (pion/station/scripts/ensure-pionc.sh: locked, its files
       # checked); its packages' checkouts and compiled units stay there too (~/.cache/pion).
       - name: The pure-Pion UI's pionc
         env:
           PION_TOKEN: ${{ secrets.PION_TOKEN }}
         run: |
-          sha=$(sed -n 's/^mbt2pion_commit *= *"\([0-9a-f]\{40\}\)".*/\1/p' pion/tools/mbt2pion-monoid/manifest.toml)
-          echo "$sha" > "$RUNNER_TEMP/pion-ui-toolchain"
-          pionc=$(PION_TOOLCHAIN_FILE="$RUNNER_TEMP/pion-ui-toolchain" sh pion/station/scripts/ensure-pionc.sh --print-path)
+          sh pion/app/scripts/check-toolchain.sh --read pion/app/TOOLCHAIN > /dev/null
+          pionc=$(PION_TOOLCHAIN_FILE=pion/app/TOOLCHAIN sh pion/station/scripts/ensure-pionc.sh --print-path)
           "$pionc" --version
           echo "PIONC=$pionc" >> "$GITHUB_ENV"
       - name: Build and sign the beta Android app

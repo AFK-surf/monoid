@@ -20,7 +20,7 @@ fn Plane::member_duplex_open(
   self.drop_frame(sid)
   let method = station_common::json_str_field(head, "method").unwrap_or("GET")
   let path = station_common::json_str_field(head, "path").unwrap_or("")
-  if !path.starts_with("/admin/api/") || path.contains("..") {
+  if !path.starts_with("/admin/api/") || !member_path_allowed(path) {
     self.member_reply(door, sid, 404, "application/json", "{\"error\":\"not found\"}")
     return
   }

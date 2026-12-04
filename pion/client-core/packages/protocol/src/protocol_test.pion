@@ -222,7 +222,7 @@ test "wire codec round-trips call, subscribe, unsubscribe, cancel, delta, fatal,
   }
 
   match decode_client_message("{\"id\":2,\"subscribe\":{\"topic\":\"chats\",\"scope\":\"ws/1\"},\"keyed\":true,\"from\":1,\"have\":\"tok\"}") {
-    ParseRequestResult::Ok(CoreRequest::Subscribe(id, topic, keyed, from_id, have)) => {
+    ParseRequestResult::Ok(CoreRequest::Subscribe(id, topic, keyed, from_id, have, gen)) => {
       protocol_must(id == 2.to_int64() && topic.name == "chats" && keyed, "subscribe parsed")
       let from_ok = match from_id {
         Some(v) => v == 1.to_int64()
@@ -233,6 +233,7 @@ test "wire codec round-trips call, subscribe, unsubscribe, cancel, delta, fatal,
         None => false
       }
       protocol_must(from_ok && have_ok, "from & have")
+      protocol_must(gen.conn.is_none() && gen.auth_gen.is_none() && gen.vault_gen.is_none(), "no gen said, none kept")
       protocol_must(topic.param("mine").is_some(), "default mine filled")
     }
     _ => protocol_must(false, "expected Subscribe")

@@ -34,8 +34,8 @@ test "runtime: drain refreshes a new: chat's page as it is asked for, a message 
   dc_must(emitted("\"id\":30,\"value\"") >= 1 && emitted("\"pending\":true") >= 1, "shown as asked for: " + emitted_text())
   // a message queued to it: its page's outbox
   match sess.core.local_outbox.pending_queue(key, base_codec::json_obj([("idem", base_codec::json_str("m-1")), ("text", base_codec::json_str("hello-queued"))]), 2L) {
-    Some(_) => ()
-    None => panic("queued")
+    Ok(Some(_)) => ()
+    _ => panic("queued")
   }
   dc_must(emitted("hello-queued") == 0, "not before the drain")
   let _ = drain_and_emit(sess)
@@ -105,4 +105,34 @@ test "runtime: a chat's notices told again as its station's overview is written 
   sess.core.outbox.tell(sync::CoreEvent::ChatsChanged(station, ["c-42"]))
   let _ = drain_and_emit(sess)
   dc_must(emitted("\"againSession\":\"k\"") >= 1, "重试 offered on the notice its turn names: " + emitted_text())
+}
+
+test "runtime: an open chat's coded notice said again in the new language as the prefs change it" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  read_me(h, sess)
+  answer_me(h, [IT_WS1])
+  answer_workspace(h, IT_WS1, [IT_ST1])
+  let station = IT_WS1 + "/" + IT_ST1
+  sess.station_online.set(station, true)
+  let failed = "{\"kind\":\"message\",\"authorKind\":\"ember\",\"author\":\"station\",\"ts\":\"t2\",\"text\":\"⚠️ The model failed: boom\",\"at\":2000,\"noticeCode\":{\"key\":\"station.notice.modelWhy\",\"args\":{\"why\":\"boom\"},\"failed\":true}}"
+  h.canned.set("SELECT n, json FROM entry WHERE station = ? AND thread = ? ORDER BY n DESC LIMIT ?", [
+    base_codec::json_arr([base_codec::json_int(2), base_codec::json_str(failed)]),
+  ])
+  h.canned.set("SELECT id, last, read, unread, sort_at, created_at, surface, first_member, json FROM thread WHERE station = ? AND id = ?", [
+    base_codec::json_arr([
+      base_codec::json_int(42), base_codec::json_int(2), base_codec::json_int(2), base_codec::json_int(0), base_codec::json_int(1),
+      base_codec::json_int(1), base_codec::json_str("chat"), base_codec::json_null(), base_codec::json_str("{\"title\":\"T\"}"),
+    ]),
+  ])
+  h.overviews.set(station, "{\"feedback\":false}")
+  pion_rt_test_emitted_clear()
+  send(h, sess, "{\"id\":41,\"subscribe\":{\"topic\":\"chat\",\"station\":\"" + station + "\",\"thread\":42}}")
+  let _ = drain_and_emit(sess)
+  dc_must(emitted("模型服务出错：boom") >= 1, "said in the reader's language: " + emitted_text())
+  // the language changed: the open chat's notice said again in it
+  pion_rt_test_emitted_clear()
+  send(h, sess, "{\"id\":42,\"call\":\"prefs.set\",\"params\":{\"language\":\"en\"}}")
+  let _ = drain_and_emit(sess)
+  dc_must(emitted("The model failed: boom") >= 1, "said again in English: " + emitted_text())
 }

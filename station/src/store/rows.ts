@@ -5,6 +5,7 @@ import type { ModelSpeed } from "../../../client/core-ts/src/model-speed.ts";
 
 import type { SandboxPlace } from "../agents/sandbox.ts";
 import { LEGACY_SAID_LATEST } from "./legacy-said-build.ts";
+import type { NoticeCode } from "../ops/notice-code.ts";
 
 export type Json = any;
 
@@ -269,6 +270,9 @@ export type EntryRow = {
   /// The station's notice that a session's run changed (sessions/lifecycle.ts `configure`): how it ran before and how it
   /// runs from its next turn on. Absent on every other entry.
   change?: RunChange;
+  /// The station's own words of a notice as a code (entries.notice, ops/notice-code.ts): a client says them in its
+  /// reader's language. Absent on every other entry and every notice from before.
+  noticeCode?: NoticeCode;
   /// Inline project-creation proposal (entries.proposal): never triggers pending_cards. Absent on every other entry.
   proposal?: ProjectProposal;
 };
@@ -389,7 +393,7 @@ export type NewMessage = {
   thread: number; ts: string; authorKind: AuthorKind; author: string; text: string; attachments?: Attachment[];
   quotes?: Quote[]; declared?: string | null; client?: string | null; profile?: string | null; runtime?: string | null; card?: Json | null;
   options?: Json | null; at?: number | null; letter?: Letter;
-  agentIdentity?: Json; change?: RunChange; proposal?: ProjectProposal;
+  agentIdentity?: Json; change?: RunChange; notice?: NoticeCode; proposal?: ProjectProposal;
 };
 
 export const newMessage = (thread: number, ts: string, authorKind: AuthorKind, author: string, text: string): NewMessage => ({
@@ -693,6 +697,7 @@ export function entryColumns(e: EntryRow): Json {
     card: e.card === undefined ? null : JSON.stringify(e.card), at: e.at,
     agent_identity: e.agentIdentity === undefined ? null : JSON.stringify(e.agentIdentity), letter: e.letter === undefined ? null : JSON.stringify(e.letter),
     change: e.change === undefined ? null : JSON.stringify(e.change),
+    notice: e.noticeCode === undefined ? null : JSON.stringify(e.noticeCode),
     proposal: e.proposal === undefined ? null : JSON.stringify(e.proposal),
   };
 }
@@ -706,7 +711,7 @@ export function toEntry(r: Json): EntryRow {
     target: r.target, ts: r.ts, authorKind: authorKind(r.author_kind), author: r.author, text: r.text,
     attachments: fromJsonList(r.attachments, attachment), quotes: fromJsonList(r.quotes, quote), declared: r.declared,
     client: r.client, profile: r.profile, runtime: r.runtime ?? null, options: parsed(r.options), card: parsed(r.card), at: r.at,
-    ...withLetter(r.letter), ...withChange(r.change), ...withProposal(r.proposal),
+    ...withLetter(r.letter), ...withChange(r.change), ...withNoticeCode(r.notice), ...withProposal(r.proposal),
   };
 }
 
@@ -726,6 +731,13 @@ export const withLetter = (v: unknown): { letter?: Letter } => {
 export const withChange = (v: unknown): { change?: RunChange } => {
   const change = typeof v === "string" ? parsed(v) : v;
   return change !== null && typeof change === "object" && change.was !== null && typeof change.was === "object" && change.now !== null && typeof change.now === "object" ? { change } : {};
+};
+
+/// `noticeCode` when there is one (a notice's, EntryRow `noticeCode`), to spread into a row: an object whose `key` is a
+/// string, as it was stored (the reader's rule, readops_views `notice_code_of`; a client checks the rest).
+export const withNoticeCode = (v: unknown): { noticeCode?: NoticeCode } => {
+  const c = typeof v === "string" ? parsed(v) : v;
+  return c !== null && typeof c === "object" && !Array.isArray(c) && typeof c.key === "string" ? { noticeCode: c } : {};
 };
 
 /// A row of the letters' own log (schema.ts LETTERS) as an entry: a message, never edited, numbered in that log.

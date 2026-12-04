@@ -161,10 +161,12 @@ pub fn chat_tag_triggers() -> Array[(String, String)] {
   ]
 }
 
-/// `chat_agent`, `chat_tag`, their indexes, and `chat_project` (schema.ts `ensureChatColumns`).
+/// `chat_agent`, `chat_tag`, their indexes, `chat_project`, `chat_unread` and `chat_listed` (schema.ts `ensureChatColumns`:
+/// the chat list's counts read `chat_listed` alone).
 pub fn sql_chat_tag_ddl() -> String {
   "CREATE INDEX IF NOT EXISTS chat_project ON chat (archived, project, pinned_at DESC, last_active DESC, station, ord, id, mine, hidden, led, watched, thread, session) WHERE archived = 0;\n" +
   "CREATE INDEX IF NOT EXISTS chat_unread ON chat (archived, unread, pinned_at DESC, last_active DESC, station, ord, id, mine, hidden, led, watched, thread, session, project) WHERE archived = 0 AND unread = 1;\n" +
+  "CREATE INDEX IF NOT EXISTS chat_listed ON chat (station, archived, state, mine, hidden, led, watched, last_active, thread, session, id, project, pinned_at, tone, asks, unread) WHERE archived = 0;\n" +
   "CREATE TABLE IF NOT EXISTS chat_agent (station TEXT NOT NULL, session TEXT NOT NULL, archived INTEGER NOT NULL, id TEXT NOT NULL, PRIMARY KEY (station, session, archived, id)) WITHOUT ROWID;\n" +
   "CREATE INDEX IF NOT EXISTS chat_agent_row ON chat_agent (station, archived, id);\n" +
   "CREATE TABLE IF NOT EXISTS chat_tag (\n" +
@@ -210,6 +212,32 @@ pub fn sql_chat_agent_refill() -> String {
 
 pub fn sql_chat_triggers_had() -> String {
   "SELECT name, sql FROM sqlite_master WHERE type = 'trigger' AND tbl_name = 'chat'"
+}
+
+/// Whether a `chat_listed` index's statement is the one the list's counts read (schema.ts `ensureChatColumns`): `led`,
+/// `project` and `unread` among its words, and not keyed `(station, archived, project` as one from before was.
+pub fn chat_listed_current(stmt : String) -> Bool {
+  let words : Array[String] = []
+  let b = stmt.to_bytes()
+  let w = StringBuilder::new()
+  let mut wl = 0
+  let squeezed = StringBuilder::new()
+  for i in 0..<(b.length() + 1) {
+    let c = if i < b.length() { b[i].to_int() } else { 32 }
+    let word_char = (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95
+    if word_char {
+      w.write_byte(c.to_byte())
+      wl += 1
+    } else if wl > 0 {
+      words.push(w.to_string())
+      w.reset()
+      wl = 0
+    }
+    if i < b.length() && c != 32 && c != 10 && c != 9 && c != 13 {
+      squeezed.write_byte(c.to_byte())
+    }
+  }
+  has_name(words, "led") && has_name(words, "project") && has_name(words, "unread") && !squeezed.to_string().contains("(station,archived,project")
 }
 
 /// A statement with every run of white space one space, trimmed (schema.ts `spaced`): how a trigger is told the same.
@@ -298,9 +326,19 @@ pub fn ensure_chat_tag(db : sql::Sql) -> sql::SqlResult[ChatTagMade] {
     }
   }
   let tag_ok = has_name(tag_cols, "unread")
-  let idx_ok = match db.all("SELECT name FROM sqlite_master WHERE type = 'index' AND name IN ('chat_unread', 'chat_tag_unread')") {
+  // (`chat_listed` from before `led`, `project` or `unread` was among its columns, or where `project` preceded `state`:
+  // made again, as schema.ts does)
+  let mut listed_old = false
+  let idx_ok = match db.all("SELECT name, sql FROM sqlite_master WHERE type = 'index' AND name IN ('chat_unread', 'chat_tag_unread', 'chat_listed')") {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(rows) => rows.length() == 2
+    sql::SqlResult::Ok(rows) => {
+      for i in 0..<rows.length() {
+        if sql::col_text(rows[i], 0) == "chat_listed" && !chat_listed_current(sql::col_text(rows[i], 1)) {
+          listed_old = true
+        }
+      }
+      rows.length() == 3 && !listed_old
+    }
   }
   // (its triggers there, `chat_agent` is: both are made in one transaction)
   if missing.length() == 0 && remake.length() == 0 && tag_ok && idx_ok {
@@ -326,6 +364,12 @@ pub fn ensure_chat_tag(db : sql::Sql) -> sql::SqlResult[ChatTagMade] {
     let dropped = tag_cols.length() > 0 && !tag_ok
     if dropped {
       match b.exec("DROP TABLE chat_tag") {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(_) => ()
+      }
+    }
+    if listed_old {
+      match b.exec("DROP INDEX chat_listed") {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
         sql::SqlResult::Ok(_) => ()
       }

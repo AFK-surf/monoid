@@ -35,7 +35,7 @@ import { cleanEndpoint, endpoints, find, groupOf, LEGACY, SOURCES } from "../age
 import { type Viewer, managesStation } from "../mesh/credential.ts";
 import { maskValue, startEnv } from "../ops/agent-env.ts";
 import type { ConfigFile } from "../ops/config.ts";
-import { type Lang, stationLang, tr } from "../ops/i18n.ts";
+import { LANGS, type Lang, stationLang, tr } from "../ops/i18n.ts";
 import { log } from "../ops/log.ts";
 import { allowedIn, hubConfig, type HubConfig, type Profile, sameModel } from "../sessions/config.ts";
 import { byDecisionPriority, type Capability, DECISION_TRIED, discover as discoverDecisions, fingerprint, profileFilesRead, resolvedModel, supportsDecision } from "../sessions/decision.ts";
@@ -58,7 +58,7 @@ import { catalog, facts } from "./catalog.ts";
 import { uncheckOutdated } from "./models.ts";
 import { type Bound, LEND_BOUND_MS, claudeOAuthToken, claudeTokenLoginIn } from "./oauth.ts";
 import { checkedClaudeToken, ClaudeTokenRefused, giveClaudeToken } from "./claude-token.ts";
-import { accessKinds, checkProfile, devinAccountFile, devinNotedIn, grokAuthFile, grokEmailIn, keyed, loginCommand, needsKey, type ProfileCheck, type ProfileQuota, runtimesFor, runtimesOf, URLS, type Urls } from "./profiles.ts";
+import { accessKinds, checkProfile, devinAccountFile, devinNotedIn, grokAuthFile, grokEmailIn, keyed, loginCommand, needsKey, type ProfileCheck, type ProfileQuota, readKiroAccount, runtimesFor, runtimesOf, URLS, type Urls } from "./profiles.ts";
 import { checkQuota, claudeRateLimitQuota, codexUsage, lentCodexUsage, machineUsage } from "./quota.ts";
 import { type ClaudeProbe, claudeProbe } from "./claude-probe.ts";
 import { claudeResetWith } from "./claude-reset.ts";
@@ -308,6 +308,31 @@ const named = (runtime: Runtime) => runtimeLabel(runtime);
 /// A copy of a profile another station shares (share/index.ts): edited, checked and signed in only there.
 export const borrowed = (p: Json): boolean => isObject(p?.share) && p.share.borrowed === true;
 
+const SUBSCRIPTION_NAME_KEYS: Partial<Record<Runtime, string>> = {
+  claude: "station.profile.claudeSubscription",
+  codex: "station.profile.chatgptSubscription",
+  grok: "station.profile.grokSubscription",
+  cursor: "station.profile.cursorSubscription",
+  devin: "station.profile.devinSubscription",
+  agy: "station.profile.agySubscription",
+  kiro: "station.profile.kiroSubscription",
+};
+
+/// Whether `p`'s saved name is still one of the generic fallback names written when a subscription sign-in had no
+/// email on disk yet (e.g. `Kiro 账号` / `Kiro account` in any supported language), rather than a person's custom name.
+export function isDefaultSubscriptionName(p: Json): boolean {
+  if (accessKind(p) !== "subscription") return false;
+  const name = typeof p?.name === "string" ? p.name : "";
+  if (name === "") return false;
+  const runtime = runtimeOf(p?.runtime);
+  if (runtime === undefined) return false;
+  const keys: string[] = [];
+  const key = SUBSCRIPTION_NAME_KEYS[runtime];
+  if (key !== undefined) keys.push(key);
+  if (runtime === "agy" && isObject(p?.access) && p.access.enterprise === true) keys.push("station.profile.agyEnterpriseSubscription");
+  return keys.some((k) => LANGS.some((l) => tr(l, k) === name));
+}
+
 /// Which login a borrowed Codex process will read, without keeping its tokens in memory or logs.
 async function lentLoginVersion(home: string): Promise<string | null> {
   try {
@@ -396,6 +421,8 @@ export class Accounts {
   private pending = new Map<string, Pending>();
   /// Ids of profiles being made (their home moved or linked, not yet saved): taken, as a saved one's.
   private readonly making = new Set<string>();
+  /// Profiles whose default placeholder name is being upgraded to their discovered account email.
+  private readonly renaming = new Set<string>();
   /// Which Codex account each Codex subscription profile is signed in to, as its auth.json last said (read off the
   /// thread: `codexAccountRead`), and the reads under way.
   private readonly codexAccounts = new Map<string, { home: string; account: string | null }>();
@@ -413,13 +440,14 @@ export class Accounts {
   private homes = new Map<string, { asked: string; says: HomeSays }>();
   private homesRead = 0;
   private homesReading = false;
-  /// The reads of a home under way, by profile and what it is read for: begun at `since` (`homesChanged`), and whether
-  /// what it finds is to be told (one asked by a view that showed nothing yet).
+  /// The reads of a home under way, by profile and what it is read for: begun at `since` (`homeVersion(id)`), and
+  /// whether what it finds is to be told (one asked by a view that showed nothing yet).
   private readonly homeReads = new Map<string, { since: number; tell: boolean; read: Promise<void> }>();
   /// Closed: nothing read after is told.
   private closed = false;
-  /// Bumped as a sign-in changes what a home says: a reading begun before is not kept.
-  private homesChanged = 0;
+  /// Per-profile counter bumped when a sign-in or check changes what that profile's home says, so a reading of that
+  /// profile begun before is not kept without invalidating concurrent reads of other profiles.
+  private readonly homesChanged = new Map<string, number>();
   private listeners = new Set<() => void>();
   private background: Fibers;
   private stops: (() => void)[] = [];
@@ -503,8 +531,7 @@ export class Accounts {
     this.stops.push(
       this.logins.changes((id) => {
         // What its home says, read anew at the next view.
-        this.homes.delete(id);
-        this.homesChanged++;
+        this.invalidateHome(id);
         const pending = this.pending.has(id);
         const job = this.logins.get(id);
         this.changed();
@@ -1409,8 +1436,7 @@ export class Accounts {
     this.quotas.set(id, notTold);
     this.#keepQuota(id, notTold);
     this.quotaUnanswered.delete(id);
-    this.homes.delete(id);
-    this.homesChanged++;
+    this.invalidateHome(id);
     this.changed();
     this.afterSignIn(id);
   }
@@ -1463,6 +1489,16 @@ export class Accounts {
     const kimiLogin = kimi ? await readKimi(p.home) : null;
     if (gone()) return;
     if (kimi && !kimiLogin) return this.pendingFailed(id, tr(lang, "station.login.kimiUnreadable"));
+    let kiroEmail: string | null = null;
+    if (p.runtime === "kiro") {
+      // Wait for `kiro-cli login` to close its database and drop any set-aside copy, then query `kiro-cli whoami`
+      // so the new profile gets its real email for `id`, `name`, and `account.json` right away (`data.sqlite3` has no email).
+      await this.logins.restoreKiro(p.home);
+      if (gone()) return;
+      const who = await readKiroAccount(p.home, this.env, { command: this.deps.loginCommands?.kiro, method: p.kiro }).catch(() => null);
+      if (gone()) return;
+      if (who?.parsed.loggedIn) kiroEmail = who.parsed.email;
+    }
     const email = signedIn
       ? signedIn.email
       : kimi
@@ -1470,7 +1506,7 @@ export class Accounts {
         : p.service !== undefined
           ? ((await this.services.get(p.service)?.identity(p.home)) ?? null)
           : p.runtime !== undefined
-            ? await accountEmailSoon(p.runtime, p.home)
+            ? (kiroEmail ?? (await accountEmailSoon(p.runtime, p.home)))
             : null;
     if (gone()) return;
     const base = signedIn
@@ -2239,6 +2275,12 @@ export class Accounts {
     if (this.checkStale(id, order)) return this.checks.get(id) ?? check;
     this.checkKept(id, order);
     this.keepCheck(id, check);
+    // Checks for Kiro, Devin and Agy note `<home>/<runtime>/account.json`: refresh the cached home email now
+    // (and upgrade an untouched default placeholder name to that email) instead of waiting for HOMES_EVERY_MS.
+    if (kind === "subscription" && !borrowed(profile) && (profile.runtime === "kiro" || profile.runtime === "devin" || profile.runtime === "agy")) {
+      this.invalidateHome(id);
+      await this.homeRead(profile, true);
+    }
     // One never asked yet (just made, however): its allowance now, not at the next round.
     if (check.state === "ok" && !this.quotas.has(id)) this.background.spawn(() => this.refreshQuota(id));
     return check;
@@ -3053,9 +3095,11 @@ export class Accounts {
         }
         if (check.decision && check.decision.fingerprint !== fingerprint(p)) checkView.decision = { state: "pending", detail: "Profile 已修改，等待自动检查", reason: "changed" };
       }
+      const email = kind === "subscription" ? this.email(p, says) : kind === "service" || a.login === true ? says.email : null;
+      const name = email !== null && email !== "" && !borrowed(p) && p.machine !== true && isDefaultSubscriptionName(p) ? email : p.name;
       return {
-        id: p.id, name: p.name, runtime: p.runtime ?? null, service: p.service ?? null, runtimes: p.runtimes,
-        email: kind === "subscription" ? this.email(p, says) : kind === "service" || a.login === true ? says.email : null,
+        id: p.id, name, runtime: p.runtime ?? null, service: p.service ?? null, runtimes: p.runtimes,
+        email,
         // A provider's key says `env` where an older core reads it; the provider next to it tells a newer core it is not.
         access: {
           kind: kind === "api-provider" ? "env" : kind, key: mask(String(a.key ?? "").trim()),
@@ -3480,12 +3524,21 @@ export class Accounts {
     await Promise.all(profiles.map((p) => this.homeRead(p, false)));
   }
 
-  /// Profile `p`'s home read off the thread and kept, unless a sign-in changed it meanwhile (read again at the next
-  /// view); `tell`: what it found told, as the view that asked showed nothing yet.
+  private homeVersion(id: string): number {
+    return this.homesChanged.get(id) ?? 0;
+  }
+
+  private invalidateHome(id: string): void {
+    this.homes.delete(id);
+    this.homesChanged.set(id, this.homeVersion(id) + 1);
+  }
+
+  /// Profile `p`'s home read off the thread and kept, unless a sign-in or check changed it meanwhile (read again at the
+  /// next view); `tell`: what it found told, as the view that asked showed nothing yet.
   private homeRead(p: Profile, tell: boolean): Promise<void> {
     const asked = JSON.stringify(homeAsked(p));
     const key = `${p.id}\n${asked}`;
-    const since = this.homesChanged;
+    const since = this.homeVersion(p.id);
     const under = this.homeReads.get(key);
     // One begun before a sign-in changed the home finds what is let go: a new one is begun, not waited for.
     if (under && under.since === since) {
@@ -3495,8 +3548,9 @@ export class Accounts {
     const entry = { since, tell, read: Promise.resolve() };
     entry.read = homeSaysSoon(p, this.services)
       .then((says) => {
-        if (this.homesChanged !== since) return;
+        if (this.homeVersion(p.id) !== since) return;
         this.homes.set(p.id, { asked, says });
+        this.upgradeDefaultName(p.id, says.email);
         if (entry.tell && !this.closed) this.changed();
       })
       .catch(() => {})
@@ -3518,11 +3572,12 @@ export class Accounts {
       let changed = false;
       for (const p of profiles) {
         const asked = JSON.stringify(homeAsked(p));
-        const since = this.homesChanged;
+        const since = this.homeVersion(p.id);
         const says = await homeSaysSoon(p, this.services).catch(() => null);
         const kept = this.homes.get(p.id);
         // Not shown yet (read as it is), or changed meanwhile: left as it is.
-        if (says === null || kept === undefined || kept.asked !== asked || this.homesChanged !== since) continue;
+        if (says === null || kept === undefined || kept.asked !== asked || this.homeVersion(p.id) !== since) continue;
+        this.upgradeDefaultName(p.id, says.email);
         if (kept.says.exists === says.exists && kept.says.email === says.email) continue;
         this.homes.set(p.id, { asked, says });
         changed = true;
@@ -3532,6 +3587,32 @@ export class Accounts {
       .then((changed) => changed && this.changed())
       .catch(() => {})
       .finally(() => (this.homesReading = false));
+  }
+
+  /// Replaces an untouched default subscription fallback name (such as `Kiro 账号`) with the account's email once
+  /// discovered from `account.json` or `checkProfile`, preserving any custom name a person set by hand.
+  private upgradeDefaultName(id: string, email: string | null): void {
+    if (this.closed || email === null || email === "" || this.renaming.has(id)) return;
+    const profile = this.profile(id);
+    if (!profile || borrowed(profile) || profile.machine === true || !isDefaultSubscriptionName(profile) || profile.name === email) return;
+    this.renaming.add(id);
+    this.background.spawn(async () => {
+      try {
+        let updated = false;
+        await this.deps.config.updateSoon((raw) => {
+          const list: Json[] = Array.isArray(raw.profiles) ? raw.profiles : [];
+          const entry = list.find((x: Json) => x?.id === id);
+          if (!entry || borrowed(entry) || entry.machine === true || !isDefaultSubscriptionName(entry) || entry.name === email) return;
+          entry.name = email;
+          updated = true;
+        });
+        if (updated) this.changed();
+      } catch (e) {
+        log.warn("accounts", "could not update default profile name to email", { profile: id, error: (e as Error).message });
+      } finally {
+        this.renaming.delete(id);
+      }
+    });
   }
 
   /// The overview's `logins`: sign-ins for new profiles.

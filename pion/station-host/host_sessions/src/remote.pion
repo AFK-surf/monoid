@@ -8,6 +8,7 @@ import "host_vault"
 import "sql_db"
 import "station_jobs"
 import "station_sessions_host"
+import "station_tools"
 import "station_sys"
 
 // Tasks of other stations run here and this station's sessions' tasks there (station_task, station_file): the
@@ -90,7 +91,7 @@ fn open_remoting(w : World, engine : SessionEngine, data : String, assets : Stri
   let actors = station_sessions_host::ActorsHost::new(transport,remote_now)
   let jobs_host = station_sessions_host::JobsHost::new(actors,r.jobs_ports(),clock_now=Some(remote_now))
   let bulk = station_sessions_host::RemoteBulkQueue::new(now_fn=Some(remote_now))
-  let remote = station_sessions_host::RemoteHost::new(actors,r.remote_ports(),r.places(),bulk,clock_now=Some(remote_now),os=station_sys::os_name(),landing_root=r.root+"/landing",pid=host_shim::pid())
+  let remote = station_sessions_host::RemoteHost::new(actors,r.remote_ports(),r.places(),bulk,clock_now=Some(remote_now),os=station_sys::os_name(),landing_root=data+"/run/landing",pid=host_shim::pid())
   actors.attach_transport()
   let _ = jobs_host.register()
   let _ = remote.register()
@@ -123,6 +124,13 @@ fn open_remoting(w : World, engine : SessionEngine, data : String, assets : Stri
 fn Remoting::start(self : Remoting, s : Scope) -> Unit {
   let hosts = match self.hosts { Some(h) => h; None => return }
   for name in ["incoming","outgoing","sessions","used","prepared","spool"] { let _ = station_sys::mkdir_p(self.root+"/"+name) }
+  // (a sync's pieces land in `<data>/run/landing/<pid>`, 0700, as the full Pion station's: what dead processes left goes)
+  let _ = station_sys::mkdir_p(self.data+"/run")
+  match station_sessions_host::ensure_landing_root_secure(self.data+"/run/landing","/") {
+    Ok(_) => { let _ = station_sessions_host::tidy_landing_dir_os(self.data+"/run/landing",host_shim::pid(),"/") }
+    // (nothing lands or is packed there then: `sync_packing` and the landing refuse it again each time)
+    Err(e) => io_eprintln(self.w,"remote: landing directory refused: " + e)
+  }
   let _ = hosts.remote.start(self.root,fn(_ : Result[base_codec::Json,String]) -> Unit { () })
   let _ = hosts.actors.call_raw("#remote","attached",[],None,fn(_ : Result[base_codec::Json,String]) -> Unit { () })
   match self.plane {
@@ -135,7 +143,7 @@ fn Remoting::start(self : Remoting, s : Scope) -> Unit {
         ("smallTasks",base_codec::json_int(1)),("fileChunkBytes",base_codec::json_int(262144)),("maxFileBytes",base_codec::json_int64(1073741824L)),
         ("os",base_codec::json_str(station_sys::os_name())),("arch",base_codec::json_str(station_sys::arch_name())),
       ])
-      let _ = p.serve(SERVED,described,self.peer_in,MESH_WAKE,spooled=["file.put"],spool_dir="remote/spool",gate=Some(gate))
+      let _ = p.serve(SERVED,described,self.peer_in,MESH_WAKE,spooled=["file.put","sync.put"],spool_dir="remote/spool",gate=Some(gate))
       let _ = p.members(self.members_in,MESH_WAKE)
     }
   }
@@ -401,12 +409,15 @@ fn Remoting::serve(self : Remoting, w : World, s : Scope, engine : SessionEngine
   },recheck_peer_auth=Some(recheck),spooled_path=spooled_path)
 }
 
-// A tool of the remote tasks (station_task, station_file), answered on `done` once the program has.
+// A tool of the remote tasks (station_task, station_file), answered on `done` once the program has. station_task's
+// run is the tool's own, as tools/remote.ts `run`: prepare, then start under the same key, each the program's.
 fn Remoting::tool(self : Remoting, name : String, session : String, args : base_codec::Json, done : (Result[base_codec::Json,String]) -> Unit) -> Unit {
-  match self.hosts {
-    None => done(Err("station stopping"))
-    Some(h) => { let _ = h.remote.tool(name,session,args,done) }
-  }
+  let h = match self.hosts { Some(h) => h; None => { done(Err("station stopping")); return } }
+  let run = name == "station_task" && (match base_codec::json_get(args,"action") { Some(Str(a)) => a.trim() == "run"; _ => false })
+  if !run { let _ = h.remote.tool(name,session,args,done); return }
+  station_tools::run_station_task(args,fn(step : base_codec::Json, next : (Result[base_codec::Json,String]) -> Unit) -> Unit {
+    match self.hosts { Some(now) => { let _ = now.remote.tool(name,session,step,next) }; None => next(Err("station stopping")) }
+  },done)
 }
 
 // A session archived: its forwards closed.

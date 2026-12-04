@@ -134,6 +134,8 @@ pub struct MeshConfig {
     pub secret_key: SecretKey,
     pub bind_addr: Option<SocketAddr>,
     pub disable_relays: bool,
+    /// The station's relay token handed on to this daemon (`identity::read_relay_token`), on its custom relays.
+    pub relay_token: Option<String>,
 }
 
 pub fn linux_malloc_trim() {
@@ -168,6 +170,18 @@ pub enum ShutdownMode {
 pub struct RelayState {
     pub disabled: bool,
     pub active: HashSet<RelayUrl>,
+    /// The relay token the active relays carry: still.fail's relays admit this daemon only with the one its station
+    /// handed on to it (`identity::read_relay_token`).
+    pub token: Option<String>,
+}
+
+/// A custom relay's config, with the relay token when there is one.
+fn relay_config(url: &RelayUrl, token: Option<&str>) -> RelayConfig {
+    let config = RelayConfig::from(url.clone());
+    match token {
+        Some(token) => config.with_auth_token(token),
+        None => config,
+    }
 }
 
 /// True when the endpoint either has at least one connected home relay OR relays are
@@ -205,24 +219,26 @@ fn desired_relays(trust: &TrustStore) -> (HashSet<RelayUrl>, bool) {
     }
 }
 
-fn build_relay_mode(trust: &TrustStore, disable_relays: bool) -> (RelayMode, RelayState) {
+fn build_relay_mode(trust: &TrustStore, disable_relays: bool, token: Option<String>) -> (RelayMode, RelayState) {
     if disable_relays {
         return (
             RelayMode::Disabled,
             RelayState {
                 disabled: true,
                 active: HashSet::new(),
+                token: None,
             },
         );
     }
     let (urls, ours_off) = desired_relays(trust);
     if !urls.is_empty() {
-        let mode = RelayMode::Custom(RelayMap::from_iter(urls.iter().cloned()));
+        let mode = RelayMode::Custom(RelayMap::from_iter(urls.iter().map(|url| relay_config(url, token.as_deref()))));
         return (
             mode,
             RelayState {
                 disabled: false,
                 active: urls,
+                token,
             },
         );
     }
@@ -236,28 +252,37 @@ fn build_relay_mode(trust: &TrustStore, disable_relays: bool) -> (RelayMode, Rel
         RelayState {
             disabled: false,
             active: HashSet::new(),
+            token,
         },
     )
 }
 
-/// Applies `trust.json` relay additions/removals to the live `Endpoint` without restarting.
+/// Applies `trust.json` relay additions/removals to the live `Endpoint` without restarting, and a relay token the
+/// station handed on since (`token`) to every relay kept (each presents it from its next dial).
 /// Returns `(inserted_count, removed_count)`.
 pub async fn sync_endpoint_relays(
     endpoint: &Endpoint,
     trust: &TrustStore,
     state: &mut RelayState,
+    token: Option<String>,
 ) -> (usize, usize) {
     if state.disabled {
         return (0, 0);
     }
     let (desired, _ours_off) = desired_relays(trust);
+    if token.is_some() && token != state.token {
+        state.token = token;
+        for url in desired.intersection(&state.active) {
+            let _ = endpoint.insert_relay(url.clone(), Arc::new(relay_config(url, state.token.as_deref()))).await;
+        }
+    }
     let to_add: Vec<RelayUrl> = desired.difference(&state.active).cloned().collect();
     let to_remove: Vec<RelayUrl> = state.active.difference(&desired).cloned().collect();
     let mut inserted = 0usize;
     let mut removed = 0usize;
     for url in to_add {
         let _ = endpoint
-            .insert_relay(url.clone(), Arc::new(RelayConfig::from(url.clone())))
+            .insert_relay(url.clone(), Arc::new(relay_config(&url, state.token.as_deref())))
             .await;
         state.active.insert(url);
         inserted += 1;
@@ -293,7 +318,7 @@ pub async fn bind_endpoint(
     cfg: MeshConfig,
     trust: &TrustStore,
 ) -> Result<(Endpoint, RelayState), String> {
-    let (relay_mode, relay_state) = build_relay_mode(trust, cfg.disable_relays);
+    let (relay_mode, relay_state) = build_relay_mode(trust, cfg.disable_relays, cfg.relay_token);
     let mut builder = Endpoint::builder(Minimal)
         .secret_key(cfg.secret_key)
         .alpns(vec![RESCUE_ALPN.to_vec()])
@@ -386,7 +411,8 @@ pub(crate) async fn serve(
                 });
             }
             _ = relay_tick.tick() => {
-                let (ins, rem) = sync_endpoint_relays(&endpoint, &trust, &mut relay_state).await;
+                let token = crate::identity::read_relay_token(&ops.data_dir);
+                let (ins, rem) = sync_endpoint_relays(&endpoint, &trust, &mut relay_state, token).await;
                 if ins > 0 || rem > 0 {
                     eprintln!("stillfail-rescue: hot-reloaded relays (+{ins}/-{rem}, active={})", relay_state.active.len());
                 }
@@ -696,6 +722,7 @@ mod tests {
                 secret_key: srv_key,
                 bind_addr: Some("127.0.0.1:0".parse().unwrap()),
                 disable_relays: true,
+                relay_token: None,
             },
             &trust,
         )
@@ -826,6 +853,7 @@ mod tests {
                 secret_key: srv_key,
                 bind_addr: Some("127.0.0.1:0".parse().unwrap()),
                 disable_relays: false,
+                relay_token: None,
             },
             &trust,
         )
@@ -852,17 +880,39 @@ mod tests {
             ours_off: true,
         };
         fs::write(data.join("rescue/trust.json"), serde_json::to_string(&snap2).unwrap()).unwrap();
-        let (ins, rem) = sync_endpoint_relays(&ep, &trust, &mut relay_state).await;
+        let (ins, rem) = sync_endpoint_relays(&ep, &trust, &mut relay_state, None).await;
         assert_eq!(ins, 2);
         assert_eq!(rem, 1);
         assert_eq!(relay_state.active.len(), 2);
 
         // Second sync with unchanged trust.json is a no-op.
-        let (ins2, rem2) = sync_endpoint_relays(&ep, &trust, &mut relay_state).await;
+        let (ins2, rem2) = sync_endpoint_relays(&ep, &trust, &mut relay_state, None).await;
         assert_eq!((ins2, rem2), (0, 0));
 
         // Unreachable custom relays must not report relay-healthy (prevents premature stability mark).
         assert!(!endpoint_relay_healthy(&ep, &relay_state, &trust));
+
+        // A relay token the station handed on (`identity::read_relay_token`) goes to every relay kept, those added
+        // after too; none read (the file gone) leaves the one held.
+        let two: RelayUrl = "https://relay-two.example.invalid/".parse().unwrap();
+        let token_on = |url: RelayUrl| {
+            let ep = ep.clone();
+            async move {
+                let config = ep.remove_relay(&url).await.unwrap();
+                ep.insert_relay(url, config.clone()).await;
+                config.auth_token.clone()
+            }
+        };
+        assert_eq!(token_on(two.clone()).await, None);
+        let (ins3, rem3) = sync_endpoint_relays(&ep, &trust, &mut relay_state, Some("h.p.s~sig".into())).await;
+        assert_eq!((ins3, rem3), (0, 0));
+        assert_eq!(token_on(two.clone()).await.as_deref(), Some("h.p.s~sig"));
+        let _ = sync_endpoint_relays(&ep, &trust, &mut relay_state, None).await;
+        assert_eq!(relay_state.token.as_deref(), Some("h.p.s~sig"));
+        let snap3 = TrustSnapshot { updated_at: 3, workspaces: vec![WorkspaceTrust { relays: vec!["https://relay-two.example.invalid/".into(), "https://relay-four.example.invalid/".into()], ..snap1.workspaces[0].clone() }], ..snap1.clone() };
+        fs::write(data.join("rescue/trust.json"), serde_json::to_string(&snap3).unwrap()).unwrap();
+        let _ = sync_endpoint_relays(&ep, &trust, &mut relay_state, None).await;
+        assert_eq!(token_on("https://relay-four.example.invalid/".parse().unwrap()).await.as_deref(), Some("h.p.s~sig"));
 
         ep.close().await;
         let _ = fs::remove_dir_all(&data);

@@ -39,7 +39,7 @@
 //   iroh.bind {relayUrls, lookup, dht?, relayOnly, alpns: [hex]} + key → {id}; iroh.connect {id, addr, additional: [hex]} +
 //     alpn → {id}; iroh.accept {id} → {id, alpn: hex} (the next connection coming, its handshake done; {end} once the
 //     endpoint is gone); iroh.networkChange {id}; iroh.setRelayEntries {id, entries}; iroh.disabledRelays {id, peer, relays};
-//     iroh.insertRelay {id, url}; iroh.removeRelay {id, url}; iroh.close {id}
+//     iroh.insertRelay {id, url, token?}; iroh.removeRelay {id, url}; iroh.close {id}
 //   conn.openBi / conn.acceptBi / conn.openUni {id} → {id} (acceptBi: {end} once gone); conn.closed {id} → reason;
 //     conn.close {id, code, reason}
 //   istream.read {id} → bytes or {end}; istream.write {id} + bytes; istream.finish {id}; istream.stopped {id} → {code};
@@ -766,11 +766,11 @@ export function bridgeIroh(bridge: Bridge, now?: () => number): Iroh {
             ? Effect.fail(new HostError("the endpoint is closed"))
             : Effect.asVoid(bridge.call("iroh.disabledRelays", { id, peer, relays })),
         ),
-      insertRelay: (url) =>
+      insertRelay: (url, token) =>
         Effect.suspend(() =>
           endpointClosed
             ? Effect.fail(new HostError("the endpoint is closed"))
-            : Effect.ensuring(Effect.asVoid(bridge.call("iroh.insertRelay", { id, url })), Effect.sync(access.clear)),
+            : Effect.ensuring(Effect.asVoid(bridge.call("iroh.insertRelay", { id, url, ...(token ? { token } : {}) })), Effect.sync(access.clear)),
         ),
       removeRelay: (url) =>
         Effect.suspend(() =>
@@ -833,6 +833,7 @@ export function bridgeIroh(bridge: Bridge, now?: () => number): Iroh {
             ...(o.dht === false ? { dht: false } : {}),
             relayOnly: o.relayOnly,
             alpns: (o.alpns ?? []).map(hex),
+            ...(o.relayToken ? { relayToken: o.relayToken } : {}),
           },
           o.secretKey,
         ),

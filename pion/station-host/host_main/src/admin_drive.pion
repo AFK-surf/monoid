@@ -9,7 +9,7 @@ fn drive_viewer_from_req(req : host_http::Request, local_admin : Bool) -> host_c
   let ws = req.head.header("stillfail-viewer-workspace").unwrap_or("").trim()
   let home_hdr = http::ascii_lower(req.head.header("stillfail-viewer-home").unwrap_or("").trim())
   let is_home = if home_hdr == "0" || home_hdr == "false" { false } else if ws != "" && home_hdr == "" { false } else { true }
-  host_connects::DriveViewer::for_workspace(ws, is_home, local_admin && is_home)
+  host_connects::DriveViewer::{ ..host_connects::DriveViewer::for_workspace(ws, is_home, local_admin && is_home), lang: req.head.header("stillfail-lang").unwrap_or("") }
 }
 
 fn drive_params_copy(req : host_http::Request) -> ImmArray[(String, String)] {

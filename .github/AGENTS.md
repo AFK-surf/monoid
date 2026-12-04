@@ -10,7 +10,7 @@
   「PR 上也跑改到文件的帧率检查」, after four pull requests' own changed tests went red at a rate on main). Red on main
   holds no one back and is mended forward by whoever brought it, never rolled back: the run's
   `rates-said` says what merged since the last run that went through, the likeliest first (`scripts/rates-said.sh`).
-- Push-triggered workflows use `branches: ["**"]` (or an explicit branch list) so force-pushing the `deployed/beta` tag never re-runs CI. `workflows/cache-prune.yml` runs on its 15-minute schedule and manual dispatch (no `workflow_run` fan-out).
+- Push-triggered workflows use `branches: ["**"]` (or an explicit branch list) so force-pushing the `deployed/beta` tag never re-runs CI. `workflows/cache-prune.yml` runs on its 15-minute schedule and manual dispatch (no `workflow_run` fan-out). To stay under `GITHUB_TOKEN`'s 1,000 req/hr REST limit, CI lookups prefer git or the separate GraphQL quota over REST, REST wait loops poll at a deadline-clamped 15 s cadence and skip `/artifacts` while queued, and rolling check caches save only when their contents change.
 - Every job says `timeout-minutes`, 5 at most, except the limits listed in `scripts/ci-timeouts.py`'s `LONGER`.
   Those allow 10 minutes, except `prebuild.yml`'s `build` job, which allows 15. Cold Windows shell builds take around
   540 seconds and can exceed 10 minutes with setup and packaging. Pion workflows (`pion-station.yml`,
@@ -87,10 +87,16 @@
   as it was. Its native parts come from `station-natives-*`, which build only what neither the release
   `native-artifacts` (10 of a part, hours of main's) nor the store (`natives/`: main's `natives-store`, after its natives
   jobs; readers kept 14 days, `scripts/release-prune.ts`) has.
-- Stable's web is the beta's own build, promoted byte for byte: `.github/stable-plan.py` and `scripts/promote-web.py`
-  take main's `cloud-web-<sha>` (monoid's `monoid-cloud-web-<sha>`) when there is one. A beta-only web (the pure-Pion UI,
-  `pipeline.yml`'s `WEB_UI: pion`) uploads under another name (`cloud-web-pion-<sha>`), so stable builds its own
-  (`stable.yml`'s `mbui-web`, `web=build`); leaving `stable.yml` alone does not keep a beta's web off stable.
+- Stable's apps and web are of `stable.yml`'s `STILLFAIL_UI` (pion, the betas' pure-Pion UI), as `.github/stable-plan.py`'s
+  `ui` resolves it for the release: mbui's where the release's checkout cannot build it with no MoonBit (no
+  `.github/actions/pion-ui`, #10057, or before #10130's Node fallbacks of `win.sh`'s variant and `apps/mbui/scripts/assets`), each
+  job taking `needs.plan.outputs.ui`, never the top-level line. Every app is built
+  from the release's checkout (Android and the Mac on Mini1 with `ensure-pionc.sh`'s pionc, Windows with
+  `actions/pion-ui`'s, whose CAS slots stable reads and never saves). Its web is the beta's own build, promoted byte for byte:
+  `.github/stable-plan.py` and `scripts/promote-web.py` (this workflow's, run over the release's checkout:
+  `STILLFAIL_REPO_ROOT`) take main's artifact of that UI (`cloud-web-pion-<sha>` for the
+  pure-Pion one, `cloud-web-<sha>` for mbui's; monoid's `monoid-` before it) when there is one, else stable builds its
+  own (`stable.yml`'s `mbui-web`, `web=build`).
 - Every beta ships the pure-Pion UI (`STILLFAIL_UI=pion`): `pipeline.yml`'s `WEB_UI` (`mbui-web` uses sparse checkout, `actions/node`, and `apps/mbui/scripts/assets`'s Node fallback without MoonBit/pnpm; `mbui-kit` builds `kit-web.sh` in parallel for `monoid-kit`), `DESKTOP_UI` (`desktop-build`
   links it in its bundling step and runs none of mbui's MoonBit prebuild), `WIN_UI` (`desktop-win`, `desktop-win-arm64`:
   no MoonBit installed — `win.sh variant()` reads `mbui.json` via Node — no mbui units or build saved, `setup-bare.exe` cached by exact source hash and shared with `preview.yml`'s `windows`/`windows-arm64`, the posthog core.hbc still saved, which `stable.yml` restores) and `android`, `mbui-testflight.yml`'s
@@ -98,8 +104,8 @@
   calls `mbui-check.yml` again) and `preview.yml`'s `LINUX_UI` and `IOS_UI` (its unsigned iOS app, whose CAS slot
   `preview-ios` seeds the TestFlight's `testflight-ios`), each one line back to `mbui`. Their pionc, the lockfiles' checkouts and each
   job's CAS slot come from `actions/pion-ui` (a slot falls back to `pion-ui.yml`'s job building the same library;
-  main saves). `stable.yml` sets `STILLFAIL_UI: mbui`; its Windows apps restore the mbui builds `preview.yml`'s
-  Windows jobs (still mbui's) keep warm on main, so those stay mbui's.
+  main saves). `preview.yml`'s Windows jobs stay mbui's, keeping warm on main the mbui builds `stable.yml`'s Windows
+  apps restore for a release that cannot build the pure-Pion UI.
 - `desktop-build` waits for `natives-mac` alone (it uses only the Apple parts, not the Mac's reader, which
   `natives-mac-reader` builds beside it); `desktop` and `monoid-desktop` both wait for `desktop-build` alone and sign
   `mac-unsigned-<sha>` in parallel (with `monoid-desktop-put` offloading monoid Mac deltas to `ubuntu-24.04`), never

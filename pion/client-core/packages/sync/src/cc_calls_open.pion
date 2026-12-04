@@ -50,11 +50,13 @@ pub struct OpenCalls {
   views : Map[String, OpenView]
   /// Screens' views open (`screens.ts` `opened`), by the name their page gave them.
   screens : Map[String, ScreenOpen]
+  /// Preview pages' WebSockets (`station/calls.ts` `sockets`), by the name their page gave them, named before they open.
+  sockets : Map[String, PreviewSocket]
   mut next : Int64
 }
 
 pub fn OpenCalls::new() -> OpenCalls {
-  OpenCalls::{ calls: Map::new(), views: Map::new(), screens: Map::new(), next: 0L }
+  OpenCalls::{ calls: Map::new(), views: Map::new(), screens: Map::new(), sockets: Map::new(), next: 0L }
 }
 
 fn view_key(kind : String, view : String) -> String {
@@ -105,6 +107,15 @@ fn ClientCore::open_call_forget(self : ClientCore, c : OpenCall) -> Unit {
     match self.open_calls.screens.get(screens[i]) {
       Some(v) => if v.call.n == c.n {
         self.open_calls.screens.remove(screens[i])
+      }
+      None => ()
+    }
+  }
+  let sockets = self.open_calls.sockets.keys()
+  for i in 0..<sockets.length() {
+    match self.open_calls.sockets.get(sockets[i]) {
+      Some(s) => if s.c.n == c.n {
+        self.open_calls.sockets.remove(sockets[i])
       }
       None => ()
     }
@@ -180,6 +191,7 @@ fn ClientCore::open_calls_let_go(self : ClientCore) -> Unit {
   self.open_calls.calls.clear()
   self.open_calls.views.clear()
   self.open_calls.screens.clear()
+  self.open_calls.sockets.clear()
 }
 
 /// A station's screens said again (`screensChanged`): its open screens' views hear who is on them.
@@ -218,9 +230,11 @@ enum DuplexOpen {
   Failed(protocol::CoreError)
 }
 
-/// A stream both ways opened with station `st` (`requests.ts` `terminalView` / `farviewView`): `POST <path>`, its
-/// head line carrying `more`; `opening` / `no_wire` / `timeout`: the words for waiting on it, for no way to open one
-/// here, and for one not answered in time. `k` is told once, never after what it gives back stops it.
+/// A stream both ways opened with station `st` (`requests.ts` `terminalView` / `farviewView`; `previewSocket` with
+/// `GET`, the page's `headers` and `ok` 101): `<method> <path>`, its head line carrying `more`; `no_wire` / `timeout`:
+/// the words for no way to open one here and for one not answered in time (`opening`: for waiting on it, else as its
+/// path says); open once the station answers `ok`, else
+/// refused as `httpError` says. `k` is told once, never after what it gives back stops it.
 fn ClientCore::station_duplex_k(
   self : ClientCore,
   st : String,
@@ -229,6 +243,10 @@ fn ClientCore::station_duplex_k(
   no_wire : String,
   timeout : String,
   k : (DuplexOpen) -> Unit,
+  method_name : String = "POST",
+  headers : Array[(String, String)] = [],
+  ok : Int = 200,
+  opening : Option[String] = None,
 ) -> () -> Unit {
   let none = fn() -> Unit { () }
   let duplex = match self.station_streams_of(st) {
@@ -243,7 +261,7 @@ fn ClientCore::station_duplex_k(
     }
   }
   let over : Array[Bool] = [false]
-  let waiting = self.status_begin(st, "POST", path)
+  let waiting = self.status_begin(st, method_name, path, what=opening)
   let end = fn(r : DuplexOpen) -> Unit {
     if over[0] {
       match r {
@@ -257,38 +275,15 @@ fn ClientCore::station_duplex_k(
     k(r)
   }
   let fiber = self.rt.fork_quiet_named("duplex:" + st, fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
-    open("POST", path, [], more, fn(ex : effect::Exit[StationDuplex]) -> Unit {
+    open(method_name, path, headers, more, fn(ex : effect::Exit[StationDuplex]) -> Unit {
       match ex {
         effect::Exit::Succeeded(d) =>
-        if d.status == 200 {
+        if d.status == ok {
           fk(effect::Exit::Succeeded(()))
           end(DuplexOpen::Open(d))
         } else {
           // (the station's refusal read whole, then let go of)
-          let pieces : Array[Bytes] = []
-          let rest_ref : Array[() -> Unit] = []
-          let rest = fn() -> Unit {
-            (d.take_k)(fn(tex : effect::Exit[Option[Bytes]]) -> Unit {
-              match tex {
-                effect::Exit::Succeeded(Some(p)) => {
-                  pieces.push(p)
-                  (rest_ref[0])()
-                }
-                _ => {
-                  (d.close)()
-                  fk(effect::Exit::Succeeded(()))
-                  let body = join_pieces(pieces)
-                  let said = match base_codec::json_parse(bytes_to_str(body)) {
-                    base_codec::JsonParseResult::Ok(j) => j
-                    base_codec::JsonParseResult::Err(_) => base_codec::json_null()
-                  }
-                  end(DuplexOpen::Refused(d.status, station_http_error(self.lang, d.status, body), d.status == 404 && is_no_route(body), said))
-                }
-              }
-            })
-          }
-          rest_ref.push(rest)
-          rest()
+          self.duplex_refusal_rest(d, [], fk, end)
         }
         effect::Exit::Failed(e) => {
           fk(effect::Exit::Succeeded(()))
@@ -319,33 +314,7 @@ fn ClientCore::station_duplex_k(
 fn ClientCore::duplex_read(self : ClientCore, d : StationDuplex, label : String, piece : (Bytes) -> Unit, ended : () -> Unit) -> () -> Unit {
   let over : Array[Bool] = [false]
   let fiber = self.rt.fork_quiet_named(label, fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
-    let next_ref : Array[() -> Unit] = []
-    let next = fn() -> Unit {
-      (d.take_k)(fn(ex : effect::Exit[Option[Bytes]]) -> Unit {
-        if over[0] {
-          fk(effect::Exit::Succeeded(()))
-          return
-        }
-        match ex {
-          effect::Exit::Succeeded(Some(p)) => {
-            piece(p)
-            if over[0] {
-              fk(effect::Exit::Succeeded(()))
-              return
-            }
-            (next_ref[0])()
-          }
-          _ => {
-            over[0] = true
-            (d.close)()
-            fk(effect::Exit::Succeeded(()))
-            ended()
-          }
-        }
-      })
-    }
-    next_ref.push(next)
-    next()
+    duplex_read_next(d, over, piece, ended, fk)
   })
   fn() -> Unit {
     if !over[0] {
@@ -354,6 +323,55 @@ fn ClientCore::duplex_read(self : ClientCore, d : StationDuplex, label : String,
       (d.close)()
     }
   }
+}
+
+/// A refusal's next piece taken (`pieces` so far), its end said once all of it came (`duplex_open_k`); a call of its
+/// own a piece, never a closure holding itself, which would keep the stream and what it reached.
+fn ClientCore::duplex_refusal_rest(self : ClientCore, d : StationDuplex, pieces : Array[Bytes], fk : (effect::Exit[Unit]) -> Unit, end : (DuplexOpen) -> Unit) -> Unit {
+  (d.take_k)(fn(tex : effect::Exit[Option[Bytes]]) -> Unit {
+    match tex {
+      effect::Exit::Succeeded(Some(p)) => {
+        pieces.push(p)
+        self.duplex_refusal_rest(d, pieces, fk, end)
+      }
+      _ => {
+        (d.close)()
+        fk(effect::Exit::Succeeded(()))
+        let body = join_pieces(pieces)
+        let said = match base_codec::json_parse(bytes_to_str(body)) {
+          base_codec::JsonParseResult::Ok(j) => j
+          base_codec::JsonParseResult::Err(_) => base_codec::json_null()
+        }
+        end(DuplexOpen::Refused(d.status, station_http_error(self.lang, d.status, body), d.status == 404 && is_no_route(body), said))
+      }
+    }
+  })
+}
+
+/// `duplex_read`'s next piece taken and handed on, a call of its own a piece.
+fn duplex_read_next(d : StationDuplex, over : Array[Bool], piece : (Bytes) -> Unit, ended : () -> Unit, fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+  (d.take_k)(fn(ex : effect::Exit[Option[Bytes]]) -> Unit {
+    if over[0] {
+      fk(effect::Exit::Succeeded(()))
+      return
+    }
+    match ex {
+      effect::Exit::Succeeded(Some(p)) => {
+        piece(p)
+        if over[0] {
+          fk(effect::Exit::Succeeded(()))
+          return
+        }
+        duplex_read_next(d, over, piece, ended, fk)
+      }
+      _ => {
+        over[0] = true
+        (d.close)()
+        fk(effect::Exit::Succeeded(()))
+        ended()
+      }
+    }
+  })
 }
 
 /// What goes to an open stream, in the order said, one write at a time (`Queue` and its `drain`): what is said while

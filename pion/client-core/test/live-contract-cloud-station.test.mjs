@@ -940,11 +940,13 @@ test("live contract: auth.password signs in as /v1/auth/password takes it, the p
     assert.ok(!accountsKept().includes(subOf(REVIEW.email)), "a sign-in given up keeps nothing");
 
     state.step = "signed in";
-    // 200: kept and mounted, answered `{ account }` alone; the session named as the device is, else the product
+    // 200: kept and mounted, answered `{ account }` alone; the session named as the device is, else the product as
+    // `brand.ts` `name()` says it: the driver runs the product's own app on the test channel (`mb_core_start`'s beta),
+    // so its test channel's name
     const done = await core.call(7, "auth.password", { email: REVIEW.email, password: REVIEW.password });
     assert.deepEqual(Object.keys(done.ok ?? {}), ["account"], JSON.stringify(done));
     assert.deepEqual(done.ok.account, { sub: subOf(REVIEW.email), email: REVIEW.email, name: "App Review", picture: "" });
-    assert.equal(cloud.passwordNames.at(-1), "still.fail", "no device name: the product's");
+    assert.equal(cloud.passwordNames.at(-1), "youdid.wtf", "no device name: the product's test channel's");
     await untilFile(path.join(dataDir, "accounts"), (text) => text.includes(subOf(REVIEW.email)), core);
     state.step = "/v1/me with its token";
     // (once what the sign-in reads of itself is read: a `/v1/me` of the core's own answered after this one's would

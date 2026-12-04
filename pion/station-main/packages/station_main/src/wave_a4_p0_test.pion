@@ -66,7 +66,7 @@ test "wave_a4_p0_1_windows_runner_exe_resolution" {
 test "wave_a4_p1_1_pion_handover_reconciles_canonical_and_dead_claim" {
   // Reproduces P1-1: when canonical `handover.json` and a dead-PID `handover.claimed-<pid>.json`
   // coexist, Pion must reconcile deterministically instead of returning Err and refusing startup.
-  match reconcile_unclaimed_or_dead_claimed_handover(
+  match station_sessions_host::reconcile_unclaimed_or_dead_claimed_handover(
     ["handover.json", "handover.claimed-99999-1700000000000.json"],
     fn(_p : Int, _st : Option[Int64]) -> Bool { false },
     fn(_n : String) -> Option[Int64] { None },
@@ -137,7 +137,7 @@ test "wave_a4_p2_10_reconcile_dead_claim_winner_cleans_older_canonical_handover"
   // P2-10: when a dead claim has newer mtime than canonical handover.json, the dead claim wins
   // and canonical handover.json is listed in superseded_dead_claims for cleanup.
   let dead = "handover.claimed-99999-1700000000000.json"
-  match reconcile_unclaimed_or_dead_claimed_handover(
+  match station_sessions_host::reconcile_unclaimed_or_dead_claimed_handover(
     ["handover.json", dead],
     fn(_p : Int, _st : Option[Int64]) -> Bool { false },
     fn(n : String) -> Option[Int64] {

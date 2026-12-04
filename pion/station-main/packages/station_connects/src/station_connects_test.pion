@@ -443,6 +443,33 @@ test "CommaConnector: origin URL, explicit commit_put, seq sorting, task mismatc
   }
 }
 
+test "comma_question_of prompts with the message's question as one plain line, as station/src/comma/surface.ts" {
+  let card = base_codec::json_obj([
+    ("type", base_codec::json_str("options")),
+    (
+      "options",
+      base_codec::json_arr([
+        base_codec::json_obj([("label", base_codec::json_str("开"))]),
+        base_codec::json_obj([("label", base_codec::json_str("不开"))]),
+      ]),
+    ),
+  ])
+  let prompts : Array[(String, String)] = [
+    ("合不合？", "合不合？"),
+    ("## 改好了\n- **To decide** 卡片改好了，见 `surface.ts`：\n```ts\nconst ok = true?\n```\n测试都通过了。要我直接开 PR 吗？", "要我直接开 PR 吗？"),
+    ("Done on still.fail v1.2. Should I open the PR?", "Should I open the PR?"),
+    ("> 1. **真的**要删吗？？", "真的要删吗？？"),
+    ("- **To decide** 卡片改好了\n\n其余见上。", "To decide 卡片改好了"),
+    ("```\nonly code\n```", "开 / 不开"),
+  ]
+  for p in prompts {
+    match comma_question_of(card, p.0) {
+      Some(q) => debug_assert(json_str_or(q, "prompt") == p.1, "prompt of " + p.0 + ": " + json_str_or(q, "prompt"))
+      None => debug_assert(false, "options card -> question card")
+    }
+  }
+}
+
 // ---------------------------------------------------------------------------
 // 7. Group IM: UTF-16 Canonical JSON, Real Ed25519 Verify, `msg.edit` aseq,
 //    `POST /events` + `why=="dseq"` Sync Retry, and `POST /spaces/<id>/files`
@@ -1642,11 +1669,14 @@ test "Wave B3b: Feishu CardKit status card lifecycle, fallback, close_card, and 
 }
 
 test "Wave B3b R2: CommaIndexSyncState multi-page & rate_limited, comma_stats_row_key, outflow.read validation" {
-  // P1-4: stats row key matches TS stats.ts:104 with person & account
-  let k1 = comma_stats_row_key(None, "2026-11-29", "sess-1", "alice@cue.surf", "acct-1", "claude", "opus")
-  debug_assert(k1 == "stillfail\u{0000}usage\u{0000}2026-11-29\u{0000}sess-1\u{0000}alice@cue.surf\u{0000}acct-1\u{0000}claude\u{0000}opus", "local stats key: " + k1)
-  let k2 = comma_stats_row_key(Some("st-2"), "2026-11-29", "sess-1", "", "", "codex", "gpt-5")
-  debug_assert(k2 == "stillfail\u{0000}usage\u{0000}@st-2\u{0000}2026-11-29\u{0000}sess-1\u{0000}\u{0000}\u{0000}codex\u{0000}gpt-5", "remote stats key: " + k2)
+  // P1-4: stats row key matches TS stats.ts `statsRowsOf`: by chat and Fast too, as the station groups usage
+  let k1 = comma_stats_row_key(None, "2026-11-29", "sess-1", "7", "alice@cue.surf", "acct-1", "claude", "opus", false)
+  debug_assert(k1 == "stillfail\u{0000}usage\u{0000}2026-11-29\u{0000}sess-1\u{0000}7\u{0000}alice@cue.surf\u{0000}acct-1\u{0000}claude\u{0000}opus\u{0000}0", "local stats key: " + k1)
+  let k2 = comma_stats_row_key(Some("st-2"), "2026-11-29", "sess-1", "", "", "", "codex", "gpt-5", true)
+  debug_assert(k2 == "stillfail\u{0000}usage\u{0000}@st-2\u{0000}2026-11-29\u{0000}sess-1\u{0000}\u{0000}\u{0000}\u{0000}codex\u{0000}gpt-5\u{0000}1", "remote stats key: " + k2)
+  let k3 = comma_stats_row_key(None, "2026-11-29", "sess-1", "8", "alice@cue.surf", "acct-1", "claude", "opus", false)
+  let k4 = comma_stats_row_key(None, "2026-11-29", "sess-1", "7", "alice@cue.surf", "acct-1", "claude", "opus", true)
+  debug_assert(k1 != k3 && k1 != k4 && k3 != k4, "another chat or Fast is another row")
 
   // P0-2: outflow.read page validation (valid, non-monotonic, missing more when messagesOnly)
   let ok_page = match base_codec::json_parse("{\"messages\":[{\"kind\":\"message\",\"n\":4,\"authorKind\":\"user\",\"author\":\"a\",\"text\":\"hi\",\"at\":100},{\"kind\":\"message\",\"n\":5,\"authorKind\":\"bot\",\"author\":\"b\",\"text\":\"yo\",\"at\":101}],\"last\":5,\"more\":false,\"messagesOnly\":true}") {

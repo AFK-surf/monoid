@@ -42,6 +42,28 @@ fn runtime_mesh_admitted(sess : RuntimeSession, target_ws : String, target_st : 
   }
 }
 
+/// The relay token a credential for `dev_id` brought, given every station's mesh of that device key and the pairing
+/// endpoint's (`client/core-ts/src/station/mesh-wire.ts` `credentialsFor`).
+fn give_relay_token(sess : RuntimeSession, dev_id : String, mc : sync::MemberCredential) -> Unit {
+  if mc.relay_token.length() == 0 {
+    return
+  }
+  let keys = sess.mesh_transports.keys()
+  for i in 0..<keys.length() {
+    match sess.mesh_transports.get(keys[i]) {
+      Some(ctrl) => ctrl.relay_token(dev_id, mc.relay_token, mc.relay_token_expires_at)
+      None => ()
+    }
+  }
+  // (the pairing endpoint is of the same device key: a new device's first credential reaches it too, kept for it
+  // where it is being made: `pair_mesh.pion`)
+  sess.pair_mesh.token = (dev_id, mc.relay_token, mc.relay_token_expires_at)
+  match sess.pair_mesh.mesh {
+    Some(m) => m.relay_token(dev_id, mc.relay_token, mc.relay_token_expires_at)
+    None => ()
+  }
+}
+
 fn runtime_attach_mesh_station(
   sess : RuntimeSession,
   target_ws : String,
@@ -80,7 +102,10 @@ fn runtime_attach_mesh_station(
             return
           }
           match ex {
-            effect::Exit::Succeeded(mc) => ck(effect::Exit::Succeeded(mc.credential))
+            effect::Exit::Succeeded(mc) => {
+              give_relay_token(sess, dev_id, mc)
+              ck(effect::Exit::Succeeded(mc.credential))
+            }
             effect::Exit::Failed(e) => ck(effect::Exit::Failed(e))
             effect::Exit::Interrupted => ck(effect::Exit::Interrupted)
           }
@@ -322,6 +347,7 @@ fn refresh_workspace_mesh_credentials(sess : RuntimeSession, ws : String) -> Uni
                       }
                       match ex {
                         effect::Exit::Succeeded(mc) => {
+                          give_relay_token(sess, dev_id, mc)
                           ctrl.refresh_credential_k(
                             mc.credential,
                             fn(rex : effect::Exit[sync::MeshAdmission]) -> Unit {

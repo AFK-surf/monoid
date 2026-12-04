@@ -91,10 +91,6 @@ pub fn ClientCore::answer_chats_topic(
   host : TopicHost,
   changed_keys : Option[Array[(String, String)]] = None,
 ) -> Option[protocol::CoreEvent] {
-  match chats_unsupported_param(topic) {
-    Some(msg) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "unsupported", message: msg }))
-    None => ()
-  }
   let ws_scope = match topic.param("scope") {
     Some(base_codec::Json::Str(s)) => s
     _ => self.workspace
@@ -115,6 +111,7 @@ pub fn ClientCore::answer_chats_topic(
     Some(base_codec::Json::Bool(true)) => true
     _ => false
   }
+  let filter = chats_filter_of(topic, unread_only)
   let briefs = self.confirmed_station_briefs(ws_scope, is_online=host.is_online, lang=Some(host.lang))
   if ws_scope.length() > 0 && self.membership.has_pending_auth_confirm(ws_scope) {
     self.ensure_confirmed_workspace_stations_refresh(ws_scope, key_prefix="chats:")
@@ -130,6 +127,7 @@ pub fn ClientCore::answer_chats_topic(
     host.now_ms,
     self.rows_memo,
     self.viewer_marks,
+    window_limit=self.chats_window_for(topic),
     mine_only=mine_only,
     watching_only=watching_only,
     hidden_mode=hidden_mode,
@@ -138,9 +136,35 @@ pub fn ClientCore::answer_chats_topic(
     changed_keys=changed_keys,
     lang=host.lang,
     syncing=self.history_syncing(brief_addresses(briefs)),
+    filter=filter,
   ) {
-    sql::SqlResult::Ok(j) => return Some(protocol::CoreEvent::Value(id, j, None))
+    sql::SqlResult::Ok(j) => return Some(protocol::CoreEvent::Value(id, self.with_chats_station(j, ws_scope, briefs, host), None))
     sql::SqlResult::Err(e) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
+  }
+}
+
+/// What a `chats` topic filters its list by and how it groups it (`views.ts` `filterOfTopic`): its `project` (`""` the
+/// unclassified, as `unclassified` is), `unclassified`, a `tag` that says one, `groupBy` `project` (else by time; the
+/// protocol refuses any other). How many of its rows go out is no part of it (`chats.window`, `chats_window_for`).
+fn chats_filter_of(topic : protocol::Topic, unread : Bool) -> views::ChatFilter {
+  views::ChatFilter::{
+    unread,
+    project: match topic.param("project") {
+      Some(base_codec::Json::Str(p)) => Some(p)
+      _ => None
+    },
+    unclassified: match topic.param("unclassified") {
+      Some(base_codec::Json::Bool(true)) => true
+      _ => false
+    },
+    tag: match topic.param("tag") {
+      Some(base_codec::Json::Str(t)) => if t.length() > 0 { Some(t) } else { None }
+      _ => None
+    },
+    group_by_project: match topic.param("groupBy") {
+      Some(base_codec::Json::Str(g)) => g == "project"
+      _ => false
+    },
   }
 }
 
@@ -212,7 +236,7 @@ fn ClientCore::answer_chat_view(self : ClientCore, id : Int64, topic : protocol:
     Some(base_codec::Json::Bool(b)) => b
     _ => false
   }
-  let online = host_online(host, final_st)
+  let online = self.chat_online(host, final_st)
   let (rows_lim, at) = self.chat_page_window(final_st, eff_th, self.chat_sub_window_rows_for(id, final_st, eff_th, final_sess))
   match views::project_chat_by_params(
     self.db,
@@ -241,18 +265,24 @@ fn ClientCore::answer_chat_view(self : ClientCore, id : Int64, topic : protocol:
       // (its messages' vault cards answered as this device can: `views.ts` `#vaultCards`)
       // (and its password cards: `views.ts` `#passwordCard`)
       let carded = self.with_password_cards(self.with_vault_cards(shown, final_st), final_st)
-      return Some(protocol::CoreEvent::Value(id, self.with_xshare(carded, final_st, host.viewer_email, host.lang), None))
+      // (its agents' Slack, Feishu, Comma and group threads, each ticked or not: `compute`'s `cc`)
+      let shared = self.with_chat_cc(self.with_xshare(carded, final_st, host.viewer_email, host.lang), final_st, eff_th, host.lang)
+      // (what it says of its station: its link, update, screens, projects, a move, its agent's cache: `compute`)
+      let asked_by = if th_opt.is_none() { sess_opt } else { None }
+      let kept = self.chat_outbox_kept(final_st, eff_th)
+      let row_agents = self.chat_row_agents(final_st, eff_th, final_sess)
+      return Some(protocol::CoreEvent::Value(id, self.with_chat_station(shared, final_st, asked_by, kept, row_agents, host), None))
     }
     sql::SqlResult::Err(e) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
   }
 }
 
 /// What a chat's notices are said with (`views.ts` `#shown`): the station's overview as kept, whether the viewer is an
-/// owner or an admin of its workspace, and the product's name as this core's cloud says it.
+/// owner or an admin of its workspace, and the product's name and cloud as this core's says them.
 fn ClientCore::notice_context(self : ClientCore, station : String) -> views::NoticeContext {
   let overview = self.choose_overview_or_null(station)
   let role = self.choose_role(choose_scope_of(station))
-  views::NoticeContext::new(overview, role == "owner" || role == "admin", i18n::product_of(self.cloud_origin).name)
+  views::NoticeContext::new(overview, role == "owner" || role == "admin", i18n::product_of(self.cloud_origin).name, origin=self.cloud_origin)
 }
 
 /// What a chat's agents are said with beyond their records (`views::ChatReads`): their models' short names as the
@@ -286,8 +316,12 @@ fn ClientCore::chat_reads(self : ClientCore, station : String, host : TopicHost)
   }
 }
 
-/// Whether the host's link to `station` is up (online where it knows no links).
-fn host_online(host : TopicHost, station : String) -> Bool {
+/// Whether a chat's station is taken for up (`views.ts` `stationOnline`: its link not `down`) as its stream said it
+/// last; where it said nothing yet, whether the host's link to it is up (online where the host knows no links).
+fn ClientCore::chat_online(self : ClientCore, host : TopicHost, station : String) -> Bool {
+  if self.station_link_told(station).is_some() {
+    return !self.station_down(station)
+  }
   match host.is_online {
     Some(f) => f(station)
     None => true
@@ -363,9 +397,9 @@ fn ClientCore::answer_pending_chat_topic(
         compact=compact,
         utc_offset_min=host.utc_offset_min,
         lang=host.lang,
-        online=host_online(host, st),
+        online=self.chat_online(host, st),
       )
-      Some(protocol::CoreEvent::Value(id, view, None))
+      Some(protocol::CoreEvent::Value(id, self.with_chat_station(view, st, Some(key), outbox_kept_of(op.queue), [], host), None))
     }
   }
 }

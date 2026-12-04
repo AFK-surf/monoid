@@ -8,6 +8,7 @@ import enStation from "../../../client/i18n/catalog/en/station.json" with { type
 import jaStation from "../../../client/i18n/catalog/ja/station.json" with { type: "json" };
 import koStation from "../../../client/i18n/catalog/ko/station.json" with { type: "json" };
 import { branded, productOf, STILLFAIL, type Product } from "../../../client/i18n/brand.ts";
+import { type NoticeCode, render } from "./notice-code.ts";
 
 export const LANGS = ["zh", "zh-TW", "en", "ja", "ko"] as const;
 export type Lang = (typeof LANGS)[number];
@@ -71,4 +72,16 @@ function fill(text: string, args: Record<string, unknown>): string {
 
 /// A failure whose message is for people, in their language (made with `tr`): said to them as it is. What any other
 /// error says (a process, the network, the OS) is for the logs and reports, and people are told what it means instead.
-export class Said extends Error {}
+/// Made of its code (ops/notice-code.ts), its message that code's words in `lang`: a client says it in its reader's
+/// language from the code, and a reason with no code is not the station's own. `words`: what it says where that is not
+/// its code's words, as it said them before codes (the text every core reads stays the same); with no code (null) only
+/// one said before codes, by a program from before them (sessions/mb-actor.ts `errorBack`).
+export class Said extends Error {
+  readonly code: NoticeCode | null;
+  constructor(code: NoticeCode, lang?: Lang, words?: string);
+  constructor(code: null, lang: Lang | undefined, words: string);
+  constructor(code: NoticeCode | null, lang: Lang = stationLang(), words?: string) {
+    super(words ?? render(code!, lang));
+    this.code = code;
+  }
+}

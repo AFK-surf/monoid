@@ -3,7 +3,7 @@
   "upstream_repo": "AFK-surf/invar",
   "scope_note": "Tracks upstream libs/ui/** -> AFK-surf/invar sync independently of Wave M1 pion/tools/mbt2pion-monoid/manifest.toml (which pins pion/ui/packages/sf).",
   "pinned": {
-    "invar_commit": "15f7d1704782dcfce7bda31e123b7b84197bca5c",
+    "invar_commit": "7ff5056111992261634294cbaee0936e56b507f4",
     "mbt2pion_commit": "d884755cd81cb78aedf8de14f96294f5ea2ed85f",
     "toolchain_lock": "pion-d884755cd8",
     "monoid_baseline_commit": "edbba054d0ab9ef8f24bd0cc2a5e37f295bedfd3"
@@ -332,14 +332,21 @@
       "win_player.h"
     ],
     "invar_only_files": [
+      "app_calls_api.h",
       "atlas_pages.h",
       "cr_mips.h",
       "groups_test.c",
+      "ios_theme_pref.h",
+      "linux_slot_path.h",
+      "linux_soup.h",
+      "single_instance_env.h",
+      "utf8_sanitize.h",
       "win_shaders_baked.h"
     ],
     "invar_ext_files": [
       "android_device.h",
       "android_host.c",
+      "app_calls.h",
       "apple.h",
       "apple_device.h",
       "apple_film.m",
@@ -355,6 +362,7 @@
       "glass_damage.h",
       "gles_render.h",
       "groups.h",
+      "hotkey_parse.h",
       "ios_app.m",
       "ios_ime.h",
       "ios_nav.h",
@@ -375,6 +383,7 @@
       "listen_api.h",
       "mac_app.m",
       "mac_latency.h",
+      "post.h",
       "raw_premul.h",
       "stream_pace.h",
       "term.h",

@@ -172,7 +172,7 @@ fn comma_build(w : World, data : String, plane : Option[host_mesh::PlaneInbox], 
   let cloud = cloud_of(data)
   let here = field(cloud, "station")
   let of = base_codec::json_obj([("workspace", base_codec::json_str(ws)), ("home", base_codec::json_bool(field(cloud, "workspace") == ws))])
-  let from = now - BUILD_SPAN_MS
+  let from = comma_build_from(now, BUILD_SPAN_MS)
   let rdb = ix(sql_db::Db::attach(data + "/stillfail.db", wait_ms=5000))?
   let mine = comma_station_rows(fn(op : String, args : base_codec::Json) -> Result[String, String] {
     let fs = match args { Obj(f) => f; _ => [] }

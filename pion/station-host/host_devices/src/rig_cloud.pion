@@ -451,7 +451,7 @@ fn handle_clear_rig_workspace(
   for tid in rig_tunnels.keys() {
     match rig_tunnels.get(tid) {
       Some(t) => {
-        if t.alive.load() == 0 {
+        if is_rig_tunnel_dead(t) {
           dead_ids.push(tid)
         } else if t.workspace == workspace {
           host_runtime::cancel(t.token)

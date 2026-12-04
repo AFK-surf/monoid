@@ -319,6 +319,10 @@ pub fn rig_check_device_access(
   Ok((dhost, dport, dver, matched_req))
 }
 
+pub fn is_rig_tunnel_dead(t : ActiveRigTunnel) -> Bool {
+  t.alive.load() == 0 || host_runtime::cancelled(t.token)
+}
+
 // Re-verifies all active rig tunnels against current grant deadlines and cuts expired ones immediately
 // (while preserving any tunnel still covered by another live grant or `open`).
 pub fn sweep_expired_rig_tunnels(
@@ -331,7 +335,7 @@ pub fn sweep_expired_rig_tunnels(
   for tid in rig_tunnels.keys() {
     match rig_tunnels.get(tid) {
       Some(t) => {
-        if t.alive.load() == 0 {
+        if is_rig_tunnel_dead(t) {
           dead_ids.push(tid)
         } else {
           let still_ok = match rigs.get(rig_map_key(t.workspace, t.rig_id)) {
@@ -361,7 +365,7 @@ pub fn next_rig_expiry_wait_ms(
   let mut soonest_ms : Int64 = now_ms + 1000L
   for tid in rig_tunnels.keys() {
     match rig_tunnels.get(tid) {
-      Some(t) if t.alive.load() != 0 => {
+      Some(t) if !is_rig_tunnel_dead(t) => {
         match rigs.get(rig_map_key(t.workspace, t.rig_id)) {
           Some(rig) => {
             for rid in rig.verified_grants.keys() {
