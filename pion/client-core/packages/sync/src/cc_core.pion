@@ -112,6 +112,12 @@ pub struct ClientCore {
   use_counts : UseCounts
   /// The books a reader asked of lately (`reader.*`), the account's.
   reader_books : ReaderBooks
+  /// How many rows of each chat list go out (`chats.window`), by the list, and its turns of being let go of
+  /// (`cc_chats_window.pion`): the account's.
+  chats_windows : ChatsWindows
+  /// The Slack, Feishu, Comma and group threads what is sent to a chat from here is copied to (`chat.cc`), by
+  /// `<station> <thread> <to>` in the order ticked (`views.ts` `#cc`): the account's.
+  chat_cc : Array[String]
   /// A profile's models being saved, shown over its overview, and their writes (`profile.put`'s models), the account's.
   profile_models : ProfileModels
   // the transcripts read as shown, the sessions' live views, details and lists (cc_transcript.pion): the account's
@@ -356,6 +362,8 @@ pub fn ClientCore::new(
     client_reports: ClientReports::new(rt.now()),
     use_counts: UseCounts::new(),
     reader_books: ReaderBooks::new(),
+    chats_windows: ChatsWindows::new(),
+    chat_cc: [],
     profile_models: ProfileModels::new(),
     transcripts: TranscriptState::new(),
     jobs_kept: JobsKeptState::new(),

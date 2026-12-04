@@ -110,8 +110,12 @@ fn ClientCore::call_chat_open(self : ClientCore, req : protocol::CoreRequest, id
   self.call_station_op_or_router(req, id, call_name, params)
 }
 
-/// `chats.window`.
+/// `chats.window`: as the pages tell it, a list and its rows (`calls.ts` `chatsWindow`, `cc_chats_window.pion`); else
+/// the first slice's own `{stations, limit}`, a list's rows read at once.
 fn ClientCore::call_chats_window(self : ClientCore, req : protocol::CoreRequest, id : Int64, call_name : String, params : base_codec::Json, bytes : Option[Bytes]) -> Option[protocol::CoreEvent] {
+  if base_codec::json_get(params, "scope").is_some() || base_codec::json_get(params, "rows").is_some() {
+    return self.call_chats_window_told(id, params)
+  }
   let allowed_sts : Array[base_codec::Json] = []
   match base_codec::json_get(params, "stations") {
     Some(base_codec::Json::Arr(arr)) => {

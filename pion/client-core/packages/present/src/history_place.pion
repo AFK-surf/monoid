@@ -218,6 +218,17 @@ fn hp_place_name(surface : String, channel : String, channel_name : String, lang
   )
 }
 
+/// `format.ts` `placeName`: where a Slack, Feishu, Comma or group thread is, in the viewer's words; none for a
+/// still.fail chat.
+pub fn place_name(surface : String, channel : String, channel_name : String, lang : String) -> Option[String] {
+  hp_place_name(surface, channel, channel_name, lang)
+}
+
+/// `format.ts` `placeKind`: the platform of a thread that is not a still.fail chat, the mark it is drawn with.
+pub fn place_kind(surface : String, channel : String) -> String {
+  es_place_kind(surface, channel)
+}
+
 fn hp_text(t : base_codec::Json, k : String) -> String {
   match hw_str(t, k) {
     Some(v) => ws_trim(v)

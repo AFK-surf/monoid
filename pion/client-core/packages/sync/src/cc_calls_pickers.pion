@@ -556,7 +556,7 @@ fn ClientCore::call_chat_bring(self : ClientCore, id : Int64, params : base_code
   if ws.length() > 0 && self.membership.has_pending_auth_confirm(ws) {
     return Some(protocol::CoreEvent::Err(id, ClientCore::pending_confirm_err()))
   }
-  self.bring_step(id, st, th, self.account_epoch, ws, self.auth.workspace_auth_gen(ws))
+  self.bring_step(id, st, th, self.account_epoch, ws, self.auth.workspace_auth_gen(ws), fn() -> protocol::CoreEvent { self.bring_held(id, st, th) })
 }
 
 fn ClientCore::bring_held(self : ClientCore, id : Int64, st : String, th : Int) -> protocol::CoreEvent {
@@ -568,14 +568,16 @@ fn ClientCore::bring_stands(self : ClientCore, st : String, epoch : Int64, ws : 
   self.account_epoch == epoch && self.can_read_station(st) && self.auth.workspace_auth_gen(ws) == gen && !(ws.length() > 0 && self.membership.has_pending_auth_confirm(ws))
 }
 
-fn ClientCore::bring_step(self : ClientCore, id : Int64, st : String, th : Int, epoch : Int64, ws : String, gen : Int) -> Option[protocol::CoreEvent] {
+/// One page of `bring` read onto the device, then the next, till none is left or its station is down; then `done` says
+/// what the call answers (`bring`'s `held`, or what `chat.find` finds in what is held then).
+fn ClientCore::bring_step(self : ClientCore, id : Int64, st : String, th : Int, epoch : Int64, ws : String, gen : Int, done : () -> protocol::CoreEvent) -> Option[protocol::CoreEvent] {
   let numbers = store::history_entry_numbers(self.db, st, th)
   let page = match present::said_next_page(numbers, store::history_thread_last(self.db, st, th), SAID_PAGE) {
     Some(q) => q
-    None => return Some(self.bring_held(id, st, th))
+    None => return Some(done())
   }
   if self.station_down(st) {
-    return Some(self.bring_held(id, st, th))
+    return Some(done())
   }
   let had = numbers.length()
   self.read_entries_page_k(st, th, "/threads/" + th.to_string() + "/entries" + page, fn(r : Result[Unit, protocol::CoreError]) -> Unit {
@@ -587,7 +589,7 @@ fn ClientCore::bring_step(self : ClientCore, id : Int64, st : String, th : Int, 
       Ok(_) => store::history_entry_numbers(self.db, st, th).length() > had
       Err(_) => false
     }
-    let ev = if came { self.bring_step(id, st, th, epoch, ws, gen) } else { Some(self.bring_held(id, st, th)) }
+    let ev = if came { self.bring_step(id, st, th, epoch, ws, gen, done) } else { Some(done()) }
     match ev {
       Some(e) => self.reply_later(e)
       None => ()
