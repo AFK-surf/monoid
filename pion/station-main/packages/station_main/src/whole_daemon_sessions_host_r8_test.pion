@@ -1900,7 +1900,7 @@ test "Wave 4 R2 P1-2: ACP usage extraction (Agy/Kiro/Devin), cutShort end line, 
       ]),
     ),
   ])
-  let ds = base_codec::json_stringify(extract_devin_usage_counts(dev_upd))
+  let ds = base_codec::json_stringify(station_drivers::devin_call_counts(dev_upd))
   r8_assert(ds.contains("\"inputTokens\":600") && ds.contains("\"cacheReadTokens\":400") && ds.contains("\"outputTokens\":250"), "Devin subtracts cachedReadTokens from inputTokens")
   let end_cancel = base_codec::json_stringify(build_acp_cut_short_end_line(true, ""))
   r8_assert(end_cancel.contains("\"type\":\"end\"") && end_cancel.contains("\"status\":\"cancelled\""), "cutShort cancelled end line")
@@ -1916,12 +1916,12 @@ test "Wave 4 R2 P1-3: Hermes 600s initialize timeout and version >= 0.21.7 check
   let mk = fn(v : String) -> base_codec::Json {
     base_codec::json_obj([("agentInfo", base_codec::json_obj([("version", base_codec::json_str(v))]))])
   }
-  r8_assert(check_hermes_agent_version(mk("0.21.6")) is Err(_), "0.21.6 rejected")
-  r8_assert(check_hermes_agent_version(mk("0.20.9")) is Err(_), "0.20.9 rejected")
-  r8_assert(check_hermes_agent_version(base_codec::json_obj([])) is Err(_), "missing version rejected")
-  r8_assert(check_hermes_agent_version(mk("0.21.7")) is Ok(_), "0.21.7 accepted")
-  r8_assert(check_hermes_agent_version(mk("v0.22.0-beta.1")) is Ok(_), "v0.22.0-beta.1 accepted")
-  r8_assert(check_hermes_agent_version(mk("1.0.0")) is Ok(_), "1.0.0 accepted")
+  r8_assert(station_drivers::hermes_version_ok(mk("0.21.6")) is Err(_), "0.21.6 rejected")
+  r8_assert(station_drivers::hermes_version_ok(mk("0.20.9")) is Err(_), "0.20.9 rejected")
+  r8_assert(station_drivers::hermes_version_ok(base_codec::json_obj([])) is Err(_), "missing version rejected")
+  r8_assert(station_drivers::hermes_version_ok(mk("0.21.7")) is Ok(_), "0.21.7 accepted")
+  r8_assert(station_drivers::hermes_version_ok(mk("v0.22.0-beta.1")) is Ok(_), "v0.22.0-beta.1 accepted")
+  r8_assert(station_drivers::hermes_version_ok(mk("1.0.0")) is Ok(_), "1.0.0 accepted")
 }
 
 test "Wave 4 R2 P1-4: WaitReady agy_variant + AgyNoCatalog, Kiro thoughtLevels, and JSON-RPC ready reply parsing" {

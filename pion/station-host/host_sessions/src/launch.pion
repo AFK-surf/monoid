@@ -132,6 +132,9 @@ fn missing_runtime_error(runtime : String, prog : String) -> String {
     "copilot" => "GitHub Copilot"
     "pi" => "Pi"
     "grok" => "Grok Build"
+    "devin" => "Devin"
+    "hermes" => "Hermes Agent"
+    "kiro" => "Kiro"
     _ => prog
   }
   "⚠️ 无法启动 agent：此 station 尚未安装 " + label
@@ -168,7 +171,7 @@ fn profile_entry_json(w : World, data : String, id : String) -> base_codec::Json
   }
 }
 
-fn plan(w : World, db : sql_db::Db, data : String, assets : String, port : Int, row : Map[String,base_codec::Json], lent : Option[String]) -> Result[(station_drivers::DriverLaunchSpec,String),String] {
+fn plan(w : World, db : sql_db::Db, data : String, assets : String, port : Int, row : Map[String,base_codec::Json], lent : Option[String]) -> Result[(station_drivers::DriverLaunchSpec,String,String),String] {
   let runtime = text_column(row,"runtime")
   let profile_id = text_column(row,"profile")
   let profile = profile_config(w,data,profile_id,runtime)?
@@ -182,29 +185,9 @@ fn plan(w : World, db : sql_db::Db, data : String, assets : String, port : Int, 
   let skey = text_column(row,"key")
   let opts = station_drivers::OpenOptions::new(skey,profile,cwd,"http://127.0.0.1:"+port.to_string()+"/mcp",text_column(row,"token"),env_get(w,"HOME").unwrap_or(""),fn(p : String) -> Bool { fs_exists(w,p) },fn() -> String { new_id(w) })
   let instr = match host_connects::comma_memory_by_session(data + "/comma-tasks.json", skey) {
-    Some(cm) => {
-      let mem_path = data + "/agent/MEMORY.md"
-      let mut host_mem = match station_sys::read_file_strict(mem_path) { Ok(b) => b.to_string().trim(); Err(_) => "" }
-      let own_name = match disk_json(w, data + "/mesh/cloud.json") {
-        Ok(c) => { let n = field(c, "name").trim(); if n != "" { n } else { station_sys::hostname() } }
-        Err(_) => station_sys::hostname()
-      }
-      if own_name != "" {
-        let mpath = data + "/agent/skills/machines/" + own_name + ".md"
-        match station_sys::read_file_strict(mpath) {
-          Ok(mb) => {
-            let mt = mb.to_string().trim()
-            if mt != "" {
-              let block = "<station-memory station=\"" + own_name + "\" path=\"" + mpath + "\">\n" + mt + "\n</station-memory>"
-              host_mem = if host_mem != "" { host_mem + "\n\n" + block } else { block }
-            }
-          }
-          Err(_) => ()
-        }
-      }
-      station_drivers::session_instructions(cwd, None, data + "/repos", mem_path, host_mem, "", own_name, true, false, "", comma_memory=Some(cm.content))
-    }
-    None => ""
+    Some(cm) => station_instructions(w, data, cwd, Some(cm.content))
+    // (the ACP runtimes that read the station's instructions from what the station writes for them, or from each prompt)
+    None => if runtime == "devin" || runtime == "hermes" || runtime == "kiro" || runtime == "grok" { station_instructions(w, data, cwd, None) } else { "" }
   }
   let fast = match row.get("fast") { Some(Num(n,_)) => Some(n != 0.0); _ => None }
   if runtime=="agy" { install_agy_hook(w,assets,profile.home)? }
@@ -229,21 +212,51 @@ fn plan(w : World, db : sql_db::Db, data : String, assets : String, port : Int, 
     ("cursor", Some(sid)) => if cursor_session_exists(w, profile.home, sid) { Some(sid) } else { None }
     ("copilot", Some(sid)) => if copilot_session_exists(w, profile.home, sid) { Some(sid) } else { None }
     ("pi", Some(sid)) => if pi_session_exists(w, profile.home, sid) { Some(sid) } else { None }
+    ("devin", Some(sid)) | ("hermes", Some(sid)) | ("kiro", Some(sid)) => if kept_exists(profile.home, runtime, sid) { Some(sid) } else { None }
+    ("grok", Some(sid)) => if grok_session_dir(profile.home, sid).is_some() { Some(sid) } else { None }
     (_, r) => r
   }
-  let spec = station_drivers::build_driver_launch(kind,station_drivers::OpenOptions::{..opts,instructions:instr,assets_dir:assets,data_dir:data,station_env:station_environment(),node_exec:node_exec,sdk_dir:sdk_dir,cursor_key:ckey,copilot_token:ctok,model:optional(text_column(row,"model")),effort:optional(text_column(row,"effort")),fast:fast,speed:optional(text_column(row,"speed")),resume:resume_opt,external_token:external})?
+  let spec = station_drivers::build_driver_launch(kind,station_drivers::OpenOptions::{..opts,instructions:instr,assets_dir:assets,data_dir:data,station_env:station_environment(),node_exec:node_exec,sdk_dir:sdk_dir,cursor_key:ckey,copilot_token:ctok,model:optional(text_column(row,"model")),effort:optional(text_column(row,"effort")),fast:fast,speed:optional(text_column(row,"speed")),resume:resume_opt,hermes_header_line:hermes_header(profile.home, runtime, resume_opt),external_token:external})?
   if !program_on_path(w, spec.program) { return Err(missing_runtime_error(runtime, spec.program)) }
   match kind {
     station_drivers::RuntimeKind::Dsh => dsh_prepare_launch(profile.home, skey, spec)?
     station_drivers::RuntimeKind::Cursor => cursor_prepare_launch(profile.home, skey, instr, None)?
     station_drivers::RuntimeKind::Copilot => copilot_prepare_launch(profile.home)?
     station_drivers::RuntimeKind::Pi => pi_prepare_launch(profile.home, skey, instr)?
+    station_drivers::RuntimeKind::Devin | station_drivers::RuntimeKind::Hermes | station_drivers::RuntimeKind::Kiro | station_drivers::RuntimeKind::Grok => acp_prepare_launch(kind, profile.home, skey, instr, opts.skills)?
     _ => ()
   }
-  Ok((spec,profile.home))
+  Ok((spec,profile.home,instr))
 }
 
-fn new_id(_ : World) -> String {
+// The station's instructions for a session in `cwd` (instructions.ts `sessionInstructions`): its memory, this station's
+// memory, a Comma task's memory where it has one.
+fn station_instructions(w : World, data : String, cwd : String, comma : Option[String]) -> String {
+  let mem_path = data + "/agent/MEMORY.md"
+  let mut host_mem = match station_sys::read_file_strict(mem_path) { Ok(b) => b.to_string().trim(); Err(_) => "" }
+  let own_name = match disk_json(w, data + "/mesh/cloud.json") {
+    Ok(c) => { let n = field(c, "name").trim(); if n != "" { n } else { station_sys::hostname() } }
+    Err(_) => station_sys::hostname()
+  }
+  if own_name != "" {
+    let mpath = data + "/agent/skills/machines/" + own_name + ".md"
+    match station_sys::read_file_strict(mpath) {
+      Ok(mb) => {
+        let mt = mb.to_string().trim()
+        if mt != "" {
+          let block = "<station-memory station=\"" + own_name + "\" path=\"" + mpath + "\">\n" + mt + "\n</station-memory>"
+          host_mem = if host_mem != "" { host_mem + "\n\n" + block } else { block }
+        }
+      }
+      Err(_) => ()
+    }
+  }
+  station_drivers::session_instructions(cwd, None, data + "/repos", mem_path, host_mem, "", own_name, true, false, "", comma_memory=comma)
+}
+
+fn new_id(_ : World) -> String { fresh_id() }
+
+fn fresh_id() -> String {
   match station_sys::random_bytes(16) {
     Ok(raw) if raw.length() == 16 => station_drivers::uuid_v4_from_bytes(raw)
     _ => ""

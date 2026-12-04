@@ -109,13 +109,16 @@ fn KeptTranscript::write_events(self : KeptTranscript, events : Array[js_json::J
   }
 }
 
-// The session it is now (acp.ts `named`); a new one's opening said first (`began`).
-fn KeptTranscript::named(self : KeptTranscript, sid : String, cwd : String, began : Bool) -> Unit {
+// The session it is now (acp.ts `named`); a new one's opening said first (`began`), with what its runtime says of it
+// besides (`header`: Hermes Agent's home, hermes.ts `began`).
+fn KeptTranscript::named(self : KeptTranscript, sid : String, cwd : String, began : Bool, header~ : Array[(String,base_codec::Json)] = []) -> Unit {
   self.sid = if kept_sid_valid(sid) { sid } else { "" }
   self.session.session = js_json::utf16_units(sid)
   self.session.opened(resumed=!began)
   if began {
-    self.keep(base_codec::json_stringify(base_codec::json_obj([("type",base_codec::json_str("session")),("id",base_codec::json_str(sid)),("cwd",base_codec::json_str(cwd))])))
+    let opening = [("type",base_codec::json_str("session")),("id",base_codec::json_str(sid)),("cwd",base_codec::json_str(cwd))]
+    for pair in header { opening.push(pair) }
+    self.keep(base_codec::json_stringify(base_codec::json_obj(opening)))
   }
 }
 

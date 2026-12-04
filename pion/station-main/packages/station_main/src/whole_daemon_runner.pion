@@ -1140,27 +1140,10 @@ pub fn read_devin_api_key(profile_home : String, sep : String) -> Option[String]
     return None
   }
   let cred_path = nodepath::join(sep, [profile_home, "devin", "data", "devin", "credentials.toml"])
-  let text = match station_sys::read_file_strict(cred_path) {
-    Ok(b) => b.to_string()
-    Err(_) => return None
+  match station_sys::read_file_strict(cred_path) {
+    Ok(b) => station_drivers::devin_key_of(b.to_string())
+    Err(_) => None
   }
-  let lines = text.split("\n")
-  for i in 0..<lines.length() {
-    let l = lines[i].trim()
-    if l.starts_with("windsurf_api_key") {
-      let eq = l.index_of("=")
-      if eq >= 0 {
-        let rhs = l.slice(eq + 1, l.length()).trim()
-        if rhs.length() >= 2 && rhs.starts_with("\"") && rhs.ends_with("\"") {
-          let key = rhs.slice(1, rhs.length() - 1)
-          if key.length() > 0 {
-            return Some(key)
-          }
-        }
-      }
-    }
-  }
-  None
 }
 
 /// Pure dependency-injected pre-spawn filesystem preparation for all 11 runtimes (1:1 with Node
@@ -1263,8 +1246,7 @@ pub fn prepare_runtime_prespawn_files_with(
           Ok(_) => ()
         }
         let cfg_path = nodepath::join(sep, [dhome, "config.json"])
-        let cfg_body = "{\"read_config_from\":{\"cursor\":false,\"windsurf\":false,\"claude\":false,\"opencode\":false,\"zed\":false,\"copilot\":false,\"cloud\":false},\"auto_update\":false,\"typewriter\":false}\n"
-        if !write_atomic_0600_fn(cfg_path, cfg_body.to_bytes()) {
+        if !write_atomic_0600_fn(cfg_path, station_drivers::DEVIN_CONFIG.to_bytes()) {
           return Err("failed to write devin config.json")
         }
         return apply_rules_plan(station_drivers::plan_devin_rules_folder(ph, session_key, instructions, skills, sep))
@@ -1426,62 +1408,6 @@ pub fn runtime_init_timeout_ms(kind : station_drivers::RuntimeKind) -> Int64 {
   match kind {
     station_drivers::RuntimeKind::Hermes => HERMES_INITIALIZE_TIMEOUT_MS
     _ => RUNTIME_HANDSHAKE_ANSWER_MS
-  }
-}
-
-/// Validates Hermes `initialize` response `result.agentInfo.version >= 0.21.7` (`hermes.ts:173-178`).
-pub fn check_hermes_agent_version(init_result : base_codec::Json) -> Result[Unit, String] {
-  let err_msg = "Hermes Agent 需要 0.21.7 或更新版本；请先更新 Hermes，再重试。"
-  let raw = match base_codec::json_get(init_result, "agentInfo") {
-    Some(ai) => match base_codec::json_get(ai, "version") {
-      Some(base_codec::Json::Str(s)) => s.trim()
-      _ => ""
-    }
-    None => ""
-  }
-  if raw.length() == 0 {
-    return Err(err_msg)
-  }
-  let s = if raw.starts_with("v") { raw.slice(1, raw.length()) } else { raw }
-  // Strip optional -prerelease or +build suffix
-  let mut core_end = s.length()
-  let bs = s.to_bytes()
-  for i in 0..<bs.length() {
-    let c = bs[i].to_int() & 0xFF
-    if c == 45 || c == 43 { // '-' or '+'
-      core_end = i
-      break
-    }
-  }
-  let core = s.slice(0, core_end)
-  let parts = core.split(".")
-  if parts.length() != 3 {
-    return Err(err_msg)
-  }
-  let parse_uint = fn(p : String) -> Option[Int] {
-    let pb = p.to_bytes()
-    if pb.length() == 0 {
-      return None
-    }
-    let mut acc = 0
-    for i in 0..<pb.length() {
-      let c = pb[i].to_int() & 0xFF
-      if c < 48 || c > 57 {
-        return None
-      }
-      acc = acc * 10 + (c - 48)
-    }
-    Some(acc)
-  }
-  match (parse_uint(parts[0]), parse_uint(parts[1]), parse_uint(parts[2])) {
-    (Some(maj), Some(min), Some(pat)) => {
-      if maj > 0 || (maj == 0 && (min > 21 || (min == 21 && pat >= 7))) {
-        Ok(())
-      } else {
-        Err(err_msg)
-      }
-    }
-    _ => Err(err_msg)
   }
 }
 
@@ -1663,24 +1589,6 @@ pub fn extract_acp_turn_usage(answer : base_codec::Json) -> Option[base_codec::J
       ("outputTokens", base_codec::json_int(json_pos_num(base_codec::json_get(u, "outputTokens")))),
     ]),
   )
-}
-
-/// Extracts Devin model-call usage counts from `usage_update._meta` (`devin.ts:181-186`).
-pub fn extract_devin_usage_counts(update : base_codec::Json) -> base_codec::Json {
-  let meta = match base_codec::json_get(update, "_meta") {
-    Some(m) => m
-    None => base_codec::json_obj([])
-  }
-  let read = json_pos_num(base_codec::json_get(meta, "cognition.ai/cachedReadTokens"))
-  let raw_in = json_pos_num(base_codec::json_get(meta, "cognition.ai/inputTokens"))
-  let eff_in = if raw_in > read { raw_in - read } else { 0 }
-  let out = json_pos_num(base_codec::json_get(meta, "cognition.ai/outputTokens"))
-  base_codec::json_obj([
-    ("inputTokens", base_codec::json_int(eff_in)),
-    ("cacheReadTokens", base_codec::json_int(read)),
-    ("cacheWriteTokens", base_codec::json_int(0)),
-    ("outputTokens", base_codec::json_int(out)),
-  ])
 }
 
 /// Builds the initial `KeptTranscript` `session` header line (`acp.ts:266`, `hermes.ts:203`).
