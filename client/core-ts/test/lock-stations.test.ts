@@ -668,11 +668,12 @@ test("a person event told again on a stream handed over is read: neither a read 
   const at = `ws/${A}`;
   const env = personalStations(inner);
   await run(env.read(sub, at));
-  // Handed over to a stream opened now (the one before still heard).
-  await run(Effect.sleep(1000));
+  // Handed over to a stream opened now (the one before still heard), at the very millisecond the read landed: streams
+  // are numbered, not timed.
+  const was = inner.stations.streamOf(at);
   inner.stations.openEvents(at, true, true);
   await run(Effect.sleep(1000));
-  assert.ok((inner.stations.streamOpenedAt(at) ?? 0) > 0);
+  assert.ok(inner.stations.streamOf(at) > was);
   // A read sent before it opened: a person event it tells again is read.
   const persons = () => atA.filter((p) => p === "GET /lock/person").length;
   let before = persons();
@@ -707,15 +708,17 @@ test("a person event told again on a stream handed over is read: neither a read 
 
 // A read of a station whose GET /lock answered but whose moved state could not be given whole (GET /lock/heads or POST
 // /lock/given failed) does not stand: as its stream goes on, it is read again, though its head is the one held.
-test("a station's lock read whose heads or given failed is read again as its stream goes on", async () => {
+test("a station's lock read whose heads or given failed, or whose given gave less than it said it keeps, is read again as its stream goes on", async () => {
   for (const failing of ["/lock/heads", "/lock/given"] as const) {
     const { inner, atA, run } = await setUp();
     const part = lockPart(inner);
     const at = `ws/${A}`;
     const calls = inner.stations.requests.call;
     const broken = { on: true };
+    /// Whether it says it keeps a log this device holds none of (its POST /lock/given answering with none of it).
+    const claims = { on: true };
     inner.stations.requests.call = ((addr: { toString(): string }, method: string, path: string, ...rest: unknown[]) => {
-      if (path === "/lock/heads") return (atA.push(`${method} ${path}`), broken.on && failing === path ? Effect.fail(new CoreError("station_offline", "link gone")) : Effect.succeed({ bodies: [], lacking: ["ab".repeat(32)], logs: [["ff".repeat(32), "ee".repeat(32)]] }));
+      if (path === "/lock/heads") return (atA.push(`${method} ${path}`), broken.on && failing === path ? Effect.fail(new CoreError("station_offline", "link gone")) : Effect.succeed({ bodies: [], lacking: ["ab".repeat(32)], logs: claims.on ? [["ff".repeat(32), "ee".repeat(32)]] : [] }));
       if (path === "/lock/given") return (atA.push(`${method} ${path}`), broken.on && failing === path ? Effect.fail(new CoreError("station_offline", "link gone")) : Effect.succeed({ bodies: [], chains: [] }));
       const asked = (calls as (...a: unknown[]) => Effect.Effect<unknown, CoreError>)(addr, method, path, ...rest);
       return path.startsWith("/lock?") || path === "/lock" ? Effect.map(asked, (x) => ({ ...(x as object), serves: ["person", "devices", "told", "heads", "bodies", "logs"] })) : asked;
@@ -727,9 +730,54 @@ test("a station's lock read whose heads or given failed is read again as its str
     broken.on = false;
     await run(part.resumed!(at));
     assert.ok(atA.some((p) => p.startsWith("GET /lock?")), `${failing}: read again, ${atA.join()}`);
-    // Whole now: it stands.
+    // Answered 200, but with none of the log it says it keeps: read again still.
+    atA.length = 0;
+    await run(part.resumed!(at));
+    assert.ok(atA.some((p) => p.startsWith("GET /lock?")) && atA.includes("POST /lock/given"), `${failing}: given short, read again, ${atA.join()}`);
+    // Nothing it keeps lacked here (a moved workspace given whole: test/lock-handover-crowd-reads.test.ts): it stands.
+    claims.on = false;
+    await run(part.resumed!(at));
     atA.length = 0;
     await run(part.resumed!(at));
     assert.deepEqual(atA.filter((p) => p.startsWith("GET /lock")), [], `${failing}: stands, ${atA.join()}`);
   }
+});
+
+// Two reads of a station's lock at once: only the latest begun stands as it ends, so one begun before it that ends
+// after does not make a read that failed stand (its stream going on reads it again).
+test("a station's lock read begun before another and ending after it does not make that one stand", async () => {
+  const { inner, atA, run } = await setUp();
+  const part = lockPart(inner);
+  const at = `ws/${A}`;
+  const calls = inner.stations.requests.call;
+  /// The first read's heads held until let go, then whole; the second's failing.
+  const first = Deferred.makeUnsafe<void>();
+  let heads = 0;
+  inner.stations.requests.call = ((addr: { toString(): string }, method: string, path: string, ...rest: unknown[]) => {
+    if (path === "/lock/heads") {
+      atA.push(`${method} ${path}`);
+      const n = ++heads;
+      return n === 1 ? Effect.andThen(Deferred.await(first), Effect.succeed({ bodies: [], lacking: [], logs: [] })) : n === 2 ? Effect.fail(new CoreError("station_offline", "link gone")) : Effect.succeed({ bodies: [], lacking: [], logs: [] });
+    }
+    const asked = (calls as (...a: unknown[]) => Effect.Effect<unknown, CoreError>)(addr, method, path, ...rest);
+    return path.startsWith("/lock?") || path === "/lock" ? Effect.map(asked, (x) => ({ ...(x as object), serves: ["person", "devices", "told", "heads", "bodies", "logs"] })) : asked;
+  }) as typeof calls;
+  // The first read, its heads held.
+  inner.runner.fork(part.read(at));
+  await run(Effect.sleep(100));
+  assert.equal(heads, 1);
+  // The second, begun after it: its heads fail (it does not stand).
+  inner.runner.fork(part.read(at));
+  await run(Effect.sleep(100));
+  assert.equal(heads, 2);
+  // The first ends now, whole.
+  Deferred.doneUnsafe(first, Effect.void);
+  await run(Effect.sleep(1000));
+  atA.length = 0;
+  await run(part.resumed!(at));
+  assert.ok(atA.some((p) => p.startsWith("GET /lock?")), `read again: ${atA.join()}`);
+  // That read whole: it stands.
+  atA.length = 0;
+  await run(part.resumed!(at));
+  assert.deepEqual(atA.filter((p) => p.startsWith("GET /lock")), [], atA.join());
 });

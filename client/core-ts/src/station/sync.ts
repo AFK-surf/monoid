@@ -558,9 +558,9 @@ export class StationsSync {
   /// Done as any station's link changes (`#inViewFirst`).
   #anyLinkChange: Deferred.Deferred<void> | null = null;
 
-  /// When (monotonic ms) the station's latest stream opened, handed over or not (link.ts `streamOpened`).
-  streamOpenedAt(address: string): number | null {
-    return this.#links.get(address)?.streamOpened ?? null;
+  /// The number of the station's latest stream, handed over or not (link.ts `Link.stream`); 0 while none opened.
+  streamOf(address: string): number {
+    return this.#links.get(address)?.stream ?? 0;
   }
 
   /// Whether a station of `workspace` waits to be dialed behind the workspace in view (link.ts `reconcile`).

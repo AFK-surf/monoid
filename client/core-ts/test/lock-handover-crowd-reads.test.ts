@@ -4,6 +4,8 @@
 // body whole, 66 KB at 50 members, 1.3 MB at 1000, nothing changed): by their heads, then only what changed.
 import assert from "node:assert/strict";
 import { mock, test } from "node:test";
+import { Effect } from "effect";
+import type { CoreError } from "../src/error.ts";
 import { type Entry as StationEntry, entryHash as stationHash } from "../../../shared/lock.ts";
 import { dev } from "../../../station/test/lock-moved-world.ts";
 import { crypto } from "../src/personal-lock.ts";
@@ -91,3 +93,35 @@ for (const n of [50, 300]) {
     assert.deepEqual(wrong, []);
   });
 }
+
+// A read of a moved workspace stands (its stream going on reads it no more, views/lock.ts `readOfStationStands`) only
+// where what each station was asked for came and was taken: a log it says it keeps and then gives no more of (POST
+// /lock/given answered with nothing) is read again as its stream goes on; given and taken, it stands.
+test("a moved workspace read whose given came back short is read again as a station's stream goes on; given whole, it stands", async () => {
+  const w = await setUp({ crowd: 2, early: true, bobOwner: true });
+  await movedByStations(w);
+  await w.run(read(w.inner, "ws"));
+  const part = w.inner.stations.also.find((p) => p.resume === true && p.resumed !== undefined)!;
+  const atA = `ws/${w.A}`;
+  const lockReads = (from: number) => w.st.asked.slice(from).filter((a) => a.at === "ws/A" && /^\/lock(\?|$)/.test(a.path)).length;
+  // One member's log grows; the stations answer the ask for it with nothing (were one to give it, what A was asked for
+  // would be held here: A's read stands as well).
+  const m = w.crowd[1]!;
+  onLog(m, dev(), `${m.sub}'s phone`);
+  await takeChain(w, [m]);
+  const calls = w.inner.stations.requests.call;
+  const short = { on: true };
+  w.inner.stations.requests.call = ((addr: { toString(): string }, method: string, path: string, ...rest: unknown[]) => {
+    if (short.on && method === "POST" && path === "/lock/given") return Effect.succeed({ bodies: [], chains: [] });
+    return (calls as (...a: unknown[]) => Effect.Effect<unknown, CoreError>)(addr, method, path, ...rest);
+  }) as typeof calls;
+  await w.run(read(w.inner, "ws"));
+  let from = w.st.asked.length;
+  short.on = false;
+  await w.run(part.resumed!(atA));
+  assert.equal(lockReads(from), 1, "given short: read again");
+  // Given whole now and taken: it stands.
+  from = w.st.asked.length;
+  await w.run(part.resumed!(atA));
+  assert.equal(lockReads(from), 0, "given whole: stands");
+});

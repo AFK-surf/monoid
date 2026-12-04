@@ -179,6 +179,9 @@ export type LinkDiag = {
 export type OwedRead = "screens" | "terminals" | "machineLogins";
 
 /// One station's link and what is held of it beyond the records.
+/// The streams opened of all links, each numbered by it (`Link.stream`).
+let streamsOpened = 0;
+
 export class Link {
   readonly address: string;
   readonly addr: StationAddr;
@@ -198,9 +201,10 @@ export class Link {
   down: number | null = null;
   /// When the station last answered a request (2xx); null until one is.
   answered: number | null = null;
-  /// When (monotonic ms) its latest stream opened, handed over from one still heard or not: what it tells again was
-  /// told before then, and a read sent since hears it (views/lock.ts `personReadSince`). Null until one opens.
-  streamOpened: number | null = null;
+  /// Its latest stream, handed over from one still heard or not, numbered as it opened (`streamsOpened`, of every link:
+  /// a link made anew never takes a number another had): what it tells again was told before it, and a read sent
+  /// while it is the latest hears it (views/lock.ts `personReadSince`). 0 until one opens.
+  stream = 0;
   /// Where it is in the station's log of events: what its next stream goes on from (cursor.ts).
   cursor = new Cursor();
   /// The app's last return, while it is followed (back.ts).
@@ -1020,7 +1024,7 @@ export class Links {
             link.back?.opened(resumed);
             if (link.cursor.restored) span.set("stillfail.restored", true);
             span.end();
-            link.streamOpened = core.host.monotonicMs();
+            link.stream = ++streamsOpened;
             let snapshotted = !handing && !resumed;
             const sinceBefore = link.cursor.since;
             if (snapshotted) self.#told.afresh(address, span.context);
