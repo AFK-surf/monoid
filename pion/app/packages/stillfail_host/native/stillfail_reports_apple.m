@@ -2,7 +2,7 @@
 // (`packages/stillfail`'s `host_tell`, set by `pion_stillfail_set_tell_fn`). A 1:1 port of
 // `apps/mbui/src/host/apple_reports.m` (same reports, state file, PostHog batches and preferences) whose entry,
 // `pion_sf_apple_tell`, takes the Pion strings as borrowed UTF-8 `(ptr, len)` straight into `NSString` instead of
-// round-tripping them through MoonBit's UTF-16.
+// round-tripping them through MoonBit's UTF-16. Change both together until `apps/mbui` is deleted.
 //
 // still.fail's own host's side of src/stillfail/reports.mbt on iOS and macOS (src/stillfail/core_engine.m includes it), what
 // Android's Crashes.java does: the app's crashes and hangs, to still.fail's PostHog project as

@@ -1,7 +1,7 @@
 // This machine's station on Linux for pure-Pion `stillfail_host`: the app's own native call (`local_station`,
 // `local_station_act`), handed to `invar/packages/host` as pure UTF-8 (`station_calls_utf8.h`). A 1:1 port of
 // `apps/mbui/src/host/linux_station.c` (same states, files, systemctl acts and installer), answering through the
-// UTF-8 reply sink instead of MoonBit's UTF-16 strings.
+// UTF-8 reply sink instead of MoonBit's UTF-16 strings. Change both together until `apps/mbui` is deleted.
 //
 // Its data (~/.stillfail), whether it runs (run/station.json's pid alive) and by what (the systemd user service the
 // installer made, stillfail-station.service: cloud/src/install.ts; or a process started by hand), its release, whether

@@ -2434,6 +2434,10 @@ jobs:
           git config --global http.lowSpeedLimit 1024
           git config --global http.lowSpeedTime 20
       - uses: actions/checkout@v5
+      # (a branch's history first: mac-app.sh numbers the build by it, and desktop checks that number. Main takes its
+      # build number from plan.outputs.build_number and needs no history fetch.)
+      - if: github.ref != 'refs/heads/main'
+        run: bash scripts/git-history.sh main
       # (core.hbc by what it holds, main's newest, as this job saves it below)
       - id: pion-hbc
         uses: actions/cache/restore@v4
