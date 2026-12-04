@@ -344,6 +344,50 @@ test("HubStationWire: attaches fetchCredential on client.req and refreshes once 
   }
 });
 
+test("HubStationWire: a reopened stream of a station that already has one does not take the focus", async () => {
+  // Every station card asks for host samples, and a station's stream is reopened (the new one before the old one goes):
+  // giving the one focus to whichever stream opened last moved it between stations several times a second.
+  const mockHub = new InMemoryClientHub();
+  mockHub.setOnline("ws-1", ["st-a", "st-b"]);
+  const runner = new Runner();
+  const { wire: inner } = makeFallbackWire();
+  const hubWire = new HubStationWire(inner, {
+    host: mockHub.host(),
+    runner,
+    pqKey: makeClientHubPqKey(new Uint8Array(32).fill(7)),
+    hubFor: (ws) => (ws === "ws-1" ? { url: "wss://hub.example.test/v1/hub/ws", account: "lin@example.com" } : null),
+  });
+  const open = (station: string) =>
+    Effect.gen(function* () {
+      const rep = yield* hubWire.request(new StationAddr("ws-1", station), { method: "GET", path: "/admin/api/events?running=1&host=1", headers: [] }, new Uint8Array(0));
+      yield* rep.body.take;
+      yield* rep.body.take;
+      yield* Effect.yieldNow;
+    });
+  const focused = () => mockHub.sockets[0]!.sent.filter((f) => f.type === "client.focus").map((f) => f.station);
+  try {
+    await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          yield* open("st-a");
+          yield* open("st-b");
+          assert.equal(focused().at(-1), "st-b");
+          const before = focused().length;
+          // st-a's stream reopened (handover: the new one opens while the old one is still open), then the old one goes.
+          yield* Effect.scoped(open("st-a"));
+          yield* Effect.yieldNow;
+          yield* open("st-a");
+          assert.equal(focused().at(-1), "st-b");
+          assert.equal(focused().length, before, "no client.focus sent for another station's reopen");
+        }),
+      ),
+    );
+  } finally {
+    hubWire.closeAll();
+    runner.shutdown();
+  }
+});
+
 test("HubStationWire: O(1) station dispatch and focus handoff when a focused stream closes", async () => {
   const mockHub = new InMemoryClientHub();
   const stationIds = Array.from({ length: 100 }, (_, i) => `st-${String(i).padStart(3, "0")}`);
