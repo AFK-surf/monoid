@@ -242,6 +242,10 @@ pub struct ClientCore {
   pub status_db_notes : Array[views::StatusDbNote]
   /// The notices noticed of the chats' rows and those shown now (`cc_notices.pion`).
   pub notices : NoticesRun
+  /// What shows a station besides the router's subscriptions (`core_runtime`'s), and who is told as one is shown
+  /// (`station_activity.pion`).
+  mut runtime_topics : Option[(String) -> Bool]
+  mut on_station_shown : Option[(Option[String]) -> Unit]
   pub lock_pairing_prompts : Array[views::LockPairingPromptInput]
   // approving a new device face to face, both ends (`cc_lock_pair.pion`)
   pair : PairState
@@ -476,6 +480,8 @@ pub fn ClientCore::new(
     status_downs: [],
     status_db_notes: [],
     notices: NoticesRun::new(),
+    runtime_topics: None,
+    on_station_shown: None,
     lock_pairing_prompts: [],
     pair: PairState::new(),
     vault_key_asks: [],

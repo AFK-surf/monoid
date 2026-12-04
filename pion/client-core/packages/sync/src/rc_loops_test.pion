@@ -75,7 +75,7 @@ test "rc loops: cred_attempt runs once more for each retry asked, with the epoch
 /// A stand-in station answering each stretch of a file at once, in two pieces, of `total` bytes in all.
 fn rc_fetch(total : Int64, asked : Array[(Int64, Int64)]) -> RangeFetch {
   RangeFetch::{
-    run: fn(at : Int64, n : Int64, take : (Bytes) -> Unit, said : (PartHead) -> Unit, k : (Result[PartHead, FileFail]) -> Unit) -> (() -> Unit) {
+    run: fn(at : Int64, n : Int64, _no_hedge : Bool, take : (Bytes) -> Unit, said : (PartHead) -> Unit, k : (Result[PartHead, FileFail]) -> Unit) -> (() -> Unit) {
       asked.push((at, n))
       let head = PartHead::{ type_: "application/octet-stream", total, mtime: None }
       said(head)
@@ -133,7 +133,7 @@ test "rc loops: a FileRanges read over a range another reads goes slice by slice
     let asked : Array[(Int64, Int64)] = []
     let head = PartHead::{ type_: "text/plain", total: 100L, mtime: None }
     let fetch = RangeFetch::{
-      run: fn(at : Int64, n : Int64, take : (Bytes) -> Unit, said : (PartHead) -> Unit, k : (Result[PartHead, FileFail]) -> Unit) -> (() -> Unit) {
+      run: fn(at : Int64, n : Int64, _no_hedge : Bool, take : (Bytes) -> Unit, said : (PartHead) -> Unit, k : (Result[PartHead, FileFail]) -> Unit) -> (() -> Unit) {
         asked.push((at, n))
         said(head)
         takes.push(take)

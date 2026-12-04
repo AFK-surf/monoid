@@ -350,3 +350,43 @@ test "runtime station mesh: with /v1/me naming no relay, a second station.connec
   let second = pr_connect_relays(h, IT_ST2)
   rsm_must(second.contains("https://r2.example"), "the second through its own relay after its workspace's ways were told again: " + second)
 }
+
+test "runtime station mesh: client.focus said outside any task wakes the station it shows, its idle read by the mesh's clock" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  rsm_three(h, sess)
+  let sm = match sess.station_mesh {
+    Some(sm) => sm
+    None => panic("runtime station mesh: none held")
+  }
+  let addr = IT_WS1 + "/" + IT_ST1
+  rsm_must(sm.station_idle(addr), "idle while nothing shows it")
+  // (`send` calls `pion_core_runtime_send` itself, no task of the runtime's around it)
+  send(h, sess, "{\"id\":70,\"call\":\"client.focus\",\"params\":{\"visible\":true,\"focused\":true,\"chat\":{\"station\":\"" + addr + "\",\"thread\":1}}}")
+  rsm_must(emitted("\"id\":70,\"ok\"") == 1, "answered: " + emitted_text())
+  rsm_must(!sm.station_idle(addr), "active while a page in view shows it")
+  rsm_must(sm.station_idle(IT_WS1 + "/" + IT_ST2), "the others idle still")
+}
+
+test "runtime station mesh: a runtime subscription naming a station tells it shown at once; the hooks let go of with the mesh" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  rsm_three(h, sess)
+  rsm_must(sess.core.station_hooks_held(), "held while the mesh is up")
+  let told : Array[Option[String]] = []
+  sess.core.set_on_station_shown(Some(fn(a : Option[String]) -> Unit { told.push(a) }))
+  let addr = IT_WS1 + "/" + IT_ST2
+  send(h, sess, "{\"id\":71,\"subscribe\":{\"topic\":\"chat\",\"station\":\"" + addr + "\",\"session\":\"s-1\"}}")
+  let mut heard = false
+  for a in told {
+    match a {
+      Some(s) => if s == addr { heard = true }
+      None => ()
+    }
+  }
+  rsm_must(heard, "told its station shown: " + told.length().to_string())
+  // the session's caches cleared: its mesh closed and nothing of the session kept by its core
+  clear_runtime_ephemeral_caches(sess)
+  let _ = h.rt.run_ready()
+  rsm_must(!sess.core.station_hooks_held(), "the hooks let go of")
+}

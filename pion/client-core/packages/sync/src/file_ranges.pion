@@ -40,7 +40,9 @@ fn same_head(a : PartHead, b : PartHead) -> Bool {
 /// they come, what the station says the file is to `said` as its answer begins, and its end to `done` once (what the
 /// station said, or why not). What it gives back stops it (nothing more given after).
 pub struct RangeFetch {
-  pub run : (Int64, Int64, (Bytes) -> Unit, (PartHead) -> Unit, (Result[PartHead, FileFail]) -> Unit) -> (() -> Unit)
+  /// `run(at, length, no_hedge, take, said, done)`: `no_hedge`, a read kept up in the background (`fill.ts`), which keeps
+  /// no station active (`requests.ts` `NO_HEDGE`).
+  pub run : (Int64, Int64, Bool, (Bytes) -> Unit, (PartHead) -> Unit, (Result[PartHead, FileFail]) -> Unit) -> (() -> Unit)
 }
 
 struct FileRange {
@@ -145,6 +147,7 @@ fn FileRanges::start(self : FileRanges, range : FileRange, fetch : RangeFetch) -
   let stop = (fetch.run)(
     range.at,
     range.end - range.at,
+    range.no_hedge,
     fn(bytes : Bytes) -> Unit {
       if range.result.is_some() || bytes.length() == 0 {
         return
