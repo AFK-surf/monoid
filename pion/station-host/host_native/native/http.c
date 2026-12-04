@@ -247,7 +247,7 @@ static int exchange(const hn_request *rq, const char *method, const char *url, i
   int rc = hn_wait(&c, 1, rq->wake, deadline);
   if (rc != 0) {
     hn_cancel(c);
-    hn_release(c);
+    hn_abandon(c);
     fail(rs, rc == HN_WOKEN ? "cancelled" : "timed out");
     return 0;
   }
@@ -280,7 +280,7 @@ static int exchange(const hn_request *rq, const char *method, const char *url, i
     rc = hn_wait(&c, 1, rq->wake, deadline);
     if (rc != 0) {
       hn_cancel(c);
-      hn_release(c);
+      hn_abandon(c);
       fail(rs, rc == HN_WOKEN ? "cancelled" : "timed out");
       ok = 0;
       break;

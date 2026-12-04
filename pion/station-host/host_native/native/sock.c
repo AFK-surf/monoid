@@ -51,7 +51,7 @@ int64_t host_sock_listen_fd(int fd) {
   int n = snprintf(j, sizeof j, "{\"fd\":%d}", mine);
   hn_call *c = hn_start("tcp.listen", j, (size_t)n, NULL, 0, 0);
   if (!c) { close(mine); return -1; }
-  if (hn_wait(&c, 1, -1, hn_now_ms() + 10000) != 0) { hn_release(c); return -1; }
+  if (hn_wait(&c, 1, -1, hn_now_ms() + 10000) != 0) { hn_abandon(c); return -1; }
   return id_answer(c);
 }
 int64_t host_sock_accept(int64_t listener, int wake, int ms) {
@@ -63,7 +63,7 @@ int64_t host_sock_accept(int64_t listener, int wake, int ms) {
   if (rc != 0) {
     // (an accept is ended only by its listener's close)
     tell_id("listen.close", listener);
-    hn_release(c);
+    hn_abandon(c);
     return -1;
   }
   return id_answer(c);
@@ -127,7 +127,7 @@ void *host_sock_read(int64_t h, int wake, int ms, int *len) {
   int rc = hn_wait(&c, 1, wake, ms > 0 ? hn_now_ms() + ms : 0);
   if (rc != 0) {
     tell_id("tcp.close", h);
-    hn_release(c);
+    hn_abandon(c);
     return NULL;
   }
   void *out = NULL;
@@ -208,7 +208,7 @@ int host_sock_pipe(int64_t a, int64_t b, int wake, int ms) {
   for (int i = 0; i < 2; ++i) {
     if (reads[i]) {
       host_sock_close(ids[i]);
-      hn_release(reads[i]);
+      hn_abandon(reads[i]);
     }
   }
   return ok;

@@ -21,9 +21,11 @@ hn_call *hn_start(const char *op, const char *json, size_t json_len, const void 
 int hn_wait(hn_call *const *calls, int n, int wake, int64_t deadline_ms);
 // Gives up a call the shell can cancel (a fetch, a stream's head or piece, a dial, a handshake); its answer still comes.
 void hn_cancel(hn_call *c);
-// Lets go of a call. One released before its answer came is abandoned: a socket, listener or stream its answer still
-// makes is closed then, as nobody is left to close it.
+// Lets go of a call whose answer was taken (or that failed).
 void hn_release(hn_call *c);
+// Gives up a call whose answer is not taken (timed out, cancelled, left): a socket, listener, stream or WebSocket its
+// answer makes, now or later, is closed, as nobody is left to close it.
+void hn_abandon(hn_call *c);
 // A call's answer once done: its error (NULL when it went well), its JSON and its bytes (NULL when it gave none).
 const char *hn_error(const hn_call *c);
 const char *hn_json(const hn_call *c, size_t *len);

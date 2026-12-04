@@ -200,12 +200,12 @@ void hn_cancel(hn_call *c) {
   if (out) sf_free(out, len);
 }
 
-void hn_release(hn_call *c) {
+void hn_release(hn_call *c) { if (c) unref(c); }
+
+void hn_abandon(hn_call *c) {
   if (!c) return;
-  if (!atomic_load(&c->done)) {
-    atomic_store(&c->abandoned, 1);
-    close_abandoned(c);
-  }
+  atomic_store(&c->abandoned, 1);
+  close_abandoned(c);
   unref(c);
 }
 const char *hn_error(const hn_call *c) { return c->error; }
@@ -221,11 +221,11 @@ hn_call *hn_run(const char *op, const char *json, size_t json_len, const void *b
   if (rc == 0) { *status = 0; return c; }
   *status = rc;
   hn_cancel(c);
-  hn_release(c);
+  hn_abandon(c);
   return NULL;
 }
 
-void hn_tell(const char *op, const char *json) { hn_release(hn_start(op, json, strlen(json), NULL, 0, 0)); }
+void hn_tell(const char *op, const char *json) { hn_abandon(hn_start(op, json, strlen(json), NULL, 0, 0)); }
 
 void hn_put(hn_buf *b, const char *s, size_t n) {
   if (b->oom) return;

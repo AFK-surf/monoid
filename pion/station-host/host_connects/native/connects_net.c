@@ -310,6 +310,6 @@ void hc_ws_close(int64_t handle) {
   char j[40];
   snprintf(j, sizeof j, "{\"id\":%lld}", (long long)ws->id);
   hn_tell("ws.close", j);
-  hn_release(ws->next);
+  hn_abandon(ws->next);
   free(ws);
 }
