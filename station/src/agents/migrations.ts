@@ -209,6 +209,7 @@ export const NOTES: [number, string][] = [
   [202, "A small station_task (small: true) holds the target's small-task slot for at most 10 minutes: one still running after that goes on, and the next small task starts beside it. Keep small for brief offscreen work; never for builds, test suites or waiting on CI."],
   [203, "station_task has action run: prepare and start in one call under the same key and inputs (run again with the same key after an uncertain answer or syncing: true); prepare, station_file, start remain for uploading inputs first."],
   [204, "station_move refuses a chat with over 1 GB of execution history until you ask the person, on a card, whether it goes alone (history: \"without\": it goes on there afresh) or with it (history: \"with\"); never choose for them."],
+  [205, "New tool session_usage: this session's own model usage (tokens, calls, list-price cost estimate) in all and by the person each turn worked for; asked how usage is counted, read the attribution rules in skill stillfail-chats. A chat you open with chat_create now goes to the person your current turn works for, not the chat's first starter."],
 ];
 
 /// The last note that replaces every one before it (the instructions rewritten whole): a session behind it hears only

@@ -1161,10 +1161,16 @@ fn MeshRunner::advance_reconcile(self : MeshRunner, ep : base_codec::Json) -> Bo
   if st.insert_idx < st.to_insert.length() {
     let url = st.to_insert[st.insert_idx]
     st.phase = BIND_PHASE_INSERT_RELAY
+    // (with the relay token the bind names: `station/src/mesh/front.ts`'s `relayToken`)
+    let args : Array[(String, base_codec::Json)] = [("id", ep), ("url", base_codec::json_str(url))]
+    match mesh_field(st.options, "relayToken") {
+      base_codec::Json::Str(t) => if t.length() > 0 { args.push(("token", base_codec::json_str(t))) }
+      _ => ()
+    }
     let _ = self.call_async(
       builders_core::MuxToken::Tagged(0, TOK_BIND_STEP, 0.to_int64()),
       "iroh.insertRelay",
-      base_codec::json_obj([("id", ep), ("url", base_codec::json_str(url))]),
+      base_codec::json_obj(args),
       None,
     )
     return true

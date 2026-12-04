@@ -3,6 +3,10 @@
 
 pub fn catalog_entries_2(key : String) -> Option[LangEntries] {
   match key {
+    "core-views.screen.control" => Some(LangEntries::{ zh: CatalogEntry::Plain("控制"), zh_tw: CatalogEntry::Plain("控制"), en: CatalogEntry::Plain("Controlling"), ja: CatalogEntry::Plain("操作"), ko: CatalogEntry::Plain("제어 중") })
+    "core-views.screen.denied" => Some(LangEntries::{ zh: CatalogEntry::Plain("暂时无法查看此屏幕"), zh_tw: CatalogEntry::Plain("暫時無法查看此螢幕"), en: CatalogEntry::Plain("Can't view this screen right now"), ja: CatalogEntry::Plain("現在この画面を表示できません"), ko: CatalogEntry::Plain("지금은 이 화면을 볼 수 없습니다") })
+    "core-views.screen.driving" => Some(LangEntries::{ zh: CatalogEntry::Plain("{names} 正在控制"), zh_tw: CatalogEntry::Plain("{names} 正在控制"), en: CatalogEntry::Plain("{names} controlling"), ja: CatalogEntry::Plain("{names} が操作中"), ko: CatalogEntry::Plain("{names} 제어 중") })
+    "core-views.screen.elsewhere" => Some(LangEntries::{ zh: CatalogEntry::Plain("还开在 {names}"), zh_tw: CatalogEntry::Plain("還開在 {names}"), en: CatalogEntry::Plain("also open on {names}"), ja: CatalogEntry::Plain("{names} でも開いています"), ko: CatalogEntry::Plain("{names}에서도 열려 있음") })
     "core-views.screen.ended" => Some(LangEntries::{ zh: CatalogEntry::Plain("已结束"), zh_tw: CatalogEntry::Plain("已結束"), en: CatalogEntry::Plain("Ended"), ja: CatalogEntry::Plain("終了"), ko: CatalogEntry::Plain("종료됨") })
     "core-views.screen.gone" => Some(LangEntries::{ zh: CatalogEntry::Plain("此屏幕已不存在"), zh_tw: CatalogEntry::Plain("此螢幕已不存在"), en: CatalogEntry::Plain("This screen is gone"), ja: CatalogEntry::Plain("この画面はすでに存在しません"), ko: CatalogEntry::Plain("이 화면은 더 이상 없습니다") })
     "core-views.screen.kind.android" => Some(LangEntries::{ zh: CatalogEntry::Plain("安卓设备"), zh_tw: CatalogEntry::Plain("Android 裝置"), en: CatalogEntry::Plain("Android device"), ja: CatalogEntry::Plain("Android デバイス"), ko: CatalogEntry::Plain("Android 기기") })
@@ -1399,10 +1403,6 @@ pub fn catalog_entries_2(key : String) -> Option[LangEntries] {
     "web-main.keymap.chat.switch" => Some(LangEntries::{ zh: CatalogEntry::Plain("快速切换对话"), zh_tw: CatalogEntry::Plain("快速切換對話"), en: CatalogEntry::Plain("Switch chat"), ja: CatalogEntry::Plain("チャットを切り替え"), ko: CatalogEntry::Plain("대화 전환") })
     "web-main.keymap.composer.file" => Some(LangEntries::{ zh: CatalogEntry::Plain("发送文件"), zh_tw: CatalogEntry::Plain("傳送檔案"), en: CatalogEntry::Plain("Attach file"), ja: CatalogEntry::Plain("ファイルを添付"), ko: CatalogEntry::Plain("파일 첨부") })
     "web-main.keymap.composer.focus" => Some(LangEntries::{ zh: CatalogEntry::Plain("回到输入框"), zh_tw: CatalogEntry::Plain("回到輸入框"), en: CatalogEntry::Plain("Focus composer"), ja: CatalogEntry::Plain("入力欄にフォーカス"), ko: CatalogEntry::Plain("입력창으로 포커스 이동") })
-    "web-main.keymap.composer.recall.newer" => Some(LangEntries::{ zh: CatalogEntry::Plain("下一条我发的消息"), zh_tw: CatalogEntry::Plain("下一則我發的訊息"), en: CatalogEntry::Plain("Next message I sent"), ja: CatalogEntry::Plain("次に送信したメッセージ"), ko: CatalogEntry::Plain("다음에 보낸 메시지") })
-    "web-main.keymap.composer.recall.older" => Some(LangEntries::{ zh: CatalogEntry::Plain("上一条我发的消息"), zh_tw: CatalogEntry::Plain("上一則我發的訊息"), en: CatalogEntry::Plain("Previous message I sent"), ja: CatalogEntry::Plain("前に送信したメッセージ"), ko: CatalogEntry::Plain("이전에 보낸 메시지") })
-    "web-main.keymap.files.preview" => Some(LangEntries::{ zh: CatalogEntry::Plain("显示或隐藏预览"), zh_tw: CatalogEntry::Plain("顯示或隱藏預覽"), en: CatalogEntry::Plain("Show or hide the preview"), ja: CatalogEntry::Plain("プレビューの表示/非表示"), ko: CatalogEntry::Plain("미리보기 표시 또는 숨기기") })
-    "web-main.keymap.group.chat" => Some(LangEntries::{ zh: CatalogEntry::Plain("对话"), zh_tw: CatalogEntry::Plain("對話"), en: CatalogEntry::Plain("Chat"), ja: CatalogEntry::Plain("チャット"), ko: CatalogEntry::Plain("대화") })
     _ => catalog_entries_3(key)
   }
 }

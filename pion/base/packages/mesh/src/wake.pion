@@ -207,6 +207,7 @@ fn Mesh::rebind_loop_k(self : Mesh, gone : Array[base_codec::Json], k : (effect:
   let entries = self.entries
   let ever = self.entries_ver
   let why = if self.retuned { "relays retold" } else { "a dial unanswered, nothing open" }
+  let bound_token = self.relay_token_now()
   bind_k(self.sh, relays, self.options.relay_only, self.binding, entries, self.secret, fn(ex : effect::Exit[base_codec::Json]) -> Unit {
     self.record("conn rebind", fn() -> String {
       match ex {
@@ -224,6 +225,11 @@ fn Mesh::rebind_loop_k(self : Mesh, gone : Array[base_codec::Json], k : (effect:
         }
         gone.push(self.endpoint)
         self.endpoint = endpoint
+        // (a token come while it was bound went to the endpoint before it: given this one)
+        let now_token = self.relay_token_now()
+        if now_token.length() > 0 && now_token != bound_token {
+          self.give_relay_token(now_token)
+        }
         self.stuck = false
         self.replay(endpoint)
         self.forget_coming()
@@ -236,7 +242,7 @@ fn Mesh::rebind_loop_k(self : Mesh, gone : Array[base_codec::Json], k : (effect:
       }
       _ => k(effect::Exit::Succeeded(()))
     }
-  })
+  }, relay_token=bound_token)
 }
 
 fn Mesh::rebind(self : Mesh, after : Array[((effect::Exit[Unit]) -> Unit) -> Unit] = []) -> Unit {

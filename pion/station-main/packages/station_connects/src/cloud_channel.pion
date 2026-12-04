@@ -104,6 +104,10 @@ pub struct CmftTurnUsage {
   pub output_tokens : Int64
   pub cache_read_tokens : Int64
   pub cache_write_tokens : Int64
+  /// Of `cache_write_tokens`, those written to the hour-long cache (`cache_write_1h_tokens`, for a Cue that reads it).
+  pub cache_write_1h_tokens : Int64
+  /// Whether the turn's calls went mostly on the model's Fast tier (`fast`, for a Cue that reads it).
+  pub fast : Bool
   pub duration_ms : Int64
   pub tool_calls : Int
   pub at_ms : Int64
@@ -724,6 +728,8 @@ pub fn build_cmft_usage_payload(u : CmftTurnUsage) -> base_codec::Json {
     ("output_tokens", base_codec::json_int64(u.output_tokens)),
     ("cache_read_tokens", base_codec::json_int64(u.cache_read_tokens)),
     ("cache_write_tokens", base_codec::json_int64(u.cache_write_tokens)),
+    ("cache_write_1h_tokens", base_codec::json_int64(u.cache_write_1h_tokens)),
+    ("fast", base_codec::json_bool(u.fast)),
     ("duration_ms", base_codec::json_int64(u.duration_ms)),
     ("tool_calls", base_codec::json_int(u.tool_calls)),
     ("at_ms", base_codec::json_int64(u.at_ms)),

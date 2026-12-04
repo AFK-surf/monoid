@@ -97,6 +97,15 @@ test("accounts own workspaces, invite each other, enroll stations and get creden
     assert.deepEqual([payload.ws, payload.role, payload.device, payload.email, payload.name], [home.id, "admin", device.id, "bob@example.test", "Name of bob"]);
     assert.deepEqual([protectedHeader.typ, payload.exp! - payload.iat!, typeof payload.sid, issued.expires_at - issued.issued_at], ["stillfail-member+jwt", 30 * 86400, "string", 30 * 86400]);
     assert.equal((await carol("POST", `/v1/workspaces/${home.id}/credential`, { device: device.id })).status, 404);
+    // With it, the device's relay token: for that device's endpoint alone, of its own type (never a credential), whose
+    // account it names, renewed with the credential.
+    const relay = await jwtVerify(issued.relay_token, await importJWK(keys.keys[0], "EdDSA"), { issuer: "stillfail-cloud", typ: "stillfail-relay+jwt", currentDate: new Date(h.now() * 1000) });
+    assert.deepEqual([relay.payload.sub, relay.payload.acc, relay.payload.st, relay.payload.exp! - relay.payload.iat!, issued.relay_token_expires_at], [device.id, bobSub, undefined, 30 * 86400, relay.payload.exp]);
+    assert.equal(relay.payload.ws, undefined, "nothing of a credential");
+    // A station is given its own on its presence socket.
+    const stationToken = (await told()).find((frame) => frame.type === "relay_token");
+    const given = await jwtVerify(stationToken.token, await importJWK(keys.keys[0], "EdDSA"), { issuer: "stillfail-cloud", typ: "stillfail-relay+jwt", currentDate: new Date(h.now() * 1000) });
+    assert.deepEqual([given.payload.sub, given.payload.st, given.payload.acc, stationToken.expires_at], [station.id, station.id, undefined, given.payload.exp]);
 
     // Removing a member: no new credential, and the stations are told to refuse the ones it holds.
     assert.equal((await alice("DELETE", `/v1/workspaces/${home.id}/members/${bobSub}`)).status, 200);

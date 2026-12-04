@@ -1,0 +1,86 @@
+// The station's relay token, 1:1 with Node `station/src/mesh/relay-token.ts` and its use in `relays.ts`
+// `keepRelays`: what still.fail's relays ask of the station's endpoint before carrying its packets once they enforce
+// it (cloud/src/grants.ts `signRelayToken`, bound to the station's endpoint id). The cloud gives it on the presence
+// socket (`relay_token` frames, `station_cloud::relay_token_of`); it is kept in `<data>/mesh/relay-token.json` (0600)
+// so the endpoint bound after a restart carries it from its first connect, and every relay it is on is given a new one.
+import "base_codec"
+import "builders_core"
+import "nodepath"
+import "station_cloud"
+import "station_sys"
+
+fn relay_token_path(sep : String, data : String) -> String {
+  nodepath::join(sep, [data, "mesh", "relay-token.json"])
+}
+
+/// The token kept, unless it expired by `now_wall_ms` or none is readable ("").
+pub fn load_relay_token(sep : String, data : String, now_wall_ms : Int64) -> String {
+  match station_sys::read_file_strict_capped(relay_token_path(sep, data), 16384L) {
+    Ok(b) => {
+      match base_codec::json_parse(b.to_string()) {
+        base_codec::JsonParseResult::Ok(j) => {
+          match station_cloud::relay_token_of(j) {
+            Some((token, expires_at)) => if expires_at * 1000L > now_wall_ms { token } else { "" }
+            None => ""
+          }
+        }
+        base_codec::JsonParseResult::Err(_) => ""
+      }
+    }
+    Err(_) => ""
+  }
+}
+
+/// Whether the endpoint bound with `bound` is owed the token held now (`now`): one came while it was bound, which
+/// `give_relay_token` did not give it, the endpoint not bound yet.
+pub fn relay_token_owed(bound : String, now : String) -> Bool {
+  now.length() > 0 && now != bound
+}
+
+/// `{"token":...,"expires_at":...}` as Node writes it.
+pub fn relay_token_file_text(token : String, expires_at : Int64) -> String {
+  base_codec::json_stringify(
+    base_codec::json_obj([("token", base_codec::json_str(token)), ("expires_at", base_codec::json_int64(expires_at))]),
+  )
+}
+
+/// A token the cloud gave: kept and written when it is new, and given every relay the endpoint is on.
+fn DaemonLoop::take_relay_token(self : DaemonLoop, token : String, expires_at : Int64) -> Unit {
+  if token == self.relay_token {
+    return
+  }
+  self.relay_token = token
+  let path = relay_token_path(self.sep, self.data)
+  let _ = station_sys::mkdir_p(nodepath::dirname(self.sep, path))
+  if !station_sys::write_file_atomic(path, relay_token_file_text(token, expires_at).to_bytes(), mode=384) {
+    self.log("the relay token was not kept")
+  }
+  self.give_relay_token()
+}
+
+/// Every relay the endpoint is on put in again with the token (none: nothing to give).
+fn DaemonLoop::give_relay_token(self : DaemonLoop) -> Unit {
+  if self.relay_token.length() == 0 || !self.mesh_bound {
+    return
+  }
+  let relays = self.bound_relays
+  match self.mesh_ep_id {
+    Some(ep) => {
+      for i in 0..<relays.length() {
+        let _ = self.mux_mesh.call_async_raw(
+          builders_core::MuxToken::Tagged(0, MESH_TOK_OUT_CLOSE, 0L),
+          "iroh.insertRelay",
+          base_codec::json_stringify(direct_insert_relay_args(ep, relays[i], self.relay_token)),
+          None,
+        )
+      }
+    }
+    None => {
+      if self.front_ctrl_id is Some(_) {
+        for i in 0..<relays.length() {
+          let _ = self.front_send_ask(build_front_insert_relay_ask(relays[i], token=self.relay_token), "relay_sync", 0L)
+        }
+      }
+    }
+  }
+}

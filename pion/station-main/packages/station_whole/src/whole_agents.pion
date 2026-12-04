@@ -79,6 +79,7 @@ pub fn wired_mcp_tool_names() -> Array[String] {
     "chat_configure",
     "session_send",
     "session_history",
+    "session_usage",
     "slack_api",
     "feishu_api",
     "skill_read",
@@ -4056,6 +4057,12 @@ pub fn WholeAgents::build_domain_handlers(
           Err(e) => return station_tools::error_reply(e)
         }
         None => return station_tools::error_reply("this session has no Feishu conversation: give to= one of your Feishu chats")
+      }
+    }
+    if tool == "session_usage" {
+      match session_usage_reply(st.db, self.jobs.fs.sep, session) {
+        Ok(txt) => return station_tools::text_reply(txt)
+        Err(e) => return station_tools::error_reply("session_usage failed: " + e)
       }
     }
     if tool == "session_history" {

@@ -136,6 +136,11 @@ pub struct ClientCore {
   agy_texts : AgyTexts
   // what each station said of its agents' memory (`memory`, cc_station_memory_doc.pion)
   memory_docs : MemoryDocs
+  // what each station said of the links and files its messages name, for their cards (`linkPreview`, `filePeek`,
+  // cc_link_cards.pion)
+  link_cards : LinkCards
+  // how each station's ways are measured again as a person asks (`station.measure`, cc_calls_station_asks.pion)
+  station_measurers : Map[String, ((effect::Exit[Unit]) -> Unit) -> Unit]
   // each workspace's `PROJECTS.jsonl` info as its stations said it (`cc_projects_info.pion`)
   projects_info : Map[String, ProjectsInfoWs]
   // the folders of stations' drives read as shown (`drive`, cc_station_drive.pion)
@@ -374,6 +379,8 @@ pub fn ClientCore::new(
     ws_settings_read: Map::new(),
     agy_texts: AgyTexts::new(),
     memory_docs: MemoryDocs::new(),
+    link_cards: LinkCards::new(),
+    station_measurers: Map::new(),
     projects_info: Map::new(),
     drive_folders: DriveFolders::new(),
     marks_wanted: Map::new(),

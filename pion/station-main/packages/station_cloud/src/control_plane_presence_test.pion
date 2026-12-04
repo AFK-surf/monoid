@@ -68,3 +68,22 @@ test "station_cloud: comma provider refuses control-plane frames when locked and
     }
   }
 }
+
+test "station_cloud: a relay_token frame is said back with its token and expiry; one malformed is none" {
+  let st = cp_sc_store_with_provider(Provider::Stillfail, None)
+  let r = apply_frame(st, cp_sc_json("{\"type\":\"relay_token\",\"token\":\"t-1\",\"expires_at\":1800000000}"), 1700000000L)
+  match r.relay_token {
+    Some((token, expires_at)) => cp_sc_assert(token == "t-1" && expires_at == 1800000000L, "relay_token said back")
+    None => panic("expected the relay token")
+  }
+  cp_sc_assert(r.outbound.length() == 0, "a relay_token frame answers nothing")
+  let bad = [
+    "{\"type\":\"relay_token\",\"token\":7,\"expires_at\":1800000000}",
+    "{\"type\":\"relay_token\",\"token\":\"\",\"expires_at\":1800000000}",
+    "{\"type\":\"relay_token\",\"token\":\"t-1\"}",
+  ]
+  for i in 0..<bad.length() {
+    cp_sc_assert(apply_frame(st, cp_sc_json(bad[i]), 1700000000L).relay_token is None, "malformed relay_token " + i.to_string())
+  }
+  cp_sc_assert(apply_frame(st, cp_sc_json("{\"type\":\"person_lock_retry\"}"), 1700000000L).relay_token is None, "another frame carries none")
+}

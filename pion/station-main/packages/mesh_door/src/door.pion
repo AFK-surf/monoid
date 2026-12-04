@@ -388,6 +388,7 @@ pub fn direct_iroh_bind(
   congestion : String,
   bind_addr : Option[String] = None,
   relay_only : Bool = false,
+  relay_token : String = "",
 ) -> ShellEnvelope {
   let fields : Array[(String, base_codec::Json)] = [
     ("alpns", alpns_hex_json(alpns)),
@@ -400,6 +401,10 @@ pub fn direct_iroh_bind(
   match bind_addr {
     Some(addr) => fields.push(("bindAddr", base_codec::json_str(addr)))
     None => ()
+  }
+  // (the relay token the endpoint gives every relay from its first connect; none when empty)
+  if relay_token.length() > 0 {
+    fields.push(("relayToken", base_codec::json_str(relay_token)))
   }
   ShellEnvelope::{
     op: "iroh.bind",

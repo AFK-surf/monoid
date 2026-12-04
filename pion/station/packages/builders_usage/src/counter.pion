@@ -436,6 +436,7 @@ fn Counter::timed_again(
     codex_id: if runtime == "codex" { codex_meta(self.client, path) } else { None },
     window: None,
     speed: no_speed(),
+    codex_fast: false,
   }
   let timed : Array[(String, Double, Double)] = []
   match read_from(self.client, path, 0.to_int64(), fn(part : Part) -> Result[Bool, String] {
@@ -707,6 +708,7 @@ fn Counter::read_file(
     codex_id: None,
     window: None,
     speed: speed_of(before.speed),
+    codex_fast: false,
   }
   match (self.time_from, was) {
     (Some(tf), Some(w)) => {

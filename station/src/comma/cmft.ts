@@ -130,6 +130,10 @@ export type CmftTurnUsage = {
   outputTokens: number;
   cacheReadTokens: number;
   cacheWriteTokens: number;
+  /// Of `cacheWriteTokens`, those written to the hour-long cache (sent besides, for a Cue that reads them).
+  cacheWrite1hTokens?: number;
+  /// Whether the turn's calls went mostly on the model's Fast tier (sent besides, for a Cue that reads it).
+  fast?: boolean;
   durationMs: number;
   toolCalls: number;
   atMs: number;
@@ -705,6 +709,8 @@ export function buildCmftUsagePayload(u: CmftTurnUsage): Record<string, unknown>
     output_tokens: u.outputTokens,
     cache_read_tokens: u.cacheReadTokens,
     cache_write_tokens: u.cacheWriteTokens,
+    ...(u.cacheWrite1hTokens !== undefined ? { cache_write_1h_tokens: u.cacheWrite1hTokens } : {}),
+    ...(u.fast !== undefined ? { fast: u.fast } : {}),
     duration_ms: u.durationMs,
     tool_calls: u.toolCalls,
     at_ms: u.atMs,
@@ -760,9 +766,20 @@ type UsageTotals = {
   input: number;
   output: number;
   cacheRead: number;
+  /// Short and hour-long cache writes together (`cache_write_tokens`); `cacheWriteLong` the hour-long alone.
   cacheWrite: number;
-  model: string;
+  cacheWriteLong: number;
 };
+
+/// A session's tokens so far by what made them (`usage_totals`: runtime, model and Fast), by `bucketKey`.
+type UsageBuckets = Map<string, { model: string; fast: boolean; tokens: number }>;
+
+/// A `cmft.usage` that could not be sent (its connect's socket was down): sent again, the same report under the same
+/// `id` (Cue stores one report per id), before the next one of its connect and as Comma dispatches to it again.
+type PendingUsage = { connectId: string; payload: Record<string, unknown> };
+
+/// The `cmft.usage` reports kept to send again, at most: past it the oldest is dropped (logged).
+export const CMFT_USAGE_PENDING_MAX = 256;
 
 type ActiveTurn = {
   turnSeq: number;
@@ -780,6 +797,8 @@ type ActiveTurn = {
   batchAfterDeliveredAt: number;
   batchAfterRowid: number;
   baseUsage: UsageTotals;
+  /// The session's tokens by runtime, model and Fast as the turn began: what it adds to each tells its model.
+  baseBuckets: UsageBuckets;
   mcpToolCalls: number;
   preview: string;
   lastDraftSentMs: number;
@@ -810,6 +829,24 @@ export type CmftRuntimeDeps = {
 function cmftSessionWorkspaceDir(dataDir: string, chatKey: string): string {
   const hash = createHash("sha256").update(chatKey).digest("hex").slice(0, 24);
   return join(dataDir, "sessions", "channel", `c-${hash}`, "workspace");
+}
+
+/// A `UsageBuckets` key: runtime, model and Fast, as `usage_totals` tells them apart.
+const bucketKey = (runtime: string, model: string | null, fast: boolean): string => `${runtime}\u0000${model ?? ""}\u0000${fast ? 1 : 0}`;
+
+/// What a turn spent most on, of what it added to each bucket from `before` to `after` (the first of equals, in
+/// `usage_totals` order); none when it added nothing.
+function turnMost(before: UsageBuckets, after: UsageBuckets): { model: string; fast: boolean } | null {
+  let most: { model: string; fast: boolean } | null = null;
+  let mostTokens = 0;
+  for (const [key, b] of after) {
+    const added = b.tokens - (before.get(key)?.tokens ?? 0);
+    if (added > mostTokens && b.model !== "") {
+      most = { model: b.model, fast: b.fast };
+      mostTokens = added;
+    }
+  }
+  return most;
 }
 
 function clampDelta(end: number, start: number): number {
@@ -951,6 +988,7 @@ export class CmftConnectRuntime {
   private readonly outboundModeCache = new Map<string, string>();
   private readonly activeTurns = new Map<string, ActiveTurn>();
   private readonly lastReportedUsage = new Map<string, UsageTotals>();
+  private readonly pendingUsage: PendingUsage[] = [];
   private readonly runningState = new Map<string, boolean>();
   private stopStore: (() => void) | null = null;
   private stopLive: (() => void) | null = null;
@@ -1556,6 +1594,8 @@ export class CmftConnectRuntime {
   ): Promise<{ ok: true; chat_key: string }> {
     const cid = connectId.trim();
     if (cid === "") throw new Error("cmft.dispatch: missing connect_id");
+    // Comma reached this connect again: what it missed of the turns before goes first.
+    this.flushPendingUsage(cid);
     const msg = parseCmftInbound(params, "mcp_only");
     const validatedMcp =
       msg.sessionMcp !== null ? validateConnectSessionMcp(msg.sessionMcp, serverUrl) : null;
@@ -1928,21 +1968,20 @@ export class CmftConnectRuntime {
 
   // ── Per-turn usage (`cmft.usage`) & throttled draft (`cmft.draft`) telemetry ───────────────────
 
-  private readSessionUsageTotals(chatKey: string, fallbackModel: string): UsageTotals {
-    const groups = this.deps.store.usageOfSession(chatKey);
-    let input = 0;
-    let output = 0;
-    let cacheRead = 0;
-    let cacheWrite = 0;
-    let model = "";
-    for (const g of groups) {
-      input += g.input ?? 0;
-      output += g.output ?? 0;
-      cacheRead += g.cacheRead ?? 0;
-      cacheWrite += (g.cacheWrite ?? 0) + (g.cacheWriteLong ?? 0);
-      if (g.model) model = g.model;
+  private readSessionUsage(chatKey: string): { totals: UsageTotals; buckets: UsageBuckets } {
+    const totals: UsageTotals = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cacheWriteLong: 0 };
+    const buckets: UsageBuckets = new Map();
+    for (const g of this.deps.store.usageOfSession(chatKey)) {
+      const long = g.cacheWriteLong ?? 0;
+      const tokens = (g.input ?? 0) + (g.output ?? 0) + (g.cacheRead ?? 0) + (g.cacheWrite ?? 0) + long;
+      totals.input += g.input ?? 0;
+      totals.output += g.output ?? 0;
+      totals.cacheRead += g.cacheRead ?? 0;
+      totals.cacheWrite += (g.cacheWrite ?? 0) + long;
+      totals.cacheWriteLong += long;
+      buckets.set(bucketKey(g.runtime, g.model, g.fast), { model: g.model ?? "", fast: g.fast, tokens });
     }
-    return { input, output, cacheRead, cacheWrite, model: model || fallbackModel };
+    return { totals, buckets };
   }
 
   private readLatestTurnMeta(chatKey: string): { startedAt: number; kind: string } | null {
@@ -1992,14 +2031,15 @@ export class CmftConnectRuntime {
     const now = this.deps.store.now();
     const turnMeta = this.readLatestTurnMeta(row.key);
     const turnStartedAt = turnMeta && turnMeta.startedAt > 0 ? turnMeta.startedAt : now;
-    const curUsage = this.readSessionUsageTotals(row.key, row.model ?? "");
+    const cur = this.readSessionUsage(row.key);
+    const curUsage = cur.totals;
     const prevReported = this.lastReportedUsage.get(row.key);
     const baseUsage: UsageTotals = {
       input: Math.max(curUsage.input, prevReported?.input ?? 0),
       output: Math.max(curUsage.output, prevReported?.output ?? 0),
       cacheRead: Math.max(curUsage.cacheRead, prevReported?.cacheRead ?? 0),
       cacheWrite: Math.max(curUsage.cacheWrite, prevReported?.cacheWrite ?? 0),
-      model: curUsage.model,
+      cacheWriteLong: Math.max(curUsage.cacheWriteLong, prevReported?.cacheWriteLong ?? 0),
     };
     // Match Pion `cp_read_session_delivery_watermark(before_ms=started_at)` so deliveries taken by this
     // turn are strictly AFTER the watermark and all appear in `_meta.source_message_ids`.
@@ -2022,6 +2062,7 @@ export class CmftConnectRuntime {
       batchAfterDeliveredAt: wm.deliveredAt,
       batchAfterRowid: wm.rowid,
       baseUsage,
+      baseBuckets: cur.buckets,
       mcpToolCalls: 0,
       preview: "",
       lastDraftSentMs: 0,
@@ -2097,18 +2138,20 @@ export class CmftConnectRuntime {
       .catch(() => {})
       .then(() => {
         if (this.closed) return;
-        const endUsage = this.readSessionUsageTotals(row.key, row.model ?? turn.model);
+        const end = this.readSessionUsage(row.key);
+        const endUsage = end.totals;
         const inp = clampDelta(endUsage.input, turn.baseUsage.input);
         const outp = clampDelta(endUsage.output, turn.baseUsage.output);
         const cr = clampDelta(endUsage.cacheRead, turn.baseUsage.cacheRead);
         const cw = clampDelta(endUsage.cacheWrite, turn.baseUsage.cacheWrite);
+        const cwLong = clampDelta(endUsage.cacheWriteLong, turn.baseUsage.cacheWriteLong);
         const prev = this.lastReportedUsage.get(row.key);
         const nextReported: UsageTotals = {
           input: Math.max(prev?.input ?? 0, endUsage.input),
           output: Math.max(prev?.output ?? 0, endUsage.output),
           cacheRead: Math.max(prev?.cacheRead ?? 0, endUsage.cacheRead),
           cacheWrite: Math.max(prev?.cacheWrite ?? 0, endUsage.cacheWrite),
-          model: endUsage.model,
+          cacheWriteLong: Math.max(prev?.cacheWriteLong ?? 0, endUsage.cacheWriteLong),
         };
         this.lastReportedUsage.set(row.key, nextReported);
         const nextTurn = this.activeTurns.get(row.key);
@@ -2117,7 +2160,15 @@ export class CmftConnectRuntime {
           nextTurn.baseUsage.output = Math.max(nextTurn.baseUsage.output, nextReported.output);
           nextTurn.baseUsage.cacheRead = Math.max(nextTurn.baseUsage.cacheRead, nextReported.cacheRead);
           nextTurn.baseUsage.cacheWrite = Math.max(nextTurn.baseUsage.cacheWrite, nextReported.cacheWrite);
+          nextTurn.baseUsage.cacheWriteLong = Math.max(nextTurn.baseUsage.cacheWriteLong, nextReported.cacheWriteLong);
+          // What this turn made is not the next one's.
+          for (const [key, b] of end.buckets) {
+            const had = nextTurn.baseBuckets.get(key);
+            if (had === undefined || had.tokens < b.tokens) nextTurn.baseBuckets.set(key, b);
+          }
         }
+        // The turn's model: the one it spent most on (a session that ran model A before and runs B now is B's).
+        const most = turnMost(turn.baseBuckets, end.buckets);
         const durationMs = Math.max(0, endMs - turn.startedAtMs);
         const payload = buildCmftUsagePayload({
           id: `${turn.chatKey}:${turn.turnSeq}:${endMs}`,
@@ -2128,16 +2179,18 @@ export class CmftConnectRuntime {
           cftSessionId: turn.cftSessionId,
           role: turn.role,
           runtime: row.runtime || turn.runtime,
-          model: endUsage.model || row.model || turn.model,
+          model: most?.model || row.model || turn.model,
           inputTokens: inp,
           outputTokens: outp,
           cacheReadTokens: cr,
           cacheWriteTokens: cw,
+          cacheWrite1hTokens: cwLong,
+          fast: most?.fast ?? false,
           durationMs,
           toolCalls: turn.mcpToolCalls,
           atMs: endMs,
         });
-        this.deps.sendNotification(turn.connectId, "cmft.usage", payload);
+        this.sendUsage(turn.connectId, payload);
       });
   }
 
@@ -2148,6 +2201,37 @@ export class CmftConnectRuntime {
     const running = [...turn.toolStepIds].at(-1);
     if (running) this.emitDraft(turn, "working", "", now, { name: running[1], id: running[0] });
     else this.emitDraft(turn, "working", turn.lastSentPreview, now);
+  }
+
+  /// Sends a turn's `cmft.usage` after any its connect could not take before, keeping it to send again when the
+  /// connect's socket is down (`sendNotification` false), within CMFT_USAGE_PENDING_MAX.
+  private sendUsage(connectId: string, payload: Record<string, unknown>): void {
+    this.flushPendingUsage(connectId);
+    if (this.pendingUsage.some((p) => p.connectId === connectId) || !this.deps.sendNotification(connectId, "cmft.usage", payload)) {
+      this.pendingUsage.push({ connectId, payload });
+      if (this.pendingUsage.length > CMFT_USAGE_PENDING_MAX) {
+        const dropped = this.pendingUsage.shift()!;
+        log.warn("comma", "a turn's usage report could not be kept to send again", { connect: dropped.connectId, id: dropped.payload.id });
+      }
+    }
+  }
+
+  /// Sends again, in order, the `cmft.usage` reports connect `connectId` could not take, until one is refused again.
+  private flushPendingUsage(connectId: string): void {
+    for (let i = 0; i < this.pendingUsage.length; ) {
+      const p = this.pendingUsage[i]!;
+      if (p.connectId !== connectId) {
+        i++;
+        continue;
+      }
+      if (!this.deps.sendNotification(connectId, "cmft.usage", p.payload)) return;
+      this.pendingUsage.splice(i, 1);
+    }
+  }
+
+  /// The `cmft.usage` reports kept to send again (tests).
+  pendingUsageReports(): Record<string, unknown>[] {
+    return this.pendingUsage.map((p) => p.payload);
   }
 
   private emitDraft(

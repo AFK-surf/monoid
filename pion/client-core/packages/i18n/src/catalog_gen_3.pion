@@ -3,6 +3,10 @@
 
 pub fn catalog_entries_3(key : String) -> Option[LangEntries] {
   match key {
+    "web-main.keymap.composer.recall.newer" => Some(LangEntries::{ zh: CatalogEntry::Plain("下一条我发的消息"), zh_tw: CatalogEntry::Plain("下一則我發的訊息"), en: CatalogEntry::Plain("Next message I sent"), ja: CatalogEntry::Plain("次に送信したメッセージ"), ko: CatalogEntry::Plain("다음에 보낸 메시지") })
+    "web-main.keymap.composer.recall.older" => Some(LangEntries::{ zh: CatalogEntry::Plain("上一条我发的消息"), zh_tw: CatalogEntry::Plain("上一則我發的訊息"), en: CatalogEntry::Plain("Previous message I sent"), ja: CatalogEntry::Plain("前に送信したメッセージ"), ko: CatalogEntry::Plain("이전에 보낸 메시지") })
+    "web-main.keymap.files.preview" => Some(LangEntries::{ zh: CatalogEntry::Plain("显示或隐藏预览"), zh_tw: CatalogEntry::Plain("顯示或隱藏預覽"), en: CatalogEntry::Plain("Show or hide the preview"), ja: CatalogEntry::Plain("プレビューの表示/非表示"), ko: CatalogEntry::Plain("미리보기 표시 또는 숨기기") })
+    "web-main.keymap.group.chat" => Some(LangEntries::{ zh: CatalogEntry::Plain("对话"), zh_tw: CatalogEntry::Plain("對話"), en: CatalogEntry::Plain("Chat"), ja: CatalogEntry::Plain("チャット"), ko: CatalogEntry::Plain("대화") })
     "web-main.keymap.group.files" => Some(LangEntries::{ zh: CatalogEntry::Plain("文件"), zh_tw: CatalogEntry::Plain("檔案"), en: CatalogEntry::Plain("Files"), ja: CatalogEntry::Plain("ファイル"), ko: CatalogEntry::Plain("파일") })
     "web-main.keymap.group.global" => Some(LangEntries::{ zh: CatalogEntry::Plain("全局"), zh_tw: CatalogEntry::Plain("全域"), en: CatalogEntry::Plain("Global"), ja: CatalogEntry::Plain("グローバル"), ko: CatalogEntry::Plain("전역") })
     "web-main.keymap.nav.back" => Some(LangEntries::{ zh: CatalogEntry::Plain("后退"), zh_tw: CatalogEntry::Plain("返回"), en: CatalogEntry::Plain("Back"), ja: CatalogEntry::Plain("戻る"), ko: CatalogEntry::Plain("뒤로") })

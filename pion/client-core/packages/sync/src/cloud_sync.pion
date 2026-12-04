@@ -86,6 +86,11 @@ pub struct MemberCredential {
   pub issued_at : Int64
   pub expires_at : Int64
   pub relay_url : String
+  /// The device endpoint's relay token and when it expires (seconds; "" and 0 where the cloud gives none), which
+  /// still.fail's relays ask of it (cloud/src/grants.ts `signRelayToken`), handed to the mesh (`core_runtime`
+  /// `give_relay_token`, as `client/core-ts/src/station/mesh-wire.ts` `credentialsFor` hands it).
+  pub relay_token : String
+  pub relay_token_expires_at : Int64
 }
 
 pub struct RefreshedTokens {
@@ -398,7 +403,11 @@ pub fn CloudSync::refresh_token_k(
   refresh_token_k(self.sh, self.origin, refresh_token, now_ms, k)
 }
 
-/// Get a cached member credential or fetch & cache a fresh one when missing/expired (`expires_at <= now_sec + 60`).
+/// How long a member credential is served before it is asked for anew (`client/core-ts/src/core.ts` `CREDENTIAL_FOR_S`).
+pub let CREDENTIAL_FOR_S : Int64 = 86400L
+
+/// Get a cached member credential or fetch & cache a fresh one when missing, a day old or near expiry
+/// (`expires_at <= now_sec + 60`).
 /// Captures `(cred_epoch(ws_id), bound_sub, bound_session)` BEFORE async I/O and rejects if changed in-flight!
 pub fn CloudSync::fetch_member_credential_k(
   self : CloudSync,
@@ -419,7 +428,9 @@ pub fn CloudSync::fetch_member_credential_k(
   } else {
     match self.cred_cache.get(cache_key) {
       Some((c, cached_ep)) => {
-        if cached_ep == captured_epoch && c.expires_at > now_sec + 60.to_int64() {
+        // (a day old asked for anew, as `client/core-ts/src/sync/cloud.ts` does (`CREDENTIAL_FOR_S`): well before it
+        // runs out, the relay token it brings renewed with it)
+        if cached_ep == captured_epoch && c.expires_at > now_sec + 60.to_int64() && now_sec - c.issued_at < CREDENTIAL_FOR_S {
           k(effect::Exit::Succeeded(c))
           return
         }
