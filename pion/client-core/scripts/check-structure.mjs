@@ -71,31 +71,27 @@ function assertSources(base = root, rules = rulesRoot) {
   return [...allSources(base), ...allSources(rules, "../rules/")];
 }
 
-// The text with every string literal, char literal and `//` comment blanked out (newlines kept), so a
-// pattern matched in it is code.
+// The text with every string literal, char literal, `#|` raw string line and `//` comment blanked out (newlines kept),
+// so a pattern matched in it is code. As pionc lexes them (its SPEC.md): `"..."` and `'...'` (`b'...'` too) never
+// span a line (one left open ends at its line's end), `#|` takes the rest of its line verbatim (no escapes, so a `"`
+// in it opens nothing), and there are no block comments.
 function codeOnly(text) {
   let out = "";
   for (let i = 0; i < text.length; i++) {
     const ch = text[i];
-    if (ch === '"') {
+    if (ch === '"' || ch === "'") {
       out += " ";
-      for (i++; i < text.length && text[i] !== '"'; i++) {
-        if (text[i] === "\\") {
+      for (i++; i < text.length && text[i] !== ch && text[i] !== "\n"; i++) {
+        if (text[i] === "\\" && i + 1 < text.length && text[i + 1] !== "\n") {
           out += " ";
           i++;
         }
-        out += text[i] === "\n" ? "\n" : " ";
+        out += " ";
       }
-      out += " ";
+      if (i < text.length) out += text[i] === "\n" ? "\n" : " ";
       continue;
     }
-    if (ch === "'" && (text[i + 2] === "'" || (text[i + 1] === "\\" && text[i + 3] === "'"))) {
-      const end = text[i + 1] === "\\" ? i + 3 : i + 2;
-      out += " ".repeat(end - i + 1);
-      i = end;
-      continue;
-    }
-    if (ch === "/" && text[i + 1] === "/") {
+    if ((ch === "/" && text[i + 1] === "/") || (ch === "#" && text[i + 1] === "|")) {
       for (; i < text.length && text[i] !== "\n"; i++) out += " ";
       i--;
       continue;
@@ -117,8 +113,12 @@ function callArgs(text, open) {
   let start = open + 1;
   for (let i = open; i < text.length; i++) {
     const ch = text[i];
-    if (ch === '"') {
-      for (i++; i < text.length && text[i] !== '"'; i++) if (text[i] === "\\") i++;
+    if (ch === '"' || ch === "'") {
+      for (i++; i < text.length && text[i] !== ch && text[i] !== "\n"; i++) if (text[i] === "\\" && text[i + 1] !== "\n") i++;
+      continue;
+    }
+    if (ch === "#" && text[i + 1] === "|") {
+      while (i + 1 < text.length && text[i + 1] !== "\n") i++;
       continue;
     }
     if (ch === "(" || ch === "[" || ch === "{") depth++;
@@ -138,7 +138,8 @@ function callArgs(text, open) {
 
 function plainVaultReads(text) {
   const found = [];
-  for (const m of text.matchAll(ACCOUNT_DOC_CALL)) {
+  // (calls found in code alone; their arguments read of the text itself, whose string literals they are)
+  for (const m of codeOnly(text).matchAll(ACCOUNT_DOC_CALL)) {
     const args = callArgs(text, m.index + m[0].length - 1);
     if (args.some((a) => a === '"vault_secrets"')) found.push(text.slice(0, m.index).split("\n").length);
   }
@@ -216,6 +217,10 @@ function selfTest() {
     const ruled = assertSources(tmp, path.join(tmp, "rules")).join(",");
     assert(ruled === "packages/a/native/c.pion,packages/a/src/a_test.pion,packages/a/src/a.pion,packages/a/src/deep/b.pion,../rules/packages/r/r_test.pion,../rules/packages/r/src/r.pion", `pion/rules walked for debug_assert too, tests at a package's top too: ${ruled}`);
     assert(found === "packages/a/src/a.pion,packages/a/src/deep/b.pion", `sources walked at any depth under src/, tests left out: ${found}`);
+    const raw = "packages/a/src/a_test.pion";
+    fs.writeFileSync(path.join(tmp, raw), 'test "t" {\n  let s =\n    #|a "quote\n  debug_assert(s == "", "x")\n}\n');
+    const onDisk = checkAsserts([raw], (rel) => fs.readFileSync(path.join(tmp, rel), "utf8"));
+    assert(onDisk.length === 1 && onDisk[0].startsWith(`${raw}:4:`), `a debug_assert after a #| quote found on disk: ${onDisk.join("; ")}`);
     const every = allSources(tmp).join(",");
     assert(every === "packages/a/native/c.pion,packages/a/src/a_test.pion,packages/a/src/a.pion,packages/a/src/deep/b.pion", `every .pion walked for debug_assert, tests too: ${every}`);
   } finally {
@@ -232,6 +237,13 @@ function selfTest() {
   assert(debugAsserts('my_debug_assert(x, "y")\nfoo.debug_assert_ok(z)').length === 0, "other names pass");
   assert(debugAsserts('fn_must(x, "debug_assert(")').length === 0, "a message naming it passes");
   assert(checkAsserts(["packages/a/src/a_test.pion"], () => 'test "t" {\n  debug_assert(true, "x")\n}').length === 1, "a test file is checked too");
+  assert(debugAsserts('let s =\n  #|say "hi\n  #|and debug_assert(x) here\ndebug_assert(y, "z")').join() === "4", "a #| line's quote opens no string, its words are no code");
+  assert(debugAsserts('let s = "open\ndebug_assert(y, "z")').join() === "2", "a string left open ends at its line");
+  assert(debugAsserts("let c = 'open\ndebug_assert(y, \"z\")").join() === "2", "a char literal left open ends at its line");
+  assert(debugAsserts('let s = "a\\\\"\ndebug_assert(y, "z")').join() === "2", "an escaped backslash ends no string early");
+  assert(debugAsserts("let b = b'\"'\ndebug_assert(y, \"z\")").join() === "2", "a byte char literal of a quote passes");
+  assert(plainVaultReads('let s =\n  #|"\nstore::get_account_doc(db, "vault_secrets")').join() === "3", "a vault read after a #| quote found");
+  assert(plainVaultReads('// get_account_doc(db, "vault_secrets")\n  #|put_account_doc(db, "vault_secrets")').length === 0, "a call in a comment or #| line passes");
   assert(checkAsserts(["../rules/packages/r/r_test.pion"], () => 'test "t" {\n  debug_assert(true, "x")\n}').join() === "../rules/packages/r/r_test.pion:2: debug_assert is left out of release builds; check with a panic of the file's own (<file>_must)", "a pion/rules test file is checked too");
   const real = assertSources();
   assert(real.some((f) => f.startsWith("../rules/packages/") && f.endsWith("_test.pion")), "the real pion/rules tests are walked");
