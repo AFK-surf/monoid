@@ -17,6 +17,19 @@ test "Drive upload validates byte counts before it can publish" {
   debug_assert(drive_upload_number("0010") == 10L, "decimal count")
 }
 
+test "Drive rejects a declared body length different from the member stream length" {
+  let header = "{\"Content-Length\":\"10\"}"
+  for length in [8L, 12L] {
+    match drive_upload_length_error(header, length) {
+      Some(reply) => debug_assert(reply.status == 400, "length mismatch returns 400")
+      None => panic("body length mismatch accepted")
+    }
+  }
+  debug_assert(drive_upload_length_error(header, 10L).is_none(), "header agrees with the body")
+  debug_assert(drive_upload_length_error("{}", 8L).is_none(), "the member stream can omit Content-Length")
+  debug_assert(drive_upload_length_error("{\"content-length\":\"not-a-size\"}", 8L).is_some(), "malformed length")
+}
+
 test "P1-1: plaintext ws:// to non-loopback host is refused" {
   let h = hc_ws_connect("ws://example.com/socket".as_cstr(), 1000)
   debug_assert(h == 0L, "plaintext ws:// to remote host must be refused")

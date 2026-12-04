@@ -3,6 +3,7 @@ import "crypto"
 import "drive_transfer_proto"
 import "host_http"
 import "host_runtime"
+import "http"
 import "station_common"
 
 // HTTP Drive dispatch, real grant registry, and transfer orchestration in `host_connects`.
@@ -207,6 +208,19 @@ fn json_ok_reply(j : base_codec::Json) -> host_http::Reply {
 
 fn reply_drive_err(e : DriveErr) -> host_http::Reply {
   host_http::Reply::{ status: e.status, body: base_codec::json_stringify(drive_err_json(e)) }
+}
+
+// A member stream ends at FIN. If it also gives a Content-Length, the two must agree.
+pub fn drive_upload_length_error(headers : String, length : Int64) -> Option[host_http::Reply] {
+  let fields = match base_codec::json_parse(headers) { Ok(Obj(fields)) => fields; _ => return None }
+  for field in fields {
+    if http::ascii_lower(field.0) != "content-length" { continue }
+    let declared = match field.1 { Str(text) => drive_upload_number(text.trim()); _ => -1L }
+    if declared != length {
+      return Some(reply_drive_err(d_err(400, "invalid_request", "content length does not match upload body")))
+    }
+  }
+  None
 }
 
 fn parse_conflict_map(body : base_codec::Json) -> Map[String, drive_transfer_proto::DriveConflict] {
