@@ -1988,7 +1988,7 @@ jobs:
   # The app for the browser (each of the web's pages: apps/mbui/scripts/web-app.sh), built where MoonBit's cache is
   # (GitHub's runners: macos-ci's runners each have a tool cache of their own, the static job's none of it, run
   # 41173786825) and handed to the static job. Its UI is WEB_UI's: the pure-Pion one is built as pion-ui.yml's
-  # pion-app-web-build builds it (sparse checkout, actions/node, pionc of manifest.toml's mbt2pion_commit, binaryen's
+  # pion-app-web-build builds it (sparse checkout, actions/node, pionc of pion/app/TOOLCHAIN, binaryen's
   # wasm-opt and esbuild, the web CAS pion-ui.yml keeps, and scripts/assets's node fallback — zero MoonBit/pnpm).
   # The component library's page (kit.monoid.zone) builds in parallel in mbui-kit.
   mbui-web:
@@ -2026,8 +2026,8 @@ jobs:
       - id: pin
         if: env.WEB_UI == 'pion'
         run: |
-          sha="$(sed -n 's/^mbt2pion_commit *= *"\([0-9a-f]\{40\}\)".*/\1/p' pion/tools/mbt2pion-monoid/manifest.toml | head -n 1)"
-          seed_sha="$(sed -n 's/^mbt2pion_seed_commit *= *"\([0-9a-f]\{40\}\)".*/\1/p' pion/tools/mbt2pion-monoid/manifest.toml | head -n 1)"
+          sha="$(tr -d '[:space:]' < pion/app/TOOLCHAIN)"
+          seed_sha="$(tr -d '[:space:]' < pion/app/TOOLCHAIN_SEED)"
           test "${#sha}" -eq 40
           echo "pion_sha=$sha" >> "$GITHUB_OUTPUT"
           if [ "$sha" = "$seed_sha" ]; then echo "use_seed=true" >> "$GITHUB_OUTPUT"; else echo "use_seed=false" >> "$GITHUB_OUTPUT"; fi
@@ -2427,16 +2427,14 @@ jobs:
         with: { fetch-depth: 0 } # versionCode is the commits in the history
       - uses: ./.github/actions/setup-mac
       - uses: ./.github/actions/natives
-      # pionc at the pure-Pion UI's pin (pion/tools/mbt2pion-monoid/manifest.toml's mbt2pion_commit), bootstrapped once
+      # pionc at the pure-Pion UI's pin (pion/app/TOOLCHAIN), bootstrapped once
       # a pin on this machine's disk as the Pion station's is (pion/station/scripts/ensure-pionc.sh: locked, its files
       # checked); its packages' checkouts and compiled units stay there too (~/.cache/pion).
       - name: The pure-Pion UI's pionc
         env:
           PION_TOKEN: ${{ secrets.PION_TOKEN }}
         run: |
-          sha=$(sed -n 's/^mbt2pion_commit *= *"\([0-9a-f]\{40\}\)".*/\1/p' pion/tools/mbt2pion-monoid/manifest.toml)
-          echo "$sha" > "$RUNNER_TEMP/pion-ui-toolchain"
-          pionc=$(PION_TOOLCHAIN_FILE="$RUNNER_TEMP/pion-ui-toolchain" sh pion/station/scripts/ensure-pionc.sh --print-path)
+          pionc=$(PION_TOOLCHAIN_FILE=pion/app/TOOLCHAIN sh pion/station/scripts/ensure-pionc.sh --print-path)
           "$pionc" --version
           echo "PIONC=$pionc" >> "$GITHUB_ENV"
       - name: Build and sign the beta Android app

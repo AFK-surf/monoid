@@ -73,15 +73,16 @@ jobs:
         with: { ref: '${{ needs.plan.outputs.sha }}', fetch-depth: 0 }
       - uses: ./.github/actions/setup-mac
       - uses: ./.github/actions/natives
-      # pionc at the pure-Pion UI's pin (manifest.toml's mbt2pion_commit), bootstrapped once a pin on this machine's disk
+      # pionc at the pure-Pion UI's pin (pion/app/TOOLCHAIN), bootstrapped once a pin on this machine's disk
       # as pipeline.yml's beta android has it (pion/station/scripts/ensure-pionc.sh)
       - name: The pure-Pion UI's pionc
         if: env.STILLFAIL_UI == 'pion'
         env:
           PION_TOKEN: ${{ secrets.PION_TOKEN }}
         run: |
-          sha=$(sed -n 's/^mbt2pion_commit *= *"\([0-9a-f]\{40\}\)".*/\1/p' pion/tools/mbt2pion-monoid/manifest.toml)
-          echo "$sha" > "$RUNNER_TEMP/pion-ui-toolchain"
+          # (a release before pion/app/TOOLCHAIN: its pin in pion/tools/mbt2pion-monoid/manifest.toml)
+          if [ -f pion/app/TOOLCHAIN ]; then cp pion/app/TOOLCHAIN "$RUNNER_TEMP/pion-ui-toolchain"
+          else sed -n 's/^mbt2pion_commit *= *"\([0-9a-f]\{40\}\)".*/\1/p' pion/tools/mbt2pion-monoid/manifest.toml > "$RUNNER_TEMP/pion-ui-toolchain"; fi
           pionc=$(PION_TOOLCHAIN_FILE="$RUNNER_TEMP/pion-ui-toolchain" sh pion/station/scripts/ensure-pionc.sh --print-path)
           "$pionc" --version
           echo "PIONC=$pionc" >> "$GITHUB_ENV"
@@ -199,14 +200,15 @@ jobs:
         with: { ref: '${{ needs.plan.outputs.sha }}', fetch-depth: 0 }
       - uses: ./.github/actions/setup-mac
       - uses: ./.github/actions/natives
-      # (as android's: pionc at manifest.toml's mbt2pion_commit, kept on Mini1's disk, for link-stillfail-ts.sh macos)
+      # (as android's: pionc at pion/app/TOOLCHAIN, kept on Mini1's disk, for link-stillfail-ts.sh macos)
       - name: The pure-Pion UI's pionc
         if: env.STILLFAIL_UI == 'pion'
         env:
           PION_TOKEN: ${{ secrets.PION_TOKEN }}
         run: |
-          sha=$(sed -n 's/^mbt2pion_commit *= *"\([0-9a-f]\{40\}\)".*/\1/p' pion/tools/mbt2pion-monoid/manifest.toml)
-          echo "$sha" > "$RUNNER_TEMP/pion-ui-toolchain"
+          # (a release before pion/app/TOOLCHAIN: its pin in pion/tools/mbt2pion-monoid/manifest.toml)
+          if [ -f pion/app/TOOLCHAIN ]; then cp pion/app/TOOLCHAIN "$RUNNER_TEMP/pion-ui-toolchain"
+          else sed -n 's/^mbt2pion_commit *= *"\([0-9a-f]\{40\}\)".*/\1/p' pion/tools/mbt2pion-monoid/manifest.toml > "$RUNNER_TEMP/pion-ui-toolchain"; fi
           pionc=$(PION_TOOLCHAIN_FILE="$RUNNER_TEMP/pion-ui-toolchain" sh pion/station/scripts/ensure-pionc.sh --print-path)
           "$pionc" --version
           echo "PIONC=$pionc" >> "$GITHUB_ENV"
@@ -843,7 +845,7 @@ jobs:
 
   # The app's page for a web built here (plan's web=build: a release branch's commit, never on beta, or a main commit
   # whose run changed no web and so kept no artifact), as the pipeline's mbui-web job builds it: of plan's ui, the
-  # pure-Pion one (apps/mbui/scripts/web-app.sh STILLFAIL_UI=pion: pionc at manifest.toml's mbt2pion_commit, binaryen's
+  # pure-Pion one (apps/mbui/scripts/web-app.sh STILLFAIL_UI=pion: pionc at pion/app/TOOLCHAIN, binaryen's
   # wasm-opt and esbuild, its core round trips checked in Node, no MoonBit or pnpm), else mbui's.
   mbui-web:
     needs: plan
@@ -867,8 +869,14 @@ jobs:
       - id: pin
         if: env.STILLFAIL_UI == 'pion'
         run: |
-          sha="$(sed -n 's/^mbt2pion_commit *= *"\([0-9a-f]\{40\}\)".*/\1/p' pion/tools/mbt2pion-monoid/manifest.toml | head -n 1)"
-          seed_sha="$(sed -n 's/^mbt2pion_seed_commit *= *"\([0-9a-f]\{40\}\)".*/\1/p' pion/tools/mbt2pion-monoid/manifest.toml | head -n 1)"
+          # (a release before pion/app/TOOLCHAIN: its pin in pion/tools/mbt2pion-monoid/manifest.toml)
+          if [ -f pion/app/TOOLCHAIN ]; then
+            sha="$(tr -d '[:space:]' < pion/app/TOOLCHAIN)"
+            seed_sha="$(tr -d '[:space:]' < pion/app/TOOLCHAIN_SEED)"
+          else
+            sha="$(sed -n 's/^mbt2pion_commit *= *"\([0-9a-f]\{40\}\)".*/\1/p' pion/tools/mbt2pion-monoid/manifest.toml | head -n 1)"
+            seed_sha="$(sed -n 's/^mbt2pion_seed_commit *= *"\([0-9a-f]\{40\}\)".*/\1/p' pion/tools/mbt2pion-monoid/manifest.toml | head -n 1)"
+          fi
           test "${#sha}" -eq 40
           echo "pion_sha=$sha" >> "$GITHUB_OUTPUT"
           if [ "$sha" = "$seed_sha" ]; then echo "use_seed=true" >> "$GITHUB_OUTPUT"; else echo "use_seed=false" >> "$GITHUB_OUTPUT"; fi

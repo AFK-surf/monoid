@@ -1,6 +1,6 @@
 # The pure-Pion UI's toolchain for a release job that builds an app with STILLFAIL_UI=pion (pipeline.yml's desktop-build,
-# desktop-win, desktop-win-arm64, mbui-testflight.yml's release, preview.yml's linux): pionc at manifest.toml's
-# mbt2pion_commit, from the Actions cache pion-ui.yml's jobs keep (Linux's and Windows' their keys; the Mac's its own),
+# desktop-win, desktop-win-arm64, mbui-testflight.yml's release, preview.yml's linux): pionc at pion/app/TOOLCHAIN
+# (seeded when pion/app/TOOLCHAIN_SEED names the same commit), from the Actions cache pion-ui.yml's jobs keep (Linux's and Windows' their keys; the Mac's its own),
 # else built here by ci_build_pion_toolchain.sh (~30 s on an M-series Mac, ~70 s on GitHub's) and saved by main; then
 # pion.lock's git checkouts and the job's own CAS slot restored, so a push rebuilds only what changed. PIONC, PION_QBE,
 # PION_RT_LIB and PION_RT_SRC are set for the rest of the job (link-stillfail-ts.sh builds Pion's runtime for its
@@ -53,7 +53,7 @@ inputs:
     default: '400'
 outputs:
   pion-sha:
-    description: manifest.toml's mbt2pion_commit
+    description: pion/app/TOOLCHAIN's pion commit
     value: ${{ steps.pin.outputs.pion_sha }}
   cas-key:
     description: The CAS key for this pin, lockfiles and 4-hour UTC bucket
@@ -73,8 +73,8 @@ runs:
         SEED: ${{ inputs.seed }}
       run: |
         set -eu
-        sha="$(sed -n 's/^mbt2pion_commit *= *"\([0-9a-f]\{40\}\)".*/\1/p' pion/tools/mbt2pion-monoid/manifest.toml | head -n 1)"
-        seed="$(sed -n 's/^mbt2pion_seed_commit *= *"\([0-9a-f]\{40\}\)".*/\1/p' pion/tools/mbt2pion-monoid/manifest.toml | head -n 1)"
+        sha="$(tr -d '[:space:]' < pion/app/TOOLCHAIN)"
+        seed="$(tr -d '[:space:]' < pion/app/TOOLCHAIN_SEED)"
         test "${#sha}" -eq 40
         # (Linux's and Windows' toolchains are pion-ui.yml's own, under its keys: one build of a pin serves both)
         case "$RUNNER_OS-$RUNNER_ARCH" in
