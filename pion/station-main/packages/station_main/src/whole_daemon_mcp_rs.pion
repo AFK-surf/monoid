@@ -22,6 +22,7 @@ import "station_store"
 import "station_sys"
 import "station_tools"
 import "station_whole"
+import "station_ops"
 
 fn dm_bytes_to_hex(b : Bytes) -> String {
   crypto::bytes_to_hex(b)
@@ -525,6 +526,12 @@ pub fn wire_daemon_mcp_remote_system(
     fs: core.agents.jobs.fs,
   }
   core.agents.remote_system_port = Some(port)
+  core.agents.is_guest_session = Some(fn(session : String) -> Bool {
+    match core.store.require_open() {
+      Ok(st) => station_ops::is_guest_name(station_whole::cs_starter_of(st, session))
+      Err(_) => false
+    }
+  })
   core.agents.is_workspace_bound = Some(fn(session : String) -> Bool {
     if ctx.cloud.removed() {
       return false

@@ -177,6 +177,7 @@ export const STORAGE_MANIFEST: readonly StorageEntry[] = [
   { name: "stillfail.log.1", class: "bounded-ephemeral", what: "the station's log before its last cut", maxBytes: STATION_LOG_CAP, reclaim: "Upkeep rotateInPlace" },
   { name: "stillfail.log.1.tmp", class: "bounded-ephemeral", what: "a cut of the log being written", maxBytes: STATION_LOG_CAP, reclaim: "Upkeep rotateInPlace" },
   { name: "config.json", class: "authoritative", what: "the station's settings" },
+  { name: "guest-tokens.json", class: "authoritative", what: "the local guest API's tokens, each by its SHA-256 only (guest/tokens.ts)", maxBytes: MiB },
   { name: "config.json.bak-*", class: "bounded-ephemeral", what: "settings as they were before a change", reclaim: `Upkeep: the newest ${CONFIG_BACKUPS_KEPT} kept` },
   { name: "presence.json", class: "bounded-ephemeral", what: "whether the station is online (older stations)", maxBytes: MiB },
   { name: "model-catalog.json", class: "bounded-ephemeral", what: "the models' catalog as last read", maxBytes: 16 * MiB },

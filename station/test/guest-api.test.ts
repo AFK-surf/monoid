@@ -1,0 +1,439 @@
+// The local guest API end to end on a real loopback listener (guest/server.ts over guest/api.ts and guest/host.ts on a
+// test hub): where a request may come from, whose token it bears, that no caller names who it is, that a guest writes
+// only in its own chats, scopes, the event stream, MCP, the CLI, the admin routes, and the chats a guest starts kept
+// from members' tools.
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { request as httpRequest } from "node:http";
+import { existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { newSession } from "../src/sessions/lifecycle.ts";
+import { ConfigFile } from "../src/ops/config.ts";
+import { checkConfig } from "../src/accounts/check.ts";
+import { GuestApi, GUEST_IDENTITY_REFUSED } from "../src/guest/api.ts";
+import { guestHost } from "../src/guest/host.ts";
+import { GuestServer, guestRunFile } from "../src/guest/server.ts";
+import { GuestTokenCache, createGuestToken, guestTokensPath, readGuestTokens, revokeGuestToken, cleanGuestLabel } from "../src/guest/tokens.ts";
+import { checkGuestApi, guestApiOf } from "../src/guest/config.ts";
+import { guestCommand } from "../src/guest/cli.ts";
+import { routes as guestRoutes } from "../src/api/routes/guest-api.ts";
+import { McpEndpoint, type Tool } from "../src/tools/mcp.ts";
+import { GUEST_REFUSED_TOOLS, GUEST_STARTER_REFUSED, isGuestName } from "../src/sessions/starter.ts";
+import { personOf } from "../src/sessions/actor.ts";
+import type { Cloud } from "../src/cloud/state.ts";
+import { Rig, given, settle } from "./hub-fakes.ts";
+
+type Answer = { status: number; body: any; headers: Record<string, string | string[] | undefined> };
+
+/// A request to the guest API as a program would make it; `host` and `origin` as given (fetch would set its own).
+function ask(port: number, method: string, path: string, o: { token?: string; body?: unknown; raw?: Buffer; host?: string; origin?: string; headers?: Record<string, string> } = {}): Promise<Answer> {
+  return new Promise((resolve, reject) => {
+    const headers: Record<string, string> = { host: o.host ?? `127.0.0.1:${port}`, ...(o.headers ?? {}) };
+    if (o.token !== undefined) headers.authorization = `Bearer ${o.token}`;
+    if (o.origin !== undefined) headers.origin = o.origin;
+    const payload = o.raw ?? (o.body === undefined ? undefined : Buffer.from(JSON.stringify(o.body)));
+    if (payload !== undefined) headers["content-type"] = "application/json";
+    const req = httpRequest({ host: "127.0.0.1", port, method, path, headers }, (res) => {
+      const parts: Buffer[] = [];
+      res.on("data", (c: Buffer) => parts.push(c));
+      res.on("end", () => {
+        const text = Buffer.concat(parts).toString();
+        resolve({ status: res.statusCode ?? 0, body: text === "" ? undefined : JSON.parse(text), headers: res.headers });
+      });
+    });
+    req.on("error", reject);
+    req.end(payload);
+  });
+}
+
+type Place = { workspace?: string; rig?: boolean; removed?: boolean };
+function fakeCloud(place: Place): Cloud {
+  const state = place.workspace === undefined ? null : { station: "st-id", name: "st", workspace: place.workspace, workspace_name: "Team", ...(place.rig ? { rig: { owner: "o" } } : {}), ...(place.removed ? { removed_at: 1 } : {}) };
+  return { state, home: () => (state && !place.removed ? state.workspace : null), removed: () => place.removed === true } as unknown as Cloud;
+}
+
+async function station(place: Place = { workspace: "ws" }) {
+  const r = new Rig({ link: true });
+  const config = new ConfigFile(r.dir);
+  config.check = (raw) => checkConfig(raw, r.dir);
+  const cloud = fakeCloud(place);
+  const api = new GuestApi(guestHost({ hub: r.hub, cloud, version: () => "1.2.3" }));
+  const server = new GuestServer(r.dir, config, api, new GuestTokenCache(r.dir));
+  await server.start();
+  return {
+    r, config, server, place,
+    enable: async (port = 0) => {
+      await config.updateSoon((raw) => void (raw.guestApi = { enabled: true, port }));
+      await server.apply();
+      return server.port();
+    },
+    token: (scope = "guest", label = "openclaw") => createGuestToken(r.dir, label, scope, 1_000),
+    close: async () => {
+      await server.close();
+      await r.close();
+    },
+  };
+}
+
+test("the guest API is off unless config.json turns it on, and listens on 127.0.0.1 only, its port told in run/guest.json", async () => {
+  const s = await station();
+  try {
+    assert.equal(s.server.port(), 0);
+    assert.equal(existsSync(guestRunFile(s.r.dir)), false);
+    const port = await s.enable();
+    assert.ok(port > 0);
+    const told = JSON.parse(readFileSync(guestRunFile(s.r.dir), "utf8"));
+    assert.deepEqual(told, { port, url: `http://127.0.0.1:${port}` });
+    assert.equal(statSync(guestRunFile(s.r.dir)).mode & 0o777, 0o600);
+    // (it is not on any other address of the machine: the listener is 127.0.0.1's)
+    await s.config.updateSoon((raw) => void (raw.guestApi = { enabled: false }));
+    await s.server.apply();
+    assert.equal(s.server.port(), 0);
+    assert.equal(existsSync(guestRunFile(s.r.dir)), false);
+  } finally {
+    await s.close();
+  }
+});
+
+test("config.json takes no address for the guest API and only a port of 0 or 1024..65535", () => {
+  assert.throws(() => checkGuestApi({ enabled: true, host: "0.0.0.0" }), /127\.0\.0\.1 only/);
+  assert.throws(() => checkGuestApi({ enabled: true, bind: "::" }), /127\.0\.0\.1 only/);
+  assert.throws(() => checkGuestApi({ enabled: true, address: "10.0.0.1" }), /127\.0\.0\.1 only/);
+  assert.throws(() => checkGuestApi({ port: 80 }), /0 or 1024/);
+  assert.throws(() => checkGuestApi({ port: 70000 }), /0 or 1024/);
+  assert.throws(() => checkGuestApi({ enabled: "yes" }), /boolean/);
+  assert.throws(() => checkGuestApi({ tunnel: true }), /unknown field/);
+  assert.throws(() => checkConfig({ guestApi: { enabled: true, host: "0.0.0.0" } }, "/tmp"), /127\.0\.0\.1 only/);
+  checkGuestApi({ enabled: true, port: 0 });
+  checkGuestApi({ enabled: false, port: 4800 });
+  assert.deepEqual(guestApiOf({}), { enabled: false, port: 0 });
+  assert.deepEqual(guestApiOf({ guestApi: { enabled: true, host: "0.0.0.0" } }), { enabled: false, port: 0 });
+});
+
+test("tokens are kept by their SHA-256 alone, mode 600, and labels never look like an email", async () => {
+  const s = await station();
+  try {
+    const made = await s.token("guest", "openclaw");
+    assert.match(made.token, /^sfg_[A-Za-z0-9_-]{43}$/);
+    assert.match(made.id, /^g_[0-9a-f]{8}$/);
+    const text = readFileSync(guestTokensPath(s.r.dir), "utf8");
+    assert.equal(text.includes(made.token), false);
+    assert.equal(statSync(guestTokensPath(s.r.dir)).mode & 0o777, 0o600);
+    const kept = await readGuestTokens(s.r.dir);
+    assert.equal(kept.tokens.length, 1);
+    assert.match(kept.tokens[0]!.hash, /^[0-9a-f]{64}$/);
+    assert.throws(() => cleanGuestLabel("ada@example.com"), /email/);
+    assert.throws(() => cleanGuestLabel("a\u0007b"), /control/);
+    assert.throws(() => cleanGuestLabel("x".repeat(41)), /at most 40/);
+    assert.equal(cleanGuestLabel("  "), "guest");
+    await assert.rejects(createGuestToken(s.r.dir, "x", "admin", 1), /scope is one of/);
+  } finally {
+    await s.close();
+  }
+});
+
+test("only programs on this machine reach it: a web page's Origin, a rebinding Host or a wrong port is refused before the token is looked at", async () => {
+  const s = await station();
+  try {
+    const port = await s.enable();
+    const { token } = await s.token();
+    assert.equal((await ask(port, "GET", "/v1/guest/info", { token, origin: "https://evil.example" })).status, 403);
+    assert.equal((await ask(port, "GET", "/v1/guest/info", { token, origin: "null" })).status, 403);
+    assert.equal((await ask(port, "GET", "/v1/guest/info", { token, host: `evil.example:${port}` })).status, 403);
+    assert.equal((await ask(port, "GET", "/v1/guest/info", { token, host: `127.0.0.1:${port + 1}` })).status, 403);
+    const fine = await ask(port, "GET", "/v1/guest/info", { token, host: `localhost:${port}` });
+    assert.equal(fine.status, 200);
+    assert.equal(fine.headers["access-control-allow-origin"], undefined);
+    assert.equal(fine.headers["cache-control"], "no-store");
+    assert.equal((await ask(port, "GET", "/v1/guest/info")).status, 401);
+    assert.equal((await ask(port, "GET", "/v1/guest/info", { token: "sfg_" + "A".repeat(43) })).status, 401);
+    assert.equal((await ask(port, "GET", "/v1/guest/info", { token: "nonsense" })).status, 401);
+  } finally {
+    await s.close();
+  }
+});
+
+test("info says the station and the guest, never a member's email or the config", async () => {
+  const s = await station();
+  try {
+    const port = await s.enable();
+    const made = await s.token("read", "probe");
+    const a = await ask(port, "GET", "/v1/guest/info", { token: made.token });
+    assert.equal(a.status, 200);
+    assert.deepEqual(a.body.guest, { id: made.id, label: "probe", scope: "read" });
+    assert.equal(a.body.mode, "whole");
+    assert.deepEqual(a.body.workspace, { id: "ws", name: "Team" });
+    assert.ok(a.body.runtimes.includes("claude"));
+    assert.equal(JSON.stringify(a.body).includes("@"), false);
+  } finally {
+    await s.close();
+  }
+});
+
+test("a guest starts a chat as itself, the same key gives the same chat, and any field naming a person is refused", async () => {
+  const s = await station();
+  try {
+    const port = await s.enable();
+    const made = await s.token();
+    const actor = `guest:${made.id}`;
+    const first = await ask(port, "POST", "/v1/guest/chats", { token: made.token, body: { text: "hello from a guest", title: "probe", key: "k1" } });
+    assert.equal(first.status, 201);
+    assert.equal(first.body.createdBy, actor);
+    const key = first.body.session as string;
+    assert.equal(s.r.store.getSession(key)!.createdBy, actor);
+    await settle();
+    const again = await ask(port, "POST", "/v1/guest/chats", { token: made.token, body: { text: "hello from a guest", key: "k1" } });
+    assert.equal(again.status, 200);
+    assert.equal(again.body.session, key);
+    const byHeader = await ask(port, "POST", "/v1/guest/chats", { token: made.token, body: {}, headers: { "idempotency-key": "k1" } });
+    assert.equal(byHeader.body.session, key);
+    const said = (await ask(port, "GET", `/v1/guest/chats/${encodeURIComponent(key)}/messages`, { token: made.token })).body.messages.filter((m: any) => m.kind === "message");
+    assert.equal(said.length, 1);
+    assert.equal(said[0].author, actor);
+    assert.equal(said[0].text, "hello from a guest");
+    for (const k of ["from", "email", "user", "createdBy", "createdBySub", "starter", "author", "sub", "role", "viewer"]) {
+      const a = await ask(port, "POST", "/v1/guest/chats", { token: made.token, body: { text: "x", [k]: "ada@example.com" } });
+      assert.equal(a.status, 400, k);
+      assert.equal(a.body.error, GUEST_IDENTITY_REFUSED);
+      const b = await ask(port, "POST", `/v1/guest/chats/${encodeURIComponent(key)}/messages`, { token: made.token, body: { text: "x", [k]: "ada@example.com" } });
+      assert.equal(b.status, 400, k);
+    }
+    const sent = await ask(port, "POST", `/v1/guest/chats/${encodeURIComponent(key)}/messages`, { token: made.token, body: { text: "more" } });
+    assert.equal(sent.status, 200);
+    assert.equal(s.r.store.entriesBefore(s.r.store.homeChat(key)!.id, null, 10).find((e) => e.n === sent.body.seq)!.author, actor);
+  } finally {
+    await s.close();
+  }
+});
+
+test("no scope writes, stops or archives a member's chat or another guest's, and the guest scope reads only its own", async () => {
+  const s = await station();
+  try {
+    const port = await s.enable();
+    const [member] = await newSession(s.r.hub, { runtime: "claude", createdBy: "ada@example.com", ws: "ws" });
+    const guest = await s.token("guest");
+    const wide = await s.token("workspace", "wide");
+    const reader = await s.token("read", "reader");
+    const mine = (await ask(port, "POST", "/v1/guest/chats", { token: guest.token, body: { title: "mine" } })).body.session as string;
+    const m = encodeURIComponent(member);
+    for (const t of [guest, wide, reader]) {
+      for (const path of [`/v1/guest/chats/${m}/messages`, `/v1/guest/chats/${m}/stop`, `/v1/guest/chats/${m}/archive`]) {
+        const a = await ask(port, "POST", path, { token: t.token, body: { text: "injected" } });
+        assert.equal(a.status, 403, `${t.scope} ${path}`);
+      }
+      const other = await ask(port, "POST", `/v1/guest/chats/${encodeURIComponent(mine)}/messages`, { token: t === guest ? wide.token : t.token, body: { text: "x" } });
+      if (t !== guest) assert.equal(other.status, 403);
+    }
+    assert.equal(s.r.store.getSession(member)!.archivedAt, null);
+    // guest: its own chats only
+    assert.equal((await ask(port, "GET", `/v1/guest/chats/${m}`, { token: guest.token })).status, 403);
+    assert.equal((await ask(port, "GET", `/v1/guest/chats/${m}/messages`, { token: guest.token })).status, 403);
+    assert.deepEqual((await ask(port, "GET", "/v1/guest/chats", { token: guest.token })).body.chats.map((c: any) => c.session), [mine]);
+    // read and workspace: the home workspace's
+    const listed = (await ask(port, "GET", "/v1/guest/chats", { token: reader.token })).body.chats.map((c: any) => c.session);
+    assert.ok(listed.includes(member) && listed.includes(mine));
+    assert.equal((await ask(port, "GET", `/v1/guest/chats/${m}`, { token: wide.token })).status, 200);
+    // read: no writes at all
+    assert.equal((await ask(port, "POST", "/v1/guest/chats", { token: reader.token, body: { text: "x" } })).status, 403);
+    // its own: stop and archive
+    const own = encodeURIComponent(mine);
+    assert.deepEqual((await ask(port, "POST", `/v1/guest/chats/${own}/stop`, { token: guest.token })).body, { ok: true });
+    assert.deepEqual((await ask(port, "POST", `/v1/guest/chats/${own}/archive`, { token: guest.token, body: {} })).body, { ok: true, archived: true });
+    assert.notEqual(s.r.store.getSession(mine)!.archivedAt, null);
+    assert.deepEqual((await ask(port, "GET", "/v1/guest/chats?archived=1", { token: guest.token })).body.chats.map((c: any) => c.session), [mine]);
+    assert.deepEqual((await ask(port, "POST", `/v1/guest/chats/${own}/archive`, { token: guest.token, body: { archived: false } })).body, { ok: true, archived: false });
+  } finally {
+    await s.close();
+  }
+});
+
+test("a rig, an unenrolled or a removed station makes no guest chats", async () => {
+  for (const place of [{ workspace: "ws", rig: true }, {}, { workspace: "ws", removed: true }] as Place[]) {
+    const s = await station(place);
+    try {
+      const port = await s.enable();
+      const { token } = await s.token();
+      const a = await ask(port, "POST", "/v1/guest/chats", { token, body: { text: "x" } });
+      assert.equal(a.status, 403, JSON.stringify(place));
+    } finally {
+      await s.close();
+    }
+  }
+});
+
+test("a request carries at most 1 MiB, and a revoked token counts no more at its next request", async () => {
+  const s = await station();
+  try {
+    const port = await s.enable();
+    const made = await s.token();
+    const big = await ask(port, "POST", "/v1/guest/chats", { token: made.token, raw: Buffer.alloc(1024 * 1024 + 1, 0x20) });
+    assert.equal(big.status, 413);
+    assert.equal((await ask(port, "GET", "/v1/guest/info", { token: made.token })).status, 200);
+    assert.equal(await revokeGuestToken(s.r.dir, made.id), true);
+    assert.equal((await ask(port, "GET", "/v1/guest/info", { token: made.token })).status, 401);
+    // a malformed file lets no one in
+    const again = await s.token();
+    writeFileSync(guestTokensPath(s.r.dir), "{nonsense", { mode: 0o600 });
+    assert.equal((await ask(port, "GET", "/v1/guest/info", { token: again.token })).status, 401);
+  } finally {
+    await s.close();
+  }
+});
+
+test("the event stream pushes a guest's own chats' messages and states, and nothing of members' chats", async () => {
+  const s = await station();
+  try {
+    const port = await s.enable();
+    const made = await s.token();
+    const mine = (await ask(port, "POST", "/v1/guest/chats", { token: made.token, body: { title: "mine" } })).body.session as string;
+    const [member] = await newSession(s.r.hub, { runtime: "claude", createdBy: "ada@example.com", ws: "ws" });
+    assert.equal((await ask(port, "GET", `/v1/guest/events?chat=${encodeURIComponent(member)}`, { token: made.token })).status, 403);
+    const res = await fetch(`http://127.0.0.1:${port}/v1/guest/events`, { headers: { authorization: `Bearer ${made.token}` } });
+    assert.equal(res.status, 200);
+    assert.match(res.headers.get("content-type") ?? "", /text\/event-stream/);
+    const reader = res.body!.getReader();
+    let seen = "";
+    const until = async (part: string) => {
+      while (!seen.includes(part)) {
+        const { value, done } = await reader.read();
+        if (done) throw new Error("stream ended");
+        seen += Buffer.from(value).toString();
+      }
+    };
+    await given(until(": open"), "the stream opened");
+    s.r.hub.store.insertMessage({ thread: s.r.store.homeChat(member)!.id, ts: s.r.hub.nextTs(), authorKind: "person", author: "ada@example.com", text: "member secret", attachments: [] });
+    const sent = await ask(port, "POST", `/v1/guest/chats/${encodeURIComponent(mine)}/messages`, { token: made.token, body: { text: "pushed to me" } });
+    assert.equal(sent.status, 200);
+    await given(until("pushed to me"), "the guest's message pushed");
+    assert.match(seen, /event: message/);
+    assert.equal(seen.includes("member secret"), false);
+    await reader.cancel();
+  } finally {
+    await s.close();
+  }
+});
+
+test("MCP: initialize, tools/list hiding writes from a read token, tools/call as the guest", async () => {
+  const s = await station();
+  try {
+    const port = await s.enable();
+    const guest = await s.token();
+    const reader = await s.token("read", "r");
+    const rpc = (token: string, id: number, method: string, params: unknown = {}) => ask(port, "POST", "/v1/guest/mcp", { token, body: { jsonrpc: "2.0", id, method, params } });
+    assert.equal((await rpc(guest.token, 1, "initialize", { protocolVersion: "2025-06-18" })).body.result.serverInfo.name, "still.fail-guest");
+    assert.equal((await ask(port, "POST", "/v1/guest/mcp", { token: guest.token, body: { jsonrpc: "2.0", method: "notifications/initialized" } })).status, 202);
+    const all = (await rpc(guest.token, 2, "tools/list")).body.result.tools.map((t: any) => t.name);
+    assert.deepEqual(all, ["guest_info", "guest_chat_list", "guest_chat_get", "guest_chat_messages", "guest_chat_create", "guest_chat_send", "guest_chat_stop", "guest_chat_archive"]);
+    const reads = (await rpc(reader.token, 3, "tools/list")).body.result.tools.map((t: any) => t.name);
+    assert.deepEqual(reads, ["guest_info", "guest_chat_list", "guest_chat_get", "guest_chat_messages"]);
+    const refused = (await rpc(reader.token, 4, "tools/call", { name: "guest_chat_create", arguments: { text: "x" } })).body.result;
+    assert.equal(refused.isError, true);
+    const made = JSON.parse((await rpc(guest.token, 5, "tools/call", { name: "guest_chat_create", arguments: { title: "via mcp" } })).body.result.content[0].text);
+    assert.equal(made.createdBy, `guest:${guest.id}`);
+    const forged = (await rpc(guest.token, 6, "tools/call", { name: "guest_chat_send", arguments: { chat: made.session, text: "x", from: "ada@example.com" } })).body.result;
+    assert.equal(forged.isError, true);
+    assert.equal(forged.content[0].text, GUEST_IDENTITY_REFUSED);
+    const ok = JSON.parse((await rpc(guest.token, 7, "tools/call", { name: "guest_chat_send", arguments: { chat: made.session, text: "via mcp" } })).body.result.content[0].text);
+    assert.ok(ok.seq > 0);
+  } finally {
+    await s.close();
+  }
+});
+
+test("the CLI turns it on and off and makes, lists and revokes tokens where the station reads them", async () => {
+  const s = await station();
+  try {
+    const out: string[] = [];
+    assert.equal(await guestCommand(["enable", "--port", "0"], s.r.dir, (l) => out.push(l)), 0);
+    await s.server.apply();
+    assert.ok(s.server.port() > 0);
+    assert.equal(await guestCommand(["token", "create", "--label", "cli", "--scope", "read"], s.r.dir, (l) => out.push(l)), 0);
+    const made = JSON.parse(out.at(-1)!);
+    assert.equal(made.scope, "read");
+    assert.equal((await ask(s.server.port(), "GET", "/v1/guest/info", { token: made.token })).status, 200);
+    assert.equal(await guestCommand(["token", "list"], s.r.dir, (l) => out.push(l)), 0);
+    assert.equal(out.at(-1)!.includes(made.token), false);
+    assert.equal(await guestCommand(["token", "revoke", made.id], s.r.dir, (l) => out.push(l)), 0);
+    assert.equal((await ask(s.server.port(), "GET", "/v1/guest/info", { token: made.token })).status, 401);
+    assert.equal(await guestCommand(["disable"], s.r.dir, (l) => out.push(l)), 0);
+    await s.server.apply();
+    assert.equal(s.server.port(), 0);
+    assert.equal(await guestCommand(["nonsense"], s.r.dir, (l) => out.push(l)), 2);
+    await assert.rejects(guestCommand(["enable", "--port", "80"], s.r.dir, (l) => out.push(l)), /0 or 1024/);
+  } finally {
+    await s.close();
+  }
+});
+
+test("the admin routes: any member reads, only owners and admins change it, and a token is answered once", async () => {
+  const s = await station();
+  try {
+    const routes = guestRoutes({ config: s.config, data: s.r.dir });
+    const call = async (method: string, path: string, role: string, body: unknown = {}) => {
+      const route = routes.find((x) => x.method === method && x.pattern.test(path))!;
+      const r = { method, path, query: [], headers: {}, body: Buffer.from(JSON.stringify(body)), viewer: { sub: "s", email: "ada@example.com", name: "Ada", role, workspace: "ws", device: "d" }, lang: "en" } as any;
+      const a = await route.handle(r, path.match(route.pattern)!.slice(1));
+      return { status: a.status, body: JSON.parse(String(a.body)) };
+    };
+    assert.equal((await call("GET", "/guest-api", "member")).status, 200);
+    assert.equal((await call("PUT", "/guest-api", "member", { enabled: true })).status, 403);
+    assert.equal((await call("POST", "/guest-api/tokens", "member", {})).status, 403);
+    assert.equal((await call("PUT", "/guest-api", "admin", { enabled: true, host: "0.0.0.0" })).status, 400);
+    assert.equal((await call("PUT", "/guest-api", "owner", { enabled: true })).status, 200);
+    await s.server.apply();
+    assert.ok(s.server.port() > 0);
+    const made = await call("POST", "/guest-api/tokens", "admin", { label: "page", scope: "guest" });
+    assert.equal(made.status, 201);
+    assert.match(made.body.token, /^sfg_/);
+    const listed = await call("GET", "/guest-api", "member");
+    assert.equal(JSON.stringify(listed.body).includes(made.body.token), false);
+    assert.equal(JSON.stringify(listed.body).includes("hash"), false);
+    assert.equal(listed.body.listening.port, s.server.port());
+    assert.equal((await call("DELETE", `/guest-api/tokens/${made.body.id}`, "member")).status, 403);
+    assert.equal((await call("DELETE", `/guest-api/tokens/${made.body.id}`, "owner")).status, 200);
+    assert.equal((await call("DELETE", `/guest-api/tokens/${made.body.id}`, "owner")).status, 404);
+  } finally {
+    await s.close();
+  }
+});
+
+test("a chat a guest started never runs a member's tools, whatever it names, nor is told of them", async () => {
+  const ran: string[] = [];
+  const tool = (name: string): Tool => ({ name, description: name, inputSchema: { type: "object", properties: {} }, run: async () => (ran.push(name), "ran") });
+  const tools = [...GUEST_REFUSED_TOOLS, "chat_post", "chat_state", "job_start"].map(tool);
+  const guestSession = "chat:g";
+  const mcp = new McpEndpoint((t) => t, tools, undefined, undefined, { guest: (session) => session === guestSession });
+  const call = async (session: string, name: string, args: unknown = {}) => (await mcp.handle("POST", `Bearer ${session}`, JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }))).body as any;
+  for (const name of GUEST_REFUSED_TOOLS) {
+    const a = await call(guestSession, name, { person: "ada@example.com", of: "ada@example.com" });
+    assert.equal(a.result.isError, true, name);
+    assert.equal(a.result.content[0].text, GUEST_STARTER_REFUSED);
+  }
+  assert.deepEqual(ran, []);
+  assert.equal((await call(guestSession, "chat_post", {})).result.content[0].text, "ran");
+  assert.equal((await call("chat:member", "secret_use", {})).result.content[0].text, "ran");
+  const listed = ((await mcp.handle("POST", `Bearer ${guestSession}`, JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/list" }))).body as any).result.tools.map((t: any) => t.name);
+  assert.deepEqual(listed.sort(), ["chat_post", "chat_state", "job_start"]);
+  assert.ok(isGuestName("guest:g_12345678"));
+  assert.ok(!isGuestName("ada@example.com"));
+  assert.equal(await personOf({ key: "k", createdBy: "guest:g_12345678" }, {}), "");
+  assert.equal(await personOf({ key: "k", createdBy: "Ada@Example.com" }, {}), "ada@example.com");
+});
+
+test("a guest's message reaches its chat's agent said as the guest's, never as a member", async () => {
+  const s = await station();
+  try {
+    const port = await s.enable();
+    const made = await s.token();
+    const key = (await ask(port, "POST", "/v1/guest/chats", { token: made.token, body: { text: "who am I?" } })).body.session as string;
+    await settle();
+    const session = s.r.claude.sessions.at(-1);
+    assert.ok(session !== undefined, "the guest's chat started its agent");
+    const prompt = session.prompts.join("\n");
+    assert.match(prompt, new RegExp(`from="guest:${made.id}`));
+    assert.equal(prompt.includes("@example.com"), false);
+    assert.equal(s.r.store.starter(key), `guest:${made.id}`);
+  } finally {
+    await s.close();
+  }
+});

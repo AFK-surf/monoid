@@ -4587,6 +4587,25 @@ export class Store {
     } finally { this.db.exec("RELEASE returning_workspace"); }
   }
 
+  /// The local guest API's chats (guest/host.ts): the keys of the sessions `by` started (sessions_by_creator), newest
+  /// first, archived or not; at most `limit`.
+  sessionsStartedBy(by: string, archived: boolean, limit: number): string[] {
+    return this.#all(
+      `SELECT key FROM sessions INDEXED BY sessions_by_creator WHERE created_by = ? AND (archived_at IS NOT NULL) = ? ORDER BY created_at DESC LIMIT ?`,
+      by, archived ? 1 : 0, limit,
+    ).map((r) => r.key as string);
+  }
+
+  /// The keys of a workspace's sessions (`ws`; null rows are the home one's), the latest first: unarchived by when they
+  /// were last active (sessions_live), archived by when they were archived (sessions_put_away); at most `limit` rows looked
+  /// at, so a workspace with few of another's beside them stays bounded.
+  sessionsOfWorkspace(ws: string | null, archived: boolean, limit: number): string[] {
+    const rows = archived
+      ? this.#all("SELECT key, ws FROM sessions INDEXED BY sessions_put_away WHERE archived_at IS NOT NULL ORDER BY archived_at DESC LIMIT ?", limit * 4)
+      : this.#all("SELECT key, ws FROM sessions INDEXED BY sessions_live WHERE archived_at IS NULL ORDER BY last_active_at DESC LIMIT ?", limit * 4);
+    return rows.filter((r) => r.ws === null || r.ws === ws).slice(0, limit).map((r) => r.key as string);
+  }
+
   /// The person session `key` works for, as a creator reference (lowercased): whoever its chat was started for, its
   /// createdBy (a chat an agent opened: its opener's starter, though no one has written in it yet); a session from before
   /// that was kept, the first person who wrote in it. null: neither.

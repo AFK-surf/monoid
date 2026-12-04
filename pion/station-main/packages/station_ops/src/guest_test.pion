@@ -1,0 +1,137 @@
+// The local guest API's settings and tokens (Node `station/test/guest-api.test.ts` counterparts).
+
+import "base_codec"
+import "station_common"
+
+fn guest_rep(s : String, n : Int) -> String {
+  let sb = StringBuilder::new()
+  for _ in 0..<n {
+    sb.write_string(s)
+  }
+  sb.to_string()
+}
+
+fn guest_cfg(text : String) -> base_codec::Json {
+  match base_codec::json_parse(text) {
+    base_codec::JsonParseResult::Ok(j) => j
+    _ => panic("bad test json")
+  }
+}
+
+test "guestApi takes no address and only a port of 0 or 1024..65535" {
+  let refused = fn(t : String, want : String) -> Unit {
+    match check_guest_api(base_codec::json_get(guest_cfg(t), "guestApi")) {
+      Some(e) => assert_true(e.contains(want), "refusal says " + want + ": " + e)
+      None => panic("expected a refusal for " + t)
+    }
+  }
+  refused("{\"guestApi\":{\"enabled\":true,\"host\":\"0.0.0.0\"}}", "127.0.0.1 only")
+  refused("{\"guestApi\":{\"enabled\":true,\"bind\":\"::\"}}", "127.0.0.1 only")
+  refused("{\"guestApi\":{\"address\":\"10.0.0.1\"}}", "127.0.0.1 only")
+  refused("{\"guestApi\":{\"port\":80}}", "0 or 1024")
+  refused("{\"guestApi\":{\"port\":70000}}", "0 or 1024")
+  refused("{\"guestApi\":{\"port\":4800.5}}", "0 or 1024")
+  refused("{\"guestApi\":{\"enabled\":\"yes\"}}", "boolean")
+  refused("{\"guestApi\":{\"tunnel\":true}}", "unknown field")
+  refused("{\"guestApi\":[]}", "an object")
+  assert_true(check_guest_api(base_codec::json_get(guest_cfg("{\"guestApi\":{\"enabled\":true,\"port\":0}}"), "guestApi")).is_none(), "port 0")
+  assert_true(check_guest_api(base_codec::json_get(guest_cfg("{\"guestApi\":{\"enabled\":false,\"port\":4800}}"), "guestApi")).is_none(), "port 4800")
+  assert_true(check_guest_api(None).is_none(), "none")
+  let (on, port) = guest_api_of(guest_cfg("{\"guestApi\":{\"enabled\":true,\"port\":4800}}"))
+  assert_true(on && port == 4800, "taken")
+  let (off, _) = guest_api_of(guest_cfg("{\"guestApi\":{\"enabled\":true,\"host\":\"0.0.0.0\"}}"))
+  assert_true(!off, "a bad guestApi is off")
+  let (none, _) = guest_api_of(guest_cfg("{}"))
+  assert_true(!none, "off unless enabled")
+}
+
+test "the default config check refuses a guestApi with an address" {
+  let check = fn(raw : base_codec::Json, _d : String) -> Option[String] { check_guest_api(base_codec::json_get(raw, "guestApi")) }
+  assert_true(check(guest_cfg("{\"guestApi\":{\"host\":\"0.0.0.0\"}}"), "/d").is_some(), "refused")
+  match guest_api_edited(guest_cfg("{\"guestApi\":{\"enabled\":false}}"), [("enabled", base_codec::json_bool(true)), ("port", base_codec::json_int(4801))]) {
+    Ok(next) => assert_eq_str(base_codec::json_stringify(next), "{\"enabled\":true,\"port\":4801}", "edited")
+    Err(e) => panic(e)
+  }
+  assert_true(guest_api_edited(guest_cfg("{}"), [("host", base_codec::json_str("0.0.0.0"))]).is_err(), "no host")
+  assert_true(guest_api_edited(guest_cfg("{}"), [("port", base_codec::json_int(22))]).is_err(), "no low port")
+}
+
+test "labels never look like an email, hold no control characters and stay short" {
+  let label = fn(s : String) -> Result[String, String] { clean_guest_label(Some(base_codec::json_str(s))) }
+  assert_true(label("ada@example.com").is_err(), "email")
+  assert_true(label("a\u{7}b").is_err(), "control")
+  assert_true(label("a\u{85}b").is_err(), "C1 control")
+  assert_true(label(guest_rep("x", 41)).is_err(), "too long")
+  assert_eq_str(label(guest_rep("x", 40)).unwrap_or(""), guest_rep("x", 40), "40 is fine")
+  assert_eq_str(label("  ").unwrap_or(""), "guest", "blank")
+  assert_eq_str(clean_guest_label(None).unwrap_or(""), "guest", "none")
+  assert_true(guest_scope_of(Some(base_codec::json_str("admin"))).is_err(), "no admin scope")
+  assert_eq_str(guest_scope_of(None).unwrap_or(""), "guest", "default scope")
+}
+
+test "tokens are matched by their SHA-256 in constant time and a malformed file is refused whole" {
+  let token = "sfg_" + guest_rep("A", 43)
+  let row = GuestToken::{ id: "g_0123abcd", label: "probe", level: "read", hash: hash_guest_token(token), created_at: 5L }
+  let text = guest_tokens_text([row])
+  assert_true(!text.contains(token), "the token is never kept")
+  match parse_guest_tokens(text) {
+    Ok(ts) => {
+      assert_true(ts.length() == 1, "one")
+      assert_eq_str(ts[0].level, "read", "scope kept")
+      match match_guest_token(ts, token) {
+        Some(t) => assert_eq_str(t.id, "g_0123abcd", "matched")
+        None => panic("expected a match")
+      }
+      assert_true(match_guest_token(ts, "sfg_" + guest_rep("B", 43)).is_none(), "another token")
+      assert_true(match_guest_token(ts, "nonsense").is_none(), "not a token")
+      assert_true(match_guest_token(ts, row.hash).is_none(), "the hash is no token")
+    }
+    Err(e) => panic(e)
+  }
+  assert_true(parse_guest_tokens("{nonsense").is_err(), "not JSON")
+  assert_true(parse_guest_tokens("{\"version\":2,\"tokens\":[]}").is_err(), "not version 1")
+  assert_true(parse_guest_tokens("{\"version\":1,\"tokens\":[{\"id\":\"x\",\"hash\":\"00\",\"createdAt\":1}]}").is_err(), "malformed")
+  assert_true(is_guest_name("guest:g_0123abcd") && is_guest_name(" Guest:x") && !is_guest_name("ada@example.com"), "guest names")
+}
+
+test "tokens made and revoked on the disk keep no token, and a link in the file's place is refused" {
+  let mem = MemFs::new()
+  mem.put_dir("/d")
+  let fs = mem.ops()
+  let mut n = 0
+  let random = fn(k : Int) -> Result[Bytes, String] {
+    n = n + 1
+    let sb = StringBuilder::new()
+    for i in 0..<k {
+      let v = (i * 7 + n) & 0xFF
+      let digits = "0123456789abcdef"
+      sb.write_string(digits.slice(v / 16, v / 16 + 1))
+      sb.write_string(digits.slice(v % 16, v % 16 + 1))
+    }
+    match base_codec::hex_decode(sb.to_string()) {
+      Some(b) => Ok(b)
+      None => Err("hex")
+    }
+  }
+  let made = match create_guest_token(fs, "/d", Some(base_codec::json_str("cli")), Some(base_codec::json_str("workspace")), 9L, random) {
+    Ok(j) => j
+    Err(e) => panic(e)
+  }
+  let token = station_common::json_str_field(made, "token").unwrap_or("")
+  let id = station_common::json_str_field(made, "id").unwrap_or("")
+  assert_true(token.starts_with("sfg_") && token.length() == 47, "token shape: " + token)
+  let on_disk = match (fs.read_bytes)("/d/guest-tokens.json") {
+    Ok(b) => b.to_string()
+    Err(_) => panic("written")
+  }
+  assert_true(!on_disk.contains(token), "the token is never written")
+  let cache = GuestTokenCache::new(fs, "/d")
+  match cache.match_authorization(Some("Bearer " + token)) {
+    Some(t) => assert_eq_str(t.level, "workspace", "matched by its hash")
+    None => panic("expected the token to count")
+  }
+  assert_true(cache.match_authorization(Some("Basic " + token)).is_none(), "bearer only")
+  assert_true(revoke_guest_token(fs, "/d", id).unwrap_or(false), "revoked")
+  assert_true(cache.match_authorization(Some("Bearer " + token)).is_none(), "a revoked token counts no more")
+  assert_true(!revoke_guest_token(fs, "/d", id).unwrap_or(true), "nothing to revoke twice")
+}

@@ -110,7 +110,8 @@ fn is_valid_person_tag(raw : String) -> Bool {
 
 fn person_of_created_by(created_by : String) -> String {
   let by = js_json::trim_js(created_by)
-  if by.starts_with("slack:") {
+  // (a local guest is no member: no one's memory is theirs)
+  if by.starts_with("slack:") || station_common::ascii_lower(by).starts_with("guest:") {
     ""
   } else {
     let email = station_common::ascii_lower(by)

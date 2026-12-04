@@ -18,7 +18,7 @@ fn test_new_asks() -> ManagedMcpAsks {
 }
 
 fn default_call_context(session : String) -> CallContext {
-  CallContext::{ session: session, unbound_reason: None }
+  CallContext::{ session: session, unbound_reason: None, guest: false }
 }
 
 fn make_outward_tool_decl(name : String, description : String, input_schema : base_codec::Json) -> ToolDecl {
@@ -224,6 +224,7 @@ test "speaks: unbound outward guard refuses OUTWARD and dynamic outward tools wh
   let unbound_ctx = CallContext::{
     session: "s1",
     unbound_reason: Some(UNBOUND_REFUSAL),
+    guest: false,
   }
   let out_list = outward_tools()
   for i in 0..<out_list.length() {
@@ -315,6 +316,7 @@ test "registry: fitted budget, PRIORITY ordering, HIDDEN omission, and station_t
       CallContext::{
         session: s,
         unbound_reason: if unbound { Some(UNBOUND_REFUSAL) } else { None },
+        guest: false,
       }
     },
     static_tools: fn() { all },
@@ -1358,4 +1360,19 @@ test "a deferred tool reached through station_tool is marked for its door, and i
   )
   let ok = "{\"jsonrpc\":\"2.0\",\"id\":7,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"started\"}]}}"
   assert_eq_str(with_parameters_in_rpc(ok, marked), ok, "an answer that is no refusal is as it is")
+}
+
+test "a guest's chat never runs or lists a member's tools, whoever it names" {
+  let guest_ctx = CallContext::{ session: "chat:g", unbound_reason: None, guest: true }
+  let member_ctx = CallContext::{ session: "chat:m", unbound_reason: None, guest: false }
+  for name in station_ops::GUEST_REFUSED_TOOLS {
+    match check_call_guard(guest_ctx, name, false, base_codec::json_obj([("person", base_codec::json_str("ada@example.com"))])) {
+      Some(why) => assert_true(why == station_ops::GUEST_STARTER_REFUSED, "refused " + name)
+      None => panic("a guest's chat ran " + name)
+    }
+    assert_true(!is_visible_in_context(guest_ctx, name), "hidden " + name)
+  }
+  assert_true(check_call_guard(guest_ctx, "chat_post", false, base_codec::json_obj([])).is_none(), "chat_post stays")
+  assert_true(check_call_guard(member_ctx, "secret_use", false, base_codec::json_obj([])).is_none(), "members keep their tools")
+  assert_true(is_visible_in_context(member_ctx, "secret_use"), "listed for members")
 }

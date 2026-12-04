@@ -73,7 +73,7 @@ Cross-platform C11 + Rust system primitives plus a Pion wrapper (`packages/stati
 - `packages/station_vault`: secret vault runtime: `vault`, `grants`, `proxy` (HTTP/CONNECT injector), `ssh_agent` (RFC-compliant Unix/named-pipe signer), `scrub` (output redactor).
 - `packages/station_rig`: rig grant and revocation policy (`grants`, `revoked`, `role` checks, workspace-scoped authorization over `pion/rules/packages/{form,lock,role}`), and `rig_carry` (`RigRetries`: what could not be brought to a rig, due again with a backoff, run by `whole_daemon_rigs.pion` `rig_carry_due` on the tick).
 - `packages/station_hooks_tui`: native replacements for the 3 station `.mjs` helpers: `mcp` stdio JSON-RPC bridge, `repo_rules_hook` AGENTS.md/CLAUDE.md injector, `subagent_hook` guard, `tui_session` interactive driver.
-- `packages/station_cli`: the 9 station CLI subcommands: `id`, `status`, `lock`, `channel`, `enroll`, `update` (Ed25519 `update_signed`, `SFDELTA1`), `heap`, `admin`, `worktree` (CoW `--detach`/`-b`/`-B`/checkout). Production wiring must supply:
+- `packages/station_cli`: the 10 station CLI subcommands: `id`, `status`, `lock`, `channel`, `enroll`, `update` (Ed25519 `update_signed`, `SFDELTA1`), `heap`, `admin`, `worktree` (CoW `--detach`/`-b`/`-B`/checkout), `guest` (the local guest API's switch and tokens). Production wiring must supply:
   - a CSPRNG, verbatim-symlink `copy_dir`, and `run_git` (through `station_sys::proc_spawn`, stripping repo-pinning `GIT_*` env vars);
   - `same_cloneable_volume` / `clone_file` / `clone_tree`;
   - for `admin`: bundled Mozilla WebPKI roots (`client/shell/src/tls.rs` `webpki-roots`) plus explicit `ca_pem` TLS.
@@ -167,6 +167,7 @@ Production OS adapter layer and transport-independent full-station business core
   - Workspace-scoped SQLite `status`/`chats`/`projects`/SQL-bounded `search`/`jobs`/`overview` (workspace-scoped Drive roots); `"thread"` SSE events on `POST /threads/:id/messages`.
   - Raw-binary 1:1 Drive `PUT /drive/upload` (required `total`; overwrite only with an explicit `replace=1`) and `GET /drive/read` (`stillfail-total` + `stillfail-mtime`).
   - `station_rules_bridge` crypto verification, `ThumbPort`, `ScreenHub`.
+- `packages/station_whole/src/guest_api.pion` and `packages/station_whole/src/guest_admin.pion`: the local guest API's requests and MCP over a `GuestHost` port, and its `/guest-api` admin ops (Node `station/src/guest/`); its settings and tokens are `packages/station_ops/src/guest.pion`, over `OpsFs` so no `station_sys` call is reachable from the packages' unit tests (which link no natives).
 - `packages/station_whole/src/whole_core.pion`: unified `WholeCore` facade.
   - Live clock (`host_shim::wall_ms`); atomic `open_after_predecessor_gone` plus a single `ready` gate (`/mcp` answers `503` before ready).
   - `RemoteManager`-backed `MixedRig` isolation with top-level rig payload passthrough and wire-aligned `task.*`/`session.size`.
@@ -182,7 +183,7 @@ Production OS adapter layer and transport-independent full-station business core
 
 The `stillfail-station-pion` entrypoint.
 
-`--version` prints `stillfail-station-pion 0.1.0 roles:rig,whole commands:id,status,lock,channel,enroll,update,heap,admin,worktree`.
+`--version` prints `stillfail-station-pion 0.1.0 roles:rig,whole commands:id,status,lock,channel,enroll,update,heap,admin,worktree,guest`.
 
 #### Engines and roles
 
@@ -215,6 +216,7 @@ Its helpers are split by concern into `packages/station_main/src/daemon_core_mux
 - `packages/station_main/src/whole_daemon_peer_rpc.pion`: peer RPCs and peer RPC streams;
 - `packages/station_main/src/whole_daemon_admin_door.pion` and `packages/station_main/src/whole_daemon_admin_routes.pion`: the `stillfail/admin/1` door and its request routing;
 - `packages/station_main/src/whole_daemon_mcp_door.pion`: the loopback `/mcp` door;
+- `packages/station_main/src/whole_daemon_guest_door.pion`: the local guest API's loopback door (opened once the agents' door is announced, `mux_door` token offsets `400 + 10·n`), its writes going through the admin routes as `guest:<token id>` and its event streams fed by `EventsHub::on_emit` and `setRunning`;
 - `packages/station_main/src/whole_daemon_port_forward.pion`: the `stillfail/http/1` port forward;
 - `packages/station_main/src/whole_daemon_role_done.pion`: `mux_role` completions.
 
@@ -260,7 +262,7 @@ Further whole-daemon guarantees:
 
 #### CLI, hooks and smoke modes
 
-- `id`/`status`/`lock`/`channel`/`enroll`/`update`/`heap`/`admin`/`worktree` dispatch through `packages/station_main/src/cli_main.pion`'s production `CliPorts` over `station_cli`: OS CSPRNG, verbatim-symlink `copy_dir`, bundled Mozilla WebPKI roots (`client/shell/src/tls.rs` `webpki-roots`) plus explicit `ca_pem` TLS, `libcrux` verification.
+- `id`/`status`/`lock`/`channel`/`enroll`/`update`/`heap`/`admin`/`worktree`/`guest` dispatch through `packages/station_main/src/cli_main.pion`'s production `CliPorts` over `station_cli`: OS CSPRNG, verbatim-symlink `copy_dir`, bundled Mozilla WebPKI roots (`client/shell/src/tls.rs` `webpki-roots`) plus explicit `ca_pem` TLS, `libcrux` verification.
 - `repo-rules-hook`/`subagent-hook`/`claude-tui` (and their `.mjs` paths) dispatch through `packages/station_main/src/hooks_tui_main.pion` over `station_hooks_tui`, `station_sys`, `station_http`, and `host_shim`.
 - `--smoke-sys`: live `station_sys` FFI linking.
 - `--smoke-pool`: `station_pool` on real threads (200 interactive jobs answered through the doorbell while a bulk job holds the shell, then cancel, join, shell stop).
