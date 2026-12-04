@@ -33,7 +33,7 @@ fn keep_book() -> Book {
 /// A reading of `key` of a file whose kept places are put in `told` (where, of how long).
 fn keep_reading(key : String, told : Array[(Double, Double)]) -> Reading {
   let r = reading_for(key)
-  r.file = Some({ let __mbt_su_b_7298 : ViewerFile = blob_file("abcd".to_bytes(), "book.txt", 4.0, save=fn() { }); ViewerFile::{ name: __mbt_su_b_7298.name, size: __mbt_su_b_7298.size, mtime: __mbt_su_b_7298.mtime, mime: __mbt_su_b_7298.mime, kind: __mbt_su_b_7298.kind, title: __mbt_su_b_7298.title, key: __mbt_su_b_7298.key, bytes: __mbt_su_b_7298.bytes, read: __mbt_su_b_7298.read, stream: __mbt_su_b_7298.stream, direct: __mbt_su_b_7298.direct, beside: __mbt_su_b_7298.beside, place: __mbt_su_b_7298.place, keep_place: fn(at, of) { told.push((at, of)) }, save: __mbt_su_b_7298.save, facts: __mbt_su_b_7298.facts } })
+  r.file = Some({ let __mbt_su_b_7274 : ViewerFile = blob_file("abcd".to_bytes(), "book.txt", 4.0, save=fn() { }); ViewerFile::{ name: __mbt_su_b_7274.name, size: __mbt_su_b_7274.size, mtime: __mbt_su_b_7274.mtime, mime: __mbt_su_b_7274.mime, kind: __mbt_su_b_7274.kind, title: __mbt_su_b_7274.title, key: __mbt_su_b_7274.key, bytes: __mbt_su_b_7274.bytes, read: __mbt_su_b_7274.read, stream: __mbt_su_b_7274.stream, direct: __mbt_su_b_7274.direct, beside: __mbt_su_b_7274.beside, place: __mbt_su_b_7274.place, keep_place: fn(at, of) { told.push((at, of)) }, save: __mbt_su_b_7274.save, facts: __mbt_su_b_7274.facts } })
   r.book.set(Some(keep_book()))
   r
 }
@@ -44,10 +44,10 @@ test "a reader left where it last held still tells nothing again" {
   let r = keep_reading("keep-still", told)
   r.place.set((2, 0.0))
   reader_keep(r, keep_book())
-  { let __mbt_aa_7299 = told; let __mbt_aa_7300 = [(2.0, 4.0)]; if !(__mbt_aa_7299 == __mbt_aa_7300) { panic("assert_eq failed at reader_keep_wbtest.mbt:35") } }
+  { let __mbt_aa_7275 = told; let __mbt_aa_7276 = [(2.0, 4.0)]; if !(__mbt_aa_7275 == __mbt_aa_7276) { panic("assert_eq failed at reader_keep_wbtest.mbt:35") } }
   // left where it was kept: nothing more said
   reader_let_go("keep-still")
-  { let __mbt_aa_7301 = told; let __mbt_aa_7302 = [(2.0, 4.0)]; if !(__mbt_aa_7301 == __mbt_aa_7302) { panic("assert_eq failed at reader_keep_wbtest.mbt:38") } }
+  { let __mbt_aa_7277 = told; let __mbt_aa_7278 = [(2.0, 4.0)]; if !(__mbt_aa_7277 == __mbt_aa_7278) { panic("assert_eq failed at reader_keep_wbtest.mbt:38") } }
 }
 
 ///|
@@ -59,5 +59,5 @@ test "a reader left after it moved tells where once" {
   // moved on, and left before it held still there
   r.place.set((3, 0.0))
   reader_let_go("keep-moved")
-  { let __mbt_aa_7303 = told; let __mbt_aa_7304 = [(1.0, 4.0), (3.0, 4.0)]; if !(__mbt_aa_7303 == __mbt_aa_7304) { panic("assert_eq failed at reader_keep_wbtest.mbt:50") } }
+  { let __mbt_aa_7279 = told; let __mbt_aa_7280 = [(1.0, 4.0), (3.0, 4.0)]; if !(__mbt_aa_7279 == __mbt_aa_7280) { panic("assert_eq failed at reader_keep_wbtest.mbt:50") } }
 }

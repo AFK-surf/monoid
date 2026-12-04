@@ -41,11 +41,11 @@ test "skeletons: a line half across, a circle, a block and a card, none of them 
   for w in [390.0, 1280.0] {
     let t = skel2(w=w)
     // (read out: 别处 and the button after them alone)
-    { let __mbt_aa_8668 = mbt_compat::arr_map(t.all(.Button), fn(s) { s.label }); let __mbt_aa_8669 = ["别处", "之后"]; if !(__mbt_aa_8668 == __mbt_aa_8669) { panic("assert_eq failed at skeleton_node_wbtest.mbt:29") } }
+    { let __mbt_aa_8644 = mbt_compat::arr_map(t.all(.Button), fn(s) { s.label }); let __mbt_aa_8645 = ["别处", "之后"]; if !(__mbt_aa_8644 == __mbt_aa_8645) { panic("assert_eq failed at skeleton_node_wbtest.mbt:29") } }
     t.act(.Button, .Focus, label="别处")
     t.tab()
-    { let __mbt_aa_8670 = mbt_compat::opt_map(t.focused(), fn(s) { s.label }); if !(__mbt_aa_8670 == Some("之后")) { panic("assert_eq failed at skeleton_node_wbtest.mbt:32") } }
-    { let __mbt_aa_8671 = t.audit(); let __mbt_aa_8672 : String = "\{mbt_compat::double_to_string(w)}"; if !(__mbt_aa_8671 == []) { panic("assert_eq failed at skeleton_node_wbtest.mbt:33" + ": " + __mbt_aa_8672) } }
+    { let __mbt_aa_8646 = mbt_compat::opt_map(t.focused(), fn(s) { s.label }); if !(__mbt_aa_8646 == Some("之后")) { panic("assert_eq failed at skeleton_node_wbtest.mbt:32") } }
+    { let __mbt_aa_8647 = t.audit(); let __mbt_aa_8648 : String = "\{mbt_compat::double_to_string(w)}"; if !(__mbt_aa_8647 == []) { panic("assert_eq failed at skeleton_node_wbtest.mbt:33" + ": " + __mbt_aa_8648) } }
   }
 }
 
@@ -53,15 +53,15 @@ test "skeletons: a line half across, a circle, a block and a card, none of them 
 test "skeletons pulse as a wait read by the clock's cycle (no motion set off), all in step: what they draw differs half a pulse on, and is the same a whole pulse on" {
   let t = skel2()
   let tree = mbt_compat::opt_unwrap(ui::view_tree())
-  { let __mbt_aa_8673 = tree.cycle_read(); let __mbt_aa_8674 : String = "a wait read by the clock"; if !(__mbt_aa_8673) { panic("assertion failed at skeleton_node_wbtest.mbt:41: " + __mbt_aa_8674) } }
-  { let __mbt_aa_8675 = !tree.clock_read(); let __mbt_aa_8676 : String = "no motion"; if !(__mbt_aa_8675) { panic("assertion failed at skeleton_node_wbtest.mbt:42: " + __mbt_aa_8676) } }
+  { let __mbt_aa_8649 = tree.cycle_read(); let __mbt_aa_8650 : String = "a wait read by the clock"; if !(__mbt_aa_8649) { panic("assertion failed at skeleton_node_wbtest.mbt:41: " + __mbt_aa_8650) } }
+  { let __mbt_aa_8651 = !tree.clock_read(); let __mbt_aa_8652 : String = "no motion"; if !(__mbt_aa_8651) { panic("assertion failed at skeleton_node_wbtest.mbt:42: " + __mbt_aa_8652) } }
   let at0 = skel2_alphas(t)
   t.run_for(skeleton_ms / 2.0)
   let half = skel2_alphas(t)
   t.run_for(skeleton_ms / 2.0)
   let whole = skel2_alphas(t)
-  { let __mbt_aa_8677 = half != at0; let __mbt_aa_8678 : String = "half a pulse on: as drawn at first"; if !(__mbt_aa_8677) { panic("assertion failed at skeleton_node_wbtest.mbt:48: " + __mbt_aa_8678) } }
-  { let __mbt_aa_8679 = whole; let __mbt_aa_8680 = at0; if !(__mbt_aa_8679 == __mbt_aa_8680) { panic("assert_eq failed at skeleton_node_wbtest.mbt:49") } }
+  { let __mbt_aa_8653 = half != at0; let __mbt_aa_8654 : String = "half a pulse on: as drawn at first"; if !(__mbt_aa_8653) { panic("assertion failed at skeleton_node_wbtest.mbt:48: " + __mbt_aa_8654) } }
+  { let __mbt_aa_8655 = whole; let __mbt_aa_8656 = at0; if !(__mbt_aa_8655 == __mbt_aa_8656) { panic("assert_eq failed at skeleton_node_wbtest.mbt:49") } }
 }
 
 ///|
@@ -74,6 +74,6 @@ test "skeletons with motion reduced: still, a soft ground, nothing of the clock 
   t.run_for(skeleton_ms / 2.0)
   let half = skel2_alphas(t)
   ui::set_motion_chosen(Option::None)
-  { let __mbt_aa_8681 = !read; let __mbt_aa_8682 : String = "nothing of the clock read"; if !(__mbt_aa_8681) { panic("assertion failed at skeleton_node_wbtest.mbt:62: " + __mbt_aa_8682) } }
-  { let __mbt_aa_8683 = half; let __mbt_aa_8684 = at0; if !(__mbt_aa_8683 == __mbt_aa_8684) { panic("assert_eq failed at skeleton_node_wbtest.mbt:63") } }
+  { let __mbt_aa_8657 = !read; let __mbt_aa_8658 : String = "nothing of the clock read"; if !(__mbt_aa_8657) { panic("assertion failed at skeleton_node_wbtest.mbt:62: " + __mbt_aa_8658) } }
+  { let __mbt_aa_8659 = half; let __mbt_aa_8660 = at0; if !(__mbt_aa_8659 == __mbt_aa_8660) { panic("assert_eq failed at skeleton_node_wbtest.mbt:63") } }
 }

@@ -20,10 +20,10 @@ test "at the default size of words a fill chip's, a tag's and a video capsule's 
   let t = ui::Tester::new(fn(_c) { }, w=400.0, h=200.0, tree=fn(root) { root.box(fn(_b) { }, loc="src/controls/words_box_wbtest.mbt:6:74-6:95@ui") |> ignore }, loc="src/controls/words_box_wbtest.mbt:6:11-6:108@ui")
   t.draw()
   for _ in 0..<2 {
-    { let __mbt_aa_10317 = physical_equal(chip_box_at(1.0, false), chip_box); if !(__mbt_aa_10317) { panic("assertion failed at words_box_wbtest.mbt:9: expected true") } }
-    { let __mbt_aa_10318 = physical_equal(chip_box_at(1.0, true), chip_box_small); if !(__mbt_aa_10318) { panic("assertion failed at words_box_wbtest.mbt:10: expected true") } }
-    { let __mbt_aa_10319 = physical_equal(box_at(tag_kept, tag_box, tag_h, tag_words, 1.0), tag_box); if !(__mbt_aa_10319) { panic("assertion failed at words_box_wbtest.mbt:11: expected true") } }
-    { let __mbt_aa_10320 = physical_equal(box_at(video_capsule_kept, video_capsule_box, video_capsule_h, video_capsule_words, 1.0), video_capsule_box); if !(__mbt_aa_10320) { panic("assertion failed at words_box_wbtest.mbt:12: expected true") } }
+    { let __mbt_aa_10293 = physical_equal(chip_box_at(1.0, false), chip_box); if !(__mbt_aa_10293) { panic("assertion failed at words_box_wbtest.mbt:9: expected true") } }
+    { let __mbt_aa_10294 = physical_equal(chip_box_at(1.0, true), chip_box_small); if !(__mbt_aa_10294) { panic("assertion failed at words_box_wbtest.mbt:10: expected true") } }
+    { let __mbt_aa_10295 = physical_equal(box_at(tag_kept, tag_box, tag_h, tag_words, 1.0), tag_box); if !(__mbt_aa_10295) { panic("assertion failed at words_box_wbtest.mbt:11: expected true") } }
+    { let __mbt_aa_10296 = physical_equal(box_at(video_capsule_kept, video_capsule_box, video_capsule_h, video_capsule_words, 1.0), video_capsule_box); if !(__mbt_aa_10296) { panic("assertion failed at words_box_wbtest.mbt:12: expected true") } }
   }
 }
 
@@ -32,9 +32,9 @@ test "at 1.3 a tag's box is another, the same one asked again; at 1 its own agai
   let t = ui::Tester::new(fn(_c) { }, w=400.0, h=200.0, tree=fn(root) { root.box(fn(_b) { }, loc="src/controls/words_box_wbtest.mbt:23:74-23:95@ui") |> ignore }, loc="src/controls/words_box_wbtest.mbt:23:11-23:108@ui")
   t.draw()
   let large = box_at(tag_kept, tag_box, tag_h, tag_words, 1.3)
-  { let __mbt_aa_10321 = !physical_equal(large, tag_box); if !(__mbt_aa_10321) { panic("assertion failed at words_box_wbtest.mbt:26: expected true") } }
-  { let __mbt_aa_10322 = physical_equal(box_at(tag_kept, tag_box, tag_h, tag_words, 1.3), large); if !(__mbt_aa_10322) { panic("assertion failed at words_box_wbtest.mbt:27: expected true") } }
-  { let __mbt_aa_10323 = physical_equal(box_at(tag_kept, tag_box, tag_h, tag_words, 1.0), tag_box); if !(__mbt_aa_10323) { panic("assertion failed at words_box_wbtest.mbt:28: expected true") } }
+  { let __mbt_aa_10297 = !physical_equal(large, tag_box); if !(__mbt_aa_10297) { panic("assertion failed at words_box_wbtest.mbt:26: expected true") } }
+  { let __mbt_aa_10298 = physical_equal(box_at(tag_kept, tag_box, tag_h, tag_words, 1.3), large); if !(__mbt_aa_10298) { panic("assertion failed at words_box_wbtest.mbt:27: expected true") } }
+  { let __mbt_aa_10299 = physical_equal(box_at(tag_kept, tag_box, tag_h, tag_words, 1.0), tag_box); if !(__mbt_aa_10299) { panic("assertion failed at words_box_wbtest.mbt:28: expected true") } }
 }
 
 ///|
@@ -60,10 +60,10 @@ test "a tag 18 high at the default size of words; at 1.3 as high as its words' l
     (h, f)
   }
   let (h1, f1) = made(1.0)
-  { let __mbt_aa_10324 = h1; let __mbt_aa_10325 = tag_h; if !(__mbt_aa_10324 == __mbt_aa_10325) { panic("assert_eq failed at words_box_wbtest.mbt:54") } }
-  { let __mbt_aa_10326 = f1; if !(__mbt_aa_10326 == []) { panic("assert_eq failed at words_box_wbtest.mbt:55") } }
+  { let __mbt_aa_10300 = h1; let __mbt_aa_10301 = tag_h; if !(__mbt_aa_10300 == __mbt_aa_10301) { panic("assert_eq failed at words_box_wbtest.mbt:54") } }
+  { let __mbt_aa_10302 = f1; if !(__mbt_aa_10302 == []) { panic("assert_eq failed at words_box_wbtest.mbt:55") } }
   let (h13, f13) = made(1.3)
-  { let __mbt_aa_10327 = h13; let __mbt_aa_10328 = ui::sp_at(1.3, 16.0); if !(__mbt_aa_10327 == __mbt_aa_10328) { panic("assert_eq failed at words_box_wbtest.mbt:57") } }
-  { let __mbt_aa_10329 = h13 > tag_h; if !(__mbt_aa_10329) { panic("assertion failed at words_box_wbtest.mbt:58: expected true") } }
-  { let __mbt_aa_10330 = f13; if !(__mbt_aa_10330 == []) { panic("assert_eq failed at words_box_wbtest.mbt:59") } }
+  { let __mbt_aa_10303 = h13; let __mbt_aa_10304 = ui::sp_at(1.3, 16.0); if !(__mbt_aa_10303 == __mbt_aa_10304) { panic("assert_eq failed at words_box_wbtest.mbt:57") } }
+  { let __mbt_aa_10305 = h13 > tag_h; if !(__mbt_aa_10305) { panic("assertion failed at words_box_wbtest.mbt:58: expected true") } }
+  { let __mbt_aa_10306 = f13; if !(__mbt_aa_10306 == []) { panic("assert_eq failed at words_box_wbtest.mbt:59") } }
 }

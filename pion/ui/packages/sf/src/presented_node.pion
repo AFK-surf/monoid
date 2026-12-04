@@ -240,7 +240,7 @@ pub fn presented_nodes(root : view::View, loc~ : String = "") -> Unit {
       stage_node(row, open, x, fn() { done(fn() { }) }, fn() { dismissed_now(serial) }, shown=shown, gone=gone, covered=covered)
       // (one of nodes that goes in steps in the middle of the window: its steps pages of one dialog)
       // (one of nodes that goes in steps in the middle of the window: its steps pages of one dialog)
-      Shows::Panel(x) if (match x.nodes { __mbt_sp_6407 => (__mbt_sp_6407.steps == true) && (p.from == .Unanchored || x.form), _ => false }) => match x.nodes { __mbt_sp_6407 => steps_centred_node(row, open, x, fn() { done(fn() { }) }, fn() { dismissed_now(serial) }, p, shown=shown, gone=gone, dims=dims, covered=covered), _ => panic("unreachable") }
+      Shows::Panel(x) if (match x.nodes { __mbt_sp_6383 => (__mbt_sp_6383.steps == true) && (p.from == .Unanchored || x.form), _ => false }) => match x.nodes { __mbt_sp_6383 => steps_centred_node(row, open, x, fn() { done(fn() { }) }, fn() { dismissed_now(serial) }, p, shown=shown, gone=gone, dims=dims, covered=covered), _ => panic("unreachable") }
       Shows::Panel(x) if p.from == .Unanchored || x.form =>
       panel_centred_node(row, open, x, fn() { done(fn() { }) }, fn() { dismissed_now(serial) }, p, shown=shown, gone=gone, dims=dims, covered=covered)
       Shows::Panel(x) => {

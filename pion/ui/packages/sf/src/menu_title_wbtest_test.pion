@@ -39,8 +39,8 @@ fn titled_menu_tester(items : Array[Option[MenuItem]]) -> ui::Tester {
 test "a menu's title: over a heading of its own first, not drawn; over a row, drawn; its name either way" {
   let row = Some(menu_item_of("Willow 的桌面", fn() { }, icon="monitor"))
   let headed = titled_menu_tester([Some(menu_item_of("屏幕", fn() { }, heading=true)), row])
-  { let __mbt_aa_3968 = (headed.find("远程") is Option::None, headed.find("屏幕") is Some(_)); let __mbt_aa_3969 = (true, true); if !(__mbt_aa_3968 == __mbt_aa_3969) { panic("assert_eq failed at menu_title_wbtest.mbt:29") } }
-  { let __mbt_aa_3970 = headed.query(view::Role::Menu, label="远程") is Some(_); if !(__mbt_aa_3970) { panic("assertion failed at menu_title_wbtest.mbt:30: expected true") } }
+  { let __mbt_aa_3944 = (headed.find("远程") is Option::None, headed.find("屏幕") is Some(_)); let __mbt_aa_3945 = (true, true); if !(__mbt_aa_3944 == __mbt_aa_3945) { panic("assert_eq failed at menu_title_wbtest.mbt:29") } }
+  { let __mbt_aa_3946 = headed.query(view::Role::Menu, label="远程") is Some(_); if !(__mbt_aa_3946) { panic("assertion failed at menu_title_wbtest.mbt:30: expected true") } }
   let plain = titled_menu_tester([row])
-  { let __mbt_aa_3971 = plain.find("远程") is Some(_); if !(__mbt_aa_3971) { panic("assertion failed at menu_title_wbtest.mbt:32: expected true") } }
+  { let __mbt_aa_3947 = plain.find("远程") is Some(_); if !(__mbt_aa_3947) { panic("assertion failed at menu_title_wbtest.mbt:32: expected true") } }
 }

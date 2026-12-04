@@ -76,7 +76,7 @@ test "two tables of the same words, the core answering late, the one that asked 
   t.draw()
   t.draw()
   markdown_read.v = Option::None
-  { let __mbt_aa_9156 = (before, asked.length(), tn_drawn("Opus 5.5")); let __mbt_aa_9157 = ((1, 0), 1, 1); if !(__mbt_aa_9156 == __mbt_aa_9157) { panic("assert_eq failed at table_node_wbtest.mbt:68") } }
+  { let __mbt_aa_9132 = (before, asked.length(), tn_drawn("Opus 5.5")); let __mbt_aa_9133 = ((1, 0), 1, 1); if !(__mbt_aa_9132 == __mbt_aa_9133) { panic("assert_eq failed at table_node_wbtest.mbt:68") } }
 }
 
 ///|
@@ -89,7 +89,7 @@ test "two tables of the same words, the core answering at once: both told, asked
   }, sample=true)
   t.draw()
   markdown_read.v = Option::None
-  { let __mbt_aa_9158 = (asked, tn_drawn("Opus 5.5"), tn_drawn("c")); let __mbt_aa_9159 = ([tn_text], 2, 1); if !(__mbt_aa_9158 == __mbt_aa_9159) { panic("assert_eq failed at table_node_wbtest.mbt:85") } }
+  { let __mbt_aa_9134 = (asked, tn_drawn("Opus 5.5"), tn_drawn("c")); let __mbt_aa_9135 = ([tn_text], 2, 1); if !(__mbt_aa_9134 == __mbt_aa_9135) { panic("assert_eq failed at table_node_wbtest.mbt:85") } }
 }
 
 ///|
@@ -111,7 +111,7 @@ test "markdown_node asking first for the same words, a table_node reading them a
   t.draw()
   t.draw()
   markdown_read.v = Option::None
-  { let __mbt_aa_9160 = (before, asked.length(), tn_drawn("Opus 5.5")); let __mbt_aa_9161 = ((1, 0), 1, 2); if !(__mbt_aa_9160 == __mbt_aa_9161) { panic("assert_eq failed at table_node_wbtest.mbt:107") } }
+  { let __mbt_aa_9136 = (before, asked.length(), tn_drawn("Opus 5.5")); let __mbt_aa_9137 = ((1, 0), 1, 2); if !(__mbt_aa_9136 == __mbt_aa_9137) { panic("assert_eq failed at table_node_wbtest.mbt:107") } }
 }
 
 ///|
@@ -164,12 +164,12 @@ fn tn_copied() -> (String, String, Option[Int], Array[Array[String]], Array[((In
 ///|
 test "a table's copy key as nodes: its menu's Markdown, CSV and picture, the picture of all of it, past what shows" {
   let made = tn_copied()
-  { let __mbt_aa_9162 = made.0; let __mbt_aa_9163 = tn_wide; if !(__mbt_aa_9162 == __mbt_aa_9163) { panic("assert_eq failed at table_node_wbtest.mbt:169") } }
-  { let __mbt_aa_9164 = made.1; let __mbt_aa_9165 = "模型,输入,输出,缓存读,缓存写\nOpus 5.5,$15,$75,$1.5,$18.75"; if !(__mbt_aa_9164 == __mbt_aa_9165) { panic("assert_eq failed at table_node_wbtest.mbt:170") } }
+  { let __mbt_aa_9138 = made.0; let __mbt_aa_9139 = tn_wide; if !(__mbt_aa_9138 == __mbt_aa_9139) { panic("assert_eq failed at table_node_wbtest.mbt:169") } }
+  { let __mbt_aa_9140 = made.1; let __mbt_aa_9141 = "模型,输入,输出,缓存读,缓存写\nOpus 5.5,$15,$75,$1.5,$18.75"; if !(__mbt_aa_9140 == __mbt_aa_9141) { panic("assert_eq failed at table_node_wbtest.mbt:170") } }
   // (each said: Markdown and CSV words; the picture of some size, all of it drawn, past what shows of it)
-  let (__mbt_tup_9166, drawn) = made.4[0]; let (w, h) = __mbt_tup_9166
-  { let __mbt_aa_9167 = made.4.length() == 1 && w > 300 && h > 0 && drawn.length() > 10; let __mbt_aa_9168 : String = "\{made.0} \{made.1} \{mbt_compat::mbt_debug_render(match (made.2) { Some(__mbt_dbg_o_0) => mbt_compat::mbt_debug_some(mbt_compat::mbt_debug_leaf((__mbt_dbg_o_0).to_string())), None => mbt_compat::mbt_debug_none() })} \{w}x\{h} \{drawn.length()}"; if !(__mbt_aa_9167) { panic("assertion failed at table_node_wbtest.mbt:173: " + __mbt_aa_9168) } }
-  { let __mbt_aa_9169 = made.3.length() == 1 && made.3[0].contains("$18.75"); let __mbt_aa_9170 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = made.3; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_a_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; let __mbt_dbg_r_1 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_1 = 0; while __mbt_dbg_i_1 < __mbt_dbg_a_1.length() { __mbt_dbg_r_1.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_1[__mbt_dbg_i_1]))); __mbt_dbg_i_1 = __mbt_dbg_i_1 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_1) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_9169) { panic("assertion failed at table_node_wbtest.mbt:177: " + __mbt_aa_9170) } }
+  let (__mbt_tup_9142, drawn) = made.4[0]; let (w, h) = __mbt_tup_9142
+  { let __mbt_aa_9143 = made.4.length() == 1 && w > 300 && h > 0 && drawn.length() > 10; let __mbt_aa_9144 : String = "\{made.0} \{made.1} \{mbt_compat::mbt_debug_render(match (made.2) { Some(__mbt_dbg_o_0) => mbt_compat::mbt_debug_some(mbt_compat::mbt_debug_leaf((__mbt_dbg_o_0).to_string())), None => mbt_compat::mbt_debug_none() })} \{w}x\{h} \{drawn.length()}"; if !(__mbt_aa_9143) { panic("assertion failed at table_node_wbtest.mbt:173: " + __mbt_aa_9144) } }
+  { let __mbt_aa_9145 = made.3.length() == 1 && made.3[0].contains("$18.75"); let __mbt_aa_9146 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = made.3; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_a_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; let __mbt_dbg_r_1 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_1 = 0; while __mbt_dbg_i_1 < __mbt_dbg_a_1.length() { __mbt_dbg_r_1.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_1[__mbt_dbg_i_1]))); __mbt_dbg_i_1 = __mbt_dbg_i_1 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_1) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_9145) { panic("assertion failed at table_node_wbtest.mbt:177: " + __mbt_aa_9146) } }
 }
 
 ///|
@@ -191,7 +191,7 @@ test "two tables of the same words with a finger: one's key copied says so, the 
   let left = (keys(), copied())
   tt.run_for(copied_ms)
   markdown_read.v = Option::None
-  { let __mbt_aa_9171 = (both, one, left, (keys(), copied())); let __mbt_aa_9172 = ((2, 0), (1, 1), (1, 0), (1, 0)); if !(__mbt_aa_9171 == __mbt_aa_9172) { panic("assert_eq failed at table_node_wbtest.mbt:199") } }
+  { let __mbt_aa_9147 = (both, one, left, (keys(), copied())); let __mbt_aa_9148 = ((2, 0), (1, 1), (1, 0), (1, 0)); if !(__mbt_aa_9147 == __mbt_aa_9148) { panic("assert_eq failed at table_node_wbtest.mbt:199") } }
 }
 
 ///|
@@ -218,7 +218,7 @@ test "a table's menu open, its words changed and not read yet: its picture the t
   markdown_read.v = Option::None
   let shots = tt.shots()
   let drawn = tt.shot_drawn()
-  { let __mbt_aa_9173 = shots.length() == 1 && shots[0].contains("Opus 5.5") && drawn.length() == 1 && (drawn[0].0).0 > 0 && drawn[0].1.length() > 4; let __mbt_aa_9174 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = shots; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_a_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; let __mbt_dbg_r_1 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_1 = 0; while __mbt_dbg_i_1 < __mbt_dbg_a_1.length() { __mbt_dbg_r_1.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_1[__mbt_dbg_i_1]))); __mbt_dbg_i_1 = __mbt_dbg_i_1 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_1) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })} \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = mbt_compat::arr_map(drawn, fn(d) { (d.0, d.1.length()) }); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([{ let __mbt_dbg_t_11 = __mbt_dbg_t_1.0; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf((__mbt_dbg_t_11.0).to_string()), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_11.1).to_string())]) }, mbt_compat::mbt_debug_leaf((__mbt_dbg_t_1.1).to_string())]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_9173) { panic("assertion failed at table_node_wbtest.mbt:226: " + __mbt_aa_9174) } }
+  { let __mbt_aa_9149 = shots.length() == 1 && shots[0].contains("Opus 5.5") && drawn.length() == 1 && (drawn[0].0).0 > 0 && drawn[0].1.length() > 4; let __mbt_aa_9150 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = shots; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_a_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; let __mbt_dbg_r_1 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_1 = 0; while __mbt_dbg_i_1 < __mbt_dbg_a_1.length() { __mbt_dbg_r_1.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_1[__mbt_dbg_i_1]))); __mbt_dbg_i_1 = __mbt_dbg_i_1 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_1) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })} \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = mbt_compat::arr_map(drawn, fn(d) { (d.0, d.1.length()) }); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([{ let __mbt_dbg_t_11 = __mbt_dbg_t_1.0; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf((__mbt_dbg_t_11.0).to_string()), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_11.1).to_string())]) }, mbt_compat::mbt_debug_leaf((__mbt_dbg_t_1.1).to_string())]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_9149) { panic("assertion failed at table_node_wbtest.mbt:226: " + __mbt_aa_9150) } }
 }
 
 ///|
@@ -235,7 +235,7 @@ test "a table's copy key with keyboard and mouse, as the app's host follows the 
   tt.move_to(380.0, 390.0)
   tt.run_for(ui::move_most_ms)
   markdown_read.v = Option::None
-  { let __mbt_aa_9175 = (none, over, keys()); let __mbt_aa_9176 = (0, 1, 0); if !(__mbt_aa_9175 == __mbt_aa_9176) { panic("assert_eq failed at table_node_wbtest.mbt:246") } }
+  { let __mbt_aa_9151 = (none, over, keys()); let __mbt_aa_9152 = (0, 1, 0); if !(__mbt_aa_9151 == __mbt_aa_9152) { panic("assert_eq failed at table_node_wbtest.mbt:246") } }
 }
 
 ///|
@@ -273,22 +273,22 @@ fn tn_rich_drawn() -> Array[(Double, Double, Int64)] {
 ///|
 test "a table's cells in pieces as nodes (muted emphasis, code, struck through, bold beside emphasis, a link): drawn purely as nodes in their inks" {
   let made = tn_rich_drawn()
-  { let __mbt_aa_9177 = made.length() > 12; let __mbt_aa_9178 : String = "drawn: \{made.length()}"; if !(__mbt_aa_9177) { panic("assertion failed at table_node_wbtest.mbt:294: " + __mbt_aa_9178) } }
+  { let __mbt_aa_9153 = made.length() > 12; let __mbt_aa_9154 : String = "drawn: \{made.length()}"; if !(__mbt_aa_9153) { panic("assertion failed at table_node_wbtest.mbt:294: " + __mbt_aa_9154) } }
   // (none of it an old view's: no old view in the window)
   let head_emph = mbt_compat::arr_filter(mbt_compat::opt_unwrap(ui::view_tree()).drawn(), fn(d) { d.words == "样式" })
-  { let __mbt_aa_9179 = head_emph.length(); let __mbt_aa_9180 = 1; if !(__mbt_aa_9179 == __mbt_aa_9180) { panic("assert_eq failed at table_node_wbtest.mbt:297") } }
+  { let __mbt_aa_9155 = head_emph.length(); let __mbt_aa_9156 = 1; if !(__mbt_aa_9155 == __mbt_aa_9156) { panic("assert_eq failed at table_node_wbtest.mbt:297") } }
   for r in head_emph[0].runs {
-    { let __mbt_aa_9181 = !r.italic && r.emph && r.color == theme().p.text; if !(__mbt_aa_9181) { panic("assertion failed at table_node_wbtest.mbt:299: expected true") } }
+    { let __mbt_aa_9157 = !r.italic && r.emph && r.color == theme().p.text; if !(__mbt_aa_9157) { panic("assertion failed at table_node_wbtest.mbt:299: expected true") } }
   }
   let emph_cells = mbt_compat::arr_filter(mbt_compat::opt_unwrap(ui::view_tree()).drawn(), fn(d) { d.words == "斜体" })
-  { let __mbt_aa_9182 = emph_cells.length(); let __mbt_aa_9183 = 1; if !(__mbt_aa_9182 == __mbt_aa_9183) { panic("assert_eq failed at table_node_wbtest.mbt:302") } }
+  { let __mbt_aa_9158 = emph_cells.length(); let __mbt_aa_9159 = 1; if !(__mbt_aa_9158 == __mbt_aa_9159) { panic("assert_eq failed at table_node_wbtest.mbt:302") } }
   for r in emph_cells[0].runs {
-    { let __mbt_aa_9184 = !r.italic && r.emph && r.color == theme().p.muted; if !(__mbt_aa_9184) { panic("assertion failed at table_node_wbtest.mbt:304: expected true") } }
+    { let __mbt_aa_9160 = !r.italic && r.emph && r.color == theme().p.muted; if !(__mbt_aa_9160) { panic("assertion failed at table_node_wbtest.mbt:304: expected true") } }
   }
-  { let __mbt_aa_9185 = mbt_compat::arr_filter(mbt_compat::opt_unwrap(ui::view_tree()).drawn(), fn(d) { d.words == "code" }).length(); let __mbt_aa_9186 = 1; if !(__mbt_aa_9185 == __mbt_aa_9186) { panic("assert_eq failed at table_node_wbtest.mbt:306") } }
-  { let __mbt_aa_9187 = mbt_compat::arr_filter(mbt_compat::opt_unwrap(ui::view_tree()).drawn(), fn(d) { d.words == "删去" }).length(); let __mbt_aa_9188 = 1; if !(__mbt_aa_9187 == __mbt_aa_9188) { panic("assert_eq failed at table_node_wbtest.mbt:307") } }
-  { let __mbt_aa_9189 = mbt_compat::arr_filter(mbt_compat::opt_unwrap(ui::view_tree()).drawn(), fn(d) { d.words == "链接" }).length(); let __mbt_aa_9190 = 1; if !(__mbt_aa_9189 == __mbt_aa_9190) { panic("assert_eq failed at table_node_wbtest.mbt:308") } }
-  { let __mbt_aa_9191 = mbt_compat::arr_filter(mbt_compat::opt_unwrap(ui::view_tree()).drawn(), fn(d) { d.hosted }).length(); let __mbt_aa_9192 = 0; if !(__mbt_aa_9191 == __mbt_aa_9192) { panic("assert_eq failed at table_node_wbtest.mbt:309") } }
+  { let __mbt_aa_9161 = mbt_compat::arr_filter(mbt_compat::opt_unwrap(ui::view_tree()).drawn(), fn(d) { d.words == "code" }).length(); let __mbt_aa_9162 = 1; if !(__mbt_aa_9161 == __mbt_aa_9162) { panic("assert_eq failed at table_node_wbtest.mbt:306") } }
+  { let __mbt_aa_9163 = mbt_compat::arr_filter(mbt_compat::opt_unwrap(ui::view_tree()).drawn(), fn(d) { d.words == "删去" }).length(); let __mbt_aa_9164 = 1; if !(__mbt_aa_9163 == __mbt_aa_9164) { panic("assert_eq failed at table_node_wbtest.mbt:307") } }
+  { let __mbt_aa_9165 = mbt_compat::arr_filter(mbt_compat::opt_unwrap(ui::view_tree()).drawn(), fn(d) { d.words == "链接" }).length(); let __mbt_aa_9166 = 1; if !(__mbt_aa_9165 == __mbt_aa_9166) { panic("assert_eq failed at table_node_wbtest.mbt:308") } }
+  { let __mbt_aa_9167 = mbt_compat::arr_filter(mbt_compat::opt_unwrap(ui::view_tree()).drawn(), fn(d) { d.hosted }).length(); let __mbt_aa_9168 = 0; if !(__mbt_aa_9167 == __mbt_aa_9168) { panic("assert_eq failed at table_node_wbtest.mbt:309") } }
 }
 
 ///|
@@ -336,7 +336,7 @@ test "a table shown, its reading pushed out of the texts read lately by others: 
   second.set(false)
   tt.draw()
   markdown_read.v = Option::None
-  { let __mbt_aa_9193 = (shown, pushed, both, other, copied, asked.v, held, mbt_compat::ordered_map_contains_mapkey(md_held, tn_text), mbt_compat::ordered_map_contains_mapkey(md_answered, tn_text)); let __mbt_aa_9194 = (1, false, 2, 1, "| 模型 | 输入 |\n| --- | --- |\n| Opus 5.5 | $15 |", 1, (true, true), false, false); if !(__mbt_aa_9193 == __mbt_aa_9194) { panic("assert_eq failed at table_node_wbtest.mbt:357") } }
+  { let __mbt_aa_9169 = (shown, pushed, both, other, copied, asked.v, held, mbt_compat::ordered_map_contains_mapkey(md_held, tn_text), mbt_compat::ordered_map_contains_mapkey(md_answered, tn_text)); let __mbt_aa_9170 = (1, false, 2, 1, "| 模型 | 输入 |\n| --- | --- |\n| Opus 5.5 | $15 |", 1, (true, true), false, false); if !(__mbt_aa_9169 == __mbt_aa_9170) { panic("assert_eq failed at table_node_wbtest.mbt:357") } }
 }
 
 ///|
@@ -358,7 +358,7 @@ test "a table's cell with a link, as nodes: tapped on its link, where it leads t
   tt.draw()
   // (the cell's words, as the tree draws them: where its link and its other words are)
   let cell = mbt_compat::arr_filter(mbt_compat::opt_unwrap(ui::view_tree()).drawn(), fn(d) { d.words == "见链接处" })
-  match ({ let __mbt_ap_9196 = cell; if __mbt_ap_9196.length() == 1 { let d = __mbt_ap_9196[0]; Option::Some({
+  match ({ let __mbt_ap_9172 = cell; if __mbt_ap_9172.length() == 1 { let d = __mbt_ap_9172[0]; Option::Some({
 
     // (its middle line: 见 at its start, 链接 after it)
     let y = d.y + d.h / 2.0
@@ -367,8 +367,8 @@ test "a table's cell with a link, as nodes: tapped on its link, where it leads t
     let before = led.copy()
     tt.tap(d.x + d.w / 2.0, y)
     tt.run_for(ui::move_most_ms)
-    { let __mbt_aa_9197 = (before, led); if !(__mbt_aa_9197 == ([], ["https://still.fail"])) { panic("assert_eq failed at table_node_wbtest.mbt:392") } }
-  }) } else { Option::None } }) { Option::Some(__mbt_gv_9198) => __mbt_gv_9198, Option::None => { { let __mbt_aa_9195 = "the cell's words drawn once by the tree: \{cell.length()}"; panic("abort: fail at table_node_wbtest.mbt:384: " + __mbt_aa_9195) } } }
+    { let __mbt_aa_9173 = (before, led); if !(__mbt_aa_9173 == ([], ["https://still.fail"])) { panic("assert_eq failed at table_node_wbtest.mbt:392") } }
+  }) } else { Option::None } }) { Option::Some(__mbt_gv_9174) => __mbt_gv_9174, Option::None => { { let __mbt_aa_9171 = "the cell's words drawn once by the tree: \{cell.length()}"; panic("abort: fail at table_node_wbtest.mbt:384: " + __mbt_aa_9171) } } }
 }
 
 ///|
@@ -435,8 +435,8 @@ test "a table's copy key in a list's block taken for another key's table: copied
   tt.move_to(20.0, 15.0)
   tt.run_for(ui::move_most_ms)
   let back = (tt.all(.Button, label=t("common.copied")).length(), tt.all(.Button, label=t("web-main.prose.copyTable")).length())
-  { let __mbt_aa_9199 = first.alive() && key_now != 0; let __mbt_aa_9200 : String = "the first's block taken for another's: \{key_now}"; if !(__mbt_aa_9199) { panic("assertion failed at table_node_wbtest.mbt:467: " + __mbt_aa_9200) } }
-  { let __mbt_aa_9201 = (copied_first, taken, after, back); let __mbt_aa_9202 = (1, (0, 0), (0, 0), (0, 1)); if !(__mbt_aa_9201 == __mbt_aa_9202) { panic("assert_eq failed at table_node_wbtest.mbt:468") } }
+  { let __mbt_aa_9175 = first.alive() && key_now != 0; let __mbt_aa_9176 : String = "the first's block taken for another's: \{key_now}"; if !(__mbt_aa_9175) { panic("assertion failed at table_node_wbtest.mbt:467: " + __mbt_aa_9176) } }
+  { let __mbt_aa_9177 = (copied_first, taken, after, back); let __mbt_aa_9178 = (1, (0, 0), (0, 0), (0, 1)); if !(__mbt_aa_9177 == __mbt_aa_9178) { panic("assert_eq failed at table_node_wbtest.mbt:468") } }
 }
 
 ///|
@@ -483,16 +483,16 @@ test "a table's cells as a message's words as nodes: a file's chip whole on one 
   let words = tt.words()
   // (the chip: drawn on one line, its path and line whole; pressed, where it leads told)
   let chip = mbt_compat::arr_filter(words, fn(w) { w.0 == "libs/ui/src/controls/table_node.mbt:152" })
-  match ({ let __mbt_ap_9204 = chip; if __mbt_ap_9204.length() == 1 { let __mbt_el_9205 = __mbt_ap_9204[0]; { let (_, x, y, w, h, _) = __mbt_el_9205; Option::Some({
+  match ({ let __mbt_ap_9180 = chip; if __mbt_ap_9180.length() == 1 { let __mbt_el_9181 = __mbt_ap_9180[0]; { let (_, x, y, w, h, _) = __mbt_el_9181; Option::Some({
 
     tt.tap(x + w / 2.0, y + h / 2.0)
     tt.run_for(ui::move_most_ms)
     let made_words = mbt_compat::arr_map(mbt_compat::arr_filter(words, fn(w) { w.0.contains("新架构") || w.0.contains("whole") }), fn(w) { w.0 })
     // (one line of 13's words: under two)
-    { let __mbt_aa_9206 = h < 13.0 * 1.65 * 1.5; let __mbt_aa_9207 : String = "chip \{mbt_compat::double_to_string(h)} made"; if !(__mbt_aa_9206) { panic("assertion failed at table_node_wbtest.mbt:525: " + __mbt_aa_9207) } }
-    { let __mbt_aa_9208 = made_words; let __mbt_aa_9209 = ["@新架构 chat 表格问题", "\"whole\" | \"tasks\""]; if !(__mbt_aa_9208 == __mbt_aa_9209) { panic("assert_eq failed at table_node_wbtest.mbt:526") } }
-    { let __mbt_aa_9210 = led; let __mbt_aa_9211 = [path_link("libs/ui/src/controls/table_node.mbt", Some(152))]; if !(__mbt_aa_9210 == __mbt_aa_9211) { panic("assert_eq failed at table_node_wbtest.mbt:527") } }
-  }) } } else { Option::None } }) { Option::Some(__mbt_gv_9212) => __mbt_gv_9212, Option::None => { { let __mbt_aa_9203 = "the chip drawn once whole: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = mbt_compat::arr_map(words, fn(w) { w.0 }); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; panic("abort: fail at table_node_wbtest.mbt:520: " + __mbt_aa_9203) } } }
+    { let __mbt_aa_9182 = h < 13.0 * 1.65 * 1.5; let __mbt_aa_9183 : String = "chip \{mbt_compat::double_to_string(h)} made"; if !(__mbt_aa_9182) { panic("assertion failed at table_node_wbtest.mbt:525: " + __mbt_aa_9183) } }
+    { let __mbt_aa_9184 = made_words; let __mbt_aa_9185 = ["@新架构 chat 表格问题", "\"whole\" | \"tasks\""]; if !(__mbt_aa_9184 == __mbt_aa_9185) { panic("assert_eq failed at table_node_wbtest.mbt:526") } }
+    { let __mbt_aa_9186 = led; let __mbt_aa_9187 = [path_link("libs/ui/src/controls/table_node.mbt", Some(152))]; if !(__mbt_aa_9186 == __mbt_aa_9187) { panic("assert_eq failed at table_node_wbtest.mbt:527") } }
+  }) } } else { Option::None } }) { Option::Some(__mbt_gv_9188) => __mbt_gv_9188, Option::None => { { let __mbt_aa_9179 = "the chip drawn once whole: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = mbt_compat::arr_map(words, fn(w) { w.0 }); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; panic("abort: fail at table_node_wbtest.mbt:520: " + __mbt_aa_9179) } } }
 }
 
 ///|
@@ -521,6 +521,6 @@ test "table_node cells expose words_hit_box and words_shaped(Cell) for TSV and H
   tt.drag(a.1 + 1.0, a.2 + a.4 / 2.0, b.1 + b.3 - 1.0, b.2 + b.4 / 2.0)
   tt.run_for(ui::move_most_ms)
   tt.key(ui::key_code_copy)
-  { let __mbt_aa_9213 = tt.clipboard(); let __mbt_aa_9214 = "ColA\tColB\nv1\tv2"; if !(__mbt_aa_9213 == __mbt_aa_9214) { panic("assert_eq failed at table_node_wbtest.mbt:561") } }
-  { let __mbt_aa_9215 = tt.clipboard_html(); let __mbt_aa_9216 = "<table><tr><th>ColA</th><th>ColB</th></tr><tr><td>v1</td><td>v2</td></tr></table>"; if !(__mbt_aa_9215 == __mbt_aa_9216) { panic("assert_eq failed at table_node_wbtest.mbt:562") } }
+  { let __mbt_aa_9189 = tt.clipboard(); let __mbt_aa_9190 = "ColA\tColB\nv1\tv2"; if !(__mbt_aa_9189 == __mbt_aa_9190) { panic("assert_eq failed at table_node_wbtest.mbt:561") } }
+  { let __mbt_aa_9191 = tt.clipboard_html(); let __mbt_aa_9192 = "<table><tr><th>ColA</th><th>ColB</th></tr><tr><td>v1</td><td>v2</td></tr></table>"; if !(__mbt_aa_9191 == __mbt_aa_9192) { panic("assert_eq failed at table_node_wbtest.mbt:562") } }
 }

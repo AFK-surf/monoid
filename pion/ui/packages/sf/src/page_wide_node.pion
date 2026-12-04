@@ -645,7 +645,7 @@ fn wide_group_node(parent : view::View, at : PartAt, rows : (view::View) -> Unit
         |> ignore
         corner_card_node(k, fn() { corner }, inset=fn() { pad })
       }
-      k.ground(.By(fn() { ui::tree_theme().color(ui::Color::Card) }), loc="src/controls/page_wide_node.mbt:691:7-691:58@ui").lends(part_at, { let __mbt_su_b_4927 : PartAt = at; PartAt::{ look: __mbt_su_b_4927.look, section: __mbt_su_b_4927.section, list: !card, card: card } }) |> ignore
+      k.ground(.By(fn() { ui::tree_theme().color(ui::Color::Card) }), loc="src/controls/page_wide_node.mbt:691:7-691:58@ui").lends(part_at, { let __mbt_su_b_4903 : PartAt = at; PartAt::{ look: __mbt_su_b_4903.look, section: __mbt_su_b_4903.section, list: !card, card: card } }) |> ignore
       rows(k)
     }, loc="src/controls/page_wide_node.mbt:674:5-693:7@ui")
     |> ignore

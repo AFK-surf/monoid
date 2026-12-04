@@ -86,7 +86,7 @@ fn panel_node(parent : view::View, open : () -> Bool, anchor : (view::View) -> v
       if layer.leaving() && x.fade_out_together {
         // Fade the whole panel from that appearance, retaining the popover's scale and curve.
         let fade = if leave_from.v > 0.0 { dmin(1.0, dmax(0.0, p / leave_from.v)) } else { 0.0 }
-        { let __mbt_su_b_5029 : ui::Look = pop_out_for(layer).at(p, p); ui::Look::{ alpha: leave_look.v.alpha * fade, dx: __mbt_su_b_5029.dx, dy: __mbt_su_b_5029.dy, sx: __mbt_su_b_5029.sx, sy: __mbt_su_b_5029.sy, ox: __mbt_su_b_5029.ox, oy: __mbt_su_b_5029.oy, rot: __mbt_su_b_5029.rot, circle: __mbt_su_b_5029.circle, words: leave_look.v.words } }
+        { let __mbt_su_b_5005 : ui::Look = pop_out_for(layer).at(p, p); ui::Look::{ alpha: leave_look.v.alpha * fade, dx: __mbt_su_b_5005.dx, dy: __mbt_su_b_5005.dy, sx: __mbt_su_b_5005.sx, sy: __mbt_su_b_5005.sy, ox: __mbt_su_b_5005.ox, oy: __mbt_su_b_5005.oy, rot: __mbt_su_b_5005.rot, circle: __mbt_su_b_5005.circle, words: leave_look.v.words } }
       } else if layer.leaving() {
         pop_out_for(layer).at(p, p)
       } else {

@@ -55,7 +55,7 @@ fn panel_empty_drawn(at : (Int, Double, Double), pressed : Bool, full : Bool) ->
   mbt_compat::arr_sort_string(words)
   close_all_presented()
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_4977 = presented_drawn(); let __mbt_aa_4978 : String = "closed"; if __mbt_aa_4977 { return Err(Failure("assertion failed at panel_empty_node_wbtest.mbt:56" + ": " + __mbt_aa_4978)) } }
+  { let __mbt_aa_4953 = presented_drawn(); let __mbt_aa_4954 : String = "closed"; if __mbt_aa_4953 { return Err(Failure("assertion failed at panel_empty_node_wbtest.mbt:56" + ": " + __mbt_aa_4954)) } }
   mbt_compat::arr_concat(drawn, words)
 }) }
 
@@ -76,7 +76,7 @@ test "a panel's body holding nothing takes none of its room; holding something, 
 
     }
   }
-  { let __mbt_aa_4979 = seen.join("\n"); let __mbt_aa_4980 : String = (
+  { let __mbt_aa_4955 = seen.join("\n"); let __mbt_aa_4956 : String = (
     #|sheet opened by nothing, empty:
     #|rect 40,40 310x32 3907312895
     #|rect 0,0 390x844 71
@@ -165,7 +165,7 @@ test "a panel's body holding nothing takes none of its room; holding something, 
     #|words 它说的话@164,266 472x20 a1
     #|words 它里面的话@164,304 472x18 a1
 
-  ); mbt_compat::inspect_eq((__mbt_aa_4979).to_string(), __mbt_aa_4980, "panel_empty_node_wbtest.mbt:76") }
+  ); mbt_compat::inspect_eq((__mbt_aa_4955).to_string(), __mbt_aa_4956, "panel_empty_node_wbtest.mbt:76") }
 }
 
 ///|
@@ -203,7 +203,7 @@ fn panel_emptied_drawn(at : (Int, Double, Double)) -> Result[Array[String], MbtF
   mbt_compat::arr_sort_string(words)
   close_all_presented()
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_4981 = presented_drawn(); let __mbt_aa_4982 : String = "closed"; if __mbt_aa_4981 { return Err(Failure("assertion failed at panel_empty_node_wbtest.mbt:219" + ": " + __mbt_aa_4982)) } }
+  { let __mbt_aa_4957 = presented_drawn(); let __mbt_aa_4958 : String = "closed"; if __mbt_aa_4957 { return Err(Failure("assertion failed at panel_empty_node_wbtest.mbt:219" + ": " + __mbt_aa_4958)) } }
   mbt_compat::arr_concat(drawn, words)
 }) }
 
@@ -223,6 +223,6 @@ test "what a panel's body holds going, the body closes its way to none of its ro
     }
   }
   if !differs.is_empty() {
-    { let __mbt_aa_4983 = differs.join("\n"); panic("abort: fail at panel_empty_node_wbtest.mbt:239: " + __mbt_aa_4983) }
+    { let __mbt_aa_4959 = differs.join("\n"); panic("abort: fail at panel_empty_node_wbtest.mbt:239: " + __mbt_aa_4959) }
   }
 }

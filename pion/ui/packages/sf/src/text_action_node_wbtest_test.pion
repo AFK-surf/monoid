@@ -34,10 +34,10 @@ test "words pressed: a button by their words, pressed once; disabled, none" {
   })
   t.click(.Button, label="显示全部 12 个")
   t.draw()
-  { let __mbt_aa_9371 = t.get(.Button, label="换一个").disabled; let __mbt_aa_9372 = true; if !(__mbt_aa_9371 == __mbt_aa_9372) { panic("assert_eq failed at text_action_node_wbtest.mbt:23") } }
+  { let __mbt_aa_9347 = t.get(.Button, label="换一个").disabled; let __mbt_aa_9348 = true; if !(__mbt_aa_9347 == __mbt_aa_9348) { panic("assert_eq failed at text_action_node_wbtest.mbt:23") } }
   t.click(.Button, label="换一个")
   t.draw()
-  { let __mbt_aa_9373 = pressed.v; let __mbt_aa_9374 = 1; if !(__mbt_aa_9373 == __mbt_aa_9374) { panic("assert_eq failed at text_action_node_wbtest.mbt:26") } }
+  { let __mbt_aa_9349 = pressed.v; let __mbt_aa_9350 = 1; if !(__mbt_aa_9349 == __mbt_aa_9350) { panic("assert_eq failed at text_action_node_wbtest.mbt:26") } }
 }
 
 ///|
@@ -65,9 +65,9 @@ test "blocks pressed: chosen read out selected, open read out expanded, a toggle
   t.click(.Button, label="权限")
   t.click(.Button, label="全屏")
   t.draw()
-  { let __mbt_aa_9375 = mbt_compat::arr_map(t.all(.Button, selected=true), fn(s) { s.label }); let __mbt_aa_9376 = ["b"]; if !(__mbt_aa_9375 == __mbt_aa_9376) { panic("assert_eq failed at text_action_node_wbtest.mbt:54") } }
-  { let __mbt_aa_9377 = mbt_compat::arr_map(t.all(.Button, expanded=true), fn(s) { s.label }); let __mbt_aa_9378 = ["权限"]; if !(__mbt_aa_9377 == __mbt_aa_9378) { panic("assert_eq failed at text_action_node_wbtest.mbt:55") } }
-  { let __mbt_aa_9379 = t.get(.Button, label="全屏").pressed; if !(__mbt_aa_9379 == Some(true)) { panic("assert_eq failed at text_action_node_wbtest.mbt:56") } }
+  { let __mbt_aa_9351 = mbt_compat::arr_map(t.all(.Button, selected=true), fn(s) { s.label }); let __mbt_aa_9352 = ["b"]; if !(__mbt_aa_9351 == __mbt_aa_9352) { panic("assert_eq failed at text_action_node_wbtest.mbt:54") } }
+  { let __mbt_aa_9353 = mbt_compat::arr_map(t.all(.Button, expanded=true), fn(s) { s.label }); let __mbt_aa_9354 = ["权限"]; if !(__mbt_aa_9353 == __mbt_aa_9354) { panic("assert_eq failed at text_action_node_wbtest.mbt:55") } }
+  { let __mbt_aa_9355 = t.get(.Button, label="全屏").pressed; if !(__mbt_aa_9355 == Some(true)) { panic("assert_eq failed at text_action_node_wbtest.mbt:56") } }
 }
 
 ///|
@@ -83,7 +83,7 @@ test "a block pressed only while it goes somewhere: a button then, else nothing 
   t.draw()
   goes.set(false)
   t.draw()
-  { let __mbt_aa_9380 = (went.v, t.all(.Button, label="下一步").length()); let __mbt_aa_9381 = (1, 0); if !(__mbt_aa_9380 == __mbt_aa_9381) { panic("assert_eq failed at text_action_node_wbtest.mbt:72") } }
+  { let __mbt_aa_9356 = (went.v, t.all(.Button, label="下一步").length()); let __mbt_aa_9357 = (1, 0); if !(__mbt_aa_9356 == __mbt_aa_9357) { panic("assert_eq failed at text_action_node_wbtest.mbt:72") } }
 }
 
 ///|
@@ -107,7 +107,7 @@ test "a block pressed whose name never changes (label_is): a button by it, press
   }
   t.enter()
   t.draw()
-  { let __mbt_aa_9382 = (s.actions.contains(view::Action::Activate), at, pressed.v); let __mbt_aa_9383 = (true, "Claude · Studio", 2); if !(__mbt_aa_9382 == __mbt_aa_9383) { panic("assert_eq failed at text_action_node_wbtest.mbt:96") } }
+  { let __mbt_aa_9358 = (s.actions.contains(view::Action::Activate), at, pressed.v); let __mbt_aa_9359 = (true, "Claude · Studio", 2); if !(__mbt_aa_9358 == __mbt_aa_9359) { panic("assert_eq failed at text_action_node_wbtest.mbt:96") } }
 }
 
 ///|
@@ -123,5 +123,5 @@ test "a block pressed only while it goes somewhere, in its pick's own node (in_p
   t.draw()
   goes.set(false)
   t.draw()
-  { let __mbt_aa_9384 = (went.v, t.all(.Button, label="下一步").length(), t.find("下一步") is Some(_)); let __mbt_aa_9385 = (1, 0, true); if !(__mbt_aa_9384 == __mbt_aa_9385) { panic("assert_eq failed at text_action_node_wbtest.mbt:112") } }
+  { let __mbt_aa_9360 = (went.v, t.all(.Button, label="下一步").length(), t.find("下一步") is Some(_)); let __mbt_aa_9361 = (1, 0, true); if !(__mbt_aa_9360 == __mbt_aa_9361) { panic("assert_eq failed at text_action_node_wbtest.mbt:112") } }
 }

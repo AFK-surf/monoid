@@ -27,13 +27,13 @@ test "a step's circle on its title's first line, its number held in it at the sy
     }, loc="src/controls/step_circle_node_wbtest.mbt:7:5-14:7@ui")
     |> ignore
   })
-  { let __mbt_aa_8771 = t.fixed_outgrown(); if !(__mbt_aa_8771 == []) { panic("assert_eq failed at step_circle_node_wbtest.mbt:17") } }
+  { let __mbt_aa_8747 = t.fixed_outgrown(); if !(__mbt_aa_8747 == []) { panic("assert_eq failed at step_circle_node_wbtest.mbt:17") } }
   let (_, _, ny, _, nh, _) = mbt_compat::arr_filter(t.words(), fn(w) { w.0 == "12" })[0]
   let (_, _, wy, _, wh, _) = mbt_compat::arr_filter(t.words(), fn(w) { w.0.starts_with("复制令牌") })[0]
   let line = wh / 2.0
   // (two lines or more of words: the circle's number across the first's middle)
-  { let __mbt_aa_8772 = wh > nh * 1.5; let __mbt_aa_8773 : String = "\{mbt_compat::double_to_string(wh)} \{mbt_compat::double_to_string(nh)}"; if !(__mbt_aa_8772) { panic("assertion failed at step_circle_node_wbtest.mbt:22: " + __mbt_aa_8773) } }
-  { let __mbt_aa_8774 = (ny + nh / 2.0 - (wy + line / 2.0)).abs() <= line / 2.0; let __mbt_aa_8775 : String = "\{mbt_compat::double_to_string(ny)} \{mbt_compat::double_to_string(nh)} \{mbt_compat::double_to_string(wy)} \{mbt_compat::double_to_string(wh)}"; if !(__mbt_aa_8774) { panic("assertion failed at step_circle_node_wbtest.mbt:23: " + __mbt_aa_8775) } }
+  { let __mbt_aa_8748 = wh > nh * 1.5; let __mbt_aa_8749 : String = "\{mbt_compat::double_to_string(wh)} \{mbt_compat::double_to_string(nh)}"; if !(__mbt_aa_8748) { panic("assertion failed at step_circle_node_wbtest.mbt:22: " + __mbt_aa_8749) } }
+  { let __mbt_aa_8750 = (ny + nh / 2.0 - (wy + line / 2.0)).abs() <= line / 2.0; let __mbt_aa_8751 : String = "\{mbt_compat::double_to_string(ny)} \{mbt_compat::double_to_string(nh)} \{mbt_compat::double_to_string(wy)} \{mbt_compat::double_to_string(wh)}"; if !(__mbt_aa_8750) { panic("assertion failed at step_circle_node_wbtest.mbt:23: " + __mbt_aa_8751) } }
 }
 
 ///|
@@ -44,6 +44,6 @@ test "a mark's pin: a button by its name, pressed once a press" {
   })
   t.click(.Button, label="标注 3")
   t.draw()
-  { let __mbt_aa_8776 = pressed.v; let __mbt_aa_8777 = 1; if !(__mbt_aa_8776 == __mbt_aa_8777) { panic("assert_eq failed at step_circle_node_wbtest.mbt:34") } }
-  { let __mbt_aa_8778 = t.fixed_outgrown(); if !(__mbt_aa_8778 == []) { panic("assert_eq failed at step_circle_node_wbtest.mbt:35") } }
+  { let __mbt_aa_8752 = pressed.v; let __mbt_aa_8753 = 1; if !(__mbt_aa_8752 == __mbt_aa_8753) { panic("assert_eq failed at step_circle_node_wbtest.mbt:34") } }
+  { let __mbt_aa_8754 = t.fixed_outgrown(); if !(__mbt_aa_8754 == []) { panic("assert_eq failed at step_circle_node_wbtest.mbt:35") } }
 }

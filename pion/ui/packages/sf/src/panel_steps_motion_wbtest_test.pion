@@ -56,8 +56,8 @@ test "大屏居中多步弹窗步进时底层按 0.28× 视差退让并连续压
   let t = steps_dialog_tester()
   let dlg = t.get(.Dialog, label="第一步").rect
   let x1_rest = mbt_compat::opt_unwrap(t.find("第一步内容")).0
-  { let __mbt_aa_5048 = dark_overlays_in(t, dlg).length(); let __mbt_aa_5049 = 0; let __mbt_aa_5050 : String = "no dark dim/edge overlay at rest on step 1"; if !(__mbt_aa_5048 == __mbt_aa_5049) { panic("assert_eq failed at panel_steps_motion_wbtest.mbt:51" + ": " + __mbt_aa_5050) } }
-  { let __mbt_aa_5051 = t.audit(); if !(__mbt_aa_5051 == []) { panic("assert_eq failed at panel_steps_motion_wbtest.mbt:52") } }
+  { let __mbt_aa_5024 = dark_overlays_in(t, dlg).length(); let __mbt_aa_5025 = 0; let __mbt_aa_5026 : String = "no dark dim/edge overlay at rest on step 1"; if !(__mbt_aa_5024 == __mbt_aa_5025) { panic("assert_eq failed at panel_steps_motion_wbtest.mbt:51" + ": " + __mbt_aa_5026) } }
+  { let __mbt_aa_5027 = t.audit(); if !(__mbt_aa_5027 == []) { panic("assert_eq failed at panel_steps_motion_wbtest.mbt:52") } }
 
   t.tap_text("进入第二步")
   if !ui::test_at_a_rate() {
@@ -67,26 +67,26 @@ test "大屏居中多步弹窗步进时底层按 0.28× 视差退让并连续压
     let x1_mid = mbt_compat::opt_unwrap(t.find("第一步内容")).0
     let shift = x1_rest - x1_mid
     // (0.28× parallax: step 1 shifts left smoothly, well below 0.35 * dialog width)
-    { let __mbt_aa_5052 = shift > 4.0 && shift < dlg.2 * 0.35; let __mbt_aa_5053 : String = "step 1 parallax shift=\{mbt_compat::double_to_string(shift)}, dlg_w=\{mbt_compat::double_to_string(dlg.2)}"; if !(__mbt_aa_5052) { panic("assertion failed at panel_steps_motion_wbtest.mbt:62: " + __mbt_aa_5053) } }
+    { let __mbt_aa_5028 = shift > 4.0 && shift < dlg.2 * 0.35; let __mbt_aa_5029 : String = "step 1 parallax shift=\{mbt_compat::double_to_string(shift)}, dlg_w=\{mbt_compat::double_to_string(dlg.2)}"; if !(__mbt_aa_5028) { panic("assertion failed at panel_steps_motion_wbtest.mbt:62: " + __mbt_aa_5029) } }
     // (mid-slide has dimming/edge overlays inside dialog)
     let overlays = dark_overlays_in(t, dlg)
-    { let __mbt_aa_5054 = overlays.length() > 0; let __mbt_aa_5055 : String = "expected dimming/edge overlay mid-slide"; if !(__mbt_aa_5054) { panic("assertion failed at panel_steps_motion_wbtest.mbt:65: " + __mbt_aa_5055) } }
+    { let __mbt_aa_5030 = overlays.length() > 0; let __mbt_aa_5031 : String = "expected dimming/edge overlay mid-slide"; if !(__mbt_aa_5030) { panic("assertion failed at panel_steps_motion_wbtest.mbt:65: " + __mbt_aa_5031) } }
   }
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_5056 = t.find("第二步内容") is Some(_); if !(__mbt_aa_5056) { panic("assertion failed at panel_steps_motion_wbtest.mbt:68: expected true") } }
-  { let __mbt_aa_5057 = t.find("第一步内容") is Option::None; if !(__mbt_aa_5057) { panic("assertion failed at panel_steps_motion_wbtest.mbt:69: expected true") } }
+  { let __mbt_aa_5032 = t.find("第二步内容") is Some(_); if !(__mbt_aa_5032) { panic("assertion failed at panel_steps_motion_wbtest.mbt:68: expected true") } }
+  { let __mbt_aa_5033 = t.find("第一步内容") is Option::None; if !(__mbt_aa_5033) { panic("assertion failed at panel_steps_motion_wbtest.mbt:69: expected true") } }
   let dlg2 = t.get(.Dialog, label="第一步").rect
-  { let __mbt_aa_5058 = dark_overlays_in(t, dlg2).length(); let __mbt_aa_5059 = 0; let __mbt_aa_5060 : String = "no residual dim/edge overlay at rest on step 2"; if !(__mbt_aa_5058 == __mbt_aa_5059) { panic("assert_eq failed at panel_steps_motion_wbtest.mbt:71" + ": " + __mbt_aa_5060) } }
-  { let __mbt_aa_5061 = t.audit(); if !(__mbt_aa_5061 == []) { panic("assert_eq failed at panel_steps_motion_wbtest.mbt:72") } }
+  { let __mbt_aa_5034 = dark_overlays_in(t, dlg2).length(); let __mbt_aa_5035 = 0; let __mbt_aa_5036 : String = "no residual dim/edge overlay at rest on step 2"; if !(__mbt_aa_5034 == __mbt_aa_5035) { panic("assert_eq failed at panel_steps_motion_wbtest.mbt:71" + ": " + __mbt_aa_5036) } }
+  { let __mbt_aa_5037 = t.audit(); if !(__mbt_aa_5037 == []) { panic("assert_eq failed at panel_steps_motion_wbtest.mbt:72") } }
 
   // pop back to step 1
   t.key(ui::key_escape)
   t.run_for(ui::move_most_ms)
   let x1_back = mbt_compat::opt_unwrap(t.find("第一步内容")).0
-  { let __mbt_aa_5062 = (x1_back - x1_rest).abs() < 0.5; let __mbt_aa_5063 : String = "step 1 returns to exact rest x: rest=\{mbt_compat::double_to_string(x1_rest)}, back=\{mbt_compat::double_to_string(x1_back)}"; if !(__mbt_aa_5062) { panic("assertion failed at panel_steps_motion_wbtest.mbt:78: " + __mbt_aa_5063) } }
-  { let __mbt_aa_5064 = t.find("第二步内容") is Option::None; if !(__mbt_aa_5064) { panic("assertion failed at panel_steps_motion_wbtest.mbt:79: expected true") } }
-  { let __mbt_aa_5065 = dark_overlays_in(t, dlg).length(); let __mbt_aa_5066 = 0; let __mbt_aa_5067 : String = "no residual overlay after pop back"; if !(__mbt_aa_5065 == __mbt_aa_5066) { panic("assert_eq failed at panel_steps_motion_wbtest.mbt:80" + ": " + __mbt_aa_5067) } }
-  { let __mbt_aa_5068 = t.audit(); if !(__mbt_aa_5068 == []) { panic("assert_eq failed at panel_steps_motion_wbtest.mbt:81") } }
+  { let __mbt_aa_5038 = (x1_back - x1_rest).abs() < 0.5; let __mbt_aa_5039 : String = "step 1 returns to exact rest x: rest=\{mbt_compat::double_to_string(x1_rest)}, back=\{mbt_compat::double_to_string(x1_back)}"; if !(__mbt_aa_5038) { panic("assertion failed at panel_steps_motion_wbtest.mbt:78: " + __mbt_aa_5039) } }
+  { let __mbt_aa_5040 = t.find("第二步内容") is Option::None; if !(__mbt_aa_5040) { panic("assertion failed at panel_steps_motion_wbtest.mbt:79: expected true") } }
+  { let __mbt_aa_5041 = dark_overlays_in(t, dlg).length(); let __mbt_aa_5042 = 0; let __mbt_aa_5043 : String = "no residual overlay after pop back"; if !(__mbt_aa_5041 == __mbt_aa_5042) { panic("assert_eq failed at panel_steps_motion_wbtest.mbt:80" + ": " + __mbt_aa_5043) } }
+  { let __mbt_aa_5044 = t.audit(); if !(__mbt_aa_5044 == []) { panic("assert_eq failed at panel_steps_motion_wbtest.mbt:81") } }
 }
 
 ///|
@@ -100,22 +100,22 @@ test "大屏居中多步弹窗步进途中反向打断，位置与速度连续�
       t.frame()
     }
     let x_before = mbt_compat::opt_map(t.find("第二步内容"), fn(p) { p.0 }).unwrap_or(-999.0)
-    { let __mbt_aa_5069 = x_before > dlg.0 + 20.0 && x_before < dlg.0 + dlg.2; let __mbt_aa_5070 : String = "step 2 mid-slide: \{mbt_compat::double_to_string(x_before)}, dlg=\{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = dlg; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })}"; if !(__mbt_aa_5069) { panic("assertion failed at panel_steps_motion_wbtest.mbt:95: " + __mbt_aa_5070) } }
+    { let __mbt_aa_5045 = x_before > dlg.0 + 20.0 && x_before < dlg.0 + dlg.2; let __mbt_aa_5046 : String = "step 2 mid-slide: \{mbt_compat::double_to_string(x_before)}, dlg=\{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = dlg; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })}"; if !(__mbt_aa_5045) { panic("assertion failed at panel_steps_motion_wbtest.mbt:95: " + __mbt_aa_5046) } }
     t.key(ui::key_escape)
     t.frame()
     let x_f1 = mbt_compat::opt_map(t.find("第二步内容"), fn(p) { p.0 }).unwrap_or(-999.0)
     // (velocity continuity: carries leftward momentum on frame 1 without teleporting)
-    { let __mbt_aa_5071 = x_f1 < x_before && (x_f1 - x_before).abs() < 80.0; let __mbt_aa_5072 : String = "continuous after interrupt: before=\{mbt_compat::double_to_string(x_before)}, f1=\{mbt_compat::double_to_string(x_f1)}"; if !(__mbt_aa_5071) { panic("assertion failed at panel_steps_motion_wbtest.mbt:100: " + __mbt_aa_5072) } }
+    { let __mbt_aa_5047 = x_f1 < x_before && (x_f1 - x_before).abs() < 80.0; let __mbt_aa_5048 : String = "continuous after interrupt: before=\{mbt_compat::double_to_string(x_before)}, f1=\{mbt_compat::double_to_string(x_f1)}"; if !(__mbt_aa_5047) { panic("assertion failed at panel_steps_motion_wbtest.mbt:100: " + __mbt_aa_5048) } }
     t.frame()
     let x_f2 = mbt_compat::opt_map(t.find("第二步内容"), fn(p) { p.0 }).unwrap_or(-999.0)
     // (decelerating smoothly toward turning right: step 2 delta is more positive than step 1 delta)
-    { let __mbt_aa_5073 = x_f2 - x_f1 > x_f1 - x_before; let __mbt_aa_5074 : String = "decelerating smoothly: before=\{mbt_compat::double_to_string(x_before)}, f1=\{mbt_compat::double_to_string(x_f1)}, f2=\{mbt_compat::double_to_string(x_f2)}"; if !(__mbt_aa_5073) { panic("assertion failed at panel_steps_motion_wbtest.mbt:104: " + __mbt_aa_5074) } }
+    { let __mbt_aa_5049 = x_f2 - x_f1 > x_f1 - x_before; let __mbt_aa_5050 : String = "decelerating smoothly: before=\{mbt_compat::double_to_string(x_before)}, f1=\{mbt_compat::double_to_string(x_f1)}, f2=\{mbt_compat::double_to_string(x_f2)}"; if !(__mbt_aa_5049) { panic("assertion failed at panel_steps_motion_wbtest.mbt:104: " + __mbt_aa_5050) } }
   } else {
     t.run_for(ui::move_ms(dlg.2) / 3.0)
     t.key(ui::key_escape)
   }
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_5075 = t.find("第一步内容") is Some(_); if !(__mbt_aa_5075) { panic("assertion failed at panel_steps_motion_wbtest.mbt:110: expected true") } }
-  { let __mbt_aa_5076 = t.find("第二步内容") is Option::None; if !(__mbt_aa_5076) { panic("assertion failed at panel_steps_motion_wbtest.mbt:111: expected true") } }
-  { let __mbt_aa_5077 = t.audit(); if !(__mbt_aa_5077 == []) { panic("assert_eq failed at panel_steps_motion_wbtest.mbt:112") } }
+  { let __mbt_aa_5051 = t.find("第一步内容") is Some(_); if !(__mbt_aa_5051) { panic("assertion failed at panel_steps_motion_wbtest.mbt:110: expected true") } }
+  { let __mbt_aa_5052 = t.find("第二步内容") is Option::None; if !(__mbt_aa_5052) { panic("assertion failed at panel_steps_motion_wbtest.mbt:111: expected true") } }
+  { let __mbt_aa_5053 = t.audit(); if !(__mbt_aa_5053 == []) { panic("assert_eq failed at panel_steps_motion_wbtest.mbt:112") } }
 }

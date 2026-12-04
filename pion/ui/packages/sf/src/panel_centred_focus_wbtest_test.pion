@@ -56,14 +56,14 @@ test "a dialog of nodes in the middle opens on the first of its body that takes 
     button_node(v, fn() { "甲" }, fn() { }, loc="src/controls/panel_centred_focus_wbtest.mbt:41:5-41:44@ui") |> ignore
     input_node(v, typed, placeholder="乙框", label="乙框") |> ignore
   }, ok)
-  { let __mbt_aa_4942 = cf_focus(t); let __mbt_aa_4943 = "TextField 乙框"; if !(__mbt_aa_4942 == __mbt_aa_4943) { panic("assert_eq failed at panel_centred_focus_wbtest.mbt:44") } }
+  { let __mbt_aa_4918 = cf_focus(t); let __mbt_aa_4919 = "TextField 乙框"; if !(__mbt_aa_4918 == __mbt_aa_4919) { panic("assert_eq failed at panel_centred_focus_wbtest.mbt:44") } }
   t.type_text("字")
   t.draw()
-  { let __mbt_aa_4944 = typed.text(); let __mbt_aa_4945 = "字"; if !(__mbt_aa_4944 == __mbt_aa_4945) { panic("assert_eq failed at panel_centred_focus_wbtest.mbt:47") } }
-  { let __mbt_aa_4946 = f.text(); let __mbt_aa_4947 = ""; if !(__mbt_aa_4946 == __mbt_aa_4947) { panic("assert_eq failed at panel_centred_focus_wbtest.mbt:48") } }
+  { let __mbt_aa_4920 = typed.text(); let __mbt_aa_4921 = "字"; if !(__mbt_aa_4920 == __mbt_aa_4921) { panic("assert_eq failed at panel_centred_focus_wbtest.mbt:47") } }
+  { let __mbt_aa_4922 = f.text(); let __mbt_aa_4923 = ""; if !(__mbt_aa_4922 == __mbt_aa_4923) { panic("assert_eq failed at panel_centred_focus_wbtest.mbt:48") } }
   close_presented()
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_4948 = presenter_visible(); if __mbt_aa_4948 { panic("assertion failed at panel_centred_focus_wbtest.mbt:51: expected false") } }
+  { let __mbt_aa_4924 = presenter_visible(); if __mbt_aa_4924 { panic("assertion failed at panel_centred_focus_wbtest.mbt:51: expected false") } }
   presenters_reset()
 }
 
@@ -81,10 +81,10 @@ test "a dialog of nodes in the middle opens on its choice of a few, the first of
     |> ignore
     button_node(v, fn() { "甲" }, fn() { }, loc="src/controls/panel_centred_focus_wbtest.mbt:67:5-67:44@ui") |> ignore
   }, ok)
-  { let __mbt_aa_4949 = cf_focus(t); let __mbt_aa_4950 = "Radio 一"; if !(__mbt_aa_4949 == __mbt_aa_4950) { panic("assert_eq failed at panel_centred_focus_wbtest.mbt:69") } }
+  { let __mbt_aa_4925 = cf_focus(t); let __mbt_aa_4926 = "Radio 一"; if !(__mbt_aa_4925 == __mbt_aa_4926) { panic("assert_eq failed at panel_centred_focus_wbtest.mbt:69") } }
   close_presented()
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_4951 = presenter_visible(); if __mbt_aa_4951 { panic("assertion failed at panel_centred_focus_wbtest.mbt:72: expected false") } }
+  { let __mbt_aa_4927 = presenter_visible(); if __mbt_aa_4927 { panic("assertion failed at panel_centred_focus_wbtest.mbt:72: expected false") } }
   presenters_reset()
 }
 
@@ -99,17 +99,17 @@ test "a dialog of nodes in the middle with nothing that takes what is typed: no 
   }, ok)
   // (no button of it, its close button neither: the dialog's own ground, read out as none or the dialog)
   let focus = cf_focus(t)
-  { let __mbt_aa_4952 = focus == "none" || focus.starts_with("Dialog"); let __mbt_aa_4953 : String = focus; if !(__mbt_aa_4952) { panic("assertion failed at panel_centred_focus_wbtest.mbt:87: " + __mbt_aa_4953) } }
-  { let __mbt_aa_4954 = t.ime().0; if __mbt_aa_4954 { panic("assertion failed at panel_centred_focus_wbtest.mbt:88: expected false") } }
+  { let __mbt_aa_4928 = focus == "none" || focus.starts_with("Dialog"); let __mbt_aa_4929 : String = focus; if !(__mbt_aa_4928) { panic("assertion failed at panel_centred_focus_wbtest.mbt:87: " + __mbt_aa_4929) } }
+  { let __mbt_aa_4930 = t.ime().0; if __mbt_aa_4930 { panic("assertion failed at panel_centred_focus_wbtest.mbt:88: expected false") } }
   t.type_text("字")
   t.draw()
-  { let __mbt_aa_4955 = f.text(); let __mbt_aa_4956 = ""; let __mbt_aa_4957 : String = "typed under it"; if !(__mbt_aa_4955 == __mbt_aa_4956) { panic("assert_eq failed at panel_centred_focus_wbtest.mbt:91" + ": " + __mbt_aa_4957) } }
+  { let __mbt_aa_4931 = f.text(); let __mbt_aa_4932 = ""; let __mbt_aa_4933 : String = "typed under it"; if !(__mbt_aa_4931 == __mbt_aa_4932) { panic("assert_eq failed at panel_centred_focus_wbtest.mbt:91" + ": " + __mbt_aa_4933) } }
   // Enter there: its foot's primary 确定 pressed, its default (@view.View::default_press: the owner, 2026-11-16, a
   // dialog's primary confirmed by Enter), once; nothing of its body
   t.key(ui::key_code_enter)
   t.draw()
-  { let __mbt_aa_4958 = ok.v; let __mbt_aa_4959 = 1; if !(__mbt_aa_4958 == __mbt_aa_4959) { panic("assert_eq failed at panel_centred_focus_wbtest.mbt:96") } }
-  { let __mbt_aa_4960 = presenter_visible(); if !(__mbt_aa_4960) { panic("assertion failed at panel_centred_focus_wbtest.mbt:97: expected true") } }
+  { let __mbt_aa_4934 = ok.v; let __mbt_aa_4935 = 1; if !(__mbt_aa_4934 == __mbt_aa_4935) { panic("assert_eq failed at panel_centred_focus_wbtest.mbt:96") } }
+  { let __mbt_aa_4936 = presenter_visible(); if !(__mbt_aa_4936) { panic("assertion failed at panel_centred_focus_wbtest.mbt:97: expected true") } }
   // Tab round it: its body, its foot, back to its body; never 关闭
   let tabs : Array[String] = []
   for _ in 0..<4 {
@@ -117,7 +117,7 @@ test "a dialog of nodes in the middle with nothing that takes what is typed: no 
     t.draw()
     tabs.push(cf_focus(t))
   }
-  { let __mbt_aa_4961 = tabs; let __mbt_aa_4962 = ["Button 甲", "Button 乙", "Button 确定", "Button 甲"]; if !(__mbt_aa_4961 == __mbt_aa_4962) { panic("assert_eq failed at panel_centred_focus_wbtest.mbt:105") } }
+  { let __mbt_aa_4937 = tabs; let __mbt_aa_4938 = ["Button 甲", "Button 乙", "Button 确定", "Button 甲"]; if !(__mbt_aa_4937 == __mbt_aa_4938) { panic("assert_eq failed at panel_centred_focus_wbtest.mbt:105") } }
   close_presented()
   t.run_for(ui::move_most_ms)
   presenters_reset()
@@ -129,11 +129,11 @@ test "a dialog of nodes in the middle with nothing that takes what is typed: no 
   }, ok)
   t.key(ui::key_tab, mods=ui::mod_shift_key)
   t.draw()
-  { let __mbt_aa_4963 = cf_focus(t); let __mbt_aa_4964 = "Button 确定"; if !(__mbt_aa_4963 == __mbt_aa_4964) { panic("assert_eq failed at panel_centred_focus_wbtest.mbt:117") } }
+  { let __mbt_aa_4939 = cf_focus(t); let __mbt_aa_4940 = "Button 确定"; if !(__mbt_aa_4939 == __mbt_aa_4940) { panic("assert_eq failed at panel_centred_focus_wbtest.mbt:117") } }
   // Escape: closed
   t.key(ui::key_escape)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_4965 = presenter_visible(); let __mbt_aa_4966 : String = "Escape closed it"; if __mbt_aa_4965 { panic("assertion failed at panel_centred_focus_wbtest.mbt:121: " + __mbt_aa_4966) } }
+  { let __mbt_aa_4941 = presenter_visible(); let __mbt_aa_4942 : String = "Escape closed it"; if __mbt_aa_4941 { panic("assertion failed at panel_centred_focus_wbtest.mbt:121: " + __mbt_aa_4942) } }
   presenters_reset()
 }
 
@@ -147,9 +147,9 @@ test "a dialog of nodes in the middle opens on what its body says it opens on, b
     let yes = button_node(v, fn() { "甲" }, fn() { }, loc="src/controls/panel_centred_focus_wbtest.mbt:132:15-132:54@ui")
     panel_opens_on_node(yes)
   }, ok)
-  { let __mbt_aa_4967 = cf_focus(t); let __mbt_aa_4968 = "Button 甲"; if !(__mbt_aa_4967 == __mbt_aa_4968) { panic("assert_eq failed at panel_centred_focus_wbtest.mbt:135") } }
+  { let __mbt_aa_4943 = cf_focus(t); let __mbt_aa_4944 = "Button 甲"; if !(__mbt_aa_4943 == __mbt_aa_4944) { panic("assert_eq failed at panel_centred_focus_wbtest.mbt:135") } }
   close_presented()
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_4969 = presenter_visible(); if __mbt_aa_4969 { panic("assertion failed at panel_centred_focus_wbtest.mbt:138: expected false") } }
+  { let __mbt_aa_4945 = presenter_visible(); if __mbt_aa_4945 { panic("assertion failed at panel_centred_focus_wbtest.mbt:138: expected false") } }
   presenters_reset()
 }

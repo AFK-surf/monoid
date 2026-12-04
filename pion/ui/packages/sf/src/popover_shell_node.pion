@@ -101,7 +101,7 @@ fn pill_morph_eval(pm : PillMorphState, px_win : Double, py_win : Double, menu_w
   let out = if x == 0.0 && y == 0.0 {
     frame
   } else {
-    { let __mbt_su_b_6386 : glass::LiquidMorphFrame = frame; glass::LiquidMorphFrame::{ mx: x + frame.mx, my: y + frame.my, cur_w: __mbt_su_b_6386.cur_w, cur_h: __mbt_su_b_6386.cur_h, radius: __mbt_su_b_6386.radius, raw_value: __mbt_su_b_6386.raw_value, push_dx: __mbt_su_b_6386.push_dx, push_dy: __mbt_su_b_6386.push_dy, platter_active: __mbt_su_b_6386.platter_active, content_opacity: __mbt_su_b_6386.content_opacity, content_blur: __mbt_su_b_6386.content_blur, final_dx: __mbt_su_b_6386.final_dx, final_dy: __mbt_su_b_6386.final_dy, open_anchor_scale: __mbt_su_b_6386.open_anchor_scale, blob_a_emerge: __mbt_su_b_6386.blob_a_emerge } }
+    { let __mbt_su_b_6362 : glass::LiquidMorphFrame = frame; glass::LiquidMorphFrame::{ mx: x + frame.mx, my: y + frame.my, cur_w: __mbt_su_b_6362.cur_w, cur_h: __mbt_su_b_6362.cur_h, radius: __mbt_su_b_6362.radius, raw_value: __mbt_su_b_6362.raw_value, push_dx: __mbt_su_b_6362.push_dx, push_dy: __mbt_su_b_6362.push_dy, platter_active: __mbt_su_b_6362.platter_active, content_opacity: __mbt_su_b_6362.content_opacity, content_blur: __mbt_su_b_6362.content_blur, final_dx: __mbt_su_b_6362.final_dx, final_dy: __mbt_su_b_6362.final_dy, open_anchor_scale: __mbt_su_b_6362.open_anchor_scale, blob_a_emerge: __mbt_su_b_6362.blob_a_emerge } }
   }
   pm.eval_px = px_win
   pm.eval_py = py_win
@@ -360,7 +360,7 @@ pub fn anchored_popover_bridge(layer : view::View, anchor : view::View, look : (
       |> ignore
       trig.pill.ground_drawn(view::Live::By(fn() {
         let (t, closing, f) = eval_trig()
-        { let __mbt_ms_6387 = trig.direction; match __mbt_ms_6387 {
+        { let __mbt_ms_6363 = trig.direction; match __mbt_ms_6363 {
           glass::PillDirection::Horizontal => if !closing {
             let wp = glass::lm_open_trigger_width(t)
             let cw = glass::lm_lerp(core, pill_w, wp)
@@ -452,7 +452,7 @@ pub fn anchored_popover_bridge(layer : view::View, anchor : view::View, look : (
         |> ignore
         child.drawn_off(.By(fn() {
           let t = t_way.shown(child)
-          { let __mbt_ms_6388 = trig.direction; match __mbt_ms_6388 {
+          { let __mbt_ms_6364 = trig.direction; match __mbt_ms_6364 {
             glass::PillDirection::Horizontal => if !is_closing.get() {
               let wp = glass::lm_open_trigger_width(t)
               (child_to_tx * (1.0 - wp) * 0.45, 0.0)

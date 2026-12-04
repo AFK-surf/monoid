@@ -154,15 +154,15 @@ fn lists_words_of(t : ui::Tester, side : String) -> mbt_compat::OrderedMap[Strin
 fn lists_same_words(t : ui::Tester, at : String) -> Unit {
   let old = lists_words_of(t, "old")
   let new = lists_words_of(t, "new")
-  { let __mbt_aa_4984 = old.length() > 0; let __mbt_aa_4985 : String = "\{at}: no old words"; if !(__mbt_aa_4984) { panic("assertion failed at panel_list_node_wbtest.mbt:146: " + __mbt_aa_4985) } }
+  { let __mbt_aa_4960 = old.length() > 0; let __mbt_aa_4961 : String = "\{at}: no old words"; if !(__mbt_aa_4960) { panic("assertion failed at panel_list_node_wbtest.mbt:146: " + __mbt_aa_4961) } }
   let keys_old = mbt_compat::ordered_map_keys_iter(old).collect()
   mbt_compat::arr_sort_string(keys_old)
   let keys_new = mbt_compat::ordered_map_keys_iter(new).collect()
   mbt_compat::arr_sort_string(keys_new)
-  { let __mbt_aa_4986 = keys_new; let __mbt_aa_4987 = keys_old; let __mbt_aa_4988 : String = "\{at}: rows drawn"; if !(__mbt_aa_4986 == __mbt_aa_4987) { panic("assert_eq failed at panel_list_node_wbtest.mbt:151" + ": " + __mbt_aa_4988) } }
+  { let __mbt_aa_4962 = keys_new; let __mbt_aa_4963 = keys_old; let __mbt_aa_4964 : String = "\{at}: rows drawn"; if !(__mbt_aa_4962 == __mbt_aa_4963) { panic("assert_eq failed at panel_list_node_wbtest.mbt:151" + ": " + __mbt_aa_4964) } }
   { let __mbt_mit_151 = mbt_compat::ordered_map_iter_lazy(old); while true { match (__mbt_mit_151.next)() { Some((k, o)) => {
     let n = mbt_compat::opt_unwrap(mbt_compat::ordered_map_get_mapkey(new, k))
-    { let __mbt_aa_4989 = (n.0 - o.0).abs() < 0.01 && (n.1 - o.1).abs() < 0.01 && (n.2 - o.2).abs() < 0.01; let __mbt_aa_4990 : String = "\{at}: row \{k} old \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = o; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2))]) })} new \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = n; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2))]) })}"; if !(__mbt_aa_4989) { panic("assertion failed at panel_list_node_wbtest.mbt:154: " + __mbt_aa_4990) } }
+    { let __mbt_aa_4965 = (n.0 - o.0).abs() < 0.01 && (n.1 - o.1).abs() < 0.01 && (n.2 - o.2).abs() < 0.01; let __mbt_aa_4966 : String = "\{at}: row \{k} old \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = o; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2))]) })} new \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = n; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2))]) })}"; if !(__mbt_aa_4965) { panic("assertion failed at panel_list_node_wbtest.mbt:154: " + __mbt_aa_4966) } }
   }, None => break } } }
 }
 
@@ -201,12 +201,12 @@ fn lists_alphas(t : ui::Tester, side : String) -> Array[Int] {
 /// moment, said).
 fn lists_same_rects(t : ui::Tester, at : String) -> Unit {
   let (rn, ro) = (lists_rects_of(t, "new"), lists_rects_of(t, "old"))
-  { let __mbt_aa_4991 = rn; let __mbt_aa_4992 = ro; let __mbt_aa_4993 : String = "\{at}: drawn new \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = rn; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })} old \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = ro; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_4991 == __mbt_aa_4992) { panic("assert_eq failed at panel_list_node_wbtest.mbt:196" + ": " + __mbt_aa_4993) } }
+  { let __mbt_aa_4967 = rn; let __mbt_aa_4968 = ro; let __mbt_aa_4969 : String = "\{at}: drawn new \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = rn; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })} old \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = ro; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_4967 == __mbt_aa_4968) { panic("assert_eq failed at panel_list_node_wbtest.mbt:196" + ": " + __mbt_aa_4969) } }
   let (an, ao) = (lists_alphas(t, "new"), lists_alphas(t, "old"))
   for i, a in an {
     // (the tree's bar (@ui.tree_scroll_bar) fading after the wheel is one in 255 more or less opaque than the old view's
     // at some moments, its fade worked out its own way: within that)
-    { let __mbt_aa_4994 = (a - ao[i]).abs() <= 1; let __mbt_aa_4995 : String = "\{at}: alphas new \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = an; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf((__mbt_dbg_a_0[__mbt_dbg_i_0]).to_string())); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })} old \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = ao; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf((__mbt_dbg_a_0[__mbt_dbg_i_0]).to_string())); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_4994) { panic("assertion failed at panel_list_node_wbtest.mbt:201: " + __mbt_aa_4995) } }
+    { let __mbt_aa_4970 = (a - ao[i]).abs() <= 1; let __mbt_aa_4971 : String = "\{at}: alphas new \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = an; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf((__mbt_dbg_a_0[__mbt_dbg_i_0]).to_string())); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })} old \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = ao; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf((__mbt_dbg_a_0[__mbt_dbg_i_0]).to_string())); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_4970) { panic("assertion failed at panel_list_node_wbtest.mbt:201: " + __mbt_aa_4971) } }
   }
 }
 
@@ -231,14 +231,14 @@ test "panel_list_node: at rest, its rows where they stood beside the old list's,
     let (t, new_made) = lists_tester(60, platform=platform)
     t.run_for(ui::move_most_ms)
     let meeting = lists_meeting(60, 0.0, lists_room)
-    { let __mbt_aa_4996 = meeting; let __mbt_aa_4997 = 8; if !(__mbt_aa_4996 == __mbt_aa_4997) { panic("assert_eq failed at panel_list_node_wbtest.mbt:226") } }
-    { let __mbt_aa_4998 = new_made.v <= meeting; let __mbt_aa_4999 : String = "platform \{platform}: \{new_made.v} made, \{meeting} meet its room"; if !(__mbt_aa_4998) { panic("assertion failed at panel_list_node_wbtest.mbt:227: " + __mbt_aa_4999) } }
+    { let __mbt_aa_4972 = meeting; let __mbt_aa_4973 = 8; if !(__mbt_aa_4972 == __mbt_aa_4973) { panic("assert_eq failed at panel_list_node_wbtest.mbt:226") } }
+    { let __mbt_aa_4974 = new_made.v <= meeting; let __mbt_aa_4975 : String = "platform \{platform}: \{new_made.v} made, \{meeting} meet its room"; if !(__mbt_aa_4974) { panic("assertion failed at panel_list_node_wbtest.mbt:227: " + __mbt_aa_4975) } }
     seen.push(lists_new_said(t, "at rest, platform \{platform}, \{new_made.v} made"))
   }
-  { let __mbt_aa_5000 = seen.join("\n"); let __mbt_aa_5001 : String = (
+  { let __mbt_aa_4976 = seen.join("\n"); let __mbt_aa_4977 : String = (
     #|at rest, platform 0, 8 made: 0@0,0 a1 1@0,30 a1 2@0,70 a1 3@0,120 a1 4@0,150 a1 5@0,190 a1 6@0,240 a1 7@0,270 a1 |  | []
     #|at rest, platform 2, 8 made: 0@0,0 a1 1@0,30 a1 2@0,70 a1 3@0,120 a1 4@0,150 a1 5@0,190 a1 6@0,240 a1 7@0,270 a1 |  | []
-  ); mbt_compat::inspect_eq((__mbt_aa_5000).to_string(), __mbt_aa_5001, "panel_list_node_wbtest.mbt:230") }
+  ); mbt_compat::inspect_eq((__mbt_aa_4976).to_string(), __mbt_aa_4977, "panel_list_node_wbtest.mbt:230") }
 }
 
 ///|
@@ -255,18 +255,18 @@ test "panel_list_node: the wheel over it, at each moment after as it was beside 
     // (no more made than meet its room; not as many as the old list built: it builds the rows along the wheel's way too,
     // 18 as the wheel is turned where 8 show)
     let meeting = lists_meeting(60, lists_scrolled(t, 60, first_y), lists_room)
-    { let __mbt_aa_5002 = new_made.v <= meeting; let __mbt_aa_5003 : String = "\{mbt_compat::double_to_string(ms)}: \{new_made.v} made, \{meeting} meet its room"; if !(__mbt_aa_5002) { panic("assertion failed at panel_list_node_wbtest.mbt:250: " + __mbt_aa_5003) } }
-    { let __mbt_aa_5004 = new_made.v >= 1; let __mbt_aa_5005 : String = "\{mbt_compat::double_to_string(ms)}: none made"; if !(__mbt_aa_5004) { panic("assertion failed at panel_list_node_wbtest.mbt:251: " + __mbt_aa_5005) } }
+    { let __mbt_aa_4978 = new_made.v <= meeting; let __mbt_aa_4979 : String = "\{mbt_compat::double_to_string(ms)}: \{new_made.v} made, \{meeting} meet its room"; if !(__mbt_aa_4978) { panic("assertion failed at panel_list_node_wbtest.mbt:250: " + __mbt_aa_4979) } }
+    { let __mbt_aa_4980 = new_made.v >= 1; let __mbt_aa_4981 : String = "\{mbt_compat::double_to_string(ms)}: none made"; if !(__mbt_aa_4980) { panic("assertion failed at panel_list_node_wbtest.mbt:251: " + __mbt_aa_4981) } }
   }
-  { let __mbt_aa_5006 = lists_scrolled(t, 60, first_y) > 0.0; let __mbt_aa_5007 : String = "scrolled"; if !(__mbt_aa_5006) { panic("assertion failed at panel_list_node_wbtest.mbt:253: " + __mbt_aa_5007) } }
-  { let __mbt_aa_5008 = seen.join("\n"); let __mbt_aa_5009 : String = (
+  { let __mbt_aa_4982 = lists_scrolled(t, 60, first_y) > 0.0; let __mbt_aa_4983 : String = "scrolled"; if !(__mbt_aa_4982) { panic("assertion failed at panel_list_node_wbtest.mbt:253: " + __mbt_aa_4983) } }
+  { let __mbt_aa_4984 = seen.join("\n"); let __mbt_aa_4985 : String = (
     #|0 after the wheel: 11@0,30 a1 12@0,80 a1 10@0,-10 a1 13@0,110 a1 14@0,150 a1 15@0,200 a1 16@0,230 a1 17@0,270 a1 |  | []
     #|50 after the wheel: 11@0,30 a1 12@0,80 a1 10@0,-10 a1 13@0,110 a1 14@0,150 a1 15@0,200 a1 16@0,230 a1 17@0,270 a1 | 175,52 3x33.5 2369323 | [48]
     #|100 after the wheel: 11@0,30 a1 12@0,80 a1 10@0,-10 a1 13@0,110 a1 14@0,150 a1 15@0,200 a1 16@0,230 a1 17@0,270 a1 | 175,52 3x33.5 2369323 | [61]
     #|200 after the wheel: 11@0,30 a1 12@0,80 a1 10@0,-10 a1 13@0,110 a1 14@0,150 a1 15@0,200 a1 16@0,230 a1 17@0,270 a1 | 175,52 3x33.5 2369323 | [66]
     #|400 after the wheel: 11@0,30 a1 12@0,80 a1 10@0,-10 a1 13@0,110 a1 14@0,150 a1 15@0,200 a1 16@0,230 a1 17@0,270 a1 | 175,52 3x33.5 2369323 | [66]
     #|800 after the wheel: 11@0,30 a1 12@0,80 a1 10@0,-10 a1 13@0,110 a1 14@0,150 a1 15@0,200 a1 16@0,230 a1 17@0,270 a1 | 175,52 3x33.5 2369323 | [66]
-  ); mbt_compat::inspect_eq((__mbt_aa_5008).to_string(), __mbt_aa_5009, "panel_list_node_wbtest.mbt:254") }
+  ); mbt_compat::inspect_eq((__mbt_aa_4984).to_string(), __mbt_aa_4985, "panel_list_node_wbtest.mbt:254") }
 }
 
 ///|
@@ -296,14 +296,14 @@ test "panel_list_node: dragged and let go with a finger, where its rows are at e
     "moment \{i}: \{words.join(" ")}"
   })
   let meeting = lists_meeting(60, lists_scrolled(t, 60, first_y), lists_room)
-  { let __mbt_aa_5010 = new_made.v <= meeting && new_made.v >= 1; let __mbt_aa_5011 : String = "\{new_made.v} made, \{meeting} meet its room"; if !(__mbt_aa_5010) { panic("assertion failed at panel_list_node_wbtest.mbt:291: " + __mbt_aa_5011) } }
-  { let __mbt_aa_5012 = new.join("\n"); let __mbt_aa_5013 : String = (
+  { let __mbt_aa_4986 = new_made.v <= meeting && new_made.v >= 1; let __mbt_aa_4987 : String = "\{new_made.v} made, \{meeting} meet its room"; if !(__mbt_aa_4986) { panic("assertion failed at panel_list_node_wbtest.mbt:291: " + __mbt_aa_4987) } }
+  { let __mbt_aa_4988 = new.join("\n"); let __mbt_aa_4989 : String = (
     #|moment 0: 5@0,-2 a1 6@0,48 a1 7@0,78 a1 8@0,118 a1 9@0,168 a1 10@0,198 a1 11@0,238 a1 12@0,288 a1
     #|moment 1: 8@0,9 a1 9@0,59 a1 10@0,89 a1 11@0,129 a1 12@0,179 a1 13@0,209 a1 14@0,249 a1 15@0,299 a1
     #|moment 2: 11@0,14.5 a1 12@0,64.5 a1 13@0,94.5 a1 14@0,134.5 a1 15@0,184.5 a1 16@0,214.5 a1 17@0,254.5 a1
     #|moment 3: 12@0,21.5 a1 13@0,51.5 a1 14@0,91.5 a1 15@0,141.5 a1 16@0,171.5 a1 17@0,211.5 a1 18@0,261.5 a1 19@0,291.5 a1
     #|moment 4: 12@0,21.5 a1 13@0,51.5 a1 14@0,91.5 a1 15@0,141.5 a1 16@0,171.5 a1 17@0,211.5 a1 18@0,261.5 a1 19@0,291.5 a1
-  ); mbt_compat::inspect_eq((__mbt_aa_5012).to_string(), __mbt_aa_5013, "panel_list_node_wbtest.mbt:292") }
+  ); mbt_compat::inspect_eq((__mbt_aa_4988).to_string(), __mbt_aa_4989, "panel_list_node_wbtest.mbt:292") }
 }
 
 ///|
@@ -312,7 +312,7 @@ test "capped_node: as tall as what it holds under its most, its words under it w
   t.run_for(ui::move_most_ms)
   lists_same_words(t, "short")
   let end = mbt_compat::opt_unwrap(mbt_compat::ordered_map_get_mapkey(lists_words_of(t, "new"), "end"))
-  { let __mbt_aa_5014 = end.1 >= lists_row_top(3) - 0.01 && end.1 < lists_room; let __mbt_aa_5015 : String = "its words under it: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = end; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2))]) })}"; if !(__mbt_aa_5014) { panic("assertion failed at panel_list_node_wbtest.mbt:307: " + __mbt_aa_5015) } }
+  { let __mbt_aa_4990 = end.1 >= lists_row_top(3) - 0.01 && end.1 < lists_room; let __mbt_aa_4991 : String = "its words under it: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = end; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2))]) })}"; if !(__mbt_aa_4990) { panic("assertion failed at panel_list_node_wbtest.mbt:307: " + __mbt_aa_4991) } }
 }
 
 ///|
@@ -323,7 +323,7 @@ test "capped_node: past its most, kept to it, scrolled by the wheel as the old o
     lists_same_words(t, "at rest, platform \{platform}")
     lists_same_rects(t, "capped at rest, platform \{platform}")
     let end = mbt_compat::opt_unwrap(mbt_compat::ordered_map_get_mapkey(lists_words_of(t, "new"), "end"))
-    { let __mbt_aa_5016 = (end.1 - lists_room).abs() < 0.01; let __mbt_aa_5017 : String = "its words under its most: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = end; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2))]) })}"; if !(__mbt_aa_5016) { panic("assertion failed at panel_list_node_wbtest.mbt:318: " + __mbt_aa_5017) } }
+    { let __mbt_aa_4992 = (end.1 - lists_room).abs() < 0.01; let __mbt_aa_4993 : String = "its words under its most: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = end; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2))]) })}"; if !(__mbt_aa_4992) { panic("assertion failed at panel_list_node_wbtest.mbt:318: " + __mbt_aa_4993) } }
   }
   let (t, _) = lists_tester(20, capped=true)
   t.run_for(ui::move_most_ms)
@@ -358,16 +358,16 @@ test "panel_list_node: faded out towards an end it goes on past, as far as it do
   for platform in [0, 2] {
     let (t, _) = lists_tester(3, platform=platform)
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_5018 = lists_softs(t); let __mbt_aa_5019 = (0.0, 0.0); let __mbt_aa_5020 : String = "short, platform \{platform}"; if !(__mbt_aa_5018 == __mbt_aa_5019) { panic("assert_eq failed at panel_list_node_wbtest.mbt:353" + ": " + __mbt_aa_5020) } }
+    { let __mbt_aa_4994 = lists_softs(t); let __mbt_aa_4995 = (0.0, 0.0); let __mbt_aa_4996 : String = "short, platform \{platform}"; if !(__mbt_aa_4994 == __mbt_aa_4995) { panic("assert_eq failed at panel_list_node_wbtest.mbt:353" + ": " + __mbt_aa_4996) } }
     let (t, _) = lists_tester(20, platform=platform)
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_5021 = lists_softs(t); let __mbt_aa_5022 = (0.0, panel_list_fade); let __mbt_aa_5023 : String = "long at its top, platform \{platform}"; if !(__mbt_aa_5021 == __mbt_aa_5022) { panic("assert_eq failed at panel_list_node_wbtest.mbt:356" + ": " + __mbt_aa_5023) } }
+    { let __mbt_aa_4997 = lists_softs(t); let __mbt_aa_4998 = (0.0, panel_list_fade); let __mbt_aa_4999 : String = "long at its top, platform \{platform}"; if !(__mbt_aa_4997 == __mbt_aa_4998) { panic("assert_eq failed at panel_list_node_wbtest.mbt:356" + ": " + __mbt_aa_4999) } }
     t.wheel(100.0 + lists_apart, 150.0, 100.0)
     t.run_for(ui::move_most_ms)
     let (top, foot) = lists_softs(t)
-    { let __mbt_aa_5024 = top > 0.0 && foot > 0.0; let __mbt_aa_5025 : String = "long in its middle, platform \{platform}: \{mbt_compat::double_to_string(top)} \{mbt_compat::double_to_string(foot)}"; if !(__mbt_aa_5024) { panic("assertion failed at panel_list_node_wbtest.mbt:360: " + __mbt_aa_5025) } }
+    { let __mbt_aa_5000 = top > 0.0 && foot > 0.0; let __mbt_aa_5001 : String = "long in its middle, platform \{platform}: \{mbt_compat::double_to_string(top)} \{mbt_compat::double_to_string(foot)}"; if !(__mbt_aa_5000) { panic("assertion failed at panel_list_node_wbtest.mbt:360: " + __mbt_aa_5001) } }
     t.wheel(100.0 + lists_apart, 150.0, 4000.0)
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_5026 = lists_softs(t); let __mbt_aa_5027 = (panel_list_fade, 0.0); let __mbt_aa_5028 : String = "long at its foot, platform \{platform}"; if !(__mbt_aa_5026 == __mbt_aa_5027) { panic("assert_eq failed at panel_list_node_wbtest.mbt:363" + ": " + __mbt_aa_5028) } }
+    { let __mbt_aa_5002 = lists_softs(t); let __mbt_aa_5003 = (panel_list_fade, 0.0); let __mbt_aa_5004 : String = "long at its foot, platform \{platform}"; if !(__mbt_aa_5002 == __mbt_aa_5003) { panic("assert_eq failed at panel_list_node_wbtest.mbt:363" + ": " + __mbt_aa_5004) } }
   }
 }

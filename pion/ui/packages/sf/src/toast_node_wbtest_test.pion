@@ -23,19 +23,19 @@ test "toaster_node: 1.0x/1.3x keep 28pt action capsule; 2.0x scales action heigh
   }, theme=ui_theme_now)
   t.run_for(ui::move_most_ms)
   let act_1 = mbt_compat::arr_filter(t.semantics(), fn(s) { s.role == .Button && !s.hidden && s.label == "撤销" })
-  { let __mbt_aa_9597 = mbt_compat::arr_map(act_1, fn(s) { s.rect.3 }); let __mbt_aa_9598 = [toast_action_h]; let __mbt_aa_9599 : String = "1.0x action height exact 28pt"; if !(__mbt_aa_9597 == __mbt_aa_9598) { panic("assert_eq failed at toast_node_wbtest.mbt:15" + ": " + __mbt_aa_9599) } }
-  { let __mbt_aa_9600 = t.fixed_outgrown(); let __mbt_aa_9601 : String = "1.0x fixed_outgrown"; if !(__mbt_aa_9600 == []) { panic("assert_eq failed at toast_node_wbtest.mbt:16" + ": " + __mbt_aa_9601) } }
-  { let __mbt_aa_9602 = t.squeeze_faults(); let __mbt_aa_9603 : String = "1.0x squeeze_faults"; if !(__mbt_aa_9602 == []) { panic("assert_eq failed at toast_node_wbtest.mbt:17" + ": " + __mbt_aa_9603) } }
+  { let __mbt_aa_9573 = mbt_compat::arr_map(act_1, fn(s) { s.rect.3 }); let __mbt_aa_9574 = [toast_action_h]; let __mbt_aa_9575 : String = "1.0x action height exact 28pt"; if !(__mbt_aa_9573 == __mbt_aa_9574) { panic("assert_eq failed at toast_node_wbtest.mbt:15" + ": " + __mbt_aa_9575) } }
+  { let __mbt_aa_9576 = t.fixed_outgrown(); let __mbt_aa_9577 : String = "1.0x fixed_outgrown"; if !(__mbt_aa_9576 == []) { panic("assert_eq failed at toast_node_wbtest.mbt:16" + ": " + __mbt_aa_9577) } }
+  { let __mbt_aa_9578 = t.squeeze_faults(); let __mbt_aa_9579 : String = "1.0x squeeze_faults"; if !(__mbt_aa_9578 == []) { panic("assert_eq failed at toast_node_wbtest.mbt:17" + ": " + __mbt_aa_9579) } }
   t.set_font_scale(1.3)
   t.draw()
   let act_13 = mbt_compat::arr_filter(t.semantics(), fn(s) { s.role == .Button && !s.hidden && s.label == "撤销" })
-  { let __mbt_aa_9604 = mbt_compat::arr_map(act_13, fn(s) { s.rect.3 }); let __mbt_aa_9605 = [toast_action_h]; let __mbt_aa_9606 : String = "1.3x action height exact 28pt"; if !(__mbt_aa_9604 == __mbt_aa_9605) { panic("assert_eq failed at toast_node_wbtest.mbt:21" + ": " + __mbt_aa_9606) } }
-  { let __mbt_aa_9607 = t.fixed_outgrown(); let __mbt_aa_9608 : String = "1.3x fixed_outgrown"; if !(__mbt_aa_9607 == []) { panic("assert_eq failed at toast_node_wbtest.mbt:22" + ": " + __mbt_aa_9608) } }
-  { let __mbt_aa_9609 = t.squeeze_faults(); let __mbt_aa_9610 : String = "1.3x squeeze_faults"; if !(__mbt_aa_9609 == []) { panic("assert_eq failed at toast_node_wbtest.mbt:23" + ": " + __mbt_aa_9610) } }
+  { let __mbt_aa_9580 = mbt_compat::arr_map(act_13, fn(s) { s.rect.3 }); let __mbt_aa_9581 = [toast_action_h]; let __mbt_aa_9582 : String = "1.3x action height exact 28pt"; if !(__mbt_aa_9580 == __mbt_aa_9581) { panic("assert_eq failed at toast_node_wbtest.mbt:21" + ": " + __mbt_aa_9582) } }
+  { let __mbt_aa_9583 = t.fixed_outgrown(); let __mbt_aa_9584 : String = "1.3x fixed_outgrown"; if !(__mbt_aa_9583 == []) { panic("assert_eq failed at toast_node_wbtest.mbt:22" + ": " + __mbt_aa_9584) } }
+  { let __mbt_aa_9585 = t.squeeze_faults(); let __mbt_aa_9586 : String = "1.3x squeeze_faults"; if !(__mbt_aa_9585 == []) { panic("assert_eq failed at toast_node_wbtest.mbt:23" + ": " + __mbt_aa_9586) } }
   t.set_font_scale(2.0)
   t.draw()
   let act_2 = mbt_compat::arr_filter(t.semantics(), fn(s) { s.role == .Button && !s.hidden && s.label == "撤销" })
-  { let __mbt_aa_9611 = act_2.length() == 1 && act_2[0].rect.3 > toast_action_h; let __mbt_aa_9612 : String = "2.0x action grew: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = act_2; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(((__mbt_dbg_a_0[__mbt_dbg_i_0]).__mbt_debug_repr())); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_9611) { panic("assertion failed at toast_node_wbtest.mbt:27: " + __mbt_aa_9612) } }
-  { let __mbt_aa_9613 = t.fixed_outgrown(); let __mbt_aa_9614 : String = "2.0x fixed_outgrown"; if !(__mbt_aa_9613 == []) { panic("assert_eq failed at toast_node_wbtest.mbt:28" + ": " + __mbt_aa_9614) } }
-  { let __mbt_aa_9615 = t.squeeze_faults(); let __mbt_aa_9616 : String = "2.0x squeeze_faults"; if !(__mbt_aa_9615 == []) { panic("assert_eq failed at toast_node_wbtest.mbt:29" + ": " + __mbt_aa_9616) } }
+  { let __mbt_aa_9587 = act_2.length() == 1 && act_2[0].rect.3 > toast_action_h; let __mbt_aa_9588 : String = "2.0x action grew: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = act_2; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(((__mbt_dbg_a_0[__mbt_dbg_i_0]).__mbt_debug_repr())); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_9587) { panic("assertion failed at toast_node_wbtest.mbt:27: " + __mbt_aa_9588) } }
+  { let __mbt_aa_9589 = t.fixed_outgrown(); let __mbt_aa_9590 : String = "2.0x fixed_outgrown"; if !(__mbt_aa_9589 == []) { panic("assert_eq failed at toast_node_wbtest.mbt:28" + ": " + __mbt_aa_9590) } }
+  { let __mbt_aa_9591 = t.squeeze_faults(); let __mbt_aa_9592 : String = "2.0x squeeze_faults"; if !(__mbt_aa_9591 == []) { panic("assert_eq failed at toast_node_wbtest.mbt:29" + ": " + __mbt_aa_9592) } }
 }

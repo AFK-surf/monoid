@@ -385,7 +385,7 @@ fn view_for(key : String, margin? : Double) -> PlayerView {
 /// down), while its view is open: what a viewer closing it flies back from.
 pub fn player_picture_at(key : String) -> Option[(Double, Double, Double, Double)] {
   match mbt_compat::ordered_map_get_mapkey(player_views, key) {
-    Option::Some(__mbt_sp_5412) if (match __mbt_sp_5412.placed_by { Some(f) => true, _ => false }) => match __mbt_sp_5412.placed_by { Some(f) => f(), _ => panic("unreachable") }
+    Option::Some(__mbt_sp_5388) if (match __mbt_sp_5388.placed_by { Some(f) => true, _ => false }) => match __mbt_sp_5388.placed_by { Some(f) => f(), _ => panic("unreachable") }
     _ => Option::None
   }
 }

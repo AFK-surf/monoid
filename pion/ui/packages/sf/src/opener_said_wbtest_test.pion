@@ -43,21 +43,21 @@ test "an opener says it is open while what it opened is drawn; a toggle says whe
   let on = signals::signal(false)
   let t = opener_tester(value, on)
   let opener = fn() { mbt_compat::arr_filter(t.semantics(), fn(s) { s.role == .Button && s.label.starts_with("选") }) }
-  { let __mbt_aa_4565 = mbt_compat::arr_map(opener(), fn(s) { (s.label, s.expanded) }); let __mbt_aa_4566 = [("选: 甲", Some(false))]; let __mbt_aa_4567 : String = "shut"; if !(__mbt_aa_4565 == __mbt_aa_4566) { panic("assert_eq failed at opener_said_wbtest.mbt:31" + ": " + __mbt_aa_4567) } }
+  { let __mbt_aa_4541 = mbt_compat::arr_map(opener(), fn(s) { (s.label, s.expanded) }); let __mbt_aa_4542 = [("选: 甲", Some(false))]; let __mbt_aa_4543 : String = "shut"; if !(__mbt_aa_4541 == __mbt_aa_4542) { panic("assert_eq failed at opener_said_wbtest.mbt:31" + ": " + __mbt_aa_4543) } }
   let (x, y, w, h) = opener()[0].rect
   t.tap(x + w / 2.0, y + h / 2.0)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_4568 = mbt_compat::arr_map(opener(), fn(s) { s.expanded }); let __mbt_aa_4569 = [Some(true)]; let __mbt_aa_4570 : String = "its pick open"; if !(__mbt_aa_4568 == __mbt_aa_4569) { panic("assert_eq failed at opener_said_wbtest.mbt:35" + ": " + __mbt_aa_4570) } }
+  { let __mbt_aa_4544 = mbt_compat::arr_map(opener(), fn(s) { s.expanded }); let __mbt_aa_4545 = [Some(true)]; let __mbt_aa_4546 : String = "its pick open"; if !(__mbt_aa_4544 == __mbt_aa_4545) { panic("assert_eq failed at opener_said_wbtest.mbt:35" + ": " + __mbt_aa_4546) } }
   let items = mbt_compat::arr_filter(t.semantics(), fn(s) { !s.hidden && (s.role == .MenuItemRadio || s.role == .MenuItem) })
-  { let __mbt_aa_4571 = mbt_compat::arr_map(items, fn(s) { (s.label, s.check) }); let __mbt_aa_4572 = [("甲", Some(view::Check::On)), ("乙", Some(view::Check::Off)), ("丙", Some(view::Check::Off))]; let __mbt_aa_4573 : String = "its choices, the chosen one on: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = items; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(((__mbt_dbg_a_0[__mbt_dbg_i_0]).__mbt_debug_repr())); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_4571 == __mbt_aa_4572) { panic("assert_eq failed at opener_said_wbtest.mbt:37" + ": " + __mbt_aa_4573) } }
+  { let __mbt_aa_4547 = mbt_compat::arr_map(items, fn(s) { (s.label, s.check) }); let __mbt_aa_4548 = [("甲", Some(view::Check::On)), ("乙", Some(view::Check::Off)), ("丙", Some(view::Check::Off))]; let __mbt_aa_4549 : String = "its choices, the chosen one on: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = items; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(((__mbt_dbg_a_0[__mbt_dbg_i_0]).__mbt_debug_repr())); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_4547 == __mbt_aa_4548) { panic("assert_eq failed at opener_said_wbtest.mbt:37" + ": " + __mbt_aa_4549) } }
   let (x, y, w, h) = items[1].rect
   t.tap(x + w / 2.0, y + h / 2.0)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_4574 = (value.get(), mbt_compat::arr_map(opener(), fn(s) { (s.label, s.expanded) })); let __mbt_aa_4575 = ("b", [("选: 乙", Some(false))]); let __mbt_aa_4576 : String = "乙 chosen, shut"; if !(__mbt_aa_4574 == __mbt_aa_4575) { panic("assert_eq failed at opener_said_wbtest.mbt:45" + ": " + __mbt_aa_4576) } }
+  { let __mbt_aa_4550 = (value.get(), mbt_compat::arr_map(opener(), fn(s) { (s.label, s.expanded) })); let __mbt_aa_4551 = ("b", [("选: 乙", Some(false))]); let __mbt_aa_4552 : String = "乙 chosen, shut"; if !(__mbt_aa_4550 == __mbt_aa_4551) { panic("assert_eq failed at opener_said_wbtest.mbt:45" + ": " + __mbt_aa_4552) } }
   let chip = fn() { mbt_compat::arr_map(mbt_compat::arr_filter(t.semantics(), fn(s) { s.role == .Button && s.label == "只看" }), fn(s) { s.pressed }) }
-  { let __mbt_aa_4577 = chip(); let __mbt_aa_4578 = [Some(false)]; let __mbt_aa_4579 : String = "the toggle off"; if !(__mbt_aa_4577 == __mbt_aa_4578) { panic("assert_eq failed at opener_said_wbtest.mbt:47" + ": " + __mbt_aa_4579) } }
+  { let __mbt_aa_4553 = chip(); let __mbt_aa_4554 = [Some(false)]; let __mbt_aa_4555 : String = "the toggle off"; if !(__mbt_aa_4553 == __mbt_aa_4554) { panic("assert_eq failed at opener_said_wbtest.mbt:47" + ": " + __mbt_aa_4555) } }
   let c = mbt_compat::arr_filter(t.semantics(), fn(s) { s.label == "只看" })[0].rect
   t.tap(c.0 + c.2 / 2.0, c.1 + c.3 / 2.0)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_4580 = chip(); let __mbt_aa_4581 = [Some(true)]; let __mbt_aa_4582 : String = "the toggle on"; if !(__mbt_aa_4580 == __mbt_aa_4581) { panic("assert_eq failed at opener_said_wbtest.mbt:51" + ": " + __mbt_aa_4582) } }
+  { let __mbt_aa_4556 = chip(); let __mbt_aa_4557 = [Some(true)]; let __mbt_aa_4558 : String = "the toggle on"; if !(__mbt_aa_4556 == __mbt_aa_4557) { panic("assert_eq failed at opener_said_wbtest.mbt:51" + ": " + __mbt_aa_4558) } }
 }

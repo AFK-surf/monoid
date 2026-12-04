@@ -48,21 +48,21 @@ test "a tool's tip, its tool's room closing on a Move: gone as it starts going; 
   let n = t.get(.Button, label="复制")
   t.move_to(n.rect.0 + 16.0, n.rect.1 + 16.0)
   t.run_for(tip_delay_ms + tip_settled_ms)
-  { let __mbt_aa_9510 = tips(); let __mbt_aa_9511 = 1; let __mbt_aa_9512 : String = "shown"; if !(__mbt_aa_9510 == __mbt_aa_9511) { panic("assert_eq failed at tip_owner_leaving_wbtest.mbt:43" + ": " + __mbt_aa_9512) } }
+  { let __mbt_aa_9486 = tips(); let __mbt_aa_9487 = 1; let __mbt_aa_9488 : String = "shown"; if !(__mbt_aa_9486 == __mbt_aa_9487) { panic("assert_eq failed at tip_owner_leaving_wbtest.mbt:43" + ": " + __mbt_aa_9488) } }
   there.set(false)
   t.draw()
-  { let __mbt_aa_9513 = tips(); let __mbt_aa_9514 = 0; let __mbt_aa_9515 : String = "gone as its tool starts going"; if !(__mbt_aa_9513 == __mbt_aa_9514) { panic("assert_eq failed at tip_owner_leaving_wbtest.mbt:46" + ": " + __mbt_aa_9515) } }
+  { let __mbt_aa_9489 = tips(); let __mbt_aa_9490 = 0; let __mbt_aa_9491 : String = "gone as its tool starts going"; if !(__mbt_aa_9489 == __mbt_aa_9490) { panic("assert_eq failed at tip_owner_leaving_wbtest.mbt:46" + ": " + __mbt_aa_9491) } }
   // (shown again before its Move is over: the same tool, back, the pointer resting on it all along)
   there.set(true)
   t.run_for(tip_delay_ms + tip_settled_ms)
-  { let __mbt_aa_9516 = tips(); let __mbt_aa_9517 = 1; let __mbt_aa_9518 : String = "shown again, the pointer resting on it"; if !(__mbt_aa_9516 == __mbt_aa_9517) { panic("assert_eq failed at tip_owner_leaving_wbtest.mbt:50" + ": " + __mbt_aa_9518) } }
+  { let __mbt_aa_9492 = tips(); let __mbt_aa_9493 = 1; let __mbt_aa_9494 : String = "shown again, the pointer resting on it"; if !(__mbt_aa_9492 == __mbt_aa_9493) { panic("assert_eq failed at tip_owner_leaving_wbtest.mbt:50" + ": " + __mbt_aa_9494) } }
   t.leave()
   t.run_for(tip_settled_ms)
-  { let __mbt_aa_9519 = tips(); let __mbt_aa_9520 = 0; let __mbt_aa_9521 : String = "gone as the pointer leaves"; if !(__mbt_aa_9519 == __mbt_aa_9520) { panic("assert_eq failed at tip_owner_leaving_wbtest.mbt:53" + ": " + __mbt_aa_9521) } }
+  { let __mbt_aa_9495 = tips(); let __mbt_aa_9496 = 0; let __mbt_aa_9497 : String = "gone as the pointer leaves"; if !(__mbt_aa_9495 == __mbt_aa_9496) { panic("assert_eq failed at tip_owner_leaving_wbtest.mbt:53" + ": " + __mbt_aa_9497) } }
   let n = t.get(.Button, label="复制")
   t.move_to(n.rect.0 + 16.0, n.rect.1 + 16.0)
   t.run_for(tip_delay_ms + tip_settled_ms)
-  { let __mbt_aa_9522 = tips(); let __mbt_aa_9523 = 1; let __mbt_aa_9524 : String = "shown again, pointed at anew"; if !(__mbt_aa_9522 == __mbt_aa_9523) { panic("assert_eq failed at tip_owner_leaving_wbtest.mbt:57" + ": " + __mbt_aa_9524) } }
+  { let __mbt_aa_9498 = tips(); let __mbt_aa_9499 = 1; let __mbt_aa_9500 : String = "shown again, pointed at anew"; if !(__mbt_aa_9498 == __mbt_aa_9499) { panic("assert_eq failed at tip_owner_leaving_wbtest.mbt:57" + ": " + __mbt_aa_9500) } }
 }
 
 ///|
@@ -90,11 +90,11 @@ test "closing a page holding its own tip layer after a tip showed does not crash
   let n = t.get(.Button, label="复制")
   t.move_to(n.rect.0 + 16.0, n.rect.1 + 16.0)
   t.run_for(tip_delay_ms + tip_settled_ms)
-  { let __mbt_aa_9525 = mbt_compat::arr_filter(t.semantics(), fn(s) { s.role == .Tooltip }).length(); let __mbt_aa_9526 = 1; if !(__mbt_aa_9525 == __mbt_aa_9526) { panic("assert_eq failed at tip_owner_leaving_wbtest.mbt:92") } }
+  { let __mbt_aa_9501 = mbt_compat::arr_filter(t.semantics(), fn(s) { s.role == .Tooltip }).length(); let __mbt_aa_9502 = 1; if !(__mbt_aa_9501 == __mbt_aa_9502) { panic("assert_eq failed at tip_owner_leaving_wbtest.mbt:92") } }
   t.leave()
   t.run_for(tip_settled_ms)
   there.set(false)
   t.draw()
   t.run_for(tip_settled_ms)
-  { let __mbt_aa_9527 = mbt_compat::arr_filter(t.semantics(), fn(s) { s.role == .Tooltip }).length(); let __mbt_aa_9528 = 0; if !(__mbt_aa_9527 == __mbt_aa_9528) { panic("assert_eq failed at tip_owner_leaving_wbtest.mbt:98") } }
+  { let __mbt_aa_9503 = mbt_compat::arr_filter(t.semantics(), fn(s) { s.role == .Tooltip }).length(); let __mbt_aa_9504 = 0; if !(__mbt_aa_9503 == __mbt_aa_9504) { panic("assert_eq failed at tip_owner_leaving_wbtest.mbt:98") } }
 }

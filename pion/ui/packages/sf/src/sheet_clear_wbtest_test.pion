@@ -41,12 +41,12 @@ test "a sheet from the foot, the old frame's (a confirm) and the window's tree's
       tt.post(hostapi::system_channel, "{\"bars\":{\"top\":0,\"bottom\":21,\"left\":\{mbt_compat::double_to_string(left)},\"right\":\{mbt_compat::double_to_string(right)}}}")
       tt.run_for(ui::move_most_ms)
       open_it(tt)
-      { let __mbt_aa_8404 = presented_how; if !(__mbt_aa_8404 == [.AsSheet]) { panic("assert_eq failed at sheet_clear_wbtest.mbt:30") } }
+      { let __mbt_aa_8380 = presented_how; if !(__mbt_aa_8380 == [.AsSheet]) { panic("assert_eq failed at sheet_clear_wbtest.mbt:30") } }
       let msg = "bars \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = bars; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1))]) })}, of nodes \{nodes}"
       let seen = if nodes { [long] } else { [long, "确认归档", t("common.cancel")] }
       for words in seen {
         let (l, r) = sides_of(tt, words)
-        { let __mbt_aa_8405 = l >= left - 0.5 && r <= w - right + 0.5; let __mbt_aa_8406 : String = "\{msg}: \{words} at \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = (l, r); mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1))]) })}"; if !(__mbt_aa_8405) { panic("assertion failed at sheet_clear_wbtest.mbt:35: " + __mbt_aa_8406) } }
+        { let __mbt_aa_8381 = l >= left - 0.5 && r <= w - right + 0.5; let __mbt_aa_8382 : String = "\{msg}: \{words} at \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = (l, r); mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1))]) })}"; if !(__mbt_aa_8381) { panic("assertion failed at sheet_clear_wbtest.mbt:35: " + __mbt_aa_8382) } }
       }
     }
   }

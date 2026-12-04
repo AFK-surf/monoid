@@ -247,7 +247,7 @@ fn sheet_actions_node(parent : view::View, buttons : (view::View) -> Unit, loc~ 
 fn sheet_menu_node(col : view::View, items : () -> Array[Option[MenuItem]], close : () -> Unit, open : () -> Bool, serial~ : Int, loc~ : String = "") -> Unit {
   col.box(made_for=loc, fn(rows) {
     rows.each(fn() { mbt_compat::arr_mapi(items(), fn(i, x) { SheetRowKey::{ idx: i, kind: menu_kind(x) } }) }, fn(k) { k }, fn(cell, k) {
-      let __mbt_ds_8642 = k.untracked(); let i = __mbt_ds_8642.idx; let kind = __mbt_ds_8642.kind
+      let __mbt_ds_8618 = k.untracked(); let i = __mbt_ds_8618.idx; let kind = __mbt_ds_8618.kind
       let item = fn() {
         match mbt_compat::arr_get(items(), i) {
           Some(Some(item)) => item

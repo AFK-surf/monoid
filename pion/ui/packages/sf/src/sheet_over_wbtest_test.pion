@@ -42,17 +42,17 @@ fn sheets_over(said : Array[String], under_lines? : Int) -> ui::Tester {
 test "one sheet over another, each the window's tree's: one scrim dims what is under them" {
   let said : Array[String] = []
   let t = sheets_over(said)
-  { let __mbt_aa_8624 = scrims_drawn(t, phone); let __mbt_aa_8625 = 1; if !(__mbt_aa_8624 == __mbt_aa_8625) { panic("assert_eq failed at sheet_over_wbtest.mbt:31") } }
+  { let __mbt_aa_8600 = scrims_drawn(t, phone); let __mbt_aa_8601 = 1; if !(__mbt_aa_8600 == __mbt_aa_8601) { panic("assert_eq failed at sheet_over_wbtest.mbt:31") } }
 }
 
 ///|
 test "docked tall sheet covered by a stacked sheet and uncovered stays steady frame to frame" {
   let said : Array[String] = []
   let t = sheets_over(said, under_lines=32)
-  { let __mbt_aa_8626 = scrims_drawn(t, phone); let __mbt_aa_8627 = 1; if !(__mbt_aa_8626 == __mbt_aa_8627) { panic("assert_eq failed at sheet_over_wbtest.mbt:38") } }
+  { let __mbt_aa_8602 = scrims_drawn(t, phone); let __mbt_aa_8603 = 1; if !(__mbt_aa_8602 == __mbt_aa_8603) { panic("assert_eq failed at sheet_over_wbtest.mbt:38") } }
   // Dismiss the upper sheet and let the docked sheet beneath uncover smoothly
   t.key_named("esc") |> ignore
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_8628 = said.contains("over gone"); if !(__mbt_aa_8628) { panic("assertion failed at sheet_over_wbtest.mbt:42: expected true") } }
-  { let __mbt_aa_8629 = !said.contains("under gone"); if !(__mbt_aa_8629) { panic("assertion failed at sheet_over_wbtest.mbt:43: expected true") } }
+  { let __mbt_aa_8604 = said.contains("over gone"); if !(__mbt_aa_8604) { panic("assertion failed at sheet_over_wbtest.mbt:42: expected true") } }
+  { let __mbt_aa_8605 = !said.contains("under gone"); if !(__mbt_aa_8605) { panic("assertion failed at sheet_over_wbtest.mbt:43: expected true") } }
 }

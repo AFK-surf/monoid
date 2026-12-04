@@ -29,8 +29,8 @@ test "form picker commits a release through the presenter" {
   t.draw()
   let (a, b) = mbt_compat::opt_unwrap(t.find("English"))
   t.touch(1, a, b)
-  { let __mbt_aa_8363 = value.get(); let __mbt_aa_8364 = "System"; if !(__mbt_aa_8363 == __mbt_aa_8364) { panic("assert_eq failed at select_drag_wbtest.mbt:18") } }
+  { let __mbt_aa_8339 = value.get(); let __mbt_aa_8340 = "System"; if !(__mbt_aa_8339 == __mbt_aa_8340) { panic("assert_eq failed at select_drag_wbtest.mbt:18") } }
   t.touch(2, a, b)
   t.draw()
-  { let __mbt_aa_8365 = value.get(); let __mbt_aa_8366 = "English"; if !(__mbt_aa_8365 == __mbt_aa_8366) { panic("assert_eq failed at select_drag_wbtest.mbt:21") } }
+  { let __mbt_aa_8341 = value.get(); let __mbt_aa_8342 = "English"; if !(__mbt_aa_8341 == __mbt_aa_8342) { panic("assert_eq failed at select_drag_wbtest.mbt:21") } }
 }

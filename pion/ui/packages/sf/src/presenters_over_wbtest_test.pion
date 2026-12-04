@@ -74,7 +74,7 @@ test "one panel over another, at Small with a finger and Large with a mouse: a p
       let (x, y) = outside_both(at)
       t.tap(x, y)
       come_to_rest(t)
-      { let __mbt_aa_6497 = (both, which_shown(t), pressed.v); let __mbt_aa_6498 = ((true, true), (true, false), 0); let __mbt_aa_6499 : String = "\{name} at \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = at; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf((__mbt_dbg_t_0.0).to_string()), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2))]) })}"; if !(__mbt_aa_6497 == __mbt_aa_6498) { panic("assert_eq failed at presenters_over_wbtest.mbt:73" + ": " + __mbt_aa_6499) } }
+      { let __mbt_aa_6473 = (both, which_shown(t), pressed.v); let __mbt_aa_6474 = ((true, true), (true, false), 0); let __mbt_aa_6475 : String = "\{name} at \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = at; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf((__mbt_dbg_t_0.0).to_string()), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2))]) })}"; if !(__mbt_aa_6473 == __mbt_aa_6474) { panic("assert_eq failed at presenters_over_wbtest.mbt:73" + ": " + __mbt_aa_6475) } }
     }
   }
 }
@@ -89,7 +89,7 @@ test "one panel over another, at Small with a finger and Large with a mouse: its
       let foot = where_is(t, "上面的按钮")
       t.tap_text("上面的按钮")
       come_to_rest(t)
-      { let __mbt_aa_6500 = (which_shown(t), pressed.v); let __mbt_aa_6501 = ((true, true), 1); let __mbt_aa_6502 : String = "\{name} at \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = at; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf((__mbt_dbg_t_0.0).to_string()), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2))]) })}, the button at \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = foot; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1))]) })}"; if !(__mbt_aa_6500 == __mbt_aa_6501) { panic("assert_eq failed at presenters_over_wbtest.mbt:88" + ": " + __mbt_aa_6502) } }
+      { let __mbt_aa_6476 = (which_shown(t), pressed.v); let __mbt_aa_6477 = ((true, true), 1); let __mbt_aa_6478 : String = "\{name} at \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = at; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf((__mbt_dbg_t_0.0).to_string()), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2))]) })}, the button at \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = foot; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1))]) })}"; if !(__mbt_aa_6476 == __mbt_aa_6477) { panic("assert_eq failed at presenters_over_wbtest.mbt:88" + ": " + __mbt_aa_6478) } }
     }
   }
 }
@@ -103,7 +103,7 @@ test "one panel over another, at Small with a finger and Large with a mouse: Esc
       let t = one_over_another(at, pressed)
       t.key_named("esc") |> ignore
       come_to_rest(t)
-      { let __mbt_aa_6503 = (which_shown(t), pressed.v); let __mbt_aa_6504 = ((true, false), 0); let __mbt_aa_6505 : String = "\{name} at \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = at; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf((__mbt_dbg_t_0.0).to_string()), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2))]) })}"; if !(__mbt_aa_6503 == __mbt_aa_6504) { panic("assert_eq failed at presenters_over_wbtest.mbt:102" + ": " + __mbt_aa_6505) } }
+      { let __mbt_aa_6479 = (which_shown(t), pressed.v); let __mbt_aa_6480 = ((true, false), 0); let __mbt_aa_6481 : String = "\{name} at \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = at; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf((__mbt_dbg_t_0.0).to_string()), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2))]) })}"; if !(__mbt_aa_6479 == __mbt_aa_6480) { panic("assert_eq failed at presenters_over_wbtest.mbt:102" + ": " + __mbt_aa_6481) } }
     }
   }
 }
@@ -116,6 +116,6 @@ test "one panel over another, at Small with a finger: the system's back closes t
     let t = one_over_another(phone, pressed)
     t.back()
     come_to_rest(t)
-    { let __mbt_aa_6506 = (which_shown(t), pressed.v); let __mbt_aa_6507 = ((true, false), 0); let __mbt_aa_6508 : String = name; if !(__mbt_aa_6506 == __mbt_aa_6507) { panic("assert_eq failed at presenters_over_wbtest.mbt:115" + ": " + __mbt_aa_6508) } }
+    { let __mbt_aa_6482 = (which_shown(t), pressed.v); let __mbt_aa_6483 = ((true, false), 0); let __mbt_aa_6484 : String = name; if !(__mbt_aa_6482 == __mbt_aa_6483) { panic("assert_eq failed at presenters_over_wbtest.mbt:115" + ": " + __mbt_aa_6484) } }
   }
 }

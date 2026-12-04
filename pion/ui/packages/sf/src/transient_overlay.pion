@@ -189,8 +189,8 @@ pub fn transient_layer_of(v : view::View) -> TipLayer {
   TipLayer::new(fn() {
     match panel_layer {
       Some(l) =>
-      { let __mbt_scrut_9970 = ((l.layer)()); match __mbt_scrut_9970 {
-        Option::Some(_) => { let hit = __mbt_scrut_9970; return hit }
+      { let __mbt_scrut_9946 = ((l.layer)()); match __mbt_scrut_9946 {
+        Option::Some(_) => { let hit = __mbt_scrut_9946; return hit }
         None => ()
       } }
       None => ()

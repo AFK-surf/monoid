@@ -24,10 +24,10 @@ test "a sheet's way from rest worked out as before and by its top: the same curv
       while t <= ui::move_most_ms + 20.0 {
         let before = sheet_below_as_before(up, d, t)
         let top = d - r.top_at(d, 0.0, t).0
-        { let __mbt_aa_8638 = (before - top).abs() < 1.0e-9; let __mbt_aa_8639 : String = "\{mbt_compat::double_to_string(d)} \{up} at \{mbt_compat::double_to_string(t)}: \{mbt_compat::double_to_string(before)} \{mbt_compat::double_to_string(top)}"; if !(__mbt_aa_8638) { panic("assertion failed at sheet_rise_wbtest.mbt:14: " + __mbt_aa_8639) } }
+        { let __mbt_aa_8614 = (before - top).abs() < 1.0e-9; let __mbt_aa_8615 : String = "\{mbt_compat::double_to_string(d)} \{up} at \{mbt_compat::double_to_string(t)}: \{mbt_compat::double_to_string(before)} \{mbt_compat::double_to_string(top)}"; if !(__mbt_aa_8614) { panic("assertion failed at sheet_rise_wbtest.mbt:14: " + __mbt_aa_8615) } }
         // (the frame after laid out a hundredth of a point taller: by its top from there, no step)
         let next = d + 0.01 - r.top_at(d + 0.01, 0.0, t).0
-        { let __mbt_aa_8640 = (next - before).abs() < 0.011; let __mbt_aa_8641 : String = "\{mbt_compat::double_to_string(d)} \{up} at \{mbt_compat::double_to_string(t)}: \{mbt_compat::double_to_string(before)} then \{mbt_compat::double_to_string(next)}"; if !(__mbt_aa_8640) { panic("assertion failed at sheet_rise_wbtest.mbt:17: " + __mbt_aa_8641) } }
+        { let __mbt_aa_8616 = (next - before).abs() < 0.011; let __mbt_aa_8617 : String = "\{mbt_compat::double_to_string(d)} \{up} at \{mbt_compat::double_to_string(t)}: \{mbt_compat::double_to_string(before)} then \{mbt_compat::double_to_string(next)}"; if !(__mbt_aa_8616) { panic("assertion failed at sheet_rise_wbtest.mbt:17: " + __mbt_aa_8617) } }
         t = t + 1000.0 / 120.0
       }
     }

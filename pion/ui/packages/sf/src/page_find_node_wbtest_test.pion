@@ -42,7 +42,7 @@ test "page_find_node: its keys, the one before not pressed where there is none; 
   t.tap(nx + nw / 2.0, ny + nh / 2.0)
   let (cx, cy, cw, ch) = t.get(.Button, label="关闭查找").rect
   t.tap(cx + cw / 2.0, cy + ch / 2.0)
-  { let __mbt_aa_4584 = (prev_off, t.find("2/5") is Some(_), did); let __mbt_aa_4585 = (true, true, ["step 1", "close"]); if !(__mbt_aa_4584 == __mbt_aa_4585) { panic("assert_eq failed at page_find_node_wbtest.mbt:42") } }
+  { let __mbt_aa_4560 = (prev_off, t.find("2/5") is Some(_), did); let __mbt_aa_4561 = (true, true, ["step 1", "close"]); if !(__mbt_aa_4560 == __mbt_aa_4561) { panic("assert_eq failed at page_find_node_wbtest.mbt:42") } }
 }
 
 ///|
@@ -55,5 +55,5 @@ test "page_find_node with its field: Enter the next one, Escape lets the find go
   t.type_text("abc")
   t.key_named("enter") |> ignore
   t.key_named("escape") |> ignore
-  { let __mbt_aa_4586 = (f.text(), did); let __mbt_aa_4587 = ("abc", ["step 1", "close"]); if !(__mbt_aa_4586 == __mbt_aa_4587) { panic("assert_eq failed at page_find_node_wbtest.mbt:55") } }
+  { let __mbt_aa_4562 = (f.text(), did); let __mbt_aa_4563 = ("abc", ["step 1", "close"]); if !(__mbt_aa_4562 == __mbt_aa_4563) { panic("assert_eq failed at page_find_node_wbtest.mbt:55") } }
 }

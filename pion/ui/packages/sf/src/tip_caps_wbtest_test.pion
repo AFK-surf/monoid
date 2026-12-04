@@ -20,20 +20,20 @@ import "view"
 
 ///|
 test "key caps: an Apple keyboard's marks one a cap each, the key after them one; elsewhere parts between +" {
-  { let __mbt_aa_9386 = key_caps("⌘⇧F"); let __mbt_aa_9387 = ["⌘", "⇧", "F"]; if !(__mbt_aa_9386 == __mbt_aa_9387) { panic("assert_eq failed at tip_caps_wbtest.mbt:8") } }
-  { let __mbt_aa_9388 = key_caps("⌘K"); let __mbt_aa_9389 = ["⌘", "K"]; if !(__mbt_aa_9388 == __mbt_aa_9389) { panic("assert_eq failed at tip_caps_wbtest.mbt:9") } }
-  { let __mbt_aa_9390 = key_caps("⌘["); let __mbt_aa_9391 = ["⌘", "["]; if !(__mbt_aa_9390 == __mbt_aa_9391) { panic("assert_eq failed at tip_caps_wbtest.mbt:10") } }
-  { let __mbt_aa_9392 = key_caps("⌃⌥⇧⌘↑"); let __mbt_aa_9393 = ["⌃", "⌥", "⇧", "⌘", "↑"]; if !(__mbt_aa_9392 == __mbt_aa_9393) { panic("assert_eq failed at tip_caps_wbtest.mbt:11") } }
-  { let __mbt_aa_9394 = key_caps("⌘ Enter"); let __mbt_aa_9395 = ["⌘", "Enter"]; if !(__mbt_aa_9394 == __mbt_aa_9395) { panic("assert_eq failed at tip_caps_wbtest.mbt:12") } }
-  { let __mbt_aa_9396 = key_caps("⌘+"); let __mbt_aa_9397 = ["⌘", "+"]; if !(__mbt_aa_9396 == __mbt_aa_9397) { panic("assert_eq failed at tip_caps_wbtest.mbt:13") } }
-  { let __mbt_aa_9398 = key_caps("Ctrl+Shift+F"); let __mbt_aa_9399 = ["Ctrl", "Shift", "F"]; if !(__mbt_aa_9398 == __mbt_aa_9399) { panic("assert_eq failed at tip_caps_wbtest.mbt:14") } }
-  { let __mbt_aa_9400 = key_caps("Alt+Up"); let __mbt_aa_9401 = ["Alt", "Up"]; if !(__mbt_aa_9400 == __mbt_aa_9401) { panic("assert_eq failed at tip_caps_wbtest.mbt:15") } }
-  { let __mbt_aa_9402 = key_caps("Ctrl++"); let __mbt_aa_9403 = ["Ctrl", "+"]; if !(__mbt_aa_9402 == __mbt_aa_9403) { panic("assert_eq failed at tip_caps_wbtest.mbt:16") } }
-  { let __mbt_aa_9404 = key_caps("Ctrl+Shift++"); let __mbt_aa_9405 = ["Ctrl", "Shift", "+"]; if !(__mbt_aa_9404 == __mbt_aa_9405) { panic("assert_eq failed at tip_caps_wbtest.mbt:17") } }
-  { let __mbt_aa_9406 = key_caps("+"); let __mbt_aa_9407 = ["+"]; if !(__mbt_aa_9406 == __mbt_aa_9407) { panic("assert_eq failed at tip_caps_wbtest.mbt:18") } }
-  { let __mbt_aa_9408 = key_caps("Esc"); let __mbt_aa_9409 = ["Esc"]; if !(__mbt_aa_9408 == __mbt_aa_9409) { panic("assert_eq failed at tip_caps_wbtest.mbt:19") } }
-  { let __mbt_aa_9410 = key_caps(""); if !(__mbt_aa_9410 == []) { panic("assert_eq failed at tip_caps_wbtest.mbt:20") } }
-  { let __mbt_aa_9411 = key_caps("  "); if !(__mbt_aa_9411 == []) { panic("assert_eq failed at tip_caps_wbtest.mbt:21") } }
+  { let __mbt_aa_9362 = key_caps("⌘⇧F"); let __mbt_aa_9363 = ["⌘", "⇧", "F"]; if !(__mbt_aa_9362 == __mbt_aa_9363) { panic("assert_eq failed at tip_caps_wbtest.mbt:8") } }
+  { let __mbt_aa_9364 = key_caps("⌘K"); let __mbt_aa_9365 = ["⌘", "K"]; if !(__mbt_aa_9364 == __mbt_aa_9365) { panic("assert_eq failed at tip_caps_wbtest.mbt:9") } }
+  { let __mbt_aa_9366 = key_caps("⌘["); let __mbt_aa_9367 = ["⌘", "["]; if !(__mbt_aa_9366 == __mbt_aa_9367) { panic("assert_eq failed at tip_caps_wbtest.mbt:10") } }
+  { let __mbt_aa_9368 = key_caps("⌃⌥⇧⌘↑"); let __mbt_aa_9369 = ["⌃", "⌥", "⇧", "⌘", "↑"]; if !(__mbt_aa_9368 == __mbt_aa_9369) { panic("assert_eq failed at tip_caps_wbtest.mbt:11") } }
+  { let __mbt_aa_9370 = key_caps("⌘ Enter"); let __mbt_aa_9371 = ["⌘", "Enter"]; if !(__mbt_aa_9370 == __mbt_aa_9371) { panic("assert_eq failed at tip_caps_wbtest.mbt:12") } }
+  { let __mbt_aa_9372 = key_caps("⌘+"); let __mbt_aa_9373 = ["⌘", "+"]; if !(__mbt_aa_9372 == __mbt_aa_9373) { panic("assert_eq failed at tip_caps_wbtest.mbt:13") } }
+  { let __mbt_aa_9374 = key_caps("Ctrl+Shift+F"); let __mbt_aa_9375 = ["Ctrl", "Shift", "F"]; if !(__mbt_aa_9374 == __mbt_aa_9375) { panic("assert_eq failed at tip_caps_wbtest.mbt:14") } }
+  { let __mbt_aa_9376 = key_caps("Alt+Up"); let __mbt_aa_9377 = ["Alt", "Up"]; if !(__mbt_aa_9376 == __mbt_aa_9377) { panic("assert_eq failed at tip_caps_wbtest.mbt:15") } }
+  { let __mbt_aa_9378 = key_caps("Ctrl++"); let __mbt_aa_9379 = ["Ctrl", "+"]; if !(__mbt_aa_9378 == __mbt_aa_9379) { panic("assert_eq failed at tip_caps_wbtest.mbt:16") } }
+  { let __mbt_aa_9380 = key_caps("Ctrl+Shift++"); let __mbt_aa_9381 = ["Ctrl", "Shift", "+"]; if !(__mbt_aa_9380 == __mbt_aa_9381) { panic("assert_eq failed at tip_caps_wbtest.mbt:17") } }
+  { let __mbt_aa_9382 = key_caps("+"); let __mbt_aa_9383 = ["+"]; if !(__mbt_aa_9382 == __mbt_aa_9383) { panic("assert_eq failed at tip_caps_wbtest.mbt:18") } }
+  { let __mbt_aa_9384 = key_caps("Esc"); let __mbt_aa_9385 = ["Esc"]; if !(__mbt_aa_9384 == __mbt_aa_9385) { panic("assert_eq failed at tip_caps_wbtest.mbt:19") } }
+  { let __mbt_aa_9386 = key_caps(""); if !(__mbt_aa_9386 == []) { panic("assert_eq failed at tip_caps_wbtest.mbt:20") } }
+  { let __mbt_aa_9387 = key_caps("  "); if !(__mbt_aa_9387 == []) { panic("assert_eq failed at tip_caps_wbtest.mbt:21") } }
 }
 
 ///|
@@ -46,25 +46,25 @@ fn caps_light_of(c : Int64) -> Double {
 test "what floats: its line the theme's; in the dark the raised grey with a tight shadow, a tip lifted over it" {
   let _ = ui::Tester::new(fn(_c) { }, w=200.0, h=160.0, platform=0, loc="src/controls/tip_caps_wbtest.mbt:32:11-32:69@ui")
   set_dark(Some(false))
-  { let __mbt_aa_9412 = panel_ground(); let __mbt_aa_9413 = theme().p.canvas; if !(__mbt_aa_9412 == __mbt_aa_9413) { panic("assert_eq failed at tip_caps_wbtest.mbt:34") } }
-  { let __mbt_aa_9414 = panel_edge(); let __mbt_aa_9415 = theme().p.line; if !(__mbt_aa_9414 == __mbt_aa_9415) { panic("assert_eq failed at tip_caps_wbtest.mbt:35") } }
-  { let __mbt_aa_9416 = float_shadow(); let __mbt_aa_9417 = (12.0, 8.0, theme().p.shadow); if !(__mbt_aa_9416 == __mbt_aa_9417) { panic("assert_eq failed at tip_caps_wbtest.mbt:36") } }
-  { let __mbt_aa_9418 = tip_ground(); let __mbt_aa_9419 = theme().p.primary; if !(__mbt_aa_9418 == __mbt_aa_9419) { panic("assert_eq failed at tip_caps_wbtest.mbt:37") } }
-  { let __mbt_aa_9420 = tip_edge(); let __mbt_aa_9421 = (0.0, 0L); if !(__mbt_aa_9420 == __mbt_aa_9421) { panic("assert_eq failed at tip_caps_wbtest.mbt:38") } }
+  { let __mbt_aa_9388 = panel_ground(); let __mbt_aa_9389 = theme().p.canvas; if !(__mbt_aa_9388 == __mbt_aa_9389) { panic("assert_eq failed at tip_caps_wbtest.mbt:34") } }
+  { let __mbt_aa_9390 = panel_edge(); let __mbt_aa_9391 = theme().p.line; if !(__mbt_aa_9390 == __mbt_aa_9391) { panic("assert_eq failed at tip_caps_wbtest.mbt:35") } }
+  { let __mbt_aa_9392 = float_shadow(); let __mbt_aa_9393 = (12.0, 8.0, theme().p.shadow); if !(__mbt_aa_9392 == __mbt_aa_9393) { panic("assert_eq failed at tip_caps_wbtest.mbt:36") } }
+  { let __mbt_aa_9394 = tip_ground(); let __mbt_aa_9395 = theme().p.primary; if !(__mbt_aa_9394 == __mbt_aa_9395) { panic("assert_eq failed at tip_caps_wbtest.mbt:37") } }
+  { let __mbt_aa_9396 = tip_edge(); let __mbt_aa_9397 = (0.0, 0L); if !(__mbt_aa_9396 == __mbt_aa_9397) { panic("assert_eq failed at tip_caps_wbtest.mbt:38") } }
   set_dark(Some(true))
   let p = theme().p
   let ground = panel_ground()
-  { let __mbt_aa_9422 = ground; let __mbt_aa_9423 = p.raised; if !(__mbt_aa_9422 == __mbt_aa_9423) { panic("assert_eq failed at tip_caps_wbtest.mbt:42") } }
+  { let __mbt_aa_9398 = ground; let __mbt_aa_9399 = p.raised; if !(__mbt_aa_9398 == __mbt_aa_9399) { panic("assert_eq failed at tip_caps_wbtest.mbt:42") } }
   // (its line: the theme's, no lit rim; more contrast asked, the theme's more seen one)
-  { let __mbt_aa_9424 = panel_edge(); let __mbt_aa_9425 = p.line; if !(__mbt_aa_9424 == __mbt_aa_9425) { panic("assert_eq failed at tip_caps_wbtest.mbt:44") } }
-  { let __mbt_aa_9426 = float_shadow(); let __mbt_aa_9427 = (8.0, 6.0, alpha(0x000000FFL, 0.34)); if !(__mbt_aa_9426 == __mbt_aa_9427) { panic("assert_eq failed at tip_caps_wbtest.mbt:45") } }
-  { let __mbt_aa_9428 = float_shadow_ink(); let __mbt_aa_9429 = alpha(0x000000FFL, 0.34); if !(__mbt_aa_9428 == __mbt_aa_9429) { panic("assert_eq failed at tip_caps_wbtest.mbt:46") } }
+  { let __mbt_aa_9400 = panel_edge(); let __mbt_aa_9401 = p.line; if !(__mbt_aa_9400 == __mbt_aa_9401) { panic("assert_eq failed at tip_caps_wbtest.mbt:44") } }
+  { let __mbt_aa_9402 = float_shadow(); let __mbt_aa_9403 = (8.0, 6.0, alpha(0x000000FFL, 0.34)); if !(__mbt_aa_9402 == __mbt_aa_9403) { panic("assert_eq failed at tip_caps_wbtest.mbt:45") } }
+  { let __mbt_aa_9404 = float_shadow_ink(); let __mbt_aa_9405 = alpha(0x000000FFL, 0.34); if !(__mbt_aa_9404 == __mbt_aa_9405) { panic("assert_eq failed at tip_caps_wbtest.mbt:46") } }
   // (a tip's line: fainter than what floats has)
-  { let __mbt_aa_9430 = tip_edge(); let __mbt_aa_9431 = (1.0, alpha(p.text, 0.09)); if !(__mbt_aa_9430 == __mbt_aa_9431) { panic("assert_eq failed at tip_caps_wbtest.mbt:48") } }
+  { let __mbt_aa_9406 = tip_edge(); let __mbt_aa_9407 = (1.0, alpha(p.text, 0.09)); if !(__mbt_aa_9406 == __mbt_aa_9407) { panic("assert_eq failed at tip_caps_wbtest.mbt:48") } }
   // (a tip: not the light primary ink, a step over what floats)
-  { let __mbt_aa_9432 = tip_ground() != p.primary; let __mbt_aa_9433 : String = "a tip on the primary ink in the dark"; if !(__mbt_aa_9432) { panic("assertion failed at tip_caps_wbtest.mbt:50: " + __mbt_aa_9433) } }
-  { let __mbt_aa_9434 = caps_light_of(tip_ground()) > caps_light_of(ground); let __mbt_aa_9435 : String = "a tip \{tip_ground()} under a menu \{ground}"; if !(__mbt_aa_9434) { panic("assertion failed at tip_caps_wbtest.mbt:51: " + __mbt_aa_9435) } }
-  { let __mbt_aa_9436 = tip_words(); let __mbt_aa_9437 = p.text; if !(__mbt_aa_9436 == __mbt_aa_9437) { panic("assert_eq failed at tip_caps_wbtest.mbt:52") } }
+  { let __mbt_aa_9408 = tip_ground() != p.primary; let __mbt_aa_9409 : String = "a tip on the primary ink in the dark"; if !(__mbt_aa_9408) { panic("assertion failed at tip_caps_wbtest.mbt:50: " + __mbt_aa_9409) } }
+  { let __mbt_aa_9410 = caps_light_of(tip_ground()) > caps_light_of(ground); let __mbt_aa_9411 : String = "a tip \{tip_ground()} under a menu \{ground}"; if !(__mbt_aa_9410) { panic("assertion failed at tip_caps_wbtest.mbt:51: " + __mbt_aa_9411) } }
+  { let __mbt_aa_9412 = tip_words(); let __mbt_aa_9413 = p.text; if !(__mbt_aa_9412 == __mbt_aa_9413) { panic("assert_eq failed at tip_caps_wbtest.mbt:52") } }
   set_dark(Some(false))
 }
 
@@ -134,12 +134,12 @@ test "a tip's keys each a cap at its end, 4 in from its top, foot and end, conce
           let tip_r = mbt_compat::arr_map(mbt_compat::arr_filter(t
             .drawn_instances(), fn(a) { a.length() > 6 && a[5] == 6.0 && (a[3] - h).abs() < 0.5 }), fn(a) { a[4] })
 
-          { let __mbt_aa_9439 = (dark, tip_r); let __mbt_aa_9440 = (dark, [h / 2.0]); if !(__mbt_aa_9439 == __mbt_aa_9440) { panic("assert_eq failed at tip_caps_wbtest.mbt:120") } }
+          { let __mbt_aa_9415 = (dark, tip_r); let __mbt_aa_9416 = (dark, [h / 2.0]); if !(__mbt_aa_9415 == __mbt_aa_9416) { panic("assert_eq failed at tip_caps_wbtest.mbt:120") } }
           t.move_to(300.0, 220.0)
           t.run_for(motion::pop_out_ms * 2.0)
           h
         }
-        _ => { { let __mbt_aa_9438 = "dark \{dark}: no tip of words alone"; panic("abort: fail at tip_caps_wbtest.mbt:115: " + __mbt_aa_9438) } }
+        _ => { { let __mbt_aa_9414 = "dark \{dark}: no tip of words alone"; panic("abort: fail at tip_caps_wbtest.mbt:115: " + __mbt_aa_9414) } }
       }
     }
     let t = caps_tester(dark, "⌘⇧F")
@@ -147,34 +147,34 @@ test "a tip's keys each a cap at its end, 4 in from its top, foot and end, conce
     match tip {
       Some((tx, ty, tw, th)) => {
 
-        { let __mbt_aa_9442 = caps.length(); let __mbt_aa_9443 = 3; if !(__mbt_aa_9442 == __mbt_aa_9443) { panic("assert_eq failed at tip_caps_wbtest.mbt:128") } }
+        { let __mbt_aa_9418 = caps.length(); let __mbt_aa_9419 = 3; if !(__mbt_aa_9418 == __mbt_aa_9419) { panic("assert_eq failed at tip_caps_wbtest.mbt:128") } }
         for c in caps {
-          { let __mbt_aa_9444 = c.3; let __mbt_aa_9445 = th - 2.0 * tip_key_in; if !(__mbt_aa_9444 == __mbt_aa_9445) { panic("assert_eq failed at tip_caps_wbtest.mbt:130") } }
-          { let __mbt_aa_9446 = c.2 >= c.3; let __mbt_aa_9447 : String = "a cap narrower than high: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = c; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })}"; if !(__mbt_aa_9446) { panic("assertion failed at tip_caps_wbtest.mbt:131: " + __mbt_aa_9447) } }
-          { let __mbt_aa_9448 = c.1 - ty; let __mbt_aa_9449 = tip_key_in; if !(__mbt_aa_9448 == __mbt_aa_9449) { panic("assert_eq failed at tip_caps_wbtest.mbt:132") } }
-          { let __mbt_aa_9450 = ty + th - (c.1 + c.3); let __mbt_aa_9451 = tip_key_in; if !(__mbt_aa_9450 == __mbt_aa_9451) { panic("assert_eq failed at tip_caps_wbtest.mbt:133") } }
+          { let __mbt_aa_9420 = c.3; let __mbt_aa_9421 = th - 2.0 * tip_key_in; if !(__mbt_aa_9420 == __mbt_aa_9421) { panic("assert_eq failed at tip_caps_wbtest.mbt:130") } }
+          { let __mbt_aa_9422 = c.2 >= c.3; let __mbt_aa_9423 : String = "a cap narrower than high: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = c; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.3))]) })}"; if !(__mbt_aa_9422) { panic("assertion failed at tip_caps_wbtest.mbt:131: " + __mbt_aa_9423) } }
+          { let __mbt_aa_9424 = c.1 - ty; let __mbt_aa_9425 = tip_key_in; if !(__mbt_aa_9424 == __mbt_aa_9425) { panic("assert_eq failed at tip_caps_wbtest.mbt:132") } }
+          { let __mbt_aa_9426 = ty + th - (c.1 + c.3); let __mbt_aa_9427 = tip_key_in; if !(__mbt_aa_9426 == __mbt_aa_9427) { panic("assert_eq failed at tip_caps_wbtest.mbt:133") } }
         }
         let last = caps[caps.length() - 1]
-        { let __mbt_aa_9452 = tx + tw - (last.0 + last.2); let __mbt_aa_9453 = tip_key_in; if !(__mbt_aa_9452 == __mbt_aa_9453) { panic("assert_eq failed at tip_caps_wbtest.mbt:136") } }
-        { let __mbt_aa_9454 = last.1 - ty; let __mbt_aa_9455 = tip_key_in; if !(__mbt_aa_9454 == __mbt_aa_9455) { panic("assert_eq failed at tip_caps_wbtest.mbt:137") } }
-        { let __mbt_aa_9456 = th; let __mbt_aa_9457 = words_alone; if !(__mbt_aa_9456 == __mbt_aa_9457) { panic("assert_eq failed at tip_caps_wbtest.mbt:138") } }
+        { let __mbt_aa_9428 = tx + tw - (last.0 + last.2); let __mbt_aa_9429 = tip_key_in; if !(__mbt_aa_9428 == __mbt_aa_9429) { panic("assert_eq failed at tip_caps_wbtest.mbt:136") } }
+        { let __mbt_aa_9430 = last.1 - ty; let __mbt_aa_9431 = tip_key_in; if !(__mbt_aa_9430 == __mbt_aa_9431) { panic("assert_eq failed at tip_caps_wbtest.mbt:137") } }
+        { let __mbt_aa_9432 = th; let __mbt_aa_9433 = words_alone; if !(__mbt_aa_9432 == __mbt_aa_9433) { panic("assert_eq failed at tip_caps_wbtest.mbt:138") } }
         // Label words sit vertically centered in the capsule (at ty + tip_py, aligned with cap centers, not flush to ty + tip_key_in)
         let label_boxes = mbt_compat::arr_filter(t.words(), fn(w) { w.0 == "在对话里查找" })
-        { let __mbt_aa_9458 = label_boxes.length(); let __mbt_aa_9459 = 1; if !(__mbt_aa_9458 == __mbt_aa_9459) { panic("assert_eq failed at tip_caps_wbtest.mbt:141") } }
+        { let __mbt_aa_9434 = label_boxes.length(); let __mbt_aa_9435 = 1; if !(__mbt_aa_9434 == __mbt_aa_9435) { panic("assert_eq failed at tip_caps_wbtest.mbt:141") } }
         let (_, _, ly, _, lh, _) = label_boxes[0]
-        { let __mbt_aa_9460 = (ly - (ty + tip_py)).abs() < 0.5; let __mbt_aa_9461 : String = "dark \{dark}: label y=\{mbt_compat::double_to_string(ly)} expected \{mbt_compat::double_to_string(ty + tip_py)}"; if !(__mbt_aa_9460) { panic("assertion failed at tip_caps_wbtest.mbt:143: " + __mbt_aa_9461) } }
-        { let __mbt_aa_9462 = ((ly + lh / 2.0) - (ty + th / 2.0)).abs() < 0.5; let __mbt_aa_9463 : String = "dark \{dark}: label mid=\{mbt_compat::double_to_string(ly + lh / 2.0)} tip mid=\{mbt_compat::double_to_string(ty + th / 2.0)}"; if !(__mbt_aa_9462) { panic("assertion failed at tip_caps_wbtest.mbt:144: " + __mbt_aa_9463) } }
+        { let __mbt_aa_9436 = (ly - (ty + tip_py)).abs() < 0.5; let __mbt_aa_9437 : String = "dark \{dark}: label y=\{mbt_compat::double_to_string(ly)} expected \{mbt_compat::double_to_string(ty + tip_py)}"; if !(__mbt_aa_9436) { panic("assertion failed at tip_caps_wbtest.mbt:143: " + __mbt_aa_9437) } }
+        { let __mbt_aa_9438 = ((ly + lh / 2.0) - (ty + th / 2.0)).abs() < 0.5; let __mbt_aa_9439 : String = "dark \{dark}: label mid=\{mbt_compat::double_to_string(ly + lh / 2.0)} tip mid=\{mbt_compat::double_to_string(ty + th / 2.0)}"; if !(__mbt_aa_9438) { panic("assertion failed at tip_caps_wbtest.mbt:144: " + __mbt_aa_9439) } }
 
         let tip_r = mbt_compat::arr_map(mbt_compat::arr_filter(t
           .drawn_instances(), fn(a) { a.length() > 6 && a[5] == 6.0 && (a[3] - th).abs() < 0.5 }), fn(a) { a[4] })
 
-        { let __mbt_aa_9464 = (dark, tip_r); let __mbt_aa_9465 = (dark, [th / 2.0]); if !(__mbt_aa_9464 == __mbt_aa_9465) { panic("assert_eq failed at tip_caps_wbtest.mbt:149") } }
+        { let __mbt_aa_9440 = (dark, tip_r); let __mbt_aa_9441 = (dark, [th / 2.0]); if !(__mbt_aa_9440 == __mbt_aa_9441) { panic("assert_eq failed at tip_caps_wbtest.mbt:149") } }
         let faults = t.audit()
-        { let __mbt_aa_9466 = faults.is_empty(); let __mbt_aa_9467 : String = "dark \{dark}: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = faults; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_9466) { panic("assertion failed at tip_caps_wbtest.mbt:151: " + __mbt_aa_9467) } }
+        { let __mbt_aa_9442 = faults.is_empty(); let __mbt_aa_9443 : String = "dark \{dark}: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = faults; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_9442) { panic("assertion failed at tip_caps_wbtest.mbt:151: " + __mbt_aa_9443) } }
         t.move_to(300.0, 220.0)
         t.run_for(motion::pop_out_ms * 2.0)
       }
-      _ => { { let __mbt_aa_9441 = "dark \{dark}: no tip drawn: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = t.drawn_rects(); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.3)), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_1.4).to_string())]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; panic("abort: fail at tip_caps_wbtest.mbt:127: " + __mbt_aa_9441) } }
+      _ => { { let __mbt_aa_9417 = "dark \{dark}: no tip drawn: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = t.drawn_rects(); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.3)), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_1.4).to_string())]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; panic("abort: fail at tip_caps_wbtest.mbt:127: " + __mbt_aa_9417) } }
     }
   }
   set_dark(Some(false))
@@ -184,12 +184,12 @@ test "a tip's keys each a cap at its end, 4 in from its top, foot and end, conce
 test "a tip with no keys: no caps; Ctrl's keys split by +, every rule kept in the dark" {
   let t = caps_tester(false, "")
   let (tip, caps) = caps_drawn(t)
-  { let __mbt_aa_9468 = tip is Some(_); let __mbt_aa_9469 : String = "no tip drawn"; if !(__mbt_aa_9468) { panic("assertion failed at tip_caps_wbtest.mbt:162: " + __mbt_aa_9469) } }
-  { let __mbt_aa_9470 = caps.length(); let __mbt_aa_9471 = 0; if !(__mbt_aa_9470 == __mbt_aa_9471) { panic("assert_eq failed at tip_caps_wbtest.mbt:163") } }
+  { let __mbt_aa_9444 = tip is Some(_); let __mbt_aa_9445 : String = "no tip drawn"; if !(__mbt_aa_9444) { panic("assertion failed at tip_caps_wbtest.mbt:162: " + __mbt_aa_9445) } }
+  { let __mbt_aa_9446 = caps.length(); let __mbt_aa_9447 = 0; if !(__mbt_aa_9446 == __mbt_aa_9447) { panic("assert_eq failed at tip_caps_wbtest.mbt:163") } }
   let t = caps_tester(true, "Ctrl+Shift++")
   let (_, caps) = caps_drawn(t)
-  { let __mbt_aa_9472 = caps.length(); let __mbt_aa_9473 = 3; if !(__mbt_aa_9472 == __mbt_aa_9473) { panic("assert_eq failed at tip_caps_wbtest.mbt:166") } }
-  { let __mbt_aa_9474 = t.audit().is_empty(); let __mbt_aa_9475 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = t.audit(); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_9474) { panic("assertion failed at tip_caps_wbtest.mbt:167: " + __mbt_aa_9475) } }
+  { let __mbt_aa_9448 = caps.length(); let __mbt_aa_9449 = 3; if !(__mbt_aa_9448 == __mbt_aa_9449) { panic("assert_eq failed at tip_caps_wbtest.mbt:166") } }
+  { let __mbt_aa_9450 = t.audit().is_empty(); let __mbt_aa_9451 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = t.audit(); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_9450) { panic("assertion failed at tip_caps_wbtest.mbt:167: " + __mbt_aa_9451) } }
   set_dark(Some(false))
 }
 
@@ -200,10 +200,10 @@ test "the pointer moved to the next button: its tip comes at once from where the
   t.move_to(k.rect.0 + 17.0, k.rect.1 + 17.0)
   t.run_for(motion::pop_out_ms + tip_settled_ms)
   let tips = mbt_compat::arr_map(mbt_compat::arr_filter(t.semantics(), fn(s) { s.role == .Tooltip }), fn(s) { s.label })
-  { let __mbt_aa_9476 = tips; let __mbt_aa_9477 = ["新对话"]; if !(__mbt_aa_9476 == __mbt_aa_9477) { panic("assert_eq failed at tip_caps_wbtest.mbt:178") } }
+  { let __mbt_aa_9452 = tips; let __mbt_aa_9453 = ["新对话"]; if !(__mbt_aa_9452 == __mbt_aa_9453) { panic("assert_eq failed at tip_caps_wbtest.mbt:178") } }
   let (tip, caps) = caps_drawn(t)
-  { let __mbt_aa_9478 = tip is Some(_); let __mbt_aa_9479 : String = "no tip drawn"; if !(__mbt_aa_9478) { panic("assertion failed at tip_caps_wbtest.mbt:180: " + __mbt_aa_9479) } }
-  { let __mbt_aa_9480 = caps.length(); let __mbt_aa_9481 = 0; if !(__mbt_aa_9480 == __mbt_aa_9481) { panic("assert_eq failed at tip_caps_wbtest.mbt:181") } }
+  { let __mbt_aa_9454 = tip is Some(_); let __mbt_aa_9455 : String = "no tip drawn"; if !(__mbt_aa_9454) { panic("assertion failed at tip_caps_wbtest.mbt:180: " + __mbt_aa_9455) } }
+  { let __mbt_aa_9456 = caps.length(); let __mbt_aa_9457 = 0; if !(__mbt_aa_9456 == __mbt_aa_9457) { panic("assert_eq failed at tip_caps_wbtest.mbt:181") } }
   set_dark(Some(false))
 }
 
@@ -216,11 +216,11 @@ test "tip_node: single-layer liquid glass when shown, zero hidden glass when dis
       let expected_glass = if solid { 0 } else { 1 }
       let liquid_count = mbt_compat::arr_filter(shown_glass, fn(g) { g.4 == 6 }).length()
       let contrast = t.contrast_faults()
-      { let __mbt_aa_9482 = (dark, solid, shown_glass.length(), liquid_count, contrast); let __mbt_aa_9483 = (dark, solid, expected_glass, expected_glass, []); if !(__mbt_aa_9482 == __mbt_aa_9483) { panic("assert_eq failed at tip_caps_wbtest.mbt:194") } }
+      { let __mbt_aa_9458 = (dark, solid, shown_glass.length(), liquid_count, contrast); let __mbt_aa_9459 = (dark, solid, expected_glass, expected_glass, []); if !(__mbt_aa_9458 == __mbt_aa_9459) { panic("assert_eq failed at tip_caps_wbtest.mbt:194") } }
       // Move pointer away and settle: zero hidden glass instances left behind
       t.move_to(350.0, 220.0)
       t.run_for(motion::pop_out_ms * 2.0)
-      { let __mbt_aa_9484 = t.drawn_glass().length(); let __mbt_aa_9485 = 0; let __mbt_aa_9486 : String = "dark=\{dark} solid=\{solid} hidden tip emitted glass"; if !(__mbt_aa_9484 == __mbt_aa_9485) { panic("assert_eq failed at tip_caps_wbtest.mbt:201" + ": " + __mbt_aa_9486) } }
+      { let __mbt_aa_9460 = t.drawn_glass().length(); let __mbt_aa_9461 = 0; let __mbt_aa_9462 : String = "dark=\{dark} solid=\{solid} hidden tip emitted glass"; if !(__mbt_aa_9460 == __mbt_aa_9461) { panic("assert_eq failed at tip_caps_wbtest.mbt:201" + ": " + __mbt_aa_9462) } }
     }
   }
   ui::set_glass_solid(Option::None)
@@ -237,14 +237,14 @@ test "tip_node: stays a full concentric capsule at 1.3x font scale and caps radi
   match tip {
     Some((_, _, _, th)) => {
 
-      { let __mbt_aa_9488 = caps.length(); let __mbt_aa_9489 = 3; if !(__mbt_aa_9488 == __mbt_aa_9489) { panic("assert_eq failed at tip_caps_wbtest.mbt:216") } }
+      { let __mbt_aa_9464 = caps.length(); let __mbt_aa_9465 = 3; if !(__mbt_aa_9464 == __mbt_aa_9465) { panic("assert_eq failed at tip_caps_wbtest.mbt:216") } }
 
       let tip_r = mbt_compat::arr_map(mbt_compat::arr_filter(t
         .drawn_instances(), fn(a) { a.length() > 6 && a[5] == 6.0 && (a[3] - th).abs() < 0.5 }), fn(a) { a[4] })
 
-      { let __mbt_aa_9490 = tip_r.length(); let __mbt_aa_9491 = 1; if !(__mbt_aa_9490 == __mbt_aa_9491) { panic("assert_eq failed at tip_caps_wbtest.mbt:221") } }
-      { let __mbt_aa_9492 = (tip_r[0] - th / 2.0).abs() < 0.5; let __mbt_aa_9493 : String = "1.3x tip not capsule: r=\{mbt_compat::double_to_string(tip_r[0])} h=\{mbt_compat::double_to_string(th)}"; if !(__mbt_aa_9492) { panic("assertion failed at tip_caps_wbtest.mbt:222: " + __mbt_aa_9493) } }
-      { let __mbt_aa_9494 = t.audit(); if !(__mbt_aa_9494 == []) { panic("assert_eq failed at tip_caps_wbtest.mbt:223") } }
+      { let __mbt_aa_9466 = tip_r.length(); let __mbt_aa_9467 = 1; if !(__mbt_aa_9466 == __mbt_aa_9467) { panic("assert_eq failed at tip_caps_wbtest.mbt:221") } }
+      { let __mbt_aa_9468 = (tip_r[0] - th / 2.0).abs() < 0.5; let __mbt_aa_9469 : String = "1.3x tip not capsule: r=\{mbt_compat::double_to_string(tip_r[0])} h=\{mbt_compat::double_to_string(th)}"; if !(__mbt_aa_9468) { panic("assertion failed at tip_caps_wbtest.mbt:222: " + __mbt_aa_9469) } }
+      { let __mbt_aa_9470 = t.audit(); if !(__mbt_aa_9470 == []) { panic("assert_eq failed at tip_caps_wbtest.mbt:223") } }
       t.set_font_scale(1.0)
       t.move_to(350.0, 220.0)
       t.run_for(motion::pop_out_ms * 2.0)
@@ -277,21 +277,21 @@ test "tip_node: stays a full concentric capsule at 1.3x font scale and caps radi
       match caps_drawn(tw).0 {
         Some((_, _, _, mh)) => {
 
-          { let __mbt_aa_9496 = mh > 40.0; let __mbt_aa_9497 : String = "expected wrapped multi-line tooltip height > 40, got \{mbt_compat::double_to_string(mh)}"; if !(__mbt_aa_9496) { panic("assertion failed at tip_caps_wbtest.mbt:254: " + __mbt_aa_9497) } }
+          { let __mbt_aa_9472 = mh > 40.0; let __mbt_aa_9473 : String = "expected wrapped multi-line tooltip height > 40, got \{mbt_compat::double_to_string(mh)}"; if !(__mbt_aa_9472) { panic("assertion failed at tip_caps_wbtest.mbt:254: " + __mbt_aa_9473) } }
 
           let multi_r = mbt_compat::arr_map(mbt_compat::arr_filter(tw
             .drawn_instances(), fn(a) { a.length() > 6 && a[5] == 6.0 && (a[3] - mh).abs() < 0.5 }), fn(a) { a[4] })
 
           let expected_single_r = (ui::tree_theme().text_size(.Meta).1 + 2.0 * tip_py) / 2.0
-          { let __mbt_aa_9498 = multi_r; let __mbt_aa_9499 = [expected_single_r]; if !(__mbt_aa_9498 == __mbt_aa_9499) { panic("assert_eq failed at tip_caps_wbtest.mbt:260") } }
-          { let __mbt_aa_9500 = tw.audit(); if !(__mbt_aa_9500 == []) { panic("assert_eq failed at tip_caps_wbtest.mbt:261") } }
+          { let __mbt_aa_9474 = multi_r; let __mbt_aa_9475 = [expected_single_r]; if !(__mbt_aa_9474 == __mbt_aa_9475) { panic("assert_eq failed at tip_caps_wbtest.mbt:260") } }
+          { let __mbt_aa_9476 = tw.audit(); if !(__mbt_aa_9476 == []) { panic("assert_eq failed at tip_caps_wbtest.mbt:261") } }
           tw.move_to(350.0, 220.0)
           tw.run_for(motion::pop_out_ms * 2.0)
           set_dark(Option::None)
         }
-        _ => { { let __mbt_aa_9495 = "multiline: no tip drawn"; panic("abort: fail at tip_caps_wbtest.mbt:253: " + __mbt_aa_9495) } }
+        _ => { { let __mbt_aa_9471 = "multiline: no tip drawn"; panic("abort: fail at tip_caps_wbtest.mbt:253: " + __mbt_aa_9471) } }
       }
     }
-    _ => { { let __mbt_aa_9487 = "1.3x: no tip drawn"; panic("abort: fail at tip_caps_wbtest.mbt:215: " + __mbt_aa_9487) } }
+    _ => { { let __mbt_aa_9463 = "1.3x: no tip drawn"; panic("abort: fail at tip_caps_wbtest.mbt:215: " + __mbt_aa_9463) } }
   }
 }

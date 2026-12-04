@@ -56,28 +56,28 @@ test "a bar of tabs: one tab list of tabs, the one in front read out selected; T
     let front = signals::signal("二")
     let t = tab_bar_case(keys, front, look)
     let at = "\{mbt_compat::mbt_debug_render(((look).__mbt_debug_repr()))}"
-    { let __mbt_aa_9056 = t.all(.TabList, label="标签页").length(); let __mbt_aa_9057 = 1; let __mbt_aa_9058 : String = at; if !(__mbt_aa_9056 == __mbt_aa_9057) { panic("assert_eq failed at tab_bar_node_wbtest.mbt:55" + ": " + __mbt_aa_9058) } }
-    { let __mbt_aa_9059 = t.all(view::Role::Tab).length(); let __mbt_aa_9060 = 3; let __mbt_aa_9061 : String = at; if !(__mbt_aa_9059 == __mbt_aa_9060) { panic("assert_eq failed at tab_bar_node_wbtest.mbt:56" + ": " + __mbt_aa_9061) } }
-    { let __mbt_aa_9062 = mbt_compat::arr_map(t.all(view::Role::Tab, selected=true), fn(s) { s.label }); let __mbt_aa_9063 = ["二"]; let __mbt_aa_9064 : String = at; if !(__mbt_aa_9062 == __mbt_aa_9063) { panic("assert_eq failed at tab_bar_node_wbtest.mbt:57" + ": " + __mbt_aa_9064) } }
+    { let __mbt_aa_9032 = t.all(.TabList, label="标签页").length(); let __mbt_aa_9033 = 1; let __mbt_aa_9034 : String = at; if !(__mbt_aa_9032 == __mbt_aa_9033) { panic("assert_eq failed at tab_bar_node_wbtest.mbt:55" + ": " + __mbt_aa_9034) } }
+    { let __mbt_aa_9035 = t.all(view::Role::Tab).length(); let __mbt_aa_9036 = 3; let __mbt_aa_9037 : String = at; if !(__mbt_aa_9035 == __mbt_aa_9036) { panic("assert_eq failed at tab_bar_node_wbtest.mbt:56" + ": " + __mbt_aa_9037) } }
+    { let __mbt_aa_9038 = mbt_compat::arr_map(t.all(view::Role::Tab, selected=true), fn(s) { s.label }); let __mbt_aa_9039 = ["二"]; let __mbt_aa_9040 : String = at; if !(__mbt_aa_9038 == __mbt_aa_9039) { panic("assert_eq failed at tab_bar_node_wbtest.mbt:57" + ": " + __mbt_aa_9040) } }
     t.act(.Button, .Focus, label="别处")
     t.tab()
-    { let __mbt_aa_9065 = mbt_compat::opt_map(t.focused(), fn(s) { s.label }); let __mbt_aa_9066 : String = at; if !(__mbt_aa_9065 == Some("二")) { panic("assert_eq failed at tab_bar_node_wbtest.mbt:60" + ": " + __mbt_aa_9066) } }
+    { let __mbt_aa_9041 = mbt_compat::opt_map(t.focused(), fn(s) { s.label }); let __mbt_aa_9042 : String = at; if !(__mbt_aa_9041 == Some("二")) { panic("assert_eq failed at tab_bar_node_wbtest.mbt:60" + ": " + __mbt_aa_9042) } }
     t.key(ui::key_code_right)
     t.draw()
-    { let __mbt_aa_9067 = (front.get(), mbt_compat::opt_map(t.focused(), fn(s) { s.label })); let __mbt_aa_9068 = ("三", Some("三")); let __mbt_aa_9069 : String = at; if !(__mbt_aa_9067 == __mbt_aa_9068) { panic("assert_eq failed at tab_bar_node_wbtest.mbt:63" + ": " + __mbt_aa_9069) } }
+    { let __mbt_aa_9043 = (front.get(), mbt_compat::opt_map(t.focused(), fn(s) { s.label })); let __mbt_aa_9044 = ("三", Some("三")); let __mbt_aa_9045 : String = at; if !(__mbt_aa_9043 == __mbt_aa_9044) { panic("assert_eq failed at tab_bar_node_wbtest.mbt:63" + ": " + __mbt_aa_9045) } }
     t.key(ui::key_code_home)
     t.draw()
-    { let __mbt_aa_9070 = front.get(); let __mbt_aa_9071 = "一"; let __mbt_aa_9072 : String = at; if !(__mbt_aa_9070 == __mbt_aa_9071) { panic("assert_eq failed at tab_bar_node_wbtest.mbt:66" + ": " + __mbt_aa_9072) } }
+    { let __mbt_aa_9046 = front.get(); let __mbt_aa_9047 = "一"; let __mbt_aa_9048 : String = at; if !(__mbt_aa_9046 == __mbt_aa_9047) { panic("assert_eq failed at tab_bar_node_wbtest.mbt:66" + ": " + __mbt_aa_9048) } }
     t.key(ui::key_code_end)
     t.draw()
-    { let __mbt_aa_9073 = front.get(); let __mbt_aa_9074 = "三"; let __mbt_aa_9075 : String = at; if !(__mbt_aa_9073 == __mbt_aa_9074) { panic("assert_eq failed at tab_bar_node_wbtest.mbt:69" + ": " + __mbt_aa_9075) } }
+    { let __mbt_aa_9049 = front.get(); let __mbt_aa_9050 = "三"; let __mbt_aa_9051 : String = at; if !(__mbt_aa_9049 == __mbt_aa_9050) { panic("assert_eq failed at tab_bar_node_wbtest.mbt:69" + ": " + __mbt_aa_9051) } }
     t.key(ui::key_code_left)
     t.draw()
-    { let __mbt_aa_9076 = front.get(); let __mbt_aa_9077 = "二"; let __mbt_aa_9078 : String = at; if !(__mbt_aa_9076 == __mbt_aa_9077) { panic("assert_eq failed at tab_bar_node_wbtest.mbt:72" + ": " + __mbt_aa_9078) } }
+    { let __mbt_aa_9052 = front.get(); let __mbt_aa_9053 = "二"; let __mbt_aa_9054 : String = at; if !(__mbt_aa_9052 == __mbt_aa_9053) { panic("assert_eq failed at tab_bar_node_wbtest.mbt:72" + ": " + __mbt_aa_9054) } }
     // (Tab goes on past the list: its other tabs are no stops of it)
     t.tab()
     let next = mbt_compat::opt_map(t.focused(), fn(s) { (s.role, s.label) })
-    { let __mbt_aa_9079 = next != Some((view::Role::Tab, "一")) && next != Some((view::Role::Tab, "三")); let __mbt_aa_9080 : String = "\{at}: \{t.focus_said()}"; if !(__mbt_aa_9079) { panic("assertion failed at tab_bar_node_wbtest.mbt:76: " + __mbt_aa_9080) } }
+    { let __mbt_aa_9055 = next != Some((view::Role::Tab, "一")) && next != Some((view::Role::Tab, "三")); let __mbt_aa_9056 : String = "\{at}: \{t.focus_said()}"; if !(__mbt_aa_9055) { panic("assertion failed at tab_bar_node_wbtest.mbt:76: " + __mbt_aa_9056) } }
   }
 }
 
@@ -89,13 +89,13 @@ test "a bar of tabs: a tab's × closes it; the one the keyboard was on closed, t
   // × of one behind: it goes, the one in front stays
   t.click(.Button, label="关闭二")
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_9081 = (keys.get(), front.get()); let __mbt_aa_9082 = (["一", "三"], "一"); if !(__mbt_aa_9081 == __mbt_aa_9082) { panic("assert_eq failed at tab_bar_node_wbtest.mbt:88") } }
+  { let __mbt_aa_9057 = (keys.get(), front.get()); let __mbt_aa_9058 = (["一", "三"], "一"); if !(__mbt_aa_9057 == __mbt_aa_9058) { panic("assert_eq failed at tab_bar_node_wbtest.mbt:88") } }
   // Delete on the one in front, the keyboard on it: it goes, the keyboard on the one then in front
   t.act(.Button, .Focus, label="别处")
   t.tab()
-  { let __mbt_aa_9083 = mbt_compat::opt_map(t.focused(), fn(s) { s.label }); if !(__mbt_aa_9083 == Some("一")) { panic("assert_eq failed at tab_bar_node_wbtest.mbt:92") } }
+  { let __mbt_aa_9059 = mbt_compat::opt_map(t.focused(), fn(s) { s.label }); if !(__mbt_aa_9059 == Some("一")) { panic("assert_eq failed at tab_bar_node_wbtest.mbt:92") } }
   t.key(ui::key_code_delete)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_9084 = (keys.get(), front.get()); let __mbt_aa_9085 = (["三"], "三"); if !(__mbt_aa_9084 == __mbt_aa_9085) { panic("assert_eq failed at tab_bar_node_wbtest.mbt:95") } }
-  { let __mbt_aa_9086 = mbt_compat::opt_map(t.focused(), fn(s) { (s.role, s.label) }); let __mbt_aa_9087 = Some((view::Role::Tab, "三")); let __mbt_aa_9088 : String = t.focus_said(); if !(__mbt_aa_9086 == __mbt_aa_9087) { panic("assert_eq failed at tab_bar_node_wbtest.mbt:96" + ": " + __mbt_aa_9088) } }
+  { let __mbt_aa_9060 = (keys.get(), front.get()); let __mbt_aa_9061 = (["三"], "三"); if !(__mbt_aa_9060 == __mbt_aa_9061) { panic("assert_eq failed at tab_bar_node_wbtest.mbt:95") } }
+  { let __mbt_aa_9062 = mbt_compat::opt_map(t.focused(), fn(s) { (s.role, s.label) }); let __mbt_aa_9063 = Some((view::Role::Tab, "三")); let __mbt_aa_9064 : String = t.focus_said(); if !(__mbt_aa_9062 == __mbt_aa_9063) { panic("assert_eq failed at tab_bar_node_wbtest.mbt:96" + ": " + __mbt_aa_9064) } }
 }

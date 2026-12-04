@@ -41,5 +41,5 @@ test "a tip on what takes no press shows as the pointer rests on it, and goes as
   let shown = tips()
   t.move_to(300.0, 250.0)
   t.run_for(motion::pop_out_ms * 2.0)
-  { let __mbt_aa_9508 = (shown, tips()); let __mbt_aa_9509 = (1, 0); if !(__mbt_aa_9508 == __mbt_aa_9509) { panic("assert_eq failed at tip_no_control_wbtest.mbt:29") } }
+  { let __mbt_aa_9484 = (shown, tips()); let __mbt_aa_9485 = (1, 0); if !(__mbt_aa_9484 == __mbt_aa_9485) { panic("assert_eq failed at tip_no_control_wbtest.mbt:29") } }
 }

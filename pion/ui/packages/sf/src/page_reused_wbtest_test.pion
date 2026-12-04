@@ -85,20 +85,20 @@ fn pooled_page(w : Double, reused : Bool) -> (Array[String], Array[String], Int,
 test "a page whose blocks are taken again, narrow: a few made for 200, each drawn where the page made without taking any draws it, at its top again too" {
   let (mid_was, top_was, once_was, _) = pooled_page(390.0, false)
   let (mid, top, once, pooled) = pooled_page(390.0, true)
-  { let __mbt_aa_4795 = once_was >= 200; let __mbt_aa_4796 : String = "made once \{once_was}"; if !(__mbt_aa_4795) { panic("assertion failed at page_reused_wbtest.mbt:84: " + __mbt_aa_4796) } }
+  { let __mbt_aa_4771 = once_was >= 200; let __mbt_aa_4772 : String = "made once \{once_was}"; if !(__mbt_aa_4771) { panic("assertion failed at page_reused_wbtest.mbt:84: " + __mbt_aa_4772) } }
   // (the blocks made once alone the page's own (its title, its foot), none of its 200)
-  { let __mbt_aa_4797 = once < 10; let __mbt_aa_4798 : String = "made once \{once}"; if !(__mbt_aa_4797) { panic("assertion failed at page_reused_wbtest.mbt:86: " + __mbt_aa_4798) } }
-  { let __mbt_aa_4799 = pooled > 0 && pooled < 40; let __mbt_aa_4800 : String = "made to be taken \{pooled}"; if !(__mbt_aa_4799) { panic("assertion failed at page_reused_wbtest.mbt:87: " + __mbt_aa_4800) } }
-  { let __mbt_aa_4801 = mid.length() > 0 && top.length() > 0; if !(__mbt_aa_4801) { panic("assertion failed at page_reused_wbtest.mbt:88: expected true") } }
-  { let __mbt_aa_4802 = (mid, top); let __mbt_aa_4803 = (mid_was, top_was); if !(__mbt_aa_4802 == __mbt_aa_4803) { panic("assert_eq failed at page_reused_wbtest.mbt:89") } }
+  { let __mbt_aa_4773 = once < 10; let __mbt_aa_4774 : String = "made once \{once}"; if !(__mbt_aa_4773) { panic("assertion failed at page_reused_wbtest.mbt:86: " + __mbt_aa_4774) } }
+  { let __mbt_aa_4775 = pooled > 0 && pooled < 40; let __mbt_aa_4776 : String = "made to be taken \{pooled}"; if !(__mbt_aa_4775) { panic("assertion failed at page_reused_wbtest.mbt:87: " + __mbt_aa_4776) } }
+  { let __mbt_aa_4777 = mid.length() > 0 && top.length() > 0; if !(__mbt_aa_4777) { panic("assertion failed at page_reused_wbtest.mbt:88: expected true") } }
+  { let __mbt_aa_4778 = (mid, top); let __mbt_aa_4779 = (mid_was, top_was); if !(__mbt_aa_4778 == __mbt_aa_4779) { panic("assert_eq failed at page_reused_wbtest.mbt:89") } }
 }
 
 ///|
 test "a page whose blocks are taken again, wide: a few made for 200, the first's room over it following the key a block shows, drawn as the page made without taking any" {
   let (mid_was, top_was, _, _) = pooled_page(1200.0, false)
   let (mid, top, once, pooled) = pooled_page(1200.0, true)
-  { let __mbt_aa_4804 = once < 10; let __mbt_aa_4805 : String = "made once \{once}"; if !(__mbt_aa_4804) { panic("assertion failed at page_reused_wbtest.mbt:96: " + __mbt_aa_4805) } }
-  { let __mbt_aa_4806 = pooled > 0 && pooled < 40; let __mbt_aa_4807 : String = "made to be taken \{pooled}"; if !(__mbt_aa_4806) { panic("assertion failed at page_reused_wbtest.mbt:97: " + __mbt_aa_4807) } }
-  { let __mbt_aa_4808 = mbt_compat::arr_iter(top).any(fn(l) { l.starts_with("block b0 ") }); if !(__mbt_aa_4808) { panic("assertion failed at page_reused_wbtest.mbt:98: expected true") } }
-  { let __mbt_aa_4809 = (mid, top); let __mbt_aa_4810 = (mid_was, top_was); if !(__mbt_aa_4809 == __mbt_aa_4810) { panic("assert_eq failed at page_reused_wbtest.mbt:99") } }
+  { let __mbt_aa_4780 = once < 10; let __mbt_aa_4781 : String = "made once \{once}"; if !(__mbt_aa_4780) { panic("assertion failed at page_reused_wbtest.mbt:96: " + __mbt_aa_4781) } }
+  { let __mbt_aa_4782 = pooled > 0 && pooled < 40; let __mbt_aa_4783 : String = "made to be taken \{pooled}"; if !(__mbt_aa_4782) { panic("assertion failed at page_reused_wbtest.mbt:97: " + __mbt_aa_4783) } }
+  { let __mbt_aa_4784 = mbt_compat::arr_iter(top).any(fn(l) { l.starts_with("block b0 ") }); if !(__mbt_aa_4784) { panic("assertion failed at page_reused_wbtest.mbt:98: expected true") } }
+  { let __mbt_aa_4785 = (mid, top); let __mbt_aa_4786 = (mid_was, top_was); if !(__mbt_aa_4785 == __mbt_aa_4786) { panic("assert_eq failed at page_reused_wbtest.mbt:99") } }
 }
