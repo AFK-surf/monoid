@@ -124,15 +124,23 @@ fn image_layer(n : view::View, src : Source, vw : Viewer, stage : () -> (Double,
   // (its keys, at their moment, where nothing over it (a menu, a field being written in) takes them first;
   // Escape routes through `@sf.fullscreen_overlay_node` unless the hosted reader/player owns keys)
   sf::fullscreen_overlay_node(n, fn() {
-    if !vw.closing {
+    match vw.close_phase.untracked() {
+      ClosePhase::Open =>
       if marking.on {
         marks_back()
       } else {
         vw.shut_tree()
       }
+      ClosePhase::Grabbing(_) | ClosePhase::Decoding(_, _) =>
+      vw.abort_close_wait(n.cause_at())
+      ClosePhase::Leaving => ()
     }
-  }, inert=fn() { !live() }, on_key=fn(k, dismiss_escape) {
+  }, inert=fn() { !vw.occupies_screen() }, on_key=fn(k, dismiss_escape) {
     if k.code == ui::key_escape && k.mods == 0 {
+      match vw.close_phase.untracked() {
+        ClosePhase::Grabbing(_) | ClosePhase::Decoding(_, _) => return dismiss_escape()
+        _ => ()
+      }
       if vw.closing || vf_reads(vw) || vw.played() {
         return false
       }
@@ -719,21 +727,19 @@ fn Viewer::ground_ink(self : Viewer) -> Int64 {
 
 ///|
 /// What is done at the ends of `vw`'s ways, on node `n`'s timeline: gone (back into its thumbnail, or faded out), let
-/// go of. A video closing into its thumbnail waits first for the frame it shows to be grabbed (leaving_grab: its
-/// player's picture where it was meanwhile), its way back said once that is answered: its end the one it goes then.
+/// go of. A video closing into its thumbnail waits first for the frame it shows to be grabbed and decoded
+/// (`ClosePhase::Grabbing` -> `ClosePhase::Decoding`: its player's picture stays shown and modal meanwhile), with
+/// deterministic fail-open deadlines so closing can never deadlock.
 fn image_ends(n : view::View, vw : Viewer, _src : Source) -> Unit {
-  // (closed: done at the end of the way it is said to go then)
+  // (closed and visually leaving: done at the end of the way it is said to go then)
   let ends : mbt_compat::Ref[() -> Unit] = mbt_compat::ref_new(fn() { })
   n.reacts(fn() {
-    // (its way as it is said: the grab answered, a flight back set out; followed so)
-    vw.grab_told.get() |> ignore
+    let phase = vw.close_phase.get()
     vw.fade.said()
     match pv_leaving.get() {
       // (back by the tree's shared flight once that is told: its own end to the moment (tree_way_end), not the fade's
       // rounded up)
-      // (back by the tree's shared flight once that is told: its own end to the moment (tree_way_end), not the fade's
-      // rounded up)
-      Some(l) if physical_equal(l, vw) && !vw.leaving_grab =>
+      Some(l) if physical_equal(l, vw) && phase == ClosePhase::Leaving =>
       Some(if vw.tree_back.untracked() && vw.tree_way_end.get() > 0.0 {
         vw.tree_way_end.get()
       } else {
@@ -754,32 +760,62 @@ fn image_ends(n : view::View, vw : Viewer, _src : Source) -> Unit {
     }
   })
   // (a video closing into its thumbnail: the frame it shows taken as the host answers the grab, at that moment, once;
-  // none to be had, back with its still: Viewer::left_with_frame. Followed by the host's answers as they are told, not
-  // asked each frame)
+  // if the native view is gone or failed, fail open back with its still at once)
   n.reacts(fn() {
-    vw.grab_told.get() |> ignore
-    if vw.leaving_grab {
-      Some(mbt_compat::opt_map(vw.view(), fn(v) { v.grabs_told() }))
-    } else {
-      None
+    match vw.close_phase.get() {
+      ClosePhase::Grabbing(_) =>
+      match vw.view() {
+        Some(v) if v.here() => Some(v.grabs_told())
+        _ => Some(-1)
+      }
+      _ => Option::None
     }
   }, fn(waiting) {
-    if waiting is Some(_) && vw.leaving_grab && vw.leaving_pic == "" {
-      vw.left_with_frame(n.cause_at())
+    match waiting {
+      Some(n_told) if n_told < 0 => vw.abort_close_wait(n.cause_at())
+      Some(_) => vw.left_with_frame(n.cause_at())
+      Option::None => ()
     }
   })
   // (that frame's picture decoded, or failed, at that moment, once: its player hidden as its flight is drawn, setting
-  // out then (Viewer::left_with_picture); never before, however late)
+  // out then (Viewer::left_with_picture); decode was triggered ahead in left_with_frame, independent of view paint)
   n.reacts(fn() {
-    vw.grab_told.get() |> ignore
-    if vw.leaving_pic != "" {
-      ui::image_state(vw.leaving_pic)
-    } else {
-      0
+    match vw.close_phase.get() {
+      ClosePhase::Decoding(key, _) if key != "" => ui::image_state(key)
+      _ => 0
     }
   }, fn(state) {
-    if state != 0 && vw.leaving_pic != "" {
-      vw.left_with_picture(state > 0, n.cause_at())
+    if state != 0 {
+      match vw.close_phase.untracked() {
+        ClosePhase::Decoding(_, _) => vw.left_with_picture(state > 0, n.cause_at())
+        _ => ()
+      }
+    }
+  })
+  // (constructive fail-open liveness: bound Grabbing and Decoding on the tree's deterministic clock so a silent host
+  // drop or stalled decode can never lock the modal viewer on screen)
+  let wait_ends : mbt_compat::Ref[() -> Unit] = mbt_compat::ref_new(fn() { })
+  n.reacts(fn() {
+    let leaving_this = match pv_leaving.get() {
+      Some(l) => physical_equal(l, vw)
+      Option::None => false
+    }
+    if leaving_this {
+      match vw.close_phase.get() {
+        ClosePhase::Grabbing(started) => Some(started + close_grab_wait_ms)
+        ClosePhase::Decoding(_, started) => Some(started + close_decode_wait_ms)
+        _ => Option::None
+      }
+    } else {
+      Option::None
+    }
+  }, fn(deadline) {
+    (wait_ends.v)()
+    wait_ends.v = fn() { }
+    if deadline is Some(at) {
+      wait_ends.v = n.at_moment(at, fn() {
+        vw.abort_close_wait(at)
+      }, loc="src/sfbase/viewer_tree.mbt:785:1-785:1@stillfail")
     }
   })
 }
@@ -2170,9 +2206,7 @@ pub fn film_letterboxed(a : Attachment) -> Bool {
 /// its picture is the flight's now: on its way in (till its flight's end, told as it sets out: View::shared's `told`), or
 /// let go of; its thumbnail no such node shown as it opens, never.
 fn film_shared(n : view::View, src : Source, vw : Viewer) -> () -> Bool {
-  let id = vw.thumb_id()
-  guard signals::untracked(fn() { vw.in_tree && vw.chat_file() && vw.shown_kind() == Some(KVideo) }) &&
-  tree_thumb_seen(id) else {
+  guard signals::untracked(fn() { vw.in_tree && vw.chat_file() && vw.shown_kind() == Some(KVideo) }) else {
     return fn() { false }
   }
   // (how its thumbnail draws it: letterboxed or covering its box (message_video_node's), a quote's corner or a
@@ -2180,15 +2214,17 @@ fn film_shared(n : view::View, src : Source, vw : Viewer) -> () -> Bool {
   let letterbox = film_letterboxed(vw.file)
   let draft = vw.file.path.starts_with("draft:")
   let corner = if vw.at.contains("/q:") { sf::quote_picture_corner } else { sf::message_file_corner }
-  // (paired as it is made, its thumbnail shown then: its flight's end told once the change is committed, View::shared's
-  // `told`; meanwhile as long as a flight may take at most)
+  // Only an initial open whose thumbnail is already drawn expects an incoming flight before `tree_way_told`; on a
+  // shell remount (`tree_layers > 1`, e.g. rotation) or when no thumbnail is seen yet, `with_stays=true` suppresses
+  // any incoming flight while keeping `.shared` mounted so closing later still flies back cleanly.
+  let expects_in = vw.tree_layers == 1 && !vw.closing && tree_thumb_seen(vw.thumb_id())
   let made = n.cause_at()
   let goes = fn(t : Double) {
     // (its flight told as it sets out: till it ends, Viewer::tree_way_told; before that, as long as one may take)
     if vw.tree_way.get() {
       t < vw.tree_way_end.get()
     } else {
-      t < made + flight_most_ms
+      expects_in && t < made + flight_most_ms
     }
   }
   n.show(at_once=true, fn() { !vw.tree_back.get() }, fn(p) {
@@ -2199,7 +2235,7 @@ fn film_shared(n : view::View, src : Source, vw : Viewer) -> () -> Bool {
       // closes (its frame asked for, pv_leaving); else, or where it has read no size of the film yet (a point in its
       // middle), as it fits it by the film's size its message says: never from a point)
       pv_leaving.get() |> ignore
-      vw.grab_told.get() |> ignore
+      vw.close_phase.get() |> ignore
       match vw.player_place() {
         Some(r) if r.2 > 1.0 && r.3 > 1.0 => Some(r)
         _ => {
@@ -2211,6 +2247,14 @@ fn film_shared(n : view::View, src : Source, vw : Viewer) -> () -> Bool {
     p
     .over(.Is(true), loc="src/sfbase/viewer_tree.mbt:2415:5-2416:20@stillfail")
     .presses(.Is(false))
+    .alpha(.By(fn() {
+      vw.close_phase.get() |> ignore
+      if vw.tree_way.get() || (expects_in && !vw.closing) {
+        return 1.0
+      }
+      vw.fade.said()
+      vw.words_share(vw.in_at(p.drawn_while(fn(at) { vw.fade.goes_at(at) })))
+    }), loc="src/sfbase/viewer_tree.mbt:2415:5-2416:20@stillfail")
     .offset(.By(fn() {
       match place() {
         Some((x, y, _, _)) => (x, y)
@@ -2235,56 +2279,58 @@ fn film_shared(n : view::View, src : Source, vw : Viewer) -> () -> Bool {
     // (as its thumbnail draws it, so it flies as one: covering its box, a letterboxed one contained)
     .image_contains(.Is(true), loc="src/sfbase/viewer_tree.mbt:2415:5-2440:30@stillfail")
     .image_covers(.Is(!letterbox), loc="src/sfbase/viewer_tree.mbt:2415:5-2441:34@stillfail")
-    .shared(.Is(id), motion::flight_by(motion::moved()), with_stays=true, route=route, told=fn(start, end, along) {
+    .shared(.By(fn() { vw.thumb_id() }), motion::flight_by(motion::moved()), with_stays=true, route=route, told=fn(start, end, along) {
       vw.tree_way_told(start, end, grown_of(vw.tree_back.untracked(), along))
     }, loc="src/sfbase/viewer_tree.mbt:2415:5-2444:7@stillfail")
     |> ignore
     // (its length over it as the thumbnail draws it, while it flies from there: a mark, carried at its own size by its
-    // corner and gone halfway, View::flight_mark; none once it is the player's)
-    p.box(fn(c) {
-      c
-      .over(.Is(true), loc="src/sfbase/viewer_tree.mbt:2449:7-2450:22@stillfail")
-      .width(.By(fn() { mbt_compat::opt_map(place(), fn(r) { r.2 }) }), loc="src/sfbase/viewer_tree.mbt:2449:7-2451:54@stillfail")
-      .height(.By(fn() { mbt_compat::opt_map(place(), fn(r) { r.3 }) }), loc="src/sfbase/viewer_tree.mbt:2449:7-2452:55@stillfail")
-      .alpha(.By(fn() {
-        vw.tree_way.get() |> ignore
-        let t = c.drawn_while(goes)
-        if goes(t) {
-          1.0
-        } else {
-          0.0
-        }
-      }), loc="src/sfbase/viewer_tree.mbt:2449:7-2461:10@stillfail")
-      |> ignore
-      // (a draft's has none: its tile in the composer shows no length; a quote's picture its own corner; how far it
-      // has come, as the thumbnail says it: message_video_node's)
-      if !draft {
-        let coming = fn() -> Option[Double] {
-          let dl = download_of(src, vw.station, vw.key, vw.name)
-          if settings::flag(dl, "active") {
-            Some(settings::number(dl, "progress"))
+    // corner and gone halfway, View::flight_mark; none once it is the player's or when not flying in from a thumbnail)
+    if expects_in {
+      p.box(fn(c) {
+        c
+        .over(.Is(true), loc="src/sfbase/viewer_tree.mbt:2449:7-2450:22@stillfail")
+        .width(.By(fn() { mbt_compat::opt_map(place(), fn(r) { r.2 }) }), loc="src/sfbase/viewer_tree.mbt:2449:7-2451:54@stillfail")
+        .height(.By(fn() { mbt_compat::opt_map(place(), fn(r) { r.3 }) }), loc="src/sfbase/viewer_tree.mbt:2449:7-2452:55@stillfail")
+        .alpha(.By(fn() {
+          vw.tree_way.get() |> ignore
+          let t = c.drawn_while(goes)
+          if goes(t) {
+            1.0
           } else {
-            { let __mbt_scrut_6 = (keeping_of(src, vw.station, vw.key, vw.name)); match __mbt_scrut_6 {
-              Option::Some(_) => { let kept = __mbt_scrut_6; Some(settings::number(kept, "progress")) }
-              Option::None => Option::None
-            } }
+            0.0
           }
+        }), loc="src/sfbase/viewer_tree.mbt:2449:7-2461:10@stillfail")
+        |> ignore
+        // (a draft's has none: its tile in the composer shows no length; a quote's picture its own corner; how far it
+        // has come, as the thumbnail says it: message_video_node's)
+        if !draft {
+          let coming = fn() -> Option[Double] {
+            let dl = download_of(src, vw.station, vw.key, vw.name)
+            if settings::flag(dl, "active") {
+              Some(settings::number(dl, "progress"))
+            } else {
+              { let __mbt_scrut_6 = (keeping_of(src, vw.station, vw.key, vw.name)); match __mbt_scrut_6 {
+                Option::Some(_) => { let kept = __mbt_scrut_6; Some(settings::number(kept, "progress")) }
+                Option::None => Option::None
+              } }
+            }
+          }
+          sf::video_capsule_node(c, vw.file.duration, corner=corner, coming=coming, loc="src/sfbase/viewer_tree.mbt:2477:9-2477:70@stillfail")
         }
-        sf::video_capsule_node(c, vw.file.duration, corner=corner, coming=coming, loc="src/sfbase/viewer_tree.mbt:2477:9-2477:70@stillfail")
-      }
-    }, loc="src/sfbase/viewer_tree.mbt:2448:5-2479:7@stillfail")
-    |> ignore
-    // (closing, the frame its player showed, grabbed, over the still: asked for here to be decoded under the player,
-    // which goes back once it is (Viewer::left_with_picture), the still seen till it is)
+      }, loc="src/sfbase/viewer_tree.mbt:2448:5-2479:7@stillfail")
+      |> ignore
+    }
+    // (closing, the frame its player showed, grabbed, over the still: drawn here once decoded ahead by left_with_frame,
+    // sharing the same kept_frame_side decode bucket; the still seen till it is ready)
     p.box(fn(f) {
       f
       .over(.Is(true), loc="src/sfbase/viewer_tree.mbt:2484:7-2485:22@stillfail")
       .width(.By(fn() { mbt_compat::opt_map(place(), fn(r) { r.2 }) }), loc="src/sfbase/viewer_tree.mbt:2484:7-2486:54@stillfail")
       .height(.By(fn() { mbt_compat::opt_map(place(), fn(r) { r.3 }) }), loc="src/sfbase/viewer_tree.mbt:2484:7-2487:55@stillfail")
       .image(.By(fn() {
-        vw.grab_told.get() |> ignore
-        if vw.leaving_pic != "" {
-          Some((vw.leaving_pic, "", stage_max_px()))
+        let pic = vw.leaving_pic_key()
+        if pic != "" {
+          Some((pic, "", kept_frame_side.to_int()))
         } else {
           Option::None
         }
@@ -2377,7 +2423,7 @@ fn viewer_player(n : view::View, src : Source, vw : Viewer) -> Unit {
 ///|
 /// What whether viewer `vw` is going is worked out of, followed: the frame it closes with grabbed, its going.
 fn Viewer::said_flying(self : Viewer) -> Unit {
-  self.grab_told.get() |> ignore
+  self.close_phase.get() |> ignore
   pv_leaving.get() |> ignore
 }
 
@@ -2419,8 +2465,10 @@ fn Viewer::go_tree(self : Viewer, src : Source, dir : Int, velocity : Double) ->
 /// Viewer `vw` closed from a node of the window's tree (its back, its × or its way back pressed, a finger taking it
 /// down), at that moment; closing, nothing.
 fn Viewer::shut_tree(self : Viewer) -> Unit {
-  if !self.closing {
-    self.shut(ui::current())
+  match self.close_phase.untracked() {
+    ClosePhase::Open => self.shut(ui::current())
+    ClosePhase::Grabbing(_) | ClosePhase::Decoding(_, _) => self.abort_close_wait(viewer_moment(ui::current()))
+    ClosePhase::Leaving => ()
   }
 }
 
