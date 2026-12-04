@@ -1,0 +1,91 @@
+import "base_codec"
+import "effect"
+import "protocol"
+
+import "sync"
+
+fn runtime_hub_eligible(sess : RuntimeSession, ws : String) -> Bool {
+  !sess.stopped && sess.core.can_read_workspace(ws) &&
+  !sess.core.membership.has_pending_auth_confirm(ws) && !sess.core.hub_lock_active(ws)
+}
+
+fn reconcile_station_hubs(sess : RuntimeSession, hub : sync::HubStationWire) -> Unit {
+  let configs : Map[String, sync::WorkspaceHubConfig] = Map::new()
+  let (owners, _) = compute_runtime_workspace_owners(sess)
+  for account in sess.accounts {
+    match account_me_kept(sess, account.sub) {
+      Ok(Some(me)) => {
+        let found = sync::workspace_hubs(me, account.sub)
+        for ws in found.keys() {
+          if owners.get(ws) == Some(account.sub) && runtime_hub_eligible(sess, ws) {
+            match found.get(ws) {
+              Some(cfg) => configs.set(ws, cfg)
+              None => ()
+            }
+          }
+        }
+      }
+      _ => ()
+    }
+  }
+  let changed = hub.configure(configs)
+  if changed.length() == 0 {
+    return
+  }
+  // Existing Mesh streams need to open again when /v1/me first adds a Hub.
+  for address in sess.mesh_transports.keys() {
+    let ws = sess.core.membership.station_workspace(address, fallback_ws=sess.core.workspace)
+    if changed.contains(ws) {
+      match sess.core.station_events(address) {
+        Some(events) => if events.is_running() {
+          events.stop()
+          events.start(sess.core.rt)
+        }
+        None => ()
+      }
+    }
+  }
+}
+
+fn runtime_hub_auth(sess : RuntimeSession) -> sync::HubStationAuth {
+  sync::HubStationAuth::{
+    now_ms: fn() -> Int64 { pion_core_wall_now_ms() },
+    eligible: fn(ws : String) -> Bool { runtime_hub_eligible(sess, ws) },
+    epoch: fn(ws : String) -> (Int64, Int) { (sess.core.account_epoch, sess.core.auth.workspace_auth_gen(ws)) },
+    token_k: fn(ws : String, account : String, url : String, pk_sha256 : String, may_send : () -> Bool, k : (Option[sync::HubToken]) -> Unit) -> Unit {
+      let body = base_codec::json_obj([("pk_sha256", base_codec::json_str(pk_sha256))])
+      runtime_cloud_op_k(sess, account, "POST", "/v1/hub/token", Some(body), fn(ex : Result[base_codec::Json, protocol::CoreError]) -> Unit {
+        match ex {
+          Ok(value) => match (base_codec::json_get(value, "token"), base_codec::json_get(value, "expires_at")) {
+            (Some(base_codec::Json::Str(token)), Some(base_codec::Json::Num(exp, _))) =>
+            if token != "" && runtime_hub_eligible(sess, ws) && may_send() &&
+            hub_token_url(value) == Some(url) {
+              k(Some(sync::HubToken::{ token: token, expires_at: exp.to_int64() }))
+            } else { k(None) }
+            _ => k(None)
+          }
+          Err(_) => k(None)
+        }
+      }, after_write=false, may_send=may_send, fence=Some(may_send))
+    },
+    credential_k: fn(ws : String, device : String, fresh : Bool, k : (Option[String]) -> Unit) -> Unit {
+      match sess.cloud {
+        Some(cloud) if runtime_hub_eligible(sess, ws) =>
+        cloud.fetch_member_credential_k(ws, device, pion_core_wall_now_ms() / 1000L, fn(ex : effect::Exit[sync::MemberCredential]) -> Unit {
+          match ex {
+            effect::Exit::Succeeded(member) => k(Some(member.credential))
+            _ => k(None)
+          }
+        }, fresh=fresh)
+        _ => k(None)
+      }
+    },
+  }
+}
+
+fn hub_token_url(answer : base_codec::Json) -> Option[String] {
+  match base_codec::json_get(answer, "hub_url") {
+    Some(base_codec::Json::Str(url)) => sync::normalize_hub_url(url)
+    _ => None
+  }
+}

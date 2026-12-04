@@ -1,0 +1,514 @@
+import "base_codec"
+import "effect"
+import "shell"
+import "url"
+import "vault_core"
+
+pub struct HubStationWire {
+  sh : shell::Shell
+  mut configs : Map[String, WorkspaceHubConfig]
+  links : Map[String, HubLink]
+  tokens : Map[String, HubToken]
+  seed_turn : effect::Semaphore
+  mut key : Option[HubPqKey]
+  mut key_load : Option[effect::Deferred[HubPqKey]]
+  mut generation : Int64
+}
+
+pub struct HubStationAuth {
+  pub now_ms : () -> Int64
+  pub eligible : (String) -> Bool
+  pub epoch : (String) -> (Int64, Int)
+  pub token_k : (String, String, String, String, () -> Bool, (Option[HubToken]) -> Unit) -> Unit
+  pub credential_k : (String, String, Bool, (Option[String]) -> Unit) -> Unit
+}
+
+pub fn HubStationWire::new(sh : shell::Shell) -> HubStationWire {
+  HubStationWire::{ sh: sh, configs: Map::new(), links: Map::new(), tokens: Map::new(), seed_turn: effect::Semaphore::new(1), key: None, key_load: None, generation: 0L }
+}
+
+fn same_hub(a : WorkspaceHubConfig, b : WorkspaceHubConfig) -> Bool {
+  a.url == b.url && a.account == b.account && a.token == b.token && a.read_only == b.read_only
+}
+
+/// One authenticated subject per URL. Workspaces with a different owner or static token at the
+/// same endpoint use Mesh while the current subject owns the socket.
+fn hub_workspaces(configs : Map[String, WorkspaceHubConfig], cfg : WorkspaceHubConfig) -> Array[String] {
+  let workspaces : Array[String] = []
+  for ws in configs.keys() {
+    match configs.get(ws) {
+      Some(candidate) => if same_hub(candidate, cfg) { workspaces.push(ws) }
+      None => ()
+    }
+  }
+  sort_strings_ac(workspaces)
+  workspaces
+}
+
+pub fn HubStationWire::configure(self : HubStationWire, configs : Map[String, WorkspaceHubConfig]) -> Array[String] {
+  let changed : Array[String] = []
+  let all = self.configs.keys()
+  for ws in configs.keys() { all.push(ws) }
+  let workspaces = hub_unique_sorted(all)
+  for ws in workspaces {
+    match (self.configs.get(ws), configs.get(ws)) {
+      (Some(old), Some(now)) => if !same_hub(old, now) { changed.push(ws) }
+      (None, None) => ()
+      _ => changed.push(ws)
+    }
+  }
+  self.configs = configs
+  for url in self.links.keys() {
+    match self.links.get(url) {
+      Some(link) => if hub_workspaces(configs, link.config) != link.workspaces {
+        self.links.remove(url)
+        self.tokens.remove(url)
+        link.close()
+        if self.links.keys().length() == 0 {
+          self.forget_key()
+        }
+      }
+      None => ()
+    }
+  }
+  changed
+}
+
+fn HubStationWire::forget_key(self : HubStationWire) -> Unit {
+  self.generation += 1L
+  match self.key_load {
+    Some(waiting) => { let _ = waiting.fail(effect::EffectError::Custom("auth_stale")) }
+    None => ()
+  }
+  self.key_load = None
+  match self.key {
+    Some(key) => vault_core::zero_bytes(key.secret_key)
+    None => ()
+  }
+  self.key = None
+}
+
+pub fn HubStationWire::close(self : HubStationWire) -> Unit {
+  let urls = self.links.keys()
+  for url in urls {
+    match self.links.get(url) {
+      Some(link) => link.close()
+      None => ()
+    }
+  }
+  self.links.clear()
+  self.tokens.clear()
+  self.configs.clear()
+  self.forget_key()
+}
+
+pub fn HubStationWire::invalidate_workspace(self : HubStationWire, ws : String) -> Unit {
+  match self.configs.get(ws) {
+    Some(config) => {
+      self.tokens.remove(config.url)
+      match self.links.get(config.url) {
+        Some(link) => {
+          self.links.remove(config.url)
+          link.close()
+        }
+        None => ()
+      }
+      // Close and release any derived key when the last URL stops using it.
+      if self.links.keys().length() == 0 {
+        self.forget_key()
+      }
+    }
+    None => ()
+  }
+}
+
+fn HubStationWire::key_k(self : HubStationWire, k : (effect::Exit[HubPqKey]) -> Unit) -> Unit {
+  match self.key {
+    Some(key) => { k(effect::Exit::Succeeded(key)); return }
+    None => ()
+  }
+  let loading = match self.key_load {
+    Some(waiting) => waiting
+    None => {
+      let waiting : effect::Deferred[HubPqKey] = effect::Deferred::new()
+      self.key_load = Some(waiting)
+      let generation = self.generation
+      let _ = self.sh.rt.fork_quiet_named("hub:key", fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+        self.seed_turn.with_permit_k(fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
+          if self.generation != generation {
+            done(effect::Exit::Interrupted)
+            return
+          }
+          let key_arg = base_codec::json_obj([("key", base_codec::json_str(HUB_SEED_KEY))])
+          self.sh.call_k("storage.get", key_arg, fn(ex : effect::Exit[shell::Answer]) -> Unit {
+            if self.generation != generation || effect::is_interrupted() {
+              done(effect::Exit::Interrupted)
+              return
+            }
+            let kept = match ex {
+              effect::Exit::Succeeded(answer) => answer.bytes
+              _ => None
+            }
+            match kept {
+              Some(seed) => if seed.length() == 32 {
+                self.key_loaded(generation, waiting, seed)
+                done(effect::Exit::Succeeded(()))
+                return
+              }
+              None => ()
+            }
+            let seed = self.sh.random(32)
+            self.sh.call_k("storage.set", key_arg, fn(_ : effect::Exit[shell::Answer]) -> Unit {
+              self.key_loaded(generation, waiting, seed)
+              done(effect::Exit::Succeeded(()))
+            }, bytes=Some(seed))
+          })
+        }, fk)
+      })
+      waiting
+    }
+  }
+  loading.wait_k(k)
+}
+
+fn HubStationWire::key_loaded(
+  self : HubStationWire, generation : Int64, waiting : effect::Deferred[HubPqKey], seed : Bytes,
+) -> Unit {
+  let key = if generation == self.generation && !effect::is_interrupted() { hub_pq_key(seed) } else { None }
+  vault_core::zero_bytes(seed)
+  if generation != self.generation {
+    return
+  }
+  self.key_load = None
+  self.key = key
+  match key {
+    Some(value) => { let _ = waiting.succeed(value) }
+    None => { let _ = waiting.fail(effect::EffectError::Custom("hub_key")) }
+  }
+}
+
+fn HubStationWire::link_k(
+  self : HubStationWire, ws : String, cfg : WorkspaceHubConfig, auth : HubStationAuth,
+  k : (effect::Exit[(HubLink, String)]) -> Unit,
+) -> Unit {
+  let mut attempt = 0
+  match self.links.get(cfg.url) {
+    Some(link) => {
+      if !same_hub(link.config, cfg) {
+        k(effect::Exit::Failed(effect::EffectError::Custom("hub account differs")))
+        return
+      }
+      if !link.closed && (link.expires_at == 0L || link.expires_at > (auth.now_ms)() / 1000L) {
+        self.link_ready_k(link, k)
+        return
+      }
+      if !link.closed {
+        link.close()
+        link.retry_at = 0L
+      }
+      if self.sh.rt.now() < link.retry_at {
+        k(effect::Exit::Failed(effect::EffectError::Custom("hub reconnect backoff")))
+        return
+      }
+      attempt = link.attempt
+    }
+    None => ()
+  }
+  let workspaces = hub_workspaces(self.configs, cfg)
+  let link = HubLink::new(self.sh, cfg, workspaces, attempt)
+  self.links.set(cfg.url, link)
+  link.workers.push(self.sh.rt.fork_quiet_named("hub:authorize", fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+    self.key_k(fn(ex : effect::Exit[HubPqKey]) -> Unit {
+      match ex {
+        effect::Exit::Succeeded(key) => {
+          let may_send = fn() -> Bool { !link.closed && (auth.eligible)(ws) }
+          if !may_send() {
+            link.close()
+            fk(effect::Exit::Interrupted)
+          } else if cfg.token != "" {
+            link.open(key, HubToken::{ token: cfg.token, expires_at: 0L }, (auth.now_ms)())
+            fk(effect::Exit::Succeeded(()))
+          } else {
+            match self.tokens.get(cfg.url) {
+              Some(token) => if token.expires_at - (auth.now_ms)() / 1000L > 300L {
+                link.open(key, token, (auth.now_ms)())
+                fk(effect::Exit::Succeeded(()))
+                return
+              }
+              None => ()
+            }
+            (auth.token_k)(ws, cfg.account, cfg.url, key.pk_sha256, may_send, fn(answer : Option[HubToken]) -> Unit {
+              if may_send() {
+                match answer {
+                  Some(token) => {
+                    if token.expires_at > (auth.now_ms)() / 1000L {
+                      self.tokens.set(cfg.url, token)
+                      link.open(key, token, (auth.now_ms)())
+                    } else {
+                      link.close()
+                    }
+                  }
+                  None => link.open(key, HubToken::{ token: "", expires_at: 0L }, (auth.now_ms)())
+                }
+              } else {
+                link.close()
+              }
+              fk(effect::Exit::Succeeded(()))
+            })
+          }
+        }
+        _ => {
+          link.close()
+          fk(effect::Exit::Interrupted)
+        }
+      }
+    })
+  }))
+  self.link_ready_k(link, k)
+}
+
+fn HubStationWire::link_ready_k(
+  self : HubStationWire, link : HubLink, k : (effect::Exit[(HubLink, String)]) -> Unit,
+) -> Unit {
+  effect::timeout_k(HUB_REQ_TIMEOUT_MS, fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
+    link.ready.wait_k(done)
+  }, fn(ex : effect::Exit[Option[Unit]]) -> Unit {
+    match ex {
+      effect::Exit::Succeeded(Some(_)) => match self.key {
+        Some(key) => if !link.closed {
+          k(effect::Exit::Succeeded((link, key.pk_sha256)))
+        } else {
+          k(effect::Exit::Interrupted)
+        }
+        None => k(effect::Exit::Interrupted)
+      }
+      effect::Exit::Interrupted => k(effect::Exit::Interrupted)
+      _ => {
+        link.close()
+        k(effect::Exit::Failed(effect::EffectError::Custom("hub_down")))
+      }
+    }
+  })
+}
+
+struct HubRequest {
+  ws : String
+  station : String
+  method_name : String
+  path : String
+  headers : Array[(String, String)]
+  body : Bytes
+}
+
+fn HubLink::rpc_k(
+  self : HubLink, req : HubRequest, credential : String, may_send : () -> Bool,
+  k : (effect::Exit[HubReply]) -> Unit,
+) -> Unit {
+  if self.closed || !may_send() {
+    k(effect::Exit::Interrupted)
+    return
+  }
+  if !self.station_online(req.ws, req.station) {
+    k(effect::Exit::Succeeded(HubReply::Refused("no_link", "station is offline on Hub")))
+    return
+  }
+  let id = self.next_id("r")
+  let answer : effect::Deferred[HubReply] = effect::Deferred::new()
+  self.pending.set(id, HubPending::{ answer: answer, may_send: may_send })
+  let frame = hub_req(id, req.ws, req.station, req.method_name, req.path, req.headers, req.body, credential)
+  if !self.send(frame, request_id=id) {
+    self.pending.remove(id)
+    k(effect::Exit::Succeeded(HubReply::Refused("too_large", "Hub send queue is full")))
+    return
+  }
+  effect::timeout_k(HUB_REQ_TIMEOUT_MS, fn(done : (effect::Exit[HubReply]) -> Unit) -> Unit {
+    answer.wait_k(done)
+  }, fn(ex : effect::Exit[Option[HubReply]]) -> Unit {
+    self.pending.remove(id)
+    if !may_send() || effect::is_interrupted() {
+      k(effect::Exit::Interrupted)
+      return
+    }
+    match ex {
+      effect::Exit::Succeeded(Some(reply)) => k(effect::Exit::Succeeded(reply))
+      effect::Exit::Succeeded(None) => k(effect::Exit::Succeeded(HubReply::Refused("hub_timeout", "Hub request timed out")))
+      effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
+      effect::Exit::Interrupted => k(effect::Exit::Interrupted)
+    }
+  })
+}
+
+fn HubLink::credential_rpc_k(
+  self : HubLink, req : HubRequest, device : String, auth : HubStationAuth, may_send : () -> Bool,
+  k : (effect::Exit[HubReply]) -> Unit,
+) -> Unit {
+  if !self.station_online(req.ws, req.station) {
+    k(effect::Exit::Succeeded(HubReply::Refused("no_link", "station is offline on Hub")))
+    return
+  }
+  (auth.credential_k)(req.ws, device, false, fn(found : Option[String]) -> Unit {
+    let credential = match found { Some(value) => value; None => "" }
+    self.rpc_k(req, credential, may_send, fn(ex : effect::Exit[HubReply]) -> Unit {
+      match ex {
+        effect::Exit::Succeeded(HubReply::Refused("refused", why)) => if why.index_of("credential") >= 0 && may_send() {
+          (auth.credential_k)(req.ws, device, true, fn(fresh : Option[String]) -> Unit {
+            match fresh {
+              Some(value) => if value != credential { self.rpc_k(req, value, may_send, k) } else { k(ex) }
+              None => k(ex)
+            }
+          })
+        } else { k(ex) }
+        _ => k(ex)
+      }
+    })
+  })
+}
+
+pub fn HubStationWire::transport(
+  self : HubStationWire, ws : String, station : String, inner : StationTransport, auth : HubStationAuth,
+) -> StationTransport {
+  StationTransport::{
+    request_k: fn(method_name : String, path : String, headers : Array[(String, String)], body : Bytes, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+      let cfg = match self.configs.get(ws) {
+        Some(config) => config
+        None => { (inner.request_k)(method_name, path, headers, body, k); return }
+      }
+      if !(auth.eligible)(ws) || hub_mesh_only(path, headers, body.length()) {
+        (inner.request_k)(method_name, path, headers, body, k)
+        return
+      }
+      let gen = self.generation
+      let epoch = (auth.epoch)(ws)
+      let may_send = fn() -> Bool {
+        gen == self.generation && epoch == (auth.epoch)(ws) && (auth.eligible)(ws) && match self.configs.get(ws) {
+          Some(now) => same_hub(cfg, now)
+          None => false
+        }
+      }
+      let fallback = fn() -> Unit {
+        if may_send() && !effect::is_interrupted() {
+          if cfg.fallback {
+            (inner.request_k)(method_name, path, headers, body, k)
+          } else {
+            k(effect::Exit::Failed(effect::EffectError::Custom("hub_down")))
+          }
+        } else {
+          k(effect::Exit::Interrupted)
+        }
+      }
+      let req = HubRequest::{ ws: ws, station: station, method_name: method_name, path: path, headers: headers, body: body }
+      self.link_k(ws, cfg, auth, fn(connected : effect::Exit[(HubLink, String)]) -> Unit {
+        if !may_send() || effect::is_interrupted() {
+          k(effect::Exit::Interrupted)
+          return
+        }
+        match connected {
+          effect::Exit::Succeeded((link, device)) =>
+          link.credential_rpc_k(req, device, auth, may_send, fn(ex : effect::Exit[HubReply]) -> Unit {
+            if !may_send() || effect::is_interrupted() {
+              k(effect::Exit::Interrupted)
+              return
+            }
+            match ex {
+              effect::Exit::Succeeded(HubReply::Reply(reply)) => k(effect::Exit::Succeeded(reply))
+              effect::Exit::Succeeded(HubReply::Refused(code, why)) =>
+              if code == "no_link" || code == "too_large" || code == "hub_down" || code == "sleeping" {
+                fallback()
+              } else {
+                k(effect::Exit::Failed(effect::EffectError::Custom(code + ": " + why)))
+              }
+              effect::Exit::Failed(_) => fallback()
+              effect::Exit::Interrupted => k(effect::Exit::Interrupted)
+            }
+          })
+          effect::Exit::Failed(_) => fallback()
+          effect::Exit::Interrupted => k(effect::Exit::Interrupted)
+        }
+      })
+    },
+    stream_k: inner.stream_k,
+  }
+}
+
+pub fn HubStationWire::event_stream(
+  self : HubStationWire, ws : String, station : String, inner : StationEventStream, auth : HubStationAuth,
+) -> StationEventStream {
+  StationEventStream::{
+    open_k: fn(path : String, headers : Array[(String, String)], head : (Array[(String, String)]) -> Unit, chunk : (Bytes) -> Unit, k : (effect::Exit[Unit]) -> Unit) -> Unit {
+      let cfg = match self.configs.get(ws) {
+        Some(config) => config
+        None => { (inner.open_k)(path, headers, head, chunk, k); return }
+      }
+      if !(auth.eligible)(ws) || hub_route(path) != "/events" || hub_mesh_only(path, headers, 0) {
+        (inner.open_k)(path, headers, head, chunk, k)
+        return
+      }
+      let gen = self.generation
+      let epoch = (auth.epoch)(ws)
+      let may_read = fn() -> Bool {
+        gen == self.generation && epoch == (auth.epoch)(ws) && (auth.eligible)(ws) && match self.configs.get(ws) {
+          Some(now) => same_hub(cfg, now)
+          None => false
+        }
+      }
+      let fallback = fn() -> Unit {
+        if cfg.fallback {
+          (inner.open_k)(path, headers, head, chunk, k)
+        } else {
+          k(effect::Exit::Failed(effect::EffectError::Custom("hub_down")))
+        }
+      }
+      self.link_k(ws, cfg, auth, fn(connected : effect::Exit[(HubLink, String)]) -> Unit {
+        if !may_read() || effect::is_interrupted() {
+          k(effect::Exit::Interrupted)
+          return
+        }
+        match connected {
+          effect::Exit::Interrupted => k(effect::Exit::Interrupted)
+          effect::Exit::Succeeded((link, _)) => if link.station_online(ws, station) {
+            link.events_k(ws, station, path, may_read, head, chunk, k)
+          } else {
+            fallback()
+          }
+          effect::Exit::Failed(_) => fallback()
+        }
+      })
+    },
+  }
+}
+
+fn HubStationWire::online_link(self : HubStationWire, ws : String, station : String) -> Option[HubLink] {
+  match self.configs.get(ws) {
+    Some(cfg) => match self.links.get(cfg.url) {
+      Some(link) => if link.station_online(ws, station) { Some(link) } else { None }
+      None => None
+    }
+    None => None
+  }
+}
+
+pub fn HubStationWire::way(self : HubStationWire, ws : String, station : String) -> Option[(Option[String], Option[String])] {
+  match self.online_link(ws, station) {
+    Some(link) => Some((Some("hub"), Some(hub_host(link.config.url))))
+    None => None
+  }
+}
+
+fn hub_host(raw : String) -> String {
+  match url::Url::parse(raw) {
+    Ok(parsed) => parsed.host_and_port()
+    Err(_) => ""
+  }
+}
+
+pub fn HubStationWire::net(self : HubStationWire, ws : String, station : String) -> Option[base_codec::Json] {
+  match self.online_link(ws, station) {
+    Some(link) => Some(base_codec::json_obj([
+      ("path", base_codec::json_str("hub")), ("relay", base_codec::json_str(hub_host(link.config.url))),
+      ("rttMs", base_codec::json_int64(link.rtt)), ("rxBytes", base_codec::json_int64(link.rx)),
+      ("txBytes", base_codec::json_int64(link.tx)), ("measured", base_codec::json_null()),
+      ("today", base_codec::json_null()), ("packets", base_codec::json_null()),
+    ]))
+    None => None
+  }
+}

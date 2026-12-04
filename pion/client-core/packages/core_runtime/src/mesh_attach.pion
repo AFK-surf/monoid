@@ -98,6 +98,16 @@ fn station_mesh_of(sess : RuntimeSession) -> sync::StationMesh {
     }
   }))
   sess.station_mesh = Some(sm)
+  let hub = sm.hub
+  sm.hub_boundary = sess.core.auth.on_boundary(fn(ev : sync::AuthBoundaryEvent) -> Unit {
+    match ev {
+      sync::AuthBoundaryEvent::Global(_, _) => hub.close()
+      sync::AuthBoundaryEvent::Workspace(ws, _) |
+      sync::AuthBoundaryEvent::WorkspaceAndVault(ws, _, _) => hub.invalidate_workspace(ws)
+      _ => ()
+    }
+  })
+  reconcile_station_hubs(sess, hub)
   sm
 }
 
@@ -124,6 +134,7 @@ fn close_station_mesh(sess : RuntimeSession) -> Unit {
     Some(sm) => {
       sess.station_mesh = None
       sess.station_mesh_gen += 1
+      sess.core.auth.off_boundary(sm.hub_boundary)
       sm.close_k(fn(_ : effect::Exit[Unit]) -> Unit {})
     }
     None => ()
@@ -139,6 +150,7 @@ fn close_station_mesh(sess : RuntimeSession) -> Unit {
 fn retune_station_mesh(sess : RuntimeSession, fallback : Array[String] = []) -> Unit {
   let (me_relays, entries) = sess.core.station_mesh_ways()
   let sm = station_mesh_of(sess)
+  reconcile_station_hubs(sess, sm.hub)
   if me_relays.length() > 0 {
     sm.retune(me_relays, entries)
     return
@@ -271,20 +283,33 @@ fn runtime_attach_mesh_station(
   }
   let (ctrl, tr) = sync::shell_mesh_transport(sess.sh, cfg)
   sess.mesh_transports.set(target_st, ctrl)
+  let hub = sm.hub
+  let station_id = sync::bare_station_id(target_st)
+  let hub_auth = runtime_hub_auth(sess)
   sess.core.attach_station_transport(
     target_st,
-    tr,
+    hub.transport(target_ws, station_id, tr, hub_auth),
     workspace=target_ws,
     admitted_cred_epoch_getter=Some(fn() -> Int64 { ctrl.live_admitted_cred_epoch() }),
     serving_link_getter=Some(fn() -> (Int, Int64) { ctrl.live_link_identity() }),
     // (a part of a file read as it comes, a view's stream both ways: over the same link)
     streams=Some(ctrl.streams()),
-    event_stream=Some(ctrl.event_stream()),
+    event_stream=Some(hub.event_stream(target_ws, station_id, ctrl.event_stream(), hub_auth)),
   )
   // (how it is reached: the current link's way, read while what shows it is shown, `topics.ts` `#sampleNet`)
-  sess.core.set_station_way_reader(target_st, fn() -> Option[(Option[String], Option[String])] { ctrl.way() })
+  sess.core.set_station_way_reader(target_st, fn() -> Option[(Option[String], Option[String])] {
+    match hub.way(target_ws, station_id) {
+      Some(way) => Some(way)
+      None => ctrl.way()
+    }
+  })
   // (its figures, sampled while its connection's card is shown: `#sampleNet`'s `net`)
-  sess.core.set_station_net_reader(target_st, fn() -> Option[base_codec::Json] { ctrl.net() })
+  sess.core.set_station_net_reader(target_st, fn() -> Option[base_codec::Json] {
+    match hub.net(target_ws, station_id) {
+      Some(net) => Some(net)
+      None => ctrl.net()
+    }
+  })
   // (its ways dialled and pinged again as a person asks, `station.measure`: `mesh.ts` `remeasure`)
   sess.core.set_station_measurer(target_st, fn(k : (effect::Exit[Unit]) -> Unit) -> Unit { ctrl.measure_k(k) })
   sess.core.host_wants_again_all()

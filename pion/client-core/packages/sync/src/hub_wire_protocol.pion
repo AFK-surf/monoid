@@ -1,0 +1,288 @@
+// The WebSocket carries the same JSON envelopes as client/core-ts/src/station/hub-wire.ts.
+import "base64"
+import "base_codec"
+import "crypto"
+import "form"
+import "mldsa87"
+import "url"
+import "vault_core"
+
+let HUB_PROTOCOL : Int = 1
+let HUB_CLIENT_REQ_MAX_BYTES : Int = 180 * 1024
+let HUB_REQ_TIMEOUT_MS : Int = 30_000
+let HUB_PING_MS : Int = 25_000
+let HUB_LOCAL_SSE_KEEPALIVE_MS : Int = 20_000
+let HUB_SEED_KEY : String = "hub-mldsa87-seed"
+
+pub struct WorkspaceHubConfig {
+  pub url : String
+  pub token : String
+  pub account : String
+  pub read_only : Bool
+  pub fallback : Bool
+}
+
+pub struct HubToken {
+  pub token : String
+  pub expires_at : Int64
+}
+
+pub fn normalize_hub_url(raw : String) -> Option[String] {
+  let parsed = match url::Url::parse(raw) {
+    Ok(value) => value
+    Err(_) => return None
+  }
+  if !parsed.has_host() || parsed.username() != "" || parsed.password_str() != "" || parsed.hash() != "" {
+    return None
+  }
+  let scheme = match parsed.scheme() {
+    "https" => "wss"
+    "http" => "ws"
+    other => other
+  }
+  let host = parsed.hostname()
+  let loopback = host == "127.0.0.1" || host == "localhost" || host == "[::1]" || host == "::1"
+  if scheme != "wss" && !(scheme == "ws" && loopback) {
+    return None
+  }
+  if parsed.set_scheme(scheme).is_err() {
+    return None
+  }
+  if parsed.pathname() == "" || parsed.pathname() == "/" {
+    parsed.set_pathname("/v1/hub/ws")
+  }
+  Some(parsed.href())
+}
+
+fn hub_str(j : base_codec::Json, field : String, fallback : String = "") -> String {
+  match base_codec::json_get(j, field) {
+    Some(base_codec::Json::Str(value)) => value
+    _ => fallback
+  }
+}
+
+fn hub_arr(j : base_codec::Json, field : String) -> Array[base_codec::Json] {
+  match base_codec::json_get(j, field) {
+    Some(base_codec::Json::Arr(items)) => items
+    _ => []
+  }
+}
+
+/// Read the existing /v1/me workspace entries without changing the record persisted by either core.
+pub fn workspace_hubs(me : base_codec::Json, account : String) -> Map[String, WorkspaceHubConfig] {
+  let configs : Map[String, WorkspaceHubConfig] = Map::new()
+  let account_url = hub_str(me, "hub_url")
+  let account_token = hub_str(me, "hub_token")
+  for entry in hub_arr(me, "workspaces") {
+    let ws = hub_str(entry, "id")
+    if ws == "" {
+      continue
+    }
+    let raw = hub_str(entry, "hub_url").trim().to_string()
+    let raw_token = hub_str(entry, "hub_token")
+    match normalize_hub_url(if raw == "" { account_url } else { raw }) {
+      Some(normalized) => configs.set(ws, WorkspaceHubConfig::{
+        url: normalized,
+        token: if raw_token == "" { account_token } else { raw_token },
+        account: account,
+        read_only: hub_str(entry, "role") == "viewer",
+        fallback: true,
+      })
+      None => ()
+    }
+  }
+  configs
+}
+
+fn hub_unique_sorted(items : Array[String]) -> Array[String] {
+  let seen : Map[String, Bool] = Map::new()
+  let out : Array[String] = []
+  for item in items {
+    if !seen.contains(item) {
+      seen.set(item, true)
+      out.push(item)
+    }
+  }
+  sort_strings_ac(out)
+  out
+}
+
+fn hub_hello_message(nonce : String, subject : String, workspaces : Array[String]) -> String {
+  "monoid-hub:v1:" + nonce + ":" + subject + ":0:" + hub_unique_sorted(workspaces).join(",")
+}
+
+struct HubPqKey {
+  public_key : String
+  pk_sha256 : String
+  secret_key : Bytes
+}
+
+fn hub_pq_key(seed : Bytes) -> Option[HubPqKey] {
+  match mldsa87::keygen(seed) {
+    Ok((pk, sk)) => Some(HubPqKey::{
+      public_key: base64::url_encode_no_pad(pk),
+      pk_sha256: crypto::sha256_hex(pk),
+      secret_key: sk,
+    })
+    Err(_) => None
+  }
+}
+
+fn hub_subject(token : String, key : HubPqKey) -> String {
+  let parts = token.split(".")
+  if parts.length() == 3 {
+    match base64::url_decode_no_pad(parts[1].to_string()) {
+      Ok(raw) =>
+      match base_codec::json_parse(bytes_to_str(raw)) {
+        base_codec::JsonParseResult::Ok(payload) => {
+          let sub = hub_str(payload, "sub")
+          if sub != "" {
+            return sub
+          }
+        }
+        _ => ()
+      }
+      Err(_) => ()
+    }
+  }
+  "cli-" + key.pk_sha256.slice(0, 16)
+}
+
+fn hub_strings(items : Array[String]) -> base_codec::Json {
+  let list : Array[base_codec::Json] = []
+  for item in items {
+    list.push(base_codec::json_str(item))
+  }
+  base_codec::Json::Arr(list)
+}
+
+fn hub_hello(
+  key : HubPqKey,
+  rnd : Bytes,
+  nonce : String,
+  config : WorkspaceHubConfig,
+  workspaces : Array[String],
+  token : String,
+) -> Option[base_codec::Json] {
+  let subject = hub_subject(token, key)
+  let msg = hub_hello_message(nonce, subject, workspaces)
+  let signed = mldsa87::sign_with_rnd(msg.to_bytes(), key.secret_key, rnd)
+  vault_core::zero_bytes(rnd)
+  match signed {
+    Err(_) => None
+    Ok(signature) => {
+      let fields = [
+        ("type", base_codec::json_str("hello")),
+        ("protocol", base_codec::json_int(HUB_PROTOCOL)),
+        ("role", base_codec::json_str("client")),
+        ("station", base_codec::json_str(subject)),
+        ("account", base_codec::json_str(config.account)),
+        ("readOnly", base_codec::json_bool(config.read_only)),
+        ("workspaces", hub_strings(workspaces)),
+        ("epoch", base_codec::json_int(0)),
+        ("publicKey", base_codec::json_str(key.public_key)),
+        ("signature", base_codec::json_str(base64::url_encode_no_pad(signature))),
+      ]
+      if token != "" {
+        fields.push(("token", base_codec::json_str(token)))
+      }
+      Some(base_codec::json_obj(fields))
+    }
+  }
+}
+
+fn hub_route(path : String) -> String {
+  let raw = if path.starts_with("/admin/api/") { path.slice(10, path.length()) } else { path }
+  raw.split("?")[0].to_string()
+}
+
+fn hub_mesh_only(path : String, headers : Array[(String, String)], body_length : Int) -> Bool {
+  if body_length > HUB_CLIENT_REQ_MAX_BYTES {
+    return true
+  }
+  for pair in headers {
+    let name = pair.0
+    let lower = ascii_lower(name)
+    if lower == "stillfail-bulk" || lower == "stillfail-bulk-lane" {
+      return true
+    }
+  }
+  let route = hub_route(path)
+  route == "/lock" || route.starts_with("/lock/") || route == "/drive/read" ||
+  route == "/drive/upload" || route.starts_with("/preview/")
+}
+
+fn hub_req(
+  id : String, ws : String, station : String, method_name : String, path : String,
+  headers : Array[(String, String)], body : Bytes, credential : String,
+) -> base_codec::Json {
+  let fields = [
+    ("type", base_codec::json_str("client.req")),
+    ("id", base_codec::json_str(id)),
+    ("workspace", base_codec::json_str(ws)),
+    ("to", base_codec::json_str(station)),
+    ("method", base_codec::json_str(ascii_upper(method_name))),
+    ("path", base_codec::json_str(admin_api_path(path))),
+    ("timeoutMs", base_codec::json_int(HUB_REQ_TIMEOUT_MS)),
+  ]
+  let clean : Array[base_codec::Json] = []
+  for pair in headers {
+    let (name, value) = pair
+    if ascii_lower(name) != "stillfail-no-hedge" {
+      clean.push(hub_strings([name, value]))
+    }
+  }
+  if clean.length() > 0 {
+    fields.push(("headers", base_codec::Json::Arr(clean)))
+  }
+  if body.length() > 0 {
+    fields.push(("bodyB64", base_codec::json_str(base64::encode(body))))
+  }
+  if credential != "" {
+    fields.push(("credential", base_codec::json_str(credential)))
+  }
+  base_codec::json_obj(fields)
+}
+
+enum HubReply {
+  Reply(HttpReply)
+  Refused(String, String)
+}
+
+fn hub_response(frame : base_codec::Json) -> HubReply {
+  let headers : Array[(String, String)] = []
+  for entry in hub_arr(frame, "headers") {
+    match entry {
+      base_codec::Json::Arr(pair) =>
+      if pair.length() >= 2 {
+        match (pair[0], pair[1]) {
+          (base_codec::Json::Str(name), base_codec::Json::Str(value)) => headers.push((name, value))
+          _ => ()
+        }
+      }
+      _ => ()
+    }
+  }
+  let status = match base_codec::json_get(frame, "status") {
+    Some(base_codec::Json::Num(value, _)) => value.to_int()
+    _ => 200
+  }
+  let encoded = hub_str(frame, "bodyB64", fallback=hub_str(frame, "body"))
+  match base64::decode_loose(encoded) {
+    Ok(body) => HubReply::Reply(HttpReply::{ status: status, headers: headers, body: body })
+    Err(_) => HubReply::Refused("bad_response", "invalid Hub response body")
+  }
+}
+
+/// As in mesh-wire.ts, a kept nonempty chain whose last entry does not disable it stays on Mesh.
+pub fn ClientCore::hub_lock_active(self : ClientCore, ws : String) -> Bool {
+  if !self.lock_record_sound(ws) { return true }
+  let entries = self.lock_kept_entries_for(ws)
+  if entries.length() == 0 {
+    return false
+  }
+  match form::json_field(Some(entries[entries.length() - 1]), "kind") {
+    Some(form::Json::Str("disable")) => false
+    _ => true
+  }
+}

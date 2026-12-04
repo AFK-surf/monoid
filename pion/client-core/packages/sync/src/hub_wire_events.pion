@@ -1,0 +1,326 @@
+import "base_codec"
+import "effect"
+import "url"
+
+let HUB_SSE_BYTES : Int = 8 * 1024 * 1024
+
+struct HubEventFocus {
+  open : Array[String]
+  jobs : Array[String]
+  host : Bool
+}
+
+struct HubEventSub {
+  id : Int64
+  key : String
+  ws : String
+  station : String
+  focus : HubEventFocus
+  queue : effect::Queue[Bytes]
+  mut queued : Int
+  mut ended : Bool
+}
+
+fn hub_events_focus(path : String) -> HubEventFocus {
+  let opens : Array[String] = []
+  let jobs : Array[String] = []
+  let mut host = false
+  let at = path.index_of("?")
+  if at >= 0 {
+    for part in path.slice(at + 1, path.length()).split("&") {
+      let pair = part.to_string()
+      let eq = pair.index_of("=")
+      if eq < 0 {
+        continue
+      }
+      let key = url::percent_decode_str(pair.slice(0, eq))
+      let value = url::percent_decode_str(pair.slice(eq + 1, pair.length()))
+      if key == "open" && value != "" && !opens.contains(value) {
+        opens.push(value)
+      } else if key == "job" && value != "" && !jobs.contains(value) {
+        jobs.push(value)
+      } else if key == "host" && value == "1" {
+        host = true
+      }
+    }
+  }
+  HubEventFocus::{ open: opens, jobs: jobs, host: host }
+}
+
+fn HubEventFocus::active(self : HubEventFocus) -> Bool {
+  self.host || self.open.length() > 0 || self.jobs.length() > 0
+}
+
+fn HubEventFocus::wants(self : HubEventFocus, channel : String) -> Bool {
+  (channel == "host" && self.host) ||
+  (channel.starts_with("open:") && self.open.contains(channel.slice(5, channel.length()))) ||
+  (channel.starts_with("job:") && self.jobs.contains(channel.slice(4, channel.length())))
+}
+
+fn hub_station_key(ws : String, station : String) -> String {
+  ws.length().to_string() + ":" + ws + station
+}
+
+fn HubEventSub::end(self : HubEventSub) -> Unit {
+  self.ended = true
+  self.queue.shutdown()
+  while self.queue.try_take().is_some() {}
+  self.queued = 0
+}
+
+fn HubLink::offer_event(self : HubLink, sub : HubEventSub, chunk : Bytes) -> Unit {
+  if sub.ended {
+    return
+  }
+  let size = chunk.length()
+  if size > HUB_SSE_BYTES - self.event_bytes || !sub.queue.try_offer(chunk) {
+    // Ending the lagging stream makes the normal station sync recover from a snapshot.
+    self.event_bytes -= sub.queued
+    sub.end()
+    return
+  }
+  sub.queued += size
+  self.event_bytes += size
+}
+
+fn HubLink::keepalive_events(self : HubLink) -> Unit {
+  let chunk = ": keepalive\n\n".to_bytes()
+  for key in self.subs.keys() {
+    match self.subs.get(key) {
+      Some(bucket) => { for sub in bucket { self.offer_event(sub, chunk) } }
+      None => ()
+    }
+  }
+}
+
+fn HubLink::life(self : HubLink, ws : String, station : String, online : Bool) -> Unit {
+  if !self.workspaces.contains(ws) || station == "" {
+    return
+  }
+  let roster = match self.online.get(ws) {
+    Some(known) => known
+    None => {
+      let known : Map[String, Bool] = Map::new()
+      self.online.set(ws, known)
+      known
+    }
+  }
+  if online {
+    roster.set(station, true)
+  } else {
+    roster.remove(station)
+    match self.subs.get(hub_station_key(ws, station)) {
+      Some(bucket) => {
+        for sub in bucket {
+          self.event_bytes -= sub.queued
+          sub.end()
+        }
+      }
+      None => ()
+    }
+  }
+}
+
+fn HubLink::dispatch_event(self : HubLink, frame : base_codec::Json, live : Bool) -> Unit {
+  let key = hub_station_key(hub_str(frame, "workspace"), hub_str(frame, "station"))
+  let bucket = match self.subs.get(key) {
+    Some(found) => found
+    None => return
+  }
+  let event = hub_str(frame, "event")
+  let id = if live { "" } else {
+    let event_id = hub_str(frame, "eventId")
+    if event_id == "" { hub_str(frame, "id") } else { event_id }
+  }
+  if event == "" || event.index_of("\n") >= 0 || event.index_of("\r") >= 0 ||
+  id.index_of("\n") >= 0 || id.index_of("\r") >= 0 {
+    return
+  }
+  let data = match base_codec::json_get(frame, "data") {
+    Some(value) => base_codec::json_stringify(value)
+    None => "undefined"
+  }
+  let id_line = if id == "" { "" } else { "id: " + id + "\n" }
+  let chunk = (id_line + "event: " + event + "\ndata: " + data + "\n\n").to_bytes()
+  let channel = hub_str(frame, "channel")
+  for sub in bucket {
+    if !live || sub.focus.wants(channel) {
+      self.offer_event(sub, chunk)
+    }
+  }
+}
+
+fn HubLink::sync_focus(self : HubLink) -> Unit {
+  if !self.connected() {
+    return
+  }
+  let mut newest : Option[HubEventSub] = None
+  let mut newest_id = 0L
+  let mut kept = false
+  let ids = self.focused.keys()
+  for id in ids {
+    match self.focused.get(id) {
+      Some(sub) => if !sub.ended {
+        if id > newest_id {
+          newest_id = id
+          newest = Some(sub)
+        }
+        if Some(sub.key) == self.focus_station {
+          kept = true
+        }
+      }
+      None => ()
+    }
+  }
+  if !kept {
+    self.focus_station = match newest { Some(sub) => Some(sub.key); None => None }
+  }
+  let key = match self.focus_station { Some(value) => value; None => "" }
+  if self.workspaces.length() == 0 { return }
+  let mut ws = self.workspaces[0]
+  let mut station = ""
+  let opens : Array[String] = []
+  let jobs : Array[String] = []
+  let mut host = false
+  match self.subs.get(key) {
+    Some(bucket) => {
+      for sub in bucket {
+        if !sub.ended {
+          ws = sub.ws
+          station = sub.station
+          for item in sub.focus.open { opens.push(item) }
+          for item in sub.focus.jobs { jobs.push(item) }
+          host = host || sub.focus.host
+        }
+      }
+    }
+    None => ()
+  }
+  let open = hub_unique_sorted(opens)
+  let job = hub_unique_sorted(jobs)
+  let logs : Array[base_codec::Json] = []
+  for item in job {
+    logs.push(base_codec::json_obj([("job", base_codec::json_str(item)), ("lines", base_codec::json_int(200))]))
+  }
+  let frame = base_codec::json_obj([
+    ("type", base_codec::json_str("client.focus")),
+    ("workspace", base_codec::json_str(ws)),
+    ("station", base_codec::json_str(station)),
+    ("open", hub_strings(open)),
+    ("host", base_codec::json_bool(host)),
+    ("logs", base_codec::Json::Arr(logs)),
+  ])
+  let key = base_codec::json_stringify(frame)
+  if key != self.focus_key && self.send(frame) {
+    self.focus_key = key
+  }
+}
+
+fn hub_event_headers() -> Array[(String, String)] {
+  // Synthetic streams have no station build or stillfail-idempotent (#10264).
+  [
+    ("content-type", "text/event-stream"),
+    ("cache-control", "no-store"),
+    ("stillfail-follows", "1"),
+    ("stillfail-spared", "1"),
+    ("stillfail-live-rates", "1"),
+  ]
+}
+
+fn HubLink::events_k(
+  self : HubLink, ws : String, station : String, path : String, may_read : () -> Bool,
+  on_headers : (Array[(String, String)]) -> Unit, on_chunk : (Bytes) -> Unit,
+  k : (effect::Exit[Unit]) -> Unit,
+) -> Unit {
+  let key = hub_station_key(ws, station)
+  let focus = hub_events_focus(path)
+  let bucket = match self.subs.get(key) {
+    Some(found) => found
+    None => {
+      let found : Array[HubEventSub] = []
+      self.subs.set(key, found)
+      found
+    }
+  }
+  self.seq += 1L
+  let sub = HubEventSub::{
+    id: self.seq, key: key, ws: ws, station: station, focus: focus, queue: effect::Queue::bounded(1024), queued: 0, ended: false,
+  }
+  if focus.active() {
+    let mut already = false
+    for other in bucket {
+      if !other.ended && other.focus.active() {
+        already = true
+        break
+      }
+    }
+    if !already {
+      self.focus_station = Some(key)
+    }
+    self.focused.set(sub.id, sub)
+  }
+  bucket.push(sub)
+  self.sync_focus()
+  on_headers(hub_event_headers())
+  on_chunk("retry: 3000\n\n".to_bytes())
+  on_chunk("event: made\ndata: {\"rows\":true,\"marks\":true,\"shared\":true}\n\n".to_bytes())
+  self.take_events_k(sub, may_read, on_chunk, fn(ex : effect::Exit[Unit]) -> Unit {
+    self.remove_sub(sub)
+    k(ex)
+  })
+}
+
+fn HubLink::remove_sub(self : HubLink, sub : HubEventSub) -> Unit {
+  self.event_bytes -= sub.queued
+  sub.end()
+  self.focused.remove(sub.id)
+  match self.subs.get(sub.key) {
+    Some(bucket) => {
+      let kept : Array[HubEventSub] = []
+      for other in bucket {
+        if other.id != sub.id { kept.push(other) }
+      }
+      if kept.length() == 0 { self.subs.remove(sub.key) } else { self.subs.set(sub.key, kept) }
+    }
+    None => ()
+  }
+  self.sync_focus()
+}
+
+fn HubLink::take_events_k(
+  self : HubLink, sub : HubEventSub, may_read : () -> Bool, on_chunk : (Bytes) -> Unit,
+  k : (effect::Exit[Unit]) -> Unit,
+) -> Unit {
+  if effect::is_interrupted() {
+    k(effect::Exit::Interrupted)
+    return
+  }
+  if !may_read() || self.closed || sub.ended {
+    k(effect::Exit::Succeeded(()))
+    return
+  }
+  sub.queue.take_k(fn(ex : effect::Exit[Bytes]) -> Unit {
+    match ex {
+      effect::Exit::Succeeded(chunk) => {
+        if effect::is_interrupted() {
+          k(effect::Exit::Interrupted)
+          return
+        }
+        if self.closed || sub.ended {
+          k(effect::Exit::Succeeded(()))
+          return
+        }
+        sub.queued -= chunk.length()
+        self.event_bytes -= chunk.length()
+        if !may_read() {
+          k(effect::Exit::Succeeded(()))
+          return
+        }
+        on_chunk(chunk)
+        self.take_events_k(sub, may_read, on_chunk, k)
+      }
+      effect::Exit::Interrupted => k(effect::Exit::Interrupted)
+      effect::Exit::Failed(_) => k(effect::Exit::Succeeded(()))
+    }
+  })
+}

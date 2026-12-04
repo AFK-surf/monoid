@@ -1,0 +1,419 @@
+import "base64"
+import "base_codec"
+import "effect"
+import "mldsa87"
+import "shell"
+
+fn hub_test_must(ok : Bool, message : String) -> Unit {
+  if !ok { panic(message) }
+}
+
+struct HubTestOp {
+  id : Int64
+  name : String
+  args : base_codec::Json
+  bytes : Option[Bytes]
+}
+
+struct HubTest {
+  rt : effect::Runtime
+  sh : shell::Shell
+  wire : HubStationWire
+  ops : Array[HubTestOp]
+  calls : Array[base_codec::Json]
+  mut cursor : Int
+  mut next : Int64
+  mut opens : Int
+  mut closes : Int
+  mut verified : Int
+  mut direct : Int
+  mut epoch : Int
+  mut lock_on : Bool
+  mut token_fetches : Int
+  mut credential_fetches : Int
+  mut token_expiry : Int64
+  mut seed : Option[Bytes]
+  mut hold_responses : Bool
+  mut defer_open : Bool
+  mut pending_open : Int64
+  incoming : Array[(Int, base_codec::Json, Bytes)]
+  mut inbound_cursor : Int
+}
+
+fn HubTest::new() -> HubTest {
+  let rt = effect::Runtime::new()
+  let ops : Array[HubTestOp] = []
+  let sh = shell::Shell::stood_in(rt, fn(id : Int64, name : String, args : base_codec::Json, bytes : Option[Bytes]) -> Unit {
+    ops.push(HubTestOp::{ id: id, name: name, args: args, bytes: bytes })
+  }, fn(_ : String, _ : base_codec::Json) -> shell::AskResult {
+    shell::AskResult::Ok(base_codec::json_obj([]))
+  }, fn(n : Int) -> Bytes { Bytes::new(n) })
+  let wire = HubStationWire::new(sh)
+  let _ = wire.configure(workspace_hubs(hub_test_json("{\"hub_url\":\"https://hub.example.test\",\"workspaces\":[{\"id\":\"ws-a\",\"role\":\"owner\"},{\"id\":\"ws-b\",\"role\":\"owner\"}]}"), "lin"))
+  HubTest::{
+    rt: rt, sh: sh, wire: wire, ops: ops, calls: [], cursor: 0, next: 0L, opens: 0, closes: 0, verified: 0,
+    direct: 0, epoch: 1, lock_on: false, token_fetches: 0, credential_fetches: 0, token_expiry: 3600L,
+    seed: None, hold_responses: false, defer_open: false, pending_open: 0L, incoming: [], inbound_cursor: 0,
+  }
+}
+
+fn hub_test_json(raw : String) -> base_codec::Json {
+  match base_codec::json_parse(raw) {
+    base_codec::JsonParseResult::Ok(j) => j
+    _ => panic("expected fixture JSON")
+  }
+}
+
+fn HubTest::auth(self : HubTest) -> HubStationAuth {
+  HubStationAuth::{
+    now_ms: fn() -> Int64 { self.rt.now() },
+    eligible: fn(_ : String) -> Bool { !self.lock_on },
+    epoch: fn(_ : String) -> (Int64, Int) { (1L, self.epoch) },
+    token_k: fn(_ : String, account : String, _url : String, pk_sha256 : String, may : () -> Bool, k : (Option[HubToken]) -> Unit) -> Unit {
+      hub_test_must(may() && account == "lin" && pk_sha256.length() == 64, "Cloud token is bound to this account and the real key hash")
+      self.token_fetches += 1
+      k(Some(HubToken::{ token: "a.eyJzdWIiOiJib3VuZC1jbGllbnQifQ.b", expires_at: self.token_expiry }))
+    },
+    credential_k: fn(_ : String, device : String, fresh : Bool, k : (Option[String]) -> Unit) -> Unit {
+      hub_test_must(device.length() == 64, "member credential bound to the public key digest")
+      self.credential_fetches += 1
+      k(Some(if fresh { "fresh" } else { "cached" }))
+    },
+  }
+}
+
+fn HubTest::transport(self : HubTest, station : String) -> StationTransport {
+  let inner = StationTransport::{
+    request_k: fn(_ : String, _ : String, _ : Array[(String, String)], _ : Bytes, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+      self.direct += 1
+      k(effect::Exit::Succeeded(HttpReply::{ status: 202, headers: [], body: Bytes::new(0) }))
+    },
+    stream_k: fn(_ : String, _ : Array[(String, String)], _ : (Bytes) -> Unit, k : (effect::Exit[Unit]) -> Unit) -> Unit {
+      k(effect::Exit::Succeeded(()))
+    },
+  }
+  self.wire.transport("ws-a", station, inner, self.auth())
+}
+
+fn HubTest::request(
+  self : HubTest, station : String, path : String, headers : Array[(String, String)] = [], body : Bytes = Bytes::new(0),
+) -> (effect::Fiber[HttpReply], effect::Deferred[HttpReply]) {
+  let transport = self.transport(station)
+  let answer : effect::Deferred[HttpReply] = effect::Deferred::new()
+  let fiber = self.rt.fork(fn(k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+    (transport.request_k)("GET", path, headers, body, fn(ex : effect::Exit[HttpReply]) -> Unit {
+      match ex {
+        effect::Exit::Succeeded(r) => { let _ = answer.succeed(r) }
+        _ => ()
+      }
+      k(ex)
+    })
+  })
+  (fiber, answer)
+}
+
+fn HubTest::push(self : HubTest, frame : base_codec::Json) -> Unit {
+  self.incoming.push((0, base_codec::json_obj([("text", base_codec::json_str(base_codec::json_stringify(frame)))]), Bytes::new(0)))
+}
+
+fn HubTest::binary(self : HubTest, bytes : Bytes) -> Unit {
+  self.incoming.push((1, base_codec::json_obj([("binary", base_codec::json_bool(true))]), bytes))
+}
+
+fn HubTest::answer(self : HubTest, id : Int64, kind : Int, json : base_codec::Json, bytes : Bytes = Bytes::new(0)) -> Unit {
+  self.sh.settle(id, kind, base_codec::json_stringify(json), bytes)
+}
+
+fn hub_test_decode(value : String) -> Bytes {
+  match base64::url_decode_no_pad(value) { Ok(b) => b; Err(_) => panic("base64url") }
+}
+
+fn HubTest::sent(self : HubTest, frame : base_codec::Json) -> Unit {
+  self.calls.push(frame)
+  let id = hub_str(frame, "id")
+  let ws = hub_str(frame, "workspace")
+  match hub_str(frame, "type") {
+    "hello" => {
+      hub_test_must(hub_str(frame, "role") == "client" && hub_str(frame, "station") == "bound-client", "client hello subject")
+      let msg = "monoid-hub:v1:fixed-nonce:bound-client:0:ws-a,ws-b"
+      let pk = hub_test_decode(hub_str(frame, "publicKey"))
+      let sig = hub_test_decode(hub_str(frame, "signature"))
+      hub_test_must(mldsa87::verify(msg.to_bytes(), sig, pk), "Hub verifies the real ML-DSA-87 signature over canonical bytes")
+      self.verified += 1
+      self.push(hub_test_json("{\"type\":\"welcome\",\"protocol\":1}"))
+    }
+    "client.stations" => self.push(base_codec::json_obj([
+      ("type", base_codec::json_str("client.stations.ok")), ("id", base_codec::json_str(id)),
+      ("workspace", base_codec::json_str(ws)),
+      ("stations", base_codec::Json::Arr([
+        hub_test_json("{\"station\":\"s-a\",\"status\":\"online\"}"),
+        hub_test_json("{\"station\":\"s-b\",\"status\":\"online\"}"),
+      ])),
+    ]))
+    "client.req" => if !self.hold_responses {
+      if hub_str(frame, "path") == "/admin/api/credential" && hub_str(frame, "credential") != "fresh" {
+        self.push(base_codec::json_obj([
+          ("type", base_codec::json_str("client.res.err")), ("id", base_codec::json_str(id)),
+          ("code", base_codec::json_str("refused")), ("error", base_codec::json_str("credential expired")),
+        ]))
+      } else {
+        self.reply(id, 200)
+      }
+    }
+    "ping" => self.push(hub_id_frame("pong", id))
+    _ => ()
+  }
+}
+
+fn HubTest::reply(self : HubTest, id : String, status : Int) -> Unit {
+  self.push(base_codec::json_obj([
+    ("type", base_codec::json_str("client.res")), ("id", base_codec::json_str(id)),
+    ("status", base_codec::json_int(status)), ("bodyB64", base_codec::json_str("AAEC/w==")),
+  ]))
+}
+
+fn HubTest::pump(self : HubTest) -> Unit {
+  for _ in 0..<500 {
+    let _ = self.rt.run_ready()
+    if self.cursor < self.ops.length() {
+      let op = self.ops[self.cursor]
+      self.cursor += 1
+      match op.name {
+        "storage.get" => match self.seed {
+          Some(seed) => self.answer(op.id, 1, base_codec::json_obj([]), seed.slice(0, seed.length()))
+          None => self.answer(op.id, 0, hub_test_json("{\"none\":true}"))
+        }
+        "storage.set" => {
+          hub_test_must(hub_str(op.args, "key") == HUB_SEED_KEY, "seed storage key")
+          match op.bytes {
+            Some(seed) => self.seed = Some(seed.slice(0, seed.length()))
+            None => panic("seed is raw bytes")
+          }
+          self.answer(op.id, 0, base_codec::json_obj([]))
+        }
+        "ws.open" => {
+          self.opens += 1
+          match base_codec::json_get(op.args, "binary") {
+            Some(base_codec::Json::Bool(true)) => ()
+            _ => panic("duplex accepts binary messages")
+          }
+          if self.defer_open {
+            self.pending_open = op.id
+          } else {
+            self.opened(op.id)
+          }
+        }
+        "ws.next" => self.next = op.id
+        "ws.send" => {
+          self.sent(hub_test_json(hub_str(op.args, "text")))
+          self.answer(op.id, 0, base_codec::json_obj([]))
+        }
+        "ws.close" => {
+          self.closes += 1
+          if self.next != 0L {
+            self.answer(self.next, 0, hub_test_json("{\"end\":true}"))
+            self.next = 0L
+          }
+        }
+        _ => panic("unexpected shell operation " + op.name)
+      }
+    } else if self.next != 0L && self.inbound_cursor < self.incoming.length() {
+      let (kind, json, raw) = self.incoming[self.inbound_cursor]
+      self.inbound_cursor += 1
+      self.answer(self.next, kind, json, raw)
+      self.next = 0L
+    } else {
+      return
+    }
+  }
+  panic("Hub mock did not quiesce")
+}
+
+fn HubTest::opened(self : HubTest, call_id : Int64) -> Unit {
+  self.answer(call_id, 0, base_codec::json_obj([("id", base_codec::json_int(self.opens))]))
+  self.binary("a binary WebSocket frame".to_bytes())
+  self.push(hub_test_json("{\"type\":\"challenge\",\"nonce\":\"fixed-nonce\"}"))
+}
+
+fn hub_test_status(answer : effect::Deferred[HttpReply]) -> Int {
+  match answer.poll() {
+    Some(effect::Exit::Succeeded(reply)) => reply.status
+    _ => 0
+  }
+}
+
+fn HubTest::last_of(self : HubTest, kind : String) -> base_codec::Json {
+  let mut i = self.calls.length()
+  while i > 0 {
+    i -= 1
+    let frame = self.calls[i]
+    if hub_str(frame, "type") == kind { return frame }
+  }
+  base_codec::json_null()
+}
+
+test "Hub wire: Cloud URL, route bounds and exact challenge bytes" {
+  hub_test_must(normalize_hub_url(" HTTPS://Hub.Example.test:443/?a=b ") == Some("wss://hub.example.test/v1/hub/ws?a=b"), "normalized endpoint")
+  hub_test_must(normalize_hub_url("http://127.0.0.1:4100") == Some("ws://127.0.0.1:4100/v1/hub/ws"), "loopback")
+  for invalid in ["http://evil.example", "https://u:p@hub.example/", "wss://hub/#x"] {
+    hub_test_must(normalize_hub_url(invalid).is_none(), "refuse unsafe URL")
+  }
+  hub_test_must(hub_hello_message("n", "s", ["b", "a", "a"]) == "monoid-hub:v1:n:s:0:a,b", "sort and deduplicate workspace IDs")
+  hub_test_must(hub_mesh_only("/admin/api/lock/person?x=1", [], 0), "workspace lock routes stay direct")
+  hub_test_must(hub_mesh_only("/drive/read?x=1", [], 0) && hub_mesh_only("/preview/3000/", [], 0), "bulk and previews stay direct")
+  hub_test_must(hub_mesh_only("/chats", [("Stillfail-Bulk-Lane", "2")], 0), "bulk lane is case-insensitive")
+  hub_test_must(!hub_mesh_only("/chats", [], 180 * 1024) && hub_mesh_only("/chats", [], 180 * 1024 + 1), "exact request size cap")
+}
+
+test "Hub wire: real handshake, concurrent RPC correlation, credential retry, direct fallback and cancellation" {
+  let fake = HubTest::new()
+  let (_, first) = fake.request("s-a", "/chats", headers=[("stillfail-no-hedge", "1")], body="hello".to_bytes())
+  let (_, second) = fake.request("s-b", "/credential")
+  fake.pump()
+  hub_test_must(fake.opens == 1 && fake.verified == 1 && fake.token_fetches == 1, "exactly one authenticated socket and one token")
+  hub_test_must(hub_test_status(first) == 200 && hub_test_status(second) == 200, "both concurrent RPC replies")
+  hub_test_must(fake.credential_fetches == 3, "one credential refresh after refusal")
+  for frame in fake.calls {
+    if hub_str(frame, "path") == "/admin/api/chats" {
+      hub_test_must(hub_arr(frame, "headers").length() == 0, "strip the internal no-hedge header")
+      hub_test_must(hub_str(frame, "bodyB64") == "aGVsbG8=", "body uses padded base64")
+    }
+  }
+  hub_test_must(fake.wire.way("ws-a", "s-b") == Some((Some("hub"), Some("hub.example.test"))), "Hub link diagnostics")
+  let (_, offline) = fake.request("offline", "/chats")
+  let (_, bulk) = fake.request("s-a", "/file", headers=[("stillfail-bulk", "1")])
+  let (_, too_big) = fake.request("s-a", "/chats", body=Bytes::new(180 * 1024 + 1))
+  let (_, lock) = fake.request("s-a", "/lock")
+  fake.pump()
+  hub_test_must(hub_test_status(offline) == 202 && hub_test_status(bulk) == 202 &&
+    hub_test_status(too_big) == 202 && hub_test_status(lock) == 202, "each bypass uses Mesh")
+  fake.lock_on = true
+  let (_, safe) = fake.request("s-a", "/chats")
+  fake.pump()
+  hub_test_must(hub_test_status(safe) == 202, "safe-mode traffic stays on Mesh")
+  fake.lock_on = false
+  fake.hold_responses = true
+  let (_, a) = fake.request("s-a", "/a")
+  fake.pump()
+  let id_a = hub_str(fake.last_of("client.req"), "id")
+  let (_, b) = fake.request("s-b", "/b")
+  fake.pump()
+  let id_b = hub_str(fake.last_of("client.req"), "id")
+  fake.reply(id_b, 206)
+  fake.reply(id_a, 201)
+  fake.pump()
+  hub_test_must(hub_test_status(a) == 201 && hub_test_status(b) == 206, "out-of-order replies use their request IDs")
+  let (stale_request, stale_answer) = fake.request("s-a", "/stale")
+  fake.pump()
+  let stale_id = hub_str(fake.last_of("client.req"), "id")
+  fake.epoch += 1
+  fake.reply(stale_id, 203)
+  fake.pump()
+  hub_test_must(stale_request.is_done() && !stale_answer.is_done(), "authorization epoch fences the answer")
+  let (cancelled, _) = fake.request("s-a", "/cancelled")
+  fake.pump()
+  let cancelled_id = hub_str(fake.last_of("client.req"), "id")
+  cancelled.interrupt()
+  fake.pump()
+  let (timed, waiting) = fake.request("s-a", "/timed")
+  fake.pump()
+  let link = match fake.wire.links.get("wss://hub.example.test/v1/hub/ws") { Some(x) => x; None => panic("link") }
+  hub_test_must(!link.pending.contains(cancelled_id), "interrupt removes pending reply")
+  fake.reply(cancelled_id, 201)
+  fake.rt.advance(30_000)
+  fake.pump()
+  hub_test_must(!waiting.is_done() && timed.is_done() && link.pending.keys().length() == 0, "deadline clears pending RPC")
+  fake.wire.close()
+  fake.pump()
+  hub_test_must(fake.closes == 1 && fake.wire.key.is_none() && link.workers.length() == 0, "close releases socket, heartbeat and key")
+}
+
+fn HubTest::events(self : HubTest, station : String, query : String, chunks : Array[String]) -> effect::Fiber[Unit] {
+  let inner = StationEventStream::{
+    open_k: fn(_ : String, _ : Array[(String, String)], _ : (Array[(String, String)]) -> Unit, _ : (Bytes) -> Unit, k : (effect::Exit[Unit]) -> Unit) -> Unit {
+      self.direct += 1
+      k(effect::Exit::Succeeded(()))
+    },
+  }
+  let stream = self.wire.event_stream("ws-a", station, inner, self.auth())
+  self.rt.fork(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+    (stream.open_k)("/admin/api/events" + query, [], fn(headers : Array[(String, String)]) -> Unit {
+      hub_test_must(!station_too_old(headers, "/events"), "synthetic Hub headers pass version gate")
+    }, fn(chunk : Bytes) -> Unit { chunks.push(bytes_to_str(chunk)) }, k)
+  })
+}
+
+test "Hub wire: virtual SSE, sticky focus, event isolation, reconnect and revocation" {
+  let fake = HubTest::new()
+  let first_chunks : Array[String] = []
+  let a = fake.events("s-a", "?open=thread%2Fone&host=1", first_chunks)
+  fake.pump()
+  let b = fake.events("s-b", "?job=job-b", [])
+  fake.pump()
+  hub_test_must(hub_str(fake.last_of("client.focus"), "station") == "s-b", "focus follows the new station")
+  let count = fake.calls.length()
+  let reopened = fake.events("s-a", "?open=thread%2Fone&host=1", [])
+  fake.pump()
+  hub_test_must(fake.calls.length() == count && hub_str(fake.last_of("client.focus"), "station") == "s-b", "reopening a focused stream must not steal focus")
+  b.interrupt()
+  fake.pump()
+  hub_test_must(hub_str(fake.last_of("client.focus"), "station") == "s-a", "focus returns to remaining station")
+  fake.push(hub_test_json("{\"type\":\"client.live\",\"workspace\":\"ws-b\",\"station\":\"s-a\",\"channel\":\"host\",\"event\":\"host\",\"data\":{}}"))
+  fake.push(hub_test_json("{\"type\":\"client.live\",\"workspace\":\"ws-a\",\"station\":\"s-a\",\"channel\":\"open:other\",\"event\":\"live\",\"data\":{}}"))
+  fake.push(hub_test_json("{\"type\":\"client.event\",\"workspace\":\"ws-a\",\"station\":\"s-a\",\"event\":\"thread\",\"eventId\":\"2.1\",\"data\":{\"id\":9}}"))
+  fake.pump()
+  hub_test_must(first_chunks.length() == 3 && first_chunks[2] == "id: 2.1\nevent: thread\ndata: {\"id\":9}\n\n", "only the matching stream receives the exact SSE frame")
+  fake.rt.advance(20_000)
+  fake.pump()
+  hub_test_must(first_chunks.length() == 4 && first_chunks[3] == ": keepalive\n\n", "one local SSE heartbeat")
+  fake.incoming.push((0, hub_test_json("{\"end\":true}"), Bytes::new(0)))
+  fake.pump()
+  hub_test_must(a.is_done() && reopened.is_done() && fake.closes == 1, "disconnect closes every virtual stream")
+  let (_, off) = fake.request("s-a", "/chats")
+  fake.pump()
+  hub_test_must(hub_test_status(off) == 202 && fake.opens == 1, "backoff avoids a second dial")
+  fake.rt.advance(1000)
+  let (_, back) = fake.request("s-a", "/chats")
+  fake.pump()
+  hub_test_must(hub_test_status(back) == 200 && fake.opens == 2 && fake.token_fetches == 1, "next generation reconnects with the unexpired token")
+  let stale = fake.events("s-a", "?host=1", [])
+  fake.pump()
+  fake.epoch += 1
+  fake.wire.invalidate_workspace("ws-a")
+  fake.pump()
+  hub_test_must(stale.is_done() && fake.closes == 2 && fake.wire.key.is_none(), "revocation clears the old link and key")
+  fake.wire.close()
+}
+
+test "Hub wire: late upgrade closes its own handle after account teardown" {
+  let fake = HubTest::new()
+  fake.defer_open = true
+  let (request, answer) = fake.request("s-a", "/chats")
+  fake.pump()
+  hub_test_must(fake.pending_open != 0L, "upgrade is in flight")
+  fake.wire.close()
+  fake.pump()
+  fake.answer(fake.pending_open, 0, hub_test_json("{\"id\":99}"))
+  fake.pump()
+  hub_test_must(fake.closes == 1 && fake.verified == 0 && fake.next == 0L, "late socket is closed before any read or write")
+  hub_test_must(request.is_done() && !answer.is_done() && fake.wire.key.is_none(), "late result keeps no account state")
+}
+
+test "Hub wire: a lagging SSE stream cannot grow the shared inbox" {
+  let fake = HubTest::new()
+  let (_, ready) = fake.request("s-a", "/chats")
+  fake.pump()
+  hub_test_must(hub_test_status(ready) == 200, "ready")
+  let link = match fake.wire.links.get("wss://hub.example.test/v1/hub/ws") { Some(x) => x; None => panic("link") }
+  let sub = HubEventSub::{
+    id: 999L, key: hub_station_key("ws-a", "s-a"), ws: "ws-a", station: "s-a",
+    focus: hub_events_focus("/events"), queue: effect::Queue::bounded(1024), queued: 0, ended: false,
+  }
+  let payload = Bytes::new(256 * 1024)
+  for _ in 0..<32 { link.offer_event(sub, payload) }
+  hub_test_must(!sub.ended && link.event_bytes == 8 * 1024 * 1024, "byte budget accepted")
+  link.offer_event(sub, "over the limit".to_bytes())
+  hub_test_must(sub.ended && link.event_bytes == 0 && sub.queue.size() == 0, "slow stream drops its bounded backlog")
+  fake.wire.close()
+  fake.pump()
+}

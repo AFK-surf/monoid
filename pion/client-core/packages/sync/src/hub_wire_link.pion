@@ -1,0 +1,388 @@
+import "base_codec"
+import "effect"
+import "shell"
+
+let HUB_FRAME_MAX_BYTES : Int = 256 * 1024
+let HUB_OUT_BYTES : Int = 8 * 1024 * 1024
+
+struct HubOutbound {
+  text : String
+  bytes : Int
+  request_id : String
+}
+
+struct HubPending {
+  answer : effect::Deferred[HubReply]
+  may_send : () -> Bool
+}
+
+struct HubLink {
+  sh : shell::Shell
+  config : WorkspaceHubConfig
+  workspaces : Array[String]
+  // A link is a single generation. A late callback cannot find the next one's socket or waiters.
+  mut socket : Int64
+  mut opening : Int64
+  mut token_until : Int64
+  mut closed : Bool
+  mut ready : effect::Deferred[Unit]
+  mut received_challenge : Bool
+  mut roster_requested : Bool
+  roster : Map[String, String]
+  online : Map[String, Map[String, Bool]]
+  pending : Map[String, HubPending]
+  subs : Map[String, Array[HubEventSub]]
+  focused : Map[Int64, HubEventSub]
+  mut focus_station : Option[String]
+  mut focus_key : String
+  outgoing : effect::Queue[HubOutbound]
+  mut event_bytes : Int
+  mut outgoing_bytes : Int
+  mut workers : Array[effect::Fiber[Unit]]
+  mut seq : Int64
+  mut heard_at : Int64
+  mut ping_id : String
+  mut ping_at : Int64
+  mut hello_at : Int64
+  mut rtt : Int64
+  mut rx : Int64
+  mut tx : Int64
+  mut retry_at : Int64
+  mut attempt : Int
+  mut token : String
+  mut expires_at : Int64
+}
+
+fn HubLink::new(sh : shell::Shell, config : WorkspaceHubConfig, workspaces : Array[String], attempt : Int) -> HubLink {
+  HubLink::{
+    sh: sh, config: config, workspaces: workspaces, socket: 0L, opening: 0L, token_until: 0L, closed: false,
+    ready: effect::Deferred::new(), received_challenge: false, roster_requested: false,
+    roster: Map::new(), online: Map::new(), pending: Map::new(), subs: Map::new(), focused: Map::new(),
+    focus_station: None, focus_key: "", outgoing: effect::Queue::bounded(1024), outgoing_bytes: 0, event_bytes: 0,
+    workers: [], seq: 0L, heard_at: 0L, ping_id: "", ping_at: 0L, hello_at: 0L,
+    rtt: 0L, rx: 0L, tx: 0L, retry_at: 0L, attempt: attempt, token: "", expires_at: 0L,
+  }
+}
+
+fn HubLink::next_id(self : HubLink, prefix : String) -> String {
+  self.seq += 1L
+  prefix + self.seq.to_string()
+}
+
+fn HubLink::connected(self : HubLink) -> Bool {
+  !self.closed && self.ready.is_done()
+}
+
+fn HubLink::station_online(self : HubLink, ws : String, station : String) -> Bool {
+  self.connected() && match self.online.get(ws) {
+    Some(stations) => stations.contains(station)
+    None => false
+  }
+}
+
+fn HubLink::close(self : HubLink) -> Unit {
+  if self.closed {
+    return
+  }
+  self.closed = true
+  self.retry_at = self.sh.rt.now() + cloud_ws_backoff_ms(self.attempt).to_int64()
+  if self.attempt < 6 { self.attempt += 1 }
+  if self.opening != 0L {
+    self.sh.give_up(self.opening)
+  }
+  let socket = self.socket
+  self.socket = 0L
+  if socket != 0L {
+    self.sh.ws_close(socket)
+  }
+  self.token = ""
+  let _ = self.ready.fail(effect::EffectError::Custom("hub_down"))
+  for id in self.pending.keys() {
+    match self.pending.get(id) {
+      Some(pending) => { let _ = pending.answer.succeed(HubReply::Refused("hub_down", "Hub connection closed")) }
+      None => ()
+    }
+  }
+  self.pending.clear()
+  self.roster.clear()
+  self.online.clear()
+  for key in self.subs.keys() {
+    match self.subs.get(key) {
+      Some(bucket) => { for sub in bucket { sub.end() } }
+      None => ()
+    }
+  }
+  self.subs.clear()
+  self.event_bytes = 0
+  self.focused.clear()
+  self.focus_station = None
+  self.focus_key = ""
+  self.outgoing.shutdown()
+  while self.outgoing.try_take().is_some() {}
+  self.outgoing_bytes = 0
+  let workers = self.workers
+  self.workers = []
+  for worker in workers {
+    worker.interrupt()
+  }
+}
+
+fn HubLink::send(self : HubLink, frame : base_codec::Json, request_id : String = "") -> Bool {
+  if self.closed || self.socket == 0L {
+    return false
+  }
+  let text = base_codec::json_stringify(frame)
+  let n = text.to_bytes().length()
+  if n > HUB_FRAME_MAX_BYTES || n > HUB_OUT_BYTES - self.outgoing_bytes {
+    return false
+  }
+  if !self.outgoing.try_offer(HubOutbound::{ text: text, bytes: n, request_id: request_id }) {
+    return false
+  }
+  self.outgoing_bytes += n
+  true
+}
+
+fn HubLink::write_k(self : HubLink, k : (effect::Exit[Unit]) -> Unit) -> Unit {
+  self.outgoing.take_k(fn(ex : effect::Exit[HubOutbound]) -> Unit {
+    match ex {
+      effect::Exit::Succeeded(out) => {
+        if self.closed {
+          k(effect::Exit::Interrupted)
+          return
+        }
+        self.outgoing_bytes -= out.bytes
+        if out.request_id != "" {
+          match self.pending.get(out.request_id) {
+            None => { self.write_k(k); return }
+            Some(p) => if !(p.may_send)() {
+              self.pending.remove(out.request_id)
+              let _ = p.answer.succeed(HubReply::Refused("auth_stale", "authorization changed"))
+              self.write_k(k)
+              return
+            }
+          }
+        }
+        self.sh.ws_send_text_k(self.socket, out.text, fn(sent : effect::Exit[Unit]) -> Unit {
+          match sent {
+            effect::Exit::Succeeded(_) => {
+              self.tx += out.bytes.to_int64()
+              self.write_k(k)
+            }
+            _ => { self.close(); k(sent) }
+          }
+        })
+      }
+      _ => k(effect::Exit::Interrupted)
+    }
+  })
+}
+
+fn hub_id_frame(kind : String, id : String) -> base_codec::Json {
+  base_codec::json_obj([("type", base_codec::json_str(kind)), ("id", base_codec::json_str(id))])
+}
+
+fn HubLink::heartbeat_k(self : HubLink, k : (effect::Exit[Unit]) -> Unit) -> Unit {
+  effect::sleep_later_k(HUB_PING_MS, true, fn(ex : effect::Exit[Unit]) -> Unit {
+    if self.closed || effect::is_interrupted() {
+      k(effect::Exit::Interrupted)
+    } else if !self.connected() || self.sh.rt.now() - self.heard_at > (2 * HUB_PING_MS).to_int64() ||
+    self.token_until > 0L && self.sh.rt.now() >= self.token_until {
+      self.close()
+      k(effect::Exit::Succeeded(()))
+    } else {
+      self.ping_id = self.next_id("p")
+      self.ping_at = self.sh.rt.now()
+      if self.send(hub_id_frame("ping", self.ping_id)) {
+        self.heartbeat_k(k)
+      } else {
+        self.close()
+        k(ex)
+      }
+    }
+  })
+}
+
+fn HubLink::local_keepalive_k(self : HubLink, k : (effect::Exit[Unit]) -> Unit) -> Unit {
+  effect::sleep_later_k(HUB_LOCAL_SSE_KEEPALIVE_MS, true, fn(_ : effect::Exit[Unit]) -> Unit {
+    if self.closed || effect::is_interrupted() {
+      k(effect::Exit::Interrupted)
+    } else {
+      self.keepalive_events()
+      self.local_keepalive_k(k)
+    }
+  })
+}
+
+fn HubLink::open(self : HubLink, key : HubPqKey, token : HubToken, wall_ms : Int64) -> Unit {
+  self.token = token.token
+  self.expires_at = token.expires_at
+  self.token_until = if token.expires_at == 0L { 0L } else { self.sh.rt.now() + (token.expires_at - wall_ms / 1000L) * 1000L }
+  self.workers.push(self.sh.rt.fork_quiet_named("hub:socket", fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+    if self.closed {
+      fk(effect::Exit::Interrupted)
+      return
+    }
+    // The shell may have already opened the socket when cancellation crosses its reply.
+    // Keep taking that reply until the shell cancels or gives the handle back to close.
+    effect::uninterruptible_k(fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
+      self.sh.ws_open_k(self.config.url, [], [], fn(ex : effect::Exit[Int64]) -> Unit {
+        self.opening = 0L
+        match ex {
+          effect::Exit::Succeeded(id) => {
+            if self.closed || effect::is_interrupted() {
+              self.sh.ws_close(id)
+            } else {
+              self.socket = id
+            }
+            done(effect::Exit::Succeeded(()))
+          }
+          _ => done(effect::Exit::Failed(effect::EffectError::Custom("hub_down")))
+        }
+      }, binary=true, called=fn(id : Int64) -> Unit { self.opening = id })
+    }, fn(ex : effect::Exit[Unit]) -> Unit {
+      match ex {
+        effect::Exit::Succeeded(_) => {
+          self.heard_at = self.sh.rt.now()
+          self.workers.push(self.sh.rt.fork_quiet_named("hub:write", fn(done : (effect::Exit[Unit]) -> Unit) -> Unit { self.write_k(done) }))
+          self.workers.push(self.sh.rt.fork_quiet_named("hub:ping", fn(done : (effect::Exit[Unit]) -> Unit) -> Unit { self.heartbeat_k(done) }))
+          self.workers.push(self.sh.rt.fork_quiet_named("hub:sse-keepalive", fn(done : (effect::Exit[Unit]) -> Unit) -> Unit { self.local_keepalive_k(done) }))
+          self.read_k(Some(key), fk)
+        }
+        _ => {
+          self.close()
+          fk(ex)
+        }
+      }
+    })
+  }))
+}
+
+fn HubLink::read_k(self : HubLink, pq : Option[HubPqKey], k : (effect::Exit[Unit]) -> Unit) -> Unit {
+  if self.closed {
+    k(effect::Exit::Interrupted)
+    return
+  }
+  self.sh.ws_next_k(self.socket, fn(ex : effect::Exit[shell::WsMessage]) -> Unit {
+    if self.closed {
+      k(effect::Exit::Interrupted)
+      return
+    }
+    match ex {
+      effect::Exit::Succeeded(shell::WsMessage::Text(text)) => {
+        let size = text.to_bytes().length()
+        if size > HUB_FRAME_MAX_BYTES {
+          self.close()
+          k(effect::Exit::Succeeded(()))
+          return
+        }
+        self.rx += size.to_int64()
+        self.heard_at = self.sh.rt.now()
+        let mut next = pq
+        match base_codec::json_parse(text) {
+          base_codec::JsonParseResult::Ok(frame) => {
+            let nonce = hub_str(frame, "nonce")
+            if hub_str(frame, "type") == "challenge" && nonce != "" && !self.received_challenge {
+              match pq {
+                Some(key) => match hub_hello(key, self.sh.random(32), nonce, self.config, self.workspaces, self.token) {
+                  Some(hello) => {
+                    self.received_challenge = true
+                    self.hello_at = self.sh.rt.now()
+                    if !self.send(hello) { self.close() }
+                  }
+                  None => self.close()
+                }
+                None => self.close()
+              }
+              next = None
+            } else {
+              self.dispatch(frame)
+            }
+          }
+          _ => ()
+        }
+        self.read_k(next, k)
+      }
+      effect::Exit::Succeeded(shell::WsMessage::Binary(_)) |
+      effect::Exit::Succeeded(shell::WsMessage::Ping) |
+      effect::Exit::Succeeded(shell::WsMessage::Pong) => self.read_k(pq, k)
+      _ => {
+        self.close()
+        k(effect::Exit::Succeeded(()))
+      }
+    }
+  })
+}
+
+fn HubLink::dispatch(self : HubLink, frame : base_codec::Json) -> Unit {
+  let kind = hub_str(frame, "type")
+  let id = hub_str(frame, "id")
+  let ws = hub_str(frame, "workspace")
+  if kind == "welcome" {
+    if !self.received_challenge || self.roster_requested {
+      return
+    }
+    self.roster_requested = true
+    self.rtt = hub_positive_ms(self.sh.rt.now() - self.hello_at)
+    for workspace in self.workspaces {
+      let request_id = self.next_id("s")
+      self.roster.set(request_id, workspace)
+      if !self.send(base_codec::json_obj([
+        ("type", base_codec::json_str("client.stations")),
+        ("id", base_codec::json_str(request_id)),
+        ("workspace", base_codec::json_str(workspace)),
+      ])) {
+        self.close()
+        return
+      }
+    }
+  } else if kind == "client.stations.ok" || kind == "error" && self.roster.contains(id) {
+    match self.roster.get(id) {
+      Some(expected) => if kind == "error" || expected == ws {
+        self.roster.remove(id)
+        let online : Map[String, Bool] = Map::new()
+        for entry in hub_arr(frame, "stations") {
+          let station = hub_str(entry, "station")
+          if station != "" && hub_str(entry, "status") == "online" {
+            online.set(station, true)
+          }
+        }
+        self.online.set(expected, online)
+      }
+      None => ()
+    }
+  } else if kind == "ping" && id != "" {
+    if !self.send(hub_id_frame("pong", id)) { self.close() }
+  } else if kind == "pong" && id != "" && id == self.ping_id {
+    self.rtt = hub_positive_ms(self.sh.rt.now() - self.ping_at)
+    self.ping_id = ""
+  } else if kind == "error" && !self.ready.is_done() {
+    self.close()
+  } else if self.connected() {
+    match kind {
+      "client.res" | "client.res.err" | "error" =>
+      match self.pending.get(id) {
+        Some(p) => {
+          self.pending.remove(id)
+          let code = hub_str(frame, "code", fallback="error")
+          let _ = p.answer.succeed(if kind == "client.res" {
+            hub_response(frame)
+          } else {
+            HubReply::Refused(code, hub_str(frame, "error", fallback=code))
+          })
+        }
+        None => ()
+      }
+      "client.life" => self.life(ws, hub_str(frame, "station"), hub_str(frame, "status") == "online")
+      "client.event" | "client.live" => self.dispatch_event(frame, kind == "client.live")
+      _ => ()
+    }
+  }
+  if !self.closed && self.roster_requested && self.roster.keys().length() == 0 && self.ready.succeed(()) {
+    self.attempt = 0
+  }
+}
+
+fn hub_positive_ms(n : Int64) -> Int64 {
+  if n < 1L { 1L } else { n }
+}
