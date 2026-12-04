@@ -46,11 +46,11 @@ test "an agent's line gone from the chat's end: what is over it makes way, nothi
   let t = linger_core()
   // its turn over as its answer comes out of its avatar: its line goes as the answer comes into the list
   t.run_for(sffixture::fix_deliver_ms + sffixture::fix_answer_ms + sffixture::fix_turn_end_ms)
-  { let __mbt_aa_14248 = t.at_end(); if !(__mbt_aa_14248) { panic("assertion failed at floor_wbtest.mbt:34: expected true") } }
+  { let __mbt_aa_14251 = t.at_end(); if !(__mbt_aa_14251) { panic("assertion failed at floor_wbtest.mbt:34: expected true") } }
   let ys = answer_ys(t, emit_all_ms() + 100.0)
   // gone, its room kept as it goes, given back as the rows over it make way (the rows' spring, from where they stood)
-  { let __mbt_aa_14249 = t.find(sfbase::tr("android-chat.chat.working")) is Option::None; if !(__mbt_aa_14249) { panic("assertion failed at floor_wbtest.mbt:37: expected true") } }
-  { let __mbt_aa_14250 = ys.length() > 1; if !(__mbt_aa_14250) { panic("assertion failed at floor_wbtest.mbt:38: expected true") } }
+  { let __mbt_aa_14252 = t.find(sfbase::tr("android-chat.chat.working")) is Option::None; if !(__mbt_aa_14252) { panic("assertion failed at floor_wbtest.mbt:37: expected true") } }
+  { let __mbt_aa_14253 = ys.length() > 1; if !(__mbt_aa_14253) { panic("assertion failed at floor_wbtest.mbt:38: expected true") } }
   let rest = t.rest_of("")
   if rest > t.time() && rest < mbt_compat::double_inf() {
     let more = answer_ys(t, rest - t.time())
@@ -60,10 +60,10 @@ test "an agent's line gone from the chat's end: what is over it makes way, nothi
   }
   // (each frame a step of the spring's, none the line's whole room at once)
   for i in 1..<ys.length() {
-    { let __mbt_aa_14251 = (ys[i] - ys[i - 1]).abs() < 20.0; let __mbt_aa_14252 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = ys; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_14251) { panic("assertion failed at floor_wbtest.mbt:48: " + __mbt_aa_14252) } }
+    { let __mbt_aa_14254 = (ys[i] - ys[i - 1]).abs() < 20.0; let __mbt_aa_14255 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = ys; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_14254) { panic("assertion failed at floor_wbtest.mbt:48: " + __mbt_aa_14255) } }
   }
-  { let __mbt_aa_14253 = floor_now(); let __mbt_aa_14254 = 0.0; if !(__mbt_aa_14253 == __mbt_aa_14254) { panic("assert_eq failed at floor_wbtest.mbt:50") } }
-  { let __mbt_aa_14255 = t.at_end(); if !(__mbt_aa_14255) { panic("assertion failed at floor_wbtest.mbt:51: expected true") } }
+  { let __mbt_aa_14256 = floor_now(); let __mbt_aa_14257 = 0.0; if !(__mbt_aa_14256 == __mbt_aa_14257) { panic("assert_eq failed at floor_wbtest.mbt:50") } }
+  { let __mbt_aa_14258 = t.at_end(); if !(__mbt_aa_14258) { panic("assertion failed at floor_wbtest.mbt:51: expected true") } }
   t.assert_idle()
 }
 
@@ -77,6 +77,6 @@ test "what is sent as the rows make way for an agent's line gone: no room left, 
   tap_send(t)
   // its row in the list (the core's at once: this fixture's outbox), as tall as the room or taller
   t.run_for(sfbase::flight_ms)
-  { let __mbt_aa_14256 = floor_now(); let __mbt_aa_14257 = 0.0; if !(__mbt_aa_14256 == __mbt_aa_14257) { panic("assert_eq failed at floor_wbtest.mbt:65") } }
-  { let __mbt_aa_14258 = t.at_end(); if !(__mbt_aa_14258) { panic("assertion failed at floor_wbtest.mbt:66: expected true") } }
+  { let __mbt_aa_14259 = floor_now(); let __mbt_aa_14260 = 0.0; if !(__mbt_aa_14259 == __mbt_aa_14260) { panic("assert_eq failed at floor_wbtest.mbt:65") } }
+  { let __mbt_aa_14261 = t.at_end(); if !(__mbt_aa_14261) { panic("assertion failed at floor_wbtest.mbt:66: expected true") } }
 }

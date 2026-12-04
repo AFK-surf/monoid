@@ -116,7 +116,7 @@ fn oa_keep_words(j : mbt_compat::MbtJson) -> Unit {
 /// `base` with each value it gives counted as told where its version is new, and the words of a chat's messages and
 /// agents kept.
 fn oa_source(base : sfbase::Source) -> sfbase::Source {
-  { let __mbt_su_b_5596 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
+  { let __mbt_su_b_5599 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
     let got = (base.topic_read)(name, params)
     let k = name + mbt_compat::MbtJson::Object(params).stringify()
     if got.value is Option::None {
@@ -141,7 +141,7 @@ fn oa_source(base : sfbase::Source) -> sfbase::Source {
       }
     }
     got
-  }, topic_key: __mbt_su_b_5596.topic_key, topic_keyed: __mbt_su_b_5596.topic_keyed, topic_scope: __mbt_su_b_5596.topic_scope, topic_alive: __mbt_su_b_5596.topic_alive, topic_lease_own: __mbt_su_b_5596.topic_lease_own, waits: __mbt_su_b_5596.waits, generation: __mbt_su_b_5596.generation, call: __mbt_su_b_5596.call, call_bytes: __mbt_su_b_5596.call_bytes, read_bytes: __mbt_su_b_5596.read_bytes, read_going: __mbt_su_b_5596.read_going, stream: __mbt_su_b_5596.stream, cancel: __mbt_su_b_5596.cancel, sign_in: __mbt_su_b_5596.sign_in, signing_in: __mbt_su_b_5596.signing_in, sign_in_step: __mbt_su_b_5596.sign_in_step, picture: __mbt_su_b_5596.picture, picture_waits: __mbt_su_b_5596.picture_waits, fatal: __mbt_su_b_5596.fatal, file: __mbt_su_b_5596.file, poster: __mbt_su_b_5596.poster, draft_picture: __mbt_su_b_5596.draft_picture, images: __mbt_su_b_5596.images, now: __mbt_su_b_5596.now, leave: __mbt_su_b_5596.leave, release: __mbt_su_b_5596.release, refresh: __mbt_su_b_5596.refresh, read_only: __mbt_su_b_5596.read_only, reads_ahead: __mbt_su_b_5596.reads_ahead, asks_devices: __mbt_su_b_5596.asks_devices, asks_outline: __mbt_su_b_5596.asks_outline, switches_ahead: __mbt_su_b_5596.switches_ahead, asks_station_updates: __mbt_su_b_5596.asks_station_updates, asks_station_move: __mbt_su_b_5596.asks_station_move, asks_station_workspaces: __mbt_su_b_5596.asks_station_workspaces, asks_terminals: __mbt_su_b_5596.asks_terminals, asks_agent_rates: __mbt_su_b_5596.asks_agent_rates, swr_views: __mbt_su_b_5596.swr_views, gates_opens: __mbt_su_b_5596.gates_opens } }
+  }, topic_key: __mbt_su_b_5599.topic_key, topic_keyed: __mbt_su_b_5599.topic_keyed, topic_scope: __mbt_su_b_5599.topic_scope, topic_alive: __mbt_su_b_5599.topic_alive, topic_lease_own: __mbt_su_b_5599.topic_lease_own, waits: __mbt_su_b_5599.waits, generation: __mbt_su_b_5599.generation, call: __mbt_su_b_5599.call, call_bytes: __mbt_su_b_5599.call_bytes, read_bytes: __mbt_su_b_5599.read_bytes, read_going: __mbt_su_b_5599.read_going, stream: __mbt_su_b_5599.stream, cancel: __mbt_su_b_5599.cancel, sign_in: __mbt_su_b_5599.sign_in, signing_in: __mbt_su_b_5599.signing_in, sign_in_step: __mbt_su_b_5599.sign_in_step, picture: __mbt_su_b_5599.picture, picture_waits: __mbt_su_b_5599.picture_waits, fatal: __mbt_su_b_5599.fatal, file: __mbt_su_b_5599.file, poster: __mbt_su_b_5599.poster, draft_picture: __mbt_su_b_5599.draft_picture, images: __mbt_su_b_5599.images, now: __mbt_su_b_5599.now, leave: __mbt_su_b_5599.leave, release: __mbt_su_b_5599.release, refresh: __mbt_su_b_5599.refresh, read_only: __mbt_su_b_5599.read_only, reads_ahead: __mbt_su_b_5599.reads_ahead, asks_devices: __mbt_su_b_5599.asks_devices, asks_outline: __mbt_su_b_5599.asks_outline, switches_ahead: __mbt_su_b_5599.switches_ahead, asks_station_updates: __mbt_su_b_5599.asks_station_updates, asks_station_move: __mbt_su_b_5599.asks_station_move, asks_station_workspaces: __mbt_su_b_5599.asks_station_workspaces, asks_terminals: __mbt_su_b_5599.asks_terminals, asks_agent_rates: __mbt_su_b_5599.asks_agent_rates, swr_views: __mbt_su_b_5599.swr_views, gates_opens: __mbt_su_b_5599.gates_opens } }
 }
 
 ///|
@@ -620,7 +620,7 @@ fn oa_case1(ways? : Bool, which? : OaWhich) -> Unit {
     }
   }
   if all.length() > 0 {
-    { let __mbt_aa_5597 = all.join("\n"); panic("abort: fail at chat_old_at_once_help_wbtest.mbt:617: " + __mbt_aa_5597) }
+    { let __mbt_aa_5600 = all.join("\n"); panic("abort: fail at chat_old_at_once_help_wbtest.mbt:617: " + __mbt_aa_5600) }
   }
 }
 
@@ -760,19 +760,19 @@ fn oa_attended(a : OaAttend, v : mbt_compat::OrderedMap[String, mbt_compat::MbtJ
 /// `a`, the core's clock `a.now` the Tester's (set as each frame is drawn by oa_tick).
 fn oa_attending(a : OaAttend) -> sfbase::Source {
   let base = sffixture::fixture("chat")
-  { let __mbt_su_b_5598 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
+  { let __mbt_su_b_5601 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
     let got = (base.topic_read)(name, params)
     guard name == "chat" && mbt_compat::ordered_map_get_mapkey(params, "session") == Some(mbt_compat::MbtJson::String("s-c1")) && got.value is Some(mbt_compat::MbtJson::Object(v)) else {
       return got
     }
     let rev = a.rev.get()
-    { let __mbt_su_b_5599 : sfbase::Topic = got; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(oa_attended(a, v))), error: __mbt_su_b_5599.error, version: got.version + rev * 1000000 } }
-  }, topic_key: __mbt_su_b_5598.topic_key, topic_keyed: __mbt_su_b_5598.topic_keyed, topic_scope: __mbt_su_b_5598.topic_scope, topic_alive: __mbt_su_b_5598.topic_alive, topic_lease_own: __mbt_su_b_5598.topic_lease_own, waits: __mbt_su_b_5598.waits, generation: __mbt_su_b_5598.generation, call: fn(name, params, done) {
+    { let __mbt_su_b_5602 : sfbase::Topic = got; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(oa_attended(a, v))), error: __mbt_su_b_5602.error, version: got.version + rev * 1000000 } }
+  }, topic_key: __mbt_su_b_5601.topic_key, topic_keyed: __mbt_su_b_5601.topic_keyed, topic_scope: __mbt_su_b_5601.topic_scope, topic_alive: __mbt_su_b_5601.topic_alive, topic_lease_own: __mbt_su_b_5601.topic_lease_own, waits: __mbt_su_b_5601.waits, generation: __mbt_su_b_5601.generation, call: fn(name, params, done) {
     if name == "client.focus" {
       oa_focus(a, params)
     }
     (base.call)(name, params, done)
-  }, call_bytes: __mbt_su_b_5598.call_bytes, read_bytes: __mbt_su_b_5598.read_bytes, read_going: __mbt_su_b_5598.read_going, stream: __mbt_su_b_5598.stream, cancel: __mbt_su_b_5598.cancel, sign_in: __mbt_su_b_5598.sign_in, signing_in: __mbt_su_b_5598.signing_in, sign_in_step: __mbt_su_b_5598.sign_in_step, picture: __mbt_su_b_5598.picture, picture_waits: __mbt_su_b_5598.picture_waits, fatal: __mbt_su_b_5598.fatal, file: __mbt_su_b_5598.file, poster: __mbt_su_b_5598.poster, draft_picture: __mbt_su_b_5598.draft_picture, images: __mbt_su_b_5598.images, now: __mbt_su_b_5598.now, leave: __mbt_su_b_5598.leave, release: __mbt_su_b_5598.release, refresh: __mbt_su_b_5598.refresh, read_only: __mbt_su_b_5598.read_only, reads_ahead: __mbt_su_b_5598.reads_ahead, asks_devices: __mbt_su_b_5598.asks_devices, asks_outline: __mbt_su_b_5598.asks_outline, switches_ahead: __mbt_su_b_5598.switches_ahead, asks_station_updates: __mbt_su_b_5598.asks_station_updates, asks_station_move: __mbt_su_b_5598.asks_station_move, asks_station_workspaces: __mbt_su_b_5598.asks_station_workspaces, asks_terminals: __mbt_su_b_5598.asks_terminals, asks_agent_rates: __mbt_su_b_5598.asks_agent_rates, swr_views: __mbt_su_b_5598.swr_views, gates_opens: __mbt_su_b_5598.gates_opens } }
+  }, call_bytes: __mbt_su_b_5601.call_bytes, read_bytes: __mbt_su_b_5601.read_bytes, read_going: __mbt_su_b_5601.read_going, stream: __mbt_su_b_5601.stream, cancel: __mbt_su_b_5601.cancel, sign_in: __mbt_su_b_5601.sign_in, signing_in: __mbt_su_b_5601.signing_in, sign_in_step: __mbt_su_b_5601.sign_in_step, picture: __mbt_su_b_5601.picture, picture_waits: __mbt_su_b_5601.picture_waits, fatal: __mbt_su_b_5601.fatal, file: __mbt_su_b_5601.file, poster: __mbt_su_b_5601.poster, draft_picture: __mbt_su_b_5601.draft_picture, images: __mbt_su_b_5601.images, now: __mbt_su_b_5601.now, leave: __mbt_su_b_5601.leave, release: __mbt_su_b_5601.release, refresh: __mbt_su_b_5601.refresh, read_only: __mbt_su_b_5601.read_only, reads_ahead: __mbt_su_b_5601.reads_ahead, asks_devices: __mbt_su_b_5601.asks_devices, asks_outline: __mbt_su_b_5601.asks_outline, switches_ahead: __mbt_su_b_5601.switches_ahead, asks_station_updates: __mbt_su_b_5601.asks_station_updates, asks_station_move: __mbt_su_b_5601.asks_station_move, asks_station_workspaces: __mbt_su_b_5601.asks_station_workspaces, asks_terminals: __mbt_su_b_5601.asks_terminals, asks_agent_rates: __mbt_su_b_5601.asks_agent_rates, swr_views: __mbt_su_b_5601.swr_views, gates_opens: __mbt_su_b_5601.gates_opens } }
 }
 
 ///|
@@ -885,7 +885,7 @@ fn oa_case2(laters? : Array[OaLater], which? : OaWhich) -> Unit {
     }
   }
   if all.length() > 0 {
-    { let __mbt_aa_5600 = all.join("\n"); panic("abort: fail at chat_old_at_once_help_wbtest.mbt:883: " + __mbt_aa_5600) }
+    { let __mbt_aa_5603 = all.join("\n"); panic("abort: fail at chat_old_at_once_help_wbtest.mbt:883: " + __mbt_aa_5603) }
   }
 }
 
@@ -940,20 +940,20 @@ fn oa_long(l : LongChat, working : Bool, ms : Double, held : Array[(Double, () -
   let base = sffixture::fixture("chat")
   let long = long_source(l)
   let tpl = settings::items(signals::untracked(fn() { base.topic("chat", sfbase::chat_params(oa_c1)).get().snapshot().value }), "messages")
-  { let __mbt_su_b_5601 : sfbase::Source = long; sfbase::Source::{ topic_read: fn(name, params) {
+  { let __mbt_su_b_5604 : sfbase::Source = long; sfbase::Source::{ topic_read: fn(name, params) {
     if name == "chat" && mbt_compat::ordered_map_get_mapkey(params, "session") != Some(mbt_compat::MbtJson::String("s-c1")) {
       return (base.topic_read)(name, params)
     }
     let got = (long.topic_read)(name, params)
     guard name == "chat" && got.value is Some(mbt_compat::MbtJson::Object(v)) else { return got }
-    { let __mbt_su_b_5602 : sfbase::Topic = got; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(oa_long_value(v, tpl, working))), error: __mbt_su_b_5602.error, version: __mbt_su_b_5602.version } }
-  }, topic_key: __mbt_su_b_5601.topic_key, topic_keyed: __mbt_su_b_5601.topic_keyed, topic_scope: __mbt_su_b_5601.topic_scope, topic_alive: __mbt_su_b_5601.topic_alive, topic_lease_own: __mbt_su_b_5601.topic_lease_own, waits: __mbt_su_b_5601.waits, generation: __mbt_su_b_5601.generation, call: fn(name, params, done) {
+    { let __mbt_su_b_5605 : sfbase::Topic = got; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(oa_long_value(v, tpl, working))), error: __mbt_su_b_5605.error, version: __mbt_su_b_5605.version } }
+  }, topic_key: __mbt_su_b_5604.topic_key, topic_keyed: __mbt_su_b_5604.topic_keyed, topic_scope: __mbt_su_b_5604.topic_scope, topic_alive: __mbt_su_b_5604.topic_alive, topic_lease_own: __mbt_su_b_5604.topic_lease_own, waits: __mbt_su_b_5604.waits, generation: __mbt_su_b_5604.generation, call: fn(name, params, done) {
     if name == "chat.older" || name == "chat.newer" {
       held.push((now() + ms, fn() { (long.call)(name, params, done) }))
     } else {
       (long.call)(name, params, done)
     }
-  }, call_bytes: __mbt_su_b_5601.call_bytes, read_bytes: __mbt_su_b_5601.read_bytes, read_going: __mbt_su_b_5601.read_going, stream: __mbt_su_b_5601.stream, cancel: __mbt_su_b_5601.cancel, sign_in: __mbt_su_b_5601.sign_in, signing_in: __mbt_su_b_5601.signing_in, sign_in_step: __mbt_su_b_5601.sign_in_step, picture: __mbt_su_b_5601.picture, picture_waits: __mbt_su_b_5601.picture_waits, fatal: __mbt_su_b_5601.fatal, file: __mbt_su_b_5601.file, poster: __mbt_su_b_5601.poster, draft_picture: __mbt_su_b_5601.draft_picture, images: __mbt_su_b_5601.images, now: __mbt_su_b_5601.now, leave: __mbt_su_b_5601.leave, release: __mbt_su_b_5601.release, refresh: __mbt_su_b_5601.refresh, read_only: __mbt_su_b_5601.read_only, reads_ahead: __mbt_su_b_5601.reads_ahead, asks_devices: __mbt_su_b_5601.asks_devices, asks_outline: __mbt_su_b_5601.asks_outline, switches_ahead: __mbt_su_b_5601.switches_ahead, asks_station_updates: __mbt_su_b_5601.asks_station_updates, asks_station_move: __mbt_su_b_5601.asks_station_move, asks_station_workspaces: __mbt_su_b_5601.asks_station_workspaces, asks_terminals: __mbt_su_b_5601.asks_terminals, asks_agent_rates: __mbt_su_b_5601.asks_agent_rates, swr_views: __mbt_su_b_5601.swr_views, gates_opens: __mbt_su_b_5601.gates_opens } }
+  }, call_bytes: __mbt_su_b_5604.call_bytes, read_bytes: __mbt_su_b_5604.read_bytes, read_going: __mbt_su_b_5604.read_going, stream: __mbt_su_b_5604.stream, cancel: __mbt_su_b_5604.cancel, sign_in: __mbt_su_b_5604.sign_in, signing_in: __mbt_su_b_5604.signing_in, sign_in_step: __mbt_su_b_5604.sign_in_step, picture: __mbt_su_b_5604.picture, picture_waits: __mbt_su_b_5604.picture_waits, fatal: __mbt_su_b_5604.fatal, file: __mbt_su_b_5604.file, poster: __mbt_su_b_5604.poster, draft_picture: __mbt_su_b_5604.draft_picture, images: __mbt_su_b_5604.images, now: __mbt_su_b_5604.now, leave: __mbt_su_b_5604.leave, release: __mbt_su_b_5604.release, refresh: __mbt_su_b_5604.refresh, read_only: __mbt_su_b_5604.read_only, reads_ahead: __mbt_su_b_5604.reads_ahead, asks_devices: __mbt_su_b_5604.asks_devices, asks_outline: __mbt_su_b_5604.asks_outline, switches_ahead: __mbt_su_b_5604.switches_ahead, asks_station_updates: __mbt_su_b_5604.asks_station_updates, asks_station_move: __mbt_su_b_5604.asks_station_move, asks_station_workspaces: __mbt_su_b_5604.asks_station_workspaces, asks_terminals: __mbt_su_b_5604.asks_terminals, asks_agent_rates: __mbt_su_b_5604.asks_agent_rates, swr_views: __mbt_su_b_5604.swr_views, gates_opens: __mbt_su_b_5604.gates_opens } }
 }
 
 ///|
@@ -1040,7 +1040,7 @@ fn oa_case3(which? : OaWhich) -> Unit {
     }
   }
   if all.length() > 0 {
-    { let __mbt_aa_5603 = all.join("\n"); panic("abort: fail at chat_old_at_once_help_wbtest.mbt:1045: " + __mbt_aa_5603) }
+    { let __mbt_aa_5606 = all.join("\n"); panic("abort: fail at chat_old_at_once_help_wbtest.mbt:1045: " + __mbt_aa_5606) }
   }
 }
 
@@ -1100,7 +1100,7 @@ fn oa_case4(which? : OaWhich) -> Unit {
     }
   }
   if all.length() > 0 {
-    { let __mbt_aa_5604 = all.join("\n"); panic("abort: fail at chat_old_at_once_help_wbtest.mbt:1102: " + __mbt_aa_5604) }
+    { let __mbt_aa_5607 = all.join("\n"); panic("abort: fail at chat_old_at_once_help_wbtest.mbt:1102: " + __mbt_aa_5607) }
   }
 }
 
@@ -1173,7 +1173,7 @@ fn oa_case5(ways? : Bool, which? : OaWhich) -> Unit {
     }
   }
   if all.length() > 0 {
-    { let __mbt_aa_5605 = all.join("\n"); panic("abort: fail at chat_old_at_once_help_wbtest.mbt:1176: " + __mbt_aa_5605) }
+    { let __mbt_aa_5608 = all.join("\n"); panic("abort: fail at chat_old_at_once_help_wbtest.mbt:1176: " + __mbt_aa_5608) }
   }
 }
 
@@ -1226,7 +1226,7 @@ fn oa_case6(which? : OaWhich) -> Unit {
     }
   }
   if all.length() > 0 {
-    { let __mbt_aa_5606 = all.join("\n"); panic("abort: fail at chat_old_at_once_help_wbtest.mbt:1226: " + __mbt_aa_5606) }
+    { let __mbt_aa_5609 = all.join("\n"); panic("abort: fail at chat_old_at_once_help_wbtest.mbt:1226: " + __mbt_aa_5609) }
   }
 }
 
@@ -1277,6 +1277,6 @@ fn oa_case7(which? : OaWhich) -> Unit {
     }
   }
   if all.length() > 0 {
-    { let __mbt_aa_5607 = all.join("\n"); panic("abort: fail at chat_old_at_once_help_wbtest.mbt:1276: " + __mbt_aa_5607) }
+    { let __mbt_aa_5610 = all.join("\n"); panic("abort: fail at chat_old_at_once_help_wbtest.mbt:1276: " + __mbt_aa_5610) }
   }
 }

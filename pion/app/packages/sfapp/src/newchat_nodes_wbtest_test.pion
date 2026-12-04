@@ -55,17 +55,17 @@ fn node_words_at(t : ui::Tester, words : String) -> Option[(Double, Double)] {
 ///|
 test "a new chat made as nodes on a phone: its scene, where it runs and on what over the composer at the foot" {
   let t = nodes_new_chat("newchat")
-  { let __mbt_aa_17912 = sfbase::app.nav.top() is .NewChat; if !(__mbt_aa_17912) { panic("assertion failed at newchat_nodes_wbtest.mbt:39: expected true") } }
+  { let __mbt_aa_17915 = sfbase::app.nav.top() is .NewChat; if !(__mbt_aa_17915) { panic("assertion failed at newchat_nodes_wbtest.mbt:39: expected true") } }
   for words in ["新对话", "想让 agent 做什么？", "描述要做的事。它会在 Willow 上使用所选模型新建会话。", "Willow", "Opus 5.5", "做任何事"] {
-    { let __mbt_aa_17913 = node_words_at(t, words) is Some(_); let __mbt_aa_17914 : String = "\{words}: \{runs(t)}"; if !(__mbt_aa_17913) { panic("assertion failed at newchat_nodes_wbtest.mbt:41: " + __mbt_aa_17914) } }
+    { let __mbt_aa_17916 = node_words_at(t, words) is Some(_); let __mbt_aa_17917 : String = "\{words}: \{runs(t)}"; if !(__mbt_aa_17916) { panic("assertion failed at newchat_nodes_wbtest.mbt:41: " + __mbt_aa_17917) } }
   }
-  { let __mbt_aa_17915 = t.query(.Link, label="取消") is Some(_); let __mbt_aa_17916 : String = t.semantics_dump(); if !(__mbt_aa_17915) { panic("assertion failed at newchat_nodes_wbtest.mbt:43: " + __mbt_aa_17916) } }
+  { let __mbt_aa_17918 = t.query(.Link, label="取消") is Some(_); let __mbt_aa_17919 : String = t.semantics_dump(); if !(__mbt_aa_17918) { panic("assertion failed at newchat_nodes_wbtest.mbt:43: " + __mbt_aa_17919) } }
   // the choices over the composer, both at the window's foot, the scene over them
   let (_, title_y) = mbt_compat::opt_unwrap(node_words_at(t, "想让 agent 做什么？"))
   let (_, model_y) = mbt_compat::opt_unwrap(node_words_at(t, "Opus 5.5"))
   let (_, field_y) = mbt_compat::opt_unwrap(node_words_at(t, "做任何事"))
-  { let __mbt_aa_17917 = title_y < model_y && model_y < field_y && field_y > 700.0; let __mbt_aa_17918 : String = "\{mbt_compat::double_to_string(title_y)} \{mbt_compat::double_to_string(model_y)} \{mbt_compat::double_to_string(field_y)}"; if !(__mbt_aa_17917) { panic("assertion failed at newchat_nodes_wbtest.mbt:48: " + __mbt_aa_17918) } }
-  { let __mbt_aa_17919 = t.query(.Button, label="预设") is Some(_); let __mbt_aa_17920 : String = t.semantics_dump(); if !(__mbt_aa_17919) { panic("assertion failed at newchat_nodes_wbtest.mbt:49: " + __mbt_aa_17920) } }
+  { let __mbt_aa_17920 = title_y < model_y && model_y < field_y && field_y > 700.0; let __mbt_aa_17921 : String = "\{mbt_compat::double_to_string(title_y)} \{mbt_compat::double_to_string(model_y)} \{mbt_compat::double_to_string(field_y)}"; if !(__mbt_aa_17920) { panic("assertion failed at newchat_nodes_wbtest.mbt:48: " + __mbt_aa_17921) } }
+  { let __mbt_aa_17922 = t.query(.Button, label="预设") is Some(_); let __mbt_aa_17923 : String = t.semantics_dump(); if !(__mbt_aa_17922) { panic("assertion failed at newchat_nodes_wbtest.mbt:49: " + __mbt_aa_17923) } }
 }
 
 ///|
@@ -73,28 +73,28 @@ test "a new chat made as nodes: its station picked in the sheet, its model in th
   let t = nodes_new_chat("newchat")
   let (sx, sy) = mbt_compat::opt_unwrap(node_words_at(t, "Willow"))
   t.tap(sx + 4.0, sy + 4.0)
-  { let __mbt_aa_17921 = shows(t, "选择运行的 station"); let __mbt_aa_17922 : String = runs(t); if !(__mbt_aa_17921) { panic("assertion failed at newchat_nodes_wbtest.mbt:57: " + __mbt_aa_17922) } }
+  { let __mbt_aa_17924 = shows(t, "选择运行的 station"); let __mbt_aa_17925 : String = runs(t); if !(__mbt_aa_17924) { panic("assertion failed at newchat_nodes_wbtest.mbt:57: " + __mbt_aa_17925) } }
   presented_rested(t)
   let (mx, my) = mbt_compat::opt_unwrap(t.find_last("Maple"))
   t.tap(mx, my)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_17923 = !sf::presented_open_of(sf::last_presented()); if !(__mbt_aa_17923) { panic("assertion failed at newchat_nodes_wbtest.mbt:62: expected true") } }
-  { let __mbt_aa_17924 = sffixture::new_fix.station; let __mbt_aa_17925 = "st2"; if !(__mbt_aa_17924 == __mbt_aa_17925) { panic("assert_eq failed at newchat_nodes_wbtest.mbt:63") } }
-  { let __mbt_aa_17926 = node_words_at(t, "描述要做的事。它会在 Maple 上使用所选模型新建会话。") is Some(_); let __mbt_aa_17927 : String = runs(t); if !(__mbt_aa_17926) { panic("assertion failed at newchat_nodes_wbtest.mbt:64: " + __mbt_aa_17927) } }
+  { let __mbt_aa_17926 = !sf::presented_open_of(sf::last_presented()); if !(__mbt_aa_17926) { panic("assertion failed at newchat_nodes_wbtest.mbt:62: expected true") } }
+  { let __mbt_aa_17927 = sffixture::new_fix.station; let __mbt_aa_17928 = "st2"; if !(__mbt_aa_17927 == __mbt_aa_17928) { panic("assert_eq failed at newchat_nodes_wbtest.mbt:63") } }
+  { let __mbt_aa_17929 = node_words_at(t, "描述要做的事。它会在 Maple 上使用所选模型新建会话。") is Some(_); let __mbt_aa_17930 : String = runs(t); if !(__mbt_aa_17929) { panic("assertion failed at newchat_nodes_wbtest.mbt:64: " + __mbt_aa_17930) } }
   let (ox, oy) = mbt_compat::opt_unwrap(node_words_at(t, "Opus 5.5"))
   t.tap(ox + 4.0, oy + 4.0)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_17928 = shows(t, "思考深度"); let __mbt_aa_17929 : String = runs(t); if !(__mbt_aa_17928) { panic("assertion failed at newchat_nodes_wbtest.mbt:68: " + __mbt_aa_17929) } }
+  { let __mbt_aa_17931 = shows(t, "思考深度"); let __mbt_aa_17932 : String = runs(t); if !(__mbt_aa_17931) { panic("assertion failed at newchat_nodes_wbtest.mbt:68: " + __mbt_aa_17932) } }
   run_to_sheet_rest(t)
   let (gx, gy) = mbt_compat::opt_unwrap(t.find_last("GPT-6"))
   t.tap(gx, gy)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_17930 = !sf::presented_open_of(sf::last_presented()); if !(__mbt_aa_17930) { panic("assertion failed at newchat_nodes_wbtest.mbt:73: expected true") } }
-  { let __mbt_aa_17931 = node_words_at(t, "GPT-6") is Some(_); let __mbt_aa_17932 : String = runs(t); if !(__mbt_aa_17931) { panic("assertion failed at newchat_nodes_wbtest.mbt:74: " + __mbt_aa_17932) } }
+  { let __mbt_aa_17933 = !sf::presented_open_of(sf::last_presented()); if !(__mbt_aa_17933) { panic("assertion failed at newchat_nodes_wbtest.mbt:73: expected true") } }
+  { let __mbt_aa_17934 = node_words_at(t, "GPT-6") is Some(_); let __mbt_aa_17935 : String = runs(t); if !(__mbt_aa_17934) { panic("assertion failed at newchat_nodes_wbtest.mbt:74: " + __mbt_aa_17935) } }
   // cancelled, it sinks back down
   t.click(.Link, label="取消")
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_17933 = sfbase::app.nav.depth(); let __mbt_aa_17934 = 1; if !(__mbt_aa_17933 == __mbt_aa_17934) { panic("assert_eq failed at newchat_nodes_wbtest.mbt:78") } }
+  { let __mbt_aa_17936 = sfbase::app.nav.depth(); let __mbt_aa_17937 = 1; if !(__mbt_aa_17936 == __mbt_aa_17937) { panic("assert_eq failed at newchat_nodes_wbtest.mbt:78") } }
 }
 
 ///|
@@ -102,8 +102,8 @@ test "a new chat made as nodes: its preset's control opens the presets to pick" 
   let t = nodes_new_chat("newchat")
   (match press(t, "预设") { Ok(__mbt_ok_120) => __mbt_ok_120, Err(__mbt_err_121) => panic((__mbt_err_121).to_string()) })
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_17935 = shows(t, "不用预设"); let __mbt_aa_17936 : String = runs(t); if __mbt_aa_17935 { panic("assertion failed at newchat_nodes_wbtest.mbt:86: " + __mbt_aa_17936) } }
-  { let __mbt_aa_17937 = shows(t, "still.fail 开发") && shows(t, "新预设"); let __mbt_aa_17938 : String = runs(t); if !(__mbt_aa_17937) { panic("assertion failed at newchat_nodes_wbtest.mbt:87: " + __mbt_aa_17938) } }
+  { let __mbt_aa_17938 = shows(t, "不用预设"); let __mbt_aa_17939 : String = runs(t); if __mbt_aa_17938 { panic("assertion failed at newchat_nodes_wbtest.mbt:86: " + __mbt_aa_17939) } }
+  { let __mbt_aa_17940 = shows(t, "still.fail 开发") && shows(t, "新预设"); let __mbt_aa_17941 : String = runs(t); if !(__mbt_aa_17940) { panic("assertion failed at newchat_nodes_wbtest.mbt:87: " + __mbt_aa_17941) } }
 }
 
 ///|
@@ -111,14 +111,14 @@ test "a new chat made as nodes in a desk's window: the scene over the roomy comp
   let t = nodes_new_chat("newchat", wide=true)
   // (with keyboard and mouse and nothing focused, the composer says the key that brings the cursor to it)
   for words in ["想让 agent 做什么？", "描述要做的事。它会在 Willow 上使用所选模型新建会话。", "预设", "Willow", "Opus 5.5", "按空格输入"] {
-    { let __mbt_aa_17939 = node_words_at(t, words) is Some(_); let __mbt_aa_17940 : String = "\{words}: \{runs(t)}"; if !(__mbt_aa_17939) { panic("assertion failed at newchat_nodes_wbtest.mbt:95: " + __mbt_aa_17940) } }
+    { let __mbt_aa_17942 = node_words_at(t, words) is Some(_); let __mbt_aa_17943 : String = "\{words}: \{runs(t)}"; if !(__mbt_aa_17942) { panic("assertion failed at newchat_nodes_wbtest.mbt:95: " + __mbt_aa_17943) } }
   }
   let (_, title_y) = mbt_compat::opt_unwrap(node_words_at(t, "想让 agent 做什么？"))
   let (_, field_y) = mbt_compat::opt_unwrap(node_words_at(t, "按空格输入"))
   let (_, model_y) = mbt_compat::opt_unwrap(node_words_at(t, "Opus 5.5"))
   // (its words over its row of choices, in the window's middle)
-  { let __mbt_aa_17941 = title_y < field_y && field_y < model_y; let __mbt_aa_17942 : String = "\{mbt_compat::double_to_string(title_y)} \{mbt_compat::double_to_string(field_y)} \{mbt_compat::double_to_string(model_y)}"; if !(__mbt_aa_17941) { panic("assertion failed at newchat_nodes_wbtest.mbt:101: " + __mbt_aa_17942) } }
-  { let __mbt_aa_17943 = field_y > 250.0 && model_y < 600.0; let __mbt_aa_17944 : String = "\{mbt_compat::double_to_string(field_y)} \{mbt_compat::double_to_string(model_y)}"; if !(__mbt_aa_17943) { panic("assertion failed at newchat_nodes_wbtest.mbt:102: " + __mbt_aa_17944) } }
+  { let __mbt_aa_17944 = title_y < field_y && field_y < model_y; let __mbt_aa_17945 : String = "\{mbt_compat::double_to_string(title_y)} \{mbt_compat::double_to_string(field_y)} \{mbt_compat::double_to_string(model_y)}"; if !(__mbt_aa_17944) { panic("assertion failed at newchat_nodes_wbtest.mbt:101: " + __mbt_aa_17945) } }
+  { let __mbt_aa_17946 = field_y > 250.0 && model_y < 600.0; let __mbt_aa_17947 : String = "\{mbt_compat::double_to_string(field_y)} \{mbt_compat::double_to_string(model_y)}"; if !(__mbt_aa_17946) { panic("assertion failed at newchat_nodes_wbtest.mbt:102: " + __mbt_aa_17947) } }
 }
 
 ///|
@@ -131,12 +131,12 @@ test "a new chat made as nodes sends its first message: the page is the chat in 
   tap_send(t)
   t.draw()
   match sfbase::app.nav.top() {
-    .Chat(r) => { let __mbt_aa_17945 = r.session; let __mbt_aa_17946 = "new:1"; if !(__mbt_aa_17945 == __mbt_aa_17946) { panic("assert_eq failed at newchat_nodes_wbtest.mbt:115") } }
-    _ => { let __mbt_aa_17947 = "not the chat"; panic("abort: fail at newchat_nodes_wbtest.mbt:116: " + __mbt_aa_17947) }
+    .Chat(r) => { let __mbt_aa_17948 = r.session; let __mbt_aa_17949 = "new:1"; if !(__mbt_aa_17948 == __mbt_aa_17949) { panic("assert_eq failed at newchat_nodes_wbtest.mbt:115") } }
+    _ => { let __mbt_aa_17950 = "not the chat"; panic("abort: fail at newchat_nodes_wbtest.mbt:116: " + __mbt_aa_17950) }
   }
   t.run_for(sfbase::new_leave_ms + ui::move_most_ms)
-  { let __mbt_aa_17948 = node_words_at(t, "想让 agent 做什么？") is Option::None; let __mbt_aa_17949 : String = runs(t); if !(__mbt_aa_17948) { panic("assertion failed at newchat_nodes_wbtest.mbt:119: " + __mbt_aa_17949) } }
-  { let __mbt_aa_17950 = shows(t, "把发布说明写一下"); let __mbt_aa_17951 : String = runs(t); if !(__mbt_aa_17950) { panic("assertion failed at newchat_nodes_wbtest.mbt:120: " + __mbt_aa_17951) } }
+  { let __mbt_aa_17951 = node_words_at(t, "想让 agent 做什么？") is Option::None; let __mbt_aa_17952 : String = runs(t); if !(__mbt_aa_17951) { panic("assertion failed at newchat_nodes_wbtest.mbt:119: " + __mbt_aa_17952) } }
+  { let __mbt_aa_17953 = shows(t, "把发布说明写一下"); let __mbt_aa_17954 : String = runs(t); if !(__mbt_aa_17953) { panic("assertion failed at newchat_nodes_wbtest.mbt:120: " + __mbt_aa_17954) } }
 }
 
 ///|
@@ -153,8 +153,8 @@ test "a new chat made as nodes laid out narrow and wide again as its window chan
     }
   }
   let (id, words) = field()
-  { let __mbt_aa_17952 = id is Some(_); let __mbt_aa_17953 : String = t.semantics_dump(); if !(__mbt_aa_17952) { panic("assertion failed at newchat_nodes_wbtest.mbt:137: " + __mbt_aa_17953) } }
-  { let __mbt_aa_17954 = words; let __mbt_aa_17955 = "把发布说明写一下"; if !(__mbt_aa_17954 == __mbt_aa_17955) { panic("assert_eq failed at newchat_nodes_wbtest.mbt:138") } }
+  { let __mbt_aa_17955 = id is Some(_); let __mbt_aa_17956 : String = t.semantics_dump(); if !(__mbt_aa_17955) { panic("assertion failed at newchat_nodes_wbtest.mbt:137: " + __mbt_aa_17956) } }
+  { let __mbt_aa_17957 = words; let __mbt_aa_17958 = "把发布说明写一下"; if !(__mbt_aa_17957 == __mbt_aa_17958) { panic("assert_eq failed at newchat_nodes_wbtest.mbt:138") } }
   // (the window 900 wide, still 大屏: the pane beside the sidebar under page_narrow_most, the page laid out narrow, its
   // choices in glass over the same field at its foot; then wide again)
   for size in [(900.0, 800.0), (1280.0, 800.0)] {
@@ -162,14 +162,14 @@ test "a new chat made as nodes laid out narrow and wide again as its window chan
     t.run_for(ui::move_most_ms)
     let (now, said) = field()
     let (focused, typed, _, _) = t.ime()
-    { let __mbt_aa_17956 = (now, said, focused, typed); let __mbt_aa_17957 = (id, words, true, words); let __mbt_aa_17958 : String = "at \{mbt_compat::double_to_string(size.0)}"; if !(__mbt_aa_17956 == __mbt_aa_17957) { panic("assert_eq failed at newchat_nodes_wbtest.mbt:146" + ": " + __mbt_aa_17958) } }
+    { let __mbt_aa_17959 = (now, said, focused, typed); let __mbt_aa_17960 = (id, words, true, words); let __mbt_aa_17961 : String = "at \{mbt_compat::double_to_string(size.0)}"; if !(__mbt_aa_17959 == __mbt_aa_17960) { panic("assert_eq failed at newchat_nodes_wbtest.mbt:146" + ": " + __mbt_aa_17961) } }
     // (narrow: the band of glass across the pane's foot, its choices over the composer)
     if size.0 < 1000.0 {
       narrow_seen.v = mbt_compat::arr_iter(t.drawn_glass()).any(fn(g) { g.2 > 500.0 && g.2 < 700.0 && g.1 > 500.0 })
     }
   }
-  { let __mbt_aa_17959 = narrow_seen.v; let __mbt_aa_17960 : String = "the page not laid out narrow at 900"; if !(__mbt_aa_17959) { panic("assertion failed at newchat_nodes_wbtest.mbt:152: " + __mbt_aa_17960) } }
-  { let __mbt_aa_17961 = node_words_at(t, "Opus 5.5") is Some(_); let __mbt_aa_17962 : String = runs(t); if !(__mbt_aa_17961) { panic("assertion failed at newchat_nodes_wbtest.mbt:153: " + __mbt_aa_17962) } }
+  { let __mbt_aa_17962 = narrow_seen.v; let __mbt_aa_17963 : String = "the page not laid out narrow at 900"; if !(__mbt_aa_17962) { panic("assertion failed at newchat_nodes_wbtest.mbt:152: " + __mbt_aa_17963) } }
+  { let __mbt_aa_17964 = node_words_at(t, "Opus 5.5") is Some(_); let __mbt_aa_17965 : String = runs(t); if !(__mbt_aa_17964) { panic("assertion failed at newchat_nodes_wbtest.mbt:153: " + __mbt_aa_17965) } }
 }
 
 ///|
@@ -193,11 +193,11 @@ fn nodes_new_chat_keyboard_up() -> (ui::Tester, (Double, Double, Double, Double)
   t.run_for(ui::move_most_ms)
   let send = match t.query(.Button, label=sf::t("web-main.composer.send")) {
     Some(b) => b.rect
-    Option::None => { let __mbt_aa_17963 = "no send button: \{t.semantics_dump()}"; panic("abort: fail at newchat_nodes_wbtest.mbt:177: " + __mbt_aa_17963) }
+    Option::None => { let __mbt_aa_17966 = "no send button: \{t.semantics_dump()}"; panic("abort: fail at newchat_nodes_wbtest.mbt:177: " + __mbt_aa_17966) }
   }
   let field = match t.query(.TextField) {
     Some(f) => f.rect
-    Option::None => { let __mbt_aa_17964 = "no field: \{t.semantics_dump()}"; panic("abort: fail at newchat_nodes_wbtest.mbt:181: " + __mbt_aa_17964) }
+    Option::None => { let __mbt_aa_17967 = "no field: \{t.semantics_dump()}"; panic("abort: fail at newchat_nodes_wbtest.mbt:181: " + __mbt_aa_17967) }
   }
   (t, send, field, h - (kb - bottom) - bottom)
 }
@@ -207,13 +207,13 @@ test "a new chat made as nodes on an Android phone edge to edge, the keyboard up
   let (t, send, field, foot) = nodes_new_chat_keyboard_up()
   let send_bottom = send.1 + send.3
   let field_bottom = field.1 + field.3
-  { let __mbt_aa_17965 = send.3 > 0.0 && send_bottom <= foot - 4.0; let __mbt_aa_17966 : String = "send \{ui::rect_text(send)} under \{mbt_compat::double_to_string(foot - 4.0)}"; if !(__mbt_aa_17965) { panic("assertion failed at newchat_nodes_wbtest.mbt:191: " + __mbt_aa_17966) } }
-  { let __mbt_aa_17967 = field.3 > 0.0 && field_bottom <= foot; let __mbt_aa_17968 : String = "field \{ui::rect_text(field)} under \{mbt_compat::double_to_string(foot)}"; if !(__mbt_aa_17967) { panic("assertion failed at newchat_nodes_wbtest.mbt:192: " + __mbt_aa_17968) } }
+  { let __mbt_aa_17968 = send.3 > 0.0 && send_bottom <= foot - 4.0; let __mbt_aa_17969 : String = "send \{ui::rect_text(send)} under \{mbt_compat::double_to_string(foot - 4.0)}"; if !(__mbt_aa_17968) { panic("assertion failed at newchat_nodes_wbtest.mbt:191: " + __mbt_aa_17969) } }
+  { let __mbt_aa_17970 = field.3 > 0.0 && field_bottom <= foot; let __mbt_aa_17971 : String = "field \{ui::rect_text(field)} under \{mbt_compat::double_to_string(foot)}"; if !(__mbt_aa_17970) { panic("assertion failed at newchat_nodes_wbtest.mbt:192: " + __mbt_aa_17971) } }
   let (_, model_y) = mbt_compat::opt_unwrap(node_words_at(t, "Opus 5.5"))
-  { let __mbt_aa_17969 = model_y < field.1 && model_y > 36.0; let __mbt_aa_17970 : String = "model at \{mbt_compat::double_to_string(model_y)}, field from \{mbt_compat::double_to_string(field.1)}"; if !(__mbt_aa_17969) { panic("assertion failed at newchat_nodes_wbtest.mbt:194: " + __mbt_aa_17970) } }
+  { let __mbt_aa_17972 = model_y < field.1 && model_y > 36.0; let __mbt_aa_17973 : String = "model at \{mbt_compat::double_to_string(model_y)}, field from \{mbt_compat::double_to_string(field.1)}"; if !(__mbt_aa_17972) { panic("assertion failed at newchat_nodes_wbtest.mbt:194: " + __mbt_aa_17973) } }
   // (the scene's words over the band's top, or kept out of the window where there is no room for them)
   match node_words_at(t, "想让 agent 做什么？") {
-    Some((_, y)) => { let __mbt_aa_17971 = y < model_y; let __mbt_aa_17972 : String = "title at \{mbt_compat::double_to_string(y)}, the choices from \{mbt_compat::double_to_string(model_y)}"; if !(__mbt_aa_17971) { panic("assertion failed at newchat_nodes_wbtest.mbt:197: " + __mbt_aa_17972) } }
+    Some((_, y)) => { let __mbt_aa_17974 = y < model_y; let __mbt_aa_17975 : String = "title at \{mbt_compat::double_to_string(y)}, the choices from \{mbt_compat::double_to_string(model_y)}"; if !(__mbt_aa_17974) { panic("assertion failed at newchat_nodes_wbtest.mbt:197: " + __mbt_aa_17975) } }
     Option::None => ()
   }
 }
@@ -239,30 +239,30 @@ test "wide new-chat composer keeps choosers, attach and send on one footer row w
       let tag = "w=\{mbt_compat::double_to_string(win_w)} scale=\{mbt_compat::double_to_string(scale)}"
       let send = match t.query(.Button, label=sf::t("web-main.composer.send")) {
         Some(b) => b.rect
-        Option::None => { let __mbt_aa_17973 = "\{tag}: no send button: \{t.semantics_dump()}"; panic("abort: fail at newchat_nodes_wbtest.mbt:223: " + __mbt_aa_17973) }
+        Option::None => { let __mbt_aa_17976 = "\{tag}: no send button: \{t.semantics_dump()}"; panic("abort: fail at newchat_nodes_wbtest.mbt:223: " + __mbt_aa_17976) }
       }
       let attach = match t.query(.Button, label="发送文件") {
         Some(b) => b.rect
-        Option::None => { let __mbt_aa_17974 = "\{tag}: no attach button: \{t.semantics_dump()}"; panic("abort: fail at newchat_nodes_wbtest.mbt:227: " + __mbt_aa_17974) }
+        Option::None => { let __mbt_aa_17977 = "\{tag}: no attach button: \{t.semantics_dump()}"; panic("abort: fail at newchat_nodes_wbtest.mbt:227: " + __mbt_aa_17977) }
       }
       let preset = match t.query(.Button, label="web-app + backend") {
         Some(b) => b.rect
-        Option::None => { let __mbt_aa_17975 = "\{tag}: no preset button: \{t.semantics_dump()}"; panic("abort: fail at newchat_nodes_wbtest.mbt:231: " + __mbt_aa_17975) }
+        Option::None => { let __mbt_aa_17978 = "\{tag}: no preset button: \{t.semantics_dump()}"; panic("abort: fail at newchat_nodes_wbtest.mbt:231: " + __mbt_aa_17978) }
       }
       let model = match mbt_compat::arr_iter(t.all(.Button)).find_first(fn(b) { b.label.contains("Opus 5.5") }) {
         Some(b) => b.rect
-        None => { let __mbt_aa_17976 = "\{tag}: no model button: \{t.semantics_dump()}"; panic("abort: fail at newchat_nodes_wbtest.mbt:235: " + __mbt_aa_17976) }
+        None => { let __mbt_aa_17979 = "\{tag}: no model button: \{t.semantics_dump()}"; panic("abort: fail at newchat_nodes_wbtest.mbt:235: " + __mbt_aa_17979) }
       }
       let send_mid = send.1 + send.3 / 2.0
       let attach_mid = attach.1 + attach.3 / 2.0
       let preset_mid = preset.1 + preset.3 / 2.0
       let model_mid = model.1 + model.3 / 2.0
-      { let __mbt_aa_17977 = (preset_mid - send_mid).abs() < 4.0 &&
+      { let __mbt_aa_17980 = (preset_mid - send_mid).abs() < 4.0 &&
         (model_mid - send_mid).abs() < 4.0 &&
-        (attach_mid - send_mid).abs() < 4.0; let __mbt_aa_17978 : String = "\{tag}: footer wrapped onto a third line: preset=\{ui::rect_text(preset)} model=\{ui::rect_text(model)} attach=\{ui::rect_text(attach)} send=\{ui::rect_text(send)}"; if !(__mbt_aa_17977) { panic("assertion failed at newchat_nodes_wbtest.mbt:241: " + __mbt_aa_17978) } }
-      { let __mbt_aa_17979 = preset.0 >= attach.0 + attach.2 + 3.5 && model.0 + model.2 <= send.0 - 3.5; let __mbt_aa_17980 : String = "\{tag}: choosers crowd or overlap attach or send: preset=\{ui::rect_text(preset)} model=\{ui::rect_text(model)} attach=\{ui::rect_text(attach)} send=\{ui::rect_text(send)}"; if !(__mbt_aa_17979) { panic("assertion failed at newchat_nodes_wbtest.mbt:247: " + __mbt_aa_17980) } }
+        (attach_mid - send_mid).abs() < 4.0; let __mbt_aa_17981 : String = "\{tag}: footer wrapped onto a third line: preset=\{ui::rect_text(preset)} model=\{ui::rect_text(model)} attach=\{ui::rect_text(attach)} send=\{ui::rect_text(send)}"; if !(__mbt_aa_17980) { panic("assertion failed at newchat_nodes_wbtest.mbt:241: " + __mbt_aa_17981) } }
+      { let __mbt_aa_17982 = preset.0 >= attach.0 + attach.2 + 3.5 && model.0 + model.2 <= send.0 - 3.5; let __mbt_aa_17983 : String = "\{tag}: choosers crowd or overlap attach or send: preset=\{ui::rect_text(preset)} model=\{ui::rect_text(model)} attach=\{ui::rect_text(attach)} send=\{ui::rect_text(send)}"; if !(__mbt_aa_17982) { panic("assertion failed at newchat_nodes_wbtest.mbt:247: " + __mbt_aa_17983) } }
       let faults = mbt_compat::arr_filter(t.audit(), fn(f) { !f.contains("edge_node.mbt") })
-      { let __mbt_aa_17981 = faults; let __mbt_aa_17982 : String = "\{tag}: audit faults: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = faults; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_17981 == []) { panic("assert_eq failed at newchat_nodes_wbtest.mbt:252" + ": " + __mbt_aa_17982) } }
+      { let __mbt_aa_17984 = faults; let __mbt_aa_17985 : String = "\{tag}: audit faults: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = faults; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_17984 == []) { panic("assert_eq failed at newchat_nodes_wbtest.mbt:252" + ": " + __mbt_aa_17985) } }
     }
   }
   // When nothing more can be dropped (narrowest wide pane + 1.3x text + long model name without a short name),
@@ -276,7 +276,7 @@ test "wide new-chat composer keeps choosers, attach and send on one footer row w
   n.d_profile = "alex.lin@example.com · Ultra 20x · team"
   n.effort = "high"
   let long_name = "Anthropic Claude Opus 5.5 Extended Thinking Preview Very Long Model Name"
-  let src : sfbase::Source = { let __mbt_su_b_17983 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
+  let src : sfbase::Source = { let __mbt_su_b_17986 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
     let tv = (base.topic_read)(name, params)
     if name != "newChat" {
       return tv
@@ -305,11 +305,11 @@ test "wide new-chat composer keeps choosers, attach and send on one footer row w
           }
           _ => ()
         }
-        { let __mbt_su_b_17984 : sfbase::Topic = tv; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(next_root)), error: __mbt_su_b_17984.error, version: __mbt_su_b_17984.version } }
+        { let __mbt_su_b_17987 : sfbase::Topic = tv; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(next_root)), error: __mbt_su_b_17987.error, version: __mbt_su_b_17987.version } }
       }
       _ => tv
     }
-  }, topic_key: __mbt_su_b_17983.topic_key, topic_keyed: __mbt_su_b_17983.topic_keyed, topic_scope: __mbt_su_b_17983.topic_scope, topic_alive: __mbt_su_b_17983.topic_alive, topic_lease_own: __mbt_su_b_17983.topic_lease_own, waits: __mbt_su_b_17983.waits, generation: __mbt_su_b_17983.generation, call: __mbt_su_b_17983.call, call_bytes: __mbt_su_b_17983.call_bytes, read_bytes: __mbt_su_b_17983.read_bytes, read_going: __mbt_su_b_17983.read_going, stream: __mbt_su_b_17983.stream, cancel: __mbt_su_b_17983.cancel, sign_in: __mbt_su_b_17983.sign_in, signing_in: __mbt_su_b_17983.signing_in, sign_in_step: __mbt_su_b_17983.sign_in_step, picture: __mbt_su_b_17983.picture, picture_waits: __mbt_su_b_17983.picture_waits, fatal: __mbt_su_b_17983.fatal, file: __mbt_su_b_17983.file, poster: __mbt_su_b_17983.poster, draft_picture: __mbt_su_b_17983.draft_picture, images: __mbt_su_b_17983.images, now: __mbt_su_b_17983.now, leave: __mbt_su_b_17983.leave, release: __mbt_su_b_17983.release, refresh: __mbt_su_b_17983.refresh, read_only: __mbt_su_b_17983.read_only, reads_ahead: __mbt_su_b_17983.reads_ahead, asks_devices: __mbt_su_b_17983.asks_devices, asks_outline: __mbt_su_b_17983.asks_outline, switches_ahead: __mbt_su_b_17983.switches_ahead, asks_station_updates: __mbt_su_b_17983.asks_station_updates, asks_station_move: __mbt_su_b_17983.asks_station_move, asks_station_workspaces: __mbt_su_b_17983.asks_station_workspaces, asks_terminals: __mbt_su_b_17983.asks_terminals, asks_agent_rates: __mbt_su_b_17983.asks_agent_rates, swr_views: __mbt_su_b_17983.swr_views, gates_opens: __mbt_su_b_17983.gates_opens } }
+  }, topic_key: __mbt_su_b_17986.topic_key, topic_keyed: __mbt_su_b_17986.topic_keyed, topic_scope: __mbt_su_b_17986.topic_scope, topic_alive: __mbt_su_b_17986.topic_alive, topic_lease_own: __mbt_su_b_17986.topic_lease_own, waits: __mbt_su_b_17986.waits, generation: __mbt_su_b_17986.generation, call: __mbt_su_b_17986.call, call_bytes: __mbt_su_b_17986.call_bytes, read_bytes: __mbt_su_b_17986.read_bytes, read_going: __mbt_su_b_17986.read_going, stream: __mbt_su_b_17986.stream, cancel: __mbt_su_b_17986.cancel, sign_in: __mbt_su_b_17986.sign_in, signing_in: __mbt_su_b_17986.signing_in, sign_in_step: __mbt_su_b_17986.sign_in_step, picture: __mbt_su_b_17986.picture, picture_waits: __mbt_su_b_17986.picture_waits, fatal: __mbt_su_b_17986.fatal, file: __mbt_su_b_17986.file, poster: __mbt_su_b_17986.poster, draft_picture: __mbt_su_b_17986.draft_picture, images: __mbt_su_b_17986.images, now: __mbt_su_b_17986.now, leave: __mbt_su_b_17986.leave, release: __mbt_su_b_17986.release, refresh: __mbt_su_b_17986.refresh, read_only: __mbt_su_b_17986.read_only, reads_ahead: __mbt_su_b_17986.reads_ahead, asks_devices: __mbt_su_b_17986.asks_devices, asks_outline: __mbt_su_b_17986.asks_outline, switches_ahead: __mbt_su_b_17986.switches_ahead, asks_station_updates: __mbt_su_b_17986.asks_station_updates, asks_station_move: __mbt_su_b_17986.asks_station_move, asks_station_workspaces: __mbt_su_b_17986.asks_station_workspaces, asks_terminals: __mbt_su_b_17986.asks_terminals, asks_agent_rates: __mbt_su_b_17986.asks_agent_rates, swr_views: __mbt_su_b_17986.swr_views, gates_opens: __mbt_su_b_17986.gates_opens } }
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=960.0, h=800.0, platform=3, loc="src/sfapp/newchat_nodes_wbtest.mbt:303:11-303:100@stillfail")
   t.set_font_scale(1.3)
   open_mode("newchat")
@@ -317,28 +317,28 @@ test "wide new-chat composer keeps choosers, attach and send on one footer row w
   t.run_for(ui::move_most_ms)
   let send = match t.query(.Button, label=sf::t("web-main.composer.send")) {
     Some(b) => b.rect
-    Option::None => { let __mbt_aa_17985 = "1.3x long model: no send button: \{t.semantics_dump()}"; panic("abort: fail at newchat_nodes_wbtest.mbt:310: " + __mbt_aa_17985) }
+    Option::None => { let __mbt_aa_17988 = "1.3x long model: no send button: \{t.semantics_dump()}"; panic("abort: fail at newchat_nodes_wbtest.mbt:310: " + __mbt_aa_17988) }
   }
   let attach = match t.query(.Button, label="发送文件") {
     Some(b) => b.rect
-    Option::None => { let __mbt_aa_17986 = "1.3x long model: no attach button: \{t.semantics_dump()}"; panic("abort: fail at newchat_nodes_wbtest.mbt:314: " + __mbt_aa_17986) }
+    Option::None => { let __mbt_aa_17989 = "1.3x long model: no attach button: \{t.semantics_dump()}"; panic("abort: fail at newchat_nodes_wbtest.mbt:314: " + __mbt_aa_17989) }
   }
   let preset = match t.query(.Button, label="预设") {
     Some(b) => b.rect
-    Option::None => { let __mbt_aa_17987 = "1.3x long model: no preset button: \{t.semantics_dump()}"; panic("abort: fail at newchat_nodes_wbtest.mbt:318: " + __mbt_aa_17987) }
+    Option::None => { let __mbt_aa_17990 = "1.3x long model: no preset button: \{t.semantics_dump()}"; panic("abort: fail at newchat_nodes_wbtest.mbt:318: " + __mbt_aa_17990) }
   }
   let model = match mbt_compat::arr_iter(t.all(.Button)).find_first(fn(b) { b.label.contains(long_name) }) {
     Some(b) => b.rect
-    None => { let __mbt_aa_17988 = "1.3x long model: no model button: \{t.semantics_dump()}"; panic("abort: fail at newchat_nodes_wbtest.mbt:322: " + __mbt_aa_17988) }
+    None => { let __mbt_aa_17991 = "1.3x long model: no model button: \{t.semantics_dump()}"; panic("abort: fail at newchat_nodes_wbtest.mbt:322: " + __mbt_aa_17991) }
   }
   let send_mid = send.1 + send.3 / 2.0
   let attach_mid = attach.1 + attach.3 / 2.0
   let preset_mid = preset.1 + preset.3 / 2.0
   let model_mid = model.1 + model.3 / 2.0
-  { let __mbt_aa_17989 = (preset_mid - send_mid).abs() < 4.0 &&
+  { let __mbt_aa_17992 = (preset_mid - send_mid).abs() < 4.0 &&
     (model_mid - send_mid).abs() < 4.0 &&
-    (attach_mid - send_mid).abs() < 4.0; let __mbt_aa_17990 : String = "1.3x long model: footer wrapped: preset=\{ui::rect_text(preset)} model=\{ui::rect_text(model)} attach=\{ui::rect_text(attach)} send=\{ui::rect_text(send)}"; if !(__mbt_aa_17989) { panic("assertion failed at newchat_nodes_wbtest.mbt:328: " + __mbt_aa_17990) } }
-  { let __mbt_aa_17991 = preset.0 >= attach.0 + attach.2 + 3.5 && model.0 + model.2 <= send.0 - 3.5; let __mbt_aa_17992 : String = "1.3x long model: model ran into send button: preset=\{ui::rect_text(preset)} model=\{ui::rect_text(model)} attach=\{ui::rect_text(attach)} send=\{ui::rect_text(send)}"; if !(__mbt_aa_17991) { panic("assertion failed at newchat_nodes_wbtest.mbt:334: " + __mbt_aa_17992) } }
+    (attach_mid - send_mid).abs() < 4.0; let __mbt_aa_17993 : String = "1.3x long model: footer wrapped: preset=\{ui::rect_text(preset)} model=\{ui::rect_text(model)} attach=\{ui::rect_text(attach)} send=\{ui::rect_text(send)}"; if !(__mbt_aa_17992) { panic("assertion failed at newchat_nodes_wbtest.mbt:328: " + __mbt_aa_17993) } }
+  { let __mbt_aa_17994 = preset.0 >= attach.0 + attach.2 + 3.5 && model.0 + model.2 <= send.0 - 3.5; let __mbt_aa_17995 : String = "1.3x long model: model ran into send button: preset=\{ui::rect_text(preset)} model=\{ui::rect_text(model)} attach=\{ui::rect_text(attach)} send=\{ui::rect_text(send)}"; if !(__mbt_aa_17994) { panic("assertion failed at newchat_nodes_wbtest.mbt:334: " + __mbt_aa_17995) } }
   let faults = mbt_compat::arr_filter(t.audit(), fn(f) { !f.contains("edge_node.mbt") })
-  { let __mbt_aa_17993 = faults; let __mbt_aa_17994 : String = "1.3x long model: audit faults: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = faults; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_17993 == []) { panic("assert_eq failed at newchat_nodes_wbtest.mbt:339" + ": " + __mbt_aa_17994) } }
+  { let __mbt_aa_17996 = faults; let __mbt_aa_17997 : String = "1.3x long model: audit faults: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = faults; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_17996 == []) { panic("assert_eq failed at newchat_nodes_wbtest.mbt:339" + ": " + __mbt_aa_17997) } }
 }

@@ -50,8 +50,8 @@ test "a picture of a chat's page made as nodes, out of sight at its foot on a ph
   // (home-after.png, its bytes as the fixture hands them over)
   let (src, bytes) = ("mem:fixture/home-after.png", 31398)
   let t = chat_pictures_open(390.0, 844.0, "compact", false)
-  { let __mbt_aa_6680 = picture_drawn(t, src); if !(__mbt_aa_6680 == Option::None) { panic("assert_eq failed at chat_pictures_scrolled_wbtest.mbt:36") } }
-  { let __mbt_aa_6681 = pictures_asked(t, bytes); let __mbt_aa_6682 = 0; if !(__mbt_aa_6681 == __mbt_aa_6682) { panic("assert_eq failed at chat_pictures_scrolled_wbtest.mbt:37") } }
+  { let __mbt_aa_6683 = picture_drawn(t, src); if !(__mbt_aa_6683 == Option::None) { panic("assert_eq failed at chat_pictures_scrolled_wbtest.mbt:36") } }
+  { let __mbt_aa_6684 = pictures_asked(t, bytes); let __mbt_aa_6685 = 0; if !(__mbt_aa_6684 == __mbt_aa_6685) { panic("assert_eq failed at chat_pictures_scrolled_wbtest.mbt:37") } }
   // (notch by notch, each looked at once its glide is over)
   let first : mbt_compat::Ref[Option[(Double, Double)]] = mbt_compat::ref_new(Option::None)
   let look = fn() {
@@ -73,18 +73,18 @@ test "a picture of a chat's page made as nodes, out of sight at its foot on a ph
   match first.v {
     Some((w, h)) => {
 
-      { let __mbt_aa_6684 = pictures_asked(t, bytes); let __mbt_aa_6685 = 1; if !(__mbt_aa_6684 == __mbt_aa_6685) { panic("assert_eq failed at chat_pictures_scrolled_wbtest.mbt:57") } }
+      { let __mbt_aa_6687 = pictures_asked(t, bytes); let __mbt_aa_6688 = 1; if !(__mbt_aa_6687 == __mbt_aa_6688) { panic("assert_eq failed at chat_pictures_scrolled_wbtest.mbt:57") } }
       // (an old message's picture: its own size as it first shows, the same once a reveal would be over)
       t.run_for(sf::reveal_ms)
       match picture_drawn(t, src) {
         Some((_, _, rw, rh, _)) => {
 
-          { let __mbt_aa_6687 = w == rw && h == rh; let __mbt_aa_6688 : String = "as it first shows \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = (w, h); mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1))]) })}, at rest \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = (rw, rh); mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1))]) })}"; if !(__mbt_aa_6687) { panic("assertion failed at chat_pictures_scrolled_wbtest.mbt:61: " + __mbt_aa_6688) } }
+          { let __mbt_aa_6690 = w == rw && h == rh; let __mbt_aa_6691 : String = "as it first shows \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = (w, h); mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1))]) })}, at rest \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = (rw, rh); mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_0.1))]) })}"; if !(__mbt_aa_6690) { panic("assertion failed at chat_pictures_scrolled_wbtest.mbt:61: " + __mbt_aa_6691) } }
         }
-        _ => { { let __mbt_aa_6686 = "\{src} gone from sight"; panic("abort: fail at chat_pictures_scrolled_wbtest.mbt:60: " + __mbt_aa_6686) } }
+        _ => { { let __mbt_aa_6689 = "\{src} gone from sight"; panic("abort: fail at chat_pictures_scrolled_wbtest.mbt:60: " + __mbt_aa_6689) } }
       }
     }
-    _ => { { let __mbt_aa_6683 = "\{src} never scrolled into sight"; panic("abort: fail at chat_pictures_scrolled_wbtest.mbt:56: " + __mbt_aa_6683) } }
+    _ => { { let __mbt_aa_6686 = "\{src} never scrolled into sight"; panic("abort: fail at chat_pictures_scrolled_wbtest.mbt:56: " + __mbt_aa_6686) } }
   }
 }
 

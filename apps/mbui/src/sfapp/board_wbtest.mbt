@@ -2483,40 +2483,57 @@ test "大屏: 看板按项目分列遵循核心 collator 排序（混合大小�
   new_run()
   let base = fixture("board-projects-grouped")
   let ordered_projects = ["AFFiNE", "board", "group", "Monoid", "阿波罗", "中文项目"]
+  let mk_coll_row = fn(idx : Int, proj : String, pinned : Bool, last_at : Int) -> Json {
+    {
+      "id": Json::string("ws1/st1/coll-" + idx.to_string()),
+      "session": Json::string("coll-" + idx.to_string()),
+      "station": Json::string("ws1/st1"),
+      "stationName": Json::string("Willow"),
+      "title": Json::string("会话 " + proj),
+      "project": Json::string(proj),
+      "state": Json::string("idle"),
+      "pinned": Json::boolean(pinned),
+      "unread": Json::boolean(false),
+      "time": { "lastActiveAt": Json::number(last_at.to_double()) },
+    }
+  }
   let collated_src : Source = {
     ..base,
     topic_read: fn(topic, params) {
       let got = base.topic(topic, params).get().snapshot()
-      if topic == "chats" && params.get("groupBy") == Some(Json::string("project")) {
+      if topic == "chats" {
         match got.value {
           Some(Object(m)) => {
-            let mk_row = fn(idx : Int, proj : String) -> Json {
-              {
-                "id": Json::string("ws1/st1/coll-" + idx.to_string()),
-                "session": Json::string("coll-" + idx.to_string()),
-                "station": Json::string("ws1/st1"),
-                "stationName": Json::string("Willow"),
-                "title": Json::string("会话 " + proj),
-                "project": Json::string(proj),
-                "state": Json::string("idle"),
-                "unread": Json::boolean(false),
-                "time": { "lastActiveAt": Json::number((1796300000 - idx * 60).to_double()) },
-              }
-            }
-            let groups : Array[Json] = []
-            for idx, proj in ordered_projects {
-              groups.push({
-                "key": Json::string("project:" + proj),
-                "kind": Json::string("project"),
-                "label": Json::string(proj),
-                "project": Json::string(proj),
-                "chatCount": Json::number(1.0),
-                "items": Json::array([mk_row(idx, proj)]),
-              })
-            }
             let m2 = m.copy()
-            m2["days"] = Json::array([])
-            m2["groups"] = Json::array(groups)
+            if params.get("groupBy") == Some(Json::string("project")) {
+              let groups : Array[Json] = []
+              for idx, proj in ordered_projects {
+                let pinned = proj == "中文项目"
+                let last_at = 1796300000 + idx * 60
+                groups.push({
+                  "key": Json::string("project:" + proj),
+                  "kind": Json::string("project"),
+                  "label": Json::string(proj),
+                  "project": Json::string(proj),
+                  "chatCount": Json::number(1.0),
+                  "items": Json::array([mk_coll_row(idx, proj, pinned, last_at)]),
+                })
+              }
+              m2["days"] = Json::array([])
+              m2["groups"] = Json::array(groups)
+            } else {
+              // 按全局时间顺序：置顶的「中文项目」最前，其余按 lastActiveAt 倒序（阿波罗 > Monoid > group > board > AFFiNE）
+              let by_time : Array[Json] = [
+                mk_coll_row(5, "中文项目", true, 1796300300),
+                mk_coll_row(4, "阿波罗", false, 1796300240),
+                mk_coll_row(3, "Monoid", false, 1796300180),
+                mk_coll_row(2, "group", false, 1796300120),
+                mk_coll_row(1, "board", false, 1796300060),
+                mk_coll_row(0, "AFFiNE", false, 1796300000),
+              ]
+              m2["days"] = Json::array([{ "label": Json::string("今天"), "items": Json::array(by_time) }])
+              m2.remove("groups")
+            }
             { ..got, value: Some(Json::object(m2)) }
           }
           _ => got
@@ -2536,6 +2553,21 @@ test "大屏: 看板按项目分列遵循核心 collator 排序（混合大小�
     assert_true(x > prev_x, msg="project \{proj} x=\{x} should be > prev_x=\{prev_x}")
     prev_x = x
   }
+  assert_eq(board_faults(t), [])
+
+  // 1b. 宽屏处于「按项目」分组时缩成窄屏：窄屏按状态分列，卡片仍保持全局置顶优先 + 最近活动倒序，不被项目分组打散
+  t.resize(420.0, 900.0)
+  t.run_for(@ui.move_most_ms)
+  t.click(Tab, label="待收口 6")
+  t.run_for(@ui.move_most_ms)
+  let y_zh = board_words_at(t, "会话 中文项目").map(fn(r) { r.1 }).unwrap_or(-1.0)
+  let y_apollo = board_words_at(t, "会话 阿波罗").map(fn(r) { r.1 }).unwrap_or(-1.0)
+  let y_monoid = board_words_at(t, "会话 Monoid").map(fn(r) { r.1 }).unwrap_or(-1.0)
+  let y_affine = board_words_at(t, "会话 AFFiNE").map(fn(r) { r.1 }).unwrap_or(-1.0)
+  assert_true(
+    y_zh >= 0.0 && y_apollo > y_zh && y_monoid > y_apollo && y_affine > y_monoid,
+    msg="narrow lane should keep global pinned+recency order: zh=\{y_zh} apollo=\{y_apollo} monoid=\{y_monoid} affine=\{y_affine}",
+  )
   assert_eq(board_faults(t), [])
 
   // 2. 显示面板打开期间 projects 能力从 Off -> On 时，面板宽度响应式扩展而不挤压 4 个分段选项

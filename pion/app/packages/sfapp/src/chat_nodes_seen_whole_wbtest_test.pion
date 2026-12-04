@@ -66,7 +66,7 @@ fn sw_run(screen : (String, Double, Double, Int), said : Bool) -> (Array[SwTold]
   let base = sffixture::fixture("chat")
   let told : Array[SwTold] = []
   let now : mbt_compat::Ref[() -> Double] = mbt_compat::ref_new(fn() { -1.0 })
-  let src : sfbase::Source = { let __mbt_su_b_5450 : sfbase::Source = base; sfbase::Source::{ topic_read: __mbt_su_b_5450.topic_read, topic_key: __mbt_su_b_5450.topic_key, topic_keyed: __mbt_su_b_5450.topic_keyed, topic_scope: __mbt_su_b_5450.topic_scope, topic_alive: __mbt_su_b_5450.topic_alive, topic_lease_own: __mbt_su_b_5450.topic_lease_own, waits: __mbt_su_b_5450.waits, generation: __mbt_su_b_5450.generation, call: fn(name, params, done) {
+  let src : sfbase::Source = { let __mbt_su_b_5453 : sfbase::Source = base; sfbase::Source::{ topic_read: __mbt_su_b_5453.topic_read, topic_key: __mbt_su_b_5453.topic_key, topic_keyed: __mbt_su_b_5453.topic_keyed, topic_scope: __mbt_su_b_5453.topic_scope, topic_alive: __mbt_su_b_5453.topic_alive, topic_lease_own: __mbt_su_b_5453.topic_lease_own, waits: __mbt_su_b_5453.waits, generation: __mbt_su_b_5453.generation, call: fn(name, params, done) {
     if name == "client.focus" {
       match settings::field(Some(params), "chat") {
         Some(chat) =>
@@ -80,7 +80,7 @@ fn sw_run(screen : (String, Double, Double, Int), said : Bool) -> (Array[SwTold]
       }
     }
     (base.call)(name, params, done)
-  }, call_bytes: __mbt_su_b_5450.call_bytes, read_bytes: __mbt_su_b_5450.read_bytes, read_going: __mbt_su_b_5450.read_going, stream: __mbt_su_b_5450.stream, cancel: __mbt_su_b_5450.cancel, sign_in: __mbt_su_b_5450.sign_in, signing_in: __mbt_su_b_5450.signing_in, sign_in_step: __mbt_su_b_5450.sign_in_step, picture: __mbt_su_b_5450.picture, picture_waits: __mbt_su_b_5450.picture_waits, fatal: __mbt_su_b_5450.fatal, file: __mbt_su_b_5450.file, poster: __mbt_su_b_5450.poster, draft_picture: __mbt_su_b_5450.draft_picture, images: __mbt_su_b_5450.images, now: __mbt_su_b_5450.now, leave: __mbt_su_b_5450.leave, release: __mbt_su_b_5450.release, refresh: __mbt_su_b_5450.refresh, read_only: __mbt_su_b_5450.read_only, reads_ahead: __mbt_su_b_5450.reads_ahead, asks_devices: __mbt_su_b_5450.asks_devices, asks_outline: __mbt_su_b_5450.asks_outline, switches_ahead: __mbt_su_b_5450.switches_ahead, asks_station_updates: __mbt_su_b_5450.asks_station_updates, asks_station_move: __mbt_su_b_5450.asks_station_move, asks_station_workspaces: __mbt_su_b_5450.asks_station_workspaces, asks_terminals: __mbt_su_b_5450.asks_terminals, asks_agent_rates: __mbt_su_b_5450.asks_agent_rates, swr_views: __mbt_su_b_5450.swr_views, gates_opens: __mbt_su_b_5450.gates_opens } }
+  }, call_bytes: __mbt_su_b_5453.call_bytes, read_bytes: __mbt_su_b_5453.read_bytes, read_going: __mbt_su_b_5453.read_going, stream: __mbt_su_b_5453.stream, cancel: __mbt_su_b_5453.cancel, sign_in: __mbt_su_b_5453.sign_in, signing_in: __mbt_su_b_5453.signing_in, sign_in_step: __mbt_su_b_5453.sign_in_step, picture: __mbt_su_b_5453.picture, picture_waits: __mbt_su_b_5453.picture_waits, fatal: __mbt_su_b_5453.fatal, file: __mbt_su_b_5453.file, poster: __mbt_su_b_5453.poster, draft_picture: __mbt_su_b_5453.draft_picture, images: __mbt_su_b_5453.images, now: __mbt_su_b_5453.now, leave: __mbt_su_b_5453.leave, release: __mbt_su_b_5453.release, refresh: __mbt_su_b_5453.refresh, read_only: __mbt_su_b_5453.read_only, reads_ahead: __mbt_su_b_5453.reads_ahead, asks_devices: __mbt_su_b_5453.asks_devices, asks_outline: __mbt_su_b_5453.asks_outline, switches_ahead: __mbt_su_b_5453.switches_ahead, asks_station_updates: __mbt_su_b_5453.asks_station_updates, asks_station_move: __mbt_su_b_5453.asks_station_move, asks_station_workspaces: __mbt_su_b_5453.asks_station_workspaces, asks_terminals: __mbt_su_b_5453.asks_terminals, asks_agent_rates: __mbt_su_b_5453.asks_agent_rates, swr_views: __mbt_su_b_5453.swr_views, gates_opens: __mbt_su_b_5453.gates_opens } }
   sfbase::open_chat(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" })
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=w, h=h, platform=platform, loc="src/sfapp/chat_nodes_seen_whole_wbtest.mbt:71:11-71:89@stillfail")
   now.v = fn() { t.time() }
@@ -104,14 +104,14 @@ fn sw_run(screen : (String, Double, Double, Int), said : Bool) -> (Array[SwTold]
   t.run_shown(600.0)
   t.each_frame(Option::None)
   sffixture::fix_clock.v = Option::None
-  (({ let __mbt_sl_5451 = told; mbt_compat::array_slice_clamp(__mbt_sl_5451, from, __mbt_sl_5451.length()) }), cause, ends, frames)
+  (({ let __mbt_sl_5454 = told; mbt_compat::array_slice_clamp(__mbt_sl_5454, from, __mbt_sl_5454.length()) }), cause, ends, frames)
 }
 
 ///|
 /// The first frame from which the words are drawn whole (opaque, where and as tall as they rest, in the last frame) on;
 /// none where they never are.
 fn sw_whole_at(frames : Array[SwDrawn]) -> Option[Double] {
-  let (ry, rh) = match (match mbt_compat::arr_last(frames) { Option::Some(__mbt_sp_5452) => match __mbt_sp_5452.words { Some((_, ry, rh)) => Option::Some((ry, rh)), _ => Option::None }, _ => Option::None }) { Option::Some(__mbt_gv_5453) => __mbt_gv_5453, Option::None => { return Option::None } }
+  let (ry, rh) = match (match mbt_compat::arr_last(frames) { Option::Some(__mbt_sp_5455) => match __mbt_sp_5455.words { Some((_, ry, rh)) => Option::Some((ry, rh)), _ => Option::None }, _ => Option::None }) { Option::Some(__mbt_gv_5456) => __mbt_gv_5456, Option::None => { return Option::None } }
   let mut at : Option[Double] = Option::None
   for f in frames {
     match f.words {
@@ -133,26 +133,26 @@ test "chat as nodes, a message said at its foot at its end: the end told not see
     match sw_whole_at(frames) {
       Some(whole) => {
 
-        { let __mbt_aa_5455 = whole > cause; let __mbt_aa_5456 : String = "\{name}: its words whole at \{mbt_compat::double_to_string(whole)}, the change at \{mbt_compat::double_to_string(cause)}"; if !(__mbt_aa_5455) { panic("assertion failed at chat_nodes_seen_whole_wbtest.mbt:120: " + __mbt_aa_5456) } }
+        { let __mbt_aa_5458 = whole > cause; let __mbt_aa_5459 : String = "\{name}: its words whole at \{mbt_compat::double_to_string(whole)}, the change at \{mbt_compat::double_to_string(cause)}"; if !(__mbt_aa_5458) { panic("assertion failed at chat_nodes_seen_whole_wbtest.mbt:120: " + __mbt_aa_5459) } }
         let s = mbt_compat::arr_map(told, fn(x) { "\{mbt_compat::double_to_string(x.at)} end=\{x.end} seen=\{mbt_compat::double_to_string(x.seen)}" }).join("; ")
         // (at the change: the end not seen)
-        match ({ let __mbt_ap_5458 = told; if __mbt_ap_5458.length() >= 1 { let first = __mbt_ap_5458[0]; Option::Some({
+        match ({ let __mbt_ap_5461 = told; if __mbt_ap_5461.length() >= 1 { let first = __mbt_ap_5461[0]; Option::Some({
 
-          { let __mbt_aa_5459 = first.at == cause && !first.end && first.seen < 171.0; let __mbt_aa_5460 : String = "\{name}: \{s}"; if !(__mbt_aa_5459) { panic("assertion failed at chat_nodes_seen_whole_wbtest.mbt:124: " + __mbt_aa_5460) } }
+          { let __mbt_aa_5462 = first.at == cause && !first.end && first.seen < 171.0; let __mbt_aa_5463 : String = "\{name}: \{s}"; if !(__mbt_aa_5462) { panic("assertion failed at chat_nodes_seen_whole_wbtest.mbt:124: " + __mbt_aa_5463) } }
           // (never told read before its words are drawn whole)
           for x in told {
-            { let __mbt_aa_5461 = x.seen < 171.0 || x.at >= whole; let __mbt_aa_5462 : String = "\{name}: told it read at \{mbt_compat::double_to_string(x.at)}, its words whole at \{mbt_compat::double_to_string(whole)}: \{s}"; if !(__mbt_aa_5461) { panic("assertion failed at chat_nodes_seen_whole_wbtest.mbt:127: " + __mbt_aa_5462) } }
-            { let __mbt_aa_5463 = !x.end || x.at >= whole; let __mbt_aa_5464 : String = "\{name}: told the end seen at \{mbt_compat::double_to_string(x.at)}, its words whole at \{mbt_compat::double_to_string(whole)}: \{s}"; if !(__mbt_aa_5463) { panic("assertion failed at chat_nodes_seen_whole_wbtest.mbt:128: " + __mbt_aa_5464) } }
+            { let __mbt_aa_5464 = x.seen < 171.0 || x.at >= whole; let __mbt_aa_5465 : String = "\{name}: told it read at \{mbt_compat::double_to_string(x.at)}, its words whole at \{mbt_compat::double_to_string(whole)}: \{s}"; if !(__mbt_aa_5464) { panic("assertion failed at chat_nodes_seen_whole_wbtest.mbt:127: " + __mbt_aa_5465) } }
+            { let __mbt_aa_5466 = !x.end || x.at >= whole; let __mbt_aa_5467 : String = "\{name}: told the end seen at \{mbt_compat::double_to_string(x.at)}, its words whole at \{mbt_compat::double_to_string(whole)}: \{s}"; if !(__mbt_aa_5466) { panic("assertion failed at chat_nodes_seen_whole_wbtest.mbt:128: " + __mbt_aa_5467) } }
           }
           // (told the end seen and it read once, at its way's end, its words whole by then (on the host's pixels its row is
           // at its rest a frame or so before its way ends: mbui's rows_on_way))
           let read = mbt_compat::arr_filter(told, fn(x) { x.end && x.end_seq == 171.0 && x.seen == 171.0 })
-          { let __mbt_aa_5465 = read.length(); let __mbt_aa_5466 = 1; let __mbt_aa_5467 : String = "\{name}: \{s}"; if !(__mbt_aa_5465 == __mbt_aa_5466) { panic("assert_eq failed at chat_nodes_seen_whole_wbtest.mbt:133" + ": " + __mbt_aa_5467) } }
-          { let __mbt_aa_5468 = ends > cause && read[0].at == ends; let __mbt_aa_5469 : String = "\{name}: its way ends at \{mbt_compat::double_to_string(ends)}, its words whole at \{mbt_compat::double_to_string(whole)}: \{s}"; if !(__mbt_aa_5468) { panic("assertion failed at chat_nodes_seen_whole_wbtest.mbt:134: " + __mbt_aa_5469) } }
-          { let __mbt_aa_5470 = told.length(); let __mbt_aa_5471 = 2; let __mbt_aa_5472 : String = "\{name}: \{s}"; if !(__mbt_aa_5470 == __mbt_aa_5471) { panic("assert_eq failed at chat_nodes_seen_whole_wbtest.mbt:135" + ": " + __mbt_aa_5472) } }
-        }) } else { Option::None } }) { Option::Some(__mbt_gv_5473) => __mbt_gv_5473, Option::None => { { let __mbt_aa_5457 = "\{name}: nothing told"; panic("abort: fail at chat_nodes_seen_whole_wbtest.mbt:123: " + __mbt_aa_5457) } } }
+          { let __mbt_aa_5468 = read.length(); let __mbt_aa_5469 = 1; let __mbt_aa_5470 : String = "\{name}: \{s}"; if !(__mbt_aa_5468 == __mbt_aa_5469) { panic("assert_eq failed at chat_nodes_seen_whole_wbtest.mbt:133" + ": " + __mbt_aa_5470) } }
+          { let __mbt_aa_5471 = ends > cause && read[0].at == ends; let __mbt_aa_5472 : String = "\{name}: its way ends at \{mbt_compat::double_to_string(ends)}, its words whole at \{mbt_compat::double_to_string(whole)}: \{s}"; if !(__mbt_aa_5471) { panic("assertion failed at chat_nodes_seen_whole_wbtest.mbt:134: " + __mbt_aa_5472) } }
+          { let __mbt_aa_5473 = told.length(); let __mbt_aa_5474 = 2; let __mbt_aa_5475 : String = "\{name}: \{s}"; if !(__mbt_aa_5473 == __mbt_aa_5474) { panic("assert_eq failed at chat_nodes_seen_whole_wbtest.mbt:135" + ": " + __mbt_aa_5475) } }
+        }) } else { Option::None } }) { Option::Some(__mbt_gv_5476) => __mbt_gv_5476, Option::None => { { let __mbt_aa_5460 = "\{name}: nothing told"; panic("abort: fail at chat_nodes_seen_whole_wbtest.mbt:123: " + __mbt_aa_5460) } } }
       }
-      _ => { { let __mbt_aa_5454 = "\{name}: its words never drawn whole"; panic("abort: fail at chat_nodes_seen_whole_wbtest.mbt:119: " + __mbt_aa_5454) } }
+      _ => { { let __mbt_aa_5457 = "\{name}: its words never drawn whole"; panic("abort: fail at chat_nodes_seen_whole_wbtest.mbt:119: " + __mbt_aa_5457) } }
     }
   }
 }
@@ -163,9 +163,9 @@ test "chat as nodes, a message caught up on at its foot at its end: simply there
     let (told, cause, _, frames) = sw_run(screen, false)
     let name = screen.0
     let s = mbt_compat::arr_map(told, fn(x) { "\{mbt_compat::double_to_string(x.at)} end=\{x.end} endSeq=\{mbt_compat::double_to_string(x.end_seq)} seen=\{mbt_compat::double_to_string(x.seen)}" }).join("; ")
-    { let __mbt_aa_5474 = sw_whole_at(frames); let __mbt_aa_5475 = Some(cause); let __mbt_aa_5476 : String = "\{name}: its words whole in the change's frame"; if !(__mbt_aa_5474 == __mbt_aa_5475) { panic("assert_eq failed at chat_nodes_seen_whole_wbtest.mbt:145" + ": " + __mbt_aa_5476) } }
-    { let __mbt_aa_5477 = told.length(); let __mbt_aa_5478 = 1; let __mbt_aa_5479 : String = "\{name}: \{s}"; if !(__mbt_aa_5477 == __mbt_aa_5478) { panic("assert_eq failed at chat_nodes_seen_whole_wbtest.mbt:146" + ": " + __mbt_aa_5479) } }
-    { let __mbt_aa_5480 = told[0].at == cause && told[0].end && told[0].end_seq == 171.0 && told[0].seen == 171.0; let __mbt_aa_5481 : String = "\{name}: \{s}"; if !(__mbt_aa_5480) { panic("assertion failed at chat_nodes_seen_whole_wbtest.mbt:147: " + __mbt_aa_5481) } }
+    { let __mbt_aa_5477 = sw_whole_at(frames); let __mbt_aa_5478 = Some(cause); let __mbt_aa_5479 : String = "\{name}: its words whole in the change's frame"; if !(__mbt_aa_5477 == __mbt_aa_5478) { panic("assert_eq failed at chat_nodes_seen_whole_wbtest.mbt:145" + ": " + __mbt_aa_5479) } }
+    { let __mbt_aa_5480 = told.length(); let __mbt_aa_5481 = 1; let __mbt_aa_5482 : String = "\{name}: \{s}"; if !(__mbt_aa_5480 == __mbt_aa_5481) { panic("assert_eq failed at chat_nodes_seen_whole_wbtest.mbt:146" + ": " + __mbt_aa_5482) } }
+    { let __mbt_aa_5483 = told[0].at == cause && told[0].end && told[0].end_seq == 171.0 && told[0].seen == 171.0; let __mbt_aa_5484 : String = "\{name}: \{s}"; if !(__mbt_aa_5483) { panic("assertion failed at chat_nodes_seen_whole_wbtest.mbt:147: " + __mbt_aa_5484) } }
   }
 }
 
@@ -178,7 +178,7 @@ test "a long message drawn a block a piece, a chat's page made as nodes opened w
     let (_, _) = chat_nodes_calling(w, h, platform, calls, long=signals::signal([(3.0, paras)]), at=2.0)
     let seen = mbt_compat::arr_filter_map(mbt_compat::arr_filter(calls, fn(c) { c.0 == "client.focus" }), fn(c) { chat_nodes_focus_told(c.1).1 })
 
-    { let __mbt_aa_5482 = seen.length() > 0; let __mbt_aa_5483 : String = "\{name}: nothing told"; if !(__mbt_aa_5482) { panic("assertion failed at chat_nodes_seen_whole_wbtest.mbt:161: " + __mbt_aa_5483) } }
-    { let __mbt_aa_5484 = seen[seen.length() - 1]; let __mbt_aa_5485 = mbt_compat::MbtJson::Number(2.0, Option::None); let __mbt_aa_5486 : String = "\{name}: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = seen; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_repr_from_json(__mbt_dbg_a_0[__mbt_dbg_i_0])); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_5484 == __mbt_aa_5485) { panic("assert_eq failed at chat_nodes_seen_whole_wbtest.mbt:162" + ": " + __mbt_aa_5486) } }
+    { let __mbt_aa_5485 = seen.length() > 0; let __mbt_aa_5486 : String = "\{name}: nothing told"; if !(__mbt_aa_5485) { panic("assertion failed at chat_nodes_seen_whole_wbtest.mbt:161: " + __mbt_aa_5486) } }
+    { let __mbt_aa_5487 = seen[seen.length() - 1]; let __mbt_aa_5488 = mbt_compat::MbtJson::Number(2.0, Option::None); let __mbt_aa_5489 : String = "\{name}: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = seen; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_repr_from_json(__mbt_dbg_a_0[__mbt_dbg_i_0])); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_5487 == __mbt_aa_5488) { panic("assert_eq failed at chat_nodes_seen_whole_wbtest.mbt:162" + ": " + __mbt_aa_5489) } }
   }
 }

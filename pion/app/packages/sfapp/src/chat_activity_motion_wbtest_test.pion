@@ -102,7 +102,7 @@ fn cam_open(init_agent : mbt_compat::MbtJson, clock : mbt_compat::Ref[Double], e
   sf::presenters_reset()
   let base = sffixture::fixture("chat")
   let held : CamHeld = CamHeld::{ value: Option::None, version: 0, changes: signals::signal(0), ops: Option::None }
-  let inner : sfbase::Source = { let __mbt_su_b_2675 = base; let __mbt_su_f_2676 : () -> Double = fn() { clock.v }; let __mbt_su_f_2677 : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> sfbase::Topic = fn(name, params) {
+  let inner : sfbase::Source = { let __mbt_su_b_2678 = base; let __mbt_su_f_2679 : () -> Double = fn() { clock.v }; let __mbt_su_f_2680 : (String, mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> sfbase::Topic = fn(name, params) {
     let t = (base.topic_read)(name, params)
     guard cam_is_chat(name, params) else { return t }
     held.changes.get() |> ignore
@@ -131,13 +131,13 @@ fn cam_open(init_agent : mbt_compat::MbtJson, clock : mbt_compat::Ref[Double], e
       Some(v) => sfbase::Topic::{ value: Some(v), error: Option::None, version: 1 + held.version }
       Option::None => t
     }
-  }; let __mbt_su_f_2678 : (String, mbt_compat::MbtJson, (Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit) -> Unit = fn(name, params, done) {
+  }; let __mbt_su_f_2681 : (String, mbt_compat::MbtJson, (Result[mbt_compat::MbtJson, mbt_compat::MbtJson]) -> Unit) -> Unit = fn(name, params, done) {
     match name {
       "chat.send" => done(Ok(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("n", mbt_compat::MbtJson::Number(Double::from_bits(0x4079100000000000UL.reinterpret_as_int64()), Option::None))]))))
       "session.warm" | "client.focus" | "chat.place" => done(Ok(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_new())))
       _ => (base.call)(name, params, done)
     }
-  }; sfbase::Source::{ ..__mbt_su_b_2675, now: __mbt_su_f_2676, topic_read: __mbt_su_f_2677, call: __mbt_su_f_2678 } }
+  }; sfbase::Source::{ ..__mbt_su_b_2678, now: __mbt_su_f_2679, topic_read: __mbt_su_f_2680, call: __mbt_su_f_2681 } }
   let src = sffixture::round_trip_again(inner, 0.0, delta_of=fn(name, params) {
     if cam_is_chat(name, params) {
       held.ops
@@ -212,7 +212,7 @@ test "Chat Activity Anti-Silent-Snap: idle -> queued -> running slides smoothly 
   let (t, held) = cam_open(cam_agent_json("idle", false, Option::None, ""), clock, extra_msgs=[cam_person_msg_json(350, cam_base_msg)])
   let base_y = match p4_word_y(t, cam_base_msg) {
     Some(y) => y
-    Option::None => { let __mbt_aa_2679 = "baseline message not visible"; panic("abort: fail at chat_activity_motion_wbtest.mbt:242: " + __mbt_aa_2679) }
+    Option::None => { let __mbt_aa_2682 = "baseline message not visible"; panic("abort: fail at chat_activity_motion_wbtest.mbt:242: " + __mbt_aa_2682) }
   }
   // 1) idle -> queued (started=true, since=None): above message must slide up smoothly, not snap in 1 frame
   let slide_ys : Array[(Double, Double)] = []
@@ -226,11 +226,11 @@ test "Chat Activity Anti-Silent-Snap: idle -> queued -> running slides smoothly 
   t.draw()
   t.run_for(ui::move_most_ms)
   t.each_frame(Option::None)
-  { let __mbt_aa_2680 = t.find(sfbase::tr("android-chat.chat.working")) is Some(_); let __mbt_aa_2681 : String = "working row missing in queued state"; if !(__mbt_aa_2680) { panic("assertion failed at chat_activity_motion_wbtest.mbt:256: " + __mbt_aa_2681) } }
-  { let __mbt_aa_2682 = cam_word_y_alpha(t, "0s") is Option::None; let __mbt_aa_2683 : String = "clock should not appear while queued (since=None)"; if !(__mbt_aa_2682) { panic("assertion failed at chat_activity_motion_wbtest.mbt:257: " + __mbt_aa_2683) } }
-  { let __mbt_aa_2684 = slide_ys.length() >= 2; let __mbt_aa_2685 : String = "expected >= 2 slide samples, got \{slide_ys.length()}"; if !(__mbt_aa_2684) { panic("assertion failed at chat_activity_motion_wbtest.mbt:258: " + __mbt_aa_2685) } }
+  { let __mbt_aa_2683 = t.find(sfbase::tr("android-chat.chat.working")) is Some(_); let __mbt_aa_2684 : String = "working row missing in queued state"; if !(__mbt_aa_2683) { panic("assertion failed at chat_activity_motion_wbtest.mbt:256: " + __mbt_aa_2684) } }
+  { let __mbt_aa_2685 = cam_word_y_alpha(t, "0s") is Option::None; let __mbt_aa_2686 : String = "clock should not appear while queued (since=None)"; if !(__mbt_aa_2685) { panic("assertion failed at chat_activity_motion_wbtest.mbt:257: " + __mbt_aa_2686) } }
+  { let __mbt_aa_2687 = slide_ys.length() >= 2; let __mbt_aa_2688 : String = "expected >= 2 slide samples, got \{slide_ys.length()}"; if !(__mbt_aa_2687) { panic("assertion failed at chat_activity_motion_wbtest.mbt:258: " + __mbt_aa_2688) } }
   let end_y = slide_ys[slide_ys.length() - 1].1
-  { let __mbt_aa_2686 = base_y - end_y > 10.0; let __mbt_aa_2687 : String = "expected baseline message to slide up > 10pt (base=\{mbt_compat::double_to_string(base_y)}, end=\{mbt_compat::double_to_string(end_y)})"; if !(__mbt_aa_2686) { panic("assertion failed at chat_activity_motion_wbtest.mbt:260: " + __mbt_aa_2687) } }
+  { let __mbt_aa_2689 = base_y - end_y > 10.0; let __mbt_aa_2690 : String = "expected baseline message to slide up > 10pt (base=\{mbt_compat::double_to_string(base_y)}, end=\{mbt_compat::double_to_string(end_y)})"; if !(__mbt_aa_2689) { panic("assertion failed at chat_activity_motion_wbtest.mbt:260: " + __mbt_aa_2690) } }
   let dt = p4_step_dt(slide_ys)
   let mut mid_frames = 0
   for s in slide_ys {
@@ -239,7 +239,7 @@ test "Chat Activity Anti-Silent-Snap: idle -> queued -> running slides smoothly 
     }
   }
   let need = if dt <= 50.0 { 2 } else { 1 }
-  { let __mbt_aa_2688 = mid_frames >= need; let __mbt_aa_2689 : String = "queued arrival snapped @dt=\{mbt_compat::double_to_string(dt)}ms (base=\{mbt_compat::double_to_string(base_y)}, end=\{mbt_compat::double_to_string(end_y)}, mid=\{mid_frames})"; if !(__mbt_aa_2688) { panic("assertion failed at chat_activity_motion_wbtest.mbt:272: " + __mbt_aa_2689) } }
+  { let __mbt_aa_2691 = mid_frames >= need; let __mbt_aa_2692 : String = "queued arrival snapped @dt=\{mbt_compat::double_to_string(dt)}ms (base=\{mbt_compat::double_to_string(base_y)}, end=\{mbt_compat::double_to_string(end_y)}, mid=\{mid_frames})"; if !(__mbt_aa_2691) { panic("assertion failed at chat_activity_motion_wbtest.mbt:272: " + __mbt_aa_2692) } }
   // 2) queued -> running (since=Some): elapsed clock must fade in from 0 -> 1 smoothly
   let clock_fades : Array[(Double, Double)] = []
   t.each_frame(Some(fn() {
@@ -253,11 +253,11 @@ test "Chat Activity Anti-Silent-Snap: idle -> queued -> running slides smoothly 
   t.run_for(ui::move_most_ms)
   t.each_frame(Option::None)
   match cam_word_alpha(t, "0s") {
-    Some(a) => { let __mbt_aa_2690 = a > 0.99; let __mbt_aa_2691 : String = "clock did not reach full alpha (got \{mbt_compat::double_to_string(a)})"; if !(__mbt_aa_2690) { panic("assertion failed at chat_activity_motion_wbtest.mbt:291: " + __mbt_aa_2691) } }
-    Option::None => { let __mbt_aa_2692 = "clock 0s missing after queued -> running"; panic("abort: fail at chat_activity_motion_wbtest.mbt:292: " + __mbt_aa_2692) }
+    Some(a) => { let __mbt_aa_2693 = a > 0.99; let __mbt_aa_2694 : String = "clock did not reach full alpha (got \{mbt_compat::double_to_string(a)})"; if !(__mbt_aa_2693) { panic("assertion failed at chat_activity_motion_wbtest.mbt:291: " + __mbt_aa_2694) } }
+    Option::None => { let __mbt_aa_2695 = "clock 0s missing after queued -> running"; panic("abort: fail at chat_activity_motion_wbtest.mbt:292: " + __mbt_aa_2695) }
   }
   let need_fades = if dt <= 20.0 { 2 } else { 1 }
-  { let __mbt_aa_2693 = clock_fades.length() >= need_fades; let __mbt_aa_2694 : String = "queued -> running clock snapped without fade frames @dt=\{mbt_compat::double_to_string(dt)}ms (got \{clock_fades.length()}, need \{need_fades})"; if !(__mbt_aa_2693) { panic("assertion failed at chat_activity_motion_wbtest.mbt:295: " + __mbt_aa_2694) } }
+  { let __mbt_aa_2696 = clock_fades.length() >= need_fades; let __mbt_aa_2697 : String = "queued -> running clock snapped without fade frames @dt=\{mbt_compat::double_to_string(dt)}ms (got \{clock_fades.length()}, need \{need_fades})"; if !(__mbt_aa_2696) { panic("assertion failed at chat_activity_motion_wbtest.mbt:295: " + __mbt_aa_2697) } }
 }
 
 ///|
@@ -300,17 +300,17 @@ test "Chat Activity Anti-Silent-Snap: CoMoveWithBarrier hides mounted row before
       cam_change(held, [mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("path", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("agents")])), ("set", mbt_compat::MbtJson::Array([cam_agent_json("queued", true, Option::None, "")]))]))])
       t.run_for(sfbase::flight_desk_ms + ui::row_size_ms + ui::move_most_ms)
       t.each_frame(Option::None)
-      { let __mbt_aa_2696 = hidden_while_mounted; let __mbt_aa_2697 : String = "CoMoveWithBarrier activity row was not mounted-and-hidden (shows_at) during send flight"; if !(__mbt_aa_2696) { panic("assertion failed at chat_activity_motion_wbtest.mbt:365: " + __mbt_aa_2697) } }
+      { let __mbt_aa_2699 = hidden_while_mounted; let __mbt_aa_2700 : String = "CoMoveWithBarrier activity row was not mounted-and-hidden (shows_at) during send flight"; if !(__mbt_aa_2699) { panic("assertion failed at chat_activity_motion_wbtest.mbt:365: " + __mbt_aa_2700) } }
       let final_a = cam_word_alpha(t, working_words).unwrap_or(0.0)
-      { let __mbt_aa_2698 = final_a > 0.99; let __mbt_aa_2699 : String = "CoMoveWithBarrier activity row did not settle to full alpha (got \{mbt_compat::double_to_string(final_a)})"; if !(__mbt_aa_2698) { panic("assertion failed at chat_activity_motion_wbtest.mbt:370: " + __mbt_aa_2699) } }
+      { let __mbt_aa_2701 = final_a > 0.99; let __mbt_aa_2702 : String = "CoMoveWithBarrier activity row did not settle to full alpha (got \{mbt_compat::double_to_string(final_a)})"; if !(__mbt_aa_2701) { panic("assertion failed at chat_activity_motion_wbtest.mbt:370: " + __mbt_aa_2702) } }
       let dt = p4_step_dt(samples)
       let need_fades = if dt <= 20.0 { 2 } else { 1 }
-      { let __mbt_aa_2700 = fade_frames >= need_fades; let __mbt_aa_2701 : String = "CoMoveWithBarrier activity row snapped 0->1 without fade frames @dt=\{mbt_compat::double_to_string(dt)}ms (got \{fade_frames}, need \{need_fades})"; if !(__mbt_aa_2700) { panic("assertion failed at chat_activity_motion_wbtest.mbt:373: " + __mbt_aa_2701) } }
+      { let __mbt_aa_2703 = fade_frames >= need_fades; let __mbt_aa_2704 : String = "CoMoveWithBarrier activity row snapped 0->1 without fade frames @dt=\{mbt_compat::double_to_string(dt)}ms (got \{fade_frames}, need \{need_fades})"; if !(__mbt_aa_2703) { panic("assertion failed at chat_activity_motion_wbtest.mbt:373: " + __mbt_aa_2704) } }
       for i in 1..<revealed_alphas.length() {
-        { let __mbt_aa_2702 = revealed_alphas[i] >= revealed_alphas[i - 1] - 0.001; let __mbt_aa_2703 : String = "CoMoveWithBarrier reveal alpha was not monotonic: \{mbt_compat::double_to_string(revealed_alphas[i - 1])} -> \{mbt_compat::double_to_string(revealed_alphas[i])}"; if !(__mbt_aa_2702) { panic("assertion failed at chat_activity_motion_wbtest.mbt:378: " + __mbt_aa_2703) } }
+        { let __mbt_aa_2705 = revealed_alphas[i] >= revealed_alphas[i - 1] - 0.001; let __mbt_aa_2706 : String = "CoMoveWithBarrier reveal alpha was not monotonic: \{mbt_compat::double_to_string(revealed_alphas[i - 1])} -> \{mbt_compat::double_to_string(revealed_alphas[i])}"; if !(__mbt_aa_2705) { panic("assertion failed at chat_activity_motion_wbtest.mbt:378: " + __mbt_aa_2706) } }
       }
     }
-    _ => { { let __mbt_aa_2695 = "no composer field"; panic("abort: fail at chat_activity_motion_wbtest.mbt:343: " + __mbt_aa_2695) } }
+    _ => { { let __mbt_aa_2698 = "no composer field"; panic("abort: fail at chat_activity_motion_wbtest.mbt:343: " + __mbt_aa_2698) } }
   }
 }
 
@@ -321,9 +321,9 @@ test "Chat Activity Anti-Silent-Snap: progress message agent_out_return keeps ri
   let working_words = sfbase::tr("android-chat.chat.working")
   let init_wy = match cam_word_y_alpha(t, working_words) {
     Some((y, _)) => y
-    Option::None => { let __mbt_aa_2704 = "working row not visible initially"; panic("abort: fail at chat_activity_motion_wbtest.mbt:396: " + __mbt_aa_2704) }
+    Option::None => { let __mbt_aa_2707 = "working row not visible initially"; panic("abort: fail at chat_activity_motion_wbtest.mbt:396: " + __mbt_aa_2707) }
   }
-  { let __mbt_aa_2705 = cam_ring_max_alpha(t, init_wy - 30.0, init_wy + 30.0) > 0.9; let __mbt_aa_2706 : String = "initial working ring not visible"; if !(__mbt_aa_2705) { panic("assertion failed at chat_activity_motion_wbtest.mbt:398: " + __mbt_aa_2706) } }
+  { let __mbt_aa_2708 = cam_ring_max_alpha(t, init_wy - 30.0, init_wy + 30.0) > 0.9; let __mbt_aa_2709 : String = "initial working ring not visible"; if !(__mbt_aa_2708) { panic("assertion failed at chat_activity_motion_wbtest.mbt:398: " + __mbt_aa_2709) } }
   let ring_samples : Array[(Double, Double)] = []
   let mut saw_zero_after_msg = false
   let mut saw_return_fade = 0
@@ -351,17 +351,17 @@ test "Chat Activity Anti-Silent-Snap: progress message agent_out_return keeps ri
   t.draw()
   t.run_for(ui::move_most_ms * 5.0)
   t.each_frame(Option::None)
-  { let __mbt_aa_2707 = msg_appeared; let __mbt_aa_2708 : String = "progress message never appeared"; if !(__mbt_aa_2707) { panic("assertion failed at chat_activity_motion_wbtest.mbt:431: " + __mbt_aa_2708) } }
-  { let __mbt_aa_2709 = saw_zero_after_msg; let __mbt_aa_2710 : String = "ring was not hidden while avatar was away / flying home"; if !(__mbt_aa_2709) { panic("assertion failed at chat_activity_motion_wbtest.mbt:432: " + __mbt_aa_2710) } }
+  { let __mbt_aa_2710 = msg_appeared; let __mbt_aa_2711 : String = "progress message never appeared"; if !(__mbt_aa_2710) { panic("assertion failed at chat_activity_motion_wbtest.mbt:431: " + __mbt_aa_2711) } }
+  { let __mbt_aa_2712 = saw_zero_after_msg; let __mbt_aa_2713 : String = "ring was not hidden while avatar was away / flying home"; if !(__mbt_aa_2712) { panic("assertion failed at chat_activity_motion_wbtest.mbt:432: " + __mbt_aa_2713) } }
   let final_wy = match cam_word_y_alpha(t, working_words) {
     Some((y, _)) => y
-    Option::None => { let __mbt_aa_2711 = "working row missing after progress message return"; panic("abort: fail at chat_activity_motion_wbtest.mbt:435: " + __mbt_aa_2711) }
+    Option::None => { let __mbt_aa_2714 = "working row missing after progress message return"; panic("abort: fail at chat_activity_motion_wbtest.mbt:435: " + __mbt_aa_2714) }
   }
   let final_ra = cam_ring_max_alpha(t, final_wy - 40.0, final_wy + 40.0)
-  { let __mbt_aa_2712 = final_ra > 0.9; let __mbt_aa_2713 : String = "ring did not return to full visibility (got \{mbt_compat::double_to_string(final_ra)})"; if !(__mbt_aa_2712) { panic("assertion failed at chat_activity_motion_wbtest.mbt:438: " + __mbt_aa_2713) } }
+  { let __mbt_aa_2715 = final_ra > 0.9; let __mbt_aa_2716 : String = "ring did not return to full visibility (got \{mbt_compat::double_to_string(final_ra)})"; if !(__mbt_aa_2715) { panic("assertion failed at chat_activity_motion_wbtest.mbt:438: " + __mbt_aa_2716) } }
   let dt = p4_step_dt(ring_samples)
   let need_fades = if dt <= 20.0 { 2 } else { 1 }
-  { let __mbt_aa_2714 = saw_return_fade >= need_fades; let __mbt_aa_2715 : String = "ring snapped back without fade frames on agent_out_return @dt=\{mbt_compat::double_to_string(dt)}ms (got \{saw_return_fade}, need \{need_fades})"; if !(__mbt_aa_2714) { panic("assertion failed at chat_activity_motion_wbtest.mbt:441: " + __mbt_aa_2715) } }
+  { let __mbt_aa_2717 = saw_return_fade >= need_fades; let __mbt_aa_2718 : String = "ring snapped back without fade frames on agent_out_return @dt=\{mbt_compat::double_to_string(dt)}ms (got \{saw_return_fade}, need \{need_fades})"; if !(__mbt_aa_2717) { panic("assertion failed at chat_activity_motion_wbtest.mbt:441: " + __mbt_aa_2718) } }
 }
 
 ///|
@@ -382,8 +382,8 @@ test "Chat Activity Anti-Silent-Snap: ending message replacing linger activity l
   cam_change(held, [mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("path", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("messages")])), ("key", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("seq"), mbt_compat::MbtJson::String("outgoing")])), ("put", cam_agent_msg_json(351, cam_ending_msg, "all_done"))])), mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("path", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::String("agents")])), ("set", mbt_compat::MbtJson::Array([cam_agent_json("idle", false, Option::None, "")]))]))])
   t.draw()
   t.run_for(ui::move_most_ms * 4.0)
-  { let __mbt_aa_2716 = t.find(cam_ending_msg) is Some(_); let __mbt_aa_2717 : String = "ending message missing"; if !(__mbt_aa_2716) { panic("assertion failed at chat_activity_motion_wbtest.mbt:472: " + __mbt_aa_2717) } }
-  { let __mbt_aa_2718 = t.find(sfbase::tr("android-chat.chat.working")) is Option::None; let __mbt_aa_2719 : String = "working row should be gone after ending message"; if !(__mbt_aa_2718) { panic("assertion failed at chat_activity_motion_wbtest.mbt:473: " + __mbt_aa_2719) } }
+  { let __mbt_aa_2719 = t.find(cam_ending_msg) is Some(_); let __mbt_aa_2720 : String = "ending message missing"; if !(__mbt_aa_2719) { panic("assertion failed at chat_activity_motion_wbtest.mbt:472: " + __mbt_aa_2720) } }
+  { let __mbt_aa_2721 = t.find(sfbase::tr("android-chat.chat.working")) is Option::None; let __mbt_aa_2722 : String = "working row should be gone after ending message"; if !(__mbt_aa_2721) { panic("assertion failed at chat_activity_motion_wbtest.mbt:473: " + __mbt_aa_2722) } }
   let after_list = mbt_compat::opt_unwrap(cam_chat_list())
   let mut after_bottom = 0.0
   for r in after_list.rows {
@@ -394,7 +394,7 @@ test "Chat Activity Anti-Silent-Snap: ending message replacing linger activity l
   }
   let after_gap = after_list.foot_top - after_bottom
   // Without answered_lingers fix, leaves_room returns true and leaves ~40pt extra empty foot_room
-  { let __mbt_aa_2720 = (after_gap - normal_gap).abs() < 12.0; let __mbt_aa_2721 : String = "residual empty foot_room after linger replaced by ending message: normal_gap=\{mbt_compat::double_to_string(normal_gap)}, after_gap=\{mbt_compat::double_to_string(after_gap)}"; if !(__mbt_aa_2720) { panic("assertion failed at chat_activity_motion_wbtest.mbt:484: " + __mbt_aa_2721) } }
+  { let __mbt_aa_2723 = (after_gap - normal_gap).abs() < 12.0; let __mbt_aa_2724 : String = "residual empty foot_room after linger replaced by ending message: normal_gap=\{mbt_compat::double_to_string(normal_gap)}, after_gap=\{mbt_compat::double_to_string(after_gap)}"; if !(__mbt_aa_2723) { panic("assertion failed at chat_activity_motion_wbtest.mbt:484: " + __mbt_aa_2724) } }
 }
 
 ///|
@@ -412,13 +412,13 @@ test "Chat Activity Anti-Silent-Snap: Fold->Float->Spit->Return fades ring durin
   let working_words = sfbase::tr("android-chat.chat.working")
   let init_wy = match cam_word_y_alpha(t, working_words) {
     Some((y, _)) => y
-    Option::None => { let __mbt_aa_2722 = "working row not visible initially"; panic("abort: fail at chat_activity_motion_wbtest.mbt:509: " + __mbt_aa_2722) }
+    Option::None => { let __mbt_aa_2725 = "working row not visible initially"; panic("abort: fail at chat_activity_motion_wbtest.mbt:509: " + __mbt_aa_2725) }
   }
   let init_base_y = match cam_word_y_alpha(t, cam_base_msg) {
     Some((y, _)) => y
-    Option::None => { let __mbt_aa_2723 = "base message not visible initially"; panic("abort: fail at chat_activity_motion_wbtest.mbt:513: " + __mbt_aa_2723) }
+    Option::None => { let __mbt_aa_2726 = "base message not visible initially"; panic("abort: fail at chat_activity_motion_wbtest.mbt:513: " + __mbt_aa_2726) }
   }
-  { let __mbt_aa_2724 = mbt_compat::arr_filter(cam_avatar_discs(t), fn(d) { d.1 > init_base_y }).is_empty(); let __mbt_aa_2725 : String = "expected no agent avatar disc below base message before progress message arrives"; if !(__mbt_aa_2724) { panic("assertion failed at chat_activity_motion_wbtest.mbt:515: " + __mbt_aa_2725) } }
+  { let __mbt_aa_2727 = mbt_compat::arr_filter(cam_avatar_discs(t), fn(d) { d.1 > init_base_y }).is_empty(); let __mbt_aa_2728 : String = "expected no agent avatar disc below base message before progress message arrives"; if !(__mbt_aa_2727) { panic("assertion failed at chat_activity_motion_wbtest.mbt:515: " + __mbt_aa_2728) } }
   let mut fold_ring_fades = 0
   let mut saw_fold_phase = false
   let mut msg_appeared = false
@@ -473,23 +473,23 @@ test "Chat Activity Anti-Silent-Snap: Fold->Float->Spit->Return fades ring durin
   t.run_for_exact(middle)
   let middle_y = match mbt_compat::arr_last(float_ys) {
     Some((at, y)) if at == t.time() => y
-    _ => { let __mbt_aa_2726 = "avatar disc missing halfway through Float"; panic("abort: fail at chat_activity_motion_wbtest.mbt:575: " + __mbt_aa_2726) }
+    _ => { let __mbt_aa_2729 = "avatar disc missing halfway through Float"; panic("abort: fail at chat_activity_motion_wbtest.mbt:575: " + __mbt_aa_2729) }
   }
   t.run_for(ui::move_most_ms * 5.0 - middle)
   t.each_frame(Option::None)
-  { let __mbt_aa_2727 = msg_appeared; let __mbt_aa_2728 : String = "progress message never appeared"; if !(__mbt_aa_2727) { panic("assertion failed at chat_activity_motion_wbtest.mbt:579: " + __mbt_aa_2728) } }
+  { let __mbt_aa_2730 = msg_appeared; let __mbt_aa_2731 : String = "progress message never appeared"; if !(__mbt_aa_2730) { panic("assertion failed at chat_activity_motion_wbtest.mbt:579: " + __mbt_aa_2731) } }
   let dt = if float_ys.length() >= 2 { p4_step_dt(float_ys) } else { 16.7 }
   let need_fades = if dt <= 20.0 { 2 } else { 1 }
-  { let __mbt_aa_2729 = saw_fold_phase && fold_ring_fades >= need_fades; let __mbt_aa_2730 : String = "Fold ring snapped out without fade frames @dt=\{mbt_compat::double_to_string(dt)}ms (got \{fold_ring_fades}, need \{need_fades})"; if !(__mbt_aa_2729) { panic("assertion failed at chat_activity_motion_wbtest.mbt:582: " + __mbt_aa_2730) } }
-  { let __mbt_aa_2731 = float_ys.length() >= 2; let __mbt_aa_2732 : String = "expected >= 2 Float avatar samples, got \{float_ys.length()}"; if !(__mbt_aa_2731) { panic("assertion failed at chat_activity_motion_wbtest.mbt:586: " + __mbt_aa_2732) } }
+  { let __mbt_aa_2732 = saw_fold_phase && fold_ring_fades >= need_fades; let __mbt_aa_2733 : String = "Fold ring snapped out without fade frames @dt=\{mbt_compat::double_to_string(dt)}ms (got \{fold_ring_fades}, need \{need_fades})"; if !(__mbt_aa_2732) { panic("assertion failed at chat_activity_motion_wbtest.mbt:582: " + __mbt_aa_2733) } }
+  { let __mbt_aa_2734 = float_ys.length() >= 2; let __mbt_aa_2735 : String = "expected >= 2 Float avatar samples, got \{float_ys.length()}"; if !(__mbt_aa_2734) { panic("assertion failed at chat_activity_motion_wbtest.mbt:586: " + __mbt_aa_2735) } }
   let rest_y = float_ys[float_ys.length() - 1].1
   let from_y = init_wy
-  { let __mbt_aa_2733 = middle_y > rest_y + 5.0; let __mbt_aa_2734 : String = "Float avatar halfway through the flight y=\{mbt_compat::double_to_string(middle_y)} was not below rest_y=\{mbt_compat::double_to_string(rest_y)} (missed Float flight)"; if !(__mbt_aa_2733) { panic("assertion failed at chat_activity_motion_wbtest.mbt:589: " + __mbt_aa_2734) } }
+  { let __mbt_aa_2736 = middle_y > rest_y + 5.0; let __mbt_aa_2737 : String = "Float avatar halfway through the flight y=\{mbt_compat::double_to_string(middle_y)} was not below rest_y=\{mbt_compat::double_to_string(rest_y)} (missed Float flight)"; if !(__mbt_aa_2736) { panic("assertion failed at chat_activity_motion_wbtest.mbt:589: " + __mbt_aa_2737) } }
   let lo = sf::dmin(from_y, rest_y) - 1.5
   let hi = sf::dmax(from_y, rest_y) + 1.5
   let mut max_step = 0.0
   for i, s in float_ys {
-    { let __mbt_aa_2735 = s.1 >= lo && s.1 <= hi; let __mbt_aa_2736 : String = "Float avatar y=\{mbt_compat::double_to_string(s.1)} at t=\{mbt_compat::double_to_string(s.0)} overshot bounds [\{mbt_compat::double_to_string(lo)}, \{mbt_compat::double_to_string(hi)}] (from=\{mbt_compat::double_to_string(from_y)}, rest=\{mbt_compat::double_to_string(rest_y)})"; if !(__mbt_aa_2735) { panic("assertion failed at chat_activity_motion_wbtest.mbt:597: " + __mbt_aa_2736) } }
+    { let __mbt_aa_2738 = s.1 >= lo && s.1 <= hi; let __mbt_aa_2739 : String = "Float avatar y=\{mbt_compat::double_to_string(s.1)} at t=\{mbt_compat::double_to_string(s.0)} overshot bounds [\{mbt_compat::double_to_string(lo)}, \{mbt_compat::double_to_string(hi)}] (from=\{mbt_compat::double_to_string(from_y)}, rest=\{mbt_compat::double_to_string(rest_y)})"; if !(__mbt_aa_2738) { panic("assertion failed at chat_activity_motion_wbtest.mbt:597: " + __mbt_aa_2739) } }
     if i > 0 {
       let step = (s.1 - float_ys[i - 1].1).abs()
       if step > max_step {
@@ -498,6 +498,6 @@ test "Chat Activity Anti-Silent-Snap: Fold->Float->Spit->Return fades ring durin
     }
   }
   let max_step_limit = if dt <= 20.0 { 25.0 } else if dt <= 50.0 { 45.0 } else { 90.0 }
-  { let __mbt_aa_2737 = max_step <= max_step_limit; let __mbt_aa_2738 : String = "Float avatar snapped with single-frame jump=\{mbt_compat::double_to_string(max_step)}pt > \{mbt_compat::double_to_string(max_step_limit)}pt @dt=\{mbt_compat::double_to_string(dt)}ms"; if !(__mbt_aa_2737) { panic("assertion failed at chat_activity_motion_wbtest.mbt:609: " + __mbt_aa_2738) } }
-  { let __mbt_aa_2739 = saw_soft_disc; let __mbt_aa_2740 : String = "Float avatar neutral disc popped in without bare_from smooth fade @dt=\{mbt_compat::double_to_string(dt)}ms neutral_bg=\{neutral_bg} samples=\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = disc_samples; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.1)), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_1.2).to_string())]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_2739) { panic("assertion failed at chat_activity_motion_wbtest.mbt:613: " + __mbt_aa_2740) } }
+  { let __mbt_aa_2740 = max_step <= max_step_limit; let __mbt_aa_2741 : String = "Float avatar snapped with single-frame jump=\{mbt_compat::double_to_string(max_step)}pt > \{mbt_compat::double_to_string(max_step_limit)}pt @dt=\{mbt_compat::double_to_string(dt)}ms"; if !(__mbt_aa_2740) { panic("assertion failed at chat_activity_motion_wbtest.mbt:609: " + __mbt_aa_2741) } }
+  { let __mbt_aa_2742 = saw_soft_disc; let __mbt_aa_2743 : String = "Float avatar neutral disc popped in without bare_from smooth fade @dt=\{mbt_compat::double_to_string(dt)}ms neutral_bg=\{neutral_bg} samples=\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = disc_samples; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.1)), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_1.2).to_string())]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_2742) { panic("assertion failed at chat_activity_motion_wbtest.mbt:613: " + __mbt_aa_2743) } }
 }

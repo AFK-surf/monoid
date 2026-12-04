@@ -40,8 +40,8 @@ fn covered_chat(platform : Int, mode? : String) -> ui::Tester {
   }
   t.type_text("写")
   t.draw()
-  { let __mbt_aa_10993 = mbt_compat::opt_map(t.focused(), fn(s) { s.label }); if !(__mbt_aa_10993 == Some("发消息")) { panic("assert_eq failed at covered_focus_wbtest.mbt:24") } }
-  { let __mbt_aa_10994 = composer_said(t); let __mbt_aa_10995 = "写"; if !(__mbt_aa_10994 == __mbt_aa_10995) { panic("assert_eq failed at covered_focus_wbtest.mbt:25") } }
+  { let __mbt_aa_10996 = mbt_compat::opt_map(t.focused(), fn(s) { s.label }); if !(__mbt_aa_10996 == Some("发消息")) { panic("assert_eq failed at covered_focus_wbtest.mbt:24") } }
+  { let __mbt_aa_10997 = composer_said(t); let __mbt_aa_10998 = "写"; if !(__mbt_aa_10997 == __mbt_aa_10998) { panic("assert_eq failed at covered_focus_wbtest.mbt:25") } }
   t
 }
 
@@ -58,15 +58,15 @@ fn covered_by_card(t : ui::Tester) -> Unit {
     .Service(_, _) => {
 
     }
-    _ => { { let __mbt_aa_10996 = "no service on top"; panic("abort: fail at covered_focus_wbtest.mbt:38: " + __mbt_aa_10996) } }
+    _ => { { let __mbt_aa_10999 = "no service on top"; panic("abort: fail at covered_focus_wbtest.mbt:38: " + __mbt_aa_10999) } }
   }
 }
 
 ///|
 /// The field's: none of the focus, the input method put away, nothing typed going into it.
 fn covered_none_of_it(t : ui::Tester, msg : String) -> Unit {
-  { let __mbt_aa_10997 = mbt_compat::opt_map(t.focused(), fn(s) { s.label }) == Some("发消息"); let __mbt_aa_10998 : String = "\{msg}: the focus under it: \{t.focus_said()}"; if __mbt_aa_10997 { panic("assertion failed at covered_focus_wbtest.mbt:44: " + __mbt_aa_10998) } }
-  { let __mbt_aa_10999 = t.ime().0; let __mbt_aa_11000 : String = "\{msg}: the input method up under it: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = t.ime(); mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf((__mbt_dbg_t_0.0).to_string()), mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_0.2).to_string()), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_0.3).to_string())]) })}"; if __mbt_aa_10999 { panic("assertion failed at covered_focus_wbtest.mbt:45: " + __mbt_aa_11000) } }
+  { let __mbt_aa_11000 = mbt_compat::opt_map(t.focused(), fn(s) { s.label }) == Some("发消息"); let __mbt_aa_11001 : String = "\{msg}: the focus under it: \{t.focus_said()}"; if __mbt_aa_11000 { panic("assertion failed at covered_focus_wbtest.mbt:44: " + __mbt_aa_11001) } }
+  { let __mbt_aa_11002 = t.ime().0; let __mbt_aa_11003 : String = "\{msg}: the input method up under it: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = t.ime(); mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf((__mbt_dbg_t_0.0).to_string()), mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_0.2).to_string()), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_0.3).to_string())]) })}"; if __mbt_aa_11002 { panic("assertion failed at covered_focus_wbtest.mbt:45: " + __mbt_aa_11003) } }
   t.type_text("q")
   t.draw()
 }
@@ -81,13 +81,13 @@ fn covered_back(t : ui::Tester, back : () -> Unit, msg : String) -> Unit {
   match sfbase::app.nav.top() {
     .Chat(_) => {
 
-      { let __mbt_aa_11002 = mbt_compat::opt_map(t.focused(), fn(s) { s.label }); let __mbt_aa_11003 : String = "\{msg}: the focus back: \{t.focus_said()}"; if !(__mbt_aa_11002 == Some("发消息")) { panic("assert_eq failed at covered_focus_wbtest.mbt:58" + ": " + __mbt_aa_11003) } }
-      { let __mbt_aa_11004 = t.ime().0; let __mbt_aa_11005 : String = "\{msg}: the input method back: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = t.ime(); mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf((__mbt_dbg_t_0.0).to_string()), mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_0.2).to_string()), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_0.3).to_string())]) })}"; if !(__mbt_aa_11004) { panic("assertion failed at covered_focus_wbtest.mbt:59: " + __mbt_aa_11005) } }
+      { let __mbt_aa_11005 = mbt_compat::opt_map(t.focused(), fn(s) { s.label }); let __mbt_aa_11006 : String = "\{msg}: the focus back: \{t.focus_said()}"; if !(__mbt_aa_11005 == Some("发消息")) { panic("assert_eq failed at covered_focus_wbtest.mbt:58" + ": " + __mbt_aa_11006) } }
+      { let __mbt_aa_11007 = t.ime().0; let __mbt_aa_11008 : String = "\{msg}: the input method back: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = t.ime(); mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf((__mbt_dbg_t_0.0).to_string()), mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_0.2).to_string()), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_0.3).to_string())]) })}"; if !(__mbt_aa_11007) { panic("assertion failed at covered_focus_wbtest.mbt:59: " + __mbt_aa_11008) } }
       t.type_text("回")
       t.draw()
-      { let __mbt_aa_11006 = composer_said(t); let __mbt_aa_11007 = "写回"; let __mbt_aa_11008 : String = "\{msg}: what was written still there, nothing typed over it"; if !(__mbt_aa_11006 == __mbt_aa_11007) { panic("assert_eq failed at covered_focus_wbtest.mbt:62" + ": " + __mbt_aa_11008) } }
+      { let __mbt_aa_11009 = composer_said(t); let __mbt_aa_11010 = "写回"; let __mbt_aa_11011 : String = "\{msg}: what was written still there, nothing typed over it"; if !(__mbt_aa_11009 == __mbt_aa_11010) { panic("assert_eq failed at covered_focus_wbtest.mbt:62" + ": " + __mbt_aa_11011) } }
     }
-    _ => { { let __mbt_aa_11001 = "\{msg}: not back on the chat"; panic("abort: fail at covered_focus_wbtest.mbt:57: " + __mbt_aa_11001) } }
+    _ => { { let __mbt_aa_11004 = "\{msg}: not back on the chat"; panic("abort: fail at covered_focus_wbtest.mbt:57: " + __mbt_aa_11004) } }
   }
 }
 
@@ -113,11 +113,11 @@ test "小屏: the web service pushed over a chat whose field has the focus: none
     covered_none_of_it(t, msg)
     svc_open(t, "资源加载 75% · 3/4")
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_11009 = sf::presenter_visible(); let __mbt_aa_11010 : String = "\{msg}: the panel up"; if !(__mbt_aa_11009) { panic("assertion failed at covered_focus_wbtest.mbt:87: " + __mbt_aa_11010) } }
+    { let __mbt_aa_11012 = sf::presenter_visible(); let __mbt_aa_11013 : String = "\{msg}: the panel up"; if !(__mbt_aa_11012) { panic("assertion failed at covered_focus_wbtest.mbt:87: " + __mbt_aa_11013) } }
     t.key(ui::key_escape)
     t.run_for(ui::move_most_ms)
     t.run_for(ui::move_most_ms)
-    { let __mbt_aa_11011 = sf::presenter_visible(); let __mbt_aa_11012 : String = "\{msg}: Escape closes it"; if __mbt_aa_11011 { panic("assertion failed at covered_focus_wbtest.mbt:91: " + __mbt_aa_11012) } }
+    { let __mbt_aa_11014 = sf::presenter_visible(); let __mbt_aa_11015 : String = "\{msg}: Escape closes it"; if __mbt_aa_11014 { panic("assertion failed at covered_focus_wbtest.mbt:91: " + __mbt_aa_11015) } }
     covered_back(t, fn() { sfbase::app.nav.pop() |> ignore }, msg)
   }
 }
@@ -136,7 +136,7 @@ test "小屏: back to the chat by the system's back gesture: the focus back as i
       // (gone back)
       covered_back(t, fn() { t.back_gesture(200.0, true) }, "gone back")
     }
-    _ => { { let __mbt_aa_11013 = "called off: the service stays"; panic("abort: fail at covered_focus_wbtest.mbt:103: " + __mbt_aa_11013) } }
+    _ => { { let __mbt_aa_11016 = "called off: the service stays"; panic("abort: fail at covered_focus_wbtest.mbt:103: " + __mbt_aa_11016) } }
   }
 }
 
@@ -153,10 +153,10 @@ test "小屏: the chat gone from the stack before it is come back to: what had t
     match sfbase::app.nav.top() {
       Home => {
 
-        { let __mbt_aa_11015 = mbt_compat::opt_map(t.focused(), fn(s) { s.label }); let __mbt_aa_11016 : String = "\{msg}: \{t.focus_said()}"; if !(__mbt_aa_11015 == None) { panic("assert_eq failed at covered_focus_wbtest.mbt:120" + ": " + __mbt_aa_11016) } }
-        { let __mbt_aa_11017 = t.ime().0; let __mbt_aa_11018 : String = "\{msg}: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = t.ime(); mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf((__mbt_dbg_t_0.0).to_string()), mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_0.2).to_string()), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_0.3).to_string())]) })}"; if __mbt_aa_11017 { panic("assertion failed at covered_focus_wbtest.mbt:121: " + __mbt_aa_11018) } }
+        { let __mbt_aa_11018 = mbt_compat::opt_map(t.focused(), fn(s) { s.label }); let __mbt_aa_11019 : String = "\{msg}: \{t.focus_said()}"; if !(__mbt_aa_11018 == None) { panic("assert_eq failed at covered_focus_wbtest.mbt:120" + ": " + __mbt_aa_11019) } }
+        { let __mbt_aa_11020 = t.ime().0; let __mbt_aa_11021 : String = "\{msg}: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = t.ime(); mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf((__mbt_dbg_t_0.0).to_string()), mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_0.2).to_string()), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_0.3).to_string())]) })}"; if __mbt_aa_11020 { panic("assertion failed at covered_focus_wbtest.mbt:121: " + __mbt_aa_11021) } }
       }
-      _ => { { let __mbt_aa_11014 = "\{msg}: not Home"; panic("abort: fail at covered_focus_wbtest.mbt:119: " + __mbt_aa_11014) } }
+      _ => { { let __mbt_aa_11017 = "\{msg}: not Home"; panic("abort: fail at covered_focus_wbtest.mbt:119: " + __mbt_aa_11017) } }
     }
   }
 }
@@ -169,16 +169,16 @@ test "小屏: back to Home from a chat whose field has the focus: none of it fro
     sfbase::app.nav.pop_to(1) |> ignore
     // (typed at the cause's moment, no frame between: the chat still drawn as it slides away)
     t.type_text("z")
-    { let __mbt_aa_11019 = composer_said(t); let __mbt_aa_11020 = "写"; let __mbt_aa_11021 : String = "\{msg}: typed into the chat leaving"; if !(__mbt_aa_11019 == __mbt_aa_11020) { panic("assert_eq failed at covered_focus_wbtest.mbt:133" + ": " + __mbt_aa_11021) } }
-    { let __mbt_aa_11022 = mbt_compat::opt_map(t.focused(), fn(s) { s.label }) == Some("发消息"); let __mbt_aa_11023 : String = "\{msg}: \{t.focus_said()}"; if __mbt_aa_11022 { panic("assertion failed at covered_focus_wbtest.mbt:134: " + __mbt_aa_11023) } }
-    { let __mbt_aa_11024 = t.ime().0; let __mbt_aa_11025 : String = "\{msg}: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = t.ime(); mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf((__mbt_dbg_t_0.0).to_string()), mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_0.2).to_string()), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_0.3).to_string())]) })}"; if __mbt_aa_11024 { panic("assertion failed at covered_focus_wbtest.mbt:135: " + __mbt_aa_11025) } }
+    { let __mbt_aa_11022 = composer_said(t); let __mbt_aa_11023 = "写"; let __mbt_aa_11024 : String = "\{msg}: typed into the chat leaving"; if !(__mbt_aa_11022 == __mbt_aa_11023) { panic("assert_eq failed at covered_focus_wbtest.mbt:133" + ": " + __mbt_aa_11024) } }
+    { let __mbt_aa_11025 = mbt_compat::opt_map(t.focused(), fn(s) { s.label }) == Some("发消息"); let __mbt_aa_11026 : String = "\{msg}: \{t.focus_said()}"; if __mbt_aa_11025 { panic("assertion failed at covered_focus_wbtest.mbt:134: " + __mbt_aa_11026) } }
+    { let __mbt_aa_11027 = t.ime().0; let __mbt_aa_11028 : String = "\{msg}: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = t.ime(); mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf((__mbt_dbg_t_0.0).to_string()), mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_t_0.1)), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_0.2).to_string()), mbt_compat::mbt_debug_leaf((__mbt_dbg_t_0.3).to_string())]) })}"; if __mbt_aa_11027 { panic("assertion failed at covered_focus_wbtest.mbt:135: " + __mbt_aa_11028) } }
     t.run_for(ui::move_most_ms)
     match sfbase::app.nav.top() {
       Home => {
 
-        { let __mbt_aa_11027 = mbt_compat::opt_map(t.focused(), fn(s) { s.label }); let __mbt_aa_11028 : String = "\{msg}: \{t.focus_said()}"; if !(__mbt_aa_11027 == None) { panic("assert_eq failed at covered_focus_wbtest.mbt:138" + ": " + __mbt_aa_11028) } }
+        { let __mbt_aa_11030 = mbt_compat::opt_map(t.focused(), fn(s) { s.label }); let __mbt_aa_11031 : String = "\{msg}: \{t.focus_said()}"; if !(__mbt_aa_11030 == None) { panic("assert_eq failed at covered_focus_wbtest.mbt:138" + ": " + __mbt_aa_11031) } }
       }
-      _ => { { let __mbt_aa_11026 = "\{msg}: not Home"; panic("abort: fail at covered_focus_wbtest.mbt:137: " + __mbt_aa_11026) } }
+      _ => { { let __mbt_aa_11029 = "\{msg}: not Home"; panic("abort: fail at covered_focus_wbtest.mbt:137: " + __mbt_aa_11029) } }
     }
   }
 }
@@ -200,24 +200,24 @@ test "大屏: another chat put in place, the one before kept shown till it has i
   t.draw()
   t.run_for(ui::move_most_ms)
   t.type_text("写")
-  { let __mbt_aa_11029 = mbt_compat::opt_map(t.focused(), fn(s) { s.label }); let __mbt_aa_11030 : String = t.focus_said(); if !(__mbt_aa_11029 == Some("发消息")) { panic("assert_eq failed at covered_focus_wbtest.mbt:159" + ": " + __mbt_aa_11030) } }
+  { let __mbt_aa_11032 = mbt_compat::opt_map(t.focused(), fn(s) { s.label }); let __mbt_aa_11033 : String = t.focus_said(); if !(__mbt_aa_11032 == Some("发消息")) { panic("assert_eq failed at covered_focus_wbtest.mbt:159" + ": " + __mbt_aa_11033) } }
   let before = composer_seen(t)
-  { let __mbt_aa_11031 = before.1; let __mbt_aa_11032 = "写"; if !(__mbt_aa_11031 == __mbt_aa_11032) { panic("assert_eq failed at covered_focus_wbtest.mbt:161") } }
+  { let __mbt_aa_11034 = before.1; let __mbt_aa_11035 = "写"; if !(__mbt_aa_11034 == __mbt_aa_11035) { panic("assert_eq failed at covered_focus_wbtest.mbt:161") } }
   // (put in place: the one before kept while it waits)
   sfbase::open_page(.Chat(over_chat))
   t.frame()
-  { let __mbt_aa_11034 = match sfbase::app.nav.top() { .Chat(__mbt_sp_11033) => if (__mbt_sp_11033.session == "s-c2") { true } else { false }, _ => false }; if !(__mbt_aa_11034) { panic("assertion failed at covered_focus_wbtest.mbt:165: expected true") } }
-  { let __mbt_aa_11035 = mbt_compat::opt_map(t.focused(), fn(s) { s.label }); let __mbt_aa_11036 : String = "kept: \{t.focus_said()}"; if !(__mbt_aa_11035 == Some("发消息")) { panic("assert_eq failed at covered_focus_wbtest.mbt:166" + ": " + __mbt_aa_11036) } }
+  { let __mbt_aa_11037 = match sfbase::app.nav.top() { .Chat(__mbt_sp_11036) => if (__mbt_sp_11036.session == "s-c2") { true } else { false }, _ => false }; if !(__mbt_aa_11037) { panic("assertion failed at covered_focus_wbtest.mbt:165: expected true") } }
+  { let __mbt_aa_11038 = mbt_compat::opt_map(t.focused(), fn(s) { s.label }); let __mbt_aa_11039 : String = "kept: \{t.focus_said()}"; if !(__mbt_aa_11038 == Some("发消息")) { panic("assert_eq failed at covered_focus_wbtest.mbt:166" + ": " + __mbt_aa_11039) } }
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_11037 = composer_seen(t); let __mbt_aa_11038 = before; if !(__mbt_aa_11037 == __mbt_aa_11038) { panic("assert_eq failed at covered_focus_wbtest.mbt:168") } }
-  { let __mbt_aa_11039 = mbt_compat::opt_map(t.focused(), fn(s) { s.label }); let __mbt_aa_11040 : String = "kept a while: \{t.focus_said()}"; if !(__mbt_aa_11039 == Some("发消息")) { panic("assert_eq failed at covered_focus_wbtest.mbt:169" + ": " + __mbt_aa_11040) } }
+  { let __mbt_aa_11040 = composer_seen(t); let __mbt_aa_11041 = before; if !(__mbt_aa_11040 == __mbt_aa_11041) { panic("assert_eq failed at covered_focus_wbtest.mbt:168") } }
+  { let __mbt_aa_11042 = mbt_compat::opt_map(t.focused(), fn(s) { s.label }); let __mbt_aa_11043 : String = "kept a while: \{t.focus_said()}"; if !(__mbt_aa_11042 == Some("发消息")) { panic("assert_eq failed at covered_focus_wbtest.mbt:169" + ": " + __mbt_aa_11043) } }
   // (its view given: the one kept let go, the chat come's field with the focus, nothing of the one before's in it)
   answered.set(true)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_11041 = mbt_compat::opt_map(t.focused(), fn(s) { s.label }); let __mbt_aa_11042 : String = "come: \{t.focus_said()}"; if !(__mbt_aa_11041 == Some("发消息")) { panic("assert_eq failed at covered_focus_wbtest.mbt:173" + ": " + __mbt_aa_11042) } }
-  { let __mbt_aa_11043 = composer_seen(t).1; let __mbt_aa_11044 = ""; if !(__mbt_aa_11043 == __mbt_aa_11044) { panic("assert_eq failed at covered_focus_wbtest.mbt:174") } }
+  { let __mbt_aa_11044 = mbt_compat::opt_map(t.focused(), fn(s) { s.label }); let __mbt_aa_11045 : String = "come: \{t.focus_said()}"; if !(__mbt_aa_11044 == Some("发消息")) { panic("assert_eq failed at covered_focus_wbtest.mbt:173" + ": " + __mbt_aa_11045) } }
+  { let __mbt_aa_11046 = composer_seen(t).1; let __mbt_aa_11047 = ""; if !(__mbt_aa_11046 == __mbt_aa_11047) { panic("assert_eq failed at covered_focus_wbtest.mbt:174") } }
   t.type_text("新")
-  { let __mbt_aa_11045 = composer_seen(t).1; let __mbt_aa_11046 = "新"; if !(__mbt_aa_11045 == __mbt_aa_11046) { panic("assert_eq failed at covered_focus_wbtest.mbt:176") } }
+  { let __mbt_aa_11048 = composer_seen(t).1; let __mbt_aa_11049 = "新"; if !(__mbt_aa_11048 == __mbt_aa_11049) { panic("assert_eq failed at covered_focus_wbtest.mbt:176") } }
 }
 
 ///|
@@ -227,18 +227,18 @@ test "大屏: another chat put in place, the one before kept shown till it has i
 test "小屏: a screen card's preview goes on as older messages come in before its row: asked once, its picture handed over once" {
   let t = covered_chat(0)
   let (first, _) = t.visible()
-  { let __mbt_aa_11047 = sfbase::peek_views.v; let __mbt_aa_11048 = 1; if !(__mbt_aa_11047 == __mbt_aa_11048) { panic("assert_eq failed at covered_focus_wbtest.mbt:186") } }
+  { let __mbt_aa_11050 = sfbase::peek_views.v; let __mbt_aa_11051 = 1; if !(__mbt_aa_11050 == __mbt_aa_11051) { panic("assert_eq failed at covered_focus_wbtest.mbt:186") } }
   scroll_to_words(t, "打开定价页")
   middle_words(t, "打开定价页")
   // (a little further up, the list's top within its screen of reach: older messages asked for, chat_body_node's near_top)
   t.wheel(195.0, 400.0, -300.0)
   t.run_for(ui::move_most_ms)
   let (now, _) = t.visible()
-  { let __mbt_aa_11049 = now > first; let __mbt_aa_11050 : String = "its row at another place: \{first} then \{now}"; if !(__mbt_aa_11049) { panic("assertion failed at covered_focus_wbtest.mbt:193: " + __mbt_aa_11050) } }
-  { let __mbt_aa_11051 = sfbase::peek_views.v; let __mbt_aa_11052 = 1; if !(__mbt_aa_11051 == __mbt_aa_11052) { panic("assert_eq failed at covered_focus_wbtest.mbt:194") } }
+  { let __mbt_aa_11052 = now > first; let __mbt_aa_11053 : String = "its row at another place: \{first} then \{now}"; if !(__mbt_aa_11052) { panic("assertion failed at covered_focus_wbtest.mbt:193: " + __mbt_aa_11053) } }
+  { let __mbt_aa_11054 = sfbase::peek_views.v; let __mbt_aa_11055 = 1; if !(__mbt_aa_11054 == __mbt_aa_11055) { panic("assert_eq failed at covered_focus_wbtest.mbt:194") } }
   let mut got = 0
   { let __mbt_mit_222 = mbt_compat::ordered_map_iter_lazy(sfbase::peeks); while true { match (__mbt_mit_222.next)() { Some((_, p)) => {
     got += p.got
   }, None => break } } }
-  { let __mbt_aa_11053 = got; let __mbt_aa_11054 = 1; if !(__mbt_aa_11053 == __mbt_aa_11054) { panic("assert_eq failed at covered_focus_wbtest.mbt:199") } }
+  { let __mbt_aa_11056 = got; let __mbt_aa_11057 = 1; if !(__mbt_aa_11056 == __mbt_aa_11057) { panic("assert_eq failed at covered_focus_wbtest.mbt:199") } }
 }

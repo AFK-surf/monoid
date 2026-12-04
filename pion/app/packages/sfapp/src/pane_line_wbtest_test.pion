@@ -40,12 +40,12 @@ test "中屏: a chat's rows across the page panel lie inside what it cuts them t
           let (x, _, w, _) = row
           if (x - x0).abs() <= 4.0 && w >= (x1 - x0) / 2.0 {
             across += 1
-            { let __mbt_aa_20274 = x >= x0 && x + w <= x1; let __mbt_aa_20275 : String = "a row at \{mbt_compat::double_to_string(x)} \{mbt_compat::double_to_string(w)} wide, the panel cutting at \{mbt_compat::double_to_string(x0)} to \{mbt_compat::double_to_string(x1)}"; if !(__mbt_aa_20274) { panic("assertion failed at pane_line_wbtest.mbt:28: " + __mbt_aa_20275) } }
+            { let __mbt_aa_20277 = x >= x0 && x + w <= x1; let __mbt_aa_20278 : String = "a row at \{mbt_compat::double_to_string(x)} \{mbt_compat::double_to_string(w)} wide, the panel cutting at \{mbt_compat::double_to_string(x0)} to \{mbt_compat::double_to_string(x1)}"; if !(__mbt_aa_20277) { panic("assertion failed at pane_line_wbtest.mbt:28: " + __mbt_aa_20278) } }
           }
         }
       }
-      { let __mbt_aa_20276 = across >= 3; let __mbt_aa_20277 : String = "the chat's rows across the panel: \{across}"; if !(__mbt_aa_20276) { panic("assertion failed at pane_line_wbtest.mbt:32: " + __mbt_aa_20277) } }
+      { let __mbt_aa_20279 = across >= 3; let __mbt_aa_20280 : String = "the chat's rows across the panel: \{across}"; if !(__mbt_aa_20279) { panic("assertion failed at pane_line_wbtest.mbt:32: " + __mbt_aa_20280) } }
     }
-    _ => { { let __mbt_aa_20273 = "no round clip of the page panel drawn"; panic("abort: fail at pane_line_wbtest.mbt:20: " + __mbt_aa_20273) } }
+    _ => { { let __mbt_aa_20276 = "no round clip of the page panel drawn"; panic("abort: fail at pane_line_wbtest.mbt:20: " + __mbt_aa_20276) } }
   }
 }

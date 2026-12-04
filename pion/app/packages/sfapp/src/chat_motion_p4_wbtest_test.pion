@@ -68,7 +68,7 @@ test "Phase 4 Anti-Silent-Snap: failed message retry keeps bubble stationary (eq
   t.run_for(ui::move_most_ms)
   let base_y = match p4_word_y(t, "这条会失败") {
     Some(y) => y
-    Option::None => { let __mbt_aa_5010 = "sent message bubble not visible before failure"; panic("abort: fail at chat_motion_p4_wbtest.mbt:55: " + __mbt_aa_5010) }
+    Option::None => { let __mbt_aa_5013 = "sent message bubble not visible before failure"; panic("abort: fail at chat_motion_p4_wbtest.mbt:55: " + __mbt_aa_5013) }
   }
   // 1) MineTime -> MineUnsent (async failure): zero vertical jump and right-aligned x anchor.
   let fail_ys : Array[(Double, Double)] = []
@@ -85,18 +85,18 @@ test "Phase 4 Anti-Silent-Snap: failed message retry keeps bubble stationary (eq
   }))
   sffixture::fix_clock_set(clock, clock.v + sffixture::fix_deliver_ms)
   t.draw()
-  { let __mbt_aa_5011 = t.find("未发送") is Some(_); if !(__mbt_aa_5011) { panic("assertion failed at chat_motion_p4_wbtest.mbt:72: expected true") } }
+  { let __mbt_aa_5014 = t.find("未发送") is Some(_); if !(__mbt_aa_5014) { panic("assertion failed at chat_motion_p4_wbtest.mbt:72: expected true") } }
   t.run_for(ui::move_most_ms)
   t.each_frame(Option::None)
   let unsent_x = match p4_word_x(t, "未发送") {
     Some((x, _)) => x
-    Option::None => { let __mbt_aa_5012 = "未发送 not visible after failure settled"; panic("abort: fail at chat_motion_p4_wbtest.mbt:77: " + __mbt_aa_5012) }
+    Option::None => { let __mbt_aa_5015 = "未发送 not visible after failure settled"; panic("abort: fail at chat_motion_p4_wbtest.mbt:77: " + __mbt_aa_5015) }
   }
   for s in fail_ys {
-    { let __mbt_aa_5013 = (s.1 - base_y).abs() <= 0.5; let __mbt_aa_5014 : String = "MineTime->MineUnsent: bubble shifted vertically to y=\{mbt_compat::double_to_string(s.1)} at t=\{mbt_compat::double_to_string(s.0)}, expected base_y=\{mbt_compat::double_to_string(base_y)}"; if !(__mbt_aa_5013) { panic("assertion failed at chat_motion_p4_wbtest.mbt:80: " + __mbt_aa_5014) } }
+    { let __mbt_aa_5016 = (s.1 - base_y).abs() <= 0.5; let __mbt_aa_5017 : String = "MineTime->MineUnsent: bubble shifted vertically to y=\{mbt_compat::double_to_string(s.1)} at t=\{mbt_compat::double_to_string(s.0)}, expected base_y=\{mbt_compat::double_to_string(base_y)}"; if !(__mbt_aa_5016) { panic("assertion failed at chat_motion_p4_wbtest.mbt:80: " + __mbt_aa_5017) } }
   }
   for s in fail_unsent_xs {
-    { let __mbt_aa_5015 = (s.1 - unsent_x).abs() <= 1.0; let __mbt_aa_5016 : String = "MineTime->MineUnsent: 未发送 drifted to x=\{mbt_compat::double_to_string(s.1)} (a=\{mbt_compat::double_to_string(s.2)}) at t=\{mbt_compat::double_to_string(s.0)}, expected resting x=\{mbt_compat::double_to_string(unsent_x)}"; if !(__mbt_aa_5015) { panic("assertion failed at chat_motion_p4_wbtest.mbt:86: " + __mbt_aa_5016) } }
+    { let __mbt_aa_5018 = (s.1 - unsent_x).abs() <= 1.0; let __mbt_aa_5019 : String = "MineTime->MineUnsent: 未发送 drifted to x=\{mbt_compat::double_to_string(s.1)} (a=\{mbt_compat::double_to_string(s.2)}) at t=\{mbt_compat::double_to_string(s.0)}, expected resting x=\{mbt_compat::double_to_string(unsent_x)}"; if !(__mbt_aa_5018) { panic("assertion failed at chat_motion_p4_wbtest.mbt:86: " + __mbt_aa_5019) } }
   }
   // 2) MineUnsent -> MineSending (retry tap): zero vertical jump, right-aligned x anchor, sequential crossfade.
   let retry_ys : Array[(Double, Double)] = []
@@ -134,41 +134,41 @@ test "Phase 4 Anti-Silent-Snap: failed message retry keeps bubble stationary (eq
   t.run_for(ui::move_most_ms)
   t.each_frame(Option::None)
   let first_overlap = mbt_compat::arr_get(retry_overlaps, 0).unwrap_or("")
-  { let __mbt_aa_5017 = retry_overlaps.is_empty(); let __mbt_aa_5018 : String = "MineUnsent->MineSending: 未发送 and 正在发送 both visible on same frame (count=\{retry_overlaps.length()}, first=\{first_overlap})"; if !(__mbt_aa_5017) { panic("assertion failed at chat_motion_p4_wbtest.mbt:127: " + __mbt_aa_5018) } }
-  { let __mbt_aa_5019 = retry_ys.length() >= 2; let __mbt_aa_5020 : String = "expected >= 2 retry samples, got \{retry_ys.length()}"; if !(__mbt_aa_5019) { panic("assertion failed at chat_motion_p4_wbtest.mbt:131: " + __mbt_aa_5020) } }
+  { let __mbt_aa_5020 = retry_overlaps.is_empty(); let __mbt_aa_5021 : String = "MineUnsent->MineSending: 未发送 and 正在发送 both visible on same frame (count=\{retry_overlaps.length()}, first=\{first_overlap})"; if !(__mbt_aa_5020) { panic("assertion failed at chat_motion_p4_wbtest.mbt:127: " + __mbt_aa_5021) } }
+  { let __mbt_aa_5022 = retry_ys.length() >= 2; let __mbt_aa_5023 : String = "expected >= 2 retry samples, got \{retry_ys.length()}"; if !(__mbt_aa_5022) { panic("assertion failed at chat_motion_p4_wbtest.mbt:131: " + __mbt_aa_5023) } }
   for s in retry_ys {
-    { let __mbt_aa_5021 = (s.1 - base_y).abs() <= 0.5; let __mbt_aa_5022 : String = "MineUnsent->MineSending: bubble shifted vertically to y=\{mbt_compat::double_to_string(s.1)} at t=\{mbt_compat::double_to_string(s.0)}, expected base_y=\{mbt_compat::double_to_string(base_y)}"; if !(__mbt_aa_5021) { panic("assertion failed at chat_motion_p4_wbtest.mbt:133: " + __mbt_aa_5022) } }
+    { let __mbt_aa_5024 = (s.1 - base_y).abs() <= 0.5; let __mbt_aa_5025 : String = "MineUnsent->MineSending: bubble shifted vertically to y=\{mbt_compat::double_to_string(s.1)} at t=\{mbt_compat::double_to_string(s.0)}, expected base_y=\{mbt_compat::double_to_string(base_y)}"; if !(__mbt_aa_5024) { panic("assertion failed at chat_motion_p4_wbtest.mbt:133: " + __mbt_aa_5025) } }
   }
   for s in retry_unsent_xs {
-    { let __mbt_aa_5023 = (s.1 - unsent_x).abs() <= 1.0; let __mbt_aa_5024 : String = "MineUnsent->MineSending: leaving 未发送 drifted to x=\{mbt_compat::double_to_string(s.1)} (a=\{mbt_compat::double_to_string(s.2)}) at t=\{mbt_compat::double_to_string(s.0)}, expected x=\{mbt_compat::double_to_string(unsent_x)}"; if !(__mbt_aa_5023) { panic("assertion failed at chat_motion_p4_wbtest.mbt:139: " + __mbt_aa_5024) } }
+    { let __mbt_aa_5026 = (s.1 - unsent_x).abs() <= 1.0; let __mbt_aa_5027 : String = "MineUnsent->MineSending: leaving 未发送 drifted to x=\{mbt_compat::double_to_string(s.1)} (a=\{mbt_compat::double_to_string(s.2)}) at t=\{mbt_compat::double_to_string(s.0)}, expected x=\{mbt_compat::double_to_string(unsent_x)}"; if !(__mbt_aa_5026) { panic("assertion failed at chat_motion_p4_wbtest.mbt:139: " + __mbt_aa_5027) } }
   }
   match p4_word_x(t, "正在发送") {
     Some((sending_x, _)) =>
     { for s in retry_sending_xs {
-      { let __mbt_aa_5025 = (s.1 - sending_x).abs() <= 1.0; let __mbt_aa_5026 : String = "MineUnsent->MineSending: entering 正在发送 drifted to x=\{mbt_compat::double_to_string(s.1)} (a=\{mbt_compat::double_to_string(s.2)}) at t=\{mbt_compat::double_to_string(s.0)}, expected x=\{mbt_compat::double_to_string(sending_x)}"; if !(__mbt_aa_5025) { panic("assertion failed at chat_motion_p4_wbtest.mbt:147: " + __mbt_aa_5026) } }
+      { let __mbt_aa_5028 = (s.1 - sending_x).abs() <= 1.0; let __mbt_aa_5029 : String = "MineUnsent->MineSending: entering 正在发送 drifted to x=\{mbt_compat::double_to_string(s.1)} (a=\{mbt_compat::double_to_string(s.2)}) at t=\{mbt_compat::double_to_string(s.0)}, expected x=\{mbt_compat::double_to_string(sending_x)}"; if !(__mbt_aa_5028) { panic("assertion failed at chat_motion_p4_wbtest.mbt:147: " + __mbt_aa_5029) } }
     } }
     Option::None => ()
   }
   let dt = p4_step_dt(retry_ys)
   let need_fades = if dt <= 20.0 { 2 } else { 1 }
-  { let __mbt_aa_5027 = retry_unsent_fades.length() >= need_fades; let __mbt_aa_5028 : String = "MineUnsent->MineSending: 未发送 vanished without fade frames @dt=\{mbt_compat::double_to_string(dt)}ms (got \{retry_unsent_fades.length()}, need \{need_fades})"; if !(__mbt_aa_5027) { panic("assertion failed at chat_motion_p4_wbtest.mbt:156: " + __mbt_aa_5028) } }
+  { let __mbt_aa_5030 = retry_unsent_fades.length() >= need_fades; let __mbt_aa_5031 : String = "MineUnsent->MineSending: 未发送 vanished without fade frames @dt=\{mbt_compat::double_to_string(dt)}ms (got \{retry_unsent_fades.length()}, need \{need_fades})"; if !(__mbt_aa_5030) { panic("assertion failed at chat_motion_p4_wbtest.mbt:156: " + __mbt_aa_5031) } }
   // 3) MineSending -> MineTime (retry delivered): fixture also starts agent activity below, sliding the list up;
   // verify under-line vertical geometry (y_under - y_bubble) matches across MineUnsent / MineSending / MineTime.
   let sending_dy = match (p4_word_y(t, "正在发送"), p4_word_y(t, "这条会失败")) {
     (Some(sy), Some(by)) => sy - by
-    _ => { let __mbt_aa_5029 = "正在发送 or 这条会失败 missing before delivery"; panic("abort: fail at chat_motion_p4_wbtest.mbt:164: " + __mbt_aa_5029) }
+    _ => { let __mbt_aa_5032 = "正在发送 or 这条会失败 missing before delivery"; panic("abort: fail at chat_motion_p4_wbtest.mbt:164: " + __mbt_aa_5032) }
   }
   sffixture::fix_clock_set(clock, clock.v + sffixture::fix_deliver_ms)
   t.draw()
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_5030 = t.find("未发送") is Option::None; if !(__mbt_aa_5030) { panic("assertion failed at chat_motion_p4_wbtest.mbt:169: expected true") } }
-  { let __mbt_aa_5031 = t.find("这条会失败") is Some(_); if !(__mbt_aa_5031) { panic("assertion failed at chat_motion_p4_wbtest.mbt:170: expected true") } }
+  { let __mbt_aa_5033 = t.find("未发送") is Option::None; if !(__mbt_aa_5033) { panic("assertion failed at chat_motion_p4_wbtest.mbt:169: expected true") } }
+  { let __mbt_aa_5034 = t.find("这条会失败") is Some(_); if !(__mbt_aa_5034) { panic("assertion failed at chat_motion_p4_wbtest.mbt:170: expected true") } }
   match (p4_word_y(t, "刚刚"), p4_word_y(t, "这条会失败")) {
     (Some(ty), Some(by)) => {
       let time_dy = ty - by
-      { let __mbt_aa_5032 = (time_dy - sending_dy).abs() <= 1.0; let __mbt_aa_5033 : String = "MineSending->MineTime: under-line vertical offset changed from \{mbt_compat::double_to_string(sending_dy)} to \{mbt_compat::double_to_string(time_dy)}"; if !(__mbt_aa_5032) { panic("assertion failed at chat_motion_p4_wbtest.mbt:174: " + __mbt_aa_5033) } }
+      { let __mbt_aa_5035 = (time_dy - sending_dy).abs() <= 1.0; let __mbt_aa_5036 : String = "MineSending->MineTime: under-line vertical offset changed from \{mbt_compat::double_to_string(sending_dy)} to \{mbt_compat::double_to_string(time_dy)}"; if !(__mbt_aa_5035) { panic("assertion failed at chat_motion_p4_wbtest.mbt:174: " + __mbt_aa_5036) } }
     }
-    _ => { let __mbt_aa_5034 = "刚刚 or 这条会失败 missing after delivery"; panic("abort: fail at chat_motion_p4_wbtest.mbt:179: " + __mbt_aa_5034) }
+    _ => { let __mbt_aa_5037 = "刚刚 or 这条会失败 missing after delivery"; panic("abort: fail at chat_motion_p4_wbtest.mbt:179: " + __mbt_aa_5037) }
   }
   sffixture::fix_clock.v = Option::None
 }
@@ -192,10 +192,10 @@ test "Phase 4 Anti-Silent-Snap: composer removing alpha.txt fades cleanly withou
   t.run_for(ui::move_most_ms * 2.0)
   let alpha_at = cw_word(t, "alpha")
   let beta_at = cw_word(t, "beta")
-  { let __mbt_aa_5035 = alpha_at is Some(_) && beta_at is Some(_); let __mbt_aa_5036 : String = "tiles not shown: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = (alpha_at, beta_at); mbt_compat::mbt_debug_tuple([match (__mbt_dbg_t_0.0) { Some(__mbt_dbg_o_1) => mbt_compat::mbt_debug_some({ let __mbt_dbg_t_2 = __mbt_dbg_o_1; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_2.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_2.1))]) }), None => mbt_compat::mbt_debug_none() }, match (__mbt_dbg_t_0.1) { Some(__mbt_dbg_o_2) => mbt_compat::mbt_debug_some({ let __mbt_dbg_t_3 = __mbt_dbg_o_2; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_3.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_3.1))]) }), None => mbt_compat::mbt_debug_none() }]) })}"; if !(__mbt_aa_5035) { panic("assertion failed at chat_motion_p4_wbtest.mbt:203: " + __mbt_aa_5036) } }
+  { let __mbt_aa_5038 = alpha_at is Some(_) && beta_at is Some(_); let __mbt_aa_5039 : String = "tiles not shown: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_t_0 = (alpha_at, beta_at); mbt_compat::mbt_debug_tuple([match (__mbt_dbg_t_0.0) { Some(__mbt_dbg_o_1) => mbt_compat::mbt_debug_some({ let __mbt_dbg_t_2 = __mbt_dbg_o_1; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_2.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_2.1))]) }), None => mbt_compat::mbt_debug_none() }, match (__mbt_dbg_t_0.1) { Some(__mbt_dbg_o_2) => mbt_compat::mbt_debug_some({ let __mbt_dbg_t_3 = __mbt_dbg_o_2; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_3.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_3.1))]) }), None => mbt_compat::mbt_debug_none() }]) })}"; if !(__mbt_aa_5038) { panic("assertion failed at chat_motion_p4_wbtest.mbt:203: " + __mbt_aa_5039) } }
   let (ax, _) = mbt_compat::opt_unwrap(alpha_at)
   let (bx, _) = mbt_compat::opt_unwrap(beta_at)
-  { let __mbt_aa_5037 = bx > ax + 40.0; let __mbt_aa_5038 : String = "expected beta right of alpha: ax=\{mbt_compat::double_to_string(ax)}, bx=\{mbt_compat::double_to_string(bx)}"; if !(__mbt_aa_5037) { panic("assertion failed at chat_motion_p4_wbtest.mbt:206: " + __mbt_aa_5038) } }
+  { let __mbt_aa_5040 = bx > ax + 40.0; let __mbt_aa_5041 : String = "expected beta right of alpha: ax=\{mbt_compat::double_to_string(ax)}, bx=\{mbt_compat::double_to_string(bx)}"; if !(__mbt_aa_5040) { panic("assertion failed at chat_motion_p4_wbtest.mbt:206: " + __mbt_aa_5041) } }
   let alpha_fades : Array[(Double, Double)] = []
   let beta_xs : Array[(Double, Double)] = []
   t.each_frame(Some(fn() {
@@ -212,10 +212,10 @@ test "Phase 4 Anti-Silent-Snap: composer removing alpha.txt fades cleanly withou
   t.tap(rx + rw / 2.0, ry + rh / 2.0)
   t.run_for(ui::move_most_ms * 2.0)
   t.each_frame(Option::None)
-  { let __mbt_aa_5039 = cw_word(t, "alpha") is Option::None; let __mbt_aa_5040 : String = "alpha.txt still drawn after removal"; if !(__mbt_aa_5039) { panic("assertion failed at chat_motion_p4_wbtest.mbt:223: " + __mbt_aa_5040) } }
+  { let __mbt_aa_5042 = cw_word(t, "alpha") is Option::None; let __mbt_aa_5043 : String = "alpha.txt still drawn after removal"; if !(__mbt_aa_5042) { panic("assertion failed at chat_motion_p4_wbtest.mbt:223: " + __mbt_aa_5043) } }
   match cw_word(t, "beta") {
-    Some((end_bx, _)) => { let __mbt_aa_5041 = (end_bx - ax).abs() < 1.0; let __mbt_aa_5042 : String = "beta.txt rests at \{mbt_compat::double_to_string(end_bx)}, expected \{mbt_compat::double_to_string(ax)}"; if !(__mbt_aa_5041) { panic("assertion failed at chat_motion_p4_wbtest.mbt:225: " + __mbt_aa_5042) } }
-    Option::None => { let __mbt_aa_5043 = "beta.txt gone after alpha removal"; panic("abort: fail at chat_motion_p4_wbtest.mbt:226: " + __mbt_aa_5043) }
+    Some((end_bx, _)) => { let __mbt_aa_5044 = (end_bx - ax).abs() < 1.0; let __mbt_aa_5045 : String = "beta.txt rests at \{mbt_compat::double_to_string(end_bx)}, expected \{mbt_compat::double_to_string(ax)}"; if !(__mbt_aa_5044) { panic("assertion failed at chat_motion_p4_wbtest.mbt:225: " + __mbt_aa_5045) } }
+    Option::None => { let __mbt_aa_5046 = "beta.txt gone after alpha removal"; panic("abort: fail at chat_motion_p4_wbtest.mbt:226: " + __mbt_aa_5046) }
   }
   let dt = p4_step_dt(beta_xs)
   let mut mid_frames = 0
@@ -225,12 +225,12 @@ test "Phase 4 Anti-Silent-Snap: composer removing alpha.txt fades cleanly withou
     }
   }
   if dt <= 20.0 {
-    { let __mbt_aa_5044 = alpha_fades.length() >= 2; let __mbt_aa_5045 : String = "alpha.txt vanished without intermediate fade frames @dt=\{mbt_compat::double_to_string(dt)}ms: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = alpha_fades; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.1))]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_5044) { panic("assertion failed at chat_motion_p4_wbtest.mbt:236: " + __mbt_aa_5045) } }
-    { let __mbt_aa_5046 = mid_frames >= 3; let __mbt_aa_5047 : String = "beta.txt snapped @dt=\{mbt_compat::double_to_string(dt)}ms (mid=\{mid_frames}, ax=\{mbt_compat::double_to_string(ax)}, bx=\{mbt_compat::double_to_string(bx)})"; if !(__mbt_aa_5046) { panic("assertion failed at chat_motion_p4_wbtest.mbt:240: " + __mbt_aa_5047) } }
+    { let __mbt_aa_5047 = alpha_fades.length() >= 2; let __mbt_aa_5048 : String = "alpha.txt vanished without intermediate fade frames @dt=\{mbt_compat::double_to_string(dt)}ms: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = alpha_fades; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.1))]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_5047) { panic("assertion failed at chat_motion_p4_wbtest.mbt:236: " + __mbt_aa_5048) } }
+    { let __mbt_aa_5049 = mid_frames >= 3; let __mbt_aa_5050 : String = "beta.txt snapped @dt=\{mbt_compat::double_to_string(dt)}ms (mid=\{mid_frames}, ax=\{mbt_compat::double_to_string(ax)}, bx=\{mbt_compat::double_to_string(bx)})"; if !(__mbt_aa_5049) { panic("assertion failed at chat_motion_p4_wbtest.mbt:240: " + __mbt_aa_5050) } }
   } else if dt <= 50.0 {
-    { let __mbt_aa_5048 = alpha_fades.length() >= 1 && mid_frames >= 2; let __mbt_aa_5049 : String = "composer remove snapped @dt=\{mbt_compat::double_to_string(dt)}ms (fades=\{alpha_fades.length()}, mid=\{mid_frames})"; if !(__mbt_aa_5048) { panic("assertion failed at chat_motion_p4_wbtest.mbt:245: " + __mbt_aa_5049) } }
+    { let __mbt_aa_5051 = alpha_fades.length() >= 1 && mid_frames >= 2; let __mbt_aa_5052 : String = "composer remove snapped @dt=\{mbt_compat::double_to_string(dt)}ms (fades=\{alpha_fades.length()}, mid=\{mid_frames})"; if !(__mbt_aa_5051) { panic("assertion failed at chat_motion_p4_wbtest.mbt:245: " + __mbt_aa_5052) } }
   } else {
-    { let __mbt_aa_5050 = alpha_fades.length() >= 1 && mid_frames >= 1; let __mbt_aa_5051 : String = "composer remove snapped @dt=\{mbt_compat::double_to_string(dt)}ms (fades=\{alpha_fades.length()}, mid=\{mid_frames})"; if !(__mbt_aa_5050) { panic("assertion failed at chat_motion_p4_wbtest.mbt:250: " + __mbt_aa_5051) } }
+    { let __mbt_aa_5053 = alpha_fades.length() >= 1 && mid_frames >= 1; let __mbt_aa_5054 : String = "composer remove snapped @dt=\{mbt_compat::double_to_string(dt)}ms (fades=\{alpha_fades.length()}, mid=\{mid_frames})"; if !(__mbt_aa_5053) { panic("assertion failed at chat_motion_p4_wbtest.mbt:250: " + __mbt_aa_5054) } }
   }
 }
 
@@ -272,12 +272,12 @@ test "Phase 4 Anti-Silent-Snap: 6 consecutive live messages past 4-item cap stil
     tap_send(t)
     t.run_for(ui::move_most_ms)
     t.each_frame(Option::None)
-    { let __mbt_aa_5052 = t.find(label) is Some(_); let __mbt_aa_5053 : String = "live message \{label} missing"; if !(__mbt_aa_5052) { panic("assertion failed at chat_motion_p4_wbtest.mbt:295: " + __mbt_aa_5053) } }
+    { let __mbt_aa_5055 = t.find(label) is Some(_); let __mbt_aa_5056 : String = "live message \{label} missing"; if !(__mbt_aa_5055) { panic("assertion failed at chat_motion_p4_wbtest.mbt:295: " + __mbt_aa_5056) } }
     match base_y {
       Some(by) => {
-        { let __mbt_aa_5054 = samples.length() >= 2; let __mbt_aa_5055 : String = "msg #\{idx}: too few samples (\{samples.length()})"; if !(__mbt_aa_5054) { panic("assertion failed at chat_motion_p4_wbtest.mbt:298: " + __mbt_aa_5055) } }
+        { let __mbt_aa_5057 = samples.length() >= 2; let __mbt_aa_5058 : String = "msg #\{idx}: too few samples (\{samples.length()})"; if !(__mbt_aa_5057) { panic("assertion failed at chat_motion_p4_wbtest.mbt:298: " + __mbt_aa_5058) } }
         let end_y = samples[samples.length() - 1].1
-        { let __mbt_aa_5056 = by - end_y > 10.0; let __mbt_aa_5057 : String = "msg #\{idx}: expected previous message to shift up > 10pt (base=\{mbt_compat::double_to_string(by)}, end=\{mbt_compat::double_to_string(end_y)})"; if !(__mbt_aa_5056) { panic("assertion failed at chat_motion_p4_wbtest.mbt:300: " + __mbt_aa_5057) } }
+        { let __mbt_aa_5059 = by - end_y > 10.0; let __mbt_aa_5060 : String = "msg #\{idx}: expected previous message to shift up > 10pt (base=\{mbt_compat::double_to_string(by)}, end=\{mbt_compat::double_to_string(end_y)})"; if !(__mbt_aa_5059) { panic("assertion failed at chat_motion_p4_wbtest.mbt:300: " + __mbt_aa_5060) } }
         let dt = p4_step_dt(samples)
         let mut mid_frames = 0
         for s in samples {
@@ -286,7 +286,7 @@ test "Phase 4 Anti-Silent-Snap: 6 consecutive live messages past 4-item cap stil
           }
         }
         let need = if dt <= 50.0 { 2 } else { 1 }
-        { let __mbt_aa_5058 = mid_frames >= need; let __mbt_aa_5059 : String = "msg #\{idx} (past 4-item cap) snapped @dt=\{mbt_compat::double_to_string(dt)}ms (base=\{mbt_compat::double_to_string(by)}, end=\{mbt_compat::double_to_string(end_y)}, mid=\{mid_frames})"; if !(__mbt_aa_5058) { panic("assertion failed at chat_motion_p4_wbtest.mbt:312: " + __mbt_aa_5059) } }
+        { let __mbt_aa_5061 = mid_frames >= need; let __mbt_aa_5062 : String = "msg #\{idx} (past 4-item cap) snapped @dt=\{mbt_compat::double_to_string(dt)}ms (base=\{mbt_compat::double_to_string(by)}, end=\{mbt_compat::double_to_string(end_y)}, mid=\{mid_frames})"; if !(__mbt_aa_5061) { panic("assertion failed at chat_motion_p4_wbtest.mbt:312: " + __mbt_aa_5062) } }
       }
       Option::None => ()
     }

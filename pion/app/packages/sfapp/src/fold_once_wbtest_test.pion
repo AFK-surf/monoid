@@ -37,7 +37,7 @@ test "大屏: on the block's way each frame built once, the lists' rows kept" {
     t.frame_at(t0 + at)
     on_way.push(t.frame_perf().passes)
   }
-  { let __mbt_aa_14259 = on_way; let __mbt_aa_14260 = [1, 1, 1]; if !(__mbt_aa_14259 == __mbt_aa_14260) { panic("assert_eq failed at fold_once_wbtest.mbt:24") } }
+  { let __mbt_aa_14262 = on_way; let __mbt_aa_14263 = [1, 1, 1]; if !(__mbt_aa_14262 == __mbt_aa_14263) { panic("assert_eq failed at fold_once_wbtest.mbt:24") } }
 }
 
 ///|
@@ -52,13 +52,13 @@ test "大屏: on the block's way a chat's column as wide as at either end, its w
     (w, h)
   }
   let was = size()
-  { let __mbt_aa_14261 = was.0 > 0.0; if !(__mbt_aa_14261) { panic("assertion failed at fold_once_wbtest.mbt:39: expected true") } }
+  { let __mbt_aa_14264 = was.0 > 0.0; if !(__mbt_aa_14264) { panic("assertion failed at fold_once_wbtest.mbt:39: expected true") } }
   let t0 = t.time()
   t.advance(between_frames_ms)
   sfdesk::wide.folded.set(true)
   for at in [40.0, 80.0, 120.0, 200.0] {
     t.frame_at(t0 + at)
-    { let __mbt_aa_14262 = size(); let __mbt_aa_14263 = was; if !(__mbt_aa_14262 == __mbt_aa_14263) { panic("assert_eq failed at fold_once_wbtest.mbt:45") } }
+    { let __mbt_aa_14265 = size(); let __mbt_aa_14266 = was; if !(__mbt_aa_14265 == __mbt_aa_14266) { panic("assert_eq failed at fold_once_wbtest.mbt:45") } }
   }
 }
 
@@ -70,7 +70,7 @@ test "大屏: folding to the board does not rebuild the old view on each frame" 
   for after in [80.0, 100.0, 120.0] {
     t.frame_at(start + after)
     let p = t.frame_perf()
-    { let __mbt_aa_14264 = p.nodes <= 5; let __mbt_aa_14265 : String = "at \{mbt_compat::double_to_string(after)}: \{p.nodes}, \{t.built_why()}"; if !(__mbt_aa_14264) { panic("assertion failed at fold_once_wbtest.mbt:57: " + __mbt_aa_14265) } }
+    { let __mbt_aa_14267 = p.nodes <= 5; let __mbt_aa_14268 : String = "at \{mbt_compat::double_to_string(after)}: \{p.nodes}, \{t.built_why()}"; if !(__mbt_aa_14267) { panic("assertion failed at fold_once_wbtest.mbt:57: " + __mbt_aa_14268) } }
   }
 }
 
@@ -103,8 +103,8 @@ test "大屏: the chats key pressed twice, the chat's old view built only as eac
     }
     after_press = false
   }
-  { let __mbt_aa_14266 = sfdesk::wide.folded.get(); if __mbt_aa_14266 { panic("assertion failed at fold_once_wbtest.mbt:90: expected false") } }
-  { let __mbt_aa_14267 = built; if !(__mbt_aa_14267 == []) { panic("assert_eq failed at fold_once_wbtest.mbt:91") } }
+  { let __mbt_aa_14269 = sfdesk::wide.folded.get(); if __mbt_aa_14269 { panic("assertion failed at fold_once_wbtest.mbt:90: expected false") } }
+  { let __mbt_aa_14270 = built; if !(__mbt_aa_14270 == []) { panic("assert_eq failed at fold_once_wbtest.mbt:91") } }
 }
 
 ///|
@@ -119,7 +119,7 @@ fn fold_new_chat(platform : Int) -> Unit {
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=platform, loc="src/sfapp/fold_once_wbtest.mbt:103:11-103:100@stillfail")
   t.run_for(ui::move_most_ms)
   let prompt = "想让 agent 做什么？"
-  { let __mbt_aa_14268 = t.rect_of(prompt) is Some(_); let __mbt_aa_14269 : String = "no new chat: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = t.words(); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.3)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.4)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.5))]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_14268) { panic("assertion failed at fold_once_wbtest.mbt:106: " + __mbt_aa_14269) } }
+  { let __mbt_aa_14271 = t.rect_of(prompt) is Some(_); let __mbt_aa_14272 : String = "no new chat: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = t.words(); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.3)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.4)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.5))]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_14271) { panic("assertion failed at fold_once_wbtest.mbt:106: " + __mbt_aa_14272) } }
   let keys = mbt_compat::arr_filter(t.all(.Button), fn(b) { b.rect.0 < 70.0 })
   match mbt_compat::arr_search_by(keys, fn(b) { b.label == "对话" || b.label == "全部对话" || b.label == "全部" }) {
     Some(i) => {
@@ -128,11 +128,11 @@ fn fold_new_chat(platform : Int) -> Unit {
       for folded in [true, false] {
         t.tap(x + w / 2.0, y + h / 2.0)
         t.run_for(ui::move_most_ms)
-        { let __mbt_aa_14271 = (sfdesk::side_folded(), t.rect_of(prompt) is Some(_)); let __mbt_aa_14272 = (folded, true); if !(__mbt_aa_14271 == __mbt_aa_14272) { panic("assert_eq failed at fold_once_wbtest.mbt:115") } }
+        { let __mbt_aa_14274 = (sfdesk::side_folded(), t.rect_of(prompt) is Some(_)); let __mbt_aa_14275 = (folded, true); if !(__mbt_aa_14274 == __mbt_aa_14275) { panic("assert_eq failed at fold_once_wbtest.mbt:115") } }
       }
     }
     _ => {
-      { let __mbt_aa_14270 = "no chats' key in the rail: \{mbt_compat::arr_map(keys, fn(b) { b.label }).join(", ")}"; panic("abort: fail at fold_once_wbtest.mbt:109: " + __mbt_aa_14270) }
+      { let __mbt_aa_14273 = "no chats' key in the rail: \{mbt_compat::arr_map(keys, fn(b) { b.label }).join(", ")}"; panic("abort: fail at fold_once_wbtest.mbt:109: " + __mbt_aa_14273) }
     }
   }
 }
@@ -161,30 +161,30 @@ test "大屏窄宽节点对话页：折叠/展开左栏及对话↔Station切换
     (w, h)
   }
   let open_size = size()
-  { let __mbt_aa_14273 = open_size.0 > 0.0; let __mbt_aa_14274 : String = "missing chat line at start"; if !(__mbt_aa_14273) { panic("assertion failed at fold_once_wbtest.mbt:143: " + __mbt_aa_14274) } }
+  { let __mbt_aa_14276 = open_size.0 > 0.0; let __mbt_aa_14277 : String = "missing chat line at start"; if !(__mbt_aa_14276) { panic("assertion failed at fold_once_wbtest.mbt:143: " + __mbt_aa_14277) } }
   // Fold left sidebar: column holds target width from start of transition (zero mid-flight reflow)
   let t0 = t.time()
   t.advance(between_frames_ms)
   sfdesk::wide.folded.set(true)
   t.frame_at(t0 + 40.0)
   let fold_size = size()
-  { let __mbt_aa_14275 = fold_size.0 > 0.0; let __mbt_aa_14276 : String = "missing chat line mid-fold"; if !(__mbt_aa_14275) { panic("assertion failed at fold_once_wbtest.mbt:150: " + __mbt_aa_14276) } }
+  { let __mbt_aa_14278 = fold_size.0 > 0.0; let __mbt_aa_14279 : String = "missing chat line mid-fold"; if !(__mbt_aa_14278) { panic("assertion failed at fold_once_wbtest.mbt:150: " + __mbt_aa_14279) } }
   for at in [80.0, 120.0, 200.0] {
     t.frame_at(t0 + at)
-    { let __mbt_aa_14277 = size(); let __mbt_aa_14278 = fold_size; let __mbt_aa_14279 : String = "node chat reflowed mid-fold at \{mbt_compat::double_to_string(at)}"; if !(__mbt_aa_14277 == __mbt_aa_14278) { panic("assert_eq failed at fold_once_wbtest.mbt:153" + ": " + __mbt_aa_14279) } }
+    { let __mbt_aa_14280 = size(); let __mbt_aa_14281 = fold_size; let __mbt_aa_14282 : String = "node chat reflowed mid-fold at \{mbt_compat::double_to_string(at)}"; if !(__mbt_aa_14280 == __mbt_aa_14281) { panic("assert_eq failed at fold_once_wbtest.mbt:153" + ": " + __mbt_aa_14282) } }
   }
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_14280 = size(); let __mbt_aa_14281 = fold_size; let __mbt_aa_14282 : String = "node chat settled size differs from held target"; if !(__mbt_aa_14280 == __mbt_aa_14281) { panic("assert_eq failed at fold_once_wbtest.mbt:156" + ": " + __mbt_aa_14282) } }
+  { let __mbt_aa_14283 = size(); let __mbt_aa_14284 = fold_size; let __mbt_aa_14285 : String = "node chat settled size differs from held target"; if !(__mbt_aa_14283 == __mbt_aa_14284) { panic("assert_eq failed at fold_once_wbtest.mbt:156" + ": " + __mbt_aa_14285) } }
   // Unfold left sidebar back: holds open target width throughout transition
   let t1 = t.time()
   t.advance(between_frames_ms)
   sfdesk::wide.folded.set(false)
   t.frame_at(t1 + 40.0)
   let unfold_size = size()
-  { let __mbt_aa_14283 = unfold_size; let __mbt_aa_14284 = open_size; let __mbt_aa_14285 : String = "unfold target size mismatch"; if !(__mbt_aa_14283 == __mbt_aa_14284) { panic("assert_eq failed at fold_once_wbtest.mbt:163" + ": " + __mbt_aa_14285) } }
+  { let __mbt_aa_14286 = unfold_size; let __mbt_aa_14287 = open_size; let __mbt_aa_14288 : String = "unfold target size mismatch"; if !(__mbt_aa_14286 == __mbt_aa_14287) { panic("assert_eq failed at fold_once_wbtest.mbt:163" + ": " + __mbt_aa_14288) } }
   for at in [80.0, 120.0, 200.0] {
     t.frame_at(t1 + at)
-    { let __mbt_aa_14286 = size(); let __mbt_aa_14287 = unfold_size; let __mbt_aa_14288 : String = "node chat reflowed mid-unfold at \{mbt_compat::double_to_string(at)}"; if !(__mbt_aa_14286 == __mbt_aa_14287) { panic("assert_eq failed at fold_once_wbtest.mbt:166" + ": " + __mbt_aa_14288) } }
+    { let __mbt_aa_14289 = size(); let __mbt_aa_14290 = unfold_size; let __mbt_aa_14291 : String = "node chat reflowed mid-unfold at \{mbt_compat::double_to_string(at)}"; if !(__mbt_aa_14289 == __mbt_aa_14290) { panic("assert_eq failed at fold_once_wbtest.mbt:166" + ": " + __mbt_aa_14291) } }
   }
   t.run_for(ui::move_most_ms)
   // Switch 对话 (240) -> Station (280) -> 对话 (240) cleanly with sizes_steady
@@ -197,7 +197,7 @@ test "大屏窄宽节点对话页：折叠/展开左栏及对话↔Station切换
     t.tap_text("整理发布清单")
     t.run_for(ui::move_most_ms)
   }
-  { let __mbt_aa_14289 = size(); let __mbt_aa_14290 = open_size; let __mbt_aa_14291 : String = "node chat size after Station round-trip"; if !(__mbt_aa_14289 == __mbt_aa_14290) { panic("assert_eq failed at fold_once_wbtest.mbt:179" + ": " + __mbt_aa_14291) } }
+  { let __mbt_aa_14292 = size(); let __mbt_aa_14293 = open_size; let __mbt_aa_14294 : String = "node chat size after Station round-trip"; if !(__mbt_aa_14292 == __mbt_aa_14293) { panic("assert_eq failed at fold_once_wbtest.mbt:179" + ": " + __mbt_aa_14294) } }
 }
 
 ///|
@@ -207,21 +207,21 @@ fn fold_steady_tester(inset : Bool, corner : Double, scale : Double, zoom_str : 
 
   new_run()
   let base = sffixture::fixture("chat")
-  let src : sfbase::Source = { let __mbt_su_b_14292 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
+  let src : sfbase::Source = { let __mbt_su_b_14295 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
     let st = base.topic(name, params).get().snapshot()
     if name == "prefs" && zoom_str != "100" {
       match st.value {
         Some(mbt_compat::MbtJson::Object(m)) => {
           let m2 = m.copy()
           m2.set("windowZoom", mbt_compat::MbtJson::String(zoom_str))
-          { let __mbt_su_b_14293 : sfbase::Topic = st; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(m2)), error: __mbt_su_b_14293.error, version: __mbt_su_b_14293.version } }
+          { let __mbt_su_b_14296 : sfbase::Topic = st; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(m2)), error: __mbt_su_b_14296.error, version: __mbt_su_b_14296.version } }
         }
         _ => st
       }
     } else {
       st
     }
-  }, topic_key: __mbt_su_b_14292.topic_key, topic_keyed: __mbt_su_b_14292.topic_keyed, topic_scope: __mbt_su_b_14292.topic_scope, topic_alive: __mbt_su_b_14292.topic_alive, topic_lease_own: __mbt_su_b_14292.topic_lease_own, waits: __mbt_su_b_14292.waits, generation: __mbt_su_b_14292.generation, call: __mbt_su_b_14292.call, call_bytes: __mbt_su_b_14292.call_bytes, read_bytes: __mbt_su_b_14292.read_bytes, read_going: __mbt_su_b_14292.read_going, stream: __mbt_su_b_14292.stream, cancel: __mbt_su_b_14292.cancel, sign_in: __mbt_su_b_14292.sign_in, signing_in: __mbt_su_b_14292.signing_in, sign_in_step: __mbt_su_b_14292.sign_in_step, picture: __mbt_su_b_14292.picture, picture_waits: __mbt_su_b_14292.picture_waits, fatal: __mbt_su_b_14292.fatal, file: __mbt_su_b_14292.file, poster: __mbt_su_b_14292.poster, draft_picture: __mbt_su_b_14292.draft_picture, images: __mbt_su_b_14292.images, now: __mbt_su_b_14292.now, leave: __mbt_su_b_14292.leave, release: __mbt_su_b_14292.release, refresh: __mbt_su_b_14292.refresh, read_only: __mbt_su_b_14292.read_only, reads_ahead: __mbt_su_b_14292.reads_ahead, asks_devices: __mbt_su_b_14292.asks_devices, asks_outline: __mbt_su_b_14292.asks_outline, switches_ahead: __mbt_su_b_14292.switches_ahead, asks_station_updates: __mbt_su_b_14292.asks_station_updates, asks_station_move: __mbt_su_b_14292.asks_station_move, asks_station_workspaces: __mbt_su_b_14292.asks_station_workspaces, asks_terminals: __mbt_su_b_14292.asks_terminals, asks_agent_rates: __mbt_su_b_14292.asks_agent_rates, swr_views: __mbt_su_b_14292.swr_views, gates_opens: __mbt_su_b_14292.gates_opens } }
+  }, topic_key: __mbt_su_b_14295.topic_key, topic_keyed: __mbt_su_b_14295.topic_keyed, topic_scope: __mbt_su_b_14295.topic_scope, topic_alive: __mbt_su_b_14295.topic_alive, topic_lease_own: __mbt_su_b_14295.topic_lease_own, waits: __mbt_su_b_14295.waits, generation: __mbt_su_b_14295.generation, call: __mbt_su_b_14295.call, call_bytes: __mbt_su_b_14295.call_bytes, read_bytes: __mbt_su_b_14295.read_bytes, read_going: __mbt_su_b_14295.read_going, stream: __mbt_su_b_14295.stream, cancel: __mbt_su_b_14295.cancel, sign_in: __mbt_su_b_14295.sign_in, signing_in: __mbt_su_b_14295.signing_in, sign_in_step: __mbt_su_b_14295.sign_in_step, picture: __mbt_su_b_14295.picture, picture_waits: __mbt_su_b_14295.picture_waits, fatal: __mbt_su_b_14295.fatal, file: __mbt_su_b_14295.file, poster: __mbt_su_b_14295.poster, draft_picture: __mbt_su_b_14295.draft_picture, images: __mbt_su_b_14295.images, now: __mbt_su_b_14295.now, leave: __mbt_su_b_14295.leave, release: __mbt_su_b_14295.release, refresh: __mbt_su_b_14295.refresh, read_only: __mbt_su_b_14295.read_only, reads_ahead: __mbt_su_b_14295.reads_ahead, asks_devices: __mbt_su_b_14295.asks_devices, asks_outline: __mbt_su_b_14295.asks_outline, switches_ahead: __mbt_su_b_14295.switches_ahead, asks_station_updates: __mbt_su_b_14295.asks_station_updates, asks_station_move: __mbt_su_b_14295.asks_station_move, asks_station_workspaces: __mbt_su_b_14295.asks_station_workspaces, asks_terminals: __mbt_su_b_14295.asks_terminals, asks_agent_rates: __mbt_su_b_14295.asks_agent_rates, swr_views: __mbt_su_b_14295.swr_views, gates_opens: __mbt_su_b_14295.gates_opens } }
   let t = ui::Tester::new(fn(ctx) { view(ctx, src) }, tree=app_tree(src), w=1280.0, h=h, platform=0, window_inset=inset, window_corner=corner, scale=scale, loc="src/sfapp/fold_once_wbtest.mbt:211:11-220:4@stillfail")
   t.set_rows_on_pixels(true)
   t.run_for(ui::move_most_ms)
@@ -262,10 +262,10 @@ fn sidebar_word_sample(t : ui::Tester, label : String, near? : (Double, Double))
 
 ///|
 fn assert_sidebar_pinned(tag : String, phase : String, step : Double, rest : ((Double, Double, Double, Double), (Double, Double, Double)), cur : ((Double, Double, Double, Double), (Double, Double, Double))) -> Unit {
-  let (__mbt_tup_14294, __mbt_tup_14295) = rest; let (rx, ry, _, _) = __mbt_tup_14294; let (rgx, rgy, ru) = __mbt_tup_14295
-  let (__mbt_tup_14296, __mbt_tup_14297) = cur; let (x, y, _, _) = __mbt_tup_14296; let (gx, gy, u) = __mbt_tup_14297
-  { let __mbt_aa_14298 = (x - rx).abs() <= 1.0e-5 && (y - ry).abs() <= 1.0e-5; let __mbt_aa_14299 : String = "\{tag} \{phase} t=\{mbt_compat::double_to_string(step)}: box drifted dx=\{mbt_compat::double_to_string(x - rx)} dy=\{mbt_compat::double_to_string(y - ry)}"; if !(__mbt_aa_14298) { panic("assertion failed at fold_once_wbtest.mbt:272: " + __mbt_aa_14299) } }
-  { let __mbt_aa_14300 = (gx - rgx).abs() <= 1.0e-5 && (gy - rgy).abs() <= 1.0e-5 && u == ru; let __mbt_aa_14301 : String = "\{tag} \{phase} t=\{mbt_compat::double_to_string(step)}: glyph drifted/rephased dx=\{mbt_compat::double_to_string(gx - rgx)} dy=\{mbt_compat::double_to_string(gy - rgy)} u=\{mbt_compat::double_to_string(u)} vs \{mbt_compat::double_to_string(ru)}"; if !(__mbt_aa_14300) { panic("assertion failed at fold_once_wbtest.mbt:276: " + __mbt_aa_14301) } }
+  let (__mbt_tup_14297, __mbt_tup_14298) = rest; let (rx, ry, _, _) = __mbt_tup_14297; let (rgx, rgy, ru) = __mbt_tup_14298
+  let (__mbt_tup_14299, __mbt_tup_14300) = cur; let (x, y, _, _) = __mbt_tup_14299; let (gx, gy, u) = __mbt_tup_14300
+  { let __mbt_aa_14301 = (x - rx).abs() <= 1.0e-5 && (y - ry).abs() <= 1.0e-5; let __mbt_aa_14302 : String = "\{tag} \{phase} t=\{mbt_compat::double_to_string(step)}: box drifted dx=\{mbt_compat::double_to_string(x - rx)} dy=\{mbt_compat::double_to_string(y - ry)}"; if !(__mbt_aa_14301) { panic("assertion failed at fold_once_wbtest.mbt:272: " + __mbt_aa_14302) } }
+  { let __mbt_aa_14303 = (gx - rgx).abs() <= 1.0e-5 && (gy - rgy).abs() <= 1.0e-5 && u == ru; let __mbt_aa_14304 : String = "\{tag} \{phase} t=\{mbt_compat::double_to_string(step)}: glyph drifted/rephased dx=\{mbt_compat::double_to_string(gx - rgx)} dy=\{mbt_compat::double_to_string(gy - rgy)} u=\{mbt_compat::double_to_string(u)} vs \{mbt_compat::double_to_string(ru)}"; if !(__mbt_aa_14303) { panic("assertion failed at fold_once_wbtest.mbt:276: " + __mbt_aa_14304) } }
 }
 
 ///|
@@ -287,7 +287,7 @@ test "大屏: collapsing, unfolding and mid-fold reversing keeps Profiles sideba
       t.frame_at(t0 + step)
       match sidebar_word_sample(t, "概览", near=near) {
         Some(cur) => assert_sidebar_pinned(tag, "collapse", step, rest, cur)
-        Option::None => { let __mbt_aa_14302 = step > 32.0; let __mbt_aa_14303 : String = "\{tag} collapse t=\{mbt_compat::double_to_string(step)}: sidebar label missing unexpectedly"; if !(__mbt_aa_14302) { panic("assertion failed at fold_once_wbtest.mbt:310: " + __mbt_aa_14303) } }
+        Option::None => { let __mbt_aa_14305 = step > 32.0; let __mbt_aa_14306 : String = "\{tag} collapse t=\{mbt_compat::double_to_string(step)}: sidebar label missing unexpectedly"; if !(__mbt_aa_14305) { panic("assertion failed at fold_once_wbtest.mbt:310: " + __mbt_aa_14306) } }
       }
     }
     t.run_for(ui::move_most_ms)
@@ -299,7 +299,7 @@ test "大屏: collapsing, unfolding and mid-fold reversing keeps Profiles sideba
       t.frame_at(t1 + step)
       match sidebar_word_sample(t, "概览", near=near) {
         Some(cur) => assert_sidebar_pinned(tag, "expand", step, rest, cur)
-        Option::None => { let __mbt_aa_14304 = step < 200.0; let __mbt_aa_14305 : String = "\{tag} expand t=\{mbt_compat::double_to_string(step)}: sidebar label missing unexpectedly"; if !(__mbt_aa_14304) { panic("assertion failed at fold_once_wbtest.mbt:322: " + __mbt_aa_14305) } }
+        Option::None => { let __mbt_aa_14307 = step < 200.0; let __mbt_aa_14308 : String = "\{tag} expand t=\{mbt_compat::double_to_string(step)}: sidebar label missing unexpectedly"; if !(__mbt_aa_14307) { panic("assertion failed at fold_once_wbtest.mbt:322: " + __mbt_aa_14308) } }
       }
     }
     t.run_for(ui::move_most_ms)
@@ -316,7 +316,7 @@ test "大屏: collapsing, unfolding and mid-fold reversing keeps Profiles sideba
       t.frame_at(t2 + step)
       match sidebar_word_sample(t, "概览", near=near) {
         Some(cur) => assert_sidebar_pinned(tag, "rev-open", step, rest, cur)
-        Option::None => { let __mbt_aa_14306 = step < 160.0; let __mbt_aa_14307 : String = "\{tag} rev-open t=\{mbt_compat::double_to_string(step)}: sidebar label missing unexpectedly"; if !(__mbt_aa_14306) { panic("assertion failed at fold_once_wbtest.mbt:339: " + __mbt_aa_14307) } }
+        Option::None => { let __mbt_aa_14309 = step < 160.0; let __mbt_aa_14310 : String = "\{tag} rev-open t=\{mbt_compat::double_to_string(step)}: sidebar label missing unexpectedly"; if !(__mbt_aa_14309) { panic("assertion failed at fold_once_wbtest.mbt:339: " + __mbt_aa_14310) } }
       }
     }
     t.run_for(ui::move_most_ms)
@@ -340,7 +340,7 @@ test "大屏: collapsing, unfolding and mid-fold reversing keeps Profiles sideba
             _ => ()
           }
         }
-        { let __mbt_aa_14308 = found; let __mbt_aa_14309 : String = "\{tag}: could not find showing >= 0.99 mid-expand moment"; if !(__mbt_aa_14308) { panic("assertion failed at fold_once_wbtest.mbt:363: " + __mbt_aa_14309) } }
+        { let __mbt_aa_14311 = found; let __mbt_aa_14312 : String = "\{tag}: could not find showing >= 0.99 mid-expand moment"; if !(__mbt_aa_14311) { panic("assertion failed at fold_once_wbtest.mbt:363: " + __mbt_aa_14312) } }
       }
       t.frame_at(t3 + rev_at - 16.0)
       t.frame_at(t3 + rev_at)
@@ -351,7 +351,7 @@ test "大屏: collapsing, unfolding and mid-fold reversing keeps Profiles sideba
         t.frame_at(t3 + step)
         match sidebar_word_sample(t, "概览", near=near) {
           Some(cur) => assert_sidebar_pinned(tag, "rev-close-\{late}", step, rest, cur)
-          Option::None => { let __mbt_aa_14310 = delta > 32.0; let __mbt_aa_14311 : String = "\{tag} rev-close-\{late} t=\{mbt_compat::double_to_string(step)}: sidebar label missing unexpectedly"; if !(__mbt_aa_14310) { panic("assertion failed at fold_once_wbtest.mbt:374: " + __mbt_aa_14311) } }
+          Option::None => { let __mbt_aa_14313 = delta > 32.0; let __mbt_aa_14314 : String = "\{tag} rev-close-\{late} t=\{mbt_compat::double_to_string(step)}: sidebar label missing unexpectedly"; if !(__mbt_aa_14313) { panic("assertion failed at fold_once_wbtest.mbt:374: " + __mbt_aa_14314) } }
         }
       }
       t.run_for(ui::move_most_ms)
@@ -380,7 +380,7 @@ test "大屏: Open <-> Peek interpolates smoothly without pinning, and Peek <-> 
       saw_mid_x = true
     }
   }
-  { let __mbt_aa_14312 = saw_mid_x; let __mbt_aa_14313 : String = "Open->Peek was wrongly pinned horizontally"; if !(__mbt_aa_14312) { panic("assertion failed at fold_once_wbtest.mbt:403: " + __mbt_aa_14313) } }
+  { let __mbt_aa_14315 = saw_mid_x; let __mbt_aa_14316 : String = "Open->Peek was wrongly pinned horizontally"; if !(__mbt_aa_14315) { panic("assertion failed at fold_once_wbtest.mbt:403: " + __mbt_aa_14316) } }
   tw.run_for(ui::move_most_ms)
   let peek_w = mbt_compat::opt_unwrap(sidebar_word_sample(tw, "概览", near=near_w))
   // Peek -> Folded must stay pinned at peek_w (set peeking=false before moving pointer away so peek-away never fires)
@@ -391,7 +391,7 @@ test "大屏: Open <-> Peek interpolates smoothly without pinning, and Peek <-> 
     tw.frame_at(t1 + step)
     match sidebar_word_sample(tw, "概览", near=(peek_w.0 .0, peek_w.0 .1)) {
       Some(cur) => assert_sidebar_pinned("win-z110", "peek-collapse", step, peek_w, cur)
-      Option::None => { let __mbt_aa_14314 = step > 32.0; let __mbt_aa_14315 : String = "win-z110 peek-collapse t=\{mbt_compat::double_to_string(step)}: missing label"; if !(__mbt_aa_14314) { panic("assertion failed at fold_once_wbtest.mbt:414: " + __mbt_aa_14315) } }
+      Option::None => { let __mbt_aa_14317 = step > 32.0; let __mbt_aa_14318 : String = "win-z110 peek-collapse t=\{mbt_compat::double_to_string(step)}: missing label"; if !(__mbt_aa_14317) { panic("assertion failed at fold_once_wbtest.mbt:414: " + __mbt_aa_14318) } }
     }
   }
   tw.run_for(ui::move_most_ms)
@@ -403,7 +403,7 @@ test "大屏: Open <-> Peek interpolates smoothly without pinning, and Peek <-> 
     tw.frame_at(t2 + step)
     match sidebar_word_sample(tw, "概览", near=(peek_w.0 .0, peek_w.0 .1)) {
       Some(cur) => assert_sidebar_pinned("win-z110", "peek-expand", step, peek_w, cur)
-      Option::None => { let __mbt_aa_14316 = step < 220.0; let __mbt_aa_14317 : String = "win-z110 peek-expand t=\{mbt_compat::double_to_string(step)}: missing label"; if !(__mbt_aa_14316) { panic("assertion failed at fold_once_wbtest.mbt:426: " + __mbt_aa_14317) } }
+      Option::None => { let __mbt_aa_14319 = step < 220.0; let __mbt_aa_14320 : String = "win-z110 peek-expand t=\{mbt_compat::double_to_string(step)}: missing label"; if !(__mbt_aa_14319) { panic("assertion failed at fold_once_wbtest.mbt:426: " + __mbt_aa_14320) } }
     }
   }
   tw.run_for(ui::move_most_ms)
@@ -433,11 +433,11 @@ test "大屏: collapsing and unfolding Chats, Files and Settings sidebars keeps 
               t.frame_at(t0 + step)
               match sidebar_word_sample(t, "新建对话", near=near_new) {
                 Some(cur) => assert_sidebar_pinned(tag, "chats-collapse-band", step, rest_new, cur)
-                Option::None => { let __mbt_aa_14320 = step > 16.0; let __mbt_aa_14321 : String = "\{tag}: chats band missing at t=\{mbt_compat::double_to_string(step)}"; if !(__mbt_aa_14320) { panic("assertion failed at fold_once_wbtest.mbt:456: " + __mbt_aa_14321) } }
+                Option::None => { let __mbt_aa_14323 = step > 16.0; let __mbt_aa_14324 : String = "\{tag}: chats band missing at t=\{mbt_compat::double_to_string(step)}"; if !(__mbt_aa_14323) { panic("assertion failed at fold_once_wbtest.mbt:456: " + __mbt_aa_14324) } }
               }
               match sidebar_word_sample(t, "整理发布清单", near=near_row) {
                 Some(cur) => assert_sidebar_pinned(tag, "chats-collapse-row", step, rest_row, cur)
-                Option::None => { let __mbt_aa_14322 = step > 16.0; let __mbt_aa_14323 : String = "\{tag}: chats row missing at t=\{mbt_compat::double_to_string(step)}"; if !(__mbt_aa_14322) { panic("assertion failed at fold_once_wbtest.mbt:460: " + __mbt_aa_14323) } }
+                Option::None => { let __mbt_aa_14325 = step > 16.0; let __mbt_aa_14326 : String = "\{tag}: chats row missing at t=\{mbt_compat::double_to_string(step)}"; if !(__mbt_aa_14325) { panic("assertion failed at fold_once_wbtest.mbt:460: " + __mbt_aa_14326) } }
               }
             }
             t.run_for(ui::move_most_ms)
@@ -448,11 +448,11 @@ test "大屏: collapsing and unfolding Chats, Files and Settings sidebars keeps 
               t.frame_at(t1 + step)
               match sidebar_word_sample(t, "新建对话", near=near_new) {
                 Some(cur) => assert_sidebar_pinned(tag, "chats-expand-band", step, rest_new, cur)
-                Option::None => { let __mbt_aa_14324 = step < 144.0; let __mbt_aa_14325 : String = "\{tag}: chats band missing at expand t=\{mbt_compat::double_to_string(step)}"; if !(__mbt_aa_14324) { panic("assertion failed at fold_once_wbtest.mbt:471: " + __mbt_aa_14325) } }
+                Option::None => { let __mbt_aa_14327 = step < 144.0; let __mbt_aa_14328 : String = "\{tag}: chats band missing at expand t=\{mbt_compat::double_to_string(step)}"; if !(__mbt_aa_14327) { panic("assertion failed at fold_once_wbtest.mbt:471: " + __mbt_aa_14328) } }
               }
               match sidebar_word_sample(t, "整理发布清单", near=near_row) {
                 Some(cur) => assert_sidebar_pinned(tag, "chats-expand-row", step, rest_row, cur)
-                Option::None => { let __mbt_aa_14326 = step < 144.0; let __mbt_aa_14327 : String = "\{tag}: chats row missing at expand t=\{mbt_compat::double_to_string(step)}"; if !(__mbt_aa_14326) { panic("assertion failed at fold_once_wbtest.mbt:475: " + __mbt_aa_14327) } }
+                Option::None => { let __mbt_aa_14329 = step < 144.0; let __mbt_aa_14330 : String = "\{tag}: chats row missing at expand t=\{mbt_compat::double_to_string(step)}"; if !(__mbt_aa_14329) { panic("assertion failed at fold_once_wbtest.mbt:475: " + __mbt_aa_14330) } }
               }
             }
             t.run_for(ui::move_most_ms)
@@ -470,7 +470,7 @@ test "大屏: collapsing and unfolding Chats, Files and Settings sidebars keeps 
                   t.frame_at(t2 + step)
                   match sidebar_word_sample(t, "添加到收藏", near=near_files) {
                     Some(cur) => assert_sidebar_pinned(tag, "files-collapse", step, rest_files, cur)
-                    Option::None => { let __mbt_aa_14329 = step > 16.0; let __mbt_aa_14330 : String = "\{tag}: files label missing at t=\{mbt_compat::double_to_string(step)}"; if !(__mbt_aa_14329) { panic("assertion failed at fold_once_wbtest.mbt:493: " + __mbt_aa_14330) } }
+                    Option::None => { let __mbt_aa_14332 = step > 16.0; let __mbt_aa_14333 : String = "\{tag}: files label missing at t=\{mbt_compat::double_to_string(step)}"; if !(__mbt_aa_14332) { panic("assertion failed at fold_once_wbtest.mbt:493: " + __mbt_aa_14333) } }
                   }
                 }
                 t.run_for(ui::move_most_ms)
@@ -481,7 +481,7 @@ test "大屏: collapsing and unfolding Chats, Files and Settings sidebars keeps 
                   t.frame_at(t3 + step)
                   match sidebar_word_sample(t, "添加到收藏", near=near_files) {
                     Some(cur) => assert_sidebar_pinned(tag, "files-expand", step, rest_files, cur)
-                    Option::None => { let __mbt_aa_14331 = step < 160.0; let __mbt_aa_14332 : String = "\{tag}: files label missing at expand t=\{mbt_compat::double_to_string(step)}"; if !(__mbt_aa_14331) { panic("assertion failed at fold_once_wbtest.mbt:504: " + __mbt_aa_14332) } }
+                    Option::None => { let __mbt_aa_14334 = step < 160.0; let __mbt_aa_14335 : String = "\{tag}: files label missing at expand t=\{mbt_compat::double_to_string(step)}"; if !(__mbt_aa_14334) { panic("assertion failed at fold_once_wbtest.mbt:504: " + __mbt_aa_14335) } }
                   }
                 }
                 t.run_for(ui::move_most_ms)
@@ -503,11 +503,11 @@ test "大屏: collapsing and unfolding Chats, Files and Settings sidebars keeps 
                           t.frame_at(t4 + step)
                           match sidebar_word_sample(t, "返回会话", near=near_back) {
                             Some(cur) => assert_sidebar_pinned(tag, "settings-collapse-back", step, rest_back, cur)
-                            Option::None => { let __mbt_aa_14335 = step > 16.0; let __mbt_aa_14336 : String = "\{tag}: settings back missing at t=\{mbt_compat::double_to_string(step)}"; if !(__mbt_aa_14335) { panic("assertion failed at fold_once_wbtest.mbt:526: " + __mbt_aa_14336) } }
+                            Option::None => { let __mbt_aa_14338 = step > 16.0; let __mbt_aa_14339 : String = "\{tag}: settings back missing at t=\{mbt_compat::double_to_string(step)}"; if !(__mbt_aa_14338) { panic("assertion failed at fold_once_wbtest.mbt:526: " + __mbt_aa_14339) } }
                           }
                           match sidebar_word_sample(t, "星火工作室", near=near_set) {
                             Some(cur) => assert_sidebar_pinned(tag, "settings-collapse-row", step, rest_set, cur)
-                            Option::None => { let __mbt_aa_14337 = step > 16.0; let __mbt_aa_14338 : String = "\{tag}: settings row missing at t=\{mbt_compat::double_to_string(step)}"; if !(__mbt_aa_14337) { panic("assertion failed at fold_once_wbtest.mbt:530: " + __mbt_aa_14338) } }
+                            Option::None => { let __mbt_aa_14340 = step > 16.0; let __mbt_aa_14341 : String = "\{tag}: settings row missing at t=\{mbt_compat::double_to_string(step)}"; if !(__mbt_aa_14340) { panic("assertion failed at fold_once_wbtest.mbt:530: " + __mbt_aa_14341) } }
                           }
                         }
                         t.run_for(ui::move_most_ms)
@@ -518,37 +518,37 @@ test "大屏: collapsing and unfolding Chats, Files and Settings sidebars keeps 
                           t.frame_at(t5 + step)
                           match sidebar_word_sample(t, "返回会话", near=near_back) {
                             Some(cur) => assert_sidebar_pinned(tag, "settings-expand-back", step, rest_back, cur)
-                            Option::None => { let __mbt_aa_14339 = step < 160.0; let __mbt_aa_14340 : String = "\{tag}: settings back missing at expand t=\{mbt_compat::double_to_string(step)}"; if !(__mbt_aa_14339) { panic("assertion failed at fold_once_wbtest.mbt:541: " + __mbt_aa_14340) } }
+                            Option::None => { let __mbt_aa_14342 = step < 160.0; let __mbt_aa_14343 : String = "\{tag}: settings back missing at expand t=\{mbt_compat::double_to_string(step)}"; if !(__mbt_aa_14342) { panic("assertion failed at fold_once_wbtest.mbt:541: " + __mbt_aa_14343) } }
                           }
                           match sidebar_word_sample(t, "星火工作室", near=near_set) {
                             Some(cur) => assert_sidebar_pinned(tag, "settings-expand-row", step, rest_set, cur)
-                            Option::None => { let __mbt_aa_14341 = step < 160.0; let __mbt_aa_14342 : String = "\{tag}: settings row missing at expand t=\{mbt_compat::double_to_string(step)}"; if !(__mbt_aa_14341) { panic("assertion failed at fold_once_wbtest.mbt:545: " + __mbt_aa_14342) } }
+                            Option::None => { let __mbt_aa_14344 = step < 160.0; let __mbt_aa_14345 : String = "\{tag}: settings row missing at expand t=\{mbt_compat::double_to_string(step)}"; if !(__mbt_aa_14344) { panic("assertion failed at fold_once_wbtest.mbt:545: " + __mbt_aa_14345) } }
                           }
                         }
                         t.run_for(ui::move_most_ms)
                       }
                       _ => {
-                        { let __mbt_aa_14334 = "\{tag}: missing 星火工作室 in settings; words=\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = t.words(); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.3)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.4)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.5))]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; panic("abort: fail at fold_once_wbtest.mbt:515: " + __mbt_aa_14334) }
+                        { let __mbt_aa_14337 = "\{tag}: missing 星火工作室 in settings; words=\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = t.words(); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.3)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.4)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.5))]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; panic("abort: fail at fold_once_wbtest.mbt:515: " + __mbt_aa_14337) }
                       }
                     }
                   }
                   _ => {
-                    { let __mbt_aa_14333 = "\{tag}: missing 返回会话 in settings; words=\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = t.words(); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.3)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.4)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.5))]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; panic("abort: fail at fold_once_wbtest.mbt:512: " + __mbt_aa_14333) }
+                    { let __mbt_aa_14336 = "\{tag}: missing 返回会话 in settings; words=\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = t.words(); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.3)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.4)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.5))]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; panic("abort: fail at fold_once_wbtest.mbt:512: " + __mbt_aa_14336) }
                   }
                 }
               }
               _ => {
-                { let __mbt_aa_14328 = "\{tag}: missing 添加到收藏; words=\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = t.words(); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.3)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.4)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.5))]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; panic("abort: fail at fold_once_wbtest.mbt:483: " + __mbt_aa_14328) }
+                { let __mbt_aa_14331 = "\{tag}: missing 添加到收藏; words=\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = t.words(); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.3)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.4)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.5))]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; panic("abort: fail at fold_once_wbtest.mbt:483: " + __mbt_aa_14331) }
               }
             }
           }
           _ => {
-            { let __mbt_aa_14319 = "\{tag}: missing 整理发布清单; words=\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = t.words(); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.3)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.4)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.5))]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; panic("abort: fail at fold_once_wbtest.mbt:446: " + __mbt_aa_14319) }
+            { let __mbt_aa_14322 = "\{tag}: missing 整理发布清单; words=\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = t.words(); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.3)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.4)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.5))]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; panic("abort: fail at fold_once_wbtest.mbt:446: " + __mbt_aa_14322) }
           }
         }
       }
       _ => {
-        { let __mbt_aa_14318 = "\{tag}: missing 新建对话; words=\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = t.words(); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.3)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.4)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.5))]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; panic("abort: fail at fold_once_wbtest.mbt:442: " + __mbt_aa_14318) }
+        { let __mbt_aa_14321 = "\{tag}: missing 新建对话; words=\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = t.words(); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.3)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.4)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.5))]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; panic("abort: fail at fold_once_wbtest.mbt:442: " + __mbt_aa_14321) }
       }
     }
   }

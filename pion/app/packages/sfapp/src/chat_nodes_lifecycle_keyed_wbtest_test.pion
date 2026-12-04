@@ -53,7 +53,7 @@ fn ls_mine(name : String, params : mbt_compat::OrderedMap[String, mbt_compat::Mb
 /// `base` with chat s-c1 as `h` holds it, through the app's own client of a made-up core answering at once, each change
 /// sent as its ops; what the core is told of where a chat is (`client.focus`, `chat.place`) recorded in `told`.
 fn ls_source(base : sfbase::Source, h : LsHeld, told : Array[(String, mbt_compat::MbtJson)]) -> sfbase::Source {
-  let held : sfbase::Source = { let __mbt_su_b_5139 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
+  let held : sfbase::Source = { let __mbt_su_b_5142 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
     let t = (base.topic_read)(name, params)
     guard ls_mine(name, params) else { return t }
     h.changes.get() |> ignore
@@ -64,14 +64,14 @@ fn ls_source(base : sfbase::Source, h : LsHeld, told : Array[(String, mbt_compat
       Some(v) => sfbase::Topic::{ value: Some(v), error: Option::None, version: 1 + h.version }
       Option::None => t
     }
-  }, topic_key: __mbt_su_b_5139.topic_key, topic_keyed: __mbt_su_b_5139.topic_keyed, topic_scope: __mbt_su_b_5139.topic_scope, topic_alive: __mbt_su_b_5139.topic_alive, topic_lease_own: __mbt_su_b_5139.topic_lease_own, waits: __mbt_su_b_5139.waits, generation: __mbt_su_b_5139.generation, call: __mbt_su_b_5139.call, call_bytes: __mbt_su_b_5139.call_bytes, read_bytes: __mbt_su_b_5139.read_bytes, read_going: __mbt_su_b_5139.read_going, stream: __mbt_su_b_5139.stream, cancel: __mbt_su_b_5139.cancel, sign_in: __mbt_su_b_5139.sign_in, signing_in: __mbt_su_b_5139.signing_in, sign_in_step: __mbt_su_b_5139.sign_in_step, picture: __mbt_su_b_5139.picture, picture_waits: __mbt_su_b_5139.picture_waits, fatal: __mbt_su_b_5139.fatal, file: __mbt_su_b_5139.file, poster: __mbt_su_b_5139.poster, draft_picture: __mbt_su_b_5139.draft_picture, images: __mbt_su_b_5139.images, now: __mbt_su_b_5139.now, leave: __mbt_su_b_5139.leave, release: __mbt_su_b_5139.release, refresh: __mbt_su_b_5139.refresh, read_only: __mbt_su_b_5139.read_only, reads_ahead: __mbt_su_b_5139.reads_ahead, asks_devices: __mbt_su_b_5139.asks_devices, asks_outline: __mbt_su_b_5139.asks_outline, switches_ahead: __mbt_su_b_5139.switches_ahead, asks_station_updates: __mbt_su_b_5139.asks_station_updates, asks_station_move: __mbt_su_b_5139.asks_station_move, asks_station_workspaces: __mbt_su_b_5139.asks_station_workspaces, asks_terminals: __mbt_su_b_5139.asks_terminals, asks_agent_rates: __mbt_su_b_5139.asks_agent_rates, swr_views: __mbt_su_b_5139.swr_views, gates_opens: __mbt_su_b_5139.gates_opens } }
+  }, topic_key: __mbt_su_b_5142.topic_key, topic_keyed: __mbt_su_b_5142.topic_keyed, topic_scope: __mbt_su_b_5142.topic_scope, topic_alive: __mbt_su_b_5142.topic_alive, topic_lease_own: __mbt_su_b_5142.topic_lease_own, waits: __mbt_su_b_5142.waits, generation: __mbt_su_b_5142.generation, call: __mbt_su_b_5142.call, call_bytes: __mbt_su_b_5142.call_bytes, read_bytes: __mbt_su_b_5142.read_bytes, read_going: __mbt_su_b_5142.read_going, stream: __mbt_su_b_5142.stream, cancel: __mbt_su_b_5142.cancel, sign_in: __mbt_su_b_5142.sign_in, signing_in: __mbt_su_b_5142.signing_in, sign_in_step: __mbt_su_b_5142.sign_in_step, picture: __mbt_su_b_5142.picture, picture_waits: __mbt_su_b_5142.picture_waits, fatal: __mbt_su_b_5142.fatal, file: __mbt_su_b_5142.file, poster: __mbt_su_b_5142.poster, draft_picture: __mbt_su_b_5142.draft_picture, images: __mbt_su_b_5142.images, now: __mbt_su_b_5142.now, leave: __mbt_su_b_5142.leave, release: __mbt_su_b_5142.release, refresh: __mbt_su_b_5142.refresh, read_only: __mbt_su_b_5142.read_only, reads_ahead: __mbt_su_b_5142.reads_ahead, asks_devices: __mbt_su_b_5142.asks_devices, asks_outline: __mbt_su_b_5142.asks_outline, switches_ahead: __mbt_su_b_5142.switches_ahead, asks_station_updates: __mbt_su_b_5142.asks_station_updates, asks_station_move: __mbt_su_b_5142.asks_station_move, asks_station_workspaces: __mbt_su_b_5142.asks_station_workspaces, asks_terminals: __mbt_su_b_5142.asks_terminals, asks_agent_rates: __mbt_su_b_5142.asks_agent_rates, swr_views: __mbt_su_b_5142.swr_views, gates_opens: __mbt_su_b_5142.gates_opens } }
   let rt = sffixture::round_trip_again(held, 0.0, delta_of=fn(name, params) { if ls_mine(name, params) { h.ops } else { Option::None } })
-  { let __mbt_su_b_5140 : sfbase::Source = rt; sfbase::Source::{ topic_read: __mbt_su_b_5140.topic_read, topic_key: __mbt_su_b_5140.topic_key, topic_keyed: __mbt_su_b_5140.topic_keyed, topic_scope: __mbt_su_b_5140.topic_scope, topic_alive: __mbt_su_b_5140.topic_alive, topic_lease_own: __mbt_su_b_5140.topic_lease_own, waits: __mbt_su_b_5140.waits, generation: __mbt_su_b_5140.generation, call: fn(name, args, done) {
+  { let __mbt_su_b_5143 : sfbase::Source = rt; sfbase::Source::{ topic_read: __mbt_su_b_5143.topic_read, topic_key: __mbt_su_b_5143.topic_key, topic_keyed: __mbt_su_b_5143.topic_keyed, topic_scope: __mbt_su_b_5143.topic_scope, topic_alive: __mbt_su_b_5143.topic_alive, topic_lease_own: __mbt_su_b_5143.topic_lease_own, waits: __mbt_su_b_5143.waits, generation: __mbt_su_b_5143.generation, call: fn(name, args, done) {
     if name == "chat.place" || name == "client.focus" {
       told.push((name, args))
     }
     (rt.call)(name, args, done)
-  }, call_bytes: __mbt_su_b_5140.call_bytes, read_bytes: __mbt_su_b_5140.read_bytes, read_going: __mbt_su_b_5140.read_going, stream: __mbt_su_b_5140.stream, cancel: __mbt_su_b_5140.cancel, sign_in: __mbt_su_b_5140.sign_in, signing_in: __mbt_su_b_5140.signing_in, sign_in_step: __mbt_su_b_5140.sign_in_step, picture: __mbt_su_b_5140.picture, picture_waits: __mbt_su_b_5140.picture_waits, fatal: __mbt_su_b_5140.fatal, file: __mbt_su_b_5140.file, poster: __mbt_su_b_5140.poster, draft_picture: __mbt_su_b_5140.draft_picture, images: __mbt_su_b_5140.images, now: __mbt_su_b_5140.now, leave: __mbt_su_b_5140.leave, release: __mbt_su_b_5140.release, refresh: __mbt_su_b_5140.refresh, read_only: __mbt_su_b_5140.read_only, reads_ahead: __mbt_su_b_5140.reads_ahead, asks_devices: __mbt_su_b_5140.asks_devices, asks_outline: __mbt_su_b_5140.asks_outline, switches_ahead: __mbt_su_b_5140.switches_ahead, asks_station_updates: __mbt_su_b_5140.asks_station_updates, asks_station_move: __mbt_su_b_5140.asks_station_move, asks_station_workspaces: __mbt_su_b_5140.asks_station_workspaces, asks_terminals: __mbt_su_b_5140.asks_terminals, asks_agent_rates: __mbt_su_b_5140.asks_agent_rates, swr_views: __mbt_su_b_5140.swr_views, gates_opens: __mbt_su_b_5140.gates_opens } }
+  }, call_bytes: __mbt_su_b_5143.call_bytes, read_bytes: __mbt_su_b_5143.read_bytes, read_going: __mbt_su_b_5143.read_going, stream: __mbt_su_b_5143.stream, cancel: __mbt_su_b_5143.cancel, sign_in: __mbt_su_b_5143.sign_in, signing_in: __mbt_su_b_5143.signing_in, sign_in_step: __mbt_su_b_5143.sign_in_step, picture: __mbt_su_b_5143.picture, picture_waits: __mbt_su_b_5143.picture_waits, fatal: __mbt_su_b_5143.fatal, file: __mbt_su_b_5143.file, poster: __mbt_su_b_5143.poster, draft_picture: __mbt_su_b_5143.draft_picture, images: __mbt_su_b_5143.images, now: __mbt_su_b_5143.now, leave: __mbt_su_b_5143.leave, release: __mbt_su_b_5143.release, refresh: __mbt_su_b_5143.refresh, read_only: __mbt_su_b_5143.read_only, reads_ahead: __mbt_su_b_5143.reads_ahead, asks_devices: __mbt_su_b_5143.asks_devices, asks_outline: __mbt_su_b_5143.asks_outline, switches_ahead: __mbt_su_b_5143.switches_ahead, asks_station_updates: __mbt_su_b_5143.asks_station_updates, asks_station_move: __mbt_su_b_5143.asks_station_move, asks_station_workspaces: __mbt_su_b_5143.asks_station_workspaces, asks_terminals: __mbt_su_b_5143.asks_terminals, asks_agent_rates: __mbt_su_b_5143.asks_agent_rates, swr_views: __mbt_su_b_5143.swr_views, gates_opens: __mbt_su_b_5143.gates_opens } }
 }
 
 ///|
@@ -129,10 +129,10 @@ test "the chat's page made as nodes read by key, 小屏 and 大屏: left, the co
   for screen in cr_screens {
     let name = screen.0
     let (t, src, held, told) = ls_open("chat", screen)
-    { let __mbt_aa_5141 = held.value is Some(_); let __mbt_aa_5142 : String = "\{name}: the chat never read"; if !(__mbt_aa_5141) { panic("assertion failed at chat_nodes_lifecycle_keyed_wbtest.mbt:121: " + __mbt_aa_5142) } }
-    { let __mbt_aa_5143 = sfbase::chat_messages(sfbase::page_source_for_chat(src, ls_ref), ls_ref) is Some(_); let __mbt_aa_5144 : String = "\{name}: its messages not kept by key"; if !(__mbt_aa_5143) { panic("assertion failed at chat_nodes_lifecycle_keyed_wbtest.mbt:122: " + __mbt_aa_5144) } }
+    { let __mbt_aa_5144 = held.value is Some(_); let __mbt_aa_5145 : String = "\{name}: the chat never read"; if !(__mbt_aa_5144) { panic("assertion failed at chat_nodes_lifecycle_keyed_wbtest.mbt:121: " + __mbt_aa_5145) } }
+    { let __mbt_aa_5146 = sfbase::chat_messages(sfbase::page_source_for_chat(src, ls_ref), ls_ref) is Some(_); let __mbt_aa_5147 : String = "\{name}: its messages not kept by key"; if !(__mbt_aa_5146) { panic("assertion failed at chat_nodes_lifecycle_keyed_wbtest.mbt:122: " + __mbt_aa_5147) } }
     let (shows, _, _) = ls_told(told, 0)
-    { let __mbt_aa_5145 = shows > 0; let __mbt_aa_5146 : String = "\{name}: opened, not told it shows"; if !(__mbt_aa_5145) { panic("assertion failed at chat_nodes_lifecycle_keyed_wbtest.mbt:127: " + __mbt_aa_5146) } }
+    { let __mbt_aa_5148 = shows > 0; let __mbt_aa_5149 : String = "\{name}: opened, not told it shows"; if !(__mbt_aa_5148) { panic("assertion failed at chat_nodes_lifecycle_keyed_wbtest.mbt:127: " + __mbt_aa_5149) } }
     // read up a little and come to rest
     rs_up(t, screen, screen.2 * 0.3)
     t.run_for(long_rest_ms * 2.0)
@@ -143,19 +143,19 @@ test "the chat's page made as nodes read by key, 小屏 and 大屏: left, the co
     mbt_compat::opt_unwrap(ui::view_tree()).event(t.time(), fn() { home() })
     t.run_for(long_rest_ms * 2.0)
     let (shows, lefts, _) = ls_told(told, before)
-    { let __mbt_aa_5147 = lefts; let __mbt_aa_5148 = 1; let __mbt_aa_5150 : String = "\{name}: left, told so \{lefts} times: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = mbt_compat::arr_map(({ let __mbt_sl_5149 = told; mbt_compat::array_slice_clamp(__mbt_sl_5149, before, __mbt_sl_5149.length()) }), fn(x) { x.1.stringify() }); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_5147 == __mbt_aa_5148) { panic("assert_eq failed at chat_nodes_lifecycle_keyed_wbtest.mbt:138" + ": " + __mbt_aa_5150) } }
-    { let __mbt_aa_5151 = shows; let __mbt_aa_5152 = 0; let __mbt_aa_5153 : String = "\{name}: told it shows once left"; if !(__mbt_aa_5151 == __mbt_aa_5152) { panic("assert_eq failed at chat_nodes_lifecycle_keyed_wbtest.mbt:139" + ": " + __mbt_aa_5153) } }
+    { let __mbt_aa_5150 = lefts; let __mbt_aa_5151 = 1; let __mbt_aa_5153 : String = "\{name}: left, told so \{lefts} times: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = mbt_compat::arr_map(({ let __mbt_sl_5152 = told; mbt_compat::array_slice_clamp(__mbt_sl_5152, before, __mbt_sl_5152.length()) }), fn(x) { x.1.stringify() }); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_5150 == __mbt_aa_5151) { panic("assert_eq failed at chat_nodes_lifecycle_keyed_wbtest.mbt:138" + ": " + __mbt_aa_5153) } }
+    { let __mbt_aa_5154 = shows; let __mbt_aa_5155 = 0; let __mbt_aa_5156 : String = "\{name}: told it shows once left"; if !(__mbt_aa_5154 == __mbt_aa_5155) { panic("assert_eq failed at chat_nodes_lifecycle_keyed_wbtest.mbt:139" + ": " + __mbt_aa_5156) } }
     match mbt_compat::ordered_map_get_mapkey(sfbase::kept_places, k) {
-      Some(p) => { let __mbt_aa_5154 = p.top >= 0.0; let __mbt_aa_5155 : String = "\{name}: where it was left kept with no message at its top"; if !(__mbt_aa_5154) { panic("assertion failed at chat_nodes_lifecycle_keyed_wbtest.mbt:141: " + __mbt_aa_5155) } }
-      Option::None => { let __mbt_aa_5156 = "\{name}: where it was left not kept"; panic("abort: fail at chat_nodes_lifecycle_keyed_wbtest.mbt:142: " + __mbt_aa_5156) }
+      Some(p) => { let __mbt_aa_5157 = p.top >= 0.0; let __mbt_aa_5158 : String = "\{name}: where it was left kept with no message at its top"; if !(__mbt_aa_5157) { panic("assertion failed at chat_nodes_lifecycle_keyed_wbtest.mbt:141: " + __mbt_aa_5158) } }
+      Option::None => { let __mbt_aa_5159 = "\{name}: where it was left not kept"; panic("abort: fail at chat_nodes_lifecycle_keyed_wbtest.mbt:142: " + __mbt_aa_5159) }
     }
     // opened again: told it shows again
     let again = told.length()
     mbt_compat::opt_unwrap(ui::view_tree()).event(t.time(), fn() { sfbase::open_chat(ls_ref) })
     t.run_for(long_rest_ms * 2.0)
     let (shows, lefts, _) = ls_told(told, again)
-    { let __mbt_aa_5157 = shows > 0; let __mbt_aa_5158 : String = "\{name}: opened again, not told it shows"; if !(__mbt_aa_5157) { panic("assertion failed at chat_nodes_lifecycle_keyed_wbtest.mbt:149: " + __mbt_aa_5158) } }
-    { let __mbt_aa_5159 = lefts; let __mbt_aa_5160 = 0; let __mbt_aa_5161 : String = "\{name}: opened again, told it was left"; if !(__mbt_aa_5159 == __mbt_aa_5160) { panic("assert_eq failed at chat_nodes_lifecycle_keyed_wbtest.mbt:150" + ": " + __mbt_aa_5161) } }
+    { let __mbt_aa_5160 = shows > 0; let __mbt_aa_5161 : String = "\{name}: opened again, not told it shows"; if !(__mbt_aa_5160) { panic("assertion failed at chat_nodes_lifecycle_keyed_wbtest.mbt:149: " + __mbt_aa_5161) } }
+    { let __mbt_aa_5162 = lefts; let __mbt_aa_5163 = 0; let __mbt_aa_5164 : String = "\{name}: opened again, told it was left"; if !(__mbt_aa_5162 == __mbt_aa_5163) { panic("assert_eq failed at chat_nodes_lifecycle_keyed_wbtest.mbt:150" + ": " + __mbt_aa_5164) } }
   }
 }
 
@@ -172,18 +172,18 @@ test "a new chat become its chat, its page made as nodes read by key, 小屏 and
     let words = "看下进度"
     let r = made_new_chat_sent(t, name == "小屏", words)
     t.run_for(long_rest_ms)
-    { let __mbt_aa_5162 = made_words_at(t, words) is Some(_); let __mbt_aa_5163 : String = "\{name}: what was sent not seen"; if !(__mbt_aa_5162) { panic("assertion failed at chat_nodes_lifecycle_keyed_wbtest.mbt:167: " + __mbt_aa_5163) } }
-    { let __mbt_aa_5164 = made_by_nodes(t, words); let __mbt_aa_5165 : String = "\{name}: not the new page's: \{t.sources_of(words)}"; if !(__mbt_aa_5164) { panic("assertion failed at chat_nodes_lifecycle_keyed_wbtest.mbt:168: " + __mbt_aa_5165) } }
+    { let __mbt_aa_5165 = made_words_at(t, words) is Some(_); let __mbt_aa_5166 : String = "\{name}: what was sent not seen"; if !(__mbt_aa_5165) { panic("assertion failed at chat_nodes_lifecycle_keyed_wbtest.mbt:167: " + __mbt_aa_5166) } }
+    { let __mbt_aa_5167 = made_by_nodes(t, words); let __mbt_aa_5168 : String = "\{name}: not the new page's: \{t.sources_of(words)}"; if !(__mbt_aa_5167) { panic("assertion failed at chat_nodes_lifecycle_keyed_wbtest.mbt:168: " + __mbt_aa_5168) } }
     let page = sfbase::page_source_for_chat(src, r)
     match sfbase::chat_messages(page, r) {
-      Some(ms) => { let __mbt_aa_5166 = ms.count() > 0; let __mbt_aa_5167 : String = "\{name}: the core's view of it holds no message"; if !(__mbt_aa_5166) { panic("assertion failed at chat_nodes_lifecycle_keyed_wbtest.mbt:171: " + __mbt_aa_5167) } }
-      Option::None => { let __mbt_aa_5168 = "\{name}: its messages not kept by key"; panic("abort: fail at chat_nodes_lifecycle_keyed_wbtest.mbt:172: " + __mbt_aa_5168) }
+      Some(ms) => { let __mbt_aa_5169 = ms.count() > 0; let __mbt_aa_5170 : String = "\{name}: the core's view of it holds no message"; if !(__mbt_aa_5169) { panic("assertion failed at chat_nodes_lifecycle_keyed_wbtest.mbt:171: " + __mbt_aa_5170) } }
+      Option::None => { let __mbt_aa_5171 = "\{name}: its messages not kept by key"; panic("abort: fail at chat_nodes_lifecycle_keyed_wbtest.mbt:172: " + __mbt_aa_5171) }
     }
     // the new chat's no more (another new chat begun elsewhere: sfbase's fresh_reset), its page as it was
     mbt_compat::opt_unwrap(ui::view_tree()).event(t.time(), fn() { sfbase::fresh_reset() })
     t.run_for(long_rest_ms)
-    { let __mbt_aa_5169 = made_words_at(t, words) is Some(_); let __mbt_aa_5170 : String = "\{name}: what was sent gone as it is the new chat's no more"; if !(__mbt_aa_5169) { panic("assertion failed at chat_nodes_lifecycle_keyed_wbtest.mbt:177: " + __mbt_aa_5170) } }
-    { let __mbt_aa_5171 = made_by_nodes(t, words); let __mbt_aa_5172 : String = "\{name}: not the new page's once the new chat's no more"; if !(__mbt_aa_5171) { panic("assertion failed at chat_nodes_lifecycle_keyed_wbtest.mbt:178: " + __mbt_aa_5172) } }
+    { let __mbt_aa_5172 = made_words_at(t, words) is Some(_); let __mbt_aa_5173 : String = "\{name}: what was sent gone as it is the new chat's no more"; if !(__mbt_aa_5172) { panic("assertion failed at chat_nodes_lifecycle_keyed_wbtest.mbt:177: " + __mbt_aa_5173) } }
+    { let __mbt_aa_5174 = made_by_nodes(t, words); let __mbt_aa_5175 : String = "\{name}: not the new page's once the new chat's no more"; if !(__mbt_aa_5174) { panic("assertion failed at chat_nodes_lifecycle_keyed_wbtest.mbt:178: " + __mbt_aa_5175) } }
   }
 }
 
@@ -226,10 +226,10 @@ fn ls_patch(mode : String, screen : (String, Double, Double, Int), edits : Int) 
         }
         Option::None => None
       }
-      { let __mbt_aa_5174 = last == Some(said); let __mbt_aa_5175 : String = "\{mode} \{screen.0}: the patched text not taken: \{mbt_compat::mbt_debug_render(match (last) { Some(__mbt_dbg_o_0) => mbt_compat::mbt_debug_some(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_o_0))), None => mbt_compat::mbt_debug_none() })}"; if !(__mbt_aa_5174) { panic("assertion failed at chat_nodes_lifecycle_keyed_wbtest.mbt:232: " + __mbt_aa_5175) } }
+      { let __mbt_aa_5177 = last == Some(said); let __mbt_aa_5178 : String = "\{mode} \{screen.0}: the patched text not taken: \{mbt_compat::mbt_debug_render(match (last) { Some(__mbt_dbg_o_0) => mbt_compat::mbt_debug_some(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_o_0))), None => mbt_compat::mbt_debug_none() })}"; if !(__mbt_aa_5177) { panic("assertion failed at chat_nodes_lifecycle_keyed_wbtest.mbt:232: " + __mbt_aa_5178) } }
       (whole, read, last)
     }
-    _ => { { let __mbt_aa_5173 = "\{mode} \{screen.0}: no message"; panic("abort: fail at chat_nodes_lifecycle_keyed_wbtest.mbt:197: " + __mbt_aa_5173) } }
+    _ => { { let __mbt_aa_5176 = "\{mode} \{screen.0}: no message"; panic("abort: fail at chat_nodes_lifecycle_keyed_wbtest.mbt:197: " + __mbt_aa_5176) } }
   }
 }
 
@@ -239,7 +239,7 @@ test "in-place edits patched into the last message of a chat's page made as node
   for case in cases {
     let (mode, screen) = case
     let (whole, read, _) = ls_patch(mode, screen, 10)
-    { let __mbt_aa_5176 = whole; let __mbt_aa_5177 = 0; let __mbt_aa_5178 : String = "\{mode} \{screen.0}: the chat worked out whole \{whole} times"; if !(__mbt_aa_5176 == __mbt_aa_5177) { panic("assert_eq failed at chat_nodes_lifecycle_keyed_wbtest.mbt:242" + ": " + __mbt_aa_5178) } }
-    { let __mbt_aa_5179 = read; let __mbt_aa_5180 = 10; let __mbt_aa_5181 : String = "\{mode} \{screen.0}: \{read} messages read for 10 edits"; if !(__mbt_aa_5179 == __mbt_aa_5180) { panic("assert_eq failed at chat_nodes_lifecycle_keyed_wbtest.mbt:243" + ": " + __mbt_aa_5181) } }
+    { let __mbt_aa_5179 = whole; let __mbt_aa_5180 = 0; let __mbt_aa_5181 : String = "\{mode} \{screen.0}: the chat worked out whole \{whole} times"; if !(__mbt_aa_5179 == __mbt_aa_5180) { panic("assert_eq failed at chat_nodes_lifecycle_keyed_wbtest.mbt:242" + ": " + __mbt_aa_5181) } }
+    { let __mbt_aa_5182 = read; let __mbt_aa_5183 = 10; let __mbt_aa_5184 : String = "\{mode} \{screen.0}: \{read} messages read for 10 edits"; if !(__mbt_aa_5182 == __mbt_aa_5183) { panic("assert_eq failed at chat_nodes_lifecycle_keyed_wbtest.mbt:243" + ": " + __mbt_aa_5184) } }
   }
 }

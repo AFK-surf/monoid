@@ -39,19 +39,19 @@ fn panel_gap_open(client : core::Client, drop? : Bool) -> (ui::Tester, sfbase::S
   let which = fn(name : String, p : mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) {
     name == "prefs" || (name == "chat" && mbt_compat::ordered_map_get_mapkey(p, "session") == Some(mbt_compat::MbtJson::String("s-c1")))
   }
-  let src : sfbase::Source = { let __mbt_su_b_33271 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, p) {
+  let src : sfbase::Source = { let __mbt_su_b_33274 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, p) {
     if !which(name, p) {
       return base.topic(name, p).get().snapshot()
     }
     let sub = client.subscribe(name, params=sfbase::core_topic_params(name, p)).followed()
     sfbase::Topic::{ value: sub.value, error: sub.error, version: sub.version }
-  }, topic_key: __mbt_su_b_33271.topic_key, topic_keyed: __mbt_su_b_33271.topic_keyed, topic_scope: __mbt_su_b_33271.topic_scope, topic_alive: __mbt_su_b_33271.topic_alive, topic_lease_own: __mbt_su_b_33271.topic_lease_own, waits: fn(name, p) {
+  }, topic_key: __mbt_su_b_33274.topic_key, topic_keyed: __mbt_su_b_33274.topic_keyed, topic_scope: __mbt_su_b_33274.topic_scope, topic_alive: __mbt_su_b_33274.topic_alive, topic_lease_own: __mbt_su_b_33274.topic_lease_own, waits: fn(name, p) {
     if which(name, p) {
       client.subscribe(name, params=sfbase::core_topic_params(name, p)).followed().waiting
     } else {
       (base.waits)(name, p)
     }
-  }, generation: __mbt_su_b_33271.generation, call: __mbt_su_b_33271.call, call_bytes: __mbt_su_b_33271.call_bytes, read_bytes: __mbt_su_b_33271.read_bytes, read_going: __mbt_su_b_33271.read_going, stream: __mbt_su_b_33271.stream, cancel: __mbt_su_b_33271.cancel, sign_in: __mbt_su_b_33271.sign_in, signing_in: __mbt_su_b_33271.signing_in, sign_in_step: __mbt_su_b_33271.sign_in_step, picture: __mbt_su_b_33271.picture, picture_waits: __mbt_su_b_33271.picture_waits, fatal: __mbt_su_b_33271.fatal, file: __mbt_su_b_33271.file, poster: __mbt_su_b_33271.poster, draft_picture: __mbt_su_b_33271.draft_picture, images: __mbt_su_b_33271.images, now: __mbt_su_b_33271.now, leave: __mbt_su_b_33271.leave, release: __mbt_su_b_33271.release, refresh: __mbt_su_b_33271.refresh, read_only: __mbt_su_b_33271.read_only, reads_ahead: __mbt_su_b_33271.reads_ahead, asks_devices: __mbt_su_b_33271.asks_devices, asks_outline: __mbt_su_b_33271.asks_outline, switches_ahead: __mbt_su_b_33271.switches_ahead, asks_station_updates: __mbt_su_b_33271.asks_station_updates, asks_station_move: __mbt_su_b_33271.asks_station_move, asks_station_workspaces: __mbt_su_b_33271.asks_station_workspaces, asks_terminals: __mbt_su_b_33271.asks_terminals, asks_agent_rates: __mbt_su_b_33271.asks_agent_rates, swr_views: __mbt_su_b_33271.swr_views, gates_opens: __mbt_su_b_33271.gates_opens } }
+  }, generation: __mbt_su_b_33274.generation, call: __mbt_su_b_33274.call, call_bytes: __mbt_su_b_33274.call_bytes, read_bytes: __mbt_su_b_33274.read_bytes, read_going: __mbt_su_b_33274.read_going, stream: __mbt_su_b_33274.stream, cancel: __mbt_su_b_33274.cancel, sign_in: __mbt_su_b_33274.sign_in, signing_in: __mbt_su_b_33274.signing_in, sign_in_step: __mbt_su_b_33274.sign_in_step, picture: __mbt_su_b_33274.picture, picture_waits: __mbt_su_b_33274.picture_waits, fatal: __mbt_su_b_33274.fatal, file: __mbt_su_b_33274.file, poster: __mbt_su_b_33274.poster, draft_picture: __mbt_su_b_33274.draft_picture, images: __mbt_su_b_33274.images, now: __mbt_su_b_33274.now, leave: __mbt_su_b_33274.leave, release: __mbt_su_b_33274.release, refresh: __mbt_su_b_33274.refresh, read_only: __mbt_su_b_33274.read_only, reads_ahead: __mbt_su_b_33274.reads_ahead, asks_devices: __mbt_su_b_33274.asks_devices, asks_outline: __mbt_su_b_33274.asks_outline, switches_ahead: __mbt_su_b_33274.switches_ahead, asks_station_updates: __mbt_su_b_33274.asks_station_updates, asks_station_move: __mbt_su_b_33274.asks_station_move, asks_station_workspaces: __mbt_su_b_33274.asks_station_workspaces, asks_terminals: __mbt_su_b_33274.asks_terminals, asks_agent_rates: __mbt_su_b_33274.asks_agent_rates, swr_views: __mbt_su_b_33274.swr_views, gates_opens: __mbt_su_b_33274.gates_opens } }
   sfbase::open_chat(chat)
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=0, loc="src/sfapp/wide_panel_gap_wbtest.mbt:40:11-40:101@stillfail")
   t.frame()
@@ -63,7 +63,7 @@ fn panel_gap_open(client : core::Client, drop? : Bool) -> (ui::Tester, sfbase::S
         client.receive_json(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::Number(sub.id.to_double(), Option::None)), ("value", mbt_compat::MbtJson::Object(m.copy()))])))
         (m.copy(), sub.id)
       }
-      _ => { { let __mbt_aa_33272 = "no \{topic} in the fixture"; panic("abort: fail at wide_panel_gap_wbtest.mbt:44: " + __mbt_aa_33272) } }
+      _ => { { let __mbt_aa_33275 = "no \{topic} in the fixture"; panic("abort: fail at wide_panel_gap_wbtest.mbt:44: " + __mbt_aa_33275) } }
     }
   }
   give("prefs", mbt_compat::ordered_map_new()) |> ignore
@@ -79,7 +79,7 @@ fn panel_gap_open(client : core::Client, drop? : Bool) -> (ui::Tester, sfbase::S
       t.run_for(ui::move_most_ms)
     }
     (t, src, chat_value, chat_id)
-  } else { { let __mbt_aa_33273 = "the chat's message not shown"; panic("abort: fail at wide_panel_gap_wbtest.mbt:52: " + __mbt_aa_33273) } }
+  } else { { let __mbt_aa_33276 = "the chat's message not shown"; panic("abort: fail at wide_panel_gap_wbtest.mbt:52: " + __mbt_aa_33276) } }
 }
 
 ///|
@@ -89,7 +89,7 @@ test "wide: a web service's panel sliding in beside a chat, its tabs coming late
   let link = sfbase::link_target(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("opens", mbt_compat::MbtJson::String("item")), ("workspace", mbt_compat::MbtJson::String("ws1")), ("station", mbt_compat::MbtJson::String("st1")), ("session", mbt_compat::MbtJson::String("s-c1")), ("service", mbt_compat::MbtJson::String("j-web"))])))
   // (with ⌘ held: beside the chat, its panel sliding in; a plain press opens it over the whole window)
   t.hold_mods(ui::mod_cmd)
-  { let __mbt_aa_33274 = sfbase::open_target(src, link, false, Option::None); if !(__mbt_aa_33274) { panic("assertion failed at wide_panel_gap_wbtest.mbt:69: expected true") } }
+  { let __mbt_aa_33277 = sfbase::open_target(src, link, false, Option::None); if !(__mbt_aa_33277) { panic("assertion failed at wide_panel_gap_wbtest.mbt:69: expected true") } }
   t.hold_mods(0)
   t.frame()
   t.frame()
@@ -99,10 +99,10 @@ test "wide: a web service's panel sliding in beside a chat, its tabs coming late
   // (each frame held to rows_steady.mbt as it is drawn)
   t.run_for(ui::move_most_ms)
   let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
-  { let __mbt_aa_33275 = side_now(r); let __mbt_aa_33276 = (["service:j-web"], "service:j-web"); if !(__mbt_aa_33275 == __mbt_aa_33276) { panic("assert_eq failed at wide_panel_gap_wbtest.mbt:79") } }
+  { let __mbt_aa_33278 = side_now(r); let __mbt_aa_33279 = (["service:j-web"], "service:j-web"); if !(__mbt_aa_33278 == __mbt_aa_33279) { panic("assert_eq failed at wide_panel_gap_wbtest.mbt:79") } }
   // (its column narrow at rest beside the panel: the way it took crossed chat_narrow_w)
   let widths = mbt_compat::arr_filter(mbt_compat::arr_map(t.list_row_boxes(), fn(rows) { mbt_compat::arr_map(rows, fn(b) { b.2 }) }), fn(ws) { ws.length() > 3 })
-  { let __mbt_aa_33277 = widths.length() > 0 && widths[0][0] <= sfpages::chat_narrow_w; let __mbt_aa_33278 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = widths; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_a_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; let __mbt_dbg_r_1 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_1 = 0; while __mbt_dbg_i_1 < __mbt_dbg_a_1.length() { __mbt_dbg_r_1.push(mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_a_1[__mbt_dbg_i_1]))); __mbt_dbg_i_1 = __mbt_dbg_i_1 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_1) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_33277) { panic("assertion failed at wide_panel_gap_wbtest.mbt:82: " + __mbt_aa_33278) } }
+  { let __mbt_aa_33280 = widths.length() > 0 && widths[0][0] <= sfpages::chat_narrow_w; let __mbt_aa_33281 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = widths; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_a_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; let __mbt_dbg_r_1 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_1 = 0; while __mbt_dbg_i_1 < __mbt_dbg_a_1.length() { __mbt_dbg_r_1.push(mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_a_1[__mbt_dbg_i_1]))); __mbt_dbg_i_1 = __mbt_dbg_i_1 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_1) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_33280) { panic("assertion failed at wide_panel_gap_wbtest.mbt:82: " + __mbt_aa_33281) } }
   // and out again, the tabs closed coming late as well
   // (closed by its ×: the hand's)
   t.by_hand(fn() { side_change(r, "close", Some("service:j-web")) })
@@ -110,7 +110,7 @@ test "wide: a web service's panel sliding in beside a chat, its tabs coming late
   t.frame()
   client.receive_json(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::Number(chat_id.to_double(), Option::None)), ("value", mbt_compat::MbtJson::Object(chat_value))])))
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_33279 = side_now(r); if !(__mbt_aa_33279 == ([], "")) { panic("assert_eq failed at wide_panel_gap_wbtest.mbt:90") } }
+  { let __mbt_aa_33282 = side_now(r); if !(__mbt_aa_33282 == ([], "")) { panic("assert_eq failed at wide_panel_gap_wbtest.mbt:90") } }
   ui::run_let_go()
 }
 
@@ -205,7 +205,7 @@ test "wide: a web service's panel sliding in beside a chat and out, no file in i
   let link = sfbase::link_target(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("opens", mbt_compat::MbtJson::String("item")), ("workspace", mbt_compat::MbtJson::String("ws1")), ("station", mbt_compat::MbtJson::String("st1")), ("session", mbt_compat::MbtJson::String("s-c1")), ("service", mbt_compat::MbtJson::String("j-web"))])))
   // (with ⌘ held: beside the chat, its panel sliding in; a plain press opens it over the whole window)
   t.hold_mods(ui::mod_cmd)
-  { let __mbt_aa_33280 = sfbase::open_target(src, link, false, Option::None); if !(__mbt_aa_33280) { panic("assertion failed at wide_panel_gap_wbtest.mbt:187: expected true") } }
+  { let __mbt_aa_33283 = sfbase::open_target(src, link, false, Option::None); if !(__mbt_aa_33283) { panic("assertion failed at wide_panel_gap_wbtest.mbt:187: expected true") } }
   t.hold_mods(0)
   t.frame()
   t.frame()
@@ -221,10 +221,10 @@ test "wide: a web service's panel sliding in beside a chat and out, no file in i
   client.receive_json(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::Number(chat_id.to_double(), Option::None)), ("value", mbt_compat::MbtJson::Object(with_tabs))])))
   t.run_as_host(ui::move_most_ms)
   let (crossed, went) = stop()
-  { let __mbt_aa_33281 = went; let __mbt_aa_33282 = ""; if !(__mbt_aa_33281 == __mbt_aa_33282) { panic("assert_eq failed at wide_panel_gap_wbtest.mbt:203") } }
-  { let __mbt_aa_33283 = went_across(crossed, across) && went_across(crossed, sfpages::chat_narrow_w); let __mbt_aa_33284 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = crossed; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.1))]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_33283) { panic("assertion failed at wide_panel_gap_wbtest.mbt:204: " + __mbt_aa_33284) } }
+  { let __mbt_aa_33284 = went; let __mbt_aa_33285 = ""; if !(__mbt_aa_33284 == __mbt_aa_33285) { panic("assert_eq failed at wide_panel_gap_wbtest.mbt:203") } }
+  { let __mbt_aa_33286 = went_across(crossed, across) && went_across(crossed, sfpages::chat_narrow_w); let __mbt_aa_33287 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = crossed; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.1))]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_33286) { panic("assertion failed at wide_panel_gap_wbtest.mbt:204: " + __mbt_aa_33287) } }
   let widths = mbt_compat::arr_filter(mbt_compat::arr_map(t.list_row_boxes(), fn(rows) { mbt_compat::arr_map(rows, fn(b) { b.2 }) }), fn(ws) { ws.length() > 3 })
-  { let __mbt_aa_33285 = widths.length() > 0 && widths[0][0] <= sfpages::chat_narrow_w; let __mbt_aa_33286 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = widths; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_a_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; let __mbt_dbg_r_1 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_1 = 0; while __mbt_dbg_i_1 < __mbt_dbg_a_1.length() { __mbt_dbg_r_1.push(mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_a_1[__mbt_dbg_i_1]))); __mbt_dbg_i_1 = __mbt_dbg_i_1 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_1) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_33285) { panic("assertion failed at wide_panel_gap_wbtest.mbt:206: " + __mbt_aa_33286) } }
+  { let __mbt_aa_33288 = widths.length() > 0 && widths[0][0] <= sfpages::chat_narrow_w; let __mbt_aa_33289 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = widths; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_a_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; let __mbt_dbg_r_1 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_1 = 0; while __mbt_dbg_i_1 < __mbt_dbg_a_1.length() { __mbt_dbg_r_1.push(mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_a_1[__mbt_dbg_i_1]))); __mbt_dbg_i_1 = __mbt_dbg_i_1 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_1) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_33288) { panic("assertion failed at wide_panel_gap_wbtest.mbt:206: " + __mbt_aa_33289) } }
   // and out again, the tabs closed coming late as well
   let r : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "整理发布清单", station_name: "Willow" }
   let stop = rows_held(t, 7.5)
@@ -234,8 +234,8 @@ test "wide: a web service's panel sliding in beside a chat and out, no file in i
   client.receive_json(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::Number(chat_id.to_double(), Option::None)), ("value", mbt_compat::MbtJson::Object(chat_value))])))
   t.run_as_host(ui::move_most_ms)
   let (crossed, went) = stop()
-  { let __mbt_aa_33287 = went; let __mbt_aa_33288 = ""; if !(__mbt_aa_33287 == __mbt_aa_33288) { panic("assert_eq failed at wide_panel_gap_wbtest.mbt:216") } }
-  { let __mbt_aa_33289 = went_across(crossed, across) && went_across(crossed, sfpages::chat_narrow_w); let __mbt_aa_33290 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = crossed; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.1))]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_33289) { panic("assertion failed at wide_panel_gap_wbtest.mbt:217: " + __mbt_aa_33290) } }
+  { let __mbt_aa_33290 = went; let __mbt_aa_33291 = ""; if !(__mbt_aa_33290 == __mbt_aa_33291) { panic("assert_eq failed at wide_panel_gap_wbtest.mbt:216") } }
+  { let __mbt_aa_33292 = went_across(crossed, across) && went_across(crossed, sfpages::chat_narrow_w); let __mbt_aa_33293 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = crossed; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.1))]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_33292) { panic("assertion failed at wide_panel_gap_wbtest.mbt:217: " + __mbt_aa_33293) } }
   ui::run_let_go()
 }
 
@@ -255,7 +255,7 @@ fn panel_way_seen(every : Double) -> Array[String] {
   let link = sfbase::link_target(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("opens", mbt_compat::MbtJson::String("item")), ("workspace", mbt_compat::MbtJson::String("ws1")), ("station", mbt_compat::MbtJson::String("st1")), ("session", mbt_compat::MbtJson::String("s-c1")), ("service", mbt_compat::MbtJson::String("j-web"))])))
   // (with ⌘ held: beside the chat, its panel sliding in; a plain press opens it over the whole window)
   t.hold_mods(ui::mod_cmd)
-  { let __mbt_aa_33291 = sfbase::open_target(src, link, false, Option::None); if !(__mbt_aa_33291) { panic("assertion failed at wide_panel_gap_wbtest.mbt:237: expected true") } }
+  { let __mbt_aa_33294 = sfbase::open_target(src, link, false, Option::None); if !(__mbt_aa_33294) { panic("assertion failed at wide_panel_gap_wbtest.mbt:237: expected true") } }
   t.hold_mods(0)
   t.run_for(way_look_ms)
   let seen = []
@@ -273,7 +273,7 @@ fn panel_way_seen(every : Double) -> Array[String] {
         t.run_for_exact(way_look_ms)
       }
       let rows = chat_rows_drawn(t)
-      let tops = mbt_compat::arr_iter(({ let __mbt_sl_33292 = rows; mbt_compat::array_slice_clamp(__mbt_sl_33292, rows.length() - 4, __mbt_sl_33292.length()) })).map(fn(b) { mbt_compat::double_round((b.1 * 10.0)) / 10.0 }).collect()
+      let tops = mbt_compat::arr_iter(({ let __mbt_sl_33295 = rows; mbt_compat::array_slice_clamp(__mbt_sl_33295, rows.length() - 4, __mbt_sl_33295.length()) })).map(fn(b) { mbt_compat::double_round((b.1 * 10.0)) / 10.0 }).collect()
       let w = mbt_compat::double_round((rows[0].2 * 10.0)) / 10.0
       let x = mbt_compat::double_round((rows[0].0 * 10.0)) / 10.0
       let foot = mbt_compat::double_round((rows[rows.length() - 1].3 * 10.0)) / 10.0
@@ -298,6 +298,6 @@ test "wide: a web service's panel sliding in beside a chat and out: its rows and
   let at60 = panel_way_seen(1000.0 / 60.0)
   let at120 = panel_way_seen(1000.0 / 120.0)
   let sparse = panel_way_seen(0.0)
-  { let __mbt_aa_33293 = at120; let __mbt_aa_33294 = at60; if !(__mbt_aa_33293 == __mbt_aa_33294) { panic("assert_eq failed at wide_panel_gap_wbtest.mbt:280") } }
-  { let __mbt_aa_33295 = sparse; let __mbt_aa_33296 = at60; if !(__mbt_aa_33295 == __mbt_aa_33296) { panic("assert_eq failed at wide_panel_gap_wbtest.mbt:281") } }
+  { let __mbt_aa_33296 = at120; let __mbt_aa_33297 = at60; if !(__mbt_aa_33296 == __mbt_aa_33297) { panic("assert_eq failed at wide_panel_gap_wbtest.mbt:280") } }
+  { let __mbt_aa_33298 = sparse; let __mbt_aa_33299 = at60; if !(__mbt_aa_33298 == __mbt_aa_33299) { panic("assert_eq failed at wide_panel_gap_wbtest.mbt:281") } }
 }

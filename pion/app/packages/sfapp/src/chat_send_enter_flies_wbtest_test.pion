@@ -69,8 +69,8 @@ test "words sent with Enter fly from the field as with the send button" {
     let (by_enter, rest_e) = csef_way(screen, fn(t) { t.key(ui::key_code_enter) })
     let name = screen.0
     // (a quarter of the way: still well left of where they rest, flying across from the field, either way)
-    { let __mbt_aa_7270 = rest_b - by_button > 40.0; let __mbt_aa_7271 : String = "\{name} button: at \{mbt_compat::double_to_string(by_button)}, resting at \{mbt_compat::double_to_string(rest_b)}"; if !(__mbt_aa_7270) { panic("assertion failed at chat_send_enter_flies_wbtest.mbt:41: " + __mbt_aa_7271) } }
-    { let __mbt_aa_7272 = rest_e - by_enter > 40.0; let __mbt_aa_7273 : String = "\{name} Enter: at \{mbt_compat::double_to_string(by_enter)}, resting at \{mbt_compat::double_to_string(rest_e)}"; if !(__mbt_aa_7272) { panic("assertion failed at chat_send_enter_flies_wbtest.mbt:42: " + __mbt_aa_7273) } }
+    { let __mbt_aa_7273 = rest_b - by_button > 40.0; let __mbt_aa_7274 : String = "\{name} button: at \{mbt_compat::double_to_string(by_button)}, resting at \{mbt_compat::double_to_string(rest_b)}"; if !(__mbt_aa_7273) { panic("assertion failed at chat_send_enter_flies_wbtest.mbt:41: " + __mbt_aa_7274) } }
+    { let __mbt_aa_7275 = rest_e - by_enter > 40.0; let __mbt_aa_7276 : String = "\{name} Enter: at \{mbt_compat::double_to_string(by_enter)}, resting at \{mbt_compat::double_to_string(rest_e)}"; if !(__mbt_aa_7275) { panic("assertion failed at chat_send_enter_flies_wbtest.mbt:42: " + __mbt_aa_7276) } }
   }
 }
 
@@ -123,19 +123,19 @@ test "sent opaque bubble (kind==0 with tail) animates x and alpha across flight 
       let mid_b = find_new_bubble(mid_insts)
       let landed_b = find_new_bubble(t.drawn_instances())
       // Words travel smoothly across flight (never stuck at origin)
-      { let __mbt_aa_7274 = early_w < mid_w && mid_w < landed_w; let __mbt_aa_7275 : String = "words must advance across flight: \{mbt_compat::double_to_string(early_w)} -> \{mbt_compat::double_to_string(mid_w)} -> \{mbt_compat::double_to_string(landed_w)}"; if !(__mbt_aa_7274) { panic("assertion failed at chat_send_enter_flies_wbtest.mbt:93: " + __mbt_aa_7275) } }
+      { let __mbt_aa_7277 = early_w < mid_w && mid_w < landed_w; let __mbt_aa_7278 : String = "words must advance across flight: \{mbt_compat::double_to_string(early_w)} -> \{mbt_compat::double_to_string(mid_w)} -> \{mbt_compat::double_to_string(landed_w)}"; if !(__mbt_aa_7277) { panic("assertion failed at chat_send_enter_flies_wbtest.mbt:93: " + __mbt_aa_7278) } }
       // Early takeoff: bare flight has not materialized the bubble yet (no solid ghost at t=0.15)
       match early_b {
-        Some((_, ea)) => { let __mbt_aa_7276 = ea < 0.05; let __mbt_aa_7277 : String = "early bubble must not show opaque ghost: \{mbt_compat::double_to_string(ea)}"; if !(__mbt_aa_7276) { panic("assertion failed at chat_send_enter_flies_wbtest.mbt:96: " + __mbt_aa_7277) } }
+        Some((_, ea)) => { let __mbt_aa_7279 = ea < 0.05; let __mbt_aa_7280 : String = "early bubble must not show opaque ghost: \{mbt_compat::double_to_string(ea)}"; if !(__mbt_aa_7279) { panic("assertion failed at chat_send_enter_flies_wbtest.mbt:96: " + __mbt_aa_7280) } }
         Option::None => ()
       }
       // Mid flight (t=0.78): bubble fades in smoothly at destination; landed: reaches full alpha=1.0
       match (mid_b, landed_b) {
         (Some((mx, ma)), Some((lx, la))) => {
 
-          { let __mbt_aa_7278 = (mx - lx).abs() < 4.0; let __mbt_aa_7279 : String = "bare flight bubble must materialize at destination x: \{mbt_compat::double_to_string(mx)} vs \{mbt_compat::double_to_string(lx)}"; if !(__mbt_aa_7278) { panic("assertion failed at chat_send_enter_flies_wbtest.mbt:103: " + __mbt_aa_7279) } }
-          { let __mbt_aa_7280 = ma > 0.05 && ma < 0.99; let __mbt_aa_7281 : String = "mid bubble alpha must ramp smoothly, got \{mbt_compat::double_to_string(ma)}"; if !(__mbt_aa_7280) { panic("assertion failed at chat_send_enter_flies_wbtest.mbt:104: " + __mbt_aa_7281) } }
-          { let __mbt_aa_7282 = la >= 0.99; let __mbt_aa_7283 : String = "landed bubble alpha must reach 1.0, got \{mbt_compat::double_to_string(la)}"; if !(__mbt_aa_7282) { panic("assertion failed at chat_send_enter_flies_wbtest.mbt:105: " + __mbt_aa_7283) } }
+          { let __mbt_aa_7281 = (mx - lx).abs() < 4.0; let __mbt_aa_7282 : String = "bare flight bubble must materialize at destination x: \{mbt_compat::double_to_string(mx)} vs \{mbt_compat::double_to_string(lx)}"; if !(__mbt_aa_7281) { panic("assertion failed at chat_send_enter_flies_wbtest.mbt:103: " + __mbt_aa_7282) } }
+          { let __mbt_aa_7283 = ma > 0.05 && ma < 0.99; let __mbt_aa_7284 : String = "mid bubble alpha must ramp smoothly, got \{mbt_compat::double_to_string(ma)}"; if !(__mbt_aa_7283) { panic("assertion failed at chat_send_enter_flies_wbtest.mbt:104: " + __mbt_aa_7284) } }
+          { let __mbt_aa_7285 = la >= 0.99; let __mbt_aa_7286 : String = "landed bubble alpha must reach 1.0, got \{mbt_compat::double_to_string(la)}"; if !(__mbt_aa_7285) { panic("assertion failed at chat_send_enter_flies_wbtest.mbt:105: " + __mbt_aa_7286) } }
         }
         _ => {
           halt::saying("missing bubble in mid/landed flight: mid=\{mbt_compat::mbt_debug_render(match (mid_b) { Some(__mbt_dbg_o_0) => mbt_compat::mbt_debug_some({ let __mbt_dbg_t_1 = __mbt_dbg_o_0; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.1))]) }), None => mbt_compat::mbt_debug_none() })} landed=\{mbt_compat::mbt_debug_render(match (landed_b) { Some(__mbt_dbg_o_0) => mbt_compat::mbt_debug_some({ let __mbt_dbg_t_1 = __mbt_dbg_o_0; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.1))]) }), None => mbt_compat::mbt_debug_none() })}", loc="src/sfapp/chat_send_enter_flies_wbtest.mbt:101:5-101:101@stillfail")
@@ -169,13 +169,13 @@ test "embedded quote send launches reply words from composer field height withou
       match t.rect_of(reply) {
         Some((sx, sy, _, _)) => {
 
-          { let __mbt_aa_7284 = (sy - fy).abs() < 28.0; let __mbt_aa_7285 : String = "takeoff y (\{mbt_compat::double_to_string(sy)}) must align with composer field y (\{mbt_compat::double_to_string(fy)}), not offset by embedded quote height"; if !(__mbt_aa_7284) { panic("assertion failed at chat_send_enter_flies_wbtest.mbt:127: " + __mbt_aa_7285) } }
-          { let __mbt_aa_7286 = (sx - fx).abs() < 60.0; let __mbt_aa_7287 : String = "takeoff x (\{mbt_compat::double_to_string(sx)}) must launch near composer field x (\{mbt_compat::double_to_string(fx)})"; if !(__mbt_aa_7286) { panic("assertion failed at chat_send_enter_flies_wbtest.mbt:128: " + __mbt_aa_7287) } }
+          { let __mbt_aa_7287 = (sy - fy).abs() < 28.0; let __mbt_aa_7288 : String = "takeoff y (\{mbt_compat::double_to_string(sy)}) must align with composer field y (\{mbt_compat::double_to_string(fy)}), not offset by embedded quote height"; if !(__mbt_aa_7287) { panic("assertion failed at chat_send_enter_flies_wbtest.mbt:127: " + __mbt_aa_7288) } }
+          { let __mbt_aa_7289 = (sx - fx).abs() < 60.0; let __mbt_aa_7290 : String = "takeoff x (\{mbt_compat::double_to_string(sx)}) must launch near composer field x (\{mbt_compat::double_to_string(fx)})"; if !(__mbt_aa_7289) { panic("assertion failed at chat_send_enter_flies_wbtest.mbt:128: " + __mbt_aa_7290) } }
           t.run_for(sfbase::flight_desk_ms * 2.0)
           let (rx, ry, rw, rh) = mbt_compat::opt_unwrap(t.rect_of(reply))
           let (_, qy, _, qh) = mbt_compat::opt_unwrap(t.rect_of("先把发布清单"))
-          { let __mbt_aa_7288 = rx > sx + 40.0; let __mbt_aa_7289 : String = "reply must land right-aligned: \{mbt_compat::double_to_string(sx)} -> \{mbt_compat::double_to_string(rx)}"; if !(__mbt_aa_7288) { panic("assertion failed at chat_send_enter_flies_wbtest.mbt:132: " + __mbt_aa_7289) } }
-          { let __mbt_aa_7290 = qy + qh <= ry + 2.0; let __mbt_aa_7291 : String = "embedded quote must sit above reply words after landing"; if !(__mbt_aa_7290) { panic("assertion failed at chat_send_enter_flies_wbtest.mbt:133: " + __mbt_aa_7291) } }
+          { let __mbt_aa_7291 = rx > sx + 40.0; let __mbt_aa_7292 : String = "reply must land right-aligned: \{mbt_compat::double_to_string(sx)} -> \{mbt_compat::double_to_string(rx)}"; if !(__mbt_aa_7291) { panic("assertion failed at chat_send_enter_flies_wbtest.mbt:132: " + __mbt_aa_7292) } }
+          { let __mbt_aa_7293 = qy + qh <= ry + 2.0; let __mbt_aa_7294 : String = "embedded quote must sit above reply words after landing"; if !(__mbt_aa_7293) { panic("assertion failed at chat_send_enter_flies_wbtest.mbt:133: " + __mbt_aa_7294) } }
           ignore((rw, rh))
         }
         _ => { halt::saying("sent reply words not visible at takeoff", loc="src/sfapp/chat_send_enter_flies_wbtest.mbt:126:57-126:112@stillfail") }

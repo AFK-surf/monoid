@@ -29,17 +29,17 @@ fn blocked_new(over? : (mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> 
   new_run()
   // (the chat's page made as both_pages runs it now, its new chat too: none outside one)
   let base = sffixture::fixture("newchat-noprofile")
-  let src : sfbase::Source = { let __mbt_su_b_17617 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
+  let src : sfbase::Source = { let __mbt_su_b_17620 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
     let tp = base.topic(name, params).get().snapshot()
     match tp.value {
       Some(mbt_compat::MbtJson::Object(m)) if name == "newChat" => {
         let o = m.copy()
         over(o)
-        { let __mbt_su_b_17618 : sfbase::Topic = tp; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(o)), error: __mbt_su_b_17618.error, version: __mbt_su_b_17618.version } }
+        { let __mbt_su_b_17621 : sfbase::Topic = tp; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(o)), error: __mbt_su_b_17621.error, version: __mbt_su_b_17621.version } }
       }
       _ => tp
     }
-  }, topic_key: __mbt_su_b_17617.topic_key, topic_keyed: __mbt_su_b_17617.topic_keyed, topic_scope: __mbt_su_b_17617.topic_scope, topic_alive: __mbt_su_b_17617.topic_alive, topic_lease_own: __mbt_su_b_17617.topic_lease_own, waits: __mbt_su_b_17617.waits, generation: __mbt_su_b_17617.generation, call: __mbt_su_b_17617.call, call_bytes: __mbt_su_b_17617.call_bytes, read_bytes: __mbt_su_b_17617.read_bytes, read_going: __mbt_su_b_17617.read_going, stream: __mbt_su_b_17617.stream, cancel: __mbt_su_b_17617.cancel, sign_in: __mbt_su_b_17617.sign_in, signing_in: __mbt_su_b_17617.signing_in, sign_in_step: __mbt_su_b_17617.sign_in_step, picture: __mbt_su_b_17617.picture, picture_waits: __mbt_su_b_17617.picture_waits, fatal: __mbt_su_b_17617.fatal, file: __mbt_su_b_17617.file, poster: __mbt_su_b_17617.poster, draft_picture: __mbt_su_b_17617.draft_picture, images: __mbt_su_b_17617.images, now: __mbt_su_b_17617.now, leave: __mbt_su_b_17617.leave, release: __mbt_su_b_17617.release, refresh: __mbt_su_b_17617.refresh, read_only: __mbt_su_b_17617.read_only, reads_ahead: __mbt_su_b_17617.reads_ahead, asks_devices: __mbt_su_b_17617.asks_devices, asks_outline: __mbt_su_b_17617.asks_outline, switches_ahead: __mbt_su_b_17617.switches_ahead, asks_station_updates: __mbt_su_b_17617.asks_station_updates, asks_station_move: __mbt_su_b_17617.asks_station_move, asks_station_workspaces: __mbt_su_b_17617.asks_station_workspaces, asks_terminals: __mbt_su_b_17617.asks_terminals, asks_agent_rates: __mbt_su_b_17617.asks_agent_rates, swr_views: __mbt_su_b_17617.swr_views, gates_opens: __mbt_su_b_17617.gates_opens } }
+  }, topic_key: __mbt_su_b_17620.topic_key, topic_keyed: __mbt_su_b_17620.topic_keyed, topic_scope: __mbt_su_b_17620.topic_scope, topic_alive: __mbt_su_b_17620.topic_alive, topic_lease_own: __mbt_su_b_17620.topic_lease_own, waits: __mbt_su_b_17620.waits, generation: __mbt_su_b_17620.generation, call: __mbt_su_b_17620.call, call_bytes: __mbt_su_b_17620.call_bytes, read_bytes: __mbt_su_b_17620.read_bytes, read_going: __mbt_su_b_17620.read_going, stream: __mbt_su_b_17620.stream, cancel: __mbt_su_b_17620.cancel, sign_in: __mbt_su_b_17620.sign_in, signing_in: __mbt_su_b_17620.signing_in, sign_in_step: __mbt_su_b_17620.sign_in_step, picture: __mbt_su_b_17620.picture, picture_waits: __mbt_su_b_17620.picture_waits, fatal: __mbt_su_b_17620.fatal, file: __mbt_su_b_17620.file, poster: __mbt_su_b_17620.poster, draft_picture: __mbt_su_b_17620.draft_picture, images: __mbt_su_b_17620.images, now: __mbt_su_b_17620.now, leave: __mbt_su_b_17620.leave, release: __mbt_su_b_17620.release, refresh: __mbt_su_b_17620.refresh, read_only: __mbt_su_b_17620.read_only, reads_ahead: __mbt_su_b_17620.reads_ahead, asks_devices: __mbt_su_b_17620.asks_devices, asks_outline: __mbt_su_b_17620.asks_outline, switches_ahead: __mbt_su_b_17620.switches_ahead, asks_station_updates: __mbt_su_b_17620.asks_station_updates, asks_station_move: __mbt_su_b_17620.asks_station_move, asks_station_workspaces: __mbt_su_b_17620.asks_station_workspaces, asks_terminals: __mbt_su_b_17620.asks_terminals, asks_agent_rates: __mbt_su_b_17620.asks_agent_rates, swr_views: __mbt_su_b_17620.swr_views, gates_opens: __mbt_su_b_17620.gates_opens } }
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/newchat_blocked_wbtest.mbt:25:11-25:100@stillfail")
   open_mode("newchat-noprofile")
   t.draw()
@@ -51,10 +51,10 @@ fn blocked_new(over? : (mbt_compat::OrderedMap[String, mbt_compat::MbtJson]) -> 
 test "a new chat on a station with no profile here: 为 Willow 添加 Profile, and 添加 Profile opens a new profile's page for that station" {
   both_pages(fn() {
     let t = blocked_new()
-    { let __mbt_aa_17619 = t.find("为 Willow 添加 Profile") is Some(_); let __mbt_aa_17620 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = mbt_compat::arr_map(t.words(), fn(w) { w.0 }); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_17619) { panic("assertion failed at newchat_blocked_wbtest.mbt:36: " + __mbt_aa_17620) } }
+    { let __mbt_aa_17622 = t.find("为 Willow 添加 Profile") is Some(_); let __mbt_aa_17623 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = mbt_compat::arr_map(t.words(), fn(w) { w.0 }); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_17622) { panic("assertion failed at newchat_blocked_wbtest.mbt:36: " + __mbt_aa_17623) } }
     t.click(.Button, label="添加 Profile")
     t.draw()
-    { let __mbt_aa_17621 = sfbase::app.nav.top() is .Setting(settings::Route::NewProfile("ws1/st1")); if !(__mbt_aa_17621) { panic("assertion failed at newchat_blocked_wbtest.mbt:39: expected true") } }
+    { let __mbt_aa_17624 = sfbase::app.nav.top() is .Setting(settings::Route::NewProfile("ws1/st1")); if !(__mbt_aa_17624) { panic("assertion failed at newchat_blocked_wbtest.mbt:39: expected true") } }
   })
 }
 
@@ -65,10 +65,10 @@ test "a new chat on a station none of whose profiles is shared with the workspac
       o.set("blocked", mbt_compat::MbtJson::String("shared"))
       o.set("problem", mbt_compat::MbtJson::String("请让 Willow 的所有者把 Profile 分享到星火工作室。"))
     })
-    { let __mbt_aa_17622 = t.find("Willow 尚无可用于此 workspace 的 Profile") is Some(_); let __mbt_aa_17623 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = mbt_compat::arr_map(t.words(), fn(w) { w.0 }); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_17622) { panic("assertion failed at newchat_blocked_wbtest.mbt:50: " + __mbt_aa_17623) } }
-    { let __mbt_aa_17624 = t.find("请让 Willow 的所有者把 Profile 分享到星火工作室。") is Some(_); if !(__mbt_aa_17624) { panic("assertion failed at newchat_blocked_wbtest.mbt:51: expected true") } }
-    { let __mbt_aa_17625 = t.find("添加 Profile") is Option::None; if !(__mbt_aa_17625) { panic("assertion failed at newchat_blocked_wbtest.mbt:52: expected true") } }
-    { let __mbt_aa_17626 = t.find("查看 Profile") is Option::None; if !(__mbt_aa_17626) { panic("assertion failed at newchat_blocked_wbtest.mbt:53: expected true") } }
+    { let __mbt_aa_17625 = t.find("Willow 尚无可用于此 workspace 的 Profile") is Some(_); let __mbt_aa_17626 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = mbt_compat::arr_map(t.words(), fn(w) { w.0 }); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_17625) { panic("assertion failed at newchat_blocked_wbtest.mbt:50: " + __mbt_aa_17626) } }
+    { let __mbt_aa_17627 = t.find("请让 Willow 的所有者把 Profile 分享到星火工作室。") is Some(_); if !(__mbt_aa_17627) { panic("assertion failed at newchat_blocked_wbtest.mbt:51: expected true") } }
+    { let __mbt_aa_17628 = t.find("添加 Profile") is Option::None; if !(__mbt_aa_17628) { panic("assertion failed at newchat_blocked_wbtest.mbt:52: expected true") } }
+    { let __mbt_aa_17629 = t.find("查看 Profile") is Option::None; if !(__mbt_aa_17629) { panic("assertion failed at newchat_blocked_wbtest.mbt:53: expected true") } }
   })
 }
 
@@ -76,10 +76,10 @@ test "a new chat on a station none of whose profiles is shared with the workspac
 test "a new chat on a station whose profiles have no model picked: 查看 Profile 的模型, and 查看 Profile opens that station's profiles" {
   both_pages(fn() {
     let t = blocked_new(over=fn(o) { o.set("blocked", mbt_compat::MbtJson::String("models")) })
-    { let __mbt_aa_17627 = t.find("查看 Profile 的模型") is Some(_); let __mbt_aa_17628 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = mbt_compat::arr_map(t.words(), fn(w) { w.0 }); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_17627) { panic("assertion failed at newchat_blocked_wbtest.mbt:61: " + __mbt_aa_17628) } }
+    { let __mbt_aa_17630 = t.find("查看 Profile 的模型") is Some(_); let __mbt_aa_17631 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = mbt_compat::arr_map(t.words(), fn(w) { w.0 }); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_17630) { panic("assertion failed at newchat_blocked_wbtest.mbt:61: " + __mbt_aa_17631) } }
     t.click(.Button, label="查看 Profile")
     t.draw()
-    { let __mbt_aa_17629 = sfbase::app.nav.top() is .Setting(settings::Route::Profiles("ws1/st1")); if !(__mbt_aa_17629) { panic("assertion failed at newchat_blocked_wbtest.mbt:64: expected true") } }
+    { let __mbt_aa_17632 = sfbase::app.nav.top() is .Setting(settings::Route::Profiles("ws1/st1")); if !(__mbt_aa_17632) { panic("assertion failed at newchat_blocked_wbtest.mbt:64: expected true") } }
   })
 }
 
@@ -91,7 +91,7 @@ test "a new chat in a workspace with no station at all: the first to add" {
       o.remove("station") |> ignore
       o.set("any", mbt_compat::MbtJson::False)
     })
-    { let __mbt_aa_17630 = t.find("添加第一台 station") is Some(_); let __mbt_aa_17631 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = mbt_compat::arr_map(t.words(), fn(w) { w.0 }); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_17630) { panic("assertion failed at newchat_blocked_wbtest.mbt:76: " + __mbt_aa_17631) } }
+    { let __mbt_aa_17633 = t.find("添加第一台 station") is Some(_); let __mbt_aa_17634 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = mbt_compat::arr_map(t.words(), fn(w) { w.0 }); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_17633) { panic("assertion failed at newchat_blocked_wbtest.mbt:76: " + __mbt_aa_17634) } }
   })
 }
 
@@ -102,8 +102,8 @@ test "a new chat in a workspace whose stations are all away: 没有在线的 sta
       o.remove("station") |> ignore
       o.set("any", mbt_compat::MbtJson::True)
     })
-    { let __mbt_aa_17632 = t.find("没有在线的 station") is Some(_); let __mbt_aa_17633 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = mbt_compat::arr_map(t.words(), fn(w) { w.0 }); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_17632) { panic("assertion failed at newchat_blocked_wbtest.mbt:87: " + __mbt_aa_17633) } }
-    { let __mbt_aa_17634 = t.find("添加第一台 station") is Option::None; if !(__mbt_aa_17634) { panic("assertion failed at newchat_blocked_wbtest.mbt:88: expected true") } }
+    { let __mbt_aa_17635 = t.find("没有在线的 station") is Some(_); let __mbt_aa_17636 : String = "\{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = mbt_compat::arr_map(t.words(), fn(w) { w.0 }); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_17635) { panic("assertion failed at newchat_blocked_wbtest.mbt:87: " + __mbt_aa_17636) } }
+    { let __mbt_aa_17637 = t.find("添加第一台 station") is Option::None; if !(__mbt_aa_17637) { panic("assertion failed at newchat_blocked_wbtest.mbt:88: expected true") } }
   })
 }
 
@@ -113,7 +113,7 @@ test "new chat and model picker offer 1-click in-place protect/update for unprot
   let rpcs : Array[(String, mbt_compat::MbtJson)] = []
   new_run()
   let base = sffixture::fixture("newchat")
-  let src : sfbase::Source = { let __mbt_su_b_17635 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
+  let src : sfbase::Source = { let __mbt_su_b_17638 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
     let tp = base.topic(name, params).get().snapshot()
     if name == "newChat" || name == "pick" {
       match tp.value {
@@ -123,21 +123,21 @@ test "new chat and model picker offer 1-click in-place protect/update for unprot
             Some(b) => o.set("safeModeBlock", b)
             Option::None => o.remove("safeModeBlock") |> ignore
           }
-          { let __mbt_su_b_17636 : sfbase::Topic = tp; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(o)), error: __mbt_su_b_17636.error, version: tp.version + (if block.get() is Some(_) { 1 } else { 2 }) } }
+          { let __mbt_su_b_17639 : sfbase::Topic = tp; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(o)), error: __mbt_su_b_17639.error, version: tp.version + (if block.get() is Some(_) { 1 } else { 2 }) } }
         }
         _ => tp
       }
     } else {
       tp
     }
-  }, topic_key: __mbt_su_b_17635.topic_key, topic_keyed: __mbt_su_b_17635.topic_keyed, topic_scope: __mbt_su_b_17635.topic_scope, topic_alive: __mbt_su_b_17635.topic_alive, topic_lease_own: __mbt_su_b_17635.topic_lease_own, waits: __mbt_su_b_17635.waits, generation: __mbt_su_b_17635.generation, call: fn(name, params, done) {
+  }, topic_key: __mbt_su_b_17638.topic_key, topic_keyed: __mbt_su_b_17638.topic_keyed, topic_scope: __mbt_su_b_17638.topic_scope, topic_alive: __mbt_su_b_17638.topic_alive, topic_lease_own: __mbt_su_b_17638.topic_lease_own, waits: __mbt_su_b_17638.waits, generation: __mbt_su_b_17638.generation, call: fn(name, params, done) {
     rpcs.push((name, params))
     if name == "lock.joinStation" || name == "software.update" {
       done(Ok(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_new())))
     } else {
       (base.call)(name, params, done)
     }
-  }, call_bytes: __mbt_su_b_17635.call_bytes, read_bytes: __mbt_su_b_17635.read_bytes, read_going: __mbt_su_b_17635.read_going, stream: __mbt_su_b_17635.stream, cancel: __mbt_su_b_17635.cancel, sign_in: __mbt_su_b_17635.sign_in, signing_in: __mbt_su_b_17635.signing_in, sign_in_step: __mbt_su_b_17635.sign_in_step, picture: __mbt_su_b_17635.picture, picture_waits: __mbt_su_b_17635.picture_waits, fatal: __mbt_su_b_17635.fatal, file: __mbt_su_b_17635.file, poster: __mbt_su_b_17635.poster, draft_picture: __mbt_su_b_17635.draft_picture, images: __mbt_su_b_17635.images, now: __mbt_su_b_17635.now, leave: __mbt_su_b_17635.leave, release: __mbt_su_b_17635.release, refresh: __mbt_su_b_17635.refresh, read_only: __mbt_su_b_17635.read_only, reads_ahead: __mbt_su_b_17635.reads_ahead, asks_devices: __mbt_su_b_17635.asks_devices, asks_outline: __mbt_su_b_17635.asks_outline, switches_ahead: __mbt_su_b_17635.switches_ahead, asks_station_updates: __mbt_su_b_17635.asks_station_updates, asks_station_move: __mbt_su_b_17635.asks_station_move, asks_station_workspaces: __mbt_su_b_17635.asks_station_workspaces, asks_terminals: __mbt_su_b_17635.asks_terminals, asks_agent_rates: __mbt_su_b_17635.asks_agent_rates, swr_views: __mbt_su_b_17635.swr_views, gates_opens: __mbt_su_b_17635.gates_opens } }
+  }, call_bytes: __mbt_su_b_17638.call_bytes, read_bytes: __mbt_su_b_17638.read_bytes, read_going: __mbt_su_b_17638.read_going, stream: __mbt_su_b_17638.stream, cancel: __mbt_su_b_17638.cancel, sign_in: __mbt_su_b_17638.sign_in, signing_in: __mbt_su_b_17638.signing_in, sign_in_step: __mbt_su_b_17638.sign_in_step, picture: __mbt_su_b_17638.picture, picture_waits: __mbt_su_b_17638.picture_waits, fatal: __mbt_su_b_17638.fatal, file: __mbt_su_b_17638.file, poster: __mbt_su_b_17638.poster, draft_picture: __mbt_su_b_17638.draft_picture, images: __mbt_su_b_17638.images, now: __mbt_su_b_17638.now, leave: __mbt_su_b_17638.leave, release: __mbt_su_b_17638.release, refresh: __mbt_su_b_17638.refresh, read_only: __mbt_su_b_17638.read_only, reads_ahead: __mbt_su_b_17638.reads_ahead, asks_devices: __mbt_su_b_17638.asks_devices, asks_outline: __mbt_su_b_17638.asks_outline, switches_ahead: __mbt_su_b_17638.switches_ahead, asks_station_updates: __mbt_su_b_17638.asks_station_updates, asks_station_move: __mbt_su_b_17638.asks_station_move, asks_station_workspaces: __mbt_su_b_17638.asks_station_workspaces, asks_terminals: __mbt_su_b_17638.asks_terminals, asks_agent_rates: __mbt_su_b_17638.asks_agent_rates, swr_views: __mbt_su_b_17638.swr_views, gates_opens: __mbt_su_b_17638.gates_opens } }
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=900.0, platform=0, loc="src/sfapp/newchat_blocked_wbtest.mbt:129:11-129:101@stillfail")
   open_mode("newchat")
   t.draw()
@@ -145,18 +145,18 @@ test "new chat and model picker offer 1-click in-place protect/update for unprot
 
   let check_audit = fn(label : String) {
     let faults = mbt_compat::arr_filter(t.audit(), fn(f) { !f.contains("edge_node.mbt") })
-    { let __mbt_aa_17637 = faults; let __mbt_aa_17638 : String = "\{label}: " + faults.join("; "); if !(__mbt_aa_17637 == []) { panic("assert_eq failed at newchat_blocked_wbtest.mbt:136" + ": " + __mbt_aa_17638) } }
+    { let __mbt_aa_17640 = faults; let __mbt_aa_17641 : String = "\{label}: " + faults.join("; "); if !(__mbt_aa_17640 == []) { panic("assert_eq failed at newchat_blocked_wbtest.mbt:136" + ": " + __mbt_aa_17641) } }
   }
 
   // 1. Unprotected + canProtect: new chat shows concise strip with 1-click 保护 button ONCE
-  { let __mbt_aa_17639 = t.find(sf::t("web-pages.stations.unprotected.modelHint")) is Some(_); let __mbt_aa_17640 : String = "new chat shows unprotected hint"; if !(__mbt_aa_17639) { panic("assertion failed at newchat_blocked_wbtest.mbt:140: " + __mbt_aa_17640) } }
-  { let __mbt_aa_17641 = mbt_compat::arr_filter(t.words(), fn(w) { w.0.contains(sf::t("web-pages.stations.unprotected.modelHint")) }).length(); let __mbt_aa_17642 = 1; let __mbt_aa_17643 : String = "new chat shows unprotected hint once before opening picker"; if !(__mbt_aa_17641 == __mbt_aa_17642) { panic("assert_eq failed at newchat_blocked_wbtest.mbt:141" + ": " + __mbt_aa_17643) } }
-  { let __mbt_aa_17644 = t.query(.Button, label=sf::t("web-pages.security.join")) is Some(_); let __mbt_aa_17645 : String = "new chat shows 1-click protect button"; if !(__mbt_aa_17644) { panic("assertion failed at newchat_blocked_wbtest.mbt:146: " + __mbt_aa_17645) } }
+  { let __mbt_aa_17642 = t.find(sf::t("web-pages.stations.unprotected.modelHint")) is Some(_); let __mbt_aa_17643 : String = "new chat shows unprotected hint"; if !(__mbt_aa_17642) { panic("assertion failed at newchat_blocked_wbtest.mbt:140: " + __mbt_aa_17643) } }
+  { let __mbt_aa_17644 = mbt_compat::arr_filter(t.words(), fn(w) { w.0.contains(sf::t("web-pages.stations.unprotected.modelHint")) }).length(); let __mbt_aa_17645 = 1; let __mbt_aa_17646 : String = "new chat shows unprotected hint once before opening picker"; if !(__mbt_aa_17644 == __mbt_aa_17645) { panic("assert_eq failed at newchat_blocked_wbtest.mbt:141" + ": " + __mbt_aa_17646) } }
+  { let __mbt_aa_17647 = t.query(.Button, label=sf::t("web-pages.security.join")) is Some(_); let __mbt_aa_17648 : String = "new chat shows 1-click protect button"; if !(__mbt_aa_17647) { panic("assertion failed at newchat_blocked_wbtest.mbt:146: " + __mbt_aa_17648) } }
   check_audit("new chat unprotected audit")
 
   // 2. Open model picker on New Chat (of == "new") -> hint must NOT be duplicated inside the picker popover
   let model_btn = mbt_compat::arr_iter(t.all(.Button)).find_first(fn(b) { b.label.contains("Opus") })
-  { let __mbt_aa_17646 = model_btn is Some(_); let __mbt_aa_17647 : String = "model picker trigger found"; if !(__mbt_aa_17646) { panic("assertion failed at newchat_blocked_wbtest.mbt:151: " + __mbt_aa_17647) } }
+  { let __mbt_aa_17649 = model_btn is Some(_); let __mbt_aa_17650 : String = "model picker trigger found"; if !(__mbt_aa_17649) { panic("assertion failed at newchat_blocked_wbtest.mbt:151: " + __mbt_aa_17650) } }
   match model_btn {
     Some(btn) => {
       let (x, y, w, h) = btn.rect
@@ -165,8 +165,8 @@ test "new chat and model picker offer 1-click in-place protect/update for unprot
     }
     None => ()
   }
-  { let __mbt_aa_17648 = sf::presenting(); let __mbt_aa_17649 : String = "model picker popover opened"; if !(__mbt_aa_17648) { panic("assertion failed at newchat_blocked_wbtest.mbt:160: " + __mbt_aa_17649) } }
-  { let __mbt_aa_17650 = mbt_compat::arr_filter(t.words(), fn(w) { w.0.contains(sf::t("web-pages.stations.unprotected.modelHint")) }).length(); let __mbt_aa_17651 = 1; let __mbt_aa_17652 : String = "opening New Chat model picker must not duplicate the safe-mode hint"; if !(__mbt_aa_17650 == __mbt_aa_17651) { panic("assert_eq failed at newchat_blocked_wbtest.mbt:161" + ": " + __mbt_aa_17652) } }
+  { let __mbt_aa_17651 = sf::presenting(); let __mbt_aa_17652 : String = "model picker popover opened"; if !(__mbt_aa_17651) { panic("assertion failed at newchat_blocked_wbtest.mbt:160: " + __mbt_aa_17652) } }
+  { let __mbt_aa_17653 = mbt_compat::arr_filter(t.words(), fn(w) { w.0.contains(sf::t("web-pages.stations.unprotected.modelHint")) }).length(); let __mbt_aa_17654 = 1; let __mbt_aa_17655 : String = "opening New Chat model picker must not duplicate the safe-mode hint"; if !(__mbt_aa_17653 == __mbt_aa_17654) { panic("assert_eq failed at newchat_blocked_wbtest.mbt:161" + ": " + __mbt_aa_17655) } }
   check_audit("new chat model picker no-duplicate audit")
   sf::presenters_reset()
   t.stepped()
@@ -175,38 +175,38 @@ test "new chat and model picker offer 1-click in-place protect/update for unprot
   // 3. Clicking 保护 on New Chat strip runs lock.joinStation directly in place
   t.click(.Button, label=sf::t("web-pages.security.join"))
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_17653 = mbt_compat::arr_iter(rpcs).any(fn(c) { c.0 == "lock.joinStation" && settings::text(Some(c.1), "station") == "st1" }); let __mbt_aa_17654 : String = "1-click protect called lock.joinStation"; if !(__mbt_aa_17653) { panic("assertion failed at newchat_blocked_wbtest.mbt:174: " + __mbt_aa_17654) } }
+  { let __mbt_aa_17656 = mbt_compat::arr_iter(rpcs).any(fn(c) { c.0 == "lock.joinStation" && settings::text(Some(c.1), "station") == "st1" }); let __mbt_aa_17657 : String = "1-click protect called lock.joinStation"; if !(__mbt_aa_17656) { panic("assertion failed at newchat_blocked_wbtest.mbt:174: " + __mbt_aa_17657) } }
 
   // 4. Switch to tooOld + canUpdate -> clicking 更新 runs software.update in place
   rpcs.clear()
   block.set(Some(mbt_compat::MbtJson::Object(({ let __mbt_pairs_178_31 : Array[(String, mbt_compat::MbtJson)] = [("reason", mbt_compat::MbtJson::String("tooOld")), ("canManage", mbt_compat::MbtJson::True), ("canUpdate", mbt_compat::MbtJson::True)]; mbt_compat::ordered_map_from_array(__mbt_pairs_178_31) }))))
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_17655 = t.find(sf::t("web-pages.stations.unprotected.modelHintTooOld")) is Some(_); let __mbt_aa_17656 : String = "new chat shows tooOld hint"; if !(__mbt_aa_17655) { panic("assertion failed at newchat_blocked_wbtest.mbt:180: " + __mbt_aa_17656) } }
+  { let __mbt_aa_17658 = t.find(sf::t("web-pages.stations.unprotected.modelHintTooOld")) is Some(_); let __mbt_aa_17659 : String = "new chat shows tooOld hint"; if !(__mbt_aa_17658) { panic("assertion failed at newchat_blocked_wbtest.mbt:180: " + __mbt_aa_17659) } }
   t.click(.Button, label=sf::t("web-main.versions.update"))
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_17657 = mbt_compat::arr_iter(rpcs).any(fn(c) { c.0 == "software.update" && settings::text(Some(c.1), "station") == "ws1/st1" }); let __mbt_aa_17658 : String = "1-click update called software.update"; if !(__mbt_aa_17657) { panic("assertion failed at newchat_blocked_wbtest.mbt:183: " + __mbt_aa_17658) } }
+  { let __mbt_aa_17660 = mbt_compat::arr_iter(rpcs).any(fn(c) { c.0 == "software.update" && settings::text(Some(c.1), "station") == "ws1/st1" }); let __mbt_aa_17661 : String = "1-click update called software.update"; if !(__mbt_aa_17660) { panic("assertion failed at newchat_blocked_wbtest.mbt:183: " + __mbt_aa_17661) } }
 
   // 5. Switch to unprotected + canManage (no canProtect) -> 安全设置 opens Settings › Security
   block.set(Some(mbt_compat::MbtJson::Object(({ let __mbt_pairs_186_31 : Array[(String, mbt_compat::MbtJson)] = [("reason", mbt_compat::MbtJson::String("unprotected")), ("canManage", mbt_compat::MbtJson::True)]; mbt_compat::ordered_map_from_array(__mbt_pairs_186_31) }))))
   t.run_for(ui::move_most_ms)
   t.click(.Button, label=sf::t("web-pages.stations.unprotected.securityAction"))
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_17659 = sfbase::app.nav.top() == sfbase::Page::Setting(.Security); let __mbt_aa_17660 : String = "clicking securityAction navigates to Settings › Security"; if !(__mbt_aa_17659) { panic("assertion failed at newchat_blocked_wbtest.mbt:190: " + __mbt_aa_17660) } }
+  { let __mbt_aa_17662 = sfbase::app.nav.top() == sfbase::Page::Setting(.Security); let __mbt_aa_17663 : String = "clicking securityAction navigates to Settings › Security"; if !(__mbt_aa_17662) { panic("assertion failed at newchat_blocked_wbtest.mbt:190: " + __mbt_aa_17663) } }
 
   // 6. Return to new chat, switch to plain member -> member guidance (points at owner) with no action button
   sfbase::app.nav.pop() |> ignore
   block.set(Some(mbt_compat::MbtJson::Object(({ let __mbt_pairs_194_31 : Array[(String, mbt_compat::MbtJson)] = [("reason", mbt_compat::MbtJson::String("unprotected")), ("canManage", mbt_compat::MbtJson::False)]; mbt_compat::ordered_map_from_array(__mbt_pairs_194_31) }))))
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_17661 = t.find(sf::t("web-pages.stations.unprotected.modelHintMember")) is Some(_); let __mbt_aa_17662 : String = "member sees contact owner hint"; if !(__mbt_aa_17661) { panic("assertion failed at newchat_blocked_wbtest.mbt:196: " + __mbt_aa_17662) } }
-  { let __mbt_aa_17663 = t.query(.Button, label=sf::t("web-pages.security.join")) is Option::None; let __mbt_aa_17664 : String = "member sees no protect button"; if !(__mbt_aa_17663) { panic("assertion failed at newchat_blocked_wbtest.mbt:197: " + __mbt_aa_17664) } }
-  { let __mbt_aa_17665 = t.query(.Button, label=sf::t("web-pages.stations.unprotected.securityAction")) is Option::None; let __mbt_aa_17666 : String = "member sees no securityAction button"; if !(__mbt_aa_17665) { panic("assertion failed at newchat_blocked_wbtest.mbt:198: " + __mbt_aa_17666) } }
+  { let __mbt_aa_17664 = t.find(sf::t("web-pages.stations.unprotected.modelHintMember")) is Some(_); let __mbt_aa_17665 : String = "member sees contact owner hint"; if !(__mbt_aa_17664) { panic("assertion failed at newchat_blocked_wbtest.mbt:196: " + __mbt_aa_17665) } }
+  { let __mbt_aa_17666 = t.query(.Button, label=sf::t("web-pages.security.join")) is Option::None; let __mbt_aa_17667 : String = "member sees no protect button"; if !(__mbt_aa_17666) { panic("assertion failed at newchat_blocked_wbtest.mbt:197: " + __mbt_aa_17667) } }
+  { let __mbt_aa_17668 = t.query(.Button, label=sf::t("web-pages.stations.unprotected.securityAction")) is Option::None; let __mbt_aa_17669 : String = "member sees no securityAction button"; if !(__mbt_aa_17668) { panic("assertion failed at newchat_blocked_wbtest.mbt:198: " + __mbt_aa_17669) } }
   check_audit("member new chat audit")
 
   // 7. Once protected -> hint disappears completely
   block.set(Option::None)
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_17667 = t.find(sf::t("web-pages.stations.unprotected.modelHintMember")) is Option::None; let __mbt_aa_17668 : String = "hint disappears once protected"; if !(__mbt_aa_17667) { panic("assertion failed at newchat_blocked_wbtest.mbt:204: " + __mbt_aa_17668) } }
-  { let __mbt_aa_17669 = t.find(sf::t("web-pages.stations.unprotected.modelHintTooOld")) is Option::None; let __mbt_aa_17670 : String = "tooOld hint gone once protected"; if !(__mbt_aa_17669) { panic("assertion failed at newchat_blocked_wbtest.mbt:205: " + __mbt_aa_17670) } }
+  { let __mbt_aa_17670 = t.find(sf::t("web-pages.stations.unprotected.modelHintMember")) is Option::None; let __mbt_aa_17671 : String = "hint disappears once protected"; if !(__mbt_aa_17670) { panic("assertion failed at newchat_blocked_wbtest.mbt:204: " + __mbt_aa_17671) } }
+  { let __mbt_aa_17672 = t.find(sf::t("web-pages.stations.unprotected.modelHintTooOld")) is Option::None; let __mbt_aa_17673 : String = "tooOld hint gone once protected"; if !(__mbt_aa_17672) { panic("assertion failed at newchat_blocked_wbtest.mbt:205: " + __mbt_aa_17673) } }
   check_audit("protected new chat audit")
 }
 
@@ -216,7 +216,7 @@ test "existing chat model picker (of != new) shows safeModeBlock strip with 1-cl
   let rpcs : Array[(String, mbt_compat::MbtJson)] = []
   new_run()
   let base = sffixture::fixture("chat")
-  let src : sfbase::Source = { let __mbt_su_b_17671 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
+  let src : sfbase::Source = { let __mbt_su_b_17674 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
     let tp = base.topic(name, params).get().snapshot()
     if name == "pick" {
       match tp.value {
@@ -226,21 +226,21 @@ test "existing chat model picker (of != new) shows safeModeBlock strip with 1-cl
             Some(b) => o.set("safeModeBlock", b)
             Option::None => o.remove("safeModeBlock") |> ignore
           }
-          { let __mbt_su_b_17672 : sfbase::Topic = tp; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(o)), error: __mbt_su_b_17672.error, version: tp.version + (if block.get() is Some(_) { 1 } else { 2 }) } }
+          { let __mbt_su_b_17675 : sfbase::Topic = tp; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(o)), error: __mbt_su_b_17675.error, version: tp.version + (if block.get() is Some(_) { 1 } else { 2 }) } }
         }
         _ => tp
       }
     } else {
       tp
     }
-  }, topic_key: __mbt_su_b_17671.topic_key, topic_keyed: __mbt_su_b_17671.topic_keyed, topic_scope: __mbt_su_b_17671.topic_scope, topic_alive: __mbt_su_b_17671.topic_alive, topic_lease_own: __mbt_su_b_17671.topic_lease_own, waits: __mbt_su_b_17671.waits, generation: __mbt_su_b_17671.generation, call: fn(name, params, done) {
+  }, topic_key: __mbt_su_b_17674.topic_key, topic_keyed: __mbt_su_b_17674.topic_keyed, topic_scope: __mbt_su_b_17674.topic_scope, topic_alive: __mbt_su_b_17674.topic_alive, topic_lease_own: __mbt_su_b_17674.topic_lease_own, waits: __mbt_su_b_17674.waits, generation: __mbt_su_b_17674.generation, call: fn(name, params, done) {
     rpcs.push((name, params))
     if name == "lock.joinStation" || name == "software.update" {
       done(Ok(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_new())))
     } else {
       (base.call)(name, params, done)
     }
-  }, call_bytes: __mbt_su_b_17671.call_bytes, read_bytes: __mbt_su_b_17671.read_bytes, read_going: __mbt_su_b_17671.read_going, stream: __mbt_su_b_17671.stream, cancel: __mbt_su_b_17671.cancel, sign_in: __mbt_su_b_17671.sign_in, signing_in: __mbt_su_b_17671.signing_in, sign_in_step: __mbt_su_b_17671.sign_in_step, picture: __mbt_su_b_17671.picture, picture_waits: __mbt_su_b_17671.picture_waits, fatal: __mbt_su_b_17671.fatal, file: __mbt_su_b_17671.file, poster: __mbt_su_b_17671.poster, draft_picture: __mbt_su_b_17671.draft_picture, images: __mbt_su_b_17671.images, now: __mbt_su_b_17671.now, leave: __mbt_su_b_17671.leave, release: __mbt_su_b_17671.release, refresh: __mbt_su_b_17671.refresh, read_only: __mbt_su_b_17671.read_only, reads_ahead: __mbt_su_b_17671.reads_ahead, asks_devices: __mbt_su_b_17671.asks_devices, asks_outline: __mbt_su_b_17671.asks_outline, switches_ahead: __mbt_su_b_17671.switches_ahead, asks_station_updates: __mbt_su_b_17671.asks_station_updates, asks_station_move: __mbt_su_b_17671.asks_station_move, asks_station_workspaces: __mbt_su_b_17671.asks_station_workspaces, asks_terminals: __mbt_su_b_17671.asks_terminals, asks_agent_rates: __mbt_su_b_17671.asks_agent_rates, swr_views: __mbt_su_b_17671.swr_views, gates_opens: __mbt_su_b_17671.gates_opens } }
+  }, call_bytes: __mbt_su_b_17674.call_bytes, read_bytes: __mbt_su_b_17674.read_bytes, read_going: __mbt_su_b_17674.read_going, stream: __mbt_su_b_17674.stream, cancel: __mbt_su_b_17674.cancel, sign_in: __mbt_su_b_17674.sign_in, signing_in: __mbt_su_b_17674.signing_in, sign_in_step: __mbt_su_b_17674.sign_in_step, picture: __mbt_su_b_17674.picture, picture_waits: __mbt_su_b_17674.picture_waits, fatal: __mbt_su_b_17674.fatal, file: __mbt_su_b_17674.file, poster: __mbt_su_b_17674.poster, draft_picture: __mbt_su_b_17674.draft_picture, images: __mbt_su_b_17674.images, now: __mbt_su_b_17674.now, leave: __mbt_su_b_17674.leave, release: __mbt_su_b_17674.release, refresh: __mbt_su_b_17674.refresh, read_only: __mbt_su_b_17674.read_only, reads_ahead: __mbt_su_b_17674.reads_ahead, asks_devices: __mbt_su_b_17674.asks_devices, asks_outline: __mbt_su_b_17674.asks_outline, switches_ahead: __mbt_su_b_17674.switches_ahead, asks_station_updates: __mbt_su_b_17674.asks_station_updates, asks_station_move: __mbt_su_b_17674.asks_station_move, asks_station_workspaces: __mbt_su_b_17674.asks_station_workspaces, asks_terminals: __mbt_su_b_17674.asks_terminals, asks_agent_rates: __mbt_su_b_17674.asks_agent_rates, swr_views: __mbt_su_b_17674.swr_views, gates_opens: __mbt_su_b_17674.gates_opens } }
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=900.0, platform=0, loc="src/sfapp/newchat_blocked_wbtest.mbt:246:11-246:101@stillfail")
   open_mode("chat")
   t.draw()
@@ -248,27 +248,27 @@ test "existing chat model picker (of != new) shows safeModeBlock strip with 1-cl
 
   sfpages::open_triple_panel(src, "ws1/st1", "session:s-c1", sf::Anchor::At(120.0, 120.0, 160.0, 32.0))
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_17673 = sf::presenting(); let __mbt_aa_17674 : String = "existing chat model picker opened"; if !(__mbt_aa_17673) { panic("assertion failed at newchat_blocked_wbtest.mbt:253: " + __mbt_aa_17674) } }
-  { let __mbt_aa_17675 = t.find(sf::t("web-pages.stations.unprotected.modelHint")) is Some(_); let __mbt_aa_17676 : String = "existing chat picker shows unprotected hint"; if !(__mbt_aa_17675) { panic("assertion failed at newchat_blocked_wbtest.mbt:254: " + __mbt_aa_17676) } }
+  { let __mbt_aa_17676 = sf::presenting(); let __mbt_aa_17677 : String = "existing chat model picker opened"; if !(__mbt_aa_17676) { panic("assertion failed at newchat_blocked_wbtest.mbt:253: " + __mbt_aa_17677) } }
+  { let __mbt_aa_17678 = t.find(sf::t("web-pages.stations.unprotected.modelHint")) is Some(_); let __mbt_aa_17679 : String = "existing chat picker shows unprotected hint"; if !(__mbt_aa_17678) { panic("assertion failed at newchat_blocked_wbtest.mbt:254: " + __mbt_aa_17679) } }
   t.click(.Button, label=sf::t("web-pages.security.join"))
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_17677 = sf::presenting(); let __mbt_aa_17678 : String = "1-click protect keeps picker open"; if !(__mbt_aa_17677) { panic("assertion failed at newchat_blocked_wbtest.mbt:257: " + __mbt_aa_17678) } }
-  { let __mbt_aa_17679 = mbt_compat::arr_iter(rpcs).any(fn(c) { c.0 == "lock.joinStation" && settings::text(Some(c.1), "station") == "st1" }); let __mbt_aa_17680 : String = "picker 1-click protect called lock.joinStation"; if !(__mbt_aa_17679) { panic("assertion failed at newchat_blocked_wbtest.mbt:258: " + __mbt_aa_17680) } }
+  { let __mbt_aa_17680 = sf::presenting(); let __mbt_aa_17681 : String = "1-click protect keeps picker open"; if !(__mbt_aa_17680) { panic("assertion failed at newchat_blocked_wbtest.mbt:257: " + __mbt_aa_17681) } }
+  { let __mbt_aa_17682 = mbt_compat::arr_iter(rpcs).any(fn(c) { c.0 == "lock.joinStation" && settings::text(Some(c.1), "station") == "st1" }); let __mbt_aa_17683 : String = "picker 1-click protect called lock.joinStation"; if !(__mbt_aa_17682) { panic("assertion failed at newchat_blocked_wbtest.mbt:258: " + __mbt_aa_17683) } }
 
   rpcs.clear()
   block.set(Some(mbt_compat::MbtJson::Object(({ let __mbt_pairs_261_31 : Array[(String, mbt_compat::MbtJson)] = [("reason", mbt_compat::MbtJson::String("tooOld")), ("canManage", mbt_compat::MbtJson::True), ("canUpdate", mbt_compat::MbtJson::True)]; mbt_compat::ordered_map_from_array(__mbt_pairs_261_31) }))))
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_17681 = t.find(sf::t("web-pages.stations.unprotected.modelHintTooOld")) is Some(_); let __mbt_aa_17682 : String = "existing chat picker shows tooOld hint"; if !(__mbt_aa_17681) { panic("assertion failed at newchat_blocked_wbtest.mbt:263: " + __mbt_aa_17682) } }
+  { let __mbt_aa_17684 = t.find(sf::t("web-pages.stations.unprotected.modelHintTooOld")) is Some(_); let __mbt_aa_17685 : String = "existing chat picker shows tooOld hint"; if !(__mbt_aa_17684) { panic("assertion failed at newchat_blocked_wbtest.mbt:263: " + __mbt_aa_17685) } }
   t.click(.Button, label=sf::t("web-main.versions.update"))
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_17683 = mbt_compat::arr_iter(rpcs).any(fn(c) { c.0 == "software.update" && settings::text(Some(c.1), "station") == "ws1/st1" }); let __mbt_aa_17684 : String = "picker 1-click update called software.update"; if !(__mbt_aa_17683) { panic("assertion failed at newchat_blocked_wbtest.mbt:266: " + __mbt_aa_17684) } }
+  { let __mbt_aa_17686 = mbt_compat::arr_iter(rpcs).any(fn(c) { c.0 == "software.update" && settings::text(Some(c.1), "station") == "ws1/st1" }); let __mbt_aa_17687 : String = "picker 1-click update called software.update"; if !(__mbt_aa_17686) { panic("assertion failed at newchat_blocked_wbtest.mbt:266: " + __mbt_aa_17687) } }
 
   block.set(Some(mbt_compat::MbtJson::Object(({ let __mbt_pairs_268_31 : Array[(String, mbt_compat::MbtJson)] = [("reason", mbt_compat::MbtJson::String("unprotected")), ("canManage", mbt_compat::MbtJson::True)]; mbt_compat::ordered_map_from_array(__mbt_pairs_268_31) }))))
   t.run_for(ui::move_most_ms)
   t.click(.Button, label=sf::t("web-pages.stations.unprotected.securityAction"))
   t.run_for(ui::move_most_ms)
-  { let __mbt_aa_17685 = sf::presenting(); let __mbt_aa_17686 : String = "securityAction closes picker"; if __mbt_aa_17685 { panic("assertion failed at newchat_blocked_wbtest.mbt:272: " + __mbt_aa_17686) } }
-  { let __mbt_aa_17687 = sfbase::app.nav.top() == sfbase::Page::Setting(.Security); let __mbt_aa_17688 : String = "securityAction opens Settings > Security"; if !(__mbt_aa_17687) { panic("assertion failed at newchat_blocked_wbtest.mbt:273: " + __mbt_aa_17688) } }
+  { let __mbt_aa_17688 = sf::presenting(); let __mbt_aa_17689 : String = "securityAction closes picker"; if __mbt_aa_17688 { panic("assertion failed at newchat_blocked_wbtest.mbt:272: " + __mbt_aa_17689) } }
+  { let __mbt_aa_17690 = sfbase::app.nav.top() == sfbase::Page::Setting(.Security); let __mbt_aa_17691 : String = "securityAction opens Settings > Security"; if !(__mbt_aa_17690) { panic("assertion failed at newchat_blocked_wbtest.mbt:273: " + __mbt_aa_17691) } }
 }
 
 ///|
@@ -277,8 +277,8 @@ test "new_blocked_node shows safeModeBlock strip on a blocked new chat with no p
     let t = blocked_new(over=fn(o) {
       o.set("safeModeBlock", mbt_compat::MbtJson::Object(({ let __mbt_pairs_280_41 : Array[(String, mbt_compat::MbtJson)] = [("reason", mbt_compat::MbtJson::String("unprotected")), ("canManage", mbt_compat::MbtJson::True), ("canProtect", mbt_compat::MbtJson::True)]; mbt_compat::ordered_map_from_array(__mbt_pairs_280_41) })))
     })
-    { let __mbt_aa_17689 = t.find("为 Willow 添加 Profile") is Some(_); if !(__mbt_aa_17689) { panic("assertion failed at newchat_blocked_wbtest.mbt:282: expected true") } }
-    { let __mbt_aa_17690 = t.find(sf::t("web-pages.stations.unprotected.modelHint")) is Some(_); let __mbt_aa_17691 : String = "blocked new chat shows safeModeBlock strip"; if !(__mbt_aa_17690) { panic("assertion failed at newchat_blocked_wbtest.mbt:283: " + __mbt_aa_17691) } }
-    { let __mbt_aa_17692 = t.query(.Button, label=sf::t("web-pages.security.join")) is Some(_); let __mbt_aa_17693 : String = "blocked new chat shows 1-click protect button"; if !(__mbt_aa_17692) { panic("assertion failed at newchat_blocked_wbtest.mbt:284: " + __mbt_aa_17693) } }
+    { let __mbt_aa_17692 = t.find("为 Willow 添加 Profile") is Some(_); if !(__mbt_aa_17692) { panic("assertion failed at newchat_blocked_wbtest.mbt:282: expected true") } }
+    { let __mbt_aa_17693 = t.find(sf::t("web-pages.stations.unprotected.modelHint")) is Some(_); let __mbt_aa_17694 : String = "blocked new chat shows safeModeBlock strip"; if !(__mbt_aa_17693) { panic("assertion failed at newchat_blocked_wbtest.mbt:283: " + __mbt_aa_17694) } }
+    { let __mbt_aa_17695 = t.query(.Button, label=sf::t("web-pages.security.join")) is Some(_); let __mbt_aa_17696 : String = "blocked new chat shows 1-click protect button"; if !(__mbt_aa_17695) { panic("assertion failed at newchat_blocked_wbtest.mbt:284: " + __mbt_aa_17696) } }
   })
 }

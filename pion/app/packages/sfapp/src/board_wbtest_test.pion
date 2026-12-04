@@ -2720,21 +2720,30 @@ test "大屏: 看板按项目分列遵循核心 collator 排序（混合大小�
   new_run()
   let base = sffixture::fixture("board-projects-grouped")
   let ordered_projects = ["AFFiNE", "board", "group", "Monoid", "阿波罗", "中文项目"]
+  let mk_coll_row = fn(idx : Int, proj : String, pinned : Bool, last_at : Int) -> mbt_compat::MbtJson {
+    mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::String("ws1/st1/coll-" + idx.to_string())), ("session", mbt_compat::MbtJson::String("coll-" + idx.to_string())), ("station", mbt_compat::MbtJson::String("ws1/st1")), ("stationName", mbt_compat::MbtJson::String("Willow")), ("title", mbt_compat::MbtJson::String("会话 " + proj)), ("project", mbt_compat::MbtJson::String(proj)), ("state", mbt_compat::MbtJson::String("idle")), ("pinned", (if pinned { mbt_compat::MbtJson::True } else { mbt_compat::MbtJson::False })), ("unread", mbt_compat::MbtJson::False), ("time", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("lastActiveAt", mbt_compat::MbtJson::Number(last_at.to_double(), Option::None))])))]))
+  }
   let collated_src : sfbase::Source = { let __mbt_su_b_2601 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(topic, params) {
     let got = base.topic(topic, params).get().snapshot()
-    if topic == "chats" && mbt_compat::ordered_map_get_mapkey(params, "groupBy") == Some(mbt_compat::MbtJson::String("project")) {
+    if topic == "chats" {
       match got.value {
         Some(mbt_compat::MbtJson::Object(m)) => {
-          let mk_row = fn(idx : Int, proj : String) -> mbt_compat::MbtJson {
-            mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("id", mbt_compat::MbtJson::String("ws1/st1/coll-" + idx.to_string())), ("session", mbt_compat::MbtJson::String("coll-" + idx.to_string())), ("station", mbt_compat::MbtJson::String("ws1/st1")), ("stationName", mbt_compat::MbtJson::String("Willow")), ("title", mbt_compat::MbtJson::String("会话 " + proj)), ("project", mbt_compat::MbtJson::String(proj)), ("state", mbt_compat::MbtJson::String("idle")), ("unread", mbt_compat::MbtJson::False), ("time", mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("lastActiveAt", mbt_compat::MbtJson::Number((1796300000 - idx * 60).to_double(), Option::None))])))]))
-          }
-          let groups : Array[mbt_compat::MbtJson] = []
-          for idx, proj in ordered_projects {
-            groups.push(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("key", mbt_compat::MbtJson::String("project:" + proj)), ("kind", mbt_compat::MbtJson::String("project")), ("label", mbt_compat::MbtJson::String(proj)), ("project", mbt_compat::MbtJson::String(proj)), ("chatCount", mbt_compat::MbtJson::Number(1.0, Option::None)), ("items", mbt_compat::MbtJson::Array([mk_row(idx, proj)]))])))
-          }
           let m2 = m.copy()
-          m2.set("days", mbt_compat::MbtJson::Array([]))
-          m2.set("groups", mbt_compat::MbtJson::Array(groups))
+          if mbt_compat::ordered_map_get_mapkey(params, "groupBy") == Some(mbt_compat::MbtJson::String("project")) {
+            let groups : Array[mbt_compat::MbtJson] = []
+            for idx, proj in ordered_projects {
+              let pinned = proj == "中文项目"
+              let last_at = 1796300000 + idx * 60
+              groups.push(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("key", mbt_compat::MbtJson::String("project:" + proj)), ("kind", mbt_compat::MbtJson::String("project")), ("label", mbt_compat::MbtJson::String(proj)), ("project", mbt_compat::MbtJson::String(proj)), ("chatCount", mbt_compat::MbtJson::Number(1.0, Option::None)), ("items", mbt_compat::MbtJson::Array([mk_coll_row(idx, proj, pinned, last_at)]))])))
+            }
+            m2.set("days", mbt_compat::MbtJson::Array([]))
+            m2.set("groups", mbt_compat::MbtJson::Array(groups))
+          } else {
+            // 按全局时间顺序：置顶的「中文项目」最前，其余按 lastActiveAt 倒序（阿波罗 > Monoid > group > board > AFFiNE）
+            let by_time : Array[mbt_compat::MbtJson] = [mk_coll_row(5, "中文项目", true, 1796300300), mk_coll_row(4, "阿波罗", false, 1796300240), mk_coll_row(3, "Monoid", false, 1796300180), mk_coll_row(2, "group", false, 1796300120), mk_coll_row(1, "board", false, 1796300060), mk_coll_row(0, "AFFiNE", false, 1796300000)]
+            m2.set("days", mbt_compat::MbtJson::Array([mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("label", mbt_compat::MbtJson::String("今天")), ("items", mbt_compat::MbtJson::Array(by_time))]))]))
+            m2.remove("groups")
+          }
           { let __mbt_su_b_2602 : sfbase::Topic = got; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(m2)), error: __mbt_su_b_2602.error, version: __mbt_su_b_2602.version } }
         }
         _ => got
@@ -2744,47 +2753,59 @@ test "大屏: 看板按项目分列遵循核心 collator 排序（混合大小�
     }
   }, topic_key: __mbt_su_b_2601.topic_key, topic_keyed: __mbt_su_b_2601.topic_keyed, topic_scope: __mbt_su_b_2601.topic_scope, topic_alive: __mbt_su_b_2601.topic_alive, topic_lease_own: __mbt_su_b_2601.topic_lease_own, waits: __mbt_su_b_2601.waits, generation: __mbt_su_b_2601.generation, call: __mbt_su_b_2601.call, call_bytes: __mbt_su_b_2601.call_bytes, read_bytes: __mbt_su_b_2601.read_bytes, read_going: __mbt_su_b_2601.read_going, stream: __mbt_su_b_2601.stream, cancel: __mbt_su_b_2601.cancel, sign_in: __mbt_su_b_2601.sign_in, signing_in: __mbt_su_b_2601.signing_in, sign_in_step: __mbt_su_b_2601.sign_in_step, picture: __mbt_su_b_2601.picture, picture_waits: __mbt_su_b_2601.picture_waits, fatal: __mbt_su_b_2601.fatal, file: __mbt_su_b_2601.file, poster: __mbt_su_b_2601.poster, draft_picture: __mbt_su_b_2601.draft_picture, images: __mbt_su_b_2601.images, now: __mbt_su_b_2601.now, leave: __mbt_su_b_2601.leave, release: __mbt_su_b_2601.release, refresh: __mbt_su_b_2601.refresh, read_only: __mbt_su_b_2601.read_only, reads_ahead: __mbt_su_b_2601.reads_ahead, asks_devices: __mbt_su_b_2601.asks_devices, asks_outline: __mbt_su_b_2601.asks_outline, switches_ahead: __mbt_su_b_2601.switches_ahead, asks_station_updates: __mbt_su_b_2601.asks_station_updates, asks_station_move: __mbt_su_b_2601.asks_station_move, asks_station_workspaces: __mbt_su_b_2601.asks_station_workspaces, asks_terminals: __mbt_su_b_2601.asks_terminals, asks_agent_rates: __mbt_su_b_2601.asks_agent_rates, swr_views: __mbt_su_b_2601.swr_views, gates_opens: __mbt_su_b_2601.gates_opens } }
   open_fixture_over("board-projects-grouped", collated_src)
-  let t = ui::Tester::new(fn(c) { view(c, collated_src) }, tree=app_tree(collated_src), w=2200.0, h=900.0, platform=0, corners_held=true, loc="src/sfapp/board_wbtest.mbt:2530:11-2530:138@stillfail")
+  let t = ui::Tester::new(fn(c) { view(c, collated_src) }, tree=app_tree(collated_src), w=2200.0, h=900.0, platform=0, corners_held=true, loc="src/sfapp/board_wbtest.mbt:2547:11-2547:138@stillfail")
   t.run_for(ui::move_most_ms)
   let mut prev_x = mbt_compat::opt_map(board_words_at(t, "未归类"), fn(r) { r.0 }).unwrap_or(-1.0)
-  { let __mbt_aa_2603 = prev_x >= 0.0; let __mbt_aa_2604 : String = "未归类 column missing"; if !(__mbt_aa_2603) { panic("assertion failed at board_wbtest.mbt:2533: " + __mbt_aa_2604) } }
+  { let __mbt_aa_2603 = prev_x >= 0.0; let __mbt_aa_2604 : String = "未归类 column missing"; if !(__mbt_aa_2603) { panic("assertion failed at board_wbtest.mbt:2550: " + __mbt_aa_2604) } }
   for proj in ordered_projects {
     let x = mbt_compat::opt_map(board_words_at(t, proj), fn(r) { r.0 }).unwrap_or(-1.0)
-    { let __mbt_aa_2605 = x > prev_x; let __mbt_aa_2606 : String = "project \{proj} x=\{mbt_compat::double_to_string(x)} should be > prev_x=\{mbt_compat::double_to_string(prev_x)}"; if !(__mbt_aa_2605) { panic("assertion failed at board_wbtest.mbt:2536: " + __mbt_aa_2606) } }
+    { let __mbt_aa_2605 = x > prev_x; let __mbt_aa_2606 : String = "project \{proj} x=\{mbt_compat::double_to_string(x)} should be > prev_x=\{mbt_compat::double_to_string(prev_x)}"; if !(__mbt_aa_2605) { panic("assertion failed at board_wbtest.mbt:2553: " + __mbt_aa_2606) } }
     prev_x = x
   }
-  { let __mbt_aa_2607 = board_faults(t); if !(__mbt_aa_2607 == []) { panic("assert_eq failed at board_wbtest.mbt:2539") } }
+  { let __mbt_aa_2607 = board_faults(t); if !(__mbt_aa_2607 == []) { panic("assert_eq failed at board_wbtest.mbt:2556") } }
+
+  // 1b. 宽屏处于「按项目」分组时缩成窄屏：窄屏按状态分列，卡片仍保持全局置顶优先 + 最近活动倒序，不被项目分组打散
+  t.resize(420.0, 900.0)
+  t.run_for(ui::move_most_ms)
+  t.click(.Tab, label="待收口 6")
+  t.run_for(ui::move_most_ms)
+  let y_zh = mbt_compat::opt_map(board_words_at(t, "会话 中文项目"), fn(r) { r.1 }).unwrap_or(-1.0)
+  let y_apollo = mbt_compat::opt_map(board_words_at(t, "会话 阿波罗"), fn(r) { r.1 }).unwrap_or(-1.0)
+  let y_monoid = mbt_compat::opt_map(board_words_at(t, "会话 Monoid"), fn(r) { r.1 }).unwrap_or(-1.0)
+  let y_affine = mbt_compat::opt_map(board_words_at(t, "会话 AFFiNE"), fn(r) { r.1 }).unwrap_or(-1.0)
+  { let __mbt_aa_2608 = y_zh >= 0.0 && y_apollo > y_zh && y_monoid > y_apollo && y_affine > y_monoid; let __mbt_aa_2609 : String = "narrow lane should keep global pinned+recency order: zh=\{mbt_compat::double_to_string(y_zh)} apollo=\{mbt_compat::double_to_string(y_apollo)} monoid=\{mbt_compat::double_to_string(y_monoid)} affine=\{mbt_compat::double_to_string(y_affine)}"; if !(__mbt_aa_2608) { panic("assertion failed at board_wbtest.mbt:2567: " + __mbt_aa_2609) } }
+  { let __mbt_aa_2610 = board_faults(t); if !(__mbt_aa_2610 == []) { panic("assert_eq failed at board_wbtest.mbt:2571") } }
 
   // 2. 显示面板打开期间 projects 能力从 Off -> On 时，面板宽度响应式扩展而不挤压 4 个分段选项
   let cap_on : signals::Signal[Bool] = signals::signal(false)
   new_run()
   let base2 = sffixture::fixture("board")
-  let dyn_src : sfbase::Source = { let __mbt_su_b_2608 : sfbase::Source = base2; sfbase::Source::{ topic_read: fn(topic, params) {
+  let dyn_src : sfbase::Source = { let __mbt_su_b_2611 : sfbase::Source = base2; sfbase::Source::{ topic_read: fn(topic, params) {
     let got = base2.topic(topic, params).get().snapshot()
     if topic == "chats" && cap_on.get() {
       match got.value {
         Some(mbt_compat::MbtJson::Object(m)) => {
           let m2 = m.copy()
           m2.set("projects", mbt_compat::MbtJson::True)
-          { let __mbt_su_b_2609 : sfbase::Topic = got; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(m2)), error: __mbt_su_b_2609.error, version: __mbt_su_b_2609.version } }
+          { let __mbt_su_b_2612 : sfbase::Topic = got; sfbase::Topic::{ value: Some(mbt_compat::MbtJson::Object(m2)), error: __mbt_su_b_2612.error, version: __mbt_su_b_2612.version } }
         }
         _ => got
       }
     } else {
       got
     }
-  }, topic_key: __mbt_su_b_2608.topic_key, topic_keyed: __mbt_su_b_2608.topic_keyed, topic_scope: __mbt_su_b_2608.topic_scope, topic_alive: __mbt_su_b_2608.topic_alive, topic_lease_own: __mbt_su_b_2608.topic_lease_own, waits: __mbt_su_b_2608.waits, generation: __mbt_su_b_2608.generation, call: __mbt_su_b_2608.call, call_bytes: __mbt_su_b_2608.call_bytes, read_bytes: __mbt_su_b_2608.read_bytes, read_going: __mbt_su_b_2608.read_going, stream: __mbt_su_b_2608.stream, cancel: __mbt_su_b_2608.cancel, sign_in: __mbt_su_b_2608.sign_in, signing_in: __mbt_su_b_2608.signing_in, sign_in_step: __mbt_su_b_2608.sign_in_step, picture: __mbt_su_b_2608.picture, picture_waits: __mbt_su_b_2608.picture_waits, fatal: __mbt_su_b_2608.fatal, file: __mbt_su_b_2608.file, poster: __mbt_su_b_2608.poster, draft_picture: __mbt_su_b_2608.draft_picture, images: __mbt_su_b_2608.images, now: __mbt_su_b_2608.now, leave: __mbt_su_b_2608.leave, release: __mbt_su_b_2608.release, refresh: __mbt_su_b_2608.refresh, read_only: __mbt_su_b_2608.read_only, reads_ahead: __mbt_su_b_2608.reads_ahead, asks_devices: __mbt_su_b_2608.asks_devices, asks_outline: __mbt_su_b_2608.asks_outline, switches_ahead: __mbt_su_b_2608.switches_ahead, asks_station_updates: __mbt_su_b_2608.asks_station_updates, asks_station_move: __mbt_su_b_2608.asks_station_move, asks_station_workspaces: __mbt_su_b_2608.asks_station_workspaces, asks_terminals: __mbt_su_b_2608.asks_terminals, asks_agent_rates: __mbt_su_b_2608.asks_agent_rates, swr_views: __mbt_su_b_2608.swr_views, gates_opens: __mbt_su_b_2608.gates_opens } }
+  }, topic_key: __mbt_su_b_2611.topic_key, topic_keyed: __mbt_su_b_2611.topic_keyed, topic_scope: __mbt_su_b_2611.topic_scope, topic_alive: __mbt_su_b_2611.topic_alive, topic_lease_own: __mbt_su_b_2611.topic_lease_own, waits: __mbt_su_b_2611.waits, generation: __mbt_su_b_2611.generation, call: __mbt_su_b_2611.call, call_bytes: __mbt_su_b_2611.call_bytes, read_bytes: __mbt_su_b_2611.read_bytes, read_going: __mbt_su_b_2611.read_going, stream: __mbt_su_b_2611.stream, cancel: __mbt_su_b_2611.cancel, sign_in: __mbt_su_b_2611.sign_in, signing_in: __mbt_su_b_2611.signing_in, sign_in_step: __mbt_su_b_2611.sign_in_step, picture: __mbt_su_b_2611.picture, picture_waits: __mbt_su_b_2611.picture_waits, fatal: __mbt_su_b_2611.fatal, file: __mbt_su_b_2611.file, poster: __mbt_su_b_2611.poster, draft_picture: __mbt_su_b_2611.draft_picture, images: __mbt_su_b_2611.images, now: __mbt_su_b_2611.now, leave: __mbt_su_b_2611.leave, release: __mbt_su_b_2611.release, refresh: __mbt_su_b_2611.refresh, read_only: __mbt_su_b_2611.read_only, reads_ahead: __mbt_su_b_2611.reads_ahead, asks_devices: __mbt_su_b_2611.asks_devices, asks_outline: __mbt_su_b_2611.asks_outline, switches_ahead: __mbt_su_b_2611.switches_ahead, asks_station_updates: __mbt_su_b_2611.asks_station_updates, asks_station_move: __mbt_su_b_2611.asks_station_move, asks_station_workspaces: __mbt_su_b_2611.asks_station_workspaces, asks_terminals: __mbt_su_b_2611.asks_terminals, asks_agent_rates: __mbt_su_b_2611.asks_agent_rates, swr_views: __mbt_su_b_2611.swr_views, gates_opens: __mbt_su_b_2611.gates_opens } }
   open_fixture_over("board", dyn_src)
-  let t2 = ui::Tester::new(fn(c) { view(c, dyn_src) }, tree=app_tree(dyn_src), w=1440.0, h=900.0, platform=0, corners_held=true, loc="src/sfapp/board_wbtest.mbt:2564:12-2564:129@stillfail")
+  let t2 = ui::Tester::new(fn(c) { view(c, dyn_src) }, tree=app_tree(dyn_src), w=1440.0, h=900.0, platform=0, corners_held=true, loc="src/sfapp/board_wbtest.mbt:2596:12-2596:129@stillfail")
   t2.run_for(ui::move_most_ms)
   board_display_open(t2)
   let w_before = t2.get(.Dialog, label="显示").rect.2
-  { let __mbt_aa_2610 = w_before >= 284.0 && w_before <= 292.0; let __mbt_aa_2611 : String = "3-option panel width=\{mbt_compat::double_to_string(w_before)}"; if !(__mbt_aa_2610) { panic("assertion failed at board_wbtest.mbt:2568: " + __mbt_aa_2611) } }
-  { let __mbt_aa_2612 = t2.query(.Radio, label="按项目") is Option::None; if !(__mbt_aa_2612) { panic("assertion failed at board_wbtest.mbt:2569: expected true") } }
+  { let __mbt_aa_2613 = w_before >= 284.0 && w_before <= 292.0; let __mbt_aa_2614 : String = "3-option panel width=\{mbt_compat::double_to_string(w_before)}"; if !(__mbt_aa_2613) { panic("assertion failed at board_wbtest.mbt:2600: " + __mbt_aa_2614) } }
+  { let __mbt_aa_2615 = t2.query(.Radio, label="按项目") is Option::None; if !(__mbt_aa_2615) { panic("assertion failed at board_wbtest.mbt:2601: expected true") } }
   cap_on.set(true)
   t2.run_for(ui::move_most_ms)
   let w_after = t2.get(.Dialog, label="显示").rect.2
-  { let __mbt_aa_2613 = w_after >= 336.0 && w_after <= 344.0; let __mbt_aa_2614 : String = "4-option panel width=\{mbt_compat::double_to_string(w_after)}"; if !(__mbt_aa_2613) { panic("assertion failed at board_wbtest.mbt:2573: " + __mbt_aa_2614) } }
-  { let __mbt_aa_2615 = t2.query(.Radio, label="按项目") is Some(_); if !(__mbt_aa_2615) { panic("assertion failed at board_wbtest.mbt:2574: expected true") } }
-  { let __mbt_aa_2616 = board_faults(t2); if !(__mbt_aa_2616 == []) { panic("assert_eq failed at board_wbtest.mbt:2575") } }
+  { let __mbt_aa_2616 = w_after >= 336.0 && w_after <= 344.0; let __mbt_aa_2617 : String = "4-option panel width=\{mbt_compat::double_to_string(w_after)}"; if !(__mbt_aa_2616) { panic("assertion failed at board_wbtest.mbt:2605: " + __mbt_aa_2617) } }
+  { let __mbt_aa_2618 = t2.query(.Radio, label="按项目") is Some(_); if !(__mbt_aa_2618) { panic("assertion failed at board_wbtest.mbt:2606: expected true") } }
+  { let __mbt_aa_2619 = board_faults(t2); if !(__mbt_aa_2619 == []) { panic("assert_eq failed at board_wbtest.mbt:2607") } }
 }

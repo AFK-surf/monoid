@@ -49,11 +49,11 @@ test "a wide window left alone, its field focused, an agent at work: each step o
     t.set_rows_on_pixels(true)
     t.check_looks(false)
     ignore(host_frames_till(t, t.time() + 4000.0))
-    { let __mbt_aa_15176 = t.ime().0; let __mbt_aa_15177 : String = "\{mode}: the message field focused"; if !(__mbt_aa_15176) { panic("assertion failed at idle_steps_wbtest.mbt:39: " + __mbt_aa_15177) } }
+    { let __mbt_aa_15179 = t.ime().0; let __mbt_aa_15180 : String = "\{mode}: the message field focused"; if !(__mbt_aa_15179) { panic("assertion failed at idle_steps_wbtest.mbt:39: " + __mbt_aa_15180) } }
     let (frames, built) = steps_built(t, 2000.0)
     // (the marks still step: frames come, a step each)
-    { let __mbt_aa_15178 = frames >= 10; let __mbt_aa_15179 : String = "\{mode}: \{frames} frames"; if !(__mbt_aa_15178) { panic("assertion failed at idle_steps_wbtest.mbt:42: " + __mbt_aa_15179) } }
-    { let __mbt_aa_15180 = built; let __mbt_aa_15181 : String = "\{mode}: \{built.length()} of \{frames} frames built"; if !(__mbt_aa_15180 == []) { panic("assert_eq failed at idle_steps_wbtest.mbt:43" + ": " + __mbt_aa_15181) } }
+    { let __mbt_aa_15181 = frames >= 10; let __mbt_aa_15182 : String = "\{mode}: \{frames} frames"; if !(__mbt_aa_15181) { panic("assertion failed at idle_steps_wbtest.mbt:42: " + __mbt_aa_15182) } }
+    { let __mbt_aa_15183 = built; let __mbt_aa_15184 : String = "\{mode}: \{built.length()} of \{frames} frames built"; if !(__mbt_aa_15183 == []) { panic("assert_eq failed at idle_steps_wbtest.mbt:43" + ": " + __mbt_aa_15184) } }
   }
 }
 
@@ -67,8 +67,8 @@ test "a wide window not shown while an agent works: its marks draw no steps till
   ignore(host_frames_till(t, t.time() + ui::caret_blinks_for_ms + 1000.0))
   t.app_state(false, false)
   let (hidden, _) = steps_built(t, 2000.0)
-  { let __mbt_aa_15182 = hidden <= 1; let __mbt_aa_15183 : String = "\{hidden} frames drawn while not shown"; if !(__mbt_aa_15182) { panic("assertion failed at idle_steps_wbtest.mbt:57: " + __mbt_aa_15183) } }
+  { let __mbt_aa_15185 = hidden <= 1; let __mbt_aa_15186 : String = "\{hidden} frames drawn while not shown"; if !(__mbt_aa_15185) { panic("assertion failed at idle_steps_wbtest.mbt:57: " + __mbt_aa_15186) } }
   t.app_state(true, true)
   let (shown, _) = steps_built(t, 2000.0)
-  { let __mbt_aa_15184 = shown >= 10; let __mbt_aa_15185 : String = "\{shown} frames once shown again"; if !(__mbt_aa_15184) { panic("assertion failed at idle_steps_wbtest.mbt:60: " + __mbt_aa_15185) } }
+  { let __mbt_aa_15187 = shown >= 10; let __mbt_aa_15188 : String = "\{shown} frames once shown again"; if !(__mbt_aa_15187) { panic("assertion failed at idle_steps_wbtest.mbt:60: " + __mbt_aa_15188) } }
 }

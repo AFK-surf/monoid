@@ -56,7 +56,7 @@ pub fn wire_core_client(client : core::Client, src : sfbase::Source) -> () -> Un
 /// singleton (`@core.follow_topic`, `@core.keyed_of`, `@core.fatal`, `@core.call`).
 pub fn core_base_source() -> sfbase::Source {
   let base = sfbase::made_source()
-  { let __mbt_su_b_10981 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
+  { let __mbt_su_b_10984 : sfbase::Source = base; sfbase::Source::{ topic_read: fn(name, params) {
     let s = core::follow_topic(name, params=sfbase::core_topic_params(name, params))
     sfbase::Topic::{ value: s.value, error: s.error, version: s.version }
   }, topic_key: fn(name, params) {
@@ -73,7 +73,7 @@ pub fn core_base_source() -> sfbase::Source {
     } else {
       core::call(name, params=params, on_done=done)
     }
-  }, call_bytes: __mbt_su_b_10981.call_bytes, read_bytes: __mbt_su_b_10981.read_bytes, read_going: __mbt_su_b_10981.read_going, stream: __mbt_su_b_10981.stream, cancel: __mbt_su_b_10981.cancel, sign_in: __mbt_su_b_10981.sign_in, signing_in: __mbt_su_b_10981.signing_in, sign_in_step: __mbt_su_b_10981.sign_in_step, picture: __mbt_su_b_10981.picture, picture_waits: __mbt_su_b_10981.picture_waits, fatal: fn() { core::fatal() }, file: __mbt_su_b_10981.file, poster: __mbt_su_b_10981.poster, draft_picture: __mbt_su_b_10981.draft_picture, images: __mbt_su_b_10981.images, now: __mbt_su_b_10981.now, leave: fn(name, params, __reason) {
+  }, call_bytes: __mbt_su_b_10984.call_bytes, read_bytes: __mbt_su_b_10984.read_bytes, read_going: __mbt_su_b_10984.read_going, stream: __mbt_su_b_10984.stream, cancel: __mbt_su_b_10984.cancel, sign_in: __mbt_su_b_10984.sign_in, signing_in: __mbt_su_b_10984.signing_in, sign_in_step: __mbt_su_b_10984.sign_in_step, picture: __mbt_su_b_10984.picture, picture_waits: __mbt_su_b_10984.picture_waits, fatal: fn() { core::fatal() }, file: __mbt_su_b_10984.file, poster: __mbt_su_b_10984.poster, draft_picture: __mbt_su_b_10984.draft_picture, images: __mbt_su_b_10984.images, now: __mbt_su_b_10984.now, leave: fn(name, params, __reason) {
     if __reason is sfbase::TopicLeave::Owned(__stop) {
       __stop()
       return
@@ -83,5 +83,5 @@ pub fn core_base_source() -> sfbase::Source {
     core::release_topic(name, params=sfbase::core_topic_params(name, params))
   }, refresh: fn(name, params) {
     core::refresh_topic(name, params=sfbase::core_topic_params(name, params))
-  }, read_only: __mbt_su_b_10981.read_only, reads_ahead: __mbt_su_b_10981.reads_ahead, asks_devices: __mbt_su_b_10981.asks_devices, asks_outline: __mbt_su_b_10981.asks_outline, switches_ahead: __mbt_su_b_10981.switches_ahead, asks_station_updates: __mbt_su_b_10981.asks_station_updates, asks_station_move: __mbt_su_b_10981.asks_station_move, asks_station_workspaces: __mbt_su_b_10981.asks_station_workspaces, asks_terminals: __mbt_su_b_10981.asks_terminals, asks_agent_rates: __mbt_su_b_10981.asks_agent_rates, swr_views: __mbt_su_b_10981.swr_views, gates_opens: __mbt_su_b_10981.gates_opens } }
+  }, read_only: __mbt_su_b_10984.read_only, reads_ahead: __mbt_su_b_10984.reads_ahead, asks_devices: __mbt_su_b_10984.asks_devices, asks_outline: __mbt_su_b_10984.asks_outline, switches_ahead: __mbt_su_b_10984.switches_ahead, asks_station_updates: __mbt_su_b_10984.asks_station_updates, asks_station_move: __mbt_su_b_10984.asks_station_move, asks_station_workspaces: __mbt_su_b_10984.asks_station_workspaces, asks_terminals: __mbt_su_b_10984.asks_terminals, asks_agent_rates: __mbt_su_b_10984.asks_agent_rates, swr_views: __mbt_su_b_10984.swr_views, gates_opens: __mbt_su_b_10984.gates_opens } }
 }

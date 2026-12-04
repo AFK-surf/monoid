@@ -87,20 +87,20 @@ fn rs_rows_grow_end(s : (String, Double, Double, Int)) -> Array[String] {
 
 ///|
 test "read up on a chat's page made as nodes, 小屏: a row over what is read and one under it told longer, a card on each answered; the message read stays where it is in every frame" {
-  { let __mbt_aa_5424 = rs_rows_grow(long_screens[0]); if !(__mbt_aa_5424 == []) { panic("assert_eq failed at chat_nodes_read_stays_rows_wbtest.mbt:101") } }
+  { let __mbt_aa_5427 = rs_rows_grow(long_screens[0]); if !(__mbt_aa_5427 == []) { panic("assert_eq failed at chat_nodes_read_stays_rows_wbtest.mbt:101") } }
 }
 
 ///|
 test "read up on a chat's page made as nodes, 大屏: a row over what is read and one under it told longer, a card on each answered; the message read stays where it is in every frame" {
-  { let __mbt_aa_5425 = rs_rows_grow(long_screens[1]); if !(__mbt_aa_5425 == []) { panic("assert_eq failed at chat_nodes_read_stays_rows_wbtest.mbt:106") } }
+  { let __mbt_aa_5428 = rs_rows_grow(long_screens[1]); if !(__mbt_aa_5428 == []) { panic("assert_eq failed at chat_nodes_read_stays_rows_wbtest.mbt:106") } }
 }
 
 ///|
 test "at the end of a chat's page made as nodes, 小屏: the row over the last and the last told longer, a card over the last answered; the last row stays over the composer in every frame" {
-  { let __mbt_aa_5426 = rs_rows_grow_end(long_screens[0]); if !(__mbt_aa_5426 == []) { panic("assert_eq failed at chat_nodes_read_stays_rows_wbtest.mbt:111") } }
+  { let __mbt_aa_5429 = rs_rows_grow_end(long_screens[0]); if !(__mbt_aa_5429 == []) { panic("assert_eq failed at chat_nodes_read_stays_rows_wbtest.mbt:111") } }
 }
 
 ///|
 test "at the end of a chat's page made as nodes, 大屏: the row over the last and the last told longer, a card over the last answered; the last row stays over the composer in every frame" {
-  { let __mbt_aa_5427 = rs_rows_grow_end(long_screens[1]); if !(__mbt_aa_5427 == []) { panic("assert_eq failed at chat_nodes_read_stays_rows_wbtest.mbt:116") } }
+  { let __mbt_aa_5430 = rs_rows_grow_end(long_screens[1]); if !(__mbt_aa_5430 == []) { panic("assert_eq failed at chat_nodes_read_stays_rows_wbtest.mbt:116") } }
 }

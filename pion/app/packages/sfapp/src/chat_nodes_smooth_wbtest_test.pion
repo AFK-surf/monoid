@@ -60,7 +60,7 @@ test "chat_page_nodes smoothness: decision card pick enters once and never repla
       }
     })
     |> ignore
-    { let __mbt_aa_5512 = seen.length() > 10; let __mbt_aa_5513 : String = "\{name}: picked line not seen across frames (\{seen.length()})"; if !(__mbt_aa_5512) { panic("assertion failed at chat_nodes_smooth_wbtest.mbt:46: " + __mbt_aa_5513) } }
+    { let __mbt_aa_5515 = seen.length() > 10; let __mbt_aa_5516 : String = "\{name}: picked line not seen across frames (\{seen.length()})"; if !(__mbt_aa_5515) { panic("assertion failed at chat_nodes_smooth_wbtest.mbt:46: " + __mbt_aa_5516) } }
     let mut reached_full = false
     let mut right_at_full = 0.0
     for s in seen {
@@ -71,11 +71,11 @@ test "chat_page_nodes smoothness: decision card pick enters once and never repla
           right_at_full = x + ww
         }
       } else {
-        { let __mbt_aa_5514 = a >= 0.99; let __mbt_aa_5515 : String = "\{name} @\{mbt_compat::double_to_string(mbt_compat::double_round(at))}ms: picked line replayed fade (alpha=\{mbt_compat::double_to_string(a)})"; if !(__mbt_aa_5514) { panic("assertion failed at chat_nodes_smooth_wbtest.mbt:57: " + __mbt_aa_5515) } }
-        { let __mbt_aa_5516 = (x + ww - right_at_full).abs() <= 0.6; let __mbt_aa_5517 : String = "\{name} @\{mbt_compat::double_to_string(mbt_compat::double_round(at))}ms: picked line right edge shifted from \{mbt_compat::double_to_string(right_at_full)} to \{mbt_compat::double_to_string(x + ww)}"; if !(__mbt_aa_5516) { panic("assertion failed at chat_nodes_smooth_wbtest.mbt:58: " + __mbt_aa_5517) } }
+        { let __mbt_aa_5517 = a >= 0.99; let __mbt_aa_5518 : String = "\{name} @\{mbt_compat::double_to_string(mbt_compat::double_round(at))}ms: picked line replayed fade (alpha=\{mbt_compat::double_to_string(a)})"; if !(__mbt_aa_5517) { panic("assertion failed at chat_nodes_smooth_wbtest.mbt:57: " + __mbt_aa_5518) } }
+        { let __mbt_aa_5519 = (x + ww - right_at_full).abs() <= 0.6; let __mbt_aa_5520 : String = "\{name} @\{mbt_compat::double_to_string(mbt_compat::double_round(at))}ms: picked line right edge shifted from \{mbt_compat::double_to_string(right_at_full)} to \{mbt_compat::double_to_string(x + ww)}"; if !(__mbt_aa_5519) { panic("assertion failed at chat_nodes_smooth_wbtest.mbt:58: " + __mbt_aa_5520) } }
       }
     }
-    { let __mbt_aa_5518 = reached_full; let __mbt_aa_5519 : String = "\{name}: picked line never reached full alpha: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = seen; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.3))]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_5518) { panic("assertion failed at chat_nodes_smooth_wbtest.mbt:64: " + __mbt_aa_5519) } }
+    { let __mbt_aa_5521 = reached_full; let __mbt_aa_5522 : String = "\{name}: picked line never reached full alpha: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = seen; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push({ let __mbt_dbg_t_1 = __mbt_dbg_a_0[__mbt_dbg_i_0]; mbt_compat::mbt_debug_tuple([mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.0)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.1)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.2)), mbt_compat::mbt_debug_leaf(mbt_compat::double_to_string(__mbt_dbg_t_1.3))]) }); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_5521) { panic("assertion failed at chat_nodes_smooth_wbtest.mbt:64: " + __mbt_aa_5522) } }
   }
 }
 
@@ -110,10 +110,10 @@ test "chat_page_nodes smoothness: NewChat -> Chat glides the composer down on �
           let hints = mbt_compat::arr_filter(t.text_runs(), fn(r) {
             r.text == sf::t("web-main.composer.placeholder") || r.text.contains("输入")
           })
-          { let __mbt_aa_5521 = hints; let __mbt_aa_5522 : String = "\{name}: composer placeholder overlapped flying words: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = hints; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(((__mbt_dbg_a_0[__mbt_dbg_i_0]).__mbt_debug_repr())); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_5521 == []) { panic("assert_eq failed at chat_nodes_smooth_wbtest.mbt:99" + ": " + __mbt_aa_5522) } }
+          { let __mbt_aa_5524 = hints; let __mbt_aa_5525 : String = "\{name}: composer placeholder overlapped flying words: \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = hints; let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(((__mbt_dbg_a_0[__mbt_dbg_i_0]).__mbt_debug_repr())); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_5524 == []) { panic("assert_eq failed at chat_nodes_smooth_wbtest.mbt:99" + ": " + __mbt_aa_5525) } }
           match t.query(.Button, label=sf::t("web-main.composer.attach")) {
             Some(plus) =>
-            { let __mbt_aa_5523 = plus.rect.1 >= fy + fh - 52.0 && plus.rect.1 <= fy + fh + 4.0; let __mbt_aa_5524 : String = "\{name}: attach button at \{mbt_compat::double_to_string(plus.rect.1)}, expected near NewChat foot \{mbt_compat::double_to_string(fy + fh)}"; if !(__mbt_aa_5523) { panic("assertion failed at chat_nodes_smooth_wbtest.mbt:102: " + __mbt_aa_5524) } }
+            { let __mbt_aa_5526 = plus.rect.1 >= fy + fh - 52.0 && plus.rect.1 <= fy + fh + 4.0; let __mbt_aa_5527 : String = "\{name}: attach button at \{mbt_compat::double_to_string(plus.rect.1)}, expected near NewChat foot \{mbt_compat::double_to_string(fy + fh)}"; if !(__mbt_aa_5526) { panic("assertion failed at chat_nodes_smooth_wbtest.mbt:102: " + __mbt_aa_5527) } }
             Option::None => ()
           }
           t.run_for(sfbase::flight_most_ms + sfbase::new_leave_ms + ui::move_most_ms)
@@ -127,17 +127,17 @@ test "chat_page_nodes smoothness: NewChat -> Chat glides the composer down on �
               break
             }
           }
-          { let __mbt_aa_5525 = has_placeholder; let __mbt_aa_5526 : String = "\{name}: composer placeholder did not fade in after blur"; if !(__mbt_aa_5525) { panic("assertion failed at chat_nodes_smooth_wbtest.mbt:119: " + __mbt_aa_5526) } }
+          { let __mbt_aa_5528 = has_placeholder; let __mbt_aa_5529 : String = "\{name}: composer placeholder did not fade in after blur"; if !(__mbt_aa_5528) { panic("assertion failed at chat_nodes_smooth_wbtest.mbt:119: " + __mbt_aa_5529) } }
         }
         _ => {
-          { let __mbt_aa_5520 = "\{name}: NewChat composer rect not measured"; panic("abort: fail at chat_nodes_smooth_wbtest.mbt:90: " + __mbt_aa_5520) }
+          { let __mbt_aa_5523 = "\{name}: NewChat composer rect not measured"; panic("abort: fail at chat_nodes_smooth_wbtest.mbt:90: " + __mbt_aa_5523) }
         }
       }
     } else {
       tap_send(t)
       t.run_for(sfbase::flight_carry_after_ms + sfbase::flight_most_ms + sfbase::new_leave_ms + ui::move_most_ms)
     }
-    { let __mbt_aa_5527 = sfbase::app.nav.top() is .Chat(_); let __mbt_aa_5528 : String = "\{name}: did not become Chat"; if !(__mbt_aa_5527) { panic("assertion failed at chat_nodes_smooth_wbtest.mbt:127: " + __mbt_aa_5528) } }
+    { let __mbt_aa_5530 = sfbase::app.nav.top() is .Chat(_); let __mbt_aa_5531 : String = "\{name}: did not become Chat"; if !(__mbt_aa_5530) { panic("assertion failed at chat_nodes_smooth_wbtest.mbt:127: " + __mbt_aa_5531) } }
   }
 }
 
@@ -169,7 +169,7 @@ test "chat_page_nodes smoothness: send, scroll away + 跳到最新 glide, and �
       tap_send(t)
       t.run_for(sfbase::flight_most_ms + ui::move_most_ms)
     }
-    _ => { { let __mbt_aa_5529 = "\{name}: no composer field"; panic("abort: fail at chat_nodes_smooth_wbtest.mbt:149: " + __mbt_aa_5529) } }
+    _ => { { let __mbt_aa_5532 = "\{name}: no composer field"; panic("abort: fail at chat_nodes_smooth_wbtest.mbt:149: " + __mbt_aa_5532) } }
   }
 }
 
@@ -261,36 +261,36 @@ test "chat_page_nodes smoothness: composer Shift+Enter with image and file attac
     }
   })
   |> ignore
-  { let __mbt_aa_5530 = saw_first_line.v && saw_second_line.v; let __mbt_aa_5531 : String = "\{name}: failed to type both lines"; if !(__mbt_aa_5530) { panic("assertion failed at chat_nodes_smooth_wbtest.mbt:246: " + __mbt_aa_5531) } }
-  { let __mbt_aa_5532 = msg_ys.length() >= 4; let __mbt_aa_5533 : String = "\{name}: too few message samples (\{msg_ys.length()})"; if !(__mbt_aa_5532) { panic("assertion failed at chat_nodes_smooth_wbtest.mbt:247: " + __mbt_aa_5533) } }
-  { let __mbt_aa_5534 = file_ys.length() >= 4; let __mbt_aa_5535 : String = "\{name}: too few file chip samples (\{file_ys.length()})"; if !(__mbt_aa_5534) { panic("assertion failed at chat_nodes_smooth_wbtest.mbt:248: " + __mbt_aa_5535) } }
-  { let __mbt_aa_5536 = pill_ys.length() >= 4; let __mbt_aa_5537 : String = "\{name}: too few pill samples (\{pill_ys.length()})"; if !(__mbt_aa_5536) { panic("assertion failed at chat_nodes_smooth_wbtest.mbt:249: " + __mbt_aa_5537) } }
+  { let __mbt_aa_5533 = saw_first_line.v && saw_second_line.v; let __mbt_aa_5534 : String = "\{name}: failed to type both lines"; if !(__mbt_aa_5533) { panic("assertion failed at chat_nodes_smooth_wbtest.mbt:246: " + __mbt_aa_5534) } }
+  { let __mbt_aa_5535 = msg_ys.length() >= 4; let __mbt_aa_5536 : String = "\{name}: too few message samples (\{msg_ys.length()})"; if !(__mbt_aa_5535) { panic("assertion failed at chat_nodes_smooth_wbtest.mbt:247: " + __mbt_aa_5536) } }
+  { let __mbt_aa_5537 = file_ys.length() >= 4; let __mbt_aa_5538 : String = "\{name}: too few file chip samples (\{file_ys.length()})"; if !(__mbt_aa_5537) { panic("assertion failed at chat_nodes_smooth_wbtest.mbt:248: " + __mbt_aa_5538) } }
+  { let __mbt_aa_5539 = pill_ys.length() >= 4; let __mbt_aa_5540 : String = "\{name}: too few pill samples (\{pill_ys.length()})"; if !(__mbt_aa_5539) { panic("assertion failed at chat_nodes_smooth_wbtest.mbt:249: " + __mbt_aa_5540) } }
 
   let msg_start = msg_ys[0].1
   let msg_end = msg_ys[msg_ys.length() - 1].1
   let total_shift = msg_start - msg_end
-  { let __mbt_aa_5538 = total_shift >= 15.0; let __mbt_aa_5539 : String = "\{name}: expected message list to shift up >= 15pt on newline, got \{mbt_compat::double_to_string(total_shift)} (\{mbt_compat::double_to_string(msg_start)} -> \{mbt_compat::double_to_string(msg_end)})"; if !(__mbt_aa_5538) { panic("assertion failed at chat_nodes_smooth_wbtest.mbt:254: " + __mbt_aa_5539) } }
+  { let __mbt_aa_5541 = total_shift >= 15.0; let __mbt_aa_5542 : String = "\{name}: expected message list to shift up >= 15pt on newline, got \{mbt_compat::double_to_string(total_shift)} (\{mbt_compat::double_to_string(msg_start)} -> \{mbt_compat::double_to_string(msg_end)})"; if !(__mbt_aa_5541) { panic("assertion failed at chat_nodes_smooth_wbtest.mbt:254: " + __mbt_aa_5542) } }
 
   let file_start = file_ys[0].1
   let file_end = file_ys[file_ys.length() - 1].1
-  { let __mbt_aa_5540 = (file_start - file_end - total_shift).abs() < 2.0; let __mbt_aa_5541 : String = "\{name}: file chip total shift \{mbt_compat::double_to_string(file_start - file_end)} diverged from message shift \{mbt_compat::double_to_string(total_shift)}"; if !(__mbt_aa_5540) { panic("assertion failed at chat_nodes_smooth_wbtest.mbt:261: " + __mbt_aa_5541) } }
+  { let __mbt_aa_5543 = (file_start - file_end - total_shift).abs() < 2.0; let __mbt_aa_5544 : String = "\{name}: file chip total shift \{mbt_compat::double_to_string(file_start - file_end)} diverged from message shift \{mbt_compat::double_to_string(total_shift)}"; if !(__mbt_aa_5543) { panic("assertion failed at chat_nodes_smooth_wbtest.mbt:261: " + __mbt_aa_5544) } }
 
   let pill_start = pill_ys[0].1
   let pill_end = pill_ys[pill_ys.length() - 1].1
-  { let __mbt_aa_5542 = (pill_start - pill_end - total_shift).abs() < 2.0; let __mbt_aa_5543 : String = "\{name}: pill total shift \{mbt_compat::double_to_string(pill_start - pill_end)} diverged from message shift \{mbt_compat::double_to_string(total_shift)}"; if !(__mbt_aa_5542) { panic("assertion failed at chat_nodes_smooth_wbtest.mbt:268: " + __mbt_aa_5543) } }
+  { let __mbt_aa_5545 = (pill_start - pill_end - total_shift).abs() < 2.0; let __mbt_aa_5546 : String = "\{name}: pill total shift \{mbt_compat::double_to_string(pill_start - pill_end)} diverged from message shift \{mbt_compat::double_to_string(total_shift)}"; if !(__mbt_aa_5545) { panic("assertion failed at chat_nodes_smooth_wbtest.mbt:268: " + __mbt_aa_5546) } }
 
   // Monotonic upward movement (no downward reversal) across all frame rates.
   for i in 1..<msg_ys.length() {
     let dy = msg_ys[i].1 - msg_ys[i - 1].1
-    { let __mbt_aa_5544 = dy <= 0.5; let __mbt_aa_5545 : String = "\{name}: message reversed downward by \{mbt_compat::double_to_string(dy)} at t=\{mbt_compat::double_to_string(msg_ys[i].0)}"; if !(__mbt_aa_5544) { panic("assertion failed at chat_nodes_smooth_wbtest.mbt:276: " + __mbt_aa_5545) } }
+    { let __mbt_aa_5547 = dy <= 0.5; let __mbt_aa_5548 : String = "\{name}: message reversed downward by \{mbt_compat::double_to_string(dy)} at t=\{mbt_compat::double_to_string(msg_ys[i].0)}"; if !(__mbt_aa_5547) { panic("assertion failed at chat_nodes_smooth_wbtest.mbt:276: " + __mbt_aa_5548) } }
   }
   for i in 1..<file_ys.length() {
     let dy = file_ys[i].1 - file_ys[i - 1].1
-    { let __mbt_aa_5546 = dy <= 0.5; let __mbt_aa_5547 : String = "\{name}: file chip reversed downward by \{mbt_compat::double_to_string(dy)} at t=\{mbt_compat::double_to_string(file_ys[i].0)}"; if !(__mbt_aa_5546) { panic("assertion failed at chat_nodes_smooth_wbtest.mbt:280: " + __mbt_aa_5547) } }
+    { let __mbt_aa_5549 = dy <= 0.5; let __mbt_aa_5550 : String = "\{name}: file chip reversed downward by \{mbt_compat::double_to_string(dy)} at t=\{mbt_compat::double_to_string(file_ys[i].0)}"; if !(__mbt_aa_5549) { panic("assertion failed at chat_nodes_smooth_wbtest.mbt:280: " + __mbt_aa_5550) } }
   }
   for i in 1..<pill_ys.length() {
     let dy = pill_ys[i].1 - pill_ys[i - 1].1
-    { let __mbt_aa_5548 = dy <= 0.5; let __mbt_aa_5549 : String = "\{name}: pill reversed downward by \{mbt_compat::double_to_string(dy)} at t=\{mbt_compat::double_to_string(pill_ys[i].0)}"; if !(__mbt_aa_5548) { panic("assertion failed at chat_nodes_smooth_wbtest.mbt:284: " + __mbt_aa_5549) } }
+    { let __mbt_aa_5551 = dy <= 0.5; let __mbt_aa_5552 : String = "\{name}: pill reversed downward by \{mbt_compat::double_to_string(dy)} at t=\{mbt_compat::double_to_string(pill_ys[i].0)}"; if !(__mbt_aa_5551) { panic("assertion failed at chat_nodes_smooth_wbtest.mbt:284: " + __mbt_aa_5552) } }
   }
 
   // Anti-Silent-Snap assertions at 60fps: must animate through >= 4 intermediate frames with max step < 10pt,
@@ -307,8 +307,8 @@ test "chat_page_nodes smoothness: composer Shift+Enter with image and file attac
         mid_frames = mid_frames + 1
       }
     }
-    { let __mbt_aa_5550 = mid_frames >= 4; let __mbt_aa_5551 : String = "\{name}: silent snap detected on composer newline with attachments: only \{mid_frames} intermediate frames (max_step=\{mbt_compat::double_to_string(max_step)}, \{mbt_compat::double_to_string(msg_start)} -> \{mbt_compat::double_to_string(msg_end)})"; if !(__mbt_aa_5550) { panic("assertion failed at chat_nodes_smooth_wbtest.mbt:301: " + __mbt_aa_5551) } }
-    { let __mbt_aa_5552 = max_step < 10.0; let __mbt_aa_5553 : String = "\{name}: single-frame jump on composer newline with attachments: max_step=\{mbt_compat::double_to_string(max_step)} (\{mbt_compat::double_to_string(msg_start)} -> \{mbt_compat::double_to_string(msg_end)})"; if !(__mbt_aa_5552) { panic("assertion failed at chat_nodes_smooth_wbtest.mbt:305: " + __mbt_aa_5553) } }
+    { let __mbt_aa_5553 = mid_frames >= 4; let __mbt_aa_5554 : String = "\{name}: silent snap detected on composer newline with attachments: only \{mid_frames} intermediate frames (max_step=\{mbt_compat::double_to_string(max_step)}, \{mbt_compat::double_to_string(msg_start)} -> \{mbt_compat::double_to_string(msg_end)})"; if !(__mbt_aa_5553) { panic("assertion failed at chat_nodes_smooth_wbtest.mbt:301: " + __mbt_aa_5554) } }
+    { let __mbt_aa_5555 = max_step < 10.0; let __mbt_aa_5556 : String = "\{name}: single-frame jump on composer newline with attachments: max_step=\{mbt_compat::double_to_string(max_step)} (\{mbt_compat::double_to_string(msg_start)} -> \{mbt_compat::double_to_string(msg_end)})"; if !(__mbt_aa_5555) { panic("assertion failed at chat_nodes_smooth_wbtest.mbt:305: " + __mbt_aa_5556) } }
     let mut max_gap_drift = 0.0
     let base_gap = file_start - pill_start
     let n = if file_ys.length() < pill_ys.length() { file_ys.length() } else { pill_ys.length() }
@@ -318,7 +318,7 @@ test "chat_page_nodes smoothness: composer Shift+Enter with image and file attac
         max_gap_drift = drift
       }
     }
-    { let __mbt_aa_5554 = max_gap_drift < 1.5; let __mbt_aa_5555 : String = "\{name}: attachment chip drifted from Willow pill by \{mbt_compat::double_to_string(max_gap_drift)}pt during newline animation"; if !(__mbt_aa_5554) { panic("assertion failed at chat_nodes_smooth_wbtest.mbt:318: " + __mbt_aa_5555) } }
+    { let __mbt_aa_5557 = max_gap_drift < 1.5; let __mbt_aa_5558 : String = "\{name}: attachment chip drifted from Willow pill by \{mbt_compat::double_to_string(max_gap_drift)}pt during newline animation"; if !(__mbt_aa_5557) { panic("assertion failed at chat_nodes_smooth_wbtest.mbt:318: " + __mbt_aa_5558) } }
   }
 }
 
@@ -425,8 +425,8 @@ test "chat_page_nodes smoothness: 4-attachment 2->1 row reflow has zero Y dip an
     }
   })
   |> ignore
-  { let __mbt_aa_5556 = pre_row2_y.v > pre_log1_y.v + 30.0; let __mbt_aa_5557 : String = "\{name}: expected 构建日志4 on row 2 before deleting 构建日志1 (log1=\{mbt_compat::double_to_string(pre_log1_y.v)}, log4=\{mbt_compat::double_to_string(pre_row2_y.v)})"; if !(__mbt_aa_5556) { panic("assertion failed at chat_nodes_smooth_wbtest.mbt:428: " + __mbt_aa_5557) } }
-  { let __mbt_aa_5558 = reflow_log_ys.length() >= 4; let __mbt_aa_5559 : String = "\{name}: too few reflow samples (\{reflow_log_ys.length()})"; if !(__mbt_aa_5558) { panic("assertion failed at chat_nodes_smooth_wbtest.mbt:432: " + __mbt_aa_5559) } }
+  { let __mbt_aa_5559 = pre_row2_y.v > pre_log1_y.v + 30.0; let __mbt_aa_5560 : String = "\{name}: expected 构建日志4 on row 2 before deleting 构建日志1 (log1=\{mbt_compat::double_to_string(pre_log1_y.v)}, log4=\{mbt_compat::double_to_string(pre_row2_y.v)})"; if !(__mbt_aa_5559) { panic("assertion failed at chat_nodes_smooth_wbtest.mbt:428: " + __mbt_aa_5560) } }
+  { let __mbt_aa_5561 = reflow_log_ys.length() >= 4; let __mbt_aa_5562 : String = "\{name}: too few reflow samples (\{reflow_log_ys.length()})"; if !(__mbt_aa_5561) { panic("assertion failed at chat_nodes_smooth_wbtest.mbt:432: " + __mbt_aa_5562) } }
   let reflow_y0 = pre_row2_y.v
   let mut max_dip = 0.0
   for s in reflow_log_ys {
@@ -435,7 +435,7 @@ test "chat_page_nodes smoothness: 4-attachment 2->1 row reflow has zero Y dip an
       max_dip = dip
     }
   }
-  { let __mbt_aa_5560 = max_dip < 1.5; let __mbt_aa_5561 : String = "\{name}: row-2 attachment dipped downward by \{mbt_compat::double_to_string(max_dip)}pt during 2->1 row reflow (start y=\{mbt_compat::double_to_string(reflow_y0)})"; if !(__mbt_aa_5560) { panic("assertion failed at chat_nodes_smooth_wbtest.mbt:441: " + __mbt_aa_5561) } }
+  { let __mbt_aa_5563 = max_dip < 1.5; let __mbt_aa_5564 : String = "\{name}: row-2 attachment dipped downward by \{mbt_compat::double_to_string(max_dip)}pt during 2->1 row reflow (start y=\{mbt_compat::double_to_string(reflow_y0)})"; if !(__mbt_aa_5563) { panic("assertion failed at chat_nodes_smooth_wbtest.mbt:441: " + __mbt_aa_5564) } }
 
   // Part 2: 2-row attachments + 2 quotes -> Shift+Enter animates msg, pill, quotes, and attachments in lockstep.
   new_run()
@@ -547,8 +547,8 @@ test "chat_page_nodes smoothness: 4-attachment 2->1 row reflow has zero Y dip an
     }
   })
   |> ignore
-  { let __mbt_aa_5562 = saw_second_line.v; let __mbt_aa_5563 : String = "\{name}: failed to type second line with 2 quotes + 2-row attach"; if !(__mbt_aa_5562) { panic("assertion failed at chat_nodes_smooth_wbtest.mbt:556: " + __mbt_aa_5563) } }
-  { let __mbt_aa_5564 = nl_msg_ys.length() >= 4 && nl_pill_ys.length() >= 4 && nl_q1_ys.length() >= 4 && nl_log1_ys.length() >= 4; let __mbt_aa_5565 : String = "\{name}: insufficient newline lockstep samples (\{nl_msg_ys.length()}, \{nl_pill_ys.length()}, \{nl_q1_ys.length()}, \{nl_log1_ys.length()})"; if !(__mbt_aa_5564) { panic("assertion failed at chat_nodes_smooth_wbtest.mbt:557: " + __mbt_aa_5565) } }
+  { let __mbt_aa_5565 = saw_second_line.v; let __mbt_aa_5566 : String = "\{name}: failed to type second line with 2 quotes + 2-row attach"; if !(__mbt_aa_5565) { panic("assertion failed at chat_nodes_smooth_wbtest.mbt:556: " + __mbt_aa_5566) } }
+  { let __mbt_aa_5567 = nl_msg_ys.length() >= 4 && nl_pill_ys.length() >= 4 && nl_q1_ys.length() >= 4 && nl_log1_ys.length() >= 4; let __mbt_aa_5568 : String = "\{name}: insufficient newline lockstep samples (\{nl_msg_ys.length()}, \{nl_pill_ys.length()}, \{nl_q1_ys.length()}, \{nl_log1_ys.length()})"; if !(__mbt_aa_5567) { panic("assertion failed at chat_nodes_smooth_wbtest.mbt:557: " + __mbt_aa_5568) } }
   if !ui::test_at_a_rate() {
     let msg_start = nl_msg_ys[0].1
     let msg_end = nl_msg_ys[nl_msg_ys.length() - 1].1
@@ -563,13 +563,13 @@ test "chat_page_nodes smoothness: 4-attachment 2->1 row reflow has zero Y dip an
         mid_frames = mid_frames + 1
       }
     }
-    { let __mbt_aa_5566 = mid_frames >= 4 && max_step < 10.0; let __mbt_aa_5567 : String = "\{name}: 2-quote+2-row newline snapped (mid=\{mid_frames}, max_step=\{mbt_compat::double_to_string(max_step)})"; if !(__mbt_aa_5566) { panic("assertion failed at chat_nodes_smooth_wbtest.mbt:575: " + __mbt_aa_5567) } }
+    { let __mbt_aa_5569 = mid_frames >= 4 && max_step < 10.0; let __mbt_aa_5570 : String = "\{name}: 2-quote+2-row newline snapped (mid=\{mid_frames}, max_step=\{mbt_compat::double_to_string(max_step)})"; if !(__mbt_aa_5569) { panic("assertion failed at chat_nodes_smooth_wbtest.mbt:575: " + __mbt_aa_5570) } }
     let base_q = nl_q1_ys[0].1 - nl_pill_ys[0].1
     let base_l = nl_log1_ys[0].1 - nl_pill_ys[0].1
     let n = mbt_compat::arr_fold([nl_pill_ys.length(), nl_q1_ys.length(), nl_log1_ys.length()], nl_pill_ys.length(), fn(a, b) { if a < b { a } else { b } })
     for i in 0..<n {
-      { let __mbt_aa_5568 = (nl_q1_ys[i].1 - nl_pill_ys[i].1 - base_q).abs() < 1.5; let __mbt_aa_5569 : String = "\{name}: quote drifted from pill at sample \{i}"; if !(__mbt_aa_5568) { panic("assertion failed at chat_nodes_smooth_wbtest.mbt:580: " + __mbt_aa_5569) } }
-      { let __mbt_aa_5570 = (nl_log1_ys[i].1 - nl_pill_ys[i].1 - base_l).abs() < 1.5; let __mbt_aa_5571 : String = "\{name}: attach drifted from pill at sample \{i}"; if !(__mbt_aa_5570) { panic("assertion failed at chat_nodes_smooth_wbtest.mbt:581: " + __mbt_aa_5571) } }
+      { let __mbt_aa_5571 = (nl_q1_ys[i].1 - nl_pill_ys[i].1 - base_q).abs() < 1.5; let __mbt_aa_5572 : String = "\{name}: quote drifted from pill at sample \{i}"; if !(__mbt_aa_5571) { panic("assertion failed at chat_nodes_smooth_wbtest.mbt:580: " + __mbt_aa_5572) } }
+      { let __mbt_aa_5573 = (nl_log1_ys[i].1 - nl_pill_ys[i].1 - base_l).abs() < 1.5; let __mbt_aa_5574 : String = "\{name}: attach drifted from pill at sample \{i}"; if !(__mbt_aa_5573) { panic("assertion failed at chat_nodes_smooth_wbtest.mbt:581: " + __mbt_aa_5574) } }
     }
   }
 }
@@ -655,22 +655,22 @@ test "chat_page_nodes smoothness: adding first quote with 4 attachments present 
     }
   })
   |> ignore
-  { let __mbt_aa_5572 = base_willow.v > 0.0 && base_log1.v > 0.0; let __mbt_aa_5573 : String = "\{name}: failed to capture pre-quote baseline"; if !(__mbt_aa_5572) { panic("assertion failed at chat_nodes_smooth_wbtest.mbt:667: " + __mbt_aa_5573) } }
-  { let __mbt_aa_5574 = samples.length() >= 4; let __mbt_aa_5575 : String = "\{name}: insufficient post-quote samples (\{samples.length()})"; if !(__mbt_aa_5574) { panic("assertion failed at chat_nodes_smooth_wbtest.mbt:668: " + __mbt_aa_5575) } }
+  { let __mbt_aa_5575 = base_willow.v > 0.0 && base_log1.v > 0.0; let __mbt_aa_5576 : String = "\{name}: failed to capture pre-quote baseline"; if !(__mbt_aa_5575) { panic("assertion failed at chat_nodes_smooth_wbtest.mbt:667: " + __mbt_aa_5576) } }
+  { let __mbt_aa_5577 = samples.length() >= 4; let __mbt_aa_5578 : String = "\{name}: insufficient post-quote samples (\{samples.length()})"; if !(__mbt_aa_5577) { panic("assertion failed at chat_nodes_smooth_wbtest.mbt:668: " + __mbt_aa_5578) } }
   let end_willow = samples[samples.length() - 1].1
   let total_up = base_willow.v - end_willow
-  { let __mbt_aa_5576 = total_up >= 65.0 && total_up <= 75.0; let __mbt_aa_5577 : String = "\{name}: expected Willow total upward shift in [65, 75], got \{mbt_compat::double_to_string(total_up)} (base=\{mbt_compat::double_to_string(base_willow.v)}, end=\{mbt_compat::double_to_string(end_willow)})"; if !(__mbt_aa_5576) { panic("assertion failed at chat_nodes_smooth_wbtest.mbt:671: " + __mbt_aa_5577) } }
+  { let __mbt_aa_5579 = total_up >= 65.0 && total_up <= 75.0; let __mbt_aa_5580 : String = "\{name}: expected Willow total upward shift in [65, 75], got \{mbt_compat::double_to_string(total_up)} (base=\{mbt_compat::double_to_string(base_willow.v)}, end=\{mbt_compat::double_to_string(end_willow)})"; if !(__mbt_aa_5579) { panic("assertion failed at chat_nodes_smooth_wbtest.mbt:671: " + __mbt_aa_5580) } }
   for i, s in samples {
-    { let __mbt_aa_5578 = (s.2 - base_log1.v).abs() < 1.5; let __mbt_aa_5579 : String = "\{name}: 构建日志1.log shifted at sample \{i} (t=\{mbt_compat::double_to_string(s.0)}): \{mbt_compat::double_to_string(s.2)} vs base \{mbt_compat::double_to_string(base_log1.v)}"; if !(__mbt_aa_5578) { panic("assertion failed at chat_nodes_smooth_wbtest.mbt:676: " + __mbt_aa_5579) } }
+    { let __mbt_aa_5581 = (s.2 - base_log1.v).abs() < 1.5; let __mbt_aa_5582 : String = "\{name}: 构建日志1.log shifted at sample \{i} (t=\{mbt_compat::double_to_string(s.0)}): \{mbt_compat::double_to_string(s.2)} vs base \{mbt_compat::double_to_string(base_log1.v)}"; if !(__mbt_aa_5581) { panic("assertion failed at chat_nodes_smooth_wbtest.mbt:676: " + __mbt_aa_5582) } }
   }
   if !ui::test_at_a_rate() {
     let f0_delta = (samples[0].1 - base_willow.v).abs()
-    { let __mbt_aa_5580 = f0_delta < 0.5; let __mbt_aa_5581 : String = "\{name}: Willow snapped on tap 引用 frame 0 by \{mbt_compat::double_to_string(samples[0].1 - base_willow.v)}pt (base=\{mbt_compat::double_to_string(base_willow.v)}, f0=\{mbt_compat::double_to_string(samples[0].1)})"; if !(__mbt_aa_5580) { panic("assertion failed at chat_nodes_smooth_wbtest.mbt:683: " + __mbt_aa_5581) } }
+    { let __mbt_aa_5583 = f0_delta < 0.5; let __mbt_aa_5584 : String = "\{name}: Willow snapped on tap 引用 frame 0 by \{mbt_compat::double_to_string(samples[0].1 - base_willow.v)}pt (base=\{mbt_compat::double_to_string(base_willow.v)}, f0=\{mbt_compat::double_to_string(samples[0].1)})"; if !(__mbt_aa_5583) { panic("assertion failed at chat_nodes_smooth_wbtest.mbt:683: " + __mbt_aa_5584) } }
     let mut mid_frames = 0
     let mut max_up_step = 0.0
     for i in 1..<samples.length() {
       let dy = samples[i].1 - samples[i - 1].1
-      { let __mbt_aa_5582 = dy <= 0.5; let __mbt_aa_5583 : String = "\{name}: Willow reversed downward by \{mbt_compat::double_to_string(dy)}pt at sample \{i} (t=\{mbt_compat::double_to_string(samples[i].0)})"; if !(__mbt_aa_5582) { panic("assertion failed at chat_nodes_smooth_wbtest.mbt:691: " + __mbt_aa_5583) } }
+      { let __mbt_aa_5585 = dy <= 0.5; let __mbt_aa_5586 : String = "\{name}: Willow reversed downward by \{mbt_compat::double_to_string(dy)}pt at sample \{i} (t=\{mbt_compat::double_to_string(samples[i].0)})"; if !(__mbt_aa_5585) { panic("assertion failed at chat_nodes_smooth_wbtest.mbt:691: " + __mbt_aa_5586) } }
       if -dy > max_up_step {
         max_up_step = -dy
       }
@@ -678,6 +678,6 @@ test "chat_page_nodes smoothness: adding first quote with 4 attachments present 
         mid_frames = mid_frames + 1
       }
     }
-    { let __mbt_aa_5584 = mid_frames >= 4 && max_up_step < 14.0; let __mbt_aa_5585 : String = "\{name}: first quote expansion snapped (mid=\{mid_frames}, max_up_step=\{mbt_compat::double_to_string(max_up_step)})"; if !(__mbt_aa_5584) { panic("assertion failed at chat_nodes_smooth_wbtest.mbt:702: " + __mbt_aa_5585) } }
+    { let __mbt_aa_5587 = mid_frames >= 4 && max_up_step < 14.0; let __mbt_aa_5588 : String = "\{name}: first quote expansion snapped (mid=\{mid_frames}, max_up_step=\{mbt_compat::double_to_string(max_up_step)})"; if !(__mbt_aa_5587) { panic("assertion failed at chat_nodes_smooth_wbtest.mbt:702: " + __mbt_aa_5588) } }
   }
 }

@@ -98,7 +98,7 @@ fn recent_list_waiting(p : view::View, tips : sf::TipLayer, stint : () -> Int, r
     }
   }, error=fn() { read().1.unwrap_or("") }, note=fn() {
     match read().0 {
-      Option::Some(__mbt_sp_29020) if (match __mbt_sp_29020.note { Some(nt) => true, _ => false }) => match __mbt_sp_29020.note { Some(nt) => sf::WaitNote::{ reading: nt.reading, text: nt.text.unwrap_or(""), failing: nt.failing }, _ => panic("unreachable") }
+      Option::Some(__mbt_sp_29023) if (match __mbt_sp_29023.note { Some(nt) => true, _ => false }) => match __mbt_sp_29023.note { Some(nt) => sf::WaitNote::{ reading: nt.reading, text: nt.text.unwrap_or(""), failing: nt.failing }, _ => panic("unreachable") }
       _ => sf::WaitNote::{ reading: true, text: sfbase::tr("common.reading"), failing: [] }
     }
   }, loc="src/sfapp/tabletop.mbt:96:3-112:4@stillfail")

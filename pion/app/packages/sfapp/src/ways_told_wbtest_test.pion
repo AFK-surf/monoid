@@ -126,7 +126,7 @@ test "ways told: the sidebar's 用量 hovered, after its core answered and befor
       let t = ways_wide("chat", ms, settled=settled)
       // (as it opens: hovered the frame the sidebar first shows 用量, what it holds still to come)
       while !hover_usage(t) {
-        { let __mbt_aa_32891 = t.time() < 10000.0; let __mbt_aa_32892 : String = "\{name}: no 用量 to hover"; if !(__mbt_aa_32891) { panic("assertion failed at ways_told_wbtest.mbt:111: " + __mbt_aa_32892) } }
+        { let __mbt_aa_32894 = t.time() < 10000.0; let __mbt_aa_32895 : String = "\{name}: no 用量 to hover"; if !(__mbt_aa_32894) { panic("assertion failed at ways_told_wbtest.mbt:111: " + __mbt_aa_32895) } }
         t.frame_at(t.time() + ui::frame_period_default)
       }
       let from = t.time()
@@ -167,7 +167,7 @@ test "ways told: the rail's places one after another and back to the chats, its 
         let (x, y, w, h) = b.rect
         t.tap(x + w / 2.0, y + h / 2.0)
       }
-      Option::None => { let __mbt_aa_32893 = "rail back: no 对话 on the rail"; panic("abort: fail at ways_told_wbtest.mbt:152: " + __mbt_aa_32893) }
+      Option::None => { let __mbt_aa_32896 = "rail back: no 对话 on the rail"; panic("abort: fail at ways_told_wbtest.mbt:152: " + __mbt_aa_32896) }
     }
     t.run_for(ms * 8.0 + 1000.0)
     ways_after(t, found, "rail back to the chats", ms, from)

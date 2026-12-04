@@ -27,10 +27,10 @@ import "ui"
 fn waits_tester(calls : Array[Made], sent : Array[String], mode : String, w : Double, h : Double, platform : Int, late : Double) -> (ui::Tester, sfbase::Source) {
   new_run()
   let base = sffixture::fixture(mode)
-  let made : sfbase::Source = { let __mbt_su_b_22296 : sfbase::Source = base; sfbase::Source::{ topic_read: __mbt_su_b_22296.topic_read, topic_key: __mbt_su_b_22296.topic_key, topic_keyed: __mbt_su_b_22296.topic_keyed, topic_scope: __mbt_su_b_22296.topic_scope, topic_alive: __mbt_su_b_22296.topic_alive, topic_lease_own: __mbt_su_b_22296.topic_lease_own, waits: __mbt_su_b_22296.waits, generation: __mbt_su_b_22296.generation, call: fn(name, params, done) {
+  let made : sfbase::Source = { let __mbt_su_b_22299 : sfbase::Source = base; sfbase::Source::{ topic_read: __mbt_su_b_22299.topic_read, topic_key: __mbt_su_b_22299.topic_key, topic_keyed: __mbt_su_b_22299.topic_keyed, topic_scope: __mbt_su_b_22299.topic_scope, topic_alive: __mbt_su_b_22299.topic_alive, topic_lease_own: __mbt_su_b_22299.topic_lease_own, waits: __mbt_su_b_22299.waits, generation: __mbt_su_b_22299.generation, call: fn(name, params, done) {
     calls.push(Made::{ name: name, params: params, bytes: Option::None, done: done })
     (base.call)(name, params, done)
-  }, call_bytes: __mbt_su_b_22296.call_bytes, read_bytes: __mbt_su_b_22296.read_bytes, read_going: __mbt_su_b_22296.read_going, stream: __mbt_su_b_22296.stream, cancel: __mbt_su_b_22296.cancel, sign_in: __mbt_su_b_22296.sign_in, signing_in: __mbt_su_b_22296.signing_in, sign_in_step: __mbt_su_b_22296.sign_in_step, picture: __mbt_su_b_22296.picture, picture_waits: __mbt_su_b_22296.picture_waits, fatal: __mbt_su_b_22296.fatal, file: __mbt_su_b_22296.file, poster: __mbt_su_b_22296.poster, draft_picture: __mbt_su_b_22296.draft_picture, images: __mbt_su_b_22296.images, now: __mbt_su_b_22296.now, leave: __mbt_su_b_22296.leave, release: __mbt_su_b_22296.release, refresh: __mbt_su_b_22296.refresh, read_only: __mbt_su_b_22296.read_only, reads_ahead: __mbt_su_b_22296.reads_ahead, asks_devices: __mbt_su_b_22296.asks_devices, asks_outline: __mbt_su_b_22296.asks_outline, switches_ahead: __mbt_su_b_22296.switches_ahead, asks_station_updates: __mbt_su_b_22296.asks_station_updates, asks_station_move: __mbt_su_b_22296.asks_station_move, asks_station_workspaces: __mbt_su_b_22296.asks_station_workspaces, asks_terminals: __mbt_su_b_22296.asks_terminals, asks_agent_rates: __mbt_su_b_22296.asks_agent_rates, swr_views: __mbt_su_b_22296.swr_views, gates_opens: __mbt_su_b_22296.gates_opens } }
+  }, call_bytes: __mbt_su_b_22299.call_bytes, read_bytes: __mbt_su_b_22299.read_bytes, read_going: __mbt_su_b_22299.read_going, stream: __mbt_su_b_22299.stream, cancel: __mbt_su_b_22299.cancel, sign_in: __mbt_su_b_22299.sign_in, signing_in: __mbt_su_b_22299.signing_in, sign_in_step: __mbt_su_b_22299.sign_in_step, picture: __mbt_su_b_22299.picture, picture_waits: __mbt_su_b_22299.picture_waits, fatal: __mbt_su_b_22299.fatal, file: __mbt_su_b_22299.file, poster: __mbt_su_b_22299.poster, draft_picture: __mbt_su_b_22299.draft_picture, images: __mbt_su_b_22299.images, now: __mbt_su_b_22299.now, leave: __mbt_su_b_22299.leave, release: __mbt_su_b_22299.release, refresh: __mbt_su_b_22299.refresh, read_only: __mbt_su_b_22299.read_only, reads_ahead: __mbt_su_b_22299.reads_ahead, asks_devices: __mbt_su_b_22299.asks_devices, asks_outline: __mbt_su_b_22299.asks_outline, switches_ahead: __mbt_su_b_22299.switches_ahead, asks_station_updates: __mbt_su_b_22299.asks_station_updates, asks_station_move: __mbt_su_b_22299.asks_station_move, asks_station_workspaces: __mbt_su_b_22299.asks_station_workspaces, asks_terminals: __mbt_su_b_22299.asks_terminals, asks_agent_rates: __mbt_su_b_22299.asks_agent_rates, swr_views: __mbt_su_b_22299.swr_views, gates_opens: __mbt_su_b_22299.gates_opens } }
   let src = sffixture::round_trip_again(made, 0.0, heard=fn(m) { if m.starts_with("out ") { sent.push(m) } }, late=fn(name, _) {
     if name == "chatRow" {
       late
@@ -123,7 +123,7 @@ test "a row's menu waiting for its whole row 1 s late, something else put up mea
       faults.push(name + ": what was put up is gone")
     }
   }
-  { let __mbt_aa_22297 = faults; if !(__mbt_aa_22297 == []) { panic("assert_eq failed at press_waits_wbtest.mbt:112") } }
+  { let __mbt_aa_22300 = faults; if !(__mbt_aa_22300 == []) { panic("assert_eq failed at press_waits_wbtest.mbt:112") } }
 }
 
 ///|
@@ -139,11 +139,11 @@ test "a row swiped on 小屏 waiting for its whole row 1 s late, something else 
     t.run_for(press_step_ms)
     put_up_other(t)
     t.run_for(late + come_ms)
-    { let __mbt_aa_22298 = t.find("归档对话") is Option::None; let __mbt_aa_22299 : String = "\{what}: asked"; if !(__mbt_aa_22298) { panic("assertion failed at press_waits_wbtest.mbt:128: " + __mbt_aa_22299) } }
-    { let __mbt_aa_22300 = named(calls, "chat.archive").length(); let __mbt_aa_22301 = 0; let __mbt_aa_22302 : String = "\{what}: archived"; if !(__mbt_aa_22300 == __mbt_aa_22301) { panic("assert_eq failed at press_waits_wbtest.mbt:129" + ": " + __mbt_aa_22302) } }
+    { let __mbt_aa_22301 = t.find("归档对话") is Option::None; let __mbt_aa_22302 : String = "\{what}: asked"; if !(__mbt_aa_22301) { panic("assertion failed at press_waits_wbtest.mbt:128: " + __mbt_aa_22302) } }
+    { let __mbt_aa_22303 = named(calls, "chat.archive").length(); let __mbt_aa_22304 = 0; let __mbt_aa_22305 : String = "\{what}: archived"; if !(__mbt_aa_22303 == __mbt_aa_22304) { panic("assert_eq failed at press_waits_wbtest.mbt:129" + ": " + __mbt_aa_22305) } }
     // (back where it rests: its title where it was)
     let (x2, _) = mbt_compat::opt_unwrap(t.find(title))
-    { let __mbt_aa_22303 = (x2 - x).abs() < 1.0; let __mbt_aa_22304 : String = "\{what}: left at \{mbt_compat::double_to_string(x2)}, not \{mbt_compat::double_to_string(x)}"; if !(__mbt_aa_22303) { panic("assertion failed at press_waits_wbtest.mbt:132: " + __mbt_aa_22304) } }
+    { let __mbt_aa_22306 = (x2 - x).abs() < 1.0; let __mbt_aa_22307 : String = "\{what}: left at \{mbt_compat::double_to_string(x2)}, not \{mbt_compat::double_to_string(x)}"; if !(__mbt_aa_22306) { panic("assertion failed at press_waits_wbtest.mbt:132: " + __mbt_aa_22307) } }
   }
 }
 
@@ -162,7 +162,7 @@ test "a row's 归档 key pressed wide over a whole row 1 s late, something else 
     t.run_for(press_step_ms)
     put_up_other(t)
     t.run_for(late + come_ms)
-    { let __mbt_aa_22305 = named(calls, "chat.archive").length(); let __mbt_aa_22306 = 0; let __mbt_aa_22307 : String = "\{name} \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = mbt_compat::arr_map(calls, fn(c) { c.name }); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_22305 == __mbt_aa_22306) { panic("assert_eq failed at press_waits_wbtest.mbt:151" + ": " + __mbt_aa_22307) } }
+    { let __mbt_aa_22308 = named(calls, "chat.archive").length(); let __mbt_aa_22309 = 0; let __mbt_aa_22310 : String = "\{name} \{mbt_compat::mbt_debug_render({ let __mbt_dbg_a_0 = mbt_compat::arr_map(calls, fn(c) { c.name }); let __mbt_dbg_r_0 : Array[mbt_compat::MbtDebugRepr] = []; let mut __mbt_dbg_i_0 = 0; while __mbt_dbg_i_0 < __mbt_dbg_a_0.length() { __mbt_dbg_r_0.push(mbt_compat::mbt_debug_leaf(mbt_compat::debug_string(__mbt_dbg_a_0[__mbt_dbg_i_0]))); __mbt_dbg_i_0 = __mbt_dbg_i_0 + 1 }; mbt_compat::mbt_debug_array(__mbt_dbg_r_0) })}"; if !(__mbt_aa_22308 == __mbt_aa_22309) { panic("assert_eq failed at press_waits_wbtest.mbt:151" + ": " + __mbt_aa_22310) } }
   }
 }
 
@@ -211,5 +211,5 @@ test "the chat's … waiting for its whole row 1 s late, then the chat left, the
       }
     }
   }
-  { let __mbt_aa_22308 = faults; if !(__mbt_aa_22308 == []) { panic("assert_eq failed at press_waits_wbtest.mbt:200") } }
+  { let __mbt_aa_22311 = faults; if !(__mbt_aa_22311 == []) { panic("assert_eq failed at press_waits_wbtest.mbt:200") } }
 }
