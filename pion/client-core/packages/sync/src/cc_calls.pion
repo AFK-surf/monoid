@@ -46,6 +46,20 @@ pub fn ClientCore::handle_request(self : ClientCore, req : protocol::CoreRequest
   }
 }
 
+/// Let go of subscription `id` of the router, saying nothing (`store.ts` `subscribe`'s `unsubscribe(client, id)`
+/// before the same `id` is taken up again): as an unsubscribe without `keep` lets it go, where `id` was the
+/// router's and is now another's (`core_runtime`'s own topics).
+pub fn ClientCore::drop_router_sub(self : ClientCore, id : Int64) -> Unit {
+  match self.router.active_sub_topic(id) {
+    Some(topic) => {
+      let _ = self.router.handle(protocol::CoreRequest::Unsubscribe(id, true, false))
+      self.close_chat_sub_snapshot(id)
+      self.topic_hidden(topic)
+    }
+    None => ()
+  }
+}
+
 /// Whether what a subscription says it was asked under holds now (`store.ts` `subscribe`'s `clientGenOk`): its
 /// `conn` this connection's, its `authGen` and `vaultGen` the topic's own as `AuthGenTracker` says them.
 pub fn ClientCore::sub_gen_ok(self : ClientCore, topic : protocol::Topic, gen : protocol::SubGen) -> Bool {

@@ -259,3 +259,172 @@ pub fn topic_scope_of(t : Topic) -> TopicScope {
   }
   TopicScope::Global
 }
+
+// ── `topic-policy.ts` `sanitizeKeptValue` ──
+
+fn obj_has(fields : Array[(String, base_codec::Json)], key : String) -> Bool {
+  for i in 0..<fields.length() {
+    let (k, _) = fields[i]
+    if k == key {
+      return true
+    }
+  }
+  false
+}
+
+/// `stripLoginField`: an item of `login`, and its `profile`'s `login`, let go of; none: the item as it is.
+fn strip_login_field(item : base_codec::Json) -> Option[base_codec::Json] {
+  let obj = match item {
+    base_codec::Json::Obj(fs) => fs
+    _ => return None
+  }
+  let has_login = obj_has(obj, "login")
+  let nested : Option[Array[(String, base_codec::Json)]] = match base_codec::json_obj_get(obj, "profile") {
+    Some(base_codec::Json::Obj(pf)) => Some(pf)
+    _ => None
+  }
+  let has_nested_login = match nested {
+    Some(pf) => obj_has(pf, "login")
+    None => false
+  }
+  if !has_login && !has_nested_login {
+    return None
+  }
+  let out : Array[(String, base_codec::Json)] = []
+  for i in 0..<obj.length() {
+    let (k, v) = obj[i]
+    if k == "login" {
+      continue
+    }
+    if k == "profile" && has_nested_login {
+      let clean : Array[(String, base_codec::Json)] = []
+      match nested {
+        Some(pf) => {
+          for j in 0..<pf.length() {
+            let (pk, pv) = pf[j]
+            if pk != "login" {
+              clean.push((pk, pv))
+            }
+          }
+        }
+        None => ()
+      }
+      out.push((k, base_codec::Json::Obj(clean)))
+    } else {
+      out.push((k, v))
+    }
+  }
+  Some(base_codec::Json::Obj(out))
+}
+
+/// `stripLoginArray`: a list's items each of their `login`; none where nothing changed (or no list).
+fn strip_login_array(arr : Option[base_codec::Json]) -> Option[base_codec::Json] {
+  let items = match arr {
+    Some(base_codec::Json::Arr(a)) => a
+    _ => return None
+  }
+  let mut changed = false
+  let mapped : Array[base_codec::Json] = []
+  for i in 0..<items.length() {
+    match strip_login_field(items[i]) {
+      Some(clean) => {
+        changed = true
+        mapped.push(clean)
+      }
+      None => mapped.push(items[i])
+    }
+  }
+  if changed { Some(base_codec::Json::Arr(mapped)) } else { None }
+}
+
+/// `topic-policy.ts` `sanitizeKeptValue`: what is kept of `profiles`, `station` and `stationPart` (its `profiles`
+/// part, or none named) holds no `machineLogins`, `logins`, `manages` nor active `login`; any other value as it is.
+pub fn sanitize_kept_value(t : Topic, value : base_codec::Json) -> base_codec::Json {
+  if t.name == "stationPart" {
+    let of_profiles = match t.param("part") {
+      None => true
+      Some(base_codec::Json::Str(p)) => p == "profiles"
+      _ => false
+    }
+    if of_profiles {
+      return match strip_login_array(Some(value)) {
+        Some(v) => v
+        None => value
+      }
+    }
+    return value
+  }
+  let obj = match value {
+    base_codec::Json::Obj(fs) => fs
+    _ => return value
+  }
+  if t.name == "profiles" {
+    let has_top = obj_has(obj, "machineLogins") || obj_has(obj, "manages")
+    let items_clean = strip_login_array(base_codec::json_obj_get(obj, "items"))
+    let profiles_clean = strip_login_array(base_codec::json_obj_get(obj, "profiles"))
+    if !has_top && items_clean.is_none() && profiles_clean.is_none() {
+      return value
+    }
+    let out : Array[(String, base_codec::Json)] = []
+    for i in 0..<obj.length() {
+      let (k, v) = obj[i]
+      if k == "machineLogins" || k == "manages" {
+        continue
+      }
+      match (k, items_clean, profiles_clean) {
+        ("items", Some(c), _) => out.push((k, c))
+        ("profiles", _, Some(c)) => out.push((k, c))
+        _ => out.push((k, v))
+      }
+    }
+    return base_codec::Json::Obj(out)
+  }
+  if t.name == "station" {
+    let has_top = obj_has(obj, "machineLogins") || obj_has(obj, "manages")
+    let ov : Option[Array[(String, base_codec::Json)]] = match base_codec::json_obj_get(obj, "overview") {
+      Some(base_codec::Json::Obj(o)) => Some(o)
+      _ => None
+    }
+    let ov_profiles_clean = match ov {
+      Some(o) => strip_login_array(base_codec::json_obj_get(o, "profiles"))
+      None => None
+    }
+    let has_ov = match ov {
+      Some(o) => obj_has(o, "machineLogins") || obj_has(o, "logins") || ov_profiles_clean.is_some()
+      None => false
+    }
+    if !has_top && !has_ov {
+      return value
+    }
+    let out : Array[(String, base_codec::Json)] = []
+    for i in 0..<obj.length() {
+      let (k, v) = obj[i]
+      if k == "machineLogins" || k == "manages" {
+        continue
+      }
+      if k == "overview" && has_ov {
+        let clean : Array[(String, base_codec::Json)] = []
+        match ov {
+          Some(o) => {
+            for j in 0..<o.length() {
+              let (ok, ovv) = o[j]
+              if ok == "machineLogins" || ok == "logins" {
+                continue
+              }
+              match (ok, ov_profiles_clean) {
+                ("profiles", Some(c)) => clean.push((ok, c))
+                _ => clean.push((ok, ovv))
+              }
+            }
+          }
+          None => ()
+        }
+        out.push((k, base_codec::Json::Obj(clean)))
+      } else {
+        out.push((k, v))
+      }
+    }
+    return base_codec::Json::Obj(out)
+  }
+  value
+}

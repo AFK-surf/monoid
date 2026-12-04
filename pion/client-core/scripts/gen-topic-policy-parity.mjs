@@ -1,13 +1,13 @@
 // Writes pion/client-core/packages/protocol/src/topic_policy_parity_test.pion: the TypeScript core's answers
-// (`topic-policy.ts` `evaluateTopicPolicy`, `isKnownTopic`; `auth-gen.ts` `topicScopeOf`) for every topic and the params
-// they read, kept in the test so `pionc test` checks `topic_policy.pion` against them. Run after either changes
+// (`topic-policy.ts` `evaluateTopicPolicy`, `isKnownTopic`, `sanitizeKeptValue`; `auth-gen.ts` `topicScopeOf`) for every
+// topic and the params they read, and what is kept of the values that hold what is never kept, kept in the test so `pionc test` checks `topic_policy.pion` against them. Run after either changes
 // (`node pion/client-core/scripts/gen-topic-policy-parity.mjs`; `--check` says whether the test is current).
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
 const check = process.argv.includes("--check");
-const { evaluateTopicPolicy, isKnownTopic, TOPIC_NAMES } = await import(path.join(root, "client/core-ts/src/topic-policy.ts"));
+const { evaluateTopicPolicy, isKnownTopic, sanitizeKeptValue, TOPIC_NAMES } = await import(path.join(root, "client/core-ts/src/topic-policy.ts"));
 const { topicScopeOf } = await import(path.join(root, "client/core-ts/src/auth-gen.ts"));
 const variants = [
   {}, { workspace: "w1" }, { scope: "w2" }, { station: "w3/st" }, { station: "st" }, { station: "/st" }, { station: "" },
@@ -32,6 +32,26 @@ const out = cases.map(([name, params]) => {
     { known: isKnownTopic(name), r: e.retention, s: e.sensitive, l: e.lasting, k: e.keep, kb: e.keepBeforeViews, sk: e.showKept, scope: scopeWords(topicScopeOf(topic)) },
   ];
 });
+const item = (id, extra = {}) => ({ id, name: `n${id}`, ...extra });
+const kept = [
+  ["profiles", {}, { items: [item(1, { login: "a@x" }), item(2, { profile: { login: "b@x", plan: "pro" } }), item(3)], profiles: [item(4, { login: "c@x" })], machineLogins: [{ id: "m" }], manages: true, rev: 3 }],
+  ["profiles", {}, { items: [item(1), item(2, { profile: { plan: "pro" } })], rev: 3 }],
+  ["profiles", {}, { manages: ["w"], items: "none", profiles: null }],
+  ["profiles", {}, { items: [null, 3, "x", [item(1, { login: "l" })], item(5, { login: "l", profile: null })] }],
+  ["profiles", {}, [item(1, { login: "l" })]],
+  ["station", {}, { id: "s", machineLogins: [1], manages: true, overview: { machineLogins: [2], logins: [3], profiles: [item(1, { login: "l" }), item(2)], name: "S" }, rev: 1 }],
+  ["station", {}, { id: "s", overview: { profiles: [item(2)], name: "S" } }],
+  ["station", {}, { id: "s", overview: { profiles: [item(2, { profile: { login: "p" } })] } }],
+  ["station", {}, { id: "s", manages: false, overview: "none" }],
+  ["station", {}, null],
+  ["stationPart", { part: "profiles" }, [item(1, { login: "l" }), item(2)]],
+  ["stationPart", {}, [item(1, { profile: { login: "l", a: 1 } })]],
+  ["stationPart", { part: "updates" }, [item(1, { login: "l" })]],
+  ["stationPart", { part: "profiles" }, { items: [item(1, { login: "l" })] }],
+  ["stationPart", { part: "profiles" }, [item(1), item(2)]],
+  ["chats", { scope: "w" }, { login: "l", manages: true, machineLogins: [] }],
+];
+const kout = kept.map(([name, params, value]) => [{ name, params, value }, sanitizeKeptValue(name, value, { topic: name, ...params })]);
 const lit = (s) => '"' + s.replace(/\\/g, "\\\\").replace(/"/g, '\\"').replace(/\n/g, "\\n") + '"';
 const pion = `// The TypeScript core's answers to the same topics (\`client/core-ts/src/topic-policy.ts\` \`evaluateTopicPolicy\`,
 // \`isKnownTopic\`; \`client/core-ts/src/auth-gen.ts\` \`topicScopeOf\`), as it gave them: every topic of \`protocol.ts\`
@@ -63,6 +83,10 @@ fn tpp_scope_words(s : TopicScope) -> String {
     TopicScope::Vault(w, v) => "vault|" + w + "|" + v
   }
 }
+
+let KEPT_PARITY : Array[(String, String)] = [
+${kout.map(([i, o]) => `  (${lit(JSON.stringify(i))}, ${lit(JSON.stringify(o === undefined ? null : o))}),`).join("\n")}
+]
 
 let TOPIC_POLICY_PARITY : Array[(String, String)] = [
 ${out.map(([i, o]) => `  (${lit(JSON.stringify(i))}, ${lit(JSON.stringify(o))}),`).join("\n")}
@@ -100,11 +124,33 @@ test "evaluate_topic_policy and topic_scope_of say what topic-policy.ts and auth
   }
 }
 `;
+const pionTail = `
+test "sanitize_kept_value keeps what sanitizeKeptValue keeps, key for key and in its order" {
+  for v in KEPT_PARITY {
+    let i = tpp_parse(v.0)
+    let name = match base_codec::json_get(i, "name") {
+      Some(base_codec::Json::Str(n)) => n
+      _ => panic("no name: " + v.0)
+    }
+    let params = match base_codec::json_get(i, "params") {
+      Some(base_codec::Json::Obj(fs)) => fs
+      _ => []
+    }
+    let value = match base_codec::json_get(i, "value") {
+      Some(j) => j
+      None => base_codec::json_null()
+    }
+    let got = base_codec::json_stringify(sanitize_kept_value(Topic::{ name: name, params: params }, value))
+    let want = base_codec::json_stringify(tpp_parse(v.1))
+    tpp_must(got == want, v.0 + ": " + got + " where topic-policy.ts keeps " + want)
+  }
+}
+`;
 const file = path.join(root, "pion/client-core/packages/protocol/src/topic_policy_parity_test.pion");
 if (check) {
   const have = fs.existsSync(file) ? fs.readFileSync(file, "utf8") : "";
-  if (have !== pion) {
+  if (have !== pion + pionTail) {
     console.error(`${path.relative(root, file)} is not what topic-policy.ts and auth-gen.ts say: run node pion/client-core/scripts/gen-topic-policy-parity.mjs`);
     process.exit(1);
   }
-} else fs.writeFileSync(file, pion);
+} else fs.writeFileSync(file, pion + pionTail);

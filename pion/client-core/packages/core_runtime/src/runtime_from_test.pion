@@ -128,9 +128,132 @@ test "runtime: a topic the runtime answers keeps a token only where its policy k
   send(h, sess, "{\"id\":53,\"unsubscribe\":true,\"keep\":true}")
   let _ = drain_and_emit(sess)
   let lines = emitted_text().split("\n")
+  let unsubs : Array[String] = []
   for i in 0..<lines.length() {
     if lines[i].contains("\"id\":53,") && lines[i].contains("\"v\"") {
-      rf_must(lines[i].contains("\"v\":null"), "loginSessions keeps nothing: " + lines[i])
+      unsubs.push(lines[i])
     }
+  }
+  rf_must(unsubs.length() == 1, "one unsubscribe told: " + emitted_text())
+  match base_codec::json_get(rf_parse(unsubs[0]), "v") {
+    Some(base_codec::Json::Null) => ()
+    _ => rf_must(false, "loginSessions keeps nothing: " + unsubs[0])
+  }
+}
+
+fn rf_parse(text : String) -> base_codec::Json {
+  match base_codec::json_parse(text) {
+    base_codec::JsonParseResult::Ok(j) => j
+    base_codec::JsonParseResult::Err(_) => panic("runtime from: not a frame: " + text)
+  }
+}
+
+fn rf_sub_of(sess : RuntimeSession, id : Int64) -> RuntimeSub {
+  for s in sess.runtime_subs {
+    if s.id == id {
+      return s
+    }
+  }
+  panic("runtime from: no runtime subscription " + id.to_string())
+}
+
+test "runtime: an id the router held taken by a runtime topic is let go of there, and the other way round" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  read_me(h, sess)
+  answer_me(h, [IT_WS1])
+  answer_workspace(h, IT_WS1, [IT_ST1])
+  let projects = "{\"topic\":\"projects\",\"scope\":\"" + IT_WS1 + "\"}"
+  pion_rt_test_emitted_clear()
+  send(h, sess, "{\"id\":1,\"subscribe\":" + projects + ",\"keyed\":true}")
+  let _ = drain_and_emit(sess)
+  rf_must(sess.core.router.active_sub_topic(1L).is_some(), "1 the router's")
+  // 1 taken up by a runtime topic: the router's let go of, nothing said of it
+  let _ = rf_chats(h, sess, 1, "", true, 0)
+  rf_must(sess.core.router.active_sub_topic(1L).is_none(), "1 no longer the router's")
+  rf_must(!emitted_text().contains("\"v\""), "no unsubscribe said: " + emitted_text())
+  // 2 asked from 1 on the router's topic: nothing of 1 there, whole
+  pion_rt_test_emitted_clear()
+  send(h, sess, "{\"id\":2,\"subscribe\":" + projects + ",\"keyed\":true,\"from\":1}")
+  let _ = drain_and_emit(sess)
+  rf_must(!rf_first(2).contains("\"delta\""), "from a let go router subscription whole: " + rf_first(2))
+  // the router's topic told again: nothing to 1
+  pion_rt_test_emitted_clear()
+  emit_topic_refresh(sess, "projects")
+  rf_must(emitted("\"id\":1,") == 0, "1 told nothing of projects: " + emitted_text())
+  // the other way: 1 taken back by the router's topic, the runtime's let go of
+  pion_rt_test_emitted_clear()
+  send(h, sess, "{\"id\":1,\"subscribe\":" + projects + ",\"keyed\":true}")
+  let _ = drain_and_emit(sess)
+  for s in sess.runtime_subs {
+    rf_must(s.id != 1L, "1 no longer the runtime's")
+  }
+  pion_rt_test_emitted_clear()
+  emit_topic_refresh(sess, "chats")
+  rf_must(emitted("\"id\":1,") == 0, "1 told nothing of chats: " + emitted_text())
+}
+
+test "runtime: kept only under the generations its value went under; a first value after Waiting takes what it was asked with" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  read_me(h, sess)
+  answer_me(h, [IT_WS1])
+  answer_workspace(h, IT_WS1, [IT_ST1])
+  // `keep` of a value from another authGen than the one now (`store.ts` `sameGen`): no token
+  let _ = rf_chats(h, sess, 70, "", true, 0)
+  let s70 = rf_sub_of(sess, 70L)
+  s70.auth_gen = s70.auth_gen - 1L
+  pion_rt_test_emitted_clear()
+  send(h, sess, "{\"id\":70,\"unsubscribe\":true,\"keep\":true}")
+  let _ = drain_and_emit(sess)
+  match base_codec::json_get(rf_parse(rf_first(70)), "v") {
+    Some(base_codec::Json::Null) => ()
+    _ => rf_must(false, "another authGen keeps nothing: " + rf_first(70))
+  }
+  // waiting with `from`: its first value is what changed from what 71 holds
+  let _ = rf_chats(h, sess, 71, "", true, 0)
+  let _ = rf_chats(h, sess, 72, "", true, 0)
+  let s72 = rf_sub_of(sess, 72L)
+  s72.last_val = None
+  s72.asked = Some((None, Some(71L)))
+  pion_rt_test_emitted_clear()
+  emit_topic_refresh(sess, "chats")
+  rf_must(rf_is_from(rf_first(72), 71), "first value after waiting from 71: " + emitted_text())
+  rf_must(rf_sub_of(sess, 72L).asked.is_none(), "taken once")
+  // waiting across a boundary (another authGen now): whole
+  s72.last_val = None
+  s72.asked = Some((None, Some(71L)))
+  s72.auth_gen = s72.auth_gen - 1L
+  pion_rt_test_emitted_clear()
+  emit_topic_refresh(sess, "chats")
+  rf_must(rf_is_value(rf_first(72)), "across a boundary whole: " + emitted_text())
+  // a refusal as its first value lets what it was asked with go (`#first` takes it whatever goes first)
+  let _ = rf_chats(h, sess, 73, ",\"groupBy\":\"project\"", true, 0)
+  let s73 = rf_sub_of(sess, 73L)
+  s73.last_err = None
+  s73.asked = Some((None, Some(71L)))
+  emit_topic_refresh(sess, "chats")
+  rf_must(rf_sub_of(sess, 73L).asked.is_none(), "a refusal lets it go")
+    // an authorization boundary lets what it was asked with go
+  s72.asked = Some((None, Some(71L)))
+  let _ = sess.core.auth.bump_workspace(IT_WS1)
+  let _ = drain_and_emit(sess)
+  rf_must(rf_sub_of(sess, 72L).asked.is_none(), "a boundary lets it go")
+}
+
+test "runtime: a runtime topic answered Waiting keeps what it was asked with for its first value" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  read_me(h, sess)
+  answer_me(h, [IT_WS1, IT_WS2])
+  answer_workspace(h, IT_WS1, [IT_ST1])
+  // a chat naming no thread nor session yet: `Waiting` (`cc_topics_chat.pion`)
+  pion_rt_test_emitted_clear()
+  send(h, sess, "{\"id\":80,\"subscribe\":{\"topic\":\"chat\",\"station\":\"" + IT_WS1 + "/" + IT_ST1 + "\"},\"keyed\":true,\"have\":\"t1\",\"from\":79}")
+  let _ = drain_and_emit(sess)
+  rf_must(rf_first(80).contains("\"waiting\""), "waits: " + emitted_text())
+  match rf_sub_of(sess, 80L).asked {
+    Some((Some(h1), Some(f))) => rf_must(h1 == "t1" && f == 79L, "have and from kept")
+    _ => rf_must(false, "what it was asked with kept while waiting")
   }
 }

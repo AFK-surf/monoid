@@ -29,6 +29,25 @@ fn tpp_scope_words(s : TopicScope) -> String {
   }
 }
 
+let KEPT_PARITY : Array[(String, String)] = [
+  ("{\"name\":\"profiles\",\"params\":{},\"value\":{\"items\":[{\"id\":1,\"name\":\"n1\",\"login\":\"a@x\"},{\"id\":2,\"name\":\"n2\",\"profile\":{\"login\":\"b@x\",\"plan\":\"pro\"}},{\"id\":3,\"name\":\"n3\"}],\"profiles\":[{\"id\":4,\"name\":\"n4\",\"login\":\"c@x\"}],\"machineLogins\":[{\"id\":\"m\"}],\"manages\":true,\"rev\":3}}", "{\"items\":[{\"id\":1,\"name\":\"n1\"},{\"id\":2,\"name\":\"n2\",\"profile\":{\"plan\":\"pro\"}},{\"id\":3,\"name\":\"n3\"}],\"profiles\":[{\"id\":4,\"name\":\"n4\"}],\"rev\":3}"),
+  ("{\"name\":\"profiles\",\"params\":{},\"value\":{\"items\":[{\"id\":1,\"name\":\"n1\"},{\"id\":2,\"name\":\"n2\",\"profile\":{\"plan\":\"pro\"}}],\"rev\":3}}", "{\"items\":[{\"id\":1,\"name\":\"n1\"},{\"id\":2,\"name\":\"n2\",\"profile\":{\"plan\":\"pro\"}}],\"rev\":3}"),
+  ("{\"name\":\"profiles\",\"params\":{},\"value\":{\"manages\":[\"w\"],\"items\":\"none\",\"profiles\":null}}", "{\"items\":\"none\",\"profiles\":null}"),
+  ("{\"name\":\"profiles\",\"params\":{},\"value\":{\"items\":[null,3,\"x\",[{\"id\":1,\"name\":\"n1\",\"login\":\"l\"}],{\"id\":5,\"name\":\"n5\",\"login\":\"l\",\"profile\":null}]}}", "{\"items\":[null,3,\"x\",[{\"id\":1,\"name\":\"n1\",\"login\":\"l\"}],{\"id\":5,\"name\":\"n5\",\"profile\":null}]}"),
+  ("{\"name\":\"profiles\",\"params\":{},\"value\":[{\"id\":1,\"name\":\"n1\",\"login\":\"l\"}]}", "[{\"id\":1,\"name\":\"n1\",\"login\":\"l\"}]"),
+  ("{\"name\":\"station\",\"params\":{},\"value\":{\"id\":\"s\",\"machineLogins\":[1],\"manages\":true,\"overview\":{\"machineLogins\":[2],\"logins\":[3],\"profiles\":[{\"id\":1,\"name\":\"n1\",\"login\":\"l\"},{\"id\":2,\"name\":\"n2\"}],\"name\":\"S\"},\"rev\":1}}", "{\"id\":\"s\",\"overview\":{\"profiles\":[{\"id\":1,\"name\":\"n1\"},{\"id\":2,\"name\":\"n2\"}],\"name\":\"S\"},\"rev\":1}"),
+  ("{\"name\":\"station\",\"params\":{},\"value\":{\"id\":\"s\",\"overview\":{\"profiles\":[{\"id\":2,\"name\":\"n2\"}],\"name\":\"S\"}}}", "{\"id\":\"s\",\"overview\":{\"profiles\":[{\"id\":2,\"name\":\"n2\"}],\"name\":\"S\"}}"),
+  ("{\"name\":\"station\",\"params\":{},\"value\":{\"id\":\"s\",\"overview\":{\"profiles\":[{\"id\":2,\"name\":\"n2\",\"profile\":{\"login\":\"p\"}}]}}}", "{\"id\":\"s\",\"overview\":{\"profiles\":[{\"id\":2,\"name\":\"n2\",\"profile\":{}}]}}"),
+  ("{\"name\":\"station\",\"params\":{},\"value\":{\"id\":\"s\",\"manages\":false,\"overview\":\"none\"}}", "{\"id\":\"s\",\"overview\":\"none\"}"),
+  ("{\"name\":\"station\",\"params\":{},\"value\":null}", "null"),
+  ("{\"name\":\"stationPart\",\"params\":{\"part\":\"profiles\"},\"value\":[{\"id\":1,\"name\":\"n1\",\"login\":\"l\"},{\"id\":2,\"name\":\"n2\"}]}", "[{\"id\":1,\"name\":\"n1\"},{\"id\":2,\"name\":\"n2\"}]"),
+  ("{\"name\":\"stationPart\",\"params\":{},\"value\":[{\"id\":1,\"name\":\"n1\",\"profile\":{\"login\":\"l\",\"a\":1}}]}", "[{\"id\":1,\"name\":\"n1\",\"profile\":{\"a\":1}}]"),
+  ("{\"name\":\"stationPart\",\"params\":{\"part\":\"updates\"},\"value\":[{\"id\":1,\"name\":\"n1\",\"login\":\"l\"}]}", "[{\"id\":1,\"name\":\"n1\",\"login\":\"l\"}]"),
+  ("{\"name\":\"stationPart\",\"params\":{\"part\":\"profiles\"},\"value\":{\"items\":[{\"id\":1,\"name\":\"n1\",\"login\":\"l\"}]}}", "{\"items\":[{\"id\":1,\"name\":\"n1\",\"login\":\"l\"}]}"),
+  ("{\"name\":\"stationPart\",\"params\":{\"part\":\"profiles\"},\"value\":[{\"id\":1,\"name\":\"n1\"},{\"id\":2,\"name\":\"n2\"}]}", "[{\"id\":1,\"name\":\"n1\"},{\"id\":2,\"name\":\"n2\"}]"),
+  ("{\"name\":\"chats\",\"params\":{\"scope\":\"w\"},\"value\":{\"login\":\"l\",\"manages\":true,\"machineLogins\":[]}}", "{\"login\":\"l\",\"manages\":true,\"machineLogins\":[]}"),
+]
+
 let TOPIC_POLICY_PARITY : Array[(String, String)] = [
   ("{\"name\":\"accounts\",\"params\":{}}", "{\"known\":true,\"r\":\"sensitive\",\"s\":true,\"l\":false,\"k\":0,\"kb\":0,\"sk\":false,\"scope\":\"global||\"}"),
   ("{\"name\":\"accounts\",\"params\":{\"workspace\":\"w1\"}}", "{\"known\":true,\"r\":\"sensitive\",\"s\":true,\"l\":false,\"k\":0,\"kb\":0,\"sk\":false,\"scope\":\"workspace|w1|\"}"),
@@ -2657,5 +2676,26 @@ test "evaluate_topic_policy and topic_scope_of say what topic-policy.ts and auth
     if is_known_topic(name) {
       tpp_must(is_sensitive_topic(t) == p.sensitive, v.0 + ": is_sensitive_topic says otherwise")
     }
+  }
+}
+
+test "sanitize_kept_value keeps what sanitizeKeptValue keeps, key for key and in its order" {
+  for v in KEPT_PARITY {
+    let i = tpp_parse(v.0)
+    let name = match base_codec::json_get(i, "name") {
+      Some(base_codec::Json::Str(n)) => n
+      _ => panic("no name: " + v.0)
+    }
+    let params = match base_codec::json_get(i, "params") {
+      Some(base_codec::Json::Obj(fs)) => fs
+      _ => []
+    }
+    let value = match base_codec::json_get(i, "value") {
+      Some(j) => j
+      None => base_codec::json_null()
+    }
+    let got = base_codec::json_stringify(sanitize_kept_value(Topic::{ name: name, params: params }, value))
+    let want = base_codec::json_stringify(tpp_parse(v.1))
+    tpp_must(got == want, v.0 + ": " + got + " where topic-policy.ts keeps " + want)
   }
 }

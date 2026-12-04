@@ -53,6 +53,7 @@ fn emit_topic_refresh(
         if sub.last_err != Some(said) {
           sub.last_err = Some(said)
           note_runtime_sent(sess, sub, None)
+          sub.asked = None
           let (ej, eb) = sess.core.encode_sub_event(sub.topic, protocol::CoreEvent::Err(eid, err))
           emit_wire(ej, payload=eb)
         }
@@ -61,7 +62,11 @@ fn emit_topic_refresh(
         sub.last_err = None
         // (what went last went under other generations: this one goes whole, `store.ts` `#flush`)
         let (ag, vg) = runtime_gens(sess, sub.topic)
-        let last = if sub.auth_gen == ag && sub.vault_gen == vg { sub.last_val } else { None }
+        let same_gen = sub.auth_gen == ag && sub.vault_gen == vg
+        if !same_gen {
+          sub.asked = None
+        }
+        let last = if same_gen { sub.last_val } else { None }
         match last {
           Some(prev_val) => {
             if !protocol::json_equal(prev_val, new_val) {
@@ -80,7 +85,17 @@ fn emit_topic_refresh(
           }
           None => {
             note_runtime_sent(sess, sub, Some(new_val))
-            let (vj, vb) = sess.core.encode_sub_event(sub.topic, protocol::CoreEvent::Value(sub.id, new_val, None))
+            // its first value after `Waiting`: what it was asked with taken now (`store.ts` `#flush`'s `#first`)
+            let asked = sub.asked
+            sub.asked = None
+            let first = match asked {
+              Some((have, from_id)) => runtime_first_of(sess, sub, new_val, have, from_id)
+              None => None
+            }
+            let (vj, vb) = sess.core.encode_sub_event(sub.topic, match first {
+              Some(f) => f
+              None => protocol::CoreEvent::Value(sub.id, new_val, None)
+            })
             emit_wire(vj, payload=vb)
           }
         }
