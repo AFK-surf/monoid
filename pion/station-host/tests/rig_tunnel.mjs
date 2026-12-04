@@ -25,7 +25,53 @@ const { RigGrants } = await import("../../../station/src/rig/grants.ts");
 const { RigAdds } = await import("../../../station/src/rigs/adds.ts");
 const { Cloud } = await import("../../../station/src/cloud/state.ts");
 const { makeGrantKeysAndSigner, openAdminConn, adminCall } = await import("./e2e/member-door.ts");
-const { cardShown, decider } = await import("../../../client/core-ts/src/decisions.ts");
+let cardShown, decider;
+try {
+  ({ cardShown, decider } = await import("../../../client/core-ts/src/decisions.ts"));
+} catch (err) {
+  if (err?.code !== "ERR_MODULE_NOT_FOUND") throw err;
+  // Minimal station-host CI job does not install client/core-ts's `effect` dependency;
+  // mirror client/core-ts/src/decisions.ts `rigAsk` + `cardShown` + `decider` 1:1.
+  const trimmed = (v) => (typeof v === "string" && v.trim() !== "" ? v.trim() : null);
+  cardShown = (card) => {
+    const v = { type: typeof card?.type === "string" ? card.type : "" };
+    for (const f of ["assignee", "assigneeText"]) if (card?.[f] !== undefined) v[f] = card[f];
+    if (Array.isArray(card?.options)) {
+      v.options = card.options.filter((o) => trimmed(o?.label) !== null);
+    }
+    const r = card?.rig;
+    const req = trimmed(r?.request);
+    const rig = trimmed(r?.rig);
+    if (req !== null && rig !== null) {
+      const out = {
+        request: req, rig, name: typeof r?.name === "string" ? r.name : "",
+        owner: typeof r?.owner === "string" ? r.owner : "",
+        reason: typeof r?.reason === "string" ? r.reason : "",
+        timeoutKind: typeof r?.timeout?.kind === "string" ? r.timeout.kind : "idle",
+        timeoutSeconds: typeof r?.timeout?.seconds === "number" ? r.timeout.seconds : 0,
+        session: typeof r?.session === "string" ? r.session : "",
+        chat: typeof r?.chat === "string" ? r.chat : "",
+        title: typeof r?.title === "string" ? r.title : "",
+        by: typeof r?.by === "string" ? r.by : "",
+      };
+      for (const f of ["status", "why"]) {
+        const s = trimmed(r?.outcome?.[f]);
+        if (s !== null) out[f] = s;
+      }
+      const dev = trimmed(r?.device);
+      if (dev !== null) {
+        out.device = dev;
+        out.deviceName = typeof r?.deviceName === "string" ? r.deviceName : "";
+      }
+      v.rigAsk = out;
+    }
+    return v;
+  };
+  decider = (card, creator) => {
+    const a = trimmed(card?.assignee);
+    return a !== null ? a.toLowerCase() : (trimmed(creator?.email)?.toLowerCase() ?? null);
+  };
+}
 const binary = process.argv[2];
 const meshNative = process.env.STILLFAIL_MESH_NATIVE;
 
