@@ -29,6 +29,22 @@ fn ClientCore::wire_station_hooks(
     },
     fn() -> Unit {
       local_outbox.set_online(true)
+      let resumed = events.last_stream_resumed()
+      let can_resume = resumed &&
+      self.is_station_admitted_for_pending(station) &&
+      !self.membership.has_pending_auth_confirm(target_ws) &&
+      !events.heard_needs_refresh()
+      if can_resume {
+        let was_restored = events.take_restored()
+        if was_restored {
+          self.schedule_marks_read(station, sync, [], [], true, at_once=true)
+        }
+        sync.schedule_lock_refresh(rt)
+        local_outbox.flush_station_offline(rt, station)
+        self.retry_failed_chat_peeks_for_station(station)
+        self.station_stream_opened(station, resumed=true, restored=was_restored)
+        return
+      }
       // (its lists read afresh as the stream opens: where the device is written down again once they are, `snapshot`)
       let heard_epoch = events.heard_reading()
       if self.is_station_admitted_for_pending(station) {

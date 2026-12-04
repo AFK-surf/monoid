@@ -164,6 +164,21 @@ pub fn StationTransport::with_build(self : StationTransport, own : BuildSaid) ->
   }
 }
 
+/// An events stream opener whose requests say this core's build (`own`).
+pub fn StationEventStream::with_build(self : StationEventStream, own : BuildSaid) -> StationEventStream {
+  StationEventStream::{
+    open_k: fn(
+      path : String,
+      headers : Array[(String, String)],
+      on_headers : (Array[(String, String)]) -> Unit,
+      on_chunk : (Bytes) -> Unit,
+      k : (effect::Exit[Unit]) -> Unit,
+    ) -> Unit {
+      (self.open_k)(path, with_build_header(headers, own.build), on_headers, on_chunk, k)
+    },
+  }
+}
+
 /// Streams whose requests say this core's build, a station too old answering as `station_too_old_reply` says (its
 /// head said so, no piece of its body handed on, the read let go of at once).
 pub fn StationStreams::with_build(self : StationStreams, own : BuildSaid) -> StationStreams {

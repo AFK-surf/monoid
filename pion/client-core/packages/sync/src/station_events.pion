@@ -83,6 +83,53 @@ pub struct StationTransport {
   pub stream_k : (String, Array[(String, String)], (Bytes) -> Unit, (effect::Exit[Unit]) -> Unit) -> Unit
 }
 
+/// Station `/events` stream opener that delivers response headers (`stillfail-resumed`, `stillfail-head`, …)
+/// to `StationEvents` before the first SSE chunk (`link.ts` `RESUMED`).
+pub struct StationEventStream {
+  pub open_k : (
+    String,
+    Array[(String, String)],
+    (Array[(String, String)]) -> Unit,
+    (Bytes) -> Unit,
+    (effect::Exit[Unit]) -> Unit,
+  ) -> Unit
+}
+
+/// Build a `StationEventStream` on top of a live `mesh::Link`, forwarding response headers on `2xx`.
+pub fn StationEventStream::from_link(link : mesh::Link) -> StationEventStream {
+  StationEventStream::{
+    open_k: fn(
+      path : String,
+      headers : Array[(String, String)],
+      on_headers : (Array[(String, String)]) -> Unit,
+      on_chunk : (Bytes) -> Unit,
+      k : (effect::Exit[Unit]) -> Unit,
+    ) -> Unit {
+      link.request_k(
+        "GET",
+        admin_api_path(path),
+        fn(ex : effect::Exit[mesh::Reply]) -> Unit {
+          match ex {
+            effect::Exit::Interrupted => k(effect::Exit::Interrupted)
+            effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
+            effect::Exit::Succeeded(reply) => {
+              let status = if station_too_old(reply.headers, path) { 426 } else { reply.status }
+              if status < 200 || status >= 300 {
+                reply.cancel()
+                k(effect::Exit::Failed(effect::EffectError::Custom("events stream status " + status.to_string())))
+                return
+              }
+              on_headers(reply.headers)
+              read_reply_chunks_k(reply, on_chunk, k)
+            }
+          }
+        },
+        headers=headers,
+      )
+    },
+  }
+}
+
 fn read_reply_chunks_k(
   reply : mesh::Reply,
   on_chunk : (Bytes) -> Unit,
@@ -760,6 +807,8 @@ pub struct StationEvents {
   pub mut db : sql::Sql
   pub outbox : outbox::FrameOutbox[CoreEvent]
   pub mut transport : StationTransport
+  mut event_stream : Option[StationEventStream]
+  mut last_stream_resumed : Bool
   pub mut viewer_email : String
   pub mut viewer_selves : Array[String]
   mut last_event_id : Option[String]
@@ -865,6 +914,8 @@ pub fn StationEvents::new(
     db: db,
     outbox: frame_outbox,
     transport: transport,
+    event_stream: None,
+    last_stream_resumed: false,
     viewer_email: "",
     viewer_selves: [],
     last_event_id: None,
@@ -1168,6 +1219,7 @@ pub fn StationEvents::reset_state(self : StationEvents) -> Unit {
   self.last_event_id = None
   self.cursor = store::EventCursor::new(None)
   self.heard_readings.clear()
+  self.last_stream_resumed = false
   self.attempts = 0
   self.link.forget()
   self.paused_for_admission = false
@@ -1213,6 +1265,8 @@ pub fn StationEvents::dispose(self : StationEvents) -> Unit {
   self.serving_link_getter = None
   self.account_epoch_getter = None
   self.active_cancel = None
+  self.event_stream = None
+  self.last_stream_resumed = false
   self.job_shown = fn(_st : String, _id : String) -> Bool { false }
   self.closed_jobs = store::ClosedJobsCount::new()
   self.on_jobs_listed = fn() -> Unit { () }
@@ -1390,6 +1444,14 @@ pub fn StationEvents::set_hooks(
   self.on_connected = on_connected
   self.on_lock_payload = on_lock_payload
   self.on_lock_apply = None
+}
+
+pub fn StationEvents::set_event_stream(self : StationEvents, stream : Option[StationEventStream]) -> Unit {
+  self.event_stream = stream
+}
+
+pub fn StationEvents::last_stream_resumed(self : StationEvents) -> Bool {
+  self.last_stream_resumed
 }
 
 pub fn StationEvents::connection_state(self : StationEvents) -> ConnectionState {

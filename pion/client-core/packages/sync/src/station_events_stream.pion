@@ -641,6 +641,7 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
     self.set_state(ConnectionState::Connecting)
   }
   let headers : Array[(String, String)] = [("accept", "text/event-stream")]
+  let sent_since = self.last_event_id.is_some()
   let path = events_path(self.wants_host, self.wants_open, self.last_event_id, logins=self.wants_logins, logs=self.wants_logs)
   let my_epoch = self.stream_epoch
   let stream_account_epoch = self.current_account_epoch()
@@ -653,6 +654,7 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
   let mut marked_connected = false
   // (whether it opened, read where it ended: `link.ts` `opened`)
   let opened_box : Array[Bool] = [false]
+  let stream_resumed : Array[Bool] = [false]
   let aborted : Array[Bool] = [false]
   let done_sig : effect::Deferred[Bool] = effect::Deferred::new()
   // (how it ended and what it failed with, for whether the next opens at once: `station_events_wake.pion`)
@@ -662,91 +664,100 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
   let began = rt.now()
   let began_wall = self.wall(rt)
   let stream_fn = self.transport.stream_k
+  let ev_stream = self.event_stream
   let child = rt.fork_quiet_named("sse-stream:" + self.station, fn(ck : (effect::Exit[Unit]) -> Unit) -> Unit {
-    stream_fn(
-      path,
-      headers,
-      fn(chunk : Bytes) -> Unit {
-        if aborted[0] || self.stopped || self.stream_epoch != my_epoch || self.current_account_epoch() != stream_account_epoch {
-          return
+    let on_headers = fn(resp_headers : Array[(String, String)]) -> Unit {
+      if aborted[0] || self.stopped || self.stream_epoch != my_epoch || self.current_account_epoch() != stream_account_epoch {
+        return
+      }
+      stream_resumed[0] = sent_since && header_said(resp_headers, "stillfail-resumed") == Some("1")
+    }
+    let on_chunk = fn(chunk : Bytes) -> Unit {
+      if aborted[0] || self.stopped || self.stream_epoch != my_epoch || self.current_account_epoch() != stream_account_epoch {
+        return
+      }
+      if !self.is_admitted_for_current_auth() {
+        // Pause without firing `on_connected` or scheduling reconnect timers!
+        self.paused_for_admission = true
+        self.clear_handover()
+        aborted[0] = true
+        self.cancel_active_stream()
+        let _ = done_sig.succeed(false)
+        return
+      }
+      self.heard_at = rt.now()
+      self.heard_wall_at = self.wall(rt)
+      let cur_uid = self.current_serving_link_uid()
+      if stream_link_uid_box[0] == 0 && cur_uid != 0 {
+        stream_link_uid_box[0] = cur_uid
+      }
+      if stream_link_uid_box[0] != 0 && cur_uid != stream_link_uid_box[0] {
+        ended[0] = ENDED_REPLACED
+        aborted[0] = true
+        self.cancel_active_stream()
+        let _ = done_sig.succeed(true)
+        return
+      }
+      if !marked_connected {
+        marked_connected = true
+        opened_box[0] = true
+        self.attempts = 0
+        if self.handing_over {
+          // (taken over from a stream open and heard: the records are current, its link stays as it was)
+          self.handing_over = false
+          self.last_stream_resumed = false
+        } else {
+          self.last_stream_resumed = stream_resumed[0]
+          self.link.opened()
+          self.set_state(ConnectionState::Connected)
+          let on_conn = self.on_connected
+          on_conn()
         }
-        if !self.is_admitted_for_current_auth() {
-          // Pause without firing `on_connected` or scheduling reconnect timers!
-          self.paused_for_admission = true
-          self.clear_handover()
-          aborted[0] = true
-          self.cancel_active_stream()
-          let _ = done_sig.succeed(false)
-          return
-        }
-        self.heard_at = rt.now()
-        self.heard_wall_at = self.wall(rt)
-        let cur_uid = self.current_serving_link_uid()
-        if stream_link_uid_box[0] == 0 && cur_uid != 0 {
-          stream_link_uid_box[0] = cur_uid
-        }
-        if stream_link_uid_box[0] != 0 && cur_uid != stream_link_uid_box[0] {
-          ended[0] = ENDED_REPLACED
-          aborted[0] = true
-          self.cancel_active_stream()
-          let _ = done_sig.succeed(true)
-          return
-        }
-        if !marked_connected {
-          marked_connected = true
-          opened_box[0] = true
-          self.attempts = 0
-          if self.handing_over {
-            // (taken over from a stream open and heard: the records are current, its link stays as it was)
-            self.handing_over = false
-          } else {
-            self.link.opened()
-            self.set_state(ConnectionState::Connected)
-            let on_conn = self.on_connected
-            on_conn()
-          }
-        }
-        match parser.feed(chunk) {
-          wire::FeedResult::Ok(evs) => {
-            match self.process_sse_chunk_with_cap(evs, stream_cap, expected_link_uid=stream_link_uid_box[0]) {
-              Ok(true) => ()
-              Ok(false) | Err(_) => {
-                // Immediately cancel the underlying old stream so no further chunks arrive or advance
-                // `last_event_id`. If paused for admission, do NOT schedule a reconnect timer!
-                aborted[0] = true
-                self.cancel_active_stream()
-                if !self.is_admitted_for_current_auth() {
-                  self.paused_for_admission = true
-                  self.clear_handover()
-                  let _ = done_sig.succeed(false)
-                } else {
-                  let _ = done_sig.succeed(true)
-                }
+      }
+      match parser.feed(chunk) {
+        wire::FeedResult::Ok(evs) => {
+          match self.process_sse_chunk_with_cap(evs, stream_cap, expected_link_uid=stream_link_uid_box[0]) {
+            Ok(true) => ()
+            Ok(false) | Err(_) => {
+              // Immediately cancel the underlying old stream so no further chunks arrive or advance
+              // `last_event_id`. If paused for admission, do NOT schedule a reconnect timer!
+              aborted[0] = true
+              self.cancel_active_stream()
+              if !self.is_admitted_for_current_auth() {
+                self.paused_for_admission = true
+                self.clear_handover()
+                let _ = done_sig.succeed(false)
+              } else {
+                let _ = done_sig.succeed(true)
               }
             }
           }
-          wire::FeedResult::Err(_) => ()
         }
-      },
-      fn(ex : effect::Exit[Unit]) -> Unit {
-        match ex {
-          effect::Exit::Interrupted => {
-            let reconnect = aborted[0] && !self.paused_for_admission && self.is_admitted_for_current_auth()
-            let _ = done_sig.succeed(reconnect)
-            ck(effect::Exit::Interrupted)
-          }
-          effect::Exit::Succeeded(_) | effect::Exit::Failed(_) => {
-            match ex {
-              effect::Exit::Failed(e) => ended_err[0] = Some(e)
-              _ => ()
-            }
-            let reconnect = !self.paused_for_admission && self.is_admitted_for_current_auth()
-            let _ = done_sig.succeed(reconnect)
-            ck(effect::Exit::Succeeded(()))
-          }
+        wire::FeedResult::Err(_) => ()
+      }
+    }
+    let on_done = fn(ex : effect::Exit[Unit]) -> Unit {
+      match ex {
+        effect::Exit::Interrupted => {
+          let reconnect = aborted[0] && !self.paused_for_admission && self.is_admitted_for_current_auth()
+          let _ = done_sig.succeed(reconnect)
+          ck(effect::Exit::Interrupted)
         }
-      },
-    )
+        effect::Exit::Succeeded(_) | effect::Exit::Failed(_) => {
+          match ex {
+            effect::Exit::Failed(e) => ended_err[0] = Some(e)
+            _ => ()
+          }
+          let reconnect = !self.paused_for_admission && self.is_admitted_for_current_auth()
+          let _ = done_sig.succeed(reconnect)
+          ck(effect::Exit::Succeeded(()))
+        }
+      }
+    }
+    match ev_stream {
+      Some(es) => (es.open_k)(path, headers, on_headers, on_chunk, on_done)
+      None => stream_fn(path, headers, on_chunk, on_done)
+    }
   })
   if aborted[0] || self.stopped {
     child.interrupt()
