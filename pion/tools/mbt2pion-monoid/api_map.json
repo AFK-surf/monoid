@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
-  "monoid_source_commit": "ea2f6be96149cfe5ddb109105dde9063c74d3e8e",
-  "invar_target_commit": "578e6e496a1fed6620edb10898fd12158a1f60a9",
+  "monoid_source_commit": "f76cc3ed7f9c65321b85d57be777a3cfddb9205f",
+  "invar_target_commit": "0c2802fee4a058d724935e6bb21dcbe6d9a9c303",
   "scope": "libs/ui/src/controls (264 production files)",
   "pkg_aliases": {
     "glass": "lg",
@@ -22,9 +22,9 @@
   },
   "denominators": {
     "production_files": 264,
-    "production_loc": 75883,
+    "production_loc": 75949,
     "source_reachable_symbols": 548,
-    "source_reachable_calls": 7650,
+    "source_reachable_calls": 7655,
     "target_signature_exact_matched": 337,
     "target_signature_diff": 155,
     "target_missing_source_sig": 11,
@@ -1054,8 +1054,8 @@
       "call_count": 3,
       "sample_locations": [
         "libs/ui/src/controls/bar_pill_group_node.mbt:19",
-        "libs/ui/src/controls/pick_bar_node.mbt:86",
-        "libs/ui/src/controls/pick_bar_node.mbt:195"
+        "libs/ui/src/controls/pick_bar_node.mbt:147",
+        "libs/ui/src/controls/pick_bar_node.mbt:256"
       ]
     },
     {
@@ -2614,20 +2614,22 @@
       "external_tilde_default": true,
       "source": "@glass.liquid_pill_group_node",
       "source_pkg": "ui/glass",
-      "source_sig": "pub fn liquid_pill_group_node(@view.View, (@view.View) -> Unit, height? : Double, pad? : Double, pad_y? : Double, gap? : Double, direction? : PillDirection, sharing? : Bool, solid? : () -> Int64, tint? : () -> Int64, shadow? : () -> (Double, Double, Int64), solid_edge? : () -> (Double, Int64), floating? : Bool, adaptive? : Bool, loc~ : SourceLoc) -> @view.View",
+      "source_sig": "pub fn liquid_pill_group_node(@view.View, (@view.View) -> Unit, height? : Double, pad? : Double, pad_y? : Double, gap? : Double, direction? : PillDirection, sharing? : Bool, solid? : () -> Int64, tint? : () -> Int64, shadow? : () -> (Double, Double, Int64), solid_edge? : () -> (Double, Int64), floating? : Bool, popover? : Bool, adaptive? : Bool, loc~ : SourceLoc) -> @view.View",
       "target": "lg::liquid_pill_group_node",
       "target_sig": "fn liquid_pill_group_node(parent: view::View, body: (view::View) -> Unit, height~: Double = 40.0, pad~: Double = 3.0, pad_y?: Double, gap~: Double = 2.0, direction~: PillDirection = <expr>, sharing~: Bool = true, solid?: () -> Int64, tint?: () -> Int64, shadow?: () -> (Double, Double, Int64), solid_edge?: () -> (Double, Int64), floating~: Bool = false, adaptive~: Bool = false, loc~: String = \"\") -> view::View",
       "status": "signature_diff",
       "diffs": [
-        "param_labels: mbui=[height?, pad?, pad_y?, gap?, direction?, sharing?, solid?, tint?, shadow?, solid_edge?, floating?, adaptive?, loc~] vs invar=[height~, pad~, pad_y?, gap~, direction~, sharing~, solid?, tint?, shadow?, solid_edge?, floating~, adaptive~, loc~]"
+        "param_count: mbui=16 vs invar=15",
+        "param_labels: mbui=[height?, pad?, pad_y?, gap?, direction?, sharing?, solid?, tint?, shadow?, solid_edge?, floating?, popover?, adaptive?, loc~] vs invar=[height~, pad~, pad_y?, gap~, direction~, sharing~, solid?, tint?, shadow?, solid_edge?, floating~, adaptive~, loc~]",
+        "param_type[14]: mbui=Bool vs invar=String"
       ],
       "ordered_map_boundary": false,
       "call_count": 4,
       "sample_locations": [
         "libs/ui/src/controls/bar_pill_group_node.mbt:132",
         "libs/ui/src/controls/float_pill_node.mbt:24",
-        "libs/ui/src/controls/pick_bar_node.mbt:28",
-        "libs/ui/src/controls/pick_bar_node.mbt:146"
+        "libs/ui/src/controls/pick_bar_node.mbt:85",
+        "libs/ui/src/controls/pick_bar_node.mbt:207"
       ]
     },
     {
@@ -14913,7 +14915,7 @@
       "status": "matched",
       "diffs": [],
       "ordered_map_boundary": false,
-      "call_count": 375,
+      "call_count": 376,
       "sample_locations": [
         "libs/ui/src/controls/accent_pick.mbt:67",
         "libs/ui/src/controls/accent_pick.mbt:109",
@@ -17710,7 +17712,7 @@
       "status": "matched",
       "diffs": [],
       "ordered_map_boundary": false,
-      "call_count": 659,
+      "call_count": 660,
       "sample_locations": [
         "libs/ui/src/controls/accordion_node.mbt:105",
         "libs/ui/src/controls/accordion_node.mbt:112",
@@ -19177,7 +19179,7 @@
       "status": "matched",
       "diffs": [],
       "ordered_map_boundary": false,
-      "call_count": 450,
+      "call_count": 451,
       "sample_locations": [
         "libs/ui/src/controls/accordion_node.mbt:105",
         "libs/ui/src/controls/accordion_node.mbt:118",
@@ -23434,7 +23436,7 @@
       "status": "missing_layer2_pure_logic",
       "diffs": [],
       "ordered_map_boundary": false,
-      "call_count": 36,
+      "call_count": 37,
       "sample_locations": [
         "libs/ui/src/controls/ask_card_node.mbt:81",
         "libs/ui/src/controls/ask_line_node.mbt:89",
@@ -27601,7 +27603,7 @@
         "struct_fields: mbui=[tree:Tree, at:Int32, gen:Int32] vs invar=[tree:Tree, at:Int, gen:Int]"
       ],
       "ordered_map_boundary": false,
-      "call_count": 1758,
+      "call_count": 1759,
       "sample_locations": [
         "libs/ui/src/controls/about_mark_node.mbt:10",
         "libs/ui/src/controls/about_mark_node.mbt:15",

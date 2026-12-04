@@ -62,10 +62,16 @@ on:
       - "client/core-ts/src/db/schema.ts"
       - ".github/workflows/pion-ui.yml"
   workflow_dispatch:
+  # The iOS TestFlight's tests (mbui-testflight.yml's ui: pion): the pure-Pion UI's own checks of the release's commit,
+  # in mbui-check.yml's place, which tests mbui's app the release does not carry.
+  workflow_call:
 
+# (a push's or dispatch's: one per ref, a branch's newest push stopping the one before; called, the caller's own, as
+# mbui-check.yml's: in main's group a push's run, waiting, would cancel the release's waiting tests. Called, github.workflow
+# is the caller's name)
 concurrency:
-  group: pion-ui-${{ github.ref }}
-  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+  group: ${{ github.workflow == 'pion-ui' && format('pion-ui-{0}', github.ref) || format('pion-ui-call-{0}-{1}', github.run_id, github.run_attempt) }}
+  cancel-in-progress: ${{ github.workflow == 'pion-ui' && github.ref != 'refs/heads/main' }}
 
 permissions:
   contents: read
