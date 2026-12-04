@@ -817,15 +817,23 @@ jobs:
           Z=$RUNNER_TEMP/zip; mkdir -p "$Z"
           export GITHUB_STEP_SUMMARY="$Z/summary"
           nohup bash -c 'bash pion/app/scripts/beta.sh win > "$0/log" 2>&1; echo $? > "$0/signed"' "$Z" > /dev/null 2>&1 &
-      # the synchronous answers across the engine DLL (engine-sync), then the three host checks begun before (collate,
-      # sealed, hello), each waited for by its status file and its log shown
-      - name: engine-sync; collate, sealed and hello collected
+      # the installer made of the app as built, put into a folder of this run's, put again over it (a file of it held
+      # open meanwhile), taken away, its --raw held to the raw form packed (pion/app/e2e/win/setup.sh: ~12 s), and beside
+      # it the synchronous answers across the engine DLL (engine-sync); then the three host checks begun before
+      # (collate, sealed, hello), each waited for by its status file and its log shown
+      - name: The installer, installed and taken away (e2e/win/setup.sh) and engine-sync beside it; collate, sealed and hello collected
         run: |
           L=$RUNNER_TEMP/win-checks; mkdir -p "$L"
           bad=0
-          s=0; bash pion/app/scripts/win.sh engine-sync > "$L/engine-sync.log" 2>&1 || s=$?
-          echo "::group::engine-sync (exit $s)"; cat "$L/engine-sync.log"; echo "::endgroup::"
-          [ "$s" = 0 ] || { echo "::error::engine-sync failed (exit $s)"; bad=1; }
+          t0=$SECONDS
+          bash pion/app/e2e/win/setup.sh "$(ls pion/app/out/setup/stillfail-setup-*.exe)" > "$L/setup.log" 2>&1 & p_setup=$!
+          bash pion/app/scripts/win.sh engine-sync > "$L/engine-sync.log" 2>&1 & p_engine=$!
+          for c in setup:$p_setup engine-sync:$p_engine; do
+            s=0; wait "${c#*:}" || s=$?
+            echo "::group::${c%%:*} (exit $s)"; cat "$L/${c%%:*}.log"; echo "::endgroup::"
+            [ "$s" = 0 ] || { echo "::error::${c%%:*} failed (exit $s)"; bad=1; }
+          done
+          echo "setup and engine-sync side by side: $((SECONDS - t0)) s"
           for c in collate sealed hello; do
             if [ ! -s "$L/$c.status" ]; then
               node pion/app/scripts/waitfor.mjs --deadline 60 --what "win.sh $c" --exists "$(cygpath -w "$L/$c.status")" > /dev/null || true
@@ -887,6 +895,7 @@ jobs:
           path: |
             pion/app/out/setup/*.log
             pion/app/out/setup/setup.env
+            pion/app/out/setup/result.txt
           if-no-files-found: ignore
       # Best-effort save of the Windows prebuilt natives cache on miss, only when >= 20 s remain before JOB_END
       # (an unguarded Post Run save after a pnpm store save cancelled an already-passing job at 5 m: #46778748884).
@@ -1075,7 +1084,10 @@ jobs:
           [ "$(cat "$B/status")" = 0 ] || exit 1
           bash pion/app/scripts/win.sh put
           n=$(git rev-list --count HEAD)
-          MBUI_SETUP_RAW="$PWD/pion/app/out/setup-arm64/stillfail-setup-0.1.$n.exe.raw" bash pion/app/scripts/win.sh setup
+          raw="$PWD/pion/app/out/setup-arm64/stillfail-setup-0.1.$n.exe.raw"
+          MBUI_SETUP_RAW="$raw" bash pion/app/scripts/win.sh setup
+          # (its raw form's SHA-256 beside it, for windows-arm64-setup to hold the --raw the ARM64 installer makes there to it)
+          sha256sum < "$raw" | awk '{ print $1 }' > "$raw.sha256"
           ls -la pion/app/out/setup-arm64
       - name: The ARM64 installer signed, put, checked, then its feed (win-arm64/mbui)
         if: github.ref == 'refs/heads/main' && github.event_name == 'push'
@@ -1096,11 +1108,14 @@ jobs:
           export PATH="$RUNNER_TEMP/bin:$PATH" PYTHONUTF8=1
           bash pion/app/scripts/beta.sh win
           bash pion/app/scripts/beta.sh publish win-arm64
+      # (windows-arm64-setup runs it on ARM64 Windows: its upload's failure is this job's)
       - if: steps.build.outcome == 'success'
         uses: actions/upload-artifact@v4
         with:
           name: mbui-windows-arm64-${{ github.sha }}
-          path: pion/app/out/setup-arm64/*.exe
+          path: |
+            pion/app/out/setup-arm64/*.exe
+            pion/app/out/setup-arm64/*.exe.raw.sha256
           retention-days: 7
       # (what a cut build left running (pionc, qbe, clang, lld-link) stopped before the CAS is tarred, below)
       - name: A cut build, stopped
@@ -1115,3 +1130,48 @@ jobs:
         timeout-minutes: 1
         continue-on-error: true
         with: { mode: save, slot: preview-win-arm64, key: "${{ steps.pion-ui.outputs.cas-key }}", hit: "${{ steps.pion-ui.outputs.cas-hit }}", git-hit: "${{ steps.pion-ui.outputs.git-hit }}", max-mb: '352' }
+
+  # The ARM64 installer windows-arm64 made, run where it runs: on GitHub's windows-11-arm, put into a folder of this
+  # run's, put again over it as an update and taken away (pion/app/e2e/win/setup.sh, as the windows job runs x64's);
+  # its --raw made there held to the raw form packed on x64 (its SHA-256).
+  windows-arm64-setup:
+    needs: windows-arm64
+    if: needs.windows-arm64.result == 'success'
+    runs-on: windows-11-arm
+    timeout-minutes: 5
+    defaults:
+      run:
+        shell: bash
+    steps:
+      # (Defender's scan kept off what it writes and runs, as the windows job's: a new program's scan holds it open)
+      - shell: pwsh
+        run: Add-MpPreference -ExclusionPath $env:GITHUB_WORKSPACE, $env:RUNNER_TEMP, $env:LOCALAPPDATA
+      - uses: actions/checkout@v5
+        with:
+          sparse-checkout: |
+            pion/app/e2e/win
+            pion/app/scripts/waitfor.mjs
+          sparse-checkout-cone-mode: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: mbui-windows-arm64-${{ github.sha }}
+          path: ${{ runner.temp }}/setup
+      - name: Installed, updated and taken away (e2e/win/setup.sh), on ARM64 Windows
+        run: |
+          # (the system's own, as its registry keeps it: Git Bash is x64's, which Windows runs emulated, and every program
+          # it starts, PowerShell's .NET too, is told x64)
+          os=$(reg.exe query 'HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Environment' //v PROCESSOR_ARCHITECTURE | tr -d '\r' | awk '/PROCESSOR_ARCHITECTURE/ { print $NF }')
+          echo "Windows on $os"
+          [ "$os" = ARM64 ] || { echo "::error::not an ARM64 Windows: $os"; exit 1; }
+          exe=$(ls "$RUNNER_TEMP"/setup/stillfail-setup-*.exe)
+          [ -s "$exe.raw.sha256" ] || { echo "::error::no $(basename "$exe").raw.sha256 beside the installer"; exit 1; }
+          bash pion/app/e2e/win/setup.sh "$exe"
+      - if: always()
+        uses: actions/upload-artifact@v4
+        continue-on-error: true
+        with:
+          name: mbui-windows-arm64-setup-${{ github.sha }}
+          path: |
+            ${{ runner.temp }}/setup/*.log
+            ${{ runner.temp }}/setup/result.txt
+          if-no-files-found: warn
