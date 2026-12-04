@@ -31,12 +31,12 @@ export const guestMessage = (e: EntryRow): GuestMessage => ({
 export function guestHost({ hub, cloud, version }: GuestHostDeps): GuestHost {
   const store = hub.store;
   const home = () => cloud.home();
-  /// A session of the home workspace (a station in none: all are its own).
-  const homeRow = (key: string): SessionRow | null => {
+  /// A session of workspace `ws` (the token's, which is the home: a session with none is the home's).
+  const homeRow = (ws: string, key: string): SessionRow | null => {
     const row = store.getSession(key);
     if (row === null) return null;
-    const ws = hub.wsOf(row);
-    return ws === null || ws === home() ? row : null;
+    const of = hub.wsOf(row);
+    return of === null || of === ws ? row : null;
   };
   const chatOf = (row: SessionRow): GuestChat => ({
     session: row.key, thread: store.homeChat(row.key)?.id ?? null, title: row.title, runtime: row.runtime, model: row.model ?? null,
@@ -74,15 +74,16 @@ export function guestHost({ hub, cloud, version }: GuestHostDeps): GuestHost {
       if (s.rig !== undefined) return "this machine is a rig: it runs tasks only, no chats";
       return null;
     },
-    chats(by, archived, limit) {
-      const keys = by === null ? store.sessionsOfWorkspace(home(), archived, limit) : store.sessionsStartedBy(by, archived, limit);
-      return keys.map(homeRow).filter((r): r is SessionRow => r !== null).map(chatOf);
+    chats(ws, by, archived, limit) {
+      const keys = by === null ? store.sessionsOfWorkspace(ws, archived, limit) : store.sessionsStartedBy(by, archived, limit);
+      return keys.map((k) => homeRow(ws, k)).filter((r): r is SessionRow => r !== null).map(chatOf);
     },
-    chat(key) {
-      const row = homeRow(key);
+    chat(ws, key) {
+      const row = homeRow(ws, key);
       return row === null ? null : chatOf(row);
     },
-    messages(key, after, before, limit) {
+    messages(ws, key, after, before, limit) {
+      if (homeRow(ws, key) === null) return [];
       const thread = store.homeChat(key)?.id;
       if (thread === undefined) return [];
       const entries = after !== null ? store.entriesBetween(thread, after + 1, after + limit) : store.entriesBefore(thread, before, limit);
@@ -91,7 +92,7 @@ export function guestHost({ hub, cloud, version }: GuestHostDeps): GuestHost {
     async create(asked) {
       const runtime = runtimeKind(asked.runtime ?? defaultRuntime() ?? "");
       if (runtime === undefined) throw new Error(asked.runtime === null ? "this station has no runtime to run a chat on" : `unknown runtime ${asked.runtime}`);
-      const ws = home();
+      const ws = asked.ws;
       const make = async () => {
         const was = asked.key === null ? null : clientSessionKey(hub, ws, asked.actor, asked.key);
         const existed = was !== null && store.getSession(was) !== null;

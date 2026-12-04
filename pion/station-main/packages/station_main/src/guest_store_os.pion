@@ -1,0 +1,164 @@
+// The local guest API's tokens on this machine (`station_ops::GuestStore`): `<data>/guest-tokens.db`, one SQLite table
+// in `DELETE` journal mode, made 0600 and never opened through a link (made with O_CREAT|O_EXCL under `<data>`, or
+// found a regular file with no link followed). Node's `station/src/guest/tokens.ts` keeps the same file and table: a
+// token is made (`COUNT` < 64, `INSERT`) and revoked (`DELETE`) each in one `BEGIN IMMEDIATE` transaction, so the
+// engines and their CLIs never lose or bring back a token. The station's loop waits on no other process (`busy_ms` 0:
+// a table another holds is answered as not read now); the CLI waits 5 s.
+
+import "base_codec"
+import "nodepath"
+import "sql_db"
+import "station_ops"
+import "station_sys"
+
+let GUEST_TOKENS_SCHEMA : String = "CREATE TABLE IF NOT EXISTS guest_tokens (id TEXT PRIMARY KEY, label TEXT NOT NULL, scope TEXT NOT NULL, hash TEXT NOT NULL, created_at INTEGER NOT NULL, workspace TEXT NOT NULL)"
+
+fn guest_db_open(data : String, sep : String, busy_ms : Int) -> Result[sql_db::Db, String] {
+  match station_sys::create_excl_open_under_nofollow(data, station_ops::GUEST_TOKENS_DB, mode=384) {
+    Ok(h) => {
+      let _ = station_sys::file_rw_close(h)
+    }
+    Err(-7) => match station_sys::file_open_ro_under_nofollow(data, station_ops::GUEST_TOKENS_DB) {
+      Ok(f) => {
+        let _ = f.close()
+      }
+      Err(rc) => return Err("guest-tokens.db is not a plain file (" + rc.to_string() + ")")
+    }
+    Err(rc) => return Err("guest-tokens.db not made (" + rc.to_string() + ")")
+  }
+  let path = station_ops::guest_tokens_path(data, sep=sep)
+  let _ = station_sys::chmod(path, 384)
+  let db = match sql_db::Db::create(path, wait_ms=busy_ms) {
+    Ok(d) => d
+    Err(e) => return Err("guest-tokens.db not opened: " + e.message)
+  }
+  match db.exec("PRAGMA journal_mode = DELETE") {
+    Ok(_) => ()
+    Err(e) => {
+      db.close()
+      return Err("guest-tokens.db: " + e.message)
+    }
+  }
+  match db.exec(GUEST_TOKENS_SCHEMA) {
+    Ok(_) => Ok(db)
+    Err(e) => {
+      db.close()
+      Err("guest-tokens.db: " + e.message)
+    }
+  }
+}
+
+fn guest_row_str(row : Map[String, base_codec::Json], k : String) -> String {
+  match row.get(k) {
+    Some(base_codec::Json::Str(s)) => s
+    _ => ""
+  }
+}
+
+/// `busy_ms`: how long a write another process holds is waited for (the station's loop: 0).
+pub fn guest_store_os(data : String, sep : String, busy_ms : Int) -> station_ops::GuestStore {
+  // (one connection, opened as it is first needed and kept; one not opened is tried again on the next call)
+  let held : Array[sql_db::Db] = []
+  // (this process's own writes: SQLite's data_version changes only for another connection's)
+  let own : Array[Int] = [0]
+  let conn = fn() -> Result[sql_db::Db, String] {
+    if held.length() > 0 {
+      return Ok(held[0])
+    }
+    let db = guest_db_open(data, sep, busy_ms)?
+    held.push(db)
+    Ok(db)
+  }
+  station_ops::GuestStore::{
+    rows: fn() -> Result[Array[station_ops::GuestToken], String] {
+      let db = conn()?
+      let rows = match db.all("SELECT id, label, scope, hash, created_at, workspace FROM guest_tokens ORDER BY created_at, id LIMIT 256", []) {
+        Ok(r) => r
+        Err(e) => return Err("guest-tokens.db not read: " + e.message)
+      }
+      let out : Array[station_ops::GuestToken] = []
+      for r in rows {
+        out.push(
+          station_ops::GuestToken::{
+            id: guest_row_str(r, "id"),
+            label: guest_row_str(r, "label"),
+            level: guest_row_str(r, "scope"),
+            hash: guest_row_str(r, "hash"),
+            created_at: sql_db::row_int(r, "created_at").to_int64(),
+            workspace: guest_row_str(r, "workspace"),
+          },
+        )
+      }
+      Ok(out)
+    },
+    stamp: fn() -> Result[String, String] {
+      let db = conn()?
+      match db.all("PRAGMA data_version", []) {
+        Ok(rows) if rows.length() > 0 => Ok(base_codec::json_stringify(rows[0].get("data_version").unwrap_or(base_codec::json_null())) + ":" + own[0].to_string())
+        Ok(_) => Err("guest-tokens.db: no data_version")
+        Err(e) => Err("guest-tokens.db not read: " + e.message)
+      }
+    },
+    insert: fn(row : station_ops::GuestToken, most : Int) -> Result[station_ops::GuestInsert, String] {
+      let db = conn()?
+      let out = db.tx(fn(d : sql_db::Db) -> Result[station_ops::GuestInsert, sql_db::SqlError] {
+        let n = match d.first("SELECT COUNT(*) AS n FROM guest_tokens", [])? {
+          Some(r) => sql_db::row_int(r, "n")
+          None => 0
+        }
+        if n >= most {
+          return Ok(station_ops::GuestInsert::Full)
+        }
+        if d.first("SELECT 1 AS one FROM guest_tokens WHERE id = ?1", [base_codec::json_str(row.id)])?.is_some() {
+          return Ok(station_ops::GuestInsert::Taken)
+        }
+        let _ = d.run(
+          "INSERT INTO guest_tokens (id, label, scope, hash, created_at, workspace) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+          [
+            base_codec::json_str(row.id),
+            base_codec::json_str(row.label),
+            base_codec::json_str(row.level),
+            base_codec::json_str(row.hash),
+            base_codec::json_int64(row.created_at),
+            base_codec::json_str(row.workspace),
+          ],
+        )?
+        Ok(station_ops::GuestInsert::Kept)
+      })
+      match out {
+        Ok(v) => {
+          own[0] = own[0] + 1
+          Ok(v)
+        }
+        Err(e) => Err(guest_busy_said(e))
+      }
+    },
+    delete: fn(id : String) -> Result[Bool, String] {
+      let db = conn()?
+      let out = db.tx(fn(d : sql_db::Db) -> Result[Int, sql_db::SqlError] {
+        d.run("DELETE FROM guest_tokens WHERE id = ?1", [base_codec::json_str(id)])
+      })
+      match out {
+        Ok(n) => {
+          own[0] = own[0] + 1
+          Ok(n > 0)
+        }
+        Err(e) => Err(guest_busy_said(e))
+      }
+    },
+    read_run: fn() -> Option[String] {
+      match station_sys::read_file_strict_capped(nodepath::join(sep, [data, "run", "guest.json"]), 4096L) {
+        Ok(raw) => Some(raw.to_string())
+        Err(_) => None
+      }
+    },
+  }
+}
+
+fn guest_busy_said(e : sql_db::SqlError) -> String {
+  if sql_db::is_busy(e) {
+    "guest-tokens.db is being changed by another process: try again in a moment"
+  } else {
+    "guest-tokens.db: " + e.message
+  }
+}

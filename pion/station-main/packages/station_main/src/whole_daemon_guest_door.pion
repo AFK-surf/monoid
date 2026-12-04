@@ -29,20 +29,24 @@ let GUEST_NOT_FROM_HERE : String = "only programs on this machine reach the gues
 
 struct GuestStream {
   token_id : String
+  /// The home workspace it was opened in: once that is not the home, it ends.
+  workspace : String
   follow : station_whole::GuestFollow
   /// Told `: open` once its head went (Node writes it with the head).
   mut greeted : Bool
 }
 
 struct GuestDoor {
-  files : station_ops::GuestFiles
+  store : station_ops::GuestStore
   tokens : station_ops::GuestTokenCache
-  /// Servers closed but not yet done closing: their completions are still theirs.
-  draining : Array[(station_http::HttpServer, station_http::ServerCallbacks)]
+  /// Servers closed but not yet done closing, with their token slot: their completions are still theirs, and no new
+  /// server takes that slot until they are done.
+  draining : Array[(station_http::HttpServer, station_http::ServerCallbacks, Int)]
   streams : Map[Int, GuestStream]
   mut srv : Option[station_http::HttpServer]
   mut cb : Option[station_http::ServerCallbacks]
   mut opened : Int
+  mut slot : Int
   mut want_enabled : Bool
   mut want_port : Int
   mut told_port : Int
@@ -54,17 +58,18 @@ struct GuestDoor {
   mut retried : Bool
 }
 
-fn GuestDoor::new(data : String, sep : String, pid : Int) -> GuestDoor {
-  // (the station's loop never waits on the tokens' lock: one held is refused, and asked again)
-  let files = guest_files_os(data, sep, pid, None)
+fn GuestDoor::new(data : String, sep : String) -> GuestDoor {
+  // (the station's loop never waits on another process's write to the tokens: it is answered 503, and asked again)
+  let store = guest_store_os(data, sep, 0)
   GuestDoor::{
-    files: files,
-    tokens: station_ops::GuestTokenCache::new(files),
+    store: store,
+    tokens: station_ops::GuestTokenCache::new(store),
     draining: [],
     streams: Map::new(),
     srv: None,
     cb: None,
     opened: 0,
+    slot: 0,
     want_enabled: false,
     want_port: 0,
     told_port: 0,
@@ -483,9 +488,11 @@ fn guest_request(ctx : DaemonCtx, st : WholeRuntimeState, door : GuestDoor, port
   if !req.path.starts_with("/v1/guest/") {
     return guest_json_resp(404, Some(base_codec::json_obj([("error", base_codec::json_str("the guest API is /v1/guest/…"))])))
   }
-  let token = match door.tokens.match_authorization(req.header("authorization"), guest_token_home(ctx)) {
-    Some(t) => t
-    None => return guest_json_resp(401, Some(base_codec::json_obj([("error", base_codec::json_str("a guest token is needed: Authorization: Bearer sfg_… (stillfail guest token create)"))])))
+  let home = guest_token_home(ctx)
+  let token = match door.tokens.match_authorization(req.header("authorization"), home) {
+    Ok(Some(t)) => t
+    Err(_) => return guest_json_resp(503, Some(base_codec::json_obj([("error", base_codec::json_str("guest-tokens.db is being changed by another process: try again in a moment"))])))
+    Ok(None) => return guest_json_resp(401, Some(base_codec::json_obj([("error", base_codec::json_str("a guest token is needed: Authorization: Bearer sfg_… (stillfail guest token create)"))])))
   }
   if !st.core.ready {
     return guest_json_resp(503, Some(base_codec::json_obj([("error", base_codec::json_str("station is not ready"))])))
@@ -505,7 +512,7 @@ fn guest_request(ctx : DaemonCtx, st : WholeRuntimeState, door : GuestDoor, port
     }
     return match station_whole::guest_follow(host, token, req.query.get_all("chat")) {
       Ok(f) => {
-        door.streams.set(req.conn_id, GuestStream::{ token_id: token.id, follow: f, greeted: false })
+        door.streams.set(req.conn_id, GuestStream::{ token_id: token.id, workspace: token.workspace, follow: f, greeted: false })
         station_http::HandlerAction::StartChunked(
           200,
           [
@@ -552,7 +559,9 @@ fn guest_door_shut(ctx : DaemonCtx, door : GuestDoor) -> Unit {
       }
       srv.close_with_callbacks(cb)
       // (its listener's close and its connections' still come back: they are its, not the next one's)
-      door.draining.push((srv, cb))
+      if srv.active_connections() > 0 || srv.is_listen_pending() || srv.is_listening() {
+        door.draining.push((srv, cb, door.slot))
+      }
     }
     _ => ()
   }
@@ -581,9 +590,19 @@ fn guest_door_apply(ctx : DaemonCtx, st : WholeRuntimeState) -> Unit {
   if !enabled {
     return
   }
+  // (a token slot no server still closing holds: none free, it opens on a later step)
+  let slot = match guest_free_slot(door) {
+    Some(k) => k
+    None => {
+      door.want_enabled = false
+      door.dirty = true
+      return
+    }
+  }
   door.opened = door.opened + 1
+  door.slot = slot
   let limits = station_http::ServerLimits::{ ..station_http::ServerLimits::default(), max_body_bytes: station_whole::GUEST_BODY_MOST, max_connections: 64 }
-  let srv = station_http::HttpServer::with_tok_offset(ctx.mux_door, limits, GUEST_TOK_BASE + (door.opened % 8) * 10)
+  let srv = station_http::HttpServer::with_tok_offset(ctx.mux_door, limits, GUEST_TOK_BASE + slot * 10)
   let gen = door.opened
   let cb = station_http::ServerCallbacks::new(fn(req : station_http::HttpRequest) -> station_http::HandlerAction {
     if door.opened != gen {
@@ -602,12 +621,30 @@ fn guest_door_apply(ctx : DaemonCtx, st : WholeRuntimeState) -> Unit {
   ctx.log("guest: the local guest API opening port=" + port.to_string())
 }
 
+/// One of the door's 8 token slots after the last one taken that no closing server still holds.
+fn guest_free_slot(door : GuestDoor) -> Option[Int] {
+  for i in 1..<9 {
+    let k = (door.slot + i) % 8
+    let mut held = false
+    for d in door.draining {
+      let (_, _, s) = d
+      if s == k {
+        held = true
+      }
+    }
+    if !held {
+      return Some(k)
+    }
+  }
+  None
+}
+
 /// Each loop step: opened once the agents' door is, kept as config.json says, its port told once it listens.
 fn guest_door_step(ctx : DaemonCtx, st : WholeRuntimeState) -> Unit {
   let door = st.guest
   if !door.started {
-    if st.core.api.hooks.guest_files.is_none() {
-      st.core.api.hooks.guest_files = Some(door.files)
+    if st.core.api.hooks.guest_store.is_none() {
+      st.core.api.hooks.guest_store = Some(door.store)
       st.core.api.hooks.on_guest_tokens_changed = Some(fn() -> Unit { guest_door_recheck(ctx, st) })
     }
     if !st.mcp_announced {
@@ -670,7 +707,7 @@ fn guest_door_done(st : WholeRuntimeState, tok : builders_core::MuxToken, d : ho
     return true
   }
   for i in 0..<door.draining.length() {
-    let (srv, cb) = door.draining[i]
+    let (srv, cb, _) = door.draining[i]
     if srv.handle_done(tok, d, cb) {
       // (done closing once nothing of it is open or on its way)
       if srv.active_connections() == 0 && !srv.is_listen_pending() && !srv.is_listening() {
@@ -686,7 +723,8 @@ fn guest_door_done(st : WholeRuntimeState, tok : builders_core::MuxToken, d : ho
   false
 }
 
-/// Ends every stream whose token no longer counts (revoked, or made for a home workspace that is not the station's now).
+/// Ends every stream whose token no longer counts (revoked, or made for a home workspace that is not the station's now);
+/// tokens not read now (another process writing them) keep their streams until the next look.
 fn guest_door_recheck(ctx : DaemonCtx, st : WholeRuntimeState) -> Unit {
   let door = st.guest
   if door.streams.length() == 0 {
@@ -697,7 +735,7 @@ fn guest_door_recheck(ctx : DaemonCtx, st : WholeRuntimeState) -> Unit {
     (Some(srv), Some(cb)) => {
       for conn in door.streams.keys() {
         match door.streams.get(conn) {
-          Some(s) => if door.tokens.current(s.token_id, home).is_none() {
+          Some(s) => if home != Some(s.workspace) || guest_token_gone(door, s.token_id, home) {
             door.streams.remove(conn)
             let _ = srv.finish_chunked_with_callbacks(conn, [], cb)
           }
@@ -706,6 +744,14 @@ fn guest_door_recheck(ctx : DaemonCtx, st : WholeRuntimeState) -> Unit {
       }
     }
     _ => ()
+  }
+}
+
+/// Whether token `id` is known to count no more (one not read now still counts until the next look).
+fn guest_token_gone(door : GuestDoor, id : String, home : Option[String]) -> Bool {
+  match door.tokens.current(id, home) {
+    Ok(None) => true
+    _ => false
   }
 }
 

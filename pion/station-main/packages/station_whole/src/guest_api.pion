@@ -736,7 +736,11 @@ pub fn guest_mcp(host : GuestHost, t : station_ops::GuestToken, body : String) -
     return if a.status == 200 || a.status == 201 {
       text(a.body.unwrap_or(base_codec::json_null()))
     } else {
-      failed(a)
+      // (a chat made whose first message was not said is an error that still names its session)
+      match a.body {
+        Some(b) if base_codec::json_get(b, "session").is_some() => reply("result", base_codec::json_obj([("content", base_codec::json_arr([base_codec::json_obj([("type", base_codec::json_str("text")), ("text", base_codec::json_str(base_codec::json_stringify(b)))])])), ("isError", base_codec::json_bool(true))]))
+        _ => failed(a)
+      }
     }
   }
   let key = match need_chat() {

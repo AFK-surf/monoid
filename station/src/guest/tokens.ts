@@ -1,22 +1,19 @@
-// The local guest API's tokens (`<data>/guest-tokens.json`, apart from config.json): each kept only as the SHA-256 of
+// The local guest API's tokens (`<data>/guest-tokens.db`, apart from config.json): each kept only as the SHA-256 of
 // what was handed out once (`sfg_<43 base64url chars>`), with an id, a label, a scope and the home workspace it was
 // made for (a token counts only while that is still the station's home). A token is never written in the clear. The
-// file is read on one descriptor opened with O_NOFOLLOW and checked by fstat (a regular file, 1 MiB at most), and
-// written whole (mode 600, atomically). The station's admin routes and `stillfail guest token …`, Node's and Pion's
-// alike, change it only under `<data>/guest-tokens.lock` (made with O_CREAT|O_EXCL, `{pid, at}`; one older than 30 s is
-// taken over), so a token made and one revoked at once are both kept and a revoked one never comes back. The running
-// station reads the file again whenever its stamp changes.
+// file is one SQLite table in DELETE journal mode, made 0600 and never opened through a link; Pion's
+// `station_main/src/guest_store_os.pion` keeps the same file and table. A token is made (`COUNT` < 64, `INSERT`) and
+// revoked (`DELETE`) each in one `BEGIN IMMEDIATE` transaction, so the station's admin routes and `stillfail guest
+// token …`, of either engine, never lose one or bring a revoked one back. The running station waits on no other
+// process (a busy timeout of 0: a table another is writing is answered as not read now, 503); the CLI waits 5 s.
 import { constants } from "node:fs";
-import { open, readFile, stat, unlink } from "node:fs/promises";
+import { open } from "node:fs/promises";
+import { DatabaseSync } from "node:sqlite";
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { join } from "node:path";
-import { writePrivateSoon } from "../ops/files.ts";
-import { wall } from "../ops/fibers.ts";
 
-export const GUEST_TOKENS_FILE = "guest-tokens.json";
-export const GUEST_TOKENS_LOCK = "guest-tokens.lock";
-export const guestTokensPath = (data: string) => join(data, GUEST_TOKENS_FILE);
-const lockPath = (data: string) => join(data, GUEST_TOKENS_LOCK);
+export const GUEST_TOKENS_DB = "guest-tokens.db";
+export const guestTokensPath = (data: string) => join(data, GUEST_TOKENS_DB);
 
 /// What a token may do: `guest` its own chats only; `read` read the home workspace's chats and nothing else (it starts
 /// no agent); `workspace` read the home workspace's chats and write only its own. No scope reaches a member's chat to
@@ -27,15 +24,12 @@ export type GuestScope = (typeof GUEST_SCOPES)[number];
 export type GuestToken = { id: string; label: string; scope: GuestScope; hash: string; createdAt: number; workspace: string };
 /// A token as it is shown: never its hash or the token.
 export type GuestTokenView = Omit<GuestToken, "hash">;
-export type GuestTokens = { version: 1; tokens: GuestToken[] };
 
-/// How many tokens a station keeps, how long a label is, how large the file may be.
+/// How many tokens a station keeps, how long a label is.
 export const GUEST_TOKENS_MOST = 64;
 export const GUEST_LABEL_MOST = 40;
-export const GUEST_TOKENS_FILE_MOST = 1024 * 1024;
-/// The lock: waited for this long at most, and taken over once its holder wrote it this long ago.
-export const GUEST_LOCK_WAIT_MS = 5_000;
-export const GUEST_LOCK_STALE_MS = 30_000;
+/// How long a write another process holds is waited for: the CLI's (the station's own loop waits on none).
+export const GUEST_CLI_BUSY_MS = 5_000;
 const TOKEN = /^sfg_[A-Za-z0-9_-]{43}$/;
 const ID = /^g_[0-9a-f]{8}$/;
 const HASH = /^[0-9a-f]{64}$/;
@@ -66,103 +60,135 @@ export function guestScopeOf(given: unknown): GuestScope {
   return given as GuestScope;
 }
 
-/// The file's tokens; anything malformed (a token with no workspace among it) is refused whole: no one gets in.
-export function parseGuestTokens(text: string): GuestTokens {
-  const raw = JSON.parse(text);
-  if (raw === null || typeof raw !== "object" || raw.version !== 1 || !Array.isArray(raw.tokens)) throw new Error("guest-tokens.json: not version 1");
-  const tokens: GuestToken[] = [];
-  for (const t of raw.tokens) {
-    if (t === null || typeof t !== "object" || typeof t.id !== "string" || !ID.test(t.id) || typeof t.hash !== "string" || !HASH.test(t.hash)
-      || typeof t.createdAt !== "number" || !Number.isSafeInteger(t.createdAt) || typeof t.workspace !== "string" || t.workspace === "") throw new Error("guest-tokens.json: a malformed token");
-    tokens.push({ id: t.id, label: cleanGuestLabel(t.label), scope: guestScopeOf(t.scope), hash: t.hash, createdAt: t.createdAt, workspace: t.workspace });
-  }
-  return { version: 1, tokens };
-}
-
-/// Reads the file on one descriptor opened without following a link, checked to be a regular file of 1 MiB at most;
-/// none there: no tokens.
-export async function readGuestTokens(data: string): Promise<GuestTokens> {
-  let file;
-  try {
-    file = await open(guestTokensPath(data), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return { version: 1, tokens: [] };
-    throw error;
-  }
-  try {
-    const s = await file.stat();
-    if (!s.isFile() || s.size > GUEST_TOKENS_FILE_MOST) throw new Error("guest-tokens.json is not a plain file of 1 MiB at most");
-    return parseGuestTokens(await file.readFile("utf8"));
-  } finally {
-    await file.close();
+/// Said when another process is writing the tokens and the station's loop would not wait for it.
+export const GUEST_TOKENS_BUSY = "guest-tokens.db is being changed by another process: try again in a moment";
+export class GuestTokensBusy extends Error {
+  constructor() {
+    super(GUEST_TOKENS_BUSY);
   }
 }
+const busy = (error: unknown) => /database is locked|SQLITE_BUSY/i.test((error as Error)?.message ?? "");
 
-export const writeGuestTokens = (data: string, tokens: GuestTokens) => writePrivateSoon(guestTokensPath(data), JSON.stringify(tokens, null, 2) + "\n");
+const SCHEMA = "CREATE TABLE IF NOT EXISTS guest_tokens (id TEXT PRIMARY KEY, label TEXT NOT NULL, scope TEXT NOT NULL, hash TEXT NOT NULL, created_at INTEGER NOT NULL, workspace TEXT NOT NULL)";
 
-/// Runs `f` holding `<data>/guest-tokens.lock` (the protocol Pion's `station_ops/src/guest.pion` keeps too).
-export async function withGuestTokensLock<A>(data: string, f: () => Promise<A>): Promise<A> {
-  const path = lockPath(data);
-  const until = wall.now() + GUEST_LOCK_WAIT_MS;
-  for (let wait = 10; ; wait = Math.min(wait * 2, 200)) {
-    try {
-      const file = await open(path, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
+/// A row as kept; anything malformed (a token with no workspace among them) is refused whole: no one gets in.
+function tokenOf(r: Record<string, unknown>): GuestToken {
+  const { id, label, scope, hash, created_at: at, workspace } = r;
+  if (typeof id !== "string" || !ID.test(id) || typeof hash !== "string" || !HASH.test(hash) || typeof at !== "number" || !Number.isSafeInteger(at)
+    || typeof workspace !== "string" || workspace === "") throw new Error("guest-tokens.db: a malformed token");
+  return { id, label: cleanGuestLabel(label), scope: guestScopeOf(scope), hash, createdAt: at, workspace };
+}
+
+/// `<data>/guest-tokens.db`, one connection opened as it is first needed: the file made 0600 if not there, and found
+/// a regular file on a descriptor opened with O_NOFOLLOW, before SQLite opens it. `busyMs`: how long another process's
+/// write is waited for (the station: 0).
+export class GuestTokenDb {
+  readonly data: string;
+  readonly busyMs: number;
+  #db: DatabaseSync | null = null;
+  #opening: Promise<DatabaseSync> | null = null;
+  /// This process's own writes: SQLite's data_version changes only for another connection's.
+  #own = 0;
+  constructor(data: string, busyMs: number) {
+    this.data = data;
+    this.busyMs = busyMs;
+  }
+
+  async #conn(): Promise<DatabaseSync> {
+    if (this.#db !== null) return this.#db;
+    this.#opening ??= (async () => {
+      const path = guestTokensPath(this.data);
+      const file = await open(path, constants.O_RDWR | constants.O_CREAT | constants.O_NOFOLLOW | constants.O_NONBLOCK, 0o600);
       try {
-        await file.writeFile(JSON.stringify({ pid: process.pid, at: wall.now() }));
+        if (!(await file.stat()).isFile()) throw new Error("guest-tokens.db is not a plain file");
+        await file.chmod(0o600);
       } finally {
         await file.close();
       }
-      break;
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-    }
-    // Its holder gone without letting go (a crash): taken over once it is old.
-    let at = Number.NaN;
+      const db = new DatabaseSync(path, { timeout: this.busyMs });
+      try {
+        db.exec("PRAGMA journal_mode = DELETE");
+        db.exec(SCHEMA);
+      } catch (error) {
+        db.close();
+        throw busy(error) ? new GuestTokensBusy() : error;
+      }
+      return db;
+    })().finally(() => {
+      this.#opening = null;
+    });
+    this.#db = await this.#opening;
+    return this.#db;
+  }
+
+  #read<A>(f: () => A): A {
     try {
-      at = Number(JSON.parse(await readFile(path, "utf8")).at);
-    } catch {
-      at = (await stat(path).catch(() => null))?.mtimeMs ?? Number.NaN;
+      return f();
+    } catch (error) {
+      throw busy(error) ? new GuestTokensBusy() : error;
     }
-    if (Number.isFinite(at) && wall.now() - at > GUEST_LOCK_STALE_MS) {
-      await unlink(path).catch(() => {});
-      continue;
-    }
-    if (wall.now() > until) throw new Error("guest-tokens.json is being changed by another process: try again in a moment");
-    await wall.sleep(wait);
   }
-  try {
-    return await f();
-  } finally {
-    await unlink(path).catch(() => {});
-  }
-}
 
-/// A new token for home workspace `workspace`, kept by its hash, the token itself answered once. `now` the machine's
-/// time. None made while the station is in no workspace.
-export async function createGuestToken(data: string, label: unknown, scope: unknown, now: number, workspace: string | null): Promise<GuestTokenView & { token: string }> {
-  const made = { label: cleanGuestLabel(label), scope: guestScopeOf(scope) };
-  if (workspace === null || workspace === "") throw new Error("this station is in no workspace yet: enroll it before making guest tokens");
-  return withGuestTokensLock(data, async () => {
-    const kept = await readGuestTokens(data);
-    if (kept.tokens.length >= GUEST_TOKENS_MOST) throw new Error(`a station keeps at most ${GUEST_TOKENS_MOST} guest tokens: revoke one first`);
-    let id: string;
-    do id = `g_${randomBytes(4).toString("hex")}`; while (kept.tokens.some((t) => t.id === id));
+  /// Every kept token (a malformed table: an error).
+  async tokens(): Promise<GuestToken[]> {
+    const db = await this.#conn();
+    return this.#read(() => db.prepare("SELECT id, label, scope, hash, created_at, workspace FROM guest_tokens ORDER BY created_at, id LIMIT 256").all()).map(tokenOf);
+  }
+
+  /// What changes whenever a process changed the tokens.
+  async stamp(): Promise<string> {
+    const db = await this.#conn();
+    const v = this.#read(() => db.prepare("PRAGMA data_version").get())?.data_version;
+    return `${v}:${this.#own}`;
+  }
+
+  async #write<A>(f: (db: DatabaseSync) => A): Promise<A> {
+    const db = await this.#conn();
+    try {
+      db.exec("BEGIN IMMEDIATE");
+    } catch (error) {
+      throw busy(error) ? new GuestTokensBusy() : error;
+    }
+    try {
+      const out = f(db);
+      db.exec("COMMIT");
+      this.#own++;
+      return out;
+    } catch (error) {
+      if (db.isTransaction) db.exec("ROLLBACK");
+      throw busy(error) ? new GuestTokensBusy() : error;
+    }
+  }
+
+  /// A new token for home workspace `workspace`, kept by its hash, the token itself answered once. `now` the
+  /// machine's time. None made while the station is in no workspace.
+  async create(label: unknown, scope: unknown, now: number, workspace: string | null): Promise<GuestTokenView & { token: string }> {
+    const made = { label: cleanGuestLabel(label), scope: guestScopeOf(scope) };
+    if (workspace === null || workspace === "") throw new Error("this station is in no workspace yet: enroll it before making guest tokens");
     const token = `sfg_${randomBytes(32).toString("base64url")}`;
-    const row: GuestToken = { id, ...made, hash: hashGuestToken(token), createdAt: now, workspace };
-    await writeGuestTokens(data, { version: 1, tokens: [...kept.tokens, row] });
-    return { ...guestView(row), token };
-  });
-}
+    for (let i = 0; i < 8; i++) {
+      const row: GuestToken = { id: `g_${randomBytes(4).toString("hex")}`, ...made, hash: hashGuestToken(token), createdAt: now, workspace };
+      const kept = await this.#write((db) => {
+        const n = Number(db.prepare("SELECT COUNT(*) AS n FROM guest_tokens").get()?.n ?? 0);
+        if (n >= GUEST_TOKENS_MOST) throw new Error(`a station keeps at most ${GUEST_TOKENS_MOST} guest tokens: revoke one first`);
+        if (db.prepare("SELECT 1 AS one FROM guest_tokens WHERE id = ?").get(row.id) !== undefined) return false;
+        db.prepare("INSERT INTO guest_tokens (id, label, scope, hash, created_at, workspace) VALUES (?, ?, ?, ?, ?, ?)").run(row.id, row.label, row.scope, row.hash, row.createdAt, row.workspace);
+        return true;
+      });
+      if (kept) return { ...guestView(row), token };
+    }
+    throw new Error("no free guest token id: try again");
+  }
 
-/// Revokes a token; whether there was one.
-export async function revokeGuestToken(data: string, id: string): Promise<boolean> {
-  return withGuestTokensLock(data, async () => {
-    const kept = await readGuestTokens(data);
-    const tokens = kept.tokens.filter((t) => t.id !== id);
-    if (tokens.length === kept.tokens.length) return false;
-    await writeGuestTokens(data, { version: 1, tokens });
-    return true;
-  });
+  /// Revokes a token; whether there was one.
+  revoke(id: string): Promise<boolean> {
+    return this.#write((db) => Number(db.prepare("DELETE FROM guest_tokens WHERE id = ?").run(id).changes) > 0);
+  }
+
+  close(): void {
+    this.#db?.close();
+    this.#db = null;
+  }
 }
 
 /// The token a request's bearer is, compared in constant time against every kept hash; null: none.
@@ -174,28 +200,24 @@ export function matchGuestToken(tokens: readonly GuestToken[], bearer: string): 
   return found;
 }
 
-/// The tokens as the file has them now, read again only when its size, time or inode changed (looked at as a request
-/// or a push comes, never on a timer). An unreadable or malformed file lets no one in.
+/// The tokens as `guest-tokens.db` has them now, read again only when its stamp changed (looked at as a request or a
+/// push comes, never on a timer). A malformed table lets no one in; one another process is writing now throws
+/// `GuestTokensBusy` (a request is answered 503, a stream kept until the next look).
 export class GuestTokenCache {
   #stamp = "";
   #tokens: GuestToken[] = [];
-  readonly data: string;
-  constructor(data: string) {
-    this.data = data;
+  readonly db: GuestTokenDb;
+  constructor(db: GuestTokenDb) {
+    this.db = db;
   }
 
   async tokens(): Promise<GuestToken[]> {
-    let now: string;
-    try {
-      const s = await stat(guestTokensPath(this.data));
-      now = `${s.size}:${s.mtimeMs}:${s.ino}`;
-    } catch {
-      now = "none";
-    }
+    const now = await this.db.stamp();
     if (now !== this.#stamp) {
       try {
-        this.#tokens = (await readGuestTokens(this.data)).tokens;
-      } catch {
+        this.#tokens = await this.db.tokens();
+      } catch (error) {
+        if (error instanceof GuestTokensBusy) throw error;
         this.#tokens = [];
       }
       this.#stamp = now;

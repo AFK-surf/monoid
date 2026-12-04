@@ -32,7 +32,7 @@ fn dispatch_guest_api_op(
     Ok(c) => c
     Err(e) => return Some(Err(e))
   }
-  let files = match hooks.guest_files {
+  let store = match hooks.guest_store {
     Some(f) => f
     None => return Some(Err(station_api::ApiError::new(503, "the station is starting: try again in a moment")))
   }
@@ -41,7 +41,7 @@ fn dispatch_guest_api_op(
     return Some(Err(api_forbid("the local guest API is this station's home workspace's: ask there")))
   }
   if op == "guest.get" {
-    return Some(Ok(station_ops::guest_status_json(files, cfg.raw())))
+    return Some(Ok(station_ops::guest_status_json(store, cfg.raw())))
   }
   if !req.viewer.manages_station() {
     return Some(Err(api_forbid(GUEST_MANAGERS_ONLY)))
@@ -62,7 +62,7 @@ fn dispatch_guest_api_op(
       Err(e) => return Some(Err(api_bad(e)))
     }
     return match cfg.update(fn(raw : base_codec::Json) -> base_codec::Json { json_obj_set(raw, "guestApi", Some(next)) }) {
-      Ok(_) => Some(Ok(station_ops::guest_status_json(files, cfg.raw())))
+      Ok(_) => Some(Ok(station_ops::guest_status_json(store, cfg.raw())))
       Err(e) => Some(Err(api_bad(station_ops::config_err_msg(e))))
     }
   }
@@ -70,20 +70,31 @@ fn dispatch_guest_api_op(
     if req.viewer.workspace.length() == 0 {
       return Some(Err(station_api::ApiError::new(409, "this station is in no workspace yet: enroll it before making guest tokens")))
     }
-    return match station_ops::create_guest_token(files, base_codec::json_get(body, "label"), base_codec::json_get(body, "scope"), now_ms, random, req.viewer.workspace) {
+    return match station_ops::create_guest_token(store, base_codec::json_get(body, "label"), base_codec::json_get(body, "scope"), now_ms, random, req.viewer.workspace) {
       Ok(j) => Some(Ok(j))
-      Err(e) => Some(Err(api_bad(e)))
+      Err(e) => Some(Err(guest_store_refused(e, true)))
     }
   }
   if op == "guest.tokens.revoke" && params.length() >= 1 {
-    return match station_ops::revoke_guest_token(files, params[0]) {
+    return match station_ops::revoke_guest_token(store, params[0]) {
       Ok(true) => {
         told()
         Some(Ok(base_codec::json_obj([("ok", base_codec::json_bool(true))])))
       }
       Ok(false) => Some(Err(api_not_found("no guest token " + params[0])))
-      Err(e) => Some(Err(api_internal(e)))
+      Err(e) => Some(Err(guest_store_refused(e, false)))
     }
   }
   None
+}
+
+/// Another process writing the tokens now is a 503 to ask again; what was asked wrong, a 400.
+fn guest_store_refused(e : String, asked : Bool) -> station_api::ApiError {
+  if e.ends_with("try again in a moment") || e.starts_with("guest-tokens.db") {
+    station_api::ApiError::new(503, e)
+  } else if asked {
+    api_bad(e)
+  } else {
+    api_internal(e)
+  }
 }

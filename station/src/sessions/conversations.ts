@@ -1,7 +1,8 @@
 // What agents do in their own conversations (the Rust station's hub.rs: chat_post, chat_state, chat_history, slack_api and
 // what they rest on): post (with files and a card, ending the turn or not), record how the turn ends, read a thread,
 // and call Slack as their bot. What a tool says of the turn reaches its session's actor, in turn with the rest.
-import { mkdir, realpath, rm, stat } from "node:fs/promises";
+import { constants } from "node:fs";
+import { mkdir, open, realpath, rm, stat } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, sep } from "node:path";
 import { PlaceRefused } from "../ops/places.ts";
 import { wall } from "../ops/fibers.ts";
@@ -38,10 +39,9 @@ import { shownFactsSoon } from "./image-size.ts";
 import { dir as thumbsDir, keep } from "../drive/thumbs.ts";
 import { INTERNAL_CONNECT } from "./internal.ts";
 import { namedLocalPaths, prepare } from "./local-links.ts";
-import { isGuestName } from "./starter.ts";
 import { suggestArchive } from "./review.ts";
 import { cleanTitle, nameChat } from "./titles.ts";
-import { copyAttachment } from "./attachment-copy.ts";
+import { copyAttachment, copyOpenedAttachment } from "./attachment-copy.ts";
 import { chatOf, header, keptOut, sender } from "./messages.ts";
 
 type Json = any;
@@ -218,7 +218,7 @@ const recentThreadIds = (hub: Hub, key: string) => hub.store.recentSessionThread
 /// `home` it is), with no card (none waits on a member), and files only from its own workspace, resolved through every
 /// link. Checked before anything is staged or posted, `send`'s held post included (it was checked as it was held).
 export async function guestChatRefusal(hub: Hub, key: string, args: Args, posting: boolean): Promise<string | null> {
-  if (!isGuestName(hub.store.starter(key) ?? "")) return null;
+  if (!hub.store.startedByGuest(key)) return null;
   const own = "a chat a local guest started posts and reads only in its own chat";
   if (feishuTargetOf(args.to) !== null) return own;
   let thread: SessionThread;
@@ -348,8 +348,14 @@ export async function attach(hub: Hub, key: string, paths: string[], into: strin
   // Copied off the station's thread: a large file, or one read back from disk on a machine short of memory, held it
   // for up to 10 seconds a post (a station, 2026-10-28).
   const out: Attachment[] = [];
+  const guest = hub.store.startedByGuest(key);
   for (const given of paths) {
     const path = isAbsolute(given) ? given : join(row.workspace, given);
+    if (guest) {
+      const { name, copy, size } = await attachGuests(row.workspace, path, given, dir, hub.now());
+      out.push({ name, path: copy, size, ...(await shownFactsSoon(copy)) } satisfies Attachment);
+      continue;
+    }
     let meta;
     try {
       meta = await stat(path);
@@ -364,6 +370,37 @@ export async function attach(hub: Hub, key: string, paths: string[], into: strin
     out.push({ name, path: copy, size: meta.size, ...(await shownFactsSoon(copy)) } satisfies Attachment);
   }
   return out;
+}
+
+/// A file of a guest's chat copied as it was checked (guestChatRefusal): found inside its workspace's real path, opened
+/// there without following a link, and taken only if what was opened is still the file at that real path (no part of
+/// it swapped for a link meanwhile), so a file put in its place after the check is never what goes.
+async function attachGuests(workspace: string, path: string, given: string, dir: string, now: number): Promise<{ name: string; copy: string; size: number }> {
+  let room: string;
+  let real: string;
+  try {
+    room = await realpath(workspace);
+    real = await realpath(path);
+  } catch {
+    throw new Error(`no such file: ${given}`);
+  }
+  if (!real.startsWith(room.endsWith(sep) ? room : `${room}${sep}`)) throw new Error(`${given} is outside this chat's workspace: a chat a local guest started posts only its own files`);
+  let file;
+  try {
+    file = await open(real, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  } catch {
+    throw new Error(`${given} is not a plain file of this chat's workspace (a link is never followed)`);
+  }
+  try {
+    const opened = await file.stat();
+    if (!opened.isFile()) throw new Error(`not a file: ${given}`);
+    if (opened.size > 50 * 1024 * 1024) throw new Error(`too large (over 50 MB): ${given}`);
+    const there = await stat(real).catch(() => null);
+    if (there === null || there.ino !== opened.ino || there.dev !== opened.dev || (await realpath(real).catch(() => null)) !== real) throw new Error(`${given} changed as it was attached: post it again`);
+    return { name: basename(path), copy: await copyOpenedAttachment(file, dir, basename(path), now), size: opened.size };
+  } finally {
+    await file.close();
+  }
 }
 
 /// Why a card may not wait for `assignee` in chat `thread`, or null: it is an account an agent runs on here (a profile's

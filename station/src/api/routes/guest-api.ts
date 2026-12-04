@@ -9,7 +9,7 @@ import type { ConfigFile } from "../../ops/config.ts";
 import { wall } from "../../ops/fibers.ts";
 import { checkGuestApi, guestApiOf } from "../../guest/config.ts";
 import { guestRunFile } from "../../guest/server.ts";
-import { GUEST_SCOPES, createGuestToken, guestView, readGuestTokens, revokeGuestToken } from "../../guest/tokens.ts";
+import { GUEST_SCOPES, GuestTokenDb, GuestTokensBusy, guestView } from "../../guest/tokens.ts";
 
 export type GuestRoutesDeps = { config: ConfigFile; data: string; changed?: () => void };
 
@@ -35,15 +35,21 @@ function body(r: Request): Record<string, unknown> {
   return v;
 }
 
-export const guestStatus = async (config: ConfigFile, data: string) => ({
+export const guestStatus = async (config: ConfigFile, data: string, tokens: GuestTokenDb) => ({
   ...guestApiOf(config.raw()),
   listening: await listening(data),
   scopes: GUEST_SCOPES,
-  tokens: (await readGuestTokens(data).catch(() => ({ tokens: [] }))).tokens.map(guestView),
+  tokens: (await tokens.tokens().catch(() => [])).map(guestView),
 });
 
-export const routes = ({ config, data, changed }: GuestRoutesDeps): Route[] => [
-  { method: "GET", pattern: /^\/guest-api$/, handle: async (r: Request) => (homeOnly(r) ? error(403, HOME_ONLY) : json(200, JSON.stringify(await guestStatus(config, data)))) },
+/// Another process writing the tokens now: a 503 to ask again.
+const refused = (e: unknown, status = 400) => error(e instanceof GuestTokensBusy ? 503 : status, (e as Error).message);
+
+export const routes = ({ config, data, changed }: GuestRoutesDeps): Route[] => {
+  // (the tokens' own connection: the station's loop waits on no other process's write)
+  const tokens = new GuestTokenDb(data, 0);
+  return [
+  { method: "GET", pattern: /^\/guest-api$/, handle: async (r: Request) => (homeOnly(r) ? error(403, HOME_ONLY) : json(200, JSON.stringify(await guestStatus(config, data, tokens)))) },
   {
     method: "PUT",
     pattern: /^\/guest-api$/,
@@ -64,7 +70,7 @@ export const routes = ({ config, data, changed }: GuestRoutesDeps): Route[] => [
         return error(400, (e as Error).message);
       }
       changed?.();
-      return json(200, JSON.stringify(await guestStatus(config, data)));
+      return json(200, JSON.stringify(await guestStatus(config, data, tokens)));
     },
   },
   {
@@ -76,9 +82,9 @@ export const routes = ({ config, data, changed }: GuestRoutesDeps): Route[] => [
       try {
         const i = body(r);
         if (!r.viewer.workspace) return error(409, "this station is in no workspace yet: enroll it before making guest tokens");
-        return json(201, JSON.stringify(await createGuestToken(data, i.label, i.scope, wall.now(), r.viewer.workspace || null)));
+        return json(201, JSON.stringify(await tokens.create(i.label, i.scope, wall.now(), r.viewer.workspace || null)));
       } catch (e) {
-        return error(400, (e as Error).message);
+        return refused(e);
       }
     },
   },
@@ -88,7 +94,12 @@ export const routes = ({ config, data, changed }: GuestRoutesDeps): Route[] => [
     handle: async (r: Request, [id]): Promise<Answer> => {
       if (homeOnly(r)) return error(403, HOME_ONLY);
       if (!manages(r)) return error(403, MANAGERS_ONLY);
-      return (await revokeGuestToken(data, id!)) ? json(200, JSON.stringify({ ok: true })) : error(404, `no guest token ${id}`);
+      try {
+        return (await tokens.revoke(id!)) ? json(200, JSON.stringify({ ok: true })) : error(404, `no guest token ${id}`);
+      } catch (e) {
+        return refused(e, 500);
+      }
     },
   },
-];
+  ];
+};
