@@ -15,16 +15,16 @@ pub let GUEST_LABEL_MOST : Int = 40
 let GUEST_TOKENS_FILE_MOST : Int64 = 1048576L
 
 /// The only tools a chat a guest started runs or is told of (Node `station/src/sessions/starter.ts`): its own chat's
-/// words and state, and its own jobs. Everything else, `station_tool`, a third-party MCP server's and any tool added
+/// words and state (no jobs: a job outlives a turn, and a web service's port is the workspace's). Everything else, `station_tool`, a third-party MCP server's and any tool added
 /// later included, is refused.
-pub let GUEST_ALLOWED_TOOLS : Array[String] = ["chat_post", "chat_state", "chat_history", "job_start", "job_list", "job_log", "job_stop"]
+pub let GUEST_ALLOWED_TOOLS : Array[String] = ["chat_post", "chat_state", "chat_history"]
 
 /// Whether a chat a guest started may run or see `tool`.
 pub fn guest_may_use(tool : String) -> Bool {
   station_common::str_array_contains(GUEST_ALLOWED_TOOLS, tool)
 }
 
-pub let GUEST_STARTER_REFUSED : String = "This chat was started by a local guest (a program on this machine through the station's guest API), not by a workspace member: it uses only its own chat and jobs: no member's secrets, passwords, sign-ins, phones, devices, rigs or git identities, no other chats or stations, no station-wide search. Ask a workspace member to do this in a chat of their own."
+pub let GUEST_STARTER_REFUSED : String = "This chat was started by a local guest (a program on this machine through the station's guest API), not by a workspace member: it uses only its own chat: no member's secrets, passwords, sign-ins, phones, devices, rigs or git identities, no other chats or stations, no station-wide search. Ask a workspace member to do this in a chat of their own."
 
 /// Whether `person` is a local guest (`guest:<token id>`): no member's memory, vault, device or rig is theirs.
 pub fn is_guest_name(person : String) -> Bool {
@@ -95,6 +95,8 @@ pub struct GuestToken {
   pub level : String
   pub hash : String
   pub created_at : Int64
+  /// The home workspace it was made for: it counts only while that is the station's home.
+  pub workspace : String
 }
 
 pub fn guest_tokens_path(data : String, sep : String = "/") -> String {
@@ -171,12 +173,13 @@ pub fn parse_guest_tokens(text : String) -> Result[Array[GuestToken], String] {
       Some(n) => n
       None => return Err("guest-tokens.json: a malformed token")
     }
-    if !is_guest_id(id) || !station_common::is_lower_hex_len(hash, 64) {
+    let ws = station_common::json_str_field(t, "workspace").unwrap_or("")
+    if !is_guest_id(id) || !station_common::is_lower_hex_len(hash, 64) || ws.length() == 0 {
       return Err("guest-tokens.json: a malformed token")
     }
     let label = clean_guest_label(base_codec::json_get(t, "label"))?
     let level = guest_scope_of(base_codec::json_get(t, "scope"))?
-    out.push(GuestToken::{ id: id, label: label, level: level, hash: hash, created_at: at })
+    out.push(GuestToken::{ id: id, label: label, level: level, hash: hash, created_at: at, workspace: ws })
   }
   Ok(out)
 }
@@ -188,6 +191,7 @@ pub fn guest_token_view(t : GuestToken) -> base_codec::Json {
     ("label", base_codec::json_str(t.label)),
     ("scope", base_codec::json_str(t.level)),
     ("createdAt", base_codec::json_int64(t.created_at)),
+    ("workspace", base_codec::json_str(t.workspace)),
   ])
 }
 
@@ -201,35 +205,144 @@ pub fn guest_tokens_text(tokens : Array[GuestToken]) -> String {
         ("scope", base_codec::json_str(t.level)),
         ("hash", base_codec::json_str(t.hash)),
         ("createdAt", base_codec::json_int64(t.created_at)),
+        ("workspace", base_codec::json_str(t.workspace)),
       ]),
     )
   }
   base_codec::json_stringify(base_codec::json_obj([("version", base_codec::json_int(1)), ("tokens", base_codec::json_arr(rows))])) + "\n"
 }
 
-/// Reads the file, refusing a link in its place; none there: no tokens.
-pub fn read_guest_tokens(fs : OpsFs, data : String, sep : String = "/") -> Result[Array[GuestToken], String] {
+/// The files the tokens live in (`station_main` gives the system's: `guest-tokens.json` read on one descriptor opened
+/// with O_NOFOLLOW and checked by fstat, written atomically 0600, the lock made with O_CREAT|O_EXCL; tests give
+/// `guest_files_of_ops`). Node's `station/src/guest/tokens.ts` keeps the same files and lock protocol.
+pub struct GuestFiles {
+  /// `guest-tokens.json`'s text; `None`: not there.
+  pub read_tokens : () -> Result[Option[String], String]
+  pub write_tokens : (String) -> Result[Unit, String]
+  /// What changes as the file does (size, time, inode).
+  pub stamp : () -> String
+  /// `guest-tokens.lock` made with `text` only if there is none: whether it was.
+  pub lock_try : (String) -> Result[Bool, String]
+  pub lock_read : () -> Option[String]
+  pub lock_drop : () -> Unit
+  /// `run/guest.json`'s text, where the station said it listens.
+  pub read_run : () -> Option[String]
+  pub now_ms : () -> Int64
+  /// How a caller that may wait waits (the CLI); `None`: never waits, a held lock is refused (the station's loop).
+  pub sleep_ms : Option[(Int64) -> Unit]
+  pub pid : Int
+}
+
+pub let GUEST_LOCK_WAIT_MS : Int64 = 5000L
+pub let GUEST_LOCK_STALE_MS : Int64 = 30000L
+
+/// `GuestFiles` over an `OpsFs` (tests, and where no descriptor-level primitives are at hand): a link in the file's
+/// place refused by `lstat`, the lock made only where `lstat` finds none.
+pub fn guest_files_of_ops(fs : OpsFs, data : String, sep : String = "/", pid : Int = 0, now_ms : () -> Int64 = fn() -> Int64 { 0L }) -> GuestFiles {
   let path = guest_tokens_path(data, sep=sep)
-  match (fs.lstat)(path) {
-    Ok(m) => if m.is_link || !m.is_file || m.size > GUEST_TOKENS_FILE_MOST {
-      return Err("guest-tokens.json is not a plain file of the station's")
-    }
-    Err(FsErr::NotFound) => return Ok([])
-    Err(e) => return Err("guest-tokens.json not read: " + fs_err_msg(e))
-  }
-  match (fs.read_bytes)(path) {
-    Ok(raw) => parse_guest_tokens(raw.to_string())
-    Err(FsErr::NotFound) => Ok([])
-    Err(e) => Err("guest-tokens.json not read: " + fs_err_msg(e))
+  let lock = nodepath::join(sep, [data, "guest-tokens.lock"])
+  let seq : Array[Int] = [0]
+  GuestFiles::{
+    read_tokens: fn() -> Result[Option[String], String] {
+      match (fs.lstat)(path) {
+        Ok(m) => if m.is_link || !m.is_file || m.size > GUEST_TOKENS_FILE_MOST {
+          return Err("guest-tokens.json is not a plain file of 1 MiB at most")
+        }
+        Err(FsErr::NotFound) => return Ok(None)
+        Err(e) => return Err("guest-tokens.json not read: " + fs_err_msg(e))
+      }
+      match (fs.read_bytes)(path) {
+        Ok(raw) => Ok(Some(raw.to_string()))
+        Err(FsErr::NotFound) => Ok(None)
+        Err(e) => Err("guest-tokens.json not read: " + fs_err_msg(e))
+      }
+    },
+    write_tokens: fn(text : String) -> Result[Unit, String] {
+      seq[0] = seq[0] + 1
+      match write_private(fs, path, text.to_bytes(), pid, seq[0], sep=sep) {
+        Ok(_) => Ok(())
+        Err(e) => Err("guest-tokens.json not written: " + fs_err_msg(e))
+      }
+    },
+    stamp: fn() -> String {
+      match (fs.lstat)(path) {
+        Ok(m) => m.size.to_string() + ":" + m.mtime_exact + ":" + m.ino.to_string() + ":" + m.is_link.to_string()
+        Err(_) => "none"
+      }
+    },
+    lock_try: fn(text : String) -> Result[Bool, String] {
+      match (fs.lstat)(lock) {
+        Ok(_) => Ok(false)
+        Err(_) => match (fs.write_bytes)(lock, text.to_bytes(), 384) {
+          Ok(_) => Ok(true)
+          Err(e) => Err(fs_err_msg(e))
+        }
+      }
+    },
+    lock_read: fn() -> Option[String] {
+      match (fs.read_bytes)(lock) {
+        Ok(b) => Some(b.to_string())
+        Err(_) => None
+      }
+    },
+    lock_drop: fn() -> Unit { let _ = (fs.remove)(lock) },
+    read_run: fn() -> Option[String] {
+      match (fs.read_bytes)(guest_run_path(data, sep=sep)) {
+        Ok(b) => Some(b.to_string())
+        Err(_) => None
+      }
+    },
+    now_ms: now_ms,
+    sleep_ms: None,
+    pid: pid,
   }
 }
 
-/// Writes the file whole, mode 600, through a file of its own renamed over it (never through a link).
-pub fn write_guest_tokens(fs : OpsFs, data : String, tokens : Array[GuestToken], pid : Int, seq : Int, sep : String = "/") -> Result[Unit, String] {
-  match write_private(fs, guest_tokens_path(data, sep=sep), guest_tokens_text(tokens).to_bytes(), pid, seq, sep=sep) {
-    Ok(_) => Ok(())
-    Err(e) => Err("guest-tokens.json not written: " + fs_err_msg(e))
+/// Reads the tokens; none there: no tokens.
+pub fn read_guest_tokens(files : GuestFiles) -> Result[Array[GuestToken], String] {
+  match (files.read_tokens)()? {
+    Some(text) => parse_guest_tokens(text)
+    None => Ok([])
   }
+}
+
+/// Runs `f` holding `<data>/guest-tokens.lock` (`{pid, at}`; one written more than 30 s ago is taken over). A caller
+/// that may wait tries for 5 s; one that may not is refused at once while another holds it.
+pub fn with_guest_lock[A](files : GuestFiles, f : () -> Result[A, String]) -> Result[A, String] {
+  let until = (files.now_ms)() + GUEST_LOCK_WAIT_MS
+  let mut wait = 10L
+  while true {
+    let text = base_codec::json_stringify(base_codec::json_obj([("pid", base_codec::json_int(files.pid)), ("at", base_codec::json_int64((files.now_ms)()))]))
+    if (files.lock_try)(text)? {
+      break
+    }
+    // Its holder gone without letting go (a crash): taken over once it is old.
+    let at = match (files.lock_read)() {
+      Some(t) => match base_codec::json_parse(t) {
+        base_codec::JsonParseResult::Ok(j) => station_common::json_int64_field(j, "at")
+        _ => None
+      }
+      None => None
+    }
+    match at {
+      Some(a) if (files.now_ms)() - a > GUEST_LOCK_STALE_MS => {
+        (files.lock_drop)()
+        continue
+      }
+      _ => ()
+    }
+    match files.sleep_ms {
+      Some(sleep) if (files.now_ms)() < until => {
+        // timer: a bounded backoff while another process holds the tokens' lock
+        sleep(wait)
+        wait = if wait * 2L > 200L { 200L } else { wait * 2L }
+      }
+      _ => return Err("guest-tokens.json is being changed by another process: try again in a moment")
+    }
+  }
+  let out = f()
+  (files.lock_drop)()
+  out
 }
 
 pub fn hash_guest_token(token : String) -> String {
@@ -238,39 +351,41 @@ pub fn hash_guest_token(token : String) -> String {
 
 /// A new token, kept by its hash: `(view with "token", the token)`. `random` gives CSPRNG bytes.
 pub fn create_guest_token(
-  fs : OpsFs,
-  data : String,
+  files : GuestFiles,
   label : Option[base_codec::Json],
   asked_scope : Option[base_codec::Json],
   now : Int64,
   random : (Int) -> Result[Bytes, String],
-  pid : Int = 0,
-  sep : String = "/",
+  workspace : String,
 ) -> Result[base_codec::Json, String] {
   let clean = clean_guest_label(label)?
   let sc = guest_scope_of(asked_scope)?
-  let kept = read_guest_tokens(fs, data, sep=sep)?
-  if kept.length() >= GUEST_TOKENS_MOST {
-    return Err("a station keeps at most " + GUEST_TOKENS_MOST.to_string() + " guest tokens: revoke one first")
+  if workspace.length() == 0 {
+    return Err("this station is in no workspace yet: enroll it before making guest tokens")
   }
-  let mut id = ""
-  while id.length() == 0 || guest_token_of(kept, id).is_some() {
-    id = "g_" + crypto::bytes_to_hex(random(4)?)
-  }
-  let token = "sfg_" + base_codec::base64url_encode(random(32)?)
-  let row = GuestToken::{ id: id, label: clean, level: sc, hash: hash_guest_token(token), created_at: now }
-  let next = kept.copy()
-  next.push(row)
-  write_guest_tokens(fs, data, next, pid, next.length(), sep=sep)?
-  Ok(
-    base_codec::json_obj([
-      ("id", base_codec::json_str(row.id)),
-      ("label", base_codec::json_str(row.label)),
-      ("scope", base_codec::json_str(row.level)),
-      ("createdAt", base_codec::json_int64(row.created_at)),
-      ("token", base_codec::json_str(token)),
-    ]),
-  )
+  with_guest_lock(files, fn() -> Result[base_codec::Json, String] {
+    let kept = read_guest_tokens(files)?
+    if kept.length() >= GUEST_TOKENS_MOST {
+      return Err("a station keeps at most " + GUEST_TOKENS_MOST.to_string() + " guest tokens: revoke one first")
+    }
+    let mut id = ""
+    while id.length() == 0 || guest_token_of(kept, id).is_some() {
+      id = "g_" + crypto::bytes_to_hex(random(4)?)
+    }
+    let token = "sfg_" + base_codec::base64url_encode(random(32)?)
+    let row = GuestToken::{ id: id, label: clean, level: sc, hash: hash_guest_token(token), created_at: now, workspace: workspace }
+    let next = kept.copy()
+    next.push(row)
+    (files.write_tokens)(guest_tokens_text(next))?
+    match guest_token_view(row) {
+      base_codec::Json::Obj(f) => {
+        let fields = f.copy()
+        fields.push(("token", base_codec::json_str(token)))
+        Ok(base_codec::Json::Obj(fields))
+      }
+      other => Ok(other)
+    }
+  })
 }
 
 pub fn guest_token_of(tokens : Array[GuestToken], id : String) -> Option[GuestToken] {
@@ -283,19 +398,21 @@ pub fn guest_token_of(tokens : Array[GuestToken], id : String) -> Option[GuestTo
 }
 
 /// Revokes a token; whether there was one.
-pub fn revoke_guest_token(fs : OpsFs, data : String, id : String, pid : Int = 0, sep : String = "/") -> Result[Bool, String] {
-  let kept = read_guest_tokens(fs, data, sep=sep)?
-  let next : Array[GuestToken] = []
-  for t in kept {
-    if t.id != id {
-      next.push(t)
+pub fn revoke_guest_token(files : GuestFiles, id : String) -> Result[Bool, String] {
+  with_guest_lock(files, fn() -> Result[Bool, String] {
+    let kept = read_guest_tokens(files)?
+    let next : Array[GuestToken] = []
+    for t in kept {
+      if t.id != id {
+        next.push(t)
+      }
     }
-  }
-  if next.length() == kept.length() {
-    return Ok(false)
-  }
-  write_guest_tokens(fs, data, next, pid, kept.length(), sep=sep)?
-  Ok(true)
+    if next.length() == kept.length() {
+      return Ok(false)
+    }
+    (files.write_tokens)(guest_tokens_text(next))?
+    Ok(true)
+  })
 }
 
 fn ct_eq_hex(a : String, b : String) -> Bool {
@@ -340,26 +457,21 @@ pub fn match_guest_token(tokens : Array[GuestToken], bearer : String) -> Option[
   found
 }
 
-/// The tokens as the file has them now, read again only when its stamp changed (looked at as a request comes).
+/// The tokens as the file has them now, read again only when its stamp changed (looked at as a request or a push comes).
 pub struct GuestTokenCache {
-  pub fs : OpsFs
-  pub data : String
-  pub sep : String
+  pub files : GuestFiles
   mut stamp : String
   mut tokens : Array[GuestToken]
 }
 
-pub fn GuestTokenCache::new(fs : OpsFs, data : String, sep : String = "/") -> GuestTokenCache {
-  GuestTokenCache::{ fs: fs, data: data, sep: sep, stamp: "", tokens: [] }
+pub fn GuestTokenCache::new(files : GuestFiles) -> GuestTokenCache {
+  GuestTokenCache::{ files: files, stamp: "", tokens: [] }
 }
 
-pub fn GuestTokenCache::current(self : GuestTokenCache) -> Array[GuestToken] {
-  let now = match (self.fs.lstat)(guest_tokens_path(self.data, sep=self.sep)) {
-    Ok(m) => m.size.to_string() + ":" + m.mtime_exact + ":" + m.ino.to_string() + ":" + m.is_link.to_string()
-    Err(_) => "none"
-  }
+pub fn GuestTokenCache::all(self : GuestTokenCache) -> Array[GuestToken] {
+  let now = (self.files.stamp)()
   if now != self.stamp {
-    self.tokens = match read_guest_tokens(self.fs, self.data, sep=self.sep) {
+    self.tokens = match read_guest_tokens(self.files) {
       Ok(t) => t
       Err(_) => []
     }
@@ -368,7 +480,19 @@ pub fn GuestTokenCache::current(self : GuestTokenCache) -> Array[GuestToken] {
   self.tokens
 }
 
-pub fn GuestTokenCache::match_authorization(self : GuestTokenCache, authorization : Option[String]) -> Option[GuestToken] {
+/// The token `id` if it still counts for home workspace `home` (`None`: in none, or removed).
+pub fn GuestTokenCache::current(self : GuestTokenCache, id : String, home : Option[String]) -> Option[GuestToken] {
+  match (guest_token_of(self.all(), id), home) {
+    (Some(t), Some(h)) if t.workspace == h => Some(t)
+    _ => None
+  }
+}
+
+pub fn GuestTokenCache::match_authorization(self : GuestTokenCache, authorization : Option[String], home : Option[String]) -> Option[GuestToken] {
+  let h = match home {
+    Some(w) => w
+    None => return None
+  }
   let a = match authorization {
     Some(h) => station_common::trim_ascii(h)
     None => return None
@@ -376,30 +500,33 @@ pub fn GuestTokenCache::match_authorization(self : GuestTokenCache, authorizatio
   if a.length() < 8 || station_common::ascii_lower(a.slice(0, 7)) != "bearer " {
     return None
   }
-  match_guest_token(self.current(), station_common::trim_ascii(a.slice(7, a.length())))
+  match match_guest_token(self.all(), station_common::trim_ascii(a.slice(7, a.length()))) {
+    Some(t) if t.workspace == h => Some(t)
+    _ => None
+  }
 }
 
 // ── what the pages and `stillfail guest` say of it ──
 
 /// Where it listens now, as the running station said it (`run/guest.json`).
-fn guest_listening(fs : OpsFs, data : String, sep : String) -> base_codec::Json {
-  match (fs.read_bytes)(guest_run_path(data, sep=sep)) {
-    Ok(raw) => match base_codec::json_parse(raw.to_string()) {
+fn guest_listening(files : GuestFiles) -> base_codec::Json {
+  match (files.read_run)() {
+    Some(raw) => match base_codec::json_parse(raw) {
       base_codec::JsonParseResult::Ok(j) => match (station_common::json_int_field(j, "port"), station_common::json_str_field(j, "url")) {
         (Some(p), Some(u)) => base_codec::json_obj([("port", base_codec::json_int(p)), ("url", base_codec::json_str(u))])
         _ => base_codec::json_null()
       }
       _ => base_codec::json_null()
     }
-    Err(_) => base_codec::json_null()
+    None => base_codec::json_null()
   }
 }
 
 /// `GET /guest-api` (and what the CLI prints).
-pub fn guest_status_json(fs : OpsFs, raw : base_codec::Json, data : String, sep : String = "/") -> base_codec::Json {
+pub fn guest_status_json(files : GuestFiles, raw : base_codec::Json) -> base_codec::Json {
   let (enabled, port) = guest_api_of(raw)
   let tokens : Array[base_codec::Json] = []
-  match read_guest_tokens(fs, data, sep=sep) {
+  match read_guest_tokens(files) {
     Ok(ts) => {
       for t in ts { tokens.push(guest_token_view(t)) }
     }
@@ -408,7 +535,7 @@ pub fn guest_status_json(fs : OpsFs, raw : base_codec::Json, data : String, sep 
   base_codec::json_obj([
     ("enabled", base_codec::json_bool(enabled)),
     ("port", base_codec::json_int(port)),
-    ("listening", guest_listening(fs, data, sep)),
+    ("listening", guest_listening(files)),
     ("scopes", station_common::json_str_arr(["guest", "read", "workspace"])),
     ("tokens", base_codec::json_arr(tokens)),
   ])

@@ -545,7 +545,7 @@ pub fn dispatch_cli(
       } else if cmd == "heap" {
         run_heap_command(data, as_json, ports)
       } else if cmd == "guest" {
-        run_guest_command(clean_argv, data, env, ports)
+        run_guest_command(clean_argv, data, env, ports, station_ops::guest_files_of_ops(ports.fs, data, sep=ports.sep, pid=ports.self_pid, now_ms=ports.now_ms))
       } else {
         CliResult::err(2, cli_usage() + "\n")
       }

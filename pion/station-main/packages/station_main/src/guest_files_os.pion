@@ -1,0 +1,69 @@
+// The local guest API's files on this machine (`station_ops::GuestFiles`): `guest-tokens.json` read on one descriptor
+// opened under `<data>` with O_NOFOLLOW and its size checked on that descriptor (1 MiB at most, a regular file), written
+// atomically (0600, never through a link), and `guest-tokens.lock` made with O_CREAT|O_EXCL: the protocol Node's
+// `station/src/guest/tokens.ts` keeps, so the two engines and their CLIs never lose or bring back a token.
+
+import "base_codec"
+import "host_shim"
+import "nodepath"
+import "station_ops"
+import "station_sys"
+
+let GUEST_LOCK_FILE : String = "guest-tokens.lock"
+
+pub fn guest_files_os(data : String, sep : String, pid : Int, sleep_ms : Option[(Int64) -> Unit]) -> station_ops::GuestFiles {
+  station_ops::GuestFiles::{
+    read_tokens: fn() -> Result[Option[String], String] {
+      match station_sys::read_file_under_nofollow_capped(data, station_ops::GUEST_TOKENS_FILE, 1048576L) {
+        Ok(raw) => Ok(Some(raw.to_string()))
+        Err(-2) => Ok(None)
+        Err(rc) => Err("guest-tokens.json is not a plain file of 1 MiB at most (" + rc.to_string() + ")")
+      }
+    },
+    write_tokens: fn(text : String) -> Result[Unit, String] {
+      match station_sys::write_atomic_under_nofollow(data, station_ops::GUEST_TOKENS_FILE, text.to_bytes(), mode=384) {
+        Ok(_) => Ok(())
+        Err(rc) => Err("guest-tokens.json not written (" + rc.to_string() + ")")
+      }
+    },
+    stamp: fn() -> String {
+      match station_sys::lstat_raw_err(station_ops::guest_tokens_path(data, sep=sep)) {
+        Ok(raw) => raw
+        Err(_) => "none"
+      }
+    },
+    lock_try: fn(text : String) -> Result[Bool, String] {
+      match station_sys::create_excl_open_under_nofollow(data, GUEST_LOCK_FILE, mode=384) {
+        Ok(h) => {
+          let wrote = station_sys::file_pwrite(h, 0L, text.to_bytes())
+          let _ = station_sys::file_rw_close(h)
+          match wrote {
+            Ok(_) => Ok(true)
+            Err(rc) => {
+              let _ = station_sys::unlink_under_nofollow(data, GUEST_LOCK_FILE)
+              Err("guest-tokens.lock not written (" + rc.to_string() + ")")
+            }
+          }
+        }
+        Err(-7) => Ok(false)
+        Err(rc) => Err("guest-tokens.lock not made (" + rc.to_string() + ")")
+      }
+    },
+    lock_read: fn() -> Option[String] {
+      match station_sys::read_file_under_nofollow_capped(data, GUEST_LOCK_FILE, 4096L) {
+        Ok(raw) => Some(raw.to_string())
+        Err(_) => None
+      }
+    },
+    lock_drop: fn() -> Unit { let _ = station_sys::unlink_under_nofollow(data, GUEST_LOCK_FILE) },
+    read_run: fn() -> Option[String] {
+      match station_sys::read_file_strict_capped(nodepath::join(sep, [data, "run", "guest.json"]), 4096L) {
+        Ok(raw) => Some(raw.to_string())
+        Err(_) => None
+      }
+    },
+    now_ms: fn() -> Int64 { host_shim::wall_ms() },
+    sleep_ms: sleep_ms,
+    pid: pid,
+  }
+}

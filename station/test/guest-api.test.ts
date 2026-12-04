@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { request as httpRequest } from "node:http";
 import { createServer as createNetServer, type AddressInfo } from "node:net";
-import { existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { newSession } from "../src/sessions/lifecycle.ts";
 import { ConfigFile } from "../src/ops/config.ts";
@@ -19,6 +19,8 @@ import { checkGuestApi, guestApiOf } from "../src/guest/config.ts";
 import { guestCommand } from "../src/guest/cli.ts";
 import { routes as guestRoutes } from "../src/api/routes/guest-api.ts";
 import { McpEndpoint, type Tool } from "../src/tools/mcp.ts";
+import { chatTools } from "../src/tools/chat.ts";
+import { openChat, say as sayIn } from "../src/sessions/lifecycle.ts";
 import { GUEST_ALLOWED_TOOLS, GUEST_STARTER_REFUSED, isGuestName } from "../src/sessions/starter.ts";
 import { personOf } from "../src/sessions/actor.ts";
 import type { Cloud } from "../src/cloud/state.ts";
@@ -48,9 +50,20 @@ function ask(port: number, method: string, path: string, o: { token?: string; bo
 }
 
 type Place = { workspace?: string; rig?: boolean; removed?: boolean };
-function fakeCloud(place: Place): Cloud {
-  const state = place.workspace === undefined ? null : { station: "st-id", name: "st", workspace: place.workspace, workspace_name: "Team", ...(place.rig ? { rig: { owner: "o" } } : {}), ...(place.removed ? { removed_at: 1 } : {}) };
-  return { state, home: () => (state && !place.removed ? state.workspace : null), removed: () => place.removed === true } as unknown as Cloud;
+type FakeCloud = Cloud & { moveHome(ws: string): void };
+function fakeCloud(place: Place): FakeCloud {
+  const state: any = place.workspace === undefined ? null : { station: "st-id", name: "st", workspace: place.workspace, workspace_name: "Team", ...(place.rig ? { rig: { owner: "o" } } : {}), ...(place.removed ? { removed_at: 1 } : {}) };
+  const listeners = new Set<() => void>();
+  return {
+    state,
+    home: () => (state && !place.removed ? state.workspace : null),
+    removed: () => place.removed === true,
+    listen: (f: () => void) => (listeners.add(f), () => listeners.delete(f)),
+    moveHome: (ws: string) => {
+      state.workspace = ws;
+      for (const f of listeners) f();
+    },
+  } as unknown as FakeCloud;
 }
 
 async function station(place: Place = { workspace: "ws" }) {
@@ -62,13 +75,13 @@ async function station(place: Place = { workspace: "ws" }) {
   const server = new GuestServer(r.dir, config, api, new GuestTokenCache(r.dir));
   await server.start();
   return {
-    r, config, server, place,
+    r, config, server, place, cloud,
     enable: async (port = 0) => {
       await config.updateSoon((raw) => void (raw.guestApi = { enabled: true, port }));
       await server.apply();
       return server.port();
     },
-    token: (scope = "guest", label = "openclaw") => createGuestToken(r.dir, label, scope, 1_000),
+    token: (scope = "guest", label = "openclaw") => createGuestToken(r.dir, label, scope, 1_000, place.workspace ?? "ws"),
     close: async () => {
       await server.close();
       await r.close();
@@ -127,7 +140,13 @@ test("tokens are kept by their SHA-256 alone, mode 600, and labels never look li
     assert.throws(() => cleanGuestLabel("a\u0007b"), /control/);
     assert.throws(() => cleanGuestLabel("x".repeat(41)), /at most 40/);
     assert.equal(cleanGuestLabel("  "), "guest");
-    await assert.rejects(createGuestToken(s.r.dir, "x", "admin", 1), /scope is one of/);
+    await assert.rejects(createGuestToken(s.r.dir, "x", "admin", 1, "ws"), /scope is one of/);
+    // none made outside a workspace, and a kept token with none counts for no one
+    await assert.rejects(createGuestToken(s.r.dir, "x", "guest", 1, null), /enroll/);
+    const bare = JSON.parse(readFileSync(guestTokensPath(s.r.dir), "utf8"));
+    delete bare.tokens[0].workspace;
+    writeFileSync(guestTokensPath(s.r.dir), JSON.stringify(bare), { mode: 0o600 });
+    await assert.rejects(readGuestTokens(s.r.dir), /malformed/);
   } finally {
     await s.close();
   }
@@ -255,7 +274,8 @@ test("a rig, an unenrolled or a removed station makes no guest chats", async () 
       const port = await s.enable();
       const { token } = await s.token();
       const a = await ask(port, "POST", "/v1/guest/chats", { token, body: { text: "x" } });
-      assert.equal(a.status, 403, JSON.stringify(place));
+      // (a rig refuses guest chats; outside a workspace, or removed, no token counts at all)
+      assert.equal(a.status, place.rig ? 403 : 401, JSON.stringify(place));
     } finally {
       await s.close();
     }
@@ -345,10 +365,19 @@ test("the CLI turns it on and off and makes, lists and revokes tokens where the 
   const s = await station();
   try {
     const out: string[] = [];
+    const notes: string[] = [];
+    // outside a workspace no token is made
+    await assert.rejects(guestCommand(["token", "create"], s.r.dir, (l) => out.push(l), (l) => notes.push(l)), /enroll/);
+    mkdirSync(join(s.r.dir, "mesh"), { recursive: true });
+    writeFileSync(join(s.r.dir, "mesh", "cloud.json"), JSON.stringify({ origin: "", station: "st-id", workspace: "ws", workspace_name: "Team", name: "st", relay_url: "", relay_urls: [], grant_keys: null, peers: [], revocations: [] }));
+    assert.equal(await guestCommand(["token", "create", "--scope", "guest"], s.r.dir, (l) => out.push(l), (l) => notes.push(l)), 0);
+    assert.match(notes.at(-1)!, /OS user/);
     assert.equal(await guestCommand(["enable", "--port", "0"], s.r.dir, (l) => out.push(l)), 0);
     await s.server.apply();
     assert.ok(s.server.port() > 0);
-    assert.equal(await guestCommand(["token", "create", "--label", "cli", "--scope", "read"], s.r.dir, (l) => out.push(l)), 0);
+    const before = notes.length;
+    assert.equal(await guestCommand(["token", "create", "--label", "cli", "--scope", "read"], s.r.dir, (l) => out.push(l), (l) => notes.push(l)), 0);
+    assert.equal(notes.length, before, "a read token starts nothing: no note");
     const made = JSON.parse(out.at(-1)!);
     assert.equal(made.scope, "read");
     assert.equal((await ask(s.server.port(), "GET", "/v1/guest/info", { token: made.token })).status, 200);
@@ -404,7 +433,7 @@ test("the admin routes: any member reads, only owners and admins change it, and 
 test("a chat a guest started runs and is told only its own few tools: no station_tool, no third-party server's, none added later", async () => {
   const ran: string[] = [];
   const tool = (name: string): Tool => ({ name, description: name, inputSchema: { type: "object", properties: {} }, run: async () => (ran.push(name), "ran") });
-  const others = ["secret_use", "password_run", "device_use", "station_use", "login", "git_identity", "search", "chat_archive", "chat_configure", "station_task", "station_file", "station_list", "peer_forward", "browser", "project_manage", "feedback_send", "chat_create", "session_send", "chat_read", "a_tool_added_later"];
+  const others = ["job_start", "job_list", "job_log", "job_stop", "secret_use", "password_run", "device_use", "station_use", "login", "git_identity", "search", "chat_archive", "chat_configure", "station_task", "station_file", "station_list", "peer_forward", "browser", "project_manage", "feedback_send", "chat_create", "session_send", "chat_read", "a_tool_added_later"];
   const tools = [...GUEST_ALLOWED_TOOLS, ...others].map(tool);
   const guestSession = "chat:g";
   // An agy-sized budget, so a member's list gets station_tool for the rest.
@@ -436,19 +465,26 @@ test("a chat a guest started runs and is told only its own few tools: no station
   assert.equal(await personOf({ key: "k", createdBy: "Ada@Example.com" }, {}), "ada@example.com");
 });
 
-test("at most 32 event streams are open at once, and a malformed chat key is a 400", async () => {
+test("at most 8 event streams a token and 32 in all are open at once, and a malformed chat key is a 400", async () => {
   const s = await station();
   try {
     const port = await s.enable();
-    const made = await s.token();
+    const tokens = [await s.token(), await s.token(), await s.token(), await s.token(), await s.token()];
+    const made = tokens[0]!;
     const open: Awaited<ReturnType<typeof fetch>>[] = [];
-    for (let i = 0; i < 32; i++) {
-      const res = await fetch(`http://127.0.0.1:${port}/v1/guest/events`, { headers: { authorization: `Bearer ${made.token}` } });
+    const stream = (token: string) => fetch(`http://127.0.0.1:${port}/v1/guest/events`, { headers: { authorization: `Bearer ${token}` } });
+    for (let i = 0; i < 8; i++) {
+      const res = await stream(made.token);
       assert.equal(res.status, 200, String(i));
       open.push(res);
     }
-    const over = await ask(port, "GET", "/v1/guest/events", { token: made.token });
-    assert.equal(over.status, 429);
+    assert.equal((await ask(port, "GET", "/v1/guest/events", { token: made.token })).status, 429, "8 a token");
+    for (const t of tokens.slice(1, 4)) for (let i = 0; i < 8; i++) {
+      const res = await stream(t.token);
+      assert.equal(res.status, 200);
+      open.push(res);
+    }
+    assert.equal((await ask(port, "GET", "/v1/guest/events", { token: tokens[4]!.token })).status, 429, "32 in all");
     for (const res of open) await res.body!.cancel();
     assert.equal((await ask(port, "GET", "/v1/guest/chats/%ZZ", { token: made.token })).status, 400);
     assert.equal((await ask(port, "POST", "/v1/guest/chats/%E0%A4%A/messages", { token: made.token, body: { text: "x" } })).status, 400);
@@ -494,6 +530,152 @@ test("a guest's message reaches its chat's agent said as the guest's, never as a
     assert.match(prompt, new RegExp(`from="guest:${made.id}`));
     assert.equal(prompt.includes("@example.com"), false);
     assert.equal(s.r.store.starter(key), `guest:${made.id}`);
+  } finally {
+    await s.close();
+  }
+});
+
+test("a guest's chat posts and reads only in its own chat, with no card and only its own files, through the real tools and endpoint", async () => {
+  const s = await station();
+  try {
+    const port = await s.enable();
+    const made = await s.token();
+    const key = (await ask(port, "POST", "/v1/guest/chats", { token: made.token, body: { title: "mine" } })).body.session as string;
+    const [member] = await newSession(s.r.hub, { runtime: "claude", createdBy: "ada@example.com", ws: "ws" });
+    const own = s.r.store.homeChat(key)!;
+    const to = `CHAT/${own.threadTs}`;
+    const room = s.r.store.getSession(key)!.workspace;
+    mkdirSync(room, { recursive: true });
+    writeFileSync(join(room, "ok.txt"), "mine");
+    writeFileSync(join(s.r.dir, "secret.txt"), "not yours");
+    symlinkSync(join(s.r.dir, "secret.txt"), join(room, "escape.txt"));
+    for (const [args, why] of [
+      [{ to: "oc_0123456789abcdef", text: "to a Feishu group" }, /its own chat/],
+      [{ to: "someone@example.com", text: "to a person" }, /its own chat/],
+      [{ to: `CHAT/${s.r.store.homeChat(member)!.threadTs}`, text: "into a member's chat" }, /./],
+      [{ to, text: "pick", card: { type: "options", options: [{ label: "a" }], assignee: "ada@example.com" } }, /no card/],
+      [{ to, text: "pick", options: ["a"] }, /no card/],
+      [{ to, text: "files", files: [join(s.r.dir, "secret.txt")] }, /outside/],
+      [{ to, text: "files", files: ["escape.txt"] }, /outside/],
+      [{ to, text: "files", files: ["../../secret.txt"] }, /outside|not a file/],
+      [{ to, text: `see [this](${join(s.r.dir, "secret.txt")})` }, /outside/],
+    ] as const) {
+      assert.match(await s.r.refused(key, "chat_post", args as any), why, JSON.stringify(args));
+    }
+    assert.match(await s.r.refused(key, "chat_history", { to: "oc_0123456789abcdef" }), /its own chat/);
+    assert.match(await s.r.call(key, "chat_post", { to, text: "fine", files: ["ok.txt"] }), /./);
+    assert.match(await s.r.call(key, "chat_history", { to }), /fine/);
+    // the same through the agents' endpoint, as a guest's chat's agent calls it
+    const jobStart: Tool = { name: "job_start", description: "x", inputSchema: { type: "object", properties: {} }, run: async () => "ran" };
+    const mcp = new McpEndpoint((t) => t, [...chatTools(s.r.hub), jobStart], undefined, undefined, { guest: (session) => isGuestName(s.r.store.starter(session) ?? "") });
+    const call = async (name: string, args: unknown) => ((await mcp.handle("POST", `Bearer ${key}`, JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }))).body as any).result;
+    assert.equal((await call("job_start", { command: "sleep 1000" })).content[0].text, GUEST_STARTER_REFUSED);
+    const viaMcp = await call("chat_post", { to: "oc_0123456789abcdef", text: "x" });
+    assert.equal(viaMcp.isError, true);
+    assert.match(viaMcp.content[0].text, /its own chat/);
+  } finally {
+    await s.close();
+  }
+});
+
+test("a token counts only for the home workspace it was made for: a new home ends its streams and refuses it", async () => {
+  const s = await station();
+  try {
+    const port = await s.enable();
+    const made = await s.token();
+    const res = await fetch(`http://127.0.0.1:${port}/v1/guest/events`, { headers: { authorization: `Bearer ${made.token}` } });
+    const reader = res.body!.getReader();
+    await given(reader.read(), "the stream opened");
+    s.cloud.moveHome("ws-b");
+    const ended = await given((async () => { for (;;) { const r = await reader.read(); if (r.done) return true; } })(), "the stream ended");
+    assert.equal(ended, true);
+    assert.equal((await ask(port, "GET", "/v1/guest/info", { token: made.token })).status, 401);
+    // and the pages make none outside a workspace
+    const routes = guestRoutes({ config: s.config, data: s.r.dir });
+    const post = routes.find((x) => x.method === "POST")!;
+    const a = await post.handle({ method: "POST", path: "/guest-api/tokens", query: [], headers: {}, body: Buffer.from("{}"), viewer: { sub: "s", email: "ada@example.com", name: "Ada", role: "owner", workspace: "", device: "d", home: true }, lang: "en" } as any, []);
+    assert.equal(a.status, 409);
+  } finally {
+    await s.close();
+  }
+});
+
+test("a revoked token's stream ends at once, and a stream hears only its own chat's messages, never another chat its session is in", async () => {
+  const s = await station();
+  try {
+    const port = await s.enable();
+    const made = await s.token();
+    const key = (await ask(port, "POST", "/v1/guest/chats", { token: made.token, body: { title: "mine" } })).body.session as string;
+    const other = openChat(s.r.hub, key, "ada@example.com", "a member's chat the guest's session was brought into");
+    const res = await fetch(`http://127.0.0.1:${port}/v1/guest/events`, { headers: { authorization: `Bearer ${made.token}` } });
+    const reader = res.body!.getReader();
+    let seen = "";
+    const until = async (part: string) => {
+      while (!seen.includes(part)) {
+        const { value, done } = await reader.read();
+        if (done) throw new Error("stream ended");
+        seen += Buffer.from(value).toString();
+      }
+    };
+    await given(until(": open"), "opened");
+    sayIn(s.r.hub, other.id, "ada@example.com", "said in another chat");
+    await ask(port, "POST", `/v1/guest/chats/${encodeURIComponent(key)}/messages`, { token: made.token, body: { text: "said in its own" } });
+    await given(until("said in its own"), "its own");
+    assert.equal(seen.includes("said in another chat"), false);
+    await revokeGuestToken(s.r.dir, made.id);
+    const ended = await given((async () => { for (;;) { const r = await reader.read(); if (r.done) return true; } })(), "the stream ended on the revoke");
+    assert.equal(ended, true);
+  } finally {
+    await s.close();
+  }
+});
+
+test("tokens made and revoked at once are all kept or gone as asked: none lost, none revoked coming back", async () => {
+  const s = await station();
+  try {
+    const first = await Promise.all(Array.from({ length: 6 }, (_, i) => createGuestToken(s.r.dir, `t${i}`, "read", 1, "ws")));
+    const revoked = first.slice(0, 3).map((t) => t.id);
+    const [more] = await Promise.all([
+      Promise.all(Array.from({ length: 6 }, (_, i) => createGuestToken(s.r.dir, `u${i}`, "read", 1, "ws"))),
+      Promise.all(revoked.map((id) => revokeGuestToken(s.r.dir, id))),
+    ]);
+    const kept = (await readGuestTokens(s.r.dir)).tokens.map((t) => t.id).sort();
+    assert.deepEqual(kept, [...first.slice(3).map((t) => t.id), ...more.map((t) => t.id)].sort());
+    assert.equal(existsSync(join(s.r.dir, "guest-tokens.lock")), false);
+  } finally {
+    await s.close();
+  }
+});
+
+test("the home workspace's chats are found before the limit, however many of another workspace are newer", async () => {
+  const s = await station();
+  try {
+    const port = await s.enable();
+    const reader = await s.token("read", "r");
+    const [home] = await newSession(s.r.hub, { runtime: "claude", createdBy: "ada@example.com", ws: "ws" });
+    for (let i = 0; i < 5; i++) await newSession(s.r.hub, { runtime: "claude", createdBy: "ada@example.com", ws: "joined" });
+    const listed = (await ask(port, "GET", "/v1/guest/chats?limit=1", { token: reader.token })).body.chats.map((c: any) => c.session);
+    assert.deepEqual(listed, [home]);
+  } finally {
+    await s.close();
+  }
+});
+
+test("a guest chat's effort and preset are refused alike in both engines, its runtime is the first profile's, and the same key at once says the first message once", async () => {
+  const s = await station();
+  try {
+    const port = await s.enable();
+    const made = await s.token();
+    for (const k of ["effort", "preset"]) {
+      assert.equal((await ask(port, "POST", "/v1/guest/chats", { token: made.token, body: { [k]: "high" } })).status, 400, k);
+    }
+    const [a, b] = await Promise.all([1, 2].map(() => ask(port, "POST", "/v1/guest/chats", { token: made.token, body: { text: "only once", key: "same" } })));
+    assert.deepEqual([a!.status, b!.status].sort(), [200, 201]);
+    assert.equal(a!.body.session, b!.body.session);
+    assert.equal(s.r.store.getSession(a!.body.session)!.runtime, "claude");
+    await settle();
+    const said = (await ask(port, "GET", `/v1/guest/chats/${encodeURIComponent(a!.body.session)}/messages`, { token: made.token })).body.messages.filter((m: any) => m.text === "only once");
+    assert.equal(said.length, 1);
   } finally {
     await s.close();
   }

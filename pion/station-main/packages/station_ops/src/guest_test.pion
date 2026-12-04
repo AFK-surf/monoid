@@ -71,7 +71,7 @@ test "labels never look like an email, hold no control characters and stay short
 
 test "tokens are matched by their SHA-256 in constant time and a malformed file is refused whole" {
   let token = "sfg_" + guest_rep("A", 43)
-  let row = GuestToken::{ id: "g_0123abcd", label: "probe", level: "read", hash: hash_guest_token(token), created_at: 5L }
+  let row = GuestToken::{ id: "g_0123abcd", label: "probe", level: "read", hash: hash_guest_token(token), created_at: 5L, workspace: "ws" }
   let text = guest_tokens_text([row])
   assert_true(!text.contains(token), "the token is never kept")
   match parse_guest_tokens(text) {
@@ -91,6 +91,8 @@ test "tokens are matched by their SHA-256 in constant time and a malformed file 
   assert_true(parse_guest_tokens("{nonsense").is_err(), "not JSON")
   assert_true(parse_guest_tokens("{\"version\":2,\"tokens\":[]}").is_err(), "not version 1")
   assert_true(parse_guest_tokens("{\"version\":1,\"tokens\":[{\"id\":\"x\",\"hash\":\"00\",\"createdAt\":1}]}").is_err(), "malformed")
+  // a token with no home workspace counts for no one: the whole file is refused
+  assert_true(parse_guest_tokens(text.replace("\"workspace\":\"ws\"", "\"workspace\":\"\"")).is_err(), "no workspace")
   assert_true(is_guest_name("guest:g_0123abcd") && is_guest_name(" Guest:x") && !is_guest_name("ada@example.com"), "guest names")
 }
 
@@ -113,7 +115,10 @@ test "tokens made and revoked on the disk keep no token, and a link in the file'
       None => Err("hex")
     }
   }
-  let made = match create_guest_token(fs, "/d", Some(base_codec::json_str("cli")), Some(base_codec::json_str("workspace")), 9L, random) {
+  let now : Array[Int64] = [100000L]
+  let files = guest_files_of_ops(fs, "/d", now_ms=fn() -> Int64 { now[0] })
+  assert_true(create_guest_token(files, None, None, 9L, random, "").is_err(), "none made outside a workspace")
+  let made = match create_guest_token(files, Some(base_codec::json_str("cli")), Some(base_codec::json_str("workspace")), 9L, random, "ws") {
     Ok(j) => j
     Err(e) => panic(e)
   }
@@ -125,13 +130,21 @@ test "tokens made and revoked on the disk keep no token, and a link in the file'
     Err(_) => panic("written")
   }
   assert_true(!on_disk.contains(token), "the token is never written")
-  let cache = GuestTokenCache::new(fs, "/d")
-  match cache.match_authorization(Some("Bearer " + token)) {
+  assert_true((fs.lstat)("/d/guest-tokens.lock").is_err(), "the lock let go")
+  let cache = GuestTokenCache::new(files)
+  match cache.match_authorization(Some("Bearer " + token), Some("ws")) {
     Some(t) => assert_eq_str(t.level, "workspace", "matched by its hash")
     None => panic("expected the token to count")
   }
-  assert_true(cache.match_authorization(Some("Basic " + token)).is_none(), "bearer only")
-  assert_true(revoke_guest_token(fs, "/d", id).unwrap_or(false), "revoked")
-  assert_true(cache.match_authorization(Some("Bearer " + token)).is_none(), "a revoked token counts no more")
-  assert_true(!revoke_guest_token(fs, "/d", id).unwrap_or(true), "nothing to revoke twice")
+  assert_true(cache.match_authorization(Some("Bearer " + token), Some("ws-b")).is_none(), "not for another home")
+  assert_true(cache.match_authorization(Some("Bearer " + token), None).is_none(), "not outside a workspace")
+  assert_true(cache.match_authorization(Some("Basic " + token), Some("ws")).is_none(), "bearer only")
+  // a lock another process holds: refused at once where nothing may wait, taken over once 30 s old
+  let _ = mem.put_text("/d/guest-tokens.lock", "{\"pid\":1,\"at\":95000}")
+  assert_true(revoke_guest_token(files, id).is_err(), "a held lock is refused")
+  assert_true(cache.current(id, Some("ws")).is_some(), "nothing changed")
+  now[0] = 130000L
+  assert_true(revoke_guest_token(files, id).unwrap_or(false), "revoked once the lock is stale")
+  assert_true(cache.match_authorization(Some("Bearer " + token), Some("ws")).is_none(), "a revoked token counts no more")
+  assert_true(!revoke_guest_token(files, id).unwrap_or(true), "nothing to revoke twice")
 }

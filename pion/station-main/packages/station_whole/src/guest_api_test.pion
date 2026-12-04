@@ -9,6 +9,7 @@ fn guest_rep_w(s : String, n : Int) -> String {
   }
   sb.to_string()
 }
+import "station_common"
 import "station_ops"
 
 struct FakeGuestStation {
@@ -49,7 +50,7 @@ fn fake_guest_host(f : FakeGuestStation) -> GuestHost {
     },
     chat: find,
     messages: fn(_k : String, _a : Option[Int64], _b : Option[Int64], _n : Int) -> Array[base_codec::Json] { [] },
-    create: fn(actor : String, _t : Option[String], _r : Option[String], _m : Option[String], _e : Option[String], _p : Option[String], key : Option[String]) -> Result[(String, Int64, Bool), String] {
+    create: fn(actor : String, _t : Option[String], _r : Option[String], _m : Option[String], key : Option[String]) -> Result[(String, Int64, Bool), String] {
       let k = "chat:c-" + key.unwrap_or("new" + f.chats.length().to_string())
       match find(k) {
         Some(_) => Ok((k, 1L, false))
@@ -60,6 +61,9 @@ fn fake_guest_host(f : FakeGuestStation) -> GuestHost {
       }
     },
     say: fn(key : String, actor : String, text : String) -> Result[Int64, String] {
+      if text == "fails" {
+        return Err("store busy")
+      }
       f.said.push((key, actor, text))
       Ok(f.said.length().to_int64())
     },
@@ -72,7 +76,7 @@ fn fake_guest_host(f : FakeGuestStation) -> GuestHost {
 }
 
 fn tok(id : String, level : String) -> station_ops::GuestToken {
-  station_ops::GuestToken::{ id: id, label: "t", level: level, hash: guest_rep_w("0", 64), created_at: 0L }
+  station_ops::GuestToken::{ id: id, label: "t", level: level, hash: guest_rep_w("0", 64), created_at: 0L, workspace: "ws" }
 }
 
 fn no_query(_k : String) -> Option[String] {
@@ -137,8 +141,9 @@ test "event streams follow only what the token reads" {
   assert_true(guest_follow(host, g, ["chat:member"]).is_err(), "a member's chat is not followed")
   match guest_follow(host, g, []) {
     Ok(fl) => {
-      assert_true(guest_told(host, fl, "chat:member", 1L, Some([])).is_none(), "a member's message is not told")
-      assert_true(guest_told(host, fl, "chat:mine", 1L, Some([])).is_some(), "its own is")
+      assert_true(guest_told(fl, "chat:member", 1L, Some([]), (host.chat)("chat:member")).is_none(), "a member's message is not told")
+      assert_true(guest_told(fl, "chat:mine", 1L, Some([]), (host.chat)("chat:mine")).is_some(), "its own is")
+      assert_true(guest_told(fl, "chat:mine", 2L, Some([]), (host.chat)("chat:mine")).is_none(), "nor another chat its session is in")
     }
     Err(_) => panic("follow")
   }
@@ -173,4 +178,18 @@ test "a malformed chat key is a 400, as Node's decodeURIComponent refuses it" {
   assert_true(status_of(guest_handle(host, g, "GET", "/v1/guest/chats/%E0%A4", no_query, "", None)) == 400, "not UTF-8")
   assert_true(status_of(guest_handle(host, g, "GET", "/v1/guest/chats/chat%3Amine", no_query, "", None)) == 200, "a good key")
   assert_true(guest_decode_key("chat%3Ac-%E4%BD%A0") == Some("chat:c-你"), "UTF-8 decoded") // non-ui: a test's key
+}
+
+test "a guest chat's effort and preset are refused, and a first message not said is no 201" {
+  let f = FakeGuestStation::{ chats: [], said: [], stopped: [], refused: None }
+  let host = fake_guest_host(f)
+  let g = tok("g_00000001", "guest")
+  assert_true(status_of(guest_handle(host, g, "POST", "/v1/guest/chats", no_query, "{\"effort\":\"high\"}", None)) == 400, "effort")
+  assert_true(status_of(guest_handle(host, g, "POST", "/v1/guest/chats", no_query, "{\"preset\":\"p\"}", None)) == 400, "preset")
+  let a = guest_handle(host, g, "POST", "/v1/guest/chats", no_query, "{\"text\":\"fails\",\"key\":\"k9\"}", None)
+  assert_true(a.status == 502, "not a 201")
+  match a.body {
+    Some(b) => assert_true(station_common::json_str_field(b, "session").is_some(), "names the chat made")
+    None => panic("a body")
+  }
 }

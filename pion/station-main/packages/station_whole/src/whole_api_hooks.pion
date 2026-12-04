@@ -22,6 +22,9 @@ pub struct WholeApiRuntimeHooks {
   pub mut on_logins_op : Option[(String, Array[String], base_codec::Json) -> Result[base_codec::Json, station_api::ApiError]]
   pub mut on_signins_op : Option[(String, Array[String], base_codec::Json) -> Result[base_codec::Json, station_api::ApiError]]
   pub mut on_session_changed : Option[(String) -> Unit]
+  /// The local guest API's token files (`station_main` gives the system's), and who hears a token made or revoked.
+  pub mut guest_files : Option[station_ops::GuestFiles]
+  pub mut on_guest_tokens_changed : Option[() -> Unit]
   pub mut on_overview_dirty : Option[(String) -> Unit]
   pub mut on_drive_roots_changed : Option[(String, Array[String]) -> Unit]
   pub mut on_mcp_reload : Option[(Option[String]) -> Unit]
@@ -90,6 +93,8 @@ pub fn WholeApiRuntimeHooks::new() -> WholeApiRuntimeHooks {
     on_logins_op: None,
     on_signins_op: None,
     on_session_changed: None,
+    guest_files: None,
+    on_guest_tokens_changed: None,
     on_overview_dirty: None,
     on_drive_roots_changed: None,
     on_mcp_reload: None,

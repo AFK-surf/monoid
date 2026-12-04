@@ -75,7 +75,8 @@ export const routes = ({ config, data, changed }: GuestRoutesDeps): Route[] => [
       if (!manages(r)) return error(403, MANAGERS_ONLY);
       try {
         const i = body(r);
-        return json(201, JSON.stringify(await createGuestToken(data, i.label, i.scope, wall.now())));
+        if (!r.viewer.workspace) return error(409, "this station is in no workspace yet: enroll it before making guest tokens");
+        return json(201, JSON.stringify(await createGuestToken(data, i.label, i.scope, wall.now(), r.viewer.workspace || null)));
       } catch (e) {
         return error(400, (e as Error).message);
       }

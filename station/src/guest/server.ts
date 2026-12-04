@@ -7,6 +7,7 @@ import { type IncomingMessage, type Server, type ServerResponse, createServer } 
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import { rm } from "node:fs/promises";
+import { type FSWatcher, watch } from "node:fs";
 import { log } from "../ops/log.ts";
 import { wall } from "../ops/fibers.ts";
 import { writePrivateSoon } from "../ops/files.ts";
@@ -14,13 +15,19 @@ import { notFromHere } from "../tools/http.ts";
 import type { ConfigFile } from "../ops/config.ts";
 import { GUEST_BODY_MOST, type GuestApi } from "./api.ts";
 import { guestApiOf, type GuestApiConfig } from "./config.ts";
-import type { GuestTokenCache } from "./tokens.ts";
+import { GUEST_TOKENS_FILE, type GuestTokenCache } from "./tokens.ts";
+import type { GuestChange, GuestFollow } from "./api.ts";
 
 export const guestRunFile = (data: string) => join(data, "run", "guest.json");
 /// How often an event stream says it is there, and looks at whether its token still counts.
 export const GUEST_KEEPALIVE_MS = 25_000;
-/// Event streams open at once, all guests together: one more is refused (429).
+/// Event streams open at once, all guests together and of one token: one more is refused (429).
 export const GUEST_STREAMS_MOST = 32;
+export const GUEST_STREAMS_A_TOKEN = 8;
+/// What a stream's reader may leave unread before it is cut off (a reader that does not keep up holds no more).
+export const GUEST_STREAM_BACKLOG_MOST = 256 * 1024;
+
+type Stream = { token: string; follow: GuestFollow; res: ServerResponse; end: () => void };
 
 const JSON_HEAD = { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" };
 
@@ -47,7 +54,12 @@ export class GuestServer {
   #server: Server | null = null;
   #port = 0;
   #at: GuestApiConfig = { enabled: false, port: 0 };
-  #streams = new Set<() => void>();
+  #streams = new Set<Stream>();
+  /// The one subscription to the station's changes while any stream is open, and what else ends streams then: the
+  /// token file changing (a token revoked by the pages or `stillfail guest`) and the home workspace changing.
+  #unsubscribe: (() => void) | null = null;
+  #watcher: FSWatcher | null = null;
+  #unhome: (() => void) | null = null;
   #queue: Promise<void> = Promise.resolve();
   #unlisten: (() => void) | null = null;
   #closed = false;
@@ -134,7 +146,7 @@ export class GuestServer {
     if (server === null) return;
     this.#server = null;
     this.#port = 0;
-    for (const end of [...this.#streams]) end();
+    for (const s of [...this.#streams]) s.end();
     await rm(guestRunFile(this.data), { force: true }).catch(() => {});
     await new Promise<void>((resolve) => {
       server.close(() => resolve());
@@ -159,7 +171,7 @@ export class GuestServer {
     if (why !== null) return void (req.resume(), send(403, { error: why }));
     const url = new URL(req.url ?? "/", "http://guest");
     if (!url.pathname.startsWith("/v1/guest/")) return void (req.resume(), send(404, { error: "the guest API is /v1/guest/…" }));
-    const token = await this.tokens.match(req.headers.authorization);
+    const token = await this.tokens.match(req.headers.authorization, this.api.host.home());
     if (token === null) return void (req.resume(), send(401, { error: "a guest token is needed: Authorization: Bearer sfg_… (stillfail guest token create)" }));
     const method = req.method ?? "GET";
     if (url.pathname === "/v1/guest/events" && method === "GET") return void (req.resume(), this.#events(res, token.id, url.searchParams.getAll("chat")));
@@ -174,15 +186,17 @@ export class GuestServer {
     send(a.status, a.body);
   }
 
-  /// An event stream: `session` and `message` events of what this token may read, and a keepalive comment line, which
-  /// also ends the stream once its token is revoked.
+  /// An event stream: `session` and `message` events of what this token may read, and a keepalive comment line. It ends
+  /// as soon as its token no longer counts (revoked, or made for a home workspace that is not the station's now).
   async #events(res: ServerResponse, id: string, chats: string[]): Promise<void> {
-    const token = (await this.tokens.tokens()).find((t) => t.id === id);
-    if (token === undefined) return void res.writeHead(401, JSON_HEAD).end(JSON.stringify({ error: "token revoked" }));
-    if (this.#streams.size >= GUEST_STREAMS_MOST) {
-      return void res.writeHead(429, JSON_HEAD).end(JSON.stringify({ error: `at most ${GUEST_STREAMS_MOST} guest event streams are open at once: close one first` }));
+    const token = await this.tokens.current(id, this.api.host.home());
+    if (token === null) return void res.writeHead(401, JSON_HEAD).end(JSON.stringify({ error: "token revoked" }));
+    const mine = [...this.#streams].filter((x) => x.token === id).length;
+    if (this.#streams.size >= GUEST_STREAMS_MOST || mine >= GUEST_STREAMS_A_TOKEN) {
+      const most = mine >= GUEST_STREAMS_A_TOKEN ? `${GUEST_STREAMS_A_TOKEN} of one token's` : `${GUEST_STREAMS_MOST}`;
+      return void res.writeHead(429, JSON_HEAD).end(JSON.stringify({ error: `at most ${most} guest event streams are open at once: close one first` }));
     }
-    let follow;
+    let follow: GuestFollow;
     try {
       follow = this.api.follow(token, chats);
     } catch (e) {
@@ -190,22 +204,74 @@ export class GuestServer {
       return void res.writeHead(status, JSON_HEAD).end(JSON.stringify({ error: (e as Error).message }));
     }
     res.writeHead(200, { "content-type": "text/event-stream; charset=utf-8", "cache-control": "no-store", connection: "keep-alive" });
-    res.write(": open\n\n");
-    const unsubscribe = this.api.host.subscribe((change) => {
-      const told = this.api.told(follow, change);
-      if (told !== null) res.write(`event: ${told.event}\ndata: ${JSON.stringify(told.data)}\n\n`);
-    });
     // (the moment a revoked token's stream ends, too)
     const beat = wall.every(GUEST_KEEPALIVE_MS, () => { // timer: a heartbeat on a guest's event stream
-      void this.tokens.tokens().then((now) => (now.some((t) => t.id === id) ? res.write(": keepalive\n\n") : end()));
+      void this.#recheck().then(() => this.#write(stream, ": keepalive\n\n"));
     });
-    const end = () => {
-      if (!this.#streams.delete(end)) return;
-      beat();
-      unsubscribe();
-      if (!res.writableEnded) res.end();
+    const stream: Stream = {
+      token: id,
+      follow,
+      res,
+      end: () => {
+        if (!this.#streams.delete(stream)) return;
+        beat();
+        if (!res.writableEnded) res.end();
+        if (this.#streams.size === 0) this.#quiet();
+      },
     };
-    this.#streams.add(end);
-    res.once("close", end);
+    this.#streams.add(stream);
+    res.once("close", stream.end);
+    this.#listen();
+    this.#write(stream, ": open\n\n");
+  }
+
+  /// Writes to a stream, cutting off one whose reader left too much unread.
+  #write(stream: Stream, text: string): void {
+    if (!this.#streams.has(stream) || stream.res.writableEnded) return;
+    if (stream.res.writableLength > GUEST_STREAM_BACKLOG_MOST) {
+      stream.res.destroy();
+      stream.end();
+      return;
+    }
+    stream.res.write(text);
+  }
+
+  /// Ends every stream whose token no longer counts.
+  async #recheck(): Promise<void> {
+    const home = this.api.host.home();
+    for (const s of [...this.#streams]) if ((await this.tokens.current(s.token, home)) === null) s.end();
+  }
+
+  /// While streams are open: the station's changes, each read once for all of them; the token file; the home workspace.
+  #listen(): void {
+    if (this.#unsubscribe !== null) return;
+    this.#unsubscribe = this.api.host.subscribe((change) => void this.#told(change));
+    this.#unhome = this.api.host.onHomeChange(() => void this.#recheck());
+    try {
+      this.#watcher = watch(this.data, (_event, name) => {
+        if (name === GUEST_TOKENS_FILE) void this.#recheck();
+      });
+      this.#watcher.on("error", () => {});
+    } catch (error) {
+      log.warn("guest", "the guest tokens' file is not watched: a revoked token's streams end at their next event", { error: (error as Error).message });
+    }
+  }
+
+  #quiet(): void {
+    this.#unsubscribe?.();
+    this.#unhome?.();
+    this.#watcher?.close();
+    this.#unsubscribe = this.#unhome = null;
+    this.#watcher = null;
+  }
+
+  async #told(change: GuestChange): Promise<void> {
+    // (the chat read once, before any await: what the store says as it tells this change)
+    const chat = this.api.host.chat(change.key);
+    await this.#recheck();
+    for (const s of [...this.#streams]) {
+      const told = this.api.told(s.follow, change, chat);
+      if (told !== null) this.#write(s, `event: ${told.event}\ndata: ${JSON.stringify(told.data)}\n\n`);
+    }
   }
 }

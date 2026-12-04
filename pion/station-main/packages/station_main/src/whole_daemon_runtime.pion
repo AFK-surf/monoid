@@ -870,7 +870,7 @@ fn WholeDaemonRuntime::on_tick(self : WholeDaemonRuntime, ctx : DaemonCtx, now :
       }
 
       flush_local_events(st, now)
-      guest_door_tick(st, now)
+      guest_door_tick(ctx, st, now)
       // Push live `EventsHub` broadcasts and periodic SSE keepalives to open `stillfail/admin/1` SSE streams.
       let as_keys = st.admin_streams.keys()
       for asi in 0..<as_keys.length() {
@@ -970,6 +970,8 @@ fn WholeDaemonRuntime::on_cloud_changed(self : WholeDaemonRuntime, ctx : DaemonC
   match self.state_opt {
     Some(st) => {
       copilot_recheck_recipients(ctx, st)
+      // A guest token counts only for the home workspace it was made for: a new home (or removal) ends its streams.
+      guest_door_recheck(ctx, st)
       profile_share_reconcile_on_cloud_changed(ctx, st)
       replica_daemon_on_cloud_changed(st, host_shim::now_ms())
       // Immediately re-check every live `stillfail/admin/1` connection on cloud state/revocation/lock update!

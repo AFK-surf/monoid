@@ -6,7 +6,7 @@
 // declares neither: with them its schema was over what Codex keeps the parameter descriptions of.
 import { NOTICE_MARK } from "../sessions/chat.ts";
 import { RUNTIME_KINDS } from "../agents/runtime.ts";
-import { chatHistory, chatLeave, chatPost, chatState, mayStage, nothingUnread, staged, target, unheld, NOT_POSTED } from "../sessions/conversations.ts";
+import { chatHistory, chatLeave, chatPost, chatState, guestChatRefusal, mayStage, nothingUnread, staged, target, unheld, NOT_POSTED } from "../sessions/conversations.ts";
 import type { Hub } from "../sessions/hub.ts";
 import { sessionSend } from "../sessions/messages.ts";
 import { chatCreate } from "../sessions/opened.ts";
@@ -594,6 +594,11 @@ export function chatTools(hub: Hub): Tool[] {
         } catch {}
         // A held post sent by its id is staged again, as it was written.
         const held = unheld(hub, key, args);
+        // A guest's chat: its own chat only, no card, its own files (checked before anything is staged).
+        for (const a of held.args === args ? [args] : [args, held.args]) {
+          const refused = await guestChatRefusal(hub, key, a, true);
+          if (refused !== null) throw new Error(refused);
+        }
         const said = await withStaged(hub, key, held.args, stillfail, (a) => chatPost(hub, key, a, held));
         // A turn ended all_done (or final from before): whether the chat is finished is asked in the background.
         if ((args.kind === "all_done" || args.kind === "final") && !said.startsWith(NOT_POSTED)) suggestArchive(hub, key);
@@ -604,7 +609,14 @@ export function chatTools(hub: Hub): Tool[] {
     ...slackTools(hub),
     { ...CHAT_STATE, run: (key, args) => chatState(hub, key, args), endsTurn: (key) => nothingUnread(hub, key) },
     { ...CHAT_LEAVE, run: async (key, args) => chatLeave(hub, key, args) },
-    { ...CHAT_HISTORY, run: (key, args) => chatHistory(hub, key, args) },
+    {
+      ...CHAT_HISTORY,
+      run: async (key, args) => {
+        const refused = await guestChatRefusal(hub, key, args, false);
+        if (refused !== null) throw new Error(refused);
+        return chatHistory(hub, key, args);
+      },
+    },
     { ...CHAT_LIST, run: async (key, args, signal) => chatList(hub, key, args, signal) },
     { ...CHAT_READ, run: (key, args) => afar(hub, key, "chat_read", args) ?? chatRead(hub, key, args, undefined, scopeOf(hub, key)) },
     { ...SESSION_SEND, run: (key, args) => withStaged(hub, key, aliased(args, SEND_ALIASES), false, (a) => sessionSend(hub, key, a)) },
