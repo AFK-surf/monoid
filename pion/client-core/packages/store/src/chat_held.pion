@@ -15,6 +15,29 @@ pub fn ensure_letters(db : sql::Sql) -> sql::SqlResult[Unit] {
   db.exec(sql_ensure_letters())
 }
 
+/// The numbers each log holds apart from its items (`schema.ts` `LOG_NUMBERS`, the same statements whichever core
+/// makes them): a log's numbers, span and counts read of them alone, never of the rows whose pages hold each item's
+/// JSON. By name.
+pub fn log_numbers() -> Array[(String, String)] {
+  let out : Array[(String, String)] = []
+  out.push(("entry_n", "CREATE INDEX IF NOT EXISTS entry_n ON entry (station, thread, n)"))
+  out.push(("letter_n", "CREATE INDEX IF NOT EXISTS letter_n ON letter (station, thread, n)"))
+  out.push(("transcript_n", "CREATE INDEX IF NOT EXISTS transcript_n ON transcript (station, session, i)"))
+  out
+}
+
+/// Makes the logs' numbers' indexes where they are missing (`ensureLogNumbers`).
+pub fn ensure_log_numbers(db : sql::Sql) -> sql::SqlResult[Unit] {
+  let made = log_numbers()
+  for i in 0..<made.length() {
+    match db.exec(made[i].1) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(_) => ()
+    }
+  }
+  sql::SqlResult::Ok(())
+}
+
 /// A log's items `from..to` held (`logRange`), in order: `table` is `entry` or `letter`.
 pub fn log_range(db : sql::Sql, table : String, station : String, thread : Int, from : Int, to : Int) -> sql::SqlResult[Array[(Int, String)]] {
   let q = if table == "letter" {

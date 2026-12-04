@@ -1306,9 +1306,10 @@ test("a_thread_removed_while_a_history_batch_is_kept_stays_removed", async () =>
 test("a_cached_chat_opens_while_the_station_prepares_its_history_sweep", async () => {
   const s = await ui(manyChats(60, 3));
   const data = s.core.inner.data;
-  const numbers = data.logNumbers.bind(data);
+  // (each channel looked at reads its span: channels.ts `behind`, `next`)
+  const numbers = data.logSpan.bind(data);
   const inspected: string[] = [];
-  data.logNumbers = (...args) => {
+  data.logSpan = (...args) => {
     const result = numbers(...args);
     if (args[0] !== "entry" || args[1] !== ST || args[2] === "1") return result;
     inspected.push(args[2]);
@@ -1338,10 +1339,11 @@ test("a_cached_chat_opens_while_changed_channels_are_checked", async () => {
   const s = await ui(manyChats(60, 3));
   await s.host.time.pass(5_000, 50);
   const data = s.core.inner.data;
-  const numbers = data.logNumbers.bind(data);
+  // (each channel looked at reads its span: channels.ts `behind`, `next`)
+  const numbers = data.logSpan.bind(data);
   const inspected = new Set<string>();
   let checking = false;
-  data.logNumbers = (...args) => {
+  data.logSpan = (...args) => {
     const result = numbers(...args);
     if (!checking || args[0] !== "entry" || args[1] !== ST || args[2] === "1") return result;
     inspected.add(args[2]);
