@@ -1183,6 +1183,37 @@ pub fn StationEvents::reset_state(self : StationEvents) -> Unit {
   self.marks_dirty_count = 0
 }
 
+/// Let go of for good (removed, or another in its place; never a `stop` that a `start` may follow): stopped where it was
+/// not, and every hook let go of, as each holds this stream, its sync and the core that wired them.
+pub fn StationEvents::dispose(self : StationEvents) -> Unit {
+  if !self.stopped {
+    self.stop()
+  }
+  self.on_entry_client_key = fn(_b : sql::Burst, _th : Int, _n : Int, _ck : String) -> Unit { }
+  self.on_chat_client_key = fn(_b : sql::Burst, _cid : String, _ck : String) -> Unit { }
+  self.on_connected = fn() -> Unit { }
+  self.on_lock_payload = fn(_j : base_codec::Json) -> Unit { }
+  self.on_lock_apply = None
+  self.on_missed = fn() -> Unit { }
+  self.on_marks_dirty = fn(_ev : String, _j : base_codec::Json) -> Unit { }
+  self.on_marks_applied = fn(_j : base_codec::Json, _whole : Bool, _affected : Array[String], _sessions : Array[String], _threads : Array[Int]) -> Unit { }
+  self.on_thread_dirty = fn(_th : Int) -> Unit { }
+  self.on_admission_needed = fn(_st : String) -> Unit { }
+  self.on_workload_changed = fn() -> Unit { }
+  self.on_memory_event = fn(_n : String, _d : base_codec::Json) -> Unit { }
+  self.on_overview_written = fn(_st : String) -> Unit { }
+  self.on_rows_changed = fn(_st : String, _rows : Array[RowTold], _first : Bool) -> Unit { }
+  self.on_chat_peek_invalidate = fn(_sessions : Array[String], _threads : Array[Int], _removed : Bool) -> Unit { }
+  self.admitted_gate = None
+  self.serving_link_getter = None
+  self.account_epoch_getter = None
+  self.active_cancel = None
+  self.job_shown = fn(_st : String, _id : String) -> Bool { false }
+  self.closed_jobs = store::ClosedJobsCount::new()
+  self.on_jobs_listed = fn() -> Unit { () }
+  self.woke.wall_now = None
+}
+
 pub fn StationEvents::set_missed_hook(self : StationEvents, cb : () -> Unit) -> Unit {
   self.on_missed = cb
 }

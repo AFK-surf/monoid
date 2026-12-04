@@ -310,3 +310,53 @@ test "rc loops: a core stopped lets go of its jobs' count's way back to it; star
   let _ = rt.run_ready()
   rc_must(!core.jobs_pruning(), "done")
 }
+
+test "rc loops: a station wired while the core is stopped arms nothing; it lets jobs go only once started again" {
+  let rt = effect::Runtime::new()
+  let sim_db = SimAccountDb::new(rt)
+  let st = AgStation::new()
+  let (core, _station) = jk_core(rt, sim_db, st)
+  core.stop()
+  // (the default station wired again and another attached, both while stopped)
+  core.rebind_default_station(ch_st("st1"), CH_WS)
+  core.attach_station_transport(ch_st("st2"), AgStation::new().transport(), workspace=CH_WS)
+  core.jobs_kept.count.wrote(store::CLOSED_JOBS_KEPT)
+  rc_must(!core.jobs_pruning(), "stopped: the count full starts nothing")
+  core.start()
+  core.jobs_kept.count.wrote(1)
+  rc_must(core.jobs_pruning(), "started: begun as it fills")
+  let _ = rt.run_ready()
+  rc_must(!core.jobs_pruning(), "done")
+}
+
+test "rc loops: a station's events let go of for good drop every hook; a stop then a start keeps them" {
+  let rt = effect::Runtime::new()
+  let sim_db = SimAccountDb::new(rt)
+  let (core, _station) = jk_core(rt, sim_db, AgStation::new())
+  let st2 = ch_st("st2")
+  core.attach_station_transport(st2, AgStation::new().transport(), workspace=CH_WS)
+  let ev = match core.extra_events.get(st2) {
+    Some(e) => e
+    None => panic("attached")
+  }
+  rc_must(ev.on_lock_apply.is_some() && ev.admitted_gate.is_some() && ev.account_epoch_getter.is_some(), "wired")
+  // (a stop and a start, as the session's: every hook kept)
+  core.stop()
+  core.start()
+  rc_must(ev.on_lock_apply.is_some() && ev.admitted_gate.is_some() && ev.account_epoch_getter.is_some(), "kept across a stop")
+  rc_must(core.events.on_lock_apply.is_some() && core.events.admitted_gate.is_some(), "the default station's kept too")
+  // (detached: let go of for good)
+  core.detach_station_transport(st2)
+  rc_must(core.extra_events.get(st2).is_none(), "removed")
+  rc_must(ev.on_lock_apply.is_none() && ev.admitted_gate.is_none() && ev.account_epoch_getter.is_none() && ev.serving_link_getter.is_none(), "every hook let go of")
+  rc_must(!(ev.job_shown)(st2, "j1"), "nothing of the core asked")
+  (ev.on_missed)()
+  (ev.on_connected)()
+  let _ = rt.run_ready()
+  rc_must(ev.closed_jobs.count(false) == 0, "its own count, none of the core's")
+  // (the default station's replaced: the one before let go of)
+  let before = core.events
+  core.rebind_default_station(ch_st("st3"), CH_WS)
+  rc_must(before.on_lock_apply.is_none() && before.admitted_gate.is_none(), "the replaced one let go of")
+  rc_must(core.events.on_lock_apply.is_some() && core.events.admitted_gate.is_some(), "the new one wired")
+}

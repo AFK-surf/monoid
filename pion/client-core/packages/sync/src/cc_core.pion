@@ -528,6 +528,7 @@ pub fn ClientCore::new(
   core.local_outbox.station_down = fn(st : String) -> Bool { core.station_down(st) }
   core.local_outbox.on_uploads_sent = fn(ids : Array[String]) -> Unit { core.composer_release(ids) }
   core.wire_station_hooks(station, events, sync)
+  core.arm_jobs_prune()
   core.restore_lock_state()
   core.restore_notify_state()
   core

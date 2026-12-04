@@ -117,6 +117,8 @@ pub fn ClientCore::attach_station_transport(
           ev.stop()
           ev.reset_state()
           sy.bump_epoch()
+          // (another made in its place below)
+          ev.dispose()
         }
       }
       _ => ()
@@ -596,6 +598,7 @@ pub fn ClientCore::detach_station_transport(self : ClientCore, station : String)
       Some(ev) => {
         ev.stop()
         ev.reset_state()
+        ev.dispose()
         self.extra_events.remove(station)
       }
       None => ()
