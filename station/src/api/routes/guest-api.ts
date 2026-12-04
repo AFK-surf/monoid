@@ -15,6 +15,9 @@ export type GuestRoutesDeps = { config: ConfigFile; data: string; changed?: () =
 
 const manages = (r: Request) => managesStation(r.viewer);
 const MANAGERS_ONLY = "only the workspace's owners and admins change the local guest API";
+/// The guest API serves the station's home workspace: members of a workspace it only joined neither read nor change it.
+const homeOnly = (r: Request) => r.viewer.home === false;
+const HOME_ONLY = "the local guest API is this station's home workspace's: ask there";
 
 /// Where it listens now, as the running station said it (`run/guest.json`); null: it does not.
 async function listening(data: string): Promise<{ port: number; url: string } | null> {
@@ -40,11 +43,12 @@ export const guestStatus = async (config: ConfigFile, data: string) => ({
 });
 
 export const routes = ({ config, data, changed }: GuestRoutesDeps): Route[] => [
-  { method: "GET", pattern: /^\/guest-api$/, handle: async () => json(200, JSON.stringify(await guestStatus(config, data))) },
+  { method: "GET", pattern: /^\/guest-api$/, handle: async (r: Request) => (homeOnly(r) ? error(403, HOME_ONLY) : json(200, JSON.stringify(await guestStatus(config, data)))) },
   {
     method: "PUT",
     pattern: /^\/guest-api$/,
     handle: async (r: Request): Promise<Answer> => {
+      if (homeOnly(r)) return error(403, HOME_ONLY);
       if (!manages(r)) return error(403, MANAGERS_ONLY);
       let i: Record<string, unknown>;
       try {
@@ -67,6 +71,7 @@ export const routes = ({ config, data, changed }: GuestRoutesDeps): Route[] => [
     method: "POST",
     pattern: /^\/guest-api\/tokens$/,
     handle: async (r: Request): Promise<Answer> => {
+      if (homeOnly(r)) return error(403, HOME_ONLY);
       if (!manages(r)) return error(403, MANAGERS_ONLY);
       try {
         const i = body(r);
@@ -80,6 +85,7 @@ export const routes = ({ config, data, changed }: GuestRoutesDeps): Route[] => [
     method: "DELETE",
     pattern: /^\/guest-api\/tokens\/(g_[0-9a-f]{8})$/,
     handle: async (r: Request, [id]): Promise<Answer> => {
+      if (homeOnly(r)) return error(403, HOME_ONLY);
       if (!manages(r)) return error(403, MANAGERS_ONLY);
       return (await revokeGuestToken(data, id!)) ? json(200, JSON.stringify({ ok: true })) : error(404, `no guest token ${id}`);
     },

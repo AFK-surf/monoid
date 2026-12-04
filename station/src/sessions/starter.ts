@@ -29,19 +29,15 @@ export const PLATFORM_STARTER_UNKNOWN =
 
 /// Whether `person` is a local guest (`guest:<token id>`, guest/api.ts): a program on this machine that started a chat
 /// through the local guest API. No member's vault, password, phone, device, rig, sign-in or git identity is theirs, and
-/// their chat's agent asks for none, whoever it names (`GUEST_REFUSED_TOOLS`).
+/// their chat's agent asks for none, whoever it names (`GUEST_ALLOWED_TOOLS`).
 export const isGuestName = (person: string): boolean => person.trim().toLowerCase().startsWith("guest:");
 
-/// The tools a chat a guest started never runs, whatever it passes (tools/mcp.ts refuses them before they run, and
-/// hides them from its list): what would act as or for a member, reach another chat, or move the station.
-export const GUEST_REFUSED_TOOLS = [
-  "secret_use", "secret_run", "secret_save", "secret_list", "secret_describe", "secret_delete", "secret_cancel", "secret_reask", "sign_in",
-  "password_use", "password_run", "password_cancel",
-  "phone_use", "phone_send", "device_use", "device_control", "adb_devices", "screen", "computer",
-  "station_use", "station_move", "station_rescue", "station_retire", "login", "git_identity", "permissions", "mcp_servers", "relays",
-  "chat_create", "session_send", "chat_read", "chat_list", "session_history", "slack_api",
-];
+/// The only tools a chat a guest started runs or is told of (tools/mcp.ts; Pion `station_ops::GUEST_ALLOWED_TOOLS`):
+/// its own chat's words and state, and its own jobs. Everything else, `station_tool`, a third-party MCP server's and any
+/// tool added later included, is refused: a list of what is allowed fails closed as tools are added.
+export const GUEST_ALLOWED_TOOLS = ["chat_post", "chat_state", "chat_history", "job_start", "job_list", "job_log", "job_stop"];
+export const guestMayUse = (tool: string): boolean => GUEST_ALLOWED_TOOLS.includes(tool);
 
 /// What a guest's chat is told when it asks for one of them.
 export const GUEST_STARTER_REFUSED =
-  "This chat was started by a local guest (a program on this machine through the station's guest API), not by a workspace member: it cannot use members' secrets, passwords, sign-ins, phones, devices, rigs or git identities, nor reach other chats. Ask a workspace member to do this in a chat of their own.";
+  "This chat was started by a local guest (a program on this machine through the station's guest API), not by a workspace member: it uses only its own chat and jobs: no member's secrets, passwords, sign-ins, phones, devices, rigs or git identities, no other chats or stations, no station-wide search. Ask a workspace member to do this in a chat of their own.";

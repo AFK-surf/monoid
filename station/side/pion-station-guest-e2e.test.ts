@@ -156,6 +156,7 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", (l
       assert.equal((await ask(port, "POST", "/v1/guest/chats", { token: guest.token, body: { text: "x", [k]: "lin@example.com" } })).status, 400, k);
     }
     const k = encodeURIComponent(key);
+    assert.equal((await ask(port, "GET", "/v1/guest/chats/%ZZ", { token: guest.token })).status, 400);
     const msgs = await ask(port, "GET", `/v1/guest/chats/${k}/messages`, { token: guest.token });
     assert.equal(msgs.status, 200, JSON.stringify(msgs.body));
     const said = msgs.body.messages.find((m: any) => m.text === "hello from a guest");

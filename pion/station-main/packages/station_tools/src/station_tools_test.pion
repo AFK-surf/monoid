@@ -1362,17 +1362,62 @@ test "a deferred tool reached through station_tool is marked for its door, and i
   assert_eq_str(with_parameters_in_rpc(ok, marked), ok, "an answer that is no refusal is as it is")
 }
 
-test "a guest's chat never runs or lists a member's tools, whoever it names" {
+test "a guest's chat runs and lists only its own few tools, whatever else there is" {
   let guest_ctx = CallContext::{ session: "chat:g", unbound_reason: None, guest: true }
   let member_ctx = CallContext::{ session: "chat:m", unbound_reason: None, guest: false }
-  for name in station_ops::GUEST_REFUSED_TOOLS {
+  for name in ["secret_use", "password_run", "device_use", "station_use", "login", "git_identity", "search", "chat_archive", "chat_configure", "station_task", "station_file", "station_list", "peer_forward", "browser", "project_manage", "feedback_send", "chat_create", "session_send", "chat_read", "station_tool", "github__create_issue", "a_tool_added_later"] {
     match check_call_guard(guest_ctx, name, false, base_codec::json_obj([("person", base_codec::json_str("ada@example.com"))])) {
       Some(why) => assert_true(why == station_ops::GUEST_STARTER_REFUSED, "refused " + name)
       None => panic("a guest's chat ran " + name)
     }
     assert_true(!is_visible_in_context(guest_ctx, name), "hidden " + name)
   }
-  assert_true(check_call_guard(guest_ctx, "chat_post", false, base_codec::json_obj([])).is_none(), "chat_post stays")
+  for name in station_ops::GUEST_ALLOWED_TOOLS {
+    assert_true(check_call_guard(guest_ctx, name, false, base_codec::json_obj([])).is_none(), "allowed " + name)
+    assert_true(is_visible_in_context(guest_ctx, name), "listed " + name)
+  }
   assert_true(check_call_guard(member_ctx, "secret_use", false, base_codec::json_obj([])).is_none(), "members keep their tools")
-  assert_true(is_visible_in_context(member_ctx, "secret_use"), "listed for members")
+  assert_true(is_visible_in_context(member_ctx, "search"), "listed for members")
+}
+
+test "a guest's chat is listed and reaches through /mcp only its own few tools: no station_tool, no third-party server's" {
+  let srv = McpServer::new()
+  let ran : Array[String] = []
+  let host = ToolsHost::{
+    resolve_token: fn(tok) { if tok == "t" { Some("s") } else { None } },
+    call_context: fn(s) { CallContext::{ session: s, unbound_reason: None, guest: true } },
+    static_tools: fn() { station_tools() },
+    dynamic_tools: fn(_s) { [make_sized_tool("github__create_issue", 200)] },
+    listing_of: fn(_s) { listing_for("agy", false) },
+    call_tool: fn(_s, name, _args) {
+      ran.push(name)
+      text_reply(name + " ran")
+    },
+  }
+  let listed = srv.handle("POST", Some("Bearer t"), rpc_body(Some(1), "tools/list", None), host)
+  let names = match listed.body {
+    Some(b) => base_codec::json_stringify(b)
+    None => panic("a list")
+  }
+  for name in ["search", "station_task", "station_tool", "github__create_issue", "secret_use", "chat_archive"] {
+    assert_true(!names.contains("\"" + name + "\""), "not listed: " + name)
+  }
+  for name in station_ops::GUEST_ALLOWED_TOOLS {
+    assert_true(names.contains("\"" + name + "\""), "listed: " + name)
+  }
+  let call = fn(name : String, args : base_codec::Json) -> String {
+    match srv.handle("POST", Some("Bearer t"), rpc_body(Some(2), "tools/call", Some(base_codec::json_obj([("name", base_codec::json_str(name)), ("arguments", args)]))), host).body {
+      Some(b) => base_codec::json_stringify(b)
+      None => ""
+    }
+  }
+  for name in ["search", "station_task", "chat_archive", "github__create_issue"] {
+    assert_true(call(name, base_codec::json_obj([])).contains("local guest"), "refused " + name)
+  }
+  let via = base_codec::json_obj([("name", base_codec::json_str("secret_use")), ("arguments", base_codec::json_obj([]))])
+  assert_true(call("station_tool", via).contains("local guest"), "station_tool refused")
+  assert_true(call("station_tool", base_codec::json_obj([("name", base_codec::json_str("chat_post"))])).contains("local guest"), "no introspection either")
+  assert_true(ran.length() == 0, "nothing ran")
+  let _ = call("chat_state", base_codec::json_obj([("kind", base_codec::json_str("all_done"))]))
+  assert_true(ran.length() == 1 && ran[0] == "chat_state", "its own tools run")
 }

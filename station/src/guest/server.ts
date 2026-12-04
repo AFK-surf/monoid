@@ -19,6 +19,8 @@ import type { GuestTokenCache } from "./tokens.ts";
 export const guestRunFile = (data: string) => join(data, "run", "guest.json");
 /// How often an event stream says it is there, and looks at whether its token still counts.
 export const GUEST_KEEPALIVE_MS = 25_000;
+/// Event streams open at once, all guests together: one more is refused (429).
+export const GUEST_STREAMS_MOST = 32;
 
 const JSON_HEAD = { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" };
 
@@ -54,11 +56,14 @@ export class GuestServer {
   readonly config: ConfigFile;
   readonly api: GuestApi;
   readonly tokens: GuestTokenCache;
-  constructor(data: string, config: ConfigFile, api: GuestApi, tokens: GuestTokenCache) {
+  /// The process before this one gone (a handover): a fixed port it still held is asked for again once, then.
+  readonly previous: Promise<unknown>;
+  constructor(data: string, config: ConfigFile, api: GuestApi, tokens: GuestTokenCache, previous: Promise<unknown> = Promise.resolve()) {
     this.data = data;
     this.config = config;
     this.api = api;
     this.tokens = tokens;
+    this.previous = previous;
   }
 
   /// Where it listens now; 0: it does not.
@@ -87,7 +92,15 @@ export class GuestServer {
     this.#at = want;
     if (!want.enabled) return;
     try {
-      await this.#open(want.port);
+      try {
+        await this.#open(want.port);
+      } catch (error) {
+        // A fixed port the process before still holds while it hands over: asked for once more after it is gone.
+        if (want.port === 0 || (error as NodeJS.ErrnoException).code !== "EADDRINUSE") throw error;
+        log.info("guest", "the guest API's port is still held; trying again once the process before is gone", { port: want.port });
+        await this.previous;
+        await this.#open(want.port);
+      }
       log.info("guest", "the local guest API is open", { port: this.#port });
     } catch (error) {
       log.warn("guest", "the local guest API could not open", { port: want.port, error: (error as Error).message });
@@ -166,6 +179,9 @@ export class GuestServer {
   async #events(res: ServerResponse, id: string, chats: string[]): Promise<void> {
     const token = (await this.tokens.tokens()).find((t) => t.id === id);
     if (token === undefined) return void res.writeHead(401, JSON_HEAD).end(JSON.stringify({ error: "token revoked" }));
+    if (this.#streams.size >= GUEST_STREAMS_MOST) {
+      return void res.writeHead(429, JSON_HEAD).end(JSON.stringify({ error: `at most ${GUEST_STREAMS_MOST} guest event streams are open at once: close one first` }));
+    }
     let follow;
     try {
       follow = this.api.follow(token, chats);

@@ -3,7 +3,7 @@
 // and gives its status and body; the HTTP wiring is the server's.
 import { log } from "../ops/log.ts";
 import type { Traces } from "../mesh/traces.ts";
-import { GUEST_REFUSED_TOOLS, GUEST_STARTER_REFUSED } from "../sessions/starter.ts";
+import { GUEST_STARTER_REFUSED, guestMayUse } from "../sessions/starter.ts";
 
 /// The tools that reach out of the station, refused while it is in no workspace (`gated`): what posts or sends to
 /// people (chat_post, into still.fail chats and Slack, with its files), slack_api (as the workspace's Slack bot) and
@@ -249,8 +249,8 @@ export class McpEndpoint {
   private runtimeOf?: (session: string) => string | undefined;
   private dynamicTools?: (session: string) => Promise<readonly Tool[]>;
   private sessionTools?: (session: string) => Promise<SessionToolsSnapshot> | SessionToolsSnapshot;
-  /// Whether a session's chat was started by a local guest (sessions/starter.ts `isGuestName`): it is never declared or
-  /// run `GUEST_REFUSED_TOOLS`.
+  /// Whether a session's chat was started by a local guest (sessions/starter.ts `isGuestName`): it is declared and runs
+  /// only `GUEST_ALLOWED_TOOLS`, never `station_tool` nor a third-party server's.
   private guest?: (session: string) => boolean;
 
   constructor(
@@ -314,10 +314,11 @@ export class McpEndpoint {
   private listed(session: string, extra: readonly Tool[] = [], scoped: SessionToolsSnapshot = { tools: [] }): Declared[] {
     const merged = this.mergeTools(this.tools(), extra, scoped);
     const guest = this.guest?.(session) === true;
-    const visible = merged.filter((t) => !HIDDEN.includes(t.name) && !(guest && GUEST_REFUSED_TOOLS.includes(t.name)));
+    const visible = merged.filter((t) => !HIDDEN.includes(t.name) && (!guest || guestMayUse(t.name)));
     const { budget, loaded } = this.listing?.(session) ?? {};
     const say = (t: Tool): Declared => (loaded !== undefined && EVERY_TURN.includes(t.name) ? { ...declared(t), _meta: loaded } : declared(t));
-    if (budget === undefined) return visible.map(say);
+    // (a guest's chat is told its few tools whole: never station_tool, which would reach the rest)
+    if (budget === undefined || guest) return visible.map(say);
     const marks = visible.reduce((n, t) => n + Buffer.byteLength(JSON.stringify(say(t))) - weight(t), 0);
     const { declared: fit, indirect, room } = fitted(visible, budget - marks);
     return (indirect.length === 0 ? fit : [...fit, indirectTool(indirect, room)]).map(say);
@@ -356,6 +357,7 @@ export class McpEndpoint {
         return reply({ result: {} });
       case "tools/list": {
         this.heardBy.set(session, this.heard(session) + 1);
+        if (this.guest?.(session) === true) return reply({ result: { tools: this.listed(session) } });
         const [extra, scoped] = await Promise.all([
           this.dynamicTools ? this.dynamicTools(session).catch(() => []) : Promise.resolve([]),
           this.readSessionTools(session),
@@ -366,7 +368,12 @@ export class McpEndpoint {
         this.heardBy.set(session, this.heard(session) + 1);
         let name = typeof params?.name === "string" ? params.name : "";
         let given = params?.arguments && typeof params.arguments === "object" && !Array.isArray(params.arguments) ? params.arguments : {};
-        const scoped = await this.readSessionTools(session);
+        // A guest's chat reaches no tool but its own few: not station_tool, not a third-party server's, none added later.
+        if (this.guest?.(session) === true && (!guestMayUse(name) || !this.tools().some((t) => t.name === name))) {
+          log.warn("mcp", "a guest's chat asked for a tool outside its own", { session, tool: name });
+          return reply({ result: { content: [{ type: "text", text: GUEST_STARTER_REFUSED }], isError: true } });
+        }
+        const scoped: SessionToolsSnapshot = this.guest?.(session) === true ? { tools: [] } : await this.readSessionTools(session);
         // One left undeclared, called through INDIRECT: its description and parameters, or its run as any call's; no
         // name, the list of them (its declaration may name none, `indirectTool`).
         let reached: Tool | undefined;
@@ -375,8 +382,7 @@ export class McpEndpoint {
           const extra = this.dynamicTools ? await this.dynamicTools(session).catch(() => []) : [];
           const all = this.mergeTools(this.tools(), extra, scoped).filter((t) => t.name !== INDIRECT);
           if (given.name === undefined || given.name === null || given.name === "") {
-            const guest = this.guest?.(session) === true;
-            const lines = all.filter((t) => !HIDDEN.includes(t.name) && !(guest && GUEST_REFUSED_TOOLS.includes(t.name))).map((t) => `${t.name}: ${firstSentence(t.description)}`);
+            const lines = all.filter((t) => !HIDDEN.includes(t.name)).map((t) => `${t.name}: ${firstSentence(t.description)}`);
             return reply({ result: { content: [{ type: "text", text: lines.join("\n") }] } });
           }
           const named = typeof given.name === "string" ? all.find((t) => t.name === given.name) : undefined;
@@ -393,10 +399,6 @@ export class McpEndpoint {
           scoped.tools.find((t) => t.name === name) ??
           (this.isShadowedGlobal(name, scoped.shadowedServers) ? undefined : this.tools().find((t) => t.name === name));
         if (!tool) return reply({ error: { code: -32602, message: `unknown tool ${name}` } });
-        if (GUEST_REFUSED_TOOLS.includes(name) && this.guest?.(session) === true) {
-          log.warn("mcp", "a guest's chat asked for a member's tool", { session, tool: name });
-          return reply({ result: { content: [{ type: "text", text: GUEST_STARTER_REFUSED }], isError: true } });
-        }
         if (OUTWARD.includes(name) || tool.outward === true) {
           const why = this.gate?.(session);
           if (why !== undefined) {
