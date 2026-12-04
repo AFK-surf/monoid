@@ -534,6 +534,7 @@ fn signin_bitwarden(
   ]
   if manual {
     params.push(("manual", Json::boolean(true)))
+    params.push(("limit", Json::number(signin_manual_limit.to_double())))
   }
   if item != "" {
     params.push(("itemId", @settings.str(item)))

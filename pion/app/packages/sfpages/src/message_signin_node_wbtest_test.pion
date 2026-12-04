@@ -728,8 +728,9 @@ test "Bitwarden sign-in with no matching item offers paginated manual search and
     let sent = mbt_compat::arr_filter(calls, fn(c) { c.0 == "password.signinFill" && settings::text(Some(c.1), "itemId") != "" })
     { let __mbt_aa_6120 = sent.length(); let __mbt_aa_6121 = 1; let __mbt_aa_6122 : String = "at \{mbt_compat::double_to_string(w)}"; if !(__mbt_aa_6120 == __mbt_aa_6121) { panic("assert_eq failed at message_signin_node_wbtest.mbt:826" + ": " + __mbt_aa_6122) } }
     { let __mbt_aa_6123 = settings::flag(Some(sent[0].1), "manual"); let __mbt_aa_6124 : String = "fill manual at \{mbt_compat::double_to_string(w)}"; if !(__mbt_aa_6123) { panic("assertion failed at message_signin_node_wbtest.mbt:827: " + __mbt_aa_6124) } }
-    { let __mbt_aa_6125 = settings::text(Some(sent[0].1), "itemId"); let __mbt_aa_6126 = "b7"; let __mbt_aa_6127 : String = "at \{mbt_compat::double_to_string(w)}"; if !(__mbt_aa_6125 == __mbt_aa_6126) { panic("assert_eq failed at message_signin_node_wbtest.mbt:828" + ": " + __mbt_aa_6127) } }
-    { let __mbt_aa_6128 = settings::flag(Some(sent[0].1), "confirmed"); let __mbt_aa_6129 : String = "at \{mbt_compat::double_to_string(w)}"; if !(__mbt_aa_6128) { panic("assertion failed at message_signin_node_wbtest.mbt:829: " + __mbt_aa_6129) } }
+    { let __mbt_aa_6125 = settings::number(Some(sent[0].1), "limit").to_int(); let __mbt_aa_6126 = signin_manual_limit; let __mbt_aa_6127 : String = "confirm limit at \{mbt_compat::double_to_string(w)}"; if !(__mbt_aa_6125 == __mbt_aa_6126) { panic("assert_eq failed at message_signin_node_wbtest.mbt:828" + ": " + __mbt_aa_6127) } }
+    { let __mbt_aa_6128 = settings::text(Some(sent[0].1), "itemId"); let __mbt_aa_6129 = "b7"; let __mbt_aa_6130 : String = "at \{mbt_compat::double_to_string(w)}"; if !(__mbt_aa_6128 == __mbt_aa_6129) { panic("assert_eq failed at message_signin_node_wbtest.mbt:829" + ": " + __mbt_aa_6130) } }
+    { let __mbt_aa_6131 = settings::flag(Some(sent[0].1), "confirmed"); let __mbt_aa_6132 : String = "at \{mbt_compat::double_to_string(w)}"; if !(__mbt_aa_6131) { panic("assertion failed at message_signin_node_wbtest.mbt:830: " + __mbt_aa_6132) } }
   }
 }
 
@@ -738,16 +739,16 @@ test "1Password manual pick enforces exact origin with TOTP and --otp, and abort
   let other_items = "[{\"id\":\"op1\",\"title\":\"NPM Registry\",\"additional_information\":\"kevin\",\"vault\":{\"id\":\"v1\"},\"urls\":[{\"href\":\"https://registry.npmjs.org\"}]},{\"id\":\"op2\",\"title\":\"Other\",\"additional_information\":\"bob\",\"vault\":{\"id\":\"v2\"},\"urls\":[{\"href\":\"https://other.test\"}]}]"
   let make_src = fn(calls : Array[(String, mbt_compat::MbtJson)]) -> sfbase::Source {
     let base = signin_src(calls=calls)
-    { let __mbt_su_b_6130 : sfbase::Source = base; sfbase::Source::{ topic_read: __mbt_su_b_6130.topic_read, topic_key: __mbt_su_b_6130.topic_key, topic_keyed: __mbt_su_b_6130.topic_keyed, topic_scope: __mbt_su_b_6130.topic_scope, topic_alive: __mbt_su_b_6130.topic_alive, topic_lease_own: __mbt_su_b_6130.topic_lease_own, waits: __mbt_su_b_6130.waits, generation: __mbt_su_b_6130.generation, call: fn(name, params, done) {
+    { let __mbt_su_b_6133 : sfbase::Source = base; sfbase::Source::{ topic_read: __mbt_su_b_6133.topic_read, topic_key: __mbt_su_b_6133.topic_key, topic_keyed: __mbt_su_b_6133.topic_keyed, topic_scope: __mbt_su_b_6133.topic_scope, topic_alive: __mbt_su_b_6133.topic_alive, topic_lease_own: __mbt_su_b_6133.topic_lease_own, waits: __mbt_su_b_6133.waits, generation: __mbt_su_b_6133.generation, call: fn(name, params, done) {
       if name == "signin.fill" {
         calls.push((name, params))
         done(Ok(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("ok", mbt_compat::MbtJson::True)]))))
       } else {
         (base.call)(name, params, done)
       }
-    }, call_bytes: __mbt_su_b_6130.call_bytes, read_bytes: __mbt_su_b_6130.read_bytes, read_going: __mbt_su_b_6130.read_going, stream: __mbt_su_b_6130.stream, cancel: __mbt_su_b_6130.cancel, sign_in: __mbt_su_b_6130.sign_in, signing_in: __mbt_su_b_6130.signing_in, sign_in_step: __mbt_su_b_6130.sign_in_step, picture: __mbt_su_b_6130.picture, picture_waits: __mbt_su_b_6130.picture_waits, fatal: __mbt_su_b_6130.fatal, file: __mbt_su_b_6130.file, poster: __mbt_su_b_6130.poster, draft_picture: __mbt_su_b_6130.draft_picture, images: __mbt_su_b_6130.images, now: __mbt_su_b_6130.now, leave: __mbt_su_b_6130.leave, release: __mbt_su_b_6130.release, refresh: __mbt_su_b_6130.refresh, read_only: __mbt_su_b_6130.read_only, reads_ahead: __mbt_su_b_6130.reads_ahead, asks_devices: __mbt_su_b_6130.asks_devices, asks_outline: __mbt_su_b_6130.asks_outline, switches_ahead: __mbt_su_b_6130.switches_ahead, asks_station_updates: __mbt_su_b_6130.asks_station_updates, asks_station_move: __mbt_su_b_6130.asks_station_move, asks_station_workspaces: __mbt_su_b_6130.asks_station_workspaces, asks_terminals: __mbt_su_b_6130.asks_terminals, asks_agent_rates: __mbt_su_b_6130.asks_agent_rates, swr_views: __mbt_su_b_6130.swr_views, gates_opens: __mbt_su_b_6130.gates_opens } }
+    }, call_bytes: __mbt_su_b_6133.call_bytes, read_bytes: __mbt_su_b_6133.read_bytes, read_going: __mbt_su_b_6133.read_going, stream: __mbt_su_b_6133.stream, cancel: __mbt_su_b_6133.cancel, sign_in: __mbt_su_b_6133.sign_in, signing_in: __mbt_su_b_6133.signing_in, sign_in_step: __mbt_su_b_6133.sign_in_step, picture: __mbt_su_b_6133.picture, picture_waits: __mbt_su_b_6133.picture_waits, fatal: __mbt_su_b_6133.fatal, file: __mbt_su_b_6133.file, poster: __mbt_su_b_6133.poster, draft_picture: __mbt_su_b_6133.draft_picture, images: __mbt_su_b_6133.images, now: __mbt_su_b_6133.now, leave: __mbt_su_b_6133.leave, release: __mbt_su_b_6133.release, refresh: __mbt_su_b_6133.refresh, read_only: __mbt_su_b_6133.read_only, reads_ahead: __mbt_su_b_6133.reads_ahead, asks_devices: __mbt_su_b_6133.asks_devices, asks_outline: __mbt_su_b_6133.asks_outline, switches_ahead: __mbt_su_b_6133.switches_ahead, asks_station_updates: __mbt_su_b_6133.asks_station_updates, asks_station_move: __mbt_su_b_6133.asks_station_move, asks_station_workspaces: __mbt_su_b_6133.asks_station_workspaces, asks_terminals: __mbt_su_b_6133.asks_terminals, asks_agent_rates: __mbt_su_b_6133.asks_agent_rates, swr_views: __mbt_su_b_6133.swr_views, gates_opens: __mbt_su_b_6133.gates_opens } }
   }
-  let exact_post = fn() { signin_post_with(more=({ let __mbt_pairs_850_49 : Array[(String, mbt_compat::MbtJson)] = [("origin", mbt_compat::MbtJson::String("https://github.com")), ("farview", mbt_compat::MbtJson::False)]; mbt_compat::ordered_map_from_array(__mbt_pairs_850_49) })) }
+  let exact_post = fn() { signin_post_with(more=({ let __mbt_pairs_851_49 : Array[(String, mbt_compat::MbtJson)] = [("origin", mbt_compat::MbtJson::String("https://github.com")), ("farview", mbt_compat::MbtJson::False)]; mbt_compat::ordered_map_from_array(__mbt_pairs_851_49) })) }
   // Without exact origin (older station / Farview): manual pick is disabled and falls back to on-screen sign-in
   let calls0 : Array[(String, mbt_compat::MbtJson)] = []
   let t0 = card_new(760.0, make_src(calls0), fn() { signin_post_with() }, begun=fn() {
@@ -760,7 +761,7 @@ test "1Password manual pick enforces exact origin with TOTP and --otp, and abort
   })
   t0.run_for(ui::move_most_ms)
   signin_press(t0, "用 1Password 登录")
-  { let __mbt_aa_6131 = t0.find("手动选择条目") is Option::None; if !(__mbt_aa_6131) { panic("assertion failed at message_signin_node_wbtest.mbt:863: expected true") } }
+  { let __mbt_aa_6134 = t0.find("手动选择条目") is Option::None; if !(__mbt_aa_6134) { panic("assertion failed at message_signin_node_wbtest.mbt:864: expected true") } }
   // 1Password manual pick with inline TOTP still carries exact `origin`
   let calls1 : Array[(String, mbt_compat::MbtJson)] = []
   let t1 = card_new(760.0, make_src(calls1), exact_post, begun=fn() {
@@ -777,19 +778,19 @@ test "1Password manual pick enforces exact origin with TOTP and --otp, and abort
   })
   t1.run_for(ui::move_most_ms)
   signin_press(t1, "用 1Password 登录")
-  { let __mbt_aa_6132 = t1.find("手动选择条目") is Some(_); if !(__mbt_aa_6132) { panic("assertion failed at message_signin_node_wbtest.mbt:880: expected true") } }
+  { let __mbt_aa_6135 = t1.find("手动选择条目") is Some(_); if !(__mbt_aa_6135) { panic("assertion failed at message_signin_node_wbtest.mbt:881: expected true") } }
   signin_press(t1, "手动选择条目")
-  { let __mbt_aa_6133 = card_has(t1, "NPM Registry · kevin"); if !(__mbt_aa_6133) { panic("assertion failed at message_signin_node_wbtest.mbt:882: expected true") } }
+  { let __mbt_aa_6136 = card_has(t1, "NPM Registry · kevin"); if !(__mbt_aa_6136) { panic("assertion failed at message_signin_node_wbtest.mbt:883: expected true") } }
   signin_press(t1, "NPM Registry · kevin")
-  { let __mbt_aa_6134 = t1.find("确认填入") is Some(_); if !(__mbt_aa_6134) { panic("assertion failed at message_signin_node_wbtest.mbt:884: expected true") } }
-  { let __mbt_aa_6135 = mbt_compat::arr_filter(calls1, fn(c) { c.0 == "signin.fill" }).length(); let __mbt_aa_6136 = 0; if !(__mbt_aa_6135 == __mbt_aa_6136) { panic("assert_eq failed at message_signin_node_wbtest.mbt:885") } }
+  { let __mbt_aa_6137 = t1.find("确认填入") is Some(_); if !(__mbt_aa_6137) { panic("assertion failed at message_signin_node_wbtest.mbt:885: expected true") } }
+  { let __mbt_aa_6138 = mbt_compat::arr_filter(calls1, fn(c) { c.0 == "signin.fill" }).length(); let __mbt_aa_6139 = 0; if !(__mbt_aa_6138 == __mbt_aa_6139) { panic("assert_eq failed at message_signin_node_wbtest.mbt:886") } }
   (match card_audit(t1, "1Password confirm manual", 0) { Ok(__mbt_ok_137) => __mbt_ok_137, Err(__mbt_err_138) => panic((__mbt_err_138).to_string()) })
   t1.click(.Button, label="确认填入")
   t1.run_for(ui::move_most_ms)
   let fills1 = mbt_compat::arr_filter(calls1, fn(c) { c.0 == "signin.fill" })
-  { let __mbt_aa_6137 = fills1.length(); let __mbt_aa_6138 = 1; if !(__mbt_aa_6137 == __mbt_aa_6138) { panic("assert_eq failed at message_signin_node_wbtest.mbt:890") } }
-  { let __mbt_aa_6139 = settings::text(Some(fills1[0].1), "origin"); let __mbt_aa_6140 = "https://github.com"; if !(__mbt_aa_6139 == __mbt_aa_6140) { panic("assert_eq failed at message_signin_node_wbtest.mbt:891") } }
-  { let __mbt_aa_6141 = settings::text(settings::field(Some(fills1[0].1), "login"), "code"); let __mbt_aa_6142 = "246810"; if !(__mbt_aa_6141 == __mbt_aa_6142) { panic("assert_eq failed at message_signin_node_wbtest.mbt:892") } }
+  { let __mbt_aa_6140 = fills1.length(); let __mbt_aa_6141 = 1; if !(__mbt_aa_6140 == __mbt_aa_6141) { panic("assert_eq failed at message_signin_node_wbtest.mbt:891") } }
+  { let __mbt_aa_6142 = settings::text(Some(fills1[0].1), "origin"); let __mbt_aa_6143 = "https://github.com"; if !(__mbt_aa_6142 == __mbt_aa_6143) { panic("assert_eq failed at message_signin_node_wbtest.mbt:892") } }
+  { let __mbt_aa_6144 = settings::text(settings::field(Some(fills1[0].1), "login"), "code"); let __mbt_aa_6145 = "246810"; if !(__mbt_aa_6144 == __mbt_aa_6145) { panic("assert_eq failed at message_signin_node_wbtest.mbt:893") } }
   // 1Password manual pick with separate `--otp` step also carries exact `origin`
   let calls2 : Array[(String, mbt_compat::MbtJson)] = []
   let t2 = card_new(760.0, make_src(calls2), exact_post, begun=fn() {
@@ -813,9 +814,9 @@ test "1Password manual pick enforces exact origin with TOTP and --otp, and abort
   t2.click(.Button, label="确认填入")
   t2.run_for(ui::move_most_ms)
   let fills2 = mbt_compat::arr_filter(calls2, fn(c) { c.0 == "signin.fill" })
-  { let __mbt_aa_6143 = fills2.length(); let __mbt_aa_6144 = 1; if !(__mbt_aa_6143 == __mbt_aa_6144) { panic("assert_eq failed at message_signin_node_wbtest.mbt:916") } }
-  { let __mbt_aa_6145 = settings::text(Some(fills2[0].1), "origin"); let __mbt_aa_6146 = "https://github.com"; if !(__mbt_aa_6145 == __mbt_aa_6146) { panic("assert_eq failed at message_signin_node_wbtest.mbt:917") } }
-  { let __mbt_aa_6147 = settings::text(settings::field(Some(fills2[0].1), "login"), "code"); let __mbt_aa_6148 = "654321"; if !(__mbt_aa_6147 == __mbt_aa_6148) { panic("assert_eq failed at message_signin_node_wbtest.mbt:918") } }
+  { let __mbt_aa_6146 = fills2.length(); let __mbt_aa_6147 = 1; if !(__mbt_aa_6146 == __mbt_aa_6147) { panic("assert_eq failed at message_signin_node_wbtest.mbt:917") } }
+  { let __mbt_aa_6148 = settings::text(Some(fills2[0].1), "origin"); let __mbt_aa_6149 = "https://github.com"; if !(__mbt_aa_6148 == __mbt_aa_6149) { panic("assert_eq failed at message_signin_node_wbtest.mbt:918") } }
+  { let __mbt_aa_6150 = settings::text(settings::field(Some(fills2[0].1), "login"), "code"); let __mbt_aa_6151 = "654321"; if !(__mbt_aa_6150 == __mbt_aa_6151) { panic("assert_eq failed at message_signin_node_wbtest.mbt:919") } }
   // Pending 1Password manual read aborts without sending if `signin_took` runs under a different station
   let calls3 : Array[(String, mbt_compat::MbtJson)] = []
   let src3 = make_src(calls3)
@@ -839,16 +840,16 @@ test "1Password manual pick enforces exact origin with TOTP and --otp, and abort
   ui::fake_op_pending.v = true
   t3.click(.Button, label="确认填入")
   t3.run_for(ui::move_most_ms)
-  { let __mbt_aa_6149 = mbt_compat::arr_filter(calls3, fn(c) { c.0 == "signin.fill" }).length(); let __mbt_aa_6150 = 0; if !(__mbt_aa_6149 == __mbt_aa_6150) { panic("assert_eq failed at message_signin_node_wbtest.mbt:942") } }
+  { let __mbt_aa_6152 = mbt_compat::arr_filter(calls3, fn(c) { c.0 == "signin.fill" }).length(); let __mbt_aa_6153 = 0; if !(__mbt_aa_6152 == __mbt_aa_6153) { panic("assert_eq failed at message_signin_node_wbtest.mbt:943") } }
   // Now op finishes, but the card is processed for a different station -> must abort without sending
   ui::fake_op_pending.v = false
   let core3 = sfbase::settings_core(src3, card_ws)
   let ask3 = match exact_post().card {
-    Option::Some(__mbt_sp_6151) if (match __mbt_sp_6151.signin { Some(a) => true, _ => false }) => match __mbt_sp_6151.signin { Some(a) => a, _ => panic("unreachable") }
+    Option::Some(__mbt_sp_6154) if (match __mbt_sp_6154.signin { Some(a) => true, _ => false }) => match __mbt_sp_6154.signin { Some(a) => a, _ => panic("unreachable") }
     _ => signin_ask_none
   }
   signin_took(core3, "ws1/other-station", ask3)
-  { let __mbt_aa_6152 = mbt_compat::arr_filter(calls3, fn(c) { c.0 == "signin.fill" }).length(); let __mbt_aa_6153 = 0; if !(__mbt_aa_6152 == __mbt_aa_6153) { panic("assert_eq failed at message_signin_node_wbtest.mbt:951") } }
+  { let __mbt_aa_6155 = mbt_compat::arr_filter(calls3, fn(c) { c.0 == "signin.fill" }).length(); let __mbt_aa_6156 = 0; if !(__mbt_aa_6155 == __mbt_aa_6156) { panic("assert_eq failed at message_signin_node_wbtest.mbt:952") } }
   // If the item's username changed between confirm and `op item get`, reconfirm instead of sending silently
   let calls4 : Array[(String, mbt_compat::MbtJson)] = []
   let t4 = card_new(760.0, make_src(calls4), exact_post, begun=fn() {
@@ -870,13 +871,46 @@ test "1Password manual pick enforces exact origin with TOTP and --otp, and abort
   signin_press(t4, "NPM Registry · kevin")
   t4.click(.Button, label="确认填入")
   t4.run_for(ui::move_most_ms)
-  { let __mbt_aa_6154 = mbt_compat::arr_filter(calls4, fn(c) { c.0 == "signin.fill" }).length(); let __mbt_aa_6155 = 0; if !(__mbt_aa_6154 == __mbt_aa_6155) { panic("assert_eq failed at message_signin_node_wbtest.mbt:973") } }
-  { let __mbt_aa_6156 = t4.find("other-account") is Some(_); if !(__mbt_aa_6156) { panic("assertion failed at message_signin_node_wbtest.mbt:974: expected true") } }
-  { let __mbt_aa_6157 = t4.find("确认填入") is Some(_); if !(__mbt_aa_6157) { panic("assertion failed at message_signin_node_wbtest.mbt:975: expected true") } }
+  { let __mbt_aa_6157 = mbt_compat::arr_filter(calls4, fn(c) { c.0 == "signin.fill" }).length(); let __mbt_aa_6158 = 0; if !(__mbt_aa_6157 == __mbt_aa_6158) { panic("assert_eq failed at message_signin_node_wbtest.mbt:974") } }
+  { let __mbt_aa_6159 = t4.find("other-account") is Some(_); if !(__mbt_aa_6159) { panic("assertion failed at message_signin_node_wbtest.mbt:975: expected true") } }
+  { let __mbt_aa_6160 = t4.find("确认填入") is Some(_); if !(__mbt_aa_6160) { panic("assertion failed at message_signin_node_wbtest.mbt:976: expected true") } }
   // Confirming the updated account sends it
   t4.click(.Button, label="确认填入")
   t4.run_for(ui::move_most_ms)
-  { let __mbt_aa_6158 = mbt_compat::arr_filter(calls4, fn(c) { c.0 == "signin.fill" }).length(); let __mbt_aa_6159 = 1; if !(__mbt_aa_6158 == __mbt_aa_6159) { panic("assert_eq failed at message_signin_node_wbtest.mbt:979") } }
+  { let __mbt_aa_6161 = mbt_compat::arr_filter(calls4, fn(c) { c.0 == "signin.fill" }).length(); let __mbt_aa_6162 = 1; if !(__mbt_aa_6161 == __mbt_aa_6162) { panic("assert_eq failed at message_signin_node_wbtest.mbt:980") } }
+  // If the station refuses the guarded 1Password fill (e.g. HTTP 501), the card shows the error
+  let calls5 : Array[(String, mbt_compat::MbtJson)] = []
+  let base5 = signin_src(calls=calls5)
+  let src5 : sfbase::Source = { let __mbt_su_b_6163 : sfbase::Source = base5; sfbase::Source::{ topic_read: __mbt_su_b_6163.topic_read, topic_key: __mbt_su_b_6163.topic_key, topic_keyed: __mbt_su_b_6163.topic_keyed, topic_scope: __mbt_su_b_6163.topic_scope, topic_alive: __mbt_su_b_6163.topic_alive, topic_lease_own: __mbt_su_b_6163.topic_lease_own, waits: __mbt_su_b_6163.waits, generation: __mbt_su_b_6163.generation, call: fn(name, params, done) {
+    if name == "signin.fill" {
+      calls5.push((name, params))
+      done(Err(mbt_compat::MbtJson::Object(mbt_compat::ordered_map_from_array([("code", mbt_compat::MbtJson::String("http_501")), ("message", mbt_compat::MbtJson::String("fill-for not supported"))]))))
+    } else {
+      (base5.call)(name, params, done)
+    }
+  }, call_bytes: __mbt_su_b_6163.call_bytes, read_bytes: __mbt_su_b_6163.read_bytes, read_going: __mbt_su_b_6163.read_going, stream: __mbt_su_b_6163.stream, cancel: __mbt_su_b_6163.cancel, sign_in: __mbt_su_b_6163.sign_in, signing_in: __mbt_su_b_6163.signing_in, sign_in_step: __mbt_su_b_6163.sign_in_step, picture: __mbt_su_b_6163.picture, picture_waits: __mbt_su_b_6163.picture_waits, fatal: __mbt_su_b_6163.fatal, file: __mbt_su_b_6163.file, poster: __mbt_su_b_6163.poster, draft_picture: __mbt_su_b_6163.draft_picture, images: __mbt_su_b_6163.images, now: __mbt_su_b_6163.now, leave: __mbt_su_b_6163.leave, release: __mbt_su_b_6163.release, refresh: __mbt_su_b_6163.refresh, read_only: __mbt_su_b_6163.read_only, reads_ahead: __mbt_su_b_6163.reads_ahead, asks_devices: __mbt_su_b_6163.asks_devices, asks_outline: __mbt_su_b_6163.asks_outline, switches_ahead: __mbt_su_b_6163.switches_ahead, asks_station_updates: __mbt_su_b_6163.asks_station_updates, asks_station_move: __mbt_su_b_6163.asks_station_move, asks_station_workspaces: __mbt_su_b_6163.asks_station_workspaces, asks_terminals: __mbt_su_b_6163.asks_terminals, asks_agent_rates: __mbt_su_b_6163.asks_agent_rates, swr_views: __mbt_su_b_6163.swr_views, gates_opens: __mbt_su_b_6163.gates_opens } }
+  let t5 = card_new(760.0, src5, exact_post, begun=fn() {
+    signin_reset()
+    sf::presenters_reset()
+    ui::fake_op_runs.clear()
+    ui::fake_op_pending.v = false
+    ui::fake_op.v = Some(fn(args) {
+      if args.contains("list") {
+        (0, other_items, "")
+      } else {
+        (0, "{\"id\":\"op1\",\"fields\":[{\"id\":\"username\",\"purpose\":\"USERNAME\",\"value\":\"kevin\"},{\"id\":\"password\",\"purpose\":\"PASSWORD\",\"value\":\"s3cret\"}]}", "")
+      }
+    })
+  })
+  t5.run_for(ui::move_most_ms)
+  signin_press(t5, "用 1Password 登录")
+  signin_press(t5, "手动选择条目")
+  signin_press(t5, "NPM Registry · kevin")
+  t5.click(.Button, label="确认填入")
+  t5.run_for(ui::move_most_ms)
+  { let __mbt_aa_6164 = mbt_compat::arr_filter(calls5, fn(c) { c.0 == "signin.fill" }).length(); let __mbt_aa_6165 = 1; if !(__mbt_aa_6164 == __mbt_aa_6165) { panic("assert_eq failed at message_signin_node_wbtest.mbt:1014") } }
+  { let __mbt_aa_6166 = card_has(t5, "无法登录：fill-for not supported"); if !(__mbt_aa_6166) { panic("assertion failed at message_signin_node_wbtest.mbt:1015: expected true") } }
+  { let __mbt_aa_6167 = t5.find("正在填入") is Option::None; if !(__mbt_aa_6167) { panic("assertion failed at message_signin_node_wbtest.mbt:1016: expected true") } }
   ui::fake_op.v = Option::None
 }
 

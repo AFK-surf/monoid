@@ -267,9 +267,9 @@ fn ClientCore::call_station_op(self : ClientCore, id : Int64, call_name : String
           if !self.can_read_station(st_target) {
             return Some(Some(protocol::CoreEvent::Err(id, self.gate_err())))
           }
-          // (a read; and a file of the memory written against the version read, `memory.put`: never queued and
-          // answered at once, as a refusal for a change made meanwhile (409) must reach the page that asked)
-          if req.method == "GET" || call_name == "memory.put" {
+          // (a read; `memory.put`, where a 409 refusal must reach the page; and `signin.fill`, which carries
+          // credentials that must never enter the outbox and whose station refusal must reach the sign-in card)
+          if req.method == "GET" || call_name == "memory.put" || call_name == "signin.fill" {
             return Some(self.call_station_read(id, call_name, req, st_target))
           }
         }

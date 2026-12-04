@@ -789,6 +789,7 @@ test "Bitwarden sign-in with no matching item offers paginated manual search and
     let sent = calls.filter(fn(c) { c.0 == "password.signinFill" && @settings.text(Some(c.1), "itemId") != "" })
     assert_eq(sent.length(), 1, msg="at \{w}")
     assert_true(@settings.flag(Some(sent[0].1), "manual"), msg="fill manual at \{w}")
+    assert_eq(@settings.number(Some(sent[0].1), "limit").to_int(), signin_manual_limit, msg="confirm limit at \{w}")
     assert_eq(@settings.text(Some(sent[0].1), "itemId"), "b7", msg="at \{w}")
     assert_true(@settings.flag(Some(sent[0].1), "confirmed"), msg="at \{w}")
   }
@@ -941,6 +942,42 @@ test "1Password manual pick enforces exact origin with TOTP and --otp, and abort
   t4.click(Button, label="确认填入")
   t4.run_for(@ui.move_most_ms)
   assert_eq(calls4.filter(fn(c) { c.0 == "signin.fill" }).length(), 1)
+  // If the station refuses the guarded 1Password fill (e.g. HTTP 501), the card shows the error
+  let calls5 : Array[(String, Json)] = []
+  let base5 = signin_src(calls=calls5)
+  let src5 : Source = {
+    ..base5,
+    call: fn(name, params, done) {
+      if name == "signin.fill" {
+        calls5.push((name, params))
+        done(Err({ "code": "http_501", "message": "fill-for not supported" }))
+      } else {
+        (base5.call)(name, params, done)
+      }
+    },
+  }
+  let t5 = card_new(760.0, src5, exact_post, begun=fn() {
+    signin_reset()
+    @sf.presenters_reset()
+    @ui.fake_op_runs.clear()
+    @ui.fake_op_pending.val = false
+    @ui.fake_op.val = Some(fn(args) {
+      if args.contains("list") {
+        (0, other_items, "")
+      } else {
+        (0, "{\"id\":\"op1\",\"fields\":[{\"id\":\"username\",\"purpose\":\"USERNAME\",\"value\":\"kevin\"},{\"id\":\"password\",\"purpose\":\"PASSWORD\",\"value\":\"s3cret\"}]}", "")
+      }
+    })
+  })
+  t5.run_for(@ui.move_most_ms)
+  signin_press(t5, "用 1Password 登录")
+  signin_press(t5, "手动选择条目")
+  signin_press(t5, "NPM Registry · kevin")
+  t5.click(Button, label="确认填入")
+  t5.run_for(@ui.move_most_ms)
+  assert_eq(calls5.filter(fn(c) { c.0 == "signin.fill" }).length(), 1)
+  assert_true(card_has(t5, "无法登录：fill-for not supported"))
+  assert_true(t5.find("正在填入") is None)
   @ui.fake_op.val = None
 }
 

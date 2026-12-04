@@ -1081,13 +1081,9 @@ pub fn LocalOutbox::apply_op(
     fallback_path: fb_path,
     previous_chat_json: prev,
   }
-  // Never persist credential-bearing signin.fill bodies into the SQLite outbox.
+  // Never accept credential-bearing signin.fill into the outbox; cc_calls routes it directly via call_station_read.
   if op_kind == "signin.fill" {
-    if !self.online {
-      return sql::SqlResult::Err(shell::ShellError::{ message: "offline: signin.fill cannot be queued" })
-    }
-    self.dispatch_overlay(rt, ov)
-    return sql::SqlResult::Ok(op_id)
+    return sql::SqlResult::Err(shell::ShellError::{ message: "signin.fill cannot be queued in outbox" })
   }
   self.queued_overlays.push(ov)
   let body_j = match req.body {
