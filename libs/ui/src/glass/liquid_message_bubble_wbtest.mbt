@@ -44,7 +44,9 @@ test "neutral_bubble_glass is an opaque neutral ground with its tail in light an
   assert_eq(light_out.ground_only, true)
   assert_eq(light_out.liquid, false)
   assert_eq(light_out.tail, 1)
-  assert_eq(light_out.solid, 0xEAE8E4FFL)
+  // (its colour the theme drawn in's, as neutral_bubble_ground has it over that theme's grounds)
+  let th = @ui.tree_theme()
+  assert_eq(light_out.solid, if th.dark { 0xEAE8E4FFL } else { neutral_bubble_ground(dark=false, bg=th.bg, surface=th.surface) })
   assert_eq(neutral_bubble_glass(outgoing=true, tail=false).tail, 0)
   assert_eq(neutral_bubble_glass(outgoing=false, tail=true).tail, -1)
 
@@ -52,8 +54,37 @@ test "neutral_bubble_glass is an opaque neutral ground with its tail in light an
   let dark_out = neutral_bubble_glass(outgoing=true, tail=true)
   assert_eq(dark_out.ground_only, true)
   assert_eq(dark_out.tail, 1)
-  assert_eq(dark_out.solid, 0x292A2EFFL)
+  assert_eq(dark_out.solid, if th.dark { neutral_bubble_ground(dark=true, bg=th.bg, surface=th.surface) } else { 0x292A2EFFL })
+  // (a colour given: that one)
+  assert_eq(neutral_bubble_glass(outgoing=true, solid=0x112233FFL).solid, 0x112233FFL)
   set_dark(None)
+}
+
+///|
+test "neutral_bubble_ground: the warm paper's bubble as it was, a colour theme's grounds' hue at its lightness, untinted grounds' grey" {
+  // the warm paper's own grounds (the page #F5F3EF by day, #26272B over it by night): the bubble's colours unchanged
+  assert_eq(neutral_bubble_ground(dark=false, bg=0xF5F3EFFFL, surface=0xFFFFFFFFL), 0xEAE8E4FFL)
+  assert_eq(neutral_bubble_ground(dark=true, bg=0x1B1C1FFFL, surface=0x26272BFFL), 0x292A2EFFL)
+  // 蓝色's grounds (its page #EFF4FC by day, #23272F over it by night): blue-leaning, cool, as light as the orange's
+  let blue_day = neutral_bubble_ground(dark=false, bg=0xEFF4FCFFL, surface=0xFFFFFFFFL)
+  let blue_night = neutral_bubble_ground(dark=true, bg=0x181C24FFL, surface=0x23272FFFL)
+  assert_eq(blue_day, 0xE4E9F1FFL)
+  assert_eq(blue_night, 0x262A32FFL)
+  let rgb = fn(c : Int64) { ((c >> 24) & 0xFFL, (c >> 16) & 0xFFL, (c >> 8) & 0xFFL) }
+  for c in [blue_day, blue_night] {
+    let (r, g, b) = rgb(c)
+    assert_true(b > g && g > r, msg="cool: \{c}")
+  }
+  let (l_orange, _, _) = oklab_of(0xEAE8E4FFL)
+  let (l_blue, _, _) = oklab_of(blue_day)
+  assert_true((l_orange - l_blue).abs() < 0.003, msg="as light by day")
+  // untinted grounds (背景着色 off: greys): a grey as light
+  for c in [neutral_bubble_ground(dark=false, bg=0xF3F3F3FFL, surface=0xFFFFFFFFL), neutral_bubble_ground(dark=true, bg=0x1C1C1CFFL, surface=0x272727FFL)] {
+    let (r, g, b) = rgb(c)
+    assert_true(r == g && g == b, msg="grey: \{c}")
+  }
+  assert_eq(neutral_bubble_ground(dark=false, bg=0xF3F3F3FFL, surface=0xFFFFFFFFL), 0xE8E8E8FFL)
+  assert_eq(neutral_bubble_ground(dark=true, bg=0x1C1C1CFFL, surface=0x272727FFL), 0x2A2A2AFFL)
 }
 
 ///|
