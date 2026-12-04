@@ -122,7 +122,7 @@ In-process sessions host driving `reader_sessions::SessionsApp` directly inside 
   - `ActorsHost`/`ActorShell`/`ProgramShell` (`actors_types.pion`, `actors_host.pion`, `actors_rpc.pion`); `AgentsHost`/`HostedProcess` with FIFO `in_turn`.
   - `#live`: `LiveHost`/`LiveFsWatchHub`.
   - `#jobs`: `JobsHost` with generation-guarded `running` tracking, `running` removed at once on `store.jobEnded`, and `grace`/`endLeftBehind` running snapshots.
-  - `#remote`: `RemoteHost` (`remote_landing.pion`, `remote_host.pion`) with `handle_peer_request` (`landed` stripping, async sandbox gate, host-counter `<landing>/<pid>/<counter>.zst` landing that is `O_NOFOLLOW`, `0600`, `PACKED`-capped, async, cleaned up in `finally`; `inBytes`/`outBytes`).
+  - `#remote`: `RemoteHost` (`remote_landing.pion`, `remote_host.pion`, the landing root's `landing_dir.pion`; a `sync.put` its host spooled lands at that file) with `handle_peer_request` (`landed` stripping, async sandbox gate, host-counter `<landing>/<pid>/<counter>.zst` landing that is `O_NOFOLLOW`, `0600`, `PACKED`-capped, async, cleaned up in `finally`; `inBytes`/`outBytes`).
 - Barriers and queues: `asking` plus `writing`/`wrote` `when_written` barriers; `syncPut`-only `RemoteBulkQueue` with opt-in tick timeout and active-cancel head advancement; non-blocking coalesced `workspaceSize`; `usedAsked`/`usedHeld` cache guard.
 - Paths: `PlacesPort` maps `Gone`/`NotADirectory`; `portable_component` plus OS-aware, per-file `bringBack` validation; `SessionsHostBundle`.
 - `{"db"}` epoch-rotation cleanup; async 30 s `/mcp` `StateWriteBusy` deadline with commit-boundary idempotency.

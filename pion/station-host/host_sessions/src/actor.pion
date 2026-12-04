@@ -29,7 +29,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
   let store_watch = StoreWatch::new(db)
   // (what the process before handed over of its sessions: their runners are taken up as they are found running,
   // warm.pion `left_runner`; a snapshot left here would name agents gone since to the process after this one)
-  let _ = station_sys::unlink(data + "/run/handover.json")
+  match claim_handover_file(data + "/run") { Some(said) => io_eprintln(w, said); None => () }
   let _ = ready.send(true)
   let (count,grace) = warm_policy(w,data)
   let rooms = RoomUses::{counts:Mutex::new(Map::new())}
@@ -604,6 +604,8 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         Some(ev) => engine.app.host.dispatch_event(ev)
       }
     }
+    // (named while the store is open: what the next process takes up of the runners left running)
+    hand_over(w,data,db)
     profile_logins.close()
     remoting.close()
     match runs { Some(r) => r.stop(); None => () }

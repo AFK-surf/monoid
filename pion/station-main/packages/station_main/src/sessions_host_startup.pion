@@ -71,7 +71,7 @@ fn WholeSessionsHostBridge::launch_sessions_worker(
   ctx : DaemonCtx,
   st : WholeRuntimeState,
 ) -> Result[Unit, String] {
-  let _ = tidy_landing_dir_os(self.landing_root, self.self_pid, self.sep)
+  let _ = station_sessions_host::tidy_landing_dir_os(self.landing_root, self.self_pid, self.sep)
   self.end_undelivered_turn = fn(key : String) -> Result[Int, String] {
     match st.core.store.require_open() {
       Ok(sdb) => {
@@ -239,7 +239,7 @@ fn WholeSessionsHostBridge::on_worker_ready_now(
   let _ = b.actors.post_db(Some(st.core.store.db_path))
   let _ = b.agents.post_wall(host_shim::wall_ms())
   // Ensure `<data>/run/landing` exists as non-symlink 0700 right at startup (fail-closed!).
-  match ensure_landing_root_secure(self.landing_root, self.sep) {
+  match station_sessions_host::ensure_landing_root_secure(self.landing_root, self.sep) {
     Err(e) => {
       self.phase = SessionsHostPhase::Stopped
       ctx.fail_and_stop("landing_root 0700 setup failed: " + e)

@@ -91,7 +91,7 @@ fn open_remoting(w : World, engine : SessionEngine, data : String, assets : Stri
   let actors = station_sessions_host::ActorsHost::new(transport,remote_now)
   let jobs_host = station_sessions_host::JobsHost::new(actors,r.jobs_ports(),clock_now=Some(remote_now))
   let bulk = station_sessions_host::RemoteBulkQueue::new(now_fn=Some(remote_now))
-  let remote = station_sessions_host::RemoteHost::new(actors,r.remote_ports(),r.places(),bulk,clock_now=Some(remote_now),os=station_sys::os_name(),landing_root=r.root+"/landing",pid=host_shim::pid())
+  let remote = station_sessions_host::RemoteHost::new(actors,r.remote_ports(),r.places(),bulk,clock_now=Some(remote_now),os=station_sys::os_name(),landing_root=data+"/run/landing",pid=host_shim::pid())
   actors.attach_transport()
   let _ = jobs_host.register()
   let _ = remote.register()
@@ -124,6 +124,9 @@ fn open_remoting(w : World, engine : SessionEngine, data : String, assets : Stri
 fn Remoting::start(self : Remoting, s : Scope) -> Unit {
   let hosts = match self.hosts { Some(h) => h; None => return }
   for name in ["incoming","outgoing","sessions","used","prepared","spool"] { let _ = station_sys::mkdir_p(self.root+"/"+name) }
+  // (a sync's pieces land in `<data>/run/landing/<pid>`, 0700, as the full Pion station's: what dead processes left goes)
+  let _ = station_sys::mkdir_p(self.data+"/run")
+  let _ = station_sessions_host::tidy_landing_dir_os(self.data+"/run/landing",host_shim::pid(),"/")
   let _ = hosts.remote.start(self.root,fn(_ : Result[base_codec::Json,String]) -> Unit { () })
   let _ = hosts.actors.call_raw("#remote","attached",[],None,fn(_ : Result[base_codec::Json,String]) -> Unit { () })
   match self.plane {
@@ -136,7 +139,7 @@ fn Remoting::start(self : Remoting, s : Scope) -> Unit {
         ("smallTasks",base_codec::json_int(1)),("fileChunkBytes",base_codec::json_int(262144)),("maxFileBytes",base_codec::json_int64(1073741824L)),
         ("os",base_codec::json_str(station_sys::os_name())),("arch",base_codec::json_str(station_sys::arch_name())),
       ])
-      let _ = p.serve(SERVED,described,self.peer_in,MESH_WAKE,spooled=["file.put"],spool_dir="remote/spool",gate=Some(gate))
+      let _ = p.serve(SERVED,described,self.peer_in,MESH_WAKE,spooled=["file.put","sync.put"],spool_dir="remote/spool",gate=Some(gate))
       let _ = p.members(self.members_in,MESH_WAKE)
     }
   }

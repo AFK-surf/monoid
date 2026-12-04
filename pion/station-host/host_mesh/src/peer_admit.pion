@@ -130,3 +130,18 @@ fn is_rig_allowed_rpc_method(method : String) -> Bool {
   method == "vault.run" || method == "vault.capture" || method == "vault.capabilities" || method == "vault.revoke" ||
   method.starts_with("rig.") || method.starts_with("task.") || method.starts_with("file.") || method.starts_with("sync.")
 }
+
+// The most connections of stations no workspace here admits answered at once (each told it is not admitted, as
+// the full Pion station tells it, then let go): the exchanges of the workspaces' own stations are never theirs.
+let MAX_OUTSIDERS : Int = 8
+
+fn PeerTransport::outsiders(self : PeerTransport) -> Int {
+  let mut n = 0
+  for id in self.active.keys() {
+    match self.active.get(id) { Some(q) if q.outsider => n = n + 1; _ => () }
+  }
+  for id in self.waiting.keys() {
+    match self.waiting.get(id) { Some(q) if q.outsider => n = n + 1; _ => () }
+  }
+  n
+}

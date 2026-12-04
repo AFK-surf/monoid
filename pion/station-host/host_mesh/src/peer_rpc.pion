@@ -225,6 +225,7 @@ struct Exchange {
   // An ask a rig of its workspace may answer (`ways.*`, ways_relays.pion `rig_peer`).
   mut allow_rig : Bool
   mut bootstrap_peer : Bool
+  mut outsider : Bool // of a station no workspace here admits: each request refused, nothing else of it served
 }
 
 struct PeerTransport {
@@ -263,7 +264,7 @@ fn exchange_for(peer : String, ws : String, head : Bytes, body : Option[Bytes], 
   Exchange::{
     deadline:deadline,peer:peer,workspace:ws,head:head,body:body,listed:listed,answer:answer,connection:connection,stream:-1L,stage:stage,call_id:0L,
     read_call_id:0L,write_call_id:0L,write_done:false,source_err:"",
-    cancel:host_runtime::CancelToken::new(),cancel_reason:"",spool_gate:None,spool_watch:0L,frame:Frame::new(),source:None,source_at:0L,allow_lock_off:false,allow_rig:false,bootstrap_peer:false,
+    cancel:host_runtime::CancelToken::new(),cancel_reason:"",spool_gate:None,spool_watch:0L,frame:Frame::new(),source:None,source_at:0L,allow_lock_off:false,allow_rig:false,bootstrap_peer:false,outsider:false,
   }
 }
 
@@ -497,12 +498,14 @@ fn Plane::accepted(self : Plane,handle : Int64,now : Int64,secs : Int64) -> Unit
     }
     if !allowed { allowed=peer_has_off_eligible(self.client.store,self.client.key.id,id) }
   }
-  if !allowed || n.busy()>=MAX_EXCHANGES {
+  let outsider=!allowed && !is_peer_http && n.busy()<MAX_EXCHANGES && n.outsiders()<MAX_OUTSIDERS
+  if (!allowed && !outsider) || n.busy()>=MAX_EXCHANGES {
     let _=self.issue(mesh_door::direct_conn_close(handle,1,"peer unavailable"))
     return
   }
   if is_peer_http { self.serve_forwarded(handle,id,now); return }
   let q=exchange_for(id,"",Bytes::new(0),None,None,None,handle,AcceptStream,now+ANSWER_MS)
+  q.outsider=outsider
   self.exchange(q,AcceptStream,mesh_door::direct_conn_accept_bi(handle))
 }
 
@@ -701,7 +704,8 @@ fn Plane::peer_completed(self : Plane,d : host_shim::ShellDone,now : Int64,secs 
     ReplyBody => { q.body=None; self.exchange(q,End,mesh_door::direct_istream_finish(q.stream)) }
     // Serve the connection's next stream; the asking station closes it once answered.
     End => {
-      let next=exchange_for(q.peer,"",Bytes::new(0),None,None,None,q.connection,AcceptStream,now+IDLE_MS)
+      let next=exchange_for(q.peer,"",Bytes::new(0),None,None,None,q.connection,AcceptStream,now+(if q.outsider { ANSWER_MS } else { IDLE_MS }))
+      next.outsider=q.outsider
       self.exchange(next,AcceptStream,mesh_door::direct_conn_accept_bi(q.connection))
     }
     Handle => ()
@@ -732,6 +736,7 @@ fn Plane::answer_head(self : Plane,q : Exchange,head : base_codec::Json,secs : I
 }
 
 fn Plane::request_head(self : Plane,q : Exchange,head : base_codec::Json,now : Int64,secs : Int64) -> Unit {
+  if q.outsider { self.reply(q,station_mesh::encode_peer_answer_err("peer not admitted",true),None); return }
   let env=match station_mesh::decode_peer_request(head) { Ok(v) => v; Err(_) => { self.reply(q,station_mesh::encode_peer_answer_err("invalid request",true),None); return } }
   let method=station_common::json_str_field(env.request,"method").unwrap_or("")
   let allow_off=method=="lock.kept" || method=="lock.offer" || method=="lock.get"

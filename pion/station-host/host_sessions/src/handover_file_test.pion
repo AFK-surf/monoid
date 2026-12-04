@@ -1,0 +1,69 @@
+import "base_codec"
+import "host_shim"
+import "sql_db"
+import "station_drivers"
+import "station_jobs"
+import "station_sessions_host"
+import "station_sys"
+
+fn handover_mode_of(path : String) -> Int {
+  match station_sys::lstat_raw(path) { Some(raw) => match station_jobs::parse_lstat_str(raw) { Some(st) => st.mode; None => -1 }; None => -1 }
+}
+
+fn handover_text(path : String) -> String {
+  match station_sys::read_file_strict(path) { Ok(b) => b.to_string(); Err(_) => "" }
+}
+
+test "the handover names each session whose runner is left running, in Node's shape, 0600, whole" {
+  let data = scratch("handover-write")
+  let runners = data + "/run/runners"
+  debug_assert(station_sys::mkdir_p(runners), "runners dir")
+  let db = match sql_db::Db::create(data + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
+  let _ = db.run("CREATE TABLE sessions (key TEXT PRIMARY KEY, runtime TEXT, last_active_at INTEGER, archived_at INTEGER)", [])
+  let _ = db.run("INSERT INTO sessions(key,runtime,last_active_at,archived_at) VALUES('chat:a',NULL,1000,NULL),('chat:b','claude',1000,NULL),('chat:gone','claude',1000,5)", [])
+  // Runners left running for a and for the archived one (this process stands in for each), none for b.
+  let me = "{\"runner\":" + host_shim::pid().to_string() + "}"
+  for key in ["chat:a", "chat:gone"] {
+    let id = station_drivers::runner_id(station_drivers::RuntimeKind::Claude, key)
+    debug_assert(station_sys::write_file_mode(runners + "/" + id + ".json", me.to_bytes(), 384, false), "runner file")
+  }
+  let left = left_running(db, data, 4000L)
+  debug_assert(left.length() == 1, "only the one not archived with a runner: " + left.length().to_string())
+  debug_assert(write_handover_file(data + "/run", left).is_ok(), "written")
+  let path = data + "/run/handover.json"
+  debug_assert(handover_mode_of(path) == 384, "0600: " + handover_mode_of(path).to_string())
+  let file = match station_sessions_host::decode_handover_json(handover_text(path)) { Ok(f) => f; Err(e) => panic(e) }
+  debug_assert(file.sessions.length() == 1, "one session")
+  let s = file.sessions[0]
+  debug_assert(field(s, "key") == "chat:a" && field(s, "runtime") == "claude", "its key and runtime")
+  debug_assert(prop(s, "agent") is Null && prop(s, "turn") is Null, "no agent, no turn: taken up as found after a crash")
+  debug_assert(base_codec::json_stringify(prop(s, "idleMs")) == "3000", "idle since last active")
+  debug_assert(base_codec::json_stringify(prop(s, "workingFor")) == "[]" && base_codec::json_stringify(prop(s, "notices")) == "[]", "nothing pending")
+  // Nothing left running: an empty handover, still Node's shape.
+  debug_assert(write_handover_file(data + "/run", []).is_ok(), "written empty")
+  debug_assert(handover_text(path) == "{\"sessions\":[]}", "empty: " + handover_text(path))
+  let _ = (station_jobs::sys_fs().remove_dir_all)(data)
+}
+
+test "a handover is claimed and let go; one that does not read is set aside as Node sets it aside, never followed through a link" {
+  let data = scratch("handover-claim")
+  let run = data + "/run"
+  debug_assert(station_sys::mkdir_p(run), "run dir")
+  debug_assert(claim_handover_file(run).is_none(), "none there: nothing said")
+  debug_assert(station_sys::write_file_mode(run + "/handover.json", "{\"sessions\":[{\"key\":\"k\"}]}".to_bytes(), 384, false), "a good one")
+  debug_assert(claim_handover_file(run).is_none(), "taken quietly")
+  debug_assert(station_sys::lstat_raw(run + "/handover.json").is_none(), "unlinked")
+  debug_assert(station_sys::read_dir(run).unwrap_or([]).length() == 0, "no claim left behind")
+  debug_assert(station_sys::write_file_mode(run + "/handover.json", "{\"sessions\":7}".to_bytes(), 384, false), "a corrupt one")
+  debug_assert(claim_handover_file(run).is_some(), "said")
+  debug_assert(handover_text(run + "/handover.json.corrupt") == "{\"sessions\":7}", "set aside as .corrupt")
+  debug_assert(station_sys::lstat_raw(run + "/handover.json").is_none(), "gone from its place")
+  // A link put in its place: renamed as a link, never read through.
+  let outside = data + "/outside.json"
+  debug_assert(station_sys::write_file_mode(outside, "{\"sessions\":[]}".to_bytes(), 384, false), "outside")
+  debug_assert(station_sys::symlink(outside, run + "/handover.json"), "link")
+  debug_assert(claim_handover_file(run).is_some(), "a link refused, said")
+  debug_assert(station_sys::lstat_raw(run + "/handover.json").is_none(), "taken from its place")
+  debug_assert(handover_text(outside) == "{\"sessions\":[]}", "what it pointed at untouched")
+  let _ = (station_jobs::sys_fs().remove_dir_all)(data)
+}

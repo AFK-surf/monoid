@@ -280,7 +280,7 @@ fn Remoting::start_rig(self : Remoting, spool_gate : Option[host_mesh::SpoolGate
         ("os", base_codec::json_str(station_sys::os_name())),
         ("arch", base_codec::json_str(station_sys::arch_name())),
       ])
-      let _ = p.serve(RIG_SERVED, described, self.peer_in, MESH_WAKE, spooled=["file.put"], spool_dir="remote/spool", gate=spool_gate)
+      let _ = p.serve(RIG_SERVED, described, self.peer_in, MESH_WAKE, spooled=["file.put", "sync.put"], spool_dir="remote/spool", gate=spool_gate)
     }
   }
 }

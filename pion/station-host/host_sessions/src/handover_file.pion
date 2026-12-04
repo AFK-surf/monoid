@@ -1,0 +1,104 @@
+import "base_codec"
+import "host_shim"
+import "sql_db"
+import "station_drivers"
+import "station_sessions_host"
+import "station_sys"
+
+// `<data>/run/handover.json` in Node's format both ways (hub.ts `handOver`, `takeUp`; station_sessions_host
+// `HandoverFile`). This host keeps no driver state to hand on: a session whose runner it leaves running is told as Node
+// tells one it finds after a crash (no agent, no turn: every turn under way was ended as the station stopped), so the
+// next station of either engine takes its runner up by reading its output again. Written as every stop, as Node's.
+
+// A session left running, as the next station takes it up (actor.ts `Snapshot`, hub.ts `takeUp`'s for a runner found).
+fn left_snapshot(key : String, runtime : String, idle_ms : Int64) -> base_codec::Json {
+  base_codec::json_obj([
+    ("key", base_codec::json_str(key)),
+    ("runtime", base_codec::json_str(runtime)),
+    ("agent", base_codec::json_null()),
+    ("turn", base_codec::json_null()),
+    ("workingFor", base_codec::json_arr([])),
+    ("notices", base_codec::json_arr([])),
+    ("waitingMs", base_codec::json_null()),
+    ("waitingSeconds", base_codec::json_int(0)),
+    ("nudges", base_codec::json_int(0)),
+    ("stopRequested", base_codec::json_bool(false)),
+    ("idleMs", base_codec::json_int64(if idle_ms > 0L { idle_ms } else { 0L })),
+  ])
+}
+
+// Writes the handover naming `sessions` to `<run>/handover.json`, whole or not at all, 0600, no link followed.
+fn write_handover_file(run : String, sessions : Array[base_codec::Json]) -> Result[Unit, String] {
+  let text = station_sessions_host::encode_handover_json(station_sessions_host::HandoverFile::{ sessions: sessions, kept_sends: [] })
+  station_sessions_host::validate_handover_file_size(text)?
+  match station_sys::write_atomic_under_nofollow(run, "handover.json", text.to_bytes(), 384) {
+    Ok(_) => Ok(())
+    Err(rc) => Err("handover.json not written (" + rc.to_string() + ")")
+  }
+}
+
+// The sessions here whose runners are left running as this process stops (as the next one finds them, warm.pion
+// `left_runners_sys`), each idle since it was last active, as hub.ts `takeUp` counts it.
+fn left_running(db : sql_db::Db, data : String, now : Int64) -> Array[base_codec::Json] {
+  let out : Array[base_codec::Json] = []
+  let ids = match left_runners_sys(station_drivers::runners_dir(data, "/")) { Ok(v) => v; Err(_) => return out }
+  if ids.length() == 0 { return out }
+  let live : Map[String, Bool] = Map::new()
+  for id in ids { live.set(id, true) }
+  match db.all("SELECT key, last_active_at FROM sessions WHERE archived_at IS NULL", []) {
+    Ok(rows) => {
+      for r in rows {
+        let key = text_column(r, "key")
+        if !live.contains(station_drivers::runner_id(station_drivers::RuntimeKind::Claude, key)) { continue }
+        let at = match sql_db::row_val(r, "last_active_at") { Num(n, _) => n.to_int64(); _ => now }
+        out.push(left_snapshot(key, "claude", now - at))
+      }
+    }
+    Err(_) => ()
+  }
+  out
+}
+
+// As the station stops: its handover for the next process.
+fn hand_over(w : World, data : String, db : sql_db::Db) -> Unit {
+  let _ = station_sys::mkdir_p(data + "/run")
+  match write_handover_file(data + "/run", left_running(db, data, host_shim::wall_ms())) {
+    Ok(_) => ()
+    Err(e) => io_eprintln(w, "handover: " + e)
+  }
+}
+
+// As the station starts: the handover the process before left, claimed (renamed to this process's own name, so no
+// other takes it) and let go. Its runners are taken up as they are found (warm.pion `left_runner`); one that does not
+// read as a handover is set aside as `handover.json.corrupt`, one over HANDOVER_MAX_BYTES as `handover.json.oversized`
+// (hub.ts `takeUp`), and one this station cannot read is kept claimed. Returns what is worth saying, if anything.
+fn claim_handover_file(run : String) -> Option[String] {
+  let claimed = "handover.claimed-" + host_shim::pid().to_string() + ".json"
+  match station_sys::publish_replace_under_nofollow(run, "handover.json", claimed) {
+    Ok(_) => ()
+    Err(_) if station_sys::lstat_raw(run + "/handover.json").is_none() => return None
+    // (a link in its place is no handover: let go, never read through)
+    Err(_) if station_sys::readlink(run + "/handover.json").is_some() => {
+      let _ = station_sys::unlink_under_nofollow(run, "handover.json")
+      return Some("handover: handover.json was a link; removed unread")
+    }
+    Err(rc) => return Some("handover: handover.json not claimed (" + rc.to_string() + ")")
+  }
+  match station_sys::read_file_under_nofollow_capped(run, claimed, station_sessions_host::HANDOVER_MAX_BYTES) {
+    Err(-6) => {
+      let _ = station_sys::publish_replace_under_nofollow(run, claimed, "handover.json.oversized")
+      Some("handover: handover.json is over what this station reads; set aside, its sessions taken up as found")
+    }
+    Err(rc) => Some("handover: " + claimed + " does not read (" + rc.to_string() + "); kept")
+    Ok(raw) => match station_sessions_host::decode_handover_json(raw.to_string()) {
+      Err(e) => {
+        let _ = station_sys::publish_replace_under_nofollow(run, claimed, "handover.json.corrupt")
+        Some("handover: " + e + "; set aside, its sessions taken up as found")
+      }
+      Ok(_) => {
+        let _ = station_sys::unlink_under_nofollow(run, claimed)
+        None
+      }
+    }
+  }
+}
