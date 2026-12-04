@@ -1566,10 +1566,10 @@ jobs:
           test -x "$LLVM/clang.exe"
           export PATH="$LLVM:$PATH"
           clang --version | head -n 1
-          # Reserve 28 s on cold main/dispatch runs so a cut build still saves its warmed CAS instead of starving future runs;
-          # on PR or warm runs (no CAS upload), leave 10 s for job setup + Post checkout before the 3-minute cap.
+          # Reserve 28 s only on truly cold main/dispatch builds (no restored CAS for this pion_sha + lockfiles) so a cut
+          # build still saves warmed CAS; on PRs or same-pin/same-lock warm restores, keep 170 s so slow VMs finish link.
           DEADLINE=170
-          if [ "${{ (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && steps.cas-cache.outputs.cache-hit != 'true' }}" = "true" ]; then
+          if [ "${{ (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && !startsWith(steps.cas-cache.outputs.cache-matched-key, format('pion-ui-cas-host-win-x64-v2-{0}-{1}-', steps.pin.outputs.pion_sha, hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock'))) }}" = "true" ]; then
             DEADLINE=152
           fi
           LEFT() { l=$(( JOB_START_EPOCH + DEADLINE - $(date +%s) )); [ "$l" -gt 0 ] || { echo "out of the job's time" >&2; l=1; }; echo "$l"; }
@@ -1935,10 +1935,10 @@ jobs:
           export CC=aarch64-pc-windows-msvc-clang CXX=aarch64-pc-windows-msvc-clang++ AR=llvm-ar PIONC_JOBS=4 MBUI_WIN_ARCH=arm64
           "$CC" --version | head -n 2
           test "$("$CC" -dumpmachine | tr -d '\r')" = aarch64-pc-windows-msvc
-          # Reserve 28 s on cold main/dispatch runs so a cut build still saves its warmed CAS instead of starving future runs;
-          # on PR or warm runs (no CAS upload), leave 10 s for job setup + Post checkout before the 3-minute cap.
+          # Reserve 28 s only on truly cold main/dispatch builds (no restored CAS for this pion_sha + lockfiles) so a cut
+          # build still saves warmed CAS; on PRs or same-pin/same-lock warm restores, keep 170 s so slow VMs finish link.
           DEADLINE=170
-          if [ "${{ (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && steps.cas-cache.outputs.cache-hit != 'true' }}" = "true" ]; then
+          if [ "${{ (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && !startsWith(steps.cas-cache.outputs.cache-matched-key, format('pion-ui-cas-host-win-arm64-v2-{0}-{1}-', steps.pin.outputs.pion_sha, hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock'))) }}" = "true" ]; then
             DEADLINE=152
           fi
           LEFT() { l=$(( JOB_START_EPOCH + DEADLINE - $(date +%s) )); [ "$l" -gt 0 ] || { echo "out of the job's time" >&2; l=1; }; echo "$l"; }
@@ -2241,10 +2241,10 @@ jobs:
           export CC=aarch64-pc-windows-msvc-clang CXX=aarch64-pc-windows-msvc-clang++ AR=llvm-ar PIONC_JOBS=4 MBUI_WIN_ARCH=arm64
           "$CC" --version | head -n 2
           test "$("$CC" -dumpmachine | tr -d '\r')" = aarch64-pc-windows-msvc
-          # Reserve 28 s on cold main/dispatch runs so a cut build still saves its warmed CAS instead of starving future runs;
-          # on PR or warm runs (no CAS upload), leave 10 s for job setup + Post checkout before the 3-minute cap.
+          # Reserve 28 s only on truly cold main/dispatch builds (no restored CAS for this pion_sha + lockfiles) so a cut
+          # build still saves warmed CAS; on PRs or same-pin/same-lock warm restores, keep 170 s so slow VMs finish link.
           DEADLINE=170
-          if [ "${{ (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && steps.cas-cache.outputs.cache-hit != 'true' }}" = "true" ]; then
+          if [ "${{ (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && !startsWith(steps.cas-cache.outputs.cache-matched-key, format('pion-ui-cas-ui-win-arm64-v2-{0}-{1}-', steps.pin.outputs.pion_sha, hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock'))) }}" = "true" ]; then
             DEADLINE=152
           fi
           LEFT() { l=$(( JOB_START_EPOCH + DEADLINE - $(date +%s) )); [ "$l" -gt 0 ] || { echo "out of the job's time" >&2; l=1; }; echo "$l"; }
