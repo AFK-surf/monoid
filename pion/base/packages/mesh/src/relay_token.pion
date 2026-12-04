@@ -53,6 +53,11 @@ pub fn Mesh::relay_token(self : Mesh, for_key : String, token : String, expires_
   )
   let set_fn = self.store.set_k
   set_fn(relay_token_key, kept.to_bytes(), fn(_ex : effect::Exit[Unit]) -> Unit { () })
+  self.give_relay_token(token)
+}
+
+/// Every relay the endpoint in hand is on given `token`.
+fn Mesh::give_relay_token(self : Mesh, token : String) -> Unit {
   let endpoint = self.endpoint
   for i in 0..<self.relays.length() {
     self.sh.tell(

@@ -95,3 +95,59 @@ test "mesh: the relay token goes to every relay, is kept, and is bound with at t
   let _m3 = rt_make(rt, rt_shell(rt, said3), store, 4102444800000L)
   rt_check(rt_count(said3, "\"relayToken\"") == 0, "bound without one expired")
 }
+
+test "mesh: a relay token come while the endpoint is bound anew is given the new endpoint" {
+  let rt = effect::Runtime::new()
+  let data : Map[String, Bytes] = Map::new()
+  let store = Store::{
+    get_k: fn(key : String, k : (effect::Exit[Option[Bytes]]) -> Unit) -> Unit { k(effect::Exit::Succeeded(data.get(key))) },
+    set_k: fn(key : String, value : Bytes, k : (effect::Exit[Unit]) -> Unit) -> Unit {
+      data.set(key, value)
+      k(effect::Exit::Succeeded(()))
+    },
+  }
+  let said : Array[String] = []
+  let held : Array[Int64] = []
+  let binds = [0]
+  let mut sh_opt : Option[shell::Shell] = None
+  let sh = shell::Shell::stood_in(
+    rt,
+    fn(id : Int64, op : String, args : base_codec::Json, _bytes : Option[Bytes]) -> Unit {
+      said.push(op + " " + base_codec::json_stringify(args))
+      let s = match sh_opt {
+        Some(v) => v
+        None => return
+      }
+      if op == "iroh.bind" {
+        binds[0] += 1
+        // (the second bind, the rebind's, held until the test answers it)
+        if binds[0] == 2 {
+          held.push(id)
+        } else {
+          s.answer(id, base_codec::json_obj([("id", base_codec::json_int(7))]))
+        }
+      } else {
+        s.answer(id, base_codec::json_obj([]))
+      }
+    },
+    fn(op : String, _args : base_codec::Json) -> shell::AskResult {
+      if op == "iroh.endpointId" {
+        shell::AskResult::Ok(base_codec::json_str("ab"))
+      } else {
+        shell::AskResult::Ok(base_codec::json_arr([]))
+      }
+    },
+    fn(n : Int) -> Bytes { Bytes::new(n) },
+  )
+  sh_opt = Some(sh)
+  let m = rt_make(rt, sh, store, 1000L)
+  m.rebind()
+  let _ = rt.run_ready()
+  rt_check(held.length() == 1, "bound anew, its bind held")
+  m.relay_token("ab", "t-mid", 4102444800L)
+  let _ = rt.run_ready()
+  sh.answer(held[0], base_codec::json_obj([("id", base_codec::json_int(8))]))
+  let _ = rt.run_ready()
+  rt_check(rt_count(said, "\"id\":8,\"url\"") == 2, "the new endpoint given the token on each relay")
+  rt_check(rt_count(said, "\"id\":8,\"url\":\"https://r1.test/\",\"token\":\"t-mid\"") == 1, "with the token")
+}
