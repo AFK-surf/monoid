@@ -26,6 +26,12 @@
 # AppUserModelID, its pinned shortcuts'), its name (still.fail, youdid.wtf: its userData, %APPDATA%\<name>, whose data,
 # sign-in and sealed keys it takes: client/hermes-host/win_core.c), its links (stillfail, stillfail-beta), MBUI_OWN; the
 # beta's core a beta's.
+# STILLFAIL_CORE=pion (opt-in; ts, the Hermes core above, is what ships): the app on pion/client-core's core instead
+# (packages/stillfail_host's library, link-stillfail.sh windows, with the shell alone: its import library
+# stillfail_shell.dll.lib, scripts/native.ts's name, as win_core.c's #pragma links it) into
+# out/pion-ui/windows-pion (windows-arm64-pion), the shell's DLL alone beside it and packed by setup: no win_core.c, no
+# engine, no core.hbc, held to that by check-zero-hermes.sh. Its files where win_core.c keeps the Hermes core's
+# (stillfail_host_glue.c, stillfail_host_win_dir.h). `core` has nothing to make for it.
 # MBUI_WIN_ARCH=arm64: the app for Windows on ARM64, cross-built on x64 Windows, for aarch64-pc-windows-msvc (pionc's
 # arm64_win) into out/pion-ui/windows-arm64 with win32-arm64's engine and shell: CC and CXX a clang that targets it by
 # itself (pionc passes them no target), Visual Studio's ARM64 LLVM on ARM64 Windows, else
@@ -45,30 +51,42 @@ case $ARCH in
   *) echo "win.sh: MBUI_WIN_ARCH is x64 or arm64, not $ARCH" >&2; exit 1 ;;
 esac
 case ${STILLFAIL_UI:-pion} in pion) ;; *) echo "win.sh: the UI is pion's alone, not $STILLFAIL_UI" >&2; exit 1 ;; esac
+STILLFAIL_CORE=${STILLFAIL_CORE:-ts}
+case $STILLFAIL_CORE in ts | pion) ;; *) echo "win.sh: STILLFAIL_CORE is ts or pion, not $STILLFAIL_CORE" >&2; exit 1 ;; esac
+# (the Pion core's installer apart from the Hermes core's: out/setup-pion, out/setup-pion-arm64)
+[ "$STILLFAIL_CORE" = ts ] || SETUP_OUT=${SETUP_OUT/out\/setup/out\/setup-pion}
 # (sourced with MBUI_IN_WIN_SH=1, test/app-nomoon-fallbacks.test.ts: its functions alone, nothing fetched or built)
 if [ -z "${MBUI_IN_WIN_SH:-}" ]; then
   # (its commands, the dispatch's at its end: a word not among them refused before anything is fetched;
   # test/win-commands.test.ts holds the two to one list)
   WIN_COMMANDS="build run core put collate engine-sync sealed hello setup setup-bare reports-build"
   case "${1:-build}" in *[!a-z-]*) false ;; *) case " $WIN_COMMANDS " in *" ${1:-build} "*) ;; *) false ;; esac ;; esac || { echo "win.sh: one of $WIN_COMMANDS, not $1" >&2; exit 1; }
-  engine=$(cd "$SF_SRC" && node scripts/native.ts path engine win32-$ARCH) || exit 1
   shell=$(cd "$SF_SRC" && node scripts/native.ts path shell win32-$ARCH) || exit 1
-  # (the core's compiler: x64's, which this machine runs, whichever app it is for)
-  hermesc=$engine
-  [ "$ARCH" = x64 ] || hermesc=$(cd "$SF_SRC" && node scripts/native.ts path engine win32-x64) || exit 1
-  # (the engine's and the shell's import libraries, for cl's checks below: the app asks the shell itself for a remote
-  # screen's frames, client/hermes-host/win_core.c)
-  export LIB="$(cygpath -w "$engine");$(cygpath -w "$shell");$LIB"
-  export engine shell hermesc
+  if [ "$STILLFAIL_CORE" = pion ]; then
+    export LIB="$(cygpath -w "$shell");$LIB"
+    export shell
+  else
+    engine=$(cd "$SF_SRC" && node scripts/native.ts path engine win32-$ARCH) || exit 1
+    # (the core's compiler: x64's, which this machine runs, whichever app it is for)
+    hermesc=$engine
+    [ "$ARCH" = x64 ] || hermesc=$(cd "$SF_SRC" && node scripts/native.ts path engine win32-x64) || exit 1
+    # (the engine's and the shell's import libraries, for cl's checks below: the app asks the shell itself for a remote
+    # screen's frames, client/hermes-host/win_core.c)
+    export LIB="$(cygpath -w "$engine");$(cygpath -w "$shell");$LIB"
+    export engine shell hermesc
+  fi
 fi
 core() { HERMESC=$(cygpath -m "$hermesc/hermesc.exe") bash "$AD/core.sh" hermes; }
 # the app's directory, for this machine
 built_dir() {
-  if [ "$ARCH" = x64 ]; then echo "$A/out/pion-ui/windows"; else echo "$A/out/pion-ui/windows-$ARCH"; fi
+  local d=$A/out/pion-ui/windows
+  [ "$ARCH" = x64 ] || d=$d-$ARCH
+  [ "$STILLFAIL_CORE" = ts ] || d=$d-pion
+  echo "$d"
 }
-# the libraries put beside the app: the engine and the shell
+# the libraries put beside the app: the engine and the shell (the Pion core's app: the shell alone)
 app_dlls() {
-  echo stillfail_engine.dll stillfail_shell.dll
+  if [ "$STILLFAIL_CORE" = pion ]; then echo stillfail_shell.dll; else echo stillfail_engine.dll stillfail_shell.dll; fi
 }
 # variant: what MBUI_VARIANT builds the app as (from pion/app/mbui.json): its id, its name, its program's name where
 # it is put (the desktop app's own program's in its place; preview uses stillfail.exe on Windows), the folder it is put
@@ -220,6 +238,12 @@ RC
 # put [core]: the engine and the shell beside the app's .exe, the core's bytecode too when asked
 put() {
   dir=$(built_dir)
+  if [ "$STILLFAIL_CORE" = pion ]; then
+    cp "$shell/stillfail_shell.dll" "$dir/" || return 1
+    sh "$AD/check-zero-hermes.sh" windows "$dir" "$dir/stillfail.exe" "$dir/stillfail_shell.dll" || return 1
+    ls -la "$dir"
+    return 0
+  fi
   cp "$engine/stillfail_engine.dll" "$shell/stillfail_shell.dll" "$dir/" || return 1
   [ "${1:-}" != core ] || cp "$A/out/core/core.hbc" "$dir/" || return 1
   ls -la "$dir"
@@ -462,7 +486,13 @@ RC
   check_machine "$bare" "$out/files/_launcher_stub.exe" "$out/files/stillfail-updater.exe" "$built/stillfail.exe" "${dlls[@]}" || return 1
   cp "$bare" "$out/setup-bare.exe"
   cp "$built/stillfail.exe" "$out/files/$exe.exe"
-  cp "${dlls[@]}" "$built/core.hbc" "$out/files/"
+  cp "${dlls[@]}" "$out/files/"
+  if [ "$STILLFAIL_CORE" = pion ]; then
+    # (every program and library it packs: the app, its launcher, its updater, the shell)
+    sh "$AD/check-zero-hermes.sh" windows "$out/files" "$out/files/"*.exe "$out/files/"*.dll || return 1
+  else
+    cp "$built/core.hbc" "$out/files/"
+  fi
   win_sign_pe "$out/files/$exe.exe" || return 1
   win_sign_pe "$out/files/_launcher_stub.exe" || return 1
   win_sign_pe "$out/files/stillfail-updater.exe" || return 1
@@ -486,7 +516,7 @@ case ${1:-build} in
       export CC=aarch64-pc-windows-msvc-clang CXX=aarch64-pc-windows-msvc-clang++
     fi
     export MBUI_WIN_ARCH=$ARCH
-    [ "${MBUI_WIN_CORE:-1}" = 0 ] || core || exit 1
+    [ "$STILLFAIL_CORE" = pion ] || [ "${MBUI_WIN_CORE:-1}" = 0 ] || core || exit 1
     res || exit 1
     mkdir -p "$dir"
     # invar's Windows host includes WebView2's SDK and links its static loader from its own checkout at the pin
@@ -497,6 +527,16 @@ case ${1:-build} in
     [ -n "$host_tools" ] || host_tools="${PION_CACHE_DIR:-$HOME/.cache/pion}/git/checkouts/$invar_rev/packages/host"
     [ -f "$host_tools/tools/fetch-webview2.sh" ] || { echo "win.sh: no invar host at $host_tools (pionc fetch pion/app)" >&2; exit 1; }
     ls "$host_tools"/native/webview2/*/build/native/*/WebView2LoaderStatic.lib > /dev/null 2>&1 || sh "$host_tools/tools/fetch-webview2.sh" || exit 1
+    if [ "$STILLFAIL_CORE" = pion ]; then
+      # (made anew: nothing of a build before left beside it; linked with no LIB, as below)
+      rm -rf "$dir" && mkdir -p "$dir"
+      env -u LIB -u LIBPATH STILLFAIL_CORE=pion sh "$AD/link-stillfail.sh" windows "$dir/stillfail.exe" "$MBUI_WIN_RES" \
+        "$(cygpath -m "$shell/stillfail_shell.dll.lib")" || exit 1
+      cp "$shell/stillfail_shell.dll" "$dir/" || exit 1
+      sh "$AD/check-zero-hermes.sh" windows "$dir" "$dir/stillfail.exe" "$dir/stillfail_shell.dll" || exit 1
+      ls -la "$dir"
+      exit 0
+    fi
     # (Windows paths for clang's -I and -L: Git Bash turns a bare /c/… argument into one, not one after -I)
     ${CC:-clang} -O2 -D_CRT_SECURE_NO_WARNINGS -c "$HERMES_HOST/win_core.c" -I"$(cygpath -m "$HERMES_HOST")" \
       -I"$(cygpath -m "$HERMES_HOST/engine")" -I"$(cygpath -m "$NATIVE")" -o "$dir/win_core.obj" || exit 1
@@ -509,7 +549,7 @@ case ${1:-build} in
     [ "${MBUI_WIN_CORE:-1}" = 0 ] || cp "$A/out/core/core.hbc" "$dir/" || exit 1
     ls -la "$dir" ;;
   run) cd "$dir" && exec ./stillfail.exe ;;
-  core) core ;;
+  core) if [ "$STILLFAIL_CORE" = pion ]; then echo "win.sh: the Pion core has no bytecode to make (STILLFAIL_CORE=pion)"; else core; fi ;;
   put) put core ;;
   collate) collate ;;
   engine-sync) engine_sync ;;

@@ -43,8 +43,12 @@ const char *stillfail_host_apple_data_dir(void) {
       path = [[support.path stringByAppendingPathComponent:electron ?: app]
           stringByAppendingPathComponent:@"core"];
 #else
-      // Keep pure-Pion data directory separate from Electron's `still.fail`/`youdid.wtf`
-      // until `pion/client-core` implements `electron_sealed` key migration.
+      // The Pion core's place: `apple_core.mm`'s for every app but still.fail's desktop app built as itself, whose
+      // Electron data (`still.fail` / `youdid.wtf`) it is kept apart from. `core_secure_apple.m` takes that app's
+      // sealed keys (`electron_sealed.h`) as `secure.*` asks for them, the lock signer's and the box key's among them,
+      // but taking an installed Electron app's data whole is not checked end to end yet: until it is, those two ids
+      // keep theirs under the bundle id, and nobody's Electron data is opened by this core. A program with no bundle
+      // (a bare build) keeps its own name, apart from the Hermes core's `mbui`.
       NSString *app = NSBundle.mainBundle.bundleIdentifier ?: @"stillfail-pion";
       path = [[support.path stringByAppendingPathComponent:app]
           stringByAppendingPathComponent:@"core"];

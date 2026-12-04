@@ -50,6 +50,12 @@ REPO=$(cd "$A/../.." && pwd)
 C=${MBUI_CACHE:-$HOME/stillfail-ci/mbui}
 WORK=$A
 RELEASE_DIR=${RELEASE_DIR:-$C/release}
+# Which core the apps run (STILLFAIL_CORE): ts, the Hermes core's, what every feed has; pion, the Pion core's, made apart
+# (RELEASE_DIR's -pion beside it, each platform script's own out/*-pion) and put on no feed: publish refuses it, and
+# refuses an archive or installer of the other core than the one asked.
+CORE=${STILLFAIL_CORE:-ts}
+case $CORE in ts | pion) ;; *) echo "beta: STILLFAIL_CORE is ts or pion, not $CORE" >&2; exit 1 ;; esac
+[ "$CORE" = ts ] || RELEASE_DIR=${RELEASE_DIR%/}-pion
 ORIGIN=${STILLFAIL_ORIGIN:-https://app.still.fail}
 mkdir -p "$C"
 now() { python3 -c 'import time;print(time.time())'; }
@@ -211,6 +217,12 @@ build() {
   [ -z "$posthog" ] || rm -rf "$posthog"
   [ $r = 0 ] || exit $r
   apk=$WORK/out/pion-ui/android/app-$variant.apk
+  # (the core asked: the Hermes core's APK carries its core.hbc, the Pion core's none)
+  if [ "$CORE" = ts ]; then
+    unzip -Z1 "$apk" | grep -qx 'assets/core.hbc' || { echo "beta: $apk carries no core.hbc: no APK of the Hermes core's" >&2; exit 1; }
+  else
+    ! unzip -Z1 "$apk" | grep -qx 'assets/core.hbc' || { echo "beta: $apk carries core.hbc: no APK of the Pion core's" >&2; exit 1; }
+  fi
   badging=$("$BT/aapt2" dump badging "$apk" | sed -n '1p')
   echo "$badging" | grep -q "name='$id' versionCode='$n' " || { echo "beta: not this build's APK: $badging" >&2; exit 1; }
   cert=$("$BT/apksigner" verify --print-certs "$apk" | sed -n '/certificate SHA-256 digest/{s/.*: //;p;}' | sed -n '1p')
@@ -234,11 +246,14 @@ mac() {
   sign=(python3 "$REPO/.github/mac_signing.py" run --)
   [ -z "${MAC_SIGN_IDENTITY:-}" ] || sign=()
   MBUI_BUILD=$n SF_SRC="$REPO" "${sign[@]}" bash "$WORK/scripts/mac-app.sh" sign 2>&1 | tee "$C/mac-sign.log"
+  # (mac-app.sh's for the core asked: out/mac, or the Pion core's out/mac-pion, never the other's)
+  local macout=$WORK/out/mac
+  [ "$CORE" = ts ] || macout=$WORK/out/mac-pion
   case $variant in
-    stable) zip=$WORK/out/mac/stillfail-$n-arm64-mac.zip ;;
-    beta) zip=$WORK/out/mac/stillfail-beta-$n-arm64-mac.zip ;;
-    monoid) zip=$WORK/out/mac/monoid-$n-arm64-mac.zip ;;
-    monoid-beta) zip=$WORK/out/mac/monoid-beta-$n-arm64-mac.zip ;;
+    stable) zip=$macout/stillfail-$n-arm64-mac.zip ;;
+    beta) zip=$macout/stillfail-beta-$n-arm64-mac.zip ;;
+    monoid) zip=$macout/monoid-$n-arm64-mac.zip ;;
+    monoid-beta) zip=$macout/monoid-beta-$n-arm64-mac.zip ;;
   esac
   [ -f "$zip" ] || { echo "beta: no zip of the app" >&2; exit 1; }
   # (UNSIGNED=1, as scripts/release.sh's: trying it out, signed ad hoc; never put)
@@ -253,12 +268,24 @@ mac() {
 win() {
   local t0=$(now) n setup exe name arch=${MBUI_WIN_ARCH:-x64} part=win out=$A/out/setup
   case $arch in x64) ;; arm64) part=win-arm64 out=$A/out/setup-arm64 ;; *) echo "beta: win: MBUI_WIN_ARCH is x64 or arm64, not $arch" >&2; exit 1 ;; esac
+  # (win.sh setup's for the core asked: out/setup[-arm64], or the Pion core's out/setup-pion[-arm64])
+  [ "$CORE" = ts ] || out=${out/out\/setup/out\/setup-pion}
   n=$(build_number)
   setup=$out/stillfail-setup-0.1.$n.exe
   [ -f "$setup" ] || { echo "beta: no $setup (win.sh setup)" >&2; exit 1; }
-  rm -rf "$RELEASE_DIR/$part" "$C/$part-sig" && mkdir -p "$RELEASE_DIR/$part/win" "$C/$part-sig"
+  # (what it packed, beside it: the Hermes core's core.hbc, or none and nothing of Hermes for the Pion core's)
+  if [ "$CORE" = ts ]; then
+    [ -f "$out/files/core.hbc" ] || { echo "beta: $setup packs no core.hbc: no installer of the Hermes core's" >&2; exit 1; }
+  else
+    sh "$WORK/scripts/check-zero-hermes.sh" windows "$out/files" "$out/files/"*.exe "$out/files/"*.dll || exit 1
+  fi
+  # (signed in a directory of this run's own: two runs on one MBUI_CACHE, of either core, never write over each other)
+  local sig
+  sig=$(mktemp -d "$C/$part-sig.XXXXXX")
+  trap "rm -rf '$sig'" EXIT
+  rm -rf "$RELEASE_DIR/$part" && mkdir -p "$RELEASE_DIR/$part/win"
   name=win/stillfail-mbui-$n-$arch-win.exe
-  exe=$C/$part-sig/$(basename "$name")
+  exe=$sig/$(basename "$name")
   cp "$setup" "$exe"
   # its raw form (setup.c --raw), its hash in the signed words, beside it zstd'd, as scripts/release.sh desktop-win's;
   # without it, put all the same, with no deltas. (ARM64's, which this x64 machine cannot run: the one win.sh setup
@@ -281,9 +308,11 @@ win() {
 linux() {
   local t0=$(now) n dir arch name tgz stage icon
   n=$(build_number)
-  # (linux.sh's program, out/pion-ui/linux/stillfail, with what is beside it)
-  local exe
-  dir=$A/out/pion-ui/linux exe=$A/out/pion-ui/linux/stillfail
+  # (linux.sh's program, out/pion-ui/linux/stillfail, with what is beside it; STILLFAIL_CORE=pion's in linux-pion, with
+  # no core.hbc, held by check-zero-hermes.sh, its CORE saying so to install.sh)
+  local exe core=$CORE dir=$A/out/pion-ui/linux
+  [ "$core" = ts ] || dir=$A/out/pion-ui/linux-pion
+  exe=$dir/stillfail
   [ -f "$exe" ] || { echo "beta: no $exe (linux.sh build, put)" >&2; exit 1; }
   icon=$A/linux/AppIcon-$(sha256sum "$A/scripts/mac-icon.swift" | cut -c1-12).png
   [ -f "$icon" ] || { echo "beta: no $icon (scripts/mac-icon.swift changed: swift scripts/mac-icon.swift --png $icon, on a Mac)" >&2; exit 1; }
@@ -291,10 +320,19 @@ linux() {
   # (each machine's its own feed, so an app is offered only its own machine's builds: x64's the part linux, as it was)
   local part=linux
   [ "$arch" = x64 ] || part=linux-$arch
-  stage=$C/linux-stage/still.fail-mbui
-  rm -rf "$C/linux-stage" && mkdir -p "$stage"
+  # (staged in a directory of this run's own: two runs on one MBUI_CACHE, of either core, never write over each other)
+  local stage_root
+  stage_root=$(mktemp -d "$C/linux-stage.XXXXXX")
+  trap "rm -rf '$stage_root'" EXIT
+  stage=$stage_root/still.fail-mbui
+  mkdir -p "$stage"
   cp "$exe" "$stage/stillfail"
-  cp "$dir"/lib*.so* "$dir/core.hbc" "$A/linux/install.sh" "$stage/"
+  if [ "$core" = pion ]; then
+    cp "$dir"/lib*.so* "$A/linux/install.sh" "$stage/"
+  else
+    cp "$dir"/lib*.so* "$dir/core.hbc" "$A/linux/install.sh" "$stage/"
+  fi
+  echo "$core" > "$stage/CORE"
   # Bundle `stillfail-updater` (linux-x64 / linux-arm64): prefer CI-prebuilt `MBUI_UPDATER_BIN`, else build via Pion.
   local updater_bin="${MBUI_UPDATER_BIN:-}"
   if [ -z "$updater_bin" ] || [ ! -x "$updater_bin" ]; then
@@ -307,10 +345,11 @@ linux() {
   chmod +x "$stage/stillfail-updater"
   cp "$icon" "$stage/icon.png"
   echo "0.1.$n" > "$stage/VERSION"
+  [ "$core" = ts ] || sh "$A/scripts/check-zero-hermes.sh" linux "$stage" "$stage/stillfail" "$stage/stillfail-updater" "$stage"/lib*.so* || exit 1
   rm -rf "$RELEASE_DIR/$part" && mkdir -p "$RELEASE_DIR/$part/linux"
   name=linux/stillfail-mbui-$n-$arch-linux.tar.gz
   tgz=$RELEASE_DIR/$part/$name
-  tar -C "$C/linux-stage" -czf "$tgz" still.fail-mbui
+  tar -C "$stage_root" -czf "$tgz" still.fail-mbui
   local linux_sig=""
   # Fail closed on main (production publish) so Linux releases never ship unsigned; bind the gunzipped tar hash
   # (--raw-archive) and 90-day expiry into the Ed25519 signature so delta reconstruction cannot be tampered with.
@@ -376,10 +415,19 @@ deltas_deadline() {
 
 publish() {
   local part=${1:-} t0=$(now) name n dir dl
+  # (the Pion core's apps go on no feed yet: an installed app updates to what its feed says)
+  [ "$CORE" = ts ] || { echo "beta: publish: STILLFAIL_CORE=pion has no feed: nothing of it is put" >&2; exit 1; }
   dir=$RELEASE_DIR/$part
   n=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["versionCode"])' "$dir/$part/mbui/latest.json")
   name=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["file"])' "$dir/$part/mbui/latest.json")
   cp "$dir/$name" "$C/last-$part"
+  # (a Linux archive says its core: the Hermes core's alone goes on, CORE ts or, from before, none)
+  case $name in
+    *.tar.gz)
+      local core
+      core=$(tar -xzOf "$dir/$name" still.fail-mbui/CORE 2>/dev/null || echo ts)
+      [ "$core" = ts ] || { echo "beta: publish: $name runs the $core core, not ts" >&2; exit 1; } ;;
+  esac
   # (wrangler's, when Cloudflare's API cannot be used: without the token)
   [ -n "${CLOUDFLARE_API_TOKEN:-}" ] || (cd "$REPO/cloud" && pnpm install --frozen-lockfile --prefer-offline > /dev/null)
   rm -rf "$C/put-receipts"

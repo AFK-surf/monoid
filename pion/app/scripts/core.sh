@@ -4,6 +4,7 @@
 # engine): builds the pieces from the checkout and runs a headless smoke test. Its sources are client/hermes-host's
 # (core/, engine/ and the hosts' C), what it builds pion/app/out/core's.
 #   scripts/core.sh deps | shell [TARGET] | hermes [apple] | hermes-kept [apple] | hermes-script FILE [OUT] | hermes-apple | engine [TARGET] | apple [TARGET]
+#                   | shell-apple [TARGET] | shell-libs [TARGET] (the shell alone and its link line: STILLFAIL_CORE=pion's)
 #                   | smoke [build|run] | listen | exit | fairness | sealed | collate | sizes | clean | all
 #                   | chat-open | ws-switch | new-chat | md-parse | profiles-overview | mermaid | mermaid-smoke | zstd-read
 # SF_SRC: the still.fail checkout (default: this one, scripts/env.sh); out/core/ gets everything built.
@@ -788,6 +789,9 @@ case "${1:-all}" in
   engine) engine "${2:-aarch64-apple-darwin}" ;;
   apple) apple "${2:-aarch64-apple-darwin}" ;;
   apple-native) apple_native "${2:-aarch64-apple-darwin}" ;;
+  # the shell alone, for an app on the Pion core (STILLFAIL_CORE=pion: no engine, no Hermes), and its link line
+  shell-apple) t=${2:-aarch64-apple-darwin}; shell_prebuilt $t || [ -f $OUT/$t/libstillfail_shell.a ] || shell $t ;;
+  shell-libs) libs "${2:-aarch64-apple-darwin}" ;;
   listen) listen_test ;;
   chat-open) chat_open ;;
   ws-switch) ws_switch ;;
@@ -809,5 +813,5 @@ case "${1:-all}" in
   sizes) sizes ;;
   clean) rm -rf "$CARGO_TARGET_DIR"; echo "removed $CARGO_TARGET_DIR (out/core kept)" ;;
   all) deps; shell; smoke_build; smoke_run; sizes ;;
-  *) echo "usage: scripts/core.sh deps | shell [TARGET] | hermes [apple] | hermes-kept [apple] | hermes-script FILE [OUT] | hermes-apple | engine [TARGET] | apple [TARGET] | apple-native [TARGET] | smoke [build|run] | listen | exit | fairness | collate | sizes | chat-open | ws-switch | new-chat | md-parse | profiles-overview | mermaid | mermaid-smoke | zstd-read | clean | all"; exit 2 ;;
+  *) echo "usage: scripts/core.sh deps | shell [TARGET] | hermes [apple] | hermes-kept [apple] | hermes-script FILE [OUT] | hermes-apple | engine [TARGET] | apple [TARGET] | apple-native [TARGET] | shell-apple [TARGET] | shell-libs [TARGET] | smoke [build|run] | listen | exit | fairness | collate | sizes | chat-open | ws-switch | new-chat | md-parse | profiles-overview | mermaid | mermaid-smoke | zstd-read | clean | all"; exit 2 ;;
 esac

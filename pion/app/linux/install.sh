@@ -27,6 +27,15 @@ case "$build" in
   ''|*[!0-9]*|0) echo "install.sh: invalid VERSION '$ver'" >&2; exit 1 ;;
 esac
 [ -x "$from/stillfail-updater" ] || { echo "install.sh: missing stillfail-updater in $from" >&2; exit 1; }
+# Which core the archive's app runs (its CORE, beta.sh linux's; none: ts, as every archive from before): the Hermes
+# core's with its core.hbc, or the Pion core's (STILLFAIL_CORE=pion) with none, either refused otherwise.
+core=ts
+[ ! -f "$from/CORE" ] || core=$(tr -d ' \t\r\n' < "$from/CORE")
+case "$core" in
+  ts) [ -f "$from/core.hbc" ] || { echo "install.sh: missing core.hbc in $from" >&2; exit 1; }; hbc="$from/core.hbc" ;;
+  pion) [ ! -e "$from/core.hbc" ] || { echo "install.sh: core.hbc in $from, whose app runs the Pion core" >&2; exit 1; }; hbc= ;;
+  *) echo "install.sh: invalid CORE '$core'" >&2; exit 1 ;;
+esac
 
 mkdir -p "$releases" "$state_dir" "$data/applications" "$data/icons/hicolor/512x512/apps"
 
@@ -109,7 +118,7 @@ slot_final="$releases/$build"
 rm -rf "$slot_stage"
 mkdir -p "$slot_stage"
 # (what is copied is what an update's delta is made from: scripts/release-deltas.ts LINUX_INSTALLED, changed with it)
-cp "$from/stillfail" "$from/stillfail-updater" "$from"/lib*.so* "$from/core.hbc" "$from/VERSION" "$slot_stage/"
+cp "$from/stillfail" "$from/stillfail-updater" "$from"/lib*.so* ${hbc:+"$hbc"} "$from/VERSION" "$slot_stage/"
 chmod +x "$slot_stage/stillfail" "$slot_stage/stillfail-updater"
 
 sha256_of() {
@@ -123,7 +132,7 @@ sha256_of() {
 slot_identical=0
 if [ -d "$slot_final" ] && [ -f "$slot_final/.updater-slot-verified" ]; then
   # Same-build reinstall: reuse `$slot_final` in place ONLY when EVERY runtime file in `$slot_stage`
-  # (stillfail, stillfail-updater, lib*.so*, core.hbc, VERSION) is present and byte-identical in `$slot_final`
+  # (stillfail, stillfail-updater, lib*.so*, core.hbc where its core has one, VERSION) is present and byte-identical in `$slot_final`
   # AND `.updater-slot-verified` matches; otherwise promote `$slot_stage` atomically under `updater.lock` to repair.
   new_sha=$(sha256_of "$slot_stage/stillfail")
   if [ -n "$new_sha" ] && grep -q "sha256=$new_sha" "$slot_final/.updater-slot-verified" 2>/dev/null; then

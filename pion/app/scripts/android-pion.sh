@@ -105,6 +105,11 @@ import dev.invar.*;/' -e 's/System\.loadLibrary("mbui");/System.loadLibrary("inv
     mv "$OUT/java/dev/mbui/$n.tmp" "$OUT/java/dev/mbui/$n"
     awk '!/^[[:space:]]*\/\// && /NativeLoader|loadLibrary\("fbjni"\)/ { print NR ":" $0; found=1 } END { exit found }' "$OUT/java/dev/mbui/$n" \
       || { echo "android-pion.sh: $n still references NativeLoader or fbjni under STILLFAIL_CORE=pion" >&2; exit 1; }
+    # (its natives kept whole: stillfail_host_android.c answers them for a push's core and the core started ahead)
+    for nat in 'static native boolean startAlone(String cloud, boolean beta);' 'static native void stopAlone();' \
+      'static native boolean running();'; do
+      grep -qF "$nat" "$OUT/java/dev/mbui/$n" || { echo "android-pion.sh: $n lost \`$nat\` under STILLFAIL_CORE=pion" >&2; exit 1; }
+    done
   fi
   grep -q '^import dev\.invar\.\*;$' "$OUT/java/dev/mbui/$n" || { echo "android-pion.sh: $f has no package dev.mbui" >&2; exit 1; }
   ! grep -n 'loadLibrary("mbui")\|"libmbui' "$OUT/java/dev/mbui/$n" || { echo "android-pion.sh: $f loads mbui's library" >&2; exit 1; }
@@ -163,6 +168,10 @@ else
     [ ! -e "$jni/$bad" ] || { echo "android-pion.sh: STILLFAIL_CORE=pion must not ship $bad" >&2; exit 1; }
   done
   [ ! -e "$apk/assets/core.hbc" ] || { echo "android-pion.sh: STILLFAIL_CORE=pion must not ship core.hbc" >&2; exit 1; }
+  # (its libraries as linked, before platform/apk strips them (--strip-unneeded): a local symbol of the engine's is
+  # seen here, which the packed APK's check below no longer could)
+  READELF="$NDK/toolchains/llvm/prebuilt/$HOST_TAG/bin/llvm-readelf" NM="$NDK/toolchains/llvm/prebuilt/$HOST_TAG/bin/llvm-nm" \
+    sh "$D/check-zero-hermes.sh" linux "$jni" "$jni/"*.so || exit 1
 fi
 # (the runtime itself calls mimalloc: its object asks for mi_malloc. The library's own mi_malloc proves nothing, as
 # mimalloc.o's initializers keep it whether or not the runtime calls it)
@@ -264,4 +273,22 @@ rm -f "$APK_FILE"
 "$D/platform/apk" build "$OUT/apk.json" --variant "$VARIANT" --version-code "$n" --version-name "0.1.$n" \
   --abi arm64-v8a --out "$APK_FILE"
 ls -la "$APK_FILE"
+if [ "$STILLFAIL_CORE" = pion ]; then
+  # Gate: the APK whole (what platform/apk packed, its dependencies' too) carries nothing of Hermes: its entries read
+  # back, a listing that cannot be read failing as one that names them would.
+  entries=$(unzip -Z1 "$APK_FILE") || { echo "android-pion.sh: $APK_FILE cannot be listed" >&2; exit 1; }
+  [ -n "$entries" ] || { echo "android-pion.sh: $APK_FILE lists nothing" >&2; exit 1; }
+  if printf '%s\n' "$entries" | grep -Ei '(^|/)(lib(hermes|stillfail_hermes|jsi|fbjni|c\+\+_shared)[^/]*\.so|core\.hbc)$|com/facebook/'; then
+    echo "android-pion.sh: STILLFAIL_CORE=pion's $APK_FILE carries the above of Hermes" >&2
+    exit 1
+  fi
+  # (and every native library it carries, whatever its name: what it loads and what it names, read with the NDK's tools)
+  sos=$(printf '%s\n' "$entries" | grep -E '^lib/[^/]+/[^/]+\.so$' || true)
+  [ -n "$sos" ] || { echo "android-pion.sh: $APK_FILE carries no native library" >&2; exit 1; }
+  rm -rf "$OUT/apk-libs" && mkdir -p "$OUT/apk-libs"
+  unzip -q -o "$APK_FILE" 'lib/*' -d "$OUT/apk-libs"
+  NDK_BIN="$NDK/toolchains/llvm/prebuilt/$HOST_TAG/bin"
+  printf '%s\n' "$sos" | sed "s|^|$OUT/apk-libs/|" | tr '\n' '\0' |
+    READELF="$NDK_BIN/llvm-readelf" NM="$NDK_BIN/llvm-nm" xargs -0 sh "$D/check-zero-hermes.sh" linux "$OUT/apk-libs" || exit 1
+fi
 echo "android-pion.sh: STILLFAIL_UI=pion STILLFAIL_CORE=$STILLFAIL_CORE APK in $(secs $T0 $(now)) s (libinvar_android.so $(size "$jni/libinvar_android.so") B:$(secs $T0 $T1) s, packed $(secs $T2 $(now)) s)"

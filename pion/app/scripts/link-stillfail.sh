@@ -189,7 +189,7 @@ if [ -z "$LIB" ]; then
     windows) LIB="$WORK/libstillfail${LIB_TAG}_win_$WIN_ARCH.a" ;;
     *) LIB="$WORK/libstillfail${LIB_TAG}_$(echo "$PLATFORM" | tr - _).a" ;;
   esac
-  STILLFAIL_CORE="$STILLFAIL_CORE" sh "$SCRIPT_DIR/build-stillfail.sh" "$PLATFORM" "$LIB" || RC_BUILD=$?
+  STILLFAIL_CORE="$STILLFAIL_CORE" STILLFAIL_STATICLIB=1 sh "$SCRIPT_DIR/build-stillfail.sh" "$PLATFORM" "$LIB" || RC_BUILD=$?
 fi
 if [ "$RC_BUILD" -ne 0 ]; then
   if [ -n "$PID_RT" ]; then
@@ -365,13 +365,22 @@ case "$PLATFORM" in
     "$CXX" -fuse-ld=lld -o "$OUT" "$RT" "$LIB" "$@" -Wl,/STACK:16777216
     ;;
   android)
+    # (over the Pion core: core_runtime's initializer named as stillfail_host_android.c calls it, core-init-sym.sh)
+    if [ "$STILLFAIL_CORE" = pion ]; then
+      set -- "$@" "$(sh "$SCRIPT_DIR/core-init-sym.sh" "$NM" "$LIB")"
+    fi
     # The JNI library whole (invar's android_host.c's Java_dev_invar_* are reached only from Java), bound to its own
     # definitions (QBE addresses Pion's own globals PC-relatively), with no symbol left for the loader to find.
     # shellcheck disable=SC2086
     $CC_CMD -shared -o "$OUT" -Wl,-soname,"$(basename "$OUT")" -Wl,-Bsymbolic -Wl,--no-undefined -Wl,--gc-sections \
       -Wl,--whole-archive "$LIB" -Wl,--no-whole-archive "$RT" "$@"
     "$NM" -D --defined-only "$OUT" | awk '{print $NF}' > "$WORK/dynsym.txt"
-    for sym in JNI_OnLoad Java_dev_invar_Native_start invar_main; do
+    # (over the Pion core, CoreHost's and AdbCore's natives too: a push's core, the core started ahead, 共享调试's own
+    # client; android_core.c registers its own)
+    jni="JNI_OnLoad Java_dev_invar_Native_start invar_main"
+    [ "$STILLFAIL_CORE" != pion ] || jni="$jni Java_dev_mbui_CoreHost_startAlone Java_dev_mbui_CoreHost_stopAlone \
+Java_dev_mbui_CoreHost_running Java_dev_mbui_AdbCore_send"
+    for sym in $jni; do
       grep -qx "$sym" "$WORK/dynsym.txt" || { echo "link-stillfail.sh: $OUT does not export $sym" >&2; exit 1; }
     done
     # (an allocator of its own, linked in, stays its own: the rest of the process keeps the system's)

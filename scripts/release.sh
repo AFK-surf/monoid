@@ -37,6 +37,13 @@
 # long they may take, 90 s), which never hold a release back. The Windows installer goes with its raw form (`--raw`,
 # <exe>.raw.zst: what later releases' deltas are made from), its hash in the signed words.
 set -eu
+# The feeds installed apps update from carry the Hermes core's apps alone (pion/app's STILLFAIL_CORE=ts): an
+# environment that asks for the Pion core's (pion/app/scripts' STILLFAIL_CORE=pion, made apart and put on no feed) is
+# refused before anything is built, signed or put, whatever is asked of this script.
+case "${STILLFAIL_CORE:-ts}" in
+  ts) ;;
+  *) echo "release.sh: the release feeds ship STILLFAIL_CORE=ts alone, not ${STILLFAIL_CORE}" >&2; exit 1 ;;
+esac
 root=$(cd "$(dirname "$0")/.." && pwd)
 out=$(mktemp -d)
 trap 'rm -rf "$out"' EXIT
