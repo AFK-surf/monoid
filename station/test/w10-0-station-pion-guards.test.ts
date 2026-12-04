@@ -89,7 +89,7 @@ function treeHasFile(t: NativeTree, file: string): boolean {
 function keyWithMutatedTree(
   baseTree: NativeTree,
   part: string,
-  target: "linux-x64" | "darwin-arm64",
+  target: "linux-x64" | "linux-arm64" | "darwin-arm64" | "win32-x64" | "win32-arm64",
   overrideFile?: [string, string],
 ): string {
   const staged: [string, string][] = baseTree.staged.map(([p, h]) =>
@@ -192,6 +192,30 @@ test("W10-0 cache-key isolation and pion-station-main.yml paths dispatch (4 chec
     assert.notEqual(nextReader, baseReader, "editing shared sql_db MUST change pion-reader key");
     assert.notEqual(nextStation, baseStation, "editing shared sql_db MUST change station-pion key");
   }
+
+  // (5) Linux and macOS build the station host (pion/station-host), Windows the full Pion station: editing the host
+  //     changes station-pion's key there alone, never pion-reader's, and its tests change none.
+  const hostFile = "pion/station-host/host_main/src/main.pion";
+  assert.ok(treeHasFile(baseTree, hostFile), `expected ${hostFile} in checkout`);
+  assert.ok(matchesAny(pushPaths, hostFile), `${hostFile} must match pion-station-main.yml paths`);
+  for (const t of ["linux-x64", "linux-arm64", "darwin-arm64", "win32-x64", "win32-arm64"] as const) {
+    const before = keyWithMutatedTree(baseTree, "station-pion", t);
+    const after = keyWithMutatedTree(baseTree, "station-pion", t, [hostFile, "0ddba11000000000000000000000000000000000"]);
+    if (t.startsWith("win32-")) assert.equal(after, before, `editing pion/station-host must NOT change station-pion:${t}`);
+    else assert.notEqual(after, before, `editing pion/station-host MUST change station-pion:${t}`);
+  }
+  assert.equal(
+    keyWithMutatedTree(baseTree, "pion-reader", target, [hostFile, "0ddba11000000000000000000000000000000000"]),
+    baseReader,
+    "editing pion/station-host must NOT change pion-reader key",
+  );
+  const hostTest = "pion/station-host/host_upkeep/tests/integration.mjs";
+  assert.ok(treeHasFile(baseTree, hostTest), `expected ${hostTest} in checkout`);
+  assert.equal(
+    keyWithMutatedTree(baseTree, "station-pion", target, [hostTest, "0ddba11000000000000000000000000000000000"]),
+    baseStation,
+    "editing the host's tests must NOT change station-pion key",
+  );
 });
 
 test("TS isRig and Rust launcher data::is_rig + strict corrupt-config CLI agree 1:1 on shared on-disk fixtures", { skip: process.platform === "win32" }, (t) => {

@@ -45,10 +45,10 @@ decide() {
   station=false
   # The station in TypeScript, its native parts (vendor/: the mesh addon's iroh; the shell its Pion programs link, client/shell
   # and the Cargo files of its workspace), its Pion reader/builder
-  # (pion/station and pion/base/packages/base_codec), its opt-in full Pion station (pion/station-main and pion/rules/packages), the rules it checks the lock and
+  # (pion/station and pion/base/packages/base_codec), its opt-in Pion station (pion/station-host on Linux and macOS, pion/station-main on Windows, and pion/rules/packages), the rules it checks the lock and
   # vaults by (rules/js, pion/rules/js: the default engine it bundles as pion-rules/), what it shares with the core (shared/, client/core-ts/src: scripts/plan-covers.ts finds which), the words it says, the installer it carries (cloud/src/install*.ts: scripts/installers.ts), its deltas (scripts/delta.ts, delta-fast.c, release-deltas.ts).
   if has '^(station/(src|native|assets)/|shared/|client/shell/|libs/mesh-transport/|rules/js/|pion/rules/js/|client/core-ts/src/(shapes/[^/]+|lock-form|rig-form|whitespace|titles|chat-row|cache-policy|codex-quota|mediaFacts|digest|redact|preset-records|features|model-speed)\.ts$|station/(package\.json|pnpm-lock\.yaml)$|vendor/|client/i18n/|bin/|client/Cargo\.(toml|lock)$|scripts/(release|station-bundle)\.sh$|scripts/(posthog-key|native|installers|release-sign|delta|release-deltas)\.ts$|scripts/delta-fast\.c$|cloud/src/(install|install-windows|i18n)\.ts$)'; then station=true; fi
-  if has_but '^(pion/station/(TOOLCHAIN$|pion\.(toml|lock)$|scripts/(build|ensure-pionc)\.sh$|packages/)|pion/station-main/|pion/rules/packages/|pion/base/packages/base_codec/)' '(_test\.(pion|c)$|-interop\.mjs$|/README\.md$)'; then station=true; fi
+  if has_but '^(pion/station/(TOOLCHAIN$|pion\.(toml|lock)$|scripts/(build|ensure-pionc)\.sh$|packages/)|pion/station-main/|pion/station-host/|pion/rules/packages/|pion/base/packages/base_codec/)' '(_test\.(pion|c)$|-interop\.mjs$|/README\.md$|^pion/station-host/(.*/)?(tests|integration)/)'; then station=true; fi
   # The beta Android app: mbui's in the Kotlin one's place (scripts/release.sh --beta android), released for a
   # change to what apps/mbui's beta is made of (scripts/beta.sh APP_SRC: its code, mbui's with its Android host's
   # Java, JZlib among it, the client's, media's, vendor's), to the tool that packs and repacks its APK (mbui's
@@ -141,6 +141,14 @@ decide() {
   # Run the Windows on ARM64 PowerShell installer tests when the test file itself changes (without triggering a station release on main).
   win_installer_test=false
   if has '^cloud/test/install-windows\.test\.ts$'; then win_installer_test=true; fi
+  # G3 (scripts/check.sh's g3_paths, read from there): check-base runs it, and natives-harness builds its harness.
+  g3=false
+  g3_paths=$(sed -n "s/^ *g3_paths='\(.*\)'\$/\1/p" "$(dirname "${BASH_SOURCE[0]}")/check.sh")
+  [ -n "$g3_paths" ] || { echo "scripts/plan.sh: no g3_paths in scripts/check.sh" >&2; exit 1; }
+  g3_paths_but=$(sed -n "s/^ *g3_paths_but='\(.*\)'\$/\1/p" "$(dirname "${BASH_SOURCE[0]}")/check.sh")
+  [ -n "$g3_paths_but" ] || { echo "scripts/plan.sh: no g3_paths_but in scripts/check.sh" >&2; exit 1; }
+  # (and for a change to CI's own files, which make check-base run every check whole: pipeline.yml's range=all)
+  if has_but "$g3_paths" "$g3_paths_but" || has_but '^\.github/' '^\.github/workflows/(mbui-|preview\.yml$)'; then g3=true; fi
   # macOS arm64 station-host gate (check, unit tests, host_main Mach-O build, and 14/14 host_upkeep contract).
   station_host_macos=false
   if has '^(pion/station-host/|pion/station/(TOOLCHAIN$|scripts/ensure-pionc\.sh$|packages/)|pion/station-main/|pion/rules/packages/|pion/base/packages/base_codec/|client/shell/|client/Cargo\.(toml|lock)$|libs/mesh-transport/|vendor/|scripts/native\.ts$|\.github/workflows/(pipeline|pion-station-main)\.yml$|\.github/actions/pion-cas/)'; then station_host_macos=true; fi
@@ -173,6 +181,7 @@ print() {
     echo "side_core=$side_core"
     echo "win_installer_test=$win_installer_test"
     echo "station_host_macos=$station_host_macos"
+    echo "g3=$g3"
   }
 }
 

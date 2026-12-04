@@ -62,6 +62,9 @@ env:
   # natives in a job of its own (natives-harness), never in natives' list: there it would hold every job that waits
   # for the readers.
   BRANCH_HARNESS: pion-harness:linux-x64
+  # The station's SQLite cases in Pion (pion/station-test-harness's station_test_harness), which check-base's G3 runs:
+  # built in natives-harness too, when what G3 runs changed (plan.sh's g3).
+  BRANCH_STATION_HARNESS: station-test-harness:linux-x64
 jobs:
   plan:
     # Trusted repository pushes only. Never add pull_request or pull_request_target here:
@@ -154,7 +157,7 @@ jobs:
           if [ "$GITHUB_REF" = refs/heads/main ]; then
             all=$(node scripts/native.ts missing --linux --mac)
           else
-            want="$BRANCH_NATIVES $BRANCH_WIN_READER $BRANCH_HARNESS"
+            want="$BRANCH_NATIVES $BRANCH_WIN_READER $BRANCH_HARNESS $BRANCH_STATION_HARNESS"
             if grep -qE '^station=true$' "$RUNNER_TEMP/plan"; then
               want="$want rescue:linux-arm64 pion-reader:linux-x64 pion-reader:linux-arm64 station-pion:linux-x64 station-pion:linux-arm64 shell-station:linux-arm64 shell-station:win32-x64 $BRANCH_WIN_ARM64 $BRANCH_MAC_SHELL_STATION $BRANCH_MAC_STATION_PION"
             fi
@@ -163,9 +166,9 @@ jobs:
           fi
           if [ "$GITHUB_REF" = refs/heads/main ]; then
             all_linux=$(non_apple)
-            missing=$(printf '%s\n' $all_linux | grep -vE '^pion-reader:win32-x64$|^station-pion:win32-x64$|^pion-harness:' || true)
+            missing=$(printf '%s\n' $all_linux | grep -vE '^pion-reader:win32-x64$|^station-pion:win32-x64$|^(pion|station-test)-harness:' || true)
             missing_win=$(printf '%s\n' $all_linux | grep -E '^pion-reader:win32-x64$|^station-pion:win32-x64$' || true)
-            missing_harness=$(printf '%s\n' $all_linux | grep -E '^pion-harness:' || true)
+            missing_harness=$(printf '%s\n' $all_linux | grep -E '^(pion|station-test)-harness:' || true)
             all_mac=$(apple)
             missing_mac=$(printf '%s\n' $all_mac | grep -vE '^pion-reader:darwin-arm64$|^(shell-apple-station|station-pion):darwin-arm64$' || true)
             missing_mac_reader=$(printf '%s\n' $all_mac | grep -E '^pion-reader:darwin-arm64$' || true)
@@ -185,8 +188,10 @@ jobs:
               missing_mac_station_pion=""
             fi
             missing=$(pick $missing_want)
-            if grep -qE '^core_tests=true$' "$RUNNER_TEMP/plan"; then missing_harness=$(pick $BRANCH_HARNESS)
-            else missing_harness=""; fi
+            missing_harness=""
+            if grep -qE '^core_tests=true$' "$RUNNER_TEMP/plan"; then missing_harness=$(pick $BRANCH_HARNESS); fi
+            if grep -qE '^g3=true$' "$RUNNER_TEMP/plan"; then missing_harness="$missing_harness $(pick $BRANCH_STATION_HARNESS)"; fi
+            missing_harness=$(printf '%s\n' $missing_harness | xargs)
             if grep -qE '^(check_mac|station|release_smoke)=true$' "$RUNNER_TEMP/plan"; then missing_mac=$(pick $BRANCH_MAC_NATIVES)
             else missing_mac=""; fi
             if grep -qE '^(check_mac|station)=true$' "$RUNNER_TEMP/plan"; then missing_mac_reader=$(pick $BRANCH_MAC_READER)
@@ -430,7 +435,8 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/.cache/pion-station-toolchain
-          key: pion-station-toolchain-linux-x64-v1-${{ hashFiles('pion/station/TOOLCHAIN') }}
+          key: pion-station-toolchain-linux-x64-v1-${{ hashFiles('pion/station/TOOLCHAIN', 'pion/station-host/pion.lock') }}
+          restore-keys: pion-station-toolchain-linux-x64-v1-
       # (pionc's compiled packages and pion.lock's checkouts, so the Pion reader and station compile only what changed:
       # .github/actions/pion-cas)
       - id: pion-cas
@@ -546,13 +552,14 @@ jobs:
       - uses: ./.github/actions/node
       - uses: ./.github/actions/setup-native-linux
         with: { parts: "${{ env.PARTS }}" }
-      - if: contains(env.PARTS, 'pion-reader:') || contains(env.PARTS, 'station-pion:') || contains(env.PARTS, 'pion-harness:')
+      - if: contains(env.PARTS, 'pion-reader:') || contains(env.PARTS, 'station-pion:') || contains(env.PARTS, 'harness:')
         uses: actions/cache@v4
         with:
           path: ~/.cache/pion-station-toolchain
-          key: pion-station-toolchain-linux-x64-v1-${{ hashFiles('pion/station/TOOLCHAIN') }}
+          key: pion-station-toolchain-linux-x64-v1-${{ hashFiles('pion/station/TOOLCHAIN', 'pion/station-host/pion.lock') }}
+          restore-keys: pion-station-toolchain-linux-x64-v1-
       - id: pion-cas
-        if: contains(env.PARTS, 'pion-reader:') || contains(env.PARTS, 'station-pion:') || contains(env.PARTS, 'pion-harness:')
+        if: contains(env.PARTS, 'pion-reader:') || contains(env.PARTS, 'station-pion:') || contains(env.PARTS, 'harness:')
         uses: ./.github/actions/pion-cas
         with: { slot: "natives-${{ env.TARGET }}" }
       - uses: actions/cache@v4
@@ -751,7 +758,8 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/.cache/pion-station-toolchain
-          key: pion-station-toolchain-darwin-arm64-v1-${{ hashFiles('pion/station/TOOLCHAIN') }}
+          key: pion-station-toolchain-darwin-arm64-v1-${{ hashFiles('pion/station/TOOLCHAIN', 'pion/station-host/pion.lock') }}
+          restore-keys: pion-station-toolchain-darwin-arm64-v1-
       - id: pion-cas
         if: runner.environment != 'self-hosted' && contains(needs.plan.outputs.missing_mac_reader_list, 'pion-reader:')
         uses: ./.github/actions/pion-cas
@@ -890,7 +898,8 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/.cache/pion-station-toolchain
-          key: pion-station-toolchain-darwin-arm64-v1-${{ hashFiles('pion/station/TOOLCHAIN') }}
+          key: pion-station-toolchain-darwin-arm64-v1-${{ hashFiles('pion/station/TOOLCHAIN', 'pion/station-host/pion.lock') }}
+          restore-keys: pion-station-toolchain-darwin-arm64-v1-
       - id: pion-cas
         if: runner.environment != 'self-hosted'
         uses: ./.github/actions/pion-cas
@@ -1256,8 +1265,8 @@ jobs:
   # that need macOS/Xcode on macos-ci only when their inputs changed (check-mac), the station's tests in slices on Linux
   # runners of their own (check-station), and the rest beside them on Linux (check-linux).
   check-base:
-    needs: [plan, natives]
-    if: ${{ !cancelled() && needs.plan.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.natives.result) }}
+    needs: [plan, natives, natives-harness]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.natives.result) && contains(fromJSON('["success","skipped"]'), needs.natives-harness.result) }}
     runs-on: ubuntu-24.04
     # Usually under 2 minutes, all of it with Rust built anew a few: a test that hangs (one waiting on what never comes,
     # up to its 10 minutes each) held one of macos-ci's four runners for most of an hour, and every run behind it waited
@@ -1276,9 +1285,9 @@ jobs:
       - uses: actions/checkout@v5
         with: { fetch-depth: 0 }
       - uses: ./.github/actions/setup
-      # Use the reader built by natives so this test job does not repeat its cold build.
+      # Use the reader built by natives so this test job does not repeat its cold build (and G3's harness, natives-harness').
       - uses: ./.github/actions/natives
-        with: { manifests: "${{ needs.plan.outputs.branch_manifests }}" }
+        with: { harness: 'true', manifests: "${{ needs.plan.outputs.branch_manifests }}" }
       # (what passed before at the same inputs, scripts/check.sh's `remembered`: a self-hosted runner keeps its own;
       # save only when the check wrote or changed a file under ~/.cache/stillfail-check so unchanged runs do not
       # create 0 MB caches that cache-prune must delete one REST call at a time)

@@ -267,6 +267,10 @@ pionc build pion/station-host/host_main -o /tmp/stillfail-station-host-linux-x64
 bash pion/station-host/scripts/build.sh linux-x64   # the portable release build (also linux-arm64, darwin-arm64)
 ```
 
+Releases ship this build as `stillfail-station-pion` on Linux and macOS (`scripts/native.ts` `station-pion`, keyed by
+this workspace, the packages it links and its pion.lock's compiler); Windows ships `pion/station-main`'s until the host
+runs there.
+
 The native stream contract uses small socket buffers, real OS threads and a
 child process group. Run it with assertions enabled. Set
 `STILLFAIL_MB_STATION_BIN` to the absolute path of the resulting host when

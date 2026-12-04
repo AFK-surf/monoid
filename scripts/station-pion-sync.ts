@@ -1,11 +1,11 @@
 // Stop unilateral drift in the legacy TypeScript station (`station/src/`) while cutting over to the pure-Pion station
-// (`pion/station-main/`). Every behavioral change to `station/src/*.ts` (outside legacy reader shims, V8-only heap
-// monitoring, pure 100% renames, deletions, and tests) must ship its matching `pion/station-main/` `.pion`/`.c`/`.h`
-// change in the same PR.
+// (`pion/station-host/` on Linux and macOS, `pion/station-main/` on Windows, both on the packages of `pion/station/`).
+// Every behavioral change to `station/src/*.ts` (outside legacy reader shims, V8-only heap monitoring, pure 100%
+// renames, deletions, and tests) must ship its matching `.pion`/`.c`/`.h` change in one of them in the same PR.
 //
 // Strictly Node-runtime-only fixes (V8, Node API, emergency rollback, or pure Node-test-harness hooks) may opt out
 // with an explicit, auditable trailer in the commit message's trailer block:
-//   Node-Station-Only: <specific reason explaining why there is no pion/station-main counterpart>
+//   Node-Station-Only: <specific reason explaining why there is no Pion station counterpart>
 //
 // Both staged-commit checks (`.githooks/commit-msg`) and incremental push checks (`scripts/check.sh push`) widen their
 // comparison base to `merge-base(<tip>, origin/main)` when `origin/main` exists, matching PR-level CI semantics so
@@ -46,7 +46,7 @@ const STATION_SRC_EXEMPT: readonly RegExp[] = [
   /^station\/src\/jobs\/admit\.ts$/,
   /^station\/src\/jobs\/process-jobs-builder\.ts$/,
 ];
-const PION_STATION_SOURCE = /^pion\/station-main\/.*\.(pion|c|h)$/;
+const PION_STATION_SOURCE = /^pion\/(station-main|station-host|station\/packages)\/.*\.(pion|c|h)$/;
 
 const VAGUE_PREFIX = /^(todo|wip|later|skip|none|n\/a|na|temp|temporary|fix|fixme|follow[- ]?up|sync\s+later|will\s+sync)\b/i;
 const SCISSORS_LINE = /^# -+ >8 -+$/;
@@ -157,7 +157,7 @@ export function reasonRefused(reason: string): string | undefined {
     return `Node-Station-Only reason is too short ("${reason}"); state specifically why this change is strictly Node-runtime-only.`;
   }
   if (VAGUE_PREFIX.test(reason)) {
-    return `Node-Station-Only reason "${reason}" is not specific enough; sync pion/station-main/ in the same PR instead of deferring.`;
+    return `Node-Station-Only reason "${reason}" is not specific enough; sync the Pion station (pion/station-host/, pion/station-main/ or pion/station/packages/) in the same PR instead of deferring.`;
   }
   return undefined;
 }
@@ -188,9 +188,9 @@ export function parseChangedPaths(nulOutput: string): string[] {
 
 export interface SyncVerdict {
   ok: boolean;
-  /** station/src files that require a matching pion/station-main change. */
+  /** station/src files that require a matching Pion station change. */
   requiring: string[];
-  /** Whether pion/station-main source files were also modified. */
+  /** Whether Pion station source files were also modified. */
   hasPionSync: boolean;
   /** Valid Node-Station-Only exemption reason, if used. */
   exemptedBy?: string;
@@ -309,11 +309,12 @@ if (import.meta.main) {
     }
     process.exit(0);
   }
-  console.error(`station/src/ changed without a matching pion/station-main/ source update:
+  console.error(`station/src/ changed without a matching Pion station source update:
 ${verdict.requiring.map((f) => `  ${f}`).join("\n")}
 ${verdict.refusedReasons.map((r) => `  ! ${r}\n`).join("")}
-The station is actively cutting over to pure Pion (pion/station-main/). Do not land unilateral features or fixes in
-station/src/: implement the matching change in pion/station-main/ (.pion/.c/.h) in the same PR.
+The station is actively cutting over to pure Pion (pion/station-host/ on Linux and macOS, pion/station-main/ on
+Windows). Do not land unilateral features or fixes in station/src/: implement the matching change in pion/station-host/,
+pion/station-main/ or pion/station/packages/ (.pion/.c/.h) in the same PR.
 
 If this change is strictly Node-runtime-only (for example a V8/Node API quirk, legacy reader wiring, or emergency
 rollback with no Pion counterpart), add a trailer to the commit message's trailer block:

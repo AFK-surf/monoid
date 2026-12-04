@@ -43,7 +43,8 @@
   stages them in company R2 and uploads per-slot receipt artifacts for the rest of that run. `natives` combines the
   status for the pipeline and Windows preview. `natives-linux-readers`, `natives-win-reader`, and `natives-harness`
   take their static shell from that run when it changed. The reader jobs build the Pion reader (`pion-reader`), the
-  opt-in Pion station (`station-pion`) and the tests' harness (`pion-harness`), keeping pionc's CAS through
+  opt-in Pion station (`station-pion`) and the tests' harnesses (`pion-harness` for check-core, `station-test-harness` for
+  check-base's G3 when plan.sh's `g3` says it runs), keeping pionc's CAS through
   `actions/pion-cas`. Each Rust check shard uses its own GitHub runner and Cargo target. `plan.sh` selects Rust checks when their inputs changed.
 - Keep the Apple native jobs and Xcode or simulator tasks on their existing Mac pools. A branch's `check-mac`
   runs on GitHub's `macos-26` (main's too with `vars.MINI1 = 'off'`). A branch plans `natives-mac` only when a
